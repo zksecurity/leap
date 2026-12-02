@@ -2896,15 +2896,17 @@ fn lazy_bootstrap_reapplies_partial_axioms_and_handles_nested_rollback() {
     let m1 = module(1, "PartialMod", &[]);
     let cp1 = begin(&mut producer, &m1);
     let prop = producer.t.node(Node::Sort(0));
+    let claim = axiom(&mut producer, "Claim", prop);
+    let ty = producer.t.constant(claim, &[]);
     let p_name = producer.env.name("partFn");
     let p_self = producer.t.constant(p_name, &[]);
     producer
-        .declare(Declaration::MutualPartial(vec![Definition {
-            signature: Signature { name: p_name, params: vec![], ty: prop },
+        .declare(Declaration::Definition {
+            signature: Signature { name: p_name, params: vec![], ty },
             value: p_self,
             hints: Hints::Opaque,
-            unsafe_: false,
-        }]))
+            safety: Safety::Partial,
+        })
         .and_then(|()| producer.flush())
         .unwrap();
     let s1 = producer.commit_module_artifact(cp1, &m1, Provenance::Source).unwrap();
