@@ -8,7 +8,9 @@ from pathlib import Path
 import re
 import subprocess
 
-REPO = Path(__file__).resolve().parents[2]
+# A submitted job runs a copy of bench/remote (remote-job's JOB/remote), whose checkout's repository JOB/repo names.
+_here = Path(__file__).resolve().parent
+REPO = Path((_here.parent / 'repo').read_text().strip()) if (_here.parent / 'repo').is_file() else _here.parent.parent
 WRITER = 'bench/term-elab/export/LeapExport'
 META = 'bench/term-elab/TermElab.lean'
 PROJECTS = ('mathlib', 'comppoly', 'compstark', 'aeneas')

@@ -244,6 +244,14 @@ fn freeze_within(mut input: Input, budget: usize) -> Result<Arc<Frozen>, (io::Er
     if let Err(error) = input.ensure_quiescent() {
         return Err((error, input));
     }
+    if input.in_module() {
+        return Err((io::Error::other("freezing an input inside a module"), input));
+    }
+    // Every refusal before anything is sealed: a refused input keeps its rewind floor.
+    let t = &input.t;
+    if t.scope.nodes.leased() || t.scope.meta.leased() || t.u.levels.leased() || t.u.map.leased() || input.env.held() {
+        return Err((io::Error::other("freezing an input that a fork or a checking family holds"), input));
+    }
     let held = || io::Error::other("freezing an input that a fork or a checking family holds");
     let Some(nodes) = input.t.scope.nodes.seal_shared() else { return Err((held(), input)) };
     let Some(meta) = input.t.scope.meta.seal_shared() else { return Err((held(), input)) };
@@ -268,6 +276,8 @@ fn freeze_within(mut input: Input, budget: usize) -> Result<Arc<Frozen>, (io::Er
         views,
         count: input.count,
     };
+    // The input's own handles are gone before the caches are weighed: only other inputs' readers count.
+    drop(input);
     // Nothing is evicted from a cache other inputs read: past the budget, the new base reads its image through
     // fresh caches, and the old ones end with the inputs reading them.
     if frozen.shared_page_bytes() > budget {
@@ -849,6 +859,37 @@ mod tests {
         open.rollback(checkpoint).unwrap();
         assert_eq!(open.t.nodes.len(), nodes);
         assert!(freeze(open).is_ok());
+    }
+
+    /// A freeze refused because a fork holds an arena seals nothing: the refused input rewinds as before.
+    #[test]
+    fn a_refused_freeze_seals_nothing() {
+        let mut input = fixture();
+        assert!(input.t.scope.nodes.freeze());
+        let (fork, lease) = input.t.scope.nodes.fork_leased();
+        let (_, mut input) = freeze(input).map(|_| ()).unwrap_err();
+        assert!(input.t.nodes.base().can_rewind(0) && input.t.meta.base().can_rewind(0));
+        drop(fork);
+        input.t.scope.nodes.retire(lease);
+        assert!(freeze(input).is_ok());
+    }
+
+    /// The caches other inputs read through count toward the freeze budget, a map's included, and a budget trim
+    /// leaves them: it does not evict under a reader.
+    #[test]
+    fn shared_caches_are_counted_and_pinned() {
+        use crate::storage::PageCache;
+        let frozen = freeze(image_backed()).unwrap_or_else(|(e, _)| panic!("{e}"));
+        let mut one = thaw(&frozen, NonZeroUsize::MIN);
+        let _other = thaw(&frozen, NonZeroUsize::MIN);
+        assert!(one.env.name_intern.iter().count() > 0);
+        assert!(frozen.name_intern.shared_page_bytes() > 0);
+        let last = one.t.nodes.len() - 1;
+        let _ = &one.t.nodes[last];
+        let decoded = one.t.nodes.base().pages().unwrap().bytes();
+        assert!(decoded > 0 && frozen.nodes.shared_page_bytes() == decoded);
+        crate::parse::pages::trim(&mut one, 0);
+        assert_eq!(one.t.nodes.base().pages().unwrap().bytes(), decoded);
     }
 
     /// Past the budget, a freeze gives the new base fresh image caches; the inputs of the old base keep reading

@@ -7,7 +7,9 @@ is missing."""
 import re, struct, subprocess, sys
 from pathlib import Path
 
-repo = Path(__file__).resolve().parent.parent.parent
+# A submitted job runs a copy of bench/remote (remote-job's JOB/remote), whose checkout's repository JOB/repo names.
+_here = Path(__file__).resolve().parent
+repo = Path((_here.parent / 'repo').read_text().strip()) if (_here.parent / 'repo').is_file() else _here.parent.parent
 MASK = (1 << 64) - 1
 
 

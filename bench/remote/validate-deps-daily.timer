@@ -2,7 +2,7 @@
 Description=leap dependency validation, daily parts
 
 [Timer]
-OnCalendar=*-*-* 02,14:00
+OnCalendar=*-*-* 02:00
 Persistent=true
 
 [Install]

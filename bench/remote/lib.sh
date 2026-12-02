@@ -503,13 +503,13 @@ IDLE_STOP=$R/idle-stop.txt
 # its own with vm-wake ID before working on it over ssh). Idle means no slot locked, its last lease or release that long
 # ago, and no work outside the leases on the VM (vm-busy.sh: no ssh session, job, systemd-run unit or build process
 # running, a 5-minute load of at most 1). How long: 3 minutes on a gate VM while more than $GATE_WARM gate VMs run (the
-# CI's: a lease resumes its trimmed disk in minutes that add to the CI's time, so the last $GATE_WARM, both CI slots' shards,
+# CI's: a lease resumes its trimmed disk in minutes that add to the CI's time, so the last $GATE_WARM, one CI slot's shards,
 # keep the 10 minutes), 10 on the pool's other VMs, 30 on the validation's VMs, whose resume would delay the next main
-# head's results, and on the others, whose workers also work on them over ssh; and 30 after a resume (gate_wake's ahead
-# of a CI). It is checked over ssh (at most once per that time and every 10 minutes per VM, $R/idle-check/ID) with the VM's
+# head's results, and on the others, whose workers also work on them over ssh; and after a resume 15 on a gate VM
+# (gate_wake's, while land merges and checks ahead of its CI), 30 on the others. It is checked over ssh (at most once per that time and every 10 minutes per VM, $R/idle-check/ID) with the VM's
 # slots' locks held so that no lease takes it meanwhile. Before the stop the check leaves a file with two hard links,
 # /home/agent/.link-probe, for vm_resume to tell whether the restored disk kept hard links.
-GATE_WARM=8
+GATE_WARM=4
 stop_idle() {
   local id g lock last event fd fds status quiet
   mkdir -p "$R/stopped" "$R/idle-check"
@@ -521,7 +521,9 @@ stop_idle() {
       '' | validate) quiet=1800 ;;
       *) quiet=600 ;;
     esac
-    [ "$event" != resume ] || quiet=1800
+    if [ "$event" = resume ]; then
+      [ "$(awk -v id="$id" '$1 == id {print $2; exit}' "$R/pool.tsv")" = gate ] && quiet=900 || quiet=1800
+    fi
     [ $(( $(date +%s) - last )) -ge "$quiet" ] || continue
     [ -z "$(find "$R/idle-check/$id" -mmin -$((quiet < 600 ? quiet / 60 : 10)) 2>/dev/null)" ] || continue
     fds=()
@@ -996,7 +998,8 @@ shared_format_check() {
 # one that synced and has not ended; a job still waiting to sync reads nothing). When that job reads another generation
 # than this process pinned, this process takes that generation instead, when SHA reads it (shared_read_check) and its
 # pin was not handed down (REMOTE_SHARED_GENERATION: a validation's or a bisection's jobs read the one generation; a
-# regeneration's, the live working copy); otherwise it waits for the VM's readers to end before its copy is synced.
+# regeneration's, the live working copy); otherwise it waits for the VM's readers to end before its copy is synced, saying
+# why and what holds the VM as a waiting lease does (lease_wait: a submitted job's status and waiting event).
 # vm_readers ID: whether another slot's job on VM ID reads its copy of the shared data: it synced (remote-run's
 # $R/reading/ID.SLOT) and still holds its slot's lock.
 vm_readers() {
@@ -1014,7 +1017,7 @@ vm_readers() {
 }
 
 shared_adopt() {
-  local id=$1 sha=$2 onvm was fd said=
+  local id=$1 sha=$2 onvm was fd since=$SECONDS wait_said= wait_told= waited=
   while vm_readers "$id"; do
     onvm=$(awk '{print $1}' "$R/shared/$id" 2> /dev/null)
     [ -n "$onvm" ] && [ "$onvm" != "$SHARED_PINNED" ] || return 0
@@ -1031,7 +1034,7 @@ shared_adopt() {
       SHARED_PINNED=$was
       echo "$was" > "$R/pins/$$"
     fi
-    [ -n "$said" ] || { say "another job on $id reads generation $onvm of the shared data; waiting for it to end"; said=1; }
+    lease_wait "$id's copy of the shared data" "another job there reads generation $onvm, which ${sha:0:12} cannot read (or this job's pin was handed down); waiting for it to end" "$id"
     sleep 30
   done
 }

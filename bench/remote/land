@@ -48,6 +48,8 @@ git show origin/main:bench/remote/land | cmp -s - "$(readlink -f "$0")" ||
 # What frees a worker's VM for a landing (WORKER-RULES.md, 'Your VM').
 free_disk="on $REMOTE_VM only (your own VM), delete leftovers: ~/.cache/leap/{projects,startup,guard-target,term-index}, /tmp/leap-* and /tmp/land-base.*, and the builds of your own checkouts you no longer use; never the rest of ~/code/leap-scratch (the shared data, which jobs read) and nothing on a pool VM; if that is not enough, ask infra"
 sources='\.(rs|lean)$|(^|/)(Cargo\.(toml|lock)|build\.rs|lakefile\.(lean|toml)|lake-manifest\.json|lean-toolchain)$'
+# Documentation: what no build, test or script reads.
+docs='\.md$|^(ideas|discussion|refs)/'
 # merge: merge origin/main into HEAD. A merge that fails leaves the checkout as it was: one that stopped on conflicts
 # is aborted, and tracked files changed since land began (land's checkout is clean then) stop it before merging.
 merge() {
@@ -92,14 +94,20 @@ check() {
   echo "land: checking that $(git rev-parse --short HEAD) compiles, its tests included" >&2
   REMOTE_BUILD=check "$remote/remote-run" true || { echo "land: the merged tree does not compile (above); fix it and run land again" >&2; exit 1; }
 }
-# guard: the CI on the merged candidate (bench/gate/gate.sh, on the gate VMs): it lands only when nothing in the CI's
-# scope fails. A main that moves after it passed merges again without it, when the merge is clean (below).
+# guard: the CI on the merged candidate (bench/gate/gate.sh, on the gate VMs), none for one that changes only documentation
+# (docs): it lands only when nothing in the CI's scope fails. A main that moves after it passed merges again without it,
+# when the merge is clean (below).
 # A landing that changes the module exports' or the artifacts' format runs the compatibility guard (guards.sh) instead:
 # the CI reads the published stock exports and dependency sets, which it would not read, and the guard builds on the
 # candidate's own (the staged sets, $deps, and its exports).
 guard() {
   local dir=$s/gates/$(basename "$PWD")-$(date +%m%d-%H%M%S) head
   head=$(git rev-parse HEAD)
+  # A landing that changes only documentation (docs) runs no CI: nothing the CI builds or runs reads it.
+  if ! git diff --name-only "$checked" HEAD | grep -qvE "$docs"; then
+    echo "land: $(git rev-parse --short HEAD) changes only documentation; no CI" >&2
+    return
+  fi
   if [ "$deps" != "$HOME/code/leap-scratch/deps" ] ||
       [ "$(python3 -B "$remote/export-format.py" rev "$head")" != "$(python3 -B "$remote/export-format.py" rev "$checked")" ]; then
     "$PWD/bench/file-build/guards.sh" "$checked" "$deps" ||

@@ -472,7 +472,12 @@ impl<K: Hash + Eq + StableHash + Clone, V: Clone> Map<K, V> {
 impl<K: Hash + Eq + StableHash, V> Map<K, V> {
     /// The bytes decoded in this map's image cache when another map reads through it too, else 0.
     pub(crate) fn shared_page_bytes(&self) -> usize {
-        self.flat.as_ref().map_or(0, |flat| flat.entries.shared_page_bytes())
+        match &self.flat {
+            // Maps cloned from one share its flat part, and its cache with it.
+            Some(flat) if Arc::strong_count(flat) > 1 => flat.entries.pages().map_or(0, |pages| pages.bytes()),
+            Some(flat) => flat.entries.shared_page_bytes(),
+            None => 0,
+        }
     }
     /// Read this map's image entries through an empty decode cache of its own: the old one stays with the maps
     /// reading it.

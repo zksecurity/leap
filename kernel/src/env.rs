@@ -297,6 +297,10 @@ impl Environment {
         budget.visit(&mut self.name_intern);
         budget.visit(&mut self.decls);
     }
+    /// Whether `freeze_tables` would refuse: a family holds a map or the name arenas are forked.
+    pub(crate) fn held(&self) -> bool {
+        self.decls_ledger.held() || self.names_ledger.held() || self.names.leased() || self.name_keys.leased()
+    }
     /// The tables a frozen base keeps (`snapshot::freeze`): the name arenas sealed and shared, the maps as they are.
     /// `None` when an arena is forked or a family holds a map: the environment is not quiescent.
     #[allow(clippy::type_complexity)]

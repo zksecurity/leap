@@ -19,8 +19,12 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
+    /// Count a cache, or trim it to its share of the budget. A cache another input reads through too is pinned:
+    /// `trim` does not evict under a reader.
     pub(crate) fn visit(&mut self, cache: &mut impl PageCache) {
-        if let Some(pages) = cache.pages_mut() {
+        if let Some(pages) = cache.pages_mut()
+            && !pages.is_shared()
+        {
             let bytes = pages.bytes();
             if let Some(keep) = self.keep {
                 // Divide the budget in proportion to each cache's resident bytes.

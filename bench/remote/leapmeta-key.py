@@ -12,7 +12,9 @@ had a bin/) reads a set named without a layout key, as those sets were."""
 import hashlib, subprocess, sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent.parent
+# A submitted job runs a copy of bench/remote (remote-job's JOB/remote), whose checkout's repository JOB/repo names.
+_here = Path(__file__).resolve().parent
+REPO = Path((_here.parent / 'repo').read_text().strip()) if (_here.parent / 'repo').is_file() else _here.parent.parent
 ROOT = b'elab/lean-meta/'
 
 
@@ -37,7 +39,7 @@ def layout_key(rev):
 
 
 def set_name(rev):
-    artifact = subprocess.run([sys.executable, '-B', str(REPO / 'bench/remote/artifact-format.py'), 'key', rev],
+    artifact = subprocess.run([sys.executable, '-B', str(_here / 'artifact-format.py'), 'key', rev],
                               cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
     layout = layout_key(rev)
     return hashlib.sha256(f'{source_key(rev)}\0{artifact}'.encode() + (f'\0{layout}'.encode() if layout else b'')).hexdigest()
