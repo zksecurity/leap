@@ -3128,28 +3128,16 @@ fn lazy_deferred_replay_failure_restores_active_view_and_partial_axioms() {
     let over_1 = [Import { module: 1, hash: s1.hash }];
     let m2 = module(2, "Middle", &over_1);
     let cp2 = begin(&mut producer, &m2);
-    let claim2 = producer.env.name("Claim");
-    let ty2 = producer.t.constant(claim2, &[]);
-    axiom(&mut producer, "MidAx", ty2);
+    let prop2 = producer.t.node(Node::Sort(0));
+    axiom(&mut producer, "MidClaim", prop2);
     let s2 = producer.commit_module_artifact(cp2, &m2, Provenance::Source).unwrap();
 
     let over_2 = [Import { module: 2, hash: s2.hash }];
     let m3 = module(3, "Leaf", &over_2);
     let cp3 = begin(&mut producer, &m3);
-    let mid = producer.env.name("MidAx");
-    let mid_ty = producer.t.constant(mid, &[]);
-    let _ = mid_ty;
-    let claim3 = producer.env.name("Claim");
-    let ty3 = producer.t.constant(claim3, &[]);
-    let leaf_thm = producer.env.name("LeafThm");
-    let mid_val = producer.t.constant(mid, &[]);
-    producer
-        .declare(Declaration::Theorem {
-            signature: Signature { name: leaf_thm, params: vec![], ty: ty3 },
-            value: mid_val,
-        })
-        .and_then(|()| producer.flush())
-        .unwrap();
+    let mid = producer.env.name("MidClaim");
+    let ty3 = producer.t.constant(mid, &[]);
+    axiom(&mut producer, "LeafAx", ty3);
     let s3 = producer.commit_module_artifact(cp3, &m3, Provenance::Source).unwrap();
 
     let dir = std::env::temp_dir().join(format!(
@@ -3426,12 +3414,12 @@ fn lazy_index_distinguishes_structurally_different_names_with_same_display() {
     let s_base = p0.commit_module_artifact(cp0, &base, Provenance::Source).unwrap();
     let over_base = [Import { module: 1, hash: s_base.hash }];
 
-    // M1 declares `Shared.thm` with universe param `Str(Root, "a ».« b")` (display: `«a ».« b»`).
+    // M1 declares `Shared.thm` with universe param `Str(Root, "a.».«.b")` (display: `«a.».«.b»`).
     let mut p1 = input();
     import(&mut p1, &base, &s_base);
     let m1 = module(2, "M1", &over_base);
     let cp1 = begin(&mut p1, &m1);
-    let u1 = p1.env.str_name(0, "a ».« b");
+    let u1 = p1.env.str_name(0, "a.».«.b");
     let claim1 = p1.env.name("Claim");
     let proof1 = p1.env.name("proof");
     let thm1 = p1.env.name("Shared.thm");
@@ -3442,13 +3430,13 @@ fn lazy_index_distinguishes_structurally_different_names_with_same_display() {
         .unwrap();
     let s1 = p1.commit_module_artifact(cp1, &m1, Provenance::Source).unwrap();
 
-    // M2 declares `Shared.thm` with universe param `Str(Str(Root, "a "), " b")` (same display `«a ».« b»`, different structure!).
+    // M2 declares `Shared.thm` with universe param `Str(Str(Root, "a."), ".b")` (same display `«a.».«.b»`, different structure!).
     let mut p2 = input();
     import(&mut p2, &base, &s_base);
     let m2 = module(3, "M2", &over_base);
     let cp2 = begin(&mut p2, &m2);
-    let pre2 = p2.env.str_name(0, "a ");
-    let u2 = p2.env.str_name(pre2, " b");
+    let pre2 = p2.env.str_name(0, "a.");
+    let u2 = p2.env.str_name(pre2, ".b");
     assert_eq!(p1.env.names()[u1 as usize], p2.env.names()[u2 as usize]);
     let claim2 = p2.env.name("Claim");
     let proof2 = p2.env.name("proof");
