@@ -6,7 +6,7 @@ use crate::check::Result;
 mod bootstrap;
 pub(crate) use self::bootstrap::{decode_bootstrap_registry, encode_bootstrap_registry};
 
-pub(super) struct Blake3;
+struct Blake3;
 
 impl SectionHasher for Blake3 {
     fn hash(&self, bytes: &[u8]) -> Digest {
@@ -38,5 +38,15 @@ impl Input {
         expected_hash: Digest,
     ) -> Result<Provenance> {
         self.import_hashed_artifact(module, bytes, expected_hash, &Blake3)
+    }
+
+    /// Materialize a deferred dependency artifact in place, either outside any module or while a module view is active.
+    pub fn replay_deferred_artifact(
+        &mut self,
+        module: &Module<'_>,
+        bytes: &[u8],
+        expected_hash: Digest,
+    ) -> Result<Provenance> {
+        self.replay_deferred_hashed(module, bytes, expected_hash, &Blake3)
     }
 }

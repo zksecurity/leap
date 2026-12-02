@@ -332,20 +332,13 @@ impl Input {
 
     /// Whether `module` is installed with materialized rows (not deferred).
     pub fn is_artifact_materialized(&self, module: u32) -> bool {
-        self.views.artifacts.get(&module).is_some_and(|a| !a.is_deferred())
+        match self.views.artifacts.get(&module) {
+            Some(a) => !a.is_deferred(),
+            None => false,
+        }
     }
 
-    /// Materialize a deferred dependency artifact in place, either outside any module or while a module view is active.
-    pub fn replay_deferred_artifact(
-        &mut self,
-        module: &Module<'_>,
-        bytes: &[u8],
-        expected_hash: Digest,
-    ) -> Result<Provenance> {
-        self.replay_deferred_hashed(module, bytes, expected_hash, &io::Blake3)
-    }
-
-    fn replay_deferred_hashed<H: SectionHasher>(
+    pub(super) fn replay_deferred_hashed<H: SectionHasher>(
         &mut self,
         module: &Module<'_>,
         bytes: &[u8],
@@ -362,9 +355,6 @@ impl Input {
         let existing = self.views.artifacts.get(&module.index)
             .ok_or("deferred kernel artifact is not registered")?
             .clone();
-        if !existing.is_deferred() {
-            return Ok(existing.provenance);
-        }
         if existing.name.as_ref() != module.name
             || existing.hash != expected_hash
             || existing.toolchain != module.toolchain
@@ -375,29 +365,25 @@ impl Input {
         if imports.direct != existing.direct {
             return Err("deferred kernel artifact direct imports mismatch".into());
         }
+        if !existing.is_deferred() {
+            return Ok(existing.provenance);
+        }
         let mut reader = Reader::new(bytes);
         let provenance = manifest::read(&mut reader, module, &imports.modules)?;
         if provenance != existing.provenance {
             return Err("deferred kernel artifact provenance mismatch".into());
         }
-        let saved = self.suspend_active_view();
         let checkpoint = self.checkpoint()?;
-        let replay_res = (|| -> Result<(Rows, Vec<Address>)> {
-            self.enter_deferred_replay_view(module.index, module.partial_axioms)?;
-            replay(self, reader, module, provenance)
-        })();
+        let mut saved = self.suspend_active_view();
+        let replay_res = self.replay_in_deferred_view(module, reader, provenance);
+        self.leave_deferred_replay_view();
         let (rows, addresses) = match replay_res {
             Ok(res) => res,
             Err(error) => {
-                self.leave_deferred_replay_view();
-                self.rollback(checkpoint)?;
-                if let Some(saved) = saved {
-                    let _ = self.resume_active_view(saved);
-                }
+                self.rollback_suspended_view(checkpoint, saved)?;
                 return Err(error);
             }
         };
-        self.leave_deferred_replay_view();
         self.views.artifacts.insert(
             module.index,
             Arc::new(Installed {
@@ -409,11 +395,27 @@ impl Input {
                 rows: InstalledRows::Owned { rows, addresses },
             }),
         );
-        self.commit_checkpoint(&checkpoint)?;
-        if let Some(saved) = saved {
-            self.resume_active_view(saved)?;
+        if let Some(ref mut saved_view) = saved {
+            if let Err(error) = self.resume_active_view(saved_view) {
+                self.rollback_suspended_view(checkpoint, saved)?;
+                return Err(error);
+            }
+        }
+        if let Err(error) = self.commit_checkpoint(&checkpoint) {
+            self.rollback_suspended_view(checkpoint, saved)?;
+            return Err(error);
         }
         Ok(provenance)
+    }
+
+    fn replay_in_deferred_view(
+        &mut self,
+        module: &Module<'_>,
+        reader: Reader<'_>,
+        provenance: Provenance,
+    ) -> Result<(Rows, Vec<Address>)> {
+        self.enter_deferred_replay_view(module.index, module.partial_axioms)?;
+        replay(self, reader, module, provenance)
     }
 }
 

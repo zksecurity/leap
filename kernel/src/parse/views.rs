@@ -13,7 +13,7 @@
 //! Base declarations have no module unless [`Input::base_owner`] names one, and every module sees them. The NDJSON
 //! reader never enters a module: without a view, resolution is the identity, so a repeated name stays a duplicate
 //! declaration. Checkpoints journal the views; a view lasts until the checkpoint that entered it closes.
-use super::{DeclarationIdentity, Input, ModuleIdentity};
+use super::{Checkpoint, DeclarationIdentity, Input, ModuleIdentity};
 use crate::check::Result;
 use crate::env::{Decl, Environment, Identity, Kind, NameKey};
 use crate::expr_ast::Node;
@@ -65,6 +65,10 @@ pub(crate) struct ModuleViews {
     local: Map<Name, Name>,
     /// The copies minted in the current view, with their display names.
     minted: Map<Name, Name>,
+    /// Insertion order of [`Self::minted`], for suspending and resuming without iterating a hash map.
+    minted_order: Vec<(Name, Name)>,
+    /// Copies minted by a suspended outer view while a deferred dependency replays.
+    suspended_minted: Map<Name, Name>,
     /// Full declarations of the current view's imported partial axioms.
     partial_definitions: Vec<Arc<Decl>>,
     /// Requested partial axioms for the current view (re-applied when a deferred owner materializes).
@@ -80,7 +84,8 @@ pub(in crate::parse) struct SuspendedView {
     next_row: u32,
     direct_imports: Vec<u32>,
     installed_blocks: Vec<Vec<Name>>,
-    minted: Map<Name, Name>,
+    minted_order: Vec<(Name, Name)>,
+    partial_definitions: Vec<Arc<Decl>>,
     active_partial_axioms: Vec<(u32, Name)>,
 }
 
@@ -187,7 +192,16 @@ impl ModuleViews {
             self.active_partial_axioms.clear();
         } else {
             // A nested rollback may have rolled back a deferred artifact replay whose partial definition was masked.
-            self.partial_definitions.retain(|d| env.decls().contains_key(&d.name));
+            let mut kept = Vec::with_capacity(self.partial_definitions.len());
+            let mut i = 0;
+            while i < self.partial_definitions.len() {
+                let d = &self.partial_definitions[i];
+                if env.decls().contains_key(&d.name) {
+                    kept.push(Arc::clone(d));
+                }
+                i += 1;
+            }
+            self.partial_definitions = kept;
         }
         self.clear_view();
         if self.current.is_some() {
@@ -200,6 +214,7 @@ impl ModuleViews {
         }
         self.local = Map::default();
         self.minted = Map::default();
+        self.minted_order.clear();
     }
     fn add_module(&mut self, module: u32, name: &str, imports: &[u32]) -> Result<u32> {
         if self.modules.contains_key(&module) || self.ordinals_by_name.contains_key(name) {
@@ -249,8 +264,10 @@ impl ModuleViews {
             if owner == current || !self.includes(current, owner) {
                 return Err("partial axiom owner is outside the module's imports".into());
             }
-            if self.artifacts.get(&module).is_some_and(|a| a.is_deferred()) {
-                continue;
+            if let Some(a) = self.artifacts.get(&module) {
+                if a.is_deferred() {
+                    continue;
+                }
             }
             let n = if let Some(copies) = self.copies.get(&display) {
                 let mut found = None;
@@ -706,26 +723,42 @@ impl Input {
     /// Whether `module` (a caller module index) lies in the currently entered module's import closure.
     pub fn current_module_imports(&self, module: u32) -> bool {
         let Some(current) = self.views.current else { return false };
-        self.views.modules.get(&module).is_some_and(|&owner| self.views.includes(current, owner))
+        match self.views.modules.get(&module) {
+            Some(&owner) => self.views.includes(current, owner),
+            None => false,
+        }
     }
     /// Whether any module in `direct` (caller module indices) transitively imports `dep` (caller module index).
     pub fn any_imports(&self, direct: &[u32], dep: u32) -> bool {
         let Some(&dep_ord) = self.views.modules.get(&dep) else { return false };
-        direct.iter().any(|m| {
-            self.views.modules.get(m).is_some_and(|&ord| self.views.includes(ord, dep_ord))
-        })
+        let mut i = 0;
+        while i < direct.len() {
+            if let Some(&ord) = self.views.modules.get(&direct[i]) {
+                if self.views.includes(ord, dep_ord) {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
     }
     pub(in crate::parse) fn suspend_active_view(&mut self) -> Option<SuspendedView> {
         let current = self.views.current?;
+        let partial_definitions = self.views.partial_definitions.clone();
         if !self.views.partial_definitions.is_empty() {
             self.views.restore_partial_definitions(&mut self.env);
         }
+        if self.views.minted.len() != 0 {
+            self.views.generation += 1;
+        }
+        self.views.suspended_minted = std::mem::take(&mut self.views.minted);
         let saved = SuspendedView {
             current,
             next_row: self.views.next_row,
             direct_imports: std::mem::take(&mut self.views.direct_imports),
             installed_blocks: std::mem::take(&mut self.views.installed_blocks),
-            minted: std::mem::take(&mut self.views.minted),
+            minted_order: std::mem::take(&mut self.views.minted_order),
+            partial_definitions,
             active_partial_axioms: std::mem::take(&mut self.views.active_partial_axioms),
         };
         self.views.current = None;
@@ -751,24 +784,70 @@ impl Input {
         self.views.installed_blocks.clear();
         self.views.clear_view();
     }
-    pub(in crate::parse) fn resume_active_view(&mut self, saved: SuspendedView) -> Result<()> {
+    pub(in crate::parse) fn resume_active_view(&mut self, saved: &mut SuspendedView) -> Result<()> {
         self.views.current = Some(saved.current);
-        self.views.next_row = saved.next_row;
-        self.views.direct_imports = saved.direct_imports;
-        self.views.installed_blocks = saved.installed_blocks;
-        self.views.active_partial_axioms = saved.active_partial_axioms;
-        let axioms = self.views.active_partial_axioms.clone();
-        self.views.select_partial_axioms(&mut self.env, &axioms)?;
+        self.views.select_partial_axioms(&mut self.env, &saved.active_partial_axioms)?;
         self.views.select_all(&self.t, &self.env)?;
-        for (&copy, &display) in saved.minted.local_entries() {
-            self.views.local.insert(display, copy);
+        let mut i = 0;
+        while i < saved.minted_order.len() {
+            let (copy, display) = saved.minted_order[i];
+            if !self.views.copy_of.contains_key(&copy) {
+                if self.declared(display) {
+                    return Err(crate::error::Error::structured(
+                        crate::error::KernelException::AlreadyDeclared { name: display },
+                        format!(
+                            "import failed, environment already contains '{}' from another module",
+                            self.env.names()[display as usize]
+                        ),
+                    ));
+                }
+                self.views.local.insert(display, copy);
+            }
+            i += 1;
         }
-        self.views.minted = saved.minted;
+        self.views.next_row = saved.next_row;
+        self.views.direct_imports = std::mem::take(&mut saved.direct_imports);
+        self.views.installed_blocks = std::mem::take(&mut saved.installed_blocks);
+        self.views.active_partial_axioms = std::mem::take(&mut saved.active_partial_axioms);
+        self.views.minted = std::mem::take(&mut self.views.suspended_minted);
+        self.views.minted_order = saved.minted_order.clone();
         self.views.generation += 1;
         if self.has_partial_axioms() {
             self.clear_checking_stores();
         }
         self.clear_dependencies();
+        Ok(())
+    }
+    pub(in crate::parse) fn rollback_suspended_view(
+        &mut self,
+        checkpoint: Checkpoint,
+        saved: Option<SuspendedView>,
+    ) -> Result<()> {
+        self.views.suspended_minted = Map::default();
+        self.rollback(checkpoint)?;
+        if let Some(saved) = saved {
+            if !saved.direct_imports.is_empty() {
+                self.views.direct_imports = saved.direct_imports;
+            }
+            if !saved.installed_blocks.is_empty() {
+                self.views.installed_blocks = saved.installed_blocks;
+            }
+            if !saved.active_partial_axioms.is_empty() {
+                self.views.active_partial_axioms = saved.active_partial_axioms;
+            }
+            self.views.partial_definitions = saved.partial_definitions;
+            let mut i = 0;
+            while i < saved.minted_order.len() {
+                let (copy, display) = saved.minted_order[i];
+                self.views.minted.insert(copy, display);
+                if !self.views.copy_of.contains_key(&copy) {
+                    self.views.local.insert(display, copy);
+                }
+                i += 1;
+            }
+            self.views.minted_order = saved.minted_order;
+            self.views.generation += 1;
+        }
         Ok(())
     }
     /// The current view's declaration of display name `n`: the visible copy, else `n`.
@@ -822,7 +901,9 @@ impl Input {
         }
         let copy = match relocated {
             Some(candidate)
-                if !self.env.taken(candidate) && !self.views.minted.contains_key(&candidate) =>
+                if !self.env.taken(candidate)
+                    && !self.views.minted.contains_key(&candidate)
+                    && !self.views.suspended_minted.contains_key(&candidate) =>
             {
                 candidate
             }
@@ -832,7 +913,10 @@ impl Input {
                 let mut k: u32 = 1;
                 loop {
                     let copy = self.env.num_name(marker, k.into());
-                    if !self.env.taken(copy) && !self.views.minted.contains_key(&copy) {
+                    if !self.env.taken(copy)
+                        && !self.views.minted.contains_key(&copy)
+                        && !self.views.suspended_minted.contains_key(&copy)
+                    {
                         break copy;
                     }
                     k += 1;
@@ -840,6 +924,7 @@ impl Input {
             }
         };
         self.views.minted.insert(copy, n);
+        self.views.minted_order.push((copy, n));
         self.views.local.insert(n, copy);
         self.views.generation += 1;
         copy

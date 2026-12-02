@@ -3101,3 +3101,384 @@ fn lazy_index_keeps_conflicting_repeated_declarations_eager() {
     assert_eq!(index.repeated_owners()[0].1, vec![2, 3]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A failed `replay_deferred_artifact` while a module view is active leaves the active view,
+/// its masked partial axioms, and its enclosing transaction completely intact.
+#[test]
+fn lazy_deferred_replay_failure_restores_active_view_and_partial_axioms() {
+    let mut producer = input();
+    let m1 = module(1, "PartialMod", &[]);
+    let cp1 = begin(&mut producer, &m1);
+    let prop = producer.t.node(Node::Sort(0));
+    let claim = axiom(&mut producer, "Claim", prop);
+    let ty = producer.t.constant(claim, &[]);
+    let p_name = producer.env.name("partFn");
+    let p_self = producer.t.constant(p_name, &[]);
+    producer
+        .declare(Declaration::Definition {
+            signature: Signature { name: p_name, params: vec![], ty },
+            value: p_self,
+            hints: Hints::Opaque,
+            safety: Safety::Partial,
+        })
+        .and_then(|()| producer.flush())
+        .unwrap();
+    let s1 = producer.commit_module_artifact(cp1, &m1, Provenance::Source).unwrap();
+
+    let over_1 = [Import { module: 1, hash: s1.hash }];
+    let m2 = module(2, "Middle", &over_1);
+    let cp2 = begin(&mut producer, &m2);
+    let claim2 = producer.env.name("Claim");
+    let ty2 = producer.t.constant(claim2, &[]);
+    axiom(&mut producer, "MidAx", ty2);
+    let s2 = producer.commit_module_artifact(cp2, &m2, Provenance::Source).unwrap();
+
+    let over_2 = [Import { module: 2, hash: s2.hash }];
+    let m3 = module(3, "Leaf", &over_2);
+    let cp3 = begin(&mut producer, &m3);
+    let mid = producer.env.name("MidAx");
+    let mid_ty = producer.t.constant(mid, &[]);
+    let _ = mid_ty;
+    let claim3 = producer.env.name("Claim");
+    let ty3 = producer.t.constant(claim3, &[]);
+    let leaf_thm = producer.env.name("LeafThm");
+    let mid_val = producer.t.constant(mid, &[]);
+    producer
+        .declare(Declaration::Theorem {
+            signature: Signature { name: leaf_thm, params: vec![], ty: ty3 },
+            value: mid_val,
+        })
+        .and_then(|()| producer.flush())
+        .unwrap();
+    let s3 = producer.commit_module_artifact(cp3, &m3, Provenance::Source).unwrap();
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-fail-restore-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p1 = write_temp_section(&dir, "m1.ksec", &s1.bytes);
+    let p2 = write_temp_section(&dir, "m2.ksec", &s2.bytes);
+    let p3 = write_temp_section(&dir, "m3.ksec", &s3.bytes);
+    let idx_path = dir.join("kernel.index");
+    let d1 = [(1, s1.hash)];
+    let d2 = [(2, s2.hash)];
+    let specs = [
+        LazySectionSpec { index: 1, name: "PartialMod", direct: &[], hash: s1.hash, path: &p1, offset: 0, len: s1.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "Middle", direct: &d1, hash: s2.hash, path: &p2, offset: 0, len: s2.bytes.len() as u64 },
+        LazySectionSpec { index: 3, name: "Leaf", direct: &d2, hash: s3.hash, path: &p3, offset: 0, len: s3.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &[(1, s1.hash), (2, s2.hash), (3, s3.hash)], TOOLCHAIN).unwrap();
+
+    let mut lazy = Input::load_lazy_bootstrap(&index, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    lazy.name_native_module(4, "Consumer").unwrap();
+    let p_in_lazy = lazy.env.name("partFn");
+    let over_3 = [Import { module: 3, hash: s3.hash }];
+    let partial_axioms = [(1, p_in_lazy)];
+    let consumer = Module {
+        index: 4,
+        name: "Consumer",
+        toolchain: TOOLCHAIN,
+        imports: &over_3,
+        partial_axioms: &partial_axioms,
+    };
+    let cp = lazy.begin_module_artifact(&consumer).unwrap();
+    lazy.replay_deferred_artifact(&m1, &s1.bytes, s1.hash).unwrap();
+    let masked = lazy.env.get(p_in_lazy).unwrap();
+    assert!(matches!(masked.kind, Kind::Axiom) && masked.unsafe_ && !masked.partial);
+
+    // 1. Failing inside `replay`: `Leaf` references unmaterialized `Middle`.
+    assert!(lazy.replay_deferred_artifact(&m3, &s3.bytes, s3.hash).is_err());
+    assert!(lazy.in_module());
+    assert!(!lazy.is_artifact_materialized(3));
+    let masked = lazy.env.get(p_in_lazy).unwrap();
+    assert!(matches!(masked.kind, Kind::Axiom) && masked.unsafe_ && !masked.partial);
+
+    // 2. Failing inside `enter_deferred_replay_view`: bogus partial axiom owner on `Middle`.
+    let bad_axioms = [(999, p_in_lazy)];
+    let bad_m2 = Module {
+        index: 2,
+        name: "Middle",
+        toolchain: TOOLCHAIN,
+        imports: &over_1,
+        partial_axioms: &bad_axioms,
+    };
+    assert!(lazy.replay_deferred_artifact(&bad_m2, &s2.bytes, s2.hash).is_err());
+    assert!(lazy.in_module());
+    assert!(!lazy.is_artifact_materialized(2));
+    let masked = lazy.env.get(p_in_lazy).unwrap();
+    assert!(matches!(masked.kind, Kind::Axiom) && masked.unsafe_ && !masked.partial);
+
+    // Active view remains completely usable and commits cleanly.
+    lazy.replay_deferred_artifact(&m2, &s2.bytes, s2.hash).unwrap();
+    lazy.replay_deferred_artifact(&m3, &s3.bytes, s3.hash).unwrap();
+    let claim_in_lazy = lazy.env.name("Claim");
+    let ty_in_lazy = lazy.t.constant(claim_in_lazy, &[]);
+    axiom(&mut lazy, "ConsumerAx", ty_in_lazy);
+    lazy.commit_module_artifact(cp, &consumer, Provenance::Source).unwrap();
+    let restored = lazy.env.get(p_in_lazy).unwrap();
+    assert!(restored.partial && !restored.unsafe_);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// If resuming the active view fails after replaying a deferred module (e.g., an unsubsumable
+/// copy clash), the deferred replay is rolled back atomically and the active view remains intact
+/// and cleanly rollable-back.
+#[test]
+fn lazy_deferred_replay_resume_failure_rolls_back_atomically() {
+    let mut p0 = input();
+    let base = module(1, "Base", &[]);
+    let cp0 = begin(&mut p0, &base);
+    let prop = p0.t.node(Node::Sort(0));
+    let c1 = axiom(&mut p0, "C1", prop);
+    let c2 = axiom(&mut p0, "C2", prop);
+    let t1 = p0.t.constant(c1, &[]);
+    let t2 = p0.t.constant(c2, &[]);
+    let _ = (axiom(&mut p0, "h1", t1), axiom(&mut p0, "h2", t2));
+    let s_base = p0.commit_module_artifact(cp0, &base, Provenance::Source).unwrap();
+    let over_base = [Import { module: 1, hash: s_base.hash }];
+
+    let mut p1 = input();
+    import(&mut p1, &base, &s_base);
+    let m1 = module(2, "M1", &over_base);
+    let cp1 = begin(&mut p1, &m1);
+    let c1 = p1.env.name("C1");
+    let h1 = p1.env.name("h1");
+    let clash1 = p1.env.name("Clash.thm");
+    let ty1 = p1.t.constant(c1, &[]);
+    let val1 = p1.t.constant(h1, &[]);
+    p1.declare(Declaration::Theorem { signature: Signature { name: clash1, params: vec![], ty: ty1 }, value: val1 })
+        .and_then(|()| p1.flush())
+        .unwrap();
+    let s1 = p1.commit_module_artifact(cp1, &m1, Provenance::Source).unwrap();
+
+    let mut p2 = input();
+    import(&mut p2, &base, &s_base);
+    let m2 = module(3, "M2", &over_base);
+    let cp2 = begin(&mut p2, &m2);
+    let c2 = p2.env.name("C2");
+    let h2 = p2.env.name("h2");
+    let clash2 = p2.env.name("Clash.thm");
+    let ty2 = p2.t.constant(c2, &[]);
+    let val2 = p2.t.constant(h2, &[]);
+    p2.declare(Declaration::Theorem { signature: Signature { name: clash2, params: vec![], ty: ty2 }, value: val2 })
+        .and_then(|()| p2.flush())
+        .unwrap();
+    let s2 = p2.commit_module_artifact(cp2, &m2, Provenance::Source).unwrap();
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-resume-fail-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pb = write_temp_section(&dir, "base.ksec", &s_base.bytes);
+    let p1f = write_temp_section(&dir, "m1.ksec", &s1.bytes);
+    let p2f = write_temp_section(&dir, "m2.ksec", &s2.bytes);
+    let idx_path = dir.join("kernel.index");
+    let d_base = [(1, s_base.hash)];
+    let specs = [
+        LazySectionSpec { index: 1, name: "Base", direct: &[], hash: s_base.hash, path: &pb, offset: 0, len: s_base.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "M1", direct: &d_base, hash: s1.hash, path: &p1f, offset: 0, len: s1.bytes.len() as u64 },
+        LazySectionSpec { index: 3, name: "M2", direct: &d_base, hash: s2.hash, path: &p2f, offset: 0, len: s2.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &[(1, s_base.hash), (2, s1.hash), (3, s2.hash)], TOOLCHAIN).unwrap();
+
+    let mut lazy = Input::load_lazy_bootstrap(&index, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    lazy.name_native_module(4, "Consumer").unwrap();
+    let over_both = [Import { module: 2, hash: s1.hash }, Import { module: 3, hash: s2.hash }];
+    let consumer = module(4, "Consumer", &over_both);
+    let cp = lazy.begin_module_artifact(&consumer).unwrap();
+    lazy.replay_deferred_artifact(&base, &s_base.bytes, s_base.hash).unwrap();
+    lazy.replay_deferred_artifact(&m1, &s1.bytes, s1.hash).unwrap();
+
+    // Replaying `M2` clashes with `M1`'s `Clash.thm` when resuming `Consumer`'s view.
+    let err = lazy.replay_deferred_artifact(&m2, &s2.bytes, s2.hash).err().expect("resume clash must fail");
+    assert!(err.to_string().contains("already contains"), "{err}");
+    assert!(!lazy.is_artifact_materialized(3), "failed resume must roll back M2 atomically");
+    assert!(lazy.in_module());
+    // Outer module rollback succeeds cleanly without panicking.
+    lazy.rollback_module_artifact(cp).unwrap();
+    assert!(!lazy.in_module());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Redundant `replay_deferred_artifact` on an already-materialized module still checks identity
+/// and rejects mismatched name, toolchain, hash, or direct imports.
+#[test]
+fn lazy_deferred_replay_validates_already_materialized_identity() {
+    let (f, d, e) = epoch_sections();
+    let (_installer, sections) = epoch_installer(&f, &d, &e);
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-recheck-id-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pf = write_temp_section(&dir, "f.ksec", &f.bytes);
+    let pd = write_temp_section(&dir, "d.ksec", &d.bytes);
+    let pe = write_temp_section(&dir, "e.ksec", &e.bytes);
+    let idx_path = dir.join("kernel.index");
+    let direct_d = [(1, f.hash), (1, f.hash)];
+    let direct_e = [(2, d.hash)];
+    let specs = [
+        LazySectionSpec { index: 1, name: "Foundation", direct: &[], hash: f.hash, path: &pf, offset: 0, len: f.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "Dependent", direct: &direct_d, hash: d.hash, path: &pd, offset: 0, len: d.bytes.len() as u64 },
+        LazySectionSpec { index: 3, name: "Holder", direct: &direct_e, hash: e.hash, path: &pe, offset: 0, len: e.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &sections, TOOLCHAIN).unwrap();
+
+    let mut lazy = Input::load_lazy_bootstrap(&index, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let mf = module(1, "Foundation", &[]);
+    assert_eq!(lazy.replay_deferred_artifact(&mf, &f.bytes, f.hash).unwrap(), Provenance::Source);
+    // Exact repeat succeeds.
+    assert_eq!(lazy.replay_deferred_artifact(&mf, &f.bytes, f.hash).unwrap(), Provenance::Source);
+    // Wrong name, toolchain, or direct imports are rejected even though Foundation is already materialized.
+    let wrong_name = module(1, "WrongName", &[]);
+    assert!(lazy.replay_deferred_artifact(&wrong_name, &f.bytes, f.hash).is_err());
+    let wrong_tc = Module { index: 1, name: "Foundation", toolchain: [99; 32], imports: &[], partial_axioms: &[] };
+    assert!(lazy.replay_deferred_artifact(&wrong_tc, &f.bytes, f.hash).is_err());
+    let extra_import = [Import { module: 2, hash: d.hash }];
+    let wrong_imports = module(1, "Foundation", &extra_import);
+    assert!(lazy.replay_deferred_artifact(&wrong_imports, &f.bytes, f.hash).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// While an active module view is suspended for a deferred replay, its already-minted copy keys
+/// remain reserved so the deferred replay does not reuse them.
+#[test]
+fn lazy_deferred_replay_preserves_suspended_minted_copy_keys() {
+    let mut p1 = input();
+    let hidden = module(1, "Hidden", &[]);
+    let cp1 = begin(&mut p1, &hidden);
+    let prop = p1.t.node(Node::Sort(0));
+    axiom(&mut p1, "Dup", prop);
+    let s1 = p1.commit_module_artifact(cp1, &hidden, Provenance::Source).unwrap();
+
+    let mut p2 = input();
+    let deferred = module(2, "Deferred", &[]);
+    let cp2 = begin(&mut p2, &deferred);
+    let prop = p2.t.node(Node::Sort(0));
+    axiom(&mut p2, "Dup", prop);
+    let s2 = p2.commit_module_artifact(cp2, &deferred, Provenance::Source).unwrap();
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-minted-reserve-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f1 = write_temp_section(&dir, "hidden.ksec", &s1.bytes);
+    let f2 = write_temp_section(&dir, "deferred.ksec", &s2.bytes);
+    let idx_path = dir.join("kernel.index");
+    let specs = [
+        LazySectionSpec { index: 1, name: "Hidden", direct: &[], hash: s1.hash, path: &f1, offset: 0, len: s1.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "Deferred", direct: &[], hash: s2.hash, path: &f2, offset: 0, len: s2.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &[(1, s1.hash), (2, s2.hash)], TOOLCHAIN).unwrap();
+
+    let mut lazy = Input::load_lazy_bootstrap(&index, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    // Materialize Hidden first so exact key `Dup` is taken.
+    lazy.replay_deferred_artifact(&hidden, &s1.bytes, s1.hash).unwrap();
+
+    // Enter Consumer (imports neither Hidden nor Deferred) and mint a copy for `Dup` before installing it.
+    lazy.name_native_module(3, "Consumer").unwrap();
+    let consumer = module(3, "Consumer", &[]);
+    let cp = lazy.begin_module_artifact(&consumer).unwrap();
+    let dup = lazy.env.name("Dup");
+    let minted_copy = lazy.declaration_name(dup);
+    assert_eq!(lazy.env.names()[minted_copy as usize].as_ref(), "Dup._leap_copy.#1");
+
+    // Replaying `Deferred` while `Consumer` is suspended must NOT steal `Dup._leap_copy.#1`.
+    lazy.replay_deferred_artifact(&deferred, &s2.bytes, s2.hash).unwrap();
+    assert_eq!(lazy.visible_constant(dup), minted_copy);
+    assert!(lazy.env.decls().contains_key(&lazy.env.name_map()["Dup._leap_copy.#2"]));
+    assert!(!lazy.env.decls().contains_key(&minted_copy));
+
+    // Consumer can now install its own minted copy and commit cleanly.
+    let prop = lazy.t.node(Node::Sort(0));
+    lazy.declare(Declaration::Axiom {
+        signature: Signature { name: minted_copy, params: vec![], ty: prop },
+        unsafe_: false,
+    })
+    .and_then(|()| lazy.flush())
+    .unwrap();
+    lazy.commit_module_artifact(cp, &consumer, Provenance::Source).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Structurally distinct names that format to the same display string (e.g., crafted `.».«.` components)
+/// are distinguished by structural hashing in `build_lazy_index` and are not falsely marked subsumable.
+#[test]
+fn lazy_index_distinguishes_structurally_different_names_with_same_display() {
+    let mut p0 = input();
+    let base = module(1, "Base", &[]);
+    let cp0 = begin(&mut p0, &base);
+    let prop = p0.t.node(Node::Sort(0));
+    let claim = axiom(&mut p0, "Claim", prop);
+    let claim_ty = p0.t.constant(claim, &[]);
+    let _ = axiom(&mut p0, "proof", claim_ty);
+    let s_base = p0.commit_module_artifact(cp0, &base, Provenance::Source).unwrap();
+    let over_base = [Import { module: 1, hash: s_base.hash }];
+
+    // M1 declares `Shared.thm` with universe param `Str(Root, "a ».« b")` (display: `«a ».« b»`).
+    let mut p1 = input();
+    import(&mut p1, &base, &s_base);
+    let m1 = module(2, "M1", &over_base);
+    let cp1 = begin(&mut p1, &m1);
+    let u1 = p1.env.str_name(0, "a ».« b");
+    let claim1 = p1.env.name("Claim");
+    let proof1 = p1.env.name("proof");
+    let thm1 = p1.env.name("Shared.thm");
+    let ty1 = p1.t.constant(claim1, &[]);
+    let val1 = p1.t.constant(proof1, &[]);
+    p1.declare(Declaration::Theorem { signature: Signature { name: thm1, params: vec![u1], ty: ty1 }, value: val1 })
+        .and_then(|()| p1.flush())
+        .unwrap();
+    let s1 = p1.commit_module_artifact(cp1, &m1, Provenance::Source).unwrap();
+
+    // M2 declares `Shared.thm` with universe param `Str(Str(Root, "a "), " b")` (same display `«a ».« b»`, different structure!).
+    let mut p2 = input();
+    import(&mut p2, &base, &s_base);
+    let m2 = module(3, "M2", &over_base);
+    let cp2 = begin(&mut p2, &m2);
+    let pre2 = p2.env.str_name(0, "a ");
+    let u2 = p2.env.str_name(pre2, " b");
+    assert_eq!(p1.env.names()[u1 as usize], p2.env.names()[u2 as usize]);
+    let claim2 = p2.env.name("Claim");
+    let proof2 = p2.env.name("proof");
+    let thm2 = p2.env.name("Shared.thm");
+    let ty2 = p2.t.constant(claim2, &[]);
+    let val2 = p2.t.constant(proof2, &[]);
+    p2.declare(Declaration::Theorem { signature: Signature { name: thm2, params: vec![u2], ty: ty2 }, value: val2 })
+        .and_then(|()| p2.flush())
+        .unwrap();
+    let s2 = p2.commit_module_artifact(cp2, &m2, Provenance::Source).unwrap();
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-struct-name-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pb = write_temp_section(&dir, "base.ksec", &s_base.bytes);
+    let p1f = write_temp_section(&dir, "m1.ksec", &s1.bytes);
+    let p2f = write_temp_section(&dir, "m2.ksec", &s2.bytes);
+    let idx_path = dir.join("kernel.index");
+    let d_base = [(1, s_base.hash)];
+    let specs = [
+        LazySectionSpec { index: 1, name: "Base", direct: &[], hash: s_base.hash, path: &pb, offset: 0, len: s_base.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "M1", direct: &d_base, hash: s1.hash, path: &p1f, offset: 0, len: s1.bytes.len() as u64 },
+        LazySectionSpec { index: 3, name: "M2", direct: &d_base, hash: s2.hash, path: &p2f, offset: 0, len: s2.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &[(1, s_base.hash), (2, s1.hash), (3, s2.hash)], TOOLCHAIN).unwrap();
+    assert_eq!(index.repeated_owners().len(), 1, "structurally different params must not be marked subsumable");
+    assert_eq!(index.repeated_owners()[0].0.as_ref(), "Shared.thm");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

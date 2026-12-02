@@ -381,17 +381,39 @@ fn read_decl_payload(reader: &mut Reader<'_>, extract: bool) -> KernelResult<Opt
     }
 }
 
+fn hash_str_name(prefix: &Digest, part: &str) -> Digest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"N1");
+    hasher.update(prefix);
+    hasher.update(&(part.len() as u32).to_le_bytes());
+    hasher.update(part.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn hash_num_name(prefix: &Digest, num: &BigUint) -> Digest {
+    let bytes = num.to_bytes_le();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"N2");
+    hasher.update(prefix);
+    hasher.update(&(bytes.len() as u32).to_le_bytes());
+    hasher.update(&bytes);
+    *hasher.finalize().as_bytes()
+}
+
 /// For a module declaring at least one repeated display name, compute canonical theorem signature hashes
-/// `(params, structural_ty)` for each of its repeated declarations. Returns `None` for any declaration that is not
-/// a `Group::Single` theorem or whose type references another repeated display name (conservatively keeping it eager).
+/// `(decl_struct_hash, params, structural_ty)` for each of its repeated declarations. Returns `None` for any
+/// declaration that is not a `Group::Single` theorem or whose type references another repeated display name
+/// (conservatively keeping it eager).
+#[allow(clippy::too_many_arguments)]
 fn scan_repeated_theorems(
     spec: &LazySectionSpec<'_>,
     pos: usize,
     repeated_ids: &FxHashSet<u32>,
     resolved_decls: &[Vec<u32>],
+    resolved_decl_sids: &[Vec<u32>],
     resolved_names: &[Vec<u32>],
     resolved_ref_positions: &[Vec<usize>],
-    strings: &[String],
+    struct_hashes: &[Digest],
 ) -> KernelResult<Vec<(u32, Option<Digest>)>> {
     let len = usize::try_from(spec.len).map_err(|_| "kernel section length overflow")?;
     let mut bytes = vec![0u8; len];
@@ -490,14 +512,14 @@ fn scan_repeated_theorems(
     }
 
     let ref_positions = &resolved_ref_positions[pos];
-    let resolve_name_str = |row: Row| -> Option<&str> {
-        let id = if row.slot == SELF_SLOT {
+    let resolve_name_hash = |row: Row| -> Option<Digest> {
+        let sid = if row.slot == SELF_SLOT {
             *resolved_names[pos].get(row.index as usize)?
         } else {
             let rp = *ref_positions.get(row.slot as usize)?;
             *resolved_names[rp].get(row.index as usize)?
         };
-        strings.get(id as usize).map(String::as_str)
+        struct_hashes.get(sid as usize).copied()
     };
     let resolve_unique_decl = |row: Row| -> Option<(u32, u32)> {
         let target_pos = if row.slot == SELF_SLOT {
@@ -518,11 +540,10 @@ fn scan_repeated_theorems(
     for lv in &levels {
         let h = match *lv {
             RawLevel::Zero => Some(*blake3::hash(b"L0").as_bytes()),
-            RawLevel::Param(nr) => resolve_name_str(nr).map(|s| {
+            RawLevel::Param(nr) => resolve_name_hash(nr).map(|nh| {
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(b"L1");
-                hasher.update(&(s.len() as u32).to_le_bytes());
-                hasher.update(s.as_bytes());
+                hasher.update(&nh);
                 *hasher.finalize().as_bytes()
             }),
             RawLevel::Succ(r) => (r.slot == SELF_SLOT)
@@ -667,13 +688,15 @@ fn scan_repeated_theorems(
                     return None;
                 }
                 let ty_hash = term_hashes.get(ty_row.index as usize).copied().flatten()?;
+                let decl_sid = *resolved_decl_sids[pos].get(i)?;
+                let decl_hash = *struct_hashes.get(decl_sid as usize)?;
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(b"THM");
+                hasher.update(&decl_hash);
                 hasher.update(&(params.len() as u32).to_le_bytes());
                 for p in params {
-                    let ps = resolve_name_str(p)?;
-                    hasher.update(&(ps.len() as u32).to_le_bytes());
-                    hasher.update(ps.as_bytes());
+                    let ph = resolve_name_hash(p)?;
+                    hasher.update(&ph);
                 }
                 hasher.update(&ty_hash);
                 Some(*hasher.finalize().as_bytes())
@@ -737,8 +760,13 @@ pub fn build_index(
     });
     scan_result.map_err(io::Error::other)?;
 
-    // Sequential topological verification of closures and resolution of display names.
+    // Sequential topological verification of closures and resolution of structural & display names.
     let mut closures: Vec<Vec<u64>> = Vec::with_capacity(specs.len());
+    let root_hash = *blake3::hash(b"N0").as_bytes();
+    let mut struct_hashes: Vec<Digest> = vec![root_hash];
+    let mut struct_ids: FxHashMap<Digest, u32> = FxHashMap::default();
+    struct_ids.insert(root_hash, 0);
+    let mut struct_disp: Vec<u32> = vec![0];
     let mut strings: Vec<String> = vec![String::new()]; // 0 = anonymous root
     let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
     string_ids.insert(String::new(), 0);
@@ -746,6 +774,7 @@ pub fn build_index(
     let mut resolved_refs: Vec<Vec<u32>> = Vec::with_capacity(specs.len());
     let mut resolved_ref_positions: Vec<Vec<usize>> = Vec::with_capacity(specs.len());
     let mut resolved_decls: Vec<Vec<u32>> = Vec::with_capacity(specs.len());
+    let mut resolved_decl_sids: Vec<Vec<u32>> = Vec::with_capacity(specs.len());
     let mut provenances: Vec<Provenance> = Vec::with_capacity(specs.len());
 
     for (pos, (spec, sm_opt)) in specs.iter().zip(scanned.into_iter()).enumerate() {
@@ -804,7 +833,7 @@ pub fn build_index(
             ref_indices.push(specs[rpos].index);
         }
 
-        // Resolve name table rows to global display-string IDs.
+        // Resolve name table rows to structural name IDs (and cached display-string IDs).
         let mut local_names = Vec::with_capacity(sm.names.len());
         let resolve_row = |row: Row, local: &[u32], ref_positions: &[usize], resolved_names: &[Vec<u32>]| -> io::Result<u32> {
             let id = if row.slot == SELF_SLOT {
@@ -817,50 +846,76 @@ pub fn build_index(
             id.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{}: name row out of bounds", spec.name)))
         };
         for raw in &sm.names {
-            let id = match raw {
+            let sid = match raw {
                 RawName::Root => 0,
                 RawName::Str(prefix_row, part) => {
-                    let pre_id = resolve_row(*prefix_row, &local_names, &ref_positions, &resolved_names)?;
-                    let pre = if pre_id == 0 { None } else { Some(strings[pre_id as usize].as_str()) };
-                    let disp = Environment::format_str_part(pre, part);
-                    if let Some(&existing) = string_ids.get(&disp) {
+                    let pre_sid = resolve_row(*prefix_row, &local_names, &ref_positions, &resolved_names)?;
+                    let h = hash_str_name(&struct_hashes[pre_sid as usize], part);
+                    if let Some(&existing) = struct_ids.get(&h) {
                         existing
                     } else {
-                        let new_id = u32::try_from(strings.len())
-                            .map_err(|_| io::Error::other("lazy kernel index string count overflow"))?;
-                        strings.push(disp.clone());
-                        string_ids.insert(disp, new_id);
-                        new_id
+                        let pre_disp_id = struct_disp[pre_sid as usize];
+                        let pre = if pre_disp_id == 0 { None } else { Some(strings[pre_disp_id as usize].as_str()) };
+                        let disp = Environment::format_str_part(pre, part);
+                        let disp_id = if let Some(&existing) = string_ids.get(&disp) {
+                            existing
+                        } else {
+                            let new_id = u32::try_from(strings.len())
+                                .map_err(|_| io::Error::other("lazy kernel index string count overflow"))?;
+                            strings.push(disp.clone());
+                            string_ids.insert(disp, new_id);
+                            new_id
+                        };
+                        let new_sid = u32::try_from(struct_hashes.len())
+                            .map_err(|_| io::Error::other("lazy kernel index name count overflow"))?;
+                        struct_hashes.push(h);
+                        struct_disp.push(disp_id);
+                        struct_ids.insert(h, new_sid);
+                        new_sid
                     }
                 }
                 RawName::Num(prefix_row, num) => {
-                    let pre_id = resolve_row(*prefix_row, &local_names, &ref_positions, &resolved_names)?;
-                    let pre = if pre_id == 0 { None } else { Some(strings[pre_id as usize].as_str()) };
-                    let disp = Environment::format_num_part(pre, num);
-                    if let Some(&existing) = string_ids.get(&disp) {
+                    let pre_sid = resolve_row(*prefix_row, &local_names, &ref_positions, &resolved_names)?;
+                    let h = hash_num_name(&struct_hashes[pre_sid as usize], num);
+                    if let Some(&existing) = struct_ids.get(&h) {
                         existing
                     } else {
-                        let new_id = u32::try_from(strings.len())
-                            .map_err(|_| io::Error::other("lazy kernel index string count overflow"))?;
-                        strings.push(disp.clone());
-                        string_ids.insert(disp, new_id);
-                        new_id
+                        let pre_disp_id = struct_disp[pre_sid as usize];
+                        let pre = if pre_disp_id == 0 { None } else { Some(strings[pre_disp_id as usize].as_str()) };
+                        let disp = Environment::format_num_part(pre, num);
+                        let disp_id = if let Some(&existing) = string_ids.get(&disp) {
+                            existing
+                        } else {
+                            let new_id = u32::try_from(strings.len())
+                                .map_err(|_| io::Error::other("lazy kernel index string count overflow"))?;
+                            strings.push(disp.clone());
+                            string_ids.insert(disp, new_id);
+                            new_id
+                        };
+                        let new_sid = u32::try_from(struct_hashes.len())
+                            .map_err(|_| io::Error::other("lazy kernel index name count overflow"))?;
+                        struct_hashes.push(h);
+                        struct_disp.push(disp_id);
+                        struct_ids.insert(h, new_sid);
+                        new_sid
                     }
                 }
             };
-            local_names.push(id);
+            local_names.push(sid);
         }
 
         let mut decl_ids = Vec::with_capacity(sm.decl_rows.len());
+        let mut decl_sids = Vec::with_capacity(sm.decl_rows.len());
         for &drow in &sm.decl_rows {
-            let id = resolve_row(drow, &local_names, &ref_positions, &resolved_names)?;
-            if id == 0 {
+            let sid = resolve_row(drow, &local_names, &ref_positions, &resolved_names)?;
+            if sid == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("{}: anonymous declaration display name", spec.name),
                 ));
             }
-            decl_ids.push(id);
+            decl_sids.push(sid);
+            decl_ids.push(struct_disp[sid as usize]);
         }
 
         closures.push(closure);
@@ -869,6 +924,7 @@ pub fn build_index(
         resolved_refs.push(ref_indices);
         resolved_ref_positions.push(ref_positions);
         resolved_decls.push(decl_ids);
+        resolved_decl_sids.push(decl_sids);
     }
 
     // Identify repeated display names and prove which ones are unconditionally subsumable
@@ -903,9 +959,10 @@ pub fn build_index(
             {
                 let repeated_raw_ids = &repeated_raw_ids;
                 let resolved_decls = &resolved_decls;
+                let resolved_decl_sids = &resolved_decl_sids;
                 let resolved_names = &resolved_names;
                 let resolved_ref_positions = &resolved_ref_positions;
-                let strings = &strings;
+                let struct_hashes = &struct_hashes;
                 handles.push(scope.spawn(move || -> std::result::Result<(), String> {
                     for (&pos, slot) in pos_chunk.iter().zip(out_chunk.iter_mut()) {
                         *slot = scan_repeated_theorems(
@@ -913,9 +970,10 @@ pub fn build_index(
                             pos,
                             repeated_raw_ids,
                             resolved_decls,
+                            resolved_decl_sids,
                             resolved_names,
                             resolved_ref_positions,
-                            strings,
+                            struct_hashes,
                         )
                         .map_err(|e| e.to_string())?;
                     }
@@ -966,7 +1024,17 @@ pub fn build_index(
         .filter_map(|raw| remap.get(&raw).copied())
         .collect();
     subsumable_ids.sort_unstable();
-    drop((strings, string_ids, resolved_names, resolved_ref_positions, closures));
+    drop((
+        strings,
+        string_ids,
+        struct_hashes,
+        struct_ids,
+        struct_disp,
+        resolved_names,
+        resolved_decl_sids,
+        resolved_ref_positions,
+        closures,
+    ));
 
     // Write `kernel.index` atomically.
     let mut temp = destination.as_os_str().to_os_string();
