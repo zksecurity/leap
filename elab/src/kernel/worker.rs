@@ -1725,7 +1725,7 @@ fn requests_with_lazy(
                     return Err("an import root is entered once, in a kernel of its own".into());
                 }
                 let prep = if let Some(lazy_state) = lazy.as_ref() {
-                    ensure_module_entry_replayed(kernel, lazy_state, &imports, &partial_axioms)
+                    ensure_module_entry_replayed(kernel, lazy_state, &imports)
                 } else {
                     Ok(())
                 };
@@ -1736,7 +1736,7 @@ fn requests_with_lazy(
             Request::BeginModule(m) => {
                 let prep = if let Some(lazy_state) = lazy.as_ref() {
                     let direct: Vec<u32> = m.imports.iter().map(|&(idx, _)| idx).collect();
-                    ensure_module_entry_replayed(kernel, lazy_state, &direct, &m.partial_axioms)
+                    ensure_module_entry_replayed(kernel, lazy_state, &direct)
                 } else {
                     Ok(())
                 };
@@ -2343,11 +2343,6 @@ fn ensure_module_replayed(
             }
         }
     }
-    for &(owner, _) in &m.partial_axioms {
-        if owner != mod_idx && !kernel.input.is_artifact_materialized(owner) {
-            ensure_module_replayed(kernel, lazy, owner, visiting)?;
-        }
-    }
     let bytes = read_section_bytes(at)?;
     m.with_kernel(&mut kernel.input, |input, module| {
         input.replay_deferred_artifact(module, &bytes, at.hash)
@@ -2376,24 +2371,21 @@ fn ensure_name_replayed(kernel: &mut Kernel, lazy: &LazyState, display: &str) ->
     Ok(())
 }
 
-/// Before entering a module or root view over `direct_imports`, materialize all in-closure protected/builtin owners,
-/// every owner of `partial_axioms`, and every repeated display name with two or more owners in the closure (so
-/// import-clash and subsumption checks run).
+/// Before entering a module or root view over `direct_imports`, materialize all in-closure protected/builtin owners
+/// and every repeated display name with two or more owners in the closure (so import-clash and subsumption checks
+/// run). Active `partial_axioms` for deferred owners are applied lazily by the kernel if and when those owners replay.
 fn ensure_module_entry_replayed(
     kernel: &mut Kernel,
     lazy: &LazyState,
     direct_imports: &[u32],
-    partial_axioms: &[(u32, WireName)],
 ) -> Result<(), String> {
     let mut visiting = FxHashSet::default();
-    for &(owner, _) in partial_axioms {
-        if !kernel.input.is_artifact_materialized(owner) && lazy.sections.contains_key(&owner) {
-            ensure_module_replayed(kernel, lazy, owner, &mut visiting)?;
-        }
-    }
+    let mut builtin_replayed = 0usize;
+    let mut repeated_replayed = 0usize;
     for &b in lazy.index.builtin_owners() {
         if !kernel.input.is_artifact_materialized(b) && kernel.input.any_imports(direct_imports, b) {
             ensure_module_replayed(kernel, lazy, b, &mut visiting)?;
+            builtin_replayed += 1;
         }
     }
     for (_, owners) in lazy.index.repeated_owners() {
@@ -2414,9 +2406,15 @@ fn ensure_module_entry_replayed(
                     && kernel.input.any_imports(direct_imports, owner)
                 {
                     ensure_module_replayed(kernel, lazy, owner, &mut visiting)?;
+                    repeated_replayed += 1;
                 }
             }
         }
+    }
+    if std::env::var_os("LEAP_LOG_STARTUP").is_some() && (builtin_replayed > 0 || repeated_replayed > 0) {
+        eprintln!(
+            "  kernel.lazy_entry: builtin_replayed={builtin_replayed} repeated_replayed={repeated_replayed}"
+        );
     }
     Ok(())
 }
@@ -2534,7 +2532,7 @@ fn import_section_with_lazy(
     let bytes = read_section_bytes(at)?;
     if let Some(lazy_state) = lazy {
         let direct: Vec<u32> = module.imports.iter().map(|&(idx, _)| idx).collect();
-        ensure_module_entry_replayed(kernel, lazy_state, &direct, &module.partial_axioms)?;
+        ensure_module_entry_replayed(kernel, lazy_state, &direct)?;
         let refs = leap_kernel::parse::artifact::section_references(&bytes).map_err(|e| e.to_string())?;
         let mut visiting = FxHashSet::default();
         for ref_name in refs {
