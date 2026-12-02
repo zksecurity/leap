@@ -459,6 +459,47 @@ impl Environment {
     pub fn num_name(&mut self, pre: Name, num: BigUint) -> Name {
         self.intern_name(NameKey::Num(pre, num))
     }
+    /// Format a display name from an optional parent display name and a string component,
+    /// matching [`Environment::str_name`].
+    pub fn format_str_part(prefix: Option<&str>, part: &str) -> String {
+        let mut out = String::new();
+        if let Some(pre) = prefix {
+            out.push_str(pre);
+            out.push('.');
+        }
+        if needs_escape(part) {
+            out.push('«');
+            out.push_str(part);
+            out.push('»');
+        } else {
+            out.push_str(part);
+        }
+        out
+    }
+    /// Format a display name from an optional parent display name and a `u64` numeric component,
+    /// matching [`Environment::num_name`].
+    pub fn format_num_u64(prefix: Option<&str>, num: u64) -> String {
+        let mut out = String::new();
+        if let Some(pre) = prefix {
+            out.push_str(pre);
+            out.push('.');
+        }
+        out.push('#');
+        push_decimal(&mut out, num);
+        out
+    }
+    /// Format a display name from an optional parent display name and a numeric component,
+    /// matching [`Environment::num_name`].
+    pub(crate) fn format_num_part(prefix: Option<&str>, num: &BigUint) -> String {
+        let mut out = String::new();
+        if let Some(pre) = prefix {
+            out.push_str(pre);
+            out.push('.');
+        }
+        out.push('#');
+        push_big_decimal(&mut out, num);
+        out
+    }
     /// The structural form of `n`: its prefix and last component.
     pub fn name_key(&self, n: Name) -> &NameKey {
         &self.name_keys[n as usize]

@@ -2758,3 +2758,207 @@ fn concurrent_thaws_commit_what_separate_loads_commit() {
         assert_eq!((bytes, hash), (expected.bytes, expected.hash), "module {i}");
     }
 }
+
+fn write_temp_section(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Verified lazy bootstrap replays only materialized modules on demand and commits a bit-for-bit
+/// identical `Section::Kernel` to eager `write_bootstrap` / `load_bootstrap_mapped`.
+#[test]
+fn lazy_bootstrap_replays_on_demand_and_commits_identical_section() {
+    use crate::snapshot::{load_bootstrap_mapped, write_bootstrap};
+    let (f, d, e) = epoch_sections();
+    let (installer, sections) = epoch_installer(&f, &d, &e);
+    let over_e = [Import { module: 3, hash: e.hash }];
+    let checked = module(4, "Checked", &over_e);
+
+    let file = BootstrapImageFile::new();
+    write_bootstrap(&installer, &file.0, &sections, TOOLCHAIN).unwrap();
+    let mut eager = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let expected = holds_alias(&mut eager, &checked, "AliasLazy");
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-kernel-basic-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pf = write_temp_section(&dir, "f.ksec", &f.bytes);
+    let pd = write_temp_section(&dir, "d.ksec", &d.bytes);
+    let pe = write_temp_section(&dir, "e.ksec", &e.bytes);
+    let idx_path = dir.join("kernel.index");
+    let direct_d = [(1, f.hash), (1, f.hash)];
+    let direct_e = [(2, d.hash)];
+    let specs = [
+        LazySectionSpec { index: 1, name: "Foundation", direct: &[], hash: f.hash, path: &pf, offset: 0, len: f.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "Dependent", direct: &direct_d, hash: d.hash, path: &pd, offset: 0, len: d.bytes.len() as u64 },
+        LazySectionSpec { index: 3, name: "Holder", direct: &direct_e, hash: e.hash, path: &pe, offset: 0, len: e.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &sections, TOOLCHAIN).unwrap();
+    assert_eq!(index.owners("Alias"), &[2]);
+    assert_eq!(index.referenced(2), &[1]);
+    assert_eq!(index.referenced(3), &[2]);
+
+    let mut lazy = Input::load_lazy_bootstrap(&index, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    assert!(!lazy.is_artifact_materialized(1));
+    assert!(!lazy.is_artifact_materialized(2));
+    assert!(!lazy.is_artifact_materialized(3));
+
+    lazy.name_native_module(checked.index, checked.name).unwrap();
+    let cp = lazy.begin_module_artifact(&checked).unwrap();
+    // Replay ONLY `Foundation` and `Dependent` while `Checked`'s view is active; `Holder` stays deferred!
+    let mf = module(1, "Foundation", &[]);
+    let over_f = [Import { module: 1, hash: f.hash }; 2];
+    let md = module(2, "Dependent", &over_f);
+    lazy.replay_deferred_artifact(&mf, &f.bytes, f.hash).unwrap();
+    lazy.replay_deferred_artifact(&md, &d.bytes, d.hash).unwrap();
+    assert!(lazy.is_artifact_materialized(1));
+    assert!(lazy.is_artifact_materialized(2));
+    assert!(!lazy.is_artifact_materialized(3));
+
+    let alias = lazy.env.name("Alias");
+    let alias = lazy.visible_constant(alias);
+    let ty = lazy.t.constant(alias, &[]);
+    axiom(&mut lazy, "AliasLazy", ty);
+    let actual = lazy.commit_module_artifact(cp, &checked, Provenance::Source).unwrap();
+    assert_eq!((&actual.bytes, actual.hash), (&expected.bytes, expected.hash));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Writing and mapping a restaged bootstrap image preserves `InstalledRows::Deferred` for modules
+/// that have not yet been materialized, allowing them to replay on demand after reload.
+#[test]
+fn lazy_bootstrap_restage_round_trip_preserves_deferred_modules() {
+    use crate::snapshot::{load_bootstrap_mapped, write_bootstrap};
+    let (f, d, e) = epoch_sections();
+    let (installer, sections) = epoch_installer(&f, &d, &e);
+    let over_e = [Import { module: 3, hash: e.hash }];
+    let checked = module(4, "Checked", &over_e);
+
+    let eager_file = BootstrapImageFile::new();
+    write_bootstrap(&installer, &eager_file.0, &sections, TOOLCHAIN).unwrap();
+    let mut eager = load_bootstrap_mapped(eager_file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    let expected = holds_alias(&mut eager, &checked, "AliasRestaged");
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-kernel-restage-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pf = write_temp_section(&dir, "f.ksec", &f.bytes);
+    let pd = write_temp_section(&dir, "d.ksec", &d.bytes);
+    let pe = write_temp_section(&dir, "e.ksec", &e.bytes);
+    let idx_path = dir.join("kernel.index");
+    let direct_d = [(1, f.hash), (1, f.hash)];
+    let direct_e = [(2, d.hash)];
+    let specs = [
+        LazySectionSpec { index: 1, name: "Foundation", direct: &[], hash: f.hash, path: &pf, offset: 0, len: f.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "Dependent", direct: &direct_d, hash: d.hash, path: &pd, offset: 0, len: d.bytes.len() as u64 },
+        LazySectionSpec { index: 3, name: "Holder", direct: &direct_e, hash: e.hash, path: &pe, offset: 0, len: e.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &sections, TOOLCHAIN).unwrap();
+
+    let mut lazy = Input::load_lazy_bootstrap(&index, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    // Materialize only Foundation before restaging.
+    let mf = module(1, "Foundation", &[]);
+    lazy.replay_deferred_artifact(&mf, &f.bytes, f.hash).unwrap();
+    assert!(lazy.is_artifact_materialized(1));
+    assert!(!lazy.is_artifact_materialized(2));
+    assert!(!lazy.is_artifact_materialized(3));
+
+    let restage_file = BootstrapImageFile::new();
+    write_bootstrap(&lazy, &restage_file.0, &sections, TOOLCHAIN).unwrap();
+    let mut reloaded = load_bootstrap_mapped(restage_file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    assert!(reloaded.is_artifact_materialized(1));
+    assert!(!reloaded.is_artifact_materialized(2));
+    assert!(!reloaded.is_artifact_materialized(3));
+
+    // Materialize Dependent on demand after reload and commit Checked.
+    let over_f = [Import { module: 1, hash: f.hash }; 2];
+    let md = module(2, "Dependent", &over_f);
+    reloaded.replay_deferred_artifact(&md, &d.bytes, d.hash).unwrap();
+    let actual = holds_alias(&mut reloaded, &checked, "AliasRestaged");
+    assert_eq!((&actual.bytes, actual.hash), (&expected.bytes, expected.hash));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Active-view `partial_axioms` are deferred until their owner materializes, applied upon replay,
+/// rolled back cleanly with nested checkpoints, and restored on module commit.
+#[test]
+fn lazy_bootstrap_reapplies_partial_axioms_and_handles_nested_rollback() {
+    let mut producer = input();
+    let m1 = module(1, "PartialMod", &[]);
+    let cp1 = begin(&mut producer, &m1);
+    let prop = producer.t.node(Node::Sort(0));
+    let p_name = producer.env.name("partFn");
+    let p_self = producer.t.constant(p_name, &[]);
+    producer
+        .declare(Declaration::MutualPartial(vec![Definition {
+            signature: Signature { name: p_name, params: vec![], ty: prop },
+            value: p_self,
+            hints: Hints::Opaque,
+            unsafe_: false,
+        }]))
+        .and_then(|()| producer.flush())
+        .unwrap();
+    let s1 = producer.commit_module_artifact(cp1, &m1, Provenance::Source).unwrap();
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-kernel-partial-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p1 = write_temp_section(&dir, "p1.ksec", &s1.bytes);
+    let idx_path = dir.join("kernel.index");
+    let specs = [LazySectionSpec {
+        index: 1,
+        name: "PartialMod",
+        direct: &[],
+        hash: s1.hash,
+        path: &p1,
+        offset: 0,
+        len: s1.bytes.len() as u64,
+    }];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &[(1, s1.hash)], TOOLCHAIN).unwrap();
+
+    let mut lazy = Input::load_lazy_bootstrap(&index, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
+    lazy.name_native_module(2, "Consumer").unwrap();
+    let p_in_lazy = lazy.env.name("partFn");
+    let over_1 = [Import { module: 1, hash: s1.hash }];
+    let partial_axioms = [(1, p_in_lazy)];
+    let m2 = Module {
+        index: 2,
+        name: "Consumer",
+        toolchain: TOOLCHAIN,
+        imports: &over_1,
+        partial_axioms: &partial_axioms,
+    };
+    let cp2 = lazy.begin_module_artifact(&m2).unwrap();
+    assert!(!lazy.is_artifact_materialized(1));
+
+    // Replay inside a nested checkpoint: partial axiom takes effect, then nested rollback reverts it.
+    let nested = lazy.checkpoint().unwrap();
+    lazy.replay_deferred_artifact(&m1, &s1.bytes, s1.hash).unwrap();
+    assert!(lazy.is_artifact_materialized(1));
+    let masked = lazy.env.get(p_in_lazy).unwrap();
+    assert!(matches!(masked.kind, Kind::Axiom) && masked.unsafe_ && !masked.partial);
+    lazy.rollback(nested).unwrap();
+    assert!(!lazy.is_artifact_materialized(1));
+
+    // Replay again for real, verify masked as unsafe axiom, commit, and verify restored as partial definition.
+    lazy.replay_deferred_artifact(&m1, &s1.bytes, s1.hash).unwrap();
+    let masked = lazy.env.get(p_in_lazy).unwrap();
+    assert!(matches!(masked.kind, Kind::Axiom) && masked.unsafe_ && !masked.partial);
+    let _s2 = lazy.commit_module_artifact(cp2, &m2, Provenance::Source).unwrap();
+    let restored = lazy.env.get(p_in_lazy).unwrap();
+    assert!(restored.partial && !restored.unsafe_);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -50,13 +50,16 @@ fn position(text: &str) -> Option<usize> {
     SPELLINGS.binary_search(&text).ok()
 }
 
+/// Whether the kernel recognizes a declaration spelled `text` by its spelling.
+pub(crate) fn is_protected_name(text: &str) -> bool {
+    crate::builtins::fixed_artifact_name(text) || position(text).is_some()
+}
+
 /// Whether the kernel recognizes a declaration of name `n` by its spelling, so that an import root's input never
 /// declares it at its exact key: a spelling a context resolves ([`SPELLINGS`]) or a name an artifact cannot relocate
 /// ([`crate::builtins::fixed_artifact_name`]: the reserved shapes and quotients, literal support, the named reductions).
 pub(crate) fn is_protected(env: &Environment, n: Name) -> bool {
-    env.names().try_get(n as usize).is_some_and(|text| {
-        crate::builtins::fixed_artifact_name(text.as_ref()) || position(text.as_ref()).is_some()
-    })
+    env.names().try_get(n as usize).is_some_and(|text| is_protected_name(text.as_ref()))
 }
 
 /// Whether installing declaration `n` can change how a spelling resolves: it is spelled as one. A spelling resolves

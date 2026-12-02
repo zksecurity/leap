@@ -67,9 +67,21 @@ pub(crate) struct ModuleViews {
     minted: Map<Name, Name>,
     /// Full declarations of the current view's imported partial axioms.
     partial_definitions: Vec<Arc<Decl>>,
+    /// Requested partial axioms for the current view (re-applied when a deferred owner materializes).
+    active_partial_axioms: Vec<(u32, Name)>,
     generation: u64,
     /// Whether an export name record had the component [`COPY`].
     read_copy_component: bool,
+}
+
+/// Saved state of an active module view while a deferred dependency artifact replays.
+pub(in crate::parse) struct SuspendedView {
+    current: u32,
+    next_row: u32,
+    direct_imports: Vec<u32>,
+    installed_blocks: Vec<Vec<Name>>,
+    minted: Map<Name, Name>,
+    active_partial_axioms: Vec<(u32, Name)>,
 }
 
 /// Where the views stand at a checkpoint.
@@ -148,6 +160,7 @@ impl ModuleViews {
             self.next_row = 0;
             self.direct_imports.clear();
             self.installed_blocks.clear();
+            self.active_partial_axioms.clear();
             self.clear_view();
         }
     }
@@ -171,6 +184,10 @@ impl ModuleViews {
         if self.current.is_none() {
             self.direct_imports.clear();
             self.partial_definitions.clear();
+            self.active_partial_axioms.clear();
+        } else {
+            // A nested rollback may have rolled back a deferred artifact replay whose partial definition was masked.
+            self.partial_definitions.retain(|d| env.decls().contains_key(&d.name));
         }
         self.clear_view();
         if self.current.is_some() {
@@ -232,6 +249,9 @@ impl ModuleViews {
             if owner == current || !self.includes(current, owner) {
                 return Err("partial axiom owner is outside the module's imports".into());
             }
+            if self.artifacts.get(&module).is_some_and(|a| a.is_deferred()) {
+                continue;
+            }
             let n = if let Some(copies) = self.copies.get(&display) {
                 let mut found = None;
                 let mut ci = 0;
@@ -263,7 +283,9 @@ impl ModuleViews {
     }
     fn restore_partial_definitions(&mut self, env: &mut Environment) {
         for d in self.partial_definitions.drain(..) {
-            env.replace_view_declaration(d);
+            if env.decls().contains_key(&d.name) {
+                env.replace_view_declaration(d);
+            }
         }
     }
     fn includes(&self, current: u32, owner: u32) -> bool {
@@ -652,10 +674,13 @@ impl Input {
         }
         let ordinal = self.views.add_module(module, name, imports)?;
         self.views.current = Some(ordinal);
+        self.views.active_partial_axioms.clear();
+        self.views.active_partial_axioms.extend_from_slice(partial_axioms);
         let selected = self.views.select_partial_axioms(&mut self.env, partial_axioms)
             .and_then(|()| self.views.select_all(&self.t, &self.env));
         if let Err(error) = selected {
             self.views.restore_partial_definitions(&mut self.env);
+            self.views.active_partial_axioms.clear();
             self.views.current = None;
             self.views.remove_last_module(module);
             return Err(error);
@@ -677,6 +702,74 @@ impl Input {
             self.views.restore_partial_definitions(&mut self.env);
             self.clear_checking_stores();
         }
+    }
+    /// Whether `module` (a caller module index) lies in the currently entered module's import closure.
+    pub fn current_module_imports(&self, module: u32) -> bool {
+        let Some(current) = self.views.current else { return false };
+        self.views.modules.get(&module).is_some_and(|&owner| self.views.includes(current, owner))
+    }
+    /// Whether any module in `direct` (caller module indices) transitively imports `dep` (caller module index).
+    pub fn any_imports(&self, direct: &[u32], dep: u32) -> bool {
+        let Some(&dep_ord) = self.views.modules.get(&dep) else { return false };
+        direct.iter().any(|m| {
+            self.views.modules.get(m).is_some_and(|&ord| self.views.includes(ord, dep_ord))
+        })
+    }
+    pub(in crate::parse) fn suspend_active_view(&mut self) -> Option<SuspendedView> {
+        let current = self.views.current?;
+        if !self.views.partial_definitions.is_empty() {
+            self.views.restore_partial_definitions(&mut self.env);
+        }
+        let saved = SuspendedView {
+            current,
+            next_row: self.views.next_row,
+            direct_imports: std::mem::take(&mut self.views.direct_imports),
+            installed_blocks: std::mem::take(&mut self.views.installed_blocks),
+            minted: std::mem::take(&mut self.views.minted),
+            active_partial_axioms: std::mem::take(&mut self.views.active_partial_axioms),
+        };
+        self.views.current = None;
+        self.views.next_row = 0;
+        self.views.clear_view();
+        Some(saved)
+    }
+    pub(in crate::parse) fn enter_deferred_replay_view(&mut self, module: u32, partial_axioms: &[(u32, Name)]) -> Result<()> {
+        let &ordinal = self.views.modules.get(&module).ok_or("deferred artifact module is not registered")?;
+        self.views.current = Some(ordinal);
+        self.views.next_row = 0;
+        self.views.installed_blocks.clear();
+        self.views.clear_view();
+        self.views.select_partial_axioms(&mut self.env, partial_axioms)?;
+        self.views.select_all(&self.t, &self.env)
+    }
+    pub(in crate::parse) fn leave_deferred_replay_view(&mut self) {
+        if !self.views.partial_definitions.is_empty() {
+            self.views.restore_partial_definitions(&mut self.env);
+        }
+        self.views.current = None;
+        self.views.next_row = 0;
+        self.views.installed_blocks.clear();
+        self.views.clear_view();
+    }
+    pub(in crate::parse) fn resume_active_view(&mut self, saved: SuspendedView) -> Result<()> {
+        self.views.current = Some(saved.current);
+        self.views.next_row = saved.next_row;
+        self.views.direct_imports = saved.direct_imports;
+        self.views.installed_blocks = saved.installed_blocks;
+        self.views.active_partial_axioms = saved.active_partial_axioms;
+        let axioms = self.views.active_partial_axioms.clone();
+        self.views.select_partial_axioms(&mut self.env, &axioms)?;
+        self.views.select_all(&self.t, &self.env)?;
+        for (&copy, &display) in saved.minted.local_entries() {
+            self.views.local.insert(display, copy);
+        }
+        self.views.minted = saved.minted;
+        self.views.generation += 1;
+        if self.has_partial_axioms() {
+            self.clear_checking_stores();
+        }
+        self.clear_dependencies();
+        Ok(())
     }
     /// The current view's declaration of display name `n`: the visible copy, else `n`.
     pub fn visible_constant(&self, n: Name) -> Name {
@@ -896,7 +989,7 @@ impl Input {
         }
         Ok(())
     }
-    pub(crate) fn in_module(&self) -> bool {
+    pub fn in_module(&self) -> bool {
         self.views.current.is_some()
     }
     pub(super) fn native_module_name(&self, module: u32) -> Option<&str> {
@@ -905,7 +998,7 @@ impl Input {
     pub(super) fn native_module_index(&self, name: &str) -> Option<u32> {
         self.views.native_indices.get(name).copied()
     }
-    pub(super) fn artifact_imports(&self, module: u32, dependency: u32) -> bool {
+    pub fn artifact_imports(&self, module: u32, dependency: u32) -> bool {
         let Some(&module) = self.views.modules.get(&module) else { return false };
         let Some(&dependency) = self.views.modules.get(&dependency) else { return false };
         module != dependency && self.views.includes(module, dependency)

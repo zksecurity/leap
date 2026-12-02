@@ -113,6 +113,9 @@ pub(super) fn read_references(
         }
         let artifact = input.views.artifacts.get(&dependency)
             .ok_or("kernel artifact reference module is not installed")?;
+        if matches!(artifact.rows, super::InstalledRows::Deferred) {
+            return Err("kernel artifact reference module is not materialized".into());
+        }
         if artifact.toolchain != module.toolchain || hash != artifact.hash.as_slice() {
             return Err("kernel artifact reference import identity mismatch".into());
         }

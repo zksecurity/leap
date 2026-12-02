@@ -33,7 +33,8 @@ pub(crate) fn encode_bootstrap_registry(
         }
         writer.u32(module);
         writer.bytes.extend_from_slice(&hash);
-        writer.byte(match installed.provenance {
+        let deferred_bit = if matches!(installed.rows, InstalledRows::Deferred) { 0x80 } else { 0 };
+        writer.byte(deferred_bit | match installed.provenance {
             Provenance::Source => 0,
             Provenance::StandIn => 1,
             Provenance::StockBootstrap => 2,
@@ -61,6 +62,7 @@ pub(crate) fn encode_bootstrap_registry(
                 }
             }
             InstalledRows::Mapped(rows) => writer.bytes.extend_from_slice(rows.encoded_tables()),
+            InstalledRows::Deferred => {}
         }
     }
     Ok(writer.bytes)
@@ -111,7 +113,9 @@ pub(crate) fn decode_bootstrap_registry(
         if identities.u32()? != module || identities.bytes(32)? != hash {
             return Err("kernel bootstrap image section identity mismatch".into());
         }
-        let provenance = match identities.byte()? {
+        let raw_prov = identities.byte()?;
+        let deferred = (raw_prov & 0x80) != 0;
+        let provenance = match raw_prov & 0x7f {
             0 => Provenance::Source,
             1 => Provenance::StandIn,
             2 => Provenance::StockBootstrap,
@@ -128,6 +132,7 @@ pub(crate) fn decode_bootstrap_registry(
             hash,
             toolchain,
             provenance,
+            deferred,
         )?;
         input.views.artifacts.insert(module, Arc::new(installed));
     }
@@ -150,6 +155,7 @@ fn read_module(
     hash: Digest,
     toolchain: Digest,
     provenance: Provenance,
+    deferred: bool,
 ) -> Result<Installed> {
     let name: Arc<str> = Arc::from(reader.text()?);
     let count = reader.count(4)?;
@@ -158,6 +164,16 @@ fn read_module(
         direct.push(reader.u32()?);
     }
     let ordinal = input.restore_bootstrap_module(module, &name, &direct)?;
+    if deferred {
+        return Ok(Installed {
+            name,
+            hash,
+            toolchain,
+            provenance,
+            direct,
+            rows: InstalledRows::Deferred,
+        });
+    }
     let length = image.bootstrap().len();
     let names = table_range(reader, length, 4)?;
     let levels = table_range(reader, length, 5)?;

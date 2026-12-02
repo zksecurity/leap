@@ -388,7 +388,7 @@ fn write_nat(writer: &mut Writer, n: &BigUint) -> Result<()> {
     Ok(())
 }
 
-fn read_nat(reader: &mut Reader<'_>) -> Result<BigUint> {
+pub(super) fn read_nat(reader: &mut Reader<'_>) -> Result<BigUint> {
     let count = reader.count(4)?;
     let mut words = Vec::new();
     let mut i = 0;

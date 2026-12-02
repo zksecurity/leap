@@ -6,7 +6,7 @@ use crate::check::Result;
 mod bootstrap;
 pub(crate) use self::bootstrap::{decode_bootstrap_registry, encode_bootstrap_registry};
 
-struct Blake3;
+pub(super) struct Blake3;
 
 impl SectionHasher for Blake3 {
     fn hash(&self, bytes: &[u8]) -> Digest {
