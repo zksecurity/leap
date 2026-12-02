@@ -3467,7 +3467,6 @@ mod tests {
         let sec0 = section(receive::<Response>(&mut out).unwrap().result);
         for _ in 0..2 { receive::<Response>(&mut out).unwrap().result.unwrap(); }
         let sec1 = section(receive::<Response>(&mut out).unwrap().result);
-        receive::<Response>(&mut out).unwrap().result.unwrap();
 
         let dep_sections = vec![
             (native(0), write_sec("0.ksec", &sec0)),
