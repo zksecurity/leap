@@ -2964,3 +2964,140 @@ fn lazy_bootstrap_reapplies_partial_axioms_and_handles_nested_rollback() {
     assert!(restored.partial && !restored.unsafe_);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Repeated `Theorem` declarations with identical `(params, ty)` (even with different proof fingerprints)
+/// are proven subsumable by `build_lazy_index` and omitted from `repeated_owners` while staying in `owners`.
+#[test]
+fn lazy_index_proves_identical_repeated_theorems_subsumable() {
+    let mut p0 = input();
+    let base = module(1, "Base", &[]);
+    let cp0 = begin(&mut p0, &base);
+    let prop = p0.t.node(Node::Sort(0));
+    let claim = axiom(&mut p0, "Claim", prop);
+    let claim_ty = p0.t.constant(claim, &[]);
+    let proof_a = axiom(&mut p0, "proofA", claim_ty);
+    let proof_b = axiom(&mut p0, "proofB", claim_ty);
+    let _ = (proof_a, proof_b);
+    let s_base = p0.commit_module_artifact(cp0, &base, Provenance::Source).unwrap();
+
+    let over_base = [Import { module: 1, hash: s_base.hash }];
+
+    // M1 proves `Shared.thm : Claim` via `proofA`.
+    let mut p1 = input();
+    import(&mut p1, &base, &s_base);
+    let m1 = module(2, "M1", &over_base);
+    let cp1 = begin(&mut p1, &m1);
+    let claim1 = p1.env.name("Claim");
+    let proof1 = p1.env.name("proofA");
+    let thm1 = p1.env.name("Shared.thm");
+    let ty1 = p1.t.constant(claim1, &[]);
+    let val1 = p1.t.constant(proof1, &[]);
+    p1.declare(Declaration::Theorem { signature: Signature { name: thm1, params: vec![], ty: ty1 }, value: val1 })
+        .and_then(|()| p1.flush())
+        .unwrap();
+    let s1 = p1.commit_module_artifact(cp1, &m1, Provenance::Source).unwrap();
+
+    // M2 proves `Shared.thm : Claim` via `proofB` (different proof fingerprint, identical type).
+    let mut p2 = input();
+    import(&mut p2, &base, &s_base);
+    let m2 = module(3, "M2", &over_base);
+    let cp2 = begin(&mut p2, &m2);
+    let claim2 = p2.env.name("Claim");
+    let proof2 = p2.env.name("proofB");
+    let thm2 = p2.env.name("Shared.thm");
+    let ty2 = p2.t.constant(claim2, &[]);
+    let val2 = p2.t.constant(proof2, &[]);
+    p2.declare(Declaration::Theorem { signature: Signature { name: thm2, params: vec![], ty: ty2 }, value: val2 })
+        .and_then(|()| p2.flush())
+        .unwrap();
+    let s2 = p2.commit_module_artifact(cp2, &m2, Provenance::Source).unwrap();
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-subsumable-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pb = write_temp_section(&dir, "base.ksec", &s_base.bytes);
+    let p1f = write_temp_section(&dir, "m1.ksec", &s1.bytes);
+    let p2f = write_temp_section(&dir, "m2.ksec", &s2.bytes);
+    let idx_path = dir.join("kernel.index");
+    let d_base = [(1, s_base.hash)];
+    let specs = [
+        LazySectionSpec { index: 1, name: "Base", direct: &[], hash: s_base.hash, path: &pb, offset: 0, len: s_base.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "M1", direct: &d_base, hash: s1.hash, path: &p1f, offset: 0, len: s1.bytes.len() as u64 },
+        LazySectionSpec { index: 3, name: "M2", direct: &d_base, hash: s2.hash, path: &p2f, offset: 0, len: s2.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &[(1, s_base.hash), (2, s1.hash), (3, s2.hash)], TOOLCHAIN).unwrap();
+    assert!(index.repeated_owners().is_empty(), "identical repeated theorems must be subsumable");
+    assert_eq!(index.owners("Shared.thm"), &[2, 3]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Repeated declarations with differing types stay in `repeated_owners` so entry checks catch import clashes.
+#[test]
+fn lazy_index_keeps_conflicting_repeated_declarations_eager() {
+    let mut p0 = input();
+    let base = module(1, "Base", &[]);
+    let cp0 = begin(&mut p0, &base);
+    let prop = p0.t.node(Node::Sort(0));
+    let c1 = axiom(&mut p0, "C1", prop);
+    let c2 = axiom(&mut p0, "C2", prop);
+    let t1 = p0.t.constant(c1, &[]);
+    let t2 = p0.t.constant(c2, &[]);
+    let _ = (axiom(&mut p0, "h1", t1), axiom(&mut p0, "h2", t2));
+    let s_base = p0.commit_module_artifact(cp0, &base, Provenance::Source).unwrap();
+    let over_base = [Import { module: 1, hash: s_base.hash }];
+
+    let mut p1 = input();
+    import(&mut p1, &base, &s_base);
+    let m1 = module(2, "M1", &over_base);
+    let cp1 = begin(&mut p1, &m1);
+    let c1 = p1.env.name("C1");
+    let h1 = p1.env.name("h1");
+    let clash1 = p1.env.name("Clash.thm");
+    let ty1 = p1.t.constant(c1, &[]);
+    let val1 = p1.t.constant(h1, &[]);
+    p1.declare(Declaration::Theorem { signature: Signature { name: clash1, params: vec![], ty: ty1 }, value: val1 })
+        .and_then(|()| p1.flush())
+        .unwrap();
+    let s1 = p1.commit_module_artifact(cp1, &m1, Provenance::Source).unwrap();
+
+    let mut p2 = input();
+    import(&mut p2, &base, &s_base);
+    let m2 = module(3, "M2", &over_base);
+    let cp2 = begin(&mut p2, &m2);
+    let c2 = p2.env.name("C2");
+    let h2 = p2.env.name("h2");
+    let clash2 = p2.env.name("Clash.thm");
+    let ty2 = p2.t.constant(c2, &[]);
+    let val2 = p2.t.constant(h2, &[]);
+    p2.declare(Declaration::Theorem { signature: Signature { name: clash2, params: vec![], ty: ty2 }, value: val2 })
+        .and_then(|()| p2.flush())
+        .unwrap();
+    let s2 = p2.commit_module_artifact(cp2, &m2, Provenance::Source).unwrap();
+
+    let dir = std::env::temp_dir().join(format!(
+        "leap-lazy-clash-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pb = write_temp_section(&dir, "base.ksec", &s_base.bytes);
+    let p1f = write_temp_section(&dir, "m1.ksec", &s1.bytes);
+    let p2f = write_temp_section(&dir, "m2.ksec", &s2.bytes);
+    let idx_path = dir.join("kernel.index");
+    let d_base = [(1, s_base.hash)];
+    let specs = [
+        LazySectionSpec { index: 1, name: "Base", direct: &[], hash: s_base.hash, path: &pb, offset: 0, len: s_base.bytes.len() as u64 },
+        LazySectionSpec { index: 2, name: "M1", direct: &d_base, hash: s1.hash, path: &p1f, offset: 0, len: s1.bytes.len() as u64 },
+        LazySectionSpec { index: 3, name: "M2", direct: &d_base, hash: s2.hash, path: &p2f, offset: 0, len: s2.bytes.len() as u64 },
+    ];
+    build_lazy_index(&idx_path, &specs, TOOLCHAIN).unwrap();
+    let index = load_lazy_index(&idx_path, &[(1, s_base.hash), (2, s1.hash), (3, s2.hash)], TOOLCHAIN).unwrap();
+    assert_eq!(index.repeated_owners().len(), 1);
+    assert_eq!(index.repeated_owners()[0].0.as_ref(), "Clash.thm");
+    assert_eq!(index.repeated_owners()[0].1, vec![2, 3]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

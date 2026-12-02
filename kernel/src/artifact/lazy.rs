@@ -246,6 +246,444 @@ pub fn section_references(bytes: &[u8]) -> KernelResult<Vec<String>> {
     Ok(out)
 }
 
+enum RawLevel {
+    Zero,
+    Param(Row),
+    Succ(Row),
+    Max(Row, Row),
+    IMax(Row, Row),
+}
+
+enum RawTerm {
+    Bound(u32),
+    Sort(Row),
+    Const(Row, Vec<Row>),
+    App(Row, Row),
+    Lam(Row, Row),
+    Pi(Row, Row),
+    Let(Row, Row, Row),
+    Proj(Row, u32, Row),
+    Nat(BigUint),
+    Str(Vec<u8>),
+}
+
+/// Skip one declaration payload in `Section::Kernel` (`decls::write_decl`) or, when `extract` is true,
+/// return `Some((params, ty_row))` iff the declaration is a non-unsafe, non-partial `Kind::Opaque` theorem
+/// (`Identity::Theorem`).
+fn read_decl_payload(reader: &mut Reader<'_>, extract: bool) -> KernelResult<Option<(Vec<Row>, Row)>> {
+    let unsafe_ = reader.flag()?;
+    let partial = reader.flag()?;
+    let param_count = reader.count(8)?;
+    let mut params = if extract { Vec::with_capacity(param_count) } else { Vec::new() };
+    for _ in 0..param_count {
+        let r = reader.row()?;
+        if extract {
+            params.push(r);
+        }
+    }
+    let ty = reader.row()?;
+    let kind_tag = reader.byte()?;
+    match kind_tag {
+        0 => {} // Axiom
+        1 => {
+            // Definition
+            let _val = reader.row()?;
+            let hints = reader.byte()?;
+            if hints == 2 {
+                let _prio = reader.u32()?;
+            } else if hints > 2 {
+                return Err("invalid definition hints in kernel artifact".into());
+            }
+        }
+        2 => {} // Opaque
+        3 => {
+            // Inductive
+            let _params = reader.u32()?;
+            let _indices = reader.u32()?;
+            let ctors = reader.count(8)?;
+            for _ in 0..ctors {
+                reader.row()?;
+            }
+            let _rec = reader.flag()?;
+            let _refl = reader.flag()?;
+            let _nested = reader.u32()?;
+            let all = reader.count(8)?;
+            for _ in 0..all {
+                reader.row()?;
+            }
+            reader.row()?;
+            reader.row()?;
+        }
+        4 => {
+            // Constructor
+            reader.row()?;
+            let _params = reader.u32()?;
+            let _fields = reader.u32()?;
+        }
+        5 => {
+            // Recursor
+            let _params = reader.u32()?;
+            let _indices = reader.u32()?;
+            let _motives = reader.u32()?;
+            let _minors = reader.u32()?;
+            let _k = reader.flag()?;
+            reader.row()?;
+            let rules = reader.count(20)?;
+            for _ in 0..rules {
+                reader.row()?;
+                let _nfields = reader.u32()?;
+                reader.row()?;
+            }
+        }
+        6 => {
+            // Quot
+            let _kind = reader.blob()?;
+        }
+        _ => return Err("invalid declaration kind in kernel artifact".into()),
+    }
+    let id_tag = reader.byte()?;
+    match id_tag {
+        0 => {} // None
+        1 => {
+            reader.row()?;
+        }
+        2 => {
+            let _fp = reader.bytes(16)?;
+        }
+        3 => {
+            let _params = reader.u32()?;
+            let _indices = reader.u32()?;
+            let ctors = reader.count(8)?;
+            for _ in 0..ctors {
+                reader.row()?;
+            }
+            let all = reader.count(8)?;
+            for _ in 0..all {
+                reader.row()?;
+            }
+            let _nested = reader.u32()?;
+            let _rec = reader.flag()?;
+            let _refl = reader.flag()?;
+            let _unsafe_ = reader.flag()?;
+        }
+        4 => {
+            reader.row()?;
+            let _params = reader.u32()?;
+            let _fields = reader.u32()?;
+            let _unsafe_ = reader.flag()?;
+        }
+        _ => return Err("invalid declaration identity in kernel artifact".into()),
+    }
+    if extract && !unsafe_ && !partial && kind_tag == 2 && id_tag == 2 {
+        Ok(Some((params, ty)))
+    } else {
+        Ok(None)
+    }
+}
+
+/// For a module declaring at least one repeated display name, compute canonical theorem signature hashes
+/// `(params, structural_ty)` for each of its repeated declarations. Returns `None` for any declaration that is not
+/// a `Group::Single` theorem or whose type references another repeated display name (conservatively keeping it eager).
+fn scan_repeated_theorems(
+    spec: &LazySectionSpec<'_>,
+    pos: usize,
+    repeated_ids: &FxHashSet<u32>,
+    resolved_decls: &[Vec<u32>],
+    resolved_names: &[Vec<u32>],
+    resolved_ref_positions: &[Vec<usize>],
+    strings: &[String],
+) -> KernelResult<Vec<(u32, Option<Digest>)>> {
+    let len = usize::try_from(spec.len).map_err(|_| "kernel section length overflow")?;
+    let mut bytes = vec![0u8; len];
+    let file = File::open(spec.path).map_err(|e| format!("{}: {e}", spec.path.display()))?;
+    file.read_exact_at(&mut bytes, spec.offset)
+        .map_err(|e| format!("{}: {e}", spec.path.display()))?;
+    let mut reader = Reader::new(&bytes);
+    let _ = reader.bytes(MAGIC.len())?;
+    let _ = reader.u32()?;
+    let _ = reader.bytes(32)?;
+    let _ = reader.byte()?;
+    let _ = reader.text()?;
+    let direct_count = reader.count(36)?;
+    for _ in 0..direct_count {
+        let _ = reader.text()?;
+        let _ = reader.bytes(32)?;
+    }
+    let ref_count = reader.count(36)?;
+    for _ in 0..ref_count {
+        let _ = reader.text()?;
+        let _ = reader.bytes(32)?;
+    }
+    // Skip name table (already resolved in `resolved_names[pos]`).
+    let name_count = reader.count(1)?;
+    for _ in 0..name_count {
+        match reader.byte()? {
+            0 => {}
+            1 => {
+                let _ = reader.row()?;
+                let _ = reader.text()?;
+            }
+            2 => {
+                let _ = reader.row()?;
+                let _ = read_nat(&mut reader)?;
+            }
+            _ => return Err("invalid kernel artifact name tag".into()),
+        }
+    }
+    // Read levels table.
+    let level_count = reader.count(1)?;
+    let mut levels = Vec::with_capacity(level_count);
+    for _ in 0..level_count {
+        let lv = match reader.byte()? {
+            0 => RawLevel::Zero,
+            1 => RawLevel::Param(reader.row()?),
+            2 => RawLevel::Succ(reader.row()?),
+            3 => RawLevel::Max(reader.row()?, reader.row()?),
+            4 => RawLevel::IMax(reader.row()?, reader.row()?),
+            _ => return Err("invalid kernel artifact universe tag".into()),
+        };
+        levels.push(lv);
+    }
+    // Read declaration directory to record `(group, size)` per declaration.
+    let block_count = reader.count(1)?;
+    let mut decl_is_single = Vec::with_capacity(resolved_decls[pos].len());
+    for _ in 0..block_count {
+        let group = reader.byte()?;
+        let size = reader.count(13)?;
+        let _address = reader.bytes(32)?;
+        for _ in 0..size {
+            let _display = reader.row()?;
+            let generated = reader.flag()?;
+            if generated {
+                let _parent = reader.u32()?;
+            }
+            let _arity = reader.u32()?;
+            decl_is_single.push(group == 0 && size == 1);
+        }
+    }
+    // Read terms table.
+    let term_count = reader.count(1)?;
+    let mut terms = Vec::with_capacity(term_count);
+    for _ in 0..term_count {
+        let term = match reader.byte()? {
+            0 => RawTerm::Bound(reader.u32()?),
+            1 => RawTerm::Sort(reader.row()?),
+            2 => {
+                let d = reader.row()?;
+                let n = reader.count(8)?;
+                let mut us = Vec::with_capacity(n);
+                for _ in 0..n {
+                    us.push(reader.row()?);
+                }
+                RawTerm::Const(d, us)
+            }
+            3 => RawTerm::App(reader.row()?, reader.row()?),
+            4 => RawTerm::Lam(reader.row()?, reader.row()?),
+            5 => RawTerm::Pi(reader.row()?, reader.row()?),
+            6 => RawTerm::Let(reader.row()?, reader.row()?, reader.row()?),
+            7 => RawTerm::Proj(reader.row()?, reader.u32()?, reader.row()?),
+            8 => RawTerm::Nat(read_nat(&mut reader)?),
+            9 => RawTerm::Str(reader.blob()?.to_vec()),
+            _ => return Err("invalid kernel artifact term tag".into()),
+        };
+        terms.push(term);
+    }
+
+    let ref_positions = &resolved_ref_positions[pos];
+    let resolve_name_str = |row: Row| -> Option<&str> {
+        let id = if row.slot == SELF_SLOT {
+            *resolved_names[pos].get(row.index as usize)?
+        } else {
+            let rp = *ref_positions.get(row.slot as usize)?;
+            *resolved_names[rp].get(row.index as usize)?
+        };
+        strings.get(id as usize).map(String::as_str)
+    };
+    let resolve_unique_decl = |row: Row| -> Option<(u32, u32)> {
+        let target_pos = if row.slot == SELF_SLOT {
+            pos
+        } else {
+            *ref_positions.get(row.slot as usize)?
+        };
+        let target_idx = row.index as usize;
+        let target_id = *resolved_decls[target_pos].get(target_idx)?;
+        if repeated_ids.contains(&target_id) {
+            return None;
+        }
+        Some((target_pos as u32, row.index))
+    };
+
+    // Bottom-up structural hashes of levels (non-recursive).
+    let mut level_hashes: Vec<Option<Digest>> = Vec::with_capacity(levels.len());
+    for lv in &levels {
+        let h = match *lv {
+            RawLevel::Zero => Some(*blake3::hash(b"L0").as_bytes()),
+            RawLevel::Param(nr) => resolve_name_str(nr).map(|s| {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"L1");
+                hasher.update(&(s.len() as u32).to_le_bytes());
+                hasher.update(s.as_bytes());
+                *hasher.finalize().as_bytes()
+            }),
+            RawLevel::Succ(r) => (r.slot == SELF_SLOT)
+                .then(|| level_hashes.get(r.index as usize).copied().flatten())
+                .flatten()
+                .map(|c| {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(b"L2");
+                    hasher.update(&c);
+                    *hasher.finalize().as_bytes()
+                }),
+            RawLevel::Max(a, b) | RawLevel::IMax(a, b) => {
+                let tag = if matches!(lv, RawLevel::Max(..)) { b"L3" } else { b"L4" };
+                if a.slot == SELF_SLOT && b.slot == SELF_SLOT {
+                    level_hashes
+                        .get(a.index as usize)
+                        .copied()
+                        .flatten()
+                        .zip(level_hashes.get(b.index as usize).copied().flatten())
+                        .map(|(ha, hb)| {
+                            let mut hasher = blake3::Hasher::new();
+                            hasher.update(tag);
+                            hasher.update(&ha);
+                            hasher.update(&hb);
+                            *hasher.finalize().as_bytes()
+                        })
+                } else {
+                    None
+                }
+            }
+        };
+        level_hashes.push(h);
+    }
+    let get_level = |r: Row| -> Option<Digest> {
+        if r.slot != SELF_SLOT {
+            return None;
+        }
+        level_hashes.get(r.index as usize).copied().flatten()
+    };
+
+    // Bottom-up structural hashes of terms (non-recursive).
+    let mut term_hashes: Vec<Option<Digest>> = Vec::with_capacity(terms.len());
+    for term in &terms {
+        let get_t = |r: Row, th: &[Option<Digest>]| -> Option<Digest> {
+            if r.slot != SELF_SLOT {
+                return None;
+            }
+            th.get(r.index as usize).copied().flatten()
+        };
+        let h = match term {
+            RawTerm::Bound(i) => {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"T0");
+                hasher.update(&i.to_le_bytes());
+                Some(*hasher.finalize().as_bytes())
+            }
+            RawTerm::Sort(lv) => get_level(*lv).map(|hl| {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"T1");
+                hasher.update(&hl);
+                *hasher.finalize().as_bytes()
+            }),
+            RawTerm::Const(d, us) => {
+                resolve_unique_decl(*d).and_then(|(tp, ti)| {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(b"T2");
+                    hasher.update(&tp.to_le_bytes());
+                    hasher.update(&ti.to_le_bytes());
+                    hasher.update(&(us.len() as u32).to_le_bytes());
+                    for &u in us {
+                        let hu = get_level(u)?;
+                        hasher.update(&hu);
+                    }
+                    Some(*hasher.finalize().as_bytes())
+                })
+            }
+            RawTerm::App(a, b) | RawTerm::Lam(a, b) | RawTerm::Pi(a, b) => {
+                let tag = match term {
+                    RawTerm::App(..) => b"T3",
+                    RawTerm::Lam(..) => b"T4",
+                    _ => b"T5",
+                };
+                get_t(*a, &term_hashes)
+                    .zip(get_t(*b, &term_hashes))
+                    .map(|(ha, hb)| {
+                        let mut hasher = blake3::Hasher::new();
+                        hasher.update(tag);
+                        hasher.update(&ha);
+                        hasher.update(&hb);
+                        *hasher.finalize().as_bytes()
+                    })
+            }
+            RawTerm::Let(a, b, c) => get_t(*a, &term_hashes)
+                .and_then(|ha| Some((ha, get_t(*b, &term_hashes)?, get_t(*c, &term_hashes)?)))
+                .map(|(ha, hb, hc)| {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(b"T6");
+                    hasher.update(&ha);
+                    hasher.update(&hb);
+                    hasher.update(&hc);
+                    *hasher.finalize().as_bytes()
+                }),
+            RawTerm::Proj(d, field, child) => resolve_unique_decl(*d)
+                .zip(get_t(*child, &term_hashes))
+                .map(|((tp, ti), hc)| {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(b"T7");
+                    hasher.update(&tp.to_le_bytes());
+                    hasher.update(&ti.to_le_bytes());
+                    hasher.update(&field.to_le_bytes());
+                    hasher.update(&hc);
+                    *hasher.finalize().as_bytes()
+                }),
+            RawTerm::Nat(n) => {
+                let bytes = n.to_bytes_le();
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"T8");
+                hasher.update(&(bytes.len() as u32).to_le_bytes());
+                hasher.update(&bytes);
+                Some(*hasher.finalize().as_bytes())
+            }
+            RawTerm::Str(s) => {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"T9");
+                hasher.update(&(s.len() as u32).to_le_bytes());
+                hasher.update(s);
+                Some(*hasher.finalize().as_bytes())
+            }
+        };
+        term_hashes.push(h);
+    }
+
+    // Read declaration payloads and extract theorem signature hashes for repeated declarations.
+    let mut results = Vec::new();
+    for (i, &decl_id) in resolved_decls[pos].iter().enumerate() {
+        let is_rep = repeated_ids.contains(&decl_id);
+        let extract = is_rep && decl_is_single[i];
+        let parsed = read_decl_payload(&mut reader, extract)?;
+        if is_rep {
+            let sig = parsed.and_then(|(params, ty_row)| {
+                if ty_row.slot != SELF_SLOT {
+                    return None;
+                }
+                let ty_hash = term_hashes.get(ty_row.index as usize).copied().flatten()?;
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"THM");
+                hasher.update(&(params.len() as u32).to_le_bytes());
+                for p in params {
+                    let ps = resolve_name_str(p)?;
+                    hasher.update(&(ps.len() as u32).to_le_bytes());
+                    hasher.update(ps.as_bytes());
+                }
+                hasher.update(&ty_hash);
+                Some(*hasher.finalize().as_bytes())
+            });
+            results.push((decl_id, sig));
+        }
+    }
+    Ok(results)
+}
+
 /// Verify all dependency `Section::Kernel` sections in parallel and write a compact `kernel.index` to `destination`.
 pub fn build_index(
     destination: &Path,
@@ -306,6 +744,7 @@ pub fn build_index(
     string_ids.insert(String::new(), 0);
     let mut resolved_names: Vec<Vec<u32>> = Vec::with_capacity(specs.len());
     let mut resolved_refs: Vec<Vec<u32>> = Vec::with_capacity(specs.len());
+    let mut resolved_ref_positions: Vec<Vec<usize>> = Vec::with_capacity(specs.len());
     let mut resolved_decls: Vec<Vec<u32>> = Vec::with_capacity(specs.len());
     let mut provenances: Vec<Provenance> = Vec::with_capacity(specs.len());
 
@@ -428,7 +867,85 @@ pub fn build_index(
         provenances.push(sm.provenance);
         resolved_names.push(local_names);
         resolved_refs.push(ref_indices);
+        resolved_ref_positions.push(ref_positions);
         resolved_decls.push(decl_ids);
+    }
+
+    // Identify repeated display names and prove which ones are unconditionally subsumable
+    // (every owner declares an identical-signature `Kind::Opaque` theorem referencing only non-repeated constants).
+    let mut owner_counts: FxHashMap<u32, usize> = FxHashMap::default();
+    for decls in &resolved_decls {
+        let mut seen_in_mod = FxHashSet::default();
+        for &id in decls {
+            if seen_in_mod.insert(id) {
+                *owner_counts.entry(id).or_default() += 1;
+            }
+        }
+    }
+    let repeated_raw_ids: FxHashSet<u32> = owner_counts
+        .into_iter()
+        .filter_map(|(id, count)| (count > 1).then_some(id))
+        .collect();
+    let mut subsumable_raw_ids: FxHashSet<u32> = FxHashSet::default();
+    if !repeated_raw_ids.is_empty() {
+        let repeated_positions: Vec<usize> = resolved_decls
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, decls)| decls.iter().any(|id| repeated_raw_ids.contains(id)).then_some(pos))
+            .collect();
+        let chunk_size = repeated_positions.len().div_ceil(threads).max(1);
+        let mut per_mod: Vec<Vec<(u32, Option<Digest>)>> = vec![Vec::new(); repeated_positions.len()];
+        let pass2: std::result::Result<(), String> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (pos_chunk, out_chunk) in repeated_positions
+                .chunks(chunk_size)
+                .zip(per_mod.chunks_mut(chunk_size))
+            {
+                let repeated_raw_ids = &repeated_raw_ids;
+                let resolved_decls = &resolved_decls;
+                let resolved_names = &resolved_names;
+                let resolved_ref_positions = &resolved_ref_positions;
+                let strings = &strings;
+                handles.push(scope.spawn(move || -> std::result::Result<(), String> {
+                    for (&pos, slot) in pos_chunk.iter().zip(out_chunk.iter_mut()) {
+                        *slot = scan_repeated_theorems(
+                            &specs[pos],
+                            pos,
+                            repeated_raw_ids,
+                            resolved_decls,
+                            resolved_names,
+                            resolved_ref_positions,
+                            strings,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                }));
+            }
+            for h in handles {
+                h.join().map_err(|_| "lazy kernel subsumption worker panicked".to_string())??;
+            }
+            Ok(())
+        });
+        pass2.map_err(io::Error::other)?;
+        // A repeated declaration is subsumable iff every copy returned `Some(sig)` with the exact same `sig`.
+        let mut sigs: FxHashMap<u32, Option<Digest>> = FxHashMap::default();
+        for rows in per_mod {
+            for (id, sig) in rows {
+                sigs.entry(id)
+                    .and_modify(|existing| {
+                        if *existing != sig {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert(sig);
+            }
+        }
+        for (id, sig) in sigs {
+            if sig.is_some() {
+                subsumable_raw_ids.insert(id);
+            }
+        }
     }
 
     // Compact `strings` down to only the display names actually declared by at least one module.
@@ -444,7 +961,12 @@ pub fn build_index(
             *id = next_id;
         }
     }
-    drop((strings, string_ids, resolved_names, closures));
+    let mut subsumable_ids: Vec<u32> = subsumable_raw_ids
+        .into_iter()
+        .filter_map(|raw| remap.get(&raw).copied())
+        .collect();
+    subsumable_ids.sort_unstable();
+    drop((strings, string_ids, resolved_names, resolved_ref_positions, closures));
 
     // Write `kernel.index` atomically.
     let mut temp = destination.as_os_str().to_os_string();
@@ -488,6 +1010,10 @@ pub fn build_index(
             for &d in &resolved_decls[pos] {
                 write_u32(&mut w, d)?;
             }
+        }
+        write_u32(&mut w, u32::try_from(subsumable_ids.len()).map_err(|_| io::Error::other("subsumable count overflow"))?)?;
+        for &sid in &subsumable_ids {
+            write_u32(&mut w, sid)?;
         }
         w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         fs::rename(&temp, destination)
@@ -599,9 +1125,20 @@ pub fn load_index(
         });
     }
 
+    let subsumable_count = read_u32(&mut r)? as usize;
+    let mut subsumable: FxHashSet<Arc<str>> = FxHashSet::default();
+    for _ in 0..subsumable_count {
+        let sid = read_u32(&mut r)? as usize;
+        let s = strings
+            .get(sid)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "kernel.index subsumable string id out of bounds"))?
+            .clone();
+        subsumable.insert(s);
+    }
+
     let mut repeated = Vec::new();
     for (name, mods) in &owners {
-        if mods.len() > 1 {
+        if mods.len() > 1 && !subsumable.contains(name) {
             repeated.push((name.clone(), mods.to_vec()));
         }
     }
