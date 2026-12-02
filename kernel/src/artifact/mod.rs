@@ -401,7 +401,7 @@ impl Input {
         self.views.artifacts.insert(
             module.index,
             Arc::new(Installed {
-                name: existing.name,
+                name: existing.name.clone(),
                 hash: expected_hash,
                 toolchain: module.toolchain,
                 provenance,
