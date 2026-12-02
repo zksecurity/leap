@@ -338,7 +338,7 @@ impl Input {
         }
     }
 
-    pub(super) fn replay_deferred_hashed<H: SectionHasher>(
+    fn replay_deferred_hashed<H: SectionHasher>(
         &mut self,
         module: &Module<'_>,
         bytes: &[u8],
