@@ -1713,7 +1713,7 @@ fn requests_with_lazy(
                     return Err("an import root is entered once, in a kernel of its own".into());
                 }
                 let prep = if let Some(lazy_state) = lazy.as_ref() {
-                    ensure_module_entry_replayed(kernel, lazy_state, &imports)
+                    ensure_module_entry_replayed(kernel, lazy_state, &imports, &partial_axioms)
                 } else {
                     Ok(())
                 };
@@ -1724,7 +1724,7 @@ fn requests_with_lazy(
             Request::BeginModule(m) => {
                 let prep = if let Some(lazy_state) = lazy.as_ref() {
                     let direct: Vec<u32> = m.imports.iter().map(|&(idx, _)| idx).collect();
-                    ensure_module_entry_replayed(kernel, lazy_state, &direct)
+                    ensure_module_entry_replayed(kernel, lazy_state, &direct, &m.partial_axioms)
                 } else {
                     Ok(())
                 };
@@ -2327,6 +2327,11 @@ fn ensure_module_replayed(
             }
         }
     }
+    for &(owner, _) in &m.partial_axioms {
+        if owner != mod_idx && !kernel.input.is_artifact_materialized(owner) {
+            ensure_module_replayed(kernel, lazy, owner, visiting)?;
+        }
+    }
     let bytes = read_section_bytes(at)?;
     m.with_kernel(&mut kernel.input, |input, module| {
         input.replay_deferred_artifact(module, &bytes, at.hash)
@@ -2355,10 +2360,21 @@ fn ensure_name_replayed(kernel: &mut Kernel, lazy: &LazyState, display: &str) ->
     Ok(())
 }
 
-/// Before entering a module or root view over `direct_imports`, materialize all in-closure protected/builtin owners
-/// and every repeated display name with two or more owners in the closure (so import-clash and subsumption checks run).
-fn ensure_module_entry_replayed(kernel: &mut Kernel, lazy: &LazyState, direct_imports: &[u32]) -> Result<(), String> {
+/// Before entering a module or root view over `direct_imports`, materialize all in-closure protected/builtin owners,
+/// every owner of `partial_axioms`, and every repeated display name with two or more owners in the closure (so
+/// import-clash and subsumption checks run).
+fn ensure_module_entry_replayed(
+    kernel: &mut Kernel,
+    lazy: &LazyState,
+    direct_imports: &[u32],
+    partial_axioms: &[(u32, WireName)],
+) -> Result<(), String> {
     let mut visiting = FxHashSet::default();
+    for &(owner, _) in partial_axioms {
+        if !kernel.input.is_artifact_materialized(owner) && lazy.sections.contains_key(&owner) {
+            ensure_module_replayed(kernel, lazy, owner, &mut visiting)?;
+        }
+    }
     for &b in lazy.index.builtin_owners() {
         if !kernel.input.is_artifact_materialized(b) && kernel.input.any_imports(direct_imports, b) {
             ensure_module_replayed(kernel, lazy, b, &mut visiting)?;
@@ -2499,10 +2515,15 @@ fn import_section_with_lazy(
     module: &NativeModule,
     at: &SectionAt,
 ) -> Result<(), String> {
+    for &(owner, _) in &m.partial_axioms {
+        if owner != mod_idx && !kernel.input.is_artifact_materialized(owner) {
+            ensure_module_replayed(kernel, lazy, owner, visiting)?;
+        }
+    }
     let bytes = read_section_bytes(at)?;
     if let Some(lazy_state) = lazy {
         let direct: Vec<u32> = module.imports.iter().map(|&(idx, _)| idx).collect();
-        ensure_module_entry_replayed(kernel, lazy_state, &direct)?;
+        ensure_module_entry_replayed(kernel, lazy_state, &direct, &module.partial_axioms)?;
         let refs = leap_kernel::parse::artifact::section_references(&bytes).map_err(|e| e.to_string())?;
         let mut visiting = FxHashSet::default();
         for ref_name in refs {
