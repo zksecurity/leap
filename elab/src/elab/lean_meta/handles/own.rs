@@ -28,13 +28,25 @@ impl Drop for Objects {
 /// an owning reference, preventing pointer recycling and exclusive updates while it is recognized.
 #[derive(Default)]
 struct Published {
+    zygote_nodes: rustc_hash::FxHashSet<State>,
     nodes: rustc_hash::FxHashSet<State>,
     live_after_sweep: usize,
 }
 
 impl Published {
+    fn layer_for_lane(&mut self) {
+        assert!(self.zygote_nodes.is_empty(), "a lane forked from a lane");
+        self.zygote_nodes = std::mem::take(&mut self.nodes);
+        self.live_after_sweep = 0;
+    }
+
+    #[inline]
+    fn contains(&self, o: &O) -> bool {
+        self.nodes.contains(o) || self.zygote_nodes.contains(o)
+    }
+
     fn retain(&mut self, o: O) {
-        if !self.nodes.contains(&o) { self.nodes.insert(State::retain(o)); }
+        if !self.contains(&o) { self.nodes.insert(State::retain(o)); }
     }
 
     /// Certify the root and shared subtrees. A compound with only one owner is reached by only one
@@ -43,13 +55,23 @@ impl Published {
     fn immutable<const DELTA: bool>(&mut self, root: O, previous: O, images: &mut super::ImageRanges, persistent: &mut super::persistent::Persistent) -> bool {
         let mut pending = vec![(root, previous, false)];
         let mut path = rustc_hash::FxHashSet::default();
+        let mut open: Vec<bool> = Vec::new();
+        let mut root_ok = true;
+        let mark_failed = |open: &mut Vec<bool>, root_ok: &mut bool| {
+            if let Some(top) = open.last_mut() { *top = false; } else { *root_ok = false; }
+        };
         while let Some((o, prior, visited)) = pending.pop() {
             if visited {
                 path.remove(&o);
-                if unsafe { is_persistent(o) } {
-                    persistent.insert(o as usize);
+                let ok = open.pop().expect("open immutability frame");
+                if ok {
+                    if unsafe { is_persistent(o) } {
+                        persistent.insert(o as usize);
+                    } else {
+                        self.nodes.insert(State::retain(o));
+                    }
                 } else {
-                    self.nodes.insert(State::retain(o));
+                    mark_failed(&mut open, &mut root_ok);
                 }
                 continue;
             }
@@ -59,16 +81,23 @@ impl Published {
             if rc == 0 && (images.contains(o as usize) || persistent.contains(o as usize)) { continue; }
             // The index owns a reference to each node, so an indexed node is never exclusive: its count is above 1, or
             // negative for one shared between threads (as a value published through a shared reference is).
-            if rc != 1 && self.nodes.contains(&o) { continue; }
+            if rc != 1 && self.contains(&o) { continue; }
             // Only the certification walk reads these slices. The root owns every visited edge.
             let (fields, count) = unsafe {
                 match tag(o) {
                     t if t <= MAX_CTOR_TAG => (ctor_objs(o), ctor_num_objs(o)),
                     ARRAY => (array_data(o), array_size(o)),
                     CLOSURE => (closure_args(o), closure_fixed(o)),
-                    PROMISE | REF | THUNK | TASK => return false,
+                    PROMISE => { mark_failed(&mut open, &mut root_ok); continue; }
+                    REF | THUNK if rc <= 0 => continue,
+                    REF | THUNK => { mark_failed(&mut open, &mut root_ok); continue; }
+                    TASK if !task_result(o).is_null() && task_result_converted(o) && task_result_stable(o) => continue,
+                    TASK => { mark_failed(&mut open, &mut root_ok); continue; }
                     EXTERNAL if external_kind(o) == super::super::env::K_EXTS
-                        || (matches!(super::handle_kind(o), K_EXPR | K_LEVEL) && external_data(o) & LOCAL != 0) => return false,
+                        || (matches!(super::handle_kind(o), K_EXPR | K_LEVEL) && external_data(o) & LOCAL != 0) => {
+                        mark_failed(&mut open, &mut root_ok);
+                        continue;
+                    }
                     _ => continue,
                 }
             };
@@ -76,6 +105,7 @@ impl Published {
             if o == root || rc != 1 {
                 if !path.insert(o) { return false; }
                 pending.push((o, bx(0), true));
+                open.push(true);
             }
             let fields = unsafe { std::slice::from_raw_parts(fields, count) };
             for (index, &field) in fields.iter().enumerate().rev() {
@@ -85,7 +115,7 @@ impl Published {
                 }
             }
         }
-        true
+        root_ok
     }
 
     /// Release dead roots and then children whose last parent was such a root. Scan after the
@@ -191,6 +221,10 @@ impl Objects {
         }
     }
 
+    pub(crate) fn layer_for_lane(&mut self) {
+        self.published.layer_for_lane();
+    }
+
     pub(crate) fn end_declaration(&mut self) {
         self.owned_states.clear();
         self.owned_versions.clear();
@@ -215,7 +249,7 @@ impl Objects {
 
     /// A published node's reference in the index certifies its lifetime and immutable edges.
     pub(crate) fn handoff_remember_pure(&mut self, o: O) {
-        if unsafe { ref_count(o) == 0 } || self.published.nodes.contains(&o) {
+        if unsafe { ref_count(o) == 0 } || self.published.contains(&o) {
             self.handoff_pure.insert(State::retain(o));
         }
     }
@@ -263,7 +297,7 @@ impl Objects {
 
     fn copy_certified_delta<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: Ref) -> R<Obj> {
         let previous = previous.raw();
-        let previous = if self.published.nodes.contains(&previous) { previous } else { bx(0) };
+        let previous = if self.published.contains(&previous) { previous } else { bx(0) };
         self.copy_delta(rt, root, unsafe { Ref::from_raw(previous) }).map(|(value, _)| value)
     }
 
@@ -275,7 +309,7 @@ impl Objects {
         if self.stable.len() >= 65536 { self.clear_memo(); }
         rt.host.hs.images.update(&rt.host.im);
         let key = root as usize;
-        if rt.host.hs.images.contains(key) || self.persistent.contains(key) || self.published.nodes.contains(&root) {
+        if rt.host.hs.images.contains(key) || self.persistent.contains(key) || self.published.contains(&root) {
             inc(root);
             return Ok((root, true));
         }
@@ -285,7 +319,7 @@ impl Objects {
         }
         if PUBLISH {
             let images = &mut rt.host.hs.images;
-            let known_prior = !is_scalar(previous) && self.published.nodes.contains(&previous);
+            let known_prior = !is_scalar(previous) && self.published.contains(&previous);
             let stable = if known_prior {
                 self.published.immutable::<true>(root, previous, images, &mut self.persistent)
             } else {
@@ -315,7 +349,7 @@ impl Objects {
                         if value.is_null() { *value = shell(o); }
                         continue;
                     }
-                    if rt.host.hs.images.contains(key) || self.persistent.contains(key) || self.published.nodes.contains(&o) {
+                    if rt.host.hs.images.contains(key) || self.persistent.contains(key) || self.published.contains(&o) {
                         continue;
                     }
                     if o == prior && unsafe { !matches!(tag(o), TASK | PROMISE) } {
@@ -504,10 +538,14 @@ impl Objects {
                 };
                 let previous = std::mem::replace(values.get_mut(&o).unwrap(), (output, stable));
                 if !previous.0.is_null() { dec(previous.0); }
-                if stable && o == output && unsafe { ref_count(o) } == 0 {
+                let rc = unsafe { ref_count(o) };
+                if stable && o == output && rc == 0 {
                     self.persistent.insert(key);
                 } else if stable && PUBLISH && compound {
-                    self.published.retain(output);
+                    let shared = if o == output { rc > 3 || rc < 0 } else { rc > 2 || rc < 0 };
+                    if o == root || shared {
+                        self.published.retain(output);
+                    }
                 } else if stable {
                     inc(o); inc(output);
                     self.stable.insert(key, output);
@@ -550,13 +588,28 @@ mod tests {
             assert!(!published.nodes.contains(&unique));
             assert_eq!(ref_count(unique), 1);
 
-            let mutable = alloc_ctor(0, 1, 0);
+            let thunk = alloc_cell(THUNK, bx(7), bx(0));
+            mark_persistent(thunk);
+            let with_thunk = alloc_ctor(0, 1, 0);
+            ctor_set(with_thunk, 0, thunk);
+            mark_persistent(with_thunk);
+            assert!(published.immutable::<false>(with_thunk, bx(0), &mut images, &mut persistent));
+            assert!(persistent.contains(with_thunk as usize));
+
+            let sibling = alloc_ctor(0, 1, 0);
+            ctor_set(sibling, 0, bx(0));
+            mark_mt(sibling);
+            let mutable = alloc_ctor(0, 2, 0);
             ctor_set(mutable, 0, alloc_cell(REF, bx(0), bx(0)));
+            ctor_set(mutable, 1, sibling);
             assert!(!published.immutable::<false>(mutable, bx(0), &mut images, &mut persistent));
             assert!(!published.nodes.contains(&mutable));
+            assert!(published.nodes.contains(&sibling));
             dec(mutable);
             dec(root);
             dec(shared);
+            published.collect(&mut persistent);
+            assert!(published.nodes.is_empty());
         }
     }
 

@@ -236,7 +236,7 @@ impl<'a, 'b> Formatter<'a, 'b> {
 
     /// The formatter of parser `p`.
     fn run(&mut self, p: Pid) -> R<()> {
-        let node = self.g().nodes[p as usize].clone();
+        let node = self.g().node(p).clone();
         match node {
             P::Hole(n) => err(format!("formatter of {} while it is being defined", self.names().display(n))),
             P::Alias(q) => self.run(q),
@@ -293,11 +293,11 @@ impl<'a, 'b> Formatter<'a, 'b> {
             // `leadingNode` has no formatter of its own; `trailingNode`'s is its unfolding's (`trailingNodeAux`).
             P::LeadingNode { inner, .. } | P::TrailingNode { inner, .. } => self.run(inner),
             P::SymbolNoAntiquot(sym) | P::NonReservedSymbolNoAntiquot(sym, _) => {
-                let written = self.g().symbols.get(&p).map_or_else(|| sym.to_string(), |w| w.sym.to_string());
+                let written = self.g().symbol_get(p).map_or_else(|| sym.to_string(), |w| w.sym.to_string());
                 self.symbol(&sym, &written)
             }
             P::UnicodeSymbolNoAntiquot(sym, ascii) => {
-                let w = self.g().symbols.get(&p).cloned().unwrap_or(Written { sym: sym.clone(), ascii: Some(ascii.clone()), preserve: false });
+                let w = self.g().symbol_get(p).cloned().unwrap_or(Written { sym: sym.clone(), ascii: Some(ascii.clone()), preserve: false });
                 self.unicode_symbol(&sym, &ascii, &w)
             }
             P::TokenWithAntiquot(q) => {

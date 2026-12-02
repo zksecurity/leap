@@ -332,40 +332,220 @@ impl Kinds {
 #[derive(Default)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Graph {
-    pub nodes: Vec<P>,
+    pub(super) nodes: Vec<P>,
     #[serde(with = "info_cache")]
     infos: Vec<Option<Rc<PInfo>>>,
     /// The Lean functions parsers take as arguments.
     #[serde(skip)]
-    pub closures: Vec<V>,
+    pub(super) closures: Vec<V>,
     /// The parser of each declaration read.
-    pub decls: FxHashMap<Name, Pid>,
+    pub(super) decls: FxHashMap<Name, Pid>,
     /// Registered aliases and their parser if they take no arguments.
-    pub aliases: FxHashMap<Name, Option<Pid>>,
+    pub(super) aliases: FxHashMap<Name, Option<Pid>>,
     /// The parsers written in Lean, by declaration and arguments.
-    pub lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>,
+    pub(super) lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>,
     /// The symbols of the symbol parsers as written (the parser matches them trimmed), which the formatter emits.
-    pub symbols: FxHashMap<Pid, Written>,
+    pub(super) symbols: FxHashMap<Pid, Written>,
     /// The parser declaration each declaration node stands for.
-    pub decl_nodes: FxHashMap<Pid, Name>,
+    pub(super) decl_nodes: FxHashMap<Pid, Name>,
     /// The declarations read where Lean does not run (the builtin tables) that failed to run in Lean too.
     #[serde(skip)]
-    pub lean_unreadable: rustc_hash::FxHashSet<Name>,
+    pub(super) lean_unreadable: rustc_hash::FxHashSet<Name>,
+    /// In a forked lane, avoid writing to inherited zygote graph pages.
+    #[serde(skip)]
+    lane_mode: bool,
+    #[serde(skip)]
+    lane_nodes: Vec<P>,
+    #[serde(skip)]
+    lane_overrides: FxHashMap<Pid, P>,
+    #[serde(skip)]
+    lane_infos: FxHashMap<Pid, Option<Rc<PInfo>>>,
+    #[serde(skip)]
+    lane_closures: Vec<V>,
+    #[serde(skip)]
+    lane_decls: FxHashMap<Name, Option<Pid>>,
+    #[serde(skip)]
+    lane_aliases: FxHashMap<Name, Option<Pid>>,
+    #[serde(skip)]
+    lane_lean_apps: FxHashMap<(LeanParser, Vec<Pid>), Pid>,
+    #[serde(skip)]
+    lane_symbols: FxHashMap<Pid, Written>,
+    #[serde(skip)]
+    lane_decl_nodes: FxHashMap<Pid, Name>,
+    #[serde(skip)]
+    lane_lean_unreadable: rustc_hash::FxHashSet<Name>,
 }
 
 impl Graph {
+    pub fn layer_for_lane(&mut self) {
+        self.lane_mode = true;
+    }
+    #[inline]
+    pub fn node(&self, id: Pid) -> &P {
+        let idx = id as usize;
+        if self.lane_mode {
+            if idx < self.nodes.len() {
+                if let Some(p) = self.lane_overrides.get(&id) {
+                    return p;
+                }
+                &self.nodes[idx]
+            } else {
+                &self.lane_nodes[idx - self.nodes.len()]
+            }
+        } else {
+            &self.nodes[idx]
+        }
+    }
+    #[inline]
+    pub fn closure(&self, id: u32) -> &V {
+        let idx = id as usize;
+        if idx < self.closures.len() {
+            &self.closures[idx]
+        } else {
+            &self.lane_closures[idx - self.closures.len()]
+        }
+    }
+    pub fn decl_get(&self, d: &Name) -> Option<Pid> {
+        if self.lane_mode
+            && let Some(&entry) = self.lane_decls.get(d)
+        {
+            return entry;
+        }
+        self.decls.get(d).copied()
+    }
+    pub fn decl_insert(&mut self, d: Name, p: Pid) {
+        if self.lane_mode {
+            self.lane_decls.insert(d, Some(p));
+        } else {
+            self.decls.insert(d, p);
+        }
+    }
+    pub fn decl_remove(&mut self, d: &Name) {
+        if self.lane_mode {
+            if self.decls.contains_key(d) {
+                self.lane_decls.insert(*d, None);
+            } else {
+                self.lane_decls.remove(d);
+            }
+        } else {
+            self.decls.remove(d);
+        }
+    }
+    pub fn alias_get(&self, n: &Name) -> Option<Option<Pid>> {
+        if self.lane_mode
+            && let Some(&entry) = self.lane_aliases.get(n)
+        {
+            return Some(entry);
+        }
+        self.aliases.get(n).copied()
+    }
+    pub fn alias_insert(&mut self, n: Name, p: Option<Pid>) {
+        if self.lane_mode {
+            self.lane_aliases.insert(n, p);
+        } else {
+            self.aliases.insert(n, p);
+        }
+    }
+    pub fn lean_app_get(&self, key: &(LeanParser, Vec<Pid>)) -> Option<Pid> {
+        if self.lane_mode
+            && let Some(&p) = self.lane_lean_apps.get(key)
+        {
+            return Some(p);
+        }
+        self.lean_apps.get(key).copied()
+    }
+    pub fn lean_app_insert(&mut self, key: (LeanParser, Vec<Pid>), p: Pid) {
+        if self.lane_mode {
+            self.lane_lean_apps.insert(key, p);
+        } else {
+            self.lean_apps.insert(key, p);
+        }
+    }
+    pub fn symbol_get(&self, id: Pid) -> Option<&Written> {
+        if self.lane_mode
+            && let Some(w) = self.lane_symbols.get(&id)
+        {
+            return Some(w);
+        }
+        self.symbols.get(&id)
+    }
+    pub fn symbol_insert(&mut self, id: Pid, w: Written) {
+        if self.lane_mode {
+            self.lane_symbols.insert(id, w);
+        } else {
+            self.symbols.insert(id, w);
+        }
+    }
+    pub fn decl_node_get(&self, id: Pid) -> Option<Name> {
+        if self.lane_mode
+            && let Some(&n) = self.lane_decl_nodes.get(&id)
+        {
+            return Some(n);
+        }
+        self.decl_nodes.get(&id).copied()
+    }
+    pub fn decl_node_insert(&mut self, id: Pid, n: Name) {
+        if self.lane_mode {
+            self.lane_decl_nodes.insert(id, n);
+        } else {
+            self.decl_nodes.insert(id, n);
+        }
+    }
+    pub fn unsupported_decl_holes(&self, d: Name) -> Vec<Pid> {
+        self.decl_nodes.iter().chain(self.lane_decl_nodes.iter())
+            .filter(|&(&p, &n)| n == d && matches!(self.node(p), P::Unsupported(_)))
+            .map(|(&p, _)| p)
+            .collect()
+    }
+    pub fn has_unsupported_decl_hole(&self, d: Name) -> bool {
+        self.decl_nodes.iter().chain(self.lane_decl_nodes.iter())
+            .any(|(&p, &n)| n == d && matches!(self.node(p), P::Unsupported(_)))
+    }
+    pub fn is_lean_unreadable(&self, d: &Name) -> bool {
+        self.lean_unreadable.contains(d) || (self.lane_mode && self.lane_lean_unreadable.contains(d))
+    }
+    pub fn mark_lean_unreadable(&mut self, d: Name) {
+        if self.lane_mode {
+            self.lane_lean_unreadable.insert(d);
+        } else {
+            self.lean_unreadable.insert(d);
+        }
+    }
     pub fn add(&mut self, p: P) -> Pid {
-        self.nodes.push(p);
-        self.infos.push(None);
-        (self.nodes.len() - 1) as Pid
+        if self.lane_mode {
+            let id = (self.nodes.len() + self.lane_nodes.len()) as Pid;
+            self.lane_nodes.push(p);
+            id
+        } else {
+            self.nodes.push(p);
+            self.infos.push(None);
+            (self.nodes.len() - 1) as Pid
+        }
     }
     pub fn add_closure(&mut self, v: V) -> u32 {
-        self.closures.push(v);
-        (self.closures.len() - 1) as u32
+        if self.lane_mode {
+            let id = (self.closures.len() + self.lane_closures.len()) as u32;
+            self.lane_closures.push(v);
+            id
+        } else {
+            self.closures.push(v);
+            (self.closures.len() - 1) as u32
+        }
     }
     pub fn set(&mut self, id: Pid, p: P) {
-        self.nodes[id as usize] = p;
-        self.infos[id as usize] = None;
+        let idx = id as usize;
+        if self.lane_mode {
+            if idx < self.nodes.len() {
+                self.lane_overrides.insert(id, p);
+                self.lane_infos.insert(id, None);
+            } else {
+                self.lane_nodes[idx - self.nodes.len()] = p;
+                self.lane_infos.remove(&id);
+            }
+        } else {
+            self.nodes[idx] = p;
+            self.infos[idx] = None;
+        }
     }
     /// A parser named by `parserOfStack` reads its declaration's cached info. Intermediate
     /// combinators can compute theirs again from the graph if a later parser uses them.
@@ -380,10 +560,30 @@ impl Graph {
     }
     /// The info of a parser whose info was computed.
     pub fn info_cached(&self, id: Pid) -> Rc<PInfo> {
+        if self.lane_mode {
+            if let Some(slot) = self.lane_infos.get(&id) {
+                return slot.clone().expect("parser info computed");
+            }
+            return self.infos.get(id as usize).and_then(|s| s.clone()).expect("parser info computed");
+        }
         self.infos[id as usize].clone().expect("parser info computed")
     }
     /// The parser's info, as Lean's combinators compute it.
     pub fn info(&mut self, id: Pid) -> Rc<PInfo> {
+        if self.lane_mode {
+            match self.lane_infos.get(&id) {
+                Some(Some(i)) => return i.clone(),
+                Some(None) => {}
+                None => {
+                    if let Some(Some(i)) = self.infos.get(id as usize) {
+                        return i.clone();
+                    }
+                }
+            }
+            let i = self.compute_info(id);
+            self.lane_infos.insert(id, Some(i.clone()));
+            return i;
+        }
         if let Some(i) = &self.infos[id as usize] {
             return i.clone();
         }
@@ -392,7 +592,7 @@ impl Graph {
         i
     }
     fn compute_info(&mut self, id: Pid) -> Rc<PInfo> {
-        let p = self.nodes[id as usize].clone();
+        let p = self.node(id).clone();
         let same = |g: &mut Graph, q: Pid| (*g.info(q)).clone();
         let info = match p {
             P::Hole(n) => panic!("parser info of {n:?} while it is being defined"),
@@ -509,6 +709,37 @@ mod info_cache {
             assert!(Rc::ptr_eq(&info, &restored.info(unread)));
             assert_eq!(info.kinds, vec![Name(7)]);
             assert_eq!(bincode::serialize(&restored.info_cached(token)).unwrap(), bincode::serialize(&inner).unwrap());
+        }
+
+        #[test]
+        fn lane_layering_preserves_zygote_graph_and_invalidates_overridden_info() {
+            let mut graph = Graph::default();
+            let base_tok = graph.add(P::SymbolNoAntiquot("base".into()));
+            let base_hole = graph.add(P::Unsupported(Name(42)));
+            graph.decl_node_insert(base_hole, Name(42));
+            graph.symbol_insert(base_tok, Written { sym: "base".into(), ascii: None, preserve: false });
+            let _ = graph.info(base_tok);
+            let _ = graph.info(base_hole);
+            let base_nodes_len = graph.nodes.len();
+            let base_infos_len = graph.infos.len();
+
+            graph.layer_for_lane();
+            let lane_tok = graph.add(P::SymbolNoAntiquot("lane".into()));
+            graph.symbol_insert(lane_tok, Written { sym: "lane".into(), ascii: None, preserve: false });
+            assert_eq!(graph.nodes.len(), base_nodes_len);
+            assert_eq!(graph.infos.len(), base_infos_len);
+            assert_eq!(graph.info(lane_tok).tokens.as_slice(), &[Rc::<str>::from("lane")]);
+            assert_eq!(graph.symbol_get(base_tok).unwrap().sym.as_ref(), "base");
+            assert_eq!(graph.symbol_get(lane_tok).unwrap().sym.as_ref(), "lane");
+
+            // Override a zygote hole in lane mode: updates node and invalidates zygote cached info without touching zygote.
+            assert_eq!(graph.unsupported_decl_holes(Name(42)), vec![base_hole]);
+            graph.set(base_hole, P::Alias(lane_tok));
+            assert!(graph.unsupported_decl_holes(Name(42)).is_empty());
+            assert_eq!(graph.info(base_hole).tokens.as_slice(), &[Rc::<str>::from("lane")]);
+            assert!(matches!(graph.nodes[base_hole as usize], P::Unsupported(Name(42))));
+            assert_eq!(graph.symbols.len(), 1);
+            assert_eq!(graph.decl_nodes.len(), 1);
         }
     }
 }
@@ -854,7 +1085,7 @@ impl<'a> Engine<'a> {
 
     /// Run a predicate closure; one that fails to evaluate counts as unsupported and is false.
     fn pred(&mut self, f: u32, arg: Arg) -> bool {
-        match self.rt.pred(&self.g.closures[f as usize], arg) {
+        match self.rt.pred(self.g.closure(f), arg) {
             Ok(b) => b,
             Err(e) => {
                 let n = self.unsupported.entry(Name::ANON).or_default();
@@ -902,7 +1133,7 @@ impl<'a> Engine<'a> {
 
     pub fn run(&mut self, id: Pid, c: &Ctx, s: &mut St) {
         let g = self.g;
-        match &g.nodes[id as usize] {
+        match g.node(id) {
             P::Hole(n) => panic!("parser {n:?} run while it is being defined"),
             P::Alias(q) => self.run(*q, c, s),
             P::AndThen(p, q) => {
@@ -1177,7 +1408,7 @@ impl<'a> Engine<'a> {
                 if let Some(saved) = c.saved_pos {
                     let (sl, sc) = self.position(saved);
                     let (l, col) = self.position(s.pos);
-                    let ok = match &g.nodes[id as usize] {
+                    let ok = match g.node(id) {
                         P::CheckColEq(_) => col == sc,
                         P::CheckColGe(_) => col >= sc,
                         P::CheckColGt(_) => col > sc,
@@ -1326,7 +1557,7 @@ impl<'a> Engine<'a> {
                 self.run(if v { *a } else { *b }, c, s);
             }
             P::TakeUntil(f) | P::TakeWhile(f) => {
-                let until = matches!(g.nodes[id as usize], P::TakeUntil(_));
+                let until = matches!(g.node(id), P::TakeUntil(_));
                 while !self.at_end(s.pos) {
                     let ch = self.get(s.pos);
                     if self.pred(*f, Arg::Char(ch)) == until {
@@ -1391,8 +1622,8 @@ impl<'a> Engine<'a> {
                         None => self.rt.resolve_parser(id, &c.opened),
                     };
                     match resolved.as_slice() {
-                        [] => match self.g.aliases.get(&cat) {
-                            Some(Some(p)) => self.run(*p, c, s),
+                        [] => match self.g.alias_get(&cat) {
+                            Some(Some(p)) => self.run(p, c, s),
                             Some(None) => {
                                 let msg = format!("parser alias {}, must not take parameters", self.rt.names().display(id));
                                 return s.mk_unexpected(&msg, true);
@@ -1405,7 +1636,7 @@ impl<'a> Engine<'a> {
                             }
                         },
                         [d] => {
-                            let Some(&p) = self.g.decls.get(d) else {
+                            let Some(p) = self.g.decl_get(d) else {
                                 // Read between parses: the driver reads it and parses the command again.
                                 self.needed.push(*d);
                                 return s.mk_unexpected("parser not read yet", true);
@@ -1500,7 +1731,7 @@ impl<'a> Engine<'a> {
             }
             P::Unsupported(n) => {
                 // Read where Lean did not run (a builtin table): the driver reads it in Lean, then parses again.
-                if self.rt.runs_lean() && !self.g.lean_unreadable.contains(n) {
+                if self.rt.runs_lean() && !self.g.is_lean_unreadable(n) {
                     self.needed.push(*n);
                     return s.mk_unexpected("parser not read yet", true);
                 }

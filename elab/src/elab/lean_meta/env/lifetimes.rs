@@ -149,8 +149,19 @@ impl Exts {
     /// or the build module's exported entries, independently of the cached accumulators.
     pub(super) fn entry_key(&mut self, i: usize, parent: usize, entries: O, project: bool) -> usize {
         if unsafe { array_size(entries) } == 0 { return parent; }
+        let lookup = (i, parent, entries as usize);
+        if self.lane_mode {
+            if let Some(&key) = self.entry_key_ids.get(&lookup).or_else(|| self.lane_entry_key_ids.get(&lookup)) {
+                return key;
+            }
+            let key = self.entry_sources.len() + self.lane_entry_sources.len() + 1;
+            let depth = if parent == 0 { 1 } else { self.entry_source(parent).2 + 1 };
+            self.lane_entry_sources.push((parent, entries, depth));
+            self.lane_entry_key_ids.insert(lookup, key);
+            return key;
+        }
         let next = self.entry_sources.len() + 1;
-        let key = *self.entry_key_ids.entry((i, parent, entries as usize)).or_insert(next);
+        let key = *self.entry_key_ids.entry(lookup).or_insert(next);
         if key == next {
             let depth = if parent == 0 { 1 } else { self.entry_sources[parent - 1].2 + 1 };
             self.entry_sources.push((parent, entries, depth));
@@ -163,7 +174,7 @@ impl Exts {
     /// keys) take their last readers and branch points when extension `i`'s chain first maps layer `layer` to key
     /// `key`, the completed view's when `layer` ends the chain.
     pub(super) fn plan_project_key(&mut self, i: usize, layer: usize, key: usize, view: bool) {
-        if key == 0 || !self.project_entry_keys.contains(&key) { return; }
+        if self.lane_mode || key == 0 || !self.project_entry_keys.contains(&key) { return; }
         let Some(reader) = self.import_plan.last_reader(layer) else { return };
         let lifetime = &mut self.scoped_imports.get_mut(&i).expect("scoped extension").lifetime;
         if !lifetime.planned { return; }

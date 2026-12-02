@@ -184,7 +184,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
 
     /// The parenthesizer of parser `p`.
     fn run(&mut self, p: Pid) -> R<()> {
-        if let Some(&d) = self.g().decl_nodes.get(&p) {
+        if let Some(d) = self.g().decl_node_get(p) {
             match self.names().display(d).as_str() {
                 // `declBody.parenthesizer`.
                 "Lean.Parser.Command.declBody" => {
@@ -196,7 +196,7 @@ impl<'a, 'b> Parenthesizer<'a, 'b> {
                 _ => {}
             }
         }
-        let node = self.g().nodes[p as usize].clone();
+        let node = self.g().node(p).clone();
         match node {
             P::Hole(n) => err(format!("parenthesizer of {} while it is being defined", self.names().display(n))),
             P::Alias(q) => self.run(q),

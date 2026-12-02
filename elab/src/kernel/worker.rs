@@ -1681,6 +1681,7 @@ fn requests_with_lazy(
     let mut module = ModuleTransaction(None);
     let mut tentative = Tentative(Vec::new());
     let mut retiring = false;
+    let mut imports_since_trim: u32 = 0;
     // An import root's view, once entered: the checkpoint it lasts in, never committed.
     let mut root: Option<leap_kernel::parse::Checkpoint> = None;
     loop {
@@ -1692,18 +1693,29 @@ fn requests_with_lazy(
         if settles(&request) { tentative.settle(kernel)?; }
         let result = match request {
             Request::RegisterModule { index, name } => kernel.input.name_native_module(index, &name).map(|()| Vec::new()).map_err(|e| e.to_string()),
-            Request::ImportSection(m, at) => import_section_with_lazy(kernel, lazy.as_ref(), &m, &at).map(|()| Vec::new()),
+            Request::ImportSection(m, at) => import_section_with_lazy(kernel, lazy.as_ref(), &m, &at).and_then(|()| {
+                imports_since_trim += 1;
+                if !FORKED.load(std::sync::atomic::Ordering::Relaxed)
+                    && module.0.is_none()
+                    && imports_since_trim >= 32
+                {
+                    imports_since_trim = 0;
+                    release_checking_memory(kernel)?;
+                }
+                Ok(Vec::new())
+            }),
             Request::WriteBootstrapImage(path, sections) => write_bootstrap_image(&path, &sections).map(|()| Vec::new()),
             Request::WriteLazyIndex(path, sections) => write_lazy_index(&path, &sections).map(|()| Vec::new()),
             Request::LoadBootstrapImage(path, sections) => load_bootstrap_image(&path, &sections)
-                .map(|input| { *kernel = Kernel { input, to: super::ToKernel::new() }; *lazy = None; Vec::new() }),
+                .map(|input| { imports_since_trim = 0; *kernel = Kernel { input, to: super::ToKernel::new() }; *lazy = None; Vec::new() }),
             Request::LoadLazyBootstrap { index_path, sections, is_root } => load_lazy_bootstrap(&index_path, sections, is_root)
-                .map(|(input, state)| { *kernel = Kernel { input, to: super::ToKernel::new() }; *lazy = Some(state); Vec::new() }),
+                .map(|(input, state)| { imports_since_trim = 0; *kernel = Kernel { input, to: super::ToKernel::new() }; *lazy = Some(state); Vec::new() }),
             Request::AttachLazyIndex(index_path, sections) => LazyState::load(&index_path, sections)
                 .map(|state| { *lazy = Some(state); Vec::new() }),
             Request::LoadRootImage(path, sections) => load_root_image(&path, &sections)
-                .map(|input| { *kernel = Kernel { input, to: super::ToKernel::new() }; *lazy = None; Vec::new() }),
+                .map(|input| { imports_since_trim = 0; *kernel = Kernel { input, to: super::ToKernel::new() }; *lazy = None; Vec::new() }),
             Request::NewRoot => {
+                imports_since_trim = 0;
                 *kernel = Kernel { input: leap_kernel::parse::Input::new_root(std::num::NonZeroUsize::MIN), to: super::ToKernel::new() };
                 *lazy = None;
                 Ok(Vec::new())
@@ -1828,6 +1840,10 @@ fn requests_with_lazy(
             }
             Request::Fork(name) => {
                 if module.0.is_some() { return Err("forking a kernel worker inside a module".into()); }
+                if imports_since_trim > 0 {
+                    imports_since_trim = 0;
+                    release_checking_memory(kernel)?;
+                }
                 return Ok(Stop::Fork(name));
             }
             Request::WriteImage(path, sections) => if module.0.is_some() {

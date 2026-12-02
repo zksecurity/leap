@@ -269,6 +269,9 @@ pub struct State {
     /// declaration compiled, without reading the image. Seeded from the runtime's functions when the first library
     /// loads, then kept by `Rt::add_decl`; a function leaves it when it gets native code.
     by_decl: rustc_hash::FxHashMap<usize, u32>,
+    /// Slots resolved during this process (`(slot_address, fn_id + 1)`), so `save_resolved_slots`
+    /// only inspects newly resolved slots instead of scanning every loaded module's table.
+    newly_resolved: Vec<(usize, u32)>,
 }
 
 impl State {
@@ -301,7 +304,7 @@ impl State {
             pop_check: n_pop_check,
             cell_context: &ESCAPED_CONTEXT,
         });
-        Box::new(State { ctx, tables, libraries: Vec::new(), modules: Vec::new(), by_index: Default::default(), by_table: Default::default(), trap: None, pending: Default::default(), pending_named: Default::default(), by_decl: Default::default() })
+        Box::new(State { ctx, tables, libraries: Vec::new(), modules: Vec::new(), by_index: Default::default(), by_table: Default::default(), trap: None, pending: Default::default(), pending_named: Default::default(), by_decl: Default::default(), newly_resolved: Vec::new() })
     }
 }
 
@@ -740,6 +743,9 @@ impl<H: Host> Rt<H> {
             if let Some(n) = self.fns[f as usize].native {
                 *slot = n.direct as u64;
             }
+            if let Some(st) = self.native.as_mut() {
+                st.newly_resolved.push((slot as usize, f + 1));
+            }
             f
         }
     }
@@ -842,17 +848,19 @@ impl<H: Host> Rt<H> {
     /// now (the build's other processes keep theirs too), written only when that gains a slot.
     pub fn save_resolved_slots(&self) {
         let (Some(st), Some(key)) = (self.native.as_ref(), self.directory_key.as_ref()) else { return };
+        if st.newly_resolved.is_empty() { return; }
         let imported = self.fns.imported_len() as u64;
         // By library: each slot resolved anew, as its module's position, the slot and its function plus one.
         let mut anew: Vec<Vec<(usize, usize, u32)>> = vec![Vec::new(); st.libraries.len()];
-        for m in &st.modules {
+        for &(slot_addr, w) in &st.newly_resolved {
+            if w == 0 || (w as u64) > imported { continue; }
+            let Some((&at, &m_idx)) = st.by_table.range(..=slot_addr).next_back() else { continue };
+            let m = &st.modules[m_idx];
+            let k = (slot_addr - at) / (8 * SLOT_WORDS);
             let lib = &st.libraries[m.library];
-            for k in 0..lib.nslots[m.position] {
-                let w = m.table[SLOT_WORDS * k + 1] & !PRIM_BIT;
-                if w == 0 || w > imported { continue; }
-                let kept = lib.resolved.get(m.position).and_then(|r| r.get(k)).copied().unwrap_or(0);
-                if kept as u64 != w { anew[m.library].push((m.position, k, w as u32)); }
-            }
+            if k >= lib.nslots[m.position] { continue; }
+            let kept = lib.resolved.get(m.position).and_then(|r| r.get(k)).copied().unwrap_or(0);
+            if kept != w { anew[m.library].push((m.position, k, w)); }
         }
         for (lib, anew) in st.libraries.iter().zip(anew) {
             if anew.is_empty() { continue; }

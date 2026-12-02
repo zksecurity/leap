@@ -155,9 +155,8 @@ pub(super) fn restore_artifact_from(
     let meta = &mut cx.e.m;
     let index = meta.modules.as_ref().expect("the build's modules").current.expect("the module entered");
     let (const_off, const_len, _) = artifact.place(Section::Constants).unwrap_or_else(|e| panic!("{module}: {e}"));
-    let mapped = crate::env::MappedModule::open(&artifact.file, const_off, const_len)
-        .unwrap_or_else(|e| panic!("{module}: map constants: {e}"));
-    let sec = mapped.section();
+    let sec = super::const_section::ConstSection::parse(section(Section::Constants))
+        .unwrap_or_else(|e| panic!("{module}: parse constants: {e}"));
     let mut name_memo = super::const_section::DecodeMemo::default();
     let mut const_entries = Vec::with_capacity(sec.const_count());
     let mut wf_names = Vec::with_capacity(sec.wf_count());
@@ -179,6 +178,7 @@ pub(super) fn restore_artifact_from(
             structural_names.push((i as u32, name));
         }
     }
+    let mapped = crate::env::MappedModule::deferred(artifact.path.clone(), const_off, const_len);
     let mapped_mod = meta.env.add_mapped_module(mapped);
     for (wf_idx, name) in wf_names {
         meta.env.push_lazy_wf(name, mapped_mod, wf_idx, index);
@@ -632,7 +632,7 @@ impl<'a> Zygote<'a> {
             let report = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             let boot = self.cx.parser_boot.as_ref().map(|(ex, env)| (ex, env));
             let mut src = crate::parse::parsers::Src::new(&mut self.cx.e, boot);
-            read += self.cx.ps.read_reported(&mut src, &report);
+            read += self.cx.ps.read_reported(&mut src, &self.cx.export, m, &report);
         }
         if read > 0 { eprintln!("[learned] {read} parser declarations read"); }
     }

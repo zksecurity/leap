@@ -68,8 +68,7 @@ impl<C: Core> Meta<C> {
         let mut entries = Vec::new();
         let table = std::mem::take(&mut self.rt.host.macros);
         for f in self.applicable(Table::Macros, &table, key) {
-            let decl = self.rt.name_of(f);
-            let name = self.rt.elab().m.n(&decl);
+            let name = self.decl_name(f);
             let h = match locals.iter().find(|m| m.decl == name) {
                 Some(m) => Handler::Module(m.clone()),
                 None => Handler::Macro(f, self.is_core(&table, key, f)),
@@ -83,8 +82,7 @@ impl<C: Core> Meta<C> {
         local_entries.append(&mut entries);
         let table = std::mem::take(&mut self.rt.host.tactics);
         for f in self.applicable(Table::Tactics, &table, key) {
-            let decl = self.rt.name_of(f);
-            let name = self.rt.elab().m.n(&decl);
+            let name = self.decl_name(f);
             let builtin = table.get(&key).into_iter().flatten().any(|e| e.0 == f && e.2 == usize::MAX);
             local_entries.push((name, Handler::Tactic(f, self.is_core(&table, key, f), builtin)));
         }

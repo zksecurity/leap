@@ -243,9 +243,10 @@ pub struct Names {
     str_map: std::cell::RefCell<HashTable<u32>>,
     /// In a lane, the zygote's symbols after the base, read only.
     zygote_str_map: HashTable<u32>,
-    /// The names `of` made, by their dotted strings.
-    of_map: FxHashMap<Box<str>, Name>,
-    /// Lean computed hashes for the immutable names whose hash has been read.
+    /// The names `of` made, by their dotted strings, layered for lanes.
+    of_map: crate::shared::LaneMap<Box<str>, Name>,
+    /// Lean computed hashes for the immutable names whose hash has been read (layered for lanes).
+    zygote_lean_hashes: FxHashMap<Name, u64>,
     lean_hashes: std::cell::RefCell<FxHashMap<Name, u64>>,
 }
 
@@ -299,6 +300,8 @@ impl Names {
         assert!(self.zygote_map.is_empty() && self.zygote_str_map.is_empty(), "a lane forked from a lane");
         self.zygote_map = std::mem::take(self.map.get_mut());
         self.zygote_str_map = std::mem::take(self.str_map.get_mut());
+        self.of_map.layer_for_lane();
+        self.zygote_lean_hashes = std::mem::take(self.lean_hashes.get_mut());
     }
     pub(crate) fn publish(&self) -> PublishedNames {
         // SAFETY: names, symbol bytes and symbol ends are append-only.
@@ -313,6 +316,7 @@ impl Names {
     pub fn lean_hash(&self, n: Name) -> u64 {
         fn compute(names: &Names, hashes: &mut FxHashMap<Name, u64>, n: Name) -> u64 {
             if n.is_anon() { return 1723; }
+            if let Some(&h) = names.zygote_lean_hashes.get(&n) { return h; }
             if let Some(&h) = hashes.get(&n) { return h; }
             let prefix = compute(names, hashes, names.prefix(n));
             let component = match names.part(n) {
@@ -323,6 +327,7 @@ impl Names {
             hashes.insert(n, h);
             h
         }
+        if let Some(&h) = self.zygote_lean_hashes.get(&n) { return h; }
         compute(self, &mut self.lean_hashes.borrow_mut(), n)
     }
     /// The base's symbol `s`.
@@ -360,6 +365,12 @@ impl Names {
             }
             i = (i + 1) & (t.len() - 1);
         }
+    }
+    pub fn find_sym(&self, s: &str) -> Option<u32> {
+        if let Some(id) = self.base_sym(s) { return Some(id); }
+        let hash = rustc_hash::FxBuildHasher.hash_one(s);
+        if let Some(&id) = self.zygote_str_map.find(hash, |&id| self.sym_str(id) == s) { return Some(id); }
+        self.str_map.borrow().find(hash, |&id| self.sym_str(id) == s).copied()
     }
     pub fn sym(&mut self, s: &str) -> u32 {
         if let Some(id) = self.base_sym(s) { return id; }

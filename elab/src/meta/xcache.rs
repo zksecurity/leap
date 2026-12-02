@@ -25,13 +25,43 @@ use crate::name::Name;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
+/// Append-only set backed by a shared base (`Rc`) and a small local overlay, so cloning for view switches
+/// (`XCache::environment`) or mutating in a forked lane never clones or CoWs the inherited base table.
+#[derive(Clone, Default)]
+struct LayeredSet {
+    base: Rc<rustc_hash::FxHashSet<Name>>,
+    own: rustc_hash::FxHashSet<Name>,
+    frozen: bool,
+}
+
+impl LayeredSet {
+    #[inline]
+    fn contains(&self, key: &Name) -> bool {
+        self.base.contains(key) || self.own.contains(key)
+    }
+
+    #[inline]
+    fn insert(&mut self, key: Name) {
+        if self.contains(&key) { return; }
+        if !self.frozen && self.own.is_empty() && let Some(base) = Rc::get_mut(&mut self.base) {
+            base.insert(key);
+        } else {
+            self.own.insert(key);
+        }
+    }
+
+    fn freeze_for_lane(&mut self) {
+        self.frozen = true;
+    }
+}
+
 #[derive(Default)]
 pub struct XCache {
     map: FxHashMap<Vec<u32>, (Option<XAnswer>, super::Found)>,
     /// The hidden target last checked, and whether it is an instance or a prefix of one.
     hidden_inst: Option<(Name, bool)>,
     /// The instances' names and all their prefixes.
-    inst_prefixes: crate::shared::Shared<rustc_hash::FxHashSet<Name>>,
+    inst_prefixes: LayeredSet,
     /// The serialized local instances of the contexts met in this declaration (see `xkey`).
     inst_blocks: FxHashMap<Vec<u32>, Rc<InstBlock>>,
     /// The shapes of the terms keys met in this declaration (`None`: a term no key writes).
@@ -46,7 +76,7 @@ pub struct XCache {
     shape_info: Vec<ShapeInfo>,
     shape_toks: Vec<u32>,
     /// The namespaces that have scoped instances.
-    scoped: crate::shared::Shared<rustc_hash::FxHashSet<Name>>,
+    scoped: LayeredSet,
     pub hits: u64,
     pub stores: u64,
     /// Answers not read because the declaration that found them looked up the hidden target.
@@ -716,6 +746,10 @@ fn bi_code(bi: BI) -> u32 {
 }
 
 impl XCache {
+    pub(crate) fn freeze_for_lane(&mut self) {
+        self.inst_prefixes.freeze_for_lane();
+        self.scoped.freeze_for_lane();
+    }
     pub(super) fn environment(&self) -> Self {
         Self { inst_prefixes: self.inst_prefixes.clone(), scoped: self.scoped.clone(), ..Self::default() }
     }

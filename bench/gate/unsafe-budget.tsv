@@ -60,7 +60,7 @@ elab/src/elab/lean_meta/boundary.rs	337	1130
 elab/src/elab/lean_meta/config.rs	3	2
 elab/src/elab/lean_meta/diagnostics.rs	8	23
 elab/src/elab/lean_meta/do_handlers.rs	10	44
-elab/src/elab/lean_meta/env.rs	434	934
+elab/src/elab/lean_meta/env.rs	429	930
 elab/src/elab/lean_meta/env/async_consts.rs	12	15
 elab/src/elab/lean_meta/env/compiler.rs	33	98
 elab/src/elab/lean_meta/env/lifetimes.rs	13	18

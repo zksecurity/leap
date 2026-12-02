@@ -78,6 +78,7 @@ pub trait Core: 'static {
     fn find(&self, n: Name) -> Option<&Const>;
     /// The same lookup in the kernel's environment, including kernel-only installations.
     fn find_kernel(&self, n: Name) -> Option<&Const>;
+    fn contains_kernel(&self, n: Name) -> bool { self.find_kernel(n).is_some() }
     /// Whether installation `i` is kernel-only in the current module.
     fn is_kernel_only(&self, i: usize) -> bool;
     fn const_kind(&self, n: Name) -> Option<&Kind>;
@@ -788,6 +789,9 @@ impl Core for Meta {
     }
     fn find_kernel(&self, n: Name) -> Option<&Const> {
         Meta::find_kernel(self, n)
+    }
+    fn contains_kernel(&self, n: Name) -> bool {
+        Meta::contains_kernel(self, n)
     }
     fn is_kernel_only(&self, i: usize) -> bool {
         Meta::is_kernel_only(self, i)

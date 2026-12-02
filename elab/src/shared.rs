@@ -121,11 +121,20 @@ impl<K, V> Default for LaneMap<K, V> {
 
 impl<K: Eq + std::hash::Hash, V> LaneMap<K, V> {
     #[inline]
-    pub fn get(&self, key: &K) -> Option<&V> {
-        self.zygote.get(key).or_else(|| self.own.get(key))
+    pub fn get<Q: Eq + std::hash::Hash + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        if !self.own.is_empty() && let Some(v) = self.own.get(key) {
+            return Some(v);
+        }
+        self.zygote.get(key)
     }
     pub fn insert(&mut self, key: K, value: V) {
         self.own.insert(key, value);
+    }
+    pub fn remove_own(&mut self, key: &K) -> Option<V> {
+        self.own.remove(key)
     }
     pub fn len(&self) -> usize { self.zygote.len() + self.own.len() }
     /// In a lane just forked from the zygote: the entries so far become the zygote's layer.
@@ -347,6 +356,20 @@ mod tests {
         let copy = value.clone();
         let identity = Shared::identity(&copy);
         assert!(identity.is(&value));
+    }
+
+    #[test]
+    fn lane_map_own_shadows_zygote() {
+        let mut map = LaneMap::default();
+        map.insert(1u32, "z1");
+        map.insert(2u32, "z2");
+        map.layer_for_lane();
+        assert_eq!(map.get(&1), Some(&"z1"));
+        map.insert(1u32, "lane1");
+        map.insert(3u32, "lane3");
+        assert_eq!(map.get(&1), Some(&"lane1"));
+        assert_eq!(map.get(&2), Some(&"z2"));
+        assert_eq!(map.get(&3), Some(&"lane3"));
     }
 }
 

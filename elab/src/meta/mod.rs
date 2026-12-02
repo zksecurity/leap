@@ -1169,9 +1169,17 @@ fn empty_whnf_memo() -> Box<[(u32, u32, u64, Transparency)]> {
     unsafe { Box::new_zeroed_slice(1 << IMV_MEMO_BITS).assume_init() }
 }
 
+pub(super) fn clear_whnf_memo(memo: &mut [(u32, u32, u64, Transparency)]) {
+    memo.fill((0, 0, 0, Transparency::Reducible));
+}
+
 fn empty_infer_memo() -> Box<[(u32, u32, u64, bool)]> {
     // Every field is an integer or a flag, and epoch zero is invalid.
     unsafe { Box::new_zeroed_slice(1 << IMV_MEMO_BITS).assume_init() }
+}
+
+fn clear_infer_memo(memo: &mut [(u32, u32, u64, bool)]) {
+    memo.fill((0, 0, 0, false));
 }
 
 type MVarNames = im::HashMap<Name, u32, rustc_hash::FxBuildHasher>;
@@ -1635,6 +1643,10 @@ pub struct Meta {
     whnf_memo: Box<[(u32, u32, u64, Transparency)]>,
     /// Results of `infer` for terms with free variables or metavariables, valid in their epoch.
     infer_memo: Box<[(u32, u32, u64, bool)]>,
+    /// Recycled memo buffers for scoped cache switches (`enter_zeta_delta`, `enter_can_unfold`, etc.)
+    /// so nested/repeated switches reuse memory in place instead of allocating fresh 384 KiB slices.
+    free_whnf_memos: Vec<Box<[(u32, u32, u64, Transparency)]>>,
+    free_infer_memos: Vec<Box<[(u32, u32, u64, bool)]>>,
     pub trace_tc: bool,
     pub trace_defeq: bool,
     pub trace_tc_stats: bool,
@@ -1850,6 +1862,8 @@ impl Meta {
             imv_done: unsafe { Box::new_zeroed_slice(1 << IMV_MEMO_BITS).assume_init() },
             whnf_memo: empty_whnf_memo(),
             infer_memo: empty_infer_memo(),
+            free_whnf_memos: Vec::new(),
+            free_infer_memos: Vec::new(),
             trace_tc: TRACE_FLAGS.0,
             trace_defeq: TRACE_FLAGS.1,
             trace_tc_stats: TRACE_FLAGS.2,
@@ -1999,8 +2013,8 @@ impl Meta {
     fn clear_aux_dependent_caches(&mut self) {
         self.view_epoch += 1;
         self.caches.clear();
-        self.whnf_memo = empty_whnf_memo();
-        self.infer_memo = empty_infer_memo();
+        clear_whnf_memo(&mut self.whnf_memo);
+        clear_infer_memo(&mut self.infer_memo);
         self.zeta_stash = [None, None];
         crate::shared::clear_map(&mut self.dq.transient);
         crate::shared::clear_map(&mut self.dq.fun_info);
@@ -2015,6 +2029,34 @@ impl Meta {
 
     pub(crate) fn find_kernel(&self, n: Name) -> Option<&crate::env::Const> {
         self.find_in::<true>(n)
+    }
+
+    /// Whether `find_kernel(n)` would return `Some(_)`, without decoding lazy constants.
+    pub(crate) fn contains_kernel(&self, n: Name) -> bool {
+        if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
+            if let Some(entry) = self.branch_aux(n) {
+                return entry.get(self.exported_lookup).is_some();
+            }
+            return seen.is_some();
+        }
+        if !self.aux.is_empty() && let Some(entry) = self.aux.entry(n) {
+            return entry.get(self.exported_lookup).is_some();
+        }
+        if self.is_hidden(n) {
+            return false;
+        }
+        let Some(i) = self.env.index_of(n) else { return false };
+        if self.is_kernel_only(i) {
+            return true;
+        }
+        if self.exported_lookup {
+            return self.modules.as_ref().expect("a module's exported view")
+                .contains_public(i, self.visible_constants.as_ref());
+        }
+        match &self.visible_constants {
+            None => true,
+            Some(v) => self.modules.as_ref().expect("modules").seen_form(v, i).is_some(),
+        }
     }
 
     fn find_in<const KERNEL: bool>(&self, n: Name) -> Option<&crate::env::Const> {
@@ -3101,7 +3143,7 @@ impl Meta {
             self.caches.matcher.clear();
             self.caches.clear_defeq_per_call();
             self.caches.binding.clear();
-            self.whnf_memo = empty_whnf_memo();
+            clear_whnf_memo(&mut self.whnf_memo);
         }
         self.user_names = s.user_names;
         if let Some(n) = s.exponents { self.refused_exponents.truncate(n); }
@@ -3314,8 +3356,8 @@ impl Meta {
             self.caches.defeq_closed.clear();
             self.caches.binding.clear();
             self.caches.infer.clear();
-            self.whnf_memo = empty_whnf_memo();
-            self.infer_memo = empty_infer_memo();
+            clear_whnf_memo(&mut self.whnf_memo);
+            clear_infer_memo(&mut self.infer_memo);
             self.dq.transient.clear();
             self.xcache.clear_answers();
             self.xcands.clear();
@@ -3395,6 +3437,36 @@ impl Meta {
         self.transparency = old;
         r
     }
+    fn take_whnf_memo(&mut self) -> Box<[(u32, u32, u64, Transparency)]> {
+        if let Some(mut memo) = self.free_whnf_memos.pop() {
+            clear_whnf_memo(&mut memo);
+            memo
+        } else {
+            empty_whnf_memo()
+        }
+    }
+
+    fn return_whnf_memo(&mut self, memo: Box<[(u32, u32, u64, Transparency)]>) {
+        if self.free_whnf_memos.len() < 4 {
+            self.free_whnf_memos.push(memo);
+        }
+    }
+
+    fn take_infer_memo(&mut self) -> Box<[(u32, u32, u64, bool)]> {
+        if let Some(mut memo) = self.free_infer_memos.pop() {
+            clear_infer_memo(&mut memo);
+            memo
+        } else {
+            empty_infer_memo()
+        }
+    }
+
+    fn return_infer_memo(&mut self, memo: Box<[(u32, u32, u64, bool)]>) {
+        if self.free_infer_memos.len() < 4 {
+            self.free_infer_memos.push(memo);
+        }
+    }
+
     /// Run `f` with structure eta on or off. Lean keys its `whnf` and `isDefEq` caches by the configuration, so
     /// under a setting other than the current one `f` runs on fresh caches and the current ones come back after.
     /// `with_eta_struct`'s change, made until `exit_eta_struct`: `eta_struct` set to `on` (another setting than the
@@ -3402,26 +3474,30 @@ impl Meta {
     pub fn enter_eta_struct(&mut self, on: bool) -> EtaSaved {
         assert_ne!(self.eta_struct, on, "an eta_struct change");
         let caches = std::mem::take(&mut self.caches);
-        let memo = std::mem::replace(&mut self.whnf_memo, empty_whnf_memo());
+        let fresh = self.take_whnf_memo();
+        let memo = std::mem::replace(&mut self.whnf_memo, fresh);
         self.eta_struct = on;
         EtaSaved { caches, memo }
     }
     pub fn exit_eta_struct(&mut self, saved: EtaSaved) {
         self.eta_struct = !self.eta_struct;
         self.caches = saved.caches;
-        self.whnf_memo = saved.memo;
+        let old = std::mem::replace(&mut self.whnf_memo, saved.memo);
+        self.return_whnf_memo(old);
     }
     pub fn with_eta_struct<T>(&mut self, on: bool, f: impl FnOnce(&mut Self) -> T) -> T {
         if self.eta_struct == on {
             return f(self);
         }
         let caches = std::mem::take(&mut self.caches);
-        let memo = std::mem::replace(&mut self.whnf_memo, empty_whnf_memo());
+        let fresh = self.take_whnf_memo();
+        let memo = std::mem::replace(&mut self.whnf_memo, fresh);
         self.eta_struct = on;
         let r = f(self);
         self.eta_struct = !on;
         self.caches = caches;
-        self.whnf_memo = memo;
+        let old = std::mem::replace(&mut self.whnf_memo, memo);
+        self.return_whnf_memo(old);
         r
     }
     /// Unfold definitions as `p` says (Lean's `withCanUnfoldPred`) until `exit_can_unfold`, on fresh caches: the
@@ -3430,8 +3506,10 @@ impl Meta {
         let ticks = self.caches.ticks;
         let caches = std::mem::take(&mut self.caches);
         self.caches.ticks = ticks;
-        let memo = std::mem::replace(&mut self.whnf_memo, empty_whnf_memo());
-        let infer_memo = std::mem::replace(&mut self.infer_memo, empty_infer_memo());
+        let fresh_w = self.take_whnf_memo();
+        let fresh_i = self.take_infer_memo();
+        let memo = std::mem::replace(&mut self.whnf_memo, fresh_w);
+        let infer_memo = std::mem::replace(&mut self.infer_memo, fresh_i);
         CanUnfoldSaved { p: self.can_unfold_custom.replace(p), caches, memo, infer_memo }
     }
     /// Unfold definitions by the transparency alone until `exit_can_unfold` restores the custom predicate, if any, on
@@ -3441,16 +3519,20 @@ impl Meta {
         let ticks = self.caches.ticks;
         let caches = std::mem::take(&mut self.caches);
         self.caches.ticks = ticks;
-        let memo = std::mem::replace(&mut self.whnf_memo, empty_whnf_memo());
-        let infer_memo = std::mem::replace(&mut self.infer_memo, empty_infer_memo());
+        let fresh_w = self.take_whnf_memo();
+        let fresh_i = self.take_infer_memo();
+        let memo = std::mem::replace(&mut self.whnf_memo, fresh_w);
+        let infer_memo = std::mem::replace(&mut self.infer_memo, fresh_i);
         Some(CanUnfoldSaved { p: self.can_unfold_custom.take(), caches, memo, infer_memo })
     }
     pub fn exit_can_unfold(&mut self, saved: CanUnfoldSaved) {
         let ticks = self.caches.ticks;
         self.caches = saved.caches;
         self.caches.ticks = ticks;
-        self.whnf_memo = saved.memo;
-        self.infer_memo = saved.infer_memo;
+        let old_w = std::mem::replace(&mut self.whnf_memo, saved.memo);
+        let old_i = std::mem::replace(&mut self.infer_memo, saved.infer_memo);
+        self.return_whnf_memo(old_w);
+        self.return_infer_memo(old_i);
         self.can_unfold_custom = saved.p;
     }
     /// Run `f` with Lean's `smartUnfolding` as `on`, on fresh caches under a setting other than the current one (as
@@ -3466,10 +3548,11 @@ impl Meta {
         (self.smart_unfolding != enabled).then(|| {
             let caches = std::mem::take(&mut self.caches);
             self.caches.ticks = caches.ticks;
+            let fresh = self.take_whnf_memo();
             Box::new(SmartUnfoldingSaved {
                 enabled: std::mem::replace(&mut self.smart_unfolding, enabled),
                 caches,
-                memo: std::mem::replace(&mut self.whnf_memo, empty_whnf_memo()),
+                memo: std::mem::replace(&mut self.whnf_memo, fresh),
             })
         })
     }
@@ -3480,7 +3563,8 @@ impl Meta {
             let ticks = self.caches.ticks;
             self.caches = saved.caches;
             self.caches.ticks = ticks;
-            self.whnf_memo = saved.memo;
+            let old = std::mem::replace(&mut self.whnf_memo, saved.memo);
+            self.return_whnf_memo(old);
         }
     }
     /// Run `f` with Lean's `zetaDelta` as `on` and `zetaDeltaSet` as `set`.
@@ -3498,10 +3582,13 @@ impl Meta {
     /// empty set are kept across switches (under structure eta), those of a nonempty set dropped on exit.
     pub fn enter_zeta_delta(&mut self, on: bool, set: FxHashSet<u32>) -> ZetaSaved {
         let keep = self.eta_struct;
-        let fresh = || (Box::default(), empty_whnf_memo());
-        let target = match keep && set.is_empty() {
-            true => self.zeta_stash[on as usize].take().unwrap_or_else(fresh),
-            false => fresh(),
+        let target = if keep && set.is_empty() {
+            match self.zeta_stash[on as usize].take() {
+                Some(stashed) => stashed,
+                None => (Box::default(), self.take_whnf_memo()),
+            }
+        } else {
+            (Box::default(), self.take_whnf_memo())
         };
         let ticks = self.caches.ticks;
         let cur = (std::mem::replace(&mut self.caches, target.0), std::mem::replace(&mut self.whnf_memo, target.1));
@@ -3519,7 +3606,11 @@ impl Meta {
         let mine = (std::mem::replace(&mut self.caches, back.0), std::mem::replace(&mut self.whnf_memo, back.1));
         self.caches.ticks = ticks;
         if saved.keep && self.zeta_delta_set.is_empty() {
-            self.zeta_stash[self.zeta_delta as usize] = Some(mine);
+            if let Some((_, displaced)) = self.zeta_stash[self.zeta_delta as usize].replace(mine) {
+                self.return_whnf_memo(displaced);
+            }
+        } else {
+            self.return_whnf_memo(mine.1);
         }
         if let Some(t) = saved.transient {
             self.dq.transient = t;
@@ -3539,8 +3630,10 @@ impl Meta {
         let ticks = self.caches.ticks;
         let caches = std::mem::take(&mut self.caches);
         self.caches.ticks = ticks;
-        let memo = std::mem::replace(&mut self.whnf_memo, empty_whnf_memo());
-        let infer_memo = std::mem::replace(&mut self.infer_memo, empty_infer_memo());
+        let fresh_w = self.take_whnf_memo();
+        let fresh_i = self.take_infer_memo();
+        let memo = std::mem::replace(&mut self.whnf_memo, fresh_w);
+        let infer_memo = std::mem::replace(&mut self.infer_memo, fresh_i);
         (caches, memo, infer_memo)
     }
 
@@ -3611,7 +3704,11 @@ impl Meta {
         let stamp = self.view_stamp();
         let state = match self.stashed_views[view as usize].take() {
             Some((at, state)) if at == stamp => state,
-            _ => Box::new(self.fresh_view_state(shared)),
+            Some((_, mut state)) => {
+                self.reset_view_state(&mut state, shared);
+                state
+            }
+            None => Box::new(self.fresh_view_state(shared)),
         };
         let left = self.swap_view_state(state, !shared);
         self.stashed_views[self.view as usize] = Some((stamp, left));
@@ -3642,6 +3739,23 @@ impl Meta {
         ViewState {
             caches: Default::default(), whnf_memo: empty_whnf_memo(), infer_memo: empty_infer_memo(), dq: Default::default(),
             zeta_stash: [None, None], synth: Default::default(), xcache, xcands,
+        }
+    }
+
+    /// Clear a stale `ViewState` in place, reusing its `whnf_memo` and `infer_memo` allocations.
+    fn reset_view_state(&self, state: &mut ViewState, shared: bool) {
+        state.caches = Default::default();
+        clear_whnf_memo(&mut state.whnf_memo);
+        clear_infer_memo(&mut state.infer_memo);
+        state.dq = Default::default();
+        state.zeta_stash = [None, None];
+        state.synth = Default::default();
+        if shared {
+            state.xcache = Default::default();
+            state.xcands = Default::default();
+        } else {
+            state.xcache = self.xcache.environment();
+            state.xcands = self.xcands.environment(self.info.instances.len());
         }
     }
 
@@ -3691,8 +3805,10 @@ impl Meta {
         let ticks = self.caches.ticks;
         self.caches = saved.caches;
         self.caches.ticks = ticks;
-        self.whnf_memo = saved.memo;
-        self.infer_memo = saved.infer_memo;
+        let old_w = std::mem::replace(&mut self.whnf_memo, saved.memo);
+        let old_i = std::mem::replace(&mut self.infer_memo, saved.infer_memo);
+        self.return_whnf_memo(old_w);
+        self.return_infer_memo(old_i);
         self.dq.transient = saved.transient;
         self.synth.cache = saved.synth;
         tracking.map(|t| t.fvars).unwrap_or_default()

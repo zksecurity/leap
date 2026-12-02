@@ -2644,6 +2644,7 @@ pub fn layer_for_lane<C: Core>(e: &mut Elab<C>) {
     if let Some(mut meta) = Meta::<C>::enter(e) {
         meta.rt.host.names.layer_for_lane();
         meta.rt.host.native_names.layer_for_lane();
+        meta.rt.host.exts.layer_for_lane();
     }
 }
 

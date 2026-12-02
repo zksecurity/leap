@@ -237,3 +237,13 @@ fn extra_mod_uses_of_coercions_in_a_tactic() {
 fn grind_term_argument_module_uses() {
     check_project(&[("CompPoly", include_str!("../fixtures/grind_aesop_param.lean"))]);
 }
+
+/// A `public meta` tactic elaborator whose generated declaration name contains `..` inside a component
+/// is recorded by its structural `Name` (not re-parsed from its dotted string), so `isMarkedMeta` sees it.
+#[test]
+fn extra_mod_uses_of_dotted_meta_tactic() {
+    check_project(&[
+        ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/extra_mod_uses_dotted_meta_tactic_def.lean")),
+        ("CompPoly", include_str!("../fixtures/extra_mod_uses_dotted_meta_tactic_use.lean")),
+    ]);
+}

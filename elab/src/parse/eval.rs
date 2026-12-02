@@ -325,7 +325,7 @@ pub struct Eval<'a, 'b> {
     pub k: &'a Kinds,
     prims: &'a FxHashMap<Name, (Prim, usize)>,
     kn: &'a Known,
-    consts: &'a mut FxHashMap<Name, V>,
+    consts: &'a mut crate::shared::LaneMap<Name, V>,
     /// The file's text, for the substrings of syntax values.
     pub text: Rc<str>,
     /// The parser declarations being evaluated, innermost last.
@@ -371,13 +371,16 @@ impl Builtins {
 /// Evaluated constants are local to the evaluator; builtin names are shared across commands.
 #[derive(Default)]
 pub struct Memo {
-    consts: FxHashMap<Name, V>,
+    consts: crate::shared::LaneMap<Name, V>,
     builtins: Rc<OnceCell<Builtins>>,
 }
 
 impl Memo {
     pub(super) fn fresh(&self) -> Self {
-        Self { consts: FxHashMap::default(), builtins: self.builtins.clone() }
+        Self { consts: crate::shared::LaneMap::default(), builtins: self.builtins.clone() }
+    }
+    pub(super) fn layer_for_lane(&mut self) {
+        self.consts.layer_for_lane();
     }
 }
 
@@ -523,13 +526,13 @@ impl<'a, 'b> Eval<'a, 'b> {
 
     pub(super) fn lean_application(&mut self, parser: LeanParser, ps: Vec<Pid>) -> R<Pid> {
         let key = (parser, ps);
-        if let Some(&p) = self.g.lean_apps.get(&key) {
+        if let Some(p) = self.g.lean_app_get(&key) {
             return Ok(p);
         }
         let (h, info) = self.src.lean_eval(parser, &key.1, self.g)
             .map_err(|e| format!("Lean parser {}: {e}", self.src.names().display(parser.name())))?;
         let p = self.g.add(P::Lean(h, parser.name(), Rc::new(info)));
-        self.g.lean_apps.insert(key, p);
+        self.g.lean_app_insert(key, p);
         Ok(p)
     }
 
@@ -621,7 +624,7 @@ impl<'a, 'b> Eval<'a, 'b> {
     /// A parser declaration: a node that refers to its definition, so that the definition may refer to it.
     fn parser_const(&mut self, n: Name, value: Expr) -> R<V> {
         let hole = self.g.add(P::Hole(n));
-        self.g.decl_nodes.insert(hole, n);
+        self.g.decl_node_insert(hole, n);
         self.consts.insert(n, V::P(hole));
         self.stack.push(n);
         let r = self.eval(&Rc::new(Vec::new()), value).and_then(|v| self.to_parser(v));
@@ -1018,19 +1021,19 @@ impl<'a, 'b> Eval<'a, 'b> {
             SymbolNoAntiquot => {
                 let s = self.str(&a[0])?;
                 let id = self.g.add(P::SymbolNoAntiquot(s.trim_ascii().into()));
-                self.g.symbols.insert(id, super::engine::Written { sym: s, ascii: None, preserve: false });
+                self.g.symbol_insert(id, super::engine::Written { sym: s, ascii: None, preserve: false });
                 V::P(id)
             }
             NonReservedSymbolNoAntiquot => {
                 let (s, i) = (self.str(&a[0])?, self.bool(&a[1])?);
                 let id = self.g.add(P::NonReservedSymbolNoAntiquot(s.trim_ascii().into(), i));
-                self.g.symbols.insert(id, super::engine::Written { sym: s, ascii: None, preserve: false });
+                self.g.symbol_insert(id, super::engine::Written { sym: s, ascii: None, preserve: false });
                 V::P(id)
             }
             UnicodeSymbolNoAntiquot => {
                 let (s, t, keep) = (self.str(&a[0])?, self.str(&a[1])?, self.bool(&a[2])?);
                 let id = self.g.add(P::UnicodeSymbolNoAntiquot(s.trim_ascii().into(), t.trim_ascii().into()));
-                self.g.symbols.insert(id, super::engine::Written { sym: s, ascii: Some(t), preserve: keep });
+                self.g.symbol_insert(id, super::engine::Written { sym: s, ascii: Some(t), preserve: keep });
                 V::P(id)
             }
             NumLit => return self.add(P::Lit { kind: k.num, key: "num".into(), desc: "numeral".into() }),
