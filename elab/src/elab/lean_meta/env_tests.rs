@@ -744,3 +744,29 @@ fn stage_two_order_is_the_trie_fold() {
     assert_eq!(stage_two_order(&[97, 65, 33, 1]), [3, 2, 1, 0]);
     assert_eq!(stage_two_order(&[97, 65, 33, 1, 3]), [3, 2, 1, 0, 4]);
 }
+
+#[test]
+fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
+    let exts = Exts::default();
+    let base = State(constants_object(&exts, 0, &exts.added_at));
+    let v1 = mk(0, &[], 0);
+    let v2 = mk(1, &[], 0);
+    let mut map1 = ExtraConsts::default();
+    map1.insert(10, std::rc::Rc::new(ExtraConst(v1, exts.retired_objects.clone())));
+    let c1 = State(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map1.clone())));
+    let mut map2 = map1;
+    map2.insert(20, std::rc::Rc::new(ExtraConst(v2, exts.retired_objects.clone())));
+    let c2 = State(constants_object_with_extra(&exts, 0, &exts.added_at, Some(map2)));
+    assert_eq!(extra_constant(base.0, Name(10)), None);
+    assert_eq!(extra_constant(c1.0, Name(10)), Some(v1));
+    assert_eq!(extra_constant(c1.0, Name(20)), None);
+    assert_eq!(extra_constant(c2.0, Name(10)), Some(v1));
+    assert_eq!(extra_constant(c2.0, Name(20)), Some(v2));
+    assert!(exts.retired_objects.borrow().is_empty());
+    drop(c2);
+    assert_eq!(exts.retired_objects.borrow().as_slice(), &[v2]);
+    drop(c1);
+    assert_eq!(exts.retired_objects.borrow().as_slice(), &[v2, v1]);
+    drop(base);
+    drop(exts);
+}

@@ -2557,7 +2557,7 @@ def runEraseAttribute (s : FrameSpec) (attrName decl : Name) (stx : Syntax) :
 `moduleData` in turn, into a map made with room for all of them, a constant imported again replaced or kept as
 `subsumesInfo` decides. -/
 def importedConstantMap (moduleData : Array ModuleData) : Std.HashMap Name ConstantInfo := Id.run do
-  let numConsts := moduleData.foldl (init := 0) fun n data => n + data.constants.size
+  let numConsts := moduleData.foldl (init := 0) fun n data => n + data.constNames.size
   let mut map : Std.HashMap Name ConstantInfo := Std.HashMap.emptyWithCapacity (capacity := numConsts)
   for data in moduleData do
     for cname in data.constNames, cinfo in data.constants do
@@ -2583,7 +2583,7 @@ def moduleDataOrder (names : Array Name) («private» : Bool) : Array Name :=
 its IR has (`extraConstNames`, `extra` at the module's position), the first module of a name keeping it, into a map
 made with room for all of them. -/
 def importedConst2ModIdx (moduleData : Array ModuleData) (extra : Array (Array Name)) : Std.HashMap Name ModuleIdx := Id.run do
-  let numPrivateConsts := moduleData.foldl (init := 0) fun n data => n + data.constants.size
+  let numPrivateConsts := moduleData.foldl (init := 0) fun n data => n + data.constNames.size
   let numExtraConsts := extra.foldl (init := 0) fun n names => n + names.size
   let mut map : Std.HashMap Name ModuleIdx := Std.HashMap.emptyWithCapacity (capacity := numPrivateConsts + numExtraConsts)
   for h : modIdx in [:moduleData.size] do

@@ -720,9 +720,22 @@ impl Drop for FindMemo {
     fn drop(&mut self) { self.clear(); }
 }
 
+struct ExtraConst(O, std::rc::Rc<std::cell::RefCell<Vec<O>>>);
+
+impl Drop for ExtraConst {
+    fn drop(&mut self) {
+        self.1.borrow_mut().push(self.0);
+    }
+}
+
+type ExtraConsts = im::HashMap<u32, std::rc::Rc<ExtraConst>, rustc_hash::FxBuildHasher>;
+
 struct Constants {
     bindings: Bindings,
     epoch_scope: usize,
+    /// Unchecked `ConstantInfo`s inserted directly into this `SMap` (`SMap.insert` / `Kernel.Environment.add`,
+    /// e.g. `lakeAdd` loading a cached `lakefile.olean`), kept lazily without materializing `map₁`.
+    extra: Option<ExtraConsts>,
     /// `SMap.map₂`, once materialized, with the revision of the native constant index it was made at: the native
     /// elaborator adds constants an environment sees without a new epoch.
     materialized: std::cell::Cell<(usize, O)>,
@@ -735,6 +748,16 @@ struct Constants {
     /// The registry of the constants epochs of live constants objects (`Exts::live_epochs`), which counts this one.
     live: std::rc::Rc<std::cell::RefCell<FxHashMap<usize, usize>>>,
     _scope: Option<realize::Root>,
+}
+
+#[inline]
+fn constants_ref(o: O) -> &'static Constants {
+    unsafe { &*(external_data(o) as *const Constants) }
+}
+
+#[inline]
+fn extra_constant(consts: O, n: Name) -> Option<O> {
+    constants_ref(consts).extra.as_ref()?.get(&n.0).map(|e| e.0)
 }
 
 unsafe fn drop_constants(data: usize) {
@@ -753,8 +776,12 @@ unsafe fn drop_constants(data: usize) {
 }
 
 fn constants_object(exts: &Exts, epoch_scope: usize, bindings: &Bindings) -> O {
+    constants_object_with_extra(exts, epoch_scope, bindings, None)
+}
+
+fn constants_object_with_extra(exts: &Exts, epoch_scope: usize, bindings: &Bindings, extra: Option<ExtraConsts>) -> O {
     let scope = epoch_scope >> 32;
-    let constants = Constants { bindings: bindings.clone(), epoch_scope, materialized: std::cell::Cell::new((0, std::ptr::null_mut())),
+    let constants = Constants { bindings: bindings.clone(), epoch_scope, extra, materialized: std::cell::Cell::new((0, std::ptr::null_mut())),
         imported: std::cell::Cell::new(std::ptr::null_mut()),
         async_consts: std::array::from_fn(|_| std::cell::Cell::new((0, std::ptr::null_mut()))),
         retired: exts.retired_objects.clone(), live: exts.live_epochs.clone(),
@@ -763,13 +790,22 @@ fn constants_object(exts: &Exts, epoch_scope: usize, bindings: &Bindings) -> O {
     unsafe { alloc_external_owned(K_CONSTS, Box::into_raw(Box::new(constants)) as usize, drop_constants) }
 }
 
+fn constants_insert<C: Core>(rt: &mut Rt<H<C>>, consts: O, key: O, value: O) -> O {
+    let n = native_name(&mut rt.host, key);
+    let prev = constants_ref(consts);
+    let mut extra = prev.extra.clone().unwrap_or_default();
+    let retained = State::retain(value).into_object();
+    extra.insert(n.0, std::rc::Rc::new(ExtraConst(retained, prev.retired.clone())));
+    constants_object_with_extra(&rt.host.exts, prev.epoch_scope, &prev.bindings, Some(extra))
+}
+
 fn constants_data(o: O) -> usize {
     // A kernel environment Lean code made (`mkEmptyEnvironment`'s) holds Lean's own constant map, of no epoch or
     // realization scope: the first declaration the meta layer adds to it gives it its constants.
     if is_scalar(o) || unsafe { tag(o) != lean_rt::obj::EXTERNAL || lean_rt::obj::external_kind(o) != K_CONSTS } {
         return 0;
     }
-    unsafe { (*(external_data(o) as *const Constants)).epoch_scope }
+    constants_ref(o).epoch_scope
 }
 
 /// Extension states: those of the environment (built once, shared), and the versions Lean code made by
@@ -1638,7 +1674,7 @@ fn diagnostic_auxiliary_environment<C: Core>(
     rt: &mut Rt<H<C>>, base: &State, module: Name, auxiliary: &[crate::meta::projection::DiagnosticAuxiliary],
 ) -> R<State> {
     use crate::modules::Exported;
-    let constants = unsafe { &*(external_data(env_constants(base.0)) as *const Constants) };
+    let constants = constants_ref(env_constants(base.0));
     let epoch = realize::epoch(constants.epoch_scope);
     let mut bindings = constants.bindings.clone();
     for aux in auxiliary {
@@ -1657,7 +1693,7 @@ fn diagnostic_auxiliary_environment<C: Core>(
         assert!(binding.retired.set([Some(private), public]).is_ok());
         bindings.insert(c.name.0, binding);
     }
-    let consts = constants_object(&rt.host.exts, constants.epoch_scope, &bindings);
+    let consts = constants_object_with_extra(&rt.host.exts, constants.epoch_scope, &bindings, constants.extra.clone());
     let mut env = State(with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), base.0, consts));
     let f = rt.find_str("Leap.addDiagnosticMatcher").expect("Leap.addDiagnosticMatcher");
     for aux in auxiliary {
@@ -2499,7 +2535,8 @@ pub(super) fn hidden<C: Core>(rt: &mut Rt<H<C>>, env: O, n: Name) -> bool {
 
 /// `env` at constants epoch `epoch`: a copy whose kernel environment carries it.
 fn with_epoch<C: Core>(rt: &mut Rt<H<C>>, env: O, epoch: usize) -> O {
-    let consts = constants_object(&rt.host.exts, realize::with_epoch_data(env, epoch), &rt.host.exts.added_at);
+    let extra = if engine_environment(env) { constants_ref(env_constants(env)).extra.clone() } else { None };
+    let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(env, epoch), &rt.host.exts.added_at, extra);
     with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env, consts)
 }
 
@@ -2826,7 +2863,7 @@ pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: O) -> R
     if rt.host.exts.epoch() == epoch0 {
         return Ok(Dropped::default());
     }
-    let restored = unsafe { &*(external_data(env_constants(env)) as *const Constants) };
+    let restored = constants_ref(env_constants(env));
     let realized = std::mem::take(&mut rt.elab().realized_consts);
     let module = rt.elab().module;
     let (retracted, held) = rt.host.exts.retract_unseen(epoch0, seen, restored, module, &|n| realized.contains(&Name(n)));
@@ -3241,7 +3278,10 @@ impl Drop for Constant {
 
 /// The version removed from the native index while this constants map was still alive.
 fn retired_constant<C: Core>(rt: &mut Rt<H<C>>, consts: O, n: Name, public: bool) -> Option<Option<O>> {
-    let map = unsafe { &*(external_data(consts) as *const Constants) };
+    let map = constants_ref(consts);
+    if let Some(ci) = map.extra.as_ref().and_then(|e| e.get(&n.0)) {
+        return Some(Some(ci.0));
+    }
     let seen = realize::epoch(map.epoch_scope);
     if !map.bindings.ptr_eq(&rt.host.exts.added_at)
         && let Some(binding) = map.bindings.get(&n.0).and_then(|b| b.seen_by(&rt.host.exts.epochs, seen))
@@ -3263,7 +3303,7 @@ fn kernel_only_binding<C: Core>(rt: &Rt<H<C>>, consts: O, n: Name) -> bool {
     if !m.env().has_kernel_only() {
         return false;
     }
-    let map = unsafe { &*(external_data(consts) as *const Constants) };
+    let map = constants_ref(consts);
     let binding = map.bindings.get(&n.0).or_else(|| rt.host.exts.added_at.get(&n.0));
     binding.and_then(|b| b.seen_by(&rt.host.exts.epochs, realize::epoch(map.epoch_scope)))
         .and_then(|b| b.installation).is_some_and(|i| m.is_kernel_only(i as usize))
@@ -3363,11 +3403,18 @@ fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: O, name: O) -> R<(Option<C
         read_grind_constant(rt, name, value.as_ref().map(|v| v.0));
         return Ok((value, None));
     }
+    if constants_ref(consts).extra.is_some() {
+        let n = native_name(&mut rt.host, name);
+        if let Some(ci) = extra_constant(consts, n) {
+            read_grind_constant(rt, name, Some(ci));
+            return Ok((Some(Constant::retain(ci)), None));
+        }
+    }
     let public = exporting(env);
     let current = id == 0 || rt.host.exts.realizations.active() == id;
     let memo = (current && !is_scalar(name)).then(|| {
         let generation = memo_generation(&mut rt.host);
-        let bindings = unsafe { &(*(external_data(consts) as *const Constants)).bindings };
+        let bindings = &constants_ref(consts).bindings;
         (generation, rt.host.exts.find_memo.get(name, bindings, public, generation))
     });
     if let Some((_, Some(i))) = memo {
@@ -3398,7 +3445,7 @@ fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: O, name: O) -> R<(Option<C
     };
     let mut slot = None;
     if let (Some((generation, None)), Some(c)) = (memo, &value) {
-        let bindings = unsafe { &(*(external_data(consts) as *const Constants)).bindings };
+        let bindings = &constants_ref(consts).bindings;
         if !bindings.contains_key(&n.0) && !rt.host.exts.added_at.contains_key(&n.0) && rt.host.elab_ref().m.finds_imported(n)
             && memo_generation(&mut rt.host) == generation
         {
@@ -3444,7 +3491,7 @@ pub(super) fn module_constant_map<C: Core>(rt: &mut Rt<H<C>>, consts: O) -> R<O>
 }
 
 fn module_constant_map_in<C: Core>(rt: &mut Rt<H<C>>, consts: O) -> R<O> {
-    let constants = unsafe { &*(external_data(consts) as *const Constants) };
+    let constants = constants_ref(consts);
     let revision = rt.elab().m.env().revision();
     let (made_at, existing) = constants.materialized.get();
     if !existing.is_null() && made_at == revision { return Ok(existing); }
@@ -3463,11 +3510,17 @@ fn module_constant_map_in<C: Core>(rt: &mut Rt<H<C>>, consts: O) -> R<O> {
     let mut names = rt.elab().m.module_constants(module, true);
     // The native module index contains committed declarations. Lean's local map
     // also contains declarations retained by this snapshot of the command.
-    let indexed: FxHashSet<_> = names.iter().copied().collect();
+    let mut indexed: FxHashSet<_> = names.iter().copied().collect();
     names.extend(constants.bindings.iter().filter_map(|(&n, binding)| {
         let name = Name(n);
-        (binding.module == module && !indexed.contains(&name)).then_some(name)
+        (binding.module == module && indexed.insert(name)).then_some(name)
     }));
+    if let Some(extra) = &constants.extra {
+        names.extend(extra.keys().filter_map(|&n| {
+            let name = Name(n);
+            indexed.insert(name).then_some(name)
+        }));
+    }
     let find = |rt: &Rt<H<C>>, n: &str| rt.find_str(n).unwrap_or_else(|| panic!("{n}"));
     let (beq, hashable) = (rt.call(find(rt, "Lean.Name.instBEq"), &[])? as O, rt.call(find(rt, "Lean.instHashableName"), &[])? as O);
     let insert = find(rt, "Lean.PersistentHashMap.insert._redArg");
@@ -3491,7 +3544,7 @@ fn module_constant_map_in<C: Core>(rt: &mut Rt<H<C>>, consts: O) -> R<O> {
 /// constants as Lean's `finalizeImport` maps them at the private level (`Leap.importedConstantMap` of its header's
 /// `moduleData`), which the engine's environments have for both levels, as they have one constants map.
 pub(super) fn imported_constant_map<C: Core>(rt: &mut Rt<H<C>>, consts: O) -> R<O> {
-    let constants = unsafe { &*(external_data(consts) as *const Constants) };
+    let constants = constants_ref(consts);
     let existing = constants.imported.get();
     if !existing.is_null() { return Ok(existing); }
     let module = rt.elab().module;
@@ -3667,17 +3720,22 @@ lean_rt::prim! {
         let env = env.borrow().raw();
         let name = name.borrow().raw();
         let n = native_name(&mut rt.host, name);
-        let checked = in_environments_view(rt, |rt| realize::with_environment(rt, env, |rt| {
-            if hidden(rt, env, n) || rt.elab().m.find_kernel(n).is_none() { return Ok(None); }
-            let replacement = rt.elab().m.checked_kernel_replacement(n).map_err(|e| lean_rt::interp::Trap(format!("{e:?}")))?;
-            if let Some(c) = replacement {
-                return Ok(Some(c.map_or_else(|| bx(0), |c| some(encode_constant_info(&mut rt.host, &c)))));
-            }
-            let Some(i) = rt.elab().m.env().index_of(n) else { return Ok(None) };
-            if !rt.host.exts.preliminary_consts.contains_key(&i) { return Ok(None); }
-            let c = rt.elab().m.find_kernel(n).unwrap().clone();
-            Ok(Some(some(encode_constant_info(&mut rt.host, &c))))
-        }))?;
+        let has_extra = extra_constant(env_constants(env), n).is_some();
+        let checked = if has_extra {
+            None
+        } else {
+            in_environments_view(rt, |rt| realize::with_environment(rt, env, |rt| {
+                if hidden(rt, env, n) || rt.elab().m.find_kernel(n).is_none() { return Ok(None); }
+                let replacement = rt.elab().m.checked_kernel_replacement(n).map_err(|e| lean_rt::interp::Trap(format!("{e:?}")))?;
+                if let Some(c) = replacement {
+                    return Ok(Some(c.map_or_else(|| bx(0), |c| some(encode_constant_info(&mut rt.host, &c)))));
+                }
+                let Some(i) = rt.elab().m.env().index_of(n) else { return Ok(None) };
+                if !rt.host.exts.preliminary_consts.contains_key(&i) { return Ok(None); }
+                let c = rt.elab().m.find_kernel(n).unwrap().clone();
+                Ok(Some(some(encode_constant_info(&mut rt.host, &c))))
+            }))?
+        };
         if let Some(checked) = checked { return Ok(unsafe { Obj::from_raw(checked) }); }
         Ok(unsafe { Obj::from_raw(find_constant(rt, env, name)?) })
     }
@@ -3808,14 +3866,23 @@ fn original_kind_active<C: Core>(rt: &mut Rt<H<C>>, env_arg: Obj, name: Obj) -> 
     // Lean's own query, which consumes both arguments.
     rt.call_ir(rt.host.fns.original_kind, &[env_arg.into_raw() as u64, name.into_raw() as u64])
 }
+#[inline]
+fn arg_obj(x: u64) -> O { x as O }
+
+/// The index of the engine's constant map (`Kernel.Environment.constants`, borrowed) among the arguments `a`
+/// of a specialization of an `SMap` function: `None` for another map.
+fn constants_arg_index<C: Core>(rt: &Rt<H<C>>, a: &[u64]) -> Option<usize> {
+    let h = rt.fns[rt.current() as usize].head.as_ref()?;
+    h.params.iter().zip(a).position(|(p, &x)| {
+        let o = arg_obj(x);
+        p.ty.is_obj() && !is_scalar(o) && unsafe { tag(o) == EXTERNAL && external_kind(o) == K_CONSTS }
+    })
+}
 /// The engine's constant map (`Kernel.Environment.constants`, borrowed) among the arguments `a` of a specialization
 /// of an `SMap` function, with the argument after it, the key: `None` for another map.
 fn constants_arg<C: Core>(rt: &Rt<H<C>>, a: &[u64]) -> Option<(O, O)> {
-    let h = rt.fns[rt.current() as usize].head.as_ref()?;
-    let i = h.params.iter().zip(a).position(|(p, &x)| {
-        p.ty.is_obj() && !is_scalar(x as O) && unsafe { tag(x as O) == EXTERNAL && external_kind(x as O) == K_CONSTS }
-    })?;
-    Some((a[i] as O, *a.get(i + 1)? as O))
+    let i = constants_arg_index(rt, a)?;
+    Some((arg_obj(a[i]), arg_obj(*a.get(i + 1)?)))
 }
 /// The constant `key` (a Lean name, borrowed) in the constant map `consts`: none that Lean code added after the map.
 fn constants_find<C: Core>(rt: &mut Rt<H<C>>, consts: O, key: O) -> R<Option<Constant>> {
@@ -3850,6 +3917,27 @@ fn smap_contains<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     let Some((consts, key)) = constants_arg(rt, a) else { return rt.fallback(a) };
     Ok(constants_find(rt, consts, key)?.is_some() as u64)
+}
+// `SMap.insert (m) (k) (v)` and `SMap.insert' (m) (k) (v)`, each specialization, on the engine's constant map:
+// inserts into the handle's `extra` overlay without materializing `SMap.map₁` (`imported_constant_map`).
+fn smap_insert<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    let _meter = super::meters::enter(super::meters::Kind::Environment);
+    let Some(i) = constants_arg_index(rt, a) else { return rt.fallback(a) };
+    let (Some(&key), Some(&val)) = (a.get(i + 1), a.get(i + 2)) else { return rt.fallback(a) };
+    Ok(constants_insert(rt, arg_obj(a[i]), arg_obj(key), arg_obj(val)) as u64)
+}
+// `_private.Lean.Environment.0.Lean.Kernel.Environment.add (env) (cinfo)` (`@[export lean_environment_add]`):
+// inserts `cinfo` into `env.constants` lazily even when Lean inlines `SMap.insert`.
+fn kernel_env_add<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    let _meter = super::meters::enter(super::meters::Kind::Environment);
+    let (env, cinfo) = (arg_obj(a[0]), arg_obj(a[1]));
+    if !engine_environment(env) {
+        return rt.fallback(a);
+    }
+    let cv = constant_val(cinfo);
+    let name = unsafe { ctor_get(cv, 0) };
+    let next = constants_insert(rt, env_constants(env), name, cinfo);
+    Ok(replace_field(env, 0, next) as u64)
 }
 lean_rt::prim! {
     /// `containsOnBranch (env) (n)`.
@@ -9062,11 +9150,12 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     // Their bodies serve each arity they are called at.
     rt.over("Std.DHashMap.Internal.Raw₀.contains", realize::modules_contains, Own::Borrow);
     rt.over("Lean.compileDecls", compile_decls, Own::Borrow);
+    rt.over("_private.Lean.Environment.0.Lean.Kernel.Environment.add", kernel_env_add, Own::Borrow);
     for n in ["Lean.ParametricAttribute.getParamFromExt?", "Lean.ParametricAttribute.getParamFromExt?._redArg"] {
         rt.over(n, parametric_attribute_get, Own::Borrow);
     }
     let specialized: &[(&str, Prim<H<C>>)] =
-        &[("Std.DHashMap.Internal.Raw₀.contains._at_.Lean.Environment.realizeValue", realize::modules_contains), ("Lean.Environment.realizeValue", realize::value), ("Lean.SMap.find?", smap_find), ("Lean.SMap.find?'", smap_find), ("Lean.SMap.contains", smap_contains)];
+        &[("Std.DHashMap.Internal.Raw₀.contains._at_.Lean.Environment.realizeValue", realize::modules_contains), ("Lean.Environment.realizeValue", realize::value), ("Lean.SMap.find?", smap_find), ("Lean.SMap.find?'", smap_find), ("Lean.SMap.contains", smap_contains), ("Lean.SMap.insert", smap_insert), ("Lean.SMap.insert'", smap_insert)];
     for (n, f) in specialized {
         rt.over_specialized(n, *f);
     }
@@ -9130,7 +9219,7 @@ mod import_tests {
         let mut exts = Exts::default();
         let version = exts.push_version(Default::default(), 0);
         let map = mk(0, &[version], 0);
-        let payload = Constants { bindings: Default::default(), epoch_scope: 7, materialized: std::cell::Cell::new((0, map)), imported: std::cell::Cell::new(std::ptr::null_mut()), async_consts: std::array::from_fn(|_| std::cell::Cell::new((0, std::ptr::null_mut()))), retired: exts.retired_objects.clone(), live: exts.live_epochs.clone(), _scope: None };
+        let payload = Constants { bindings: Default::default(), epoch_scope: 7, extra: None, materialized: std::cell::Cell::new((0, map)), imported: std::cell::Cell::new(std::ptr::null_mut()), async_consts: std::array::from_fn(|_| std::cell::Cell::new((0, std::ptr::null_mut()))), retired: exts.retired_objects.clone(), live: exts.live_epochs.clone(), _scope: None };
         *exts.live_epochs.borrow_mut().entry(realize::epoch(7)).or_insert(0) += 1;
         let consts = unsafe { alloc_external_owned(K_CONSTS, Box::into_raw(Box::new(payload)) as usize, drop_constants) };
         let saved = State(mk(0, &[consts], 0));
@@ -9145,7 +9234,7 @@ mod import_tests {
         assert_eq!(constants_data(lean_map), 0);
         dec(lean_map);
         assert_eq!(unsafe { ctor_get(saved.0, 0) }, consts);
-        assert_eq!(unsafe { (*(external_data(consts) as *const Constants)).materialized.get().1 }, map);
+        assert_eq!(constants_ref(consts).materialized.get().1, map);
         drop(saved);
         assert!(exts.live_epochs.borrow().is_empty());
         assert_eq!(exts.retired_objects.borrow().as_slice(), &[map]);
