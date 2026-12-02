@@ -344,6 +344,12 @@ pub(super) struct Zygote<'a> {
     learned: rustc_hash::FxHashSet<String>,
     /// The modules whose processes' parser reports it read.
     parser_reports: rustc_hash::FxHashSet<String>,
+    /// The modules whose processes' deferred kernel replay reports it read.
+    kernel_reports: rustc_hash::FxHashSet<String>,
+    /// Dependency module indices materialized by lanes during this build (persisted to `kernel-warm.mods`).
+    warmed_deps: rustc_hash::FxHashSet<u32>,
+    /// Whether the zygote's kernel has been warmed (either from a cached warm image or after the first lane's replays).
+    kernel_warmed: bool,
     /// The user's cache, which a plan's build takes modules from ([`Zygote::publish_cached`]), the modules it looked up
     /// there and the cache lacks, and the published modules' artifacts it read from their checkpoints.
     cache: Option<CacheInputs<'a>>,
@@ -367,10 +373,13 @@ impl<'a> Zygote<'a> {
             .open(cx.out.join("progress.jsonl")).expect("the build's progress stream");
         let n = layout.names.len();
         let needs_verify = (0..n).map(|k| lane.is_published(k)).collect();
+        let kernel_warmed = cx.kernel_warmed;
         let mut zygote = Zygote { cx, layout, stripe, lane, held, settled: vec![false; n], trace, kernels: 0, root: lanes.root.clone(), restages: 0,
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
             learned: Default::default(), cache,
-            uncached: vec![false; n], published: vec![None; n], parser_reports: Default::default(), progress, reported: vec![false; n], needs_verify };
+            uncached: vec![false; n], published: vec![None; n], parser_reports: Default::default(),
+            kernel_reports: Default::default(), warmed_deps: Default::default(), kernel_warmed,
+            progress, reported: vec![false; n], needs_verify };
         zygote.restage_inst();
         zygote
     }
@@ -380,7 +389,8 @@ impl<'a> Zygote<'a> {
     pub(super) fn forget_in_lane(self) {
         let Zygote {
             cx: _, layout: _, stripe, lane, held: _, settled, trace, kernels: _, root, restages: _,
-            simp_restages: _, last_simp_file, inst_restages: _, last_inst_file, installed_count: _, learned, parser_reports, cache: _,
+            simp_restages: _, last_simp_file, inst_restages: _, last_inst_file, installed_count: _, learned, parser_reports,
+            kernel_reports, warmed_deps, kernel_warmed: _, cache: _,
             uncached, published, progress, reported, needs_verify,
         } = self;
         drop(trace);
@@ -389,7 +399,8 @@ impl<'a> Zygote<'a> {
         drop(watch);
         std::mem::forget((
             stripe, selected, priority, owned, local, queue, imports, lp, claimed, gone,
-            settled, root, last_simp_file, last_inst_file, learned, parser_reports, uncached, published, reported, needs_verify,
+            settled, root, last_simp_file, last_inst_file, learned, parser_reports, kernel_reports, warmed_deps,
+            uncached, published, reported, needs_verify,
         ));
     }
 
@@ -481,11 +492,85 @@ impl<'a> Zygote<'a> {
         }
     }
 
+    /// Whether the zygote's kernel has warmed its shared dependency working set.
+    pub(super) fn kernel_warmed(&self) -> bool {
+        self.kernel_warmed
+    }
+
+    /// Before forking multiple lanes, warm any dependency modules recorded by previous builds of this dependency set
+    /// that are not yet materialized in the mapped warm image, then persist and map the updated warm image.
+    pub(super) fn warm_cached_kernel_mods(&mut self) {
+        let Some(mods_path) = self.cx.kernel_warm_mods.clone() else { return };
+        let Ok(bytes) = fs::read(&mods_path) else { return };
+        if bytes.is_empty() || bytes.len() % 4 != 0 {
+            return;
+        }
+        let mut mods = Vec::with_capacity(bytes.len() / 4);
+        for chunk in bytes.chunks_exact(4) {
+            let idx = u32::from_le_bytes(chunk.try_into().unwrap());
+            self.warmed_deps.insert(idx);
+            mods.push(idx);
+        }
+        let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return };
+        let replayed = match kernel.warm_deferred(&mods) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[kernel-warm] skipped cached warm modules: {e}");
+                return;
+            }
+        };
+        if replayed > 0 {
+            self.restage_kernel_force(true, false);
+            self.kernel_warmed = true;
+        }
+    }
+
+    /// Persist the union of dependency module indices materialized during this build so subsequent multi-module
+    /// builds start warmed without wave-1 replays.
+    pub(super) fn save_warm_kernel_mods(&mut self) {
+        self.absorb_kernel_replays();
+        if self.warmed_deps.is_empty() {
+            return;
+        }
+        let Some(mods_path) = self.cx.kernel_warm_mods.as_ref() else { return };
+        if let Ok(existing) = fs::read(mods_path) && existing.len() % 4 == 0 {
+            for chunk in existing.chunks_exact(4) {
+                self.warmed_deps.insert(u32::from_le_bytes(chunk.try_into().unwrap()));
+            }
+        }
+        let mut sorted: Vec<u32> = self.warmed_deps.iter().copied().collect();
+        sorted.sort_unstable();
+        let mut buf = Vec::with_capacity(sorted.len() * 4);
+        for m in sorted {
+            buf.extend_from_slice(&m.to_le_bytes());
+        }
+        if let Some(parent) = mods_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp = mods_path.with_extension(format!("mods.{}.tmp", std::process::id()));
+        if fs::write(&tmp, &buf).is_ok() {
+            let _ = fs::rename(&tmp, mods_path);
+        } else {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+
     /// Install the modules published since, in build order, that a module still unpublished imports, directly or not.
     pub(super) fn install(&mut self) {
         let remaining = self.remaining_unpublished();
         if remaining == 0 {
             return;
+        }
+        // Absorb deferred dependency replays from finished lanes before installing workspace modules so the
+        // wave-1 warm image captures dependency modules alone and moves them to read-only file-backed pages
+        // before the parallel lanes fork.
+        let mut absorbed_kernel = false;
+        if remaining > 1 || !self.kernel_warmed {
+            absorbed_kernel = self.absorb_kernel_replays();
+            if absorbed_kernel && !self.kernel_warmed {
+                self.restage_kernel_force(true, true);
+                self.kernel_warmed = true;
+            }
         }
         let n = self.layout.names.len();
         let mut needed = vec![false; n];
@@ -536,6 +621,10 @@ impl<'a> Zygote<'a> {
         if remaining > 1 {
             self.absorb_learned();
             self.absorb_parser_reports();
+            absorbed_kernel |= self.absorb_kernel_replays();
+        }
+        if absorbed_kernel && remaining > 1 {
+            self.restage_kernel();
         }
         self.cx.e.m.info.prepare_for_fork(&self.cx.e.m.st.names);
         if installed && !restaged_heap && self.installed_count / 200 > installed_before / 200 {
@@ -622,21 +711,76 @@ impl<'a> Zygote<'a> {
     /// worker by one that maps an image of all it installed ([`crate::kernel::worker::BuildKernel::restage`]): the
     /// lanes forked after take their kernel workers from it. A restage that fails leaves the worker as it was.
     fn restage_kernel(&mut self) {
+        let Some(kernel) = self.cx.e.m.kernel.as_ref() else { return };
+        if kernel.replayed_since_image() < restage_threshold() { return; }
+        self.restage_kernel_force(false, true);
+    }
+
+    fn restage_kernel_force(&mut self, persist_warm: bool, record_trace: bool) {
         let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return };
         let replayed = kernel.replayed_since_image();
-        if replayed < restage_threshold() { return; }
+        if replayed == 0 { return; }
+        let persist_path = (persist_warm && kernel.installed_len() == self.layout.deps)
+            .then(|| self.cx.kernel_warm_image.clone())
+            .flatten();
         self.restages += 1;
         let image = self.root.join(format!("kernel-{}.image", self.restages));
         let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
-        match kernel.restage(&image) {
+        match kernel.restage_and_save(&image, persist_path.as_deref()) {
             Ok(()) => {
-                let unit = serde_json::json!({"unit": format!("kernel-restage-{}", self.restages), "module": null, "stage": "restore",
-                    "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
-                    "after": [], "resource": "zygote"});
-                std::io::Write::write_all(&mut self.trace, format!("{unit}\n").as_bytes()).expect("write the zygote's trace");
+                if record_trace {
+                    let unit = serde_json::json!({"unit": format!("kernel-restage-{}", self.restages), "module": null, "stage": "restore",
+                        "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
+                        "after": [], "resource": "zygote"});
+                    std::io::Write::write_all(&mut self.trace, format!("{unit}\n").as_bytes()).expect("write the zygote's trace");
+                }
                 eprintln!("kernel restage {}: {} MiB of sections replayed since the last image", self.restages, replayed >> 20);
             }
             Err(e) => eprintln!("kernel restage {} skipped: {e}", self.restages),
+        }
+    }
+
+    /// Materialize deferred dependency modules reported by finished lanes ([`save_kernel_replays`]) once in the
+    /// zygote so subsequent forked lanes share them without duplicating replays or private heap.
+    fn absorb_kernel_replays(&mut self) -> bool {
+        let dir = self.stripe.learned_dir();
+        let Ok(files) = fs::read_dir(&dir) else { return false };
+        let mut modules = Vec::new();
+        let mut to_warm = Vec::new();
+        for file in files {
+            let path = file.expect("a kernel replay report").path();
+            let Some(m) = path.file_stem().and_then(|s| s.to_str()).filter(|_| path.extension().is_some_and(|x| x == "kreplay")) else { continue };
+            if !self.kernel_reports.insert(m.to_string()) { continue; }
+            let Ok(bytes) = fs::read(&path) else { continue };
+            if bytes.len() % 4 != 0 { continue; }
+            modules.push(m.to_string());
+            for chunk in bytes.chunks_exact(4) {
+                let idx = u32::from_le_bytes(chunk.try_into().unwrap());
+                if self.warmed_deps.insert(idx) {
+                    to_warm.push(idx);
+                }
+            }
+        }
+        if to_warm.is_empty() {
+            return false;
+        }
+        let Some(kernel) = self.cx.e.m.kernel.as_mut() else { return false };
+        let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
+        match kernel.warm_deferred(&to_warm) {
+            Ok(replayed) if replayed > 0 => {
+                let unit = serde_json::json!({"unit": format!("kernel-absorb-{}", self.kernel_reports.len()), "module": null, "stage": "restore",
+                    "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
+                    "after": modules.iter().map(|m| format!("{m}/write")).collect::<Vec<_>>(), "resource": "zygote"});
+                std::io::Write::write_all(&mut self.trace, format!("{unit}\n").as_bytes()).expect("write the zygote's trace");
+                eprintln!("[learned] kernel absorbed {} deferred deps ({:.1} MiB) from {} modules",
+                    to_warm.len(), replayed as f64 / (1024.0 * 1024.0), modules.len());
+                true
+            }
+            Ok(_) => false,
+            Err(e) => {
+                eprintln!("[learned] kernel absorb skipped: {e}");
+                false
+            }
         }
     }
 
@@ -1170,6 +1314,17 @@ pub(super) fn save_parser_report(dir: &Path, module: &str, report: &str) {
     fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let (path, tmp) = (dir.join(format!("{module}.parsers")), dir.join(format!("{module}.parsers.tmp")));
     fs::write(&tmp, report).and_then(|_| fs::rename(&tmp, &path)).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+}
+
+/// Leave the deferred dependency module indices materialized while building `module` in `dir` for the zygote.
+pub(super) fn save_kernel_replays(dir: &Path, module: &str, modules: &[u32]) {
+    fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let mut buf = Vec::with_capacity(modules.len() * 4);
+    for &m in modules {
+        buf.extend_from_slice(&m.to_le_bytes());
+    }
+    let (path, tmp) = (dir.join(format!("{module}.kreplay")), dir.join(format!("{module}.kreplay.tmp")));
+    fs::write(&tmp, &buf).and_then(|_| fs::rename(&tmp, &path)).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
 /// The bytes of kernel sections a zygote's kernel worker replays before it restages ([`Zygote::restage_kernel`]):

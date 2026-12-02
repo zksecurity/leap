@@ -415,6 +415,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), zygote:
         }
     };
     let mut held_back = false;
+    let mut first_lane_finished = false;
     let mut next_sample = std::time::Instant::now();
     loop {
         // Between processes: install what the lanes published, then fork a lane for each ready module the memory admits.
@@ -427,6 +428,9 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), zygote:
             zygote.install();
         }
         while let Some(&i) = idle.first() {
+            if !first_lane_finished && !zygote.kernel_warmed() && !running.is_empty() {
+                break;
+            }
             if !super::checkpoint::admits_another(running.len()) {
                 if !held_back { eprintln!("the build holds lanes back: memory is short"); }
                 held_back = true;
@@ -440,6 +444,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), zygote:
         // Every lane between processes with none ready, or ended for good: what is left unpublished, no lane can build.
         if running.is_empty() {
             zygote.emit_progress();
+            zygote.save_warm_kernel_mods();
             assert!(idle.is_empty() || zygote.done(), "no lane running and no module ready while some are unpublished");
             for i in idle { codes[i].get_or_insert(0); }
             recorder.save(None);
@@ -483,6 +488,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), zygote:
             }
         }).collect();
         for (pid, status) in ended {
+            first_lane_finished = true;
             let (i, _) = running.remove(&pid).expect("a lane process");
             watch[i].kill_kernel();
             let result = <ExitStatus as ExitStatusExt>::from_raw(status);

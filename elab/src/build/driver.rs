@@ -534,7 +534,7 @@ fn build_with(
     };
     startup_phase("parser tables", &mut phase);
     let mut cx = Cx { e, ps, parser_boot, export: pexport, unloaded: None, reference, set_renamed, renamed: FxHashMap::default(),
-        out: out.to_path_buf(), artifacts };
+        out: out.to_path_buf(), artifacts, kernel_warmed: false, kernel_warm_image: None, kernel_warm_mods: None };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     if !toolchain {
         let boot = cx.parser_boot.as_ref().map(|(ex, env)| (ex, env));
@@ -594,6 +594,7 @@ fn build_with(
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached);
         zygote.publish_cached();
         if zygote.remaining_unpublished() > 1 {
+            zygote.warm_cached_kernel_mods();
             crate::elab::lean_meta::note_file_mappings();
             zygote.build_image_caches();
             unsafe extern "C" { fn mi_collect(force: bool); }
@@ -985,6 +986,12 @@ fn build_with(
     if save_lane_learning && recovery::in_lane() && let (Some(stripe), Some(m)) = (&stripe, &built_module) {
         crate::elab::lean_meta::save_learned(&stripe.learned_dir(), m);
         super::checkpoint::save_parser_report(&stripe.learned_dir(), m, &cx.ps.report(&cx.e.m.st.names));
+        if let Some(kernel) = cx.e.m.kernel.as_mut()
+            && let Ok(replayed) = kernel.take_materialized()
+            && !replayed.is_empty()
+        {
+            super::checkpoint::save_kernel_replays(&stripe.learned_dir(), m, &replayed);
+        }
     }
     crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
     // A compiled program's report: the unverified externs the build's interpreted code reached.
@@ -1301,20 +1308,31 @@ pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet
             .unwrap_or_else(|e| panic!("writing the dependencies' lazy kernel index: {e}"));
     }).expect("prepare the dependencies' lazy kernel index");
     lease.published();
-    DependencyImage { lease, sections }
+    let warm_dir = crate::elab::lean_meta::startup_cache(&blake3::hash(key.as_bytes()));
+    let warm_image = warm_dir.join("kernel-warm.image");
+    let warm_mods = warm_dir.join("kernel-warm.mods");
+    DependencyImage { lease, sections, warm_image, warm_mods }
 }
 
 /// The dependencies' lazy kernel index in the build cache and the kernel sections it indexes.
 pub(super) struct DependencyImage {
     lease: super::cache::Lease,
     sections: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt)>,
+    warm_image: std::path::PathBuf,
+    warm_mods: std::path::PathBuf,
 }
 
-/// Install the dependencies in the build's kernel from their verified lazy index ([`prepare_dependencies`]).
+/// Install the dependencies in the build's kernel from their verified lazy index ([`prepare_dependencies`]),
+/// mapping a persisted warm bootstrap image when available so multi-lane builds share previously used
+/// dependencies via read-only file-backed pages.
 pub(super) fn install_dependencies(cx: &mut Cx, image: &DependencyImage) {
     let path = image.lease.path.join("kernel.index");
-    cx.e.m.kernel.as_mut().expect("the build's kernel").load_lazy_bootstrap(&path, image.sections.clone())
+    let warmed = cx.e.m.kernel.as_mut().expect("the build's kernel")
+        .load_lazy_or_warm_bootstrap(&path, Some(&image.warm_image), image.sections.clone())
         .unwrap_or_else(|e| panic!("loading the dependencies' lazy kernel index: {e}"));
+    cx.kernel_warmed = warmed;
+    cx.kernel_warm_image = Some(image.warm_image.clone());
+    cx.kernel_warm_mods = Some(image.warm_mods.clone());
     cx.e.m.root_kernels.sources.lazy = Some((path, image.sections.clone()));
     cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
 }
@@ -1376,6 +1394,12 @@ pub(super) struct Cx {
     pub(super) out: std::path::PathBuf,
     /// The build's module artifacts.
     pub(super) artifacts: super::artifacts::Artifacts,
+    /// Whether the kernel worker already started from a mapped warm bootstrap image.
+    pub(super) kernel_warmed: bool,
+    /// Per-user startup cache path for the warm partial kernel bootstrap image.
+    pub(super) kernel_warm_image: Option<std::path::PathBuf>,
+    /// Per-user startup cache path for the set of dependency module indices materialized in prior multi-module builds.
+    pub(super) kernel_warm_mods: Option<std::path::PathBuf>,
 }
 
 /// Module `k`'s key in the user's cache over the set of key `base`: its source, its Lake settings `settings` and its

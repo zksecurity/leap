@@ -667,6 +667,9 @@ impl LspSession {
             renamed: FxHashMap::default(),
             out: work_dir.clone(),
             artifacts,
+            kernel_warmed: false,
+            kernel_warm_image: None,
+            kernel_warm_mods: None,
         };
         {
             let aliases = lean_meta::parser::registered_aliases(&mut cx.e)

@@ -156,6 +156,10 @@ enum Request {
     },
     /// Attach the lazy kernel index to a restaged kernel worker after `LoadBootstrapImage` restores deferred entries.
     AttachLazyIndex(std::path::PathBuf, Vec<(NativeModule, SectionAt)>),
+    /// Return (and clear) the deferred dependency module indices materialized on demand since load/attach/fork.
+    TakeMaterialized,
+    /// Materialize the given deferred dependency module indices in the zygote outside any module view; answers bytes replayed (u64 LE).
+    WarmDeferred(Vec<u32>),
     /// Take the dependencies' kernel image at the path, as `LoadBootstrapImage` does, as an import root's kernel
     /// (`snapshot::load_bootstrap_mapped_root`), which publishes nothing.
     LoadRootImage(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>),
@@ -783,6 +787,27 @@ impl BuildKernel {
         }
     }
 
+    /// Take the dependencies' verified lazy kernel index at `index_path`, or map a persisted warm bootstrap image
+    /// at `warm_image` if present and matching `sections` (with untouched modules still deferred). Returns `true`
+    /// when a warm image was mapped.
+    pub fn load_lazy_or_warm_bootstrap(
+        &mut self,
+        index_path: &std::path::Path,
+        warm_image: Option<&std::path::Path>,
+        sections: Vec<(NativeModule, SectionAt)>,
+    ) -> Result<bool, String> {
+        if let Some(warm) = warm_image && warm.is_file() {
+            let installed: Vec<(u32, crate::artifact::Hash)> = sections.iter().map(|(m, at)| (m.index, at.hash)).collect();
+            if self.load_bootstrap_image(warm, installed).is_ok()
+                && self.attach_lazy_index(index_path, sections.clone()).is_ok()
+            {
+                return Ok(true);
+            }
+        }
+        self.load_lazy_bootstrap(index_path, sections)?;
+        Ok(false)
+    }
+
     /// Take the dependencies' verified lazy kernel index at `index_path` as the kernel.
     pub fn load_lazy_bootstrap(&mut self, index_path: &std::path::Path, sections: Vec<(NativeModule, SectionAt)>) -> Result<(), String> {
         match self {
@@ -819,6 +844,53 @@ impl BuildKernel {
         }
     }
 
+    /// Deferred dependency module indices this worker materialized on demand since load/attach/fork.
+    pub fn take_materialized(&mut self) -> Result<Vec<u32>, String> {
+        match self {
+            Self::Background(w) => {
+                w.finish()?;
+                w.request(&Request::TakeMaterialized);
+                let bytes = w.done()?;
+                if bytes.is_empty() {
+                    return Ok(Vec::new());
+                }
+                bincode::deserialize(&bytes).map_err(|e| format!("decode materialized modules: {e}"))
+            }
+            #[cfg(test)]
+            Self::Local(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// Materialize the given deferred dependency modules in this worker (outside any module view) and account their
+    /// section bytes toward [`Self::replayed_since_image`]. Returns the bytes newly replayed.
+    pub fn warm_deferred(&mut self, modules: &[u32]) -> Result<u64, String> {
+        if modules.is_empty() {
+            return Ok(0);
+        }
+        match self {
+            Self::Background(w) => {
+                w.finish()?;
+                w.request(&Request::WarmDeferred(modules.to_vec()));
+                let bytes = w.done()?;
+                let raw: [u8; 8] = bytes.try_into().map_err(|_| "malformed warm_deferred byte count".to_string())?;
+                let replayed = u64::from_le_bytes(raw);
+                w.replayed += replayed;
+                Ok(replayed)
+            }
+            #[cfg(test)]
+            Self::Local(_) => Ok(0),
+        }
+    }
+
+    /// Number of sections registered in this worker's bootstrap/installed list.
+    pub fn installed_len(&self) -> usize {
+        match self {
+            Self::Background(w) => w.installed.len(),
+            #[cfg(test)]
+            Self::Local(_) => 0,
+        }
+    }
+
     /// The bytes of the kernel sections this kernel replayed since it loaded its image.
     pub fn replayed_since_image(&self) -> u64 {
         match self {
@@ -834,14 +906,34 @@ impl BuildKernel {
     /// mapped; the old worker ends once the workers forked from it have. Outside any module, with no check pending; a
     /// failure keeps the old worker.
     pub fn restage(&mut self, image: &std::path::Path) -> Result<(), String> {
+        self.restage_and_save(image, None)
+    }
+
+    /// Like [`Self::restage`], optionally persisting the written image atomically to `persist_to` (for warm reuse
+    /// across builds when only dependency sections are installed).
+    pub fn restage_and_save(&mut self, image: &std::path::Path, persist_to: Option<&std::path::Path>) -> Result<(), String> {
         let Self::Background(old) = self else { unreachable!("file builds use the kernel process") };
         old.finish()?;
         assert!(old.pending.is_none() && old.deferred_failure.is_none() && old.refused.is_empty() && old.refused_before.is_empty()
             && old.branch.is_none() && old.revision.is_none(), "restaging a kernel worker that checks declarations");
-        old.request(&Request::WriteImage(image.to_path_buf(), old.installed.clone()));
+        let write_path = if let Some(dest) = persist_to {
+            if let Some(parent) = dest.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            dest.with_extension(format!("image.{}.tmp", std::process::id()))
+        } else {
+            image.to_path_buf()
+        };
+        old.request(&Request::WriteImage(write_path.clone(), old.installed.clone()));
         let replacement = old.done().and_then(|_| {
+            let map_path = if let Some(dest) = persist_to {
+                std::fs::rename(&write_path, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+                dest.to_path_buf()
+            } else {
+                write_path.clone()
+            };
             let mut new = Self::start()?;
-            new.load_bootstrap_image(image, old.installed.clone())?;
+            new.load_bootstrap_image(&map_path, old.installed.clone())?;
             if let Some((index_path, sections)) = old.lazy_bootstrap.clone() {
                 new.attach_lazy_index(&index_path, sections)?;
             }
@@ -851,8 +943,10 @@ impl BuildKernel {
             }
             Ok(new)
         });
-        // The workers map it, and the file goes once they end.
-        let _ = std::fs::remove_file(image);
+        if persist_to.is_none() || replacement.is_err() {
+            // The workers map it, and the file goes once they end.
+            let _ = std::fs::remove_file(&write_path);
+        }
         let Self::Background(mut new) = replacement? else { unreachable!("a started kernel worker") };
         old.request(&Request::Retire);
         old.done()?;
@@ -1475,7 +1569,7 @@ impl Kept {
 fn settles(request: &Request) -> bool {
     matches!(request, Request::RegisterModule { .. } | Request::ImportSection(..) | Request::WriteBootstrapImage(..)
         | Request::WriteLazyIndex(..) | Request::LoadBootstrapImage(..) | Request::LoadLazyBootstrap { .. }
-        | Request::AttachLazyIndex(..) | Request::LoadRootImage(..) | Request::NewRoot | Request::EnterRoot { .. }
+        | Request::AttachLazyIndex(..) | Request::TakeMaterialized | Request::WarmDeferred(_) | Request::LoadRootImage(..) | Request::NewRoot | Request::EnterRoot { .. }
         | Request::BeginModule(_) | Request::CommitModule(_) | Request::RollbackModule | Request::Fork(_)
         | Request::WriteImage(..) | Request::Retire | Request::Quit)
 }
@@ -1579,6 +1673,10 @@ fn run(input: Box<dyn Read>, output: Box<dyn Write>) -> Result<(), String> {
                 // The forked worker serves its client from the kernel as it was, its counters from zero.
                 Forked::Child(stream) => {
                     FORKED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(lazy_state) = lazy.as_mut() {
+                        lazy_state.replayed_modules.clear();
+                        lazy_state.replayed_bytes = 0;
+                    }
                     crate::instr::cycles_with_threads();
                     start = crate::instr::count_with_threads();
                     input = Box::new(BufReader::new(stream.try_clone().map_err(|e| e.to_string())?));
@@ -1693,7 +1791,7 @@ fn requests_with_lazy(
         if settles(&request) { tentative.settle(kernel)?; }
         let result = match request {
             Request::RegisterModule { index, name } => kernel.input.name_native_module(index, &name).map(|()| Vec::new()).map_err(|e| e.to_string()),
-            Request::ImportSection(m, at) => import_section_with_lazy(kernel, lazy.as_ref(), &m, &at).and_then(|()| {
+            Request::ImportSection(m, at) => import_section_with_lazy(kernel, lazy.as_mut(), &m, &at).and_then(|()| {
                 imports_since_trim += 1;
                 if !FORKED.load(std::sync::atomic::Ordering::Relaxed)
                     && module.0.is_none()
@@ -1712,6 +1810,38 @@ fn requests_with_lazy(
                 .map(|(input, state)| { imports_since_trim = 0; *kernel = Kernel { input, to: super::ToKernel::new() }; *lazy = Some(state); Vec::new() }),
             Request::AttachLazyIndex(index_path, sections) => LazyState::load(&index_path, sections)
                 .map(|state| { *lazy = Some(state); Vec::new() }),
+            Request::TakeMaterialized => Ok(if let Some(lazy_state) = lazy.as_mut() {
+                if lazy_state.replayed_modules.is_empty() {
+                    Vec::new()
+                } else {
+                    let mods = std::mem::take(&mut lazy_state.replayed_modules);
+                    bincode::serialize(&mods).expect("serialize materialized modules")
+                }
+            } else {
+                Vec::new()
+            }),
+            Request::WarmDeferred(modules) => if module.0.is_some() {
+                Err("warming deferred modules inside a module view".into())
+            } else if let Some(lazy_state) = lazy.as_mut() {
+                let before = lazy_state.replayed_bytes;
+                let mut visiting = FxHashSet::default();
+                let mut err = None;
+                for mod_idx in modules {
+                    if let Err(e) = ensure_module_replayed(kernel, lazy_state, mod_idx, &mut visiting) {
+                        err = Some(e);
+                        break;
+                    }
+                }
+                match err {
+                    Some(e) => Err(e),
+                    None => {
+                        let delta = lazy_state.replayed_bytes.saturating_sub(before);
+                        Ok(delta.to_le_bytes().to_vec())
+                    }
+                }
+            } else {
+                Ok(0u64.to_le_bytes().to_vec())
+            },
             Request::LoadRootImage(path, sections) => load_root_image(&path, &sections)
                 .map(|input| { imports_since_trim = 0; *kernel = Kernel { input, to: super::ToKernel::new() }; *lazy = None; Vec::new() }),
             Request::NewRoot => {
@@ -1724,7 +1854,7 @@ fn requests_with_lazy(
                 if root.is_some() || module.0.is_some() {
                     return Err("an import root is entered once, in a kernel of its own".into());
                 }
-                let prep = if let Some(lazy_state) = lazy.as_ref() {
+                let prep = if let Some(lazy_state) = lazy.as_mut() {
                     ensure_module_entry_replayed(kernel, lazy_state, &imports)
                 } else {
                     Ok(())
@@ -1734,7 +1864,7 @@ fn requests_with_lazy(
             }
             // A module the kernel cannot enter (an import clash) leaves no transaction behind.
             Request::BeginModule(m) => {
-                let prep = if let Some(lazy_state) = lazy.as_ref() {
+                let prep = if let Some(lazy_state) = lazy.as_mut() {
                     let direct: Vec<u32> = m.imports.iter().map(|&(idx, _)| idx).collect();
                     ensure_module_entry_replayed(kernel, lazy_state, &direct)
                 } else {
@@ -1752,12 +1882,12 @@ fn requests_with_lazy(
                 drop(bytes);
                 let st = store.as_mut().unwrap();
                 let refs: Vec<&Const> = cs.iter().collect();
-                let prep = if let Some(lazy_state) = lazy.as_ref() {
+                let prep = if let Some(lazy_state) = lazy.as_mut() {
                     ensure_batch_replayed(kernel, lazy_state, st, &refs)
                 } else {
                     Ok(())
                 };
-                prep.and_then(|()| tentative.layer(kernel, |kernel| check_recovering_with_lazy(kernel, lazy.as_ref(), st, &refs, &budgets)))
+                prep.and_then(|()| tentative.layer(kernel, |kernel| check_recovering_with_lazy(kernel, lazy.as_mut(), st, &refs, &budgets)))
                     .map(|refused| if refused.is_empty() { Vec::new() } else { bincode::serialize(&refused).expect("serialize refusals") })
             }
             Request::Tentative(bytes, mutual, budget) => {
@@ -1765,7 +1895,7 @@ fn requests_with_lazy(
                 drop(bytes);
                 let st = store.as_ref().unwrap();
                 let cs: Vec<_> = cs.iter().collect();
-                let prep = if let Some(lazy_state) = lazy.as_ref() {
+                let prep = if let Some(lazy_state) = lazy.as_mut() {
                     ensure_batch_replayed(kernel, lazy_state, st, &cs)
                 } else {
                     Ok(())
@@ -1777,19 +1907,19 @@ fn requests_with_lazy(
                 drop(bytes);
                 let st = store.as_mut().unwrap();
                 let refs: Vec<&Const> = cs.iter().collect();
-                let prep = if let Some(lazy_state) = lazy.as_ref() {
+                let prep = if let Some(lazy_state) = lazy.as_mut() {
                     ensure_batch_replayed(kernel, lazy_state, st, &refs)
                 } else {
                     Ok(())
                 };
-                prep.and_then(|()| probe_declarations_with_lazy(kernel, lazy.as_ref(), st, &refs, prefix, mutual)).map(|()| Vec::new())
+                prep.and_then(|()| probe_declarations_with_lazy(kernel, lazy.as_mut(), st, &refs, prefix, mutual)).map(|()| Vec::new())
             }
             Request::Retract(depth) => tentative.retract(kernel, depth as usize).map(|()| Vec::new()),
             Request::KernelQuery(bytes, nlocals, op) => {
                 let mut cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_mut().unwrap();
-                let prep = if let Some(lazy_state) = lazy.as_ref() {
+                let prep = if let Some(lazy_state) = lazy.as_mut() {
                     let all_refs: Vec<&Const> = cs.iter().collect();
                     ensure_batch_replayed(kernel, lazy_state, st, &all_refs)
                 } else {
@@ -1813,7 +1943,7 @@ fn requests_with_lazy(
                 })
             }
             Request::Declared(wire_name) => {
-                let prep = if let Some(lazy_state) = lazy.as_ref() {
+                let prep = if let Some(lazy_state) = lazy.as_mut() {
                     let disp = wire_display_name(&wire_name);
                     if disp.is_empty() { Ok(()) } else { ensure_name_replayed(kernel, lazy_state, &disp) }
                 } else {
@@ -1830,7 +1960,7 @@ fn requests_with_lazy(
                 drop(bytes);
                 let st = store.as_mut().unwrap();
                 let refs: Vec<&Const> = block.iter().collect();
-                let prep = if let Some(lazy_state) = lazy.as_ref() {
+                let prep = if let Some(lazy_state) = lazy.as_mut() {
                     ensure_batch_replayed(kernel, lazy_state, st, &refs)
                 } else {
                     Ok(())
@@ -1886,7 +2016,7 @@ fn probe_declarations(
 }
 
 fn probe_declarations_with_lazy(
-    kernel: &mut Kernel, lazy: Option<&LazyState>, st: &mut Store, cs: &[&Const], prefix: usize, mutual: bool,
+    kernel: &mut Kernel, lazy: Option<&mut LazyState>, st: &mut Store, cs: &[&Const], prefix: usize, mutual: bool,
 ) -> Result<(), String> {
     let checkpoint = ModuleCheckpoint::new(kernel)?;
     let (prefix, candidates) = cs.split_at(prefix);
@@ -1990,7 +2120,7 @@ fn check_recovering(kernel: &mut Kernel, st: &mut Store, cs: &[&Const], budgets:
 
 fn check_recovering_with_lazy(
     kernel: &mut Kernel,
-    lazy: Option<&LazyState>,
+    mut lazy: Option<&mut LazyState>,
     st: &mut Store,
     cs: &[&Const],
     budgets: &[CheckLimit],
@@ -2020,7 +2150,7 @@ fn check_recovering_with_lazy(
         let fallback = if let Some(a) = at_type && attempt(kernel, st, &[&a])?.is_ok() {
             Fallback::AtType
         } else {
-            if let Some(lazy_state) = lazy {
+            if let Some(lazy_state) = lazy.as_deref_mut() {
                 ensure_name_replayed(kernel, lazy_state, "sorryAx")?;
                 ensure_name_replayed(kernel, lazy_state, "Bool.true")?;
             }
@@ -2208,6 +2338,10 @@ struct LazyState {
     index: leap_kernel::parse::artifact::LazyIndex,
     sections: FxHashMap<u32, (NativeModule, SectionAt)>,
     by_name: FxHashMap<String, u32>,
+    /// Deferred dependency modules materialized on demand in this worker process since load/attach/fork.
+    replayed_modules: Vec<u32>,
+    /// Total `Section::Kernel` bytes replayed on demand in this worker process since load/attach/fork.
+    replayed_bytes: u64,
 }
 
 impl LazyState {
@@ -2221,7 +2355,7 @@ impl LazyState {
             by_name.insert(m.name.clone(), m.index);
             by_index.insert(m.index, (m, at));
         }
-        Ok(Self { index, sections: by_index, by_name })
+        Ok(Self { index, sections: by_index, by_name, replayed_modules: Vec::new(), replayed_bytes: 0 })
     }
 }
 
@@ -2304,32 +2438,36 @@ fn load_lazy_bootstrap(
 /// Materialize deferred dependency `mod_idx` and all prerequisites required to replay it cleanly.
 fn ensure_module_replayed(
     kernel: &mut Kernel,
-    lazy: &LazyState,
+    lazy: &mut LazyState,
     mod_idx: u32,
     visiting: &mut FxHashSet<u32>,
 ) -> Result<(), String> {
     if kernel.input.is_artifact_materialized(mod_idx) {
         return Ok(());
     }
-    let Some((m, at)) = lazy.sections.get(&mod_idx) else {
+    if !lazy.sections.contains_key(&mod_idx) {
         return Ok(());
-    };
+    }
     if !visiting.insert(mod_idx) {
         return Ok(());
     }
-    for &ref_idx in lazy.index.referenced(mod_idx) {
+    let refs: Vec<u32> = lazy.index.referenced(mod_idx).to_vec();
+    for ref_idx in refs {
         if !kernel.input.is_artifact_materialized(ref_idx) {
             ensure_module_replayed(kernel, lazy, ref_idx, visiting)?;
         }
     }
-    for &b in lazy.index.builtin_owners() {
-        if b != mod_idx
-            && !kernel.input.is_artifact_materialized(b)
-            && kernel.input.artifact_imports(mod_idx, b)
-        {
-            ensure_module_replayed(kernel, lazy, b, visiting)?;
-        }
+    let builtins: Vec<u32> = lazy
+        .index
+        .builtin_owners()
+        .iter()
+        .copied()
+        .filter(|&b| b != mod_idx && !kernel.input.is_artifact_materialized(b) && kernel.input.artifact_imports(mod_idx, b))
+        .collect();
+    for b in builtins {
+        ensure_module_replayed(kernel, lazy, b, visiting)?;
     }
+    let mut rep_owners: Vec<u32> = Vec::new();
     for decl in lazy.index.decl_names(mod_idx) {
         let owners = lazy.index.owners(decl);
         if owners.len() > 1 {
@@ -2338,29 +2476,36 @@ fn ensure_module_replayed(
                     && !kernel.input.is_artifact_materialized(owner)
                     && kernel.input.artifact_imports(mod_idx, owner)
                 {
-                    ensure_module_replayed(kernel, lazy, owner, visiting)?;
+                    rep_owners.push(owner);
                 }
             }
         }
     }
+    for owner in rep_owners {
+        ensure_module_replayed(kernel, lazy, owner, visiting)?;
+    }
+    let (m, at) = &lazy.sections[&mod_idx];
     let bytes = read_section_bytes(at)?;
+    let byte_len = bytes.len() as u64;
     m.with_kernel(&mut kernel.input, |input, module| {
         input.replay_deferred_artifact(module, &bytes, at.hash)
     })
     .map_err(|e| e.to_string())?;
+    lazy.replayed_modules.push(mod_idx);
+    lazy.replayed_bytes += byte_len;
     visiting.remove(&mod_idx);
     Ok(())
 }
 
 /// Materialize any visible deferred dependency declaring `display`.
-fn ensure_name_replayed(kernel: &mut Kernel, lazy: &LazyState, display: &str) -> Result<(), String> {
-    let owners = lazy.index.owners(display);
+fn ensure_name_replayed(kernel: &mut Kernel, lazy: &mut LazyState, display: &str) -> Result<(), String> {
+    let owners: smallvec::SmallVec<[u32; 2]> = lazy.index.owners(display).iter().copied().collect();
     if owners.is_empty() {
         return Ok(());
     }
     let in_module = kernel.input.in_module();
     let mut visiting = FxHashSet::default();
-    for &owner in owners {
+    for owner in owners {
         if kernel.input.is_artifact_materialized(owner) {
             continue;
         }
@@ -2376,18 +2521,24 @@ fn ensure_name_replayed(kernel: &mut Kernel, lazy: &LazyState, display: &str) ->
 /// run). Active `partial_axioms` for deferred owners are applied lazily by the kernel if and when those owners replay.
 fn ensure_module_entry_replayed(
     kernel: &mut Kernel,
-    lazy: &LazyState,
+    lazy: &mut LazyState,
     direct_imports: &[u32],
 ) -> Result<(), String> {
     let mut visiting = FxHashSet::default();
     let mut builtin_replayed = 0usize;
     let mut repeated_replayed = 0usize;
-    for &b in lazy.index.builtin_owners() {
-        if !kernel.input.is_artifact_materialized(b) && kernel.input.any_imports(direct_imports, b) {
-            ensure_module_replayed(kernel, lazy, b, &mut visiting)?;
-            builtin_replayed += 1;
-        }
+    let builtins: Vec<u32> = lazy
+        .index
+        .builtin_owners()
+        .iter()
+        .copied()
+        .filter(|&b| !kernel.input.is_artifact_materialized(b) && kernel.input.any_imports(direct_imports, b))
+        .collect();
+    for b in builtins {
+        ensure_module_replayed(kernel, lazy, b, &mut visiting)?;
+        builtin_replayed += 1;
     }
+    let mut repeated_to_replay: Vec<u32> = Vec::new();
     for (_, owners) in lazy.index.repeated_owners() {
         let mut first: Option<u32> = None;
         let mut many = false;
@@ -2405,10 +2556,15 @@ fn ensure_module_entry_replayed(
                 if !kernel.input.is_artifact_materialized(owner)
                     && kernel.input.any_imports(direct_imports, owner)
                 {
-                    ensure_module_replayed(kernel, lazy, owner, &mut visiting)?;
-                    repeated_replayed += 1;
+                    repeated_to_replay.push(owner);
                 }
             }
+        }
+    }
+    for owner in repeated_to_replay {
+        if !kernel.input.is_artifact_materialized(owner) {
+            ensure_module_replayed(kernel, lazy, owner, &mut visiting)?;
+            repeated_replayed += 1;
         }
     }
     if std::env::var_os("LEAP_LOG_STARTUP").is_some() && (builtin_replayed > 0 || repeated_replayed > 0) {
@@ -2422,7 +2578,7 @@ fn ensure_module_entry_replayed(
 /// Collect all constant names referenced or declared by `cs` and materialize their visible deferred owners.
 fn ensure_batch_replayed(
     kernel: &mut Kernel,
-    lazy: &LazyState,
+    lazy: &mut LazyState,
     st: &Store,
     cs: &[&Const],
 ) -> Result<(), String> {
@@ -2525,7 +2681,7 @@ fn ensure_batch_replayed(
 /// Install `module` from the kernel section at `at`, materializing any deferred dependencies it references.
 fn import_section_with_lazy(
     kernel: &mut Kernel,
-    lazy: Option<&LazyState>,
+    lazy: Option<&mut LazyState>,
     module: &NativeModule,
     at: &SectionAt,
 ) -> Result<(), String> {
