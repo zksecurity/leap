@@ -64,7 +64,7 @@ One-time setup, so that the end of your jobs wakes you: create a webhook task bo
 Delegated threads don't show up in every worker's thread search, so address them by these IDs with `t3_thread_send`:
 
 - elaborator, stand-in roots: thread:delegated-task:command%3Amcp%3Ab2718d72-8d5c-47dc-9253-cb60ca85debd%3Adelegate-task%3Acc4a883d-a9b6-4314-93d0-071883be9b77 (paused until 2026-12-03 on a usage limit: send elaboration problems to the language-server worker below)
-- language server, and the elaborator's area while the elaborator is paused (Claude Opus 5.5 on Antigravity): thread:delegated-task:command%3Amcp%3A44e85707-a3ca-4117-86c6-79f3e1061dee%3Adelegate-task%3Aae7e5e8b-0687-4096-8e6c-dd93db141c5f
+- language server, and the elaborator's area while the elaborator is paused (Claude Opus 5.5): thread:delegated-task:command%3Amcp%3A44e85707-a3ca-4117-86c6-79f3e1061dee%3Adelegate-task%3Aae7e5e8b-0687-4096-8e6c-dd93db141c5f
 - CLI dogfooding (Gemini 4 Neon, a fresh VM per release): thread:delegated-task:command%3Amcp%3A837bcfe8-ae56-477a-8a25-1953a55f8f88%3Adelegate-task%3A168f32ed-f379-43dd-8d3f-348a715d671e
 - meta layer (compiler track, realizations, records): thread:delegated-task:command%3Amcp%3A503f89a0-0699-4590-adc9-233e16923eff%3Adelegate-task%3A0a6dca50-cf7c-4cee-8f94-abdf1a30f2e1
 - defeq/TC (coinductive and partial_fixpoint): thread:delegated-task:command%3Amcp%3A85b67c49-6848-42be-a3ae-98c7091f793e%3Adelegate-task%3A26386514-7d34-4dda-9d72-e5ed4d666f14 (paused 2026-11-30 for usage limits: kernel items wait; ask the orchestrator for anything urgent)

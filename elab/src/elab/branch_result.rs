@@ -146,38 +146,58 @@ pub(super) struct BranchModuleDelta {
 /// Module-local entries that Lean extension records do not reconstruct in the native elaborator.
 pub(super) struct BranchNativeLists {
     terms: BranchTerms,
-    matcher_keys: Vec<Option<bool>>,
+    matcher_kinds: Vec<BranchMatcherKind>,
     aux_flags: Vec<(bool, bool)>,
     eqn_owners: usize,
+}
+
+enum BranchMatcherKind {
+    Matcher(bool),
+    SparseCasesOn(bool),
+    Replay,
 }
 
 impl BranchNativeLists {
     fn capture(st: &Store, matchers: &[super::matcher::ModuleMatcher], aux: &[super::AuxLemma],
         eqn_thm_owner: &im::HashMap<Name, Name>) -> Self {
+        use super::matcher::ModuleMatcherKind;
         let roots = TermRoots {
             names: matchers.iter().map(|entry| entry.name)
                 .chain(aux.iter().map(|entry| entry.name))
                 .chain(eqn_thm_owner.iter().flat_map(|(&theorem, &owner)| [theorem, owner])).collect(),
             levels: Vec::new(),
-            exprs: matchers.iter().filter_map(|entry| entry.key.map(|(key, _)| key)).collect(),
+            exprs: matchers.iter().filter_map(|entry| match entry.kind {
+                ModuleMatcherKind::Matcher(key, _) => Some(key),
+                ModuleMatcherKind::SparseCasesOn { .. } | ModuleMatcherKind::Replay => None,
+            }).collect(),
         };
         Self {
             terms: BranchTerms::capture(st, &roots),
-            matcher_keys: matchers.iter().map(|entry| entry.key.map(|(_, compile)| compile)).collect(),
+            matcher_kinds: matchers.iter().map(|entry| match entry.kind {
+                ModuleMatcherKind::Matcher(_, compile) => BranchMatcherKind::Matcher(compile),
+                ModuleMatcherKind::SparseCasesOn { private } => BranchMatcherKind::SparseCasesOn(private),
+                ModuleMatcherKind::Replay => BranchMatcherKind::Replay,
+            }).collect(),
             aux_flags: aux.iter().map(|entry| (entry.private, entry.defeq)).collect(),
             eqn_owners: eqn_thm_owner.len(),
         }
     }
 
     fn install(self, e: &mut Elab<crate::meta::Meta>) {
+        use super::matcher::ModuleMatcherKind;
         assert!(e.module_matchers.is_empty() && e.module_aux_lemmas.is_empty(), "proof worker needs fresh module lists");
         let roots = self.terms.replay(&mut e.m.st);
         let mut names = roots.names.into_iter();
         let mut keys = roots.exprs.into_iter();
-        for compile in self.matcher_keys {
+        for kind in self.matcher_kinds {
+            let kind = match kind {
+                BranchMatcherKind::Matcher(compile) => ModuleMatcherKind::Matcher(keys.next().expect("matcher key"), compile),
+                BranchMatcherKind::SparseCasesOn(private) => ModuleMatcherKind::SparseCasesOn { private },
+                BranchMatcherKind::Replay => ModuleMatcherKind::Replay,
+            };
             e.module_matchers.push(super::matcher::ModuleMatcher {
                 name: names.next().expect("matcher name"),
-                key: compile.map(|compile| (keys.next().expect("matcher key"), compile)),
+                kind,
             });
         }
         for (private, defeq) in self.aux_flags {
@@ -604,7 +624,7 @@ mod tests {
             kind: Kind::Axiom, unsafe_: false,
         }, Exported::AsIs);
         main.module_matchers.push(super::super::matcher::ModuleMatcher {
-            name: aux_name, key: Some((value, false)),
+            name: aux_name, kind: super::super::matcher::ModuleMatcherKind::Matcher(value, false),
         });
         main.module_aux_lemmas.push(super::super::AuxLemma {
             name: aux_name, private: true, defeq: false,
@@ -636,7 +656,7 @@ mod tests {
             assert!(e.m.find(aux).is_some());
             assert_eq!(e.module_matchers.len(), 1);
             assert_eq!(e.module_matchers[0].name, aux);
-            assert_eq!(e.module_matchers[0].key, Some((expected, false)));
+            assert_eq!(e.module_matchers[0].kind, super::super::matcher::ModuleMatcherKind::Matcher(expected, false));
             assert_eq!(e.module_aux_lemmas.len(), 1);
             assert_eq!(e.module_aux_lemmas[0].name, aux);
             assert!(e.module_aux_lemmas[0].private);

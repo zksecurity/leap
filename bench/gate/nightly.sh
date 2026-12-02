@@ -3,9 +3,9 @@
 # module in scope, each shard a remote-run on a gate VM of its own, into OUT/NAME, then the same verdict (verdict.py:
 # nothing fails but the recorded deviations), OUT/verdict.txt, exit status 0 when it passes; a line of
 # $R/nightlies.jsonl. A failure the CI's selection would not have caught is a cause select.py adds when rerun.
-#   mathlib-compstark  all of Mathlib and CompStark, cold, in CompStark's workspace, compared with stock (shard-mathlib.sh
-#                      with every module)
-#   mathlib-comppoly   all of CompPoly in its workspace, with the Mathlib it imports
+#   mathlib-compstark  all of CompStark in its workspace, with the Mathlib and CompPoly it imports, cold, compared with
+#                      stock (shard-mathlib.sh); all of Mathlib is the daily dependency run's (mathlib-all), all of
+#                      CompPoly validation's (files-comppoly)
 #   mathlib-aeneas     all of Aeneas in its workspace, with the Mathlib it imports
 #   mathlib-clean      all of Clean in its workspace, with the Mathlib it imports
 #   core-tests   all of Init and Std from source and Lean and Lake over them with IR, then every Lean test
@@ -26,23 +26,21 @@ tree=$(mktemp -d /tmp/nightly.XXXXXX)
 git -C "$HOME/code/leap" worktree add -q --detach "$tree" "$sha"
 trap 'git -C "$HOME/code/leap" worktree remove --force "$tree"' EXIT
 cd "$tree"
-# The nightly's lists, every module and test, in place of select.py's: all of Mathlib's sources, each project's own
+# The nightly's lists, every module and test, in place of select.py's: each project's own
 # modules (those its stock export lists with a source in its checkout), Init, Std, Lean and Lake, and
 # every test stock passes.
-grep -E '^Mathlib(\.|$)' "$S/snap/mathlib/modules.txt" > bench/gate/mathlib-all.txt
 python3 -B - <<'LISTS'
 import importlib.util
 spec = importlib.util.spec_from_file_location('gate_select', 'bench/gate/select.py')
 sel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sel)
-checkouts = {'compstark': sel.S / 'projects/CompStark', 'comppoly': sel.S / 'projects/CompPoly',
+checkouts = {'compstark': sel.S / 'projects/CompStark',
              'aeneas': sel.S / 'aeneas-lib/backends/lean', 'clean': sel.S / 'projects/Clean'}
 for name, checkout in checkouts.items():
     graph = sel.env_graph(name)
     own = sorted(m for m in graph if (checkout / (m.replace('.', '/') + '.lean')).is_file())
     open(f'bench/gate/nightly-{name}.txt', 'w').write(''.join(m + '\n' for m in own))
 LISTS
-cat bench/gate/nightly-compstark.txt >> bench/gate/mathlib-all.txt
 cut -d' ' -f1 "$S/deps/ours/modules.txt" | grep -E '^(Init|Std)(\.|$)' > bench/gate/core-roots.txt
 cut -d' ' -f1 "$S/deps/ours/modules.txt" | grep -E '^(Lean|Lake)(\.|$)' > bench/gate/lean-roots.txt
 python3 -B -c 'import sys; sys.path.insert(0, "bench/lean-tests"); import run; print("\n".join(sorted({run.target_rel(t) for k in (0, 1) for t in run.shard_targets(run.PREP, k, 2)})))' > bench/gate/tests.txt
@@ -55,9 +53,7 @@ shard() {
 }
 : > "$out/shards.txt"
 pids=()
-shard mathlib-compstark bench/gate/shard-mathlib.sh "$out/mathlib-compstark" bench/gate/mathlib-all.txt projects/CompStark &
-pids+=($!)
-shard mathlib-comppoly bench/gate/shard-mathlib.sh "$out/mathlib-comppoly" bench/gate/nightly-comppoly.txt projects/CompPoly &
+shard mathlib-compstark bench/gate/shard-mathlib.sh "$out/mathlib-compstark" bench/gate/nightly-compstark.txt projects/CompStark &
 pids+=($!)
 shard mathlib-aeneas bench/gate/shard-mathlib.sh "$out/mathlib-aeneas" bench/gate/nightly-aeneas.txt aeneas-lib/backends/lean &
 pids+=($!)

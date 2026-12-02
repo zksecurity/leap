@@ -21,7 +21,7 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / 'bench/lean-tests'))
 SPLIT, REPS, HOURS = 3, 4, 3
 # Each cold-build shard's workspace (nightly.sh's, the Lake projects' from nightly-lake.txt).
-WORKSPACES = {'mathlib-compstark': 'projects/CompStark', 'mathlib-comppoly': 'projects/CompPoly',
+WORKSPACES = {'mathlib-compstark': 'projects/CompStark',
               'mathlib-aeneas': 'aeneas-lib/backends/lean', 'mathlib-clean': 'projects/Clean',
               **{f'mathlib-{l.split()[0]}': l.split()[1] for l in (HERE / 'nightly-lake.txt').read_text().splitlines() if l.strip()}}
 

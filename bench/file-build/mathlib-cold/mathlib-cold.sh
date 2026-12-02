@@ -69,6 +69,7 @@ case "$workspace" in
   projects/Physlib) reference=physlib ;;
   projects/grh/grh) reference=grh ;;
   projects/formal-mathfin) reference=mathfin ;;
+  projects/kernel-aeneas/kernel/verification/aeneas/lean) reference=kernel-aeneas ;;
   *) printf 'Unknown cold build workspace %s.\n' "$workspace" >&2; exit 1 ;;
 esac
 

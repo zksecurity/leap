@@ -16,6 +16,9 @@
 #   cancel  stops it (remote-run's own stop: the job on the VM ends, its lease is released).
 #   list    the jobs, newest first.
 #   gc      removes ended jobs and inbox events more than a week old (validate-watch runs it).
+#   wake    wakes again each thread with an event unread for 15 minutes, at most every 30 minutes (lib.sh's job_wake,
+#           logged in $R/jobs/wake.log), and records each event unread for two hours in $R/jobs/wake-failures.log
+#           (validate-watch runs it).
 # When a job ends, an event (job, state, exit status, command, where its outputs are) is written to the submitting
 # agent's thread's inbox, $R/jobs/inbox/THREAD/ (THREAD: T3CODE_THREAD_ID at submit, which T3 sets for its agents), one
 # file per event, and the thread's webhook (~/.config/leap-jobs/hooks/THREAD) gets a wake-up.
@@ -120,6 +123,17 @@ case ${1:-} in
       if ended "$J" && [ -n "$(find "$J/ended" -mtime +7 2> /dev/null)" ]; then rm -rf "$J"; fi
     done
     find "$jobs/inbox" -type f -name '*.json' -mtime +7 -delete 2> /dev/null || true
+    ;;
+  wake)
+    for inbox in "$jobs"/inbox/*/; do
+      [ -d "$inbox" ] || continue
+      thread=$(basename "$inbox")
+      [ -n "$(find "$inbox" -maxdepth 1 -name '[!.]*.json' -mmin +15 -print -quit)" ] || continue
+      [ -n "$(find "$inbox/.woken" -mmin -30 2> /dev/null)" ] || job_wake "$thread" || true
+      find "$inbox" -maxdepth 1 -name '[!.]*.json' -mmin +120 | while read -r f; do
+        grep -qF "$f" "$jobs/wake-failures.log" 2> /dev/null || echo "$(date -u +%FT%TZ) unread for 2 h: $f" >> "$jobs/wake-failures.log"
+      done
+    done
     ;;
   *) echo "usage: remote-run submit CMD... | status ID | logs ID [-f] | wait ID | cancel ID | list" >&2; exit 2 ;;
 esac

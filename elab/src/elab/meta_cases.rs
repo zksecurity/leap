@@ -713,7 +713,8 @@ impl<C: Core> Elab<C> {
     /// Lean's `mkSparseCasesOn`: a `casesOn` with arms for the constructors `ctors` and a catch-all taking
     /// `Nat.hasNotBit mask (I.ctorIdx …)`, reused when the module made one for the same constructors.
     pub(super) fn mk_sparse_cases_on(&mut self, ind: Name, ctors: &[Name]) -> R<Name> {
-        if let Some(n) = self.find_sparse_cases_on(ind, ctors)? {
+        let is_private = self.module_file && !self.exporting();
+        if let Some(n) = self.find_sparse_cases_on(ind, ctors, is_private)? {
             return Ok(n);
         }
         let name = self.mk_aux_decl_name("_sparseCasesOn");
@@ -734,7 +735,10 @@ impl<C: Core> Elab<C> {
         };
         let prev = self.m.info_mut().sparse_cases_on.insert(name, si);
         self.note_aux_registration(super::decl::AuxRestore::Sparse(name, prev));
-        self.module_matchers.push(name.into());
+        self.module_matchers.push(super::matcher::ModuleMatcher {
+            name,
+            kind: super::matcher::ModuleMatcherKind::SparseCasesOn { private: is_private },
+        });
         // `mkSparseCasesOn`'s `enableRealizationsForConst`.
         self.enable_realizations(name);
         Ok(name)
@@ -934,25 +938,47 @@ impl<C: Core> Elab<C> {
         crate::record::Record::SparseCasesOn { name, ind_name: si.ind, major_pos: si.major_pos, arity: si.arity, ctors: si.ctors.clone() }
     }
 
-    /// The module's sparse `casesOn` of `ind` with arms for `ctors`: one whose minor premises, but the last, end
-    /// in the motive applied to those constructors.
-    fn find_sparse_cases_on(&mut self, ind: Name, ctors: &[Name]) -> R<Option<Name>> {
-        for entry in self.module_matchers.to_vec() {
+    /// Lean's `sparseCasesOnCacheExt` lookup: the module's sparse `casesOn` of `ind` with arms for `ctors` and
+    /// matching `SparseCasesOnKey.isPrivate` (`isModule && !isExporting`).
+    fn find_sparse_cases_on(&mut self, ind: Name, ctors: &[Name], is_private: bool) -> R<Option<Name>> {
+        for entry in self.module_matchers.to_vec().into_iter().rev() {
             let n = entry.name;
-            let names = &self.m.st_ref().names;
-            if names.is_private(n) != (self.module_file && !self.exporting()) {
+            if self.m.branch_hides(n) {
                 continue;
             }
-            let crate::name::Part::Str(s) = names.part(n) else { continue };
-            if !names.sym_str(s).starts_with("_sparseCasesOn_") {
-                continue;
-            }
-            let found = self.sparse_cases_on_ctors(n)?;
-            if self.trace {
-                let shown = found.as_ref().map(|(i, cs)| format!("{} {:?}", self.m.st_ref().names.display(*i), cs.iter().map(|c| self.m.st_ref().names.display(*c)).collect::<Vec<_>>()));
-                eprintln!("sparse casesOn reuse: {} {:?}", self.m.st_ref().names.display(n), shown);
-            }
-            if found.is_some_and(|(i, cs)| i == ind && cs == ctors) {
+            let replay = match entry.kind {
+                super::matcher::ModuleMatcherKind::Matcher(..) => continue,
+                super::matcher::ModuleMatcherKind::SparseCasesOn { private } => {
+                    if private != is_private {
+                        continue;
+                    }
+                    false
+                }
+                super::matcher::ModuleMatcherKind::Replay => {
+                    let names = &self.m.st_ref().names;
+                    if (self.module_file && names.is_private(n)) != is_private {
+                        continue;
+                    }
+                    let crate::name::Part::Str(s) = names.part(n) else { continue };
+                    if !names.sym_str(s).starts_with("_sparseCasesOn_") {
+                        continue;
+                    }
+                    true
+                }
+            };
+            let matched = if let Some(si) = self.m.info().sparse_cases_on.get(&n) {
+                si.ind == ind && si.ctors.as_slice() == ctors
+            } else if replay {
+                let found = self.sparse_cases_on_ctors(n)?;
+                if self.trace {
+                    let shown = found.as_ref().map(|(i, cs)| format!("{} {:?}", self.m.st_ref().names.display(*i), cs.iter().map(|c| self.m.st_ref().names.display(*c)).collect::<Vec<_>>()));
+                    eprintln!("sparse casesOn reuse: {} {:?}", self.m.st_ref().names.display(n), shown);
+                }
+                found.is_some_and(|(i, cs)| i == ind && cs == ctors)
+            } else {
+                false
+            };
+            if matched {
                 return Ok(Some(n));
             }
         }

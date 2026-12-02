@@ -501,3 +501,12 @@ fn section_auto_param_anon_instance_keeps_meta_record() {
 fn nat_options_beyond_u64() {
     check_project(&[("CompPoly", include_str!("../fixtures/nat_options_beyond_u64.lean"))]);
 }
+
+/// `sparseCasesOnCacheExt` keys on `isModule && !isExporting` rather than `isPrivateName`, so private
+/// declarations in non-`module` files share their `_sparseCasesOn` and matcher, while `module` files isolate
+/// non-exporting and exporting sparse `casesOn` combinators.
+#[test]
+fn private_sparse_cases_on_cache_privacy() {
+    check_project(&[("CompPoly", include_str!("../fixtures/private_sparse_cases_on_reuse.lean"))]);
+    check_project(&[("CompPoly", include_str!("../fixtures/private_sparse_cases_on_module.lean"))]);
+}

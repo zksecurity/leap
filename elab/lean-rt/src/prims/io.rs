@@ -29,28 +29,43 @@ enum Handle {
 }
 
 /// Owned C stdio stream. libc serializes access to a FILE, and each I/O worker holds the stream
-/// alive until its call returns.
-struct FileStream(*mut libc::FILE);
+/// alive until its call returns. Whether it is a regular file's opened by path, whose calls cannot block indefinitely
+/// ([`on_stream`]); the standard input and a child's pipes count as not.
+struct FileStream {
+    fp: *mut libc::FILE,
+    regular: bool,
+}
 
 unsafe impl Send for FileStream {}
 unsafe impl Sync for FileStream {}
 
 impl FileStream {
-    fn as_ptr(&self) -> *mut libc::FILE {
-        self.0
+    fn new(fp: *mut libc::FILE, regular: bool) -> FileStream {
+        FileStream { fp, regular }
     }
+
+    fn as_ptr(&self) -> *mut libc::FILE {
+        self.fp
+    }
+}
+
+/// Run `f`, a call on stream `fp`: on this thread for a regular file, which a call blocks only briefly (stock runs it on
+/// its task's thread), and for any other (a pipe, a terminal, a socket) on a worker while the other tasks run
+/// ([`crate::tasks::blocking`]): starting one costs far more than a regular file's call.
+fn on_stream<H: Host, T: Send + 'static>(rt: &mut Rt<H>, fp: &FileStream, f: impl FnOnce() -> T + Send + 'static) -> R<T> {
+    if fp.regular { Ok(f()) } else { crate::tasks::blocking(rt, f) }
 }
 
 impl Drop for FileStream {
     fn drop(&mut self) {
-        if !self.0.is_null() && self.0 != unsafe { stdin } {
-            unsafe { libc::fclose(self.0) };
+        if !self.fp.is_null() && self.fp != unsafe { stdin } {
+            unsafe { libc::fclose(self.fp) };
         }
     }
 }
 
 fn file_handle(fp: *mut libc::FILE) -> Handle {
-    Handle::File(Arc::new(FileStream(fp)))
+    Handle::File(Arc::new(FileStream::new(fp, false)))
 }
 
 unsafe extern "C" {
@@ -421,7 +436,9 @@ crate::prim! {
         if matches!(mode, 0 | 3) {
             observe(rt, |o| { o.read.insert(absolute(path.str())); });
         }
-        let stream = crate::tasks::blocking(rt, move || {
+        // Opening a regular file, or creating one, does not wait for another process (a FIFO's open does).
+        let regular = std::fs::metadata(path.str()).map_or(true, |m| m.is_file());
+        let open = move || {
             let fd = unsafe { libc::open(p.as_ptr(), flags | libc::O_CLOEXEC, 0o666) };
             if fd == -1 {
                 return Err(errno());
@@ -432,8 +449,9 @@ crate::prim! {
                 unsafe { libc::close(fd) };
                 return Err(error);
             }
-            Ok(FileStream(fp))
-        })?;
+            Ok(FileStream::new(fp, regular))
+        };
+        let stream = if regular { open() } else { crate::tasks::blocking(rt, open)? };
         match stream {
             Ok(stream) => ok(wrap(Handle::File(Arc::new(stream)))),
             Err(error) => fail(io_error(error, Some(path))),
@@ -453,7 +471,7 @@ fn write_bytes<H: Host>(rt: &mut Rt<H>, h: Ref, b: &[u8]) -> R<Obj> {
         }
         Handle::File(fp) => {
             let (fp, b) = (Arc::clone(fp), b.to_vec());
-            let (m, n, e) = crate::tasks::blocking(rt, move || {
+            let (m, n, e) = on_stream(rt, &Arc::clone(&fp), move || {
                 let m = unsafe { libc::fwrite(b.as_ptr() as *const libc::c_void, 1, b.len(), fp.as_ptr()) };
                 (m, b.len(), errno())
             })?;
@@ -495,7 +513,7 @@ crate::prim! {
             }
             Handle::File(fp) => {
                 let fp = Arc::clone(fp);
-                let (r, e) = crate::tasks::blocking(rt, move || (unsafe { libc::fflush(fp.as_ptr()) }, errno()))?;
+                let (r, e) = on_stream(rt, &Arc::clone(&fp), move || (unsafe { libc::fflush(fp.as_ptr()) }, errno()))?;
                 if r == 0 { unit() } else { fail(io_error(e, None)) }
             }
         }
@@ -513,7 +531,7 @@ crate::prim! {
         if buf.try_reserve_exact(n).is_err() {
             return fail(io_error(libc::ENOMEM, None));
         }
-        let (buf, eof, e) = crate::tasks::blocking(rt, move || {
+        let (buf, eof, e) = on_stream(rt, &Arc::clone(&fp), move || {
             let fp = fp.as_ptr();
             buf.resize(n, 0);
             let m = unsafe { libc::fread(buf.as_mut_ptr() as *mut libc::c_void, 1, n, fp) };
@@ -534,7 +552,7 @@ crate::prim! {
     /// `IO.FS.Handle.getLine (h : @&)`: the next line with its newline, empty at the end.
     pub(crate) fn get_line(rt, h: Ref, _w: Erased) -> Obj {
         let fp = stream!(h);
-        let (bytes, failed) = crate::tasks::blocking(rt, move || {
+        let (bytes, failed) = on_stream(rt, &Arc::clone(&fp), move || {
             let fp = fp.as_ptr();
             let mut line: *mut libc::c_char = std::ptr::null_mut();
             let mut cap = 0usize;
@@ -566,7 +584,7 @@ crate::prim! {
     /// `IO.FS.Handle.rewind (h : @&)`.
     pub(crate) fn rewind(rt, h: Ref, _w: Erased) -> Obj {
         let fp = stream!(h);
-        let (result, error) = crate::tasks::blocking(rt, move || {
+        let (result, error) = on_stream(rt, &Arc::clone(&fp), move || {
             (unsafe { libc::fseek(fp.as_ptr(), 0, libc::SEEK_SET) }, errno())
         })?;
         if result == 0 { unit() } else { fail(io_error(error, None)) }
@@ -576,7 +594,7 @@ crate::prim! {
     /// `IO.FS.Handle.truncate (h : @&)`: cut the file at the current position.
     pub(crate) fn truncate(rt, h: Ref, _w: Erased) -> Obj {
         let fp = stream!(h);
-        let (result, error) = crate::tasks::blocking(rt, move || {
+        let (result, error) = on_stream(rt, &Arc::clone(&fp), move || {
             let fp = fp.as_ptr();
             (unsafe { libc::ftruncate(libc::fileno(fp), libc::ftello(fp)) }, errno())
         })?;

@@ -116,16 +116,27 @@ pub(super) struct Closure {
 }
 
 
-/// A source matcher's closed cache key, or the name of a sparse casesOn or a matcher in a replay prefix.
+/// A module-local matcher (`matcherExt`) or sparse `casesOn` (`sparseCasesOnCacheExt`) cache entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::elab) enum ModuleMatcherKind {
+    /// A source matcher's closed cache key `(value, compile)`.
+    Matcher(Expr, bool),
+    /// A sparse `casesOn` combinator created with `SparseCasesOnKey.isPrivate` (`isModule && !isExporting`).
+    SparseCasesOn { private: bool },
+    /// A matcher or sparse `casesOn` from a replay prefix whose key is reconstructed on lookup.
+    Replay,
+}
+
+/// A source matcher or sparse `casesOn` cached in the current module.
 #[derive(Clone, Copy)]
 pub struct ModuleMatcher {
     pub name: Name,
-    pub(in crate::elab) key: Option<(Expr, bool)>,
+    pub(in crate::elab) kind: ModuleMatcherKind,
 }
 
 impl From<Name> for ModuleMatcher {
     fn from(name: Name) -> Self {
-        Self { name, key: None }
+        Self { name, kind: ModuleMatcherKind::Replay }
     }
 }
 
@@ -2239,7 +2250,7 @@ impl<C: Core> Elab<C> {
         // Keep the closed value before declaration export strips metadata from it.
         let value = self.m.st().persist(d.value).expect("the persistent segment is full");
         let compile = self.m.opts().bootstrap_gen_matcher_code;
-        self.module_matchers.push(ModuleMatcher { name, key: Some((value, compile)) });
+        self.module_matchers.push(ModuleMatcher { name, kind: ModuleMatcherKind::Matcher(value, compile) });
         self.add_aux_decl(d, Some(mi), red)?;
         self.fork_on_add(kind, true);
         // `addMatcher`'s `enableRealizationsForConst`.
@@ -2262,9 +2273,10 @@ impl<C: Core> Elab<C> {
             if is_private && !private {
                 continue;
             }
-            let (cached, compiled) = match entry.key {
-                Some(key) => key,
-                None => {
+            let (cached, compiled) = match entry.kind {
+                ModuleMatcherKind::Matcher(value, compile) => (value, compile),
+                ModuleMatcherKind::SparseCasesOn { .. } => continue,
+                ModuleMatcherKind::Replay => {
                     let Some(body) = self.m.find(entry.name).and_then(|c| self.m.const_value(c)) else { continue };
                     (body, true)
                 }

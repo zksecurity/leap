@@ -1257,15 +1257,40 @@ SH
 job_state() { [ -z "${REMOTE_JOB:-}" ] || echo "$1" > "$REMOTE_JOB/state"; }
 
 # job_event JOB NAME JSON: an event of the submitted job JOB, the JSON object JSON, to its thread's inbox as NAME.json,
-# and a wake-up through the thread's webhook.
+# and a wake-up of the thread (job_wake).
 job_event() {
-  local thread inbox hook
+  local thread inbox
   thread=$(cat "$1/thread")
   inbox=$R/jobs/inbox/$thread
   mkdir -p "$inbox"
   printf '%s\n' "$3" > "$inbox/.$2.json" && mv "$inbox/.$2.json" "$inbox/$2.json"
-  hook=$HOME/.config/leap-jobs/hooks/$thread
-  [ ! -s "$hook" ] || curl -sS -m 30 -o /dev/null -X POST "$(cat "$hook")" || true
+  job_wake "$thread" || true
+}
+
+# job_wake THREAD: wake the thread THREAD through its webhook (~/.config/leap-jobs/hooks/THREAD), in up to three tries
+# a minute apart; each try is a line of $R/jobs/wake.log (when, the thread's id, the HTTP status, and the relay's
+# delivery or curl's error), and an accepted one (2xx) marks the thread's inbox (.woken). Fails when no try is accepted
+# or the thread has no webhook. A woken thread whose events stay unread is woken again (remote-job wake).
+job_wake() {
+  local hook=$HOME/.config/leap-jobs/hooks/$1 try code body
+  if [ ! -s "$hook" ]; then
+    echo "$(date -u +%FT%TZ) $1 no webhook" >> "$R/jobs/wake.log"
+    return 1
+  fi
+  body=$(mktemp)
+  for try in 1 2 3; do
+    [ "$try" = 1 ] || sleep 30
+    code=$(curl -sS -m 30 -o "$body" -w '%{http_code}' -X POST "$(cat "$hook")" 2>> "$body") || code=${code:-000}
+    echo "$(date -u +%FT%TZ) $1 http=$code $(head -c 200 "$body" | tr '\n' ' ')" >> "$R/jobs/wake.log"
+    if [[ $code == 2* ]]; then
+      rm -f "$body"
+      mkdir -p "$R/jobs/inbox/$1"
+      touch "$R/jobs/inbox/$1/.woken"
+      return 0
+    fi
+  done
+  rm -f "$body"
+  return 1
 }
 
 # job_tree JOB: the submitted job JOB's checkout at its path, made again (a worktree of its repository at the job's
