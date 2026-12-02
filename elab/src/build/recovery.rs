@@ -79,8 +79,16 @@ pub(crate) fn supervise(args: &[String]) -> i32 {
     // A build of more than one module runs in lanes, however many there are, so that each module's process starts from
     // the dependencies alone, as a `lean` process does: no module sees another's initializers or global state. A
     // dependency run's checkpoint store (`LEAP_BUILD_CHECKPOINTS`) is the lanes' too.
-    let (lanes, modules) = lanes::plan(args);
-    if modules > 1 || std::env::var_os("LEAP_BUILD_CHECKPOINTS").is_some() { lanes::run(args, out, lanes) } else { supervise_worker(args, out) }
+    let (inputs, rest) = super::Inputs::parse(args);
+    let targets = super::targets(&rest[1..]);
+    let (set, layout) = inputs.layout();
+    let (lanes, modules) = lanes::plan(&layout, &targets);
+    if modules > 1 || std::env::var_os("LEAP_BUILD_CHECKPOINTS").is_some() {
+        lanes::run(inputs, targets, set, layout, out, lanes)
+    } else {
+        drop((set, layout));
+        supervise_worker(args, out)
+    }
 }
 
 /// Build in a worker process the supervisor restarts after a crash.
@@ -115,19 +123,23 @@ fn wait_for_worker(worker: &mut Command, active: &Path) -> std::io::Result<(Exit
     let mut child = worker.spawn()?;
     let mut previous = None;
     let mut since = tree_cpu(child.id());
+    let mut last_check = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait()? { return Ok((status, false)); }
-        let position = fs::read(active).ok().and_then(|bytes| serde_json::from_slice::<Position>(&bytes).ok());
-        let cpu = tree_cpu(child.id());
-        if position != previous || cpu < since {
-            // A process of the tree that exits takes its time out of the sum.
-            previous = position;
-            since = cpu;
-        } else if cpu - since >= MODULE_CPU_LIMIT {
-            child.kill()?;
-            return Ok((child.wait()?, true));
+        if last_check.elapsed() >= Duration::from_secs(1) {
+            last_check = std::time::Instant::now();
+            let position = fs::read(active).ok().and_then(|bytes| serde_json::from_slice::<Position>(&bytes).ok());
+            let cpu = tree_cpu(child.id());
+            if position != previous || cpu < since {
+                // A process of the tree that exits takes its time out of the sum.
+                previous = position;
+                since = cpu;
+            } else if cpu - since >= MODULE_CPU_LIMIT {
+                child.kill()?;
+                return Ok((child.wait()?, true));
+            }
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -554,10 +566,8 @@ mod lanes {
 
     /// How many lanes build and how many modules: `LEAP_BUILD_LANES` lanes when set, otherwise as many as the cores, the
     /// available memory and the modules to build allow, up to [`MAX_LANES`].
-    pub(super) fn plan(args: &[String]) -> (usize, usize) {
-        let (inputs, rest) = super::super::Inputs::parse(args);
-        let (_, layout) = inputs.layout();
-        let modules = layout.closure(&super::super::targets(&rest[1..]).only).into_iter().filter(|&taken| taken).count();
+    pub(super) fn plan(layout: &super::super::layout::Layout, targets: &super::super::Targets<'_>) -> (usize, usize) {
+        let modules = layout.closure(&targets.only).into_iter().filter(|&taken| taken).count();
         if let Ok(lanes) = std::env::var("LEAP_BUILD_LANES") {
             return (lanes.parse().expect("LEAP_BUILD_LANES: a number of lanes"), modules);
         }
@@ -569,7 +579,14 @@ mod lanes {
     }
 
     /// Returns the build's exit code.
-    pub(super) fn run(args: &[String], out: &Path, lanes: usize) -> i32 {
+    pub(super) fn run(
+        inputs: super::super::Inputs,
+        targets: super::super::Targets<'_>,
+        set: super::super::deps::DependencySet,
+        layout: super::super::layout::Layout,
+        out: &Path,
+        lanes: usize,
+    ) -> i32 {
         let root = out.join("lanes");
         if root.exists() { fs::remove_dir_all(&root).expect("discard earlier lanes"); }
         fs::create_dir_all(&root).expect("create the lanes' directory");
@@ -601,12 +618,9 @@ mod lanes {
         };
         // The lanes elaborate in this process's file-build allocator, set up before any Lean object.
         lean_rt::obj::prepare_file_build_allocator();
-        let (inputs, rest) = super::super::Inputs::parse(args);
-        let targets = super::super::targets(&rest[1..]);
-        let (_, layout) = inputs.layout();
         let selected = layout.closure(&targets.only);
-        let lane_set = super::Lanes { count: lanes, root: root.clone(), checkpoints, names: layout.names };
-        let code = super::super::driver::build_lanes(&inputs, out, &targets, &lane_set);
+        let lane_set = super::Lanes { count: lanes, root: root.clone(), checkpoints, names: layout.names.clone() };
+        let code = super::super::driver::build_lanes(&inputs, out, &targets, &lane_set, (set, layout));
         // A startup-only build forks no lane: there are no rows, outputs or traces to collect.
         if targets.startup_only { return code; }
         let super::Lanes { checkpoints, names, .. } = lane_set;

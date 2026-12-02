@@ -393,6 +393,19 @@ impl<'a> Zygote<'a> {
         ));
     }
 
+    /// How many selected modules remain unpublished (still needing elaboration or conversion).
+    pub(super) fn remaining_unpublished(&self) -> usize {
+        (self.layout.deps..self.layout.names.len())
+            .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k))
+            .count()
+    }
+
+    /// Build shared image entry tables before forking multiple lanes.
+    pub(super) fn build_image_caches(&mut self) {
+        crate::elab::lean_meta::build_image_caches(&mut self.cx.e);
+        crate::elab::lean_meta::assert_initializers_pending(&mut self.cx.e);
+    }
+
     /// Append any newly published module status rows to `out/progress.jsonl` so `leap build` streams progress live.
     pub(super) fn emit_progress(&mut self) {
         let mut wrote = false;
@@ -470,6 +483,10 @@ impl<'a> Zygote<'a> {
 
     /// Install the modules published since, in build order, that a module still unpublished imports, directly or not.
     pub(super) fn install(&mut self) {
+        let remaining = self.remaining_unpublished();
+        if remaining == 0 {
+            return;
+        }
         let n = self.layout.names.len();
         let mut needed = vec![false; n];
         // A module to build needs its imports, and so does each import it needs: with the user's cache, a module is one
@@ -509,13 +526,17 @@ impl<'a> Zygote<'a> {
         let mut restaged_heap = false;
         if installed {
             self.cx.e.m.st.ex.release_file_pages();
-            crate::elab::lean_meta::note_file_mappings();
-            self.restage_kernel();
-            restaged_heap |= self.restage_simp();
-            restaged_heap |= self.restage_inst();
+            if remaining > 1 {
+                crate::elab::lean_meta::note_file_mappings();
+                self.restage_kernel();
+                restaged_heap |= self.restage_simp();
+                restaged_heap |= self.restage_inst();
+            }
         }
-        self.absorb_learned();
-        self.absorb_parser_reports();
+        if remaining > 1 {
+            self.absorb_learned();
+            self.absorb_parser_reports();
+        }
         self.cx.e.m.info.prepare_for_fork(&self.cx.e.m.st.names);
         if installed && !restaged_heap && self.installed_count / 200 > installed_before / 200 {
             unsafe extern "C" { fn mi_collect(force: bool); }

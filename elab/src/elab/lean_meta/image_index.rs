@@ -144,12 +144,25 @@ fn find_best_prefix(search_dirs: &[PathBuf], fps: &[([u8; 32], [u8; 32])]) -> Op
     best
 }
 
+fn advise_range(begin: usize, size: usize, advice: libc::c_int) {
+    if size > 0 {
+        // SAFETY: `(begin, size)` is a valid immutable `MAP_PRIVATE` file mapping with no pointer fixups (`begin == base`).
+        unsafe { libc::madvise(begin as *mut libc::c_void, size, advice); }
+    }
+}
+
 /// Release clean file-backed pages of an un-displaced region back to the OS (`MADV_DONTNEED`).
 /// A displaced region (`begin != base`) holds relocated pointers in private anon pages and must not be dropped.
 fn release_region(r: &Region) {
-    if r.begin == r.base && r.size > 0 {
-        // SAFETY: `r` is a valid immutable `MAP_PRIVATE` file mapping with no pointer fixups (`begin == base`).
-        unsafe { libc::madvise(r.begin as *mut libc::c_void, r.size, libc::MADV_DONTNEED); }
+    if r.begin == r.base {
+        advise_range(r.begin, r.size, libc::MADV_DONTNEED);
+    }
+}
+
+/// Issue parallel `MADV_WILLNEED` across un-displaced mapped ranges so cold disk scans run with I/O concurrency.
+fn prefetch_ranges(ranges: &[(usize, usize)]) {
+    if ranges.len() >= 16 {
+        crate::build::par::map(ranges, |&(begin, size)| advise_range(begin, size, libc::MADV_WILLNEED));
     }
 }
 
@@ -204,20 +217,53 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
     let fps = module_fingerprints(images, &regions);
     let (prefix_len, mut directory) = find_best_prefix(&search_dirs, &fps).unwrap_or_else(|| (0, Directory::default()));
     if prefix_len < images.modules().len() {
-        let scanned = images.scan_entries_range(prefix_len..images.modules().len())?;
-        for (name, rows) in &scanned {
-            let locations = directory.entry(name.clone()).or_default();
-            for &(i, arrays) in rows {
-                for (side, array) in arrays.into_iter().enumerate() {
-                    if array.is_null() { continue; }
-                    locations.push(Location::new(i, side == 1, &regions[i], array)
-                        .ok_or_else(|| lean_rt::region::Error::Format(format!("extension {name} outside its compacted image")))?);
+        const CHUNK: usize = 256;
+        let mut chunk_start = prefix_len;
+        while chunk_start < images.modules().len() {
+            let chunk_end = (chunk_start + CHUNK).min(images.modules().len());
+            let mut ranges = Vec::with_capacity(chunk_end - chunk_start);
+            for parts in &regions[chunk_start..chunk_end] {
+                let mut seen = [0usize; 3];
+                let mut n = 0;
+                for r in parts {
+                    if r.begin == r.base && r.size > 0 && !seen[..n].contains(&r.begin) {
+                        seen[n] = r.begin;
+                        n += 1;
+                        ranges.push((r.begin, r.size));
+                    }
                 }
             }
+            prefetch_ranges(&ranges);
+            let scanned = images.scan_entries_range(chunk_start..chunk_end)?;
+            for (name, rows) in &scanned {
+                let locations = directory.entry(name.clone()).or_default();
+                for &(i, arrays) in rows {
+                    for (side, array) in arrays.into_iter().enumerate() {
+                        if array.is_null() { continue; }
+                        locations.push(Location::new(i, side == 1, &regions[i], array)
+                            .ok_or_else(|| lean_rt::region::Error::Format(format!("extension {name} outside its compacted image")))?);
+                    }
+                }
+            }
+            // Release scanned read-only pages of both module-system `.olean` parts and artifact `Section::Entries`.
+            for parts in &regions[chunk_start..chunk_end] {
+                release_scan_pages(parts);
+            }
+            chunk_start = chunk_end;
         }
-        // Release scanned read-only pages of both module-system `.olean` parts and artifact `Section::Entries`.
-        for parts in &regions[prefix_len..] {
-            release_scan_pages(parts);
+    }
+    // If `ir-functions.bin` is not yet cached, prefetch un-displaced `Section::Ir` mappings in parallel before `load_rt`.
+    if !dir.join("ir-functions.bin").is_file() {
+        let ir_ranges: Vec<(usize, usize)> = images
+            .modules()
+            .iter()
+            .skip(prefix_len)
+            .filter(|m| m.ir.begin == m.ir.base && m.ir.size > 0)
+            .map(|m| (m.ir.begin, m.ir.size))
+            .collect();
+        let total_ir: usize = ir_ranges.iter().map(|&(_, s)| s).sum();
+        if total_ir <= 512 << 20 {
+            prefetch_ranges(&ir_ranges);
         }
     }
     if let Some(indices) = resolve_directory(&directory, &regions) {

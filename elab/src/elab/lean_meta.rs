@@ -1538,7 +1538,12 @@ impl<C: Core> Meta<C> {
                 std::fs::read_to_string(&imports).unwrap_or_else(|e| panic!("{imports}: {e}")).lines().filter(|l| !l.is_empty()).map(String::from).collect()
             }
         };
-        Some(Self::from_images(&path, load_images(&path, names)))
+        let t0 = std::time::Instant::now();
+        let images = load_images(&path, names);
+        if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
+            eprintln!("  meta.load_images: {} ms ({} modules)", t0.elapsed().as_millis(), images.modules().len());
+        }
+        Some(Self::from_images(&path, images))
     }
 
     fn from_images(path: &str, images: Images) -> Box<Self> {
@@ -1553,6 +1558,14 @@ impl<C: Core> Meta<C> {
     fn from_images_with_initialization(
         path: &str, images: Images, initialization: RuntimeInitialization<C>,
     ) -> Box<Self> {
+        let log_startup = std::env::var_os("LEAP_LOG_STARTUP").is_some();
+        let mut t_phase = std::time::Instant::now();
+        let mut log_meta = |label: &str| {
+            if log_startup {
+                eprintln!("  meta.{label}: {} ms", t_phase.elapsed().as_millis());
+            }
+            t_phase = std::time::Instant::now();
+        };
         let run_initializers = matches!(&initialization, RuntimeInitialization::Run);
         let (mut rt, mut im, initialized) = match initialization {
             RuntimeInitialization::Run => {
@@ -1564,8 +1577,10 @@ impl<C: Core> Meta<C> {
                 (rt, im, Some(initialized))
             }
         };
+        log_meta("load_rt");
         image_index::release_ir_pages(&im);
         alias_stock_names(&mut rt, path);
+        log_meta("release_ir_pages");
         if let Some(initialized) = initialized {
             rt.install_initialized_constants(initialized);
         }
@@ -1584,6 +1599,7 @@ impl<C: Core> Meta<C> {
         let prepared: Vec<_> = im.modules().iter().zip(hashed).map(|(m, hash)| lean_rt::prepared::PreparedImage {
             name: name_string(m.name), begin: m.ir.begin, size: m.ir.size, hash,
         }).collect();
+        log_meta("image_hashes");
         let mode = native_mode();
         if mode != NativeMode::Off {
             // The toolchain's library compiles Lean's own modules and the meta layer's, as stock ships its own compiled;
@@ -1614,11 +1630,13 @@ impl<C: Core> Meta<C> {
                 }
             }
         }
+        log_meta("load_native");
         rt.open_prepared(cache.join("prepared"), prepared);
         rt.host.macros = keyed_entries(&mut rt, &mut im, "Lean.Elab.macroAttribute");
         rt.host.tactics = keyed_entries(&mut rt, &mut im, "Lean.Elab.Tactic.tacticElabAttribute");
         rt.host.commands = keyed_entries(&mut rt, &mut im, "Lean.Elab.Command.commandElabAttribute");
         rt.host.terms = keyed_entries(&mut rt, &mut im, "Lean.Elab.Term.termElabAttribute");
+        log_meta("keyed_entries");
         rt.host.core_modules = (im.modules().iter().enumerate())
             .filter(|(_, m)| core_module(&name_string(m.name)))
             .map(|(i, _)| i)
@@ -1747,6 +1765,7 @@ impl<C: Core> Meta<C> {
                 .unwrap_or_else(|t| panic!("meta layer: Leap.initRuntime: {}", t.0)) as O;
             dec(env::est_value(&mut rt, out, "the import runtime").unwrap_or_else(|t| panic!("meta layer: {}", t.0)));
         }
+        log_meta("resolve_and_inits");
         if file_build() {
             let f = fun(&mut rt, "Lean.Elab.macroAttribute");
             let attr = env::State(rt.call(f, &[]).expect("the macro attribute") as O);
@@ -3644,14 +3663,49 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> {
                 std::process::exit(1);
             }
         }
-        let data = set.module_data();
-        if !complete {
+        let is_modules: Vec<bool> = if complete {
+            let key = set.key();
+            let cache_path = cache_dir()
+                .join("set-indices")
+                .join(format!("toolchain-is-module-{}.bin", crate::artifact::hex(&key)));
+            let cached = std::fs::read(&cache_path)
+                .ok()
+                .and_then(|bytes| bincode::deserialize::<Vec<bool>>(&bytes).ok())
+                .filter(|v| v.len() == set.modules.len());
+            if let Some(flags) = cached {
+                flags
+            } else {
+                let flags: Vec<bool> = DEPENDENCY_IMAGES.with(|deps| {
+                    let deps = deps.borrow();
+                    let all_present = set.modules.iter().all(|m| {
+                        deps.get(&m.header.module).is_some_and(|d| d.hash == m.hash)
+                    });
+                    if all_present {
+                        Some(set.modules.iter().map(|m| deps[&m.header.module].is_module).collect())
+                    } else {
+                        None
+                    }
+                }).unwrap_or_else(|| set.module_data().into_iter().map(|d| d.is_module()).collect());
+                if let Some(parent) = cache_path.parent()
+                    && std::fs::create_dir_all(parent).is_ok()
+                    && let Ok(bytes) = bincode::serialize(&flags)
+                {
+                    let tmp = cache_path.with_extension(format!("bin.tmp.{}", std::process::id()));
+                    if std::fs::write(&tmp, &bytes).is_ok() {
+                        let _ = std::fs::rename(&tmp, &cache_path);
+                    }
+                }
+                flags
+            }
+        } else {
+            let data = set.module_data();
             TOOLCHAIN_RENAMES.with(|r| *r.borrow_mut() = set.modules.iter().zip(&data)
                 .flat_map(|(m, d)| d.renames.iter().map(|(s, o)| (m.header.module.clone(), s.clone(), o.clone()))).collect());
-        }
-        let images = set.modules.iter().zip(&data).map(|(m, d)| (m.header.module.clone(), DependencyImage {
+            data.into_iter().map(|d| d.is_module()).collect()
+        };
+        let images = set.modules.iter().zip(is_modules).map(|(m, is_module)| (m.header.module.clone(), DependencyImage {
             path: m.path.clone(), hash: m.hash, header: m.header.clone(), directory: m.directory.clone(),
-            is_module: d.is_module(),
+            is_module,
         })).collect();
         Some(std::rc::Rc::new(images))
     }).clone())

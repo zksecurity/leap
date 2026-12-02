@@ -155,14 +155,20 @@ impl Stages {
 }
 
 pub fn build(inputs: &super::Inputs, out: &Path, targets: &super::Targets) {
-    build_with(inputs, out, targets, None);
+    build_with(inputs, out, targets, None, None);
 }
 
 /// Build in `lanes` forked from this process once it has loaded the dependencies, which the lanes then share: the
 /// build's exit code. A lane process ends inside, with its own.
-pub(super) fn build_lanes(inputs: &super::Inputs, out: &Path, targets: &super::Targets, lanes: &recovery::Lanes) -> i32 {
+pub(super) fn build_lanes(
+    inputs: &super::Inputs,
+    out: &Path,
+    targets: &super::Targets,
+    lanes: &recovery::Lanes,
+    preloaded: (super::deps::DependencySet, Layout),
+) -> i32 {
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        build_with(inputs, out, targets, Some(lanes))
+        build_with(inputs, out, targets, Some(lanes), Some(preloaded))
     }));
     match built {
         Ok(Some(code)) => code,
@@ -176,7 +182,13 @@ pub(super) fn build_lanes(inputs: &super::Inputs, out: &Path, targets: &super::T
 
 /// A build; with `lanes`, the shared dependency load of lanes forked from this process, whose exit code it returns,
 /// and in each lane, its share of the modules.
-fn build_with(inputs: &super::Inputs, out: &Path, targets: &super::Targets, lanes: Option<&recovery::Lanes>) -> Option<i32> {
+fn build_with(
+    inputs: &super::Inputs,
+    out: &Path,
+    targets: &super::Targets,
+    lanes: Option<&recovery::Lanes>,
+    preloaded: Option<(super::deps::DependencySet, Layout)>,
+) -> Option<i32> {
     let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path } = targets;
     let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path) =
         (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path);
@@ -218,7 +230,7 @@ fn build_with(inputs: &super::Inputs, out: &Path, targets: &super::Targets, lane
             let layout = Layout::probe(&set, export, project);
             (set, layout)
         }
-        _ => inputs.layout(),
+        _ => preloaded.unwrap_or_else(|| inputs.layout()),
     };
     // When running a program (`--run-main` over `Inputs::Plan`), split `set` into its already-cached
     // base dependency prefix (`toolchain` or shared dependency set) and the small suffix of program
@@ -487,7 +499,12 @@ fn build_with(inputs: &super::Inputs, out: &Path, targets: &super::Targets, lane
     drop(set_data);
     let parser_boot = bootstrap.map(|set| load_parser_bootstrap(set, &mut e.m.st.names));
     let first_parser_name = e.m.st.names.len();
-    let runtime = crate::elab::lean_meta::cache_inputs::<crate::meta::Meta>();
+    let runtime = if shared_base_ps.is_some() {
+        crate::elab::lean_meta::preload::<crate::meta::Meta>();
+        Vec::new()
+    } else {
+        crate::elab::lean_meta::cache_inputs::<crate::meta::Meta>()
+    };
     startup_phase("Lean runtime load", &mut phase);
     // The import plan's readers are the modules a process builds: a sequential build's, in order; a lane's process
     // builds one module, and plans it before it does (below).
@@ -569,22 +586,36 @@ fn build_with(inputs: &super::Inputs, out: &Path, targets: &super::Targets, lane
     }
     let top_out = out;
     let lane_out;
+    let mut save_lane_learning = false;
     let out: &Path = if let Some(lanes) = lanes {
         assert!(memory.is_none(), "the lanes' parent forks before starting a sampler");
         crate::elab::lean_meta::freeze_import_layers();
-        crate::elab::lean_meta::note_file_mappings();
-        crate::elab::lean_meta::build_image_caches(&mut cx.e);
-        crate::elab::lean_meta::assert_initializers_pending(&mut cx.e);
-        let shared = (crate::instr::count_with_workers() - startup, crate::instr::cycles_with_workers() - startup_cycles);
         let cached = cache.as_ref().map(|cache| super::checkpoint::CacheInputs { cache, base, set_hashes: &set_hashes, settings: &settings, leap_only });
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached);
-        unsafe extern "C" { fn mi_collect(force: bool); }
-        unsafe { mi_collect(true); }
-        if *startup_only { return Some(0); }
+        zygote.publish_cached();
+        if zygote.remaining_unpublished() > 1 {
+            crate::elab::lean_meta::note_file_mappings();
+            zygote.build_image_caches();
+            unsafe extern "C" { fn mi_collect(force: bool); }
+            unsafe { mi_collect(true); }
+        }
+        let shared = (crate::instr::count_with_workers() - startup, crate::instr::cycles_with_workers() - startup_cycles);
+        if *startup_only {
+            drop(zygote);
+            drop(cx.e.m.kernel.take());
+            std::mem::forget(cx);
+            return Some(0);
+        }
         let index = match recovery::fork_lanes(lanes, out, shared, &mut zygote) {
-            recovery::Fork::Parent(code) => return Some(code),
+            recovery::Fork::Parent(code) => {
+                drop(zygote);
+                drop(cx.e.m.kernel.take());
+                std::mem::forget(cx);
+                return Some(code);
+            }
             recovery::Fork::Lane(index) => index,
         };
+        save_lane_learning = zygote.remaining_unpublished() > 1;
         zygote.forget_in_lane();
         // The lane: its own counters, persisted terms, recovery state, sampler and kernel worker, and its plan.
         crate::instr::after_fork();
@@ -596,7 +627,9 @@ fn build_with(inputs: &super::Inputs, out: &Path, targets: &super::Targets, lane
         if let Some(m) = cx.e.m.modules.as_mut() { m.layer_for_lane(); }
         cx.ps.layer_for_lane();
         crate::elab::lean_meta::layer_for_lane(&mut cx.e);
-        crate::elab::lean_meta::begin_learning();
+        if save_lane_learning {
+            crate::elab::lean_meta::begin_learning();
+        }
         startup = crate::instr::count_with_workers();
         startup_cycles = crate::instr::cycles_with_workers();
         lane_out = lanes.root.join(index.to_string());
@@ -949,7 +982,7 @@ fn build_with(inputs: &super::Inputs, out: &Path, targets: &super::Targets, lane
     }
     status.flush().expect("write status");
     drop(status);
-    if recovery::in_lane() && let (Some(stripe), Some(m)) = (&stripe, &built_module) {
+    if save_lane_learning && recovery::in_lane() && let (Some(stripe), Some(m)) = (&stripe, &built_module) {
         crate::elab::lean_meta::save_learned(&stripe.learned_dir(), m);
         super::checkpoint::save_parser_report(&stripe.learned_dir(), m, &cx.ps.report(&cx.e.m.st.names));
     }
@@ -967,9 +1000,9 @@ fn build_with(inputs: &super::Inputs, out: &Path, targets: &super::Targets, lane
     eprintln!("unverified externs reached: {}", externs.as_array().map_or(0, |a| a.len()));
     std::fs::write(out.join("externs.json"), format!("{externs}\n")).expect("write externs.json");
     let teardown = crate::instr::count_with_workers();
-    if recovery::in_lane() {
-        // A lane's process ends with its module and the system takes its memory back at exit: it only shuts its kernel
-        // worker down, rather than release the state it built.
+    if recovery::in_lane() || !profiling {
+        // The process ends here and the OS reclaims its memory: only shut its kernel worker down rather than walk
+        // and free the loaded environment.
         drop(cx.e.m.kernel.take());
         std::mem::forget(cx);
     } else {

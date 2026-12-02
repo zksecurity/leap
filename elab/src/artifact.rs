@@ -78,7 +78,7 @@ pub fn assert_format(encoding: &str, bytes: &[u8]) {
     assert_eq!(recorded, actual, "the {encoding} encoding writes other bytes for its fixtures: a format change; set its FORMAT entry to {actual}");
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
 pub enum Section {
     /// The module's constants with their recursion data (`build::write::Writer::checkpoint`).
@@ -112,7 +112,7 @@ impl Section {
 }
 
 /// How the module's content came to be.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Origin {
     /// Elaborated from source and checked by the kernel.
@@ -134,7 +134,7 @@ pub struct Import {
 }
 
 /// One source import, in declaration order, with its visibility and phase.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DirectImport {
     pub module: String,
     pub public: bool,
@@ -143,7 +143,7 @@ pub struct DirectImport {
 }
 
 /// What an artifact says about its module, before its manifest and sections.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Header {
     pub module: String,
     pub origin: Origin,
@@ -156,7 +156,7 @@ pub struct Header {
 /// graph, ties broken by module name): the artifact's manifest, after its header.
 pub type Manifest = Vec<Import>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Entry {
     section: Section,
     offset: usize,
@@ -290,7 +290,7 @@ pub struct Artifact {
 
 /// Where an artifact's manifest begins, where its header and directory end, and its directory: read once, so that a
 /// reader that keeps it maps the artifact again without reading its header ([`Artifact::remap`]).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Directory {
     manifest_at: usize,
     header_len: usize,

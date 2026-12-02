@@ -163,6 +163,19 @@ impl Images {
 
     /// Like [`Images::ir_extension_entries`], restricted to modules in `range`.
     pub fn ir_extension_entries_range(&self, ext: &str, range: std::ops::Range<usize>) -> Result<Vec<(usize, O)>, region::Error> {
+        if let Some(dir) = self.mapped.entries.get()
+            && self.modules()[range.clone()].iter().all(|m| m.ir_provided)
+        {
+            let mut out = Vec::new();
+            if let Some(rows) = dir.0.get(ext) {
+                for &(i, [_, private]) in rows {
+                    if range.contains(&i) && !private.is_null() {
+                        out.push((i, private));
+                    }
+                }
+            }
+            return Ok(out);
+        }
         let mut out = Vec::new();
         for i in range {
             let module = &self.modules()[i];
