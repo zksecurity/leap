@@ -2485,27 +2485,27 @@ fn ensure_batch_replayed(
         }
         match st.ex.get(e) {
             E::Const(n, _) => {
-                names.insert(*n);
+                names.insert(n);
             }
             E::App(f, a) => {
-                stack.push(*f);
-                stack.push(*a);
+                stack.push(f);
+                stack.push(a);
             }
             E::Lam(_, _, ty, body) | E::Pi(_, _, ty, body) => {
-                stack.push(*ty);
-                stack.push(*body);
+                stack.push(ty);
+                stack.push(body);
             }
             E::Let(_, ty, val, body, _) => {
-                stack.push(*ty);
-                stack.push(*val);
-                stack.push(*body);
+                stack.push(ty);
+                stack.push(val);
+                stack.push(body);
             }
             E::Proj(induct, _, inner) => {
-                names.insert(*induct);
-                stack.push(*inner);
+                names.insert(induct);
+                stack.push(inner);
             }
             E::MData(_, inner) => {
-                stack.push(*inner);
+                stack.push(inner);
             }
             E::BVar(_) | E::FVar(_) | E::MVar(_) | E::Sort(_) | E::Nat(_) | E::BigNat(_) | E::Str(_) => {}
         }
@@ -2531,11 +2531,6 @@ fn import_section_with_lazy(
     module: &NativeModule,
     at: &SectionAt,
 ) -> Result<(), String> {
-    for &(owner, _) in &m.partial_axioms {
-        if owner != mod_idx && !kernel.input.is_artifact_materialized(owner) {
-            ensure_module_replayed(kernel, lazy, owner, visiting)?;
-        }
-    }
     let bytes = read_section_bytes(at)?;
     if let Some(lazy_state) = lazy {
         let direct: Vec<u32> = module.imports.iter().map(|&(idx, _)| idx).collect();
