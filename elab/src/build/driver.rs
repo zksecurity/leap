@@ -1227,9 +1227,10 @@ pub(crate) fn deps_snapshot_with_progress(
     lease
 }
 
-/// The dependencies' kernel image: the replay of their dependency set's kernel sections in order, which
-/// [`install_dependencies`] maps. The image is kept in the build cache for this kernel, keyed by the sections' hashes in
-/// order; when missing, a kernel worker of its own makes it. Lanes share it from the process they are forked from.
+/// The dependencies' verified lazy kernel index: verifies every dependency's `Section::Kernel` hash, manifest,
+/// direct/referenced import chain, and declared names in parallel without replaying unused modules into a monolithic
+/// image. [`install_dependencies`] loads the index and registers every dependency as deferred so sections replay on
+/// demand; lanes inherit the loaded index copy-on-write from the process they are forked from.
 pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet, source: &Path) -> DependencyImage {
     use crate::artifact::Section;
     // The kernel's ABI, as the name of its base for an export says it.
@@ -1240,33 +1241,46 @@ pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet
         cx.artifacts.set_kernel(k, hash);
         placed.push(crate::kernel::worker::SectionAt { path: module.path.clone(), offset: offset as u64, len: len as u64, hash });
     }
+    let sections: Vec<_> = placed
+        .into_iter()
+        .enumerate()
+        .map(|(k, at)| (cx.artifacts.native_without_partial_axioms(k), at))
+        .collect();
     // The set's identities also bind the import flags and export forms used when checking each section.
-    let key = format!("{}-image-{abi}", crate::artifact::hex(&set.key()));
+    let key = format!("{}-kidx-{abi}", crate::artifact::hex(&set.key()));
     let mut lease = super::cache::Lease::acquire(source, &key);
     lease.prepare_snapshot(|staging| {
-        let modules = cx.e.m.modules.as_ref().expect("the build's modules");
-        let sections = placed.iter().enumerate().map(|(k, at)| (cx.artifacts.native(k, modules), at.clone())).collect();
-        let mut kernel = crate::kernel::worker::BuildKernel::start()
-            .unwrap_or_else(|e| panic!("a kernel worker for the dependencies' kernel image: {e}"));
-        kernel.write_bootstrap_image(&staging.join("kernel.image"), sections)
-            .unwrap_or_else(|e| panic!("writing the dependencies' kernel image: {e}"));
-    }).expect("prepare the dependencies' kernel image");
+        let specs: Vec<leap_kernel::parse::artifact::LazySectionSpec<'_>> = sections
+            .iter()
+            .map(|(m, at)| leap_kernel::parse::artifact::LazySectionSpec {
+                index: m.index,
+                name: &m.name,
+                direct: &m.imports,
+                hash: at.hash,
+                path: &at.path,
+                offset: at.offset,
+                len: at.len,
+            })
+            .collect();
+        leap_kernel::parse::artifact::build_lazy_index(&staging.join("kernel.index"), &specs, crate::artifact::toolchain())
+            .unwrap_or_else(|e| panic!("writing the dependencies' lazy kernel index: {e}"));
+    }).expect("prepare the dependencies' lazy kernel index");
     lease.published();
-    DependencyImage { lease, sections: placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect() }
+    DependencyImage { lease, sections }
 }
 
-/// The dependencies' kernel image in the build cache and the kernel sections it replays.
+/// The dependencies' lazy kernel index in the build cache and the kernel sections it indexes.
 pub(super) struct DependencyImage {
     lease: super::cache::Lease,
-    sections: Vec<(u32, crate::artifact::Hash)>,
+    sections: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt)>,
 }
 
-/// Install the dependencies in the build's kernel from their image ([`prepare_dependencies`]).
+/// Install the dependencies in the build's kernel from their verified lazy index ([`prepare_dependencies`]).
 pub(super) fn install_dependencies(cx: &mut Cx, image: &DependencyImage) {
-    let path = image.lease.path.join("kernel.image");
-    cx.e.m.kernel.as_mut().expect("the build's kernel").load_bootstrap_image(&path, image.sections.clone())
-        .unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
-    cx.e.m.root_kernels.sources.image = Some((path, image.sections.clone()));
+    let path = image.lease.path.join("kernel.index");
+    cx.e.m.kernel.as_mut().expect("the build's kernel").load_lazy_bootstrap(&path, image.sections.clone())
+        .unwrap_or_else(|e| panic!("loading the dependencies' lazy kernel index: {e}"));
+    cx.e.m.root_kernels.sources.lazy = Some((path, image.sections.clone()));
     cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
 }
 

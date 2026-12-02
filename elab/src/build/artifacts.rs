@@ -146,6 +146,15 @@ impl Artifacts {
         let partial_axioms = module_partial_axioms(&self.partial_axioms, modules, k as u32);
         NativeModule { index: k as u32, name: self.names[k].clone(), imports, partial_axioms }
     }
+
+    /// Like [`Self::native`], without computing `partial_axioms` (used for dependency `Section::Kernel` replay,
+    /// where `partial_axioms` is only consulted by the active checking view of a workspace module or import root).
+    pub(super) fn native_without_partial_axioms(&self, k: usize) -> NativeModule {
+        let imports = self.direct[k].iter().map(|&(j, _)| {
+            (j as u32, self.kernel[j].unwrap_or_else(|| panic!("{} imports {}, which the kernel does not have", self.names[k], self.names[j])))
+        }).collect();
+        NativeModule { index: k as u32, name: self.names[k].clone(), imports, partial_axioms: Vec::new() }
+    }
 }
 
 /// The exported partial axioms `all` the build's module `k` sees as axioms.
