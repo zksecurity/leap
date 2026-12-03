@@ -4440,8 +4440,8 @@ def dotTermCompletion (stx : Syntax) (lctx : LocalContext) (expr : Expr) (expect
 def dotCompletion (stx : Syntax) (name : Name) (lctx : LocalContext) (expectedType? : Option Expr) : Elab.Info :=
   .ofCompletionInfo (.dotId stx name lctx expectedType?)
 
-def idCompletion (stx : Syntax) (id : Name) (lctx : LocalContext) (expectedType? : Option Expr) : Elab.Info :=
-  .ofCompletionInfo (.id stx id (danglingDot := false) lctx expectedType?)
+def idCompletion (stx : Syntax) (id : Name) (danglingDot : Bool) (lctx : LocalContext) (expectedType? : Option Expr) : Elab.Info :=
+  .ofCompletionInfo (.id stx id danglingDot lctx expectedType?)
 
 def endSectionCompletion (stx : Syntax) (id? : Option Name) (danglingDot : Bool) (scopeNames : Array String) : Elab.Info :=
   .ofCompletionInfo (.endSection stx id? danglingDot scopeNames.toList)

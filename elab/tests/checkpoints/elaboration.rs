@@ -510,3 +510,9 @@ fn private_sparse_cases_on_cache_privacy() {
     check_project(&[("CompPoly", include_str!("../fixtures/private_sparse_cases_on_reuse.lean"))]);
     check_project(&[("CompPoly", include_str!("../fixtures/private_sparse_cases_on_module.lean"))]);
 }
+
+/// `ident.` and `(term).` (`Term.completion`, `Term.pipeCompletion`): the missing field's error, as stock reports it.
+#[test]
+fn dangling_dot_completion() {
+    check_project(&[("CompPoly", include_str!("../fixtures/dangling_dot_completion.lean"))]);
+}

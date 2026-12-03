@@ -46,8 +46,8 @@ pub enum Info {
     DotTermCompletion { stx: Syntax, lctx: Ctx, expr: Expr, expected: Option<Expr> },
     /// `CompletionInfo.dotId` for an identifier inferred from the expected type.
     DotCompletion { stx: Syntax, name: Name, lctx: Ctx, expected: Option<Expr> },
-    /// `CompletionInfo.id` for an identifier `resolveName` resolves, not after a dot.
-    IdCompletion { stx: Syntax, id: Name, lctx: Ctx, expected: Option<Expr> },
+    /// `CompletionInfo.id` for an identifier `resolveName` resolves, or one a dot trails (`elabCompletion`'s, `dangling`).
+    IdCompletion { stx: Syntax, id: Name, dangling: bool, lctx: Ctx, expected: Option<Expr> },
     /// `CompletionInfo.endSection` for an `end` command: its name, whether a dot trails it, and the names of the
     /// scopes, innermost first.
     EndSectionCompletion { stx: Syntax, id: Option<Name>, dangling: bool, scopes: Vec<String> },

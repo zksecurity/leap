@@ -394,7 +394,7 @@ impl StructuredMessage {
         let pending = Captured {
             file: deferred.file.clone(),
             environment,
-            options: env::State(options as O),
+            options: env::State(options.into_raw()),
             traces: env::State(trace_classes()),
             namespace,
             opens,

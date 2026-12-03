@@ -87,11 +87,15 @@ fn check_typed(en: &mut Engine<'_>, d: &Decl, value: Option<Expr>, theorem: bool
             Ok(true) => return Ok(()),
             Ok(false) => false,
             Err(error @ Error::Unsupported(_)) => return Err(error),
-            Err(_) => {
+            Err(error) => {
                 // Re-run via standard path for exact structured diagnostic with source binders.
                 let vt = en.infer_term(true, value)?;
                 let ty = en.eval_term(d.ty)?;
-                en.types_agree(vt, ty)?
+                if !en.types_agree(vt, ty)? {
+                    false
+                } else {
+                    return Err(error);
+                }
             }
         };
         if !ok {
@@ -682,6 +686,31 @@ mod tests {
         assert_eq!(lctx.locals.len(), 2);
         assert_eq!(lctx.locals[0].binder, None);
         assert_eq!(lctx.locals[1].binder, Some(binder));
+    }
+
+    #[test]
+    fn check_typed_rejects_diagnostic_failure_without_fallback_accept() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.succ(0);
+        let type0 = t.node(Node::Sort(one));
+        let name = env.str_name(0, "BadDef");
+        // Value `Prop Prop` fails with FunExpected during check_decl_value;
+        // check_typed must return Err with the structured diagnostic.
+        let bad_val = t.app(prop, prop);
+        let d = Decl {
+            name,
+            params: vec![],
+            ty: type0,
+            kind: Kind::Definition { value: bad_val, hints: Hints::Abbrev },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        };
+        let mut ck = Checker::new(t, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
+        let err = check_typed(&mut ck.en, &d, Some(bad_val), false).unwrap_err();
+        assert!(matches!(err.exception(), KernelException::FunExpected { .. }), "{err:?}");
     }
 
 }

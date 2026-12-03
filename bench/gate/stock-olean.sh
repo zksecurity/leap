@@ -3,7 +3,12 @@
 # from a fresh HOME over Lake's own build of the project, leap's cache out of reach; OUT/results.jsonl gets a row per
 # case, {case, pass, detail}, which verdict.py checks (every case present and passing).
 #   convert     bench/gate/stock-olean/tiny: every module converted, stock's messages replayed; a rebuild does nothing
+#   edit        then an edit of Tiny/B.lean: it builds from source, the rest from the cache, without Lake's check
 #   no-olean    then `--no-olean`: every module built by leap, none of the cache's conversions taken
+#   mix-*       the mixing rule (bench/gate/stock-olean/mix): over a Mix.A leap built, modules that use its declarations,
+#               its boxed forms and an auxiliary theorem convert, and run; ones that call functions its compiler made
+#               (_redArg, a specialisation) or mention an auxiliary definition, its own or a module's leap built over a
+#               conversion, are refused
 #   overwritten one .olean's bytes changed in place: refused for its hash, the module built from source
 #   truncated   one .olean cut short: the same
 #   foreign     one .olean's header naming another Lean build, the hashes its build recorded updated to its bytes:
@@ -51,6 +56,41 @@ s=$(date +%s%N); HOME_NAME=convert build convert-again "$w/convert"; again=$?; m
 grep -q "info: Tiny/B.lean:.*55" "$out/convert.log"; replayed=$?
 [ $code = 0 ] && [ "$n" = 3 ] && [ $replayed = 0 ] && [ $again = 0 ] && ! grep -q "Built Tiny" "$out/convert-again.log"
 row convert $(( $? == 0 )) "exit $code, $n of 3 converted, messages $([ $replayed = 0 ] && echo replayed || echo missing); rebuild exit $again in $ms ms"
+# An edit over the conversions the cache kept: the edited module builds from source, the others come from the cache,
+# and Lake's check of the stock .olean files does not run (none is both up to date and missing from the cache).
+cp -r "$w/convert" "$w/edit"
+echo '-- an edit' >> "$w/edit/Tiny/B.lean"
+s=$(date +%s%N); HOME_NAME=convert build edit "$w/edit"; code=$?; ms=$(( ($(date +%s%N) - s) / 1000000 ))
+b=$(grep -h '"module":"Tiny.B"' "$w/edit"/.lake/leap/*/status.jsonl)
+[ $code = 0 ] && ! grep -q "Converting" "$out/edit.log" && [[ $b == *'"status":"built"'* && $b != *'"olean":true'* ]]
+row edit $(( $? == 0 )) "exit $code in $ms ms; $(grep -c Converting "$out/edit.log") Converting lines; Tiny.B: ${b:0:80}"
+
+# The mixing rule, over an import leap built: bench/gate/stock-olean/mix's Mix.A built by leap alone, then the rest
+# converted over it with the same cache. Mix.Run is edited, so that leap builds it and runs Mix.Pos's converted code.
+cp -r bench/gate/stock-olean/mix "$w/mix-base"
+(cd "$w/mix-base" && "$TC/lake" build) > "$out/mix-lake.log" 2>&1 || { row mix 0 "lake build of the mix project failed"; exit 1; }
+cp -r "$w/mix-base" "$w/mix"
+echo '-- an edit' >> "$w/mix/Mix/Run.lean"
+HOME_NAME=mix build mix-a "$w/mix" --no-olean Mix.A; a=$?
+build mix "$w/mix"; code=$?
+mrow() { grep -h "\"module\":\"$1\"" "$w/mix"/.lake/leap/build/status.jsonl; }
+taken() { [[ $(mrow "$1") == *'"olean":true'* ]]; }
+refused_for() { [[ $(refused mix "$1") == *"$2"* ]]; }
+state() { taken "$1" && echo converted || echo "built: $(refused mix "$1" | sed 's/.*not used: //' | cut -c1-120)"; }
+# What Mix.Pos's compiled code calls, in stock's build: A's declaration `scale` and the boxed form `bump._boxed`.
+uses=$(cd "$w/mix-base" && "$TC/lake" env "$TC/lean" --run IrUses.lean Mix.Pos useScale bumpFns 2>&1)
+[ $a = 0 ] && [ $code = 0 ] && ! taken Mix.A && taken Mix.Pos && taken Mix.Thm \
+  && [[ $uses == *"useScale: #[scale"* && $uses == *"bumpFns: #[bump._boxed]"* ]]
+row mix-taken $(( $? == 0 )) "exit $a, $code; Mix.A $(taken Mix.A && echo converted || echo leap-built); Mix.Pos $(state Mix.Pos), calling ${uses//$'\n'/; }; Mix.Thm $(state Mix.Thm)"
+grep -q "27, \[2, 3\], 5, \[8, 7\]" "$out/mix.log" && ! taken Mix.Run
+row mix-run $(( $? == 0 )) "Mix.Run $(state Mix.Run); $(grep -h 'info: Mix/Run' "$out/mix.log" | head -1)"
+refused_for Mix.Red "leap's compiler made in Mix.A"
+row mix-made $(( $? == 0 )) "Mix.Red $(state Mix.Red)"
+refused_for Mix.Spec "leap's compiler made in Mix.A"
+row mix-specialised $(( $? == 0 )) "Mix.Spec $(state Mix.Spec)"
+refused_for Mix.Q "auxiliary definition of Mix.A" && refused_for Mix.R "auxiliary definition of Mix.Q"
+row mix-chain $(( $? == 0 )) "Mix.Q $(state Mix.Q); Mix.R $(state Mix.R)"
+
 # `--no-olean` over the conversions the cache kept: every module built by leap, none taken from the cache.
 HOME_NAME=convert build no-olean "$w/convert" --no-olean; code=$?
 n=$(converted "$w/convert"); cached=$(cat "$w/convert"/.lake/leap/*/status.jsonl 2>/dev/null | grep -c '"cached":true')

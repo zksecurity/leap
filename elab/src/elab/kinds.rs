@@ -29,6 +29,8 @@ kinds! {
     ident_proj = "Lean.Parser.Term.identProj",
     dot_ident = "Lean.Parser.Term.dotIdent",
     hole = "Lean.Parser.Term.hole",
+    completion = "Lean.Parser.Term.completion",
+    pipe_completion = "Lean.Parser.Term.pipeCompletion",
     synthetic_hole = "Lean.Parser.Term.syntheticHole",
     sorry = "Lean.Parser.Term.sorry",
     type_of = "Lean.Parser.Term.typeOf",

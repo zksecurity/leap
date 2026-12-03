@@ -352,12 +352,9 @@ impl Match<'_> {
 /// references, for a check resolving spellings in `context`.
 pub fn authorized(t: &Terms, env: &Environment, context: &crate::synthetic::Context, name: Name) -> bool {
     // Try v4.35.0 first (current Lean stack & CompPoly/CompStark), then v4.34.1, then v4.29.1.
-    for i in [1, 0, 2] {
-        if matches(reference(i), t, env, context, name) {
-            return true;
-        }
-    }
-    false
+    matches(reference(1), t, env, context, name)
+        || matches(reference(0), t, env, context, name)
+        || matches(reference(2), t, env, context, name)
 }
 
 /// The pinned reference `REFERENCES[i]`, loaded on first use.

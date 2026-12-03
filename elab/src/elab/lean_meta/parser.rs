@@ -249,7 +249,7 @@ fn run_go<C: Core>(rt: &mut Rt<H<C>>, p: O, input: &str, file: &str, ctx: &Ctx, 
     let module = rt.elab().module;
     let env_root = super::env::environment(rt, module)?;
     let env = env_root.into_object();
-    let opts = super::options::caller(rt)?;
+    let opts = super::options::caller(rt)?.into_raw() as u64;
     let ns = rt.elab().scope.ns;
     let ns = lean_name(&mut rt.host, ns);
     inc(inp);

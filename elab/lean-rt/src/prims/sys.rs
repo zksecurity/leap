@@ -101,7 +101,7 @@ pub fn ref_set<H: Host>(rt: &mut Rt<H>, reference: O, value: O) -> R<()> {
     Ok(())
 }
 /// Replace a cell's value, transferring its previous reference to the caller.
-pub(crate) fn swap_ref<H: Host>(rt: &mut Rt<H>, reference: O, value: Obj) -> R<Obj> {
+pub fn swap_ref<H: Host>(rt: &mut Rt<H>, reference: O, value: Obj) -> R<Obj> {
     if unsafe { shared_ref(reference) } {
         let previous = unsafe { Obj::from_raw(read_ref(reference, false)) };
         let value = retain_stored(rt, value.into_raw(), previous.borrow().raw())?;

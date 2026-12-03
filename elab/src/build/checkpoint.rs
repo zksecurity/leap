@@ -252,6 +252,7 @@ impl Stripe {
         held.present[k] = true;
         held.on_stand_ins[k] = layout.imports[k].iter().any(|&(j, _)| held.on_stand_ins[j]) || row["onStandIns"] == true || row["standIn"] == true
             || row["olean"] == true;
+        held.stand_in[k] = row["standIn"] == true || row["olean"] == true;
         if let Some(reference) = &mut cx.reference { reference.drop_module(m, layout.stock[k]); }
         cx.e.reset();
         Install::Installed
@@ -296,10 +297,12 @@ pub(super) enum Install {
 pub(super) struct Held {
     pub(super) present: Vec<bool>,
     pub(super) on_stand_ins: Vec<bool>,
+    /// Whether the module is itself a stand-in: of a stock reference's export or converted from stock's `.olean`.
+    pub(super) stand_in: Vec<bool>,
 }
 
 impl Held {
-    pub(super) fn new(n: usize) -> Self { Held { present: vec![false; n], on_stand_ins: vec![false; n] } }
+    pub(super) fn new(n: usize) -> Self { Held { present: vec![false; n], on_stand_ins: vec![false; n], stand_in: vec![false; n] } }
 }
 
 /// The lanes' parent, between the processes it forks for the lanes' modules: it installs each published module that a

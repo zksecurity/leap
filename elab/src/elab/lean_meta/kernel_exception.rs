@@ -291,13 +291,13 @@ pub(super) fn decl_term_text<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name
     let ex = decl_term_exception(rt, kind, name, e)?;
     let g = super::fun(rt, "Leap.kernelError");
     inc(opts);
-    let err = rt.call(g, &[ex as u64, opts as u64])? as O;
-    let s = env::State(rt.call(rt.host.fns.exception_to_string, &[err as u64, bx(0) as u64])? as O);
-    if unsafe { tag(s.0) } != 0 {
+    // SAFETY: `Leap.kernelError` gives an `Exception`, owned.
+    let err = unsafe { Obj::from_raw(rt.call(g, &[ex as u64, opts as u64])? as O) };
+    let Ok(text) = lean_rt::calls::exception_to_string(rt, err, lean_rt::typed::Erased)?.into_result() else {
         return lean_rt::interp::trap("formatting a kernel exception failed");
-    }
-    let text = unsafe { str_ref(ctor_get(s.0, 0)) }.to_owned();
-    Ok(text.strip_prefix("(kernel) ").unwrap_or(&text).to_owned())
+    };
+    let text = text.borrow().as_str();
+    Ok(text.strip_prefix("(kernel) ").unwrap_or(text).to_owned())
 }
 
 /// The error result of Lean's `addDecl` for a declaration `name` whose term `e` the kernel refuses for its

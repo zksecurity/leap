@@ -907,7 +907,7 @@ pub struct Engine<'a> {
     /// the parser, which resolves them in `env`.
     pub(crate) context: &'a crate::synthetic::Context,
     s: Store,
-    params: Vec<Name>,
+    pub(crate) params: Vec<Name>,
     /// The locals of the term-level interface, which `Node::Free` refers to.
     /// Initialized before checking and only extended while checking.
     locals: Vec<(Expr, Option<Expr>)>,
@@ -955,7 +955,6 @@ struct View<'v, 'a: 'v> {
     meta: &'a [Meta],
     env: &'a Environment,
     context: &'a crate::synthetic::Context,
-    locals: &'v [(Expr, Option<Expr>)],
     known: &'v Known,
 }
 
@@ -1201,11 +1200,10 @@ impl<'v, 'a> View<'v, 'a> {
         SmallVec::from_slice(us)
     }
 
-    /// Whether `e` mentions a local; only an engine with locals evaluates
-    /// such terms.
+    /// Whether `e` mentions a local.
     #[inline]
     fn has_free(self, e: Expr) -> bool {
-        !self.locals.is_empty() && self.free(e) > 0
+        self.free(e) > 0
     }
 
     #[inline]
@@ -1525,7 +1523,6 @@ impl<'a> Engine<'a> {
             meta: self.meta,
             env: self.env,
             context: self.context,
-            locals: &self.locals,
             known: &self.known,
         }
     }
@@ -2415,16 +2412,23 @@ impl<'a> Engine<'a> {
     /// absent-variable checks remain exact; bypasses quadratic sparse-frame
     /// construction on complete deep `App`/`Let`/`Proj` ladders once loose-variable
     /// bounds are verified.
+    #[cfg(test)]
     #[inline]
     fn fast_key_env(&mut self, env: EnvId, e: Expr) -> Result<EnvId> {
+        let meta = self.view().meta(e);
+        self.fast_key_env_with_meta(env, e, meta)
+    }
+
+    #[inline]
+    fn fast_key_env_with_meta(&mut self, env: EnvId, e: Expr, meta: Meta) -> Result<EnvId> {
         use crate::scope_backend::KeySupport;
-        let (support, mask) = self.view().meta(e).key_support();
+        let (support, mask) = meta.key_support();
         match support {
             KeySupport::Closed => Ok(self.view().root_of(env)),
             KeySupport::Masked => self.masked_key(env, mask),
             KeySupport::Sparse => {
                 let node = self.s.envs[env.0 as usize];
-                if self.view().meta(e).loose() > u64::from(node.len) {
+                if meta.loose() > u64::from(node.len) {
                     return Err("loose bound variable".into());
                 }
                 let complete = is_dense_frame(node.frame_start)
@@ -2450,8 +2454,9 @@ impl<'a> Engine<'a> {
     fn eval_memo(&mut self, env: EnvId, e: Expr) -> Result<V> {
         #[cfg(debug_assertions)]
         debug_assert!((e as usize) < self.frozen_len);
-        if self.view().has_free(e) {
-            if self.view().meta(e).short_bound() != 0 {
+        let meta = self.view().meta(e);
+        if meta.free > 0 {
+            if meta.short_bound() != 0 {
                 return self.guarded(|en| en.eval_compound(env, e));
             }
             let root = self.view().root_of(env);
@@ -2463,7 +2468,7 @@ impl<'a> Engine<'a> {
             self.local_eval.insert(key, v);
             return Ok(v);
         }
-        let key = self.fast_key_env(env, e)?;
+        let key = self.fast_key_env_with_meta(env, e, meta)?;
         if key.0 >= self.first_trial_env {
             return self.scoped_eval(key, e);
         }
@@ -2982,10 +2987,14 @@ impl<'a> Engine<'a> {
     /// is `Char.ofNat` of a Nat literal. Other environments check the
     /// literal's own constructor form.
     fn string_type(&mut self, s: V, check: bool) -> Result<V> {
-        let string = self.view().known(self.known.string, "String")?;
-        let string = self.named(string, &[]);
+        let string_name = self.view().known(self.known.string, "String")?;
+        let string = self.named(string_name, &[]);
         if !check || self.string_expansion_supported() {
             return Ok(string);
+        }
+        let d = self.view().decl(string_name)?;
+        if d.unsafe_ || d.partial || !d.params.is_empty() {
+            return Err("invalid 'String' declaration".into());
         }
         let Val::Str(e) = self.view().val(s) else {
             unreachable!("string_type of a non-string")
@@ -3763,11 +3772,15 @@ impl<'a> Engine<'a> {
         self.fields_are_proofs(ty)
     }
 
-    /// Whether every binder of the telescope `ty` has a proposition as its type.
+    /// Whether every binder of the telescope `ty` has a proposition as its type,
+    /// ending in an inductive family application.
     fn fields_are_proofs(&mut self, ty: V) -> Result<bool> {
         let p = self.whnf(ty)?;
         if !self.view().is_pi(p) {
-            return Ok(true);
+            return Ok(matches!(
+                self.view().val(p),
+                Val::Neutral(Head::Const(_, _, Class::Inductive), _)
+            ));
         }
         let dom = self.lam_domain(p)?;
         if !self.is_prop_type(dom)? {
@@ -4241,13 +4254,30 @@ impl<'a> Engine<'a> {
         if sn != n {
             return Err(self.projection_error(s, n, i, "projection structure name mismatch"));
         }
+        let d = self.view().decl(n)?;
+        if check {
+            if d.unsafe_ && !self.unsafe_ {
+                return Err(format!(
+                    "invalid declaration, it uses unsafe declaration '{}'",
+                    self.view().name(n)
+                )
+                .into());
+            }
+            if d.partial && !self.unsafe_ {
+                return Err(format!(
+                    "invalid declaration, safe declaration must not contain partial declaration '{}'",
+                    self.view().name(n)
+                )
+                .into());
+            }
+        }
         let Kind::Inductive {
             params,
             indices,
             ref ctors,
             result,
             ..
-        } = self.view().decl(n)?.kind
+        } = d.kind
         else {
             return Err(self.projection_error(s, n, i, "projection from non-inductive"));
         };
@@ -4387,8 +4417,9 @@ impl<'a> Engine<'a> {
             }
             _ => {
                 self.heartbeat()?;
-                let cacheable = !self.view().has_free(e);
-                if !cacheable && check && self.view().meta(e).short_bound() == 0 {
+                let meta = self.view().meta(e);
+                let cacheable = meta.free == 0;
+                if !cacheable && check && meta.short_bound() == 0 {
                     let root = self.view().root_of(env);
                     let key = pack(root.0, e);
                     if let Some(t) = self.local_infer.get(key) {
@@ -4398,7 +4429,6 @@ impl<'a> Engine<'a> {
                     self.local_infer.insert(key, t);
                     return Ok(t);
                 }
-                let meta = self.view().meta(e);
                 let closed = meta.short_bound() == 0;
                 // Safe checks of closed, monomorphic terms can share a scope.
                 // Unsafe checks use their own scope, even for these terms.
@@ -4412,7 +4442,7 @@ impl<'a> Engine<'a> {
                 if !cacheable {
                     return self.guarded(|en| en.infer_compound(check, env, e));
                 }
-                let key = self.fast_key_env(env, e)?;
+                let key = self.fast_key_env_with_meta(env, e, meta)?;
                 if let Some((t, s)) = self.s.infer.get(pack(key.0, e))
                     && (!check || s == scope)
                 {
@@ -7149,5 +7179,198 @@ mod tests {
         })
         .unwrap();
         i.flush().unwrap();
+    }
+
+    #[test]
+    fn view_has_free_detects_free_locals_when_engine_locals_are_empty() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let f0 = t.node(Node::Free(0));
+        let mut ck = crate::check::Checker::new(
+            t,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+        );
+        assert!(ck.en.view().has_free(f0));
+        assert!(ck.en.eval_term(f0).is_err());
+        assert!(ck.en.infer_term(true, f0).is_err());
+    }
+
+    #[test]
+    fn string_type_refuses_unsafe_partial_or_poly_string_in_every_scope() {
+        for case in 0..3 {
+            for eng_unsafe in [false, true] {
+                let mut t = Terms::new();
+                let mut env = Environment::new();
+                let one = t.succ(0);
+                let type0 = t.node(Node::Sort(one));
+                let u = env.str_name(0, "u");
+                let sname = env.str_name(0, "String");
+                let (params, kind, unsafe_, partial) = match case {
+                    0 => (vec![], Kind::Axiom, true, false),
+                    1 => (
+                        vec![],
+                        Kind::Definition { value: type0, hints: Hints::Opaque },
+                        false,
+                        true,
+                    ),
+                    _ => (vec![u], Kind::Axiom, false, false),
+                };
+                env.insert(Decl {
+                    name: sname,
+                    params,
+                    ty: type0,
+                    kind,
+                    unsafe_,
+                    partial,
+                    identity: None,
+                })
+                .unwrap();
+                let lit = t.node(Node::Str(Arc::new("hi".to_string())));
+                let mut ck = crate::check::Checker::with_safety(
+                    t,
+                    &env,
+                    &crate::synthetic::Context::LIVE,
+                    Store::default(),
+                    vec![],
+                    eng_unsafe,
+                );
+                let v = ck.en.eval_term(lit).unwrap();
+                assert!(
+                    ck.en.string_type(v, true).is_err(),
+                    "case={case} eng_unsafe={eng_unsafe}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fields_are_proofs_requires_inductive_head_at_telescope_end() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let ax = env.str_name(0, "NonInd");
+        env.insert(Decl {
+            name: ax,
+            params: vec![],
+            ty: prop,
+            kind: Kind::Axiom,
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let ind = env.str_name(0, "PropStruct");
+        let ctor = env.str_name(ind, "mk");
+        env.insert(Decl {
+            name: ind,
+            params: vec![],
+            ty: prop,
+            kind: Kind::Inductive {
+                params: 0,
+                indices: 0,
+                ctors: vec![ctor],
+                recursive: false,
+                reflexive: false,
+                nested: 0,
+                all: vec![ind],
+                result: 0,
+                index: 0,
+            },
+            unsafe_: false,
+            partial: false,
+            identity: None,
+        })
+        .unwrap();
+        let ax_e = t.constant(ax, &[]);
+        let ind_e = t.constant(ind, &[]);
+        let bad_tele = t.node(Node::Pi(ax_e, ax_e));
+        let bad_sort = t.node(Node::Pi(ax_e, prop));
+        let good_tele = t.node(Node::Pi(ax_e, ind_e));
+        let mut ck = crate::check::Checker::new(
+            t,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            Store::default(),
+            vec![],
+        );
+        let v_bad_tele = ck.en.eval_term(bad_tele).unwrap();
+        let v_bad_sort = ck.en.eval_term(bad_sort).unwrap();
+        let v_good_tele = ck.en.eval_term(good_tele).unwrap();
+        assert!(matches!(ck.en.fields_are_proofs(v_bad_tele), Ok(false)));
+        assert!(matches!(ck.en.fields_are_proofs(v_bad_sort), Ok(false)));
+        assert!(matches!(ck.en.fields_are_proofs(v_good_tele), Ok(true)));
+    }
+
+    #[test]
+    fn projection_type_rejects_unsafe_or_partial_owner_in_safe_scope() {
+        for (owner_unsafe, owner_partial) in [(true, false), (false, true)] {
+            for eng_unsafe in [false, true] {
+                let mut t = Terms::new();
+                let mut env = Environment::new();
+                let one = t.succ(0);
+                let type0 = t.node(Node::Sort(one));
+                let ind = env.str_name(0, "BadStruct");
+                let ctor = env.str_name(ind, "mk");
+                let x = env.str_name(0, "x");
+                env.insert(Decl {
+                    name: ind,
+                    params: vec![],
+                    ty: type0,
+                    kind: Kind::Inductive {
+                        params: 0,
+                        indices: 0,
+                        ctors: vec![ctor],
+                        recursive: false,
+                        reflexive: false,
+                        nested: 0,
+                        all: vec![ind],
+                        result: one,
+                        index: 0,
+                    },
+                    unsafe_: owner_unsafe,
+                    partial: owner_partial,
+                    identity: None,
+                })
+                .unwrap();
+                let ind_e = t.constant(ind, &[]);
+                let ctor_ty = t.node(Node::Pi(type0, ind_e));
+                env.insert(Decl {
+                    name: ctor,
+                    params: vec![],
+                    ty: ctor_ty,
+                    kind: Kind::Constructor { induct: ind, params: 0, fields: 1 },
+                    unsafe_: owner_unsafe,
+                    partial: owner_partial,
+                    identity: None,
+                })
+                .unwrap();
+                env.insert(Decl {
+                    name: x,
+                    params: vec![],
+                    ty: ind_e,
+                    kind: Kind::Axiom,
+                    unsafe_: false,
+                    partial: false,
+                    identity: None,
+                })
+                .unwrap();
+                let x_e = t.constant(x, &[]);
+                let mut ck = crate::check::Checker::with_safety(
+                    t,
+                    &env,
+                    &crate::synthetic::Context::LIVE,
+                    Store::default(),
+                    vec![],
+                    eng_unsafe,
+                );
+                let sv = ck.en.eval_term(x_e).unwrap();
+                let stv = ck.en.eval_term(ind_e).unwrap();
+                let res = ck.en.projection_type(sv, stv, ind, 0, true);
+                assert_eq!(res.is_ok(), eng_unsafe);
+            }
+        }
     }
 }

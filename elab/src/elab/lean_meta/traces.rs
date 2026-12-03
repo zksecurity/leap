@@ -17,7 +17,7 @@ pub(crate) fn finish_profile<C: Core>(elab: &mut Elab<C>, name: &str) -> Result<
     // The server prints its URL before waiting for a request.
     let console = std::mem::replace(&mut rt.host.console_to_process, true);
     let result = (|| {
-        let opts = env::State(options::caller(rt)? as O);
+        let opts = env::State(options::caller(rt)?.into_raw());
         let name = env::State(mk_string(name));
         let f = super::fun(rt, "Leap.finishFrontendProfile");
         let result = rt.call_borrowing(f, &[name.0 as u64, opts.0 as u64, bx(0) as u64])?;
@@ -248,7 +248,7 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(false) };
         let rt = &mut meta.rt;
         let result = (|| {
-            let opts = env::State(options::caller(rt)? as O);
+            let opts = env::State(options::caller(rt)?.into_raw());
             let name = env::State(syntax::lean_name(&mut rt.host, name));
             let f = fun(rt, "Leap.nativeTraceEnabled");
             let result = rt.call_borrowing(f, &[opts.0 as u64, name.0 as u64, bx(0) as u64])?;

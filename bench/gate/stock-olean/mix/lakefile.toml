@@ -1,0 +1,5 @@
+name = "mix"
+defaultTargets = ["Mix"]
+
+[[lean_lib]]
+name = "Mix"

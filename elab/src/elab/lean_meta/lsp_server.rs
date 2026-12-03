@@ -316,25 +316,32 @@ pub(crate) fn collect_module_refs<C: Core>(rt: &mut Rt<H<C>>, doc: O) -> Result<
     Ok(out.borrow().str().to_owned())
 }
 
-/// Lazy index over imported declarations for fast LSP `textDocument/completion`.
-/// Indexed once per worker on first completion request (~2-3 ms for Mathlib) so qualified
-/// (`Nat.add_`) and dot (`n.su`) queries do O(1) prefix lookups instead of scanning all
-/// constants and calling `whnf` on every header declaration in interpreted Lean.
+/// Lazy index over imported declarations for fast LSP `textDocument/completion`: every constant before the current
+/// module's own, the dependency snapshot's and the workspace modules' the file imports (restored after the snapshot).
+/// Indexed once per worker on its first completion request, and again when the file's imports change, so qualified
+/// (`Nat.add_`) and dot (`n.su`) queries do O(1) prefix lookups instead of scanning all constants and calling `whnf`
+/// on every header declaration in interpreted Lean.
 pub(super) struct CompletionIndex {
-    imported_len: usize,
+    imports_end: usize,
     by_prefix: FxHashMap<Name, Vec<Name>>,
     all_decls: Vec<Name>,
 }
 
+/// The position of the current module's first constant: the constants before it are the imports'.
+fn imports_end<C: Core>(rt: &mut Rt<H<C>>) -> usize {
+    let m = &rt.elab().m;
+    let env = m.env();
+    (env.imported_len()..env.len()).find(|&i| m.module_of(env.name_at(i)).is_none()).unwrap_or(env.len())
+}
+
 impl CompletionIndex {
-    fn build<C: Core>(rt: &mut Rt<H<C>>) -> Self {
+    fn build<C: Core>(rt: &mut Rt<H<C>>, imports_end: usize) -> Self {
         let m = &rt.elab().m;
         let env = m.env();
         let names = &m.st_ref().names;
-        let imported_len = env.imported_len();
         let mut by_prefix: FxHashMap<Name, Vec<Name>> = FxHashMap::default();
-        let mut all_decls = Vec::with_capacity(imported_len / 2);
-        for i in 0..imported_len {
+        let mut all_decls = Vec::with_capacity(imports_end / 2);
+        for i in 0..imports_end {
             let n = env.name_at(i);
             if names.is_internal(n) || names.last_str(n).is_none() {
                 continue;
@@ -343,18 +350,18 @@ impl CompletionIndex {
             by_prefix.entry(prefix).or_default().push(n);
             all_decls.push(n);
         }
-        Self { imported_len, by_prefix, all_decls }
+        Self { imports_end, by_prefix, all_decls }
     }
 }
 
 fn ensure_completion_index<C: Core>(rt: &mut Rt<H<C>>) -> CompletionIndex {
-    let imported_len = rt.elab().m.env().imported_len();
+    let end = imports_end(rt);
     if let Some(index) = rt.host.completion_index.take()
-        && index.imported_len == imported_len
+        && index.imports_end == end
     {
         return index;
     }
-    CompletionIndex::build(rt)
+    CompletionIndex::build(rt, end)
 }
 
 /// Case-insensitive subsequence match matching `Lean.String.charactersIn`.

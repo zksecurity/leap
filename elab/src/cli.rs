@@ -2153,6 +2153,7 @@ impl Workspace {
             if first.exists() {
                 std::fs::remove_dir_all(&first).expect("remove the earlier build");
             }
+            let _ = std::fs::remove_file(first.with_extension("log"));
         }
         if base.is_some() || dependencies.is_empty() { self.keep(&dependencies); }
         let base = base.unwrap_or_else(|| self.base.clone());
@@ -2175,6 +2176,17 @@ impl Workspace {
         if from_oleans > 0 {
             let noun = if from_oleans == 1 { "module" } else { "modules" };
             log_line(cfg, &format!("{from_oleans} {noun} from stock .olean files (`--no-olean` builds them with leap)"));
+        }
+        // The stock `.olean` files the build did not take, by reason, from the parts' logs.
+        let refused = olean_refusals(&[first.with_extension("log"), out.with_extension("log")]);
+        if !refused.is_empty() {
+            let n: usize = refused.iter().map(|(_, modules)| modules.len()).sum();
+            let noun = if n == 1 { "file" } else { "files" };
+            log_line(cfg, &format!("{n} stock .olean {noun} not used, their modules built from source (all reasons in .lake/leap/*.log):"));
+            for (reason, modules) in refused.iter().take(5) {
+                let more = if modules.len() > 1 { format!(", {} more", modules.len() - 1) } else { String::new() };
+                log_line(cfg, &format!("  {}× {reason} ({}{more})", modules.len(), modules[0]));
+            }
         }
         if failed.is_empty() && link_exes {
             for target in &plan.targets {
@@ -2207,12 +2219,16 @@ impl Workspace {
         cfg: BuildCfg,
         is_deps: bool,
     ) -> Vec<String> {
+        // The earlier build's outputs and log go: what the parts' logs hold is this build's.
         if out.exists() { std::fs::remove_dir_all(out).expect("remove the earlier build"); }
+        let _ = std::fs::remove_file(out.with_extension("log"));
         let base_set = load_set(base);
         let present: rustc_hash::FxHashSet<&str> = base_set.names().collect();
         let unbuilt: Vec<_> = wanted.iter().copied().filter(|m| !present.contains(m.name.as_str())).collect();
         let cache = crate::build::user_cache::UserCache::open();
-        if let Some(hits) = cached_artifacts(&cache, &base_set, &unbuilt, &plan.settings(), cfg.no_olean) {
+        let hits = cached_prefix(&cache, &base_set, &unbuilt, &plan.settings(), cfg.no_olean);
+        if hits.len() == unbuilt.len() {
+            let hits: Vec<(String, crate::build::user_cache::Entry)> = hits.into_iter().map(|(m, _, entry)| (m, entry)).collect();
             cached_build(&cache, out, &hits);
             if !is_deps && !unbuilt.is_empty() {
                 let n = unbuilt.len();
@@ -2221,7 +2237,8 @@ impl Workspace {
             }
             report_build_rows(&self.dir, plan, out, cfg, is_deps)
         } else {
-            let oleans = self.plan_oleans(&unbuilt, cfg);
+            let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, _, _)| m.as_str()).collect();
+            let oleans = self.plan_oleans(&unbuilt, &cached, cfg);
             if cfg.olean_only && oleans == 0 && !has_any_cached_artifact(&cache, &base_set, &unbuilt, &plan.settings()) {
                 std::fs::create_dir_all(out).expect("create the build directory");
                 std::fs::write(out.join("status.jsonl"), "").expect("write empty status");
@@ -2271,7 +2288,7 @@ impl Workspace {
     /// stock's build that Lake's build takes as up to date ([`Workspace::stock_oleans`]), which the build converts rather
     /// than build the module; with `--no-olean`, none, and the plan marked `leapOnly`, so that the build takes no stand-in
     /// of the user's cache either.
-    fn plan_oleans(&self, modules: &[&crate::build::plan::Module], cfg: BuildCfg) -> usize {
+    fn plan_oleans(&self, modules: &[&crate::build::plan::Module], cached: &rustc_hash::FxHashSet<&str>, cfg: BuildCfg) -> usize {
         let path = self.state.join("plan.json");
         let mut plan: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display()))))
             .unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
@@ -2280,7 +2297,7 @@ impl Workspace {
         let oleans = if cfg.no_olean {
             Default::default()
         } else {
-            self.stock_oleans(modules)
+            self.stock_oleans(modules, cached)
         };
         if !oleans.is_empty() {
             // Each conversion is checked by leap's kernel and kept in the user's cache: the first build over existing
@@ -2310,12 +2327,15 @@ impl Workspace {
     }
 
     /// The `.olean` files of stock's build of `modules` that Lake's build takes as they are: its no-build check of their
-    /// artifacts (`LakeOptions`' `stock`) under stock Lean's githash ([`STOCK_GITHASH`]), by module, of those that have an
-    /// `.olean` in their package's build or whose `.olean` path is not Lake's default ([`lake_olean`]). The check reads the traces of the modules' whole import
-    /// closure, so a build none of whose modules Lake built (a workspace's own over a Mathlib from leap's cache) skips it.
-    fn stock_oleans(&self, modules: &[&crate::build::plan::Module]) -> rustc_hash::FxHashMap<String, PathBuf> {
+    /// artifacts (`LakeOptions`' `stock`) under stock Lean's githash ([`STOCK_GITHASH`]), by module, of those the user's
+    /// cache lacks (`cached`) whose sources Lake's build saw as they are ([`lake_fresh`]). The check reads the traces of
+    /// the modules' whole import closure, so a build with none such skips it: a workspace's own modules over a Mathlib
+    /// from leap's cache, or an edit over modules the cache has.
+    fn stock_oleans(&self, modules: &[&crate::build::plan::Module], cached: &rustc_hash::FxHashSet<&str>) -> rustc_hash::FxHashMap<String, PathBuf> {
         if !self.has_lake_build() { return Default::default(); }
-        let modules: Vec<&crate::build::plan::Module> = modules.iter().copied().filter(|m| lake_olean(m).is_none_or(|o| o.is_file())).collect();
+        let fresh = lake_fresh(modules);
+        let modules: Vec<&crate::build::plan::Module> = modules.iter().copied()
+            .filter(|m| fresh.contains(m.name.as_str()) && !cached.contains(m.name.as_str())).collect();
         if modules.is_empty() { return Default::default(); }
         let list = self.state.join("stock-modules.txt");
         let out = self.state.join("stock-oleans.json");
@@ -3175,6 +3195,65 @@ fn lake_olean(m: &crate::build::plan::Module) -> Option<PathBuf> {
     Some(package.join(".lake/build/lib/lean").join(olean))
 }
 
+/// The stock `.olean` files a build did not use, from its parts' logs `logs` (`M: its stock .olean is not used: REASON`
+/// lines): each reason with its modules, the most frequent first.
+fn olean_refusals(logs: &[PathBuf]) -> Vec<(String, Vec<String>)> {
+    const MARK: &str = ": its stock .olean is not used: ";
+    let mut by_reason: rustc_hash::FxHashMap<String, Vec<String>> = Default::default();
+    for log in logs {
+        for line in std::fs::read_to_string(log).unwrap_or_default().lines() {
+            if let Some((module, reason)) = line.split_once(MARK) {
+                by_reason.entry(reason.chars().take(200).collect()).or_default().push(module.to_owned());
+            }
+        }
+    }
+    let mut refused: Vec<_> = by_reason.into_iter().collect();
+    refused.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    refused
+}
+
+/// Those of `modules` whose stock build Lake can take as it is as far as the sources tell, as Lake's check would find:
+/// each with its `.olean` in its package's build ([`lake_olean`]) beside a trace that records its source as it is now
+/// ([`source_traced`]), and so each of its imports among `modules`. A module whose `.olean` is not at Lake's default
+/// path is left to Lake's check.
+fn lake_fresh(modules: &[&crate::build::plan::Module]) -> rustc_hash::FxHashSet<String> {
+    let by_name: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> = modules.iter().map(|m| (m.name.as_str(), *m)).collect();
+    fn fresh<'a>(name: &'a str, by_name: &rustc_hash::FxHashMap<&'a str, &'a crate::build::plan::Module>,
+        memo: &mut rustc_hash::FxHashMap<&'a str, bool>) -> bool
+    {
+        if let Some(&f) = memo.get(name) { return f; }
+        let m = by_name[name];
+        let own = lake_olean(m).is_none_or(|olean| olean.is_file() && source_traced(m, &olean));
+        let f = own && m.imports.iter().all(|i| !by_name.contains_key(i.module.as_str()) || fresh(i.module.as_str(), by_name, memo));
+        memo.insert(name, f);
+        f
+    }
+    let mut memo = rustc_hash::FxHashMap::default();
+    modules.iter().filter(|m| fresh(m.name.as_str(), &by_name, &mut memo)).map(|m| m.name.clone()).collect()
+}
+
+/// Whether the trace beside module `m`'s `.olean` (`olean`) records its source as it is now: the input naming the
+/// source has its Lake hash (`verified::lake_hash` of its text, its line endings Lake's). A trace naming no source is
+/// left to Lake's check.
+fn source_traced(m: &crate::build::plan::Module, olean: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(olean.with_extension("trace")) else { return false };
+    let Ok(trace) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    let relative: PathBuf = m.name.split('.').map(|p| p.trim_start_matches('«').trim_end_matches('»')).collect::<PathBuf>().with_extension("lean");
+    fn recorded<'a>(v: &'a serde_json::Value, relative: &Path) -> Option<&'a str> {
+        let serde_json::Value::Array(items) = v else { return None };
+        if let [serde_json::Value::String(input), serde_json::Value::String(hash)] = items.as_slice()
+            && Path::new(input).ends_with(relative)
+        {
+            return Some(hash);
+        }
+        items.iter().find_map(|item| recorded(item, relative))
+    }
+    let Some(hash) = recorded(&trace["inputs"], &relative) else { return true };
+    let Ok(source) = std::fs::read(&m.file) else { return false };
+    let source = String::from_utf8_lossy(&source).replace("\r\n", "\n");
+    hash == format!("{:016x}", lean_rt::verified::lake_hash(source.as_bytes()))
+}
+
 fn lake_messages(messages: &str, file: &str) -> Vec<(&'static str, String)> {
     // Each message's severity, position and text.
     let mut parsed: Vec<(&'static str, Option<(&str, &str)>, String)> = Vec::new();
@@ -3215,20 +3294,30 @@ fn cached_entries(cache: &crate::build::user_cache::UserCache, base: &crate::bui
     modules: &[&crate::build::plan::Module], settings: &std::collections::HashMap<String, Box<serde_json::value::RawValue>>,
     leap_only: bool) -> Option<Vec<(String, crate::artifact::Hash, crate::build::user_cache::Entry)>>
 {
+    let entries = cached_prefix(cache, base, modules, settings, leap_only);
+    (entries.len() == modules.len()).then_some(entries)
+}
+
+/// The user cache's entries of those of `modules` (an import order over the set `base`) it has with each import's
+/// artifact the set's or an entry's before it ([`cached_entries`] of each): a module whose import it lacks, it lacks.
+fn cached_prefix(cache: &crate::build::user_cache::UserCache, base: &crate::build::deps::DependencySet,
+    modules: &[&crate::build::plan::Module], settings: &std::collections::HashMap<String, Box<serde_json::value::RawValue>>,
+    leap_only: bool) -> Vec<(String, crate::artifact::Hash, crate::build::user_cache::Entry)>
+{
     let key = base.key();
     let mut hashes: rustc_hash::FxHashMap<&str, crate::artifact::Hash> =
         base.modules.iter().map(|m| (m.header.module.as_str(), m.hash)).collect();
     let mut entries = Vec::with_capacity(modules.len());
     for m in modules {
-        let source = std::fs::read(&m.file).ok()?;
-        let imports: Vec<crate::artifact::Hash> = m.imports.iter().map(|i| hashes.get(i.module.as_str()).copied()).collect::<Option<_>>()?;
+        let Some(imports) = m.imports.iter().map(|i| hashes.get(i.module.as_str()).copied()).collect::<Option<Vec<_>>>() else { continue };
+        let Ok(source) = std::fs::read(&m.file) else { continue };
         let module_key = crate::build::user_cache::UserCache::key(&key, &m.name, &source, settings[&m.name].get(), &imports);
-        let entry = cache.lookup(&module_key, &m.file)?;
-        if leap_only && !crate::build::user_cache::leap_built(cache, &entry) { return None; }
+        let Some(entry) = cache.lookup(&module_key, &m.file) else { continue };
+        if leap_only && !crate::build::user_cache::leap_built(cache, &entry) { continue; }
         hashes.insert(&m.name, entry.artifact);
         entries.push((m.name.clone(), module_key, entry));
     }
-    Some(entries)
+    entries
 }
 
 /// The build in `out` of modules the user's cache has (`cached_artifacts`): each one's artifact in its store, its

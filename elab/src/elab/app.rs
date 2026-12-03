@@ -917,7 +917,7 @@ impl<C: Core> Elab<C> {
         let n = id.ident_name().unwrap();
         // `resolveName`'s `CompletionInfo.id`.
         if self.info.enabled {
-            self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: id.clone(), id: n, lctx: self.m.lctx(), expected });
+            self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: id.clone(), id: n, dangling: false, lctx: self.m.lctx(), expected });
         }
         let cands = match self.resolve_name_cands(n, id.pre(), us) {
             Ok(c) if c.is_empty() => {

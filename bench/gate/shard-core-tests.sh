@@ -6,6 +6,7 @@
 #   over that set (dependencies.py lean), into OUT/core/{core,lean} (summary.json, status.jsonl).
 # OUT/tests: select.py's tests (tests.txt), each a build of its own (bench/lean-tests/run.py build, its two shards at
 #   once), into OUT/tests/ours-K.jsonl.
+# OUT/lsp: one language-server session on the candidate, open, edit and close (bench/lsp/session.py).
 # OUT/stock-olean: the cases of stock .olean reuse (bench/gate/stock-olean.sh), beside the tests, into
 #   OUT/stock-olean/results.jsonl.
 # OUT/checkpoints: the elaborator's checkpoints test binary (bench/gate/checkpoints.sh), run to completion after the
@@ -37,5 +38,9 @@ bash bench/gate/stock-olean.sh "$out/stock-olean" > "$out/stock-olean.log" 2>&1 
 pids+=($!)
 for p in "${pids[@]}"; do wait "$p" || status=1; done
 bash bench/gate/checkpoints.sh "$out/checkpoints" > "$out/checkpoints.log" 2>&1 || status=1
+# One language-server session, open, edit and close (bench/lsp/session.py), on the native library checkpoints.sh built and
+# this revision's artifact toolchain set: OUT/lsp/lsp.json.
+LEAP_TOOLCHAIN=$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/remote/leapmeta-key.py dir HEAD) \
+  python3 -B bench/lsp/session.py "$out/lsp" > "$out/lsp.log" 2>&1 || status=1
 rm -rf /tmp/gate-core /tmp/gate-lean
 exit "$status"

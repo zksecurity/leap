@@ -2507,7 +2507,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, a: &[u64], stx: &crate::parse::
     super::layers::select_environment(rt, unsafe { ctor_get(state.0, 0) }, super::layers::Selection::After(0)).map_err(lean_rt::interp::Trap)?;
     // In the caller's scopes (`Command.State.scopes`), which Lean code may have changed (`withWeakNamespace`,
     // `withScope`, `modifyScope`, the commands it ran).
-    let outer_options = super::env::State(super::options::caller(rt)? as O);
+    let outer_options = super::env::State(super::options::caller(rt)?.into_raw());
     if let Err(e) = super::scopes::set_native(rt, unsafe { Ref::from_raw(ctor_get(state.0, 2)).cast() })? {
         return Ok(Err(e));
     }
@@ -2712,7 +2712,7 @@ fn with_term_levels<C: Core, T>(rt: &mut Rt<H<C>>, state: O, f: impl FnOnce(&mut
     let result = f(rt);
     if rt.elab().level_names != names {
         let current = rt.elab().level_names.clone();
-        let levels = super::frame::encode_levels(rt, &current);
+        let levels = super::frame::encode_levels(rt, &current).into_raw();
         unsafe {
             let mut st = *cell_val(state);
             if !is_exclusive(st) {

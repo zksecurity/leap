@@ -1585,7 +1585,7 @@ impl<C: Core> Elab<C> {
                 let state = env::State(rt.call_borrowing(f, &[env as u64])? as O);
                 ctx.congr_view = Some(congr_view(rt, state)?);
             }
-            let opts = super::options::caller(rt)?;
+            let opts = super::options::caller(rt)?.into_raw() as u64;
             let names = |rt: &mut Rt<H<C>>, ns: &[Name]| -> O {
                 let ns: Vec<O> = ns.iter().map(|&n| super::syntax::lean_name(&mut rt.host, n)).collect();
                 lean_rt::prims::array::mk_array(&ns)
@@ -1673,7 +1673,7 @@ impl<C: Core> Elab<C> {
         let r = (|| -> R<crate::meta::R<bool>> {
             let module = rt.elab().module;
             let env_root = env::environment(rt, module)?;
-            let opts = super::options::caller(rt)?;
+            let opts = super::options::caller(rt)?.into_raw() as u64;
             let ln = super::syntax::lean_name(&mut rt.host, n);
             let out = rt.call(rt.host.fns.is_simproc_decl, &[ln as u64, env_root.argument(rt, rt.host.fns.is_simproc_decl, 1), opts, bx(0) as u64])? as O;
             let b = env::est_value(rt, out, "Simp.isSimproc")?;

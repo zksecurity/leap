@@ -101,6 +101,36 @@ impl<C: Core> Elab<C> {
         self.elab_dispatch_nonapp(stx, expected)
     }
 
+    /// Lean's `elabCompletion`: `ident.` may complete a declaration name or a field, so an identifier records both
+    /// completion points (the field's when the identifier elaborates), then the missing field is an error.
+    fn elab_completion(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
+        let head = stx.arg(0);
+        let Some(id) = head.ident_name() else { return self.elab_pipe_completion(stx, expected) };
+        self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: stx.clone(), id, dangling: true, lctx: self.m.lctx(), expected });
+        let saved = self.save_elab();
+        match self.elab_term(&head, None, true, true) {
+            Ok(e) => self.push_info_leaf(super::info_tree::Info::DotTermCompletion { stx: stx.clone(), lctx: self.m.lctx(), expr: e, expected }),
+            Err(ex) if ex.is_runtime() => return Err(ex),
+            Err(_) => self.restore_elab(&saved),
+        }
+        self.invalid_field_notation(stx)
+    }
+
+    /// Lean's `elabPipeCompletion`: the term's field completion point, unless it is a `sorry`, then the missing field
+    /// is an error.
+    fn elab_pipe_completion(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
+        let e = self.elab_term(&stx.arg(0), None, true, true)?;
+        let sorry = self.m.k().sorry_ax;
+        if !self.m.st_ref().is_app_of(e, sorry, 2) {
+            self.push_info_leaf(super::info_tree::Info::DotTermCompletion { stx: stx.clone(), lctx: self.m.lctx(), expr: e, expected });
+        }
+        self.invalid_field_notation(stx)
+    }
+
+    fn invalid_field_notation(&mut self, stx: &Syntax) -> R<Expr> {
+        self.with_ref(&stx.arg(1), |me| me.throw_msg(crate::md!["Invalid field notation: Identifier or numeral expected"]))
+    }
+
     /// Lean's `elabHole`: a metavariable of the expected type (else a fresh type), synthetic opaque where holes are.
     pub(super) fn elab_hole(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
         let ty = match expected {
@@ -131,6 +161,12 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.hole {
             return self.elab_hole(stx, expected);
+        }
+        if k == kk.completion {
+            return self.elab_completion(stx, expected);
+        }
+        if k == kk.pipe_completion {
+            return self.elab_pipe_completion(stx, expected);
         }
         if k == kk.synthetic_hole {
             let name = stx.arg(1).ident_name().unwrap_or(Name::ANON);
@@ -1268,7 +1304,7 @@ impl<C: Core> Elab<C> {
         let n = f.ident_name().ok_or(Ex::Error("operator name expected".into()))?;
         // `resolveId?`'s `resolveName`: its `CompletionInfo.id`.
         if self.info.enabled {
-            self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: f.clone(), id: n, lctx: self.m.lctx(), expected: None });
+            self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: f.clone(), id: n, dangling: false, lctx: self.m.lctx(), expected: None });
         }
         // `resolveId? f`, else `throwUnknownConstantAt f f.getId`.
         let cands = match self.resolve_name(n, f.pre(), &[]) {
