@@ -554,7 +554,7 @@ fn build_with(
     // Held to the end of the build, as the dependency snapshot's lease is.
     let mut _bootstrap_lease: Option<DependencyImage> = None;
     let setup_kernel = |cx: &mut Cx, kernel_worker: Result<crate::kernel::worker::BuildKernel, String>, remaining: usize,
-                        phase: &mut std::time::Instant, bootstrap_lease: &mut Option<DependencyImage>| {
+                        phase: &mut u64, bootstrap_lease: &mut Option<DependencyImage>| {
         let lease = kernel_worker.is_ok().then(|| prepare_dependencies(cx, &set, cache_source, remaining));
         startup_phase("dependencies' kernel image", phase);
         cx.unloaded = match kernel_worker {
