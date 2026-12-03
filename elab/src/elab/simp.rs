@@ -5528,13 +5528,11 @@ impl<C: Core> Elab<C> {
         if self.m.st_ref().expr_eqv(t2, t) {
             return Ok(false);
         }
-        // `replaceTargetDefEq`: the new goal under `mkExpectedTypeHint` for the old target.
-        let ng = self.new_goal_of(g, t2);
-        let u = self.m.get_level(t)?;
-        let v = self.mk_const_app("id", &[u], &[t, ng]);
-        self.m.assign(g, v);
-        goals[0] = self.mvar_id(ng);
-        Ok(true)
+        // `replaceTargetDefEq` keeps the goal when the targets agree once instantiated: assigned metavariables that
+        // `dsimp` instantiated are no progress.
+        let ng = self.replace_target_def_eq(g, t2)?;
+        goals[0] = ng;
+        Ok(ng != g)
     }
 
     pub(super) fn tac_dsimp(&mut self, stx: &Syntax, goals: &mut Vec<u32>) -> R<()> {

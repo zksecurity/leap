@@ -317,7 +317,7 @@ mod tests {
         let one = i.t.succ(0);
         let ty = i.t.node(Node::Sort(one));
         let prop = i.t.node(Node::Sort(0));
-        let prefix = (i.t.checkpoint(), i.env.names().len(), i.dependencies.clone());
+        let prefix = (i.t.checkpoint(), i.env.names().len(), i.dependencies.values());
         i.names.insert(Index::Small(9), 90);
         let outer = i.checkpoint().unwrap();
         let a = i.env.name("A");
@@ -337,7 +337,7 @@ mod tests {
         assert_eq!(i.count, 2);
         assert!(i.env.get(a).is_ok() && i.env.get(b).is_ok());
         i.rollback(outer).unwrap();
-        assert_eq!((i.t.checkpoint(), i.env.names().len(), i.dependencies.clone()), prefix);
+        assert_eq!((i.t.checkpoint(), i.env.names().len(), i.dependencies.values()), prefix);
         assert_eq!(i.count, 0);
         assert_eq!(i.env.decls().len(), 0);
         assert_eq!(i.names.dense, vec![0]);
@@ -358,13 +358,13 @@ mod tests {
         i.declare(definition(a, ty, prop)).unwrap();
         i.names.insert(Index::Small(1), 10);
         let inner = i.checkpoint().unwrap();
-        let prefix = (i.t.checkpoint(), i.env.names().len(), i.dependencies.clone());
+        let prefix = (i.t.checkpoint(), i.env.names().len(), i.dependencies.values());
         let b = i.env.name("B");
         i.declare(definition(b, ty, prop)).unwrap();
         i.names.insert(Index::Small(1), 11);
         i.names.insert(Index::Small(2), 20);
         i.rollback(inner).unwrap();
-        assert_eq!((i.t.checkpoint(), i.env.names().len(), i.dependencies.clone()), prefix);
+        assert_eq!((i.t.checkpoint(), i.env.names().len(), i.dependencies.values()), prefix);
         assert_eq!(i.names.dense, vec![0, 10]);
         assert!(i.env.name_map().get("B").is_none());
         let c = i.env.name("C");
@@ -454,7 +454,7 @@ mod tests {
         let prop = i.t.node(Node::Sort(0));
         i.check_dependencies(prop).unwrap();
         assert!((literal as usize) < i.dependencies.len());
-        assert!(!i.dependencies[literal as usize]);
+        assert!(!i.dependencies.get(literal as usize));
 
         let checkpoint = i.checkpoint().unwrap();
         for name in names {
@@ -464,9 +464,9 @@ mod tests {
             }).unwrap();
         }
         i.check_dependencies(literal).unwrap();
-        assert!(i.dependencies[literal as usize]);
+        assert!(i.dependencies.get(literal as usize));
         i.rollback(checkpoint).unwrap();
-        assert!(!i.dependencies[literal as usize]);
+        assert!(!i.dependencies.get(literal as usize));
         for name in names {
             assert!(i.env.get(name).is_err());
         }
@@ -573,8 +573,9 @@ impl Input {
         self.levels.rollback();
         self.exprs.rollback();
         for i in self.dependency_undo.drain(checkpoint.dependency_undo..) {
-            if i < checkpoint.dependencies && let Some(mark) = self.dependencies.get_mut(i) {
-                *mark = false;
+            // A mark a view change already cleared needs no undo, nor a page to write `false` into.
+            if i < checkpoint.dependencies && i < self.dependencies.len() && self.dependencies.get(i) {
+                self.dependencies.replace(i, false);
             }
         }
         self.dependencies.truncate(checkpoint.dependencies);

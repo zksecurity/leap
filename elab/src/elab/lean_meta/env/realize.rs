@@ -1148,7 +1148,7 @@ mod tests {
     #[test]
     fn captured_views_share_history_and_leave_derived_caches_with_the_caller() {
         let mut exts = Exts::default();
-        for _ in 0..7 { exts.enter_constants_epoch(Name(2), exts.epoch(), &[]); }
+        for _ in 0..7 { exts.enter_constants_epoch(Name(2), exts.newest_epoch(), &[]); }
         exts.added_at.insert(10, Binding::new(Name(2), 3, None), 7);
         exts.envs.insert(1, State(bx(11)));
         exts.consts.insert(2, (super::ConstVersion { kind: 2, ty: crate::expr::Expr(0), value: None }, bx(12)));

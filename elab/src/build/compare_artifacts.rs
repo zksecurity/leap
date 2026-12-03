@@ -40,7 +40,7 @@ pub(crate) fn compare(set_dir: &Path, status: &Path, export: &Path, records: &Pa
     assert_eq!(stock_visibility.len(), stock_index.len(), "stock visibility covers a different module list");
 
     fs::create_dir_all(out).expect("create comparison directory");
-    let importer = importer_records(set_dir, &indices.iter().map(|&k| set.modules[k].header.module.as_str()).collect::<Vec<_>>(), &out.join("importer-meta"));
+    let importer = importer_records(set_dir, &set, &indices, &out.join("importer-meta"));
     let snap = out.join("snap");
     let _lease = deps_snapshot(&set, &snap, &set.dir);
     let mut meta = crate::load(snap.to_str().expect("snapshot path"));
@@ -114,21 +114,47 @@ pub(crate) fn compare(set_dir: &Path, status: &Path, export: &Path, records: &Pa
     rows.flush().expect("flush comparison status");
 }
 
-/// The elaboration data the importers of each of `modules` read, by module: `meta-export`'s records of the modules from
-/// their artifacts in the set `set` (stock's metadata format, as `TermElab.lean meta` writes stock's), written to `dir`.
-fn importer_records(set: &Path, modules: &[&str], dir: &Path) -> FxHashMap<String, String> {
+/// The elaboration data the importers of each of the modules `indices` of `set` read, by module: `meta-export`'s records
+/// of the modules from their artifacts in the set at `set_dir` (stock's metadata format, as `TermElab.lean meta` writes
+/// stock's), written under `dir`. An executable's root (a module compiling `main`) is exported alone: every one defines
+/// `main`, so no two can be imported together; the other modules are exported together.
+fn importer_records(set_dir: &Path, set: &DependencySet, indices: &[usize], dir: &Path) -> FxHashMap<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Compiled {
+        #[serde(default)]
+        ir_decls: Option<Vec<String>>,
+    }
     let _ = fs::remove_dir_all(dir);
-    let status = std::process::Command::new(std::env::current_exe().expect("this executable"))
-        .arg("meta-export").arg(set).arg(dir).args(modules).arg("--").args(modules)
-        // Its builds' caches are the user's, apart from the comparison's own (`LEAP_BUILD_CACHE`), whose dependency
-        // snapshot of the set is the comparison's.
-        .env_remove("LEAP_BUILD_CACHE")
-        .stdin(std::process::Stdio::null()).status().expect("run meta-export");
-    assert!(status.success(), "meta-export of the compared modules ended with {status}");
-    read(&dir.join("modules.txt")).lines().enumerate().filter_map(|(i, name)| {
-        let file = dir.join(format!("{i}.jsonl"));
-        file.is_file().then(|| (name.to_owned(), read(&file)))
-    }).collect()
+    let (mut joint, mut groups) = (Vec::new(), Vec::new());
+    for &k in indices {
+        let module = &set.modules[k];
+        let name = module.header.module.as_str();
+        let a = module.open();
+        let data: Compiled = serde_json::from_slice(a.section(Section::Module).unwrap_or_else(|e| panic!("{name}: {e}")))
+            .expect("artifact module data");
+        if data.ir_decls.is_some_and(|decls| decls.iter().any(|d| d == "main")) {
+            groups.push(vec![name]);
+        } else {
+            joint.push(name);
+        }
+    }
+    groups.push(joint);
+    let mut records = FxHashMap::default();
+    for (g, modules) in groups.iter().enumerate().filter(|(_, m)| !m.is_empty()) {
+        let dir = dir.join(g.to_string());
+        let status = std::process::Command::new(std::env::current_exe().expect("this executable"))
+            .arg("meta-export").arg(set_dir).arg(&dir).args(modules).arg("--").args(modules)
+            // Its builds' caches are the user's, apart from the comparison's own (`LEAP_BUILD_CACHE`), whose dependency
+            // snapshot of the set is the comparison's.
+            .env_remove("LEAP_BUILD_CACHE")
+            .stdin(std::process::Stdio::null()).status().expect("run meta-export");
+        assert!(status.success(), "meta-export of the compared modules {modules:?} ended with {status}");
+        records.extend(read(&dir.join("modules.txt")).lines().enumerate().filter_map(|(i, name)| {
+            let file = dir.join(format!("{i}.jsonl"));
+            file.is_file().then(|| (name.to_owned(), read(&file)))
+        }));
+    }
+    records
 }
 
 fn read(path: &Path) -> String {

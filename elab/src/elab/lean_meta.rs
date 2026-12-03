@@ -2128,7 +2128,7 @@ impl<C: Core> Meta<C> {
         let module_n = rt.elab().module;
         let env0_root = env::environment(rt, module_n).map_err(tr)?;
         let env0 = env0_root.0;
-        let epoch0 = rt.host.exts.epoch();
+        let epoch0 = rt.host.exts.newest_epoch();
         let forwarded0 = env::forwarded_mark(rt);
         // A command starts in an empty local context. If it does not run a native declaration that
         // resets the arena, restore the caller's context and metavariable baseline afterward.
@@ -2256,7 +2256,7 @@ impl<C: Core> Meta<C> {
             }
         }
         inc(stx);
-        let epoch0 = rt.host.exts.epoch();
+        let epoch0 = rt.host.exts.newest_epoch();
         let spec = frame::spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: stx, command: false }).map_err(tr)?;
         let expected = match expected {
             None => bx(0),
@@ -2304,7 +2304,7 @@ impl<C: Core> Meta<C> {
         let roots: Vec<crate::expr::Expr> = goals.iter().map(|&g| rt.elab().m.st().mvar(g)).collect();
         let elab = rt.elab();
         let c = elab.tactic_lctx.unwrap_or_else(|| elab.m.lctx());
-        let epoch0 = rt.host.exts.epoch();
+        let epoch0 = rt.host.exts.newest_epoch();
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: reference.into_raw(), command: false }).map_err(tr)?;
         let gl = lean_goals(&mut rt.host, goals);
         let tac = closure(rt, f).map_err(tr)?;
@@ -3147,6 +3147,7 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
     let current = rt.elab().module;
     let env = env::environment(rt, current).map_err(|t| t.0)?;
     stock.ir_uses = stock::ir_uses(rt, env.ref_handle(), ir_view).map_err(|t| format!("its IR: {}", t.0))?;
+    stock.compiler_uses = stock::compiler_uses(rt, parts[2]).map_err(|t| format!("its compiler data: {}", t.0))?;
     let (entries_root, ir_root) = env::stock_export(parts.map(|p| p.raw()), ir_root.map(|r| r.raw()));
     // Their entries are the images' objects, persistent: only the arrays made here go.
     let (entries_root, ir_root) = (env::State(entries_root), env::State(ir_root));

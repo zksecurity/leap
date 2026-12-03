@@ -5161,6 +5161,34 @@ unsafe def stockEntries (α : Type) (d : ModuleData) (ext : Name) : Array α :=
   | some (_, es) => es.map fun e => unsafeCast e
   | none => #[]
 
+/-- The constants and functions LCNF code `code` names, into `s` (as `LCNF.Visibility`'s `collectUsedDecls`). -/
+partial def lcnfUses (code : Compiler.LCNF.Code pu) (s : NameSet) : NameSet :=
+  match code with
+  | .let decl k => lcnfUses k <| match decl.value with
+    | .const n .. | .fap n .. | .pap n .. => s.insert n
+    | _ => s
+  | .jp decl k | .fun decl k _ => lcnfUses decl.value <| lcnfUses k s
+  | .cases c => c.alts.foldl (init := s) fun s alt =>
+    match alt with
+    | .default k | .alt _ _ k _ | .ctorAlt _ k _ => lcnfUses k s
+  | _ => s
+
+/-- The constants and functions a stock module's compiler data names, which leap's compiler takes when it compiles an
+importer: first those of the LCNF bodies it exports (`baseExt`'s and `monoExt`'s entries), which an importer inlines,
+and its specialisations (`specCacheExt`'s entries' names); then the constants of its specialisation cache's keys, which
+an importer's specialisation matches its own against (`ToExpr`'s encoding, whose markers, `cases` and the like, are no
+declarations). `d` is its private part's data. -/
+unsafe def stockCompilerUses (d : ModuleData) : Array Name × Array Name := Id.run do
+  let mut uses : NameSet := {}
+  let mut keys : NameSet := {}
+  for ext in [`Lean.Compiler.LCNF.baseExt, `Lean.Compiler.LCNF.monoExt] do
+    for decl in stockEntries (Compiler.LCNF.Decl .pure) d ext do
+      if let .code c := decl.value then uses := lcnfUses c uses
+  for e in stockEntries Compiler.LCNF.Specialize.CacheEntry d `Lean.Compiler.LCNF.Specialize.specCacheExt do
+    uses := uses.insert e.declName
+    keys := e.key.getUsedConstants.foldl (·.insert ·) keys
+  return (uses.toArray, keys.toArray)
+
 /-- A module known from its stock `.olean`: the lane's environment, and the module's data at the private level, which
 an environment that imports it outside the module system holds, and its constants' names. -/
 structure StockModule where

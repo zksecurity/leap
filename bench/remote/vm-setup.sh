@@ -54,9 +54,10 @@ echo -900 | sudo tee "/proc/$(systemctl show -p MainPID --value ascii-agent)/oom
 [ "$(stat -c %U $H)" = user ] || sudo chown user:user $H
 export HOME=$H ELAN_HOME=$H/.elan CARGO_HOME=$H/.cargo RUSTUP_HOME=$H/.rustup
 # libc++, which the Lake projects' C++ FFI builds with (veil's lean-cvc5: clang -stdlib=libc++), stock's builds alike;
-# the VM image has none.
+# the VM image has none (and may have no package lists: fetched first then).
 [ "$(dpkg-query -W -f='${Status}\n' libc++-18-dev libc++abi-18-dev 2> /dev/null | grep -c '^install ok installed$')" = 2 ] ||
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libc++-18-dev libc++abi-18-dev > /dev/null
+  { { [ -n "$(ls /var/lib/apt/lists 2> /dev/null)" ] || sudo apt-get update -qq > /dev/null; } &&
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libc++-18-dev libc++abi-18-dev > /dev/null; }
 if [ ! -x $H/.elan/bin/elan ]; then
   curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
 fi

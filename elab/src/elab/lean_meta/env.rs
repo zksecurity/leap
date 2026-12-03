@@ -2357,8 +2357,9 @@ impl Exts {
         self.added_at.none_hidden.clone()
     }
 
-    /// The newest constants epoch.
-    pub fn epoch(&self) -> usize {
+    /// The newest constants epoch, of any branch: whether work made epochs, never the parent of one. Native work
+    /// extends the current epoch (`current_epoch`), the one the environment it works in sees.
+    pub fn newest_epoch(&self) -> usize {
         self.epochs.last()
     }
 
@@ -2502,7 +2503,7 @@ impl Exts {
             .or_else(|| binding.seen_by(&self.epochs, seen))
             .or_else(|| binding.before(epoch0)).cloned();
         if let Some(kept) = kept {
-            self.added_at.insert(n, kept.clone(), self.epoch());
+            self.added_at.insert(n, kept.clone(), self.newest_epoch());
             // The environment has an earlier installation of the name: the module's constant is that one again.
             return (kept.installation != binding.installation).then_some(Retracted::Superseded(binding, kept.installation));
         }
@@ -2616,7 +2617,7 @@ pub(super) fn replayed_natively<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) {
         replayed_constants(rt, names, state);
         return;
     }
-    let epoch = rt.host.exts.epoch();
+    let epoch = rt.host.exts.current_epoch;
     let exts = &rt.host.exts;
     let unseen: Vec<Name> = names.iter().copied()
         .filter(|n| exts.added_at.get(&n.0).is_some_and(|b| !exts.sees_epoch(epoch, b.epoch))).collect();
@@ -2860,7 +2861,7 @@ fn retain_installed_constant<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> [Option<St
 /// stay: Lean memoizes a realization for every branch, which replays it on demand.
 pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: O) -> R<Dropped> {
     let seen = select_constants_epoch(rt, env);
-    if rt.host.exts.epoch() == epoch0 {
+    if rt.host.exts.newest_epoch() == epoch0 {
         return Ok(Dropped::default());
     }
     let restored = constants_ref(env_constants(env));
@@ -2883,7 +2884,7 @@ pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: O) -> R
         }
     }
     if !dropped.is_empty() && rt.trace_frames {
-        let epoch = rt.host.exts.epoch();
+        let epoch = rt.host.exts.newest_epoch();
         let names = &rt.elab().m.st_ref().names;
         eprintln!("[env] dropped (epochs {epoch0}..{epoch} seen {seen}): {:?}", dropped.iter().map(|&n| names.display(Name(n))).collect::<Vec<_>>());
     }
@@ -4844,7 +4845,43 @@ pub fn changed_plain_extensions<C: Core>(rt: &mut Rt<H<C>>, env0: O, env: O) -> 
     Ok(out)
 }
 
+/// The index of Lean's `auxLemmasExt`.
+fn aux_lemmas_ext_index<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
+    let ext = State(rt.call(rt.host.fns.aux_lemma_cache[0], &[])? as O);
+    Ok(ext_idx(ext.0))
+}
+
+/// `auxLemmasExt`'s module state at the start of a forked proof body ([`crate::elab::Elab::aux_lemma_cache_mark`]).
+pub(crate) struct AuxLemmaMark {
+    index: usize,
+    state: Option<State>,
+}
+
 impl<C: Core> crate::elab::Elab<C> {
+    /// The module's `auxLemmasExt` state as a forked proof body starts, which the body's end restores
+    /// ([`Self::restore_aux_lemma_cache`]).
+    pub(in crate::elab) fn aux_lemma_cache_mark(&mut self) -> Option<AuxLemmaMark> {
+        if !super::Meta::<C>::loaded() { return None; }
+        let mut meta = super::Meta::enter(self)?;
+        let rt = &mut meta.rt;
+        let index = aux_lemmas_ext_index(rt).unwrap_or_else(|e| panic!("meta layer: auxLemmasExt: {e:?}"));
+        Some(AuxLemmaMark { index, state: rt.host.exts.base.get(&index).cloned() })
+    }
+    /// Lean's `auxLemmasExt` as it was at `mark`: what Lean code added to it in a forked proof body stays on the
+    /// body's branch (`asyncMode := .local`), as the native elaborator's own auxiliary lemmas do.
+    pub(in crate::elab) fn restore_aux_lemma_cache(&mut self, mark: AuxLemmaMark) {
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let rt = &mut meta.rt;
+        let result = match mark.state {
+            Some(state) => install_state(rt, mark.index, state, "proof branch").map(drop),
+            None => {
+                rt.host.exts.base.remove(&mark.index);
+                Ok(())
+            }
+        };
+        drop(meta);
+        result.unwrap_or_else(|e| panic!("meta layer: restoring auxLemmasExt: {e:?}"))
+    }
     /// Enter the auxiliary lemma `name` the native elaborator made into the `auxLemmasExt` of the environment Lean
     /// code sees (the caller's in a Lean callback), so that Lean's `mkAuxLemma` finds it as it finds its own.
     pub(in crate::elab) fn share_aux_lemma(&mut self, name: Name, lparams: &[Name], ty: crate::expr::Expr, private: bool, defeq: bool) {
@@ -4857,8 +4894,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 Some(cell) => State::retain(unsafe { ctor_get(*cell_val(cell), 0) }),
                 None => environment(rt, module)?,
             };
-            let ext = State(rt.call(rt.host.fns.aux_lemma_cache[0], &[])? as O);
-            let idx = ext_idx(ext.0);
+            let idx = aux_lemmas_ext_index(rt)?;
             let f = super::fun(rt, "Leap.addCachedAuxLemma");
             // `lean_name` lends a name the host keeps.
             let n = lean_name(&mut rt.host, name);

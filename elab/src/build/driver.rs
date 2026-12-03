@@ -376,6 +376,7 @@ fn build_with(
     let set_renames: FxHashMap<u32, Vec<(Name, Name)>> = super::deps::renames(&set_data, &mut m.st.names).into_iter().enumerate()
         .filter(|(_, pairs)| !pairs.is_empty()).map(|(k, pairs)| (k as u32, pairs)).collect();
     let set_renamed = visible_renames(&set_renames, |_| true);
+    let set_renamed_stock = renamed_stock(&set_renames);
     let mut modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
     // Load/save the dependency parser export BEFORE interning per-build module names into `m.st.names` so
     // `Inputs::Plan` builds (`leap build`, `leap lean`) and `lake serve` share the exact same `NameDelta` and
@@ -533,7 +534,7 @@ fn build_with(
         (Some(parser_cache), restored, ps)
     };
     startup_phase("parser tables", &mut phase);
-    let mut cx = Cx { e, ps, parser_boot, export: pexport, unloaded: None, reference, set_renamed, renamed: FxHashMap::default(),
+    let mut cx = Cx { e, ps, parser_boot, export: pexport, unloaded: None, reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(),
         out: out.to_path_buf(), artifacts, kernel_warmed: false, kernel_warm_image: None, kernel_warm_mods: None };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     if !toolchain {
@@ -1466,6 +1467,9 @@ pub(super) struct Cx {
     pub(super) reference: Option<Reference>,
     /// The dependency set's checked pairs of stock and own auxiliary declarations, agreed across its modules.
     pub(super) set_renamed: FxHashMap<Name, Name>,
+    /// The stock names of the dependency set's pairs ([`renamed_stock`]), which its own build gives other declarations
+    /// or none.
+    pub(super) set_renamed_stock: FxHashSet<Name>,
     /// Checked pairs of stock and own auxiliary declarations, by defining project module.
     pub(super) renamed: FxHashMap<u32, Vec<(Name, Name)>>,
     pub(super) out: std::path::PathBuf,
@@ -2049,8 +2053,29 @@ fn olean_fault(phase: &str) {
 /// code of a declaration of that import that is not auxiliary, or its boxed form, and leap's IR of it exists. A
 /// function their compiler made (`_lambda_N`, `_redArg`, a specialization `f._at_.g.spec_N` whatever `f` is) stock's
 /// compiler may have made and named apart. That a taken function takes what the call passes (its arity, and the
-/// ownership its parameters were inferred) rests on leap's IR of the import's declarations being stock's.
+/// ownership its parameters were inferred) rests on leap's IR of the import's declarations being stock's. Its compiler
+/// data (exported LCNF bodies and its specialisation cache), which leap's compiler takes for an importer, is held to the
+/// same: what it names of an import leap built is a declaration of that import that is not auxiliary.
 fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, own_ir: &[String], leap_built: &[String]) -> Result<(), String> {
+    // The names the dependency set's own build gives apart from stock's (its recorded renames, the toolchain's among
+    // them): stock's name, which the module mentions or calls, is another declaration of leap's, or none.
+    {
+        let meta = &cx.e.m;
+        let names = &meta.st.names;
+        let exprs = stock.consts.iter().flat_map(|c| [Some(c.ty), c.ready_value()]).flatten()
+            .chain(stock.wf.iter().flat_map(|(_, w)| [w.ty, w.value]))
+            .chain(stock.structural.iter().flat_map(|(_, s)| [s.ty, s.value]));
+        if let Some(n) = mentioned_in(&meta.st, exprs.collect()).into_iter().find(|n| cx.set_renamed_stock.contains(n)) {
+            return Err(format!("it mentions {}, which leap's build of its imports names apart", names.display(n)));
+        }
+        let called = |f: Name| if names.last_str(f) == Some("_boxed") { names.prefix(f) } else { f };
+        if let Some(&f) = stock.ir_uses.iter().find(|&&f| cx.set_renamed_stock.contains(&called(f))) {
+            return Err(format!("its compiled code calls {}, which leap's build of its imports names apart", names.display(f)));
+        }
+        if let Some(&n) = stock.compiler_uses.0.iter().chain(&stock.compiler_uses.1).find(|n| cx.set_renamed_stock.contains(n)) {
+            return Err(format!("its compiler data names {}, which leap's build of its imports names apart", names.display(n)));
+        }
+    }
     if leap_built.is_empty() { return Ok(()) }
     let theirs: FxHashSet<Name> = leap_built.iter().map(|m| crate::meta::discr::parse_name(&mut cx.e.m.st.names, m)).collect();
     // The module of declaration `i` of the environment.
@@ -2096,6 +2121,29 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, own_i
         if !has_ir {
             return Err(format!("its compiled code calls {}, of which leap's build of {} has no compiled code",
                 names.display(f), names.display(definer)));
+        }
+    }
+    // Its compiler data, which leap's compiler takes for an importer it compiles (inlining an exported LCNF body,
+    // reusing a specialisation): what it names that an import leap built defines is a declaration of that import that is
+    // not auxiliary, not a function its compiler made.
+    // A body's or specialisation's name no import defines leap's compiler would call by it; a key's, which no key of
+    // leap's names, matches none (`ToExpr`'s markers among them).
+    let own: FxHashSet<Name> = stock.consts.iter().map(|c| c.name).collect();
+    let (bodies, keys) = &stock.compiler_uses;
+    for (&n, in_key) in bodies.iter().map(|n| (n, false)).chain(keys.iter().map(|n| (n, true))) {
+        if own.contains(&n) || own_ir.contains(&n) { continue; }
+        let definer = crate::elab::lean_meta::ir_definer(&mut cx.e, n)?;
+        let meta = &cx.e.m;
+        let names = &meta.st.names;
+        let Some((definer, _)) = definer else {
+            if in_key { continue; }
+            return Err(format!("its compiler data names {}, which none of its imports defines", names.display(n)));
+        };
+        if !theirs.contains(&definer) { continue; }
+        let of_declaration = !super::equiv::auxiliary(names, n) && meta.env.index_of(n).is_some_and(|i| owner(meta, i) == definer);
+        if !of_declaration {
+            return Err(format!("its compiler data names {}, which leap's compiler made in {}: stock's may be another",
+                names.display(n), names.display(definer)));
         }
     }
     Ok(())
@@ -2408,6 +2456,12 @@ pub(super) fn imported_renames(base: &FxHashMap<Name, Name>, project: &FxHashMap
 
 /// Stock's auxiliary declarations of the modules `visible` accepts as their own (`Cx::renamed`). A declaration realized
 /// in independent imports can have several owners: an imported name is renamed only when its owners agree.
+/// The stock names of the checked pairs `renamed` that differ from their own: every one, whether or not the modules
+/// agree on its own name.
+pub(super) fn renamed_stock(renamed: &FxHashMap<u32, Vec<(Name, Name)>>) -> FxHashSet<Name> {
+    renamed.values().flatten().filter(|(stock, own)| stock != own).map(|&(stock, _)| stock).collect()
+}
+
 pub(super) fn visible_renames(renamed: &FxHashMap<u32, Vec<(Name, Name)>>, visible: impl Fn(u32) -> bool) -> FxHashMap<Name, Name> {
     let mut agreed = FxHashMap::default();
     for (&owner, pairs) in renamed {

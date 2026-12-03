@@ -293,7 +293,7 @@ pub(super) fn finish<C: Core, T>(
 pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::State, env: O, epoch0: usize) -> R<()> {
     super::env::frame_ended(rt, env);
     // Drop constants removed by `withoutModifyingEnv` before a later kernel request can publish them.
-    if rt.host.exts.epoch() != epoch0 {
+    if rt.host.exts.newest_epoch() != epoch0 {
         super::forget_unseen(rt, epoch0, env).map_err(lean_rt::interp::Trap)?;
         let caller = rt.host.core_state.get().map_or(env, |state| unsafe { ctor_get(*cell_val(state), 0) });
         if super::env::engine_environment(caller) {

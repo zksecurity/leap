@@ -1267,7 +1267,7 @@ fn native_callback<C: Core>(rt: &mut Rt<H<C>>, f: O, ctx: *mut SimpCtx, root: Ex
             }
         };
         let c = rt.elab().m.lctx();
-        let epoch0 = rt.host.exts.epoch();
+        let epoch0 = rt.host.exts.newest_epoch();
         let spec = super::frame::callback_spec(rt, super::frame::FrameIn { lctx: c, roots: &roots, ref_stx: bx(0), command: false })?;
         let env0 = env::State::retain(spec.borrow().env().raw());
         let spec = env::State(spec.into_raw());
@@ -1319,7 +1319,7 @@ fn native_callback<C: Core>(rt: &mut Rt<H<C>>, f: O, ctx: *mut SimpCtx, root: Ex
         state::run_dropped(rt, senv.id());
         if result.is_ok() {
             let env = unsafe { ctor_get(*cell_val(objs[6]), 0) };
-            if env != env0.0 || rt.host.exts.epoch() != epoch0 {
+            if env != env0.0 || rt.host.exts.newest_epoch() != epoch0 {
                 let env = env::State::retain(env);
                 super::frame::finish_environment(rt, &env0, env.0, epoch0)?;
             }

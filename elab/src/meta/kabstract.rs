@@ -66,6 +66,21 @@ impl Meta {
         }
     }
 
+    /// Literal heads match by value: equal literals can be distinct nodes, one per store.
+    fn head_matches(&mut self, e: Expr, ph: Option<HeadIndex>) -> bool {
+        let h = self.head_index(e);
+        let ex = &self.st.ex;
+        match (h, ph) {
+            (Some(HeadIndex::Literal(x)), Some(HeadIndex::Literal(y))) => match (self.st.get(x), self.st.get(y)) {
+                (E::Nat(i), E::Nat(j)) => i == j,
+                (E::BigNat(i), E::BigNat(j)) => ex.bignats[i as usize] == ex.bignats[j as usize],
+                (E::Str(i), E::Str(j)) => ex.strs[i as usize] == ex.strs[j as usize],
+                _ => false,
+            },
+            _ => h == ph,
+        }
+    }
+
     fn head_num_args(&self, mut e: Expr) -> usize {
         let mut n = 0;
         loop {
@@ -96,7 +111,7 @@ impl Meta {
             return Ok(e);
         }
         let tries = k.tries;
-        if self.st.ex.lbr(e) == 0 && self.head_num_args(e) == k.pn && self.head_index(e) == k.ph {
+        if self.st.ex.lbr(e) == 0 && self.head_num_args(e) == k.pn && self.head_matches(e, k.ph) {
             k.tries += 1;
             let selected = k.occs.contains(k.next_match);
             let before = (!selected).then(|| self.save());
@@ -163,6 +178,7 @@ struct Kabs<'a> {
 mod tests {
     use super::*;
     use crate::{env::{Env, Store}, expr::BI, meta::MKind};
+    use num_bigint::BigUint;
 
     fn meta() -> Meta {
         Meta::new(Store::empty(), Env::new(Vec::new()), Default::default())
@@ -205,5 +221,30 @@ mod tests {
         assert_eq!(m.instantiate_mvars(hole), y);
         // The pattern's head is taken as supplied, even when it has an assignment.
         assert_eq!(m.kabstract(y, hole, &Occurrences::All).unwrap(), y);
+    }
+
+    /// A literal made in the declaration and its persisted copy are distinct nodes of one value, and the pattern
+    /// matches either (Strata's `BitVecEvalProps`: `rw [← hname]` with `hname : _ = "Bv16.ULe"`, whose literal was
+    /// persisted while the goal's was the declaration's).
+    #[test]
+    fn literal_heads_match_by_value() {
+        let mut st = Store::empty();
+        let s = st.ex.strs.intern("Bv16.ULe".into());
+        let n = st.ex.bignats.intern(BigUint::from(1u32) << 100);
+        let f = st.names.of("f");
+        let fc = st.cnst(f, &[]);
+        let mut cases = Vec::new();
+        for lit in [E::Str(s), E::BigNat(n)] {
+            let local = st.mk(lit);
+            let persisted = st.persist(local).unwrap();
+            assert_ne!(local, persisted);
+            cases.push((st.app(fc, local), persisted));
+        }
+        let mut m = Meta::new(st, Env::new(Vec::new()), Default::default());
+        for (e, p) in cases {
+            let r = m.kabstract(e, p, &Occurrences::All).unwrap();
+            let E::App(_, b) = m.st.get(r) else { panic!() };
+            assert!(matches!(m.st.get(b), E::BVar(0)));
+        }
     }
 }

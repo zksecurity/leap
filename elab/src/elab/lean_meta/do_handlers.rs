@@ -61,7 +61,7 @@ impl<C: Core> Elab<C> {
         let trap = |Trap(s)| Ex::error(s);
         let result = (|| {
             let stx = syntax::to_lean(&mut rt.host, reference);
-            let epoch0 = rt.host.exts.epoch();
+            let epoch0 = rt.host.exts.newest_epoch();
             let spec = frame::spec(rt, frame::FrameIn { lctx: ctx, roots, ref_stx: stx, command: false }).map_err(trap)?;
             let mark = rt.host.term_states.roots();
             let out = run(rt, spec.borrow());

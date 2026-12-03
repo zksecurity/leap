@@ -89,3 +89,4 @@ Lean.Elab.Tactic.noFallbackAttr as no_fallback_attr
 Lean.TagAttribute.hasTag as has_tag
 Lean.Expr.headBeta as head_beta
 Lean.Meta.Grind.Goal.getRoot? as grind_root
+Leap.stockCompilerUses as stock_compiler_uses

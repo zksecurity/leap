@@ -2,6 +2,7 @@ use crate::declaration::{MutualDefinition, Safety, Signature};
 use crate::ingest::{Exact, ExprRecord, Index, LevelRecord, NamePart, Record, exactly, index};
 use crate::json::Value;
 use crate::nbe::Store;
+use crate::node_memo::NodeMemo;
 use crate::{check::Result, env::*, term::*};
 use num_bigint::BigUint;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -261,14 +262,15 @@ pub struct Input {
     context_reset: bool,
     /// The last context generation given.
     generations: u64,
-    dependencies: Vec<bool>,
+    /// Whether a node's constants were found declared in the current view.
+    dependencies: NodeMemo<bool>,
     dep_todo: Vec<Expr>,
     /// Memoized universe-parameter bitmasks for `check_universe_scope`.
     level_param_ids: FxHashMap<Name, u8>,
-    level_masks: Vec<u64>,
+    level_masks: NodeMemo<Option<u64>>,
     param_mask_table: Vec<u64>,
     param_mask_ids: FxHashMap<u64, u8>,
-    expr_param_ok: Vec<u8>,
+    expr_param_ok: NodeMemo<u8>,
     param_todo: Vec<Expr>,
     param_marked: Vec<(Expr, u8)>,
     /// The identity of the innermost open checkpoint.
@@ -409,13 +411,13 @@ impl Input {
             context_source: (0, None, 0),
             context_reset: true,
             generations: 0,
-            dependencies: Vec::new(),
+            dependencies: NodeMemo::default(),
             dep_todo: Vec::new(),
             level_param_ids: FxHashMap::default(),
-            level_masks: Vec::new(),
+            level_masks: NodeMemo::default(),
             param_mask_table: vec![0],
             param_mask_ids: FxHashMap::default(),
-            expr_param_ok: Vec::new(),
+            expr_param_ok: NodeMemo::default(),
             param_todo: Vec::new(),
             param_marked: Vec::new(),
             transaction: None,
@@ -559,9 +561,9 @@ impl Input {
         self.names = IndexMap::default();
         self.levels = IndexMap::default();
         self.exprs = IndexMap::default();
-        self.dependencies = Vec::new();
+        self.dependencies = NodeMemo::default();
         self.level_param_ids = FxHashMap::default();
-        self.level_masks = Vec::new();
+        self.level_masks = NodeMemo::default();
         self.param_mask_table = Vec::new();
         self.param_mask_ids = FxHashMap::default();
         self.t.clear_hints();
@@ -645,7 +647,7 @@ impl Input {
             );
         }
         // Release ingest-only scratch tables before spawning checking workers.
-        self.expr_param_ok = Vec::new();
+        self.expr_param_ok = NodeMemo::default();
         self.param_todo = Vec::new();
         self.param_marked = Vec::new();
         self.dep_todo = Vec::new();
@@ -1410,36 +1412,7 @@ impl Input {
     }
 
     fn level_param_bit(&mut self, name: Name) -> Option<u64> {
-        if let Some(&bit) = self.level_param_ids.get(&name) {
-            return Some(1u64 << bit);
-        }
-        let next = self.level_param_ids.len();
-        if next >= 63 {
-            return None;
-        }
-        let bit = next as u8;
-        self.level_param_ids.insert(name, bit);
-        Some(1u64 << bit)
-    }
-
-    fn level_mask(&mut self, l: Level) -> u64 {
-        let len = self.t.u.levels.len();
-        if self.level_masks.len() < len {
-            let start = self.level_masks.len();
-            self.level_masks.resize(len, 0);
-            for i in start..len {
-                let mask = match self.t.u.levels[i] {
-                    Univ::Zero => 0,
-                    Univ::Param(p) => self.level_param_bit(p).unwrap_or(1u64 << 63),
-                    Univ::Succ(a) => self.level_masks[a as usize],
-                    Univ::Max(a, b) | Univ::IMax(a, b) => {
-                        self.level_masks[a as usize] | self.level_masks[b as usize]
-                    }
-                };
-                self.level_masks[i] = mask;
-            }
-        }
-        self.level_masks[l as usize]
+        level_param_bit_in(&mut self.level_param_ids, name)
     }
 
     fn params_within_fast(&mut self, root: Expr, params: &[Name]) -> bool {
@@ -1460,18 +1433,10 @@ impl Input {
         } else {
             return crate::inductive::params_within(&self.t, root, params);
         };
-        let nodes_len = self.t.nodes.len();
-        if self.expr_param_ok.len() < nodes_len {
-            self.expr_param_ok.resize(nodes_len, 0);
-        }
-        let root_id = self.expr_param_ok[root as usize];
+        self.expr_param_ok.cover(self.t.nodes.len());
+        let root_id = self.expr_param_ok.get(root as usize);
         if root_id != 0 && (self.param_mask_table[root_id as usize] & !decl_mask) == 0 {
             return true;
-        }
-        // Ensure level_masks covers all levels before walking expressions.
-        if self.level_masks.len() < self.t.u.levels.len() {
-            let last = (self.t.u.levels.len() - 1) as Level;
-            let _ = self.level_mask(last);
         }
         self.param_todo.clear();
         self.param_marked.clear();
@@ -1483,15 +1448,15 @@ impl Input {
             if !self.t.meta[idx].polymorphic {
                 continue;
             }
-            let prev = self.expr_param_ok[idx];
+            let prev = self.expr_param_ok.get(idx);
             if prev != 0 && (self.param_mask_table[prev as usize] & !decl_mask) == 0 {
                 continue;
             }
-            self.expr_param_ok[idx] = mask_id;
+            self.expr_param_ok.replace(idx, mask_id);
             self.param_marked.push((e, prev));
             match &self.t.nodes[idx] {
                 Node::Sort(l) => {
-                    let lm = self.level_masks[*l as usize];
+                    let lm = level_mask_of(&self.t.u.levels, &mut self.level_masks, &mut self.level_param_ids, *l);
                     if lm & (1u64 << 63) != 0 {
                         overflow = true;
                         break;
@@ -1502,7 +1467,7 @@ impl Input {
                     }
                 }
                 Node::Const(_, us) => {
-                    let (levels_ok, levels_overflow) = check_level_masks(us.as_slice(), &self.level_masks, decl_mask);
+                    let (levels_ok, levels_overflow) = check_level_masks(us.as_slice(), &self.t.u.levels, &mut self.level_masks, &mut self.level_param_ids, decl_mask);
                     if levels_overflow {
                         overflow = true;
                         break;
@@ -1527,7 +1492,7 @@ impl Input {
         }
         if !ok || overflow {
             for &(e, prev) in self.param_marked.iter().rev() {
-                self.expr_param_ok[e as usize] = prev;
+                self.expr_param_ok.replace(e as usize, prev);
             }
             if overflow {
                 return crate::inductive::params_within(&self.t, root, params);
@@ -1720,10 +1685,7 @@ impl Input {
         if self.recording_deps {
             return self.check_dependencies_for(e, NON_JOB_OWNER);
         }
-        let nodes = self.t.nodes.len();
-        if self.dependencies.len() < nodes {
-            self.dependencies.resize(nodes, false);
-        }
+        self.dependencies.cover(self.t.nodes.len());
         // An expression is marked when it is first reached: a missing
         // constant rejects the export or the enclosing module transaction.
         if self.mark_dependency(e) {
@@ -1768,31 +1730,31 @@ impl Input {
             let transactional = self.transaction.is_some();
             match self.t.nodes[e as usize] {
                 Node::Pi(a, b) | Node::Lam(a, b) | Node::App(a, b) => {
-                    if !std::mem::replace(&mut self.dependencies[a as usize], true) {
+                    if !self.dependencies.replace(a as usize, true) {
                         if transactional { self.dependency_undo.push(a as usize); }
                         todo.push(a);
                     }
-                    if !std::mem::replace(&mut self.dependencies[b as usize], true) {
+                    if !self.dependencies.replace(b as usize, true) {
                         if transactional { self.dependency_undo.push(b as usize); }
                         todo.push(b);
                     }
                 }
                 Node::Let(a, b, c) => {
-                    if !std::mem::replace(&mut self.dependencies[a as usize], true) {
+                    if !self.dependencies.replace(a as usize, true) {
                         if transactional { self.dependency_undo.push(a as usize); }
                         todo.push(a);
                     }
-                    if !std::mem::replace(&mut self.dependencies[b as usize], true) {
+                    if !self.dependencies.replace(b as usize, true) {
                         if transactional { self.dependency_undo.push(b as usize); }
                         todo.push(b);
                     }
-                    if !std::mem::replace(&mut self.dependencies[c as usize], true) {
+                    if !self.dependencies.replace(c as usize, true) {
                         if transactional { self.dependency_undo.push(c as usize); }
                         todo.push(c);
                     }
                 }
                 Node::Proj(n, _, a) => {
-                    if !std::mem::replace(&mut self.dependencies[a as usize], true) {
+                    if !self.dependencies.replace(a as usize, true) {
                         if transactional { self.dependency_undo.push(a as usize); }
                         todo.push(a);
                     }
@@ -1914,7 +1876,7 @@ impl Input {
         Ok(())
     }
     fn mark_dependency(&mut self, e: Expr) -> bool {
-        let old = std::mem::replace(&mut self.dependencies[e as usize], true);
+        let old = self.dependencies.replace(e as usize, true);
         if !old && self.transaction.is_some() { self.dependency_undo.push(e as usize); }
         old
     }
@@ -2123,7 +2085,7 @@ impl Input {
                 kahn_lifo_order(jobs.len(), graph.edges, graph.in_deg, graph.out_deg)
             } else {
                 drop(graph);
-                reorder_jobs(&jobs, &self.t, self.env.names().len())
+                reorder_jobs(&jobs, &self.t)
             };
             // Jobs of one context generation run together, as a store serves one generation. Generations grow in
             // submission order, so the order stays topological.
@@ -2285,10 +2247,12 @@ struct PendingBatch {
 
 /// Whether the universe levels `us` use only the parameters in `decl_mask`, and whether one of their masks overflowed
 /// (then the first is `true`): the outcome of the first level that decides.
-fn check_level_masks(us: &[Level], level_masks: &[u64], decl_mask: u64) -> (bool, bool) {
+fn check_level_masks(
+    us: &[Level], levels: &crate::arena::Arena<Univ>, masks: &mut NodeMemo<Option<u64>>, ids: &mut FxHashMap<Name, u8>, decl_mask: u64,
+) -> (bool, bool) {
     let mut i = 0;
     while i < us.len() {
-        let lm = level_masks[us[i] as usize];
+        let lm = level_mask_of(levels, masks, ids, us[i]);
         if lm & (1u64 << 63) != 0 {
             return (true, true);
         }
@@ -2300,18 +2264,80 @@ fn check_level_masks(us: &[Level], level_masks: &[u64], decl_mask: u64) -> (bool
     (true, false)
 }
 
+/// The bit of universe parameter `name` in a level mask, given in the order parameters are first asked for: `None`
+/// once 63 are given.
+fn level_param_bit_in(ids: &mut FxHashMap<Name, u8>, name: Name) -> Option<u64> {
+    if let Some(&bit) = ids.get(&name) {
+        return Some(1u64 << bit);
+    }
+    let next = ids.len();
+    if next >= 63 {
+        return None;
+    }
+    let bit = next as u8;
+    ids.insert(name, bit);
+    Some(1u64 << bit)
+}
+
+/// The universe parameters level `l` mentions, as bits of `level_param_bit_in` (bit 63: one without a bit), memoized
+/// in `masks` for `l` and the levels it is made of, and for no other level.
+fn level_mask_of(levels: &crate::arena::Arena<Univ>, masks: &mut NodeMemo<Option<u64>>, ids: &mut FxHashMap<Name, u8>, l: Level) -> u64 {
+    masks.cover(levels.len());
+    if let Some(mask) = masks.get(l as usize) {
+        return mask;
+    }
+    let mut todo = vec![l];
+    while let Some(&x) = todo.last() {
+        if masks.get(x as usize).is_some() {
+            todo.pop();
+            continue;
+        }
+        let mask = match levels[x as usize] {
+            Univ::Zero => Some(0),
+            Univ::Param(p) => Some(level_param_bit_in(ids, p).unwrap_or(1u64 << 63)),
+            Univ::Succ(a) => {
+                let ma = masks.get(a as usize);
+                if ma.is_none() {
+                    todo.push(a);
+                }
+                ma
+            }
+            Univ::Max(a, b) | Univ::IMax(a, b) => match (masks.get(a as usize), masks.get(b as usize)) {
+                (Some(ma), Some(mb)) => Some(ma | mb),
+                (ma, mb) => {
+                    if ma.is_none() {
+                        todo.push(a);
+                    }
+                    if mb.is_none() {
+                        todo.push(b);
+                    }
+                    None
+                }
+            },
+        };
+        if let Some(mask) = mask {
+            masks.replace(x as usize, Some(mask));
+            todo.pop();
+        }
+    }
+    masks.get(l as usize).expect("a computed level mask")
+}
+
 /// Schedule `jobs` in LIFO topological dependency order so each declaration
 /// immediately follows the definitions and shared subterms it depends on.
 /// Every edge goes from an earlier job index `j < i` to `i`, so the graph is
-/// acyclic and every job is visited exactly once in O(|nodes| + |edges|).
-fn reorder_jobs(jobs: &[Job], t: &Terms, name_count: usize) -> Vec<usize> {
+/// acyclic and every job is visited exactly once in O(|nodes| + |edges|). Its tables hold the jobs' names and the
+/// pages of the nodes their declarations reach, not the store's.
+fn reorder_jobs(jobs: &[Job], t: &Terms) -> Vec<usize> {
     let n = jobs.len();
-    let mut name_to_job = vec![u32::MAX; name_count];
+    let mut name_to_job: FxHashMap<Name, u32> = FxHashMap::default();
     for (i, job) in jobs.iter().enumerate() {
-        name_to_job[job.decl.name as usize] = i as u32;
+        name_to_job.insert(job.decl.name, i as u32);
     }
     let contiguous = t.base_nodes().contiguous();
-    let mut owner = vec![u32::MAX; t.nodes.len()];
+    // The job that reached each node first, plus one: 0 for none.
+    let mut owner: NodeMemo<u32> = NodeMemo::default();
+    owner.cover(t.nodes.len());
     let mut dep_stamp = vec![u32::MAX; n];
     let mut in_deg = vec![0u32; n];
     let mut out_deg = vec![0u32; n];
@@ -2327,15 +2353,15 @@ fn reorder_jobs(jobs: &[Job], t: &Terms, name_count: usize) -> Vec<usize> {
         }
         while let Some(e) = todo.pop() {
             let idx = e as usize;
-            let prev = owner[idx];
+            let prev = owner.get(idx).wrapping_sub(1);
             if prev == iu {
                 continue;
             }
             let node = if idx < contiguous.len() { &contiguous[idx] } else { &t.nodes[idx] };
             match node {
                 Node::Const(name, _) => {
-                    owner[idx] = iu;
-                    let dep = name_to_job[*name as usize];
+                    owner.replace(idx, iu + 1);
+                    let dep = name_to_job.get(name).copied().unwrap_or(u32::MAX);
                     if dep < iu && dep_stamp[dep as usize] != iu {
                         dep_stamp[dep as usize] = iu;
                         edges.push((dep, iu));
@@ -2353,8 +2379,8 @@ fn reorder_jobs(jobs: &[Job], t: &Terms, name_count: usize) -> Vec<usize> {
                         }
                         continue;
                     }
-                    owner[idx] = iu;
-                    let dep = name_to_job[*name as usize];
+                    owner.replace(idx, iu + 1);
+                    let dep = name_to_job.get(name).copied().unwrap_or(u32::MAX);
                     if dep < iu && dep_stamp[dep as usize] != iu {
                         dep_stamp[dep as usize] = iu;
                         edges.push((dep, iu));
@@ -2373,7 +2399,7 @@ fn reorder_jobs(jobs: &[Job], t: &Terms, name_count: usize) -> Vec<usize> {
                         }
                         continue;
                     }
-                    owner[idx] = iu;
+                    owner.replace(idx, iu + 1);
                     todo.push(*a);
                     todo.push(*b);
                 }
@@ -2387,7 +2413,7 @@ fn reorder_jobs(jobs: &[Job], t: &Terms, name_count: usize) -> Vec<usize> {
                         }
                         continue;
                     }
-                    owner[idx] = iu;
+                    owner.replace(idx, iu + 1);
                     todo.push(*a);
                     todo.push(*v);
                     todo.push(*b);
@@ -2799,6 +2825,114 @@ mod tests {
 
     fn input_with(threads: usize) -> Input {
         Input::new(NonZeroUsize::new(threads).unwrap())
+    }
+
+    /// `reorder_jobs` schedules each job once, after the jobs whose constants its declaration uses, from tables of the
+    /// jobs' names and the nodes their declarations reach.
+    #[test]
+    fn reordered_jobs_are_a_topological_permutation() {
+        use crate::declaration::{Declaration, Safety, Signature};
+        use crate::env::Hints;
+        let mut input = input_with(1);
+        let prop = input.t.node(Node::Sort(0));
+        let bound = input.t.node(Node::Bound(0));
+        let identity = input.t.node(Node::Lam(prop, bound));
+        let arrow = input.t.node(Node::Pi(prop, prop));
+        for k in 0..10_000u32 {
+            input.t.node(Node::Nat(std::sync::Arc::new(k.into())));
+        }
+        let mut uses = Vec::new();
+        let mut previous: Option<Name> = None;
+        for k in 0..2 * REORDER_MIN_JOBS {
+            let name = input.env.name(&format!("d{k}"));
+            let value = match previous {
+                Some(p) if k % 3 != 0 => {
+                    uses.push((name, p));
+                    input.t.constant(p, &[])
+                }
+                _ => identity,
+            };
+            input.declare(Declaration::Definition {
+                signature: Signature { name, params: vec![], ty: arrow }, value, hints: Hints::Abbrev, safety: Safety::Safe,
+            }).unwrap();
+            previous = Some(name);
+        }
+        let order = reorder_jobs(&input.jobs, &input.t);
+        let mut seen = vec![false; input.jobs.len()];
+        for &i in &order {
+            assert!(!std::mem::replace(&mut seen[i], true), "job {i} scheduled twice");
+        }
+        assert!(seen.iter().all(|&s| s), "every job scheduled");
+        let position: FxHashMap<Name, usize> = order.iter().enumerate().map(|(at, &i)| (input.jobs[i].decl.name, at)).collect();
+        for (user, used) in uses {
+            assert!(position[&used] < position[&user]);
+        }
+    }
+
+    /// A dependency memo over a large store holds the pages of the nodes a module's declarations reach, not the store.
+    /// A rollback forgets the marks made since its checkpoint.
+    #[test]
+    fn the_dependency_memo_is_sized_by_what_a_module_reaches() {
+        let mut input = input_with(1);
+        let prop = input.t.node(Node::Sort(0));
+        let arrow = input.t.node(Node::Pi(prop, prop));
+        for k in 0..100_000u32 {
+            input.t.node(Node::Nat(std::sync::Arc::new(k.into())));
+        }
+        axiom_named(&mut input, "z", prop);
+        assert!(input.dependencies.get(prop as usize));
+        let checkpoint = input.checkpoint().unwrap();
+        axiom_named(&mut input, "a", arrow);
+        assert!(input.dependencies.get(arrow as usize));
+        assert_eq!(input.dependencies.len(), input.t.nodes.len());
+        assert_eq!(input.dependencies.pages_held(), 1);
+        let twice = input.t.node(Node::Pi(arrow, arrow));
+        axiom_named(&mut input, "b", twice);
+        assert!(input.dependencies.get(twice as usize));
+        assert_eq!(input.dependencies.pages_held(), 2);
+        input.rollback(checkpoint).unwrap();
+        assert!(!input.dependencies.get(arrow as usize) && input.dependencies.get(prop as usize));
+        assert!(input.dependencies.pages_held() <= 2);
+        axiom_named(&mut input, "a", arrow);
+        assert!(input.dependencies.get(arrow as usize));
+    }
+
+    /// Universe-scope checks give the verdicts of `params_within` for levels made before the level masks' memo started
+    /// and after it, and for a level made again at a handle a rollback freed.
+    #[test]
+    fn universe_masks_cover_levels_made_before_and_after_the_memo_started() {
+        use crate::declaration::{Declaration, Signature};
+        let mut input = input_with(1);
+        let [u, v, w] = ["u", "v", "w"].map(|n| input.env.name(n));
+        let lu = input.t.level(Univ::Param(u));
+        let lv = input.t.level(Univ::Param(v));
+        let max = input.t.level(Univ::Max(lu, lv));
+        let sort_max = input.t.node(Node::Sort(max));
+        let axiom = |input: &mut Input, name: &str, params: Vec<Name>, ty: Expr| {
+            let name = input.env.name(name);
+            input.declare(Declaration::Axiom { signature: Signature { name, params, ty }, unsafe_: false })
+        };
+        // A refused declaration fails its transaction: each is tried under a checkpoint rolled back after it.
+        let refused = |input: &mut Input, name: &str, params: Vec<Name>, ty: Expr| {
+            let checkpoint = input.checkpoint().unwrap();
+            assert!(axiom(input, name, params, ty).is_err(), "{name} is refused");
+            input.rollback(checkpoint).unwrap();
+        };
+        assert!(axiom(&mut input, "both", vec![u, v], sort_max).is_ok());
+        refused(&mut input, "only_u", vec![u], sort_max);
+        let checkpoint = input.checkpoint().unwrap();
+        let lw = input.t.level(Univ::Param(w));
+        let succ_w = input.t.level(Univ::Succ(lw));
+        let sort_succ = input.t.node(Node::Sort(succ_w));
+        assert!(axiom(&mut input, "w_in", vec![w], sort_succ).is_ok());
+        refused(&mut input, "w_out", vec![u], sort_succ);
+        input.rollback(checkpoint).unwrap();
+        // The handle of `w` now names `succ u`: its mask is computed again, not read from before the rollback.
+        let succ_u = input.t.level(Univ::Succ(lu));
+        assert_eq!(succ_u, lw);
+        let sort_succ_u = input.t.node(Node::Sort(succ_u));
+        assert!(axiom(&mut input, "u_in", vec![u], sort_succ_u).is_ok());
+        refused(&mut input, "u_out", vec![w], sort_succ_u);
     }
 
     /// The axiom `name : ty`.

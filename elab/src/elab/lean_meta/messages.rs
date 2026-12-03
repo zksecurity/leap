@@ -568,7 +568,7 @@ pub(super) fn run_frame<C: Core>(
     let caller = rt.host.sync.suspend();
     let result = (|| {
         let ref_stx = syntax::to_lean(&mut rt.host, reference);
-        let epoch0 = rt.host.exts.epoch();
+        let epoch0 = rt.host.exts.newest_epoch();
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx, roots, ref_stx, command: false })?;
         let out = run(rt, spec.borrow())?;
         let env0 = env::State::retain(spec.borrow().env().raw());

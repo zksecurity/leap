@@ -118,9 +118,12 @@ case ${1:-} in
     done
     ;;
   gc)
-    # Ended jobs and inbox events more than a week old (watch-main's).
+    # Ended jobs and inbox events more than a week old, and an ended job's snapshot of its checkout an hour after its end
+    # (it remakes the checkout only while the job runs) (watch-main's).
     find "$jobs" -mindepth 1 -maxdepth 1 -name '[0-9]*-*' -type d | while read -r J; do
-      if ended "$J" && [ -n "$(find "$J/ended" -mtime +7 2> /dev/null)" ]; then rm -rf "$J"; fi
+      ended "$J" || continue
+      if [ -n "$(find "$J/ended" -mtime +7 2> /dev/null)" ]; then rm -rf "$J"
+      elif [ -d "$J/snapshot" ] && [ -n "$(find "$J/ended" -mmin +60 2> /dev/null)" ]; then rm -rf "$J/snapshot"; fi
     done
     find "$jobs/inbox" -type f -name '*.json' -mtime +7 -delete 2> /dev/null || true
     ;;

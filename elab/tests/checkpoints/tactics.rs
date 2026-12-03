@@ -550,3 +550,8 @@ fn simp_arg_erases_its_converse() {
 fn simp_prop_theorem_matches_as_stated() {
     check_project(&[("CompPoly", include_str!("../fixtures/simp_prop_theorem_as_stated.lean"))]);
 }
+
+#[test]
+fn dsimp_assigned_mvars_are_no_progress() {
+    check_project(&[("CompPoly", include_str!("../fixtures/dsimp_assigned_mvars_no_progress.lean"))]);
+}

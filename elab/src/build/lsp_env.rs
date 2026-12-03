@@ -602,6 +602,7 @@ impl LspSession {
                 .map(|(k, pairs)| (k as u32, pairs))
                 .collect();
         let set_renamed = visible_renames(&set_renames, |_| true);
+        let set_renamed_stock = super::driver::renamed_stock(&set_renames);
         let modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
         m.modules = Some(modules);
         m.info.cache_views(&snap);
@@ -664,6 +665,7 @@ impl LspSession {
             unloaded: None,
             reference: None,
             set_renamed,
+            set_renamed_stock,
             renamed: FxHashMap::default(),
             out: work_dir.clone(),
             artifacts,

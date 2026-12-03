@@ -23,6 +23,7 @@ mod model_tests;
 mod native;
 mod nbe;
 mod nested_key;
+mod node_memo;
 pub mod parse;
 mod quotient;
 mod scope_backend;

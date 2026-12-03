@@ -238,7 +238,7 @@ fn check_attribute_declarations() {
         dec(result);
         assert!(elab.m.find(theorem).is_none());
         assert!(elab.effects.consts.is_empty());
-        assert_eq!(rt.host.exts.epoch(), 0);
+        assert_eq!(rt.host.exts.newest_epoch(), 0);
     }
     rt.host.realizing = vec![Some(parent)];
     let result = add_decl_in(rt, &args).unwrap() as O;
@@ -519,7 +519,7 @@ fn retracting_unseen_bindings_matches_a_full_scan() {
     // The constants of the environment at each epoch, by epoch.
     let mut envs = vec![State(constants_object(&exts, 0, &exts.added_at))];
     for _ in 0..4000 {
-        let last = exts.epoch();
+        let last = exts.newest_epoch();
         let recent = |below: &mut dyn FnMut(usize) -> usize| match below(4) {
             0 | 1 => last,
             2 => last - below(last.min(4) + 1),

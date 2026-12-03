@@ -17,7 +17,7 @@
 #               completes, every module from source, the abort the reason given
 #   mathlib     the closure of Mathlib.Logic.Equiv.Array and Mathlib.Computability.TuringMachine.ToPartrec (whose
 #               `compile_inductive%` definitions name its inductive types in their `all`) in the shared Mathlib
-#               checkout's own build (`lake exe cache get`): every module converted
+#               checkout's own build (`lake exe cache get`): every module converted or refused with a reason, at least 848
 set -uo pipefail
 out=$(realpath -m "$1")
 repo=$(pwd)
@@ -157,8 +157,12 @@ cp -al "$S/ml-check" "$w/mathlib" 2>/dev/null || { rm -rf "$w/mathlib"; cp -r "$
 rm -rf "$w/mathlib/.lake/leap"
 build mathlib "$w/mathlib" Mathlib.Logic.Equiv.Array Mathlib.Computability.TuringMachine.ToPartrec; code=$?
 n=$(converted "$w/mathlib"); all=$(rows "$w/mathlib")
-[ $code = 0 ] && [ "$n" -gt 0 ] && [ "$n" = "$all" ]
-row mathlib $(( $? == 0 )) "exit $code, $n of $all converted"
+# Every module converted or refused with a reason. Three call toolchain instances leap's build names apart
+# (`instImpl._@…`, its recorded renames), and the modules over them that leap then built cannot take theirs: 848.
+nrefused=$(grep -h "its stock .olean is not used" "$w/mathlib"/.lake/leap/*.log 2>/dev/null | cut -d: -f1 | sort -u | wc -l)
+renamed=$(grep -h "names apart" "$w/mathlib"/.lake/leap/*.log 2>/dev/null | wc -l)
+[ $code = 0 ] && [ "$n" -ge 848 ] && [ $(( n + nrefused )) = "$all" ] && [ "$renamed" -gt 0 ]
+row mathlib $(( $? == 0 )) "exit $code, $n of $all converted, $nrefused refused with a reason ($renamed for names leap's toolchain renames)"
 rm -rf "$w/mathlib" "$w/home-mathlib"
 
 # LSP end-to-end on a `lake build`-only workspace: open Tiny/B.lean via `leap serve` and wait for fileProgress.

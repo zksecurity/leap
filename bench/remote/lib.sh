@@ -1122,9 +1122,12 @@ shared_gc() {
   # Only generations older than the current one go: a newer one is being published.
   cur=$(shared_generation)
   keep=" "
+  # A pending dependency run of the last day (deps-run.sh resumes only those) keeps its generation.
   for f in "$R"/deps-pending/*; do
     pending=$(cat "$f" 2>/dev/null || true)
-    if [ -n "$pending" ] && [ -f "$pending/generation" ]; then keep+="$(cat "$pending/generation") "; fi
+    if [ -n "$pending" ] && [ -f "$pending/generation" ] && [ -n "$(find "$pending/generation" -mmin -1440)" ]; then
+      keep+="$(cat "$pending/generation") "
+    fi
   done
   for f in "$R"/pins/*; do
     [ -e "$f" ] || continue
