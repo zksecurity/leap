@@ -73,7 +73,7 @@ fn point_k_firing_as_the_major_of_a_non_k_recursor() {
 
     let k_rec = input.env.str_name(one, "rec");
     let k_decl = input.env.get(k_rec).unwrap();
-    assert!(matches!(k_decl.kind, Kind::Recursor { k: true, .. }));
+    assert!(matches!(&k_decl.kind, Kind::Recursor(r) if r.k));
     let k_levels = vec![0; k_decl.params.len()];
     let k_head = constant(&mut input, k_rec, &k_levels);
     let k_motive = input.t.node(Node::Lam(one_ty, two_ty));
@@ -97,7 +97,7 @@ fn point_k_firing_as_the_major_of_a_non_k_recursor() {
 
     let rec = input.env.str_name(two, "rec");
     let rec_decl = input.env.get(rec).unwrap();
-    assert!(matches!(rec_decl.kind, Kind::Recursor { k: false, .. }));
+    assert!(matches!(&rec_decl.kind, Kind::Recursor(r) if !r.k));
     let rec_levels = vec![0; rec_decl.params.len()];
     let head = constant(&mut input, rec, &rec_levels);
     let motive = input.t.node(Node::Lam(two_ty, one_ty));

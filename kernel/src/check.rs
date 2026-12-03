@@ -32,7 +32,7 @@ pub fn check_declaration(
         env,
         context,
         store,
-        d.params.clone(),
+        d.params.to_vec(),
         d.unsafe_,
         d.partial,
     );
@@ -103,7 +103,7 @@ fn check_typed(en: &mut Engine<'_>, d: &Decl, value: Option<Expr>, theorem: bool
             let given_type = en.read_back(vt)?;
             let signature = Signature {
                 name: d.name,
-                params: d.params.clone(),
+                params: d.params.to_vec(),
                 ty: d.ty,
             };
             let declaration = if theorem {
@@ -426,7 +426,7 @@ impl<'a> Checker<'a> {
                     Node::Const(n, _) => matches!(
                         self.en.env.decls().get(&n).map(|d| &d.kind),
                         Some(
-                            Kind::Inductive { .. }
+                            Kind::Inductive(_)
                                 | Kind::Constructor { .. }
                                 | Kind::Axiom
                                 | Kind::Opaque
@@ -473,7 +473,7 @@ mod tests {
         let name = env.name(name);
         env.insert(Decl {
             name,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -493,7 +493,7 @@ mod tests {
         let nat_name = env.name("Nat");
         env.insert(Decl {
             name: nat_name,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: sort_one,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -505,7 +505,7 @@ mod tests {
         let z_name = env.name("z");
         env.insert(Decl {
             name: z_name,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: nat,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -521,7 +521,7 @@ mod tests {
         let family_name = env.name("P");
         env.insert(Decl {
             name: family_name,
-            params: vec![u_name],
+            params: crate::term::universe_args(&[u_name]),
             ty: family_type,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -559,9 +559,9 @@ mod tests {
         let both_expr = t.constant(both, &[]);
         env.insert(Decl {
             name: both,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: prop,
-            kind: Kind::Inductive {
+            kind: Kind::Inductive(Box::new(InductiveKind {
                 params: 0,
                 indices: 0,
                 ctors: vec![ctor],
@@ -571,7 +571,7 @@ mod tests {
                 all: vec![both],
                 result: 0,
                 index: 0,
-            },
+            })),
             unsafe_: false,
             partial: false,
             identity: None,
@@ -581,7 +581,7 @@ mod tests {
         let ctor_type = t.node(Node::Pi(p, tail));
         env.insert(Decl {
             name: ctor,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: ctor_type,
             kind: Kind::Constructor {
                 induct: both,
@@ -613,9 +613,9 @@ mod tests {
         let (mut t, _) = ck.into_parts();
         env.insert(Decl {
             name: rec,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: rec_type,
-            kind: Kind::Recursor {
+            kind: Kind::Recursor(Box::new(RecursorKind {
                 params: 0,
                 indices: 0,
                 motives: 1,
@@ -627,7 +627,7 @@ mod tests {
                 }],
                 k: false,
                 induct: both,
-            },
+            })),
             unsafe_: false,
             partial: false,
             identity: None,
@@ -701,7 +701,7 @@ mod tests {
         let bad_val = t.app(prop, prop);
         let d = Decl {
             name,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: type0,
             kind: Kind::Definition { value: bad_val, hints: Hints::Abbrev },
             unsafe_: false,

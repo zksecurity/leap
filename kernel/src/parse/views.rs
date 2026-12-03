@@ -947,10 +947,10 @@ impl Input {
             i += 1;
         }
         if let Some(&first) = types.first() {
-            let Ok(Decl { kind: Kind::Inductive { nested, .. }, .. }) = self.env.get(first) else {
+            let Ok(Decl { kind: Kind::Inductive(ind), .. }) = self.env.get(first) else {
                 unreachable!("the accepted package installed its first inductive")
             };
-            let nested = *nested;
+            let nested = ind.nested;
             let mut k = 0;
             while k < nested {
                 k += 1;

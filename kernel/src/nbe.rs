@@ -1038,9 +1038,9 @@ impl<'v, 'a> View<'v, 'a> {
         }
         match self.env.decls().get(&n).map(|d| &d.kind) {
             Some(Kind::Definition { .. }) => Class::Definition,
-            Some(Kind::Recursor { .. }) => Class::Recursor,
+            Some(Kind::Recursor(_)) => Class::Recursor,
             Some(Kind::Constructor { .. }) => Class::Constructor,
-            Some(Kind::Inductive { .. }) => Class::Inductive,
+            Some(Kind::Inductive(_)) => Class::Inductive,
             Some(Kind::Quot(kind)) => match kind.as_str() {
                 "lift" => Class::QuotLift,
                 "ind" => Class::QuotInd,
@@ -1371,7 +1371,7 @@ impl<'v, 'a> View<'v, 'a> {
             return meta.get(n as usize).is_some_and(|m| m.flags & 2 != 0);
         }
         matches!(&self.env.decls().get(&n).map(|d| &d.kind),
-            Some(Kind::Inductive { indices: 0, ctors, recursive: false, .. }) if ctors.len() == 1)
+            Some(Kind::Inductive(ind)) if ind.indices == 0 && !ind.recursive && ind.ctors.len() == 1)
     }
 
     #[inline(always)]
@@ -2251,7 +2251,7 @@ impl<'a> Engine<'a> {
             pruned_before: ROOT,
         });
         self.s.substs.push(Subst {
-            params: d.params.clone().into(),
+            params: Arc::from(d.params.as_slice()),
             levels,
             root,
         });
@@ -2810,8 +2810,8 @@ impl<'a> Engine<'a> {
         if let Head::Const(c, _, Class::Constructor) = head
             && let Kind::Constructor { induct, params, fields } = self.view().decl(c)?.kind
             && induct == n
-            && (i as usize) < fields
-            && self.view().spine_len(sp) as usize == params + fields
+            && i < fields
+            && self.view().spine_len(sp) as usize == params as usize + fields as usize
         {
             // A proposition's proofs all denote the same element, so a
             // constructor application in a structure that can be a proposition
@@ -2820,7 +2820,7 @@ impl<'a> Engine<'a> {
                 let ty = self.checked_type(s)?;
                 self.projection_type(s, ty, n, i, true)?;
             }
-            return Ok(self.view().args(sp)[params + i as usize]);
+            return Ok(self.view().args(sp)[params as usize + i as usize]);
         }
         Ok(self.neutral_proj(s, n, i))
     }
@@ -2828,8 +2828,8 @@ impl<'a> Engine<'a> {
     /// Whether inductive `n`'s declared result level is positive at every
     /// instantiation of its universe parameters.
     fn never_zero(&mut self, n: Name) -> Result<bool> {
-        match self.view().decl(n)?.kind {
-            Kind::Inductive { result, .. } => Ok(self.t.positive(result)),
+        match &self.view().decl(n)?.kind {
+            Kind::Inductive(ind) => Ok(self.t.positive(ind.result)),
             _ => Ok(false),
         }
     }
@@ -3501,18 +3501,18 @@ impl<'a> Engine<'a> {
 
     fn iota(&mut self, n: Name, levels: List, sp: u32) -> Result<Option<V>> {
         let d = self.view().decl(n)?;
-        let Kind::Recursor {
-            params,
-            indices,
-            motives,
-            minors,
-            ref rules,
-            k,
-            induct,
-        } = d.kind
-        else {
+        let Kind::Recursor(ref rec) = d.kind else {
             return Ok(None);
         };
+        let (params, indices, motives, minors, rules, k, induct) = (
+            rec.params,
+            rec.indices,
+            rec.motives,
+            rec.minors,
+            &rec.rules,
+            rec.k,
+            rec.induct,
+        );
         if d.params.len() != self.view().levels(levels).len() {
             return Ok(None);
         }
@@ -3570,6 +3570,7 @@ impl<'a> Engine<'a> {
         else {
             return Ok(None);
         };
+        let (ctor_params, fields) = (ctor_params as usize, fields as usize);
         if (string_major && ctor_params != 0)
             || fields != rule.nfields
             || self.view().spine_len(csp) as usize != ctor_params + fields
@@ -3633,10 +3634,10 @@ impl<'a> Engine<'a> {
         if i != induct || (self.view().spine_len(sp) as usize) < params {
             return Ok(None);
         }
-        let Kind::Inductive { ref ctors, .. } = self.view().decl(i)?.kind else {
+        let Kind::Inductive(ref ind) = self.view().decl(i)?.kind else {
             return Ok(None);
         };
-        let Some(&ctor) = ctors.first() else {
+        let Some(&ctor) = ind.ctors.first() else {
             return Ok(None);
         };
         let c = self.constant(ctor, ls);
@@ -3707,15 +3708,10 @@ impl<'a> Engine<'a> {
         }
         let is_prop = self.is_prop_type(ty)?;
         let declaration = self.view().decl(induct)?;
-        let Kind::Inductive {
-            params,
-            ref ctors,
-            result,
-            ..
-        } = declaration.kind
-        else {
+        let Kind::Inductive(ref ind) = declaration.kind else {
             return Ok(major);
         };
+        let (params, ctors, result) = (ind.params, &ind.ctors, ind.result);
         // A data expansion needs the instance's result level to be positive, as con-leche's
         // eta needs a never-zero result sort: a level that can be zero can be a proposition.
         // A stored level that is identically zero is zero at every instance.
@@ -3730,6 +3726,7 @@ impl<'a> Engine<'a> {
         let Kind::Constructor { fields, params: ctor_params, induct: parent } = constructor.kind else {
             return Ok(major);
         };
+        let (fields, ctor_params) = (fields as usize, ctor_params as usize);
         let sp_len = self.view().spine_len(sp) as usize;
         if sp_len < params {
             return Ok(major);
@@ -3760,12 +3757,10 @@ impl<'a> Engine<'a> {
     /// Proof irrelevance permits replacing a proof-only structure by its
     /// projections. Data fields in Prop cannot be projected.
     fn proof_only_structure(&mut self, induct: Name, ls: List, sp: u32) -> Result<bool> {
-        let Kind::Inductive {
-            params, ref ctors, ..
-        } = self.view().decl(induct)?.kind
-        else {
+        let Kind::Inductive(ref ind) = self.view().decl(induct)?.kind else {
             return Ok(false);
         };
+        let (params, ctors) = (ind.params, &ind.ctors);
         let mut ty = self.const_type(ctors[0], ls)?;
         let start = self.s.spines[sp as usize].start as usize;
         for i in 0..params {
@@ -4278,16 +4273,10 @@ impl<'a> Engine<'a> {
                 .into());
             }
         }
-        let Kind::Inductive {
-            params,
-            indices,
-            ref ctors,
-            result,
-            ..
-        } = d.kind
-        else {
+        let Kind::Inductive(ref ind) = d.kind else {
             return Err(self.projection_error(s, n, i, "projection from non-inductive"));
         };
+        let (params, indices, ctors, result) = (ind.params, ind.indices, &ind.ctors, ind.result);
         if indices != 0 {
             return Err(self.projection_error(s, n, i, "projection from an indexed family"));
         }
@@ -5451,6 +5440,7 @@ impl<'a> Engine<'a> {
         else {
             return Ok(false);
         };
+        let (params, fields) = (params as usize, fields as usize);
         if !self.view().nonrec_structure(induct) || self.view().spine_len(sp) as usize != params + fields {
             return Ok(false);
         }
@@ -5483,9 +5473,10 @@ impl<'a> Engine<'a> {
         if !self.view().nonrec_structure(i) {
             return Ok(false);
         }
-        let Kind::Inductive { params, ref ctors, .. } = self.view().decl(i)?.kind else {
+        let Kind::Inductive(ref ind) = self.view().decl(i)?.kind else {
             return Ok(false);
         };
+        let (params, ctors) = (ind.params, &ind.ctors);
         // The structure type is applied to exactly its parameters.
         if self.view().spine_len(sp) as usize != params {
             return Ok(false);
@@ -5869,14 +5860,14 @@ mod tests {
         let rec_ty = t.node(Node::Pi(family, nat));
         let rhs = t.node(Node::Nat(BigUint::from(37u32).into()));
         for (name, ty, kind) in [
-            (carrier, family_ty, Kind::Inductive { params: ctor_params, indices: 0,
+            (carrier, family_ty, Kind::Inductive(Box::new(InductiveKind { params: ctor_params, indices: 0,
                 ctors: vec![ctor], recursive: false, reflexive: false, nested: 0,
-                all: vec![carrier], result: if positive { one } else { 0 }, index: 0 }),
-            (ctor, ctor_ty, Kind::Constructor { induct: carrier, params: ctor_params, fields: 0 }),
-            (rec, rec_ty, Kind::Recursor { params: 0, indices: 0, motives: 0, minors: 0,
-                rules: vec![crate::env::Rule { ctor, nfields: 0, rhs }], k, induct: carrier }),
+                all: vec![carrier], result: if positive { one } else { 0 }, index: 0 }))),
+            (ctor, ctor_ty, Kind::Constructor { induct: carrier, params: ctor_params as u32, fields: 0 }),
+            (rec, rec_ty, Kind::Recursor(Box::new(RecursorKind { params: 0, indices: 0, motives: 0, minors: 0,
+                rules: vec![crate::env::Rule { ctor, nfields: 0, rhs }], k, induct: carrier }))),
         ] {
-            env.insert(Decl { name, params: vec![], ty, kind, unsafe_: false, partial: false, identity: None }).unwrap();
+            env.insert(Decl { name, params: crate::expr_ast::UniverseArgs::new(Vec::new()), ty, kind, unsafe_: false, partial: false, identity: None }).unwrap();
         }
         let string = env.name("String");
         let mut d = env.get(string).unwrap().clone();
@@ -5893,7 +5884,9 @@ mod tests {
         if !supported {
             let of_nat = env.name("Char.ofNat");
             let mut d = env.get(of_nat).unwrap().clone();
-            d.params.push(env.name("extra"));
+            let mut ps = d.params.to_vec();
+            ps.push(env.name("extra"));
+            d.params = crate::expr_ast::UniverseArgs::new(ps);
             env.decls_mut().insert(of_nat, Arc::new(d));
         }
         let literal = t.node(Node::Str(Arc::new(String::new())));
@@ -6617,8 +6610,8 @@ mod tests {
         assert_eq!(structure_eta_at_a_local(&mut input, boxed), (true, false));
         // A data structure whose installed result level reads zero is not expanded either.
         let mut d = input.env.get(boxed).unwrap().clone();
-        let Kind::Inductive { result, .. } = &mut d.kind else { unreachable!() };
-        *result = 0;
+        let Kind::Inductive(ind) = &mut d.kind else { unreachable!() };
+        ind.result = 0;
         input.env.decls_mut().insert(boxed, Arc::new(d));
         assert_eq!(structure_eta_at_a_local(&mut input, boxed), (false, false));
     }
@@ -6800,8 +6793,8 @@ mod tests {
         assert!(checked_field_projection(&mut input, boxed));
         // An owner whose declared result level is zero projects only proofs, whatever its instance's sort.
         let mut d = input.env.get(boxed).unwrap().clone();
-        let Kind::Inductive { result, .. } = &mut d.kind else { unreachable!() };
-        *result = 0;
+        let Kind::Inductive(ind) = &mut d.kind else { unreachable!() };
+        ind.result = 0;
         input.env.decls_mut().insert(boxed, Arc::new(d));
         assert!(!checked_field_projection(&mut input, boxed));
     }
@@ -6822,7 +6815,7 @@ mod tests {
         let bad = env.name("bad");
         let decl = Decl {
             name: bad,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty,
             kind: Kind::Definition {
                 value: val,
@@ -6939,7 +6932,7 @@ mod tests {
         let p_ty = t.node(Node::Pi(prop, type0));
         env.insert(Decl {
             name: p_name,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: p_ty,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -6950,7 +6943,7 @@ mod tests {
         let a_name = env.name("A");
         env.insert(Decl {
             name: a_name,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: prop,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -6964,7 +6957,7 @@ mod tests {
         let f_ty = t.node(Node::Pi(prop, p_b0));
         env.insert(Decl {
             name: f_name,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: f_ty,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -7225,14 +7218,14 @@ mod tests {
                 let u = env.str_name(0, "u");
                 let sname = env.str_name(0, "String");
                 let (params, kind, unsafe_, partial) = match case {
-                    0 => (vec![], Kind::Axiom, true, false),
+                    0 => (crate::expr_ast::UniverseArgs::new(Vec::new()), Kind::Axiom, true, false),
                     1 => (
-                        vec![],
+                        crate::expr_ast::UniverseArgs::new(Vec::new()),
                         Kind::Definition { value: type0, hints: Hints::Opaque },
                         false,
                         true,
                     ),
-                    _ => (vec![u], Kind::Axiom, false, false),
+                    _ => (crate::term::universe_args(&[u]), Kind::Axiom, false, false),
                 };
                 env.insert(Decl {
                     name: sname,
@@ -7270,7 +7263,7 @@ mod tests {
         let ax = env.str_name(0, "NonInd");
         env.insert(Decl {
             name: ax,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: prop,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -7282,9 +7275,9 @@ mod tests {
         let ctor = env.str_name(ind, "mk");
         env.insert(Decl {
             name: ind,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: prop,
-            kind: Kind::Inductive {
+            kind: Kind::Inductive(Box::new(InductiveKind {
                 params: 0,
                 indices: 0,
                 ctors: vec![ctor],
@@ -7294,7 +7287,7 @@ mod tests {
                 all: vec![ind],
                 result: 0,
                 index: 0,
-            },
+            })),
             unsafe_: false,
             partial: false,
             identity: None,
@@ -7333,9 +7326,9 @@ mod tests {
                 let x = env.str_name(0, "x");
                 env.insert(Decl {
                     name: ind,
-                    params: vec![],
+                    params: crate::expr_ast::UniverseArgs::new(Vec::new()),
                     ty: type0,
-                    kind: Kind::Inductive {
+                    kind: Kind::Inductive(Box::new(InductiveKind {
                         params: 0,
                         indices: 0,
                         ctors: vec![ctor],
@@ -7345,7 +7338,7 @@ mod tests {
                         all: vec![ind],
                         result: one,
                         index: 0,
-                    },
+                    })),
                     unsafe_: owner_unsafe,
                     partial: owner_partial,
                     identity: None,
@@ -7355,7 +7348,7 @@ mod tests {
                 let ctor_ty = t.node(Node::Pi(type0, ind_e));
                 env.insert(Decl {
                     name: ctor,
-                    params: vec![],
+                    params: crate::expr_ast::UniverseArgs::new(Vec::new()),
                     ty: ctor_ty,
                     kind: Kind::Constructor { induct: ind, params: 0, fields: 1 },
                     unsafe_: owner_unsafe,
@@ -7365,7 +7358,7 @@ mod tests {
                 .unwrap();
                 env.insert(Decl {
                     name: x,
-                    params: vec![],
+                    params: crate::expr_ast::UniverseArgs::new(Vec::new()),
                     ty: ind_e,
                     kind: Kind::Axiom,
                     unsafe_: false,

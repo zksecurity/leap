@@ -152,10 +152,10 @@ impl World {
         }));
         r.and_then(|()| self.input.flush())
             .map_err(|e| e.to_string())?;
-        let Kind::Inductive { nested, .. } = self.input.get_decl(n).unwrap().kind else {
+        let Kind::Inductive(ind) = &self.input.get_decl(n).unwrap().kind else {
             unreachable!()
         };
-        Ok(nested)
+        Ok(ind.nested)
     }
 
     fn r1_container(&mut self) {

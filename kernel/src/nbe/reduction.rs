@@ -508,7 +508,7 @@ mod tests {
             environment
                 .insert(Decl {
                     name,
-                    params: vec![],
+                    params: crate::expr_ast::UniverseArgs::new(Vec::new()),
                     ty: prop,
                     kind: Kind::Definition {
                         value: rhs,
@@ -620,7 +620,7 @@ mod tests {
         environment
             .insert(Decl {
                 name: f,
-                params: vec![param],
+                params: crate::term::universe_args(&[param]),
                 ty: function_ty,
                 kind: Kind::Axiom,
                 unsafe_: false,
@@ -688,7 +688,7 @@ mod tests {
         environment
             .insert(Decl {
                 name: f,
-                params: vec![],
+                params: crate::expr_ast::UniverseArgs::new(Vec::new()),
                 ty: t.node(Node::Pi(unary, ty)),
                 kind: Kind::Definition {
                     value: f_value,

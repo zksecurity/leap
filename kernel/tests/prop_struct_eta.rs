@@ -81,7 +81,7 @@ fn accepts(stuck_control: bool) -> bool {
 
     let rec_name = input.str_name(both, "rec");
     let recursor = input.get_decl(rec_name).unwrap();
-    assert!(matches!(recursor.kind, Kind::Recursor { .. }));
+    assert!(matches!(recursor.kind, Kind::Recursor(_)));
     let rec = constant(&mut input, rec_name, &[one]);
     // axiom g (a b : Prop) : Both a b → T
     let g_name = input.str_name(0, "g");

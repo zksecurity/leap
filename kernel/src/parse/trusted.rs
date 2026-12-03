@@ -61,9 +61,9 @@ impl Input {
         let name = d.name;
         self.trusted_dependencies(&d, block)?;
         if self.in_module() && let Some(Identity::Body { value, theorem: true }) = d.identity.as_deref() {
-            d.identity = Some(Arc::new(Identity::Theorem {
-                fingerprint: crate::declaration::fingerprint_of(self, *value)?,
-            }));
+            d.identity = Some(Arc::new(Identity::theorem(
+                crate::declaration::fingerprint_of(self, *value)?,
+            )));
         }
         self.trusted_entry(d)?;
         if self.in_module() {
@@ -249,16 +249,18 @@ impl Input {
             for record in block.field(key)?.elements()? {
                 let mut d = self.base_decl(record, Kind::Axiom)?;
                 if key == "types" {
-                    d.identity = Some(std::sync::Arc::new(crate::env::Identity::Inductive {
+                    d.identity = Some(std::sync::Arc::new(crate::env::Identity::Inductive(Box::new(crate::env::InductiveIdentity {
                         params: uint(record, "numParams")?, indices: uint(record, "numIndices")?,
                         ctors: self.constant_names(record.field("ctors")?)?, all: self.constant_names(record.field("all")?)?,
                         nested: uint(record, "numNested")?, recursive: flag(record, "isRec")?,
                         reflexive: flag(record, "isReflexive")?, unsafe_: d.unsafe_,
-                    }));
+                    }))));
                 } else if key == "ctors" {
                     d.identity = Some(std::sync::Arc::new(crate::env::Identity::Constructor {
-                        induct: self.constant_name(record.field("induct")?)?, params: uint(record, "numParams")?,
-                        fields: uint(record, "numFields")?, unsafe_: d.unsafe_,
+                        induct: self.constant_name(record.field("induct")?)?,
+                        params: u32::try_from(uint(record, "numParams")?).map_err(|_| "numParams overflow")?,
+                        fields: u32::try_from(uint(record, "numFields")?).map_err(|_| "numFields overflow")?,
+                        unsafe_: d.unsafe_,
                     }));
                 }
                 let name = d.name;

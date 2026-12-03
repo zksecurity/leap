@@ -91,7 +91,7 @@ impl Reference {
                 let d = input
                     .base_decl(
                         d,
-                        Kind::Inductive {
+                        Kind::Inductive(Box::new(crate::env::InductiveKind {
                             params,
                             indices,
                             ctors: input.names(d.field("ctors").unwrap()).unwrap(),
@@ -102,7 +102,7 @@ impl Reference {
                             result,
                             // References carry no index level.
                             index: 0,
-                        },
+                        })),
                     )
                     .unwrap();
                 members.push(d.name);
@@ -114,8 +114,8 @@ impl Reference {
                         d,
                         Kind::Constructor {
                             induct: input.name(d.field("induct").unwrap()).unwrap(),
-                            params: uint(d, "numParams").unwrap(),
-                            fields: uint(d, "numFields").unwrap(),
+                            params: uint(d, "numParams").unwrap() as u32,
+                            fields: uint(d, "numFields").unwrap() as u32,
                         },
                     )
                     .unwrap();
@@ -137,7 +137,7 @@ impl Reference {
                 let d = input
                     .base_decl(
                         d,
-                        Kind::Recursor {
+                        Kind::Recursor(Box::new(crate::env::RecursorKind {
                             params: uint(d, "numParams").unwrap(),
                             indices: uint(d, "numIndices").unwrap(),
                             motives: uint(d, "numMotives").unwrap(),
@@ -145,7 +145,7 @@ impl Reference {
                             rules,
                             k: flag(d, "k").unwrap(),
                             induct: 0,
-                        },
+                        })),
                     )
                     .unwrap();
                 members.push(d.name);
@@ -160,7 +160,7 @@ impl Reference {
                 },
                 "axiom" => Kind::Axiom,
                 "thm" | "opaque" => Kind::Opaque,
-                "quot" => Kind::Quot(v.field("kind").unwrap().as_str().unwrap().into()),
+                "quot" => Kind::Quot(Box::new(v.field("kind").unwrap().as_str().unwrap().into())),
                 _ => panic!("unknown reference declaration"),
             };
             let d = input.base_decl(v, kind).unwrap();
@@ -279,24 +279,13 @@ impl Match<'_> {
                 self.expr(*a, *b)
             }
             (Kind::Axiom, Kind::Axiom) | (Kind::Opaque, Kind::Opaque) => true,
-            (
-                Kind::Inductive {
-                    params: ap,
-                    indices: ai,
-                    ctors: ac,
-                    recursive: ar,
-                    all: aa,
-                    ..
-                },
-                Kind::Inductive {
-                    params: bp,
-                    indices: bi,
-                    ctors: bc,
-                    recursive: br,
-                    all: ba,
-                    ..
-                },
-            ) => ap == bp && ai == bi && ar == br && self.names(ac, bc) && self.names(aa, ba),
+            (Kind::Inductive(a), Kind::Inductive(b)) => {
+                a.params == b.params
+                    && a.indices == b.indices
+                    && a.recursive == b.recursive
+                    && self.names(&a.ctors, &b.ctors)
+                    && self.names(&a.all, &b.all)
+            }
             (
                 Kind::Constructor {
                     induct: a,
@@ -309,30 +298,14 @@ impl Match<'_> {
                     fields: bf,
                 },
             ) => self.name(*a, *b) && ap == bp && af == bf,
-            (
-                Kind::Recursor {
-                    params: ap,
-                    indices: ai,
-                    motives: am,
-                    minors: an,
-                    rules: ar,
-                    k: ak,
-                    ..
-                },
-                Kind::Recursor {
-                    params: bp,
-                    indices: bi,
-                    motives: bm,
-                    minors: bn,
-                    rules: br,
-                    k: bk,
-                    ..
-                },
-            ) => {
-                if (ap, ai, am, an, ak) != (bp, bi, bm, bn, bk) || ar.len() != br.len() {
+            (Kind::Recursor(a), Kind::Recursor(b)) => {
+                if (a.params, a.indices, a.motives, a.minors, a.k)
+                    != (b.params, b.indices, b.motives, b.minors, b.k)
+                    || a.rules.len() != b.rules.len()
+                {
                     return false;
                 }
-                for (a, b) in ar.iter().zip(br) {
+                for (a, b) in a.rules.iter().zip(&b.rules) {
                     if !self.name(a.ctor, b.ctor)
                         || a.nfields != b.nfields
                         || !self.expr(a.rhs, b.rhs)

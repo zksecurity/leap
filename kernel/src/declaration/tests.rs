@@ -414,7 +414,7 @@ fn raw_signature(input: &Input, v: crate::json::Value<'_>) -> Signature {
     let d = input.base_decl(v, Kind::Axiom).unwrap();
     Signature {
         name: d.name,
-        params: d.params,
+        params: d.params.to_vec(),
         ty: d.ty,
     }
 }
@@ -624,12 +624,12 @@ fn generated_recursors_and_their_terms_survive_and_reduce() {
     let (block, n, z, s, nt) = nat_block(&mut input);
     input.declare(Declaration::Inductive(block)).unwrap();
     input.flush().unwrap();
-    assert!(matches!(input.env.get(n).unwrap().kind,
-        Kind::Inductive { recursive: true, reflexive: false, nested: 0, .. }));
+    assert!(matches!(&input.env.get(n).unwrap().kind,
+        Kind::Inductive(ind) if ind.recursive && !ind.reflexive && ind.nested == 0));
     let rec = input.env.str_name(n, "rec");
     assert!(matches!(
         input.env.get(rec).unwrap().kind,
-        Kind::Recursor { .. }
+        Kind::Recursor(_)
     ));
     let one = input.t.succ(0);
     let rec = input.t.constant(rec, &[one]);
@@ -740,7 +740,7 @@ fn mutual_inductives_generate_each_recursor() {
     for name in [a, b] {
         let rec = input.env.str_name(name, "rec");
         assert!(
-            matches!(input.env.get(rec).unwrap().kind, Kind::Recursor { induct, .. } if induct == name)
+            matches!(&input.env.get(rec).unwrap().kind, Kind::Recursor(r) if r.induct == name)
         );
     }
 }
@@ -837,13 +837,13 @@ fn nested_inductives_retain_auxiliary_recursors() {
         }))
         .unwrap();
     input.flush().unwrap();
-    assert!(matches!(input.env.get(tree).unwrap().kind,
-        Kind::Inductive { recursive: true, reflexive: false, nested: 1, .. }));
+    assert!(matches!(&input.env.get(tree).unwrap().kind,
+        Kind::Inductive(ind) if ind.recursive && !ind.reflexive && ind.nested == 1));
     for suffix in ["rec", "rec_1"] {
         let rec = input.env.str_name(tree, suffix);
         assert!(matches!(
-            input.env.get(rec).unwrap().kind,
-            Kind::Recursor { k: false, .. }
+            &input.env.get(rec).unwrap().kind,
+            Kind::Recursor(r) if !r.k
         ));
     }
 }
@@ -1204,8 +1204,8 @@ fn typed_metadata_is_computed_and_export_metadata_is_validated() {
         }
         typed.flush().unwrap();
         let eq = typed.env.name_map()["Eq"];
-        assert!(matches!(typed.env.get(eq).unwrap().kind,
-            Kind::Inductive { recursive: false, reflexive: false, nested: 0, .. }));
+        assert!(matches!(&typed.env.get(eq).unwrap().kind,
+            Kind::Inductive(ind) if !ind.recursive && !ind.reflexive && ind.nested == 0));
     }
 }
 
@@ -1604,8 +1604,8 @@ fn tree_over_stuck_parameter(nested: bool, applied: bool) -> (i32, String) {
     input.flush().unwrap();
     let q_rec = input.env.str_name(q, "rec");
     assert!(matches!(
-        input.env.get(q_rec).unwrap().kind,
-        Kind::Recursor { k: false, .. }
+        &input.env.get(q_rec).unwrap().kind,
+        Kind::Recursor(r) if !r.k
     ));
     let q_rec = input.t.constant(q_rec, &[three]);
     let q_mk = input.t.constant(q_mk, &[]);

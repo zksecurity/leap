@@ -277,33 +277,24 @@ fn generated_recursors_are_readable_through_public_handles() {
         }))
         .unwrap();
     input.flush().unwrap();
-    assert!(matches!(input.get_decl(unit).unwrap().kind,
-        Kind::Inductive { recursive: false, reflexive: false, nested: 0, .. }));
+    assert!(matches!(&input.get_decl(unit).unwrap().kind,
+        Kind::Inductive(ind) if !ind.recursive && !ind.reflexive && ind.nested == 0));
     let rec = input.str_name(unit, "rec");
     assert!(matches!(input.name_key(rec), NameKey::Str(p, s) if *p == unit && &**s == "rec"));
     let d = input.get_decl(rec).unwrap();
     assert_eq!(d.params.len(), 1);
-    let Kind::Recursor {
-        params,
-        indices,
-        motives,
-        minors,
-        rules,
-        k,
-        induct,
-    } = &d.kind
-    else {
+    let Kind::Recursor(rec_info) = &d.kind else {
         panic!("not a recursor");
     };
     assert_eq!(
-        (*params, *indices, *motives, *minors, *induct),
+        (rec_info.params, rec_info.indices, rec_info.motives, rec_info.minors, rec_info.induct),
         (0, 0, 1, 1, unit)
     );
-    assert!(!k);
-    assert_eq!(rules.len(), 1);
-    assert_eq!((rules[0].ctor, rules[0].nfields), (mk, 0));
+    assert!(!rec_info.k);
+    assert_eq!(rec_info.rules.len(), 1);
+    assert_eq!((rec_info.rules[0].ctor, rec_info.rules[0].nfields), (mk, 0));
     assert!(matches!(
-        *input.get_node(rules[0].rhs),
+        *input.get_node(rec_info.rules[0].rhs),
         Node::Lam(..)
     ));
     assert!(matches!(*input.get_node(d.ty), Node::Pi(..)));
@@ -339,12 +330,12 @@ fn computed_reflexive_metadata_survives_a_snapshot_and_redeclaration() {
     };
     input.declare(Declaration::Inductive(block.clone())).unwrap();
     input.flush().unwrap();
-    assert!(matches!(input.get_decl(n).unwrap().kind,
-        Kind::Inductive { recursive: true, reflexive: true, nested: 0, .. }));
+    assert!(matches!(&input.get_decl(n).unwrap().kind,
+        Kind::Inductive(ind) if ind.recursive && ind.reflexive && ind.nested == 0));
     snapshot::write(&input, &export.0).unwrap();
     let mut loaded = snapshot::load(&export.0, NonZeroUsize::MIN).unwrap();
-    assert!(matches!(loaded.get_decl(n).unwrap().kind,
-        Kind::Inductive { recursive: true, reflexive: true, nested: 0, .. }));
+    assert!(matches!(&loaded.get_decl(n).unwrap().kind,
+        Kind::Inductive(ind) if ind.recursive && ind.reflexive && ind.nested == 0));
     loaded.declare(Declaration::Inductive(block)).unwrap();
     assert_eq!(loaded.count(), 1);
 }

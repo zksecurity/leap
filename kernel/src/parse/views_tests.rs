@@ -267,8 +267,8 @@ fn generated_names_of_a_copied_type_resolve_per_view() {
     let copied = resolved(&mut input, 3, &[1], rec);
     assert_eq!(input.env.names()[copied as usize].as_ref(), "T._leap_copy.#1.rec");
     assert_eq!(input.display_name(copied), rec);
-    let Kind::Recursor { minors, rules, .. } = &input.env.get(copied).unwrap().kind else { panic!("a recursor") };
-    assert_eq!((*minors, rules.len()), (2, 2));
+    let Kind::Recursor(rec_info) = &input.env.get(copied).unwrap().kind else { panic!("a recursor") };
+    assert_eq!((rec_info.minors, rec_info.rules.len()), (2, 2));
     let copied_mk = resolved(&mut input, 4, &[1], mk);
     assert_eq!(input.env.names()[copied_mk as usize].as_ref(), "T._leap_copy.#1.mk");
     assert_eq!(input.display_name(copied_mk), mk);

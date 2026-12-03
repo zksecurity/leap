@@ -21,7 +21,7 @@ enum Group {
 impl Group {
     fn of(kind: &Kind, unsafe_: bool, partial: bool) -> Self {
         match kind {
-            Kind::Inductive { .. } => Self::Inductive,
+            Kind::Inductive(_) => Self::Inductive,
             Kind::Definition { .. } if unsafe_ => Self::Unsafe,
             Kind::Definition { .. } if partial => Self::Partial,
             _ => Self::Single,
@@ -50,7 +50,7 @@ pub(super) fn write_block(
 ) -> Result<()> {
     let first = input.env.get(names[0])?;
     let group = if matches!(&first.kind, Kind::Axiom)
-        && matches!(first.identity.as_deref(), Some(Identity::Inductive { unsafe_: true, .. }))
+        && matches!(first.identity.as_deref(), Some(Identity::Inductive(ind)) if ind.unsafe_)
     {
         Group::BootstrapInductive
     } else {
@@ -67,7 +67,7 @@ pub(super) fn write_block(
         let display = input.committed_display_name(name);
         check_relocation(input, display, name)?;
         directory.row(encoder.name(display)?);
-        let parent = if matches!(decl.kind, Kind::Recursor { .. }) {
+        let parent = if matches!(decl.kind, Kind::Recursor(_)) {
             let NameKey::Str(parent, _) = input.env.name_key(name) else {
                 return Err("kernel artifact recursor has no generated name parent".into());
             };
@@ -136,27 +136,17 @@ pub(super) fn write_decl(
             }
         }
         Kind::Opaque => writer.byte(2),
-        Kind::Inductive {
-            params,
-            indices,
-            ctors,
-            recursive,
-            reflexive,
-            nested,
-            all,
-            result,
-            index,
-        } => {
+        Kind::Inductive(ind) => {
             writer.byte(3);
-            writer.count(*params)?;
-            writer.count(*indices)?;
-            write_names(writer, ctors, encoder, true)?;
-            writer.flag(*recursive);
-            writer.flag(*reflexive);
-            writer.count(*nested)?;
-            write_names(writer, all, encoder, true)?;
-            writer.row(encoder.level(*result)?);
-            writer.row(encoder.level(*index)?);
+            writer.count(ind.params)?;
+            writer.count(ind.indices)?;
+            write_names(writer, &ind.ctors, encoder, true)?;
+            writer.flag(ind.recursive);
+            writer.flag(ind.reflexive);
+            writer.count(ind.nested)?;
+            write_names(writer, &ind.all, encoder, true)?;
+            writer.row(encoder.level(ind.result)?);
+            writer.row(encoder.level(ind.index)?);
         }
         Kind::Constructor {
             induct,
@@ -165,29 +155,21 @@ pub(super) fn write_decl(
         } => {
             writer.byte(4);
             writer.row(encoder.declaration(*induct)?);
-            writer.count(*params)?;
-            writer.count(*fields)?;
+            writer.u32(*params);
+            writer.u32(*fields);
         }
-        Kind::Recursor {
-            params,
-            indices,
-            motives,
-            minors,
-            rules,
-            k,
-            induct,
-        } => {
+        Kind::Recursor(rec) => {
             writer.byte(5);
-            writer.count(*params)?;
-            writer.count(*indices)?;
-            writer.count(*motives)?;
-            writer.count(*minors)?;
-            writer.flag(*k);
-            writer.row(encoder.declaration(*induct)?);
-            writer.count(rules.len())?;
+            writer.count(rec.params)?;
+            writer.count(rec.indices)?;
+            writer.count(rec.motives)?;
+            writer.count(rec.minors)?;
+            writer.flag(rec.k);
+            writer.row(encoder.declaration(rec.induct)?);
+            writer.count(rec.rules.len())?;
             let mut i = 0;
-            while i < rules.len() {
-                let rule = &rules[i];
+            while i < rec.rules.len() {
+                let rule = &rec.rules[i];
                 writer.row(encoder.declaration(rule.ctor)?);
                 writer.count(rule.nfields)?;
                 writer.row(encoder.term(rule.rhs)?);
@@ -210,30 +192,21 @@ pub(super) fn write_decl(
         }
         Some(Identity::Theorem { fingerprint }) => {
             writer.byte(2);
-            writer.bytes.extend_from_slice(&fingerprint.to_le_bytes());
+            writer.bytes.extend_from_slice(&Identity::fingerprint_u128(*fingerprint).to_le_bytes());
         }
         Some(Identity::Body { theorem: true, .. }) => {
             return Err("theorem is missing its structural fingerprint".into());
         }
-        Some(Identity::Inductive {
-            params,
-            indices,
-            ctors,
-            all,
-            nested,
-            recursive,
-            reflexive,
-            unsafe_,
-        }) => {
+        Some(Identity::Inductive(ind)) => {
             writer.byte(3);
-            writer.count(*params)?;
-            writer.count(*indices)?;
-            write_names(writer, ctors, encoder, true)?;
-            write_names(writer, all, encoder, true)?;
-            writer.count(*nested)?;
-            writer.flag(*recursive);
-            writer.flag(*reflexive);
-            writer.flag(*unsafe_);
+            writer.count(ind.params)?;
+            writer.count(ind.indices)?;
+            write_names(writer, &ind.ctors, encoder, true)?;
+            write_names(writer, &ind.all, encoder, true)?;
+            writer.count(ind.nested)?;
+            writer.flag(ind.recursive);
+            writer.flag(ind.reflexive);
+            writer.flag(ind.unsafe_);
         }
         Some(Identity::Constructor {
             induct,
@@ -243,8 +216,8 @@ pub(super) fn write_decl(
         }) => {
             writer.byte(4);
             writer.row(encoder.declaration(*induct)?);
-            writer.count(*params)?;
-            writer.count(*fields)?;
+            writer.u32(*params);
+            writer.u32(*fields);
             writer.flag(*unsafe_);
         }
     }
@@ -472,7 +445,7 @@ impl BlockReader<'_> {
                 Kind::Definition { value, hints }
             }
             2 => Kind::Opaque,
-            3 => Kind::Inductive {
+            3 => Kind::Inductive(Box::new(crate::env::InductiveKind {
                 params: reader.u32()? as usize,
                 indices: reader.u32()? as usize,
                 ctors: self.names(reader, true)?,
@@ -482,11 +455,11 @@ impl BlockReader<'_> {
                 all: self.names(reader, true)?,
                 result: arena::resolve(reader.row()?, self.rows, self.imported, Table::Levels)?,
                 index: arena::resolve(reader.row()?, self.rows, self.imported, Table::Levels)?,
-            },
+            })),
             4 => Kind::Constructor {
                 induct: self.decl(reader.row()?, true)?,
-                params: reader.u32()? as usize,
-                fields: reader.u32()? as usize,
+                params: reader.u32()?,
+                fields: reader.u32()?,
             },
             5 => {
                 let params = reader.u32()? as usize;
@@ -505,7 +478,7 @@ impl BlockReader<'_> {
                     rules.push(Rule { ctor, nfields, rhs });
                     i += 1;
                 }
-                Kind::Recursor {
+                Kind::Recursor(Box::new(crate::env::RecursorKind {
                     params,
                     indices,
                     motives,
@@ -513,14 +486,14 @@ impl BlockReader<'_> {
                     rules,
                     k,
                     induct,
-                }
+                }))
             }
             6 => {
                 let kind = reader.text()?;
                 if !matches!(kind, "type" | "ctor" | "lift" | "ind") {
                     return Err("invalid kernel artifact quotient kind".into());
                 }
-                Kind::Quot(kind.into())
+                Kind::Quot(Box::new(kind.into()))
             }
             _ => return Err("invalid kernel artifact declaration kind".into()),
         };
@@ -535,11 +508,9 @@ impl BlockReader<'_> {
                     .bytes(16)?
                     .try_into()
                     .map_err(|_| "invalid kernel artifact theorem fingerprint")?;
-                Some(Identity::Theorem {
-                    fingerprint: u128::from_le_bytes(bytes),
-                })
+                Some(Identity::theorem(u128::from_le_bytes(bytes)))
             }
-            3 => Some(Identity::Inductive {
+            3 => Some(Identity::Inductive(Box::new(crate::env::InductiveIdentity {
                 params: reader.u32()? as usize,
                 indices: reader.u32()? as usize,
                 ctors: self.names(reader, true)?,
@@ -548,11 +519,11 @@ impl BlockReader<'_> {
                 recursive: reader.flag()?,
                 reflexive: reader.flag()?,
                 unsafe_: reader.flag()?,
-            }),
+            }))),
             4 => Some(Identity::Constructor {
                 induct: self.decl(reader.row()?, true)?,
-                params: reader.u32()? as usize,
-                fields: reader.u32()? as usize,
+                params: reader.u32()?,
+                fields: reader.u32()?,
                 unsafe_: reader.flag()?,
             }),
             _ => return Err("invalid kernel artifact declaration identity".into()),
@@ -560,21 +531,24 @@ impl BlockReader<'_> {
         let allowed = match (&kind, identity.as_ref()) {
             (
                 Kind::Axiom,
-                None | Some(Identity::Inductive { unsafe_: true, .. } | Identity::Constructor { unsafe_: true, .. }),
+                None | Some(Identity::Constructor { unsafe_: true, .. }),
             ) if group == Group::BootstrapInductive => unsafe_ && !partial,
+            (Kind::Axiom, Some(Identity::Inductive(ind))) if group == Group::BootstrapInductive && ind.unsafe_ => {
+                unsafe_ && !partial
+            }
             (Kind::Axiom, None) => group == Group::Single && !partial,
             (Kind::Definition { .. }, None) => group == Group::of(&kind, unsafe_, partial),
             (Kind::Opaque, Some(Identity::Body { .. })) => group == Group::Single && !partial,
             (Kind::Opaque, Some(Identity::Theorem { .. })) => {
                 group == Group::Single && !partial && !unsafe_
             }
-            (Kind::Inductive { .. }, Some(Identity::Inductive { .. })) => {
+            (Kind::Inductive(_), Some(Identity::Inductive(_))) => {
                 group == Group::Inductive && !partial
             }
             (Kind::Constructor { .. }, None | Some(Identity::Constructor { .. })) => {
                 group == Group::Inductive && !partial
             }
-            (Kind::Recursor { .. }, None) => group == Group::Inductive && !partial,
+            (Kind::Recursor(_), None) => group == Group::Inductive && !partial,
             (Kind::Quot(_), None) => group == Group::Single && !partial && !unsafe_,
             _ => false,
         };
@@ -586,7 +560,7 @@ impl BlockReader<'_> {
         }
         Ok(Decl {
             name: self.rows.declarations[index],
-            params,
+            params: crate::expr_ast::UniverseArgs::new(params),
             ty,
             kind,
             unsafe_,
@@ -607,14 +581,14 @@ fn valid_universes(
     let mut levels = Vec::new();
     match kind {
         Kind::Definition { value, .. } => terms.push(*value),
-        Kind::Recursor { rules, .. } => {
+        Kind::Recursor(rec) => {
             let mut i = 0;
-            while i < rules.len() {
-                terms.push(rules[i].rhs);
+            while i < rec.rules.len() {
+                terms.push(rec.rules[i].rhs);
                 i += 1;
             }
         }
-        Kind::Inductive { result, index, .. } => levels.extend_from_slice(&[*result, *index]),
+        Kind::Inductive(ind) => levels.extend_from_slice(&[ind.result, ind.index]),
         _ => {}
     }
     if let Some(Identity::Body { value, .. }) = identity {
@@ -716,13 +690,13 @@ impl BlockReader<'_> {
             return Ok(());
         }
         if group == Group::Inductive {
-            if !matches!(declarations[0].kind, Kind::Inductive { .. }) {
+            if !matches!(declarations[0].kind, Kind::Inductive(_)) {
                 return Err("kernel artifact inductive block does not start with a former".into());
             }
             validate_inductive_links(input, &declarations)?;
         }
         if group == Group::BootstrapInductive
-            && !matches!(declarations[0].identity.as_deref(), Some(Identity::Inductive { .. }))
+            && !matches!(declarations[0].identity.as_deref(), Some(Identity::Inductive(_)))
         {
             return Err("kernel bootstrap inductive block does not start with a former".into());
         }
@@ -752,7 +726,7 @@ enum InductiveMember {
 impl InductiveMember {
     fn from_kind(kind: &Kind) -> Self {
         match kind {
-            Kind::Inductive { params, .. } => Self::Former(*params),
+            Kind::Inductive(ind) => Self::Former(ind.params),
             Kind::Constructor { induct, .. } => Self::Constructor(*induct),
             _ => Self::Other,
         }
@@ -770,9 +744,9 @@ fn validate_inductive_links(input: &Input, declarations: &[Decl]) -> Result<()> 
             declaration.name,
             InductiveMember::from_kind(&declaration.kind),
         );
-        if let Kind::Inductive { ctors, .. } = &declaration.kind {
+        if let Kind::Inductive(ind) = &declaration.kind {
             former_count += 1;
-            add_constructors(ctors, &mut listed_constructors);
+            add_constructors(&ind.ctors, &mut listed_constructors);
         }
         i += 1;
     }
@@ -780,19 +754,19 @@ fn validate_inductive_links(input: &Input, declarations: &[Decl]) -> Result<()> 
     while i < declarations.len() {
         let declaration = &declarations[i];
         match &declaration.kind {
-            Kind::Inductive { all, ctors, .. } => {
-                validate_family(&local, all, ctors, declaration.name, former_count)?;
+            Kind::Inductive(ind) => {
+                validate_family(&local, &ind.all, &ind.ctors, declaration.name, former_count)?;
             }
             Kind::Constructor { induct, params, .. } => {
                 let former = local.get(induct).copied();
                 if !listed_constructors.contains(&declaration.name)
-                    || !matches!(former, Some(InductiveMember::Former(former_params)) if former_params == *params)
+                    || !matches!(former, Some(InductiveMember::Former(former_params)) if former_params == *params as usize)
                 {
                     return Err("kernel artifact constructor has no matching former".into());
                 }
             }
-            Kind::Recursor { induct, rules, .. } => {
-                validate_rules(input, &local, *induct, rules)?;
+            Kind::Recursor(rec) => {
+                validate_rules(input, &local, rec.induct, &rec.rules)?;
             }
             _ => return Err("invalid member of kernel artifact inductive block".into()),
         }

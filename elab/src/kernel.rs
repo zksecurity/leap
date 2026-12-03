@@ -1039,10 +1039,10 @@ impl Kernel {
             let h = self.to.name(st, &mut self.input, t.name);
             let h = self.input.visible_constant(h);
             let d = self.input.get_decl(h).map_err(|e| e.to_string())?;
-            let leap_kernel::env::Kind::Inductive { recursive, reflexive, nested: n, .. } = d.kind else { unreachable!() };
-            nested = n;
+            let leap_kernel::env::Kind::Inductive(ind) = &d.kind else { unreachable!() };
+            nested = ind.nested;
             let Kind::Induct { nparams, nindices, all, ctors, .. } = t.kind.clone() else { unreachable!() };
-            let kind = Kind::Induct { nparams, nindices, all, ctors, is_rec: recursive, reflexive, nnested: n as u32 };
+            let kind = Kind::Induct { nparams, nindices, all, ctors, is_rec: ind.recursive, reflexive: ind.reflexive, nnested: ind.nested as u32 };
             out.push(Const { kind, ..(*t).clone() });
         }
         out.extend(block.iter().filter(|c| matches!(c.kind, Kind::Ctor { .. })).cloned());
@@ -1054,10 +1054,10 @@ impl Kernel {
             let h = self.to.name(st, &mut self.input, rec);
             let h = self.input.visible_constant(h);
             let d = self.input.get_decl(h).map_err(|e| e.to_string())?.clone();
-            let leap_kernel::env::Kind::Recursor { params, indices, motives, minors: nminors, rules, k, .. } = &d.kind else { unreachable!() };
+            let leap_kernel::env::Kind::Recursor(rec_info) = &d.kind else { unreachable!() };
             let ty = fk.expr(st, &mut self.input, d.ty);
-            let mut rule_out = Vec::with_capacity(rules.len());
-            for rule in rules {
+            let mut rule_out = Vec::with_capacity(rec_info.rules.len());
+            for rule in &rec_info.rules {
                 let ctor = fk.name(st, &mut self.input, rule.ctor);
                 let rhs = fk.expr(st, &mut self.input, rule.rhs);
                 rule_out.push(crate::env::RecRule { ctor, nfields: rule.nfields as u32, rhs });
@@ -1066,12 +1066,12 @@ impl Kernel {
             let lparams = d.params.iter().map(|&p| fk.name(st, &mut self.input, p)).collect();
             let kind = Kind::Rec {
                 all: type_names.clone(),
-                nparams: *params as u32,
-                nindices: *indices as u32,
-                nmotives: *motives as u32,
-                nminors: *nminors as u32,
+                nparams: rec_info.params as u32,
+                nindices: rec_info.indices as u32,
+                nmotives: rec_info.motives as u32,
+                nminors: rec_info.minors as u32,
                 rules,
-                k: *k,
+                k: rec_info.k,
             };
             out.push(Const { name: rec, lparams, ty, kind, unsafe_: d.unsafe_ });
         }

@@ -125,7 +125,7 @@ impl<'a> Fixture<'a> {
                 17..=23 => {
                     let mut d = Decl {
                         name: b.n[f.index()],
-                        params: f.names(&b),
+                        params: crate::expr_ast::UniverseArgs::new(f.names(&b)),
                         ty: b.e[f.index()],
                         kind: Kind::Axiom,
                         unsafe_: f.flag(),
@@ -139,11 +139,11 @@ impl<'a> Fixture<'a> {
                             hints: Hints::Opaque,
                         },
                         19 => Kind::Opaque,
-                        20 => Kind::Quot(f.text().into()),
+                        20 => Kind::Quot(Box::new(f.text().into())),
                         21 => {
                             let params = f.index();
                             let indices = f.index();
-                            Kind::Inductive {
+                            Kind::Inductive(Box::new(crate::env::InductiveKind {
                                 params,
                                 indices,
                                 ctors: f.names(&b),
@@ -155,14 +155,14 @@ impl<'a> Fixture<'a> {
                                     &b.reference.input.t, d.ty, params + indices,
                                 ),
                                 index: 0,
-                            }
+                            }))
                         }
                         22 => Kind::Constructor {
                             induct: b.n[f.index()],
-                            params: f.index(),
-                            fields: f.index(),
+                            params: f.index() as u32,
+                            fields: f.index() as u32,
                         },
-                        23 => Kind::Recursor {
+                        23 => Kind::Recursor(Box::new(crate::env::RecursorKind {
                             params: f.index(),
                             indices: f.index(),
                             motives: f.index(),
@@ -176,7 +176,7 @@ impl<'a> Fixture<'a> {
                                 .collect(),
                             k: f.flag(),
                             induct: 0,
-                        },
+                        })),
                         _ => unreachable!(),
                     };
                     b.insert(d);
@@ -215,31 +215,11 @@ fn assert_decl_eq(actual: &Decl, expected: &Decl) {
                 _ => panic!("definition hints differ: {actual:?} != {expected:?}"),
             }
         }
-        (
-            Kind::Inductive {
-                params: ap,
-                indices: ai,
-                ctors: ac,
-                recursive: ar,
-                reflexive: af,
-                nested: an,
-                all: aa,
-                result: _,
-                index: _,
-            },
-            Kind::Inductive {
-                params: bp,
-                indices: bi,
-                ctors: bc,
-                recursive: br,
-                reflexive: bf,
-                nested: bn,
-                all: ba,
-                result: _,
-                index: _,
-            },
-        ) => {
-            assert_eq!((ap, ai, ac, ar, af, an, aa), (bp, bi, bc, br, bf, bn, ba));
+        (Kind::Inductive(a), Kind::Inductive(b)) => {
+            assert_eq!(
+                (&a.params, &a.indices, &a.ctors, &a.recursive, &a.reflexive, &a.nested, &a.all),
+                (&b.params, &b.indices, &b.ctors, &b.recursive, &b.reflexive, &b.nested, &b.all)
+            );
         }
         (
             Kind::Constructor {
@@ -255,29 +235,13 @@ fn assert_decl_eq(actual: &Decl, expected: &Decl) {
         ) => {
             assert_eq!((ai, ap, af), (bi, bp, bf));
         }
-        (
-            Kind::Recursor {
-                params: ap,
-                indices: ai,
-                motives: am,
-                minors: an,
-                rules: ars,
-                k: ak,
-                induct: ab,
-            },
-            Kind::Recursor {
-                params: bp,
-                indices: bi,
-                motives: bm,
-                minors: bn,
-                rules: brs,
-                k: bk,
-                induct: bb,
-            },
-        ) => {
-            assert_eq!((ap, ai, am, an, ak, ab), (bp, bi, bm, bn, bk, bb));
-            assert_eq!(ars.len(), brs.len());
-            for (a, b) in ars.iter().zip(brs) {
+        (Kind::Recursor(a), Kind::Recursor(b)) => {
+            assert_eq!(
+                (&a.params, &a.indices, &a.motives, &a.minors, &a.k, &a.induct),
+                (&b.params, &b.indices, &b.motives, &b.minors, &b.k, &b.induct)
+            );
+            assert_eq!(a.rules.len(), b.rules.len());
+            for (a, b) in a.rules.iter().zip(&b.rules) {
                 assert_eq!((a.ctor, a.nfields, a.rhs), (b.ctor, b.nfields, b.rhs));
             }
         }

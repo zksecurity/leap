@@ -181,7 +181,7 @@ impl Signature {
         input.valid_expr(self.ty)?;
         Ok(Decl {
             name: self.name,
-            params: self.params,
+            params: crate::expr_ast::UniverseArgs::new(self.params),
             ty: self.ty,
             kind,
             unsafe_,
@@ -296,7 +296,7 @@ impl Input {
             }
             Declaration::Quotient { signature, kind } => {
                 let kind = kind.as_str();
-                let d = signature.into_decl(self, Kind::Quot(kind.into()), false, false)?;
+                let d = signature.into_decl(self, Kind::Quot(Box::new(kind.into())), false, false)?;
                 let result = crate::quotient::declare(self, d, kind);
                 self.finish_package(result)
             }

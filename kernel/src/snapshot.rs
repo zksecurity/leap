@@ -5,7 +5,7 @@
 //! stores fresh. Snapshots are trusted local state, not an untrusted input format.
 use crate::{
     arena::{Arena, Interner},
-    env::{Decl, Environment, Hints, Identity, Kind, NameKey, Rule},
+    env::{Decl, Environment, Hints, Identity, InductiveKind, Kind, NameKey, RecursorKind, Rule},
     flat::{self, Data, Image, *},
     parse::{
         Input,
@@ -514,7 +514,7 @@ fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
             },
         },
         2 => Kind::Opaque,
-        3 => Kind::Inductive {
+        3 => Kind::Inductive(Box::new(crate::env::InductiveKind {
             params: p[0] as usize,
             indices: p[1] as usize,
             recursive: p[2] != 0,
@@ -524,11 +524,11 @@ fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
             all: words(image, p[5], p[6]).to_vec(),
             result: p[9],
             index: p[10],
-        },
+        })),
         4 => Kind::Constructor {
             induct: p[0],
-            params: p[1] as usize,
-            fields: p[2] as usize,
+            params: p[1],
+            fields: p[2],
         },
         5 => {
             let mut rules = Vec::with_capacity(p[7] as usize);
@@ -545,7 +545,7 @@ fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
                     rhs: rule[2],
                 });
             }
-            Kind::Recursor {
+            Kind::Recursor(Box::new(crate::env::RecursorKind {
                 params: p[0] as usize,
                 indices: p[1] as usize,
                 motives: p[2] as usize,
@@ -553,12 +553,12 @@ fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
                 k: p[4] != 0,
                 induct: p[5],
                 rules,
-            }
+            }))
         }
-        6 => Kind::Quot(
+        6 => Kind::Quot(Box::new(
             String::from_utf8(bytes(image, p[0], p[1], p[2]).to_vec())
                 .expect("base quotient UTF-8"),
-        ),
+        )),
         _ => panic!("invalid base declaration tag"),
     };
     let prefix = match r[4] { 0 | 2 => 0, 1 | 4 | 6 => 3, 3 => 11, 5 => 8, _ => unreachable!() };
@@ -566,18 +566,18 @@ fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
     let identity = match identity[0] {
         0 => None,
         1 | 2 => Some(Arc::new(Identity::Body { value: identity[1], theorem: identity[0] == 2 })),
-        5 => Some(Arc::new(Identity::Theorem {
-            fingerprint: identity[1..5].iter().fold(0u128, |f, &w| f << 32 | w as u128),
-        })),
-        3 => Some(Arc::new(Identity::Inductive {
+        5 => Some(Arc::new(Identity::theorem(
+            identity[1..5].iter().fold(0u128, |f, &w| f << 32 | w as u128),
+        ))),
+        3 => Some(Arc::new(Identity::Inductive(Box::new(crate::env::InductiveIdentity {
             params: identity[1] as usize, indices: identity[2] as usize,
             nested: identity[3] as usize, recursive: identity[4] != 0, reflexive: identity[5] != 0,
             ctors: words(image, identity[6], identity[7]).to_vec(),
             all: words(image, identity[8], identity[9]).to_vec(),
             unsafe_: identity[10] != 0,
-        })),
+        })))),
         4 => Some(Arc::new(Identity::Constructor {
-            induct: identity[1], params: identity[2] as usize, fields: identity[3] as usize, unsafe_: identity[4] != 0,
+            induct: identity[1], params: identity[2], fields: identity[3], unsafe_: identity[4] != 0,
         })),
         _ => panic!("invalid declaration identity tag"),
     };
@@ -586,7 +586,7 @@ fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
         r[0],
         Arc::new(Decl {
             name: r[0],
-            params: words(image, r[1], r[2]).to_vec(),
+            params: crate::expr_ast::UniverseArgs::from_slice(words(image, r[1], r[2])),
             ty: r[3],
             kind,
             unsafe_: r[5] & 1 != 0,
@@ -671,33 +671,23 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
             };
             (1, vec![*value, tag, height])
         }
-        Kind::Inductive {
-            params,
-            indices,
-            ctors,
-            recursive,
-            reflexive,
-            nested,
-            all,
-            result,
-            index,
-        } => {
-            let (cs, ncs) = pool.words(ctors);
-            let (all, nall) = pool.words(all);
+        Kind::Inductive(ind) => {
+            let (cs, ncs) = pool.words(&ind.ctors);
+            let (all, nall) = pool.words(&ind.all);
             (
                 3,
                 vec![
-                    narrow(*params),
-                    narrow(*indices),
-                    *recursive as u32,
+                    narrow(ind.params),
+                    narrow(ind.indices),
+                    ind.recursive as u32,
                     cs,
                     ncs,
                     all,
                     nall,
-                    *reflexive as u32,
-                    narrow(*nested),
-                    *result,
-                    *index,
+                    ind.reflexive as u32,
+                    narrow(ind.nested),
+                    ind.result,
+                    ind.index,
                 ],
             )
         }
@@ -705,18 +695,10 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
             induct,
             params,
             fields,
-        } => (4, vec![*induct, narrow(*params), narrow(*fields)]),
-        Kind::Recursor {
-            params,
-            indices,
-            motives,
-            minors,
-            rules,
-            k,
-            induct,
-        } => {
+        } => (4, vec![*induct, *params, *fields]),
+        Kind::Recursor(rec) => {
             let offset = pool.words_pos();
-            for rule in rules {
+            for rule in &rec.rules {
                 pool.words
                     .extend_from_slice(&[rule.ctor, narrow(rule.nfields), rule.rhs]);
             }
@@ -724,14 +706,14 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
             (
                 5,
                 vec![
-                    narrow(*params),
-                    narrow(*indices),
-                    narrow(*motives),
-                    narrow(*minors),
-                    *k as u32,
-                    *induct,
+                    narrow(rec.params),
+                    narrow(rec.indices),
+                    narrow(rec.motives),
+                    narrow(rec.minors),
+                    rec.k as u32,
+                    rec.induct,
                     offset,
-                    narrow(rules.len()),
+                    narrow(rec.rules.len()),
                 ],
             )
         }
@@ -740,17 +722,20 @@ fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
     match d.identity.as_deref() {
         None => payload.push(0),
         Some(Identity::Body { value, theorem }) => payload.extend_from_slice(&[if *theorem { 2 } else { 1 }, *value]),
-        Some(Identity::Theorem { fingerprint }) => payload.extend_from_slice(&[
-            5, (fingerprint >> 96) as u32, (fingerprint >> 64) as u32, (fingerprint >> 32) as u32, *fingerprint as u32,
-        ]),
-        Some(Identity::Inductive { params, indices, ctors, all, nested, recursive, reflexive, unsafe_ }) => {
-            let (cs, ncs) = pool.words(ctors);
-            let (all, nall) = pool.words(all);
-            payload.extend_from_slice(&[3, narrow(*params), narrow(*indices), narrow(*nested),
-                *recursive as u32, *reflexive as u32, cs, ncs, all, nall, *unsafe_ as u32]);
+        Some(Identity::Theorem { fingerprint }) => {
+            let fp = Identity::fingerprint_u128(*fingerprint);
+            payload.extend_from_slice(&[
+                5, (fp >> 96) as u32, (fp >> 64) as u32, (fp >> 32) as u32, fp as u32,
+            ]);
+        }
+        Some(Identity::Inductive(ind)) => {
+            let (cs, ncs) = pool.words(&ind.ctors);
+            let (all, nall) = pool.words(&ind.all);
+            payload.extend_from_slice(&[3, narrow(ind.params), narrow(ind.indices), narrow(ind.nested),
+                ind.recursive as u32, ind.reflexive as u32, cs, ncs, all, nall, ind.unsafe_ as u32]);
         }
         Some(Identity::Constructor { induct, params, fields, unsafe_ }) =>
-            payload.extend_from_slice(&[4, *induct, narrow(*params), narrow(*fields), *unsafe_ as u32]),
+            payload.extend_from_slice(&[4, *induct, *params, *fields, *unsafe_ as u32]),
     }
     let (payload, n) = pool.words(&payload);
     [
@@ -1416,7 +1401,7 @@ mod tests {
                 value: sort,
                 hints: Hints::Regular(17),
             },
-            Kind::Inductive {
+            Kind::Inductive(Box::new(InductiveKind {
                 params: 2,
                 indices: 3,
                 ctors: vec![prefix],
@@ -1426,13 +1411,13 @@ mod tests {
                 all: vec![prefix],
                 result: 1,
                 index: 0,
-            },
+            })),
             Kind::Constructor {
                 induct: prefix,
                 params: 2,
                 fields: 4,
             },
-            Kind::Recursor {
+            Kind::Recursor(Box::new(RecursorKind {
                 params: 1,
                 indices: 2,
                 motives: 3,
@@ -1444,8 +1429,8 @@ mod tests {
                 }],
                 k: true,
                 induct: prefix,
-            },
-            Kind::Quot("lift".into()),
+            })),
+            Kind::Quot(Box::new("lift".into())),
         ];
         for (i, kind) in kinds.into_iter().enumerate() {
             let name = input.env.name(&format!("decl{i}"));
@@ -1453,7 +1438,7 @@ mod tests {
                 .env
                 .insert(Decl {
                     name,
-                    params: vec![prefix],
+                    params: crate::term::universe_args(&[prefix]),
                     ty: sort,
                     kind,
                     unsafe_: i % 2 == 0,
@@ -1793,9 +1778,9 @@ mod tests {
                 .env
                 .insert(Decl {
                     name: rec_name,
-                    params: vec![p, s_name],
+                    params: crate::term::universe_args(&[p, s_name]),
                     ty: sort,
-                    kind: Kind::Recursor {
+                    kind: Kind::Recursor(Box::new(RecursorKind {
                         params: 1,
                         indices: 0,
                         motives: 1,
@@ -1803,7 +1788,7 @@ mod tests {
                         rules: vec![Rule { ctor: s_name, nfields: 2, rhs: c_empty }],
                         k: false,
                         induct: p,
-                    },
+                    })),
                     unsafe_: false,
                     partial: true,
                     identity: Some(Arc::new(Identity::Body { value: c_args, theorem: true })),

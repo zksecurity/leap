@@ -197,7 +197,7 @@ fn constant(
     let name = env.name(name);
     env.insert(Decl {
         name,
-        params: vec![],
+        params: crate::expr_ast::UniverseArgs::new(Vec::new()),
         ty,
         kind: Kind::Axiom,
         unsafe_: false,

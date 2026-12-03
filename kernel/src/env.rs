@@ -17,6 +17,30 @@ pub enum Hints {
     Regular(u32),
 }
 #[derive(Clone, Debug)]
+pub struct InductiveKind {
+    pub params: usize,
+    pub indices: usize,
+    pub ctors: Vec<Name>,
+    pub recursive: bool,
+    pub reflexive: bool,
+    pub nested: usize,
+    pub all: Vec<Name>,
+    /// The level of the former's result sort, as its block's former check found it.
+    pub result: Level,
+    /// The level of the former's index sorts (their maximum, `0` without indices), as its block's former check found it.
+    pub index: Level,
+}
+#[derive(Clone, Debug)]
+pub struct RecursorKind {
+    pub params: usize,
+    pub indices: usize,
+    pub motives: usize,
+    pub minors: usize,
+    pub rules: Vec<Rule>,
+    pub k: bool,
+    pub induct: Name,
+}
+#[derive(Clone, Debug)]
 pub enum Kind {
     Axiom,
     Definition {
@@ -24,67 +48,59 @@ pub enum Kind {
         hints: Hints,
     },
     Opaque,
-    Inductive {
-        params: usize,
-        indices: usize,
-        ctors: Vec<Name>,
-        recursive: bool,
-        reflexive: bool,
-        nested: usize,
-        all: Vec<Name>,
-        /// The level of the former's result sort, as its block's former check found it.
-        result: Level,
-        /// The level of the former's index sorts (their maximum, `0` without indices), as its block's former check found it.
-        index: Level,
-    },
+    Inductive(Box<InductiveKind>),
     Constructor {
         induct: Name,
-        params: usize,
-        fields: usize,
+        params: u32,
+        fields: u32,
     },
-    Recursor {
-        params: usize,
-        indices: usize,
-        motives: usize,
-        minors: usize,
-        rules: Vec<Rule>,
-        k: bool,
-        induct: Name,
-    },
-    Quot(String),
+    Recursor(Box<RecursorKind>),
+    Quot(Box<String>),
 }
 /// Source data erased or normalized by the evaluator, retained for exact redeclaration checks.
+#[derive(Clone, Debug)]
+pub(crate) struct InductiveIdentity {
+    pub(crate) params: usize,
+    pub(crate) indices: usize,
+    pub(crate) ctors: Vec<Name>,
+    pub(crate) all: Vec<Name>,
+    pub(crate) nested: usize,
+    pub(crate) recursive: bool,
+    pub(crate) reflexive: bool,
+    pub(crate) unsafe_: bool,
+}
 #[derive(Clone, Debug)]
 pub(crate) enum Identity {
     Body {
         value: Expr,
         theorem: bool,
     },
-    /// A theorem's structural value fingerprint.
+    /// A theorem's structural value fingerprint (`[lo, hi]` for 8-byte alignment).
     Theorem {
-        fingerprint: u128,
+        fingerprint: [u64; 2],
     },
-    Inductive {
-        params: usize,
-        indices: usize,
-        ctors: Vec<Name>,
-        all: Vec<Name>,
-        nested: usize,
-        recursive: bool,
-        reflexive: bool,
-        unsafe_: bool,
-    },
+    Inductive(Box<InductiveIdentity>),
     Constructor {
         induct: Name,
-        params: usize,
-        fields: usize,
+        params: u32,
+        fields: u32,
         unsafe_: bool,
     },
+}
+impl Identity {
+    #[inline]
+    pub(crate) fn theorem(fingerprint: u128) -> Self {
+        Self::Theorem { fingerprint: [fingerprint as u64, (fingerprint >> 64) as u64] }
+    }
+    #[inline]
+    pub(crate) fn fingerprint_u128(words: [u64; 2]) -> u128 {
+        u128::from(words[0]) | (u128::from(words[1]) << 64)
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Decl {
     pub name: Name,
-    pub params: Vec<Name>,
+    pub params: crate::expr_ast::UniverseArgs,
     pub ty: Expr,
     pub kind: Kind,
     pub unsafe_: bool,
@@ -203,10 +219,10 @@ fn classify_decl_meta(kind: &Kind) -> (u8, u8, u32) {
             Hints::Opaque => (1, 1, 0),
             Hints::Regular(h) => (1, 1 | (1 << 2), h),
         },
-        Kind::Recursor { .. } => (2, 1, 0),
+        Kind::Recursor(_) => (2, 1, 0),
         Kind::Constructor { .. } => (3, 1, 0),
-        Kind::Inductive { indices, ctors, recursive, .. } => {
-            if *indices == 0 && !*recursive && ctors.len() == 1 {
+        Kind::Inductive(ind) => {
+            if ind.indices == 0 && !ind.recursive && ind.ctors.len() == 1 {
                 (4, 1 | 2, 0)
             } else {
                 (4, 1, 0)
@@ -596,10 +612,10 @@ impl Environment {
             }
             val
         };
-        let Kind::Inductive { all, nested, .. } = &self.decls.get(family)?.kind else {
+        let Kind::Inductive(ind) = &self.decls.get(family)?.kind else {
             return None;
         };
-        (slot == 0 || (all.first() == Some(family) && slot <= *nested)).then_some(*family)
+        (slot == 0 || (ind.all.first() == Some(family) && slot <= ind.nested)).then_some(*family)
     }
     /// Whether a fresh declaration cannot have name `n`: a declaration has it, or it is a generated recursor name
     /// of an installed block ([`Environment::recursor_family`]).
@@ -798,7 +814,7 @@ mod tests {
         let error = env
             .insert(Decl {
                 name: 0,
-                params: Vec::new(),
+                params: crate::expr_ast::UniverseArgs::new(Vec::new()),
                 ty: 0,
                 kind: Kind::Axiom,
                 unsafe_: false,
@@ -814,7 +830,7 @@ mod tests {
         let first = env.name("first");
         env.insert(Decl {
             name: first,
-            params: Vec::new(),
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: 0,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -828,7 +844,7 @@ mod tests {
         let second = env.name("second");
         env.insert(Decl {
             name: second,
-            params: Vec::new(),
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: 0,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -847,7 +863,7 @@ mod tests {
         let third = env.name("third");
         env.insert(Decl {
             name: third,
-            params: Vec::new(),
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: 0,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -962,7 +978,7 @@ mod tests {
     fn a_checking_snapshot_keeps_its_tables_across_writes_of_its_environment() {
         let mut env = Environment::new();
         let (a, b) = (env.name("A"), env.name("B"));
-        let axiom = |name| Decl { name, params: vec![], ty: 0, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None };
+        let axiom = |name| Decl { name, params: crate::expr_ast::UniverseArgs::new(Vec::new()), ty: 0, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None };
         env.insert(axiom(a)).unwrap();
         let (snapshot, lease) = env.snapshot_for_checking();
         env.insert(axiom(b)).unwrap();
@@ -983,7 +999,7 @@ mod tests {
         let b = env.name("B");
         env.insert(Decl {
             name: a,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: 0,
             kind: Kind::Axiom,
             unsafe_: false,
@@ -1003,7 +1019,7 @@ mod tests {
         snap2
             .insert(Decl {
                 name: b,
-                params: vec![],
+                params: crate::expr_ast::UniverseArgs::new(Vec::new()),
                 ty: 0,
                 kind: Kind::Axiom,
                 unsafe_: false,
@@ -1019,7 +1035,7 @@ mod tests {
         let cp = env.begin_transaction().unwrap();
         let replaced = Arc::new(Decl {
             name: a,
-            params: vec![],
+            params: crate::expr_ast::UniverseArgs::new(Vec::new()),
             ty: 0,
             kind: Kind::Opaque,
             unsafe_: true,
@@ -1048,6 +1064,12 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(env.names()[first as usize], env.names()[second as usize]);
         assert_eq!(env.name_map()[&env.names()[second as usize]], first);
+    }
+    #[test]
+    fn decl_and_identity_layouts_stay_compact() {
+        assert!(std::mem::size_of::<Kind>() <= 16, "Kind={}", std::mem::size_of::<Kind>());
+        assert!(std::mem::size_of::<Decl>() <= 48, "Decl={}", std::mem::size_of::<Decl>());
+        assert!(std::mem::size_of::<Identity>() <= 24, "Identity={}", std::mem::size_of::<Identity>());
     }
 }
 

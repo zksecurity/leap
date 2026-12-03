@@ -98,7 +98,7 @@ impl Equal {
         true
     }
     fn signature(&mut self, input: &Input, new: &Signature, old: &Decl) -> bool {
-        new.name == old.name && new.params == old.params && self.expr(&input.t, new.ty, old.ty)
+        new.name == old.name && new.params.as_slice() == old.params.as_slice() && self.expr(&input.t, new.ty, old.ty)
     }
 }
 
@@ -406,7 +406,8 @@ impl Input {
                                 theorem: true,
                             }) => eq.expr(&self.t, *value, *old_value),
                             Some(Identity::Theorem { fingerprint }) => {
-                                Fingerprints::default().expr(self, *value).is_ok_and(|f| f == *fingerprint)
+                                let fp = Identity::fingerprint_u128(*fingerprint);
+                                Fingerprints::default().expr(self, *value).is_ok_and(|f| f == fp)
                             }
                             _ => false,
                         }
@@ -427,7 +428,7 @@ impl Input {
                     !old.unsafe_
                         && !old.partial
                         && match &old.kind {
-                            Kind::Quot(old_kind) => old_kind == kind.as_str(),
+                            Kind::Quot(old_kind) => old_kind.as_str() == kind.as_str(),
                             _ => false,
                         }
                 }
@@ -517,22 +518,15 @@ impl Input {
         if !eq.signature(self, &i.signature, old) || old.partial {
             return Err("conflicting duplicate inductive signature".into());
         }
-        let Some(Identity::Inductive {
-            params,
-            indices,
-            ctors,
-            all,
-            unsafe_,
-            ..
-        }) = old.identity.as_deref()
-        else {
+        let Some(Identity::Inductive(ind)) = old.identity.as_deref() else {
             return Err("conflicting duplicate inductive kind".into());
         };
+        let (params, indices, ctors, all, unsafe_) = (ind.params, ind.indices, &ind.ctors, &ind.all, ind.unsafe_);
         // Identical signatures and block structure determine the computed metadata.
-        if *params != block_params as usize
-            || *indices != i.indices as usize
+        if params != block_params as usize
+            || indices != i.indices as usize
             || all != names
-            || *unsafe_ != i.unsafe_
+            || unsafe_ != i.unsafe_
             || ctors.len() != i.constructors.len()
         {
             return Err("conflicting duplicate inductive metadata".into());
@@ -577,8 +571,8 @@ impl Input {
             },
         };
         if induct != parent
-            || params != block_params as usize
-            || fields != c.fields as usize
+            || params != block_params
+            || fields != c.fields
             || unsafe_ != c.unsafe_
         {
             return Err("conflicting duplicate constructor metadata".into());

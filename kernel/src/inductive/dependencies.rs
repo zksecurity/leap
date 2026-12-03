@@ -74,10 +74,10 @@ impl DependencyWalk<'_> {
 
     fn recursor_syntax(&mut self, d: &Decl) {
         self.terms_todo.push(d.ty);
-        if let Kind::Recursor { rules, .. } = &d.kind {
+        if let Kind::Recursor(rec) = &d.kind {
             let mut i = 0;
-            while i < rules.len() {
-                self.terms_todo.push(rules[i].rhs);
+            while i < rec.rules.len() {
+                self.terms_todo.push(rec.rules[i].rhs);
                 i += 1;
             }
         }
@@ -87,17 +87,17 @@ impl DependencyWalk<'_> {
         self.terms_todo.push(d.ty);
         match &d.kind {
             Kind::Definition { value, .. } => self.terms_todo.push(*value),
-            Kind::Inductive { ctors, all, .. } => {
-                self.names.extend_from_slice(ctors);
-                self.names.extend_from_slice(all);
+            Kind::Inductive(ind) => {
+                self.names.extend_from_slice(&ind.ctors);
+                self.names.extend_from_slice(&ind.all);
             }
             Kind::Constructor { induct, .. } => self.names.push(*induct),
-            Kind::Recursor { induct, rules, .. } => {
-                self.names.push(*induct);
+            Kind::Recursor(rec) => {
+                self.names.push(rec.induct);
                 let mut i = 0;
-                while i < rules.len() {
-                    self.names.push(rules[i].ctor);
-                    self.terms_todo.push(rules[i].rhs);
+                while i < rec.rules.len() {
+                    self.names.push(rec.rules[i].ctor);
+                    self.terms_todo.push(rec.rules[i].rhs);
                     i += 1;
                 }
             }

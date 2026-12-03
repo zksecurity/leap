@@ -88,18 +88,12 @@ pub fn validate(t: &mut Terms, env: &Environment, context: &crate::synthetic::Co
     match (shape, &d.kind) {
         (
             Shape::Inductive(np, ni, expected),
-            Kind::Inductive {
-                params,
-                indices,
-                ctors,
-                all,
-                ..
-            },
+            Kind::Inductive(ind),
         ) => {
-            if *params != np
-                || *indices != ni
-                || all.as_slice() != [d.name]
-                || !ctors_match(env, ctors, expected)
+            if ind.params != np
+                || ind.indices != ni
+                || ind.all.as_slice() != [d.name]
+                || !ctors_match(env, &ind.ctors, expected)
             {
                 return Err(format!("reserved inductive package mismatch: {name}").into());
             }
@@ -112,7 +106,7 @@ pub fn validate(t: &mut Terms, env: &Environment, context: &crate::synthetic::Co
                 fields,
             },
         ) => {
-            if env.names()[*induct as usize].as_ref() != parent || *params != np || *fields != nf {
+            if env.names()[*induct as usize].as_ref() != parent || *params as usize != np || *fields as usize != nf {
                 return Err(format!("reserved constructor mismatch: {name}").into());
             }
         }
@@ -129,7 +123,7 @@ pub fn validate(t: &mut Terms, env: &Environment, context: &crate::synthetic::Co
         env,
         context,
         crate::nbe::Store::default(),
-        d.params.clone(),
+        d.params.to_vec(),
     );
     let r = check_signature(&mut ck, name, u, d.ty);
     *t = ck.into_parts().0;

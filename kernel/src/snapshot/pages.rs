@@ -57,19 +57,28 @@ impl<T: Footprint> Footprint for (T, u32) {
 impl Footprint for (u32, Arc<Decl>) {
     fn indirect_bytes(&self) -> usize {
         let d = &self.1;
-        let mut bytes = ARC_HEADER + size_of::<Decl>() + size_of_val(d.params.as_slice());
+        let mut bytes = ARC_HEADER + size_of::<Decl>();
+        if !d.params.is_empty() {
+            bytes += ARC_HEADER + size_of::<Vec<u32>>() + size_of_val(d.params.as_slice());
+        }
         bytes += match &d.kind {
-            Kind::Inductive { ctors, all, .. } => {
-                size_of_val(ctors.as_slice()) + size_of_val(all.as_slice())
+            Kind::Inductive(ind) => {
+                size_of::<crate::env::InductiveKind>()
+                    + size_of_val(ind.ctors.as_slice())
+                    + size_of_val(ind.all.as_slice())
             }
-            Kind::Recursor { rules, .. } => size_of_val(rules.as_slice()),
-            Kind::Quot(s) => s.capacity(),
+            Kind::Recursor(rec) => {
+                size_of::<crate::env::RecursorKind>() + size_of_val(rec.rules.as_slice())
+            }
+            Kind::Quot(s) => size_of::<String>() + s.capacity(),
             _ => 0,
         };
         if let Some(identity) = &d.identity {
             bytes += ARC_HEADER + size_of::<Identity>();
-            if let Identity::Inductive { ctors, all, .. } = &**identity {
-                bytes += size_of_val(ctors.as_slice()) + size_of_val(all.as_slice());
+            if let Identity::Inductive(ind) = &**identity {
+                bytes += size_of::<crate::env::InductiveIdentity>()
+                    + size_of_val(ind.ctors.as_slice())
+                    + size_of_val(ind.all.as_slice());
             }
         }
         bytes

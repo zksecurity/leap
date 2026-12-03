@@ -225,7 +225,7 @@ fn bootstrap_recursors_follow_their_copied_former() {
     for input in [&producer, &lane] {
         let former = input.env.name_map()["SampleEq._leap_copy.#1"];
         let recursor = input.env.name_map()["SampleEq._leap_copy.#1.rec"];
-        assert!(matches!(input.env.get(recursor).unwrap().kind, Kind::Recursor { induct, .. } if induct == former));
+        assert!(matches!(&input.env.get(recursor).unwrap().kind, Kind::Recursor(r) if r.induct == former));
     }
 }
 
@@ -491,7 +491,7 @@ fn committed_sections_replay_over_relocated_imports() {
     assert_eq!(consumer.committed_display_name(*claim), other_claim);
     let recursor = consumer.env.name("Witness.rec");
     assert!(
-        matches!(&consumer.env.get(recursor).unwrap().kind, Kind::Recursor { rules, .. } if rules.len() == 1)
+        matches!(&consumer.env.get(recursor).unwrap().kind, Kind::Recursor(r) if r.rules.len() == 1)
     );
     let numeric = consumer.env.name("Numeric");
     let numeric = consumer.env.num_name(numeric, (1u64 << 40).into());
@@ -1279,7 +1279,7 @@ fn declare_pinned_add(input: &mut Input) {
         if let Some(block) = v.get("inductive") {
             let make_signature = |d| {
                 let d = input.base_decl(d, Kind::Axiom).unwrap();
-                Signature {name: d.name, params: d.params, ty: d.ty}
+                Signature {name: d.name, params: d.params.to_vec(), ty: d.ty}
             };
             let mut types = block.field("types").unwrap().elements().unwrap();
             let Some(record) = types.next() else { continue };
@@ -1319,7 +1319,7 @@ fn declare_pinned_add(input: &mut Input) {
             };
             assert_eq!(definition.field("safety").unwrap().as_str().unwrap().as_ref(), "safe");
             input.declare(Declaration::Definition {
-                signature: Signature {name: d.name, params: d.params, ty: d.ty},
+                signature: Signature {name: d.name, params: d.params.to_vec(), ty: d.ty},
                 value,
                 hints,
                 safety: Safety::Safe,

@@ -531,7 +531,7 @@ impl Input {
         };
         Ok(Decl {
             name,
-            params: ps,
+            params: crate::expr_ast::UniverseArgs::new(ps),
             ty,
             kind,
             unsafe_,
@@ -1131,8 +1131,8 @@ impl Input {
             let mut kept_levels = Vec::new();
             match &d.kind {
                 Kind::Definition { value, .. } => exprs.push(*value),
-                Kind::Recursor { rules, .. } => exprs.extend(rules.iter().map(|r| r.rhs)),
-                Kind::Inductive { result, index, .. } => kept_levels.extend([*result, *index]),
+                Kind::Recursor(rec) => exprs.extend(rec.rules.iter().map(|r| r.rhs)),
+                Kind::Inductive(ind) => kept_levels.extend([ind.result, ind.index]),
                 Kind::Axiom | Kind::Opaque | Kind::Constructor { .. } | Kind::Quot(_) => {}
             }
             if let Some(Identity::Body { value, .. }) = d.identity.as_deref() {
@@ -1254,7 +1254,7 @@ impl Input {
             unreachable!("definition records have definition kinds")
         };
         clique.defs.push(MutualDefinition {
-            signature: Signature { name: d.name, params: d.params, ty: d.ty },
+            signature: Signature { name: d.name, params: d.params.to_vec(), ty: d.ty },
             value,
             hints,
         });
@@ -1339,7 +1339,7 @@ impl Input {
         if matches!(d.kind, Kind::Opaque) && d.identity.is_none() {
             let value = value.expect("opaque body");
             d.identity = Some(std::sync::Arc::new(if fingerprinted {
-                crate::env::Identity::Theorem { fingerprint: crate::declaration::fingerprint_of(self, value)? }
+                crate::env::Identity::theorem(crate::declaration::fingerprint_of(self, value)?)
             } else {
                 crate::env::Identity::Body { value, theorem }
             }));
@@ -1657,7 +1657,7 @@ impl Input {
         };
         let d = Decl {
             name,
-            params,
+            params: crate::expr_ast::UniverseArgs::new(params),
             ty,
             kind,
             unsafe_: false,
@@ -3968,7 +3968,7 @@ mod tests {
         let five = (0..5).fold(0, |l, _| input.t.succ(l));
         let ty = input.t.node(Node::Sort(five));
         let a = input.env.name("A");
-        input.env.insert(Decl { name: a, params: vec![], ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None }).unwrap();
+        input.env.insert(Decl { name: a, params: crate::expr_ast::UniverseArgs::new(Vec::new()), ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None }).unwrap();
         input.check_kept_handles(&[a], nodes);
     }
 

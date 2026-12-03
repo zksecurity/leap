@@ -324,7 +324,7 @@ fn computed_head(ck: &Checker<'_>, e: Expr) -> bool {
     match &t.nodes[f as usize] {
         Node::Proj(..) => true,
         Node::Const(n, _) => ck.en.env.decls().get(n).is_some_and(|d| match &d.kind {
-            Kind::Recursor { .. } => true,
+            Kind::Recursor(_) => true,
             Kind::Quot(k) => matches!(k.as_str(), "lift" | "ind"),
             _ => false,
         }),
@@ -497,7 +497,7 @@ fn block_header(input: &mut Input, inds: &[Ind]) -> Result<BlockHeader> {
     }
     let names = inds.iter().map(|i| i.d.name).collect();
     let np = inds[0].params;
-    let ps = inds[0].d.params.clone();
+    let ps = inds[0].d.params.to_vec();
     let levels = input.t.param_levels(&ps);
     Ok(BlockHeader {
         names,
@@ -609,8 +609,8 @@ fn check_block_closed(input: &Input, inds: &[Ind], ctors: &[Ctor], recursors: &B
     if let BlockRecords::Export(recs) = recursors {
         for r in recs {
             input.check_closed(r.d.name, r.d.ty)?;
-            if let Kind::Recursor { rules, .. } = &r.d.kind {
-                for rule in rules {
+            if let Kind::Recursor(rec) = &r.d.kind {
+                for rule in &rec.rules {
                     input.check_closed(r.d.name, rule.rhs)?;
                 }
             }
@@ -626,8 +626,8 @@ fn check_block_literals(input: &mut Input, inds: &[Ind], ctors: &[Ctor], recurso
     if let BlockRecords::Export(recs) = recursors {
         for r in recs {
             input.check_string_literals(r.d.ty)?;
-            if let Kind::Recursor { rules, .. } = &r.d.kind {
-                for rule in rules {
+            if let Kind::Recursor(rec) = &r.d.kind {
+                for rule in &rec.rules {
                     input.check_string_literals(rule.rhs)?;
                 }
             }
@@ -751,7 +751,7 @@ fn check_ind_metadata(inds: &[Ind], np: usize, ps: &[Name], names: &[Name], unsa
         if i.d.unsafe_ != unsafe_ {
             return Err("inconsistent inductive block safety".into());
         }
-        if i.params != np || i.d.params != ps || i.all != names {
+        if i.params != np || i.d.params.as_slice() != ps || i.all != names {
             return Err("inconsistent mutual inductive metadata".into());
         }
     }
@@ -771,7 +771,7 @@ fn check_ctor_params(
         if c.d.unsafe_ != unsafe_ {
             return Err("inconsistent inductive block safety".into());
         }
-        if c.d.params != ps || c.params != np {
+        if c.d.params.as_slice() != ps || c.params != np {
             return Err("inconsistent constructor parameters".into());
         }
         uniform(&input.t, &input.env, &crate::synthetic::Context::LIVE, c.d.ty, names, levels, np, 0, &mut seen)?;
@@ -825,8 +825,8 @@ fn validate_all(input: &mut Input, used: FxHashSet<Name>) -> Result<()> {
         // Resolve syntax in the restored package, after nested auxiliaries
         // have been rolled back and supplied recursors have been installed.
         input.check_dependencies(declaration.ty)?;
-        if let Kind::Recursor { rules, .. } = &declaration.kind {
-            for rule in rules {
+        if let Kind::Recursor(rec) = &declaration.kind {
+            for rule in &rec.rules {
                 input.check_dependencies(rule.rhs)?;
             }
         }
@@ -860,7 +860,7 @@ fn read_rec(input: &mut Input, r: Value<'_>) -> Result<Rec> {
             rhs: input.expr(rule.field("rhs")?)?,
         });
     }
-    let kind = Kind::Recursor {
+    let kind = Kind::Recursor(Box::new(RecursorKind {
         params: uint(r, "numParams")?,
         indices: uint(r, "numIndices")?,
         motives: uint(r, "numMotives")?,
@@ -868,7 +868,7 @@ fn read_rec(input: &mut Input, r: Value<'_>) -> Result<Rec> {
         rules,
         k: flag(r, "k")?,
         induct: 0,
-    };
+    }));
     Ok(Rec {
         d: input.base_decl(r, kind)?,
         all: input.constant_names(r.field("all")?)?,
@@ -943,17 +943,17 @@ fn generation_error(input: &Input, inds: &[Ind], ctors: &[Ctor], recnames: &[Nam
     let mut constants = Vec::new();
     for i in inds {
         if let Some(d) = input.env.decls().get(&i.d.name) {
-            constants.push(crate::declaration::Signature { name: d.name, params: d.params.clone(), ty: d.ty });
+            constants.push(crate::declaration::Signature { name: d.name, params: d.params.to_vec(), ty: d.ty });
         }
     }
     for c in ctors {
         if let Some(d) = input.env.decls().get(&c.d.name) {
-            constants.push(crate::declaration::Signature { name: d.name, params: d.params.clone(), ty: d.ty });
+            constants.push(crate::declaration::Signature { name: d.name, params: d.params.to_vec(), ty: d.ty });
         }
     }
     for name in recnames {
         if let Some(d) = input.env.decls().get(name) {
-            constants.push(crate::declaration::Signature { name: d.name, params: d.params.clone(), ty: d.ty });
+            constants.push(crate::declaration::Signature { name: d.name, params: d.params.to_vec(), ty: d.ty });
         }
     }
     error.with_provisional_constants(constants, &input.t, &input.env)
@@ -996,7 +996,7 @@ fn generate_inner(
 ) -> Result<(Vec<Decl>, bool, bool, Level, Vec<Level>)> {
     let names = inds.iter().map(|i| i.d.name).collect::<Vec<_>>();
     let np = inds[0].params;
-    let ps = inds[0].d.params.clone();
+    let ps = inds[0].d.params.to_vec();
     let levels = input.t.param_levels(&ps);
     let unsafe_ = inds[0].d.unsafe_;
     // Type formers are checked before putting any member of the group in scope.
@@ -1212,11 +1212,11 @@ fn declare_checked_inductives(
             return Err("constructor list or recursion metadata mismatch".into());
         }
         let mut d = i.d.clone();
-        d.identity = Some(std::sync::Arc::new(Identity::Inductive {
+        d.identity = Some(std::sync::Arc::new(Identity::Inductive(Box::new(crate::env::InductiveIdentity {
             params: i.params, indices: i.indices, ctors: i.ctors.clone(), all: i.all.clone(),
             nested: i.nested, recursive: i.recursive, reflexive: i.reflexive, unsafe_: i.d.unsafe_,
-        }));
-        d.kind = Kind::Inductive {
+        }))));
+        d.kind = Kind::Inductive(Box::new(crate::env::InductiveKind {
             params: inds[0].params,
             indices: i.indices,
             ctors: i.ctors.clone(),
@@ -1226,7 +1226,7 @@ fn declare_checked_inductives(
             all: names.to_vec(),
             result,
             index,
-        };
+        }));
         input.env.insert(d)?;
     }
     Ok(())
@@ -1647,9 +1647,9 @@ impl Recursors<'_> {
             minor_idx += rules.len();
             generated.push(Decl {
                 name: self.names[idx],
-                params: self.universes.to_vec(),
+                params: crate::expr_ast::UniverseArgs::from_slice(self.universes),
                 ty,
-                kind: Kind::Recursor {
+                kind: Kind::Recursor(Box::new(crate::env::RecursorKind {
                     params: inds[0].params,
                     indices: i.indices,
                     motives: inds.len(),
@@ -1657,7 +1657,7 @@ impl Recursors<'_> {
                     rules,
                     k: self.k,
                     induct: i.d.name,
-                },
+                })),
                 unsafe_: i.d.unsafe_,
                 partial: false,
                 identity: None,
@@ -1723,8 +1723,8 @@ impl Recursors<'_> {
 fn without_rules(recs: &[Decl]) -> Vec<Decl> {
     let mut out = recs.to_vec();
     for d in &mut out {
-        if let Kind::Recursor { rules, .. } = &mut d.kind {
-            rules.clear();
+        if let Kind::Recursor(rec) = &mut d.kind {
+            rec.rules.clear();
         }
     }
     out
@@ -1749,7 +1749,7 @@ fn check_recursor_rules(input: &mut Input, d: &Decl) -> Result<()> {
         &input.env,
         &crate::synthetic::Context::LIVE,
         std::mem::take(&mut input.checks),
-        d.params.clone(),
+        d.params.to_vec(),
         d.unsafe_,
     );
     let r = recursor_rules_preserve_types(&mut ck, d);
@@ -1757,17 +1757,16 @@ fn check_recursor_rules(input: &mut Input, d: &Decl) -> Result<()> {
     r
 }
 fn recursor_rules_preserve_types(ck: &mut Checker<'_>, d: &Decl) -> Result<()> {
-    let Kind::Recursor {
-        params,
-        indices,
-        motives,
-        minors,
-        rules,
-        ..
-    } = &d.kind
-    else {
+    let Kind::Recursor(rec) = &d.kind else {
         unreachable!()
     };
+    let (params, indices, motives, minors, rules) = (
+        rec.params,
+        rec.indices,
+        rec.motives,
+        rec.minors,
+        &rec.rules,
+    );
     let us = ck.en.t.param_levels(&d.params);
     ck.infer_sort(d.ty, true)?;
     let leading = params + motives + minors + indices;
@@ -1824,6 +1823,7 @@ impl RecursorApp<'_> {
         else {
             return Err("computation rule refers to non-constructor".into());
         };
+        let ctor_params = ctor_params as usize;
         if induct != self.induct || self.induct_args.len() < ctor_params {
             return Err("computation rule constructor belongs to another inductive".into());
         }
@@ -1900,10 +1900,10 @@ fn verify_recs(input: &mut Input, recs: &[Rec], generated: &[Decl], names: &[Nam
 }
 fn reject_omitted_reductions(input: &Input, recs: &[Rec], omitted: &[Name]) -> Result<()> {
     for actual in recs {
-        let Kind::Recursor { rules, .. } = &actual.d.kind else {
+        let Kind::Recursor(rec) = &actual.d.kind else {
             unreachable!()
         };
-        let rhs: Vec<Expr> = rules.iter().map(|r| r.rhs).collect();
+        let rhs: Vec<Expr> = rec.rules.iter().map(|r| r.rhs).collect();
         if has_occ_any(&input.t, &input.env, &crate::synthetic::Context::LIVE, &rhs, omitted) {
             return Err("recursor reduces to an undeclared recursor".into());
         }
@@ -1916,10 +1916,8 @@ fn declare_supplied(input: &mut Input, recs: &[Rec], generated: &[Decl]) {
     for actual in recs {
         let mut d = actual.d.clone();
         let generated = generated.iter().find(|g| g.name == d.name).unwrap();
-        if let (Kind::Recursor { induct: a, .. }, Kind::Recursor { induct: b, .. }) =
-            (&mut d.kind, &generated.kind)
-        {
-            *a = *b;
+        if let (Kind::Recursor(a), Kind::Recursor(b)) = (&mut d.kind, &generated.kind) {
+            a.induct = b.induct;
         }
         replace(input, d);
     }
@@ -1947,40 +1945,23 @@ fn verify_rec(input: &mut Input, actual: &Rec, generated: &[Decl], names: &[Name
     // The supplied terms are compared after renaming the record's own
     // universe parameters to the generated ones, so they may mention no other.
     // Under the generated names the renaming is the identity.
-    let Kind::Recursor { rules, .. } = &actual.d.kind else {
+    let Kind::Recursor(actual_rec) = &actual.d.kind else {
         unreachable!()
     };
     if actual.d.params != expected.params
         && (!params_within(&input.t, actual.d.ty, &actual.d.params)
-            || rules
+            || actual_rec
+                .rules
                 .iter()
                 .any(|r| !params_within(&input.t, r.rhs, &actual.d.params)))
     {
         return Err("recursor mentions an undeclared universe parameter".into());
     }
-    let (
-        Kind::Recursor {
-            params: ap,
-            indices: ai,
-            motives: am,
-            minors: an,
-            rules: ar,
-            k: ak,
-            ..
-        },
-        Kind::Recursor {
-            params: ep,
-            indices: ei,
-            motives: em,
-            minors: en,
-            rules: er,
-            k: ek,
-            ..
-        },
-    ) = (&actual.d.kind, &expected.kind)
-    else {
+    let (Kind::Recursor(a), Kind::Recursor(e)) = (&actual.d.kind, &expected.kind) else {
         unreachable!()
     };
+    let (ap, ai, am, an, ar, ak) = (a.params, a.indices, a.motives, a.minors, &a.rules, a.k);
+    let (ep, ei, em, en, er, ek) = (e.params, e.indices, e.motives, e.minors, &e.rules, e.k);
     if (ap, ai, am, an, ak) != (ep, ei, em, en, ek) || ar.len() != er.len() {
         return Err("recursor metadata mismatch".into());
     }
@@ -2127,7 +2108,7 @@ impl Nested {
             &input.env,
             &crate::synthetic::Context::LIVE,
             std::mem::take(&mut input.checks),
-            ps.clone(),
+            ps.to_vec(),
             unsafe_,
         );
         let params = param_locals(&mut ck, inds[0].d.ty, np);
@@ -2140,7 +2121,7 @@ impl Nested {
             locals,
             local_binders,
             levels,
-            ps,
+            ps: ps.to_vec(),
             np,
             unsafe_,
             inds: inds.to_vec(),
@@ -2214,9 +2195,10 @@ impl Nested {
             let Node::Const(container, _) = input.t.nodes[head as usize] else {
                 return Err("nested occurrence is not headed by its container".into());
             };
-            let Kind::Inductive { nested, all, .. } = &input.env.get(container)?.kind else {
+            let Kind::Inductive(ind) = &input.env.get(container)?.kind else {
                 return Err("nested mutual group is not inductive".into());
             };
+            let (nested, all) = (&ind.nested, &ind.all);
             if *nested == 0 && Self::has_own_prefix(&input.t, all, params.as_slice()) {
                 own_prefix = true;
             }
@@ -2467,7 +2449,7 @@ impl Nested {
                 if let Some(declaration) = input.env.decls().get(&original) {
                     if let Kind::Constructor { params, .. } = declaration.kind {
                         name = original;
-                        position = (params + origin.1 as usize - self.np) as u32;
+                        position = (params as usize + origin.1 as usize - self.np) as u32;
                         break;
                     }
                 }
@@ -2488,9 +2470,10 @@ impl Nested {
         let (f, args) = input.t.spine(e);
         if let Node::Const(n, us) = input.t.nodes[f as usize].clone()
             && let Some(d) = input.env.decls().get(&n).cloned()
-            && let Kind::Inductive { params, all, .. } = &d.kind
+            && let Kind::Inductive(ind) = &d.kind
         {
-            let np = *params;
+            let np = ind.params;
+            let all = &ind.all;
             let names: Vec<Name> = self.inds.iter().map(|i| i.d.name).collect();
             if args.len() >= np && has_occ_any(&input.t, &input.env, &crate::synthetic::Context::LIVE, &args[..np], &names) {
                 if args[..np].iter().any(|&a| input.t.meta[a as usize].short_bound() > 0) {
@@ -2558,12 +2541,10 @@ impl Nested {
         params: &[Expr],
     ) -> Result<Name> {
         let jd = input.env.get(j)?.clone();
-        let Kind::Inductive {
-            indices, ctors: cs, ..
-        } = &jd.kind
-        else {
+        let Kind::Inductive(ind) = &jd.kind else {
             return Err("nested mutual group is not inductive".into());
         };
+        let (indices, cs) = (ind.indices, &ind.ctors);
         let aux = self.auxiliary_name(input, j);
         let jf = input.t.constant(j, us);
         let nested = input.t.apps(jf, params);
@@ -2578,7 +2559,7 @@ impl Nested {
         self.inds.push(Ind {
             d: Decl {
                 name: aux,
-                params: self.ps.clone(),
+                params: crate::expr_ast::UniverseArgs::from_slice(&self.ps),
                 ty,
                 kind: Kind::Axiom,
                 unsafe_: self.unsafe_,
@@ -2586,7 +2567,7 @@ impl Nested {
                 identity: None,
             },
             params: self.np,
-            indices: *indices,
+            indices,
             ctors: auxctors,
             nested: 0,
             recursive: false,
@@ -2608,10 +2589,10 @@ impl Nested {
             };
             let (level, index, params) = {
                 let d = input.env.get(container)?;
-                let Kind::Inductive { result, index, .. } = &d.kind else {
+                let Kind::Inductive(ind) = &d.kind else {
                     return Err("nested mutual group is not inductive".into());
                 };
-                (*result, *index, d.params.clone())
+                (ind.result, ind.index, d.params.clone())
             };
             let level = input.t.subst_level(level, &params, us.as_slice());
             if !input.t.level_eq(level, result) {
@@ -2666,7 +2647,7 @@ impl Nested {
         }
         let d = Decl {
             name: an,
-            params: self.ps.clone(),
+            params: crate::expr_ast::UniverseArgs::from_slice(&self.ps),
             ty: cty,
             kind: Kind::Axiom,
             unsafe_: self.unsafe_,
@@ -2767,7 +2748,10 @@ impl Nested {
             .find(|(old, _)| *old == d.name)
             .map_or(d.name, |(_, new)| *new);
         let ty = self.restore_binders(input, d.ty, recmap)?;
-        let Kind::Recursor {
+        let Kind::Recursor(rec) = d.kind else {
+            unreachable!()
+        };
+        let crate::env::RecursorKind {
             params,
             indices,
             motives,
@@ -2775,10 +2759,7 @@ impl Nested {
             rules,
             k,
             induct,
-        } = d.kind
-        else {
-            unreachable!()
-        };
+        } = *rec;
         let mut newrules = Vec::new();
         for rule in rules {
             let ctor = self
@@ -2809,7 +2790,7 @@ impl Nested {
             name,
             params: d.params,
             ty,
-            kind: Kind::Recursor {
+            kind: Kind::Recursor(Box::new(crate::env::RecursorKind {
                 params,
                 indices,
                 motives,
@@ -2817,7 +2798,7 @@ impl Nested {
                 rules: newrules,
                 k,
                 induct,
-            },
+            })),
             unsafe_: d.unsafe_,
             partial: false,
             identity: None,
@@ -2848,7 +2829,7 @@ fn check_restored(input: &mut Input, d: &Decl) -> Result<()> {
         &input.env,
         &crate::synthetic::Context::LIVE,
         std::mem::take(&mut input.checks),
-        d.params.clone(),
+        d.params.to_vec(),
         d.unsafe_,
     );
     let r = restored_types(&mut ck, d);
@@ -2857,8 +2838,8 @@ fn check_restored(input: &mut Input, d: &Decl) -> Result<()> {
 }
 fn restored_types(ck: &mut Checker<'_>, d: &Decl) -> Result<()> {
     ck.infer_sort(d.ty, true)?;
-    if let Kind::Recursor { rules, .. } = &d.kind {
-        for rule in rules {
+    if let Kind::Recursor(rec) = &d.kind {
+        for rule in &rec.rules {
             ck.infer(rule.rhs, true)?;
         }
     }
@@ -2945,7 +2926,7 @@ fn install_inductive_metadata(
 ) {
     for (i, &index) in inds.iter().zip(index_levels) {
         let mut d = i.d.clone();
-        d.kind = Kind::Inductive {
+        d.kind = Kind::Inductive(Box::new(crate::env::InductiveKind {
             params: i.params,
             indices: i.indices,
             ctors: i.ctors.clone(),
@@ -2955,8 +2936,8 @@ fn install_inductive_metadata(
             nested,
             result,
             index,
-        };
-        d.identity = Some(std::sync::Arc::new(Identity::Inductive {
+        }));
+        d.identity = Some(std::sync::Arc::new(Identity::Inductive(Box::new(crate::env::InductiveIdentity {
             params: i.params,
             indices: i.indices,
             ctors: i.ctors.clone(),
@@ -2965,7 +2946,7 @@ fn install_inductive_metadata(
             reflexive,
             nested,
             unsafe_: i.d.unsafe_,
-        }));
+        }))));
         replace(input, d);
     }
 }
@@ -2980,11 +2961,11 @@ fn declare_inductives(
     let names = inds.iter().map(|i| i.d.name).collect::<Vec<_>>();
     for (i, &index) in inds.iter().zip(index_levels) {
         let mut d = i.d.clone();
-        d.identity = Some(std::sync::Arc::new(Identity::Inductive {
+        d.identity = Some(std::sync::Arc::new(Identity::Inductive(Box::new(crate::env::InductiveIdentity {
             params: i.params, indices: i.indices, ctors: i.ctors.clone(), all: i.all.clone(),
             nested: i.nested, recursive: i.recursive, reflexive: i.reflexive, unsafe_: i.d.unsafe_,
-        }));
-        d.kind = Kind::Inductive {
+        }))));
+        d.kind = Kind::Inductive(Box::new(crate::env::InductiveKind {
             params: inds[0].params,
             indices: i.indices,
             ctors: i.ctors.clone(),
@@ -2994,7 +2975,7 @@ fn declare_inductives(
             all: names.clone(),
             result,
             index,
-        };
+        }));
         input.env.insert(d)?;
     }
     Ok(())
@@ -3004,8 +2985,8 @@ fn declare_constructors(input: &mut Input, ctors: &[Ctor], np: usize) -> Result<
         let mut d = c.d.clone();
         d.kind = Kind::Constructor {
             induct: c.induct,
-            params: np,
-            fields: c.fields,
+            params: u32::try_from(np).map_err(|_| "constructor params overflow")?,
+            fields: u32::try_from(c.fields).map_err(|_| "constructor fields overflow")?,
         };
         input.env.insert(d)?;
     }
@@ -3084,8 +3065,8 @@ mod tests {
         let mut input = Input::new(NonZeroUsize::MIN);
         input.read(source.as_bytes(), None).unwrap();
         let i = input.env.name_map()["I"];
-        let Kind::Inductive { result, .. } = input.env.get(i).unwrap().kind else { panic!("I is an inductive") };
-        assert_eq!(shape(&input, result), "max u v");
+        let Kind::Inductive(ind) = &input.env.get(i).unwrap().kind else { panic!("I is an inductive") };
+        assert_eq!(shape(&input, ind.result), "max u v");
     }
 
     /// An exported inductive's installed index level is a level of the store after its record: `J.{u, v} : Sort u →
@@ -3117,8 +3098,8 @@ mod tests {
         let mut input = Input::new(NonZeroUsize::MIN);
         input.read(source.as_bytes(), None).unwrap();
         let j = input.env.name_map()["J"];
-        let Kind::Inductive { index, .. } = input.env.get(j).unwrap().kind else { panic!("J is an inductive") };
-        assert_eq!(shape(&input, index), "max (u + 1) (v + 1)");
+        let Kind::Inductive(ind) = &input.env.get(j).unwrap().kind else { panic!("J is an inductive") };
+        assert_eq!(shape(&input, ind.index), "max (u + 1) (v + 1)");
     }
 
     #[test]
@@ -3147,7 +3128,7 @@ mod tests {
         assert!(input.env.get(name).is_err());
 
         declare_checked_inductives(&mut input, &inds, &[], &[name], false, result, &[0]).unwrap();
-        assert!(matches!(input.env.get(name).unwrap().kind, Kind::Inductive { result: stored, .. } if stored == result));
+        assert!(matches!(&input.env.get(name).unwrap().kind, Kind::Inductive(ind) if ind.result == result));
     }
 
     #[test]
@@ -3234,10 +3215,10 @@ mod tests {
             assert!(input.env.get(input.env.name_map()[name]).unwrap().unsafe_);
         }
         let rec = input.env.name_map()["Negative.rec"];
-        let Kind::Recursor { rules, .. } = &input.env.get(rec).unwrap().kind else {
+        let Kind::Recursor(rec_info) = &input.env.get(rec).unwrap().kind else {
             panic!("expected a generated recursor");
         };
-        assert!(has_occ(&input.t, &input.env, &crate::synthetic::Context::LIVE, rules[0].rhs, &[rec]));
+        assert!(has_occ(&input.t, &input.env, &crate::synthetic::Context::LIVE, rec_info.rules[0].rhs, &[rec]));
     }
 
     #[test]
@@ -3322,7 +3303,7 @@ mod tests {
         for name in ["GoalUnsafe.rec_1", "GoalUnsafe.rec_2", "GoalUnsafe.rec_3"] {
             let decl = input.env.get(input.env.name_map()[name]).unwrap();
             assert!(decl.unsafe_);
-            assert!(matches!(decl.kind, Kind::Recursor { .. }));
+            assert!(matches!(decl.kind, Kind::Recursor(_)));
         }
     }
 
@@ -3423,7 +3404,7 @@ mod tests {
         assert_eq!(names, ["N", "N.z", "N.s", "N.rec"]);
         for constant in constants {
             let installed = input.env.decls().get(&constant.name).unwrap();
-            assert_eq!(constant.params, installed.params);
+            assert_eq!(constant.params.as_slice(), installed.params.as_slice());
             assert_eq!(constant.ty, installed.ty);
         }
         assert_eq!(constants[3].params.len(), 1);
@@ -3442,10 +3423,10 @@ mod tests {
         let u = input.t.level(Univ::Param(d.params[0]));
         let sort_u = input.t.node(Node::Sort(u));
         let large = input.t.level(Univ::Succ(u));
-        let Kind::Recursor { rules, .. } = &mut d.kind else {
+        let Kind::Recursor(rec_info) = &mut d.kind else {
             panic!("recursor expected");
         };
-        let rule = rules.iter_mut().find(|r| r.ctor == s).unwrap();
+        let rule = rec_info.rules.iter_mut().find(|r| r.ctor == s).unwrap();
         // The rule `fun motive hz hs n => hs n ih` becomes
         // `fun motive hz hs n => (fun (x : R) => x) (hs n ih)`, where
         // `R := N.rec (fun _ => Sort u) (motive (N.s n)) (fun _ ih => ih) N.z`
@@ -3890,7 +3871,7 @@ mod tests {
                 let mut ind = Ind {
                     d: Decl {
                         name: nm,
-                        params: vec![],
+                        params: crate::expr_ast::UniverseArgs::new(Vec::new()),
                         ty: prop,
                         kind: Kind::Axiom,
                         unsafe_: false,
@@ -3957,13 +3938,13 @@ mod tests {
                 }],
             })).unwrap();
             let mut container = input.env.get(c).unwrap().clone();
-            let Kind::Inductive { index, .. } = &mut container.kind else {
+            let Kind::Inductive(ind) = &mut container.kind else {
                 panic!("inductive expected");
             };
             let expected = input.t.succ(ul);
-            assert!(input.t.level_eq(*index, expected));
+            assert!(input.t.level_eq(ind.index, expected));
             if corrupt {
-                *index = ul;
+                ind.index = ul;
                 replace(&mut input, container);
             }
             let one = input.t.succ(0);
@@ -3993,10 +3974,10 @@ mod tests {
                 assert!(error.contains("nested container's index level differs from its auxiliary's"), "{error}");
             } else {
                 checked.unwrap();
-                let Kind::Inductive { index, .. } = input.env.get(t).unwrap().kind else {
+                let Kind::Inductive(ind) = &input.env.get(t).unwrap().kind else {
                     panic!("inductive expected");
                 };
-                assert!(input.t.level_eq(index, 0));
+                assert!(input.t.level_eq(ind.index, 0));
             }
         }
     }
@@ -4065,7 +4046,7 @@ mod tests {
         };
         let big = input.t.node(Node::Pi(ty, tc));
         let original = |ty| Ctor {
-            d: Decl { name: node_name, params: vec![], ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None },
+            d: Decl { name: node_name, params: crate::expr_ast::UniverseArgs::new(Vec::new()), ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None },
             induct: tree,
             index: 0,
             params: 0,
@@ -4144,8 +4125,8 @@ mod tests {
         };
         input.declare(Declaration::Inductive(block)).unwrap();
         input.flush().unwrap();
-        match input.env.get(t).unwrap().kind {
-            Kind::Inductive { nested, .. } => nested,
+        match &input.env.get(t).unwrap().kind {
+            Kind::Inductive(ind) => ind.nested,
             _ => panic!("not inductive"),
         }
     }
@@ -4286,8 +4267,8 @@ mod group_order_tests {
             self.input.declare(Declaration::Inductive(block))?;
             self.input.flush()?;
             let n = self.input.env.str_name(0, name);
-            match self.input.env.get(n)?.kind {
-                Kind::Inductive { nested, .. } => Ok(nested),
+            match &self.input.env.get(n)?.kind {
+                Kind::Inductive(ind) => Ok(ind.nested),
                 _ => Err("not inductive".into()),
             }
         }

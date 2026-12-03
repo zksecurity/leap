@@ -10,7 +10,7 @@ pub fn add(input: &mut Input, v: Value<'_>) -> Result<()> {
     exactly(v, &["name", "levelParams", "type", "kind"])?;
     let kind = v.field("kind")?.as_str()?;
     let kind = &*kind;
-    let d = input.base_decl(v, Kind::Quot(kind.into()))?;
+    let d = input.base_decl(v, Kind::Quot(Box::new(kind.into())))?;
     declare(input, d, kind)
 }
 /// Declare quotient primitive `d` of kind `kind`. An import root's input reads the primitive's name and its
@@ -47,30 +47,26 @@ pub(crate) fn declare(input: &mut Input, d: Decl, kind: &str) -> Result<()> {
     // each declared as that primitive and not as any other constant.
     if kind != "type" {
         let quotient = input.get_dependency(quot)?;
-        if !matches!(&quotient.kind, Kind::Quot(k) if k == "type") || quotient.unsafe_ || quotient.partial {
+        if !matches!(&quotient.kind, Kind::Quot(k) if k.as_str() == "type") || quotient.unsafe_ || quotient.partial {
             return Err("quotient package requires the primitive Quot type".into());
         }
     }
     if matches!(kind, "lift" | "ind") {
         let constructor = input.get_dependency(mk)?;
-        if !matches!(&constructor.kind, Kind::Quot(k) if k == "ctor") || constructor.unsafe_ || constructor.partial {
+        if !matches!(&constructor.kind, Kind::Quot(k) if k.as_str() == "ctor") || constructor.unsafe_ || constructor.partial {
             return Err("quotient eliminators require the primitive Quot.mk constructor".into());
         }
     }
     let eq = prerequisite(input, "Eq");
     input.check_dependency_visibility(eq)?;
     let eq_info = input.env.get(eq)?;
-    let Kind::Inductive {
-        ctors,
-        params: 2,
-        indices: 1,
-        all,
-        nested,
-        ..
-    } = &eq_info.kind
-    else {
+    let Kind::Inductive(eq_ind) = &eq_info.kind else {
         return Err("quotient package requires the primitive Eq inductive".into());
     };
+    if eq_ind.params != 2 || eq_ind.indices != 1 {
+        return Err("quotient package requires the primitive Eq inductive".into());
+    }
+    let (ctors, all, nested) = (&eq_ind.ctors, &eq_ind.all, &eq_ind.nested);
     // `Eq` alone in its block, not nested, as the reserved `Eq` of a file is: the calculus's quotient rule rests on an
     // inductive entry whose block is exactly `Eq`'s. Stock does not look at the block.
     if all.as_slice() != [eq] || *nested != 0 {
@@ -93,7 +89,7 @@ pub(crate) fn declare(input: &mut Input, d: Decl, kind: &str) -> Result<()> {
         &input.env,
         &crate::synthetic::Context::LIVE,
         std::mem::take(&mut input.checks),
-        eq_info.params.clone(),
+        eq_info.params.to_vec(),
     );
     let r = check_eq(&mut eqcheck, eq, eu, eq_info, eq_ctor);
     (input.t, input.checks) = eqcheck.into_parts();
@@ -103,7 +99,7 @@ pub(crate) fn declare(input: &mut Input, d: Decl, kind: &str) -> Result<()> {
         &input.env,
         &crate::synthetic::Context::LIVE,
         std::mem::take(&mut input.checks),
-        d.params.clone(),
+        d.params.to_vec(),
     );
     let r = check_quotient_type(&mut ck, &d, kind, quot, mk, eq, u, v);
     (input.t, input.checks) = ck.into_parts();

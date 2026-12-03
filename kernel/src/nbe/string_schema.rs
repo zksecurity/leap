@@ -415,7 +415,9 @@ mod tests {
             let mut i = input();
             let n = i.env.name(name);
             let mut d = i.env.get(n).unwrap().clone();
-            d.params.push(i.env.name("extra"));
+            let mut ps = d.params.to_vec();
+            ps.push(i.env.name("extra"));
+            d.params = crate::expr_ast::UniverseArgs::new(ps);
             i.env.decls_mut().insert(n, Arc::new(d));
             assert!(!supported(&i.t, &i.env, Known::new(&i.env, &crate::synthetic::Context::LIVE)), "{name}");
         }
@@ -509,7 +511,9 @@ mod tests {
             if !schema_supported {
                 let of_nat = i.env.name("Char.ofNat");
                 let mut d = i.env.get(of_nat).unwrap().clone();
-                d.params.push(i.env.name("extra"));
+                let mut ps = d.params.to_vec();
+            ps.push(i.env.name("extra"));
+            d.params = crate::expr_ast::UniverseArgs::new(ps);
                 i.env.decls_mut().insert(of_nat, Arc::new(d));
             }
             let length = 100_000;
@@ -596,7 +600,9 @@ mod tests {
             if !schema_supported {
                 let of_nat = i.env.name("Char.ofNat");
                 let mut d = i.env.get(of_nat).unwrap().clone();
-                d.params.push(i.env.name("extra"));
+                let mut ps = d.params.to_vec();
+            ps.push(i.env.name("extra"));
+            d.params = crate::expr_ast::UniverseArgs::new(ps);
                 i.env.decls_mut().insert(of_nat, Arc::new(d));
             }
 
