@@ -28,13 +28,144 @@ pub struct Base<T> {
     len: usize,
     flat: Option<Flat<T>>,
 }
+const TAIL_CHUNK_SHIFT: u32 = 15;
+const TAIL_CHUNK_LEN: usize = 1 << TAIL_CHUNK_SHIFT;
+const TAIL_CHUNK_MASK: usize = TAIL_CHUNK_LEN - 1;
+
+/// Append-only chunked tail for [`Flat`], bounding slack capacity to at most one chunk (`TAIL_CHUNK_LEN`).
+/// Every chunk before the last has length `TAIL_CHUNK_LEN`; no trailing empty chunk is kept.
+struct ChunkedTail<T> {
+    chunks: Vec<Vec<T>>,
+    len: usize,
+}
+
+impl<T> ChunkedTail<T> {
+    fn new() -> Self {
+        Self { chunks: Vec::new(), len: 0 }
+    }
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    fn capacity(&self) -> usize {
+        self.chunks.iter().map(Vec::capacity).sum()
+    }
+    #[inline]
+    fn get(&self, rel: usize) -> Option<&T> {
+        self.chunks.get(rel >> TAIL_CHUNK_SHIFT)?.get(rel & TAIL_CHUNK_MASK)
+    }
+    fn reserve(&mut self, additional: usize) {
+        if additional == 0 {
+            return;
+        }
+        if let Some(last) = self.chunks.last_mut()
+            && last.len() < TAIL_CHUNK_LEN
+        {
+            let target = (last.len() + additional).min(TAIL_CHUNK_LEN);
+            if last.capacity() < target {
+                last.reserve_exact(target - last.len());
+            }
+        }
+    }
+    fn push(&mut self, value: T) {
+        if self.chunks.last().is_none_or(|c| c.len() == TAIL_CHUNK_LEN) {
+            self.chunks.push(Vec::new());
+        }
+        let last = self.chunks.last_mut().unwrap();
+        if last.len() == last.capacity() {
+            let next_cap = if last.capacity() == 0 {
+                64
+            } else {
+                (last.capacity() * 2).min(TAIL_CHUNK_LEN)
+            };
+            last.reserve_exact(next_cap - last.len());
+        }
+        last.push(value);
+        self.len += 1;
+    }
+    fn append(&mut self, other: &mut Vec<T>) {
+        if other.is_empty() {
+            return;
+        }
+        if self.chunks.is_empty() && other.len() <= TAIL_CHUNK_LEN && other.capacity() <= TAIL_CHUNK_LEN {
+            let chunk = std::mem::take(other);
+            self.len = chunk.len();
+            self.chunks.push(chunk);
+            return;
+        }
+        let mut iter = other.drain(..);
+        while iter.len() > 0 {
+            if self.chunks.last().is_none_or(|c| c.len() == TAIL_CHUNK_LEN) {
+                let cap = iter.len().min(TAIL_CHUNK_LEN);
+                self.chunks.push(Vec::with_capacity(cap));
+            }
+            let last = self.chunks.last_mut().unwrap();
+            let room = TAIL_CHUNK_LEN - last.len();
+            let take = iter.len().min(room);
+            if last.capacity() < last.len() + take {
+                let target = (last.len() + take).next_power_of_two().min(TAIL_CHUNK_LEN);
+                last.reserve_exact(target - last.len());
+            }
+            last.extend((&mut iter).take(take));
+            self.len += take;
+        }
+    }
+    fn pop(&mut self) -> Option<T> {
+        let last = self.chunks.last_mut()?;
+        let value = last.pop()?;
+        if last.is_empty() {
+            self.chunks.pop();
+        }
+        self.len -= 1;
+        Some(value)
+    }
+    fn truncate(&mut self, new_len: usize) {
+        if new_len >= self.len {
+            return;
+        }
+        let full = new_len >> TAIL_CHUNK_SHIFT;
+        let rem = new_len & TAIL_CHUNK_MASK;
+        if rem == 0 {
+            self.chunks.truncate(full);
+        } else {
+            self.chunks.truncate(full + 1);
+            self.chunks[full].truncate(rem);
+        }
+        self.len = new_len;
+    }
+    fn split_off(&mut self, at: usize) -> Vec<T> {
+        assert!(at <= self.len, "split_off out of bounds");
+        if at == self.len {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(self.len - at);
+        let full = at >> TAIL_CHUNK_SHIFT;
+        let rem = at & TAIL_CHUNK_MASK;
+        if rem == 0 {
+            for chunk in self.chunks.drain(full..) {
+                out.extend(chunk);
+            }
+        } else {
+            out.extend(self.chunks[full].drain(rem..));
+            for chunk in self.chunks.drain(full + 1..) {
+                out.extend(chunk);
+            }
+        }
+        self.len = at;
+        out
+    }
+    fn take_chunks(&mut self) -> Vec<Vec<T>> {
+        self.len = 0;
+        std::mem::take(&mut self.chunks)
+    }
+}
+
 /// A base over an image's records (`pages`, the first `prefix_len`), then sealed chunks shared with the bases a
 /// freeze gave out, then a private tail from `sealed_len`.
 struct Flat<T> {
     prefix_len: usize,
     chunks: Vec<Chunk<T>>,
     sealed_len: usize,
-    tail: Vec<T>,
+    tail: ChunkedTail<T>,
     pages: Option<packed::Pages<T>>,
 }
 /// Values `start..start + values.len()` of a base, sealed: no base writes them again.
@@ -63,7 +194,7 @@ impl<T> Base<T> {
                 prefix_len: len,
                 chunks: Vec::new(),
                 sealed_len: len,
-                tail: Vec::new(),
+                tail: ChunkedTail::new(),
                 pages: Some(pages),
             }),
         }
@@ -75,7 +206,7 @@ impl<T> Base<T> {
             prefix_len: 0,
             chunks: Vec::new(),
             sealed_len: 0,
-            tail: Vec::new(),
+            tail: ChunkedTail::new(),
             pages: None,
         });
         // An imageless base's values come first: they are the sequence's prefix.
@@ -85,11 +216,13 @@ impl<T> Base<T> {
             flat.sealed_len += values.len();
             flat.chunks.push(Chunk { start, values: Arc::new(values) });
         }
-        if !flat.tail.is_empty() {
-            let tail = std::mem::take(&mut flat.tail);
+        for mut chunk in flat.tail.take_chunks() {
+            if chunk.len() < chunk.capacity() {
+                chunk.shrink_to_fit();
+            }
             let start = flat.sealed_len;
-            flat.sealed_len += tail.len();
-            flat.chunks.push(Chunk { start, values: Arc::new(tail) });
+            flat.sealed_len += chunk.len();
+            flat.chunks.push(Chunk { start, values: Arc::new(chunk) });
         }
     }
     /// A base denoting the same sequence, sharing this one's image decode cache and sealed chunks, with a private
@@ -105,7 +238,7 @@ impl<T> Base<T> {
                 prefix_len: flat.prefix_len,
                 chunks: flat.chunks.iter().map(|c| Chunk { start: c.start, values: Arc::clone(&c.values) }).collect(),
                 sealed_len: flat.sealed_len,
-                tail: Vec::new(),
+                tail: ChunkedTail::new(),
                 pages: flat.pages.as_ref().map(packed::Pages::share),
             }),
         }
@@ -174,13 +307,17 @@ impl<T> Base<T> {
     }
     pub fn append(&mut self, tail: &mut Vec<T>) {
         self.len += tail.len();
-        let values = match &mut self.flat {
-            Some(flat) => &mut flat.tail,
-            None => &mut self.values,
-        };
-        // Keep the larger allocation in the frozen base for subsequent batches.
-        if values.is_empty() && tail.capacity() >= values.capacity() { std::mem::swap(values, tail); }
-        else { values.append(tail); }
+        match &mut self.flat {
+            Some(flat) => flat.tail.append(tail),
+            None => {
+                // Keep the larger allocation in the frozen base for subsequent batches.
+                if self.values.is_empty() && tail.capacity() >= self.values.capacity() {
+                    std::mem::swap(&mut self.values, tail);
+                } else {
+                    self.values.append(tail);
+                }
+            }
+        }
     }
     pub fn push(&mut self, value: T) {
         match &mut self.flat {
@@ -815,5 +952,39 @@ mod tests {
         imageless.append(&mut vec![10]);
         assert_eq!((copy.len(), copy[2], imageless[3]), (3, 9, 10));
         assert!(copy.contiguous().is_empty());
+    }
+
+    #[test]
+    fn chunked_flat_tail_bounds_slack_and_supports_rewind_and_split_off() {
+        use crate::flat::Image;
+        let image = std::sync::Arc::new(Image { count: 0, sections: Vec::new() });
+        let mut base = Base::from_packed(10, packed::Pages::new(image, 10, |_, i| i as u64, std::mem::size_of_val));
+        let total = TAIL_CHUNK_LEN * 2 + 123;
+        let mut batch: Vec<u64> = (10..10 + TAIL_CHUNK_LEN as u64 + 7).collect();
+        base.append(&mut batch);
+        assert!(batch.is_empty());
+        for i in (10 + TAIL_CHUNK_LEN + 7)..(10 + total) {
+            base.push(i as u64);
+        }
+        assert_eq!(base.len(), 10 + total);
+        assert!(base.capacity() - base.len() <= TAIL_CHUNK_LEN, "slack {} > {}", base.capacity() - base.len(), TAIL_CHUNK_LEN);
+        for &i in &[0, 9, 10, 10 + TAIL_CHUNK_LEN - 1, 10 + TAIL_CHUNK_LEN, 10 + total - 1] {
+            assert_eq!(base[i], i as u64);
+        }
+        assert_eq!(base.pop(), Some((10 + total - 1) as u64));
+        let split_at = 10 + TAIL_CHUNK_LEN - 5;
+        let split = base.split_off(split_at);
+        assert_eq!(split.len(), total - 1 - (TAIL_CHUNK_LEN - 5));
+        assert_eq!(split[0], split_at as u64);
+        assert_eq!(*split.last().unwrap(), (10 + total - 2) as u64);
+        assert_eq!(base.len(), split_at);
+        base.truncate(10 + 17);
+        assert_eq!(base.len(), 27);
+        assert_eq!(base[26], 26);
+        base.seal();
+        let copy = base.share();
+        assert_eq!(copy.len(), 27);
+        assert_eq!(copy[26], 26);
+        assert!(!copy.can_rewind(26) && copy.can_rewind(27));
     }
 }
