@@ -79,6 +79,12 @@ fn project_cache(source: &Path) -> (PathBuf, Retention) {
     (user.join("projects").join(format!("{name}-{}", &identity.to_hex()[..16])), PROJECT)
 }
 
+/// Whether `file` is already published under cache entry `key` for `source`.
+pub(crate) fn has_published_file(source: &Path, key: &str, file: &str) -> bool {
+    let (root, _) = project_cache(source);
+    root.join(key).join(file).is_file()
+}
+
 impl Lease {
     pub fn acquire(source: &Path, key: &str) -> Self {
         let (root, retention) = project_cache(source);

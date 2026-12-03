@@ -552,21 +552,31 @@ fn build_with(
     let load = crate::instr::raw() - i0;
     eprintln!("dependencies loaded: {} constants, {:.2} G instructions", cx.e.m.env.len(), load as f64 / 1e9);
     // Held to the end of the build, as the dependency snapshot's lease is.
-    let bootstrap_lease = kernel_worker.is_ok().then(|| prepare_dependencies(&mut cx, &set, cache_source));
-    startup_phase("dependencies' kernel image", &mut phase);
-    cx.unloaded = match kernel_worker {
-        Ok(kernel) => { cx.e.m.kernel = Some(kernel); None }
-        Err(reason) => Some(reason),
-    };
-    if cx.e.m.kernel.is_some() {
-        install_dependencies(&mut cx, bootstrap_lease.as_ref().expect("the dependencies' kernel image"));
-    }
-    if let Some(kernel) = &mut cx.e.m.kernel {
-        // The kernel knows the build's own modules by their index here, which their sections name.
-        for k in layout.deps..layout.names.len() {
-            kernel.register_module(k as u32, &layout.names[k]).expect("register a module of the build");
-            cx.e.m.root_kernels.sources.registered.push((k as u32, layout.names[k].clone()));
+    let mut _bootstrap_lease: Option<DependencyImage> = None;
+    let setup_kernel = |cx: &mut Cx, kernel_worker: Result<crate::kernel::worker::BuildKernel, String>, remaining: usize,
+                        phase: &mut std::time::Instant, bootstrap_lease: &mut Option<DependencyImage>| {
+        let lease = kernel_worker.is_ok().then(|| prepare_dependencies(cx, &set, cache_source, remaining));
+        startup_phase("dependencies' kernel image", phase);
+        cx.unloaded = match kernel_worker {
+            Ok(kernel) => { cx.e.m.kernel = Some(kernel); None }
+            Err(reason) => Some(reason),
+        };
+        if cx.e.m.kernel.is_some() {
+            install_dependencies(cx, lease.as_ref().expect("the dependencies' kernel image"));
         }
+        if let Some(kernel) = &mut cx.e.m.kernel {
+            // The kernel knows the build's own modules by their index here, which their sections name.
+            for k in layout.deps..layout.names.len() {
+                kernel.register_module(k as u32, &layout.names[k]).expect("register a module of the build");
+                cx.e.m.root_kernels.sources.registered.push((k as u32, layout.names[k].clone()));
+            }
+        }
+        *bootstrap_lease = lease;
+    };
+    let mut kernel_worker = Some(kernel_worker);
+    if !program_extra.is_empty() || lanes.is_none() {
+        let remaining = (layout.deps..layout.names.len()).filter(|&k| selected[k] && !held.present[k]).count();
+        setup_kernel(&mut cx, kernel_worker.take().expect("kernel worker"), remaining, &mut phase, &mut _bootstrap_lease);
     }
     // Restore any split-off program suffix modules over the cached base snapshot.
     for (idx, (dep_mod, _)) in program_extra.iter().enumerate() {
@@ -593,7 +603,16 @@ fn build_with(
         let cached = cache.as_ref().map(|cache| super::checkpoint::CacheInputs { cache, base, set_hashes: &set_hashes, settings: &settings, leap_only });
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached);
         zygote.publish_cached();
-        if zygote.remaining_unpublished() > 1 {
+        let remaining = zygote.remaining_unpublished();
+        if let Some(kw) = kernel_worker.take() {
+            if remaining > 0 || *startup_only {
+                setup_kernel(zygote.cx_mut(), kw, remaining, &mut phase, &mut _bootstrap_lease);
+                zygote.sync_kernel_warmed();
+            } else {
+                drop(kw);
+            }
+        }
+        if remaining > 1 {
             zygote.warm_cached_kernel_mods();
             crate::elab::lean_meta::note_file_mappings();
             zygote.build_image_caches();
@@ -973,6 +992,13 @@ fn build_with(
                     eprintln!("{m}: import reconstruction: {line}");
                 }
             } else {
+                if save_lane_learning && recovery::in_lane()
+                    && let Some(kernel) = cx.e.m.kernel.as_mut()
+                    && let Ok(replayed) = kernel.take_materialized()
+                    && !replayed.is_empty()
+                {
+                    super::checkpoint::save_kernel_replays(&stripe.learned_dir(), m, &replayed);
+                }
                 stripe.publish(k, &line);
             }
         }
@@ -986,12 +1012,6 @@ fn build_with(
     if save_lane_learning && recovery::in_lane() && let (Some(stripe), Some(m)) = (&stripe, &built_module) {
         crate::elab::lean_meta::save_learned(&stripe.learned_dir(), m);
         super::checkpoint::save_parser_report(&stripe.learned_dir(), m, &cx.ps.report(&cx.e.m.st.names));
-        if let Some(kernel) = cx.e.m.kernel.as_mut()
-            && let Ok(replayed) = kernel.take_materialized()
-            && !replayed.is_empty()
-        {
-            super::checkpoint::save_kernel_replays(&stripe.learned_dir(), m, &replayed);
-        }
     }
     crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
     // A compiled program's report: the unverified externs the build's interpreted code reached.
@@ -1269,11 +1289,19 @@ pub(crate) fn deps_snapshot_with_progress(
     lease
 }
 
-/// The dependencies' verified lazy kernel index: verifies every dependency's `Section::Kernel` hash, manifest,
-/// direct/referenced import chain, and declared names in parallel without replaying unused modules into a monolithic
-/// image. [`install_dependencies`] loads the index and registers every dependency as deferred so sections replay on
-/// demand; lanes inherit the loaded index copy-on-write from the process they are forked from.
-pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet, source: &Path) -> DependencyImage {
+/// Prepare the dependencies' kernel bootstrap for `set`:
+/// - For small/incremental builds (`remaining_to_build <= 8`) over a large dependency set (`> 500` modules) when no
+///   eager `kernel.image` is already published in the cache, builds a compact verified `kernel.index` (~15 MiB, ~0.7 s)
+///   and replays only referenced dependencies on demand.
+/// - For large multi-lane builds (`remaining_to_build > 8`), small dependency sets (`<= 500` modules, e.g. the
+///   toolchain set), or when an eager `kernel.image` is already cached, maps the shared read-only `kernel.image`
+///   with zero per-lane replay duplication and zero lazy-index heap overhead.
+pub(super) fn prepare_dependencies(
+    cx: &mut Cx,
+    set: &super::deps::DependencySet,
+    source: &Path,
+    remaining_to_build: usize,
+) -> DependencyImage {
     use crate::artifact::Section;
     // The kernel's ABI, as the name of its base for an export says it.
     let abi = leap_kernel::snapshot::path(Path::new("")).to_string_lossy().trim_start_matches(".kernelbase-").to_string();
@@ -1283,13 +1311,36 @@ pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet
         cx.artifacts.set_kernel(k, hash);
         placed.push(crate::kernel::worker::SectionAt { path: module.path.clone(), offset: offset as u64, len: len as u64, hash });
     }
+    let set_hex = crate::artifact::hex(&set.key());
+    let eager_key = format!("{set_hex}-image-{abi}");
+    let use_lazy = match std::env::var("LEAP_LAZY_KERNEL").ok().as_deref() {
+        Some("1" | "true") => true,
+        Some("0" | "false") => false,
+        _ => set.modules.len() > 500
+            && remaining_to_build <= 8
+            && !super::cache::has_published_file(source, &eager_key, "kernel.image"),
+    };
+    if !use_lazy {
+        let mut lease = super::cache::Lease::acquire(source, &eager_key);
+        lease.prepare_snapshot(|staging| {
+            let modules = cx.e.m.modules.as_ref().expect("the build's modules");
+            let sections = placed.iter().enumerate().map(|(k, at)| (cx.artifacts.native(k, modules), at.clone())).collect();
+            let mut kernel = crate::kernel::worker::BuildKernel::start()
+                .unwrap_or_else(|e| panic!("a kernel worker for the dependencies' kernel image: {e}"));
+            kernel.write_bootstrap_image(&staging.join("kernel.image"), sections)
+                .unwrap_or_else(|e| panic!("writing the dependencies' kernel image: {e}"));
+        }).expect("prepare the dependencies' kernel image");
+        lease.published();
+        let sections = placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect();
+        return DependencyImage { lease, kind: DependencyImageKind::Eager { sections } };
+    }
     let sections: Vec<_> = placed
         .into_iter()
         .enumerate()
         .map(|(k, at)| (cx.artifacts.native_without_partial_axioms(k), at))
         .collect();
     // The set's identities also bind the import flags and export forms used when checking each section.
-    let key = format!("{}-kidx-{abi}", crate::artifact::hex(&set.key()));
+    let key = format!("{set_hex}-kidx-{abi}");
     let mut lease = super::cache::Lease::acquire(source, &key);
     lease.prepare_snapshot(|staging| {
         let specs: Vec<leap_kernel::parse::artifact::LazySectionSpec<'_>> = sections
@@ -1311,30 +1362,55 @@ pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet
     let warm_dir = crate::elab::lean_meta::startup_cache(&blake3::hash(key.as_bytes()));
     let warm_image = warm_dir.join("kernel-warm.image");
     let warm_mods = warm_dir.join("kernel-warm.mods");
-    DependencyImage { lease, sections, warm_image, warm_mods }
+    DependencyImage { lease, kind: DependencyImageKind::Lazy { sections, warm_image, warm_mods } }
 }
 
-/// The dependencies' lazy kernel index in the build cache and the kernel sections it indexes.
+enum DependencyImageKind {
+    Eager {
+        sections: Vec<(u32, crate::artifact::Hash)>,
+    },
+    Lazy {
+        sections: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt)>,
+        warm_image: std::path::PathBuf,
+        warm_mods: std::path::PathBuf,
+    },
+}
+
+/// The dependencies' kernel image or lazy kernel index in the build cache.
 pub(super) struct DependencyImage {
     lease: super::cache::Lease,
-    sections: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt)>,
-    warm_image: std::path::PathBuf,
-    warm_mods: std::path::PathBuf,
+    kind: DependencyImageKind,
 }
 
-/// Install the dependencies in the build's kernel from their verified lazy index ([`prepare_dependencies`]),
-/// mapping a persisted warm bootstrap image when available so multi-lane builds share previously used
-/// dependencies via read-only file-backed pages.
+/// Install the dependencies in the build's kernel from either their mapped image or their verified lazy index
+/// ([`prepare_dependencies`]).
 pub(super) fn install_dependencies(cx: &mut Cx, image: &DependencyImage) {
-    let path = image.lease.path.join("kernel.index");
-    let warmed = cx.e.m.kernel.as_mut().expect("the build's kernel")
-        .load_lazy_or_warm_bootstrap(&path, Some(&image.warm_image), image.sections.clone())
-        .unwrap_or_else(|e| panic!("loading the dependencies' lazy kernel index: {e}"));
-    cx.kernel_warmed = warmed;
-    cx.kernel_warm_image = Some(image.warm_image.clone());
-    cx.kernel_warm_mods = Some(image.warm_mods.clone());
-    cx.e.m.root_kernels.sources.lazy = Some((path, image.sections.clone()));
-    cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
+    match &image.kind {
+        DependencyImageKind::Eager { sections } => {
+            let path = image.lease.path.join("kernel.image");
+            cx.e.m.kernel.as_mut().expect("the build's kernel")
+                .load_bootstrap_image(&path, sections.clone())
+                .unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
+            cx.kernel_warmed = true;
+            cx.kernel_warm_image = None;
+            cx.kernel_warm_mods = None;
+            cx.e.m.root_kernels.sources.image = Some((path, sections.clone()));
+            cx.e.m.root_kernels.sources.lazy = None;
+            cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
+        }
+        DependencyImageKind::Lazy { sections, warm_image, warm_mods } => {
+            let path = image.lease.path.join("kernel.index");
+            let warmed = cx.e.m.kernel.as_mut().expect("the build's kernel")
+                .load_lazy_or_warm_bootstrap(&path, Some(warm_image), sections.clone())
+                .unwrap_or_else(|e| panic!("loading the dependencies' lazy kernel index: {e}"));
+            cx.kernel_warmed = warmed;
+            cx.kernel_warm_image = Some(warm_image.clone());
+            cx.kernel_warm_mods = Some(warm_mods.clone());
+            cx.e.m.root_kernels.sources.image = None;
+            cx.e.m.root_kernels.sources.lazy = Some((path, sections.clone()));
+            cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
+        }
+    }
 }
 
 /// Load the bootstrap set's declarations into a separate expression store and environment sharing `names`,

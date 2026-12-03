@@ -497,6 +497,14 @@ impl<'a> Zygote<'a> {
         self.kernel_warmed
     }
 
+    pub(super) fn cx_mut(&mut self) -> &mut Cx {
+        self.cx
+    }
+
+    pub(super) fn sync_kernel_warmed(&mut self) {
+        self.kernel_warmed = self.cx.kernel_warmed;
+    }
+
     /// Before forking multiple lanes, warm any dependency modules recorded by previous builds of this dependency set
     /// that are not yet materialized in the mapped warm image, then persist and map the updated warm image.
     pub(super) fn warm_cached_kernel_mods(&mut self) {

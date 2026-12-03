@@ -698,7 +698,7 @@ impl LspSession {
 
         let kernel_lease = kernel_worker
             .is_ok()
-            .then(|| prepare_dependencies(&mut cx, &base, &cache_source));
+            .then(|| prepare_dependencies(&mut cx, &base, &cache_source, 1));
         cx.unloaded = match kernel_worker {
             Ok(kernel) => {
                 cx.e.m.kernel = Some(kernel);
