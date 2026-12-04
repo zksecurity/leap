@@ -1552,9 +1552,9 @@ mod tests {
         assert_eq!(cs_v1.len(), 1);
         let Kind::Def { value: e_v2, .. } = cs_v2[0].kind else { panic!("expected def") };
         let Kind::Def { value: e_v1, .. } = cs_v1[0].kind else { panic!("expected def") };
-        let E::App(_, arg_v2) = st_v2.ex.get(e_v2).view() else { panic!("expected app") };
-        let E::App(_, arg_v1) = st_v1.ex.get(e_v1).view() else { panic!("expected app") };
-        assert_eq!(st_v2.ex.get(arg_v2).view(), E::Nat(u64::MAX));
-        assert_eq!(st_v1.ex.get(arg_v1).view(), E::Nat(u64::MAX));
+        let E::App(_, arg_v2) = st_v2.ex.get(e_v2) else { panic!("expected app") };
+        let E::App(_, arg_v1) = st_v1.ex.get(e_v1) else { panic!("expected app") };
+        assert_eq!(st_v2.ex.get(arg_v2), E::Nat(u64::MAX));
+        assert_eq!(st_v1.ex.get(arg_v1), E::Nat(u64::MAX));
     }
 }
