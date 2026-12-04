@@ -125,8 +125,9 @@ enum Request {
     RegisterModule { index: u32, name: String },
     /// Install a module from its kernel section, over its imports already installed.
     ImportSection(NativeModule, SectionAt),
-    /// Write the dependencies' kernel image to the path: a fresh kernel's replay of their bootstrap sections, in order.
-    WriteBootstrapImage(std::path::PathBuf, Vec<(NativeModule, SectionAt)>),
+    /// Write the dependencies' kernel image to the path: a fresh kernel's replay of their bootstrap sections, in order,
+    /// optionally extending a prefix bootstrap image `(base_path, prefix_len)`.
+    WriteBootstrapImage(std::path::PathBuf, Vec<(NativeModule, SectionAt)>, Option<(std::path::PathBuf, usize)>),
     /// Take the dependencies' kernel image at the path, of their bootstrap sections `(index, hash)` in replay order, as
     /// the kernel: before any other module.
     LoadBootstrapImage(std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>),
@@ -719,12 +720,18 @@ impl BuildKernel {
         }
     }
 
-    /// Write the dependencies' kernel image to `path` from their bootstrap sections, in replay order.
-    pub fn write_bootstrap_image(&mut self, path: &std::path::Path, sections: Vec<(NativeModule, SectionAt)>) -> Result<(), String> {
+    /// Write the dependencies' kernel image to `path` from their bootstrap sections, in replay order,
+    /// optionally extending an existing prefix image `(base_path, prefix_len)`.
+    pub fn write_bootstrap_image(
+        &mut self,
+        path: &std::path::Path,
+        sections: Vec<(NativeModule, SectionAt)>,
+        base: Option<(std::path::PathBuf, usize)>,
+    ) -> Result<(), String> {
         match self {
             Self::Background(w) => {
                 w.finish()?;
-                w.request(&Request::WriteBootstrapImage(path.to_path_buf(), sections));
+                w.request(&Request::WriteBootstrapImage(path.to_path_buf(), sections, base));
                 w.answer()?.map(|_| ())
             }
             #[cfg(test)]
@@ -1866,7 +1873,7 @@ fn requests(kernel: &mut Kernel, input: &mut impl Read, output: &mut impl Write,
                 }
                 Ok(Vec::new())
             }),
-            Request::WriteBootstrapImage(path, sections) => write_bootstrap_image(&path, &sections).map(|()| Vec::new()),
+            Request::WriteBootstrapImage(path, sections, base) => write_bootstrap_image(&path, &sections, base.as_ref().map(|(p, n)| (p.as_path(), *n))).map(|()| Vec::new()),
             Request::LoadBootstrapImage(path, sections) => load_bootstrap_image(&path, &sections)
                 .map(|input| { imports_since_trim = 0; *kernel = Kernel { input, to: super::ToKernel::new() }; Vec::new() }),
             Request::LoadRootImage(path, sections) => load_root_image(&path, &sections)
@@ -2246,13 +2253,71 @@ impl ModuleTransaction {
 }
 
 /// A fresh kernel's replay of the dependencies' bootstrap sections, written to `path` as their kernel image.
-fn write_bootstrap_image(path: &std::path::Path, sections: &[(NativeModule, SectionAt)]) -> Result<(), String> {
-    let mut fresh = Kernel::empty(std::num::NonZeroUsize::MIN);
-    for (m, _) in sections {
+/// When `base` names a valid prefix bootstrap image covering `sections[..prefix_len]`, replay starts from that mapped
+/// image and only imports the remaining suffix; section bytes are read in parallel batches with `pread` so cold disk
+/// I/O overlaps with replay without `MADV_RANDOM` fault storms.
+fn write_bootstrap_image(
+    path: &std::path::Path,
+    sections: &[(NativeModule, SectionAt)],
+    base: Option<(&std::path::Path, usize)>,
+) -> Result<(), String> {
+    let (mut fresh, start) = match base {
+        Some((base_path, prefix_len)) if prefix_len > 0 && prefix_len < sections.len() => {
+            let prefix_order: Vec<(u32, crate::artifact::Hash)> =
+                sections[..prefix_len].iter().map(|(m, at)| (m.index, at.hash)).collect();
+            // Extending a prefix image streams its sections sequentially into the new image, so map it with
+            // `Advice::Sequential` rather than `Advice::Random` (which would turn copying a 700 MiB base into
+            // ~180k synchronous 4 KiB page faults).
+            match load_bootstrap_image_with(base_path, &prefix_order, memmap2::Advice::Sequential) {
+                Ok(input) => (Kernel { input, to: super::ToKernel::new() }, prefix_len),
+                Err(_) => (Kernel::empty(std::num::NonZeroUsize::MIN), 0),
+            }
+        }
+        _ => (Kernel::empty(std::num::NonZeroUsize::MIN), 0),
+    };
+    for (m, _) in &sections[start..] {
         fresh.input.name_native_module(m.index, &m.name).map_err(|e| e.to_string())?;
     }
-    for (m, at) in sections {
-        import_section(&mut fresh, m, at)?;
+    let tail = &sections[start..];
+    if tail.len() < 16 {
+        for (m, at) in tail {
+            import_section(&mut fresh, m, at)?;
+        }
+    } else {
+        const BATCH: usize = 64;
+        std::thread::scope(|scope| -> Result<(), String> {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>, String>>(BATCH);
+            scope.spawn(move || {
+                for chunk in tail.chunks(BATCH) {
+                    let batch = crate::build::par::map(chunk, |(_, at)| read_section_bytes(at));
+                    for item in batch {
+                        if tx.send(item).is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            let mut result = Ok(());
+            for (m, at) in tail {
+                let bytes = match rx.recv() {
+                    Ok(Ok(bytes)) => bytes,
+                    Ok(Err(e)) => {
+                        result = Err(e);
+                        break;
+                    }
+                    Err(_) => {
+                        result = Err(format!("{}: kernel section reader exited early", at.path.display()));
+                        break;
+                    }
+                };
+                if let Err(e) = import_section_bytes(&mut fresh, m, &bytes, at.hash) {
+                    result = Err(e);
+                    break;
+                }
+            }
+            drop(rx);
+            result
+        })?;
     }
     let order: Vec<(u32, crate::artifact::Hash)> = sections.iter().map(|(m, at)| (m.index, at.hash)).collect();
     leap_kernel::snapshot::write_bootstrap(&fresh.input, path, &order, crate::artifact::toolchain()).map_err(|e| format!("{}: {e}", path.display()))
@@ -2260,7 +2325,15 @@ fn write_bootstrap_image(path: &std::path::Path, sections: &[(NativeModule, Sect
 
 /// The dependencies' kernel image at `path`, mapped.
 fn load_bootstrap_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Hash)]) -> Result<leap_kernel::parse::Input, String> {
-    leap_kernel::snapshot::load_bootstrap_mapped(map_image(path)?, sections, crate::artifact::toolchain(), std::num::NonZeroUsize::MIN)
+    load_bootstrap_image_with(path, sections, memmap2::Advice::Random)
+}
+
+fn load_bootstrap_image_with(
+    path: &std::path::Path,
+    sections: &[(u32, crate::artifact::Hash)],
+    advice: memmap2::Advice,
+) -> Result<leap_kernel::parse::Input, String> {
+    leap_kernel::snapshot::load_bootstrap_mapped(map_image_with(path, advice)?, sections, crate::artifact::toolchain(), std::num::NonZeroUsize::MIN)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -2271,12 +2344,16 @@ fn load_root_image(path: &std::path::Path, sections: &[(u32, crate::artifact::Ha
 }
 
 fn map_image(path: &std::path::Path) -> Result<std::sync::Arc<memmap2::Mmap>, String> {
+    // Checks read the image's records scattered over it: readahead around each fault would leave most of the image
+    // resident in every worker.
+    map_image_with(path, memmap2::Advice::Random)
+}
+
+fn map_image_with(path: &std::path::Path, advice: memmap2::Advice) -> Result<std::sync::Arc<memmap2::Mmap>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // SAFETY: cache entries are replaced only by rename, never written in place.
     let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("{}: {e}", path.display()))?;
-    // Checks read the image's records scattered over it: readahead around each fault would leave most of the image
-    // resident in every worker.
-    map.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", path.display()))?;
+    map.advise(advice).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(std::sync::Arc::new(map))
 }
 
@@ -2293,17 +2370,26 @@ fn enter_root(kernel: &mut Kernel, index: u32, name: &str, imports: &[u32], part
     }
 }
 
-/// Install `module` from the kernel section at `at`. The mapping is the trusted boundary: the kernel validates and
-/// replays the bytes it is handed.
-fn import_section(kernel: &mut Kernel, module: &NativeModule, at: &SectionAt) -> Result<(), String> {
+/// Read a kernel section slice directly with `pread` (no `mmap`/`munmap` or `MADV_RANDOM` fault storms on sequential reads).
+fn read_section_bytes(at: &SectionAt) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::FileExt;
+    let len = usize::try_from(at.len)
+        .map_err(|_| format!("{}: the kernel section length overflows usize", at.path.display()))?;
     let file = std::fs::File::open(&at.path).map_err(|e| format!("{}: {e}", at.path.display()))?;
-    // SAFETY: artifacts are replaced only by rename, never written in place.
-    let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("{}: {e}", at.path.display()))?;
-    map.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", at.path.display()))?;
-    let bytes = usize::try_from(at.offset).ok().zip(usize::try_from(at.len).ok())
-        .and_then(|(o, l)| map.get(o..o.checked_add(l)?))
-        .ok_or_else(|| format!("{}: the kernel section lies outside the file", at.path.display()))?;
-    module.with_kernel(&mut kernel.input, |input, m| input.import_module_artifact(m, bytes, at.hash)).map(|_| ()).map_err(|e| e.to_string())
+    let mut bytes = vec![0u8; len];
+    file.read_exact_at(&mut bytes, at.offset)
+        .map_err(|e| format!("{}: {e}", at.path.display()))?;
+    Ok(bytes)
+}
+
+fn import_section_bytes(kernel: &mut Kernel, module: &NativeModule, bytes: &[u8], hash: crate::artifact::Hash) -> Result<(), String> {
+    module.with_kernel(&mut kernel.input, |input, m| input.import_module_artifact(m, bytes, hash)).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Install `module` from the kernel section at `at`. The kernel validates and replays the bytes it is handed.
+fn import_section(kernel: &mut Kernel, module: &NativeModule, at: &SectionAt) -> Result<(), String> {
+    let bytes = read_section_bytes(at)?;
+    import_section_bytes(kernel, module, &bytes, at.hash)
 }
 
 fn release_checking_memory(kernel: &mut Kernel) -> Result<(), String> {
@@ -3199,5 +3285,103 @@ mod tests {
             assert!(result.is_ok(), "{result:?}");
         }
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn write_bootstrap_image_extends_prefix_and_reads_parallel_batches() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let a = Const { name: st.names.of("A"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let a_ref = st.cnst(a.name, &[]);
+        let b = Const {
+            name: st.names.of("b"),
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Def { value: a_ref, hints: Hints::Regular(1), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        let section = |result: Result<Vec<u8>, String>| {
+            let mut bytes = result.unwrap();
+            let rest = bytes.split_off(32);
+            (<[u8; 32]>::try_from(bytes).unwrap(), rest)
+        };
+        let run = |stream: Vec<u8>| {
+            let mut output = Vec::new();
+            requests(&mut test_kernel(), &mut stream.as_slice(), &mut output, &mut Endpoint::local()).unwrap();
+            output
+        };
+        let dir = std::env::temp_dir().join(format!("leap-bootstrap-prefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str, (hash, bytes): &([u8; 32], Vec<u8>)| {
+            let path = dir.join(name);
+            // Write with a non-zero offset prefix to exercise `read_exact_at`.
+            let mut padded = vec![0xA5u8; 37];
+            padded.extend_from_slice(bytes);
+            std::fs::write(&path, &padded).unwrap();
+            SectionAt { path, offset: 37, len: bytes.len() as u64, hash: *hash }
+        };
+        // Build module 0 (A), module 1 (b over A), and 16 independent empty modules to exercise the parallel path (>= 16).
+        let mut first = Vec::new();
+        for request in [register(0), Request::BeginModule(native(0)), check(Writer::transport(&st, &[&a])),
+            Request::CommitModule(Provenance::Source), Request::Quit] {
+            send(&mut first, &request).unwrap();
+        }
+        let out0 = run(first);
+        let mut out0 = out0.as_slice();
+        for _ in 0..3 { assert!(receive::<Response>(&mut out0).unwrap().result.unwrap().is_empty()); }
+        let sec0 = section(receive::<Response>(&mut out0).unwrap().result);
+
+        let mod1 = NativeModule { imports: vec![(0, sec0.0)], ..native(1) };
+        let mut second = Vec::new();
+        for request in [register(0), register(1), Request::ImportSection(native(0), at("0", &sec0)),
+            Request::BeginModule(mod1.clone()), check(Writer::transport(&st, &[&b])),
+            Request::CommitModule(Provenance::Source), Request::Quit] {
+            send(&mut second, &request).unwrap();
+        }
+        let out1 = run(second);
+        let mut out1 = out1.as_slice();
+        for _ in 0..5 { assert!(receive::<Response>(&mut out1).unwrap().result.unwrap().is_empty()); }
+        let sec1 = section(receive::<Response>(&mut out1).unwrap().result);
+
+        let mut all_sections = vec![(native(0), at("0", &sec0)), (mod1.clone(), at("1", &sec1))];
+        for idx in 2u32..18u32 {
+            let mut reqs = Vec::new();
+            for request in [register(idx), Request::BeginModule(native(idx)),
+                Request::CommitModule(Provenance::Source), Request::Quit] {
+                send(&mut reqs, &request).unwrap();
+            }
+            let out = run(reqs);
+            let mut out = out.as_slice();
+            for _ in 0..2 { assert!(receive::<Response>(&mut out).unwrap().result.unwrap().is_empty()); }
+            let sec = section(receive::<Response>(&mut out).unwrap().result);
+            all_sections.push((native(idx), at(&format!("{idx}"), &sec)));
+        }
+
+        // Write a prefix image for module 0 alone, then extend it with modules 1..18 (17 modules -> parallel path).
+        let img_prefix = dir.join("prefix.image");
+        write_bootstrap_image(&img_prefix, &all_sections[..1], None).unwrap();
+        let img_full = dir.join("full.image");
+        write_bootstrap_image(&img_full, &all_sections, Some((&img_prefix, 1))).unwrap();
+
+        // Load the extended image and verify both A and b are declared.
+        let order: Vec<(u32, crate::artifact::Hash)> = all_sections.iter().map(|(m, a)| (m.index, a.hash)).collect();
+        let mut verify = Vec::new();
+        for request in [Request::LoadBootstrapImage(img_full.clone(), order.clone()),
+            Request::Declared(name(&st, a.name)), Request::Declared(name(&st, b.name)), Request::Quit] {
+            send(&mut verify, &request).unwrap();
+        }
+        let outv = run(verify);
+        let mut outv = outv.as_slice();
+        assert!(receive::<Response>(&mut outv).unwrap().result.unwrap().is_empty());
+        assert_eq!(receive::<Response>(&mut outv).unwrap().result.unwrap(), vec![1]);
+        assert_eq!(receive::<Response>(&mut outv).unwrap().result.unwrap(), vec![1]);
+
+        // Also verify clean fallback when the base image path is missing.
+        let img_fallback = dir.join("fallback.image");
+        write_bootstrap_image(&img_fallback, &all_sections[..2], Some((&dir.join("missing.image"), 1))).unwrap();
+        load_bootstrap_image(&img_fallback, &order[..2]).unwrap();
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

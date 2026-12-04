@@ -1274,6 +1274,91 @@ pub(crate) fn deps_snapshot_with_progress(
     lease
 }
 
+const KERNEL_SECTIONS_FILE: &str = "sections.bin";
+
+/// Encode `(index: u32 LE, hash: [u8; 32])` for every module in replay order so later sets can detect prefix kernel images.
+fn encode_kernel_sections(placed: &[crate::kernel::worker::SectionAt]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(placed.len() * 36);
+    for (k, at) in placed.iter().enumerate() {
+        out.extend_from_slice(&(k as u32).to_le_bytes());
+        out.extend_from_slice(&at.hash);
+    }
+    out
+}
+
+/// Find the longest already-published prefix `kernel.image` covering `set.modules[..n]` (`0 < n < total`) in `source`'s
+/// snapshot cache or `$LEAP_TOOLCHAIN/snapshots`. Holds a non-blocking shared lease on a cache entry while the caller
+/// extends it so concurrent pruning cannot remove the base image.
+fn find_base_kernel_image(
+    set: &super::deps::DependencySet,
+    source: &Path,
+    abi: &str,
+    expected_sections: &[u8],
+) -> Option<(std::path::PathBuf, usize, Option<std::fs::File>)> {
+    let total = set.modules.len();
+    if total <= 1 {
+        return None;
+    }
+    let root = super::cache::cache_root(source);
+    let suffix = format!("-image-{abi}");
+    let mut best: Option<(std::path::PathBuf, usize, Option<std::fs::File>)> = None;
+    let consider = |best: &mut Option<(std::path::PathBuf, usize, Option<std::fs::File>)>, path: std::path::PathBuf, n: usize, lease: Option<std::fs::File>| {
+        if n > 0 && n < total && path.is_file() && best.as_ref().is_none_or(|(_, bn, _)| n > *bn) {
+            *best = Some((path, n, lease));
+        }
+    };
+    if let Some(layers) = set.layers {
+        for layer_len in [layers.base, layers.toolchain] {
+            if layer_len == 0 || layer_len >= total {
+                continue;
+            }
+            let layer_key = format!(
+                "{}{suffix}",
+                crate::artifact::hex(&super::deps::DependencySet::key_of(
+                    set.modules[..layer_len].iter().map(|m| &m.hash),
+                )),
+            );
+            if let Some((dir, lease)) = super::cache::try_lease_existing(&root, &layer_key) {
+                consider(&mut best, dir.join("kernel.image"), layer_len, Some(lease));
+            }
+            if layer_len == layers.toolchain
+                && let Some(tc) = std::env::var_os("LEAP_TOOLCHAIN")
+            {
+                let tc_dir = std::path::PathBuf::from(tc).join("snapshots").join(&layer_key);
+                if super::cache::snapshot_complete(&tc_dir, &layer_key) {
+                    consider(&mut best, tc_dir.join("kernel.image"), layer_len, None);
+                }
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(key) = name.to_str() else { continue };
+            if !key.ends_with(&suffix) {
+                continue;
+            }
+            let Some((dir, lease)) = super::cache::try_lease_existing(&root, key) else { continue };
+            let sections_path = dir.join(KERNEL_SECTIONS_FILE);
+            let Ok(meta) = std::fs::metadata(&sections_path) else { continue };
+            let byte_len = meta.len() as usize;
+            if byte_len == 0 || byte_len % 36 != 0 {
+                continue;
+            }
+            let n = byte_len / 36;
+            if n >= total || best.as_ref().is_some_and(|(_, bn, _)| n <= *bn) {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&sections_path)
+                && bytes.as_slice() == &expected_sections[..byte_len]
+            {
+                consider(&mut best, dir.join("kernel.image"), n, Some(lease));
+            }
+        }
+    }
+    best
+}
+
 /// The dependencies' kernel image: the replay of their dependency set's kernel sections in order, which
 /// [`install_dependencies`] maps. The image is kept in the build cache for this kernel, keyed by the sections' hashes in
 /// order; when missing, a kernel worker of its own makes it. Lanes share it from the process they are forked from.
@@ -1293,10 +1378,22 @@ pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet
     lease.prepare_snapshot(|staging| {
         let modules = cx.e.m.modules.as_ref().expect("the build's modules");
         let sections = placed.iter().enumerate().map(|(k, at)| (cx.artifacts.native(k, modules), at.clone())).collect();
+        let section_bytes = encode_kernel_sections(&placed);
+        let base = find_base_kernel_image(set, source, &abi, &section_bytes);
+        if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
+            let prefix = base.as_ref().map_or(0, |(_, n, _)| *n);
+            eprintln!("  kernel.image: replaying {}/{} modules (prefix {prefix})", placed.len() - prefix, placed.len());
+        }
         let mut kernel = crate::kernel::worker::BuildKernel::start()
             .unwrap_or_else(|e| panic!("a kernel worker for the dependencies' kernel image: {e}"));
-        kernel.write_bootstrap_image(&staging.join("kernel.image"), sections)
-            .unwrap_or_else(|e| panic!("writing the dependencies' kernel image: {e}"));
+        kernel.write_bootstrap_image(
+            &staging.join("kernel.image"),
+            sections,
+            base.as_ref().map(|(p, n, _)| (p.clone(), *n)),
+        ).unwrap_or_else(|e| panic!("writing the dependencies' kernel image: {e}"));
+        drop(base);
+        std::fs::write(staging.join(KERNEL_SECTIONS_FILE), &section_bytes)
+            .unwrap_or_else(|e| panic!("writing the dependencies' kernel section index: {e}"));
     }).expect("prepare the dependencies' kernel image");
     lease.published();
     DependencyImage { lease, sections: placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect() }

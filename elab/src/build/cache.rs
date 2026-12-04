@@ -128,6 +128,36 @@ impl Lease {
     }
 }
 
+/// The cache directory holding snapshots and kernel images for `source`.
+pub(crate) fn cache_root(source: &Path) -> PathBuf {
+    project_cache(source).0
+}
+
+/// Whether `dir` holds a sealed, complete snapshot for `key`.
+pub(crate) fn snapshot_complete(dir: &Path, key: &str) -> bool {
+    SnapshotFiles::complete(dir, key).unwrap_or(false)
+}
+
+/// Take a non-blocking shared lease on an already-published snapshot `key` in `root`, without creating files or
+/// waiting on writers (deadlock-free when called while building another snapshot). Returns the directory and lease
+/// file so `prune` cannot delete the entry while the caller reads it.
+pub(crate) fn try_lease_existing(root: &Path, key: &str) -> Option<(PathBuf, File)> {
+    use std::os::unix::fs::MetadataExt;
+    let lease_path = root.join(format!("{key}.lease"));
+    let file = File::open(&lease_path).ok()?;
+    lock(&file, libc::LOCK_SH | libc::LOCK_NB).ok()?;
+    let now = fs::metadata(&lease_path).ok()?;
+    let open = file.metadata().ok()?;
+    if now.ino() != open.ino() || now.dev() != open.dev() {
+        return None;
+    }
+    let dir = root.join(key);
+    if !SnapshotFiles::complete(&dir, key).ok()? {
+        return None;
+    }
+    Some((dir, file))
+}
+
 /// Lengths of the immutable payload files. Later parser and visibility caches share
 /// this directory and are independent of the snapshot transaction.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -660,5 +690,32 @@ mod tests {
             assert_eq!(project_cache(&user).0, project_cache(&user.join("sets/example")).0);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn try_lease_existing_protects_complete_snapshots_without_blocking() {
+        let project = Project::new();
+        assert!(try_lease_existing(&project.0, "missing").is_none());
+        let mut writer = Lease::in_project(&project.0, "base", PROJECT);
+        writer.prepare_snapshot(|dir| {
+            fs::write(dir.join("kernel.image"), b"img").unwrap();
+        }).unwrap();
+        writer.published();
+        drop(writer);
+
+        let (dir, guard) = try_lease_existing(&project.0, "base").expect("sealed base snapshot");
+        assert_eq!(dir, project.0.join("base"));
+        // While `guard` is held, an exclusive prune check cannot remove `base` even if aged past retention.
+        project.0.join("base.lease").metadata().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(7200);
+        File::options().write(true).open(project.0.join("base.lease")).unwrap().set_modified(old).unwrap();
+        prune(&project.0, "other", SystemTime::now(), PROJECT).unwrap();
+        assert!(project.0.join("base/kernel.image").is_file());
+        drop(guard);
+
+        // Once released, prune removes the expired entry and `try_lease_existing` returns None.
+        prune(&project.0, "other", SystemTime::now(), PROJECT).unwrap();
+        assert!(!project.0.join("base").exists());
+        assert!(try_lease_existing(&project.0, "base").is_none());
     }
 }

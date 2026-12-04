@@ -119,7 +119,7 @@ elab/src/info.rs	2	0
 elab/src/ingest.rs	1	0
 elab/src/instr.rs	10	0
 elab/src/kernel.rs	2	0
-elab/src/kernel/worker.rs	11	0
+elab/src/kernel/worker.rs	10	0
 elab/src/level.rs	1	0
 elab/src/lsp/mod.rs	3	0
 elab/src/lsp/watchdog.rs	2	0
