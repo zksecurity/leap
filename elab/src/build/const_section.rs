@@ -6,7 +6,7 @@
 //!   nodes second (`num_non_proof_nodes..num_total_nodes`), so decoding types and definitions never faults in proof pages.
 //! - Each constant, `WfEqnInfo`, and `StructuralEqnInfo` has an O(1) offset for on-demand decoding in a lane.
 use crate::env::{Block, Const, Env, Hints, Kind, LazyExpr, RecRule, Store, StructuralEqnInfo, WfEqnInfo};
-use crate::expr::{E, Expr, KV, KVal, Node, ProjIndex};
+use crate::expr::{BI, E, Expr, KV, KVal, Node, ProjIndex};
 use crate::level::{LNode, Level, LevelStore, Levels};
 use crate::name::{Name, Part};
 use bytemuck::{Pod, Zeroable};
@@ -14,8 +14,107 @@ use num_bigint::{BigInt, BigUint, Sign};
 use rustc_hash::FxHashMap;
 
 pub(crate) const MAGIC: &[u8; 8] = b"leapcst\0";
-const VERSION: u32 = 1;
+const VERSION_V1: u32 = 1;
+const VERSION: u32 = 2;
 const HEADER_LEN: usize = 128;
+
+const P_APP: u64 = 0;
+const P_CONST: u64 = 1;
+const P_LAM: u64 = 2;
+const P_PI: u64 = 3;
+const P_BVAR: u64 = 4;
+const P_SORT: u64 = 5;
+const P_NAT: u64 = 6;
+const P_BIGNAT: u64 = 7;
+const P_STR: u64 = 8;
+const P_PROJ: u64 = 9;
+const P_MDATA: u64 = 10;
+const P_LET: u64 = 11;
+const P_ESCAPE: u64 = 15;
+
+#[inline]
+fn pack_node(node: Node, escapes: &mut Vec<Node>) -> u64 {
+    const M30: u32 = (1 << 30) - 1;
+    const M28: u32 = (1 << 28) - 1;
+    const M21: u32 = (1 << 21) - 1;
+    const M20: u32 = (1 << 20) - 1;
+    const M16: u32 = (1 << 16) - 1;
+    const M15: u32 = (1 << 15) - 1;
+    const M14: u32 = (1 << 14) - 1;
+    const M12: u32 = (1 << 12) - 1;
+    match node.view() {
+        E::App(f, a) if f.0 <= M30 && a.0 <= M30 => (P_APP << 60) | ((f.0 as u64) << 30) | (a.0 as u64),
+        E::Const(n, us) if n.0 <= M30 && us.0 <= M30 => (P_CONST << 60) | ((n.0 as u64) << 30) | (us.0 as u64),
+        E::Lam(n, bi, t, b) if n.0 <= M16 && t.0 <= M21 && b.0 <= M21 => {
+            (P_LAM << 60) | ((bi.code() as u64) << 58) | ((n.0 as u64) << 42) | ((t.0 as u64) << 21) | (b.0 as u64)
+        }
+        E::Pi(n, bi, t, b) if n.0 <= M16 && t.0 <= M21 && b.0 <= M21 => {
+            (P_PI << 60) | ((bi.code() as u64) << 58) | ((n.0 as u64) << 42) | ((t.0 as u64) << 21) | (b.0 as u64)
+        }
+        E::BVar(i) => (P_BVAR << 60) | (i as u64),
+        E::Sort(l) => (P_SORT << 60) | (l.0 as u64),
+        E::Nat(k) if k < (1u64 << 60) => (P_NAT << 60) | k,
+        E::BigNat(i) => (P_BIGNAT << 60) | (i as u64),
+        E::Str(i) => (P_STR << 60) | (i as u64),
+        E::Proj(s, ProjIndex::Small(i), x) if s.0 <= M20 && i <= M12 && x.0 <= M28 => {
+            (P_PROJ << 60) | ((s.0 as u64) << 40) | ((i as u64) << 28) | (x.0 as u64)
+        }
+        E::MData(kv, x) if kv.0 <= M28 => (P_MDATA << 60) | ((kv.0 as u64) << 32) | (x.0 as u64),
+        E::Let(n, t, v, b, nd) if n.0 <= M14 && t.0 <= M15 && v.0 <= M15 && b.0 <= M15 => {
+            (P_LET << 60)
+                | (u64::from(nd) << 59)
+                | ((n.0 as u64) << 45)
+                | ((t.0 as u64) << 30)
+                | ((v.0 as u64) << 15)
+                | (b.0 as u64)
+        }
+        _ => {
+            let idx = u32::try_from(escapes.len()).expect("escape node count");
+            escapes.push(node);
+            (P_ESCAPE << 60) | (idx as u64)
+        }
+    }
+}
+
+#[inline]
+fn unpack_node(word: u64, escape: impl FnOnce(u32) -> Node) -> Node {
+    match word >> 60 {
+        P_APP => Node::of(E::App(Expr(((word >> 30) & 0x3fff_ffff) as u32), Expr((word & 0x3fff_ffff) as u32))),
+        P_CONST => Node::of(E::Const(Name(((word >> 30) & 0x3fff_ffff) as u32), Levels((word & 0x3fff_ffff) as u32))),
+        P_LAM => Node::of(E::Lam(
+            Name(((word >> 42) & 0xffff) as u32),
+            BI::of_code(((word >> 58) & 3) as u8),
+            Expr(((word >> 21) & 0x1f_ffff) as u32),
+            Expr((word & 0x1f_ffff) as u32),
+        )),
+        P_PI => Node::of(E::Pi(
+            Name(((word >> 42) & 0xffff) as u32),
+            BI::of_code(((word >> 58) & 3) as u8),
+            Expr(((word >> 21) & 0x1f_ffff) as u32),
+            Expr((word & 0x1f_ffff) as u32),
+        )),
+        P_BVAR => Node::of(E::BVar(word as u32)),
+        P_SORT => Node::of(E::Sort(Level(word as u32))),
+        P_NAT => Node::of(E::Nat(word & ((1u64 << 60) - 1))),
+        P_BIGNAT => Node::of(E::BigNat(word as u32)),
+        P_STR => Node::of(E::Str(word as u32)),
+        P_PROJ => Node::of(E::Proj(
+            Name(((word >> 40) & 0xf_ffff) as u32),
+            ProjIndex::Small(((word >> 28) & 0xfff) as u32),
+            Expr((word & 0x0fff_ffff) as u32),
+        )),
+        P_MDATA => Node::of(E::MData(KV(((word >> 32) & 0x0fff_ffff) as u32), Expr(word as u32))),
+        P_LET => Node::of(E::Let(
+            Name(((word >> 45) & 0x3fff) as u32),
+            Expr(((word >> 30) & 0x7fff) as u32),
+            Expr(((word >> 15) & 0x7fff) as u32),
+            Expr((word & 0x7fff) as u32),
+            ((word >> 59) & 1) != 0,
+        )),
+        P_ESCAPE => escape(word as u32),
+        t => panic!("unknown packed node tag {t}"),
+    }
+}
 
 #[inline]
 pub(crate) fn is_const_section(bytes: &[u8]) -> bool {
@@ -612,7 +711,15 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     pools[..24].copy_from_slice(bytemuck::cast_slice(&psub));
     let off_pools = emit(&mut out, 4, &pools);
 
-    let off_nodes = emit(&mut out, 4, bytemuck::cast_slice(&w.nodes));
+    let mut packed_nodes = Vec::with_capacity(w.nodes.len());
+    let mut escape_nodes = Vec::new();
+    for &node in &w.nodes {
+        packed_nodes.push(pack_node(node, &mut escape_nodes));
+    }
+    let off_nodes = emit(&mut out, 8, bytemuck::cast_slice(&packed_nodes));
+    let escape_count = u32::try_from(escape_nodes.len()).expect("escape node count");
+    out.extend_from_slice(&escape_count.to_le_bytes());
+    out.extend_from_slice(bytemuck::cast_slice(&escape_nodes));
     pad(&mut out, 4);
 
     // Fill 128-byte header.
@@ -657,6 +764,7 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
 #[derive(Clone, Copy)]
 pub(crate) struct ConstSection<'a> {
     bytes: &'a [u8],
+    version: u32,
     num_consts: usize,
     num_wf: usize,
     num_structural: usize,
@@ -670,6 +778,7 @@ pub(crate) struct ConstSection<'a> {
     num_kvs: usize,
     num_non_proof_nodes: usize,
     num_total_nodes: usize,
+    num_escapes: usize,
     off_const_names: usize,
     off_wf_names: usize,
     off_structural_names: usize,
@@ -686,6 +795,7 @@ pub(crate) struct ConstSection<'a> {
     off_level_list_data: usize,
     off_pools: usize,
     off_nodes: usize,
+    off_escapes: usize,
 }
 
 struct Cursor<'a>(&'a [u8], usize);
@@ -730,11 +840,12 @@ impl<'a> ConstSection<'a> {
             let off = 8 + i * 4;
             *slot = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
         }
-        if w[0] != VERSION {
-            return Err(format!("constants section version {}, expected {VERSION}", w[0]));
+        if w[0] != VERSION_V1 && w[0] != VERSION {
+            return Err(format!("constants section version {}, expected {VERSION_V1} or {VERSION}", w[0]));
         }
-        let s = Self {
+        let mut s = Self {
             bytes,
+            version: w[0],
             num_consts: w[1] as usize,
             num_wf: w[2] as usize,
             num_structural: w[3] as usize,
@@ -748,6 +859,7 @@ impl<'a> ConstSection<'a> {
             num_kvs: w[11] as usize,
             num_non_proof_nodes: w[12] as usize,
             num_total_nodes: w[13] as usize,
+            num_escapes: 0,
             off_const_names: w[14] as usize,
             off_wf_names: w[15] as usize,
             off_structural_names: w[16] as usize,
@@ -764,6 +876,7 @@ impl<'a> ConstSection<'a> {
             off_level_list_data: w[27] as usize,
             off_pools: w[28] as usize,
             off_nodes: w[29] as usize,
+            off_escapes: 0,
         };
         let check = |off: usize, count: usize, elem: usize, what: &str| -> Result<(), String> {
             let end = count.checked_mul(elem).and_then(|n| off.checked_add(n)).ok_or_else(|| format!("{what}: overflow"))?;
@@ -782,7 +895,16 @@ impl<'a> ConstSection<'a> {
         check(s.off_level_lists, s.num_level_lists, 8, "level_lists")?;
         check(s.off_level_list_data, s.num_level_list_data, 4, "level_list_data")?;
         check(s.off_pools, 6, 4, "pools")?;
-        check(s.off_nodes, s.num_total_nodes, size_of::<Node>(), "nodes")?;
+        if s.version == VERSION_V1 {
+            check(s.off_nodes, s.num_total_nodes, size_of::<Node>(), "nodes")?;
+        } else {
+            check(s.off_nodes, s.num_total_nodes, 8, "packed_nodes")?;
+            let esc_hdr = s.off_nodes + s.num_total_nodes * 8;
+            check(esc_hdr, 1, 4, "escape_count")?;
+            s.num_escapes = u32::from_le_bytes(bytes[esc_hdr..esc_hdr + 4].try_into().unwrap()) as usize;
+            s.off_escapes = esc_hdr + 4;
+            check(s.off_escapes, s.num_escapes, size_of::<Node>(), "escape_nodes")?;
+        }
         if s.num_non_proof_nodes > s.num_total_nodes {
             return Err("non_proof_nodes exceeds total_nodes".into());
         }
@@ -855,8 +977,18 @@ impl<'a> ConstSection<'a> {
 
     #[inline]
     fn expr_node(&self, id: u32) -> Node {
-        let p = self.off_nodes + (id as usize) * size_of::<Node>();
-        bytemuck::pod_read_unaligned(&self.bytes[p..p + size_of::<Node>()])
+        if self.version == VERSION_V1 {
+            let p = self.off_nodes + (id as usize) * size_of::<Node>();
+            bytemuck::pod_read_unaligned(&self.bytes[p..p + size_of::<Node>()])
+        } else {
+            let p = self.off_nodes + (id as usize) * 8;
+            let word = u64::from_le_bytes(self.bytes[p..p + 8].try_into().unwrap());
+            unpack_node(word, |idx| {
+                assert!((idx as usize) < self.num_escapes, "escape node index {idx} out of range ({})", self.num_escapes);
+                let ep = self.off_escapes + (idx as usize) * size_of::<Node>();
+                bytemuck::pod_read_unaligned(&self.bytes[ep..ep + size_of::<Node>()])
+            })
+        }
     }
 
     pub(crate) fn decode_name(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Name {
@@ -1298,5 +1430,83 @@ mod tests {
             st2.app(a, expected_999)
         };
         assert_eq!(st2.ex.get(resolved), st2.ex.get(expected));
+    }
+
+    #[test]
+    fn packed_v2_nodes_and_escapes_round_trip_all_variants() {
+        let cases = [
+            Node::of(E::BVar(0)),
+            Node::of(E::BVar(u32::MAX)),
+            Node::of(E::Sort(Level(42))),
+            Node::of(E::Const(Name(12345), Levels(678))),
+            Node::of(E::Const(Name((1 << 30) + 7), Levels(3))), // escape
+            Node::of(E::App(Expr(999_999), Expr(1_000_000))),
+            Node::of(E::App(Expr((1 << 30) + 1), Expr(2))), // escape
+            Node::of(E::Lam(Name(500), BI::Implicit, Expr(100), Expr(200))),
+            Node::of(E::Lam(Name(70_000), BI::StrictImplicit, Expr(100), Expr(200))), // escape (name > 16b)
+            Node::of(E::Pi(Name(500), BI::Inst, Expr(3_000_000), Expr(4))), // escape (ty > 21b)
+            Node::of(E::Pi(Name(42), BI::Default, Expr(100), Expr(200))),
+            Node::of(E::Let(Name(10), Expr(11), Expr(12), Expr(13), true)),
+            Node::of(E::Let(Name(10), Expr(40_000), Expr(12), Expr(13), false)), // escape (ty > 15b)
+            Node::of(E::Nat(0)),
+            Node::of(E::Nat((1u64 << 60) - 1)),
+            Node::of(E::Nat(u64::MAX)), // escape
+            Node::of(E::BigNat(77)),
+            Node::of(E::Str(88)),
+            Node::of(E::Proj(Name(50), ProjIndex::Small(3), Expr(99))),
+            Node::of(E::Proj(Name(50), ProjIndex::Big(9), Expr(99))), // escape (big proj)
+            Node::of(E::MData(KV(12), Expr(34))),
+            Node::of(E::MData(KV((1 << 28) + 1), Expr(34))), // escape
+        ];
+        let mut escapes = Vec::new();
+        let packed: Vec<u64> = cases.iter().map(|&n| pack_node(n, &mut escapes)).collect();
+        assert_eq!(escapes.len(), 7);
+        for (&orig, &word) in cases.iter().zip(&packed) {
+            let decoded = unpack_node(word, |idx| escapes[idx as usize]);
+            assert_eq!(decoded, orig);
+        }
+    }
+
+    #[test]
+    fn v2_escape_wire_format_and_v1_backward_compat() {
+        let mut st = Store::empty();
+        let nat = st.names.of("Nat");
+        let nat_e = st.cnst(nat, &[]);
+        let big = st.nat_lit(u64::MAX); // forces P_ESCAPE in v2
+        let val = st.app(nat_e, big);
+        let c = Const {
+            name: st.names.of("M.big"),
+            lparams: vec![],
+            ty: nat_e,
+            kind: Kind::Def { value: val, hints: Hints::Regular(1), all: Block::Alone, partial: false },
+            unsafe_: false,
+        };
+        let v2_bytes = write(&st, &[&c], &Env::new(Vec::new()));
+        let sec_v2 = ConstSection::parse(&v2_bytes).unwrap();
+        assert_eq!(sec_v2.version, VERSION);
+        assert_eq!(sec_v2.num_escapes, 1);
+
+        // Re-encode the exact same section as v1 (unpacked 20-byte Node rows) to verify backward compat.
+        let mut v1_bytes = v2_bytes[..sec_v2.off_nodes].to_vec();
+        v1_bytes[8..12].copy_from_slice(&VERSION_V1.to_le_bytes());
+        for i in 0..sec_v2.total_node_count() {
+            let node = sec_v2.expr_node(i as u32);
+            v1_bytes.extend_from_slice(bytemuck::bytes_of(&node));
+        }
+        let sec_v1 = ConstSection::parse(&v1_bytes).unwrap();
+        assert_eq!(sec_v1.version, VERSION_V1);
+
+        let mut st_v2 = Store::empty();
+        let (cs_v2, _, _) = read_all(&mut st_v2, 0, &v2_bytes, &FxHashMap::default(), true);
+        let mut st_v1 = Store::empty();
+        let (cs_v1, _, _) = read_all(&mut st_v1, 0, &v1_bytes, &FxHashMap::default(), true);
+        assert_eq!(cs_v2.len(), 1);
+        assert_eq!(cs_v1.len(), 1);
+        let Kind::Def { value: e_v2, .. } = cs_v2[0].kind else { panic!("expected def") };
+        let Kind::Def { value: e_v1, .. } = cs_v1[0].kind else { panic!("expected def") };
+        let E::App(_, arg_v2) = st_v2.ex.get(e_v2).view() else { panic!("expected app") };
+        let E::App(_, arg_v1) = st_v1.ex.get(e_v1).view() else { panic!("expected app") };
+        assert_eq!(st_v2.ex.get(arg_v2).view(), E::Nat(u64::MAX));
+        assert_eq!(st_v1.ex.get(arg_v1).view(), E::Nat(u64::MAX));
     }
 }
