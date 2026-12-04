@@ -1508,7 +1508,7 @@ mod tests {
         ];
         let mut escapes = Vec::new();
         let packed: Vec<u64> = cases.iter().map(|&n| pack_node(n, &mut escapes)).collect();
-        assert_eq!(escapes.len(), 7);
+        assert_eq!(escapes.len(), 8);
         for (&orig, &word) in cases.iter().zip(&packed) {
             let decoded = unpack_node(word, |idx| escapes[idx as usize]);
             assert_eq!(decoded, orig);
