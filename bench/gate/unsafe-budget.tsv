@@ -52,12 +52,12 @@ elab/src/build/recovery.rs	16	2
 elab/src/cli.rs	15	0
 elab/src/elab/do_elab/mod.rs	2	2
 elab/src/elab/info_tree.rs	0	4
-elab/src/elab/lean_meta.rs	148	320
+elab/src/elab/lean_meta.rs	145	307
 elab/src/elab/lean_meta/boundary.rs	81	336
 elab/src/elab/lean_meta/config.rs	3	2
 elab/src/elab/lean_meta/diagnostics.rs	6	20
 elab/src/elab/lean_meta/do_handlers.rs	10	43
-elab/src/elab/lean_meta/env.rs	419	923
+elab/src/elab/lean_meta/env.rs	417	920
 elab/src/elab/lean_meta/env/async_consts.rs	12	15
 elab/src/elab/lean_meta/env/compiler.rs	33	96
 elab/src/elab/lean_meta/env/lifetimes.rs	13	18
@@ -65,7 +65,7 @@ elab/src/elab/lean_meta/env/maps.rs	22	96
 elab/src/elab/lean_meta/env/realize.rs	86	234
 elab/src/elab/lean_meta/env_tests.rs	46	87
 elab/src/elab/lean_meta/externs.rs	3	3
-elab/src/elab/lean_meta/frame.rs	8	26
+elab/src/elab/lean_meta/frame.rs	7	17
 elab/src/elab/lean_meta/fun_ind.rs	0	4
 elab/src/elab/lean_meta/grind/congruence/tests.rs	4	16
 elab/src/elab/lean_meta/grind/maps/tests.rs	15	52

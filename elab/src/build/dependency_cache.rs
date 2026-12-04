@@ -152,6 +152,16 @@ fn unpack(archive: &Path, staging: &Path, cache: &Path) -> Result<usize, String>
         entry.unpack(&to).map_err(|e| format!("{}: {e}", to.display()))?;
         files.push(rel);
     }
+    // Each artifact is checked against its hash as it enters the user's store, while its bytes are fresh: the sets made
+    // from the store take its artifacts as they are ([`super::deps::DependencySet::write`]).
+    let artifacts = staging.join("artifacts");
+    let checked = super::par::map(&files, |rel| {
+        let Ok(name) = rel.strip_prefix("artifacts") else { return Ok(()) };
+        let hash = name.to_str().and_then(|n| n.strip_suffix(".oleap")).and_then(|h| crate::artifact::of_hex(h).ok())
+            .ok_or_else(|| format!("{}: an artifact not named by its hash: {}", archive.display(), rel.display()))?;
+        crate::artifact::Artifact::open(&artifacts, &hash).and_then(|a| a.verify()).map_err(|e| format!("{}: {e}", archive.display()))
+    });
+    checked.into_iter().collect::<Result<Vec<()>, String>>()?;
     for rel in &files {
         let to = cache.join(rel);
         if to.exists() { continue; }

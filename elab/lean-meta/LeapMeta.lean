@@ -3736,11 +3736,13 @@ sets'), with the entries `recent` of the records logged since the command began 
 `env₀`, local, scoped and activated ones too; and the namespaces whose scoped entries `env` activated beyond `env₀`'s
 (`activateScoped`, as `open … in` does). -/
 unsafe def envOverlay (env₀ env : Environment) (changed : Array Name) (recent held : Array RecordEntry)
-    (isFileBuild : Bool) : IO (Array String) := do
+    (isFileBuild : Bool) (compare : Array Nat) : IO (Array String) := do
   let sets ← simpSets
   let changed := changed.filter fun n => !sets.any (·.2.ext.name == n) && !(isFileBuild && n == extraModUses.name)
   let mut out := (← newRecords env₀ env changed recent held).map (·.1)
+  -- Only the sets the engine found the two environments may read differently: reading a set's state builds it.
   for (attr, ext) in sets do
+    unless compare.contains ext.ext.toEnvExtension.idx do continue
     let s₀ := ext.getState env₀
     let s := ext.getState env
     if ptrAddrUnsafe s == ptrAddrUnsafe s₀ then continue
@@ -3770,9 +3772,10 @@ def reducibilityScopeChanges (base caller : Environment) : Array (Name × Reduci
 /-- The records of the entries Lean code added to the simp sets of `env` beyond `env₀` as local ones
 (`ScopedEnvExtension.addLocalEntry`, an attribute applied `local`): what the innermost scope's state has beyond `env₀`'s
 that the module entries `env` added (`newEntries`) do not hold. -/
-unsafe def localSimpRecords (env₀ env : Environment) : IO (Array String) := do
+unsafe def localSimpRecords (env₀ env : Environment) (compare : Array Nat) : IO (Array String) := do
   let mut out := #[]
   for (attr, ext) in ← simpSets do
+    unless compare.contains ext.ext.toEnvExtension.idx do continue
     let s₀ := ext.getState env₀
     let s := ext.getState env
     if ptrAddrUnsafe s == ptrAddrUnsafe s₀ then continue

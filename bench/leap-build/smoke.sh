@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # `leap build Dep smoke` of a root package and its local dependency, both configured by `lakefile.lean`, from a fresh copy (no
-# Lake configuration cache, sources the user cache has not seen), then `leap exe smoke`, on the checkout's own
-# toolchain set (`deps/leap/NAME`, NAME what `leapmeta-key.py dir HEAD` names): it passes when both succeed, the
-# program prints `smoke 42`, `leap exe` builds nothing `leap build` built, and a package over the root built next
-# builds nothing but its own module.
+# Lake configuration cache, sources the user cache has not seen), then `leap exe smoke`, `leap test` and `leap lint`, on
+# the checkout's own toolchain set (`deps/leap/NAME`, NAME what `leapmeta-key.py dir HEAD` names): it passes when they
+# succeed, the program prints `smoke 42`, `leap exe` builds nothing `leap build` built, the drivers print what they were
+# given, and a package over the root built next builds nothing but its own module and has no test driver.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -27,6 +27,12 @@ out=$( (exec -a leap "$leap" exe smoke) 2> "$work/exe.log" ) || { cat "$work/exe
 # The build before built every module the program takes, over the dependency set the program's build finds.
 ! grep -q "Built" "$work/exe.log" || { cat "$work/exe.log" >&2; echo "leap-build smoke: leap exe smoke rebuilt modules leap build had built" >&2; exit 1; }
 [ "$out" = "smoke 42" ] || { echo "leap-build smoke: leap exe smoke printed '$out', not 'smoke 42'" >&2; exit 1; }
+# `leap test` runs the root's test driver, the program, with the driver's arguments and its own; `leap lint` the lint
+# driver, a script of the dependency.
+out=$( (exec -a leap "$leap" test -- b) 2> "$work/test.log" ) || { cat "$work/test.log" >&2; echo "leap-build smoke: leap test failed" >&2; exit 1; }
+[ "$out" = "smoke 42 a b" ] || { cat "$work/test.log" >&2; echo "leap-build smoke: leap test printed '$out', not 'smoke 42 a b'" >&2; exit 1; }
+out=$( (exec -a leap "$leap" lint -- b) 2> "$work/lint.log" ) || { cat "$work/lint.log" >&2; echo "leap-build smoke: leap lint failed" >&2; exit 1; }
+[ "$out" = "lint [a, b]" ] || { cat "$work/lint.log" >&2; echo "leap-build smoke: leap lint printed '$out', not 'lint [a, b]'" >&2; exit 1; }
 # A package over the root, built next with the same cache: Root, built above over the dependency set of Dep, is a
 # dependency here, built over the toolchain's set, and comes from the user cache as Dep does: nothing is built but Top.
 mkdir -p "$work/top"
@@ -37,4 +43,8 @@ cd "$work/top"
 (exec -a leap "$leap" build Top) > "$work/top.log" 2>&1 || { cat "$work/top.log" >&2; echo "leap-build smoke: leap build Top failed" >&2; exit 1; }
 built=$(grep -o "Built [A-Za-z.]*" "$work/top.log" | sort -u | tr '\n' ' ')
 [ "$built" = "Built Top " ] || { cat "$work/top.log" >&2; echo "leap-build smoke: leap build Top built $built, not Top alone" >&2; exit 1; }
+# Top configures no test driver.
+! (exec -a leap "$leap" check-test) || { echo "leap-build smoke: leap check-test found a test driver of top" >&2; exit 1; }
+err=$( (exec -a leap "$leap" test) 2>&1 ) && { echo "leap-build smoke: leap test passed without a test driver" >&2; exit 1; }
+[ "$err" = "error: top: no test driver configured" ] || { echo "leap-build smoke: leap test without a test driver said '$err'" >&2; exit 1; }
 echo "leap-build smoke: pass"

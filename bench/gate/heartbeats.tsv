@@ -1,0 +1,52 @@
+# bench/gate/heartbeats.tsv: the heartbeat sites heartbeat-check.py finds (its docstring says what they are): FILE, FUNCTION, KIND,
+# ARGUMENT, COUNT, tab-separated. Each change of its sites adds a `# reason:` line naming ideas/heartbeats.md; changes go through
+# the orchestrator.
+# reason: the first record of leap's heartbeat sites, as they are at landing; from now on a change moves the count toward the metric of ideas/heartbeats.md
+elab/lean-native/src/emit.rs	alloc_ctor	native	58c1844ae1764170	1
+elab/lean-rt/src/externs.rs	table	read		1
+elab/lean-rt/src/externs.rs	table	set		1
+elab/lean-rt/src/obj.rs	add_heartbeats	beats	n	1
+elab/lean-rt/src/obj.rs	permanent_alloc	beats	1	1
+elab/lean-rt/src/obj.rs	raw_alloc	beats	1	1
+elab/lean-rt/src/prims/sys.rs	heartbeats	read		1
+elab/lean-rt/src/prims/sys.rs	set_heartbeats	set	if n.is_scalar() { n.unbox() as u64 } else { u64::MAX }	1
+elab/lean-rt/src/tasks/mod.rs	swap_context	read		1
+elab/lean-rt/src/tasks/mod.rs	swap_context	set	ctx.beats	1
+elab/lean-rt/src/tasks/mod.rs	with_task	read		1
+elab/lean-rt/src/tasks/mod.rs	with_task	set	0	1
+elab/lean-rt/src/tasks/mod.rs	with_task	set	heartbeats	1
+elab/src/core.rs	heartbeats	read	self	1
+elab/src/elab/decl.rs	add_on_branch	read		1
+elab/src/elab/lean_meta/boundary.rs	check_system_of	read		1
+elab/src/elab/lean_meta/boundary.rs	elab_command_of	read		1
+elab/src/elab/lean_meta/env.rs	import_work	read		1
+elab/src/elab/lean_meta/env.rs	import_work	set	beats	1
+elab/src/elab/lean_meta/info.rs	convert	read		2
+elab/src/elab/lean_meta/info.rs	convert	set	beats	1
+elab/src/elab/lean_meta/precompiled.rs	install	instructions		2
+elab/src/elab/lean_meta/traces.rs	with_trace_node	read		1
+elab/src/elab/simp.rs		const	AC_LT_STEP_HEARTBEATS = 26	1
+elab/src/elab/simp.rs	lpo_lt	add	AC_LT_STEP_HEARTBEATS	1
+elab/src/kernel/worker.rs	read_done	instructions		1
+elab/src/kernel/worker.rs	replace_lost	instructions		1
+elab/src/kernel/worker.rs	restage	instructions		1
+elab/src/meta/defeq.rs	defeq_go	charge	super::DEFEQ_STEP_HEARTBEATS	1
+elab/src/meta/mod.rs		const	DEFEQ_STEP_HEARTBEATS = 160	1
+elab/src/meta/mod.rs		const	WHNF_NOOP_HEARTBEATS = 5	1
+elab/src/meta/mod.rs		const	WHNF_STEP_HEARTBEATS = 35	1
+elab/src/meta/realize.rs	fork_realization	read		1
+elab/src/meta/synth.rs	tc_main_budgeted	read		1
+elab/src/meta/trace.rs	trace_action	read		1
+elab/src/meta/whnf.rs	begin_heartbeats	read		1
+elab/src/meta/whnf.rs	charge_recomputed	charge	cost	1
+elab/src/meta/whnf.rs	enter_task_heartbeats	read		1
+elab/src/meta/whnf.rs	heartbeats	add	(n - self.hb.counted) as u64	1
+elab/src/meta/whnf.rs	heartbeats	add	std::mem::take(&mut self.hb.charged)	1
+elab/src/meta/whnf.rs	heartbeats	read		1
+elab/src/meta/whnf.rs	leave_task_heartbeats	read		1
+elab/src/meta/whnf.rs	over_heartbeats	read		1
+elab/src/meta/whnf.rs	over_synth_budget	read		1
+elab/src/meta/whnf.rs	whnf_main	charge	charge_recomputed(e)	2
+elab/src/meta/whnf.rs	whnf_main	charge	super::WHNF_NOOP_HEARTBEATS	2
+elab/src/meta/whnf.rs	whnf_main	charge	super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS	3
+elab/src/meta/whnf.rs	whnf_steps	charge	super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS	3

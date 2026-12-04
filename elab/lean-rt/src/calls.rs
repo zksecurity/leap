@@ -1113,6 +1113,12 @@ pub fn run_frontend_linters<H: Host>(rt: &mut Rt<H>, s: Obj<FrameSpec>, stx: Obj
     rt.call_stub(183, (s, stx, trees, field3, ))
 }
 
+/// `Lean.Elab.isAutoBoundImplicitLocalException? : Lean.Exception → Option Lean.Name`
+#[inline(always)]
+pub fn is_auto_bound_implicit_local_exception<H: Host>(rt: &mut Rt<H>, ex: Ref<'_, Any>) -> R<Obj<Opt<Name>>> {
+    rt.call_stub(184, (ex, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -1299,4 +1305,5 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.mvarErrorCustom", Sig { params: &[<Ref<'static, Expr> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Obj<Any> as Param>::PASS], result: <Obj<TermMVarErrorInfo> as Param>::PASS }),
     ("Leap.addMVarErrorInfos", Sig { params: &[<Obj<TermState> as Param>::PASS, <Ref<'static, Array<TermMVarErrorInfo>> as Param>::PASS, <Ref<'static, Array<Prod<Expr, Name>>> as Param>::PASS], result: <Obj<TermState> as Param>::PASS }),
     ("Leap.runFrontendLinters", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Obj<Array<Any>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Opt<Prod<Any, Prod<Nat, Prod<Array<Any>, Opt<List<CommandScope>>>>>>>> as Param>::PASS }),
+    ("Lean.Elab.isAutoBoundImplicitLocalException?", Sig { params: &[<Ref<'static, Any> as Param>::PASS], result: <Obj<Opt<Name>> as Param>::PASS }),
 ];

@@ -360,7 +360,9 @@ impl DependencySet {
     /// Write the dependency set `dir`: the set `base` followed by `modules`, each a module and its artifact in `store`,
     /// with `head` as its `head.jsonl` and the base's builtin parser state, and its layers `layers` ([`Layers`]), as
     /// `leap build` writes its sets; without, a toolchain's set. An artifact is a hard link to its source on the same
-    /// filesystem, a copy across filesystems (a set built in a job's scratch over one in the shared data).
+    /// filesystem, a copy across filesystems (a set built in a job's scratch over one in the shared data). `store`'s
+    /// artifacts were checked against their hashes as they entered it (a build writes each under its content's hash, a
+    /// download's are checked as it unpacks them), so the set takes them as they are.
     pub fn write(dir: &Path, base: &DependencySet, store: &Path, modules: &[(String, Hash)], head: &Path, layers: Option<Layers>) {
         // Written beside its place and renamed into it, so that a set exists only complete.
         let staging = dir.with_file_name(format!("{}.tmp", dir.file_name().expect("a set directory").to_string_lossy()));
@@ -389,18 +391,14 @@ impl DependencySet {
         }
         std::fs::write(staging.join("modules.txt"), manifest).expect("write the dependency set's modules.txt");
         DependencySet::load_uncached(&staging);
-        // The artifacts enter the set's store here; the base's entered its own.
-        super::par::map(modules, |(module, hash)| {
-            Artifact::open(&artifacts, hash).and_then(|a| a.verify()).unwrap_or_else(|e| panic!("{module}: {e}"));
-        });
         std::fs::rename(&staging, dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     }
 
     /// Make the dependency set `dir` the one [`DependencySet::write`] would write, from the set already there: the
-    /// artifacts it has that the new set names stay, those it lacks are linked (and the new ones of `modules` verified,
-    /// as `write` verifies them), then its files are replaced, each written beside its place and renamed into it,
-    /// `modules.txt` last, and the artifacts it no longer names go. At each step, the artifacts its `modules.txt` names
-    /// are there. A set of another artifact format, or none, is written afresh. It is `leap build`'s, layered over `base`.
+    /// artifacts it has that the new set names stay, those it lacks are linked, then its files are replaced, each written
+    /// beside its place and renamed into it, `modules.txt` last, and the artifacts it no longer names go. At each step,
+    /// the artifacts its `modules.txt` names are there. A set of another artifact format, or none, is written afresh. It
+    /// is `leap build`'s, layered over `base`.
     pub fn update(dir: &Path, base: &DependencySet, store: &Path, modules: &[(String, Hash)], head: &Path) {
         let format = format!("{}\n", crate::artifact::hex(&crate::artifact::toolchain()));
         if !dir.join("modules.txt").is_file() || std::fs::read_to_string(dir.join("format")).ok().as_deref() != Some(format.as_str()) {
@@ -410,7 +408,7 @@ impl DependencySet {
         let artifacts = dir.join("artifacts");
         let present: rustc_hash::FxHashSet<PathBuf> = std::fs::read_dir(&artifacts).unwrap_or_else(|e| panic!("{}: {e}", artifacts.display()))
             .map(|e| e.expect("a set's artifact").path()).collect();
-        let (mut manifest, mut named, mut links, mut entering) = (String::new(), rustc_hash::FxHashSet::default(), Vec::new(), Vec::new());
+        let (mut manifest, mut named, mut links) = (String::new(), rustc_hash::FxHashSet::default(), Vec::new());
         for a in &base.modules {
             manifest.push_str(&format!("{} {}\n", a.header.module, crate::artifact::hex(&a.hash)));
             let to = crate::artifact::path(&artifacts, &a.hash);
@@ -421,14 +419,9 @@ impl DependencySet {
             let to = crate::artifact::path(&artifacts, hash);
             if named.insert(to.clone()) && !present.contains(&to) {
                 links.push((crate::artifact::path(store, hash), to));
-                entering.push((module, hash));
             }
         }
         super::par::map(&links, |(from, to)| link_artifact(from, to));
-        // The artifacts enter the set's store here; those it had entered before.
-        super::par::map(&entering, |&(module, hash)| {
-            Artifact::open(&artifacts, hash).and_then(|a| a.verify()).unwrap_or_else(|e| panic!("{module}: {e}"));
-        });
         let replace = |name: &str, bytes: &[u8]| {
             let staging = dir.join(format!("{name}.tmp"));
             std::fs::write(&staging, bytes).unwrap_or_else(|e| panic!("{}: {e}", staging.display()));

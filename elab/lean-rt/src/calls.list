@@ -182,3 +182,4 @@ Leap.mvarErrorHole as mvar_error_hole
 Leap.mvarErrorCustom as mvar_error_custom
 Leap.addMVarErrorInfos as add_mvar_error_infos
 Leap.runFrontendLinters as run_frontend_linters
+Lean.Elab.isAutoBoundImplicitLocalException? as is_auto_bound_implicit_local_exception

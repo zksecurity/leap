@@ -1,7 +1,11 @@
 import Lake
 open Lake DSL
 
-package root
+package root where
+  testDriver := "smoke"
+  testDriverArgs := #["a"]
+  lintDriver := "dep/lint"
+  lintDriverArgs := #["a"]
 
 require dep from ".." / "dep"
 

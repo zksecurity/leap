@@ -132,6 +132,10 @@ run() {
   if [ -n "$head" ] && [ "$n" != 1 ] && ! python3 -B "$repo/bench/gate/calls-check.py" "$tree" > "$dir/calls-check.txt"; then
     head= why="merges calls.rs into stubs that do not match calls.list (calls-check.txt)"
   fi
+  # Every heartbeat site is in bench/gate/heartbeats.tsv, whose changes carry a reason (heartbeat-check.py).
+  if [ -n "$head" ] && ! (cd "$tree" && python3 -B "$repo/bench/gate/heartbeat-check.py" check "$base") > "$dir/heartbeat-check.txt"; then
+    head= why="changes heartbeat sites against bench/gate/heartbeats.tsv (heartbeat-check.txt)"
+  fi
   if [ -n "$head" ] && [ "$n" != 1 ] &&
       [ ! -s "$HOME/code/leap-scratch/deps/leap/$(python3 -B "$repo/bench/remote/leapmeta-key.py" dir "$head")/format" ]; then
     head= why="has no artifact toolchain set for these candidates together"

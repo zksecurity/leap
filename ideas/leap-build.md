@@ -58,5 +58,6 @@ The editor side reads our artifacts, not `.olean` files. Per-module artifacts ar
 - **Key inputs.** All effective options enter the key; the subset the elaborator reads is a later optimization.
 - **Lake features beyond modules.** `extern_lib` and `moreLinkArgs` (C code, compiled with a C compiler), `precompileModules`, custom `target`s and `script`s: `leap build` supports exactly those its targets (all of Mathlib, the three projects, Lean's pkg tests) use, listed when the first build runs.
 - **Prebuilt base sets** per toolchain, as `lake exe cache get` provides Mathlib's, come after cold-cache builds work.
+- **Heartbeat parity.** Leap's heartbeat count tracks Lean's to within 2x but not exactly, so a search near its budget can end on different sides of it. Each still reports the same timeout text. An example from grh-compact: `(0 : 𝒪[LocField w]) = 0` times out at both `0`s in stock. In leap the second `0`'s instance search, given the nested `AddCommGroup` answers its first attempt cached, finishes under `synthInstance.maxHeartbeats`. Stock's does not, so leap reports one error where stock reports two.
 
 Discussion: [discussion/leap-build.md](../discussion/leap-build.md).

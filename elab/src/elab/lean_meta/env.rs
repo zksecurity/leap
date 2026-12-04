@@ -4892,19 +4892,28 @@ fn exts_version(exts: O) -> R<usize> {
     }
 }
 
-/// Whether environments `env0` and `env` (both borrowed) may read different states for one of the extensions
-/// `indices`, as the overlay compares states, without building any: when neither has one of its own that the other
-/// does not share, both read the imported state. Lean's own states and a realization's states count as different.
-pub(super) fn extension_states_differ<C: Core>(rt: &mut Rt<H<C>>, env0: O, env: O, indices: &[usize]) -> R<bool> {
+/// The extensions of `indices` whose states environments `env0` and `env` (both borrowed) may read differently, decided
+/// without building any (`state_of`'s cases). Both read one state when they read the same version at the same epoch,
+/// or, for ordinary versions over the module's live states, when the versions hold the same state of the extension or
+/// neither holds one of its own. Lean's own states, a frozen or checked version, the language server's frozen
+/// versions, a realization's scope and retired records seen at another epoch count as different.
+pub(super) fn differing_extension_states<C: Core>(rt: &mut Rt<H<C>>, env0: O, env: O, indices: &[usize]) -> R<Vec<usize>> {
     let (exts0, exts) = (env_exts(env0)?, env_exts(env)?);
-    if lean_states(exts0) || lean_states(exts) { return Ok(true); }
+    if lean_states(exts0) || lean_states(exts) { return Ok(indices.to_vec()); }
     let (v0, v) = (exts_version(exts0)?, exts_version(exts)?);
-    if v == v0 { return Ok(false); }
-    if (v | v0) & (1 << 63) != 0 { return Ok(true); }
+    let same_epoch = rt.host.exts.retired.is_empty() || env_epoch(env0) == env_epoch(env);
+    if v == v0 && same_epoch { return Ok(Vec::new()); }
+    sync_version(rt, v0)?;
+    sync_version(rt, v)?;
+    let special = |rt: &Rt<H<C>>, version: usize| version & (1 << 63) != 0
+        || rt.host.exts.checked_views.contains_key(&version)
+        || rt.host.exts.frozen_lsp_versions.contains(&version)
+        || realize::extension_scope(rt, version) != 0;
+    if !same_epoch || special(rt, v0) || special(rt, v) { return Ok(indices.to_vec()); }
     // A version holds the states set in it; one it does not hold, it reads from the module's live states (version 0).
     let at = |rt: &Rt<H<C>>, version: usize, index: usize| realize::version_state(rt, version, index)
         .or_else(|| rt.host.exts.base.get(&index).map(|state| state.0));
-    Ok(indices.iter().any(|&i| at(rt, v, i) != at(rt, v0, i)))
+    Ok(indices.iter().copied().filter(|&i| at(rt, v, i) != at(rt, v0, i)).collect())
 }
 
 /// The persistent extensions (their names, as strings and owned Lean names) whose states environment `env` has
@@ -9328,15 +9337,11 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, a: &[u64], realize: Obj) -> R<
             ).collect();
             if !taken.is_empty() {
                 let records = super::new_records(rt, &State::retain(env0), env1, &taken)?;
-                let pairs: Vec<(String, O)> = (0..unsafe { array_size(records.0) }).map(|i| unsafe {
-                    let pair = array_get(records.0, i);
-                    let entries = ctor_get(pair, 1);
-                    inc(entries);
-                    (str_ref(ctor_get(pair, 0)).to_string(), entries)
-                }).collect();
+                let pairs: Vec<(String, Obj<lean_rt::view::Array<Any>>)> = records.borrow().iter()
+                    .map(|pair| (pair.fst().as_str().to_owned(), pair.snd().to_owned())).collect();
                 drop(records);
                 for (record, entries) in pairs {
-                    let entries = super::frame::Owned(entries);
+                    let entries = super::frame::Owned(entries.into_raw());
                     let elab = rt.elab();
                     let record = crate::record::Record::from_json(&mut elab.m.st().names, &crate::json::J::parse(&record))
                         .map_err(|e| lean_rt::interp::Trap(format!("realization metadata: {e}")))?;

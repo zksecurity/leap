@@ -51,6 +51,9 @@ Usage: leap [OPTIONS] <command> [args...]
 Commands:
   build [OPTIONS] [TARGET...]   Build targets (or default targets) and their imports
   exe NAME [ARG...]             Build and run an executable target (alias: exec)
+  test [-- ARG...]              Run the root package's test driver
+  lint [-- ARG...]              Run the root package's lint driver
+  check-test, check-lint        Exit 0 when a test or lint driver is configured, 1 otherwise
   lean [OPTIONS] FILE           Build a workspace or standalone Lean file
   update [OPTIONS] [TAG]        Update leap to the latest release (alias: self-update)
   cache <get|status|clean>      Manage leap's dependency and build caches
@@ -135,6 +138,17 @@ Usage: leap [OPTIONS] exe [OPTIONS] NAME [ARG...]
 
 Build executable target NAME and run it with ARG...
 Options before NAME configure the build; all arguments after NAME are passed to NAME."
+    );
+}
+
+fn print_driver_help(kind: &str) {
+    println!(
+        "\
+Usage: leap [OPTIONS] {kind} [-- ARG...]
+
+Run the root package's {kind} driver as `lake {kind}` runs it: a script, an executable{lib}, with the
+driver's configured arguments followed by ARG...",
+        lib = if kind == "test" { " (built, then run) or a library (built)" } else { " (built, then run)" },
     );
 }
 
@@ -809,7 +823,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
     let cmd = args[i].as_str();
     i += 1;
 
-    if as_lake && !matches!(cmd, "build" | "exe" | "exec" | "lean" | "serve" | "clean" | "env" | "help") {
+    if as_lake && !matches!(cmd, "build" | "exe" | "exec" | "test" | "check-test" | "lint" | "check-lint" | "lean" | "serve" | "clean" | "env" | "help") {
         // Matches vscode-lean4's `lake.ts` SubCommandNotFound check.
         eprintln!("error: unknown command '{cmd}'");
         return 1;
@@ -820,6 +834,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             match args.get(i).map(String::as_str) {
                 Some("build") => print_build_help(),
                 Some("exe" | "exec") => print_exe_help(),
+                Some(kind @ ("test" | "lint")) => print_driver_help(kind),
                 Some("lean") => print_lean_help(),
                 Some("update" | "self-update") => print_update_help(),
                 Some("cache") => print_cache_help(),
@@ -840,15 +855,8 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                 return 0;
             }
             targets.extend(extra);
-            let (workspace, _) = opts.workspace_dir();
-            let workspace = std::path::absolute(&workspace).expect("the workspace's directory");
-            validate_workspace_dir(&workspace);
-            if !has_lakefile(&workspace) {
-                fail(&format!("no `lakefile.lean` or `lakefile.toml` in {}", workspace.display()));
-            }
-            check_lean_toolchain(&workspace);
+            let ws = workspace_at(&opts.workspace_dir().0);
             let cfg = BuildCfg::new(LogStream::Build, &opts);
-            let ws = Workspace::new(workspace);
             let plan = ws.plan(&targets, cfg);
             let modules = plan_modules(&plan);
             let failed = ws.build_with_exes(&plan, &modules, cfg, true, true);
@@ -880,45 +888,49 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                         if cfg.show_info() {
                             println!("`lake exe cache get` fetches stock Lean's .olean files; getting leap's cache of the dependencies instead");
                         }
-                        cache_workspace(&workspace).cache_get(cfg)
+                        workspace_at(&workspace).cache_get(cfg)
                     }
                     _ => fail("`lake exe cache` manages stock Lean's .olean files, which leap does not read: `leap cache get` gets leap's"),
                 };
             }
-            let workspace = std::path::absolute(&workspace).expect("the workspace's directory");
-            validate_workspace_dir(&workspace);
-            if !has_lakefile(&workspace) {
-                fail(&format!("no `lakefile.lean` or `lakefile.toml` in {}", workspace.display()));
-            }
-            check_lean_toolchain(&workspace);
-            let cfg = BuildCfg::new(LogStream::Other, &opts);
-            let ws = Workspace::new(workspace);
-            let (plan, exe) = if let Some(mut cached) = ws.try_cached_plan(&[], cfg)
-                && let Some(exe) = find_cached_exe_target(&cached, name).cloned()
-            {
-                restrict_plan_to_module(&mut cached, &exe.root);
-                let plan_path = ws.state.join("plan.json");
-                let json = serde_json::to_string(&cached).expect("serialize exe workspace plan");
-                std::fs::write(&plan_path, json).unwrap_or_else(|e| fail(&format!("{}: {e}", plan_path.display())));
-                (cached, exe)
-            } else {
-                let plan = ws.plan(std::slice::from_ref(name), cfg);
-                let Some(exe) = plan.targets[0].exe.clone() else { fail(&format!("`{name}` is not an executable")) };
-                (plan, exe)
+            run_exe(&workspace_at(&workspace), name, rest, BuildCfg::new(LogStream::Other, &opts))
+        }
+        "test" | "lint" | "check-test" | "check-lint" => {
+            let (positionals, rest) = match opts.parse_all(args, &mut i) {
+                Ok(parsed) => parsed,
+                Err(e) => fail_usage(&e),
             };
-            if ws.build(&plan, std::slice::from_ref(&exe.root), cfg, true) { return 1; }
-            ws.launcher(&exe);
-            // As `lake exe` runs it: in the workspace's augmented environment.
-            for (name, value) in &plan.env {
-                // SAFETY: the command line's process has one thread; what it starts inherits the environment.
-                unsafe {
-                    match value {
-                        Some(value) => std::env::set_var(name, value),
-                        None => std::env::remove_var(name),
-                    }
-                }
+            let kind = cmd.trim_start_matches("check-");
+            if opts.wants_help {
+                print_driver_help(kind);
+                return 0;
             }
-            crate::launch::run_program(&ws.exe_path(&exe), rest)
+            if !positionals.is_empty() {
+                fail(&format!("unexpected arguments: {}", positionals.join(" ")));
+            }
+            let ws = workspace_at(&opts.workspace_dir().0);
+            let cfg = BuildCfg::new(LogStream::Other, &opts);
+            let driver = ws.driver(kind);
+            if cmd.starts_with("check-") {
+                return if driver.kind != "none" || driver.builtin_lint { 0 } else { 1 };
+            }
+            if driver.builtin_lint {
+                fail("the root package enables builtin linting (`builtinLint`), which runs on stock Lean's .olean files: leap does not build them");
+            }
+            let args = [driver.args, rest].concat();
+            match driver.kind.as_str() {
+                "script" => ws.run_script(&driver.package, &driver.name, &args),
+                "exe" => run_exe(&ws, &driver.target, &args, cfg),
+                "lib" => {
+                    if !args.is_empty() {
+                        fail(&format!("{}: arguments cannot be passed to a library test driver", driver.package));
+                    }
+                    let cfg = BuildCfg::new(LogStream::Build, &opts);
+                    let plan = ws.plan(std::slice::from_ref(&driver.target), cfg);
+                    if ws.build_with_exes(&plan, &plan_modules(&plan), cfg, true, true) { 1 } else { 0 }
+                }
+                _ => fail(&driver.message),
+            }
         }
         "cache" => {
             if let Err(e) = opts.parse_leading(args, &mut i) {
@@ -934,7 +946,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                 [sub] if sub == "clean" => cache_clean(&crate::elab::lean_meta::cache_dir()),
                 [sub] if sub == "key" => {
                     let cfg = BuildCfg::new(LogStream::Other, &opts);
-                    let ws = cache_workspace(&workspace);
+                    let ws = workspace_at(&workspace);
                     let plan = ws.plan(&[], cfg);
                     for (package, key) in ws.package_keys(&plan) {
                         println!("{package} {}", crate::build::dependency_cache::archive_path(&key));
@@ -943,11 +955,11 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                 }
                 [sub] if sub == "get" => {
                     let cfg = BuildCfg::new(LogStream::Build, &opts);
-                    cache_workspace(&workspace).cache_get(cfg)
+                    workspace_at(&workspace).cache_get(cfg)
                 }
                 [sub, out] if sub == "pack" => {
                     let cfg = BuildCfg::new(LogStream::Build, &opts);
-                    cache_workspace(&workspace).pack_dependencies(Path::new(out), cfg)
+                    workspace_at(&workspace).pack_dependencies(Path::new(out), cfg)
                 }
                 _ => fail_usage("expected `cache <get|status|clean|key|pack DIR>` (run `leap cache --help` for usage)"),
             }
@@ -1643,8 +1655,8 @@ fn cache_clean(root: &Path) -> i32 {
     }
 }
 
-/// The workspace in `workspace` for a `leap cache` command, checked as `leap build` checks it.
-fn cache_workspace(workspace: &Path) -> Workspace {
+/// The Lake workspace in the directory `workspace`, which must have a lakefile and a supported toolchain.
+fn workspace_at(workspace: &Path) -> Workspace {
     let workspace = std::path::absolute(workspace).expect("the workspace's directory");
     validate_workspace_dir(&workspace);
     if !has_lakefile(&workspace) {
@@ -1652,6 +1664,58 @@ fn cache_workspace(workspace: &Path) -> Workspace {
     }
     check_lean_toolchain(&workspace);
     Workspace::new(workspace)
+}
+
+/// A package's test or lint driver as LakeOptions' `driver` resolves it: `kind` is `script`, `exe` or `lib` (the
+/// driver `name` of `package`, built as the target spec `target`, with its configured arguments `args`), `error` for a
+/// driver Lake cannot resolve, or `none` when none is configured, `message` Lake's error for both; `builtin_lint` is
+/// whether the package enables builtin linting.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Driver {
+    kind: String,
+    #[serde(default)]
+    package: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    message: String,
+    builtin_lint: bool,
+}
+
+/// `lake exe NAME REST…`: build the executable target NAME and run it with the arguments `rest`, in the workspace's
+/// augmented environment.
+fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg) -> i32 {
+    let (plan, exe) = if let Some(mut cached) = ws.try_cached_plan(&[], cfg)
+        && let Some(exe) = find_cached_exe_target(&cached, name).cloned()
+    {
+        restrict_plan_to_module(&mut cached, &exe.root);
+        let plan_path = ws.state.join("plan.json");
+        let json = serde_json::to_string(&cached).expect("serialize exe workspace plan");
+        std::fs::write(&plan_path, json).unwrap_or_else(|e| fail(&format!("{}: {e}", plan_path.display())));
+        (cached, exe)
+    } else {
+        let plan = ws.plan(&[name.to_string()], cfg);
+        let Some(exe) = plan.targets[0].exe.clone() else { fail(&format!("`{name}` is not an executable")) };
+        (plan, exe)
+    };
+    if ws.build(&plan, std::slice::from_ref(&exe.root), cfg, true) { return 1; }
+    ws.launcher(&exe);
+    // As `lake exe` runs it: in the workspace's augmented environment.
+    for (name, value) in &plan.env {
+        // SAFETY: the command line's process has one thread; what it starts inherits the environment.
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+    crate::launch::run_program(&ws.exe_path(&exe), rest)
 }
 
 fn fail(message: &str) -> ! {
@@ -2187,6 +2251,11 @@ impl Workspace {
                 let more = if modules.len() > 1 { format!(", {} more", modules.len() - 1) } else { String::new() };
                 log_line(cfg, &format!("  {}× {reason} ({}{more})", modules.len(), modules[0]));
             }
+            if let Some(rest) = refused.get(5..).filter(|rest| !rest.is_empty()) {
+                let files: usize = rest.iter().map(|(_, modules)| modules.len()).sum();
+                let (reasons, noun) = (rest.len(), if files == 1 { "file" } else { "files" });
+                log_line(cfg, &format!("  … and {reasons} more reason{} ({files} {noun})", if reasons == 1 { "" } else { "s" }));
+            }
         }
         if failed.is_empty() && link_exes {
             for target in &plan.targets {
@@ -2402,6 +2471,35 @@ impl Workspace {
         }
         let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         (sysroot, search)
+    }
+
+    /// The root package's `kind` driver (`test` or `lint`), as Lake resolves it (LakeOptions' `driver`).
+    fn driver(&self, kind: &str) -> Driver {
+        let out = self.state.join(format!("{kind}-driver.json"));
+        let leap = std::env::current_exe().expect("this executable");
+        let (sysroot, search) = self.prepare_lake_sysroot(&leap);
+        let args = [String::from("driver"), kind.into(), out.display().to_string(), sysroot.display().to_string()];
+        let (code, _, output) = run_main(&resolver(&self.base, &[]), "LakeOptions", &args, &leap, &self.dir,
+            &[("LAKE_NO_CACHE", "1".into()), ("PATH", search)]);
+        if code != 0 {
+            std::io::Write::write_all(&mut std::io::stderr(), format_resolver_output(&output).as_bytes()).expect("print the resolver's output");
+            exit_clean(1);
+        }
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display()))))
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())))
+    }
+
+    /// Run package `package`'s script `name` with the arguments `args`, as `lake test` and `lake lint` run a script
+    /// driver: its exit status, its output printed once it has run.
+    fn run_script(&self, package: &str, name: &str, args: &[String]) -> i32 {
+        let leap = std::env::current_exe().expect("this executable");
+        let (sysroot, search) = self.prepare_lake_sysroot(&leap);
+        let args: Vec<String> = ["script", package, name, &sysroot.display().to_string()].into_iter().map(String::from)
+            .chain(args.iter().cloned()).collect();
+        let (code, _, output) = run_main(&resolver(&self.base, &[]), "LakeOptions", &args, &leap, &self.dir,
+            &[("LAKE_NO_CACHE", "1".into()), ("PATH", search)]);
+        std::io::Write::write_all(&mut std::io::stdout(), &output).expect("print the script's output");
+        code
     }
 
     /// Run any custom Lake `target` declarations requested directly (e.g. `leap build auditModules`).

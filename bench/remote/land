@@ -21,8 +21,10 @@
 # the candidate over its toolchain set before the guard (deps-sets.sh, hours), which the guard's builds read, and
 # publishes them with the rest. Needs a clean checkout: the guard sees what the checkout has, the push only what is committed. Each merge is
 # checked for silent reverts (reverts.py): a file the push would set back to an earlier version of main, undoing main's
-# changes to it since, stops the landing unless a `Reverts: COMMIT` trailer names each commit it undoes; and for the unsafe
-# ratchet (bench/gate/unsafe-budget.py): a Rust file above its budget stops it. Exits nonzero,
+# changes to it since, stops the landing unless a `Reverts: COMMIT` trailer names each commit it undoes; for the unsafe
+# ratchet (bench/gate/unsafe-budget.py): a Rust file above its budget stops it; and for the heartbeat ratchet
+# (bench/gate/heartbeat-check.py): heartbeat sites that differ from bench/gate/heartbeats.tsv, or a table change without a
+# reason naming ideas/heartbeats.md, stop it. Exits nonzero,
 # saying why, on a merge conflict, a revert, a failed check or a push rejected for another reason.
 # The whole script is one compound command, which bash reads in full before running it: an update of this file
 # (a pull, a merge) then cannot change what a running copy executes next.
@@ -76,6 +78,10 @@ merge() {
   # fail at run time.
   python3 -B "$remote/../gate/calls-check.py" "$PWD" >&2 ||
     { echo "land: after the merge, calls.rs does not match calls.list (above): regenerate it on your VM, commit and run land again" >&2; exit 1; }
+  # The heartbeat ratchet: every place leap charges, counts, sets or reads heartbeats is in bench/gate/heartbeats.tsv,
+  # whose changes carry a reason naming ideas/heartbeats.md and go through the orchestrator.
+  python3 -B "$remote/../gate/heartbeat-check.py" check "$checked" >&2 ||
+    { echo "land: the heartbeat sites changed (above): heartbeat differences are fixed by the proper metric, never by tuning a charge for a case; ask the orchestrator" >&2; exit 1; }
   # The unsafe ratchet: no Rust file of the elaborator's crates has more `unsafe` sites or raw-object idioms than main's
   # budget table gives it (a new file 0). A landing that lowers a count lowers its budget at the push (lower_budget).
   local over

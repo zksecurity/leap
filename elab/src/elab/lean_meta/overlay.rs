@@ -89,14 +89,18 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: O) -> R<Rc<Additions>
         return Ok(a.clone());
     }
     let changed = super::env::changed_overlay_extensions(rt, env0.0, env)?;
+    // Only the simp sets whose states the two environments may read differently are compared: comparing builds them.
+    let sets = simp_set_indices(rt)?;
+    let compare = super::env::differing_extension_states(rt, env0.0, env, &sets)?;
     let names: Vec<O> = changed.iter().map(|(_, n, _)| { inc(n.0); n.0 }).collect();
     let names = lean_rt::prims::array::mk_array(&names);
     let since = rt.elab().command_records;
     let recent = super::env::recent_entries(rt, since, env);
     let (recent, held) = match recent { Ok(r) => r, Err(e) => { dec(names); return Err(e); } };
+    let compare = State(lean_rt::prims::array::mk_array(&compare.iter().map(|&i| bx(i)).collect::<Vec<O>>()));
     let f = rt.find_str("Leap.envOverlay").expect("Leap.envOverlay");
     let out = rt.call_borrowing(f, &[env0.0 as u64, env as u64, names as u64, recent.0 as u64, held.0 as u64,
-        super::file_build() as u64, bx(0) as u64]);
+        super::file_build() as u64, compare.0 as u64, bx(0) as u64]);
     dec(names);
     let out = State(super::env::est_value(rt, out? as O, "Leap.envOverlay")?);
     let records = decode_records(rt, out.0, "Leap.envOverlay")?;
@@ -157,21 +161,27 @@ fn io_value<C: Core>(rt: &mut Rt<H<C>>, f: u32, args: &[u64], what: &str) -> R<S
     Ok(State(super::env::est_value(rt, out as O, what)?))
 }
 
+/// The extension indices of the simp sets (`Leap.simpSets`' pairs (name, `SimpExtension`): a `ScopedEnvExtension`'s
+/// `ext`, its `toEnvExtension`, its `idx`).
+fn simp_set_indices<C: Core>(rt: &mut Rt<H<C>>) -> R<Vec<usize>> {
+    let sets = rt.find_str("Leap.simpSets").expect("Leap.simpSets");
+    let sets = io_value(rt, sets, &[bx(0) as u64], "Leap.simpSets")?;
+    let a = sets.ref_handle();
+    Ok((0..a.array_size()).map(|k| a.array_get(k).field(1).field(1).field(0).field(0).unbox()).collect())
+}
+
 /// Take up the local simp entries Lean code added in `env` beyond `env0` (both borrowed; `Leap.localSimpRecords`): the
 /// native elaborator's local simp entries of the scope the command leaves, those it already holds (its own, which it
 /// gave Lean's state too) aside.
 pub(super) fn take_up_local_simp<C: Core>(rt: &mut Rt<H<C>>, env0: O, env: O) -> R<()> {
-    // Comparing the simp sets' states would build them, from all the imports, in every module.
-    // `Leap.simpSets`' pairs (name, `SimpExtension`): a `ScopedEnvExtension`'s `ext`, its `toEnvExtension`, its `idx`.
-    let sets = rt.find_str("Leap.simpSets").expect("Leap.simpSets");
-    let sets = io_value(rt, sets, &[bx(0) as u64], "Leap.simpSets")?;
-    let indices: Vec<usize> = {
-        let a = sets.ref_handle();
-        (0..a.array_size()).map(|k| a.array_get(k).field(1).field(1).field(0).field(0).unbox()).collect()
-    };
-    if !super::env::extension_states_differ(rt, env0, env, &indices)? { return Ok(()); }
+    // Comparing a simp set's states would build them, from all the imports, in every module: only the sets the two
+    // environments may read differently are compared.
+    let sets = simp_set_indices(rt)?;
+    let compare = super::env::differing_extension_states(rt, env0, env, &sets)?;
+    if compare.is_empty() { return Ok(()); }
+    let compare = State(lean_rt::prims::array::mk_array(&compare.iter().map(|&i| bx(i)).collect::<Vec<O>>()));
     let f = rt.find_str("Leap.localSimpRecords").expect("Leap.localSimpRecords");
-    let out = io_value(rt, f, &[env0 as u64, env as u64, bx(0) as u64], "Leap.localSimpRecords")?;
+    let out = io_value(rt, f, &[env0 as u64, env as u64, compare.0 as u64, bx(0) as u64], "Leap.localSimpRecords")?;
     let records = decode_records(rt, out.0, "Leap.localSimpRecords")?;
     let e = rt.elab();
     let depth = e.scope.simp_depth;
