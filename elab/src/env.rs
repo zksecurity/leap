@@ -1010,6 +1010,9 @@ impl Env {
 
     /// Enable per-lane side caches for lazy decoding after `fork()` so lanes do not CoW inherited zygote slot arrays.
     pub fn layer_for_lane(&mut self) {
+        for m in &self.mapped {
+            if let Some(memo) = m.memo.borrow_mut().as_mut() { memo.freeze_for_lane(); }
+        }
         self.lane_decoded = Some(LaneSlotCache::new());
         self.lane_wf = Some(LaneCache::new());
         self.lane_structural = Some(LaneCache::new());

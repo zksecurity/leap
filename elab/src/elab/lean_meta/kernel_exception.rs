@@ -177,7 +177,11 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
         Exception::TypeExpected { expr } => (6, None, vec![term(*expr)], ""),
         Exception::LetTypeMismatch { name, given_type, expected_type } => (7, Some(*name), vec![term(*given_type), term(*expected_type)], ""),
         Exception::ExprTypeMismatch { expr, expected_type } => (8, None, vec![term(*expr), term(*expected_type)], ""),
-        Exception::AppTypeMismatch { app, fn_type, arg_type } => (9, None, vec![term(*app), term(*fn_type), term(*arg_type)], ""),
+        Exception::AppTypeMismatch { app, fn_type, arg_type } => {
+            let (app, fn_type, arg_type) = (term(*app), term(*fn_type), term(*arg_type));
+            let (fn_type, arg_type) = app_mismatch_types(&mut e.m, app, fn_type, arg_type);
+            (9, None, vec![app, fn_type, arg_type], "")
+        }
         Exception::InvalidProj { proj } => (10, None, vec![term(*proj)], ""),
         Exception::ThmTypeIsNotProp { name, ty } => (11, Some(*name), vec![term(*ty)], ""),
         Exception::Other(m) => (12, None, vec![], m.as_str()),
@@ -199,6 +203,43 @@ fn read<C: Core>(rt: &mut Rt<H<C>>, rep: &Report) -> Read {
         e.m.add_aux(c, crate::modules::Exported::Absent);
     }
     Read { kind, name, exprs, msg: msg.to_string(), saved, aux, provisional }
+}
+
+/// The types of an application type mismatch with their binders named: the kernel's terms keep no binder names or
+/// kinds where it instantiated a declaration's type, which `inferType` and `ensurePi` (`whnf`) of the function and
+/// the argument give back. Each is the inferred one where that is the kernel's up to binder names and kinds.
+fn app_mismatch_types(m: &mut impl Core, app: Expr, fn_type: Expr, arg_type: Expr) -> (Expr, Expr) {
+    let E::App(f, a) = m.st_ref().get(app) else { return (fn_type, arg_type) };
+    (named_type(m, f, fn_type, true), named_type(m, a, arg_type, false))
+}
+
+/// `x`'s inferred type (`ensurePi`'d for a function) where it is `kernel` up to binder names and kinds, else `kernel`.
+fn named_type(m: &mut impl Core, x: Expr, kernel: Expr, ensure_pi: bool) -> Expr {
+    let Ok(t) = m.infer(x) else { return kernel };
+    let t = m.instantiate_mvars(t);
+    let t = if ensure_pi && !matches!(m.st_ref().get(t), E::Pi(..)) { m.whnf(t).unwrap_or(t) } else { t };
+    if same_up_to_binders(m, t, kernel) { t } else { kernel }
+}
+
+/// `a` and `b` equal apart from their binders' names and kinds.
+fn same_up_to_binders(m: &impl Core, a: Expr, b: Expr) -> bool {
+    let st = m.st_ref();
+    let mut todo = vec![(a, b)];
+    while let Some((a, b)) = todo.pop() {
+        if a == b {
+            continue;
+        }
+        match (st.get(a), st.get(b)) {
+            (E::App(f, x), E::App(g, y)) => todo.extend([(f, g), (x, y)]),
+            (E::Lam(_, _, t, x), E::Lam(_, _, u, y)) | (E::Pi(_, _, t, x), E::Pi(_, _, u, y)) => todo.extend([(t, u), (x, y)]),
+            (E::Let(_, t, v, x, _), E::Let(_, u, w, y, _)) => todo.extend([(t, u), (v, w), (x, y)]),
+            (E::MData(_, x), _) => todo.push((x, b)),
+            (_, E::MData(_, y)) => todo.push((a, y)),
+            (E::Proj(s, i, x), E::Proj(t, j, y)) if s == t && i == j => todo.push((x, y)),
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Drop what `read` added and restore the local context.

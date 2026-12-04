@@ -925,10 +925,17 @@ impl Meta {
         let synth_init = self.hb.synth_init.replace(now);
         let timeout = self.hb.timeout.take();
         let r = self.tc_main(ty);
+        // A runtime error is reported as Lean's `throwError`, an ordinary error: an enclosing search rethrows it as it
+        // is, and the spent budget it reported is no longer pending.
+        let runtime = |me: &Self, m: &super::ErrMsg| {
+            !m.native_text().starts_with("failed to synthesize")
+                && (me.hb.timeout.is_some() || m.native_text().contains("maximum recursion depth"))
+        };
         let r = match r {
             // `throwError "failed to synthesize{indentExpr type}\n{ex.toMessageData}{useDiagnosticMsg}"`.
-            Err(Ex::Error(m)) if self.hb.timeout.is_some() || m.native_text().contains("maximum recursion depth") => {
+            Err(Ex::Error(m)) if runtime(self, &m) => {
                 let tail = format!("\n{}\n\nHint: Additional diagnostic information may be available using the `set_option diagnostics true` command.", m.native_text());
+                self.hb.timeout = None;
                 Err(Ex::Error(self.message_from_parts(vec![MsgData::Text("failed to synthesize".into()), MsgData::Indent(ty), MsgData::Text(tail)])))
             }
             r => r,

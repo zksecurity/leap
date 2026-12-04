@@ -2299,6 +2299,7 @@ fn import_section(kernel: &mut Kernel, module: &NativeModule, at: &SectionAt) ->
     let file = std::fs::File::open(&at.path).map_err(|e| format!("{}: {e}", at.path.display()))?;
     // SAFETY: artifacts are replaced only by rename, never written in place.
     let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("{}: {e}", at.path.display()))?;
+    map.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", at.path.display()))?;
     let bytes = usize::try_from(at.offset).ok().zip(usize::try_from(at.len).ok())
         .and_then(|(o, l)| map.get(o..o.checked_add(l)?))
         .ok_or_else(|| format!("{}: the kernel section lies outside the file", at.path.display()))?;

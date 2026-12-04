@@ -38,6 +38,29 @@ impl Location {
         None
     }
 
+    fn new_ir(module: usize, ir: &Region, ir_sig: Option<&Region>, array: O) -> Option<Self> {
+        for (part, region) in [Some(ir), ir_sig].into_iter().enumerate() {
+            if let Some(region) = region
+                && let Some(offset) = (array as usize).checked_sub(region.begin)
+                && offset < region.size
+            {
+                return Some(Self { module: module.try_into().ok()?, private: false, part: part as u8, offset: offset as u64 });
+            }
+        }
+        None
+    }
+
+    fn ir_array(&self, ir: &Region, ir_sig: Option<&Region>) -> Option<O> {
+        let r = match self.part {
+            0 => ir,
+            1 => ir_sig?,
+            _ => return None,
+        };
+        let offset = usize::try_from(self.offset).ok()?;
+        if offset < 96 || offset % 8 != 0 || offset.checked_add(24)? > r.size { return None; }
+        Some(std::ptr::with_exposed_provenance_mut(r.begin + offset))
+    }
+
     fn array(&self, parts: &[Region; 3], cold: Option<&[Region; 3]>) -> Option<O> {
         let r = if self.part < 3 {
             parts.get(self.part as usize)?
@@ -60,6 +83,7 @@ struct CachedIndex {
     /// when a larger dependency set extends an earlier startup cache.
     modules: Vec<([u8; 32], [u8; 32], [u8; 32])>,
     directory: Directory,
+    ir_directory: Directory,
 }
 
 fn module_fingerprints(images: &Images, regions: &[([Region; 3], Option<[Region; 3]>)]) -> Vec<([u8; 32], [u8; 32], [u8; 32])> {
@@ -100,6 +124,21 @@ fn resolve_directory(directory: &Directory, regions: &[([Region; 3], Option<[Reg
     Some(indices)
 }
 
+fn resolve_ir_directory(directory: &Directory, ir_regions: &[(Region, Option<Region>)]) -> Option<ImageEntries> {
+    let mut indices = ImageEntries::default();
+    for (name, entries) in directory {
+        let rows = indices.entry(Arc::clone(name)).or_default();
+        for loc in entries {
+            let i = loc.module as usize;
+            let (ir, ir_sig) = ir_regions.get(i)?;
+            let array = loc.ir_array(ir, ir_sig.as_ref())?;
+            if rows.last().is_some_and(|r| r.0 >= i) { return None; }
+            rows.push((i, [array, std::ptr::null_mut()]));
+        }
+    }
+    Some(indices)
+}
+
 fn decode_cached(raw: &[u8], expected_key: Option<blake3::Hash>) -> Option<CachedIndex> {
     let (header, payload) = raw.split_at_checked(64)?;
     if let Some(k) = expected_key
@@ -117,9 +156,14 @@ fn decode_cached(raw: &[u8], expected_key: Option<blake3::Hash>) -> Option<Cache
     Some(cached)
 }
 
-fn decode(raw: &[u8], key: blake3::Hash, regions: &[([Region; 3], Option<[Region; 3]>)]) -> Option<ImageEntries> {
+fn decode(
+    raw: &[u8],
+    key: blake3::Hash,
+    regions: &[([Region; 3], Option<[Region; 3]>)],
+    ir_regions: &[(Region, Option<Region>)],
+) -> Option<(ImageEntries, ImageEntries)> {
     let cached = decode_cached(raw, Some(key))?;
-    resolve_directory(&cached.directory, regions)
+    Some((resolve_directory(&cached.directory, regions)?, resolve_ir_directory(&cached.ir_directory, ir_regions)?))
 }
 
 /// Candidate `olean-entries.bin` files across `search_dirs` (each dir itself and its immediate subdirectories).
@@ -142,8 +186,8 @@ fn candidate_files(search_dirs: &[PathBuf], file_name: &str) -> Vec<PathBuf> {
 }
 
 /// Find the longest cached prefix of `fps` across `search_dirs`, without touching any mapped module pages.
-fn find_best_prefix(search_dirs: &[PathBuf], fps: &[([u8; 32], [u8; 32], [u8; 32])]) -> Option<(usize, Directory)> {
-    let mut best: Option<(usize, Directory)> = None;
+fn find_best_prefix(search_dirs: &[PathBuf], fps: &[([u8; 32], [u8; 32], [u8; 32])]) -> Option<(usize, Directory, Directory)> {
+    let mut best: Option<(usize, Directory, Directory)> = None;
     for path in candidate_files(search_dirs, "olean-entries.bin") {
         let Ok(raw) = std::fs::read(&path) else { continue };
         let Some(cached) = decode_cached(&raw, None) else { continue };
@@ -151,8 +195,8 @@ fn find_best_prefix(search_dirs: &[PathBuf], fps: &[([u8; 32], [u8; 32], [u8; 32
         if p == 0 || p > fps.len() || cached.modules.as_slice() != &fps[..p] {
             continue;
         }
-        if best.as_ref().is_none_or(|(bp, _)| p > *bp) {
-            best = Some((p, cached.directory));
+        if best.as_ref().is_none_or(|(bp, _, _)| p > *bp) {
+            best = Some((p, cached.directory, cached.ir_directory));
             if p == fps.len() {
                 break;
             }
@@ -226,6 +270,7 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
     let regions: Vec<_> = (0..images.modules().len())
         .map(|i| Ok::<_, lean_rt::region::Error>((images.olean(i)?, images.modules()[i].mapped_cold_olean())))
         .collect::<Result<_, _>>()?;
+    let ir_regions: Vec<_> = images.modules().iter().map(|m| (m.ir, m.ir_sig)).collect();
     let key = key(images, &regions);
     let dir = super::startup_cache(&key);
     let path = dir.join("olean-entries.bin");
@@ -240,14 +285,15 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
     images.registration_cache = Some((dir.join("ir-functions.bin"), key));
     images.startup_search_dirs = search_dirs.clone();
     if let Ok(raw) = std::fs::read(path)
-        && let Some(indices) = decode(&raw, key, &regions)
+        && let Some((indices, ir_indices)) = decode(&raw, key, &regions, &ir_regions)
     {
         // SAFETY: decode resolves all entries to the permanent mapped regions.
-        unsafe { images.set_entry_directory(indices); }
+        unsafe { images.set_entry_directory(indices, ir_indices); }
         return Ok(());
     }
     let fps = module_fingerprints(images, &regions);
-    let (prefix_len, mut directory) = find_best_prefix(&search_dirs, &fps).unwrap_or_else(|| (0, Directory::default()));
+    let (prefix_len, mut directory, mut ir_directory) = find_best_prefix(&search_dirs, &fps)
+        .unwrap_or_else(|| (0, Directory::default(), Directory::default()));
     if prefix_len < images.modules().len() {
         const CHUNK: usize = 256;
         let mut chunk_start = prefix_len;
@@ -277,11 +323,26 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
                     }
                 }
             }
+            let ir_scanned = images.scan_ir_entries_range(chunk_start..chunk_end)?;
+            for (name, rows) in &ir_scanned {
+                let locations = ir_directory.entry(name.clone()).or_default();
+                for &(i, arrays) in rows {
+                    let array = arrays[0];
+                    if array.is_null() { continue; }
+                    locations.push(Location::new_ir(i, &ir_regions[i].0, ir_regions[i].1.as_ref(), array)
+                        .ok_or_else(|| lean_rt::region::Error::Format(format!("IR extension {name} outside its compacted image")))?);
+                }
+            }
             // Release scanned read-only pages of both module-system `.olean` parts and artifact `Section::Entries`/`ColdEntries`.
             for (parts, cold) in &regions[chunk_start..chunk_end] {
                 release_scan_pages(parts);
                 if let Some(cold) = cold {
                     release_scan_pages(cold);
+                }
+            }
+            for (ir, ir_sig) in &ir_regions[chunk_start..chunk_end] {
+                if ir_sig.is_none_or(|s| s.begin == s.base) {
+                    release_region(ir);
                 }
             }
             chunk_start = chunk_end;
@@ -301,14 +362,15 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
             prefetch_ranges(&ir_ranges);
         }
     }
-    if let Some(indices) = resolve_directory(&directory, &regions) {
-        // SAFETY: resolve_directory resolves all entries to the permanent mapped regions.
-        unsafe { images.set_entry_directory(indices); }
+    if let (Some(indices), Some(ir_indices)) = (resolve_directory(&directory, &regions), resolve_ir_directory(&ir_directory, &ir_regions)) {
+        // SAFETY: resolve_directory and resolve_ir_directory resolve all entries to the permanent mapped regions.
+        unsafe { images.set_entry_directory(indices, ir_indices); }
     }
     let cached = CachedIndex {
         build_id: env!("LEAP_IMAGE_CACHE_ID").to_string(),
         modules: fps,
         directory,
+        ir_directory,
     };
     let payload = bincode::serialize(&cached).expect("serialize imported entry index");
     // A pruning process may have removed the directory meanwhile: the next process then builds the index again.
@@ -367,22 +429,35 @@ mod tests {
         assert_eq!(cold_loc.part, 5);
         assert_eq!(cold_loc.array(&new, Some(&cold_new)), Some(ptr(cold_new[2].begin + 128)));
         assert_eq!(cold_loc.array(&new, None), None);
+        let ir_old = region(65536);
+        let ir_new = region(81920);
+        let ir_loc = Location::new_ir(0, &ir_old, None, ptr(ir_old.begin + 128)).unwrap();
+        assert_eq!(ir_loc.part, 0);
+        assert_eq!(ir_loc.ir_array(&ir_new, None), Some(ptr(ir_new.begin + 128)));
         let key = blake3::hash(b"images");
         let serialize = |offset| {
             let loc = Location { offset, ..loc };
             let entries = Directory::from_iter([("ext".into(), vec![loc])]);
-            let cached = CachedIndex { build_id: env!("LEAP_IMAGE_CACHE_ID").to_string(), modules: vec![([0; 32], [0; 32], [0; 32])], directory: entries };
+            let ir_entries = Directory::from_iter([("Lean.IR.declMapExt".into(), vec![Location { offset, ..ir_loc }])]);
+            let cached = CachedIndex {
+                build_id: env!("LEAP_IMAGE_CACHE_ID").to_string(),
+                modules: vec![([0; 32], [0; 32], [0; 32])],
+                directory: entries,
+                ir_directory: ir_entries,
+            };
             let data = bincode::serialize(&cached).unwrap();
             [key.as_bytes().as_slice(), blake3::hash(&data).as_bytes(), &data].concat()
         };
         let mut raw = serialize(128);
-        let indices = decode(&raw, key, &[(new, None)]).unwrap();
+        let (indices, ir_indices) = decode(&raw, key, &[(new, None)], &[(ir_new, None)]).unwrap();
         assert_eq!(indices["ext"][0].0, 0);
         assert!(indices["ext"][0].1[0].is_null());
         assert_eq!(indices["ext"][0].1[1] as usize, new[0].begin + 128);
-        assert!(decode(&raw, blake3::hash(b"replacement"), &[(new, None)]).is_none());
+        assert_eq!(ir_indices["Lean.IR.declMapExt"][0].0, 0);
+        assert_eq!(ir_indices["Lean.IR.declMapExt"][0].1[0] as usize, ir_new.begin + 128);
+        assert!(decode(&raw, blake3::hash(b"replacement"), &[(new, None)], &[(ir_new, None)]).is_none());
         *raw.last_mut().unwrap() ^= 1;
-        assert!(decode(&raw, key, &[(new, None)]).is_none());
-        assert!(decode(&serialize(248), key, &[(new, None)]).is_none());
+        assert!(decode(&raw, key, &[(new, None)], &[(ir_new, None)]).is_none());
+        assert!(decode(&serialize(248), key, &[(new, None)], &[(ir_new, None)]).is_none());
     }
 }

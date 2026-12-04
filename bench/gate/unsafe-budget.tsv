@@ -32,7 +32,7 @@ elab/lean-rt/src/prims/uv/tcp.rs	36	0
 elab/lean-rt/src/prims/uv/timer.rs	8	0
 elab/lean-rt/src/prims/uv/udp.rs	24	0
 elab/lean-rt/src/prog.rs	19	56
-elab/lean-rt/src/region.rs	26	25
+elab/lean-rt/src/region.rs	23	25
 elab/lean-rt/src/segv.rs	11	0
 elab/lean-rt/src/tasks/blocking.rs	4	2
 elab/lean-rt/src/tasks/fiber.rs	9	0
@@ -57,7 +57,7 @@ elab/src/elab/lean_meta/boundary.rs	93	369
 elab/src/elab/lean_meta/config.rs	3	2
 elab/src/elab/lean_meta/diagnostics.rs	6	20
 elab/src/elab/lean_meta/do_handlers.rs	10	43
-elab/src/elab/lean_meta/env.rs	420	925
+elab/src/elab/lean_meta/env.rs	419	923
 elab/src/elab/lean_meta/env/async_consts.rs	12	15
 elab/src/elab/lean_meta/env/compiler.rs	33	96
 elab/src/elab/lean_meta/env/lifetimes.rs	13	18

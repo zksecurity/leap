@@ -1316,8 +1316,139 @@ fn closure<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32) -> lean_rt::interp::R<O> {
     Ok(unsafe { alloc_closure(f as usize, arity as u16, 0) })
 }
 
-/// Prefault header + root pages of reachable artifact `Section::Entries` and `Section::Ir` in parallel before
-/// `Images::imported` opens and maps them sequentially.
+const REGION_HEADER_MAGIC: &[u8; 8] = b"LREGHDR1";
+const REGION_HEADER_HEADER_LEN: usize = 8 + 32 + 32;
+const REGION_HEADER_RECORD_LEN: usize = 32 + 6 * 8;
+const REGION_HEADER_MAX_ENTRIES: usize = 65_536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CachedSectionMeta {
+    base: usize,
+    root_rel: usize,
+    parts_rel: [usize; 4],
+}
+
+#[derive(Default)]
+struct RegionHeaderCache {
+    entries: FxHashMap<[u8; 32], CachedSectionMeta>,
+    dirty: bool,
+}
+
+impl RegionHeaderCache {
+    fn version_hash() -> [u8; 32] {
+        *blake3::hash(lean_rt::region::lean_version().as_bytes()).as_bytes()
+    }
+
+    fn decode_into(raw: &[u8], out: &mut FxHashMap<[u8; 32], CachedSectionMeta>) {
+        if raw.len() < REGION_HEADER_HEADER_LEN { return; }
+        let (hdr, payload) = raw.split_at(REGION_HEADER_HEADER_LEN);
+        if &hdr[..8] != REGION_HEADER_MAGIC
+            || &hdr[8..40] != &Self::version_hash()
+            || &hdr[40..72] != blake3::hash(payload).as_bytes()
+            || payload.len() % REGION_HEADER_RECORD_LEN != 0
+        {
+            return;
+        }
+        for rec in payload.chunks_exact(REGION_HEADER_RECORD_LEN) {
+            if out.len() >= REGION_HEADER_MAX_ENTRIES { break; }
+            let hash: [u8; 32] = rec[..32].try_into().unwrap();
+            let word = |i: usize| u64::from_le_bytes(rec[32 + i * 8..40 + i * 8].try_into().unwrap()) as usize;
+            let meta = CachedSectionMeta {
+                base: word(0),
+                root_rel: word(1),
+                parts_rel: [word(2), word(3), word(4), word(5)],
+            };
+            out.entry(hash).or_insert(meta);
+        }
+    }
+
+    fn encode(entries: &FxHashMap<[u8; 32], CachedSectionMeta>) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(entries.len() * REGION_HEADER_RECORD_LEN);
+        for (hash, meta) in entries {
+            payload.extend_from_slice(hash);
+            for w in [meta.base, meta.root_rel, meta.parts_rel[0], meta.parts_rel[1], meta.parts_rel[2], meta.parts_rel[3]] {
+                payload.extend_from_slice(&(w as u64).to_le_bytes());
+            }
+        }
+        let mut out = Vec::with_capacity(REGION_HEADER_HEADER_LEN + payload.len());
+        out.extend_from_slice(REGION_HEADER_MAGIC);
+        out.extend_from_slice(&Self::version_hash());
+        out.extend_from_slice(blake3::hash(&payload).as_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    fn cache_path() -> std::path::PathBuf {
+        cache_dir().join("startup").join("region-headers.bin")
+    }
+
+    fn load() -> Self {
+        let mut entries = FxHashMap::default();
+        if let Ok(raw) = std::fs::read(Self::cache_path()) {
+            Self::decode_into(&raw, &mut entries);
+        }
+        if let Some(tc) = std::env::var_os("LEAP_TOOLCHAIN") {
+            let tc_path = std::path::PathBuf::from(tc).join("startup").join("region-headers.bin");
+            if let Ok(raw) = std::fs::read(tc_path) {
+                Self::decode_into(&raw, &mut entries);
+            }
+        }
+        Self { entries, dirty: false }
+    }
+
+    fn save(&mut self) {
+        if !self.dirty { return; }
+        self.dirty = false;
+        let path = Self::cache_path();
+        if let Some(parent) = path.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return;
+        }
+        // Merge any entries written concurrently by other processes before replacing.
+        let mut merged = self.entries.clone();
+        if let Ok(raw) = std::fs::read(&path) {
+            Self::decode_into(&raw, &mut merged);
+        }
+        let bytes = Self::encode(&merged);
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            return;
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+thread_local! {
+    static REGION_HEADERS: std::cell::RefCell<Option<RegionHeaderCache>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with_region_headers<R>(f: impl FnOnce(&mut RegionHeaderCache) -> R) -> R {
+    REGION_HEADERS.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        f(guard.get_or_insert_with(RegionHeaderCache::load))
+    })
+}
+
+fn cached_region_header(hash: &[u8; 32]) -> Option<CachedSectionMeta> {
+    with_region_headers(|cache| cache.entries.get(hash).copied())
+}
+
+fn record_region_header(hash: [u8; 32], meta: CachedSectionMeta) {
+    with_region_headers(|cache| {
+        if cache.entries.get(&hash) != Some(&meta) && cache.entries.len() < REGION_HEADER_MAX_ENTRIES {
+            cache.entries.insert(hash, meta);
+            cache.dirty = true;
+        }
+    });
+}
+
+fn save_region_headers() {
+    with_region_headers(RegionHeaderCache::save);
+}
+
+/// Prefault header + root pages of uncached reachable artifact `Section::Entries` and `Section::Ir` in parallel
+/// before `Images::imported` opens and maps them sequentially.
 fn prefault_artifact_headers(roots: &[String]) {
     use std::os::unix::fs::FileExt;
     let toolchain = toolchain_set();
@@ -1336,10 +1467,15 @@ fn prefault_artifact_headers(roots: &[String]) {
                     stack.push(imp.module.clone());
                 }
             }
-            let entries = d.directory.place(crate::artifact::Section::Entries).ok().map(|(o, l, _)| (o as u64, l));
+            let entries = d.directory.place(crate::artifact::Section::Entries).ok().and_then(|(o, l, h)| {
+                let hit = cached_region_header(&h).is_some_and(|c| c.parts_rel[0] != 0 && c.parts_rel[1] != 0 && c.parts_rel[2] != 0);
+                (!hit).then_some((o as u64, l))
+            });
             let want_ir = complete || toolchain.as_ref().is_some_and(|t| t.contains_key(&name)) || !toolchain_module(&name);
             let ir = (want_ir && d.directory.has_section(crate::artifact::Section::Ir))
-                .then(|| d.directory.place(crate::artifact::Section::Ir).ok().map(|(o, l, _)| (o as u64, l)))
+                .then(|| d.directory.place(crate::artifact::Section::Ir).ok().and_then(|(o, l, h)| {
+                    cached_region_header(&h).is_none().then_some((o as u64, l))
+                }))
                 .flatten();
             if entries.is_some() || ir.is_some() {
                 out.push((d.path.clone(), entries, ir));
@@ -1351,8 +1487,8 @@ fn prefault_artifact_headers(roots: &[String]) {
     crate::build::par::map(&items, |(path, entries, ir)| {
         let Ok(f) = std::fs::File::open(path) else { return };
         let mut buf = [0u8; 4096];
-        for range in [*entries, *ir].into_iter().flatten() {
-            let (off, len) = range;
+        if let Some((off, len)) = *entries {
+            lean_rt::region::advise_random(&f, off as usize, len);
             let head = len.min(4096);
             let _ = f.read_at(&mut buf[..head], off);
             if len > 4096 {
@@ -1360,6 +1496,11 @@ fn prefault_artifact_headers(roots: &[String]) {
                 let tail_len = (len - 4096).min(4096);
                 let _ = f.read_at(&mut buf[..tail_len], off + (len - tail_len) as u64);
             }
+        }
+        if let Some((off, len)) = *ir {
+            lean_rt::region::advise_random(&f, off as usize, len);
+            let head = len.min(4096);
+            let _ = f.read_at(&mut buf[..head], off);
         }
     });
 }
@@ -1369,7 +1510,9 @@ fn load_images(path: &str, mut names: Vec<String>) -> Images {
     names.push("LeapMeta".to_string());
     prefault_artifact_headers(&names);
     let roots: Vec<O> = names.iter().map(|n| mk_name(n)).collect();
-    image_index::imported(path.split(':').map(Into::into).collect(), &roots, &mut artifact_image)
+    let images = image_index::imported(path.split(':').map(Into::into).collect(), &roots, &mut artifact_image);
+    save_region_headers();
+    images
 }
 
 /// Load the runtime's code and register its host functions before running Lean's initializers.
@@ -3282,7 +3425,8 @@ fn compact_entries<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, root: O) -> 
 /// region and its content hash.
 fn map_region(module: &str, section: crate::artifact::Section, path: &std::path::Path, file: &std::fs::File, directory: &crate::artifact::Directory) -> Result<(lean_rt::region::Region, [u8; 32]), String> {
     let (offset, len, hash) = directory.place(section).map_err(|e| format!("{module}: {e}"))?;
-    let region = lean_rt::region::map_section(path, file, offset, len, &hash)
+    let cached = cached_region_header(&hash).map(|c| lean_rt::region::CachedHeader { base: c.base, root_rel: c.root_rel });
+    let region = lean_rt::region::map_section_cached(path, file, offset, len, &hash, cached)
         .map_err(|e| format!("{module}: mapping its {section:?}: {e}"))?;
     Ok((region, hash))
 }
@@ -3710,7 +3854,9 @@ fn artifact_image(module: &str) -> Option<lean_rt::images::Provided> {
         (None, None) => return None,
     };
     let file = std::fs::File::open(&d.path).unwrap_or_else(|e| panic!("{module}: {}: {e}", d.path.display()));
-    let (region, _) = map_region(module, crate::artifact::Section::Entries, &d.path, &file, &d.directory).unwrap_or_else(|e| panic!("{e}"));
+    let (region, entries_hash) = map_region(module, crate::artifact::Section::Entries, &d.path, &file, &d.directory).unwrap_or_else(|e| panic!("{e}"));
+    let cached_entries = cached_region_header(&entries_hash);
+    let mut parts_rel = cached_entries.map_or([0; 4], |c| c.parts_rel);
     let arr = lean_rt::prims::array::mk_array;
     let imports: Vec<O> = d.header.direct.iter().map(|i| env::import_obj(lean_rt::images::mk_name(&i.module), i.all, i.public, i.meta)).collect();
     let imports = arr(&imports);
@@ -3723,22 +3869,59 @@ fn artifact_image(module: &str) -> Option<lean_rt::images::Provided> {
         mark_persistent(data);
         lean_rt::region::Region { root: data, ..reg }
     };
-    let part = |reg: lean_rt::region::Region, k: usize| wrap_entries(reg, unsafe { ctor_get(reg.root, k) });
-    let olean = [part(region, 0), part(region, 1), part(region, 2)];
+    let part = |reg: lean_rt::region::Region, rels: &mut [usize; 4], k: usize| {
+        let entries = if reg.begin == reg.base
+            && let Some(ptr) = lean_rt::region::decode_ptr(&reg, rels[k])
+        {
+            ptr
+        } else {
+            let ptr = unsafe { ctor_get(reg.root, k) };
+            if reg.begin == reg.base
+                && let Some(rel) = lean_rt::region::encode_ptr(&reg, ptr)
+            {
+                rels[k] = rel;
+            }
+            ptr
+        };
+        wrap_entries(reg, entries)
+    };
+    let olean = [part(region, &mut parts_rel, 0), part(region, &mut parts_rel, 1), part(region, &mut parts_rel, 2)];
     let cold_olean = d.directory.has_section(crate::artifact::Section::ColdEntries).then(|| {
-        let (cold_region, _) = map_region(module, crate::artifact::Section::ColdEntries, &d.path, &file, &d.directory)
+        let (cold_region, cold_hash) = map_region(module, crate::artifact::Section::ColdEntries, &d.path, &file, &d.directory)
             .unwrap_or_else(|e| panic!("{e}"));
-        [part(cold_region, 0), part(cold_region, 1), part(cold_region, 2)]
+        let mut cold_parts = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
+        let out = [
+            part(cold_region, &mut cold_parts, 0),
+            part(cold_region, &mut cold_parts, 1),
+            part(cold_region, &mut cold_parts, 2),
+        ];
+        if cold_region.begin == cold_region.base
+            && let Some(root_rel) = lean_rt::region::encode_ptr(&cold_region, cold_region.root)
+        {
+            record_region_header(cold_hash, CachedSectionMeta { base: cold_region.base, root_rel, parts_rel: cold_parts });
+        }
+        out
     });
     let ir = (complete || artifact_ir(module)).then(|| {
         if d.directory.has_section(crate::artifact::Section::Ir) {
-            let (ir_region, _) = map_region(module, crate::artifact::Section::Ir, &d.path, &file, &d.directory)
+            let (ir_region, ir_hash) = map_region(module, crate::artifact::Section::Ir, &d.path, &file, &d.directory)
                 .unwrap_or_else(|e| panic!("{e}"));
+            if ir_region.begin == ir_region.base
+                && cached_region_header(&ir_hash).is_none()
+                && let Some(root_rel) = lean_rt::region::encode_ptr(&ir_region, ir_region.root)
+            {
+                record_region_header(ir_hash, CachedSectionMeta { base: ir_region.base, root_rel, parts_rel: [0; 4] });
+            }
             wrap_entries(ir_region, ir_region.root)
         } else {
-            part(region, 3)
+            part(region, &mut parts_rel, 3)
         }
     });
+    if region.begin == region.base
+        && let Some(root_rel) = lean_rt::region::encode_ptr(&region, region.root)
+    {
+        record_region_header(entries_hash, CachedSectionMeta { base: region.base, root_rel, parts_rel });
+    }
     Some(lean_rt::images::Provided { ir, olean, cold_olean, path: d.path })
 }
 
@@ -6902,4 +7085,38 @@ pub(super) struct LeanExport {
     pub exporting: bool,
     pub force: bool,
     pub private_in_public: bool,
+}
+
+#[cfg(test)]
+mod region_header_cache_tests {
+    use super::*;
+
+    #[test]
+    fn region_header_cache_roundtrip_and_integrity() {
+        let mut map = FxHashMap::default();
+        let h1 = *blake3::hash(b"entries-section").as_bytes();
+        let h2 = *blake3::hash(b"ir-section").as_bytes();
+        let m1 = CachedSectionMeta { base: 0x1_0001_0000, root_rel: 0x2000, parts_rel: [0x100, 0x200, 0x300, 0] };
+        let m2 = CachedSectionMeta { base: 0x1_0002_0000, root_rel: 0x4000, parts_rel: [0; 4] };
+        map.insert(h1, m1);
+        map.insert(h2, m2);
+        let raw = RegionHeaderCache::encode(&map);
+        let mut back = FxHashMap::default();
+        RegionHeaderCache::decode_into(&raw, &mut back);
+        assert_eq!(back, map);
+
+        // Corrupted payload must be rejected cleanly.
+        let mut bad = raw.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        let mut rejected = FxHashMap::default();
+        RegionHeaderCache::decode_into(&bad, &mut rejected);
+        assert!(rejected.is_empty());
+
+        // Different Lean version hash must be rejected cleanly.
+        let mut wrong_ver = raw;
+        wrong_ver[8] ^= 1;
+        let mut rejected_ver = FxHashMap::default();
+        RegionHeaderCache::decode_into(&wrong_ver, &mut rejected_ver);
+        assert!(rejected_ver.is_empty());
+    }
 }

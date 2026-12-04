@@ -992,7 +992,7 @@ pub struct Exts {
     lane_scoped_states: FxHashMap<(usize, usize), (State, State)>,
     lane_scoped_finalized: FxHashMap<(usize, usize), State>,
     lane_published_layer: FxHashMap<usize, usize>,
-    lane_entry_keys: FxHashMap<(usize, usize), usize>,
+    lane_entry_keys: FxHashMap<usize, lifetimes::LayerKeys>,
     lane_entry_key_ids: FxHashMap<(usize, usize, usize), usize>,
     lane_entry_sources: Vec<(usize, O, usize)>,
     lane_project_entry_keys: rustc_hash::FxHashSet<usize>,
@@ -1236,7 +1236,7 @@ impl Exts {
 
     fn cached_entry_key(&self, extension: usize, layer: usize) -> Option<usize> {
         if self.lane_mode
-            && let Some(&key) = self.lane_entry_keys.get(&(extension, layer))
+            && let Some(key) = self.lane_entry_keys.get(&extension).and_then(|keys| keys.get(layer))
         {
             return Some(key);
         }
@@ -1245,7 +1245,7 @@ impl Exts {
 
     fn cache_entry_key(&mut self, extension: usize, layer: usize, key: usize) {
         if self.lane_mode {
-            self.lane_entry_keys.insert((extension, layer), key);
+            self.lane_entry_keys.entry(extension).or_default().insert(layer, key);
         } else {
             self.entry_keys.entry(extension).or_default().insert(layer, key);
         }
@@ -2048,8 +2048,15 @@ fn lean_entries<C: Core>(rt: &mut Rt<H<C>>, module: Name, extension: usize, sour
     }
     let build = build(rt);
     // The positions that can have entries: the images in `present` imported with data, and the others.
+    let has_ir_ext = rt.host.im.ir_entry_directory().is_ok_and(|d| d.contains_key(name));
     let view = imported(rt, module)?;
-    let mut at: Vec<(usize, Src, bool)> = view.without_image_data.iter().map(|&k| (k, view.srcs[k].0, view.srcs[k].1.is_some())).collect();
+    let mut at: Vec<(usize, Src, bool)> = view.without_image_data.iter().filter_map(|&k| {
+        let (src, data) = view.srcs[k];
+        if matches!(src, Src::Image(_)) && !has_ir_ext {
+            return None;
+        }
+        Some((k, src, data.is_some()))
+    }).collect();
     for &i in present {
         if let Some(&k) = view.image_pos.get(&i) && view.srcs[k].1.is_some() {
             at.push((k, view.srcs[k].0, true));
@@ -4475,11 +4482,11 @@ fn extra_owner<C: Core>(rt: &mut Rt<H<C>>, n: O) -> Option<usize> {
 /// The auxiliary declarations of the compiler image `i`'s IR has (`ModuleData.extraConstNames`), in order, borrowed. An
 /// artifact's IR has no `extraConstNames`: its declarations without a constant of the environment are those.
 fn image_extra_names<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> Vec<O> {
-    let ir = rt.host.im.modules()[i].ir.root;
     if super::artifact_ir(&lean_rt::name::name_string(rt.host.im.modules()[i].name)) {
-        let Some(decls) = lean_rt::images::Images::entries(ir, "Lean.IR.declMapExt") else { return Vec::new() };
+        let Some(decls) = rt.host.im.ir_extension_entry("Lean.IR.declMapExt", i).ok().flatten() else { return Vec::new() };
         return auxiliary_ir_names(rt, decls);
     }
+    let ir = rt.host.im.modules()[i].ir.root;
     let names = unsafe { ctor_get(ir, lean_rt::region::module_data::EXTRA_CONST_NAMES) };
     (0..unsafe { array_size(names) }).map(|k| unsafe { array_get(names, k) }).collect()
 }
@@ -4571,18 +4578,10 @@ fn visible_image_entries<C: Core>(rt: &Rt<H<C>>, module: usize, table: &ImageEnt
     table.get(module, private)
 }
 
-/// An IR image's imported entries are immutable for the lifetime of the runtime; scan directly
-/// without allocating `name_string` or a per-lane map.
+/// An IR image's imported entries are indexed in `Images::ir_entry_directory()` (cached in
+/// `olean-entries.bin`) so querying extensions absent from `Section::Ir` faults zero IR pages.
 fn ir_entries<C: Core>(rt: &Rt<H<C>>, module: usize, name: &str) -> Option<O> {
-    let root = unsafe { Ref::from_raw(rt.host.im.modules()[module].ir.root) };
-    let entries = root.field(lean_rt::region::module_data::ENTRIES);
-    for j in 0..entries.array_size() {
-        let pair = entries.array_get(j);
-        if lean_name_eq_dotted(pair.field(0), name) {
-            return Some(pair.field(1).raw());
-        }
-    }
-    None
+    rt.host.im.ir_extension_entry(name, module).ok().flatten()
 }
 
 /// The identity of the records log of module `module`: its length and the revision that made it.

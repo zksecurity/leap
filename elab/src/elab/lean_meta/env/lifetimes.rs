@@ -399,7 +399,7 @@ mod tests {
             unsafe {
                 rt.host.im.set_entry_directory(FxHashMap::from_iter([(name.as_str().into(), vec![
                     (0, [a.0, a.0]), (1, [empty.0, empty.0]), (2, [b.0, private_b.0]),
-                ])]));
+                ])]), Default::default());
             }
             let views = [
                 ("First", vec![("A", false), ("B", false)], vec![a.0, b.0]),

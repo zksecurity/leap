@@ -57,6 +57,8 @@ struct MappedImages {
     mapping: Mutex<()>,
     entries: OnceLock<Directory>,
     indexing: Mutex<()>,
+    ir_entries: OnceLock<Directory>,
+    ir_indexing: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -87,6 +89,7 @@ impl Images {
             mapped: Arc::new(MappedImages {
                 modules: Vec::new(), generation: AtomicUsize::new(1), mapping: Mutex::new(()),
                 entries: OnceLock::new(), indexing: Mutex::new(()),
+                ir_entries: OnceLock::new(), ir_indexing: Mutex::new(()),
             }),
             registration_cache: None,
             startup_search_dirs: Vec::new(),
@@ -129,6 +132,27 @@ impl Images {
         Ok(&images.entries.get_or_init(|| Directory(directory)).0)
     }
 
+    fn collect_root_entries(
+        root: O,
+        module: usize,
+        side: usize,
+        names: &mut FxHashMap<NameKey, Arc<str>>,
+        directory: &mut ImageEntries,
+    ) {
+        let entries = unsafe { ctor_get(root, module_data::ENTRIES) };
+        for k in 0..unsafe { array_size(entries) } {
+            let pair = unsafe { array_get(entries, k) };
+            let name = unsafe { ctor_get(pair, 0) };
+            let text = names.entry(NameKey(name)).or_insert_with(|| Arc::from(name_string(name)));
+            let rows = directory.entry(Arc::clone(text)).or_default();
+            if rows.last().is_none_or(|r| r.0 != module) {
+                rows.push((module, [std::ptr::null_mut(); 2]));
+            }
+            let slot = &mut rows.last_mut().unwrap().1[side];
+            if slot.is_null() { *slot = unsafe { ctor_get(pair, 1) }; }
+        }
+    }
+
     /// Scan `ModuleData.entries` for modules in `range` only (used when extending a prefix startup cache
     /// without touching pages of earlier modules).
     pub fn scan_entries_range(&self, range: std::ops::Range<usize>) -> Result<ImageEntries, region::Error> {
@@ -137,22 +161,38 @@ impl Images {
         for i in range {
             for parts in [Some(self.olean(i)?), self.modules()[i].cold_olean].into_iter().flatten() {
                 for (side, part) in [0, 2].into_iter().enumerate() {
-                    let entries = unsafe { ctor_get(parts[part].root, module_data::ENTRIES) };
-                    for k in 0..unsafe { array_size(entries) } {
-                        let pair = unsafe { array_get(entries, k) };
-                        let name = unsafe { ctor_get(pair, 0) };
-                        let text = names.entry(NameKey(name)).or_insert_with(|| Arc::from(name_string(name)));
-                        let rows = directory.entry(Arc::clone(text)).or_default();
-                        if rows.last().is_none_or(|r| r.0 != i) {
-                            rows.push((i, [std::ptr::null_mut(); 2]));
-                        }
-                        let slot = &mut rows.last_mut().unwrap().1[side];
-                        if slot.is_null() { *slot = unsafe { ctor_get(pair, 1) }; }
-                    }
+                    Self::collect_root_entries(parts[part].root, i, side, &mut names, &mut directory);
                 }
             }
         }
         Ok(directory)
+    }
+
+    /// Scan `ModuleData.entries` of `Section::Ir` / `.ir` roots for modules in `range` only.
+    pub fn scan_ir_entries_range(&self, range: std::ops::Range<usize>) -> Result<ImageEntries, region::Error> {
+        let mut directory = ImageEntries::default();
+        let mut names = FxHashMap::default();
+        for i in range {
+            Self::collect_root_entries(self.modules()[i].ir.root, i, 0, &mut names, &mut directory);
+        }
+        Ok(directory)
+    }
+
+    /// The first array of each extension in each module's IR image (`m.ir.root`), in import order.
+    pub fn ir_entry_directory(&self) -> Result<&ImageEntries, region::Error> {
+        let images = &self.mapped;
+        if let Some(directory) = images.ir_entries.get() { return Ok(&directory.0); }
+        let _indexing = images.ir_indexing.lock().unwrap();
+        if let Some(directory) = images.ir_entries.get() { return Ok(&directory.0); }
+        let directory = self.scan_ir_entries_range(0..self.modules().len())?;
+        Ok(&images.ir_entries.get_or_init(|| Directory(directory)).0)
+    }
+
+    /// The entries of extension `ext` in module `module`'s IR image (`m.ir.root`), if any, without
+    /// faulting IR pages for extensions not present in that module's IR section.
+    pub fn ir_extension_entry(&self, ext: &str, module: usize) -> Result<Option<O>, region::Error> {
+        let Some(rows) = self.ir_entry_directory()?.get(ext) else { return Ok(None); };
+        Ok(rows.binary_search_by_key(&module, |&(m, _)| m).ok().map(|idx| rows[idx].1[0]).filter(|p| !p.is_null()))
     }
 
     pub fn extension_entries(&self, ext: &str) -> Result<&[(usize, [O; 2])], region::Error> {
@@ -229,9 +269,10 @@ impl Images {
     ///
     /// # Safety
     /// The arrays must remain live and available to other threads for the process lifetime.
-    pub unsafe fn set_entry_directory(&mut self, entries: ImageEntries) {
+    pub unsafe fn set_entry_directory(&mut self, entries: ImageEntries, ir_entries: ImageEntries) {
         let images = Arc::get_mut(&mut self.mapped).expect("setting the directory before sharing images");
         images.entries = OnceLock::from(Directory(entries));
+        images.ir_entries = OnceLock::from(Directory(ir_entries));
     }
 
     /// The path of module `n` without extension: where its `.olean` is.

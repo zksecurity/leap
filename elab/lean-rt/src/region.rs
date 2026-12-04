@@ -68,19 +68,124 @@ pub fn read(path: &std::path::Path, deps: &[Region]) -> Result<Region, Error> {
     map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps)
 }
 
+/// The Lean version string validated in region headers.
+pub fn lean_version() -> &'static str {
+    LEAN_VERSION
+}
+
+/// Cached header metadata for a single compacted-region artifact section, keyed by its 32-byte
+/// content hash. Allows mapping an un-displaced section with zero file reads and zero page faults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CachedHeader {
+    pub base: usize,
+    /// Scalar (`odd`) or 8-byte-aligned offset from `base` in `[HEADER + 8, size)`.
+    pub root_rel: usize,
+}
+
+/// Advise the kernel against sequential readahead on `[offset, offset + size)` of `file` before
+/// header probes (`read_at` / `read_exact_at`).
+pub fn advise_random(file: &File, offset: usize, size: usize) {
+    // SAFETY: `file.as_raw_fd()` is an open descriptor; `posix_fadvise` is advisory.
+    let _ = unsafe { libc::posix_fadvise(file.as_raw_fd(), offset as libc::off_t, size as libc::off_t, libc::POSIX_FADV_RANDOM) };
+}
+
+/// Encode `value` relative to `region` (scalar kept as odd `usize`, pointer as offset in `[HEADER + 8, size)`).
+pub fn encode_ptr(region: &Region, value: O) -> Option<usize> {
+    if is_scalar(value) {
+        return Some(value as usize);
+    }
+    let off = (value as usize).checked_sub(region.begin)?;
+    (off >= HEADER + 8 && off % 8 == 0 && off < region.size).then_some(off)
+}
+
+/// Decode a `rel` produced by [`encode_ptr`] back into an object pointer inside `region`.
+pub fn decode_ptr(region: &Region, rel: usize) -> Option<O> {
+    let addr = if rel == 0 {
+        return None;
+    } else if rel & 1 == 1 {
+        rel
+    } else if rel >= HEADER + 8 && rel % 8 == 0 && rel < region.size {
+        region.begin + rel
+    } else {
+        return None;
+    };
+    Some(std::ptr::with_exposed_provenance_mut(addr))
+}
+
 /// Map the region of `size` bytes at the page-aligned `offset` of `file` (at `path`), whose bytes hash to `content`
 /// and point into nothing outside it.
 pub fn map_section(path: &std::path::Path, file: &File, offset: usize, size: usize, content: &[u8; 32]) -> Result<Region, Error> {
+    map_section_cached(path, file, offset, size, content, None)
+}
+
+/// Like [`map_section`], skipping the header `pread` when `cached` supplies validated header metadata
+/// for `content` and the mapping lands at its preferred base address.
+pub fn map_section_cached(
+    path: &std::path::Path, file: &File, offset: usize, size: usize, content: &[u8; 32],
+    cached: Option<CachedHeader>,
+) -> Result<Region, Error> {
     let mut hash = blake3::Hasher::new();
     hash.update(content);
     hash.update(&0u64.to_le_bytes());
-    map_file(path, file, offset, size, *hash.finalize().as_bytes(), &[])
+    let fingerprint = *hash.finalize().as_bytes();
+    if let Some(hdr) = cached
+        && size >= HEADER + 8
+        && hdr.base != 0
+        && hdr.base % 4096 == 0
+    {
+        let probe = Region { base: hdr.base, begin: hdr.base, size, root: std::ptr::null_mut(), fingerprint };
+        if let Some(root) = decode_ptr(&probe, hdr.root_rel) {
+            return map_region_bytes(path, file, offset, size, hdr.base, root, fingerprint, &[]);
+        }
+    }
+    map_file(path, file, offset, size, fingerprint, &[])
+}
+
+fn map_region_bytes(
+    path: &std::path::Path, f: &File, offset: usize, size: usize,
+    base: usize, unrelocated_root: O, fingerprint: [u8; 32], deps: &[Region],
+) -> Result<Region, Error> {
+    let fd = f.as_raw_fd();
+    let prot = libc::PROT_READ | libc::PROT_WRITE;
+    let at = offset as libc::off_t;
+    // SAFETY: `fd` is an open immutable image file; mapping at `base` (or relocating on displacement)
+    // and marking `MADV_RANDOM` match `Region`'s process-lifetime invariant.
+    let begin = unsafe {
+        let mut begin = libc::mmap(base as *mut libc::c_void, size, prot, libc::MAP_PRIVATE | libc::MAP_FIXED_NOREPLACE, fd, at);
+        if begin == libc::MAP_FAILED || begin as usize != base {
+            if begin != libc::MAP_FAILED {
+                libc::munmap(begin, size);
+            }
+            begin = libc::mmap(std::ptr::null_mut(), size, prot, libc::MAP_PRIVATE, fd, at);
+            if begin == libc::MAP_FAILED {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+        // Importers read a region's objects scattered over it: readahead around each fault would read the rest of the
+        // file into the page cache with them.
+        if libc::madvise(begin, size, libc::MADV_RANDOM) != 0 {
+            let e = std::io::Error::last_os_error();
+            libc::munmap(begin, size);
+            return Err(e.into());
+        }
+        begin as usize
+    };
+    let mut r = Region { base, begin, size, root: std::ptr::null_mut(), fingerprint };
+    if begin == base && deps.iter().all(|d| d.begin == d.base) {
+        // The root word follows the header. Using the header/cached root leaves unused
+        // image parts (including relocation dependencies) out of the resident set.
+        r.root = unrelocated_root;
+    } else {
+        r.root = unsafe { relocate(&r, deps) }.map_err(|e| Error::Format(format!("{}: {e}", path.display())))?;
+    }
+    Ok(r)
 }
 
 fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region]) -> Result<Region, Error> {
     if size < HEADER + 8 {
         return Err(Error::Format(format!("{}: too short", path.display())));
     }
+    advise_random(f, offset, size);
     let mut hdr = [0u8; HEADER + 8];
     f.read_exact_at(&mut hdr, offset as u64)?;
     if &hdr[0..5] != b"olean" || (hdr[5] != 2 && hdr[5] != CLOSURE_VERSION) {
@@ -90,36 +195,8 @@ fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, finger
         return Err(Error::Format(format!("{}: not written by Lean {LEAN_VERSION}", path.display())));
     }
     let base = usize::from_le_bytes(hdr[80..88].try_into().unwrap());
-    let fd = f.as_raw_fd();
-    let prot = libc::PROT_READ | libc::PROT_WRITE;
-    let at = offset as libc::off_t;
-    let mut begin = unsafe { libc::mmap(base as *mut libc::c_void, size, prot, libc::MAP_PRIVATE | libc::MAP_FIXED_NOREPLACE, fd, at) };
-    if begin == libc::MAP_FAILED || begin as usize != base {
-        if begin != libc::MAP_FAILED {
-            unsafe { libc::munmap(begin, size) };
-        }
-        begin = unsafe { libc::mmap(std::ptr::null_mut(), size, prot, libc::MAP_PRIVATE, fd, at) };
-        if begin == libc::MAP_FAILED {
-            return Err(std::io::Error::last_os_error().into());
-        }
-    }
-    // Importers read a region's objects scattered over it: readahead around each fault would read the rest of the
-    // file into the page cache with them.
-    if unsafe { libc::madvise(begin, size, libc::MADV_RANDOM) } != 0 {
-        let e = std::io::Error::last_os_error();
-        unsafe { libc::munmap(begin, size) };
-        return Err(e.into());
-    }
-    let begin = begin as usize;
-    let mut r = Region { base, begin, size, root: std::ptr::null_mut(), fingerprint };
-    if begin == base && deps.iter().all(|d| d.begin == d.base) {
-        // The root word follows the header. Reading it with the header leaves unused
-        // image parts (including relocation dependencies) out of the resident set.
-        r.root = usize::from_le_bytes(hdr[HEADER..].try_into().unwrap()) as O;
-    } else {
-        r.root = unsafe { relocate(&r, deps) }.map_err(|e| Error::Format(format!("{}: {e}", path.display())))?;
-    }
-    Ok(r)
+    let root = usize::from_le_bytes(hdr[HEADER..].try_into().unwrap()) as O;
+    map_region_bytes(path, f, offset, size, base, root, fingerprint, deps)
 }
 
 /// Identity of the open file supplying a mapping and the regions its pointers may reference.
@@ -684,6 +761,15 @@ mod tests {
         let content = *blake3::hash(&entries.bytes).as_bytes();
         let r = map_section(&path, &File::open(&path).unwrap(), 8192, entries.bytes.len(), &content).unwrap();
         assert!(!holds_mutable_cells(&r));
+        let root_rel = encode_ptr(&r, r.root).expect("encoded root");
+        assert_eq!(decode_ptr(&r, root_rel), Some(r.root));
+        assert_eq!(encode_ptr(&r, bx(5)), Some(bx(5) as usize));
+        assert_eq!(decode_ptr(&r, bx(5) as usize), Some(bx(5)));
+        let cached = CachedHeader { base: r.base, root_rel };
+        // Displaced cached map (while `r` still occupies `r.base`) must relocate and match.
+        let displaced = map_section_cached(&path, &File::open(&path).unwrap(), 8192, entries.bytes.len(), &content, Some(cached)).unwrap();
+        assert_ne!(displaced.begin, displaced.base);
+        assert_eq!(displaced.root().field(0).array_get(0).str(), "entry");
         let root = r.root();
         let a = root.field(0);
         assert_eq!(a.array_size(), 4);
@@ -694,7 +780,14 @@ mod tests {
         assert!(a.is_persistent());
         unsafe {
             assert_eq!(mpz_value(a.array_get(1).raw()), num_bigint::BigInt::from(-1) << 100);
+            libc::munmap(displaced.begin as *mut libc::c_void, displaced.size);
             libc::munmap(r.begin as *mut libc::c_void, r.size);
+            // Un-displaced cached map after freeing `r.base` must map at `base` with exact root.
+            let direct = map_section_cached(&path, &File::open(&path).unwrap(), 8192, entries.bytes.len(), &content, Some(cached)).unwrap();
+            assert_eq!(direct.begin, direct.base);
+            assert_eq!(direct.root, r.root);
+            assert_eq!(direct.root().field(0).array_get(0).str(), "entry");
+            libc::munmap(direct.begin as *mut libc::c_void, direct.size);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

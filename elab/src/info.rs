@@ -1500,7 +1500,9 @@ impl SimpSets {
     fn map(path: &std::path::Path, stamp: u64) -> SimpSets {
         let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         // SAFETY: `simp.bin` and zygote restaged simp files are written via atomic rename and never mutated in place.
-        let mmap = std::sync::Arc::new(unsafe { memmap2::Mmap::map(&file) }.unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+        let mmap = unsafe { memmap2::Mmap::map(&file) }.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        mmap.advise(memmap2::Advice::Random).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mmap = std::sync::Arc::new(mmap);
         // SAFETY: `mmap` lives inside the returned `SimpSets::backing` and is never mutated; `SimpSets::get` only
         // hands out references tied to `&self`, never `'static`.
         let data: &'static [u8] = unsafe { std::slice::from_raw_parts(mmap.as_ptr(), mmap.len()) };

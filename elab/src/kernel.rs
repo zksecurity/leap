@@ -898,6 +898,7 @@ impl Kernel {
             let file = std::fs::File::open(leap_kernel::snapshot::path(path))?;
             // Snapshot writers replace the file by rename, keeping this mapping's inode immutable.
             let map = unsafe { memmap2::Mmap::map(&file)? };
+            map.advise(memmap2::Advice::Random)?;
             leap_kernel::snapshot::load_mapped(path, std::sync::Arc::new(map), threads)
         };
         // Builds that start together (lanes, parallel tests) make a missing base once: the first under the lock, the

@@ -280,6 +280,7 @@ fn map(path: &Path) -> &'static [u8] {
     }
     // SAFETY: snapshot files are only ever replaced (`env::replace`), never modified in place.
     let m = unsafe { memmap2::Mmap::map(&f) }.expect("mmap");
+    m.advise(memmap2::Advice::Random).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let m: &'static memmap2::Mmap = Box::leak(Box::new(m));
     &m[..]
 }

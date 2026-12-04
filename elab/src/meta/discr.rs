@@ -729,7 +729,9 @@ impl MappedFlatTrie {
     fn map(path: &std::path::Path, stamp: u64, schema: u64) -> Self {
         let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         // SAFETY: instance trie files are written via atomic rename and never mutated in place.
-        let mmap = std::sync::Arc::new(unsafe { memmap2::Mmap::map(&file) }.unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+        let mmap = unsafe { memmap2::Mmap::map(&file) }.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        mmap.advise(memmap2::Advice::Random).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mmap = std::sync::Arc::new(mmap);
         // SAFETY: `mmap` lives in `self.backing` and `flat()` ties returned references to `&self`.
         let data: &'static [u8] = unsafe { std::slice::from_raw_parts(mmap.as_ptr(), mmap.len()) };
         assert!(data.len() >= 56 && &data[..8] == INST_TRIE_MAGIC, "{}: invalid inst trie file", path.display());

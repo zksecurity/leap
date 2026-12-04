@@ -141,13 +141,61 @@ struct LocalLevel {
 /// constants decoded from one artifact share common names, levels and subterms without scanning the whole module.
 #[derive(Default)]
 pub(crate) struct DecodeMemo {
-    pub(crate) names: FxHashMap<u32, Name>,
-    pub(crate) levels: FxHashMap<u32, Level>,
-    pub(crate) level_lists: FxHashMap<u32, Levels>,
-    pub(crate) bignats: FxHashMap<u32, u32>,
-    pub(crate) strs: FxHashMap<u32, u32>,
-    pub(crate) kvs: FxHashMap<u32, KV>,
-    pub(crate) exprs: FxHashMap<u32, Expr>,
+    pub(crate) names: MemoMap<Name>,
+    pub(crate) levels: MemoMap<Level>,
+    pub(crate) level_lists: MemoMap<Levels>,
+    pub(crate) bignats: MemoMap<u32>,
+    pub(crate) strs: MemoMap<u32>,
+    pub(crate) kvs: MemoMap<KV>,
+    pub(crate) exprs: MemoMap<Expr>,
+}
+
+impl DecodeMemo {
+    /// In a forked lane: what the memo holds becomes a base the lane only reads (its pages stay the zygote's), and the
+    /// lane's own entries go into tables of its own.
+    pub(crate) fn freeze_for_lane(&mut self) {
+        self.names.freeze();
+        self.levels.freeze();
+        self.level_lists.freeze();
+        self.bignats.freeze();
+        self.strs.freeze();
+        self.kvs.freeze();
+        self.exprs.freeze();
+    }
+}
+
+/// A memo table by section-local ID: a read-only base a lane inherited, and the entries made since.
+pub(crate) struct MemoMap<V> {
+    base: Option<std::rc::Rc<FxHashMap<u32, V>>>,
+    own: FxHashMap<u32, V>,
+}
+
+impl<V> Default for MemoMap<V> {
+    fn default() -> Self { Self { base: None, own: FxHashMap::default() } }
+}
+
+impl<V> MemoMap<V> {
+    pub(crate) fn get(&self, id: &u32) -> Option<&V> {
+        self.own.get(id).or_else(|| self.base.as_ref()?.get(id))
+    }
+    pub(crate) fn contains_key(&self, id: &u32) -> bool {
+        self.get(id).is_some()
+    }
+    pub(crate) fn insert(&mut self, id: u32, v: V) {
+        self.own.insert(id, v);
+    }
+    /// The entries so far become the base, read and never written again. A memo is frozen once, in its lane.
+    fn freeze(&mut self) {
+        assert!(self.base.is_none(), "a decode memo frozen twice");
+        self.base = Some(std::rc::Rc::new(std::mem::take(&mut self.own)));
+    }
+}
+
+impl<V> std::ops::Index<&u32> for MemoMap<V> {
+    type Output = V;
+    fn index(&self, id: &u32) -> &V {
+        self.get(id).expect("a memoized section ID")
+    }
 }
 
 /// Callbacks for interning decoded values into a `Store` (either `&mut Store` for eager full-module decode or `&Store`
