@@ -52,8 +52,8 @@ elab/src/build/recovery.rs	16	2
 elab/src/cli.rs	15	0
 elab/src/elab/do_elab/mod.rs	2	2
 elab/src/elab/info_tree.rs	0	4
-elab/src/elab/lean_meta.rs	152	341
-elab/src/elab/lean_meta/boundary.rs	93	369
+elab/src/elab/lean_meta.rs	148	333
+elab/src/elab/lean_meta/boundary.rs	81	336
 elab/src/elab/lean_meta/config.rs	3	2
 elab/src/elab/lean_meta/diagnostics.rs	6	20
 elab/src/elab/lean_meta/do_handlers.rs	10	43
@@ -94,7 +94,7 @@ elab/src/elab/lean_meta/proof_graph.rs	23	51
 elab/src/elab/lean_meta/proof_runtime.rs	1	14
 elab/src/elab/lean_meta/records.rs	8	13
 elab/src/elab/lean_meta/reserved.rs	10	67
-elab/src/elab/lean_meta/simp.rs	57	168
+elab/src/elab/lean_meta/simp.rs	57	160
 elab/src/elab/lean_meta/simp/trie/map/tests.rs	11	106
 elab/src/elab/lean_meta/simp/trie/tests.rs	14	51
 elab/src/elab/lean_meta/state.rs	21	49

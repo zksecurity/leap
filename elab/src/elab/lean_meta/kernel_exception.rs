@@ -436,7 +436,7 @@ mod tests {
             let references = unsafe { ref_count(ctx) };
             for _ in 0..3 {
                 let f = super::super::fun(rt, "Leap.parserEntriesCommand._boxed");
-                let closure = super::super::closure(rt, f).unwrap();
+                let closure = super::super::closure(rt, f).unwrap().into_raw();
                 inc(ctx); inc(reference.0);
                 let empty = lean_rt::prims::array::mk_array(&[]);
                 let out = env::State(rt.apply(closure, &[empty, bx(0), ctx, reference.0, bx(0)]).unwrap());

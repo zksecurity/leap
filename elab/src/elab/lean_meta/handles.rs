@@ -2047,7 +2047,7 @@ mod tests {
             let name = lean_rt::name::mk_name_str(bx(0), "imported_goal");
             h.hs.retain_variable_name(unsafe { Ref::from_raw(name) });
             h.hs.mvar_name.insert(42, name);
-            let goals = super::super::lean_goals(h, &[42]);
+            let goals = super::super::lean_goals(h, &[42]).into_raw();
             assert_eq!(unsafe { ref_count(name) }, 3);
             h.hs.end_declaration();
             assert_eq!(unsafe { ref_count(name) }, 2);

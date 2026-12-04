@@ -12,7 +12,7 @@ curl -fsSL https://leap.mitscha-baude.at/install.sh | sh
 
 This installs the latest release into `~/.leap` and puts `leap` on your PATH (open a new shell afterwards). To install a specific release: `curl -fsSL https://leap.mitscha-baude.at/install.sh | sh -s -- v0.1.0`.
 
-Requirements: Linux on x86_64 with AVX2 (x86-64-v3), `git`, a C compiler (`cc`) and `nm`. You don't need Lean, elan or Rust: the release brings everything leap reads, including its own build of Lean core and the LLVM tools it compiles native code with. A release is about 730 MB compressed (about 2.5 GB unpacked); a Mathlib project's first build downloads Mathlib's prebuilt dependencies (about 840 MB), and `~/.cache/leap` then takes about 14 GB.
+Requirements: Linux on x86_64 with AVX2 (x86-64-v3), `git`, a C compiler (`cc`) and `nm`. You don't need Lean, elan or Rust: the release brings everything leap reads, including its own build of Lean core and the LLVM tools it compiles native code with. A release is @COMPRESSED@ compressed and @UNPACKED@ installed; a Mathlib project's first build downloads Mathlib's prebuilt dependencies (@DOWNLOAD@), and `~/.cache/leap` then takes @CACHE@ (measured for @TAG@).
 
 ## Use
 

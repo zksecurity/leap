@@ -2,7 +2,9 @@
 # bench/remote/release-tag.sh TAG VM: release TAG of leap: release/build.sh on TAG's commit (a worktree of it, with this
 # checkout's release/ beside its sources as .release/), run on the Boat VM VM (remote-run's REMOTE_VM) over the shared
 # data's artifact toolchain set of TAG's LeapMeta, then release/cache.sh (its binary cache) on a pool xlarge, into
-# ~/artifacts/leap-releases/TAG, then release/publish.sh into the release site's web root (~/sites/leap-release/current).
+# ~/artifacts/leap-releases/TAG, then release/publish.sh into the release site's web root (~/sites/leap-release/current),
+# then release/footprint.sh on a pool VM (the published release installed and a Mathlib project built from its cache)
+# into the web root's footprint.json, whose sizes release/site.sh writes into the site's README.
 # TAG is a commit with a clean nightly that passed the CI; trying the published release (dogfooding) informs the next one.
 # Its entry in this checkout's release/CHANGELOG.md (a `## TAG` section: one short list of what changed for users) comes
 # first: the release step writes it on main before the tag.
@@ -31,4 +33,11 @@ cp -r "$repo/release" "$tree/.release"
 [ "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["revision"])' "$tree/dist/metadata.json")" = "$revision" ]
 mkdir -p "$(dirname "$dist")"
 mv "$tree/dist" "$dist"
-bash "$repo/release/publish.sh" "$dist" "$HOME/sites/leap-release/current"
+site=$HOME/sites/leap-release/current
+bash "$repo/release/publish.sh" "$dist" "$site"
+(cd "$repo" && env -u REMOTE_VM "$repo/bench/remote/remote-run" bash release/footprint.sh https://leap.mitscha-baude.at) \
+  > "$dist/footprint.json"
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["tag"] == sys.argv[2]' "$dist/footprint.json" "$tag"
+cp "$dist/footprint.json" "$site/footprint.json.tmp" && chmod 644 "$site/footprint.json.tmp" &&
+  mv "$site/footprint.json.tmp" "$site/footprint.json"
+bash "$repo/release/site.sh" "$site"

@@ -8326,7 +8326,7 @@ fn eval_const_in<C: Core>(rt: &mut Rt<H<C>>, env: O, n: O) -> R<u64> {
             if boxed != f {
                 load_reachable(rt, env, rt.fns[boxed as usize].name)?;
             }
-            super::closure(rt, boxed)?
+            super::closure(rt, boxed)?.into_raw()
         }
     };
     Ok(mk(1, &[v], 0) as u64)
