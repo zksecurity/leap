@@ -77,8 +77,10 @@ impl Published {
             }
             // A retained, certified predecessor already owns every immutable edge below it.
             if DELTA && o == prior { continue; }
+            // Check immutable image ranges and already-certified persistent addresses BEFORE reading
+            // `(*o).rc`, so unfaulted `Section::Entries` / `Section::Ir` pages are never faulted in.
+            if images.contains(o as usize) || persistent.contains(o as usize) { continue; }
             let rc = unsafe { ref_count(o) };
-            if rc == 0 && (images.contains(o as usize) || persistent.contains(o as usize)) { continue; }
             // The index owns a reference to each node, so an indexed node is never exclusive: its count is above 1, or
             // negative for one shared between threads (as a value published through a shared reference is).
             if rc != 1 && self.contains(&o) { continue; }

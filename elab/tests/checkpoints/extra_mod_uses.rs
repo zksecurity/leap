@@ -265,3 +265,35 @@ fn extra_mod_uses_of_tactic_shapes() {
 fn extra_mod_uses_of_an_equation_proof_s_split_if_stay_in_its_realization() {
     check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_equation_simp_if.lean"))]);
 }
+
+/// Lean code that elaborates a lemma through `evalTactic` inside a well-founded definition's `decreasing_by` records
+/// the lemma's module as an extra module use (Strata's `term_by_mem` in `EliminateExceptions`).
+#[test]
+fn extra_mod_uses_of_a_lemma_lean_code_elaborates_in_decreasing_by() {
+    check_project(&[
+        ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/extra_mod_uses_eval_tactic_def.lean")),
+        ("CompPoly", include_str!("../fixtures/extra_mod_uses_eval_tactic_use.lean")),
+    ]);
+}
+
+/// Mutual well-founded definitions whose `decreasing_by` uses simp lemmas behind `try`, and a `match _h :` one, record
+/// the extra module uses of those lemmas' modules (Strata's `EliminateExceptions`).
+#[test]
+fn extra_mod_uses_of_simp_lemmas_in_mutual_decreasing_by() {
+    check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_mutual_wf.lean"))]);
+}
+
+/// The condition of an `if` around a recursive call is in the termination goal's context: `simp_all` there rewrites it,
+/// and its lemmas' modules are recorded as extra uses (Strata's `EliminateExceptions.lowerStmts`).
+#[test]
+fn extra_mod_uses_of_simp_lemmas_on_an_if_condition_in_decreasing_by() {
+    check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_wf_if_condition.lean"))]);
+}
+
+/// A `let` bound by a nested action before a `match` whose or-pattern arm holds an `if` around a recursive call and
+/// whose default arm makes the same call (Strata's `EliminateExceptions.lowerStmts`): each arm's termination goal keeps
+/// its own context, so the `if` arm's condition stays for `simp_all`, and its lemmas' modules are recorded as stock does.
+#[test]
+fn extra_mod_uses_of_simp_lemmas_in_match_arms_of_decreasing_by() {
+    check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_wf_match_arms.lean"))]);
+}

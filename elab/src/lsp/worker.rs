@@ -664,6 +664,7 @@ pub fn run(_args: &[String]) -> i32 {
                 ElaborateOutcome::HeaderChanged
             };
 
+            let was_initial = is_initial;
             is_initial = false;
             need_elaborate = false;
 
@@ -704,6 +705,9 @@ pub fn run(_args: &[String]) -> i32 {
                             return 1;
                         }
                     }
+                    if was_initial {
+                        crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                    }
                 }
                 ElaborateOutcome::FatalHeader => {
                     let _ = io_out.emit_module_refs_failure(version, &module_name);
@@ -716,6 +720,9 @@ pub fn run(_args: &[String]) -> i32 {
                             return 1;
                         }
                     }
+                    if was_initial {
+                        crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                    }
                 }
                 ElaborateOutcome::HeaderChanged => {
                     let params = HeaderChangedParams {
@@ -727,6 +734,7 @@ pub fn run(_args: &[String]) -> i32 {
                         "$/leap/headerChanged",
                         serde_json::to_value(params).expect("serialize HeaderChangedParams"),
                     ));
+                    crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
                     return 0;
                 }
                 ElaborateOutcome::Cancelled => {}
@@ -739,7 +747,10 @@ pub fn run(_args: &[String]) -> i32 {
         } else {
             match rx.recv() {
                 Ok(ev) => vec![ev],
-                Err(_) => return 0,
+                Err(_) => {
+                    crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                    return 0;
+                }
             }
         };
         while let Ok(ev) = rx.try_recv() {
@@ -749,7 +760,10 @@ pub fn run(_args: &[String]) -> i32 {
         let mut restart_for_header = false;
         for ev in events {
             match ev {
-                WorkerEvent::Exit => return 0,
+                WorkerEvent::Exit => {
+                    crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                    return 0;
+                }
                 WorkerEvent::DidChange(change) => {
                     if let Some(v) = change.text_document.version {
                         version = v;

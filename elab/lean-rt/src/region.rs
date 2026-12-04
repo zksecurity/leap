@@ -178,6 +178,7 @@ fn map_region_bytes(
     } else {
         r.root = unsafe { relocate(&r, deps) }.map_err(|e| Error::Format(format!("{}: {e}", path.display())))?;
     }
+    crate::obj::register_immutable_range(r.begin, r.size);
     Ok(r)
 }
 
@@ -732,6 +733,7 @@ mod tests {
         assert_eq!(new.fingerprint, again.fingerprint);
         assert_ne!(new.fingerprint, dependent.fingerprint);
         for region in [old, new, again, dependent] {
+            crate::obj::unregister_immutable_range(region.begin, region.size);
             unsafe { libc::munmap(region.begin as *mut libc::c_void, region.size); }
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -780,6 +782,8 @@ mod tests {
         assert!(a.is_persistent());
         unsafe {
             assert_eq!(mpz_value(a.array_get(1).raw()), num_bigint::BigInt::from(-1) << 100);
+            crate::obj::unregister_immutable_range(displaced.begin, displaced.size);
+            crate::obj::unregister_immutable_range(r.begin, r.size);
             libc::munmap(displaced.begin as *mut libc::c_void, displaced.size);
             libc::munmap(r.begin as *mut libc::c_void, r.size);
             // Un-displaced cached map after freeing `r.base` must map at `base` with exact root.
@@ -787,6 +791,7 @@ mod tests {
             assert_eq!(direct.begin, direct.base);
             assert_eq!(direct.root, r.root);
             assert_eq!(direct.root().field(0).array_get(0).str(), "entry");
+            crate::obj::unregister_immutable_range(direct.begin, direct.size);
             libc::munmap(direct.begin as *mut libc::c_void, direct.size);
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -809,9 +814,11 @@ mod tests {
             put_shared_ref(initial.root, mk_string("replacement"));
             Compactor::new(0x5a5a_2000_0000, Vec::new()).save(&updated, initial.root, &mut |_| unreachable!(), None).unwrap();
             dec(read_ref(initial.root, true));
+            crate::obj::unregister_immutable_range(initial.begin, initial.size);
             libc::munmap(initial.begin as *mut libc::c_void, initial.size);
             let image = read(&updated, &[]).unwrap();
             assert_eq!(str_ref(read_ref(image.root, false)), "replacement");
+            crate::obj::unregister_immutable_range(image.begin, image.size);
             libc::munmap(image.begin as *mut libc::c_void, image.size);
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -843,6 +850,7 @@ mod tests {
             assert!(crate::name::name_eq(Ref::from_raw(closure_fun(c) as O), Ref::from_raw(name)));
             assert_eq!(str_ref(*closure_args(c)), "captured");
             assert_eq!(*closure_args(c).add(1), bx(5));
+            crate::obj::unregister_immutable_range(image.begin, image.size);
             libc::munmap(image.begin as *mut libc::c_void, image.size);
             libc::munmap(blocker, 1 << 16);
             dec(name);

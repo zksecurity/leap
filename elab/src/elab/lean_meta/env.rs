@@ -4113,11 +4113,11 @@ fn contains_any<C: Core>(rt: &mut Rt<H<C>>, env: O, name: O) -> R<u64> {
     }
     if !is_scalar(name) && rt.host.exts.found.contains(name) { return Ok(1); }
     if rt.host.exts.added_at.contains_key(&n.0) {
-        return Ok((!hidden(rt, env, n) && rt.elab().m.find(n).is_some()) as u64);
+        return Ok((!hidden(rt, env, n) && rt.elab().m.contains(n)) as u64);
     }
     // Only what is found is kept: `find` notes a miss of the hidden target, and an auxiliary declaration can make
     // a miss a hit.
-    let found = rt.elab().m.find(n).is_some();
+    let found = rt.elab().m.contains(n);
     if found && !is_scalar(name) {
         rt.host.exts.found.insert(name);
     }

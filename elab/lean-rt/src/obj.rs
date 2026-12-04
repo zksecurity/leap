@@ -1817,13 +1817,71 @@ pub fn mark_mt(o: O) { mark_mt_inner(o, true); }
 /// A task's action may run on another thread, but its references are not published as results.
 pub fn mark_mt_task_action(o: O) { mark_mt_inner(o, false); }
 
+/// Address ranges `[begin, end)` of mapped compacted regions (`.olean`/`.ir`/`Section::Entries`/`Section::Ir`).
+/// Every object inside a compacted region has `rc == 0` and is never a `Task` or `Promise`, so `mark_persistent`
+/// and `mark_mt` can skip them without dereferencing their headers (avoiding major page faults on unfaulted pages).
+static IMMUTABLE_RANGES: std::sync::RwLock<Vec<(usize, usize)>> = std::sync::RwLock::new(Vec::new());
+static IMMUTABLE_MIN: AtomicUsize = AtomicUsize::new(usize::MAX);
+static IMMUTABLE_MAX: AtomicUsize = AtomicUsize::new(0);
+
+/// Register a mapped compacted region `[begin, begin + size)` as persistent/immutable.
+pub fn register_immutable_range(begin: usize, size: usize) {
+    if size == 0 { return; }
+    let end = begin.saturating_add(size);
+    let mut ranges = IMMUTABLE_RANGES.write().expect("immutable ranges lock");
+    let pos = ranges.partition_point(|r| r.0 < begin);
+    ranges.insert(pos, (begin, end));
+    let _ = IMMUTABLE_MIN.fetch_min(begin, Ordering::Release);
+    let _ = IMMUTABLE_MAX.fetch_max(end, Ordering::Release);
+}
+
+/// Remove a previously registered compacted region range (used by tests that explicitly `munmap` regions).
+pub fn unregister_immutable_range(begin: usize, size: usize) {
+    if size == 0 { return; }
+    let end = begin.saturating_add(size);
+    let mut ranges = IMMUTABLE_RANGES.write().expect("immutable ranges lock");
+    if let Some(pos) = ranges.iter().position(|&r| r == (begin, end)) {
+        ranges.remove(pos);
+    }
+    if ranges.is_empty() {
+        IMMUTABLE_MIN.store(usize::MAX, Ordering::Release);
+        IMMUTABLE_MAX.store(0, Ordering::Release);
+    }
+}
+
+#[inline(always)]
+fn range_contains(ranges: &[(usize, usize)], min: usize, max: usize, addr: usize) -> bool {
+    if addr < min || addr >= max {
+        return false;
+    }
+    let idx = ranges.partition_point(|r| r.0 <= addr);
+    idx > 0 && addr < ranges[idx - 1].1
+}
+
+#[inline]
+fn is_in_immutable_range(addr: usize) -> bool {
+    let max = IMMUTABLE_MAX.load(Ordering::Acquire);
+    if max == 0 || addr >= max || addr < IMMUTABLE_MIN.load(Ordering::Acquire) {
+        return false;
+    }
+    let ranges = IMMUTABLE_RANGES.read().expect("immutable ranges lock");
+    let idx = ranges.partition_point(|r| r.0 <= addr);
+    idx > 0 && addr < ranges[idx - 1].1
+}
+
 fn mark_mt_inner(o: O, observe_tasks: bool) {
-    if is_scalar(o) || o.is_null() { return; }
+    if is_scalar(o) || o.is_null() || is_in_immutable_range(o as usize) { return; }
     if unsafe { ref_count(o) <= 0 && !matches!(tag(o), TASK | PROMISE) } { return; }
+    let max = IMMUTABLE_MAX.load(Ordering::Acquire);
+    let min = IMMUTABLE_MIN.load(Ordering::Acquire);
+    let ranges = (max != 0).then(|| IMMUTABLE_RANGES.read().expect("immutable ranges lock"));
     let mut todo = vec![o];
     let mut seen_tasks = rustc_hash::FxHashSet::default();
     while let Some(o) = todo.pop() {
         if is_scalar(o) || o.is_null() {
+            continue;
+        }
+        if let Some(ranges) = ranges.as_deref() && range_contains(ranges, min, max, o as usize) {
             continue;
         }
         unsafe {
@@ -1877,13 +1935,19 @@ pub unsafe fn is_shared(o: O) -> bool {
 /// Make `o` and everything it reaches persistent (cached constants). An object shared between threads keeps its
 /// atomic count, which other threads may be changing, and stays alive instead through one reference never released.
 pub fn mark_persistent(o: O) {
-    if is_scalar(o) || o.is_null() || unsafe { ref_count(o) == 0 } { return; }
+    if is_scalar(o) || o.is_null() || is_in_immutable_range(o as usize) || unsafe { ref_count(o) == 0 } { return; }
+    let max = IMMUTABLE_MAX.load(Ordering::Acquire);
+    let min = IMMUTABLE_MIN.load(Ordering::Acquire);
+    let ranges = (max != 0).then(|| IMMUTABLE_RANGES.read().expect("immutable ranges lock"));
     let mut todo = vec![o];
     let mut seen_tasks = rustc_hash::FxHashSet::default();
     let mut seen_promises = rustc_hash::FxHashSet::default();
     while let Some(o) = todo.pop() {
         // A thunk not forced yet holds a null value.
         if is_scalar(o) || o.is_null() {
+            continue;
+        }
+        if let Some(ranges) = ranges.as_deref() && range_contains(ranges, min, max, o as usize) {
             continue;
         }
         unsafe {
@@ -2701,5 +2765,17 @@ mod tests {
         assert_eq!(array.array_replace(1, Obj::scalar(5)).borrow().unbox(), 2);
         assert_eq!(array.borrow().array_get(1).unbox(), 5);
         assert!(panics(&mut || { array.array_set(2, Obj::scalar(0)); }));
+    }
+
+    #[test]
+    fn mark_persistent_and_mt_skip_registered_immutable_ranges_without_deref() {
+        let base = 0x5f5f_0000_0000usize;
+        register_immutable_range(base, 4096);
+        let unmapped: O = std::ptr::without_provenance_mut(base + 0x100);
+        // Must short-circuit via range table without dereferencing `unmapped`.
+        mark_persistent(unmapped);
+        mark_mt(unmapped);
+        unregister_immutable_range(base, 4096);
+        assert!(!is_in_immutable_range(base + 0x100));
     }
 }

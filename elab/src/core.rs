@@ -76,6 +76,8 @@ pub trait Core: 'static {
     fn fresh_name(&mut self, base: &str) -> Name;
     /// A constant visible to the elaborator (not the declaration being elaborated).
     fn find(&self, n: Name) -> Option<&Const>;
+    /// Whether `find(n)` would return `Some(_)`, without decoding lazy constants.
+    fn contains(&self, n: Name) -> bool { self.find(n).is_some() }
     /// The same lookup in the kernel's environment, including kernel-only installations.
     fn find_kernel(&self, n: Name) -> Option<&Const>;
     fn contains_kernel(&self, n: Name) -> bool { self.find_kernel(n).is_some() }
@@ -787,6 +789,9 @@ impl Core for Meta {
     }
     fn find(&self, n: Name) -> Option<&Const> {
         Meta::find(self, n)
+    }
+    fn contains(&self, n: Name) -> bool {
+        Meta::contains(self, n)
     }
     fn find_kernel(&self, n: Name) -> Option<&Const> {
         Meta::find_kernel(self, n)

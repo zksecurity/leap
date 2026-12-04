@@ -20,7 +20,7 @@ impl<C: Core> Elab<C> {
         if self.module_file && self.exporting() && !self.m.st_ref().names.is_private(n) {
             self.m.contains_public(n)
         } else {
-            self.m.find(n).is_some()
+            self.m.contains(n)
         }
     }
     /// Lean's `checkPrivateInPublic` after resolving a private name in an exporting scope.
@@ -389,7 +389,7 @@ impl<C: Core> Elab<C> {
             if !self.exists(c) {
                 continue;
             }
-            if self.m.find(c).is_some() {
+            if self.m.contains(c) {
                 // `Environment.contains` also sees a realization an earlier declaration's asynchronous proof made
                 // (`allRealizations`): Lean keeps it off this branch, with its original exported view.
                 if !self.async_realized.contains(&c) || self.branch_realized.contains(&c) {
@@ -400,7 +400,7 @@ impl<C: Core> Elab<C> {
             }
             match self.realize_reserved(c) {
                 Ok(()) => {
-                    if self.m.find(c).is_some() {
+                    if self.m.contains(c) {
                         out.push((c, fs));
                     }
                 }

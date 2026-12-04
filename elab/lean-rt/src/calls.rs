@@ -1107,6 +1107,12 @@ pub fn add_mvar_error_infos<H: Host>(rt: &mut Rt<H>, s: Obj<TermState>, infos: R
     rt.call_stub(182, (s, infos, arg_names, ))
 }
 
+/// `Leap.runFrontendLinters : Leap.FrameSpec → Lean.Syntax → Array Lean.Elab.InfoTree → IO (Option (Prod Lean.Environment (Prod Nat (Prod (Array Lean.Elab.InfoTree) (Option (List Lean.Elab.Command.Scope))))))`
+#[inline(always)]
+pub fn run_frontend_linters<H: Host>(rt: &mut Rt<H>, s: Obj<FrameSpec>, stx: Obj<Syntax>, trees: Obj<Array<Any>>, field3: Erased) -> R<Obj<EstOut<Any, Any, Opt<Prod<Any, Prod<Nat, Prod<Array<Any>, Opt<List<CommandScope>>>>>>>>> {
+    rt.call_stub(183, (s, stx, trees, field3, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -1292,4 +1298,5 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.mvarErrorHole", Sig { params: &[<Ref<'static, Expr> as Param>::PASS, <Obj<Syntax> as Param>::PASS], result: <Obj<TermMVarErrorInfo> as Param>::PASS }),
     ("Leap.mvarErrorCustom", Sig { params: &[<Ref<'static, Expr> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Obj<Any> as Param>::PASS], result: <Obj<TermMVarErrorInfo> as Param>::PASS }),
     ("Leap.addMVarErrorInfos", Sig { params: &[<Obj<TermState> as Param>::PASS, <Ref<'static, Array<TermMVarErrorInfo>> as Param>::PASS, <Ref<'static, Array<Prod<Expr, Name>>> as Param>::PASS], result: <Obj<TermState> as Param>::PASS }),
+    ("Leap.runFrontendLinters", Sig { params: &[<Obj<FrameSpec> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Obj<Array<Any>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Opt<Prod<Any, Prod<Nat, Prod<Array<Any>, Opt<List<CommandScope>>>>>>>> as Param>::PASS }),
 ];

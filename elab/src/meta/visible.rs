@@ -120,7 +120,7 @@ impl Meta {
     /// constant the current declaration added (not indexed until it ends) is public unless private, as `addDecl`
     /// exports it.
     pub fn contains_public(&self, n: Name) -> bool {
-        if self.find(n).is_none() {
+        if !self.contains(n) {
             return false;
         }
         if let Some(entry) = self.aux.entry(n) {

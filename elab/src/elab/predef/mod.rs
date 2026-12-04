@@ -691,12 +691,18 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// Lean's `mkRecAppWithSyntax`: `e` annotated with the recursive call `stx`.
+    /// Lean's `mkRecAppWithSyntax`: `e` annotated with the recursive call `stx` and, when it has one, its source position
+    /// (`_recAppPos`), so that calls written alike at different places stay distinct (`assignSubsumed` compares the
+    /// annotated goals).
     pub(super) fn mk_rec_app_with_syntax(&mut self, e: Expr, stx: &Syntax) -> Expr {
         let source = self.parser_view.as_ref().map_or_else(|| "".into(), |view| view.src.clone());
         let syntax = crate::expr::syntax_value::SyntaxValue::capture(stx, &self.m.st_ref().names, &source);
         let key = self.m.n("_recApp");
-        let kv = self.m.st().kv(&[(key, crate::expr::KVal::Syntax(syntax.into()))]);
+        let mut entries = vec![(key, crate::expr::KVal::Syntax(syntax.into()))];
+        if let Some(pos) = stx.head_pos() {
+            entries.push((self.m.n("_recAppPos"), crate::expr::KVal::Nat(pos.into())));
+        }
+        let kv = self.m.st().kv(&entries);
         self.m.st().mdata(kv, e)
     }
 

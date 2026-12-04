@@ -2114,7 +2114,7 @@ pub(super) fn ex_error<C: Core>(rt: &mut Rt<H<C>>, e: crate::meta::Ex) -> R<u64>
 }
 
 /// The Lean syntax of `s`, owned.
-fn lean_syntax<C: Core>(h: &mut H<C>, s: &crate::syntax::Syntax) -> Obj<lean::Syntax> {
+pub(super) fn lean_syntax<C: Core>(h: &mut H<C>, s: &crate::syntax::Syntax) -> Obj<lean::Syntax> {
     // SAFETY: `syntax::to_lean` gives an owned `Syntax`.
     unsafe { Obj::from_raw(super::syntax::to_lean(h, s)).cast() }
 }

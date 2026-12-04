@@ -2065,6 +2065,57 @@ impl Meta {
         self.find_in::<false>(n)
     }
 
+    /// Whether `find(n)` would return `Some(_)`, preserving `found` and `searched_hidden` tracking without decoding
+    /// lazy constants from `Section::Constants`.
+    pub fn contains(&self, n: Name) -> bool {
+        if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
+            if let Some(entry) = self.branch_aux(n) {
+                return self.find_aux(entry).is_some();
+            }
+            if self.searching > 0 {
+                self.searched_hidden.set(true);
+            }
+            return seen.map(|i| i as usize).is_some_and(|i| !self.is_kernel_only(i));
+        }
+        if !self.aux.is_empty()
+            && let Some(entry) = self.aux.entry(n)
+        {
+            return self.find_aux(entry).is_some();
+        }
+        if self.is_hidden(n) {
+            if self.searching > 0 {
+                self.searched_hidden.set(true);
+            }
+            return false;
+        }
+        let Some(i) = self.env.index_of(n) else { return false };
+        if self.is_kernel_only(i) {
+            return false;
+        }
+        let visible = if self.exported_lookup {
+            self.modules.as_ref().expect("a module's exported view")
+                .contains_public(i, self.visible_constants.as_ref())
+        } else {
+            match &self.visible_constants {
+                None => true,
+                Some(v) => self.modules.as_ref().expect("modules").seen_form(v, i).is_some(),
+            }
+        };
+        if !visible {
+            return false;
+        }
+        let slot = &self.recent_finds[(n.0 & 255) as usize];
+        if slot.get() != n {
+            slot.set(n);
+            let mut found = self.found.borrow_mut();
+            let mut x = n;
+            while x != Name::ANON && found.names.insert(x) {
+                x = self.st.names.prefix(x);
+            }
+        }
+        true
+    }
+
     pub(crate) fn find_kernel(&self, n: Name) -> Option<&crate::env::Const> {
         self.find_in::<true>(n)
     }

@@ -52,7 +52,7 @@ elab/src/build/recovery.rs	16	2
 elab/src/cli.rs	15	0
 elab/src/elab/do_elab/mod.rs	2	2
 elab/src/elab/info_tree.rs	0	4
-elab/src/elab/lean_meta.rs	148	333
+elab/src/elab/lean_meta.rs	148	320
 elab/src/elab/lean_meta/boundary.rs	81	336
 elab/src/elab/lean_meta/config.rs	3	2
 elab/src/elab/lean_meta/diagnostics.rs	6	20
