@@ -18,7 +18,9 @@ use lean_rt::interp::{R, Rt};
 use lean_rt::obj::{Any, Obj, Ref};
 use lean_rt::view::Array;
 use lean_rt::views::{self as lean, DiscrKey, DiscrTrie};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// External objects standing for a lazy subtree of a simp theorem trie's root.
@@ -31,8 +33,49 @@ type Lazy<'a> = Ref<'a, External<LazyTrie>>;
 /// Theorems to insert under one root key, in fold order, shared by the objects standing for its prefixes; with the
 /// subtrees built so far, by the number of entries they hold.
 struct Pending {
-    entries: Vec<Entry>,
+    /// An earlier list and the number of its entries this branch shares.
+    prefix: Option<(Rc<RefCell<Pending>>, usize)>,
+    /// Entries appended after the shared prefix.
+    tail: Vec<Entry>,
     built: Vec<(usize, Ref<'static, Trie>)>,
+}
+
+impl Pending {
+    fn prefix_len(&self) -> usize {
+        self.prefix.as_ref().map_or(0, |(_, len)| *len)
+    }
+
+    fn len(&self) -> usize {
+        self.prefix_len() + self.tail.len()
+    }
+
+    /// Borrow a range contained in the tail, or gather it from the branch and its ancestors in fold order.
+    fn entries(&self, range: Range<usize>) -> Cow<'_, [Entry]> {
+        let prefix_len = self.prefix_len();
+        if range.start >= prefix_len {
+            return Cow::Borrowed(&self.tail[range.start - prefix_len..range.end - prefix_len]);
+        }
+        let mut entries = Vec::with_capacity(range.len());
+        let mut end = range.end;
+        if end > prefix_len {
+            entries.extend(self.tail[..end - prefix_len].iter().rev().copied());
+            end = prefix_len;
+        }
+        let mut ancestor = self.prefix.as_ref().map(|(pending, _)| pending.clone());
+        while end > range.start {
+            let pending = ancestor.take().expect("a shared prefix");
+            let pending = pending.borrow();
+            let prefix_len = pending.prefix_len();
+            let begin = range.start.max(prefix_len);
+            if begin < end {
+                entries.extend(pending.tail[begin - prefix_len..end - prefix_len].iter().rev().copied());
+            }
+            end = end.min(prefix_len);
+            ancestor = pending.prefix.as_ref().map(|(pending, _)| pending.clone());
+        }
+        entries.reverse();
+        Cow::Owned(entries)
+    }
 }
 
 /// A lazy subtree: the first `len` entries of `pending` inserted into `base`.
@@ -111,7 +154,7 @@ pub(in crate::elab::lean_meta) fn defer<C: Core>(rt: &mut Rt<H<C>>, child: Optio
         Some(l) => {
             let t = l.get();
             let pending = continued(&t.pending.borrow(), t.len.get());
-            pending.borrow_mut().entries.push(entry);
+            pending.borrow_mut().tail.push(entry);
             if t.open.get() && open {
                 *t.pending.borrow_mut() = pending;
                 t.len.set(t.len.get() + 1);
@@ -122,7 +165,7 @@ pub(in crate::elab::lean_meta) fn defer<C: Core>(rt: &mut Rt<H<C>>, child: Optio
             }
         }
         None => {
-            let pending = Rc::new(RefCell::new(Pending { entries: vec![entry], built: Vec::new() }));
+            let pending = Rc::new(RefCell::new(Pending { prefix: None, tail: vec![entry], built: Vec::new() }));
             let base = child.as_ref().map(|c| c.clone().persist());
             Some(LazyTrie { base, pending: RefCell::new(pending), len: Cell::new(1), open: Cell::new(open), built: Cell::new(None), eager: Cell::new(eager) })
         }
@@ -144,14 +187,12 @@ fn checking<C: Core>(rt: &mut Rt<H<C>>) -> bool {
     *rt.host.exts.lazy_tries.check.get_or_insert_with(|| std::env::var("LEAP_SIMP_VIEW").is_ok_and(|v| v == "check"))
 }
 
-/// The entry list to append to for an object of `len` entries: its own when nothing else appended past it, else a
-/// copy of its prefix.
+/// Append to the existing list if it ends here. A branch keeps its prefix in that list and appends to its own tail.
 fn continued(pending: &Rc<RefCell<Pending>>, len: usize) -> Rc<RefCell<Pending>> {
-    if pending.borrow().entries.len() == len { return pending.clone(); }
     let p = pending.borrow();
-    let entries = p.entries[..len].to_vec();
+    if p.len() == len { return pending.clone(); }
     let built = p.built.iter().filter(|(n, _)| *n <= len).copied().collect();
-    Rc::new(RefCell::new(Pending { entries, built }))
+    Rc::new(RefCell::new(Pending { prefix: Some((pending.clone(), len)), tail: Vec::new(), built }))
 }
 
 /// The fold's state is kept: the objects it made stand for what they hold now.
@@ -205,7 +246,7 @@ fn force<C: Core>(rt: &mut Rt<H<C>>, l: Lazy<'_>) -> R<Ref<'static, Trie>> {
         Some(&(n, b)) => (n, Some(b)),
         None => (0, t.base),
     };
-    let entries: Vec<Entry> = pending.borrow().entries[from..len].to_vec();
+    let entries = pending.borrow().entries(from..len).into_owned();
     let folding = std::mem::replace(&mut rt.host.exts.lazy_tries.folding, false);
     let built = super::super::super::env::import_work(rt, |rt| -> R<Obj<Trie>> {
         let mut node = start.map(|b| b.to_owned());
@@ -296,14 +337,14 @@ fn continuation(old: Option<Ref<Trie>>, new: Ref<Trie>) -> Option<Continuation> 
             let op = o.pending.borrow().clone();
             if !Rc::ptr_eq(&op, &pending) {
                 let q = op.borrow();
-                if !q.entries[..len].iter().zip(&p.entries[..len]).all(|(a, b)| a.0.same(b.0) && a.1.same(b.1)) { return None; }
+                if !q.entries(0..len).iter().zip(p.entries(0..len).iter()).all(|(a, b)| a.0.same(b.0) && a.1.same(b.1)) { return None; }
             }
             len
         }
         None if n.base.is_some_and(|b| b.same(old)) => 0,
         None => return None,
     };
-    Some(Continuation { base: n.base, entries: p.entries[..new_len].to_vec(), old_len })
+    Some(Continuation { base: n.base, entries: p.entries(0..new_len).into_owned(), old_len })
 }
 
 /// A theorem's key path below the root key.
