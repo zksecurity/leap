@@ -454,3 +454,48 @@ lean_rt::prim! {
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_typed("Leap.simpTrieAdded", simp_trie_added::<C>());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lean_rt::view::Nat;
+
+    fn entry(priority: usize) -> Entry {
+        let keys = Obj::<Array<DiscrKey>>::array_of(std::iter::empty()).persist();
+        let theorem = Obj::<lean::MetaSimpTheorem>::new(
+            keys.to_owned(),
+            Obj::array_of(std::iter::empty()),
+            Obj::<lean::Expr>::sort_impl(0, Obj::<lean::Level>::zero_impl()),
+            Obj::<Nat>::small(priority),
+            true,
+            false,
+            Obj::<lean::SimpOrigin>::other(Obj::<lean::Name>::anonymous_impl()),
+            false,
+            false,
+        );
+        (keys, theorem.persist())
+    }
+
+    #[test]
+    fn branching_inside_a_shared_prefix_preserves_each_version() {
+        let root = Rc::new(RefCell::new(Pending {
+            prefix: None,
+            tail: (1..=4).map(entry).collect(),
+            built: Vec::new(),
+        }));
+        let branch = continued(&root, 3);
+        branch.borrow_mut().tail.extend([entry(5), entry(6)]);
+        let nested = continued(&branch, 2);
+        nested.borrow_mut().tail.extend([entry(7), entry(8)]);
+        root.borrow_mut().tail.push(entry(9));
+
+        let priorities = |pending: &Rc<RefCell<Pending>>, range| {
+            pending.borrow().entries(range).iter().map(|(_, theorem)| theorem.priority().to_machine::<usize>().unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(priorities(&root, 0..5), [1, 2, 3, 4, 9]);
+        assert_eq!(priorities(&branch, 0..5), [1, 2, 3, 5, 6]);
+        assert_eq!(priorities(&branch, 3..5), [5, 6]);
+        assert_eq!(priorities(&nested, 1..4), [2, 7, 8]);
+        assert_eq!(priorities(&nested, 3..3), []);
+    }
+}
