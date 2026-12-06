@@ -102,6 +102,181 @@ mod tests {
             .unwrap();
     }
 
+    /// Lazy value roots ([`super::super::lazy_value`]) are read the same in the runtime that made them and in another:
+    /// natively (`to_expr`) and by Lean's observation (`case`, `proj`, `Expr.data`), one root first read where it was
+    /// made, another first read by the receiver. They cross under a persistent parent: a shared task's persistent result
+    /// crosses without a walk at all, and its roots are read by the same paths, which no harness here runs with two
+    /// runtimes sharing a task. A third root is frozen as an info tree holds it (`Conv::lean_expr`). The receiver maps the
+    /// root's artifact at an index of its own, behind a decoy section at the producer's index whose node there holds
+    /// another term.
+    #[test]
+    #[ignore = "requires LEAP_PROOF_SNAPSHOT and a matching LeapMeta toolchain image"]
+    fn lazy_value_roots_read_natively_and_by_lean_and_cross_to_the_proof_worker() {
+        std::thread::Builder::new()
+            .stack_size(crate::stack::STACK_BYTES)
+            .spawn(|| {
+                use crate::elab::{Elab, proof_worker::ProofWorker};
+                use crate::expr::E;
+                use crate::meta::Meta as NativeMeta;
+                use super::super::{handles, lazy_value, proof_graph::BranchLeanGraph};
+                use super::super::lend::Lend as _;
+
+                let snapshot = std::env::var("LEAP_PROOF_SNAPSHOT").unwrap();
+                super::super::set_imports(&["Lean".into()]);
+                let mut main = Elab::new(crate::load(&snapshot));
+                // Constants sections of one definition each, `T.v : Nat := Nat.succ Nat.zero` and, as a decoy of the same
+                // shape, `T.v : Nat := Nat.pred Nat.zero`.
+                let section = |main: &mut Elab<NativeMeta>, head: &str| {
+                    let (nat, f, zero, v) = (main.m.st.names.of("Nat"), main.m.st.names.of(head),
+                        main.m.st.names.of("Nat.zero"), main.m.st.names.of("T.v"));
+                    let ty = main.m.st.cnst(nat, &[]);
+                    let (f, a) = (main.m.st.cnst(f, &[]), main.m.st.cnst(zero, &[]));
+                    let value = main.m.st.app(f, a);
+                    let c = crate::env::Const { name: v, lparams: vec![], ty, unsafe_: false, kind: crate::env::Kind::Def {
+                        value, hints: crate::env::Hints::Abbrev, all: crate::env::Block::Alone, partial: false } };
+                    (crate::build::const_section::write(&main.m.st, &[&c], &crate::env::Env::new(Vec::new())), f, a)
+                };
+                let (bytes, f, a) = section(&mut main, "Nat.succ");
+                let (decoy, _, _) = section(&mut main, "Nat.pred");
+                let dir = std::env::temp_dir().join(format!("lazy-value-test-{}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                let (path, decoy_path) = (dir.join("value.section"), dir.join("decoy.section"));
+                std::fs::write(&path, &bytes).unwrap();
+                std::fs::write(&decoy_path, &decoy).unwrap();
+                let (hash, len, decoy_len) = ([42u8; 32], bytes.len(), decoy.len());
+                let m = main.m.env.add_mapped_module(crate::env::MappedModule::deferred(path.clone(), 0, len, hash));
+                let node = main.m.env.decode_shell(&main.m.st, (m, 0)).1.expect("a definition's value node");
+                let graph = {
+                    let mut layer = super::super::Meta::<NativeMeta>::enter(&mut main).unwrap();
+                    let root = lazy_value::make(&mut layer.rt.host, (m, node), lazy_value::DEFINITION);
+                    let untouched = lazy_value::make(&mut layer.rt.host, (m, node), lazy_value::DEFINITION);
+                    // Native use: the decoded term.
+                    let e = handles::to_expr(&mut layer.rt.host, root.borrow()).unwrap();
+                    assert_eq!(layer.rt.elab().m.st.get(e), E::App(f, a));
+                    // Lean's observation: the genuine `Expr`, its fields the term's and its data a handle's of it.
+                    assert_eq!(handles::case_tag(&mut layer.rt, root.borrow()).unwrap(), handles::tags::APP);
+                    let fun = handles::proj(&mut layer.rt, root.borrow(), 0).unwrap();
+                    assert_eq!(handles::to_expr(&mut layer.rt.host, fun).unwrap(), f);
+                    let handle = handles::expr(&mut layer.rt.host, e);
+                    assert_eq!(handles::expr_data(&mut layer.rt, root.borrow()).unwrap(),
+                        handles::expr_data(&mut layer.rt, handle.borrow()).unwrap());
+                    // A frozen info tree's: a fresh root converted by `Conv::lean_expr`, Lean's own application of
+                    // `Nat.succ` to `Nat.zero`.
+                    let fresh = lazy_value::make(&mut layer.rt.host, (m, node), lazy_value::DEFINITION);
+                    let fresh = fresh.borrow().downcast::<lean_rt::views::Expr>().unwrap().to_owned();
+                    let frozen = super::super::info::frozen_term(&mut layer.rt, fresh).unwrap().erase();
+                    assert!(!frozen.borrow().is_external());
+                    assert_eq!(frozen.borrow().tag() as usize, handles::tags::APP);
+                    assert_eq!(handles::to_expr(&mut layer.rt.host, frozen.borrow().field(0)).unwrap(), f);
+                    assert_eq!(handles::to_expr(&mut layer.rt.host, frozen.borrow().field(1)).unwrap(), a);
+                    // Under a persistent parent, as a value the proof worker receives.
+                    let parent = lean_rt::obj::Obj::ctor(0, [root.clone(), untouched.clone()], 0);
+                    parent.mark_persistent();
+                    BranchLeanGraph::capture(&mut layer.rt, &[parent.borrow()], &rustc_hash::FxHashSet::default()).unwrap()
+                };
+                let runtime = ProofRuntime::capture(&mut main).unwrap();
+                let worker = ProofWorker::start_native(runtime, move || Elab::new(crate::load(&snapshot))).unwrap();
+                let received = worker
+                    .submit(move |e| {
+                        // The decoy at the producer's index, whose node there is `Nat.pred Nat.zero`; the root's artifact
+                        // after it.
+                        let d = e.m.env.add_mapped_module(crate::env::MappedModule::deferred(decoy_path, 0, decoy_len, [7u8; 32]));
+                        assert_eq!(d, m);
+                        assert_eq!(e.m.env.decode_shell(&e.m.st, (d, 0)).1, Some(node));
+                        let there = e.m.env.add_mapped_module(crate::env::MappedModule::deferred(path, 0, len, hash));
+                        assert_ne!(there, m);
+                        let mut layer = super::super::Meta::<NativeMeta>::enter(e).unwrap();
+                        let copied = graph.replay(&mut layer.rt, &rustc_hash::FxHashMap::default());
+                        let parent = copied[0].borrow();
+                        // The untouched root: first Lean's observation, then native use.
+                        let untouched = parent.field(1);
+                        let tag = handles::case_tag(&mut layer.rt, untouched).unwrap();
+                        let fun = handles::proj(&mut layer.rt, untouched, 0).unwrap();
+                        let fun = handles::to_expr(&mut layer.rt.host, fun).unwrap();
+                        let t1 = handles::to_expr(&mut layer.rt.host, untouched).unwrap();
+                        // The root read in the producer: native use, then Lean's observation.
+                        let t0 = handles::to_expr(&mut layer.rt.host, parent.field(0)).unwrap();
+                        let fun0 = handles::proj(&mut layer.rt, parent.field(0), 0).unwrap();
+                        let fun0 = handles::to_expr(&mut layer.rt.host, fun0).unwrap();
+                        drop(layer);
+                        let name = |x| match e.m.st.get(x) { E::Const(n, _) => e.m.st.names.display(n), n => format!("{n:?}") };
+                        let app = |t| match e.m.st.get(t) { E::App(f, a) => (name(f), name(a)), n => panic!("an application, not {n:?}") };
+                        (tag, name(fun), app(t1), app(t0), name(fun0))
+                    })
+                    .unwrap()
+                    .recv()
+                    .unwrap();
+                let succ_zero = ("Nat.succ".to_string(), "Nat.zero".to_string());
+                assert_eq!(received, (super::super::handles::tags::APP, "Nat.succ".to_string(), succ_zero.clone(), succ_zero,
+                    "Nat.succ".to_string()));
+                std::fs::remove_dir_all(&dir).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    /// A lazy value read inside a declaration that already made the same closed term, one neither the image nor the
+    /// dependency set has, is the declaration's term: the same id, not a second one that `==` tells apart (omega's atoms
+    /// of a goal's term and of a lemma's statement over an unfolded value). Read again, and after the declaration's
+    /// terms are dropped, it is the value's term.
+    #[test]
+    #[ignore = "requires LEAP_PROOF_SNAPSHOT and a matching LeapMeta toolchain image"]
+    fn a_lazy_value_read_in_a_declaration_is_its_own_term() {
+        std::thread::Builder::new()
+            .stack_size(crate::stack::STACK_BYTES)
+            .spawn(|| {
+                use crate::elab::Elab;
+                use crate::meta::Meta as NativeMeta;
+                use super::super::{handles, lazy_value};
+                use super::super::lend::Lend as _;
+
+                let snapshot = std::env::var("LEAP_PROOF_SNAPSHOT").unwrap();
+                super::super::set_imports(&["Lean".into()]);
+                let mut main = Elab::new(crate::load(&snapshot));
+                // `T.w : Nat := Nat.pred (Nat.succ (Nat.pred Nat.zero))`, its value a term of the declaration.
+                let st = &mut main.m.st;
+                let (nat, succ, pred, zero, w) = (st.names.of("Nat"), st.names.of("Nat.succ"), st.names.of("Nat.pred"),
+                    st.names.of("Nat.zero"), st.names.of("T.w"));
+                let ty = st.cnst(nat, &[]);
+                let (succ, pred, zero) = (st.cnst(succ, &[]), st.cnst(pred, &[]), st.cnst(zero, &[]));
+                let inner = st.app(pred, zero);
+                let inner = st.app(succ, inner);
+                let value = st.app(pred, inner);
+                let c = crate::env::Const { name: w, lparams: vec![], ty, unsafe_: false, kind: crate::env::Kind::Def {
+                    value, hints: crate::env::Hints::Abbrev, all: crate::env::Block::Alone, partial: false } };
+                let bytes = crate::build::const_section::write(&main.m.st, &[&c], &crate::env::Env::new(Vec::new()));
+                let dir = std::env::temp_dir().join(format!("lazy-value-local-{}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                let path = dir.join("value.section");
+                std::fs::write(&path, &bytes).unwrap();
+                let m = main.m.env.add_mapped_module(crate::env::MappedModule::deferred(path, 0, bytes.len(), [43u8; 32]));
+                let node = main.m.env.decode_shell(&main.m.st, (m, 0)).1.expect("a definition's value node");
+                let root = {
+                    let mut layer = super::super::Meta::<NativeMeta>::enter(&mut main).unwrap();
+                    let root = lazy_value::make(&mut layer.rt.host, (m, node), lazy_value::DEFINITION);
+                    let e = handles::to_expr(&mut layer.rt.host, root.borrow()).unwrap();
+                    assert_eq!(e, value, "the declaration's own term, not a second id of it");
+                    assert_eq!(handles::to_expr(&mut layer.rt.host, root.borrow()).unwrap(), value);
+                    root
+                };
+                // The declaration's terms dropped: the root's term is decoded again, not the dropped one.
+                main.m.st.ex.rewind();
+                {
+                    let mut layer = super::super::Meta::<NativeMeta>::enter(&mut main).unwrap();
+                    let e = handles::to_expr(&mut layer.rt.host, root.borrow()).unwrap();
+                    let st = &layer.rt.elab().m.st;
+                    let head = |t| match st.get(t) { crate::expr::E::App(f, _) => match st.get(f) {
+                        crate::expr::E::Const(n, _) => st.names.display(n), n => format!("{n:?}") }, n => format!("{n:?}") };
+                    assert_eq!(head(e), "Nat.pred");
+                }
+                std::fs::remove_dir_all(&dir).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     #[ignore = "requires LEAP_PROOF_SNAPSHOT and a matching LeapMeta toolchain image"]
     fn local_context_round_trip_over_mapped_imports() {
@@ -141,24 +316,24 @@ mod tests {
                     let mut layer = super::super::Meta::<NativeMeta>::enter(&mut main).unwrap();
                     let handle = super::super::handles::expr(&mut layer.rt.host, goal);
                     let pure = lean_rt::obj::Obj::ctor(0, [lean_rt::obj::Obj::scalar(12)], 0);
-                    lean_rt::obj::mark_persistent(pure.borrow().raw());
+                    pure.mark_persistent();
                     let root = lean_rt::obj::Obj::ctor(0, [handle, pure.clone()], 0);
-                    let address = root.borrow().field(0).raw() as usize;
+                    let address = root.borrow().field(0).addr();
                     let packet = super::super::proof_graph::BranchLeanGraph::capture(
-                        &mut layer.rt, &[root.borrow().raw()], &rustc_hash::FxHashSet::default(),
+                        &mut layer.rt, &[root.borrow()], &rustc_hash::FxHashSet::default(),
                     ).unwrap();
                     let repeated = super::super::proof_graph::BranchLeanGraph::capture(
-                        &mut layer.rt, &[root.borrow().raw()], &rustc_hash::FxHashSet::default(),
+                        &mut layer.rt, &[root.borrow()], &rustc_hash::FxHashSet::default(),
                     ).unwrap();
-                    assert!(repeated.reuses(pure.borrow().raw()));
+                    assert!(repeated.reuses(pure.borrow()));
                     let lasting_handle = super::super::handles::expr(&mut layer.rt.host, ty);
                     let lasting = lean_rt::obj::Obj::ctor(0, [lasting_handle], 0);
-                    lean_rt::obj::mark_persistent(lasting.borrow().raw());
-                    let lasting_address = lasting.borrow().field(0).raw() as usize;
+                    lasting.mark_persistent();
+                    let lasting_address = lasting.borrow().field(0).addr();
                     let lasting_packet = super::super::proof_graph::BranchLeanGraph::capture(
-                        &mut layer.rt, &[lasting.borrow().raw()], &rustc_hash::FxHashSet::default(),
+                        &mut layer.rt, &[lasting.borrow()], &rustc_hash::FxHashSet::default(),
                     ).unwrap();
-                    (packet, repeated, address, pure.borrow().raw() as usize, lasting_packet, lasting_address)
+                    (packet, repeated, address, pure.borrow().addr(), lasting_packet, lasting_address)
                 };
                 let runtime = ProofRuntime::capture(&mut main).unwrap();
                 let worker =
@@ -174,14 +349,14 @@ mod tests {
                         let mut layer = super::super::Meta::<NativeMeta>::enter(e).unwrap();
                         let copied = graph.replay(&mut layer.rt, &rustc_hash::FxHashMap::default());
                         let child = copied[0].borrow().field(0);
-                        assert_ne!(child.raw() as usize, source_handle);
+                        assert_ne!(child.addr(), source_handle);
                         let repeated = repeated_graph.replay(&mut layer.rt, &rustc_hash::FxHashMap::default());
-                        assert_eq!(repeated[0].borrow().field(1).raw() as usize, pure);
-                        assert_ne!(repeated[0].borrow().field(0).raw() as usize, source_handle);
+                        assert_eq!(repeated[0].borrow().field(1).addr(), pure);
+                        assert_ne!(repeated[0].borrow().field(0).addr(), source_handle);
                         let (_, copied_id) = super::super::handles::handle_id(child).unwrap();
                         let lasting = lasting_graph.replay(&mut layer.rt, &rustc_hash::FxHashMap::default());
                         let lasting_child = lasting[0].borrow().field(0);
-                        assert_ne!(lasting_child.raw() as usize, lasting_handle);
+                        assert_ne!(lasting_child.addr(), lasting_handle);
                         let (_, lasting_id) = super::super::handles::handle_id(lasting_child).unwrap();
                         drop(layer);
                         assert_eq!(e.m.st.get(crate::expr::Expr(copied_id)), E::MVar(goal_id));

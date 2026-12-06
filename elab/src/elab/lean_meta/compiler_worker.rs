@@ -1,4 +1,5 @@
 //! Compiler work runs on a runtime with the same imports and its own stacks and extension tables.
+#![forbid(unsafe_code)]
 use super::{Meta, MetaHost, env};
 use crate::core::Core;
 use lean_rt::interp::{R, Rt, Trap};

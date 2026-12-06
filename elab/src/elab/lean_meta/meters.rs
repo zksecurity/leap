@@ -1,4 +1,5 @@
 //! Exclusive instruction counts at the Lean/native boundaries, enabled with `LEAP_PROFILE_META`.
+#![forbid(unsafe_code)]
 use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

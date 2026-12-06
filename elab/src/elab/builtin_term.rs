@@ -187,7 +187,7 @@ impl<C: Core> Elab<C> {
     pub(crate) fn mk_sorry(&mut self, ty: Expr, synthetic: bool) -> R<Expr> {
         let sorry = self.m.k().sorry_ax;
         if self.m.find(sorry).is_none() {
-            return Err(Ex::Abort);
+            return Err(Ex::abort());
         }
         let u = self.m.get_level(ty)?;
         let b = self.mk_const_app(if synthetic { "Bool.true" } else { "Bool.false" }, &[], &[]);
@@ -201,7 +201,7 @@ impl<C: Core> Elab<C> {
     pub(crate) fn mk_labeled_sorry(&mut self, ty: Expr, synthetic: bool, unique: bool) -> R<Expr> {
         let lean_name = self.m.n("Lean.Name");
         if self.m.find(lean_name).is_none() {
-            return Err(Ex::Abort);
+            return Err(Ex::abort());
         }
         let tag = self.sorry_label();
         let tag_e = self.name_to_expr(tag);
@@ -255,7 +255,7 @@ impl<C: Core> Elab<C> {
         self.with_ref(&id, |me| {
             let Some(e) = me.resolve_id(&id, "term", true)? else {
                 let name = id.ident_name().expect("resolveId checked the syntax");
-                return Err(Ex::Error(me.unknown_constant(name)));
+                return Err(Ex::error(me.unknown_constant(name)));
             };
             match me.m.st_ref().get(e) {
                 E::Const(c, us) => {
@@ -362,7 +362,7 @@ impl<C: Core> Elab<C> {
         let inst = match self.m.synth_instance(class) {
             Ok(Some(inst)) => Some(inst),
             Ok(None) => None,
-            Err(Ex::Stuck) => {
+            Err(ex) if ex.is_stuck() => {
                 self.try_postpone()?;
                 None
             }

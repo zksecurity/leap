@@ -1,9 +1,10 @@
 //! `Std.Internal.UV.UDP.Socket`: Lean's `runtime/uv/udp.cpp`.
+#![forbid(unsafe_code)]
 use super::addr::{ip_addr_ntop, of_sockaddr, to_sockaddr};
-use super::ffi::*;
-use super::tcp::{buffers, name_of};
-use super::{Handle, UvState, alloc_handle, alloc_req, except_error, except_ok, handle_ref, in_callback, new_handle, ok_value, resolve_with_code,
-    set_req_data, take_req_data, uv_error, uv_fail, uv_loop, uv_status};
+use super::ffi::{Req, SockAddr, UV_ENOBUFS, UV_UDP_SEND, Writes, buffers, set_buf, uv_buf_t, uv_handle_t, uv_req_t};
+use super::tcp::name_of;
+use super::{Handle, UvHandle, UvState, except_error, except_ok, handle_ref, in_callback, new_handle, ok_value, resolve_with_code, uv_error, uv_fail,
+    uv_status};
 use crate::containers::ByteArray;
 use crate::interp::{Host, R};
 use crate::obj::*;
@@ -11,7 +12,7 @@ use crate::prims::io::unit;
 use crate::tasks::{Promise, new_promise, resolve};
 use crate::typed::Erased;
 use crate::view::{Array, Opt};
-use libc::{sockaddr, sockaddr_storage};
+use libc::sockaddr;
 use std::cell::Cell;
 
 pub const K_UDP: usize = 204;
@@ -22,7 +23,7 @@ const REUSEADDR: u32 = 4;
 type SocketObj = Obj<Handle<Socket>>;
 
 pub(crate) struct Socket {
-    uv: *mut uv_handle_t,
+    uv: UvHandle,
     /// The promise and buffer of the receive in progress, if any.
     read: Cell<Option<Obj<Promise>>>,
     bytes: Cell<Option<Vec<u8>>>,
@@ -32,7 +33,7 @@ pub(crate) struct Socket {
 
 impl UvState for Socket {
     const KIND: usize = K_UDP;
-    fn handle(&self) -> *mut uv_handle_t { self.uv }
+    fn handle(&self) -> UvHandle { self.uv }
 }
 
 impl Socket {
@@ -47,29 +48,21 @@ impl Socket {
 crate::prim! {
     /// `Socket.new`.
     pub(crate) fn udp_new(rt, _w: Erased) -> Obj {
-        let uv = alloc_handle(UV_UDP);
-        // SAFETY: fresh handle memory, initialized on the thread's loop.
-        let r = unsafe { uv_udp_init(uv_loop(), uv) };
-        if r != 0 {
-            // SAFETY: the handle was not initialized, so its memory is ours to free.
-            unsafe { libc::free(uv) };
-            return uv_fail(r);
-        }
+        let uv = match UvHandle::udp() {
+            Ok(uv) => uv,
+            Err(r) => return uv_fail(r),
+        };
         ok_value(new_handle(Socket { uv, read: Cell::new(None), bytes: Cell::new(None), reading: Cell::new(None) }))
     }
 }
 crate::prim! {
     pub(crate) fn udp_bind(rt, sock: Ref<Handle<Socket>>, addr: Ref, _w: Erased) -> Obj {
-        let sa = to_sockaddr(addr);
-        // SAFETY: the socket's handle and a socket address libuv reads.
-        uv_status(unsafe { uv_udp_bind(sock.state().uv, &sa as *const _ as *const sockaddr, REUSEADDR) })
+        uv_status(sock.state().uv.udp_bind(&to_sockaddr(addr), REUSEADDR))
     }
 }
 crate::prim! {
     pub(crate) fn udp_connect(rt, sock: Ref<Handle<Socket>>, addr: Ref, _w: Erased) -> Obj {
-        let sa = to_sockaddr(addr);
-        // SAFETY: the socket's handle and a socket address libuv reads.
-        uv_status(unsafe { uv_udp_connect(sock.state().uv, &sa as *const _ as *const sockaddr) })
+        uv_status(sock.state().uv.udp_connect(&to_sockaddr(addr)))
     }
 }
 
@@ -80,15 +73,17 @@ struct Send {
     _socket: SocketObj,
     bufs: Vec<uv_buf_t>,
 }
+impl Writes for Send {
+    fn bufs(&self) -> &[uv_buf_t] { &self.bufs }
+}
 extern "C" fn on_send<H: Host>(req: *mut uv_req_t, status: i32) {
-    // SAFETY: `udp_send` gave the request its data; the request is freed once.
-    let d: Send = unsafe { take_req_data(req) };
-    unsafe { libc::free(req) };
+    let d = Req::<Send>::finish(req);
     in_callback::<H>(|rt| resolve_with_code(rt, d.promise.borrow(), status));
 }
 crate::prim! {
     /// `Socket.send (socket : @&) (data : Array ByteArray) (addr : @& Option SocketAddress)`: the promise of the send.
-    pub(crate) fn udp_send(rt, sock: Ref<Handle<Socket>>, data: Obj<Array<ByteArray>>, addr: Ref<Opt<Any>>, _w: Erased) -> Obj {
+    pub(crate) fn udp_send(rt, sock: Ref<Handle<Socket>>, data: Obj<Array<Any>>, addr: Ref<Opt<Any>>, _w: Erased) -> Obj {
+        let data = data.downcast_elements::<ByteArray>().map_err(crate::interp::Trap)?;
         let s = sock.state();
         let promise = new_promise(rt);
         if data.borrow().is_empty() {
@@ -96,20 +91,10 @@ crate::prim! {
             return ok_value(promise);
         }
         let bufs = buffers(data.borrow());
-        let (base, n) = (bufs.as_ptr(), bufs.len() as u32);
-        let req = alloc_req(UV_UDP_SEND);
-        // SAFETY: a fresh request; the buffers' memory stays where it is when the vector moves into the request.
-        unsafe { set_req_data(req, Send { promise: promise.clone(), _data: data, _socket: sock.to_owned(), bufs }) };
         let sa = addr.get().map(to_sockaddr);
-        let sa_ptr = sa.as_ref().map_or(std::ptr::null(), |a| a as *const sockaddr_storage as *const sockaddr);
-        // SAFETY: the request, the socket's handle, the buffers the request owns and the optional destination.
-        let r = unsafe { uv_udp_send(req, s.uv, base, n, sa_ptr, on_send::<H>) };
+        let req = Req::new(UV_UDP_SEND, Send { promise: promise.clone(), _data: data, _socket: sock.to_owned(), bufs });
+        let r = req.udp_send(s.uv, sa.as_ref(), on_send::<H>);
         if r < 0 {
-            // SAFETY: the request's data, which no callback takes, and the request.
-            unsafe {
-                drop(take_req_data::<Send>(req));
-                libc::free(req);
-            }
             return uv_fail(r);
         }
         ok_value(promise)
@@ -119,25 +104,23 @@ crate::prim! {
 extern "C" fn alloc_recv(h: *mut uv_handle_t, _suggested: usize, buf: *mut uv_buf_t) {
     let s = handle_ref::<Socket>(h).state();
     let mut bytes = s.bytes.take().expect("a receive's buffer");
-    // SAFETY: libuv's buffer descriptor; the vector's memory stays where it is while the socket holds it.
-    unsafe {
-        (*buf).base = bytes.as_mut_ptr() as *mut _;
-        (*buf).len = bytes.capacity();
-    }
+    // The vector's memory stays where it is while the socket holds it.
+    set_buf(buf, &mut bytes);
     s.bytes.set(Some(bytes));
 }
 extern "C" fn on_recv<H: Host>(h: *mut uv_handle_t, nread: isize, _buf: *const uv_buf_t, addr: *const sockaddr, _flags: u32) {
-    // SAFETY: the socket's handle, receiving.
-    unsafe { uv_udp_recv_stop(h) };
+    UvHandle::of_callback(h).udp_recv_stop();
     let s = handle_ref::<Socket>(h).state();
     let (promise, bytes, keep) = (s.read.take(), s.bytes.take(), s.reading.take());
     in_callback::<H>(|rt| {
         let v = if nread >= 0 {
             let mut bytes = bytes.expect("a receive's buffer");
-            // SAFETY: libuv filled the first `nread` bytes of the buffer it was given.
-            unsafe { bytes.set_len(nread as usize) };
-            // SAFETY: a sender's address libuv gives, of the family it names.
-            let from = if addr.is_null() { Obj::<Opt<Any>>::none() } else { Obj::some(unsafe { of_sockaddr(addr) }) };
+            // libuv filled the first `nread` bytes of the buffer it was given.
+            bytes.truncate(nread as usize);
+            let from = match SockAddr::of_callback(addr) {
+                Some(a) => Obj::some(of_sockaddr(&a)),
+                None => Obj::<Opt<Any>>::none(),
+            };
             except_ok(Obj::ctor(0, [Obj::<ByteArray>::of_slice(&bytes).erase(), from.erase()], 0))
         } else {
             except_error(uv_error(nread as i32))
@@ -158,11 +141,11 @@ crate::prim! {
             return already();
         }
         let promise = new_promise(rt);
-        s.bytes.set(Some(Vec::with_capacity(size as usize)));
+        s.bytes.set(Some(vec![0; size as usize]));
         s.read.set(Some(promise.clone()));
         s.reading.set(Some(sock.to_owned()));
-        // SAFETY: the socket's handle, with callbacks that find their buffer and promise in the socket.
-        let r = unsafe { uv_udp_recv_start(s.uv, alloc_recv, on_recv::<H>) };
+        // The callbacks find their buffer and promise in the socket.
+        let r = s.uv.udp_recv_start(alloc_recv, on_recv::<H>);
         if r < 0 {
             drop((s.bytes.take(), s.read.take(), s.reading.take()));
             return uv_fail(r);
@@ -171,15 +154,10 @@ crate::prim! {
     }
 }
 extern "C" fn alloc_none(_h: *mut uv_handle_t, _suggested: usize, buf: *mut uv_buf_t) {
-    // SAFETY: libuv's buffer descriptor.
-    unsafe {
-        (*buf).base = std::ptr::null_mut();
-        (*buf).len = 0;
-    }
+    set_buf(buf, &mut []);
 }
 extern "C" fn on_readable<H: Host>(h: *mut uv_handle_t, nread: isize, _buf: *const uv_buf_t, _addr: *const sockaddr, _flags: u32) {
-    // SAFETY: the socket's handle, receiving.
-    unsafe { uv_udp_recv_stop(h) };
+    UvHandle::of_callback(h).udp_recv_stop();
     let s = handle_ref::<Socket>(h).state();
     let (promise, keep) = (s.read.take(), s.reading.take());
     in_callback::<H>(|rt| {
@@ -205,8 +183,7 @@ crate::prim! {
         let promise = new_promise(rt);
         s.read.set(Some(promise.clone()));
         s.reading.set(Some(sock.to_owned()));
-        // SAFETY: the socket's handle, with callbacks that read nothing.
-        let r = unsafe { uv_udp_recv_start(s.uv, alloc_none, on_readable::<H>) };
+        let r = s.uv.udp_recv_start(alloc_none, on_readable::<H>);
         if r < 0 {
             drop((s.read.take(), s.reading.take()));
             return uv_fail(r);
@@ -221,44 +198,39 @@ crate::prim! {
         if !s.receiving() {
             return unit();
         }
-        // SAFETY: the socket's handle, receiving.
-        unsafe { uv_udp_recv_stop(s.uv) };
+        s.uv.udp_recv_stop();
         drop((s.read.take(), s.bytes.take(), s.reading.take()));
         unit()
     }
 }
 crate::prim! {
     pub(crate) fn udp_getpeername(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
-        name_of(sock.state().uv, uv_udp_getpeername)
+        name_of(sock.state().uv.udp_peername())
     }
 }
 crate::prim! {
     pub(crate) fn udp_getsockname(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
-        name_of(sock.state().uv, uv_udp_getsockname)
+        name_of(sock.state().uv.udp_sockname())
     }
 }
 crate::prim! {
     pub(crate) fn udp_set_broadcast(rt, sock: Ref<Handle<Socket>>, on: u8, _w: Erased) -> Obj {
-        // SAFETY: the socket's handle.
-        uv_status(unsafe { uv_udp_set_broadcast(sock.state().uv, on as i32) })
+        uv_status(sock.state().uv.udp_set_broadcast(on != 0))
     }
 }
 crate::prim! {
     pub(crate) fn udp_set_multicast_loop(rt, sock: Ref<Handle<Socket>>, on: u8, _w: Erased) -> Obj {
-        // SAFETY: the socket's handle.
-        uv_status(unsafe { uv_udp_set_multicast_loop(sock.state().uv, on as i32) })
+        uv_status(sock.state().uv.udp_set_multicast_loop(on != 0))
     }
 }
 crate::prim! {
     pub(crate) fn udp_set_multicast_ttl(rt, sock: Ref<Handle<Socket>>, ttl: u32, _w: Erased) -> Obj {
-        // SAFETY: the socket's handle.
-        uv_status(unsafe { uv_udp_set_multicast_ttl(sock.state().uv, ttl as i32) })
+        uv_status(sock.state().uv.udp_set_multicast_ttl(ttl as i32))
     }
 }
 crate::prim! {
     pub(crate) fn udp_set_ttl(rt, sock: Ref<Handle<Socket>>, ttl: u32, _w: Erased) -> Obj {
-        // SAFETY: the socket's handle.
-        uv_status(unsafe { uv_udp_set_ttl(sock.state().uv, ttl as i32) })
+        uv_status(sock.state().uv.udp_set_ttl(ttl as i32))
     }
 }
 crate::prim! {
@@ -266,16 +238,13 @@ crate::prim! {
     pub(crate) fn udp_set_membership(rt, sock: Ref<Handle<Socket>>, multicast: Ref, interface: Ref<Opt<Any>>, membership: u8, _w: Erased) -> Obj {
         let m = ip_addr_ntop(multicast);
         let i = interface.get().map(ip_addr_ntop);
-        // SAFETY: the socket's handle and NUL-terminated address texts.
-        let r = unsafe { uv_udp_set_membership(sock.state().uv, m.as_ptr(), i.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()), membership as i32) };
-        uv_status(r)
+        uv_status(sock.state().uv.udp_set_membership(&m, i.as_deref(), membership as i32))
     }
 }
 crate::prim! {
     /// `Socket.setMulticastInterface (socket interfaceAddr : @&)`.
     pub(crate) fn udp_set_multicast_interface(rt, sock: Ref<Handle<Socket>>, interface: Ref, _w: Erased) -> Obj {
         let i = ip_addr_ntop(interface);
-        // SAFETY: the socket's handle and a NUL-terminated address text.
-        uv_status(unsafe { uv_udp_set_multicast_interface(sock.state().uv, i.as_ptr()) })
+        uv_status(sock.state().uv.udp_set_multicast_interface(&i))
     }
 }

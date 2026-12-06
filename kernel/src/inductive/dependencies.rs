@@ -120,8 +120,8 @@ impl DependencyWalk<'_> {
 
 /// Generated recursors may use their block, siblings, native result names,
 /// and declarations reachable from the block's formers and constructors.
-pub(super) fn check(input: &Input, inds: &[Ind], ctors: &[Ctor], recursors: &[Decl]) -> Result<()> {
-    let (native_names, string_names, character_names) = crate::nbe::recursor_dependency_names(&input.env);
+pub(super) fn check(input: &Input, known: crate::nbe::Known, inds: &[Ind], ctors: &[Ctor], recursors: &[Decl]) -> Result<()> {
+    let (native_names, string_names, character_names) = crate::nbe::recursor_dependency_names(known);
     let mut walk = DependencyWalk {
         terms: &input.t, string_names, character_names,
         seen: FxHashSet::default(), terms_todo: Vec::new(), names: Vec::new(),

@@ -6,41 +6,53 @@ use crate::{
     nbe::{Engine, Store},
     term::*,
 };
-pub type Result<T> = std::result::Result<T, crate::error::Error>;
+pub(crate) type Result<T> = std::result::Result<T, crate::error::Error>;
 
 /// Check a definition, theorem, opaque constant or axiom: its type is a type
 /// (a proposition for a theorem) and its value, if any, has that type. The
 /// term storage and the store are handed back with the verdict. Its spellings
 /// resolve in `context`, the one captured when it was declared: a panic for
-/// [`crate::synthetic::Context::LIVE`], which a check of a job never uses.
-pub fn check_declaration(
-    t: Terms,
+/// [`crate::synthetic::Context::LIVE`], which a check of a job never uses. A check that reaches a binary Nat
+/// operation without a native verdict in `store` stops; the operation's verdict is recorded and the declaration
+/// checked again from the start.
+pub(crate) fn check_declaration(
+    mut t: Terms,
     env: &Environment,
     context: &crate::synthetic::Context,
-    store: Store,
+    mut store: Store,
     d: &Decl,
     value: Option<Expr>,
     theorem: bool,
     limits: crate::limits::Limits,
 ) -> (Terms, Store, Result<()>) {
     assert!(!context.live(), "a declaration checks in the context captured when it was declared");
-    let frozen = t.frozen();
-    let mut en = Engine::new(
-        t,
-        Some(frozen.nodes()),
-        Some(frozen.meta()),
-        env,
-        context,
-        store,
-        d.params.clone(),
-        d.unsafe_,
-        d.partial,
-    );
-    en.limit_recursion(limits.max_rec_depth());
-    en.budget = crate::limits::Budget::from(limits);
-    let r = check_typed(&mut en, d, value, theorem);
-    let r = en.budget.finish(r);
-    let (mut t, store) = en.into_parts();
+    let r = loop {
+        let frozen = t.frozen();
+        let mut en = Engine::new(
+            t,
+            Some(frozen.nodes()),
+            Some(frozen.meta()),
+            env,
+            context,
+            store,
+            d.params.clone(),
+            d.unsafe_,
+            d.partial,
+        );
+        en.native_on_demand();
+        en.limit_recursion(limits.max_rec_depth());
+        en.budget = crate::limits::Budget::from(limits);
+        let r = check_typed(&mut en, d, value, theorem);
+        let r = en.budget.finish(r);
+        let wanted = en.wanted();
+        (t, store) = en.into_parts();
+        match wanted {
+            Some(op) => {
+                crate::native::authorized(&mut t, env, context, store.verdicts(), op);
+            }
+            None => break r,
+        }
+    };
     let r = match r {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -143,7 +155,7 @@ fn check_typed(en: &mut Engine<'_>, d: &Decl, value: Option<Expr>, theorem: bool
 /// Type checking on terms, for checking inductive types, quotients and
 /// reserved declarations. Locals are `Node::Free` indices into the engine's
 /// locals.
-pub struct Checker<'a> {
+pub(crate) struct Checker<'a> {
     pub en: Engine<'a>,
     /// The environment's canonical type annotation gadgets, found on first use.
     pub(crate) gadgets: Option<crate::inductive::Gadgets>,
@@ -157,7 +169,7 @@ impl<'a> Checker<'a> {
     /// values in `store`, which may hold values of earlier checkers over the
     /// same terms.
     /// A checker resolving spellings in `context` (in `env` without one).
-    pub fn new(t: Terms, env: &'a Environment, context: &'a crate::synthetic::Context, store: Store, params: Vec<Name>) -> Self {
+    pub(crate) fn new(t: Terms, env: &'a Environment, context: &'a crate::synthetic::Context, store: Store, params: Vec<Name>) -> Self {
         Self::with_safety(t, env, context, store, params, false)
     }
 
@@ -206,11 +218,11 @@ impl<'a> Checker<'a> {
         ck
     }
     /// The term storage and the store, handed back to their owner.
-    pub fn into_parts(self) -> (Terms, Store) {
+    pub(crate) fn into_parts(self) -> (Terms, Store) {
         self.en.into_parts()
     }
     #[cfg(test)]
-    pub fn show(&self, e: Expr, depth: usize) -> String {
+    pub(crate) fn show(&self, e: Expr, depth: usize) -> String {
         if depth == 0 {
             return format!("#{e}");
         }
@@ -233,7 +245,7 @@ impl<'a> Checker<'a> {
         self.en.diagnostic_context()
     }
     /// Register an internal local, or a local opened from the given source binder.
-    pub fn local(&mut self, ty: Expr, val: Option<Expr>, binder: Option<Expr>) -> Expr {
+    pub(crate) fn local(&mut self, ty: Expr, val: Option<Expr>, binder: Option<Expr>) -> Expr {
         let i = self.en.push_local(ty, val);
         if let Some(binder) = binder {
             self.en.local_binders.push((i, binder));
@@ -246,7 +258,7 @@ impl<'a> Checker<'a> {
         Ok(self.local(ty, None, binder))
     }
     /// The annotation of local `v`.
-    pub fn annotation(&self, v: Expr) -> Expr {
+    pub(crate) fn annotation(&self, v: Expr) -> Expr {
         self.en.locals()[self.free(v) as usize].0
     }
     /// The index of local `v`.
@@ -267,7 +279,7 @@ impl<'a> Checker<'a> {
         }
         true
     }
-    pub fn bind(&mut self, vars: &[Expr], mut body: Expr, lambda: bool) -> Expr {
+    pub(crate) fn bind(&mut self, vars: &[Expr], mut body: Expr, lambda: bool) -> Expr {
         // Consecutive locals are abstracted in one pass over the body, and
         // each binder type over the locals before it.
         if let (Some(&first), Some(&last)) = (vars.first(), vars.last())
@@ -308,7 +320,7 @@ impl<'a> Checker<'a> {
     /// gets the binder's position, its domain with the earlier binders
     /// replaced by their values, and its source node. The values, and the rest of `e` with them
     /// replaced. Each part of `e` is instantiated once.
-    pub fn telescope(
+    pub(crate) fn telescope(
         &mut self,
         e: Expr,
         mut next: impl FnMut(&mut Self, usize, Expr, Expr) -> Result<Option<Expr>>,
@@ -327,7 +339,7 @@ impl<'a> Checker<'a> {
         Ok((values, rest))
     }
     /// The universe level of `e`'s type, which must be a sort.
-    pub fn infer_sort(&mut self, e: Expr, check: bool) -> Result<Level> {
+    pub(crate) fn infer_sort(&mut self, e: Expr, check: bool) -> Result<Level> {
         let en = &mut self.en;
         let ty = en.infer_term(check, e)?;
         let l = en.level_of_sort(ty).map_err(|error| {
@@ -341,7 +353,7 @@ impl<'a> Checker<'a> {
     }
     /// The level of the sort that the type `e` reduces to: its certified weak
     /// head normal form must be a literal `Sort`, as in Lean's `ensure_sort`.
-    pub fn ensure_sort(&mut self, e: Expr) -> Result<Level> {
+    pub(crate) fn ensure_sort(&mut self, e: Expr) -> Result<Level> {
         let w = self.whnf(e)?;
         if let Node::Sort(l) = self.en.t.nodes[w as usize] {
             Ok(l)
@@ -354,7 +366,7 @@ impl<'a> Checker<'a> {
         }
     }
     /// The source node, domain and body (with loose bound variable 0) of a function type.
-    pub fn pi(&mut self, e: Expr) -> Result<(Expr, Expr, Expr)> {
+    pub(crate) fn pi(&mut self, e: Expr) -> Result<(Expr, Expr, Expr)> {
         let w = self.whnf(e)?;
         if let Node::Pi(a, b) = self.en.t.nodes[w as usize] {
             Ok((w, a, b))
@@ -367,24 +379,24 @@ impl<'a> Checker<'a> {
         }
     }
     /// Whether `e`'s type is `Prop`.
-    pub fn is_prop(&mut self, e: Expr) -> Result<bool> {
+    pub(crate) fn is_prop(&mut self, e: Expr) -> Result<bool> {
         let en = &mut self.en;
         let ty = en.infer_term(false, e)?;
         en.is_sort_zero(ty)
     }
-    pub fn infer(&mut self, e: Expr, check: bool) -> Result<Expr> {
+    pub(crate) fn infer(&mut self, e: Expr, check: bool) -> Result<Expr> {
         let en = &mut self.en;
         let ty = en.infer_term(check, e)?;
         en.read_back(ty)
     }
     /// The weak head normal form of the type `e`, certified by `certify`.
-    pub fn whnf(&mut self, e: Expr) -> Result<Expr> {
+    pub(crate) fn whnf(&mut self, e: Expr) -> Result<Expr> {
         let w = self.reduce(e)?;
         self.certify(e, w)?;
         Ok(w)
     }
     /// The weak head normal form of `e`, read back without a certificate.
-    pub fn reduce(&mut self, e: Expr) -> Result<Expr> {
+    pub(crate) fn reduce(&mut self, e: Expr) -> Result<Expr> {
         #[cfg(test)]
         {
             self.reductions += 1;
@@ -399,7 +411,7 @@ impl<'a> Checker<'a> {
     }
     /// Check that a weak head reduct `w` of the type `e` is a type that
     /// converts with it.
-    pub fn certify(&mut self, e: Expr, w: Expr) -> Result<()> {
+    pub(crate) fn certify(&mut self, e: Expr, w: Expr) -> Result<()> {
         if w == e {
             return Ok(());
         }
@@ -444,19 +456,19 @@ impl<'a> Checker<'a> {
         }
     }
     #[cfg(test)]
-    pub fn check_type(&mut self, e: Expr, expected: Expr) -> Result<bool> {
+    pub(crate) fn check_type(&mut self, e: Expr, expected: Expr) -> Result<bool> {
         let en = &mut self.en;
         let actual = en.infer_term(true, e)?;
         let expected = en.eval_term(expected)?;
         en.types_agree(actual, expected)
     }
-    pub fn defeq(&mut self, a: Expr, b: Expr) -> Result<bool> {
+    pub(crate) fn defeq(&mut self, a: Expr, b: Expr) -> Result<bool> {
         let en = &mut self.en;
         let a = en.eval_term(a)?;
         let b = en.eval_term(b)?;
         en.types_agree(a, b)
     }
-    pub fn named_const(&mut self, n: &str, us: &[Level]) -> Result<Expr> {
+    pub(crate) fn named_const(&mut self, n: &str, us: &[Level]) -> Result<Expr> {
         let n = crate::synthetic::require(self.en.env, self.en.context, n)?;
         self.en.env.get(n)?;
         Ok(self.en.t.constant(n, us))

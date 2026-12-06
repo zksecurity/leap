@@ -13,7 +13,7 @@ use lean_rt::views as lean;
 
 // `getFunInduct? (unfolding) (cases) (declName)` and the Core context, state reference and world.
 fn get_fun_induct_in<C: Core>(
-    rt: &mut Rt<MetaHost<C>>, unfolding: u8, cases: u8, name: Obj<lean::Name>,
+    rt: &mut Rt<MetaHost<C>>, unfolding: bool, cases: bool, name: Obj<lean::Name>,
     cctx: Ref<lean::CoreContext>, csref: Ref<StRef<lean::CoreState>>, world: Erased,
 ) -> R<Obj<IoResult<Opt<lean::Name>>>> {
     let native_name = native_name_ref(&mut rt.host, name.borrow());
@@ -23,7 +23,7 @@ fn get_fun_induct_in<C: Core>(
     if hidden {
         return Ok(Obj::<IoResult<Opt<lean::Name>>>::ok(Obj::none()));
     }
-    let cases_enabled = cases != 0;
+    let cases_enabled = cases;
     let native = {
         let e = rt.elab();
         e.m.find(native_name).is_some_and(|c| !c.unsafe_ && matches!(c.kind, Kind::Def { .. }))
@@ -33,13 +33,13 @@ fn get_fun_induct_in<C: Core>(
         // Lean's imported extension lookup also performs reserved-name actions.
         return rt.fallback_fn((unfolding, cases, name, cctx, csref, world));
     }
-    let suffix = match (cases_enabled, unfolding != 0) {
+    let suffix = match (cases_enabled, unfolding) {
         (false, false) => "induct",
         (false, true) => "induct_unfolding",
         (true, false) => "fun_cases",
         (true, true) => "fun_cases_unfolding",
     };
-    let (principle, added, replays, success) = super::boundary::for_core_state(rt, csref.raw(), |rt| {
+    let (principle, added, replays, success) = super::boundary::for_core_state(rt, csref, |rt| {
         let e = rt.elab();
         let principle = e.m.st().names.str(native_name, suffix);
         let consts = e.effects.consts.len();
@@ -67,12 +67,11 @@ fn get_fun_induct_in<C: Core>(
 
 lean_rt::prim! {
     /// `getFunInduct? (unfolding) (cases) (declName)` in `CoreM`.
-    fn get_fun_induct[C: Core](rt: MetaHost<C>, unfolding: u8, cases: u8, name: Obj<lean::Name>,
-        cctx: Ref<lean::CoreContext>, csref: Ref<StRef<lean::CoreState>>, world: Erased) -> Obj<IoResult<Opt<lean::Name>>> {
+    fn get_fun_induct[C: Core](rt: MetaHost<C>) for lean_rt::overrides::GetFunInduct => (unfolding, cases, name, cctx, csref, world) -> Obj<IoResult<Opt<lean::Name>>> {
         get_fun_induct_in(rt, unfolding, cases, name, cctx, csref, world)
     }
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
-    rt.over_typed("Lean.Meta.getFunInduct?", get_fun_induct::<C>());
+    rt.over_sig(get_fun_induct::<C>());
 }

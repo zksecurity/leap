@@ -57,6 +57,11 @@ impl Syntax {
             _ => Syntax(self.0.clone(), own),
         }
     }
+    /// This syntax with `info` as its own information when it has none, its children unchanged: what a quotation
+    /// makes has its reference's (`SourceInfo.fromRef`), and the syntax it splices in keeps its own.
+    pub fn quoted_at(self, info: Info) -> Syntax {
+        if matches!(self.1, Info::None) { Syntax(self.0, info) } else { self }
+    }
     pub(crate) fn range_with_trailing(&self) -> Option<std::ops::Range<u32>> {
         let start = self.head_pos()?;
         match self.tail_info()? {

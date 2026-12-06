@@ -16,12 +16,15 @@ impl<C: Core> Elab<C> {
         self.m.n(&format!("Lean.Meta.NormCast.normCastExt.{s}"))
     }
 
-    /// Lean's `NormCast.derive` with the default `NormCastConfig` (no beta, eta, projection, iota or
-    /// zeta reduction): numerals to casts of `ℕ` numerals, then casts moved up and eliminated, then
-    /// squashed.
-    pub(super) fn norm_cast_derive(&mut self, e: Expr) -> R<SRes> {
+    /// The simp configuration of the default `NormCastConfig`: no beta, eta, projection, iota or zeta reduction.
+    pub(super) fn norm_cast_default_cfg() -> SimpCfg {
+        SimpCfg { zeta_unused: true, let_to_have: true, ..SimpCfg::neutral() }
+    }
+
+    /// Lean's `NormCast.derive` with the simp configuration `cfg` (its `NormCastConfig`'s): numerals to casts of `ℕ`
+    /// numerals, then casts moved up and eliminated, then squashed.
+    pub(super) fn norm_cast_derive(&mut self, e: Expr, cfg: SimpCfg) -> R<SRes> {
         let e = self.m.instantiate_mvars(e);
-        let cfg = SimpCfg { zeta_unused: true, let_to_have: true, ..SimpCfg::neutral() };
         let mut ctx = SimpCtx::new(Vec::new(), cfg);
         ctx.simprocs = false;
         ctx.norm_cast = Some(NormCastStep::Numerals);
@@ -110,7 +113,7 @@ impl<C: Core> Elab<C> {
     fn nc_coe(&mut self, e: Expr, ty: Expr) -> R<Option<Expr>> {
         match self.coerce(e, ty) {
             Ok(r) => Ok(r),
-            Err(crate::meta::Ex::Stuck) => Ok(None),
+            Err(ex) if ex.is_stuck() => Ok(None),
             Err(x) => Err(x),
         }
     }
@@ -276,7 +279,7 @@ impl<C: Core> Elab<C> {
         if self.m.st_ref().ex.has_mvar(expected) {
             self.try_postpone()?;
         }
-        let re = self.norm_cast_derive(expected)?;
+        let re = self.norm_cast_derive(expected, Self::norm_cast_default_cfg())?;
         let term = stx.arg(1);
         let e = self.elab_term(&term, Some(re.expr), true, true)?;
         self.synthesize(Postpone::Yes)?;
@@ -285,7 +288,7 @@ impl<C: Core> Elab<C> {
         if self.m.st_ref().ex.has_mvar(et) {
             self.try_postpone()?;
         }
-        let rt = self.norm_cast_derive(et)?;
+        let rt = self.norm_cast_derive(et, Self::norm_cast_default_cfg())?;
         if !self.m.is_def_eq(rt.expr, re.expr)? {
             return self.with_ref(&term, |me| me.throw_type_mismatch("mod_cast", re.expr, rt.expr, e));
         }
@@ -313,13 +316,16 @@ impl<C: Core> Elab<C> {
     pub(super) fn tac_norm_cast(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let g = self.main_goal(goals)?;
         self.enter_goal(g);
+        // Its configuration as Lean's `elabNormCastConfig` makes it, when it has one.
+        let config = stx.arg(1);
+        let cfg = if config.arg(0).nargs() == 0 { Self::norm_cast_default_cfg() } else { self.elab_norm_cast_config(&config, &[g])? };
         let loc = self.expand_location(&stx.arg(2));
         let target = !matches!(loc, super::location::Location::Targets(_, false));
         let mut inner = vec![g];
         if target {
             let g = self.main_goal(&mut inner)?;
             let t = self.enter_goal(g);
-            let r = self.norm_cast_derive(t)?;
+            let r = self.norm_cast_derive(t, cfg)?;
             self.nc_apply_target(g, t, r, &mut inner)?;
         }
         let g = self.main_goal(&mut inner)?;
@@ -335,7 +341,7 @@ impl<C: Core> Elab<C> {
             let x = self.m.fvar_id(xe);
             let xt = self.m.fdecl(x).ty;
             let xt = self.m.instantiate_mvars(xt);
-            let r = self.norm_cast_derive(xt)?;
+            let r = self.norm_cast_derive(xt, cfg)?;
             // `applySimpResultToLocalDecl`: a definitionally equal result replaces the type in place
             // (`replaceLocalDeclDefEq`), one with a proof is asserted anew and the old hypothesis cleared.
             match r.proof {

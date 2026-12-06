@@ -88,6 +88,7 @@ Lean.Meta.Simp.Config as MetaSimpConfig
 Lean.Meta.Simp.Context as MetaSimpContext
 Lean.Meta.Simp.Methods as MetaSimpMethods
 Lean.Meta.Simp.Result as MetaSimpResult
+Lean.Meta.Simp.Step as MetaSimpStep
 Lean.Meta.Simp.State as MetaSimpState
 Lean.Meta.Simp.Stats as MetaSimpStats
 Lean.Meta.InstanceEntry
@@ -146,3 +147,39 @@ Lean.Elab.AutoBoundImplicitContext
 Leap.NativeLetRec
 Lean.Elab.Term.SavedState as TermSavedState
 Lean.Meta.SavedState as MetaSavedState
+Leap.PendingOut as PendingOut
+Lean.Elab.Term.TacticMVarKind as TacticMVarKind
+Lean.Elab.PartialFixpoint.EqnInfo as PartialFixpointEqnInfo
+Lean.Elab.PartialFixpointType
+Lean.KeyedDeclsAttribute
+Lean.KeyedDeclsAttribute.AttributeEntry as KeyedAttributeEntry
+Lean.KeyedDeclsAttribute.OLeanEntry as KeyedOLeanEntry
+Lean.SMap
+Lean.ScopedEnvExtension
+Lean.PersistentEnvExtension
+Lean.Meta.TransparencyMode
+Lean.Meta.Occurrences
+Leap.NativeDiagnostics
+Lean.Macro.Context as MacroContext
+Lean.Macro.State as MacroState
+Lean.Macro.Exception as MacroException
+Leap.DoControlResult
+Leap.DoElemResult
+Lean.Elab.InfoTree as InfoTree
+Lean.Elab.InfoState as InfoState
+Substring.Raw as SubstringRaw
+Lean.Parser.Error as ParserError
+Lean.Parser.SyntaxStack as SyntaxStack
+Lean.EnvExtension
+Lean.PersistentEnvExtensionState
+Lean.ScopedEnvExtension.StateStack as ScopedStateStack
+Lean.ScopedEnvExtension.State as ScopedState
+Lean.Option as LeanOption
+Leap.LakeSetup
+Lean.TraceElem
+Lean.Elab.Command.Structure.StructFieldDefault as StructFieldDefault
+Leap.TraceField
+Leap.StructureTracePart
+Leap.NativeTraceNode
+Leap.InstanceViewChange
+Lean.Data.Trie as DataTrie

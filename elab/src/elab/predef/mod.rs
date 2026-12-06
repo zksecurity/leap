@@ -124,7 +124,7 @@ impl<C: Core> Elab<C> {
                 let (reference, ty) = (p.ref_.clone(), p.ty);
                 p.value = self.with_ref(&reference, |me| me.mk_labeled_sorry(ty, true, true))?;
                 if unassigned(self, p) {
-                    return Err(crate::meta::Ex::Abort);
+                    return Err(crate::meta::Ex::abort());
                 }
             }
         }
@@ -289,7 +289,7 @@ impl<C: Core> Elab<C> {
                         // The functions' axioms the recursion compilers added are theirs alone (`withRecFunsAsAxioms`,
                         // `wfRecursion`'s `withoutModifyingEnv`): the recovery's declarations are found, not them.
                         self.m.truncate_aux(provisional);
-                        self.log_exception(&ex)?;
+                        self.log_exception(ex)?;
                         self.recover_recursive_clique(&clique, target)?
                     }
                 };
@@ -325,14 +325,16 @@ impl<C: Core> Elab<C> {
                 let lctx = me.m.lctx();
                 match me.structural_recursion(clique, &measures, target, group) {
                     Ok(r) => Ok(r),
-                    Err(crate::meta::Ex::Error(structural)) => {
+                    Err(ex) if ex.is_error() => {
+                        let Ok(structural) = ex.into_error() else { unreachable!("an error") };
                         group.realizations.clear();
                         group.packed = None;
                         me.restore_elab(&saved);
                         me.m.set_lctx(lctx);
                         match me.wf_recursion(clique, measures, target, group) {
                             Ok(result) => Ok(result),
-                            Err(crate::meta::Ex::Error(well_founded)) => {
+                            Err(ex) if ex.is_error() => {
+                                let Ok(well_founded) = ex.into_error() else { unreachable!("an error") };
                                 use crate::meta::msg_data::MsgData;
                                 let names = clique.iter().enumerate().flat_map(|(i, p)| {
                                     (i != 0).then_some(MsgData::Line).into_iter().chain([MsgData::Name(p.name)])

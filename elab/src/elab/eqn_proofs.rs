@@ -590,7 +590,7 @@ impl<C: Core> Elab<C> {
         if let Some(failed) = self.eqn_proof_go(g, Some(c))? {
             let error = self.msg(crate::md!["no progress at goal\n", crate::meta::msg_data::MsgData::Goal(failed)]);
             self.restore_elab(&saved);
-            return Err(crate::meta::Ex::Error(error));
+            return Err(crate::meta::Ex::error(error));
         }
         self.m.set_lctx(rec_ctx);
         let p2 = self.m.instantiate_mvars(mv);

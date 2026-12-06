@@ -31,7 +31,7 @@ impl<C: Core> Elab<C> {
         }
         let discrs: Vec<Syntax> = stx.arg(4).args().iter().step_by(2).cloned().collect();
         if discrs.iter().any(|d| d.is_missing() || d.arg(1).is_missing()) {
-            return Err(Ex::Abort);
+            return Err(Ex::abort());
         }
         let alts = self.match_alt_views(&stx.arg(6));
         // Non-atomic discriminants elaborated first, as independent problems (`expandNonAtomicDiscrs?`).
@@ -248,7 +248,7 @@ impl<C: Core> Elab<C> {
             let lhss = self.instantiate_alt_lhss(lhss)?;
             Ok((discrs, mt, lhss, rhss))
         })();
-        if matches!(r, Err(Ex::Postpone)) {
+        if r.as_ref().is_err_and(Ex::is_postpone) {
             self.restore_elab(&saved);
             self.info.trees.truncate(trees);
             self.info.assignment = holes;

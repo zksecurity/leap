@@ -13,9 +13,10 @@
 #               declaration and its _redArg form convert, and run
 #   mix-*       the mixing rule (bench/gate/stock-olean/mix): over a Mix.A and a module Mix.ModA leap built, modules
 #               that use their declarations, their boxed and reduced-arity (_redArg) forms, in calls and closures (from a
-#               module importing a module too), and an auxiliary theorem convert, and run; ones that call a
-#               specialisation its compiler made or mention an auxiliary definition, its own or a module's leap built
-#               over a conversion, are refused
+#               module importing a module too), an auxiliary theorem, and auxiliary definitions that are stock's
+#               (mentioned, its own or a module's leap built over a conversion, or called: one of a hygienic name)
+#               convert, and run; ones that call a specialisation its compiler made, or mention an auxiliary definition
+#               stock's build has another of (LEAP_TEST_STOCK_AUX_OTHER), are refused
 #   overwritten one .olean's bytes changed in place: refused for its hash, the module built from source
 #   truncated   one .olean cut short: the same
 #   foreign     one .olean's header naming another Lean build, the hashes its build recorded updated to its bytes:
@@ -24,7 +25,8 @@
 #               completes, every module from source, the abort the reason given
 #   mathlib     the closure of Mathlib.Logic.Equiv.Array and Mathlib.Computability.TuringMachine.ToPartrec (whose
 #               `compile_inductive%` definitions name its inductive types in their `all`) in the shared Mathlib
-#               checkout's own build (`lake exe cache get`): every module converted or refused with a reason, at least 870
+#               checkout's own build (`lake exe cache get`): over a toolchain set of this revision's Lean core every module
+#               converted, over one of an earlier core every module converted or refused with a reason, at least 870
 set -uo pipefail
 out=$(realpath -m "$1")
 repo=$(pwd)
@@ -111,8 +113,27 @@ taken Mix.Lens && [[ $uses == *"lenFns: #[lenA._redArg._boxed]"* ]]
 row mix-closure $(( $? == 0 )) "Mix.Lens $(state Mix.Lens), calling ${uses//$'\n'/; }"
 refused_for Mix.Spec "leap's compiler made in Mix.A"
 row mix-specialised $(( $? == 0 )) "Mix.Spec $(state Mix.Spec)"
-refused_for Mix.Q "auxiliary definition of Mix.A" && refused_for Mix.R "auxiliary definition of Mix.Q"
+taken Mix.Q && taken Mix.R
 row mix-chain $(( $? == 0 )) "Mix.Q $(state Mix.Q); Mix.R $(state Mix.R)"
+# Mix.Hyg calls the reduced-arity form of Mix.A's definition of a hygienic name, which is stock's, and holds a closure
+# of its boxed form: taken, and run by Mix.Run.
+uses=$(cd "$w/mix-base" && "$TC/lake" env "$TC/lean" --run IrUses.lean Mix.Hyg useHyg hygFns 2>&1)
+taken Mix.Hyg && [[ $uses == *"useHyg: #[hygLen._redArg._@.Mix.A."*"._hyg."* && $uses == *"hygFns: #[hygLen._redArg."*"_@"*".Mix.A."*"._boxed]"* ]] \
+  && grep -q 'info: Mix/Run.lean:.*hyg 7 \[4\]' "$out/mix.log"
+row mix-hygienic $(( $? == 0 )) "Mix.Hyg $(state Mix.Hyg), calling ${uses//$'\n'/; }; $(grep -h 'info: Mix/Run.lean:.*hyg' "$out/mix.log")"
+# Mix.HygExt calls Mix.A's hygienic `@[extern]` hygAdd: equal to stock's, but its compiled code is the attribute's:
+# refused.
+refused_for Mix.HygExt "an \`@[extern]\` definition"
+row mix-hygienic-extern $(( $? == 0 )) "Mix.HygExt $(state Mix.HygExt)"
+# Stock's ackA.match_1 read as another definition (LEAP_TEST_STOCK_AUX_OTHER): Mix.Q, which mentions it, is refused;
+# Mix.R, which mentions Mix.Q's qf.match_1, is taken over the Mix.Q leap built.
+cp -r "$w/mix-base" "$w/mix-other"
+HOME_NAME=mix-other build mix-other-a "$w/mix-other" --no-olean Mix.A
+LEAP_TEST_STOCK_AUX_OTHER=ackA.match_1 HOME_NAME=mix-other build mix-other "$w/mix-other"
+q=$(refused mix-other Mix.Q); r=$(grep -h '"module":"Mix.R"' "$w/mix-other"/.lake/leap/build/status.jsonl)
+[[ $q == *"it mentions ackA.match_1, an auxiliary definition of Mix.A, which leap built: stock's is another"* && $r == *'"olean":true'* ]]
+row mix-aux-other $(( $? == 0 )) "Mix.Q: ${q#*not used: }; Mix.R: ${r:0:80}"
+rm -rf "$w/mix-other" "$w/home-mix-other"
 
 # Calls the fixture cannot write (LEAP_TEST_IR_USE adds one to each converted module's compiled code): of a function no
 # import defines, and of Mix.A's theorem scale_zero, which has no compiled code. Mix.Pos is refused for each.
@@ -235,13 +256,18 @@ cp -al "$S/ml-check" "$w/mathlib" 2>/dev/null || { rm -rf "$w/mathlib"; cp -r "$
 rm -rf "$w/mathlib/.lake/leap"
 build mathlib "$w/mathlib" Mathlib.Logic.Equiv.Array Mathlib.Computability.TuringMachine.ToPartrec; code=$?
 n=$(converted "$w/mathlib"); all=$(rows "$w/mathlib")
-# Every module converted or refused with a reason. Three call toolchain instances leap's build names apart
-# (`instImpl._@…`, its recorded renames), and the modules over them that leap then built cannot take theirs: at least
-# 870 convert.
+# Over a toolchain set of this revision's Lean core (its core key, leapmeta-key.py core) leap's build names every
+# declaration as stock's and every module converts. A set of an earlier core may name toolchain declarations apart
+# (its recorded renames): the modules that call them, and those over the modules leap then built, are refused with
+# that reason, and at least 870 convert.
 grep -h "its stock .olean is not used" "$w/mathlib"/.lake/leap/*.log > "$out/mathlib-refused.txt" 2>/dev/null
 nrefused=$(grep -h "its stock .olean is not used" "$w/mathlib"/.lake/leap/*.log 2>/dev/null | cut -d: -f1 | sort -u | wc -l)
 renamed=$(grep -h "names apart" "$w/mathlib"/.lake/leap/*.log 2>/dev/null | wc -l)
-[ $code = 0 ] && [ "$n" -ge 870 ] && [ $(( n + nrefused )) = "$all" ] && [ "$renamed" -gt 0 ]
+if [ "$(cat "$set/core-key" 2>/dev/null)" = "$(python3 -B bench/remote/leapmeta-key.py core HEAD)" ]; then
+  [ $code = 0 ] && [ "$n" = "$all" ]
+else
+  [ $code = 0 ] && [ "$n" -ge 870 ] && [ $(( n + nrefused )) = "$all" ]
+fi
 row mathlib $(( $? == 0 )) "exit $code, $n of $all converted, $nrefused refused with a reason ($renamed for names leap's toolchain renames)"
 rm -rf "$w/mathlib" "$w/home-mathlib"
 

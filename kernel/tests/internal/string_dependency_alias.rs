@@ -207,7 +207,7 @@ fn ndjson_literal_over_a_noncanonical_package_is_rejected() {
 }
 
 /// `literalValue : String := text`, declared on the typed path after reading `package`.
-fn typed_literal(package: &str, text: &str) -> crate::Result<()> {
+fn typed_literal(package: &str, text: &str) -> crate::check::Result<()> {
     let mut input = Input::new(NonZeroUsize::new(2).unwrap());
     input.read(package.as_bytes(), None)?;
     let ty = input.t.constant(input.env.name("String"), &[]);

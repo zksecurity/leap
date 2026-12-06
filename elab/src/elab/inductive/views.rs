@@ -26,7 +26,7 @@ impl<C: Core> Elab<C> {
             let edit = edit.with_preview(whole.set_arg(0, mods));
             msg = self.with_message_hint(msg, whole.clone(), hint.into(), vec![edit]);
         }
-        Ex::Error(msg)
+        Ex::error(msg)
     }
 
     fn redundant_private(&mut self, whole: &Syntax, description: &str, hint: &str) -> Ex {

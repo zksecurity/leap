@@ -251,3 +251,39 @@ def full_projects(before, after):
             for part in sorted(completed[0] & completed[1])
             if part.startswith('files-') and a.get(part) and b.get(part)
             and not (a[part].startswith(',') or b[part].startswith(','))}
+
+
+# A full project build's peak memory varies from run to run with the build's timing, which modules' processes overlap at
+# the peak: three builds of one commit spanned 6% on CompPoly and Aeneas and 1.5% on CompStark, and a single run can land
+# far higher (CompPoly +29% at 95d8ff9c4b, not reproduced). Validation compares it with the median of the project's last
+# MEMORY_HISTORY measured runs, and builds a project again whose peak is above that median by more than the memory
+# limit, keeping the lower peak (validate.sh, memory_repeat).
+MEMORY_HISTORY = 5
+
+
+def memory_baseline(out, project):
+    """The median of PROJECT's full-build peak memory over the last MEMORY_HISTORY runs beside OUT before it (by name)
+    that measured it the same way and in as many lanes (full_projects), or None when no such run has the peak."""
+    peaks = []
+    runs = sorted((d for d in out.parent.iterdir() if d.is_dir() and d.name < out.name and (d / 'revision').is_file()),
+                  reverse=True)
+    for run in runs:
+        if len(peaks) == MEMORY_HISTORY:
+            break
+        if project in full_projects(run, out) and lanes(run, project) == lanes(out, project):
+            value = peak(run / 'files' / project)
+            if value is not None:
+                peaks.append(value)
+    if not peaks:
+        return None
+    peaks.sort()
+    middle = len(peaks) // 2
+    return peaks[middle] if len(peaks) % 2 else (peaks[middle - 1] + peaks[middle]) // 2
+
+
+def memory_repeat(out, project):
+    """Whether PROJECT's full build in OUT reached a peak above its runs' median (memory_baseline) by more than the memory
+    limit: validation builds it again and keeps the lower peak."""
+    median, value = memory_baseline(out, project), peak(out / 'files' / project)
+    percent, floor = LIMITS['memory']
+    return median is not None and value is not None and value - median > floor and 100 * (value - median) > percent * median

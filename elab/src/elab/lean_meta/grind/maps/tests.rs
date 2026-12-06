@@ -53,20 +53,20 @@
                     let args = [bx(0) as u64, states as u64, name as u64];
                     let expected = rt.call_borrowing(retrieve_fn, &args).unwrap() as O;
                     inc(states); inc(name);
-                    let actual = (retrieve::<Native>().imp)(rt, &args).unwrap() as O;
+                    let actual = (retrieve::<Native>().typed().imp)(rt, &args).unwrap() as O;
                     assert!(same(expected, actual), "retrieval {i}");
                     if !is_scalar(actual) {
                         let updated = ctor_get(ctor_get(actual, 0), 1);
                         inc(updated); inc(name);
-                        let again = (retrieve::<Native>().imp)(rt, &[bx(0) as u64, updated as u64, name as u64]).unwrap() as O;
+                        let again = (retrieve::<Native>().typed().imp)(rt, &[bx(0) as u64, updated as u64, name as u64]).unwrap() as O;
                         assert_eq!(again, bx(0));
                     }
                     dec(expected); dec(actual);
                     let args = [bx(0) as u64, states as u64, origins[i] as u64];
                     let expected = rt.call_borrowing(erased_fn, &args).unwrap();
-                    assert_eq!((is_erased::<Native>().imp)(rt, &args).unwrap(), expected, "erasure {i}");
+                    assert_eq!((is_erased::<Native>().typed().imp)(rt, &args).unwrap(), expected, "erasure {i}");
                     inc(states); inc(origins[i]);
-                    assert_eq!((is_erased_boxed::<Native>().imp)(rt, &args).unwrap(), bx(expected as usize) as u64);
+                    assert_eq!((is_erased_boxed::<Native>().typed().imp)(rt, &args).unwrap(), bx(expected as usize) as u64);
                 }
                 dec(states);
                 for o in origins.into_iter().chain(names) { dec(o); }
@@ -95,9 +95,10 @@
             super::super::super::set_imports(&["Lean".into()]);
             let mut layer = super::super::super::Meta::<Native>::load().expect("meta image");
             let rt = &mut layer.rt;
-            let fs = INSERT.map(|name| super::super::super::fun(rt, name));
-            for f in fs { rt.fns[f as usize].kind = lean_rt::interp::Kind::Ir; rt.fns[f as usize].host = false; }
-            for f in fs {
+            let fs = [(<lean_rt::overrides::GrindOriginInsertAddEntry as lean_rt::typed::Signature>::NAME, insert_add_entry::<Native>().typed()), (<lean_rt::overrides::GrindOriginInsertActivate as lean_rt::typed::Signature>::NAME, insert_activate::<Native>().typed())]
+                .map(|(name, native)| (super::super::super::fun(rt, name), native));
+            for (f, _) in fs { rt.fns[f as usize].kind = lean_rt::interp::Kind::Ir; rt.fns[f as usize].host = false; }
+            for (f, native) in fs {
                 let empty = || unsafe {
                     let o = alloc_ctor(0, 1, 0);
                     ctor_set(o, 0, lean_rt::prims::array::mk_array(&[bx(2); 32]));
@@ -117,7 +118,7 @@
                     let hash = Origins.hash(unsafe { Ref::from_raw(key).cast() }).unwrap();
                     inc(key);
                     expected = rt.call_ir(f, &[expected as u64, hash, 1, key as u64, bx(i) as u64]).unwrap() as O;
-                    actual = (insert::<Native>().imp)(rt, &[actual as u64, hash, 1, key as u64, bx(i) as u64]).unwrap() as O;
+                    actual = (native.imp)(rt, &[actual as u64, hash, 1, key as u64, bx(i) as u64]).unwrap() as O;
                     unsafe { assert!(same(expected, actual), "insertion {i}"); }
                     if i % 19 == 0 { inc(expected); inc(actual); saved.push((expected, actual)); }
                     for &(e, a) in &saved { unsafe { assert!(same(e, a)); } }
@@ -146,7 +147,7 @@
                 ctor_set(o, 0, lean_rt::images::mk_name(&format!("theorem.key{}", i % 193)));
                 if kind == 2 { ctor_set(o, 1, bx(0)); } o
             };
-            for name in THEOREMS_INSERT {
+            for (name, native) in [(<lean_rt::overrides::GrindTheoremsInsertAddEntry as lean_rt::typed::Signature>::NAME, theorem_insert_add_entry::<Native>().typed()), (<lean_rt::overrides::GrindTheoremsInsertActivate as lean_rt::typed::Signature>::NAME, theorem_insert_activate::<Native>().typed())] {
                 let f = super::super::super::fun(rt, name);
                 assert_eq!(rt.arity(f), Some(2));
                 rt.fns[f as usize].kind = lean_rt::interp::Kind::Ir;
@@ -179,7 +180,7 @@
                     expected = rt.call_borrowing(f, &[before as u64, theorem as u64]).unwrap() as O;
                     dec(before);
                     let before = actual;
-                    actual = (theorem_insert::<Native>().imp)(rt, &[before as u64, theorem as u64]).unwrap() as O;
+                    actual = (native.imp)(rt, &[before as u64, theorem as u64]).unwrap() as O;
                     unsafe { assert!(same(expected, actual), "{name}, insertion {i}"); }
                     if i % 23 == 0 { inc(expected); inc(actual); saved.push((expected, actual)); }
                     for &(a, b) in &saved { unsafe { assert!(same(a, b)); } }

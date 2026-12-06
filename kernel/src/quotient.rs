@@ -6,29 +6,163 @@ use crate::{
     parse::*,
     term::*,
 };
-pub fn add(input: &mut Input, v: Value<'_>) -> Result<()> {
+pub(crate) fn add(input: &mut Input, v: Value<'_>) -> Result<()> {
     exactly(v, &["name", "levelParams", "type", "kind"])?;
     let kind = v.field("kind")?.as_str()?;
     let kind = &*kind;
     let d = input.base_decl(v, Kind::Quot(kind.into()))?;
     declare(input, d, kind)
 }
-/// Declare quotient primitive `d` of kind `kind`. An import root's input reads the primitive's name and its
-/// prerequisites `Quot`, `Quot.mk` and `Eq` through its view, where its own declarations of them are copies: stock's
-/// `quotDecl` takes whichever `Eq` its environment has, of the primitive shape.
-pub(crate) fn declare(input: &mut Input, d: Decl, kind: &str) -> Result<()> {
-    input.check_closed(d.name, d.ty)?;
-    let expected = match kind {
+/// The name quotient primitives of kind `kind` have.
+fn primitive_name(kind: &str) -> Result<&'static str> {
+    Ok(match kind {
         "type" => "Quot",
         "ctor" => "Quot.mk",
         "lift" => "Quot.lift",
         "ind" => "Quot.ind",
         _ => return Err("unknown quotient kind".into()),
-    };
+    })
+}
+#[cfg(test)]
+thread_local! {
+    /// Whether declaration and replay apply the quotient-member rule: off only for tests that build an input breaking
+    /// it.
+    pub(crate) static MEMBER_RULE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+/// Whether the quotient-member rule applies: always, but in tests that build an input breaking it.
+fn member_rule() -> bool {
+    #[cfg(test)]
+    return MEMBER_RULE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    true
+}
+/// Declare quotient primitive `d` of kind `kind`. An import root's input reads the primitive's name and its
+/// prerequisites `Quot`, `Quot.mk` and `Eq` through its view, where its own declarations of them are copies: stock's
+/// `quotDecl` takes whichever `Eq` its environment has, of the primitive shape. A `Quot` has at most one primitive of
+/// each other kind, declared in its own module or, for a `Quot` outside any module, outside any module
+/// ([`Input::check_quotient_member`]).
+pub(crate) fn declare(input: &mut Input, d: Decl, kind: &str) -> Result<()> {
+    input.check_closed(d.name, d.ty)?;
+    let expected = primitive_name(kind)?;
     let display = if input.is_root() { input.display_name(d.name) } else { d.name };
     if input.env.names()[display as usize].as_ref() != expected {
         return Err("invalid quotient name".into());
     }
+    let quot = if kind == "type" { d.name } else { prerequisite(input, "Quot") };
+    let mk = prerequisite(input, "Quot.mk");
+    if kind != "type" {
+        input.check_dependency_visibility(quot)?;
+    }
+    if matches!(kind, "lift" | "ind") {
+        input.check_dependency_visibility(mk)?;
+    }
+    let eq = prerequisite(input, "Eq");
+    input.check_dependency_visibility(eq)?;
+    if let Some(ctor) = first_constructor(input, eq) {
+        input.check_dependency_visibility(ctor)?;
+    }
+    check_primitive(input, &d, kind, quot, mk, Some(eq))?;
+    if kind != "type" && member_rule() {
+        input.check_quotient_member(quot, kind, display)?;
+    }
+    crate::builtins::validate(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, &d)?;
+    input.env.insert(d)
+}
+/// The first constructor of `n`, when `n` is an installed inductive type with one.
+fn first_constructor(input: &Input, n: Name) -> Option<Name> {
+    match input.env.get(n) {
+        Ok(d) => match &d.kind {
+            Kind::Inductive { ctors, .. } => {
+                if ctors.is_empty() {
+                    None
+                } else {
+                    Some(ctors[0])
+                }
+            }
+            _ => None,
+        },
+        Err(_) => None,
+    }
+}
+/// Check quotient primitive `d`, read from a kernel artifact under display name `display`, as [`declare`] checks a
+/// declared one: its name, its type over the `Quot` its type names (its family) and that `Quot`'s `Quot.mk`, the
+/// `Eq` a `Quot.lift` names, and the quotient-member rule ([`Input::check_quotient_member`]).
+pub(crate) fn check_replayed(input: &mut Input, d: &Decl, display: Name) -> Result<()> {
+    let Kind::Quot(kind) = &d.kind else {
+        unreachable!("a quotient primitive");
+    };
+    let kind = kind.clone();
+    if input.env.names()[display as usize].as_ref() != primitive_name(&kind)? {
+        return Err("invalid kernel artifact quotient name".into());
+    }
+    let quot = family(input, d).ok_or("kernel artifact quotient primitive names no single Quot")?;
+    let mk = if matches!(kind.as_str(), "lift" | "ind") {
+        let mk_display = input.env.name("Quot.mk");
+        input.quotient_member(quot, "ctor", mk_display).ok_or("kernel artifact quotient eliminator has no Quot.mk")?
+    } else {
+        0
+    };
+    let eq = if kind == "lift" {
+        Some(single_inductive(input, d.ty).ok_or("kernel artifact Quot.lift names no single Eq")?)
+    } else {
+        None
+    };
+    check_primitive(input, d, &kind, quot, mk, eq)?;
+    if kind != "type" && member_rule() {
+        input.check_quotient_member(quot, &kind, display)?;
+    }
+    Ok(())
+}
+/// The `Quot` declaration quotient primitive `d` belongs to: itself for a `Quot`, else the one `Quot` its type names.
+pub(crate) fn family(input: &Input, d: &Decl) -> Option<Name> {
+    let Kind::Quot(kind) = &d.kind else {
+        return None;
+    };
+    if kind == "type" {
+        return Some(d.name);
+    }
+    single_constant(input, d.ty, |k| matches!(k, Kind::Quot(q) if q == "type"))
+}
+/// The one inductive type `ty` names.
+fn single_inductive(input: &Input, ty: Expr) -> Option<Name> {
+    single_constant(input, ty, |k| matches!(k, Kind::Inductive { .. }))
+}
+/// The one installed constant `ty` names whose kind satisfies `wanted`: none when it names none or several.
+fn single_constant(input: &Input, ty: Expr, wanted: impl Fn(&Kind) -> bool) -> Option<Name> {
+    let mut found = None;
+    let mut todo = vec![ty];
+    let mut seen = rustc_hash::FxHashSet::default();
+    while let Some(e) = todo.pop() {
+        if !seen.insert(e) {
+            continue;
+        }
+        match input.t.nodes[e as usize] {
+            Node::Const(n, _) => {
+                if input.env.decls().get(&n).is_some_and(|d| wanted(&d.kind)) {
+                    if found.is_some_and(|f| f != n) {
+                        return None;
+                    }
+                    found = Some(n);
+                }
+            }
+            Node::App(a, b) | Node::Pi(a, b) | Node::Lam(a, b) => {
+                todo.push(a);
+                todo.push(b);
+            }
+            Node::Let(a, b, c) => {
+                todo.push(a);
+                todo.push(b);
+                todo.push(c);
+            }
+            Node::Proj(_, _, a) => todo.push(a),
+            _ => {}
+        }
+    }
+    found
+}
+/// The checks of quotient primitive `d` of kind `kind` over `Quot` declaration `quot`, `Quot.mk` declaration `mk` and,
+/// when given, `Eq`: its universe arity, the kinds of the primitives it builds on, `Eq`'s primitive shape, and its type.
+fn check_primitive(input: &mut Input, d: &Decl, kind: &str, quot: Name, mk: Name, eq: Option<Name>) -> Result<()> {
     // Quotient package types are built from the primitive dependent type operations.
     let count = if kind == "lift" { 2 } else { 1 };
     if d.params.len() != count {
@@ -40,76 +174,71 @@ pub(crate) fn declare(input: &mut Input, d: Decl, kind: &str) -> Result<()> {
     } else {
         0
     };
-    let quot = prerequisite(input, "Quot");
-    let mk = prerequisite(input, "Quot.mk");
     // The later primitives build on the earlier ones: `Quot.mk` needs the
     // quotient type, and the eliminators need the type and its constructor,
     // each declared as that primitive and not as any other constant.
     if kind != "type" {
-        let quotient = input.get_dependency(quot)?;
+        let quotient = input.env.get(quot)?;
         if !matches!(&quotient.kind, Kind::Quot(k) if k == "type") || quotient.unsafe_ || quotient.partial {
             return Err("quotient package requires the primitive Quot type".into());
         }
     }
     if matches!(kind, "lift" | "ind") {
-        let constructor = input.get_dependency(mk)?;
+        let constructor = input.env.get(mk)?;
         if !matches!(&constructor.kind, Kind::Quot(k) if k == "ctor") || constructor.unsafe_ || constructor.partial {
             return Err("quotient eliminators require the primitive Quot.mk constructor".into());
         }
     }
-    let eq = prerequisite(input, "Eq");
-    input.check_dependency_visibility(eq)?;
-    let eq_info = input.env.get(eq)?;
-    let Kind::Inductive {
-        ctors,
-        params: 2,
-        indices: 1,
-        all,
-        nested,
-        ..
-    } = &eq_info.kind
-    else {
-        return Err("quotient package requires the primitive Eq inductive".into());
-    };
-    // `Eq` alone in its block, not nested, as the reserved `Eq` of a file is: the calculus's quotient rule rests on an
-    // inductive entry whose block is exactly `Eq`'s. Stock does not look at the block.
-    if all.as_slice() != [eq] || *nested != 0 {
-        return Err("quotient package requires Eq to be an inductive of its own block".into());
+    if let Some(eq) = eq {
+        let eq_info = input.env.get(eq)?;
+        let Kind::Inductive {
+            ctors,
+            params: 2,
+            indices: 1,
+            all,
+            nested,
+            ..
+        } = &eq_info.kind
+        else {
+            return Err("quotient package requires the primitive Eq inductive".into());
+        };
+        // `Eq` alone in its block, not nested, as the reserved `Eq` of a file is: the calculus's quotient rule rests on
+        // an inductive entry whose block is exactly `Eq`'s. Stock does not look at the block.
+        if all.as_slice() != [eq] || *nested != 0 {
+            return Err("quotient package requires Eq to be an inductive of its own block".into());
+        }
+        if eq_info.params.len() != 1 || ctors.len() != 1 {
+            return Err("quotient package requires the primitive Eq signature".into());
+        }
+        let eq_ctor = input.env.get(ctors[0])?;
+        if !matches!(eq_ctor.kind, Kind::Constructor { induct, params: 2, fields: 0, .. } if induct == eq) {
+            return Err("quotient package requires Eq's constructor of no fields".into());
+        }
+        if eq_info.unsafe_ || eq_info.partial || eq_ctor.unsafe_ || eq_ctor.partial {
+            return Err("quotient package requires a safe Eq".into());
+        }
+        let eu = input.t.level(Univ::Param(eq_info.params[0]));
+        let mut eqcheck = Checker::new(
+            std::mem::take(&mut input.t),
+            &input.env,
+            &crate::synthetic::Context::LIVE,
+            crate::nbe::Store::default(),
+            eq_info.params.clone(),
+        );
+        let r = check_eq(&mut eqcheck, eq, eu, eq_info, eq_ctor);
+        (input.t, _) = eqcheck.into_parts();
+        r?;
     }
-    if eq_info.params.len() != 1 || ctors.len() != 1 {
-        return Err("quotient package requires the primitive Eq signature".into());
-    }
-    input.check_dependency_visibility(ctors[0])?;
-    let eq_ctor = input.env.get(ctors[0])?;
-    if !matches!(eq_ctor.kind, Kind::Constructor { induct, params: 2, fields: 0, .. } if induct == eq) {
-        return Err("quotient package requires Eq's constructor of no fields".into());
-    }
-    if eq_info.unsafe_ || eq_info.partial || eq_ctor.unsafe_ || eq_ctor.partial {
-        return Err("quotient package requires a safe Eq".into());
-    }
-    let eu = input.t.level(Univ::Param(eq_info.params[0]));
-    let mut eqcheck = Checker::new(
-        std::mem::take(&mut input.t),
-        &input.env,
-        &crate::synthetic::Context::LIVE,
-        std::mem::take(&mut input.checks),
-        eq_info.params.clone(),
-    );
-    let r = check_eq(&mut eqcheck, eq, eu, eq_info, eq_ctor);
-    (input.t, input.checks) = eqcheck.into_parts();
-    r?;
     let mut ck = Checker::new(
         std::mem::take(&mut input.t),
         &input.env,
         &crate::synthetic::Context::LIVE,
-        std::mem::take(&mut input.checks),
+        crate::nbe::Store::default(),
         d.params.clone(),
     );
-    let r = check_quotient_type(&mut ck, &d, kind, quot, mk, eq, u, v);
-    (input.t, input.checks) = ck.into_parts();
-    r?;
-    crate::builtins::validate(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, &d)?;
-    input.env.insert(d)
+    let r = check_quotient_type(&mut ck, d, kind, quot, mk, eq.unwrap_or(0), u, v);
+    (input.t, _) = ck.into_parts();
+    r
 }
 /// The declaration a quotient primitive's prerequisite `text` names: in an import root's input the one its view routes
 /// `text` to, else the exact name.

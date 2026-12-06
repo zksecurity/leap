@@ -31,7 +31,7 @@ impl<C: Core> Elab<C> {
                     .with_title("Delete `private` modifier").with_preview(preview);
                 msg = self.with_message_hint(msg, ctor.clone(), "Remove `private` modifier from constructor".into(), vec![edit]);
             }
-            return Err(Ex::Error(msg));
+            return Err(Ex::error(msg));
         }
         if parent_private && protected {
             return err("Constructor cannot be `protected` because it is in a `private` inductive datatype");
@@ -113,7 +113,7 @@ impl<C: Core> Elab<C> {
             for (arg, &param) in args.iter_mut().zip(params) {
                 if *arg != param && !self.m.is_def_eq(param, *arg)? {
                     let msg = Msg::Throw { lean: LeanThrow::InductiveParamMismatch, args: vec![e, *arg, param] };
-                    return Err(Ex::Error(self.structured_message("Mismatched inductive type parameter".into(), msg)));
+                    return Err(Ex::error(self.structured_message("Mismatched inductive type parameter".into(), msg)));
                 }
                 *arg = param;
             }

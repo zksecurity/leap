@@ -20,7 +20,7 @@ pub(super) struct FrameIn<'a> {
     /// The terms whose metavariables (with their assignments) the run's metavariable context declares.
     pub roots: &'a [Expr],
     /// The syntax the run elaborates (`Core.Context.ref`), consumed.
-    pub ref_stx: O,
+    pub ref_stx: Obj<lean::Syntax>,
     /// Whether the run is a command's: its universe names are the scope's (`Command.Scope.levelNames`), not those of
     /// the term being elaborated.
     pub command: bool,
@@ -117,7 +117,9 @@ fn spec_with<C: Core>(rt: &mut Rt<H<C>>, input: FrameIn, mctx_of: fn(&mut Rt<H<C
         e.ignore_tc_failures, e.holes_as_synthetic_opaque];
     let env = super::env::environment(rt, module_n)?.into_obj();
     // SAFETY: the trace classes and the frame's reference syntax, owned.
-    let (traces, ref_stx) = unsafe { (Obj::from_raw(super::trace_classes()).cast(), Obj::from_raw(input.ref_stx).cast()) };
+    let traces = super::trace_classes();
+    // SAFETY: the frame's reference syntax, owned.
+    let ref_stx = input.ref_stx;
     let macro_stack = super::term_reader::macro_stack(rt);
     let fixed = rt.elab().term_reader.fixed.clone();
     let fixed = fixed_array(rt, &fixed)?;
@@ -179,8 +181,7 @@ fn section_variables<C: Core>(rt: &mut Rt<MetaHost<C>>) -> (Obj<Array<lean::Synt
     {
         return (ds.clone(), us.clone());
     }
-    // SAFETY: `to_lean` gives syntax, owned.
-    let ds: Vec<Obj<lean::Syntax>> = decls.iter().map(|d| unsafe { Obj::from_raw(syntax::to_lean(&mut rt.host, d)).cast() }).collect();
+    let ds: Vec<Obj<lean::Syntax>> = decls.iter().map(|d| super::syntax::to_lean_owned(&mut rt.host, d)).collect();
     let us: Vec<_> = uids.iter().map(|&u| syntax::lean_name_owned(&mut rt.host, u)).collect();
     let arrays = (Obj::array_of(ds.into_iter()), Obj::array_of(us.into_iter()));
     rt.host.section_vars = Some(((decls, uids), arrays.clone()));
@@ -196,11 +197,15 @@ pub(super) struct Ran<T> {
 }
 
 impl<T> Ran<T> {
-    /// The result borrows from Out, so its owner stays alive for the borrow.
-    pub fn result(&self) -> Result<Ref<'_, T>, &crate::meta::Ex> {
+    /// The exception the run threw, taken (once).
+    pub fn check(&mut self) -> Result<(), crate::meta::Ex> {
+        self.exception.take().map_or(Ok(()), Err)
+    }
+    /// The value of a run that threw nothing, borrowed from Out, so its owner stays alive for the borrow.
+    pub fn value(&self) -> Ref<'_, T> {
         match self.out.borrow().result().view() {
-            ExceptView::Ok(v) => Ok(v.field0()),
-            ExceptView::Error(_) => Err(self.exception.as_ref().expect("a converted frame exception")),
+            ExceptView::Ok(v) => v.field0(),
+            ExceptView::Error(_) => panic!("the value of a run that threw"),
         }
     }
 }
@@ -219,7 +224,7 @@ pub(super) const RUN_NAMES: usize = 1 << 32;
 
 /// Share `Core.State.nextMacroScope` with the native elaborator across a callback.
 pub(super) fn take_macro_scope(state: O) -> R<()> {
-    super::advance_macro_scope(unsafe { ctor_get(*cell_val(state), 1) })
+    super::advance_macro_scope(super::boundary::lent_cell::<lean::CoreState>(state).get_owned().borrow().next_macro_scope())
 }
 
 pub(super) fn give_macro_scope<C: Core>(rt: &mut Rt<H<C>>, state: O) -> R<()> {
@@ -244,26 +249,26 @@ pub(super) fn finish<C: Core, T>(
         EstOutView::Error(v) => {
             let error = v.field0().to_owned();
             drop(r);
-            let message = unsafe { Obj::from_raw(rt.call(rt.host.fns.io_error_to_string, &[error.into_raw() as u64])? as O) };
-            return lean_rt::interp::trap(format!("building frame runner failed: {}", message.borrow().str()));
+            let message = calls::io_error_to_string(rt, error)?;
+            return lean_rt::interp::trap(format!("building frame runner failed: {}", message.borrow().as_str()));
         }
     };
     drop(r);
     let out_ref = out.borrow();
-    super::advance_macro_scope(out_ref.next_macro_scope().raw())?;
+    super::advance_macro_scope(out_ref.next_macro_scope())?;
     finish_environment(rt, env0, out_ref.env().raw(), epoch0)?;
     state::sync(rt, out_ref.mctx().raw())?;
     let levels = super::postponed::decode(rt, out_ref.postponed())?;
     rt.elab().m.replace_postponed_levels(levels);
-    super::diagnostics::collect(rt, out_ref.diagnostics().raw())?;
+    super::diagnostics::collect(rt, out_ref.diagnostics())?;
     // The info trees the run recorded, the native elaborator's where it ran the code.
-    let trees = super::info::lean_trees(out_ref.info_trees().raw());
+    let trees = super::info::lean_trees(out_ref.info_trees());
     rt.elab().push_lean_info_trees(trees);
     // The traces the run added, the command's until it ends.
-    super::traces::retain_frame_traces(rt, out_ref.traces().raw())?;
+    super::traces::retain_frame_traces(rt, out_ref.traces())?;
     let exception = match out_ref.result().view() {
         ExceptView::Ok(_) => None,
-        ExceptView::Error(v) => Some(exception(rt, v.field0().raw())?),
+        ExceptView::Error(v) => Some(exception(rt, v.field0())?),
     };
     Ok(Ran { out, exception })
 }
@@ -274,7 +279,7 @@ pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::
     // Drop constants removed by `withoutModifyingEnv` before a later kernel request can publish them.
     if rt.host.exts.newest_epoch() != epoch0 {
         super::forget_unseen(rt, epoch0, env).map_err(lean_rt::interp::Trap)?;
-        let caller = rt.host.core_state.get().map_or(env, |state| unsafe { ctor_get(*cell_val(state), 0) });
+        let caller = rt.host.core_state.get().map_or(env, |state| super::boundary::lent_cell::<lean_rt::views::CoreState>(state).with_value(rt, |s| s.env().raw()));
         if super::env::engine_environment(caller) {
             let view = super::env::hidden_constants(rt, caller);
             rt.elab().m.engine().refresh_branch_view(view);
@@ -289,32 +294,50 @@ pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::
 
 /// The Lean exception `ex` (borrowed) as the native elaborator's, as `Leap.exceptionInfo` classifies it: an error
 /// keeps its `MessageData` and its reference as thrown, an internal exception its identity.
-pub(super) fn exception<C: Core>(rt: &mut Rt<H<C>>, ex: O) -> R<crate::meta::Ex> {
-    use crate::meta::Ex;
-    // SAFETY: the exception Lean code passed, borrowed for the call.
-    let ex = unsafe { Ref::from_raw(ex) };
+pub(super) fn exception<C: Core>(rt: &mut Rt<H<C>>, ex: Ref<'_>) -> R<crate::meta::Ex> {
+    use crate::meta::{Ex, Runtime, RuntimeLimit};
     let out = calls::exception_info(rt, ex.to_owned(), Erased)?;
     let info = super::io_value(rt, out, "an exception")?;
     let Some(k) = info.borrow().fst().small() else { return lean_rt::interp::trap("exception kind out of range") };
     let text = || info.borrow().snd().as_str().to_string();
     Ok(match k {
-        // An error, or a runtime error (whose text native code reads, `Ex::is_runtime`).
-        0 | 8 => {
+        0 => {
             let reference = syntax::of_lean(&mut rt.host, ex.field(0))?;
-            let data = super::StructuredMessage::thrown(rt, ex.field(1))?;
-            Ex::Error(crate::meta::ErrMsg::thrown(reference, data, (k == 8).then(text)))
+            let data = ex.field(1).downcast::<lean::MessageData>().map_err(lean_rt::interp::Trap)?;
+            let data = super::StructuredMessage::thrown(rt, data)?;
+            Ex::error(crate::meta::ErrMsg::thrown(reference, data, None))
         }
-        1 => Ex::Postpone,
-        2 => Ex::Stuck,
-        3 => Ex::UnsupportedSyntax,
-        4 => Ex::Abort,
-        6 => Ex::AbortTactic,
-        7 => Ex::AbortTerm,
+        // A runtime error (`Exception.isMaxRecDepth`, `isMaxHeartbeat`).
+        8 | 9 => {
+            let reference = syntax::of_lean(&mut rt.host, ex.field(0))?;
+            let data = ex.field(1).downcast::<lean::MessageData>().map_err(lean_rt::interp::Trap)?;
+            let data = super::StructuredMessage::thrown(rt, data)?;
+            let limit = if k == 8 { RuntimeLimit::RecDepth } else { RuntimeLimit::Heartbeats };
+            Runtime::limit(limit, crate::meta::ErrMsg::thrown(reference, data, Some(text()))).raise()
+        }
+        // An interrupt (`Exception.isInterrupt`).
+        10 => Runtime::interrupt(super::InternalException { value: super::env::retain_value(rt, ex)?, name: text() }).raise(),
+        1 => Ex::postpone(),
+        2 => Ex::stuck(),
+        3 => Ex::unsupported_syntax(),
+        4 => Ex::abort(),
+        6 => Ex::abort_tactic(),
+        7 => Ex::abort_term(),
         _ => match calls::is_auto_bound_implicit_local_exception(rt, ex)?.borrow().get() {
-            None => Ex::Internal(super::InternalException { value: super::env::State(super::env::retain_value(rt, ex)?.into_raw()), name: text() }),
-            Some(n) => Ex::AutoBound(syntax::native_name_ref(&mut rt.host, n)),
+            None => Ex::internal(super::InternalException { value: super::env::retain_value(rt, ex)?, name: text() }),
+            Some(n) => Ex::auto_bound(syntax::native_name_ref(&mut rt.host, n)),
         },
     })
+}
+
+/// A Lean stub's result `r` as Lean's `try … catch _ => …` reads it: its value, or none for a catchable exception;
+/// a runtime exception (`Exception.isRuntime`, `isInterrupt`) goes through, raised again with `boundary::ex_result`.
+pub(super) fn ok_or_runtime<'a, C: Core, T>(rt: &mut Rt<H<C>>, r: Ref<'a, lean_rt::view::IoResult<T>>) -> R<Result<Option<Ref<'a, T>>, crate::meta::Runtime>> {
+    if let Some(value) = r.ok() {
+        return Ok(Ok(Some(value)));
+    }
+    let ex = r.error().expect("an error result");
+    Ok(exception(rt, ex)?.into_caught().map(|_| None))
 }
 
 #[cfg(test)]

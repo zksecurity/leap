@@ -15,7 +15,7 @@ pub struct Reduction {
 
 pub(crate) enum PendingFailure {
     Native(Expr, super::ErrMsg),
-    Lean(lean_rt::obj::Obj, lean_rt::obj::Obj),
+    Lean(lean_rt::obj::Obj<lean_rt::views::Expr>, lean_rt::obj::Obj<lean_rt::views::MessageData>),
 }
 
 impl Reduction {

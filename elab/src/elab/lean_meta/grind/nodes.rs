@@ -1,5 +1,6 @@
 //! The E-graph index is shared with Lean's internalizer, congruence closure and E-matcher.
 //! Keys are the addresses of hash-consed expressions. Saved goals retain their own map roots.
+#![deny(unsafe_code)]
 use super::*;
 use super::super::phm;
 use lean_rt::view::{IoResult, Opt};
@@ -21,20 +22,20 @@ fn root<'a>(map: Ref<'a, NodeMap>, expr: Ref<Expr>) -> Option<Ref<'a, Expr>> {
 }
 
 lean_rt::prim! {
-    fn find[C: Core](rt: H<C>, map: Ref<NodeMap>, expr: Ref<Expr>) -> Obj<Opt<GrindENode>> {
+    fn find[C: Core](rt: H<C>) for lean_rt::overrides::PersistentHashMapFindAtredArg => (map, expr) -> Obj<Opt<Any>> {
         Ok(match entry(map, expr) { Some(node) => Obj::some(node.to_owned()), None => Obj::none() })
     }
 }
 
 lean_rt::prim! {
-    fn contains[C: Core](rt: H<C>, map: Ref<NodeMap>, expr: Ref<Expr>) -> bool {
+    fn contains[C: Core](rt: H<C>) for lean_rt::overrides::PersistentHashMapContainsAtredArg => (map, expr) -> bool {
         Ok(entry(map, expr).is_some())
     }
 }
 
 lean_rt::prim! {
-    fn insert[C: Core](rt: H<C>, map: Obj<NodeMap>, key: Obj<Expr>, value: Obj<GrindENode>) -> Obj<NodeMap> {
-        Ok(insert_entry(map, key, value))
+    fn insert[C: Core](rt: H<C>) for lean_rt::overrides::PersistentHashMapInsertAtredArg2 => (map, key, value) -> Obj<PhmNode<Expr, Any>> {
+        Ok(phm::phm_insert(&mut ExprKeys, map, key_hash(key.borrow()), 1, key, value).unwrap())
     }
 }
 
@@ -52,20 +53,20 @@ pub(super) fn equal_roots(map: Ref<NodeMap>, lhs: Ref<Expr>, rhs: Ref<Expr>) -> 
 }
 
 lean_rt::prim! {
-    fn hash_root[C: Core](rt: H<C>, map: Ref<NodeMap>, expr: Ref<Expr>) -> u64 {
+    fn hash_root[C: Core](rt: H<C>) for lean_rt::overrides::TacticGrindTypesGrindHashRoot => (map, expr) -> u64 {
         Ok(root_hash(map, expr))
     }
 }
 
 lean_rt::prim! {
-    fn same_root[C: Core](rt: H<C>, map: Ref<NodeMap>, lhs: Ref<Expr>, rhs: Ref<Expr>) -> bool {
+    fn same_root[C: Core](rt: H<C>) for lean_rt::overrides::TacticGrindTypesGrindHasSameRoot => (map, lhs, rhs) -> bool {
         Ok(equal_roots(map, lhs, rhs))
     }
 }
 
 lean_rt::prim! {
     /// `Goal.getENode (goal) (e)` in `MetaM`.
-    fn get_node[C: Core](rt: H<C>, goal: Ref<GrindGoal>, e: Obj<Expr>, ctx: Ref, sref: Ref, cctx: Ref, csref: Ref, _w: Erased) -> Obj<IoResult<GrindENode>> {
+    fn get_node[C: Core](rt: H<C>) for lean_rt::overrides::GrindGoalGetENode => (goal, e, ctx, sref, cctx, csref, _w) -> Obj<IoResult<GrindENode>> {
         let map = goal.to_goal_state().enode_map();
         let Some(node) = entry(map, e.borrow()) else {
             // throwNonInternalizedExpr builds the diagnostic in MetaM.
@@ -76,13 +77,14 @@ lean_rt::prim! {
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed("Lean.PersistentHashMap.find?._at_._private.Lean.Meta.Tactic.Grind.Types.0.Lean.Meta.Grind.hashRoot.spec_0._redArg", find::<C>());
-    rt.over_typed("Lean.PersistentHashMap.contains._at_.Lean.Meta.Grind.alreadyInternalized.spec_0._redArg", contains::<C>());
-    rt.over_typed("Lean.PersistentHashMap.insert._at_.Lean.Meta.Grind.registerParent.spec_0._redArg", insert::<C>());
-    rt.over_typed("_private.Lean.Meta.Tactic.Grind.Types.0.Lean.Meta.Grind.hashRoot", hash_root::<C>());
-    rt.over_typed("_private.Lean.Meta.Tactic.Grind.Types.0.Lean.Meta.Grind.hasSameRoot", same_root::<C>());
-    rt.over_typed("Lean.Meta.Grind.Goal.getENode", get_node::<C>());
+    rt.over_sig(find::<C>());
+    rt.over_sig(contains::<C>());
+    rt.over_sig(insert::<C>());
+    rt.over_sig(hash_root::<C>());
+    rt.over_sig(same_root::<C>());
+    rt.over_sig(get_node::<C>());
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests;

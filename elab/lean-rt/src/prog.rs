@@ -249,20 +249,23 @@ pub fn eval_bi(bi: Bi, a: [u64; 2]) -> Option<u64> {
         }
         Bi::NatLt => nat2(a).map(|(x, y)| (x < y) as u64),
         Bi::NatLe => nat2(a).map(|(x, y)| (x <= y) as u64),
-        Bi::NameEq => Some(u64::from(unsafe { crate::name::name_eq_raw(a[0] as O, a[1] as O) })),
-        Bi::NameLt => Some(u64::from(unsafe { crate::name::name_quick_cmp_raw(a[0] as O, a[1] as O) }.is_lt())),
-        Bi::NameCmp => Some(match unsafe { crate::name::name_quick_cmp_raw(a[0] as O, a[1] as O) } {
-            std::cmp::Ordering::Less => 0,
-            std::cmp::Ordering::Equal => 1,
-            std::cmp::Ordering::Greater => 2,
-        }),
-        Bi::NameLexLt => Some(u64::from(unsafe { crate::name::name_cmp(a[0] as O, a[1] as O) }.is_lt())),
+        Bi::NameEq | Bi::NameLt | Bi::NameCmp | Bi::NameLexLt | Bi::NameLexCmp => {
+            // SAFETY: a name builtin's arguments are two names, borrowed for the call.
+            let (x, y): (Ref<'_, crate::views::Name>, Ref<'_, crate::views::Name>) = unsafe { (Ref::from_raw(a[0] as O).cast(), Ref::from_raw(a[1] as O).cast()) };
+            let code = |o: std::cmp::Ordering| match o {
+                std::cmp::Ordering::Less => 0,
+                std::cmp::Ordering::Equal => 1,
+                std::cmp::Ordering::Greater => 2,
+            };
+            Some(match bi {
+                Bi::NameEq => u64::from(crate::name::eq(x, y)),
+                Bi::NameLt => u64::from(crate::name::quick_cmp(x, y).is_lt()),
+                Bi::NameCmp => code(crate::name::quick_cmp(x, y)),
+                Bi::NameLexLt => u64::from(crate::name::cmp(x, y).is_lt()),
+                _ => code(crate::name::cmp(x, y)),
+            })
+        }
         Bi::JsonString => Some(crate::prims::json::string_body(a[0] as O, a[1] as O) as u64),
-        Bi::NameLexCmp => Some(match unsafe { crate::name::name_cmp(a[0] as O, a[1] as O) } {
-            std::cmp::Ordering::Less => 0,
-            std::cmp::Ordering::Equal => 1,
-            std::cmp::Ordering::Greater => 2,
-        }),
         Bi::NameStr | Bi::NameNum => Some(crate::name::name_node(a[0] as O, a[1] as O, if bi == Bi::NameStr { 1 } else { 2 }) as u64),
         Bi::Add(b) => Some(mask(b, a[0].wrapping_add(a[1]))),
         Bi::Sub(b) => Some(mask(b, a[0].wrapping_sub(a[1]))),

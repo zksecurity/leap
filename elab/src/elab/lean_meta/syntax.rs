@@ -19,13 +19,13 @@ const NO_INFO: usize = 2;
 
 lean_rt::prim! {
     /// `FileMap.ofString (s)`.
-    fn file_map[C: Core](rt: MetaHost<C>, s: Obj<Str>) -> Obj<lean::FileMap> {
+    fn file_map[C: Core](rt: MetaHost<C>) for lean_rt::overrides::FileMapOfString => (s) -> Obj<lean::FileMap> {
         Ok(file_map_of(s))
     }
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
-    rt.over_typed("Lean.FileMap.ofString", file_map::<C>());
+    rt.over_sig(file_map::<C>());
 }
 
 /// The `FileMap` of `source`. Lean strings contain UTF-8: every newline byte is a complete character, and its
@@ -178,11 +178,7 @@ fn list(xs: Vec<O>) -> O {
 fn info_to_lean<C: Core>(h: &mut MetaHost<C>, i: Info) -> O {
     match i {
         Info::None => bx(NO_INFO),
-        Info::Orig { lead, pos, trail, end } => {
-            let src = h.source;
-            let sub = |a: u32, b: u32| mk(0, &[src, bx(a as usize), bx(b as usize)]);
-            mk(0, &[sub(lead, pos), bx(pos as usize), sub(end, trail), bx(end as usize)])
-        }
+        Info::Orig { .. } => super::parser::encode_info(h.source.borrow(), i).into_raw(),
         Info::Synth { pos, end, canonical } => unsafe {
             let o = alloc_ctor(1, 2, 1);
             ctor_set(o, 0, synth_pos_to_lean(pos));
@@ -244,11 +240,9 @@ pub(super) fn synth_pos_to_lean(p: u32) -> O {
 /// The source information of a Lean `SourceInfo`.
 pub(super) fn info_of(i: Ref<'_, lean::SourceInfo>) -> R<Info> {
     let at = |p: Ref<'_, Nat>| p.to_machine().ok_or_else(|| Trap("syntax position out of range".into()));
-    // A `Substring.Raw`'s position: its field `startPos` or `stopPos`.
-    let sub = |s: Ref<'_>, i: usize| at(s.field(i).downcast::<Nat>().map_err(Trap)?);
     Ok(match i.view() {
         SourceInfoView::None => Info::None,
-        SourceInfoView::Original(x) => Info::Orig { lead: sub(x.leading(), 1)?, pos: at(x.pos())?, trail: sub(x.trailing(), 2)?, end: at(x.end_pos())? },
+        SourceInfoView::Original(x) => Info::Orig { lead: at(x.leading().start_pos())?, pos: at(x.pos())?, trail: at(x.trailing().stop_pos())?, end: at(x.end_pos())? },
         SourceInfoView::Synthetic(x) => Info::Synth { pos: synth_pos_of_lean(x.pos().raw())?, end: synth_pos_of_lean(x.end_pos().raw())?, canonical: x.canonical() != 0 },
     })
 }
@@ -261,7 +255,7 @@ pub fn to_lean<C: Core>(h: &mut MetaHost<C>, s: &Stx) -> O {
         Node::Ident(n, pre) => {
             let val = lean_name(h, *n);
             let raw = match s.1 {
-                Info::Orig { pos, end, .. } => super::parser::substring(h.source, pos, end),
+                Info::Orig { pos, end, .. } => super::parser::substring(h.source.borrow(), pos, end).into_raw(),
                 _ => ident_raw(h, *n),
             };
             let pres = pre

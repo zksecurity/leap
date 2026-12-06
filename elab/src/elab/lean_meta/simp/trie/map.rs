@@ -1,11 +1,9 @@
 //! The simp trie root's `PersistentHashMap.alterAux` specialization.
+#![deny(unsafe_code)]
 use super::*;
 use lean_rt::views::{PhmEntry, PhmEntryMut, PhmEntryView, PhmNode, PhmNodeMut, PhmNodeView, MetaSimpEntryMut, MetaSimpEntryView, SimpOriginView, SimpOriginMut};
 use crate::elab::lean_meta::phm::{self, Keys};
 use std::convert::Infallible;
-
-const INSTANCE_ALTER: &str = "Lean.PersistentHashMap.alterAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.addInstanceEntry.spec_0.spec_1";
-const ALTER: &str = "Lean.PersistentHashMap.alterAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.SimpTheorems.addSimpTheorem.spec_0.spec_1";
 
 type Entry<K, V> = PhmEntry<K, V, PhmNode<K, V>>;
 
@@ -86,6 +84,15 @@ impl MapKey for OriginKey {
     }
 }
 
+/// Whether a simp set's `lemmaNames` holds `origin`, as `PHashSet.contains` finds it.
+pub(in crate::elab::lean_meta) fn origin_in(names: Ref<lean::PersistentHashMap<lean::SimpOrigin, Any>>, origin: Ref<lean::SimpOrigin>) -> bool {
+    phm::phm_find(names, OriginKey::hash_key(origin), |k| Ok::<_, Infallible>(OriginKey::eq_key(k, origin)))
+        .unwrap_or_else(|never| match never {}).is_some()
+}
+
+/// Whether two discrimination keys are equal, as the root map compares them.
+pub(in crate::elab::lean_meta) fn same_key(a: Ref<lean::DiscrKey>, b: Ref<lean::DiscrKey>) -> bool { DiscrKeyKey::eq_key(a, b) }
+
 /// The borrowed trie at a discrimination key in a persistent root map.
 pub(in crate::elab::lean_meta) fn find_typed<'a, T>(root: Ref<'a, lean::DiscrTree<T>>, key: Ref<lean::DiscrKey>) -> Option<Ref<'a, DiscrTrie<T>>> {
     phm::phm_find(root, DiscrKeyKey::hash_key(key), |other| Ok::<_, Infallible>(DiscrKeyKey::eq_key(key, other)))
@@ -112,6 +119,18 @@ fn unary<K, V>(node: Ref<PhmNode<K, V>>) -> Option<(Ref<K>, Ref<V>)> {
     }
 }
 
+/// The subtree under a value's first key with the value inserted, into `child`, the one there before if any: a [`lazy`]
+/// subtree with the value appended where the trie defers, else built as Lean's `insertAux` and `createNodes` do.
+fn grow<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>, value: Ref<V::Lean>, child: Option<Obj<DiscrTrie<V::Lean>>>) -> R<Obj<DiscrTrie<V::Lean>>> {
+    if V::LAZY && V::defers(rt, child.as_ref().map(|c| c.borrow())) {
+        return V::defer(rt, child, keys, value);
+    }
+    match child {
+        Some(child) => insert::<C, V>(rt, keys, value, 1, child),
+        None => Ok(create::<C, V>(rt, keys, value, 1)),
+    }
+}
+
 /// The callback's trie update. A collision hit moves its key to the end, as Lean's `alterAux` does.
 fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>, value: Ref<V::Lean>, node: Obj<lean::DiscrTree<V::Lean>>, hash: u64, depth: u64, key: Ref<lean::DiscrKey>) -> R<Obj<lean::DiscrTree<V::Lean>>> {
     if let PhmNodeView::Collision(c) = node.borrow().view() {
@@ -122,22 +141,23 @@ fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>,
             let (ks, old_key) = ks.remove(j);
             let (vs, child) = vs.remove(j);
             drop(old_key);
-            let child = insert::<C, V>(rt, keys, value, 1, child)?;
+            let child = grow::<C, V>(rt, keys, value, Some(child))?;
             c.set_ks(ks.push(key.to_owned()));
             c.set_vs(vs.push(child));
             return Ok(c.into_obj());
         }
-        return Ok(phm::phm_insert(&mut DiscrKeyKey, node, hash, depth, key.to_owned(), create::<C, V>(rt, keys, value, 1))
+        let child = grow::<C, V>(rt, keys, value, None)?;
+        return Ok(phm::phm_insert(&mut DiscrKeyKey, node, hash, depth, key.to_owned(), child)
             .unwrap_or_else(|never| match never {}));
     }
     let PhmNodeMut::Entries(n) = node.into_mut() else { unreachable!("entries") };
     let j = (hash & 31) as usize;
     n.try_update_es(|entries| entries.try_update(j, |entry| Ok(match entry.into_mut() {
-        PhmEntryMut::Null => Obj::<Entry<lean::DiscrKey, DiscrTrie<V::Lean>>>::entry(key.to_owned(), create::<C, V>(rt, keys, value, 1)),
+        PhmEntryMut::Null => Obj::<Entry<lean::DiscrKey, DiscrTrie<V::Lean>>>::entry(key.to_owned(), grow::<C, V>(rt, keys, value, None)?),
         PhmEntryMut::Entry(e) => {
             let PhmEntryView::Entry(old) = e.get().view() else { unreachable!("an entry") };
             if DiscrKeyKey::eq_key(key, old.key()) {
-                let mut e = e.try_update_val(|child| insert::<C, V>(rt, keys, value, 1, child))?;
+                let mut e = e.try_update_val(|child| grow::<C, V>(rt, keys, value, Some(child)))?;
                 e.set_key(key.to_owned());
                 e.into_obj()
             } else {
@@ -145,7 +165,7 @@ fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>,
                 drop(e);
                 Obj::<Entry<lean::DiscrKey, DiscrTrie<V::Lean>>>::ref_(Obj::<PhmNode<lean::DiscrKey, DiscrTrie<V::Lean>>>::collision(
                     Obj::array_of([old_key, key.to_owned()].into_iter()),
-                    Obj::array_of([child, create::<C, V>(rt, keys, value, 1)].into_iter())))
+                    Obj::array_of([child, grow::<C, V>(rt, keys, value, None)?].into_iter())))
             }
         }
         PhmEntryMut::Ref(r) => {
@@ -158,29 +178,29 @@ fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>,
 }
 
 macro_rules! alter_prim {
-    ($name:ident, $value:ty, $marker:ty) => {
+    ($name:ident, $value:ty, $marker:ty, $sig:ident) => {
         lean_rt::prim! {
             /// `PersistentHashMap.alterAux`, specialized to this trie value type.
-            fn $name[C: Core](rt: H<C>, keys: Ref<Array<lean::DiscrKey>>, value: Obj<$value>, node: Obj<lean::DiscrTree<$value>>, hash: usize, depth: usize, key: Obj<lean::DiscrKey>) -> Obj<lean::DiscrTree<$value>> {
+            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (keys, value, node, hash, depth, key) -> Obj<lean::DiscrTree<$value>> {
                 alter::<C, $marker>(rt, keys, value.borrow(), node, hash as u64, depth as u64, key.borrow())
             }
         }
     };
 }
-alter_prim!(alter_theorem, lean::MetaSimpTheorem, SimpTheorem);
-alter_prim!(alter_simproc, lean::MetaSimpSimprocEntry, Simproc);
-alter_prim!(alter_instance, lean::MetaInstanceEntry, InstanceEntry);
+alter_prim!(alter_theorem, lean::MetaSimpTheorem, SimpTheorem, DiscrTreeAlterSimpTheorem);
+alter_prim!(alter_simproc, lean::MetaSimpSimprocEntry, Simproc, DiscrTreeAlterSimproc);
+alter_prim!(alter_instance, lean::MetaInstanceEntry, InstanceEntry, DiscrTreeAlterInstance);
 
 lean_rt::prim! {
     /// Register the simproc name, clear its erasure, and update its trie.
-    fn add_simproc[C: Core](rt: H<C>, state: Obj<lean::MetaSimpSimprocs>, keys: Obj<Array<lean::DiscrKey>>, name: Obj<lean::Name>, post: u8, proc: Obj) -> Obj<lean::MetaSimpSimprocs> {
+    fn add_simproc[C: Core](rt: H<C>) for lean_rt::overrides::SimpSimprocsAddCore => (state, keys, name, post, proc) -> Obj<lean::MetaSimpSimprocs> {
         let mut state = state.into_mut();
         let hash = NameKey::hash_key(name.borrow());
         state.update_simproc_names(|names| phm::phm_insert(&mut NameKey, names, hash, 1, name.clone(), Obj::scalar(0))
             .unwrap_or_else(|never| match never {}));
         state.update_erased(|erased| phm::phm_erase(&mut NameKey, erased, hash, name.borrow())
             .unwrap_or_else(|never| match never {}));
-        let olean = Obj::<lean::MetaSimpSimprocOLeanEntry>::new(name, post != 0, keys);
+        let olean = Obj::<lean::MetaSimpSimprocOLeanEntry>::new(name, post, keys);
         let entry = Obj::<lean::MetaSimpSimprocEntry>::new(olean, proc);
         let keys = entry.borrow().to_simproc_o_lean_entry().keys();
         let add = |root| if let Some(key) = keys.get(0) {
@@ -189,7 +209,7 @@ lean_rt::prim! {
             eprintln!("PANIC: invalid key sequence");
             Ok(empty())
         };
-        let state = if post != 0 { state.try_update_post(add)? } else { state.try_update_pre(add)? };
+        let state = if post { state.try_update_post(add)? } else { state.try_update_pre(add)? };
         Ok(state.into_obj())
     }
 }
@@ -227,14 +247,14 @@ fn add_theorem_in<C: Core>(rt: &mut Rt<H<C>>, mut state: Obj<lean::MetaSimpTheor
 
 lean_rt::prim! {
     /// Erase a converse theorem, update its trie, and register its origin.
-    fn add_theorem[C: Core](rt: H<C>, state: Obj<lean::MetaSimpTheorems>, theorem: Obj<lean::MetaSimpTheorem>) -> Obj<lean::MetaSimpTheorems> {
+    fn add_theorem[C: Core](rt: H<C>) for lean_rt::overrides::SimpTheoremsAddSimpTheorem => (state, theorem) -> Obj<lean::MetaSimpTheorems> {
         add_theorem_in(rt, state, theorem)
     }
 }
 
 lean_rt::prim! {
     /// Update the theorem trie, unfold set, or equation-name map.
-    fn add_entry[C: Core](rt: H<C>, state: Obj<lean::MetaSimpTheorems>, entry: Obj<lean::MetaSimpEntry>) -> Obj<lean::MetaSimpTheorems> {
+    fn add_entry[C: Core](rt: H<C>) for lean_rt::overrides::SimpTheoremsAddSimpEntry => (state, entry) -> Obj<lean::MetaSimpTheorems> {
         match entry.into_mut() {
             MetaSimpEntryMut::Thm(e) => {
                 let MetaSimpEntryView::Thm(thm) = e.get().view() else { unreachable!("a theorem entry") };
@@ -268,7 +288,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     /// Insert the instance in the trie and register and unerase a global name.
-    fn add_instance[C: Core](rt: H<C>, state: Obj<lean::MetaInstances>, entry: Obj<lean::MetaInstanceEntry>) -> Obj<lean::MetaInstances> {
+    fn add_instance[C: Core](rt: H<C>) for lean_rt::overrides::AddInstanceEntry => (state, entry) -> Obj<lean::MetaInstances> {
         let state = state.into_mut();
         let keys = entry.borrow().keys();
         let mut state = state.try_update_discr_tree(|root| if let Some(key) = keys.get(0) {
@@ -289,14 +309,15 @@ lean_rt::prim! {
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed("Lean.Meta.addInstanceEntry", add_instance::<C>());
-    rt.over_typed("Lean.Meta.Simp.Simprocs.addCore", add_simproc::<C>());
-    rt.over_typed(INSTANCE_ALTER, alter_instance::<C>());
-    rt.over_typed(ALTER, alter_theorem::<C>());
-    rt.over_typed("Lean.PersistentHashMap.alterAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.Simp.Simprocs.addCore.spec_0.spec_1", alter_simproc::<C>());
-    rt.over_typed("Lean.Meta.SimpTheorems.addSimpTheorem", add_theorem::<C>());
-    rt.over_typed("Lean.Meta.SimpTheorems.addSimpEntry", add_entry::<C>());
+    rt.over_sig(add_instance::<C>());
+    rt.over_sig(add_simproc::<C>());
+    rt.over_sig(alter_instance::<C>());
+    rt.over_sig(alter_theorem::<C>());
+    rt.over_sig(alter_simproc::<C>());
+    rt.over_sig(add_theorem::<C>());
+    rt.over_sig(add_entry::<C>());
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests;

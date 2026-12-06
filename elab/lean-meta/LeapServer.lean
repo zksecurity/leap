@@ -31,6 +31,15 @@ initialize availableImportsRef : IO.Ref (Option ImportCompletion.AvailableImport
 initialize declCompletionMetaRef :
     IO.Ref (Std.HashMap Name (CompletionItemKind × Array CompletionItemTag)) ← IO.mkRef {}
 
+initialize phaseClockRef : IO.Ref Nat ← IO.mkRef 0
+
+/-- `LEAP_LOG_STARTUP`: the wall time since the previous phase on stderr. -/
+def phase (label : String) : IO Unit := do
+  if (← IO.getEnv "LEAP_LOG_STARTUP").isSome then
+    let now ← IO.monoMsNow
+    let last ← phaseClockRef.swap now
+    IO.eprintln s!"lsp phase {label}: {now - last} ms"
+
 @[extern "leap_completion_match_id"]
 opaque matchIdDecls (namespaces : @& Array (Name × Array Name)) (id : @& Name) (danglingDot : Bool) :
     BaseIO (Array (Name × Name))
@@ -499,17 +508,20 @@ private def fastIdCompletion
       let (kind, tags) ← cachedDeclMeta declName c
       pushItem (mkResolvableItem uri pos cPos label.toString
         (id? := some (.const declName)) (kind? := some kind) (tags? := some tags))
+    phase "completion: local context"
     -- 1. Local declarations in the current file (`map₂` is small, ranked ahead of imported matches).
     env.constants.map₂.forM fun declName c => do
       if Lean.Meta.allowCompletion env declName then
         if let some label ← bestLabelLocal? namespaces declName id danglingDot then
           addDeclItem label declName c
+    phase "completion: local declarations"
     -- 2. Imported declarations via native Rust index (skips `getEligibleHeaderDecls` full-env scan + whnf).
     let matched ← matchIdDecls namespaces id danglingDot
     for (declName, label) in matched do
       if let some c := env.find? declName then
         if Lean.Meta.allowCompletion env declName then
           addDeclItem label declName c
+    phase "completion: imported declarations"
     -- 3. Explicitly opened declarations and aliases.
     let matchAlias (ns alias : Name) : Bool :=
       if ns.isPrefixOf alias then
@@ -544,6 +556,7 @@ private def fastIdCompletion
           if let some c := env.find? declName then
             if Lean.Meta.allowCompletion env declName then
               addDeclItem (.mkSimple alias.getString!) declName c
+    phase "completion: aliases"
     -- 4. Keywords.
     if !danglingDot then
       if let .str .anonymous s := id then
@@ -551,12 +564,14 @@ private def fastIdCompletion
         for keyword in keywords.findPrefix s do
           pushItem (mkResolvableItem uri pos cPos keyword
             (kind? := some .keyword) (detail? := some "keyword"))
+    phase "completion: keywords"
     -- 5. Namespaces.
     for ns in env.getNamespaces do
       unless ns.isInternal || env.contains ns do
         if let some bestLabel ← bestLabelLocal? namespaces ns id danglingDot then
           pushItem (mkResolvableItem uri pos cPos bestLabel.toString
             (kind? := some .module) (detail? := some "namespace"))
+    phase "completion: namespaces"
     itemsRef.get
 
 private def fastDotCompletion
@@ -693,12 +708,17 @@ def handleCompletion (doc : EditableDocument) (initParams : InitializeParams) (p
     else
       let text := doc.meta.text
       let pos := text.lspPosToUtf8Pos p.position
+      phase "completion: start"
       let cmdData? := (FileWorker.findCompletionCmdDataAtPos doc pos).get
+      phase "completion: command data"
       let val : ResolvableCompletionList ← match cmdData? with
         | none => pure { items := #[], isIncomplete := true }
         | some (cmdStx, infoTree) =>
           findCompletionFast? doc.meta.uri p.position text pos cmdStx infoTree initParams.capabilities
-      return "{\"ok\":" ++ val.compressFast ++ "}"
+      phase "completion: collected"
+      let out := "{\"ok\":" ++ val.compressFast ++ "}"
+      phase "completion: compressed"
+      return out
 
 def handleCompletionItemResolve (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := CompletionItem) paramsJson with

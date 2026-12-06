@@ -125,7 +125,7 @@ impl<C: Core> Elab<C> {
         let cs: Vec<Name> = self.resolve_global_logged(self.scope.ns, id)?.into_iter().filter(|(_, fs)| fs.is_empty()).map(|(n, _)| n).collect();
         match cs[..] {
             [n] => Ok(n),
-            [] => Err(Ex::Error(self.unknown_constant(id))),
+            [] => Err(Ex::error(self.unknown_constant(id))),
             _ => err(format!("ambiguous identifier '{}'", self.m.st_ref().names.display(id))),
         }
     }
@@ -225,7 +225,7 @@ impl<C: Core> Elab<C> {
     }
 
     pub(super) fn induct(&self, n: Name) -> R<Induct> {
-        let c = self.m.find(n).ok_or_else(|| Ex::Error(format!("unknown constant {}", self.m.st_ref().names.display(n)).into()))?;
+        let c = self.m.find(n).ok_or_else(|| Ex::error(format!("unknown constant {}", self.m.st_ref().names.display(n))))?;
         let crate::env::Kind::Induct { nparams, nindices, ctors, .. } = &c.kind else { return err("not an inductive type") };
         Ok(Induct { name: n, lparams: c.lparams.clone(), ty: c.ty, nparams: *nparams as usize, nindices: *nindices as usize, ctors: ctors.clone() })
     }
@@ -283,21 +283,36 @@ impl<C: Core> Elab<C> {
         if defs.len() == 1 { defs.pop().expect("a definition") } else { self.ds_mutual(defs) }
     }
 
-    /// `mkInstName`: the name `mkInstanceName` gives the instance `class (@T a₁ … aₙ)` with the arguments implicit.
+    /// `mkInstName`: the instance's binders `{a₁} … {aₙ}` (fresh names, `mkInductArgNames`) and type `class (@T a₁ …
+    /// aₙ)` as syntax, named by `mkBaseNameWithSuffix'`.
     pub(super) fn derived_inst_name(&mut self, class: &str, t: &Induct) -> R<Name> {
+        let args = self.induct_arg_names(t)?;
+        let binders: Vec<Syntax> = args.iter().map(|a| self.ds_implicit_binder(a.clone())).collect();
+        let head = self.ds_cident(t.name);
+        let ind_type = self.ds_explicit_app(head, args);
+        let cls = self.m.n(class);
+        let cls = self.ds_cident(cls);
+        let ty = self.ds_app(cls, vec![ind_type]);
+        self.base_name_with_suffix_stx("inst", &binders, &ty)
+    }
+
+    /// `NameGen.mkBaseNameWithSuffix' pre binders type`: the binders (auto-bound implicits allowed) and the type
+    /// elaborated, without error recovery, and named by `mkBaseNameWithSuffix`, or a fresh `pre` when that fails; made
+    /// unused in the current namespace. Unlike the `instance` command's `mkInstanceName`, it runs in the caller's
+    /// elaboration: only the local context is left as it was.
+    pub(super) fn base_name_with_suffix_stx(&mut self, pre: &str, binders: &[Syntax], ty: &Syntax) -> R<Name> {
         let lctx = self.m.lctx();
-        let r = (|| {
-            let (xs, _) = self.m.forall_telescope_reducing(t.ty)?;
-            let us: Vec<_> = t.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
-            let head = self.m.st().cnst(t.name, &us);
-            let ty = self.m.st().apps(head, &xs);
-            let cls = self.m.n(class);
-            let body = self.mk_app_class(cls, ty)?;
-            let full = self.m.mk_forall(&xs, body)?;
-            self.base_name_with_suffix("inst", full)
-        })();
+        let name = self.with_auto_bound(|me| me.elab_binders_then(binders, |me, xs| me.without_err_to_sorry(|me| {
+            let t = me.elab_type(ty)?;
+            let t = me.m.mk_forall(&xs, t)?;
+            me.base_name_with_suffix(pre, t)
+        })));
         self.m.set_lctx(lctx);
-        let name = r?;
+        let name = match name {
+            Ok((n, _)) => n,
+            Err(e) if e.is_runtime() => return Err(e),
+            Err(_) => self.macro_scoped(pre),
+        };
         self.unused_base_name(name)
     }
 
@@ -506,7 +521,7 @@ impl<C: Core> Elab<C> {
 
     /// `mkAppM class #[arg]` for a class of one argument: its universe levels those that make `arg` fit.
     pub(super) fn mk_app_class(&mut self, class: Name, arg: Expr) -> R<Expr> {
-        let n = self.m.find(class).map(|c| c.lparams.len()).ok_or_else(|| Ex::Error("unknown class".into()))?;
+        let n = self.m.find(class).map(|c| c.lparams.len()).ok_or_else(|| Ex::error("unknown class"))?;
         let us: Vec<_> = (0..n).map(|_| self.m.new_lmvar()).collect();
         let c = self.m.st().cnst(class, &us);
         let ct = self.m.infer(c)?;
@@ -547,10 +562,9 @@ impl<C: Core> Elab<C> {
 /// what comparing it takes.
 pub(super) struct FieldView {
     pub a: Syntax,
-    pub b: Syntax,
-    /// The field occurs in the constructor's result type (or a type of one that does): the second side's pattern is
-    /// `.(a)`.
-    pub dependent: bool,
+    /// The second side's name; none for a field that occurs in the constructor's result type (or in a type of one
+    /// that does), whose second pattern is `.(a)`.
+    pub b: Option<Syntax>,
     pub prop: bool,
     /// The head constant of its type (`isAppOf`).
     pub head: Option<Name>,
@@ -630,7 +644,7 @@ impl<C: Core> Elab<C> {
 
     /// The fields of constructor `ctor` of `ind`, named for patterns.
     pub(super) fn field_views(&mut self, ind: &Induct, ctor: Name) -> R<Vec<FieldView>> {
-        let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+        let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
         let lctx = self.m.lctx();
         let (xs, ty) = self.m.forall_telescope_reducing(c.ty)?;
         let ty = self.m.st().head_beta(ty);
@@ -649,8 +663,8 @@ impl<C: Core> Elab<C> {
                 }
             }
             let a = self.ds_fresh("a");
-            let b = self.ds_fresh("b");
-            out.push(FieldView { a, b, dependent, prop, head, used_later });
+            let b = (!dependent).then(|| self.ds_fresh("b"));
+            out.push(FieldView { a, b, prop, head, used_later });
         }
         self.m.set_lctx(lctx);
         Ok(out)
@@ -686,7 +700,7 @@ impl<C: Core> Elab<C> {
 
     /// The `ReflBEq` and `LawfulBEq` handlers' checks: neither derives for a mutual or nested inductive type.
     pub(super) fn plain_inductive(&mut self, ind: &Induct, what: &str) -> R<()> {
-        let c = self.m.find(ind.name).cloned().ok_or_else(|| Ex::Error("unknown type".into()))?;
+        let c = self.m.find(ind.name).cloned().ok_or_else(|| Ex::error("unknown type"))?;
         let crate::env::Kind::Induct { all, nnested, .. } = &c.kind else { return err("not an inductive type") };
         if all.len() > 1 {
             return err(format!("Deriving `{what}` for mutual inductives is not supported"));
@@ -839,7 +853,7 @@ impl<C: Core> Elab<C> {
         let ind = ind.clone();
         let mut alts = Vec::new();
         for &ctor in &ind.ctors.clone() {
-            let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+            let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
             let lctx = self.m.lctx();
             let (xs, ty) = self.m.forall_telescope_reducing(c.ty)?;
             let ty = self.m.st().head_beta(ty);
@@ -1053,11 +1067,12 @@ impl<C: Core> Elab<C> {
                     let mut todo = Vec::new();
                     for f in &fields {
                         p1.push(f.a.clone());
-                        if f.dependent {
-                            p2.push(self.ds_inaccessible(f.a.clone()));
-                        } else {
-                            p2.push(f.b.clone());
-                            todo.push((f.a.clone(), f.b.clone(), ctx.aux_of(f.head), f.prop));
+                        match &f.b {
+                            None => p2.push(self.ds_inaccessible(f.a.clone())),
+                            Some(b) => {
+                                p2.push(b.clone());
+                                todo.push((f.a.clone(), b.clone(), ctx.aux_of(f.head), f.prop));
+                            }
                         }
                     }
                     let c = Syntax::ident(c1);
@@ -1097,7 +1112,7 @@ impl<C: Core> Elab<C> {
         self.mk_cases_on_same_ctor(cases, ind)?;
         let mut alts = Vec::new();
         for &ctor in &ind.ctors {
-            let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+            let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
             let lctx = self.m.lctx();
             let (xs, ty) = self.m.forall_telescope_reducing(c.ty)?;
             let ty = self.m.st().head_beta(ty);
@@ -1175,7 +1190,7 @@ impl<C: Core> Elab<C> {
         self.mk_cases_on_same_ctor(cases, ind)?;
         let mut alts = Vec::new();
         for &ctor in &ind.ctors {
-            let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+            let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
             let lctx = self.m.lctx();
             let (xs, ty) = self.m.forall_telescope_reducing(c.ty)?;
             let ty = self.m.st().head_beta(ty);
@@ -1388,7 +1403,7 @@ impl<C: Core> Elab<C> {
         };
         let format = |me: &mut Self, f: &str| -> Syntax { me.ds_q(&format!("Format.{f}"), &[&format!("Std.Format.{f}")]) };
         let body = if let Some(field_names) = self.structure_fields(t) {
-            let ctor = self.m.find(ind.ctors[0]).cloned().ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+            let ctor = self.m.find(ind.ctors[0]).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
             let lctx = self.m.lctx();
             let (xs, _) = self.m.forall_telescope_reducing(ctor.ty)?;
             if xs.len() != ind.nparams + field_names.len() {
@@ -1432,7 +1447,7 @@ impl<C: Core> Elab<C> {
         } else {
             let mut alts = Vec::new();
             for &ctor in &ind.ctors.clone() {
-                let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+                let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
                 let lctx = self.m.lctx();
                 let (xs, _) = self.m.forall_telescope_reducing(c.ty)?;
                 let mut pats: Vec<Syntax> = (0..ind.nindices).map(|_| self.ds_hole()).collect();
@@ -1506,7 +1521,7 @@ impl<C: Core> Elab<C> {
             let h = self.header("Hashable", 1, ind)?;
             let mut alts = Vec::new();
             for (idx, &ctor) in ind.ctors.iter().enumerate() {
-                let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+                let c = self.m.find(ctor).cloned().ok_or_else(|| Ex::error("unknown constructor"))?;
                 let lctx = self.m.lctx();
                 let (xs, _) = self.m.forall_telescope_reducing(c.ty)?;
                 let mut pats: Vec<Syntax> = (0..ind.nindices).map(|_| self.ds_hole()).collect();

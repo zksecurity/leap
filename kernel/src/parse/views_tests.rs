@@ -87,7 +87,7 @@ fn modules_outside_each_others_closure_declare_the_same_name() {
     let (n, copy) = two_simp_lemmas(&mut b);
     assert_eq!(b.input.env.names()[copy as usize].as_ref(), "forall_const._simp_2._leap_copy.#1");
     assert_eq!(b.input.display_name(copy), n);
-    assert_eq!(b.input.views.declaration_rows.len(), 0);
+    assert_eq!(b.input.views.owners.declaration_rows_count(), 0);
     for (slot, name) in [(1, n), (2, copy)] {
         assert_eq!(b.input.declaration_identity(name), Some(DeclarationIdentity {
             module: ModuleIdentity::Local(slot),
@@ -213,7 +213,7 @@ fn rollback_forgets_base_module_classification() {
     b.input.rollback(checkpoint).unwrap();
 
     assert_eq!(b.input.views.base, 0);
-    assert!(!b.input.views.owner.contains_key(&p));
+    assert!(!b.input.views.owners.contains_key(p));
     module(&mut b.input, 0, &[], |_| Ok(())).unwrap();
     let error = b.input.base_owner(p, 0).unwrap_err();
     assert!(error.to_string().contains("is not a base module"));
@@ -539,7 +539,7 @@ fn a_copied_native_package_reduces_to_its_own_constructors() {
     use crate::declaration::Safety;
     let mut input = Input::new(NonZeroUsize::MIN);
     module(&mut input, 0, &[], bool_type).unwrap();
-    let reference = include_str!("../nat_reference/v4.35.0.ndjson");
+    let reference = include_str!("../../tests/nat-init-4.35.0.ndjson");
     let renamed = reference.replace(r#"{"in":493,"str":{"pre":0,"str":"Bool"}}"#, concat!(
         r#"{"in":900001,"str":{"pre":0,"str":"Bool"}}"#, "\n",
         r#"{"in":900002,"str":{"pre":900001,"str":"_leap_copy"}}"#, "\n",
@@ -585,9 +585,59 @@ fn a_copied_native_package_reduces_to_its_own_constructors() {
     assert!(result.is_ok(), "{result:?}");
     // The package's `Nat.beq` is not native: its results would be module 0's constructors.
     let beq = input.env.name_map()["Nat.beq"];
-    assert!(!crate::native::authorized(&input.t, &input.env, &crate::synthetic::Context::LIVE, beq));
+    assert!(!crate::native::verdict(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, beq));
 }
 
+
+/// A module whose view installs `Nat.add` and the names under it as copies, `Nat.add._leap_copy.#1`: `Nat.mul`'s
+/// schemas find the copy as its addition, so `Nat.mul` computes natively and a huge product checks by `rfl`.
+#[test]
+fn an_operation_over_a_copied_helper_is_native() {
+    let mut input = Input::new(NonZeroUsize::MIN);
+    let reference = include_str!("../../tests/nat-init-4.35.0.ndjson");
+    let renamed = reference.replace(r#"{"in":209,"str":{"pre":71,"str":"add"}}"#, concat!(
+        r#"{"in":900001,"str":{"pre":71,"str":"add"}}"#, "\n",
+        r#"{"in":900002,"str":{"pre":900001,"str":"_leap_copy"}}"#, "\n",
+        r#"{"in":209,"num":{"i":1,"pre":900002}}"#));
+    assert_ne!(renamed, reference);
+    let (names, rest): (Vec<&str>, Vec<&str>) = renamed.lines().skip(1).partition(|l| l.starts_with(r#"{"in":"#));
+    let header = renamed.lines().next().unwrap();
+    let [names, rest] = [names, rest].map(|ls| std::iter::once(header).chain(ls).map(|l| format!("{l}\n")).collect::<String>());
+    let result = module(&mut input, 0, &[], |input| {
+        input.read(names.as_bytes(), None)?;
+        let all = input.env.name_keys().len() as Name;
+        for n in 0..all {
+            if has_copy_component(&input.env, n) {
+                let original = uncopied(&mut input.env, n);
+                input.views.minted.insert(n, original);
+            }
+        }
+        input.read(rest.as_bytes(), None)?;
+        let add = input.env.name_map()["Nat.add"];
+        assert!(!input.env.decls().contains_key(&add));
+        let [nat, mul, eq, refl] = ["Nat", "Nat.mul", "Eq", "Eq.refl"].map(|s| input.env.name_map()[s]);
+        let one = input.t.succ(0);
+        let natt = input.t.constant(nat, &[]);
+        let [big, product] = [num_bigint::BigUint::from(1u32) << 40usize, num_bigint::BigUint::from(1u32) << 80usize]
+            .map(|k| input.t.node(Node::Nat(std::sync::Arc::new(k))));
+        let mulf = input.t.constant(mul, &[]);
+        let lhs = input.t.apps(mulf, &[big, big]);
+        let eqf = input.t.constant(eq, &[one]);
+        let ty = input.t.apps(eqf, &[natt, lhs, product]);
+        let reflf = input.t.constant(refl, &[one]);
+        let value = input.t.apps(reflf, &[natt, product]);
+        let x = input.env.name("x");
+        input.declare(Declaration::Theorem { signature: Signature { name: x, params: vec![], ty }, value })?;
+        input.flush()
+    });
+    assert!(result.is_ok(), "{result:?}");
+    let copy = input.env.name_map()["Nat.add._leap_copy.#1"];
+    assert!(crate::native::verdict(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, copy));
+    for op in ["Nat.mul", "Nat.pow", "Nat.shiftLeft", "Nat.land"] {
+        let n = input.env.name_map()[op];
+        assert!(crate::native::verdict(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, n), "{op}");
+    }
+}
 
 /// After a failed check, the module registry and the checking stores change only through a rollback.
 #[test]
@@ -788,17 +838,16 @@ fn propext_is_not_validated_against_a_views_copies() {
     assert_eq!(result.map_err(|e| e.to_string()), Err("propext: unknown constant Iff".into()));
 }
 
-/// The pinned arithmetic package as a base, its `PProd.rec` owned by base module 0 of two. A module importing base
-/// module 0 proves `Nat.pow 2 2^20 = 2^2^20` by `Eq.refl` through the native shortcut. A module importing base module
-/// 1 does not see the whole package, so it unfolds the power and runs out of heartbeats, also when its check gets
-/// the store the first module's check left; in the other order the first module still succeeds.
+/// The arithmetic definitions as a base, their `PProd.rec` owned by base module 0 of two. A module importing either
+/// base module proves `Nat.pow 2 2^20 = 2^2^20` by `Eq.refl` through the native shortcut, in either order: `Nat.pow`'s
+/// schemas hold of the installed definitions, which a check unfolds whatever its view names.
 #[test]
-fn a_native_result_does_not_reach_a_view_without_its_package() {
+fn a_native_result_does_not_depend_on_what_the_view_names() {
     use std::sync::atomic::AtomicBool;
     static NEVER: AtomicBool = AtomicBool::new(false);
     for order in [[2, 3], [3, 2]] {
         let mut input = Input::new(NonZeroUsize::MIN);
-        input.read(include_str!("../nat_reference/v4.35.0.ndjson").as_bytes(), None).unwrap();
+        input.read(include_str!("../../tests/nat-init-4.35.0.ndjson").as_bytes(), None).unwrap();
         input.base_modules(&[("Base0".into(), vec![]), ("Base1".into(), vec![])]).unwrap();
         let rec = input.env.name_map()["PProd.rec"];
         input.base_owner(rec, 0).unwrap();
@@ -822,8 +871,7 @@ fn a_native_result_does_not_reach_a_view_without_its_package() {
             });
             results.push((m, result.is_ok()));
         }
-        assert_eq!(results.iter().find(|r| r.0 == 2).unwrap().1, true, "{order:?}");
-        assert_eq!(results.iter().find(|r| r.0 == 3).unwrap().1, false, "{order:?}");
+        assert_eq!(results, order.map(|m| (m, true)), "{order:?}");
     }
 }
 
@@ -1218,4 +1266,266 @@ fn spelling_context_generations_do_not_wrap() {
     b.input.generations = u64::MAX;
     b.input.context_reset = true;
     b.input.context();
+}
+
+/// Jobs that reach the builtin `Nat` only through their spelling context, built past the installation walk with
+/// `context` as their own: `two_probe : Nat := 2`, and `succ_probe : Eq.{1} Nat (Nat.succ 3) 4 := Eq.refl.{1} Nat 4`,
+/// which holds only by the literal's `Nat.succ` reduction. Build them before any checkpoint a later rollback rewinds.
+fn builtin_nat_jobs(input: &mut Input) -> impl Fn(&Arc<crate::synthetic::Context>) -> [crate::parse::Job; 2] + use<> {
+    let names = |input: &Input, s: &str| input.env.name_map()[s];
+    let (nat, succ, eq, refl) = (names(input, "Nat"), names(input, "Nat.succ"), names(input, "Eq"), names(input, "Eq.refl"));
+    let natt = input.t.constant(nat, &[]);
+    let [two, three, four] = [2u32, 3, 4].map(|k| input.t.node(Node::Nat(Arc::new(k.into()))));
+    let succf = input.t.constant(succ, &[]);
+    let lhs = input.t.app(succf, three);
+    let one = input.t.succ(0);
+    let eqf = input.t.constant(eq, &[one]);
+    let ty = input.t.apps(eqf, &[natt, lhs, four]);
+    let reflf = input.t.constant(refl, &[one]);
+    let proof = input.t.apps(reflf, &[natt, four]);
+    let decls = [("two_probe", natt, two), ("succ_probe", ty, proof)].map(|(text, ty, value)| {
+        let name = input.env.name(text);
+        let kind = crate::env::Kind::Definition { value, hints: crate::env::Hints::Abbrev };
+        (Arc::new(crate::env::Decl { name, params: vec![], ty, kind, unsafe_: false, partial: false, identity: None }), value)
+    });
+    move |context| {
+        decls.clone().map(|(decl, value)| crate::parse::Job {
+            decl, value: Some(value), theorem: false, limits: crate::limits::Limits::declaring(), context: Arc::clone(context),
+        })
+    }
+}
+
+/// The spelling context of a probe axiom declared in the current view, as its queued check captured it.
+fn probe_context(input: &mut Input, text: &str) -> Arc<crate::synthetic::Context> {
+    let probe = input.env.name(text);
+    let prop = input.t.node(Node::Sort(0));
+    input.declare(Declaration::Axiom { signature: Signature { name: probe, params: vec![], ty: prop }, unsafe_: false }).unwrap();
+    let context = Arc::clone(&queued_job(input, probe, None).context);
+    input.flush().unwrap();
+    context
+}
+
+/// Check the `builtin_nat_jobs` of each context of `cases` (whether its view sees `Nat`'s owner), the seeing views'
+/// first, each job with the store the previous one left: a seeing view's jobs are accepted, a hiding view's are
+/// refused as reading an unknown `Nat`, and its context resolves none of `owned`'s spellings.
+fn check_builtin_nat_jobs(
+    mut input: Input, jobs: impl Fn(&Arc<crate::synthetic::Context>) -> [crate::parse::Job; 2],
+    mut cases: Vec<(Arc<crate::synthetic::Context>, bool)>, owned: &[&str],
+) {
+    cases.sort_by_key(|(_, sees)| !sees);
+    let nat = input.env.name_map()["Nat"];
+    input.t.freeze();
+    let (env, env_lease) = input.env.snapshot_for_checking();
+    let (base, lease) = input.t.fork_leased();
+    let mut store = crate::nbe::Store::default();
+    for (i, (context, sees)) in cases.iter().enumerate() {
+        for text in owned {
+            assert_eq!(context.get(text).is_some(), *sees, "case {i}: {text}");
+        }
+        for job in jobs(context) {
+            let (_, warm, r) = crate::parse::check_job(base.fork(), &env, store, &job);
+            store = warm;
+            let expected = if *sees { Ok(()) } else { Err(env.unknown_constant(nat).to_string()) };
+            assert_eq!(r.map_err(|e| e.to_string()), expected, "case {i}: {}", env.names()[job.decl.name as usize]);
+        }
+    }
+    drop(base);
+    input.t.retire(lease);
+    drop(env);
+    input.env.retire_snapshot(env_lease);
+}
+
+/// Native module views entered with `begin_module_artifact` over a prelude module: a view that does not import it
+/// resolves no spelling to the prelude's declarations, so a numeral and the literal `Nat.succ` reduction are refused,
+/// whatever context was cached before: one resolved outside any view, one from an earlier view that imports the
+/// prelude, and one from a rolled-back importing view whose ordinal the hiding view takes over.
+#[test]
+fn a_module_artifact_view_without_the_builtins_owner_resolves_none_of_its_spellings() {
+    use crate::parse::artifact::{Import, Module, Provenance};
+    const TOOLCHAIN: crate::parse::artifact::Digest = [17; 32];
+    let mut input = Input::new(NonZeroUsize::MIN);
+    let prelude = Module { index: 1, name: "Prelude", toolchain: TOOLCHAIN, imports: &[], partial_axioms: &[] };
+    input.name_native_module(1, "Prelude").unwrap();
+    let cp = input.begin_module_artifact(&prelude).unwrap();
+    input.read_trusted_fragment(include_bytes!("../../tests/reserved/prelude.ndjson")).unwrap();
+    let section = input.commit_module_artifact(cp, &prelude, Provenance::StockBootstrap).unwrap();
+    let imports = [Import { module: 1, hash: section.hash }];
+    let owned: Vec<&str> = crate::synthetic::SPELLINGS.iter().copied().filter(|s| input.env.name_map().contains_key(*s)).collect();
+    assert!(owned.contains(&"Nat") && owned.contains(&"Eq"));
+    let jobs = builtin_nat_jobs(&mut input);
+    let mut cases = Vec::new();
+    let nat = input.env.name_map()["Nat"];
+    assert_eq!(input.context().get("Nat"), Some(nat));
+    let mut enter = |input: &mut Input, index: u32, sees: bool, commit: bool| {
+        let name = format!("Module{index}");
+        input.name_native_module(index, &name).unwrap();
+        let module = Module { index, name: &name, toolchain: TOOLCHAIN, imports: if sees { &imports } else { &[] }, partial_axioms: &[] };
+        let cp = input.begin_module_artifact(&module).unwrap();
+        cases.push((probe_context(input, &format!("probe{index}")), sees));
+        if commit {
+            input.commit_module_artifact(cp, &module, Provenance::Source).unwrap();
+        } else {
+            input.rollback_module_artifact(cp).unwrap();
+        }
+    };
+    enter(&mut input, 3, false, false);
+    enter(&mut input, 2, true, true);
+    enter(&mut input, 6, false, true);
+    let ordinal = input.views.closures.len();
+    enter(&mut input, 4, true, false);
+    assert_eq!(input.views.closures.len(), ordinal);
+    enter(&mut input, 5, false, false);
+    check_builtin_nat_jobs(input, jobs, cases, &owned);
+}
+
+/// An import root's view (`enter_root_view`) whose imports omit the base module owning `Nat`, `Nat.zero`,
+/// `Nat.succ`, `Iff` and `Eq` resolves none of them, though the input's context resolved them before the view was
+/// entered; a root importing that base module resolves them.
+#[test]
+fn a_root_view_without_the_builtins_owner_resolves_none_of_its_spellings() {
+    let owned = ["Nat", "Nat.zero", "Nat.succ", "Iff", "Eq"];
+    for (imports, sees) in [(&[1][..], false), (&[0, 1][..], true)] {
+        let mut root = prelude_owned_by_base_module_zero().into_root();
+        let jobs = builtin_nat_jobs(&mut root);
+        let nat = root.env.name_map()["Nat"];
+        assert_eq!(root.context().get("Nat"), Some(nat));
+        root.checkpoint().unwrap();
+        root.enter_root_view(10, "_leap_import_root_1", imports, &[]).unwrap();
+        let context = probe_context(&mut root, "probe");
+        check_builtin_nat_jobs(root, jobs, vec![(context, sees)], &owned);
+    }
+}
+
+/// `And : Prop → Prop → Prop` with `And.intro : ∀ a b, a → b → And a b`, declared in the current view.
+fn and_type(input: &mut Input) -> Result<Name> {
+    let display = input.env.name("And");
+    let intro = input.env.str_name(display, "intro");
+    let and = input.declaration_name(display);
+    let intro = input.declaration_name(intro);
+    let prop = input.t.node(Node::Sort(0));
+    let pp = input.t.node(Node::Pi(prop, prop));
+    let ty = input.t.node(Node::Pi(prop, pp));
+    let former = input.t.constant(and, &[]);
+    let (a, b) = (input.t.node(Node::Bound(3)), input.t.node(Node::Bound(2)));
+    let result = input.t.apps(former, &[a, b]);
+    let b1 = input.t.node(Node::Bound(1));
+    let hb = input.t.node(Node::Pi(b1, result));
+    let ha = input.t.node(Node::Pi(b1, hb));
+    let over_b = input.t.node(Node::Pi(prop, ha));
+    let ctor = input.t.node(Node::Pi(prop, over_b));
+    input.declare(Declaration::Inductive(InductiveBlock {
+        params: 2,
+        types: vec![Inductive {
+            signature: Signature { name: and, params: vec![], ty },
+            indices: 0,
+            constructors: vec![Constructor { signature: Signature { name: intro, params: vec![], ty: ctor }, fields: 2, unsafe_: false }],
+            unsafe_: false,
+        }],
+    }))?;
+    input.flush()?;
+    Ok(and)
+}
+
+/// An inductive type checked in a module whose view does not import an installed `And` is checked under the view's
+/// spellings: `And` is no engine-known name of its stages, though the environment names it, and the store of
+/// inductive checks carries the view's engine-known names. A block that declares `And` itself sees its own
+/// provisional row in its later stages.
+#[test]
+fn an_inductive_check_resolves_spellings_in_its_view() {
+    let mut input = prelude_owned_by_base_module_zero();
+    let mut and = 0;
+    module(&mut input, 2, &[0], |input| {
+        and = and_type(input)?;
+        assert_eq!(input.checks.verdict_known().and, Some(and), "a block sees its own provisional row");
+        Ok(())
+    })
+    .unwrap();
+    module(&mut input, 3, &[0], |input| {
+        assert_eq!(crate::nbe::Known::new(&input.env, &crate::synthetic::Context::LIVE).and, Some(and));
+        let t = input.env.name("T");
+        let mk = input.env.str_name(t, "mk");
+        let prop = input.t.node(Node::Sort(0));
+        let former = input.t.constant(t, &[]);
+        input.declare(Declaration::Inductive(InductiveBlock {
+            params: 0,
+            types: vec![Inductive {
+                signature: Signature { name: t, params: vec![], ty: prop },
+                indices: 0,
+                constructors: vec![Constructor { signature: Signature { name: mk, params: vec![], ty: former }, fields: 0, unsafe_: false }],
+                unsafe_: false,
+            }],
+        }))?;
+        input.flush()?;
+        let context = input.context();
+        assert_eq!(context.known().and, None);
+        assert_eq!(input.checks.verdict_known(), context.known());
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A block that declares `Nat` with a numeral in a constructor type is refused before any of its rows is installed:
+/// whether a literal's expansion mentions the block is decided by the spelling of the block's names, not by what a
+/// context resolves the literal's support names to, which before the block's install is nothing.
+#[test]
+fn a_numeral_in_the_block_declaring_nat_is_an_inductive_occurrence() {
+    let mut input = Input::new(NonZeroUsize::MIN);
+    let prop = input.t.node(Node::Sort(0));
+    let one = input.t.succ(0);
+    let type_ = input.t.node(Node::Sort(one));
+    let b0 = input.t.node(Node::Bound(0));
+    let pred = input.t.node(Node::Pi(b0, prop));
+    let f_ty = input.t.node(Node::Pi(type_, pred));
+    let f = axiom(&mut input, "F", f_ty);
+    let nat = input.env.name("Nat");
+    let [zero, succ, bad] = ["zero", "succ", "bad"].map(|c| input.env.str_name(nat, c));
+    let nt = input.t.constant(nat, &[]);
+    let st = input.t.node(Node::Pi(nt, nt));
+    let five = input.t.node(Node::Nat(Arc::new(5u32.into())));
+    let premise = input.t.apps(f, &[nt, five]);
+    let bt = input.t.node(Node::Pi(premise, nt));
+    let constructor = |name, ty, fields| Constructor { signature: Signature { name, params: vec![], ty }, fields, unsafe_: false };
+    let result = input.declare(Declaration::Inductive(InductiveBlock {
+        params: 0,
+        types: vec![Inductive {
+            signature: Signature { name: nat, params: vec![], ty: type_ },
+            indices: 0,
+            constructors: vec![constructor(zero, nt, 0), constructor(succ, st, 1), constructor(bad, bt, 1)],
+            unsafe_: false,
+        }],
+    })).and_then(|()| input.flush());
+    assert_eq!(result.map_err(|e| e.to_string()), Err("inductive occurrence in literal expansion".into()));
+}
+
+/// A block that declares `List` after a stand-in `String`, with a string literal in a constructor type, is refused by
+/// the literal check before its inductive checks: a string literal needs the canonical String package, of which the
+/// block's `List`, not yet installed, would be part.
+#[test]
+fn a_string_literal_in_the_block_declaring_list_is_refused() {
+    let mut input = Input::new(NonZeroUsize::MIN);
+    let prop = input.t.node(Node::Sort(0));
+    let one = input.t.succ(0);
+    let type_ = input.t.node(Node::Sort(one));
+    let string = axiom(&mut input, "String", type_);
+    let b0 = input.t.node(Node::Bound(0));
+    let pred = input.t.node(Node::Pi(b0, prop));
+    let f_ty = input.t.node(Node::Pi(type_, pred));
+    let f = axiom(&mut input, "F", f_ty);
+    let list = input.env.name("List");
+    let [nil, lit] = ["nil", "lit"].map(|c| input.env.str_name(list, c));
+    let lt = input.t.constant(list, &[]);
+    let text = input.t.node(Node::Str(Arc::new("s".to_string())));
+    let premise = input.t.apps(f, &[string, text]);
+    let with_literal = input.t.node(Node::Pi(premise, lt));
+    let constructor = |name, ty, fields| Constructor { signature: Signature { name, params: vec![], ty }, fields, unsafe_: false };
+    let result = input.declare(Declaration::Inductive(InductiveBlock {
+        params: 0,
+        types: vec![Inductive {
+            signature: Signature { name: list, params: vec![], ty: type_ },
+            indices: 0,
+            constructors: vec![constructor(nil, lt, 0), constructor(lit, with_literal, 1)],
+            unsafe_: false,
+        }],
+    })).and_then(|()| input.flush());
+    assert_eq!(result.map_err(|e| e.to_string()), Err("missing literal support: String.ofList".into()));
 }

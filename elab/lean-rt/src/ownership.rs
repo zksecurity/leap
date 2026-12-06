@@ -467,7 +467,7 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
             }
         }
         let fun = &self.fns[f as usize];
-        let name = crate::name::name_string(fun.name);
+        let name = fun.name.to_string();
         if !matches!(fun.kind, crate::interp::Kind::Ir) || fun.host || exempt(&name) || !fun.head.as_ref().is_some_and(|h| !h.is_extern()) {
             return;
         }
@@ -485,7 +485,7 @@ impl<H: crate::interp::Host> crate::interp::Rt<H> {
         }
         let own = self.fns[f as usize].head.as_ref().unwrap().params.clone();
         let params = |g: u32| self.fns[g as usize].head.as_ref().map(|h| h.params.clone());
-        let callee = |g: u32| crate::name::name_string(self.fns[g as usize].name);
+        let callee = |g: u32| self.fns[g as usize].name.to_string();
         let r = check(&code, &own, &params, &callee);
         if let Err(e) = r {
             eprintln!("ownership: {name}: {e}");

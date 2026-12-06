@@ -26,6 +26,8 @@ enum Event {
     Client(io::Result<Option<Message>>),
     WorkerMsg { uri: String, generation: u64, msg: Message },
     WorkerEof { uri: String, generation: u64 },
+    /// The whole workspace's modules, resolved in the background after the first worker's setup.
+    WorkspaceModules(Vec<crate::lsp::refs::WorkspaceModuleInfo>),
 }
 
 struct WorkerHandle {
@@ -133,6 +135,8 @@ struct Watchdog {
     init_params_json: String,
     workspace_dir: String,
     lake_mode: bool,
+    /// Whether the whole workspace's modules are being, or were, resolved for the reference index.
+    workspace_modules_requested: bool,
 }
 
 impl Watchdog {
@@ -810,6 +814,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
         init_params_json,
         workspace_dir,
         lake_mode,
+        workspace_modules_requested: false,
     };
 
     let mut shutdown_requested = false;
@@ -881,6 +886,21 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                             &setup.workspace_modules,
                         );
                         wd.import_data.update(&setup.uri, setup.import_closure);
+                        // A worker resolves only its file's closure; the reference index learns the rest of the
+                        // workspace once, off the open's path.
+                        if !wd.workspace_modules_requested
+                            && let Some(file) = crate::lsp::protocol::uri_to_path(&setup.uri)
+                        {
+                            wd.workspace_modules_requested = true;
+                            let (tx, dir, lake_mode) = (wd.tx.clone(), std::path::PathBuf::from(&wd.workspace_dir), wd.lake_mode);
+                            thread::spawn(move || {
+                                let modules = crate::cli::lsp_workspace_modules(&file, &dir, lake_mode);
+                                // The workspace's plan was parsed whole to list its modules; the watchdog then mostly
+                                // waits, so its freed pages go back now.
+                                crate::elab::return_freed_memory();
+                                let _ = tx.send(Event::WorkspaceModules(modules));
+                            });
+                        }
                     }
                     continue;
                 }
@@ -921,6 +941,9 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     wd.close_all_workers();
                     return 1;
                 }
+            }
+            Event::WorkspaceModules(modules) => {
+                wd.refs.add_workspace_modules(&modules);
             }
             Event::WorkerEof { uri, generation } => {
                 if let Some(w) = wd.workers.get_mut(&uri).filter(|w| w.generation == generation && !w.crashed) {

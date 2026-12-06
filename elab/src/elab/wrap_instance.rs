@@ -110,7 +110,8 @@ impl<C: Core> Elab<C> {
                             is_eta = false;
                             continue;
                         }
-                        Ok(_) | Err(Ex::Stuck) => self.m.restore(saved),
+                        Ok(_) => self.m.restore(saved),
+                        Err(ex) if ex.is_stuck() => self.m.restore(saved),
                         Err(e) => return Err(e),
                     }
                 }
@@ -141,7 +142,8 @@ impl<C: Core> Elab<C> {
                             let proj = self.mk_projection(existing, field)?;
                             if self.m.with_transparency(T::Default, |m| m.is_def_eq(proj, arg))? { Some(proj) } else { None }
                         }
-                        Ok(None) | Err(Ex::Stuck) => None,
+                        Ok(None) => None,
+                        Err(ex) if ex.is_stuck() => None,
                         Err(e) => return Err(e),
                     };
                     match reused {
@@ -237,7 +239,7 @@ impl<C: Core> Elab<C> {
         let nonempty = self.m.n("Nonempty");
         let cls = self.m.st().cnst(nonempty, &[u]);
         let cls = self.m.st().app(cls, c.ty);
-        let inst = self.m.synth_instance(cls)?.ok_or_else(|| crate::meta::Ex::Error("unsafe: failed to synthesize Nonempty".into()))?;
+        let inst = self.m.synth_instance(cls)?.ok_or_else(|| crate::meta::Ex::error("unsafe: failed to synthesize Nonempty"))?;
         let of_nonempty = self.m.n("Classical.ofNonempty");
         let f = self.m.st().cnst(of_nonempty, &[u]);
         let value = self.m.st().apps(f, &[c.ty, inst]);
@@ -390,7 +392,7 @@ impl<C: Core> Elab<C> {
                 MsgData::Text(format!("AppBuilder for `mkProjection`, {reason}")),
                 MsgData::Indent(s), MsgData::Text("\nhas type".into()), MsgData::Indent(t),
             ];
-            Ex::Error(el.message_from_parts(parts))
+            Ex::error(el.message_from_parts(parts))
         };
         let Some((info, us)) = structure else {
             return Err(projection_error(self, "structure expected".into()));

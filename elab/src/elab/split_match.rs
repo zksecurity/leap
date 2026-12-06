@@ -39,7 +39,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn split_internal_error(&mut self, msg: MsgData) -> Ex {
-        Ex::Error(self.msg(crate::md![msg, MsgData::note(
+        Ex::error(self.msg(crate::md![msg, MsgData::note(
             "This error typically occurs when the `split` tactic's internal functions have been used in a new metaprogram"
         )]))
     }
@@ -117,7 +117,7 @@ impl<C: Core> Elab<C> {
             Some(p) => us[p as usize] = elim_univ,
             None => {
                 if elim_univ != crate::level::LevelStore::ZERO {
-                    return Err(Ex::Error(self.msg(crate::md![
+                    return Err(Ex::error(self.msg(crate::md![
                         "`split` tactic failed to split a match-expression: The splitter auxiliary theorem `",
                         MsgData::ConstName(eqns.splitter), "` can only eliminate into `Prop`",
                     ])).into());

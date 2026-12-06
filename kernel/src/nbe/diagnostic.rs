@@ -47,7 +47,7 @@ struct DiagnosticState {
 }
 
 /// Value handles and their immutable binder context, independent of unwind depth.
-pub struct PendingDiagnostic {
+pub(crate) struct PendingDiagnostic {
     pub(super) kind: DiagnosticKind,
     state: DiagnosticState,
     binders: Vec<(DiagnosticState, V, Option<Expr>)>,
@@ -337,6 +337,11 @@ pub(super) fn verdict<T>(engine: &mut Engine<'_>, result: Result<T>) -> crate::c
     match result {
         Ok(value) => Ok(value),
         Err(failure) => {
+            // A check stopped for a missing native verdict runs again from the start (`check::check_declaration`,
+            // `Input::query`), which drops this error unread: it gets no diagnostic.
+            if engine.wanted().is_some() {
+                return Err(Error::Unsupported("stopped for a native verdict".into()));
+            }
             let mut error = exception(engine, failure);
             if let Some(lctx) = error.local_context_mut() {
                 lctx.locals = engine.diagnostic_context().locals;

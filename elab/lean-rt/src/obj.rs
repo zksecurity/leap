@@ -213,7 +213,7 @@ struct Free {
     /// The unused rest of the current chunk.
     next: *mut u8,
     end: *mut u8,
-    /// Lean's heartbeats: the small objects allocated, as `lean_alloc_small` counts them, and what the host adds.
+    /// Lean's heartbeats: the objects counted by kind ([`count_object`]), and what the host adds.
     beats: u64,
     /// Bytes in the small-object arena and the unused tails of its completed chunks.
     reserved: usize,
@@ -411,7 +411,7 @@ fn release_empty_chunks(f: &mut Free) -> usize {
 
 /// The calling thread's small-object free lists and heartbeat count, for code that allocates inline (native code):
 /// `heads[c]` lists the free cells of `8c` bytes, up to [`SMALL_BYTES`]. Inline allocation pops a cell and counts a
-/// heartbeat, as `alloc_ctor` does, and calls `alloc_ctor` when the list is empty.
+/// heartbeat, as `alloc_ctor` does (a constructor object is counted), and calls `alloc_ctor` when the list is empty.
 pub fn small_lists() -> (*mut *mut u8, *mut u64) {
     FREE.with(|f| unsafe {
         let f = &mut *f.get();
@@ -422,11 +422,20 @@ pub fn small_lists() -> (*mut *mut u8, *mut u64) {
 /// The largest cell size of the small-object free lists.
 pub const SMALL_BYTES: usize = SMALL;
 
+/// One heartbeat for an object of a kind Lean's runtime makes with `lean_alloc_small_object` (constructor objects,
+/// thunks, tasks, promises, references, externals, big numbers), at any size. Closures, arrays, scalar arrays and
+/// strings (`lean_alloc_object`) are not counted.
+#[inline(always)]
+pub fn count_object() {
+    add_heartbeats(1)
+}
+
 /// This thread's heartbeat count (`IO.getNumHeartbeats`).
 pub fn heartbeats() -> u64 {
     FREE.with(|f| unsafe { (*f.get()).beats })
 }
 /// Count `n` more heartbeats: the host's allocations Lean's would make.
+#[inline(always)]
 pub fn add_heartbeats(n: u64) {
     FREE.with(|f| unsafe { (*f.get()).beats += n })
 }
@@ -509,7 +518,6 @@ pub(crate) unsafe fn raw_alloc(sz: usize) -> O {
     let c = (sz + 7) / 8;
     FREE.with(|f| unsafe {
         let f = &mut *f.get();
-        f.beats += 1;
         let h = f.heads[c];
         if !h.is_null() {
             #[cfg(feature = "heap-check")]
@@ -521,12 +529,11 @@ pub(crate) unsafe fn raw_alloc(sz: usize) -> O {
     })
 }
 
-/// Allocate a cache object with the same heartbeat accounting as ordinary object allocation.
+/// Allocate a cache object, counted as ordinary allocation of its kind is.
 unsafe fn permanent_alloc(sz: usize) -> O {
     if sz > SMALL { return unsafe { big_alloc(sz) }; }
     FREE.with(|f| unsafe {
         let f = &mut *f.get();
-        f.beats += 1;
         let p = &mut f.permanent;
         let bytes = align8(sz);
         if p.end as usize - (p.next as usize) < bytes {
@@ -624,10 +631,13 @@ unsafe fn init(o: O, tag: u8, other: u8, cs_sz: u16) {
 /// `lean_alloc_ctor`, with the scalar area zeroed (fields not set read as 0, `false`).
 pub unsafe fn alloc_ctor(tag: u8, num_objs: usize, scalar_sz: usize) -> O {
     let sz = align8(8 + 8 * num_objs + scalar_sz);
+    count_object();
     unsafe { let o = raw_alloc(sz); init_ctor(o, tag, num_objs, sz); o }
 }
 
 /// A persistent constructor for process-lifetime, context-independent caches. Fields consume their values as in `alloc_ctor`.
+/// Not counted: whether a cache already holds an object depends on what the process did before, and the cache is the
+/// runtime's own, not an allocation of the Lean code it serves.
 pub unsafe fn alloc_cached_ctor(tag: u8, num_objs: usize, scalar_sz: usize) -> O {
     let sz = align8(8 + 8 * num_objs + scalar_sz);
     unsafe { let o = permanent_alloc(sz); init_ctor(o, tag, num_objs, sz); (*o).rc = 0; o }
@@ -832,6 +842,7 @@ pub const ESCAPED_CONTEXT: usize = usize::MAX;
 /// A one-field cell: `ST.Ref`, or a thunk or task (value, and for a thunk the closure computing it).
 /// The runtime's allocation appends a native context identity to Lean's cell layout.
 pub unsafe fn alloc_cell(tag: u8, v: O, f: O) -> O {
+    count_object();
     unsafe {
         let o = raw_alloc(32);
         init(o, tag, CELL_CONTEXT_MARK, 32);
@@ -1064,6 +1075,7 @@ pub(crate) unsafe fn publish_thunk_value(o: O, value: O) {
 
 /// An external object: a kind and a payload, both chosen by the host (store handles).
 pub unsafe fn alloc_external(kind: usize, data: usize) -> O {
+    count_object();
     unsafe {
         let o = raw_alloc(24);
         init(o, EXTERNAL, 0, 24);
@@ -1081,6 +1093,7 @@ use crate::native::{EXTERNAL_FIELDS, EXTERNAL_FIELD_COUNT};
 /// An `EXTERNAL_FIELDS` external (`native::EXTERNAL_FIELDS`) of constructor tag `tag`, with no fields known yet.
 pub unsafe fn alloc_external_fields(kind: usize, data: usize, tag: usize) -> O {
     let size = layout::EXTERNAL_FIELDS as usize + 8 * EXTERNAL_FIELD_COUNT;
+    count_object();
     unsafe {
         let o = raw_alloc(size);
         init(o, EXTERNAL, EXTERNAL_FIELDS, size as u16);
@@ -1146,6 +1159,7 @@ pub unsafe fn external_data(o: O) -> usize {
 
 /// A big number (`Nat` beyond `2^63 - 1`, `Int` beyond 32 bits).
 pub fn alloc_mpz(v: BigInt) -> O {
+    count_object();
     unsafe {
         let o = raw_alloc(8 + std::mem::size_of::<BigInt>());
         init(o, MPZ, MPZ_OURS, 0);
@@ -1286,7 +1300,19 @@ impl Obj {
     }
     /// A closure of function `fun` of `arity` parameters, none of them applied.
     pub fn closure(fun: u32, arity: u16) -> Obj {
-        unsafe { Obj::from_raw(alloc_closure(fun as usize, arity, 0)) }
+        Obj::closure_of(fun, arity as usize, Vec::new())
+    }
+    /// The closure of function `f` of `arity` parameters applied to `fixed`, fewer than `arity`, which it takes over.
+    pub fn closure_of(f: u32, arity: usize, fixed: Vec<Obj>) -> Obj {
+        assert!(fixed.len() < arity && arity <= u16::MAX as usize, "a closure holds fewer arguments than its function takes");
+        // SAFETY: a fresh closure of `f` with room for its fixed arguments, which it takes.
+        unsafe {
+            let c = alloc_closure(f as usize, arity as u16, fixed.len() as u16);
+            for (i, a) in fixed.into_iter().enumerate() {
+                *closure_args(c).add(i) = a.into_raw();
+            }
+            Obj::from_raw(c)
+        }
     }
     /// The constructor itself when exclusive, else a copy sharing its fields.
     #[inline]
@@ -1445,6 +1471,14 @@ impl<T> Obj<T> {
     pub unsafe fn cast<U>(self) -> Obj<U> {
         Obj(self.into_raw(), std::marker::PhantomData)
     }
+    /// [`mark_persistent`] this value and everything it reaches.
+    pub fn mark_persistent(&self) {
+        mark_persistent(self.0)
+    }
+    /// Make the counts of the object and of every object it reaches atomic, for references on other threads.
+    pub fn mark_mt(&self) {
+        mark_mt(self.0)
+    }
 }
 
 impl<T> Drop for Obj<T> {
@@ -1498,6 +1532,28 @@ impl<T> Clone for Ref<'_, T> {
 impl<T> Copy for Ref<'_, T> {}
 
 impl<'a> Ref<'a> {
+    /// The kind and word of an external object, `None` for another value.
+    #[inline(always)]
+    pub fn external_word(self) -> Option<(usize, usize)> {
+        // SAFETY: an external object's kind and data words.
+        self.is_external().then(|| unsafe { (external_kind(self.0), external_data(self.0)) })
+    }
+    /// The values an immutable compound holds, in order: a constructor's object fields, an array's elements and a
+    /// closure's held arguments; none for another value.
+    pub fn children(self) -> impl DoubleEndedIterator<Item = Ref<'a>> + ExactSizeIterator {
+        let kind = self.object_kind();
+        let n = match kind {
+            ObjKind::Ctor(_) => self.num_objs(),
+            ObjKind::Array => self.array_size(),
+            ObjKind::Closure => self.closure().map_or(0, |c| c.fixed()),
+            _ => 0,
+        };
+        (0..n).map(move |i| match kind {
+            ObjKind::Ctor(_) => self.field(i),
+            ObjKind::Array => self.array_get(i),
+            _ => self.closure().and_then(|c| c.arg(i)).expect("a closure's held argument"),
+        })
+    }
     /// Borrow `o` for `'a`, during which its owner keeps it.
     #[inline(always)]
     pub unsafe fn from_raw(o: O) -> Ref<'a> {
@@ -2161,6 +2217,7 @@ pub unsafe fn release_fields(o: O) {
 
 /// A copy of a constructor object (fields shared, reference counts incremented).
 pub unsafe fn copy_ctor(o: O) -> O {
+    count_object();
     unsafe {
         let size = (*o).cs_sz;
         let r = raw_alloc(size as usize);
@@ -2358,9 +2415,10 @@ mod tests {
 
     #[cfg(not(feature = "rc-check"))]
     #[test]
-    fn cached_names_preserve_layout_and_heartbeats_while_scratch_chunks_are_reclaimed() {
+    fn cached_names_preserve_layout_uncounted_while_scratch_chunks_are_reclaimed() {
         std::thread::spawn(|| {
-            use crate::name::{mk_cached_name_str, mk_cached_name_num, mk_name_str, mk_name_num, name_eq_raw, name_hash_raw};
+            use crate::name::{mk_cached_name_str, mk_cached_name_num, mk_name_str, mk_name_num, name_hash_raw};
+            use crate::interp::name_of;
             assert_eq!(small_object_reserved(), 0);
             let mut saved = Vec::new();
             for i in 0..8192 {
@@ -2371,12 +2429,11 @@ mod tests {
                 };
                 let start = heartbeats();
                 let cached = mk_cached_name_str(bx(0), &text);
-                let beats = heartbeats() - start;
-                let start = heartbeats();
+                // The runtime's own cache is not counted.
+                assert_eq!(heartbeats() - start, 0);
                 let ordinary = mk_name_str(bx(0), &text);
-                assert_eq!(heartbeats() - start, beats);
                 unsafe {
-                    assert!(name_eq_raw(cached, ordinary));
+                    assert!(crate::name::eq(name_of(cached), name_of(ordinary)));
                     assert_eq!(name_hash_raw(cached), name_hash_raw(ordinary));
                     assert_eq!(ref_count(cached), 0);
                     assert_eq!(ref_count(ctor_get(cached, 1)), 0);
@@ -2386,11 +2443,9 @@ mod tests {
                 dec(ordinary);
                 let start = heartbeats();
                 let cached_num = mk_cached_name_num(cached, i);
-                let beats = heartbeats() - start;
-                let start = heartbeats();
+                assert_eq!(heartbeats() - start, 0);
                 let ordinary_num = mk_name_num(cached, i);
-                assert_eq!(heartbeats() - start, beats);
-                assert!(unsafe { name_eq_raw(cached_num, ordinary_num) });
+                assert!(crate::name::eq(name_of(cached_num), name_of(ordinary_num)));
                 dec(ordinary_num);
                 saved.push(cached_num);
             }
@@ -2777,5 +2832,34 @@ mod tests {
         mark_mt(unmapped);
         unregister_immutable_range(base, 4096);
         assert!(!is_in_immutable_range(base + 0x100));
+    }
+}
+
+impl<'a> Ref<'a> {
+    /// Whether the value is a scalar array of `elem`-byte elements.
+    #[inline(always)]
+    pub fn is_scalar_array_of(self, elem: usize) -> bool {
+        // SAFETY: a heap object's header gives its kind, and a scalar array's its element size.
+        !is_scalar(self.0) && unsafe { tag(self.0) == SCALAR_ARRAY && sarray_elem(self.0) == elem }
+    }
+}
+
+impl<'a> Ref<'a> {
+    /// The value as an array of erased elements, when it is an array.
+    #[inline(always)]
+    pub fn as_array(self) -> Option<Ref<'a, crate::view::Array<Any>>> {
+        (self.object_kind() == ObjKind::Array).then_some(Ref(self.0, std::marker::PhantomData))
+    }
+}
+
+impl Obj<crate::view::Array<Any>> {
+    /// The array as one of `T`s, each element checked to be one in its outermost object ([`Ref::downcast`]): the whole
+    /// check when `T`'s shape queues nothing (its contents are scalars: `ByteArray`, `Float`).
+    pub fn downcast_elements<T: crate::verified::Shape>(self) -> Result<Obj<crate::view::Array<T>>, String> {
+        for e in self.borrow().iter() {
+            e.downcast::<T>()?;
+        }
+        let o = std::mem::ManuallyDrop::new(self);
+        Ok(Obj(o.0, std::marker::PhantomData))
     }
 }

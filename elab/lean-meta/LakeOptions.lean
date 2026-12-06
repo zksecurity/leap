@@ -6,8 +6,9 @@ import Lake
 
 open Lean Lake
 
-/-- The workspace in the current directory as Lake loads it, with the toolchain installed at `installPath`. -/
-unsafe def loadWorkspaceHere (installPath : String) : IO Workspace := do
+/-- The configuration Lake loads the workspace in the current directory with, with the toolchain installed at
+`installPath`. -/
+unsafe def loadConfigHere (installPath : String) : IO LoadConfig := do
   let sysroot := System.FilePath.mk installPath
   initSearchPath (System.FilePath.mk ((← IO.getEnv "LEAN_SYSROOT").getD installPath))
   enableInitializersExecution
@@ -19,18 +20,29 @@ unsafe def loadWorkspaceHere (installPath : String) : IO Workspace := do
     pure (some install)
   let some lean := lean? | throw <| IO.userError "Lean installation not found"
   let lakeEnv ← (Lake.Env.compute (.ofLean install) lean elan?).toIO IO.userError
-  let wsDir ← IO.currentDir
-  -- Lake can create the manifest during load. Lock the workspace directory so
-  -- concurrent resolvers cannot read that manifest while another writes it.
-  let (ws?, log) ← do
-    let dir ← IO.FS.Handle.mk wsDir .read
-    dir.lock
-    try
-      (Lake.loadWorkspace { lakeEnv, wsDir }).run?
-    finally
-      dir.unlock
-  let some ws := ws? | throw <| IO.userError s!"could not load Lake workspace {wsDir}: {log}"
+  return { lakeEnv, wsDir := ← IO.currentDir }
+
+/-- `x` with the workspace directory `wsDir` locked: Lake writes the manifest while it loads or updates the workspace,
+which concurrent resolvers must not read half written. -/
+def withWorkspaceLock (wsDir : System.FilePath) (x : IO α) : IO α := do
+  let dir ← IO.FS.Handle.mk wsDir .read
+  dir.lock
+  try x finally dir.unlock
+
+/-- The workspace in the current directory as Lake loads it, with the toolchain installed at `installPath`. -/
+unsafe def loadWorkspaceHere (installPath : String) : IO Workspace := do
+  let config ← loadConfigHere installPath
+  let (ws?, log) ← withWorkspaceLock config.wsDir (Lake.loadWorkspace config).run?
+  let some ws := ws? | throw <| IO.userError s!"could not load Lake workspace {config.wsDir}: {log}"
   return ws
+
+/-- `lake update PACKAGE…` in the current directory, with the toolchain installed at `installPath`: Lake's
+`updateManifest`, which resolves the root's dependencies (all, or `packages` and what they require), materializes them,
+writes the manifest and runs the packages' post-update hooks, its log printed as Lake prints it. Exits 1 when it fails. -/
+unsafe def update (installPath : String) (packages : List String) : IO Unit := do
+  let config ← loadConfigHere installPath
+  let toUpdate := packages.foldl (·.insert <| stringToLegalOrSimpleName ·) {}
+  let some _ ← withWorkspaceLock config.wsDir (updateManifest config toUpdate).toBaseIO | IO.Process.exit 1
 
 /-- A module's effective options in the workspace Lake builds it in, each with whether the frontend declares it. -/
 def settingsJ (frontend : OptionDecls) (mod : Lake.Module) : Json :=
@@ -376,8 +388,9 @@ in the file OUT (`natives`);
 `leap-lake-options stock MODULES OUT PREFIX GITHASH`: the modules the file MODULES lists whose `.olean` files are up to
 date for stock Lean of GITHASH, with their paths, in the file OUT (`stock`);
 `leap-lake-options driver KIND OUT PREFIX`: the root package's test or lint driver, in the file OUT (`driver`);
-`leap-lake-options script PACKAGE NAME PREFIX ARG…`: package PACKAGE's script NAME run with the ARGs (`script`). PREFIX is
-the toolchain's installation. -/
+`leap-lake-options script PACKAGE NAME PREFIX ARG…`: package PACKAGE's script NAME run with the ARGs (`script`);
+`leap-lake-options update PREFIX PACKAGE…`: `lake update` of the PACKAGEs, or of all (`update`). PREFIX is the
+toolchain's installation. -/
 unsafe def main : List String → IO Unit
   | ["options", targetList, installPath] => do options (← loadWorkspaceHere installPath) targetList
   | "plan" :: out :: installPath :: keep :: specs => do plan (← loadWorkspaceHere installPath) out keep specs
@@ -386,7 +399,8 @@ unsafe def main : List String → IO Unit
   | ["stock", modules, out, installPath, githash] => do stock (← loadWorkspaceHere installPath) modules out githash
   | ["driver", kind, out, installPath] => do driver (← loadWorkspaceHere installPath) kind out
   | "script" :: pkg :: name :: installPath :: args => do script (← loadWorkspaceHere installPath) pkg name args
+  | "update" :: installPath :: packages => do update installPath packages
   | _ => throw <| IO.userError <|
       "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX`, " ++
-      "`custom-targets TARGETS PREFIX`, `stock MODULES OUT PREFIX GITHASH`, `driver KIND OUT PREFIX` or " ++
-      "`script PACKAGE NAME PREFIX ARG…`"
+      "`custom-targets TARGETS PREFIX`, `stock MODULES OUT PREFIX GITHASH`, `driver KIND OUT PREFIX`, " ++
+      "`script PACKAGE NAME PREFIX ARG…` or `update PREFIX PACKAGE…`"

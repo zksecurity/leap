@@ -726,6 +726,9 @@ impl BlockReader<'_> {
         {
             return Err("kernel bootstrap inductive block does not start with a former".into());
         }
+        if group == Group::Single && matches!(declarations[0].kind, Kind::Quot(_)) {
+            crate::quotient::check_replayed(input, &declarations[0], self.directory.display[start])?;
+        }
         input.count = input
             .count
             .checked_add(if matches!(group, Group::Inductive | Group::BootstrapInductive) { 1 } else { size })

@@ -346,8 +346,8 @@ crate::prim! {
     }
 }
 crate::prim! {
-    pub(crate) fn name_eq_raw(rt, a: Ref, b: Ref) -> bool {
-        Ok(unsafe { crate::name::name_eq_raw(a.raw(), b.raw()) })
+    pub(crate) fn name_eq(rt) for crate::overrides::NameBeq => (a, b) -> bool {
+        Ok(crate::name::eq(a, b))
     }
 }
 crate::prim! {
@@ -496,7 +496,7 @@ crate::prim! {
 crate::prim! {
     /// `Lean.libUVVersionFn`.
     pub(crate) fn libuv_version(rt, _u: Obj) -> Obj {
-        o(mk_nat_u64(unsafe { super::uv::ffi::uv_version() } as u64))
+        o(mk_nat_u64(super::uv::ffi::version() as u64))
     }
 }
 crate::prim! {

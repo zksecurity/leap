@@ -7,12 +7,16 @@ count, set or read heartbeats, and charge instructions to a thread's totals:
 
   charge        an engine step's charge (`self.charge(N)`, `charge_recomputed(e)`)
   add           `add_heartbeats(N)`, the runtime's counter raised by N
-  beats         `beats += N` in the runtime's allocator (a heartbeat per small allocation)
+  beats         `beats += N` in the runtime (a heartbeat per object of a counted kind)
   native        the inline allocation's heartbeat in emitted native code (a fingerprint of its emitter's lines)
   set           `set_heartbeats(N)`
   read          `heartbeats()`
   const         a `*HEARTBEATS*` constant and its value
   instructions  `charged_tools(...)` and the kernel worker's `charge()`, which charge instructions to a thread's totals
+  unit          a native work unit, one item on a path (`units::unit(Path::X)`)
+  blocks        a bulk primitive's units, its input's bytes on a path (`units::blocks(Path::X, n)`)
+  restore       units set back to a saved count (`units::restore(saved)`: import work, which no command counts)
+  raw           an increment of the units' own counters (`.set(` in elab/src/units.rs, the only code that can write them)
 
 as FILE, FUNCTION, KIND, ARGUMENT (the call's argument text, whitespace collapsed) and COUNT (sites alike in that
 function), tab-separated, after `#` lines: the header and one `# reason:` line per change of the table, each naming
@@ -42,11 +46,16 @@ CALLS = [
     ('set', re.compile(r'\bset_heartbeats\s*\(')),
     ('read', re.compile(r'\bheartbeats\s*\(')),
     ('instructions', re.compile(r'\bcharged_tools\s*\(')),
+    ('unit', re.compile(r'\bunits::unit\s*\(')),
+    ('blocks', re.compile(r'\bunits::blocks\s*\(')),
+    ('restore', re.compile(r'\bunits::restore\s*\(')),
 ]
+UNITS = 'elab/src/units.rs'
+RAW = re.compile(r'\.set\s*\(')
 BEATS = re.compile(r'\bbeats\s*\+=\s*([^;})\n]+)')
 CONST = re.compile(r'\bconst\s+(\w*HEARTBEATS\w*)\s*:[^=]+=\s*([^;]+);')
 TOKENS = re.compile(r'\bfn\s+(\w+)|#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{|[{};()\[\]]')
-MENTIONS = re.compile(r'heartbeat|HEARTBEAT|beats|BEATS|charge')
+MENTIONS = re.compile(r'heartbeat|HEARTBEAT|beats|BEATS|charge|units::|UNITS')
 KERNEL_WORKER = 'elab/src/kernel/worker.rs'
 EMITTER = 'elab/lean-native/src/emit.rs'
 
@@ -126,6 +135,11 @@ def sites(f, text):
             if kind == 'charge' and name == 'charge_recomputed':
                 arg = f'charge_recomputed({arg})'
             out.append((fn, k, arg))
+    if f == UNITS:
+        for m in RAW.finditer(c):
+            fn = where(m.start())
+            if fn is not None:
+                out.append((fn, 'raw', argument(c, m.end() - 1)))
     for m in BEATS.finditer(c):
         fn = where(m.start())
         if fn is not None:

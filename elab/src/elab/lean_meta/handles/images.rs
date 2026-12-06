@@ -1,4 +1,5 @@
 //! Membership in immutable object images, with the last image and unmapped gap cached independently.
+#![forbid(unsafe_code)]
 
 #[derive(Default)]
 pub(super) struct ImageRanges {

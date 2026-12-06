@@ -1,11 +1,13 @@
 //! Discrimination-tree root reduction, with Lean's normalization and unfolding callbacks.
+#![forbid(unsafe_code)]
 use super::MetaHost;
-use super::metam::{MetaArgs, MetaFn, With};
+use super::metam::{MetaArgs, meta_call};
+use lean_rt::calls;
 use crate::core::Core;
 use lean_rt::interp::{R, Rt};
 use lean_rt::obj::{Any, Obj, Ref};
-use lean_rt::typed::{Erased, Fun};
-use lean_rt::view::{Array, IoResult, Opt, Prod, StRef};
+use lean_rt::typed::Erased;
+use lean_rt::view::{Array, IoResult, Prod, StRef};
 use lean_rt::views::{self as lean, DiscrKeyView, ExprView};
 
 type H<C> = MetaHost<C>;
@@ -14,56 +16,6 @@ type MatchResult = Prod<lean::DiscrKey, Array<Any>>;
 type Trie = lean::DiscrTrie<Any>;
 
 mod keys;
-
-/// Lean functions used by discrimination-tree reduction and key construction.
-#[derive(Clone, Copy)]
-pub(super) struct Functions {
-    whnf: MetaFn<(Obj<lean::Expr>,), lean::Expr>,
-    unfold: MetaFn<(Obj<lean::Expr>, u8), Opt<lean::Expr>>,
-    key_args: MetaFn<(Obj<lean::Expr>, u8, u8), KeyResult>,
-    eta: Fun<(Obj<lean::Expr>,), Obj<Opt<lean::Expr>>>,
-    reduce: MetaFn<(Obj<lean::Expr>, u8), lean::Expr>,
-    numeral: Fun<(Obj<lean::Expr>,), Obj<Opt<lean::Literal>>>,
-    matcher: Fun<(Obj<Any>, Ref<'static, lean::Expr>), Obj<Opt<lean::MatcherInfo>>>,
-    recursor: Fun<(Obj<Any>, Obj<lean::Name>), u8>,
-    read_only: MetaFn<(Obj<lean::MVarId>,), lean_rt::view::Bool>,
-}
-
-impl Functions {
-    pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Self {
-        fn typed<C: Core, A: lean_rt::typed::Args, T: lean_rt::typed::Param>(
-            rt: &mut Rt<H<C>>,
-            name: &str,
-        ) -> Fun<A, T> {
-            let id = super::fun(rt, name);
-            rt.typed_fn(id)
-        }
-        Self {
-            whnf: typed(rt, "Lean.Meta.whnfCore"),
-            unfold: typed(rt, "Lean.Meta.unfoldDefinition?"),
-            key_args: typed(
-                rt,
-                "_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getKeyArgs",
-            ),
-            eta: typed(rt, "Lean.Expr.etaExpandedStrict?"),
-            reduce: typed(rt, "Lean.Meta.DiscrTree.reduceDT"),
-            numeral: typed(
-                rt,
-                "_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.toNatLit?",
-            ),
-            matcher: typed(rt, "Lean.Meta.isMatcherAppCore?"),
-            recursor: typed(rt, "Lean.isRecCore"),
-            read_only: typed(rt, "Lean.MVarId.isReadOnlyOrSyntheticOpaque"),
-        }
-    }
-}
-
-fn fns<C: Core>(rt: &Rt<H<C>>) -> Functions {
-    rt.host
-        .fns
-        .discr
-        .expect("discrimination-tree functions are initialized")
-}
 
 fn key_lt(a: Ref<lean::DiscrKey>, b: Ref<lean::DiscrKey>) -> bool {
     super::simp::trie::key_lt_typed(a, b)
@@ -87,7 +39,6 @@ fn match_loop_in<'a, C: Core>(
         todo.borrow().iter().map(Ref::to_owned).collect::<Vec<_>>(),
         node,
     )];
-    let key_args = fns(rt).key_args;
     while let Some((mut todo, node)) = work.pop() {
         if todo.is_empty() {
             result = result.extend_from(node.vs());
@@ -98,7 +49,7 @@ fn match_loop_in<'a, C: Core>(
             continue;
         }
         let e = todo.pop().unwrap();
-        let reduced = rt.call_fn(key_args, (e, 1, 0).meta(m))?;
+        let reduced = meta_call!(rt, calls::get_key_args, m, e, true, false)?;
         let Some(pair) = reduced.borrow().ok() else {
             return Ok(reduced.rethrow());
         };
@@ -132,10 +83,7 @@ fn match_loop_in<'a, C: Core>(
 
 lean_rt::prim! {
     /// `getMatchLoop (todo) (c) (result)` in `MetaM`.
-    fn match_loop[C: Core](rt: H<C>, _a: Erased, todo: Obj<Array<lean::Expr>>, node: Obj<Trie>, result: Obj<Array<Any>>,
-        ctx: Ref<lean::MetaContext>, state: Ref<StRef<lean::MetaState>>,
-        core_ctx: Ref<lean::CoreContext>, core_state: Ref<StRef<lean::CoreState>>, _w: Erased
-    ) -> Obj<IoResult<Array<Any>>> {
+    fn match_loop[C: Core](rt: H<C>) for lean_rt::overrides::DiscrTreeGetMatchLoop => (_a, todo, node, result, ctx, state, core_ctx, core_state, _w) -> Obj<IoResult<Array<Any>>> {
         match_loop_in(rt, todo, node.borrow(), result, MetaArgs { ctx, state, core_ctx, core_state })
     }
 }
@@ -149,9 +97,7 @@ fn match_core_in<C: Core>(
     let ctx = if m.ctx.keyed_config().config().transparency() == 2 {
         m.ctx.to_owned()
     } else {
-        let f: Fun<(u8, Obj<lean::MetaConfigWithKey>), Obj<lean::MetaConfigWithKey>> =
-            rt.typed_fn(rt.host.fns.config_set_transparency);
-        let keyed = rt.call_fn(f, (2, m.ctx.keyed_config().to_owned()))?;
+        let keyed = calls::config_set_transparency(rt, 2, m.ctx.keyed_config().to_owned())?;
         let mut ctx = m.ctx.to_owned().into_mut();
         ctx.set_keyed_config(keyed);
         ctx.into_obj()
@@ -163,16 +109,17 @@ fn match_core_in<C: Core>(
     let mut result = Obj::<Array<Any>>::empty_with_capacity(8);
     let star = Obj::<lean::DiscrKey>::star();
     if let Some(node) = root_find(root, star.borrow()) {
+        let node = super::simp::trie::lazy::resolved_any(rt, node)?;
         result = result.extend_from(node.vs());
     }
-    let f = fns(rt).key_args;
-    let reduced = rt.call_fn(f, (e, 1, 1).meta(m))?;
+    let reduced = meta_call!(rt, calls::get_key_args, m, e, true, true)?;
     let Some(pair) = reduced.borrow().ok() else {
         return Ok(reduced.rethrow());
     };
     let (key, extra) = (pair.fst(), pair.snd());
     if !matches!(key.view(), DiscrKeyView::Star) {
         if let Some(node) = root_find(root, key) {
+            let node = super::simp::trie::lazy::resolved_any(rt, node)?;
             let matched = match_loop_in(rt, extra.to_owned(), node, result, m)?;
             let Some(values) = matched.borrow().ok() else {
                 return Ok(matched.rethrow());
@@ -188,10 +135,7 @@ fn match_core_in<C: Core>(
 
 lean_rt::prim! {
     /// `getMatchCore (d) (e)` in `MetaM`.
-    fn match_core[C: Core](rt: H<C>, _a: Erased, root: Ref<lean::DiscrTree<Any>>, e: Obj<lean::Expr>,
-        ctx: Ref<lean::MetaContext>, state: Ref<StRef<lean::MetaState>>,
-        core_ctx: Ref<lean::CoreContext>, core_state: Ref<StRef<lean::CoreState>>, _w: Erased
-    ) -> Obj<IoResult<MatchResult>> {
+    fn match_core[C: Core](rt: H<C>) for lean_rt::overrides::DiscrTreeGetMatchCore => (_a, root, e, ctx, state, core_ctx, core_state, _w) -> Obj<IoResult<MatchResult>> {
         match_core_in(rt, root, e, MetaArgs { ctx, state, core_ctx, core_state })
     }
 }
@@ -201,15 +145,14 @@ fn reduce_step_in<C: Core>(
     mut e: Obj<lean::Expr>,
     m: MetaArgs<'_>,
 ) -> R<Obj<IoResult<lean::Expr>>> {
-    let Functions { whnf, unfold, .. } = fns(rt);
     loop {
-        let normalized = rt.call_fn(whnf, (e,).meta(m))?;
+        let normalized = meta_call!(rt, calls::whnf_core, m, e)?;
         let Some(value) = normalized.borrow().ok() else {
             return Ok(normalized.rethrow());
         };
         e = value.to_owned();
         drop(normalized);
-        let unfolded = rt.call_fn(unfold, (e.clone(), 0).meta(m))?;
+        let unfolded = meta_call!(rt, calls::unfold_definition, m, e.clone(), false)?;
         let Some(option) = unfolded.borrow().ok() else {
             return Ok(unfolded.rethrow());
         };
@@ -239,7 +182,6 @@ fn reduce_root_in<C: Core>(
     mut e: Obj<lean::Expr>,
     m: MetaArgs<'_>,
 ) -> R<Obj<IoResult<lean::Expr>>> {
-    let eta = fns(rt).eta;
     loop {
         let reduced = reduce_step_in(rt, e, m)?;
         let Some(value) = reduced.borrow().ok() else {
@@ -248,7 +190,7 @@ fn reduce_root_in<C: Core>(
         if !matches!(value.view(rt)?, ExprView::Lam(_)) {
             return Ok(reduced);
         }
-        let expanded = rt.call_fn(eta, (value.to_owned(),))?;
+        let expanded = calls::eta_expanded_strict(rt, value.to_owned())?;
         let Some(next) = expanded.borrow().get() else {
             return Ok(reduced);
         };
@@ -261,17 +203,14 @@ fn reduce_nested_in<C: Core>(
     mut e: Obj<lean::Expr>,
     m: MetaArgs<'_>,
 ) -> R<Obj<IoResult<lean::Expr>>> {
-    let Functions {
-        whnf, unfold, eta, ..
-    } = fns(rt);
     loop {
-        let normalized = rt.call_fn(whnf, (e,).meta(m))?;
+        let normalized = meta_call!(rt, calls::whnf_core, m, e)?;
         let Some(value) = normalized.borrow().ok() else {
             return Ok(normalized.rethrow());
         };
         e = value.to_owned();
         drop(normalized);
-        let unfolded = rt.call_fn(unfold, (e.clone(), 0).meta(m))?;
+        let unfolded = meta_call!(rt, calls::unfold_definition, m, e.clone(), false)?;
         let Some(option) = unfolded.borrow().ok() else {
             return Ok(unfolded.rethrow());
         };
@@ -279,7 +218,7 @@ fn reduce_nested_in<C: Core>(
             e = next.to_owned();
             continue;
         }
-        let expanded = rt.call_fn(eta, (e.clone(),))?;
+        let expanded = calls::eta_expanded_strict(rt, e.clone())?;
         let Some(next) = expanded.borrow().get() else {
             return Ok(Obj::<IoResult<lean::Expr>>::ok(e));
         };
@@ -288,47 +227,32 @@ fn reduce_nested_in<C: Core>(
 }
 
 macro_rules! reduce_prim {
-    ($name:ident, $body:ident) => {
+    ($name:ident, $body:ident, $sig:ident) => {
         lean_rt::prim! {
-            fn $name[C: Core](rt: H<C>, e: Obj<lean::Expr>, ctx: Ref<lean::MetaContext>, state: Ref<StRef<lean::MetaState>>,
-                core_ctx: Ref<lean::CoreContext>, core_state: Ref<StRef<lean::CoreState>>, _w: Erased
-            ) -> Obj<IoResult<lean::Expr>> {
+            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (e, ctx, state, core_ctx, core_state, _w) -> Obj<IoResult<lean::Expr>> {
                 $body(rt, e, MetaArgs { ctx, state, core_ctx, core_state })
             }
         }
     };
 }
-reduce_prim!(reduce_step, reduce_step_in);
-reduce_prim!(reduce_root, reduce_root_in);
-reduce_prim!(reduce_nested, reduce_nested_in);
+reduce_prim!(reduce_step, reduce_step_in, DiscrTreeReduceUntilBadKeyStep);
+reduce_prim!(reduce_root, reduce_root_in, DiscrTreeReduceUntilBadKey);
+reduce_prim!(reduce_nested, reduce_nested_in, DiscrTreeReduce);
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed(
-        "_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getMatchCore",
-        match_core::<C>(),
-    );
-    rt.over_typed("Lean.Meta.DiscrTree.reduce", reduce_nested::<C>());
-    rt.over_typed(
-        "_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getKeyArgs",
-        keys::key_args::<C>(),
-    );
-    rt.over_typed(
-        "_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.reduceUntilBadKey",
-        reduce_root::<C>(),
-    );
-    rt.over_typed(
-        "_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.reduceUntilBadKey.step",
-        reduce_step::<C>(),
-    );
-    rt.over_typed(
-        "_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getMatchLoop",
-        match_loop::<C>(),
-    );
+    rt.over_sig(match_core::<C>());
+    rt.over_sig(reduce_nested::<C>());
+    rt.over_sig(keys::key_args::<C>());
+    rt.over_sig(reduce_root::<C>());
+    rt.over_sig(reduce_step::<C>());
+    rt.over_sig(match_loop::<C>());
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::metam::testing::{core_context, core_state, meta_state};
+    use super::super::metam::{MetaFn, With};
+    use lean_rt::typed::Fun;
     use super::super::terms::testing::lean_and_host;
     use super::*;
 
@@ -383,8 +307,8 @@ mod tests {
                     let native = native.borrow().ok().expect("native reduction of the term").to_owned();
                     assert!(super::super::terms::eq(rt, stock.borrow(), native.borrow(), false).unwrap());
                 }
-                let f = fns(rt).key_args;
-                let id = f.id();
+                let id = super::super::fun(rt, "_private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getKeyArgs");
+                let f: MetaFn<(Obj<lean::Expr>, u8, u8), KeyResult> = rt.typed_fn(id);
                 for is_match in [0, 1] { for root in [0, 1] {
                     let (stock, native) = lean_and_host(rt, f, &[id], ((*e).clone(), is_match, root).meta(m)).unwrap();
                     let (stock, native) = (stock.borrow().ok().expect("Lean constructs a key"),

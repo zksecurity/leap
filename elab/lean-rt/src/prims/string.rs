@@ -291,12 +291,18 @@ crate::prim! {
         Ok(Obj::list_of(s.borrow().as_str().chars().map(|c| Obj::scalar(c as usize)).collect::<Vec<_>>().into_iter()))
     }
 }
+/// The string of the characters `l` lists, which it consumes.
+fn string_of_list(l: Obj<List<Any>>) -> Obj<Str> {
+    let v: String = l.borrow().iter().map(|c| char_of(c.unbox() as u32)).collect();
+    Obj::string_of(&v)
+}
+crate::prim! {
+    /// `String.mk` consumes the list.
+    pub(crate) fn s_mk(rt) for crate::overrides::StringMk => (l) -> Obj<Str> { Ok(string_of_list(l)) }
+}
 crate::prim! {
     /// `String.ofList` consumes the list.
-    pub(crate) fn s_mk(rt, l: Obj<List<Any>>) -> Obj<Str> {
-        let v: String = l.borrow().iter().map(|c| char_of(c.unbox() as u32)).collect();
-        Ok(Obj::string_of(&v))
-    }
+    pub(crate) fn s_of_list(rt) for crate::overrides::StringOfList => (l) -> Obj<Str> { Ok(string_of_list(l)) }
 }
 crate::prim! {
     pub(crate) fn s_of_usize(rt, n: usize) -> Obj<Str> {
@@ -531,7 +537,8 @@ crate::prim! {
 }
 crate::prim! {
     /// `FloatArray.mk` consumes an `Array Float`.
-    pub(crate) fn fa_mk(rt, a: Obj<Array<Float>>) -> Obj<FloatArray> {
+    pub(crate) fn fa_mk(rt, a: Obj<Array<Any>>) -> Obj<FloatArray> {
+        let a = a.downcast_elements::<Float>().map_err(crate::interp::Trap)?;
         let v: Vec<f64> = a.borrow().iter().map(|x| x.value()).collect();
         Ok(Obj::of_slice(&v))
     }

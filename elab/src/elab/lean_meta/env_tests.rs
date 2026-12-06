@@ -14,7 +14,7 @@ fn wide_inductive_parameter_counts_cannot_wrap() {
         for count in [1u128 << 32, 1u128 << 64] {
             let count = Obj::of_big(num_bigint::BigInt::from(count)).erase();
             let declaration = Obj::ctor(6, [Obj::scalar(0), count, Obj::scalar(0)], 1);
-            assert!(decode_inductive(&mut layer.rt, declaration.borrow().raw()).unwrap().is_none());
+            assert!(decode_inductive(&mut layer.rt, declaration.borrow()).unwrap().is_none());
         }
     }).unwrap().join().unwrap();
 }
@@ -206,12 +206,14 @@ fn check_attribute_declarations() {
     let ty = elab.m.st().persist(ty).unwrap();
     let value = elab.m.st().persist(value).unwrap();
     elab.m.add_const(Const { name: parent, lparams: vec![], ty, kind: Kind::Def { value, hints: Hints::Abbrev, all: crate::env::Block::Alone, partial: false }, unsafe_: false }, Exported::AsIs);
+    // Its elaborator gives the definition a realization context, which its attribute's realizations need.
+    elab.enable_realizations(parent);
     let cv = mk(0, &[lean_name(&mut rt.host, theorem), bx(0), expr(&mut rt.host, ty).into_raw()], 0);
     let val = mk(0, &[cv, expr(&mut rt.host, value).into_raw(), bx(0)], 0);
     let decl = mk(2, &[val], 0);
     // A command's Core context and state, the state in the module's environment.
     let spec = State(super::super::frame::spec(rt, super::super::frame::FrameIn {
-        lctx: crate::meta::Ctx(0), roots: &[], ref_stx: bx(0), command: true,
+        lctx: crate::meta::Ctx(0), roots: &[], ref_stx: Obj::<lean_rt::views::Syntax>::missing(), command: true,
     }).unwrap().into_raw());
     let f = super::super::fun(rt, "Leap.FrameSpec.coreContext");
     let out = rt.call_borrowing(f, &[spec.0 as u64, bx(0) as u64]).unwrap() as O;

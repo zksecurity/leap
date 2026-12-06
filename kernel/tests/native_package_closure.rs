@@ -18,18 +18,15 @@ fn zero_field_pprod_rejects_native_packages() {
         )
         .unwrap();
     let family = fixture.env.name_map()["PProd"];
-    assert!(!native::authorized(&fixture.t, &fixture.env, &crate::synthetic::Context::LIVE, family));
+    assert!(!native::verdict(&mut fixture.t, &fixture.env, &crate::synthetic::Context::LIVE, family));
 
-    for source in [
-        include_str!("../src/nat_reference/v4.34.1.ndjson"),
-        include_str!("../src/nat_reference/v4.35.0.ndjson"),
-        include_str!("../src/nat_reference/v4.29.1.ndjson"),
-    ] {
+    {
+        let source = include_str!("nat-init-4.35.0.ndjson");
         let mut input = parse::Input::new(NonZeroUsize::MIN);
         input.read(source.as_bytes(), None).unwrap();
         for operation in OPERATIONS {
             let name = input.env.name_map()[format!("Nat.{operation}").as_str()];
-            assert!(native::authorized(&input.t, &input.env, &crate::synthetic::Context::LIVE, name), "Nat.{operation}");
+            assert!(native::verdict(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, name), "Nat.{operation}");
         }
 
         let family = input.env.name_map()["PProd"];
@@ -55,11 +52,11 @@ fn zero_field_pprod_rejects_native_packages() {
         };
         input.env.decls_mut().insert(constructor, Arc::new(declaration));
 
-        assert!(!native::authorized(&input.t, &input.env, &crate::synthetic::Context::LIVE, family));
+        assert!(!native::verdict(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, family));
         for operation in OPERATIONS {
             let name = input.env.name_map()[format!("Nat.{operation}").as_str()];
             assert!(
-                !native::authorized(&input.t, &input.env, &crate::synthetic::Context::LIVE, name),
+                !native::verdict(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, name),
                 "Nat.{operation} authorized with zero-field PProd.mk"
             );
         }

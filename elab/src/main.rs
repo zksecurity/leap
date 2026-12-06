@@ -33,6 +33,7 @@ mod run;
 mod stack;
 mod syntax;
 mod term;
+mod units;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -437,8 +438,7 @@ fn load_from(dir: &std::path::Path, artifacts_dir: Option<&std::path::Path>) -> 
     let mut m = meta::Meta::new(st, env, info);
     m.data_names = data_names;
     m.initialize_instance_view();
-    m.st.lv.checkpoint();
-    m.st.ex.set_checkpoint();
+    m.st.set_checkpoint();
     m
 }
 

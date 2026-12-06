@@ -2,14 +2,19 @@
 """nightly-bisect.py OUT: the commits behind the nightly's new failures. OUT is a nightly.sh output; its failures
 (verdict.json) that the previous full nightly's (the newest earlier one whose Lean tests ran) did not have are the
 items: a module of a cold-build shard (mathlib-NAME: it failed, built incompatible with stock, or its messages differ
-from stock's), a module of Lean core (it failed, or built incompatible with stock or with other IR) or a Lean test.
+from stock's), a module of Lean core (it failed, or built incompatible with stock or with other IR), a Lean test, or a
+measure of the memory milestone (verdict.py's milestone: it grew past its limit over the previous night's; a probe
+builds the milestone at the commit and compares with that night's result).
 Items of one shard with the same first line (select.py's signature) share one representative, at most REPS per shard.
 Each probe (shard-probe.sh, on a gate VM, in a checkout of the probed commit with main's shard-probe.sh beside) builds a
 shard's representatives with their closures in the shard's workspace, runs its tests, or builds Lean core's
 representatives from source, and judges them as verdict.py does. Both endpoints first: a representative that passes at
 OUT's revision is not reproduced, one that fails at the previous nightly's revision too fails through the data. The
 others are bisected on main's first-parent line between the two revisions, SPLIT probes per round at once, until one
-commit is left: the first one the item fails at (a landing's merge, named by its branch). No round starts after HOURS.
+commit is left: the first one the item fails at (a landing's merge, named by its branch). A merge it fails at that
+carries the failure from its second parent (where it fails too) is not the culprit: the bisection goes on along that
+parent's line. Each culprit is probed again with the commit before it, and blamed only when both results repeat. No round
+starts after HOURS.
 Writes OUT/culprits.txt (each culprit with its branch and items, then the items not bisected and why) and
 OUT/culprits.json; the infra agent routes the culprits to their owners. Probe outputs go to OUT/bisect/."""
 import json, os, re, subprocess, sys, tempfile, time
@@ -19,6 +24,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / 'bench/lean-tests'))
+sys.path.insert(0, str(HERE))
+from verdict import MILESTONE, milestone_regressions, previous_milestone
 SPLIT, REPS, HOURS = 3, 4, 3
 # Each cold-build shard's workspace (nightly.sh's, the Lake projects' from nightly-lake.txt).
 WORKSPACES = {'mathlib-compstark': 'projects/CompStark',
@@ -36,7 +43,8 @@ def rows(path):
 
 def failures(out):
     return {(f['part'], f['item']): f['first'] for f in json.loads((out / 'verdict.json').read_text())['failures']
-            if f['item'] and (f['part'] in WORKSPACES or f['part'] == 'tests' or (f['part'] == 'core' and f['item'] not in ('core', 'lean')))}
+            if f['item'] and (f['part'] in WORKSPACES or f['part'] in MILESTONE or f['part'] == 'tests' or
+                              (f['part'] == 'core' and f['item'] not in ('core', 'lean')))}
 
 
 def full(d):
@@ -49,8 +57,17 @@ def signature(text):
     return re.sub(r'[0-9]+', 'N', re.sub(r'\b[\w.]*\.[\w.]+\b', 'X', text))[:80]
 
 
+# The previous night's milestone results ({shard: result.json}), each milestone probe's reference.
+baseline = {}
+
+
 def judge(part, item, d):
     """Whether item fails in probe directory d: True, False, or None (no result: the probe did not get to it)."""
+    if part in MILESTONE:
+        result = json.loads((d / 'result.json').read_text()) if (d / 'result.json').is_file() else None
+        if not result or result.get('exit') != 0:
+            return None
+        return item in milestone_regressions(baseline[part], result)
     if part == 'tests':
         import run
         deviations = dict(l.split('\t', 1) for l in (REPO / 'bench/lean-tests/deviations.tsv').read_text().splitlines())
@@ -77,9 +94,10 @@ def judge(part, item, d):
     return compared[item].get('compatible') is not True or messages[item].get('messagesCompatible') is not True
 
 
-def probe(out, commit, part, items):
-    """{item: fails} at commit for part's items (one remote-run on a gate VM)."""
-    d = out / 'bisect' / commit[:12] / part
+def probe(out, commit, part, items, again):
+    """{item: fails} at commit for part's items (one remote-run on a gate VM); with again, a repeat of that probe, in a
+    directory of its own."""
+    d = out / 'bisect' / commit[:12] / (f'{part}.again' if again else part)
     if not d.exists():
         tree = tempfile.mkdtemp(prefix='nightly-probe.')
         git('worktree', 'add', '-q', '--detach', tree, commit)
@@ -87,11 +105,18 @@ def probe(out, commit, part, items):
             (Path(tree) / 'bench/gate').mkdir(exist_ok=True)
             (Path(tree) / 'bench/gate/shard-probe.sh').write_text((HERE / 'shard-probe.sh').read_text())
             (Path(tree) / 'bench/gate/shard-probe.sh').chmod(0o755)
-            args = [str(d), *(('mathlib', WORKSPACES[part]) if part in WORKSPACES else (part,))] + sorted(items)
+            if part in MILESTONE:
+                args = [str(d), 'milestone', 'user' if part.endswith('-user') else 'root']
+            else:
+                args = [str(d), *(('mathlib', WORKSPACES[part]) if part in WORKSPACES else (part,))] + sorted(items)
             d.parent.mkdir(parents=True, exist_ok=True)
+            env = {**{k: v for k, v in os.environ.items() if k != 'REMOTE_VM'}, 'REMOTE_TYPE': 'xlarge'}
+            if part in MILESTONE:
+                # The milestone builds with the measured build, as nightly.sh's shard does.
+                env['REMOTE_BUILD'] = 'measure'
             with open(f'{d}.log', 'w') as log:
                 subprocess.run(['bench/remote/remote-run', 'bench/gate/shard-probe.sh', *args], cwd=tree, stdout=log,
-                               stderr=subprocess.STDOUT, env={**{k: v for k, v in os.environ.items() if k != 'REMOTE_VM'}, 'REMOTE_TYPE': 'xlarge'})
+                               stderr=subprocess.STDOUT, env=env)
         finally:
             git('worktree', 'remove', '--force', tree)
     return {i: judge(part, i, d) for i in items}
@@ -107,6 +132,10 @@ def main():
     previous = earlier[-1]
     prev = (previous / 'revision').read_text().strip()
     new = {k: v for k, v in failures(out).items() if k not in failures(previous)}
+    for part in MILESTONE:
+        found = previous_milestone(out, part)
+        if found:
+            baseline[part] = found[1]
     # One representative per shard and signature, at most REPS per shard.
     groups, reps = {}, {}
     for (part, item), first in sorted(new.items()):
@@ -120,47 +149,104 @@ def main():
     for part, item in reps:
         by_part.setdefault(part, set()).add(item)
 
-    def round_(points):
-        """points: [(commit, part, items)] -> {(commit, part, item): fails}, all probed at once."""
+    def round_(points, again=False):
+        """points: [(commit, part, items)] -> {(commit, part, item): fails}, all probed at once, one probe per commit and
+        part."""
+        merged = {}
+        for c, part, items in points:
+            merged.setdefault((c, part), set()).update(items)
+        points = [(c, part, items) for (c, part), items in merged.items()]
         with ThreadPoolExecutor(max_workers=len(points) or 1) as ex:
-            results = list(ex.map(lambda p: probe(out, *p), points))
+            results = list(ex.map(lambda p: probe(out, *p, again), points))
         return {(c, part, i): f for (c, part, _), r in zip(points, results) for i, f in r.items()}
+
+    def points_of(c, keys):
+        parts = {}
+        for part, item in keys:
+            parts.setdefault(part, set()).add(item)
+        return [(c, part, items) for part, items in parts.items()]
+
+    def bisect_line(line, base, keys):
+        """The first commit of line (oldest first) each of keys fails at, knowing they fail at its last commit and pass
+        at base, the commit before it: {culprit: [(key, the commit before it)]}, and the keys whose range is left open."""
+        open_ = {k: (0, len(line) - 1) for k in keys}
+        broken = set()
+        while open_ and time.time() < deadline:
+            points = {}
+            for (part, item), (lo, hi) in open_.items():
+                usable = [k for k in range(lo, hi) if (k, part, item) not in broken]
+                for j in range(1, SPLIT + 1):
+                    if usable:
+                        k = usable[min(len(usable) - 1, len(usable) * j // (SPLIT + 1))]
+                        points.setdefault((line[k], part), set()).add(item)
+            if not points:
+                break
+            results = round_([(c, part, items) for (c, part), items in points.items()])
+            for (part, item), (lo, hi) in list(open_.items()):
+                for k in range(lo, hi):
+                    f = results.get((line[k], part, item))
+                    if (line[k], part, item) in results and f is None:
+                        broken.add((k, part, item))
+                    if f is True:
+                        hi = k
+                        break
+                    if f is False:
+                        lo = k + 1
+                open_[(part, item)] = (lo, hi)
+        found, left = {}, []
+        for k, (lo, hi) in open_.items():
+            if lo == hi:
+                found.setdefault(line[hi], []).append((k, line[hi - 1] if hi else base))
+            else:
+                left.append((k, line[lo], line[hi]))
+        return found, left
 
     ends = round_([(c, part, items) for part, items in by_part.items() for c in (head, prev)])
     unreproduced = [k for k in reps if ends[(head, *k)] is not True]
     data = [k for k in reps if ends[(head, *k)] is True and ends[(prev, *k)] is True]
-    open_ = {k: (0, len(commits) - 1) for k in reps if k not in unreproduced and k not in data}  # failing at commits[hi]
-    # Bisect: each item's range (lo, hi) of commits indexes, passing before lo, failing at hi. A commit whose probe
-    # gave no result for an item (it did not build) says nothing and is not probed again for it.
-    broken = set()
-    while open_ and time.time() < deadline:
-        points = {}
-        for (part, item), (lo, hi) in open_.items():
-            usable = [k for k in range(lo, hi) if (k, part, item) not in broken]
-            for j in range(1, SPLIT + 1):
-                if usable:
-                    k = usable[min(len(usable) - 1, len(usable) * j // (SPLIT + 1))]
-                    points.setdefault((commits[k], part), set()).add(item)
-        if not points:
-            break
-        results = round_([(c, part, items) for (c, part), items in points.items()])
-        for (part, item), (lo, hi) in list(open_.items()):
-            for k in range(lo, hi):
-                f = results.get((commits[k], part, item))
-                if (commits[k], part, item) in results and f is None:
-                    broken.add((k, part, item))
-                if f is True:
-                    hi = k
-                    break
-                if f is False:
-                    lo = k + 1
-            open_[(part, item)] = (lo, hi)
-    found, unresolved = {}, []
-    for k, (lo, hi) in open_.items():
-        if lo == hi:
-            found.setdefault(commits[hi], []).append(k)
-        else:
-            unresolved.append((k, commits[lo], commits[hi]))
+    # Bisect main's first-parent line: each item's first failing commit on it, a landing's merge or a commit of main.
+    pending, unresolved = bisect_line(commits, prev, [k for k in reps if k not in unreproduced and k not in data])
+    pending = list(pending.items())
+    # A merge on that line brings in its second parent's commits (land merges main into the branch it lands, which main
+    # then takes): when an item fails at the second parent too, the change came in through it, and the merge only
+    # carries it; the first commit it fails at is found on the second parent's first-parent line since the merge's first
+    # parent. A merge whose sides both pass alone is the culprit itself.
+    found, own_merges = {}, set()
+    while pending:
+        c, entries = pending.pop()
+        parents = git('log', '-1', '--format=%P', c).split()
+        if len(parents) < 2 or time.time() >= deadline:
+            found.setdefault(c, []).extend(entries)
+            continue
+        side = round_(points_of(parents[1], [k for k, _ in entries]))
+        carried = [k for k, _ in entries if side.get((parents[1], *k)) is True]
+        own = [(k, before) for k, before in entries if k not in carried]
+        if own:
+            found.setdefault(c, []).extend(own)
+            if any(side.get((parents[1], *k)) is False for k, _ in own):
+                own_merges.add(c)
+        if carried:
+            line = git('rev-list', '--first-parent', '--reverse', parents[1], f'^{parents[0]}').split()
+            more, left = bisect_line(line, parents[0], carried)
+            pending.extend(more.items())
+            unresolved.extend(left)
+    # A probe can disagree with its neighbours (a module whose result varies from build to build): each culprit is
+    # probed again, with the commit before it, and blamed only when it fails again and that commit passes again.
+    unstable = []
+    if found:
+        checks = round_([pt for c, entries in found.items() for pt in points_of(c, [k for k, _ in entries])] +
+                        [pt for entries in found.values() for k, before in entries for pt in points_of(before, [k])], again=True)
+        for c in list(found):
+            stable = []
+            for k, before in found[c]:
+                if checks.get((c, *k)) is True and checks.get((before, *k)) is False:
+                    stable.append((k, before))
+                else:
+                    unstable.append((k, before, c))
+            if stable:
+                found[c] = stable
+            else:
+                del found[c]
 
     def branch(c):
         subject = git('log', '-1', '--format=%s', c)
@@ -170,11 +256,15 @@ def main():
     def members(k):
         return groups[(k[0], reps[k])]
     lines, record = [], []
-    for c, ks in found.items():
-        lines.append(f"culprit {c[:12]} ({branch(c)}): {git('log', '-1', '--format=%s', c)[:100]}")
+    for c, entries in found.items():
+        ks = [k for k, _ in entries]
+        note = ' (a merge whose sides pass on their own)' if c in own_merges else ''
+        lines.append(f"culprit {c[:12]} ({branch(c)}): {git('log', '-1', '--format=%s', c)[:100]}{note}")
         for k in ks:
             lines.append(f'  {k[0]} {k[1]} (and {len(members(k)) - 1} more like it): {new[k][:200]}')
             record.append({'commit': c, 'branch': branch(c), 'part': k[0], 'items': members(k), 'first': new[k]})
+    for k, before, c in unstable:
+        lines.append(f'unstable between {before[:12]} and {c[:12]} (a repeated probe disagreed with the first): {k[0]} {k[1]}')
     for k, lo, hi in unresolved:
         lines.append(f'unresolved between {lo[:12]} and {hi[:12]} (its {HOURS} hours ran out): {k[0]} {k[1]}')
     for k in unreproduced:

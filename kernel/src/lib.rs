@@ -1,7 +1,8 @@
 include!("modules.rs");
 
-pub use check::Result;
-
+#[cfg(test)]
+#[path = "../tests/internal/api.rs"]
+mod api;
 #[cfg(test)]
 #[path = "../tests/internal/closed_submissions.rs"]
 mod closed_submissions;

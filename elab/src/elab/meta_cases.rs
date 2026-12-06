@@ -542,7 +542,10 @@ impl<C: Core> Elab<C> {
     pub(super) fn meta_cases(&mut self, g: u32, x: u32, names: &[(bool, Vec<Name>)], nat_aux: bool, interesting: Option<&[Name]>) -> R<Vec<CasesSubgoal>> {
         // `throwNestedTacticEx`.
         match self.meta_cases_core(g, x, names, nat_aux, interesting) {
-            Err(crate::meta::Ex::Error(e)) => self.throw_msg(crate::md!["Tactic `cases` failed with a nested error:\n", crate::meta::msg_data::MsgData::Captured(e)]),
+            Err(ex) if ex.is_error() => {
+                let Ok(e) = ex.into_error() else { unreachable!("an error") };
+                self.throw_msg(crate::md!["Tactic `cases` failed with a nested error:\n", crate::meta::msg_data::MsgData::Captured(e)])
+            }
             r => r,
         }
     }

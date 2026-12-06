@@ -3,7 +3,7 @@ use crate::core::Core;
 use super::{Elab, OpenDecl};
 use crate::expr::Expr;
 use crate::level::Level;
-use crate::meta::{Ex, R, err, msg_data::MsgData};
+use crate::meta::{R, err, msg_data::MsgData};
 use crate::name::{Name, Part};
 use crate::syntax::{Pre, Syntax};
 
@@ -285,7 +285,7 @@ impl<C: Core> Elab<C> {
 
     pub fn mk_const(&mut self, c: Name, explicit: &[Level]) -> R<Expr> {
         // `getConstVal`'s `throwUnknownConstant`.
-        let Some(ci) = self.m.find(c) else { return Err(crate::meta::Ex::Error(self.unknown_constant(c))) };
+        let Some(ci) = self.m.find(c) else { return Err(crate::meta::Ex::error(self.unknown_constant(c))) };
         let n = ci.lparams.len();
         if explicit.len() > n {
             return self.throw_msg(crate::md!["too many explicit universe levels for `", MsgData::Name(c), "`"]);
@@ -404,8 +404,8 @@ impl<C: Core> Elab<C> {
                         out.push((c, fs));
                     }
                 }
-                Err(ex @ Ex::Error(_)) if !ex.is_runtime() => {
-                    let Ex::Error(cause) = ex else { unreachable!() };
+                Err(ex) if ex.is_error() => {
+                    let Ok(cause) = ex.into_error() else { unreachable!("an error") };
                     let reference = self.get_ref().clone();
                     let message = self.msg(crate::md![
                         "Failed to realize constant ", MsgData::Name(n), ":", MsgData::indent_d(MsgData::Captured(cause)),

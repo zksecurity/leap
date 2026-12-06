@@ -84,10 +84,11 @@ def measure_round(out, p, i):
                  '_', LEAP / 'target/release/leap-elab', 'measure-memory', tree, lake, '--old', '--no-cache', 'build', *mods], cwd=build, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
         if status != 0:
             raise SystemExit(f'stock-guard-memory.py: the stock build of {p}\'s guard closure failed (see {log})')
-        value, millis, memory, memory_millis, memory_anon, memory_file = map(int, peak.read_text().split())
+        value, millis, memory, memory_millis, memory_anon, memory_file, private, shmem, mapped = map(int, peak.read_text().split())
         pss = json.loads((tree / 'memory.json').read_text())['peakPss']
     return {'peakPss': pss, 'peakCgroup': value, 'peakCgroupMillis': millis, 'peakMemory': memory,
-            'peakMemoryMillis': memory_millis, 'peakMemoryAnon': memory_anon, 'peakMemoryFile': memory_file}
+            'peakMemoryMillis': memory_millis, 'peakMemoryAnon': memory_anon, 'peakMemoryFile': memory_file,
+            'peakCgroupPrivate': private, 'peakCgroupShmem': shmem, 'peakCgroupMapped': mapped}
 
 
 if __name__ == '__main__':

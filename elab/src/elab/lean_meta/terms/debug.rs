@@ -1,5 +1,6 @@
 //! Lean's expression debug printer (library/print.cpp). Free variables and metavariables print
 //! with the names in the input term. Printing needs neither declarations nor assignments.
+#![forbid(unsafe_code)]
 use super::*;
 
 use lean_rt::view::Str;
@@ -168,10 +169,9 @@ impl<C: Core> Printer<'_, C> {
         }
         let base = if matches!(root(base).view(), NameView::Num(_)) { Obj::<lean::Name>::of_str("x") } else { base.to_owned() };
         let mut chosen = base.clone();
-        let append = fns(self.rt).append_index_after;
         for i in 1.. {
             if !used.contains(&NameKey(chosen.borrow())) { break; }
-            chosen = self.rt.call_fn(append, (base.clone(), Obj::small(i)))?;
+            chosen = lean_rt::calls::append_index_after(self.rt, base.clone(), Obj::small(i))?;
         }
         Ok(chosen)
     }

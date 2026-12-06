@@ -61,7 +61,7 @@ impl<C: Core> Elab<C> {
             self.collect_level_mvars(*ty, &mut pending, &mut seen);
         }
         if !pending.is_empty() && (self.log_unassigned_levels(&pending)? || self.has_errors()?) {
-            return Err(Ex::Abort);
+            return Err(Ex::abort());
         }
         for ((view, h), cs) in views.iter().zip(headers).zip(ctors.iter_mut()) {
             self.check_level_mvars(*h, LeanThrow::InductiveTypeLevel(view.name), None)?;

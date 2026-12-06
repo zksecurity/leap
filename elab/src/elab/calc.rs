@@ -160,11 +160,11 @@ impl<C: Core> Elab<C> {
         let tn = self.n("Trans");
         let tc = self.m.st().cnst(tn, &[u, v, w, u1, u2, u3]);
         let self_ty = self.m.st().apps(tc, &[al, be, ga, r, s, t]);
-        let inst = match self.m.synth_instance(self_ty) {
+        let inst = match self.m.synth_instance(self_ty).or_else(|ex| if ex.is_stuck() { Ok(None) } else { Err(ex) }) {
             Ok(Some(inst)) => inst,
-            Ok(None) | Err(Ex::Stuck) => {
+            Ok(None) => {
                 let msg = Msg::Throw { lean: LeanThrow::CalcTransInstance, args: vec![self_ty] };
-                return Err(Ex::Error(self.structured_message("invalid 'calc' step, failed to synthesize `Trans` instance".into(), msg)));
+                return Err(Ex::error(self.structured_message("invalid 'calc' step, failed to synthesize `Trans` instance".into(), msg)));
             }
             Err(ex) => return Err(ex),
         };
@@ -213,7 +213,7 @@ impl<C: Core> Elab<C> {
         let ends = Endpoints { first: steps[0].term.clone(), last: steps.last().unwrap().term.clone() };
         match self.coerce(value, expected) {
             Ok(Some(c)) => Ok(c),
-            Err(Ex::Stuck) => {
+            Err(ex) if ex.is_stuck() => {
                 let mv = self.m.new_mvar(expected, MKind::SyntheticOpaque);
                 let id = self.mvar_id(mv);
                 self.register(id, SynthKind::Coe { e: value, expected, header: String::new(), f: None, calc: Some(ends) });
@@ -237,7 +237,7 @@ impl<C: Core> Elab<C> {
                 self.log_at(pos, Severity::Error, msg)?;
                 failed = true;
             }
-            if failed { return Err(Ex::AbortTerm); }
+            if failed { return Err(Ex::abort_term()); }
         }
         self.throw_type_mismatch("'calc' expression", expected, ty, value)
     }

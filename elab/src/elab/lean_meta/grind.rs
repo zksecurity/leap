@@ -1,16 +1,14 @@
 //! Lean core's E-matching argument dispatch, retaining its assignment and equality operations.
 use super::{MetaHost, terms};
 use crate::core::Core;
-use lean_rt::{interp::{R, Rt}, obj::*, typed::{Erased, Fun}, view::{IoResult, List, Opt, StRef}, views::{self as lean, ExprView}};
+use lean_rt::{interp::{R, Rt}, obj::*, typed::Erased, view::{IoResult, List, StRef}, views::{self as lean, ExprView}};
 
 type H<C> = MetaHost<C>;
 
 mod congruence;
 mod maps;
 mod ematch;
-pub(super) use ematch::Functions as EMatchFunctions;
 mod simprocs;
-pub(super) use simprocs::Functions as SimprocFunctions;
 pub(super) use simprocs::Simprocs;
 mod nodes;
 mod timestamps;
@@ -33,10 +31,9 @@ fn parent_insert<C: Core>(rt: &mut Rt<H<C>>, parents: Ref<List<lean::Expr>>, par
 
 lean_rt::prim! {
     /// `GoalM`'s reduced argument form: parent, child, goal reference, world.
-    fn register_parent[C: Core](rt: H<C>, parent: Obj<lean::Expr>, child: Obj<lean::Expr>, goal_ref: Ref<StRef<lean::GrindGoal>>, _w: Erased) -> Obj<IoResult<Any>> {
+    fn register_parent[C: Core](rt: H<C>) for lean_rt::overrides::GrindRegisterParentredArg => (parent, child, goal_ref, _w) -> Obj<IoResult<Any>> {
         let goal = goal_ref.get(rt).to_owned();
-        let root_fn: Fun<(Ref<lean::GrindGoal>, Ref<lean::Expr>), Obj<Opt<lean::Expr>>> = rt.typed_fn(rt.host.fns.grind_root);
-        let found = rt.call_fn(root_fn, (goal.borrow(), child.borrow()))?;
+        let found = lean_rt::calls::grind_root(rt, goal.borrow(), child.borrow())?;
         let root = found.borrow().get().unwrap_or(child.borrow()).to_owned();
         let map = goal.borrow().to_goal_state().parents();
         let hash = (root.borrow().addr() >> 3) as u64;
@@ -76,32 +73,39 @@ fn annotation_of<C: Core, const KIND: u8>(rt: &mut Rt<H<C>>, mut head: Ref<lean:
     Ok(congruence::named(constant.decl_name(rt)?, &[name, b"Grind", b"Lean"]))
 }
 
-lean_rt::prim! {
-    fn annotation[C: Core, const KIND: u8](rt: H<C>, e: Ref<lean::Expr>) -> bool {
-        annotation_of::<C, KIND>(rt, e)
-    }
-}
+macro_rules! annotation_prims {
+    ($name:ident, $boxed:ident, $kind:literal, $sig:ident, $boxed_sig:ident) => {
+        lean_rt::prim! {
+            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (e) -> bool {
+                annotation_of::<C, $kind>(rt, e)
+            }
+        }
 
-lean_rt::prim! {
-    fn annotation_boxed[C: Core, const KIND: u8](rt: H<C>, e: Obj<lean::Expr>) -> Obj {
-        Ok(Obj::scalar(usize::from(annotation_of::<C, KIND>(rt, e.borrow())?)))
-    }
+        lean_rt::prim! {
+            fn $boxed[C: Core](rt: H<C>) for lean_rt::overrides::$boxed_sig => (e) -> Obj {
+                Ok(Obj::scalar(usize::from(annotation_of::<C, $kind>(rt, e.borrow())?)))
+            }
+        }
+    };
 }
+annotation_prims!(simp_match_discrs_only, simp_match_discrs_only_boxed, 0, GrindIsSimpMatchDiscrsOnly, GrindIsSimpMatchDiscrsOnlyBoxed);
+annotation_prims!(pre_match_cond, pre_match_cond_boxed, 1, GrindIsPreMatchCond, GrindIsPreMatchCondBoxed);
+annotation_prims!(match_cond, match_cond_boxed, 2, GrindIsMatchCond, GrindIsMatchCondBoxed);
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     congruence::register(rt);
     maps::register(rt);
     nodes::register(rt);
     timestamps::register(rt);
-    rt.over_typed("Lean.Meta.Grind.isSimpMatchDiscrsOnly", annotation::<C, 0>());
-    rt.over_typed("Lean.Meta.Grind.isSimpMatchDiscrsOnly._boxed", annotation_boxed::<C, 0>());
-    rt.over_typed("Lean.Meta.Grind.isPreMatchCond", annotation::<C, 1>());
-    rt.over_typed("Lean.Meta.Grind.isPreMatchCond._boxed", annotation_boxed::<C, 1>());
-    rt.over_typed("Lean.Meta.Grind.isMatchCond", annotation::<C, 2>());
-    rt.over_typed("Lean.Meta.Grind.isMatchCond._boxed", annotation_boxed::<C, 2>());
+    rt.over_sig(simp_match_discrs_only::<C>());
+    rt.over_sig(simp_match_discrs_only_boxed::<C>());
+    rt.over_sig(pre_match_cond::<C>());
+    rt.over_sig(pre_match_cond_boxed::<C>());
+    rt.over_sig(match_cond::<C>());
+    rt.over_sig(match_cond_boxed::<C>());
     simprocs::register(rt);
     ematch::register(rt);
-    rt.over_typed("Lean.Meta.Grind.registerParent._redArg", register_parent::<C>());
+    rt.over_sig(register_parent::<C>());
 }
 
 #[cfg(test)]

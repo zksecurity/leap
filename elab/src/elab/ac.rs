@@ -130,7 +130,7 @@ impl<C: Core> Elab<C> {
         let ty = self.mk_const_app(cls, &[u], args);
         match self.m.synth_instance(ty) {
             Ok(r) => Ok(r),
-            Err(crate::meta::Ex::Error(_) | crate::meta::Ex::Stuck) => Ok(None),
+            Err(e) if e.is_error() || e.is_stuck() => Ok(None),
             Err(e) => Err(e),
         }
     }

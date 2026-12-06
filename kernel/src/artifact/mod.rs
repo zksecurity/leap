@@ -64,36 +64,65 @@ pub(super) struct Installed {
     rows: InstalledRows,
 }
 
-enum InstalledRows {
-    Owned { rows: Rows, addresses: Vec<Address> },
-    Mapped(MappedArtifactRows),
-}
+pub(super) struct InstalledRows(pub(super) MappedArtifactRows);
 
 impl InstalledRows {
+    fn from_owned(input: &Input, rows: &Rows, addresses: &[Address]) -> Self {
+        let mut display_names = Vec::with_capacity(rows.declarations.len());
+        let mut i = 0;
+        while i < rows.declarations.len() {
+            display_names.push(input.committed_display_name(rows.declarations[i]));
+            i += 1;
+        }
+        Self(MappedArtifactRows::from_owned(
+            &rows.names,
+            &rows.levels,
+            &rows.level_parameters,
+            &rows.terms,
+            &rows.declarations,
+            &display_names,
+            addresses,
+            input.env.names().len(),
+            input.t.u.levels.len(),
+            input.t.nodes.len(),
+        ))
+    }
+
     fn get(&self, table: Table, index: usize) -> Option<u32> {
-        match self {
-            Self::Owned { rows, .. } => rows.table(table).get(index).copied(),
-            Self::Mapped(rows) => match table {
-                Table::Names => rows.name(index),
-                Table::Levels => rows.level(index).map(|(level, _)| level),
-                Table::Terms => rows.term(index),
-                Table::Declarations => rows.declaration(index),
-            },
+        match table {
+            Table::Names => self.0.name(index),
+            Table::Levels => self.0.level(index).map(|(level, _)| level),
+            Table::Terms => self.0.term(index),
+            Table::Declarations => self.0.declaration(index),
         }
     }
 
     fn level(&self, index: usize) -> Option<(u32, bool)> {
-        match self {
-            Self::Owned { rows, .. } => rows.level(index),
-            Self::Mapped(rows) => rows.level(index),
-        }
+        self.0.level(index)
     }
 
     fn address(&self, index: usize) -> Option<Address> {
-        match self {
-            Self::Owned { addresses, .. } => addresses.get(index).copied(),
-            Self::Mapped(rows) => rows.address(index),
+        self.0.address(index)
+    }
+
+    #[cfg(test)]
+    fn table_len(&self, table: Table) -> usize {
+        match table {
+            Table::Names => self.0.names.len() / 4,
+            Table::Levels => self.0.levels.len() / 5,
+            Table::Terms => self.0.terms.len() / 4,
+            Table::Declarations => self.0.declarations.len() / 44,
         }
+    }
+
+    #[cfg(test)]
+    fn is_mapped(&self) -> bool {
+        matches!(self.0.data, crate::flat::Data::Loaded(..))
+    }
+
+    #[cfg(test)]
+    fn is_owned(&self) -> bool {
+        matches!(self.0.data, crate::flat::Data::Bytes(..))
     }
 }
 
@@ -248,6 +277,7 @@ impl Input {
                     return Err(error);
                 }
             };
+        let installed_rows = InstalledRows::from_owned(self, &rows, &addresses);
         self.views.artifacts.insert(
             module.index,
             Arc::new(Installed {
@@ -256,7 +286,7 @@ impl Input {
                 toolchain: module.toolchain,
                 provenance,
                 direct: imports.direct,
-                rows: InstalledRows::Owned { rows, addresses },
+                rows: installed_rows,
             }),
         );
         self.commit_artifact_checkpoint(checkpoint.publication)?;
@@ -302,6 +332,7 @@ impl Input {
             self.rollback(checkpoint.publication)?;
             return Err(error);
         }
+        let installed_rows = InstalledRows::from_owned(self, &rows, &addresses);
         self.views.artifacts.insert(
             module.index,
             Arc::new(Installed {
@@ -310,7 +341,7 @@ impl Input {
                 toolchain: module.toolchain,
                 provenance,
                 direct: imports.direct,
-                rows: InstalledRows::Owned { rows, addresses },
+                rows: installed_rows,
             }),
         );
         self.commit_artifact_checkpoint(checkpoint.publication)?;

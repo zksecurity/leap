@@ -2,12 +2,16 @@
 # ARGUMENT, COUNT, tab-separated. Each change of its sites adds a `# reason:` line naming ideas/heartbeats.md; changes go through
 # the orchestrator.
 # reason: the first record of leap's heartbeat sites, as they are at landing; from now on a change moves the count toward the metric of ideas/heartbeats.md
+# reason: Lean code counts the object kinds stock's runtime counts (rule 2 of ideas/heartbeats.md): count_object (one add_heartbeats) at the kinds' constructors replaces the per-allocation beats of raw_alloc and permanent_alloc; profile_command reads the count for the per-command comparison with stock
+# reason: native work units (rules 3–4 of ideas/heartbeats.md) counted beside the count as a diagnostic, with G4's growth tests; import work spends no command's count (rules 5–6): Meta::import_work_begin/end take allocations, term nodes, charges and units back out; runtime cache objects and module-crossing instance answers no longer make a count depend on lane history
+# reason: a command's count no longer depends on the modules its lane process ran before (rule 6 of ideas/heartbeats.md): a declaration's first use of a persisted term it did not make counts as making it (note_persisted_use), the instantiation memo is exact, and a discrimination-tree match counts one unit and one per visible candidate while tries hold other modules' entries (uncounted_match); computing a compiled module's constant is its import's work (rule 5: initialized_constant); the bridge's objects for engine terms are leap's mechanism, not Lean code's allocations (rule 2: uncounted, kvmap)
 elab/lean-native/src/emit.rs	alloc_ctor	native	58c1844ae1764170	1
 elab/lean-rt/src/externs.rs	table	read		1
 elab/lean-rt/src/externs.rs	table	set		1
+elab/lean-rt/src/interp.rs	initialized_constant	read		1
+elab/lean-rt/src/interp.rs	initialized_constant	set	beats	1
 elab/lean-rt/src/obj.rs	add_heartbeats	beats	n	1
-elab/lean-rt/src/obj.rs	permanent_alloc	beats	1	1
-elab/lean-rt/src/obj.rs	raw_alloc	beats	1	1
+elab/lean-rt/src/obj.rs	count_object	add	1	1
 elab/lean-rt/src/prims/sys.rs	heartbeats	read		1
 elab/lean-rt/src/prims/sys.rs	set_heartbeats	set	if n.is_scalar() { n.unbox() as u64 } else { u64::MAX }	1
 elab/lean-rt/src/tasks/mod.rs	swap_context	read		1
@@ -15,26 +19,46 @@ elab/lean-rt/src/tasks/mod.rs	swap_context	set	ctx.beats	1
 elab/lean-rt/src/tasks/mod.rs	with_task	read		1
 elab/lean-rt/src/tasks/mod.rs	with_task	set	0	1
 elab/lean-rt/src/tasks/mod.rs	with_task	set	heartbeats	1
+elab/src/build/driver.rs	profile_command	read		1
 elab/src/core.rs	heartbeats	read	self	1
 elab/src/elab/decl.rs	add_on_branch	read		1
 elab/src/elab/lean_meta/boundary.rs	check_system_of	read		1
 elab/src/elab/lean_meta/boundary.rs	elab_command_of	read		1
-elab/src/elab/lean_meta/env.rs	import_work	read		1
-elab/src/elab/lean_meta/env.rs	import_work	set	beats	1
+elab/src/elab/lean_meta/handles.rs	kvmap	read		1
+elab/src/elab/lean_meta/handles.rs	kvmap	set	beats	1
+elab/src/elab/lean_meta/handles.rs	uncounted	read		1
+elab/src/elab/lean_meta/handles.rs	uncounted	set	beats	1
 elab/src/elab/lean_meta/info.rs	convert	read		2
 elab/src/elab/lean_meta/info.rs	convert	set	beats	1
 elab/src/elab/lean_meta/precompiled.rs	install	instructions		2
 elab/src/elab/lean_meta/traces.rs	with_trace_node	read		1
 elab/src/elab/simp.rs		const	AC_LT_STEP_HEARTBEATS = 26	1
 elab/src/elab/simp.rs	lpo_lt	add	AC_LT_STEP_HEARTBEATS	1
+elab/src/elab/simp.rs	lpo_lt	unit	crate::units::Path::Order	1
+elab/src/elab/simp.rs	rewrite	unit	crate::units::Path::Discr	1
+elab/src/env.rs	get	unit	crate::units::Path::Traverse	1
+elab/src/expr.rs	inst1_get	unit	crate::units::Path::Traverse	1
+elab/src/expr.rs	intern	unit	crate::units::Path::Store	1
+elab/src/expr.rs	intern_slow	unit	crate::units::Path::Store	1
+elab/src/expr.rs	note_persisted_use	unit	crate::units::Path::Store	1
 elab/src/kernel/worker.rs	read_done	instructions		1
 elab/src/kernel/worker.rs	replace_lost	instructions		1
 elab/src/kernel/worker.rs	restage	instructions		1
+elab/src/meta/defeq.rs	defeq_binding_go	unit	crate::units::Path::Defeq	1
 elab/src/meta/defeq.rs	defeq_go	charge	super::DEFEQ_STEP_HEARTBEATS	1
+elab/src/meta/defeq.rs	defeq_go	unit	crate::units::Path::Defeq	1
+elab/src/meta/discr.rs	dt_get_unify_inst	unit	crate::units::Path::Discr	1
+elab/src/meta/discr.rs	dt_key_args_mode_go	unit	crate::units::Path::Discr	1
+elab/src/meta/discr.rs	uncounted_match	restore	saved	1
+elab/src/meta/discr.rs	uncounted_match	unit	crate::units::Path::Discr	1
+elab/src/meta/infer.rs	infer_go	unit	crate::units::Path::Infer	1
+elab/src/meta/infer.rs	infer_lambda	unit	crate::units::Path::Infer	1
+elab/src/meta/infer.rs	infer_pi	unit	crate::units::Path::Infer	1
 elab/src/meta/mod.rs		const	DEFEQ_STEP_HEARTBEATS = 160	1
 elab/src/meta/mod.rs		const	WHNF_NOOP_HEARTBEATS = 5	1
 elab/src/meta/mod.rs		const	WHNF_STEP_HEARTBEATS = 35	1
 elab/src/meta/realize.rs	fork_realization	read		1
+elab/src/meta/synth.rs	tc_main	unit	crate::units::Path::Synth	1
 elab/src/meta/synth.rs	tc_main_budgeted	read		1
 elab/src/meta/trace.rs	trace_action	read		1
 elab/src/meta/whnf.rs	begin_heartbeats	read		1
@@ -43,10 +67,18 @@ elab/src/meta/whnf.rs	enter_task_heartbeats	read		1
 elab/src/meta/whnf.rs	heartbeats	add	(n - self.hb.counted) as u64	1
 elab/src/meta/whnf.rs	heartbeats	add	std::mem::take(&mut self.hb.charged)	1
 elab/src/meta/whnf.rs	heartbeats	read		1
+elab/src/meta/whnf.rs	import_work_begin	read		1
+elab/src/meta/whnf.rs	import_work_end	restore	mark.units	1
+elab/src/meta/whnf.rs	import_work_end	set	mark.beats	1
 elab/src/meta/whnf.rs	leave_task_heartbeats	read		1
 elab/src/meta/whnf.rs	over_heartbeats	read		1
 elab/src/meta/whnf.rs	over_synth_budget	read		1
 elab/src/meta/whnf.rs	whnf_main	charge	charge_recomputed(e)	2
 elab/src/meta/whnf.rs	whnf_main	charge	super::WHNF_NOOP_HEARTBEATS	2
 elab/src/meta/whnf.rs	whnf_main	charge	super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS	3
+elab/src/meta/whnf.rs	whnf_main	unit	crate::units::Path::Whnf	6
 elab/src/meta/whnf.rs	whnf_steps	charge	super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS	3
+elab/src/meta/whnf.rs	whnf_steps	unit	crate::units::Path::Whnf	3
+elab/src/units.rs	blocks	raw	u[path as usize].get() + n	1
+elab/src/units.rs	restore	raw	n	1
+elab/src/units.rs	unit	raw	u[path as usize].get() + 1	1

@@ -896,7 +896,7 @@ impl<C: Core> Elab<C> {
     /// pattern matcher can solve.
     fn throw_cases_exception<T>(&mut self, p: &Problem, e: crate::meta::Ex) -> R<T> {
         use crate::meta::msg_data::MsgData;
-        let crate::meta::Ex::Error(e) = e else { return Err(e) };
+        let e = e.into_error()?;
         let examples = if p.examples.iter().any(|e| !matches!(e, Example::Underscore)) {
             // `examplesToMessageData`.
             let mut shown = Vec::new();

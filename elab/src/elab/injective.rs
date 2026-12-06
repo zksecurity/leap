@@ -51,7 +51,12 @@ impl<C: Core> Elab<C> {
                 _ if private => Exported::Absent,
                 _ => Exported::Axiom,
             };
-            if let Some(inj) = self.mk_injective_theorem(c)? {
+            if let Some((inj, scopes)) = self.mk_injective_theorem(c)? {
+                // The scopes the tactics of Lean's proof take (`injection`'s and `subst`'s fresh names), which later
+                // hygienic names of the declaration follow.
+                for _ in 0..scopes {
+                    self.fresh_macro_scope();
+                }
                 self.add_derived(inj, exported, &[])?;
                 let inj_eq = self.mk_injective_eq_theorem(c)?;
                 let name = inj_eq.name;
@@ -66,7 +71,7 @@ impl<C: Core> Elab<C> {
     /// `mkInjectiveTheoremTypeCore?` up to the statement: the locals pushed (the caller restores the context);
     /// `None` when no field is equated.
     fn inj_shape(&mut self, c: Name, use_eq: bool) -> R<Option<InjShape>> {
-        let ci = self.m.find(c).cloned().ok_or_else(|| crate::meta::Ex::Error("unknown constructor".into()))?;
+        let ci = self.m.find(c).cloned().ok_or_else(|| crate::meta::Ex::error("unknown constructor"))?;
         let Kind::Ctor { nparams, .. } = ci.kind else { return err("not a constructor") };
         let ty = self.elim_opt_param(ci.ty);
         let mut params = Vec::new();
@@ -146,22 +151,40 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// `C.inj`.
-    fn mk_injective_theorem(&mut self, c: Name) -> R<Option<Const>> {
+    /// `C.inj`, and the macro scopes Lean's proof of it and of `C.injEq` take after its statement's: one for each
+    /// equated field, one more when a field's type depends on an earlier field, and one for each further equated field
+    /// a later field's type depends on.
+    fn mk_injective_theorem(&mut self, c: Name) -> R<Option<(Const, usize)>> {
         let saved = self.m.lctx();
         let r = (|| {
             let Some(s) = self.inj_shape(c, false)? else { return Ok(None) };
             let eq = self.mk_eq(s.lhs, s.rhs)?;
             let conj = self.mk_and(&s.eqs);
-            let hn = self.fresh_size_of_name("x");
+            // `mkArrow`, its binder named by `mkFreshUserName`: the statement's scope, the first.
+            let xn = self.fresh_size_of_name("x");
+            // One more when a field's type depends on an earlier field, and one for each further equated field a
+            // later field's type depends on: `introSubstEq` reverts more than that field and falls back to `intro1`
+            // and `substEq`.
+            let types = s.args1.iter().map(|&a| self.m.infer(a)).collect::<R<Vec<_>>>()?;
+            let mut dependent = false;
+            let mut depended = 0usize;
+            for (i, (&a1, &a2)) in s.args1.iter().zip(&s.args2).enumerate() {
+                if !types[i + 1..].iter().any(|&t| self.occurs_or_in_type(a1, t)) {
+                    continue;
+                }
+                dependent = true;
+                if a1 != a2 && !self.m.is_prop(types[i])? {
+                    depended += 1;
+                }
+            }
+            let scopes = s.eqs.len() + usize::from(dependent) + depended.saturating_sub(1);
+            let hn = self.m.n("h");
             let h = self.m.push_local(hn, eq, None, BI::Default, false);
             let proof = self.inj_proof(c, &s, conj, h)?;
             let mut bs = s.params.clone();
             bs.extend(&s.args1);
             let nimp = bs.len();
             bs.extend(&s.fresh);
-            // `mkArrow`, its binder named by `mkFreshUserName`.
-            let xn = self.fresh_size_of_name("x");
             let conj_l = self.m.st().lift_loose(conj, 0, 1);
             let body = self.m.st().pi(xn, BI::Default, eq, conj_l);
             let ty = self.m.mk_forall(&bs, body)?;
@@ -170,8 +193,8 @@ impl<C: Core> Elab<C> {
             let value = self.m.mk_lambda(&bs, proof)?;
             let value = self.all_implicit(value, nimp);
             let lparams = self.m.find(c).unwrap().lparams.clone();
-            let name = self.m.st().names.str(c, "inj");
-            Ok(Some(Const { name, lparams, ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false }))
+            let name = self.m.st().names.str_scoped(c, "inj");
+            Ok(Some((Const { name, lparams, ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false }, scopes)))
         })();
         self.m.set_lctx(saved);
         r
@@ -320,7 +343,7 @@ impl<C: Core> Elab<C> {
     fn mk_injective_eq_theorem(&mut self, c: Name) -> R<Const> {
         let saved = self.m.lctx();
         let r = (|| {
-            let s = self.inj_shape(c, true)?.ok_or_else(|| crate::meta::Ex::Error("injectivity: no equated field".into()))?;
+            let s = self.inj_shape(c, true)?.ok_or_else(|| crate::meta::Ex::error("injectivity: no equated field"))?;
             let eq = self.mk_eq(s.lhs, s.rhs)?;
             let conj = self.mk_and(&s.eqs);
             let target = self.mk_eq(eq, conj)?;
@@ -330,13 +353,13 @@ impl<C: Core> Elab<C> {
             let ty = self.m.mk_forall(&bs, target)?;
             let lparams = self.m.find(c).unwrap().lparams.clone();
             let us: Vec<Level> = lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
-            let inj_name = self.m.st().names.str(c, "inj");
+            let inj_name = self.m.st().names.str_scoped(c, "inj");
             let inj = self.m.st().cnst(inj_name, &us);
             let inj = self.m.st().apps(inj, &bs);
             let conv = self.inj_converse(&s, conj)?;
             let pi = self.mk_const_app("Eq.propIntro", &[], &[eq, conj, inj, conv]);
             let value = self.m.mk_lambda(&bs, pi)?;
-            let name = self.m.st().names.str(c, "injEq");
+            let name = self.m.st().names.str_scoped(c, "injEq");
             Ok(Const { name, lparams, ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })
         })();
         self.m.set_lctx(saved);
@@ -347,7 +370,7 @@ impl<C: Core> Elab<C> {
     /// substitutes the equated fields from the first on (`Eq.ndrec`), a proof field by proof irrelevance, and a shared
     /// field is no binder.
     fn inj_converse(&mut self, s: &InjShape, conj: Expr) -> R<Expr> {
-        let cn = self.fresh_size_of_name("h");
+        let cn = self.m.n("h");
         let hc = self.m.push_local(cn, conj, None, BI::Default, false);
         let n = s.args1.len();
         let r1 = self.inj_r(s, 0, &s.args1.clone())?;
@@ -407,7 +430,9 @@ impl<C: Core> Elab<C> {
                 goal
             } else {
                 let conj = self.mk_and(&eqs);
-                self.mk_arrow(conj, goal)?
+                let h = self.m.n("h");
+                let goal = self.m.st().lift_loose(goal, 0, 1);
+                self.m.st().pi(h, BI::Default, conj, goal)
             };
             self.m.mk_forall(&bs, body)
         })();
@@ -430,7 +455,7 @@ impl<C: Core> Elab<C> {
                 return self.m.mk_lambda(&bs, refl);
             }
             let conj = self.mk_and(&eqs);
-            let hn = self.fresh_size_of_name("h");
+            let hn = self.m.n("h");
             let hc = self.m.push_local(hn, conj, None, BI::Default, false);
             // The first equated field from `i` on; the fields before it from `i` on are shared or proofs, for which
             // the first fields stand.

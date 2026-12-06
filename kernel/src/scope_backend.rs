@@ -14,7 +14,7 @@ use crate::{
 use std::sync::Arc;
 
 /// The loose bound variables of every index from 64 on, as a bit set.
-pub const ALL_VARIABLES: u64 = u64::MAX;
+pub(crate) const ALL_VARIABLES: u64 = u64::MAX;
 
 /// The index the next stored node gets, if the store has room. `u32::MAX` is
 /// never a node index: the engine's tables key on pairs packed with
@@ -47,7 +47,7 @@ impl KeySupport {
 
 /// What is known about a node without walking it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Meta {
+pub(crate) struct Meta {
     /// Exact support mask, or the full loose bound when `short_bound` is saturated.
     support_or_bound: u64,
     short_bound: u16,
@@ -60,7 +60,7 @@ pub struct Meta {
 
 impl Meta {
     #[inline]
-    pub fn new(loose: u64, mask: u64, free: u32, polymorphic: bool) -> Self {
+    pub(crate) fn new(loose: u64, mask: u64, free: u32, polymorphic: bool) -> Self {
         let (support_or_bound, short_bound) = if loose < u64::from(u16::MAX) {
             (mask, loose as u16)
         } else {
@@ -118,23 +118,23 @@ impl Meta {
     /// The loose bound saturated at 65535. Comparisons with smaller bounds
     /// can use this field without decoding the support word.
     #[inline]
-    pub fn short_bound(self) -> u16 {
+    pub(crate) fn short_bound(self) -> u16 {
         self.short_bound
     }
 
     /// One more than the greatest loose variable, or zero when closed.
     #[inline]
-    pub fn loose(self) -> u64 {
+    pub(crate) fn loose(self) -> u64 {
         if self.short_bound == u16::MAX { self.support_or_bound } else { u64::from(self.short_bound) }
     }
 
     #[inline]
-    pub fn mask(self) -> u64 {
+    pub(crate) fn mask(self) -> u64 {
         if self.short_bound == u16::MAX { ALL_VARIABLES } else { self.support_or_bound }
     }
 }
 
-pub struct Storage {
+pub(crate) struct Storage {
     pub nodes: Arena<Node>,
     pub meta: Arena<Meta>,
     pub hints: TermHints,
@@ -150,7 +150,7 @@ pub struct Storage {
 /// collisions need a link to an older candidate. The image's hints are its
 /// index, read in place and shared by every fork.
 #[derive(Default)]
-pub struct TermHints {
+pub(crate) struct TermHints {
     pub(crate) packed: Option<Arc<crate::hint_index::HintIndex>>,
     pub(crate) heads: Interner<u32>,
     pub(crate) previous: Interner<u32>,
@@ -231,7 +231,7 @@ fn under(a: u64) -> u64 {
     if a == ALL_VARIABLES { a } else { a >> 1 }
 }
 
-pub fn is_rigid(node: &Node) -> bool {
+pub(crate) fn is_rigid(node: &Node) -> bool {
     !matches!(
         node,
         Node::Bound(_)
@@ -243,7 +243,7 @@ pub fn is_rigid(node: &Node) -> bool {
     )
 }
 
-pub fn make_node(shape: Shape) -> Option<Node> {
+pub(crate) fn make_node(shape: Shape) -> Option<Node> {
     match shape {
         Shape::Bound(i) => Some(Node::Bound(i)),
         Shape::App(a, b) => Some(Node::App(a, b)),
@@ -325,17 +325,17 @@ impl Default for Storage {
 }
 
 impl Storage {
-    pub fn set_arguments(&mut self, values: Vec<u32>) {
+    pub(crate) fn set_arguments(&mut self, values: Vec<u32>) {
         if crate::verified_node_eq::same_indices(self.values.as_slice(), values.as_slice()) {
             return;
         }
         self.block_cache.clear();
         self.values = values;
     }
-    pub fn single(&mut self, e: u32, value: u32, depth: u32) -> Option<u32> {
+    pub(crate) fn single(&mut self, e: u32, value: u32, depth: u32) -> Option<u32> {
         crate::verified_scope_engine::subst(self, e, value, depth)
     }
-    pub fn many(&mut self, e: u32, values: Vec<u32>) -> Option<u32> {
+    pub(crate) fn many(&mut self, e: u32, values: Vec<u32>) -> Option<u32> {
         if values.is_empty() || self.meta[e as usize].short_bound() == 0 {
             return Some(e);
         }
@@ -346,10 +346,10 @@ impl Storage {
         self.set_arguments(values);
         crate::verified_scope_engine::block(self, e, 0)
     }
-    pub fn close(&mut self, e: u32, target: u32, depth: u32) -> Option<u32> {
+    pub(crate) fn close(&mut self, e: u32, target: u32, depth: u32) -> Option<u32> {
         crate::verified_scope_engine::close_atom(self, e, target, depth)
     }
-    pub fn free_variable(&mut self, var: u32) -> Option<u32> {
+    pub(crate) fn free_variable(&mut self, var: u32) -> Option<u32> {
         if let Some(index) = self.free_names.get(&(var, 0, 0))
             && let Some(Node::Free(found)) = self.nodes.try_get(index as usize)
             && *found == var
@@ -465,13 +465,13 @@ impl Storage {
     }
     /// Append an imported compound node of stored children, with no lookup
     /// for an equal one.
-    pub fn append(&mut self, node: Node, meta: Meta) -> u32 {
+    pub(crate) fn append(&mut self, node: Node, meta: Meta) -> u32 {
         let index = next_index(self.nodes.len()).expect("expression store exhausted");
         self.nodes.push(node);
         self.meta.push(meta);
         index
     }
-    pub fn construct(&mut self, node: Node, levels: &Arena<crate::level_ast::Univ>) -> Option<u32> {
+    pub(crate) fn construct(&mut self, node: Node, levels: &Arena<crate::level_ast::Univ>) -> Option<u32> {
         if !crate::verified_leaf_scope::levels_before(&node, levels.len()) {
             return None;
         }
@@ -482,7 +482,7 @@ impl Storage {
     pub(crate) fn construct_artifact(&mut self, node: Node, polymorphic_leaf: bool) -> Option<u32> {
         self.node(node, polymorphic_leaf, true)
     }
-    pub fn import(&mut self, node: Node, levels: &Arena<crate::level_ast::Univ>) -> Option<u32> {
+    pub(crate) fn import(&mut self, node: Node, levels: &Arena<crate::level_ast::Univ>) -> Option<u32> {
         if !crate::verified_leaf_scope::levels_before(&node, levels.len()) {
             return None;
         }
@@ -493,7 +493,7 @@ impl Storage {
         );
         self.node(node, leaf, hints)
     }
-    pub fn freeze(&mut self) -> bool {
+    pub(crate) fn freeze(&mut self) -> bool {
         self.nodes.freeze()
             && self.meta.freeze()
             && self.hints.heads.freeze()
@@ -537,7 +537,7 @@ impl Storage {
             base_len: self.nodes.len(),
         }
     }
-    pub fn rewind(&mut self, length: usize) -> bool {
+    pub(crate) fn rewind(&mut self, length: usize) -> bool {
         self.subst_cache.release();
         self.abstract_cache.release();
         self.block_cache.release();

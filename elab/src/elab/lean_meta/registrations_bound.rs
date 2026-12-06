@@ -1,4 +1,5 @@
 //! The runtime's primitives and the meta layer's overrides each replace a function of the toolchain.
+#![forbid(unsafe_code)]
 
 /// Every name registered as a primitive or override is a function of the toolchain's images or the host's own
 /// (`unbound_registrations`; the host's own `leap.macro` and the language server's `LeapServer` aside), and the registrations that name a

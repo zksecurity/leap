@@ -17,11 +17,12 @@ top=$(git -C "$cwd" rev-parse --show-toplevel)
 # elab/target/release), with REMOTE_BUILD=measure the build whose speed is measured (the `measure` profile, fat LTO,
 # at elab/target/measure), or with REMOTE_BUILD=check only the check that the tree compiles (cargo check of every
 # target, the tests included, and lean-meta's
-# lake build), which `land` runs, on a host slot (role `check`: it reads no shared data).
+# lake build), which `land` runs, on a host slot (role `check`: it reads no shared data); a kernel session's checkout
+# (under ~/kp-wt/, whose builds run on Boat) checks on its VM instead.
 case ${REMOTE_BUILD:-release} in
   release) cargo='cargo build --release -q' bin=target/release/leap-elab ;;
   measure) cargo='cargo build --profile measure -q' bin=target/measure/leap-elab ;;
-  check) ;;
+  check) cargo='cargo check -q --all-targets' bin= ;;
   *) echo "remote-run: REMOTE_BUILD is release, measure, check or unset" >&2; exit 2 ;;
 esac
 # The slot: a light job (the default) shares a `shared` VM with another; a job that measures wall time or peak
@@ -44,6 +45,11 @@ if [ "$role" = shared ]; then
   for a in "$@"; do case $a in diverge.py | */diverge.py) role=worker ;; esac; done
 fi
 if [ "$role" = worker-xl ] && [ $# -ge 3 ] && [ "${1##*/}" = deps-part.sh ] && { [ "$3" = mathlib ] || [ "$3" = compstark-deps ]; }; then
+  role=deps
+fi
+# The dependency validation's run that makes main's toolchain set (its OUT/parts.txt has leap: core, lean, leap, mathlib
+# and compstark-deps, one after another) takes the deps VM for each of its parts.
+if [ $# -ge 3 ] && [ "${1##*/}" = deps-part.sh ] && grep -qsx leap "$2/parts.txt"; then
   role=deps
 fi
 # The daily parts' long xlarge builds (lean, mathlib-all) take the VMs of role daily-xl (two of the gate VMs, which the
@@ -276,6 +282,9 @@ if [ "$role" != kernel ]; then
   echo "$generation" > "$R/reading/$id.${LEASE_SLOT:-0}"
   exec {setup}>&-
   say "shared data generation $generation"
+fi
+# A kernel job runs its own Lake builds; its compile check (REMOTE_BUILD=check, land's) builds here too.
+if [ "$role" != kernel ] || [ "${REMOTE_BUILD:-release}" = check ]; then
   # The incremental build of the elaborator and the meta layer's image, as the host's tree has them: detached on the
   # VM like the job below (its own session, its log and exit status in the build directory B), and followed through
   # dropped connections by follow.py; its log comes here when it fails.
@@ -289,7 +298,7 @@ flock 9
 # A release build's link takes several GB: beside another slot's job it starts once 8 GB are available (at most 20
 # minutes later), so that neither is killed at the VM's memory cap.
 for i in \$(seq 120); do [ \$(awk '/^MemAvailable/ {print int(\$2 / 1048576)}' /proc/meminfo) -ge 8 ] && break; sleep 10; done
-cd '$top/elab' && { $cargo && (cd lean-meta && lake build -q) && { [ ! -e native.sh ] || ./native.sh $bin; }; } > $B/log 2>&1 || { cat $B/log >&2; false; }
+cd '$top/elab' && { $cargo && (cd lean-meta && lake build -q) && { [ -z '$bin' ] || [ ! -e native.sh ] || ./native.sh $bin; }; } > $B/log 2>&1 || { cat $B/log >&2; false; }
 echo \$? > $B/status.tmp && mv $B/status.tmp $B/status
 EOF
   trap 'before_command="cancelled before running the command"; vm_ssh "$id" "kill -- -\$(cat $B/pgid)" 2>/dev/null || true; exit 130' INT TERM HUP
@@ -339,6 +348,9 @@ printf '%s' "${claims:+$claims$'\n'}" | vm_ssh "$id" "cat > $J/claims"
 if [ -n "${REMOTE_VM:-}" ]; then
   { printf '%s\n' "$top"; printf '%s' "${claims:+$claims$'\n'}"; [ -z "${REMOTE_SHARED_WRITER:-}" ] || echo /home/agent/code/leap-scratch; } |
     vm_ssh "$id" "cat > $J/keep"
+else
+  # A pool VM's job keeps its scratch to itself (wrap.sh): the pool's VMs serve every worker in turn.
+  vm_ssh "$id" "touch $J/pool"
 fi
 # The directories the job reads besides its checkout and the shared data (REMOTE_INPUT, separated by colons: a
 # dependency set another job made, a guard's references), each at the same path on the VM; their files keep their
@@ -371,9 +383,54 @@ if [ -e $J/serial ]; then
     echo "remote-run: the other job ended; starting" >> $J/err; }
 fi
 touch $J/marker
+# On a pool VM the job's TMPDIR is a directory of its own, removed when the job ends, and so is what it wrote at /tmp's
+# top level all the same (a script naming /tmp/NAME), unless another slot's job runs (it may be that job's) or a process
+# still uses it: scratch does not pile up on VMs that every worker's jobs take in turn.
+if [ -e $J/pool ]; then
+  rm -rf $J/tmp
+  mkdir -p $J/tmp
+  export TMPDIR=$J/tmp
+fi
 oom=$(awk '$1 == "oom_kill" {print $2}' /proc/vmstat)
 /usr/bin/time -o $J/peak -f %M bash $J/job.sh >> $J/out 2>> $J/err < /dev/null 8>&-
 status=$?
+if [ -e $J/pool ]; then
+  rm -rf $J/tmp
+  python3 - $J <<'TMP'
+import os, shutil, sys
+j = os.path.realpath(sys.argv[1])
+slots = '/home/agent/.remote-jobs'
+for s in os.listdir(slots):
+    c = os.path.realpath(os.path.join(slots, s, 'current'))
+    if c != j and os.path.exists(os.path.join(c, 'marker')) and not os.path.exists(os.path.join(c, 'status')):
+        sys.exit(0)
+since = os.stat(os.path.join(j, 'marker')).st_mtime
+uid = os.getuid()
+held = set()
+for pid in filter(str.isdigit, os.listdir('/proc')):
+    try:
+        links = ['cwd'] + ['fd/' + fd for fd in os.listdir(f'/proc/{pid}/fd')]
+    except OSError:
+        continue
+    for link in links:
+        try:
+            held.add(os.readlink(f'/proc/{pid}/{link}'))
+        except OSError:
+            pass
+for name in os.listdir('/tmp'):
+    p = os.path.join('/tmp', name)
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        continue
+    if st.st_uid != uid or st.st_mtime < since or any(h == p or h.startswith(p + '/') for h in held):
+        continue
+    if os.path.isdir(p) and not os.path.islink(p):
+        shutil.rmtree(p, ignore_errors=True)
+    else:
+        os.unlink(p)
+TMP
+fi
 [ "$(awk '$1 == "oom_kill" {print $2}' /proc/vmstat)" = "$oom" ] || touch $J/oom
 skip=()
 # Only a running job's claims: a finished one (its status written) has its outputs complete, and its claims would hide

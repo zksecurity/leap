@@ -8,7 +8,7 @@ use crate::core::Core;
 use crate::elab::Elab;
 use crate::expr::{E, Expr};
 use crate::level::{LNode, Level};
-use crate::meta::{Ex, MKind, R, Transparency as T, err};
+use crate::meta::{MKind, R, Transparency as T, err};
 use crate::name::Name;
 use num_traits::Zero;
 use rustc_hash::FxHashSet;
@@ -720,7 +720,8 @@ impl<C: Core> Elab<C> {
                             args.push(v);
                             continue;
                         }
-                        Ok(None) | Err(Ex::Stuck) => {}
+                        Ok(None) => {}
+                        Err(ex) if ex.is_stuck() => {}
                         Err(x) => return Err(x),
                     }
                 }

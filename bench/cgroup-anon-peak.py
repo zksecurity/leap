@@ -1,6 +1,8 @@
 """cgroup-anon-peak.py STAT OUT: sample the memory of the cgroup whose memory.stat is STAT every 10 ms until SIGTERM, then
 write to OUT the peak of its anonymous memory and the peak of its anonymous memory plus the page cache it read, each in
-bytes followed by when it was reached, in milliseconds after the start, and that second peak's two parts.
+bytes followed by when it was reached, in milliseconds after the start, that second peak's two parts, and the first
+peak's three parts: the processes' private anonymous memory (memory.stat's `anon`), the cgroup's shared memory and the
+resident pages of the disk files its processes map shared and writable (below).
 
 Anonymous memory is charged to the cgroup that allocates it, once however many forked processes share a page. It
 includes the build's mutable memory kept in files: the cgroup's shared memory (memory.stat's `shmem`: tmpfs files,
@@ -105,6 +107,7 @@ def sample(stat, out):
     helper = subprocess.Popen(['sudo', '-n', sys.executable, '-I', '-B', os.path.abspath(__file__), '--mapped-files', procs],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     anon_peak = anon_when = total_peak = total_when = total_anon = total_file = 0
+    peak_private = peak_shmem = peak_mapped = 0
     mapped, asked = 0, -1.0
     start = time.monotonic()
     signal.signal(signal.SIGTERM, stop)
@@ -127,13 +130,15 @@ def sample(stat, out):
                 millis = round(1000 * (now - start))
                 if anon > anon_peak:
                     anon_peak, anon_when = anon, millis
+                    peak_private, peak_shmem, peak_mapped = int(values['anon']), int(values['shmem']), mapped
                 if anon + file > total_peak:
                     total_peak, total_when, total_anon, total_file = anon + file, millis, anon, file
                 time.sleep(0.01)
     except SystemExit:
         # Only a sampling stopped by SIGTERM is the build's whole run: a failed one writes no peak.
         with open(out, 'w') as f:
-            f.write(f'{anon_peak} {anon_when} {total_peak} {total_when} {total_anon} {total_file}\n')
+            f.write(f'{anon_peak} {anon_when} {total_peak} {total_when} {total_anon} {total_file} {peak_private} '
+                    f'{peak_shmem} {peak_mapped}\n')
     finally:
         helper.stdin.close()
         helper.wait()

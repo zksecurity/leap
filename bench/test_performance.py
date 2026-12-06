@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from performance import (Change, build_span, comparable_projects, compare, full_changes, full_projects, project_changes,
-                         regression, stock_cost_trailers, stock_costs)
+from performance import (Change, build_span, comparable_projects, compare, full_changes, full_projects, memory_baseline,
+                         memory_repeat, project_changes, regression, stock_cost_trailers, stock_costs)
 
 
 def measurements(total, peak):
@@ -130,6 +130,31 @@ class PerformanceTest(unittest.TestCase):
             self.assertEqual(len(list(full_changes(before, after, {'comppoly'}, {}))), 2)
             result(after, {'M': rows['M']}, [('M', 280*mib)])
             self.assertEqual(list(full_changes(before, after, {'comppoly'}, {})), [])
+
+    def test_full_peak_goes_against_the_median_of_the_last_runs(self):
+        gib = 1 << 30
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = 'target x86-64-v3\nnative on\nperformance-suite abc\nfiles-comppoly CPU A, xlarge\n'
+            def run(name, peak):
+                d = Path(tmp) / name
+                result(d, {'M': measurements(250_000_000, 100)}, [('M', peak)], cgroup=peak)
+                (d / 'cpus.txt').write_text(settings)
+                (d / 'complete.txt').write_text('files-comppoly\n')
+                (d / 'revision').write_text('r\n')
+                return d
+            # Six earlier runs, the oldest out of the window and one far higher; then the runs measured.
+            for i, peak in enumerate([4 * gib, 4 * gib, int(4.1 * gib), int(3.9 * gib), int(4.9 * gib), 9 * gib]):
+                run(f'1204-0{i}00-abcdef012', peak)
+            out = run('1204-0700-abcdef012', int(4.1 * gib))
+            self.assertEqual(memory_baseline(out, 'comppoly'), int(4.1 * gib))
+            self.assertFalse(memory_repeat(out, 'comppoly'))
+            out = run('1204-0800-abcdef012', int(4.4 * gib))
+            self.assertTrue(memory_repeat(out, 'comppoly'))
+            # Runs of another performance suite do not count.
+            for i in range(1, 6):
+                (Path(tmp) / f'1204-0{i}00-abcdef012' / 'cpus.txt').write_text(settings.replace('abc', 'def'))
+            self.assertEqual(memory_baseline(out, 'comppoly'), (4 * gib + int(4.1 * gib)) // 2)
+            self.assertIsNone(memory_baseline(Path(tmp) / '1204-0000-abcdef012', 'comppoly'))
 
     def test_full_peak_cross_cpu_requires_confirmation_and_both_parts_must_complete(self):
         with tempfile.TemporaryDirectory() as tmp:

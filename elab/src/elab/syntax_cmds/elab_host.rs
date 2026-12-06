@@ -75,9 +75,9 @@ impl<C: Core> Host for ElabHost<'_, C> {
                 Rc::make_mut(&mut self.view.scope).kinds.insert(*k);
             }
         }
-        self.e.apply_out(std::mem::take(out)).and_then(|()| self.e.finish_command()).map_err(|e| match e {
-            crate::meta::Ex::Error(m) => super::Error { at: None, message: m },
-            _ => "syntax command elaboration postponed or out of fuel".into(),
+        self.e.apply_out(std::mem::take(out)).and_then(|()| self.e.finish_command()).map_err(|e| match e.report_message() {
+            Ok(m) => super::Error { at: None, message: m },
+            Err(_) => "syntax command elaboration postponed or out of fuel".into(),
         })
     }
     fn namespace(&self) -> Name {
@@ -104,6 +104,27 @@ impl<C: Core> Host for ElabHost<'_, C> {
     }
     fn fresh_name(&mut self, base: &str) -> Name {
         self.e.macro_scoped(base)
+    }
+    fn quoted_name(&mut self, base: &str) -> Name {
+        let b = self.e.m.st().names.of(base);
+        self.e.add_scope(b, self.e.command_scope)
+    }
+    fn take_macro_scopes(&mut self, n: usize) {
+        self.e.take_macro_scopes(n);
+    }
+    fn take_section_variable_scopes(&mut self) {
+        self.e.take_section_variable_scopes();
+    }
+    type DeclContext = crate::elab::hygiene::DeclQuotOuter;
+    fn enter_decl_context(&mut self, decl: Name) -> Self::DeclContext {
+        let names = &mut self.e.m.st().names;
+        let last = names.last_str(decl).expect("an auxiliary definition's name").to_string();
+        let id = names.str(Name::ANON, &last);
+        let hint = crate::elab::hygiene::names_hash(names, &[id]);
+        self.e.enter_decl_quot_context(hint)
+    }
+    fn leave_decl_context(&mut self, outer: Self::DeclContext) {
+        self.e.leave_decl_quot_context(outer);
     }
     fn hygiene(&self) -> bool {
         self.e.m.opts().hygiene
@@ -154,6 +175,26 @@ impl<C: Core> Host for ElabHost<'_, C> {
 }
 
 impl<C: Core> Elab<C> {
+    /// `runTermElabM`'s elaboration of the section variables, the elaboration's state left as it was: only the scopes
+    /// it takes stay taken.
+    fn take_section_variable_scopes(&mut self) {
+        if self.scope.vars.is_empty() {
+            return;
+        }
+        let saved = self.save_elab();
+        let lctx = self.m.lctx();
+        let errors = std::mem::take(&mut self.errors);
+        let univs = std::mem::replace(&mut self.level_names, self.scope.univs.clone());
+        let vars = self.scope.vars.clone();
+        let messages = self.messages.clone();
+        let _ = self.elab_section_vars(&vars, vars.len());
+        self.messages = messages;
+        self.restore_elab(&saved);
+        self.m.set_lctx(lctx);
+        self.errors = errors;
+        self.level_names = univs;
+    }
+
     /// The definition `decl : ty := value` as `meta def` elaborates it: the auxiliary declarations the elaboration
     /// makes (matchers), then the definition, metavariables instantiated, with the regular hints Lean gives it.
     /// Term macros expand after quotation compilation, as in an ordinary definition. The elaboration's terms
@@ -174,7 +215,7 @@ impl<C: Core> Elab<C> {
         self.set_exporting(!private && self.syntax_exposed(attrs));
         let ty = self.m.st().cnst(ty, &[]);
         let value = self.expand_term_macros(value)?;
-        let r = (|| {
+        let r: crate::meta::R<_> = (|| {
             let x = self.elab(&value, Some(ty))?;
             // `elabMutualDef`'s `synthesizeSyntheticMVarsNoPostponing`.
             self.synthesize(crate::elab::Postpone::No)?;
@@ -182,8 +223,10 @@ impl<C: Core> Elab<C> {
         })();
         let mut x = match r {
             Ok(x) => self.m.instantiate_mvars(x),
-            Err(crate::meta::Ex::Error(m)) => return Err(format!("elaboration: {}", self.error_text(&m)).into()),
-            Err(_) => return Err("elaboration: postponed or out of fuel".into()),
+            Err(e) => return Err(match e.report_message() {
+                Ok(m) => format!("elaboration: {}", self.error_text(&m)),
+                Err(_) => "elaboration: postponed or out of fuel".into(),
+            }.into()),
         };
         let (mut lparams, mut ty, mut aux_before, mut custom_hints) = (Vec::new(), ty, None, None);
         let mut groups = Vec::new();
@@ -208,8 +251,10 @@ impl<C: Core> Elab<C> {
             };
             let elab = match self.let_rec_closure(vec![main]) {
                 Ok(elab) => elab,
-                Err(crate::meta::Ex::Error(m)) => return Err(format!("elaboration: {}", self.error_text(&m)).into()),
-                Err(_) => return Err("elaboration: postponed or out of fuel".into()),
+                Err(e) => return Err(match e.report_message() {
+                    Ok(m) => format!("elaboration: {}", self.error_text(&m)),
+                    Err(_) => "elaboration: postponed or out of fuel".into(),
+                }.into()),
             };
             lparams = elab.lparams;
             ty = elab.ty;
@@ -420,8 +465,8 @@ impl<C: Core> Elab<C> {
     /// A syntax command's error, at its syntax.
     pub(crate) fn syntax_error<T>(&mut self, e: super::Error) -> crate::meta::R<T> {
         match &e.at {
-            Some(at) => self.with_ref(at, |_| Err(crate::meta::Ex::Error(e.message))),
-            None => Err(crate::meta::Ex::Error(e.message)),
+            Some(at) => self.with_ref(at, |_| Err(crate::meta::Ex::error(e.message))),
+            None => Err(crate::meta::Ex::error(e.message)),
         }
     }
 

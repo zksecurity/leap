@@ -1011,7 +1011,7 @@ mod tests {
             .ex
             .intern_persisted_shared(&el.m.st_ref().lv, Node::of(E::Const(false_name, p_empty)))
             .unwrap();
-        assert_ne!(false_local, false_persisted);
+        assert_eq!(false_local, false_persisted, "a closed term is made persisted");
 
         // `sym_new` sees the persisted `False` for `shared.false_`.
         let mut s = el.sym_new(SymConfig::default());

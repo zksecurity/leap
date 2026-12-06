@@ -1,4 +1,5 @@
 //! Lean's key for the `Meta.Config` flags relevant to definitional equality and weak-head reduction.
+#![forbid(unsafe_code)]
 use super::*;
 use lean_rt::views::MetaConfig;
 
@@ -32,13 +33,13 @@ fn key_in(c: Ref<MetaConfig>) -> u64 {
 
 lean_rt::prim! {
     /// `Config.toKey (c : @&)`.
-    fn key[C: Core](rt: MetaHost<C>, c: Ref<MetaConfig>) -> u64 {
+    fn key[C: Core](rt: MetaHost<C>) for lean_rt::overrides::BasicConfigToKey => (c) -> u64 {
         Ok(key_in(c))
     }
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
-    rt.over_typed("_private.Lean.Meta.Basic.0.Lean.Meta.Config.toKey", key::<C>());
+    rt.over_sig(key::<C>());
 }
 
 #[cfg(test)]
@@ -53,20 +54,22 @@ mod tests {
             set_imports(&["Lean".into()]);
             let mut layer = Meta::<Native>::load().expect("meta image");
             let rt = &mut layer.rt;
-            let f = fun(rt, "_private.Lean.Meta.Basic.0.Lean.Meta.Config.toKey");
-            for transparency in 0..6 {
-                for eta in 0..3 {
-                    for proj in 0..4 {
+            let to_key = fun(rt, "_private.Lean.Meta.Basic.0.Lean.Meta.Config.toKey");
+            let to_key = rt.typed_fn::<(Ref<MetaConfig>,), u64>(to_key);
+            for transparency in 0u8..6 {
+                for eta in 0u8..3 {
+                    for proj in 0u8..4 {
                         for pattern in 0..=20 {
-                            let config = unsafe { alloc_ctor(0, 0, 20) };
-                            let bytes = unsafe { std::slice::from_raw_parts_mut(ctor_scalar(config, 0, 0), 20) };
-                            for (i, value) in bytes.iter_mut().enumerate() {
-                                *value = u8::from(pattern == 20 || i == pattern);
+                            let mut config = Obj::ctor::<0>(0, [], 20);
+                            for i in 0..20 {
+                                config.set_scalar_field(0, i, u8::from(pattern == 20 || i == pattern));
                             }
-                            bytes[9] = transparency; bytes[10] = eta; bytes[14] = proj;
-                            let expected = rt.call_ir(f, &[config as u64]).unwrap();
-                            assert_eq!(key_in(unsafe { Ref::from_raw(config).cast() }), expected);
-                            dec(config);
+                            config.set_scalar_field(0, 9, transparency);
+                            config.set_scalar_field(0, 10, eta);
+                            config.set_scalar_field(0, 14, proj);
+                            let config = config.borrow().downcast::<MetaConfig>().unwrap();
+                            let expected = rt.call_fn_ir(to_key, (config,)).unwrap();
+                            assert_eq!(key_in(config), expected);
                         }
                     }
                 }

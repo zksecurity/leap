@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 
 /// The value of work handed to a checking thread, received once the work is
 /// done.
-pub struct Handle<T>(Mutex<Receiver<T>>);
+pub(crate) struct Handle<T>(Mutex<Receiver<T>>);
 
 impl<T> Handle<T> {
     /// Wait for the value; an error when the work panicked.

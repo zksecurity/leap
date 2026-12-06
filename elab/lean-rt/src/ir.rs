@@ -2,7 +2,6 @@
 //!
 //! A body is a block of instructions ending in a terminator (`case`, `ret`, `jmp`, `unreachable`). Join
 //! points become numbered blocks of their function, so `jmp` is a jump to a block with parameters.
-use crate::name::name_string;
 use crate::obj::*;
 use crate::view::{Array, Nat};
 use crate::views::{IrAltView, IrArgView, IrDeclView, IrExprView, IrFnBodyView, IrLitValView, IrTypeView, NameView};
@@ -186,7 +185,7 @@ pub struct DeclHead {
 /// it was read from.
 #[derive(Clone)]
 enum Parts {
-    Given { name: O },
+    Given { name: Ref<'static, lean::Name> },
     /// A declaration the signature holds.
     Held(Obj<lean::IrDecl>),
     /// A declaration that outlives the signature: an image's, or its [`Head`]'s source. Reading it writes no
@@ -196,7 +195,7 @@ enum Parts {
 
 impl DeclHead {
     /// The signature of a declaration the host implements, named `name`.
-    pub fn new(name: O, params: Vec<Param>, ret: Ty, ext: Option<Vec<String>>) -> Self {
+    pub fn new(name: Ref<'static, lean::Name>, params: Vec<Param>, ret: Ty, ext: Option<Vec<String>>) -> Self {
         Self { params, ret, ext, parts: Parts::Given { name } }
     }
 
@@ -216,7 +215,7 @@ impl DeclHead {
                 IrDeclView::Extern(x) => x.f().raw(),
             };
         };
-        name
+        name.raw()
     }
 
     /// The body of a declaration Lean defines (none for an `extern` one or one the host implements).
@@ -228,7 +227,7 @@ impl DeclHead {
     }
 
     /// Rename the signature of a declaration the host implements.
-    pub fn set_name(&mut self, name: O) {
+    pub fn set_name(&mut self, name: Ref<'static, lean::Name>) {
         assert!(matches!(self.parts, Parts::Given { .. }), "renaming a declaration Lean defines");
         self.parts = Parts::Given { name };
     }
@@ -651,7 +650,7 @@ pub fn ty_string(t: &Ty) -> &'static str {
 }
 
 pub fn head_string(h: &DeclHead) -> String {
-    let mut s = format!("def {}", name_string(h.name()));
+    let mut s = format!("def {}", crate::name::name_string(h.name()));
     for p in &h.params {
         s += &format!(" (x_{} : {}{})", p.x, if p.borrow { "@& " } else { "" }, ty_string(&p.ty));
     }
@@ -666,7 +665,7 @@ mod tests {
         let params = vec![Param { x: 0, borrow: true, ty: Ty::Object }, Param { x: 7, borrow: false, ty: Ty::U64 },
             Param { x: 70_000, borrow: false, ty: Ty::Struct }];
         for (ret, ext) in [(Ty::Tagged, None), (Ty::Void, Some(vec!["lean_io_prim".to_string(), String::new()]))] {
-            let head = DeclHead::new(bx(0), params.clone(), ret, ext.clone());
+            let head = DeclHead::new(Obj::<lean::Name>::anonymous_impl().persist(), params.clone(), ret, ext.clone());
             let mut packed = Vec::new();
             head.pack(&mut packed);
             packed.push(0xff);
@@ -704,7 +703,7 @@ mod tests {
             let mut packed_cached = Vec::new();
             head.pack(&mut packed_cached);
             assert_eq!(packed_uncached, packed_cached);
-            assert_eq!(name_string(head.name()), "Deferred.signature");
+            assert_eq!(crate::name::name_string(head.name()), "Deferred.signature");
             assert!(head.ret.is_obj());
             let decoded = &**head.decoded.get().unwrap() as *const DeclHead;
             head.ret = Ty::Erased;

@@ -18,7 +18,7 @@ impl<C: Core> Elab<C> {
         if kind == AttrKind::Local {
             return err("local partial_fixpoint_monotone attribute not supported yet");
         }
-        let ty = self.m.find(decl).map(|c| c.ty).ok_or_else(|| Ex::Error("unknown constant".into()))?;
+        let ty = self.m.find(decl).map(|c| c.ty).ok_or_else(|| Ex::error("unknown constant"))?;
         let s = self.m.save();
         let lctx = self.m.lctx();
         self.m.enter_depth();

@@ -32,5 +32,6 @@ One page per idea, named `<short-name>.md`. Each page has:
 - [Admission of inductive blocks and quotients](kernel-soundness/inductive-admission.md)
 - [End statement for the verified Rust kernel](kernel-soundness/kernel-end-statement.md)
 - [Refinement of the Rust kernel](kernel-soundness/kernel-refinement.md)
+- [Macro-scope parity](macro-scope-parity.md)
 
 Questions, counterproposals and experiment coordination live in [`discussion/`](../discussion/README.md), with a thread linked from each new design.

@@ -5,7 +5,7 @@ use crate::elab::Elab;
 use crate::elab::log::Severity;
 use crate::elab::stx_tmpl::Bind::One;
 use crate::expr::{E, Expr};
-use crate::meta::{Ex, R, err};
+use crate::meta::{R, err};
 use crate::syntax::Syntax;
 
 pub(super) struct ForInApp<'a> {
@@ -42,7 +42,8 @@ impl<C: Core> Elab<C> {
                 let pred = self.m.instantiate_mvars(*pred);
                 Ok((!self.m.st_ref().has_mvar(pred)).then_some(pred))
             }
-            Ok(None) | Err(Ex::Stuck) => Ok(None),
+            Ok(None) => Ok(None),
+            Err(ex) if ex.is_stuck() => Ok(None),
             Err(ex) => Err(ex),
         }
     }

@@ -17,7 +17,7 @@
 //! writes of a positive count stay plain, the owning thread's alone.
 use lean_rt::ir::*;
 use lean_rt::name::{NameKey, name_string};
-use lean_rt::native::{NativeCtx, SLOT_WORDS, encode_image_slot_name, encode_name, encode_slot_name, EXTERNAL_FIELDS, EXTERNAL_FIELD_COUNT};
+use lean_rt::native::{NativeCtx, SLOT_WORDS, encode_image_slot_name, encode_name, encode_raw_name, encode_slot_name, EXTERNAL_FIELDS, EXTERNAL_FIELD_COUNT};
 use lean_rt::layout;
 use lean_rt::obj::*;
 use lean_rt::views::IrDecl;
@@ -2038,7 +2038,7 @@ pub fn emit_module(name: O, image_hash: &[u8; 32], source: Source, decls: &[Ref<
     let cstr = |out: &mut String, id: &str, bytes: &[u8], section: &str| {
         let _ = writeln!(out, "@{id} = private unnamed_addr constant [{} x i8] c\"{}\", section \"{section}\", align 1", bytes.len(), bytes_lit(bytes));
     };
-    cstr(&mut out, "mod.name", &encode_name(name), "lean_load");
+    cstr(&mut out, "mod.name", &encode_raw_name(name), "lean_load");
     cstr(&mut out, "mod.hash", image_hash, "lean_load");
     for (k, s) in slots.slots.iter().enumerate() {
         // A name in the module's image is read there.
@@ -2050,8 +2050,7 @@ pub fn emit_module(name: O, image_hash: &[u8; 32], source: Source, decls: &[Ref<
         if *kind != 2 { cstr(&mut out, &format!("lit.{j}"), s.as_bytes(), "lean_lazy"); }
     }
     for (i, (p, rule)) in prims.iter().enumerate() {
-        let n = lean_rt::images::mk_name(p);
-        cstr(&mut out, &format!("prim.{i}"), &encode_name(n), "lean_load");
+        cstr(&mut out, &format!("prim.{i}"), &encode_name(Obj::<lean_rt::views::Name>::of_str(p).borrow()), "lean_load");
         cstr(&mut out, &format!("prim.rule.{i}"), format!("{rule}\0").as_bytes(), "lean_load");
     }
     // Arrays of self-relative offsets (`lean_rt::native::rel`): the offset of a field is its target's address minus its own.
@@ -2059,7 +2058,7 @@ pub fn emit_module(name: O, image_hash: &[u8; 32], source: Source, decls: &[Ref<
     let nf = funs.len();
     if matches!(source, Source::Declarations) {
         for (i, f) in funs.iter().enumerate() {
-            cstr(&mut out, &format!("fun.name.{i}"), &encode_name(f.4), "lean_load");
+            cstr(&mut out, &format!("fun.name.{i}"), &encode_raw_name(f.4), "lean_load");
         }
     }
     let rel32 = |target: &str, at: String| format!("i32 trunc (i64 sub (i64 ptrtoint (ptr {target} to i64), i64 ptrtoint (ptr {at} to i64)) to i32)");
@@ -2131,7 +2130,7 @@ pub fn emit_exports(decls: &[Ref<'_, IrDecl>], exports: &[(O, String)]) -> Resul
         let head = heads.get(&NameKey(*decl)).ok_or_else(|| format!("{} has no IR declaration", what()))?;
         let ret = c_ty(head.ret).map_err(|t| format!("{} returns a {t}", what()))?;
         let params = head.params.iter().map(|p| c_ty(p.ty)).collect::<Result<Vec<_>, _>>().map_err(|t| format!("{} takes a {t}", what()))?;
-        let name = lean_rt::native::encode_name(*decl);
+        let name = encode_raw_name(*decl);
         let _ = writeln!(out, "@export.{i} = private unnamed_addr constant [{} x i8] c\"{}\"", name.len(), bytes_lit(&name));
         let ps: Vec<String> = params.iter().enumerate().map(|(j, t)| format!("{t} %a{j}")).collect();
         let _ = writeln!(out, "define {ret} @\"{}\"({}) {{", bytes_lit(sym.as_bytes()), ps.join(", "));

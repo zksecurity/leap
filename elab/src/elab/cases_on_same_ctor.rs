@@ -15,7 +15,7 @@ impl<C: Core> Elab<C> {
     /// `ind`'s `casesOn` levels split as `v :: us`, and `casesOn`.
     fn same_ctor_levels(&mut self, ind: &Induct) -> R<(Vec<Name>, Level, Vec<Level>, Const)> {
         let cases_on = self.m.st().names.str(ind.name, "casesOn");
-        let co = self.m.find(cases_on).cloned().ok_or_else(|| crate::meta::Ex::Error("no casesOn".into()))?;
+        let co = self.m.find(cases_on).cloned().ok_or_else(|| crate::meta::Ex::error("no casesOn"))?;
         let lv: Vec<Level> = co.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
         let Some((&v, us)) = lv.split_first() else { return err("unexpected universe levels on `casesOn`") };
         Ok((co.lparams.clone(), v, us.to_vec(), co))

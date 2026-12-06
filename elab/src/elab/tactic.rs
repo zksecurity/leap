@@ -131,7 +131,7 @@ impl<C: Core> Elab<C> {
         if leaving {
             self.set_exporting(false);
         }
-        let r = (|| {
+        let r: R<()> = (|| {
             let remaining = self.tactic_run(goal, by, kind)?;
             if !remaining.is_empty() {
                 self.log_tactic_kind_error(by, kind)?;
@@ -161,11 +161,12 @@ impl<C: Core> Elab<C> {
         let r = match r {
             // `tryCatchRuntimeEx`; the native stack guard's failure is not Lean's.
             Err(ex) if !crate::stack::exceeded() => (|| {
+                let handled = ex.catch_runtime()?;
                 self.log_tactic_kind_error(by, kind)?;
                 if !self.err_to_sorry {
-                    return Err(ex);
+                    return Err(handled.rethrow());
                 }
-                self.log_exception(&ex)?;
+                self.log_caught(handled.report())?;
                 let g = self.m.st().mvar(goal);
                 let g = self.m.instantiate_mvars(g);
                 for m in self.m.get_mvars(g) {
@@ -210,11 +211,11 @@ impl<C: Core> Elab<C> {
         self.pending = saved_pending;
         self.m.set_lctx(saved_lctx);
         match r {
-            Ok(()) | Err(Ex::AbortTactic) => {
+            Err(ex) if !ex.is_abort_tactic() => Err(ex),
+            _ => {
                 self.prune(&mut goals);
                 Ok(goals)
             }
-            Err(ex) => Err(ex),
         }
     }
 
@@ -570,17 +571,21 @@ impl<C: Core> Elab<C> {
                 }
                 n => n,
             };
-            let id = Syntax::node(self.k.null, vec![name.map(Syntax::ident).unwrap_or_else(|| Syntax::node(self.k.null, vec![]))]);
-            let ty = Syntax::node(self.k.null, vec![Syntax::node(self.k.null, vec![Syntax::atom(":"), d.arg(1)])]);
-            let hole = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), self.hole_stx()]);
-            let decl = Syntax::node(self.k.null, vec![Syntax::node(self.k.let_id_decl, vec![id, Syntax::node(self.k.null, vec![]), ty, Syntax::atom(":="), hole])]);
+            // Quoted under the tactic's syntax.
+            let info = stx.synth_info();
+            let node = |k, args| Syntax::node(k, args).quoted_at(info);
+            let atom = |a| Syntax::atom(a).quoted_at(info);
+            let id = node(self.k.null, vec![name.map(|n| Syntax::ident(n).quoted_at(info)).unwrap_or_else(|| node(self.k.null, vec![]))]);
+            let ty = node(self.k.null, vec![node(self.k.null, vec![atom(":"), d.arg(1)])]);
+            let hole = node(self.k.synthetic_hole, vec![atom("?"), self.hole_stx_at(info)]);
+            let decl = node(self.k.null, vec![node(self.k.let_id_decl, vec![id, node(self.k.null, vec![]), ty, atom(":="), hole])]);
             let rhs = d.arg(2);
             let body = if rhs.atom_val().is_none() && rhs.arg(0).atom_val() == Some("by") {
                 Syntax::node(self.k.by_tactic, rhs.args().to_vec())
             } else {
                 rhs.arg(1)
             };
-            let t = Syntax::node(self.k.have_, vec![Syntax::atom("have"), self.empty_let_config(), decl, Syntax::node(self.k.null, vec![]), body]);
+            let t = node(self.k.have_, vec![atom("have"), self.empty_let_config().quoted_at(info), decl, node(self.k.null, vec![]), body]);
             return self.refine_lift(t, goals);
         }
         if k == kk.tactic_injection {
@@ -813,7 +818,7 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.tactic_first {
             let alts = stx.arg(1);
-            let Some((last, earlier)) = alts.args().split_last() else { return Err(Ex::UnsupportedSyntax) };
+            let Some((last, earlier)) = alts.args().split_last() else { return Err(Ex::unsupported_syntax()) };
             for alt in earlier {
                 if self.eval_tactic_alternative(&alt.arg(1), goals)? {
                     return Ok(());
@@ -895,9 +900,11 @@ impl<C: Core> Elab<C> {
             return self.tactic_done(goals);
         }
         if k == kk.tactic_let {
-            // `let d` is `refine_lift let d; ?_`.
-            let body = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), self.hole_stx()]);
-            let t = Syntax::node(self.k.let_, vec![Syntax::atom("let"), stx.arg(1), stx.arg(2), Syntax::node(self.k.null, vec![]), body]);
+            // `let d` is `refine_lift let d; ?_`, quoted under the tactic's syntax.
+            let info = stx.synth_info();
+            let body = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?").quoted_at(info), self.hole_stx_at(info)]).quoted_at(info);
+            let t = Syntax::node(self.k.let_, vec![Syntax::atom("let").quoted_at(info), stx.arg(1), stx.arg(2), Syntax::node(self.k.null, vec![]).quoted_at(info), body])
+                .quoted_at(info);
             return self.refine_lift(t, goals);
         }
         if k == kk.tactic_have {
@@ -915,22 +922,26 @@ impl<C: Core> Elab<C> {
                 let body_id = self.m.n("body");
                 let k = self.m.num_mvars() as u64;
                 let body_id = self.m.st().names.num(body_id, k);
-                let body = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::ident(body_id)]);
+                // Quoted under `withRef haveTk`.
+                let info = stx.arg(0).synth_info();
+                let node = |k, args| Syntax::node(k, args).quoted_at(info);
+                let atom = |a| Syntax::atom(a).quoted_at(info);
+                let body = node(self.k.synthetic_hole, vec![atom("?"), Syntax::ident(body_id).quoted_at(info)]);
                 let mut dargs = decl.args().to_vec();
                 dargs[4] = body;
-                let decl2 = Syntax::node(self.k.let_id_decl, dargs);
+                let decl2 = node(self.k.let_id_decl, dargs);
                 let mut largs = stx.arg(2).args().to_vec();
                 largs[0] = decl2;
-                let let_decl = Syntax::node(stx.arg(2).kind(), largs);
-                let rest = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), self.hole_stx()]);
-                let t = Syntax::node(self.k.have_, vec![Syntax::atom("have"), stx.arg(1), let_decl, Syntax::node(self.k.null, vec![]), rest]);
-                let t = Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), t]);
+                let let_decl = node(stx.arg(2).kind(), largs);
+                let rest = node(self.k.synthetic_hole, vec![atom("?"), self.hole_stx_at(info)]);
+                let t = node(self.k.have_, vec![atom("have"), stx.arg(1), let_decl, node(self.k.null, vec![]), rest]);
+                let t = node(self.k.no_implicit_lambda, vec![atom("no_implicit_lambda%"), t]);
                 let mut main = vec![self.main_goal(goals)?];
                 self.tac_refine(&t, &mut main)?;
                 // `case body =>%byTk with_annotate_state byTk (tacs)`, the `case` syntax at `by` (`withRef byTk`): the
                 // goal tagged `body`, untagged, closed by the tactics or admitted with their unsolved goals reported
                 // from `by` to the end of the tactics (`withCaseRef arr tac <| closeUsingOrAdmit`).
-                let i = self.find_tag(&main, body_id).ok_or_else(|| crate::meta::Ex::Error("Case tag `body` not found.".into()))?;
+                let i = self.find_tag(&main, body_id).ok_or_else(|| crate::meta::Ex::error("Case tag `body` not found."))?;
                 let g = main.remove(i);
                 self.m.set_mvar_user_name(g, Name::ANON);
                 let (by_tk, tacs) = (decl.arg(4).arg(0), decl.arg(4).arg(1));
@@ -946,9 +957,11 @@ impl<C: Core> Elab<C> {
                 goals.splice(0..1, main);
                 return Ok(());
             }
-            // `have d` is `refine_lift have d; ?_`.
-            let body = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), self.hole_stx()]);
-            let t = Syntax::node(self.k.have_, vec![Syntax::atom("have"), stx.arg(1), stx.arg(2), Syntax::node(self.k.null, vec![]), body]);
+            // `have d` is `refine_lift have d; ?_`, quoted under the tactic's syntax.
+            let info = stx.synth_info();
+            let body = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?").quoted_at(info), self.hole_stx_at(info)]).quoted_at(info);
+            let t = Syntax::node(self.k.have_, vec![Syntax::atom("have").quoted_at(info), stx.arg(1), stx.arg(2), Syntax::node(self.k.null, vec![]).quoted_at(info), body])
+                .quoted_at(info);
             return self.refine_lift(t, goals);
         }
         if (k == self.k.tactic_grind && !self.m.opts().terminal_tactics_as_sorry) || k == self.k.tactic_grind_trace {
@@ -967,7 +980,7 @@ impl<C: Core> Elab<C> {
         let lctx = self.m.lctx();
         match self.without_recover(|me| me.discarding(|me| me.eval_tactic(stx, goals))) {
             Ok(()) => Ok(true),
-            Err(ex) if ex.is_runtime() || matches!(&ex, Ex::Internal(e) if e.is_interrupt()) => Err(ex),
+            Err(ex) if ex.is_runtime() => Err(ex),
             Err(_) => {
                 self.restore_elab(&saved);
                 *goals = saved_goals;
@@ -997,7 +1010,7 @@ impl<C: Core> Elab<C> {
         if let Err(e) = &r {
             // A gap in native coverage would otherwise surface only as a later, different failure.
             if self.trace
-                && let crate::meta::Ex::Error(msg) = e
+                && let Some(msg) = e.error_msg()
                 && let msg = self.error_text(msg)
                 && msg.contains("not supported")
             {
@@ -1025,7 +1038,7 @@ impl<C: Core> Elab<C> {
             match self.eval_tactic(t, &mut gs) {
                 Ok(()) => out.extend(gs),
                 Err(ex) if self.tactic_recover && !ex.is_runtime() => {
-                    self.log_exception(&ex)?;
+                    self.log_exception(ex)?;
                     let messages = self.messages.clone();
                     self.restore_elab(&saved);
                     self.messages = messages;
@@ -1037,7 +1050,7 @@ impl<C: Core> Elab<C> {
             }
         }
         if abort {
-            return Err(Ex::AbortTactic);
+            return Err(Ex::abort_tactic());
         }
         *goals = out;
         Ok(())
@@ -1045,6 +1058,10 @@ impl<C: Core> Elab<C> {
 
     fn hole_stx(&self) -> Syntax {
         Syntax::node(self.k.hole, vec![Syntax::atom("_")])
+    }
+    /// `_` quoted with the information `info`.
+    fn hole_stx_at(&self, info: crate::parse::stx::Info) -> Syntax {
+        Syntax::node(self.k.hole, vec![Syntax::atom("_").quoted_at(info)]).quoted_at(info)
     }
 
     /// Lean's `evalSepTactics`: each tactic under `withNarrowedTacticReuse` on the items after it, and incrementally
@@ -1166,9 +1183,10 @@ impl<C: Core> Elab<C> {
     }
 
     /// `refine_lift e`: `focus (refine no_implicit_lambda% e; rotate_right)`, the last new goal (the body's `?_`)
-    /// first.
+    /// first. The macro's quotation has the position of `e`, the quoted syntax of the tactic that expands to it.
     fn refine_lift(&mut self, e: Syntax, goals: &mut Goals) -> R<()> {
-        let t = Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%"), e]);
+        let info = e.1;
+        let t = Syntax::node(self.k.no_implicit_lambda, vec![Syntax::atom("no_implicit_lambda%").quoted_at(info), e]).quoted_at(info);
         let mut main = vec![self.main_goal(goals)?];
         self.tac_refine(&t, &mut main)?;
         if !main.is_empty() { main.rotate_right(1); }
@@ -1577,7 +1595,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn tactic_error(&mut self, lean: crate::meta::LeanThrow, args: Vec<Expr>, text: String) -> Ex {
-        Ex::Error(self.structured_message(text, crate::meta::Msg::Throw { lean, args }))
+        Ex::error(self.structured_message(text, crate::meta::Msg::Throw { lean, args }))
     }
 
     /// Classify direct occurrences in the declared types. Each partition retains telescope order.
@@ -1653,9 +1671,9 @@ impl<C: Core> Elab<C> {
             let mut postponed = Vec::new();
             for mv in todo {
                 let ty = self.m.infer(mv)?;
-                let result = match self.m.synth_instance(ty) {
+                let result = match self.m.synth_instance(ty).or_else(|ex| if ex.is_stuck() { Ok(None) } else { Err(ex) }) {
                     Ok(Some(value)) => Ok(value),
-                    Ok(None) | Err(Ex::Stuck) => Err(self.tactic_error(crate::meta::LeanThrow::FailedToSynthesize,
+                    Ok(None) => Err(self.tactic_error(crate::meta::LeanThrow::FailedToSynthesize,
                         vec![ty], "failed to synthesize an instance".into())),
                     Err(ex) => Err(ex),
                 };
@@ -1782,7 +1800,7 @@ impl<C: Core> Elab<C> {
                 let fvar = self.m.st().fvar(x);
                 let text = "Type mismatch in the hypothesis annotation".into();
                 let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::IntroAnnotation, args: vec![fvar, original, annotated] };
-                return Err(Ex::Error(self.structured_message(text, msg)));
+                return Err(Ex::error(self.structured_message(text, msg)));
             }
             let annotated = self.m.instantiate_mvars(annotated);
             let mut holes = self.m.get_mvars(annotated);
@@ -2365,7 +2383,7 @@ impl<C: Core> Elab<C> {
             }
             let goal = self.m.st().mvar(g);
             let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::AssumptionFailed, args: vec![goal] };
-            Err(Ex::Error(self.structured_message("Tactic `assumption` failed".into(), msg)))
+            Err(Ex::error(self.structured_message("Tactic `assumption` failed".into(), msg)))
         })();
         self.m.set_lctx(saved_ctx);
         result
@@ -2439,14 +2457,14 @@ impl<C: Core> Elab<C> {
     }
 
     pub(super) fn rewrite_error(&mut self, lean: crate::meta::LeanThrow, args: Vec<Expr>, text: String) -> Ex {
-        Ex::Error(self.structured_message(text, crate::meta::Msg::Throw { lean, args }))
+        Ex::error(self.structured_message(text, crate::meta::Msg::Throw { lean, args }))
     }
 
     /// Elaborate the rule in the target's context. Only holes created while elaborating this rule become goals.
     pub(super) fn elab_rewrite(&mut self, g: u32, e: Expr, rule: &Syntax, symm: bool, cfg: &RewriteConfig) -> R<(Expr, Expr, Goals)> {
         let mark = self.m.num_mvars() as u32;
         let term = self.elab_tactic_term(rule, None, Postpone::Yes)?;
-        if self.has_synthetic_sorry(term) { return Err(Ex::AbortTactic); }
+        if self.has_synthetic_sorry(term) { return Err(Ex::abort_tactic()); }
         if self.m.occurs_mvar(g, term) {
             return self.with_ref(rule, |me| {
                 let goal = me.m.st().mvar(g);
@@ -2454,9 +2472,9 @@ impl<C: Core> Elab<C> {
                 Err(me.rewrite_error(crate::meta::LeanThrow::TacticOccurs, vec![term, goal], text))
             });
         }
-        let (next, proof, mut goals) = self.rewrite_core(g, e, term, symm, cfg).map_err(|ex| match ex {
-            Ex::Error(msg) => Ex::Error(self.with_rewrite_diagnostic(msg, "Leap.withInstancesNote", &[e])),
-            other => other,
+        let (next, proof, mut goals) = self.rewrite_core(g, e, term, symm, cfg).map_err(|ex| match ex.into_error() {
+            Ok(msg) => Ex::error(self.with_rewrite_diagnostic(msg, "Leap.withInstancesNote", &[e])),
+            Err(other) => other,
         })?;
         goals.retain(|&m| m >= mark);
         Ok((next, proof, goals))
@@ -2516,9 +2534,9 @@ impl<C: Core> Elab<C> {
         let ety = self.m.infer(e)?;
         let a_name = self.m.n("_a");
         let motive = self.m.st().lam(a_name, BI::Default, alpha, abst);
-        self.m.with_transparency(T::All, |m| m.check(motive)).map_err(|ex| match ex {
-            Ex::Error(msg) => Ex::Error(self.with_rewrite_diagnostic(msg, "Leap.throwRewriteMotive", &[goal, motive])),
-            other => other,
+        self.m.with_transparency(T::All, |m| m.check(motive)).map_err(|ex| match ex.into_error() {
+            Ok(msg) => Ex::error(self.with_rewrite_diagnostic(msg, "Leap.throwRewriteMotive", &[goal, motive])),
+            Err(other) => other,
         })?;
         let saved = self.m.lctx();
         let a = self.m.push_local(a_name, alpha, None, BI::Default, false);
@@ -2844,9 +2862,9 @@ mod tactic_term_tests {
         assert!(el.err_to_sorry);
         let result: R<()> = el.run_term_elab(Postpone::No, |el| {
             assert!(!el.err_to_sorry);
-            Err(Ex::Abort)
+            Err(Ex::abort())
         });
-        assert!(matches!(result, Err(Ex::Abort)));
+        assert!(result.is_err_and(|ex| ex.is_abort()));
         assert!(el.err_to_sorry);
         el.tactic_recover = true;
 
@@ -2858,9 +2876,9 @@ mod tactic_term_tests {
                 Ok(())
             })?;
             assert!(!el.err_to_sorry);
-            Err(Ex::Abort)
+            Err(Ex::abort())
         });
-        assert!(matches!(result, Err(Ex::Abort)));
+        assert!(result.is_err_and(|ex| ex.is_abort()));
         assert!(el.tactic_recover && el.err_to_sorry);
 
         el.err_to_sorry = false;

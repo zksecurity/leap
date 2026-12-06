@@ -441,6 +441,7 @@ pub fn run(_args: &[String]) -> i32 {
 
     // Resolve workspace setup (and rebuild stale dependencies when requested) inside the worker,
     // streaming progress diagnostics to the editor just like stock `FileWorker.lean:setupImports`.
+    crate::build::lsp_env::lsp_phase("worker: start");
     let mut emitted_setup_progress = false;
     let setup = {
         let exiting_ref = &exiting;
@@ -463,6 +464,7 @@ pub fn run(_args: &[String]) -> i32 {
         return 0;
     }
 
+    crate::build::lsp_env::lsp_phase("worker: workspace setup");
     if !setup.toolchain_dir.as_os_str().is_empty() {
         // SAFETY: only the stdin reader thread is alive here, and it does not read environment variables.
         unsafe {
@@ -550,6 +552,7 @@ pub fn run(_args: &[String]) -> i32 {
         }
     };
 
+    crate::build::lsp_env::lsp_phase("worker: session open");
     let mut need_elaborate = session.is_some();
     let mut is_initial = true;
 

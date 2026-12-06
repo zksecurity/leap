@@ -115,7 +115,7 @@ impl<C: Core> Elab<C> {
                         if !me.tactic_recover {
                             return Err(ex);
                         }
-                        me.log_exception(&ex)?;
+                        me.log_exception(ex)?;
                         Ok(SimpArgResult::None)
                     }
                 }
@@ -204,7 +204,7 @@ impl<C: Core> Elab<C> {
                 return Ok(SimpArgResult::EraseSimproc(name));
             }
             // `throwUnknownConstantAt id name`.
-            return self.with_ref(&id, |me| Err(crate::meta::Ex::Error(me.unknown_constant(name))));
+            return self.with_ref(&id, |me| Err(crate::meta::Ex::error(me.unknown_constant(name))));
         }
         if k == self.m.n("Lean.Parser.Tactic.simpLemma") {
             let post = arg.arg(0).nargs() == 0 || arg.arg(0).arg(0).kind() == self.m.n("Lean.Parser.Tactic.simpPost");

@@ -96,7 +96,7 @@ fn modification_times_match_ir_on_shared_cyclic_parent_lists() {
                 args[11] = 0;
                 let reference = rt.call_borrowing(visit, &args).unwrap() as O;
                 args[1] = actual as u64;
-                let result = (update::<Native>().imp)(rt, &args).unwrap() as O;
+                let result = (update::<Native>().typed().imp)(rt, &args).unwrap() as O;
                 assert_eq!(tag(result), tag(reference));
                 assert_eq!(ctor_get(result, 0), ctor_get(reference, 0));
                 failures += usize::from(tag(result) != 0);

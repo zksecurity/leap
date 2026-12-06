@@ -339,7 +339,7 @@ mod tests {
         let name = e.m.n("u");
         let u = e.m.st.lv.param(name);
         let persistent = e.m.st.lv.persist(u).unwrap();
-        assert_ne!(u, persistent);
+        assert_eq!(u, persistent, "a level without metavariables is made persisted");
         let succ = e.m.st.lv.succ(u);
         let ty = e.m.st.sort(succ);
         let value = e.m.st.sort(persistent);
@@ -399,7 +399,7 @@ mod tests {
         let hp = e.m.st.app(h, p);
         let proof = e.m.st.app(h, hp);
         let copy = e.m.st.persist(proof).unwrap();
-        assert_ne!(proof, copy);
+        assert_eq!(proof, copy, "a closed term is made persisted");
         let value = e.m.st.apps(k, &[proof, copy]);
         let base = e.m.n("D");
         let r = e.abstract_nested_proofs(value, base, false).unwrap();

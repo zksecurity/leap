@@ -26,7 +26,7 @@ impl<C: Core> Elab<C> {
         }
         let set = self.m.st().names.str(Name::ANON, ext);
         let scope = (kind == AttrKind::Scoped).then_some(self.scope.ns);
-        let decl_kind = self.m.find(decl).map(|c| c.kind.clone()).ok_or_else(|| Ex::Error("unknown constant".into()))?;
+        let decl_kind = self.m.find(decl).map(|c| c.kind.clone()).ok_or_else(|| Ex::error("unknown constant"))?;
         let only_grind = |what: &str| if ext == "grind" { Ok(()) } else { err(format!("{what} must be set using the default `[grind]` attribute")) };
         let rec = match toks.as_slice() {
             ["cases", rest @ ..] => {
@@ -60,7 +60,7 @@ impl<C: Core> Elab<C> {
                     "low" => 100,
                     "mid" => 500,
                     "high" => 10000,
-                    s => s.parse().map_err(|_| Ex::Error("priority expected".into()))?,
+                    s => s.parse().map_err(|_| Ex::error("priority expected"))?,
                 };
                 crate::record::Record::GrindSymbolPrio { name: decl, prio: p, scope }
             }

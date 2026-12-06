@@ -1,6 +1,5 @@
 //! Declarations that checking finds by their spelling rather than through submitted syntax: the builtins
-//! (`nbe::Known`), the reserved signatures, the binder annotation gadgets, the quotient's prerequisites and the
-//! members of the pinned arithmetic packages' groups that matching looks up by spelling (`native`). Everything else
+//! (`nbe::Known`), the reserved signatures, the binder annotation gadgets and the quotient's prerequisites. Everything else
 //! a check reads it reaches from the submitted terms, whose installation walk admitted only earlier declarations.
 //!
 //! A check job resolves spellings in the context captured when it was queued: the declarations installed before its
@@ -12,7 +11,7 @@ use crate::check::Result;
 use crate::env::Environment;
 use crate::term::Name;
 
-/// The spellings checking resolves besides the arithmetic packages' group members.
+/// The spellings checking resolves.
 #[cfg(test)]
 pub(crate) const FIXED: [&str; 25] = [
     // `nbe::Known`.
@@ -24,25 +23,13 @@ pub(crate) const FIXED: [&str; 25] = [
     "outParam", "semiOutParam", "optParam", "autoParam",
 ];
 
-/// Every spelling a check resolves, sorted: [`FIXED`]'s and the members of the pinned arithmetic packages' declaration
-/// groups of several members, which `native::matches` looks up when a term reaches another member of their group
-/// (`native::spellings_are_the_fixed_ones_and_the_packages_group_members`). A spelling is compared by display string
+/// Every spelling a check resolves, [`FIXED`]'s, sorted. A spelling is compared by display string
 /// (`Environment::name_map`), which names one structural name only for strings like these: dotted components, none
 /// empty, without the `«»` quoting or the `#` of numeric components (`a_spelling_displays_one_structural_name`).
-pub(crate) const SPELLINGS: [&str; 120] = [
-    "Acc", "Acc.intro", "Acc.rec", "Add", "Add.mk", "Add.rec", "And", "And.intro", "And.rec", "BEq", "BEq.mk",
-    "BEq.rec", "Bool", "Bool.false", "Bool.rec", "Bool.true", "Char", "Char.ofNat", "Decidable", "Decidable.intro",
-    "Decidable.isFalse", "Decidable.isTrue", "Decidable.rec", "Div", "Div.mk", "Div.rec", "Eq", "Eq.rec", "Eq.refl",
-    "Exists", "Exists.intro", "Exists.rec", "False", "False.rec", "HAdd", "HAdd.mk", "HAdd.rec", "HDiv", "HDiv.mk",
-    "HDiv.rec", "HEq", "HEq.rec", "HEq.refl", "HMod", "HMod.mk", "HMod.rec", "HMul", "HMul.mk", "HMul.rec", "HSub",
-    "HSub.mk", "HSub.rec", "Iff", "Iff.intro", "Iff.rec", "LE", "LE.mk", "LE.rec", "LT", "LT.mk", "LT.rec", "List",
-    "List.cons", "List.nil", "Mod", "Mod.mk", "Mod.rec", "Mul", "Mul.mk", "Mul.rec", "Nat", "Nat.le", "Nat.le.below",
-    "Nat.le.below.rec", "Nat.le.below.refl", "Nat.le.below.step", "Nat.le.rec", "Nat.le.refl", "Nat.le.step",
-    "Nat.rec", "Nat.succ", "Nat.zero", "Nonempty", "OfNat", "OfNat.mk", "OfNat.rec", "Or", "Or.inl", "Or.inr",
-    "Or.rec", "PProd", "PProd.mk", "PProd.rec", "PSigma", "PSigma.mk", "PSigma.rec", "PUnit", "PUnit.rec",
-    "PUnit.unit", "Quot", "Quot.mk", "String", "String.ofList", "Sub", "Sub.mk", "Sub.rec", "True", "True.intro",
-    "True.rec", "WellFounded", "WellFounded.intro", "WellFounded.rec", "WellFoundedRelation", "WellFoundedRelation.mk",
-    "WellFoundedRelation.rec", "autoParam", "eagerReduce", "optParam", "outParam", "semiOutParam",
+pub(crate) const SPELLINGS: [&str; 25] = [
+    "And", "Bool", "Bool.false", "Bool.true", "Char", "Char.ofNat", "Eq", "Iff", "List", "List.cons", "List.nil",
+    "Nat", "Nat.succ", "Nat.zero", "Nonempty", "Quot", "Quot.mk", "String", "String.ofList", "True", "autoParam",
+    "eagerReduce", "optParam", "outParam", "semiOutParam",
 ];
 
 /// The position of spelling `text` in [`SPELLINGS`].
@@ -70,9 +57,10 @@ pub(crate) fn is_spelling(env: &Environment, n: Name) -> bool {
 pub(crate) type Resolutions = [Option<Name>; SPELLINGS.len()];
 
 /// How every spelling resolves in one context, and the context's generation, which a later context shares exactly
-/// when it resolves every spelling alike and no mask or rollback came between. [`Context::LIVE`] instead resolves each
-/// spelling as the environment names it when it is looked up: the parser's, which checks packages and reserved
-/// signatures while it installs them, and never a job's (`check_declaration` refuses it).
+/// when it resolves every spelling alike and no mask or rollback came between: a job's, captured when it is queued,
+/// and each stage's of an inductive check and each reserved-signature check on the parser, captured when it starts
+/// (`Input::context`). [`Context::LIVE`] instead resolves each spelling as the environment names it when it is looked
+/// up: a query's and a quotient's, and never a job's (`check_declaration` refuses it).
 pub(crate) struct Context {
     pub(crate) generation: u64,
     names: Resolutions,
@@ -86,6 +74,12 @@ impl Context {
     pub(crate) fn new(generation: u64, names: Resolutions) -> Self {
         let known = crate::nbe::Known::resolved(|text| position(text).and_then(|i| names[i]));
         Self { generation, names, known, live: false }
+    }
+    /// The engine-known names (`nbe::Known`) as this context resolves them, which a native verdict is checked with
+    /// and kept for (`native`). Not [`Context::LIVE`]'s, which resolves them at each lookup (`known`).
+    pub(crate) fn known(&self) -> crate::nbe::Known {
+        assert!(!self.live, "the live context resolves the engine-known names at each lookup");
+        self.known
     }
     /// Whether this is [`Context::LIVE`].
     pub(crate) fn live(&self) -> bool {
@@ -152,13 +146,16 @@ mod tests {
         });
     }
 
-    /// [`SPELLINGS`] is sorted and has no spelling twice, as its binary search needs.
+    /// [`SPELLINGS`] is [`FIXED`] sorted, with no spelling twice, as its binary search needs.
     #[test]
-    fn spellings_are_sorted_and_distinct() {
+    fn spellings_are_the_fixed_ones_sorted_and_distinct() {
         assert!(super::SPELLINGS.windows(2).all(|w| w[0] < w[1]));
+        let mut fixed = super::FIXED;
+        fixed.sort();
+        assert_eq!(fixed, super::SPELLINGS);
     }
 
-    /// The names `fixed_artifact_name` accepts today, which the protected names are with the context spellings: 141
+    /// The names `fixed_artifact_name` accepts today, which the protected names are with the context spellings: 50
     /// in all. Each protected recursor's inductive is protected too.
     const FIXED_ARTIFACT_NAMES: [&str; 45] = [
         "False", "True", "True.intro", "Eq", "Eq.refl", "Nat", "Nat.zero", "Nat.succ", "Bool", "Bool.false", "Bool.true",
@@ -176,7 +173,7 @@ mod tests {
         assert!(fixed.iter().all(|name| crate::builtins::fixed_artifact_name(name)));
         assert!(SPELLINGS.iter().all(|s| crate::builtins::fixed_artifact_name(s) == fixed.contains(s)));
         let protected: rustc_hash::FxHashSet<&str> = SPELLINGS.iter().copied().chain(fixed).collect();
-        assert_eq!(protected.len(), 141);
+        assert_eq!(protected.len(), 50);
         let mut env = Environment::new();
         for &text in &protected {
             let n = env.name(text);

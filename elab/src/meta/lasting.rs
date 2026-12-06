@@ -22,6 +22,13 @@ pub struct Lasting {
     pub stores: u64,
 }
 
+impl Lasting {
+    /// A module begins: what earlier modules of the process instantiated is not read (ideas/heartbeats.md, rule 6).
+    pub(crate) fn begin_module(&mut self) {
+        crate::shared::clear_map(&mut self.map);
+    }
+}
+
 impl Meta {
     /// The instantiation of `t` (a constant's type or value) at `us` from an earlier declaration.
     pub(crate) fn lasting_get(&self, t: Expr, ps: &[Name], us: Levels) -> Option<Expr> {

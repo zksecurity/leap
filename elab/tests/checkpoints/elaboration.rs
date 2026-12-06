@@ -543,3 +543,80 @@ fn let_rec_do_block_uses_parameters() {
 fn a_mutual_block_under_copied_names_refers_to_its_members_by_their_copies() {
     check_project(&[("CompPoly", include_str!("../fixtures/nested_structural_unsafe_rec.lean"))]);
 }
+
+#[test]
+fn hygienic_structure_helpers_are_named_before_the_macro_scopes() {
+    check_project(&[("Aeneas", include_str!("../fixtures/hygienic_structure_names.lean"))]);
+}
+
+/// A term elaborator that declines after elaborating a subterm takes the subterm's pending instance problem and logged
+/// error with it.
+#[test]
+fn declining_term_elaborator_restores_pending_work() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/term_elab_decline_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/term_elab_decline_consumer.lean")),
+    ]);
+}
+
+/// The syntax the `have`, `let` and `suffices` tactics elaborate has the positions of the quotations that make it: an
+/// error about a placeholder left in a `have`'s value is reported at the tactic.
+#[test]
+fn refine_lift_syntax_has_its_reference_positions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/tactic_refine_lift_positions.lean"))]);
+}
+
+/// A `·` function's expansion rebuilds the nodes it passes through as synthetic: a deprecated syntax inside one is
+/// reported at the macro.
+#[test]
+fn cdot_expansion_nodes_are_synthetic() {
+    check_project(&[("CompPoly", include_str!("../fixtures/cdot_deprecated_syntax.lean"))]);
+}
+
+/// A `Simp.mainCore` run on the state an earlier one returned finds what that one simplified in its cache.
+#[test]
+fn simp_state_carries_its_cache() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_state_cache.lean"))]);
+}
+
+/// `instantiateMVars` visits a shared subterm once at whatever binder depths it occurs.
+#[test]
+fn instantiate_visits_shared_subterms_once() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instantiate_shared_subterms.lean"))]);
+}
+
+/// The engine's `maxRecDepth` error reaches Lean code as Lean's runtime exception: a plain `catch` lets it through.
+#[test]
+fn engine_rec_depth_is_a_runtime_exception() {
+    check_project(&[("CompPoly", include_str!("../fixtures/runtime_limit_exceptions.lean"))]);
+}
+
+/// `constructorApp'?`'s `catch` of a failed `whnf` lets a runtime exception through to the caller.
+#[test]
+fn constructor_app_lets_runtime_exceptions_through() {
+    check_project(&[("CompPoly", include_str!("../fixtures/constructor_app_runtime.lean"))]);
+}
+
+/// Hygienic names are stock's exactly: derived instances' names (`mkInstName` elaborates their binders and type),
+/// an inductive type's constructions and default header, compilation in the declaration's quotation context (and
+/// under `Elab.async` in its task), an anonymous instance's name taking no scopes, `c₁ in c₂` as its expansion,
+/// `DecidableEq`'s field names, a `syntax` command's parser definition and section variables, rules commands'
+/// definitions in their own quotation contexts, an unnamed initializer, and the injectivity proof of a structure whose
+/// field depends on two earlier fields. The fixture prints its macro-scoped constants; stock's `lean` prints this line.
+#[test]
+fn hygienic_names_take_stocks_scopes() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/macro_scope_parity.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    let stock = "hygienic: #[Shape.sides._@.Aeneas.3548809076._hygCtx._hyg.9, \
+        Shape.sides.match_1._@.Aeneas.3548809076._hygCtx._hyg.9, \
+        _private.Aeneas.0.initFn._@.Aeneas.1612109336._hygCtx._hyg.47, \
+        _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.29, \
+        _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.5, inst._@.Aeneas.1612109336._hygCtx._hyg.52, \
+        inst._@.Aeneas.2856133654._hygCtx._hyg.16, inst._@.Aeneas.3280892102._hygCtx._hyg.24, \
+        inst._@.Aeneas.3548809076._hygCtx._hyg.25, inst._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        inst._@.Aeneas.968124086._hygCtx._hyg.21, instImpl._@.Aeneas.1612109336._hygCtx._hyg.52, \
+        instImpl._@.Aeneas.2856133654._hygCtx._hyg.16, instImpl._@.Aeneas.3280892102._hygCtx._hyg.24, \
+        instImpl._@.Aeneas.3548809076._hygCtx._hyg.25, instImpl._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        instImpl._@.Aeneas.968124086._hygCtx._hyg.21]";
+    assert!(messages.contains(stock), "{messages}");
+}

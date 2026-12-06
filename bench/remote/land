@@ -150,6 +150,7 @@ guard() {
     return
   fi
   cidir=$dir
+  echo "land: the CI on $(git rev-parse --short HEAD) through the merge queue, into $dir (its progress below)" >&2
   "$PWD/bench/gate/gate.sh" "$head" "$dir" ||
     { echo "land: the CI failed (above; its verdict in $dir/verdict.txt)" >&2; exit 1; }
 }

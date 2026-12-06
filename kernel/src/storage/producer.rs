@@ -67,7 +67,7 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         entries
     }
     /// Enumerating the whole map is a producer operation, not a loading step.
-    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         let mut entries = Vec::with_capacity(self.len());
         if let Some(flat) = &self.flat {
             let mut i = 0;

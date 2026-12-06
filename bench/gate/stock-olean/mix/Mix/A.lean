@@ -35,3 +35,23 @@ def safe : Fin 3 := ⟨2, by decide⟩
 
 /-- A theorem: a declaration of no compiled code (the gate calls it through `LEAP_TEST_IR_USE`). -/
 theorem scale_zero (n : Nat) : scale 0 n = 1 := by simp [scale]
+
+/-- A definition a macro makes, of a hygienic name (`hygLen._@.Mix.A.…._hyg.N`), so an auxiliary one, polymorphic and
+recursive: compiled as `hygLen._redArg._@.Mix.A.…._hyg.N`, which `COUNT`, inlined into an importer, calls, and whose
+boxed form `hygLen._redArg._@.Mix.A.…._hyg.N._boxed` (`_boxed` after the macro scopes) is the closure `FN` gives. -/
+macro "hyg_len " count:ident fn:ident : command => `(
+  def hygLen {α : Type} : List α → Nat
+    | [] => 0
+    | _ :: xs => hygLen xs + 2
+  @[inline] def $count (xs : List Nat) : Nat := hygLen xs
+  @[inline] def $fn (_ : Unit) : List Nat → Nat := hygLen)
+
+hyg_len hygCount hygFn
+
+/-- An `@[extern]` definition a macro makes, of a hygienic name (`hygAdd._@.Mix.A.…._hyg.N`): its compiled code is the
+attribute's, which a call of it from a module of stock's build cannot take as stock's. `FN`, inlined, calls it. -/
+macro "hyg_ext " fn:ident : command => `(
+  @[extern "lean_nat_add"] def hygAdd (a b : Nat) : Nat := a + b
+  @[inline] def $fn (a : Nat) : Nat := hygAdd a 1)
+
+hyg_ext hygSucc

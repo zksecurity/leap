@@ -933,7 +933,7 @@ impl Meta {
                     None if !ignore_transparency => {
                         let text = format!("Unknown constant `{}`", self.st.names.display(c));
                         let msg = Msg::Throw { lean: LeanThrow::UnknownConstant(c), args: Vec::new() };
-                        return Err(Ex::Error(ErrMsg::deferred_throw(text, msg)));
+                        return Err(Ex::error(ErrMsg::deferred_throw(text, msg)));
                     }
                     Some(Kind::Def { .. }) => ignore_transparency || self.can_unfold_name(c),
                     Some(Kind::Thm { .. }) => ignore_transparency,
@@ -1020,7 +1020,7 @@ impl Meta {
         }
         let n = self.st.names.str(c, "_sunfold");
         // The declaration's own `_sunfold` shadows the hidden stock one.
-        let r = (self.aux_const(n).is_some() || (!self.is_hidden(n) && self.seen::<false>(n).is_some())).then_some(n);
+        let r = (self.aux_const(n).is_some() || (!self.is_hidden(n) && self.seen_form::<false>(n).is_some())).then_some(n);
         self.caches.sunfold.insert(c, r);
         r
     }
@@ -1269,7 +1269,7 @@ impl Meta {
             return Ok(e);
         }
         // `whnfImp`'s `withIncRecDepth`, counted once per call that gets past the easy cases.
-        if self.recursion_depth.enter(self.opts.max_rec_depth).is_err() {
+        if !self.recursion_depth.try_enter(self.opts.max_rec_depth) {
             self.hb.timeout = Some(super::Timeout::RecDepth);
             return Ok(e);
         }
@@ -1298,17 +1298,21 @@ impl Meta {
             if !self.check_whnf_budget()? {
                 return Ok(e);
             }
+            crate::units::unit(crate::units::Path::Whnf);
             self.charge(super::WHNF_NOOP_HEARTBEATS);
             let e1 = self.whnf_core(e)?;
             let reduced = e1 != e;
             return if let Some(v) = self.reduce_nat(e1)? {
+                crate::units::unit(crate::units::Path::Whnf);
                 self.charge(super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS);
                 Ok(v)
             } else if let Some(e2) = self.unfold_definition_core(e1, false)? {
+                crate::units::unit(crate::units::Path::Whnf);
                 self.charge(super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS);
                 self.whnf(e2)
             } else {
                 if reduced {
+                    crate::units::unit(crate::units::Path::Whnf);
                     self.charge(super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS);
                 }
                 Ok(e1)
@@ -1335,6 +1339,7 @@ impl Meta {
         // is charged again on a hit here.
         let recomputed = self.st.ex.has_fvar(e) || self.st.has_mvar(e);
         if use_cache {
+            crate::units::unit(crate::units::Path::Whnf);
             let cached = match diagnostic {
                 Some(key) => self.caches.diagnostic_whnf.get(&key),
                 None => self.caches.whnf.get(&(e, self.transparency, bits)),
@@ -1365,6 +1370,7 @@ impl Meta {
         }
         let outer = std::mem::replace(&mut self.whnf_let_mvar, false);
         let w0 = self.work();
+        crate::units::unit(crate::units::Path::Whnf);
         self.charge(super::WHNF_NOOP_HEARTBEATS);
         let r = self.whnf_steps(e);
         let let_mvar = self.whnf_let_mvar;
@@ -1390,13 +1396,16 @@ impl Meta {
         let e1 = self.whnf_core(e)?;
         let reduced = e1 != e;
         if let Some(v) = self.reduce_nat(e1)? {
+            crate::units::unit(crate::units::Path::Whnf);
             self.charge(super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS);
             Ok(v)
         } else if let Some(e2) = self.unfold_definition(e1)? {
+            crate::units::unit(crate::units::Path::Whnf);
             self.charge(super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS);
             self.whnf(e2)
         } else {
             if reduced {
+                crate::units::unit(crate::units::Path::Whnf);
                 self.charge(super::WHNF_STEP_HEARTBEATS - super::WHNF_NOOP_HEARTBEATS);
             }
             Ok(e1)
@@ -1554,12 +1563,12 @@ impl Meta {
     /// Lean's `checkSystem` where Lean calls it on every step (`evalTactic`'s "tactic execution"): whether the core
     /// heartbeat budget and the native recursion stack allow going on, checked now rather than every so many ticks.
     pub fn check_system(&mut self) -> bool {
-        self.hb.timeout != Some(super::Timeout::RecDepth) && crate::stack::ok() && !self.over_heartbeats()
+        self.hb.timeout != Some(super::Timeout::RecDepth) && !super::has_pending() && crate::stack::ok() && !self.over_heartbeats()
     }
 
     /// Check Lean's heartbeat budget and the native recursion stack periodically.
     pub fn tick(&mut self) -> bool {
-        if self.hb.timeout == Some(super::Timeout::RecDepth) {
+        if self.hb.timeout == Some(super::Timeout::RecDepth) || super::has_pending() {
             return false;
         }
         self.caches.ticks = self.caches.ticks.wrapping_add(1);
@@ -1592,18 +1601,40 @@ impl Meta {
     /// The engine's work so far, in heartbeats: its charges and its new term nodes.
     #[inline]
     fn work(&self) -> u64 {
-        self.hb.work + self.st.ex.local_len() as u64
+        self.hb.work + self.st.ex.made_len() as u64
     }
     /// `IO.getNumHeartbeats`: the meta layer's small allocations and the engine's allocations, its new term nodes and
     /// the charges for its steps.
     pub fn heartbeats(&mut self) -> u64 {
-        let n = self.st.ex.local_len();
+        let n = self.st.ex.made_nodes();
         if n > self.hb.counted {
             lean_rt::obj::add_heartbeats((n - self.hb.counted) as u64);
+            self.hb.nodes += (n - self.hb.counted) as u64;
         }
         self.hb.counted = n;
         lean_rt::obj::add_heartbeats(std::mem::take(&mut self.hb.charged));
         lean_rt::obj::heartbeats()
+    }
+
+    /// Of `heartbeats`, the parts that are the engine's: its new term nodes and its step charges, each counted since
+    /// the build began (the rest is the meta layer's small allocations).
+    pub fn heartbeat_sources(&self) -> (u64, u64) {
+        (self.hb.nodes, self.hb.work)
+    }
+
+    /// Import work begins: work Lean's import does before any command runs, which leap does when a command first
+    /// needs it. What it spends (the meta layer's allocations, new term nodes, step charges and native units) belongs
+    /// to the import, not to the command (ideas/heartbeats.md, rule 5); [`Meta::import_work_end`] takes it back out.
+    pub fn import_work_begin(&mut self) -> super::ImportMark {
+        super::ImportMark { beats: self.heartbeats(), units: crate::units::by_path() }
+    }
+
+    /// Import work ends: the count returns to where it stood when it began.
+    pub fn import_work_end(&mut self, mark: super::ImportMark) {
+        self.hb.counted = self.st.ex.made_nodes();
+        self.hb.charged = 0;
+        lean_rt::obj::set_heartbeats(mark.beats);
+        crate::units::restore(mark.units);
     }
 
     /// A command's budget starts (`Core.Context.initHeartbeats`, also `withCurrHeartbeats`).
@@ -1614,13 +1645,13 @@ impl Meta {
 
     pub fn enter_task_heartbeats(&mut self) -> super::Heartbeats {
         self.heartbeats();
-        std::mem::replace(&mut self.hb, super::Heartbeats { counted: self.st.ex.local_len(), ..Default::default() })
+        std::mem::replace(&mut self.hb, super::Heartbeats { counted: self.st.ex.made_nodes(), ..Default::default() })
     }
 
     pub fn leave_task_heartbeats(&mut self, mut saved: super::Heartbeats) {
         // The task's allocations belong to its counter, including the native terms it added and its steps.
         self.heartbeats();
-        saved.counted = self.st.ex.local_len();
+        saved.counted = self.st.ex.made_nodes();
         self.hb = saved;
     }
 
@@ -1647,16 +1678,24 @@ impl Meta {
         false
     }
 
-    /// Lean's timeout when a heartbeat budget is spent, or the native recursion limit.
+    /// Lean's timeout when a heartbeat budget is spent, or the native recursion limit; first, a runtime exception
+    /// swallowed since, raised again.
     pub fn limit_error(&self, site: &str) -> super::Ex {
-        super::Ex::Error(match self.hb.timeout {
-            Some(super::Timeout::Synth) => super::timeout_message(self.opts.module_name_at_timeout.then_some("typeclass"),
-                "synthInstance.maxHeartbeats", self.opts.synth_max_heartbeats),
-            Some(super::Timeout::Core) => super::timeout_message(self.opts.module_name_at_timeout.then_some(site),
-                "maxHeartbeats", self.opts.max_heartbeats),
+        use super::{Runtime, RuntimeLimit};
+        if let Some(pending) = super::take_pending() {
+            return pending.raise();
+        }
+        Runtime::limit(match self.hb.timeout {
+            Some(super::Timeout::Synth) | Some(super::Timeout::Core) => RuntimeLimit::Heartbeats,
+            Some(super::Timeout::RecDepth) | None => RuntimeLimit::RecDepth,
+        }, match self.hb.timeout {
+            Some(super::Timeout::Synth) => super::timeout_message(
+                self.opts.module_name_at_timeout.then_some("typeclass"), "synthInstance.maxHeartbeats", self.opts.synth_max_heartbeats),
+            Some(super::Timeout::Core) => super::timeout_message(
+                self.opts.module_name_at_timeout.then_some(site), "maxHeartbeats", self.opts.max_heartbeats),
             Some(super::Timeout::RecDepth) => super::MAX_REC_DEPTH_MESSAGE.into(),
             None => format!("{site}: maximum recursion depth reached"),
-        }.into())
+        }).raise()
     }
 }
 
@@ -1704,7 +1743,7 @@ mod tests {
         let original = m.st.app(f, literal);
         assert_eq!(m.whnf(original).unwrap(), literal);
         let persisted = m.st.persist(original).unwrap();
-        assert_ne!(original, persisted);
+        assert_eq!(original, persisted, "a closed term is made persisted");
         let reduced = m.whnf(persisted).unwrap();
         assert!(m.st.expr_equal(reduced, literal, true));
         assert_eq!(m.reduction_diagnostics.unfolded.get(&name), Some(&1));
@@ -2029,7 +2068,7 @@ mod tests {
 
         assert_eq!(m.whnf(function).unwrap(), function);
         assert_eq!(m.unfold_definition_any(application).unwrap(), None);
-        let Err(Ex::Error(error)) = m.whnf(application) else {
+        let Some(Ok(error)) = m.whnf(application).err().map(Ex::into_error) else {
             panic!("whnf should reject an application of an unknown constant");
         };
         assert!(matches!(error.deferred(), Some(Msg::Throw { lean: LeanThrow::UnknownConstant(n), .. }) if *n == name));

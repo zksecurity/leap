@@ -93,7 +93,7 @@ impl<C: Core> Elab<C> {
         let fa = self.m.st().apps(f, args);
         let args = vec![self.m.instantiate_mvars(fa), self.m.instantiate_mvars(x)];
         let msg = Msg::Throw { lean: LeanThrow::AppTypeMismatch, args };
-        Err(Ex::Error(self.structured_message("Application type mismatch".into(), msg)))
+        Err(Ex::error(self.structured_message("Application type mismatch".into(), msg)))
     }
 
     /// Lean's `mkAppM' f xs` in parts: `mkAppM` of the term `f`, whose type is inferred before the new depth.

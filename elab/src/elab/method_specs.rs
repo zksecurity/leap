@@ -240,7 +240,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `rewriteThm`: `dest : T'` by `Eq.mp` from `eqn : T`, `T'` what simp makes of `T`.
     fn rewrite_spec_thm(&mut self, ctx: &mut SimpCtx, inst: Name, eqn: Name, dest: Name) -> R<()> {
-        let Some(c) = self.m.find(eqn).cloned() else { return Err(Ex::Error(self.unknown_constant(eqn))) };
+        let Some(c) = self.m.find(eqn).cloned() else { return Err(Ex::error(self.unknown_constant(eqn))) };
         let r = self.simp_main(ctx, c.ty)?;
         let proof = self.get_proof(r)?;
         let params: Vec<_> = c.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();

@@ -199,8 +199,9 @@ vm_up() {
     { say "$id: no ssh to stop the slots' previous jobs"; for fd in "${held[@]}"; do exec {fd}>&-; done; return 1; }
   for fd in "${held[@]}"; do exec {fd}>&-; done
   # A shared VM's other slots may be setting it up too. A worker's own VM (REMOTE_VM) gets the job environment only: its
-  # disk and checkouts are the worker's, except remote-run's copies of checkouts deleted on the host.
-  if [ -n "${REMOTE_VM:-}" ]; then
+  # disk and checkouts are the worker's, except remote-run's copies of checkouts deleted on the host. A pool VM named
+  # by REMOTE_VM stays the pool's, whose setup trims its disk.
+  if [ -n "${REMOTE_VM:-}" ] && ! awk -v id="$id" '$1 == id {f = 1} END {exit !f}' "$R/pool.tsv"; then
     vm_prune_synced "$id" || return 1
     vm_ssh "$id" "OWN=1 LEAN_TOOLCHAIN=$LEAN_TOOLCHAIN LEAN_ELAN=$LEAN_ELAN CACHED_PACKAGES='$(sed -n 's|^- .lake/packages/\([^/]*\)/.lake/build$|\1|p' "$REMOTE_DIR/shared.filter" | tr '\n' ' ')' bash -s" < "$REMOTE_DIR/vm-setup.sh" >&2 ||
       { say "$id: vm-setup.sh failed"; return 1; }
@@ -503,14 +504,14 @@ IDLE_STOP=$R/idle-stop.txt
 # in $R/stopped/ID; a lease takes a stopped VM only when no running one is free, and vm_up resumes it (a worker wakes
 # its own with vm-wake ID before working on it over ssh). Idle means no slot locked, its last lease or release that long
 # ago, and no work outside the leases on the VM (vm-busy.sh: no ssh session, job, systemd-run unit or build process
-# running, a 5-minute load of at most 1). How long: 2 minutes on a pool VM, whatever its role (a lease resumes a
+# running, a 1-minute load of at most 1). How long: 2 minutes on a pool VM, whatever its role (a lease resumes a
 # stopped one in minutes, which costs less than the idle time between leases: the pool's VMs leased 55 to 87% of their
 # hours, and the CI's shards took no longer cold), 30 on the others, whose workers also work on them over ssh; and
 # after a resume 30. It is checked over ssh (at most once per that time and every 10 minutes per VM, $R/idle-check/ID)
 # with the VM's slots' locks held so that no lease takes it meanwhile. Before the stop the check leaves a file with two hard links,
 # /home/agent/.link-probe, for vm_resume to tell whether the restored disk kept hard links.
 stop_idle() {
-  local id lock last event fd fds status quiet
+  local id lock last event fd fds status quiet resumed
   mkdir -p "$R/stopped" "$R/idle-check"
   for id in $( { awk '$1 ~ /^bx_/ {print $1}' "$R/pool.tsv"; cat "$IDLE_STOP"; worker_vms; } | awk '!seen[$0]++'); do
     [ ! -e "$R/stopped/$id" ] || continue
@@ -523,6 +524,10 @@ stop_idle() {
     # Until $R/idle-short-until (Unix seconds, for a day's spend), every VM it stops stops after 2 minutes idle: the
     # pool's, the kernel team's and the workers' own (a job resumes its VM in minutes, on the same machine).
     [ "$(date +%s)" -ge "$(cat "$R/idle-short-until" 2>/dev/null || echo 0)" ] || quiet=120
+    # No VM stops for less idle time than twice its last resume took (vm_resume's R/resume-seconds/ID): the restore of a
+    # disk of many files runs (and is paid) for longer than the idle time a stop would save.
+    resumed=$(cat "$R/resume-seconds/$id" 2> /dev/null || echo 0)
+    [ "$quiet" -ge $((2 * resumed)) ] || quiet=$((2 * resumed))
     [ $(( $(date +%s) - last )) -ge "$quiet" ] || continue
     [ -z "$(find "$R/idle-check/$id" -mmin -$((quiet < 600 ? quiet / 60 : 10)) 2>/dev/null)" ] || continue
     fds=()
@@ -574,13 +579,15 @@ busy_sample() {
   wait
 }
 
-# vm_resume ID: resume VM ID, stopped while idle, and wait (20 minutes at most) until it runs with its disk local and
-# restored (no lazily restored mount still live, which vm_up's seed check would refuse). When
+# vm_resume ID: resume VM ID, stopped while idle, and wait until it runs with its disk local and restored (no lazily
+# restored mount still live, which vm_up's seed check would refuse): 20 minutes at most, and on while Boat's restore of
+# its disk advances (a disk of many files takes longer), until 10 minutes pass without progress. How long the resume
+# took goes to R/resume-seconds/ID, for stop_idle. When
 # the restored disk lost hard links (/home/agent/.link-probe has one link), it drops the VM's Lake artifact cache
 # (rk-lake), whose hard links into the builds a restore without them would turn into stale copies. Its resume line in
 # leases.log gives the VM 30 minutes before stop_idle may stop it again.
 vm_resume() {
-  local id=$1 i=0 status end=$((SECONDS + 1200))
+  local id=$1 i=0 status start=$SECONDS end=$((SECONDS + 1200)) restored last=
   say "resuming $id, stopped while idle"
   bo resume "$id" --ttl 2592000 > /dev/null 2>&1 || true
   while [ "$SECONDS" -lt "$end" ]; do
@@ -606,13 +613,20 @@ vm_resume() {
           { say "$id: checking its restored clone failed"; return 1; }
         [ "${emptied:-0}" = 0 ] || say "$id: its restored clone had $emptied empty ref or object files; removed them"
         rm -f "$R/stopped/$id"
+        mkdir -p "$R/resume-seconds"
+        echo $((SECONDS - start)) > "$R/resume-seconds/$id"
         lease_log resume "$id"
         return 0
       fi ;;
     esac
+    restored=$(bo info "$id" 2> /dev/null | jq -r '.sandbox.hydration.entriesDone // empty')
+    if [ -n "$restored" ] && [ "$restored" != "$last" ]; then
+      last=$restored
+      [ "$end" -ge $((SECONDS + 600)) ] || end=$((SECONDS + 600))
+    fi
     sleep 20
   done
-  say "$id did not come back within 20 minutes"
+  say "$id did not come back: its disk's restore stopped advancing for 10 minutes (after $(( (SECONDS - start) / 60 )) minutes)"
   return 1
 }
 
@@ -625,10 +639,13 @@ part_lanes() { case $1 in files-* | full-pss-*) echo "$FULL_LANES" ;; *) echo 1 
 # pool ROLE: the VMs of ROLE, one per line.
 pool() { awk -v r="$1" '{for (i = 2; i <= NF; i++) if ($i == r) {print $1; next}}' "$R/pool.tsv"; }
 
-# homes ROLE: the VMs of ROLE, each after the number of keys that have it as their home, fewest first.
+# homes ROLE: the VMs of ROLE, those whose own role (pool.tsv's first) it is before those that also serve it, each after
+# the number of keys that have it as their home, fewest first.
 homes() {
   local id
-  for id in $(pool "$1"); do echo "$(grep -lx "$id" "$R"/affinity/* 2>/dev/null | wc -l) $id"; done | sort -n -s -k1,1 | cut -d' ' -f2
+  for id in $(pool "$1"); do
+    echo "$(awk -v id="$id" -v r="$1" '$1 == id {print ($2 == r ? 0 : 1); exit}' "$R/pool.tsv") $(grep -lx "$id" "$R"/affinity/* 2>/dev/null | wc -l) $id"
+  done | sort -n -s -k1,2 | cut -d' ' -f3
 }
 
 # priority_waiting ROLE: whether a live priority lease waits for a VM of ROLE (markers of exited ones are removed).
@@ -776,6 +793,16 @@ lease() {
     writer=$R/priority/writer-$role.$$
     touch "$writer"
   fi
+  # An ordinary lease of a worker or worker-xl VM waits in order (lease-order.py): jobs whose script's last runs took
+  # under an hour first, then those of the threads holding the fewest of the role's VMs, then the longest waiting. It
+  # leaves a free VM to a lease ahead of it for at most a minute (one that cannot use it, its checkout leased there,
+  # does not hold it back), and the hour's wait that makes any lease a priority one bounds a long job's wait.
+  local waiter= yielding= ahead=
+  if [ -z "$mark" ] && [ -z "$writer" ] && [[ $role == worker || $role == worker-xl ]]; then
+    mkdir -p "$R/waiters"
+    waiter=$R/waiters/$role.$$
+    echo "$(date +%s) ${REMOTE_JOB:-} $([ -z "${REMOTE_JOB:-}" ] || python3 -B "$REMOTE_DIR/expected-run.py" "$REMOTE_JOB")" > "$waiter"
+  fi
   local held_until
   while :; do
     # A role held to save spend ($R/held/ROLE: the epoch until which its leases wait; the infra agent writes it).
@@ -790,6 +817,8 @@ lease() {
       mkdir -p "$R/priority"
       mark=$R/priority/$role.$$
       touch "$mark"
+      rm -f ${waiter:+"$waiter"}
+      waiter=
     fi
     if [ -z "$mark" ] && priority_waiting "$role"; then
       lease_wait "a $role VM" "priority jobs get the role's next free VM first: $(priority_commands "$role")" $(pool "$role")
@@ -818,6 +847,7 @@ lease() {
     # A VM stopped while idle comes after the running ones: it is resumed only when they are all leased.
     ids="$(for id in $ids; do [ -e "$R/stopped/$id" ] || echo "$id"; done) $(for id in $ids; do [ ! -e "$R/stopped/$id" ] || echo "$id"; done)"
     local slot lock
+    ahead=
     for id in $ids; do
       if [[ $id == host-* ]] && [ -z "$mark" ] && priority_waiting_for_slot "$id"; then
         continue
@@ -853,8 +883,15 @@ lease() {
         if flock -n "$LEASE_FD"; then
           # A VM taken out of the pool between reading the pool and taking its lock is not leased.
           if pool "$role" | grep -qx "$id"; then
+            if [ -n "$waiter" ] && ! ahead=$(python3 -B "$REMOTE_DIR/lease-order.py" "$R" "$role" $$) &&
+              [ $((SECONDS - ${yielding:=$SECONDS})) -lt 60 ]; then
+              exec {LEASE_FD}>&-
+              lease_key_release
+              break 2
+            fi
+            ahead=
             LEASED=$id LEASE_SLOT=$slot
-            rm -f ${mark:+"$mark"} ${writer:+"$writer"}
+            rm -f ${mark:+"$mark"} ${writer:+"$writer"} ${waiter:+"$waiter"}
             is_host "$id" || lease_log lease "$id" "$slot" "$role" "$key"
             [ -z "${REMOTE_JOB:-}" ] || rm -f "$REMOTE_JOB/waiting"
             [ -z "$waited" ] || say "waited $((SECONDS - since)) s for a $role VM"
@@ -865,7 +902,12 @@ lease() {
       done
       lease_key_release
     done
-    lease_wait "a $role VM" "all are leased" $(pool "$role")
+    if [ -n "$ahead" ]; then
+      lease_wait "a $role VM" "a job ahead in the role's order goes first: $ahead" $(pool "$role")
+    else
+      yielding=
+      lease_wait "a $role VM" "all are leased" $(pool "$role")
+    fi
     sleep 10
   done
 }
@@ -1271,29 +1313,37 @@ budget_warn() {
 # hard links: it left cache files with the content of another version of the build file they had been linked to,
 # under the old name, which Lake then served. So every artifact whose content does not hash to its name is removed
 # (Lake builds what it was for again), and every build output whose content does not hash to its .hash is removed with
-# its module's other outputs and trace (lake-hashes.lean checks both, with Lake's hash).
+# its module's other outputs and trace (lake-hashes.lean checks both, with Lake's hash, run by the pinned toolchain's
+# lean). Each check runs whole before anything is removed or marked: a check that fails marks nothing and fails the
+# job's preparation. A marker holds the restore it covers and the toolchain that checked it.
 kernel_verify_build() {
   local id=$1 project=$2 r
   vm_rsync "$id" "$REMOTE_DIR/lake-hashes.lean" "$id:/home/agent/.local/lake-hashes.lean" ||
     { say "$id: could not copy lake-hashes.lean for the cache check"; return 1; }
-  r=$(vm_ssh "$id" bash -s -- "$project" <<'SH'
-p=$1 A=/home/agent/rk-lake/artifacts
-check() { /home/agent/.elan/toolchains/$LEAN_ELAN/bin/lean --run /home/agent/.local/lake-hashes.lean "$@"; }
-restore="$(cat /proc/sys/kernel/random/boot_id) $(stat -c %Y /var/lib/ascii-lazy/boot-epoch 2>/dev/null)"
+  r=$(vm_ssh "$id" bash -s -- "$project" "$LEAN_ELAN" <<'SH'
+set -o pipefail
+p=$1 elan=$2 A=/home/agent/rk-lake/artifacts
+lean=/home/agent/.elan/toolchains/$elan/bin/lean
+[ -n "$elan" ] && [ -x "$lean" ] || { echo "no lean at $lean" >&2; exit 1; }
+check() { "$lean" --run /home/agent/.local/lake-hashes.lean "$@"; }
+restore="$(cat /proc/sys/kernel/random/boot_id) $(stat -c %Y /var/lib/ascii-lazy/boot-epoch 2>/dev/null) $elan"
 bad=0 outs=0
 if [ -d $A ] && [ "$(cat $A/../.remote-verified 2>/dev/null)" != "$restore" ]; then
-  while IFS= read -r a; do rm -f "$a"; bad=$((bad + 1)); done < <(check artifacts $A)
+  stale=$(check artifacts $A) || { echo "the artifact check failed" >&2; exit 1; }
+  while IFS= read -r a; do [ -z "$a" ] || { rm -f "$a"; bad=$((bad + 1)); }; done <<< "$stale"
   echo "$restore" > $A/../.remote-verified
 fi
 m=$p/.lake/.remote-verified
 if [ -d $p/.lake/build ] && [ "$(cat $m 2>/dev/null)" != "$restore" ]; then
+  stale=$(check outputs $p/.lake/build) || { echo "the build output check failed" >&2; exit 1; }
   while IFS= read -r o; do
+    [ -n "$o" ] || continue
     rel=${o#$p/.lake/build/}
     case $rel in ir/*) stem=$p/.lake/build/lib/lean/${rel#ir/} ;; *) stem=$p/.lake/build/$rel ;; esac
     stem=${stem%.*}
     rm -f "$o" "$o.hash" "$stem".{olean,olean.hash,ilean,ilean.hash,trace} "${stem/\/lib\/lean\//\/ir\/}".{c,c.hash}
     outs=$((outs + 1))
-  done < <(check outputs $p/.lake/build)
+  done <<< "$stale"
 fi
 [ ! -d $p/.lake ] || echo "$restore" > $m
 echo "$bad $outs"

@@ -1239,11 +1239,16 @@ def runFrame (s : FrameSpec) (x : TermElabM α) : IO (Out α) := do
 
 /-- What exception `e` is, for the native caller: an error (0), a postponement (1), a stuck unification (2), a rejected
 syntax (3), a command abort after logged errors (4), another internal exception (5), named, a tactic abort (6), a term
-abort (7) or a runtime error (8) with its message. -/
+abort (7), a runtime error of `maxRecDepth` (8) or of a heartbeat budget (9) with its message, or an interrupt (10),
+named. -/
 def exceptionInfo (e : Exception) : IO (Nat × String) := do
   match e with
-  | .error .. => if e.isRuntime then return (8, ← e.toMessageData.toString) else return (0, "")
+  | .error .. =>
+    if e.isMaxRecDepth then return (8, ← e.toMessageData.toString)
+    if e.isMaxHeartbeat then return (9, ← e.toMessageData.toString)
+    return (0, "")
   | .internal id _ =>
+    if id == interruptExceptionId then return (10, s!"internal exception {← id.getName}")
     if id == postponeExceptionId then return (1, "")
     if id == isDefEqStuckExceptionId then return (2, "")
     if id == unsupportedSyntaxExceptionId then return (3, "")
@@ -1251,6 +1256,10 @@ def exceptionInfo (e : Exception) : IO (Nat × String) := do
     if id == abortTermExceptionId then return (7, "")
     if Lean.Elab.isAbortExceptionId id then return (4, "")
     return (5, s!"internal exception {← id.getName}")
+
+/-- Whether message `m` has tag `tag` (`MessageData.hasTag`). -/
+def messageHasTag (m : MessageData) (tag : Name) : Bool :=
+  m.hasTag (· == tag)
 
 def throwTacticOccurs (term goal : Expr) : MetaM Unit :=
   throwError "Occurs check failed: Expression{indentExpr term}\ncontains the goal {goal}"
@@ -1768,6 +1777,14 @@ def elabSimpConfig (s : FrameSpec) (cfg : Syntax) (goals : List MVarId) (kind : 
     let run := Tactic.elabSimpConfig cfg kind
     let config ← run.run { elaborator := ``Tactic.evalSimp, recover } |>.run' { goals }
     return (config.config, config.userConfig)
+
+/-- `norm_cast`'s configuration `cfg` (its `optConfig`) as Lean's `elabNormCastConfig` elaborates it: the simp
+configuration its `derive` runs its passes with (`NormCastConfig.toConfig`). -/
+def elabNormCastConfig (s : FrameSpec) (cfg : Syntax) (goals : List MVarId) (recover : Bool) : IO (Out Simp.Config) :=
+  runFrame s do
+    let run := Tactic.NormCast.elabNormCastConfig cfg
+    let config ← run.run { elaborator := ``Tactic.NormCast.evalNormCast0, recover } |>.run' { goals }
+    return config.toConfig
 
 /-- The term elaborator `elabFn` on `stx` with expected type `expectedType?`: the term, its metavariables
 instantiated; the synthetic metavariables it leaves pending go back to the native caller (`Out.pending`). -/
@@ -4339,13 +4356,13 @@ def irSig (d : IR.Decl) : String :=
   let ps := d.params.toList.map fun p => (if p.borrow then "@& " else "") ++ toString p.ty
   s!"({", ".intercalate ps}) → {d.resultType}"
 
-/-- When the body of the IR declaration `d` applies its reduced-arity form (`d.name ++ _redArg`, of which
-`reduceArity` leaves `d` the wrapper), the positions of the parameters it passes it (`◾` for an irrelevant argument,
-`?` for another variable). -/
+/-- When the body of the IR declaration `d` applies its reduced-arity form (`d.name ++ `_redArg`, of which
+`reduceArity` leaves `d` the wrapper: of a hygienic name, `_redArg` before its macro scopes), the positions of the
+parameters it passes it (`◾` for an irrelevant argument, `?` for another variable). -/
 partial def irVia (d : IR.Decl) : Option String :=
   match d with
   | .fdecl (xs := xs) (body := b) .. =>
-    (reduced (Name.str d.name "_redArg") b).map fun ys =>
+    (reduced (d.name ++ `_redArg) b).map fun ys =>
       let at_ : IR.Arg → String
         | .var x => (xs.findIdx? (·.x == x)).map toString |>.getD "?"
         | .erased => "◾"

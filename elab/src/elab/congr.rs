@@ -19,7 +19,7 @@ impl<C: Core> Elab<C> {
     /// `congr n?` (`MVarId.congrN`, unbounded depth without `n`).
     pub(super) fn tac_congr(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let depth = if stx.arg(1).nargs() > 0 {
-            stx.arg(1).arg(0).arg(0).atom_val().and_then(|n| n.parse().ok()).ok_or_else(|| crate::meta::Ex::Error("congr: depth expected".into()))?
+            stx.arg(1).arg(0).arg(0).atom_val().and_then(|n| n.parse().ok()).ok_or_else(|| crate::meta::Ex::error("congr: depth expected"))?
         } else {
             1_000_000
         };

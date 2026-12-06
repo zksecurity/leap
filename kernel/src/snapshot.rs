@@ -4,16 +4,15 @@
 //! `load` validates and bulk-copies it, leaving all export-index maps and value
 //! stores fresh. Snapshots are trusted local state, not an untrusted input format.
 use crate::{
-    arena::{Arena, Interner},
-    env::{Decl, Environment, Hints, Identity, Kind, NameKey, Rule},
+    env::{Decl, Hints, Identity, Kind, NameKey, Rule},
     flat::{self, Data, Image, *},
     parse::{
         Input,
         artifact::{Digest, decode_bootstrap_registry, encode_bootstrap_registry},
     },
-    scope_backend::{Meta, Storage, TermHints},
-    storage::{Base, Map, StableHash, table},
-    term::{Node, Terms, Univ, Universes, level_record},
+    scope_backend::Meta,
+    storage::{Decoder, StableHash, table},
+    term::{Node, Univ, level_record},
 };
 use num_bigint::BigUint;
 use std::{
@@ -24,8 +23,18 @@ use std::{
     sync::Arc,
 };
 
+#[path = "snapshot/decode.rs"]
+mod decode;
+#[path = "snapshot/encode.rs"]
+mod encode;
 #[path = "snapshot/pages.rs"]
 mod pages;
+#[path = "snapshot/thaw.rs"]
+mod thaw;
+use decode::*;
+use encode::encode;
+use thaw::from_image;
+pub use thaw::{Frozen, freeze, thaw};
 
 /// Bases kept per export: the current kernel's and the most recent other one.
 const KEPT_BASES: usize = 2;
@@ -88,73 +97,82 @@ pub fn create(export: &Path) -> io::Result<PathBuf> {
 
 /// Write a quiescent reader's state as a trusted base. Export indices and all
 /// evaluation/substitution caches are excluded from the format.
-pub fn write(input: &Input, export: &Path) -> io::Result<()> {
+pub(crate) fn write(input: &Input, export: &Path) -> io::Result<()> {
     input.ensure_quiescent()?;
     let source = flat::identity(export)?;
     let destination = path(export);
-    write_image(&destination, |w| encode(input, &[], source, w), || {
-        if flat::identity(export)? != source {
-            return Err(io::Error::other("export changed while snapshotting"));
-        }
-        Ok(())
-    })?;
+    write_staged(&destination, input, &[], source)?.rename_unchanged(&destination, export, source)?;
     prune_bases(export)
 }
 
-fn write_image(
-    destination: &Path,
-    encode: impl FnOnce(BufWriter<File>) -> io::Result<BufWriter<File>>,
-    before_rename: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    let mut temp = destination.as_os_str().to_os_string();
-    temp.push(format!(".{}.tmp", std::process::id()));
-    let temp = PathBuf::from(temp);
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    let mut staged = Staged { path: &temp, renamed: false };
-    let result = (|| {
-        encode(BufWriter::with_capacity(1 << 22, file))?
-            .into_inner()
-            .map_err(|e| e.into_error())?
-            .sync_all()?;
-        before_rename()?;
-        fs::rename(&temp, destination)
-    })();
-    staged.renamed = result.is_ok();
-    result
+/// Encode `input` into a fresh temporary file beside `destination`, synced to disk and not yet renamed into place.
+fn write_staged(destination: &Path, input: &Input, bootstrap: &[u8], source: (u64, u64)) -> io::Result<Staged> {
+    let (staged, file) = Staged::create(destination)?;
+    let writer = encode(input, bootstrap, source, BufWriter::with_capacity(1 << 22, file))?;
+    let file = match writer.into_inner() {
+        Ok(file) => file,
+        Err(error) => return Err(error.into_error()),
+    };
+    file.sync_all()?;
+    Ok(staged)
 }
 
 /// The temporary file of a base being written, removed unless it was renamed into place: on an error and on a panic
 /// inside the encoder alike.
-struct Staged<'a> {
-    path: &'a Path,
+struct Staged {
+    path: PathBuf,
     renamed: bool,
 }
 
-impl Drop for Staged<'_> {
+impl Staged {
+    /// A new temporary file beside `destination`, named for this process.
+    fn create(destination: &Path) -> io::Result<(Staged, File)> {
+        let mut temp = destination.as_os_str().to_os_string();
+        temp.push(format!(".{}.tmp", std::process::id()));
+        let path = PathBuf::from(temp);
+        let file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+        Ok((Staged { path, renamed: false }, file))
+    }
+
+    /// Rename the temporary file into place at `destination`.
+    fn rename(mut self, destination: &Path) -> io::Result<()> {
+        fs::rename(&self.path, destination)?;
+        self.renamed = true;
+        Ok(())
+    }
+
+    /// Rename the temporary file into place at `destination` when `export` still has the identity `source` the base
+    /// was encoded from.
+    fn rename_unchanged(self, destination: &Path, export: &Path, source: (u64, u64)) -> io::Result<()> {
+        if flat::identity(export)? != source {
+            return Err(flat::bad("export changed while snapshotting"));
+        }
+        self.rename(destination)
+    }
+}
+
+impl Drop for Staged {
     fn drop(&mut self) {
         if !self.renamed {
-            let _ = fs::remove_file(self.path);
+            let _ = fs::remove_file(&self.path);
         }
     }
 }
 
 /// The bytes of a base file, for [`load_mapped`]: an 8-byte aligned mapping
 /// of the file at [`path`] that does not change while the input lives.
-pub type Backing = flat::Backing;
+pub(crate) type Backing = flat::Backing;
 
-/// Load an existing base with fresh NDJSON indices (only anonymous name and
-/// zero universe are predefined). This never reads or parses the export body.
-/// The base file is copied into the heap; see [`load_mapped`].
-pub fn load(export: &Path, threads: NonZeroUsize) -> io::Result<Input> {
+/// [`load_mapped`] from a heap copy of the base file, for tests.
+#[cfg(test)]
+pub(crate) fn load(export: &Path, threads: NonZeroUsize) -> io::Result<Input> {
     from_export_image(Image::read(&path(export), flat::identity(export)?)?, threads)
 }
 
-/// [`load`] from the caller's mapping of the base file at [`path`]: the term,
-/// level, name and declaration records stay in the mapping and are decoded
-/// when touched. The display-name index shares the same backing.
+/// Load an existing base with fresh NDJSON indices from the caller's mapping of
+/// the base file at [`path`]: the term, level, name and declaration records stay
+/// in the mapping and are decoded when touched. The display-name index shares
+/// the same backing. This never reads or parses the export body.
 pub fn load_mapped(export: &Path, backing: Backing, threads: NonZeroUsize) -> io::Result<Input> {
     from_export_image(Image::load(backing, flat::identity(export)?)?, threads)
 }
@@ -163,7 +181,9 @@ fn from_export_image(image: Arc<Image>, threads: NonZeroUsize) -> io::Result<Inp
     if !image.bootstrap().is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "expected an export base"));
     }
-    from_image(image, threads)
+    let input = from_image(image, threads)?;
+    input.check_quotient_members().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    Ok(input)
 }
 
 const BOOTSTRAP_SOURCE: (u64, u64) = (0, 0);
@@ -180,7 +200,7 @@ pub fn write_bootstrap(
     input.ensure_quiescent()?;
     let registry = encode_bootstrap_registry(input, sections, toolchain)
         .map_err(|error| io::Error::other(error.to_string()))?;
-    write_image(destination, |w| encode(input, &registry, BOOTSTRAP_SOURCE, w), || Ok(()))
+    write_staged(destination, input, &registry, BOOTSTRAP_SOURCE)?.rename(destination)
 }
 
 /// Load a recorded dependency replay from its immutable mapping and check its
@@ -194,6 +214,7 @@ pub fn load_bootstrap_mapped(
     let image = Image::load(backing, BOOTSTRAP_SOURCE)?;
     let mut input = from_image(image.clone(), threads)?;
     decode_bootstrap_registry(&mut input, &image, sections, toolchain)
+        .and_then(|()| input.check_quotient_members())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
     Ok(input)
 }
@@ -210,997 +231,9 @@ pub fn load_bootstrap_mapped_root(
     load_bootstrap_mapped(backing, sections, toolchain, threads).map(Input::into_root)
 }
 
-/// A quiescent input's snapshot projection kept in memory: the declarations, names, terms, levels, module registry
-/// and ownership that [`write_bootstrap`] writes and [`load_bootstrap_mapped`] reads back, without the codec, and no
-/// export indices, value stores or traversal caches. It keeps every native module identity named, as a fork of the
-/// input would, where an image keeps those of its sections. Nothing mutates it; every input [`thaw`] makes reads its tables:
-/// an image's records through one decode cache, the values written since as sealed chunks, and a copy of each map's
-/// entries since the image.
-pub struct Frozen {
-    nodes: Base<Node>,
-    meta: Base<Meta>,
-    hints: Option<Arc<crate::hint_index::HintIndex>>,
-    free_names: crate::verified_cache::Cache,
-    levels: Base<Univ>,
-    level_map: Map<Univ, u32>,
-    names: Base<Arc<str>>,
-    name_keys: Base<NameKey>,
-    name_map: Map<Arc<str>, crate::term::Name>,
-    name_intern: Map<NameKey, crate::term::Name>,
-    decls: Map<crate::term::Name, Arc<Decl>>,
-    views: crate::parse::FrozenViews,
-    count: usize,
-}
-
-/// Freeze `input`, which must be quiescent ([`Input::ensure_quiescent`]) and not an import root's, and which no fork
-/// or checking family may hold: what [`write_bootstrap`] would write of it, kept in memory. A refused input comes back
-/// unchanged.
-pub fn freeze(input: Input) -> Result<Arc<Frozen>, (io::Error, Input)> {
-    freeze_within(input, crate::parse::pages::LIMIT)
-}
-
-/// [`freeze`], giving the base fresh image caches when the shared ones hold more than `budget` decoded bytes.
-fn freeze_within(mut input: Input, budget: usize) -> Result<Arc<Frozen>, (io::Error, Input)> {
-    if let Err(error) = input.ensure_quiescent() {
-        return Err((error, input));
-    }
-    if input.in_module() {
-        return Err((io::Error::other("freezing an input inside a module"), input));
-    }
-    // Every refusal before anything is sealed: a refused input keeps its rewind floor.
-    let t = &input.t;
-    if t.scope.nodes.leased() || t.scope.meta.leased() || t.u.levels.leased() || t.u.map.leased() || input.env.held() {
-        return Err((io::Error::other("freezing an input that a fork or a checking family holds"), input));
-    }
-    let held = || io::Error::other("freezing an input that a fork or a checking family holds");
-    let Some(nodes) = input.t.scope.nodes.seal_shared() else { return Err((held(), input)) };
-    let Some(meta) = input.t.scope.meta.seal_shared() else { return Err((held(), input)) };
-    let Some(levels) = input.t.u.levels.seal_shared() else { return Err((held(), input)) };
-    let Some(level_map) = input.t.u.map.frozen_map() else { return Err((held(), input)) };
-    let Some((names, name_keys, name_map, name_intern, decls)) = input.env.freeze_tables() else {
-        return Err((held(), input));
-    };
-    let views = input.freeze_views();
-    let mut frozen = Frozen {
-        nodes,
-        meta,
-        hints: input.t.scope.hints.packed.clone(),
-        free_names: input.t.scope.free_names.fork(),
-        levels,
-        level_map,
-        names,
-        name_keys,
-        name_map,
-        name_intern,
-        decls,
-        views,
-        count: input.count,
-    };
-    // The input's own handles are gone before the caches are weighed: only other inputs' readers count.
-    drop(input);
-    // Nothing is evicted from a cache other inputs read: past the budget, the new base reads its image through
-    // fresh caches, and the old ones end with the inputs reading them.
-    if frozen.shared_page_bytes() > budget {
-        frozen.renew_pages();
-    }
-    Ok(Arc::new(frozen))
-}
-
-impl Frozen {
-    /// The bytes decoded in this base's image caches that other inputs read through too.
-    fn shared_page_bytes(&self) -> usize {
-        self.nodes.shared_page_bytes()
-            + self.meta.shared_page_bytes()
-            + self.levels.shared_page_bytes()
-            + self.names.shared_page_bytes()
-            + self.name_keys.shared_page_bytes()
-            + self.level_map.shared_page_bytes()
-            + self.name_map.shared_page_bytes()
-            + self.name_intern.shared_page_bytes()
-            + self.decls.shared_page_bytes()
-    }
-    fn renew_pages(&mut self) {
-        self.nodes.renew_pages();
-        self.meta.renew_pages();
-        self.levels.renew_pages();
-        self.names.renew_pages();
-        self.name_keys.renew_pages();
-        self.level_map.renew_pages();
-        self.name_map.renew_pages();
-        self.name_intern.renew_pages();
-        self.decls.renew_pages();
-    }
-}
-
-/// A fresh input over `base`: what [`load_bootstrap_mapped`] gives for the image [`write_bootstrap`] would write of
-/// the frozen input, the same handles and declarations, with `threads` checking threads. Inputs thawed from one base
-/// are independent of each other and of it.
-pub fn thaw(base: &Arc<Frozen>, threads: NonZeroUsize) -> Input {
-    let mut terms = Terms::new();
-    terms.scope = Storage {
-        nodes: Arena::from_base(base.nodes.share()),
-        meta: Arena::from_base(base.meta.share()),
-        hints: TermHints { packed: base.hints.clone(), ..TermHints::default() },
-        free_names: base.free_names.fork(),
-        ..Storage::default()
-    };
-    terms.u = Universes { levels: Arena::from_base(base.levels.share()), map: Interner::from_base(base.level_map.clone()) };
-    let mut input = Input::new(threads);
-    input.t = terms;
-    input.env = Environment::from_loaded(
-        Arena::from_base(base.names.share()),
-        Arena::from_base(base.name_keys.share()),
-        base.name_map.clone(),
-        base.name_intern.clone(),
-        base.decls.clone(),
-    );
-    input.count = base.count;
-    input.thaw_views(&base.views);
-    input
-}
-
-/// An import root's input over `base` ([`thaw`], as [`load_bootstrap_mapped_root`] loads a root's).
-pub fn thaw_root(base: &Arc<Frozen>, threads: NonZeroUsize) -> Input {
-    thaw(base, threads).into_root()
-}
-
-fn from_image(image: Arc<Image>, threads: NonZeroUsize) -> io::Result<Input> {
-    let nodes = Arena::from_base(base(image.clone(), image.records(NODES), decode_node));
-    let meta = Arena::from_base(base(image.clone(), image.records(META), decode_meta));
-    let hints = crate::hint_index::HintIndex::new(image.clone());
-    let levels = Arena::from_base(base(
-        image.clone(),
-        image.records(LEVELS),
-        decode_level,
-    ));
-    let level_map = Map::from_mapped_hash(
-        base(image.clone(), image.records(LEVELS), decode_level_entry),
-        crate::storage::packed::HashSlots::new(&image, LEVEL_TABLE),
-    );
-    let mut terms = Terms::new();
-    terms.scope = Storage {
-        nodes,
-        meta,
-        hints: TermHints::from_packed(hints),
-        ..Storage::default()
-    };
-    for pair in image.u32s(FREE_NAMES).chunks_exact(2) {
-        terms.scope.free_names.insert((pair[0], 0, 0), pair[1]);
-    }
-    terms.u = Universes {
-        levels,
-        map: Interner::from_base(level_map),
-    };
-    let names = Arena::from_base(base(
-        image.clone(),
-        image.records(NAMES),
-        decode_display,
-    ));
-    let name_keys = Arena::from_base(base(image.clone(), image.records(NAMES), decode_name));
-    let name_map = Map::from_mapped_hash(
-        base(image.clone(), image.records(NAMES), decode_display_entry),
-        crate::storage::packed::HashSlots::new(&image, DISPLAY_TABLE),
-    );
-    let name_intern = Map::from_mapped_hash(
-        base(image.clone(), image.records(NAMES), decode_name_entry),
-        crate::storage::packed::HashSlots::new(&image, NAME_TABLE),
-    );
-    let decls = Map::from_dense(
-        base(image.clone(), image.records(DECLS), decode_decl_entry),
-        image.index(DECL_INDEX),
-    );
-    let mut input = Input::new(threads);
-    input.t = terms;
-    input.env = Environment::from_loaded(names, name_keys, name_map, name_intern, decls);
-    input.count = image.count;
-    Ok(input)
-}
-
-fn base<T: pages::Footprint>(image: Arc<Image>, len: usize, decode: fn(&Image, usize) -> T) -> Base<T> {
-    Base::from_packed(len, crate::storage::packed::Pages::new(image, len, decode, pages::decoded_bytes::<T>))
-}
-
-fn record(image: &Image, section: usize, width: usize, i: usize) -> &[u32] {
-    let start = i.checked_mul(width).expect("record offset overflow");
-    &image.u32s(section)[start..start + width]
-}
-fn bytes(image: &Image, lo: u32, hi: u32, len: u32) -> &[u8] {
-    let offset = usize::try_from((lo as u64) | (hi as u64) << 32).expect("byte offset overflow");
-    &image.bytes()[offset
-        ..offset
-            .checked_add(len as usize)
-            .expect("byte range overflow")]
-}
-fn words(image: &Image, offset: u32, len: u32) -> &[u32] {
-    &image.u32s(WORDS)[offset as usize..offset as usize + len as usize]
-}
-const NODE_ESC_BIT: u32 = 1 << 31;
-const META_ESC_BIT: u32 = 1 << 31;
-const META_POLY_BIT: u32 = 1 << 30;
-const META_MASK_BITS: u32 = (1 << 30) - 1;
-
-fn decode_node(image: &Image, i: usize) -> Node {
-    let r = record(image, NODES, 3, i);
-    let (tag, a, b, c) = if r[0] & NODE_ESC_BIT == 0 {
-        (r[0], r[1], r[2], 0)
-    } else {
-        assert_eq!(r[2], 0, "invalid escaped base node padding");
-        let e = record(image, NODES_ESC, 3, r[1] as usize);
-        (r[0] & !NODE_ESC_BIT, e[0], e[1], e[2])
-    };
-    match tag {
-        0 => Node::Bound(a),
-        1 => Node::Free(a),
-        2 => Node::Sort(a),
-        3 => Node::Const(a, crate::term::universe_args(words(image, b, c))),
-        4 => Node::App(a, b),
-        5 => Node::Lam(a, b),
-        6 => Node::Pi(a, b),
-        7 => Node::Let(a, b, c),
-        8 => Node::Proj(a, b, c),
-        9 => Node::Nat(Arc::new(BigUint::from_bytes_le(bytes(image, a, b, c)))),
-        10 => Node::Str(Arc::new(
-            String::from_utf8(bytes(image, a, b, c).to_vec()).expect("base literal UTF-8"),
-        )),
-        _ => panic!("invalid base node tag"),
-    }
-}
-fn decode_meta(image: &Image, i: usize) -> Meta {
-    let w = image.u32s(META)[i];
-    if w & META_ESC_BIT == 0 {
-        let mask = (w & META_MASK_BITS) as u64;
-        let loose = (64 - mask.leading_zeros()) as u64;
-        Meta::new(loose, mask, 0, w & META_POLY_BIT != 0)
-    } else {
-        let idx = (w & !META_ESC_BIT) as usize;
-        let start = idx.checked_mul(3).expect("meta escape offset overflow");
-        let m = &image.u64s(META_ESC)[start..start + 3];
-        assert!(m[2] >> 33 == 0, "invalid metadata flags");
-        Meta::new(m[0], m[1], m[2] as u32, m[2] >> 32 != 0)
-    }
-}
-fn decode_level(image: &Image, i: usize) -> Univ {
-    let r = record(image, LEVELS, 3, i);
-    match r[0] {
-        0 => Univ::Zero,
-        1 => Univ::Param(r[1]),
-        2 => Univ::Succ(r[1]),
-        3 => Univ::Max(r[1], r[2]),
-        4 => Univ::IMax(r[1], r[2]),
-        _ => panic!("invalid base level tag"),
-    }
-}
-fn decode_level_entry(image: &Image, i: usize) -> (Univ, u32) {
-    (decode_level(image, i), i as u32)
-}
-fn decode_name(image: &Image, i: usize) -> NameKey {
-    let r = record(image, NAMES, 8, i);
-    match r[0] {
-        0 => NameKey::Root,
-        1 => NameKey::Str(
-            r[1],
-            std::str::from_utf8(bytes(image, r[2], r[3], r[4]))
-                .expect("base name UTF-8")
-                .into(),
-        ),
-        2 => NameKey::Num(r[1], BigUint::from_bytes_le(bytes(image, r[2], r[3], r[4]))),
-        _ => panic!("invalid base name tag"),
-    }
-}
-fn decode_name_entry(image: &Image, i: usize) -> (NameKey, u32) {
-    (decode_name(image, i), i as u32)
-}
-fn decode_display(image: &Image, i: usize) -> Arc<str> {
-    let r = record(image, NAMES, 8, i);
-    std::str::from_utf8(bytes(image, r[5], r[6], r[7]))
-        .expect("base display UTF-8")
-        .into()
-}
-fn decode_display_entry(image: &Image, i: usize) -> (Arc<str>, u32) {
-    (decode_display(image, i), i as u32)
-}
-fn decode_decl_entry(image: &Image, i: usize) -> (u32, Arc<Decl>) {
-    let r = record(image, DECLS, 8, i);
-    let p = words(image, r[6], r[7]);
-    let kind = match r[4] {
-        0 => Kind::Axiom,
-        1 => Kind::Definition {
-            value: p[0],
-            hints: match p[1] {
-                0 => Hints::Opaque,
-                1 => Hints::Abbrev,
-                2 => Hints::Regular(p[2]),
-                _ => panic!("invalid base hint tag"),
-            },
-        },
-        2 => Kind::Opaque,
-        3 => Kind::Inductive {
-            params: p[0] as usize,
-            indices: p[1] as usize,
-            recursive: p[2] != 0,
-            reflexive: p[7] != 0,
-            nested: p[8] as usize,
-            ctors: words(image, p[3], p[4]).to_vec(),
-            all: words(image, p[5], p[6]).to_vec(),
-            result: p[9],
-            index: p[10],
-        },
-        4 => Kind::Constructor {
-            induct: p[0],
-            params: p[1] as usize,
-            fields: p[2] as usize,
-        },
-        5 => {
-            let mut rules = Vec::with_capacity(p[7] as usize);
-            for rule in words(
-                image,
-                p[6],
-                p[7].checked_mul(3).expect("rule count overflow"),
-            )
-            .chunks_exact(3)
-            {
-                rules.push(Rule {
-                    ctor: rule[0],
-                    nfields: rule[1] as usize,
-                    rhs: rule[2],
-                });
-            }
-            Kind::Recursor {
-                params: p[0] as usize,
-                indices: p[1] as usize,
-                motives: p[2] as usize,
-                minors: p[3] as usize,
-                k: p[4] != 0,
-                induct: p[5],
-                rules,
-            }
-        }
-        6 => Kind::Quot(
-            String::from_utf8(bytes(image, p[0], p[1], p[2]).to_vec())
-                .expect("base quotient UTF-8"),
-        ),
-        _ => panic!("invalid base declaration tag"),
-    };
-    let prefix = match r[4] { 0 | 2 => 0, 1 | 4 | 6 => 3, 3 => 11, 5 => 8, _ => unreachable!() };
-    let identity = &p[prefix..];
-    let identity = match identity[0] {
-        0 => None,
-        1 | 2 => Some(Arc::new(Identity::Body { value: identity[1], theorem: identity[0] == 2 })),
-        5 => Some(Arc::new(Identity::Theorem {
-            fingerprint: identity[1..5].iter().fold(0u128, |f, &w| f << 32 | w as u128),
-        })),
-        3 => Some(Arc::new(Identity::Inductive {
-            params: identity[1] as usize, indices: identity[2] as usize,
-            nested: identity[3] as usize, recursive: identity[4] != 0, reflexive: identity[5] != 0,
-            ctors: words(image, identity[6], identity[7]).to_vec(),
-            all: words(image, identity[8], identity[9]).to_vec(),
-            unsafe_: identity[10] != 0,
-        })),
-        4 => Some(Arc::new(Identity::Constructor {
-            induct: identity[1], params: identity[2] as usize, fields: identity[3] as usize, unsafe_: identity[4] != 0,
-        })),
-        _ => panic!("invalid declaration identity tag"),
-    };
-    assert!(r[5] & !3 == 0, "invalid declaration flags");
-    (
-        r[0],
-        Arc::new(Decl {
-            name: r[0],
-            params: words(image, r[1], r[2]).to_vec(),
-            ty: r[3],
-            kind,
-            unsafe_: r[5] & 1 != 0,
-            partial: r[5] & 2 != 0,
-            identity,
-        }),
-    )
-}
-
-struct Pools {
-    words_base: u32,
-    bytes_base: u64,
-    words: Vec<u32>,
-    bytes: Vec<u8>,
-}
-fn narrow(n: usize) -> u32 {
-    u32::try_from(n).expect("snapshot exceeds u32 representation")
-}
-impl Pools {
-    fn new(words_base: u32, bytes_base: u64) -> Self {
-        Self { words_base, bytes_base, words: Vec::new(), bytes: Vec::new() }
-    }
-    fn words_pos(&self) -> u32 {
-        self.words_base
-            .checked_add(narrow(self.words.len()))
-            .expect("snapshot exceeds u32 representation")
-    }
-    fn words(&mut self, words: &[u32]) -> (u32, u32) {
-        let start = self.words_pos();
-        self.words.extend_from_slice(words);
-        self.words_pos();
-        (start, narrow(words.len()))
-    }
-    fn bytes(&mut self, bytes: &[u8]) -> [u32; 3] {
-        let offset = self
-            .bytes_base
-            .checked_add(self.bytes.len() as u64)
-            .expect("snapshot bytes overflow");
-        self.bytes.extend_from_slice(bytes);
-        [offset as u32, (offset >> 32) as u32, narrow(bytes.len())]
-    }
-}
-
-/// If every core table of `input` shares one immutable flat image prefix (a loaded base extended with overlays),
-/// return that image so [`encode`] can copy its unchanged prefix sections as bytes without decoding them.
-fn shared_base_image(input: &Input) -> Option<&Arc<Image>> {
-    let (img, n_nodes) = input.t.nodes.image_prefix()?;
-    let (m_img, n_meta) = input.t.meta.image_prefix()?;
-    let (l_img, n_levels) = input.t.u.levels.image_prefix()?;
-    let (nm_img, n_names) = input.env.names().image_prefix()?;
-    let (nk_img, n_name_keys) = input.env.name_keys().image_prefix()?;
-    let (d_img, n_decls) = input.env.decls().image_prefix()?;
-    if Arc::ptr_eq(img, m_img)
-        && Arc::ptr_eq(img, l_img)
-        && Arc::ptr_eq(img, nm_img)
-        && Arc::ptr_eq(img, nk_img)
-        && Arc::ptr_eq(img, d_img)
-        && n_nodes == img.records(NODES)
-        && n_meta == img.records(META)
-        && n_levels == img.records(LEVELS)
-        && n_names == img.records(NAMES)
-        && n_name_keys == img.records(NAMES)
-        && n_decls == img.records(DECLS)
-        && input.t.hints.packed.as_ref().is_some_and(|h| Arc::ptr_eq(h.image(), img))
-    {
-        Some(img)
-    } else {
-        None
-    }
-}
-
-fn encode_decl_record(name: u32, d: &Decl, pool: &mut Pools) -> [u32; 8] {
-    let (ps, nps) = pool.words(&d.params);
-    let (kind, mut payload) = match &d.kind {
-        Kind::Axiom => (0, vec![]),
-        Kind::Opaque => (2, vec![]),
-        Kind::Definition { value, hints } => {
-            let (tag, height) = match hints {
-                Hints::Opaque => (0, 0),
-                Hints::Abbrev => (1, 0),
-                Hints::Regular(h) => (2, *h),
-            };
-            (1, vec![*value, tag, height])
-        }
-        Kind::Inductive {
-            params,
-            indices,
-            ctors,
-            recursive,
-            reflexive,
-            nested,
-            all,
-            result,
-            index,
-        } => {
-            let (cs, ncs) = pool.words(ctors);
-            let (all, nall) = pool.words(all);
-            (
-                3,
-                vec![
-                    narrow(*params),
-                    narrow(*indices),
-                    *recursive as u32,
-                    cs,
-                    ncs,
-                    all,
-                    nall,
-                    *reflexive as u32,
-                    narrow(*nested),
-                    *result,
-                    *index,
-                ],
-            )
-        }
-        Kind::Constructor {
-            induct,
-            params,
-            fields,
-        } => (4, vec![*induct, narrow(*params), narrow(*fields)]),
-        Kind::Recursor {
-            params,
-            indices,
-            motives,
-            minors,
-            rules,
-            k,
-            induct,
-        } => {
-            let offset = pool.words_pos();
-            for rule in rules {
-                pool.words
-                    .extend_from_slice(&[rule.ctor, narrow(rule.nfields), rule.rhs]);
-            }
-            pool.words_pos();
-            (
-                5,
-                vec![
-                    narrow(*params),
-                    narrow(*indices),
-                    narrow(*motives),
-                    narrow(*minors),
-                    *k as u32,
-                    *induct,
-                    offset,
-                    narrow(rules.len()),
-                ],
-            )
-        }
-        Kind::Quot(s) => (6, pool.bytes(s.as_bytes()).to_vec()),
-    };
-    match d.identity.as_deref() {
-        None => payload.push(0),
-        Some(Identity::Body { value, theorem }) => payload.extend_from_slice(&[if *theorem { 2 } else { 1 }, *value]),
-        Some(Identity::Theorem { fingerprint }) => payload.extend_from_slice(&[
-            5, (fingerprint >> 96) as u32, (fingerprint >> 64) as u32, (fingerprint >> 32) as u32, *fingerprint as u32,
-        ]),
-        Some(Identity::Inductive { params, indices, ctors, all, nested, recursive, reflexive, unsafe_ }) => {
-            let (cs, ncs) = pool.words(ctors);
-            let (all, nall) = pool.words(all);
-            payload.extend_from_slice(&[3, narrow(*params), narrow(*indices), narrow(*nested),
-                *recursive as u32, *reflexive as u32, cs, ncs, all, nall, *unsafe_ as u32]);
-        }
-        Some(Identity::Constructor { induct, params, fields, unsafe_ }) =>
-            payload.extend_from_slice(&[4, *induct, narrow(*params), narrow(*fields), *unsafe_ as u32]),
-    }
-    let (payload, n) = pool.words(&payload);
-    [
-        name,
-        ps,
-        nps,
-        d.ty,
-        kind,
-        d.unsafe_ as u32 | (d.partial as u32) << 1,
-        payload,
-        n,
-    ]
-}
-
-fn hashes_from_base_table(old_table: &[u64], base_len: usize, total_len: usize) -> Vec<u32> {
-    let mut hashes = vec![0u32; total_len];
-    let mut seen_bits = vec![0u64; base_len.div_ceil(64)];
-    let mut seen = 0usize;
-    for &entry in old_table {
-        if entry != 0 {
-            let id = (entry as u32).checked_sub(1).expect("invalid base table slot") as usize;
-            assert!(id < base_len, "base table id out of range");
-            let mask = 1u64 << (id & 63);
-            assert!(seen_bits[id >> 6] & mask == 0, "duplicate base table id");
-            seen_bits[id >> 6] |= mask;
-            hashes[id] = (entry >> 32) as u32;
-            seen += 1;
-        }
-    }
-    assert_eq!(seen, base_len, "incomplete base hash table");
-    hashes
-}
-
-#[inline]
-fn old_hint_key(nk: u32, old_nodes: u32, node_count: u32, old_names: u32, name_count: u32) -> Option<u32> {
-    if nk < old_nodes {
-        Some(nk)
-    } else if nk >= node_count && nk < node_count + old_names {
-        Some(old_nodes + (nk - node_count))
-    } else if nk == node_count + name_count {
-        Some(old_nodes + old_names)
-    } else {
-        None
-    }
-}
-
-/// Stream the `total_keys + 1` prefix-sum offsets of `HINT_TABLE` directly to `out` in 64 KiB chunks,
-/// avoiding a multi-hundred-MiB in-memory `Vec<u32>` during restage.
-fn stream_hint_table<W: Write + Seek>(
-    out: &mut flat::Writer<W>,
-    total_keys: u32,
-    mut bucket_len: impl FnMut(u32) -> u32,
-) -> io::Result<u32> {
-    const CHUNK: usize = 16_384;
-    let mut buf = Vec::with_capacity(CHUNK);
-    let mut offset = 0u32;
-    for nk in 0..total_keys {
-        buf.push(offset);
-        if buf.len() == CHUNK {
-            out.u32s(HINT_TABLE, &buf)?;
-            buf.clear();
-        }
-        offset = offset.checked_add(bucket_len(nk)).expect("hint index exhausted");
-    }
-    buf.push(offset);
-    out.u32s(HINT_TABLE, &buf)?;
-    Ok(offset)
-}
-
-/// Write `input` as a base to `w`, from `source`, with `bootstrap` as its replay registry (empty for an export's
-/// base): the one encoder of every base. When `input` extends a loaded flat image, its unchanged prefix sections are
-/// copied verbatim as bytes without decoding old records; only newly added suffix records are encoded.
-fn encode<W: Write + Seek>(input: &Input, bootstrap: &[u8], source: (u64, u64), w: W) -> io::Result<W> {
-    let mut out = flat::Writer::new(w)?;
-    let base_img = shared_base_image(input);
-    let mut pool = match base_img {
-        Some(img) => Pools::new(narrow(img.records(WORDS)), img.records(BYTES) as u64),
-        None => Pools::new(0, 0),
-    };
-
-    // Section 1: NODES, and Section 2: NODES_ESC.
-    // The canonical free-variable node of each variable, so that a loaded
-    // input interns locals onto the same nodes as the input it was saved from.
-    let mut free_names = Vec::new();
-    let (nodes_start, mut nodes_esc_count) = match base_img {
-        Some(img) => {
-            out.put(NODES, img.section_bytes(NODES))?;
-            for pair in img.u32s(FREE_NAMES).chunks_exact(2) {
-                if input.t.scope.free_names.get(&(pair[0], 0, 0)) == Some(pair[1]) {
-                    free_names.extend_from_slice(pair);
-                }
-            }
-            (img.records(NODES), narrow(img.records(NODES_ESC)))
-        }
-        None => (0, 0),
-    };
-    let mut nodes_esc: Vec<u32> = Vec::new();
-    for i in nodes_start..input.t.nodes.len() {
-        let (tag, a, b, c) = input.t.nodes.with_uncached(i, |node| match node {
-            Node::Bound(a) => (0u32, *a, 0, 0),
-            Node::Free(a) => {
-                if input.t.scope.free_names.get(&(*a, 0, 0)) == Some(i as u32) {
-                    free_names.extend_from_slice(&[*a, i as u32]);
-                }
-                (1, *a, 0, 0)
-            }
-            Node::Sort(a) => (2, *a, 0, 0),
-            Node::Const(a, us) => {
-                if us.is_empty() {
-                    (3, *a, 0, 0)
-                } else {
-                    let (off, len) = pool.words(us);
-                    (3, *a, off, len)
-                }
-            }
-            Node::App(a, b) => (4, *a, *b, 0),
-            Node::Lam(a, b) => (5, *a, *b, 0),
-            Node::Pi(a, b) => (6, *a, *b, 0),
-            Node::Let(a, b, c) => (7, *a, *b, *c),
-            Node::Proj(a, b, c) => (8, *a, *b, *c),
-            Node::Nat(n) => {
-                let [a, b, c] = pool.bytes(&n.to_bytes_le());
-                (9, a, b, c)
-            }
-            Node::Str(s) => {
-                let [a, b, c] = pool.bytes(s.as_bytes());
-                (10, a, b, c)
-            }
-        });
-        if c == 0 {
-            out.u32s(NODES, &[tag, a, b])?;
-        } else {
-            let esc = nodes_esc_count;
-            nodes_esc_count = nodes_esc_count.checked_add(1).expect("node escape table overflow");
-            nodes_esc.extend_from_slice(&[a, b, c]);
-            out.u32s(NODES, &[tag | NODE_ESC_BIT, esc, 0])?;
-        }
-    }
-    if let Some(img) = base_img {
-        out.put(NODES_ESC, img.section_bytes(NODES_ESC))?;
-    }
-    out.u32s(NODES_ESC, &nodes_esc)?;
-    drop(nodes_esc);
-
-    // Section 3: META, and Section 4: META_ESC.
-    let (meta_start, mut meta_esc_count) = match base_img {
-        Some(img) => {
-            out.put(META, img.section_bytes(META))?;
-            (img.records(META), narrow(img.records(META_ESC)))
-        }
-        None => (0, 0),
-    };
-    let mut meta_esc: Vec<u64> = Vec::new();
-    for i in meta_start..input.t.meta.len() {
-        let m = input.t.meta.with_uncached(i, |m| *m);
-        let loose = m.loose();
-        let mask = m.mask();
-        if m.free == 0 && mask <= META_MASK_BITS as u64 && loose == (64 - mask.leading_zeros()) as u64 {
-            out.u32s(META, &[(mask as u32) | ((m.polymorphic as u32) << 30)])?;
-        } else {
-            assert!(meta_esc_count < META_ESC_BIT, "meta escape table overflow");
-            out.u32s(META, &[META_ESC_BIT | meta_esc_count])?;
-            meta_esc.extend_from_slice(&[loose, mask, m.free as u64 | (m.polymorphic as u64) << 32]);
-            meta_esc_count += 1;
-        }
-    }
-    if let Some(img) = base_img {
-        out.put(META_ESC, img.section_bytes(META_ESC))?;
-    }
-    out.u64s(META_ESC, &meta_esc)?;
-    drop(meta_esc);
-
-    // Section 5: LEVELS.
-    let total_levels = input.t.u.levels.len();
-    let (levels_start, mut level_hashes) = match base_img {
-        Some(img) => {
-            out.put(LEVELS, img.section_bytes(LEVELS))?;
-            let base_len = img.records(LEVELS);
-            (base_len, hashes_from_base_table(img.u64s(LEVEL_TABLE), base_len, total_levels))
-        }
-        None => (0, vec![0u32; total_levels]),
-    };
-    for i in levels_start..total_levels {
-        let level = input.t.u.levels.with_uncached(i, |l| *l);
-        out.u32s(LEVELS, &level_record(level))?;
-        level_hashes[i] = level.stable_hash();
-    }
-
-    // Section 6: NAMES.
-    let total_names = input.env.names().len();
-    let (names_start, mut name_hashes, mut display_hashes) = match base_img {
-        Some(img) => {
-            out.put(NAMES, img.section_bytes(NAMES))?;
-            let base_len = img.records(NAMES);
-            (
-                base_len,
-                hashes_from_base_table(img.u64s(NAME_TABLE), base_len, total_names),
-                hashes_from_base_table(img.u64s(DISPLAY_TABLE), base_len, total_names),
-            )
-        }
-        None => (0, vec![0u32; total_names], vec![0u32; total_names]),
-    };
-    for i in names_start..total_names {
-        let (record, name_hash, display_hash) = input.env.name_keys().with_uncached(i, |key| {
-            input.env.names().with_uncached(i, |display_str| {
-                let (tag, pre, component) = match key {
-                    NameKey::Root => (0, 0, [0, 0, 0]),
-                    NameKey::Str(pre, s) => (1, *pre, pool.bytes(s.as_bytes())),
-                    NameKey::Num(pre, n) => (2, *pre, pool.bytes(&n.to_bytes_le())),
-                };
-                let display = pool.bytes(display_str.as_bytes());
-                (
-                    [
-                        tag,
-                        pre,
-                        component[0],
-                        component[1],
-                        component[2],
-                        display[0],
-                        display[1],
-                        display[2],
-                    ],
-                    key.stable_hash(),
-                    display_str.stable_hash(),
-                )
-            })
-        });
-        out.u32s(NAMES, &record)?;
-        name_hashes[i] = name_hash;
-        display_hashes[i] = display_hash;
-    }
-
-    // Section 7: DECLS.
-    let mut written = 0usize;
-    let mut decl_index = vec![0; total_names];
-    if let Some(img) = base_img {
-        let base_decls = img.u32s(DECLS);
-        let base_count = img.records(DECLS);
-        let decls = input.env.decls();
-        let local = decls.sorted_local_entries();
-        let (mut bi, mut li) = (0usize, 0usize);
-        while bi < base_count || li < local.len() {
-            while bi < base_count && decls.is_overridden_or_removed(&base_decls[bi * 8]) {
-                bi += 1;
-            }
-            if bi < base_count && (li == local.len() || base_decls[bi * 8] < *local[li].0) {
-                let rec = &base_decls[bi * 8..bi * 8 + 8];
-                written += 1;
-                decl_index[rec[0] as usize] = narrow(written);
-                out.u32s(DECLS, rec)?;
-                bi += 1;
-            } else if li < local.len() {
-                let (&name, d) = local[li];
-                let rec = encode_decl_record(name, d, &mut pool);
-                written += 1;
-                decl_index[name as usize] = narrow(written);
-                out.u32s(DECLS, &rec)?;
-                li += 1;
-            }
-        }
-    } else {
-        input.env.decls().try_for_each_sorted_uncached(|name, d| -> io::Result<()> {
-            let rec = encode_decl_record(*name, d, &mut pool);
-            written += 1;
-            decl_index[*name as usize] = narrow(written);
-            out.u32s(DECLS, &rec)
-        })?;
-    }
-
-    // Section 8: WORDS, and Section 9: BYTES.
-    if let Some(img) = base_img {
-        out.put(WORDS, img.section_bytes(WORDS))?;
-    }
-    out.u32s(WORDS, &pool.words)?;
-    if let Some(img) = base_img {
-        out.put(BYTES, img.section_bytes(BYTES))?;
-    }
-    out.put(BYTES, &pool.bytes)?;
-    drop(pool);
-
-    // Section 10: HINTS, and Section 11: HINT_TABLE.
-    // Every hinted node, the base's and the input's own, under its key in the image written here.
-    {
-        let (node_count, name_count) = (narrow(input.t.nodes.len()), narrow(total_names));
-        // A key for every node, every name and the other leaves: `HINT_TABLE` has an offset for each.
-        let total_keys = node_count
-            .checked_add(name_count)
-            .expect("hint index exhausted")
-            .checked_add(1)
-            .expect("hint index exhausted");
-        if let Some(img) = base_img {
-            let old_nodes = narrow(img.records(NODES));
-            let old_names = narrow(img.records(NAMES));
-            let old_dir = img.u32s(HINT_TABLE);
-            let old_hints = img.u32s(HINTS);
-            let mut new_entries: Vec<(u32, u64, u32)> = Vec::new();
-            for (_, &head) in input.t.hints.heads.entries() {
-                let mut next = Some(head);
-                while let Some(id) = next {
-                    let (key, fp) = input.t.nodes.with_uncached(id as usize, |node| {
-                        (
-                            crate::hint_index::key(node, node_count, name_count).expect("a hinted node of the image"),
-                            crate::verified_node_eq::fingerprint(node),
-                        )
-                    });
-                    new_entries.push((key, fp, id));
-                    next = input.t.hints.previous.get(&id).copied();
-                }
-            }
-            new_entries.sort_unstable_by_key(|&(key, hash, id)| (key, hash as u32, hash, std::cmp::Reverse(id)));
-            let mut written_hints = 0u32;
-            let mut ni = 0usize;
-            for nk in 0..total_keys {
-                let old_bucket = match old_hint_key(nk, old_nodes, node_count, old_names, name_count) {
-                    Some(ok) => {
-                        let lo = old_dir[ok as usize] as usize;
-                        let hi = old_dir[ok as usize + 1] as usize;
-                        &old_hints[lo * 2..hi * 2]
-                    }
-                    None => &[],
-                };
-                let mut ni_end = ni;
-                while ni_end < new_entries.len() && new_entries[ni_end].0 == nk {
-                    ni_end += 1;
-                }
-                if ni == ni_end {
-                    if !old_bucket.is_empty() {
-                        out.u32s(HINTS, old_bucket)?;
-                        written_hints = written_hints
-                            .checked_add((old_bucket.len() / 2) as u32)
-                            .expect("hint index exhausted");
-                    }
-                } else if old_bucket.is_empty() {
-                    for &(_, hash, id) in &new_entries[ni..ni_end] {
-                        out.u32s(HINTS, &[hash as u32, id])?;
-                    }
-                    written_hints = written_hints
-                        .checked_add((ni_end - ni) as u32)
-                        .expect("hint index exhausted");
-                } else {
-                    let old_pairs = old_bucket.len() / 2;
-                    let (mut oi, mut nj) = (0usize, ni);
-                    while oi < old_pairs && nj < ni_end {
-                        let (old_low, old_id) = (old_bucket[oi * 2], old_bucket[oi * 2 + 1]);
-                        let (_, new_hash, new_id) = new_entries[nj];
-                        let new_low = new_hash as u32;
-                        let take_old = match old_low.cmp(&new_low) {
-                            std::cmp::Ordering::Less => true,
-                            std::cmp::Ordering::Greater => false,
-                            std::cmp::Ordering::Equal => {
-                                let old_hash = input.t.nodes.with_uncached(old_id as usize, crate::verified_node_eq::fingerprint);
-                                (old_hash, std::cmp::Reverse(old_id)) <= (new_hash, std::cmp::Reverse(new_id))
-                            }
-                        };
-                        if take_old {
-                            out.u32s(HINTS, &[old_low, old_id])?;
-                            oi += 1;
-                        } else {
-                            out.u32s(HINTS, &[new_low, new_id])?;
-                            nj += 1;
-                        }
-                        written_hints = written_hints.checked_add(1).expect("hint index exhausted");
-                    }
-                    if oi < old_pairs {
-                        out.u32s(HINTS, &old_bucket[oi * 2..])?;
-                        written_hints = written_hints
-                            .checked_add((old_pairs - oi) as u32)
-                            .expect("hint index exhausted");
-                    }
-                    while nj < ni_end {
-                        let (_, new_hash, new_id) = new_entries[nj];
-                        out.u32s(HINTS, &[new_hash as u32, new_id])?;
-                        nj += 1;
-                        written_hints = written_hints.checked_add(1).expect("hint index exhausted");
-                    }
-                }
-                ni = ni_end;
-            }
-            assert_eq!(ni, new_entries.len(), "a hinted node's key beyond the index");
-            let mut dir_ni = 0usize;
-            let dir_total = stream_hint_table(&mut out, total_keys, |nk| {
-                let old_count = match old_hint_key(nk, old_nodes, node_count, old_names, name_count) {
-                    Some(ok) => old_dir[ok as usize + 1] - old_dir[ok as usize],
-                    None => 0,
-                };
-                let start = dir_ni;
-                while dir_ni < new_entries.len() && new_entries[dir_ni].0 == nk {
-                    dir_ni += 1;
-                }
-                old_count.checked_add((dir_ni - start) as u32).expect("hint index exhausted")
-            })?;
-            assert_eq!(dir_ni, new_entries.len(), "a hinted node's key beyond the index");
-            assert_eq!(dir_total, written_hints, "hint directory total mismatch");
-        } else {
-            let mut ids: Vec<u32> = input.t.hints.packed.as_ref().map_or_else(Vec::new, |packed| packed.ids().collect());
-            for (_, &head) in input.t.hints.heads.entries() {
-                let mut next = Some(head);
-                while let Some(id) = next {
-                    ids.push(id);
-                    next = input.t.hints.previous.get(&id).copied();
-                }
-            }
-            let mut entries: Vec<(u32, u64, u32)> = ids.into_iter().map(|id| {
-                input.t.nodes.with_uncached(id as usize, |node| {
-                    let key = crate::hint_index::key(node, node_count, name_count).expect("a hinted node of the image");
-                    (key, crate::verified_node_eq::fingerprint(node), id)
-                })
-            }).collect();
-            entries.sort_unstable_by_key(|&(key, hash, id)| (key, hash as u32, hash, std::cmp::Reverse(id)));
-            const HINT_CHUNK: usize = 16_384;
-            let mut hint_buf = Vec::with_capacity(HINT_CHUNK);
-            for &(_, hash, id) in &entries {
-                hint_buf.push(hash as u32);
-                hint_buf.push(id);
-                if hint_buf.len() == HINT_CHUNK {
-                    out.u32s(HINTS, &hint_buf)?;
-                    hint_buf.clear();
-                }
-            }
-            if !hint_buf.is_empty() {
-                out.u32s(HINTS, &hint_buf)?;
-            }
-            let mut ei = 0usize;
-            let dir_total = stream_hint_table(&mut out, total_keys, |nk| {
-                let start = ei;
-                while ei < entries.len() && entries[ei].0 == nk {
-                    ei += 1;
-                }
-                (ei - start) as u32
-            })?;
-            assert_eq!(ei, entries.len(), "a hinted node's key beyond the index");
-            assert_eq!(dir_total as usize, entries.len(), "hint directory total mismatch");
-        }
-    }
-    out.u64s(LEVEL_TABLE, &table(&level_hashes))?;
-    drop(level_hashes);
-    out.u64s(NAME_TABLE, &table(&name_hashes))?;
-    drop(name_hashes);
-    out.u64s(DISPLAY_TABLE, &table(&display_hashes))?;
-    drop(display_hashes);
-    out.u32s(DECL_INDEX, &decl_index)?;
-    drop(decl_index);
-    out.u32s(FREE_NAMES, &free_names)?;
-    drop(free_names);
-    out.put(BOOTSTRAP, bootstrap)?;
-    out.finish(input.count, source)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::thaw::freeze_within;
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[test]
@@ -1217,7 +250,7 @@ mod tests {
     #[test]
     fn freezing_refuses_a_root_and_an_open_transaction_and_hands_the_input_back() {
         let frozen = freeze(image_backed()).unwrap_or_else(|(e, _)| panic!("{e}"));
-        let (_, root) = freeze(thaw_root(&frozen, NonZeroUsize::MIN)).map(|_| ()).unwrap_err();
+        let (_, root) = freeze(thaw(&frozen, NonZeroUsize::MIN).into_root()).map(|_| ()).unwrap_err();
         assert!(root.is_root());
         let mut open = thaw(&frozen, NonZeroUsize::MIN);
         let nodes = open.t.nodes.len();
@@ -1352,7 +385,7 @@ mod tests {
         assert_eq!(encode(&loaded, &registry, (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner(), bytes);
     }
 
-    /// A base written into a sink that fails part way, or by an encoder that panics, leaves neither its temporary file
+    /// A staged base dropped before its rename, after a partial write or a panic, leaves neither its temporary file
     /// nor anything under its name.
     #[test]
     fn a_failed_write_leaves_no_file() {
@@ -1360,13 +393,16 @@ mod tests {
         let dir = f.0.parent().unwrap();
         let destination = dir.join("base");
         let temp = dir.join(format!("base.{}.tmp", std::process::id()));
-        let failed = write_image(&destination, |mut w| {
-            w.write_all(&[0; 4096])?;
-            Err(io::Error::other("the sink failed"))
-        }, || Ok(()));
-        assert!(failed.is_err());
+        {
+            let (_staged, mut file) = Staged::create(&destination).unwrap();
+            file.write_all(&[0; 4096]).unwrap();
+            assert!(temp.exists());
+        }
         assert!(!destination.exists() && !temp.exists());
-        let panicked = std::panic::catch_unwind(|| write_image(&destination, |_| panic!("the encoder panicked"), || Ok(())));
+        let panicked = std::panic::catch_unwind(|| {
+            let (_staged, _file) = Staged::create(&destination).unwrap();
+            panic!("the encoder panicked")
+        });
         assert!(panicked.is_err());
         assert!(!destination.exists() && !temp.exists());
     }
@@ -1481,6 +517,18 @@ mod tests {
         let len = loaded.t.nodes.len();
         assert_eq!(loaded.t.free_variable(5), Some(free));
         assert_eq!(loaded.t.nodes.len(), len);
+    }
+
+    #[test]
+    fn loading_restores_every_free_variable_pair() {
+        let f = Fixture::new();
+        let mut original = fixture();
+        let free: Vec<_> = [5, 7, 9].into_iter().map(|v| (v, original.t.free_variable(v).unwrap())).collect();
+        write(&original, &f.0).unwrap();
+        let loaded = load(&f.0, NonZeroUsize::MIN).unwrap();
+        for (v, node) in free {
+            assert_eq!(loaded.t.free_names.get(&(v, 0, 0)), Some(node));
+        }
     }
 
     #[test]
@@ -1934,5 +982,38 @@ mod tests {
         assert_eq!(roundtripped.t.nodes.len(), base_nodes + 1);
         assert_eq!(roundtripped.t.nodes[kept as usize], inc.t.nodes[kept as usize]);
         assert_eq!(roundtripped.t.meta[kept as usize], inc.t.meta[kept as usize]);
+    }
+
+    /// A frozen base carries the native verdicts of the operations it declares into every input thawed from it.
+    #[test]
+    fn a_thaw_starts_with_the_bases_native_verdicts() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        input.read(include_str!("../tests/nat-init-4.35.0.ndjson").as_bytes(), None).unwrap();
+        let frozen = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+        let thawed = thaw(&frozen, NonZeroUsize::new(2).unwrap());
+        let known = frozen.verdicts.0;
+        assert!([known.nat, known.nat_zero, known.nat_succ, known.bool_true, known.bool_false].iter().all(Option::is_some));
+        let verdicts = thawed.pooled_verdicts(known);
+        assert_eq!(verdicts.len(), 14);
+        assert!(verdicts.values().all(|&v| v));
+        let refrozen = freeze(thawed).unwrap_or_else(|(e, _)| panic!("{e}"));
+        assert_eq!(refrozen.verdicts, frozen.verdicts);
+    }
+
+    /// A base frozen while `Nat.mod` is named but not yet declared records no verdict for it, so an input thawed from
+    /// the base checks it once it is declared.
+    #[test]
+    fn a_freeze_records_no_verdict_for_an_undeclared_spelling() {
+        let text = include_str!("../tests/nat-init-4.35.0.ndjson");
+        let cut = text.find("\n{\"def\":{\"all\":[1010],").unwrap() + 1;
+        let mut input = Input::new(NonZeroUsize::MIN);
+        input.read(text[..cut].as_bytes(), None).unwrap();
+        let modulo = input.env.name_map()["Nat.mod"];
+        assert!(!input.env.contains_decl(modulo));
+        let frozen = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+        assert!(!frozen.verdicts.1.contains_key(&modulo));
+        assert!(!frozen.verdicts.1.is_empty() && frozen.verdicts.1.values().all(|&v| v));
+        let thawed = thaw(&frozen, NonZeroUsize::MIN);
+        assert!(!thawed.pooled_verdicts(frozen.verdicts.0).contains_key(&modulo));
     }
 }

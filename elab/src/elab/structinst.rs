@@ -117,12 +117,12 @@ impl<C: Core> Elab<C> {
         let syntax = stx.arg(1).arg(0);
         let mut sources = Vec::new();
         for source in syntax.args().iter().step_by(2) {
-            let Some(local) = self.local_source(source) else { return Err(Ex::AbortTerm) };
+            let Some(local) = self.local_source(source) else { return Err(Ex::abort_term()) };
             self.add_term_info(source, local, None, None, super::info_tree::Elaborator::Anonymous, false);
             let ty = self.m.infer(local)?;
             let ty = self.m.whnf(ty)?;
             self.try_postpone_if_mvar(ty)?;
-            let structure = self.structure_name(ty).map_err(|parts| Ex::Error(self.message_from_parts(parts)))?;
+            let structure = self.structure_name(ty).map_err(|parts| Ex::error(self.message_from_parts(parts)))?;
             sources.push(ExplicitSource { stx: source.clone(), local, structure });
         }
         Ok(sources)
@@ -210,7 +210,7 @@ impl<C: Core> Elab<C> {
     fn struct_inst_name(&mut self, expected: Option<Expr>, srcs: &[ExplicitSource]) -> R<(Name, Option<Expr>)> {
         let type_error = |me: &mut Self, message: &str, ty: Expr| {
             let parts = vec![MsgData::Text(message.into()), MsgData::Indent(ty)];
-            Ex::Error(me.message_from_parts(parts))
+            Ex::error(me.message_from_parts(parts))
         };
         let expected = expected.map(|t| self.m.instantiate_mvars(t));
         match expected {
@@ -325,7 +325,7 @@ impl<C: Core> Elab<C> {
         if let Some(c) = self.structure_aux_info(flat) {
             return Ok(read(c));
         }
-        Err(Ex::Error(self.unknown_constant(flat)))
+        Err(Ex::error(self.unknown_constant(flat)))
     }
 
     /// `instantiateValueLevelParams` for flat constructors and field defaults uses definition and theorem bodies.
@@ -346,7 +346,7 @@ impl<C: Core> Elab<C> {
         let &[ctor] = ctors.as_slice() else { return err("structure expected") };
         let nparams = *nparams;
         if self.is_inaccessible_private(ctor)? {
-            return Err(Ex::Error(self.message_with_const("invalid {...} notation, constructor for `", sname, "` is marked as private")));
+            return Err(Ex::error(self.message_with_const("invalid {...} notation, constructor for `", sname, "` is marked as private")));
         }
         let (flat, cty, lps) = self.flat_constructor(ctor, |c| (c.name, c.ty, c.lparams.clone()))?;
         // `mkFreshLevelMVars`: the last universe parameter gets the first metavariable, which decides how
@@ -467,7 +467,7 @@ impl<C: Core> Elab<C> {
             let components = self.field_components(&lval)?;
             if let Err(ex) = self.expand_struct_field(target, field, &components, &mut fields, &mut lifted) {
                 if !self.err_to_sorry { return Err(ex); }
-                self.log_exception(&ex)?;
+                self.log_exception(ex)?;
             }
         }
         Ok((fields, lifted))
@@ -488,7 +488,7 @@ impl<C: Core> Elab<C> {
                 let si = &self.m.info().structures[&structure];
                 let Some(&name) = index.and_then(|idx| si.field_names.get(idx - 1)) else {
                     let count = si.field_names.len();
-                    return self.with_ref(component, |me| Err(Ex::Error(me.message_with_const("invalid field index, structure `", structure, format!("` has only {count} fields")))));
+                    return self.with_ref(component, |me| Err(Ex::error(me.message_with_const("invalid field index, structure `", structure, format!("` has only {count} fields")))));
                 };
                 let mut ident = Syntax::ident(name);
                 ident.1 = component.synth_info();
@@ -506,7 +506,7 @@ impl<C: Core> Elab<C> {
                     return self.with_ref(&ident, |me| {
                         let names = &me.m.st_ref().names;
                         let prefix = format!("field `{}` from structure `", names.display(name));
-                        Err(Ex::Error(me.message_with_const(prefix, parent, "` has already been specified")))
+                        Err(Ex::error(me.message_with_const(prefix, parent, "` has already been specified")))
                     });
                 }
                 let index = lifted.len();
@@ -519,7 +519,7 @@ impl<C: Core> Elab<C> {
                     return self.with_ref(&ident, |me| {
                         let names = &me.m.st_ref().names;
                         let prefix = format!("`{}` is not a field of structure `", names.display(name));
-                        Err(Ex::Error(me.message_with_const(prefix, structure, "`")))
+                        Err(Ex::error(me.message_with_const(prefix, structure, "`")))
                     });
                 }
                 if let Some(prev) = fields.get_mut(&name) {
@@ -642,11 +642,11 @@ impl<C: Core> Elab<C> {
         let with = stx.arg(1);
         if with.nargs() == 0 { return Ok(None); }
         let list = with.arg(0);
-        if list.is_missing() { return Err(Ex::AbortTerm); }
+        if list.is_missing() { return Err(Ex::abort_term()); }
         let sources: Vec<_> = list.args().iter().step_by(2).collect();
         let locals: Vec<_> = sources.iter().map(|s| self.local_source(s)).collect();
         if locals.iter().all(Option::is_some) { return Ok(None); }
-        if sources.iter().any(|s| s.is_missing()) { return Err(Ex::AbortTerm); }
+        if sources.iter().any(|s| s.is_missing()) { return Err(Ex::abort_term()); }
         let info = stx.synth_info();
         let mut new_sources = Vec::with_capacity(sources.len());
         let mut bindings = Vec::new();
@@ -787,7 +787,7 @@ impl<C: Core> Elab<C> {
                     self.inst_trace(&[Part::Text("failed to synthesize instance for parent "), Part::Expr(ty)])?;
                     continue;
                 }
-                Err(Ex::Stuck) => {
+                Err(ex) if ex.is_stuck() => {
                     self.inst_trace(&[Part::Text("instance synthesis stuck for parent "), Part::Expr(ty)])?;
                     deferred.push((parent, names));
                     continue;
@@ -811,7 +811,7 @@ impl<C: Core> Elab<C> {
                         if let Some(mut msg) = mismatch {
                             let label = format!("parent field `{}`", self.m.st_ref().names.display(name));
                             msg.insert(0, MsgData::Text(if matches!(msg.first(), Some(MsgData::HasTypeButIsExpected(..))) { label + " " } else { label }));
-                            return Err(Ex::Error(self.message_from_parts(msg)));
+                            return Err(Ex::error(self.message_from_parts(msg)));
                         }
                         self.inst_trace(&[Part::Text("field `"), Part::Name(name), Part::Text("` from parent `"), Part::Expr(ty),
                             Part::Text("` is definitionally equal to existing inferred field")])?;
@@ -903,7 +903,7 @@ impl<C: Core> Elab<C> {
                             let local = me.lifted_local(top, &mut lifted[*i], &mut bound, values)?;
                             let projected = me.project_parent_field(local, parent, fname, d);
                             match projected {
-                                Err(ex) if me.err_to_sorry => me.exception_to_sorry(&ex, Some(d)),
+                                Err(ex) if me.err_to_sorry => me.exception_to_sorry(ex, Some(d)),
                                 result => result,
                             }
                         })?
@@ -1133,7 +1133,7 @@ impl<C: Core> Elab<C> {
         reasons.insert(0, MsgData::Text(header));
         let message = self.message_from_parts(reasons);
         let message = self.missing_fields_hint(message, stx, &missing)?;
-        if !self.err_to_sorry { return Err(Ex::Error(message)); }
+        if !self.err_to_sorry { return Err(Ex::error(message)); }
         for p in pending {
             if let Some(id) = self.field_mvar(p.field.value) {
                 let ty = self.m.mdecl(id).ty;

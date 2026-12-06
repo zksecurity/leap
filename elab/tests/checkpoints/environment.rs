@@ -839,3 +839,9 @@ fn a_killed_kernel_process_costs_no_module() {
         assert_eq!(row["status"], "built", "{row}\n{stderr}");
     }
 }
+
+/// Lean metaprograms query string literals in the imported String environment.
+#[test]
+fn kernel_queries_accept_string_literals() {
+    check_project(&[("CompPoly", include_str!("../fixtures/kernel_query_string.lean"))]);
+}

@@ -5,6 +5,8 @@
 - `conleche/`: con-leche's `tests/e2e` fixtures (github.com/leanprover/con-leche at e3fd221), with
   con-leche's own expectations from `tests/e2e-expected.txt`. Where con-leche gives no
   verdict (it declines, times out or crashes) we must decline or run out of time or memory too.
+  A fixture in `tests/conleche/` stands in for con-leche's of the same name: the same input exported
+  by Lean 4.35, whose Nat definitions the checker's native arithmetic recognizes.
 - `catalog/`: langbench-eval's soundness-bug witnesses. Safe False proofs must be rejected; `catalog-acceptances.tsv` identifies accepted inputs whose False claims are unsafe or partial.
 - `official-findings/`: inputs the official kernel wrongly accepts, which must be rejected.
 - `unsafe-inductive/`: reduced unsafe inductive blocks exported from Lean.
@@ -74,6 +76,7 @@ def arena_cases():
 
 
 def conleche_cases():
+    ours = {path.name for path in (ROOT / "tests/conleche").glob("*.ndjson")}
     deviations = {}
     for line in (ROOT / "tests/deviations.tsv").read_text().splitlines():
         if line and not line.startswith("#"):
@@ -82,12 +85,17 @@ def conleche_cases():
     for line in (CONLECHE / "tests/e2e-expected.txt").read_text().splitlines():
         if line and not line.startswith("#"):
             code, name = line.split()
-            path = CONLECHE / "tests/e2e" / name
+            path = ROOT / "tests/conleche" / name
+            if not path.exists():
+                path = CONLECHE / "tests/e2e" / name
             if not path.exists():
                 path = path.with_name(name + ".gz")
+            ours.discard(name)
             yield deviations.pop(name, CONLECHE_OUTCOMES[code]), f"conleche/{name}", path, TIMEOUT
     if deviations:
         sys.exit(f"deviations for fixtures con-leche does not list: {sorted(deviations)}")
+    if ours:
+        sys.exit(f"fixtures in tests/conleche/ con-leche does not list: {sorted(ours)}")
 
 
 def rejected_cases():

@@ -27,6 +27,15 @@ pub mod write;
 
 use std::path::{Path, PathBuf};
 
+/// The dependency set DEPS as a build on this process's toolchain set reads it ([`deps::for_core`]): the set
+/// `LEAP_TOOLCHAIN` names, or else the installed one; a process with neither reads DEPS as it is.
+fn for_toolchain(deps: PathBuf) -> PathBuf {
+    match crate::cli::try_toolchain_set() {
+        Ok(toolchain) => deps::for_core(&deps, &toolchain),
+        Err(_) => deps,
+    }
+}
+
 /// A build's inputs, its arguments before OUT: `PROJECT DEPS EXPORT META PARSE` for a build of the project checked out
 /// at PROJECT over the dependency set DEPS compared with stock's build of the project (its export, elaboration data
 /// and parser export), or `--plan PLAN DEPS` for a build of the Lake plan PLAN (`leap-lake-options plan`) over DEPS,
@@ -38,12 +47,13 @@ pub enum Inputs {
 
 impl Inputs {
     /// The inputs `args` begins with, and the arguments after them (OUT first).
+    /// DEPS is the set over this process's toolchain set's Lean core ([`for_toolchain`]).
     pub fn parse(args: &[String]) -> (Inputs, &[String]) {
         let p = |i: usize| PathBuf::from(&args[i]);
         if args[0] == "--plan" {
-            (Inputs::Plan { plan: p(1), deps: p(2) }, &args[3..])
+            (Inputs::Plan { plan: p(1), deps: for_toolchain(p(2)) }, &args[3..])
         } else {
-            (Inputs::Stock { project: p(0), deps: p(1), export: p(2), meta: p(3), parse: p(4) }, &args[5..])
+            (Inputs::Stock { project: p(0), deps: for_toolchain(p(1)), export: p(2), meta: p(3), parse: p(4) }, &args[5..])
         }
     }
 

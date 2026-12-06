@@ -7,7 +7,8 @@ use super::{env::State, MetaHost};
 use crate::core::{Core, EntriesSaved};
 use crate::info::Red;
 use crate::name::Name;
-use lean_rt::{interp::{R, Rt}, obj::*};
+use lean_rt::{calls, interp::{R, Rt, Trap}, obj::*, typed::Erased, view::{Array, Nat, Prod, Str}};
+use lean_rt::views as lean;
 use std::rc::Rc;
 
 type H<C> = MetaHost<C>;
@@ -92,50 +93,51 @@ fn additions<C: Core>(rt: &mut Rt<H<C>>, env0: State, env: O) -> R<Rc<Additions>
     // Only the simp sets whose states the two environments may read differently are compared: comparing builds them.
     let sets = simp_set_indices(rt)?;
     let compare = super::env::differing_extension_states(rt, env0.0, env, &sets)?;
-    let names: Vec<O> = changed.iter().map(|(_, n, _)| { inc(n.0); n.0 }).collect();
-    let names = lean_rt::prims::array::mk_array(&names);
+    let names = changed.iter().map(|(_, n, _)| n.ref_handle().downcast::<lean::Name>().map(|n| n.to_owned()).map_err(Trap))
+        .collect::<R<Vec<_>>>()?;
+    let names = Obj::array_of(names.into_iter());
     let since = rt.elab().command_records;
-    let recent = super::env::recent_entries(rt, since, env);
-    let (recent, held) = match recent { Ok(r) => r, Err(e) => { dec(names); return Err(e); } };
-    let compare = State(lean_rt::prims::array::mk_array(&compare.iter().map(|&i| bx(i)).collect::<Vec<O>>()));
-    let f = rt.find_str("Leap.envOverlay").expect("Leap.envOverlay");
-    let out = rt.call_borrowing(f, &[env0.0 as u64, env as u64, names as u64, recent.0 as u64, held.0 as u64,
-        super::file_build() as u64, compare.0 as u64, bx(0) as u64]);
-    dec(names);
-    let out = State(super::env::est_value(rt, out? as O, "Leap.envOverlay")?);
-    let records = decode_records(rt, out.0, "Leap.envOverlay")?;
+    let (recent, held) = super::env::recent_entries(rt, since, env)?;
+    let compare = Obj::array_of(compare.iter().map(|&i| Obj::<Nat>::small(i)));
+    let env = State::retain(env);
+    let out = calls::env_overlay(rt, env0.ref_handle().to_owned(), env.ref_handle().to_owned(), names.borrow(),
+        record_entries(recent)?, record_entries(held)?, super::file_build(), compare.borrow(), Erased)?;
+    let out = super::io_value(rt, out, "Leap.envOverlay")?;
+    let records = decode_records(rt, out.borrow(), "Leap.envOverlay")?;
     let instances = if changed.iter().any(|(name, _, _)| name == super::instances::EXTENSION) {
-        super::instances::view_change(rt, env0.0, env)?.map(Rc::new)
+        super::instances::view_change(rt, env0.ref_handle(), env.ref_handle())?.map(Rc::new)
     } else {
         None
     };
     let hints = if changed.iter().any(|(n, _, _)| n == UNIFICATION_HINT_EXTENSION) {
-        hint_overlay(rt, env0.0, env)?
+        hint_overlay(rt, env0.ref_handle(), env.ref_handle())?
     } else {
         None
     };
     let reducibility = if changed.iter().any(|(name, _, _)| name == REDUCIBILITY_SCOPE_EXTENSION) {
-        reducibility_changes(rt, env0.0, env)?
+        reducibility_changes(rt, env0.ref_handle(), env.ref_handle())?
     } else {
         Vec::new()
     };
     let a = Rc::new(Additions { records, instances, hints, reducibility });
-    inc(env);
     let cache = &mut rt.host.overlays;
     if cache.entries.len() == CACHED {
         cache.entries.remove(0);
     }
-    cache.entries.push((State(env), a.clone()));
+    cache.entries.push((env, a.clone()));
     Ok(a)
 }
 
-fn reducibility_changes<C: Core>(rt: &mut Rt<H<C>>, base: O, caller: O) -> R<Vec<(Name, Red)>> {
-    let f = super::fun(rt, "Leap.reducibilityScopeChanges");
-    let changes = State(rt.call_borrowing(f, &[base as u64, caller as u64])? as O);
-    (0..unsafe { array_size(changes.0) }).map(|i| {
-        let pair = unsafe { array_get(changes.0, i) };
-        let name = super::syntax::native_name(&mut rt.host, unsafe { ctor_get(pair, 0) });
-        let status = match unsafe { unbx(ctor_get(pair, 1)) } {
+/// An array of `RecordEntry`s, held.
+fn record_entries(entries: State) -> R<Obj<Array<Any>>> {
+    entries.ref_handle().downcast::<Array<Any>>().map(|a| a.to_owned()).map_err(Trap)
+}
+
+fn reducibility_changes<C: Core>(rt: &mut Rt<H<C>>, base: Ref<'_>, caller: Ref<'_>) -> R<Vec<(Name, Red)>> {
+    let changes = calls::reducibility_scope_changes(rt, base.to_owned(), caller.to_owned())?;
+    changes.borrow().iter().map(|pair| {
+        let name = super::syntax::native_name_ref(&mut rt.host, pair.fst());
+        let status = match pair.snd().erase().unbox() {
             0 => Red::Reducible,
             1 => Red::Semireducible,
             2 => Red::Irreducible,
@@ -147,42 +149,35 @@ fn reducibility_changes<C: Core>(rt: &mut Rt<H<C>>, base: O, caller: O) -> R<Vec
     }).collect()
 }
 
-fn decode_records<C: Core>(rt: &mut Rt<H<C>>, records: O, f: &str) -> R<Vec<crate::record::Record>> {
-    (0..unsafe { array_size(records) }).map(|i| {
+fn decode_records<C: Core>(rt: &mut Rt<H<C>>, records: Ref<'_, Array<Str>>, f: &str) -> R<Vec<crate::record::Record>> {
+    records.iter().map(|record| {
         let names = &mut rt.elab().m.st().names;
-        crate::record::Record::from_json(names, &crate::json::J::parse(unsafe { str_ref(array_get(records, i)) }))
+        crate::record::Record::from_json(names, &crate::json::J::parse(record.as_str()))
             .map_err(|e| lean_rt::interp::Trap(format!("{f}: {e}")))
     }).collect()
-}
-
-/// The value of Lean's IO function `f` on `args` (borrowed), which builds `what`.
-fn io_value<C: Core>(rt: &mut Rt<H<C>>, f: u32, args: &[u64], what: &str) -> R<State> {
-    let out = rt.call_borrowing(f, args)?;
-    Ok(State(super::env::est_value(rt, out as O, what)?))
 }
 
 /// The extension indices of the simp sets (`Leap.simpSets`' pairs (name, `SimpExtension`): a `ScopedEnvExtension`'s
 /// `ext`, its `toEnvExtension`, its `idx`).
 fn simp_set_indices<C: Core>(rt: &mut Rt<H<C>>) -> R<Vec<usize>> {
-    let sets = rt.find_str("Leap.simpSets").expect("Leap.simpSets");
-    let sets = io_value(rt, sets, &[bx(0) as u64], "Leap.simpSets")?;
-    let a = sets.ref_handle();
-    Ok((0..a.array_size()).map(|k| a.array_get(k).field(1).field(1).field(0).field(0).unbox()).collect())
+    let sets = calls::simp_sets(rt, Erased)?;
+    let sets = super::io_value(rt, sets, "Leap.simpSets")?;
+    sets.borrow().iter().map(|set| set.snd().ext().to_env_extension().idx().to_machine().ok_or_else(|| Trap("extension index out of range".into()))).collect()
 }
 
 /// Take up the local simp entries Lean code added in `env` beyond `env0` (both borrowed; `Leap.localSimpRecords`): the
 /// native elaborator's local simp entries of the scope the command leaves, those it already holds (its own, which it
 /// gave Lean's state too) aside.
-pub(super) fn take_up_local_simp<C: Core>(rt: &mut Rt<H<C>>, env0: O, env: O) -> R<()> {
+pub(super) fn take_up_local_simp<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Ref<'_>) -> R<()> {
     // Comparing a simp set's states would build them, from all the imports, in every module: only the sets the two
     // environments may read differently are compared.
     let sets = simp_set_indices(rt)?;
-    let compare = super::env::differing_extension_states(rt, env0, env, &sets)?;
+    let compare = super::env::differing_extension_states(rt, env0.raw(), env.raw(), &sets)?;
     if compare.is_empty() { return Ok(()); }
-    let compare = State(lean_rt::prims::array::mk_array(&compare.iter().map(|&i| bx(i)).collect::<Vec<O>>()));
-    let f = rt.find_str("Leap.localSimpRecords").expect("Leap.localSimpRecords");
-    let out = io_value(rt, f, &[env0 as u64, env as u64, compare.0 as u64, bx(0) as u64], "Leap.localSimpRecords")?;
-    let records = decode_records(rt, out.0, "Leap.localSimpRecords")?;
+    let compare = Obj::array_of(compare.iter().map(|&i| Obj::<Nat>::small(i)));
+    let out = calls::local_simp_records(rt, env0.to_owned(), env.to_owned(), compare.borrow(), Erased)?;
+    let out = super::io_value(rt, out, "Leap.localSimpRecords")?;
+    let records = decode_records(rt, out.borrow(), "Leap.localSimpRecords")?;
     let e = rt.elab();
     let depth = e.scope.simp_depth;
     for r in records {
@@ -200,40 +195,29 @@ pub(super) fn take_up_local_simp<C: Core>(rt: &mut Rt<H<C>>, env0: O, env: O) ->
     Ok(())
 }
 
-fn decode_names<C: Core>(rt: &mut Rt<H<C>>, names: O) -> Vec<crate::name::Name> {
-    (0..unsafe { array_size(names) }).map(|i| super::syntax::native_name(&mut rt.host, unsafe { array_get(names, i) })).collect()
-}
+/// `Leap.UnificationHintView`: the hints by name with their keys, and the active scopes.
+type HintView = Prod<Array<Prod<lean::Name, Array<Str>>>, Array<lean::Name>>;
 
-fn hint_overlay<C: Core>(rt: &mut Rt<H<C>>, base: O, env: O) -> R<Option<crate::info::UnificationHintView>> {
-    let f = rt.find_str("Leap.unificationHintOverlay").expect("Leap.unificationHintOverlay");
-    let view = State(rt.call_borrowing(f, &[base as u64, env as u64])? as O);
-    if is_scalar(view.0) {
-        return Ok(None);
-    }
-    Ok(Some(decode_hint_view(rt, unsafe { ctor_get(view.0, 0) })))
+fn hint_overlay<C: Core>(rt: &mut Rt<H<C>>, base: Ref<'_>, env: Ref<'_>) -> R<Option<crate::info::UnificationHintView>> {
+    let view = calls::unification_hint_overlay(rt, base.to_owned(), env.to_owned())?;
+    Ok(view.borrow().get().map(|v| decode_hint_view(rt, v)))
 }
 
 pub(super) fn hint_scope_views<C: Core>(
-    rt: &mut Rt<H<C>>, base: O, env: O,
+    rt: &mut Rt<H<C>>, base: Ref<'_>, env: Ref<'_>,
 ) -> R<Vec<(usize, crate::info::UnificationHintView)>> {
-    let f = rt.find_str("Leap.unificationHintScopeViews").expect("Leap.unificationHintScopeViews");
-    let views = State(rt.call_borrowing(f, &[base as u64, env as u64])? as O);
-    (0..unsafe { array_size(views.0) }).map(|i| {
-        let pair = unsafe { array_get(views.0, i) };
-        let depth = super::nat(unsafe { ctor_get(pair, 0) }, "unification hint scope depth out of range")?;
-        Ok((depth, decode_hint_view(rt, unsafe { ctor_get(pair, 1) })))
+    let views = calls::unification_hint_scope_views(rt, base.to_owned(), env.to_owned())?;
+    views.borrow().iter().map(|pair| {
+        let depth = pair.fst().to_machine().ok_or_else(|| Trap("unification hint scope depth out of range".into()))?;
+        Ok((depth, decode_hint_view(rt, pair.snd())))
     }).collect()
 }
 
-fn decode_hint_view<C: Core>(rt: &mut Rt<H<C>>, pair: O) -> crate::info::UnificationHintView {
-    let (entries, active) = unsafe { (ctor_get(pair, 0), ctor_get(pair, 1)) };
-    let active = decode_names(rt, active);
-    let entries = (0..unsafe { array_size(entries) }).map(|i| {
-        let pair = unsafe { array_get(entries, i) };
-        let name = super::syntax::native_name(&mut rt.host, unsafe { ctor_get(pair, 0) });
-        let keys = unsafe { ctor_get(pair, 1) };
-        let keys = (0..unsafe { array_size(keys) })
-            .map(|i| unsafe { str_ref(array_get(keys, i)) }.to_string()).collect();
+fn decode_hint_view<C: Core>(rt: &mut Rt<H<C>>, view: Ref<'_, HintView>) -> crate::info::UnificationHintView {
+    let active = view.snd().iter().map(|n| super::syntax::native_name_ref(&mut rt.host, n)).collect();
+    let entries = view.fst().iter().map(|pair| {
+        let name = super::syntax::native_name_ref(&mut rt.host, pair.fst());
+        let keys = pair.snd().iter().map(|k| k.as_str().to_string()).collect();
         (name, keys)
     }).collect();
     crate::info::UnificationHintView { entries, active }

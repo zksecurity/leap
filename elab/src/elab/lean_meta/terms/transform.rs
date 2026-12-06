@@ -1,4 +1,5 @@
 //! Memoized Meta.transform on the expression cache shared with Lean's binder visitors.
+#![forbid(unsafe_code)]
 use super::*;
 use super::super::fun;
 use lean_rt::typed::Erased;
@@ -13,13 +14,13 @@ type Cache = StRef<lean::HashMapRaw<lean::Expr, lean::Expr>>;
 
 /// The visitor's arguments, as Lean's code passes them: the pre- and post-steps, its three flags, the term, the cache,
 /// and the Meta and Core contexts and states.
-type VisitArgs<'a> = (Obj, Obj, u8, u8, u8, Obj<lean::Expr>, Ref<'a, Cache>, Ref<'a, lean::MetaContext>, Ref<'a, StRef<lean::MetaState>>, Ref<'a, lean::CoreContext>, Ref<'a, StRef<lean::CoreState>>, Erased);
+type VisitArgs<'a> = (Obj, Obj, bool, bool, bool, Obj<lean::Expr>, Ref<'a, Cache>, Ref<'a, lean::MetaContext>, Ref<'a, StRef<lean::MetaState>>, Ref<'a, lean::CoreContext>, Ref<'a, StRef<lean::CoreState>>, Erased);
 
 /// The visitor's Lean helpers: its component name, its body (the cache miss: the steps, binders and children) and
 /// its cache insertion.
 pub(super) struct Visit {
     component: Fun<(), Obj<Str>>,
-    body: Fun<(Obj<Str>, Obj, Obj<lean::Expr>, Obj, u8, u8, u8, Ref<'static, Cache>, Ref<'static, lean::MetaContext>, Ref<'static, StRef<lean::MetaState>>, Ref<'static, lean::CoreContext>, Ref<'static, StRef<lean::CoreState>>, Erased), Obj<IoResult<lean::Expr>>>,
+    body: Fun<(Obj<Str>, Obj, Obj<lean::Expr>, Obj, bool, bool, bool, Ref<'static, Cache>, Ref<'static, lean::MetaContext>, Ref<'static, StRef<lean::MetaState>>, Ref<'static, lean::CoreContext>, Ref<'static, StRef<lean::CoreState>>, Erased), Obj<IoResult<lean::Expr>>>,
     save: Fun<(Ref<'static, Cache>, Obj<lean::Expr>, Obj<lean::Expr>, Erased), Obj>,
 }
 
@@ -48,7 +49,7 @@ fn cached<'a, C: Core>(rt: &mut Rt<H<C>>, cache: Ref<'a, lean::HashMapRaw<lean::
 }
 
 lean_rt::prim! {
-    fn visit[C: Core](rt: H<C>, pre: Obj, post: Obj, f1: u8, f2: u8, f3: u8, e: Obj<lean::Expr>, cache: Ref<Cache>, mctx: Ref<lean::MetaContext>, ms: Ref<StRef<lean::MetaState>>, cctx: Ref<lean::CoreContext>, cs: Ref<StRef<lean::CoreState>>, w: Erased) -> Obj<IoResult<lean::Expr>> {
+    fn visit[C: Core](rt: H<C>) for lean_rt::overrides::TransformTransformWithCacheVisitAtSpec0 => (pre, post, f1, f2, f3, e, cache, mctx, ms, cctx, cs, w) -> Obj<IoResult<lean::Expr>> {
         let table = cache.get(rt).to_owned();
         if let Some(value) = cached(rt, table.borrow(), e.borrow())? {
             return Ok(io_ok(value.to_owned()));
@@ -75,7 +76,7 @@ lean_rt::prim! {
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed(VISIT, visit::<C>());
+    rt.over_sig(visit::<C>());
 }
 
 #[cfg(test)]
@@ -92,7 +93,9 @@ mod tests {
     }
 
     lean_rt::prim! {
-        fn pre[C: Core](rt: H<C>, e: Obj<lean::Expr>, _mctx: Obj<lean::MetaContext>, _ms: Obj<StRef<lean::MetaState>>, cctx: Obj<lean::CoreContext>, _cs: Obj<StRef<lean::CoreState>>, _w: Erased) -> Obj<IoResult<lean::TransformStep>> {
+        fn pre[C: Core](rt: H<C>, e: Obj, _mctx: Obj, _ms: Obj, cctx: Obj, _cs: Obj, _w: Erased) -> Obj<IoResult<lean::TransformStep>> {
+            let e = e.borrow().downcast::<lean::Expr>().map_err(lean_rt::interp::Trap)?.to_owned();
+            let cctx = cctx.borrow().downcast::<lean::CoreContext>().map_err(lean_rt::interp::Trap)?.to_owned();
             let ExprView::Bvar(bvar) = e.borrow().view(rt)? else { unreachable!("the fixture visits bound variables") };
             let index = bvar.de_bruijn_index(rt)?.to_machine().expect("fixture bound variable index");
             STEPS.with_borrow_mut(|log| log.push((index, cctx.borrow().curr_rec_depth().to_machine().expect("fixture recursion depth"))));
@@ -140,7 +143,7 @@ mod tests {
                 let cache = rt.new_ref(initial.clone());
                 let mut answers = Vec::new();
                 for term in &terms {
-                    let args: VisitArgs = (pre.clone(), pre.clone(), 0, 0, 0, term.clone(), cache.borrow(),
+                    let args: VisitArgs = (pre.clone(), pre.clone(), false, false, false, term.clone(), cache.borrow(),
                         mctx.borrow(), ms.borrow(), ctx.borrow(), cs.borrow(), Erased);
                     let out = if native { rt.call_fn(visitor, args) } else { lean(rt, visitor, &[], args) }.unwrap();
                     answers.push(out.borrow().ok().map(Ref::addr));

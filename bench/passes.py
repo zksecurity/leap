@@ -44,7 +44,8 @@ def passes(out):
     if n:
         heads.append(f'verification: {v}/{n}')
     for d in sorted(p for p in (out / 'files').glob('*') if p.is_dir()):
-        rows = [r for r in lines(d / 'status.jsonl') if r['status'] == 'built' and not r['onStandIns']]
+        # A module whose native code swallowed a runtime exception (`runtimeSwallowed`) does not count as built.
+        rows = [r for r in lines(d / 'status.jsonl') if r['status'] == 'built' and not r['onStandIns'] and not r.get('runtimeSwallowed')]
         for r in rows:
             items.add(f'built {d.name} {r["module"]}')
             if r['compatible']:

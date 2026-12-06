@@ -86,6 +86,8 @@ impl<C: Core> Elab<C> {
                 let ty = if let Some(t) = &type_stx {
                     me.elab_type(t)?
                 } else {
+                    // `view.type?.getDM `(Sort _)`: the elaboration of `Sort _`, one term step.
+                    me.fresh_macro_scope();
                     let level = me.m.new_lmvar();
                     me.m.st().sort(level)
                 };

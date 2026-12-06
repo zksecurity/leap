@@ -8,14 +8,22 @@ use lean_rt::name::name_quick_cmp;
 use lean_rt::view::{Array, Nat, Opt, Prod};
 use lean_rt::views::{self as lean, DiscrKey, DiscrTrie};
 
+pub(in crate::elab::lean_meta) mod lazy;
 pub(in crate::elab::lean_meta) mod map;
-
-const INSTANCE_INSERT: &str = "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.insertAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.addInstanceEntry.spec_0.spec_0";
-
-const INSERT: &str = "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.insertAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.SimpTheorems.addSimpTheorem.spec_0.spec_0";
 
 trait Value {
     type Lean;
+    /// Whether an import fold defers this trie's root subtrees ([`lazy`]).
+    const LAZY: bool = false;
+    /// Whether inserting a value under a root value defers ([`lazy::defers`]).
+    fn defers<C: Core>(_: &mut Rt<H<C>>, _: Option<Ref<DiscrTrie<Self::Lean>>>) -> bool { false }
+    /// A deferred insertion's subtree under a value's first key, `child` the one there before: a lazy subtree with the
+    /// value appended.
+    fn defer<C: Core>(_: &mut Rt<H<C>>, _: Option<Obj<DiscrTrie<Self::Lean>>>, _: Ref<Array<DiscrKey>>, _: Ref<Self::Lean>) -> R<Obj<DiscrTrie<Self::Lean>>> {
+        unreachable!("a trie without lazy subtrees")
+    }
+    /// A root value as insertion takes it: a lazy subtree built.
+    fn resolve<C: Core>(_: &mut Rt<H<C>>, node: Obj<DiscrTrie<Self::Lean>>) -> R<Obj<DiscrTrie<Self::Lean>>> { Ok(node) }
     fn eq<C: Core>(rt: &mut Rt<H<C>>, a: Ref<Self::Lean>, b: Ref<Self::Lean>) -> R<bool>;
     fn paths(paths: &mut ImportedPaths) -> &mut Paths<Self::Lean>;
 }
@@ -26,6 +34,12 @@ struct InstanceEntry;
 
 impl Value for SimpTheorem {
     type Lean = lean::MetaSimpTheorem;
+    const LAZY: bool = true;
+    fn defers<C: Core>(rt: &mut Rt<H<C>>, child: Option<Ref<DiscrTrie<Self::Lean>>>) -> bool { lazy::defers(&rt.host.exts.lazy_tries, child) }
+    fn defer<C: Core>(rt: &mut Rt<H<C>>, child: Option<Obj<DiscrTrie<Self::Lean>>>, keys: Ref<Array<DiscrKey>>, value: Ref<Self::Lean>) -> R<Obj<DiscrTrie<Self::Lean>>> {
+        lazy::defer(rt, child, keys, value)
+    }
+    fn resolve<C: Core>(rt: &mut Rt<H<C>>, node: Obj<DiscrTrie<Self::Lean>>) -> R<Obj<DiscrTrie<Self::Lean>>> { lazy::resolved_owned(rt, node) }
     fn eq<C: Core>(rt: &mut Rt<H<C>>, a: Ref<Self::Lean>, b: Ref<Self::Lean>) -> R<bool> { super::super::terms::eq(rt, a.proof(), b.proof(), false) }
     fn paths(paths: &mut ImportedPaths) -> &mut Paths<Self::Lean> { &mut paths.theorems }
 }
@@ -82,7 +96,7 @@ pub(in crate::elab::lean_meta) fn key_lt_typed(a: Ref<lean_rt::views::DiscrKey>,
 
 lean_rt::prim! {
     /// `Array.binSearchAux` over a trie node's children `(as) (k) (lo) (hi)`.
-    fn find_key[C: Core](rt: H<C>, children: Ref<Array<Prod<DiscrKey, Any>>>, k: Ref<Prod<DiscrKey, Any>>, lo: Obj<Nat>, hi: Obj<Nat>) -> Obj<Opt<Prod<DiscrKey, Any>>> {
+    fn find_key[C: Core](rt: H<C>) for lean_rt::overrides::ArrayBinSearchAuxAtredArg2 => (children, k, lo, hi) -> Obj<Opt<Prod<DiscrKey, DiscrTrie<Any>>>> {
         let (Some(lo_index), Some(hi_index)) = (lo.borrow().small(), hi.borrow().small()) else {
             return rt.fallback_fn((children, k, lo, hi));
         };
@@ -179,6 +193,7 @@ fn create<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, valu
 }
 
 fn insert<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, value: Ref<V::Lean>, i: usize, node: Obj<DiscrTrie<V::Lean>>) -> R<Obj<DiscrTrie<V::Lean>>> {
+    let node = V::resolve(rt, node)?;
     let mut node = node.into_mut();
     if i >= keys.len() {
         let mut values = node.replace_vs(Obj::empty());
@@ -216,32 +231,33 @@ fn insert<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, valu
 }
 
 macro_rules! insert_prim {
-    ($name:ident, $value:ty, $marker:ty) => {
+    ($name:ident, $value:ty, $marker:ty, $sig:ident) => {
         lean_rt::prim! {
             /// `insertAux (keys) (v) (i) (node)`, specialized to one value type.
-            fn $name[C: Core](rt: H<C>, keys: Ref<Array<DiscrKey>>, value: Obj<$value>, i: Ref<Nat>, node: Obj<DiscrTrie<$value>>) -> Obj<DiscrTrie<$value>> {
+            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (keys, value, i, node) -> Obj<DiscrTrie<$value>> {
                 insert::<C, $marker>(rt, keys, value.borrow(), i.to_machine::<usize>().unwrap_or(usize::MAX), node)
             }
         }
     };
 }
-insert_prim!(insert_theorem, lean::MetaSimpTheorem, SimpTheorem);
-insert_prim!(insert_simproc, lean::MetaSimpSimprocEntry, Simproc);
-insert_prim!(insert_instance, lean::MetaInstanceEntry, InstanceEntry);
+insert_prim!(insert_theorem, lean::MetaSimpTheorem, SimpTheorem, DiscrTreeInsertAuxSimpTheorem);
+insert_prim!(insert_simproc, lean::MetaSimpSimprocEntry, Simproc, DiscrTreeInsertAuxSimproc);
+insert_prim!(insert_instance, lean::MetaInstanceEntry, InstanceEntry, DiscrTreeInsertAuxInstance);
 
 lean_rt::prim! {
-    fn key_lt_prim[C: Core](rt: H<C>, a: Ref<DiscrKey>, b: Ref<DiscrKey>) -> bool {
+    fn key_lt_prim[C: Core](rt: H<C>) for lean_rt::overrides::DiscrTreeKeyLt => (a, b) -> bool {
         Ok(key_lt_typed(a, b))
     }
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed(INSTANCE_INSERT, insert_instance::<C>());
-    rt.over_typed(INSERT, insert_theorem::<C>());
-    rt.over_typed("_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.insertAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.Simp.Simprocs.addCore.spec_0.spec_0", insert_simproc::<C>());
-    rt.over_typed("Array.binSearchAux._at_._private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getMatchLoop.spec_0._redArg", find_key::<C>());
-    rt.over_typed("Lean.Meta.DiscrTree.Key.lt", key_lt_prim::<C>());
+    rt.over_sig(insert_instance::<C>());
+    rt.over_sig(insert_theorem::<C>());
+    rt.over_sig(insert_simproc::<C>());
+    rt.over_sig(find_key::<C>());
+    rt.over_sig(key_lt_prim::<C>());
     map::register(rt);
+    lazy::register(rt);
 }
 
 #[cfg(test)]

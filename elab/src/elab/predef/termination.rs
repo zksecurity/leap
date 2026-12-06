@@ -97,7 +97,7 @@ impl<C: Core> Elab<C> {
         let saved = self.m.lctx();
         let (ys, e) = self.lambda_telescope(m.fn_);
         self.m.set_lctx(saved);
-        ys.iter().position(|&y| y == e).ok_or_else(|| crate::meta::Ex::Error("structural measure: body not one of the parameters".into()))
+        ys.iter().position(|&y| y == e).ok_or_else(|| crate::meta::Ex::error("structural measure: body not one of the parameters"))
     }
 
     pub(super) fn warn_unused_termination_hints(&mut self, hints: &super::TerminationHints, reason: &str) -> R<()> {

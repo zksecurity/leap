@@ -87,7 +87,7 @@ impl<C: Core> Elab<C> {
         if self.m.occurs_mvar(g, term) {
             let goal = self.m.st().mvar(g);
             let text = "Occurs check failed: Expression contains the goal".into();
-            return Err(Ex::Error(self.structured_message(text, Msg::Throw { lean: LeanThrow::SimpaOccurs, args: vec![term, goal] })));
+            return Err(Ex::error(self.structured_message(text, Msg::Throw { lean: LeanThrow::SimpaOccurs, args: vec![term, goal] })));
         }
         let copy = self.new_goal_of(g, target);
         let h = self.m.n("h");
@@ -111,7 +111,7 @@ impl<C: Core> Elab<C> {
             if !compatible? {
                 let text = "Type mismatch after simplification".into();
                 let msg = Msg::Throw { lean: LeanThrow::SimpaMismatch, args: vec![term, target, actual, proof] };
-                return Err(Ex::Error(self.structured_message(text, msg)));
+                return Err(Ex::error(self.structured_message(text, msg)));
             }
             let mut pending = self.m.get_mvars(term);
             pending.retain(|&id| id >= mark);
@@ -120,7 +120,7 @@ impl<C: Core> Elab<C> {
             if !self.m.checked_assign(next, proof)? {
                 let text = "Tactic `simpa` failed: occurs check".into();
                 let msg = Msg::Throw { lean: LeanThrow::SimpaClose, args: vec![proof, self.m.st().mvar(next)] };
-                return Err(Ex::Error(self.structured_message(text, msg)));
+                return Err(Ex::error(self.structured_message(text, msg)));
             }
             goals.remove(0);
         } else if let E::FVar(h) = self.m.st_ref().get(term) {

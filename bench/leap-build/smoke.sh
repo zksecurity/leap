@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# `leap build Dep smoke` of a root package and its local dependency, both configured by `lakefile.lean`, from a fresh copy (no
-# Lake configuration cache, sources the user cache has not seen), then `leap exe smoke`, `leap test` and `leap lint`, on
-# the checkout's own toolchain set (`deps/leap/NAME`, NAME what `leapmeta-key.py dir HEAD` names): it passes when they
-# succeed, the program prints `smoke 42`, `leap exe` builds nothing `leap build` built, the drivers print what they were
-# given, and a package over the root built next builds nothing but its own module and has no test driver.
+# `lake update` through leap (lake mode) of a root package and its local dependency, both configured by `lakefile.lean`,
+# from a fresh copy (no Lake configuration cache, sources the user cache has not seen), then `leap build Dep smoke`,
+# `leap exe smoke`, `leap test` and `leap lint`, on the checkout's own toolchain set (`deps/leap/NAME`, NAME what
+# `leapmeta-key.py dir HEAD` names): it passes when they succeed, the manifest lists the dependency, the program prints
+# `smoke 42`, `leap exe` builds nothing `leap build` built, the drivers print what they were given, and a package over
+# the root built next builds nothing but its own module and has no test driver.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -22,6 +23,10 @@ cp -r "$here/root" "$here/dep" "$work/"
 for f in "$work"/dep/Dep.lean "$work"/root/Root.lean "$work"/root/Main.lean; do echo "-- run $$ $(date +%s%N)" >> "$f"; done
 cd "$work/root"
 unset LEAN_PATH LEAP_LEAN_PATH
+# `lake update` through leap (lake mode): Lake resolves the root's dependency and writes the manifest.
+(exec -a lake "$leap" update) > "$work/update.log" 2>&1 || { cat "$work/update.log" >&2; echo "leap-build smoke: lake update failed" >&2; exit 1; }
+python3 -c 'import json, sys; sys.exit(0 if [p["name"] for p in json.load(open("lake-manifest.json"))["packages"]] == ["dep"] else 1)' \
+  || { cat lake-manifest.json "$work/update.log" >&2; echo "leap-build smoke: lake update wrote no manifest of dep" >&2; exit 1; }
 (exec -a leap "$leap" build Dep smoke) || { echo "leap-build smoke: leap build failed" >&2; exit 1; }
 out=$( (exec -a leap "$leap" exe smoke) 2> "$work/exe.log" ) || { cat "$work/exe.log" >&2; echo "leap-build smoke: leap exe smoke failed" >&2; exit 1; }
 # The build before built every module the program takes, over the dependency set the program's build finds.

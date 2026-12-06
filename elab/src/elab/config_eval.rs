@@ -361,7 +361,7 @@ impl<C: Core> Elab<C> {
         let (doc, vis, elab_name, ty, entries) = (c.arg(0), c.arg(1), c.arg(3), c.arg(4), c.arg(6));
         let reference = Syntax::node(self.k.null, vec![c.arg(2), elab_name.clone(), ty.clone()]);
         let binders: Vec<Syntax> = c.arg(5).args().to_vec();
-        let elab_id = elab_name.ident_name().ok_or_else(|| Ex::Error("config elaborator name".into()))?;
+        let elab_id = elab_name.ident_name().ok_or_else(|| Ex::error("config elaborator name"))?;
         let suffix = self.m.n("evalConfigItem");
         let fn_id = super::hygiene::name_append(&mut self.m.st().names, elab_id, suffix);
         let fn_name = Syntax::with_info(crate::syntax::Node::Ident(fn_id, Vec::new()), elab_name.synth_info());
@@ -492,7 +492,7 @@ impl<C: Core> Elab<C> {
                     let key = e.arg(1).arg(0);
                     let (name, exact) = match self.m.st_ref().names.display(key.kind()).as_str() {
                         "Lean.Elab.ConfigEval.configEntryHandlerKeyPrefix" => {
-                            let n = key.arg(0).ident_name().ok_or_else(|| Ex::Error("configuration key".into()))?;
+                            let n = key.arg(0).ident_name().ok_or_else(|| Ex::error("configuration key"))?;
                             (self.m.st().names.erase_macro_scopes(n), key.arg(1).nargs() == 0)
                         }
                         "Lean.Elab.ConfigEval.configEntryHandlerKeyWildcard" => (Name::ANON, false),
@@ -522,7 +522,7 @@ impl<C: Core> Elab<C> {
         let (doc, vis, kind, fn_id, struct_id, entries) = (c.arg(0), c.arg(1), c.arg(2), c.arg(4), c.arg(7), c.arg(8));
         let extra: Vec<Syntax> = c.arg(5).args().to_vec();
         let view = self.eval_config_item_view(&entries)?;
-        let sid = struct_id.ident_name().ok_or_else(|| Ex::Error("structure name".into()))?;
+        let sid = struct_id.ident_name().ok_or_else(|| Ex::error("structure name"))?;
         let s = self.resolve_global_const(sid)?;
         // Pass one: the instances to derive.
         let k1 = self.fresh_macro_scope();
@@ -667,7 +667,7 @@ impl<C: Core> Elab<C> {
                 key.extend(self.key_parts(f));
                 let proj = self.elab_app_lvals_pub(x, vec![super::app::LVal::Field(f, Vec::new(), None, Syntax::missing(), None)])?;
                 let proj = self.m.instantiate_mvars(proj);
-                let proj_fn = self.m.st_ref().head_const(proj).ok_or_else(|| Ex::Error("invalid projection".into()))?;
+                let proj_fn = self.m.st_ref().head_const(proj).ok_or_else(|| Ex::error("invalid projection"))?;
                 let key_name = self.m.st().names.of(&key.join("."));
                 if let Some(i) = st.to_omit.iter().position(|&n| n == key_name) {
                     st.to_omit.remove(i);
@@ -1013,7 +1013,7 @@ impl<C: Core> Elab<C> {
             if !self.eval_use_ctor(ind, ctor) {
                 continue;
             }
-            let ct = self.m.find(ctor).map(|c| c.ty).ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+            let ct = self.m.find(ctor).map(|c| c.ty).ok_or_else(|| Ex::error("unknown constructor"))?;
             let (xs, bis, _) = self.m.meta_telescope_reducing(ct)?;
             if bis.iter().any(|&bi| bi != BI::Default) {
                 return err("Every field of the constructor must be explicit");
@@ -1051,7 +1051,7 @@ impl<C: Core> Elab<C> {
             if !self.eval_use_ctor(ind, ctor) {
                 continue;
             }
-            let ct = self.m.find(ctor).map(|c| c.ty).ok_or_else(|| Ex::Error("unknown constructor".into()))?;
+            let ct = self.m.find(ctor).map(|c| c.ty).ok_or_else(|| Ex::error("unknown constructor"))?;
             let (xs, _, _) = self.m.meta_telescope_reducing(ct)?;
             let short = self.m.st_ref().names.last_str(ctor).unwrap_or_default().to_string();
             let vs: Vec<Syntax> = xs.iter().map(|_| self.ds_fresh("v")).collect();

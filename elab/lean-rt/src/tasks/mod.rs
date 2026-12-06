@@ -912,6 +912,12 @@ pub fn new_promise<H: Host>(rt: &mut Rt<H>) -> Obj<Promise> {
     unsafe { Obj::from_raw(cell(rt, PROMISE, task, bx(0))).cast() }
 }
 
+/// A promise argument of a plain primitive: a promise cell, which holds its result task.
+impl<'a> crate::typed::Plain for Ref<'a, Promise> {
+    #[inline(always)]
+    fn decode(w: u64) -> R<Self> { crate::typed::lent_as(w, |o| !o.is_scalar() && o.tag() == PROMISE, "a promise") }
+}
+
 impl<'a> Ref<'a, Promise> {
     /// The promise's result task.
     pub fn task(self) -> Ref<'a> {
@@ -999,7 +1005,8 @@ struct Alarm {
     fired: bool,
 }
 extern "C" fn on_alarm<H: Host>(h: *mut c_void) {
-    let alarm = unsafe { &mut *(crate::prims::uv::ffi::uv_handle_get_data(h) as *mut Alarm) };
+    // SAFETY: `sleep` gave the timer its alarm, which outlives the timer.
+    let alarm = unsafe { &mut *(crate::prims::uv::UvHandle::of_callback(h).data() as *mut Alarm) };
     alarm.fired = true;
     let f = alarm.fiber;
     crate::prims::uv::in_callback::<H>(|rt| {
@@ -1009,28 +1016,23 @@ extern "C" fn on_alarm<H: Host>(h: *mut c_void) {
 }
 /// Suspend the running task for `ms` milliseconds, the others running meanwhile.
 pub fn sleep<H: Host>(rt: &mut Rt<H>, ms: u64) -> R<()> {
-    use crate::prims::uv::ffi::*;
-    let h = crate::prims::uv::alloc_handle(UV_TIMER);
-    let initialized = unsafe { uv_timer_init(crate::prims::uv::uv_loop(), h) };
-    if initialized != 0 {
-        crate::prims::uv::free_handle(h);
-        return trap(format!("initializing sleep timer: {initialized}"));
-    }
-    let mut alarm = Box::new(Alarm { fiber: running(rt), fired: false });
-    let started = unsafe {
-        uv_handle_set_data(h, &mut *alarm as *mut Alarm as *mut c_void);
-        crate::prims::uv::start_timer(h, on_alarm::<H>, ms, 0)
+    let h = match crate::prims::uv::UvHandle::timer() {
+        Ok(h) => h,
+        Err(initialized) => return trap(format!("initializing sleep timer: {initialized}")),
     };
+    let mut alarm = Box::new(Alarm { fiber: running(rt), fired: false });
+    h.set_data(&mut *alarm as *mut Alarm as *mut c_void);
+    let started = h.timer_start(on_alarm::<H>, ms, 0);
     if started != 0 {
-        crate::prims::uv::close(h);
+        h.close();
         return trap(format!("starting sleep timer: {started}"));
     }
     let mut r = Ok(());
     while !alarm.fired && r.is_ok() {
         r = block(rt);
     }
-    unsafe { uv_timer_stop(h) };
-    crate::prims::uv::close(h);
+    h.timer_stop();
+    h.close();
     r
 }
 crate::prim! {

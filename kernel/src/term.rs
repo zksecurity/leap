@@ -5,7 +5,7 @@ use crate::arena::{Arena, Interner};
 use rustc_hash::FxHashMap;
 
 pub type Expr = u32;
-pub use crate::scope_backend::{ALL_VARIABLES, Meta};
+pub(crate) use crate::scope_backend::{ALL_VARIABLES, Meta};
 pub type Level = u32;
 pub type Name = u32;
 
@@ -73,7 +73,7 @@ literal_support_names!(
 );
 
 #[derive(Default)]
-pub struct Terms {
+pub(crate) struct Terms {
     pub(crate) scope: crate::scope_backend::Storage,
     pub u: Universes,
     instantiated: FxHashMap<Expr, Expr>,
@@ -98,15 +98,15 @@ impl std::ops::DerefMut for Terms {
 /// from a fork and dropped before it. The empty view reads everything through
 /// the store.
 #[derive(Default)]
-pub struct Frozen {
+pub(crate) struct Frozen {
     nodes: std::sync::Arc<crate::storage::Base<Node>>,
     meta: std::sync::Arc<crate::storage::Base<Meta>>,
 }
 impl Frozen {
-    pub fn nodes(&self) -> &crate::storage::Base<Node> {
+    pub(crate) fn nodes(&self) -> &crate::storage::Base<Node> {
         &self.nodes
     }
-    pub fn meta(&self) -> &crate::storage::Base<Meta> {
+    pub(crate) fn meta(&self) -> &crate::storage::Base<Meta> {
         &self.meta
     }
 }
@@ -133,7 +133,7 @@ impl Terms {
     pub(crate) fn base_nodes(&self) -> &crate::storage::Base<Node> {
         self.scope.nodes.base()
     }
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
     /// A private fork of this owner's frozen store, which it counts until `retire` takes the lease back.
@@ -164,31 +164,31 @@ impl Terms {
             instance_levels: Vec::new(),
         }
     }
-    pub fn freeze(&mut self) {
+    pub(crate) fn freeze(&mut self) {
         assert!(self.scope.freeze(), "cannot freeze expression storage");
         self.u.freeze();
     }
-    pub fn checkpoint(&self) -> (usize, usize) {
+    pub(crate) fn checkpoint(&self) -> (usize, usize) {
         (self.nodes.len(), self.u.levels.len())
     }
-    pub fn rewind(&mut self, (nodes, levels): (usize, usize)) {
+    pub(crate) fn rewind(&mut self, (nodes, levels): (usize, usize)) {
         self.rewind_nodes(nodes);
         self.u.rewind(levels);
     }
     /// Rewind the expressions to the first `nodes`, keeping every level.
-    pub fn rewind_nodes(&mut self, nodes: usize) {
+    pub(crate) fn rewind_nodes(&mut self, nodes: usize) {
         self.instantiated.clear();
         self.instance_params.clear();
         self.instance_levels.clear();
         assert!(self.scope.rewind(nodes), "cannot rewind expression storage");
     }
 
-    pub fn node(&mut self, n: Node) -> Expr {
+    pub(crate) fn node(&mut self, n: Node) -> Expr {
         self.scope
             .construct(n, &self.u.levels)
             .expect("expression construction exhausted its representation or used an invalid child")
     }
-    pub fn import_node(&mut self, n: Node) -> Expr {
+    pub(crate) fn import_node(&mut self, n: Node) -> Expr {
         let e = self
             .scope
             .import(n, &self.u.levels)
@@ -198,7 +198,7 @@ impl Terms {
     /// Append an imported application or binder whose children are stored,
     /// with the metadata `import_node` computes for it. Unlike leaves, such
     /// nodes are not shared with equal ones.
-    pub fn import_compound(&mut self, n: Node) -> Expr {
+    pub(crate) fn import_compound(&mut self, n: Node) -> Expr {
         let (a, b, binder) = match n {
             Node::App(a, b) => (a, b, false),
             Node::Lam(a, b) | Node::Pi(a, b) => (a, b, true),
@@ -210,7 +210,7 @@ impl Terms {
         self.scope.append(n, meta)
     }
     /// Make room for `n` more nodes.
-    pub fn reserve(&mut self, n: usize) {
+    pub(crate) fn reserve(&mut self, n: usize) {
         self.scope.nodes.reserve(n);
         self.scope.meta.reserve(n);
     }
@@ -219,62 +219,63 @@ impl Terms {
         assert!(!self.scope.hints.heads.leased() && !self.scope.hints.previous.leased(), "hints replaced while forks hold them");
         self.scope.hints = crate::scope_backend::TermHints::default();
     }
-    pub fn same_structure(&self, a: Expr, b: Expr) -> bool {
+    pub(crate) fn same_structure(&self, a: Expr, b: Expr) -> bool {
         crate::verified_structural::same(&self.nodes, a, b)
     }
     /// Whether `a` and `b` are the same nested auxiliary key: structurally
     /// equal, with levels compared by structure.
-    pub fn same_nested_key(&self, a: Expr, b: Expr) -> bool {
+    pub(crate) fn same_nested_key(&self, a: Expr, b: Expr) -> bool {
         crate::nested_key::same_key(&self.nodes, &self.u.levels, a, b)
     }
-    pub fn level(&mut self, n: Univ) -> Level {
+    pub(crate) fn level(&mut self, n: Univ) -> Level {
         self.u.level(n)
     }
-    pub fn param_levels(&mut self, ps: &[Name]) -> Vec<Level> {
+    pub(crate) fn param_levels(&mut self, ps: &[Name]) -> Vec<Level> {
         self.u.param_levels(ps)
     }
 
-    pub fn succ(&mut self, a: Level) -> Level {
+    pub(crate) fn succ(&mut self, a: Level) -> Level {
         self.u.succ(a)
     }
-    pub fn max(&mut self, a: Level, b: Level) -> Level {
+    pub(crate) fn max(&mut self, a: Level, b: Level) -> Level {
         self.u.max(a, b)
     }
-    pub fn imax(&mut self, a: Level, b: Level) -> Level {
+    #[cfg(test)]
+    pub(crate) fn imax(&mut self, a: Level, b: Level) -> Level {
         self.u.imax(a, b)
     }
-    pub fn positive(&self, a: Level) -> bool {
+    pub(crate) fn positive(&self, a: Level) -> bool {
         self.u.positive(a)
     }
-    pub fn app(&mut self, f: Expr, a: Expr) -> Expr {
+    pub(crate) fn app(&mut self, f: Expr, a: Expr) -> Expr {
         self.node(Node::App(f, a))
     }
-    pub fn apps(&mut self, mut f: Expr, args: &[Expr]) -> Expr {
+    pub(crate) fn apps(&mut self, mut f: Expr, args: &[Expr]) -> Expr {
         for &a in args {
             f = self.app(f, a);
         }
         f
     }
-    pub fn head_arity(&self, e: Expr) -> (Expr, usize) {
+    pub(crate) fn head_arity(&self, e: Expr) -> (Expr, usize) {
         crate::verified_structural::head_arity(&self.nodes, e)
     }
-    pub fn spine(&self, e: Expr) -> (Expr, crate::small_args::Arguments) {
+    pub(crate) fn spine(&self, e: Expr) -> (Expr, crate::small_args::Arguments) {
         crate::verified_structural::spine(&self.nodes, e)
     }
-    pub fn constant(&mut self, n: Name, us: &[Level]) -> Expr {
+    pub(crate) fn constant(&mut self, n: Name, us: &[Level]) -> Expr {
         self.node(Node::Const(n, universe_args(us)))
     }
-    pub fn subst(&mut self, e: Expr, val: Expr) -> Expr {
+    pub(crate) fn subst(&mut self, e: Expr, val: Expr) -> Expr {
         self.subst_at(e, val, 0)
     }
     /// Simultaneous instantiation uses the shared verified scope traversal.
-    pub fn subst_many(&mut self, e: Expr, values: &[Expr]) -> Expr {
+    pub(crate) fn subst_many(&mut self, e: Expr, values: &[Expr]) -> Expr {
         scope_adapter::many(self, e, values)
     }
     fn subst_at(&mut self, e: Expr, val: Expr, depth: u32) -> Expr {
         scope_adapter::single(self, e, val, depth)
     }
-    pub fn abstract_free(&mut self, e: Expr, var: u32, depth: u32) -> Expr {
+    pub(crate) fn abstract_free(&mut self, e: Expr, var: u32, depth: u32) -> Expr {
         if self.meta[e as usize].free <= var {
             return e;
         }
@@ -283,7 +284,7 @@ impl Terms {
     /// `e` with the locals `lo..=hi` made bound variables, the last one
     /// innermost: under `depth` binders, `Free(i)` becomes
     /// `Bound(depth + hi - i)`.
-    pub fn abstract_range(&mut self, e: Expr, lo: u32, hi: u32) -> Expr {
+    pub(crate) fn abstract_range(&mut self, e: Expr, lo: u32, hi: u32) -> Expr {
         fn go(
             t: &mut Terms,
             e: Expr,
@@ -327,7 +328,7 @@ impl Terms {
         }
         go(self, e, (lo, hi), 0, &mut FxHashMap::default())
     }
-    pub fn instantiate_levels(&mut self, e: Expr, ps: &[Name], us: &[Level]) -> Expr {
+    pub(crate) fn instantiate_levels(&mut self, e: Expr, ps: &[Name], us: &[Level]) -> Expr {
         fn go(
             t: &mut Terms,
             e: Expr,
@@ -394,13 +395,13 @@ impl Terms {
             result
         }
     }
-    pub fn subst_level(&mut self, l: Level, ps: &[Name], us: &[Level]) -> Level {
+    pub(crate) fn subst_level(&mut self, l: Level, ps: &[Name], us: &[Level]) -> Level {
         self.u.subst_level(l, ps, us)
     }
 }
 
 /// Interned universe levels.
-pub struct Universes {
+pub(crate) struct Universes {
     pub levels: Arena<Univ>,
     pub(crate) map: Interner<Univ>,
 }
@@ -430,52 +431,52 @@ impl Universes {
         self.levels.retire(levels);
         self.map.retire(map);
     }
-    pub fn freeze(&mut self) {
+    pub(crate) fn freeze(&mut self) {
         assert!(self.levels.freeze(), "cannot freeze universe storage");
         assert!(self.map.freeze(), "cannot freeze universe hints");
     }
-    pub fn rewind(&mut self, len: usize) {
+    pub(crate) fn rewind(&mut self, len: usize) {
         assert!(
             crate::verified_level_store::rewind(&mut self.levels, &mut self.map, len),
             "cannot rewind universe storage"
         );
     }
-    pub fn level(&mut self, n: Univ) -> Level {
+    pub(crate) fn level(&mut self, n: Univ) -> Level {
         crate::verified_level_store::intern(&mut self.levels, &mut self.map, n)
             .expect("universe construction exhausted its representation or used an invalid child")
     }
     /// The levels of the universe parameters `ps`.
-    pub fn param_levels(&mut self, ps: &[Name]) -> Vec<Level> {
+    pub(crate) fn param_levels(&mut self, ps: &[Name]) -> Vec<Level> {
         let mut levels = Vec::with_capacity(ps.len());
         for &p in ps {
             levels.push(self.level(Univ::Param(p)));
         }
         levels
     }
-    pub fn succ(&mut self, a: Level) -> Level {
+    pub(crate) fn succ(&mut self, a: Level) -> Level {
         self.level(Univ::Succ(a))
     }
-    pub fn max(&mut self, a: Level, b: Level) -> Level {
+    pub(crate) fn max(&mut self, a: Level, b: Level) -> Level {
         crate::verified_level_store::make_max(&mut self.levels, &mut self.map, a, b)
             .expect("universe maximum construction exhausted its representation")
     }
-    pub fn imax(&mut self, a: Level, b: Level) -> Level {
+    pub(crate) fn imax(&mut self, a: Level, b: Level) -> Level {
         crate::verified_level_store::make_imax(&mut self.levels, &mut self.map, a, b)
             .expect("universe imax construction exhausted its representation")
     }
-    pub fn positive(&self, a: Level) -> bool {
+    pub(crate) fn positive(&self, a: Level) -> bool {
         crate::verified_universe::definitely_positive(&self.levels, a)
     }
-    pub fn level_le(&self, a: Level, b: Level) -> bool {
+    pub(crate) fn level_le(&self, a: Level, b: Level) -> bool {
         crate::verified_universe::less_or_equal(&self.levels, a, b)
     }
-    pub fn level_eq(&self, a: Level, b: Level) -> bool {
+    pub(crate) fn level_eq(&self, a: Level, b: Level) -> bool {
         crate::verified_universe::equivalent(&self.levels, a, b)
     }
-    pub fn level_allowed(&self, l: Level, params: &[Name]) -> bool {
+    pub(crate) fn level_allowed(&self, l: Level, params: &[Name]) -> bool {
         crate::verified_level_scope::allowed(&self.levels, l, params)
     }
-    pub fn subst_level(&mut self, l: Level, ps: &[Name], us: &[Level]) -> Level {
+    pub(crate) fn subst_level(&mut self, l: Level, ps: &[Name], us: &[Level]) -> Level {
         assert_eq!(ps.len(), us.len(), "universe substitution arity mismatch");
         crate::verified_level_subst::substitute(&mut self.levels, &mut self.map, l, ps, us)
             .expect("universe substitution exhausted its representation")

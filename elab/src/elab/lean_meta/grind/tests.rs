@@ -35,9 +35,9 @@
             let rt = &mut layer.rt;
             let names = ["isSimpMatchDiscrsOnly", "isPreMatchCond", "isMatchCond"];
             let callbacks: [[lean_rt::typed::Typed<H<Native>>; 2]; 3] = [
-                [annotation::<Native, 0>(), annotation_boxed::<Native, 0>()],
-                [annotation::<Native, 1>(), annotation_boxed::<Native, 1>()],
-                [annotation::<Native, 2>(), annotation_boxed::<Native, 2>()],
+                [simp_match_discrs_only::<Native>().typed(), simp_match_discrs_only_boxed::<Native>().typed()],
+                [pre_match_cond::<Native>().typed(), pre_match_cond_boxed::<Native>().typed()],
+                [match_cond::<Native>().typed(), match_cond_boxed::<Native>().typed()],
             ];
             let functions = names.map(|name| ["", "._boxed"].map(|suffix|
                 super::super::fun(rt, &format!("Lean.Meta.Grind.{name}{suffix}"))));
@@ -224,7 +224,7 @@
                     let result = rt.call_borrowing(f, &[parent as u64, child as u64, expected as u64, 0]).unwrap() as O;
                     dec(result);
                     inc(parent); inc(child);
-                    let result = (register_parent::<Native>().imp)(rt, &[parent as u64, child as u64, actual as u64, 0]).unwrap() as O;
+                    let result = (register_parent::<Native>().typed().imp)(rt, &[parent as u64, child as u64, actual as u64, 0]).unwrap() as O;
                     dec(result);
                     same(*cell_val(expected), *cell_val(actual));
                     if i % 31 == 0 {

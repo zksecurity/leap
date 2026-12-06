@@ -179,8 +179,17 @@ pub struct LitDesc {
 
 /// A name as bytes: the number of components, then each from the root, as LEB128 numbers: a string's length times two
 /// plus one and its UTF-8 text, or 0 and the number.
-pub fn encode_name(n: O) -> Vec<u8> {
-    let cs = unsafe { crate::name::components(n) };
+pub fn encode_name(n: Ref<'_, crate::views::Name>) -> Vec<u8> {
+    encode_components(crate::name::name_components(n))
+}
+
+/// [`encode_name`] of a raw name.
+pub fn encode_raw_name(n: O) -> Vec<u8> {
+    // SAFETY: the caller lends a name.
+    encode_components(unsafe { crate::name::components(n) })
+}
+
+fn encode_components(cs: Vec<crate::name::Comp<'_>>) -> Vec<u8> {
     let mut v = Vec::new();
     put_uleb(&mut v, cs.len() as u64);
     for c in cs {
@@ -243,7 +252,7 @@ pub unsafe fn encoded_components<'a>(mut p: *const u8) -> (smallvec::SmallVec<[c
 pub fn encode_slot_name(n: O) -> Vec<u8> {
     let mut v = vec![1];
     v.extend(unsafe { crate::name::name_hash_raw(n) }.to_le_bytes());
-    v.extend(encode_name(n));
+    v.extend(encode_raw_name(n));
     v
 }
 

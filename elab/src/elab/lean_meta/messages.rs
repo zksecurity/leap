@@ -5,43 +5,19 @@ use crate::elab::log::{Message, MessageLog, Severity};
 use crate::expr::Expr;
 use lean_rt::interp::R as RuntimeResult;
 use std::rc::{Rc, Weak};
-use lean_rt::view::Nat;
+use lean_rt::view::{Array, Nat, Prod, Str};
 use lean_rt::views as lean;
+use lean_rt::typed::Erased;
 
-#[derive(Default, Clone, Copy)]
-pub(super) struct Functions {
-    empty: u32,
-    add: u32,
-    has_errors: u32,
-    set: u32,
-    parts: u32,
-    text: u32,
-    data_text: u32,
-    force: u32,
-    snapshot_messages: u32,
-    append_native_task: u32,
-}
+/// A Lean `Message`.
+type LeanMsg = lean::BaseMessage<lean::MessageData>;
+/// Lean's snapshot tasks (`Array (SnapshotTask SnapshotTree)`).
+type Tasks = Array<Any>;
+/// The file a diagnostic is formatted for: its name and `FileMap`.
+pub(super) type DiagnosticFile = Prod<Str, lean::FileMap>;
 
-impl Functions {
-    pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>) -> Self {
-        Self {
-            empty: fun(rt, "Lean.MessageLog.empty"),
-            add: fun(rt, "Lean.MessageLog.add"),
-            has_errors: fun(rt, "Lean.MessageLog.hasErrors"),
-            set: fun(rt, "Leap.setMessage"),
-            parts: fun(rt, "Leap.messageParts"),
-            text: fun(rt, "Leap.messageText"),
-            data_text: fun(rt, "Leap.messageDataText"),
-            force: fun(rt, "Leap.forceDiagnostic"),
-            snapshot_messages: fun(rt, "Leap.snapshotMessages"),
-            append_native_task: fun(rt, "Leap.appendNativeSnapshotTask"),
-        }
-    }
-}
-
-pub(super) fn initial_file<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<env::State> {
-    let get = fun(rt, "Leap.diagnosticFile");
-    Ok(env::State(rt.call(get, &[bx(0) as u64])? as O))
+pub(super) fn initial_file<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<DiagnosticFile>> {
+    lean_rt::calls::diagnostic_file(rt, Erased)
 }
 
 /// An exception owns its suspended computation and, once observed, the message it produced.
@@ -52,13 +28,13 @@ enum Diagnostic {
     Native(Rc<crate::meta::projection::DiagnosticReader>, crate::meta::Msg),
     Deferred(Rc<Deferred>),
     Pending(Rc<Captured>),
-    Ready(env::State),
+    Ready(Obj<lean::MessageData>),
     /// An exception's `MessageData` Lean code threw, with the live environment it was thrown in, in which it is
     /// formatted, as Lean's message keeps its environment value. `LiveThrown` holds the raw Lean object while the
     /// current declaration's handles are live and only copies out declaration-local handles if the exception is
     /// observed or survives to declaration teardown (`freeze`).
-    LiveThrown(env::State, Rc<LiveEnvironment>),
-    Thrown(env::State, Rc<LiveEnvironment>),
+    LiveThrown(Obj<lean::MessageData>, Rc<LiveEnvironment>),
+    Thrown(Obj<lean::MessageData>, Rc<LiveEnvironment>),
     Invalid(String),
 }
 
@@ -73,7 +49,7 @@ struct Deferred {
     module: crate::name::Name,
     exporting: bool,
     reference: crate::syntax::Syntax,
-    file: env::State,
+    file: Obj<DiagnosticFile>,
     context: Rc<crate::meta::projection::DiagnosticReader>,
     action: NativeAction,
 }
@@ -165,16 +141,16 @@ pub(super) fn freeze<C: Core>(rt: &mut Rt<MetaHost<C>>) {
 /// Lean values containing engine terms own their declaration-local handles. The file map,
 /// options, names and positioned syntax consist entirely of ordinary immutable Lean data.
 struct Captured {
-    file: env::State,
+    file: Obj<DiagnosticFile>,
     environment: env::State,
-    options: env::State,
-    traces: env::State,
-    namespace: env::State,
-    opens: env::State,
-    reference: env::State,
-    lctx: env::State,
-    insts: env::State,
-    mctx: env::State,
+    options: Obj<lean::Options>,
+    traces: Obj<lean_rt::view::List<lean::Name>>,
+    namespace: Obj<lean::Name>,
+    opens: Obj<lean_rt::view::List<lean::OpenDecl>>,
+    reference: Obj<lean::Syntax>,
+    lctx: Obj<lean::LocalContext>,
+    insts: Obj<Array<lean::LocalInstance>>,
+    mctx: Obj<lean::MetavarContext>,
     config: u64,
     exporting: bool,
     action: Action,
@@ -207,7 +183,7 @@ impl Action {
             Self::Throw(action) => Ok(action.clone()),
             Self::Ambiguity(causes) => boundary::ambiguity_action(rt, causes),
             Self::Rewrite { cause, function, arguments } => {
-                let cause = cause.data(rt)?;
+                let cause = env::State(cause.data(rt)?.into_raw());
                 let action = boundary::meta_action(rt, "Leap.raiseDiagnostic", &mut vec![cause])?;
                 let mut fixed = vec![action];
                 fixed.extend(arguments.iter().cloned());
@@ -218,14 +194,12 @@ impl Action {
 }
 
 impl Captured {
-    fn force<C: Core>(&self, rt: &mut Rt<MetaHost<C>>, action: &env::State) -> RuntimeResult<env::State> {
-        let args = [self.file.0 as u64, self.environment.0 as u64, self.options.0 as u64,
-            self.traces.0 as u64, self.namespace.0 as u64, self.opens.0 as u64, self.reference.0 as u64,
-            self.lctx.0 as u64, self.insts.0 as u64, self.mctx.0 as u64, self.config,
-            self.exporting as u64, action.0 as u64, bx(0) as u64];
-        let r = rt.call_borrowing(rt.host.fns.messages.force, &args)?;
-        let out = env::State(env::est_value(rt, r as O, "a diagnostic")?);
-        env::retain_value(rt, out.ref_handle()).map(|v| env::State(v.into_raw()))
+    fn force<C: Core>(&self, rt: &mut Rt<MetaHost<C>>, action: &env::State) -> RuntimeResult<Obj<Prod<lean::MessageData, Array<lean::InfoTree>>>> {
+        let out = lean_rt::calls::force_diagnostic(rt, self.file.clone(), self.environment.ref_handle().to_owned(), self.options.borrow(),
+            self.traces.borrow(), self.namespace.clone(), self.opens.clone(), self.reference.clone(), self.lctx.clone(),
+            self.insts.clone(), self.mctx.clone(), self.config, self.exporting, action.ref_handle().to_owned(), Erased)?;
+        let out = io_value(rt, out, "a diagnostic")?;
+        env::retain_value(rt, out.borrow())
     }
 }
 
@@ -259,16 +233,16 @@ impl StructuredMessage {
         matches!(&*self.0.borrow(), Diagnostic::Native(..))
     }
 
-    pub(super) fn retained<C: Core>(rt: &mut Rt<MetaHost<C>>, data: Ref<'_>) -> RuntimeResult<Self> {
-        let data = env::State(env::retain_value(rt, data)?.into_raw());
+    pub(super) fn retained<C: Core>(rt: &mut Rt<MetaHost<C>>, data: Ref<'_, lean::MessageData>) -> RuntimeResult<Self> {
+        let data = env::retain_value(rt, data)?;
         Ok(Self(Rc::new(std::cell::RefCell::new(Diagnostic::Ready(data)))))
     }
 
     /// The `MessageData` (borrowed) of an exception Lean code threw, in the live environment it was thrown in.
     /// Kept live without copying declaration-local handles so discarded backtracking exceptions (`first`, `try`,
     /// `repeat'`) pay O(1); materialized into `Thrown` only if observed or surviving declaration teardown.
-    pub(super) fn thrown<C: Core>(rt: &mut Rt<MetaHost<C>>, data: Ref<'_>) -> RuntimeResult<Self> {
-        let data = env::State::retain(data.raw());
+    pub(super) fn thrown<C: Core>(rt: &mut Rt<MetaHost<C>>, data: Ref<'_, lean::MessageData>) -> RuntimeResult<Self> {
+        let data = data.to_owned();
         let environment = Rc::new(LiveEnvironment::capture(&mut rt.host.exts));
         let msg = Self(Rc::new(std::cell::RefCell::new(Diagnostic::LiveThrown(data, environment))));
         rt.elab().pending_diagnostics.record(&msg);
@@ -288,14 +262,12 @@ impl StructuredMessage {
     pub(super) fn text<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> String {
         let formatted = (|| {
             let data = self.data(rt)?;
-            let f = rt.host.fns.messages.data_text;
-            let format = |rt: &mut Rt<MetaHost<C>>| rt.call_borrowing(f, &[data.0 as u64, bx(0) as u64]);
+            let format = |rt: &mut Rt<MetaHost<C>>| lean_rt::calls::message_data_text(rt, data, Erased);
             let text = match self.environment() {
                 Some(environment) => environment.with(rt, format),
                 None => format(rt),
             };
-            let text = env::State(text? as O);
-            Ok(text.ref_handle().str().to_owned())
+            Ok(text?.borrow().as_str().to_owned())
         })();
         formatted.unwrap_or_else(|Trap(error)| error)
     }
@@ -322,7 +294,7 @@ impl StructuredMessage {
         let recursive_locals = e.aux_rec_decls.clone();
         let inherited = options::SavedOptions::capture();
         let environment = env::capture_diagnostic_environment(rt, module)?;
-        let file = rt.host.diagnostic_file.clone();
+        let file = rt.host.diagnostic_file.clone().expect("the diagnostic file, set when the layer loads");
         if let NativeAction::Rewrite { cause, .. } = &action
             && let Some(cause) = cause.structure()
         {
@@ -340,7 +312,7 @@ impl StructuredMessage {
             _ => None,
         };
         if let Some((data, environment)) = live_thrown {
-            let owned = env::State(env::retain_value(rt, data.ref_handle())?.into_raw());
+            let owned = env::retain_value(rt, data.borrow())?;
             *self.0.borrow_mut() = Diagnostic::Thrown(owned, environment);
             return Ok(());
         }
@@ -365,7 +337,7 @@ impl StructuredMessage {
         let recursive_locals = std::mem::replace(&mut rt.elab().aux_rec_decls, deferred.recursive_locals.clone());
         let context = (|| {
             Ok::<_, Trap>((
-                env::State(state::captured_context(rt, &ctx)?.into_raw()),
+                state::captured_context(rt, &ctx)?,
                 state::lean_insts(rt, ctx.local)?,
                 state::lean_lctx(rt, ctx.local)?,
             ))
@@ -374,20 +346,20 @@ impl StructuredMessage {
         let (mctx, insts, lctx) = context?;
         let options = deferred.inherited.with(|| options::caller_scope(rt, &deferred.options))?;
         let environment = env::own_diagnostic_environment(rt, deferred.environment.clone(), deferred.module, &ctx.auxiliary)?;
-        let namespace = env::State(syntax::lean_name(&mut rt.host, deferred.namespace));
-        let opens = env::State(super::scopes::open_decls(&mut rt.host, &deferred.opens).into_raw());
-        let reference = env::State(syntax::to_lean(&mut rt.host, &deferred.reference));
+        let namespace = syntax::lean_name_owned(&mut rt.host, deferred.namespace);
+        let opens = super::scopes::open_decls(&mut rt.host, &deferred.opens);
+        let reference = syntax::to_lean_owned(&mut rt.host, &deferred.reference);
         let pending = Captured {
             file: deferred.file.clone(),
             environment,
-            options: env::State(options.into_raw()),
-            traces: env::State(trace_classes()),
+            options,
+            traces: trace_classes(),
             namespace,
             opens,
             reference,
-            lctx: env::State(env::retain_value(rt, lctx.borrow())?.into_raw()),
-            insts: env::State(env::retain_value(rt, insts.borrow())?.into_raw()),
-            mctx: env::State(env::retain_value(rt, mctx.ref_handle())?.into_raw()),
+            lctx: env::retain_value(rt, lctx.borrow())?,
+            insts: env::retain_value(rt, insts.borrow())?,
+            mctx: env::retain_value(rt, mctx.borrow())?,
             config: ctx.config,
             exporting: deferred.exporting,
             action: deferred.action.lower(rt)?.retain(rt)?,
@@ -396,7 +368,7 @@ impl StructuredMessage {
         Ok(())
     }
 
-    pub(super) fn data<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<env::State> {
+    pub(super) fn data<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<lean::MessageData>> {
         if self.needs_reader() {
             let reference = rt.elab().get_ref().clone();
             self.bind(rt, &reference)?;
@@ -411,7 +383,7 @@ impl StructuredMessage {
         // A wrapped tactic error may be discarded before either reader runs.
         let action = pending.action.prepare(rt)?;
         let out = state::isolated(rt, |rt| pending.force(rt, &action))?;
-        let (data, trees) = (env::State(out.ref_handle().field(0).to_owned().into_raw()), info::lean_trees(out.ref_handle().field(1).raw()));
+        let (data, trees) = (out.borrow().fst().to_owned(), info::lean_trees(out.borrow().snd()));
         rt.elab().push_lean_info_trees(trees);
         *self.0.borrow_mut() = Diagnostic::Ready(data.clone());
         Ok(data)
@@ -420,19 +392,19 @@ impl StructuredMessage {
 
 /// A Lean message, with the live environment it was logged in until its text is formatted (`render_texts`).
 pub(in crate::elab) struct LeanMessage {
-    message: env::State,
+    message: Obj<LeanMsg>,
     environment: std::cell::Cell<Option<Rc<LiveEnvironment>>>,
 }
 
 impl LeanMessage {
-    pub(crate) fn raw(&self) -> O { self.message.0 }
+    pub(crate) fn message(&self) -> Ref<'_, LeanMsg> { self.message.borrow() }
 }
 #[derive(Clone)]
-pub(in crate::elab) struct LeanMessageLog(env::State);
+pub(in crate::elab) struct LeanMessageLog(Obj<lean::MessageLog>);
 /// The snapshot tasks Lean code logged (`Core.State.snapshotTasks`, `logSnapshotTask`), reported after the messages of
 /// the log they were logged in, in the order logged (`report_task_logs`), as stock's frontend reports them.
 #[derive(Clone)]
-pub(in crate::elab) struct LeanSnapshotTasks(env::State);
+pub(in crate::elab) struct LeanSnapshotTasks(Obj<Tasks>);
 
 /// The suspended Lean caller owns the state reference for the duration of the native call.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -441,7 +413,7 @@ pub(super) enum Caller { Core(O), Command(O) }
 impl Caller {
     pub(super) fn cell(self) -> O { match self { Self::Core(cell) | Self::Command(cell) => cell } }
 
-    fn get<C: Core>(self, rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<env::State> {
+    fn get<C: Core>(self, rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<lean::MessageLog>> {
         // The suspended caller keeps its state reference alive for the native call.
         let log = match self {
             Self::Core(cell) => {
@@ -453,19 +425,18 @@ impl Caller {
                 lean_rt::calls::command_state_messages(rt, state.borrow())?
             }
         };
-        Ok(env::State(log.into_raw()))
+        Ok(log)
     }
 
     fn set<C: Core>(self, rt: &mut Rt<MetaHost<C>>, log: LeanMessageLog) -> RuntimeResult<()> {
-        // SAFETY: the log holds a `MessageLog`.
-        let log: Obj<lean::MessageLog> = unsafe { Ref::from_raw(log.0.0).cast() }.to_owned();
+        let log = log.0;
         match self {
             Self::Core(cell) => super::boundary::lent_cell::<lean::CoreState>(cell).take_with(rt, |rt, state| Ok((lean_rt::calls::set_core_messages(rt, state, log)?, ()))),
             Self::Command(cell) => super::boundary::lent_cell::<lean::CommandState>(cell).take_with(rt, |rt, state| Ok((lean_rt::calls::set_command_messages(rt, state, log)?, ()))),
         }
     }
 
-    fn get_tasks<C: Core>(self, rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<env::State> {
+    fn get_tasks<C: Core>(self, rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<Tasks>> {
         let tasks = match self {
             Self::Core(cell) => {
                 let state = super::boundary::lent_cell::<lean::CoreState>(cell).get_owned();
@@ -476,12 +447,11 @@ impl Caller {
                 lean_rt::calls::command_state_snapshot_tasks(rt, state.borrow())?
             }
         };
-        Ok(env::State(tasks.into_raw()))
+        Ok(tasks)
     }
 
     fn set_tasks<C: Core>(self, rt: &mut Rt<MetaHost<C>>, tasks: LeanSnapshotTasks) -> RuntimeResult<()> {
-        // SAFETY: the snapshot tasks are an `Array`.
-        let tasks: Obj<lean_rt::view::Array<Any>> = unsafe { Ref::from_raw(tasks.0.0).cast() }.to_owned();
+        let tasks = tasks.0;
         match self {
             Self::Core(cell) => super::boundary::lent_cell::<lean::CoreState>(cell).take_with(rt, |rt, state| Ok((lean_rt::calls::set_core_snapshot_tasks(rt, state, tasks)?, ()))),
             Self::Command(cell) => super::boundary::lent_cell::<lean::CommandState>(cell).take_with(rt, |rt, state| Ok((lean_rt::calls::set_command_snapshot_tasks(rt, state, tasks)?, ()))),
@@ -507,22 +477,22 @@ pub(super) fn leave<C: Core>(rt: &mut Rt<MetaHost<C>>, saved: SavedScope) -> Run
 }
 
 /// The command's snapshot tasks as Lean code running now sees them: the native elaborator's, else its Lean caller's.
-pub(super) fn current_snapshot_tasks<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<env::State> {
+pub(super) fn current_snapshot_tasks<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<Tasks>> {
     if let Some(tasks) = &rt.elab().messages.snapshot_tasks { return Ok(tasks.0.clone()); }
     if let Some(caller) = rt.host.message_scope { return caller.get_tasks(rt); }
-    Ok(env::State(lean_rt::prims::array::mk_array(&[])))
+    Ok(Obj::array_of(std::iter::empty()))
 }
 
-pub(super) fn current<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<env::State> {
+pub(super) fn current<C: Core>(rt: &mut Rt<MetaHost<C>>) -> RuntimeResult<Obj<lean::MessageLog>> {
     if let Some(log) = &rt.elab().messages.lean { return Ok(log.0.clone()); }
     if let Some(caller) = rt.host.message_scope { return caller.get(rt); }
-    Ok(env::State(rt.call(rt.host.fns.messages.empty, &[])? as O))
+    lean_rt::calls::message_log_empty(rt)
 }
 
 /// The message log and snapshot tasks a suspended Lean callback resumed with ([`resume_core`]).
 pub(super) struct Resumed {
-    messages: env::State,
-    tasks: env::State,
+    messages: Obj<lean::MessageLog>,
+    tasks: Obj<Tasks>,
 }
 
 /// The message log and snapshot tasks Lean code running now starts from.
@@ -546,11 +516,11 @@ pub(super) fn resume_core<C: Core>(rt: &mut Rt<MetaHost<C>>, cell: O) -> Runtime
 
 pub(super) fn finish_core<C: Core>(rt: &mut Rt<MetaHost<C>>, initial: Resumed, cell: O) -> RuntimeResult<()> {
     let log = Caller::Core(cell).get(rt)?;
-    if log.0 != initial.messages.0 {
-        install(rt, log.0)?;
+    if !log.borrow().same(initial.messages.borrow()) {
+        install(rt, log.borrow())?;
     }
     let tasks = Caller::Core(cell).get_tasks(rt)?;
-    if tasks.0 != initial.tasks.0 {
+    if !tasks.borrow().same(initial.tasks.borrow()) {
         rt.elab().messages.snapshot_tasks = Some(LeanSnapshotTasks(tasks));
     }
     Ok(())
@@ -558,21 +528,19 @@ pub(super) fn finish_core<C: Core>(rt: &mut Rt<MetaHost<C>>, initial: Resumed, c
 
 /// Run a diagnostic at its source location and keep the resulting message log and info leaves: its value, or the
 /// exception it threw.
-pub(super) fn run_frame<C: Core>(
+pub(super) fn run_frame<C: Core, T>(
     rt: &mut Rt<MetaHost<C>>, reference: &crate::syntax::Syntax, lctx: crate::meta::Ctx, roots: &[Expr],
-    run: impl FnOnce(&mut Rt<MetaHost<C>>, Ref<'_, lean_rt::views::FrameSpec>) -> RuntimeResult<Obj>,
-) -> crate::meta::R<env::State> {
+    run: impl FnOnce(&mut Rt<MetaHost<C>>, Obj<lean::FrameSpec>) -> RuntimeResult<Obj<lean_rt::view::IoResult<lean::FrameOut<T>>>>,
+) -> crate::meta::R<Obj<T>> {
     let caller = rt.host.sync.suspend();
     let result = (|| {
-        let ref_stx = syntax::to_lean(&mut rt.host, reference);
+        let ref_stx = syntax::to_lean_owned(&mut rt.host, reference);
         let epoch0 = rt.host.exts.newest_epoch();
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx, roots, ref_stx, command: false })?;
-        let out = run(rt, spec.borrow())?;
-        let env0 = env::State::retain(spec.borrow().env().raw());
-        let out: Obj<lean_rt::views::EstOut<Any, Any, lean_rt::views::FrameOut<Any>>> =
-            unsafe { out.cast() };
-        let ran = frame::finish(rt, &env0, out, epoch0)?;
-        Ok(ran.result().map(|value| env::State::retain(value.raw())).map_err(Clone::clone))
+        let out = run(rt, spec.clone())?;
+        let env0 = env::State(spec.borrow().env().to_owned().into_raw());
+        let mut ran = frame::finish(rt, &env0, out, epoch0)?;
+        Ok(ran.check().map(|()| ran.value().to_owned()))
     })();
     rt.host.sync.resume(caller);
     result.unwrap_or_else(|t| Err(crate::meta::Ex::trap(t)))
@@ -585,16 +553,13 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
         let rt = &mut meta.rt;
         let reported = (|| {
-            let f = rt.host.fns.messages.snapshot_messages;
-            let messages = env::State(rt.call_borrowing(f, &[tasks.0.0 as u64, bx(0) as u64])? as O);
-            let n = unsafe { array_size(messages.0) };
-            if n == 0 { return Ok(()); }
+            let messages = lean_rt::calls::snapshot_messages(rt, tasks.0, Erased)?;
+            if messages.borrow().len() == 0 { return Ok(()); }
             let mut log = current(rt)?;
-            for i in 0..n {
-                let message = unsafe { array_get(messages.0, i) };
-                log = env::State(rt.call_borrowing(rt.host.fns.messages.add, &[message as u64, log.0 as u64])? as O);
+            for message in messages.borrow().iter() {
+                log = lean_rt::calls::message_log_add(rt, message.to_owned(), log)?;
             }
-            install(rt, log.0)
+            install(rt, log.borrow())
         })();
         drop(meta);
         reported.map_err(|Trap(t)| t)
@@ -607,9 +572,9 @@ impl<C: Core> Elab<C> {
             && meta.reentered() && meta.rt.host.message_scope.is_some()
         {
             let rt = &mut meta.rt;
-            let empty = rt.call(rt.host.fns.messages.empty, &[]).map_err(|Trap(t)| crate::meta::Ex::error(t))?;
-            log.lean = Some(LeanMessageLog(env::State(empty as O)));
-            log.snapshot_tasks = Some(LeanSnapshotTasks(env::State(lean_rt::prims::array::mk_array(&[]))));
+            let empty = lean_rt::calls::message_log_empty(rt).map_err(|Trap(t)| crate::meta::Ex::error(t))?;
+            log.lean = Some(LeanMessageLog(empty));
+            log.snapshot_tasks = Some(LeanSnapshotTasks(Obj::array_of(std::iter::empty())));
         }
         self.messages = log;
         Ok(())
@@ -627,11 +592,10 @@ impl<C: Core> Elab<C> {
             let rt = &mut meta.rt;
             let marked = (|| {
                 let original = current(rt)?;
-                let mark = fun(rt, "Lean.MessageLog.markAllReported");
-                rt.call_borrowing(mark, &[original.0 as u64])
+                lean_rt::calls::message_log_mark_all_reported(rt, original)
             })().map_err(|Trap(t)| crate::meta::Ex::error(t))?;
-            log.lean = Some(LeanMessageLog(env::State(marked as O)));
-            log.snapshot_tasks = Some(LeanSnapshotTasks(env::State(lean_rt::prims::array::mk_array(&[]))));
+            log.lean = Some(LeanMessageLog(marked));
+            log.snapshot_tasks = Some(LeanSnapshotTasks(Obj::array_of(std::iter::empty())));
         }
         let lean_caller = log.lean.is_some();
         self.messages = log;
@@ -646,9 +610,8 @@ impl<C: Core> Elab<C> {
         let children = task.snapshot_tasks.expect("a Lean snapshot task has a child task array");
         let appended = (|| {
             let tasks = current_snapshot_tasks(rt)?;
-            let f = rt.host.fns.messages.append_native_task;
-            let next = env::State(rt.call_borrowing(f, &[tasks.0 as u64, log.0.0 as u64, children.0.0 as u64, bx(0) as u64])? as O);
-            if next.0 != tasks.0 {
+            let next = lean_rt::calls::append_native_snapshot_task(rt, tasks.clone(), log.0, children.0, Erased)?;
+            if !next.borrow().same(tasks.borrow()) {
                 rt.elab().messages.snapshot_tasks = Some(LeanSnapshotTasks(next));
             }
             Ok(())
@@ -659,15 +622,18 @@ impl<C: Core> Elab<C> {
     /// Append the messages a snapshot task logged ([`Self::isolate_task_messages`]) to the caller's log: those it
     /// didn't start with.
     pub(in crate::elab) fn append_task_messages(&mut self, task: MessageLog) -> R<()> {
-        self.append_with(task, "Leap.appendTaskLog")
+        self.append_with(task, lean_rt::calls::append_task_log)
     }
 
     /// Append the messages of an isolated log to the restored caller's log.
     pub(in crate::elab) fn append_messages(&mut self, branch: MessageLog) -> R<()> {
-        self.append_with(branch, "Lean.MessageLog.append")
+        self.append_with(branch, lean_rt::calls::message_log_append)
     }
 
-    fn append_with(&mut self, branch: MessageLog, append: &str) -> R<()> {
+    fn append_with(
+        &mut self, branch: MessageLog,
+        append: fn(&mut Rt<MetaHost<C>>, Obj<lean::MessageLog>, Obj<lean::MessageLog>) -> RuntimeResult<Obj<lean::MessageLog>>,
+    ) -> R<()> {
         if branch.len() == 0 {
             return Ok(());
         }
@@ -676,9 +642,8 @@ impl<C: Core> Elab<C> {
             let rt = &mut meta.rt;
             let appended = (|| {
                 let original = current(rt)?;
-                let append = fun(rt, append);
-                let merged = env::State(rt.call_borrowing(append, &[original.0 as u64, log.0.0 as u64])? as O);
-                install(rt, merged.0)
+                let merged = append(rt, original, log.0.clone())?;
+                install(rt, merged.borrow())
             })();
             drop(meta);
             appended.map_err(|Trap(t)| crate::meta::Ex::error(t))
@@ -700,11 +665,9 @@ impl<C: Core> Elab<C> {
             let rt = &mut meta.rt;
             let appended = (|| {
                 let original = current(rt)?;
-                let filter = fun(rt, "Lean.MessageLog.getWarningMessages");
-                let warnings = env::State(rt.call_borrowing(filter, &[log.0.0 as u64])? as O);
-                let append = fun(rt, "Lean.MessageLog.append");
-                let merged = env::State(rt.call_borrowing(append, &[original.0 as u64, warnings.0 as u64])? as O);
-                install(rt, merged.0)
+                let warnings = lean_rt::calls::message_log_warnings(rt, log.0.clone())?;
+                let merged = lean_rt::calls::message_log_append(rt, original, warnings)?;
+                install(rt, merged.borrow())
             })();
             drop(meta);
             appended.map_err(|Trap(t)| crate::meta::Ex::error(t))
@@ -719,8 +682,8 @@ impl<C: Core> Elab<C> {
 
 lean_rt::prim! {
     /// `Leap.currentMessages : BaseIO MessageLog`.
-    pub(super) fn current_prim[C: Core](rt: MetaHost<C>, _w: lean_rt::typed::Erased) -> Obj {
-        Ok(unsafe { Obj::from_raw(current(rt)?.into_object()) })
+    pub(super) fn current_prim[C: Core](rt: MetaHost<C>, _w: lean_rt::typed::Erased) -> Obj<lean::MessageLog> {
+        current(rt)
     }
 }
 
@@ -730,8 +693,8 @@ pub(in crate::elab) fn has_errors<C: Core>(el: &mut Elab<C>) -> R<bool> {
         && meta.reentered() && let Some(caller) = meta.rt.host.message_scope
     {
         let rt = &mut meta.rt;
-        let result = caller.get(rt).and_then(|log| rt.call_borrowing(rt.host.fns.messages.has_errors, &[log.0 as u64]));
-        return result.map(|b| b != 0).map_err(|Trap(text)| crate::meta::Ex::error(text));
+        let result = caller.get(rt).and_then(|log| lean_rt::calls::message_log_has_errors(rt, log.borrow()));
+        return result.map_err(|Trap(text)| crate::meta::Ex::error(text));
     }
     Ok(el.messages.has_errors())
 }
@@ -739,10 +702,8 @@ pub(in crate::elab) fn has_errors<C: Core>(el: &mut Elab<C>) -> R<bool> {
 /// Lean's message `message` (borrowed), logged in `environment`, for the native log, one Lean's log has `reported` or
 /// not.
 fn render<C: Core>(
-    rt: &mut Rt<MetaHost<C>>, message: O, environment: &Rc<LiveEnvironment>, reported: bool,
+    rt: &mut Rt<MetaHost<C>>, msg: Ref<'_, LeanMsg>, environment: &Rc<LiveEnvironment>, reported: bool,
 ) -> RuntimeResult<Rc<Message>> {
-    // SAFETY: the caller lends a `Message`.
-    let msg: Ref<'_, lean::BaseMessage<lean::MessageData>> = unsafe { Ref::from_raw(message).cast() };
     let parts = lean_rt::calls::message_parts(rt, msg.to_owned())?;
     // `(severity, line, column, end position?, error name?, isSilent)`.
     let nat = |n: Ref<'_, Nat>| n.to_machine().ok_or_else(|| Trap("message position out of range".into()));
@@ -759,7 +720,7 @@ fn render<C: Core>(
         _ => return Err(Trap("invalid MessageSeverity".into())),
     };
     let flags = extract_message_flags(msg);
-    let lean = Some(LeanMessage { message: env::State::retain(message), environment: Some(environment.clone()).into() });
+    let lean = Some(LeanMessage { message: msg.to_owned(), environment: Some(environment.clone()).into() });
     Ok(Rc::new(Message { severity, line, column, end, name, silent, flags, text: Default::default(), lean, reported }))
 }
 
@@ -833,9 +794,9 @@ pub(super) fn render_texts<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     for m in unrendered {
         let lean = m.lean.as_ref().expect("a message without text is Lean's");
         let environment = lean.environment.take().expect("an unformatted message keeps its environment");
-        let text = environment.with(rt, |rt| rt.call_borrowing(rt.host.fns.messages.text, &[lean.message.0 as u64, bx(0) as u64]));
+        let text = environment.with(rt, |rt| lean_rt::calls::message_text(rt, lean.message.clone(), Erased));
         let text = match text {
-            Ok(text) => env::State(text as O).ref_handle().str().to_owned(),
+            Ok(text) => text.borrow().as_str().to_owned(),
             Err(Trap(e)) => e,
         };
         m.text.set(text).expect("the message's text is unset");
@@ -855,12 +816,6 @@ mod sequence {
 
     const BRANCH_BITS: usize = 5;
     const MASK: usize = (1 << BRANCH_BITS) - 1;
-
-    /// `MessageLog` `o`, borrowed.
-    fn log<'a>(o: O) -> Ref<'a, lean::MessageLog> {
-        // SAFETY: the callers lend a `MessageLog`.
-        unsafe { Ref::from_raw(o).cast() }
-    }
 
     fn small(n: Ref<'_, Nat>, what: &str) -> R<usize> {
         n.to_machine().ok_or_else(|| Trap(format!("message log {what} out of range")))
@@ -930,11 +885,10 @@ mod sequence {
     }
 
     /// How many of a `MessageLog`'s (borrowed) messages are reported.
-    pub(super) fn reported_len(o: O) -> R<usize> { size(log(o).reported()) }
+    pub(super) fn reported_len(l: Ref<'_, lean::MessageLog>) -> R<usize> { size(l.reported()) }
 
     /// The length of a `MessageLog` (borrowed).
-    pub(super) fn len(o: O) -> R<usize> {
-        let l = log(o);
+    pub(super) fn len(l: Ref<'_, lean::MessageLog>) -> R<usize> {
         add_sizes(size(l.reported())?, size(l.unreported())?)
     }
 
@@ -942,19 +896,13 @@ mod sequence {
         a.checked_add(b).ok_or_else(|| Trap("message log size out of range".into()))
     }
 
-    fn message_of<'a>(l: Ref<'a, lean::MessageLog>, i: usize) -> R<Ref<'a, Message>> {
+    pub(super) fn message_of<'a>(l: Ref<'a, lean::MessageLog>, i: usize) -> R<Ref<'a, Message>> {
         let n = size(l.reported())?;
         if i < n { get(l.reported(), i) } else { get(l.unreported(), i - n) }
     }
 
-    /// Message `i` of a `MessageLog` (borrowed).
-    pub(super) fn message(o: O, i: usize) -> R<O> {
-        Ok(message_of(log(o), i)?.raw())
-    }
-
     /// How many leading messages the logs `a` and `b` (borrowed) share.
-    pub(super) fn prefix(a: O, b: O) -> R<usize> {
-        let (a, b) = (log(a), log(b));
+    pub(super) fn prefix(a: Ref<'_, lean::MessageLog>, b: Ref<'_, lean::MessageLog>) -> R<usize> {
         let (ra, rb) = (a.reported(), b.reported());
         if ra.same(rb) { return add_sizes(size(ra)?, array_prefix(a.unreported(), b.unreported())?); }
         let shared = array_prefix(ra, rb)?;
@@ -983,25 +931,25 @@ pub(super) fn format_message<C: Core>(rt: &mut Rt<MetaHost<C>>, args: &[u64]) ->
 
 /// Make `log` (borrowed) the native log's Lean log. The messages it shares with the current Lean log, in order from
 /// the start, keep their native entries; each later one is retained and rendered.
-fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, log: O) -> RuntimeResult<()> {
+fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, log: Ref<'_, lean::MessageLog>) -> RuntimeResult<()> {
     let mut updated = rt.elab().messages.clone();
     let shared = match &updated.lean {
-        Some(previous) => sequence::prefix(previous.0.0, log)?.min(updated.len()),
+        Some(previous) => sequence::prefix(previous.0.borrow(), log)?.min(updated.len()),
         None => 0,
     };
     updated.truncate(shared);
     // A log's messages are its only parts that can hold declaration-local handles: lazy printers can close over them,
     // including through a saved metavariable context.
-    let mut log = env::State::retain(log);
+    let mut log = log.to_owned();
     let environment = logging_environment(rt);
-    for i in shared..sequence::len(log.0)? {
-        let message = sequence::message(log.0, i)?;
-        let kept = env::State(env::publish_value(rt, message)?);
-        if kept.0 != message {
-            let index = env::State(lean_rt::prims::num::mk_nat_u64(i as u64));
-            log = env::State(rt.call_borrowing(rt.host.fns.messages.set, &[log.0 as u64, index.0 as u64, kept.0 as u64])? as O);
+    for i in shared..sequence::len(log.borrow())? {
+        let message = sequence::message_of(log.borrow(), i)?.to_owned();
+        let kept = env::publish_value(rt, message.borrow())?;
+        if !kept.borrow().same(message.borrow()) {
+            let index = Obj::<Nat>::of_u64(i as u64);
+            log = lean_rt::calls::set_message(rt, log, index.borrow(), kept.clone())?;
         }
-        updated.push_shared(render(rt, kept.0, &environment, i < sequence::reported_len(log.0)?)?);
+        updated.push_shared(render(rt, kept.borrow(), &environment, i < sequence::reported_len(log.borrow())?)?);
     }
     updated.lean = Some(LeanMessageLog(log));
     rt.elab().messages = updated;
@@ -1011,25 +959,24 @@ fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, log: O) -> RuntimeResult<()> {
 lean_rt::prim! {
     pub(super) fn render_captured_prim[C: Core](rt: MetaHost<C>, render: Obj, ctx: Obj, _w: lean_rt::typed::Erased) -> Obj {
         state::isolated(rt, |rt| {
-            let result = rt.apply(render.into_raw(), &[ctx.into_raw(), bx(0)])?;
-            let result = env::State(result);
-            env::retain_value(rt, result.ref_handle())
+            let result: Obj = rt.apply_obj(render, [ctx, Obj::scalar(0)])?;
+            env::retain_value(rt, result.borrow())
         })
     }
 }
 
 lean_rt::prim! {
     /// `Leap.currentSnapshotTasks : BaseIO (Array (SnapshotTask SnapshotTree))`.
-    pub(super) fn current_snapshot_tasks_prim[C: Core](rt: MetaHost<C>, _w: lean_rt::typed::Erased) -> Obj {
-        Ok(unsafe { Obj::from_raw(current_snapshot_tasks(rt)?.into_object()) })
+    pub(super) fn current_snapshot_tasks_prim[C: Core](rt: MetaHost<C>, _w: lean_rt::typed::Erased) -> Obj<Tasks> {
+        current_snapshot_tasks(rt)
     }
 }
 
 lean_rt::prim! {
     /// `Leap.commitSnapshotTasks (initial final) : BaseIO Unit`.
-    pub(super) fn commit_snapshot_tasks_prim[C: Core](rt: MetaHost<C>, initial: Obj, last: Obj, _w: lean_rt::typed::Erased) -> Obj {
+    pub(super) fn commit_snapshot_tasks_prim[C: Core](rt: MetaHost<C>) for lean_rt::overrides::LeapCommitSnapshotTasks => (initial, last, _w) -> Obj {
         if !initial.borrow().same(last.borrow()) {
-            rt.elab().messages.snapshot_tasks = Some(LeanSnapshotTasks(env::State(last.into_raw())));
+            rt.elab().messages.snapshot_tasks = Some(LeanSnapshotTasks(last));
         }
         Ok(Obj::scalar(0))
     }
@@ -1037,11 +984,11 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     /// `Leap.commitMessages (initial final) : BaseIO Unit`.
-    pub(super) fn commit_prim[C: Core](rt: MetaHost<C>, initial: Obj, last: Obj, _w: lean_rt::typed::Erased) -> Obj {
+    pub(super) fn commit_prim[C: Core](rt: MetaHost<C>) for lean_rt::overrides::LeapCommitMessages => (initial, last, _w) -> Obj {
         // Governs only the cost of importing a new immutable value. Equal contents at two addresses
         // take the same path as a changed log and produce the same messages.
         if !initial.borrow().same(last.borrow()) {
-            install(rt, last.borrow().raw())?;
+            install(rt, last.borrow())?;
         }
         Ok(Obj::scalar(0))
     }
@@ -1054,9 +1001,9 @@ pub(super) fn error_text<'a, C: Core>(rt: &mut Rt<MetaHost<C>>, msg: &'a crate::
 
 /// What `ex` says, for a failure that is not an elaboration error (a diagnostic's renderer that threw, a trace).
 pub(super) fn ex_text<C: Core>(rt: &mut Rt<MetaHost<C>>, ex: &crate::meta::Ex) -> String {
-    match ex {
-        crate::meta::Ex::Error(msg) => error_text(rt, msg).to_owned(),
-        ex => format!("{ex:?}"),
+    match ex.message() {
+        Some(msg) => error_text(rt, msg).to_owned(),
+        None => format!("{ex:?}"),
     }
 }
 
@@ -1077,12 +1024,12 @@ pub(super) fn logging<C: Core, T>(rt: &mut Rt<MetaHost<C>>, data: &StructuredMes
     out
 }
 
-pub(super) fn append<C: Core>(rt: &mut Rt<MetaHost<C>>, message: O) -> RuntimeResult<()> {
+pub(super) fn append<C: Core>(rt: &mut Rt<MetaHost<C>>, message: Ref<'_, LeanMsg>) -> RuntimeResult<()> {
     let old = current(rt)?;
-    let new = env::State(rt.call_borrowing(rt.host.fns.messages.add, &[message as u64, old.0 as u64])? as O);
+    let new = lean_rt::calls::message_log_add(rt, message.to_owned(), old)?;
     // On a callback's first write its caller can already have messages of its own.
     if rt.host.message_scope.is_some() && rt.elab().messages.lean.is_none() {
-        return install(rt, new.0);
+        return install(rt, new.borrow());
     }
     let environment = logging_environment(rt);
     let item = render(rt, message, &environment, false)?;
@@ -1101,7 +1048,7 @@ mod tests {
     #[ignore = "requires LEAP_LEAN_PATH with LeapMeta"]
     fn projection_error_keeps_the_inference_telescope_and_unsolved_type() {
         std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
-            use crate::meta::{Ctx, Ex, Meta as Native};
+            use crate::meta::{Ctx, Meta as Native};
             use crate::meta::msg_data::MsgData;
             use crate::expr::{BI, E};
             set_imports(&["Lean".into()]);
@@ -1118,7 +1065,7 @@ mod tests {
                 MsgData::Text("invalid projection".into()), MsgData::Indent(proj),
                 MsgData::Text("\nfrom type".into()), MsgData::Indent(ty),
             ]);
-            let Ex::Error(actual) = el.m.infer(proj).unwrap_err() else { panic!("expected projection error") };
+            let Ok(actual) = el.m.infer(proj).unwrap_err().into_error() else { panic!("expected projection error") };
             {
                 let data = actual.structure().expect("structured projection error");
                 let message = data.0.borrow();
@@ -1218,41 +1165,38 @@ mod tests {
 
             let mut meta = Meta::enter(&mut el).unwrap();
             let rt = &mut meta.rt;
-            let spec = env::State(frame::spec(rt, frame::FrameIn {
-                lctx: crate::meta::Ctx(0), roots: &[], ref_stx: bx(0), command: false,
-            }).unwrap().into_raw());
-            let init = fun(rt, "Leap.FrameSpec.coreState");
-            let state = rt.call_borrowing(init, &[spec.0 as u64, bx(0) as u64]).unwrap() as O;
-            let cell = env::State(unsafe { alloc_cell(REF, state, bx(0)) });
-            let caller = Caller::Core(cell.0);
+            let spec = frame::spec(rt, frame::FrameIn {
+                lctx: crate::meta::Ctx(0), roots: &[], ref_stx: Obj::<lean_rt::views::Syntax>::missing(), command: false,
+            }).unwrap();
+            let state = lean_rt::calls::frame_spec_core_state(rt, spec.borrow(), Erased).unwrap();
+            let cell = rt.new_ref(state);
+            let caller = Caller::Core(cell.borrow().raw());
             let before = current(rt).unwrap();
             let saved = enter(rt, caller);
-            assert_eq!(current(rt).unwrap().0, before.0);
+            assert!(current(rt).unwrap().borrow().same(before.borrow()));
             assert!(rt.elab().has_errors().unwrap());
-            let unreported = fun(rt, "Lean.MessageLog.toArray");
-            let rows = env::State(rt.call_borrowing(unreported, &[before.0 as u64]).unwrap() as O);
-            assert_eq!(unsafe { array_size(rows.0) }, 1);
+            let rows = lean_rt::calls::message_log_to_array(rt, before.borrow()).unwrap();
+            assert_eq!(rows.borrow().len(), 1);
 
             let checkpoint = rt.elab().save_elab();
-            let mark = fun(rt, "Lean.MessageLog.markAllReported");
-            let reported = env::State(rt.call_borrowing(mark, &[before.0 as u64]).unwrap() as O);
-            install(rt, reported.0).unwrap();
+            let reported = lean_rt::calls::message_log_mark_all_reported(rt, before.clone()).unwrap();
+            install(rt, reported.borrow()).unwrap();
             assert!(rt.elab().has_errors().unwrap());
             let now = current(rt).unwrap();
-            let rows = env::State(rt.call_borrowing(unreported, &[now.0 as u64]).unwrap() as O);
-            assert_eq!(unsafe { array_size(rows.0) }, 0);
-            let empty = env::State(rt.call(rt.host.fns.messages.empty, &[]).unwrap() as O);
-            install(rt, empty.0).unwrap();
+            let rows = lean_rt::calls::message_log_to_array(rt, now.borrow()).unwrap();
+            assert_eq!(rows.borrow().len(), 0);
+            let empty = lean_rt::calls::message_log_empty(rt).unwrap();
+            install(rt, empty.borrow()).unwrap();
             assert!(!rt.elab().has_errors().unwrap());
             rt.elab().restore_elab(&checkpoint);
-            assert_eq!(current(rt).unwrap().0, before.0);
-            rt.elab().log_exception(&err).unwrap();
+            assert!(current(rt).unwrap().borrow().same(before.borrow()));
+            rt.elab().log_exception(err).unwrap();
             let after = current(rt).unwrap();
             leave(rt, saved).unwrap();
-            assert_eq!(caller.get(rt).unwrap().0, after.0);
-            assert_eq!(current(rt).unwrap().0, before.0);
+            assert!(caller.get(rt).unwrap().borrow().same(after.borrow()));
+            assert!(current(rt).unwrap().borrow().same(before.borrow()));
 
-            install(rt, after.0).unwrap();
+            install(rt, after.borrow()).unwrap();
             drop(meta);
             assert_eq!(el.command_logged_errors(), ["warning", "term failed"]);
             assert_eq!(el.take_module_messages(), ["2:2-2:3: error: warning", "2:2-2:3: error: term failed"]);
@@ -1277,26 +1221,24 @@ mod tests {
             let (surviving, from_isolated, expected_surviving, expected_isolated) = {
                 let mut meta = Meta::enter(&mut el).unwrap();
                 let rt = &mut meta.rt;
-                let of_expr = fun(rt, "Lean.MessageData.ofExpr");
 
-                let x_handle = handles::expr(&mut rt.host, local_x);
-                assert_eq!(unsafe { handles::handle_kind(x_handle.borrow().raw()) }, handles::K_EXPR);
-                assert_ne!(unsafe { external_data(x_handle.borrow().raw()) } & handles::LOCAL, 0);
-                let x_msg_data = env::State(rt.call_borrowing(of_expr, &[x_handle.borrow().raw() as u64]).unwrap() as O);
+                let x_handle = boundary::lean_expr(&mut rt.host, local_x);
+                assert!(matches!(handles::kind_of(x_handle.borrow().erase()), Some((handles::K_EXPR, handles::HandleSlot::Local(_)))));
+                let x_msg_data = lean_rt::calls::message_data_of_expr(rt, x_handle.clone()).unwrap();
 
                 // A discarded backtracking exception stays LiveThrown without copying and is pruned on drop.
-                let discarded = StructuredMessage::thrown(rt, x_msg_data.ref_handle()).unwrap();
+                let discarded = StructuredMessage::thrown(rt, x_msg_data.borrow()).unwrap();
                 assert!(matches!(&*discarded.0.borrow(), Diagnostic::LiveThrown(..)));
                 assert!(rt.elab().pending_diagnostics.has_live());
                 drop(discarded);
                 assert!(!rt.elab().pending_diagnostics.has_live());
 
                 // A surviving exception stays LiveThrown until observed or frozen at declaration teardown.
-                let surviving = StructuredMessage::thrown(rt, x_msg_data.ref_handle()).unwrap();
+                let surviving = StructuredMessage::thrown(rt, x_msg_data.borrow()).unwrap();
                 assert!(matches!(&*surviving.0.borrow(), Diagnostic::LiveThrown(..)));
 
                 // Formatting a second copy while live gives the baseline expected output.
-                let observed_live = StructuredMessage::thrown(rt, x_msg_data.ref_handle()).unwrap();
+                let observed_live = StructuredMessage::thrown(rt, x_msg_data.borrow()).unwrap();
                 let expected_surviving = observed_live.text(rt);
                 assert!(matches!(&*observed_live.0.borrow(), Diagnostic::Thrown(..)));
                 assert!(matches!(&*surviving.0.borrow(), Diagnostic::LiveThrown(..)));
@@ -1305,12 +1247,12 @@ mod tests {
                 let (from_isolated, expected_isolated) = state::isolated(rt, |rt| {
                     let p = rt.elab().m.st.prop();
                     let inner_mvar = rt.elab().m.new_mvar(p, crate::meta::MKind::Natural);
-                    let m_handle = handles::expr(&mut rt.host, inner_mvar);
-                    assert_ne!(unsafe { external_data(m_handle.borrow().raw()) } & handles::LOCAL, 0);
-                    let m_msg_data = env::State(rt.call_borrowing(of_expr, &[m_handle.borrow().raw() as u64])? as O);
-                    let msg = StructuredMessage::thrown(rt, m_msg_data.ref_handle())?;
+                    let m_handle = boundary::lean_expr(&mut rt.host, inner_mvar);
+                    assert!(matches!(handles::kind_of(m_handle.borrow().erase()), Some((_, handles::HandleSlot::Local(_)))));
+                    let m_msg_data = lean_rt::calls::message_data_of_expr(rt, m_handle.clone())?;
+                    let msg = StructuredMessage::thrown(rt, m_msg_data.borrow())?;
                     assert!(matches!(&*msg.0.borrow(), Diagnostic::LiveThrown(..)));
-                    let expected = StructuredMessage::thrown(rt, m_msg_data.ref_handle())?.text(rt);
+                    let expected = StructuredMessage::thrown(rt, m_msg_data.borrow())?.text(rt);
                     Ok((msg, expected))
                 }).unwrap();
                 assert!(matches!(&*from_isolated.0.borrow(), Diagnostic::Thrown(..)));

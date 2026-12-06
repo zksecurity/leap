@@ -1,8 +1,9 @@
 //! Lean's LLVM bindings (`library/llvm.cpp`) as stock builds them, without LLVM: the backend reports itself missing,
 //! and every binding fails as stock's assertion does.
+#![forbid(unsafe_code)]
 use crate::interp::R;
 use crate::obj::*;
-use crate::typed::Erased;
+use crate::typed::{Erased, Value};
 
 fn unavailable<T>() -> R<T> {
     crate::interp::trap("Please build a version of Lean4 with -DLLVM=ON to invoke the LLVM backend function.")
@@ -202,14 +203,13 @@ crate::prim! {
 crate::prim! {
     /// `Lean.initLLVM`: the initializer of `Lean.Compiler.IR.EmitLLVM`, which has run with its module's.
     pub(crate) fn init_llvm(rt, _w: Erased) -> Obj {
-        Ok(unsafe { Obj::from_raw(super::sys::io_ok(bx(0))) })
+        Ok(Obj::<crate::view::IoResult<Any>>::ok(Obj::scalar(0)).erase())
     }
 }
 crate::prim! {
     /// `Lean.emitLLVM (env modName filepath)`: Lean's `Lean.IR.emitLLVM`, through the bindings above.
     pub(crate) fn emit_llvm(rt, env: Obj, module: Obj, path: Obj, _w: Erased) -> Obj {
         let f = rt.find_str("Lean.IR.emitLLVM").ok_or_else(|| crate::interp::Trap("Lean.IR.emitLLVM is not loaded".into()))?;
-        let r = rt.call(f, &[env.into_raw() as u64, module.into_raw() as u64, path.into_raw() as u64, bx(0) as u64])?;
-        Ok(unsafe { Obj::from_raw(r as O) })
+        rt.call_values(f, vec![Value::Obj(env), Value::Obj(module), Value::Obj(path), Value::Scalar(bx(0) as u64)])
     }
 }

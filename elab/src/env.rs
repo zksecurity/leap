@@ -114,6 +114,26 @@ pub enum Kind {
     Rec { all: Vec<Name>, nparams: u32, nindices: u32, nmotives: u32, nminors: u32, rules: Vec<RecRule>, k: bool },
 }
 
+impl Kind {
+    pub const AXIOM: u8 = 0;
+    pub const DEFINITION: u8 = 1;
+    pub const RECURSOR: u8 = 7;
+    /// The kind's tag in an artifact's constant record: 0 axiom, 1 definition, 2 theorem, 3 opaque, 4 quotient,
+    /// 5 inductive, 6 constructor, 7 recursor.
+    pub fn tag(&self) -> u8 {
+        match self {
+            Kind::Axiom => 0,
+            Kind::Def { .. } => 1,
+            Kind::Thm { .. } => 2,
+            Kind::Opaque { .. } => 3,
+            Kind::Quot(_) => 4,
+            Kind::Induct { .. } => 5,
+            Kind::Ctor { .. } => 6,
+            Kind::Rec { .. } => 7,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Const {
     pub name: Name,
@@ -202,6 +222,15 @@ pub struct Store {
 }
 
 impl Store {
+    /// Mark the terms and levels made so far as lasting (the declarations' are made after, and `rewind` forgets
+    /// them), and make every closed term and level from now on in the persistent segment
+    /// ([`Exprs::persist_closed`], [`LevelStore::persist_closed`]).
+    pub fn set_checkpoint(&mut self) {
+        self.lv.checkpoint();
+        self.ex.set_checkpoint();
+        self.lv.persist_closed();
+        self.ex.persist_closed();
+    }
     /// The free variable `x` stands for (itself unless it is an alias).
     #[inline]
     pub fn fvar_root(&self, x: u32) -> u32 {
@@ -246,12 +275,17 @@ impl MapPool {
 }
 
 const TCACHE_BITS: u32 = 16;
+/// The bits of a new traversal cache, which grows fourfold up to [`TCACHE_BITS`] once one traversal took more entries
+/// than it has slots, so that a pool of caches for small traversals keeps to a few pages.
+const TCACHE_MIN_BITS: u32 = 10;
 
 /// A direct-mapped memo from a term and a caller-supplied key to a term. The key identifies the binder offset
 /// during a traversal or the receiving context during free-variable translation. A generation invalidates old
 /// entries, and a collision replaces the old entry.
 pub struct TCache {
-    slots: Box<[(u64, u32, u32); 1 << TCACHE_BITS]>,
+    slots: Box<[(u64, u32, u32)]>,
+    shift: u32,
+    puts: usize,
     generation: u32,
     /// Level lists already substituted in this traversal (universe instantiation).
     pub lists: Vec<(u32, u32)>,
@@ -259,10 +293,11 @@ pub struct TCache {
 
 impl TCache {
     fn new() -> Box<TCache> {
-        Box::new(TCache { slots: vec![(0, 0, 0); 1 << TCACHE_BITS].into_boxed_slice().try_into().unwrap(), generation: 0, lists: Vec::new() })
+        Box::new(TCache { slots: vec![(0, 0, 0); 1 << TCACHE_MIN_BITS].into_boxed_slice(), shift: 64 - TCACHE_MIN_BITS, puts: 0, generation: 0, lists: Vec::new() })
     }
     fn begin(&mut self) {
         self.lists.clear();
+        self.puts = 0;
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
             self.slots.fill((0, 0, 0));
@@ -270,19 +305,29 @@ impl TCache {
         }
     }
     #[inline]
-    fn slot(key: u64) -> usize {
-        (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - TCACHE_BITS)) as usize
+    fn slot(&self, key: u64) -> usize {
+        (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> self.shift) as usize
     }
     #[inline]
     pub fn get(&self, e: Expr, off: u32) -> Option<Expr> {
+        crate::units::unit(crate::units::Path::Traverse);
         let key = (e.0 as u64) | (off as u64) << 32;
-        let (k, v, g) = self.slots[Self::slot(key)];
+        let (k, v, g) = self.slots[self.slot(key)];
         (g == self.generation && k == key).then_some(Expr(v))
     }
     #[inline]
     pub fn put(&mut self, e: Expr, off: u32, r: Expr) {
+        self.puts += 1;
+        if self.puts > self.slots.len() && self.shift > 64 - TCACHE_BITS {
+            // Entries of the current traversal are dropped: a cache only.
+            let bits = (64 - self.shift + 2).min(TCACHE_BITS);
+            self.slots = vec![(0, 0, 0); 1 << bits].into_boxed_slice();
+            self.shift = 64 - bits;
+            self.puts = 0;
+        }
         let key = (e.0 as u64) | (off as u64) << 32;
-        self.slots[Self::slot(key)] = (key, r.0, self.generation);
+        let slot = self.slot(key);
+        self.slots[slot] = (key, r.0, self.generation);
     }
 }
 
@@ -507,6 +552,8 @@ enum MappedBacking {
 /// A mapped artifact's `Section::Constants`, held for on-demand constant, `wf`, `structural`, and proof decoding.
 pub struct MappedModule {
     backing: MappedBacking,
+    /// The hash naming the artifact the section is part of.
+    artifact: crate::artifact::Hash,
     /// Per-module decode memo in this process (lane), allocated on first constant decode.
     memo: std::cell::RefCell<Option<Box<crate::build::const_section::DecodeMemo>>>,
 }
@@ -514,15 +561,16 @@ pub struct MappedModule {
 impl MappedModule {
     /// Map `Section::Constants` (`offset..offset+len`) from `file` with `MADV_RANDOM` so sparse lookups do not
     /// trigger sequential readahead of unused constants or theorem proofs.
-    pub fn open(file: &std::fs::File, offset: usize, len: usize) -> std::io::Result<Self> {
-        Ok(Self { backing: MappedBacking::Eager(map_const_slice(file, offset, len)?), memo: std::cell::RefCell::new(None) })
+    pub fn open(file: &std::fs::File, offset: usize, len: usize, artifact: crate::artifact::Hash) -> std::io::Result<Self> {
+        Ok(Self { backing: MappedBacking::Eager(map_const_slice(file, offset, len)?), artifact, memo: std::cell::RefCell::new(None) })
     }
 
     /// Defer opening and mapping `Section::Constants` at `path[offset..offset+len]` until the first constant, proof,
     /// `wf`, or `structural` lookup in this module (holds zero file descriptors and zero mappings when unused).
-    pub fn deferred(path: std::path::PathBuf, offset: usize, len: usize) -> Self {
+    pub fn deferred(path: std::path::PathBuf, offset: usize, len: usize, artifact: crate::artifact::Hash) -> Self {
         Self {
             backing: MappedBacking::Deferred { path, offset, len, slice: OnceLock::new() },
+            artifact,
             memo: std::cell::RefCell::new(None),
         }
     }
@@ -541,6 +589,25 @@ impl MappedModule {
 
     pub(crate) fn section(&self) -> crate::build::const_section::ConstSection<'_> {
         crate::build::const_section::ConstSection::parse(self.data()).expect("mapped constants section")
+    }
+
+    fn kind_tag(&self, const_idx: u32) -> u8 {
+        self.section().kind_tag(const_idx as usize)
+    }
+
+    /// The hash naming the artifact the section is part of.
+    pub fn artifact(&self) -> &crate::artifact::Hash {
+        &self.artifact
+    }
+
+    /// Constant `const_idx` with its definition's or opaque's value left to its node, and unless `typed` its type too
+    /// ([`crate::build::const_section::ConstSection::decode_const_shell`]): nothing of it is kept here.
+    fn decode_const_shell(&self, mod_idx: u32, const_idx: u32, typed: bool, st: &Store) -> (Const, Option<u32>) {
+        let sec = self.section();
+        let mut guard = self.memo.borrow_mut();
+        let memo = guard.get_or_insert_with(|| Box::new(crate::build::const_section::DecodeMemo::default()));
+        let mut sink = crate::build::const_section::SharedStoreSink { st };
+        sec.decode_const_shell(const_idx as usize, Some(mod_idx), typed, &mut sink, memo)
     }
 
     fn decode_const(&self, mod_idx: u32, const_idx: u32, st: &Store) -> Const {
@@ -1369,6 +1436,46 @@ impl Env {
     pub fn get(&self, st: &Store, n: Name) -> Option<&Const> {
         self.get_indexed(st, n).map(|(_, c)| c)
     }
+    /// The mapped `(module, row)` of constant `i`'s artifact record while it is not decoded, where reading it decodes
+    /// nothing this environment keeps; `None` once it is decoded, and for a constant without an artifact record.
+    pub(crate) fn unmaterialized_source(&self, i: usize) -> Option<(u32, u32)> {
+        if let Some(lane) = &self.lane_decoded && lane.get(i).is_some() { return None; }
+        let count = self.imported.len();
+        if i < count {
+            if self.imported.get_if_decoded(i).is_some() { return None; }
+            let meta = self.imported.lazy.as_ref()?[i];
+            Some((meta.mod_idx, meta.const_idx))
+        } else {
+            let local = i - count;
+            if self.consts.get_if_decoded(local).is_some() { return None; }
+            let (mod_idx, const_idx) = self.consts.meta_at(local).source();
+            (mod_idx != u32::MAX).then_some((mod_idx, const_idx))
+        }
+    }
+    /// The mapped module `m`'s constants section.
+    pub(crate) fn mapped_module(&self, m: u32) -> &MappedModule {
+        &self.mapped[m as usize]
+    }
+    /// The number of mapped modules.
+    pub(crate) fn mapped_len(&self) -> usize {
+        self.mapped.len()
+    }
+    /// The constant at mapped `(module, row)` without its type or value, with its value's node, decoded for one read and
+    /// kept nowhere ([`crate::build::const_section::ConstSection::decode_const_shell`]).
+    pub(crate) fn decode_shell(&self, st: &Store, (m, row): (u32, u32)) -> (Const, Option<u32>) {
+        self.mapped[m as usize].decode_const_shell(m, row, false, st)
+    }
+    /// [`Env::decode_shell`] with the type decoded (into `st`'s persistent segment): only the value left to its node.
+    pub(crate) fn decode_typed_shell(&self, st: &Store, (m, row): (u32, u32)) -> (Const, Option<u32>) {
+        self.mapped[m as usize].decode_const_shell(m, row, true, st)
+    }
+    /// Constant `i`'s kind ([`Kind::tag`]): its decoded form's, else its artifact record's, which it does not decode.
+    pub(crate) fn kind_tag(&self, st: &Store, i: usize) -> u8 {
+        match self.unmaterialized_source(i) {
+            Some((m, row)) => self.mapped[m as usize].kind_tag(row),
+            None => self.at(st, i).kind.tag(),
+        }
+    }
     /// The constant named `n` with its position among the environment's constants.
     #[inline]
     pub fn get_indexed(&self, st: &Store, n: Name) -> Option<(usize, &Const)> {
@@ -1969,7 +2076,7 @@ fn read_lazy_deps(
         r.1 += 8;
         let len = u64::from_le_bytes(r.0[r.1..r.1 + 8].try_into().unwrap()) as usize;
         r.1 += 8;
-        mapped.push(Rc::new(MappedModule::deferred(crate::artifact::path(store_dir, &hash), offset, len)));
+        mapped.push(Rc::new(MappedModule::deferred(crate::artifact::path(store_dir, &hash), offset, len, hash)));
     }
     let n_consts = r.u32() as usize;
     let mut consts = Vec::with_capacity(n_consts);

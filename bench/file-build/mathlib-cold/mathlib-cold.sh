@@ -198,6 +198,10 @@ state=$project/.lake/leap
 for name in build.log plan.json; do
   if [ -f "$state/$name" ]; then cp "$state/$name" "$out/"; fi
 done
+# Under LEAP_PROFILE_BUILD (the nightly's), the build's per-command heartbeats (bench/heartbeats/leap-rows.py), from its
+# logs and its lanes' before anything else runs in the workspace.
+[ -z "${LEAP_PROFILE_BUILD:-}" ] || python3 -B "$repo/bench/heartbeats/leap-rows.py" "$state" > "$out/heartbeats.tsv" ||
+  printf 'The build'"'"'s heartbeat rows could not be read.\n' >&2
 for part in dependencies build; do
   if [ -f "$state/$part/status.jsonl" ]; then
     kept=$out/.lake/leap/$part

@@ -407,7 +407,7 @@ impl<C: Core> Elab<C> {
             && self.exporting()
             && self.m.st_ref().names.is_private(c)
         {
-            return Err(crate::meta::Ex::Error(self.unknown_constant(c)));
+            return Err(crate::meta::Ex::error(self.unknown_constant(c)));
         }
         let saved = self.m.lctx();
         let mut t = match_type;
@@ -681,7 +681,7 @@ impl<C: Core> Elab<C> {
             let indices = self.match_collect_deps(&[index], &exprs)?;
             match self.update_match_type(&indices, match_type) {
                 Ok(t) => match_type = t,
-                Err(_) => return throw(self, first, crate::meta::Ex::Error(String::new().into())),
+                Err(_) => return throw(self, first, crate::meta::Ex::error(String::new())),
             }
             let mut wildcards = Vec::new();
             for &ix in &indices {
@@ -1173,7 +1173,7 @@ impl<C: Core> Elab<C> {
         let message = self.structured_message(text, base);
         let reference = self.get_ref().clone();
         if actual > expected {
-            return Err(crate::meta::Ex::Error(message));
+            return Err(crate::meta::Ex::error(message));
         }
         self.log_at(&reference, super::log::Severity::Error, message)?;
         let mut pats = pats.to_vec();

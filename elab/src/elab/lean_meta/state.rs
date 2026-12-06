@@ -38,10 +38,12 @@ pub(super) mod mctx {
 
 /// A set of native (universe) metavariable IDs, as bits of words that the versions holding it share: a version's
 /// copy writes one word per ID it adds or removes, and extending the ID range writes one word per 64 IDs, instead of
-/// a path of a persistent hash trie per ID.
+/// a path of a persistent hash trie per ID. The words start at the lowest one it covers (`base`): a set made for a
+/// context of a long run holds no words for the IDs below its own.
 #[derive(Clone, Default)]
 pub struct IdSet {
     words: im::Vector<u64>,
+    base: usize,
     len: usize,
 }
 
@@ -51,21 +53,35 @@ impl IdSet {
     }
 
     pub fn contains(&self, id: &u32) -> bool {
-        self.words.get(*id as usize / 64).is_some_and(|word| word & (1 << (id % 64)) != 0)
+        let i = *id as usize / 64;
+        i >= self.base && self.words.get(i - self.base).is_some_and(|word| word & (1 << (id % 64)) != 0)
+    }
+
+    /// The position of word `i` in `words`, which then covers it: an empty set starts at it, and a lower or higher
+    /// word extends the range with zero words.
+    fn cover(&mut self, i: usize) -> usize {
+        if self.words.is_empty() {
+            self.base = i;
+            self.words.push_back(0);
+            return 0;
+        }
+        if i < self.base {
+            for _ in i..self.base { self.words.push_front(0); }
+            self.base = i;
+            return 0;
+        }
+        let k = i - self.base;
+        while self.words.len() <= k { self.words.push_back(0); }
+        k
     }
 
     /// Add `id`; whether the set lacked it.
     pub fn insert(&mut self, id: u32) -> bool {
-        let (i, bit) = (id as usize / 64, 1u64 << (id % 64));
-        if i >= self.words.len() {
-            while self.words.len() < i { self.words.push_back(0); }
-            self.words.push_back(bit);
-            self.len += 1;
-            return true;
-        }
-        let word = self.words[i];
+        let bit = 1u64 << (id % 64);
+        let k = self.cover(id as usize / 64);
+        let word = self.words[k];
         if word & bit != 0 { return false; }
-        self.words.set(i, word | bit);
+        self.words.set(k, word | bit);
         self.len += 1;
         true
     }
@@ -79,16 +95,11 @@ impl IdSet {
             let low = if i == first { start % 64 } else { 0 };
             let high = if i == last { (end - 1) % 64 + 1 } else { 64 };
             let mask = (u64::MAX << low) & (u64::MAX >> (64 - high));
-            if i >= self.words.len() {
-                while self.words.len() < i { self.words.push_back(0); }
-                self.words.push_back(mask);
-                self.len += mask.count_ones() as usize;
-                continue;
-            }
-            let word = self.words[i];
+            let k = self.cover(i);
+            let word = self.words[k];
             if word | mask != word {
                 self.len += (mask & !word).count_ones() as usize;
-                self.words.set(i, word | mask);
+                self.words.set(k, word | mask);
             }
         }
     }
@@ -96,23 +107,25 @@ impl IdSet {
     /// Remove `id`; whether the set had it.
     pub fn remove(&mut self, id: &u32) -> bool {
         let i = *id as usize / 64;
-        let Some(&word) = self.words.get(i) else { return false };
+        if i < self.base { return false; }
+        let Some(&word) = self.words.get(i - self.base) else { return false };
         let value = word & !(1 << (id % 64));
         if value == word { return false; }
-        self.words.set(i, value);
+        self.words.set(i - self.base, value);
         self.len -= 1;
         true
     }
 
     /// The IDs in ascending order.
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
-        self.words.iter().enumerate().flat_map(|(i, &word)| {
+        let base = self.base;
+        self.words.iter().enumerate().flat_map(move |(i, &word)| {
             let mut rest = word;
             std::iter::from_fn(move || {
                 if rest == 0 { return None; }
                 let bit = rest.trailing_zeros();
                 rest &= rest - 1;
-                Some(i as u32 * 64 + bit)
+                Some((base + i) as u32 * 64 + bit)
             })
         })
     }
@@ -303,28 +316,148 @@ fn level_maps(m: Ref<lean::MetavarContext>) -> (usize, usize) {
 struct DeclarationIndices {
     /// The index of each native ID, `NO_INDEX` for one that has none. Tasks share these indices with the
     /// expressions they return, so restoring a task's context reuses the ID in its native expressions.
-    by_id: Rc<RefCell<Vec<usize>>>,
+    by_id: Rc<RefCell<IdIndices>>,
     /// An isolated context's indices (`isolate`): it reads its caller's `by_id` and numbers the declarations that has
     /// no index here, so that the caller's numbering stays as if the isolated context had not run.
-    own: Option<Rc<RefCell<rustc_hash::FxHashMap<u32, usize>>>>,
+    own: Option<Rc<RefCell<OwnIndices>>>,
     /// Every native ID below has an index.
     reserved: usize,
     /// One past the largest index seen or reserved in the running task.
     next: usize,
+    /// The numbering the last context isolated in this one gave its unreserved declarations.
+    memo: IsolatedMemo,
 }
 
 const NO_INDEX: usize = usize::MAX;
 
-impl DeclarationIndices {
+/// `DeclarationIndices::by_id`, with the number of writes to it.
+#[derive(Default)]
+struct IdIndices {
+    ids: Vec<usize>,
+    writes: u64,
+}
+
+/// The numbering a context isolated in a caller gives the caller's declarations past its `reserved`, kept for the next
+/// context it isolates (`DeclarationIndices::isolated`): it depends on the caller's `reserved`, `next`, `by_id` and own
+/// layer (`key`) and on which declarations are undone, so the next one keeps it below the lowest ID whose undone status
+/// changed since (`Undone::low_since`) and numbers on from there. A context is isolated for each message (a trace's
+/// every node), and a long search between them makes declarations without reserving them.
+#[derive(Default)]
+struct IsolatedMemo(Option<MemoNumbering>);
+
+struct MemoNumbering {
+    /// The caller's `reserved` and `next`, the writes to its `by_id` and own layer, and the undone IDs' history its
+    /// epoch counts in.
+    key: (usize, usize, u64, u64, u64),
+    /// The undone IDs' epoch it is numbered at.
+    epoch: u64,
+    /// The numbering, dense from the caller's `reserved`: the isolated contexts' layer under their own.
+    layer: Rc<RefCell<OwnIndices>>,
+    /// The counter after each ID of the numbering.
+    counters: Vec<usize>,
+}
+
+/// A copy of the indices does not isolate contexts in the original's place.
+impl Clone for IsolatedMemo {
+    fn clone(&self) -> Self { IsolatedMemo(None) }
+}
+
+/// The index Lean's counter gives a declaration: one undone takes the index before `counter` and leaves it, a live
+/// one the counter or `next` past it, and moves the counter past that.
+fn number(counter: &mut usize, next: usize, undone: bool) -> usize {
+    if undone {
+        counter.saturating_sub(1)
+    } else {
+        let index = (*counter).max(next);
+        *counter = index + 1;
+        index
+    }
+}
+
+/// An isolated context's own indices, layered on those of the isolated context it runs in (`parent`, read and not
+/// copied: the parent is suspended while it runs): dense from `base`, its caller's `reserved` when it was isolated,
+/// where it numbers the declarations its caller has not, and the few below that it sets itself. A context is isolated
+/// for each message (a trace's every node), so making one costs no copy of its caller's numbering.
+#[derive(Default)]
+struct OwnIndices {
+    parent: Option<Rc<RefCell<OwnIndices>>>,
+    base: usize,
+    dense: Vec<usize>,
+    below: rustc_hash::FxHashMap<u32, usize>,
+    /// The number of writes to it.
+    writes: u64,
+}
+
+impl OwnIndices {
     fn get(&self, id: u32) -> Option<usize> {
-        if let Some(own) = &self.own && let Some(&index) = own.borrow().get(&id) { return Some(index); }
-        self.by_id.borrow().get(id as usize).copied().filter(|&index| index != NO_INDEX)
+        let index = match (id as usize).checked_sub(self.base) {
+            Some(k) => self.dense.get(k).copied(),
+            None => self.below.get(&id).copied(),
+        };
+        match index.filter(|&index| index != NO_INDEX) {
+            Some(index) => Some(index),
+            None => self.parent.as_ref().and_then(|parent| parent.borrow().get(id)),
+        }
     }
 
-    /// The indices of an isolated context run in this one: this one's, which it reads, and its own past them.
-    fn isolated(&self) -> Self {
-        let own = self.own.as_ref().map_or_else(Default::default, |own| own.borrow().clone());
-        DeclarationIndices { by_id: self.by_id.clone(), own: Some(Rc::new(RefCell::new(own))), reserved: self.reserved, next: self.next }
+    fn insert(&mut self, id: u32, index: usize) {
+        self.writes += 1;
+        match (id as usize).checked_sub(self.base) {
+            Some(k) => {
+                if self.dense.len() <= k { self.dense.resize(k + 1, NO_INDEX); }
+                self.dense[k] = index;
+            }
+            None => { self.below.insert(id, index); }
+        }
+    }
+}
+
+impl DeclarationIndices {
+    fn get(&self, id: u32) -> Option<usize> {
+        if let Some(own) = &self.own && let Some(index) = own.borrow().get(id) { return Some(index); }
+        self.by_id.borrow().ids.get(id as usize).copied().filter(|&index| index != NO_INDEX)
+    }
+
+    /// The indices of a context isolated in this one when `count` declarations exist, `undone` of them undone: this
+    /// one's, which it reads, and its own past them, those up to `count` numbered as its `reserve` numbers them
+    /// (through the memo) and reserved.
+    fn isolated(&mut self, count: usize, undone: &crate::meta::Undone) -> Self {
+        let layer = |parent: Option<Rc<RefCell<OwnIndices>>>, base: usize| Some(Rc::new(RefCell::new(OwnIndices { parent, base, ..Default::default() })));
+        if count <= self.reserved {
+            self.memo.0 = None;
+            return DeclarationIndices { by_id: self.by_id.clone(), own: layer(self.own.clone(), self.reserved), reserved: self.reserved, next: self.next, memo: Default::default() };
+        }
+        let key = (self.reserved, self.next, self.by_id.borrow().writes, self.own.as_ref().map_or(0, |own| own.borrow().writes), undone.history());
+        let mut memo = match self.memo.0.take() {
+            // A layer an isolated context still holds stays as it is.
+            Some(mut memo) if memo.key == key && Rc::strong_count(&memo.layer) == 1 => {
+                let changed = undone.low_since(memo.epoch).map_or(usize::MAX, |low| (low as usize).saturating_sub(self.reserved));
+                let keep = changed.min(count - self.reserved).min(memo.counters.len());
+                memo.counters.truncate(keep);
+                memo.layer.borrow_mut().dense.truncate(keep);
+                memo
+            }
+            _ => MemoNumbering { key, epoch: 0, layer: layer(self.own.clone(), self.reserved).expect("a layer"), counters: Vec::new() },
+        };
+        memo.epoch = undone.epoch();
+        {
+            let by_id = self.by_id.borrow();
+            let mut own = memo.layer.borrow_mut();
+            let mut counter = memo.counters.last().copied().unwrap_or(self.next);
+            for id in self.reserved + memo.counters.len()..count {
+                if !(by_id.ids.get(id).is_some_and(|&index| index != NO_INDEX) || own.get(id as u32).is_some()) {
+                    let index = number(&mut counter, self.next, undone.contains(id as u32));
+                    own.insert(id as u32, index);
+                }
+                memo.counters.push(counter);
+            }
+        }
+        let counter = memo.counters.last().copied().unwrap_or(self.next);
+        let isolated = DeclarationIndices {
+            by_id: self.by_id.clone(), own: layer(Some(memo.layer.clone()), count), reserved: count, next: self.next.max(counter), memo: Default::default(),
+        };
+        self.memo.0 = Some(memo);
+        isolated
     }
 
     /// Number new native declarations in creation order and return the context's updated counter. Live declarations
@@ -332,30 +465,22 @@ impl DeclarationIndices {
     /// declaration takes the index before the context's counter and leaves it unchanged.
     fn reserve(&mut self, count: usize, mut counter: usize, undone: impl Fn(u32) -> bool) -> usize {
         let from = self.reserved.min(count);
-        let mut number = |counter: &mut usize, next: usize, id: usize| -> usize {
-            if undone(id as u32) {
-                counter.saturating_sub(1)
-            } else {
-                let index = (*counter).max(next);
-                *counter = index + 1;
-                index
-            }
-        };
         match &self.own {
             None => {
                 let mut by_id = self.by_id.borrow_mut();
-                if by_id.len() < count { by_id.resize(count, NO_INDEX); }
+                by_id.writes += 1;
+                if by_id.ids.len() < count { by_id.ids.resize(count, NO_INDEX); }
                 for id in from..count {
-                    if by_id[id] != NO_INDEX { continue; }
-                    by_id[id] = number(&mut counter, self.next, id);
+                    if by_id.ids[id] != NO_INDEX { continue; }
+                    by_id.ids[id] = number(&mut counter, self.next, undone(id as u32));
                 }
             }
             Some(own) => {
                 let by_id = self.by_id.borrow();
                 let mut own = own.borrow_mut();
                 for id in from..count {
-                    if by_id.get(id).is_some_and(|&index| index != NO_INDEX) || own.contains_key(&(id as u32)) { continue; }
-                    let index = number(&mut counter, self.next, id);
+                    if by_id.ids.get(id).is_some_and(|&index| index != NO_INDEX) || own.get(id as u32).is_some() { continue; }
+                    let index = number(&mut counter, self.next, undone(id as u32));
                     own.insert(id as u32, index);
                 }
             }
@@ -370,8 +495,9 @@ impl DeclarationIndices {
             None => {
                 let id = id as usize;
                 let mut by_id = self.by_id.borrow_mut();
-                if by_id.len() <= id { by_id.resize(id + 1, NO_INDEX); }
-                by_id[id] = index;
+                by_id.writes += 1;
+                if by_id.ids.len() <= id { by_id.ids.resize(id + 1, NO_INDEX); }
+                by_id.ids[id] = index;
             }
             Some(own) => { own.borrow_mut().insert(id, index); }
         }
@@ -932,7 +1058,7 @@ fn extend_ctx<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>,
             Some(v) => Some(to_expr(&mut rt.host, v.erase())?),
             None => None,
         };
-        let key = NameKey(id.raw());
+        let key = NameKey::of(id);
         // A variable Lean's terms mentioned before a context declared it gets its declaration here.
         if let Some(&x) = rt.host.hs.fvar_of.get(&key)
             && rt.elab().m.fdecl(x).home == crate::meta::UNDECLARED
@@ -965,7 +1091,7 @@ fn extend_ctx<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>,
 /// The engine's free variable for Lean's local declaration `d` of local context `l`: one of its ID with the same
 /// kind, type and value, which the ID names from now on.
 fn known_decl<C: Core>(rt: &mut Rt<MetaHost<C>>, l: Ref<'_, lean::LocalContext>, d: Ref<'_, lean::LocalDecl>) -> R<Option<u32>> {
-    let key = NameKey(decl_parts(d).id.raw());
+    let key = NameKey::of(decl_parts(d).id);
     let Some(&x) = rt.host.hs.fvar_of.get(&key) else { return Ok(None) };
     // The ID's variable, then its others newest first. Conversions only append to them.
     let n = rt.host.hs.fvar_alts().get(&key).map_or(0, |xs| xs.len());
@@ -1010,10 +1136,10 @@ pub(super) fn captured_context<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: &crate::m
     for &(i, depth, value) in &ctx.levels {
         let id = super::handles::lmvar_name(&mut rt.host, i);
         let index = rt.host.sync.level_indices.declare(i, &mut lcounter);
-        m = add_level_decl(m, id.borrow().raw(), depth, index);
+        m = add_level_decl(m, id.borrow(), depth, index);
         if let Some(v) = value {
             let value = super::handles::level(&mut rt.host, v);
-            m = assign_field(m, mctx::LASSIGNMENT, id.borrow().raw(), value.into_raw());
+            m = assign_level(m, id.borrow(), value);
         }
     }
     for (i, decl, value, delayed) in &ctx.exprs {
@@ -1024,8 +1150,8 @@ pub(super) fn captured_context<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: &crate::m
         }
         if let Some(v) = value {
             let id = mvar_name(&mut rt.host, *i);
-            let value = expr(&mut rt.host, *v);
-            m = assign_field(m, mctx::EASSIGNMENT, id.borrow().raw(), value.into_raw());
+            let value = super::boundary::lean_expr(&mut rt.host, *v);
+            m = assign_expr(m, id.borrow(), value);
         }
     }
     Ok(with_counters(m, counter, lcounter))
@@ -1080,8 +1206,10 @@ fn isolate<C: Core, T>(rt: &mut Rt<MetaHost<C>>, swap: fn(&mut super::handles::H
     swap(&mut rt.host.hs, &mut names);
     let mut fresh = Sync::new(rt.host.sync.f);
     // The native metavariables keep their indices: the isolated context numbers only those its caller has not.
-    fresh.expr_indices = rt.host.sync.expr_indices.isolated();
-    fresh.level_indices = rt.host.sync.level_indices.isolated();
+    let (el, sync) = rt.host.elab_and_sync();
+    let (exprs, levels) = el.m.undone_ids();
+    fresh.expr_indices = sync.expr_indices.isolated(el.m.num_mvars(), exprs);
+    fresh.level_indices = sync.level_indices.isolated(el.m.num_lmvars(), levels);
     let outer = std::mem::replace(&mut rt.host.sync, fresh);
     let result = initial(rt, &[]).and_then(|base| { drop(base); f(rt) });
     super::messages::freeze(rt);
@@ -1343,24 +1471,37 @@ fn insert_map<K, V, S: super::phm::Keys<K, Error = std::convert::Infallible>>(
     super::phm::phm_insert(&mut keys, map, hash, 1, key, value).unwrap()
 }
 
-/// Insert `value` (owned) under `id` (borrowed) in a metavariable declaration or assignment map of `m` (owned).
-pub(super) fn assign_field(m: Obj<lean::MetavarContext>, field: usize, id: O, value: O) -> Obj<lean::MetavarContext> {
+/// Declare `id` (borrowed) in `m` (owned) by `decl`.
+pub(super) fn add_decl_of(m: Obj<lean::MetavarContext>, id: Ref<'_, lean::Name>, decl: Obj<lean::MetavarDecl>) -> Obj<lean::MetavarContext> {
     let mut m = m.into_mut();
-    let id = unsafe { Ref::from_raw(id).cast::<lean::Name>() }.to_owned();
-    match field {
-        mctx::DECLS => { m.update_decls(|map| insert_map(map, IdKeys, id, unsafe { Obj::from_raw(value).cast() })); }
-        mctx::LASSIGNMENT => { m.update_l_assignment(|map| insert_map(map, IdKeys, id, unsafe { Obj::from_raw(value).cast() })); }
-        mctx::EASSIGNMENT => { m.update_e_assignment(|map| insert_map(map, IdKeys, id, unsafe { Obj::from_raw(value).cast() })); }
-        mctx::DASSIGNMENT => { m.update_d_assignment(|map| insert_map(map, IdKeys, id, unsafe { Obj::from_raw(value).cast() })); }
-        _ => panic!("an assignment field"),
-    }
+    m.update_decls(|map| insert_map(map, IdKeys, id.to_owned(), decl));
+    m.into_obj()
+}
+
+/// Assign universe metavariable `id` (borrowed) in `m` (owned).
+pub(super) fn assign_level(m: Obj<lean::MetavarContext>, id: Ref<'_, lean::Name>, value: Obj<lean::Level>) -> Obj<lean::MetavarContext> {
+    let mut m = m.into_mut();
+    m.update_l_assignment(|map| insert_map(map, IdKeys, id.to_owned(), value));
+    m.into_obj()
+}
+
+/// Assign metavariable `id` (borrowed) in `m` (owned).
+pub(super) fn assign_expr(m: Obj<lean::MetavarContext>, id: Ref<'_, lean::Name>, value: Obj<lean::Expr>) -> Obj<lean::MetavarContext> {
+    let mut m = m.into_mut();
+    m.update_e_assignment(|map| insert_map(map, IdKeys, id.to_owned(), value));
+    m.into_obj()
+}
+
+/// Delay-assign metavariable `id` (borrowed) in `m` (owned).
+pub(super) fn assign_delayed(m: Obj<lean::MetavarContext>, id: Ref<'_, lean::Name>, value: Obj<lean::DelayedMetavarAssignment>) -> Obj<lean::MetavarContext> {
+    let mut m = m.into_mut();
+    m.update_d_assignment(|map| insert_map(map, IdKeys, id.to_owned(), value));
     m.into_obj()
 }
 
 /// Erase the binding of `id` (borrowed) from `field` of `m` (owned).
-pub(super) fn erase_field(m: Obj<lean::MetavarContext>, field: usize, id: O) -> Obj<lean::MetavarContext> {
+pub(super) fn erase_field(m: Obj<lean::MetavarContext>, field: usize, id: Ref<'_, lean::Name>) -> Obj<lean::MetavarContext> {
     let mut m = m.into_mut();
-    let id = unsafe { Ref::from_raw(id).cast::<lean::Name>() };
     let hash = IdKeys.hash(id).unwrap();
     match field {
         mctx::LDECLS => { m.update_l_decls(|map| super::phm::phm_erase(&mut IdKeys, map, hash, id).unwrap()); }
@@ -1373,19 +1514,16 @@ pub(super) fn erase_field(m: Obj<lean::MetavarContext>, field: usize, id: O) -> 
     m.into_obj()
 }
 
-pub(super) fn add_user_name(m: Obj<lean::MetavarContext>, user_name: O, id: O) -> Obj<lean::MetavarContext> {
+pub(super) fn add_user_name(m: Obj<lean::MetavarContext>, user_name: Obj<lean::Name>, id: Ref<'_, lean::Name>) -> Obj<lean::MetavarContext> {
     let mut m = m.into_mut();
-    let name = unsafe { Obj::from_raw(user_name).cast::<lean::Name>() };
-    let id = unsafe { Ref::from_raw(id).cast::<lean::Name>() }.to_owned();
-    m.update_user_names(|map| insert_map(map, NameKeys, name, id));
+    m.update_user_names(|map| insert_map(map, NameKeys, user_name, id.to_owned()));
     m.into_obj()
 }
 
-/// Use the user-name table of `source` (borrowed) in `m` (owned).
-pub(super) fn with_user_names(m: Obj<lean::MetavarContext>, source: O) -> Obj<lean::MetavarContext> {
+/// Use the user-name table of `source` in `m` (owned).
+pub(super) fn with_user_names(m: Obj<lean::MetavarContext>, source: Ref<'_, lean::MetavarContext>) -> Obj<lean::MetavarContext> {
     let mut m = m.into_mut();
-    let names = unsafe { Ref::from_raw(source).cast::<lean::MetavarContext>() }.user_names().to_owned();
-    m.set_user_names(names);
+    m.set_user_names(source.user_names().to_owned());
     m.into_obj()
 }
 
@@ -1397,11 +1535,10 @@ pub(super) fn with_depth(m: Obj<lean::MetavarContext>, depth: u32) -> Obj<lean::
 }
 
 /// Insert the level declaration of `id` (borrowed) into `m` (owned) at its original depth and index.
-pub(super) fn add_level_decl(m: Obj<lean::MetavarContext>, id: O, depth: u32, index: usize) -> Obj<lean::MetavarContext> {
+pub(super) fn add_level_decl(m: Obj<lean::MetavarContext>, id: Ref<'_, lean::Name>, depth: u32, index: usize) -> Obj<lean::MetavarContext> {
     let mut m = m.into_mut();
     let decl = Obj::ctor(0, [Obj::<lean_rt::view::Nat>::of_u64(depth as u64).erase(), Obj::<lean_rt::view::Nat>::of_u64(index as u64).erase()], 0);
-    let id = unsafe { Ref::from_raw(id).cast::<lean::Name>() }.to_owned();
-    m.update_l_decls(|map| insert_map(map, IdKeys, id, decl));
+    m.update_l_decls(|map| insert_map(map, IdKeys, id.to_owned(), decl));
     m.into_obj()
 }
 
@@ -1418,28 +1555,23 @@ fn small<T: TryFrom<u64>>(n: Ref<'_, Nat>, message: &str) -> R<T> {
     n.to_machine().ok_or_else(|| Trap(message.into()))
 }
 
-pub(super) fn add_expr_decl(m: Obj<lean::MetavarContext>, id: O, user_name: O, lctx: O, insts: O, ty: O, kind: u8, num_scope_args: usize, depth: u32, index: usize) -> Obj<lean::MetavarContext> {
-    let mut m = m.into_mut();
-    let name = unsafe { Obj::from_raw(user_name).cast::<lean::Name>() };
-    let anonymous = name.borrow().is_scalar();
-    let for_table = (!anonymous).then(|| name.clone());
-    let decl = unsafe { Obj::from_raw(expr_decl(name.into_raw(), lctx, insts, ty, kind, num_scope_args, depth, index)).cast::<lean::MetavarDecl>() };
-    let id = unsafe { Ref::from_raw(id).cast::<lean::Name>() }.to_owned();
-    m.update_decls(|map| insert_map(map, IdKeys, id.clone(), decl));
-    if let Some(name) = for_table {
-        m.update_user_names(|map| insert_map(map, NameKeys, name, id));
+/// Declare `id` (borrowed) in `m` (owned) by `decl`, its user name in the user-name table.
+pub(super) fn add_expr_decl(m: Obj<lean::MetavarContext>, id: Ref<'_, lean::Name>, decl: Obj<lean::MetavarDecl>) -> Obj<lean::MetavarContext> {
+    let name = decl.borrow().user_name();
+    let for_table = (!name.is_scalar()).then(|| name.to_owned());
+    let m = add_decl_of(m, id, decl);
+    match for_table {
+        Some(name) => add_user_name(m, name, id),
+        None => m,
     }
-    m.into_obj()
 }
 
-pub(super) fn expr_decl(user_name: O, lctx: O, insts: O, ty: O, kind: u8, num_scope_args: usize, depth: u32, index: usize) -> O {
-    unsafe {
-        // `MetavarDecl`: userName, lctx, type, depth, localInstances, numScopeArgs, index; kind in the scalar area.
-        let decl = alloc_ctor(0, 7, 1);
-        for (i, v) in [user_name, lctx, ty, bx(depth as usize), insts, bx(num_scope_args), bx(index)].into_iter().enumerate() { ctor_set(decl, i, v); }
-        *ctor_scalar(decl, 7, 0) = kind;
-        decl
-    }
+/// `MetavarDecl` of its parts.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn expr_decl(user_name: Obj<lean::Name>, lctx: Obj<lean::LocalContext>, insts: Obj<lean_rt::view::Array<lean::LocalInstance>>,
+    ty: Obj<lean::Expr>, kind: u8, num_scope_args: usize, depth: u32, index: usize) -> Obj<lean::MetavarDecl> {
+    let nat = |n: usize| Obj::<lean_rt::view::Nat>::small(n);
+    Obj::<lean::MetavarDecl>::new(user_name, lctx, ty, nat(depth as usize), insts, kind, nat(num_scope_args), nat(index))
 }
 
 /// Declare the universe metavariables named since the version `v` describes, at indices from the context's universe
@@ -1455,7 +1587,8 @@ fn add_levels<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, v
             if lmvars.insert(i) {
                 let depth = rt.elab().m.lmvar_depth(i);
                 let index = rt.host.sync.level_indices.declare(i, counter);
-                m = add_level_decl(m, rt.host.hs.lmvar_name[&i], depth, index);
+                let name = super::handles::lmvar_name(&mut rt.host, i);
+                m = add_level_decl(m, name.borrow(), depth, index);
                 written.declared.push((i, depth));
                 lopen.insert(i);
                 check.push(i);
@@ -1466,7 +1599,7 @@ fn add_levels<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, v
         }
         for i in std::mem::take(&mut check) {
             if let Some(l) = rt.elab().m.lassignment(i) {
-                let name = rt.host.hs.lmvar_name[&i];
+                let name = super::handles::lmvar_name(&mut rt.host, i);
                 let mut todo = vec![l];
                 let mut seen = FxHashSet::default();
                 while let Some(u) = todo.pop() {
@@ -1478,8 +1611,8 @@ fn add_levels<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, v
                         _ => {}
                     }
                 }
-                let v = super::handles::level(&mut rt.host, l).into_raw();
-                m = assign_field(m, mctx::LASSIGNMENT, name, v);
+                let v = super::handles::level(&mut rt.host, l);
+                m = assign_level(m, name.borrow(), v);
                 written.assigned.push((i, l));
                 lopen.remove(&i);
             }
@@ -1525,26 +1658,14 @@ fn add_delayed<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, 
 }
 
 fn add_delayed_value<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, i: u32, d: &crate::meta::Delayed) -> R<Obj<lean::MetavarContext>> {
-    let f = rt.host.sync.f;
-    let xs: Vec<Obj> = d
-        .fvars
-        .iter()
-        .map(|&x| {
-            let e = rt.elab().m.st().fvar(x);
-            expr(&mut rt.host, e)
-        })
-        .collect();
+    let xs: Vec<_> = d.fvars.iter().map(|&x| {
+        let e = rt.elab().m.st().fvar(x);
+        super::boundary::lean_expr(&mut rt.host, e)
+    }).collect();
     let pending = mvar_name(&mut rt.host, d.pending);
     let name = mvar_name(&mut rt.host, i);
-    let da = Obj::ctor(0, [Obj::array(xs.into_iter()), pending.erase()], 0).into_raw();
-    let beq = call(rt, f.beq_mvar, &[])?;
-    let hash = call(rt, f.hash_mvar, &[])?;
-    let name = super::env::borrowed_argument(rt, f.phm_insert, 5, name.borrow().raw());
-    let m = m.into_mut().try_update_d_assignment(|map| {
-        let map2 = call(rt, f.phm_insert, &[bx(0) as u64, bx(0) as u64, beq as u64, hash as u64, map.into_raw() as u64, name, da as u64])?;
-        Ok(unsafe { Obj::from_raw(map2).cast() })
-    })?;
-    Ok(m.into_obj())
+    let da = Obj::<lean::DelayedMetavarAssignment>::new(Obj::array_of(xs.into_iter()), pending);
+    Ok(assign_delayed(m, name.borrow(), da))
 }
 
 /// Add engine metavariable `i`'s declaration to `m` (consumed) at `index`.
@@ -1555,11 +1676,12 @@ fn add_decl<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, i: 
 
 fn add_captured_decl<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, i: u32, d: &crate::meta::MVarDecl, index: usize) -> R<Obj<lean::MetavarContext>> {
     let name = mvar_name(&mut rt.host, i);
-    let un = lean_name(&mut rt.host, d.user_name);
+    let un = super::syntax::lean_name_owned(&mut rt.host, d.user_name);
     let lctx = lean_lctx(rt, d.lctx)?;
     let insts = lean_insts(rt, d.lctx)?;
-    let ty = expr(&mut rt.host, d.ty).into_raw();
-    Ok(add_expr_decl(m, name.borrow().raw(), un, lctx.into_raw(), insts.into_raw(), ty, kind_byte(d.kind) as u8, d.num_scope_args as usize, d.depth, index))
+    let ty = super::boundary::lean_expr(&mut rt.host, d.ty);
+    let decl = expr_decl(un, lctx, insts, ty, kind_byte(d.kind) as u8, d.num_scope_args as usize, d.depth, index);
+    Ok(add_expr_decl(m, name.borrow(), decl))
 }
 
 /// The entries of map `new` that map `old` lacks or maps to another value (keys are names, with `old`'s value, held:
@@ -1686,6 +1808,14 @@ struct Added<'m> {
     lassigns: Vec<Change<'m, lean::Level>>,
 }
 
+/// Whether context `m` is a context made from nothing: its counters at zero and its maps empty. Every declaration
+/// counts, so a context with a nonzero counter is decided at once, and a non-empty map at its first entry.
+fn is_empty(m: Ref<'_, lean::MetavarContext>) -> bool {
+    use super::phm::phm_empty as none;
+    m.mvar_counter().to_machine::<u64>() == Some(0) && m.lmvar_counter().to_machine::<u64>() == Some(0)
+        && none(m.decls()) && none(m.e_assignment()) && none(m.d_assignment()) && none(m.l_decls()) && none(m.l_assignment())
+}
+
 /// What `m` adds to the version context `base`, when `m` extends it: it has every entry `base` has.
 fn extension<'m>(base: Ref<'_, lean::MetavarContext>, m: Ref<'m, lean::MetavarContext>) -> Option<Added<'m>> {
     let mut a = Added { decls: Vec::new(), assigns: Vec::new(), delayed: Vec::new(), ldecls: Vec::new(), lassigns: Vec::new() };
@@ -1716,6 +1846,8 @@ fn base_of<'m, C: Core>(rt: &mut Rt<MetaHost<C>>, m: Ref<'m, lean::MetavarContex
     let mut sibling = false;
     for i in (1..=top).rev() {
         let Some(base) = rt.host.sync.versions[i].obj.as_ref() else { continue };
+        // Every context extends an empty one: only the frame's base stands for a context made from nothing.
+        if is_empty(base.borrow()) { continue; }
         let Some(a) = extension(base.borrow(), m) else { continue };
         if !a.reassigns() {
             return Some((i, a));
@@ -1816,8 +1948,8 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: O) -> R<()> {
     // assigned them, so it continues from the base.
     let top = rt.host.sync.versions.len() - 1;
     let names_engine = |hs: &super::handles::Handles| {
-        decls.iter().any(|(k, _, _)| hs.mvar_bindings().contains_key(&NameKey(k.raw())))
-            || ldecls.iter().any(|(k, _, _)| hs.lmvar_bindings().contains_key(&NameKey(k.raw())))
+        decls.iter().any(|(k, _, _)| hs.mvar_bindings().contains_key(&NameKey::of(*k)))
+            || ldecls.iter().any(|(k, _, _)| hs.lmvar_bindings().contains_key(&NameKey::of(*k)))
     };
     if i < top && (i != 0 || names_engine(&rt.host.hs)) {
         with_postponed(rt, |rt| restore_version(rt, i));
@@ -1853,6 +1985,22 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: O) -> R<()> {
                 continue;
             }
         }
+        // A universe metavariable is its name, as an expression metavariable is: a name a restore retired keeps its
+        // engine universe metavariable, which the engine's terms made through the name mention, declared anew.
+        if let Some(j) = rt.host.hs.retired_lmvar(k)
+            && rt.elab().m.lassignment(j).is_none()
+        {
+            if rt.elab().m.lmvar_depth(j) != lean_depth {
+                rt.elab().m.redeclare_lmvar(j, lean_depth);
+            }
+            rt.host.hs.retain_variable_name(key.erase());
+            rt.host.hs.lmvar_name.insert(j, k);
+            rt.host.sync.level_indices.set(j, index);
+            rt.host.hs.bind_lean_mvar(k, j, true);
+            lmvars.insert(j);
+            lopen.insert(j);
+            continue;
+        }
         let lean_name = super::syntax::native_name(&mut rt.host, k);
         let order = super::handles::lmvar_order(&mut rt.host, lean_name);
         set_depth(rt, lean_depth as usize);
@@ -1871,7 +2019,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: O) -> R<()> {
         lopen.insert(j);
     }
     for (k, v, _) in lassigns {
-        let Some(&j) = rt.host.hs.lmvar_bindings().get(&NameKey(k.raw())) else {
+        let Some(&j) = rt.host.hs.lmvar_bindings().get(&NameKey::of(k)) else {
             return trap(format!("assignment of unknown universe metavariable {}", k.to_string()));
         };
         let v = super::handles::to_level(&mut rt.host, v.erase())?;
@@ -1983,7 +2131,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: O) -> R<()> {
     for (key, v, _) in assigns {
         let k = key.raw();
         let Some(&j) = rt.host.hs.mvar_bindings().get(&NameKey(k)) else {
-            if super::info::is_fvar_only_mvar(k) {
+            if super::info::is_fvar_only_mvar(key) {
                 continue;
             }
             return trap(format!("assignment of unknown metavariable {}", key.to_string()));
@@ -1996,7 +2144,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: O) -> R<()> {
     }
     // `DelayedMetavarAssignment { fvars, mvarIdPending }`, for a metavariable the engine has unassigned.
     for (k, v, _) in delayed {
-        let Some(&j) = rt.host.hs.mvar_bindings().get(&NameKey(k.raw())) else {
+        let Some(&j) = rt.host.hs.mvar_bindings().get(&NameKey::of(k)) else {
             return trap(format!("delayed assignment of unknown metavariable {}", k.to_string()));
         };
         if rt.elab().m.delayed(j).is_some() {
@@ -2006,7 +2154,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: O) -> R<()> {
             return trap(format!("delayed assignment of assigned metavariable {}", k.to_string()));
         }
         let pending = v.mvar_id_pending();
-        let Some(&p) = rt.host.hs.mvar_bindings().get(&NameKey(pending.raw())) else {
+        let Some(&p) = rt.host.hs.mvar_bindings().get(&NameKey::of(pending)) else {
             return trap(format!("delayed assignment to unknown metavariable {}", pending.to_string()));
         };
         let mut fvars = Vec::new();
@@ -2207,8 +2355,8 @@ fn write_back_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>
         }
         let v = rt.elab().m.assignment(i).unwrap();
         let name = mvar_name(&mut rt.host, i);
-        let v = expr(&mut rt.host, v).into_raw();
-        m = assign_field(m, mctx::EASSIGNMENT, name.borrow().raw(), v);
+        let v = super::boundary::lean_expr(&mut rt.host, v);
+        m = assign_expr(m, name.borrow(), v);
     }
     let seq = rt.host.sync.versions[top].seq;
     let base = level_maps(m.borrow());
@@ -2333,7 +2481,7 @@ mod prefix_tests {
             }
             assert_eq!(rt.host.sync.converted_prefix(&slots(l.borrow())), Some((40, c0)));
             let c1 = to_ctx(rt, l.borrow().erase()).unwrap();
-            let ys: Vec<u32> = ids.iter().map(|id| rt.host.hs.fvar_of[&NameKey(id.borrow().raw())]).collect();
+            let ys: Vec<u32> = ids.iter().map(|id| rt.host.hs.fvar_of[&NameKey::of(id.borrow())]).collect();
             let mut c = c1;
             for &y in ys.iter().rev() {
                 let (prev, x) = rt.elab().m.ctx_tail(c).unwrap();
@@ -2348,7 +2496,7 @@ mod prefix_tests {
             let l2 = lean_rt::calls::lctx_mk_local_decl(rt, l.clone(), id.clone(), user, ty, 0, 0).unwrap();
             assert_eq!(rt.host.sync.converted_prefix(&slots(l2.borrow())), Some((70, c1)));
             let c2 = to_ctx(rt, l2.borrow().erase()).unwrap();
-            assert_eq!(rt.elab().m.ctx_tail(c2), Some((c1, rt.host.hs.fvar_of[&NameKey(id.borrow().raw())])));
+            assert_eq!(rt.elab().m.ctx_tail(c2), Some((c1, rt.host.hs.fvar_of[&NameKey::of(id.borrow())])));
             // The same declarations in slots of their own are the same variables, converted from none.
             let mut copy = lean_rt::calls::lctx_empty(rt).unwrap();
             let parts: Vec<_> = local_decls(l2.borrow()).into_iter()
@@ -2373,5 +2521,108 @@ mod prefix_tests {
             rt.host.hs.end_declaration();
             rt.host.set_test_elab(std::ptr::null_mut());
         }).unwrap().join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod isolated_memo_tests {
+    use super::*;
+    use crate::core::Core as _;
+    use crate::meta::{MKind, Meta};
+
+    fn meta() -> Meta {
+        Meta::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default())
+    }
+
+    fn new_mvars(m: &mut Meta, n: usize) {
+        let prop = m.st.prop();
+        for _ in 0..n { m.new_mvar(prop, MKind::Natural); }
+    }
+
+    /// The indices and counter of a context isolated in `caller` numbered from scratch: a layer of its own over the
+    /// caller's `reserved`, reserved up to the metavariables that exist.
+    fn from_scratch(caller: &DeclarationIndices, m: &Meta) -> (Vec<Option<usize>>, usize) {
+        let own = OwnIndices { parent: caller.own.clone(), base: caller.reserved, ..Default::default() };
+        let mut fresh = DeclarationIndices {
+            by_id: caller.by_id.clone(), own: Some(Rc::new(RefCell::new(own))), reserved: caller.reserved, next: caller.next, memo: Default::default(),
+        };
+        let (count, next) = (m.num_mvars(), fresh.next);
+        let counter = fresh.reserve(count, next, |i| m.undone_mvar(i));
+        ((0..count).map(|i| fresh.get(i as u32)).collect(), counter)
+    }
+
+    /// The same through `isolated` and its memo, the isolated context dropped afterwards as `isolate` drops it.
+    fn memoized(caller: &mut DeclarationIndices, m: &Meta) -> (Vec<Option<usize>>, usize) {
+        let count = m.num_mvars();
+        let mut isolated = caller.isolated(count, m.undone_ids().0);
+        let next = isolated.next;
+        let counter = isolated.reserve(count, next, |i| m.undone_mvar(i));
+        ((0..count).map(|i| isolated.get(i as u32)).collect(), counter)
+    }
+
+    fn agree(caller: &mut DeclarationIndices, m: &Meta) {
+        let scratch = from_scratch(caller, m);
+        assert_eq!(memoized(caller, m), scratch);
+    }
+
+    /// The memo numbers as an isolated context does from scratch across restores that undo below, at and above its
+    /// end, a return to a point that brings undone metavariables back, and the caller's own reservations and writes.
+    #[test]
+    fn memoized_isolated_numbering_is_the_numbering_from_scratch() {
+        let mut m = meta();
+        let mut caller = DeclarationIndices::default();
+        new_mvars(&mut m, 3);
+        caller.reserve(3, 0, |i| m.undone_mvar(i));
+        new_mvars(&mut m, 5);
+        agree(&mut caller, &m);
+        // Above the memo's end: metavariables made and undone past it.
+        let above = m.save();
+        new_mvars(&mut m, 4);
+        m.restore(above);
+        new_mvars(&mut m, 2);
+        agree(&mut caller, &m);
+        // At its end.
+        let at = m.save();
+        agree(&mut caller, &m);
+        new_mvars(&mut m, 3);
+        agree(&mut caller, &m);
+        m.restore(at);
+        agree(&mut caller, &m);
+        // Below it, then back to a point that holds the undone ones.
+        new_mvars(&mut m, 1);
+        let below = m.save();
+        new_mvars(&mut m, 2);
+        let point = m.point();
+        new_mvars(&mut m, 2);
+        agree(&mut caller, &m);
+        m.restore(below);
+        new_mvars(&mut m, 3);
+        agree(&mut caller, &m);
+        m.goto_point(&point);
+        agree(&mut caller, &m);
+        // The caller's own index and reservation.
+        caller.set(9, 40);
+        agree(&mut caller, &m);
+        let (count, next) = (m.num_mvars() - 2, caller.next);
+        caller.reserve(count, next, |i| m.undone_mvar(i));
+        new_mvars(&mut m, 2);
+        agree(&mut caller, &m);
+        // The engine's undone IDs replaced by a copy, whose epochs count a history of their own.
+        let copy = m.undone.0.clone();
+        let undo = m.save();
+        new_mvars(&mut m, 2);
+        m.restore(undo);
+        m.undone.0 = copy;
+        new_mvars(&mut m, 1);
+        agree(&mut caller, &m);
+        // A caller that is itself isolated.
+        let mut inner = caller.isolated(m.num_mvars(), m.undone_ids().0);
+        new_mvars(&mut m, 4);
+        agree(&mut inner, &m);
+        let undo = m.save();
+        new_mvars(&mut m, 2);
+        agree(&mut inner, &m);
+        m.restore(undo);
+        agree(&mut inner, &m);
     }
 }

@@ -17,10 +17,10 @@ use vstd::prelude::*;
 #[cfg(not(verus))]
 impl<T> crate::storage::PageCache for Arena<T> {
     type Record = T;
-    fn pages(&self) -> Option<&crate::storage::packed::Pages<Self::Record>> {
+    fn pages(&self) -> Option<&crate::storage::page_cache::Pages<Self::Record>> {
         self.base.pages()
     }
-    fn pages_mut(&mut self) -> Option<&mut crate::storage::packed::Pages<Self::Record>> {
+    fn pages_mut(&mut self) -> Option<&mut crate::storage::page_cache::Pages<Self::Record>> {
         self.base.pages_mut()
     }
 }

@@ -1323,7 +1323,7 @@ impl<C: Core> Elab<C> {
         let t = self.m.let_to_have(t)?;
         self.add_realized_const(decl_names[0], Const { name: induct, lparams: ci.lparams.clone(), ty: t, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })?;
         if decl_names.len() == 1 {
-            let unary_info = self.fun_ind_infos.get(&unary).cloned().ok_or_else(|| crate::meta::Ex::Error("unary induction principle has no argument metadata".into()))?;
+            let unary_info = self.fun_ind_infos.get(&unary).cloned().ok_or_else(|| crate::meta::Ex::error("unary induction principle has no argument metadata"))?;
             let mut j = 0;
             let params = perms.perms[0].iter().map(|p| {
                 if p.is_some() {

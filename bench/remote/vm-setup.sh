@@ -175,9 +175,9 @@ PY
   find $H/.cache/leap/projects -mindepth 2 -maxdepth 2 -type d -mtime +2 -exec rm -rf {} + 2>/dev/null || true
 ) || true
 # Disk: a job needs room (FLOOR, lib.sh's lease_min_gb: a validation lane's builds and parts take about 25 GB, a
-# shared VM's slot less). Below 45 GB free, what is made again when missing goes, least recently used first, until
-# 45 GB are free (a large VM's shared data, toolchains and system leave about 50); what was used in the last six hours
-# goes only while below FLOOR. On a kernel VM first Lake's cache artifacts outside the host's
+# shared VM's slot less). Below TARGET free (45 GB, or FLOOR where a lease needs more), what is made again when missing
+# goes, least recently used first, until TARGET is free (a large VM's shared data, toolchains and system leave about 50);
+# what was used in the last six hours goes only while below FLOOR. On a kernel VM first Lake's cache artifacts outside the host's
 # working set (rk-lake/.keep, from rk-keep.py, and the kernel worktrees' builds). The candidates: kernel base files (the
 # gate rebuilds a missing one), leap-elab's cache files (~/.cache/leap; its native objects last, since everything else in
 # it is made from them in seconds, and their compilation takes minutes), the build directories of the clone's
@@ -185,6 +185,7 @@ PY
 # ~/code/leap-scratch's entries outside the shared data (job outputs, which remote-run copied back to the host, and
 # caches), ~/validate's outputs and this user's files in /tmp.
 free_gb() { df -BG --output=avail $H | tail -1 | tr -dc 0-9; }
+TARGET=$(( ${FLOOR:-35} > 45 ? ${FLOOR:-35} : 45 ))
 # Dependency term indexes of the LEXIDX02 format, which older binaries write and nothing removes, outlive the
 # snapshots they index (about 366 MB for each of a fixture build's); one is safe to remove while jobs run (a reader
 # keeps its mapping, a miss makes it again). Later formats' publishers remove their own stale indexes.
@@ -193,7 +194,7 @@ printf LEXIDX02 > $magic
 find $H/.cache/leap/term-index -maxdepth 1 -type f -mmin +20 -exec cmp -s -n 8 {} $magic \; -delete 2> /dev/null || true
 rm -f $magic
 # Not while another slot's job runs: its build reads cache artifacts nothing pins yet.
-if [ "$(free_gb)" -lt 45 ] && [ -d $H/rk-lake/artifacts ] && [ "${BUSY:-0}" != 1 ]; then
+if [ "$(free_gb)" -lt $TARGET ] && [ -d $H/rk-lake/artifacts ] && [ "${BUSY:-0}" != 1 ]; then
   (
     set +e
     keep=$(mktemp)
@@ -203,11 +204,11 @@ if [ "$(free_gb)" -lt 45 ] && [ -d $H/rk-lake/artifacts ] && [ "${BUSY:-0}" != 1
     rm -f $keep
   ) || true
 fi
-[ "$(free_gb)" -ge 45 ] || SHARED_ROOTS=${SHARED_ROOTS:-} python3 - <<'EOF' || true
+[ "$(free_gb)" -ge $TARGET ] || TARGET=$TARGET SHARED_ROOTS=${SHARED_ROOTS:-} python3 - <<'EOF' || true
 import glob, os, shutil, subprocess, time
 H = '/home/agent'
 S = f'{H}/code/leap-scratch'
-TARGET = 45
+TARGET = int(os.environ['TARGET'])
 
 
 def free():
@@ -302,7 +303,7 @@ for n in os.listdir(S):
 if os.path.isdir(f'{H}/validate'):
     for n in os.listdir(f'{H}/validate'):
         p = f'{H}/validate/{n}'
-        if p not in worktrees and n != 'validate-part.sh':
+        if p not in worktrees and n not in ('validate-part.sh', 'validate-builds.sh', 'project-set.sh', 'leap-toolchain.sh'):
             cands.append((newest(p), p))
 # This user's files in /tmp unused for six hours (a job's work directories there may be in use until then).
 for n in os.listdir('/tmp'):

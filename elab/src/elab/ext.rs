@@ -15,7 +15,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn tac_ext(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let pats = self.expand_rintro_patterns(stx.arg(1).args(), None)?;
         let depth = if stx.arg(2).nargs() > 0 {
-            stx.arg(2).arg(1).arg(0).atom_val().and_then(|n| n.parse().ok()).ok_or_else(|| crate::meta::Ex::Error("ext: depth expected".into()))?
+            stx.arg(2).arg(1).arg(0).atom_val().and_then(|n| n.parse().ok()).ok_or_else(|| crate::meta::Ex::error("ext: depth expected"))?
         } else {
             100
         };

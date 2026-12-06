@@ -661,7 +661,7 @@ impl<C: Core> Elab<C> {
                     let names = &me.m.st_ref().names;
                     let field_name = names.display(n);
                     if let Some(p) = parents_with_locals.iter().find(|p| p.field == n) {
-                        return Err(Ex::Error(me.message_with_const(format!("Field `{field_name}` has already been declared as a projection for parent `"), p.structure, "`")));
+                        return Err(Ex::error(me.message_with_const(format!("Field `{field_name}` has already been declared as a projection for parent `"), p.structure, "`")));
                     }
                     if let Some(p) = members.ancestors.iter().find(|p| p.local == Some(inherited)) {
                         let parents = &parents_with_locals;
@@ -675,7 +675,7 @@ impl<C: Core> Elab<C> {
                                 else if i + 1 == parents.len() { ", or `" } else { ", `" };
                             note.extend([MsgData::Text(sep.into()), MsgData::ConstName(parent.structure), MsgData::Text("`".into())]);
                         }
-                        return Err(Ex::Error(me.message_from_parts(vec![
+                        return Err(Ex::error(me.message_from_parts(vec![
                             MsgData::Text(format!("Field `{field_name}` has already been declared as a projection for an indirect parent structure `")),
                             MsgData::ConstName(p.s), MsgData::Text("`".into()), MsgData::Note(note),
                         ])));
@@ -1102,7 +1102,7 @@ impl<C: Core> Elab<C> {
             Ok(name) => name,
             Err(mut parts) => {
                 parts.push(MsgData::Hint("This error is possibly due to a change in the `structure` syntax. Now the syntax is `structure S : Type extends P` rather than `structure S extends P : Type`.\n\nThe purpose of the change is to accommodate `structure S extends toP : P` syntax for naming parent projections.".into()));
-                return self.with_ref(&p.ty, |me| Err(Ex::Error(me.message_from_parts(parts))));
+                return self.with_ref(&p.ty, |me| Err(Ex::error(me.message_from_parts(parts))));
             }
         };
         let (raw_proj, proj) = p.names.unwrap_or_else(|| {
@@ -1134,7 +1134,7 @@ impl<C: Core> Elab<C> {
         let t = self.m.whnf(t)?;
         let t = self.reduce_parent_projs(t, ProjectionParents::FieldTelescope(&members.ancestors));
         let (head, args) = self.m.st_ref().app_args(t);
-        let s = self.structure_name(t).map_err(|parts| Ex::Error(self.message_from_parts(parts)))?;
+        let s = self.structure_name(t).map_err(|parts| Ex::error(self.message_from_parts(parts)))?;
         let E::Const(_, us) = self.m.st_ref().get(head) else { unreachable!("structure type head") };
         let si = self.m.info().structures[&s].clone();
         let us = self.m.st_ref().lv.list_get(us).to_vec();
@@ -1163,7 +1163,7 @@ impl<C: Core> Elab<C> {
                 TracePart::Text("', field '"), TracePart::Name(name), TracePart::Text("'")])?;
             let Some(f) = si.field(name) else {
                 let prefix = format!("Internal error in withStructField: No such field `{}` of `", self.m.st_ref().names.display(name));
-                return Err(Ex::Error(self.message_with_const(prefix, s, "`")));
+                return Err(Ex::error(self.message_with_const(prefix, s, "`")));
             };
             let E::Pi(_, _, ty, rest) = self.m.st_ref().get(remaining) else { return err("expected a constructor field") };
             let ty = self.m.instantiate_mvars(ty);
@@ -1262,7 +1262,7 @@ impl<C: Core> Elab<C> {
 
     fn duplicate_parent_projection(&mut self, proj: Name) -> Ex {
         let field = self.m.st_ref().names.display(proj);
-        Ex::Error(self.message_from_parts(vec![
+        Ex::error(self.message_from_parts(vec![
             MsgData::Text(format!("Field `{field}` has already been declared")), Self::parent_projection_hint(),
         ]))
     }
@@ -1284,7 +1284,7 @@ impl<C: Core> Elab<C> {
                 let mut parts = Vec::new();
                 describe(&mut parts, proj);
                 parts.extend([Text(" has a name conflict with parent projection for `".into()), ConstName(s), Text("`".into()), Self::parent_projection_hint()]);
-                return self.with_ref(proj_ref, |me| Err(Ex::Error(me.message_from_parts(parts))));
+                return self.with_ref(proj_ref, |me| Err(Ex::error(me.message_from_parts(parts))));
             }
             let prior = self.m.fdecl(id).ty;
             if !self.m.is_def_eq(t, prior)? {
@@ -1297,7 +1297,7 @@ impl<C: Core> Elab<C> {
             let mut parts = vec![Text(format!("Expected `{}` to match ", names.display(proj)))];
             describe(&mut parts, names.erase_macro_scopes(parent_name));
             parts.extend([Text(" for parent `".into()), ConstName(s), Text("`".into()), Self::parent_projection_hint()]);
-            return self.with_ref(proj_ref, |me| Err(Ex::Error(me.message_from_parts(parts))));
+            return self.with_ref(proj_ref, |me| Err(Ex::error(me.message_from_parts(parts))));
         }
         Ok(None)
     }
@@ -1571,7 +1571,7 @@ impl<C: Core> Elab<C> {
                     let header = format!("failed to generate projection `{}` for the 'Prop'-valued type `{}`, field must be a proof, but it has type",
                         names.display(name), names.display(s));
                     let parts = vec![crate::meta::msg_data::MsgData::Text(header), crate::meta::msg_data::MsgData::Indent(d)];
-                    return Err(crate::meta::Ex::Error(el.message_from_parts(parts)));
+                    return Err(crate::meta::Ex::error(el.message_from_parts(parts)));
                 }
                 let ty = el.m.mk_forall(&args, d)?;
                 let ty = el.with_binder_infos(ty, &bis);

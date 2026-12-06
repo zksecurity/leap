@@ -3,12 +3,13 @@
 //! Lean's list in a command's frame, and Lean's list replaces the native stack when a command Lean code runs starts and
 //! when a Lean command returns. The fields Lean's scopes do not hold (active namespaces, local instances and attribute
 //! entries, local macros) stay the native scope's of the same depth, or are the enclosing scope's for a new one.
+#![forbid(unsafe_code)]
 use crate::elab::lean_meta::lend::Lend as _;
 use super::{syntax, MetaHost};
 use crate::core::Core;
 use crate::elab::{Elab, OpenDecl, Scope, command::OuterScope};
 use crate::name::Name;
-use lean_rt::{interp::{R, Rt, trap}, obj::{Obj, Ref}, typed::{Erased, Fun}, view::{Array, IoResult, List, Str}, views::{self as lean, OpenDeclView, ScopeParts}};
+use lean_rt::{interp::{R, Rt, trap}, obj::{Obj, Ref}, typed::Erased, view::{Array, List, Str}, views::{self as lean, OpenDeclView}};
 
 type H<C> = MetaHost<C>;
 
@@ -41,18 +42,17 @@ fn header_string<C: Core>(h: &mut H<C>, header: Name) -> String {
 
 /// Lean's `Scope` of the native `scope`, opened with `header`.
 fn to_lean<C: Core>(rt: &mut Rt<H<C>>, header: Name, scope: &Scope) -> R<Obj<lean::CommandScope>> {
-    let f: Fun<_, Obj<lean::CommandScope>> = rt.typed_fn(rt.find_str("Leap.mkScope").expect("Leap.mkScope"));
     let h = header_string(&mut rt.host, header);
     let opts = super::options::of_scope(rt, &scope.options)?;
     let ns = syntax::lean_name_owned(&mut rt.host, scope.ns);
     let opens = open_decls(&mut rt.host, &scope.opens);
     let levels = scope.univs.iter().fold(Obj::list_of(std::iter::empty()), |l, &n| Obj::<List<lean::Name>>::cons(syntax::lean_name_owned(&mut rt.host, n), l));
-    let decls = Obj::<Array<lean_rt::obj::Any>>::array_of(scope.var_decls.iter().map(|d| syntax::to_lean_owned(&mut rt.host, d).erase()));
+    let decls = Obj::<Array<lean::Syntax>>::array_of(scope.var_decls.iter().map(|d| syntax::to_lean_owned(&mut rt.host, d)));
     let uids = Obj::<Array<lean::Name>>::array_of(scope.var_uids.iter().map(|&u| syntax::lean_name_owned(&mut rt.host, u)));
     let included = name_list(&mut rt.host, &scope.includes);
     let omitted = name_list(&mut rt.host, &scope.omits);
-    rt.call_fn(f, (Obj::<Str>::string_of(&h), opts, ns, opens, levels, decls, uids, included, omitted,
-        scope.noncomputable, scope.public, scope.meta, scope.expose))
+    lean_rt::calls::mk_scope(rt, Obj::<Str>::string_of(&h), opts, ns, opens, levels, decls, uids, included, omitted,
+        scope.noncomputable, scope.public, scope.meta, scope.expose)
 }
 
 /// The header of the native current scope.
@@ -121,7 +121,6 @@ impl CommandFrame {
 
 /// The native stack of Lean's `scopes` (`list`, borrowed, innermost first).
 pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::CommandScope>>) -> R<crate::meta::R<()>> {
-    let f: Fun<_, Obj<IoResult<ScopeParts>>> = rt.typed_fn(rt.find_str("Leap.scopeParts").expect("Leap.scopeParts"));
     let base = super::options::of_scope(rt, &Default::default())?;
     let mut lean: Vec<_> = list.iter().collect();
     lean.reverse();
@@ -131,12 +130,11 @@ pub(super) fn set_native<C: Core>(rt: &mut Rt<H<C>>, list: Ref<List<lean::Comman
     };
     let mut stack: Vec<(Name, Scope)> = Vec::new();
     for (d, &s) in lean.iter().enumerate() {
-        let out = rt.call_fn(f, (base.clone(), s.to_owned(), Erased))?;
+        let out = lean_rt::calls::scope_parts(rt, base.clone(), s.to_owned(), Erased)?;
         let p = match out.into_result() {
             Ok(parts) => parts,
             Err(error) => {
-                let to_string: Fun<_, Obj<Str>> = rt.typed_fn(rt.host.fns.io_error_to_string);
-                let message = rt.call_fn(to_string, (error,))?;
+                let message = lean_rt::calls::io_error_to_string(rt, error)?;
                 return trap(format!("building command scope failed: {}", message.borrow().as_str()));
             }
         };

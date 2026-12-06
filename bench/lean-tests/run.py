@@ -779,9 +779,15 @@ def build_shard(work, targets, checkpoints, results):
             status, error = 'failed', True
         else:
             status = 'built' if row['status'] == 'failed' else row['status']
+        # A runtime exception native code dropped instead of propagating it fails the test, whatever its output.
+        swallowed = (row or {}).get('runtimeSwallowed', 0)
+        if swallowed:
+            status, error = 'failed', True
         exit_ = 1 if error else 0
         want = expected(test_file(d, name))
         reason = row and row.get('reason')
+        if swallowed:
+            reason = f'{swallowed} runtime exception(s) swallowed (runtimeSwallowed)'
         if timed_out and row is None:
             reason = f'over its {timeout:.0f} s limit (stock: {stock[d, name] / 1e9:.1f} G instructions)'
         if runs:

@@ -355,7 +355,7 @@ impl Error {
         self.diagnostic_mut().0.storage = None;
         self
     }
-    pub fn context(mut self, prefix: &str) -> Self {
+    pub(crate) fn context(mut self, prefix: &str) -> Self {
         let details = &mut self.diagnostic_mut().0;
         details.contexts.push(prefix.to_owned());
         self

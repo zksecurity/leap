@@ -6,7 +6,8 @@
 # layout (passes.py reads them) and build.log, and OUT/lost-parts.txt the parts whose run lost its connection or timed
 # out (their items are unknown, not failing); exits 3 when SHA does not build, 4 when the pinned generation of the
 # shared data has another export format than SHA's exporter writes (lib.sh's shared_format_check; nothing runs). The term part runs on a snapshot built
-# by SHA's elaborator (build-meta) when the shared one has other data types.
+# by SHA's elaborator (build-meta) when the shared one has other data types; another part that stops on the shared
+# snapshots' other data types (info.rs's schema assertion) observed nothing, and is listed in lost-parts.txt.
 set -euo pipefail
 source "$(dirname "$(readlink -f "$0")")/lib.sh"
 repo=$(cd "$REMOTE_DIR/../.." && pwd)
@@ -51,7 +52,7 @@ native_objects_get "$id" >> "$out/vm.log" 2>&1
 vm_ssh "$id" "touch /home/agent/validate/.native-marker-probe"
 echo "shared data generation $SHARED_PINNED" >> "$out/vm.log"
 # The part script with the files it runs beside it, as validation's (validate.sh): the memory sampler, the stock wall.
-vm_rsync "$id" "$repo/bench/validate-part.sh" "$repo/bench/cgroup-anon-peak.py" "$repo/bench/stock-wall.py" "$id:/home/agent/validate/"
+vm_rsync "$id" "$repo/bench/validate-part.sh" "$repo/bench/validate-builds.sh" "$repo/bench/project-set.sh" "$repo/bench/leap-toolchain.sh" "$repo/bench/cgroup-anon-peak.py" "$repo/bench/stock-wall.py" "$id:/home/agent/validate/"
 vm_ssh "$id" "rm -rf $vout && mkdir -p $vout"
 # run_on SECONDS ARG...: the script on stdin with ARGs on the VM, given at most SECONDS.
 run_on() {
@@ -64,8 +65,14 @@ build() {
 [ ! -e /home/agent/.remote-env ] || . /home/agent/.remote-env
 export RUSTFLAGS=-Ctarget-cpu=x86-64-v3
 # The measured build, where validate-part.sh runs the elaborator (target/release), as validation's part VMs have it.
-cd "$1/elab" && cargo build --profile measure -q && (cd lean-meta && lake build -q) && { [ ! -e native.sh ] || ./native.sh target/measure/leap-elab; } &&
-  mkdir -p target/release && cp -a target/measure/leap-elab target/measure/native target/release/
+# Each step says when it fails, with its status: a probe whose build failed is a commit the bisection cannot judge.
+step() { "$@" || { s=$?; echo "probe build: \`$*\` failed with status $s"; exit 1; }; }
+cd "$1/elab" || { echo "probe build: no tree at $1/elab"; exit 1; }
+step cargo build --profile measure -q
+(cd lean-meta && step lake build -q) || exit 1
+[ ! -e native.sh ] || step ./native.sh target/measure/leap-elab
+step mkdir -p target/release
+step cp -a target/measure/leap-elab target/measure/native target/release/
 EOF
 }
 build "$tree" > "$out/build.log" 2>&1 || exit 3
@@ -75,7 +82,7 @@ build "$tree" > "$out/build.log" 2>&1 || exit 3
 reference=/home/agent/validate/probe-reference
 base_tree=/home/agent/validate/probe-base
 if [ -n "$performance_base" ]; then
-  key=$(cat "$repo/bench/file-build/guards.txt" "$repo/bench/validate-part.sh" "$REMOTE_DIR/probe.sh" | sha256sum | cut -d' ' -f1)
+  key=$(cat "$repo/bench/file-build/guards.txt" "$repo/bench/validate-part.sh" "$repo/bench/validate-builds.sh" "$REMOTE_DIR/probe.sh" | sha256sum | cut -d' ' -f1)
   cpu=$(vm_ssh "$id" "grep -m1 '^model name' /proc/cpuinfo" | sha256sum | cut -d' ' -f1)
   cache=$reference/$performance_base-$SHARED_PINNED-$cpu-$key
 fi
@@ -153,8 +160,9 @@ if [ "$part" = term ] && grep -q 'rebuild it with build-meta' "$out/term.log"; t
   rm -rf "$out/term"
   ENV=$snap "$partsh" "$tree" "$out" term
 fi
+[ "$part" = term ] || ! grep -rqs 'written by an elaborator with other data types' "$out/$part.log" "$out/$part" || exit 125
 EOF
-  case $rc in 124 | 255) echo "$part" >> "$out/lost-parts.txt" ;; esac
+  case $rc in 124 | 125 | 255) echo "$part" >> "$out/lost-parts.txt" ;; esac
 done
 if [ -n "$performance_base" ] && [ "$performance_base" = "$sha" ]; then
   for part in ${measurements//,/ }; do

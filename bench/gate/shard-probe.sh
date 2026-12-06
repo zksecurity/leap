@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# remote-run bench/gate/shard-probe.sh OUT mathlib WORKSPACE MODULE... | OUT tests TEST... | OUT core MODULE...: one
+# remote-run bench/gate/shard-probe.sh OUT mathlib WORKSPACE MODULE... | OUT tests TEST... | OUT core MODULE... |
+# OUT milestone SHAPE: one
 # probe of the nightly's bisection (nightly-bisect.py), on a gate VM in the probed commit's checkout (nightly-bisect.py
 # copies this script into it): a cold build of the MODULEs with their closures in WORKSPACE, compared with stock
 # (shard-mathlib.sh), into OUT/build and OUT/comparison; the TESTs, each a build of its own (run.py build), into
 # OUT/tests; or Lean core's MODULEs from source with IR (dependencies.py, as shard-core-tests.sh builds them): Init and
-# Std's given, or for Lean and Lake modules all of Init and Std and then those over them, into OUT/core/{core,lean}.
+# Std's given, or for Lean and Lake modules all of Init and Std and then those over them, into OUT/core/{core,lean}; or
+# the memory milestone's leap build of SHAPE (root or user, bench/memory-milestone/run.sh) into OUT (its result.json).
 set -euo pipefail
 out=$1 kind=$2
 shift 2
@@ -17,6 +19,7 @@ case $kind in
     exec bash bench/gate/shard-mathlib.sh "$out" "$out/modules.txt" ${workspace:+"$workspace"} ;;
   tests)
     exec python3 -B bench/lean-tests/run.py build "$out/tests" 0/1 "$@" ;;
+  milestone) exec bash bench/memory-milestone/run.sh leap "$1" "$out" ;;
   core)
     core=() lean=()
     for m in "$@"; do case $m in Init|Init.*|Std|Std.*) core+=("$m") ;; *) lean+=("$m") ;; esac; done
@@ -33,5 +36,5 @@ case $kind in
     rm -rf /tmp/probe-core /tmp/probe-lean
     exit "$status" ;;
 esac
-echo "shard-probe.sh: KIND is mathlib, tests or core" >&2
+echo "shard-probe.sh: KIND is mathlib, tests, core or milestone" >&2
 exit 2

@@ -3,12 +3,11 @@
 use super::super::{Digest, Input, Installed, InstalledRows, Provenance, Reader, Writer, index32};
 use crate::check::Result;
 use crate::flat::{BOOTSTRAP, DECL_INDEX, DECLS, Image, LEVELS, NAMES, NODES};
-use crate::storage::packed::MappedArtifactRows;
-use crate::term::Name;
+use crate::storage::packed::{DenseIndex, MappedArtifactRows, OwnerMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-const MAGIC: &[u8] = b"leap-stock-bootstrap";
+const MAGIC: &[u8] = b"leap-stock-bootstrp2";
 const IDENTITY_WIDTH: usize = 4 + 32 + 1;
 
 pub(crate) fn encode_bootstrap_registry(
@@ -39,29 +38,36 @@ pub(crate) fn encode_bootstrap_registry(
             Provenance::StockBootstrap => 2,
         });
     }
+    // Pad to 4-byte boundary so the `(ordinal, row)` owner table can be mmap-sliced directly as `&[u32]`.
+    while writer.bytes.len() % 4 != 0 {
+        writer.byte(0);
+    }
+    // Collect `(name, ordinal, row)` for every declaration and sort by `name` to match `DECLS` / `DECL_INDEX`.
+    let mut owners: Vec<(u32, u32, u32)> = Vec::with_capacity(input.env.decls().len());
+    for (ordinal, &(module, _)) in sections.iter().enumerate() {
+        let ordinal = index32(ordinal)?;
+        let installed = &input.views.artifacts[&module];
+        let count = installed.rows.0.declaration_count();
+        for row in 0..count {
+            let name = installed
+                .rows
+                .0
+                .declaration(row)
+                .ok_or("kernel bootstrap image declaration missing")?;
+            owners.push((name, ordinal, index32(row)?));
+        }
+    }
+    owners.sort_unstable_by_key(|&(name, _, _)| name);
+    writer.count(owners.len())?;
+    for &(_, ordinal, row) in &owners {
+        writer.u32(ordinal);
+        writer.u32(row);
+    }
     for &(module, _) in sections {
         let installed = &input.views.artifacts[&module];
         writer.blob(installed.name.as_bytes())?;
         write_ids(&mut writer, &installed.direct)?;
-        match &installed.rows {
-            InstalledRows::Owned { rows, addresses } => {
-                write_ids(&mut writer, &rows.names)?;
-                writer.count(rows.levels.len())?;
-                for (&level, &has_param) in rows.levels.iter().zip(&rows.level_parameters) {
-                    writer.u32(level);
-                    writer.flag(has_param);
-                }
-                write_ids(&mut writer, &rows.terms)?;
-                writer.count(rows.declarations.len())?;
-                for (&name, (address, member)) in rows.declarations.iter().zip(addresses) {
-                    writer.u32(name);
-                    writer.u32(input.committed_display_name(name));
-                    writer.bytes.extend_from_slice(address);
-                    writer.u32(*member);
-                }
-            }
-            InstalledRows::Mapped(rows) => writer.bytes.extend_from_slice(rows.encoded_tables()),
-        }
+        writer.bytes.extend_from_slice(installed.rows.0.encoded_tables());
     }
     Ok(writer.bytes)
 }
@@ -89,13 +95,20 @@ fn read_id(reader: &mut Reader<'_>, bound: usize) -> Result<u32> {
     Ok(id)
 }
 
+#[inline]
+fn is_seen(seen: &[u64], record: usize) -> bool {
+    seen.get(record / 64).is_some_and(|&w| w & (1u64 << (record % 64)) != 0)
+}
+
 pub(crate) fn decode_bootstrap_registry(
     input: &mut Input,
     image: &Image,
     sections: &[(u32, Digest)],
     toolchain: Digest,
 ) -> Result<()> {
-    let mut reader = Reader::new(image.bootstrap());
+    let bootstrap = image.bootstrap();
+    let length = bootstrap.len();
+    let mut reader = Reader::new(bootstrap);
     if reader.bytes(MAGIC.len())? != MAGIC || reader.bytes(32)? != toolchain {
         return Err("kernel bootstrap image format or toolchain mismatch".into());
     }
@@ -103,10 +116,38 @@ pub(crate) fn decode_bootstrap_registry(
     if count != sections.len() {
         return Err("kernel bootstrap image section count mismatch".into());
     }
-    let mut decl_index = vec![0u32; image.records(NAMES)];
-    let mut decl_owners = Vec::with_capacity(image.records(DECLS));
-    let mut decl_rows = Vec::with_capacity(image.records(DECLS));
     let mut identities = Reader::new(reader.bytes(count * IDENTITY_WIDTH)?);
+    let pad = (4 - ((length - reader.remaining_len()) % 4)) % 4;
+    if reader.bytes(pad)?.iter().any(|&b| b != 0) {
+        return Err("kernel bootstrap image owner table padding is non-zero".into());
+    }
+    let decl_count = reader.count(8)?;
+    if decl_count != image.records(DECLS) {
+        return Err("kernel bootstrap image declaration owner count mismatch".into());
+    }
+    let owners_start = length - reader.remaining_len();
+    let owners_bytes = reader.bytes(decl_count * 8)?;
+    let owners_range = owners_start..owners_start + owners_bytes.len();
+    let mapped_owners: &[u32] = bytemuck::cast_slice(owners_bytes);
+
+    // DECLS is in name order for prefix extension, and DECL_INDEX is its exact reverse lookup.
+    let mut declaration_records = image.u32s(DECLS).chunks_exact(8).enumerate();
+    for (name, &slot) in image.u32s(DECL_INDEX).iter().enumerate() {
+        if slot == 0 {
+            continue;
+        }
+        if !declaration_records.next().is_some_and(|(row, words)| {
+            slot as usize == row + 1 && words[0] as usize == name
+        }) {
+            return Err("kernel bootstrap image declaration index mismatch".into());
+        }
+    }
+    if declaration_records.next().is_some() {
+        return Err("kernel bootstrap image declaration index mismatch".into());
+    }
+
+    let mut seen = vec![0u64; decl_count.div_ceil(64)];
+    let mut seen_count = 0usize;
     for &(module, hash) in sections {
         if identities.u32()? != module || identities.bytes(32)? != hash {
             return Err("kernel bootstrap image section identity mismatch".into());
@@ -121,9 +162,9 @@ pub(crate) fn decode_bootstrap_registry(
             input,
             image,
             &mut reader,
-            &mut decl_index,
-            &mut decl_owners,
-            &mut decl_rows,
+            mapped_owners,
+            &mut seen,
+            &mut seen_count,
             module,
             hash,
             toolchain,
@@ -131,7 +172,16 @@ pub(crate) fn decode_bootstrap_registry(
         )?;
         input.views.artifacts.insert(module, Arc::new(installed));
     }
-    input.finish_bootstrap_declarations(decl_index, decl_owners, decl_rows);
+    if seen_count != decl_count {
+        return Err("kernel bootstrap image has incomplete declaration ownership".into());
+    }
+    let owners = OwnerMap::from_mapped(
+        DenseIndex::new(image, DECL_INDEX),
+        image.section(BOOTSTRAP),
+        owners_range,
+        decl_count,
+    );
+    input.finish_bootstrap_declarations(owners);
     if !input.bootstrap_layout_matches(sections) {
         return Err("kernel bootstrap image has incomplete declaration ownership".into());
     }
@@ -143,9 +193,9 @@ fn read_module(
     input: &mut Input,
     image: &Image,
     reader: &mut Reader<'_>,
-    decl_index: &mut [u32],
-    decl_owners: &mut Vec<(Name, u32)>,
-    decl_rows: &mut Vec<(Name, (u32, u32))>,
+    mapped_owners: &[u32],
+    seen: &mut [u64],
+    seen_count: &mut usize,
     module: u32,
     hash: Digest,
     toolchain: Digest,
@@ -166,27 +216,28 @@ fn read_module(
     let count = reader.count(44)?;
     let start = length - reader.remaining_len();
     let declaration_index = image.u32s(DECL_INDEX);
-    let declaration_records = image.u32s(DECLS).chunks_exact(8);
     for row in 0..count {
         let name = read_id(reader, name_bound)?;
         let display = read_id(reader, name_bound)?;
-        let record = declaration_index[name as usize].wrapping_sub(1) as usize;
-        if declaration_records
-            .clone()
-            .nth(record)
-            .is_none_or(|words| words[0] != name)
-        {
+        let Some(record) = declaration_index[name as usize].checked_sub(1) else {
             return Err("kernel bootstrap image row has no declaration".into());
+        };
+        let record = record as usize;
+        if is_seen(seen, record) {
+            return Err("duplicate declaration in kernel bootstrap image".into());
         }
-        input.restore_bootstrap_declaration(
-            decl_index,
-            decl_owners,
-            decl_rows,
-            ordinal,
-            index32(row)?,
-            name,
-            display,
-        )?;
+        let row32 = index32(row)?;
+        if mapped_owners[record * 2] != ordinal || mapped_owners[record * 2 + 1] != row32 {
+            return Err("kernel bootstrap image owner table mismatch".into());
+        }
+        seen[record / 64] |= 1u64 << (record % 64);
+        *seen_count += 1;
+        let seen_display = declaration_index
+            .get(display as usize)
+            .copied()
+            .and_then(|s| s.checked_sub(1))
+            .is_some_and(|r| is_seen(seen, r as usize));
+        input.restore_bootstrap_copy(name, display, seen_display);
         reader.bytes(36)?;
     }
     Ok(Installed {
@@ -195,7 +246,7 @@ fn read_module(
         toolchain,
         provenance,
         direct,
-        rows: InstalledRows::Mapped(MappedArtifactRows {
+        rows: InstalledRows(MappedArtifactRows {
             data: image.section(BOOTSTRAP),
             names,
             levels,

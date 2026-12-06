@@ -104,6 +104,16 @@ impl Host for Checker<'_> {
         self.fresh += 1;
         hygienic(&mut self.e.m.st.names, base, self.e.module, self.fresh)
     }
+    fn quoted_name(&mut self, base: &str) -> Name {
+        hygienic(&mut self.e.m.st.names, base, self.e.module, self.fresh)
+    }
+    fn take_macro_scopes(&mut self, n: usize) {
+        self.fresh += n as u64;
+    }
+    fn take_section_variable_scopes(&mut self) {}
+    type DeclContext = ();
+    fn enter_decl_context(&mut self, _: Name) {}
+    fn leave_decl_context(&mut self, (): ()) {}
     fn hygiene(&self) -> bool {
         self.e.m.opts.hygiene
     }
@@ -450,9 +460,9 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
         if SCOPE_KINDS.contains(&kind_of_stx(e, &scope_cmd).as_str()) {
             e.set_parser_view(ParserView { scope: fe.scope().clone(), aliases: aliases.clone(), src: fe.file.src.clone() });
             if let Err(x) = e.elab_command(&scope_cmd) {
-                let what = match x {
-                    crate::meta::Ex::Error(m) => format!("scope command: {}", e.error_text(&m)),
-                    _ => "scope command: postponed or out of fuel".into(),
+                let what = match x.report_message() {
+                    Ok(m) => format!("scope command: {}", e.error_text(&m)),
+                    Err(_) => "scope command: postponed or out of fuel".into(),
                 };
                 *st.failures.entry(what).or_default() += 1;
             }

@@ -4,7 +4,9 @@
 # sets: toolchain stands in Lean core (Init, Std, Lean, Lake), stock's, over none, as Lake builds projects over the
 # toolchain's prebuilt modules; small and mathlib-all build over toolchain's set, mathlib over our own complete Lean core,
 # the artifact toolchain set the revision reads (deps/leap/DIR), and compstark-deps (CompStark's own packages) over
-# mathlib's. core (Init and Std, over none) and lean (Lean and Lake, over core's set) build our own Lean core. A part takes its input part's set from this run when the run
+# mathlib's. core (Init and Std, over none) and lean (Lean and Lake, over core's set) build our own Lean core, and leap
+# the artifact toolchain set over it (deps-part.sh), which the run's later parts build on and which is published as the
+# revision's deps/leap/DIR together with the sets over it (deps-publish.sh). A part takes its input part's set from this run when the run
 # has that part, and the published one (deps-lib.sh's `part`) otherwise. Each complete part's set (OUT/PART/set) comes
 # back to the host, its artifacts hard links to copies already here (they are content-addressed), and is published as
 # the shared data's deps/P (deps-publish.sh) when it differs from the published one.
@@ -43,6 +45,7 @@ for p in "${parts[@]}"; do
     toolchain) part toolchain '' REMOTE_EXCLUSIVE=1 & ;;
     core) part core '' REMOTE_EXCLUSIVE=1 & ;;
     lean) part lean core REMOTE_TYPE=xlarge & ;;
+    leap) part leap lean REMOTE_TYPE=xlarge & ;;
     small) part small toolchain REMOTE_EXCLUSIVE=1 & ;;
     mathlib) part mathlib leap REMOTE_TYPE=xlarge REMOTE_PRIORITY=1 "REMOTE_DEPS_CHECKPOINT=$out/checkpoints/mathlib" & ;;
     mathlib-all) part mathlib-all toolchain REMOTE_TYPE=xlarge "REMOTE_DEPS_CHECKPOINT=$out/checkpoints/mathlib-all" & ;;

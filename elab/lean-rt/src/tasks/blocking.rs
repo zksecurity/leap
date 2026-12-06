@@ -1,7 +1,7 @@
 //! Completion of work on another thread is delivered by the owner's event loop.
 use super::{block, complete, pending_task, running, spawn};
 use crate::interp::{Host, R, Rt, trap};
-use crate::prims::uv::{self, ffi::*};
+use crate::prims::uv::{UvHandle, ffi};
 use crate::obj::Obj;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -28,8 +28,8 @@ impl<T> WorkSender<T> {
     fn send(&mut self, outcome: Outcome<T>) {
         let address = self.handle.take().expect("a work result is sent once");
         *self.outcome.lock().unwrap() = Some(outcome);
-        // SAFETY: the receiver's loop keeps this handle until its notification is delivered.
-        unsafe { uv_async_send(address as *mut c_void); }
+        // The receiver's loop keeps this handle until its notification is delivered.
+        ffi::async_send(address);
     }
 }
 
@@ -70,26 +70,26 @@ impl<T> WorkReceiver<T> {
 }
 
 extern "C" fn on_ended(handle: *mut c_void) {
-    let delivered = unsafe { Rc::from_raw(uv_handle_get_data(handle).cast::<Cell<bool>>()) };
+    let handle = UvHandle::of_callback(handle);
+    // SAFETY: `background_work` gave the handle its reference to the flag, taken back once.
+    let delivered = unsafe { Rc::from_raw(handle.data().cast::<Cell<bool>>()) };
     delivered.set(true);
-    uv::close(handle);
+    handle.close();
 }
 
 /// Create a result channel whose sender can be moved to a worker. The event loop owns the notification until
 /// the worker publishes or drops the sender.
 pub fn background_work<T: Send + 'static>() -> R<(WorkSender<T>, WorkReceiver<T>)> {
-    let handle = uv::alloc_handle(UV_ASYNC);
-    let status = unsafe { uv_async_init(uv::uv_loop(), handle, on_ended) };
-    if status != 0 {
-        uv::free_handle(handle);
-        return trap(format!("initializing blocking I/O notification: {status}"));
-    }
+    let handle = match UvHandle::async_handle(on_ended) {
+        Ok(h) => h,
+        Err(status) => return trap(format!("initializing blocking I/O notification: {status}")),
+    };
     let outcome = Arc::new(Mutex::new(None));
     let delivered = Rc::new(Cell::new(false));
     let sent = Rc::into_raw(Rc::clone(&delivered));
-    unsafe { uv_handle_set_data(handle, sent.cast_mut().cast()); }
+    handle.set_data(sent.cast_mut().cast());
     Ok((
-        WorkSender { outcome: Arc::clone(&outcome), handle: Some(handle as usize) },
+        WorkSender { outcome: Arc::clone(&outcome), handle: Some(handle.addr()) },
         WorkReceiver { outcome, delivered },
     ))
 }

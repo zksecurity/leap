@@ -293,22 +293,6 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// Lean's `generalize` of a term that is not a variable: the goal `∀ x, target[x/e]` applied to
-    /// `e`, then `x` introduced.
-    fn generalize_term(&mut self, g: u32, e: Expr, name: Name) -> R<(u32, u32)> {
-        let target = self.goal_type(g);
-        let et = self.m.infer(e)?;
-        let abst = self.m.kabstract(target, e, &Occurrences::All)?;
-        let t = self.m.st().pi(name, BI::Default, et, abst);
-        let ng = self.new_goal_of(g, t);
-        let v = self.m.st().app(ng, e);
-        self.m.assign(g, v);
-        let ng = self.mvar_id(ng);
-        let (xs, g2) = self.intro_n(ng, 1, &[name], false, true)?;
-        Ok((xs[0], g2))
-    }
-
-    /// Lean's `RCases.rcases`.
     /// Lean's `RCases.rcases`: the targets elaborated, those that are not variables or are named
     /// `h : e` generalized (`generalizeExceptFVar`, the variable named by its pattern), then the
     /// patterns matched.
@@ -329,10 +313,10 @@ impl<C: Core> Elab<C> {
                 self.process_constructor(&infos, false, 0, &pat.as_tuple().1).1
             }
         };
-        let mut g = g;
-        let mut pairs = Vec::new();
+        // Each target elaborated in the goal's context (`Term.elabTerm tgt ty`), before any is generalized.
+        self.goal_type(g);
+        let mut elaborated = Vec::new();
         for ((h, t), p) in tgts.iter().zip(pats) {
-            self.goal_type(g);
             // A typed pattern keeps the type elaborated here (`exprToSyntax`).
             let (p, ty_stx) = match p {
                 Pat::Typed(p2, ty_stx, _) => (*p2, Some(ty_stx)),
@@ -347,24 +331,25 @@ impl<C: Core> Elab<C> {
                 (Some(s), Some(ty)) => Pat::Typed(Box::new(p), s, Some(self.m.instantiate_mvars(ty))),
                 _ => p,
             };
+            elaborated.push((p, e, *h));
+        }
+        // `generalizeExceptFVar`: the targets that are not variables, or are named `h : e`, generalized together,
+        // each new variable named by its pattern.
+        let mut args = Vec::new();
+        for (p, e, h) in &elaborated {
+            let e = self.m.instantiate_mvars(*e);
+            if !(matches!(self.m.st_ref().get(e), E::FVar(_)) && h.is_none()) {
+                args.push((e, p.name(us, rfl), *h));
+            }
+        }
+        let (vars, g) = if args.is_empty() { (Vec::new(), g) } else { self.generalize(g, &args)? };
+        let mut new_vars = vars.into_iter();
+        let mut pairs = Vec::new();
+        for (p, e, h) in elaborated {
             let e = self.m.instantiate_mvars(e);
-            let x = match (self.m.st_ref().get(e), h) {
-                (E::FVar(x), None) => x,
-                (_, Some(h)) => {
-                    let n = p.name(us, rfl);
-                    let (vars, g2) = self.generalize(g, &[(e, n, Some(*h))])?;
-                    g = g2;
-                    vars[0]
-                }
-                _ => {
-                    let n = p.name(us, rfl).unwrap_or_else(|| {
-                        let x = self.m.n("x");
-                        self.inaccessible(x)
-                    });
-                    let (x, g2) = self.generalize_term(g, e, n)?;
-                    g = g2;
-                    x
-                }
+            let x = match self.m.st_ref().get(e) {
+                E::FVar(x) if h.is_none() => x,
+                _ => new_vars.next().expect("a generalized target's variable"),
             };
             let xe = self.m.st().fvar(x);
             pairs.push((p, xe));

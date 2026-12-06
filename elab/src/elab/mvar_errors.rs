@@ -236,11 +236,11 @@ impl<C: Core> Elab<C> {
     }
 
     pub(super) fn ensure_no_unassigned_mvars(&mut self, pending: &[u32]) -> crate::meta::R<()> {
-        if self.log_unassigned_using_error_infos(pending, None)? { Err(crate::meta::Ex::Abort) } else { Ok(()) }
+        if self.log_unassigned_using_error_infos(pending, None)? { Err(crate::meta::Ex::abort()) } else { Ok(()) }
     }
 
     pub(super) fn log_unassigned_and_abort(&mut self, pending: &[u32]) -> crate::meta::R<()> {
-        if self.log_unassigned_using_error_infos(pending, None)? { Err(crate::meta::Ex::AbortTactic) } else { Ok(()) }
+        if self.log_unassigned_using_error_infos(pending, None)? { Err(crate::meta::Ex::abort_tactic()) } else { Ok(()) }
     }
 
 }

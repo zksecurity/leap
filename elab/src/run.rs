@@ -106,9 +106,9 @@ pub fn run(e: &mut Elab<crate::meta::Meta>, corpus: &str, export: &str, out_dir:
         // Errors Lean code logged while the declaration elaborated fail it, as a command whose log has errors fails;
         // they are the declaration's whether or not it failed otherwise (an abort's message is made of them).
         let r = match r {
-            Err(Ex::Abort | Ex::AbortTerm | Ex::AbortTactic) => r,
+            Err(ex) if ex.is_abort() || ex.is_abort_term() || ex.is_abort_tactic() => Err(ex),
             r => match (r, e.command_logged_errors()) {
-                (Ok(_), errs) if !errs.is_empty() => Err(Ex::Error(errs.join("\n").into())),
+                (Ok(_), errs) if !errs.is_empty() => Err(Ex::error(errs.join("\n"))),
                 (r, _) => r,
             },
         };
@@ -184,16 +184,7 @@ pub fn run(e: &mut Elab<crate::meta::Meta>, corpus: &str, export: &str, out_dir:
             }
             Err(x) => {
                 crate::tactic_dump::terms(e);
-                let msg = match x {
-                    _ if crate::stack::take_exceeded() => "declined: recursion depth".to_string(),
-                    Ex::Error(s) => e.error_text(&s).to_owned(),
-                    Ex::Postpone => "postponed".to_string(),
-                    Ex::Stuck => "stuck".to_string(),
-                    Ex::Internal(ex) => ex.name,
-                    Ex::UnsupportedSyntax => "unsupported syntax".to_string(),
-                    Ex::AutoBound(n) => format!("Unknown identifier `{}`", e.m.st().names.display(n)),
-                    Ex::Abort | Ex::AbortTerm | Ex::AbortTactic => e.logged_errors_message(),
-                };
+                let msg = if crate::stack::take_exceeded() { "declined: recursion depth".to_string() } else { e.failure_text(x) };
                 let core = crate::elab::lean_meta::core_tactics_json(&crate::elab::lean_meta::take_core_tactics::<crate::meta::Meta>());
                 let r = json!({"index": i, "name": tname, "ok": false, "error": msg, "instructions": instr, "coreTactics": core});
                 writeln!(res, "{r}").unwrap();

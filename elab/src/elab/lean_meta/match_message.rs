@@ -1,11 +1,12 @@
 //! Project a native match problem for Lean's `Problem.toMessageData`.
+#![forbid(unsafe_code)]
 use super::*;
 use crate::elab::matcher::{Alt, Example, Pattern, Problem};
 use crate::expr::Expr;
 use lean_rt::interp::R as RuntimeResult;
-use lean_rt::typed::{Erased, Fun};
+use lean_rt::typed::Erased;
 use lean_rt::view::{Array, List, Nat, Prod};
-use lean_rt::views::{self as lean, FrameSpec, MatchAlt, MatchExample, MatchPattern, MatchProblem};
+use lean_rt::views::{self as lean, MatchAlt, MatchExample, MatchPattern, MatchProblem};
 
 impl<C: Core> Elab<C> {
     pub(in crate::elab) fn throw_stuck_match(&mut self, problem: &Problem) -> R<()> {
@@ -32,9 +33,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = messages::run_frame(rt, &reference, lctx, &roots, |rt, spec| {
             let problem = lean_problem(rt, problem)?;
-            let id = fun(rt, "Leap.throwStuckMatch");
-            let f: Fun<(Obj<FrameSpec>, Obj<MatchProblem>, Erased), Obj> = rt.typed_fn(id);
-            rt.call_fn(f, (spec.to_owned(), problem, Erased))
+            lean_rt::calls::throw_stuck_match(rt, spec, problem, Erased)
         });
         result.map(|_| ())
     }
@@ -80,13 +79,11 @@ fn lean_problem<C: Core>(rt: &mut Rt<MetaHost<C>>, p: &Problem) -> RuntimeResult
 }
 
 fn lean_alt<C: Core>(rt: &mut Rt<MetaHost<C>>, alt: &Alt) -> RuntimeResult<Obj<MatchAlt>> {
-    let get_decl_id = fun(rt, "Lean.LocalContext.get!");
-    let get_decl: Fun<(Obj<lean::LocalContext>, Obj<lean::FVarId>), Obj<lean::LocalDecl>> = rt.typed_fn(get_decl_id);
     let decls: RuntimeResult<Vec<_>> = alt.fvar_decls.iter().map(|&x| {
         let ctx = rt.elab().m.fdecl(x).home;
         let lctx = state::lean_lctx(rt, ctx)?;
         let id = handles::fvar_name(&mut rt.host, x);
-        rt.call_fn(get_decl, (lctx, id))
+        lean_rt::calls::local_context_get(rt, lctx, id)
     }).collect();
     let decls = Obj::<List<lean::LocalDecl>>::list_of(decls?.into_iter());
     let host = &mut rt.host;
@@ -144,6 +141,8 @@ fn lean_example<C: Core>(host: &mut MetaHost<C>, e: &Example) -> Obj<MatchExampl
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lean_rt::typed::Fun;
+    use lean_rt::views::FrameSpec;
 
     #[test]
     #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]

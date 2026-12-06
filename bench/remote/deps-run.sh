@@ -2,7 +2,9 @@
 # deps-run.sh PART...: run or resume the dependency validation's parts PART... (deps-lane.sh) at main's head. An
 # unfinished run of the same parts resumes when it is of main's head, started today and did not end (OUT/ended, which
 # each run gets when its lane exits, complete or not); otherwise it is marked abandoned and a run of main's head starts,
-# unless a run of these parts at main's head ended already. Runs of different part sets run side by side.
+# unless a run of these parts at main's head ended already. Runs of different part sets run side by side. Of PART...,
+# leap and the parts it is built from (core, lean) run only when the published toolchain set of main's head lacks its
+# Lean core: its core-key differs from the head's (leapmeta-key.py core).
 set -euo pipefail
 repo=$HOME/code/leap
 d=$HOME/code/leap-scratch/validate-deps
@@ -31,13 +33,19 @@ fi
 if "$resume"; then
   out=$old
   sha=$(cat "$out/revision")
+  mapfile -t parts < "$out/parts.txt"
   export REMOTE_SHARED_GENERATION=$(cat "$out/generation")
 else
   sha=$(git -C "$repo" rev-parse --verify "origin/main^{commit}")
+  parts=("$@")
+  leap=$HOME/code/leap-scratch/deps/leap/$(python3 -B "$repo/bench/remote/leapmeta-key.py" dir "$sha")
+  if printf '%s\n' "$@" | grep -qx leap && [ "$(cat "$leap/core-key" 2> /dev/null)" = "$(python3 -B "$repo/bench/remote/leapmeta-key.py" core "$sha")" ]; then
+    mapfile -t parts < <(printf '%s\n' "$@" | grep -vx -e core -e lean -e leap)
+  fi
   for run in "$d"/*-"${sha:0:9}"; do
     # A run that ended with a part lost to its VM's connection (exit 255) does not count: the revision runs again.
-    if { [ -e "$run/ended" ] || [ -e "$run/finished" ]; } && [ "$(cat "$run/parts.txt" 2> /dev/null)" = "$(printf '%s\n' "$@")" ] &&
-        ! grep -q ': exit 255, ' "$run/timing.txt" 2> /dev/null; then
+    if { [ -e "$run/ended" ] || [ -e "$run/finished" ]; } && [ -z "$(printf '%s\n' "${parts[@]}" | grep -vxF -f "$run/parts.txt" 2> /dev/null)" ] &&
+        [ -s "$run/parts.txt" ] && ! grep -q ': exit 255, ' "$run/timing.txt" 2> /dev/null; then
       exit 0
     fi
   done
@@ -68,7 +76,7 @@ printf '%s\n' "$out" > "$pending.tmp"
 mv "$pending.tmp" "$pending"
 
 status=0
-"$repo/bench/remote/deps-lane.sh" "$tree" "$out" "$@" || status=$?
+"$repo/bench/remote/deps-lane.sh" "$tree" "$out" "${parts[@]}" || status=$?
 touch "$out/ended"
 unlink "$pending"
 # Older runs' dependency sets and checkpoints go: the two latest runs of each part keep theirs.

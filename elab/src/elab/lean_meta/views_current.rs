@@ -1,4 +1,5 @@
 //! lean-rt's typed views and call stubs are those `leap-views` generates from the meta layer's image.
+#![forbid(unsafe_code)]
 
 /// `elab/lean-rt/src/views.rs` is what `lake exe leap-views` makes of `views.list`, `calls.rs` of `calls.list` and
 /// `overrides.rs` of `overrides.list`, at the meta layer's toolchain.

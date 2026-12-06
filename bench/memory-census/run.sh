@@ -13,6 +13,8 @@ dest=$s/memory-census/$p-$(git -C "$tree" rev-parse --short=9 HEAD)
 rm -rf "$dest"; mkdir -p "$dest"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 export LEAP_LEAN_PATH="$(cat "$s/verif-elab/$p-env/lean-path.txt"):$tree/elab/lean-meta/.lake/build/lib/lean"
+LEAP_TOOLCHAIN=$("$tree/bench/leap-toolchain.sh" "$tree")
+export LEAP_TOOLCHAIN
 args=(taskset -c 0-7 "$tree/elab/target/measure/leap-elab" build "${checkout[$p]}" "$s/deps/$p" "$s/verif-elab/$p-env/modules" "$s/verif-elab/$p-env/meta" "$s/parse/stock/$p/export.jsonl")
 first=$(awk -v p="$p" '$1 == p {print $2; exit}' "$tree/bench/file-build/guards.txt")
 LEAP_BUILD_LANES=1 "${args[@]}" "$work/warm" "$first" > "$dest/warm.log" 2>&1

@@ -8,13 +8,21 @@
 # passes, each candidate passes; when it fails, the batch is halved and each half run again, down to single candidates,
 # so that a failing candidate gets its own verdict and the others pass. A batch of one runs the CI on its candidate as is.
 # Each candidate's OUT then holds the verdict of the run that decided it (verdict.txt names the batch) and its exit status
-# is that run's: land reads it as from a CI of its own. Batches are lines of $R/batches.jsonl: the candidates, the runs
+# is that run's: land reads it as from a CI of its own. Its progress goes to standard error (land's log): its place in the
+# queue while it waits, the batch it rides, and each of the batch's runs as it starts and ends (the leader writes them to
+# the batch's progress.log, which riders follow). The first slot takes any batch; the second takes one of two
+# candidates or more, or one whose candidate has waited SECOND_SLOT_WAIT seconds: a CI's VM time is the same whatever its
+# batch's size, so a lone candidate waits a little for the first slot or for company rather than running alone at the
+# full cost while the other CI runs. Batches are lines of $R/batches.jsonl: the candidates, the runs
 # (their candidates, merge, pass) and when.
 set -euo pipefail
 gate=$1 sha=$2 out=$(realpath -m "$3")
 R=$HOME/code/leap-scratch/remote
 repo=$HOME/code/leap
 Q=$R/gate-queue
+SECOND_SLOT_WAIT=1800
+# Until $R/ci-wait-long-until (Unix seconds, written by the infra agent for a day's spend), the second slot waits an hour.
+[ "$(date +%s)" -ge "$(cat "$R/ci-wait-long-until" 2>/dev/null || echo 0)" ] || SECOND_SLOT_WAIT=3600
 mkdir -p "$Q" "$out"
 ticket=$Q/$(date +%s%N).$$
 printf '%s %s %s\n' "$sha" "$out" "$(date +%s)" > "$ticket"
@@ -40,7 +48,19 @@ taken() {
 # The queue's lock ($Q/lock) makes choosing the leader, taking its slot and claiming its riders one step: without it a
 # second ticket could see itself first while the leader claims, lead a batch of its own and claim the same riders.
 exec {qlock}>> "$Q/lock"
+said= shown=0
 while :; do
+  if [ -e "$ticket.batch" ]; then
+    rider_dir=$HOME/code/leap-scratch/gates/batch-$(cut -d' ' -f1 "$ticket.batch")
+    [ "$said" = "batch" ] || { echo "ci: in batch $(cut -d' ' -f1 "$ticket.batch") (its runs in $rider_dir)" >&2; said=batch; }
+    if [ -f "$rider_dir/progress.log" ]; then
+      tail -n +$((shown + 1)) "$rider_dir/progress.log" >&2
+      shown=$(wc -l < "$rider_dir/progress.log")
+    fi
+  else
+    ahead=$(live | while read -r t; do [ "$t" = "$ticket" ] && break; [ -e "$t.batch" ] || echo "$t"; done | wc -l)
+    [ "$said" = "wait $ahead" ] || { echo "ci: waiting for a gate slot, $ahead candidates ahead" >&2; said="wait $ahead"; }
+  fi
   if [ -e "$ticket.status" ]; then
     cat "$out/verdict.txt" 2> /dev/null || true
     exit "$(cat "$ticket.status")"
@@ -48,7 +68,11 @@ while :; do
   flock "$qlock"
   if ! taken && [ "$(live | while read -r t; do [ -e "$t.batch" ] || { echo "$t"; break; }; done)" = "$ticket" ]; then
     slot=
+    waiting=$(live | while read -r t; do [ -e "$t.batch" ] || echo "$t"; done | wc -l)
+    asked_ns=${ticket##*/}
+    waited=$(( $(date +%s) - ${asked_ns%%.*} / 1000000000 ))
     for k in 0 1; do
+      [ "$k" = 0 ] || [ "$waiting" -ge 2 ] || [ "$waited" -ge "$SECOND_SLOT_WAIT" ] || continue
       exec {fd}>> "$R/gate-slot.$k"
       if flock -n "$fd"; then slot=$k; break; fi
       exec {fd}>&-
@@ -77,6 +101,9 @@ started=$(date +%s)
 asked=$(for t in "${riders[@]}"; do echo "${ASKED[$t]}"; done | sort -n | head -1)
 bdir=$HOME/code/leap-scratch/gates/batch-$batch
 mkdir -p "$bdir"
+# progress MESSAGE: a line of the batch's progress, to this CI's log and the batch's progress.log for its riders.
+progress() { echo "ci: $*" | tee -a "$bdir/progress.log" >&2; }
+progress "batch $batch leads ${#riders[@]} candidates in gate slot $slot: its runs in $bdir"
 tree=$(mktemp -d /tmp/batch.XXXXXX)
 git -C "$repo" fetch -q origin
 # The batch's base, resolved once: origin/main moves under other fetches of this repository meanwhile.
@@ -140,6 +167,7 @@ run() {
       [ ! -s "$HOME/code/leap-scratch/deps/leap/$(python3 -B "$repo/bench/remote/leapmeta-key.py" dir "$head")/format" ]; then
     head= why="has no artifact toolchain set for these candidates together"
   fi
+  progress "run ${dir##*/}: $n candidates ($(for t in "$@"; do echo "${SHA[$t]:0:12}"; done | paste -sd' '))${head:+ at ${head:0:12}}, its shards' logs in $dir"
   if [ -n "$head" ]; then
     GATE_SLOT=$slot GATE_ASKED=$asked GATE_STARTED=$(date +%s) bash "$(git -C "$tree" rev-parse --show-toplevel)/bench/gate/gate.sh" "$head" "$dir" \
       > "$dir.log" 2>&1 || status=$?
@@ -148,6 +176,7 @@ run() {
     printf 'gate FAILS: the merge queue batch %s %s\n' "$batch" "$why" > "$dir/verdict.txt"
   fi
   printf 'batch %s: %s candidates (%s)\n' "$batch" "$n" "$(for t in "$@"; do echo "${SHA[$t]:0:12}"; done | paste -sd' ')" >> "$dir/verdict.txt"
+  progress "run ${dir##*/} $([ "$status" = 0 ] && echo passes || echo "fails: $(head -1 "$dir/verdict.txt")")"
   jq -nc --arg dir "$dir" --arg head "$head" --argjson pass "$([ "$status" = 0 ] && echo true || echo false)" \
     --args '{dir: $dir, head: $head, pass: $pass, candidates: $ARGS.positional}' $(for t in "$@"; do echo "${SHA[$t]}"; done) >> "$runs"
   echo "$dir"

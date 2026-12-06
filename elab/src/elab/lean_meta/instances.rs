@@ -1,7 +1,7 @@
 //! The instances Lean code's environment adds to the module's, skipping the maps' shared branches.
 use super::{MetaHost, env::State};
 use crate::core::Core;
-use lean_rt::{calls, interp::{R, Rt}, obj::*, typed::Erased, view::{Array, Prod}};
+use lean_rt::{calls, interp::{R, Rt}, obj::*, typed::Erased, view::{Array, Nat, Prod}};
 use lean_rt::views::{self as lean, PhmNode};
 
 type H<C> = MetaHost<C>;
@@ -20,8 +20,8 @@ fn added_names(top: Ref<'_, PhmNode<Any, Any>>, below: Ref<'_, PhmNode<Any, Any>
 /// The instance map of the innermost scope of the instance extension's state in `env`, when `env` has a scope.
 fn top_instances<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Option<Obj<PhmNode<Any, Any>>>> {
     let extension = calls::instance_extension(rt)?;
-    let persistent = extension.borrow().field(1);
-    let mode = persistent.field(0).field(2);
+    let persistent = extension.borrow().ext().erase().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(lean_rt::interp::Trap)?;
+    let mode = persistent.to_env_extension().async_mode();
     let state = calls::pext_get_state(rt, Obj::scalar(0), persistent, env.to_owned(), mode, Obj::<lean::Name>::anonymous_impl())?;
     let stack = state.borrow().field(0);
     if stack.is_scalar() { return Ok(None); }
@@ -37,58 +37,47 @@ fn added_instances_of<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Ref<'_>) -
     Ok(added_names(top.borrow(), top0.borrow()))
 }
 
-/// The changed instance leaves and scope sets of Lean's caller environment.
-pub(super) fn view_change<C: Core>(rt: &mut Rt<H<C>>, env0: O, env: O) -> R<Option<crate::info::InstanceViewChange>> {
-    let function = super::fun(rt, "Leap.instanceViewChange");
-    let change = State(rt.call_borrowing(function, &[env0 as u64, env as u64])? as O);
-    if is_scalar(change.0) {
-        return Ok(None);
-    }
-    decode_view_change(rt, unsafe { ctor_get(change.0, 0) }).map(Some)
+/// The changed instance leaves and scope sets of Lean's caller environment `env` over `env0` (both borrowed).
+pub(super) fn view_change<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Ref<'_>) -> R<Option<crate::info::InstanceViewChange>> {
+    let change = calls::instance_view_change(rt, env0.to_owned(), env.to_owned())?;
+    change.borrow().get().map(|c| decode_view_change(rt, c)).transpose()
 }
 
 /// Changes to the enclosing scopes a forwarded command returned, outermost first.
-pub(super) fn scope_changes<C: Core>(rt: &mut Rt<H<C>>, env0: O, env: O) -> R<Vec<(usize, crate::info::InstanceViewChange)>> {
-    let function = super::fun(rt, "Leap.instanceScopeChanges");
-    let changes = State(rt.call_borrowing(function, &[env0 as u64, env as u64])? as O);
-    (0..unsafe { array_size(changes.0) }).map(|i| {
-        let change = unsafe { array_get(changes.0, i) };
-        let depth = super::nat(unsafe { ctor_get(change, 0) }, "instance scope depth out of range")?;
-        Ok((depth, decode_view_change(rt, unsafe { ctor_get(change, 1) })?))
+pub(super) fn scope_changes<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Ref<'_>) -> R<Vec<(usize, crate::info::InstanceViewChange)>> {
+    let changes = calls::instance_scope_changes(rt, env0.to_owned(), env.to_owned())?;
+    changes.borrow().iter().map(|change| {
+        let depth = small(change.fst(), "instance scope depth out of range")?;
+        Ok((depth, decode_view_change(rt, change.snd())?))
     }).collect()
 }
 
-fn decode_view_change<C: Core>(rt: &mut Rt<H<C>>, change: O) -> R<crate::info::InstanceViewChange> {
+fn small<T: TryFrom<u64>>(n: Ref<'_, Nat>, what: &str) -> R<T> {
+    n.to_machine().ok_or_else(|| lean_rt::interp::Trap(what.into()))
+}
+
+fn decode_names<C: Core>(rt: &mut Rt<H<C>>, names: Ref<'_, Array<lean::Name>>) -> Vec<crate::name::Name> {
+    names.iter().map(|n| super::syntax::native_name_ref(&mut rt.host, n)).collect()
+}
+
+fn decode_view_change<C: Core>(rt: &mut Rt<H<C>>, change: Ref<'_, lean::LeapInstanceViewChange>) -> R<crate::info::InstanceViewChange> {
     use crate::info::{InstanceLeafChange, InstanceViewChange};
-    unsafe {
-        let leaves = ctor_get(change, 0);
-        let mut decode_names = |array| (0..array_size(array)).map(|i| {
-            super::syntax::native_name(&mut rt.host, array_get(array, i))
-        }).collect();
-        let opened = decode_names(ctor_get(change, 1));
-        let closed = decode_names(ctor_get(change, 2));
-        let erased = decode_names(ctor_get(change, 3));
-        let restored = decode_names(ctor_get(change, 4));
-        let mut decoded = Vec::with_capacity(array_size(leaves));
-        for i in 0..array_size(leaves) {
-            let leaf = array_get(leaves, i);
-            let keys = ctor_get(leaf, 0);
-            let keys = (0..array_size(keys)).map(|i| str_ref(array_get(keys, i)).to_owned()).collect();
-            let values = ctor_get(leaf, 1);
-            let values = (0..array_size(values)).map(|i| {
-                let value = array_get(values, i);
-                let name = super::syntax::native_name(&mut rt.host, ctor_get(value, 0));
-                let data = ctor_get(value, 1);
-                let priority = super::nat(ctor_get(data, 0), "instance priority out of range")?;
-                let order = ctor_get(data, 1);
-                let order = (0..array_size(order)).map(|i| super::nat(array_get(order, i), "instance argument index out of range"))
-                    .collect::<R<_>>()?;
-                Ok((name, priority, order))
-            }).collect::<R<_>>()?;
-            decoded.push(InstanceLeafChange { keys, values });
-        }
-        Ok(InstanceViewChange { leaves: decoded, opened, closed, erased, restored })
-    }
+    let opened = decode_names(rt, change.opened());
+    let closed = decode_names(rt, change.closed());
+    let erased = decode_names(rt, change.erased());
+    let restored = decode_names(rt, change.restored());
+    let leaves = change.leaves().iter().map(|leaf| {
+        let keys = leaf.fst().iter().map(|k| k.as_str().to_owned()).collect();
+        let values = leaf.snd().iter().map(|value| {
+            let name = super::syntax::native_name_ref(&mut rt.host, value.fst());
+            let data = value.snd();
+            let priority = small(data.fst(), "instance priority out of range")?;
+            let order = data.snd().iter().map(|i| small(i, "instance argument index out of range")).collect::<R<_>>()?;
+            Ok((name, priority, order))
+        }).collect::<R<_>>()?;
+        Ok(InstanceLeafChange { keys, values })
+    }).collect::<R<_>>()?;
+    Ok(InstanceViewChange { leaves, opened, closed, erased, restored })
 }
 
 lean_rt::prim! {
@@ -157,7 +146,7 @@ mod tests {
             let pure = super::super::fun(rt, "Leap.addedInstances");
             let persistent = unsafe { ctor_get(extension.0, 1) };
             let mode = unsafe { ctor_get(ctor_get(persistent, 0), 2) };
-            let (persistent_ref, mode_ref) = unsafe { (Ref::from_raw(persistent), Ref::from_raw(mode)) };
+            let (persistent_ref, mode_ref) = unsafe { (Ref::from_raw(persistent).downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().unwrap(), Ref::from_raw(mode)) };
             let state = State(calls::pext_get_state(rt, Obj::scalar(0), persistent_ref, env.clone().into_obj(), mode_ref,
                 Obj::<lean::Name>::anonymous_impl()).unwrap().into_raw());
             let instance = Obj::scalar(0);

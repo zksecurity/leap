@@ -73,10 +73,10 @@ pub(crate) unsafe fn decode_name_temp(p: *const u8) -> O {
 
 /// Whether [`encode_name`]'s bytes at `p` are `name`. Components arrive in root-first order, while Lean names link
 /// toward the root: they are compared in Lean's order.
-pub(crate) unsafe fn encoded_is(p: *const u8, name: O) -> bool {
+pub(crate) unsafe fn encoded_is(p: *const u8, mut name: Ref<'_, crate::views::Name>) -> bool {
     use crate::views::NameView;
-    // SAFETY: the caller's: `p` holds encoded bytes and `name` is a name it lends.
-    let (components, mut name) = unsafe { (encoded_components(p).0, Ref::from_raw(name).cast::<crate::views::Name>()) };
+    // SAFETY: the caller's: `p` holds encoded bytes.
+    let components = unsafe { encoded_components(p).0 };
     for component in components.iter().rev() {
         name = match (component, name.view()) {
             (Comp::Str(text), NameView::Str(x)) if x.str().bytes() == text.as_bytes() => x.pre(),
@@ -495,7 +495,9 @@ unsafe extern "C" fn n_name_node(p: Obj, c: Obj, kind: u64) -> Obj {
 }
 
 unsafe extern "C" fn n_name_cmp(a: Ref<'_>, b: Ref<'_>) -> u64 {
-    match unsafe { crate::name::name_quick_cmp_raw(a.raw(), b.raw()) } {
+    // SAFETY: the native code passes two names.
+    let (a, b) = unsafe { (a.cast(), b.cast()) };
+    match crate::name::quick_cmp(a, b) {
         std::cmp::Ordering::Less => 0,
         std::cmp::Ordering::Equal => 1,
         std::cmp::Ordering::Greater => 2,
@@ -695,7 +697,7 @@ impl<H: Host> Rt<H> {
     /// expansions of replaced functions), by name, sorted: native code calls them through its module's table.
     pub fn not_from_ir(&self) -> Vec<String> {
         let mut v: Vec<String> = self.fns.iter().filter(|f| f.head.is_some() && (f.host || !matches!(f.kind, Kind::Ir)))
-            .map(|f| crate::name::name_string(f.name)).collect();
+            .map(|f| f.name.to_string()).collect();
         v.sort_unstable();
         v
     }
@@ -709,7 +711,7 @@ impl<H: Host> Rt<H> {
             }
             // Not registered yet: as it would be once its declaration is added.
             None => {
-                let (kind, host) = self.registered_kind(name);
+                let (kind, host) = self.registered_kind(crate::interp::name_of(name));
                 !host && !matches!(kind, Kind::Prim(..))
             }
         }
@@ -719,7 +721,7 @@ impl<H: Host> Rt<H> {
     /// of their declaration and whether they have native code now (installed after they ran).
     pub fn ran_from_ir(&self) -> Vec<(String, usize, bool)> {
         self.fns.iter().filter(|f| f.code.is_some() && matches!(f.kind, Kind::Ir) && !f.host)
-            .map(|f| (crate::name::name_string(f.name), f.head.as_ref().map_or(0, |h| h.source() as usize), f.native.is_some())).collect()
+            .map(|f| (f.name.to_string(), f.head.as_ref().map_or(0, |h| h.source() as usize), f.native.is_some())).collect()
     }
 
 
@@ -749,7 +751,7 @@ impl<H: Host> Rt<H> {
         match self.find(name) {
             Some(f) => f,
             None => {
-                let encoded = encode_name(name);
+                let encoded = encode_raw_name(name);
                 self.fun_id(unsafe { decode_name(encoded.as_ptr()) })
             }
         }
@@ -931,29 +933,29 @@ impl<H: Host> Rt<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::name::{mk_name_num, mk_name_str, name_eq_raw, name_hash_raw};
+    use crate::name::{eq, hash, mk_num, mk_str};
+    use crate::views::Name;
 
     #[test]
     fn encoded_lookup_matches_decoded_name() {
-        let mut name = bx(0);
+        let anonymous = Obj::<Name>::anonymous_impl();
+        let mut name = Obj::<Name>::anonymous_impl();
         for i in 0..10 {
-            name = mk_name_num(mk_name_str(name, "α.name"), i);
+            name = mk_num(mk_str(name, "α.name"), i);
         }
-        let other = mk_name_num(mk_name_str(bx(0), "α.name"), 9);
+        let other = mk_num(mk_str(Obj::<Name>::anonymous_impl(), "α.name"), 9);
         // One component, the number u64::MAX: its LEB128 bytes.
         let mut encoded_number = vec![1, 0];
         encoded_number.extend([0xff; 9]);
         encoded_number.push(1);
-        for bytes in [encode_name(bx(0)), encode_name(name), encode_name(other), encoded_number] {
-            let decoded = unsafe { decode_name_temp(bytes.as_ptr()) };
-            let slot = encode_slot_name(decoded);
-            assert_eq!(u64::from_le_bytes(slot[1..9].try_into().unwrap()), unsafe { name_hash_raw(decoded) });
-            for candidate in [bx(0), name, other, decoded] {
-                assert_eq!(unsafe { encoded_is(bytes.as_ptr(), candidate) }, unsafe { name_eq_raw(decoded, candidate) });
+        for bytes in [encode_name(anonymous.borrow()), encode_name(name.borrow()), encode_name(other.borrow()), encoded_number] {
+            // SAFETY: encoded bytes, decoded to a name the test owns.
+            let decoded: Obj<Name> = unsafe { Obj::from_raw(decode_name_temp(bytes.as_ptr())).cast() };
+            let slot = encode_slot_name(decoded.borrow().raw());
+            assert_eq!(u64::from_le_bytes(slot[1..9].try_into().unwrap()), hash(decoded.borrow()));
+            for candidate in [anonymous.borrow(), name.borrow(), other.borrow(), decoded.borrow()] {
+                assert_eq!(unsafe { encoded_is(bytes.as_ptr(), candidate) }, eq(decoded.borrow(), candidate));
             }
-            dec(decoded);
         }
-        dec(other);
-        dec(name);
     }
 }

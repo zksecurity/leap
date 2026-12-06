@@ -58,9 +58,10 @@ impl<C: Core> Elab<C> {
         if prefix && ap.only_one_unary() {
             preds[0].name
         } else if ap.num_funcs() > 1 {
-            self.m.st().names.str(preds[0].name, "_mutual")
+            // `declName ++ `_mutual`: before a hygienic name's macro scopes.
+            self.m.st().names.str_scoped(preds[0].name, "_mutual")
         } else {
-            self.m.st().names.str(preds[0].name, "_unary")
+            self.m.st().names.str_scoped(preds[0].name, "_unary")
         }
     }
 

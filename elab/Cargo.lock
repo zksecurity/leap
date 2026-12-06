@@ -310,6 +310,7 @@ dependencies = [
  "lean-native",
  "lean-rt",
  "leap-kernel",
+ "leap-sys",
  "libc",
  "libmimalloc-sys",
  "memmap2",
@@ -340,6 +341,10 @@ dependencies = [
  "rustc-hash",
  "smallvec",
 ]
+
+[[package]]
+name = "leap-sys"
+version = "0.1.0"
 
 [[package]]
 name = "libc"

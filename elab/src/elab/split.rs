@@ -110,7 +110,7 @@ impl<C: Core> Elab<C> {
             let suggestion = HintSuggestion::syntax(self.m.n("tactic"), replacement);
             message = self.with_message_hint(message, stx.clone(), hint, vec![suggestion]);
         }
-        Err(Ex::Error(message))
+        Err(Ex::error(message))
     }
 
     fn split_trace_hint(&self) -> MsgData {
@@ -179,7 +179,7 @@ impl<C: Core> Elab<C> {
                             if self.m.opts().trace_meta.enabled(TraceClass::SplitFailure) {
                                 match &ex {
                                     SplitMatchError::DiscrGeneralization => {
-                                        let ex = Ex::Error(self.msg(Self::split_discr_error(m)));
+                                        let ex = Ex::error(self.msg(Self::split_discr_error(m)));
                                         self.capture_trace("split.failure", &[TracePart::Exception(&ex)])?;
                                     }
                                     SplitMatchError::Elaboration(ex) => self.capture_trace("split.failure", &[

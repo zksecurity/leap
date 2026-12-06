@@ -61,8 +61,10 @@ pub unsafe extern "C" fn lean_alloc_object(sz: usize) -> O {
     }
 }
 
+/// `lean_alloc_small_object`'s allocation, counted as Lean's runtime counts it (`lean_alloc_object` is not).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lean_alloc_small_object_core(sz: u32) -> O {
+    crate::obj::count_object();
     unsafe { lean_alloc_object(sz as usize) }
 }
 
@@ -92,8 +94,11 @@ pub unsafe extern "C" fn lean_inc_ref_huge_n(o: O, n: usize) {
     }
 }
 
+/// The heartbeat of a `lean_alloc_small_object` beyond the small sizes, which `lean.h` counts before allocating.
 #[unsafe(no_mangle)]
-pub extern "C" fn lean_inc_heartbeat() {}
+pub extern "C" fn lean_inc_heartbeat() {
+    crate::obj::count_object();
+}
 
 /// Stock's internal panic: the message on standard error, then exit status 1 (the process's `_exit`, as a lane ends).
 #[unsafe(no_mangle)]

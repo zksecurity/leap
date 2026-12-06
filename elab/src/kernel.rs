@@ -1472,7 +1472,7 @@ impl crate::meta::Meta {
     /// What a kernel query of the terms `roots` needs: the local variables of the current context they reach (in
     /// context order), the universe parameters, and the current declaration's auxiliary declarations they reach.
     fn kernel_inputs(&mut self, roots: &[Expr]) -> crate::meta::R<(Vec<u32>, Vec<Name>, Vec<Const>)> {
-        use crate::meta::{Ex, err};
+        use crate::meta::err;
         let mut xs = self.ctx_fvars(self.lctx);
         let mut locals = rustc_hash::FxHashSet::default();
         // The query's terms are closed over the context's locals, which would capture a loose bound variable: the

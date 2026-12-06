@@ -25,14 +25,14 @@ enum Item {
 /// A parsed line. Containers refer to ranges of `links`: an array's elements,
 /// or an object's alternating keys and values.
 #[derive(Default)]
-pub struct Document {
+pub(crate) struct Document {
     items: Vec<Item>,
     links: Vec<u32>,
     stack: Vec<u32>,
 }
 
 #[derive(Clone, Copy)]
-pub struct Value<'a> {
+pub(crate) struct Value<'a> {
     text: &'a str,
     doc: &'a Document,
     index: u32,
@@ -41,7 +41,7 @@ pub struct Value<'a> {
 impl Document {
     /// Parse one complete JSON value occupying all of `text` (surrounding
     /// whitespace allowed) and return its root.
-    pub fn parse<'a>(&'a mut self, text: &'a str) -> Result<Value<'a>> {
+    pub(crate) fn parse<'a>(&'a mut self, text: &'a str) -> Result<Value<'a>> {
         self.items.clear();
         self.links.clear();
         self.stack.clear();
@@ -357,7 +357,7 @@ fn decode(text: &str, item: Item) -> Result<Cow<'_, str>> {
 }
 
 /// The elements of an array.
-pub struct Elements<'a> {
+pub(crate) struct Elements<'a> {
     array: Value<'a>,
     /// The range of the remaining elements' links.
     next: usize,
@@ -388,19 +388,19 @@ impl<'a> Value<'a> {
     }
 
     /// The number of members of an object (0 for other values).
-    pub fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         match self.item() {
             Item::Object { len, .. } | Item::Array { len, .. } => len as usize,
             _ => 0,
         }
     }
 
-    pub fn is_object(self) -> bool {
+    pub(crate) fn is_object(self) -> bool {
         matches!(self.item(), Item::Object { .. })
     }
 
     /// The members of an object, as (key, value) pairs.
-    pub fn members(self) -> impl Iterator<Item = (Result<Cow<'a, str>>, Value<'a>)> {
+    pub(crate) fn members(self) -> impl Iterator<Item = (Result<Cow<'a, str>>, Value<'a>)> {
         let (first, len) = match self.item() {
             Item::Object { first, len } => (first as usize, len as usize),
             _ => (0, 0),
@@ -413,18 +413,18 @@ impl<'a> Value<'a> {
     }
 
     /// The value of an object's member `key`; None for other values.
-    pub fn get(self, key: &str) -> Option<Value<'a>> {
+    pub(crate) fn get(self, key: &str) -> Option<Value<'a>> {
         self.members()
             .find(|(k, _)| k.as_ref().is_ok_and(|k| k == key))
             .map(|(_, v)| v)
     }
 
-    pub fn field(self, key: &str) -> Result<Value<'a>> {
+    pub(crate) fn field(self, key: &str) -> Result<Value<'a>> {
         self.get(key)
             .ok_or_else(|| format!("missing field {key}").into())
     }
 
-    pub fn elements(self) -> Result<Elements<'a>> {
+    pub(crate) fn elements(self) -> Result<Elements<'a>> {
         let Item::Array { first, len } = self.item() else {
             return Err("expected array".into());
         };
@@ -435,11 +435,11 @@ impl<'a> Value<'a> {
         })
     }
 
-    pub fn as_str(self) -> Result<Cow<'a, str>> {
+    pub(crate) fn as_str(self) -> Result<Cow<'a, str>> {
         decode(self.text, self.item())
     }
 
-    pub fn as_bool(self) -> Result<bool> {
+    pub(crate) fn as_bool(self) -> Result<bool> {
         match self.item() {
             Item::Bool(b) => Ok(b),
             _ => Err("expected boolean".into()),
@@ -460,7 +460,7 @@ impl<'a> Value<'a> {
     }
 
     /// A natural number that fits in 64 bits.
-    pub fn as_u64(self) -> Result<u64> {
+    pub(crate) fn as_u64(self) -> Result<u64> {
         self.natural_digits()?
             .parse()
             .map_err(|_| "expected nonnegative integer".into())
@@ -468,7 +468,7 @@ impl<'a> Value<'a> {
 
     /// A natural number of any size: Some(n) when it fits in 64 bits, else
     /// None together with its exact value.
-    pub fn as_natural(self) -> Result<std::result::Result<u64, BigUint>> {
+    pub(crate) fn as_natural(self) -> Result<std::result::Result<u64, BigUint>> {
         let digits = self.natural_digits()?;
         Ok(digits.parse::<u64>().map_err(|_| {
             digits

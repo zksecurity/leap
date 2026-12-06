@@ -1,0 +1,9 @@
+[package]
+name = "leap-sys"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "The audited unsafe of leap's elaborator that is not about Lean objects; part of leap"
+
+[dependencies]

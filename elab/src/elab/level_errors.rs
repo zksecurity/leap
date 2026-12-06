@@ -131,7 +131,7 @@ impl<C: Core> Elab<C> {
         let args = field.into_iter().chain([offending, ty]).collect();
         let msg = self.structured_message(text, Msg::Throw { lean: diagnostic, args });
         self.m.set_lctx(outer);
-        Err(crate::meta::Ex::Error(msg))
+        Err(crate::meta::Ex::error(msg))
     }
 
     /// Recover a predefinition body after reporting its unassigned universes. Substitution
@@ -142,7 +142,7 @@ impl<C: Core> Elab<C> {
         self.collect_level_mvars(value, &mut pending, &mut Default::default());
         if !self.log_unassigned_levels(&pending)? && !self.has_errors()? {
             if let Err(error) = self.check_level_mvars(value, LeanThrow::DeclarationValueLevel(name), None) {
-                self.log_exception(&error)?;
+                self.log_exception(error)?;
             }
         }
         Ok(self.m.st().replace(value, &mut |st, e, _| {

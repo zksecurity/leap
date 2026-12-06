@@ -40,19 +40,19 @@ crate::prim! {
     /// `CompactedRegion.save (fname key data : @&) (depRegions : @&) (prev : Option Compactor) (allowClosures)`: the
     /// next part of `prev`'s image, or the first of a new one at the address `key`'s hash gives; closures only with
     /// `allowClosures`.
-    pub(crate) fn save(rt, _t: Erased, fname: Ref, key: Ref, data: Ref, deps: Ref, prev: Obj<Opt<External<CompactorObj>>>, allow_closures: u8, _w: Erased) -> Obj {
+    pub(crate) fn save(rt, _t: Erased, fname: Ref, key: Ref, data: Ref, deps: Ref, prev: Obj<Opt<Any>>, allow_closures: u8, _w: Erased) -> Obj {
         let path = fname.str().to_string();
         let compactor: Obj<External<CompactorObj>> = match prev.borrow().get() {
             None => {
                 let base = ((name_hash_raw(key.raw()) as usize) % 0x7f00_0000_0000) & !(ALIGN - 1);
                 Obj::<External<CompactorObj>>::new(CompactorObj(RefCell::new(Compactor::new(base, regions(deps)))))
             }
-            Some(c) => c.to_owned(),
+            Some(c) => c.external::<CompactorObj>().ok_or_else(|| crate::interp::Trap("a compactor".into()))?.to_owned(),
         };
         drop(prev);
         let mut c = compactor.borrow().get().0.borrow_mut();
         // A closure is written with its function's name, which the reading process resolves (`read`).
-        let names: Vec<O> = if allow_closures != 0 { rt.fns.iter().map(|f| f.name).collect() } else { Vec::new() };
+        let names: Vec<O> = if allow_closures != 0 { rt.fns.iter().map(|f| f.name.raw()).collect() } else { Vec::new() };
         let mut name_of = |f: usize| names[f];
         let closures: Option<&mut dyn FnMut(usize) -> O> = if allow_closures != 0 { Some(&mut name_of) } else { None };
         let r = c.save(std::path::Path::new(&path), data.raw(), &mut |o| H::ext_value(rt, o).map_err(|crate::interp::Trap(t)| t), closures);

@@ -276,6 +276,40 @@ impl<'a, T> Ref<'a, List<T>> {
     }
 }
 
+/// A closure: the function it applies and the arguments it holds.
+#[derive(Clone, Copy)]
+pub struct ClosureView<'a>(Ref<'a>);
+
+impl<'a> Ref<'a> {
+    /// The closure this value is, when it is one.
+    pub fn closure(self) -> Option<ClosureView<'a>> {
+        (self.object_kind() == ObjKind::Closure).then_some(ClosureView(self))
+    }
+}
+
+impl<'a> ClosureView<'a> {
+    /// The function's index in the runtime's function table.
+    pub fn fun_id(self) -> u32 {
+        // SAFETY: a closure's header.
+        unsafe { closure_fun(self.0.raw()) as u32 }
+    }
+    /// How many arguments the function takes.
+    pub fn arity(self) -> usize {
+        // SAFETY: a closure's header.
+        unsafe { closure_arity(self.0.raw()) }
+    }
+    /// How many of them the closure holds.
+    pub fn fixed(self) -> usize {
+        // SAFETY: a closure's header.
+        unsafe { closure_fixed(self.0.raw()) }
+    }
+    /// Its `i`th held argument, borrowed with the closure.
+    pub fn arg(self, i: usize) -> Option<Ref<'a>> {
+        // SAFETY: one of the closure's held arguments, which the closure keeps.
+        (i < self.fixed()).then(|| unsafe { Ref::from_raw(*closure_args(self.0.raw()).add(i)) })
+    }
+}
+
 impl<'a, T> Ref<'a, Opt<T>> {
     #[inline(always)]
     pub fn get(self) -> Option<Ref<'a, T>> {
@@ -577,11 +611,11 @@ impl Obj<crate::views::Name> {
     }
     /// `Name.str p s`, with its computed hash.
     pub fn str(p: Obj<crate::views::Name>, s: Obj<Str>) -> Self {
-        unsafe { Obj::from_raw(crate::name::name_node(p.into_raw(), s.into_raw(), 1)).cast() }
+        crate::name::str_node(p, s)
     }
     /// `Name.num p n`, with its computed hash.
     pub fn num(p: Obj<crate::views::Name>, n: Obj<Nat>) -> Self {
-        unsafe { Obj::from_raw(crate::name::name_node(p.into_raw(), n.into_raw(), 2)).cast() }
+        crate::name::num_node(p, n)
     }
 }
 
@@ -589,25 +623,25 @@ impl<'a> Ref<'a, crate::views::Name> {
     /// `Name.hash`.
     #[inline(always)]
     pub fn hash(self) -> u64 {
-        crate::name::name_hash(self.erase())
+        crate::name::hash(self)
     }
     /// `Name.beq`.
     #[inline(always)]
     pub fn eq(self, other: Ref<'_, crate::views::Name>) -> bool {
-        crate::name::name_eq(self.erase(), other.erase())
+        crate::name::eq(self, other)
     }
     /// `Name.quickCmp`.
     #[inline(always)]
     pub fn quick_cmp(self, other: Ref<'_, crate::views::Name>) -> std::cmp::Ordering {
-        crate::name::name_quick_cmp(self.erase(), other.erase())
+        crate::name::quick_cmp(self, other)
     }
     /// `Name.appendCore self suffix`.
     pub fn append(self, suffix: Ref<'_, crate::views::Name>) -> Obj<crate::views::Name> {
-        unsafe { Obj::from_raw(crate::name::name_append(self.raw(), suffix.raw())).cast() }
+        crate::name::append(self, suffix)
     }
     /// The name as Lean prints it.
     pub fn to_string(self) -> String {
-        crate::name::name_string(self.raw())
+        crate::name::to_string(self)
     }
 }
 

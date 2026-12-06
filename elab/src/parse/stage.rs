@@ -200,8 +200,10 @@ fn module(e: &mut Elab<Meta>, ps: &mut Parsers, export: &mut Export, project: &P
             let kind = got.node_kind().map(|k| e.m.st.names.display(k)).unwrap_or_default();
             let res = match &res {
                 Ok(()) => "ok".to_string(),
-                Err(crate::meta::Ex::Error(x)) => e.error_text(x).to_owned(),
-                Err(_) => "postponed".into(),
+                Err(x) => match x.message() {
+                    Some(x) => e.error_text(x).to_owned(),
+                    None => "postponed".into(),
+                },
             };
             let fx: Vec<String> = effects.parser.iter().map(|p| match p {
                 ParserEffect::Register(en, ..) => format!("register {en:?}"),
@@ -241,8 +243,10 @@ fn module(e: &mut Elab<Meta>, ps: &mut Parsers, export: &mut Export, project: &P
         {
             let kind = got.node_kind().map(|k| e.m.st.names.display(k)).unwrap_or_default();
             let (why, blocks) = match &res {
-                Err(crate::meta::Ex::Error(msg)) => (e.error_text(msg).to_owned(), true),
-                Err(_) => ("postponed or out of fuel".into(), true),
+                Err(x) => match x.message() {
+                    Some(msg) => (e.error_text(msg).to_owned(), true),
+                    None => ("postponed or out of fuel".into(), true),
+                },
                 Ok(()) => (format!("its parser state change differs: {d}"), false),
             };
             r.incomplete = Some(format!("{m} command {idx} ({kind}): {why}"));

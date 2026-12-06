@@ -42,6 +42,8 @@ def core(out, failures):
                 failures.append(('core', r['module'], 'incompatible: ' + first_line(r.get('firstDifference'))))
             elif r.get('irCompatible') is False and r['module'] not in ir_deviations:
                 failures.append(('core', r['module'], 'IR differs: ' + first_line(str(r.get('irDifference')))))
+            if r.get('runtimeSwallowed'):
+                failures.append(('core', r['module'], f"{r['runtimeSwallowed']} runtime exception(s) swallowed (runtimeSwallowed)"))
 
 
 def cold(out, name, failures):
@@ -61,6 +63,9 @@ def cold(out, name, failures):
         failures.append((name, '', f"{summary['cached']} modules came from a cache"))
     for root in summary.get('roots', []):
         failures.append((name, root['module'], f"failed ({root.get('stage')}), blocking {root.get('blocks')}: {first_line(root.get('reason'))}"))
+    for r in rows(d / 'build/status.jsonl') or []:
+        if r.get('runtimeSwallowed', 0) > 0:
+            failures.append((name, r['module'], f"{r['runtimeSwallowed']} runtime exception(s) swallowed (runtimeSwallowed)"))
     for r in rows(d / 'build/exe-checks.jsonl') or []:
         if not r['same']:
             failures.append((name, f"{r['exe']} {r['input']}", f"leap exe printed {r['actual']!r}, stock {r['expected']!r}"))
@@ -94,7 +99,7 @@ def verus(out, failures):
             failures.append(('verus', r.get('case', ''), f"failed (exit {r.get('exit_code')}, {r.get('log')})"))
 
 
-STOCK_OLEAN_CASES = ['convert', 'edit', 'no-olean', 'mix-taken', 'mix-run', 'mix-redarg', 'mix-io', 'mix-closure', 'mix-module', 'mix-specialised', 'mix-chain', 'mix-undefined', 'mix-again', 'dep-set', 'overwritten', 'truncated', 'foreign', 'fault-read', 'fault-decode', 'fault-records',
+STOCK_OLEAN_CASES = ['convert', 'edit', 'no-olean', 'mix-taken', 'mix-run', 'mix-redarg', 'mix-io', 'mix-closure', 'mix-module', 'mix-specialised', 'mix-chain', 'mix-hygienic', 'mix-hygienic-extern', 'mix-aux-other', 'mix-undefined', 'mix-again', 'dep-set', 'overwritten', 'truncated', 'foreign', 'fault-read', 'fault-decode', 'fault-records',
                      'fault-install', 'mathlib', 'lsp-never', 'lsp-always']
 
 
@@ -120,6 +125,17 @@ def checkpoints(out, failures):
     r = json.loads(path.read_text())
     if not r.get('completed') or r.get('passed', 0) == 0:
         failures.append(('checkpoints', '', first_line(r.get('detail')) or 'did not complete'))
+
+
+def ignored(out, failures):
+    """The elaborator's ignored tests (bench/gate/shard-ignored.sh's OUT/ignored/ignored.jsonl): some ran, and each passed."""
+    path = out / 'ignored/ignored.jsonl'
+    rows = [json.loads(l) for l in path.read_text().splitlines()] if path.is_file() else []
+    if not rows:
+        failures.append(('ignored', '', 'no tests ran (see ignored.log and ignored/ignored-build.log)'))
+    for r in rows:
+        if not r['pass']:
+            failures.append(('ignored', r['test'], 'failed (see ignored/ignored/' + r['test'] + '.log)'))
 
 
 def lsp(out, failures):
@@ -154,6 +170,48 @@ def tests(out, failures):
                 failures.append(('tests', test, f"{r.get('status')}: {first_line(r.get('reason'))}"))
 
 
+# Shards that measure rather than check (nightly.sh's): the memory milestone's leap builds and G3's one-lane build. A shard
+# of them that exits nonzero is named, not failed; the milestone's measurements are judged (milestone).
+MEASUREMENTS = {'memory-milestone', 'memory-milestone-user', 'heartbeat-lanes'}
+# The memory milestone's shards (bench/memory-milestone/run.sh leap, OUT/NAME/result.json), each measure's name and the
+# increase over the previous night's that fails the nightly, in percent: the peak's anonymous memory and the process
+# tree's Pss at it by 5%, the cold build's wall time by 10% (VM to VM it varies more).
+MILESTONE = ('memory-milestone', 'memory-milestone-user')
+MILESTONE_LIMITS = {'peakCgroup': ('anon', 5), 'peakPss': ('pss', 5), 'wallSeconds': ('wall', 10)}
+
+
+def milestone_regressions(before, after):
+    """{measure name: description} of AFTER's milestone measures (result.json's) over BEFORE's by more than their
+    limits (MILESTONE_LIMITS)."""
+    found = {}
+    for key, (label, percent) in MILESTONE_LIMITS.items():
+        a, b = before.get(key), after.get(key)
+        if a and b and 100 * (b - a) > percent * a:
+            unit = (lambda v: f'{v / 2**30:.2f} GiB') if key != 'wallSeconds' else (lambda v: f'{v} s')
+            found[label] = f'{label} {unit(a)} -> {unit(b)} (+{100 * (b - a) / a:.0f}%, over its {percent}%)'
+    return found
+
+
+def previous_milestone(out, name):
+    """(directory, result) of the newest nightly before OUT (beside it, by name) whose milestone shard NAME passed."""
+    for d in sorted((d for d in out.parent.iterdir() if d.name < out.name), reverse=True):
+        r = json.loads((d / name / 'result.json').read_text()) if (d / name / 'result.json').is_file() else None
+        if r and r.get('exit') == 0:
+            return d, r
+    return None
+
+
+def milestone(out, name, failures):
+    """The memory milestone's shard NAME against the previous night's: each measure beyond its limit fails the nightly."""
+    path = out / name / 'result.json'
+    result = json.loads(path.read_text()) if path.is_file() else None
+    previous = previous_milestone(out, name)
+    if not result or result.get('exit') != 0 or not previous:
+        return
+    for label, text in milestone_regressions(previous[1], result).items():
+        failures.append((name, label, f'{text} against {previous[0].name}'))
+
+
 def main():
     out = Path(sys.argv[1])
     failures = []
@@ -171,15 +229,22 @@ def main():
             n = sum(row[0] == name for row in shards)
             if n != 1:
                 failures.append((name, '', f'{n} result rows in shards.txt for a planned shard'))
+    # The measurement shards (the memory milestone's builds, the heartbeat report's one-lane build) are reported, not
+    # judged: one that did not finish is named in the verdict without failing it.
+    measured = [(name, status) for name, status, *_ in shards if name in MEASUREMENTS and status != '0']
     for name, status, *_ in shards:
-        if status != '0':
+        if status != '0' and name not in MEASUREMENTS:
             failures.append((name, '', f'the shard exited {status} (see {name}.log)'))
         if name.startswith('mathlib'):
             cold(out, name, failures)
         if name == 'verus':
             verus(out, failures)
+        if name in MILESTONE:
+            milestone(out, name, failures)
     core(out, failures)
     tests(out, failures)
+    if any(name == 'ignored' for name, *_ in shards):
+        ignored(out, failures)
     if any(name == 'core-tests' for name, *_ in shards):
         stock_olean(out, failures)
         checkpoints(out, failures)
@@ -189,6 +254,7 @@ def main():
     (out / 'verdict.json').write_text(json.dumps(verdict, indent=1) + '\n')
     lines = [f"gate {'PASSES' if not failures else 'FAILS'} at {verdict['revision'][:12]}: {len(failures)} failures"]
     lines += [f'  {p} {i}: {f}' for p, i, f in failures]
+    lines += [f'measurement {name} exited {status} (see {name}.log); not part of the verdict' for name, status in measured]
     (out / 'verdict.txt').write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines[:60]))
     sys.exit(0 if not failures else 1)

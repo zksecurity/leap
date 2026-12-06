@@ -106,6 +106,90 @@ pub(in crate::elab::lean_meta) fn plan<C: Core>(rt: &mut Rt<H<C>>, e: &crate::el
     if rt.host.exts.import_plan.modules.len() > 1 { rt.host.exts.imported_paths = Some(Default::default()); }
 }
 
+/// The name of Lean's parser extension, whose imported state a zygote folds once for the prefix its lanes share
+/// ([`parser_prefix`]).
+pub(in crate::elab::lean_meta) const PARSER_EXTENSION: &str = "Lean.Parser.parserExtension";
+
+/// The longest prefix of the parser extension's imported entries that every target's scoped chain starts with (the
+/// chain `ensure_import_layers` makes when the target is entered, as [`plan`] takes it, up to its first module of the
+/// build, whose entries exist only once it is built): the first target and its scoped layer through the prefix's last
+/// source with entries; `None` when the targets share no source with entries. Sources are compared by their entry
+/// arrays, which is how a fold's entry key identifies them (`entry_key`): an image's levels that export the same
+/// entries are one source.
+pub(in crate::elab::lean_meta) fn parser_prefix<C: Core>(rt: &mut Rt<H<C>>, e: &crate::elab::Elab<crate::meta::Meta>, targets: &[u32])
+    -> R<Option<(u32, usize)>>
+{
+    let names = &e.m.st.names;
+    let images: FxHashMap<_, _> = module_indices(rt).iter().filter_map(|(text, &image)| {
+        let mut native = Name::ANON;
+        for component in text.split('.') { native = names.find_str(native, component)?; }
+        Some((native, image))
+    }).collect();
+    let table = image_entry_table(rt, PARSER_EXTENSION)?;
+    let modules = e.m.modules.as_ref().expect("the build's modules");
+    let chain = |target: u32| -> Vec<(usize, bool)> {
+        let visible = modules.visible(target);
+        modules.import_order(target, &visible).into_iter().filter(|&(module, _)| module != modules.name(target))
+            .map_while(|(module, private)| images.get(&module).map(|&image| (image, private))).collect()
+    };
+    let with_entries = |sources: &[(usize, bool)]| -> Vec<O> {
+        sources.iter().filter(|&&(m, private)| table.has_entries(m, private)).filter_map(|&(m, private)| table.get(m, private)).collect()
+    };
+    let Some(&first) = targets.first() else { return Ok(None) };
+    let first_chain = chain(first);
+    let mut common = with_entries(&first_chain);
+    for &target in &targets[1..] {
+        let arrays = with_entries(&chain(target));
+        let shared = common.iter().zip(&arrays).take_while(|(a, b)| a == b).count();
+        common.truncate(shared);
+        if common.is_empty() { return Ok(None); }
+    }
+    // The first target's sources through the one holding the prefix's last entries.
+    let mut seen = 0;
+    let mut layer = 0;
+    for &(m, private) in &first_chain {
+        layer = rt.host.exts.imports.extend(layer, ImportSource::Image(m, private));
+        if table.has_entries(m, private) {
+            seen += 1;
+            if seen == common.len() { return Ok(Some((first, layer))); }
+        }
+    }
+    unreachable!("the prefix is the first target's")
+}
+
+/// Fold the parser extension's imported state through scoped layer `layer` ([`parser_prefix`]), in the zygote before
+/// its lanes fork, in the view of a target whose chain it is. The fold is stock's (`scoped_state`), in the import context
+/// the target's own fold has: its environment and header options, which `mkParserOfConstant`'s evaluation of a parser
+/// declaration reads only for the interpreter's own settings. Its states are kept as the fold's checkpoints
+/// (`ScopedImports`), made persistent and published, so that a lane continues from them without writing their counts
+/// and its publication stops at them.
+pub(in crate::elab::lean_meta) fn warm_parser_prefix<C: Core>(rt: &mut Rt<H<C>>, layer: usize) -> R<()> {
+    let i = extension_names(rt)?.into_iter().find_map(|(i, name)| (name == PARSER_EXTENSION).then_some(i))
+        .ok_or_else(|| Trap(format!("{PARSER_EXTENSION} is not registered")))?;
+    let p = persistent_ext(rt, i)?.expect("a registered extension");
+    let descr = scoped_descr(rt, i)?.ok_or_else(|| Trap(format!("{PARSER_EXTENSION} is not a scoped extension")))?;
+    ensure_import_layers(rt);
+    let module = rt.elab().module;
+    let env = environment(rt, module)?;
+    let opts = super::super::options::header(rt)?;
+    let ctx = State(mk(0, &[env.into_object(), opts.into_raw()], 0));
+    let table = image_entry_table(rt, PARSER_EXTENSION)?;
+    let state = import_work(rt, |rt| scoped_state(rt, p, descr, ctx.0, layer, |_, m, private| {
+        Ok(table.get(m, private).unwrap_or_else(empty_array_literal))
+    }));
+    let state = State(state?);
+    // The fold's states for this chain: the checkpoints a lane continues from, and the finalized state.
+    let imports = &rt.host.exts.scoped_imports[&i];
+    let mut roots: Vec<O> = imports.states.values().flat_map(|&(s, scoped)| [s, scoped]).collect();
+    roots.extend(imports.finalized.values().copied());
+    roots.push(state.0);
+    for &o in &roots { mark_persistent(o); }
+    for o in roots {
+        drop(State(realize::imported_state(rt, &State::retain(o), bx(0))?));
+    }
+    Ok(())
+}
+
 /// Readers with the same ordered dependency images and build-module boundaries use the same
 /// extension fold and checkpoints. Its last reader covers every earlier use of that view. Each reader's whole
 /// scoped chain, the build's modules included, gives its layers their last readers and the branch points where

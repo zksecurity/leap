@@ -10,7 +10,7 @@
 //! processes forked after would resolve again, writing the tables they share. A learning process saves neither its
 //! prepared code nor its resolved slots for later runs: the zygote, which holds them all, saves them once.
 use crate::interp::{Host, Kind, Rt};
-use crate::native::{decode_name_temp, encode_name};
+use crate::native::{decode_name_temp, encode_name, encode_raw_name};
 use crate::obj::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +45,7 @@ pub type Learned = (Vec<u8>, usize, bool);
 impl<H: Host> Rt<H> {
     /// Start recording what this process learns: call right after the fork.
     pub fn begin_learning(&mut self) {
+        self.inherit_names();
         self.learning = Some(Box::new(Learning { slots_at_fork: self.resolved_count(), ..Learning::default() }));
         DECODED.lock().unwrap().clear();
         LEARNING.store(true, Ordering::Relaxed);
@@ -89,7 +90,7 @@ impl<H: Host> Rt<H> {
         // A declaration's first field is its name, in both of its constructors.
         let decoded: Vec<usize> = std::mem::take(&mut *DECODED.lock().unwrap());
         for &d in &decoded {
-            let name = encode_name(unsafe { ctor_get(d as O, 0) });
+            let name = encode_raw_name(unsafe { ctor_get(d as O, 0) });
             if seen.insert(name.clone()) { out.push((name, 0, false)); }
         }
         out
@@ -111,7 +112,7 @@ impl<H: Host> Rt<H> {
         let (mut added, mut prepared) = (0, 0);
         for (name, addr, computed) in learned {
             let d = *addr as O;
-            let f = if *addr != 0 && inherited(d) && unsafe { tag(d) <= 1 && crate::native::encoded_is(name.as_ptr(), ctor_get(d, 0)) } {
+            let f = if *addr != 0 && inherited(d) && unsafe { tag(d) <= 1 && crate::native::encoded_is(name.as_ptr(), crate::interp::name_of(ctor_get(d, 0))) } {
                 let f = self.fun_id(unsafe { ctor_get(d, 0) });
                 if self.fns[f as usize].head.is_none() {
                     self.add_decl(d);

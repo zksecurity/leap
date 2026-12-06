@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(el.do_pattern_vars(&[pat]).unwrap().len(), 2);
         let paren = Syntax::node(el.k.paren, vec![Syntax::atom("("), x.clone(), Syntax::atom(")")]);
         let result = el.do_pattern_vars(&[x, paren]);
-        assert!(matches!(result, Err(Ex::Error(msg)) if msg.native_text().contains("already used")));
+        assert!(result.as_ref().err().and_then(Ex::error_msg).is_some_and(|msg| msg.native_text().contains("already used")));
     }
 
     #[test]

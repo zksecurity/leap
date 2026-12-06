@@ -1,11 +1,12 @@
 //! Lean's alpha-sharing traversal, retaining its persistent set, pointer cache and admission checks.
+#![forbid(unsafe_code)]
 use super::*;
 use lean_rt::view::Opt;
 use lean_rt::views::{AssocList, AssocListMut, AssocListView, StateResult, StateResultView};
 
 pub(super) type PointerMap<V> = lean::HashMapRaw<lean::Expr, V>;
 type AlphaSet = lean::PhmNode<lean::Expr, Any>;
-type ShareResult<S> = StateResult<Any, S, lean::Expr>;
+type ShareResult<S> = StateResult<<S as ShareState>::Error, S, lean::Expr>;
 type ShareArgs<'a, S> = (Obj<lean::Expr>, Ref<'a, lean::AlphaShareContext>, Obj<S>);
 
 const HASH: &str = "_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.alphaHash";
@@ -154,6 +155,8 @@ fn alpha_hash_of<C: Core>(rt: &mut Rt<H<C>>, e: E) -> R<u64> {
 }
 
 trait ShareState: Sized + 'static {
+    /// The error type of the traversal's monad.
+    type Error: 'static;
     const CACHED: bool;
     fn set(state: Ref<Self>) -> Ref<AlphaSet>;
     fn cached<'a>(state: Ref<'a, Self>, key: E) -> Option<E<'a>>;
@@ -165,6 +168,7 @@ trait ShareState: Sized + 'static {
 }
 
 impl ShareState for lean::AlphaShareState {
+    type Error = Any;
     const CACHED: bool = true;
     fn set(state: Ref<Self>) -> Ref<AlphaSet> { state.set() }
     fn cached<'a>(state: Ref<'a, Self>, key: E) -> Option<E<'a>> { pointer_find(state.map(), key) }
@@ -196,6 +200,8 @@ impl ShareState for lean::AlphaShareState {
 }
 
 impl ShareState for AlphaSet {
+    /// `AlphaShareCommon.Cache`.
+    type Error = lean::HashMapRaw<lean::Expr, Any>;
     const CACHED: bool = false;
     fn set(state: Ref<Self>) -> Ref<AlphaSet> { state }
     fn cached<'a>(_: Ref<'a, Self>, _: E) -> Option<E<'a>> { None }
@@ -232,7 +238,7 @@ fn visit<C: Core, S: ShareState>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, ctx: Ref
     // When the form it rebuilt to before is a key of this set, the traversal ends there again: each subterm finds the
     // key it found then, which inserts nothing and, without projection checks, throws nothing.
     let handle = composite && term.is_external() && !ctx.check_proj();
-    if handle && let Some(form) = rt.host.hs.alpha_shared(term).map(|form| unsafe { form.to_owned().cast::<lean::Expr>() }) && is_key(rt, S::set(state.borrow()), form.borrow())? {
+    if handle && let Some(form) = rt.host.hs.alpha_shared(term).map(Ref::to_owned) && is_key(rt, S::set(state.borrow()), form.borrow())? {
         let state = S::found(state, e, form.clone());
         return Ok(Ok((form, state)));
     }
@@ -300,7 +306,7 @@ fn visit<C: Core, S: ShareState>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, ctx: Ref
     let rebuilt = rebuilt.unwrap_or_else(|| e.clone());
     let (form, state) = S::save(rt, state, e.clone(), rebuilt)?;
     if handle && !form.borrow().same(e.borrow()) {
-        rt.host.hs.set_alpha_shared(e.erase(), form.clone().erase());
+        rt.host.hs.set_alpha_shared(e.erase(), form.clone());
     }
     Ok(Ok((form, state)))
 }
@@ -319,72 +325,72 @@ fn run<C: Core, S: ShareState>(rt: &mut Rt<H<C>>, e: Obj<lean::Expr>, ctx: Ref<l
 }
 
 lean_rt::prim! {
-    fn set_insert[C: Core](rt: H<C>, set: Obj<AlphaSet>, key: Obj<lean::Expr>, value: Obj) -> Obj<AlphaSet> {
+    fn set_insert[C: Core](rt: H<C>) for lean_rt::overrides::PersistentHashMapInsertAtredArg => (set, key, value) -> Obj<AlphaSet> {
         alpha_insert(rt, set, key, value)
     }
 }
 
 lean_rt::prim! {
-    fn map_insert[C: Core](_rt: H<C>, map: Obj<PointerMap<Any>>, key: Obj<lean::Expr>, value: Obj) -> Obj<PointerMap<Any>> {
+    fn map_insert[C: Core](_rt: H<C>) for lean_rt::overrides::DHashMapRawInsertAtredArg => (map, key, value) -> Obj<PointerMap<Any>> {
         Ok(pointer_insert(map, key, value))
     }
 }
 
 lean_rt::prim! {
-    fn map_get[C: Core](_rt: H<C>, map: Ref<PointerMap<Any>>, key: Ref<lean::Expr>) -> Obj<Opt<Any>> {
+    fn map_get[C: Core](_rt: H<C>) for lean_rt::overrides::DHashMapRawConstGetAtredArg => (map, key) -> Obj<Opt<Any>> {
         Ok(pointer_find(map, key).map_or_else(Obj::none, |value| Obj::some(value.to_owned())))
     }
 }
 
 lean_rt::prim! {
-    fn alpha_hash[C: Core](rt: H<C>, e: Ref<lean::Expr>) -> u64 {
+    fn alpha_hash[C: Core](rt: H<C>) for lean_rt::overrides::SymAlphaShareCommonSymAlphaHash => (e) -> u64 {
         alpha_hash_of(rt, e)
     }
 }
 
 lean_rt::prim! {
-    fn save[C: Core](rt: H<C>, e: Obj<lean::Expr>, r: Obj<lean::Expr>, state: Obj<lean::AlphaShareState>) -> Obj<ShareResult<lean::AlphaShareState>> {
+    fn save[C: Core](rt: H<C>) for lean_rt::overrides::SymAlphaShareCommonSymSaveredArg => (e, r, state) -> Obj<ShareResult<lean::AlphaShareState>> {
         let (value, state) = lean::AlphaShareState::save(rt, state, e, r)?;
         Ok(Obj::<ShareResult<_>>::ok(value, state))
     }
 }
 
 lean_rt::prim! {
-    fn save_incremental[C: Core](rt: H<C>, e: Obj<lean::Expr>, state: Obj<AlphaSet>) -> Obj<ShareResult<AlphaSet>> {
+    fn save_incremental[C: Core](rt: H<C>) for lean_rt::overrides::SymAlphaShareCommonSymSaveIncredArg => (e, state) -> Obj<ShareResult<AlphaSet>> {
         let (value, state) = AlphaSet::save(rt, state, e.clone(), e)?;
         Ok(Obj::<ShareResult<_>>::ok(value, state))
     }
 }
 
 lean_rt::prim! {
-    fn save_incremental_full[C: Core](rt: H<C>, e: Obj<lean::Expr>, _ctx: Ref<lean::AlphaShareContext>, state: Obj<AlphaSet>) -> Obj<ShareResult<AlphaSet>> {
+    fn save_incremental_full[C: Core](rt: H<C>) for lean_rt::overrides::SymAlphaShareCommonSymSaveInc => (e, _ctx, state) -> Obj<ShareResult<AlphaSet>> {
         let (value, state) = AlphaSet::save(rt, state, e.clone(), e)?;
         Ok(Obj::<ShareResult<_>>::ok(value, state))
     }
 }
 
 lean_rt::prim! {
-    fn share[C: Core](rt: H<C>, e: Obj<lean::Expr>, ctx: Ref<lean::AlphaShareContext>, state: Obj<lean::AlphaShareState>) -> Obj<ShareResult<lean::AlphaShareState>> {
+    fn share[C: Core](rt: H<C>) for lean_rt::overrides::SymAlphaShareCommonSymGo => (e, ctx, state) -> Obj<ShareResult<lean::AlphaShareState>> {
         run(rt, e, ctx, state)
     }
 }
 
 lean_rt::prim! {
-    fn share_incremental[C: Core](rt: H<C>, e: Obj<lean::Expr>, ctx: Ref<lean::AlphaShareContext>, state: Obj<AlphaSet>) -> Obj<ShareResult<AlphaSet>> {
+    fn share_incremental[C: Core](rt: H<C>) for lean_rt::overrides::SymAlphaShareCommonSymShareCommonAlphaIncGo => (e, ctx, state) -> Obj<ShareResult<AlphaSet>> {
         run(rt, e, ctx, state)
     }
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed(HASH, alpha_hash::<C>());
-    rt.over_typed(FIND, map_get::<C>());
-    rt.over_typed(INSERT, map_insert::<C>());
-    rt.over_typed("_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.save._redArg", save::<C>());
-    rt.over_typed(SHARE, share::<C>());
-    rt.over_typed(INC, share_incremental::<C>());
-    rt.over_typed("_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.saveInc._redArg", save_incremental::<C>());
-    rt.over_typed("_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.saveInc", save_incremental_full::<C>());
-    rt.over_typed(SET_INSERT, set_insert::<C>());
+    rt.over_sig(alpha_hash::<C>());
+    rt.over_sig(map_get::<C>());
+    rt.over_sig(map_insert::<C>());
+    rt.over_sig(save::<C>());
+    rt.over_sig(share::<C>());
+    rt.over_sig(share_incremental::<C>());
+    rt.over_sig(save_incremental::<C>());
+    rt.over_sig(save_incremental_full::<C>());
+    rt.over_sig(set_insert::<C>());
 }
 
 #[cfg(test)]

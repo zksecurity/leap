@@ -1,7 +1,8 @@
 //! `Std.Internal.UV.Timer`: Lean's `runtime/uv/timer.cpp`. A timer fires once, or every period when repeating; `next`
 //! gives the promise its next firing resolves.
-use super::ffi::*;
-use super::{Handle, UvState, alloc_handle, handle_ref, in_callback, new_handle, ok_value, start_timer, uv_fail, uv_loop};
+#![forbid(unsafe_code)]
+use super::ffi::uv_handle_t;
+use super::{Handle, UvHandle, UvState, handle_ref, in_callback, new_handle, ok_value, uv_fail};
 use crate::interp::{Host, R, Rt};
 use crate::obj::*;
 use crate::prims::io::unit;
@@ -19,7 +20,7 @@ enum State {
 }
 
 pub(crate) struct Timer {
-    uv: *mut uv_handle_t,
+    uv: UvHandle,
     timeout: u64,
     repeating: bool,
     state: Cell<State>,
@@ -31,7 +32,7 @@ pub(crate) struct Timer {
 
 impl UvState for Timer {
     const KIND: usize = K_TIMER;
-    fn handle(&self) -> *mut uv_handle_t { self.uv }
+    fn handle(&self) -> UvHandle { self.uv }
 }
 
 impl Timer {
@@ -61,7 +62,7 @@ extern "C" fn on_timer<H: Host>(h: *mut uv_handle_t) {
             if let Some(p) = &promise {
                 resolve(rt, p.borrow(), Obj::scalar(0))?;
             }
-            unsafe { uv_timer_stop(t.uv) };
+            t.uv.timer_stop();
             t.state.set(State::Finished);
             // The loop no longer keeps the timer alive.
             drop(t.running.take());
@@ -73,12 +74,10 @@ extern "C" fn on_timer<H: Host>(h: *mut uv_handle_t) {
 crate::prim! {
     /// `Timer.mk (timeout : UInt64) (repeating : Bool)`.
     pub(crate) fn timer_mk(rt, timeout: u64, repeating: u8, _w: Erased) -> Obj {
-        let uv = alloc_handle(UV_TIMER);
-        let r = unsafe { uv_timer_init(uv_loop(), uv) };
-        if r != 0 {
-            unsafe { libc::free(uv) };
-            return uv_fail(r);
-        }
+        let uv = match UvHandle::timer() {
+            Ok(uv) => uv,
+            Err(r) => return uv_fail(r),
+        };
         let t = Timer { uv, timeout, repeating: repeating != 0, state: Cell::new(State::Initial), promise: Cell::new(None), running: Cell::new(None) };
         ok_value(new_handle(t))
     }
@@ -93,7 +92,7 @@ fn start<H: Host>(rt: &mut Rt<H>, obj: Ref<'_, Handle<Timer>>) -> R<Obj> {
     // The loop keeps the timer alive while it runs.
     t.running.set(Some(obj.to_owned()));
     let (timeout, repeat) = if t.repeating { (0, t.timeout) } else { (t.timeout, 0) };
-    let r = unsafe { start_timer(t.uv, on_timer::<H>, timeout, repeat) };
+    let r = t.uv.timer_start(on_timer::<H>, timeout, repeat);
     if r != 0 {
         drop(t.running.take());
         return uv_fail(r);
@@ -128,8 +127,8 @@ crate::prim! {
         if t.state.get() != State::Running {
             return unit();
         }
-        unsafe { uv_timer_stop(t.uv) };
-        let r = unsafe { start_timer(t.uv, on_timer::<H>, t.timeout, if t.repeating { t.timeout } else { 0 }) };
+        t.uv.timer_stop();
+        let r = t.uv.timer_start(on_timer::<H>, t.timeout, if t.repeating { t.timeout } else { 0 });
         if r != 0 { uv_fail(r) } else { unit() }
     }
 }
@@ -139,7 +138,7 @@ crate::prim! {
         let t = obj.state();
         drop(t.promise.take());
         if t.state.get() == State::Running {
-            unsafe { uv_timer_stop(t.uv) };
+            t.uv.timer_stop();
             t.state.set(State::Finished);
             drop(t.running.take());
         }
@@ -153,7 +152,7 @@ crate::prim! {
         if t.state.get() == State::Running && t.with_promise(|p| p.is_some()) {
             drop(t.promise.take());
             if !t.repeating {
-                unsafe { uv_timer_stop(t.uv) };
+                t.uv.timer_stop();
                 t.state.set(State::Initial);
                 drop(t.running.take());
             }

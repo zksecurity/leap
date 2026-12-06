@@ -42,7 +42,7 @@ fn node_index_matches_ir_across_shared_goals() {
             inc(node);
             maps[0] = rt.call(reference[0], &[maps[0] as u64, key as u64, node as u64]).unwrap() as O;
             inc(key);
-            maps[1] = (insert::<Native>().imp)(rt, &[maps[1] as u64, key as u64, node as u64]).unwrap() as O;
+            maps[1] = (insert::<Native>().typed().imp)(rt, &[maps[1] as u64, key as u64, node as u64]).unwrap() as O;
             if i % 9 == 0 {
                 for map in maps { inc(map); }
                 versions.push(maps);
@@ -56,10 +56,10 @@ fn node_index_matches_ir_across_shared_goals() {
                 assert_eq!(entry::<GrindENode>(Ref::from_raw(actual).cast(), Ref::from_raw(e).cast()).map(Ref::raw), value);
                 dec(lookup);
                 let hash = rt.call_borrowing(reference[2], &[expected as u64, e as u64]).unwrap();
-                assert_eq!((hash_root::<Native>().imp)(rt, &[actual as u64, e as u64]).unwrap(), hash);
+                assert_eq!((hash_root::<Native>().typed().imp)(rt, &[actual as u64, e as u64]).unwrap(), hash);
                 for &other in &[e, exprs[(i + 1) % exprs.len()], exprs[63]] {
                     let same = rt.call_borrowing(reference[3], &[expected as u64, e as u64, other as u64]).unwrap();
-                    assert_eq!((same_root::<Native>().imp)(rt, &[actual as u64, e as u64, other as u64]).unwrap(), same);
+                    assert_eq!((same_root::<Native>().typed().imp)(rt, &[actual as u64, e as u64, other as u64]).unwrap(), same);
                 }
             }
             dec(expected);

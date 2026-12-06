@@ -106,9 +106,56 @@ pub unsafe fn take(args: &[u64], i: usize) -> Obj {
     unsafe { Obj::from_raw(args[i] as O) }
 }
 
+/// A parameter type of a plain primitive (`prim!` without a signature): decoding an argument checks that it is one, so
+/// that no primitive reads an argument as what it is not, whatever the argument's Lean type. An erased object, a scalar,
+/// or a runtime container whose kind the decoding checks and whose contents are erased or scalars; a typed view comes
+/// from a generated signature.
+pub trait Plain: Param {
+    /// The argument word `w`, as the IR passes it: a trap when it is not one.
+    fn decode(w: u64) -> crate::interp::R<Self>;
+}
+
+/// The object word `w` a call lends, as a `T` when `is` holds of it, else a trap naming `what`.
+#[inline(always)]
+pub(crate) fn lent_as<'a, T>(w: u64, is: impl FnOnce(Ref<'a>) -> bool, what: &'static str) -> crate::interp::R<Ref<'a, T>> {
+    // SAFETY: the word of an object the call lends for its duration, used as a `T` only once `is` checked it is one.
+    let o = unsafe { <Ref<'a, T> as Param>::take(w) };
+    if is(o.erase()) { Ok(o) } else { not_a(what) }
+}
+
+/// The trap of a plain primitive's argument that is not `what`.
+#[cold]
+#[inline(never)]
+fn not_a<T>(what: &'static str) -> crate::interp::R<T> {
+    crate::interp::trap(format!("a primitive's argument is not {what}"))
+}
+
+/// The object word `w` a call gives, as a `T` when `is` holds of it, else a trap naming `what` (releasing it).
+#[inline(always)]
+pub(crate) fn given_as<T>(w: u64, is: impl FnOnce(Ref<'_>) -> bool, what: &'static str) -> crate::interp::R<Obj<T>> {
+    // SAFETY: the word of an object the call gives, used as a `T` only once `is` checked it is one.
+    let o = unsafe { <Obj<T> as Param>::take(w) };
+    if is(o.borrow().erase()) { Ok(o) } else { not_a(what) }
+}
+
+impl<'a> Plain for Ref<'a> {
+    #[inline(always)]
+    fn decode(w: u64) -> crate::interp::R<Self> { lent_as(w, |_| true, "an object") }
+}
+
+impl Plain for Obj {
+    #[inline(always)]
+    fn decode(w: u64) -> crate::interp::R<Self> { given_as(w, |_| true, "an object") }
+}
+
 /// An erased parameter (a type or a proof), which the IR passes as a boxed zero.
 #[derive(Clone, Copy)]
 pub struct Erased;
+
+impl Plain for Erased {
+    #[inline(always)]
+    fn decode(_: u64) -> crate::interp::R<Self> { Ok(Erased) }
+}
 
 impl Param for Erased {
     const PASS: Pass = Pass::Scalar(Ty::Erased);
@@ -134,6 +181,10 @@ macro_rules! scalar {
                 self as u64
             }
         }
+        impl Plain for $t {
+            #[inline(always)]
+            fn decode(w: u64) -> crate::interp::R<Self> { Ok(w as $t) }
+        }
     )*};
 }
 scalar!(u8: U8, u16: U16, u32: U32, u64: U64, usize: USize);
@@ -147,6 +198,38 @@ impl Param for f64 {
 }
 
 /// A primitive's result type.
+/// A primitive's result, which [`Host::est_return`] sees when it is an `IO` result (`Returned::returned`): chosen by
+/// method resolution on the result's type, as `prim!` calls it on a reference to it.
+pub struct Returned<T>(pub std::cell::Cell<Option<T>>);
+
+/// [`Returned`] of an `IO` result.
+pub trait ReturnedEst<H: Host> {
+    type Out;
+    fn returned(&self, rt: &mut crate::interp::Rt<H>) -> crate::interp::R<Self::Out>;
+}
+
+impl<H: Host, T> ReturnedEst<H> for Returned<Obj<crate::view::IoResult<T>>> {
+    type Out = Obj<crate::view::IoResult<T>>;
+    #[inline(always)]
+    fn returned(&self, rt: &mut crate::interp::Rt<H>) -> crate::interp::R<Self::Out> {
+        H::est_return(rt, self.0.take().expect("a primitive's result"))
+    }
+}
+
+/// [`Returned`] of any other result.
+pub trait ReturnedOther<H: Host> {
+    type Out;
+    fn returned(&self, rt: &mut crate::interp::Rt<H>) -> crate::interp::R<Self::Out>;
+}
+
+impl<H: Host, T> ReturnedOther<H> for &Returned<T> {
+    type Out = T;
+    #[inline(always)]
+    fn returned(&self, _: &mut crate::interp::Rt<H>) -> crate::interp::R<T> {
+        Ok(self.0.take().expect("a primitive's result"))
+    }
+}
+
 pub trait Give {
     const PASS: Pass;
     /// The result word, as the IR takes it.
@@ -211,6 +294,21 @@ impl Give for bool {
     fn give(self) -> u64 {
         self as u64
     }
+}
+
+impl Plain for f64 {
+    #[inline(always)]
+    fn decode(w: u64) -> crate::interp::R<Self> { Ok(f64::from_bits(w)) }
+}
+
+impl Plain for f32 {
+    #[inline(always)]
+    fn decode(w: u64) -> crate::interp::R<Self> { Ok(f32::from_bits(w as u32)) }
+}
+
+impl Plain for bool {
+    #[inline(always)]
+    fn decode(w: u64) -> crate::interp::R<Self> { Ok(w as u8 != 0) }
 }
 
 /// `Bool` (`UInt8` in the IR).
@@ -381,8 +479,75 @@ pub trait Signature {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_>;
 }
 
-/// A primitive replacing a function of a generated signature: it reads its arguments through the signature.
-pub type SigPrim<H> = fn(&mut crate::interp::Rt<H>, PrimArgs<'_>) -> crate::interp::R<u64>;
+/// An argument of [`Rt::call_values`]: an object, or a scalar's word.
+pub enum Value {
+    Obj(Obj),
+    Scalar(u64),
+}
+
+/// The IR of the function of generated signature `S`, its declaration checked against the signature ([`Rt::ir_fn`]).
+pub struct IrFn<S>(u32, std::marker::PhantomData<fn() -> S>);
+
+impl<S> Clone for IrFn<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for IrFn<S> {}
+
+/// The Lean type `T` of a generated signature's object parameter `N`, as its declaration gives it.
+pub trait ParamAt<const N: usize> {
+    type T;
+}
+
+impl<S> IrFn<S> {
+    /// The argument for parameter `N` that closure `c` holds, when `c` applies this function: of the type the
+    /// declaration gives parameter `N`.
+    pub fn fixed_arg<'a, const N: usize>(self, c: crate::view::ClosureView<'a>) -> Option<Ref<'a, <S as ParamAt<N>>::T>>
+    where
+        S: ParamAt<N>,
+    {
+        if c.fun_id() != self.0 {
+            return None;
+        }
+        let a = c.arg(N)?;
+        // SAFETY: the argument a closure of `S`'s function holds for its parameter `N`, of the type `S`'s declaration
+        // gives that parameter (the signature was checked against the function's IR when `self` was made).
+        Some(unsafe { a.cast() })
+    }
+}
+
+/// A primitive replacing the function of signature `S` (`prim!`'s signature form), which [`Rt::over_sig`] registers
+/// for that function: it reads the arguments at `S`'s parameter types.
+pub struct SigFn<H: Host, S>(Prim<H>, std::marker::PhantomData<fn() -> S>);
+
+impl<H: Host, S: Signature> SigFn<H, S> {
+    /// The primitive running `f` on its arguments read at `S`'s parameter types. `f` holds no data (a closure that
+    /// captures nothing), so the primitive makes its own copy of it.
+    #[inline(always)]
+    pub fn new<F>(_f: F) -> Self
+    where
+        F: for<'a> Fn(&mut crate::interp::Rt<H>, S::Params<'a>) -> crate::interp::R<u64> + Copy + 'static,
+    {
+        const { assert!(std::mem::size_of::<F>() == 0, "a signature primitive captures nothing") };
+        fn run<H: Host, S: Signature, F>(rt: &mut crate::interp::Rt<H>, args: &[u64]) -> crate::interp::R<u64>
+        where
+            F: for<'a> Fn(&mut crate::interp::Rt<H>, S::Params<'a>) -> crate::interp::R<u64> + Copy + 'static,
+        {
+            // SAFETY: `F` is zero-sized (`new` checks) and `Copy`, and `new` was given a value of it: its one value
+            // takes no bytes, so this is a copy of that value.
+            let f: F = unsafe { std::mem::MaybeUninit::<F>::uninit().assume_init() };
+            f(rt, S::unpack(PrimArgs(args)))
+        }
+        SigFn(run::<H, S, F>, std::marker::PhantomData)
+    }
+
+    /// The primitive with `S`'s signature, as the interpreter calls it.
+    pub fn typed(self) -> Typed<H> {
+        Typed { imp: self.0, sig: S::SIG }
+    }
+}
 
 /// A Lean function the host calls, taking `A` and giving `T` as its declaration does ([`Rt::typed_fn`] checks), with
 /// [`Rt::call_fn`].
@@ -410,12 +575,6 @@ fn result<T: Param>(w: u64) -> T {
     // SAFETY: the callers' functions were checked to return `T` ([`Rt::typed_fn`], [`Rt::call_stub`]), or are the
     // running replacement's, or a closure applied at the type its caller gives.
     unsafe { T::take(w) }
-}
-
-/// Primitive `f` of a generated signature as the interpreter calls it.
-pub(crate) fn sig_imp<H: Host>(f: SigPrim<H>) -> Prim<H> {
-    // SAFETY: `PrimArgs` is a transparent slice of the argument words, so `f` takes them as a `Prim` does.
-    unsafe { std::mem::transmute::<SigPrim<H>, Prim<H>>(f) }
 }
 
 impl<H: Host> crate::interp::Rt<H> {
@@ -460,6 +619,78 @@ impl<H: Host> crate::interp::Rt<H> {
         self.apply(f.into_raw(), &args).map(|o| result(o as u64))
     }
 
+    /// The IR of the function of generated signature `S`, for [`Rt::call_ir_sig`]: a trap when the runtime has no such
+    /// function or its declaration passes the parameters or result otherwise.
+    pub fn ir_fn<S: Signature>(&self) -> crate::interp::R<IrFn<S>> {
+        let Some(f) = self.find_str(S::NAME) else { return crate::interp::trap(format!("no function {}", S::NAME)) };
+        let Some(head) = self.fns[f as usize].head.as_ref() else { return crate::interp::trap(format!("{} has no declaration", S::NAME)) };
+        if let Err(e) = S::SIG.check(head) {
+            return crate::interp::trap(format!("{}: {e}", S::NAME));
+        }
+        Ok(IrFn(f, std::marker::PhantomData))
+    }
+
+    /// The IR of `f` (never the host's replacement of it) on `args` as its signature takes them, lending its [`Ref`]s
+    /// and giving its [`Obj`]s: what a replacement stands in for.
+    pub fn call_ir_sig<'a, S: Signature>(&mut self, f: IrFn<S>, args: S::Params<'a>) -> crate::interp::R<S::Result>
+    where
+        S::Params<'a>: Args,
+        S::Result: Param,
+    {
+        let words = args.words();
+        self.call_ir(f.0, words.as_ref()).map(result)
+    }
+
+    /// Function `f` on `values` as its last parameters, the leading ones (erased type parameters) a boxed zero:
+    /// [`Rt::call_values`] of them.
+    pub fn call_objs(&mut self, f: u32, values: Vec<Obj>) -> crate::interp::R<Obj> {
+        let Some(head) = self.fns[f as usize].head.as_ref() else {
+            return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
+        };
+        let Some(pad) = head.params.len().checked_sub(values.len()) else {
+            return crate::interp::trap(format!("{} takes {} parameters, not {}", self.name_of(f), head.params.len(), values.len()));
+        };
+        let values = std::iter::repeat_with(|| Value::Obj(Obj::scalar(0))).take(pad).chain(values.into_iter().map(Value::Obj)).collect();
+        self.call_values(f, values)
+    }
+
+    /// Function `f` on `values`, one for each of its parameters: an object given to a parameter the declaration takes
+    /// owned and lent to a borrowed one, a scalar as its word. A trap when a value is not of its parameter's kind (an
+    /// object or a scalar) or the result is a scalar. Its result, owned (a nullary function's value, which the runtime
+    /// holds, with a reference of its own).
+    pub fn call_values(&mut self, f: u32, values: Vec<Value>) -> crate::interp::R<Obj> {
+        let Some(head) = self.fns[f as usize].head.as_ref() else {
+            return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
+        };
+        if head.params.len() != values.len() {
+            return crate::interp::trap(format!("{} takes {} parameters, not {}", self.name_of(f), head.params.len(), values.len()));
+        }
+        let kinds_match = head.params.iter().zip(&values).all(|(p, v)| p.ty.is_obj() == matches!(v, Value::Obj(_)));
+        if !head.ret.is_obj() || !kinds_match {
+            return crate::interp::trap(format!("{} takes or gives a value of another kind than call_values passes", self.name_of(f)));
+        }
+        let nullary = head.params.is_empty();
+        let borrowed: Vec<bool> = head.params.iter().map(|p| p.borrow).collect();
+        let mut words = Vec::with_capacity(values.len());
+        let mut lent = Vec::new();
+        for (v, borrow) in values.into_iter().zip(borrowed) {
+            match v {
+                Value::Scalar(w) => words.push(w),
+                Value::Obj(v) if borrow => {
+                    words.push(v.borrow().word());
+                    lent.push(v);
+                }
+                Value::Obj(v) => words.push(v.word()),
+            }
+        }
+        let r = self.call(f, &words)?;
+        drop(lent);
+        let r = r as O;
+        if nullary { inc(r); }
+        // SAFETY: `f`'s result, an object (its declaration says), owned.
+        Ok(unsafe { Obj::from_raw(r) })
+    }
+
     /// [`Rt::call_fn`] of `f`'s IR, not the host's replacement of it: a replacement's path for the cases it leaves to
     /// Lean's code.
     #[inline(always)]
@@ -470,10 +701,11 @@ impl<H: Host> crate::interp::Rt<H> {
 }
 
 /// A primitive replacing a function of a generated signature: `prim! { fn name(rt) for overrides::F => (x, y) -> Obj<T>
-/// { … } }` defines `name::<H>`, which [`Rt::over_sig`] registers for `F`'s function, its parameters `x`, `y` at the
+/// { … } }` defines `name::<H>()`, which [`Rt::over_sig`] registers for `F`'s function, its parameters `x`, `y` at the
 /// signature's types and its result the signature's.
 ///
-/// Declare a primitive with typed parameters: `prim! { fn name(rt, x: Ref, y: Obj, n: usize) -> Obj { … } }` defines
+/// Declare a primitive with plain parameters ([`Plain`], each checked as it is decoded): `prim! { fn name(rt, x: Ref, y: Obj,
+/// n: usize) -> Obj { … } }` defines
 /// `name::<H>()`, the primitive's raw entry with its signature ([`Typed`]). The body runs with `rt: &mut Rt<H>`.
 ///
 /// A primitive of one host type takes its generic parameters in brackets and names the host type:
@@ -483,34 +715,54 @@ impl<H: Host> crate::interp::Rt<H> {
 macro_rules! prim {
     ($(#[$m:meta])* $vis:vis fn $name:ident[$($gen:tt)*]($rt:ident: $host:ty) for $sig:path => ($($p:ident),* $(,)?) -> $ret:ty $body:block) => {
         $(#[$m])*
-        $vis fn $name<$($gen)*>(__rt: &mut $crate::interp::Rt<$host>, __args: $crate::typed::PrimArgs<'_>) -> $crate::interp::R<u64> {
-            #[allow(unused_variables, unused_mut)]
-            #[inline(always)]
-            fn typed<$($gen)*>($rt: &mut $crate::interp::Rt<$host>, ($($p,)*): <$sig as $crate::typed::Signature>::Params<'_>) -> $crate::interp::R<$ret> $body
+        $vis fn $name<$($gen)*>() -> $crate::typed::SigFn<$host, $sig> {
             let _: fn($ret) -> <$sig as $crate::typed::Signature>::Result = |r| r;
-            typed(__rt, <$sig as $crate::typed::Signature>::unpack(__args)).map($crate::typed::Give::give)
+            $crate::typed::SigFn::<$host, $sig>::new(|__rt, __params| {
+                #[allow(unused_variables, unused_mut)]
+                let ($($p,)*) = __params;
+                let __r = {
+                    let $rt = &mut *__rt;
+                    #[allow(unused_mut)]
+                    let mut typed = move || -> $crate::interp::R<$ret> { $body };
+                    typed()?
+                };
+                #[allow(unused_imports)]
+                use $crate::typed::{ReturnedEst as _, ReturnedOther as _};
+                (&$crate::typed::Returned(std::cell::Cell::new(Some(__r)))).returned(__rt).map($crate::typed::Give::give)
+            })
         }
     };
     ($(#[$m:meta])* $vis:vis fn $name:ident($rt:ident) for $sig:path => ($($p:ident),* $(,)?) -> $ret:ty $body:block) => {
         $(#[$m])*
-        $vis fn $name<H: $crate::interp::Host>(__rt: &mut $crate::interp::Rt<H>, __args: $crate::typed::PrimArgs<'_>) -> $crate::interp::R<u64> {
-            #[allow(unused_variables, unused_mut)]
-            #[inline(always)]
-            fn typed<H: $crate::interp::Host>($rt: &mut $crate::interp::Rt<H>, ($($p,)*): <$sig as $crate::typed::Signature>::Params<'_>) -> $crate::interp::R<$ret> $body
+        $vis fn $name<H: $crate::interp::Host>() -> $crate::typed::SigFn<H, $sig> {
             let _: fn($ret) -> <$sig as $crate::typed::Signature>::Result = |r| r;
-            typed(__rt, <$sig as $crate::typed::Signature>::unpack(__args)).map($crate::typed::Give::give)
+            $crate::typed::SigFn::<H, $sig>::new(|__rt, __params| {
+                #[allow(unused_variables, unused_mut)]
+                let ($($p,)*) = __params;
+                let __r = {
+                    let $rt = &mut *__rt;
+                    #[allow(unused_mut)]
+                    let mut typed = move || -> $crate::interp::R<$ret> { $body };
+                    typed()?
+                };
+                #[allow(unused_imports)]
+                use $crate::typed::{ReturnedEst as _, ReturnedOther as _};
+                (&$crate::typed::Returned(std::cell::Cell::new(Some(__r)))).returned(__rt).map($crate::typed::Give::give)
+            })
         }
     };
     ($(#[$m:meta])* $vis:vis fn $name:ident[$($gen:tt)*]($rt:ident: $host:ty $(, $p:ident: $t:ty)* $(,)?) -> $ret:ty $body:block) => {
         $(#[$m])*
         $vis fn $name<$($gen)*>() -> $crate::typed::Typed<$host> {
             #[allow(unused_variables, unused_mut, unused_assignments)]
+            // The arguments arrive as words of the types the signature gives, each checked to be one.
             let raw: $crate::interp::Prim<$host> = |__rt: &mut $crate::interp::Rt<$host>, __args: &[u64]| -> $crate::interp::R<u64> {
                 let mut __i = 0usize;
-                $(let $p: $t = unsafe { <$t as $crate::typed::Param>::take(__args[{ __i += 1; __i - 1 }]) };)*
-                let $rt = __rt;
-                let mut typed = move || -> $crate::interp::R<$ret> { $body };
-                typed().map($crate::typed::Give::give)
+                $(let $p: $t = <$t as $crate::typed::Plain>::decode(__args[{ __i += 1; __i - 1 }])?;)*
+                let __r = { let $rt = &mut *__rt; let mut typed = move || -> $crate::interp::R<$ret> { $body }; typed()? };
+                #[allow(unused_imports)]
+                use $crate::typed::{ReturnedEst as _, ReturnedOther as _};
+                (&$crate::typed::Returned(std::cell::Cell::new(Some(__r)))).returned(__rt).map($crate::typed::Give::give)
             };
             const SIG: $crate::typed::Sig = $crate::typed::Sig {
                 params: &[$(<$t as $crate::typed::Param>::PASS),*],
@@ -525,10 +777,14 @@ macro_rules! prim {
             #[allow(unused_variables)]
             #[inline(always)]
             fn typed<H: $crate::interp::Host>($rt: &mut $crate::interp::Rt<H> $(, $p: $t)*) -> $crate::interp::R<$ret> $body
+            // The arguments arrive as words of the types the signature gives, each checked to be one.
             fn raw<H: $crate::interp::Host>(__rt: &mut $crate::interp::Rt<H>, __args: &[u64]) -> $crate::interp::R<u64> {
                 let mut __i = 0usize;
-                $(let $p: $t = unsafe { <$t as $crate::typed::Param>::take(__args[{ __i += 1; __i - 1 }]) };)*
-                typed(__rt $(, $p)*).map($crate::typed::Give::give)
+                $(let $p: $t = <$t as $crate::typed::Plain>::decode(__args[{ __i += 1; __i - 1 }])?;)*
+                let __r = typed(__rt $(, $p)*)?;
+                #[allow(unused_imports)]
+                use $crate::typed::{ReturnedEst as _, ReturnedOther as _};
+                (&$crate::typed::Returned(std::cell::Cell::new(Some(__r)))).returned(__rt).map($crate::typed::Give::give)
             }
             const SIG: $crate::typed::Sig = $crate::typed::Sig {
                 params: &[$(<$t as $crate::typed::Param>::PASS),*],
@@ -537,4 +793,44 @@ macro_rules! prim {
             $crate::typed::Typed { imp: raw::<H>, sig: &SIG }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::interp::{Host, R, Rt};
+    use crate::obj::*;
+    use crate::views::EstOut;
+    use std::cell::Cell;
+
+    thread_local! {
+        static SEEN: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct ReturnHost;
+    impl Host for ReturnHost {
+        fn can_hold_local_handles(&self) -> bool { false }
+        fn ext_tag(_: &mut Rt<Self>, _: O) -> R<usize> { unreachable!() }
+        fn ext_proj(_: &mut Rt<Self>, _: O, _: usize) -> R<O> { unreachable!() }
+        fn ext_sproj(_: &mut Rt<Self>, _: O, _: usize, _: usize) -> R<u64> { unreachable!() }
+        fn est_return<T>(_: &mut Rt<Self>, r: Obj<crate::view::IoResult<T>>) -> R<Obj<crate::view::IoResult<T>>> {
+            SEEN.with(|s| s.set(s.get() + 1));
+            Ok(r)
+        }
+    }
+
+    crate::prim! {
+        fn est_result(rt) -> Obj<EstOut<Any, Any, Any>> { Ok(Obj::<EstOut<Any, Any, Any>>::ok(Obj::scalar(1))) }
+    }
+    crate::prim! {
+        fn plain_result(rt) -> Obj { Ok(Obj::scalar(1)) }
+    }
+
+    #[test]
+    fn only_an_est_out_result_goes_through_est_return() {
+        let mut rt = Rt::new(ReturnHost);
+        (plain_result::<ReturnHost>().imp)(&mut rt, &[]).unwrap();
+        assert_eq!(SEEN.with(Cell::get), 0);
+        (est_result::<ReturnHost>().imp)(&mut rt, &[]).unwrap();
+        assert_eq!(SEEN.with(Cell::get), 1);
+    }
 }

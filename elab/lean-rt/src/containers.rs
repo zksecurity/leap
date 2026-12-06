@@ -560,6 +560,24 @@ fn checked_boxed(r: Ref<'_>, n: usize) {
     let _ = (r, n);
 }
 
+impl crate::verified::Shape for Int {
+    fn shape(o: O, _: &mut crate::verified::Shapes) -> Result<(), String> {
+        match crate::verified::Ctor::of(o) {
+            crate::verified::Ctor::Scalar(_) | crate::verified::Ctor::Other(MPZ) => Ok(()),
+            c => Err(format!("an Int: {c}")),
+        }
+    }
+}
+
+impl crate::verified::Shape for Float {
+    fn shape(o: O, _: &mut crate::verified::Shapes) -> Result<(), String> {
+        match crate::verified::Ctor::of(o) {
+            crate::verified::Ctor::Heap { tag: 0, objs: 0, size } if size >= 16 => Ok(()),
+            c => Err(format!("a boxed Float: {c}")),
+        }
+    }
+}
+
 impl<'a> Ref<'a, Float> {
     #[inline(always)]
     pub fn value(self) -> f64 {
@@ -622,6 +640,96 @@ impl<'a, T: ExternalKind> Ref<'a, External<T>> {
     }
 }
 
+impl<T> Obj<T> {
+    /// The object made persistent, with everything it reaches: never freed, so borrowed for as long as anything.
+    pub fn persist(self) -> Ref<'static, T> {
+        let r = self.borrow().lasting();
+        // Its reference stays with it.
+        std::mem::forget(self);
+        r
+    }
+}
+
+impl<'a, T> Ref<'a, T> {
+    /// The object made persistent, with everything it reaches (a multi-threaded one keeps a reference for good): never
+    /// freed, so borrowed for as long as anything.
+    pub fn lasting(self) -> Ref<'static, T> {
+        mark_persistent(self.raw());
+        // SAFETY: a persistent object is never freed.
+        unsafe { std::mem::transmute::<Ref<'a, T>, Ref<'static, T>>(self) }
+    }
+}
+
+impl<T: ExternalKind> Obj<External<T>> {
+    /// A new object owning `value`, persistent: never freed, so `value` is never dropped.
+    pub fn new_persistent(value: T) -> Ref<'static, External<T>> {
+        Obj::<External<T>>::new(value).persist()
+    }
+}
+
+impl<'a, U> Ref<'a, U> {
+    /// The value as an external object of `T`'s kind, if it is one.
+    pub fn external<T: ExternalKind>(self) -> Option<Ref<'a, External<T>>> {
+        if !self.is_external() {
+            return None;
+        }
+        let o = self.raw();
+        // SAFETY: an external object, whose kind word says what it owns.
+        unsafe { (external_kind(o) == T::KIND).then(|| Ref::from_raw(o).cast()) }
+    }
+}
+
+/// The runtime containers a plain primitive takes ([`crate::typed::Plain`]): decoding one checks the object's kind, and
+/// what it holds is erased or scalars, read through accessors of that kind.
+macro_rules! plain_container {
+    ($([$($g:tt)*] $t:ty, $what:literal, |$o:ident| $is:expr;)*) => {$(
+        impl<'a, $($g)*> crate::typed::Plain for Ref<'a, $t> {
+            #[inline(always)]
+            fn decode(w: u64) -> crate::interp::R<Self> { crate::typed::lent_as(w, |$o| $is, $what) }
+        }
+        impl<$($g)*> crate::typed::Plain for Obj<$t> {
+            #[inline(always)]
+            fn decode(w: u64) -> crate::interp::R<Self> { crate::typed::given_as(w, |$o| $is, $what) }
+        }
+    )*};
+}
+plain_container! {
+    [] Str, "a string", |o| !o.is_scalar() && o.tag() == STRING;
+    [] crate::view::Nat, "a natural number", |o| o.is_scalar() || o.tag() == MPZ;
+    [] Int, "an integer", |o| o.is_scalar() || o.tag() == MPZ;
+    [] Array<Any>, "an array", |o| !o.is_scalar() && o.tag() == ARRAY;
+    [E: Elem] ScalarArray<E>, "a scalar array of its element size", |o| o.is_scalar_array_of(size_of::<E>());
+    [T: ExternalKind] External<T>, "an external object of its kind", |o| o.external::<T>().is_some();
+    [] crate::view::Opt<Any>, "an option", |o| if o.is_scalar() { o.unbox() == 0 } else { o.tag() == 1 && o.num_objs() == 1 };
+}
+
+/// An external object that Lean code sees as a value of `For`: it reads its constructor and fields through the host's
+/// projection protocol (`Host::ext_tag`, `Host::ext_proj`).
+pub trait StandIn: ExternalKind {
+    type For;
+}
+
+impl<T: StandIn> Ref<'static, External<T>> {
+    /// The object as the `T::For` it stands in for.
+    ///
+    /// # Safety
+    /// What reads a `T::For` that may be this object checks it with [`Ref::external`] first: the generated views read a
+    /// constructor's layout, which an external object does not have.
+    pub unsafe fn stand_in(self) -> Ref<'static, T::For> {
+        // SAFETY: the caller's.
+        unsafe { self.cast() }
+    }
+}
+
+impl<'a, T> Ref<'a, crate::views::DiscrTrie<T>> {
+    /// The trie with its values seen as any values: a polymorphic trie holds them boxed whatever their type.
+    pub fn erase_values(self) -> Ref<'a, crate::views::DiscrTrie<Any>> {
+        // SAFETY: `DiscrTrie`'s values are boxed objects for every value type, so reading them as `Any` reads what
+        // they are.
+        unsafe { self.cast() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,5 +773,29 @@ mod tests {
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("array marked by `Array.markLinear` was used non-linearly"));
+    }
+
+    struct Pending(std::cell::RefCell<Vec<u32>>);
+    impl ExternalKind for Pending {
+        const KIND: usize = 250;
+    }
+    impl StandIn for Pending {
+        type For = crate::view::Array<Any>;
+    }
+
+    #[test]
+    fn persistent_externals_stand_in_and_downcast_by_kind() {
+        let r = Obj::<External<Pending>>::new_persistent(Pending(std::cell::RefCell::new(vec![1])));
+        assert!(r.is_persistent());
+        r.get().0.borrow_mut().push(2);
+        // SAFETY: nothing reads the stand-in as an array.
+        let seen = unsafe { r.stand_in() };
+        let back = seen.external::<Pending>().expect("an external of the kind");
+        assert_eq!(*back.get().0.borrow(), vec![1, 2]);
+        assert!(back.same(r));
+        assert!(Obj::string("x").borrow().external::<Pending>().is_none());
+        let s = Obj::string("kept").persist();
+        assert!(s.is_persistent());
+        assert_eq!(s.str(), "kept");
     }
 }

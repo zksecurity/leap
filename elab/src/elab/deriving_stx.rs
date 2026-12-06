@@ -362,10 +362,10 @@ impl<C: Core> Elab<C> {
     }
 
     /// `attribute [grind =] c`.
-    pub(super) fn ds_grind_eq_attribute(&mut self, c: Syntax) -> Syntax {
+    pub(super) fn ds_grind_eq_attribute(&mut self) -> Syntax {
         self.stx(
-            r#"(Lean.Parser.Command.attribute "attribute" "[" (null (Lean.Parser.Term.attrInstance (Lean.Parser.Term.attrKind (null)) (Lean.Parser.Attr.grind "grind" (null (Lean.Parser.Attr.grindMod (Lean.Parser.Attr.grindEq "=" (null))))))) "]" (null $c))"#,
-            &[("c", One(c))],
+            r#"(Lean.Parser.Term.attrInstance (Lean.Parser.Term.attrKind (null)) (Lean.Parser.Attr.grind "grind" (null (Lean.Parser.Attr.grindMod (Lean.Parser.Attr.grindEq "=" (null))))))"#,
+            &[],
         )
     }
 

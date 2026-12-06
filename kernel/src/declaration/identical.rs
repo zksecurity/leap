@@ -111,7 +111,7 @@ impl Equal {
 /// different values with equal fingerprints are a 128-bit collision; then a
 /// theorem redeclared with an identical statement and a different proof is a
 /// no-op rather than a conflicting duplicate, which installs nothing.
-pub fn fingerprint_of(input: &mut Input, e: Expr) -> Result<u128> {
+pub(crate) fn fingerprint_of(input: &mut Input, e: Expr) -> Result<u128> {
     let mut f = std::mem::take(&mut input.fingerprints);
     let r = f.expr(input, e);
     input.fingerprints = f;

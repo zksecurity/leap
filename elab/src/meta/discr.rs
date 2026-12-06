@@ -1388,6 +1388,7 @@ impl Meta {
         Ok(r)
     }
     fn dt_key_args_mode_go(&mut self, e: Expr, root: bool, is_match: bool) -> R<(Key, Vec<Expr>)> {
+        crate::units::unit(crate::units::Path::Discr);
         let e = self.dt_reduce(e, root)?;
         if !root && let Some(k) = self.numeral_key(e) {
             return Ok((k, Vec::new()));
@@ -1401,16 +1402,16 @@ impl Meta {
             E::Const(c, _) => {
                 if self.cfg.stuck_ex && self.st.has_mvar(e) {
                     if self.info.red(c) == crate::info::Red::Reducible {
-                        return Err(Ex::Stuck);
+                        return Err(Ex::stuck());
                     }
                     if let Some(mi) = self.info.matchers.get(&c) {
                         let first = (mi.num_params + 1) as usize;
                         let n = mi.num_discrs as usize;
                         if args.iter().skip(first).take(n).any(|&a| self.st.has_mvar(a)) {
-                            return Err(Ex::Stuck);
+                            return Err(Ex::stuck());
                         }
                     } else if matches!(self.const_kind(c), Some(crate::env::Kind::Rec { .. })) {
-                        return Err(Ex::Stuck);
+                        return Err(Ex::stuck());
                     }
                 }
                 Ok((Key::Const(c, args.len() as u32), rev))
@@ -1441,6 +1442,27 @@ impl Meta {
 
     /// Candidates of the instance trie (mapped base + overlay) that may unify with `e`, in Lean's traversal order.
     pub fn dt_get_unify_inst(&mut self, trie: &InstTrie, e: Expr) -> R<Vec<u32>> {
+        let found = self.uncounted_match(|m| m.dt_get_unify_inst_go(trie, e))?;
+        // The candidates are the visible instances.
+        for _ in &found {
+            crate::units::unit(crate::units::Path::Discr);
+        }
+        Ok(found)
+    }
+
+    /// A match in a trie counts one unit, and what it does inside counts nothing: a lane process's tries hold the
+    /// entries of every module it loaded, filtered by visibility only at the leaves, so the probes, the keys computed
+    /// on the way down and their reductions depend on the modules the process ran before (ideas/heartbeats.md,
+    /// rule 6). The callers that filter by visibility count a unit per visible candidate.
+    fn uncounted_match<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let saved = crate::units::by_path();
+        let r = f(self);
+        crate::units::restore(saved);
+        crate::units::unit(crate::units::Path::Discr);
+        r
+    }
+
+    fn dt_get_unify_inst_go(&mut self, trie: &InstTrie, e: Expr) -> R<Vec<u32>> {
         let Some(base) = &trie.base else {
             return self.dt_get_unify(&trie.added, e);
         };
@@ -1700,11 +1722,15 @@ impl Meta {
     /// Lean's `getMatch`: the values of patterns that `e` is an instance of, at reducible
     /// transparency.
     pub fn dt_get_match<Tr: TrieRead + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<Vec<u32>> {
-        Ok(self.dt_get_match_core(trie, e)?.1)
+        self.uncounted_match(|m| Ok(m.dt_get_match_core(trie, e)?.1))
     }
 
     /// Lean's `getMatchLiberal` visits the star root and then every leaf beneath the matching root.
     pub fn dt_get_match_liberal<Tr: MatchTree + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<Vec<(Tr::Value, u32)>> {
+        self.uncounted_match(|m| m.dt_get_match_liberal_go(trie, e))
+    }
+
+    fn dt_get_match_liberal_go<Tr: MatchTree + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<Vec<(Tr::Value, u32)>> {
         self.with_transparency(T::Reducible, |m| {
             let reduced = m.dt_reduce(e, true)?;
             let (_, args) = m.st.app_args(reduced);
@@ -1771,6 +1797,10 @@ impl Meta {
     /// Lean's `getMatchWithExtra`: matches of `e` and of its application prefixes, with the number of
     /// arguments left out.
     pub(crate) fn dt_get_match_with_extra<Tr: MatchTree + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<Vec<(Tr::Value, u32)>> {
+        self.uncounted_match(|m| m.dt_get_match_with_extra_go(trie, e))
+    }
+
+    fn dt_get_match_with_extra_go<Tr: MatchTree + ?Sized>(&mut self, trie: &Tr, e: Expr) -> R<Vec<(Tr::Value, u32)>> {
         let (k, found) = self.dt_get_match_core(trie, e)?;
         let mut out: Vec<_> = found.into_iter().map(|v| (v, 0)).collect();
         if !matches!(self.st.get(e), E::App(..)) || !trie.may_match_prefix(k) {

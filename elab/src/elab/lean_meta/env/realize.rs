@@ -302,22 +302,24 @@ pub(in crate::elab::lean_meta) fn retain_cell_value<C: Core>(rt: &mut Rt<H<C>>, 
 
 /// `o` (borrowed) made lasting with its immutable compound values published, so that later values sharing them
 /// convert only what they add.
-pub(in crate::elab::lean_meta) fn published<C: Core>(rt: &mut Rt<H<C>>, o: O) -> R<O> {
+pub(in crate::elab::lean_meta) fn published<C: Core, T>(rt: &mut Rt<H<C>>, o: Ref<'_, T>) -> R<Obj<T>> {
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
-    let r = objects.copy_published(rt, unsafe { Ref::from_raw(o) });
+    let r = objects.copy_published(rt, o.erase());
     rt.host.exts.realizations.objects = objects;
-    r.map(Obj::into_raw)
+    // SAFETY: `o`'s published copy, of `o`'s type.
+    r.map(|copy| unsafe { copy.cast() })
 }
 
 /// State `o` (owned) that replaces one of extension version `v`'s: lasting when the declaration made the version's
 /// states lasting (`own_extension_version`).
 pub(super) fn version_state_value<C: Core>(rt: &mut Rt<H<C>>, v: usize, o: O) -> R<O> {
     if !rt.host.exts.realizations.objects.owned_versions.contains_key(&v) { return Ok(o); }
-    let lasting = published(rt, o);
-    dec(o);
+    let o = State(o);
+    let lasting = published(rt, o.ref_handle());
+    drop(o);
     let lasting = lasting?;
-    rt.host.exts.realizations.objects.owned_states.insert(lasting as usize);
-    Ok(lasting)
+    rt.host.exts.realizations.objects.owned_states.insert(lasting.borrow().addr());
+    Ok(lasting.into_raw())
 }
 
 /// Make a borrowed value lasting, preserving immutable or persistent objects and copying shared mutable objects.
@@ -565,10 +567,10 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: O, imported: bool, template: 
         view.order.retain(|(m, _)| Some(*m) != current_id);
         records.remove(&current);
         view.base.clear();
-        view.initial.clear();
-        view.replay_local.clear();
-        for (_, (p, _)) in view.applied.drain() { dec(p); }
-        view.carried.clear();
+        view.initial = Default::default();
+        view.replay_local = Default::default();
+        view.applied = Default::default();
+        view.carried = Default::default();
         view.layers_ready = false;
         view.dependency_layer = 0;
         view.entries_layer = 0;
@@ -631,10 +633,10 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     root_view.main_module = order.last().map(|&(m, _)| m);
     root_view.order = order.into();
     root_view.base.clear();
-    root_view.initial.clear();
-    root_view.replay_local.clear();
-    for (_, (p, _)) in root_view.applied.drain() { dec(p); }
-    root_view.carried.clear();
+    root_view.initial = Default::default();
+    root_view.replay_local = Default::default();
+    root_view.applied = Default::default();
+    root_view.carried = Default::default();
     root_view.scope_log = Default::default();
     root_view.scope_seen = Default::default();
     root_view.record_module = None;
@@ -833,7 +835,8 @@ fn isolated_scope<C: Core, T>(rt: &mut Rt<H<C>>, id: usize, query: bool, f: impl
     let keep = query && super::super::record_revision() == revision;
     if !keep {
         rt.host.exts.base.clear();
-        for (_, (p, _)) in rt.host.exts.applied.drain() { dec(p); }
+        // The context's view shares these states: dropping them releases the scope's own copy, if it made one.
+        rt.host.exts.applied = Default::default();
     }
     view.swap(&mut rt.host.exts);
     if keep { *ctx.query_view.borrow_mut() = Some(view); }
@@ -919,7 +922,7 @@ pub(super) fn initialize<C: Core>(rt: &mut Rt<H<C>>, module: Name, env: O) -> R<
     // Imported contexts are shared by every branch of this module's environment.
     let context = if let Some(ctx) = rt.host.exts.realizations.imported.get(&module.0) { ctx.0 } else {
         let saved = freeze(rt, env, true)?;
-        let opts = super::super::options::imported(rt)?;
+        let opts = super::super::options::imported(rt)?.into_raw();
         inc(map);
         let ref_ = unsafe { alloc_cell(REF, map, bx(0)) };
         let ctx = mk(0, &[saved, opts, ref_], 0);
@@ -1059,13 +1062,13 @@ pub(super) fn value<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
 
 lean_rt::prim! {
     /// `Leap.realizeValueIsolated (action) (env) (opts) (world)`.
-    pub(super) fn isolated[C: Core](rt: H<C>, action: Obj, env: Obj, opts: Obj, _w: Erased) -> Obj {
-        super::super::owned(isolated_in(rt, action.borrow().raw(), env.borrow().raw(), opts.borrow().raw()))
+    pub(super) fn isolated[C: Core](rt: H<C>) for lean_rt::overrides::LeapRealizeValueIsolated => (action, env, opts, _w) -> Obj {
+        super::super::owned(isolated_in(rt, action.borrow().raw(), env.borrow().raw(), opts))
     }
 }
 
-/// `realizeValueIsolated` of `action`, `env` and `opts` (borrowed).
-fn isolated_in<C: Core>(rt: &mut Rt<H<C>>, action: O, env: O, opts: O) -> R<u64> {
+/// `realizeValueIsolated` of `action` and `env` (borrowed) in the options `opts`.
+fn isolated_in<C: Core>(rt: &mut Rt<H<C>>, action: O, env: O, opts: Obj<lean_rt::views::Options>) -> R<u64> {
     let id = scope(env);
     if id == 0 { return trap("a realization needs a declaration-time environment"); }
     // The cache retains the result, not the action. Copy captured local handles only on a miss, while
@@ -1073,12 +1076,11 @@ fn isolated_in<C: Core>(rt: &mut Rt<H<C>>, action: O, env: O, opts: O) -> R<u64>
     let action = owned(rt, unsafe { Ref::from_raw(action) })?;
     let result = isolated_scope(rt, id, false, |rt| {
         let hygiene = rt.elab().m.opts().hygiene;
-        *rt.elab().m.opts_mut() = native_options(rt, opts)?;
+        *rt.elab().m.opts_mut() = native_options(rt, opts.borrow().raw())?;
         rt.elab().m.opts_mut().hygiene = hygiene;
-        inc(opts);
-        super::super::options::with_inherited(rt, opts, |rt| {
-            inc(action.borrow().raw()); inc(env); inc(opts);
-            let result = rt.apply(action.borrow().raw(), &[env, opts, bx(0)])?;
+        super::super::options::with_inherited(rt, opts.clone(), |rt| {
+            inc(action.borrow().raw()); inc(env);
+            let result = rt.apply(action.borrow().raw(), &[env, opts.clone().into_raw(), bx(0)])?;
             let result_owned = owned(rt, unsafe { Ref::from_raw(result) });
             dec(result);
             result_owned.map(|x| x.into_raw() as u64)
@@ -1204,7 +1206,8 @@ mod tests {
             dec(graph);
             assert!(!unsafe { is_exclusive(retained) });
             rt.host.exts.forget_file_terms();
-            assert!(unsafe { is_exclusive(retained) });
+            // The conversion memo let it go; the index of published immutable graphs keeps it while anything else does.
+            assert_eq!(unsafe { ref_count(retained) }, 2);
             assert_eq!(unsafe { str_ref(ctor_get(retained, 0)) }, "command-local conversion memo");
             dec(retained);
             let opts = super::super::super::options::caller(rt).unwrap().into_raw();
@@ -1246,11 +1249,11 @@ mod tests {
             let ty = rt.elab().m.st().persist(ty).unwrap();
             rt.elab().m.env.push(crate::env::Const { name: n, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false });
             let key = rt.elab().m.new_mvar(ty, crate::meta::MKind::Natural);
-            let key = expr(&mut rt.host, key).into_raw();
+            let key_handle = expr(&mut rt.host, key);
+            let key = key_handle.borrow().raw();
             let bootstrap_child = super::super::super::fun(rt, "Leap.RealizeTests.bootstrapChild");
             let reference = State(rt.call(bootstrap_child, &[bx(0) as u64]).unwrap() as O);
-            inc(key);
-            lean_rt::prims::sys::ref_set(rt, reference.0, key).unwrap();
+            drop(lean_rt::prims::sys::swap_ref(rt, reference.0, key_handle.clone().erase()).unwrap());
             // A nonpersistent child was written into a persistent reference during initialization.
             assert_ne!(unsafe { *cell_val(reference.0) }, key);
             assert_eq!(unsafe { lean_rt::obj::cell_context(reference.0) }, ESCAPED_CONTEXT);
@@ -1370,6 +1373,11 @@ mod tests {
             assert!(rt.host.exts.realizations.contexts[id - 1].upgrade().is_some());
             dec(branch);
             rt.host.exts.forget_file_terms();
+            // The index of published immutable graphs keeps the converted root, and the branch's extension states its
+            // context, until they are swept: the module's end releases what only the index holds, and the declaration's
+            // end the dead versions and the declaration's states.
+            rt.host.exts.realizations.end_module();
+            rt.host.exts.end_declaration();
             assert!(rt.host.exts.realizations.contexts[id - 1].upgrade().is_none());
             rt.host.exts.realizations.forget_imported();
             rt.host.exts.forget_terms();

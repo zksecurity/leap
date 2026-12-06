@@ -433,7 +433,7 @@ impl Meta {
         let wf = std::mem::replace(&mut inner.env.wf, env.wf.clone());
         let structural = std::mem::replace(&mut inner.env.structural, env.structural.clone());
         inner.realization_parent = Some(Parent { kernels, walk, wf, structural });
-        inner.hb.counted = inner.st.ex.local_len();
+        inner.hb.counted = inner.st.ex.made_nodes();
         inner.hb.core_init = lean_rt::obj::heartbeats();
         inner.environment_limit = env.constants;
         inner.xcache = env.xcache.environment();
@@ -461,7 +461,7 @@ impl Meta {
         // The fork's aliases go with it: a later fork reuses the store, and variable IDs are reused.
         crate::shared::clear_map(&mut inner.st.fvar_alias);
         if let Some(modules) = &mut self.modules { modules.reserve_constants(self.env.len()); }
-        self.hb.counted = self.st.ex.local_len();
+        self.hb.counted = self.st.ex.made_nodes();
         self.realization_stores.push(inner.st);
     }
 

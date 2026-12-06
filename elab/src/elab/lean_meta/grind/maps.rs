@@ -1,4 +1,5 @@
 //! Grind's persistent origin maps. Origin equality and hashing use its name, across all four constructors.
+#![deny(unsafe_code)]
 use super::*;
 use super::super::phm::{self, Keys};
 use lean_rt::view::{Array, Bool, List, Opt, Prod};
@@ -7,19 +8,7 @@ use std::convert::Infallible;
 
 type Theorem = GrindEMatchTheorem;
 type State = GrindTheorems<Theorem>;
-type States = Array<State>;
 type TheoremList = List<Theorem>;
-type Retrieved = Opt<Prod<TheoremList, States>>;
-
-const INSERT: [&str; 2] = [
-    "Lean.PersistentHashMap.insertAux._at_.Lean.PersistentHashMap.insert._at_.Lean.Meta.Grind.Theorems.insert._at_.Lean.Meta.Grind.ExtensionState.addEntry.spec_0.spec_1.spec_2._redArg",
-    "Lean.PersistentHashMap.insertAux._at_.Lean.PersistentHashMap.insert._at_.Lean.Meta.Grind.Theorems.insert._at_.Lean.Meta.Grind.TheoremsArray.insert._at_._private.Lean.Meta.Tactic.Grind.Internalize.0.Lean.Meta.Grind.activateTheoremPatterns.spec_0.spec_0.spec_2.spec_5._redArg",
-];
-
-const THEOREMS_INSERT: [&str; 2] = [
-    "Lean.Meta.Grind.Theorems.insert._at_.Lean.Meta.Grind.ExtensionState.addEntry.spec_0",
-    "Lean.Meta.Grind.Theorems.insert._at_.Lean.Meta.Grind.TheoremsArray.insert._at_._private.Lean.Meta.Tactic.Grind.Internalize.0.Lean.Meta.Grind.activateTheoremPatterns.spec_0.spec_0",
-];
 
 struct Origins;
 impl Origins {
@@ -40,11 +29,18 @@ impl Keys<GrindOrigin> for Origins {
     }
 }
 
-lean_rt::prim! {
-    fn insert[C: Core](rt: H<C>, node: Obj<PhmNode<GrindOrigin, Any>>, hash: usize, depth: usize, key: Obj<GrindOrigin>, value: Obj) -> Obj<PhmNode<GrindOrigin, Any>> {
-        Ok(phm::phm_insert(&mut Origins, node, hash as u64, depth as u64, key, value).unwrap())
-    }
+macro_rules! insert_prim {
+    ($name:ident, $sig:ident) => {
+        lean_rt::prim! {
+            /// `PersistentHashMap.insertAux` of a theorem set's origin map.
+            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (node, hash, depth, key, value) -> Obj<PhmNode<GrindOrigin, Any>> {
+                Ok(phm::phm_insert(&mut Origins, node, hash as u64, depth as u64, key, value).unwrap())
+            }
+        }
+    };
 }
+insert_prim!(insert_add_entry, GrindOriginInsertAddEntry);
+insert_prim!(insert_activate, GrindOriginInsertActivate);
 
 struct Names;
 impl Keys<Name> for Names {
@@ -53,13 +49,19 @@ impl Keys<Name> for Names {
     fn equal(&mut self, key: Ref<Name>, other: Ref<Name>) -> Result<bool, Self::Error> { Ok(key.eq(other)) }
 }
 
-lean_rt::prim! {
-    /// `Theorems.insert` for Lean's E-matching theorem instance: consume its first symbol, restore its
-    /// origin, and prepend it to both indexes. Map shapes and list order follow the persistent-map API.
-    fn theorem_insert[C: Core](rt: H<C>, state: Obj<State>, theorem: Obj<Theorem>) -> Obj<State> {
-        theorem_insert_in(rt, state, theorem)
-    }
+macro_rules! theorem_insert_prim {
+    ($name:ident, $sig:ident) => {
+        lean_rt::prim! {
+            /// `Theorems.insert` for Lean's E-matching theorem instance: consume its first symbol, restore its
+            /// origin, and prepend it to both indexes. Map shapes and list order follow the persistent-map API.
+            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (state, theorem) -> Obj<State> {
+                theorem_insert_in(rt, state, theorem)
+            }
+        }
+    };
 }
+theorem_insert_prim!(theorem_insert_add_entry, GrindTheoremsInsertAddEntry);
+theorem_insert_prim!(theorem_insert_activate, GrindTheoremsInsertActivate);
 
 fn theorem_insert_in<C: Core>(rt: &mut Rt<H<C>>, state: Obj<State>, theorem: Obj<Theorem>) -> R<Obj<State>> {
     let Some((symbol, tail)) = theorem.borrow().symbols().uncons() else { return rt.fallback_fn((state, theorem)); };
@@ -86,7 +88,7 @@ fn theorem_insert_in<C: Core>(rt: &mut Rt<H<C>>, state: Obj<State>, theorem: Obj
 
 /// Imported theorem arrays are scanned in import order, including later entries shadowed by a
 /// partially activated theorem reinserted into the first element.
-fn retrieve_in(states: Ref<States>, name: Ref<Name>) -> Obj<Retrieved> {
+fn retrieve_in<T>(states: Ref<Array<GrindTheorems<T>>>, name: Ref<Name>) -> Obj<Opt<Prod<List<T>, Array<GrindTheorems<T>>>>> {
     let hash = name.hash();
     let mut result = Vec::new();
     let mut updated = states.to_owned();
@@ -104,57 +106,60 @@ fn retrieve_in(states: Ref<States>, name: Ref<Name>) -> Obj<Retrieved> {
     Obj::some(Obj::pair(Obj::list_of(result.into_iter()), updated))
 }
 
-fn is_erased_in(states: Ref<States>, origin: Ref<GrindOrigin>) -> bool {
+fn is_erased_in<T>(states: Ref<Array<GrindTheorems<T>>>, origin: Ref<GrindOrigin>) -> bool {
     let hash = Origins.hash(origin).unwrap();
     states.iter().any(|state| phm::phm_find(state.erased(), hash, |key| Origins.equal(origin, key)).unwrap().is_some())
 }
 
 lean_rt::prim! {
-    fn retrieve[C: Core](rt: H<C>, _ty: Erased, states: Obj<States>, name: Obj<Name>) -> Obj<Retrieved> {
+    fn retrieve[C: Core](rt: H<C>) for lean_rt::overrides::GrindTheoremsArrayRetrieve => (_ty, states, name) -> Obj<Opt<Prod<List<Any>, Array<GrindTheorems<Any>>>>> {
         Ok(retrieve_in(states.borrow(), name.borrow()))
     }
 }
 
 lean_rt::prim! {
-    fn retrieve_reduced[C: Core](rt: H<C>, states: Obj<States>, name: Obj<Name>) -> Obj<Retrieved> {
+    fn retrieve_reduced[C: Core](rt: H<C>) for lean_rt::overrides::GrindTheoremsArrayRetrieveredArg => (states, name) -> Obj<Opt<Prod<List<Any>, Array<GrindTheorems<Any>>>>> {
         Ok(retrieve_in(states.borrow(), name.borrow()))
     }
 }
 
 lean_rt::prim! {
-    fn is_erased[C: Core](rt: H<C>, _ty: Erased, states: Ref<States>, origin: Ref<GrindOrigin>) -> bool {
+    fn is_erased[C: Core](rt: H<C>) for lean_rt::overrides::GrindTheoremsArrayIsErased => (_ty, states, origin) -> bool {
         Ok(is_erased_in(states, origin))
     }
 }
 
 lean_rt::prim! {
-    fn is_erased_reduced[C: Core](rt: H<C>, states: Ref<States>, origin: Ref<GrindOrigin>) -> bool {
+    fn is_erased_reduced[C: Core](rt: H<C>) for lean_rt::overrides::GrindTheoremsArrayIsErasedredArg => (states, origin) -> bool {
         Ok(is_erased_in(states, origin))
     }
 }
 
 lean_rt::prim! {
-    fn is_erased_boxed[C: Core](rt: H<C>, _ty: Obj, states: Obj<States>, origin: Obj<GrindOrigin>) -> Obj<Bool> {
-        Ok(Obj::<Bool>::bool_of(is_erased_in(states.borrow(), origin.borrow())))
+    fn is_erased_boxed[C: Core](rt: H<C>) for lean_rt::overrides::GrindTheoremsArrayIsErasedboxed => (_ty, states, origin) -> Obj {
+        Ok(Obj::<Bool>::bool_of(is_erased_in(states.borrow(), origin.borrow())).erase())
     }
 }
 
 lean_rt::prim! {
-    fn is_erased_boxed_reduced[C: Core](rt: H<C>, states: Obj<States>, origin: Obj<GrindOrigin>) -> Obj<Bool> {
-        Ok(Obj::<Bool>::bool_of(is_erased_in(states.borrow(), origin.borrow())))
+    fn is_erased_boxed_reduced[C: Core](rt: H<C>) for lean_rt::overrides::GrindTheoremsArrayIsErasedredArgboxed => (states, origin) -> Obj {
+        Ok(Obj::<Bool>::bool_of(is_erased_in(states.borrow(), origin.borrow())).erase())
     }
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    for name in INSERT { rt.over_typed(name, insert::<C>()); }
-    for name in THEOREMS_INSERT { rt.over_typed(name, theorem_insert::<C>()); }
-    rt.over_typed("Lean.Meta.Grind.TheoremsArray.retrieve?", retrieve::<C>());
-    rt.over_typed("Lean.Meta.Grind.TheoremsArray.retrieve?._redArg", retrieve_reduced::<C>());
-    rt.over_typed("Lean.Meta.Grind.TheoremsArray.isErased", is_erased::<C>());
-    rt.over_typed("Lean.Meta.Grind.TheoremsArray.isErased._redArg", is_erased_reduced::<C>());
-    rt.over_typed("Lean.Meta.Grind.TheoremsArray.isErased._boxed", is_erased_boxed::<C>());
-    rt.over_typed("Lean.Meta.Grind.TheoremsArray.isErased._redArg._boxed", is_erased_boxed_reduced::<C>());
+    rt.over_sig(insert_add_entry::<C>());
+    rt.over_sig(insert_activate::<C>());
+    rt.over_sig(theorem_insert_add_entry::<C>());
+    rt.over_sig(theorem_insert_activate::<C>());
+    rt.over_sig(retrieve::<C>());
+    rt.over_sig(retrieve_reduced::<C>());
+    rt.over_sig(is_erased::<C>());
+    rt.over_sig(is_erased_reduced::<C>());
+    rt.over_sig(is_erased_boxed::<C>());
+    rt.over_sig(is_erased_boxed_reduced::<C>());
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests;

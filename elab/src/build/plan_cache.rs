@@ -159,16 +159,17 @@ fn run_query(s: &Spawn) -> (Option<i32>, String) {
     }
 }
 
-/// What the observations `o` of a run that made `plan` give now; none when the run started a process other than a
-/// query ([`is_query`]).
-pub fn snapshot(o: &Observed, plan: &Plan, recorded: Option<&Snapshot>) -> Option<Snapshot> {
-    snapshot_with(o, &plan.modules.iter().map(|m| m.file.as_path()).collect(), recorded)
+/// What the observations `o` of a run that made `plan` give now, the environment variables of `given` (those the run
+/// is given, not this process's) by their value there; none when the run started a process other than a query
+/// ([`is_query`]).
+pub fn snapshot(o: &Observed, plan: &Plan, recorded: Option<&Snapshot>, given: &[(&str, String)]) -> Option<Snapshot> {
+    snapshot_with(o, &plan.modules.iter().map(|m| m.file.as_path()).collect(), recorded, given)
 }
 
 /// What the observations `o` give now, the files of `sources` by their headers; none when the run started a process
 /// other than a query. A read file whose stamp is the one `recorded` holds, from before [`RACY`] of it, holds what
 /// `recorded` says.
-fn snapshot_with(o: &Observed, sources: &HashSet<&Path>, recorded: Option<&Snapshot>) -> Option<Snapshot> {
+fn snapshot_with(o: &Observed, sources: &HashSet<&Path>, recorded: Option<&Snapshot>, given: &[(&str, String)]) -> Option<Snapshot> {
     if !o.spawned.iter().all(is_query) {
         return None;
     }
@@ -204,19 +205,19 @@ fn snapshot_with(o: &Observed, sources: &HashSet<&Path>, recorded: Option<&Snaps
         stat: super::par::map(&o.stat.iter().collect::<Vec<_>>(), |p| kind(std::fs::metadata(p))),
         lstat: super::par::map(&o.lstat.iter().collect::<Vec<_>>(), |p| kind(std::fs::symlink_metadata(p))),
         real: super::par::map(&o.real.iter().collect::<Vec<_>>(), |p| std::fs::canonicalize(p).ok()),
-        env: o.env.iter().map(|n| std::env::var(n).ok()).collect(),
+        env: o.env.iter().map(|n| given.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).or_else(|| std::env::var(n).ok())).collect(),
         spawned: super::par::map(&o.spawned, run_query),
     })
 }
 
 /// The plan of entry `entry` (`plans/KEY`), when each of its observations still gives what it gave: written to the
-/// file `plan`, as a run of the resolver writes it.
-pub fn lookup(entry: &Path, plan: &Path) -> Option<Plan> {
+/// file `plan`, as a run of the resolver writes it; `given` as for [`snapshot`].
+pub fn lookup(entry: &Path, plan: &Path, given: &[(&str, String)]) -> Option<Plan> {
     let read = |name: &str| std::fs::read(entry.join(name)).ok();
     let observed: Observed = serde_json::from_slice(&read("observed.json")?).ok()?;
     let recorded: Snapshot = serde_json::from_slice(&read("snapshot.json")?).ok()?;
     let p = Plan::load(&entry.join("plan.json"));
-    let now = snapshot(&observed, &p, Some(&recorded))?;
+    let now = snapshot(&observed, &p, Some(&recorded), given)?;
     if !now.same(&recorded) {
         return None;
     }
@@ -234,8 +235,8 @@ pub fn lookup(entry: &Path, plan: &Path) -> Option<Plan> {
 
 /// Keep `plan`, which the file `file` holds, made by a run that observed `observed`, as the entry `entry`, unless the
 /// run started a process other than a query; the entries beyond the [`KEEP`] most recently used go. Whether it kept it.
-pub fn store(entry: &Path, file: &Path, plan: &Plan, observed: &Observed) -> bool {
-    let Some(snapshot) = snapshot(observed, plan, None) else { return false };
+pub fn store(entry: &Path, file: &Path, plan: &Plan, observed: &Observed, given: &[(&str, String)]) -> bool {
+    let Some(snapshot) = snapshot(observed, plan, None, given) else { return false };
     let plans = entry.parent().expect("the plans' directory");
     // Written beside its place and renamed into it, so that an entry exists only complete.
     let work = entry.with_extension(format!("tmp{}", std::process::id()));
@@ -257,10 +258,10 @@ pub fn store(entry: &Path, file: &Path, plan: &Plan, observed: &Observed) -> boo
 
 /// Take what the observations of entry `entry` give now as what its plan was made from: after a file its run read
 /// changed in a way that leaves its plan the same.
-pub fn refresh(entry: &Path) {
+pub fn refresh(entry: &Path, given: &[(&str, String)]) {
     let read = |name: &str| std::fs::read(entry.join(name)).ok();
     let Some(observed) = read("observed.json").and_then(|b| serde_json::from_slice::<Observed>(&b).ok()) else { return };
-    let Some(snapshot) = snapshot(&observed, &Plan::load(&entry.join("plan.json")), None) else { return };
+    let Some(snapshot) = snapshot(&observed, &Plan::load(&entry.join("plan.json")), None, given) else { return };
     let staging = entry.join(format!("snapshot.json.tmp{}", std::process::id()));
     std::fs::write(&staging, serde_json::to_vec(&snapshot).expect("a snapshot as JSON")).expect("write a plan's entry");
     std::fs::rename(&staging, entry.join("snapshot.json")).expect("write a plan's entry");
@@ -268,11 +269,11 @@ pub fn refresh(entry: &Path) {
 
 /// The rows (a JSON object by module) of an entry `entry` of the resolver's `options` (`cli::lake_options`), and what
 /// the runs that made them observed, when each observation still gives what it gave.
-pub fn lookup_rows(entry: &Path) -> Option<(serde_json::Map<String, serde_json::Value>, Observed)> {
+pub fn lookup_rows(entry: &Path, given: &[(&str, String)]) -> Option<(serde_json::Map<String, serde_json::Value>, Observed)> {
     let read = |name: &str| std::fs::read(entry.join(name)).ok();
     let observed: Observed = serde_json::from_slice(&read("observed.json")?).ok()?;
     let recorded: Snapshot = serde_json::from_slice(&read("snapshot.json")?).ok()?;
-    if !snapshot_with(&observed, &HashSet::new(), Some(&recorded))?.same(&recorded) {
+    if !snapshot_with(&observed, &HashSet::new(), Some(&recorded), given)?.same(&recorded) {
         return None;
     }
     Some((serde_json::from_slice(&read("rows.json")?).ok()?, observed))
@@ -280,8 +281,8 @@ pub fn lookup_rows(entry: &Path) -> Option<(serde_json::Map<String, serde_json::
 
 /// Keep `rows`, made by runs that observed `observed`, as the entry `entry`, unless a run started a process other than
 /// a query.
-pub fn store_rows(entry: &Path, rows: &serde_json::Map<String, serde_json::Value>, observed: &Observed) {
-    let Some(snapshot) = snapshot_with(observed, &HashSet::new(), None) else { return };
+pub fn store_rows(entry: &Path, rows: &serde_json::Map<String, serde_json::Value>, observed: &Observed, given: &[(&str, String)]) {
+    let Some(snapshot) = snapshot_with(observed, &HashSet::new(), None, given) else { return };
     // Written beside its place and renamed into it, so that an entry exists only complete.
     let work = entry.with_extension(format!("tmp{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
@@ -332,6 +333,23 @@ mod tests {
         serde_json::from_str(&json.to_string()).unwrap()
     }
 
+    /// A variable the run is given is observed by the value it is given, not this process's: a build, which sets the
+    /// resolver's githash in its own environment, and the language server, which gives it to the run, read one entry.
+    #[test]
+    fn snapshot_reads_a_given_variable_by_its_given_value() {
+        let dir = Dir::new("given");
+        let d = dir.path();
+        std::fs::write(d.join("A.lean"), "def a := 1\n").unwrap();
+        let mut o = Observed::default();
+        o.env.insert("LEAP_PLAN_CACHE_TEST_GIVEN".into());
+        let p = plan(d);
+        let given = |v: &str| [("LEAP_PLAN_CACHE_TEST_GIVEN", v.to_string())];
+        let base = snapshot(&o, &p, None, &given("leap-1")).unwrap();
+        assert!(snapshot(&o, &p, Some(&base), &given("leap-1")).unwrap().same(&base), "the same given value");
+        assert!(!snapshot(&o, &p, Some(&base), &given("leap-2")).unwrap().same(&base), "another given value");
+        assert!(!snapshot(&o, &p, Some(&base), &[]).unwrap().same(&base), "not given, and unset in this process");
+    }
+
     /// Each kind of observation of the file system and of processes, changed, changes the snapshot; an edit below a
     /// module's header does not. (Variables, which a test cannot set beside other threads, are plan-cache.sh's.)
     #[test]
@@ -350,9 +368,9 @@ mod tests {
         o.spawned.push(Spawn { cmd: "git".into(), args: vec!["rev-parse".into(), "--is-inside-work-tree".into()], cwd: d.to_owned(),
             env: Vec::new(), inherit_env: true });
         let p = plan(d);
-        let base = snapshot(&o, &p, None).unwrap();
-        let same = |what: &str| assert!(snapshot(&o, &p, Some(&base)).unwrap().same(&base), "{what}");
-        let differs = |what: &str| assert!(!snapshot(&o, &p, Some(&base)).unwrap().same(&base), "{what}");
+        let base = snapshot(&o, &p, None, &[]).unwrap();
+        let same = |what: &str| assert!(snapshot(&o, &p, Some(&base), &[]).unwrap().same(&base), "{what}");
+        let differs = |what: &str| assert!(!snapshot(&o, &p, Some(&base), &[]).unwrap().same(&base), "{what}");
         std::fs::write(d.join("A.lean"), "import B\ndef a := 2\n").unwrap();
         same("an edit below the header");
         let steps: Vec<(&str, Box<dyn Fn() + '_>, Box<dyn Fn() + '_>)> = vec![
@@ -380,7 +398,7 @@ mod tests {
             same(what);
         }
         o.spawned.push(Spawn { cmd: "git".into(), args: vec!["fetch".into()], cwd: d.to_owned(), env: Vec::new(), inherit_env: true });
-        assert!(snapshot(&o, &p, None).is_none(), "a run that starts a process other than a query");
+        assert!(snapshot(&o, &p, None, &[]).is_none(), "a run that starts a process other than a query");
     }
 
     /// The processes Lake starts to compare a dependency's checkout with the manifest are queries; others are not.
@@ -410,12 +428,12 @@ mod tests {
         o.read.insert(d.join("lakefile.lean"));
         let entry = d.join("plans").join(key(d, d, d, d, &[]));
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-        store(&entry, &file, &p, &o);
+        store(&entry, &file, &p, &o, &[]);
         std::fs::remove_file(&file).unwrap();
-        assert!(lookup(&entry, &file).is_some());
+        assert!(lookup(&entry, &file, &[]).is_some());
         assert!(file.is_file(), "a hit writes the plan");
         std::fs::write(d.join("lakefile.lean"), "package s\n").unwrap();
-        assert!(lookup(&entry, &file).is_none());
+        assert!(lookup(&entry, &file, &[]).is_none());
         assert_ne!(key(d, d, d, d, &[]), key(d, d, d, d, &["T".into()]), "the targets");
         assert_ne!(key(d, d, d, d, &[]), key(&d.join("other"), d, d, d, &[]), "the resolver, named by its set's key");
     }
@@ -431,12 +449,12 @@ mod tests {
         let mut o = Observed::default();
         o.read.insert(d.join("lakefile.lean"));
         let p = plan(d);
-        let mut recorded = snapshot(&o, &p, None).unwrap();
+        let mut recorded = snapshot(&o, &p, None, &[]).unwrap();
         recorded.read[0] = Content::Hash(String::from("recorded"));
-        assert!(!snapshot(&o, &p, Some(&recorded)).unwrap().same(&recorded), "a file modified within the racy window is read");
+        assert!(!snapshot(&o, &p, Some(&recorded), &[]).unwrap().same(&recorded), "a file modified within the racy window is read");
         recorded.taken += 2 * RACY;
-        assert!(snapshot(&o, &p, Some(&recorded)).unwrap().same(&recorded), "an unchanged stamp keeps what was recorded");
+        assert!(snapshot(&o, &p, Some(&recorded), &[]).unwrap().same(&recorded), "an unchanged stamp keeps what was recorded");
         std::fs::write(d.join("lakefile.lean"), "package rs\n").unwrap();
-        assert!(!snapshot(&o, &p, Some(&recorded)).unwrap().same(&recorded), "a changed stamp is read");
+        assert!(!snapshot(&o, &p, Some(&recorded), &[]).unwrap().same(&recorded), "a changed stamp is read");
     }
 }

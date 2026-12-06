@@ -120,7 +120,7 @@ crate::prim! {
 }
 crate::prim! {
     /// `Array.mk` consumes the list.
-    pub(crate) fn a_mk(rt, _t: Erased, l: Obj<List<Any>>) -> Obj<Array<Any>> {
+    pub(crate) fn a_mk(rt) for crate::overrides::ArrayMk => (_t, l) -> Obj<Array<Any>> {
         let v: Vec<Obj> = l.borrow().iter().map(Ref::to_owned).collect();
         Ok(Obj::array_of(v.into_iter()))
     }

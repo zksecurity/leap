@@ -531,7 +531,7 @@ fn build_with(
         (Some(parser_cache), restored, ps)
     };
     startup_phase("parser tables", &mut phase);
-    let mut cx = Cx { e, ps, parser_boot, export: pexport, unloaded: None, reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(),
+    let mut cx = Cx { e, ps, parser_boot, export: pexport, unloaded: None, reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_oleans: FxHashMap::default(), stock_auxiliaries: FxHashMap::default(),
         out: out.to_path_buf(), artifacts };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     if !toolchain {
@@ -589,6 +589,13 @@ fn build_with(
     let mut save_lane_learning = false;
     let out: &Path = if let Some(lanes) = lanes {
         assert!(memory.is_none(), "the lanes' parent forks before starting a sampler");
+        // The parser extension's state for the imports every lane's target starts with, folded once here.
+        if let Some((target, layer)) = crate::elab::lean_meta::parser_prefix(&cx.e, &planned_modules) {
+            let modules = cx.e.m.modules.as_ref().expect("the build's modules");
+            let name = cx.e.m.st.names.display(modules.name(target)).to_string();
+            enter_module(&mut cx, &name);
+            cx.e.lean_meta_warm_parser_prefix(layer);
+        }
         crate::elab::lean_meta::freeze_import_layers();
         let cached = cache.as_ref().map(|cache| super::checkpoint::CacheInputs { cache, base, set_hashes: &set_hashes, settings: &settings, leap_only });
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached);
@@ -596,8 +603,7 @@ fn build_with(
         if zygote.remaining_unpublished() > 1 {
             crate::elab::lean_meta::note_file_mappings();
             zygote.build_image_caches();
-            unsafe extern "C" { fn mi_collect(force: bool); }
-            unsafe { mi_collect(true); }
+            crate::elab::return_freed_memory();
         }
         let shared = (crate::instr::count_with_workers() - startup, crate::instr::cycles_with_workers() - startup_cycles);
         if *startup_only {
@@ -909,8 +915,7 @@ fn build_with(
         cx.e.m.st.ex.release_unused_pages();
         cx.e.m.st.ex.release_file_pages();
         // Module exports own their live allocations; return the completed command's free pages.
-        unsafe extern "C" { fn mi_collect(force: bool); }
-        unsafe { mi_collect(true); }
+        crate::elab::return_freed_memory();
         stages.elaborated(i0, meta0, workers0);
         if recovery.replaying() && !matches!(s, Status::Built { .. }) {
             recovery::remove_outputs(out, m).expect("remove incomplete module outputs");
@@ -945,6 +950,10 @@ fn build_with(
             }
         }
         line["onStandIns"] = json!(upstream);
+        // Runtime exceptions (resource limits, interrupts) native code dropped instead of propagating them.
+        line["runtimeSwallowed"] = json!(crate::meta::take_swallowed());
+        // Runtime exceptions a step that cannot fail left to the next limit check (`Runtime::defer`).
+        line["runtimeDeferred"] = json!(crate::meta::take_deferred());
         line["instructions"] = json!({"load": stages.load, "parse": stages.parse, "elaborate": stages.elaborate, "compile": stages.compile, "check": stages.check, "write": stages.write, "compare": stages.compare, "standIn": stages.stand_in, "standInCheck": stages.stand_in_check,
             "total": crate::instr::count_with_workers() - module_start});
         line["instructionParts"] = InstructionParts::now().since(&parts_start);
@@ -1102,13 +1111,50 @@ impl InstructionParts {
     }
 }
 
-/// Command boundaries on perf's monotonic clock, with the build thread's instruction counters there: without the
-/// import work the meta layer does on first use (`instr::count`), and with it (`instr::raw`).
-fn profile_command(module: &str, line: usize, entering: bool) {
+/// Where a command profile line falls: a command's (or one it generates') beginning or end, or the command's last end,
+/// after its linters, with the errors it logged.
+enum Boundary<'a> {
+    Begin,
+    End,
+    Last(&'a [String]),
+}
+
+/// How a command ended, from the errors it logged: `ok`, `tc-timeout` (a typeclass search's timeout, reported as a
+/// failure to synthesize), `timeout` (another heartbeat budget's) or `error`.
+fn command_status(errors: &[String]) -> &'static str {
+    if errors.iter().any(|e| e.contains("(deterministic) timeout at `typeclass`")) {
+        "tc-timeout"
+    } else if errors.iter().any(|e| e.contains("(deterministic) timeout at") && e.contains("maximum number of heartbeats")) {
+        "timeout"
+    } else if errors.is_empty() {
+        "ok"
+    } else {
+        "error"
+    }
+}
+
+/// Command boundaries on perf's monotonic clock, keyed `MODULE:LINE:K` (K the command's index in the module, as status
+/// lines report it), with the build thread's instruction counters there: without the import work the meta layer does on
+/// first use (`instr::count`), and with it (`instr::raw`), and the heartbeat count (`IO.getNumHeartbeats`) the command's
+/// budgets are measured against, with its engine parts, the meta layer's instructions in interpreted Lean code and in
+/// the native callbacks it makes, and the native work units per path. A command's last end adds how it ended
+/// (`command_status`).
+fn profile_command(module: &str, line: usize, k: usize, at: Boundary<'_>, m: &mut crate::meta::Meta) {
+    let heartbeats = m.heartbeats();
+    let (nodes, charged) = m.heartbeat_sources();
+    let [meta_native, meta_ir] = meta_instructions();
+    let units = crate::units::PATHS.iter().zip(crate::units::by_path())
+        .map(|(p, n)| format!(" unit_{} {n}", p.name())).collect::<String>();
+    let (phase, status) = match at {
+        Boundary::Begin => ("begin", String::new()),
+        Boundary::End => ("end", String::new()),
+        Boundary::Last(errors) => ("end", format!(" status {}", command_status(errors))),
+    };
     let mut clock = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) }, 0);
-    eprintln!("command profile: {}.{:09} {} {module}:{line} instructions {} raw {}", clock.tv_sec, clock.tv_nsec,
-        if entering { "begin" } else { "end" }, crate::instr::count(), crate::instr::raw());
+    eprintln!("command profile: {}.{:09} {phase} {module}:{line}:{k} instructions {} raw {} heartbeats {heartbeats} \
+        nodes {nodes} charged {charged} meta_ir {meta_ir} meta_native {meta_native}{units}{status}", clock.tv_sec, clock.tv_nsec,
+        crate::instr::count(), crate::instr::raw());
 }
 
 /// Hold the published dependency snapshot for the duration of the build.
@@ -1377,13 +1423,15 @@ pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet
     let mut lease = super::cache::Lease::acquire(source, &key);
     lease.prepare_snapshot(|staging| {
         let modules = cx.e.m.modules.as_ref().expect("the build's modules");
-        let sections = placed.iter().enumerate().map(|(k, at)| (cx.artifacts.native(k, modules), at.clone())).collect();
+        let sections = cx.artifacts.bootstrap_sections(&placed, modules);
         let section_bytes = encode_kernel_sections(&placed);
         let base = find_base_kernel_image(set, source, &abi, &section_bytes);
         if std::env::var_os("LEAP_LOG_STARTUP").is_some() {
             let prefix = base.as_ref().map_or(0, |(_, n, _)| *n);
             eprintln!("  kernel.image: replaying {}/{} modules (prefix {prefix})", placed.len() - prefix, placed.len());
         }
+        // Return freed startup allocations before the replay worker starts using memory.
+        crate::elab::return_freed_memory();
         let mut kernel = crate::kernel::worker::BuildKernel::start()
             .unwrap_or_else(|e| panic!("a kernel worker for the dependencies' kernel image: {e}"));
         kernel.write_bootstrap_image(
@@ -1475,6 +1523,12 @@ pub(super) struct Cx {
     /// function (none for one it has no compiled code of), read once per import for the functions asked; or why that
     /// build is not read.
     pub(super) stock_ir_heads: FxHashMap<Name, Result<FxHashMap<Name, Option<Head>>, String>>,
+    /// Stock's builds of imports leap built whose auxiliary definitions were compared ([`stock_olean`]), by import, or
+    /// why one is not read.
+    pub(super) stock_oleans: FxHashMap<Name, Result<crate::elab::lean_meta::StockOlean, String>>,
+    /// Of auxiliary definitions of imports leap built that were compared with stock's ([`same_auxiliaries`]), by import
+    /// and name: none when neither build has one; else none when stock's is leap's, or how it differs.
+    pub(super) stock_auxiliaries: FxHashMap<(Name, Name), Option<Option<String>>>,
     pub(super) out: std::path::PathBuf,
     /// The build's module artifacts.
     pub(super) artifacts: super::artifacts::Artifacts,
@@ -1637,7 +1691,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         let cmd = crate::elab::command::HandlerCommand::Elaborate(stx.clone());
         let mut todo = std::collections::VecDeque::from([(cmd, fe.file.src.clone(), None::<crate::elab::command::HandlerScope>)]);
         while let Some((cmd, text, hscope)) = todo.pop_front() {
-            if profiling { profile_command(m, cmd_line, true); }
+            if profiling { profile_command(m, cmd_line, k, Boundary::Begin, &mut e.m); }
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
@@ -1658,15 +1712,21 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             } else { r };
             stages.elaborated(i0, meta0, workers0);
             // The last handler's command ends after its linters and the snapshot tasks its messages wait for.
-            if profiling && !(todo.is_empty() && e.effects.commands.is_empty()) { profile_command(m, cmd_line, false); }
+            if profiling && !(todo.is_empty() && e.effects.commands.is_empty()) { profile_command(m, cmd_line, k, Boundary::End, &mut e.m); }
             // `withLoggingExceptions`: the command's exception is logged, an interrupt silently, and the next command
             // elaborates.
-            if let Err(x) = r.or_else(|x| if matches!(&x, crate::meta::Ex::Internal(i) if i.is_interrupt()) { Ok(()) } else { Err(x) }) {
+            if let Err(x) = r.or_else(|x| match x.into_caught() {
+                Err(interrupt) if interrupt.kind() == crate::meta::RuntimeLimit::Interrupt => {
+                    interrupt.report();
+                    Ok(())
+                }
+                x => Err(x.map_or_else(crate::meta::Runtime::raise, crate::meta::Caught::raise)),
+            }) {
                 if crate::stack::take_exceeded() {
                     return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason: "declined: recursion depth".into() });
                 }
                 let x = lean_exception(e, x);
-                if let Err(x) = e.with_ref(&top_ref, |e| e.log_exception(&x)) {
+                if let Err(x) = e.with_ref(&top_ref, |e| e.log_command_exception(x)) {
                     return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason: message(e, x) });
                 }
             }
@@ -1682,7 +1742,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 let linted = e.lean_meta_frontend_linters(&top_ref);
                 if linted.is_ok() { errors = e.command_logged_errors(); }
                 stages.elaborated(i0, meta0, workers0);
-                if profiling { profile_command(m, cmd_line, false); }
+                if profiling { profile_command(m, cmd_line, k, Boundary::Last(&errors), &mut e.m); }
                 if let Err(x) = linted {
                     let reason = message(e, x);
                     return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
@@ -1727,6 +1787,15 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
             return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
+        }
+        // Profiling checks the command's declarations before the next command elaborates, so that the kernel worker's
+        // instructions for them are the command's.
+        if profiling && let Some(kernel) = &mut e.m.kernel {
+            let b0 = crate::instr::background();
+            if let Err(reason) = kernel.finish() {
+                return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
+            }
+            eprintln!("command kernel: {m}:{cmd_line}:{k} instructions {}", crate::instr::background() - b0);
         }
         // A refused declaration is replaced (`addAsAxiom`) and the module goes on, failing at its end as Lean's
         // logged kernel error fails it.
@@ -2042,18 +2111,18 @@ fn olean_fault(phase: &str) {
 /// `_proof_N`, `_simp_N`, …) leap built may be named apart from stock's, and the same name may denote another
 /// declaration of the same type, which the kernel accepts. Of a theorem that is any proof of its statement, which leap's
 /// kernel checks the module against: the module's constants and equation infos may mention an auxiliary theorem of
-/// theirs, not an auxiliary definition.
+/// theirs, and an auxiliary definition only when it is stock's ([`same_auxiliaries`]).
 ///
 /// Their compiled code is leap's compiler's. A function the module's compiled code calls (its IR declarations', less
 /// its own) is classified by the import whose compiled code defines it ([`crate::elab::lean_meta::ir_definer`]), not by
 /// its name: one no import defines is refused; one an import leap built defines is taken only when it is the compiled
-/// code of a declaration of that import that is not auxiliary, its reduced-arity form (`_redArg`) or a boxed form of
-/// either, which leap's build of the import compiled to the interface stock's build of it did, which stock compiled the
+/// code of a declaration of that import that is not auxiliary or is stock's, its reduced-arity form (`_redArg`) or a
+/// boxed form of either ([`compiled_form`]), which leap's build of the import compiled to the interface stock's build of it did, which stock compiled the
 /// call against ([`same_interfaces`]). A function their compiler made otherwise (`_lambda_N`, `_closed_N`, a
 /// specialization `f._at_.g.spec_N` whatever `f` is) stock's compiler may have made and named apart. Its compiler data
 /// (exported LCNF bodies and its specialisation cache), which leap's compiler takes for an importer, is held to the
-/// same: what it names of an import leap built is a declaration of that import that is not auxiliary, or a
-/// reduced-arity or boxed form of one at stock's interface.
+/// same: what it names of an import leap built is a declaration of that import that is not auxiliary or is stock's, or
+/// a reduced-arity or boxed form of one at stock's interface.
 fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_built: &[(String, std::path::PathBuf)]) -> Result<(), String> {
     // The names the dependency set's own build gives apart from stock's (its recorded renames, the toolchain's among
     // them): stock's name, which the module mentions or calls, is another declaration of leap's, or none.
@@ -2075,6 +2144,9 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
     }
     if leap_built.is_empty() { return Ok(()) }
     let theirs: FxHashSet<Name> = leap_built.iter().map(|(m, _)| crate::meta::discr::parse_name(&mut cx.e.m.st.names, m)).collect();
+    // The auxiliary definitions of those the module takes, each with its import and how the module takes it: taken when
+    // they are stock's ([`same_auxiliaries`]).
+    let mut auxiliaries: Vec<(Name, Name, bool, String)> = Vec::new();
     // The module of declaration `i` of the environment.
     let owner = |meta: &crate::meta::Meta, i: usize| {
         let modules = meta.modules.as_ref().expect("the build's modules");
@@ -2092,8 +2164,7 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
             let Some(i) = meta.env.index_of(n) else { continue };
             let m = owner(meta, i);
             if theirs.contains(&m) && !matches!(meta.env.at(&meta.st, i).kind, crate::env::Kind::Thm { .. }) {
-                return Err(format!("it mentions {}, an auxiliary definition of {}, which leap built: stock's may be another",
-                    names.display(n), names.display(m)));
+                auxiliaries.push((m, n, false, format!("it mentions {}", names.display(n))));
             }
         }
     }
@@ -2114,9 +2185,12 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
         let meta = &cx.e.m;
         let names = &meta.st.names;
         let decl = compiled_declaration(names, f);
-        if super::equiv::auxiliary(names, decl) || !meta.env.index_of(decl).is_some_and(|i| owner(meta, i) == definer) {
+        if !meta.env.index_of(decl).is_some_and(|i| owner(meta, i) == definer) {
             return Err(format!("its compiled code calls {}, which leap's compiler made in {}: stock's may be another",
                 names.display(f), names.display(definer)));
+        }
+        if super::equiv::auxiliary(names, decl) {
+            auxiliaries.push((definer, decl, true, format!("its compiled code calls {}", names.display(f))));
         }
         calls.push((definer, f));
     }
@@ -2137,20 +2211,205 @@ fn mixing(cx: &mut Cx, stock: &crate::elab::lean_meta::stock::StockModule, leap_
         let meta = &cx.e.m;
         let names = &meta.st.names;
         let decl = compiled_declaration(names, n);
-        if super::equiv::auxiliary(names, decl) || !meta.env.index_of(decl).is_some_and(|i| owner(meta, i) == definer) {
+        if !meta.env.index_of(decl).is_some_and(|i| owner(meta, i) == definer) {
             return Err(format!("its compiler data names {}, which leap's compiler made in {}: stock's may be another",
                 names.display(n), names.display(definer)));
         }
+        if super::equiv::auxiliary(names, decl) {
+            auxiliaries.push((definer, decl, true, format!("its compiler data names {}", names.display(n))));
+        }
         if decl != n { calls.push((definer, n)); }
     }
+    same_auxiliaries(cx, &sources, &theirs, auxiliaries)?;
     same_interfaces(cx, &sources, &calls)
+}
+
+/// That each auxiliary definition `decl` of an import leap built (`definer`, of `theirs`) that the module takes (`how`)
+/// is stock's: stock's build of the import has a definition of that name of the same kind, universe parameters, type and
+/// value as leap's build has it ([`stock_differs`]), and so does each auxiliary definition of `theirs` it mentions. The
+/// same name then denotes the same declaration in both builds, as a declaration that is not auxiliary does. Where the
+/// module's compiled code or compiler data depends on one (`code`), its compiled code must come from what is compared: of
+/// an opaque definition (a `partial def`, whose code is its `_unsafe_rec`) both builds have `_unsafe_rec`, which is
+/// compared in turn, or neither, and then the definition is refused. Stock's build is read as [`same_interfaces`] reads
+/// it ([`stock_olean`]); a verdict is kept for the lane ([`Cx::stock_auxiliaries`]).
+fn same_auxiliaries(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, theirs: &FxHashSet<Name>,
+    mut todo: Vec<(Name, Name, bool, String)>) -> Result<(), String>
+{
+    // The gate's auxiliary definition of `LEAP_TEST_STOCK_AUX_OTHER` (which only its test sets): stock's read as another.
+    let other = std::env::var("LEAP_TEST_STOCK_AUX_OTHER").ok().map(|n| crate::meta::discr::parse_name(&mut cx.e.m.st.names, &n));
+    let mut checked: FxHashSet<(Name, bool)> = FxHashSet::default();
+    while !todo.is_empty() {
+        todo.retain(|&(_, decl, code, _)| !checked.contains(&(decl, code)));
+        // Stock's of this round's not yet read, with the `_unsafe_rec` of each opaque one, per import.
+        let mut asked: FxHashMap<Name, Vec<Name>> = FxHashMap::default();
+        for &(definer, decl, _, _) in &todo {
+            let meta = &mut cx.e.m;
+            let opaque = matches!(meta.env.at(&meta.st, meta.env.index_of(decl).expect("a declaration of the environment")).kind,
+                crate::env::Kind::Opaque { .. });
+            let rec = opaque.then(|| meta.st.names.str(decl, "_unsafe_rec"));
+            for n in std::iter::once(decl).chain(rec) {
+                if !cx.stock_auxiliaries.contains_key(&(definer, n)) { asked.entry(definer).or_default().push(n); }
+            }
+        }
+        for (definer, mut decls) in asked {
+            decls.sort_unstable();
+            decls.dedup();
+            let read = match stock_olean(cx, sources, definer) {
+                Ok(olean) => olean.constants(&mut cx.e, &decls),
+                Err(e) => Err(e),
+            };
+            let names = &cx.e.m.st.names;
+            let consts = read.map_err(|e| format!("{}, an auxiliary definition of {}, which leap built, whose stock build is not read: {e}",
+                todo.iter().find(|t| t.0 == definer).expect("asked").3, names.display(definer)))?;
+            // Each one's verdict: none when stock's is leap's, else how it differs (`None` of `Some` when stock has none).
+            let st = &cx.e.m.st;
+            let env = &cx.e.m.env;
+            for (n, stock) in decls.into_iter().zip(consts) {
+                let verdict = match (stock, env.index_of(n)) {
+                    (None, None) => None,
+                    (stock, ours) => Some(match (&stock, ours) {
+                        (Some(stock), Some(i)) if other != Some(n) => stock_differs(st, stock, env.at(st, i)),
+                        (Some(_), Some(_)) => Some("another".to_string()),
+                        (None, Some(_)) => Some("not in stock's build of it".to_string()),
+                        (Some(_), None) => Some("not in leap's build of it".to_string()),
+                        (None, None) => unreachable!(),
+                    }),
+                };
+                cx.stock_auxiliaries.insert((definer, n), verdict);
+            }
+        }
+        let mut next = Vec::new();
+        for (definer, decl, code, how) in todo.drain(..) {
+            if !checked.insert((decl, code)) { continue; }
+            let meta = &mut cx.e.m;
+            let refused = |d: &str, names: &crate::name::Names|
+                format!("{how}, an auxiliary definition of {}, which leap built: stock's is {d}", names.display(definer));
+            if let Some(Some(Some(d))) = cx.stock_auxiliaries.get(&(definer, decl)) { return Err(refused(d, &meta.st.names)); }
+            let ours = meta.env.at(&meta.st, meta.env.index_of(decl).expect("a declaration of the environment"));
+            let (ty, value, opaque) = match ours.kind {
+                crate::env::Kind::Def { value, .. } => (ours.ty, value, false),
+                crate::env::Kind::Opaque { value, .. } => (ours.ty, value, true),
+                _ => unreachable!("a verdict of `stock_differs` refuses a declaration that is no definition"),
+            };
+            // An `@[extern]` definition's compiled code is the attribute's: its value says nothing of it.
+            if code && !opaque && crate::elab::lean_meta::is_extern(&mut cx.e, decl)? {
+                return Err(refused("not evidence of its compiled code: an `@[extern]` definition", &cx.e.m.st.names));
+            }
+            let meta = &mut cx.e.m;
+            if opaque {
+                let rec = meta.st.names.str(decl, "_unsafe_rec");
+                match cx.stock_auxiliaries[&(definer, rec)] {
+                    Some(Some(ref d)) => return Err(refused(&format!("another: its `_unsafe_rec` is {d}"), &meta.st.names)),
+                    Some(None) => next.push((definer, rec, code, format!("{how}, whose code is {}", meta.st.names.display(rec)))),
+                    None if code => return Err(refused("not evidence of its compiled code: an opaque definition without `_unsafe_rec`", &meta.st.names)),
+                    None => {}
+                }
+            }
+            let st = &meta.st;
+            let names = &st.names;
+            for n in mentioned_in(st, vec![ty, value]) {
+                if n == decl || !super::equiv::auxiliary(names, n) { continue; }
+                let Some(i) = meta.env.index_of(n) else { continue };
+                let modules = meta.modules.as_ref().expect("the build's modules");
+                let m = modules.name(modules.of_const(i));
+                if theirs.contains(&m) && !matches!(meta.env.at(st, i).kind, crate::env::Kind::Thm { .. }) {
+                    next.push((m, n, code, format!("{how}, whose definition mentions {}", names.display(n))));
+                }
+            }
+        }
+        todo = next;
+    }
+    Ok(())
+}
+
+/// How stock's constant `stock` of an auxiliary definition differs from leap's `ours` of the same name, as a refusal
+/// says it; none when they are the same definition: both definitions or both opaque ones, of the same universe
+/// parameters, and of type and value the same up to binder names and metadata ([`first_difference`]).
+fn stock_differs(st: &crate::env::Store, stock: &crate::env::Const, ours: &crate::env::Const) -> Option<String> {
+    use crate::env::Kind;
+    let value = |c: &crate::env::Const| match c.kind {
+        Kind::Def { value, .. } => Some((false, value)),
+        Kind::Opaque { value, .. } => Some((true, value)),
+        _ => None,
+    };
+    let (Some((stock_opaque, x)), Some((opaque, y))) = (value(stock), value(ours)) else {
+        return Some("another: not a definition in both builds".into());
+    };
+    if stock_opaque != opaque {
+        Some(format!("another: {} where leap's is {}", if stock_opaque { "opaque" } else { "a definition" }, if opaque { "opaque" } else { "a definition" }))
+    } else if stock.lparams != ours.lparams {
+        Some("another: of other universe parameters".into())
+    } else if let Some(d) = first_difference(st, stock.ty, ours.ty) {
+        Some(format!("another: its type has {d}"))
+    } else {
+        first_difference(st, x, y).map(|d| format!("another: its value has {d}"))
+    }
+}
+
+/// Stock's build of the import `definer` leap built: its `.olean` beside its source `sources[definer]`, whose trace
+/// records the source as it is (Lake's build of the module took it as up to date with it), read once per lane.
+fn stock_olean(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, definer: Name) -> Result<crate::elab::lean_meta::StockOlean, String> {
+    if let Some(read) = cx.stock_oleans.get(&definer) { return read.clone(); }
+    let module = cx.e.m.st.names.display(definer).to_string();
+    let file = sources[&definer];
+    let read = match crate::build::plan::lake_olean(&module, file) {
+        Some(olean) if crate::build::plan::source_traced(&module, file, &olean) =>
+            crate::elab::lean_meta::StockFiles::of(&olean).and_then(|files| crate::elab::lean_meta::StockOlean::read(&files)),
+        Some(_) => Err("its build's trace does not record its source as it is".into()),
+        None => Err(format!("its source is not at the path of {module}")),
+    };
+    cx.stock_oleans.insert(definer, read.clone());
+    read
+}
+
+/// Where stock's term `a` and leap's `b` differ apart from their binders' names and kinds and their metadata, as Lean's
+/// kernel compares terms: the first pair of subterms that differ, as a message writes them; none when they are equal.
+/// Stock's, converted from its `.olean`, is not the same node as an equal one of leap's, nor are its levels and literals:
+/// leaves compare by their values ([`crate::env::Store::same_leaf`]), and a pair of shared subterms once.
+fn first_difference(st: &crate::env::Store, a: crate::expr::Expr, b: crate::expr::Expr) -> Option<String> {
+    use crate::expr::E;
+    let mut todo = vec![(a, b)];
+    let mut seen: FxHashSet<(crate::expr::Expr, crate::expr::Expr)> = FxHashSet::default();
+    while let Some((a, b)) = todo.pop() {
+        if a == b || !seen.insert((a, b)) { continue; }
+        match (st.get(a), st.get(b)) {
+            (E::App(f, x), E::App(g, y)) => todo.extend([(x, y), (f, g)]),
+            (E::Lam(_, _, t, x), E::Lam(_, _, u, y)) | (E::Pi(_, _, t, x), E::Pi(_, _, u, y)) => todo.extend([(x, y), (t, u)]),
+            (E::Let(_, t, v, x, _), E::Let(_, u, w, y, _)) => todo.extend([(x, y), (v, w), (t, u)]),
+            (E::MData(_, x), _) => todo.push((x, b)),
+            (_, E::MData(_, y)) => todo.push((a, y)),
+            (E::Proj(s, i, x), E::Proj(t, j, y)) if s == t && st.ex.proj_index_eq(i, j) => todo.push((x, y)),
+            (x, y) if st.same_leaf(x, y) => {}
+            _ => return Some(format!("{} where leap's has {}", super::equiv::show_expr(st, a, 3), super::equiv::show_expr(st, b, 3))),
+        }
+    }
+    None
 }
 
 /// The declaration whose compiled code function `f` is: itself, or the one its boxed form (`_boxed`) boxes, or its
 /// reduced-arity form (`_redArg`) reduces, or that one's boxed form.
 fn compiled_declaration(names: &crate::name::Names, f: Name) -> Name {
-    let strip = |n: Name, last: &str| if names.last_str(n) == Some(last) { names.prefix(n) } else { n };
-    strip(strip(f, "_boxed"), "_redArg")
+    compiled_form(names, f).0
+}
+
+/// Function `f` of compiled code as the declaration it is the compiled code of ([`compiled_declaration`]) and whether it
+/// is that declaration's reduced-arity form or its boxed form, named as Lean names them: the boxed form appends `_boxed`
+/// (`mkBoxedName`, `Name.mkStr`: after a hygienic name's macro scopes), the reduced-arity form `_redArg` (`ReduceArity`,
+/// `Name.append`: before them), so `h._redArg._@.M._hyg.3._boxed` is of `h._@.M._hyg.3`. A declaration no name of the
+/// store has is none.
+fn compiled_form(names: &crate::name::Names, f: Name) -> (Name, bool) {
+    let unboxed = if names.last_str(f) == Some("_boxed") { names.prefix(f) } else { f };
+    let base = names.erase_macro_scopes(unboxed);
+    let (decl, reduced) = if names.last_str(base) == Some("_redArg") { (names.prefix(base), true) } else { (base, false) };
+    if base == unboxed { return (decl, reduced); }
+    let mut scopes = Vec::new();
+    let mut n = unboxed;
+    while n != base {
+        scopes.push(names.part(n));
+        n = names.prefix(n);
+    }
+    let decl = scopes.into_iter().rev().try_fold(decl, |n, p| names.find(n, p)).unwrap_or(Name::ANON);
+    (decl, reduced)
 }
 
 /// A function's interface in compiled code (LeapMeta's `irSig`: its parameters' IR types and which are borrowed, and its
@@ -2206,9 +2465,8 @@ fn same_interfaces(cx: &mut Cx, sources: &FxHashMap<Name, &std::path::Path>, cal
             let names = &cx.e.m.st.names;
             return Err(format!("its compiled code calls {}, of which leap's build of {} has no compiled code", names.display(f), names.display(definer)));
         };
-        let names = &cx.e.m.st.names;
-        let unboxed = if names.last_str(f) == Some("_boxed") { names.prefix(f) } else { f };
-        let wrapper = (names.last_str(unboxed) == Some("_redArg")).then(|| names.prefix(unboxed));
+        let (decl, reduced) = compiled_form(&cx.e.m.st.names, f);
+        let wrapper = reduced.then_some(decl);
         let wrapper = match wrapper {
             Some(w) => Some((w, crate::elab::lean_meta::ir_head(&mut cx.e, definer, w, true)?)),
             None => None,
@@ -2527,27 +2785,19 @@ fn decode_lossy_utf8(b: &[u8]) -> String {
 /// The exception `x` a command ends with as Lean has it: a spent heartbeat budget, which a step that cannot fail
 /// (`whnf`) met first, is Lean's `checkSystem "whnf"`.
 pub(super) fn lean_exception(e: &mut crate::elab::Elab<crate::meta::Meta>, x: crate::meta::Ex) -> crate::meta::Ex {
-    match x {
-        crate::meta::Ex::Error(s) if e.m.hb.timeout.is_some() && !s.formatted().is_some_and(|s| s.starts_with("(deterministic) timeout")) => e.m.limit_error("whnf"),
-        x => x,
+    match x.error_msg() {
+        Some(s) if e.m.hb.timeout.is_some() && !s.formatted().is_some_and(|s| s.starts_with("(deterministic) timeout")) => e.m.limit_error("whnf"),
+        _ => x,
     }
 }
 
 /// An elaboration error as the board shows it.
 pub(super) fn message(e: &mut crate::elab::Elab<crate::meta::Meta>, x: crate::meta::Ex) -> String {
-    use crate::meta::Ex;
     if crate::stack::take_exceeded() {
         return "declined: recursion depth".to_string();
     }
-    match lean_exception(e, x) {
-        Ex::Error(s) => e.error_text(&s).to_owned(),
-        Ex::Postpone => "postponed".to_string(),
-        Ex::Stuck => "stuck".to_string(),
-        Ex::Internal(ex) => ex.name,
-        Ex::UnsupportedSyntax => "unsupported syntax".to_string(),
-        Ex::AutoBound(n) => format!("Unknown identifier `{}`", e.m.st.names.display(n)),
-        Ex::Abort | Ex::AbortTerm | Ex::AbortTactic => e.logged_errors_message(),
-    }
+    let x = lean_exception(e, x);
+    e.failure_text(x)
 }
 
 /// The imported renames of a module that sees the project modules `visible` accepts: the dependency set's, agreed once,
@@ -2844,7 +3094,127 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Head, reads_no_argument, same_mask, same_sig};
+    use super::{Head, compiled_form, first_difference, reads_no_argument, same_mask, same_sig, stock_differs};
+    use crate::env::{Block, Const, Hints, Kind, MapPool, Store};
+    use crate::expr::{BI, Base, E, Expr, Exprs, KVal};
+    use crate::level::LevelStore;
+    use crate::name::{Name, Names};
+
+    fn store() -> Store {
+        let mut st = Store { names: Names::new(), lv: LevelStore::new(), ex: Exprs::new(Base::default(), Vec::new(), Vec::new(), Vec::new()),
+            pool: MapPool::default(), fvar_alias: Default::default() };
+        st.set_checkpoint();
+        st
+    }
+
+    fn name(st: &mut Store, s: &str) -> Name { crate::meta::discr::parse_name(&mut st.names, s) }
+
+    fn constant(st: &mut Store, c: &str) -> Expr {
+        let n = name(st, c);
+        let none = st.lv.list(&[]);
+        st.mk(E::Const(n, none))
+    }
+
+    /// Lean's names of compiled forms: `_redArg` before a hygienic name's macro scopes (`Name.append`), `_boxed` after
+    /// them (`Name.mkStr`); a scoped form whose declaration the store has no name of maps to none.
+    #[test]
+    fn compiled_forms_are_of_their_declarations() {
+        let mut st = store();
+        for (form, decl, reduced) in [
+            ("h", "h", false), ("h._redArg", "h", true), ("h._boxed", "h", false), ("h._redArg._boxed", "h", true),
+            ("h._@.M._hyg.3", "h._@.M._hyg.3", false), ("h._redArg._@.M._hyg.3", "h._@.M._hyg.3", true),
+            ("h._@.M._hyg.3._boxed", "h._@.M._hyg.3", false), ("h._redArg._@.M._hyg.3._boxed", "h._@.M._hyg.3", true),
+        ] {
+            let (f, d) = (name(&mut st, form), name(&mut st, decl));
+            assert_eq!(compiled_form(&st.names, f), (d, reduced), "{form}");
+        }
+        let orphan = name(&mut st, "g._redArg._@.M._hyg.7");
+        assert_eq!(compiled_form(&st.names, orphan), (Name::ANON, true));
+    }
+
+    /// Terms equal up to binder names and kinds and metadata, or as different nodes (one persisted), or as literals of
+    /// one value, do not differ; a constant, a level, a literal, a bound variable or a binder's kind of node does.
+    #[test]
+    fn terms_differ_in_what_the_kernel_compares() {
+        let mut st = store();
+        let (x, y, key) = (name(&mut st, "x"), name(&mut st, "y"), name(&mut st, "k"));
+        let ty = constant(&mut st, "T");
+        let body = st.bvar(0);
+        let lam = st.lam(x, BI::Default, ty, body);
+        let renamed = st.lam(y, BI::Implicit, ty, body);
+        assert_eq!(first_difference(&st, lam, renamed), None);
+        let kv = st.kv(&[(key, KVal::Bool(true))]);
+        let annotated = st.mdata(kv, body);
+        let annotated = st.lam(x, BI::Default, ty, annotated);
+        assert_eq!(first_difference(&st, lam, annotated), None);
+        assert_eq!(first_difference(&st, annotated, lam), None);
+        let persisted = st.persist(annotated).unwrap();
+        assert_eq!(persisted, annotated, "a closed term is made persisted");
+        assert_eq!(first_difference(&st, persisted, lam), None);
+        let small = st.mk(E::Nat(5));
+        let big = st.ex.bignats.intern(num_bigint::BigUint::from(5u32));
+        let big = st.mk(E::BigNat(big));
+        assert_eq!(first_difference(&st, small, big), None);
+        let pi = st.mk(E::Pi(x, BI::Default, ty, body));
+        assert!(first_difference(&st, lam, pi).is_some());
+        let other = constant(&mut st, "U");
+        let other_lam = st.lam(x, BI::Default, other, body);
+        assert!(first_difference(&st, lam, other_lam).unwrap().contains('U'));
+        let far = st.bvar(1);
+        let far_lam = st.lam(x, BI::Default, ty, far);
+        assert!(first_difference(&st, lam, far_lam).is_some());
+        let (u, v) = (name(&mut st, "u"), name(&mut st, "v"));
+        let (u, v) = (st.lv.param(u), st.lv.param(v));
+        let (uv, vu) = (st.lv.max_raw(u, v), st.lv.max_raw(v, u));
+        let (uv, vu) = (st.sort(uv), st.sort(vu));
+        assert!(first_difference(&st, uv, vu).is_some());
+        let (a, b) = (st.ex.strs.intern("a".into()), st.ex.strs.intern("b".into()));
+        let (a, b) = (st.mk(E::Str(a)), st.mk(E::Str(b)));
+        assert!(first_difference(&st, a, b).is_some());
+    }
+
+    /// Shared subterms compare once: two terms each sharing one subterm 2^60 ways, different nodes all the way down.
+    #[test]
+    fn shared_subterms_compare_once() {
+        let mut st = store();
+        let key = name(&mut st, "k");
+        let leaf = constant(&mut st, "c");
+        let kv = st.kv(&[(key, KVal::Bool(true))]);
+        let (mut a, mut b) = (leaf, st.mdata(kv, leaf));
+        for _ in 0..60 {
+            a = st.mk(E::App(a, a));
+            b = st.mk(E::App(b, b));
+        }
+        assert_eq!(first_difference(&st, a, b), None);
+    }
+
+    fn definition(st: &mut Store, lparams: &[&str], ty: Expr, value: Expr, opaque: bool) -> Const {
+        let lparams = lparams.iter().map(|p| name(st, p)).collect();
+        let kind = if opaque { Kind::Opaque { value, all: Block::Alone } }
+            else { Kind::Def { value, hints: Hints::Abbrev, all: Block::Alone, partial: false } };
+        Const { name: name(st, "aux._@.M._hyg.1"), lparams, ty, kind, unsafe_: false }
+    }
+
+    /// Stock's auxiliary definition is leap's only as a definition of the same kind, universe parameters, type and value.
+    #[test]
+    fn auxiliaries_are_stocks_only_when_equal() {
+        let mut st = store();
+        let (ty, value, other) = (constant(&mut st, "T"), constant(&mut st, "t"), constant(&mut st, "s"));
+        let ours = definition(&mut st, &["u", "v"], ty, value, false);
+        let same = definition(&mut st, &["u", "v"], ty, value, false);
+        let differing = [
+            definition(&mut st, &["u", "v"], ty, value, true),
+            definition(&mut st, &["v", "u"], ty, value, false),
+            definition(&mut st, &["u", "v"], other, value, false),
+            definition(&mut st, &["u", "v"], ty, other, false),
+        ];
+        assert_eq!(stock_differs(&st, &same, &ours), None);
+        for stock in &differing { assert!(stock_differs(&st, stock, &ours).is_some()); }
+        let mut inductive = ours.clone();
+        inductive.kind = Kind::Induct { nparams: 0, nindices: 0, all: vec![], ctors: vec![], is_rec: false, reflexive: false, nnested: 0 };
+        assert!(stock_differs(&st, &inductive, &ours).is_some());
+        assert!(stock_differs(&st, &ours, &inductive).is_some());
+    }
 
     fn head(sig: &str, via: Option<&str>) -> Head { (sig.into(), via.map(Into::into)) }
 

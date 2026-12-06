@@ -7,35 +7,12 @@ use crate::name::Name;
 use crate::syntax::Syntax;
 use lean_rt::interp::{R, Rt};
 use lean_rt::obj::{Any, Obj, Ref};
-use lean_rt::typed::Fun;
 use lean_rt::view::{Array, List, Opt, Prod};
 use lean_rt::views as lean;
 use std::rc::Rc;
 
 type ReaderFields = Prod<Opt<lean::Name>, Prod<List<lean::OpenDecl>, Prod<List<lean::ElabMacroStackElem>, Prod<Array<Any>, Any>>>>;
 
-/// Lean functions that supply the interpreted caller's lexical reader.
-#[derive(Clone, Copy)]
-pub(super) struct Functions {
-    fields: Fun<(Ref<'static, lean::TermContext>, Ref<'static, lean::CoreContext>), Obj<ReaderFields>>,
-    checks_deprecation: Fun<(Ref<'static, lean::TermContext>,), bool>,
-    namespace: Fun<(Ref<'static, lean::CoreContext>,), Obj<lean::Name>>,
-    section_fvars: Fun<(Ref<'static, lean::TermContext>,), Obj<Array<Prod<lean::Name, lean::Expr>>>>,
-}
-
-impl Functions {
-    pub(super) fn resolve<C: Core>(rt: &mut Rt<MetaHost<C>>) -> Self {
-        fn typed<C: Core, A: lean_rt::typed::Args, T: lean_rt::typed::Param>(rt: &mut Rt<MetaHost<C>>, name: &str) -> Fun<A, T> {
-            rt.typed_fn(rt.find_str(name).unwrap_or_else(|| panic!("meta layer: no function {name}")))
-        }
-        Self {
-            fields: typed(rt, "Leap.termReaderFields"),
-            checks_deprecation: typed(rt, "Leap.termChecksDeprecation"),
-            namespace: typed(rt, "Leap.coreNamespace"),
-            section_fvars: typed(rt, "Leap.termSectionFVars"),
-        }
-    }
-}
 
 /// Interpreted fixed elaborators carry Lean closures. Native expansions extend the caller's macro stack.
 #[derive(Clone, Default)]
@@ -60,18 +37,18 @@ impl TermReader {
 }
 
 fn decl_name<C: Core>(host: &mut MetaHost<C>, name: Ref<'_, Opt<lean::Name>>) -> Name {
-    name.get().map_or(Name::ANON, |name| syntax::native_name(host, name.raw()))
+    name.get().map_or(Name::ANON, |name| syntax::native_name_ref(host, name))
 }
 
 fn open_decls<C: Core>(host: &mut MetaHost<C>, list: Ref<'_, List<lean::OpenDecl>>) -> Vec<OpenDecl> {
     let mut result = list.iter().map(|d| match d.view() {
         lean::OpenDeclView::Simple(simple) => OpenDecl::Simple(
-            syntax::native_name(host, simple.ns().raw()),
-            simple.except().iter().map(|n| syntax::native_name(host, n.raw())).collect(),
+            syntax::native_name_ref(host, simple.ns()),
+            simple.except().iter().map(|n| syntax::native_name_ref(host, n)).collect(),
         ),
         lean::OpenDeclView::Explicit(explicit) => OpenDecl::Explicit(
-            syntax::native_name(host, explicit.id().raw()),
-            syntax::native_name(host, explicit.decl_name().raw()),
+            syntax::native_name_ref(host, explicit.id()),
+            syntax::native_name_ref(host, explicit.decl_name()),
         ),
     }).collect::<Vec<_>>();
     result.reverse();
@@ -80,7 +57,7 @@ fn open_decls<C: Core>(host: &mut MetaHost<C>, list: Ref<'_, List<lean::OpenDecl
 
 /// Take the fields from the synthetic metavariable's own `Term.SavedContext`.
 pub(super) fn saved<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, lean::TermSavedContext>) -> R<Rc<SavedTermContext>> {
-    let mut result = options::with_native(rt, ctx.options().to_owned().into_raw(), |rt| rt.elab().save_term_context())?;
+    let mut result = options::with_native(rt, ctx.options().to_owned(), |rt| rt.elab().save_term_context())?;
     result.decl_name = decl_name(&mut rt.host, ctx.decl_name());
     result.opens = Rc::new(open_decls(&mut rt.host, ctx.open_decls()));
     result.reader = TermReader::from_lean(ctx.macro_stack(), ctx.fixed_term_elabs());
@@ -91,8 +68,7 @@ pub(super) fn saved<C: Core>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, lean::TermSa
 
 /// Install an interpreted caller's term reader around native `elabTerm`.
 pub(super) fn with_caller<C: Core, T>(rt: &mut Rt<MetaHost<C>>, term: Ref<'_, lean::TermContext>, core: Ref<'_, lean::CoreContext>, f: impl FnOnce(&mut Rt<MetaHost<C>>) -> T) -> R<T> {
-    let fns = rt.host.fns.term_reader.expect("term reader functions");
-    let fields = rt.call_fn(fns.fields, (term, core))?;
+    let fields = lean_rt::calls::term_reader_fields(rt, term, core)?;
     let pair = fields.borrow().snd();
     let rest = pair.snd();
     let fixed_and_flags = rest.snd();
@@ -100,15 +76,15 @@ pub(super) fn with_caller<C: Core, T>(rt: &mut Rt<MetaHost<C>>, term: Ref<'_, le
     let opens = open_decls(&mut rt.host, pair.fst());
     let reader = TermReader::from_lean(rest.fst(), fixed_and_flags.fst());
     let flags = super::nat::<u8>(fixed_and_flags.snd().raw(), "term reader flags out of range")?;
-    let check = rt.call_fn(fns.checks_deprecation, (term,))?;
+    let check = lean_rt::calls::term_checks_deprecation(rt, term)?;
     // `Core.Context.currNamespace`: the caller's names resolve in its namespace, as its `openDecls` do.
-    let ns = rt.call_fn(fns.namespace, (core,))?;
-    let ns = syntax::native_name(&mut rt.host, ns.borrow().raw());
+    let ns = lean_rt::calls::core_namespace(rt, core)?;
+    let ns = syntax::native_name_ref(&mut rt.host, ns.borrow());
     // `Term.Context.sectionFVars`: a quotation's identifier pre-resolved to a section variable's unique name captures
     // the caller's local for it (`resolveName`).
-    let section = rt.call_fn(fns.section_fvars, (term,))?;
+    let section = lean_rt::calls::term_section_fvars(rt, term)?;
     let section = section.borrow().iter().map(|pair| {
-        let uid = syntax::native_name(&mut rt.host, pair.fst().raw());
+        let uid = syntax::native_name_ref(&mut rt.host, pair.fst());
         Ok((uid, super::handles::to_expr(&mut rt.host, pair.snd().erase())?))
     }).collect::<R<Vec<_>>>()?;
     let e = rt.elab();
@@ -172,7 +148,7 @@ fn same_syntax(a: &Syntax, b: &Syntax) -> bool {
 /// The macro stack of a new interpreted frame, owned by the caller.
 pub(super) fn macro_stack<C: Core>(rt: &mut Rt<MetaHost<C>>) -> Obj<List<lean::ElabMacroStackElem>> {
     let reader = rt.elab().term_reader.clone();
-    let source = rt.host.source as usize;
+    let source = rt.host.source.borrow().addr();
     let memo = &mut rt.host.macro_stacks;
     let same_base = match (&memo.base, &reader.macros) {
         (Some(a), Some(b)) => Rc::ptr_eq(a, b),

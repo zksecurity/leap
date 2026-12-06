@@ -1,37 +1,34 @@
 //! Transfer native inference events into Lean's Meta.Diagnostics at the end of a Meta call or scope.
+#![forbid(unsafe_code)]
 use crate::elab::lean_meta::lend::Lend as _;
 use super::*;
 use crate::elab::app::IdentComponent;
 use crate::expr::Expr;
 use crate::meta::diagnostics::{PendingFailure, Reduction};
 
-fn counters<C: Core>(rt: &mut Rt<MetaHost<C>>, counts: rustc_hash::FxHashMap<Name, u64>) -> Obj {
-    Obj::array(counts.into_iter().map(|(name, count)| {
-        let name = syntax::lean_name(&mut rt.host, name);
-        let name = unsafe { Ref::from_raw(name) }.to_owned();
-        let count = unsafe { Obj::from_raw(lean_rt::prims::num::mk_nat_u64(count)) };
-        Obj::ctor(0, [name, count], 0)
-    }))
+type Counts = lean_rt::view::Array<lean_rt::view::Prod<lean_rt::views::Name, lean_rt::view::Nat>>;
+
+fn counters<C: Core>(rt: &mut Rt<MetaHost<C>>, counts: rustc_hash::FxHashMap<Name, u64>) -> Obj<Counts> {
+    let pairs: Vec<_> = counts.into_iter()
+        .map(|(name, count)| Obj::pair(syntax::lean_name_owned(&mut rt.host, name), Obj::<lean_rt::view::Nat>::of_u64(count))).collect();
+    Obj::array_of(pairs.into_iter())
 }
 
-fn encode<C: Core>(rt: &mut Rt<MetaHost<C>>, events: Reduction) -> lean_rt::interp::R<Obj> {
+fn encode<C: Core>(rt: &mut Rt<MetaHost<C>>, events: Reduction) -> lean_rt::interp::R<Obj<lean_rt::views::LeapNativeDiagnostics>> {
     let mut pending = Vec::with_capacity(events.pending.len());
     for failure in events.pending {
-        let args = match failure {
+        pending.push(match failure {
             PendingFailure::Native(ty, msg) => {
-                let ty = handles::expr(&mut rt.host, ty);
+                let ty = handles::term(&mut rt.host, ty);
                 let msg = msg.structure().expect("synthesis diagnostic has a reader").data(rt)?;
-                [ty, unsafe { Obj::from_raw(msg.into_object()) }]
+                Obj::pair(ty, msg)
             }
-            PendingFailure::Lean(ty, msg) => [ty, msg],
-        };
-        pending.push(Obj::ctor(0, args, 0));
+            PendingFailure::Lean(ty, msg) => Obj::pair(ty, msg),
+        });
     }
-    Ok(Obj::ctor(0, [
-        counters(rt, events.unfolded), counters(rt, events.axioms),
-        counters(rt, events.heuristics), counters(rt, events.instances),
-        Obj::array(pending.into_iter()),
-    ], 0))
+    let (unfolded, axioms) = (counters(rt, events.unfolded), counters(rt, events.axioms));
+    let (heuristics, instances) = (counters(rt, events.heuristics), counters(rt, events.instances));
+    Ok(Obj::<lean_rt::views::LeapNativeDiagnostics>::new(unfolded, axioms, heuristics, instances, Obj::array_of(pending.into_iter())))
 }
 
 pub(super) fn publish<C: Core>(rt: &mut Rt<MetaHost<C>>, cell: O, reduction: Reduction) -> lean_rt::interp::R<()> {
@@ -42,42 +39,33 @@ pub(super) fn publish<C: Core>(rt: &mut Rt<MetaHost<C>>, cell: O, reduction: Red
 }
 
 /// A fresh interpreted frame carries its unreported events back to the enclosing native state.
-pub(super) fn collect<C: Core>(rt: &mut Rt<MetaHost<C>>, reduction: O) -> lean_rt::interp::R<()> {
-    if is_scalar(reduction) { return Ok(()); }
-    unsafe {
-        let events = ctor_get(reduction, 0);
-        let decode = |rt: &mut Rt<MetaHost<C>>, field| {
-            let array = ctor_get(events, field);
-            (0..array_size(array)).map(|i| {
-                let p = array_get(array, i);
-                let name = syntax::native_name(&mut rt.host, ctor_get(p, 0));
-                Ok((name, super::nat::<u64>(ctor_get(p, 1), "diagnostic count out of range")?))
-            }).collect::<lean_rt::interp::R<Vec<_>>>()
-        };
-        let unfolded = decode(rt, 0)?;
-        let axioms = decode(rt, 1)?;
-        let heuristics = decode(rt, 2)?;
-        let instances = decode(rt, 3)?;
-        let failures = ctor_get(events, 4);
-        let mut pending = Vec::with_capacity(array_size(failures));
-        for i in 0..array_size(failures) {
-            let pair = array_get(failures, i);
-            let ty = env::retain_value(rt, Ref::from_raw(ctor_get(pair, 0)))?;
-            let message = env::retain_value(rt, Ref::from_raw(ctor_get(pair, 1)))?;
-            pending.push(PendingFailure::Lean(ty, message));
-        }
-        let native = rt.elab().m.reduction_diagnostics();
-        for (counts, incoming) in [
-            (&mut native.unfolded, unfolded), (&mut native.axioms, axioms),
-            (&mut native.heuristics, heuristics), (&mut native.instances, instances),
-        ] {
-            for (name, count) in incoming {
-                *counts.entry(name).or_default() += count;
-            }
-        }
-        native.pending.extend(pending);
-        Ok(())
+pub(super) fn collect<C: Core>(rt: &mut Rt<MetaHost<C>>, reduction: Ref<'_, lean_rt::view::Opt<lean_rt::views::LeapNativeDiagnostics>>) -> lean_rt::interp::R<()> {
+    let Some(events) = reduction.get() else { return Ok(()) };
+    let decode = |rt: &mut Rt<MetaHost<C>>, counts: Ref<'_, Counts>| counts.iter().map(|p| {
+        let count = p.snd().to_machine::<u64>().ok_or_else(|| Trap("diagnostic count out of range".into()))?;
+        Ok((syntax::native_name_ref(&mut rt.host, p.fst()), count))
+    }).collect::<lean_rt::interp::R<Vec<_>>>();
+    let unfolded = decode(rt, events.unfolded())?;
+    let axioms = decode(rt, events.axioms())?;
+    let heuristics = decode(rt, events.heuristics())?;
+    let instances = decode(rt, events.instances())?;
+    let mut pending = Vec::with_capacity(events.pending().len());
+    for pair in events.pending().iter() {
+        let ty = env::retain_value(rt, pair.fst())?;
+        let message = env::retain_value(rt, pair.snd())?;
+        pending.push(PendingFailure::Lean(ty, message));
     }
+    let native = rt.elab().m.reduction_diagnostics();
+    for (counts, incoming) in [
+        (&mut native.unfolded, unfolded), (&mut native.axioms, axioms),
+        (&mut native.heuristics, heuristics), (&mut native.instances, instances),
+    ] {
+        for (name, count) in incoming {
+            *counts.entry(name).or_default() += count;
+        }
+    }
+    native.pending.extend(pending);
+    Ok(())
 }
 
 impl<C: Core> Elab<C> {
@@ -91,18 +79,20 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = (|| -> R<()> {
             let env = env::environment(rt, module).map_err(crate::meta::Ex::trap)?;
+            let native_name = name;
             let name = syntax::lean_name(&mut rt.host, name);
             let lookup = fun(rt, "Leap.isDeprecatedDecl");
             if rt.call_borrowing(lookup, &[env.0 as u64, name as u64]).map_err(crate::meta::Ex::trap)? == 0 { return Ok(()); }
-            let none = || Obj::scalar(0);
-            let component = component.map_or_else(none, |component| {
-                let fields = component.fields.map_or_else(none, |n| Obj::ctor(1, [Obj::scalar(n)], 0));
-                let pair = Obj::ctor(0, [Obj::scalar(component.index), fields], 0);
-                Obj::ctor(1, [pair], 0)
-            });
+            let component = match component {
+                None => Obj::none(),
+                Some(component) => {
+                    let fields = component.fields.map_or_else(Obj::none, |n| Obj::some(Obj::<lean_rt::view::Nat>::small(n)));
+                    Obj::some(Obj::pair(Obj::<lean_rt::view::Nat>::small(component.index), fields))
+                }
+            };
             messages::run_frame(rt, &reference, lctx, &[], |rt, spec| {
-                let check = fun(rt, "Leap.checkTermDeprecation");
-                rt.call_borrowing(check, &[spec.raw() as u64, name as u64, component.borrow().raw() as u64, allow_suggestion as u64, bx(0) as u64]).map(|o| unsafe { Obj::from_raw(o as O) })
+                let name = syntax::lean_name_owned(&mut rt.host, native_name);
+                lean_rt::calls::check_term_deprecation(rt, spec, name, component, allow_suggestion, lean_rt::typed::Erased)
             }).map(drop)
         })();
         drop(meta);
@@ -118,8 +108,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = messages::run_frame(rt, &reference, lctx, &[], |rt, spec| {
             let events = encode(rt, reduction)?;
-            let f = fun(rt, "Leap.reportNativeDiagnostics");
-            rt.call_borrowing(f, &[spec.raw() as u64, events.borrow().raw() as u64, bx(0) as u64]).map(|o| unsafe { Obj::from_raw(o as O) })
+            lean_rt::calls::report_native_diagnostics(rt, spec, events, lean_rt::typed::Erased)
         });
         drop(meta);
         result.map(drop)

@@ -75,12 +75,13 @@ fn kind_groups<H: Host>(h: &mut H, opt_kind: &Stx, alts: Vec<Stx>, cmd: &str) ->
 /// and registered before later groups elaborate quotations of that kind.
 fn elab_rule_groups<H: Host>(
     h: &mut H, groups: Vec<RuleGroup>, out: &mut Out,
-    mut elaborate: impl FnMut(&mut H, RuleGroup, &mut Out) -> R<()>,
+    mut elaborate: impl FnMut(&mut H, usize, usize, RuleGroup, &mut Out) -> R<()>,
 ) -> R<()> {
-    let several = groups.len() > 1;
+    let n = groups.len();
+    let several = n > 1;
     let mut errors = Vec::new();
-    for group in groups {
-        let r = elaborate(h, group, out);
+    for (i, group) in groups.into_iter().enumerate() {
+        let r = elaborate(h, i, n, group, out);
         if several {
             if let Err(e) = r.and_then(|()| h.finish_syntax(out)) {
                 errors.push(e);
@@ -91,6 +92,29 @@ fn elab_rule_groups<H: Host>(
     }
     out.errors.extend(errors);
     Ok(())
+}
+
+/// The scopes the commands `expandNoKindMacroRulesAux` makes take before group `i` of `n` reaches its `aux_def`:
+/// the command of the group's kind, after the sequence `$(mkCmd k altsK) $(mkCmd none altsNotK)` and the command of the
+/// alternatives that remain for each group but the last.
+fn no_kind_group_scopes(i: usize, n: usize) -> usize {
+    match (i, n) {
+        (_, 1) => 1,
+        (0, _) => 2,
+        (i, n) if i + 1 == n => 2,
+        _ => 3,
+    }
+}
+
+/// `elabAuxDef` on the definition `decl`: the scopes of its own `elabCommand`, the definition's and the two declaration
+/// macros Lean tries on it, then `define`, the definition's elaboration (its quotations' expansion included), in its
+/// quotation context.
+pub fn aux_def<H: Host, T>(h: &mut H, decl: Name, define: impl FnOnce(&mut H) -> R<T>) -> R<T> {
+    h.take_macro_scopes(4);
+    let outer = h.enter_decl_context(decl);
+    let r = define(h);
+    h.leave_decl_context(outer);
+    r
 }
 
 /// `elabAuxDef`'s name: `_aux_<module>___<suggestions>_<i>` in the current namespace, the first index
@@ -219,14 +243,17 @@ pub fn macro_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
         let k = resolve_syntax_kind(h, raw_kind)?;
         let name = aux_def_name(h, &[raw_kind, raw_kind], matches!(kind, Kind::Local));
         let rhs = arg(alt, 3);
-        let mut q = Q::new(&mut *h);
-        let quoted = q.is_quot(&rhs).then(|| q.quot_content_pub(&rhs));
-        let value = q.conv(&rhs)?;
-        let value = q.fun_pub(*binder, value);
-        publish_macro(h, kind, k, name, &value, &attrs, out)?;
-        if let Some(quoted) = quoted {
-            native(h, kind, k, name, &[(Pat::Var(*binder), quoted)], out);
-        }
+        aux_def(h, name, |h| {
+            let mut q = Q::new(&mut *h);
+            let quoted = q.is_quot(&rhs).then(|| q.quot_content_pub(&rhs));
+            let value = q.conv(&rhs)?;
+            let value = q.fun_pub(*binder, value);
+            publish_macro(h, kind, k, name, &value, &attrs, out)?;
+            if let Some(quoted) = quoted {
+                native(h, kind, k, name, &[(Pat::Var(*binder), quoted)], out);
+            }
+            Ok(())
+        })?;
         // `withRef (mkNullNode #[tk, rhs])`: the range leaves out the documentation and modifiers.
         let range = span([&keyword, &rhs].into_iter());
         let selection = span([&keyword, &kind_id].into_iter());
@@ -237,54 +264,61 @@ pub fn macro_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
     let groups = kind_groups(h, &opt_kind, alts, "macro_rules")?;
     let explicit_selection = explicit_kind.then(|| keyword.to_syntax());
     let mut keyword_end = tail_end(&keyword);
-    elab_rule_groups(h, groups, out, |h, RuleGroup { kind: k, alts, remaining_end }, out| {
+    elab_rule_groups(h, groups, out, |h, i, n, RuleGroup { kind: k, alts, remaining_end }, out| {
         let selection = explicit_selection.clone().unwrap_or_else(|| {
             keyword_end = remaining_end.or(keyword_end);
             span_ref(keyword_pos, keyword_end)
         });
-        let mut q = Q::new(&mut *h);
-        let mut compiled = Vec::new();
-        // The alternatives with one pattern and a syntax quotation on the right, for native expansion.
-        let mut pure = Some(Vec::new());
-        for alt in &alts {
-            let pats = rule_patterns(&mut q, alt, k, "macro_rules")?;
-            let rhs_stx = arg(alt, 3);
-            pure = match (pure, pats.as_slice()) {
-                (Some(mut v), [p]) if q.is_quot(&rhs_stx) => {
-                    v.push((p.clone(), q.quot_content_pub(&rhs_stx)));
-                    Some(v)
-                }
-                _ => None,
-            };
-            let rhs = q.conv(&rhs_stx)?;
-            compiled.push(Alternative { patterns: pats, rhs, reference: Some(arg(alt, 0).to_syntax()) });
-        }
-        let name = rules(h, kind, k, compiled, &attrs, out)?;
+        h.take_macro_scopes(if explicit_kind { 0 } else { no_kind_group_scopes(i, n) });
+        let name = rules_name(h, kind, k);
+        aux_def(h, name, |h| {
+            let mut q = Q::new(&mut *h);
+            let mut compiled = Vec::new();
+            // The alternatives with one pattern and a syntax quotation on the right, for native expansion.
+            let mut pure = Some(Vec::new());
+            for alt in &alts {
+                let pats = rule_patterns(&mut q, alt, k, "macro_rules")?;
+                let rhs_stx = arg(alt, 3);
+                pure = match (pure, pats.as_slice()) {
+                    (Some(mut v), [p]) if q.is_quot(&rhs_stx) => {
+                        v.push((p.clone(), q.quot_content_pub(&rhs_stx)));
+                        Some(v)
+                    }
+                    _ => None,
+                };
+                let rhs = q.conv(&rhs_stx)?;
+                compiled.push(Alternative { patterns: pats, rhs, reference: Some(arg(alt, 0).to_syntax()) });
+            }
+            rules(h, kind, k, name, compiled, &attrs, out)?;
+            if let Some(alts) = pure {
+                native(h, kind, k, name, &alts, out);
+            }
+            Ok(())
+        })?;
         // `withRef (mkNullNode #[tk, mkNullNode alts])`: the range leaves out the documentation and modifiers.
         let range = span(std::iter::once(&keyword).chain(&alts));
         out.ranges.push((name, range, selection));
-        if let Some(alts) = pure {
-            native(h, kind, k, name, &alts, out);
-        }
         out.decorate(h, name, &doc, &attrs);
         Ok(())
     })
 }
 
-/// `elabMacroRulesAux`: the macro of kind `k` whose alternatives are `alts`,
-/// `fun $alts:matchAlt* | _ => no_error_if_unused% throw Lean.Macro.Exception.unsupportedSyntax`.
-pub fn rules<H: Host>(h: &mut H, kind: Kind, k: Name, mut alts: Vec<Alternative>, attrs: &Stx, out: &mut Out) -> R<Name> {
-    let private = matches!(kind, Kind::Local);
+/// The name of `elabMacroRulesAux`'s `aux_def macroRules k`.
+pub fn rules_name<H: Host>(h: &mut H, kind: Kind, k: Name) -> Name {
     let mr = h.st().names.of("macroRules");
-    let name = aux_def_name(h, &[mr, k], private);
+    aux_def_name(h, &[mr, k], matches!(kind, Kind::Local))
+}
+
+/// `elabMacroRulesAux`'s definition `name` (in its quotation context, `aux_def`): the macro of kind `k` whose
+/// alternatives are `alts`, `fun $alts:matchAlt* | _ => no_error_if_unused% throw Lean.Macro.Exception.unsupportedSyntax`.
+pub fn rules<H: Host>(h: &mut H, kind: Kind, k: Name, name: Name, mut alts: Vec<Alternative>, attrs: &Stx, out: &mut Out) -> R<()> {
     let mut q = Q::new(&mut *h);
     let x = q.fresh_pub("x");
     let throw = q.throw_unsupported("Lean.Macro.Exception.unsupportedSyntax");
     alts.push(Alternative::generated(vec![Pat::Hole], throw));
     let body = q.compile_alternatives(vec![Syntax::ident(x)], alts)?;
     let value = q.fun_pub(x, body);
-    publish_macro(h, kind, k, name, &value, attrs, out)?;
-    Ok(name)
+    publish_macro(h, kind, k, name, &value, attrs, out)
 }
 
 fn publish_macro<H: Host>(h: &mut H, kind: Kind, k: Name, name: Name, value: &Syntax, attrs: &Stx, out: &mut Out) -> R<()> {
@@ -339,15 +373,18 @@ pub fn elab_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
     let cat = opt_ident(h, arg(stx, 5));
     let expty = opt_ident(h, arg(stx, 6));
     let groups = kind_groups(h, &arg(stx, 4), alts, "elab_rules")?;
-    elab_rule_groups(h, groups, out, |h, RuleGroup { kind: k, alts, .. }, out| {
-        let mut q = Q::new(&mut *h);
-        let mut compiled = Vec::new();
-        for alt in &alts {
-            let pats = rule_patterns(&mut q, alt, k, "elab_rules")?;
-            let rhs = q.conv(&arg(alt, 3))?;
-            compiled.push(Alternative { patterns: pats, rhs, reference: Some(arg(alt, 0).to_syntax()) });
-        }
-        elab_aux(h, kind, &arg(stx, 2), k, cat, expty, compiled, &arg(stx, 0), &arg(stx, 1), out)
+    let explicit_kind = !is_none(h, &arg(stx, 4));
+    elab_rule_groups(h, groups, out, |h, i, n, RuleGroup { kind: k, alts, .. }, out| {
+        h.take_macro_scopes(if explicit_kind { 0 } else { no_kind_group_scopes(i, n) });
+        elab_aux(h, kind, &arg(stx, 2), k, cat, expty, &arg(stx, 0), &arg(stx, 1), out, |q| {
+            let mut compiled = Vec::new();
+            for alt in &alts {
+                let pats = rule_patterns(q, alt, k, "elab_rules")?;
+                let rhs = q.conv(&arg(alt, 3))?;
+                compiled.push(Alternative { patterns: pats, rhs, reference: Some(arg(alt, 0).to_syntax()) });
+            }
+            Ok(compiled)
+        })
     })
 }
 
@@ -356,7 +393,7 @@ pub fn elab_rules<H: Host>(h: &mut H, stx: &Stx, out: &mut Out) -> R<()> {
 /// `attrs` given, of the attribute kind `attr_kind`.
 #[allow(clippy::too_many_arguments)]
 pub fn elab_aux<H: Host>(h: &mut H, kind: Kind, attr_kind: &Stx, k: Name, cat: Option<Name>, expty: Option<Name>,
-    mut alts: Vec<Alternative>, doc: &Stx, attrs: &Stx, out: &mut Out) -> R<()> {
+    doc: &Stx, attrs: &Stx, out: &mut Out, alts: impl FnOnce(&mut Q<'_, H>) -> R<Vec<Alternative>>) -> R<()> {
     let cat = match (cat, expty) {
         (Some(c), _) => h.st_ref().names.display(h.st_ref().names.erase_macro_scopes(c)),
         (None, Some(_)) => "term".to_string(),
@@ -372,7 +409,20 @@ pub fn elab_aux<H: Host>(h: &mut H, kind: Kind, attr_kind: &Stx, k: Name, cat: O
     if expty.is_some() && cat != "term" {
         return Err(format!("syntax category `{cat}` does not support expected type specification").into());
     }
+    let er = h.st().names.of("elabRules");
+    let name = aux_def_name(h, &[er, k], matches!(kind, Kind::Local));
+    aux_def(h, name, |h| elab_aux_def(h, name, ty, &cat, expty, attrs, out, alts))?;
+    let attrs = with_attribute(h, attrs, attr_kind, attr, k);
+    out.decorate(h, name, doc, &attrs);
+    Ok(())
+}
+
+/// `elabElabRulesAux`'s definition `name` of type `ty`, in its quotation context.
+#[allow(clippy::too_many_arguments)]
+fn elab_aux_def<H: Host>(h: &mut H, name: Name, ty: &str, cat: &str, expty: Option<Name>, attrs: &Stx, out: &mut Out,
+    alts: impl FnOnce(&mut Q<'_, H>) -> R<Vec<Alternative>>) -> R<()> {
     let mut q = Q::new(&mut *h);
+    let mut alts = alts(&mut q)?;
     let stx = q.fresh_pub("stx");
     let throw = q.capp("Lean.Elab.throwUnsupportedSyntax", vec![]);
     alts.push(Alternative::generated(vec![Pat::Hole], throw));
@@ -393,12 +443,7 @@ pub fn elab_aux<H: Host>(h: &mut H, kind: Kind, attr_kind: &Stx, k: Name, cat: O
     } else {
         q.fun_pub(stx, body)
     };
-    let er = h.st().names.of("elabRules");
-    let name = aux_def_name(h, &[er, k], matches!(kind, Kind::Local));
-    elab_def(h, name, ty, &value, attrs, out)?;
-    let attrs = with_attribute(h, attrs, attr_kind, attr, k);
-    out.decorate(h, name, doc, &attrs);
-    Ok(())
+    elab_def(h, name, ty, &value, attrs, out)
 }
 
 /// The optional attributes `attrs` with the instance `attr_kind attr k` last.

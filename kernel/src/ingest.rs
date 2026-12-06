@@ -12,19 +12,19 @@ type Result<T> = std::result::Result<T, Error>;
 
 /// An export index: almost always a small natural, but the format allows any.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub enum Index {
+pub(crate) enum Index {
     Small(u64),
     Big(Box<BigUint>),
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub enum NamePart {
+pub(crate) enum NamePart {
     Str(Box<str>),
     Num(BigUint),
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub enum LevelRecord {
+pub(crate) enum LevelRecord {
     Succ(Index),
     Param(Index),
     Max(Index, Index),
@@ -32,7 +32,7 @@ pub enum LevelRecord {
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
-pub enum ExprRecord {
+pub(crate) enum ExprRecord {
     BVar(u32),
     Sort(Index),
     Const(Index, Box<[Index]>),
@@ -47,7 +47,7 @@ pub enum ExprRecord {
     MData(Index),
 }
 
-pub enum Record<'a> {
+pub(crate) enum Record<'a> {
     Name(Index, Index, NamePart),
     Level(Index, LevelRecord),
     Expr(Index, ExprRecord),
@@ -55,7 +55,7 @@ pub enum Record<'a> {
     Other(json::Value<'a>),
 }
 
-pub fn index(v: json::Value<'_>) -> Result<Index> {
+pub(crate) fn index(v: json::Value<'_>) -> Result<Index> {
     Ok(match v.as_natural()? {
         Ok(n) => Index::Small(n),
         Err(n) => Index::Big(Box::new(n)),
@@ -67,7 +67,7 @@ fn index_field(v: json::Value<'_>, key: &str) -> Result<Index> {
 }
 
 /// `v` as an object whose members are exactly `keys`.
-pub fn exactly<'a>(v: json::Value<'a>, keys: &[&str]) -> Result<json::Value<'a>> {
+pub(crate) fn exactly<'a>(v: json::Value<'a>, keys: &[&str]) -> Result<json::Value<'a>> {
     if v.len() != keys.len() || keys.iter().any(|k| v.get(k).is_none()) {
         return Err(format!("expected an object with exactly the members {keys:?}").into());
     }
@@ -84,7 +84,7 @@ fn pair(v: json::Value<'_>) -> Result<(Index, Index)> {
 
 /// Decode one line. Records other than names, universes and expressions are
 /// returned as [`Record::Other`] for the caller to interpret.
-pub fn decode<'a>(doc: &'a mut json::Document, line: &'a str) -> Result<Record<'a>> {
+pub(crate) fn decode<'a>(doc: &'a mut json::Document, line: &'a str) -> Result<Record<'a>> {
     let v = doc.parse(line)?;
     let key = |k: &str| v.get(k);
     let (Some(id), kind) = (
@@ -211,23 +211,23 @@ fn expression(v: json::Value<'_>) -> Result<ExprRecord> {
 /// A cursor over the bytes of a line in exactly the layout lean4export
 /// writes. It recognizes only plain JSON (no whitespace, escapes or unusual
 /// numbers); anything else goes to the general reader.
-pub struct Exact<'a> {
+pub(crate) struct Exact<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl<'a> Exact<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, at: 0 }
     }
     #[inline]
-    pub fn literal(&mut self, s: &[u8]) -> Option<()> {
+    pub(crate) fn literal(&mut self, s: &[u8]) -> Option<()> {
         let end = self.at + s.len();
         (self.bytes.get(self.at..end)? == s).then(|| self.at = end)
     }
     /// A natural number of at most 19 digits, without leading zeros.
     #[inline(always)]
-    pub fn natural(&mut self) -> Option<u64> {
+    pub(crate) fn natural(&mut self) -> Option<u64> {
         let rest = &self.bytes[self.at..];
         let (n, len) = match swar_natural(rest) {
             Some((_, 0)) => return None,
@@ -241,7 +241,7 @@ impl<'a> Exact<'a> {
         Some(n)
     }
     /// A string without escapes or control characters.
-    pub fn plain_string(&mut self) -> Option<&'a str> {
+    pub(crate) fn plain_string(&mut self) -> Option<&'a str> {
         self.literal(b"\"")?;
         let start = self.at;
         let end = plain_end(self.bytes, start)?;
@@ -249,7 +249,7 @@ impl<'a> Exact<'a> {
         self.at = end + 1;
         Some(s)
     }
-    pub fn binder_info(&mut self) -> Option<()> {
+    pub(crate) fn binder_info(&mut self) -> Option<()> {
         let start = self.at;
         for info in [
             &b"\"default\""[..],
@@ -265,7 +265,7 @@ impl<'a> Exact<'a> {
         None
     }
     /// The end of the line, if the cursor is there: the length of the line.
-    pub fn line_end(&self) -> Option<usize> {
+    pub(crate) fn line_end(&self) -> Option<usize> {
         match self.bytes.get(self.at) {
             None | Some(b'\n') => Some(self.at),
             Some(_) => None,
@@ -360,7 +360,7 @@ const BLOCK_BYTES: usize = 4 << 20;
 /// order, each with its number. `consume` gets the input from the start of
 /// a line to the end of its block and returns the length of the line. Stops
 /// at the first error, from reading or from `consume`.
-pub fn lines(
+pub(crate) fn lines(
     input: impl Read + Send,
     mut consume: impl FnMut(u64, &[u8]) -> Result<usize>,
 ) -> Result<()> {

@@ -1,6 +1,6 @@
 //! The images of an import closure: each module's `.ir` (with `.ir.sig`) and, on demand, its `.olean`
 //! parts, found on a search path laid out as Lean's `LEAN_PATH` (`A/B/C.ir` for module `A.B.C`).
-use crate::name::{Comp, NameKey, components, name_string};
+use crate::name::{Comp, NameKey, name_components, name_string};
 use crate::obj::*;
 use crate::region::{self, Region, module_data};
 use std::path::PathBuf;
@@ -71,9 +71,9 @@ pub struct Images {
     pub startup_search_dirs: Vec<PathBuf>,
 }
 
-fn rel_path(n: O) -> PathBuf {
+fn rel_path(n: Ref<'_, crate::views::Name>) -> PathBuf {
     let mut p = PathBuf::new();
-    for c in unsafe { components(n) } {
+    for c in name_components(n) {
         match c {
             Comp::Str(s) => p.push(s),
             Comp::Num(k) => p.push(k.to_string()),
@@ -199,6 +199,18 @@ impl Images {
         Ok(self.entry_directory()?.get(ext).map_or(&[], Vec::as_slice))
     }
 
+    /// [`Images::extension_entries`] as arrays of `T`, each checked to hold `T`s ([`Ref::check_shape`]): each
+    /// module's exported and private entries, when it has them.
+    pub fn extension_entries_as<T: crate::verified::Shape>(&self, ext: &str) -> Result<Vec<(usize, [Option<Ref<'_, crate::view::Array<T>>>; 2])>, region::Error> {
+        self.extension_entries(ext)?.iter().map(|&(i, arrays)| {
+            let [public, private] = arrays.map(|a| (!a.is_null()).then(|| {
+                // SAFETY: an entries array of a mapped image, which the images keep.
+                unsafe { Ref::from_raw(a) }.check_shape::<crate::view::Array<T>>().map_err(region::Error::Format)
+            }).transpose());
+            Ok((i, [public?, private?]))
+        }).collect()
+    }
+
     /// The entries of extension `ext` in each module's image built with the IR the runtime loads, in module order:
     /// its private `.olean` part, but for a module whose `.olean` parts are provided and whose IR is the search path's,
     /// that IR's own image. The loader reads its initializers and exports from them, so that their names are the
@@ -276,7 +288,7 @@ impl Images {
     }
 
     /// The path of module `n` without extension: where its `.olean` is.
-    fn locate(&self, n: O) -> Option<PathBuf> {
+    fn locate(&self, n: Ref<'_, crate::views::Name>) -> Option<PathBuf> {
         let rel = rel_path(n);
         let mut candidate = PathBuf::new();
         for dir in self.search.iter() {
@@ -292,10 +304,7 @@ impl Images {
     }
 
     fn locate_text(&self, n: &str) -> Option<PathBuf> {
-        let name = mk_name(n);
-        let path = self.locate(name);
-        dec(name);
-        path
+        self.locate(Obj::<crate::views::Name>::of_str(n).borrow())
     }
 
     /// Load the IR of `roots` and everything they import, in import order (dependencies first), a module `provided`
@@ -317,7 +326,8 @@ impl Images {
                     let (ir, ir_sig, path) = match given.as_ref().and_then(|p| p.ir.map(|ir| (ir, p.path.clone()))) {
                         Some((ir, path)) => (ir, None, path),
                         None => {
-                            let Some(path) = self.locate(n) else {
+                            // SAFETY: a module name, which the caller or the importing module's image keeps.
+                            let Some(path) = self.locate(unsafe { Ref::from_raw(n).cast() }) else {
                                 return Err(region::Error::Format(format!("module {} not found", name_string(n))));
                             };
                             // A module of the module system has its IR in `.ir`; others in their only `.olean`.
@@ -431,7 +441,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leap-shared-images-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let empty = || Obj::array(std::iter::empty());
-        let extension = unsafe { Obj::from_raw(mk_name("fixtureExt")) };
+        let extension = Obj::<crate::views::Name>::of_str("fixtureExt").erase();
         let value = Obj::array([Obj::scalar(42)].into_iter());
         let entries = Obj::array([Obj::ctor(0, [extension, value], 0)].into_iter());
         let root = Obj::ctor(0, [empty(), empty(), empty(), empty(), entries], 1);
@@ -439,14 +449,16 @@ mod tests {
             let region = region::compact(root.borrow().raw(), 0x5a76_0000_0000 + i * 4096, &mut |_| unreachable!()).unwrap();
             std::fs::write(dir.join(format!("Fixture.{ext}")), region.bytes).unwrap();
         }
-        let module = unsafe { Obj::from_raw(mk_name("Fixture")) };
+        let module = Obj::<crate::views::Name>::of_str("Fixture");
         let images = Images::imported(vec![dir.clone()], &[module.borrow().raw()], &mut |_| None).unwrap();
         let initial = images.generation();
         let read = |images: &Images| {
             let rows = images.extension_entries("fixtureExt").unwrap();
             let [public, private] = rows[0].1;
-            assert_eq!(unsafe { array_get(public, 0) }, bx(42));
-            assert_eq!(unsafe { array_get(private, 0) }, bx(42));
+            let typed = images.extension_entries_as::<Any>("fixtureExt").unwrap();
+            let [Some(typed_public), Some(typed_private)] = typed[0].1 else { panic!("both entries arrays") };
+            assert_eq!([typed_public.addr(), typed_private.addr()], [public as usize, private as usize]);
+            assert_eq!([typed_public.get(0).unwrap().addr(), typed_private.get(0).unwrap().addr()], [bx(42) as usize; 2]);
             let mut ranges = Vec::new();
             let generation = images.mapped_ranges(&mut ranges);
             (rows.as_ptr() as usize, public as usize, private as usize, generation, ranges.len())

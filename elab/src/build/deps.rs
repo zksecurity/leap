@@ -482,6 +482,44 @@ pub fn toolchain_programs(dir: &Path) -> Result<(), String> {
         with bench/remote/cadical.sh SET PREVIOUS", dir.display()))
 }
 
+/// The Lean core a toolchain set holds, by its contents: the SHA-256 (hex) of its manifest's lines outside LeapMeta,
+/// each with its newline (what `grep -v '^LeapMeta' SET/modules.txt | sha256sum` prints). A project's dependency set
+/// built over a toolchain set records it (`core-id`, bench/remote/deps-part.sh), and a build over one checks it
+/// ([`for_core`]).
+pub fn core_id(set: &Path) -> String {
+    use sha2::Digest;
+    let manifest = std::fs::read_to_string(set.join("modules.txt")).unwrap_or_else(|e| panic!("{}: {e}", set.join("modules.txt").display()));
+    let mut h = sha2::Sha256::new();
+    for line in manifest.lines().filter(|l| !l.starts_with("LeapMeta")) {
+        h.update(line.as_bytes());
+        h.update(b"\n");
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The dependency set a build over DEPS reads when it runs on the toolchain set `toolchain`: DEPS itself when DEPS
+/// records no Lean core (`core-id`: a set not built over a toolchain set) or `toolchain`'s ([`core_id`]); otherwise the
+/// same project's set over `toolchain`'s core that the shared data keeps beside DEPS (`by-core/CORE/NAME`,
+/// bench/remote/deps-publish.sh). Without one the build stops here: DEPS's artifacts import another Lean core than the
+/// one it would run on, which it cannot load.
+pub fn for_core(deps: &Path, toolchain: &Path) -> PathBuf {
+    let Ok(recorded) = std::fs::read_to_string(deps.join("core-id")) else { return deps.to_path_buf() };
+    let core = core_id(toolchain);
+    if recorded.trim() == core { return deps.to_path_buf(); }
+    let name = deps.file_name().unwrap_or_else(|| panic!("{}: a dependency set's directory", deps.display()));
+    let kept = deps.parent().map(|d| d.join("by-core").join(&core).join(name));
+    match kept {
+        Some(kept) if kept.join("modules.txt").is_file() => kept,
+        _ => {
+            eprintln!("{}: built over Lean core {}, but this build's toolchain set {} holds Lean core {}, and no set of \
+                {} over that core is kept beside it (by-core/{core}/{}): merge main, whose toolchain set the published \
+                sets are built over", deps.display(), recorded.trim(), toolchain.display(), core,
+                name.to_string_lossy(), name.to_string_lossy());
+            std::process::exit(2)
+        }
+    }
+}
+
 pub fn from_build(out: &Path, base: &Path, set: &Path) {
     let base = DependencySet::load(base);
     let rows = std::fs::read_to_string(out.join("status.jsonl")).unwrap_or_else(|e| panic!("{}: {e}", out.join("status.jsonl").display()));
@@ -545,5 +583,45 @@ impl Module {
         self.header.origin == crate::artifact::Origin::Built
             && Artifact::map(&self.path, &self.hash).and_then(|a| a.manifest())
                 .is_ok_and(|m| m.iter().all(|i| prefix.get(i.module.as_str()).is_none_or(|h| *h == i.hash)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{core_id, for_core};
+    use std::path::Path;
+
+    fn set(dir: &Path, manifest: &str, core: Option<&str>) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("modules.txt"), manifest).unwrap();
+        if let Some(core) = core { std::fs::write(dir.join("core-id"), format!("{core}\n")).unwrap(); }
+    }
+
+    #[test]
+    fn core_id_reads_the_lean_core_alone() {
+        let root = std::env::temp_dir().join(format!("leap-core-id-{}", std::process::id()));
+        set(&root.join("a"), "Init 01\nLeapMeta 02\nLeapMeta.X 03\nLean 04\n", None);
+        set(&root.join("b"), "Init 01\nLeapMeta 09\nLean 04\n", None);
+        assert_eq!(core_id(&root.join("a")), core_id(&root.join("b")));
+        // `grep -v '^LeapMeta' modules.txt | sha256sum` of either manifest: "Init 01\nLean 04\n".
+        assert_eq!(core_id(&root.join("a")), "85dabbbdbdc0d96a0cdee5fe0bb78d99ff9d16a1f087e27ecb420679d8bc442e");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_set_over_another_core_reads_the_kept_one() {
+        let root = std::env::temp_dir().join(format!("leap-for-core-{}", std::process::id()));
+        let toolchain = root.join("leap");
+        set(&toolchain, "Init 01\nLeapMeta 02\n", None);
+        let core = core_id(&toolchain);
+        let deps = root.join("deps");
+        set(&deps.join("ours"), "Init 01\n", None);
+        assert_eq!(for_core(&deps.join("ours"), &toolchain), deps.join("ours"));
+        set(&deps.join("comppoly"), "Init 07\nMathlib 05\n", Some("another"));
+        set(&deps.join("by-core").join(&core).join("comppoly"), "Init 01\nMathlib 06\n", Some(&core));
+        assert_eq!(for_core(&deps.join("comppoly"), &toolchain), deps.join("by-core").join(&core).join("comppoly"));
+        set(&deps.join("aeneas"), "Init 01\nMathlib 06\n", Some(&core));
+        assert_eq!(for_core(&deps.join("aeneas"), &toolchain), deps.join("aeneas"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

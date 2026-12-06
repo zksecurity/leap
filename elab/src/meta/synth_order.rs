@@ -15,7 +15,7 @@ pub enum SynthOrder {
 impl Meta {
     /// Compute the order at reducible transparency. The caller owns the temporary metavariable and local context.
     pub fn compute_synth_order(&mut self, decl: Name, strict: bool, trace: bool) -> R<SynthOrder> {
-        let ty = self.find(decl).map(|c| c.ty).ok_or_else(|| super::Ex::Error("unknown instance".into()))?;
+        let ty = self.find(decl).map(|c| c.ty).ok_or_else(|| super::Ex::error("unknown instance"))?;
         let proj = self.info.projections.get(&decl).map(|p| p.nparams as usize);
         self.with_transparency(Transparency::Reducible, |m| m.synth_order_core(ty, proj, strict, trace))
     }

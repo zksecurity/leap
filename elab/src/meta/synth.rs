@@ -363,7 +363,7 @@ impl Meta {
             let mut nargs = args.to_vec();
             for i in 0..nargs.len() {
                 ct = self.whnf(ct)?;
-                let E::Pi(_, _, d, b) = self.st.get(ct) else { return Err(Ex::Error("type class resolution failed, insufficient number of arguments".into())) };
+                let E::Pi(_, _, d, b) = self.st.get(ct) else { return Err(Ex::error("type class resolution failed, insufficient number of arguments")) };
                 if outs.contains(&(i as u32)) {
                     nargs[i] = self.new_mvar(d, MKind::Natural);
                 }
@@ -864,7 +864,7 @@ impl Meta {
         let r = (|| {
             let (_, body) = self.forall_telescope_reducing(ty)?;
             let Some(class) = self.is_class(body)? else {
-                return Err(Ex::Error("type class instance expected".into()));
+                return Err(Ex::error("type class instance expected"));
             };
             let reducible_class_field = self.opts.reducible_class_field;
             let cands = match self.star_key(body).map(|key| (key, reducible_class_field)) {
@@ -925,25 +925,36 @@ impl Meta {
         let synth_init = self.hb.synth_init.replace(now);
         let timeout = self.hb.timeout.take();
         let r = self.tc_main(ty);
-        // A runtime error is reported as Lean's `throwError`, an ordinary error: an enclosing search rethrows it as it
-        // is, and the spent budget it reported is no longer pending.
-        let runtime = |me: &Self, m: &super::ErrMsg| {
-            !m.native_text().starts_with("failed to synthesize")
-                && (me.hb.timeout.is_some() || m.native_text().contains("maximum recursion depth"))
-        };
+        // A runtime error (`tryCatchRuntimeEx`) is reported as Lean's `throwError`, an ordinary error: an enclosing
+        // search rethrows it as it is, and the spent budget it reported is no longer pending. So is an error a spent
+        // budget ended, which a step that cannot fail (`whnf`) met first.
         let r = match r {
-            // `throwError "failed to synthesize{indentExpr type}\n{ex.toMessageData}{useDiagnosticMsg}"`.
-            Err(Ex::Error(m)) if runtime(self, &m) => {
-                let tail = format!("\n{}\n\nHint: Additional diagnostic information may be available using the `set_option diagnostics true` command.", m.native_text());
-                self.hb.timeout = None;
-                Err(Ex::Error(self.message_from_parts(vec![MsgData::Text("failed to synthesize".into()), MsgData::Indent(ty), MsgData::Text(tail)])))
-            }
+            Err(ex) => match ex.into_caught() {
+                Err(runtime) => match runtime.catch_runtime() {
+                    Ok(caught) => {
+                        let text = caught.message().native_text().to_owned();
+                        Err(self.failed_to_synthesize(ty, &text))
+                    }
+                    Err(interrupt) => Err(interrupt.raise()),
+                },
+                Ok(super::Caught::Error(m)) if self.hb.timeout.is_some() && !m.native_text().starts_with("failed to synthesize") => {
+                    Err(self.failed_to_synthesize(ty, m.native_text()))
+                }
+                Ok(caught) => Err(caught.raise()),
+            },
             r => r,
         };
         self.hb.core_init = core_init;
         self.hb.synth_init = synth_init;
         self.hb.timeout = self.hb.timeout.or(timeout);
         r
+    }
+
+    /// `throwError "failed to synthesize{indentExpr type}\n{ex.toMessageData}{useDiagnosticMsg}"`.
+    fn failed_to_synthesize(&mut self, ty: Expr, text: &str) -> Ex {
+        let tail = format!("\n{text}\n\nHint: Additional diagnostic information may be available using the `set_option diagnostics true` command.");
+        self.hb.timeout = None;
+        Ex::error(self.message_from_parts(vec![MsgData::Text("failed to synthesize".into()), MsgData::Indent(ty), MsgData::Text(tail)]))
     }
 
     fn tc_main(&mut self, ty: Expr) -> R<Option<Cached>> {
@@ -954,6 +965,7 @@ impl Meta {
         let snap = Snap::default();
         self.new_subgoal(&mut s, snap, key, mvar, Waiter::Root)?;
         loop {
+            crate::units::unit(crate::units::Path::Synth);
             // `checkSystem`: the typeclass budget, checked between steps.
             if self.over_synth_budget() {
                 return Err(self.limit_error("typeclass"));
@@ -1395,7 +1407,8 @@ impl Meta {
                 self.assign(m, v);
                 Ok(true)
             }
-            Ok(None) | Err(Ex::Stuck) => Ok(false),
+            Ok(None) => Ok(false),
+            Err(ex) if ex.is_stuck() => Ok(false),
             Err(e) => Err(e),
         }
     }
@@ -1416,7 +1429,7 @@ mod tests {
         let ty = m.st.app(class, value);
         let before = m.synth_alpha_key(ty);
         let persisted = m.st.persist(ty).unwrap();
-        assert_ne!(ty, persisted);
+        assert_eq!(ty, persisted, "a closed term is made persisted");
         assert_eq!(before, m.synth_alpha_key(persisted));
         let rebuilt = m.st.app(class, value);
         assert_eq!(before, m.synth_alpha_key(rebuilt));

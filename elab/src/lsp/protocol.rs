@@ -169,12 +169,14 @@ pub fn m1_initialize_result() -> InitializeResult {
     }
 }
 
+/// How a file's worker builds its out-of-date imports (`Lsp.DependencyBuildMode`); a `didOpen` without one is `Always`,
+/// as stock's watchdog and file worker take it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DependencyBuildMode {
+    #[default]
     Always,
     Once,
-    #[default]
     Never,
 }
 

@@ -86,6 +86,9 @@ pub struct LevelStore {
     plists: LevelVec<(u32, u32)>,
     plist_data: LevelVec<Level>,
     plist_flags: LevelVec<u8>,
+    /// Whether a level without metavariables, and a list of lasting levels, are made in the persistent segment
+    /// ([`LevelStore::persist_closed`]).
+    closed_persisted: bool,
 }
 
 const PERSIST_BASE: u32 = crate::expr::PERSIST_BASE;
@@ -113,6 +116,7 @@ impl LevelStore {
             plists: LevelVec::default(),
             plist_data: LevelVec::default(),
             plist_flags: LevelVec::default(),
+            closed_persisted: false,
         };
         s.lists.push((0, 0));
         s.list_flags.push(0);
@@ -124,6 +128,9 @@ impl LevelStore {
     pub fn mk(&mut self, n: LNode) -> Level {
         if let Some(&l) = self.map.get_mut().get(&n) {
             return l;
+        }
+        if self.closed_persisted && self.node_flags(n) & HAS_MVAR == 0 {
+            return self.intern_persisted_shared(n).expect("persistent level segment full");
         }
         let f = self.node_flags(n);
         let l = Level(self.nodes.len() as u32);
@@ -447,6 +454,9 @@ impl LevelStore {
         if let Some(&l) = self.list_map.get_mut().get(ls) {
             return l;
         }
+        if self.closed_persisted && ls.iter().all(|&l| self.is_lasting(l)) {
+            return self.intern_list_persisted_shared(ls).expect("persistent level list segment full");
+        }
         let id = Levels(self.lists.len() as u32);
         let start = self.list_data.len() as u32;
         self.list_data.extend_from_slice(ls);
@@ -551,6 +561,12 @@ impl LevelStore {
     }
     pub fn checkpoint(&mut self) {
         self.base = (self.nodes.len(), self.lists.len(), self.list_data.len());
+    }
+    /// From now on, a level without metavariables and a list of lasting levels are made in the persistent segment, so
+    /// that none has a copy of the declaration's: a declaration's term and a persisted one never name the same level
+    /// by two ids.
+    pub fn persist_closed(&mut self) {
+        self.closed_persisted = true;
     }
     /// Forget levels and lists made since the checkpoint.
     pub fn rewind(&mut self) {

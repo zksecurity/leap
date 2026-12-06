@@ -93,7 +93,7 @@
             let mut e = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
             layer.rt.host.set_test_elab(&mut e);
             let rt = &mut layer.rt;
-            let f = rt.fns.iter().position(|f| lean_rt::name::name_string(f.name) == INSERT).expect("simp trie insertion") as u32;
+            let f = rt.fns.iter().position(|f| f.name.to_string() == <lean_rt::overrides::DiscrTreeInsertAuxSimpTheorem as lean_rt::typed::Signature>::NAME).expect("simp trie insertion") as u32;
             rt.fns[f as usize].kind = lean_rt::interp::Kind::Ir;
             rt.fns[f as usize].host = false;
             let mut versions = Vec::new();
@@ -125,7 +125,7 @@
                         assert_eq!(key_lt(a, b), expected);
                     }
                 }
-                let search = rt.fns.iter().position(|f| lean_rt::name::name_string(f.name) == "Array.binSearchAux._at_._private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getMatchLoop.spec_0._redArg").unwrap() as u32;
+                let search = rt.fns.iter().position(|f| f.name.to_string() == "Array.binSearchAux._at_._private.Lean.Meta.DiscrTree.Main.0.Lean.Meta.DiscrTree.getMatchLoop.spec_0._redArg").unwrap() as u32;
                 rt.fns[search as usize].kind = lean_rt::interp::Kind::Ir;
                 rt.fns[search as usize].host = false;
                 cases.sort_by(|&a, &b| if key_lt(a, b) { std::cmp::Ordering::Less } else if key_lt(b, a) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });
@@ -144,7 +144,7 @@
                         for &key in &entries {
                             let args = [array as u64, key as u64, bx(lo) as u64, bx(hi) as u64];
                             let expected = rt.call_borrowing(search, &args).unwrap() as O;
-                            let actual = (find_key::<_>().imp)(rt, &args).unwrap() as O;
+                            let actual = (find_key::<_>().typed().imp)(rt, &args).unwrap() as O;
                             assert_eq!(is_scalar(actual), is_scalar(expected));
                             if !is_scalar(actual) { assert_eq!(ctor_get(actual, 0), ctor_get(expected, 0)); }
                             dec(actual); dec(expected);
@@ -181,7 +181,7 @@
                     ctor_set(value, 3, bx(j));
                     inc(value);
                     expected = rt.call(f, &[key as u64, value as u64, bx(0) as u64, expected as u64]).unwrap() as O;
-                    actual = (insert_theorem::<_>().imp)(rt, &[key as u64, value as u64, bx(0) as u64, actual as u64]).unwrap() as O;
+                    actual = (insert_theorem::<_>().typed().imp)(rt, &[key as u64, value as u64, bx(0) as u64, actual as u64]).unwrap() as O;
                     same(actual, expected);
                     if j % 7 == 0 {
                         inc(actual);
@@ -205,7 +205,7 @@
                     ctor_set(value, 2, proof);
                     inc(value);
                     expected = rt.call(f, &[keys[0] as u64, value as u64, bx(0) as u64, expected as u64]).unwrap() as O;
-                    actual = (insert_theorem::<_>().imp)(rt, &[keys[0] as u64, value as u64, bx(0) as u64, actual as u64]).unwrap() as O;
+                    actual = (insert_theorem::<_>().typed().imp)(rt, &[keys[0] as u64, value as u64, bx(0) as u64, actual as u64]).unwrap() as O;
                     same(actual, expected);
                 }
                 for (a, b) in versions { same(a, b); dec(a); dec(b); }

@@ -1,40 +1,8 @@
 //! Cached grind simprocs built from immutable environment inputs.
+#![forbid(unsafe_code)]
 use super::*;
-use lean_rt::view::StRef;
+use lean_rt::view::{Array, StRef};
 use lean_rt::views::{ConstantInfo, Name};
-
-type SimprocsFn = Fun<
-    (
-        Ref<'static, lean::CoreContext>,
-        Ref<'static, StRef<lean::CoreState>>,
-        Erased,
-    ),
-    Obj<IoResult<lean::MetaSimpSimprocs>>,
->;
-
-#[derive(Clone, Copy)]
-pub(in crate::elab::lean_meta) struct Functions {
-    seval: SimprocsFn,
-    decl_ext: Fun<(), Obj<Any>>,
-    builtin_ref: Fun<(), Obj<StRef<Any>>>,
-}
-
-impl Functions {
-    pub(in crate::elab::lean_meta) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Self {
-        fn typed<C: Core, A: lean_rt::typed::Args, T: lean_rt::typed::Param>(
-            rt: &mut Rt<H<C>>,
-            name: &str,
-        ) -> Fun<A, T> {
-            let f = super::super::fun(rt, name);
-            rt.typed_fn(f)
-        }
-        Self {
-            seval: typed(rt, "Lean.Meta.Simp.getSEvalSimprocs"),
-            decl_ext: typed(rt, "Lean.Meta.Simp.simprocDeclExt"),
-            builtin_ref: typed(rt, "Lean.Meta.Simp.builtinSimprocDeclsRef"),
-        }
-    }
-}
 
 /// The completed grind simproc table, keyed by its immutable environment inputs. Its keys and closed procedures
 /// contain no declaration-local expressions, so the table can be shared by declarations of the module.
@@ -50,7 +18,7 @@ pub(super) struct SimprocTable {
     pub(super) builtin: Obj<Any>,
     pub(super) options: Obj<lean::Options>,
     pub(super) constants: Vec<ConstantRead>,
-    pub(super) result: Obj<lean::MetaSimpSimprocs>,
+    pub(super) result: Obj<Array<lean::MetaSimpSimprocs>>,
 }
 
 pub(super) struct ConstantRead {
@@ -94,7 +62,7 @@ impl Simprocs {
 
 lean_rt::prim! {
     /// `getSimprocs._redArg (ctx) (coreRef) (world)`.
-    fn get_simprocs[C: Core](rt: H<C>, ctx: Ref<lean::CoreContext>, core_ref: Ref<StRef<lean::CoreState>>, _w: Erased) -> Obj<IoResult<lean::MetaSimpSimprocs>> {
+    fn get_simprocs[C: Core](rt: H<C>) for lean_rt::overrides::GrindGetSimprocsredArg => (ctx, core_ref, _w) -> Obj<IoResult<Array<lean::MetaSimpSimprocs>>> {
         get_simprocs_in(rt, ctx, core_ref)
     }
 }
@@ -103,20 +71,19 @@ fn get_simprocs_in<C: Core>(
     rt: &mut Rt<H<C>>,
     ctx: Ref<lean::CoreContext>,
     core_ref: Ref<StRef<lean::CoreState>>,
-) -> R<Obj<IoResult<lean::MetaSimpSimprocs>>> {
-    let helpers = rt.host.fns.grind_simprocs.expect("simproc helpers are initialized");
-    let seval = rt.call_fn(helpers.seval, (ctx, core_ref, Erased))?;
+) -> R<Obj<IoResult<Array<lean::MetaSimpSimprocs>>>> {
+    let seval = lean_rt::calls::get_seval_simprocs(rt, ctx, core_ref, Erased)?;
     let Some(seval_value) = seval.borrow().ok() else {
-        return Ok(seval);
+        return Ok(seval.rethrow());
     };
     let state = core_ref.get_owned();
     let env = state.borrow().env();
-    let decl_ext = rt.call_fn(helpers.decl_ext, ())?;
-    let Some(declarations) = super::super::env::built_persistent_state_view(rt, decl_ext.borrow(), env)?
+    let decl_ext = lean_rt::calls::simproc_decl_ext(rt)?;
+    let Some(declarations) = super::super::env::built_persistent_state_view(rt, decl_ext.borrow().erase(), env)?
     else {
         return rt.fallback_fn((ctx, core_ref, Erased));
     };
-    let builtin_ref = rt.call_fn(helpers.builtin_ref, ())?;
+    let builtin_ref = lean_rt::calls::builtin_simproc_decls_ref(rt)?;
     let builtin = builtin_ref.borrow().get_owned();
     let options = ctx.to_cold().options();
     if let Some(table) = rt.host.grind_simprocs.last.take() {
@@ -143,7 +110,7 @@ fn get_simprocs_in<C: Core>(
             }
         }
         if same {
-            let out = Obj::<IoResult<lean::MetaSimpSimprocs>>::ok(table.result.clone());
+            let out = Obj::<IoResult<Array<lean::MetaSimpSimprocs>>>::ok(table.result.clone());
             rt.host.grind_simprocs.last = Some(table);
             return Ok(out);
         }
@@ -156,7 +123,7 @@ fn get_simprocs_in<C: Core>(
         .reading
         .take()
         .expect("simproc constant reads");
-    let out: Obj<IoResult<lean::MetaSimpSimprocs>> = out?;
+    let out: Obj<IoResult<Array<lean::MetaSimpSimprocs>>> = out?;
     if let Some(result) = out.borrow().ok() {
         rt.host.grind_simprocs.last = Some(SimprocTable {
             seval: seval_value.to_owned(),
@@ -171,5 +138,5 @@ fn get_simprocs_in<C: Core>(
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed("Lean.Meta.Grind.getSimprocs._redArg", get_simprocs::<C>());
+    rt.over_sig(get_simprocs::<C>());
 }

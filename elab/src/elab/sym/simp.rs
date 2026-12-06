@@ -8,7 +8,7 @@ use crate::core::Core;
 use crate::elab::Elab;
 use crate::elab::simp::Kind;
 use crate::expr::{BI, E, Expr};
-use crate::meta::{Ex, R, err};
+use crate::meta::{R, err};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
@@ -94,14 +94,6 @@ pub struct SimpCx<'a, C: Core> {
     pub st: SimpState,
     pub cfg: SimpConfig,
     pub methods: &'a dyn SymMethods<C>,
-}
-
-/// Whether `e` is one of Lean's runtime exceptions (recursion depth, heartbeats), which `try … catch` lets through.
-pub fn is_runtime(e: &Ex) -> bool {
-    match e {
-        Ex::Error(m) => m.formatted().is_some_and(|m| m.contains("maximum recursion depth") || m.contains("heartbeats")),
-        _ => true,
-    }
 }
 
 impl<C: Core> Elab<C> {
@@ -227,7 +219,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `Simproc.tryCatch`: an error other than a runtime one is no change.
     pub(in crate::elab) fn sym_try_catch(&mut self, r: R<SymRes>) -> R<SymRes> {
         match r {
-            Err(e) if !is_runtime(&e) => Ok(SymRes::RFL),
+            Err(e) if e.is_error() => Ok(SymRes::RFL),
             r => r,
         }
     }
@@ -499,7 +491,8 @@ impl<C: Core> Elab<C> {
                         // `trySynthInstance`: a stuck search is no instance.
                         match self.m.synth_instance(cls_new) {
                             Ok(Some(v)) => v,
-                            Ok(None) | Err(Ex::Stuck) => return Ok(SymRes::RFL),
+                            Ok(None) => return Ok(SymRes::RFL),
+                            Err(ex) if ex.is_stuck() => return Ok(SymRes::RFL),
                             Err(x) => return Err(x),
                         }
                     };

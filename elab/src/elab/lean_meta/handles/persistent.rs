@@ -1,5 +1,6 @@
 //! Addresses of immutable converted objects whose owners made them persistent. Runtime allocations are
 //! eight-byte aligned; each bitmap covers a 4 KiB address range without retaining the objects themselves.
+#![forbid(unsafe_code)]
 use rustc_hash::FxHashMap;
 
 #[derive(Default)]

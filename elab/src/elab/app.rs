@@ -673,7 +673,7 @@ impl<C: Core> Elab<C> {
                 self.restore_elab(&base);
                 messages.push(message?);
             }
-            return self.with_ref(f, |me| Err(Ex::Error(me.app_ambiguity(&messages))));
+            return self.with_ref(f, |me| Err(Ex::error(me.app_ambiguity(&messages))));
         }
         self.restore_elab(&base);
         let errors = results.into_iter().filter_map(|(r, _)| r.err());
@@ -686,7 +686,7 @@ impl<C: Core> Elab<C> {
         let pos = self.get_ref().head_pos();
         let mut list = Vec::new();
         for (i, e) in errors.into_iter().enumerate() {
-            let Ex::Error(m) = e else { return Err(e) };
+            let m = e.into_error()?;
             if i > 0 {
                 list.push(MsgData::from("\n\n"));
             }
@@ -796,11 +796,11 @@ impl<C: Core> Elab<C> {
         // Lean's `observing` only saves ordinary errors. Internal exceptions are handled by
         // the enclosing elaborator, which retries the whole application for auto-bound locals.
         let r = match self.without_err_to_sorry(f) {
-            Err(Ex::Postpone) => {
+            Err(ex) if ex.is_postpone() => {
                 self.restore_elab(base);
-                return Err(Ex::Postpone);
+                return Err(ex);
             }
-            Err(ex) if !matches!(ex, Ex::Error(_)) => return Err(ex),
+            Err(ex) if !ex.is_error() => return Err(ex),
             r => r,
         };
         let snap = self.elab_branch(base);
@@ -872,7 +872,7 @@ impl<C: Core> Elab<C> {
                 MsgData::Note(vec!["Named patterns `<identifier>@<term>` can only be used when pattern-matching".into()])]);
         }
         if k == self.k.explicit {
-            let Some(head) = self.explicit_app_head(f) else { return Err(Ex::UnsupportedSyntax) };
+            let Some(head) = self.explicit_app_head(f) else { return Err(Ex::unsupported_syntax()) };
             return self.elab_app_fn(&head, lvals, named, args, expected, true, ellipsis, overloaded, base, results);
         }
         if k == self.k.hole {
@@ -887,7 +887,7 @@ impl<C: Core> Elab<C> {
                     me.ensure_has_type(expected, e)
                 } else {
                     match me.elab_dispatch_nonapp(&fs, expected) {
-                        Err(Ex::UnsupportedSyntax) => me.elab_term_without_builtin(&fs, expected, None, true, true),
+                        Err(ex) if ex.is_unsupported_syntax() => me.elab_term_without_builtin(&fs, expected, None, true, true),
                         r => r,
                     }
                 }
@@ -922,9 +922,10 @@ impl<C: Core> Elab<C> {
         let cands = match self.resolve_name_cands(n, id.pre(), us) {
             Ok(c) if c.is_empty() => {
                 let result = self.with_ref(id, |me| me.throw_unknown_app_identifier(n));
-                if let Err(ex @ Ex::AutoBound(_)) = result {
-                    return Err(ex);
-                }
+                let result = match result {
+                    Err(ex) if ex.is_auto_bound() => return Err(ex),
+                    result => result,
+                };
                 results.push((result, None));
                 return Ok(());
             }
@@ -981,7 +982,7 @@ impl<C: Core> Elab<C> {
         let id = self.m.st().names.erase_macro_scopes(id);
         let candidates = match self.with_ref(reference, |me| me.resolve_dotted(id, ident, expected, levels)) {
             Ok(candidates) => candidates,
-            Err(Ex::Postpone) => return Err(Ex::Postpone),
+            Err(e) if e.is_postpone() => return Err(e),
             Err(e) => {
                 results.push((Err(e), None));
                 return Ok(());
@@ -1007,7 +1008,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn dotted_error(&mut self, error: LeanThrow, args: Vec<Expr>) -> Ex {
-        Ex::Error(self.structured_message("Invalid dotted identifier notation".into(), Msg::Throw { lean: error, args }))
+        Ex::error(self.structured_message("Invalid dotted identifier notation".into(), Msg::Throw { lean: error, args }))
     }
 
     /// Lean's `resolveDottedIdentFn`: use the result type's namespace, opening
@@ -1073,7 +1074,7 @@ impl<C: Core> Elab<C> {
                     target = value;
                 } else {
                     for previous in errors {
-                        self.log_exception(&previous)?;
+                        self.log_exception(previous)?;
                     }
                     return Err(error);
                 }
@@ -1267,7 +1268,7 @@ impl<C: Core> Elab<C> {
                     };
                     if self.is_inaccessible_private(fi.proj_fn)? {
                         let prefix = format!("Field `{}` from structure `", self.m.st_ref().names.display(field));
-                        return Err(Ex::Error(self.message_with_const(prefix, s, "` is private")));
+                        return Err(Ex::error(self.message_with_const(prefix, s, "` is private")));
                     }
                     let pf = self.with_ref(reference, |me| me.mk_const(fi.proj_fn, &levels))?;
                     self.check_term_deprecation(reference, pf, component, false)?;
@@ -1373,14 +1374,16 @@ impl<C: Core> Elab<C> {
             let et2 = self.m.instantiate_mvars(et2);
             match self.resolve_lval_aux(e, et2, lval) {
                 Ok(r) => return Ok((e, r)),
-                Err(Ex::Error(msg)) => match self.m.unfold_definition(et2)? {
-                    Some(u) => et = u,
-                    None => {
-                        let text = self.error_text(&msg).to_owned();
-                        return self.throw_resolve_lval_error(text, e, et2, lval);
+                Err(x) => {
+                    let msg = x.into_error()?;
+                    match self.m.unfold_definition(et2)? {
+                        Some(u) => et = u,
+                        None => {
+                            let text = self.error_text(&msg).to_owned();
+                            return self.throw_resolve_lval_error(text, e, et2, lval);
+                        }
                     }
-                },
-                Err(x) => return Err(x),
+                }
             }
         }
     }
@@ -1419,7 +1422,7 @@ impl<C: Core> Elab<C> {
         let levels = self.m.st().cnst(Name::ANON, levels);
         let suffix = self.m.st().cnst(suffix, &[]);
         let msg = crate::meta::Msg::ResolveLVal { args: [e, et, field, levels, suffix], field_ref, full_ref };
-        self.with_ref(&reference, |me| Err(Ex::Error(me.structured_message(text, msg))))
+        self.with_ref(&reference, |me| Err(Ex::error(me.structured_message(text, msg))))
     }
 
     fn resolve_lval_aux(&mut self, e: Expr, et: Expr, lval: &LVal) -> R<LRes> {
@@ -1478,7 +1481,7 @@ impl<C: Core> Elab<C> {
             }
             (E::MVar(_), _) => {
                 let _ = e;
-                Err(Ex::Postpone).or_else(|_: Ex| err("invalid field notation: type is not known"))
+                Err(Ex::postpone()).or_else(|_: Ex| err("invalid field notation: type is not known"))
             }
             _ => {
                 if self.trace {
@@ -1632,7 +1635,7 @@ impl<C: Core> Elab<C> {
                         if !allow_named || unusable.contains(&x) {
                             let lean = crate::meta::LeanThrow::LValUnusableParameter { user_name: x, allow_named, coerced: pre.is_some() };
                             let msg = crate::meta::Msg::Throw { lean, args: vec![f, pre.unwrap_or(f), d] };
-                            return Err(Ex::Error(self.structured_message("Invalid field notation: unusable parameter".into(), msg)));
+                            return Err(Ex::error(self.structured_message("Invalid field notation: unusable parameter".into(), msg)));
                         }
                         return Ok((0, Some(x)));
                     }
@@ -1657,7 +1660,7 @@ impl<C: Core> Elab<C> {
             let lean = crate::meta::LeanThrow::LValNoParameter { base, coerced: pre.is_some() };
             let msg = crate::meta::Msg::Throw { lean, args: vec![f, pre.unwrap_or(f), e] };
             let text = format!("Invalid field notation: Function does not have a usable parameter of type `{}`", self.m.st().names.display(base));
-            Err(Ex::Error(self.structured_message(text, msg)))
+            Err(Ex::error(self.structured_message(text, msg)))
         })();
         self.m.dec_rec_depth();
         r
@@ -1749,7 +1752,7 @@ impl<C: Core> Elab<C> {
         };
         // `ensureArgType`: under `errToSorry`, a mismatch is logged and the argument is a `sorry`.
         let v = self.with_ref(&reference, |me| match me.ensure_has_type_of(Some(et), v, Some(s.f)) {
-            Err(ex @ Ex::Error(_)) if me.err_to_sorry && !ex.is_runtime() => me.exception_to_sorry(&ex, Some(et)),
+            Err(ex) if ex.is_error() && me.err_to_sorry => me.exception_to_sorry(ex, Some(et)),
             r => r,
         })?;
         self.add_new_arg(s, v);
@@ -1905,7 +1908,7 @@ impl<C: Core> Elab<C> {
             self.try_synth_app_inst_mvars(s)?;
             // Every argument is elaborated here; ordinary type matching can resolve constructor
             // metavariables such as `?m Bool = MetaM Bool` before synthesizing `Pure ?m`.
-            let _ = self.m.is_def_eq(ex, et);
+            crate::meta::catch(self.m.is_def_eq(ex, et), |_| Ok(false))?;
         }
         self.synth_app_inst_mvars(&std::mem::take(&mut s.inst_mvars), s.f)?;
         Ok(e)
@@ -2220,12 +2223,12 @@ impl<C: Core> Elab<C> {
         {
             let msg = crate::meta::Msg::DeprecatedArg { reference: na.reference.clone(), decl, old: na.name, rename: false };
             let text = format!("parameter `{}` has been deprecated", self.m.st_ref().names.display(na.name));
-            return self.with_ref(&na.reference, |me| Err(Ex::Error(me.structured_message(text, msg))));
+            return self.with_ref(&na.reference, |me| Err(Ex::error(me.structured_message(text, msg))));
         }
         let function = decl.unwrap_or(Name::ANON);
         let text = format!("Invalid argument name `{}`", self.m.st_ref().names.display(na.name));
         let msg = crate::meta::Msg::InvalidNamedArg { reference: na.reference.clone(), name: na.name, function, valid: s.found_named.clone() };
-        self.with_ref(&na.reference, |me| Err(Ex::Error(me.structured_message(text, msg))))
+        self.with_ref(&na.reference, |me| Err(Ex::error(me.structured_message(text, msg))))
     }
 
     fn throw_unknown_app_identifier(&mut self, ident: Name) -> R<Expr> {
@@ -2240,13 +2243,13 @@ impl<C: Core> Elab<C> {
         };
         let auto_bound = hidden_hint.is_none() && self.auto_bound.is_some() && !self.auto_bound_forbidden.contains(&ident);
         if auto_bound && self.auto_bound_name_ok(ident) {
-            return Err(Ex::AutoBound(ident));
+            return Err(Ex::auto_bound(ident));
         }
         let names = &self.m.st_ref().names;
         let text = format!("Unknown identifier `{}`", names.display(names.erase_macro_scopes(ident)));
         let hint = hidden_hint.unwrap_or(ident);
         let message = Msg::Throw { lean: LeanThrow::UnknownIdentifier { ident, hint, auto_bound }, args: Vec::new() };
-        Err(Ex::Error(self.structured_message(text, message)))
+        Err(Ex::error(self.structured_message(text, message)))
     }
 
     /// The function type is still not a forall after synthesis and coercion.

@@ -1,4 +1,5 @@
 //! Core expression queries and immutable cache lookups used by the symbolic simplifier and grind.
+#![forbid(unsafe_code)]
 use super::*;
 use lean_rt::typed::Erased;
 use lean_rt::view::{Array, Bool, IoResult, Prod, StRef};
@@ -22,36 +23,36 @@ type NameTree = TreeImpl<lean::Name, Any>;
 
 lean_rt::prim! {
     /// `NameMap.find?`.
-    fn name_map_find[C: Core](_rt: H<C>, _a: Erased, tree: Ref<NameTree>, key: Ref<lean::Name>) -> Obj<Opt<Any>> {
+    fn name_map_find[C: Core](_rt: H<C>) for lean_rt::overrides::NameMapFind => (_a, tree, key) -> Obj<Opt<Any>> {
         Ok(name_tree_value(tree, key).map_or_else(Obj::none, |v| Obj::some(v.to_owned())))
     }
 }
 lean_rt::prim! {
     /// `NameMap.find?`'s tree lookup.
-    fn name_tree_find[C: Core](_rt: H<C>, tree: Ref<NameTree>, key: Ref<lean::Name>) -> Obj<Opt<Any>> {
+    fn name_tree_find[C: Core](_rt: H<C>) for lean_rt::overrides::DTreeMapImplConstGetAtredArg => (tree, key) -> Obj<Opt<Any>> {
         Ok(name_tree_value(tree, key).map_or_else(Obj::none, |v| Obj::some(v.to_owned())))
     }
 }
 lean_rt::prim! {
     /// `NameMap.contains`.
-    fn name_map_contains[C: Core](_rt: H<C>, _a: Erased, tree: Ref<NameTree>, key: Ref<lean::Name>) -> bool {
+    fn name_map_contains[C: Core](_rt: H<C>) for lean_rt::overrides::NameMapContains => (_a, tree, key) -> bool {
         Ok(name_tree_value(tree, key).is_some())
     }
 }
 lean_rt::prim! {
     /// `NameSet.contains`.
-    fn name_set_contains[C: Core](_rt: H<C>, tree: Ref<NameTree>, key: Ref<lean::Name>) -> bool {
+    fn name_set_contains[C: Core](_rt: H<C>) for lean_rt::overrides::NameSetContains => (tree, key) -> bool {
         Ok(name_tree_value(tree, key).is_some())
     }
 }
 lean_rt::prim! {
     /// `NameMap.contains`'s tree lookup.
-    fn name_tree_contains[C: Core](_rt: H<C>, key: Ref<lean::Name>, tree: Ref<NameTree>) -> bool {
+    fn name_tree_contains[C: Core](_rt: H<C>) for lean_rt::overrides::DTreeMapImplContainsAtredArg => (key, tree) -> bool {
         Ok(name_tree_value(tree, key).is_some())
     }
 }
 lean_rt::prim! {
-    fn level_list_eq[C: Core](rt: H<C>, a: Ref<List<lean::Level>>, b: Ref<List<lean::Level>>) -> bool {
+    fn level_list_eq[C: Core](rt: H<C>) for lean_rt::overrides::ListBeqAtSpec2 => (a, b) -> bool {
         levels_eq(rt, a, b)
     }
 }
@@ -71,7 +72,7 @@ fn children<'a, C: Core>(rt: &mut Rt<H<C>>, v: ExprView<'a>) -> R<smallvec::Smal
 
 lean_rt::prim! {
     /// `FunInfo.collectDeps` returns the sorted indices of free variables occurring in the expression.
-    fn collect_deps[C: Core](rt: H<C>, fvars: Ref<Array<lean::Expr>>, root: Ref<lean::Expr>) -> Obj<Array<Nat>> {
+    fn collect_deps[C: Core](rt: H<C>) for lean_rt::overrides::FunInfoCollectDeps => (fvars, root) -> Obj<Array<Nat>> {
         if !has_fvar(rt, root)? { return Ok(Obj::<Array<Nat>>::array_of(std::iter::empty())); }
         let mut indices = FxHashMap::default();
         for (i, e) in fvars.iter().enumerate() {
@@ -115,7 +116,7 @@ fn contains_fvar_of<C: Core>(rt: &mut Rt<H<C>>, root: E, fvar: Ref<lean::FVarId>
 
 lean_rt::prim! {
     /// `Expr.containsFVar e fvarId`.
-    fn contains_fvar[C: Core](rt: H<C>, e: Ref<lean::Expr>, fvar: Ref<lean::FVarId>) -> bool {
+    fn contains_fvar[C: Core](rt: H<C>) for lean_rt::overrides::ExprContainsFVar => (e, fvar) -> bool {
         contains_fvar_of(rt, e, fvar)
     }
 }
@@ -123,7 +124,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Expr.hasAnyFVar.visit` specialized to `(· == fvarId)`, as `Expr.containsFVar` calls it: the specialization's
     /// parameters are the predicate's free variable, then the term.
-    fn contains_fvar_visit[C: Core](rt: H<C>, fvar: Ref<lean::FVarId>, e: Ref<lean::Expr>) -> bool {
+    fn contains_fvar_visit[C: Core](rt: H<C>) for lean_rt::overrides::ExprExprHasAnyFVarVisitAtSpec0 => (fvar, e) -> bool {
         contains_fvar_of(rt, e, fvar)
     }
 }
@@ -162,7 +163,7 @@ pub(super) fn levels_normalized<C: Core>(rt: &mut Rt<H<C>>, root: E) -> R<bool> 
 }
 
 lean_rt::prim! {
-    fn levels_normalized_in[C: Core](rt: H<C>, root: Ref<lean::Expr>) -> bool {
+    fn levels_normalized_in[C: Core](rt: H<C>) for lean_rt::overrides::SymUtilSymLevelsAlreadyNormalized => (root) -> bool {
         levels_normalized(rt, root)
     }
 }
@@ -193,7 +194,7 @@ pub(in super::super) fn expr_eq<C: Core>(rt: &mut Rt<H<C>>, a: E, b: E, binders:
 
 lean_rt::prim! {
     /// `List.elem` on a grind parent set.
-    fn parent_contains[C: Core](rt: H<C>, e: Ref<lean::Expr>, xs: Ref<List<lean::Expr>>) -> bool {
+    fn parent_contains[C: Core](rt: H<C>) for lean_rt::overrides::ListElemAtSpec0 => (e, xs) -> bool {
         for x in xs.iter() {
             if expr_eq(rt, e, x, false)? { return Ok(true); }
         }
@@ -218,15 +219,14 @@ pub(super) fn alpha_eq_of<C: Core>(rt: &mut Rt<H<C>>, x: E, y: E) -> R<bool> {
         (ExprView::Mdata(a), ExprView::Mdata(b)) => {
             if !a.expr(rt)?.same(b.expr(rt)?) { return Ok(false); }
             let (p, q) = (a.data(rt)?, b.data(rt)?);
-            let f = fns(rt).kvmap_eqv;
-            return rt.call_fn(f, (p, q));
+            return lean_rt::calls::kvmap_eqv(rt, p, q);
         }
         _ => false,
     })
 }
 
 lean_rt::prim! {
-    fn alpha_eq[C: Core](rt: H<C>, x: Ref<lean::Expr>, y: Ref<lean::Expr>) -> bool { alpha_eq_of(rt, x, y) }
+    fn alpha_eq[C: Core](rt: H<C>) for lean_rt::overrides::SymAlphaShareCommonSymAlphaEq => (x, y) -> bool { alpha_eq_of(rt, x, y) }
 }
 
 /// The alpha-sharing table: terms to their shared representatives.
@@ -238,12 +238,12 @@ pub(super) fn alpha_find<'a, C: Core>(rt: &mut Rt<H<C>>, node: Ref<'a, AlphaMap>
 }
 
 lean_rt::prim! {
-    fn alpha_find_key[C: Core](rt: H<C>, node: Ref<AlphaMap>, hash: usize, key: Ref<lean::Expr>, default: Ref<lean::Expr>) -> Obj<lean::Expr> {
+    fn alpha_find_key[C: Core](rt: H<C>) for lean_rt::overrides::PersistentHashMapFindKeyDAuxAtredArg => (node, hash, key, default) -> Obj<lean::Expr> {
         Ok(alpha_find(rt, node, hash as u64, key)?.map_or(default, |(key, _)| key).to_owned())
     }
 }
 lean_rt::prim! {
-    fn alpha_find_entry[C: Core](rt: H<C>, node: Ref<AlphaMap>, hash: usize, key: Ref<lean::Expr>) -> Obj<Opt<Prod<lean::Expr, Any>>> {
+    fn alpha_find_entry[C: Core](rt: H<C>) for lean_rt::overrides::PersistentHashMapFindEntryAuxAtredArg => (node, hash, key) -> Obj<Opt<Prod<lean::Expr, Any>>> {
         Ok(match alpha_find(rt, node, hash as u64, key)? {
             Some((key, value)) => Obj::some(Obj::pair(key.to_owned(), value.to_owned())),
             None => Obj::none(),
@@ -264,7 +264,7 @@ fn core_type_cache<C: Core>(rt: &mut Rt<H<C>>, info: Ref<lean::ConstantVal>, us:
 }
 
 lean_rt::prim! {
-    fn core_type_cache_reduced[C: Core](rt: H<C>, info: Obj<lean::ConstantVal>, us: Obj<List<lean::Level>>, state: Ref<StRef<lean::CoreState>>, w: Erased) -> Obj<IoResult<lean::Expr>> {
+    fn core_type_cache_reduced[C: Core](rt: H<C>) for lean_rt::overrides::CoreInstantiateTypeLevelParamsredArg => (info, us, state, w) -> Obj<IoResult<lean::Expr>> {
         if let Some(r) = core_type_cache(rt, info.borrow(), us.borrow(), state)? { return Ok(r); }
         // Lean's miss path instantiates the type and inserts its result into this Core.State's cache.
         let f = rt.typed_fn(rt.current());
@@ -272,7 +272,7 @@ lean_rt::prim! {
     }
 }
 lean_rt::prim! {
-    fn core_type_cache_full[C: Core](rt: H<C>, info: Obj<lean::ConstantVal>, us: Obj<List<lean::Level>>, ctx: Ref<Any>, state: Ref<StRef<lean::CoreState>>, w: Erased) -> Obj<IoResult<lean::Expr>> {
+    fn core_type_cache_full[C: Core](rt: H<C>) for lean_rt::overrides::CoreInstantiateTypeLevelParams => (info, us, ctx, state, w) -> Obj<IoResult<lean::Expr>> {
         if let Some(r) = core_type_cache(rt, info.borrow(), us.borrow(), state)? { return Ok(r); }
         let f = rt.typed_fn(rt.current());
         rt.call_fn_ir(f, (info, us, ctx, state, w))
@@ -281,7 +281,21 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     /// `AssocList.get?` keyed by terms (`Expr` equality).
-    fn expr_assoc_find[C: Core](rt: H<C>, key: Ref<lean::Expr>, list: Ref<lean::AssocList<lean::Expr, Any>>) -> Obj<Opt<Any>> {
+    fn expr_assoc_find[C: Core](rt: H<C>) for lean_rt::overrides::DHashMapAssocListGetAtredArg => (key, list) -> Obj<Opt<Any>> {
+        let mut list = list;
+        while let AssocListView::Cons(c) = list.view() {
+            if expr_eq(rt, key, c.key(), true)? {
+                return Ok(Obj::some(c.value().to_owned()));
+            }
+            list = c.tail();
+        }
+        Ok(Obj::none())
+    }
+}
+
+lean_rt::prim! {
+    /// `AssocList.get?` keyed by terms (`Expr` equality).
+    fn expr_assoc_find_1[C: Core](rt: H<C>) for lean_rt::overrides::DHashMapAssocListGetAtredArg2 => (key, list) -> Obj<Opt<Any>> {
         let mut list = list;
         while let AssocListView::Cons(c) = list.view() {
             if expr_eq(rt, key, c.key(), true)? {
@@ -295,7 +309,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     /// `Array.binSearchAux` on a module's reducibility entries, by name.
-    fn reducibility_search[C: Core](rt: H<C>, entries: Ref<Array<Prod<lean::Name, lean::ReducibilityStatus>>>, key: Ref<Prod<lean::Name, lean::ReducibilityStatus>>, lo: Obj<Nat>, hi: Obj<Nat>) -> Obj<Opt<Prod<lean::Name, lean::ReducibilityStatus>>> {
+    fn reducibility_search[C: Core](rt: H<C>) for lean_rt::overrides::ArrayBinSearchAuxAtredArg => (entries, key, lo, hi) -> Obj<Opt<Prod<lean::Name, lean::ReducibilityStatus>>> {
         let (Some(l), Some(h)) = (lo.borrow().small(), hi.borrow().small()) else { return rt.fallback_fn((entries, key, lo, hi)) };
         let name = key.fst();
         Ok(entries.bin_search(l, h, |entry| entry.fst().quick_cmp(name)).map_or_else(Obj::none, |entry| Obj::some(entry.to_owned())))
@@ -304,7 +318,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     /// The constant `name` of the environment, through the environment's own lookup.
-    fn grind_const_info[C: Core](rt: H<C>, name: Obj<lean::Name>, mctx: Ref<Any>, ms: Ref<Any>, cctx: Ref<Any>, cs: Ref<StRef<lean::CoreState>>, w: Erased) -> Obj<IoResult<lean::ConstantInfo>> {
+    fn grind_const_info[C: Core](rt: H<C>) for lean_rt::overrides::GetConstInfoAtSpec0 => (name, mctx, ms, cctx, cs, w) -> Obj<IoResult<lean::ConstantInfo>> {
         let env = cs.get(rt).env().to_owned();
         let Some(info) = super::super::env::lookup_constant_info(rt, env.borrow(), name.borrow())? else { return rt.fallback_fn((name, mctx, ms, cctx, cs, w)) };
         Ok(io_ok(info))
@@ -314,7 +328,6 @@ lean_rt::prim! {
 /// `Sym.isUnfoldReducibleTarget`: a constant's status is independent of its universe arguments.
 fn unfold_target<C: Core>(rt: &mut Rt<H<C>>, root: E, state: Ref<StRef<lean::CoreState>>) -> R<bool> {
     let env = state.get(rt).env().to_owned();
-    let (status, projection) = (fns(rt).reducibility_status, fns(rt).projection_info);
     let mut constants = FxHashMap::default();
     let mut seen = FxHashSet::default();
     let mut todo = vec![root];
@@ -327,10 +340,10 @@ fn unfold_target<C: Core>(rt: &mut Rt<H<C>>, root: E, state: Ref<StRef<lean::Cor
             let candidate = match constants.get(&key) {
                 Some(&value) => value,
                 None => {
-                    let mut candidate = rt.call_fn(status, (env.clone(), name.to_owned()))? == 0;
+                    let mut candidate = lean_rt::calls::get_reducibility_status_core(rt, env.clone(), name.to_owned())? == 0;
                     if candidate && is_grind_internal(name) { candidate = false; }
                     if candidate {
-                        candidate = rt.call_fn(projection, (env.clone(), name.to_owned()))?.borrow().get().is_none();
+                        candidate = lean_rt::calls::get_projection_fn_info(rt, env.clone(), name.to_owned())?.borrow().get().is_none();
                     }
                     constants.insert(key, candidate);
                     candidate
@@ -356,13 +369,13 @@ fn is_grind_internal(name: Ref<lean::Name>) -> bool {
 }
 
 lean_rt::prim! {
-    fn unfold_target_full[C: Core](rt: H<C>, e: Ref<lean::Expr>, _ctx: Ref<Any>, state: Ref<StRef<lean::CoreState>>, _w: Erased) -> Obj<IoResult<Bool>> {
-        Ok(io_ok(Obj::<Bool>::bool_of(unfold_target(rt, e, state)?)))
+    fn unfold_target_full[C: Core](rt: H<C>) for lean_rt::overrides::SymIsUnfoldReducibleTarget => (e, _ctx, state, _w) -> Obj<IoResult<Any>> {
+        Ok(io_ok(Obj::<Bool>::bool_of(unfold_target(rt, e, state)?).erase()))
     }
 }
 lean_rt::prim! {
-    fn unfold_target_reduced[C: Core](rt: H<C>, e: Ref<lean::Expr>, state: Ref<StRef<lean::CoreState>>, _w: Erased) -> Obj<IoResult<Bool>> {
-        Ok(io_ok(Obj::<Bool>::bool_of(unfold_target(rt, e, state)?)))
+    fn unfold_target_reduced[C: Core](rt: H<C>) for lean_rt::overrides::SymIsUnfoldReducibleTargetredArg => (e, state, _w) -> Obj<IoResult<Any>> {
+        Ok(io_ok(Obj::<Bool>::bool_of(unfold_target(rt, e, state)?).erase()))
     }
 }
 
@@ -384,51 +397,46 @@ fn fvar_hashmap_find<'a, V>(map: Ref<'a, lean::HashMapRaw<lean::FVarId, V>>, key
 
 lean_rt::prim! {
     /// `Raw₀.Const.getD` on the abstract interpreter's variable assignments.
-    fn fvar_hashmap_get_default[C: Core](_rt: H<C>, map: Ref<lean::HashMapRaw<lean::FVarId, Any>>, key: Ref<lean::FVarId>, default: Ref<Any>) -> Obj {
+    fn fvar_hashmap_get_default[C: Core](_rt: H<C>) for lean_rt::overrides::DHashMapRawConstGetDAtredArg => (map, key, default) -> Obj {
         Ok(fvar_hashmap_find(map, key).unwrap_or(default).to_owned())
     }
 }
 lean_rt::prim! {
-    fn name_quick_lt[C: Core](_rt: H<C>, a: Ref<lean::Name>, b: Ref<lean::Name>) -> bool { Ok(a.quick_cmp(b).is_lt()) }
+    fn name_quick_lt[C: Core](_rt: H<C>) for lean_rt::overrides::NameQuickLt => (a, b) -> bool { Ok(a.quick_cmp(b).is_lt()) }
 }
 lean_rt::prim! {
     /// `Name.quickCmp`, as Lean's `Ordering` (`lt`, `eq`, `gt`).
-    fn name_quick_cmp[C: Core](_rt: H<C>, a: Ref<lean::Name>, b: Ref<lean::Name>) -> u8 {
+    fn name_quick_cmp[C: Core](_rt: H<C>) for lean_rt::overrides::DataNameNameQuickCmpImpl => (a, b) -> u8 {
         Ok(match a.quick_cmp(b) { std::cmp::Ordering::Less => 0, std::cmp::Ordering::Equal => 1, std::cmp::Ordering::Greater => 2 })
     }
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed("Std.DHashMap.Internal.Raw₀.Const.getD._at_.Lean.Compiler.LCNF.UnreachableBranches.findVarValue.spec_0._redArg",
-        fvar_hashmap_get_default::<C>());
-    rt.over_typed("Lean.NameMap.find?", name_map_find::<C>());
-    rt.over_typed("Std.DTreeMap.Internal.Impl.Const.get?._at_.Lean.NameMap.find?.spec_0._redArg", name_tree_find::<C>());
-    rt.over_typed("Lean.NameMap.contains", name_map_contains::<C>());
-    rt.over_typed("Lean.NameSet.contains", name_set_contains::<C>());
-    rt.over_typed("Std.DTreeMap.Internal.Impl.contains._at_.Lean.NameMap.contains.spec_0._redArg", name_tree_contains::<C>());
-    rt.over_typed("Lean.Meta.Sym.isUnfoldReducibleTarget", unfold_target_full::<C>());
-    rt.over_typed("Lean.Meta.Sym.isUnfoldReducibleTarget._redArg", unfold_target_reduced::<C>());
-    rt.over_typed("_private.Lean.Meta.FunInfo.0.Lean.Meta.collectDeps", collect_deps::<C>());
-    rt.over_typed("Lean.Expr.containsFVar", contains_fvar::<C>());
-    rt.over_typed("_private.Lean.Expr.0.Lean.Expr.hasAnyFVar.visit._at_.Lean.Expr.containsFVar.spec_0", contains_fvar_visit::<C>());
-    rt.over_typed("Lean.getConstInfo._at_._private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.classifyResultType.spec_0", grind_const_info::<C>());
-    rt.over_typed("Array.binSearchAux._at_.Lean.getReducibilityStatusCore.spec_1._redArg", reducibility_search::<C>());
-    rt.over_typed("Lean.Name.quickLt", name_quick_lt::<C>());
-    rt.over_typed("_private.Lean.Data.Name.0.Lean.Name.quickCmpImpl", name_quick_cmp::<C>());
-    rt.over_typed("_private.Lean.Meta.Sym.Util.0.Lean.Meta.Sym.levelsAlreadyNormalized", levels_normalized_in::<C>());
-    rt.over_typed("List.beq._at_.Lean.Core.instantiateTypeLevelParams.spec_2", level_list_eq::<C>());
-    rt.over_typed("List.elem._at_.Lean.Meta.Grind.ParentSet.insert.spec_0", parent_contains::<C>());
-    rt.over_typed("_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.alphaEq", alpha_eq::<C>());
-    rt.over_typed("Lean.PersistentHashMap.findKeyDAux._at_._private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.save.spec_0._redArg", alpha_find_key::<C>());
-    rt.over_typed("Lean.PersistentHashMap.findEntryAux._at_.Lean.PersistentHashMap.findEntry?._at_._private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.go.spec_0.spec_0._redArg", alpha_find_entry::<C>());
-    rt.over_typed("Lean.Core.instantiateTypeLevelParams._redArg", core_type_cache_reduced::<C>());
-    rt.over_typed("Lean.Core.instantiateTypeLevelParams", core_type_cache_full::<C>());
-    for name in [
-        "Std.DHashMap.Internal.AssocList.get?._at_.Std.DHashMap.Internal.Raw₀.Const.get?._at_._private.Lean.Meta.Transform.0.Lean.Core.transform.visit._at_.Lean.Core.transform._at_.Lean.Meta.Sym.normalizeLevels.spec_1.spec_1.spec_4.spec_5._redArg",
-        "Std.DHashMap.Internal.AssocList.get?._at_.Std.DHashMap.Internal.Raw₀.Const.get?._at_._private.Lean.Meta.Transform.0.Lean.Meta.transformWithCache.visit._at_.Lean.Meta.transform._at_.Lean.Meta.Sym.unfoldReducible.spec_0.spec_0.spec_4.spec_5._redArg",
-    ] {
-        rt.over_typed(name, expr_assoc_find::<C>());
-    }
+    rt.over_sig(fvar_hashmap_get_default::<C>());
+    rt.over_sig(name_map_find::<C>());
+    rt.over_sig(name_tree_find::<C>());
+    rt.over_sig(name_map_contains::<C>());
+    rt.over_sig(name_set_contains::<C>());
+    rt.over_sig(name_tree_contains::<C>());
+    rt.over_sig(unfold_target_full::<C>());
+    rt.over_sig(unfold_target_reduced::<C>());
+    rt.over_sig(collect_deps::<C>());
+    rt.over_sig(contains_fvar::<C>());
+    rt.over_sig(contains_fvar_visit::<C>());
+    rt.over_sig(grind_const_info::<C>());
+    rt.over_sig(reducibility_search::<C>());
+    rt.over_sig(name_quick_lt::<C>());
+    rt.over_sig(name_quick_cmp::<C>());
+    rt.over_sig(levels_normalized_in::<C>());
+    rt.over_sig(level_list_eq::<C>());
+    rt.over_sig(parent_contains::<C>());
+    rt.over_sig(alpha_eq::<C>());
+    rt.over_sig(alpha_find_key::<C>());
+    rt.over_sig(alpha_find_entry::<C>());
+    rt.over_sig(core_type_cache_reduced::<C>());
+    rt.over_sig(core_type_cache_full::<C>());
+    rt.over_sig(expr_assoc_find::<C>());
+    rt.over_sig(expr_assoc_find_1::<C>());
 }
 
 #[cfg(test)]
@@ -558,7 +566,8 @@ mod tests {
         let caches = Obj::<lean::CoreCache>::new(cache, empty_map());
         let z = || Obj::scalar(0);
         let messages = lean_rt::calls::message_log_empty(rt).expect("Lean's empty message log");
-        rt.new_ref(Obj::<lean::CoreState>::new(env, Obj::small(0), Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::small(1)), Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::small(1), Obj::list_of(std::iter::empty())), z(), caches, messages, z(), Obj::array_of(std::iter::empty())))
+        let info = lean_rt::calls::info_state_default(rt).expect("Lean's default info state");
+        rt.new_ref(Obj::<lean::CoreState>::new(env, Obj::small(0), Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::small(1)), Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::small(1), Obj::list_of(std::iter::empty())), z(), caches, messages, info, Obj::array_of(std::iter::empty())))
     }
 
     #[test]
@@ -703,7 +712,7 @@ mod tests {
                 }
             }
             let assoc = rt.fns.iter().position(|f| {
-                let n = lean_rt::name::name_string(f.name);
+                let n = f.name.to_string();
                 n.starts_with("Std.DHashMap.Internal.AssocList.get?.") && n.contains("normalizeLevels") && n.ends_with("._redArg")
             }).unwrap() as u32;
             let assoc: Fun<(Ref<lean::Expr>, Ref<lean::AssocList<lean::Expr, Any>>), Obj<Opt<Any>>> = rt.typed_fn(assoc);

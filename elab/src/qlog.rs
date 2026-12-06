@@ -722,14 +722,12 @@ impl Meta {
         self.qdepth -= 1;
         let mut q = self.qlog.take().unwrap();
         q.rec.b(T_RESULT);
-        let err = |q: &mut QLog, x: &Ex| match x {
-            Ex::Error(s) => {
+        let err = |q: &mut QLog, x: &Ex| match err_tag(x) {
+            1 => {
                 q.rec.b(1);
-                q.rec.bytes(s.native_text().as_bytes());
+                q.rec.bytes(x.message().expect("an error's message").native_text().as_bytes());
             }
-            Ex::Stuck => q.rec.b(2),
-            Ex::Postpone => q.rec.b(3),
-            Ex::Internal(_) | Ex::UnsupportedSyntax | Ex::AutoBound(_) | Ex::Abort | Ex::AbortTerm | Ex::AbortTactic => unreachable!("raised by the elaborator only"),
+            tag => q.rec.b(tag),
         };
         match a {
             Answer::Bool(r) => match r {
@@ -1680,12 +1678,8 @@ fn defeq_in_logged_state(m: &mut Meta, a: Expr, b: Expr, nmvars: usize) -> bool 
 }
 
 fn err_tag(x: &Ex) -> u8 {
-    match x {
-        Ex::Error(_) => 1,
-        Ex::Stuck => 2,
-        Ex::Postpone => 3,
-        Ex::Internal(_) | Ex::UnsupportedSyntax | Ex::AutoBound(_) | Ex::Abort | Ex::AbortTerm | Ex::AbortTactic => unreachable!("raised by the elaborator only"),
-    }
+    // An error or a runtime limit is 1; the others are raised by the elaborator only.
+    if x.is_stuck() { 2 } else if x.is_postpone() { 3 } else if x.message().is_some() { 1 } else { unreachable!("raised by the elaborator only") }
 }
 
 pub fn print_stats(s: &Stats) {

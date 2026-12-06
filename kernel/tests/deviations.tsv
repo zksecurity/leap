@@ -17,7 +17,6 @@ indexed_one_ctor_proj.ndjson	reject	projection from an indexed family is refused
 level_fuel_const.ndjson	accept	universe levels are normalized without a fuel limit
 level_fuel_sort.ndjson	accept	universe levels are normalized without a fuel limit
 level_fuel_mutual.ndjson	accept	universe levels are normalized without a fuel limit
-restrict_m2_defeq_levels.ndjson	accept	mutual-block members are compared at definitionally equal universe levels
 empty_redefined.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
 corner_andpin_swapped_bad.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
 corner_andpin_type_bad.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
@@ -60,6 +59,9 @@ corner_rec_rule_nfields.ndjson	reject	a recursor record must be the recursor gen
 corner_rec_rules_swapped.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
 genrec_rules_garbage.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
 genrec_rules_garbage_nested.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+mutual_rec_body_redex.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+corner_rec_dom_recursor.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+corner_tshadow_aux_nonfield_bad.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
 corner_rec_call_redex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
 corner_rec_wtype_redex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
 corner_rec_redex_nonindex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely

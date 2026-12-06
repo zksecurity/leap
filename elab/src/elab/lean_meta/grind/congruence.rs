@@ -1,4 +1,5 @@
 //! Hashing and equality for the congruence table, in the E-graph named by its key type.
+#![deny(unsafe_code)]
 use super::*;
 use lean_rt::name::mix_hash;
 use lean_rt::views::NameView;
@@ -55,7 +56,7 @@ fn fun_cc(map: Ref<nodes::NodeMap>, expr: Term) -> bool {
 }
 
 lean_rt::prim! {
-    fn congr_hash[C: Core](rt: H<C>, map: Ref<nodes::NodeMap>, expr: Obj<lean::Expr>) -> u64 {
+    fn congr_hash[C: Core](rt: H<C>) for lean_rt::overrides::TacticGrindTypesGrindCongrHash => (map, expr) -> u64 {
         congr_hash_of(rt, map, expr.borrow())
     }
 }
@@ -85,7 +86,7 @@ fn congr_hash_of<C: Core>(rt: &mut Rt<H<C>>, map: Ref<nodes::NodeMap>, expr: Ter
 }
 
 lean_rt::prim! {
-    fn congr_eq[C: Core](rt: H<C>, map: Ref<nodes::NodeMap>, lhs: Obj<lean::Expr>, rhs: Obj<lean::Expr>) -> bool {
+    fn congr_eq[C: Core](rt: H<C>) for lean_rt::overrides::TacticGrindTypesGrindIsCongruent => (map, lhs, rhs) -> bool {
         congr_eq_of(rt, map, lhs.borrow(), rhs.borrow())
     }
 }
@@ -120,9 +121,10 @@ fn congr_eq_of<C: Core>(rt: &mut Rt<H<C>>, map: Ref<nodes::NodeMap>, lhs: Term, 
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed("_private.Lean.Meta.Tactic.Grind.Types.0.Lean.Meta.Grind.congrHash", congr_hash::<C>());
-    rt.over_typed("_private.Lean.Meta.Tactic.Grind.Types.0.Lean.Meta.Grind.isCongruent", congr_eq::<C>());
+    rt.over_sig(congr_hash::<C>());
+    rt.over_sig(congr_eq::<C>());
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests;

@@ -1,9 +1,11 @@
 //! `Std.Internal.UV.TCP.Socket`: Lean's `runtime/uv/tcp.cpp`. Each operation in progress (a connection, a send, a
 //! receive, an accept, a shutdown) holds a reference to the socket and resolves the promise it returned.
+#![forbid(unsafe_code)]
 use super::addr::{of_sockaddr, to_sockaddr};
-use super::ffi::*;
-use super::{Handle, UvState, alloc_handle, alloc_req, except_error, except_ok, handle_ref, in_callback, new_handle, ok_value, resolve_with_code,
-    set_req_data, take_req_data, uv_error, uv_fail, uv_loop, uv_status};
+use super::ffi::{Req, SockAddr, UV_CONNECT, UV_EAGAIN, UV_ENOBUFS, UV_EOF, UV_SHUTDOWN, UV_WRITE, Writes, buffers, set_buf, uv_buf_t, uv_handle_t,
+    uv_req_t, uv_stream_t};
+use super::{Handle, UvHandle, UvState, except_error, except_ok, handle_ref, in_callback, new_handle, ok_value, resolve_with_code, uv_error, uv_fail,
+    uv_status};
 use crate::containers::ByteArray;
 use crate::interp::{Host, R};
 use crate::obj::*;
@@ -11,7 +13,6 @@ use crate::prims::io::{fail, unit};
 use crate::tasks::{Promise, new_promise, resolve};
 use crate::typed::Erased;
 use crate::view::{Array, Opt};
-use libc::{sockaddr, sockaddr_storage};
 use std::cell::Cell;
 
 pub const K_TCP: usize = 203;
@@ -20,7 +21,7 @@ pub const K_TCP: usize = 203;
 pub(crate) type SocketObj = Obj<Handle<Socket>>;
 
 pub(crate) struct Socket {
-    uv: *mut uv_handle_t,
+    uv: UvHandle,
     /// The promises of the accept, receive and shutdown in progress, if any.
     accept: Cell<Option<Obj<Promise>>>,
     read: Cell<Option<Obj<Promise>>>,
@@ -37,7 +38,7 @@ pub(crate) struct Socket {
 
 impl UvState for Socket {
     const KIND: usize = K_TCP;
-    fn handle(&self) -> *mut uv_handle_t { self.uv }
+    fn handle(&self) -> UvHandle { self.uv }
 }
 
 /// Whether `cell` holds a value.
@@ -50,14 +51,7 @@ fn is_set<T>(cell: &Cell<Option<T>>) -> bool {
 
 /// A new socket object, or the libuv error.
 fn new_socket() -> Result<SocketObj, i32> {
-    let uv = alloc_handle(UV_TCP);
-    // SAFETY: fresh handle memory, initialized on the thread's loop.
-    let r = unsafe { uv_tcp_init(uv_loop(), uv) };
-    if r != 0 {
-        // SAFETY: the handle was not initialized, so its memory is ours to free.
-        unsafe { libc::free(uv) };
-        return Err(r);
-    }
+    let uv = UvHandle::tcp()?;
     Ok(new_handle(Socket { uv, accept: Cell::new(None), read: Cell::new(None), shutdown: Cell::new(None), bytes: Cell::new(None),
         client: Cell::new(None), reading: Cell::new(None), accepting: Cell::new(None), shutdown_requested: Cell::new(false) }))
 }
@@ -85,9 +79,7 @@ struct Pending {
     _socket: SocketObj,
 }
 extern "C" fn on_connect<H: Host>(req: *mut uv_req_t, status: i32) {
-    // SAFETY: `tcp_connect` gave the request its data; the request is freed once.
-    let p: Pending = unsafe { take_req_data(req) };
-    unsafe { libc::free(req) };
+    let p = Req::<Pending>::finish(req);
     in_callback::<H>(|rt| resolve_with_code(rt, p.promise.borrow(), status));
 }
 crate::prim! {
@@ -95,18 +87,10 @@ crate::prim! {
     pub(crate) fn tcp_connect(rt, sock: Ref<Handle<Socket>>, addr: Ref, _w: Erased) -> Obj {
         let s = sock.state();
         let sa = to_sockaddr(addr);
-        let req = alloc_req(UV_CONNECT);
         let promise = new_promise(rt);
-        // SAFETY: a fresh request.
-        unsafe { set_req_data(req, Pending { promise: promise.clone(), _socket: sock.to_owned() }) };
-        // SAFETY: the request, the socket's handle and a socket address libuv reads.
-        let r = unsafe { uv_tcp_connect(req, s.uv, &sa as *const sockaddr_storage as *const sockaddr, on_connect::<H>) };
+        let req = Req::new(UV_CONNECT, Pending { promise: promise.clone(), _socket: sock.to_owned() });
+        let r = req.tcp_connect(s.uv, &sa, on_connect::<H>);
         if r < 0 {
-            // SAFETY: the request's data, which no callback takes, and the request.
-            unsafe {
-                drop(take_req_data::<Pending>(req));
-                libc::free(req);
-            }
             return uv_fail(r);
         }
         ok_value(promise)
@@ -120,22 +104,17 @@ struct Send {
     _socket: SocketObj,
     bufs: Vec<uv_buf_t>,
 }
-extern "C" fn on_send<H: Host>(req: *mut uv_req_t, status: i32) {
-    // SAFETY: `tcp_send` gave the request its data; the request is freed once.
-    let d: Send = unsafe { take_req_data(req) };
-    unsafe { libc::free(req) };
-    in_callback::<H>(|rt| resolve_with_code(rt, d.promise.borrow(), status));
+impl Writes for Send {
+    fn bufs(&self) -> &[uv_buf_t] { &self.bufs }
 }
-/// The buffers of an `Array ByteArray`, valid while it lives.
-pub(crate) fn buffers(data: Ref<'_, Array<ByteArray>>) -> Vec<uv_buf_t> {
-    data.iter().map(|b| {
-        let s = b.as_slice();
-        uv_buf_t { base: s.as_ptr() as *mut _, len: s.len() }
-    }).collect()
+extern "C" fn on_send<H: Host>(req: *mut uv_req_t, status: i32) {
+    let d = Req::<Send>::finish(req);
+    in_callback::<H>(|rt| resolve_with_code(rt, d.promise.borrow(), status));
 }
 crate::prim! {
     /// `Socket.send (socket : @&) (data : Array ByteArray)`: the promise of the write.
-    pub(crate) fn tcp_send(rt, sock: Ref<Handle<Socket>>, data: Obj<Array<ByteArray>>, _w: Erased) -> Obj {
+    pub(crate) fn tcp_send(rt, sock: Ref<Handle<Socket>>, data: Obj<Array<Any>>, _w: Erased) -> Obj {
+        let data = data.downcast_elements::<ByteArray>().map_err(crate::interp::Trap)?;
         let s = sock.state();
         let promise = new_promise(rt);
         if data.borrow().is_empty() {
@@ -143,18 +122,9 @@ crate::prim! {
             return ok_value(promise);
         }
         let bufs = buffers(data.borrow());
-        let (base, n) = (bufs.as_ptr(), bufs.len() as u32);
-        let req = alloc_req(UV_WRITE);
-        // SAFETY: a fresh request; the buffers' memory stays where it is when the vector moves into the request.
-        unsafe { set_req_data(req, Send { promise: promise.clone(), _data: data, _socket: sock.to_owned(), bufs }) };
-        // SAFETY: the request, the socket's handle and the buffers the request owns.
-        let r = unsafe { uv_write(req, s.uv, base, n, on_send::<H>) };
+        let req = Req::new(UV_WRITE, Send { promise: promise.clone(), _data: data, _socket: sock.to_owned(), bufs });
+        let r = req.write(s.uv, on_send::<H>);
         if r < 0 {
-            // SAFETY: the request's data, which no callback takes, and the request.
-            unsafe {
-                drop(take_req_data::<Send>(req));
-                libc::free(req);
-            }
             return uv_fail(r);
         }
         ok_value(promise)
@@ -164,23 +134,19 @@ crate::prim! {
 extern "C" fn alloc_recv(h: *mut uv_handle_t, _suggested: usize, buf: *mut uv_buf_t) {
     let s = handle_ref::<Socket>(h).state();
     let mut bytes = s.bytes.take().expect("a receive's buffer");
-    // SAFETY: libuv's buffer descriptor; the vector's memory stays where it is while the socket holds it.
-    unsafe {
-        (*buf).base = bytes.as_mut_ptr() as *mut _;
-        (*buf).len = bytes.capacity();
-    }
+    // The vector's memory stays where it is while the socket holds it.
+    set_buf(buf, &mut bytes);
     s.bytes.set(Some(bytes));
 }
 extern "C" fn on_recv<H: Host>(stream: *mut uv_stream_t, nread: isize, _buf: *const uv_buf_t) {
-    // SAFETY: the socket's stream, reading.
-    unsafe { uv_read_stop(stream) };
+    UvHandle::of_callback(stream).read_stop();
     let s = handle_ref::<Socket>(stream).state();
     let (promise, bytes, keep) = (s.read.take(), s.bytes.take(), s.reading.take());
     in_callback::<H>(|rt| {
         let v = if nread >= 0 {
             let mut bytes = bytes.expect("a receive's buffer");
-            // SAFETY: libuv filled the first `nread` bytes of the buffer it was given.
-            unsafe { bytes.set_len(nread as usize) };
+            // libuv filled the first `nread` bytes of the buffer it was given.
+            bytes.truncate(nread as usize);
             except_ok(Obj::<Opt<ByteArray>>::some(Obj::of_slice(&bytes)).erase())
         } else if nread as i32 == UV_EOF {
             except_ok(Obj::<Opt<ByteArray>>::none().erase())
@@ -203,11 +169,11 @@ crate::prim! {
             return already();
         }
         let promise = new_promise(rt);
-        s.bytes.set(Some(Vec::with_capacity(size as usize)));
+        s.bytes.set(Some(vec![0; size as usize]));
         s.read.set(Some(promise.clone()));
         s.reading.set(Some(sock.to_owned()));
-        // SAFETY: the socket's stream, with callbacks that find their buffer and promise in the socket.
-        let r = unsafe { uv_read_start(s.uv, alloc_recv, on_recv::<H>) };
+        // The callbacks find their buffer and promise in the socket.
+        let r = s.uv.read_start(alloc_recv, on_recv::<H>);
         if r < 0 {
             drop((s.bytes.take(), s.read.take(), s.reading.take()));
             return uv_fail(r);
@@ -217,15 +183,10 @@ crate::prim! {
 }
 
 extern "C" fn alloc_none(_h: *mut uv_handle_t, _suggested: usize, buf: *mut uv_buf_t) {
-    // SAFETY: libuv's buffer descriptor.
-    unsafe {
-        (*buf).base = std::ptr::null_mut();
-        (*buf).len = 0;
-    }
+    set_buf(buf, &mut []);
 }
 extern "C" fn on_readable<H: Host>(stream: *mut uv_stream_t, nread: isize, _buf: *const uv_buf_t) {
-    // SAFETY: the socket's stream, reading.
-    unsafe { uv_read_stop(stream) };
+    UvHandle::of_callback(stream).read_stop();
     let s = handle_ref::<Socket>(stream).state();
     let (promise, keep) = (s.read.take(), s.reading.take());
     in_callback::<H>(|rt| {
@@ -245,8 +206,7 @@ crate::prim! {
         let promise = new_promise(rt);
         s.read.set(Some(promise.clone()));
         s.reading.set(Some(sock.to_owned()));
-        // SAFETY: the socket's stream, with callbacks that read nothing.
-        let r = unsafe { uv_read_start(s.uv, alloc_none, on_readable::<H>) };
+        let r = s.uv.read_start(alloc_none, on_readable::<H>);
         if r < 0 {
             drop((s.read.take(), s.reading.take()));
             return uv_fail(r);
@@ -261,17 +221,14 @@ crate::prim! {
         if !is_set(&s.read) {
             return unit();
         }
-        // SAFETY: the socket's stream, reading.
-        unsafe { uv_read_stop(s.uv) };
+        s.uv.read_stop();
         drop((s.read.take(), s.bytes.take(), s.reading.take()));
         unit()
     }
 }
 crate::prim! {
     pub(crate) fn tcp_bind(rt, sock: Ref<Handle<Socket>>, addr: Ref, _w: Erased) -> Obj {
-        let sa = to_sockaddr(addr);
-        // SAFETY: the socket's handle and a socket address libuv reads.
-        uv_status(unsafe { uv_tcp_bind(sock.state().uv, &sa as *const _ as *const sockaddr, 0) })
+        uv_status(sock.state().uv.tcp_bind(&to_sockaddr(addr)))
     }
 }
 
@@ -283,8 +240,7 @@ extern "C" fn on_connection<H: Host>(stream: *mut uv_stream_t, status: i32) {
         if status < 0 {
             return resolve_with_code(rt, promise.borrow(), status);
         }
-        // SAFETY: the listening socket's handle and the fresh one accepting its connection.
-        let r = unsafe { uv_accept(s.uv, client.borrow().state().uv) };
+        let r = s.uv.accept(client.borrow().state().uv);
         if r < 0 {
             return resolve_with_code(rt, promise.borrow(), r);
         }
@@ -295,15 +251,14 @@ extern "C" fn on_connection<H: Host>(stream: *mut uv_stream_t, status: i32) {
 crate::prim! {
     /// `Socket.listen (socket : @&) (backlog : Int32)`.
     pub(crate) fn tcp_listen(rt, sock: Ref<Handle<Socket>>, backlog: u32, _w: Erased) -> Obj {
-        // SAFETY: the socket's handle, with a callback that finds its accept in the socket.
-        uv_status(unsafe { uv_listen(sock.state().uv, backlog as i32, on_connection::<H>) })
+        // The callback finds its accept in the socket.
+        uv_status(sock.state().uv.listen(backlog as i32, on_connection::<H>))
     }
 }
 /// A new socket with a connection accepted from `s`: `Ok(Some)`, `Ok(None)` when none waits, or the libuv error.
 fn accept_now(s: &Socket) -> Result<Option<SocketObj>, i32> {
     let client = new_socket()?;
-    // SAFETY: the listening socket's handle and the fresh one accepting its connection.
-    let r = unsafe { uv_accept(s.uv, client.borrow().state().uv) };
+    let r = s.uv.accept(client.borrow().state().uv);
     if r >= 0 {
         return Ok(Some(client));
     }
@@ -324,8 +279,7 @@ crate::prim! {
                 return ok_value(promise);
             }
         };
-        // SAFETY: the listening socket's handle and the fresh one accepting its connection.
-        let r = unsafe { uv_accept(s.uv, client.borrow().state().uv) };
+        let r = s.uv.accept(client.borrow().state().uv);
         if r >= 0 {
             resolve(rt, promise.borrow(), except_ok(client.erase()))?;
         } else if r != UV_EAGAIN {
@@ -367,9 +321,7 @@ crate::prim! {
 }
 
 extern "C" fn on_shutdown<H: Host>(req: *mut uv_req_t, status: i32) {
-    // SAFETY: `tcp_shutdown` gave the request its socket; the request is freed once.
-    let sock: SocketObj = unsafe { take_req_data(req) };
-    unsafe { libc::free(req) };
+    let sock = Req::<SocketObj>::finish(req);
     let promise = sock.borrow().state().shutdown.take().expect("a shutdown's promise");
     in_callback::<H>(|rt| resolve_with_code(rt, promise.borrow(), status));
 }
@@ -380,19 +332,10 @@ crate::prim! {
         if s.shutdown_requested.get() {
             return fail(other_error(libc::EALREADY, "shutdown already requested").into_raw());
         }
-        let req = alloc_req(UV_SHUTDOWN);
-        // SAFETY: a fresh request.
-        unsafe { set_req_data(req, sock.to_owned()) };
         let promise = new_promise(rt);
         s.shutdown.set(Some(promise.clone()));
-        // SAFETY: the request and the socket's handle.
-        let r = unsafe { uv_shutdown(req, s.uv, on_shutdown::<H>) };
+        let r = Req::new(UV_SHUTDOWN, sock.to_owned()).shutdown(s.uv, on_shutdown::<H>);
         if r < 0 {
-            // SAFETY: the request's data, which no callback takes, and the request.
-            unsafe {
-                drop(take_req_data::<SocketObj>(req));
-                libc::free(req);
-            }
             drop(s.shutdown.take());
             return uv_fail(r);
         }
@@ -400,36 +343,31 @@ crate::prim! {
         ok_value(promise)
     }
 }
-/// The address libuv's `name` query gives for handle `h`.
-pub(crate) fn name_of(h: *mut uv_handle_t, name: unsafe extern "C" fn(*const uv_handle_t, *mut sockaddr, *mut i32) -> i32) -> R<Obj> {
-    // SAFETY: an all-zero `sockaddr_storage` is valid.
-    let mut sa: sockaddr_storage = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of::<sockaddr_storage>() as i32;
-    // SAFETY: a live handle and storage large enough for any socket address.
-    let r = unsafe { name(h, &mut sa as *mut _ as *mut sockaddr, &mut len) };
-    // SAFETY: libuv wrote a socket address of the family it names.
-    if r < 0 { uv_fail(r) } else { ok_value(unsafe { of_sockaddr(&sa as *const _ as *const sockaddr) }) }
+/// The `SocketAddress` of a name query's answer, or its error.
+pub(crate) fn name_of(name: Result<SockAddr, i32>) -> R<Obj> {
+    match name {
+        Ok(a) => ok_value(of_sockaddr(&a)),
+        Err(r) => uv_fail(r),
+    }
 }
 crate::prim! {
     pub(crate) fn tcp_getpeername(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
-        name_of(sock.state().uv, uv_tcp_getpeername)
+        name_of(sock.state().uv.tcp_peername())
     }
 }
 crate::prim! {
     pub(crate) fn tcp_getsockname(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
-        name_of(sock.state().uv, uv_tcp_getsockname)
+        name_of(sock.state().uv.tcp_sockname())
     }
 }
 crate::prim! {
     pub(crate) fn tcp_nodelay(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
-        // SAFETY: the socket's handle.
-        uv_status(unsafe { uv_tcp_nodelay(sock.state().uv, 1) })
+        uv_status(sock.state().uv.tcp_nodelay(true))
     }
 }
 crate::prim! {
     /// `Socket.keepAlive (socket : @&) (enable : Int8) (delay : UInt32)`.
     pub(crate) fn tcp_keepalive(rt, sock: Ref<Handle<Socket>>, enable: u8, delay: u32, _w: Erased) -> Obj {
-        // SAFETY: the socket's handle.
-        uv_status(unsafe { uv_tcp_keepalive(sock.state().uv, enable as i8 as i32, delay) })
+        uv_status(sock.state().uv.tcp_keepalive(enable as i8 as i32, delay))
     }
 }

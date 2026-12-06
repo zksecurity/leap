@@ -403,7 +403,39 @@ pub struct SimpCtx {
     pub stats: super::simp_stats::SimpStats,
 }
 
+/// What a run's `Simp.State` caches: its `cache` (with the keys of its terms), `dsimpCache` and `congrCache`.
+#[derive(Default)]
+pub(crate) struct SimpCaches {
+    cache: SimpCache,
+    dsimp_cache: FxHashMap<Expr, Expr>,
+    congr_cache: FxHashMap<Expr, Option<std::rc::Rc<SimpCongrTheorem>>>,
+    alpha_keys: crate::meta::termcache::ShapeKeys<true>,
+}
+
+/// An empty context, which stands in for a run's while the run hands it over (a Lean callback's run).
+impl Default for SimpCtx {
+    fn default() -> SimpCtx {
+        SimpCtx::new(Vec::new(), SimpCfg::default())
+    }
+}
+
 impl SimpCtx {
+    /// The run's caches, which it leaves empty.
+    pub(crate) fn take_caches(&mut self) -> SimpCaches {
+        SimpCaches {
+            cache: std::mem::take(&mut self.cache),
+            dsimp_cache: std::mem::take(&mut self.dsimp_cache),
+            congr_cache: std::mem::take(&mut self.congr_cache),
+            alpha_keys: std::mem::take(&mut self.alpha_keys),
+        }
+    }
+    /// Run with the caches `c` (an earlier run's, of the state it continues).
+    pub(crate) fn set_caches(&mut self, c: SimpCaches) {
+        self.cache = c.cache;
+        self.dsimp_cache = c.dsimp_cache;
+        self.congr_cache = c.congr_cache;
+        self.alpha_keys = c.alpha_keys;
+    }
     /// Lean's `withPreservedCache`: `f` sees the cache, and what it adds leaves when it returns.
     fn with_preserved_cache<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let (map2, stage1) = (self.cache.map2.clone(), self.cache.stage1);
@@ -713,23 +745,29 @@ impl<C: Core> Elab<C> {
         }
         // `withCatchingRuntimeEx`: a failure reports the diagnostics; a runtime one is nested in a `simp` error.
         match result {
-            Err(ex) if ctx.cfg.catch_runtime && !crate::stack::exceeded() => {
-                self.report_simp_diag(&ctx.stats.diag)?;
-                match &ex {
-                    Ex::Error(m) if ex.is_runtime() => {
-                        use crate::meta::msg_data::MsgData;
-                        let tag = if self.error_text(m).contains(crate::meta::MAX_REC_DEPTH_MESSAGE) {
-                            "nested.runtime.maxRecDepth"
-                        } else {
-                            "nested.runtime.maxHeartbeats"
-                        };
-                        let tag = self.m.n(tag);
-                        let message = crate::md!["Tactic `simp` failed with a nested error:\n", MsgData::Captured(m.clone())];
-                        self.throw_msg(MsgData::Tagged(tag, Box::new(message)))
-                    }
-                    _ => Err(ex),
+            Err(ex) if ctx.cfg.catch_runtime && !crate::stack::exceeded() => match ex.into_caught() {
+                Ok(caught) => {
+                    self.report_simp_diag(&ctx.stats.diag)?;
+                    Err(caught.raise())
                 }
-            }
+                Err(runtime) => {
+                    use crate::meta::{msg_data::MsgData, RuntimeLimit};
+                    let caught = runtime.catch_runtime().map_err(crate::meta::Runtime::raise)?;
+                    self.report_simp_diag(&ctx.stats.diag)?;
+                    let tag = match caught.kind() {
+                        RuntimeLimit::RecDepth => "nested.runtime.maxRecDepth",
+                        RuntimeLimit::Heartbeats => "nested.runtime.maxHeartbeats",
+                        RuntimeLimit::Interrupt => unreachable!("an interrupt is not caught"),
+                    };
+                    let tag = self.m.n(tag);
+                    let m = caught.message().clone();
+                    let message = crate::md!["Tactic `simp` failed with a nested error:\n", MsgData::Captured(m)];
+                    // `throwNestedTacticEx`: the nested limit's kind tags the message, which keeps the exception a
+                    // runtime one (`Exception.isRuntime` strips nested tags).
+                    let nested = self.msg(MsgData::Tagged(tag, Box::new(message)));
+                    Err(crate::meta::Runtime::limit(caught.kind(), nested).raise())
+                }
+            },
             r => r,
         }
     }
@@ -2055,7 +2093,7 @@ impl<C: Core> Elab<C> {
                         }
                         match m.synth_instance(cls) {
                             Ok(v) => Ok(v),
-                            Err(Ex::Stuck) => Ok(None),
+                            Err(ex) if ex.is_stuck() => Ok(None),
                             Err(e) => Err(e),
                         }
                     })?;
@@ -2691,6 +2729,10 @@ impl<C: Core> Elab<C> {
                     }
                 }
             }
+            // The candidates are the visible theorems (`Meta::uncounted_match`).
+            for _ in &cands {
+                crate::units::unit(crate::units::Path::Discr);
+            }
             // Lean sorts stably by priority after the lookup. Import order changes the order within each leaf.
             cands.sort_by_key(|c| (std::cmp::Reverse(c.priority), c.extra, c.leaf, c.rank));
             for RewriteCandidate { set, index: i, extra: args, .. } in cands {
@@ -3264,7 +3306,7 @@ impl<C: Core> Elab<C> {
         let (on, set) = self.caller_zeta(ctx);
         let found = self.m.with_zeta_delta(on, set, |m| match m.synth_instance(ty) {
             Ok(v) => Ok(v),
-            Err(crate::meta::Ex::Stuck) => Ok(None),
+            Err(ex) if ex.is_stuck() => Ok(None),
             Err(e) => Err(e),
         })?;
         let origin = self.origin_parts(&label.origin);
@@ -3313,7 +3355,8 @@ impl<C: Core> Elab<C> {
         let (on, set) = self.caller_zeta(ctx);
         self.m.with_zeta_delta(on, set, |m| match m.synth_instance(ty) {
             Ok(Some(v)) => m.with_transparency(T::Instances, |m| m.is_def_eq(x, v)),
-            Ok(None) | Err(crate::meta::Ex::Stuck) => Ok(false),
+            Ok(None) => Ok(false),
+            Err(ex) if ex.is_stuck() => Ok(false),
             Err(e) => Err(e),
         })
     }
@@ -3703,6 +3746,7 @@ impl<C: Core> Elab<C> {
         }
         let (a, b) = if reduce { (self.ac_reduce(a)?, self.ac_reduce(b)?) } else { (a, b) };
         // `lpo`'s `checkSystem "Lean.Meta.acLt"`, each step charged the heartbeats Lean's `lpo` step allocates.
+        crate::units::unit(crate::units::Path::Order);
         lean_rt::obj::add_heartbeats(AC_LT_STEP_HEARTBEATS);
         if !self.m.tick() {
             return Err(self.m.limit_error("«Lean.Meta.acLt»"));
@@ -4913,9 +4957,14 @@ impl<C: Core> Elab<C> {
         probe.disch = None;
         let lctx = self.m.lctx();
         let result = run(self, ctx);
-        let forced = match &result {
-            Err(Ex::Error(msg)) => msg.formatted().is_some_and(|m| m.contains("maximum recursion depth")),
-            _ => false,
+        // `withLoopChecking`: `e.isMaxRecDepth || e.toMessageData.hasTag (· = `nested.runtime.maxRecDepth)`.
+        let forced = match result.as_ref().err() {
+            Some(ex) if ex.runtime_kind() == Some(crate::meta::RuntimeLimit::RecDepth) => true,
+            Some(ex) => match ex.error_msg() {
+                Some(msg) => self.message_has_tag(msg, "nested.runtime.maxRecDepth")?,
+                None => false,
+            },
+            None => false,
         };
         if crate::stack::exceeded() || (!forced && (result.is_err() || !self.simp_loop_linter_enabled()?)) {
             return result;
@@ -4957,6 +5006,8 @@ impl<C: Core> Elab<C> {
                 if crate::stack::exceeded() {
                     return Err(ex);
                 }
+                // `tryCatchRuntimeEx`: a runtime limit is the loop's sign too; an interrupt goes on.
+                let ex = ex.catch_runtime()?.report().raise();
                 let used = ctx.stats.used.to_array();
                 self.warn_simp_loop(&thm.origin, &used, forced, &ex)?;
             }
@@ -5005,13 +5056,13 @@ impl<C: Core> Elab<C> {
         let goal = self.m.mdecl(g);
         let (target, lctx) = (goal.ty, goal.lctx);
         match run(self) {
-            Err(ex @ Ex::Error(_)) if !ex.is_runtime() => {
-                let Ex::Error(msg) = ex else { unreachable!() };
+            Err(ex) if ex.is_error() => {
+                let Ok(msg) = ex.into_error() else { unreachable!("an error") };
                 let outer = self.m.lctx();
                 self.m.set_lctx(lctx);
                 let msg = self.with_rewrite_diagnostic(msg, "Leap.withInstancesNote", &[target]);
                 self.m.set_lctx(outer);
-                Err(Ex::Error(msg))
+                Err(Ex::error(msg))
             }
             result => result,
         }
@@ -5758,5 +5809,43 @@ mod rewrite_tests {
         let unreduced = el.m.st.app(lam, alias);
         let r = el.try_theorem(&mut ctx, unreduced, LocalProof::Term(h, Levels(0)), false, false, 0, &label).unwrap();
         assert!(r.is_some_and(|r| el.m.st_ref().expr_eqv(r.expr, term)));
+    }
+}
+
+#[cfg(test)]
+mod order_unit_tests {
+    use super::*;
+    use crate::{env::{Const, Env, Kind, Store}, meta::Meta, units::{Path, by_path}};
+
+    /// G4 of ideas/heartbeats.md for the term order: comparing two terms that differ only at the bottom of a spine
+    /// of `n` applications takes at least a step at each level (Lean's `lpo` takes many more on such spines).
+    #[test]
+    fn term_order_units_grow_with_the_levels_compared() {
+        for n in [3u32, 6] {
+            let mut st = Store::empty();
+            let (nat, f) = (st.names.of("Nat"), st.names.of("f"));
+            let one = st.lv.one();
+            let ty = st.sort(one);
+            let nat_e = st.cnst(nat, &[]);
+            let nat_nat = st.pi(Name::ANON, BI::Default, nat_e, nat_e);
+            let f_ty = st.pi(Name::ANON, BI::Default, nat_e, nat_nat);
+            let decls = vec![
+                Const { name: nat, lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false },
+                Const { name: f, lparams: vec![], ty: f_ty, kind: Kind::Axiom, unsafe_: false },
+            ];
+            let mut el = Elab::new(Meta::new(st, Env::new(decls), Default::default()));
+            el.m.opts.max_heartbeats = 0;
+            let f = el.m.st.cnst(f, &[]);
+            let c = el.m.st.nat_lit(7);
+            let spine = |el: &mut Elab<Meta>, leaf: u64| {
+                let x = el.m.st.nat_lit(leaf);
+                (0..n).fold(x, |e, _| el.m.st.apps(f, &[c, e]))
+            };
+            let (a, b) = (spine(&mut el, 1), spine(&mut el, 2));
+            let before = by_path()[Path::Order as usize];
+            el.ac_lt(a, b).unwrap();
+            let spent = by_path()[Path::Order as usize] - before;
+            assert!(spent >= n as u64, "{n}: {spent}");
+        }
     }
 }

@@ -91,10 +91,7 @@ fn build_once(lib: &std::path::Path, build: impl FnOnce()) {
     std::fs::create_dir_all(lib.parent().expect("the precompiled libraries' directory")).unwrap_or_else(|e| panic!("{}: {e}", lib.display()));
     let path = lib.with_extension("lock");
     let lock = std::fs::File::options().create(true).append(true).open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    // SAFETY: flock on a file this function holds open.
-    if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) } != 0 {
-        panic!("lock {}: {}", path.display(), std::io::Error::last_os_error());
-    }
+    lock.lock().unwrap_or_else(|e| panic!("lock {}: {e}", path.display()));
     if !lean_native::used(lib) {
         build();
         // The library is there for whoever comes next: the lock is not taken again for it.

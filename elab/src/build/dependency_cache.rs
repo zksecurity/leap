@@ -213,14 +213,17 @@ mod tests {
     /// A packed archive unpacks into another cache as the files it was packed from; a cache's own copy stays.
     #[test]
     fn pack_then_unpack() {
+        use crate::artifact::{Header, Origin, Section};
         let root = std::env::temp_dir().join(format!("leap-dependency-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (from, to, out) = (root.join("from"), root.join("to"), root.join("out"));
-        let files = [PathBuf::from("artifacts/a.oleap"), PathBuf::from("index/k")];
-        for (f, text) in files.iter().zip(["artifact", "{\"artifact\":\"a\"}"]) {
-            std::fs::create_dir_all(from.join(f).parent().unwrap()).unwrap();
-            std::fs::write(from.join(f), text).unwrap();
-        }
+        // A store artifact, named by its hash, and an index entry.
+        let header = Header { module: "A".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
+        let hash = crate::artifact::store(&from.join("artifacts"), &header, &[], &[(Section::Constants, b"constants")]).unwrap();
+        let artifact = crate::artifact::path(Path::new("artifacts"), &hash);
+        std::fs::create_dir_all(from.join("index")).unwrap();
+        std::fs::write(from.join("index/k"), "{\"artifact\":\"a\"}").unwrap();
+        let files = [artifact.clone(), PathBuf::from("index/k")];
         let key = [7; 32];
         let archive = pack(&key, &from, &files, &out, 2).unwrap();
         assert!(archive.with_extension("zst.sha256").is_file());
@@ -228,8 +231,20 @@ mod tests {
         std::fs::write(to.join("index/k"), "kept").unwrap();
         let staging = tempdir(&to, "test").unwrap();
         assert_eq!(unpack(&archive, &staging, &to).unwrap(), 2);
-        assert_eq!(std::fs::read_to_string(to.join("artifacts/a.oleap")).unwrap(), "artifact");
+        assert_eq!(std::fs::read(to.join(&artifact)).unwrap(), std::fs::read(from.join(&artifact)).unwrap());
         assert_eq!(std::fs::read_to_string(to.join("index/k")).unwrap(), "kept");
+        // An artifact not named by its hash, or whose bytes are not its hash's, enters no store.
+        for (name, bytes) in [("a.oleap", std::fs::read(from.join(&artifact)).unwrap()), (artifact.file_name().unwrap().to_str().unwrap(), b"other".to_vec())] {
+            let bad = root.join("bad");
+            let _ = std::fs::remove_dir_all(&bad);
+            std::fs::create_dir_all(bad.join("artifacts")).unwrap();
+            std::fs::write(bad.join("artifacts").join(name), bytes).unwrap();
+            let archive = pack(&[8; 32], &bad, &[PathBuf::from("artifacts").join(name)], &out, 2).unwrap();
+            let into = root.join("into");
+            let staging = tempdir(&into, "test").unwrap();
+            assert!(unpack(&archive, &staging, &into).is_err(), "{name}");
+            assert!(!into.join("artifacts").join(name).exists(), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -2,16 +2,6 @@
 use super::*;
 use lean_rt::view::Array;
 
-/// Lean's `max` and `imax` level builders the substitution calls (`updateMax!` and `updateIMax!`).
-pub(super) struct Updates {
-    /// `mkLevelMax'`, for changed children.
-    pub(super) max: Fun<(Obj<lean::Level>, Obj<lean::Level>), Obj<lean::Level>>,
-    /// `simpLevelMax'`, for unchanged ones (with the original level).
-    pub(super) simp_max: Fun<(Ref<'static, lean::Level>, Ref<'static, lean::Level>, Ref<'static, lean::Level>), Obj<lean::Level>>,
-    pub(super) imax: Fun<(Obj<lean::Level>, Obj<lean::Level>), Obj<lean::Level>>,
-    pub(super) simp_imax: Fun<(Obj<lean::Level>, Obj<lean::Level>, Ref<'static, lean::Level>), Obj<lean::Level>>,
-}
-
 pub(in crate::elab::lean_meta) fn instantiate_frozen_level<C: Core>(
     rt: &mut Rt<H<C>>, mctx: Ref<lean::MetavarContext>, u: Ref<lean::Level>,
 ) -> R<Obj<lean::Level>> {
@@ -173,12 +163,11 @@ impl<const CACHE: bool> Subst<'_, CACHE> {
         let a = self.level(rt, old_a)?;
         let b = self.level(rt, old_b)?;
         let unchanged = a.borrow().same(old_a) && b.borrow().same(old_b);
-        let f = &fns(rt).level_updates;
         match (imax, unchanged) {
-            (false, false) => { let f = f.max; rt.call_fn(f, (a, b)) }
-            (false, true) => { let f = f.simp_max; rt.call_fn(f, (a.borrow(), b.borrow(), u)) }
-            (true, false) => { let f = f.imax; rt.call_fn(f, (a, b)) }
-            (true, true) => { let f = f.simp_imax; rt.call_fn(f, (a, b, u)) }
+            (false, false) => lean_rt::calls::mk_level_max(rt, a, b),
+            (false, true) => lean_rt::calls::simp_level_max(rt, a.borrow(), b.borrow(), u),
+            (true, false) => lean_rt::calls::mk_level_imax(rt, a, b),
+            (true, true) => lean_rt::calls::simp_level_imax(rt, a, b, u),
         }
     }
 
@@ -321,50 +310,50 @@ pub(super) fn constant_val(info: Ref<lean::ConstantInfo>) -> Ref<lean::ConstantV
 }
 
 lean_rt::prim! {
-    fn list[C: Core](rt: H<C>, e: Ref<lean::Expr>, ps: Obj<List<lean::Name>>, us: Obj<List<lean::Level>>) -> Obj<lean::Expr> {
+    fn list[C: Core](rt: H<C>) for lean_rt::overrides::ExprInstantiateLevelParams => (e, ps, us) -> Obj<lean::Expr> {
         instantiate_list::<C, true>(rt, e, ps.borrow(), us.borrow())
     }
 }
 lean_rt::prim! {
-    fn list_no_cache[C: Core](rt: H<C>, e: Obj<lean::Expr>, ps: Obj<List<lean::Name>>, us: Obj<List<lean::Level>>) -> Obj<lean::Expr> {
+    fn list_no_cache[C: Core](rt: H<C>) for lean_rt::overrides::ExprInstantiateLevelParamsNoCache => (e, ps, us) -> Obj<lean::Expr> {
         instantiate_list::<C, false>(rt, e.borrow(), ps.borrow(), us.borrow())
     }
 }
 lean_rt::prim! {
-    fn constant_type[C: Core](rt: H<C>, info: Ref<lean::ConstantInfo>, us: Obj<List<lean::Level>>) -> Obj<lean::Expr> {
+    fn constant_type[C: Core](rt: H<C>) for lean_rt::overrides::ConstantInfoInstantiateTypeLevelParams => (info, us) -> Obj<lean::Expr> {
         let value = constant_val(info);
         instantiate_list::<C, true>(rt, value.type_(), value.level_params(), us.borrow())
     }
 }
 lean_rt::prim! {
-    fn list_core[C: Core](rt: H<C>, ps: Obj<List<lean::Name>>, us: Obj<List<lean::Level>>, e: Ref<lean::Expr>) -> Obj<lean::Expr> {
+    fn list_core[C: Core](rt: H<C>) for lean_rt::overrides::InstantiateLevelParamsCoreList => (ps, us, e) -> Obj<lean::Expr> {
         instantiate_list::<C, true>(rt, e, ps.borrow(), us.borrow())
     }
 }
 lean_rt::prim! {
-    fn list_core_no_cache[C: Core](rt: H<C>, ps: Obj<List<lean::Name>>, us: Obj<List<lean::Level>>, e: Obj<lean::Expr>) -> Obj<lean::Expr> {
+    fn list_core_no_cache[C: Core](rt: H<C>) for lean_rt::overrides::InstantiateLevelParamsNoCacheReplace => (ps, us, e) -> Obj<lean::Expr> {
         instantiate_list::<C, false>(rt, e.borrow(), ps.borrow(), us.borrow())
     }
 }
 lean_rt::prim! {
-    fn array[C: Core](rt: H<C>, e: Ref<lean::Expr>, ps: Obj<Array<lean::Name>>, us: Obj<Array<lean::Level>>) -> Obj<lean::Expr> {
+    fn array[C: Core](rt: H<C>) for lean_rt::overrides::ExprInstantiateLevelParamsArray => (e, ps, us) -> Obj<lean::Expr> {
         instantiate_array(rt, e, ps.borrow(), us.borrow())
     }
 }
 lean_rt::prim! {
-    fn array_core[C: Core](rt: H<C>, ps: Obj<Array<lean::Name>>, us: Obj<Array<lean::Level>>, e: Ref<lean::Expr>) -> Obj<lean::Expr> {
+    fn array_core[C: Core](rt: H<C>) for lean_rt::overrides::InstantiateLevelParamsCoreArray => (ps, us, e) -> Obj<lean::Expr> {
         instantiate_array(rt, e, ps.borrow(), us.borrow())
     }
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed("Lean.Expr.instantiateLevelParams", list::<C>());
-    rt.over_typed("Lean.Expr.instantiateLevelParamsNoCache", list_no_cache::<C>());
-    rt.over_typed("Lean.Expr.replaceNoCache._at_.Lean.Expr.instantiateLevelParamsNoCache.spec_0", list_core_no_cache::<C>());
-    rt.over_typed("Lean.ConstantInfo.instantiateTypeLevelParams", constant_type::<C>());
-    rt.over_typed("Lean.Expr.instantiateLevelParamsArray", array::<C>());
-    rt.over_typed("Lean.Expr.instantiateLevelParamsCore._at_.Lean.Expr.instantiateLevelParams.spec_0", list_core::<C>());
-    rt.over_typed("Lean.Expr.instantiateLevelParamsCore._at_.Lean.Expr.instantiateLevelParamsArray.spec_0", array_core::<C>());
+    rt.over_sig(list::<C>());
+    rt.over_sig(list_no_cache::<C>());
+    rt.over_sig(list_core_no_cache::<C>());
+    rt.over_sig(constant_type::<C>());
+    rt.over_sig(array::<C>());
+    rt.over_sig(list_core::<C>());
+    rt.over_sig(array_core::<C>());
 }
 
 #[cfg(test)]

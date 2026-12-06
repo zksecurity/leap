@@ -199,7 +199,7 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.str {
             let s = stx.arg(0).atom_val().unwrap_or("\"\"").to_string();
-            let s = super::syntax_cmds::decode_str(&s).ok_or_else(|| crate::meta::Ex::Error(format!("invalid string literal {s}").into()))?;
+            let s = super::syntax_cmds::decode_str(&s).ok_or_else(|| crate::meta::Ex::error(format!("invalid string literal {s}")))?;
             let i = self.m.st().ex.strs.intern(s.into());
             return Ok(self.m.st().mk(E::Str(i)));
         }
@@ -268,7 +268,7 @@ impl<C: Core> Elab<C> {
                         me.record_extra_mod_use_from_decl(c, false)?;
                         Ok(me.name_to_expr(c))
                     }
-                    [] => me.with_ref(&id, |me| Err(Ex::Error(me.unknown_constant(n)))),
+                    [] => me.with_ref(&id, |me| Err(Ex::error(me.unknown_constant(n)))),
                     _ => {
                         let text = me.text(&id);
                         let names = &me.m.st_ref().names;
@@ -526,11 +526,11 @@ impl<C: Core> Elab<C> {
         if let Some(r) = self.elab_builtin_term(stx, expected) {
             return r;
         }
-        Err(Ex::UnsupportedSyntax)
+        Err(Ex::unsupported_syntax())
     }
 
     /// The rest of Lean's `elabTermAux` for a term no native elaborator takes (`elab_dispatch`'s
-    /// `Ex::UnsupportedSyntax`): a macro the command's expansion did not reach (syntax Lean code elaborates),
+    /// `Ex::unsupported_syntax()`): a macro the command's expansion did not reach (syntax Lean code elaborates),
     /// expanded (`expandMacroImpl?`, its error propagating) and its expansion elaborated; else Lean's elaborators of
     /// the kind in `elabUsingElabFns`, recovered under `errToSorry` (`elabUsingElabFnsAux`); else its error for a
     /// kind without elaborators, which `errToSorry` does not turn into `sorry`. `saved` is the state to postpone from;
@@ -551,8 +551,8 @@ impl<C: Core> Elab<C> {
         let kind = if stx.is_ident() { self.m.st().names.of("ident") } else { k };
         let r = self.with_term_info_context(super::info_tree::Elaborator::TermKind(kind), stx, expected, |me| {
             match (me.lean_meta_term(stx, expected), saved) {
-                (None, _) => Err(Ex::UnsupportedSyntax),
-                (Some(Err(Ex::Postpone)), Some(s)) if me.may_postpone => {
+                (None, _) => Err(Ex::unsupported_syntax()),
+                (Some(Err(ex)), Some(s)) if ex.is_postpone() && me.may_postpone => {
                     me.restore_elab(s);
                     me.postpone_elab(stx, expected)
                 }
@@ -560,7 +560,7 @@ impl<C: Core> Elab<C> {
             }
         });
         match r {
-            Err(Ex::UnsupportedSyntax) => {
+            Err(ex) if ex.is_unsupported_syntax() => {
                 use crate::meta::msg_data::MsgData;
                 self.throw_msg(crate::md!["elaboration function for `", MsgData::Name(k), "` has not been implemented",
                     MsgData::Nest(2, Box::new(crate::md![MsgData::Line, MsgData::Syntax(stx.clone())]))])
@@ -748,7 +748,12 @@ impl<C: Core> Elab<C> {
         } else {
             stx.args().iter().map(|a| self.cdot_go(a, info, scope, binders)).collect::<R<Vec<_>>>()?
         };
-        Ok(Syntax::with_info(crate::syntax::Node::Node(k, args), stx.1))
+        // Each node it passes through is rebuilt at its own range, synthetic (`.fromRef stx (canonical := true)`).
+        let info = match (stx.head_pos(), stx.tail_end()) {
+            (Some(pos), Some(end)) => crate::syntax::Info::Synth { pos, end, canonical: true },
+            _ => crate::syntax::Info::None,
+        };
+        Ok(Syntax::with_info(crate::syntax::Node::Node(k, args), info))
     }
 
     /// `h ▸ e`: rewrite with the equation `h` (Lean's `elabSubst`).
@@ -814,7 +819,7 @@ impl<C: Core> Elab<C> {
                 let (h, bad_motive) = match self.ensure_has_type(Some(hexp), h0) {
                     Ok(h) => (h, false),
                     // `rhs` in `h`'s own type: `heq` applied to `h` too.
-                    Err(ex @ crate::meta::Ex::Error(_)) => {
+                    Err(ex) if ex.is_error() => {
                         let hty = self.m.infer(h0)?;
                         let hta = self.m.kabstract(hty, rhs, &Occurrences::All)?;
                         if self.m.st().ex.lbr(hta) == 0 {
@@ -1021,7 +1026,8 @@ impl<C: Core> Elab<C> {
         let ty = self.m.instantiate_mvars(ty);
         let inst = match self.m.synth_instance(ty) {
             Ok(Some(i)) => i,
-            Ok(None) | Err(Ex::Stuck) => return self.throw_failed_to_synthesize(ty),
+            Ok(None) => return self.throw_failed_to_synthesize(ty),
+            Err(ex) if ex.is_stuck() => return self.throw_failed_to_synthesize(ty),
             Err(e) => return Err(e),
         };
         // The wrapper can expose its body only when the source and target types agree in the exported environment.
@@ -1151,7 +1157,7 @@ impl<C: Core> Elab<C> {
             let wp = me.mk_const_app("Std.Do.WP", &[u, v], &[m, ps]);
             let Some(inst) = me.m.synth_instance(wp)? else {
                 let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::FailedToSynthesize, args: vec![wp] };
-                return Err(Ex::Error(me.structured_message("failed to synthesize an instance".into(), msg)));
+                return Err(Ex::error(me.structured_message("failed to synthesize an instance".into(), msg)));
             };
             Ok((x, m, alpha, u, v, ps, inst))
         })?;
@@ -1301,7 +1307,7 @@ impl<C: Core> Elab<C> {
     // The `binop%` family.
 
     fn resolve_op(&mut self, f: &Syntax) -> R<Expr> {
-        let n = f.ident_name().ok_or(Ex::Error("operator name expected".into()))?;
+        let n = f.ident_name().ok_or(Ex::error("operator name expected"))?;
         // `resolveId?`'s `resolveName`: its `CompletionInfo.id`.
         if self.info.enabled {
             self.push_info_leaf(super::info_tree::Info::IdCompletion { stx: f.clone(), id: n, dangling: false, lctx: self.m.lctx(), expected: None });
@@ -1309,12 +1315,12 @@ impl<C: Core> Elab<C> {
         // `resolveId? f`, else `throwUnknownConstantAt f f.getId`.
         let cands = match self.resolve_name(n, f.pre(), &[]) {
             Ok(cands) => cands,
-            Err(Ex::Error(_)) => Vec::new(),
+            Err(ex) if ex.is_error() => Vec::new(),
             Err(ex) => return Err(ex),
         };
         match cands.into_iter().find(|(_, fs)| fs.is_empty()) {
             Some((e, _)) => Ok(e),
-            None => self.with_ref(f, |me| Err(Ex::Error(me.unknown_constant(n)))),
+            None => self.with_ref(f, |me| Err(Ex::error(me.unknown_constant(n)))),
         }
     }
 
@@ -1394,7 +1400,7 @@ impl<C: Core> Elab<C> {
         self.m.set_lctx(saved);
         match r {
             Ok(r) => Ok(r.is_some()),
-            Err(Ex::Stuck) => Ok(false),
+            Err(ex) if ex.is_stuck() => Ok(false),
             Err(e) => Err(e),
         }
     }

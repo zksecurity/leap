@@ -494,7 +494,11 @@ impl Input {
     /// Journals record changes; the environment and term base are not copied.
     pub fn checkpoint(&mut self) -> Result<Checkpoint> {
         self.flush()?;
-        let owner = next_checkpoint(&CHECKPOINTS).ok_or("checkpoint identities exhausted")?;
+        self.checkpoint_after_flush(next_checkpoint(&CHECKPOINTS))
+    }
+
+    fn checkpoint_after_flush(&mut self, owner: Option<u64>) -> Result<Checkpoint> {
+        let owner = owner.ok_or("checkpoint identities exhausted")?;
         self.t.freeze();
         let names = self.env.begin_transaction()?;
         self.names.begin();
@@ -595,6 +599,14 @@ impl Input {
     pub(super) fn clear_checking_stores(&mut self) {
         self.stores.clear();
         self.checks = Store::default();
+        self.context_reset = true;
+    }
+
+    /// `clear_checking_stores` for a change of partial-axiom mask, which keeps the native verdicts: a mask swaps
+    /// partial definitions, which no check unfolds, for axioms of their types. A job's store of an earlier generation
+    /// gives the job a fresh store with its verdicts (`Store::for_context`).
+    pub(super) fn clear_checking_stores_for_mask(&mut self) {
+        self.checks.reset_keeping_verdicts();
         self.context_reset = true;
     }
 }

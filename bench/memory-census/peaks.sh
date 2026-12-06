@@ -12,6 +12,8 @@ out=$s/memory-census/peaks-$p-$(git -C "$tree" rev-parse --short=9 HEAD).jsonl
 mkdir -p "$(dirname "$out")"; : > "$out"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 export LEAP_LEAN_PATH="$(cat "$s/verif-elab/$p-env/lean-path.txt"):$tree/elab/lean-meta/.lake/build/lib/lean"
+LEAP_TOOLCHAIN=$("$tree/bench/leap-toolchain.sh" "$tree")
+export LEAP_TOOLCHAIN
 ours=(taskset -c 0-7 "$tree/elab/target/measure/leap-elab" build "${checkout[$p]}" "$s/deps/$p" "$s/verif-elab/$p-env/modules" "$s/verif-elab/$p-env/meta" "$s/parse/stock/$p/export.jsonl")
 first=$(awk -v p="$p" '$1 == p {print $2; exit}' "$tree/bench/file-build/guards.txt")
 LEAP_BUILD_LANES=1 "${ours[@]}" "$work/warm" "$first" > /dev/null 2>&1
@@ -31,10 +33,17 @@ mkdir "$work/stock/.lake" && ln -s "${checkout[$p]}/.lake/packages" "$work/stock
 cd "$work/stock" && exec env -u LEAN_PATH -u LEAN_NUM_THREADS LAKE_ARTIFACT_CACHE=false LAKE_RESTORE_ARTIFACTS=false \\
   LAKE_NO_CACHE=true taskset -c 0-7 "$HOME/.elan/bin/lake" --old --no-cache build
 STOCK
-for _ in $(seq "$rounds"); do
+# The two sides swap order each round (ours first in odd rounds, stock first in even ones), so that a drift over the run
+# falls on both alike.
+for r in $(seq "$rounds"); do
   rm -rf "$work/b"
-  measure ours env LEAP_BUILD_LANES=8 "${ours[@]}" "$work/b"
-  measure stock bash "$work/stock.sh"
+  if [ $((r % 2)) = 1 ]; then
+    measure ours env LEAP_BUILD_LANES=8 "${ours[@]}" "$work/b"
+    measure stock bash "$work/stock.sh"
+  else
+    measure stock bash "$work/stock.sh"
+    measure ours env LEAP_BUILD_LANES=8 "${ours[@]}" "$work/b"
+  fi
 done
 python3 - "$out" <<'PY'
 import json, statistics, sys

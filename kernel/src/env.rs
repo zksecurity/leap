@@ -134,7 +134,7 @@ pub(crate) struct SavedDecls {
 }
 
 #[derive(Default)]
-pub struct Environment {
+pub(crate) struct Environment {
     /// The number of installations of a declaration a spelling can resolve to (`synthetic::is_spelling`).
     pub(crate) synthetic_installs: u64,
     decls: Arc<Map<Name, Arc<Decl>>>,
@@ -273,15 +273,15 @@ impl Environment {
         self.decls_ledger.label
     }
     /// The declarations by name.
-    pub fn decls(&self) -> &Map<Name, Arc<Decl>> {
+    pub(crate) fn decls(&self) -> &Map<Name, Arc<Decl>> {
         &self.decls
     }
     /// The display text of each name.
-    pub fn names(&self) -> &crate::arena::Arena<Arc<str>> {
+    pub(crate) fn names(&self) -> &crate::arena::Arena<Arc<str>> {
         &self.names
     }
     /// The name each display text spells.
-    pub fn name_map(&self) -> &Map<Arc<str>, Name> {
+    pub(crate) fn name_map(&self) -> &Map<Arc<str>, Name> {
         &self.name_map
     }
     /// The structural key of each name.
@@ -324,7 +324,7 @@ impl Environment {
     ) -> Self {
         Self { names, name_keys, name_map: Arc::new(name_map), name_intern, decls: Arc::new(decls), ..Self::default() }
     }
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut e = Self::default();
         e.names.push(Arc::from(""));
         e.name_keys.push(NameKey::Root);
@@ -438,7 +438,7 @@ impl Environment {
         self.decls_ledger.release(lease.decls);
         self.names_ledger.release(lease.name_map);
     }
-    pub fn name(&mut self, s: &str) -> Name {
+    pub(crate) fn name(&mut self, s: &str) -> Name {
         if let Some(&n) = self.name_map.get(s) {
             return n;
         }
@@ -457,14 +457,14 @@ impl Environment {
         }
         n
     }
-    pub fn str_name(&mut self, pre: Name, part: &str) -> Name {
+    pub(crate) fn str_name(&mut self, pre: Name, part: &str) -> Name {
         self.intern_name(NameKey::Str(pre, part.into()))
     }
-    pub fn num_name(&mut self, pre: Name, num: BigUint) -> Name {
+    pub(crate) fn num_name(&mut self, pre: Name, num: BigUint) -> Name {
         self.intern_name(NameKey::Num(pre, num))
     }
     /// The structural form of `n`: its prefix and last component.
-    pub fn name_key(&self, n: Name) -> &NameKey {
+    pub(crate) fn name_key(&self, n: Name) -> &NameKey {
         &self.name_keys[n as usize]
     }
     fn intern_name(&mut self, key: NameKey) -> Name {
@@ -516,7 +516,7 @@ impl Environment {
         }
         n
     }
-    pub fn replace_prefix(&mut self, n: Name, old: Name, new: Name) -> Option<Name> {
+    pub(crate) fn replace_prefix(&mut self, n: Name, old: Name, new: Name) -> Option<Name> {
         if n == old {
             return Some(new);
         }
@@ -533,7 +533,7 @@ impl Environment {
         }
     }
     /// Lean's `Name.appendAfter` extends the base of a macro-scoped name.
-    pub fn append_after(&mut self, n: Name, suffix: &str) -> Name {
+    pub(crate) fn append_after(&mut self, n: Name, suffix: &str) -> Name {
         let mut tail = n;
         while let NameKey::Num(pre, _) = self.name_key(tail) {
             tail = *pre;
@@ -607,7 +607,7 @@ impl Environment {
     pub(crate) fn taken(&self, n: Name) -> bool {
         self.decls.contains_key(&n) || self.recursor_family(n).is_some()
     }
-    pub fn has_root(&self, mut n: Name, root: &str) -> bool {
+    pub(crate) fn has_root(&self, mut n: Name, root: &str) -> bool {
         loop {
             match &self.name_keys[n as usize] {
                 NameKey::Str(0, s) => return s.as_ref() == root,
@@ -616,7 +616,8 @@ impl Environment {
             }
         }
     }
-    pub fn same_name(&self, n: Name, other: &Self, m: Name) -> bool {
+    #[cfg(test)]
+    pub(crate) fn same_name(&self, n: Name, other: &Self, m: Name) -> bool {
         match (&self.name_keys[n as usize], &other.name_keys[m as usize]) {
             (NameKey::Root, NameKey::Root) => true,
             (NameKey::Str(p, a), NameKey::Str(q, b)) => a == b && self.same_name(*p, other, *q),
@@ -625,7 +626,7 @@ impl Environment {
         }
     }
     #[inline(always)]
-    pub fn get(&self, n: Name) -> crate::check::Result<&Decl> {
+    pub(crate) fn get(&self, n: Name) -> crate::check::Result<&Decl> {
         if let Some(dense) = self.checking_cache().and_then(|c| c.dense_decls.as_deref()) {
             return dense
                 .get(n as usize)
@@ -651,7 +652,7 @@ impl Environment {
         };
         crate::error::Error::structured(crate::error::KernelException::UnknownConstant { name: n }, message)
     }
-    pub fn insert(&mut self, d: Decl) -> crate::check::Result<()> {
+    pub(crate) fn insert(&mut self, d: Decl) -> crate::check::Result<()> {
         self.insert_arc(Arc::new(d))
     }
     pub(crate) fn insert_arc(&mut self, d: Arc<Decl>) -> crate::check::Result<()> {
@@ -716,6 +717,8 @@ impl Environment {
     pub(crate) fn restore_decls(&mut self, saved: SavedDecls) {
         let SavedDecls { map, label } = saved;
         self.checking_cache = None;
+        // The restored map may lack a declaration a spelling resolved to: the spellings resolve anew.
+        self.synthetic_installs += 1;
         self.decls = map;
         self.decls_ledger.label = label;
         self.decls_ledger.release(label);
@@ -729,7 +732,7 @@ impl Environment {
 }
 
 /// Append the canonical decimal digits of a 64-bit unsigned integer.
-pub fn push_decimal(text: &mut String, n: u64) {
+pub(crate) fn push_decimal(text: &mut String, n: u64) {
     if n >= 10 {
         push_decimal(text, n / 10);
     }

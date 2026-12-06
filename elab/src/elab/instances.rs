@@ -238,6 +238,10 @@ impl<C: Core> Elab<C> {
     /// (`mkUnusedBaseName`). The elaboration leaves nothing behind (`set savedState`), auxiliary declarations
     /// included.
     fn mk_instance_name(&mut self, binders: &[Syntax], ty: &Syntax, exporting: bool) -> R<Name> {
+        self.with_scopes_restored(|me| me.mk_instance_name_saved(binders, ty, exporting))
+    }
+
+    fn mk_instance_name_saved(&mut self, binders: &[Syntax], ty: &Syntax, exporting: bool) -> R<Name> {
         // `runTermElabM`: a fresh elaboration, nothing of the command before it cached (its own names were hidden).
         self.reset();
         self.scope.sync(&mut self.m);
@@ -551,7 +555,7 @@ impl<C: Core> Elab<C> {
         let prio = if attr.arg(1).nargs() > 0 { self.priority(&attr.arg(1).arg(0))? } else { 1000 };
         AttrKind::of(&inst.arg(0)).require_global("default_instance")?;
         let name = self.m.st_ref().names.display(decl);
-        let Some(ty) = self.m.find(decl).map(|c| c.ty) else { return Err(crate::meta::Ex::Error(self.unknown_constant(decl))); };
+        let Some(ty) = self.m.find(decl).map(|c| c.ty) else { return Err(crate::meta::Ex::error(self.unknown_constant(decl))); };
         let saved = self.m.lctx();
         let (_, target) = self.m.forall_telescope_reducing(ty)?;
         let class = self.m.st_ref().head_const(target);
@@ -586,7 +590,7 @@ impl<C: Core> Elab<C> {
 
     /// The record of `decl` as a global instance of priority `prio`.
     pub(super) fn instance_record(&mut self, decl: Name, prio: u32) -> R<crate::record::Record> {
-        let Some(ty) = self.m.find(decl).map(|c| c.ty) else { return Err(crate::meta::Ex::Error(self.unknown_constant(decl))); };
+        let Some(ty) = self.m.find(decl).map(|c| c.ty) else { return Err(crate::meta::Ex::error(self.unknown_constant(decl))); };
         if !self.has_sorry(ty) {
             self.check_instance_type(decl, ty)?;
         }

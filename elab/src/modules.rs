@@ -1515,25 +1515,7 @@ impl Modules {
         self.public_form(i, view) != Exported::Absent
     }
 
-    /// The axiom a module exports for the `i`-th constant, `c`, when the public environment has it as one: a
-    /// definition whose body is not exposed.
-    pub(crate) fn hidden_body_axiom<'a>(&'a self, view: Option<&ModuleSet>, i: usize, c: &'a Const) -> Option<&'a Const> {
-        match self.public_form(i, view) {
-            Exported::Axiom => self.axioms.get(&(i as u32), c),
-            Exported::AsIs | Exported::Absent => None,
-        }
-    }
-
-    /// The constant in the public environment, merging the views of independently realizing owners.
-    pub(crate) fn as_public<'a>(&'a self, view: Option<&ModuleSet>, i: usize, c: &'a Const) -> Option<&'a Const> {
-        match self.public_form(i, view) {
-            Exported::AsIs => Some(c),
-            Exported::Axiom => self.axioms.get(&(i as u32), c),
-            Exported::Absent => None,
-        }
-    }
-
-    fn public_form(&self, i: usize, view: Option<&ModuleSet>) -> Exported {
+    pub(crate) fn public_form(&self, i: usize, view: Option<&ModuleSet>) -> Exported {
         let public = |m: u32, f: Exported| {
             if m == crate::info::ALWAYS || view.is_some_and(|v| !has(&v.exported, m)) {
                 Exported::Absent
@@ -1577,18 +1559,14 @@ impl Modules {
         };
         Some(if self.is_module[m as usize] { form } else { Exported::AsIs })
     }
-    /// Whether module `m`'s `.olean` part of level `private` holds constant `i`, without decoding the constant.
-    pub fn has_part_constant(&self, m: u32, i: usize, private: bool) -> bool {
-        if private || !self.is_module[m as usize] { return true; }
-        matches!(self.exported_form(m, i), Some(Exported::AsIs | Exported::Axiom))
-    }
-    /// Module `m`'s constant `i`, `c`, as its `.olean` part of level `private` holds it: itself at the private level;
-    /// at an exported one, as the module exports it (its axiom form, or nothing for a private declaration).
-    pub fn part_constant<'a>(&'a self, m: u32, i: usize, c: &'a Const, private: bool) -> Option<&'a Const> {
-        if private || !self.is_module[m as usize] { return Some(c); }
+    /// How module `m`'s `.olean` part of level `private` holds its `i`-th constant: itself at the private level
+    /// (`Some(false)`); at an exported one, as the module exports it (`Some(true)` its axiom form, `None` nothing for a
+    /// private declaration).
+    pub fn part_form(&self, m: u32, i: usize, private: bool) -> Option<bool> {
+        if private || !self.is_module[m as usize] { return Some(false); }
         match self.exported_form(m, i)? {
-            Exported::AsIs => Some(c),
-            Exported::Axiom => Some(self.axioms.get(&(i as u32), c).expect("an axiom export's constant")),
+            Exported::AsIs => Some(false),
+            Exported::Axiom => Some(true),
             Exported::Absent => None,
         }
     }
@@ -1603,34 +1581,38 @@ impl Modules {
         self.seen_with_adopters(v, i, c, seen)
     }
 
-    /// How a declaration seeing `v` sees the `i`-th constant, from its exporting modules' forms alone: whole
-    /// (`Some(true)`), as an axiom (`Some(false)`) or not at all, through its own module or an adopter, as `as_seen`
-    /// resolves it.
-    pub fn seen_form(&self, v: &ModuleSet, i: usize) -> Option<bool> {
+    /// The form [`Modules::as_seen`] gives the `i`-th constant for a declaration seeing `v`, without the constant:
+    /// `Some(false)` itself, `Some(true)` its axiom form, `None` not at all; `is_axiom` says whether the constant is an
+    /// axiom, which `as_seen` reads to decide whether a form it found ends its search.
+    pub fn seen_as(&self, v: &ModuleSet, i: usize, is_axiom: impl Fn() -> bool) -> Option<bool> {
         let through = |m: u32, form: Exported| match v.access(m) {
             0 => None,
-            3 => Some(true),
-            _ if !self.is_module[m as usize] => Some(true),
+            3 => Some(false),
             _ => match form {
-                Exported::AsIs => Some(true),
-                Exported::Axiom => Some(false),
+                Exported::AsIs => Some(false),
+                _ if !self.is_module[m as usize] => Some(false),
+                Exported::Axiom => Some(true),
                 Exported::Absent => None,
             },
         };
         let mut seen = through(self.of_const[i], self.form[i]);
-        if seen == Some(true) {
+        if seen == Some(false) && !is_axiom() {
             return seen;
         }
         for &(a, f) in self.adopted.get(&(i as u32)).into_iter().flatten() {
-            match through(a, f) {
-                Some(true) => return Some(true),
-                Some(false) => seen = Some(false),
-                None => {}
+            if let Some(axiom) = through(a, f) {
+                if !axiom && !is_axiom() {
+                    return Some(false);
+                }
+                seen = Some(axiom);
             }
         }
         seen
     }
-
+    /// The axiom form of the `i`-th constant, `c`, as [`Modules::as_seen`] gives it.
+    pub(crate) fn axiom_form<'a>(&'a self, i: usize, c: &'a Const) -> Option<&'a Const> {
+        self.axioms.get(&(i as u32), c)
+    }
     fn seen_with_adopters<'a>(&'a self, v: &ModuleSet, i: usize, c: &'a Const, mut seen: Option<&'a Const>) -> Option<&'a Const> {
         for &(a, f) in self.adopted.get(&(i as u32)).into_iter().flatten() {
             if let Some(k) = self.seen_through(v, a, || f, i, c) {

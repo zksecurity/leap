@@ -54,7 +54,7 @@
                     *ctor_scalar(entry, 5, 0) = (j % 3) as u8;
                     inc(entry);
                     expected = rt.call(f, &[expected as u64, entry as u64]).unwrap() as O;
-                    actual = (add_instance::<_>().imp)(rt, &[actual as u64, entry as u64]).unwrap() as O;
+                    actual = (add_instance::<_>().typed().imp)(rt, &[actual as u64, entry as u64]).unwrap() as O;
                     objects_same(expected, actual);
                     if j % 53 == 0 { inc(expected); inc(actual); saved.push((expected, actual)); }
                     for &(a, b) in &saved { objects_same(a, b); }
@@ -102,7 +102,7 @@
                     }
                     inc(entry);
                     expected = rt.call(f, &[expected as u64, entry as u64]).unwrap() as O;
-                    actual = (add_entry::<_>().imp)(rt, &[actual as u64, entry as u64]).unwrap() as O;
+                    actual = (add_entry::<_>().typed().imp)(rt, &[actual as u64, entry as u64]).unwrap() as O;
                     objects_same(actual, expected);
                     for &(a, e) in &saved { objects_same(a, e); }
                 }
@@ -201,7 +201,7 @@
                     expected = rt.call_borrowing(f, &args).unwrap() as O;
                     dec(args[0] as O);
                     for o in [ks, name, proc] { inc(o); }
-                    actual = (add_simproc::<_>().imp)(rt, &[actual as u64, ks as u64, name as u64, (j % 2) as u64, proc as u64]).unwrap() as O;
+                    actual = (add_simproc::<_>().typed().imp)(rt, &[actual as u64, ks as u64, name as u64, (j % 2) as u64, proc as u64]).unwrap() as O;
                     objects_same(expected, actual);
                     if j % 53 == 0 { inc(expected); inc(actual); versions.push((expected, actual)); }
                     dec(proc);
@@ -268,7 +268,7 @@
                     a = rt.call(f, &[a as u64, theorem as u64]).unwrap() as O;
                     let entry = alloc_ctor(0, 1, 0);
                     ctor_set(entry, 0, theorem);
-                    b = (add_entry::<_>().imp)(rt, &[b as u64, entry as u64]).unwrap() as O;
+                    b = (add_entry::<_>().typed().imp)(rt, &[b as u64, entry as u64]).unwrap() as O;
                     objects_same(a, b);
                     for field in [2, 4] {
                         let (mut av, mut bv) = (Vec::new(), Vec::new());
@@ -307,12 +307,12 @@
             layer.rt.host.set_test_elab(&mut e);
             let rt = &mut layer.rt;
             for (simproc, instance) in [(false, false), (true, false), (false, true)] {
-                let alter_name = if instance { INSTANCE_ALTER } else if simproc { "Lean.PersistentHashMap.alterAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.Simp.Simprocs.addCore.spec_0.spec_1" } else { ALTER };
-                let insert_name = if instance { INSTANCE_INSERT } else if simproc { "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.insertAux._at_.Lean.Meta.DiscrTree.insertKeyValue._at_.Lean.Meta.Simp.Simprocs.addCore.spec_0.spec_0" } else { INSERT };
-                let insert = rt.fns.iter().position(|f| lean_rt::name::name_string(f.name) == insert_name).unwrap();
+                let alter_name = if instance { <lean_rt::overrides::DiscrTreeAlterInstance as lean_rt::typed::Signature>::NAME } else if simproc { <lean_rt::overrides::DiscrTreeAlterSimproc as lean_rt::typed::Signature>::NAME } else { <lean_rt::overrides::DiscrTreeAlterSimpTheorem as lean_rt::typed::Signature>::NAME };
+                let insert_name = if instance { <lean_rt::overrides::DiscrTreeInsertAuxInstance as lean_rt::typed::Signature>::NAME } else if simproc { <lean_rt::overrides::DiscrTreeInsertAuxSimproc as lean_rt::typed::Signature>::NAME } else { <lean_rt::overrides::DiscrTreeInsertAuxSimpTheorem as lean_rt::typed::Signature>::NAME };
+                let insert = rt.fns.iter().position(|f| f.name.to_string() == insert_name).unwrap();
                 rt.fns[insert].kind = lean_rt::interp::Kind::Ir;
                 rt.fns[insert].host = false;
-                let f = rt.fns.iter().position(|f| lean_rt::name::name_string(f.name) == alter_name).unwrap() as u32;
+                let f = rt.fns.iter().position(|f| f.name.to_string() == alter_name).unwrap() as u32;
                 rt.fns[f as usize].kind = lean_rt::interp::Kind::Ir;
                 rt.fns[f as usize].host = false;
                 let hash = rt.find(mk_name("Lean.Meta.DiscrTree.Key.hash")).unwrap();
@@ -366,7 +366,7 @@
                         inc(k);
                         a = rt.call(f, &[ks as u64, v as u64, a as u64, h, 1, k as u64]).unwrap() as O;
                         inc(k);
-                        let native = if instance { alter_instance::<Native>().imp } else if simproc { alter_simproc::<Native>().imp } else { alter_theorem::<Native>().imp };
+                        let native = if instance { alter_instance::<Native>().typed().imp } else if simproc { alter_simproc::<Native>().typed().imp } else { alter_theorem::<Native>().typed().imp };
                         b = native(rt, &[ks as u64, v as u64, b as u64, h, 1, k as u64]).unwrap() as O;
                         same(a, b);
                         if j % 71 == 0 { inc(a); inc(b); versions.push((a, b)); }

@@ -1,187 +1,193 @@
 //! Lean.Data.Trie's UTF-8 byte traversal and path copying, in Lean's child order.
-use super::{MetaHost, env::State};
+#![forbid(unsafe_code)]
+use super::MetaHost;
 use crate::core::Core;
-use lean_rt::{interp::{Own, R, Rt}, obj::*};
+use lean_rt::containers::ByteArray;
+use lean_rt::interp::{R, Rt};
+use lean_rt::obj::{Any, Obj, Ref};
+use lean_rt::typed::Erased;
+use lean_rt::view::{Opt, Str};
+use lean_rt::views::{DataTrie, DataTrieView as V};
 
 type H<C> = MetaHost<C>;
 
-fn ctor(tag: u8, fields: &[O], scalar: usize) -> O {
-    unsafe {
-        let out = alloc_ctor(tag, fields.len(), scalar);
-        for (i, &field) in fields.iter().enumerate() {
-            inc(field);
-            ctor_set(out, i, field);
-        }
-        out
+type Trie = DataTrie<Any>;
+
+/// The value at node `t`.
+fn value(t: Ref<'_, Trie>) -> Ref<'_, Opt<Any>> {
+    match t.view() {
+        V::Leaf(l) => l.field0(),
+        V::Node1(n) => n.field0(),
+        V::Node(n) => n.field0(),
     }
 }
 
-fn node1(value: O, byte: u8, child: O) -> O {
-    let out = ctor(1, &[value, child], 1);
-    unsafe { *ctor_scalar(out, 2, 0) = byte; }
-    out
-}
-
-unsafe fn position(bytes: O, byte: u8) -> Option<usize> {
-    unsafe { std::slice::from_raw_parts(sarray_data(bytes), array_size(bytes)) }.iter().position(|&b| b == byte)
-}
-
-fn find<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
-    let a0 = a.len() - 2;
-    let (mut tree, key) = (a[a0] as O, unsafe { str_bytes(a[a0 + 1] as O) });
+/// `find?` of `key` in `t`; `None` where a node has fewer children than bytes, which `get!` reports from Lean's code.
+fn find_in(t: Ref<'_, Trie>, key: &[u8]) -> Option<Obj<Opt<Any>>> {
+    let mut t = t;
     for &byte in key {
-        tree = unsafe {
-            match tag(tree) {
-                0 => return Ok(bx(0) as u64),
-                1 if *ctor_scalar(tree, 2, 0) == byte => ctor_get(tree, 1),
-                1 => return Ok(bx(0) as u64),
-                _ => {
-                    let Some(i) = position(ctor_get(tree, 1), byte) else { return Ok(bx(0) as u64); };
-                    let children = ctor_get(tree, 2);
-                    // Public Trie constructors can contain unequal byte/child arrays. Lean's get! reports that.
-                    if i >= array_size(children) { return rt.fallback(a); }
-                    array_get(children, i)
-                }
+        t = match t.view() {
+            V::Leaf(_) => return Some(Obj::none()),
+            V::Node1(n) if n.field1() == byte => n.field2(),
+            V::Node1(_) => return Some(Obj::none()),
+            V::Node(n) => {
+                let Some(i) = n.field1().as_slice().iter().position(|&b| b == byte) else { return Some(Obj::none()) };
+                n.field2().get(i)?
             }
         };
     }
-    let value = unsafe { ctor_get(tree, 0) };
-    inc(value);
-    Ok(value as u64)
+    Some(value(t).to_owned())
 }
 
 /// A missing key's suffix. The callback is called exactly once, on none, as insertEmpty does.
-fn suffix<C: Core>(rt: &mut Rt<H<C>>, key: &[u8], f: O) -> R<State> {
-    inc(f);
-    let value = State(rt.apply(f, &[bx(0)])?);
-    let some = State(ctor(1, &[value.0], 0));
-    let mut tree = State(ctor(0, &[some.0], 0));
-    for &byte in key.iter().rev() { tree = State(node1(bx(0), byte, tree.0)); }
+fn suffix<C: Core>(rt: &mut Rt<H<C>>, key: &[u8], f: Ref<'_>) -> R<Obj<Trie>> {
+    let value: Obj = rt.apply_obj(f.to_owned(), [Obj::<Opt<Any>>::none().erase()])?;
+    let mut tree = Obj::<Trie>::leaf(Obj::some(value));
+    for &byte in key.iter().rev() {
+        tree = Obj::<Trie>::node1(Obj::none(), byte, tree);
+    }
     Ok(tree)
 }
 
-fn replace(tree: O, field: usize, value: O) -> State {
-    unsafe {
-        let out = copy_ctor(tree);
-        dec(ctor_get(out, field));
-        inc(value);
-        ctor_set(out, field, value);
-        State(out)
+/// Node `t` with the child at `index` (its only child for a `node1`) replaced by `child`, or appended at the end.
+fn with_child(t: Ref<'_, Trie>, index: usize, child: Obj<Trie>) -> Obj<Trie> {
+    match t.view() {
+        V::Node1(n) => Obj::<Trie>::node1(n.field0().to_owned(), n.field1(), child),
+        V::Node(n) => {
+            let mut children = n.field2().to_owned();
+            if index < children.borrow().len() { children.replace(index, child); } else { children = children.push(child); }
+            Obj::<Trie>::node(n.field0().to_owned(), n.field1().to_owned(), children)
+        }
+        V::Leaf(_) => unreachable!("a leaf has no children"),
     }
 }
 
-fn child(tree: O, index: usize, value: O) -> State {
-    unsafe {
-        let children = ctor_get(tree, 2);
-        inc(children);
-        let children = State(lean_rt::containers::exclusive_array(children, usize::from(index == array_size(children))));
-        if index < array_size(children.0) { dec(array_get(children.0, index)); }
-        else { set_array_size(children.0, index + 1); }
-        inc(value);
-        *array_data(children.0).add(index) = value;
-        replace(tree, 2, children.0)
-    }
-}
-
-fn upsert<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
-    let a0 = a.len() - 3;
-    let (mut tree, key, f) = (a[a0] as O, unsafe { str_bytes(a[a0 + 1] as O) }, a[a0 + 2] as O);
-    let mut parents = Vec::new();
+/// `upsert` of `key` in `t` with `f`, rebuilding the path to the changed node.
+fn upsert_in<C: Core>(rt: &mut Rt<H<C>>, t: Ref<'_, Trie>, key: &[u8], f: Ref<'_>) -> R<Obj<Trie>> {
+    let mut parents: Vec<(Ref<'_, Trie>, usize)> = Vec::new();
+    let mut tree = t;
     let mut i = 0;
     let mut result = loop {
         if i == key.len() {
-            let value = unsafe { ctor_get(tree, 0) };
-            inc(f); inc(value);
-            let value = State(rt.apply(f, &[value])?);
-            let some = State(ctor(1, &[value.0], 0));
-            break replace(tree, 0, some.0);
+            let old = value(tree).to_owned();
+            let value: Obj = rt.apply_obj(f.to_owned(), [old.erase()])?;
+            let some = Obj::some(value);
+            break match tree.view() {
+                V::Leaf(_) => Obj::<Trie>::leaf(some),
+                V::Node1(n) => Obj::<Trie>::node1(some, n.field1(), n.field2().to_owned()),
+                V::Node(n) => Obj::<Trie>::node(some, n.field1().to_owned(), n.field2().to_owned()),
+            };
         }
-        unsafe {
-            let byte = key[i];
-            match tag(tree) {
-                0 => {
+        let byte = key[i];
+        match tree.view() {
+            V::Leaf(l) => {
+                let tail = suffix(rt, &key[i + 1..], f)?;
+                break Obj::<Trie>::node1(l.field0().to_owned(), byte, tail);
+            }
+            V::Node1(n) => {
+                let old = n.field1();
+                if byte == old {
+                    parents.push((tree, 0));
+                    tree = n.field2();
+                } else {
                     let tail = suffix(rt, &key[i + 1..], f)?;
-                    break State(node1(ctor_get(tree, 0), byte, tail.0));
+                    let bytes = Obj::<ByteArray>::of_slice(&[byte, old]);
+                    let children = Obj::array_of([tail, n.field2().to_owned()].into_iter());
+                    break Obj::<Trie>::node(n.field0().to_owned(), bytes, children);
                 }
-                1 => {
-                    let old = *ctor_scalar(tree, 2, 0);
-                    if byte == old {
-                        parents.push((tree, 0));
-                        tree = ctor_get(tree, 1);
-                    } else {
-                        let tail = suffix(rt, &key[i + 1..], f)?;
-                        let bytes = State(alloc_sarray(1, 2, 2));
-                        *sarray_data(bytes.0) = byte;
-                        *sarray_data(bytes.0).add(1) = old;
-                        let old_child = ctor_get(tree, 1);
-                        inc(tail.0); inc(old_child);
-                        let children = State(lean_rt::prims::array::mk_array(&[tail.0, old_child]));
-                        break State(ctor(2, &[ctor_get(tree, 0), bytes.0, children.0], 0));
-                    }
-                }
-                _ => {
-                    let bytes = ctor_get(tree, 1);
-                    let children = ctor_get(tree, 2);
-                    if let Some(index) = position(bytes, byte) {
-                        // Array.modify leaves an out-of-bounds index unchanged, without calling its callback.
-                        if index >= array_size(children) { break State::retain(tree); }
-                        parents.push((tree, index));
-                        tree = array_get(children, index);
-                    } else {
-                        let tail = suffix(rt, &key[i + 1..], f)?;
-                        let len = array_size(bytes);
-                        let new_bytes = State(alloc_sarray(1, len + 1, len + 1));
-                        std::ptr::copy_nonoverlapping(sarray_data(bytes), sarray_data(new_bytes.0), len);
-                        *sarray_data(new_bytes.0).add(len) = byte;
-                        let result = child(tree, array_size(children), tail.0);
-                        break replace(result.0, 1, new_bytes.0);
-                    }
+            }
+            V::Node(n) => {
+                let (bytes, children) = (n.field1(), n.field2());
+                if let Some(index) = bytes.as_slice().iter().position(|&b| b == byte) {
+                    // Array.modify leaves an out-of-bounds index unchanged, without calling its callback.
+                    let Some(child) = children.get(index) else { break tree.to_owned() };
+                    parents.push((tree, index));
+                    tree = child;
+                } else {
+                    let tail = suffix(rt, &key[i + 1..], f)?;
+                    let mut children = children.to_owned();
+                    children = children.push(tail);
+                    break Obj::<Trie>::node(n.field0().to_owned(), bytes.to_owned().push(byte), children);
                 }
             }
         }
         i += 1;
     };
     for (parent, index) in parents.into_iter().rev() {
-        result = if unsafe { tag(parent) } == 1 { replace(parent, 1, result.0) } else { child(parent, index, result.0) };
+        result = with_child(parent, index, result);
     }
-    let out = result.0;
-    inc(out);
-    Ok(out as u64)
+    Ok(result)
+}
+
+/// A key's bytes.
+fn bytes(k: Ref<'_, Str>) -> &[u8] {
+    k.bytes()
+}
+
+lean_rt::prim! {
+    fn find[C: Core](rt: H<C>) for lean_rt::overrides::TrieFind => (_a, t, k) -> Obj<Opt<Any>> {
+        match find_in(t, bytes(k)) {
+            Some(v) => Ok(v),
+            None => rt.fallback_fn((Erased, t, k)),
+        }
+    }
+}
+
+lean_rt::prim! {
+    fn find_red_arg[C: Core](rt: H<C>) for lean_rt::overrides::TrieFindRedArg => (t, k) -> Obj<Opt<Any>> {
+        match find_in(t, bytes(k)) {
+            Some(v) => Ok(v),
+            None => rt.fallback_fn((t, k)),
+        }
+    }
+}
+
+lean_rt::prim! {
+    fn upsert[C: Core](rt: H<C>) for lean_rt::overrides::TrieUpsert => (_a, t, k, f) -> Obj<Trie> {
+        upsert_in(rt, t.borrow(), bytes(k), f.borrow())
+    }
+}
+
+lean_rt::prim! {
+    fn upsert_red_arg[C: Core](rt: H<C>) for lean_rt::overrides::TrieUpsertRedArg => (t, k, f) -> Obj<Trie> {
+        upsert_in(rt, t.borrow(), bytes(k), f.borrow())
+    }
 }
 
 pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    for name in ["Lean.Data.Trie.find?", "Lean.Data.Trie.find?._redArg"] { rt.over(name, find, Own::Borrow); }
-    for name in ["Lean.Data.Trie.upsert", "Lean.Data.Trie.upsert._redArg"] { rt.over(name, upsert, Own::Borrow); }
+    rt.over_sig(find::<C>());
+    rt.over_sig(find_red_arg::<C>());
+    rt.over_sig(upsert::<C>());
+    rt.over_sig(upsert_red_arg::<C>());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lean_rt::{images::mk_name, interp::Kind, ir::{DeclHead, Param, Ty}};
+    use lean_rt::{images::mk_name, interp::{Kind, Own}, ir::{DeclHead, Param, Ty}};
 
-    unsafe fn same(a: O, b: O) -> bool {
-        unsafe {
-            if tag(a) != tag(b) { return false; }
-            let (av, bv) = (ctor_get(a, 0), ctor_get(b, 0));
-            if is_scalar(av) != is_scalar(bv) { return false; }
-            if is_scalar(av) { if av != bv { return false; } }
-            else if ctor_get(av, 0) != ctor_get(bv, 0) { return false; }
-            match tag(a) {
-                0 => true,
-                1 => *ctor_scalar(a, 2, 0) == *ctor_scalar(b, 2, 0) && same(ctor_get(a, 1), ctor_get(b, 1)),
-                _ => {
-                    let (ab, bb) = (ctor_get(a, 1), ctor_get(b, 1));
-                    if std::slice::from_raw_parts(sarray_data(ab), array_size(ab)) != std::slice::from_raw_parts(sarray_data(bb), array_size(bb)) { return false; }
-                    let (ac, bc) = (ctor_get(a, 2), ctor_get(b, 2));
-                    array_size(ac) == array_size(bc) && (0..array_size(ac)).all(|i| same(array_get(ac, i), array_get(bc, i)))
-                }
-            }
+    /// Whether the tries `a` and `b` have the same shape and the same values.
+    fn same(a: Ref<'_, Trie>, b: Ref<'_, Trie>) -> bool {
+        let values = match (value(a).get(), value(b).get()) {
+            (None, None) => true,
+            (Some(x), Some(y)) => x.same(y),
+            _ => false,
+        };
+        values && match (a.view(), b.view()) {
+            (V::Leaf(_), V::Leaf(_)) => true,
+            (V::Node1(x), V::Node1(y)) => x.field1() == y.field1() && same(x.field2(), y.field2()),
+            (V::Node(x), V::Node(y)) => x.field1().as_slice() == y.field1().as_slice()
+                && x.field2().len() == y.field2().len()
+                && x.field2().iter().zip(y.field2().iter()).all(|(p, q)| same(p, q)),
+            _ => false,
         }
     }
 
-    fn update<C: Core>(_: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
-        let value = a[0] as O;
-        Ok(bx(if is_scalar(value) { 1 } else { (unsafe { unbx(ctor_get(value, 0)) }) + 1 }) as u64)
+    lean_rt::prim! {
+        /// The callback: one more than the value it is given (an `Option Nat`), starting from one.
+        fn update[C: Core](rt: H<C>, value: Ref) -> Obj {
+            Ok(Obj::scalar(if value.is_scalar() { 1 } else { value.field(0).unbox() + 1 }))
+        }
     }
 
     #[test]
@@ -192,31 +198,32 @@ mod tests {
             super::super::set_imports(&["Lean".into()]);
             let mut layer = super::super::Meta::<Native>::load().expect("meta image");
             let rt = &mut layer.rt;
-            let upsert_ir = rt.find(mk_name("Lean.Data.Trie.upsert._redArg")).unwrap();
-            let find_ir = rt.find(mk_name("Lean.Data.Trie.find?._redArg")).unwrap();
+            let upsert_ir = rt.ir_fn::<lean_rt::overrides::TrieUpsertRedArg>().unwrap();
+            let find_ir = rt.ir_fn::<lean_rt::overrides::TrieFindRedArg>().unwrap();
             let callback = rt.fun_id(mk_name("trieTestUpdate"));
             rt.fns[callback as usize].head = Some(DeclHead::new(rt.fns[callback as usize].name,
                 vec![Param { x: 0, borrow: true, ty: Ty::Object }], Ty::Object, None).into());
-            rt.fns[callback as usize].kind = Kind::Prim(update, Own::Borrow);
-            let callback = State(unsafe { alloc_closure(callback as usize, 1, 0) });
-            let mut actual = State(ctor(0, &[bx(0)], 0));
-            let mut expected = State::retain(actual.0);
+            rt.fns[callback as usize].kind = Kind::Prim(update::<Native>().imp, Own::Borrow);
+            let callback = lean_rt::obj::Obj::closure_of(callback, 1, Vec::new());
+            let mut actual = Obj::<Trie>::leaf(Obj::none());
+            let mut expected = actual.clone();
             let mut keys = vec!["".to_owned(), "a".into(), "ab".into(), "abc".into(), "αβ".into(), "\0".into()];
             keys.extend((0..100).map(|i| format!("{}{}{}", char::from(b'a' + (i % 25) as u8), i % 11, ["", "β", "α.x"][i % 3])));
             for pass in 0..3 {
                 for key in keys.iter().rev() {
-                    let key = State(mk_string(key));
-                    inc(expected.0); inc(key.0); inc(callback.0);
-                    expected = State(rt.call_ir(upsert_ir, &[expected.0 as u64, key.0 as u64, callback.0 as u64]).unwrap() as O);
-                    actual = State(upsert(rt, &[actual.0 as u64, key.0 as u64, callback.0 as u64]).unwrap() as O);
-                    assert!(unsafe { same(expected.0, actual.0) }, "pass {pass}");
-                    for query in [unsafe { str_ref(key.0) }, "missing", "α", "", "ab"] {
-                        let query = State(mk_string(query));
-                        inc(expected.0); inc(query.0);
-                        let want = State(rt.call_ir(find_ir, &[expected.0 as u64, query.0 as u64]).unwrap() as O);
-                        let got = State(find(rt, &[actual.0 as u64, query.0 as u64]).unwrap() as O);
-                        assert_eq!(is_scalar(want.0), is_scalar(got.0));
-                        if !is_scalar(want.0) { assert_eq!(unsafe { ctor_get(want.0, 0) }, unsafe { ctor_get(got.0, 0) }); }
+                    let key = Obj::<Str>::string_of(key);
+                    expected = rt.call_ir_sig(upsert_ir, (expected, key.borrow(), callback.clone())).unwrap();
+                    actual = upsert_in(rt, actual.borrow(), key.borrow().bytes(), callback.borrow()).unwrap();
+                    assert!(same(expected.borrow(), actual.borrow()), "pass {pass}");
+                    for query in [key.borrow().as_str(), "missing", "α", "", "ab"] {
+                        let query = Obj::<Str>::string_of(query);
+                        let want = rt.call_ir_sig(find_ir, (expected.borrow(), query.borrow())).unwrap();
+                        let got = find_in(actual.borrow(), query.borrow().bytes()).unwrap();
+                        match (want.borrow().get(), got.borrow().get()) {
+                            (None, None) => {}
+                            (Some(x), Some(y)) => assert!(x.same(y)),
+                            _ => panic!("find? differs for {}", query.borrow().as_str()),
+                        }
                     }
                 }
             }

@@ -943,7 +943,7 @@ impl<C: Core> Elab<C> {
                 Ok(Some(goals))
             }
             Err(ex) if !ex.is_runtime() => {
-                self.log_exception(&ex)?;
+                self.log_exception(ex)?;
                 let messages = self.messages.clone();
                 self.restore_elab(&saved);
                 self.messages = messages;

@@ -28,6 +28,7 @@ tar = "0.4"
 zstd = { version = "0.13", features = ["zstdmt"] }
 lean-rt = { path = "lean-rt" }
 lean-native = { path = "lean-native" }
+leap-sys = { path = "leap-sys" }
 leap-kernel = { path = "../kernel" }
 
 [build-dependencies]

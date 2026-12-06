@@ -585,3 +585,14 @@ fn a_scoped_backward_simp_lemma_erases_the_forward_one_only_where_its_namespace_
         ("CompPoly", include_str!("../fixtures/scoped_simp_backward_consumer.lean")),
     ]);
 }
+
+#[test]
+fn norm_cast_configuration_reaches_its_simp_passes() {
+    check_project(&[("CompPoly", include_str!("../fixtures/norm_cast_config.lean"))]);
+}
+
+/// `cases` on an equation about a variable whose declaration `convert` replaced builds its `HEq` over that one variable.
+#[test]
+fn cases_after_convert_replaces_a_local() {
+    check_project(&[("CompPoly", include_str!("../fixtures/convert_replaced_local_cases.lean"))]);
+}

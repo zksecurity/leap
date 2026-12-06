@@ -645,6 +645,7 @@ impl Meta {
     fn defeq_binding_go(&mut self, a: Expr, b: Expr, base: super::Ctx, fvars: &mut Vec<Expr>, ds2: &mut Vec<Expr>) -> R<bool> {
         match (self.st.get(a), self.st.get(b)) {
             (E::Pi(n, _, d1, b1), E::Pi(_, _, d2, b2)) | (E::Lam(n, _, d1, b1), E::Lam(_, _, d2, b2)) => {
+                crate::units::unit(crate::units::Path::Defeq);
                 let d1 = self.st.instantiate_rev(d1, fvars);
                 let d2 = self.st.instantiate_rev(d2, fvars);
                 // Lean's `mkLocalDecl`: the default binder info, whatever the binder's.
@@ -1261,7 +1262,7 @@ impl Meta {
             if !matches!(self.st.get(t), E::Pi(..)) {
                 t = self.whnf(t)?;
             }
-            let E::Pi(_, _, _, b) = self.st.get(t) else { return Err(Ex::Error("function expected".into())) };
+            let E::Pi(_, _, _, b) = self.st.get(t) else { return Err(Ex::error("function expected")) };
             t = self.st.instantiate1(b, a);
         }
         Ok(t)
@@ -1291,7 +1292,7 @@ impl Meta {
                         None => self.infer(f)?,
                     };
                     let fty = self.whnf(fty)?;
-                    let E::Pi(_, _, d, b) = self.st.get(fty) else { return Err(Ex::Error("function expected".into())) };
+                    let E::Pi(_, _, d, b) = self.st.get(fty) else { return Err(Ex::error("function expected")) };
                     let at = self.infer(a)?;
                     if !self.is_def_eq(d, at)? {
                         // `throwAppTypeMismatch` of the partial application and the argument.
@@ -1301,7 +1302,7 @@ impl Meta {
                         // In the local context it was thrown in, as `throwError`'s `addMessageContext` captures it.
                         let ctx = super::projection::DiagnosticReader::capture(self);
                         let data = crate::elab::lean_meta::StructuredMessage::native(ctx, msg);
-                        return Err(Ex::Error(super::ErrMsg::from("Application type mismatch".to_string()).with_structure(data)));
+                        return Err(Ex::error(super::ErrMsg::from("Application type mismatch".to_string()).with_structure(data)));
                     }
                     // `checkApp` infers each partial application's type, which `instantiateBetaRevRange` beta-reduces
                     // where an argument lands at an application's head.
@@ -1314,13 +1315,13 @@ impl Meta {
                 let n = self.st.lv.list_get(us).len();
                 match self.find(c) {
                     Some(k) if k.lparams.len() == n => Ok(()),
-                    Some(_) => Err(Ex::Error("incorrect number of universe levels".into())),
+                    Some(_) => Err(Ex::error("incorrect number of universe levels")),
                     None => {
                         let text = format!("Unknown constant `{}`", self.st.names.display(c));
                         let msg = super::Msg::Throw { lean: super::LeanThrow::UnknownConstant(c), args: Vec::new() };
                         let ctx = super::projection::DiagnosticReader::capture(self);
                         let data = crate::elab::lean_meta::StructuredMessage::native(ctx, msg);
-                        Err(Ex::Error(super::ErrMsg::from(text).with_structure(data)))
+                        Err(Ex::error(super::ErrMsg::from(text).with_structure(data)))
                     }
                 }
             }
@@ -1331,7 +1332,7 @@ impl Meta {
                 let xt = self.whnf(xt)?;
                 let pt = self.infer(e)?;
                 if self.is_prop(xt)? && !self.is_prop(pt)? {
-                    return Err(Ex::Error("invalid projection".into()));
+                    return Err(Ex::error("invalid projection"));
                 }
                 Ok(())
             }
@@ -1382,7 +1383,7 @@ impl Meta {
             if let Some(value) = value {
                 let vt = self.infer(value)?;
                 if !self.is_def_eq(ty, vt)? {
-                    return Err(Ex::Error("let declaration type mismatch".into()));
+                    return Err(Ex::error("let declaration type mismatch"));
                 }
                 self.check_go(value, &mut seen)?;
             }
@@ -1691,7 +1692,7 @@ impl Meta {
                 LB::False => return Ok(LB::False),
                 LB::Undef => {
                     if self.cfg.stuck_ex {
-                        return Err(Ex::Stuck);
+                        return Err(Ex::stuck());
                     }
                     return Ok(LB::False);
                 }
@@ -1762,6 +1763,7 @@ impl Meta {
     }
 
     fn defeq_go(&mut self, t: Expr, s: Expr) -> R<bool> {
+        crate::units::unit(crate::units::Path::Defeq);
         self.charge(super::DEFEQ_STEP_HEARTBEATS);
         if !self.tick() {
             return Err(self.limit_error("isDefEq"));
@@ -2596,7 +2598,7 @@ impl Meta {
                 return Ok(Some(self.instantiate_mvars(e)));
             }
             if self.cfg.stuck_ex && self.mvars[m as usize].depth < self.depth {
-                return Err(Ex::Stuck);
+                return Err(Ex::stuck());
             }
         }
         Ok(None)
@@ -2635,7 +2637,7 @@ impl Meta {
         let saved = self.save();
         let r = match self.on_failure(t, s) {
             Ok(b) => Some(b),
-            Err(Ex::Stuck) => {
+            Err(ex) if ex.is_stuck() => {
                 self.restore(saved);
                 None
             }
@@ -2648,7 +2650,7 @@ impl Meta {
             return Ok(true);
         }
         if r.is_none() {
-            return Err(Ex::Stuck);
+            return Err(Ex::stuck());
         }
         Ok(false)
     }
@@ -2689,7 +2691,7 @@ mod tests {
         let text = m.st.mk(E::Str(text));
         for literal in [numeral, big, text] {
             let persisted = m.st.persist(literal).unwrap();
-            assert_ne!(literal, persisted);
+            assert_eq!(literal, persisted, "a closed term is made persisted");
             assert!(m.is_def_eq(literal, persisted).unwrap());
         }
         let other = m.st.nat_lit(500);
@@ -2709,7 +2711,7 @@ mod tests {
         let f = m.new_mvar(ty, MKind::SyntheticOpaque);
         let numeral = m.st.nat_lit(499);
         let persisted = m.st.persist(numeral).unwrap();
-        assert_ne!(numeral, persisted);
+        assert_eq!(numeral, persisted, "a closed term is made persisted");
         let bvar = m.st.bvar(0);
         let body = m.st.apps(f, &[numeral, bvar]);
         let eta = m.st.lam(Name::ANON, BI::Default, nat, body);
@@ -2731,7 +2733,7 @@ mod tests {
         let original = m.st.app(f, numeral);
         let persisted = m.st.persist(numeral).unwrap();
         let rhs = m.st.app(f, persisted);
-        assert_ne!(original, rhs);
+        assert_eq!(original, rhs, "a closed argument is made persisted");
         let redex = m.st.lam(Name::ANON, BI::Default, nat, rhs);
         let redex = m.st.app(redex, numeral);
         assert!(m.process_assignment2(original, redex).unwrap());

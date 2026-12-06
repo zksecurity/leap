@@ -726,12 +726,11 @@ fn shared_universe_dag_does_not_require_recursive_validation() {
     input
         .import_module_artifact(&module, &writer.bytes, section_hash(&writer.bytes))
         .unwrap();
-    let InstalledRows::Owned { rows, .. } = &input.views.artifacts[&module.index].rows else {
-        panic!("replay should own its tables");
-    };
-    assert_eq!(rows.levels.len(), levels);
-    assert_eq!(rows.terms.len(), 1);
-    assert!(!input.t.meta[rows.terms[0] as usize].polymorphic);
+    let rows = &input.views.artifacts[&module.index].rows;
+    assert!(rows.is_owned(), "replay should own its tables");
+    assert_eq!(rows.table_len(Table::Levels), levels);
+    assert_eq!(rows.table_len(Table::Terms), 1);
+    assert!(!input.t.meta[rows.get(Table::Terms, 0).unwrap() as usize].polymorphic);
 }
 
 #[test]
@@ -989,16 +988,16 @@ fn mapped_bootstrap_restores_import_bindings_and_aliases() {
     .unwrap();
     let replayed_rows = &replay.views.artifacts[&first.index].rows;
     let mapped_rows = &mapped.views.artifacts[&first.index].rows;
-    assert!(matches!(mapped_rows, InstalledRows::Mapped(_)));
-    let InstalledRows::Owned { rows, .. } = replayed_rows else {
-        panic!("replay should own its tables");
-    };
+    assert!(mapped_rows.is_mapped());
+    assert!(replayed_rows.is_owned(), "replay should own its tables");
     for table in [Table::Names, Table::Levels, Table::Terms, Table::Declarations] {
-        for (index, &id) in rows.table(table).iter().enumerate() {
+        let len = replayed_rows.table_len(table);
+        for index in 0..len {
+            let id = replayed_rows.get(table, index).unwrap();
             let row = Row { slot: 0, index: index as u32 };
             assert_eq!(arena::resolve(row, &Rows::default(), &[mapped_rows], table).unwrap(), id);
         }
-        assert!(mapped_rows.get(table, rows.table(table).len()).is_none());
+        assert!(mapped_rows.get(table, len).is_none());
     }
     assert_eq!(mapped_rows.level(0), replayed_rows.level(0));
     assert_eq!(mapped_rows.address(0), replayed_rows.address(0));
@@ -1030,12 +1029,27 @@ fn mapped_bootstrap_restores_import_bindings_and_aliases() {
     );
     for provenance in [3, u8::MAX] {
         let backing = file.backing(|bytes| {
-            let magic = b"leap-stock-bootstrap";
+            let magic = b"leap-stock-bootstrp2";
             let start = bytes
                 .windows(magic.len())
                 .position(|window| window == magic)
                 .unwrap();
             bytes[start + magic.len() + 32 + 4 + 4 + 32] = provenance;
+        });
+        assert!(load_bootstrap_mapped(backing, &sections, TOOLCHAIN, NonZeroUsize::MIN).is_err());
+    }
+    // Corrupting the mmap'd declaration owner table is rejected on load.
+    {
+        let backing = file.backing(|bytes| {
+            let magic = b"leap-stock-bootstrp2";
+            let start = bytes
+                .windows(magic.len())
+                .position(|window| window == magic)
+                .unwrap();
+            let after_ids = start + magic.len() + 32 + 4 + sections.len() * 37;
+            let aligned = (after_ids + 3) & !3;
+            // Flip the first declaration's ordinal word (right after decl_count u32).
+            bytes[aligned + 4] ^= 1;
         });
         assert!(load_bootstrap_mapped(backing, &sections, TOOLCHAIN, NonZeroUsize::MIN).is_err());
     }
@@ -1214,7 +1228,7 @@ fn mapped_dependency_image_retains_mixed_section_provenance() {
         assert_eq!(installed.hash, section.hash);
         assert_eq!(installed.provenance, provenance);
         assert_eq!(installed.direct, replay.views.artifacts[&module.index].direct);
-        assert!(matches!(&installed.rows, InstalledRows::Mapped(_)));
+        assert!(installed.rows.is_mapped());
     }
 }
 
@@ -1273,7 +1287,7 @@ fn declare_pinned_add(input: &mut Input) {
     use crate::parse::{flag, uint};
 
     let mut doc = crate::json::Document::default();
-    for line in include_str!("../nat_reference/v4.35.0.ndjson").lines().skip(1) {
+    for line in include_str!("../../tests/nat-init-4.35.0.ndjson").lines().skip(1) {
         let record = decode(&mut doc, line).unwrap();
         let Some(v) = input.commit_term(record).unwrap() else { continue };
         if let Some(block) = v.get("inductive") {
@@ -1345,7 +1359,7 @@ fn pinned_nat_add_authorizes_with_its_helper_under_a_copy_name() {
     let checkpoint = begin(&mut writer, &pinned);
     declare_pinned_add(&mut writer);
     let writer_add = writer.env.name_map()["Nat.add"];
-    assert!(crate::native::authorized(&writer.t, &writer.env, &crate::synthetic::Context::LIVE, writer_add));
+    assert!(crate::native::verdict(&mut writer.t, &writer.env, &crate::synthetic::Context::LIVE, writer_add));
     let section = writer
         .commit_module_artifact(checkpoint, &pinned, Provenance::Source)
         .unwrap();
@@ -1355,7 +1369,7 @@ fn pinned_nat_add_authorizes_with_its_helper_under_a_copy_name() {
     import(&mut control, &pinned, &section);
     let control_add = control.env.name_map()["Nat.add"];
     assert_ne!(control_add, writer_add);
-    assert!(crate::native::authorized(&control.t, &control.env, &crate::synthetic::Context::LIVE, control_add));
+    assert!(crate::native::verdict(&mut control.t, &control.env, &crate::synthetic::Context::LIVE, control_add));
 
     let mut receiver = input();
     let _ = receiver.env.name("unrelatedHandlePadding");
@@ -1364,7 +1378,7 @@ fn pinned_nat_add_authorizes_with_its_helper_under_a_copy_name() {
     let receiver_add = receiver.env.name_map()["Nat.add"];
     let copy = receiver.env.name_map()["Nat.add._f._leap_copy.#1"];
     assert!(matches!(receiver.env.get(copy).unwrap().kind, Kind::Definition { .. }));
-    assert!(crate::native::authorized(&receiver.t, &receiver.env, &crate::synthetic::Context::LIVE, receiver_add));
+    assert!(crate::native::verdict(&mut receiver.t, &receiver.env, &crate::synthetic::Context::LIVE, receiver_add));
 }
 
 /// What a restage must keep of `input`: every name (key and display), level, node and declaration, and the views'
@@ -1431,13 +1445,13 @@ fn a_restaged_replay_is_the_replay() {
         if let Some(file) = files.get(i) {
             write_bootstrap(&restaged, &file.0, &sections, TOOLCHAIN).unwrap();
             restaged = load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN).unwrap();
-            assert!(matches!(restaged.views.artifacts[&module.index].rows, InstalledRows::Mapped(_)));
+            assert!(restaged.views.artifacts[&module.index].rows.is_mapped());
             for later in &named[i + 1..] {
                 restaged.name_native_module(later.index, later.name).unwrap();
             }
         }
     }
-    assert!(matches!(restaged.views.artifacts[&holder.index].rows, InstalledRows::Owned { .. }));
+    assert!(restaged.views.artifacts[&holder.index].rows.is_owned());
     assert_eq!(restaged.count, installed);
     // The replay's contents, its theorem's identity included, are the restaged input's, before and after the check.
     assert!(replay.env.decls().iter().any(|(_, d)| d.identity.is_some()));
@@ -1564,7 +1578,7 @@ fn a_restaged_replay_keeps_a_route_to_a_minted_copy() {
 /// lacks or leaving out one it has, and a registry whose module holds fewer declaration rows than the image owns to it.
 #[test]
 fn a_reader_takes_exactly_the_modules_and_rows_an_image_records() {
-    use crate::flat::{BOOTSTRAP, Data, Image};
+    use crate::flat::{BOOTSTRAP, DECL_INDEX, DECLS, Data, Image};
     use crate::snapshot::{load_bootstrap_mapped, write_bootstrap};
     let mut producer = input();
     let foundation_module = module(1, "Foundation", &[]);
@@ -1593,6 +1607,42 @@ fn a_reader_takes_exactly_the_modules_and_rows_an_image_records() {
     let count = registry.end - 2 * 44 - 4;
     let short = file.backing(|bytes| bytes[count..count + 4].copy_from_slice(&1u32.to_le_bytes()));
     assert!(load(short, &sections).is_err(), "a registry holding fewer rows than the image owns to the module");
+
+    let previous_magic = b"leap-stock-bootstrap";
+    let previous = file.backing(|bytes| {
+        bytes[registry.start..registry.start + previous_magic.len()].copy_from_slice(previous_magic);
+    });
+    let error = load(previous, &sections).err().expect("a previous registry format");
+    assert_eq!(error.to_string(), "kernel bootstrap image format or toolchain mismatch");
+
+    let Data::Loaded(_, index) = &image.sections[DECL_INDEX - 1] else { panic!("a loaded declaration index") };
+    let slots = image.u32s(DECL_INDEX);
+    let unowned = slots.iter().position(|&slot| slot == 0).unwrap();
+    let owned = slots.iter().copied().find(|&slot| slot != 0).unwrap();
+    let offset = index.start + 4 * unowned;
+    for slot in [owned, u32::MAX] {
+        let extra = file.backing(|bytes| bytes[offset..offset + 4].copy_from_slice(&slot.to_le_bytes()));
+        let error = load(extra, &sections).err().expect("an index slot without a declaration");
+        assert_eq!(error.to_string(), "kernel bootstrap image declaration index mismatch");
+    }
+
+    let Data::Loaded(_, decls) = &image.sections[DECLS - 1] else { panic!("loaded declarations") };
+    let declaration_words = image.u32s(DECLS);
+    let names = [declaration_words[0] as usize, declaration_words[8] as usize];
+    let after_identities = registry.start + previous_magic.len() + 32 + 4 + sections.len() * (4 + 32 + 1);
+    let owner_start = after_identities.next_multiple_of(4) + 4;
+    let unsorted = file.backing(|bytes| {
+        for (start, width) in [(decls.start, 32), (owner_start, 8)] {
+            let (first, second) = bytes[start..start + 2 * width].split_at_mut(width);
+            first.swap_with_slice(second);
+        }
+        for (name, slot) in names.into_iter().zip([2u32, 1]) {
+            let offset = index.start + 4 * name;
+            bytes[offset..offset + 4].copy_from_slice(&slot.to_le_bytes());
+        }
+    });
+    let error = load(unsorted, &sections).err().expect("declarations out of name order");
+    assert_eq!(error.to_string(), "kernel bootstrap image declaration index mismatch");
 }
 
 /// A bootstrap image of `Foundation` and `Dependent` replayed, with its kernel ABI fingerprint zeroed (the header's word
@@ -1614,7 +1664,7 @@ fn a_bootstrap_image_has_its_golden_digest() {
     write_bootstrap(&replay, &file.0, &[(1, f.hash), (2, d.hash)], TOOLCHAIN).unwrap();
     let mut bytes = std::fs::read(&file.0).unwrap();
     bytes[40..48].fill(0);
-    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "5652e119d9e3707f182c4ad0dfccf8239780f5082a7c8dcef86e6b9a28fedf16");
+    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "5d04abfca2ec82053e3adbbd76baf816711ba808d9c5ee2db2227dedcf0ef3eb");
 }
 
 /// The writer's layout check refuses an input with a module view entered, whatever else holds.
@@ -2757,4 +2807,73 @@ fn concurrent_thaws_commit_what_separate_loads_commit() {
         let expected = session(&mut loaded, i as u32);
         assert_eq!((bytes, hash), (expected.bytes, expected.hash), "module {i}");
     }
+}
+
+/// The quotient-member rule: a `Quot` has its `Quot.mk`, `Quot.lift` and `Quot.ind` from the module that declares it.
+/// Module A declares `Eq` and `Quot`. A module B importing A cannot declare a `Quot.mk` for A's `Quot`, nor can an
+/// import root over A, whose view sees A's `Quot` (a second `Quot.mk` beside B's); a section B made without the rule
+/// is refused when a root replays it. A module declaring all four primitives replays into a root.
+#[test]
+fn a_quot_has_its_primitives_from_its_own_module() {
+    use crate::declaration::QuotientKind;
+    const OUTSIDE: &str = "quotient primitive outside the module of its Quot";
+    let mut producer = input();
+    let a_module = module(1, "QuotA", &[]);
+    let cp = begin(&mut producer, &a_module);
+    declare_eq(&mut producer, "Eq", EqShape::Primitive);
+    let eq = producer.env.name_map()["Eq"];
+    let quot = primitive(&mut producer, QuotientKind::Type, 0, 0, eq).unwrap();
+    let a = producer.commit_module_artifact(cp, &a_module, Provenance::Source).unwrap();
+    let deps = [Import { module: 1, hash: a.hash }];
+    let b_module = module(2, "QuotB", &deps);
+    let cp = begin(&mut producer, &b_module);
+    let error = primitive(&mut producer, QuotientKind::Constructor, quot, 0, eq).unwrap_err().to_string();
+    assert!(error.contains(OUTSIDE), "{error}");
+    producer.rollback_module_artifact(cp).unwrap();
+    // The same section, made without the rule.
+    let cp = producer.begin_module_artifact(&b_module).unwrap();
+    crate::quotient::MEMBER_RULE.with(|rule| rule.set(false));
+    let made = primitive(&mut producer, QuotientKind::Constructor, quot, 0, eq);
+    crate::quotient::MEMBER_RULE.with(|rule| rule.set(true));
+    made.unwrap();
+    let b = producer.commit_module_artifact(cp, &b_module, Provenance::Source).unwrap();
+    let mut root = Input::new_root(NonZeroUsize::MIN);
+    root.name_native_module(1, "QuotA").unwrap();
+    root.import_module_artifact(&a_module, &a.bytes, a.hash).unwrap();
+    root.name_native_module(2, "QuotB").unwrap();
+    let error = root.import_module_artifact(&b_module, &b.bytes, b.hash).unwrap_err().to_string();
+    assert!(error.contains(OUTSIDE), "{error}");
+    let _view = root.checkpoint().unwrap();
+    root.enter_root_view(10, "_leap_import_root_1", &[1], &[]).unwrap();
+    let root_quot = root.visible_constant(root.env.name_map()["Quot"]);
+    let root_eq = root.visible_constant(root.env.name_map()["Eq"]);
+    let error = primitive(&mut root, QuotientKind::Constructor, root_quot, 0, root_eq).unwrap_err().to_string();
+    assert!(error.contains(OUTSIDE), "{error}");
+    // An image of the replay of A and B, made without the rule, is refused when it is loaded.
+    let mut replay = input();
+    crate::quotient::MEMBER_RULE.with(|rule| rule.set(false));
+    for (m, section) in [(&a_module, &a), (&b_module, &b)] {
+        replay.name_native_module(m.index, m.name).unwrap();
+        replay.import_module_artifact(m, &section.bytes, section.hash).unwrap();
+    }
+    crate::quotient::MEMBER_RULE.with(|rule| rule.set(true));
+    let sections = [(1, a.hash), (2, b.hash)];
+    let file = BootstrapImageFile::new();
+    crate::snapshot::write_bootstrap(&replay, &file.0, &sections, TOOLCHAIN).unwrap();
+    let error = crate::snapshot::load_bootstrap_mapped(file.backing(|_| {}), &sections, TOOLCHAIN, NonZeroUsize::MIN)
+        .err()
+        .expect("an image breaking the rule")
+        .to_string();
+    assert!(error.contains(OUTSIDE), "{error}");
+    // One module with all four primitives.
+    let mut producer = input();
+    let c_module = module(3, "QuotC", &[]);
+    let cp = begin(&mut producer, &c_module);
+    declare_eq(&mut producer, "Eq", EqShape::Primitive);
+    let eq = producer.env.name_map()["Eq"];
+    root_quotients(&mut producer, eq).unwrap();
+    let c = producer.commit_module_artifact(cp, &c_module, Provenance::Source).unwrap();
+    let mut root = Input::new_root(NonZeroUsize::MIN);
+    root.name_native_module(3, "QuotC").unwrap();
+    root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
 }

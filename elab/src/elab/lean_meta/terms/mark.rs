@@ -1,13 +1,14 @@
 //! Grind's nested-subsingleton traversal, with Lean's pointer map and binder/preprocessing helpers.
+#![forbid(unsafe_code)]
 use super::*;
-use super::super::metam::{MetaArgs, MetaFn, With};
+use super::super::metam::{MetaArgs, meta_call};
 use super::sharing::PointerMap;
 use lean_rt::typed::Erased;
 use lean_rt::view::{IoResult, StRef};
 use lean_rt::views::ProofOrDecidableResultView;
 
 type Map = PointerMap<lean::Expr>;
-pub(super) type MarkArgs<'a> = (Obj<lean::Expr>, Ref<'a, StRef<Map>>, Ref<'a>, Ref<'a>, Ref<'a>, Ref<'a>, Ref<'a>,
+pub(super) type MarkArgs<'a> = (Obj<lean::Expr>, Ref<'a, StRef<Map>>, Ref<'a>, Ref<'a>, Ref<'a, StRef<Any>>, Ref<'a>, Ref<'a, StRef<Any>>,
     Ref<'a, lean::MetaContext>, Ref<'a, StRef<lean::MetaState>>, Ref<'a, lean::CoreContext>, Ref<'a, StRef<lean::CoreState>>, Erased);
 
 pub(super) const VISIT: &str = "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.markNestedSubsingletons";
@@ -17,9 +18,9 @@ struct Context<'a> {
     map: Ref<'a, StRef<Map>>,
     methods: Ref<'a>,
     grind_ctx: Ref<'a>,
-    grind_state: Ref<'a>,
+    grind_state: Ref<'a, StRef<Any>>,
     sym_ctx: Ref<'a>,
-    sym_state: Ref<'a>,
+    sym_state: Ref<'a, StRef<Any>>,
     meta: MetaArgs<'a>,
 }
 
@@ -30,58 +31,50 @@ impl<'a> Context<'a> {
     }
 }
 
-pub(super) struct Functions {
-    marked: Fun<(E<'static>,), bool>,
-    classify: MetaFn<(Obj<lean::Expr>,), lean::ProofOrDecidableResult>,
-    preprocess: Fun<MarkArgs<'static>, Obj<IoResult<lean::Expr>>>,
-    forall: Fun<MarkArgs<'static>, Obj<IoResult<lean::Expr>>>,
-    lambda: Fun<MarkArgs<'static>, Obj<IoResult<lean::Expr>>>,
+/// `markNestedSubsingletons`' closed terms its visitor applies to a nested proof's and a decidable's type, which
+/// exist only in its IR.
+pub(super) struct Constants {
     proof: Fun<(), Obj<lean::Expr>>,
     decidable: Fun<(), Obj<lean::Expr>>,
-    empty: Obj<Map>,
 }
 
-impl Functions {
+impl Constants {
     pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Self {
-        let fun = super::super::fun;
-        let marked = fun(rt, "Lean.Meta.Grind.isMarkedSubsingletonApp");
-        let classify = fun(rt, "_private.Lean.Meta.Tactic.Grind.MarkNestedSubsingletons.0.Lean.Meta.Grind.isProofOrDecidable");
-        let [preprocess, forall, lambda, proof, decidable] =
-            ["preprocess", "visitForall", "visitLambda", "visit._closed_4", "visit._closed_5"].map(|name| fun(rt, &format!("{VISIT}.{name}")));
-        Self {
-            marked: rt.typed_fn(marked), classify: rt.typed_fn(classify), preprocess: rt.typed_fn(preprocess),
-            forall: rt.typed_fn(forall), lambda: rt.typed_fn(lambda), proof: rt.typed_fn(proof), decidable: rt.typed_fn(decidable),
-            empty: sharing::pointer_empty(),
-        }
+        let [proof, decidable] = ["visit._closed_4", "visit._closed_5"].map(|name| super::super::fun(rt, &format!("{VISIT}.{name}")));
+        Self { proof: rt.typed_fn(proof), decidable: rt.typed_fn(decidable) }
     }
+}
+
+/// `markNestedSubsingletons`' visitor `f` (`preprocess`, `visitForall`, `visitLambda`) on `e` in the context `ctx`.
+macro_rules! visit_call {
+    ($rt:expr, $f:path, $ctx:expr, $e:expr) => {{
+        let c: Context<'_> = $ctx;
+        $f($rt, $e, c.map, c.methods, c.grind_ctx, c.grind_state, c.sym_ctx, c.sym_state,
+            c.meta.ctx, c.meta.state, c.meta.core_ctx, c.meta.core_state, Erased)
+    }};
 }
 
 fn cache<C: Core>(rt: &mut Rt<H<C>>, cell: Ref<StRef<Map>>, e: E, value: Obj<lean::Expr>) -> R<()> {
-    let empty = fns(rt).mark.empty.clone();
-    let map = cell.swap(rt, empty)?;
-    cell.swap(rt, sharing::pointer_insert(map, e.to_owned(), value))?;
-    Ok(())
+    cell.modify(rt, |map| (sharing::pointer_insert(map, e.to_owned(), value), ()))
 }
 
 fn traverse<C: Core>(rt: &mut Rt<H<C>>, e: E, ctx: Context<'_>) -> R<Obj<IoResult<lean::Expr>>> {
-    let marked = fns(rt).mark.marked;
-    if rt.call_fn(marked, (e,))? { return Ok(io_ok(e.to_owned())); }
+    if lean_rt::calls::is_marked_subsingleton_app(rt, e)? { return Ok(io_ok(e.to_owned())); }
     if let Some(value) = sharing::pointer_find(ctx.map.get(rt), e) {
         return Ok(io_ok(value.to_owned()));
     }
-    let classify = fns(rt).mark.classify;
-    let result = rt.call_fn(classify, (e.to_owned(),).meta(ctx.meta))?;
+    let result = meta_call!(rt, lean_rt::calls::grind_is_proof_or_decidable, ctx.meta, e.to_owned())?;
     let Some(classified) = result.borrow().ok() else { return Ok(result.rethrow()); };
     let nested = match classified.view() {
         ProofOrDecidableResultView::No => None,
-        ProofOrDecidableResultView::Proof(p) => Some((p.type_(), fns(rt).mark.proof)),
-        ProofOrDecidableResultView::Decidable(p) => Some((p.p(), fns(rt).mark.decidable)),
+        ProofOrDecidableResultView::Proof(p) => Some((p.type_(), true)),
+        ProofOrDecidableResultView::Decidable(p) => Some((p.p(), false)),
     };
-    if let Some((ty, constant)) = nested {
-        let preprocess = fns(rt).mark.preprocess;
-        let preprocessed = rt.call_fn(preprocess, ctx.with(ty.to_owned()))?;
+    if let Some((ty, proof)) = nested {
+        let preprocessed = visit_call!(rt, lean_rt::calls::mark_preprocess, ctx, ty.to_owned())?;
         drop(result);
         let Some(argument) = preprocessed.borrow().ok() else { return Ok(preprocessed); };
+        let constant = if proof { fns(rt).mark.proof } else { fns(rt).mark.decidable };
         let f = rt.call_fn(constant, ())?;
         let value = apply(rt, f, &[argument, e])?;
         cache(rt, ctx.map, e, value.clone())?;
@@ -125,8 +118,11 @@ fn traverse<C: Core>(rt: &mut Rt<H<C>>, e: E, ctx: Context<'_>) -> R<Obj<IoResul
             }
         }
         ExprView::ForallE(_) | ExprView::Lam(_) => {
-            let f = if matches!(view, ExprView::ForallE(_)) { fns(rt).mark.forall } else { fns(rt).mark.lambda };
-            let result = rt.call_fn(f, ctx.with(e.to_owned()))?;
+            let result = if matches!(view, ExprView::ForallE(_)) {
+                visit_call!(rt, lean_rt::calls::mark_visit_forall, ctx, e.to_owned())?
+            } else {
+                visit_call!(rt, lean_rt::calls::mark_visit_lambda, ctx, e.to_owned())?
+            };
             let Some(value) = result.borrow().ok() else { return Ok(result); };
             value.to_owned()
         }
@@ -137,9 +133,7 @@ fn traverse<C: Core>(rt: &mut Rt<H<C>>, e: E, ctx: Context<'_>) -> R<Obj<IoResul
 }
 
 lean_rt::prim! {
-    fn visit[C: Core](rt: H<C>, e: Obj<lean::Expr>, map: Ref<StRef<Map>>, methods: Ref, grind_ctx: Ref,
-        grind_state: Ref, sym_ctx: Ref, sym_state: Ref, mctx: Ref<lean::MetaContext>, ms: Ref<StRef<lean::MetaState>>,
-        cctx: Ref<lean::CoreContext>, cs: Ref<StRef<lean::CoreState>>, _w: Erased) -> Obj<IoResult<lean::Expr>> {
+    fn visit[C: Core](rt: H<C>) for lean_rt::overrides::TacticGrindMarkNestedSubsingletonsGrindMarkNestedSubsingleto => (e, map, methods, grind_ctx, grind_state, sym_ctx, sym_state, mctx, ms, cctx, cs, _w) -> Obj<IoResult<lean::Expr>> {
         traverse(rt, e.borrow(), Context {
             map, methods, grind_ctx, grind_state, sym_ctx, sym_state,
             meta: MetaArgs { ctx: mctx, state: ms, core_ctx: cctx, core_state: cs },
@@ -148,5 +142,5 @@ lean_rt::prim! {
 }
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.over_typed(&format!("{VISIT}.visit"), visit::<C>());
+    rt.over_sig(visit::<C>());
 }

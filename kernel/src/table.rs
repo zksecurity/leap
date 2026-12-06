@@ -17,7 +17,7 @@ struct Slot<T> {
 }
 
 #[derive(Clone)]
-pub struct Table<T: Copy> {
+pub(crate) struct Table<T: Copy> {
     slots: Vec<Slot<T>>,
     len: usize,
     /// The length at which the table grows.
@@ -27,13 +27,13 @@ pub struct Table<T: Copy> {
 }
 
 /// Where a lookup ended: the value found, or the empty slot to insert into.
-pub enum Probe<T> {
+pub(crate) enum Probe<T> {
     Found(T),
     Vacant(usize),
 }
 
 #[inline]
-pub fn pack(a: u32, b: u32) -> u64 {
+pub(crate) fn pack(a: u32, b: u32) -> u64 {
     (u64::from(a) << 32) | u64::from(b)
 }
 
@@ -63,7 +63,7 @@ impl<T: Copy + Default> Table<T> {
     /// Look `key` up; on a miss, return the slot `insert_at` fills, valid
     /// until the next insertion.
     #[inline(always)]
-    pub fn probe(&mut self, key: u64) -> Probe<T> {
+    pub(crate) fn probe(&mut self, key: u64) -> Probe<T> {
         debug_assert!(key != u64::MAX);
         if self.len >= self.limit {
             self.grow();
@@ -84,7 +84,7 @@ impl<T: Copy + Default> Table<T> {
     }
 
     #[inline(always)]
-    pub fn insert_at(&mut self, slot: usize, key: u64, value: T) {
+    pub(crate) fn insert_at(&mut self, slot: usize, key: u64, value: T) {
         debug_assert!(self.slots[slot].key == EMPTY);
         debug_assert!(key != u64::MAX);
         self.slots[slot] = Slot {
@@ -95,7 +95,7 @@ impl<T: Copy + Default> Table<T> {
     }
 
     #[inline(always)]
-    pub fn get(&self, key: u64) -> Option<T> {
+    pub(crate) fn get(&self, key: u64) -> Option<T> {
         if self.len == 0 {
             return None;
         }
@@ -114,7 +114,7 @@ impl<T: Copy + Default> Table<T> {
         }
     }
 
-    pub fn insert(&mut self, key: u64, value: T) {
+    pub(crate) fn insert(&mut self, key: u64, value: T) {
         debug_assert!(key != u64::MAX);
         if self.len >= self.limit {
             self.grow();
@@ -148,15 +148,15 @@ impl<T: Copy + Default> Table<T> {
         self.slots.iter().all(|slot| slot.key == EMPTY || valid(slot.key[0], slot.key[1], slot.value))
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.len
     }
 
-    pub fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         self.len * std::mem::size_of::<Slot<T>>()
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         if self.len > 0 {
             if self.slots.len() > (1 << 16) && self.len * 4 < self.slots.len() {
                 self.slots = Vec::new();
@@ -205,7 +205,7 @@ struct LossySlot<T: Copy> {
 }
 
 #[derive(Clone)]
-pub struct Lossy<T: Copy, const BITS: u32> {
+pub(crate) struct Lossy<T: Copy, const BITS: u32> {
     slots: Vec<LossySlot<T>>,
     epoch: u32,
 }
@@ -226,7 +226,7 @@ impl<T: Copy + Default, const BITS: u32> Lossy<T, BITS> {
     }
 
     #[inline(always)]
-    pub fn get(&self, key: u64) -> Option<T> {
+    pub(crate) fn get(&self, key: u64) -> Option<T> {
         if self.slots.is_empty() {
             return None;
         }
@@ -239,7 +239,7 @@ impl<T: Copy + Default, const BITS: u32> Lossy<T, BITS> {
     }
 
     #[inline(always)]
-    pub fn insert(&mut self, key: u64, value: T) {
+    pub(crate) fn insert(&mut self, key: u64, value: T) {
         if self.slots.is_empty() {
             self.alloc();
         }
@@ -265,7 +265,7 @@ impl<T: Copy + Default, const BITS: u32> Lossy<T, BITS> {
     }
 
     #[inline]
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         if self.slots.is_empty() {
             return;
         }
@@ -278,7 +278,7 @@ impl<T: Copy + Default, const BITS: u32> Lossy<T, BITS> {
         }
     }
 
-    pub fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         self.slots.len() * std::mem::size_of::<LossySlot<T>>()
     }
 

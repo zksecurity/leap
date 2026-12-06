@@ -1,5 +1,4 @@
 use leap_kernel::{
-    Result,
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::Hints,
     parse::Input,
@@ -16,7 +15,7 @@ fn constant(input: &mut Input, name: Name, levels: &[u32]) -> Expr {
 /// `(h : Poly.{v}) → (P : T → Type) → P t0 → P (Poly.rec.{1, v} (fun _ => T) t0 h)`, which
 /// holds by conversion only if ι reduces the recursor at the variable `h` by η-expanding it.
 /// `v` is the level that `instance` builds from the parameter `u` and `1`.
-fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<()> {
+fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<(), leap_kernel::error::Error> {
     let mut input = Input::new(NonZeroUsize::MIN);
     let u = input.str_name(0, "u");
     let parameter = input.level(Univ::Param(u));

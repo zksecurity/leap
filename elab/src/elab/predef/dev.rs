@@ -71,7 +71,7 @@ pub fn lines(m: &mut Meta, out: &str) {
     let mut count = 0;
     for n in names {
         let su = m.st.names.str(n, "_sunfold");
-        let f = m.st.names.str(n, "_f");
+        let f = m.st.names.str_scoped(n, "_f");
         let Some(v) = m.env.get(&m.st, su).and_then(|c| m.env.value(&m.st, c)) else { continue };
         // A mutual block appears once, under its first member.
         let group = structural_group(n, &mut |c| sunfolds.get(&c).copied(), &m.st);
@@ -91,7 +91,7 @@ pub fn lines(m: &mut Meta, out: &str) {
                     aux.push(d);
                 }
             }
-            let gf = m.st.names.str(g, "_f");
+            let gf = m.st.names.str_scoped(g, "_f");
             if m.env.contains(gf) {
                 aux.push(gf);
             }
@@ -342,7 +342,7 @@ impl<C: Core> Elab<C> {
                         self.wf_recursion(&preds, ms.into_iter().map(Some).collect(), target, &mut Default::default())?
                     }
                 };
-                let d = d.ok_or_else(|| crate::meta::Ex::Error("no target".into()))?;
+                let d = d.ok_or_else(|| crate::meta::Ex::error("no target"))?;
                 self.dev_report(target, aux0, &d);
                 Ok(d)
             }
@@ -350,7 +350,7 @@ impl<C: Core> Elab<C> {
             // the development corpus leaves out, so it takes the `partial` path even when it does not call itself.
             None if p.modifiers.partial => {
                 let aux0 = self.aux_decls.len();
-                let d = self.add_partial(std::slice::from_ref(&p), target)?.ok_or_else(|| crate::meta::Ex::Error("no target".into()))?;
+                let d = self.add_partial(std::slice::from_ref(&p), target)?.ok_or_else(|| crate::meta::Ex::error("no target"))?;
                 self.dev_report(target, aux0, &d);
                 Ok(d)
             }
@@ -425,8 +425,8 @@ impl<C: Core> Elab<C> {
         }
         let mut group = structural_group(target, &mut |c| sus.get(&c).copied(), self.m.st_ref());
         if group.len() > 1 {
-            let fs: Vec<Name> = group.iter().map(|&g| self.m.st().names.str(g, "_f")).collect();
-            let fv = self.m.const_value(&f).ok_or_else(|| crate::meta::Ex::Error("target without value".into()))?;
+            let fs: Vec<Name> = group.iter().map(|&g| self.m.st().names.str_scoped(g, "_f")).collect();
+            let fv = self.m.const_value(&f).ok_or_else(|| crate::meta::Ex::error("target without value"))?;
             let order = self.used_among(fv, &fs);
             let mut keyed: Vec<(usize, Name)> = group.iter().zip(&fs).map(|(&g, gf)| (order.iter().position(|o| o == gf).unwrap_or(usize::MAX), g)).collect();
             keyed.sort_by_key(|&(k, _)| k);
@@ -457,7 +457,7 @@ impl<C: Core> Elab<C> {
         let mut kept: Vec<Name> = Vec::new();
         // Stock's `_f` helper of structural recursion is the pre-definition's functional without
         // `abstractNestedProofs`: the proofs it mentions were abstracted before.
-        let f_name = self.m.st().names.str(target, "_f");
+        let f_name = self.m.st().names.str_scoped(target, "_f");
         if let Some(fv) = self.m.env_get(f_name).and_then(|k| self.m.const_value(k)) {
             let st = self.m.st_ref();
             let mut todo = vec![fv];
@@ -659,7 +659,8 @@ impl<C: Core> Elab<C> {
         }
         let h = self.m.st_ref().app_fn(b);
         let hn = self.m.st_ref().const_name(h)?;
-        match self.m.st_ref().names.last_str(hn) {
+        let names = &self.m.st_ref().names;
+        match names.last_str(names.erase_macro_scopes(hn)) {
             Some("_unary" | "_mutual") => Some(hn),
             _ => Some(c),
         }
@@ -978,7 +979,7 @@ fn wf_head(m: &Meta, c: Name) -> Option<Name> {
     }
     let h = m.st.app_fn(b);
     let hn = m.st.const_name(h)?;
-    match m.st.names.last_str(hn) {
+    match m.st.names.last_str(m.st.names.erase_macro_scopes(hn)) {
         Some("_unary" | "_mutual") => Some(hn),
         _ => Some(c),
     }
@@ -1135,7 +1136,7 @@ pub fn matcher_transform_check<C: Core>(e: &mut Elab<C>) {
             let us: Vec<crate::level::Level> = c.lparams.iter().map(|&p| e.m.st().lv.param(p)).collect();
             let f = e.m.st().cnst(m, &us);
             let app = e.m.st().apps(f, &xs);
-            let Some(mut ma) = e.match_matcher_app(app, false) else { return Err(crate::meta::Ex::Error("not a matcher application".into())) };
+            let Some(mut ma) = e.match_matcher_app(app, false) else { return Err(crate::meta::Ex::error("not a matcher application")) };
             // A motive and alternatives as `mkMatcher` makes them: lambdas.
             ma.motive = e.eta_expand(ma.motive)?;
             for k in 0..ma.alts.len() {

@@ -197,7 +197,7 @@ impl Meta {
         let w = self.whnf(ty)?;
         if !matches!(self.st_ref().get(w), E::Sort(_)) {
             let parts = vec!["type expected".into(), MsgData::Indent(r.expr)];
-            return Err(Ex::Error(self.message_from_parts(parts)));
+            return Err(Ex::error(self.message_from_parts(parts)));
         }
         let r = Res { expr: r.expr, ty: Some(w) };
         st.results.insert(r.expr, r);
@@ -465,7 +465,7 @@ impl Meta {
                 "invalid projection".into(), MsgData::Indent(expr),
                 "\nfrom type".into(), MsgData::Indent(sty),
             ];
-            Err(Ex::Error(me.message_from_parts(parts)))
+            Err(Ex::error(me.message_from_parts(parts)))
         };
         let Some(i) = i.small() else { return failed(self) };
         let (h, targs) = self.st_ref().app_args(sty);

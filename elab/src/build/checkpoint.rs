@@ -182,7 +182,7 @@ pub(super) fn restore_artifact_from(
             structural_names.push((i as u32, name));
         }
     }
-    let mapped = crate::env::MappedModule::deferred(artifact.path.clone(), const_off, const_len);
+    let mapped = crate::env::MappedModule::deferred(artifact.path.clone(), const_off, const_len, artifact.hash);
     let mapped_mod = meta.env.add_mapped_module(mapped);
     for (wf_idx, name) in wf_names {
         meta.env.push_lazy_wf(name, mapped_mod, wf_idx, index);
@@ -559,8 +559,7 @@ impl<'a> Zygote<'a> {
         if installed && self.installed_count / 200 > installed_before / 200 {
             crate::elab::lean_meta::release_image_pages(&mut self.cx.e);
             if !restaged_heap {
-                unsafe extern "C" { fn mi_collect(force: bool); }
-                unsafe { mi_collect(true); }
+                crate::elab::return_freed_memory();
             }
         }
         if installed && std::env::var_os("LEAP_ZYGOTE_MEM_STATS").is_some()
@@ -593,8 +592,7 @@ impl<'a> Zygote<'a> {
         let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
         match self.cx.e.m.info.restage_simp(&path) {
             Ok(flushed) => {
-                unsafe extern "C" { fn mi_collect(force: bool); }
-                unsafe { mi_collect(true); }
+                crate::elab::return_freed_memory();
                 if let Some(old) = self.last_simp_file.replace(path) {
                     let _ = fs::remove_file(old);
                 }
@@ -623,8 +621,7 @@ impl<'a> Zygote<'a> {
                 // Drop any clones of the pre-restage overlay held by `Meta` / `LocalInsts` before reclaiming.
                 self.cx.e.m.initialize_instance_view();
                 self.cx.e.reset();
-                unsafe extern "C" { fn mi_collect(force: bool); }
-                unsafe { mi_collect(true); }
+                crate::elab::return_freed_memory();
                 if let Some(old) = self.last_inst_file.replace(path) {
                     let _ = fs::remove_file(old);
                 }
@@ -1200,9 +1197,9 @@ pub(super) fn save_parser_report(dir: &Path, module: &str, report: &str) {
 
 /// The bytes of kernel sections a zygote's kernel worker replays before it restages ([`Zygote::restage_kernel`]):
 /// `LEAP_KERNEL_RESTAGE_BYTES`, which `bench/restage-check.sh` and the fixture build tests set small to restage every few
-/// modules, or by default 64 MiB.
+/// modules, or by default 32 MiB.
 fn restage_threshold() -> u64 {
-    std::env::var("LEAP_KERNEL_RESTAGE_BYTES").map_or(64 << 20, |v| v.parse().expect("LEAP_KERNEL_RESTAGE_BYTES is a number of bytes"))
+    std::env::var("LEAP_KERNEL_RESTAGE_BYTES").map_or(32 << 20, |v| v.parse().expect("LEAP_KERNEL_RESTAGE_BYTES is a number of bytes"))
 }
 
 /// The number of in-memory simp theorems the zygote accumulates before restaging them to a flat mapped file

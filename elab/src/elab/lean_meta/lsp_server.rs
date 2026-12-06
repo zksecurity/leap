@@ -1,45 +1,46 @@
 //! Rust <-> `LeapServer.lean` bridge for LSP interactive requests (hover, go-to-definition,
 //! plainGoal / plainTermGoal, completion, and `$/lean/rpc/*`).
+#![forbid(unsafe_code)]
 use super::lend::Lend as _;
 use super::{MetaHost, env, fun, syntax};
 use crate::core::Core;
 use crate::elab::info_tree::LeanTree;
 use crate::name::Name;
 use lean_rt::interp::{Rt, Trap};
-use lean_rt::obj::{O, Obj, Ref, alloc_ctor, array_get, array_size, bx, ctor_get, ctor_set, inc, mk_string};
-use lean_rt::prims::array::mk_array;
-use lean_rt::typed::Erased;
+use lean_rt::obj::{Obj, Ref};
+use lean_rt::typed::{Erased, Value};
+use lean_rt::view::{Array, Nat, Prod, Str};
+use lean_rt::views as lean;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 type H<C> = MetaHost<C>;
 
-enum Arg {
-    Obj(O),
-    Scalar(u64),
+/// A string argument.
+fn string(s: &str) -> Value {
+    Value::Obj(Obj::<Str>::string_of(s).erase())
 }
 
-fn pass_arg<C: Core>(rt: &Rt<H<C>>, f: u32, idx: usize, arg: Arg) -> u64 {
-    match arg {
-        Arg::Obj(o) => env::borrowed_argument(rt, f, idx, o),
-        Arg::Scalar(v) => v,
-    }
+/// A borrowed object argument, held for the call.
+fn held(o: Ref<'_>) -> Value {
+    Value::Obj(o.to_owned())
 }
 
-fn call_pure<C: Core>(rt: &mut Rt<H<C>>, name: &str, args: &[Arg]) -> Result<Obj, String> {
+/// A `Nat` argument.
+fn nat(n: usize) -> Value {
+    Value::Obj(Obj::<Nat>::small(n).erase())
+}
+
+/// An `Array` argument of the borrowed objects `os`.
+fn array(os: &[Ref<'_>]) -> Value {
+    Value::Obj(Obj::array_of(os.iter().map(|&o| o.to_owned())).erase())
+}
+
+fn call_pure<C: Core>(rt: &mut Rt<H<C>>, name: &str, args: Vec<Value>) -> Result<Obj, String> {
     let f = fun(rt, name);
-    let raw: Vec<u64> = args
-        .iter()
-        .enumerate()
-        .map(|(i, a)| match a {
-            Arg::Obj(o) => pass_arg(rt, f, i, Arg::Obj(*o)),
-            Arg::Scalar(v) => *v,
-        })
-        .collect();
-    let out = rt.call(f, &raw).map_err(|Trap(t)| format!("{name}: {t}"))?;
-    Ok(unsafe { Obj::from_raw(out as O) })
+    rt.call_values(f, args).map_err(|Trap(t)| format!("{name}: {t}"))
 }
 
-fn call_io<C: Core>(rt: &mut Rt<H<C>>, name: &str, args: &[Arg]) -> Result<Obj, String> {
+fn call_io<C: Core>(rt: &mut Rt<H<C>>, name: &str, mut args: Vec<Value>) -> Result<Obj, String> {
     let saved = if rt.host.sync.versions.is_empty() {
         let m_saved = rt.elab().m.save();
         let env_saved = rt.elab().m.environment_checkpoint();
@@ -53,23 +54,12 @@ fn call_io<C: Core>(rt: &mut Rt<H<C>>, name: &str, args: &[Arg]) -> Result<Obj, 
     };
     let res = (|| {
         let f = fun(rt, name);
-        let mut raw: Vec<u64> = args
-            .iter()
-            .enumerate()
-            .map(|(i, a)| match a {
-                Arg::Obj(o) => pass_arg(rt, f, i, Arg::Obj(*o)),
-                Arg::Scalar(v) => *v,
-            })
-            .collect();
-        raw.push(bx(0) as u64);
-        let out = rt.call(f, &raw).map_err(|Trap(t)| format!("{name}: {t}"))?;
-        let out = unsafe { Obj::from_raw(out as O) };
+        args.push(Value::Obj(Obj::scalar(0)));
+        let out = rt.call_values(f, args).map_err(|Trap(t)| format!("{name}: {t}"))?;
         if out.borrow().tag() != 0 {
             let error = out.borrow().field(0).to_owned();
-            let msg = rt
-                .call(rt.host.fns.io_error_to_string, &[error.into_raw() as u64])
+            let msg = rt.call_values(rt.host.fns.io_error_to_string, vec![Value::Obj(error)])
                 .map_err(|Trap(t)| format!("{name} error format: {t}"))?;
-            let msg = unsafe { Obj::from_raw(msg as O) };
             return Err(msg.borrow().str().to_owned());
         }
         Ok(out.borrow().field(0).to_owned())
@@ -90,62 +80,35 @@ fn call_io<C: Core>(rt: &mut Rt<H<C>>, name: &str, args: &[Arg]) -> Result<Obj, 
 }
 
 pub(crate) fn mk_file_map<C: Core>(rt: &mut Rt<H<C>>, src: &str) -> Result<Obj, String> {
-    let s = unsafe { Obj::from_raw(mk_string(src)) };
-    call_pure(rt, "LeapServer.mkFileMap", &[Arg::Obj(s.borrow().raw())])
+    call_pure(rt, "LeapServer.mkFileMap", vec![string(src)])
 }
 
 pub(crate) fn parse_init_params<C: Core>(rt: &mut Rt<H<C>>, json: &str) -> Result<Obj, String> {
-    let s = unsafe { Obj::from_raw(mk_string(json)) };
-    call_io(rt, "LeapServer.parseInitParams", &[Arg::Obj(s.borrow().raw())])
+    call_io(rt, "LeapServer.parseInitParams", vec![string(json)])
 }
 
 pub(crate) fn msg_to_interactive_diag<C: Core>(
     rt: &mut Rt<H<C>>,
-    file_map: O,
-    msg: O,
+    file_map: Ref<'_>,
+    msg: Ref<'_, lean::BaseMessage<lean::MessageData>>,
     has_widgets: bool,
 ) -> Result<Obj, String> {
-    call_io(
-        rt,
-        "LeapServer.msgToInteractiveDiag",
-        &[Arg::Obj(file_map), Arg::Obj(msg), Arg::Scalar(has_widgets as u64)],
-    )
+    call_io(rt, "LeapServer.msgToInteractiveDiag", vec![held(file_map), held(msg.erase()), Value::Scalar(has_widgets as u64)])
 }
 
 pub(crate) fn mk_snap_input<C: Core>(
     rt: &mut Rt<H<C>>,
-    stx: O,
+    stx: Ref<'_>,
     end_pos: usize,
-    env_obj: O,
+    env_obj: Ref<'_>,
     trees: &[LeanTree],
 ) -> Result<Obj, String> {
-    let raw_trees: Vec<O> = trees
-        .iter()
-        .map(|t| {
-            inc(t.0);
-            t.0
-        })
-        .collect();
-    let arr = unsafe { Obj::from_raw(mk_array(&raw_trees)) };
-    call_pure(
-        rt,
-        "LeapServer.mkSnapInput",
-        &[
-            Arg::Obj(stx),
-            Arg::Obj(bx(end_pos)),
-            Arg::Obj(env_obj),
-            Arg::Obj(arr.borrow().raw()),
-        ],
-    )
+    let trees: Vec<_> = trees.iter().map(|t| t.0.borrow().erase()).collect();
+    call_pure(rt, "LeapServer.mkSnapInput", vec![held(stx), nat(end_pos), held(env_obj), array(&trees)])
 }
 
-pub(crate) fn mk_sticky_diag<C: Core>(
-    rt: &mut Rt<H<C>>,
-    file_map: O,
-    msg: &str,
-) -> Result<Obj, String> {
-    let s = unsafe { Obj::from_raw(mk_string(msg)) };
-    call_pure(rt, "LeapServer.mkStickyDiag", &[Arg::Obj(file_map), Arg::Obj(s.borrow().raw())])
+pub(crate) fn mk_sticky_diag<C: Core>(rt: &mut Rt<H<C>>, file_map: Ref<'_>, msg: &str) -> Result<Obj, String> {
+    call_pure(rt, "LeapServer.mkStickyDiag", vec![held(file_map), string(msg)])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -154,165 +117,72 @@ pub(crate) fn build_document<C: Core>(
     uri: &str,
     mod_name: &str,
     version: i64,
-    file_map: O,
-    header: O,
-    snaps: &[O],
-    diags: &[O],
-    sticky_diags: &[O],
+    file_map: Ref<'_>,
+    header: Ref<'_>,
+    snaps: &[Ref<'_>],
+    diags: &[Ref<'_>],
+    sticky_diags: &[Ref<'_>],
 ) -> Result<Obj, String> {
-    let uri_obj = unsafe { Obj::from_raw(mk_string(uri)) };
-    let mod_obj = unsafe { Obj::from_raw(lean_rt::images::mk_name(mod_name)) };
-    let snap_raw: Vec<O> = snaps
-        .iter()
-        .map(|&o| {
-            inc(o);
-            o
-        })
-        .collect();
-    let snaps_arr = unsafe { Obj::from_raw(mk_array(&snap_raw)) };
-    let diag_raw: Vec<O> = diags
-        .iter()
-        .map(|&o| {
-            inc(o);
-            o
-        })
-        .collect();
-    let diags_arr = unsafe { Obj::from_raw(mk_array(&diag_raw)) };
-    let sticky_raw: Vec<O> = sticky_diags
-        .iter()
-        .map(|&o| {
-            inc(o);
-            o
-        })
-        .collect();
-    let sticky_arr = unsafe { Obj::from_raw(mk_array(&sticky_raw)) };
-    let ver = version.max(0) as usize;
-    call_io(
-        rt,
-        "LeapServer.buildDocument",
-        &[
-            Arg::Obj(uri_obj.borrow().raw()),
-            Arg::Obj(mod_obj.borrow().raw()),
-            Arg::Obj(bx(ver)),
-            Arg::Obj(file_map),
-            Arg::Obj(header),
-            Arg::Obj(snaps_arr.borrow().raw()),
-            Arg::Obj(diags_arr.borrow().raw()),
-            Arg::Obj(sticky_arr.borrow().raw()),
-        ],
-    )
+    let module = Value::Obj(Obj::<lean::Name>::of_str(mod_name).erase());
+    let version = version.max(0) as usize;
+    call_io(rt, "LeapServer.buildDocument", vec![
+        string(uri), module, nat(version), held(file_map), held(header), array(snaps), array(diags), array(sticky_diags),
+    ])
 }
 
-pub(crate) fn rpc_connect<C: Core>(rt: &mut Rt<H<C>>, session_id: u64, init_params: O) -> Result<String, String> {
-    let out = call_io(rt, "LeapServer.rpcConnect", &[Arg::Scalar(session_id), Arg::Obj(init_params)])?;
+pub(crate) fn rpc_connect<C: Core>(rt: &mut Rt<H<C>>, session_id: u64, init_params: Ref<'_>) -> Result<String, String> {
+    let out = call_io(rt, "LeapServer.rpcConnect", vec![Value::Scalar(session_id), held(init_params)])?;
     Ok(out.borrow().str().to_owned())
 }
 
 pub(crate) fn rpc_keep_alive<C: Core>(rt: &mut Rt<H<C>>, params_json: &str) -> Result<(), String> {
-    let s = unsafe { Obj::from_raw(mk_string(params_json)) };
-    let _ = call_io(rt, "LeapServer.rpcKeepAlive", &[Arg::Obj(s.borrow().raw())])?;
-    Ok(())
+    call_io(rt, "LeapServer.rpcKeepAlive", vec![string(params_json)]).map(drop)
 }
 
 pub(crate) fn rpc_release<C: Core>(rt: &mut Rt<H<C>>, params_json: &str) -> Result<(), String> {
-    let s = unsafe { Obj::from_raw(mk_string(params_json)) };
-    let _ = call_io(rt, "LeapServer.rpcRelease", &[Arg::Obj(s.borrow().raw())])?;
-    Ok(())
+    call_io(rt, "LeapServer.rpcRelease", vec![string(params_json)]).map(drop)
 }
 
-pub(crate) fn handle_hover<C: Core>(
-    rt: &mut Rt<H<C>>,
-    doc: O,
-    init_params: O,
-    params_json: &str,
-) -> Result<String, String> {
-    let s = unsafe { Obj::from_raw(mk_string(params_json)) };
-    let out = call_io(
-        rt,
-        "LeapServer.handleHover",
-        &[Arg::Obj(doc), Arg::Obj(init_params), Arg::Obj(s.borrow().raw())],
-    )?;
-    Ok(out.borrow().str().to_owned())
+pub(crate) fn handle_hover<C: Core>(rt: &mut Rt<H<C>>, doc: Ref<'_>, init_params: Ref<'_>, params_json: &str) -> Result<String, String> {
+    handle_json_request(rt, "LeapServer.handleHover", doc, init_params, params_json)
 }
 
 pub(crate) fn handle_definition<C: Core>(
     rt: &mut Rt<H<C>>,
-    doc: O,
-    init_params: O,
+    doc: Ref<'_>,
+    init_params: Ref<'_>,
     kind: usize,
     params_json: &str,
 ) -> Result<String, String> {
-    let s = unsafe { Obj::from_raw(mk_string(params_json)) };
-    let out = call_io(
-        rt,
-        "LeapServer.handleDefinition",
-        &[
-            Arg::Obj(doc),
-            Arg::Obj(init_params),
-            Arg::Obj(bx(kind)),
-            Arg::Obj(s.borrow().raw()),
-        ],
-    )?;
+    let out = call_io(rt, "LeapServer.handleDefinition", vec![held(doc), held(init_params), nat(kind), string(params_json)])?;
     Ok(out.borrow().str().to_owned())
 }
 
-pub(crate) fn handle_plain_goal<C: Core>(
-    rt: &mut Rt<H<C>>,
-    doc: O,
-    init_params: O,
-    params_json: &str,
-) -> Result<String, String> {
-    let s = unsafe { Obj::from_raw(mk_string(params_json)) };
-    let out = call_io(
-        rt,
-        "LeapServer.handlePlainGoal",
-        &[Arg::Obj(doc), Arg::Obj(init_params), Arg::Obj(s.borrow().raw())],
-    )?;
-    Ok(out.borrow().str().to_owned())
+pub(crate) fn handle_plain_goal<C: Core>(rt: &mut Rt<H<C>>, doc: Ref<'_>, init_params: Ref<'_>, params_json: &str) -> Result<String, String> {
+    handle_json_request(rt, "LeapServer.handlePlainGoal", doc, init_params, params_json)
 }
 
-pub(crate) fn handle_plain_term_goal<C: Core>(
-    rt: &mut Rt<H<C>>,
-    doc: O,
-    init_params: O,
-    params_json: &str,
-) -> Result<String, String> {
-    let s = unsafe { Obj::from_raw(mk_string(params_json)) };
-    let out = call_io(
-        rt,
-        "LeapServer.handlePlainTermGoal",
-        &[Arg::Obj(doc), Arg::Obj(init_params), Arg::Obj(s.borrow().raw())],
-    )?;
-    Ok(out.borrow().str().to_owned())
+pub(crate) fn handle_plain_term_goal<C: Core>(rt: &mut Rt<H<C>>, doc: Ref<'_>, init_params: Ref<'_>, params_json: &str) -> Result<String, String> {
+    handle_json_request(rt, "LeapServer.handlePlainTermGoal", doc, init_params, params_json)
 }
 
-pub(crate) fn handle_rpc_call<C: Core>(
-    rt: &mut Rt<H<C>>,
-    doc: O,
-    init_params: O,
-    params_json: &str,
-) -> Result<String, String> {
+pub(crate) fn handle_rpc_call<C: Core>(rt: &mut Rt<H<C>>, doc: Ref<'_>, init_params: Ref<'_>, params_json: &str) -> Result<String, String> {
     handle_json_request(rt, "LeapServer.handleRpcCall", doc, init_params, params_json)
 }
 
 pub(crate) fn handle_json_request<C: Core>(
     rt: &mut Rt<H<C>>,
     fn_name: &str,
-    doc: O,
-    init_params: O,
+    doc: Ref<'_>,
+    init_params: Ref<'_>,
     params_json: &str,
 ) -> Result<String, String> {
-    let s = unsafe { Obj::from_raw(mk_string(params_json)) };
-    let out = call_io(
-        rt,
-        fn_name,
-        &[Arg::Obj(doc), Arg::Obj(init_params), Arg::Obj(s.borrow().raw())],
-    )?;
+    let out = call_io(rt, fn_name, vec![held(doc), held(init_params), string(params_json)])?;
     Ok(out.borrow().str().to_owned())
 }
 
-pub(crate) fn collect_module_refs<C: Core>(rt: &mut Rt<H<C>>, doc: O) -> Result<String, String> {
-    let out = call_io(rt, "LeapServer.collectModuleRefs", &[Arg::Obj(doc)])?;
+pub(crate) fn collect_module_refs<C: Core>(rt: &mut Rt<H<C>>, doc: Ref<'_>) -> Result<String, String> {
+    let out = call_io(rt, "LeapServer.collectModuleRefs", vec![held(doc)])?;
     Ok(out.borrow().str().to_owned())
 }
 
@@ -433,31 +303,19 @@ fn match_rank(pattern: &str, leaf: &str) -> u8 {
     5
 }
 
-fn read_name_array<C: Core>(h: &mut MetaHost<C>, arr: O) -> Vec<Name> {
-    let n = unsafe { array_size(arr) };
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let elem = unsafe { array_get(arr, i) };
-        out.push(syntax::native_name(h, elem));
-    }
-    out
+fn read_name_array<C: Core>(h: &mut MetaHost<C>, arr: Ref<'_, Array<lean::Name>>) -> Vec<Name> {
+    arr.iter().map(|n| syntax::native_name_ref(h, n)).collect()
 }
 
 lean_rt::prim! {
     /// `LeapServer.matchIdDecls (namespaces : @& Array (Name × Array Name)) (id : @& Name) (danglingDot : Bool) : BaseIO (Array (Name × Name))`
-    fn match_id_decls[C: Core](rt: H<C>, namespaces: Ref, id: Ref, dangling_dot: u8, _w: Erased) -> Obj {
-        let ns_arr = namespaces.raw();
-        let ns_len = unsafe { array_size(ns_arr) };
-        let mut ns_list: Vec<(Name, Vec<Name>)> = Vec::with_capacity(ns_len);
-        for i in 0..ns_len {
-            let pair = unsafe { array_get(ns_arr, i) };
-            let ns_obj = unsafe { ctor_get(pair, 0) };
-            let exs_obj = unsafe { ctor_get(pair, 1) };
-            let ns = syntax::native_name(&mut rt.host, ns_obj);
-            let exs = read_name_array(&mut rt.host, exs_obj);
-            ns_list.push((ns, exs));
-        }
-        let id_name = syntax::native_name(&mut rt.host, id.raw());
+    fn match_id_decls[C: Core](rt: H<C>, namespaces: Ref, id: Ref, dangling_dot: u8, _w: Erased) -> Obj<Array<Prod<lean::Name, lean::Name>>> {
+        let namespaces = namespaces.downcast::<Array<Prod<lean::Name, Array<lean::Name>>>>().map_err(Trap)?;
+        let id = id.downcast::<lean::Name>().map_err(Trap)?;
+        let ns_list: Vec<(Name, Vec<Name>)> = namespaces.iter()
+            .map(|pair| (syntax::native_name_ref(&mut rt.host, pair.fst()), read_name_array(&mut rt.host, pair.snd())))
+            .collect();
+        let id_name = syntax::native_name_ref(&mut rt.host, id);
         let index = ensure_completion_index(rt);
 
         let mut matches: FxHashMap<Name, Name> = FxHashMap::default();
@@ -556,26 +414,20 @@ lean_rt::prim! {
             });
         }
 
-        let mut out: Vec<O> = Vec::with_capacity(pairs.len());
-        for (decl, label) in pairs {
-            let d = syntax::lean_name(&mut rt.host, decl);
-            let l = syntax::lean_name(&mut rt.host, label);
-            unsafe {
-                let prod = alloc_ctor(0, 2, 0);
-                ctor_set(prod, 0, d);
-                ctor_set(prod, 1, l);
-                out.push(prod);
-            }
-        }
-        Ok(unsafe { Obj::from_raw(mk_array(&out)) })
+        let out: Vec<_> = pairs.into_iter()
+            .map(|(decl, label)| Obj::pair(syntax::lean_name_owned(&mut rt.host, decl), syntax::lean_name_owned(&mut rt.host, label)))
+            .collect();
+        Ok(Obj::array_of(out.into_iter()))
     }
 }
 
 lean_rt::prim! {
     /// `LeapServer.matchPrefixDecls (prefixes : @& Array Name) (filter : @& String) : BaseIO (Array Name)`
-    fn match_prefix_decls[C: Core](rt: H<C>, prefixes: Ref, filter: Ref, _w: Erased) -> Obj {
-        let prefix_list = read_name_array(&mut rt.host, prefixes.raw());
-        let filter_str = filter.str().to_owned();
+    fn match_prefix_decls[C: Core](rt: H<C>, prefixes: Ref, filter: Ref, _w: Erased) -> Obj<Array<lean::Name>> {
+        let prefixes = prefixes.downcast::<Array<lean::Name>>().map_err(Trap)?;
+        let filter = filter.downcast::<Str>().map_err(Trap)?;
+        let prefix_list = read_name_array(&mut rt.host, prefixes);
+        let filter_str = filter.as_str().to_owned();
         let index = ensure_completion_index(rt);
 
         let mut seen: FxHashSet<Name> = FxHashSet::default();
@@ -610,11 +462,8 @@ lean_rt::prim! {
         }
         rt.host.completion_index = Some(index);
 
-        let out: Vec<O> = found
-            .into_iter()
-            .map(|decl| syntax::lean_name(&mut rt.host, decl))
-            .collect();
-        Ok(unsafe { Obj::from_raw(mk_array(&out)) })
+        let out: Vec<_> = found.into_iter().map(|decl| syntax::lean_name_owned(&mut rt.host, decl)).collect();
+        Ok(Obj::array_of(out.into_iter()))
     }
 }
 

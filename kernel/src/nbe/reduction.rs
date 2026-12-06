@@ -73,7 +73,6 @@ pub(super) struct ReductionCheckpoint {
     infer: Table<(V, u32)>,
     types: FxHashMap<V, V>,
     checked: Table<V>,
-    string_types: FxHashMap<(Expr, u32), V>,
     props: FxHashMap<V, bool>,
     closed: Vec<Option<bool>>,
     equal: [Table<()>; 2],
@@ -135,7 +134,6 @@ impl ReductionCheckpoint {
             infer,
             types,
             checked,
-            string_types,
             props,
             closed,
             equal,
@@ -146,6 +144,7 @@ impl ReductionCheckpoint {
             native: _,
             signatures: _,
             generation: _,
+            verdict_known: _,
         } = &en.s;
         Self {
             #[cfg(any(debug_assertions, test))]
@@ -185,7 +184,6 @@ impl ReductionCheckpoint {
             infer: infer.clone(),
             types: types.clone(),
             checked: checked.clone(),
-            string_types: string_types.clone(),
             props: props.clone(),
             closed: closed.clone(),
             equal: equal.clone(),
@@ -257,7 +255,6 @@ impl ReductionCheckpoint {
         s.infer = self.infer;
         s.types = self.types;
         s.checked = self.checked;
-        s.string_types = self.string_types;
         s.props = self.props;
         s.closed = self.closed;
         s.equal = self.equal;
@@ -424,11 +421,6 @@ impl Engine<'_> {
         assert!(s.infer.all_entries(|e, t, (v, _)| ev(e, t, v)));
         assert!(s.types.iter().all(|(&a, &b)| value(a) && value(b)));
         assert!(s.checked.all_entries(|v, _, t| value(V(v)) && value(t)));
-        assert!(
-            s.string_types
-                .iter()
-                .all(|(&(e, _), &v)| expr(e) && value(v))
-        );
         assert!(s.props.keys().copied().all(value) && s.closed.len() <= s.vals.len());
         for table in s.equal.iter().chain(&s.unequal).chain(&s.incongruent) {
             assert!(table.all_entries(|a, b, _| value(V(a)) && value(V(b))));

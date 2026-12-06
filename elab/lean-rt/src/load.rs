@@ -34,7 +34,7 @@ pub fn load<H: Host>(host: H, im: Images, first: &[bool], setup: impl FnOnce(&mu
     let cache = directory::Cache::new(&rt, &im, first);
     rt.directory_key = cache.as_ref().map(|c| c.key);
     if let Some(cache) = &cache && cache.restore(&mut rt, &im)? {
-        rt.fns.finish_image_imports();
+        rt.fns.finish_imports();
         return Ok((rt, im));
     }
     let prefix = if let Some(cache) = &cache { cache.restore_prefix(&mut rt, &im)? } else { None };
@@ -43,7 +43,7 @@ pub fn load<H: Host>(host: H, im: Images, first: &[bool], setup: impl FnOnce(&mu
         if let Some(cache) = &cache {
             let _ = cache.save(&rt, &im, Some(p), p.exports.clone())?;
         }
-        rt.fns.finish_image_imports();
+        rt.fns.finish_imports();
         return Ok((rt, im));
     }
     let start_mod = prefix.as_ref().map_or(0, |p| p.modules);
@@ -131,11 +131,7 @@ pub fn load<H: Host>(host: H, im: Images, first: &[bool], setup: impl FnOnce(&mu
     }
     let exports_vec: Vec<(String, u32)> = exports.into_iter().collect();
     let saved_names = if let Some(cache) = cache { cache.save(&rt, &im, prefix.as_ref(), exports_vec)? } else { None };
-    if start_fn > 0 {
-        rt.fns.finish_imports_from(start_fn);
-    } else {
-        rt.fns.finish_imports();
-    }
+    rt.fns.finish_imports();
     rt.compact_imported_index(saved_names);
     Ok((rt, im))
 }

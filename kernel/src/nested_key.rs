@@ -5,7 +5,7 @@ use crate::{arena::Arena, expr_ast::Node, level_ast::Univ};
 /// Lean's `Level` equality: the same constructor, the same parameter name, and
 /// children compared the same way. No normalization: `max u v` and `max v u`
 /// differ.
-pub fn same_level(levels: &Arena<Univ>, a: u32, b: u32) -> bool {
+pub(crate) fn same_level(levels: &Arena<Univ>, a: u32, b: u32) -> bool {
     if a == b {
         return true;
     }
@@ -21,7 +21,7 @@ pub fn same_level(levels: &Arena<Univ>, a: u32, b: u32) -> bool {
 }
 
 /// Pointwise `same_level` on two universe argument lists.
-pub fn same_levels(levels: &Arena<Univ>, a: &[u32], b: &[u32]) -> bool {
+pub(crate) fn same_levels(levels: &Arena<Univ>, a: &[u32], b: &[u32]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -37,7 +37,7 @@ pub fn same_levels(levels: &Arena<Univ>, a: &[u32], b: &[u32]) -> bool {
 
 /// Lean's structural `Expr` equality on `a` and `b`, with `same_level` on the
 /// levels of sorts and constants.
-pub fn same_key(nodes: &Arena<Node>, levels: &Arena<Univ>, a: u32, b: u32) -> bool {
+pub(crate) fn same_key(nodes: &Arena<Node>, levels: &Arena<Univ>, a: u32, b: u32) -> bool {
     if a == b {
         return true;
     }

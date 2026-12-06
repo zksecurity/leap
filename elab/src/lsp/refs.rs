@@ -244,15 +244,20 @@ impl ReferenceIndex {
         workspace_modules: &[WorkspaceModuleInfo],
     ) {
         self.add_src_search_path(src_search_path);
-        for wm in workspace_modules {
-            self.workspace_modules.insert(wm.name.clone(), wm.clone());
-        }
+        self.add_workspace_modules(workspace_modules);
         if let Some(old_mod) = self.uri_to_module.insert(uri.to_owned(), module_name.to_owned())
             && old_mod != module_name
         {
             self.workers.remove(&old_mod);
         }
         self.finalized_versions.remove(uri);
+    }
+
+    /// Learn workspace modules from a Lake `Plan` (a worker's, or the whole workspace's).
+    pub fn add_workspace_modules(&mut self, workspace_modules: &[WorkspaceModuleInfo]) {
+        for wm in workspace_modules {
+            self.workspace_modules.insert(wm.name.clone(), wm.clone());
+        }
     }
 
     pub fn remove_worker(&mut self, uri: &str) {

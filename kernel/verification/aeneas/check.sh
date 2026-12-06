@@ -5,6 +5,7 @@
 # lean/Kernel`) checks the translation itself.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+python3 "$here/check-heartbeats.py"
 recorded=$(sed -n 's/^sources //p' "$here/lean/Kernel/Generated.stamp")
 current=$("$here/sources-digest.sh")
 if [ "$recorded" != "$current" ]; then

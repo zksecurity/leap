@@ -1,0 +1,626 @@
+# 15 small local Rust rewrites against kernel/src (pin 76c531f89a) eliminating all 13 RUN3 Aeneas failures and 25 stdlib trait-impl errors.
+
+--- a/kernel/src/env.rs
++++ b/kernel/src/env.rs
+@@ -129,6 +129,33 @@
+     pub(crate) name_intern: Map<NameKey, Name>,
+     pub(crate) checking_cache: Option<Arc<CheckingCache>>,
+ }
++fn classify_decl_meta(kind: &Kind) -> (u8, u8, u32) {
++    match kind {
++        Kind::Definition { hints, .. } => match *hints {
++            Hints::Abbrev => (1, 1 | (2 << 2), 0),
++            Hints::Opaque => (1, 1, 0),
++            Hints::Regular(h) => (1, 1 | (1 << 2), h),
++        },
++        Kind::Recursor { .. } => (2, 1, 0),
++        Kind::Constructor { .. } => (3, 1, 0),
++        Kind::Inductive { indices, ctors, recursive, .. } => {
++            if *indices == 0 && !*recursive && ctors.len() == 1 {
++                (4, 1 | 2, 0)
++            } else {
++                (4, 1, 0)
++            }
++        }
++        Kind::Quot(kind) => {
++            let s = kind.as_str();
++            if s == "lift" { (5, 1, 0) }
++            else if s == "ind" { (6, 1, 0) }
++            else if s == "ctor" { (7, 1, 0) }
++            else { (0, 1, 0) }
++        }
++        _ => (0, 1, 0),
++    }
++}
++
+ impl Environment {
+     #[inline(always)]
+     pub(crate) fn checking_cache(&self) -> Option<&CheckingCache> {
+@@ -212,32 +239,11 @@
+             let n_names = self.names.len();
+             let mut dense = vec![None; n_names];
+             let mut meta = vec![DeclMeta::default(); n_names];
+-            for (&name, decl) in self.decls.iter() {
+-                let idx = name as usize;
+-                if idx < n_names {
+-                    let (class, flags, height) = match &decl.kind {
+-                        Kind::Definition { hints, .. } => match *hints {
+-                            Hints::Abbrev => (1, 1 | (2 << 2), 0),
+-                            Hints::Opaque => (1, 1, 0),
+-                            Hints::Regular(h) => (1, 1 | (1 << 2), h),
+-                        },
+-                        Kind::Recursor { .. } => (2, 1, 0),
+-                        Kind::Constructor { .. } => (3, 1, 0),
+-                        Kind::Inductive {
+-                            indices: 0,
+-                            ctors,
+-                            recursive: false,
+-                            ..
+-                        } if ctors.len() == 1 => (4, 1 | 2, 0),
+-                        Kind::Inductive { .. } => (4, 1, 0),
+-                        Kind::Quot(kind) => match kind.as_str() {
+-                            "lift" => (5, 1, 0),
+-                            "ind" => (6, 1, 0),
+-                            "ctor" => (7, 1, 0),
+-                            _ => (0, 1, 0),
+-                        },
+-                        _ => (0, 1, 0),
+-                    };
++            let mut idx = 0usize;
++            while idx < n_names {
++                let name = idx as u32;
++                if let Some(decl) = self.decls.get(&name) {
++                    let (class, flags, height) = classify_decl_meta(&decl.kind);
+                     meta[idx] = DeclMeta {
+                         class,
+                         flags,
+@@ -245,6 +251,7 @@
+                     };
+                     dense[idx] = Some(Arc::clone(decl));
+                 }
++                idx += 1;
+             }
+             (Some(dense), Some(meta))
+         } else {
+@@ -400,15 +407,27 @@
+         let NameKey::Str(family, part) = &self.name_keys[n as usize] else {
+             return None;
+         };
+-        let slot = match part.strip_prefix("rec")? {
+-            "" => 0,
+-            k => {
+-                let k = k.strip_prefix('_')?;
+-                if k.starts_with('0') || !k.bytes().all(|b| b.is_ascii_digit()) {
++        let bytes = part.as_bytes();
++        if bytes.len() < 3 || bytes[0] != b'r' || bytes[1] != b'e' || bytes[2] != b'c' {
++            return None;
++        }
++        let slot = if bytes.len() == 3 {
++            0
++        } else {
++            if bytes[3] != b'_' || bytes.len() == 4 || bytes[4] == b'0' {
++                return None;
++            }
++            let mut val = 0usize;
++            let mut bi = 4;
++            while bi < bytes.len() {
++                let b = bytes[bi];
++                if !b.is_ascii_digit() {
+                     return None;
+                 }
+-                k.parse::<usize>().ok()?
++                val = val.checked_mul(10)?.checked_add((b - b'0') as usize)?;
++                bi += 1;
+             }
++            val
+         };
+         let Kind::Inductive { all, nested, .. } = &self.decls.get(family)?.kind else {
+             return None;
+--- a/kernel/src/inductive.rs
++++ b/kernel/src/inductive.rs
+@@ -964,6 +964,18 @@
+         .map_err(|error| generation_error(input, inds, ctors, recnames, error))
+ }
+ 
++fn check_formers_and_domains(
++    ck: &mut Checker<'_>,
++    inds: &[Ind],
++    ctors: &[Ctor],
++    np: usize,
++    params: &mut Vec<Expr>,
++) -> Result<(Level, Vec<Level>)> {
++    let formed = check_type_formers(ck, inds, np, params)?;
++    check_ctor_param_domains(ck, ctors, params, np)?;
++    Ok(formed)
++}
++
+ fn generate_inner(
+     input: &mut Input,
+     inds: &[Ind],
+@@ -984,8 +996,7 @@
+         unsafe_,
+     );
+     let mut params = Vec::new();
+-    let result = check_type_formers(&mut ck, inds, np, &mut params)
+-        .and_then(|formed| check_ctor_param_domains(&mut ck, ctors, &params, np).map(|()| formed));
++    let result = check_formers_and_domains(&mut ck, inds, ctors, np, &mut params);
+     let saved_locals = ck.en.locals().to_vec();
+     let saved_binders = ck.en.local_binders.clone();
+     (input.t, input.checks) = ck.into_parts();
+--- a/kernel/src/native.rs
++++ b/kernel/src/native.rs
+@@ -363,7 +363,9 @@
+ 
+ /// The declarations native results stand for: `Nat.beq` and `Nat.ble` give `Bool.true` or `Bool.false`, the others a
+ /// literal of `Nat`, which unfolds to `Nat.zero` and `Nat.succ`.
+-const RESULT_NAMES: [&str; 5] = ["Nat", "Nat.zero", "Nat.succ", "Bool.true", "Bool.false"];
++fn is_result_name(s: &str) -> bool {
++    s == "Nat" || s == "Nat.zero" || s == "Nat.succ" || s == "Bool.true" || s == "Bool.false"
++}
+ 
+ fn matches(reference: &Reference, t: &Terms, env: &Environment, name: Name) -> bool {
+     let Some(&root) = reference.input.env.name_map.get(&env.names[name as usize]) else {
+@@ -396,7 +398,7 @@
+         // A result names these by display text (`nbe::Known`): the package's must be the declarations the text names,
+         // or its results would be another package's values.
+         let text = &reference.input.env.names[n as usize];
+-        if RESULT_NAMES.contains(&text.as_ref()) && env.name_map.get(text) != Some(&actual_name) {
++        if is_result_name(text.as_ref()) && env.name_map.get(text) != Some(&actual_name) {
+             return false;
+         }
+         members.insert(n);
+@@ -425,9 +427,18 @@
+         {
+             return false;
+         }
+-        todo.extend(matcher.dependencies.into_iter().map(|(b, a)| (b, Some(a))));
++        for (b, a) in matcher.dependencies {
++            todo.push((b, Some(a)));
++        }
+         if let Some(group) = reference.group.get(&n) {
+-            todo.extend(group.iter().filter(|&&g| g != n).map(|&g| (g, None)));
++            let mut gi = 0;
++            while gi < group.len() {
++                let g = group[gi];
++                if g != n {
++                    todo.push((g, None));
++                }
++                gi += 1;
++            }
+         }
+     }
+     true
+--- a/kernel/src/nbe.rs
++++ b/kernel/src/nbe.rs
+@@ -263,8 +263,10 @@
+ 
+ #[inline]
+ fn neu_hash_of(vals: &[Slot], spines: &[Spine], spine_args: &[V], v: V) -> u32 {
+-    let Val::Neutral(head, sp) = vals[v.0 as usize].val else {
+-        unreachable!("neu_hash_of on non-neutral")
++    let val = vals[v.0 as usize].val;
++    let (head, sp) = match val {
++        Val::Neutral(head, sp) => (head, sp),
++        _ => unreachable!("neu_hash_of on non-neutral"),
+     };
+     let s = spines[sp as usize];
+     let args = &spine_args[s.start as usize..(s.start + s.len) as usize];
+@@ -1495,38 +1497,40 @@
+     }
+ 
+     fn list(&mut self, levels: &[Level]) -> List {
+-        match levels {
+-            [] => List(0),
+-            &[a] => {
+-                let key = u64::from(a);
+-                if let Some(l) = self.s.list1.get(key) {
+-                    return l;
+-                }
+-                let l = List(id(self.s.lists.len()));
+-                self.s.lists.push(levels.into());
+-                self.s.list1.insert(key, l);
+-                l
+-            }
+-            &[a, b] => {
+-                let key = pack(a, b);
+-                if let Some(l) = self.s.list2.get(key) {
+-                    return l;
+-                }
+-                let l = List(id(self.s.lists.len()));
+-                self.s.lists.push(levels.into());
+-                self.s.list2.insert(key, l);
+-                l
+-            }
+-            _ => {
+-                if let Some(&l) = self.s.list_ids.get(levels) {
+-                    return l;
+-                }
+-                let l = List(id(self.s.lists.len()));
+-                self.s.lists.push(levels.into());
+-                self.s.list_ids.insert(levels.into(), l);
+-                l
+-            }
++        let len = levels.len();
++        if len == 0 {
++            return List(0);
+         }
++        if len == 1 {
++            let a = levels[0];
++            let key = u64::from(a);
++            if let Some(l) = self.s.list1.get(key) {
++                return l;
++            }
++            let l = List(id(self.s.lists.len()));
++            self.s.lists.push(levels.into());
++            self.s.list1.insert(key, l);
++            return l;
++        }
++        if len == 2 {
++            let a = levels[0];
++            let b = levels[1];
++            let key = pack(a, b);
++            if let Some(l) = self.s.list2.get(key) {
++                return l;
++            }
++            let l = List(id(self.s.lists.len()));
++            self.s.lists.push(levels.into());
++            self.s.list2.insert(key, l);
++            return l;
++        }
++        if let Some(&l) = self.s.list_ids.get(levels) {
++            return l;
++        }
++        let l = List(id(self.s.lists.len()));
++        self.s.lists.push(levels.into());
++        self.s.list_ids.insert(levels.into(), l);
++        l
+     }
+ 
+     // ------------------------------------------------------------ values
+@@ -2521,8 +2525,9 @@
+             if class == Class::Constructor && Some(n) == self.known.nat_succ && i > 0 {
+                 i -= 1;
+                 let a = self.eval(env, args[i])?;
+-                if let Some(num) = self.view().nat_value(a) {
+-                    let mut f = self.nat(num + BigUint::one());
++                let next_num = self.view().nat_value(a).map(|num| num + BigUint::one());
++                if let Some(next_num) = next_num {
++                    let mut f = self.nat(next_num);
+                     while i > 0 {
+                         i -= 1;
+                         let a = self.eval(env, args[i])?;
+@@ -3381,14 +3386,8 @@
+             if stamp_root {
+                 self.s.vals[root.0 as usize].whnf_or_domain = cur.0;
+             }
+-            if let Some(mut number) = self.nat_from_whnf(cur)? {
+-                while let Some((operand, application)) = pending.pop() {
+-                    number += 1u32;
+-                    let result = self.nat(number.clone());
+-                    self.s.vals[application.0 as usize].red = result.0;
+-                    self.s.vals[operand.0 as usize].whnf_or_domain = result.0;
+-                }
+-                return Ok(Some(number));
++            if let Some(number) = self.nat_from_whnf(cur)? {
++                return Ok(Some(self.finish_increment_pending(number, &mut pending)));
+             }
+             let Some((operand, application)) = pending.pop() else { return Ok(None) };
+             let Val::Neutral(Head::Const(_, levels, _), sp) = self.view().val(application) else {
+@@ -3405,6 +3404,16 @@
+         }
+     }
+ 
++    fn finish_increment_pending(&mut self, mut number: BigUint, pending: &mut Vec<(V, V)>) -> BigUint {
++        while let Some((operand, application)) = pending.pop() {
++            number += 1u32;
++            let result = self.nat(number.clone());
++            self.s.vals[application.0 as usize].red = result.0;
++            self.s.vals[operand.0 as usize].whnf_or_domain = result.0;
++        }
++        number
++    }
++
+     fn iota(&mut self, n: Name, levels: List, sp: u32) -> Result<Option<V>> {
+         let d = self.view().decl(n)?;
+         let Kind::Recursor {
+@@ -4356,10 +4365,13 @@
+                     )).into());
+                 }
+                 let mut head_env = env;
++                let mut args_len = args.len();
+                 if !check {
+-                    while let (&Node::Lam(dom, body), Some((&arg, rest))) =
+-                        (self.view().node(head), args.split_last())
+-                    {
++                    while args_len > 0 {
++                        let Node::Lam(dom, body) = *self.view().node(head) else {
++                            break;
++                        };
++                        let arg = args[args_len - 1];
+                         let _ = self.eval(head_env, dom)?;
+                         let av = if self.view().mask(body) & 1 != 0 {
+                             self.eval(env, arg)?
+@@ -4368,8 +4380,9 @@
+                         };
+                         head_env = self.extend(head_env, av);
+                         head = body;
+-                        args = rest;
++                        args_len -= 1;
+                     }
++                    args = &args[..args_len];
+                     if args.is_empty() {
+                         return self.infer(false, head_env, head);
+                     }
+@@ -5454,6 +5467,34 @@
+         diagnostic::verdict(self, r)
+     }
+ 
++    fn check_telescope_inner(&mut self, mut e: Expr, saved_d: u32) -> Result<Level> {
++        let mut env = ROOT;
++        let mut sorts = SmallVec::<[Level; 8]>::new();
++        while let Node::Pi(dom, body) = *self.view().node(e) {
++            if self.depth + (self.d - saved_d) >= self.depth_limit {
++                return Err(Error::Unsupported(crate::error::Diagnostic::resource(
++                    KernelException::DeepRecursion,
++                    "recursion depth limit exceeded",
++                ))
++                .into());
++            }
++            let dt = self.infer(true, env, dom)?;
++            let l1 = self.source_sort_level(dt, env, dom)?;
++            sorts.push(l1);
++            let dv = self.eval(env, dom)?;
++            let x = self.fresh(self.d, dv);
++            self.d += 1;
++            env = self.extend(env, x);
++            e = body;
++        }
++        let bt = self.infer(true, env, e)?;
++        let mut l = self.source_sort_level(bt, env, e)?;
++        for &l1 in sorts.iter().rev() {
++            l = self.s.u.imax(l1, l);
++        }
++        Ok(l)
++    }
++
+     fn check_telescope(&mut self, ty: Expr) -> Result<Level> {
+         if !matches!(*self.view().node(ty), Node::Pi(..)) || self.view().has_free(ty) {
+             let tt = self.infer(true, ROOT, ty)?;
+@@ -5473,34 +5514,7 @@
+             return self.sort_level(t);
+         }
+         let saved_d = self.d;
+-        let mut env = ROOT;
+-        let mut e = ty;
+-        let mut sorts = SmallVec::<[Level; 8]>::new();
+-        let res = (|| -> Result<Level> {
+-            while let Node::Pi(dom, body) = *self.view().node(e) {
+-                if self.depth + (self.d - saved_d) >= self.depth_limit {
+-                    return Err(Error::Unsupported(crate::error::Diagnostic::resource(
+-                        KernelException::DeepRecursion,
+-                        "recursion depth limit exceeded",
+-                    ))
+-                    .into());
+-                }
+-                let dt = self.infer(true, env, dom)?;
+-                let l1 = self.source_sort_level(dt, env, dom)?;
+-                sorts.push(l1);
+-                let dv = self.eval(env, dom)?;
+-                let x = self.fresh(self.d, dv);
+-                self.d += 1;
+-                env = self.extend(env, x);
+-                e = body;
+-            }
+-            let bt = self.infer(true, env, e)?;
+-            let mut l = self.source_sort_level(bt, env, e)?;
+-            for &l1 in sorts.iter().rev() {
+-                l = self.s.u.imax(l1, l);
+-            }
+-            Ok(l)
+-        })();
++        let res = self.check_telescope_inner(ty, saved_d);
+         self.d = saved_d;
+         match res {
+             Ok(l) => {
+@@ -5508,7 +5522,7 @@
+                 self.s.infer.insert(pack(ROOT.0, ty), (sort, scope));
+                 Ok(l)
+             }
+-            Err(err @ Failure::Error(Error::Unsupported(_))) => Err(err),
++            Err(Failure::Error(Error::Unsupported(d))) => Err(Failure::Error(Error::Unsupported(d))),
+             Err(err) => {
+                 // Re-run recursively on error for exact structured diagnostic binders.
+                 let tt = self.infer(true, ROOT, ty)?;
+--- a/kernel/src/parse/views.rs
++++ b/kernel/src/parse/views.rs
+@@ -200,7 +200,17 @@
+                 return Err("partial axiom owner is outside the module's imports".into());
+             }
+             let n = if let Some(copies) = self.copies.get(&display) {
+-                copies.iter().copied().find(|n| self.owner.get(n) == Some(&owner))
++                let mut found = None;
++                let mut ci = 0;
++                while ci < copies.len() {
++                    let cand = copies[ci];
++                    if self.owner.get(&cand) == Some(&owner) {
++                        found = Some(cand);
++                        break;
++                    }
++                    ci += 1;
++                }
++                found
+             } else {
+                 (self.owner.get(&display) == Some(&owner)).then_some(display)
+             };
+--- a/kernel/src/parse.rs
++++ b/kernel/src/parse.rs
+@@ -1390,18 +1390,13 @@
+                     }
+                 }
+                 Node::Const(_, us) => {
+-                    for &l in us.as_slice() {
+-                        let lm = self.level_masks[l as usize];
+-                        if lm & (1u64 << 63) != 0 {
+-                            overflow = true;
+-                            break;
+-                        }
+-                        if lm & !decl_mask != 0 {
+-                            ok = false;
+-                            break;
+-                        }
++                    let (levels_ok, levels_overflow) = check_level_masks(us.as_slice(), &self.level_masks, decl_mask);
++                    if levels_overflow {
++                        overflow = true;
++                        break;
+                     }
+-                    if !ok || overflow {
++                    if !levels_ok {
++                        ok = false;
+                         break;
+                     }
+                 }
+@@ -1625,39 +1620,7 @@
+         let mut todo = std::mem::take(&mut self.dep_todo);
+         todo.clear();
+         todo.push(e);
+-        let result = (|| -> Result<()> {
+-            while let Some(e) = todo.pop() {
+-                let transactional = self.transaction.is_some();
+-                let mut visit = |e: Expr| {
+-                    if !std::mem::replace(&mut self.dependencies[e as usize], true) {
+-                        if transactional { self.dependency_undo.push(e as usize); }
+-                        todo.push(e);
+-                    }
+-                };
+-                match self.t.nodes[e as usize] {
+-                    Node::Pi(a, b) | Node::Lam(a, b) | Node::App(a, b) => {
+-                        visit(a);
+-                        visit(b);
+-                    }
+-                    Node::Let(a, b, c) => {
+-                        visit(a);
+-                        visit(b);
+-                        visit(c);
+-                    }
+-                    Node::Proj(n, _, a) => {
+-                        visit(a);
+-                        self.get_dependency(n)?;
+-                    }
+-                    Node::Const(n, _) => {
+-                        self.get_dependency(n)?;
+-                    }
+-                    Node::Nat(_) => self.literal_dependencies(&NAT_LITERAL_NAMES)?,
+-                    Node::Str(_) => self.string_literal_support()?,
+-                    _ => {}
+-                }
+-            }
+-            Ok(())
+-        })();
++        let result = self.check_dependencies_loop(&mut todo);
+         self.dep_todo = todo;
+         result
+     }
+@@ -1683,7 +1646,56 @@
+         let mut todo = std::mem::take(&mut self.dep_todo);
+         todo.clear();
+         todo.push(root);
+-        let result = (|| -> Result<()> {
++        let result = self.check_dependencies_for_loop(&mut todo, owner_id, is_job);
++        self.dep_todo = todo;
++        result
++    }
++    fn check_dependencies_loop(&mut self, todo: &mut Vec<Expr>) -> Result<()> {
++        while let Some(e) = todo.pop() {
++            let transactional = self.transaction.is_some();
++            match self.t.nodes[e as usize] {
++                Node::Pi(a, b) | Node::Lam(a, b) | Node::App(a, b) => {
++                    if !std::mem::replace(&mut self.dependencies[a as usize], true) {
++                        if transactional { self.dependency_undo.push(a as usize); }
++                        todo.push(a);
++                    }
++                    if !std::mem::replace(&mut self.dependencies[b as usize], true) {
++                        if transactional { self.dependency_undo.push(b as usize); }
++                        todo.push(b);
++                    }
++                }
++                Node::Let(a, b, c) => {
++                    if !std::mem::replace(&mut self.dependencies[a as usize], true) {
++                        if transactional { self.dependency_undo.push(a as usize); }
++                        todo.push(a);
++                    }
++                    if !std::mem::replace(&mut self.dependencies[b as usize], true) {
++                        if transactional { self.dependency_undo.push(b as usize); }
++                        todo.push(b);
++                    }
++                    if !std::mem::replace(&mut self.dependencies[c as usize], true) {
++                        if transactional { self.dependency_undo.push(c as usize); }
++                        todo.push(c);
++                    }
++                }
++                Node::Proj(n, _, a) => {
++                    if !std::mem::replace(&mut self.dependencies[a as usize], true) {
++                        if transactional { self.dependency_undo.push(a as usize); }
++                        todo.push(a);
++                    }
++                    self.get_dependency(n)?;
++                }
++                Node::Const(n, _) => {
++                    self.get_dependency(n)?;
++                }
++                Node::Nat(_) => self.literal_dependencies(&NAT_LITERAL_NAMES)?,
++                Node::Str(_) => self.string_literal_support()?,
++                _ => {}
++            }
++        }
++        Ok(())
++    }
++    fn check_dependencies_for_loop(&mut self, todo: &mut Vec<Expr>, owner_id: u32, is_job: bool) -> Result<()> {
+             while let Some(e) = todo.pop() {
+                 let idx = e as usize;
+                 let prev = self.dep_graph.owner[idx];
+@@ -1785,10 +1797,7 @@
+                     _ => {}
+                 }
+             }
+-            Ok(())
+-        })();
+-        self.dep_todo = todo;
+-        result
++        Ok(())
+     }
+     fn mark_dependency(&mut self, e: Expr) -> bool {
+         let old = std::mem::replace(&mut self.dependencies[e as usize], true);
+@@ -2135,6 +2144,21 @@
+ /// immediately follows the definitions and shared subterms it depends on.
+ /// Every edge goes from an earlier job index `j < i` to `i`, so the graph is
+ /// acyclic and every job is visited exactly once in O(|nodes| + |edges|).
++fn check_level_masks(us: &[Level], level_masks: &[u64], decl_mask: u64) -> (bool, bool) {
++    let mut i = 0;
++    while i < us.len() {
++        let lm = level_masks[us[i] as usize];
++        if lm & (1u64 << 63) != 0 {
++            return (true, true);
++        }
++        if lm & !decl_mask != 0 {
++            return (false, false);
++        }
++        i += 1;
++    }
++    (true, false)
++}
++
+ fn reorder_jobs(jobs: &[Job], t: &Terms, name_count: usize) -> Vec<usize> {
+     let n = jobs.len();
+     let mut name_to_job = vec![u32::MAX; name_count];
+@@ -2163,10 +2187,7 @@
+             if prev == iu {
+                 continue;
+             }
+-            let node = match contiguous.get(idx) {
+-                Some(n) => n,
+-                None => &t.nodes[idx],
+-            };
++            let node = &t.nodes[idx];
+             match node {
+                 Node::Const(name, _) => {
+                     owner[idx] = iu;

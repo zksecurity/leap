@@ -88,7 +88,7 @@ impl<C: Core> Elab<C> {
     fn below_from_rec(&mut self, rec: Name, np: usize, name: Name) -> R<Const> {
         let saved = self.m.lctx();
         let r = (|| {
-            let c = self.m.env_get(rec).cloned().ok_or_else(|| crate::meta::Ex::Error("unknown recursor".into()))?;
+            let c = self.m.env_get(rec).cloned().ok_or_else(|| crate::meta::Ex::error("unknown recursor"))?;
             let Kind::Rec { nmotives, nminors, .. } = c.kind else { return err("not a recursor") };
             let nm = nmotives as usize;
             let nn = nminors as usize;
@@ -170,7 +170,7 @@ impl<C: Core> Elab<C> {
 
     /// `mkBRecOnFromRec`: a recursor into motive/below pairs, its first projection, and its equation by cases.
     fn brec_on_from_rec(&mut self, rec: Name, np: usize, all: &[Name], name: Name, exported: Exported) -> R<()> {
-        let c = self.m.env_get(rec).cloned().ok_or_else(|| crate::meta::Ex::Error("unknown recursor".into()))?;
+        let c = self.m.env_get(rec).cloned().ok_or_else(|| crate::meta::Ex::error("unknown recursor"))?;
         let Kind::Rec { nmotives, nminors, .. } = c.kind else { return err("not a recursor") };
         let nm = nmotives as usize;
         let nn = nminors as usize;

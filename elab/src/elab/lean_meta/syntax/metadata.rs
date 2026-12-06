@@ -34,9 +34,9 @@ pub(in crate::elab::lean_meta) fn metadata_syntax<C: Core>(
         Ok(match i.view() {
             SourceInfoView::None => Source::None,
             SourceInfoView::Original(x) => Source::Original(
-                span(x.leading(), indexes, sources, current)?,
+                span(x.leading().erase(), indexes, sources, current)?,
                 at(x.pos().erase())?,
-                span(x.trailing(), indexes, sources, current)?,
+                span(x.trailing().erase(), indexes, sources, current)?,
                 at(x.end_pos().erase())?,
             ),
             SourceInfoView::Synthetic(x) => Source::Synthetic(
@@ -71,7 +71,7 @@ pub(in crate::elab::lean_meta) fn metadata_syntax<C: Core>(
                         Resolved::Decl(n, d.fields().iter().map(|f| f.as_str().into()).collect())
                     }
                 }).collect();
-                let raw = span(x.raw_val(), indexes, sources, current)?;
+                let raw = span(x.raw_val().erase(), indexes, sources, current)?;
                 Tree::Ident(i, raw, name(h, x.val()), ps)
             }
         })
@@ -79,12 +79,12 @@ pub(in crate::elab::lean_meta) fn metadata_syntax<C: Core>(
     let stx = stx.downcast::<lean::Syntax>().map_err(Trap)?;
     let mut indexes = FxHashMap::default();
     let mut sources = Vec::new();
-    let source = h.source;
+    let source = h.source.borrow().addr();
     let current = h
         .elab_held()
         .parser_view
         .as_ref()
-        .map(|v| (source as usize, v.src.clone()));
+        .map(|v| (source, v.src.clone()));
     let tree = tree(h, stx, &mut indexes, &mut sources, &current)?;
     Ok(SyntaxValue { sources, tree })
 }

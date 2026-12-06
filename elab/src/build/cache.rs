@@ -1,7 +1,6 @@
 //! Build artifacts are keyed by the compiler build and immutable input-file identities.
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -17,11 +16,22 @@ pub(crate) struct Lease {
     writer: Option<File>,
 }
 
+/// Lock `file` as `flock`'s `operation` says: shared (`LOCK_SH`) or exclusive (`LOCK_EX`), failing at once on a
+/// conflict with `LOCK_NB` instead of waiting.
 fn lock(file: &File, operation: i32) -> std::io::Result<()> {
+    let shared = operation & libc::LOCK_SH != 0;
+    if operation & libc::LOCK_NB != 0 {
+        let taken = if shared { file.try_lock_shared() } else { file.try_lock() };
+        return taken.map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => std::io::ErrorKind::WouldBlock.into(),
+            std::fs::TryLockError::Error(e) => e,
+        });
+    }
     loop {
-        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 { return Ok(()); }
-        let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted { return Err(error); }
+        match if shared { file.lock_shared() } else { file.lock() } {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            r => return r,
+        }
     }
 }
 
@@ -249,13 +259,15 @@ fn process_holds(path: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::ffi::OsStrExt;
     let prefix = path.as_os_str().as_bytes();
+    // This process's effective user, `/proc/self`'s owner.
+    let euid = std::fs::metadata("/proc/self")?.uid();
     for entry in std::fs::read_dir("/proc")? {
         let entry = entry?;
         if !entry.file_name().as_bytes().iter().all(u8::is_ascii_digit) { continue; }
         let process = entry.path();
         // The cache belongs to this user's compiler processes; other users' proc entries are not readable.
         match process.metadata() {
-            Ok(metadata) if metadata.uid() != unsafe { libc::geteuid() } => continue,
+            Ok(metadata) if metadata.uid() != euid => continue,
             Ok(_) => {},
             Err(e) if process_gone(&e) => continue,
             Err(e) => return Err(e),
@@ -273,13 +285,26 @@ fn process_holds(path: &Path) -> std::io::Result<bool> {
             Err(e) if process_gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => continue,
             Err(e) => return Err(e),
         };
-        for fd in fds {
-            match std::fs::read_link(fd?.path()) {
-                Ok(target) if target.starts_with(path) => return Ok(true),
-                Ok(_) => {},
-                Err(e) if process_gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => {},
-                Err(e) => return Err(e),
-            }
+        if open_files_below(fds, path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// An opened proc fd directory can outlive its process. Iterating it then reports that the process is gone.
+fn open_files_below(fds: fs::ReadDir, path: &Path) -> io::Result<bool> {
+    for fd in fds {
+        let fd = match fd {
+            Ok(fd) => fd,
+            Err(e) if process_gone(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        match fs::read_link(fd.path()) {
+            Ok(target) if target.starts_with(path) => return Ok(true),
+            Ok(_) => {},
+            Err(e) if process_gone(&e) || e.kind() == io::ErrorKind::PermissionDenied => {},
+            Err(e) => return Err(e),
         }
     }
     Ok(false)
@@ -713,9 +738,24 @@ mod tests {
         assert!(project.0.join("base/kernel.image").is_file());
         drop(guard);
 
-        // Once released, prune removes the expired entry and `try_lease_existing` returns None.
-        prune(&project.0, "other", SystemTime::now(), PROJECT).unwrap();
-        assert!(!project.0.join("base").exists());
+        // A concurrent fork can still hold the lease until its child execs.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            prune(&project.0, "other", SystemTime::now(), PROJECT).unwrap();
+            if !dir.exists() { break; }
+            assert!(std::time::Instant::now() < deadline, "released snapshot was not pruned");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(try_lease_existing(&project.0, "base").is_none());
+    }
+
+    #[test]
+    fn exited_process_does_not_hold_open_files() {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let fds = fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert!(!open_files_below(fds, Path::new("/")).unwrap());
     }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # leap-publish.sh SET KEY: publish SET (leap-refresh.sh's OUT/leapmeta/set) as deps/leap/KEY in the shared data's working
-# copy, under shared-write: its manifest, format, builtin data, tags and programs (bin/: cadical), and every artifact its
+# copy, under shared-write: its manifest, format, builtin data, tags (core-key among them) and programs (bin/: cadical), and every artifact its
 # manifest names hard-linked from SET's store or a published set's, so that the published set is whole.
 set -euo pipefail
 set=$1 key=$2 d=$HOME/code/leap-scratch/deps
@@ -21,6 +21,9 @@ for line in open(f'{src}/modules.txt'):
     os.link(found, f'{new}/artifacts/{os.path.basename(found)}')
 for f in ('modules.txt', 'format', 'head.jsonl', 'builtin-parser.jsonl', 'leapmeta-key', 'leapmeta-revision', 'producer-revision'):
     shutil.copy(f'{src}/{f}', f'{new}/{f}')
+# The Lean core's key (leapmeta-key.py core): a refresh of a set seeded before sets had one has none.
+if os.path.exists(f'{src}/core-key'):
+    shutil.copy(f'{src}/core-key', f'{new}/core-key')
 shutil.copytree(f'{src}/bin', f'{new}/bin')
 shutil.rmtree(dest, ignore_errors=True)
 os.rename(new, dest)

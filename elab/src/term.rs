@@ -125,6 +125,7 @@ impl Store {
                 }
             };
             let r = self.ex.intern_persisted(&self.lv, Node::of(n))?;
+            self.ex.note_persisted_by_declaration(r);
             memo.insert(x, r);
         }
         Some(if self.ex.is_lasting(e) { e } else { memo[&e] })
@@ -1092,8 +1093,7 @@ mod tests {
     fn store() -> Store {
         let base = Base::default();
         let mut st = Store { names: Names::new(), lv: LevelStore::new(), ex: Exprs::new(base, Vec::new(), Vec::new(), Vec::new()), pool: MapPool::default(), fvar_alias: Default::default() };
-        st.lv.checkpoint();
-        st.ex.set_checkpoint();
+        st.set_checkpoint();
         st
     }
 
@@ -1111,7 +1111,7 @@ mod tests {
         let body = st.mdata(annotation, literal);
         let original = st.lam(name, BI::Default, ty, body);
         let persisted = st.persist(original).unwrap();
-        assert_ne!(original, persisted);
+        assert_eq!(original, persisted, "a closed term is made persisted");
         assert!(st.expr_equal(original, persisted, true));
         let renamed = st.lam(Name::ANON, BI::Implicit, ty, body);
         assert!(st.expr_eqv(renamed, persisted));
@@ -1261,10 +1261,10 @@ mod tests {
         let body = st.app(pair, pair);
         let body = st.persist(body).unwrap();
         st.ex.rewind();
-        let a = st.nat_lit(1);
+        let a = st.fvar(1);
         let old = st.instantiate1(body, a);
         st.ex.rewind();
-        let b = st.nat_lit(2);
+        let b = st.fvar(2);
         assert_eq!(a, b);
         let zero = st.bvar(0);
         let pair = st.app(zero, b);
@@ -1309,6 +1309,39 @@ mod tests {
         let body = st.app(k, b);
         assert_eq!(st.lam(x, BI::Implicit, sort, body), lam2);
         assert_eq!(st.app(lam2, n2), f);
+    }
+
+    /// A closed term (no free variable or metavariable) is made persisted with its levels and literals, so a decode into
+    /// the persistent segment during the declaration (`Env::at`) gives the declaration's own id; a term with a free
+    /// variable is the declaration's.
+    #[test]
+    fn closed_terms_have_one_id_with_their_persisted_decode() {
+        let mut st = store();
+        let (c, u) = (st.names.of("c"), st.names.of("u"));
+        let lu = st.lv.param(u);
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let l = st.lv.max(lu, one);
+        assert!(st.lv.is_lasting(l));
+        let k = st.cnst(c, &[l]);
+        let s = st.ex.strs.intern("s".into());
+        let lit = st.mk(E::Str(s));
+        let t = st.app(k, lit);
+        assert!(st.ex.is_lasting(t));
+        let x = st.fvar(7);
+        let open = st.app(t, x);
+        assert!(!st.ex.is_lasting(open));
+        let node = crate::expr::Node::of(st.get(t));
+        assert_eq!(st.ex.intern_persisted_shared(&st.lv, node), Some(t));
+        let mut sink = crate::build::const_section::SharedStoreSink { st: &st };
+        use crate::build::const_section::InternSink;
+        assert_eq!(sink.intern_level_list(&[l]), st.lv.list(&[l]));
+        assert_eq!(st.persist(t), Some(t));
+        st.ex.rewind();
+        st.lv.rewind();
+        let k = st.cnst(c, &[l]);
+        let s = st.ex.strs.intern("s".into());
+        let lit = st.mk(E::Str(s));
+        assert_eq!(st.app(k, lit), t);
     }
 
     #[test]

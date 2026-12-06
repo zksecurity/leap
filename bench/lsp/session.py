@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """session.py OUT: a language-server session on this checkout's leap, the CI's check that the server survives an edit.
 
-In a copy of the fixture project (bench/lsp/fixture, one file importing only Init), it runs leap's server as vscode-lean4
-runs `lake serve` (elab/target/release/leap-elab under the name `lake`, in the environment it is given: LEAP_TOOLCHAIN
-or the installed toolchain set), opens Fixture.lean and waits until it is processed, then edits its first definition,
-which rolls the session back to before it and elaborates the rest again, and waits until the new version is processed,
-then closes the file and shuts the server down. It writes OUT/lsp.json, `{"pass": bool, "detail": "..."}`, and exits 1
+In a copy of the fixture project (bench/lsp/fixture: Fixture.lean, which imports the project's Fixture/Dep.lean), it runs
+leap's server as vscode-lean4 runs `lake serve` (elab/target/release/leap-elab under the name `lake`, in the environment
+it is given: LEAP_TOOLCHAIN or the installed toolchain set), opens Fixture.lean and waits until it is processed, then
+edits its first definition, which rolls the session back to before it and elaborates the rest again, and waits until
+the new version is processed, then opens Fixture/Dep.lean, a module of the open file's closure, and waits until it is
+processed, then closes the files and shuts the server down. Fixture.lean is opened without a `dependencyBuildMode`, which
+the server takes as stock's does (always: it builds Fixture.Dep, which Fixture.lean imports, before elaborating it), and
+Fixture/Dep.lean with `once`, as vscode-lean4 asks when it builds dependencies. It writes OUT/lsp.json, `{"pass": bool, "detail": "..."}`, and exits 1
 when the session fails: the server exits or panics, a version is not processed within the limit, the first version has
-an error, or the edited one lacks the error its changed definition causes (the example after it no longer holds)."""
+an error, the edited one lacks the error its changed definition causes (the example after it no longer holds), or the
+module of its closure has an error."""
 import json, os, queue, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
@@ -20,6 +24,8 @@ def session(work: Path, stderr: Path) -> str | None:
     """The session's failure, or None."""
     text = (work / 'Fixture.lean').read_text()
     uri = (work / 'Fixture.lean').as_uri()
+    dep_text = (work / 'Fixture/Dep.lean').read_text()
+    dep_uri = (work / 'Fixture/Dep.lean').as_uri()
     with open(stderr, 'wb') as err:
         p = subprocess.Popen(['bash', '-c', f'exec -a lake {BIN} serve'], cwd=work, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=err)
@@ -46,7 +52,7 @@ def session(work: Path, stderr: Path) -> str | None:
         p.stdin.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
         p.stdin.flush()
 
-    diagnostics: dict[int, list] = {}
+    diagnostics: dict[tuple[str, int], list] = {}
 
     def wait(pred, what):
         end = time.time() + LIMIT
@@ -64,16 +70,21 @@ def session(work: Path, stderr: Path) -> str | None:
             if m is None:
                 raise RuntimeError(f'the server exited (status {p.wait()}) before {what}')
             if m.get('method') == 'textDocument/publishDiagnostics':
-                diagnostics[m['params'].get('version')] = m['params']['diagnostics']
+                # An incremental report adds to the version's diagnostics; another replaces them.
+                key = (m['params']['uri'], m['params'].get('version'))
+                if m['params'].get('isIncremental'):
+                    diagnostics.setdefault(key, []).extend(m['params']['diagnostics'])
+                else:
+                    diagnostics[key] = m['params']['diagnostics']
             if pred(m):
                 return m
 
-    def processed(version):
-        return lambda m: (m.get('method') == '$/lean/fileProgress' and m['params']['textDocument'].get('version') == version
-                          and not m['params']['processing'])
+    def processed(version, file=uri):
+        return lambda m: (m.get('method') == '$/lean/fileProgress' and m['params']['textDocument']['uri'] == file
+                          and m['params']['textDocument'].get('version') == version and not m['params']['processing'])
 
-    def errors(version):
-        return [d for d in diagnostics.get(version, []) if d.get('severity') == 1]
+    def errors(version, file=uri):
+        return [d for d in diagnostics.get((file, version), []) if d.get('severity') == 1]
 
     try:
         send({'jsonrpc': '2.0', 'id': 0, 'method': 'initialize', 'params': {
@@ -91,7 +102,14 @@ def session(work: Path, stderr: Path) -> str | None:
               'params': {'textDocument': {'uri': uri, 'version': 2}, 'contentChanges': [{'text': edited}]}})
         wait(processed(2), 'processing of the edit')
         if not errors(2):
-            return f'the edited file lacks the error of its changed definition: {diagnostics.get(2)}'
+            return f'the edited file lacks the error of its changed definition: {diagnostics.get((uri, 2))}'
+        send({'jsonrpc': '2.0', 'method': 'textDocument/didOpen',
+              'params': {'textDocument': {'uri': dep_uri, 'languageId': 'lean4', 'version': 1, 'text': dep_text},
+                         'dependencyBuildMode': 'once'}})
+        wait(processed(1, dep_uri), 'processing of the module of its closure')
+        if errors(1, dep_uri):
+            return f'the module of its closure has errors: {errors(1, dep_uri)}'
+        send({'jsonrpc': '2.0', 'method': 'textDocument/didClose', 'params': {'textDocument': {'uri': dep_uri}}})
         send({'jsonrpc': '2.0', 'method': 'textDocument/didClose', 'params': {'textDocument': {'uri': uri}}})
         send({'jsonrpc': '2.0', 'id': 1, 'method': 'shutdown', 'params': None})
         wait(lambda m: m.get('id') == 1, 'shutdown response')

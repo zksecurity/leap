@@ -1,0 +1,16 @@
+# Pin Dyn to Type 0 in Primitives.lean so discarded Box<dyn Any> values (e.g., catch_unwind in parse::worker_entry) do not leave unresolved universe metavariables.
+
+--- a/backends/lean/Aeneas/Std/Primitives.lean
++++ b/backends/lean/Aeneas/Std/Primitives.lean
+@@ -491,9 +491,9 @@
+ # Dyn
+ -/
+ 
+-structure Dyn (Trait : Type u → Type v) where
++structure Dyn (Trait : Type → Type) where
+   /-- The type Self -/
+-  self : Type u
++  self : Type
+   /-- The trait instance -/
+   inst : Trait self
+   /-- The value itself -/

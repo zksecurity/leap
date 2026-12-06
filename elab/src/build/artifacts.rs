@@ -3,7 +3,7 @@
 //! of every module the kernel has installed, which the kernel's sections of its importers name.
 use super::layout::Layout;
 use crate::artifact::{DirectImport, Hash, Header, Import, Manifest, Origin};
-use crate::kernel::worker::{NativeModule, WireName, wire_name};
+use crate::kernel::worker::{BootstrapSections, NativeModule, SectionAt, WireName, wire_name};
 use std::path::PathBuf;
 
 pub(super) struct Artifacts {
@@ -147,26 +147,48 @@ impl Artifacts {
     /// Module `k` as the kernel's sections name it: the kernel section of each direct import, in source order, repeats
     /// included. Every direct import is installed in the kernel.
     pub(super) fn native(&self, k: usize, modules: &crate::modules::Modules) -> NativeModule {
+        self.native_with(k, module_partial_axioms(&self.partial_axioms, modules, k as u32))
+    }
+
+    /// The dependency set's modules, whose kernel sections are `placed`, as the kernel's bootstrap replay takes them.
+    pub(super) fn bootstrap_sections(&self, placed: &[SectionAt], modules: &crate::modules::Modules) -> BootstrapSections {
+        let sections = placed.iter().enumerate().map(|(k, at)| {
+            let seen = seen_by_module(&self.partial_axioms, modules, k as u32).into_iter().map(|i| i as u32).collect();
+            (self.native_with(k, seen), at.clone())
+        }).collect();
+        BootstrapSections { partial_axioms: self.partial_axioms.clone(), sections }
+    }
+
+    fn native_with<A>(&self, k: usize, partial_axioms: Vec<A>) -> NativeModule<A> {
         let imports = self.direct[k].iter().map(|&(j, _)| {
             (j as u32, self.kernel[j].unwrap_or_else(|| panic!("{} imports {}, which the kernel does not have", self.names[k], self.names[j])))
         }).collect();
-        let partial_axioms = module_partial_axioms(&self.partial_axioms, modules, k as u32);
         NativeModule { index: k as u32, name: self.names[k].clone(), imports, partial_axioms }
     }
 }
 
 /// The exported partial axioms `all` the build's module `k` sees as axioms.
 pub(crate) fn module_partial_axioms(all: &[(u32, WireName)], modules: &crate::modules::Modules, k: u32) -> Vec<(u32, WireName)> {
+    seen_by_module(all, modules, k).into_iter().map(|i| all[i].clone()).collect()
+}
+
+/// The indices in `all` of the exported partial axioms the build's module `k` sees as axioms.
+fn seen_by_module(all: &[(u32, WireName)], modules: &crate::modules::Modules, k: u32) -> Vec<usize> {
     if all.is_empty() { return Vec::new(); }
     let current = modules.index(modules.name(k)).expect("known module");
-    seen_as_axioms(all, modules, &modules.visible(current))
+    seen(all, modules, &modules.visible(current)).collect()
 }
 
 /// The exported partial axioms `all` a module of view `view` sees as axioms: those of the modules it sees, but not
 /// those of a module whose private part it sees, as it sees their definitions.
 pub(crate) fn seen_as_axioms(all: &[(u32, WireName)], modules: &crate::modules::Modules, view: &crate::modules::ModuleSet) -> Vec<(u32, WireName)> {
-    all.iter().filter(|&&(owner, _)| {
+    seen(all, modules, view).map(|i| all[i].clone()).collect()
+}
+
+/// The indices in `all` of the exported partial axioms a module of view `view` sees as axioms ([`seen_as_axioms`]).
+fn seen<'a>(all: &'a [(u32, WireName)], modules: &'a crate::modules::Modules, view: &'a crate::modules::ModuleSet) -> impl Iterator<Item = usize> + 'a {
+    all.iter().enumerate().filter(move |&(_, &(owner, _))| {
         let m = modules.index(modules.name(owner)).expect("known partial axiom owner");
         view.contains(m) && !view.private(m)
-    }).cloned().collect()
+    }).map(|(i, _)| i)
 }

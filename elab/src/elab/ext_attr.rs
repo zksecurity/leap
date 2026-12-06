@@ -26,7 +26,7 @@ impl<C: Core> Elab<C> {
         } else {
             decl
         };
-        let ty = self.m.find(decl).map(|c| c.ty).ok_or_else(|| Ex::Error("unknown constant".into()))?;
+        let ty = self.m.find(decl).map(|c| c.ty).ok_or_else(|| Ex::error("unknown constant"))?;
         // Validate it and take the keys of the equation's type (at default transparency, as Lean's `withDefault`).
         let s = self.m.save();
         self.m.enter_depth();
@@ -118,7 +118,7 @@ impl<C: Core> Elab<C> {
         if self.m.find(name).is_some() {
             return Ok(name);
         }
-        let c = self.m.find(structure).cloned().ok_or_else(|| Ex::Error("unknown structure".into()))?;
+        let c = self.m.find(structure).cloned().ok_or_else(|| Ex::error("unknown structure"))?;
         let lctx = self.m.lctx();
         let exporting = self.exporting();
         self.m.set_lctx(Ctx(0));
@@ -174,8 +174,9 @@ impl<C: Core> Elab<C> {
             Ok(name)
         });
         match result {
-            Err(Ex::Error(e)) => {
+            Err(ex) if ex.is_error() => {
                 use crate::meta::msg_data::MsgData;
+                let Ok(e) = ex.into_error() else { unreachable!("an error") };
                 self.throw_msg(crate::md![
                     "Failed to generate an `ext` theorem for `", MsgData::ConstName(structure), "`: ", MsgData::Captured(e),
                 ])
@@ -220,13 +221,14 @@ impl<C: Core> Elab<C> {
         if self.m.find(name).is_some() {
             return Ok(());
         }
-        let c = self.m.find(ext).cloned().ok_or_else(|| Ex::Error("unknown constant".into()))?;
+        let c = self.m.find(ext).cloned().ok_or_else(|| Ex::error("unknown constant"))?;
         let lctx = self.m.lctx();
         let r = self.ext_iff_decl(&c, name);
         self.m.set_lctx(lctx);
         let (ty, value) = match r {
-            Err(Ex::Error(e)) => {
+            Err(ex) if ex.is_error() => {
                 use crate::meta::msg_data::MsgData;
+                let Ok(e) = ex.into_error() else { unreachable!("an error") };
                 return self.throw_msg(crate::md![
                     "Failed to generate an `ext_iff` theorem from `", MsgData::ConstName(ext), "`: ", MsgData::Captured(e),
                     MsgData::Hint("Try `@[ext (iff := false)]` to prevent generating an `ext_iff` theorem.".into()),

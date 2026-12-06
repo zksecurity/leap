@@ -25,25 +25,40 @@ impl Meta {
     pub fn visible_entry(&self, m: u32, n: Name) -> bool {
         m == ALWAYS || self.visible.as_ref().is_none_or(|v| self.modules.as_ref().expect("modules").sees_entry(v, m, || self.st.names.is_private(n)))
     }
-    /// The constant named `n` as the current declaration sees it (with `--module-env`, as a build of its module
-    /// does: maybe not at all, or as an axiom), without noting the lookup as `find` does.
-    #[inline]
-    pub(crate) fn seen<const KERNEL: bool>(&self, n: Name) -> Option<&crate::env::Const> {
-        let (i, c) = self.env.get_indexed(&self.st, n)?;
+    /// Which constant named `n` the current declaration sees (with `--module-env`, as a build of its module does: maybe
+    /// none, or its axiom form) and whether as its axiom form, without decoding it or noting the lookup as `find` does;
+    /// a decision that needs the constant's kind reads it from its record.
+    pub(crate) fn seen_form<const KERNEL: bool>(&self, n: Name) -> Option<(usize, bool)> {
+        let i = self.env.index_of(n)?;
         if self.is_kernel_only(i) {
-            return KERNEL.then_some(c);
+            return KERNEL.then_some((i, false));
         }
+        let modules = || self.modules.as_ref().expect("modules");
         if self.exported_lookup {
-            return self.modules.as_ref().expect("a module's exported view").as_public(self.visible_constants.as_ref(), i, c);
+            return match modules().public_form(i, self.visible_constants.as_ref()) {
+                Exported::AsIs => Some((i, false)),
+                Exported::Axiom => Some((i, true)),
+                Exported::Absent => None,
+            };
         }
-        let seen = match &self.visible_constants {
-            None => Some(c),
-            Some(v) => self.module_seen(v, i, c),
+        let axiom = match &self.visible_constants {
+            None => false,
+            Some(v) => modules().seen_as(v, i, || self.env.kind_tag(&self.st, i) == Kind::AXIOM)?,
         };
-        if self.view == super::View::Public && seen.is_some_and(|c| matches!(c.kind, Kind::Def { .. })) {
-            return self.public_scope_seen(i, seen);
+        // A definition in the native public scope: its axiom when its module exports it as one.
+        if self.view == super::View::Public && !axiom && self.env.kind_tag(&self.st, i) == Kind::DEFINITION
+            && modules().public_form(i, self.visible_constants.as_ref()) == Exported::Axiom
+        {
+            return Some((i, true));
         }
-        seen
+        Some((i, axiom))
+    }
+    /// The `i`-th constant, or its axiom form.
+    #[inline]
+    pub(crate) fn materialized(&self, i: usize, axiom: bool) -> &crate::env::Const {
+        let c = self.env.at(&self.st, i);
+        if !axiom { return c; }
+        self.modules.as_ref().expect("modules").axiom_form(i, c).expect("an axiom export's constant")
     }
 
     /// The declaring module adds only `Declaration.getNames` to its elaboration environment. After import, its
@@ -51,21 +66,6 @@ impl Meta {
     pub(crate) fn is_kernel_only(&self, i: usize) -> bool {
         self.env.is_kernel_only(i)
             && self.modules.as_ref().is_none_or(|modules| modules.current == Some(modules.of_const(i)))
-    }
-    /// A definition in the native public scope: its axiom when its module exports it as one. Out of line, as
-    /// `module_seen`.
-    #[inline(never)]
-    fn public_scope_seen<'a>(&'a self, i: usize, seen: Option<&'a crate::env::Const>) -> Option<&'a crate::env::Const> {
-        let modules = self.modules.as_ref().expect("a module's public scope");
-        match modules.hidden_body_axiom(self.visible_constants.as_ref(), i, seen?) {
-            Some(axiom) => Some(axiom),
-            None => seen,
-        }
-    }
-    /// Out of line, so that `find` stays small where every caller inlines it.
-    #[inline(never)]
-    fn module_seen<'a>(&'a self, v: &crate::modules::ModuleSet, i: usize, c: &'a crate::env::Const) -> Option<&'a crate::env::Const> {
-        self.modules.as_ref().expect("modules").as_seen(v, i, c)
     }
     /// The modules the current declaration sees (after `enter_module`), each with whether it sees the module's private
     /// part: Lean code run for it sees their entries at that level.
@@ -468,21 +468,22 @@ impl Meta {
         self.kernel_pending.clear();
         let rank = modules.import_rank(m);
         let visible = modules.visible(m);
-        if rank.as_slice() != &*self.import_rank {
-            // Instance candidates come in the import order: what was found for another module may be in another order.
-            self.import_rank = rank.into();
-            self.xcache.clear_answers();
-            self.xcands.clear();
-        }
+        // Instance answers and candidates and constant instantiations start empty in each module: a module's count
+        // depends on its own source and imports, not on the modules a lane elaborated before it (ideas/heartbeats.md,
+        // rule 6).
+        self.import_rank = rank.into();
+        self.xcache.clear_answers();
+        self.xcands.clear();
+        self.lasting.begin_module();
         // Each name more than one module defines: the constant this module sees, through its own module or a module
-        // that adopted it (`Modules::seen_form`), never another module's. Lean's import adds the modules in import order
+        // that adopted it (`Modules::seen_as`), never another module's. Lean's import adds the modules in import order
         // and a copy replaces an earlier one it subsumes: a copy seen whole replaces its axiom view (`subsumesInfo`),
         // and of equal forms the one latest in the import order stands, whatever order the build loaded them in.
         let ranked = |i: usize| self.import_rank.get(modules.of_const(i) as usize).map_or(0, |&r| r.wrapping_add(1));
         let repeated: Vec<usize> = self.env.repeated()
             .filter_map(|(_, is)| {
                 let latest = |whole: bool| is.iter().map(|&i| i as usize)
-                    .filter(|&i| modules.seen_form(&visible, i).is_some_and(|w| w || !whole))
+                    .filter(|&i| modules.seen_as(&visible, i, || false).is_some_and(|axiom| !axiom || !whole))
                     .max_by_key(|&i| ranked(i));
                 latest(true).or_else(|| latest(false))
             })

@@ -2,6 +2,8 @@
 //! operations of Lean's `MetaM` (`whnf`, `inferType`, `isDefEq`, instance
 //! synthesis) on the store's terms.
 pub mod aux;
+mod ex;
+pub use ex::{catch, none_on_error, raise_pending, swap_pending, take_deferred, take_pending, take_swallowed, has_pending, Pending, Caught, Disarmed, Ex, Handled, Runtime, RuntimeLimit, RuntimeParts, R};
 pub mod binding;
 pub(crate) mod branch;
 pub mod realize;
@@ -34,6 +36,8 @@ pub mod layers;
 pub(crate) use visible::alpha_eq;
 #[cfg(test)]
 mod assignment_tests;
+#[cfg(test)]
+mod unit_tests;
 
 use crate::env::{Env, Store};
 use crate::expr::{Expr, BI, E};
@@ -435,7 +439,7 @@ impl ErrMsg {
     /// The exception Lean code threw at `reference` with message `data`, whose text is `text` when the boundary
     /// formatted it (a runtime error's, which native code tells by its text), else formatted when first read.
     pub(crate) fn thrown(reference: crate::syntax::Syntax, data: crate::elab::lean_meta::StructuredMessage, text: Option<String>) -> Self {
-        let body = ErrBody { reference: Some(reference), text: text.map(std::cell::OnceCell::from).unwrap_or_default(), structure: Some(data), deferred: None, kept_on_partial_syntax: false, macro_stack: false };
+        let body = ErrBody { reference: Some(reference), text: text.map(std::cell::OnceCell::from).unwrap_or_default(), structure: Some(data), deferred: None, kept_on_partial_syntax: false, macro_stack: false};
         ErrMsg(Box::new(body))
     }
     pub(crate) fn set_ref(&mut self, reference: &crate::syntax::Syntax) {
@@ -452,7 +456,7 @@ impl ErrMsg {
     }
     /// The message `text` whose structure is the context-free throw `msg`, made when observed.
     pub(crate) fn deferred_throw(text: String, msg: Msg) -> Self {
-        ErrMsg(Box::new(ErrBody { reference: None, text: text.into(), structure: None, deferred: Some(msg), kept_on_partial_syntax: false, macro_stack: false }))
+        ErrMsg(Box::new(ErrBody { reference: None, text: text.into(), structure: None, deferred: Some(msg), kept_on_partial_syntax: false, macro_stack: false}))
     }
     pub(crate) fn deferred(&self) -> Option<&Msg> {
         self.0.deferred.as_ref()
@@ -487,7 +491,7 @@ impl ErrMsg {
 
 impl From<String> for ErrMsg {
     fn from(text: String) -> ErrMsg {
-        ErrMsg(Box::new(ErrBody { reference: None, text: text.into(), structure: None, deferred: None, kept_on_partial_syntax: false, macro_stack: false }))
+        ErrMsg(Box::new(ErrBody { reference: None, text: text.into(), structure: None, deferred: None, kept_on_partial_syntax: false, macro_stack: false}))
     }
 }
 
@@ -506,67 +510,12 @@ impl std::fmt::Debug for ErrMsg {
     }
 }
 
-impl Ex {
-    /// `Ex::Error` of a message's text, for `map_err`.
-    pub fn error(text: impl Into<ErrMsg>) -> Ex {
-        Ex::Error(text.into())
-    }
-
-    /// A failure of the Lean runtime as an error, for `map_err`.
-    pub fn trap(lean_rt::interp::Trap(text): lean_rt::interp::Trap) -> Ex {
-        Ex::error(text)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum Ex {
-    Error(ErrMsg),
-    /// Elaboration must wait for more information (Lean's `postpone`).
-    Postpone,
-    /// Unification is stuck on an unassigned metavariable (`isDefEqStuck`).
-    Stuck,
-    /// An unbound identifier to bind as an implicit argument (Lean's `autoBoundImplicitLocal`).
-    AutoBound(crate::name::Name),
-    /// The command stopped after logging its errors (Lean's `throwAbortCommand`), which fail it at its end.
-    Abort,
-    /// A term's elaboration stopped after logging its errors (Lean's `throwAbortTerm`): `sorry` under `errToSorry`.
-    AbortTerm,
-    /// Stop the current tactic sequence after logging errors (Lean’s `throwAbortTactic`).
-    AbortTactic,
-    /// No native elaborator of a term's kind applies (Lean's `throwUnsupportedSyntax` from its builtin
-    /// elaborators): the term goes on to its macros and Lean's elaborators, outside `errToSorry`.
-    UnsupportedSyntax,
-    Internal(crate::elab::lean_meta::InternalException),
-}
-
-pub type R<T> = Result<T, Ex>;
-
-impl Ex {
-    /// Lean's `Exception.isRuntime`: a heartbeat or recursion-depth error (the native stack guard's too), which
-    /// `try … catch` lets through.
-    pub fn is_runtime(&self) -> bool {
-        match self {
-            // A Lean exception's text is formatted at the boundary when it is a runtime error.
-            Ex::Error(m) => m.formatted().is_some_and(|m| m.starts_with("(deterministic) timeout") || m.contains("maximum recursion depth")) || crate::stack::exceeded(),
-            _ => false,
-        }
-    }
-}
-
-/// Lean's `try x catch _ => return none`: an error is none, and a runtime error goes through.
-pub fn none_on_error<T>(r: R<Option<T>>) -> R<Option<T>> {
-    match r {
-        Err(e) if !e.is_runtime() => Ok(None),
-        r => r,
-    }
-}
-
 /// Lean's `maxRecDepthErrorMessage`.
 pub const MAX_REC_DEPTH_MESSAGE: &str = "maximum recursion depth has been reached\nuse `set_option maxRecDepth <num>` to increase limit\nuse `set_option diagnostics true` to get diagnostic information";
 
 pub fn err<T>(s: impl Into<String>) -> R<T> {
     let text: String = s.into();
-    Err(Ex::Error(text.into()))
+    Err(Ex::error(text))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1077,6 +1026,14 @@ pub struct Heartbeats {
     /// Every heartbeat the engine's steps charged, never reset: what a computation cost is its growth, with the new
     /// term nodes.
     work: u64,
+    /// Every new term node `heartbeats` counted, never reset.
+    nodes: u64,
+}
+
+/// Where the count stood when import work began ([`Meta::import_work_begin`]).
+pub struct ImportMark {
+    beats: u64,
+    units: [u64; crate::units::PATHS.len()],
 }
 
 /// The heartbeats a unification step (`isExprDefEqAuxImpl`) charges, and a `whnf` past its easy cases: Lean's
@@ -1293,14 +1250,69 @@ impl Point {
     }
 }
 
-/// Ranges of metavariable IDs, disjoint and in order: those a restore undid.
+/// Ranges of metavariable IDs, disjoint and in order: those a restore undid. With the lowest ID whose status changed
+/// at each change (`low_since`), for numberings of the IDs in order that depend on which were undone.
 #[derive(Clone, Default, Debug)]
-pub struct Undone(Vec<(u32, u32)>);
+pub struct Undone(Vec<(u32, u32)>, UndoneChanges);
+
+/// The changes' lowest IDs by epoch, each lower than those of the later changes kept: a change dominates the earlier
+/// ones whose lowest ID is not below its own. `id` names this history: a copy starts one of its own, so an epoch read
+/// from one history is never compared with another's.
+#[derive(Debug)]
+struct UndoneChanges {
+    id: u64,
+    epoch: u64,
+    lows: Vec<(u64, u32)>,
+}
+
+fn undone_history() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Default for UndoneChanges {
+    fn default() -> Self {
+        UndoneChanges { id: undone_history(), epoch: 0, lows: Vec::new() }
+    }
+}
+
+impl Clone for UndoneChanges {
+    fn clone(&self) -> Self {
+        UndoneChanges { id: undone_history(), epoch: self.epoch, lows: self.lows.clone() }
+    }
+}
 
 impl Undone {
+    /// The epoch of the last change.
+    pub fn epoch(&self) -> u64 {
+        self.1.epoch
+    }
+    /// The history the epochs count: its own for each copy.
+    pub fn history(&self) -> u64 {
+        self.1.id
+    }
+    /// The lowest ID whose undone status changed after epoch `epoch` (made anew, undone, brought back): none when none
+    /// changed.
+    pub fn low_since(&self, epoch: u64) -> Option<u32> {
+        let lows = &self.1.lows;
+        lows.get(lows.partition_point(|&(e, _)| e <= epoch)).map(|&(_, low)| low)
+    }
+    /// The IDs from `low` on may have changed their status.
+    fn changed_from(&mut self, low: u32) {
+        let changes = &mut self.1;
+        changes.epoch += 1;
+        while changes.lows.last().is_some_and(|&(_, l)| l >= low) { changes.lows.pop(); }
+        changes.lows.push((changes.epoch, low));
+    }
+    /// No ID keeps its status: the metavariables are all dropped.
+    fn reset(&mut self) {
+        self.0.clear();
+        self.changed_from(0);
+    }
     /// The IDs from `from` to `to`, the newest ones, were undone.
     fn undo(&mut self, from: u32, to: u32) {
         if from >= to { return; }
+        self.changed_from(from);
         let mut start = from;
         while let Some(&(s, e)) = self.0.last() {
             if e < start { break; }
@@ -1311,6 +1323,7 @@ impl Undone {
     }
     /// The IDs from `from` on are made anew (the metavariables are dropped): none of them was undone.
     pub fn forget_from(&mut self, from: u32) {
+        self.changed_from(from);
         while let Some(last) = self.0.last_mut() {
             if last.1 <= from { break; }
             if last.0 < from { last.1 = from; break; }
@@ -1327,6 +1340,7 @@ impl Undone {
     fn set_span(&mut self, span: &UndoneSpan) {
         let (lo, hi) = (span.lo, span.hi);
         if lo >= hi { return; }
+        self.changed_from(lo);
         // The ranges that meet or touch `lo..hi`: their parts outside it stay, the span replaces the rest.
         let i = self.0.partition_point(|&(_, e)| e < lo);
         let j = i + self.0[i..].iter().take_while(|&&(s, _)| s <= hi).count();
@@ -1761,6 +1775,14 @@ pub struct Meta {
 
 pub type Found = Rc<std::cell::RefCell<FoundSet>>;
 
+/// What a lookup of a name finds ([`Meta::resolve`]), decided without decoding a constant: an auxiliary declaration of
+/// the current declaration, or the `i`-th constant of the index, whole or in its axiom form.
+#[derive(Clone, Copy, Debug)]
+pub enum Resolved<'a> {
+    Aux(&'a crate::env::Const),
+    Indexed { i: usize, axiom: bool },
+}
+
 /// The revisions of the engine state a lookup in a Lean environment reads: of the constant index's branch, of the
 /// visibility settings and the module views (`environment_generation`, but for changes of the branch view, which such
 /// a lookup suspends), of the auxiliary declarations, and the export level of lookups.
@@ -1944,8 +1966,7 @@ impl Meta {
             realization_parent: None,
             data_names: 0,
         };
-        m.st.lv.checkpoint();
-        m.st.ex.set_checkpoint();
+        m.st.set_checkpoint();
         m
     }
 
@@ -1977,7 +1998,8 @@ impl Meta {
         self.state_ids.push(self.next_state_id);
         self.diagnostic_versions = Default::default();
         self.points.clear();
-        self.undone = Default::default();
+        self.undone.0.reset();
+        self.undone.1.reset();
         self.snap_path.1.clear();
         self.assign_epoch += 1;
         self.undo_epoch += 1;
@@ -2065,62 +2087,16 @@ impl Meta {
         self.find_in::<false>(n)
     }
 
-    /// Whether `find(n)` would return `Some(_)`, preserving `found` and `searched_hidden` tracking without decoding
-    /// lazy constants from `Section::Constants`.
+    /// Whether `find(n)` would return `Some(_)`, noting the lookup as `find` does, without decoding the constant.
     pub fn contains(&self, n: Name) -> bool {
-        if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
-            if let Some(entry) = self.branch_aux(n) {
-                return self.find_aux(entry).is_some();
-            }
-            if self.searching > 0 {
-                self.searched_hidden.set(true);
-            }
-            return seen.map(|i| i as usize).is_some_and(|i| !self.is_kernel_only(i));
-        }
-        if !self.aux.is_empty()
-            && let Some(entry) = self.aux.entry(n)
-        {
-            return self.find_aux(entry).is_some();
-        }
-        if self.is_hidden(n) {
-            if self.searching > 0 {
-                self.searched_hidden.set(true);
-            }
-            return false;
-        }
-        let Some(i) = self.env.index_of(n) else { return false };
-        if self.is_kernel_only(i) {
-            return false;
-        }
-        let visible = if self.exported_lookup {
-            self.modules.as_ref().expect("a module's exported view")
-                .contains_public(i, self.visible_constants.as_ref())
-        } else {
-            match &self.visible_constants {
-                None => true,
-                Some(v) => self.modules.as_ref().expect("modules").seen_form(v, i).is_some(),
-            }
-        };
-        if !visible {
-            return false;
-        }
-        let slot = &self.recent_finds[(n.0 & 255) as usize];
-        if slot.get() != n {
-            slot.set(n);
-            let mut found = self.found.borrow_mut();
-            let mut x = n;
-            while x != Name::ANON && found.names.insert(x) {
-                x = self.st.names.prefix(x);
-            }
-        }
-        true
+        self.resolve(n).is_some()
     }
 
     pub(crate) fn find_kernel(&self, n: Name) -> Option<&crate::env::Const> {
         self.find_in::<true>(n)
     }
 
-    /// Whether `find_kernel(n)` would return `Some(_)`, without decoding lazy constants.
+    /// Whether `find_kernel(n)` would return `Some(_)`, without decoding the constant or noting the lookup.
     pub(crate) fn contains_kernel(&self, n: Name) -> bool {
         if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
             if let Some(entry) = self.branch_aux(n) {
@@ -2131,37 +2107,50 @@ impl Meta {
         if !self.aux.is_empty() && let Some(entry) = self.aux.entry(n) {
             return entry.get(self.exported_lookup).is_some();
         }
-        if self.is_hidden(n) {
-            return false;
-        }
-        let Some(i) = self.env.index_of(n) else { return false };
-        if self.is_kernel_only(i) {
-            return true;
-        }
-        if self.exported_lookup {
-            return self.modules.as_ref().expect("a module's exported view")
-                .contains_public(i, self.visible_constants.as_ref());
-        }
-        match &self.visible_constants {
-            None => true,
-            Some(v) => self.modules.as_ref().expect("modules").seen_form(v, i).is_some(),
+        !self.is_hidden(n) && self.seen_form::<true>(n).is_some()
+    }
+
+    /// What [`Meta::find`] of `n` finds, decided without decoding it, noting the lookup as `find` does.
+    pub fn resolve(&self, n: Name) -> Option<Resolved<'_>> {
+        self.resolve_in::<false>(n)
+    }
+
+    /// What [`Meta::find_kernel`] of `n` finds, as [`Meta::resolve`].
+    pub fn resolve_kernel(&self, n: Name) -> Option<Resolved<'_>> {
+        self.resolve_in::<true>(n)
+    }
+
+    /// The constant a resolution found.
+    #[inline]
+    pub fn materialize<'a>(&'a self, r: Resolved<'a>) -> &'a crate::env::Const {
+        match r {
+            Resolved::Aux(c) => c,
+            Resolved::Indexed { i, axiom } => self.materialized(i, axiom),
         }
     }
 
     fn find_in<const KERNEL: bool>(&self, n: Name) -> Option<&crate::env::Const> {
+        let r = self.resolve_in::<KERNEL>(n)?;
+        Some(self.materialize(r))
+    }
+
+    /// The one lookup of a name behind `find`, `contains` and `resolve`: the branch view, the current declaration's
+    /// auxiliary declarations, the hidden target, then the constant index as the declaration sees it.
+    fn resolve_in<const KERNEL: bool>(&self, n: Name) -> Option<Resolved<'_>> {
         if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
             if let Some(entry) = self.branch_aux(n) {
-                return self.find_aux(entry);
+                return self.find_aux(entry).map(Resolved::Aux);
             }
             if self.searching > 0 {
                 self.searched_hidden.set(true);
             }
-            return seen.map(|i| i as usize).filter(|&i| KERNEL || !self.is_kernel_only(i)).map(|i| self.env.at(&self.st, i));
+            return seen.map(|i| i as usize).filter(|&i| KERNEL || !self.is_kernel_only(i))
+                .map(|i| Resolved::Indexed { i, axiom: false });
         }
         if !self.aux.is_empty()
             && let Some(entry) = self.aux.entry(n)
         {
-            return self.find_aux(entry);
+            return self.find_aux(entry).map(Resolved::Aux);
         }
         if self.is_hidden(n) {
             if self.searching > 0 {
@@ -2169,7 +2158,7 @@ impl Meta {
             }
             return None;
         }
-        let c = self.seen::<KERNEL>(n)?;
+        let (i, axiom) = self.seen_form::<KERNEL>(n)?;
         let slot = &self.recent_finds[(n.0 & 255) as usize];
         if slot.get() != n {
             slot.set(n);
@@ -2179,7 +2168,7 @@ impl Meta {
                 x = self.st.names.prefix(x);
             }
         }
-        Some(c)
+        Some(Resolved::Indexed { i, axiom })
     }
     /// Whether [`Meta::find`] of `n` reads only the constant index and the module views: `n` is a constant of an
     /// imported module, neither hidden nor shadowed by an auxiliary declaration.
@@ -2382,10 +2371,19 @@ impl Meta {
         let inst = Self::lean_local_instance(kind) && self.local_instance_class(ty);
         self.push_decl(name, ty, val, bi, nondep, kind, inst)
     }
-    /// Whether a local of type `ty` is a local instance: its type a class (`withNewFVar`'s `isClass?`). Binding
-    /// a local cannot fail here, so a type whose class `isClass?` cannot decide binds no local instance.
+    /// Whether a local of type `ty` is a local instance: its type a class (`withNewFVar`'s `isClass?`, whose
+    /// `catch _ => none` lets a runtime exception through). Binding a local cannot fail here, so a runtime exception is
+    /// left to the next limit check.
     fn local_instance_class(&mut self, ty: Expr) -> bool {
-        matches!(self.is_class(ty), Ok(Some(_)))
+        match self.is_class(ty) {
+            Ok(class) => class.is_some(),
+            Err(ex) => {
+                if let Err(runtime) = ex.into_caught() {
+                    runtime.defer();
+                }
+                false
+            }
+        }
     }
     /// Whether a local of kind `kind` Lean code declared can be a local instance (`push_lean_local`).
     fn lean_local_instance(kind: LocalKind) -> bool {
@@ -2703,14 +2701,17 @@ impl Meta {
     }
     /// A context with the given fvars removed.
     pub fn ctx_erase(&mut self, c: Ctx, xs: &[u32]) -> Ctx {
-        let Some(first) = xs.iter().map(|&x| self.fvars[x as usize].home.0).min() else { return c; };
+        // The context's declarations of `xs`: a variable an alias names is its root's, which is older than the alias.
+        let aliased = !self.st.fvar_alias.is_empty();
+        let roots: Vec<u32> = if aliased { xs.iter().map(|&x| self.st.fvar_root(x)).collect() } else { Vec::new() };
+        let Some(first) = (if aliased { &roots[..] } else { xs }).iter().map(|&x| self.fvars[x as usize].home.0).min() else { return c; };
         let mut n = c;
         let mut suffix = Vec::new();
         let mut changed = false;
         // A prefix older than every erased variable cannot contain any of them.
         while n.0 != 0 && n.0 >= first {
             let node = self.ctx_nodes[n.0 as usize];
-            if xs.contains(&node.fvar) { changed = true; }
+            if if aliased { roots.contains(&self.st.fvar_root(node.fvar)) } else { xs.contains(&node.fvar) } { changed = true; }
             else { suffix.push((node.fvar, node.name)); }
             n = node.prev;
         }
@@ -3298,7 +3299,7 @@ impl Meta {
             mvars_to_abstract: Vec::new(),
             cfg: self.cfg,
             opts: self.opts,
-            hb: Heartbeats { core_init: self.hb.core_init, synth_init: self.hb.synth_init, timeout: None, counted: self.st.ex.local_len(), charged: 0, work: 0 },
+            hb: Heartbeats { core_init: self.hb.core_init, synth_init: self.hb.synth_init, timeout: None, counted: self.st.ex.made_nodes(), charged: 0, work: 0, nodes: 0 },
             defeq_depth: self.defeq_depth,
             recursion_depth: self.recursion_depth,
             qdepth: self.qdepth,

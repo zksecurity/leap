@@ -90,6 +90,7 @@ impl Meta {
     }
 
     fn infer_go(&mut self, e: Expr) -> R<Expr> {
+        crate::units::unit(crate::units::Path::Infer);
         match self.st.get(e) {
             E::BVar(_) => err("unexpected bound variable"),
             // `inferFVarType`: the declaration of the Lean free variable in the current local context.
@@ -179,7 +180,7 @@ impl Meta {
                         _ => {
                             let fa = self.st.apps(f, &args[..=i]);
                             let text = super::msg_data::MsgData::Text("function expected".into());
-                            return Err(Ex::Error(self.message_from_parts(vec![text, super::msg_data::MsgData::Indent(fa)])));
+                            return Err(Ex::error(self.message_from_parts(vec![text, super::msg_data::MsgData::Indent(fa)])));
                         }
                     }
                 }
@@ -195,6 +196,7 @@ impl Meta {
             let mut xs: Vec<Expr> = Vec::new();
             let mut body = e;
             while let E::Pi(x, bi, d, b) = self.st.get(body) {
+                crate::units::unit(crate::units::Path::Infer);
                 let d = self.st.instantiate_rev(d, &xs);
                 let l = self.get_level(d)?;
                 lvls.push(l);
@@ -225,6 +227,7 @@ impl Meta {
             loop {
                 match self.st.get(body) {
                     E::Lam(x, bi, d, b) => {
+                        crate::units::unit(crate::units::Path::Infer);
                         let d = self.st.instantiate_rev(d, &xs);
                         let h = self.push_local_raw(x, d, None, bi);
                         ids.push(self.fvar_id(h));
@@ -258,7 +261,7 @@ impl Meta {
             use super::msg_data::MsgData::{Indent, Text};
             let projection = me.st.mk(E::Proj(s, i, x));
             let parts = vec![Text("invalid projection".into()), Indent(projection), Text("\nfrom type".into()), Indent(t)];
-            Ex::Error(me.message_from_parts(parts))
+            Ex::error(me.message_from_parts(parts))
         };
         let Some(i) = i.small() else { return Err(invalid(self)) };
         let E::Const(c, us) = self.st.get(tf) else { return Err(invalid(self)) };
@@ -335,7 +338,7 @@ impl Meta {
                 self.assign(m, s);
                 Ok(l)
             }
-            _ => Err(Ex::Error("type expected".into())),
+            _ => Err(Ex::error("type expected")),
         }
     }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # vm-busy.sh: run on a VM (ssh ID bash -s < vm-busy.sh): prints what keeps the VM busy and exits 0, or exits 1 when it
-# is idle. Busy: a 5-minute load above 1; a remote-run job running (~/.remote-jobs); a lake, lean, cargo, rustc or
+# is idle. Busy: a 1-minute load above 1 (the 5-minute load of a VM a build kept busy stays above 1 for a quarter of an
+# hour after it ends, which a pool VM would idle through); a remote-run job running (~/.remote-jobs); a lake, lean, cargo, rustc or
 # leap-elab process; a process of an ssh session other than sshd and this check (the host's connections share one
 # master session, so this check's own processes are told apart by ancestry); a command Boat's agent has run for more
 # than two minutes (ascii-cmd scopes; it runs short ones of its own); or a unit systemd-run started (a transient
@@ -11,7 +12,7 @@ busy() { echo "$*"; exit 0; }
 # fits a large machine (111.8 GiB). disk-watch.sh reports it to its owner.
 used=$(df -BG --output=used / | tail -1 | tr -dc 0-9)
 [ "$(nproc)" -gt 8 ] || [ "$used" -le 100 ] || busy "disk $used GB used, above what a large VM can resume with"
-read -r _ load _ < /proc/loadavg
+read -r load _ < /proc/loadavg
 awk -v l="$load" 'BEGIN { exit !(l > 1) }' && busy "load $load"
 for j in /home/agent/.remote-jobs/slot-*/current /home/agent/.remote-jobs/slot-*/build; do
   [ -s "$j/pgid" ] && [ ! -e "$j/status" ] && kill -0 -"$(cat "$j/pgid")" 2> /dev/null && busy "remote-run job $j"

@@ -118,7 +118,8 @@ impl Input {
                 crate::error::Error::structured(crate::error::KernelException::AlreadyDeclared { name: d.name }, format!("duplicate declaration {}", self.env.names()[d.name as usize])),
             );
         }
-        crate::builtins::validate(&mut self.t, &self.env, &crate::synthetic::Context::LIVE, &d)?;
+        let context = self.context();
+        crate::builtins::validate(&mut self.t, &self.env, &context, &d)?;
         self.env.insert(d)?;
         Ok(())
     }

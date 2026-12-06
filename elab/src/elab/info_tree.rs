@@ -94,45 +94,27 @@ pub enum Context {
 }
 
 /// A Lean `InfoTree` object Lean code recorded, owned.
-#[derive(Debug)]
-pub struct LeanTree(pub O);
+#[derive(Clone)]
+pub struct LeanTree(pub lean_rt::obj::Obj<lean_rt::views::InfoTree>);
+
+impl std::fmt::Debug for LeanTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LeanTree({:#x})", self.0.borrow().addr())
+    }
+}
 
 /// The owned Lean values of a scoped command context. Its metavariable context is made with the tree it encloses.
-#[derive(Debug)]
+#[derive(Clone)]
 pub struct LeanContext {
-    pub(crate) env: O,
-    pub(crate) options: O,
-    pub(crate) namespace: O,
-    pub(crate) opens: O,
+    pub(crate) env: lean_rt::obj::Obj,
+    pub(crate) options: lean_rt::obj::Obj<lean_rt::views::Options>,
+    pub(crate) namespace: lean_rt::obj::Obj<lean_rt::views::Name>,
+    pub(crate) opens: lean_rt::obj::Obj<lean_rt::view::List<lean_rt::views::OpenDecl>>,
 }
 
-impl Clone for LeanContext {
-    fn clone(&self) -> Self {
-        for object in [self.env, self.options, self.namespace, self.opens] {
-            lean_rt::obj::inc(object);
-        }
-        Self { env: self.env, options: self.options, namespace: self.namespace, opens: self.opens }
-    }
-}
-
-impl Drop for LeanContext {
-    fn drop(&mut self) {
-        for object in [self.env, self.options, self.namespace, self.opens] {
-            dec(object);
-        }
-    }
-}
-
-impl Clone for LeanTree {
-    fn clone(&self) -> Self {
-        lean_rt::obj::inc(self.0);
-        LeanTree(self.0)
-    }
-}
-
-impl Drop for LeanTree {
-    fn drop(&mut self) {
-        dec(self.0);
+impl std::fmt::Debug for LeanContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LeanContext({:#x})", self.env.borrow().addr())
     }
 }
 
@@ -283,7 +265,7 @@ impl<C: Core> Elab<C> {
         let made = match &r {
             Ok(x) => mk(self, x),
             // An elaborator that does not take the syntax leaves no node: Lean restores the state it began with.
-            Err(crate::meta::Ex::UnsupportedSyntax) => {
+            Err(ex) if ex.is_unsupported_syntax() => {
                 self.pop_info_frame();
                 return r;
             }
@@ -370,7 +352,7 @@ impl<C: Core> Elab<C> {
         let c = if matches!(c, Context::Command) && self.info_readers > 0 {
             match self.lean_meta_command_info_context() {
                 Some(Ok(context)) => Context::SavedCommand(context),
-                Some(Err(m)) => return Err(crate::meta::Ex::Error(m.into())),
+                Some(Err(m)) => return Err(crate::meta::Ex::error(m)),
                 None => c,
             }
         } else {
@@ -433,7 +415,8 @@ impl<C: Core> Elab<C> {
     pub(crate) fn add_macro_stack<T>(&mut self, r: R<T>) -> R<T> {
         use crate::meta::msg_data::MsgData;
         match r {
-            Err(Ex::Error(e)) if self.m.opts().pp_macro_stack && !e.has_macro_stack() && !self.term_reader.expansions.is_empty() => {
+            Err(ex) if self.m.opts().pp_macro_stack && ex.error_msg().is_some_and(|e| !e.has_macro_stack()) && !self.term_reader.expansions.is_empty() => {
+                let Ok(e) = ex.into_error() else { unreachable!("an error") };
                 let reference = e.reference().cloned();
                 let stack: Vec<(Syntax, Syntax)> = self.term_reader.expansions.iter().rev().cloned().collect();
                 let indent = |m: MsgData| MsgData::Nest(2, Box::new(MsgData::Compose(vec![MsgData::Line, m])));
@@ -446,7 +429,7 @@ impl<C: Core> Elab<C> {
                 if let Some(reference) = reference {
                     msg.set_ref(&reference);
                 }
-                Err(Ex::Error(msg))
+                Err(Ex::error(msg))
             }
             r => r,
         }

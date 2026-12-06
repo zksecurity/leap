@@ -272,16 +272,16 @@ impl<C: Core> Elab<C> {
             if many { s.with_pre_info(format!("`{text}`: ")) } else { s }
         };
         let (text, suggestions) = match available.as_slice() {
-            [] => return crate::meta::Ex::Error(self.msg(crate::md![first, MsgData::note("There are no cases to select.")])),
+            [] => return crate::meta::Ex::error(self.msg(crate::md![first, MsgData::note("There are no cases to select.")])),
             [n] => (format!("The only available case tag is {}.", show(self, *n)), vec![suggestion(self, *n, false)]),
             ns => ("Available tags:".to_string(), ns.iter().map(|&n| suggestion(self, n, true)).collect()),
         };
         if !original {
             let list = if available.len() > 1 { format!(" {}", available.iter().map(|&n| show(self, n)).collect::<Vec<_>>().join(", ")) } else { String::new() };
-            return crate::meta::Ex::Error(self.msg(crate::md![first, MsgData::Hint(format!("{text}{list}"))]));
+            return crate::meta::Ex::error(self.msg(crate::md![first, MsgData::Hint(format!("{text}{list}"))]));
         }
         let msg = self.msg(crate::md![first]);
-        crate::meta::Ex::Error(self.with_message_hint(msg, tag_stx.clone(), text.into(), suggestions))
+        crate::meta::Ex::error(self.with_message_hint(msg, tag_stx.clone(), text.into(), suggestions))
     }
 
     /// Lean's `case` (`closed`) and `case'`: for each `tag hs*`, the goal it names (`findTag?`, the main goal for
@@ -601,7 +601,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `fail msg?`: an error with the message and the goals.
     pub(super) fn tac_fail(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
         let msg = match stx.arg(1).arg(0).arg(0).atom_val() {
-            Some(lit) => super::syntax_cmds::decode_str(lit).ok_or_else(|| crate::meta::Ex::Error(format!("invalid string literal {lit}").into()))?,
+            Some(lit) => super::syntax_cmds::decode_str(lit).ok_or_else(|| crate::meta::Ex::error(format!("invalid string literal {lit}")))?,
             None => "Failed: `fail` tactic was invoked".to_string(),
         };
         self.throw_msg(crate::md![msg, "\n", MsgData::goals(goals)])
@@ -991,7 +991,7 @@ impl<C: Core> Elab<C> {
                 // `doElab`'s lazily diagnosed failure.
                 let goal = self.m.st().mvar(g);
                 let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::DecideFailed, args: vec![goal] };
-                return Err(crate::meta::Ex::Error(self.structured_message("decide: the proposition did not reduce to true".into(), msg)));
+                return Err(crate::meta::Ex::error(self.structured_message("decide: the proposition did not reduce to true".into(), msg)));
             }
         }
         let one = self.m.st().lv.one();
@@ -1035,17 +1035,28 @@ impl<C: Core> Elab<C> {
 
         let tru = self.mk_const_app("Bool.true", &[], &[]);
         let t = if self.m.transparency() == T::All { T::All } else { T::Default };
-        let reduced = self.m.with_transparency(t, |m| m.whnf(d));
-        if matches!(reduced, Ok(r) if r != tru) {
+        // `tryCatchRuntimeEx … fun _ => return ex.toMessageData`: a diagnosis that fails, a runtime limit included,
+        // gives the kernel's message; an interrupt goes on.
+        let reduced = match self.m.with_transparency(t, |m| m.whnf(d)) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                e.catch_runtime()?;
+                None
+            }
+        };
+        if matches!(reduced, Some(r) if r != tru) {
             let goal = self.m.st().mvar(g);
             let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::DecideFailed, args: vec![goal] };
-            return Err(Ex::Error(self.structured_message("decide: the proposition did not reduce to true".into(), msg)));
+            return Err(Ex::error(self.structured_message("decide: the proposition did not reduce to true".into(), msg)));
         }
         let kernel = match report {
             Some(report) => self.kernel_refusal_exception(report)?,
             None => ex,
         };
-        let (Ok(_), Ex::Error(kernel)) = (reduced, &kernel) else { return Err(kernel) };
+        if reduced.is_none() || !kernel.is_error() {
+            return Err(kernel);
+        }
+        let Ok(kernel) = kernel.into_error() else { unreachable!("an error") };
         let decidable = self.m.n("Decidable");
         self.throw_msg(crate::md![
             "Tactic `decide` failed. The elaborator is able to reduce the `", MsgData::ConstName(decidable),

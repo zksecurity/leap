@@ -1,0 +1,8 @@
+commit a5413c7ef6e2c2de3853841d3985f6eef2360f9a
+patches none
+mode whole
+sources bf89e3106668e429f263870cac9f072bc9de7b920ba712ad79108feae2e72b58
+generated c70d5553477193fa8c662b43043b018266f0dab51e6c54209c3c58d56c620cbb
+charon 0.1.308 (90d3f8dc4cce1bfc0be93af508ead6afee833492)
+aeneas 03c159c3
+lean leanprover/lean4:v4.36.0-rc2

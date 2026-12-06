@@ -628,7 +628,8 @@ impl<C: Core> Elab<C> {
             let dec = self.mk_const_app("Nat.decLt", &[], &[i, n]);
             let bool_ = self.mk_const_app("Bool", &[], &[]);
             let tt = self.mk_const_app("Bool.true", &[], &[]);
-            let refl = self.mk_const_app("Eq.refl", &[crate::level::Level(1)], &[bool_, tt]);
+            let one = self.m.st().lv.succ(crate::level::LevelStore::ZERO);
+            let refl = self.mk_const_app("Eq.refl", &[one], &[bool_, tt]);
             let h = self.mk_const_app("of_decide_eq_true", &[], &[p, dec, refl]);
             return Ok(self.mk_const_app("Fin.mk", &[], &[n, i, h]));
         }

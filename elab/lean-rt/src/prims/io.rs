@@ -343,7 +343,7 @@ fn kind(code: i32) -> Kind {
 
 /// libuv's message for error `code`.
 pub fn uv_strerror(code: i32) -> String {
-    unsafe { CStr::from_ptr(super::uv::ffi::uv_strerror(code)) }.to_string_lossy().into_owned()
+    super::uv::ffi::strerror(code)
 }
 
 /// `lean_crt_to_uv_err`: the libuv error for `errno` value `e`, approximated where libuv has none.
@@ -368,7 +368,7 @@ fn crt_to_uv(e: i32) -> i32 {
 
 /// `decode_uv_error_impl`: the `IO.Error` of libuv error `code`, with `posix` as its OS code and `file` as its file
 /// name where the constructor has one.
-pub fn uv_error(code: i32, posix: i32, file: Option<Ref>) -> O {
+pub fn uv_error(code: i32, posix: i32, file: Option<Ref>) -> Obj {
     let k = kind(code);
     let details = Obj::string(&uv_strerror(code));
     let name = file.map(Ref::to_owned);
@@ -382,12 +382,12 @@ pub fn uv_error(code: i32, posix: i32, file: Option<Ref>) -> O {
     };
     let n = if matches!(k, Kind::AlreadyExists | Kind::InvalidArgument | Kind::PermissionDenied | Kind::ResourceExhausted | Kind::InappropriateType | Kind::NoSuchThing | Kind::Interrupted | Kind::NoFileOrDirectory) { 2 } else { 1 };
     e.set_scalar_field(n, 0, posix as u32);
-    e.into_raw()
+    e
 }
 
 /// `decode_io_error`: the `IO.Error` of `errno` value `e`.
 pub fn io_error(e: i32, file: Option<Ref>) -> O {
-    uv_error(crt_to_uv(e), e, file)
+    uv_error(crt_to_uv(e), e, file).into_raw()
 }
 
 pub(crate) fn some(v: O) -> O {
@@ -426,7 +426,7 @@ fn user_fail(msg: &str) -> R<Obj> {
 
 /// `s` as a C string, or the error `mk_embedded_nul_error` gives when it has a NUL byte.
 fn c_str(s: Ref) -> Result<CString, R<Obj>> {
-    CString::new(unsafe { str_bytes(s.raw()) }).map_err(|_| fail(embedded_nul_error(s)))
+    CString::new(s.str()).map_err(|_| fail(embedded_nul_error(s)))
 }
 /// `mk_embedded_nul_error`: the error of string `s`, which has a NUL byte, as a C string.
 pub(crate) fn embedded_nul_error(s: Ref) -> O {
@@ -473,7 +473,7 @@ fn uv_status(r: std::io::Result<()>, file: Option<Ref>) -> R<Obj> {
         Ok(()) => unit(),
         Err(e) => {
             let e = os_code(&e);
-            fail(uv_error(-e, e, file))
+            fail(uv_error(-e, e, file).into_raw())
         }
     }
 }
@@ -486,8 +486,8 @@ impl ExternalKind for Handle {
 /// An `IO.FS.Handle`.
 type HandleObj = External<Handle>;
 
-fn wrap(h: Handle) -> O {
-    Obj::<HandleObj>::new(h).into_raw()
+fn wrap(h: Handle) -> Obj<HandleObj> {
+    Obj::<HandleObj>::new(h)
 }
 fn handle<'a>(h: Ref<'a, HandleObj>) -> &'a Handle {
     h.get()
@@ -533,7 +533,7 @@ crate::prim! {
         let open = move || FileStream::open(&p, flags, fmode, regular);
         let stream = if regular { open() } else { crate::tasks::blocking(rt, open)? };
         match stream {
-            Ok(stream) => ok(wrap(Handle::File(Arc::new(stream)))),
+            Ok(stream) => ok(wrap(Handle::File(Arc::new(stream))).into_raw()),
             Err(error) => fail(io_error(error, Some(path))),
         }
     }
@@ -700,7 +700,7 @@ fn std_stream<H: Host>(rt: &mut Rt<H>, fd: i32) -> R<Obj> {
     if let Some(s) = &rt.io.streams[fd as usize] {
         return Ok(s.clone());
     }
-    let h = wrap(if fd == 0 { file_handle(FileStream::stdin()) } else { Handle::Std(fd) });
+    let h = wrap(if fd == 0 { file_handle(FileStream::stdin()) } else { Handle::Std(fd) }).into_raw();
     let of_handle = rt.find_str("IO.FS.Stream.ofHandle").ok_or_else(|| crate::interp::Trap("IO.FS.Stream.ofHandle is not loaded".into()))?;
     let s = unsafe { Obj::from_raw(rt.call(of_handle, &[h as u64])? as O) };
     rt.io.streams[fd as usize] = Some(s.clone());
@@ -713,8 +713,7 @@ pub fn eprintln<H: Host>(rt: &mut Rt<H>, s: &str) -> R<()> {
     let err = std_stream(rt, 2)?;
     // `IO.FS.Stream.putStr`, the stream's field 4.
     let put = err.borrow().field(4).to_owned();
-    let line = mk_string(&format!("{s}\n"));
-    drop(unsafe { Obj::from_raw(rt.apply(put.into_raw(), &[line, bx(0)])?) });
+    let _: Obj = rt.apply_obj(put, [Obj::string(&format!("{s}\n")), Obj::scalar(0)])?;
     Ok(())
 }
 
@@ -809,7 +808,7 @@ fn metadata_of(path: Ref, follow: bool) -> R<Obj> {
         Ok(st) => st,
         Err(e) => {
             let e = os_code(&e);
-            return fail(uv_error(-e, e, Some(path)));
+            return fail(uv_error(-e, e, Some(path)).into_raw());
         }
     };
     let t = st.file_type();
@@ -886,15 +885,10 @@ crate::prim! {
         let t = unsafe { CString::from_raw(t) };
         if fd < 0 {
             let e = errno();
-            return fail(uv_error(-e, e, None));
+            return fail(uv_error(-e, e, None).into_raw());
         }
         let stream = FileStream::of_fd(fd, c"r+");
-        unsafe {
-            let pair = alloc_ctor(0, 2, 0);
-            ctor_set(pair, 0, wrap(file_handle(stream)));
-            ctor_set(pair, 1, mk_string_from_bytes(t.as_bytes()));
-            ok(pair)
-        }
+        ok(Obj::ctor(0, [wrap(file_handle(stream)).erase(), crate::prims::string::string_from_bytes(t.as_bytes()).erase()], 0).into_raw())
     }
 }
 crate::prim! {
@@ -905,7 +899,7 @@ crate::prim! {
         let t = unsafe { CString::from_raw(t) };
         if r.is_null() {
             let e = errno();
-            return fail(uv_error(-e, e, None));
+            return fail(uv_error(-e, e, None).into_raw());
         }
         ok(mk_string_from_bytes(t.as_bytes()))
     }
@@ -986,24 +980,23 @@ fn stdio(m: u8) -> Stdio {
         _ => Stdio::Null,
     }
 }
-fn c_bytes(s: O) -> CString {
-    let b = unsafe { str_bytes(s) };
+/// String `s` as a C string, up to its first NUL byte.
+fn c_text(s: Ref) -> CString {
+    let b = s.str().as_bytes();
     CString::new(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).unwrap()
 }
 /// The environment a child starts with: the process's when `inherit`, then `env`'s entries set (`some v`) or
 /// removed (`none`).
-fn child_env(inherit: bool, env: O) -> Vec<CString> {
+fn child_env(inherit: bool, env: Ref) -> Vec<CString> {
     use std::os::unix::ffi::OsStrExt;
     let mut vars: Vec<(Vec<u8>, Vec<u8>)> = if inherit { std::env::vars_os().map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec())).collect() } else { Vec::new() };
-    unsafe {
-        for i in 0..array_size(env) {
-            let entry = array_get(env, i);
-            let key = c_bytes(ctor_get(entry, 0)).into_bytes();
-            let value = ctor_get(entry, 1);
-            vars.retain(|(k, _)| *k != key);
-            if !is_scalar(value) {
-                vars.push((key, c_bytes(ctor_get(value, 0)).into_bytes()));
-            }
+    for i in 0..env.array_size() {
+        let entry = env.array_get(i);
+        let key = c_text(entry.field(0)).into_bytes();
+        let value = entry.field(1);
+        vars.retain(|(k, _)| *k != key);
+        if !value.is_scalar() {
+            vars.push((key, c_text(value.field(0)).into_bytes()));
         }
     }
     vars.into_iter().map(|(mut k, v)| {
@@ -1043,44 +1036,46 @@ unsafe fn child_message(parts: &[&[u8]]) {
 crate::prim! {
     /// `IO.Process.spawn (args)`: `SpawnArgs` { stdio config; cmd, args, cwd, env; inheritEnv, setsid }.
     pub(crate) fn spawn(rt, spawn_args: Obj, _w: Erased) -> Obj {
-        let sa = spawn_args.borrow().raw();
-        unsafe {
-            let cfg = ctor_get(sa, 0);
-            let modes = [stdio(*ctor_scalar(cfg, 0, 0)), stdio(*ctor_scalar(cfg, 0, 1)), stdio(*ctor_scalar(cfg, 0, 2))];
-            if modes[0] == Stdio::Inherit {
-                let _ = std::io::stdout().flush();
-            }
-            let program = c_bytes(ctor_get(sa, 1));
-            let args_arr = ctor_get(sa, 2);
-            let mut argv: Vec<CString> = vec![program.clone()];
-            argv.extend((0..array_size(args_arr)).map(|i| c_bytes(array_get(args_arr, i))));
-            let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
-            argv_p.push(std::ptr::null());
-            let cwd = ctor_get(sa, 3);
-            let cwd = if is_scalar(cwd) { None } else { Some(c_bytes(ctor_get(cwd, 0))) };
-            let inherit_env = *ctor_scalar(sa, 5, 0) != 0;
-            let setsid = *ctor_scalar(sa, 5, 1) != 0;
-            if rt.io.observed.is_some() {
-                let string = |o: O| String::from_utf8_lossy(&c_bytes(o).into_bytes()).into_owned();
-                let vars = ctor_get(sa, 4);
-                let spawn = Spawn {
-                    cmd: string(ctor_get(sa, 1)),
-                    args: (0..array_size(args_arr)).map(|i| string(array_get(args_arr, i))).collect(),
-                    cwd: cwd.as_ref().map_or_else(|| std::env::current_dir().unwrap_or_default(), |c| absolute(&String::from_utf8_lossy(c.as_bytes()))),
-                    env: (0..array_size(vars)).map(|i| {
-                        let entry = array_get(vars, i);
-                        let value = ctor_get(entry, 1);
-                        (string(ctor_get(entry, 0)), (!is_scalar(value)).then(|| string(ctor_get(value, 0))))
-                    }).collect(),
-                    inherit_env,
-                };
-                observe(rt, |o| o.spawned.push(spawn));
-            }
-            let env = child_env(inherit_env, ctor_get(sa, 4));
-            let mut env_p: Vec<*const libc::c_char> = env.iter().map(|e| e.as_ptr()).collect();
-            env_p.push(std::ptr::null());
-            let candidates = exec_candidates(&program, &env);
-            let mut pipes: [Option<[i32; 2]>; 3] = [None; 3];
+        let sa = spawn_args.borrow();
+        let cfg = sa.field(0);
+        let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
+        if modes[0] == Stdio::Inherit {
+            let _ = std::io::stdout().flush();
+        }
+        let program = c_text(sa.field(1));
+        let args_arr = sa.field(2);
+        let mut argv: Vec<CString> = vec![program.clone()];
+        argv.extend((0..args_arr.array_size()).map(|i| c_text(args_arr.array_get(i))));
+        let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+        argv_p.push(std::ptr::null());
+        let cwd = sa.field(3);
+        let cwd = if cwd.is_scalar() { None } else { Some(c_text(cwd.field(0))) };
+        let inherit_env = sa.scalar_field::<u8>(5, 0) != 0;
+        let setsid = sa.scalar_field::<u8>(5, 1) != 0;
+        if rt.io.observed.is_some() {
+            let string = |o: Ref| String::from_utf8_lossy(c_text(o).as_bytes()).into_owned();
+            let vars = sa.field(4);
+            let spawn = Spawn {
+                cmd: string(sa.field(1)),
+                args: (0..args_arr.array_size()).map(|i| string(args_arr.array_get(i))).collect(),
+                cwd: cwd.as_ref().map_or_else(|| std::env::current_dir().unwrap_or_default(), |c| absolute(&String::from_utf8_lossy(c.as_bytes()))),
+                env: (0..vars.array_size()).map(|i| {
+                    let entry = vars.array_get(i);
+                    let value = entry.field(1);
+                    (string(entry.field(0)), (!value.is_scalar()).then(|| string(value.field(0))))
+                }).collect(),
+                inherit_env,
+            };
+            observe(rt, |o| o.spawned.push(spawn));
+        }
+        let env = child_env(inherit_env, sa.field(4));
+        let mut env_p: Vec<*const libc::c_char> = env.iter().map(|e| e.as_ptr()).collect();
+        env_p.push(std::ptr::null());
+        let candidates = exec_candidates(&program, &env);
+        let mut pipes: [Option<[i32; 2]>; 3] = [None; 3];
+        // SAFETY: file descriptors this function made, and a fork whose child calls only async-signal-safe functions
+        // on C strings made before it.
+        let (pid, counter, ours) = unsafe {
             for (i, m) in modes.iter().enumerate() {
                 if *m == Stdio::Piped {
                     match pipe() {
@@ -1126,23 +1121,21 @@ crate::prim! {
                 pipes.iter().flatten().for_each(|p| { libc::close(p[0]); libc::close(p[1]); });
                 return fail(io_error(e, None));
             }
-            let mut ours = [bx(0); 3];
+            let mut ours = [Obj::scalar(0), Obj::scalar(0), Obj::scalar(0)];
             for (fd, p) in pipes.iter().enumerate() {
                 if let Some(p) = p {
                     let (theirs, mine, mode) = if fd == 0 { (p[0], p[1], c"w") } else { (p[1], p[0], c"r") };
                     libc::close(theirs);
-                    ours[fd] = wrap(file_handle(FileStream::of_fd(mine, mode)));
+                    ours[fd] = wrap(file_handle(FileStream::of_fd(mine, mode))).erase();
                 }
             }
-            rt.io.children.push((pid as u32, counter));
-            let ch = alloc_ctor(0, 3, 5);
-            for (i, h) in ours.into_iter().enumerate() {
-                ctor_set(ch, i, h);
-            }
-            *(ctor_scalar(ch, 3, 0) as *mut u32) = pid as u32;
-            *ctor_scalar(ch, 3, 4) = setsid as u8;
-            ok(ch)
-        }
+            (pid, counter, ours)
+        };
+        rt.io.children.push((pid as u32, counter));
+        let mut ch = Obj::ctor(0, ours, 5);
+        ch.set_scalar_field(3, 0, pid as u32);
+        ch.set_scalar_field(3, 4, setsid as u8);
+        ok(ch.into_raw())
     }
 }
 fn child_pid(ch: Ref) -> u32 {
@@ -1264,19 +1257,19 @@ crate::prim! {
     /// `timeit (msg : @&) (f : IO α)`: `f`, its time printed after `msg` on the standard error stream.
     pub(crate) fn timeit(rt, _t: Erased, msg: Ref, f: Obj, _w: Erased) -> Obj {
         let start = std::time::Instant::now();
-        let r = rt.apply(f.into_raw(), &[bx(0)])?;
+        let r: Obj = rt.apply_obj(f, [Obj::scalar(0)])?;
         let d = start.elapsed().as_secs_f64();
         let line = if d < 1.0 { format!("{} {}ms", msg.str(), three_digits(d * 1000.0)) } else { format!("{} {}s", msg.str(), three_digits(d)) };
         eprintln(rt, &line)?;
-        Ok(unsafe { Obj::from_raw(r) })
+        Ok(r)
     }
 }
 crate::prim! {
     /// `allocprof (msg : @&) (f : IO α)`: `f`, then `msg` and, as from a runtime built without allocation statistics,
     /// that there are none.
     pub(crate) fn allocprof(rt, _t: Erased, msg: Ref, f: Obj, _w: Erased) -> Obj {
-        let r = rt.apply(f.into_raw(), &[bx(0)])?;
+        let r: Obj = rt.apply_obj(f, [Obj::scalar(0)])?;
         eprintln(rt, &format!("{}\nAllocation profiling data is not available, compile lean using `-D RUNTIME_STATS=ON`\n", msg.str()))?;
-        Ok(unsafe { Obj::from_raw(r) })
+        Ok(r)
     }
 }
