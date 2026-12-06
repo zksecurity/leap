@@ -496,6 +496,6 @@ mod tests {
         assert_eq!(priorities(&branch, 0..5), [1, 2, 3, 5, 6]);
         assert_eq!(priorities(&branch, 3..5), [5, 6]);
         assert_eq!(priorities(&nested, 1..4), [2, 7, 8]);
-        assert_eq!(priorities(&nested, 3..3), []);
+        assert!(priorities(&nested, 3..3).is_empty());
     }
 }
