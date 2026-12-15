@@ -65,11 +65,10 @@ variable {t₀ : term.Terms} {env₀ : env.Environment} {ctx₀ : synthetic.Cont
   {own : Option InputId} {q rest : Cursor pureSignature}
 
 theorem nbe.Engine.heartbeat.ext_rec
-    (_ : StaticTransferWF t₀ env₀) (strict : Bool)
+    (strict : Bool)
     {en : nbe.Engine} {r : core.result.Result Unit nbe.Fail × nbe.Engine}
     (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
     (hrec : HasRecMode strict en)
-    (_ : AllReplies (LegalReply pureClosures own) q)
     (run : (Twin.Body.Kernel.nbe.Engine.heartbeat en).eval
       (Twin.Body.Kernel.nbe.Engine.heartbeat en).entry q = Result.ok (r, rest)) :
     TEUCFrame.holds t₀ env₀ ctx₀ r ∧ RecOutStrict.holds strict r := by
@@ -79,11 +78,10 @@ theorem nbe.Engine.heartbeat.ext_rec
     hs ▸ he.2.2.2.1, hs ▸ he.2.2.2.2⟩, (by cases res <;> exact trivial), hrec.of_eq hnat hwan hab hpr⟩
 
 theorem nbe.Engine.charge_probe.ext_rec
-    (_ : StaticTransferWF t₀ env₀) (strict : Bool)
+    (strict : Bool)
     {en : nbe.Engine} {r : core.result.Result Unit nbe.Fail × nbe.Engine}
     (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
     (hrec : HasRecMode strict en)
-    (_ : AllReplies (LegalReply pureClosures own) q)
     (run : (Twin.Body.Kernel.nbe.Engine.charge_probe en).eval
       (Twin.Body.Kernel.nbe.Engine.charge_probe en).entry q = Result.ok (r, rest)) :
     TEUCFrame.holds t₀ env₀ ctx₀ r ∧ RecOutStrict.holds strict r := by
@@ -458,7 +456,7 @@ theorem nbe.Engine.subst_root.ext_rec
   exact ⟨WF.nbe.Engine.subst_root.teuc_wf t₀ env₀ ctx₀ en n levels r he hsrc, ⟨(by cases r.1 <;> exact trivial), hrec.of_recModeFrame hrm.2⟩⟩
 
 theorem term.Universes.imax.ext_rec
-    (_ : StaticTransferWF t₀ env₀) (strict : Bool)
+    (strict : Bool)
     {u : term.Universes} {a b : U32} {r : U32 × term.Universes}
     (hu : TEUCFrame.holds t₀ env₀ ctx₀ u)
     (hleg : AllReplies (LegalReply pureClosures own) q)
@@ -469,7 +467,7 @@ theorem term.Universes.imax.ext_rec
   exact ⟨⟨trivial, universes_imax_wf_pair hu.1 hu.2 hsrc⟩, trivial, trivial⟩
 
 theorem term.Universes.param_levels.ext_rec
-    (_ : StaticTransferWF t₀ env₀) (strict : Bool)
+    (strict : Bool)
     {u : term.Universes} {ps : Slice U32} {r : alloc.vec.Vec U32 × term.Universes}
     (hu : TEUCFrame.holds t₀ env₀ ctx₀ u)
     (hleg : AllReplies (LegalReply pureClosures own) q)
@@ -480,7 +478,7 @@ theorem term.Universes.param_levels.ext_rec
   exact ⟨⟨trivial, universes_param_levels_wf_pair hu.1 hu.2 hsrc⟩, trivial, trivial⟩
 
 theorem term.Universes.succ.ext_rec
-    (_ : StaticTransferWF t₀ env₀) (strict : Bool)
+    (strict : Bool)
     {u : term.Universes} {a : U32} {r : U32 × term.Universes}
     (hu : TEUCFrame.holds t₀ env₀ ctx₀ u)
     (hleg : AllReplies (LegalReply pureClosures own) q)

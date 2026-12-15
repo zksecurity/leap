@@ -26,18 +26,7 @@ open Layered.Stateful.EvalPollSim.Rec
 
 namespace Layered.Stateful.EvalPollSim.RecL014
 
-/-! ### 1. Additional `rec_mode` registrations & small helper lemmas -/
-
-theorem nbe.Engine.view.rec_mode (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
-    {en : nbe.Engine} {vw : nbe.View} (_ : RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ en)
-    (_ : nbe.Engine.view en = Result.ok vw) :
-    RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ vw := trivial
-
-theorem term.Terms.Insts.CoreOpsDerefDerefStorage.deref.rec_mode
-    (nv₀ : nbe.Native) (wn₀ : Option U32) (ab₀ : Bool) (pr₀ : Option U32)
-    {t : term.Terms} {st : scope_backend.Storage}
-    (_ : term.Terms.Insts.CoreOpsDerefDerefStorage.deref t = Result.ok st) :
-    RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ st := trivial
+/-! ### 1. Run proof lemmas -/
 
 theorem false_eq_true_elim {P : Prop} (h : false = true) : P := by cases h
 
