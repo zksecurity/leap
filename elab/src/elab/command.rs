@@ -1569,8 +1569,9 @@ impl<C: Core> Elab<C> {
             // `addDecl` throws the kernel's exception (`KernelException.toMessageData`), from its report in a file
             // build.
             let report = self.m.take_kernel_report();
-            if !report.as_ref().is_some_and(crate::kernel::report::Report::exhausted) {
-                self.add_block_as_axiom(&block)?;
+            let limits = crate::kernel::worker::Limits::from_options(self.m.opts());
+            if let Some(budget) = limits.recovery(report.as_ref()) {
+                self.add_block_as_axiom(&block, &budget)?;
             }
             return match report {
                 Some(rep) if super::lean_meta::in_file_build() => {
@@ -1867,15 +1868,14 @@ impl<C: Core> Elab<C> {
 
     /// `addDecl`'s `addAsAxiom` for an inductive block the kernel refused, against follow-up errors: the axiom for
     /// the block's names (`Declaration.getNames`: each type, its recursor and its constructors).
-    fn add_block_as_axiom(&mut self, block: &[crate::env::Const]) -> R<()> {
+    fn add_block_as_axiom(&mut self, block: &[crate::env::Const], limits: &crate::kernel::worker::Limits) -> R<()> {
         let mut names = Vec::new();
         for k in block.iter().filter(|k| matches!(k.kind, crate::env::Kind::Induct { .. })) {
             names.push(k.name);
             names.push(self.m.st().names.str(k.name, "rec"));
             names.extend(block.iter().filter(|c| matches!(&c.kind, crate::env::Kind::Ctor { induct, .. } if *induct == k.name)).map(|c| c.name));
         }
-        let limits = crate::kernel::worker::Limits::from_options(self.m.opts());
-        let Some(axiom) = self.add_as_axiom(&names, None, &limits) else { return Ok(()) };
+        let Some(axiom) = self.add_as_axiom(&names, None, limits) else { return Ok(()) };
         let name = axiom.name;
         self.install_const(axiom, crate::modules::Exported::AsIs)?;
         let added = self.m.env_get(name).cloned().expect("a constant add_const added");

@@ -450,8 +450,7 @@ mod tests {
                     if input.same(name_obj.borrow().erase()) { assert!(value.borrow().same(Ref::scalar(0))); }
                 }
                 drop(environment);
-                let report = Report { names: Vec::new(), levels: Vec::new(), terms: Vec::new(),
-                    locals: Vec::new(), bound: 0, provisional: Vec::new(), exception: Exception::Other("a kernel error".into()) };
+                let report = Report::without_terms(Exception::Other("a kernel error".into()));
                 let cctx = pair.borrow().field(0).downcast::<lean_rt::views::CommandContext>().unwrap();
                 let csref = reference.borrow();
                 for _ in 0..3 {

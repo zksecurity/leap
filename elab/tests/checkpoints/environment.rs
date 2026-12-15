@@ -951,3 +951,30 @@ run_meta do
     assert_eq!(messages.matches("error:").count(), 1, "{messages}\n{stderr}");
     assert!(messages.contains("error: (kernel) deterministic timeout"), "{messages}\n{stderr}");
 }
+
+#[test]
+fn fallback_spends_only_the_remaining_declaration_budget() {
+    check_project(&[("CompPoly", include_str!("../fixtures/recovery_remainder.lean"))]);
+}
+
+#[test]
+fn async_recovery_preserves_the_original_refusal() {
+    let source = concat!(include_str!("../fixtures/recovery_remainder.lean"), r#"
+run_meta do
+  let eq ← mkEq (mkApp (mkConst ``remainderCountdown) (mkNatLit 3000)) (mkNatLit 0)
+  let ty := mkApp (mkLambda `h .default eq (mkConst ``False)) (← mkEqRefl (mkNatLit 0))
+  withOptions (fun o => Elab.async.set (maxHeartbeats.set o 60) true) do
+    addDecl (.thmDecl { name := `deferredMismatch, levelParams := [], type := ty, value := mkConst ``True.intro })
+  let _ ← getConstInfo `deferredMismatch
+  let env ← getEnv
+  if (env.toKernelEnv.find? `deferredMismatch).isSome || (Kernel.check env {} (mkConst `deferredMismatch)).isOk then
+    throwError "exhausted fallback installed a declaration"
+"#);
+    let module = "CompPoly.Data.Classes.LawfulBEq";
+    let project = fixture_on_stock(&[(module, source)], &[module]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, module, &[]);
+    let messages = std::fs::read_to_string(out.join(format!("{module}.messages"))).unwrap_or_default();
+    assert_eq!(messages.matches("error:").count(), 1, "{messages}\n{stderr}");
+    assert!(messages.contains("(kernel) declaration type mismatch, 'deferredMismatch'"), "{messages}\n{stderr}");
+}

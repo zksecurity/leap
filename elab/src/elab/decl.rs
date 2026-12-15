@@ -768,19 +768,22 @@ impl<C: Core> Elab<C> {
     pub(crate) fn add_as_axiom(
         &mut self, names: &[Name], at_type: Option<crate::env::Const>, limits: &crate::kernel::worker::Limits,
     ) -> Option<crate::env::Const> {
-        self.add_as_axiom_with(names, at_type, |me, a| me.m.check_declaration_batch(&[a], false, limits))
+        self.add_as_axiom_with(names, at_type, limits, |me, a, limits| me.m.check_declaration_batch(&[a], false, limits))
     }
 
     pub(super) fn add_as_axiom_with(
         &mut self,
         names: &[Name],
         at_type: Option<crate::env::Const>,
-        mut check: impl FnMut(&mut Self, &crate::env::Const) -> R<()>,
+        limits: &crate::kernel::worker::Limits,
+        mut check: impl FnMut(&mut Self, &crate::env::Const, &crate::kernel::worker::Limits) -> R<()>,
     ) -> Option<crate::env::Const> {
         use crate::env::{Const, Kind};
+        let mut budget = *limits;
         let mut try_axiom = |me: &mut Self, a: &Const| {
-            if check(me, a).is_ok() { return Some(true) }
-            (!me.m.take_kernel_report().is_some_and(|r| r.exhausted())).then_some(false)
+            if check(me, a, &budget).is_ok() { return Some(true) }
+            budget = budget.recovery(me.m.take_kernel_report().as_ref())?;
+            Some(false)
         };
         if let Some(a) = at_type && try_axiom(self, &a)? {
             return Some(a);
@@ -813,20 +816,21 @@ impl<C: Core> Elab<C> {
     /// constant stays for elaboration while the kernel holds its axiom.
     pub(super) fn publish_refused(
         &mut self, decls: Vec<(crate::env::Const, crate::modules::Exported)>, mutual: bool, limits: &crate::kernel::worker::Limits,
-        exhausted: bool,
+        report: Option<&crate::kernel::report::Report>,
     ) -> R<Option<Name>> {
         use crate::env::{Const, Kind};
         let names: Vec<Name> = decls.iter().map(|(c, _)| c.name).collect();
+        let recovery = limits.recovery(report);
         if mutual && decls.len() != 1 {
-            if exhausted { return Ok(None) }
-            return self.publish_refused_mutual(&names, limits);
+            let Some(recovery) = recovery else { return Ok(None) };
+            return self.publish_refused_mutual(&names, &recovery);
         }
         let at_type = match &decls[..] {
             [(c, _)] if !mutual && matches!(c.kind, Kind::Def { .. } | Kind::Thm { .. }) =>
                 Some(Const { name: c.name, lparams: c.lparams.clone(), ty: c.ty, kind: Kind::Axiom, unsafe_: false }),
             _ => None,
         };
-        let axiom = if exhausted { None } else { self.add_as_axiom(&names, at_type, limits) };
+        let axiom = recovery.and_then(|budget| self.add_as_axiom(&names, at_type, &budget));
         let Some(axiom) = axiom else {
             // addConstAsync commits preliminary information before checking.
             // Nothing from a failed recovery belongs in the module artifact.

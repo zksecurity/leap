@@ -95,6 +95,11 @@ impl Budget {
         Budget { left: heartbeats, cancel: CancelToken::never(), reached: None }
     }
 
+    /// Finite allowance left when returning a declaration failure.
+    pub(crate) fn remaining(&self) -> Option<u64> {
+        (self.left != u64::MAX).then_some(self.left)
+    }
+
     /// Spend what is left: every later heartbeat fails.
     pub(crate) fn stop(&mut self) {
         self.left = 0;
@@ -208,11 +213,38 @@ mod tests {
     }
 
     #[test]
+    fn a_declaration_refusal_returns_only_its_finite_remainder() {
+        fn mismatch(limit: u64) -> Error {
+            let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+            let name = input.env.name("bad");
+            let one = input.t.succ(0);
+            let ty = input.t.node(Node::Sort(one));
+            let signature = Signature { name, params: vec![], ty };
+            with_limits(limit, 0, &UNSET, || input.declare(Declaration::Definition {
+                signature, value: ty, hints: Hints::Abbrev, safety: Safety::Safe,
+            })).and_then(|()| input.flush()).unwrap_err()
+        }
+        let unlimited = mismatch(0);
+        assert!(matches!(unlimited.exception(), KernelException::DeclTypeMismatch { .. }));
+        assert_eq!(unlimited.remaining_heartbeats(), None);
+        let charge = 1000 - mismatch(1000).remaining_heartbeats().unwrap();
+        assert!(charge > 0);
+        let last = mismatch(charge);
+        assert!(matches!(last.exception(), KernelException::DeclTypeMismatch { .. }));
+        assert_eq!(last.remaining_heartbeats(), Some(0));
+        assert_eq!(mismatch(charge + 1).remaining_heartbeats(), Some(1));
+    }
+
+    #[test]
     fn a_check_stops_at_its_limits() {
         static CANCELLED: AtomicBool = AtomicBool::new(true);
         assert!(declare_unfolding(0, &UNSET).is_ok());
         assert!(declare_unfolding(1000, &UNSET).is_ok());
         let timeout = declare_unfolding(1, &UNSET).unwrap_err();
+        assert_eq!(timeout.remaining_heartbeats(), Some(0));
+        let cancelled = declare_unfolding(1000, &CANCELLED).unwrap_err();
+        assert!(matches!(cancelled.exception(), KernelException::Interrupted));
+        assert_eq!(cancelled.remaining_heartbeats(), Some(1000));
         assert!(matches!(timeout.exception(), KernelException::DeterministicTimeout), "{timeout:?}");
         let interrupted = declare_unfolding(0, &CANCELLED).unwrap_err();
         assert!(matches!(interrupted.exception(), KernelException::Interrupted), "{interrupted:?}");

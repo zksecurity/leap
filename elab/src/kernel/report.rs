@@ -83,6 +83,7 @@ pub enum Exception {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
+    pub remaining: Option<u64>,
     pub names: Vec<Vec<Part>>,
     pub levels: Vec<Level>,
     pub terms: Vec<Term>,
@@ -103,7 +104,7 @@ impl Report {
     }
 
     pub fn without_terms(exception: Exception) -> Self {
-        Self { names: Vec::new(), levels: Vec::new(), terms: Vec::new(), locals: Vec::new(), bound: 0, provisional: Vec::new(), exception }
+        Self { remaining: None, names: Vec::new(), levels: Vec::new(), terms: Vec::new(), locals: Vec::new(), bound: 0, provisional: Vec::new(), exception }
     }
 
     pub fn already_declared(names: &crate::name::Names, name: crate::name::Name) -> Self {
@@ -243,7 +244,8 @@ impl Builder<'_> {
 
 /// The report of the refusal `e`, whose handles are `k`'s, the elaborator's binders read back by `binders`.
 pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) -> Report {
-    let out = Report::without_terms(Exception::Interrupted);
+    let mut out = Report::without_terms(Exception::Interrupted);
+    out.remaining = e.remaining_heartbeats();
     let mut b = Builder { k, binders, names: FxHashMap::default(), levels: FxHashMap::default(), terms: FxHashMap::default(), out };
     for s in e.provisional_constants() {
         let c = (b.name(s.name), s.params.iter().map(|&p| b.name(p)).collect(), b.term(s.ty));

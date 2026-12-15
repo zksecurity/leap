@@ -259,6 +259,7 @@ impl Budget {
 /// Lean's limits on an `addDecl` check (`Environment.addDecl`'s `maxHeartbeat` and `cancelTk?`): the kernel's heartbeat
 /// budget (`Core.getMaxHeartbeats`, none with 0), and whether the check is cancelled, which the wait for its answer
 /// polls. A cancelled check is interrupted in the worker ([`EndpointId::cancel`]).
+#[derive(Clone, Copy)]
 pub struct Limits<'a> {
     pub heartbeats: u64,
     pub max_rec_depth: u32,
@@ -266,6 +267,11 @@ pub struct Limits<'a> {
 }
 
 impl Limits<'_> {
+    pub(crate) fn recovery(&self, report: Option<&super::report::Report>) -> Option<Self> {
+        let limit = self.check_limit().recovery(report)?;
+        Some(Self { heartbeats: limit.heartbeats, max_rec_depth: limit.max_rec_depth, cancelled: self.cancelled })
+    }
+
     pub(crate) fn check_limit(&self) -> CheckLimit {
         CheckLimit { heartbeats: self.heartbeats, max_rec_depth: self.max_rec_depth }
     }
@@ -3420,6 +3426,18 @@ fn probe_declarations(
 }
 
 impl CheckLimit {
+    /// A finite zero remainder cannot be passed to with_limits, where zero
+    /// means unlimited. Pre-check refusals have spent no declaration budget.
+    fn recovery(self, report: Option<&super::report::Report>) -> Option<Self> {
+        let Some(report) = report else { return Some(self) };
+        if report.exhausted() { return None }
+        match report.remaining {
+            Some(0) => None,
+            Some(heartbeats) => Some(Self { heartbeats, ..self }),
+            None => Some(self),
+        }
+    }
+
     fn check(self, kernel: &mut Kernel, st: &Store, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
         leap_kernel::limits::with_limits(self.heartbeats, self.max_rec_depth, cancel_flag(), || kernel.check_finished_batch(st, cs, mutual))
     }
@@ -3543,14 +3561,16 @@ fn check_recovering(kernel: &mut Kernel, st: &mut Store, cs: &[&Const], budgets:
         // Lean retries in the same task. Only the individual declaration's
         // failure (or its own replacement's) can exhaust its recovery budget.
         let mut fallback = Fallback::None;
-        if !report.as_ref().is_some_and(super::report::Report::exhausted) {
+        if let Some(mut budget) = budget.recovery(report.as_ref()) {
             for form in [Fallback::AtType, Fallback::Sorry] {
                 if form == Fallback::AtType && !matches!(c.kind, Kind::Def { .. } | Kind::Thm { .. }) { continue }
                 let a = form.replacement(st, c).unwrap();
                 match attempt(kernel, st, &[&a], budget)? {
                     Ok(()) => { fallback = form; break }
-                    Err((_, Some(r))) if r.exhausted() => break,
-                    Err(_) => {}
+                    Err((_, r)) => {
+                        let Some(next) = budget.recovery(r.as_ref()) else { break };
+                        budget = next;
+                    }
                 }
             }
         }
@@ -4087,6 +4107,19 @@ mod tests {
         let ty = st.cnst(sibling.name, &[]);
         let retry = Const { ty, kind: Kind::Axiom, ..c };
         assert!(check_recovering(&mut kernel, &mut st, &[&retry], &[h(0)]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recovery_never_interprets_a_finite_zero_as_unlimited() {
+        use crate::kernel::report::{Exception, Report};
+        let mut report = Report::without_terms(Exception::Other("refused".into()));
+        assert_eq!(h(0).recovery(Some(&report)), Some(h(0)));
+        report.remaining = Some(30);
+        let limit = CheckLimit { heartbeats: 100, max_rec_depth: 811 };
+        let next = limit.recovery(Some(&report)).unwrap();
+        assert_eq!(next, CheckLimit { heartbeats: 30, max_rec_depth: 811 });
+        report.remaining = Some(0);
+        assert_eq!(next.recovery(Some(&report)), None);
     }
 
     #[test]

@@ -12451,11 +12451,13 @@ fn check_staged_add_decl<C: Core>(
         }
         _ => None,
     };
-    let axiom = if matches!(&refusal, StagedRefusal::Kernel(Some(r), _) if r.exhausted()) {
-        None
-    } else {
-        elab.add_as_axiom_with(&names, at_type, |me, a| me.check_staged_aux(&[a], false, &limits))
+    let report = match &refusal {
+        StagedRefusal::Kernel(report, _) => report.as_ref(),
+        StagedRefusal::DeclarationTerm(..) => None,
     };
+    let axiom = limits.recovery(report).and_then(|budget| {
+        elab.add_as_axiom_with(&names, at_type, &budget, |me, a, limits| me.check_staged_aux(&[a], false, limits))
+    });
     let mut retained = None;
     if let Some(axiom) = axiom {
         let name = axiom.name;
@@ -12617,8 +12619,7 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
                 let batch = decls.iter().map(|(c, _)| c).collect::<Vec<_>>();
                 if let Err(e) = elab.m.check_declaration_batch(&batch, mutual, &limits) {
                     let report = elab.m.take_kernel_report();
-                    let exhausted = report.as_ref().is_some_and(crate::kernel::report::Report::exhausted);
-                    let recovered = elab.publish_refused(decls, mutual, &limits, exhausted)?;
+                    let recovered = elab.publish_refused(decls, mutual, &limits, report.as_ref())?;
                     refused = Some((report, recovered));
                     return Err(e);
                 }

@@ -196,6 +196,7 @@ struct Storage {
     provisional_constants: Vec<Signature>,
 }
 struct Details {
+    remaining: Option<u64>,
     exception: KernelException,
     presentation: Presentation,
     contexts: Vec<String>,
@@ -226,6 +227,7 @@ impl Diagnostic {
     #[cold]
     fn new(exception: KernelException, presentation: Presentation) -> Self {
         Self(Box::new(Details {
+            remaining: None,
             exception,
             presentation,
             contexts: Vec::new(),
@@ -298,6 +300,14 @@ impl Diagnostic {
     }
 }
 impl Error {
+    /// Raw heartbeats left on the failed declaration's finite budget.
+    /// None for unlimited checks and errors outside a declaration check.
+    pub fn remaining_heartbeats(&self) -> Option<u64> {
+        self.diagnostic().0.remaining
+    }
+    pub(crate) fn set_remaining_heartbeats(&mut self, remaining: Option<u64>) {
+        self.diagnostic_mut().0.remaining = remaining;
+    }
     pub fn exception(&self) -> &KernelException {
         &self.diagnostic().0.exception
     }
@@ -547,6 +557,7 @@ mod tests {
         let env = Environment::new();
         let mut terms = Terms::new();
         let mut error = Error::from("invalid declaration");
+        error.set_remaining_heartbeats(Some(7));
         error.attach(&terms, &env);
         error = error.context("bad").context("line 7");
         error.import(&mut terms);
@@ -554,6 +565,7 @@ mod tests {
             matches!(error.exception(), KernelException::Other(message) if message == "invalid declaration")
         );
         assert_eq!(error.to_string(), "line 7: bad: invalid declaration");
+        assert_eq!(error.remaining_heartbeats(), Some(7));
     }
 
     #[test]

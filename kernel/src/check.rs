@@ -26,7 +26,7 @@ pub(crate) fn check_declaration(
     limits: crate::limits::Limits,
 ) -> (Terms, Store, Result<()>) {
     assert!(!context.live(), "a declaration checks in the context captured when it was declared");
-    let r = loop {
+    let (r, remaining) = loop {
         let frozen = t.frozen();
         let mut en = Engine::new(
             t,
@@ -44,18 +44,20 @@ pub(crate) fn check_declaration(
         let r = check_typed(&mut en, d, value, theorem);
         let r = en.budget.finish(r);
         let wanted = en.wanted();
+        let remaining = en.budget.remaining();
         (t, store) = en.into_parts();
         match wanted {
             Some(op) => {
                 crate::native::authorized(&mut t, env, context, store.verdicts(), op);
             }
-            None => break r,
+            None => break (r, remaining),
         }
     };
     let r = match r {
         Ok(()) => Ok(()),
         Err(error) => {
             let mut error = declaration_error(error, &t, d, value);
+            error.set_remaining_heartbeats(remaining);
             error.attach(&mut t, env);
             Err(error)
         }
