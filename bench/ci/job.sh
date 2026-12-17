@@ -81,7 +81,7 @@ run() {
         result failure "Landing guards failed (reversions, generated calls, heartbeat accounting or unsafe budget)"
       (cd leap && cargo check -q --all-targets && cd lean-meta && lake build -q) ||
         result failure "Compilation failed (cargo check --all-targets or LeapMeta build)"
-      result success "Landing guards and compilation passed"
+      result success "Landing guards and compilation passed (as this PR's own job.sh says)"
       ;;
     core-tests)
       build
