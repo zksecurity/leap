@@ -17,14 +17,22 @@ def show(rev, path):
     return subprocess.run(['git', '-C', str(repo), 'show', f'{rev}:{path}'], capture_output=True, check=True).stdout
 
 
-def parts_from(source):
+def crate_dir(rev=None, root=None):
+    if rev is not None:
+        return 'leap' if subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', f'{rev}:leap/Cargo.toml'],
+                                        capture_output=True).returncode == 0 else 'elab'
+    return 'leap' if (Path(root) / 'leap/Cargo.toml').is_file() else 'elab'
+
+
+def parts_from(source, crate):
     """(path, rotation) for each source SCHEMA reads, from its definition in info.rs."""
     line = next(l for l in source.splitlines() if l.startswith('const SCHEMA'))
-    return [(f'elab/src/{p}', int(r or 0)) for p, r in re.findall(r'fnv\(include_bytes!\("([^"]+)"\)\)(?:\.rotate_left\((\d+)\))?', line)]
+    return [(f'{crate}/src/{p}', int(r or 0)) for p, r in re.findall(r'fnv\(include_bytes!\("([^"]+)"\)\)(?:\.rotate_left\((\d+)\))?', line)]
 
 
 def parts(rev):
-    return parts_from(show(rev, 'elab/src/info.rs').decode())
+    crate = crate_dir(rev=rev)
+    return parts_from(show(rev, f'{crate}/src/info.rs').decode(), crate)
 
 
 def fnv(b):
@@ -44,8 +52,9 @@ def schema(rev):
 
 def tree_schema(root):
     root = Path(root)
+    crate = crate_dir(root=root)
     s = 0
-    for path, r in parts_from((root / 'elab/src/info.rs').read_text()):
+    for path, r in parts_from((root / f'{crate}/src/info.rs').read_text(), crate):
         h = fnv((root / path).read_bytes())
         s ^= ((h << r) & MASK) | (h >> (64 - r)) if r else h
     return f'{s:016x}'

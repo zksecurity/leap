@@ -123,18 +123,20 @@ lane() {
     echo "performance-suite $perf_suite" >> "$out/cpus.txt"
     # One build, the measured one (the measure profile, without profile-guided passes), for every part: the binary the
     # performance parts measure is the one the others run.
+    local crate
+    crate=$(crate_dir_rev "$repo" "$sha")
     status=0
-    vm_ssh_for 2400 "$id" "bash -s -- $tree $tree/elab/target/performance" < "$repo/bench/measure-build.sh" > "$out/build.log" 2>&1 || status=$?
+    vm_ssh_for 2400 "$id" "bash -s -- $tree $tree/$crate/target/performance" < "$repo/bench/measure-build.sh" > "$out/build.log" 2>&1 || status=$?
     # The build's own end, which its steps' lines do not show when the connection or the time limit ended it.
     case $status in 124) why=" (timed out)" ;; 255) why=" (the connection to $id was lost)" ;; *) why= ;; esac
     echo "build: exit $status$why" >> "$out/build.log"
     if [ "$status" = 0 ]; then
       t=$SECONDS
-      vm_rsync "$id" -a "$id:$tree/elab/target/performance/measure/leap-elab" "$id:$tree/elab/target/performance/measure/leap-launch" "$id:$tree/elab/target/performance/measure/native" "$products/"
+      vm_rsync "$id" -a "$id:$tree/$crate/target/performance/measure/leap-elab" "$id:$tree/$crate/target/performance/measure/leap-launch" "$id:$tree/$crate/target/performance/measure/native" "$products/"
       # The parts run the elaborator at target/release (validate-part.sh), as the other lane's VM gets it, with the
       # launcher its leap build writes program executables from (the leap-build part).
-      vm_ssh "$id" "mkdir -p $tree/elab/target/release && cp -a $tree/elab/target/performance/measure/leap-elab $tree/elab/target/performance/measure/leap-launch $tree/elab/target/performance/measure/native $tree/elab/target/release/"
-      vm_rsync "$id" -a "$id:$tree/elab/lean-meta/.lake" "$products/"
+      vm_ssh "$id" "mkdir -p $tree/$crate/target/release && cp -a $tree/$crate/target/performance/measure/leap-elab $tree/$crate/target/performance/measure/leap-launch $tree/$crate/target/performance/measure/native $tree/$crate/target/release/"
+      vm_rsync "$id" -a "$id:$tree/$crate/lean-meta/.lake" "$products/"
       cp -a "$products/leap-elab" "$products/leap-elab-perf"
       cp -a "$products/native" "$products/native-perf"
       echo "build: products copied to the host in $((SECONDS - t)) s" >> "$out/build.log"
@@ -144,17 +146,19 @@ lane() {
     fi
     echo "build: $(elapsed $start)" >> "$out/timing.txt"
   else
+    local crate
+    crate=$(crate_dir_rev "$repo" "$sha")
     until [ -e "$products/built" ] || [ -e "$products/failed" ]; do sleep 5; done
     [ -e "$products/built" ] || return 0
-    vm_ssh "$id" "mkdir -p $tree/elab/target/release"
-    vm_rsync "$id" -a "$products/leap-elab" "$products/leap-launch" "$products/native" "$id:$tree/elab/target/release/"
-    vm_rsync "$id" -a --delete "$products/.lake" "$id:$tree/elab/lean-meta/"
+    vm_ssh "$id" "mkdir -p $tree/$crate/target/release"
+    vm_rsync "$id" -a "$products/leap-elab" "$products/leap-launch" "$products/native" "$id:$tree/$crate/target/release/"
+    vm_rsync "$id" -a --delete "$products/.lake" "$id:$tree/$crate/lean-meta/"
   fi
   [ -e "$products/built" ] || return 0
   if [ -s "$products/leap-elab-perf" ]; then
-    vm_ssh "$id" "rm -rf $perf_tree && mkdir -p $perf_tree/elab/target/release && ln -s $tree/elab/lean-meta $perf_tree/elab/lean-meta"
-    vm_rsync "$id" -a "$products/leap-elab-perf" "$id:$perf_tree/elab/target/release/leap-elab"
-    vm_rsync "$id" -a "$products/native-perf/" "$id:$perf_tree/elab/target/release/native/"
+    vm_ssh "$id" "rm -rf $perf_tree && mkdir -p $perf_tree/$crate/target/release && ln -s $tree/$crate/lean-meta $perf_tree/$crate/lean-meta"
+    vm_rsync "$id" -a "$products/leap-elab-perf" "$id:$perf_tree/$crate/target/release/leap-elab"
+    vm_rsync "$id" -a "$products/native-perf/" "$id:$perf_tree/$crate/target/release/native/"
   fi
   while part=$(next_part "$queue"); [ -n "$part" ]; do
     ! grep -qx "$part" "$out/complete.txt" 2>/dev/null || continue

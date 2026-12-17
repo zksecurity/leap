@@ -21,8 +21,13 @@ def git(*args):
     return subprocess.run(['git', '-C', str(REPO), *args], capture_output=True, text=True, check=True).stdout
 
 
+def crate_dir(rev):
+    return 'leap' if subprocess.run(['git', '-C', str(REPO), 'cat-file', '-e', f'{rev}:leap/Cargo.toml'],
+                                    capture_output=True).returncode == 0 else 'elab'
+
+
 def identity(rev):
-    source = git('show', f'{rev}:elab/src/artifact.rs')
+    source = git('show', f'{rev}:{crate_dir(rev)}/src/artifact.rs')
     baseline = re.search(r'const BASELINE: \(&str, &str\) = \("([0-9a-f]+)", "([0-9a-f]+)"\);', source)
     digest = re.search(r'pub const FORMAT_DIGEST: &str = "([0-9a-f]+)";', source)
     if digest is None:

@@ -10,7 +10,9 @@ import subprocess
 import sys
 
 rev = sys.argv[1]
-show = lambda path: subprocess.run(['git', 'show', f'{rev}:elab/lean-rt/src/{path}'], capture_output=True, text=True,
+crate = 'leap' if subprocess.run(['git', 'cat-file', '-e', f'{rev}:leap/Cargo.toml'],
+                                 capture_output=True).returncode == 0 else 'elab'
+show = lambda path: subprocess.run(['git', 'show', f'{rev}:{crate}/lean-rt/src/{path}'], capture_output=True, text=True,
                                    check=True).stdout
 rows = []
 for line in show('calls.list').splitlines():

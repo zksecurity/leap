@@ -20,10 +20,16 @@ from pathlib import Path
 # A submitted job runs a copy of bench/remote (remote-job's JOB/remote), whose checkout's repository JOB/repo names.
 _here = Path(__file__).resolve().parent
 REPO = Path((_here.parent / 'repo').read_text().strip()) if (_here.parent / 'repo').is_file() else _here.parent.parent
-ROOT = b'elab/lean-meta/'
-CORE_INPUTS = ['elab/src', 'elab/lean-meta', 'elab/lean-rt', 'elab/lean-native', 'elab/leap-sys', 'elab/lean-sysroot',
-               'elab/build.rs', 'elab/Cargo.toml', 'elab/Cargo.lock', 'elab/rust-toolchain.toml', 'elab/native.sh',
-               'kernel/src', 'kernel/build.rs', 'kernel/Cargo.toml', 'kernel/Cargo.lock', 'bench/file-build/dependencies.py']
+def crate_dir(rev):
+    return 'leap' if subprocess.run(['git', '-C', str(REPO), 'cat-file', '-e', f'{rev}:leap/Cargo.toml'],
+                                    capture_output=True).returncode == 0 else 'elab'
+
+
+def core_inputs(crate):
+    return [f'{crate}/src', f'{crate}/lean-meta', f'{crate}/lean-rt', f'{crate}/lean-native', f'{crate}/leap-sys',
+            f'{crate}/lean-sysroot', f'{crate}/build.rs', f'{crate}/Cargo.toml', f'{crate}/Cargo.lock',
+            f'{crate}/rust-toolchain.toml', f'{crate}/native.sh',
+            'kernel/src', 'kernel/build.rs', 'kernel/Cargo.toml', 'kernel/Cargo.lock', 'bench/file-build/dependencies.py']
 
 
 def git(*a):
@@ -31,10 +37,12 @@ def git(*a):
 
 
 def source_key(rev):
-    names = git('ls-tree', '-r', '-z', '--name-only', rev, '--', 'elab/lean-meta/LeapMeta.lean', 'elab/lean-meta/LeapMeta').split(b'\0')
+    crate = crate_dir(rev)
+    root = f'{crate}/lean-meta/'.encode()
+    names = git('ls-tree', '-r', '-z', '--name-only', rev, '--', f'{crate}/lean-meta/LeapMeta.lean', f'{crate}/lean-meta/LeapMeta').split(b'\0')
     digest = hashlib.sha256()
-    for path in sorted(n[len(ROOT):] for n in names if n.endswith(b'.lean')):
-        data = git('cat-file', 'blob', f'{rev}:'.encode() + ROOT + path)
+    for path in sorted(n[len(root):] for n in names if n.endswith(b'.lean')):
+        data = git('cat-file', 'blob', f'{rev}:'.encode() + root + path)
         digest.update(path + b'\0' + str(len(data)).encode() + b'\0' + data)
     return digest.hexdigest()
 
@@ -52,7 +60,7 @@ def artifact_key(rev):
 
 
 def core_key(rev):
-    return hashlib.sha256(artifact_key(rev).encode() + b'\0' + git('ls-tree', rev, '--', *CORE_INPUTS)).hexdigest()
+    return hashlib.sha256(artifact_key(rev).encode() + b'\0' + git('ls-tree', rev, '--', *core_inputs(crate_dir(rev)))).hexdigest()
 
 
 def set_name(rev):

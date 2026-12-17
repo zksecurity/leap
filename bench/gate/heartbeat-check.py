@@ -51,14 +51,33 @@ CALLS = [
     ('blocks', re.compile(r'\bunits::blocks\s*\(')),
     ('restore', re.compile(r'\bunits::restore\s*\(')),
 ]
-UNITS = 'elab/src/units.rs'
+def crate_dir(rev=None):
+    if rev:
+        return 'leap' if subprocess.run(['git', 'cat-file', '-e', f'{rev}:leap/Cargo.toml'],
+                                        capture_output=True).returncode == 0 else 'elab'
+    return 'leap' if Path('leap/Cargo.toml').is_file() else 'elab'
+
+
+def normalize_sites(sites):
+    """Strip the leading `elab/` or `leap/` prefix when comparing site tables across the directory rename."""
+    out = Counter()
+    for (f, fn, kind, arg), n in sites.items():
+        if f.startswith('elab/'):
+            f = f[len('elab/'):]
+        elif f.startswith('leap/'):
+            f = f[len('leap/'):]
+        out[(f, fn, kind, arg)] += n
+    return out
+
+
+UNITS = ('elab/src/units.rs', 'leap/src/units.rs')
 RAW = re.compile(r'\.set\s*\(')
 BEATS = re.compile(r'\bbeats\s*\+=\s*([^;})\n]+)')
 CONST = re.compile(r'\bconst\s+(\w*HEARTBEATS\w*)\s*:[^=]+=\s*([^;]+);')
 TOKENS = re.compile(r'\bfn\s+(\w+)|#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{|[{};()\[\]]')
 MENTIONS = re.compile(r'heartbeat|HEARTBEAT|beats|BEATS|charge|units::|UNITS')
-KERNEL_WORKER = 'elab/src/kernel/worker.rs'
-EMITTER = 'elab/lean-native/src/emit.rs'
+KERNEL_WORKER = ('elab/src/kernel/worker.rs', 'leap/src/kernel/worker.rs')
+EMITTER = ('elab/lean-native/src/emit.rs', 'leap/lean-native/src/emit.rs')
 
 
 def code(text):
@@ -130,13 +149,13 @@ def sites(f, text):
             fn = where(m.start())
             if fn is None:
                 continue
-            k = 'instructions' if kind == 'charge' and f == KERNEL_WORKER else kind
+            k = 'instructions' if kind == 'charge' and f in KERNEL_WORKER else kind
             # An instruction charge's argument is the code it measures, not an amount.
             arg = '' if k == 'instructions' else argument(c, m.end() - 1)
             if kind == 'charge' and name == 'charge_recomputed':
                 arg = f'charge_recomputed({arg})'
             out.append((fn, k, arg))
-    if f == UNITS:
+    if f in UNITS:
         for m in RAW.finditer(c):
             fn = where(m.start())
             if fn is not None:
@@ -149,7 +168,7 @@ def sites(f, text):
         fn = where(m.start())
         if fn is not None:
             out.append((fn, 'const', f'{m.group(1)} = {" ".join(m.group(2).split())}'))
-    if f == EMITTER:
+    if f in EMITTER:
         # The emitted inline allocation's heartbeat lives in format strings: its lines, from the first naming BEATS to
         # the last naming beats in each function, fingerprinted.
         lines = text.splitlines(keepends=True)
@@ -178,11 +197,12 @@ def tally(sources):
 
 
 def rust_files(rev=None):
+    crate = crate_dir(rev)
     if rev:
-        names = subprocess.run(['git', 'ls-tree', '-r', '-z', '--name-only', rev, '--', 'elab'], capture_output=True,
+        names = subprocess.run(['git', 'ls-tree', '-r', '-z', '--name-only', rev, '--', crate], capture_output=True,
                                text=True, check=True).stdout.split('\0')
     else:
-        names = subprocess.run(['git', 'ls-files', '-z', 'elab'], capture_output=True, text=True, check=True).stdout.split('\0')
+        names = subprocess.run(['git', 'ls-files', '-z', crate], capture_output=True, text=True, check=True).stdout.split('\0')
     return sorted(f for f in names if f.endswith('.rs') and '/tests/' not in f and '/benches/' not in f)
 
 
@@ -250,7 +270,7 @@ def main():
         sys.exit(1)
     shown = subprocess.run(['git', 'show', f'{base}:{TABLE}'], capture_output=True, text=True)
     base_sites, base_comments = read_table(shown.stdout) if shown.returncode == 0 else (Counter(), [])
-    if table != base_sites:
+    if normalize_sites(table) != normalize_sites(base_sites):
         new = [c for c in comments if REASON.match(c) and c not in base_comments]
         if not new:
             print(f'{TABLE} changes its sites against {base[:12]} without a new `# reason:` line naming '

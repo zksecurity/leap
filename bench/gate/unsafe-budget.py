@@ -19,9 +19,26 @@ import sys
 from pathlib import Path
 
 TABLE = 'bench/gate/unsafe-budget.tsv'
-EXEMPT = {'elab/lean-rt/src/views.rs'}
+EXEMPT = {'elab/lean-rt/src/views.rs', 'leap/lean-rt/src/views.rs'}
 UNSAFE = re.compile(r'\bunsafe\b')
 IDIOMS = re.compile(r'(?<!>::)\binc\(|(?<!>::)\bdec\(|\bas O\b|\.raw\(\)|\bfrom_raw\(|\bctor_get\(')
+
+
+def crate_dir(rev=None):
+    if rev:
+        return 'leap' if subprocess.run(['git', 'cat-file', '-e', f'{rev}:leap/Cargo.toml'],
+                                        capture_output=True).returncode == 0 else 'elab'
+    return 'leap' if Path('leap/Cargo.toml').is_file() else 'elab'
+
+
+def lookup_budget(budget, path):
+    if path in budget:
+        return budget[path]
+    if path.startswith('leap/'):
+        return budget.get('elab/' + path[len('leap/'):], (0, 0))
+    if path.startswith('elab/'):
+        return budget.get('leap/' + path[len('elab/'):], (0, 0))
+    return (0, 0)
 
 
 # Comments, raw and plain string literals and character literals, matched left to right so that each starts where it
@@ -50,14 +67,16 @@ def tally(sources):
 
 def counts():
     """The working tree's counts."""
-    files = subprocess.run(['git', 'ls-files', '-z', 'elab/**.rs', 'elab/*.rs'], capture_output=True, text=True,
+    crate = crate_dir()
+    files = subprocess.run(['git', 'ls-files', '-z', f'{crate}/**.rs', f'{crate}/*.rs'], capture_output=True, text=True,
                            check=True).stdout.split('\0')
     return tally((f, Path(f).read_text(errors='replace')) for f in sorted(set(files)) if f and Path(f).is_file())
 
 
 def counts_at(rev):
     """REV's counts."""
-    files = [f for f in subprocess.run(['git', 'ls-tree', '-r', '-z', '--name-only', rev, '--', 'elab'], capture_output=True,
+    crate = crate_dir(rev)
+    files = [f for f in subprocess.run(['git', 'ls-tree', '-r', '-z', '--name-only', rev, '--', crate], capture_output=True,
                                        text=True, check=True).stdout.split('\0') if f.endswith('.rs')]
     batch = subprocess.run(['git', 'cat-file', '--batch'], input=''.join(f'{rev}:{f}\n' for f in files).encode(),
                            capture_output=True, check=True).stdout
@@ -99,17 +118,23 @@ def main():
         return
     budget, now = base(sys.argv[2]), counts_at(sys.argv[3])
     if mode == 'check':
-        over = [(f, now[f], budget.get(f, (0, 0))) for f in sorted(now)
-                if now[f][0] > budget.get(f, (0, 0))[0] or now[f][1] > budget.get(f, (0, 0))[1]]
+        over = [(f, now[f], lookup_budget(budget, f)) for f in sorted(now)
+                if now[f][0] > lookup_budget(budget, f)[0] or now[f][1] > lookup_budget(budget, f)[1]]
         for f, (u, i), (bu, bi) in over:
             print(f'  {f}: {u} unsafe sites (budget {bu}), {i} raw-object idioms (budget {bi})')
         sys.exit(1 if over else 0)
     if mode == 'lower':
         before = counts_at(sys.argv[2])
+        head_crate = crate_dir(sys.argv[3])
         lowered = {}
         for f, (bu, bi) in budget.items():
-            (u, i), (pu, pi) = now.get(f, (0, 0)), before.get(f, (0, 0))
-            lowered[f] = (min(bu, u) if u < pu else bu, min(bi, i) if i < pi else bi)
+            head_f = f
+            if head_crate == 'leap' and f.startswith('elab/'):
+                head_f = 'leap/' + f[len('elab/'):]
+            elif head_crate == 'elab' and f.startswith('leap/'):
+                head_f = 'elab/' + f[len('leap/'):]
+            (u, i), (pu, pi) = now.get(head_f, (0, 0)), before.get(f, (0, 0))
+            lowered[head_f] = (min(bu, u) if u < pu else bu, min(bi, i) if i < pi else bi)
         sys.stdout.write(render(lowered))
         return
     sys.exit(f'unsafe-budget.py: unknown mode {mode}')

@@ -8,7 +8,8 @@
 set -u
 [ ! -e /home/agent/.remote-env ] || . /home/agent/.remote-env
 tree=$(cd "$1" && pwd) target=$2
-cd "$tree/elab"
+crate=elab; [ -f "$tree/leap/Cargo.toml" ] && crate=leap
+cd "$tree/$crate"
 step() {
   local name=$1 status=0 start=$SECONDS
   shift

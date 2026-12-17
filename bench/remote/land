@@ -63,7 +63,7 @@ series() { source "$remote/lib.sh" && shared_series "$HOME/code/leap" "$series_r
 # The branch the candidate lands on: next (the next Lean version's port) when its elab/lean-meta/lean-toolchain is
 # origin/next's and not origin/main's, main otherwise. Branch next itself lands on main: that is a Lean version's
 # cutover.
-toolchain() { git show "$1:elab/lean-meta/lean-toolchain"; }
+toolchain() { git show "$1:leap/lean-meta/lean-toolchain" 2>/dev/null || git show "$1:elab/lean-meta/lean-toolchain"; }
 target=main
 if [ "$branch" != next ] && git rev-parse -q --verify origin/next > /dev/null &&
     [ "$(toolchain "$candidate")" = "$(toolchain origin/next)" ] && [ "$(toolchain "$candidate")" != "$(toolchain origin/main)" ]; then
