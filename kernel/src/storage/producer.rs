@@ -197,8 +197,14 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
                     EntryRef::Owned((_, v)) => EntryRef::Owned(v),
                 }
             }
-            // The producer emits Local only for live post-image bindings, so lookup stops before the image.
-            SortedSource::Local => EntryRef::Borrowed(&self[key]),
+            SortedSource::Local => {
+                if !self.local.contains_key(key) {
+                    if let Some(Some(value)) = super::lookup_layer(&self.layers, key) {
+                        return EntryRef::Borrowed(value);
+                    }
+                }
+                EntryRef::Borrowed(&self.local[key])
+            }
         }
     }
 }
