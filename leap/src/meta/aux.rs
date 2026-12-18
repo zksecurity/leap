@@ -66,12 +66,20 @@ impl ProofBranches {
         }).max_by_key(|b| names.num_parts(b.user))
     }
 
+    pub(crate) fn owner_name(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<Name> {
+        self.owner(env, st, n).map(|b| b.name)
+    }
+
     pub(crate) fn source(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<(Name, crate::env::proof::ProofValue)> {
         self.owner(env, st, n).map(|b| (b.name, b.value.clone()))
     }
 
-    pub(super) fn entry(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<&Entry> {
-        self.owner(env, st, n)?.child(st, n, false).expect("published proof declarations")
+    pub(super) fn entry(
+        &self, env: &crate::env::Env, st: &Store, n: Name, visible: impl FnOnce(Name) -> bool,
+    ) -> Option<&Entry> {
+        let owner = self.owner(env, st, n)?;
+        if !visible(owner.name) { return None; }
+        owner.child(st, n, false).expect("published proof declarations")
     }
 
     /// Lean's `allRealizations` contains the original, private information

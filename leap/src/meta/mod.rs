@@ -2540,7 +2540,10 @@ impl Meta {
     fn proof_child(&self, n: Name) -> Option<&aux::Entry> {
         let branches = &self.env.proof_branches;
         if branches.is_empty() || n.is_anon() || self.env.index_of(n).is_some() { return None }
-        branches.entry(&self.env, &self.st, n)
+        branches.entry(&self.env, &self.st, n, |owner| {
+            !self.is_hidden(owner) && (!self.branch_viewing || self.branch_view.get(&owner)
+                .is_none_or(|&at| at.map(|i| i as usize) == self.env.index_of(owner)))
+        })
     }
 
     #[inline(always)]

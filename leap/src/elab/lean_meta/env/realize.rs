@@ -1264,9 +1264,13 @@ pub(super) fn initialize<C: Core>(rt: &mut Rt<H<C>>, module: Name, env: Ref<'_>)
 lean_rt::prim! {
     /// `areRealizationsEnabledForConst (env : @&) (c : @&)`.
     pub(super) fn enabled[C: Core](rt: H<C>, env: Ref, name: Ref) -> u8 {
-        if with_environment(rt, super::Env::of(env)?, |rt| lean_module_idx(rt, name))?.is_some() { return Ok(1); }
-        let enabled = !context_lookup(rt, env.field(6), name)?.borrow().is_scalar();
-        Ok((enabled || declared_realizes(rt, name)) as u8)
+        with_environment(rt, super::Env::of(env)?, |rt| {
+            if lean_module_idx(rt, name)?.is_some() || !context_lookup(rt, env.field(6), name)?.borrow().is_scalar() {
+                return Ok(1);
+            }
+            let n = super::super::syntax::native_name_ref(&mut rt.host, name);
+            Ok(declared_context(rt, n).is_some() as u8)
+        })
     }
 }
 
@@ -1416,30 +1420,26 @@ impl ProofRealization {
     }
 }
 
-fn proof_context<C: Core>(rt: &Rt<H<C>>, n: Name) -> Option<&State> {
+/// The native side table supplements the explicit Lean map only for
+/// declarations already enabled in the selected realization environment.
+fn declared_context<C: Core>(rt: &Rt<H<C>>, n: Name) -> Option<&State> {
     let scopes = &rt.host.exts.realizations;
-    let context = scopes.proof_contexts.get(&n.0)?;
     if scopes.active() != 0 && !rt.host.elab_ref().realizations_enabled.contains_key(&n) { return None; }
-    Some(context)
-}
-
-/// Whether `enableRealizationsForConst` made a realization context for the module's constant `name`.
-fn declared_realizes<C: Core>(rt: &mut Rt<H<C>>, name: Ref<'_>) -> bool {
-    let n = super::super::syntax::native_name_ref(&mut rt.host, name);
-    rt.host.exts.realizations.declared.contains_key(&n.0)
-        || proof_context(rt, n).is_some()
+    scopes.declared.get(&n.0).or_else(|| scopes.proof_contexts.get(&n.0))
 }
 
 /// `env` with the realization context `enableRealizationsForConst` made for the module's constant `name` when `env`'s
 /// context map lacks it, else none: the declaration's frozen environment and options, and its memo, which every later
 /// `realizeValue` for `name` shares.
 fn with_declared_context<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>) -> R<Option<Obj>> {
-    if with_environment(rt, super::Env::of(env)?, |rt| lean_module_idx(rt, name))?.is_some() { return Ok(None); }
     let map = env.field(6);
-    if !context_lookup(rt, map, name)?.borrow().is_scalar() { return Ok(None); }
-    let n = super::super::syntax::native_name_ref(&mut rt.host, name);
-    let Some(context) = rt.host.exts.realizations.declared.get(&n.0).or_else(|| proof_context(rt, n)).cloned()
-        else { return Ok(None) };
+    let Some(context) = with_environment(rt, super::Env::of(env)?, |rt| {
+        if lean_module_idx(rt, name)?.is_some() || !context_lookup(rt, map, name)?.borrow().is_scalar() {
+            return Ok(None);
+        }
+        let n = super::super::syntax::native_name_ref(&mut rt.host, name);
+        Ok(declared_context(rt, n).cloned())
+    })? else { return Ok(None) };
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [map.to_owned(), name.to_owned(), context.into_obj()])?;
     let mut copy = env.copy_ctor();

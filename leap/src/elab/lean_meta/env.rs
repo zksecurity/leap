@@ -3555,8 +3555,25 @@ pub(super) fn bound<C: Core>(rt: &Rt<H<C>>, n: Name) -> bool {
 
 /// Whether environment `env` does not see constant `n`: Lean code added it after `env` was made.
 pub(super) fn hidden<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
+    if hidden_binding(rt, env, n) { return true; }
+    if !rt.host.has_elab() { return false; }
+    pending_owner(rt.host.elab_ref(), n).is_some_and(|owner| hidden_binding(rt, env, owner))
+}
+
+#[inline]
+fn hidden_binding<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
     rt.host.exts.hidden_at(env.constants(), n)
         || (env.scope() == 0 && rt.host.has_elab() && rt.host.elab_ref().hidden_by_realization(n))
+}
+
+/// A child with no installation or local binding is visible through its
+/// header. Looking up that header does not force the producer.
+#[inline]
+fn pending_owner<C: Core>(e: &crate::elab::Elab<C>, n: Name) -> Option<Name> {
+    let env = e.m.env();
+    if env.proof_branches.is_empty() || env.index_of(n).is_some() { return None; }
+    let owner = env.proof_branches.owner_name(env, e.m.st_ref(), n)?;
+    (!e.m.contains_kernel(n)).then_some(owner)
 }
 
 /// `env` at constants epoch `epoch`: a copy whose kernel environment carries it.
@@ -6036,13 +6053,21 @@ fn environment_contains<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>,
         environment_contains_miss(rt, env, name, skip_realize)
     })
 }
-/// Whether the current branch has constant `name` (borrowed): not one an earlier declaration's asynchronous proof
-/// realized and this branch did not realize again.
-#[inline]
+/// Lean's `containsOnBranch` only searches the current async map and
+/// its base. Never wait for another branch's nested declarations, even
+/// when that branch has already published them in the native index.
 fn contains_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64> {
     let n = super::syntax::native_name_ref(&mut rt.host, name);
+    let e = rt.host.elab_ref();
+    if pending_owner(e, n).is_some()
+        || (!e.proof_branches.is_empty() && !e.m.finds_imported(n) && !e.proof_branches.contains_key(&n)
+            && e.proof_branches.values().any(|branch| branch.contains(&n)))
+    {
+        return Ok(0);
+    }
     contains_in_named(rt, env, name, n)
 }
+
 #[inline]
 fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n: Name) -> R<u64> {
     if off_branch(rt.elab(), n) { return Ok(0); }
@@ -6074,7 +6099,10 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
     }
     if !name.is_scalar() && rt.host.exts.found.contains(name) { return Ok(1); }
     if rt.host.exts.added_at.contains_key(&n.0) {
-        return Ok((!hidden(rt, env, n) && rt.elab().m.contains(n)) as u64);
+        return Ok((!hidden_binding(rt, env, n) && rt.elab().m.contains(n)) as u64);
+    }
+    if let Some(owner) = pending_owner(rt.host.elab_ref(), n) {
+        return Ok((!hidden_binding(rt, env, owner) && rt.elab().m.contains(n)) as u64);
     }
     // Only what is found is kept: `find` notes a miss of the hidden target, and an auxiliary declaration can make
     // a miss a hit.
