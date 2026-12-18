@@ -1183,6 +1183,10 @@ fn run_lint_job(
 }
 
 fn clear_branch_state(e: &mut Elab<NativeMeta>) {
+    // Each job owns a speculative command on the worker's kernel.
+    // It may have checked an auxiliary that the command thread installs.
+    e.m.retract_all_pending_decide();
+    e.info.lazy.clear();
     e.m.env.proof_branches.clear();
     e.replace_ref(Syntax::missing());
     e.suppress_elab_errors = false;

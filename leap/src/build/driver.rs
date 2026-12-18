@@ -3028,7 +3028,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             )));
             // A deriving handler's command runs in the namespace and visibility that generated it.
             e.info_readers += 1;
+            e.defer_task_logs = true;
             let r = e.run_handler_command(cmd, hscope);
+            e.defer_task_logs = false;
             e.info_readers -= 1;
             let (fe_back, ps_back, entries_back) = e.parser_frontend.take().expect("command parser")
                 .into_any().downcast::<CommandParser>().expect("command parser").into_parts();
@@ -3068,8 +3070,13 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             }
             let last_handler = todo.is_empty() && e.effects.commands.is_empty();
             // The command's linters and the snapshot tasks its messages wait for (a theorem's proof elaborated
-            // asynchronously) are its elaboration's, as Lean's `elabCommandTopLevel` runs them.
+            // asynchronously) are its elaboration's, as Lean's `elabCommandTopLevel` runs them (`runLintersAsync`):
+            // under `Elab.async` once the tasks are done, their messages first; otherwise in place, before them.
             let mut errors = Vec::new();
+            let lint_in_place = last_handler && e.lints_in_place();
+            if !lint_in_place && let Err(x) = e.report_task_logs(0) {
+                return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason: message(e, x) });
+            }
             if last_handler {
                 let meta0 = meta_instructions();
                 let workers0 = (crate::instr::background(), crate::instr::tools());
@@ -3095,8 +3102,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 }
                 if offloaded {
                     stages.elaborated(i0, meta0, workers0);
+                    if profiling { profile_command(m, cmd_line, k, Boundary::Last(&errors), &mut e.m); }
                 } else {
-                    let linted = e.lean_meta_frontend_linters(&top_ref);
+                    let linted = e.lean_meta_frontend_linters(&top_ref)
+                        .and_then(|()| if lint_in_place { e.report_task_logs(0) } else { Ok(()) });
                     if e.proof_pool.is_some() && let Err(reason) = crate::elab::lean_meta::finish_worker_tasks(e) {
                         return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
                     }

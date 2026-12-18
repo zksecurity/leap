@@ -35,6 +35,7 @@ impl ProofRuntime {
         // initializers and their registrations still have process-wide identity.
         let private = super::FRONTEND_LINTER_REFS.into_iter().chain([
             "Leap.fileRef",
+            "_private.LeapMeta.0.Leap.forwardedLazyInfo",
             "_private.LeapMeta.0.Leap.commandPosRef",
             "_private.LeapMeta.0.Leap.frontendProfile",
             "Leap.closedTermsBefore",

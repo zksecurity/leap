@@ -497,6 +497,9 @@ pub struct Elab<C: Core> {
     task_logs: Vec<log::MessageLog>,
     /// The `elab_command`s running, which report the task logs started inside them.
     commands_running: usize,
+    /// Whether the file command leaves its task logs for the frontend to report after its linters, which may run
+    /// before its snapshot tasks are done (`runLintersAsync` without `Elab.async`).
+    pub(crate) defer_task_logs: bool,
     pending_diagnostics: lean_meta::Captures,
     traces: lean_meta::traces::Traces,
     /// The traces before the innermost open trace node's: those of its body come after (Lean's `withTraceNode`
@@ -1006,6 +1009,7 @@ impl<C: Core> Elab<C> {
             m,
             reference: Syntax::missing(),
             messages: Default::default(),
+            defer_task_logs: false,
             task_logs: Vec::new(),
             commands_running: 0,
             pending_diagnostics: Default::default(),
@@ -3250,6 +3254,9 @@ impl<C: Core> Elab<C> {
             aux_lemmas: self.module_aux_lemmas.extract_from(0, |l| l.name == n).collect(),
             matchers: self.module_matchers.extract_from(0, |m| m.name == n).collect(),
         };
+        if !held.aux_decls.is_empty() {
+            self.m.retract_pending_decide(&[n]);
+        }
         self.unregister_name_prefixes(n);
         if !(held.consts.is_empty() && held.aux_decls.is_empty() && held.aux_lemmas.is_empty() && held.matchers.is_empty()) {
             self.held_realizations.insert(n, held);

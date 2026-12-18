@@ -932,8 +932,12 @@ impl<C: Core> Elab<C> {
         let name = axiom.name;
         if decls.len() == 1 {
             let (c, export) = decls.into_iter().next().expect("one declaration");
-            self.publish_lean_const(c, export, limits.check_limit())?;
-            self.keep_refused_kernel_form(axiom);
+            let mut axiom = axiom;
+            axiom.ty = self.m.st().persist(axiom.ty).expect("the persistent segment is full");
+            self.publish_lean_const_held(c, export, limits.check_limit(), axiom.clone())?;
+            let published = self.effects.consts.iter_mut().rfind(|c| c.name == name).expect("the published declaration's entry");
+            *published = axiom;
+            self.refused_consts.push(name);
         } else {
             self.publish_lean_const(axiom, crate::modules::Exported::AsIs, limits.check_limit())?;
         }

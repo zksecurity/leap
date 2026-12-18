@@ -1734,7 +1734,9 @@ impl LspSession {
                     text_rc.clone(),
                 )));
                 self.cx.e.info_readers += 1;
+                self.cx.e.defer_task_logs = true;
                 let r = self.cx.e.run_handler_command(cmd, hscope);
+                self.cx.e.defer_task_logs = false;
                 self.cx.e.info_readers -= 1;
                 let (fe_back, ps_back, entries_back) = self.cx.e.parser_frontend.take()
                     .expect("command parser")
@@ -1777,6 +1779,11 @@ impl LspSession {
                     }
                 }
                 let last_handler = todo.is_empty() && self.cx.e.effects.commands.is_empty();
+                // The command's task logs around its linters, as the file frontend reports them.
+                let lint_in_place = last_handler && self.cx.e.lints_in_place();
+                if !lint_in_place && let Err(x) = self.cx.e.report_task_logs(0) {
+                    let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
+                }
                 if last_handler {
                     self.cx.e.complete_command_info(0, &top_ref);
                     match self.cx.e.lean_meta_frontend_linters_with_trees(&top_ref) {
@@ -1784,6 +1791,9 @@ impl LspSession {
                         Err(x) => {
                             let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
                         }
+                    }
+                    if lint_in_place && let Err(x) = self.cx.e.report_task_logs(0) {
+                        let _ = self.cx.e.with_ref(&top_ref, |e| e.log_command_exception(x));
                     }
                     let (elab_msgs, _) = self.cx.e.take_command_messages();
                     cmd_msgs.extend(elab_msgs);

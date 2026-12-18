@@ -262,10 +262,17 @@ impl Meta {
         Ok(())
     }
     pub fn add_const(&mut self, c: Const, export: Exported) {
+        self.add_const_inner(c, export, None);
+    }
+    /// Add a refused preliminary constant for elaboration while recording `held` as the kernel's replacement axiom.
+    pub fn add_const_with_held(&mut self, c: Const, export: Exported, held: Const) {
+        self.add_const_inner(c, export, Some(held));
+    }
+    fn add_const_inner(&mut self, c: Const, export: Exported, held: Option<Const>) {
         if self.kernel.is_some() || self.root_kernels.is_proof_worker() {
             self.kernel_pending.push(c.name);
         }
-        self.install_constant(c, export);
+        self.install_constant(c, export, held);
     }
 
     /// The permanent headers of a proof worker survive every realization
@@ -273,14 +280,14 @@ impl Meta {
     pub(crate) fn add_proof_header(&mut self, name: Name, lparams: u32, header: crate::env::proof::Header, export: Exported, limit: crate::kernel::worker::CheckLimit) {
         let i = if self.aux.entry(name).is_some() {
             // A provisional axiom in the overlay needs its replacement.
-            self.install_constant(header.decode(&self.st), export)
+            self.install_constant(header.decode(&self.st), export, None)
         } else {
             self.install_lazy_const(name, LazyDeclaration::Header(header), lparams, export)
         };
         self.root_kernels.record_proof_header(i, limit);
     }
 
-    fn install_constant(&mut self, c: Const, export: Exported) -> usize {
+    fn install_constant(&mut self, c: Const, export: Exported, held: Option<Const>) -> usize {
         self.environment_generation += 1;
         let kind = match c.kind {
             Kind::Def { value, hints, all, partial } => {
@@ -329,7 +336,13 @@ impl Meta {
         }
         self.branch_take_up(c.name);
         if let Some(kernel) = &mut self.kernel {
-            kernel.published(&self.st, &self.env, i);
+            match held {
+                Some(mut axiom) => {
+                    axiom.ty = self.st.persist(axiom.ty).expect("the persistent segment is full");
+                    kernel.published_held(&self.st, &self.env, i, axiom);
+                }
+                None => kernel.published(&self.st, &self.env, i),
+            }
         }
         i
     }

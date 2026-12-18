@@ -81,6 +81,11 @@ pub struct Conv {
     /// The holes of the trees made so far that the conversion's assignment can fill: native holes, and those of Lean
     /// code's trees it named.
     holes: Vec<u32>,
+    /// When the conversion keeps asynchronous theorems' proof trees as Lean's `elabAsync` does, as holes its
+    /// `lazyAssignment` fills: each hole's name and tree.
+    lazy_bodies: Option<Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>,
+    /// The prefix of the conversion's hole names for them, its epoch's (`mkFreshMVarId`'s uniqueness).
+    lazy_prefix: Obj<lean::Name>,
     insts: FxHashMap<u32, Obj<Array<lean::LocalInstance>>>,
     env: Obj,
     /// The conversion's metavariable context, made empty and given its declarations once the trees are made; for a
@@ -308,7 +313,7 @@ impl Conv {
             tactic_roots: None,
             stxs: Default::default(), elaborators: Default::default(), lean_levels: Default::default(), lean_exprs: Default::default(), lean_mctxs: Default::default(), lean_lctxs: Default::default(),
             mvars: Vec::new(), mvars_seen: Default::default(), lmvars: Vec::new(), lmvars_seen: Default::default(),
-            holes: Vec::new(), insts: Default::default(),
+            holes: Vec::new(), lazy_bodies: None, lazy_prefix: Obj::<lean::Name>::of_str("_leap_async_body"), insts: Default::default(),
         }
     }
 
@@ -1744,6 +1749,7 @@ impl BranchInfoTrees {
         for t in info.trees.iter().chain(info.frames.iter().flatten()).chain(info.assignment.values().map(|t| t.as_ref())) {
             custom_values(t, &mut values);
         }
+        for body in &info.lazy { custom_values(&Tree::Lean(body.1.clone()), &mut values); }
         if values.is_empty() { return true; }
         let Some(mut meta) = super::Meta::enter(e) else { return false };
         let roots: Vec<_> = values.iter().map(Obj::borrow).collect();
@@ -1859,6 +1865,24 @@ fn fill_context(mut target: Shell, source: Ref<'_, MetavarContext>) {
 /// The Lean tree of `t`.
 fn tree<C: Core>(rt: &mut Rt<H<C>>, t: &Tree) -> R<Obj<lean::InfoTree>> {
     match t {
+        Tree::Context(_, body) if matches!(**body, Tree::Node(Info::AsyncBody { .. }, _))
+            && with_conv(rt, |cv, _| Ok(cv.lazy_bodies.is_some()))? =>
+        {
+            // `elabAsync`'s hole for the proof's trees, which `lazyAssignment` fills once the proof is elaborated.
+            let full = tree_now(rt, t)?;
+            with_conv(rt, |cv, _| {
+                let bodies = cv.lazy_bodies.as_mut().expect("collecting asynchronous proof trees");
+                let id = lean_rt::name::mk_num(cv.lazy_prefix.clone(), bodies.len() as u64);
+                bodies.push((id.clone(), full));
+                Ok(Obj::<lean::InfoTree>::hole(id))
+            })
+        }
+        _ => tree_now(rt, t),
+    }
+}
+
+fn tree_now<C: Core>(rt: &mut Rt<H<C>>, t: &Tree) -> R<Obj<lean::InfoTree>> {
+    match t {
         Tree::Context(c, t) => {
             let outer = if matches!(c, Context::Command | Context::SavedCommand(_)) {
                 with_conv(rt, |cv, _| Ok(cv.tactic_roots.take()))?
@@ -1930,8 +1954,18 @@ pub(super) fn snapshot_command_context<C: Core>(rt: &mut Rt<H<C>>) -> R<LeanCont
 /// filled in by the trees `holes` assigns. Lean's trees are the objects its elaborator made; making them anew is the
 /// boundary's work, which counts no heartbeats, the engine's terms it makes neither.
 pub(super) fn convert<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment) -> R<Vec<LeanTree>> {
+    convert_keeping(rt, ts, holes, None)
+}
+
+/// [`convert`], asynchronous theorems' proof trees kept apart as `elabAsync` keeps them: holes in the trees, each
+/// hole's name and tree in `lazy` (`InfoState.lazyAssignment`).
+pub(super) fn convert_lazy<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, lazy: &mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>) -> R<Vec<LeanTree>> {
+    convert_keeping(rt, ts, holes, Some(lazy))
+}
+
+fn convert_keeping<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>) -> R<Vec<LeanTree>> {
     let header = rt.elab().info.header_epoch.map(|(limit, epoch)| (limit, header_base(epoch)));
-    convert_with_header_epoch(rt, ts, holes, header, None)
+    convert_with_header_epoch(rt, ts, holes, header, None, lazy)
 }
 
 fn header_base(epoch: u64) -> u64 {
@@ -1949,7 +1983,7 @@ pub(super) fn convert_for_proof_worker<C: Core>(
     worker_epoch: usize,
 ) -> R<Vec<LeanTree>> {
     let hdr_base = header_base(cmd_info_epoch);
-    convert_with_header_epoch(rt, ts, holes, Some((header_fvar_limit, hdr_base)), Some(worker_epoch))
+    convert_with_header_epoch(rt, ts, holes, Some((header_fvar_limit, hdr_base)), Some(worker_epoch), None)
 }
 
 fn convert_with_header_epoch<C: Core>(
@@ -1958,19 +1992,20 @@ fn convert_with_header_epoch<C: Core>(
     holes: &InfoAssignment,
     header_fvar_base: Option<(u32, u64)>,
     epoch_override: Option<usize>,
+    lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>,
 ) -> R<Vec<LeanTree>> {
     let mark = rt.elab().m.import_work_begin();
     let empty = empty_mctx_obj(rt)?;
     let shell = Shell::of(empty.borrow().erase());
     let mctx = shell.object().downcast::<MetavarContext>().expect("MetavarContext shell");
     drop(empty);
-    let r = convert_with_opts(rt, ts, holes, mctx, Some(shell), false, header_fvar_base, epoch_override);
+    let r = convert_with_opts(rt, ts, holes, mctx, Some(shell), false, header_fvar_base, epoch_override, lazy);
     rt.elab().m.import_work_end(mark);
     r
 }
 
-fn convert_with<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, mctx: Obj<MetavarContext>, mctx_shell: Option<Shell>, live: bool) -> R<Vec<LeanTree>> {
-    convert_with_opts(rt, ts, holes, mctx, mctx_shell, live, None, None)
+fn convert_with<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, mctx: Obj<MetavarContext>, mctx_shell: Option<Shell>, live: bool, lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>) -> R<Vec<LeanTree>> {
+    convert_with_opts(rt, ts, holes, mctx, mctx_shell, live, None, None, lazy)
 }
 
 fn convert_with_opts<C: Core>(
@@ -1982,6 +2017,7 @@ fn convert_with_opts<C: Core>(
     live: bool,
     header_fvar_base: Option<(u32, u64)>,
     epoch_override: Option<usize>,
+    lazy: Option<&mut Vec<(Obj<lean::Name>, Obj<lean::InfoTree>)>>,
 ) -> R<Vec<LeanTree>> {
     let epoch = match epoch_override {
         Some(e) => e,
@@ -2000,6 +2036,10 @@ fn convert_with_opts<C: Core>(
     let ngen = lean_rt::name::mk_num(Obj::<lean::Name>::of_str("_leap_info_uniq"), epoch as u64);
     let mut conv = Box::new(Conv::new([uniq.clone(), uniq.clone(), uniq, ngen], [base(0), base(1), base(2)], env, Some(mctx), mctx_shell, live, false));
     conv.header_fvar_base = header_fvar_base;
+    if lazy.is_some() {
+        conv.lazy_bodies = Some(Vec::new());
+        conv.lazy_prefix = lean_rt::name::mk_num(Obj::<lean::Name>::of_str("_leap_async_body"), epoch as u64);
+    }
     // A live conversion continues the declaration's last tactic context and projection history: it names the
     // variables by their handles, so each context shares the unchanged entries of the one before, as Lean's tactic
     // infos share its one context, and the terms' and local contexts' references stay those of the declaration's
@@ -2016,17 +2056,38 @@ fn convert_with_opts<C: Core>(
                 rt.host.info_projection = c.last_projection.take();
                 rt.host.info_history = std::mem::take(&mut c.tactic_history);
             }
+            let bodies = c.lazy_bodies.take().unwrap_or_default();
             if !live {
                 c.declare(rt)?;
-                for t in &ts {
-                    rt.host.frozen_mctxs.insert_frozen_tree(t.0.borrow());
+                for t in ts.iter().map(|t| &t.0).chain(bodies.iter().map(|(_, t)| t)) {
+                    rt.host.frozen_mctxs.insert_frozen_tree(t.borrow());
                 }
             }
-            Ok(ts)
+            Ok((ts, bodies))
         })
     });
     rt.host.info_conv = outer;
-    r
+    let (ts, bodies) = r?;
+    if let Some(lazy) = lazy {
+        lazy.extend(bodies);
+    }
+    Ok(ts)
+}
+
+/// A pooled linter runs after its command's tasks. Resolve the holes
+/// left by nested Lean commands before moving the trees to that runtime.
+pub(super) fn substitute_forwarded<C: Core>(rt: &mut Rt<H<C>>, trees: Vec<LeanTree>) -> Vec<LeanTree> {
+    let lazy: Vec<_> = rt.elab().info.lazy.iter().map(|b| (b.0.clone(), b.1.0.clone())).collect();
+    substitute_lazy(trees, &lazy)
+}
+
+/// The trees `ts` with the holes `lazy` names filled by its trees (`InfoState.substituteLazy`).
+pub(super) fn substitute_lazy(ts: Vec<LeanTree>, lazy: &[(Obj<lean::Name>, Obj<lean::InfoTree>)]) -> Vec<LeanTree> {
+    if lazy.is_empty() {
+        return ts;
+    }
+    let map: NameMap<Obj<lean::InfoTree>> = lazy.iter().map(|(id, t)| (NameKey::from_owned(id.clone()), t.clone())).collect();
+    ts.into_iter().map(|t| LeanTree(substitute_info_tree(t.0.borrow(), &map))).collect()
 }
 
 /// `Lean.Elab.InfoTree.substitute` over a Rust map, sharing unchanged subtrees by pointer identity.
@@ -2076,12 +2137,17 @@ fn convert_all<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment) 
 /// Hand the trees the native elaborator recorded for a command Lean code had it elaborate to the command state
 /// `s_ref` (`Command.State` in a reference) of that Lean code.
 pub(super) fn push_command_trees<C: Core>(rt: &mut Rt<H<C>>, s_ref: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>, ts: &[Tree], holes: &InfoAssignment) -> R<()> {
-    let trees = convert(rt, ts, holes)?;
-    s_ref.take_with(rt, |_, st| {
+    // Asynchronous theorems' proof trees stay behind their holes, in the state's `lazyAssignment`, as `elabAsync`
+    // leaves them for the caller (`#guard_msgs`'s `elabCommandTopLevel`), whose linters decide when to fill them.
+    let mut lazy: Vec<_> = std::mem::take(&mut rt.elab().info.lazy).into_iter().map(|b| (b.0, b.1.0)).collect();
+    let trees = convert_lazy(rt, ts, holes, &mut lazy)?;
+    let lazy: Obj<Array<lean_rt::view::Prod<lean::Name, lean::InfoTree>>> = Obj::array_of(lazy.into_iter().map(|(id, t)| Obj::pair(id, t)));
+    s_ref.take_with(rt, |rt, st| {
         if !st.borrow().info_state().enabled() || trees.is_empty() {
             return Ok((st, ()));
         }
         let mut st = st.into_mut();
+        let mut failed = None;
         st.update_info_state(|is| {
             let mut is = is.into_mut();
             is.update_trees(|mut pa| {
@@ -2090,8 +2156,14 @@ pub(super) fn push_command_trees<C: Core>(rt: &mut Rt<H<C>>, s_ref: Ref<'_, lean
                 }
                 pa
             });
-            is.into_obj()
+            let is = is.into_obj();
+            if lazy.borrow().len() == 0 { return is; }
+            match lean_rt::calls::add_lazy_info(rt, is.clone(), lazy.borrow()) {
+                Ok(is) => is,
+                Err(t) => { failed = Some(t); is }
+            }
         });
+        if let Some(t) = failed { return Err(t); }
         Ok((st.into_obj(), ()))
     })
 }
@@ -2615,7 +2687,7 @@ pub(super) fn push_core_trees<C: Core>(rt: &mut Rt<H<C>>, s_ref: Ref<'_, lean_rt
         return Ok(());
     }
     let all: Vec<Tree> = ts.iter().cloned().chain(filled.iter().map(|(_, t)| (**t).clone())).collect();
-    let converted = convert_with(rt, &all, &InfoAssignment::default(), mctx, None, true)?;
+    let converted = convert_with(rt, &all, &InfoAssignment::default(), mctx, None, true, None)?;
     let mut iter = converted.into_iter();
     let trees: Vec<Obj<lean::InfoTree>> = iter.by_ref().take(ts.len()).map(|t| t.0).collect();
     let vals: Vec<Obj<lean::InfoTree>> = iter.map(|t| t.0).collect();
