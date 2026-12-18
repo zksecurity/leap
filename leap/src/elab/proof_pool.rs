@@ -28,6 +28,7 @@ struct ProofRealization {
 
 struct BranchCompileGroup {
     names: Vec<u32>,
+    reference: BranchSyntax,
     errors: super::CompileErrors,
     realized_for: Option<u32>,
     options: Option<lean_rt::obj::PublishedObj<lean_rt::views::Options>>,
@@ -135,6 +136,7 @@ struct ProofInfo {
 
 struct ProofCommitPacket {
     aux_before: Result<usize, String>,
+    references: Vec<(crate::expr::syntax_value::SyntaxName, BranchSyntax)>,
     declarations: Arc<ProofDeclarations>,
     realization_effects: Option<RealizationEffects>,
     rendered_errors: Vec<String>,
@@ -814,6 +816,7 @@ fn run_pool_job(
                     };
                     compile_groups.push(BranchCompileGroup {
                         names: group.names.iter().copied().map(&mut name_idx).collect(),
+                        reference: BranchSyntax::capture(&group.reference, &e.m.st, &e.file_text),
                         errors: group.errors,
                         realized_for: group.realized_for.map(&mut name_idx),
                         options,
@@ -837,6 +840,15 @@ fn run_pool_job(
         };
 
         let [header_len, _, _] = header.positions();
+        // addDecl records its reference inside the proof. Only published
+        // declarations move to the command's diagnostic map.
+        let references = realized.iter().map(|c| c.name)
+            .chain(e.aux_decls[header_len..].iter().map(|a| a.name))
+            .filter_map(|n| {
+                let reference = e.decl_refs.get(&n)?;
+                Some((crate::expr::syntax_value::SyntaxName::capture(&e.m.st.names, n),
+                    BranchSyntax::capture(reference, &e.m.st, &e.file_text)))
+            }).collect();
         let aux_decls: Vec<BranchAuxDecl> = e.aux_decls[header_len..].iter().map(|a| {
             BranchAuxDecl::capture(
                 a,
@@ -886,6 +898,7 @@ fn run_pool_job(
         let declarations = Arc::new(ProofDeclarations { aux_decls, realized_consts });
         let _ = proof_tx.send(Ok(ProofCommitPacket {
             aux_before,
+            references,
             declarations: Arc::clone(&declarations),
             realization_effects,
             rendered_errors,
@@ -1037,6 +1050,8 @@ fn clear_branch_state(e: &mut Elab<NativeMeta>) {
     e.superseded.clear();
     e.proof_branches.clear();
     e.proof_branch_starts.clear();
+    e.decl_refs.clear();
+    e.suppressed_decls.clear();
     e.aux_name_base = Name::ANON;
     e.aux_name_idx = 1;
     e.aux_name_parents.clear();
@@ -1313,6 +1328,8 @@ fn commit_one_proof(
             let before_sorted_names = dependency_order(&e.m.st, &e.m.env, before_order_input,
                 |n| before_map.get(&n).map(|d| &d.c));
 
+            let mut references: FxHashMap<_, _> = packet.references.into_iter()
+                .map(|(name, reference)| (name.intern(&mut e.m.st.names), reference)).collect();
             // File output includes adopted realizations. Only declarations
             // queued by the installation belong in this kernel transaction.
             let mut install = |group: Vec<StagedConst>| -> Result<_, String> {
@@ -1327,7 +1344,9 @@ fn commit_one_proof(
                         e.install_const_with_limit(st.c, st.export, st.limit).map_err(|ex| e.failure_text(ex))?;
                         e.m.env_get(name).cloned().expect("installed proof auxiliary")
                     };
-                    e.decl_refs.insert(name, pending.reference.clone());
+                    let reference = references.remove(&name).map(|r| r.replay(&mut e.m.st))
+                        .unwrap_or_else(|| pending.reference.clone());
+                    e.decl_refs.insert(name, reference);
                     if let Some(axiom) = st.replacement {
                         e.keep_refused_kernel_form(*axiom);
                     }
@@ -1389,7 +1408,7 @@ fn commit_one_proof(
                         session.compile_queue.push(super::CompileGroup {
                             names,
                             errors: group.errors,
-                            reference: pending.reference.clone(),
+                            reference: group.reference.replay(&mut e.m.st),
                             realized_for: group.realized_for.map(at),
                             compiler_options: group.options.map(lean_rt::obj::PublishedObj::into_obj),
                         });
