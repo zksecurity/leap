@@ -3596,27 +3596,41 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
     Ok(Obj::<IoResult<lean::Expr>>::ok(lean_expr(&mut rt.host, r)))
 }
 
-/// `Match.Extension.getMatcherInfo? env declName`: Lean's, and for a matcher the native elaborator made in a
-/// declaration replay, whose extension states do not take the module's records (`log_record`), the native one: Lean
-/// code sees it, as Lean's matcher creation adds it at once.
+/// A diagnostic can retain the environment between a theorem's signature
+/// and its publication. The async matcher extension follows the theorem
+/// visible in that environment, even after its helpers reach the module.
 fn matcher_info_of<C: Core>(rt: &mut Rt<H<C>>, env: Obj<Any>, name: Obj<lean::Name>) -> R<Obj<Opt<lean::MatcherInfo>>> {
-    let r: Obj<Opt<lean::MatcherInfo>> = rt.fallback_fn((env, name.clone()))?;
+    let r: Obj<Opt<lean::MatcherInfo>> = rt.fallback_fn((env.clone(), name.clone()))?;
     if !r.borrow().is_scalar() { return Ok(r); }
     let file = super::file_build();
-    if file && rt.elab().m.env().proof_branches.is_empty() { return Ok(r); }
+    let e = rt.host.elab_ref();
+    if file && e.m.env().proof_branches.is_empty() && e.proof_branches.is_empty() { return Ok(r); }
     let n = super::syntax::native_name_ref(&mut rt.host, name.borrow());
-    let m = &mut rt.elab().m;
-    // A worker can see the matcher through a theorem branch whose
-    // extension entries have yet to reach the command thread.
-    let mi = if file {
-        let Some(proof) = m.env().proof_branches.source(m.env(), m.st_ref(), n).cloned() else { return Ok(r) };
-        let records = proof.records(&mut m.st().names).map_err(lean_rt::interp::Trap)?;
-        records.iter().find_map(|r| match r {
-            crate::record::Record::Matcher { name, .. } if *name == n => crate::info::MatcherInfo::of_record(r),
-            _ => None,
-        })
-    } else {
+    let e = rt.host.elab_ref();
+    let m = &e.m;
+    let names = &m.st_ref().names;
+    if !names.last_str(names.erase_macro_scopes(n)).is_some_and(|s| s.starts_with("match_")) { return Ok(r); }
+    let mi = if !file {
+        // A declaration replay carries native entries instead of the
+        // file's extension states.
         m.info().matchers.get(&n).map(|m| m.to_owned())
+    } else {
+        let view = super::env::Env::of(env.borrow())?;
+        if !view.engine() { return Ok(r); }
+        if let Some((owner, proof)) = m.env().proof_branches.source(m.env(), m.st_ref(), n) {
+            if super::env::hidden(rt, view, owner) { return Ok(r); }
+            let records = proof.records(&mut rt.elab().m.st().names).map_err(lean_rt::interp::Trap)?;
+            records.iter().find_map(|r| match r {
+                crate::record::Record::Matcher { name, .. } if *name == n => crate::info::MatcherInfo::of_record(r),
+                _ => None,
+            })
+        } else {
+            let Some(mi) = m.info().matchers.get(&n) else { return Ok(r); };
+            let visible = e.proof_branches.iter().any(|(&owner, branch)| {
+                branch.contains(&n) && !super::env::hidden(rt, view, owner)
+            });
+            visible.then(|| mi.to_owned())
+        }
     };
     let Some(mi) = mi else { return Ok(r) };
     Ok(Obj::some(super::records::matcher_info(rt, &mi)?))

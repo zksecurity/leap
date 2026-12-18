@@ -1603,3 +1603,57 @@ theorem observeSubject : True := by
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
 }
+
+#[test]
+fn proof_pool_keeps_checked_children_through_header_rollback() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Tactic.AsAuxLemma\npublic meta import Lean.Util.CollectAxioms");
+    source.push_str(r#"
+open Lean
+axiom proofBranchAxiom : True
+theorem earlier : True := by as_aux_lemma => exact proofBranchAxiom
+private theorem header : (by
+  first
+  | run_tac do
+      let e ← getEnv
+      unless (Kernel.check e {} (mkConst ``earlier)).isOk do failure
+      let _ ← collectAxioms ``earlier
+    fail "rollback"
+  | skip
+  run_tac do
+    let e ← getEnv
+    let .thmInfo t ← getConstInfo ``earlier | failure
+    unless (Kernel.check e {} (mkConst ``earlier)).isOk do throwError "bad kernel prefix"
+    for n in t.value.getUsedConstants do
+      unless (e.find? n).isSome && (e.toKernelEnv.find? n).isSome do throwError "lost {n}"
+    let axs ← collectAxioms ``earlier
+    unless axs == #[``proofBranchAxiom] do throwError "wrong axioms {axs}"
+  exact True) := by trivial
+theorem afterRollback : True := by
+  run_tac do
+    let axs ← collectAxioms ``earlier
+    unless axs == #[``proofBranchAxiom] do throwError "lost dependency {axs}"
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_retains_matcher_info_in_a_header_message() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean
+theorem earlier (n : Nat) : True := by
+  match n with
+  | 0 => trivial
+  | _ => trivial
+private theorem later : (by
+  run_tac do
+    let .thmInfo t ← getConstInfo ``earlier | failure
+    logInfo m!"header {t.value}"
+  exact True) := by trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert!(messages.contains("match n with"), "{messages}");
+}

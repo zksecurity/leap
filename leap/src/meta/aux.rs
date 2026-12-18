@@ -43,8 +43,8 @@ impl ProofBranches {
         }).max_by_key(|b| names.num_parts(b.user))
     }
 
-    pub(crate) fn source(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<&crate::env::proof::ProofValue> {
-        self.owner(env, st, n).map(|b| &b.value)
+    pub(crate) fn source(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<(Name, crate::env::proof::ProofValue)> {
+        self.owner(env, st, n).map(|b| (b.name, b.value.clone()))
     }
 
     pub(super) fn entry(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<&Entry> {
