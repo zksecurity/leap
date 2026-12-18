@@ -12,6 +12,7 @@ use crate::obj::*;
 use crate::views::NameView;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A failure of interpretation itself (a missing function or primitive), as opposed to a Lean exception.
 #[derive(Debug)]
@@ -77,13 +78,16 @@ enum Entry<H: Host> {
 }
 
 const ENTRY_CHUNK: usize = 16;
+type EntryChunk<H> = Arc<[Entry<H>; ENTRY_CHUNK]>;
 
 /// Two-level chunked entry dispatch table so untouched imported functions default to `Entry::Slow` without
 /// allocating dense per-function storage.
 struct Entries<H: Host> {
     len: usize,
     slow: Entry<H>,
-    chunks: Vec<Option<Box<[Entry<H>; ENTRY_CHUNK]>>>,
+    /// Import chunks are shared with child runtimes. Compiling a function
+    /// or initializing a private constant detaches just its chunk.
+    chunks: Vec<Option<EntryChunk<H>>>,
 }
 
 impl<H: Host> Entries<H> {
@@ -123,8 +127,10 @@ impl<H: Host> Entries<H> {
 
     #[inline]
     fn set_slow(&mut self, id: usize) {
-        if let Some(Some(chunk)) = self.chunks.get_mut(id / ENTRY_CHUNK) {
-            chunk[id % ENTRY_CHUNK] = Entry::Slow;
+        if let Some(Some(chunk)) = self.chunks.get_mut(id / ENTRY_CHUNK)
+            && !matches!(chunk[id % ENTRY_CHUNK], Entry::Slow)
+        {
+            Arc::make_mut(chunk)[id % ENTRY_CHUNK] = Entry::Slow;
         }
     }
 
@@ -146,17 +152,6 @@ impl<H: Host> Entries<H> {
             _ => Some(&self.slow),
         }
     }
-
-    fn iter_non_slow(&self, limit: usize) -> impl Iterator<Item = (usize, Entry<H>)> + '_ {
-        let max_chunks = limit.div_ceil(ENTRY_CHUNK).min(self.chunks.len());
-        self.chunks[..max_chunks].iter().enumerate().flat_map(move |(ci, slot)| {
-            let base = ci * ENTRY_CHUNK;
-            let count = (limit - base).min(ENTRY_CHUNK);
-            slot.as_deref()
-                .into_iter()
-                .flat_map(move |chunk| chunk[..count].iter().enumerate().map(move |(o, &e)| (base + o, e)))
-        })
-    }
 }
 
 impl<H: Host> std::ops::Index<usize> for Entries<H> {
@@ -175,18 +170,9 @@ impl<H: Host> std::ops::IndexMut<usize> for Entries<H> {
     #[inline(always)]
     fn index_mut(&mut self, id: usize) -> &mut Entry<H> {
         debug_assert!(id < self.len);
-        let chunk = self.chunks[id / ENTRY_CHUNK].get_or_insert_with(|| Box::new([Entry::Slow; ENTRY_CHUNK]));
-        &mut chunk[id % ENTRY_CHUNK]
+        let chunk = self.chunks[id / ENTRY_CHUNK].get_or_insert_with(|| Arc::new([Entry::Slow; ENTRY_CHUNK]));
+        &mut Arc::make_mut(chunk)[id % ENTRY_CHUNK]
     }
-}
-
-/// Imported constant values after their initializers have run in the owner runtime.
-/// Object values are persistent or shared with a permanent reference in the owner runtime.
-#[derive(Clone)]
-pub struct InitializedConstants {
-    imported: usize,
-    directory_key: Option<blake3::Hash>,
-    values: std::sync::Arc<[(u32, usize, InitializedValue)]>,
 }
 
 #[derive(Clone, Copy)]
@@ -780,11 +766,11 @@ pub(crate) struct SharedImportMaps {
     export_symbols: std::sync::Arc<FxHashMap<String, u32>>,
     inits: FxHashMap<u32, u32>,
     uninitialized: FxHashMap<u32, u32>,
-    native_entries: Vec<(u32, crate::native::NativeFn)>,
     fallback_native: FxHashMap<u32, crate::native::NativeFn>,
 }
 
 pub struct SharedImports<H: Host> {
+    entries: Arc<[Option<EntryChunk<H>>]>,
     functions: SharedFunctions<H>,
     names: std::sync::Arc<crate::load::FunctionIndex>,
     maps: std::sync::Arc<SharedImportMaps>,
@@ -794,6 +780,7 @@ pub struct SharedImports<H: Host> {
 impl<H: Host> Clone for SharedImports<H> {
     fn clone(&self) -> Self {
         Self {
+            entries: Arc::clone(&self.entries),
             functions: self.functions.clone(),
             names: std::sync::Arc::clone(&self.names),
             maps: std::sync::Arc::clone(&self.maps),
@@ -802,7 +789,9 @@ impl<H: Host> Clone for SharedImports<H> {
     }
 }
 
-// SAFETY: the function directory's Lean objects are marked shared by `shared_imports`.
+// SAFETY: the import directory's Lean objects are marked shared. The
+// dispatch chunks contain only native adapters and initialized values
+// with permanent persistent or shared references, checked at publication.
 unsafe impl<H: Host> Send for SharedImports<H> {}
 
 // SAFETY: `Functions::share_imported` marks reachable Lean objects before making this value.
@@ -1683,8 +1672,10 @@ impl<H: Host> Rt<H> {
         ids
     }
 
-    /// Share the already linked import directory with another runtime in this process.
-    pub fn shared_imports(&self) -> SharedImports<H> {
+    /// Export the linked import directory and its initialized constants.
+    /// The receiving runtime runs the initializers of its private constants
+    /// itself. IR and primitive dispatch caches belong to their runtime.
+    pub fn shared_imports(&self, private: &[u32]) -> SharedImports<H> {
         let imported = self.fns.imported_len() as u32;
         let only_imported = |(name, target): (&u32, &u32)| *name < imported && *target < imported;
         let names = if self.imported_names.is_empty() {
@@ -1698,13 +1689,39 @@ impl<H: Host> Rt<H> {
             export_symbols: std::sync::Arc::clone(&self.export_symbols),
             inits: self.inits.iter().filter(|entry| only_imported(*entry)).map(|(&a, &b)| (a, b)).collect(),
             uninitialized: self.uninitialized.iter().filter(|entry| only_imported(*entry)).map(|(&a, &b)| (a, b)).collect(),
-            native_entries: self.entry.iter_non_slow(imported as usize).filter_map(|(id, e)| match e {
-                Entry::Native(n) => Some((id as u32, n)),
-                _ => None,
-            }).collect(),
             fallback_native: self.fallback_native.iter().filter(|&(&id, _)| id < imported).map(|(&id, &n)| (id, n)).collect(),
         });
+        let chunks = (imported as usize).div_ceil(ENTRY_CHUNK);
+        let entries = self.entry.chunks[..chunks].iter().enumerate().map(|(index, slot)| {
+            let chunk = slot.as_ref()?;
+            let mut keep = [false; ENTRY_CHUNK];
+            let mut filtered = false;
+            for (offset, &entry) in chunk.iter().enumerate() {
+                let id = index * ENTRY_CHUNK + offset;
+                match entry {
+                    Entry::Slow => continue,
+                    Entry::Native(_) if id < imported as usize => {}
+                    Entry::Const(_) | Entry::ConstShared(_) if id < imported as usize && !private.contains(&(id as u32)) => {
+                        assert_eq!(self.fns[id].name_addr(), self.fns.imported.get(id).name_addr(), "imported function numbering differs");
+                        self.entry_to_initialized_value(id, entry).expect("initialized import");
+                    }
+                    _ => {
+                        filtered = true;
+                        continue;
+                    }
+                }
+                keep[offset] = true;
+            }
+            if !keep.contains(&true) {
+                None
+            } else if filtered {
+                Some(Arc::new(std::array::from_fn(|i| if keep[i] { chunk[i] } else { Entry::Slow })))
+            } else {
+                Some(Arc::clone(chunk))
+            }
+        }).collect();
         SharedImports {
+            entries,
             functions: self.fns.share_imported(),
             names,
             maps,
@@ -1715,14 +1732,14 @@ impl<H: Host> Rt<H> {
     /// Install a linked directory without decoding its image declarations again.
     pub(crate) fn install_shared_imports(&mut self, shared: SharedImports<H>) {
         assert!(self.entry.is_empty(), "shared imports require a fresh runtime");
-        self.entry.resize_slow(shared.functions.0.len());
+        self.entry.len = shared.functions.0.len();
+        self.entry.chunks = shared.entries.to_vec();
         self.fns.install_shared_empty(shared.functions);
         self.imported_names = shared.names;
         self.inits = shared.maps.inits.clone();
         self.uninitialized = shared.maps.uninitialized.clone();
-        for &(id, n) in &shared.maps.native_entries {
-            self.entry[id as usize] = Entry::Native(n);
-        }
+        self.init_order.clear();
+        self.init_origins.clear();
         self.fallback_native = shared.maps.fallback_native.clone();
         self.export_symbols = std::sync::Arc::clone(&shared.maps.export_symbols);
         self.shared_maps = Some(shared.maps);
@@ -1751,43 +1768,6 @@ impl<H: Host> Rt<H> {
             }
             _ => None,
         }
-    }
-
-    /// Take the imported constants' process-wide initialized values for another runtime.
-    pub fn initialized_constants(&self) -> InitializedConstants {
-        self.initialized_constants_except(&[])
-    }
-
-    /// Omit runtime-owned state. The receiving runtime retains the normal
-    /// initializer mapping and creates these values on first use.
-    pub fn initialized_constants_except(&self, private: &[u32]) -> InitializedConstants {
-        let imported = self.fns.imported_len();
-        let mut values = Vec::new();
-        for (id, entry) in self.entry.iter_non_slow(imported) {
-            if !private.contains(&(id as u32)) && let Some(value) = self.entry_to_initialized_value(id, entry) {
-                values.push((id as u32, self.fns[id].name_addr(), value));
-            }
-        }
-        InitializedConstants {
-            imported,
-            directory_key: self.directory_key,
-            values: values.into(),
-        }
-    }
-
-    /// Reuse initialized import values after verifying the imported function directory.
-    pub fn install_initialized_constants(&mut self, initialized: InitializedConstants) {
-        assert_eq!(self.fns.imported_len(), initialized.imported, "compiler imports differ");
-        assert_eq!(self.directory_key, initialized.directory_key, "compiler function directory differs");
-        for &(id, name, value) in initialized.values.iter() {
-            assert_eq!(self.fns[id as usize].name_addr(), name, "compiler function numbering differs");
-            self.entry[id as usize] = match value {
-                InitializedValue::Persistent(value) => Entry::Const(value),
-                InitializedValue::Shared(value) => Entry::ConstShared(value),
-            };
-        }
-        self.init_order.clear();
-        self.init_origins.clear();
     }
 
     /// Share this runtime's local function ID space (`id >= imported_len`) with proof workers in the same process.
@@ -5168,10 +5148,8 @@ mod tests {
         let value = Obj::string("persistent").persist().addr() as u64;
         owner.entry[0] = Entry::Const(value);
         let mut worker = Rt::new(TestHost);
-        worker.fns.finish_imports();
-        let imports = owner.initialized_constants();
-        assert!(imports.values.is_empty());
-        worker.install_initialized_constants(imports);
+        worker.install_shared_imports(owner.shared_imports(&[]));
+        assert!(worker.entry.is_empty());
         let initial = owner.local_decls();
         worker.install_shared_local_registry(owner.shared_local_registry());
         assert!(owner.local_decls().decls.is_empty());
@@ -5190,12 +5168,51 @@ mod tests {
         owner.entry[cell as usize] = Entry::Const(bx(1) as u64);
         owner.entry[global as usize] = Entry::Const(bx(2) as u64);
         let mut worker = Rt::new(TestHost);
-        worker.install_shared_imports(owner.shared_imports());
-        worker.install_initialized_constants(owner.initialized_constants_except(&[cell]));
+        worker.install_shared_imports(owner.shared_imports(&[cell]));
         assert!(owner.has_value(cell));
         assert!(!worker.has_value(cell));
         assert_eq!(worker.inits.get(&cell), Some(&init));
         assert!(worker.has_value(global));
+    }
+
+    #[test]
+    fn imported_dispatch_chunks_detach_only_on_a_write() {
+        let mut owner = Rt::new(TestHost);
+        for id in 0..=ENTRY_CHUNK {
+            let f = ir(&mut owner, &format!("c{id}"), 0, vec![Op::Unreachable], vec![]);
+            owner.entry[f as usize] = Entry::Const(bx(id) as u64);
+        }
+        owner.fns.finish_imports();
+        let mut worker = Rt::new(TestHost);
+        worker.install_shared_imports(owner.shared_imports(&[]));
+        let shared = |a: &Rt<TestHost>, b: &Rt<TestHost>, i: usize| {
+            Arc::ptr_eq(a.entry.chunks[i].as_ref().unwrap(), b.entry.chunks[i].as_ref().unwrap())
+        };
+        assert!(shared(&owner, &worker, 0) && shared(&owner, &worker, 1));
+        worker.entry.set_slow(0);
+        assert!(!shared(&owner, &worker, 0) && shared(&owner, &worker, 1));
+        assert!(owner.has_value(0) && !worker.has_value(0));
+        owner.entry[ENTRY_CHUNK] = Entry::Const(bx(42) as u64);
+        assert!(matches!(worker.entry[ENTRY_CHUNK], Entry::Const(v) if v == bx(ENTRY_CHUNK) as u64));
+    }
+
+    #[test]
+    fn mixed_import_chunk_omits_local_code_and_values() {
+        let mut owner = Rt::new(TestHost);
+        let value = ir(&mut owner, "value", 0, vec![Op::Unreachable], vec![]);
+        let code = ir(&mut owner, "code", 1, vec![Op::Unreachable], vec![]);
+        owner.entry[value as usize] = Entry::Const(bx(1) as u64);
+        owner.fns.finish_imports();
+        let local = ir(&mut owner, "local", 0, vec![Op::Unreachable], vec![]);
+        owner.entry[local as usize] = Entry::Const(bx(2) as u64);
+        let mut worker = Rt::new(TestHost);
+        worker.install_shared_imports(owner.shared_imports(&[]));
+        assert!(worker.has_value(value));
+        assert!(matches!(worker.entry[code as usize], Entry::Slow));
+        let next = ir(&mut worker, "next", 0, vec![Op::Unreachable], vec![]);
+        assert_eq!(next, local);
+        assert!(matches!(worker.entry[next as usize], Entry::Slow));
+        assert!(owner.has_value(local));
     }
 
     #[test]
@@ -5210,7 +5227,7 @@ mod tests {
         owner.by_name.insert(NameKey::of(local), 1);
         owner.inits.insert(0, 1);
         owner.reduced_original.insert(1, 0);
-        let shared = owner.shared_imports();
+        let shared = owner.shared_imports(&[]);
         let mut worker = Rt::new(TestHost);
         worker.install_shared_imports(shared);
         assert_eq!(worker.find_name(imported), Some(0));
@@ -6159,13 +6176,10 @@ mod tests {
         value.mark_mt();
         let value_addr = value.into_raw() as u64;
         owner.entry[f as usize] = Entry::ConstShared(value_addr);
-        let initialized = owner.initialized_constants();
-
         let mut reader = Rt::new(TestHost);
-        let g = declaration(&mut reader);
-        reader.install_initialized_constants(initialized);
-        assert!(matches!(reader.entry[g as usize], Entry::ConstShared(_)));
-        let result = obj_word(reader.call(g, &[]).unwrap());
+        reader.install_shared_imports(owner.shared_imports(&[]));
+        assert!(matches!(reader.entry[f as usize], Entry::ConstShared(_)));
+        let result = obj_word(reader.call(f, &[]).unwrap());
         assert_eq!(result.borrow().addr() as u64, value_addr);
         drop(result);
         assert_eq!(ref_word(value_addr).ref_count(), -1);

@@ -2349,7 +2349,6 @@ impl WorkerBootstrap {
 enum RuntimeInitialization<C: Core> {
     Run,
     Reuse(
-        lean_rt::interp::InitializedConstants,
         lean_rt::interp::SharedImports<MetaHost<C>>,
         lean_rt::interp::SharedLocalRegistry,
         WorkerBootstrap,
@@ -2379,7 +2378,7 @@ impl<C: Core> Meta<C> {
         Self::from_images_with_initialization(path, images, RuntimeInitialization::Run)
     }
 
-    fn from_initialized_images(path: &str, images: Images, initialized: lean_rt::interp::InitializedConstants,
+    fn from_initialized_images(path: &str, images: Images,
         shared: lean_rt::interp::SharedImports<MetaHost<C>>,
         local_registry: lean_rt::interp::SharedLocalRegistry,
         bootstrap: WorkerBootstrap) -> Box<Self> {
@@ -2388,7 +2387,7 @@ impl<C: Core> Meta<C> {
         BUILD_MODULES.replace(bootstrap.build_modules.clone());
         TERM_ELAB_KINDS.replace(bootstrap.term_elab_kinds.clone());
         TERM_ELAB_KIND_CACHE.with_borrow_mut(FxHashMap::clear);
-        Self::from_images_with_initialization(path, images, RuntimeInitialization::Reuse(initialized, shared, local_registry, bootstrap))
+        Self::from_images_with_initialization(path, images, RuntimeInitialization::Reuse(shared, local_registry, bootstrap))
     }
 
     fn from_images_with_initialization(
@@ -2403,14 +2402,14 @@ impl<C: Core> Meta<C> {
             t_phase = std::time::Instant::now();
         };
         let run_initializers = matches!(&initialization, RuntimeInitialization::Run);
-        let (mut rt, mut im, initialized, local_registry, bootstrap) = match initialization {
+        let (mut rt, mut im, local_registry, bootstrap) = match initialization {
             RuntimeInitialization::Run => {
                 let (rt, im) = load_rt::<C>(images, None);
-                (rt, im, None, None, None)
+                (rt, im, None, None)
             }
-            RuntimeInitialization::Reuse(initialized, shared, local_registry, bootstrap) => {
+            RuntimeInitialization::Reuse(shared, local_registry, bootstrap) => {
                 let (rt, im) = load_rt::<C>(images, Some(shared));
-                (rt, im, Some(initialized), Some(local_registry), Some(bootstrap))
+                (rt, im, Some(local_registry), Some(bootstrap))
             }
         };
         log_meta("load_rt");
@@ -2421,9 +2420,6 @@ impl<C: Core> Meta<C> {
         alias_stock_names(&mut rt, path);
         crate::elab::return_freed_memory();
         log_meta("release_ir_pages");
-        if let Some(initialized) = initialized {
-            rt.install_initialized_constants(initialized);
-        }
         if let Some(local_registry) = local_registry {
             rt.install_shared_local_registry(local_registry);
         }
@@ -4784,7 +4780,7 @@ pub(in crate::elab) fn begin_proof_module<C: Core>(
         .and_then(|()| env::install_worker_import_built(rt, import_built))
         .and_then(|()| traces::begin_profile(rt))
         // The command thread already ran `env::run_initializers` for this module before capturing `ProofRuntime`,
-        // populating process-wide IO.Refs and transferring all initialized constants via `InitializedConstants`.
+        // populating process-wide IO.Refs and sharing their initialized values via `SharedImports`.
         .and_then(|()| {
             let env = env::environment(rt, module)?;
             Ok(env)

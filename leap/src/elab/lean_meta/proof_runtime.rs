@@ -4,7 +4,7 @@ use super::{Meta, MetaHost, env, lend};
 use crate::elab::Elab;
 use crate::meta::Meta as NativeMeta;
 use lean_rt::images::Images;
-use lean_rt::interp::{InitializedConstants, SharedImports, SharedLocalRegistry, Trap};
+use lean_rt::interp::{SharedImports, SharedLocalRegistry, Trap};
 use rustc_hash::FxHashMap;
 
 #[derive(Clone)]
@@ -12,7 +12,6 @@ pub(in crate::elab) struct ProofRuntime {
     path: std::sync::Arc<str>,
     images: Images,
     expected_extensions: std::sync::Arc<FxHashMap<usize, String>>,
-    initialized: InitializedConstants,
     imports_directory: SharedImports<MetaHost<NativeMeta>>,
     local_registry: SharedLocalRegistry,
     bootstrap: std::sync::Arc<super::WorkerBootstrap>,
@@ -45,8 +44,7 @@ impl ProofRuntime {
             path,
             images: rt.host.im.clone(),
             expected_extensions,
-            initialized: rt.initialized_constants_except(&private),
-            imports_directory: rt.shared_imports(),
+            imports_directory: rt.shared_imports(&private),
             local_registry: rt.shared_local_registry(),
             bootstrap: std::sync::Arc::new(super::WorkerBootstrap::capture(rt)),
             build_entries: env::visible_build_entry_sources(rt),
@@ -67,7 +65,6 @@ impl ProofRuntime {
         let mut meta = Meta::<NativeMeta>::from_initialized_images(
             &self.path,
             self.images,
-            self.initialized,
             self.imports_directory,
             self.local_registry,
             (*self.bootstrap).clone(),

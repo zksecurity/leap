@@ -20,13 +20,12 @@ impl<C: Core> CompilerWorker<C> {
         let path = super::runtime_search_path().ok_or_else(|| Trap("no Lean runtime search path".into()))?;
         let images = rt.host.im.clone();
         let expected = env::extension_names(rt)?;
-        let initialized = rt.initialized_constants();
-        let imports_directory = rt.shared_imports();
+        let imports_directory = rt.shared_imports(&[]);
         let local_registry = rt.shared_local_registry();
         let bootstrap = super::WorkerBootstrap::capture(rt);
         let (jobs, requests) = channel::<Job<C>>();
         let thread = Builder::new().name("Lean compiler".into()).stack_size(crate::stack::STACK_BYTES).spawn(move || {
-            let mut meta = Meta::<C>::from_initialized_images(&path, images, initialized, imports_directory, local_registry, bootstrap);
+            let mut meta = Meta::<C>::from_initialized_images(&path, images, imports_directory, local_registry, bootstrap);
             let initialization = env::extension_names(&mut meta.rt).and_then(|actual| {
                 if actual == expected { Ok(()) } else { Err(Trap("compiler runtime's extension indices differ".into())) }
             });
