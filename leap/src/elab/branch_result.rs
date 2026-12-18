@@ -324,10 +324,6 @@ impl BranchConsts {
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     fn capture(st: &Store, cs: &[crate::env::Const]) -> Self {
         if cs.is_empty() {
             return Self::empty();
@@ -496,7 +492,7 @@ enum BranchSimp {
 /// Strictly monotonic permanent module additions between two checkpoints.
 pub(super) struct BranchModuleStep {
     adoptions: Vec<(usize, Exported)>,
-    constants: BranchConsts,
+    constants: Option<crate::env::proof::PublishedDeclarations>,
     exports: Vec<Exported>,
     records: Vec<serde_json::Value>,
     native_terms: BranchTerms,
@@ -550,29 +546,19 @@ impl BranchModuleStep {
                     let export = modules.exported_form(current, i).expect("module constant export");
                     // Every later branch observes the same proof through the
                     // header. Inline proofs have an immediately ready source.
-                    if let crate::env::Kind::Thm { value, all } = &c.kind {
+                    if let crate::env::Kind::Thm { .. } = &c.kind {
                         let sig = (c.ty, export, c.unsafe_, c.lparams.len());
                         if wm.seen_thms.get(&c.name) == Some(&sig) {
                             continue;
                         }
                         new_thms.push((c.name, sig));
-                        let body = match value.local_proof() {
-                            Some(body) => body.clone(),
-                            None => wm.proofs.ready(m.st_ref(), m.env(), c)?,
-                        };
-                        consts.push(crate::env::Const {
-                            kind: crate::env::Kind::Thm { value: crate::env::LazyExpr::local(body), all: all.clone() },
-                            ..c.clone()
-                        });
-                        exports.push(export);
-                    } else {
-                        consts.push(c.clone());
-                        exports.push(export);
                     }
+                    consts.push(c);
+                    exports.push(export);
                 }
             }
         }
-        let constants = BranchConsts::capture(&m.st, &consts);
+        let constants = wm.proofs.capture_declarations(&m.st, m.env(), &consts)?;
         // An inline proof can precede pool activation. Its private uses
         // belong to the checked module, not a sibling proof's local view.
         let records: Vec<serde_json::Value> = e.module_records[wm.module_records..]
@@ -771,12 +757,8 @@ impl BranchModuleStep {
                 e.m.environment_generation += 1;
             }
         }
-        if !self.constants.is_empty() {
-            let constants = self.constants.replay_ref(&mut e.m.st);
-            assert_eq!(constants.len(), self.exports.len(), "module step constant exports");
-            for (c, &export) in constants.into_iter().zip(&self.exports) {
-                e.m.add_proof_header(c, export);
-            }
+        if let Some(constants) = &self.constants {
+            constants.install(&mut e.m, &self.exports);
         }
         if !self.wf_eqns.is_empty() || !self.structural_eqns.is_empty() || !self.partial_eqns.is_empty() || !self.simp.is_empty()
             || !self.equation_names.is_empty() || !self.equation_views.is_empty() {

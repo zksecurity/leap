@@ -1022,13 +1022,26 @@ impl LocalMeta {
     }
 }
 
+pub(crate) enum LazyDeclaration {
+    Artifact((u32, u32)),
+    Header(proof::Header),
+}
+
+/// Slots in a private tail can memoize a decode directly. Each reader
+/// uses its own store, even when the record is shared with another lane.
+#[derive(Clone, Default)]
+struct TailSlot {
+    constant: OnceLock<Box<Const>>,
+    header: Option<proof::Header>,
+}
+
 #[derive(Default)]
 struct LocalConstants {
     prefix: ConstantPrefix,
     /// When true, `prefix` is shared with proof workers and must not be mutated; new constants go to `tail`.
     frozen: bool,
     /// Thread-private constants appended after `prefix.len` once `frozen` is set.
-    tail: Vec<Option<Box<Const>>>,
+    tail: Vec<TailSlot>,
     /// Fixed-size chunks of packed 12-byte `LocalMeta` records (eliminates doubling slack).
     meta_chunks: Vec<Vec<LocalMeta>>,
     wide_lparams: rustc_hash::FxHashMap<usize, u32>,
@@ -1038,7 +1051,7 @@ impl LocalConstants {
     fn reserve_slot(&mut self) -> usize {
         if self.frozen {
             let index = self.prefix.len + self.tail.len();
-            self.tail.push(None);
+            self.tail.push(TailSlot::default());
             return index;
         }
         let index = self.prefix.len;
@@ -1068,7 +1081,7 @@ impl LocalConstants {
 
     fn get_mut_local(&mut self, index: usize) -> Option<&mut Const> {
         let tail_idx = index.checked_sub(self.prefix.len)?;
-        self.tail.get_mut(tail_idx)?.as_deref_mut()
+        self.tail.get_mut(tail_idx)?.constant.get_mut().map(Box::as_mut)
     }
 
     fn push(&mut self, constant: Const) {
@@ -1077,16 +1090,26 @@ impl LocalConstants {
         let index = self.reserve_slot();
         self.push_meta(index, name, LOCAL_META_EAGER_MOD, 0, lparams);
         if self.frozen {
-            self.tail[index - self.prefix.len] = Some(Box::new(constant));
+            self.tail[index - self.prefix.len].constant = OnceLock::from(Box::new(constant));
         } else {
             self.prefix.slot(index).set(Box::new(constant)).expect("a new constant position");
         }
     }
 
-    fn push_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) {
-        assert!(source.0 < LOCAL_META_EAGER_MOD, "lazy mapped module index {} exceeds 24-bit LocalMeta limit", source.0);
+    fn push_lazy(&mut self, name: Name, source: LazyDeclaration, lparams: u32) {
         let index = self.reserve_slot();
-        self.push_meta(index, name, source.0, source.1, lparams);
+        match source {
+            LazyDeclaration::Artifact((module, row)) => {
+                assert!(module < LOCAL_META_EAGER_MOD, "mapped module index {module} exceeds 24-bit LocalMeta limit");
+                self.push_meta(index, name, module, row, lparams);
+            }
+            LazyDeclaration::Header(header) => {
+                self.tail[index - self.prefix.len].header = Some(header);
+                // Headers have no process-wide artifact ID. Only a reader
+                // holding the block can turn one into a constant.
+                self.push_meta(index, name, LOCAL_META_EAGER_MOD, 0, lparams);
+            }
+        }
     }
 
     #[inline]
@@ -1110,7 +1133,7 @@ impl LocalConstants {
         if index < self.prefix.len {
             self.prefix.get_slot(index)?.get().map(Box::as_ref)
         } else {
-            self.tail.get(index - self.prefix.len)?.as_deref()
+            self.tail.get(index - self.prefix.len)?.constant.get().map(Box::as_ref)
         }
     }
 
@@ -1125,7 +1148,7 @@ impl LocalConstants {
     #[inline]
     fn at(&self, index: usize, mapped: &[Arc<MappedModule>], st: &Store) -> &Const {
         if index >= self.prefix.len {
-            return self.tail[index - self.prefix.len].as_deref().expect("decoded tail constant");
+            return self.tail[index - self.prefix.len].constant.get().expect("decoded tail constant");
         }
         let slot = self.prefix.slot(index);
         if let Some(c) = slot.get() {
@@ -1470,7 +1493,7 @@ impl Env {
     }
 
     /// Register a lazy artifact-backed constant without decoding its terms.
-    pub(crate) fn push_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) -> usize {
+    pub(crate) fn push_lazy(&mut self, name: Name, source: LazyDeclaration, lparams: u32) -> usize {
         let (i, n) = (self.len(), name.0 as usize);
         while self.index.len() <= n {
             self.index.push(u32::MAX);
@@ -1482,7 +1505,7 @@ impl Env {
     }
 
     /// Register a lazy artifact-backed constant whose name already exists outside the current import closure.
-    pub(crate) fn push_repeated_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) -> usize {
+    pub(crate) fn push_repeated_lazy(&mut self, name: Name, source: LazyDeclaration, lparams: u32) -> usize {
         let i = self.len();
         let old = self.index_of(name).expect("a constant of the name") as u32;
         self.repeated.entry(name).or_insert_with(|| vec![old]).push(i as u32);
@@ -1652,6 +1675,12 @@ impl Env {
     #[cold]
     #[inline(never)]
     fn decode_local_at(&self, st: &Store, i: usize, local: usize) -> &Const {
+        if let Some(tail) = local.checked_sub(self.consts.prefix.len) {
+            let slot = &self.consts.tail[tail];
+            if let Some(header) = &slot.header {
+                return slot.constant.get_or_init(|| Box::new(header.decode(st)));
+            }
+        }
         if let Some(lane) = &self.lane_decoded {
             return lane.get_or_init(i, || self.consts.decode_value(local, &self.mapped, st, self.lane_memos.as_ref()));
         }
@@ -3013,7 +3042,7 @@ mod structural_source_tests {
         let mut lc = LocalConstants::default();
         for i in 0..(LOCAL_META_CHUNK + 17) {
             let lparams = if i == 3 { 0 } else if i == 5 { 254 } else if i == 7 { 255 } else if i == 9 { 1024 } else { (i % 12) as u32 };
-            lc.push_lazy(Name(i as u32 + 1), ((i % 999) as u32, i as u32), lparams);
+            lc.push_lazy(Name(i as u32 + 1), LazyDeclaration::Artifact(((i % 999) as u32, i as u32)), lparams);
         }
         assert_eq!(lc.len(), LOCAL_META_CHUNK + 17);
         assert_eq!(lc.meta_chunks.len(), 2);
@@ -3040,14 +3069,11 @@ mod structural_source_tests {
 /// Thread-shareable module-entry snapshot of [`Env`].
 #[derive(Clone)]
 pub(crate) struct ProofEnvBase {
-    imported: Arc<ImportedConstants>,
-    local_prefix: ConstantPrefix,
-    local_tail: Arc<Vec<Option<Const>>>,
+    published: Arc<PublishedConstants>,
+    local_tail: Arc<Vec<TailSlot>>,
     meta_chunks: Arc<Vec<Vec<LocalMeta>>>,
     wide_lparams: Arc<rustc_hash::FxHashMap<usize, u32>>,
     mapped: Arc<Vec<Arc<MappedModule>>>,
-    index: Arc<Vec<u32>>,
-    index_base: Arc<IndexBase>,
     wf: crate::shared::Shared<rustc_hash::FxHashMap<Name, WfEqnInfo>>,
     structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, StructuralEqnInfo>>,
     wf_lazy: crate::shared::Shared<rustc_hash::FxHashMap<Name, LazyWf>>,
@@ -3064,16 +3090,12 @@ impl Env {
             self.layer_for_lane();
         }
         self.consts.frozen = true;
-        let tail: Vec<Option<Const>> = self.consts.tail.iter().map(|c| c.as_deref().cloned()).collect();
         ProofEnvBase {
-            imported: self.imported.clone(),
-            local_prefix: self.consts.prefix.clone(),
-            local_tail: Arc::new(tail),
+            published: Arc::new(self.publish()),
+            local_tail: Arc::new(self.consts.tail.clone()),
             meta_chunks: Arc::new(self.consts.meta_chunks.clone()),
             wide_lparams: Arc::new(self.consts.wide_lparams.clone()),
             mapped: Arc::new(self.mapped.clone()),
-            index: Arc::new(self.index.as_slice().to_vec()),
-            index_base: self.index_base.clone(),
             wf: self.wf.clone(),
             structural: self.structural.clone(),
             wf_lazy: self.wf_lazy.clone(),
@@ -3086,21 +3108,21 @@ impl Env {
 
 impl ProofEnvBase {
     pub(crate) fn install(&self) -> Env {
-        let mut index = MapVec::default();
-        index.extend_from_slice(&self.index);
-        let tail: Vec<Option<Box<Const>>> = self.local_tail.iter().map(|c| c.clone().map(Box::new)).collect();
+        // The import index is a private mapping of the same read-only
+        // file. Only names changed on this branch dirty pages on a worker.
+        let index = self.published.reader().index;
         let mut env = Env {
-            imported: self.imported.clone(),
+            imported: self.published.imported.clone(),
             consts: LocalConstants {
-                prefix: self.local_prefix.clone(),
+                prefix: self.published.local.clone(),
                 frozen: true,
-                tail,
+                tail: (*self.local_tail).clone(),
                 meta_chunks: (*self.meta_chunks).clone(),
                 wide_lparams: (*self.wide_lparams).clone(),
             },
             mapped: (*self.mapped).clone(),
             index,
-            index_base: self.index_base.clone(),
+            index_base: self.published.base.clone(),
             wf: self.wf.clone(),
             structural: self.structural.clone(),
             wf_lazy: self.wf_lazy.clone(),
@@ -3124,6 +3146,30 @@ impl ProofEnvBase {
 #[cfg(test)]
 mod proof_env_base_tests {
     use super::*;
+    #[test]
+    fn workers_select_the_published_branch_of_the_import_index() {
+        use super::{Const, Env, Kind, Store};
+        let mut st = Store::empty();
+        let ty = st.prop();
+        let name = st.names.of("current");
+        let later = st.names.of("later");
+        let decl = |name| Const { name, lparams: Vec::new(), ty, kind: Kind::Axiom, unsafe_: false };
+        let mut env = Env::new(vec![decl(name)]);
+        let original = env.revision();
+        env.forget(name);
+        let selected = env.push(decl(name));
+        let base = env.snapshot_for_proof_worker();
+        env.select(original);
+        env.push(decl(later));
+        let mut one = base.install();
+        let two = base.install();
+        assert_eq!(one.index_of(name), Some(selected));
+        assert_eq!(one.index_of(later), None);
+        one.forget(name);
+        assert_eq!(two.index_of(name), Some(selected));
+        assert_eq!(env.index_of(name), Some(0));
+    }
+
     #[test]
     fn proof_bases_are_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}

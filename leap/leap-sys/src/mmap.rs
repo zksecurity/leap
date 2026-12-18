@@ -111,7 +111,8 @@ pub fn map_immutable(file: &File) -> io::Result<memmap2::Mmap> {
 pub fn map_immutable_range(file: &File, offset: usize, len: usize, page: usize) -> io::Result<(memmap2::Mmap, usize)> {
     let aligned = (offset / page) * page;
     let prefix = offset - aligned;
-    // SAFETY: callers only pass immutable files replaced atomically by rename, never mutated in place.
+    // SAFETY: the aligned range, including the prefix, is immutable for
+    // the lifetime of the mapping. An append-only file can grow beyond it.
     let mmap = unsafe { memmap2::MmapOptions::new().offset(aligned as u64).len(prefix + len).map(file)? };
     Ok((mmap, prefix))
 }

@@ -2,7 +2,7 @@
 //! what a build of M sees.
 use super::Meta;
 use crate::info::ALWAYS;
-use crate::env::{Const, Kind, LazyExpr, NestedRecursors, RecRule};
+use crate::env::{Const, Kind, LazyDeclaration, LazyExpr, NestedRecursors, RecRule};
 use crate::expr::Expr;
 use crate::modules::{Exported, ModuleSet};
 use crate::name::Name;
@@ -252,8 +252,13 @@ impl Meta {
 
     /// The permanent headers of a proof worker survive every realization
     /// fork. Keep them out of the fork's temporary kernel queue.
-    pub(crate) fn add_proof_header(&mut self, c: Const, export: Exported) {
-        let i = self.install_constant(c, export);
+    pub(crate) fn add_proof_header(&mut self, name: Name, lparams: u32, header: crate::env::proof::Header, export: Exported) {
+        let i = if self.aux.entry(name).is_some() {
+            // A provisional axiom in the overlay needs its replacement.
+            self.install_constant(header.decode(&self.st), export)
+        } else {
+            self.install_lazy_const(name, LazyDeclaration::Header(header), lparams, export)
+        };
         self.root_kernels.record_proof_header(i);
     }
 
@@ -313,6 +318,10 @@ impl Meta {
     /// Register an artifact-backed constant lazily during `Zygote::install` (`restore_artifact`) without decoding its
     /// terms or constant record.
     pub(crate) fn add_lazy_const(&mut self, name: Name, source: (u32, u32), lparams: u32, export: Exported) {
+        self.install_lazy_const(name, LazyDeclaration::Artifact(source), lparams, export);
+    }
+
+    fn install_lazy_const(&mut self, name: Name, source: LazyDeclaration, lparams: u32, export: Exported) -> usize {
         self.environment_generation += 1;
         let i = match self.env.index_of(name) {
             Some(_) if self.branch_hides(name) => self.env.push_repeated_lazy(name, source, lparams),
@@ -328,6 +337,7 @@ impl Meta {
         if let Some(kernel) = &mut self.kernel {
             kernel.published(&self.env, i);
         }
+        i
     }
     /// `c`, the module's checked constant of its name, in place of the installation the module's elaboration had
     /// (a refused declaration's preliminary constant): the modules after it see `c`.
