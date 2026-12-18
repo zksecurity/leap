@@ -6386,9 +6386,14 @@ impl<C: Core> Elab<C> {
     ) -> R<()> {
         // Lean's `compileDecls` compiles nothing unless every name is in the environment (one an elaboration
         // attempt added and then rolled back is not).
-        groups.retain(|group| group.names.iter().all(|&n| self.m.sees_name_in_view(n)));
-        inlines.retain(|&(n, _, _)| self.m.sees_name_in_view(n));
-        impls.retain(|&(n, i)| self.m.sees_name_in_view(n) && self.m.sees_name_in_view(i));
+        // An asynchronous proof adds its lifted definitions on its own
+        // branch. They are in the declaration overlay when Lean compiles
+        // the clique, before commitConst installs them in the module.
+        let visible = |n| self.m.sees_name_in_view(n)
+            || (self.async_proof && self.aux_decls.iter().any(|d| d.name == n));
+        groups.retain(|group| group.names.iter().copied().all(visible));
+        inlines.retain(|&(n, _, _)| visible(n));
+        impls.retain(|&(n, i)| visible(n) && visible(i));
         if !groups.iter().any(|g| g.realized_for.is_some() || g.compiler_options.is_some()) {
             return self.compile_batch(&groups, &inlines, &impls, false);
         }
