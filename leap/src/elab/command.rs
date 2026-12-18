@@ -910,7 +910,7 @@ impl<C: Core> Elab<C> {
         self.branch_only_realized.clear();
         self.realized_by.clear();
         self.realized_consts.clear();
-        self.realizations_enabled.clear();
+        self.realizations_enabled = Default::default();
         self.realization_env_len.clear();
         self.held_realizations.clear();
         self.file_namespaces.clear();
@@ -1269,7 +1269,7 @@ impl<C: Core> Elab<C> {
             for group in &el.groups {
                 for action in &group.realizations {
                     if let super::decl::PreDefRealization::Enable(n) = *action {
-                        self.realizations_enabled.remove(&n);
+                        self.realizations_enabled.positions.remove(&n);
                     }
                 }
             }

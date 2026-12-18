@@ -91,7 +91,7 @@ impl ProofStepDelta {
 pub(super) type ProofStepLog = Arc<Mutex<Vec<Option<Arc<Mutex<ProofStepDelta>>>>>>;
 
 /// Command-thread capture state for O(delta) monotonic step emission.
-type RealizationMemoFp = ([usize; 14], u64);
+type RealizationMemoFp = ([usize; 15], u64);
 
 #[derive(Default)]
 pub(super) struct ProofStepCapture {

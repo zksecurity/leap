@@ -1194,7 +1194,7 @@ fn clear_branch_state(e: &mut Elab<NativeMeta>) {
     e.proof_mod_uses.clear();
     e.realized_by.clear();
     e.realized_consts.clear();
-    e.realizations_enabled.clear();
+    e.realizations_enabled = Default::default();
     e.held_realizations.clear();
     e.realized_for.clear();
     e.realizations_of.clear();

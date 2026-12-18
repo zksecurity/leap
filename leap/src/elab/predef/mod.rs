@@ -204,9 +204,7 @@ impl<C: Core> Elab<C> {
         // `commitConst` publishes the nested declarations, but not the proof's localRealizationCtxMap.
         if !branch.is_empty() {
             for n in branch {
-                self.realizations_enabled.remove(&n);
-                self.realization_env_len.remove(&n);
-                self.realization_snap.remove(&n);
+                self.forget_realization_context(n);
             }
             self.equation_views.restore(views);
             super::lean_meta::retain_declared_realizations::<C>(&self.realizations_enabled);
@@ -269,7 +267,7 @@ impl<C: Core> Elab<C> {
                 }
             }
             for action in &actions {
-                if let Enable(n) = *action && !self.realizations_enabled.contains_key(&n) {
+                if let Enable(n) = *action && !self.realizations_enabled.positions.contains_key(&n) {
                     branch.push(n);
                 }
             }

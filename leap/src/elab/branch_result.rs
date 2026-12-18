@@ -60,7 +60,7 @@ impl BranchRealizationMemo {
             (name(key), realization.consts.iter().copied().map(&mut name).collect(), records)
         }).collect();
         let realized = e.realized_consts.iter().copied().map(&mut name).collect();
-        let enabled = e.realizations_enabled.iter().map(|(&n, &v)| (name(n), v)).collect();
+        let enabled = e.realizations_enabled.positions.iter().map(|(&n, &v)| (name(n), v)).collect();
         let async_realized = e.async_realized.iter().copied().map(&mut name).collect();
         let branch_realized = e.branch_realized.iter().copied().map(&mut name).collect();
         let dropped = e.dropped_realized.iter().copied().map(&mut name).collect();
@@ -90,7 +90,7 @@ impl BranchRealizationMemo {
         })
     }
 
-    pub(super) fn fingerprint(e: &Elab<crate::meta::Meta>) -> ([usize; 14], u64) {
+    pub(super) fn fingerprint(e: &Elab<crate::meta::Meta>) -> ([usize; 15], u64) {
         let mut total_consts = 0usize;
         let mut total_recs = 0usize;
         let mut installed_recs = 0usize;
@@ -111,7 +111,8 @@ impl BranchRealizationMemo {
             total_recs,
             installed_recs,
             e.realized_consts.len(),
-            e.realizations_enabled.len(),
+            e.realizations_enabled.positions.len(),
+            e.realizations_enabled.next,
             e.async_realized.len(),
             e.branch_realized.len(),
             e.dropped_realized.len(),
@@ -139,7 +140,7 @@ impl BranchRealizationMemo {
             });
         }
         e.realized_consts.extend(self.realized.iter().copied().map(at));
-        e.realizations_enabled.extend(self.enabled.iter().map(|&(n, v)| (at(n), v)));
+        for &(n, v) in &self.enabled { e.realizations_enabled.install(at(n), v); }
         e.async_realized.extend(self.async_realized.iter().copied().map(at));
         e.branch_realized.extend(self.branch_realized.iter().copied().map(at));
         e.dropped_realized.extend(self.dropped.iter().copied().map(at));
@@ -758,10 +759,8 @@ impl BranchModuleStep {
         }
         let equation_views = (wm.equation_views.max(1)..end.equation_views)
             .map(|i| views[i-1].equation_delta(&views[i], &mut add_name)).collect();
-        let equation_names = (wm.equation_names..end.equation_names).map(|i| {
-            let (n, v) = enabled[i];
-            (add_name(n), v)
-        }).collect();
+        let equation_names = (wm.equation_names..end.equation_names)
+            .filter_map(|i| enabled[i].map(|(n, v)| (add_name(n), v))).collect();
         let eqn_terms = BranchTerms::capture(&m.st, &eqn_roots);
         let update = BranchModuleWatermarkUpdate {
             adoption_version: modules.adoption_version(),

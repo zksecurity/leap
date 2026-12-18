@@ -392,14 +392,14 @@ impl Scopes {
         self.shared_objects.end_module();
         self.declared.clear();
         self.proof_contexts.clear();
-        self.proof_enabled.clear();
+        self.proof_enabled = Default::default();
     }
     pub(super) fn forget_imported(&mut self) {
         self.end_declaration();
         self.imported.clear();
         self.declared.clear();
         self.proof_contexts.clear();
-        self.proof_enabled.clear();
+        self.proof_enabled = Default::default();
     }
     pub(super) fn collect(&mut self) -> bool {
         let mut collected = false;
@@ -1271,7 +1271,7 @@ lean_rt::prim! {
                 return Ok(1);
             }
             let n = super::super::syntax::native_name_ref(&mut rt.host, name);
-            Ok(declared_context(rt, n).is_some() as u8)
+            Ok(declared_context(rt, super::Env::of(env)?, n).is_some() as u8)
         })
     }
 }
@@ -1321,8 +1321,7 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
         let saved_ctx = rt.host.exts.realizations.context(saved_id);
         let mut body = saved_ctx.body.borrow_mut();
         if let Some(b) = body.as_mut() {
-            let next = b.realizations_enabled.len();
-            b.realizations_enabled.entry(n).or_insert(next);
+            b.realizations_enabled.enable(n);
         }
     }
     let mut context = out.borrow().field(0).copy_ctor();
@@ -1388,7 +1387,7 @@ impl ProofRealization {
         use lean_rt::obj::PublishedObj;
         let e = rt.host.elab_ref();
         let name = crate::expr::syntax_value::SyntaxName::capture(&e.m.st_ref().names, n);
-        let order = e.realizations_enabled[&n];
+        let order = e.realizations_enabled.positions[&n];
         let options = PublishedObj::pure(context.borrow().field(1).to_owned())?;
         // enableRealizationsForConst constructed a fresh, empty map. Give
         // all later readers, including the command thread, the same cell.
@@ -1440,7 +1439,7 @@ impl ProofRealization {
         let id = super::Env::of(frozen.borrow()).map_err(|Trap(message)| message)?.scope();
         let name = self.name.intern(&mut rt.elab().m.st().names);
         let scopes = &mut rt.host.exts.realizations;
-        scopes.proof_enabled.insert(name, self.order);
+        scopes.proof_enabled.install(name, self.order);
         let ctx = scopes.context(id);
         ctx.body.borrow_mut().as_mut().expect("new realization context").realizations_enabled = scopes.proof_enabled.clone();
         let context = Obj::ctor(0, [frozen, self.options.to_obj(), self.memo.to_obj().erase()], 0);
@@ -1451,10 +1450,13 @@ impl ProofRealization {
 
 /// The native side table supplements the explicit Lean map only for
 /// declarations already enabled in the selected realization environment.
-fn declared_context<C: Core>(rt: &Rt<H<C>>, n: Name) -> Option<&State> {
+fn declared_context<'a, C: Core>(rt: &'a Rt<H<C>>, env: super::Env<'_>, n: Name) -> Option<&'a State> {
     let scopes = &rt.host.exts.realizations;
-    if scopes.active() != 0 && !rt.host.elab_ref().realizations_enabled.contains_key(&n) { return None; }
-    scopes.declared.get(&n.0).or_else(|| scopes.proof_contexts.get(&n.0))
+    let context = scopes.declared.get(&n.0).or_else(|| scopes.proof_contexts.get(&n.0))?;
+    if scopes.active() != 0 && !rt.host.elab_ref().realizations_enabled.positions.contains_key(&n) { return None; }
+    // Lean code can select an earlier environment before returning to the
+    // native caller. Only the selected branch sees its local contexts.
+    (!super::hidden(rt, env, n)).then_some(context)
 }
 
 /// `env` with the realization context `enableRealizationsForConst` made for the module's constant `name` when `env`'s
@@ -1467,7 +1469,7 @@ fn with_declared_context<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>
             return Ok(None);
         }
         let n = super::super::syntax::native_name_ref(&mut rt.host, name);
-        Ok(declared_context(rt, n).cloned())
+        Ok(declared_context(rt, super::Env::of(env)?, n).cloned())
     })? else { return Ok(None) };
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [map.to_owned(), name.to_owned(), context.into_obj()])?;

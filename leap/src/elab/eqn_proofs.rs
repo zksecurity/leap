@@ -20,12 +20,12 @@ impl<C: Core> Elab<C> {
     /// the one where it got its context, has the contexts of the constants that got theirs before it.
     pub(super) fn can_realize_for(&self, owner: Name) -> bool {
         if self.is_imported_const(owner) { return true; }
-        let Some(&at) = self.realizations_enabled.get(&owner) else { return false };
+        let Some(&at) = self.realizations_enabled.positions.get(&owner) else { return false };
         if self.realization_barriers.iter().any(|block| block.contains(&owner)) { return false; }
         match self.realizing.last() {
             None => true,
             Some(&running) => running == owner
-                || !self.is_imported_const(running) && self.realizations_enabled.get(&running).is_some_and(|&r| at <= r),
+                || !self.is_imported_const(running) && self.realizations_enabled.positions.get(&running).is_some_and(|&r| at <= r),
         }
     }
 
@@ -53,12 +53,18 @@ impl<C: Core> Elab<C> {
 
     /// Record that `c` has a realization context from now on, after those given before.
     pub(in crate::elab) fn enable_realization_context(&mut self, c: Name) {
-        let next = self.realizations_enabled.len();
-        self.realizations_enabled.entry(c).or_insert(next);
+        self.realizations_enabled.enable(c);
         if self.m.env().index_of(c).is_some() {
             let env_len = self.m.env().len();
             self.realization_env_len.entry(c).or_insert(env_len);
         }
+    }
+
+    /// The realization context belongs to the installation that enabled it.
+    pub(in crate::elab) fn forget_realization_context(&mut self, n: Name) {
+        self.realizations_enabled.positions.remove(&n);
+        self.realization_env_len.remove(&n);
+        self.realization_snap.remove(&n);
     }
 
     /// Whether `n` was declared after the active `realizeConst` owner's realization context was enabled, so it is

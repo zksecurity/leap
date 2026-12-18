@@ -315,7 +315,27 @@ pub type SynthRefs = im::HashMap<u32, Syntax, std::hash::BuildHasherDefault<rust
 
 /// Declaration-time contexts retain exactly the realization order visible
 /// at their declaration. Snapshots share the unchanged part of that map.
-type RealizationOrder = im::HashMap<Name, usize, rustc_hash::FxBuildHasher>;
+#[derive(Clone, Default)]
+struct RealizationOrder {
+    positions: im::HashMap<Name, usize, rustc_hash::FxBuildHasher>,
+    next: usize,
+}
+
+impl RealizationOrder {
+    // A callback can return only some of the declarations it made. The
+    // positions of the others are still in their saved environments.
+    fn enable(&mut self, n: Name) {
+        if let im::hashmap::Entry::Vacant(entry) = self.positions.entry(n) {
+            entry.insert(self.next);
+            self.next += 1;
+        }
+    }
+
+    fn install(&mut self, n: Name, position: usize) {
+        self.positions.insert(n, position);
+        self.next = self.next.max(position + 1);
+    }
+}
 
 /// Lean's async constants in declaration order within each theorem.
 /// Queries for a single nested declaration go straight to its owner.

@@ -872,7 +872,7 @@ pub(in crate::elab) fn environment_checkpoint<C: Core>() -> EnvironmentCheckpoin
 pub(in crate::elab) fn retain_declared_realizations<C: Core>(enabled: &super::RealizationOrder) {
     if !Meta::<C>::loaded() { return; }
     if let Some(mut m) = Meta::<C>::enter_alone() {
-        m.rt.host.exts.retain_declared_realizations(|n| enabled.contains_key(&crate::name::Name(n)));
+        m.rt.host.exts.retain_declared_realizations(|n| enabled.positions.contains_key(&crate::name::Name(n)));
     }
 }
 
@@ -3834,7 +3834,11 @@ fn forget_dropped<C: Core>(rt: &mut Rt<MetaHost<C>>, dropped: Vec<Name>) -> Resu
     rt.elab().m.forget_consts(&dropped)?;
     rt.elab().m.retract_pending_decide(&dropped);
     for n in dropped {
+        rt.host.exts.forget_declared_realization(n);
+        rt.host.realization_snapshots.remove(&n);
         let e = rt.elab();
+        e.forget_realization_context(n);
+        e.equation_views.forget(n);
         e.effects.consts.retain(|c| c.name != n);
         e.aux_decls.extract_from(0, |a| a.name == n).for_each(drop);
         e.module_aux_lemmas.extract_from(0, |a| a.name == n).for_each(drop);

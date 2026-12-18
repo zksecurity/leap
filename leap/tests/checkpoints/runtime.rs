@@ -1070,7 +1070,15 @@ fn proof_pool_discards_realizations_with_their_owners() {
 open Lean Elab Command
 example : Nat := 7
 run_cmd do
-  withoutModifyingEnv <| elabCommand (← `(command| def $(mkIdent `temporary):ident : Nat := 3))
+  let inside ← withoutModifyingEnv do
+    elabCommand (← `(command| def $(mkIdent `temporary):ident : Nat := 3))
+    getEnv
+  unless inside.areRealizationsEnabledForConst `temporary do throwError "lost temporary context"
+  if (← getEnv).areRealizationsEnabledForConst `temporary then throwError "leaked temporary context"
+run_meta do
+  let env ← getEnv
+  for n in [mkPrivateName env `_example, mkPrivateName env `_eval, `temporary] do
+    if env.areRealizationsEnabledForConst n then throwError "leaked {n} on command thread"
 def firstAfter : Nat := 1
 theorem checkFirst : True := by
   run_tac do

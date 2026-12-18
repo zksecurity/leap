@@ -282,6 +282,26 @@ mod tests {
     use crate::modules::Exported;
 
     #[test]
+    fn removing_an_earlier_context_preserves_declaration_order() {
+        let mut e = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        e.equation_views.new_file(&e.m.info.red);
+        let temporary = e.m.st.names.of("temporary");
+        let kept = e.m.st.names.of("kept");
+        e.enable_realizations(temporary);
+        e.enable_realizations(kept);
+        let prefix = e.equation_views.mark();
+        e.forget_realization_context(temporary);
+        e.equation_views.forget(temporary);
+        assert_eq!(e.equation_views.mark(), prefix);
+        e.enable_realizations(temporary);
+        e.realizing.push(kept);
+        assert!(e.can_realize_for(kept));
+        assert!(!e.can_realize_for(temporary));
+        e.realizing.pop();
+        assert!(e.can_realize_for(temporary));
+    }
+
+    #[test]
     fn discarded_environment_returns_an_owned_result_and_restores_constants() {
         let mut e = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Info::default()));
         e.equation_views.new_file(&e.m.info.red);

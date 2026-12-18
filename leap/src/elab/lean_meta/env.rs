@@ -1678,6 +1678,10 @@ impl Exts {
         self.forget_terms();
     }
 
+    pub(super) fn forget_declared_realization(&mut self, name: Name) {
+        self.realizations.declared.remove(&name.0);
+    }
+
     pub(super) fn retain_declared_realizations(&mut self, keep: impl FnMut(u32) -> bool) {
         self.realizations.retain_declared(keep);
         loop {

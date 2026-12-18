@@ -13,7 +13,7 @@ use crate::name::Name;
 #[derive(Clone, Default)]
 pub(in crate::elab) struct EquationViews {
     pub(in crate::elab) views: Vec<crate::info::Reducibility>,
-    pub(in crate::elab) enabled: im::Vector<(Name, usize)>,
+    pub(in crate::elab) enabled: im::Vector<Option<(Name, usize)>>,
     definitions: rustc_hash::FxHashMap<Name, usize>,
 }
 
@@ -39,15 +39,29 @@ impl EquationViews {
 
     pub(in crate::elab) fn restore(&mut self, (views, enabled): (usize, usize)) {
         while self.enabled.len() > enabled {
-            let (n, _) = self.enabled.pop_back().expect("a discarded definition");
-            self.definitions.remove(&n);
+            if let Some((n, _)) = self.enabled.pop_back().expect("a discarded definition") {
+                self.definitions.remove(&n);
+            }
         }
         self.views.truncate(views);
     }
 
     pub(in crate::elab) fn bind(&mut self, name: Name, index: usize) {
-        self.definitions.insert(name, index);
-        self.enabled.push_back((name, index));
+        self.definitions.insert(name, self.enabled.len());
+        self.enabled.push_back(Some((name, index)));
+    }
+
+    // Prefixes saved by later declarations keep their offsets, even if an
+    // earlier binding was temporary.
+    pub(in crate::elab) fn forget(&mut self, name: Name) {
+        if let Some(slot) = self.definitions.remove(&name) {
+            self.enabled.set(slot, None);
+        }
+    }
+
+    fn get(&self, name: Name) -> Option<usize> {
+        let slot = self.definitions.get(&name)?;
+        self.enabled[*slot].map(|(_, view)| view)
     }
 }
 
@@ -57,7 +71,7 @@ impl<C: Core> Elab<C> {
     /// made (a splitter's sparse `casesOn`), still registered when `f` ends, carries over to the outer view. The caches
     /// track the reducibility version.
     fn in_equation_view<T>(&mut self, owner: Name, f: impl FnOnce(&mut Self) -> T) -> T {
-        let view = self.equation_views.definitions.get(&owner).copied().or_else(|| {
+        let view = self.equation_views.get(owner).or_else(|| {
             self.m.module_of(owner).filter(|&m| m != self.module).map(|_| 0)
         }).and_then(|i| self.equation_views.views.get(i));
         if let Some(red) = view.filter(|red| !red.same_view(&self.m.info().red)) {
