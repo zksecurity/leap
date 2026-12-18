@@ -1318,6 +1318,17 @@ fn proof_pool_checked_prefix_includes_private_dependencies() {
     source.push_str(r#"
 theorem earlier : 1 < 3 := by decide +kernel
 theorem later : 2 < 5 := by decide +kernel
+private theorem header : (by
+  first
+  | have _h : 14 < 19 := by decide +kernel
+    fail "rollback"
+  | skip
+  have _h : 2 < 5 := by decide +kernel
+  exact 11 < 19) := by decide +kernel
+theorem paired : 8 < 13 ∧ 4 < 11 := by
+  constructor
+  · decide +kernel
+  · decide +kernel
 theorem arithmetic (n : Nat) : n < n + 2 := by omega
 run_meta pure ()
 theorem joined : 3 < 7 := by decide +kernel

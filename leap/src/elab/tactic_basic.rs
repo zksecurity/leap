@@ -1052,7 +1052,13 @@ impl<C: Core> Elab<C> {
                     }
                     Ok(None) => {}
                 }
-                let verdict = if !a.unsafe_
+                // A proof in the type can refer to an earlier auxiliary, including one from a
+                // theorem header checked on another kernel. Such a lemma is not standalone.
+                let prefix = self.staged_aux_prefix(&[&c], self.aux_decls.len() - 1);
+                let verdict = if !prefix.is_empty() {
+                    let limits = crate::kernel::worker::Limits::from_options(self.m.opts());
+                    self.m.check_staged_declaration_batch(&prefix, &[&c], false, &limits)
+                } else if !a.unsafe_
                     && a.kind == super::decl::AuxKind::Thm
                     && a.kernel_replacement.is_none()
                 {

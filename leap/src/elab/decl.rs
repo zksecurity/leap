@@ -795,10 +795,17 @@ impl<C: Core> Elab<C> {
 
     /// Check a synchronous `addDecl` from term elaboration in the kernel's tentative environment.
     pub(super) fn check_staged_aux(&mut self, cs: &[&crate::env::Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()> {
-        if self.aux_decls.is_empty() {
-            return self.m.check_staged_declaration_batch(&[], cs, mutual, limits);
-        }
-        let by_name: rustc_hash::FxHashMap<_, _> = self.aux_decls.iter().enumerate()
+        let prefix = self.staged_aux_prefix(cs, self.aux_decls.len());
+        self.m.check_staged_declaration_batch(&prefix, cs, mutual, limits)
+    }
+
+    /// The queued declarations a synchronous check depends on, in declaration order.
+    /// A check of a queued lemma sees only the declarations before its own slot.
+    pub(super) fn staged_aux_prefix(
+        &mut self, cs: &[&crate::env::Const], end: usize,
+    ) -> Vec<(crate::env::Const, crate::kernel::worker::CheckLimit)> {
+        if end == 0 { return Vec::new(); }
+        let by_name: rustc_hash::FxHashMap<_, _> = self.aux_decls[..end].iter().enumerate()
             .filter(|(_, d)| !self.m.branch_hides(d.name))
             .map(|(i, d)| (d.name, i)).collect();
         let mut reached = rustc_hash::FxHashSet::default();
@@ -833,7 +840,7 @@ impl<C: Core> Elab<C> {
         let mut reached: Vec<_> = reached.into_iter().collect();
         reached.sort_unstable();
         let native = crate::kernel::worker::Limits::from_options(self.m.opts()).check_limit();
-        let prefix: Vec<_> = reached.into_iter().map(|i| {
+        reached.into_iter().map(|i| {
             let d = &self.aux_decls[i];
             let limit = d.check_limit.unwrap_or(native);
             if let Some(axiom) = &d.kernel_replacement {
@@ -849,8 +856,7 @@ impl<C: Core> Elab<C> {
                 c
             };
             (c, limit)
-        }).collect();
-        self.m.check_staged_declaration_batch(&prefix, cs, mutual, limits)
+        }).collect()
     }
 
     /// Lean's `addAsAxiom` after the kernel refused a declaration: for a single definition or theorem a safe axiom at
