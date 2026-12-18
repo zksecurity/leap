@@ -1283,3 +1283,22 @@ theorem fine (h : True) (n : Nat) : n = n := by rfl
     assert_eq!(log.matches("is not explicitly referenced").count(), 1, "{log}");
     assert!(log.contains("70:14-70:15: warning: Variable name `h`"), "{log}");
 }
+
+/// The checked branch adds a proof dependency before an elaborator
+/// forwards several declarations sharing a compiler specialization.
+#[test]
+fn proof_pool_checked_extensions_keep_forwarded_ir() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\nimport all Lean.ExtraModUses");
+    source.push_str(r#"
+open Lean Elab Command
+theorem poolUses : True := by
+  run_tac Lean.recordExtraModUse `First false
+  trivial
+run_cmd do
+  for i in [0:3] do
+    let name := mkIdent <| Name.mkSimple s!"many{i}"
+    elabCommand (← `(command| @[expose] def $name (x : List Nat) := x.map Nat.succ))
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
