@@ -53,10 +53,15 @@ impl EquationViews {
 
     // Prefixes saved by later declarations keep their offsets, even if an
     // earlier binding was temporary.
-    pub(in crate::elab) fn forget(&mut self, name: Name) {
-        if let Some(slot) = self.definitions.remove(&name) {
-            self.enabled.set(slot, None);
-        }
+    pub(in crate::elab) fn take(&mut self, name: Name) -> Option<(usize, usize)> {
+        let slot = self.definitions.remove(&name)?;
+        let (_, view) = self.enabled.set(slot, None).expect("a bound equation view");
+        Some((slot, view))
+    }
+
+    pub(in crate::elab) fn reinstate(&mut self, name: Name, (slot, view): (usize, usize)) {
+        self.definitions.insert(name, slot);
+        self.enabled.set(slot, Some((name, view)));
     }
 
     fn get(&self, name: Name) -> Option<usize> {

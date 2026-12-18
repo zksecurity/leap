@@ -3819,7 +3819,9 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     // A name whose later installation left: the module's constant is the earlier one the environment has again, and
     // the later one's entry leaves the module's constants.
     for (n, kept) in dropped.superseded {
-        if !rt.elab().m.repoint_const(n, kept)? { continue }
+        let published = rt.elab().m.repoint_const(n, kept)?;
+        env::restore_declaration_context(rt, n, kept);
+        if !published { continue }
         let consts = &mut rt.elab().effects.consts;
         if let Some(last) = consts.iter().rposition(|c| c.name == n) {
             consts.remove(last);
@@ -3838,7 +3840,7 @@ fn forget_dropped<C: Core>(rt: &mut Rt<MetaHost<C>>, dropped: Vec<Name>) -> Resu
         rt.host.realization_snapshots.remove(&n);
         let e = rt.elab();
         e.forget_realization_context(n);
-        e.equation_views.forget(n);
+        e.equation_views.take(n);
         e.effects.consts.retain(|c| c.name != n);
         e.aux_decls.extract_from(0, |a| a.name == n).for_each(drop);
         e.module_aux_lemmas.extract_from(0, |a| a.name == n).for_each(drop);

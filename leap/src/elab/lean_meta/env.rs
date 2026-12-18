@@ -1679,7 +1679,7 @@ impl Exts {
     }
 
     pub(super) fn forget_declared_realization(&mut self, name: Name) {
-        self.realizations.declared.remove(&name.0);
+        self.realizations.declared.live.remove(&name.0);
     }
 
     pub(super) fn retain_declared_realizations(&mut self, keep: impl FnMut(u32) -> bool) {
@@ -3938,9 +3938,14 @@ pub fn supersede_bindings<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) -> R<()> {
         let Some(binding) = rt.host.exts.added_at.get(&n.0).cloned() else { continue };
         rt.host.exts.envs.clear();
         retire_binding(rt, n, &binding, None)?;
+        if let Some(i) = binding.installation {
+            realize::supersede_context(rt, n, i);
+        }
     }
     Ok(())
 }
+
+pub(super) use realize::restore_declaration_context;
 
 /// A branch retrying a staged addDecl replaces the earlier branch's pending publication.
 /// Snapshots still see the earlier constant, and switching back restores its queue position.

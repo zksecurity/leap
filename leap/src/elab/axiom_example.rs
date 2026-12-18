@@ -291,7 +291,7 @@ mod tests {
         e.enable_realizations(kept);
         let prefix = e.equation_views.mark();
         e.forget_realization_context(temporary);
-        e.equation_views.forget(temporary);
+        e.equation_views.take(temporary);
         assert_eq!(e.equation_views.mark(), prefix);
         e.enable_realizations(temporary);
         e.realizing.push(kept);

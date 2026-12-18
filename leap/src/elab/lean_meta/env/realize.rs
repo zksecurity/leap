@@ -18,7 +18,52 @@ pub(super) enum Kept {
     Object(State),
 }
 
-pub(super) type Declared = im::HashMap<u32, State, rustc_hash::FxBuildHasher>;
+#[derive(Clone, Default)]
+pub(super) struct Declared {
+    pub(super) live: im::HashMap<u32, State, rustc_hash::FxBuildHasher>,
+    // Two sibling environments can bind the same name. An installation
+    // displaced by the other remains selectable by the saved environment.
+    earlier: im::HashMap<u32, Earlier, rustc_hash::FxBuildHasher>,
+}
+
+#[derive(Clone)]
+struct Earlier {
+    context: State,
+    order: usize,
+    limit: Option<usize>,
+    caches: Option<(usize, usize)>,
+    equation: Option<(usize, usize)>,
+}
+
+pub(super) fn supersede_context<C: Core>(rt: &mut Rt<H<C>>, n: Name, installation: u32) {
+    let Some(context) = rt.host.exts.realizations.declared.live.remove(&n.0) else { return };
+    let e = rt.elab();
+    let Some(order) = e.realizations_enabled.positions.remove(&n) else { return };
+    let earlier = Earlier {
+        context, order,
+        limit: e.realization_env_len.remove(&n),
+        caches: e.realization_snap.remove(&n),
+        equation: e.equation_views.take(n),
+    };
+    rt.host.exts.realizations.declared.earlier.insert(installation, earlier);
+}
+
+/// Select the context of the installation restored by the constants epoch.
+pub(in crate::elab::lean_meta) fn restore_declaration_context<C: Core>(rt: &mut Rt<H<C>>, n: Name, kept: Option<u32>) {
+    let declared = &mut rt.host.exts.realizations.declared;
+    declared.live.remove(&n.0);
+    let earlier = kept.and_then(|i| declared.earlier.remove(&i));
+    let e = rt.elab();
+    e.forget_realization_context(n);
+    e.equation_views.take(n);
+    if let Some(old) = earlier {
+        e.realizations_enabled.install(n, old.order);
+        if let Some(len) = old.limit { e.realization_env_len.insert(n, len); }
+        if let Some(caches) = old.caches { e.realization_snap.insert(n, caches); }
+        if let Some(slot) = old.equation { e.equation_views.reinstate(n, slot); }
+        rt.host.exts.realizations.declared.live.insert(n.0, old.context);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Scopes {
@@ -385,19 +430,19 @@ impl Scopes {
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn retain_declared(&mut self, mut keep: impl FnMut(u32) -> bool) {
-        self.declared.retain(|&n, _| keep(n));
+        self.declared.live.retain(|&n, _| keep(n));
     }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
         self.shared_objects.end_module();
-        self.declared.clear();
+        self.declared = Default::default();
         self.proof_contexts.clear();
         self.proof_enabled = Default::default();
     }
     pub(super) fn forget_imported(&mut self) {
         self.end_declaration();
         self.imported.clear();
-        self.declared.clear();
+        self.declared = Default::default();
         self.proof_contexts.clear();
         self.proof_enabled = Default::default();
     }
@@ -1332,7 +1377,7 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
         let prefix = crate::elab::branch_result::ModulePrefix::at(rt.host.elab_ref());
         rt.elab().proof_pool.as_mut().expect("module pool").note_realization(n, prefix, shared);
     }
-    rt.host.exts.realizations.declared.insert(n.0, State::from(context.clone()));
+    rt.host.exts.realizations.declared.live.insert(n.0, State::from(context.clone()));
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [after.to_owned(), name.to_owned(), context])?;
     let mut copy = result.borrow().copy_ctor();
@@ -1407,14 +1452,14 @@ impl ProofRealization {
         // new declaration of the same name. Only a context whose owner is still
         // selected may advance the permanent module cursor.
         let Some(owner) = rt.host.elab_ref().m.env().index_of(n) else { return Ok(None); };
-        let Some(decl) = rt.host.exts.realizations.declared.get(&n.0) else { return Ok(None); };
+        let Some(decl) = rt.host.exts.realizations.declared.live.get(&n.0) else { return Ok(None); };
         let decl = decl.ref_handle();
         if !decl.field(2).same(self.memo.to_obj().borrow().erase()) { return Ok(None); }
         let id = super::Env::of(decl.field(0)).map_err(|Trap(message)| message)?.scope();
         let ctx = rt.host.exts.realizations.context(id);
-        let (mut core, mut view, records) = {
+        let (mut core, mut view, records, epoch) = {
             let body = ctx.body();
-            (rt.elab().m.fork_realization(&body.native), body.view.clone(), body.records.clone())
+            (rt.elab().m.fork_realization(&body.native), body.view.clone(), body.records.clone(), body.epoch)
         };
         if core.env().index_of(n) != Some(owner) {
             rt.elab().m.restore_realization(core);
@@ -1422,6 +1467,10 @@ impl ProofRealization {
         }
         std::mem::swap(&mut rt.elab().m, &mut core);
         view.swap(&mut rt.host.exts);
+        // The native revision can include installations from a sibling
+        // Lean environment. Transfer the branch selected when enabling.
+        let hidden = super::hidden_constants(rt, epoch);
+        rt.elab().m.replace_branch_view(hidden);
         let records = super::super::RECORDS.with(|r| r.replace(records));
         let result = f(rt);
         super::super::RECORDS.with(|r| r.replace(records));
@@ -1452,8 +1501,18 @@ impl ProofRealization {
 /// declarations already enabled in the selected realization environment.
 fn declared_context<'a, C: Core>(rt: &'a Rt<H<C>>, env: super::Env<'_>, n: Name) -> Option<&'a State> {
     let scopes = &rt.host.exts.realizations;
-    let context = scopes.declared.get(&n.0).or_else(|| scopes.proof_contexts.get(&n.0))?;
+    if !env.engine() { return None; }
     if scopes.active() != 0 && !rt.host.elab_ref().realizations_enabled.positions.contains_key(&n) { return None; }
+    if !scopes.declared.earlier.is_empty() {
+        let map = super::constants_ref(env.constants());
+        let binding = map.bindings.get(&n.0).or_else(|| rt.host.exts.added_at.get(&n.0));
+        if let Some(i) = binding.and_then(|b| b.seen_by(&rt.host.exts.epochs, env.epoch())?.installation)
+            && let Some(old) = scopes.declared.earlier.get(&i)
+        {
+            return Some(&old.context);
+        }
+    }
+    let context = scopes.declared.live.get(&n.0).or_else(|| scopes.proof_contexts.get(&n.0))?;
     // Lean code can select an earlier environment before returning to the
     // native caller. Only the selected branch sees its local contexts.
     (!super::hidden(rt, env, n)).then_some(context)

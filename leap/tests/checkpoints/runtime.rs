@@ -1106,6 +1106,44 @@ theorem checkThird : True := by trivial
 }
 
 #[test]
+fn proof_pool_selects_the_restored_declaration_context() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command");
+    source.push_str(r#"
+open Lean Elab Command
+meta section
+deriving instance TypeName for String
+end
+run_cmd do
+  let first ← withoutModifyingEnv do
+    elabCommand (← `(command| def $(mkIdent `selected):ident : Nat := 7))
+    getEnv
+  elabCommand (← `(command| def $(mkIdent `selected):ident : Bool := true))
+  setEnv first
+run_cmd do
+  withoutModifyingEnv <| elabCommand (← `(command| def $(mkIdent `sibling):ident : Nat := 9))
+  elabCommand (← `(command| def $(mkIdent `retained):ident : Nat := 8))
+
+meta def inspectBranch (key : String) : MetaM Unit := do
+  if (← getEnv).contains `sibling then throwError "published a temporary declaration"
+  for n in [`selected, `retained] do
+    let view ← Meta.realizeValue n key do
+      let env ← getEnv
+      let some d := env.find? `selected | throwError "lost selected"
+      return s!"{d.type.isConstOf ``Nat} {env.contains `sibling} {env.contains `retained}"
+    let expected := if n == `selected then "true false false" else "true false true"
+    unless view == expected do throwError "wrong environment for {n}: {view}"
+
+theorem checkWorker : True := by
+  run_tac inspectBranch "worker"
+  trivial
+run_meta inspectBranch "command"
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    assert_eq!(rows(&project.0.join("out"))[0]["workerProofs"], 61);
+}
+
+#[test]
 fn proof_pool_keeps_helpers_across_temporary_declarations() {
     let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
     source.push_str(r#"
