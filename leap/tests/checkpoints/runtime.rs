@@ -1462,6 +1462,8 @@ theorem later : True := by
     logInfo m!"axioms {← collectAxioms ``earlier}"
   trivial
 #check earlier
+theorem usesEarlier : True := earlier
+#check usesEarlier
 "#);
     let project = fixture(&[("CompPoly", &source)]);
     let failing = source.replace("earlier : True := by trivial",
@@ -1482,5 +1484,7 @@ theorem later : True := by
         "info: async True sorry",
         "info: axioms []",
         "info: earlier : True",
+        "error: (kernel) unknown constant 'earlier'",
+        "info: usesEarlier : True",
     ], "{log}");
 }

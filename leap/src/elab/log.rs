@@ -54,6 +54,9 @@ impl Message {
 /// the kernel's refusals of the last batch go, and whether the last line is still open. Taking the lines ends both.
 #[derive(Default)]
 pub(super) struct ModuleMessages {
+    /// Completed command snapshots precede the end-of-input log. The
+    /// kernel may still report failures until the module is consumed.
+    pub(super) ordered: Option<Box<super::proof_pool::OrderedMessages>>,
     lines: Vec<String>,
     /// The number of lines when the last batch of declarations went to the kernel: its refusals' messages go there,
     /// after the messages of the command that added them.
@@ -89,7 +92,11 @@ impl ModuleMessages {
     }
 
     fn take(&mut self) -> Vec<String> {
-        std::mem::take(self).lines
+        let log = std::mem::take(self);
+        let Some(ordered) = log.ordered else { return log.lines };
+        let mut lines = ordered.into_lines();
+        lines.extend(log.lines);
+        lines
     }
 
     pub(super) fn mark(&self) -> ModuleMessagesMark {
@@ -549,7 +556,14 @@ impl<C: Core> Elab<C> {
             self.render_message_texts();
             let kernel_messages = std::mem::replace(&mut self.messages, outer);
             logged?;
-            self.module_messages.insert_at_kernel_mark(Self::module_lines(&kernel_messages));
+            let lines = Self::module_lines(&kernel_messages);
+            let ordered = self.module_messages.ordered.as_deref_mut()
+                .or_else(|| self.proof_pool.as_mut().map(|pool| &mut pool.messages));
+            if let Some(slot) = ordered.and_then(|log| log.kernel_messages(name)) {
+                slot.extend(lines);
+            } else {
+                self.module_messages.insert_at_kernel_mark(lines);
+            }
             let Some(i) = consts.iter().position(|c| c.name == name) else { continue };
             self.refusal_fallback(&r, name, consts, i);
         }
@@ -634,6 +648,9 @@ impl<C: Core> Elab<C> {
     pub(super) fn note_added(&mut self, n: crate::name::Name) {
         let reference = self.get_ref().clone();
         self.decl_refs.insert(n, reference);
+        if let Some(pool) = &mut self.proof_pool {
+            pool.note_added(n);
+        }
         if self.suppress_elab_errors {
             self.suppressed_decls.insert(n);
         }

@@ -2923,7 +2923,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             first_error = Some(Status::Failed { stage: "parse", command: Some(k), line: Some(line_num), kind: None, reason: errors.join("\n") });
         }
         if Frontend::is_eoi(&cx.ps, &stx) {
-            match crate::elab::proof_pool::drain_all_and_flush_messages(e, &mut consts) {
+            match crate::elab::proof_pool::finish_commands(e, &mut consts) {
                 Ok(Some(err)) if !matches!(&first_error, Some(Status::Failed { command: Some(k), .. }) if *k <= err.command) => {
                     first_error = Some(Status::Failed { stage: "elaborate", command: Some(err.command), line: Some(err.line), kind: err.kind, reason: err.reason });
                 }
@@ -3137,7 +3137,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let workers0 = (crate::instr::background(), crate::instr::tools());
     let i0 = crate::instr::raw();
     if e.proof_pool.is_some() {
-        match crate::elab::proof_pool::drain_all_and_flush_messages(e, &mut consts) {
+        match crate::elab::proof_pool::finish_commands(e, &mut consts) {
             Ok(Some(err)) if !matches!(&first_error, Some(Status::Failed { command: Some(k), .. }) if *k <= err.command) => {
                 first_error = Some(Status::Failed { stage: "elaborate", command: Some(err.command), line: Some(err.line), kind: err.kind, reason: err.reason });
             }

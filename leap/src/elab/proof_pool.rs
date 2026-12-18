@@ -183,12 +183,40 @@ struct PendingLint {
 struct CommandBucket {
     main_messages: Vec<String>,
     proof_messages: Vec<String>,
+    kernel_messages: Vec<String>,
     lint_messages: Vec<String>,
     lint_index: usize,
     errors: Vec<String>,
     cmd_index: usize,
     cmd_line: usize,
     cmd_kind: Option<String>,
+}
+
+/// Kernel replies can arrive after the producer or after the pool has
+/// closed. Each declaration belongs to its command's snapshot regardless
+/// of the batch that sends it to the kernel.
+#[derive(Default)]
+pub(super) struct OrderedMessages {
+    buckets: Vec<CommandBucket>,
+    owners: FxHashMap<Name, usize>,
+}
+
+impl OrderedMessages {
+    pub(super) fn kernel_messages(&mut self, name: Name) -> Option<&mut Vec<String>> {
+        let id = *self.owners.get(&name)?;
+        Some(&mut self.buckets.get_mut(id)?.kernel_messages)
+    }
+
+    pub(super) fn into_lines(self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for b in self.buckets {
+            lines.extend(b.main_messages);
+            lines.extend(b.proof_messages);
+            lines.extend(b.kernel_messages);
+            lines.extend(b.lint_messages);
+        }
+        lines
+    }
 }
 
 /// Error returned when a deferred async proof or async linter produced diagnostics.
@@ -224,7 +252,7 @@ pub(crate) struct ProofPoolSession {
     command_infos: Vec<Receiver<Result<ProofInfo, String>>>,
     pending_lints: VecDeque<PendingLint>,
     pool: Option<ProofPool>,
-    buckets: Vec<CommandBucket>,
+    pub(super) messages: OrderedMessages,
     deferred_driver_patches: Vec<(Name, Const, Vec<Name>, Vec<Const>, Vec<Const>)>,
     // A query can join earlier proofs inside a tactic or an example. The
     // caller may consume or discard its own compile queue before returning.
@@ -283,7 +311,7 @@ impl ProofPoolSession {
             local_lint: None,
             command_infos: Vec::new(),
             pending_lints: VecDeque::new(),
-            buckets: Vec::new(),
+            messages: OrderedMessages::default(),
             deferred_driver_patches: Vec::new(),
             compile_queue: Vec::new(),
             inline_marks: Vec::new(),
@@ -307,8 +335,8 @@ impl ProofPoolSession {
 
     pub(crate) fn begin_command(&mut self, cmd_index: usize, cmd_line: usize, cmd_kind: Option<String>, async_linter: bool) {
         self.async_linter = async_linter;
-        self.current_cmd_id = self.buckets.len();
-        self.buckets.push(CommandBucket {
+        self.current_cmd_id = self.messages.buckets.len();
+        self.messages.buckets.push(CommandBucket {
             cmd_index,
             cmd_line,
             cmd_kind,
@@ -316,8 +344,12 @@ impl ProofPoolSession {
         });
     }
 
+    pub(super) fn note_added(&mut self, name: Name) {
+        self.messages.owners.insert(name, self.current_cmd_id);
+    }
+
     pub(crate) fn record_sync_command_messages(&mut self, messages: Vec<String>) {
-        if let Some(b) = self.buckets.get_mut(self.current_cmd_id) {
+        if let Some(b) = self.messages.buckets.get_mut(self.current_cmd_id) {
             b.main_messages.extend(messages);
         }
     }
@@ -325,7 +357,7 @@ impl ProofPoolSession {
     /// A synchronous linter can consume a previously dispatched proof.
     /// Its output follows the proof task's messages, as in runLintersAsync.
     pub(crate) fn record_sync_lint_messages(&mut self, messages: Vec<String>) {
-        self.buckets[self.current_cmd_id].lint_messages.extend(messages);
+        self.messages.buckets[self.current_cmd_id].lint_messages.extend(messages);
     }
 
     /// Only the current command's producer has trees for its linter.
@@ -616,7 +648,7 @@ fn schedule_linter(
         Err(_) => return Ok(false),
     };
     let stx = BranchSyntax::capture(top_ref, &e.m.st, &e.file_text);
-    session.buckets[cmd_id].lint_index = e.lean_meta_record_frontend_lint_cmd(top_ref)?;
+    session.messages.buckets[cmd_id].lint_index = e.lean_meta_record_frontend_lint_cmd(top_ref)?;
 
     // Attach the linter before a later command advances the workers.
     let producers = std::mem::take(&mut session.producers);
@@ -1111,7 +1143,7 @@ pub(crate) fn drain_pending_proofs(
                 Ok(res) => {
                     let lint = session.pending_lints.pop_front().expect("checked front");
                     let pkt = res?;
-                    if let Some(b) = session.buckets.get_mut(lint.cmd_id) {
+                    if let Some(b) = session.messages.buckets.get_mut(lint.cmd_id) {
                         e.commit_lint_entries(b.lint_index, pkt.entries)?;
                         b.lint_messages.extend(pkt.messages);
                         b.errors.extend(pkt.errors);
@@ -1153,8 +1185,9 @@ impl<C: crate::core::Core> Elab<C> {
     }
 }
 
-/// Blocking drain of ALL pending proofs AND pending async frontend linters (called before EOI / end_file).
-pub(crate) fn drain_all_and_flush_messages(
+/// Join the proofs and linters before end of input. The ordered log stays
+/// open for kernel diagnostics until the driver consumes the module.
+pub(crate) fn finish_commands(
     e: &mut Elab<NativeMeta>,
     driver_consts: &mut Vec<Const>,
 ) -> Result<Option<DeferredCommandError>, String> {
@@ -1165,7 +1198,7 @@ pub(crate) fn drain_all_and_flush_messages(
     let res = (|| -> Result<Option<DeferredCommandError>, String> {
         while let Some(lint) = session.pending_lints.pop_front() {
             let pkt = lint.receiver.recv().map_err(|_| "linter worker exited unexpectedly".to_string())??;
-            if let Some(b) = session.buckets.get_mut(lint.cmd_id) {
+            if let Some(b) = session.messages.buckets.get_mut(lint.cmd_id) {
                 e.commit_lint_entries(b.lint_index, pkt.entries)?;
                 b.lint_messages.extend(pkt.messages);
                 b.errors.extend(pkt.errors);
@@ -1174,29 +1207,24 @@ pub(crate) fn drain_all_and_flush_messages(
         if let Some(pool) = session.pool.take() {
             pool.finish(e)?;
         }
-        Ok(session.flush_messages(e))
+        Ok(session.finish_messages(e))
     })();
     e.proof_pool = Some(session);
     res
 }
 
 impl ProofPoolSession {
-    fn flush_messages(&mut self, e: &mut Elab<NativeMeta>) -> Option<DeferredCommandError> {
-        let mut first_err: Option<DeferredCommandError> = None;
-        for b in self.buckets.drain(..) {
-            for m in b.main_messages { e.module_messages.push(m); }
-            for m in b.proof_messages { e.module_messages.push(m); }
-            for m in b.lint_messages { e.module_messages.push(m); }
-            if first_err.is_none() && !b.errors.is_empty() {
-                first_err = Some(DeferredCommandError {
-                    command: b.cmd_index,
-                    line: b.cmd_line,
-                    kind: b.cmd_kind,
-                    reason: b.errors.join("\n"),
-                });
-            }
-        }
-        first_err
+    fn finish_messages(&mut self, e: &mut Elab<NativeMeta>) -> Option<DeferredCommandError> {
+        if self.messages.buckets.is_empty() { return None }
+        let messages = std::mem::take(&mut self.messages);
+        let first = messages.buckets.iter().find(|b| !b.errors.is_empty()).map(|b| DeferredCommandError {
+            command: b.cmd_index,
+            line: b.cmd_line,
+            kind: b.cmd_kind.clone(),
+            reason: b.errors.join("\n"),
+        });
+        e.module_messages.ordered = Some(Box::new(messages));
+        first
     }
 }
 
@@ -1211,21 +1239,17 @@ pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
         drop(pool);
         for pending in session.pending_proofs.drain(..) {
             if let Ok(Ok(packet)) = pending.receiver.try_recv() {
-                session.buckets[pending.cmd_id].proof_messages.extend(packet.messages);
+                session.messages.buckets[pending.cmd_id].proof_messages.extend(packet.messages);
                 session.worker_proofs += 1;
             }
         }
         for lint in session.pending_lints.drain(..) {
             if let Ok(Ok(packet)) = lint.receiver.try_recv() {
-                session.buckets[lint.cmd_id].lint_messages.extend(packet.messages);
+                session.messages.buckets[lint.cmd_id].lint_messages.extend(packet.messages);
             }
         }
     }
-    if !session.buckets.is_empty() {
-        let trailing = e.take_module_messages();
-        session.flush_messages(e);
-        for message in trailing { e.module_messages.push(message); }
-    }
+    session.finish_messages(e);
     session.worker_proofs
 }
 
@@ -1239,7 +1263,7 @@ fn commit_one_proof(
     let decl_name = pending.decl_name;
     let cmd_id = pending.cmd_id;
     let reported = !packet.rendered_errors.is_empty();
-    let bucket = &mut session.buckets[cmd_id];
+    let bucket = &mut session.messages.buckets[cmd_id];
     bucket.proof_messages.extend(packet.messages);
     bucket.errors.extend(packet.rendered_errors);
 
@@ -1345,6 +1369,7 @@ fn commit_one_proof(
                     let reference = references.remove(&name).map(|span| Syntax::ident(name).quoted_at(span))
                         .unwrap_or_else(|| pending.reference.clone());
                     e.decl_refs.insert(name, reference);
+                    session.messages.owners.insert(name, cmd_id);
                     if let Some(axiom) = st.replacement {
                         e.keep_refused_kernel_form(*axiom);
                     }
@@ -1504,7 +1529,7 @@ fn commit_one_proof(
         }
         Err(err_msg) => {
             if !reported {
-                session.buckets[cmd_id].errors.push(err_msg);
+                session.messages.buckets[cmd_id].errors.push(err_msg);
             }
             // The signature remains visible. Lean's checkedEnvPromise
             // defaults to the environment before this declaration.
@@ -1659,6 +1684,28 @@ mod tests {
     use crate::env::{Env, Store};
     use crate::info::Info;
     use std::path::Path;
+
+    #[test]
+    fn kernel_replies_follow_their_own_tasks_across_the_end_of_input() {
+        let mut e = Elab::new(NativeMeta::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let mut session = ProofPoolSession::prepare(&mut e, "A", true, Path::new("A.lean"), &" ".repeat(4096), None).unwrap();
+        let a = e.m.st.names.of("a");
+        let b = e.m.st.names.of("b");
+        session.begin_command(0, 1, None, true);
+        session.note_added(a);
+        session.record_sync_command_messages(vec!["header".into()]);
+        session.messages.buckets[0].proof_messages.push("proof".into());
+        session.record_sync_lint_messages(vec!["lint".into()]);
+        session.begin_command(1, 2, None, true);
+        session.note_added(b);
+        session.record_sync_command_messages(vec!["later".into()]);
+        session.messages.kernel_messages(a).unwrap().push("refused a".into());
+        session.finish_messages(&mut e);
+        e.module_messages.push("end of input".into());
+        e.module_messages.ordered.as_mut().unwrap().kernel_messages(b).unwrap().push("refused b".into());
+        assert_eq!(e.take_module_messages(), ["header", "proof", "refused a", "lint", "later", "refused b", "end of input"]);
+        assert!(e.take_module_messages().is_empty());
+    }
 
     #[test]
     fn failed_module_releases_workers_and_keeps_its_messages() {
