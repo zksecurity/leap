@@ -155,6 +155,31 @@ mod tests {
     }
 
     #[test]
+    fn thaw_shares_all_post_image_map_entries() {
+        let mut input = image_backed();
+        let name = input.env.name("decl0");
+        input.base_modules(&[("Base".into(), vec![])]).unwrap();
+        input.base_owner(name, 0).unwrap();
+        for n in 1..=8 {
+            let new = input.env.name(&format!("extra{n}"));
+            input.t.level(Univ::Param(new));
+            input.name_native_module(n, &format!("Module{n}")).unwrap();
+            let ty = input.env.get(name).unwrap().ty;
+            input.env.insert(Decl {
+                name: new, params: vec![], ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None,
+            }).unwrap();
+            input.count += 1;
+            let f = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+            input = thaw(&f, NonZeroUsize::MIN);
+            assert_eq!(input.env.name_map().unshared_entries(&f.name_map), 0);
+            assert_eq!(input.env.name_intern.unshared_entries(&f.name_intern), 0);
+            assert_eq!(input.env.decls().unshared_entries(&f.decls), 0);
+            assert_eq!(input.t.u.map.frozen_map().unwrap().unshared_entries(&f.level_map), 0);
+            assert_eq!(input.unshared_view_entries(&f.views), 0);
+        }
+    }
+
+    #[test]
     fn snapshot_bytes_are_independent_of_map_seals_and_merges() {
         fn history(mapped: bool, seals: &[usize]) -> Vec<u8> {
             let mut input = if mapped {

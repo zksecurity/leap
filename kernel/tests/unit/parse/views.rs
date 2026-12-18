@@ -68,3 +68,18 @@ use crate::expr_ast::Node;
 
 #[path = "views_tests.rs"]
 mod tests;
+
+impl Input {
+    pub(crate) fn unshared_view_entries(&self, frozen: &super::FrozenViews) -> usize {
+        let v = &self.views;
+        let f = &frozen.0;
+        v.modules.unshared_entries(&f.modules)
+            + v.ordinals_by_name.unshared_entries(&f.ordinals_by_name)
+            + v.owners.unshared_entries(&f.owners)
+            + v.native_modules.unshared_entries(&f.native_modules)
+            + v.native_indices.unshared_entries(&f.native_indices)
+            + v.artifacts.unshared_entries(&f.artifacts)
+            + v.copies.unshared_entries(&f.copies)
+            + v.copy_of.unshared_entries(&f.copy_of)
+    }
+}

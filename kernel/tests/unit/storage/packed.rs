@@ -116,3 +116,11 @@ mod tests {
         assert_eq!(rows.encoded_tables().len(), 4 + 8 + 4 + 10 + 4 + 12 + 4 + 44);
     }
 }
+
+impl OwnerMap {
+    pub(crate) fn unshared_entries(&self, frozen: &Self) -> usize {
+        assert_eq!(self.layers.len(), frozen.layers.len());
+        self.local.len() + self.layers.iter().zip(&frozen.layers)
+            .filter(|(a, b)| !Arc::ptr_eq(a, b)).map(|(layer, _)| layer.len()).sum::<usize>()
+    }
+}

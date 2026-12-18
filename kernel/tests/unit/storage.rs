@@ -283,3 +283,12 @@ mod tests {
     }
 
 }
+
+impl<K, V> Map<K, V> {
+    /// Count private entries and entries in layers other than the frozen handles.
+    pub(crate) fn unshared_entries(&self, frozen: &Self) -> usize {
+        assert_eq!(self.layers.len(), frozen.layers.len());
+        self.local.len() + self.removed.len() + self.layers.iter().zip(&frozen.layers)
+            .filter(|(a, b)| !Arc::ptr_eq(a, b)).map(|(layer, _)| layer.len()).sum::<usize>()
+    }
+}
