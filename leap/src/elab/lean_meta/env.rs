@@ -2988,13 +2988,19 @@ fn constant_info<C: Core>(h: &mut H<C>, n: Name) -> Option<State> {
 }
 
 fn constant_info_in<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> Option<State> {
+    constant_info_at::<C, KERNEL>(h, n).map(|(info, _)| info)
+}
+
+/// Keep the installation that supplied the signature. A lookup for a
+/// branch-local declaration must not inspect another binding of the name.
+fn constant_info_at<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> Option<(State, Option<usize>)> {
     let viewing = h.elab_held().m.suspend_branch_view();
     let o = indexed_constant_info::<C, KERNEL>(h, n);
     h.elab_held().m.resume_branch_view(viewing);
     o
 }
 
-fn indexed_constant_info<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> Option<State> {
+fn indexed_constant_info<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> Option<(State, Option<usize>)> {
     // The engine's lookup decides visibility (the hidden target) on every access; the caches only keep objects. An
     // auxiliary declaration's version is its kind and terms.
     let resolve: fn(&C, Name) -> Option<Resolved<'_>> = if KERNEL { C::resolve_kernel } else { C::resolve };
@@ -3003,14 +3009,14 @@ fn indexed_constant_info<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> 
     let aux = match resolve(&h.elab_ref().m, n)? {
         Resolved::Indexed { i, axiom } => {
             if let Some((c, _)) = h.exts.preliminary_consts.get(&i) {
-                return Some(c.clone());
+                return Some((c.clone(), None));
             }
-            return Some(indexed_info(h, i, axiom));
+            return Some((indexed_info(h, i, axiom), (!axiom).then_some(i)));
         }
         Resolved::Aux(c) => {
             let version = ConstVersion::of(c);
             if let Some((_, o)) = h.exts.consts.get(&n.0).filter(|(v, _)| *v == version) {
-                return Some(o.clone());
+                return Some((o.clone(), None));
             }
             (version, c.clone())
         }
@@ -3020,7 +3026,7 @@ fn indexed_constant_info<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> 
     // Auxiliary constants may contain handles of the current declaration; their cache is released before those
     // handles are invalidated.
     h.exts.consts.insert(n.0, (version, o.clone()));
-    Some(o)
+    Some((o, None))
 }
 
 /// The `ConstantInfo` of the `i`-th constant, or of its axiom form, from the cache that every reader of that version and
@@ -4700,12 +4706,18 @@ fn find_form_miss<C: Core>(
     generation: Option<u64>,
 ) -> R<Obj> {
     let n = super::syntax::native_name_ref(&mut rt.host, name);
+    let mut installation = None;
     let value = realize::with_environment(rt, env, |rt| {
         Ok(if kernel_only_binding(rt, consts, n) { None }
             else if let Some(value) = retired_constant(rt, consts, n, public) { value }
             else if hidden(rt, env, n) { None }
             else if public { public_constant(&mut rt.host, n) }
-            else { constant_info(&mut rt.host, n) })
+            else {
+                constant_info_at::<C, false>(&mut rt.host, n).map(|(c, i)| {
+                    installation = i;
+                    c
+                })
+            })
     })?;
     let mut slot = None;
     if let Some(generation) = generation {
@@ -4727,14 +4739,30 @@ fn find_form_miss<C: Core>(
     }
     read_grind_constant(rt, name, value.as_ref().map(State::ref_handle));
     let Some(constant) = value.map(Constant::from) else { return Ok(Obj::scalar(0)) };
-    // An asynchronous theorem whose `commitConst` was never reached: its signature stays, its full information is
-    // `mkFallbackConstInfo`'s. The exported view (an axiom at the signature) and the signature need no full view.
-    if !matches!(form, Form::Val) && !public && commit_abandoned(&rt.host, n) {
-        let fallback = Constant::from(fallback_theorem_info(&mut rt.host, n));
-        return Ok(match form {
-            Form::Info => make_form(rt, fallback, Form::Info),
-            _ => some_obj(abandoned_async_constant_info(rt.tasks.owner_id(), &constant, &fallback)),
-        });
+    if !matches!(form, Form::Val) && let Some(i) = installation {
+        let m = &rt.host.elab_ref().m;
+        if matches!(form, Form::Async)
+            && let Some(proof) = m.env().proof_at(i).filter(|p| p.is_pending()).cloned()
+        {
+            // findAsync? returns the installed signature and kind immediately.
+            // Only reading constInfo needs the result of commitConst.
+            let fallback = fallback_theorem_info(&mut rt.host, n).into_obj();
+            let info = constant.ref_handle().to_owned();
+            let task = lean_rt::tasks::deferred_task(rt, move || {
+                Ok(if proof.wait_for_commit().map_err(Trap)? { info } else { fallback })
+            });
+            return Ok(some_obj(async_with_info(rt.tasks.owner_id(), &constant, task)));
+        }
+        if m.is_commit_abandoned(i) {
+            let fallback = Constant::from(fallback_theorem_info(&mut rt.host, n));
+            return Ok(match form {
+                Form::Info => make_form(rt, fallback, Form::Info),
+                _ => {
+                    let owner = rt.tasks.owner_id();
+                    some_obj(async_with_info(owner, &constant, Obj::completed_task(fallback.into_obj(), owner)))
+                }
+            });
+        }
     }
     let o = make_form(rt, constant, form);
     if let Some(i) = slot {
@@ -5679,7 +5707,7 @@ lean_rt::prim! {
     }
 }
 lean_rt::prim! {
-    /// `findAsync?`: an `AsyncConstantInfo` { name, sig, constInfo; kind } with finished tasks.
+    /// `findAsync?`: only the signature must be ready.
     fn find_async[C: Core](rt: H<C>, env: Obj, name: Obj, skip_realize: u8) -> Obj {
         let checked_env = Env::resolve(rt, env.borrow())?;
         if !checked_env.engine() || has_lean_async(checked_env) {
@@ -5688,23 +5716,19 @@ lean_rt::prim! {
         find_form(rt, checked_env, name.borrow(), Form::Async)
     }
 }
-/// The `AsyncConstantInfo` of `constant`, with finished tasks.
+/// The `AsyncConstantInfo` of a completed declaration.
 fn async_constant_info(owner: usize, constant: &Constant) -> Obj {
-    let c = constant.ref_handle();
-    let cv = constant_val(c);
-    let (sig, ci) = (Obj::completed_task(cv.to_owned(), owner), Obj::completed_task(c.to_owned(), owner));
-    let mut o = Obj::ctor(0, [cv.field(0).to_owned(), sig, ci], 1);
-    o.set_scalar_field::<u8>(3, 0, info_kind(c) as u8);
-    o
+    async_with_info(owner, constant, Obj::completed_task(constant.ref_handle().to_owned(), owner))
 }
 
-/// The `AsyncConstantInfo` of an asynchronous theorem whose `commitConst` was never reached: its committed signature
-/// (`constant`'s), and `fallback` (`mkFallbackConstInfo`) as its full information.
-fn abandoned_async_constant_info(owner: usize, constant: &Constant, fallback: &Constant) -> Obj {
-    let cv = constant_val(constant.ref_handle());
-    let (sig, ci) = (Obj::completed_task(cv.to_owned(), owner), Obj::completed_task(fallback.ref_handle().to_owned(), owner));
-    let mut o = Obj::ctor(0, [cv.field(0).to_owned(), sig, ci], 1);
-    o.set_scalar_field::<u8>(3, 0, info_kind(fallback.ref_handle()) as u8);
+/// The name, kind and signature come from commitSignature. Only the full
+/// constant info task can yield mkFallbackConstInfo.
+fn async_with_info(owner: usize, constant: &Constant, info: Obj) -> Obj {
+    let c = constant.ref_handle();
+    let cv = constant_val(c);
+    let sig = Obj::completed_task(cv.to_owned(), owner);
+    let mut o = Obj::ctor(0, [cv.field(0).to_owned(), sig, info], 1);
+    o.set_scalar_field::<u8>(3, 0, info_kind(c) as u8);
     o
 }
 

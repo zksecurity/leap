@@ -249,6 +249,14 @@ impl ProofValue {
         self.0.result.wait().as_ref().map_err(Clone::clone)
     }
 
+    pub(crate) fn is_pending(&self) -> bool {
+        self.0.result.get().is_none()
+    }
+
+    pub(crate) fn wait_for_commit(&self) -> Result<bool, String> {
+        Ok(matches!(self.publication()?, Publication::Committed { .. }))
+    }
+
     pub(super) fn abandoned(&self) -> bool {
         matches!(self.0.result.wait(), Ok(Publication::Abandoned { .. }))
     }

@@ -776,3 +776,49 @@ fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     drop(base);
     drop(exts);
 }
+
+#[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn pending_theorem_signature_is_available_before_commit_const() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+        type Native = crate::meta::Meta;
+        super::super::set_imports(&["Lean".into()]);
+        let mut layer = super::super::Meta::<Native>::load().expect("meta image");
+        let archive = crate::env::proof::ProofArchive::default();
+        for commit in [false, true] {
+            let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+            let (writer, proof) = archive.reserve().unwrap();
+            let name = elab.m.st.names.of(if commit { "Test.success" } else { "Test.abandoned" });
+            let u = elab.m.st.names.of("u");
+            let ty = elab.m.st.prop();
+            elab.m.add_const(Const {
+                name, lparams: vec![u], ty, unsafe_: false,
+                kind: Kind::Thm { value: crate::env::LazyExpr::local(proof), all: crate::env::Block::Alone },
+            }, Exported::AsIs);
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let env = environment(rt, Name::ANON).unwrap();
+                let query = super::super::syntax::lean_name_owned(&mut rt.host, name);
+                let result = find_form(rt, super::Env::lean(env.ref_handle()), query.borrow().erase(), Form::Async).unwrap();
+                let info = result.borrow().field(0);
+                let sig = info.field(1).task_result().expect("committed signature");
+                assert!(!sig.field(1).is_scalar());
+                let task = info.field(2);
+                assert!(task.task_result().is_none());
+                let m = &rt.elab().m;
+                let result = Const {
+                    name, lparams: if commit { vec![u] } else { vec![] }, ty, unsafe_: false,
+                    kind: Kind::Thm { value: ty.into(), all: crate::env::Block::Alone },
+                };
+                if commit {
+                    writer.publish(&m.st, &m.env, &result).unwrap();
+                } else {
+                    writer.abandon(&m.st, &m.env, &result).unwrap();
+                }
+                let actual = lean_rt::tasks::task_value(rt, task.to_owned()).unwrap();
+                assert_eq!(actual.borrow().tag(), 2);
+                assert_eq!(constant_val(actual.borrow()).field(1).is_scalar(), !commit);
+                assert!(!sig.field(1).is_scalar());
+            });
+        }
+    }).unwrap().join().unwrap();
+}

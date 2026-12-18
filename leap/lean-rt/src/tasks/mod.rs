@@ -130,6 +130,13 @@ struct Scheduler {
     panic: Option<Box<dyn std::any::Any + Send>>,
 }
 
+/// A pure result supplied by another executor. Only the owning runtime
+/// touches the Lean values captured by the resolver.
+struct Deferred {
+    task: Obj,
+    result: Box<dyn FnOnce() -> R<Obj>>,
+}
+
 /// The task manager's state.
 #[derive(Default)]
 pub struct Tasks {
@@ -138,6 +145,7 @@ pub struct Tasks {
     dependents: rustc_hash::FxHashMap<usize, (Obj, Vec<Obj>)>,
     /// Tasks that can start, owned by the scheduler.
     ready: [VecDeque<Obj>; DEDICATED],
+    deferred: VecDeque<Deferred>,
     /// Promise results published by the event loop. Their dependents can run once the callbacks return.
     event_completions: VecDeque<Obj>,
     /// The fibers waiting on each pending task, by its address (with the waited-on task kept alive).
@@ -168,6 +176,7 @@ impl Tasks {
                 self.contexts.remove(&(task.borrow().addr()));
             }
         }
+        self.deferred.clear();
         self.event_completions.clear();
         let s = &mut self.sched;
         for (i, f) in s.fibers.iter_mut().enumerate() {
@@ -405,7 +414,7 @@ pub fn finish<H: Host>(rt: &mut Rt<H>) -> R<()> {
     loop {
         let s = &mut rt.tasks.sched;
         let others = s.fibers.iter().enumerate().any(|(i, f)| i != cur && f.is_some());
-        if !others && rt.tasks.ready.iter().all(VecDeque::is_empty) {
+        if !others && rt.tasks.ready.iter().all(VecDeque::is_empty) && rt.tasks.deferred.is_empty() {
             return Ok(());
         }
         // The running fiber runs again once the others wait or finish.
@@ -557,6 +566,26 @@ fn action(kind: u8, source: Obj, function: Obj, priority: usize) -> Obj {
 /// A pending task stays single-threaded until published across runtimes by `mark_mt` or `mark_persistent`.
 pub(super) fn pending_task<H: Host>(rt: &mut Rt<H>, action: Obj) -> Obj {
     Obj::pending_task(action, rt.tasks.id)
+}
+
+/// Delay joining an independently running producer until its result is
+/// requested. The producer must never depend on this runtime making progress.
+/// As for a pure Lean task, dropping the last reader avoids the join.
+pub fn deferred_task<H: Host>(rt: &mut Rt<H>, result: impl FnOnce() -> R<Obj> + 'static) -> Obj {
+    let task = pending_task(rt, Obj::scalar(0));
+    rt.tasks.deferred.push_back(Deferred { task: task.clone(), result: Box::new(result) });
+    task
+}
+
+fn join_deferred<H: Host>(rt: &mut Rt<H>, source: Deferred) -> R<()> {
+    let Deferred { task, result } = source;
+    match result() {
+        Ok(v) => complete(rt, task.borrow(), v),
+        Err(error) => {
+            fail_task(rt, task.borrow(), error);
+            Ok(())
+        }
+    }
 }
 
 /// Create a completed task in this runtime for an already computed result.
@@ -741,6 +770,12 @@ fn run_ready<H: Host>(rt: &mut Rt<H>) -> R<bool> {
         run_dropped_promises(rt)?;
         process_shared_completions(rt, false)?;
         let Some(task) = rt.tasks.ready.iter_mut().rev().find_map(VecDeque::pop_front) else {
+            // A map, bind or waitAny may be the only remaining reader.
+            while let Some(source) = rt.tasks.deferred.pop_front() {
+                if source.task.borrow().is_sole_reference() { continue; }
+                join_deferred(rt, source)?;
+                return Ok(true);
+            }
             return Ok(false);
         };
         if start_task(rt, task) {
@@ -753,6 +788,11 @@ pub fn task_value<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<Obj> {
     loop {
         if let Some(result) = value(rt, task.borrow())? {
             return Ok(result);
+        }
+        if let Some(i) = rt.tasks.deferred.iter().position(|s| s.task.borrow().same(task.borrow())) {
+            let source = rt.tasks.deferred.remove(i).unwrap();
+            join_deferred(rt, source)?;
+            continue;
         }
         if run_ready(rt)? {
             continue;
@@ -1126,6 +1166,27 @@ mod tests {
         finish(&mut rt).unwrap();
         assert!(native.rt.get().is_null());
         assert_eq!(task.borrow().task_result().unwrap().unbox(), 1);
+    }
+
+    #[test]
+    fn getting_one_external_result_leaves_other_producers_alone() {
+        let mut rt = Rt::new(NoHost);
+        let other = deferred_task(&mut rt, || panic!("unused producer was joined"));
+        let wanted = deferred_task(&mut rt, || Ok(Obj::scalar(37)));
+        assert!(wanted.borrow().task_result().is_none());
+        assert_eq!(task_value(&mut rt, wanted.clone()).unwrap().borrow().unbox(), 37);
+        assert_eq!(task_value(&mut rt, wanted).unwrap().borrow().unbox(), 37);
+        assert!(other.borrow().task_result().is_none());
+        drop(other);
+        finish(&mut rt).unwrap();
+    }
+
+    #[test]
+    fn a_deferred_failure_reaches_its_reader() {
+        let mut rt = Rt::new(NoHost);
+        let t = deferred_task(&mut rt, || Err(Trap("failed producer".into())));
+        let Err(error) = task_value(&mut rt, t) else { panic!("unexpected task value") };
+        assert_eq!(error.0, "failed producer");
     }
 
     #[test]
