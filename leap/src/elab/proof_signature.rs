@@ -95,6 +95,9 @@ type RealizationMemoFp = ([usize; 14], u64);
 
 #[derive(Default)]
 pub(super) struct ProofStepCapture {
+    /// None when the declaration-time environment contains runtime-local
+    /// data. Later proofs need that environment and stay on this runtime.
+    contexts: Option<Vec<(Name, ModulePrefix, lean_meta::ProofRealization)>>,
     shared_names: usize,
     parser: ParserCapture,
     pub(super) module_wm: BranchModuleWatermark,
@@ -105,13 +108,26 @@ pub(super) struct ProofStepCapture {
 
 impl ProofStepCapture {
     pub(super) fn new(shared_names: usize) -> Self {
-        Self { shared_names, ..Self::default() }
+        Self { shared_names, contexts: Some(Vec::new()), ..Self::default() }
+    }
+
+    pub(super) fn portable(&self) -> bool { self.contexts.is_some() }
+
+    pub(super) fn note_realization(
+        &mut self, n: Name, prefix: ModulePrefix, context: Result<lean_meta::ProofRealization, String>,
+    ) {
+        if let Some(contexts) = &mut self.contexts {
+            match context {
+                Ok(shared) => contexts.push((n, prefix, shared)),
+                Err(_) => self.contexts = None,
+            }
+        }
     }
 
     /// Each enable freezes a distinct environment, even inside one
     /// declaration block. Move the permanent cursor to that prefix before
     /// installing the worker's context, sharing only Lean's memo cell.
-    pub(super) fn record_contexts(
+    fn record_contexts(
         &mut self,
         e: &mut Elab<NativeMeta>,
         step_log: &ProofStepLog,
@@ -145,6 +161,14 @@ impl ProofStepCapture {
         step_log: &ProofStepLog,
         capture: impl FnOnce(&mut lean_rt::interp::Rt<lean_meta::MetaHost<NativeMeta>>) -> Result<T, String>,
     ) -> Result<(usize, T), String> {
+        // A definition-only module never serializes a worker environment.
+        // Every consumer, including a linter after an attribute handler,
+        // must publish the enable points before advancing the same cursor.
+        if self.contexts.as_ref().is_none_or(|pending| !pending.is_empty()) {
+            let mut pending = self.contexts.take().ok_or("runtime-local realization context")?;
+            self.record_contexts(e, step_log, pending.drain(..))?;
+            self.contexts = Some(pending);
+        }
         let (module_step, wm_update) = BranchModuleStep::capture_incremental(e, &self.module_wm)?;
         let prev_scope_len = self.scope_len;
         let (value, ext_scope, new_scope_len, ext_states) = lean_meta::with_proof_runtime(e, |rt| {

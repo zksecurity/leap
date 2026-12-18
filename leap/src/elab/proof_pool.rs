@@ -322,9 +322,6 @@ pub(crate) struct ProofPoolSession {
     max_workers: usize,
     step_log: ProofStepLog,
     capture: ProofStepCapture,
-    /// None when the declaration-time environment contains runtime-local
-    /// data. Later proofs need that environment and stay on this runtime.
-    contexts: Option<Vec<(Name, ModulePrefix, lean_meta::ProofRealization)>>,
     enabled_in_command: bool,
     captured_runtime: Option<ProofRuntime>,
     step_log_pruned: usize,
@@ -395,7 +392,6 @@ impl ProofPoolSession {
             max_workers,
             step_log: Arc::new(Mutex::new(Vec::new())),
             capture: ProofStepCapture::new(e.m.st.names.len()),
-            contexts: Some(Vec::new()),
             enabled_in_command: false,
             captured_runtime: None,
             step_log_pruned: 0,
@@ -422,13 +418,8 @@ impl ProofPoolSession {
     }
 
     pub(super) fn note_realization(&mut self, n: Name, prefix: ModulePrefix, context: Result<lean_meta::ProofRealization, String>) {
-        if let Some(contexts) = &mut self.contexts {
-            self.enabled_in_command = true;
-            match context {
-                Ok(shared) => contexts.push((n, prefix, shared)),
-                Err(_) => self.contexts = None,
-            }
-        }
+        self.enabled_in_command = true;
+        self.capture.note_realization(n, prefix, context);
     }
 
     pub(super) fn record_inline_theorem(&mut self) {
@@ -548,7 +539,7 @@ pub(super) fn try_dispatch_eligible_body(
     // custom values that cannot be sent to a different runtime. A single
     // producer owns the immediate linter continuation.
     if !session.activated || !session.async_linter || !session.command_infos.is_empty()
-        || session.contexts.is_none() || session.enabled_in_command
+        || !session.capture.portable() || session.enabled_in_command
         || !e.worker_linter_options() || !e.lean_meta_can_async_lint()
     {
         e.proof_pool = Some(session);
@@ -563,15 +554,6 @@ pub(super) fn try_dispatch_eligible_body(
     }
     let log = e.messages.lean.clone();
     if !BranchInfoTrees::header_portable(e) || lean_meta::BranchMessageLog::capture(e, log.as_ref()).is_err() {
-        e.proof_pool = Some(session);
-        return Ok(None);
-    }
-    // A definition-only module never needs a worker serialization. Once
-    // we have a consumer, publish only the contexts still installed from
-    // earlier commands. This command can still be rolled back.
-    let contexts = session.contexts.as_mut().expect("portable module");
-    if !contexts.is_empty() && session.capture.record_contexts(e, &session.step_log, contexts.drain(..)).is_err() {
-        session.contexts = None;
         e.proof_pool = Some(session);
         return Ok(None);
     }
