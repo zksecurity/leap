@@ -43,6 +43,7 @@ struct RealizationEffects {
 }
 use crate::core::Core as _;
 use crate::env::{Const, Store};
+use crate::kernel::worker::CheckLimit;
 use crate::expr::Expr;
 use crate::meta::{Ex, Meta as NativeMeta, ProofModuleBase, R};
 use crate::modules::Exported;
@@ -122,7 +123,7 @@ struct LintJobPacket {
     stx: BranchSyntax,
     header_info: Option<BranchInfoTrees>,
     header_messages: Option<lean_meta::BranchMessageLog>,
-    proof_infos: Vec<Receiver<Result<Option<ProofInfo>, String>>>,
+    proof_infos: Vec<Receiver<Result<ProofInfo, String>>>,
 }
 
 struct LintResultPacket {
@@ -177,7 +178,7 @@ pub(crate) struct ProofPoolSession {
     /// Owned by this command's linter, even when an attribute has already
     /// demanded its proof and joined the proof result.
     producers: ProofGroup,
-    command_infos: Vec<Receiver<Result<Option<ProofInfo>, String>>>,
+    command_infos: Vec<Receiver<Result<ProofInfo, String>>>,
     pending_lints: VecDeque<PendingLint>,
     pool: Option<ProofPool>,
     buckets: Vec<CommandBucket>,
@@ -381,6 +382,7 @@ pub(super) fn try_dispatch_eligible_body(
     let cmd_id = session.current_cmd_id;
     let (proof_tx, proof_rx) = channel::<Result<ProofCommitPacket, String>>();
     let (info_tx, info_rx) = channel();
+    let check_limit = crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit();
     let (writer, value) = match session.capture.module_wm.proofs.reserve() {
         Ok(pair) => pair,
         Err(err) => {
@@ -399,6 +401,7 @@ pub(super) fn try_dispatch_eligible_body(
                 header_fvar_limit,
                 cmd_info_epoch,
                 worker_epoch,
+                check_limit,
                 writer,
                 proof_tx,
                 info_tx,
@@ -449,7 +452,7 @@ pub(super) fn try_dispatch_eligible_body(
         body: value,
         ty: commit.ty,
         private_proof,
-        check_limit: crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit(),
+        check_limit,
         cmd_id,
         record_revision,
         receiver: proof_rx,
@@ -515,6 +518,17 @@ fn submit_command_linter(
         return Ok(false);
     };
 
+    let result = schedule_linter(e, &mut session, top_ref, header_messages);
+    e.proof_pool = Some(session);
+    result
+}
+
+fn schedule_linter(
+    e: &mut Elab<NativeMeta>,
+    session: &mut ProofPoolSession,
+    top_ref: &Syntax,
+    header_messages: Option<lean_meta::BranchMessageLog>,
+) -> Result<bool, String> {
     let cmd_id = session.current_cmd_id;
 
     // A linter observes the completed command, including the declaration,
@@ -523,19 +537,13 @@ fn submit_command_linter(
     let env_cap = BranchProofSignature::capture_lint_env(e, &mut session.capture, &session.step_log);
     let (target_step, transient, native_scope, options) = match env_cap {
         Ok(v) => v,
-        Err(_) => {
-            e.proof_pool = Some(session);
-            return Ok(false);
-        }
+        Err(_) => return Ok(false),
     };
     // A nonportable command environment keeps its linter on this thread.
     // Only consume the command trees once the worker can take that environment.
     let header_info = match e.lean_meta_capture_command_info() {
         Ok(h) => h,
-        Err(_) => {
-            e.proof_pool = Some(session);
-            return Ok(false);
-        }
+        Err(_) => return Ok(false),
     };
     let stx = BranchSyntax::capture(top_ref, &e.m.st, &e.file_text);
     session.buckets[cmd_id].lint_index = e.lean_meta_record_frontend_lint_cmd(top_ref)?;
@@ -563,7 +571,6 @@ fn submit_command_linter(
         e.with_command_aux_names(|me| me.aux_name_idx += 1);
     }
     session.pending_lints.push_back(PendingLint { cmd_id, receiver });
-    e.proof_pool = Some(session);
     Ok(true)
 }
 
@@ -576,9 +583,10 @@ fn run_pool_job(
     header_fvar_limit: u32,
     cmd_info_epoch: u64,
     worker_epoch: usize,
+    check_limit: CheckLimit,
     writer: crate::env::proof::ProofPublisher,
     proof_tx: Sender<Result<ProofCommitPacket, String>>,
-    info_tx: Sender<Result<Option<ProofInfo>, String>>,
+    info_tx: Sender<Result<ProofInfo, String>>,
 ) {
     lean_meta::sync_worker_local_registry(e);
     if let Err(err) = BranchProofSignature::advance_worker(&sig.step_log, sig.target_step, e, cursor) {
@@ -644,7 +652,7 @@ fn run_pool_job(
         // the environment and auxiliary overlay. Only published effects and
         // adoptions belong here. Auxiliary declarations travel separately,
         // with their position relative to the theorem and kernel limits.
-        let realized_consts = {
+        let (realized_consts, realized) = {
             let mut cs: Vec<Const> = Vec::new();
             let mut by_name: FxHashMap<Name, Exported> = Default::default();
             let modules = e.m.modules.as_ref().expect("proof worker in module");
@@ -663,14 +671,15 @@ fn run_pool_job(
                     cs.push(c.clone());
                 }
             }
-            if cs.is_empty() {
+            let packet = if cs.is_empty() {
                 None
             } else {
                 let refs: Vec<&Const> = cs.iter().collect();
                 let (bytes, ordered) = crate::build::write::Writer::transport_ordered_in(&e.m.st, &e.m.env, &refs);
                 let ordered_exps: Vec<Exported> = ordered.iter().map(|c| by_name[&c.name]).collect();
                 Some((bytes, ordered_exps))
-            }
+            };
+            (packet, cs)
         };
 
         let realization_effects = {
@@ -791,7 +800,12 @@ fn run_pool_job(
                 (proof, Err(reason))
             }
         };
-        if let Err(error) = writer.publish(&e.m.st, &e.m.env, &proof) {
+        let publish = match aux_before {
+            Ok(before) => publish_checked_branch(writer, &mut e.m.st, &e.m.env, &proof, check_limit,
+                &realized, &e.aux_decls[header_len..], before),
+            Err(_) => writer.publish(&e.m.st, &e.m.env, &proof),
+        };
+        if let Err(error) = publish {
             let _ = proof_tx.send(Err(error));
             return Ok(());
         }
@@ -836,7 +850,7 @@ fn run_pool_job(
         let _ = info_tx.send(info.and_then(|trees| {
             let messages = lean_meta::BranchMessageLog::capture(e, proof_log.as_ref())
                 .map_err(|err| format!("proof messages: {err}"))?;
-            Ok(Some(ProofInfo { epoch: worker_epoch, trees, declarations, messages }))
+            Ok(ProofInfo { epoch: worker_epoch, trees, declarations, messages })
         }));
 
         e.info.enabled = false;
@@ -871,15 +885,14 @@ fn run_lint_job(
         }
         let mut proofs = ProofInfoAssignments::default();
         for info in packet.proof_infos {
-            if let Some(pf) = info.try_recv().map_err(|err| Ex::error(format!("missing proof worker info: {err}")))?.map_err(Ex::error)? {
-                pf.declarations.install_for_lint(e);
-                if let Some(log) = pf.messages {
-                    log.replay(e).map_err(Ex::error)?;
-                }
-                if let Some(trees) = pf.trees {
-                    let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default()).map_err(Ex::error)?;
-                    proofs.insert(pf.epoch, body).map_err(Ex::error)?;
-                }
+            let pf = info.try_recv().map_err(|err| Ex::error(format!("missing proof worker info: {err}")))?.map_err(Ex::error)?;
+            pf.declarations.install_for_lint(e);
+            if let Some(log) = pf.messages {
+                log.replay(e).map_err(Ex::error)?;
+            }
+            if let Some(trees) = pf.trees {
+                let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default()).map_err(Ex::error)?;
+                proofs.insert(pf.epoch, body).map_err(Ex::error)?;
             }
         }
         let trees = match &packet.header_info {
@@ -948,11 +961,10 @@ pub(crate) fn drain_pending_proofs(
     e: &mut Elab<NativeMeta>,
     mut driver_consts: Option<&mut Vec<Const>>,
     keep_at_most: usize,
-) -> Result<Vec<String>, String> {
+) -> Result<(), String> {
     let Some(mut session) = e.proof_pool.take() else {
-        return Ok(Vec::new());
+        return Ok(());
     };
-    let mut errors = Vec::new();
     let res = (|| -> Result<(), String> {
         if let Some(cs) = driver_consts.as_deref_mut() {
             for (decl_name, updated_thm, pulled_names, before_consts, after_consts) in session.deferred_driver_patches.drain(..) {
@@ -973,7 +985,6 @@ pub(crate) fn drain_pending_proofs(
                 packet,
                 driver_consts.as_deref_mut(),
                 &mut session,
-                &mut errors,
             )?;
         }
         // A synchronous linter takes completed trees at the file boundary.
@@ -982,14 +993,13 @@ pub(crate) fn drain_pending_proofs(
             session.producers = ProofGroup::default();
             let mut proofs = ProofInfoAssignments::default();
             for info in session.command_infos.drain(..) {
-                if let Some(pf) = info.recv().map_err(|_| "proof worker info exited".to_string())?? {
-                    if let Some(log) = pf.messages {
-                        log.replay(e)?;
-                    }
-                    if let Some(trees) = pf.trees {
-                        let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default())?;
-                        proofs.insert(pf.epoch, body)?;
-                    }
+                let pf = info.recv().map_err(|_| "proof worker info exited".to_string())??;
+                if let Some(log) = pf.messages {
+                    log.replay(e)?;
+                }
+                if let Some(trees) = pf.trees {
+                    let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default())?;
+                    proofs.insert(pf.epoch, body)?;
                 }
             }
             proofs.fill(&mut e.info.trees);
@@ -1022,7 +1032,7 @@ pub(crate) fn drain_pending_proofs(
     if driver_consts.is_some() {
         e.compile_committed_proofs().map_err(|ex| e.failure_text(ex))?;
     }
-    Ok(errors)
+    Ok(())
 }
 
 impl<C: crate::core::Core> Elab<C> {
@@ -1052,7 +1062,7 @@ pub(crate) fn drain_all_and_flush_messages(
     e: &mut Elab<NativeMeta>,
     driver_consts: &mut Vec<Const>,
 ) -> Result<Option<DeferredCommandError>, String> {
-    let _ = drain_pending_proofs(e, Some(driver_consts), 0)?;
+    drain_pending_proofs(e, Some(driver_consts), 0)?;
     let Some(mut session) = e.proof_pool.take() else {
         return Ok(None);
     };
@@ -1068,8 +1078,16 @@ pub(crate) fn drain_all_and_flush_messages(
         if let Some(pool) = session.pool.take() {
             pool.finish(e)?;
         }
+        Ok(session.flush_messages(e))
+    })();
+    e.proof_pool = Some(session);
+    res
+}
+
+impl ProofPoolSession {
+    fn flush_messages(&mut self, e: &mut Elab<NativeMeta>) -> Option<DeferredCommandError> {
         let mut first_err: Option<DeferredCommandError> = None;
-        for b in session.buckets.drain(..) {
+        for b in self.buckets.drain(..) {
             for m in b.main_messages { e.module_messages.push(m); }
             for m in b.proof_messages { e.module_messages.push(m); }
             for m in b.lint_messages { e.module_messages.push(m); }
@@ -1082,10 +1100,36 @@ pub(crate) fn drain_all_and_flush_messages(
                 });
             }
         }
-        Ok(first_err)
-    })();
-    e.proof_pool = Some(session);
-    res
+        first_err
+    }
+}
+
+/// End the module before the lane reuses the elaborator. On early failure
+/// keep diagnostics from completed jobs, but publish none of their effects.
+pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
+    let Some(mut session) = e.proof_pool.take() else { return 0 };
+    e.pending_proof_names.clear();
+    e.m.info.proof_simp = None;
+    if let Some(pool) = session.pool.take() {
+        drop(pool);
+        for pending in session.pending_proofs.drain(..) {
+            if let Ok(Ok(packet)) = pending.receiver.try_recv() {
+                session.buckets[pending.cmd_id].proof_messages.extend(packet.messages);
+                session.worker_proofs += 1;
+            }
+        }
+        for lint in session.pending_lints.drain(..) {
+            if let Ok(Ok(packet)) = lint.receiver.try_recv() {
+                session.buckets[lint.cmd_id].lint_messages.extend(packet.messages);
+            }
+        }
+    }
+    if !session.buckets.is_empty() {
+        let trailing = e.take_module_messages();
+        session.flush_messages(e);
+        for message in trailing { e.module_messages.push(message); }
+    }
+    session.worker_proofs
 }
 
 fn commit_one_proof(
@@ -1094,29 +1138,27 @@ fn commit_one_proof(
     packet: ProofCommitPacket,
     mut driver_consts: Option<&mut Vec<Const>>,
     session: &mut ProofPoolSession,
-    errors: &mut Vec<String>,
 ) -> Result<(), String> {
     let decl_name = pending.decl_name;
     let cmd_id = pending.cmd_id;
-    if let Some(b) = session.buckets.get_mut(cmd_id) {
-        b.proof_messages.extend(packet.messages);
-        b.errors.extend(packet.rendered_errors.iter().cloned());
-    } else {
-        for msg in packet.messages {
-            e.module_messages.push(msg);
-        }
-    }
     let reported = !packet.rendered_errors.is_empty();
-    errors.extend(packet.rendered_errors);
+    let bucket = &mut session.buckets[cmd_id];
+    bucket.proof_messages.extend(packet.messages);
+    bucket.errors.extend(packet.rendered_errors);
 
     match packet.aux_before {
         Ok(worker_aux_before) => {
-            let real_value = pending.body.decode(&e.m.st)?;
+            // The producer has published the body. Keep its file handle
+            // through kernel submission and artifact construction.
+            let Some(updated_thm) = e.m.env_get(decl_name).cloned() else {
+                return Err("pending theorem has no local declaration".into());
+            };
+            if !matches!(&updated_thm.kind, crate::env::Kind::Thm { value, .. }
+                if value.local_proof().is_some_and(|p| p.same_producer(&pending.body))) {
+                return Err("a different declaration replaced a pending theorem".into());
+            }
             let default_limit = pending.check_limit;
 
-            // Collect ALL before-theorem dependencies (realized constants + aux_decls[..worker_aux_before])
-            // and sort them topologically via `Writer::transport_ordered` so dependencies such as
-            // `_sparseCasesOn_1.else_eq` always precede realized eq lemmas like `match_1.eq_2`!
             struct StagedConst {
                 c: Const,
                 export: Exported,
@@ -1183,44 +1225,8 @@ fn commit_one_proof(
                 }
             }
 
-            // True topological sort of before-theorem constants by `Expr` `E::Const` references
-            // (`Writer::transport_ordered` preserves input order for non-inductive constants).
-            let before_sorted_names: Vec<Name> = if before_order_input.len() <= 1 {
-                before_order_input
-            } else {
-                let mut sorted = Vec::with_capacity(before_order_input.len());
-                let mut visiting: FxHashSet<Name> = Default::default();
-                let mut visited: FxHashSet<Name> = Default::default();
-                fn visit_before(
-                    name: Name,
-                    st: &Store,
-                    env: &crate::env::Env,
-                    map: &FxHashMap<Name, StagedConst>,
-                    visiting: &mut FxHashSet<Name>,
-                    visited: &mut FxHashSet<Name>,
-                    sorted: &mut Vec<Name>,
-                ) {
-                    if visited.contains(&name) || !visiting.insert(name) {
-                        return;
-                    }
-                    if let Some(staged) = map.get(&name) {
-                        let mut deps = Vec::new();
-                        collect_const_deps(st, env, &staged.c, &mut deps);
-                        for dep in deps {
-                            if map.contains_key(&dep) {
-                                visit_before(dep, st, env, map, visiting, visited, sorted);
-                            }
-                        }
-                    }
-                    visiting.remove(&name);
-                    visited.insert(name);
-                    sorted.push(name);
-                }
-                for cname in before_order_input {
-                    visit_before(cname, &e.m.st, &e.m.env, &before_map, &mut visiting, &mut visited, &mut sorted);
-                }
-                sorted
-            };
+            let before_sorted_names = dependency_order(&e.m.st, &e.m.env, before_order_input,
+                |n| before_map.get(&n).map(|d| &d.c));
 
             // File output includes adopted realizations. Only declarations
             // queued by the installation belong in this kernel transaction.
@@ -1331,10 +1337,6 @@ fn commit_one_proof(
                 }
             }
 
-            // Patch `decl_name`'s theorem value in `e.m.env`, `consts`, and `e.m.kernel_pending`.
-            e.m.env.set_thm_value(decl_name, real_value)?;
-            let updated_thm = e.m.env_get(decl_name).cloned().expect("patched theorem const");
-
             // If a later main-thread command already realized a constant that this proof or its
             // staged realizations reference (e.g. `_sparseCasesOn_1.else_eq`), that constant now sits
             // in `kernel_pending` and `consts` AFTER `decl_name`. Pull it (and its transitive deps
@@ -1399,10 +1401,7 @@ fn commit_one_proof(
         }
         Err(err_msg) => {
             if !reported {
-                errors.push(err_msg.clone());
-                if let Some(b) = session.buckets.get_mut(cmd_id) {
-                    b.errors.push(err_msg);
-                }
+                session.buckets[cmd_id].errors.push(err_msg);
             }
             {
                 let sorry = e.mk_sorry(pending.ty, false).map_err(|ex| e.failure_text(ex))?;
@@ -1423,9 +1422,72 @@ fn commit_one_proof(
     Ok(())
 }
 
+/// A kernel query inside a later proof can run before the command thread
+/// installs this branch. Publish the entire checked input with the proof.
+/// Keep a refused declaration's kernel form out of the elaborated view.
+#[allow(clippy::too_many_arguments)]
+fn publish_checked_branch(
+    writer: crate::env::proof::ProofPublisher, st: &mut Store, env: &crate::env::Env, proof: &Const,
+    limit: CheckLimit, realized: &[Const], aux: &[super::decl::AuxDecl], before: usize,
+) -> Result<(), String> {
+    if realized.is_empty() && aux.is_empty() {
+        return writer.publish(st, env, proof);
+    }
+    let helpers: Vec<_> = aux.iter().map(|d| {
+        let c = if let Some(replacement) = &d.kernel_replacement {
+            (**replacement).clone()
+        } else {
+            let ty = crate::env::strip_unexported_mdata(st, d.ty);
+            let value = crate::env::strip_unexported_mdata(st, d.value);
+            Const { name: d.name, lparams: d.lparams.clone(), ty, kind: d.const_kind(value), unsafe_: d.unsafe_ }
+        };
+        (c, d.check_limit.unwrap_or(limit))
+    }).collect();
+    let mut by_name = FxHashMap::default();
+    let mut input = Vec::new();
+    for (c, budget) in realized.iter().map(|c| (c, limit)).chain(helpers[..before].iter().map(|(c, l)| (c, *l))) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = by_name.entry(c.name) {
+            input.push(c.name);
+            slot.insert((c, budget));
+        }
+    }
+    let names = dependency_order(st, env, input, |n| by_name.get(&n).map(|&(c, _)| c));
+    let mut children: Vec<_> = names.into_iter().map(|n| by_name[&n]).collect();
+    let boundary = children.len();
+    children.extend(helpers[before..].iter().map(|(c, l)| (c, *l)));
+    writer.publish_branch(st, env, proof, &children, boundary)
+}
+
+/// Realized lemmas and auxiliaries are collected separately. Traverse
+/// dependencies in the same order for the file and every worker kernel.
+fn dependency_order<'a>(
+    st: &Store, env: &crate::env::Env, input: Vec<Name>, get: impl Fn(Name) -> Option<&'a Const>,
+) -> Vec<Name> {
+    if input.len() <= 1 { return input; }
+    let mut seen = FxHashSet::default();
+    let mut order = Vec::with_capacity(input.len());
+    let mut stack = Vec::new();
+    let mut deps = Vec::new();
+    for name in input {
+        stack.push((name, false));
+        while let Some((n, done)) = stack.pop() {
+            if done {
+                order.push(n);
+            } else if let Some(c) = get(n) && seen.insert(n) {
+                stack.push((n, true));
+                collect_const_deps(st, env, c, &mut deps);
+                stack.extend(deps.drain(..).rev().map(|d| (d, false)));
+            }
+        }
+    }
+    order
+}
+
 fn collect_const_deps(st: &Store, env: &crate::env::Env, c: &Const, out: &mut Vec<Name>) {
     let mut stack = vec![c.ty];
-    if let Some(val) = env.value(st, c) {
+    if let crate::env::Kind::Thm { value, .. } = &c.kind && let Some(proof) = value.unread_local() {
+        out.extend(proof.used_constants(st).expect("local theorem dependencies"));
+    } else if let Some(val) = env.value(st, c) {
         stack.push(val);
     }
     let mut seen: FxHashSet<Expr> = Default::default();
@@ -1496,4 +1558,40 @@ fn patch_consts_vec(
         consts.extend(rest);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::{Env, Store};
+    use crate::info::Info;
+    use std::path::Path;
+
+    #[test]
+    fn failed_module_releases_workers_and_keeps_its_messages() {
+        let mut e = Elab::new(NativeMeta::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        let mut session = ProofPoolSession::prepare(&mut e, "A", true, Path::new("A.lean"), &" ".repeat(4096), None).unwrap();
+        session.begin_command(0, 1, None);
+        session.record_sync_command_messages(vec!["header".into()]);
+        let mut pool = ProofPool::new(1);
+        pool.spawn_worker(|| {
+            Ok((Elab::new(NativeMeta::new(Store::empty(), Env::new(Vec::new()), Info::default())), ()))
+        }).unwrap();
+        let receiver = pool.submit_lint(ProofGroup::default(), |_, _| {
+            Ok(LintResultPacket { entries: Vec::new(), errors: Vec::new(), messages: vec!["lint".into()] })
+        }).unwrap();
+        session.pending_lints.push_back(PendingLint { cmd_id: 0, receiver });
+        session.pool = Some(pool);
+        e.proof_pool = Some(Box::new(session));
+        e.pending_proof_names.insert(Name::ANON);
+        e.module_messages.push("next command".into());
+
+        close_module(&mut e);
+        assert!(e.pending_proof_names.is_empty());
+        assert!(e.m.info.proof_simp.is_none());
+        assert_eq!(e.take_module_messages(), ["header", "lint", "next command"]);
+        assert!(ProofPoolSession::prepare(&mut e, "B", true, Path::new("B.lean"), "", None).is_none());
+        assert!(e.proof_pool.is_none());
+        assert!(e.take_module_messages().is_empty());
+    }
 }

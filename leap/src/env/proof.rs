@@ -1,8 +1,10 @@
-//! A module's local theorem bodies. The header carries a read handle. Its
-//! producer publishes a closed term once, using the same store-independent
-//! representation as a module artifact. A signature lookup does no I/O.
+//! A module's immutable declarations. Workers index each command's names,
+//! sharing its file-backed records until a lookup needs a particular type
+//! or definition. A theorem's body has its own producer and read handle.
 #![forbid(unsafe_code)]
 use super::{Const, Env, Expr, Name, Store};
+use crate::kernel::worker::CheckLimit;
+use crate::modules::Exported;
 use crate::build::const_section::{self, ConstSection, SharedStoreSink};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -23,11 +25,13 @@ impl Storage {
         Ok(Self { file, end: AtomicU64::new(0) })
     }
 
-    fn write(&self, bytes: &[u8]) -> Result<Range, String> {
+    fn write(&self, bytes: &[u8], alignment: u64) -> Result<Range, String> {
         let len = bytes.len();
-        let offset = self.end.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(len as u64))
-            .map_err(|_| "the proof file is full")?;
-        self.file.write_all_at(bytes, offset).map_err(|e| format!("writing theorem body: {e}"))?;
+        let end = self.end.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            n.checked_next_multiple_of(alignment)?.checked_add(len as u64)
+        }).map_err(|_| "the proof file is full")?;
+        let offset = end.next_multiple_of(alignment);
+        self.file.write_all_at(bytes, offset).map_err(|e| format!("writing a proof archive record: {e}"))?;
         Ok(Range { offset, len })
     }
 }
@@ -41,18 +45,90 @@ pub(crate) struct ProofArchive {
 }
 
 impl ProofArchive {
+    fn storage(&self) -> Result<Arc<Storage>, String> {
+        self.storage.get_or_init(|| Storage::open().map(Arc::new)
+            .map_err(|e| format!("opening the proof file: {e}"))).clone()
+    }
+
     pub(crate) fn reserve(&self) -> Result<(ProofPublisher, ProofValue), String> {
-        let storage = self.storage.get_or_init(|| Storage::open().map(Arc::new)
-            .map_err(|e| format!("opening the proof file: {e}"))).clone()?;
+        let storage = self.storage()?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let slot = Arc::new(Slot { storage, id, result: OnceLock::new() });
         Ok((ProofPublisher(Arc::clone(&slot)), ProofValue(slot)))
     }
 
-    pub(crate) fn ready(&self, st: &Store, env: &Env, c: &Const) -> Result<ProofValue, String> {
-        let (writer, value) = self.reserve()?;
-        writer.publish(st, env, c)?;
-        Ok(value)
+    pub(crate) fn capture_declarations(&self, st: &Store, env: &Env, cs: &[&Const])
+        -> Result<Option<PublishedDeclarations>, String>
+    {
+        if cs.is_empty() { return Ok(None); }
+        let mut proofs = Vec::with_capacity(cs.len());
+        for &c in cs {
+            let proof = match &c.kind {
+                super::Kind::Thm { value, .. } => Some(match value.local_proof() {
+                    Some(value) => value.clone(),
+                    None => {
+                        // An inline proof can precede pool activation.
+                        let (writer, value) = self.reserve()?;
+                        writer.publish(st, env, c)?;
+                        value
+                    }
+                }),
+                _ => None,
+            };
+            proofs.push(proof);
+        }
+        let bytes = const_section::write_headers(st, cs);
+        let layout = const_section::ConstSectionLayout::parse(&bytes)?;
+        let storage = self.storage()?;
+        // A mapping starts on its own page, even if an earlier writer is
+        // still filling a range. No byte it covers can ever change.
+        let Range { offset, len } = storage.write(&bytes, crate::artifact::PAGE as u64)?;
+        let (mmap, prefix) = crate::artifact::map_immutable_range(&storage.file, offset as usize, len)
+            .map_err(|e| format!("mapping a command's declarations: {e}"))?;
+        let bytes = super::MappedSlice::Mmap { mmap, prefix, len };
+        Ok(Some(PublishedDeclarations(Arc::new(HeaderBlock { bytes, layout, proofs: proofs.into() }))))
+    }
+}
+
+struct HeaderBlock {
+    bytes: super::MappedSlice,
+    layout: const_section::ConstSectionLayout,
+    proofs: Box<[Option<ProofValue>]>,
+}
+
+impl HeaderBlock {
+    fn section(&self) -> ConstSection<'_> {
+        ConstSection::from_layout(self.bytes.data(), self.layout)
+    }
+}
+
+/// A step's readers share the block even after the step log is pruned.
+/// Only declared names and their arities are needed to extend the index.
+pub(crate) struct PublishedDeclarations(Arc<HeaderBlock>);
+
+impl PublishedDeclarations {
+    pub(crate) fn install(&self, m: &mut crate::meta::Meta, exports: &[(Exported, CheckLimit)]) {
+        let section = self.0.section();
+        assert_eq!(section.const_count(), exports.len());
+        let mut memo = Default::default();
+        for (row, &(export, limit)) in exports.iter().enumerate() {
+            let (id, lparams) = section.const_name_and_lparams(row);
+            let name = section.decode_name(id, &mut SharedStoreSink { st: &m.st }, &mut memo);
+            let header = Header { block: Arc::clone(&self.0), row };
+            m.add_proof_header(name, lparams, header, export, limit);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Header {
+    block: Arc<HeaderBlock>,
+    row: usize,
+}
+
+impl Header {
+    pub(crate) fn decode(&self, st: &Store) -> Const {
+        self.block.section().decode_header(self.row, self.block.proofs[self.row].as_ref(), st)
     }
 }
 
@@ -66,7 +142,29 @@ struct Range {
 struct Slot {
     storage: Arc<Storage>,
     id: u32,
-    result: OnceLock<Result<Range, String>>,
+    result: OnceLock<Result<Publication, String>>,
+}
+
+#[derive(Debug)]
+struct Publication {
+    body: Range,
+    children: Option<Children>,
+}
+
+/// A checked prefix includes declarations produced inside a proof. Their
+/// indices are relative to the producing task, independent of the order
+/// in which the parent installs those declarations.
+#[derive(Debug)]
+struct Children {
+    range: Range,
+    before: usize,
+    limits: Box<[CheckLimit]>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CheckedChildren {
+    pub(crate) declarations: Box<[Const]>,
+    pub(crate) before: usize,
 }
 
 /// The job owns the only publisher, even while queued. An exit at any
@@ -75,10 +173,25 @@ pub(crate) struct ProofPublisher(Arc<Slot>);
 
 impl ProofPublisher {
     pub(crate) fn publish(self, st: &Store, env: &Env, c: &Const) -> Result<(), String> {
-        let bytes = const_section::write(st, &[c], env);
-        let range = self.0.storage.write(&bytes);
-        let status = range.clone().map(|_| ());
-        self.0.result.set(range).expect("a single theorem producer");
+        self.publish_branch(st, env, c, &[], 0)
+    }
+
+    pub(crate) fn publish_branch(
+        self, st: &Store, env: &Env, c: &Const, children: &[(&Const, CheckLimit)], before: usize,
+    ) -> Result<(), String> {
+        let publication = (|| {
+            let children = if children.is_empty() {
+                None
+            } else {
+                let (cs, limits): (Vec<_>, Vec<_>) = children.iter().copied().unzip();
+                let range = self.0.storage.write(&const_section::write(st, &cs, env), 1)?;
+                Some(Children { range, before, limits: limits.into() })
+            };
+            let body = self.0.storage.write(&const_section::write(st, &[c], env), 1)?;
+            Ok(Publication { body, children })
+        })();
+        let status = publication.as_ref().map(|_| ()).map_err(Clone::clone);
+        self.0.result.set(publication).expect("a single theorem producer");
         status
     }
 }
@@ -99,14 +212,45 @@ pub(crate) struct ProofValue(Arc<Slot>);
 impl ProofValue {
     pub(crate) fn id(&self) -> u32 { self.0.id }
 
-    fn read<T>(&self, f: impl FnOnce(ConstSection<'_>, u32) -> T) -> Result<T, String> {
-        let range = self.0.result.wait().as_ref().map_err(Clone::clone)?;
+    fn bytes(&self, range: Range) -> Result<Vec<u8>, String> {
         let mut bytes = vec![0; range.len];
         self.0.storage.file.read_exact_at(&mut bytes, range.offset)
-            .map_err(|e| format!("reading theorem body: {e}"))?;
+            .map_err(|e| format!("reading a proof archive record: {e}"))?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn checked_children(&self, st: &Store, mut record: impl FnMut(Name, CheckLimit))
+        -> Result<Option<CheckedChildren>, String>
+    {
+        let publication = self.0.result.wait().as_ref().map_err(Clone::clone)?;
+        let Some(children) = &publication.children else { return Ok(None) };
+        let bytes = self.bytes(children.range)?;
+        let section = ConstSection::parse(&bytes)?;
+        let mut memo = Default::default();
+        let declarations = children.limits.iter().enumerate().map(|(i, &limit)| {
+            let c = section.decode_const(i, None, &mut SharedStoreSink { st }, &mut memo);
+            record(c.name, limit);
+            c
+        }).collect();
+        Ok(Some(CheckedChildren { declarations, before: children.before }))
+    }
+
+    fn read<T>(&self, f: impl FnOnce(ConstSection<'_>, u32) -> T) -> Result<T, String> {
+        let publication = self.0.result.wait().as_ref().map_err(Clone::clone)?;
+        let bytes = self.bytes(publication.body)?;
         let section = ConstSection::parse(&bytes)?;
         let root = section.theorem_root(0)?;
         Ok(f(section, root))
+    }
+
+    pub(crate) fn same_producer(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn fold(&self, st: &Store, mut emit: impl FnMut(crate::expr::E) -> Expr) -> Result<Expr, String> {
+        self.read(|section, root| {
+            section.fold_expr(root, &mut SharedStoreSink { st }, &mut Default::default(), |_, e| emit(e))
+        })
     }
 
     pub(crate) fn decode(&self, st: &Store) -> Result<Expr, String> {
@@ -165,5 +309,72 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn published_declarations_share_storage_and_decode_only_the_selected_header() {
+        use crate::env::{Const, Env, Kind, Store};
+        use crate::info::Info;
+        use crate::meta::Meta;
+        use crate::kernel::worker::CheckLimit;
+use crate::modules::Exported;
+
+        let mut main = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let base = main.snapshot_for_proof_worker();
+        let archive = ProofArchive::default();
+        let (writer, value) = archive.reserve().unwrap();
+        let result = main.st.names.of("result");
+        let ordinary = main.st.names.of("ordinary");
+        let dependency = main.st.names.of("before");
+        let dependency_ty = main.st.prop();
+        let v = main.st.cnst(dependency, &[]);
+        let ty = main.st.persist(v).unwrap();
+        let constants = [
+            Const { name: dependency, lparams: Vec::new(), ty: dependency_ty, kind: Kind::Axiom, unsafe_: false },
+            Const { name: result, lparams: Vec::new(), ty, unsafe_: false,
+                kind: Kind::Thm { value: super::super::LazyExpr::local(value), all: Block::Alone } },
+            Const { name: ordinary, lparams: Vec::new(), ty: dependency_ty, unsafe_: false,
+                kind: Kind::Def { value: ty, hints: crate::env::Hints::Abbrev, all: Block::Alone, partial: false } },
+        ];
+        let block = archive.capture_declarations(&main.st, &main.env, &constants.each_ref())
+            .unwrap().unwrap();
+        let future = main.st.names.of("after");
+        main.env.push(Const { name: future, lparams: Vec::new(), ty: dependency_ty, kind: Kind::Axiom, unsafe_: false });
+        let mut readers = Vec::new();
+        for start in 1..4 {
+            let mut reader = base.install();
+            for i in 0..start { reader.st.names.of(&format!("local{i}")); }
+            let initial = reader.st.ex.persisted_len();
+            block.install(&mut reader, &[(Exported::AsIs, CheckLimit::default()); 3]);
+            let n = reader.st.names.of("result");
+            let previous = reader.st.names.of("before");
+            let after = reader.st.names.of("after");
+            assert!(reader.env.index_of(after).is_none());
+            assert_eq!(reader.env.lparam_count(n), Some(0));
+            assert_eq!(reader.st.ex.persisted_len(), initial);
+            let d = reader.env.index_of(previous).unwrap();
+            assert!(reader.env.consts.get_if_decoded(d - reader.env.imported_len()).is_none());
+            let c = reader.env.get(&reader.st, n).unwrap();
+            let Kind::Thm { value, .. } = &c.kind else { panic!("expected theorem") };
+            assert!(value.local_proof().is_some() && value.get_ready().is_none());
+            assert!(reader.env.consts.get_if_decoded(d - reader.env.imported_len()).is_none());
+            readers.push((reader, n, previous));
+        }
+        drop(block);
+        drop(archive);
+        let done = Const { name: result, lparams: Vec::new(), ty, unsafe_: false,
+            kind: Kind::Thm { value: ty.into(), all: Block::Alone } };
+        writer.publish(&main.st, &main.env, &done).unwrap();
+        for (mut reader, n, previous) in readers {
+            let x = reader.st.cnst(previous, &[]);
+            let expected = reader.st.persist(x).unwrap();
+            let c = reader.env.get(&reader.st, n).unwrap();
+            assert_eq!(c.ty, expected);
+            let Kind::Thm { value, .. } = &c.kind else { panic!("expected theorem") };
+            assert_eq!(reader.env.thm_value(&reader.st, value), expected);
+            let name = reader.st.names.of("ordinary");
+            let c = reader.env.get(&reader.st, name).unwrap();
+            assert!(matches!(c.kind, Kind::Def { value, .. } if value == expected));
+        }
     }
 }

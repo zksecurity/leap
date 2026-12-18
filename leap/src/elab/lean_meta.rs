@@ -8665,7 +8665,7 @@ impl<C: Core> Elab<C> {
 
     /// Publish a kernel-checked inductive block in the current environment.
     pub(super) fn declare_inductive(&mut self, block: &[crate::env::Const], nested: crate::env::NestedRecursors) -> Result<(), String> {
-        let _ = self.drain_pending_proofs_barrier()?;
+        self.drain_pending_proofs_barrier()?;
         use crate::env::Kind;
         if block.iter().any(|c| self.m.branch_hides(c.name)) {
             let mut names: Vec<_> = block.iter().map(|c| c.name).collect();

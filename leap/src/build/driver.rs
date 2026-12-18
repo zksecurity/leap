@@ -1250,6 +1250,9 @@ fn build_with(
                     && sequential.len() == 0
                     && cx.reference.is_none();
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, &mut stages);
+                if cx.e.proof_pool.is_some() {
+                    stages.worker_proofs = crate::elab::proof_pool::close_module(&mut cx.e);
+                }
                 let reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 let file_name_observed = if cache.is_some() { crate::elab::lean_meta::take_file_name_observed(&mut cx.e) } else { None };
                 cx.e.leave_local_simp_scope(0);
@@ -2571,7 +2574,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         if Frontend::is_eoi(&cx.ps, &stx) {
             match crate::elab::proof_pool::drain_all_and_flush_messages(e, &mut consts) {
-                Ok(Some(err)) if first_error.is_none() => {
+                Ok(Some(err)) if !matches!(&first_error, Some(Status::Failed { command: Some(k), .. }) if *k <= err.command) => {
                     first_error = Some(Status::Failed { stage: "elaborate", command: Some(err.command), line: Some(err.line), kind: err.kind, reason: err.reason });
                 }
                 Err(reason) => return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: None, kind: None, reason }),
@@ -2692,16 +2695,14 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                     }
                     stages.elaborated(i0, meta0, workers0);
                 } else {
-                    let proof_errors = match crate::elab::proof_pool::drain_pending_proofs(e, Some(&mut consts), 0) {
-                        Ok(errs) => errs,
-                        Err(reason) => return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason }),
-                    };
+                    if let Err(reason) = crate::elab::proof_pool::drain_pending_proofs(e, Some(&mut consts), 0) {
+                        return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
+                    }
                     let linted = e.lean_meta_frontend_linters(&top_ref);
                     if e.proof_pool.is_some() && let Err(reason) = crate::elab::lean_meta::finish_worker_tasks(e) {
                         return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
                     }
                     if linted.is_ok() {
-                        errors.extend(proof_errors);
                         errors.extend(e.command_logged_errors());
                         if e.proof_pool.is_some() {
                             let sync_msgs = e.take_module_messages();
@@ -2784,7 +2785,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let i0 = crate::instr::raw();
     if e.proof_pool.is_some() {
         match crate::elab::proof_pool::drain_all_and_flush_messages(e, &mut consts) {
-            Ok(Some(err)) if first_error.is_none() => {
+            Ok(Some(err)) if !matches!(&first_error, Some(Status::Failed { command: Some(k), .. }) if *k <= err.command) => {
                 first_error = Some(Status::Failed { stage: "elaborate", command: Some(err.command), line: Some(err.line), kind: err.kind, reason: err.reason });
             }
             Err(reason) => return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: None, line: None, kind: None, reason }),
@@ -2794,10 +2795,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
         }
     }
-    if let Some(session) = e.proof_pool.take() {
-        stages.worker_proofs = session.worker_proofs;
-        e.m.info.proof_simp = None;
-    }
+    stages.worker_proofs = crate::elab::proof_pool::close_module(e);
     let end = e.end_file();
     stages.elaborated(i0, meta0, workers0);
     startup_phase("module commands", &mut mod_phase);

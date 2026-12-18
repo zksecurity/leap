@@ -12,6 +12,7 @@ use crate::name::{Name, Part};
 use bytemuck::{Pod, Zeroable};
 use num_bigint::{BigInt, BigUint, Sign};
 use rustc_hash::FxHashMap;
+use std::hash::BuildHasher;
 
 /// The type, or value, of a constant [`ConstSection::decode_const_shell`] decoded: no term.
 pub(crate) const UNDECODED_TYPE: Expr = Expr(u32::MAX);
@@ -34,7 +35,7 @@ struct LocalName {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable, Hash, Eq, PartialEq)]
 struct LocalLevel {
     tag: u32,
     a: u32,
@@ -116,6 +117,13 @@ pub(crate) trait InternSink {
     fn rename_decl(&self, name: Name) -> Name { name }
 }
 
+/// A proof coming from the archive and a term in the active arena can
+/// use different store IDs for the same level or list of levels.
+struct LevelIndex {
+    levels: FxHashMap<LocalLevel, u32>,
+    lists: FxHashMap<Vec<u32>, u32>,
+}
+
 struct Writer<'a> {
     st: &'a Store,
     name_map: FxHashMap<Name, u32>,
@@ -124,25 +132,29 @@ struct Writer<'a> {
     sym_ends: Vec<u32>,
     sym_bytes: Vec<u8>,
 
+    level_index: Option<Box<LevelIndex>>,
     level_map: FxHashMap<Level, u32>,
     levels: Vec<LocalLevel>,
     level_list_map: FxHashMap<Levels, u32>,
     level_lists: Vec<[u32; 2]>,
     level_list_data: Vec<u32>,
 
-    bignat_map: FxHashMap<u32, u32>,
+    bignat_map: FxHashMap<&'a BigUint, u32>,
     bignat_offsets: Vec<u32>,
     bignat_bytes: Vec<u8>,
 
-    str_map: FxHashMap<u32, u32>,
+    str_map: FxHashMap<&'a str, u32>,
     str_offsets: Vec<u32>,
     str_bytes: Vec<u8>,
 
-    kv_map: FxHashMap<KV, u32>,
+    kv_map: FxHashMap<&'a [(Name, KVal)], u32>,
     kv_offsets: Vec<u32>,
     kv_bytes: Vec<u8>,
 
     expr_map: FxHashMap<Expr, u32>,
+    // Store IDs suffice until the first external proof. From then on,
+    // hash-cons by the translated node so sharing survives across stores.
+    node_index: Option<hashbrown::HashTable<u32>>,
     nodes: Vec<Node>,
     name_chain: Vec<Name>,
     level_stack: Vec<(Level, bool)>,
@@ -160,6 +172,7 @@ impl<'a> Writer<'a> {
             sym_map: FxHashMap::with_capacity_and_hasher(name_cap, Default::default()),
             sym_ends: Vec::with_capacity(name_cap),
             sym_bytes: Vec::with_capacity(name_cap * 8),
+            level_index: None,
             level_map: FxHashMap::default(),
             levels: vec![LocalLevel { tag: 0, a: 0, b: 0 }],
             level_list_map: FxHashMap::default(),
@@ -175,6 +188,7 @@ impl<'a> Writer<'a> {
             kv_offsets: Vec::new(),
             kv_bytes: Vec::new(),
             expr_map: FxHashMap::with_capacity_and_hasher(expr_cap, Default::default()),
+            node_index: None,
             nodes: Vec::with_capacity(expr_cap),
             name_chain: Vec::with_capacity(16),
             level_stack: Vec::with_capacity(16),
@@ -263,6 +277,13 @@ impl<'a> Writer<'a> {
                 LNode::MVar(_) => unreachable!(),
             };
             let local = u32::try_from(self.levels.len()).expect("local level count");
+            if let Some(index) = &mut self.level_index {
+                let found = *index.levels.entry(entry).or_insert(local);
+                if found != local {
+                    self.level_map.insert(x, found);
+                    continue;
+                }
+            }
             self.levels.push(entry);
             self.level_map.insert(x, local);
         }
@@ -276,46 +297,58 @@ impl<'a> Writer<'a> {
         let ls: Vec<u32> = self.st.lv.list_get(us).iter().map(|&l| self.level(l)).collect();
         let start = u32::try_from(self.level_list_data.len()).expect("level list data");
         let len = u32::try_from(ls.len()).expect("level list len");
-        self.level_list_data.extend_from_slice(&ls);
         let local = u32::try_from(self.level_lists.len()).expect("local level list count");
+        if let Some(index) = &mut self.level_index {
+            if let Some(&known) = index.lists.get(&ls) {
+                self.level_list_map.insert(us, known);
+                return known;
+            }
+        }
+        self.level_list_data.extend_from_slice(&ls);
+        if let Some(index) = &mut self.level_index {
+            index.lists.insert(ls, local);
+        }
         self.level_lists.push([start, len]);
         self.level_list_map.insert(us, local);
         local
     }
 
     fn bignat(&mut self, i: u32) -> u32 {
-        if let Some(&local) = self.bignat_map.get(&i) {
+        let value = &self.st.ex.bignats[i as usize];
+        if let Some(&local) = self.bignat_map.get(value) {
             return local;
         }
-        let bytes = self.st.ex.bignats[i as usize].to_bytes_le();
+        let bytes = value.to_bytes_le();
         let off = u32::try_from(self.bignat_bytes.len()).expect("bignat bytes");
         self.bignat_bytes.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         self.bignat_bytes.extend_from_slice(&bytes);
         let local = u32::try_from(self.bignat_offsets.len()).expect("local bignat count");
         self.bignat_offsets.push(off);
-        self.bignat_map.insert(i, local);
+        self.bignat_map.insert(value, local);
         local
     }
 
     fn str_lit(&mut self, i: u32) -> u32 {
-        if let Some(&local) = self.str_map.get(&i) {
+        let value = self.st.ex.strs[i as usize].as_ref();
+        if let Some(&local) = self.str_map.get(value) {
             return local;
         }
-        let bytes = self.st.ex.strs[i as usize].as_bytes();
+        let bytes = value.as_bytes();
         let off = u32::try_from(self.str_bytes.len()).expect("str bytes");
         self.str_bytes.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         self.str_bytes.extend_from_slice(bytes);
         let local = u32::try_from(self.str_offsets.len()).expect("local str count");
         self.str_offsets.push(off);
-        self.str_map.insert(i, local);
+        self.str_map.insert(value, local);
         local
     }
 
     fn kv(&mut self, kv: KV) -> u32 {
-        if let Some(&local) = self.kv_map.get(&kv) {
+        let value = self.st.ex.kvs[kv.0 as usize].as_ref();
+        if let Some(&local) = self.kv_map.get(value) {
             return local;
         }
-        let entries = self.st.ex.kvs[kv.0 as usize].to_vec();
+        let entries = value;
         let keys: Vec<(u32, u32)> = entries.iter().map(|(k, v)| {
             (self.name(*k), if let KVal::Name(n) = v { self.name(*n) } else { 0 })
         }).collect();
@@ -361,7 +394,7 @@ impl<'a> Writer<'a> {
         }
         let local = u32::try_from(self.kv_offsets.len()).expect("local kv count");
         self.kv_offsets.push(off);
-        self.kv_map.insert(kv, local);
+        self.kv_map.insert(value, local);
         local
     }
 
@@ -405,33 +438,67 @@ impl<'a> Writer<'a> {
                     _ => {}
                 }
             }
-            let local_e = match node {
-                E::BVar(i) => E::BVar(i),
-                E::Nat(k) => E::Nat(k),
-                E::BigNat(i) => E::BigNat(self.bignat(i)),
-                E::Str(i) => E::Str(self.str_lit(i)),
-                E::Sort(l) => E::Sort(Level(self.level(l))),
-                E::Const(n, us) => E::Const(Name(self.name(n)), Levels(self.level_list(us))),
-                E::App(f, a) => E::App(Expr(self.expr_map[&f]), Expr(self.expr_map[&a])),
-                E::Lam(n, bi, t, b) => E::Lam(Name(self.name(n)), bi, Expr(self.expr_map[&t]), Expr(self.expr_map[&b])),
-                E::Pi(n, bi, t, b) => E::Pi(Name(self.name(n)), bi, Expr(self.expr_map[&t]), Expr(self.expr_map[&b])),
-                E::Let(n, t, v, b, nd) => E::Let(Name(self.name(n)), Expr(self.expr_map[&t]), Expr(self.expr_map[&v]), Expr(self.expr_map[&b]), nd),
-                E::Proj(s, idx, y) => {
-                    let s = Name(self.name(s));
-                    let idx = match idx {
-                        ProjIndex::Small(i) => ProjIndex::Small(i),
-                        ProjIndex::Big(i) => ProjIndex::Big(self.bignat(i)),
-                    };
-                    E::Proj(s, idx, Expr(self.expr_map[&y]))
-                }
-                E::MData(kv, y) => E::MData(KV(self.kv(kv)), Expr(self.expr_map[&y])),
-                E::FVar(_) | E::MVar(_) => panic!("a module's output mentions a free variable or a metavariable"),
-            };
-            let local = u32::try_from(self.nodes.len()).expect("local node count");
-            self.nodes.push(Node::of(local_e));
+            let local = self.emit_node(node, |w, e| Expr(w.expr_map[&e]));
             self.expr_map.insert(x, local);
         }
         self.expr_map[&e]
+    }
+
+    fn emit_node(&mut self, node: E, child: impl Fn(&Self, Expr) -> Expr) -> u32 {
+        let local_e = match node {
+            E::BVar(i) => E::BVar(i),
+            E::Nat(k) => E::Nat(k),
+            E::BigNat(i) => E::BigNat(self.bignat(i)),
+            E::Str(i) => E::Str(self.str_lit(i)),
+            E::Sort(l) => E::Sort(Level(self.level(l))),
+            E::Const(n, us) => E::Const(Name(self.name(n)), Levels(self.level_list(us))),
+            E::App(f, a) => E::App(child(self, f), child(self, a)),
+            E::Lam(n, bi, t, b) => E::Lam(Name(self.name(n)), bi, child(self, t), child(self, b)),
+            E::Pi(n, bi, t, b) => E::Pi(Name(self.name(n)), bi, child(self, t), child(self, b)),
+            E::Let(n, t, v, b, nd) => E::Let(Name(self.name(n)), child(self, t), child(self, v), child(self, b), nd),
+            E::Proj(s, idx, y) => {
+                let s = Name(self.name(s));
+                let idx = match idx {
+                    ProjIndex::Small(i) => ProjIndex::Small(i),
+                    ProjIndex::Big(i) => ProjIndex::Big(self.bignat(i)),
+                };
+                E::Proj(s, idx, child(self, y))
+            }
+            E::MData(kv, y) => E::MData(KV(self.kv(kv)), child(self, y)),
+            E::FVar(_) | E::MVar(_) => panic!("a module's output mentions a free variable or a metavariable"),
+        };
+        let node = Node::of(local_e);
+        let id = u32::try_from(self.nodes.len()).expect("local node count");
+        if let Some(index) = &mut self.node_index {
+            let hash = rustc_hash::FxBuildHasher.hash_one(node);
+            if let Some(&known) = index.find(hash, |&i| self.nodes[i as usize] == node) {
+                return known;
+            }
+            index.insert_unique(hash, id, |&i| rustc_hash::FxBuildHasher.hash_one(self.nodes[i as usize]));
+        }
+        self.nodes.push(node);
+        id
+    }
+
+    fn local_proof(&mut self, proof: &crate::env::proof::ProofValue) -> u32 {
+        self.level_index.get_or_insert_with(|| {
+            let levels = self.levels.iter().enumerate().map(|(i, &l)| (l, i as u32)).collect();
+            let lists = self.level_lists.iter().enumerate().map(|(i, &[start, n])| {
+                let ls = &self.level_list_data[start as usize..][..n as usize];
+                (ls.to_vec(), i as u32)
+            }).collect();
+            Box::new(LevelIndex { levels, lists })
+        });
+        self.node_index.get_or_insert_with(|| {
+            let mut index = hashbrown::HashTable::with_capacity(self.nodes.len());
+            for (i, node) in self.nodes.iter().enumerate() {
+                index.insert_unique(rustc_hash::FxBuildHasher.hash_one(node), i as u32,
+                    |&j| rustc_hash::FxBuildHasher.hash_one(self.nodes[j as usize]));
+            }
+            index
+        });
+        proof.fold(self.st, |node| Expr(self.emit_node(node, |_, child| child)))
+            .expect("local proof archive").0
     }
 }
 
@@ -473,24 +540,40 @@ fn pad(out: &mut Vec<u8>, align: usize) {
 
 /// Encode a module's constants, `wf`, and `structural` equation sources into the random-access binary layout.
 pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
+    write_section(st, cs, Some(env))
+}
+
+/// A worker's view of a command. Its theorem rows refer to separate
+/// proof handles. Publishing the signature must never force the body.
+pub(crate) fn write_headers(st: &Store, cs: &[&Const]) -> Vec<u8> {
+    write_section(st, cs, None)
+}
+
+fn write_section(st: &Store, cs: &[&Const], env: Option<&Env>) -> Vec<u8> {
     let mut w = Writer::new(st, cs.len());
 
     // Pass 0: intern declaration, wf, and structural names first so `Zygote::install` touches only the name prefix.
     let const_meta: Vec<[u32; 2]> = cs.iter().map(|c| [w.name(c.name), c.lparams.len() as u32]).collect();
     let mut wf_entries: Vec<(u32, &WfEqnInfo)> = Vec::new();
     let mut structural_entries: Vec<(u32, &StructuralEqnInfo)> = Vec::new();
-    for c in cs {
-        if let Some(info) = env.wf_get(st, c.name) {
-            wf_entries.push((w.name(c.name), info));
-        }
-        if let Some(info) = env.structural_get(st, c.name) {
-            structural_entries.push((w.name(c.name), info));
+    if let Some(env) = env {
+        for c in cs {
+            if let Some(info) = env.wf_get(st, c.name) {
+                wf_entries.push((w.name(c.name), info));
+            }
+            if let Some(info) = env.structural_get(st, c.name) {
+                structural_entries.push((w.name(c.name), info));
+            }
         }
     }
     let wf_names: Vec<u32> = wf_entries.iter().map(|&(n, _)| n).collect();
     let structural_names: Vec<u32> = structural_entries.iter().map(|&(n, _)| n).collect();
 
     // Pass 1: non-proof fields of every constant, plus wf and structural terms.
+    enum Body {
+        Stored(Expr),
+        Local(crate::env::proof::ProofValue),
+    }
     struct PreConst {
         name: u32,
         lparams: Vec<u32>,
@@ -501,7 +584,7 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     enum PreKind {
         Axiom,
         Def { value: u32, hints: Hints, all: Vec<u32>, partial: bool },
-        Thm { value_expr: Expr, all: Vec<u32> },
+        Thm { body: Option<Body>, all: Vec<u32> },
         Opaque { value: u32, all: Vec<u32> },
         Quot(u8),
         Induct { nparams: u32, nindices: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, reflexive: bool, nnested: u32 },
@@ -526,7 +609,11 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
                 value: w.expr(*value), hints: *hints, all: block_names(&mut w, all), partial: *partial,
             },
             Kind::Thm { value, all } => PreKind::Thm {
-                value_expr: env.thm_value(st, value), all: block_names(&mut w, all),
+                body: env.map(|env| match value.unread_local() {
+                    Some(proof) => Body::Local(proof.clone()),
+                    None => Body::Stored(env.thm_value(st, value)),
+                }),
+                all: block_names(&mut w, all),
             },
             Kind::Opaque { value, all } => PreKind::Opaque {
                 value: w.expr(*value), all: block_names(&mut w, all),
@@ -593,7 +680,6 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     let mut const_records = Vec::new();
     let mut const_offsets = Vec::with_capacity(pre_consts.len());
     for pc in pre_consts {
-        let thm_val = if let PreKind::Thm { value_expr, .. } = &pc.kind { Some(w.expr(*value_expr)) } else { None };
         const_offsets.push(u32::try_from(const_records.len()).expect("const_records size"));
         push_u32(&mut const_records, pc.name);
         push_u32s(&mut const_records, &pc.lparams);
@@ -616,9 +702,17 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
                 }
                 push_u32s(&mut const_records, &all);
             }
-            PreKind::Thm { all, .. } => {
-                push_u32(&mut const_records, 2 | unsafe_bit);
-                push_u32(&mut const_records, thm_val.unwrap());
+            PreKind::Thm { body, all } => {
+                if let Some(body) = body {
+                    let node = match body {
+                        Body::Stored(value) => w.expr(value),
+                        Body::Local(proof) => w.local_proof(&proof),
+                    };
+                    push_u32(&mut const_records, 2 | unsafe_bit);
+                    push_u32(&mut const_records, node);
+                } else {
+                    push_u32(&mut const_records, THEOREM_HEADER | unsafe_bit);
+                }
                 push_u32s(&mut const_records, &all);
             }
             PreKind::Opaque { value, all } => {
@@ -899,6 +993,14 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// Internal to a module's proof archive. A header has no proof node.
+const THEOREM_HEADER: u32 = 8;
+
+enum ProofSource<'a> {
+    Module(Option<u32>),
+    Local(Option<&'a crate::env::proof::ProofValue>),
+}
+
 impl<'a> ConstSection<'a> {
     pub(crate) fn parse(bytes: &'a [u8]) -> Result<Self, String> {
         Ok(Self { bytes, layout: ConstSectionLayout::parse(bytes)? })
@@ -1139,6 +1241,15 @@ impl<'a> ConstSection<'a> {
     }
 
     pub(crate) fn decode_expr(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Expr {
+        self.fold_expr(id, sink, memo, |sink, node| sink.intern_node(Node::of(node)))
+    }
+
+    /// Visit the reachable DAG once in postorder. The child IDs passed to
+    /// `emit` belong to its output, so a transport or a digest can consume
+    /// a proof without installing its nodes in the command's store.
+    pub(crate) fn fold_expr<S: InternSink>(&self, id: u32, sink: &mut S, memo: &mut DecodeMemo,
+        mut emit: impl FnMut(&mut S, E) -> Expr,
+    ) -> Expr {
         if let Some(&e) = memo.exprs.get(&id) { return e; }
         let mut stack = vec![(id, false)];
         while let Some((x, ready)) = stack.pop() {
@@ -1177,7 +1288,7 @@ impl<'a> ConstSection<'a> {
                 E::MData(kv, y) => E::MData(self.decode_kv(kv.0, sink, memo), memo.exprs[&y.0]),
                 E::FVar(_) | E::MVar(_) => unreachable!("no fvars or mvars in constants section"),
             };
-            let expr = sink.intern_node(Node::of(e));
+            let expr = emit(sink, e);
             memo.exprs.insert(x, expr);
         }
         memo.exprs[&id]
@@ -1290,7 +1401,7 @@ impl<'a> ConstSection<'a> {
     /// Decode constant `idx`. When `lazy_module` is `Some(mod_idx)`, a theorem's proof value is NOT decoded and is
     /// returned as `LazyExpr::lazy(mod_idx, proof_node_id)`.
     pub(crate) fn decode_const(&self, idx: usize, lazy_module: Option<u32>, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Const {
-        self.decode_const_with(idx, lazy_module, true, None, None, sink, memo)
+        self.decode_const_with(idx, ProofSource::Module(lazy_module), true, None, None, sink, memo)
     }
 
     /// [`ConstSection::decode_const`] with a definition's or opaque's value left to its node, which it gives, and, unless
@@ -1298,7 +1409,7 @@ impl<'a> ConstSection<'a> {
     /// lazy value root stands for the value).
     pub(crate) fn decode_const_shell(&self, idx: usize, lazy_module: Option<u32>, typed: bool, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> (Const, Option<u32>) {
         let mut value = None;
-        let c = self.decode_const_with(idx, lazy_module, typed, None, Some(&mut value), sink, memo);
+        let c = self.decode_const_with(idx, ProofSource::Module(lazy_module), typed, None, Some(&mut value), sink, memo);
         (c, value)
     }
 
@@ -1307,12 +1418,17 @@ impl<'a> ConstSection<'a> {
     pub(crate) fn decode_lazy_shell(&self, idx: usize, lazy_module: Option<u32>, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> (Const, u32, Option<u32>) {
         let mut ty_node = 0;
         let mut value = None;
-        let c = self.decode_const_with(idx, lazy_module, false, Some(&mut ty_node), Some(&mut value), sink, memo);
+        let c = self.decode_const_with(idx, ProofSource::Module(lazy_module), false, Some(&mut ty_node), Some(&mut value), sink, memo);
         (c, ty_node, value)
     }
 
+    pub(crate) fn decode_header(&self, idx: usize, proof: Option<&crate::env::proof::ProofValue>, st: &Store) -> Const {
+        self.decode_const_with(idx, ProofSource::Local(proof), true, None, None,
+            &mut SharedStoreSink { st }, &mut DecodeMemo::default())
+    }
+
     /// `typed`: the type is decoded; `value_node`: a definition's or opaque's value is not decoded, its node given there.
-    fn decode_const_with(&self, idx: usize, lazy_module: Option<u32>, typed: bool, mut type_node: Option<&mut u32>, mut value_node: Option<&mut Option<u32>>,
+    fn decode_const_with(&self, idx: usize, proof: ProofSource<'_>, typed: bool, mut type_node: Option<&mut u32>, mut value_node: Option<&mut Option<u32>>,
                          sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Const {
         let RecordHead { name, mut lparams, ty, flags, rest: mut c } = self.record_head(idx);
         if let Some(slot) = type_node.as_deref_mut() { *slot = ty; }
@@ -1343,11 +1459,12 @@ impl<'a> ConstSection<'a> {
                 let all = read_block(all_ids, &mut |id| self.decode_name(id, sink, memo));
                 Kind::Def { value, hints, all, partial }
             }
-            2 => {
-                let val_node = c.u32();
-                let value = match lazy_module {
-                    Some(mod_idx) => LazyExpr::lazy(mod_idx, val_node),
-                    None => LazyExpr::ready(self.decode_expr(val_node, sink, memo)),
+            2 | THEOREM_HEADER => {
+                let value = match (kind_tag, proof) {
+                    (2, ProofSource::Module(Some(mod_idx))) => LazyExpr::lazy(mod_idx, c.u32()),
+                    (2, ProofSource::Module(None)) => LazyExpr::ready(self.decode_expr(c.u32(), sink, memo)),
+                    (THEOREM_HEADER, ProofSource::Local(Some(value))) => LazyExpr::local(value.clone()),
+                    _ => panic!("theorem has the wrong proof source"),
                 };
                 let all_ids = c.u32s();
                 let all = read_block(all_ids, &mut |id| self.decode_name(id, sink, memo));
