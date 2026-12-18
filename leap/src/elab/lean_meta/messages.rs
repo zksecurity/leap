@@ -466,12 +466,9 @@ impl BranchMessageLog {
     }
 
     pub(in crate::elab) fn replay<C: Core>(self, e: &mut Elab<C>) -> Result<(), String> {
-        let module = e.module;
         let mut meta = Meta::enter(e).ok_or("missing linter runtime")?;
         let mut roots = self.0.replay(&mut meta.rt, &mut Default::default());
         let log = roots.pop().ok_or("missing linter messages")?.downcast::<lean::MessageLog>()?;
-        let env = env::environment(&mut meta.rt, module).map_err(|Trap(t)| t)?;
-        let log = lint_messages(log.borrow(), env.ref_handle())?;
         inherit_lint_log(&mut meta.rt, log).map_err(|Trap(t)| t)
     }
 }
@@ -486,6 +483,11 @@ impl LeanMessageLog {
 /// `Command.runLintersAsync` starts with the reported command messages
 /// followed by the reported logs of its proof tasks.
 fn inherit_lint_log<C: Core>(rt: &mut Rt<MetaHost<C>>, log: Obj<lean::MessageLog>) -> RuntimeResult<()> {
+    // A proof's environment ends before the linter starts even when
+    // the same runtime executes both tasks. Rebind the saved contexts.
+    let module = rt.elab().module;
+    let env = env::environment(rt, module)?;
+    let log = lint_messages(log.borrow(), env.ref_handle()).map_err(Trap)?;
     let log = lean_rt::calls::message_log_mark_all_reported(rt, log)?;
     let log = match rt.elab().messages.lean.clone() {
         Some(earlier) => lean_rt::calls::message_log_append(rt, earlier.0, log)?,

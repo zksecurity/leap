@@ -28,6 +28,7 @@ struct ProofRealization {
 
 struct BranchCompileGroup {
     names: Vec<u32>,
+    reference: BranchSyntax,
     errors: super::CompileErrors,
     realized_for: Option<u32>,
     options: Option<lean_rt::obj::PublishedObj<lean_rt::views::Options>>,
@@ -135,6 +136,7 @@ struct ProofInfo {
 
 struct ProofCommitPacket {
     aux_before: Result<usize, String>,
+    references: Vec<(crate::expr::syntax_value::SyntaxName, BranchSyntax)>,
     declarations: Arc<ProofDeclarations>,
     realization_effects: Option<RealizationEffects>,
     rendered_errors: Vec<String>,
@@ -232,6 +234,7 @@ pub(crate) struct ProofPoolSession {
     inline_marks: Vec<(Name, u8, bool)>,
     implemented_by: Vec<(Name, Name)>,
     current_cmd_id: usize,
+    async_linter: bool,
     /// Proof results received from workers during this module.
     pub(crate) worker_proofs: usize,
     next_worker_epoch: usize,
@@ -287,6 +290,7 @@ impl ProofPoolSession {
             inline_marks: Vec::new(),
             implemented_by: Vec::new(),
             current_cmd_id: 0,
+            async_linter: false,
             worker_proofs: 0,
             next_worker_epoch: 1 << 26,
             inline_theorems: 0,
@@ -302,7 +306,8 @@ impl ProofPoolSession {
         }
     }
 
-    pub(crate) fn begin_command(&mut self, cmd_index: usize, cmd_line: usize, cmd_kind: Option<String>) {
+    pub(crate) fn begin_command(&mut self, cmd_index: usize, cmd_line: usize, cmd_kind: Option<String>, async_linter: bool) {
+        self.async_linter = async_linter;
         self.current_cmd_id = self.buckets.len();
         self.buckets.push(CommandBucket {
             cmd_index,
@@ -395,7 +400,7 @@ pub(super) fn try_dispatch_eligible_body(
     // A synchronous linter needs this command's complete trees, including
     // custom values that cannot be sent to a different runtime. A single
     // producer owns the immediate linter continuation.
-    if !session.activated || !session.command_infos.is_empty()
+    if !session.activated || !session.async_linter || !session.command_infos.is_empty()
         || trace_elab_info_enabled(e) || !e.lean_meta_can_async_lint()
     {
         e.proof_pool = Some(session);
@@ -566,7 +571,7 @@ fn submit_command_linter(
     top_ref: &Syntax,
     header_messages: Option<lean_meta::BranchMessageLog>,
 ) -> Result<bool, String> {
-    if trace_elab_info_enabled(e) {
+    if e.scope_option("Elab.async").as_deref() == Some("false") || trace_elab_info_enabled(e) {
         return Ok(false);
     }
     let guard_kind = e.m.st.names.of("Lean.guardMsgsCmd");
@@ -811,6 +816,7 @@ fn run_pool_job(
                     };
                     compile_groups.push(BranchCompileGroup {
                         names: group.names.iter().copied().map(&mut name_idx).collect(),
+                        reference: BranchSyntax::capture(&group.reference, &e.m.st, &e.file_text),
                         errors: group.errors,
                         realized_for: group.realized_for.map(&mut name_idx),
                         options,
@@ -834,6 +840,15 @@ fn run_pool_job(
         };
 
         let [header_len, _, _] = header.positions();
+        // addDecl records its reference inside the proof. Only published
+        // declarations move to the command's diagnostic map.
+        let references = realized.iter().map(|c| c.name)
+            .chain(e.aux_decls[header_len..].iter().map(|a| a.name))
+            .filter_map(|n| {
+                let reference = e.decl_refs.get(&n)?;
+                Some((crate::expr::syntax_value::SyntaxName::capture(&e.m.st.names, n),
+                    BranchSyntax::capture(reference, &e.m.st, &e.file_text)))
+            }).collect();
         let aux_decls: Vec<BranchAuxDecl> = e.aux_decls[header_len..].iter().map(|a| {
             BranchAuxDecl::capture(
                 a,
@@ -883,6 +898,7 @@ fn run_pool_job(
         let declarations = Arc::new(ProofDeclarations { aux_decls, realized_consts });
         let _ = proof_tx.send(Ok(ProofCommitPacket {
             aux_before,
+            references,
             declarations: Arc::clone(&declarations),
             realization_effects,
             rendered_errors,
@@ -941,6 +957,9 @@ fn run_lint_job(
     e: &mut Elab<NativeMeta>,
     cursor: &mut super::proof_worker::WorkerCursor,
 ) -> Result<LintResultPacket, String> {
+    // A producer-local context belongs to this continuation, even if
+    // installing the linter's environment fails.
+    let mut local_context = cursor.lint_context.take();
     lean_meta::sync_worker_local_registry(e);
     BranchProofSignature::advance_worker(&packet.step_log, packet.target_step, e, cursor)?;
     let perm_records_len = e.module_records.len();
@@ -962,7 +981,7 @@ fn run_lint_job(
             pf.declarations.install_for_lint(e);
             match pf.context {
                 ProofContext::OnProducer => {
-                    let local = cursor.lint_context.take().filter(|l| l.epoch == pf.epoch)
+                    let local = local_context.take().filter(|l| l.epoch == pf.epoch)
                         .ok_or_else(|| Ex::error("missing local proof context"))?;
                     if let Some(log) = local.messages {
                         log.inherit_for_lint(e).map_err(Ex::error)?;
@@ -1031,6 +1050,8 @@ fn clear_branch_state(e: &mut Elab<NativeMeta>) {
     e.superseded.clear();
     e.proof_branches.clear();
     e.proof_branch_starts.clear();
+    e.decl_refs.clear();
+    e.suppressed_decls.clear();
     e.aux_name_base = Name::ANON;
     e.aux_name_idx = 1;
     e.aux_name_parents.clear();
@@ -1307,6 +1328,8 @@ fn commit_one_proof(
             let before_sorted_names = dependency_order(&e.m.st, &e.m.env, before_order_input,
                 |n| before_map.get(&n).map(|d| &d.c));
 
+            let mut references: FxHashMap<_, _> = packet.references.into_iter()
+                .map(|(name, reference)| (name.intern(&mut e.m.st.names), reference)).collect();
             // File output includes adopted realizations. Only declarations
             // queued by the installation belong in this kernel transaction.
             let mut install = |group: Vec<StagedConst>| -> Result<_, String> {
@@ -1321,7 +1344,9 @@ fn commit_one_proof(
                         e.install_const_with_limit(st.c, st.export, st.limit).map_err(|ex| e.failure_text(ex))?;
                         e.m.env_get(name).cloned().expect("installed proof auxiliary")
                     };
-                    e.decl_refs.insert(name, pending.reference.clone());
+                    let reference = references.remove(&name).map(|r| r.replay(&mut e.m.st))
+                        .unwrap_or_else(|| pending.reference.clone());
+                    e.decl_refs.insert(name, reference);
                     if let Some(axiom) = st.replacement {
                         e.keep_refused_kernel_form(*axiom);
                     }
@@ -1383,7 +1408,7 @@ fn commit_one_proof(
                         session.compile_queue.push(super::CompileGroup {
                             names,
                             errors: group.errors,
-                            reference: pending.reference.clone(),
+                            reference: group.reference.replay(&mut e.m.st),
                             realized_for: group.realized_for.map(at),
                             compiler_options: group.options.map(lean_rt::obj::PublishedObj::into_obj),
                         });
@@ -1651,7 +1676,7 @@ mod tests {
     fn failed_module_releases_workers_and_keeps_its_messages() {
         let mut e = Elab::new(NativeMeta::new(Store::empty(), Env::new(Vec::new()), Info::default()));
         let mut session = ProofPoolSession::prepare(&mut e, "A", true, Path::new("A.lean"), &" ".repeat(4096), None).unwrap();
-        session.begin_command(0, 1, None);
+        session.begin_command(0, 1, None, true);
         session.record_sync_command_messages(vec!["header".into()]);
         let mut pool = ProofPool::new(1);
         pool.spawn_worker(|| {

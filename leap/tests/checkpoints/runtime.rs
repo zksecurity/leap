@@ -1074,6 +1074,8 @@ fn proof_pool_reserves_linter_names_on_the_command_thread() {
     source.push_str(r#"
 run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
 set_option Elab.async false
+set_option Elab.async true in
+theorem innerAsync (n : Nat) (h : n < 1) : n = 0 := by omega
 run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
 set_option Elab.async true
 run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
@@ -1084,8 +1086,8 @@ run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
     let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
     assert_eq!(messages, concat!(
         "69:0-69:8: info: _private.CompPoly.0.match_66\n",
-        "71:0-71:8: info: _private.CompPoly.0.match_67\n",
-        "73:0-73:8: info: _private.CompPoly.0.match_68\n",
+        "73:0-73:8: info: _private.CompPoly.0.match_67\n",
+        "75:0-75:8: info: _private.CompPoly.0.match_68\n",
     ));
 }
 
