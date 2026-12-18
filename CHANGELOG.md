@@ -4,6 +4,10 @@
 
 - The installer and `leap update` take the newest release of the Lean version leap's main line builds as the latest release; releases for other Lean versions install by their tag.
 
+## 4.37-0.10
+
+- The binary cache covers all of Mathlib: the file-name check no longer marks notation commands whose docstrings read the file name as path-dependent, so `leap cache get` in a Mathlib project leaves only the project's own modules to build.
+
 ## 4.37-0.9
 
 - leap for Lean 4.37.0: a release of its own beside the Lean 4.36.0 and 4.35.0 ones. In a project whose `lean-toolchain` names Lean 4.37.0, an installed `leap` installs it on first use; `install.sh` installs it by its tag. Its binary cache holds Mathlib `v4.37.0` and its dependencies.
