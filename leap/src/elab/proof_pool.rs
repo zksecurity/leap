@@ -232,6 +232,7 @@ pub(crate) struct ProofPoolSession {
     inline_marks: Vec<(Name, u8, bool)>,
     implemented_by: Vec<(Name, Name)>,
     current_cmd_id: usize,
+    async_linter: bool,
     /// Proof results received from workers during this module.
     pub(crate) worker_proofs: usize,
     next_worker_epoch: usize,
@@ -287,6 +288,7 @@ impl ProofPoolSession {
             inline_marks: Vec::new(),
             implemented_by: Vec::new(),
             current_cmd_id: 0,
+            async_linter: false,
             worker_proofs: 0,
             next_worker_epoch: 1 << 26,
             inline_theorems: 0,
@@ -302,7 +304,8 @@ impl ProofPoolSession {
         }
     }
 
-    pub(crate) fn begin_command(&mut self, cmd_index: usize, cmd_line: usize, cmd_kind: Option<String>) {
+    pub(crate) fn begin_command(&mut self, cmd_index: usize, cmd_line: usize, cmd_kind: Option<String>, async_linter: bool) {
+        self.async_linter = async_linter;
         self.current_cmd_id = self.buckets.len();
         self.buckets.push(CommandBucket {
             cmd_index,
@@ -395,7 +398,7 @@ pub(super) fn try_dispatch_eligible_body(
     // A synchronous linter needs this command's complete trees, including
     // custom values that cannot be sent to a different runtime. A single
     // producer owns the immediate linter continuation.
-    if !session.activated || !session.command_infos.is_empty()
+    if !session.activated || !session.async_linter || !session.command_infos.is_empty()
         || trace_elab_info_enabled(e) || !e.lean_meta_can_async_lint()
     {
         e.proof_pool = Some(session);
@@ -566,7 +569,7 @@ fn submit_command_linter(
     top_ref: &Syntax,
     header_messages: Option<lean_meta::BranchMessageLog>,
 ) -> Result<bool, String> {
-    if trace_elab_info_enabled(e) {
+    if e.scope_option("Elab.async").as_deref() == Some("false") || trace_elab_info_enabled(e) {
         return Ok(false);
     }
     let guard_kind = e.m.st.names.of("Lean.guardMsgsCmd");
@@ -941,6 +944,9 @@ fn run_lint_job(
     e: &mut Elab<NativeMeta>,
     cursor: &mut super::proof_worker::WorkerCursor,
 ) -> Result<LintResultPacket, String> {
+    // A producer-local context belongs to this continuation, even if
+    // installing the linter's environment fails.
+    let mut local_context = cursor.lint_context.take();
     lean_meta::sync_worker_local_registry(e);
     BranchProofSignature::advance_worker(&packet.step_log, packet.target_step, e, cursor)?;
     let perm_records_len = e.module_records.len();
@@ -962,7 +968,7 @@ fn run_lint_job(
             pf.declarations.install_for_lint(e);
             match pf.context {
                 ProofContext::OnProducer => {
-                    let local = cursor.lint_context.take().filter(|l| l.epoch == pf.epoch)
+                    let local = local_context.take().filter(|l| l.epoch == pf.epoch)
                         .ok_or_else(|| Ex::error("missing local proof context"))?;
                     if let Some(log) = local.messages {
                         log.inherit_for_lint(e).map_err(Ex::error)?;
@@ -1651,7 +1657,7 @@ mod tests {
     fn failed_module_releases_workers_and_keeps_its_messages() {
         let mut e = Elab::new(NativeMeta::new(Store::empty(), Env::new(Vec::new()), Info::default()));
         let mut session = ProofPoolSession::prepare(&mut e, "A", true, Path::new("A.lean"), &" ".repeat(4096), None).unwrap();
-        session.begin_command(0, 1, None);
+        session.begin_command(0, 1, None, true);
         session.record_sync_command_messages(vec!["header".into()]);
         let mut pool = ProofPool::new(1);
         pool.spawn_worker(|| {

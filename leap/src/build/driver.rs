@@ -2597,8 +2597,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         };
         let kind = stx.node_kind().map(|n| e.m.st.names.display(n).to_string());
         let top_ref = stx.to_syntax();
+        // runLintersAsync uses the enclosing command's options after
+        // elaboration. A local `set_option ... in` only affects the proof.
+        let async_linter = e.proof_pool.is_some() && !terminal && e.scope_option("Elab.async").as_deref() != Some("false");
         if let Some(pool) = &mut e.proof_pool {
-            pool.begin_command(k, cmd_line, kind.clone());
+            pool.begin_command(k, cmd_line, kind.clone(), async_linter);
         }
         crate::tactic_dump::enter_command(e, &top_ref);
         e.enter_top_level_command(&stx, &fe.file.src);
@@ -2666,7 +2669,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 let i0 = crate::instr::raw();
                 e.complete_command_info(0, &top_ref);
                 let has_proof = e.proof_pool.as_ref().is_some_and(|p| p.has_proof_info());
-                let offloaded = if !profiling && !terminal && has_proof {
+                let offloaded = if has_proof {
                     match crate::elab::proof_pool::try_offload_command_linters(e, &top_ref) {
                         Ok((yes, main_errors)) => {
                             errors = main_errors;
