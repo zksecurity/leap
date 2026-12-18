@@ -226,7 +226,7 @@ impl ProofPoolSession {
             settings: settings.map(str::to_owned),
             max_workers,
             step_log: Arc::new(Mutex::new(Vec::new())),
-            capture: ProofStepCapture::default(),
+            capture: ProofStepCapture::new(e.m.st.names.len()),
             captured_runtime: None,
             step_log_pruned: 0,
             pool: None,

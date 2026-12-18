@@ -1066,7 +1066,7 @@ impl<C: Core> Elab<C> {
         let category = self.k.do_elem_category;
         let kind = stx.kind_in(&mut self.m.st().names);
         if let Some(view) = &self.parser_view {
-            return Ok(view.scope.cats.get(&category).is_some_and(|cat| cat.decls.contains_key(&kind)));
+            return Ok(view.category_contains(category, kind));
         }
         self.imported_parser_category_contains(category, kind)
     }

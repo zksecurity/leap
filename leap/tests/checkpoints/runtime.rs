@@ -1185,3 +1185,58 @@ fn proof_pool_linter_sees_the_command_definitions() {
     let warnings: Vec<_> = messages.lines().filter_map(|line| line.split_once("warning: ").map(|(_, m)| m)).collect();
     assert_eq!(warnings, expected, "{messages}");
 }
+
+/// Records replayed from earlier commands precede the current proof's
+/// native callbacks, even when both use the same persistent extension.
+#[test]
+fn proof_pool_local_records_start_at_the_command_boundary() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\nimport all Lean.ExtraModUses");
+    source.push_str(r#"
+theorem firstRead : True := by
+  run_tac Lean.recordExtraModUse `First false
+  trivial
+run_meta pure ()
+run_meta Lean.recordExtraModUse `Middle false
+def project (x : Option Nat) : Option Nat :=
+  match x with | some n => some n | none => none
+theorem testSome {a : Nat} {x : Option Nat} : (project x = some a) ↔ x = some a := by
+  cases x <;> grind [project]
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+/// A doc elaborator in a later command revisits a term whose dependency
+/// is already in a checked proof, but is new to its own branch.
+#[test]
+fn proof_pool_doc_terms_diff_the_local_extension() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\nimport all Lean.ExtraModUses");
+    source.push_str(r#"
+theorem useWF : True := by
+  run_tac Lean.recordExtraModUse `Init.WF false
+  trivial
+run_meta pure ()
+run_meta Lean.recordExtraModUse `Middle false
+set_option doc.verso true
+/-- See {lean}`Acc Nat.lt 0` and {lean}`Acc Nat.lt 0`. -/
+def wfTest : Prop := True
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+/// A worker expanding a syntax quotation uses the parser view of its
+/// command, including a syntax kind registered after the pool started.
+#[test]
+fn proof_pool_quoted_tactic_sees_command_syntax() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+theorem beforeSyntax : True := by
+  run_tac do Lean.Elab.Tactic.evalTactic (← `(tactic|trivial))
+macro "finishGoal" : tactic => `(tactic|trivial)
+theorem afterSyntax : True := by
+  run_tac do Lean.Elab.Tactic.evalTactic (← `(tactic|finishGoal))
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}

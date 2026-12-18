@@ -17,7 +17,7 @@ use super::state::{Export, Module};
 use crate::build::layout::{Layout, source};
 use crate::elab::Elab;
 use crate::elab::command::ParserEffect;
-use crate::elab::syntax_cmds::elab_host::ParserView;
+use crate::elab::syntax_cmds::parser_view::ParserView;
 use crate::meta::Meta;
 use crate::parse::module::Kind;
 use serde_json::json;
@@ -193,7 +193,7 @@ fn module(e: &mut Elab<Meta>, ps: &mut Parsers, export: &mut Export, project: &P
             let mut src = Src::new(&mut *e, None);
             fc.at_command(idx as u64, ps, &mut src, &before.tokens, m);
         }
-        e.set_parser_view(ParserView { scope: f.scope().clone(), aliases: ps.alias_info.clone(), src: f.file.src.clone() });
+        e.set_parser_view(ParserView::new(f.scope().clone(), ps.alias_info.clone(), f.file.src.clone()));
         e.begin_command_records();
         let res = e.elab_command(&got);
         let effects = e.take_effects();

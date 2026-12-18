@@ -10,6 +10,7 @@ pub mod elab_host;
 pub mod lean_parsers;
 pub mod native_macro;
 pub mod notation;
+pub mod parser_view;
 pub mod quot;
 pub mod rules;
 
@@ -17,7 +18,7 @@ use crate::env::{Const, Store};
 use crate::expr::{E, Expr};
 use crate::name::{Name, Part};
 use crate::modules::Exported;
-use crate::parse::engine::Scope;
+use parser_view::CategoryInfo;
 use crate::parse::module::Kind;
 use crate::parse::parsers::AliasInfo;
 use crate::parse::state::Entry;
@@ -92,8 +93,8 @@ pub trait Host {
     fn finish_syntax(&mut self, out: &mut Out) -> R<()>;
     fn namespace(&self) -> Name;
     fn module(&self) -> Name;
-    /// The parser state in force.
-    fn parser_scope(&self) -> &Scope;
+    /// The category declaration and its leading identifier behavior.
+    fn parser_category(&self, name: Name) -> Option<CategoryInfo>;
     /// `resolveGlobalName`: the constants a name may refer to in the current scope, with the fields after them.
     fn resolve_global(&mut self, id: Name) -> Vec<(Name, Vec<String>)>;
     /// `resolveNamespaceCore (allowEmpty := true)`: the namespaces a name may refer to.

@@ -2619,7 +2619,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
-            e.set_parser_view(crate::elab::syntax_cmds::elab_host::ParserView { scope: fe.scope().clone(), aliases: aliases.clone(), src: text.clone() });
+            e.set_parser_view(crate::elab::syntax_cmds::parser_view::ParserView::new(fe.scope().clone(), aliases.clone(), text.clone()));
             e.parser_frontend = Some(Box::new(CommandParser::new(
                 fe, cx.ps.take(), std::mem::take(&mut parser_entries),
                 cx.parser_boot.clone(), aliases.clone(), text.clone(),
@@ -3913,7 +3913,7 @@ impl CommandParser {
         let boot = self.boot.as_deref().map(|(ex, env)| (ex, env));
         let mut src = crate::parse::parsers::Src::new(e, boot);
         let registered = apply_parser_effects(&mut self.fe, &mut self.ps, &mut src, &mut self.entries, effects)?;
-        e.set_parser_view(crate::elab::syntax_cmds::elab_host::ParserView { scope: self.fe.scope().clone(), aliases: self.aliases.clone(), src: self.text.clone() });
+        e.set_parser_view(crate::elab::syntax_cmds::parser_view::ParserView::new(self.fe.scope().clone(), self.aliases.clone(), self.text.clone()));
         Ok(registered)
     }
 }

@@ -513,7 +513,7 @@ pub struct Elab<C: Core> {
     /// The macro scope a deriving handler's quotations take: a `withFreshMacroScope`'s, the command's outside one.
     pub(super) deriving_quot_scope: Option<u64>,
     /// The parser state the current command was parsed in, for syntax commands and quotations.
-    pub parser_view: Option<syntax_cmds::elab_host::ParserView>,
+    pub parser_view: Option<syntax_cmds::parser_view::ParserView>,
     /// The source of the file being elaborated (Lean's `FileMap` text), which positions in commands refer to.
     pub file_text: std::sync::Arc<str>,
     pub file_lines: Vec<u32>,

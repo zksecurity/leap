@@ -2735,7 +2735,7 @@ impl<C: Core> Elab<C> {
             _ if !name.starts_with("builtin_") && name.ends_with("_parser") => {
                 let cat_str = &name[..name.len() - "_parser".len()];
                 let cat = self.m.n(cat_str);
-                if self.parser_view.as_ref().is_some_and(|v| v.scope.cats.contains_key(&cat)) {
+                if self.parser_view.as_ref().is_some_and(|v| v.category(cat).is_some()) {
                     let kind = if inst.arg(0).has_atom("local") {
                         crate::parse::module::Kind::Local
                     } else if inst.arg(0).has_atom("scoped") {

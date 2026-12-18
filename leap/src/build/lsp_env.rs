@@ -1716,11 +1716,7 @@ impl LspSession {
                 None::<crate::elab::command::HandlerScope>,
             )]);
             while let Some((cmd, text_rc, hscope)) = todo.pop_front() {
-                self.cx.e.set_parser_view(crate::elab::syntax_cmds::elab_host::ParserView {
-                    scope: self.fe.scope().clone(),
-                    aliases: self.aliases.clone(),
-                    src: text_rc.clone(),
-                });
+                self.cx.e.set_parser_view(crate::elab::syntax_cmds::parser_view::ParserView::new(self.fe.scope().clone(), self.aliases.clone(), text_rc.clone()));
                 self.cx.e.parser_frontend = Some(Box::new(CommandParser::new(
                     self.fe.take(),
                     self.cx.ps.take(),

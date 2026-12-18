@@ -165,7 +165,7 @@ pub(in crate::elab::lean_meta) fn lean_metadata_syntax<C: Core>(
 mod tests {
     use super::*;
     use crate::elab::Elab;
-    use crate::elab::syntax_cmds::elab_host::ParserView;
+    use crate::elab::syntax_cmds::parser_view::ParserView;
     use crate::env::{Env, Store};
     use crate::syntax::{Info, Node, Syntax};
 
@@ -184,7 +184,7 @@ mod tests {
                 tokens: Default::default(), cats: Default::default(), scoped: Default::default(), deferred_scoped: Default::default(), active: Default::default(), kinds: Default::default(),
             });
             let current = |el: &mut Elab<Native>, file: &str, text: &std::sync::Arc<str>| {
-                el.set_parser_view(ParserView { scope: scope.clone(), aliases: Default::default(), src: text.clone() });
+                el.set_parser_view(ParserView::new(scope.clone(), Default::default(), text.clone()));
                 super::super::super::diagnostic_file(el, file, text).unwrap();
             };
             current(&mut el, "A.lean", &first);

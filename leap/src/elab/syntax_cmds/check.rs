@@ -6,7 +6,7 @@
 //! constants of these kinds are hidden until a command produces them.
 use super::{Host, Out, R};
 use crate::elab::Elab;
-use crate::elab::syntax_cmds::elab_host::ParserView;
+use crate::elab::syntax_cmds::parser_view::ParserView;
 use crate::env::Const;
 use crate::expr::E;
 use crate::name::Name;
@@ -84,8 +84,8 @@ impl Host for Checker<'_> {
     fn module(&self) -> Name {
         self.e.module
     }
-    fn parser_scope(&self) -> &Scope {
-        &self.scope
+    fn parser_category(&self, name: Name) -> Option<super::CategoryInfo> {
+        self.scope.cats.get(&name).map(|c| super::CategoryInfo { decl: c.decl, behavior: c.behavior })
     }
     fn resolve_global(&mut self, id: Name) -> Vec<(Name, Vec<String>)> {
         let r = self.e.resolve_global(id);
@@ -458,7 +458,7 @@ fn check_file(e: &mut Elab<crate::meta::Meta>, ps: &mut Parsers, export: &Export
         let saved = (k == "Lean.Parser.Command.in").then(|| e.scope.clone());
         let scope_cmd = if saved.is_some() { got.args()[0].clone() } else { got.clone() };
         if SCOPE_KINDS.contains(&kind_of_stx(e, &scope_cmd).as_str()) {
-            e.set_parser_view(ParserView { scope: fe.scope().clone(), aliases: aliases.clone(), src: fe.file.src.clone() });
+            e.set_parser_view(ParserView::new(fe.scope().clone(), aliases.clone(), fe.file.src.clone()));
             if let Err(x) = e.elab_command(&scope_cmd) {
                 let what = match x.report_message() {
                     Ok(m) => format!("scope command: {}", e.error_text(&m)),

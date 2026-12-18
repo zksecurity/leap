@@ -23,7 +23,7 @@ impl Ctx {
 
 /// The term, and the left precedence when the parser is trailing (left recursive in `cat`).
 pub fn to_parser_descr<H: Host>(h: &mut H, stx: &Stx, cat: Name) -> R<(Expr, Option<u32>)> {
-    let behavior = h.parser_scope().cats.get(&cat).map_or(Behavior::Default, |c| c.behavior);
+    let behavior = h.parser_category(cat).map_or(Behavior::Default, |c| c.behavior);
     let mut d = Descr { h, lhs_prec: None };
     let (e, _) = d.process(stx, Ctx { cat, first: true, left_rec: true, behavior })?;
     Ok((e, d.lhs_prec))
@@ -286,7 +286,7 @@ impl<H: Host> Descr<'_, H> {
         let r = self.resolve_core(id, erased, pre)?;
         match r {
             Res::Category => {
-                let decl = self.h.parser_scope().cats.get(&erased).map(|c| c.decl);
+                let decl = self.h.parser_category(erased).map(|c| c.decl);
                 if let Some(decl) = decl {
                     self.h.record_extra_mod_use_from_decl(decl, true)?;
                 }
@@ -306,7 +306,7 @@ impl<H: Host> Descr<'_, H> {
                 return Ok(r);
             }
         }
-        if self.h.parser_scope().cats.contains_key(&erased) {
+        if self.h.parser_category(erased).is_some() {
             return Ok(Res::Category);
         }
         let candidates: Vec<Name> = self.h.resolve_global(id).into_iter().filter(|(_, fields)| fields.is_empty()).map(|(c, _)| c).collect();
