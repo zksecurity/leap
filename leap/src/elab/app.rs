@@ -90,7 +90,7 @@ pub(crate) struct CommandElabSnapshot {
     branch_only_realized: rustc_hash::FxHashSet<Name>,
     private_realizations: rustc_hash::FxHashSet<Name>,
     unsafe_cliques: rustc_hash::FxHashSet<Name>,
-    proof_branches: rustc_hash::FxHashMap<Name, std::rc::Rc<[Name]>>,
+    proof_branches: super::TheoremBranches,
     dropped_realized: rustc_hash::FxHashSet<Name>,
     method_specs: rustc_hash::FxHashMap<Name, super::method_specs::MethodSpecsAttr>,
 }

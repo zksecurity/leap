@@ -70,7 +70,7 @@ impl BranchRealizationMemo {
         let superseded = e.superseded.iter().copied().map(&mut name).collect();
         let unsafe_cliques = e.unsafe_cliques.iter().copied().map(&mut name).collect();
         let replayed = e.replayed.iter().copied().map(&mut name).collect();
-        let proof_branches = e.proof_branches.iter().map(|(&key, made)|
+        let proof_branches = e.proof_branches.members.iter().map(|(&key, made)|
             (name(key), made.iter().copied().map(&mut name).collect())).collect();
         let realized_for = e.realized_for.iter().map(|(&n, owners)| {
             let mapped = owners.iter().map(|&(inst, owner)| (inst.is_some(), name(owner.name), owner.installation.is_some())).collect();
@@ -119,7 +119,7 @@ impl BranchRealizationMemo {
             e.private_realizations.len(),
             e.branch_decls.len(),
             e.superseded.len(),
-            (e.realization_owners_generation as usize) + e.realized_for.len() + e.realizations_of.len() + e.realizations_off.len() + e.realization_barriers.len() + e.unsafe_cliques.len() + e.replayed.len() + e.proof_branches.len(),
+            (e.realization_owners_generation as usize) + e.realized_for.len() + e.realizations_of.len() + e.realizations_off.len() + e.realization_barriers.len() + e.unsafe_cliques.len() + e.replayed.len() + e.proof_branches.members.len() + e.proof_branches.owners.len(),
         ], key_xor)
     }
 
@@ -149,8 +149,9 @@ impl BranchRealizationMemo {
         e.superseded.extend(self.superseded.iter().copied().map(at));
         e.unsafe_cliques.extend(self.unsafe_cliques.iter().copied().map(at));
         e.replayed.extend(self.replayed.iter().copied().map(at));
-        e.proof_branches.extend(self.proof_branches.iter().map(|(key, made)|
-            (at(*key), made.iter().copied().map(at).collect())));
+        for (key, made) in &self.proof_branches {
+            e.proof_branches.insert(at(*key), made.iter().copied().map(at).collect());
+        }
         for (n_idx, owners) in &self.realized_for {
             let n = at(*n_idx);
             let mapped = owners.iter().map(|&(has_inst, owner_idx, owner_has_inst)| {

@@ -889,6 +889,7 @@ impl<C: Core> Elab<C> {
         self.top_level_commands = 0;
         self.declaration_options.clear();
         self.proof_docs.clear();
+        self.proof_branches.clear();
         self.module = module;
         self.module_file = module_file;
         self.scope = Scope::default();

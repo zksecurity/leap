@@ -1550,6 +1550,7 @@ fn commit_one_proof(
                 .map(|(name, reference)| (name.intern(&mut e.m.st.names), reference)).collect();
             // File output includes adopted realizations. Only declarations
             // queued by the installation belong in this kernel transaction.
+            let mut members = Vec::new();
             let mut install = |group: Vec<StagedConst>| -> Result<_, String> {
                 let queue_start = e.m.kernel_pending.len();
                 let mut consts = Vec::with_capacity(group.len());
@@ -1572,11 +1573,7 @@ fn commit_one_proof(
                     if let Some(axiom) = st.replacement {
                         e.keep_refused_kernel_form(*axiom);
                     }
-                    if st.in_branch_decls && let Some(branch) = e.proof_branches.get_mut(&decl_name) {
-                        let mut names = branch.to_vec();
-                        names.push(name);
-                        *branch = names.into();
-                    }
+                    if st.in_branch_decls { members.push(name); }
                     consts.push(added);
                 }
                 Ok((consts, e.m.kernel_pending.split_off(queue_start)))
@@ -1584,6 +1581,7 @@ fn commit_one_proof(
             let before = before_sorted_names.into_iter().map(|name| before_map.remove(&name).unwrap()).collect();
             let (before_consts, before_names) = install(before)?;
             let (after_consts, after_names) = install(after_staged)?;
+            e.proof_branches.extend(decl_name, members);
 
             // Replay realization side effects (inline attributes, records, and splitter compile queue)
             // for constants newly installed by this proof commit.

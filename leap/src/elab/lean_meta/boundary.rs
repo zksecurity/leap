@@ -3604,7 +3604,7 @@ fn matcher_info_of<C: Core>(rt: &mut Rt<H<C>>, env: Obj<Any>, name: Obj<lean::Na
     if !r.borrow().is_scalar() { return Ok(r); }
     let file = super::file_build();
     let e = rt.host.elab_ref();
-    if file && e.m.env().proof_branches.is_empty() && e.proof_branches.is_empty() { return Ok(r); }
+    if file && e.m.env().proof_branches.is_empty() && e.proof_branches.owners.is_empty() { return Ok(r); }
     let n = super::syntax::native_name_ref(&mut rt.host, name.borrow());
     let e = rt.host.elab_ref();
     let m = &e.m;
@@ -3626,9 +3626,7 @@ fn matcher_info_of<C: Core>(rt: &mut Rt<H<C>>, env: Obj<Any>, name: Obj<lean::Na
             })
         } else {
             let Some(mi) = m.info().matchers.get(&n) else { return Ok(r); };
-            let visible = e.proof_branches.iter().any(|(&owner, branch)| {
-                branch.contains(&n) && !super::env::hidden(rt, view, owner)
-            });
+            let visible = e.proof_branches.owner(n).is_some_and(|owner| !super::env::hidden(rt, view, owner));
             visible.then(|| mi.to_owned())
         }
     };

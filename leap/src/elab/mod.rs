@@ -317,6 +317,44 @@ pub type SynthRefs = im::HashMap<u32, Syntax, std::hash::BuildHasherDefault<rust
 /// at their declaration. Snapshots share the unchanged part of that map.
 type RealizationOrder = im::HashMap<Name, usize, rustc_hash::FxBuildHasher>;
 
+/// Lean's async constants in declaration order within each theorem.
+/// Queries for a single nested declaration go straight to its owner.
+/// Both maps share their roots with saved elaboration states.
+#[derive(Clone, Default)]
+struct TheoremBranches {
+    members: im::HashMap<Name, std::rc::Rc<[Name]>, rustc_hash::FxBuildHasher>,
+    owners: im::HashMap<Name, Name, rustc_hash::FxBuildHasher>,
+}
+
+impl TheoremBranches {
+    fn insert(&mut self, owner: Name, members: std::rc::Rc<[Name]>) {
+        if let Some(old) = self.members.insert(owner, members.clone()) {
+            for n in old.iter() {
+                if self.owners.get(n) == Some(&owner) { self.owners.remove(n); }
+            }
+        }
+        for &n in members.iter() {
+            if n != owner { self.owners.insert(n, owner); }
+        }
+    }
+
+    fn extend(&mut self, owner: Name, added: Vec<Name>) {
+        if added.is_empty() { return; }
+        let Some(branch) = self.members.get_mut(&owner) else { return };
+        for &n in &added { self.owners.insert(n, owner); }
+        *branch = branch.iter().copied().chain(added).collect();
+    }
+
+    fn owner(&self, n: Name) -> Option<Name> {
+        self.owners.get(&n).copied().filter(|_| !self.members.contains_key(&n))
+    }
+
+    fn clear(&mut self) {
+        self.members.clear();
+        self.owners.clear();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum SynthKind {
     TypeClass { note: Option<crate::meta::InstanceNote> },
@@ -772,7 +810,7 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) proof_branch_starts: rustc_hash::FxHashMap<Name, usize>,
     /// The constants each theorem elaborated on a branch of its own added there, in the order the module has them,
     /// itself among them: the theorem's nested constants in Lean's `Environment.asyncConstsMap`.
-    pub proof_branches: rustc_hash::FxHashMap<Name, std::rc::Rc<[Name]>>,
+    proof_branches: TheoremBranches,
     /// The constants of `realized_by`: the module's, whichever Lean environment branch realized them, as Lean
     /// memoizes a realization for every branch.
     pub(in crate::elab) realized_consts: rustc_hash::FxHashSet<Name>,

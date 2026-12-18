@@ -6080,9 +6080,10 @@ fn environment_contains<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>,
 fn contains_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64> {
     let n = super::syntax::native_name_ref(&mut rt.host, name);
     let e = rt.host.elab_ref();
-    if pending_owner(e, n).is_some()
-        || (!e.proof_branches.is_empty() && !e.m.finds_imported(n) && !e.proof_branches.contains_key(&n)
-            && e.proof_branches.values().any(|branch| branch.contains(&n)))
+    // A realization adopted on this branch is a direct binding, even
+    // when it was first made inside a different proof.
+    if !e.branch_realized.contains(&n)
+        && (pending_owner(e, n).is_some() || e.proof_branches.owner(n).is_some())
     {
         return Ok(0);
     }
@@ -14742,10 +14743,16 @@ mod import_tests {
                 let query = query.borrow().erase();
                 assert_eq!(environment_contains(rt, Env::lean(env.ref_handle()), query, false).unwrap(), 1);
                 assert_eq!(environment_contains(rt, Env::lean(env.ref_handle()), query, false).unwrap(), 1);
+                let owner = rt.elab().m.st.names.of("CacheTest");
+                rt.elab().proof_branches.insert(owner, std::rc::Rc::from([owner, name]));
+                assert_eq!(contains_in(rt, Env::lean(env.ref_handle()), query).unwrap(), 0);
                 rt.elab().async_realized.insert(name);
                 assert_eq!(environment_contains(rt, Env::lean(Env::lean(env.ref_handle()).get()), query, true).unwrap(), 0);
                 assert_eq!(environment_contains(rt, Env::lean(Env::lean(env.ref_handle()).get()), query, false).unwrap(), 1);
+                assert_eq!(contains_in(rt, Env::lean(env.ref_handle()), query).unwrap(), 0);
                 rt.elab().branch_realized.insert(name);
+                assert_eq!(contains_in(rt, Env::lean(env.ref_handle()), query).unwrap(), 1);
+                rt.elab().proof_branches.clear();
                 assert_eq!(environment_contains(rt, Env::lean(Env::lean(env.ref_handle()).get()), query, true).unwrap(), 1);
                 rt.elab().async_realized.clear();
                 rt.elab().branch_realized.clear();
