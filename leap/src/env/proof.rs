@@ -3,6 +3,7 @@
 //! or definition. A theorem's body has its own producer and read handle.
 #![forbid(unsafe_code)]
 use super::{Const, Env, Expr, Name, Store};
+use crate::elab::lean_meta::Documentation;
 use crate::kernel::worker::CheckLimit;
 use crate::modules::Exported;
 use crate::build::const_section::{self, ConstSection, SharedStoreSink};
@@ -154,14 +155,6 @@ struct Slot {
     /// The producer and every observer exchange this flag. The second side
     /// either sends a wakeup or acquires the already published result.
     rendezvous: AtomicBool,
-}
-
-/// The Markdown values Lean actually inserted on an asynchronous branch,
-/// after validation and indentation handling. Names cross store boundaries.
-#[derive(Debug)]
-pub(crate) struct Documentation {
-    pub(crate) owner: crate::expr::syntax_value::SyntaxName,
-    pub(crate) entries: Vec<(crate::expr::syntax_value::SyntaxName, Box<str>)>,
 }
 
 /// A dropped Lean promise has fallback information for elaboration, but

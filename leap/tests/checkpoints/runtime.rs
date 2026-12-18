@@ -1850,6 +1850,28 @@ theorem headerView : (by
   run_tac checkDocs ``documented
   exact True) := by trivial
 run_meta checkDocs ``documented
+
+theorem withAlias : True := borrowed
+where
+  @[inherit_doc documented] borrowed : True := by trivial
+set_option doc.verso true
+theorem withVerso : True := by
+  let rec /-- A *helper*. -/ nested : True := by trivial
+  exact nested
+meta def checkHelpers : MetaM Unit := do
+  let env ← getEnv
+  unless (← findDocString? env ``withAlias.borrowed) == some "A proof." do
+    throwError "missing inherited documentation"
+  let n := ``withVerso.nested
+  unless (versoDocStringExt.find? env n (asyncMode := .local)).isNone &&
+      (versoDocStringExt.find? env n (asyncMode := .async .mainEnv)).isSome &&
+      (versoDocStringExt.find? env n (asyncMode := .async .asyncEnv)).isSome &&
+      (versoDocStringExt.find? env n (asyncMode := .sync)).isSome do
+    throwError "incorrect documentation for {n}"
+theorem helperView : True := by
+  run_tac checkHelpers
+  trivial
+run_meta checkHelpers
 "#);
     let consumer = r#"module
 import all CompPoly.Bivariate.Bytes
@@ -1858,6 +1880,10 @@ open Lean
 run_meta do
   unless (← findDocString? (← getEnv) ``documented) == some "A proof." do
     throwError "missing imported documentation"
+  unless (← findDocString? (← getEnv) ``withAlias.borrowed) == some "A proof." do
+    throwError "missing imported alias"
+  unless (← findDocString? (← getEnv) ``withVerso.nested).isSome do
+    throwError "missing imported Verso document"
 "#;
     let project = check_project(&[("CompPoly.Bivariate.Bytes", &source), ("CompPoly", consumer)]);
     check_pool_output(&project, "CompPoly.Bivariate.Bytes");

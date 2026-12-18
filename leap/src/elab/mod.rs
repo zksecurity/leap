@@ -551,7 +551,7 @@ pub struct Elab<C: Core> {
     /// Records committed by earlier commands of this module, in publication order.
     pub(crate) module_records: Vec<crate::record::Record>,
     /// Entries of docStringExt written on completed asynchronous branches.
-    pub(crate) proof_docs: Vec<std::sync::Arc<crate::env::proof::Documentation>>,
+    pub(crate) proof_docs: Vec<std::sync::Arc<crate::elab::lean_meta::Documentation>>,
     /// The realizations a restore of the environment took back and no request realized again since: the restored
     /// environment lacks them, so the next request realizes them again (Lean's realization context hands back their
     /// constants and the environment takes them anew).

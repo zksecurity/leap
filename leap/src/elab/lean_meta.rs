@@ -12,6 +12,7 @@ mod diagnostics;
 mod do_handlers;
 pub(in crate::elab) use do_handlers::DoOp;
 mod env;
+pub(crate) use env::Documentation;
 pub(crate) mod stock;
 pub(super) use env::State as PreliminaryConstant;
 mod frame;

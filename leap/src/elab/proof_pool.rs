@@ -646,6 +646,7 @@ pub(super) fn try_dispatch_eligible_body(
         hints: None,
         exported,
         groups: vec![group],
+        proof_docs: None,
     };
 
     session.pending_proofs.push_back(PendingProof {
@@ -1757,7 +1758,7 @@ fn publish_checked_branch(
     writer: crate::env::proof::ProofPublisher, st: &mut Store, env: &crate::env::Env, proof: &Const,
     limit: CheckLimit, realized: &[Const], exports: &FxHashMap<Name, Exported>,
     aux: &[super::decl::AuxDecl], flags: &[BranchAuxDecl], exported: Exported, before: usize, records: &[u8],
-    docs: Option<Arc<crate::env::proof::Documentation>>,
+    docs: Option<Arc<crate::elab::lean_meta::Documentation>>,
 ) -> Result<(), String> {
     use crate::env::proof::Child;
     if realized.is_empty() && aux.is_empty() {

@@ -200,23 +200,7 @@ impl<C: Core> Elab<C> {
         let opts = self.m.opts();
         let changed = !opts.nonrecursive_eqns || !opts.deep_recursive_split || opts.defeq_use_backward;
         let options = if self.async_proof && changed { self.proof_equation_options_mark() } else { None };
-        let documents = if self.async_proof && preds.iter().any(|p| p.modifiers.doc.is_some()) {
-            self.proof_documents_mark().map(|mark| {
-                let names: Vec<_> = preds.iter().filter(|p| p.modifiers.doc.is_some()).map(|p| p.name).collect();
-                (mark, names)
-            })
-        } else { None };
-        let mut result = self.with_public_def_view(|me| me.add_pre_definitions_core(preds, &mut branch));
-        if let Some((mark, names)) = documents {
-            let docs = self.proof_documents(&mark, &names);
-            self.restore_proof_extension(mark);
-            if let Ok(el) = &mut result {
-                match docs {
-                    Ok(docs) => el.groups[0].proof_docs = docs,
-                    Err(error) => result = Err(error),
-                }
-            }
-        }
+        let result = self.with_public_def_view(|me| me.add_pre_definitions_core(preds, &mut branch));
         // `commitConst` publishes the nested declarations, but not the proof's localRealizationCtxMap.
         if !branch.is_empty() {
             for n in branch {
@@ -808,6 +792,7 @@ impl<C: Core> Elab<C> {
             hints,
             exported: decl.exported,
             groups: Vec::new(),
+            proof_docs: None,
         }
     }
 

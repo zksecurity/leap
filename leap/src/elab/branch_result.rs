@@ -529,7 +529,7 @@ pub(super) struct BranchModuleStep {
     constants: Option<crate::env::proof::PublishedDeclarations>,
     exports: Vec<(Exported, crate::kernel::worker::CheckLimit)>,
     records: Vec<u8>,
-    proof_docs: Vec<std::sync::Arc<crate::env::proof::Documentation>>,
+    proof_docs: Vec<std::sync::Arc<crate::elab::lean_meta::Documentation>>,
     native_terms: BranchTerms,
     matcher_kinds: Vec<BranchMatcherKind>,
     aux_flags: Vec<(bool, bool)>,

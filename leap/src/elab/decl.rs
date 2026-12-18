@@ -77,6 +77,8 @@ pub struct Elaborated {
     pub exported: crate::modules::Exported,
     /// Predefinition cliques in dependency order, including lifted definitions.
     pub groups: Vec<PreDefGroup>,
+    /// Written on the proof branch and visible to other branches only on commit.
+    pub(super) proof_docs: Option<std::sync::Arc<crate::elab::lean_meta::Documentation>>,
 }
 
 /// Inputs to a declaration body after its header and section-variable context have been elaborated.
@@ -321,8 +323,6 @@ pub struct PreDefGroup {
     pub members: Vec<(Name, Vec<Syntax>)>,
     /// The members' doc comments with their parameter binders, which `addPreDefDocs` adds after the clique compiles.
     pub docs: Vec<(Name, Syntax, Syntax)>,
-    /// Written on the proof branch and visible to other branches only on commit.
-    pub(super) proof_docs: Option<std::sync::Arc<crate::env::proof::Documentation>>,
     pub realizations: Vec<PreDefRealization>,
     /// Structural and fixed-point translations mark their source definitions as recursive.
     pub recursive: bool,
@@ -2236,7 +2236,7 @@ impl<C: Core> Elab<C> {
                 self.add_term_info(&decl_id, term, None, Some(fun_lctx), Elaborator::Anonymous, true);
             }
         }
-        if let Some(docs) = proof.groups.first_mut().and_then(|g| g.proof_docs.take()) {
+        if let Some(docs) = proof.proof_docs.take() {
             self.proof_docs.push(docs);
         }
         Ok(proof)
@@ -2260,7 +2260,7 @@ impl<C: Core> Elab<C> {
         // The body under `withDeclName`: a fresh name generator, whose child the branch takes (`mkChild` of index 1).
         let aux_lemmas = self.module_aux_lemmas.len();
         let matchers = self.module_matchers.len();
-        let lean_aux_lemmas = if fork { self.aux_lemma_cache_mark() } else { None };
+        let extensions = if fork { self.proof_extension_marks() } else { None };
         if fork {
             self.proof_branch_starts.insert(decl_name, self.effects.consts.len());
         }
@@ -2366,8 +2366,11 @@ impl<C: Core> Elab<C> {
         })();
         if fork {
             self.truncate_module_lists(self.aux_decls.len(), aux_lemmas, matchers);
-            if let Some(mark) = lean_aux_lemmas {
-                self.restore_proof_extension(mark);
+            if let Some(marks) = extensions {
+                let docs = self.finish_proof_extensions(marks, decl_name, result.is_ok());
+                let mut proof = result?;
+                proof.proof_docs = docs?;
+                return Ok(proof);
             }
         }
         result
