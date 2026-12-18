@@ -1934,3 +1934,47 @@ theorem tracedFromOutside : True := by
     assert_eq!(warnings, ["quoted guard"], "{log}");
     assert!(log.contains("[Elab.info]") && log.contains("tracedFromOutside"), "{log}");
 }
+
+#[test]
+fn proof_pool_compiles_lifted_definitions_with_their_own_options() {
+    let mut source = proof_pool_module("public meta import Lean.DocString");
+    source.push_str(r#"
+@[expose] def signOf : Int → Int
+  | 0 => 0
+  | .ofNat n => .ofNat (n + 1)
+  | .negSucc n => .negSucc n
+
+/-- Zero is fixed. -/
+theorem atZero : signOf 0 = 0 := by simp [signOf]
+
+open Nat in
+set_option trace.compiler.ir.result true in
+theorem withHelper (b : Bool) : True := by
+  let _ := helper b
+  trivial
+where
+  helper (b : Bool) : Int := if b then 2 else 0
+
+@[inherit_doc atZero]
+theorem sameZero : signOf 0 = 0 := by simp [signOf]
+
+set_option Elab.async false in
+theorem inlineBody (b : Bool) : True := by
+  let _ := helper b
+  trivial
+where
+  helper (b : Bool) : Int := if b then 3 else 0
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    let out = project.0.join("out");
+    let inline = project.0.join("inline");
+    let stderr = run_build(&project, &inline, "CompPoly", &[("LEAP_PROFILE_BUILD", "1".into())]);
+    assert_eq!(statuses(&inline, &stderr), ["CompPoly"], "{stderr}");
+    assert_eq!(rows(&out)[0]["workerProofs"], 62);
+    let messages = |d: &std::path::Path| std::fs::read_to_string(d.join("CompPoly.messages")).unwrap_or_default();
+    let log = messages(&out);
+    assert_eq!(log.matches("[Compiler.IR] [result]").count(), 1, "{log}");
+    assert!(log.contains("withHelper.helper") && !log.contains("def _private.CompPoly.0.signOf"), "{log}");
+    assert_eq!(log, messages(&inline));
+    assert_eq!(artifacts(&inline), artifacts(&out));
+}
