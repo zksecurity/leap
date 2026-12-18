@@ -53,7 +53,7 @@ impl ProofArchive {
     pub(crate) fn reserve(&self) -> Result<(ProofPublisher, ProofValue), String> {
         let storage = self.storage()?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let slot = Arc::new(Slot { storage, id, result: OnceLock::new(), observed: AtomicBool::new(false) });
+        let slot = Arc::new(Slot { storage, id, result: OnceLock::new(), rendezvous: AtomicBool::new(false) });
         Ok((ProofPublisher(Arc::clone(&slot)), ProofValue(slot)))
     }
 
@@ -151,7 +151,9 @@ struct Slot {
     storage: Arc<Storage>,
     id: u32,
     result: OnceLock<Result<Publication, String>>,
-    observed: AtomicBool,
+    /// The producer and every observer exchange this flag. The second side
+    /// either sends a wakeup or acquires the already published result.
+    rendezvous: AtomicBool,
 }
 
 /// A dropped Lean promise has fallback information for elaboration, but
@@ -229,7 +231,7 @@ impl Drop for ProofPublisher {
             let _ = self.0.result.set(Err("theorem producer exited before publication".into()));
         }
         // Every exit, including a panic, resolves the task in each observing runtime.
-        if self.0.observed.load(Ordering::Acquire) {
+        if self.0.rendezvous.swap(true, Ordering::AcqRel) {
             lean_rt::tasks::notify_shared_completion();
         }
     }
@@ -261,7 +263,7 @@ impl ProofValue {
     /// Register before polling. A reader racing publication sees the result on its first
     /// poll, even if the producer has already checked for observers.
     pub(crate) fn observe_commit(&self) -> impl Fn() -> Option<Result<bool, String>> + use<> {
-        self.0.observed.store(true, Ordering::Release);
+        self.0.rendezvous.swap(true, Ordering::AcqRel);
         let slot = Arc::clone(&self.0);
         move || slot.result.get().map(|r| {
             r.as_ref().map(|p| matches!(p, Publication::Committed { .. })).map_err(Clone::clone)

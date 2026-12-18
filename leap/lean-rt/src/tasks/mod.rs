@@ -375,7 +375,7 @@ pub(crate) fn block<H: Host>(rt: &mut Rt<H>) -> R<()> {
                 switch_to(rt, next);
             } else if !run_ready(rt)? {
                 if !rt.tasks.sched.fibers[cur].as_ref().unwrap().blocked { continue; }
-                if !wait_for_event(rt)? {
+                if !wait_for_event(rt, false)? {
                     return trap("waiting on something no running task or event can bring about");
                 }
             }
@@ -390,9 +390,11 @@ pub(crate) fn block<H: Host>(rt: &mut Rt<H>) -> R<()> {
 /// The drain can wake a fiber without starting a task. Publication can also
 /// replace OBSERVED_PENDING_TASK before the owner sends its notification, so
 /// inspect the pending flag before scanning for completed tasks.
-fn wait_for_event<H: Host>(rt: &mut Rt<H>) -> R<bool> {
+fn wait_for_event<H: Host>(rt: &mut Rt<H>, finishing: bool) -> R<bool> {
     if !rt.tasks.sched.runnable.is_empty() { return Ok(true); }
-    let pending = shared_pending(rt);
+    // Only finalization itself needs all retained results. During an ordinary
+    // wait a live handle alone says nothing about what can wake a blocked fiber.
+    let pending = (finishing && !rt.tasks.deferred.is_empty()) || shared_pending(rt);
     if process_shared_completions(rt, true)? { return Ok(true); }
     if !pending { return crate::prims::uv::run_once(rt); }
     let before = COMPLETION_GENERATION.load(Ordering::Acquire);
@@ -422,7 +424,7 @@ pub fn finish<H: Host>(rt: &mut Rt<H>) -> R<()> {
         s.queue(cur, false);
         if let Some(next) = s.next() {
             switch_to(rt, next);
-        } else if !run_ready(rt)? && !wait_for_event(rt)? {
+        } else if !run_ready(rt)? && !wait_for_event(rt, !others)? {
             return Ok(());
         }
     }
@@ -526,7 +528,12 @@ fn task_may_complete_remotely(task: Ref<'_>, my_id: usize, here: u32, state: &Sh
 /// a shared cell sets foreign observation without sharing its resolver, so a leaked local promise fails instead of
 /// waiting forever.
 fn shared_pending<H: Host>(rt: &Rt<H>) -> bool {
-    if !rt.tasks.deferred.is_empty() { return true; }
+    if rt.tasks.deferred.iter().any(|(key, d)| {
+        rt.tasks.waiters.contains_key(key) || rt.tasks.dependents.contains_key(key)
+            || d.task.borrow().task_has_foreign_observer()
+    }) {
+        return true;
+    }
     let state = SHARED_STATE.lock().unwrap();
     let here = std::process::id();
     rt.tasks.waiters.values().map(|(t, _)| t.borrow())
@@ -1225,6 +1232,18 @@ mod tests {
     }
 
     #[test]
+    fn retaining_a_deferred_result_does_not_keep_an_unrelated_wait_alive() {
+        let mut rt = Rt::new(NoHost);
+        let t = deferred_task(&mut rt, || None);
+        assert!(!shared_pending(&rt));
+        let local = pending_task(&mut rt, Obj::scalar(0));
+        assert!(task_value(&mut rt, local).is_err());
+        assert!(t.borrow().task_result().is_none());
+        t.borrow().task_observe();
+        assert!(shared_pending(&rt));
+    }
+
+    #[test]
     fn an_external_result_does_not_block_an_unrelated_wait() {
         let mut rt = Rt::new(NoHost);
         let gate = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -1274,7 +1293,7 @@ mod tests {
         complete(&mut other, source.borrow(), Obj::scalar(42)).unwrap();
         assert!(run_ready(&mut rt).unwrap());
         assert!(!rt.tasks.sched.runnable.is_empty());
-        assert!(wait_for_event(&mut rt).unwrap());
+        assert!(wait_for_event(&mut rt, false).unwrap());
         finish(&mut rt).unwrap();
         assert_eq!(task.borrow().task_result().unwrap().unbox(), 42);
     }
