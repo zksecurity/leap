@@ -308,12 +308,13 @@ impl Names {
         self.zygote_lean_hashes = Arc::new(std::mem::take(self.lean_hashes.get_mut()));
     }
 
-    /// Freeze current names for proof workers with zero copies of the underlying arrays or lookup tables.
+    /// Extend the frozen tables in place between modules. An older view
+    /// keeps its own tables if its workers are still alive.
     pub(crate) fn snapshot_for_proof_worker(&mut self) -> ProofNamesBase {
         if self.frozen_map.is_none() && !self.map.get_mut().is_empty() {
             self.frozen_map = Some(Arc::new(std::mem::take(self.map.get_mut())));
         } else if let Some(fm) = &mut self.frozen_map && !self.map.get_mut().is_empty() {
-            let mut merged = (**fm).clone();
+            let merged = Arc::make_mut(fm);
             let nodes = &self.nodes;
             for n in self.map.get_mut().drain() {
                 let node = nodes[n.0 as usize];
@@ -323,18 +324,16 @@ impl Names {
                     part_hash(Name(nd.pre), nd.part())
                 });
             }
-            *fm = Arc::new(merged);
         }
         if self.frozen_str_map.is_none() && !self.str_map.get_mut().is_empty() {
             self.frozen_str_map = Some(Arc::new(std::mem::take(self.str_map.get_mut())));
         } else if let Some(fsm) = &mut self.frozen_str_map && !self.str_map.get_mut().is_empty() {
-            let mut merged = (**fsm).clone();
+            let merged = Arc::make_mut(fsm);
             let syms = &self.syms;
             for id in self.str_map.get_mut().drain() {
                 let h = rustc_hash::FxBuildHasher.hash_one(syms.get(id));
                 merged.insert_unique(h, id, |&k| rustc_hash::FxBuildHasher.hash_one(syms.get(k)));
             }
-            *fsm = Arc::new(merged);
         }
         ProofNamesBase {
             base: self.base,
@@ -902,6 +901,32 @@ mod publication_tests {
             assert!(matches!(published.component(prefix), Some((Name::ANON, NameComponent::Str("Compiler")))));
             assert!(published.component(new).is_none());
         }).join().unwrap();
+    }
+
+    #[test]
+    fn proof_name_snapshots_reuse_unshared_tables_and_isolate_live_readers() {
+        let mut names = Names::new();
+        let first = names.of("First");
+        let initial = names.snapshot_for_proof_worker();
+        let name_table = Arc::as_ptr(initial.frozen_map.as_ref().unwrap());
+        let symbol_table = Arc::as_ptr(initial.frozen_str_map.as_ref().unwrap());
+        drop(initial);
+
+        let second = names.str(first, "second");
+        let live = names.snapshot_for_proof_worker();
+        assert_eq!(name_table, Arc::as_ptr(live.frozen_map.as_ref().unwrap()));
+        assert_eq!(symbol_table, Arc::as_ptr(live.frozen_str_map.as_ref().unwrap()));
+        let mut old = live.install();
+        drop(live);
+
+        let third = names.str(second, "third");
+        let current = names.snapshot_for_proof_worker().install();
+        assert_eq!(current.find_str(second, "third"), Some(third));
+        assert_eq!(old.find_str(first, "second"), Some(second));
+        assert_eq!(old.find_str(second, "third"), None);
+        let private = old.str(second, "private");
+        assert_eq!(old.display(private), "First.second.private");
+        assert_eq!(current.find_sym("private"), None);
     }
 
     #[test]
