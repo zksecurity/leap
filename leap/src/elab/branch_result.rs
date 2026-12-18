@@ -539,8 +539,8 @@ impl BranchModuleStep {
                 .collect()
         };
         let mut new_thms = Vec::new();
-        for i in modules.constants(current) {
-            if i >= start_idx && i < env_len {
+        for i in modules.constants_from(current, start_idx) {
+            if i < env_len {
                 let c = m.env().at(m.st_ref(), i);
                 if m.branch_installation(c.name) == Some(i as u32) && m.sees_name_in_view(c.name) {
                     let export = modules.exported_form(current, i).expect("module constant export");

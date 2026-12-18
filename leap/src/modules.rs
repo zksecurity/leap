@@ -234,6 +234,14 @@ mod tests {
         assert!(branch.constants(2).next().is_none());
         assert_eq!(sibling.constants(2).collect::<Vec<_>>(), vec![4]);
         assert!(sibling.constants(1).next().is_none());
+        branch.push_const(1, 7, env.at(&st, 0), Exported::AsIs);
+        branch.push_const(1, 8, env.at(&st, 0), Exported::AsIs);
+        for m in 0..4 {
+            for start in 0..=9 {
+                let tail: Vec<_> = branch.constants(m).filter(|&i| i >= start).collect();
+                assert_eq!(branch.constants_from(m, start).collect::<Vec<_>>(), tail);
+            }
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1306,15 +1314,20 @@ impl ModuleConstIndex {
         }
     }
 
-    fn constants(&self, m: u32) -> ModuleConstIter<'_> {
+    fn constants_from(&self, m: u32, start: usize) -> ModuleConstIter<'_> {
         if let Some(indices) = self.extra.get(&m) {
-            ModuleConstIter::Append { vec: indices, pos: 0 }
-        } else if let Some(Some((s, e))) = self.dep_ranges.get(m as usize) {
-            if s < e {
-                ModuleConstIter::Range((*s as usize)..(*e as usize))
-            } else {
-                ModuleConstIter::Empty
+            // Installations are appended in environment order. A proof
+            // branch usually asks for only the last command's declarations.
+            let mut pos = 0;
+            if start != 0 {
+                pos = indices.len();
+                while pos > 0 && indices[pos - 1] as usize >= start {
+                    pos -= 1;
+                }
             }
+            ModuleConstIter::Append { vec: indices, pos }
+        } else if let Some(Some((s, e))) = self.dep_ranges.get(m as usize) {
+            ModuleConstIter::Range(start.max(*s as usize)..*e as usize)
         } else {
             ModuleConstIter::Empty
         }
@@ -1524,7 +1537,10 @@ impl Modules {
         Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), names: module_names.into(), by_name, imports: imports.into(), is_module: is_module.into(), of_const: of_const.into(), by_module, form: form.into(), axioms: Axioms::from_indices(deferred_axioms), adopted_bits: build_adopted_bits(&adopted), adopted: adopted.into(), state_gen: next_module_id() }
     }
     pub(crate) fn constants(&self, m: u32) -> impl Iterator<Item = usize> + '_ {
-        self.by_module.constants(m)
+        self.by_module.constants_from(m, 0)
+    }
+    pub(crate) fn constants_from(&self, m: u32, start: usize) -> impl Iterator<Item = usize> + '_ {
+        self.by_module.constants_from(m, start)
     }
     /// The constants module `m` holds, as its `.olean` lists them: those it installed, then in index order those it
     /// adopted, an identical constant another module added that its own realization took up.
