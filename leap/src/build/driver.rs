@@ -3111,6 +3111,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         e.suppress_elab_errors = false;
         e.leave_top_level_command();
+        crate::elab::proof_pool::publish_realizations(e);
         if crate::tactic_dump::enabled() {
             if crate::tactic_dump::done(fe.file.pos) {
                 let refs: Vec<_> = consts.iter().collect();

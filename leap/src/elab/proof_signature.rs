@@ -66,6 +66,7 @@ pub(super) struct ProofStepDelta {
     parser: Option<BranchParserView>,
     ext_scope: BranchExtensionScope,
     ext_states: BranchExtensionStatesDelta,
+    contexts: Vec<lean_meta::ProofRealization>,
 }
 
 impl ProofStepDelta {
@@ -76,7 +77,8 @@ impl ProofStepDelta {
         }
         lean_meta::with_proof_runtime(e, |rt| {
             lean_meta::install_proof_scope_ref(rt, &self.ext_scope);
-            self.ext_states.install_incremental(rt, &mut cursor.remapped_nodes)
+            self.ext_states.install_incremental(rt, &mut cursor.remapped_nodes)?;
+            lean_meta::ProofRealization::install(rt, &self.contexts)
         }).ok_or("proof worker has no Lean runtime")??;
         Ok(())
     }
@@ -101,6 +103,58 @@ pub(super) struct ProofStepCapture {
 impl ProofStepCapture {
     pub(super) fn new(shared_names: usize) -> Self {
         Self { shared_names, ..Self::default() }
+    }
+
+    /// A declaration-time realization context can precede the next worker
+    /// job by several commands. Preserve its own prefix in the same log.
+    pub(super) fn record_contexts(
+        &mut self,
+        e: &mut Elab<NativeMeta>,
+        step_log: &ProofStepLog,
+        mut contexts: Vec<(Name, lean_meta::ProofRealization)>,
+    ) -> Result<(), String> {
+        lean_meta::with_proof_runtime(e, |rt| {
+            contexts.retain(|(n, context)| context.installed(rt, *n));
+        }).ok_or("realization capture has no Lean runtime")?;
+        if !contexts.is_empty() {
+            self.append(e, step_log, contexts.into_iter().map(|(_, c)| c).collect(), |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    fn append<T>(
+        &mut self,
+        e: &mut Elab<NativeMeta>,
+        step_log: &ProofStepLog,
+        contexts: Vec<lean_meta::ProofRealization>,
+        capture: impl FnOnce(&mut lean_rt::interp::Rt<lean_meta::MetaHost<NativeMeta>>) -> Result<T, String>,
+    ) -> Result<(usize, T), String> {
+        let (module_step, wm_update) = BranchModuleStep::capture_incremental(e, &self.module_wm)?;
+        let prev_scope_len = self.scope_len;
+        let (value, ext_scope, new_scope_len, ext_states) = lean_meta::with_proof_runtime(e, |rt| {
+            let value = capture(rt)?;
+            let (ext_scope, new_scope_len) = lean_meta::capture_proof_scope_from(rt, prev_scope_len);
+            if new_scope_len < prev_scope_len {
+                return Err("proof scope log shrank since previous checkpoint".into());
+            }
+            let ext_states = BranchExtensionStatesDelta::capture_incremental(rt, &mut self.ext_tracker)?;
+            Ok::<_, String>((value, ext_scope, new_scope_len, ext_states))
+        }).ok_or("proof capture has no Lean runtime")??;
+        self.module_wm.apply(wm_update);
+        self.scope_len = new_scope_len;
+        let step = Arc::new(Mutex::new(ProofStepDelta {
+            module: module_step,
+            parser: e.parser_view.as_ref().and_then(|view| self.parser.advance(view, &e.m.st.names, self.shared_names)),
+            ext_scope,
+            ext_states,
+            contexts,
+        }));
+        let target_step = {
+            let mut log = step_log.lock().expect("proof step log lock");
+            log.push(Some(step));
+            log.len()
+        };
+        Ok((target_step, value))
     }
 }
 
@@ -127,38 +181,17 @@ pub(super) struct BranchProofSignature {
 
 impl BranchProofSignature {
 
-    /// Capture only the monotonic module+extension step delta + transient/scope/options for an async linter job.
-    pub(super) fn capture_lint_env(
+    /// Capture the command view shared by proof and linter jobs.
+    pub(super) fn capture_env(
         e: &mut Elab<NativeMeta>,
         cap: &mut ProofStepCapture,
         step_log: &ProofStepLog,
     ) -> Result<(usize, BranchTransientHeader, BranchNativeScope, BranchScopeOptions), String> {
-        let (module_step, wm_update) = BranchModuleStep::capture_incremental(e, &cap.module_wm)?;
         let transient = BranchTransientHeader::capture(e);
         let native_scope = BranchNativeScope::capture(&e.scope, &e.m, &e.file_text)?;
-        let prev_scope_len = cap.scope_len;
-        let (options, ext_scope, new_scope_len, ext_states) = lean_meta::with_proof_runtime(e, |rt| {
-            let options = BranchScopeOptions::capture(rt).map_err(|lean_rt::interp::Trap(message)| message)?;
-            let (ext_scope, new_scope_len) = lean_meta::capture_proof_scope_from(rt, prev_scope_len);
-            if new_scope_len < prev_scope_len {
-                return Err("proof scope log shrank since previous checkpoint".into());
-            }
-            let ext_states = BranchExtensionStatesDelta::capture_incremental(rt, &mut cap.ext_tracker)?;
-            Ok::<_, String>((options, ext_scope, new_scope_len, ext_states))
-        }).ok_or("lint capture has no Lean runtime")??;
-        cap.module_wm.apply(wm_update);
-        cap.scope_len = new_scope_len;
-        let step = Arc::new(Mutex::new(ProofStepDelta {
-            module: module_step,
-            parser: e.parser_view.as_ref().and_then(|view| cap.parser.advance(view, &e.m.st.names, cap.shared_names)),
-            ext_scope,
-            ext_states,
-        }));
-        let target_step = {
-            let mut log = step_log.lock().expect("proof step log lock");
-            log.push(Some(step));
-            log.len()
-        };
+        let (target_step, options) = cap.append(e, step_log, Vec::new(), |rt| {
+            BranchScopeOptions::capture(rt).map_err(|lean_rt::interp::Trap(message)| message)
+        })?;
         Ok((target_step, transient, native_scope, options))
     }
 
@@ -169,9 +202,6 @@ impl BranchProofSignature {
         cap: &mut ProofStepCapture,
         step_log: &ProofStepLog,
     ) -> Result<Self, String> {
-        let (module_step, wm_update) = BranchModuleStep::capture_incremental(e, &cap.module_wm)?;
-        let transient = BranchTransientHeader::capture(e);
-        let native_scope = BranchNativeScope::capture(&e.scope, &e.m, &e.file_text)?;
         let rm_fp = BranchRealizationMemo::fingerprint(e);
         let realization_memo = if let Some((prev_fp, prev_memo)) = &cap.cached_realization_memo && *prev_fp == rm_fp {
             Arc::clone(prev_memo)
@@ -180,31 +210,7 @@ impl BranchProofSignature {
             cap.cached_realization_memo = Some((rm_fp, Arc::clone(&memo)));
             memo
         };
-        let prev_scope_len = cap.scope_len;
-        let (options, ext_scope, new_scope_len, ext_states) = lean_meta::with_proof_runtime(e, |rt| {
-            let options = BranchScopeOptions::capture(rt).map_err(|lean_rt::interp::Trap(message)| message)?;
-            let (ext_scope, new_scope_len) = lean_meta::capture_proof_scope_from(rt, prev_scope_len);
-            if new_scope_len < prev_scope_len {
-                return Err("proof scope log shrank since previous checkpoint".into());
-            }
-            let ext_states = BranchExtensionStatesDelta::capture_incremental(rt, &mut cap.ext_tracker)?;
-            Ok::<_, String>((options, ext_scope, new_scope_len, ext_states))
-        }).ok_or("proof signature has no Lean runtime")??;
-
-        // Commit watermarks and append step only after all captures succeeded.
-        cap.module_wm.apply(wm_update);
-        cap.scope_len = new_scope_len;
-        let step = Arc::new(Mutex::new(ProofStepDelta {
-            module: module_step,
-            parser: e.parser_view.as_ref().and_then(|view| cap.parser.advance(view, &e.m.st.names, cap.shared_names)),
-            ext_scope,
-            ext_states,
-        }));
-        let target_step = {
-            let mut log = step_log.lock().expect("proof step log lock");
-            log.push(Some(step));
-            log.len()
-        };
+        let (target_step, transient, native_scope, options) = Self::capture_env(e, cap, step_log)?;
 
         let extra_ctxs = [commit.fun_lctx];
         let extra_fvars: Vec<u32> = e.aux_rec_decls.iter().map(|&(fv, _)| fv).collect();

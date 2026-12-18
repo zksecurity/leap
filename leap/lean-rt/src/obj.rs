@@ -1218,7 +1218,21 @@ impl<T> PublishedObj<T> {
         Ok(Self { obj: Some(object), transit_pid: None })
     }
 
+    /// An independent reference on a receiving runtime.
+    pub fn to_obj(&self) -> Obj<T> { self.obj.as_ref().expect("published object").clone() }
+
     pub fn into_obj(mut self) -> Obj<T> { self.obj.take().expect("published object") }
+}
+
+impl<T> PublishedObj<crate::view::StRef<T>> {
+    /// A shared ST reference with a pure initial value. Every later write
+    /// goes through the runtime's shared-cell publication protocol.
+    pub fn pure_ref(initial: Obj<T>) -> Result<Self, String> {
+        let initial = PublishedObj::pure(initial)?.into_obj();
+        let reference = Obj::<crate::view::StRef<T>>::unattached(initial);
+        reference.mark_mt();
+        Ok(Self { obj: Some(reference), transit_pid: None })
+    }
 }
 
 impl<T> Drop for PublishedObj<T> {

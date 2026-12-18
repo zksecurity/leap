@@ -67,6 +67,7 @@ impl ImageEntryTable {
 
 #[path = "env/realize.rs"]
 mod realize;
+pub(in crate::elab) use realize::ProofRealization;
 
 #[derive(Clone)]
 pub(super) struct Checkpoint(realize::View);

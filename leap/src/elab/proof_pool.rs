@@ -301,6 +301,9 @@ pub(crate) struct ProofPoolSession {
     max_workers: usize,
     step_log: ProofStepLog,
     capture: ProofStepCapture,
+    /// None when the declaration-time environment contains runtime-local
+    /// data. Later proofs need that environment and stay on this runtime.
+    contexts: Option<Vec<(Name, lean_meta::ProofRealization)>>,
     captured_runtime: Option<ProofRuntime>,
     step_log_pruned: usize,
     pending_proofs: VecDeque<PendingProof>,
@@ -329,6 +332,19 @@ pub(crate) struct ProofPoolSession {
     next_worker_epoch: usize,
     inline_theorems: usize,
     activated: bool,
+}
+
+/// Publish only contexts which survived their command's rollback scopes.
+pub(crate) fn publish_realizations(e: &mut Elab<NativeMeta>) {
+    if !e.proof_pool.as_ref().and_then(|s| s.contexts.as_ref()).is_some_and(|pending| !pending.is_empty()) {
+        return;
+    }
+    let mut session = e.proof_pool.take().expect("active proof pool");
+    let contexts = session.contexts.take().expect("pending realization contexts");
+    if session.capture.record_contexts(e, &session.step_log, contexts).is_ok() {
+        session.contexts = Some(Vec::new());
+    }
+    e.proof_pool = Some(session);
 }
 
 impl ProofPoolSession {
@@ -365,6 +381,7 @@ impl ProofPoolSession {
             max_workers,
             step_log: Arc::new(Mutex::new(Vec::new())),
             capture: ProofStepCapture::new(e.m.st.names.len()),
+            contexts: Some(Vec::new()),
             captured_runtime: None,
             step_log_pruned: 0,
             pool: None,
@@ -385,6 +402,15 @@ impl ProofPoolSession {
             inline_theorems: 0,
             activated: false,
         })
+    }
+
+    pub(super) fn note_realization(&mut self, n: Name, context: Result<lean_meta::ProofRealization, String>) {
+        if let Some(contexts) = &mut self.contexts {
+            match context {
+                Ok(shared) => contexts.push((n, shared)),
+                Err(_) => self.contexts = None,
+            }
+        }
     }
 
     pub(super) fn record_inline_theorem(&mut self) {
@@ -500,6 +526,7 @@ pub(super) fn try_dispatch_eligible_body(
     // custom values that cannot be sent to a different runtime. A single
     // producer owns the immediate linter continuation.
     if !session.activated || !session.async_linter || !session.command_infos.is_empty()
+        || session.contexts.as_ref().is_none_or(|pending| !pending.is_empty())
         || trace_elab_info_enabled(e) || !e.lean_meta_can_async_lint()
     {
         e.proof_pool = Some(session);
@@ -710,7 +737,7 @@ fn schedule_linter(
     // A linter observes the completed command, including the declaration,
     // its attributes and the command's extension states. This applies even
     // when it runs on the worker that just proved the theorem.
-    let env_cap = BranchProofSignature::capture_lint_env(e, &mut session.capture, &session.step_log);
+    let env_cap = BranchProofSignature::capture_env(e, &mut session.capture, &session.step_log);
     let (target_step, transient, native_scope, options) = match env_cap {
         Ok(v) => v,
         Err(_) => return Ok(false),

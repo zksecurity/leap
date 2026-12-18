@@ -30,6 +30,9 @@ pub(super) struct Scopes {
     /// constant, kept with their memo for the rest of the module: the environments the native elaborator gives Lean
     /// code later do not carry them.
     declared: FxHashMap<u32, State>,
+    /// Permanent declaration contexts received from the command runtime.
+    /// A worker's temporary proof environment can roll back independently.
+    proof_contexts: FxHashMap<u32, (State, usize)>,
     pub(super) active: usize,
     invocation: usize,
     next_invocation: usize,
@@ -384,11 +387,13 @@ impl Scopes {
         self.objects.end_module();
         self.shared_objects.end_module();
         self.declared.clear();
+        self.proof_contexts.clear();
     }
     pub(super) fn forget_imported(&mut self) {
         self.end_declaration();
         self.imported.clear();
         self.declared.clear();
+        self.proof_contexts.clear();
     }
     pub(super) fn collect(&mut self) -> bool {
         let mut collected = false;
@@ -1308,6 +1313,10 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     let mut context = out.borrow().field(0).copy_ctor();
     context.set(0, saved);
     drop(out);
+    if env_checked.scope() == 0 && rt.host.elab_ref().proof_pool.is_some() {
+        let shared = ProofRealization::capture(rt, n, &mut context);
+        rt.elab().proof_pool.as_mut().expect("module pool").note_realization(n, shared);
+    }
     rt.host.exts.realizations.declared.insert(n.0, State::from(context.clone()));
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [after.to_owned(), name.to_owned(), context])?;
@@ -1347,10 +1356,69 @@ pub(super) fn modules_scope(map: Ref<'_>) -> usize {
     map.external::<Root>().expect("a module handle").get().id
 }
 
+/// The parts of a declaration-time realization context that are shared
+/// across stores. Lean owns the memo and its promise protocol. Environments
+/// have native handles, so each reader freezes its own view at the same
+/// permanent module step.
+pub(in crate::elab) struct ProofRealization {
+    name: crate::expr::syntax_value::SyntaxName,
+    options: lean_rt::obj::PublishedObj,
+    memo: lean_rt::obj::PublishedObj<lean_rt::view::StRef<Any>>,
+    order: usize,
+}
+
+impl ProofRealization {
+    fn capture<C: Core>(rt: &mut Rt<H<C>>, n: Name, context: &mut Obj) -> Result<Self, String> {
+        use lean_rt::obj::PublishedObj;
+        let e = rt.host.elab_ref();
+        let name = crate::expr::syntax_value::SyntaxName::capture(&e.m.st_ref().names, n);
+        let order = e.realizations_enabled[&n];
+        let options = PublishedObj::pure(context.borrow().field(1).to_owned())?;
+        // enableRealizationsForConst constructed a fresh, empty map. Give
+        // all later readers, including the command thread, the same cell.
+        let memo = PublishedObj::pure_ref(context.borrow().field(2).read_ref_cell(false))?;
+        context.set(2, memo.to_obj().erase());
+        Ok(Self { name, options, memo, order })
+    }
+
+    pub(in crate::elab) fn installed<C: Core>(&self, rt: &Rt<H<C>>, n: Name) -> bool {
+        rt.host.exts.realizations.declared.get(&n.0)
+            .is_some_and(|c| c.ref_handle().field(2).same(self.memo.to_obj().borrow().erase()))
+    }
+
+    pub(in crate::elab) fn install<C: Core>(rt: &mut Rt<H<C>>, entries: &[Self]) -> Result<(), String> {
+        if entries.is_empty() { return Ok(()); }
+        let module = rt.elab().module;
+        let env = super::environment(rt, module).map_err(|Trap(message)| message)?;
+        let env = super::Env::of(env.ref_handle()).map_err(|Trap(message)| message)?;
+        let frozen = freeze(rt, env, false).map_err(|Trap(message)| message)?;
+        let id = super::Env::of(frozen.borrow()).map_err(|Trap(message)| message)?.scope();
+        let mut enabled: FxHashMap<Name, usize> = rt.host.exts.realizations.proof_contexts.iter()
+            .map(|(&n, &(_, order))| (Name(n), order)).collect();
+        for entry in entries {
+            let name = entry.name.intern(&mut rt.elab().m.st().names);
+            enabled.insert(name, entry.order);
+            let context = Obj::ctor(0, [frozen.clone(), entry.options.to_obj(), entry.memo.to_obj().erase()], 0);
+            rt.host.exts.realizations.proof_contexts.insert(name.0, (State::from(context), entry.order));
+        }
+        let context = rt.host.exts.realizations.context(id);
+        context.body.borrow_mut().as_mut().expect("new realization context").realizations_enabled = enabled;
+        Ok(())
+    }
+}
+
+fn proof_context<C: Core>(rt: &Rt<H<C>>, n: Name) -> Option<&State> {
+    let scopes = &rt.host.exts.realizations;
+    let (context, _) = scopes.proof_contexts.get(&n.0)?;
+    if scopes.active() != 0 && !rt.host.elab_ref().realizations_enabled.contains_key(&n) { return None; }
+    Some(context)
+}
+
 /// Whether `enableRealizationsForConst` made a realization context for the module's constant `name`.
 fn declared_realizes<C: Core>(rt: &mut Rt<H<C>>, name: Ref<'_>) -> bool {
     let n = super::super::syntax::native_name_ref(&mut rt.host, name);
     rt.host.exts.realizations.declared.contains_key(&n.0)
+        || proof_context(rt, n).is_some()
 }
 
 /// `env` with the realization context `enableRealizationsForConst` made for the module's constant `name` when `env`'s
@@ -1361,7 +1429,8 @@ fn with_declared_context<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>
     let map = env.field(6);
     if !context_lookup(rt, map, name)?.borrow().is_scalar() { return Ok(None); }
     let n = super::super::syntax::native_name_ref(&mut rt.host, name);
-    let Some(context) = rt.host.exts.realizations.declared.get(&n.0).cloned() else { return Ok(None) };
+    let Some(context) = rt.host.exts.realizations.declared.get(&n.0).or_else(|| proof_context(rt, n)).cloned()
+        else { return Ok(None) };
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [map.to_owned(), name.to_owned(), context.into_obj()])?;
     let mut copy = env.copy_ctor();
