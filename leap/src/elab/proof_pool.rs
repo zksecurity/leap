@@ -1138,7 +1138,15 @@ fn commit_one_proof(
 
     match packet.aux_before {
         Ok(worker_aux_before) => {
-            let real_value = pending.body.decode(&e.m.st)?;
+            // The producer has published the body. Keep its file handle
+            // through kernel submission and artifact construction.
+            let Some(updated_thm) = e.m.env_get(decl_name).cloned() else {
+                return Err("pending theorem has no local declaration".into());
+            };
+            if !matches!(&updated_thm.kind, crate::env::Kind::Thm { value, .. }
+                if value.local_proof().is_some_and(|p| p.same_producer(&pending.body))) {
+                return Err("a different declaration replaced a pending theorem".into());
+            }
             let default_limit = pending.check_limit;
 
             // Collect ALL before-theorem dependencies (realized constants + aux_decls[..worker_aux_before])
@@ -1358,10 +1366,6 @@ fn commit_one_proof(
                 }
             }
 
-            // Patch `decl_name`'s theorem value in `e.m.env`, `consts`, and `e.m.kernel_pending`.
-            e.m.env.set_thm_value(decl_name, real_value)?;
-            let updated_thm = e.m.env_get(decl_name).cloned().expect("patched theorem const");
-
             // If a later main-thread command already realized a constant that this proof or its
             // staged realizations reference (e.g. `_sparseCasesOn_1.else_eq`), that constant now sits
             // in `kernel_pending` and `consts` AFTER `decl_name`. Pull it (and its transitive deps
@@ -1449,7 +1453,9 @@ fn commit_one_proof(
 
 fn collect_const_deps(st: &Store, env: &crate::env::Env, c: &Const, out: &mut Vec<Name>) {
     let mut stack = vec![c.ty];
-    if let Some(val) = env.value(st, c) {
+    if let crate::env::Kind::Thm { value, .. } = &c.kind && let Some(proof) = value.unread_local() {
+        out.extend(proof.used_constants(st).expect("local theorem dependencies"));
+    } else if let Some(val) = env.value(st, c) {
         stack.push(val);
     }
     let mut seen: FxHashSet<Expr> = Default::default();

@@ -184,6 +184,16 @@ impl ProofValue {
         Ok(f(section, root))
     }
 
+    pub(crate) fn same_producer(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn fold(&self, st: &Store, mut emit: impl FnMut(crate::expr::E) -> Expr) -> Result<Expr, String> {
+        self.read(|section, root| {
+            section.fold_expr(root, &mut SharedStoreSink { st }, &mut Default::default(), |_, e| emit(e))
+        })
+    }
+
     pub(crate) fn decode(&self, st: &Store) -> Result<Expr, String> {
         self.read(|section, root| section.decode_expr(root, &mut SharedStoreSink { st }, &mut Default::default()))
     }

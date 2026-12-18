@@ -562,94 +562,110 @@ impl<'a> ConstHasher<'a> {
                     _ => {}
                 }
             }
-            let mut h = blake3::Hasher::new();
-            match node {
-                E::BVar(i) => {
-                    h.update(&[0]);
-                    h.update(&i.to_le_bytes());
-                }
-                E::Sort(l) => {
-                    let lh = self.level_hash(l);
-                    h.update(&[1]);
-                    h.update(&lh);
-                }
-                E::Const(n, us) => {
-                    let nh = self.name_hash(n);
-                    h.update(&[2]);
-                    h.update(&nh);
-                    self.hash_levels(&mut h, us);
-                }
-                E::App(f, a) => {
-                    h.update(&[3]);
-                    h.update(&self.expr_map[&f]);
-                    h.update(&self.expr_map[&a]);
-                }
-                E::Lam(n, bi, t, b) => {
-                    let (hyg, nh) = self.binder_hash(n);
-                    h.update(&[4, hyg, bi.code()]);
-                    h.update(&nh);
-                    h.update(&self.expr_map[&t]);
-                    h.update(&self.expr_map[&b]);
-                }
-                E::Pi(n, bi, t, b) => {
-                    let (hyg, nh) = self.binder_hash(n);
-                    h.update(&[5, hyg, bi.code()]);
-                    h.update(&nh);
-                    h.update(&self.expr_map[&t]);
-                    h.update(&self.expr_map[&b]);
-                }
-                E::Let(n, t, v, b, nd) => {
-                    let (hyg, nh) = self.binder_hash(n);
-                    h.update(&[6, hyg, u8::from(nd)]);
-                    h.update(&nh);
-                    h.update(&self.expr_map[&t]);
-                    h.update(&self.expr_map[&v]);
-                    h.update(&self.expr_map[&b]);
-                }
-                E::Nat(k) => {
-                    h.update(&[7]);
-                    h.update(&k.to_le_bytes());
-                }
-                E::BigNat(i) => {
-                    let bs = self.st.ex.bignats[i as usize].to_bytes_le();
-                    h.update(&[8]);
-                    h.update(&(bs.len() as u64).to_le_bytes());
-                    h.update(&bs);
-                }
-                E::Str(i) => {
-                    let bs = self.st.ex.strs[i as usize].as_bytes();
-                    h.update(&[9]);
-                    h.update(&(bs.len() as u64).to_le_bytes());
-                    h.update(bs);
-                }
-                E::Proj(s, idx, y) => {
-                    let sh = self.name_hash(s);
-                    h.update(&[10]);
-                    h.update(&sh);
-                    match idx {
-                        ProjIndex::Small(i) => {
-                            h.update(&[0]);
-                            h.update(&i.to_le_bytes());
-                        }
-                        ProjIndex::Big(i) => {
-                            let bs = self.st.ex.bignats[i as usize].to_bytes_le();
-                            h.update(&[1]);
-                            h.update(&(bs.len() as u64).to_le_bytes());
-                            h.update(&bs);
-                        }
-                    }
-                    h.update(&self.expr_map[&y]);
-                }
-                E::MData(kv, y) => {
-                    h.update(&[11]);
-                    self.hash_kv(&mut h, kv);
-                    h.update(&self.expr_map[&y]);
-                }
-                E::FVar(_) | E::MVar(_) => panic!("a module's output mentions a free variable or a metavariable"),
-            }
-            self.expr_map.insert(x, *h.finalize().as_bytes());
+            let hash = self.node_hash(node, |w, e| w.expr_map[&e]);
+            self.expr_map.insert(x, hash);
         }
         self.expr_map[&e]
+    }
+
+    fn local_proof_hash(&mut self, proof: &crate::env::proof::ProofValue) -> Hash {
+        let mut hashes = Vec::new();
+        let root = proof.fold(self.st, |node| {
+            let hash = self.node_hash(node, |_, e| hashes[e.0 as usize]);
+            let id = u32::try_from(hashes.len()).expect("proof node count");
+            hashes.push(hash);
+            Expr(id)
+        }).expect("local proof digest");
+        hashes[root.0 as usize]
+    }
+
+    fn node_hash(&mut self, node: E, child: impl Fn(&Self, Expr) -> Hash) -> Hash {
+        let mut h = blake3::Hasher::new();
+        match node {
+            E::BVar(i) => {
+                h.update(&[0]);
+                h.update(&i.to_le_bytes());
+            }
+            E::Sort(l) => {
+                let lh = self.level_hash(l);
+                h.update(&[1]);
+                h.update(&lh);
+            }
+            E::Const(n, us) => {
+                let nh = self.name_hash(n);
+                h.update(&[2]);
+                h.update(&nh);
+                self.hash_levels(&mut h, us);
+            }
+            E::App(f, a) => {
+                h.update(&[3]);
+                h.update(&child(self, f));
+                h.update(&child(self, a));
+            }
+            E::Lam(n, bi, t, b) => {
+                let (hyg, nh) = self.binder_hash(n);
+                h.update(&[4, hyg, bi.code()]);
+                h.update(&nh);
+                h.update(&child(self, t));
+                h.update(&child(self, b));
+            }
+            E::Pi(n, bi, t, b) => {
+                let (hyg, nh) = self.binder_hash(n);
+                h.update(&[5, hyg, bi.code()]);
+                h.update(&nh);
+                h.update(&child(self, t));
+                h.update(&child(self, b));
+            }
+            E::Let(n, t, v, b, nd) => {
+                let (hyg, nh) = self.binder_hash(n);
+                h.update(&[6, hyg, u8::from(nd)]);
+                h.update(&nh);
+                h.update(&child(self, t));
+                h.update(&child(self, v));
+                h.update(&child(self, b));
+            }
+            E::Nat(k) => {
+                h.update(&[7]);
+                h.update(&k.to_le_bytes());
+            }
+            E::BigNat(i) => {
+                let bs = self.st.ex.bignats[i as usize].to_bytes_le();
+                h.update(&[8]);
+                h.update(&(bs.len() as u64).to_le_bytes());
+                h.update(&bs);
+            }
+            E::Str(i) => {
+                let bs = self.st.ex.strs[i as usize].as_bytes();
+                h.update(&[9]);
+                h.update(&(bs.len() as u64).to_le_bytes());
+                h.update(bs);
+            }
+            E::Proj(s, idx, y) => {
+                let sh = self.name_hash(s);
+                h.update(&[10]);
+                h.update(&sh);
+                match idx {
+                    ProjIndex::Small(i) => {
+                        h.update(&[0]);
+                        h.update(&i.to_le_bytes());
+                    }
+                    ProjIndex::Big(i) => {
+                        let bs = self.st.ex.bignats[i as usize].to_bytes_le();
+                        h.update(&[1]);
+                        h.update(&(bs.len() as u64).to_le_bytes());
+                        h.update(&bs);
+                    }
+                }
+                h.update(&child(self, y));
+            }
+            E::MData(kv, y) => {
+                h.update(&[11]);
+                self.hash_kv(&mut h, kv);
+                h.update(&child(self, y));
+            }
+            E::FVar(_) | E::MVar(_) => panic!("a module's output mentions a free variable or a metavariable"),
+        }
+        *h.finalize().as_bytes()
     }
 
     fn hash_name_slice(&mut self, h: &mut blake3::Hasher, ns: &[Name]) {
@@ -718,7 +734,10 @@ impl<'a> ConstHasher<'a> {
                 }
                 Kind::Thm { value, all } => {
                     h.update(&[2]);
-                    let vh = self.expr_hash(env.thm_value(self.st, value));
+                    let vh = match value.unread_local() {
+                        Some(proof) => self.local_proof_hash(proof),
+                        None => self.expr_hash(env.thm_value(self.st, value)),
+                    };
                     h.update(&vh);
                     self.hash_block(&mut h, all);
                 }
@@ -1170,7 +1189,9 @@ fn compute_kernel_pub_hash(
                 }
                 refs.clear();
                 collect_expr_consts(input.st, lc.ty, &mut refs);
-                if let Some(val) = input.env.value(input.st, lc) {
+                if let Kind::Thm { value, .. } = &lc.kind && let Some(proof) = value.unread_local() {
+                    refs.extend(proof.used_constants(input.st).expect("local theorem dependencies"));
+                } else if let Some(val) = input.env.value(input.st, lc) {
                     collect_expr_consts(input.st, val, &mut refs);
                 }
                 for dep in refs.drain() {
@@ -1226,6 +1247,56 @@ mod tests {
 
     fn dummy_header(module: &str) -> Header {
         Header { module: module.into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() }
+    }
+
+    #[test]
+    fn archived_proofs_share_artifact_nodes_without_growing_the_command_store() {
+        use crate::build::write::Writer;
+        use crate::env::proof::ProofArchive;
+        use crate::expr::BI;
+
+        let mut st = Store::empty();
+        let env = Env::new(Vec::new());
+        let archive = ProofArchive::default();
+        let prop = st.prop();
+        let n = st.names.of("p");
+        let dependency = st.names.of("M.dep");
+        let dep = st.cnst(dependency, &[crate::level::LevelStore::ZERO]);
+        let x = st.bvar(0);
+        let pair = st.apps(dep, &[x, x]);
+        let p = st.mk(E::Proj(dependency, ProjIndex::Small(1), pair));
+        let body = st.mk(E::Let(n, prop, p, pair, false));
+        let lam = st.mk(E::Lam(n, BI::Implicit, prop, body));
+        let kv = KV(st.ex.kvs.intern(vec![(n, KVal::Name(dependency))].into_boxed_slice()));
+        let annotated = st.mk(E::MData(kv, lam));
+        let ty = st.mk(E::Pi(n, BI::Implicit, prop, prop));
+        let mut eager = Vec::new();
+        let mut mixed = Vec::new();
+        for (i, term) in [dep, annotated, lam, annotated].into_iter().enumerate() {
+            let name = st.names.num(n, i as u64);
+            let mut c = Const { name, lparams: vec![], ty, unsafe_: false,
+                kind: Kind::Thm { value: term.into(), all: Block::Alone } };
+            eager.push(c.clone());
+            if i % 2 == 1 {
+                let (writer, value) = archive.reserve().unwrap();
+                writer.publish(&st, &env, &c).unwrap();
+                c.kind = Kind::Thm { value: LazyExpr::local(value), all: Block::Alone };
+            }
+            mixed.push(c);
+        }
+        let count = st.ex.persisted_len();
+        let refs = mixed.iter().collect::<Vec<_>>();
+        let expected = Writer::checkpoint(&st, &eager.iter().collect::<Vec<_>>(), &env);
+        assert_eq!(Writer::checkpoint(&st, &refs, &env), expected);
+        let all: FxHashSet<_> = eager.iter().map(|c| c.name).collect();
+        let hash = |cs: &[Const]| ConstHasher::new(&st, cs.len()).hash_public_consts(&env, cs, &all);
+        assert_eq!(hash(&eager), hash(&mixed));
+        let packet = Writer::transport_in(&st, &env, &refs);
+        assert_eq!(st.ex.persisted_len(), count);
+        assert!(matches!(&mixed[1].kind, Kind::Thm { value, .. } if value.get_ready().is_none()));
+        let (reader, decoded) = crate::ingest::read_module(Store::empty(), &packet);
+        let restored = Writer::checkpoint(&reader, &decoded.iter().collect::<Vec<_>>(), &env);
+        assert_eq!(restored, expected);
     }
 
     #[test]

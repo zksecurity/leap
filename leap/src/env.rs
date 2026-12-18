@@ -90,6 +90,10 @@ impl LazyExpr {
         match &self.source { ProofSource::Local(v) => Some(v), _ => None }
     }
     #[inline]
+    pub(crate) fn unread_local(&self) -> Option<&proof::ProofValue> {
+        if self.get_ready().is_some() { None } else { self.local_proof() }
+    }
+    #[inline]
     pub fn get_ready(&self) -> Option<Expr> {
         let e = self.expr.load(Ordering::Acquire);
         (e != u32::MAX).then_some(Expr(e))

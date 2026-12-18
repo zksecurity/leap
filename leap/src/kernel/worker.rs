@@ -2565,7 +2565,13 @@ fn mentions_any(st: &Store, env: &Env, cs: &[&Const], terms: &[Expr], names: &Fx
             _ => {}
         }
         todo.push(c.ty);
-        todo.extend(env.value(st, c));
+        if let Kind::Thm { value, .. } = &c.kind && let Some(proof) = value.unread_local() {
+            if proof.used_constants(st).expect("local theorem dependencies").iter().any(|n| names.contains(n)) {
+                return true;
+            }
+        } else {
+            todo.extend(env.value(st, c));
+        }
     }
     let mut seen = FxHashSet::default();
     while let Some(e) = todo.pop() {

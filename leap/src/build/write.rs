@@ -443,9 +443,9 @@ impl<'a> Writer<'a> {
                     self.put_expr(e, yi);
                     return yi;
                 }
-                self.expr_record(node);
+                self.expr_record(node, |w, e| w.get_expr(e).expect("child written"));
             }
-            _ => self.expr_record(node),
+            _ => self.expr_record(node, |w, e| w.get_expr(e).expect("child written")),
         }
         let id = self.n_exprs;
         self.put_expr(e, id);
@@ -522,7 +522,7 @@ impl<'a> Writer<'a> {
                 self.put_expr(x, i);
                 continue;
             }
-            self.expr_record(node);
+            self.expr_record(node, |w, e| w.get_expr(e).expect("child written"));
             let id = self.n_exprs;
             self.put_expr(x, id);
             self.n_exprs = id + 1;
@@ -530,7 +530,7 @@ impl<'a> Writer<'a> {
         self.get_expr(e).expect("root written")
     }
     /// The record of a term whose subterms are written.
-    fn expr_record(&mut self, node: E) {
+    fn expr_record(&mut self, node: E, child: impl Fn(&Self, Expr) -> u64) {
         let st = self.st;
         match node {
             E::BVar(i) => {
@@ -562,7 +562,7 @@ impl<'a> Writer<'a> {
                 self.nats(&us);
             }
             E::App(f, a) => {
-                let (f, a) = (self.get_expr(f).expect("child written"), self.get_expr(a).expect("child written"));
+                let (f, a) = (child(self, f), child(self, a));
                 self.out.push(16);
                 self.nat(f);
                 self.nat(a);
@@ -570,7 +570,7 @@ impl<'a> Writer<'a> {
             E::Lam(x, bi, t, b) | E::Pi(x, bi, t, b) => {
                 let tag = if matches!(node, E::Lam(..)) { 17 } else { 18 };
                 let x = self.name(x);
-                let (t, b) = (self.get_expr(t).expect("child written"), self.get_expr(b).expect("child written"));
+                let (t, b) = (child(self, t), child(self, b));
                 self.out.push(tag);
                 self.nat(x);
                 self.nat(t);
@@ -584,7 +584,7 @@ impl<'a> Writer<'a> {
             }
             E::Let(x, t, v, b, nondep) => {
                 let x = self.name(x);
-                let (t, v, b) = (self.get_expr(t).expect("child written"), self.get_expr(v).expect("child written"), self.get_expr(b).expect("child written"));
+                let (t, v, b) = (child(self, t), child(self, v), child(self, b));
                 self.out.push(19);
                 self.nat(x);
                 self.nat(t);
@@ -594,7 +594,7 @@ impl<'a> Writer<'a> {
             }
             E::Proj(s, i, y) => {
                 let s = self.name(s);
-                let y = self.get_expr(y).expect("child written");
+                let y = child(self, y);
                 self.out.push(20);
                 self.nat(s);
                 match i {
@@ -611,7 +611,7 @@ impl<'a> Writer<'a> {
                     (self.name(*key), if let KVal::Name(n) = value { self.name(*n) } else { 0 })
                 }).collect();
                 self.out.push(21);
-                self.nat(self.get_expr(y).expect("child written"));
+                self.nat(child(self, y));
                 self.nat(entries.len() as u64);
                 for ((_, value), (key, name)) in entries.iter().zip(keys) {
                     self.nat(key);
@@ -635,7 +635,7 @@ impl<'a> Writer<'a> {
                 }
             }
             E::MData(_, y) => {
-                let y = self.get_expr(y).expect("child written");
+                let y = child(self, y);
                 self.out.push(10);
                 self.nat(y);
             }
@@ -688,11 +688,24 @@ impl<'a> Writer<'a> {
                 self.bool(c.unsafe_);
             }
             Kind::Thm { value, .. } => {
-                let expr = match self.env {
-                    Some(env) => env.thm_value(self.st, value),
-                    None => value.expect_ready(),
+                let value = if self.metadata && let Some(proof) = value.unread_local() {
+                    // Names, levels and literals use the same tables as all
+                    // other declarations. Only proof nodes go straight from
+                    // the archive to the kernel's packet.
+                    let root = proof.fold(self.st, |node| {
+                        self.expr_record(node, |_, child| u64::from(child.0));
+                        let id = u32::try_from(self.n_exprs).expect("transport expression index");
+                        self.n_exprs += 1;
+                        Expr(id)
+                    }).expect("local proof transport");
+                    u64::from(root.0)
+                } else {
+                    let expr = match self.env {
+                        Some(env) => env.thm_value(self.st, value),
+                        None => value.expect_ready(),
+                    };
+                    self.expr(expr)
                 };
-                let value = self.expr(expr);
                 let all = self.names_of(c.all());
                 self.out.push(33);
                 self.raw(&head);

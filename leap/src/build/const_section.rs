@@ -12,6 +12,7 @@ use crate::name::{Name, Part};
 use bytemuck::{Pod, Zeroable};
 use num_bigint::{BigInt, BigUint, Sign};
 use rustc_hash::FxHashMap;
+use std::hash::BuildHasher;
 
 /// The type, or value, of a constant [`ConstSection::decode_const_shell`] decoded: no term.
 pub(crate) const UNDECODED_TYPE: Expr = Expr(u32::MAX);
@@ -143,6 +144,9 @@ struct Writer<'a> {
     kv_bytes: Vec<u8>,
 
     expr_map: FxHashMap<Expr, u32>,
+    // Store IDs suffice until the first external proof. From then on,
+    // hash-cons by the translated node so sharing survives across stores.
+    node_index: Option<hashbrown::HashTable<u32>>,
     nodes: Vec<Node>,
     name_chain: Vec<Name>,
     level_stack: Vec<(Level, bool)>,
@@ -175,6 +179,7 @@ impl<'a> Writer<'a> {
             kv_offsets: Vec::new(),
             kv_bytes: Vec::new(),
             expr_map: FxHashMap::with_capacity_and_hasher(expr_cap, Default::default()),
+            node_index: None,
             nodes: Vec::with_capacity(expr_cap),
             name_chain: Vec::with_capacity(16),
             level_stack: Vec::with_capacity(16),
@@ -405,33 +410,59 @@ impl<'a> Writer<'a> {
                     _ => {}
                 }
             }
-            let local_e = match node {
-                E::BVar(i) => E::BVar(i),
-                E::Nat(k) => E::Nat(k),
-                E::BigNat(i) => E::BigNat(self.bignat(i)),
-                E::Str(i) => E::Str(self.str_lit(i)),
-                E::Sort(l) => E::Sort(Level(self.level(l))),
-                E::Const(n, us) => E::Const(Name(self.name(n)), Levels(self.level_list(us))),
-                E::App(f, a) => E::App(Expr(self.expr_map[&f]), Expr(self.expr_map[&a])),
-                E::Lam(n, bi, t, b) => E::Lam(Name(self.name(n)), bi, Expr(self.expr_map[&t]), Expr(self.expr_map[&b])),
-                E::Pi(n, bi, t, b) => E::Pi(Name(self.name(n)), bi, Expr(self.expr_map[&t]), Expr(self.expr_map[&b])),
-                E::Let(n, t, v, b, nd) => E::Let(Name(self.name(n)), Expr(self.expr_map[&t]), Expr(self.expr_map[&v]), Expr(self.expr_map[&b]), nd),
-                E::Proj(s, idx, y) => {
-                    let s = Name(self.name(s));
-                    let idx = match idx {
-                        ProjIndex::Small(i) => ProjIndex::Small(i),
-                        ProjIndex::Big(i) => ProjIndex::Big(self.bignat(i)),
-                    };
-                    E::Proj(s, idx, Expr(self.expr_map[&y]))
-                }
-                E::MData(kv, y) => E::MData(KV(self.kv(kv)), Expr(self.expr_map[&y])),
-                E::FVar(_) | E::MVar(_) => panic!("a module's output mentions a free variable or a metavariable"),
-            };
-            let local = u32::try_from(self.nodes.len()).expect("local node count");
-            self.nodes.push(Node::of(local_e));
+            let local = self.emit_node(node, |w, e| Expr(w.expr_map[&e]));
             self.expr_map.insert(x, local);
         }
         self.expr_map[&e]
+    }
+
+    fn emit_node(&mut self, node: E, child: impl Fn(&Self, Expr) -> Expr) -> u32 {
+        let local_e = match node {
+            E::BVar(i) => E::BVar(i),
+            E::Nat(k) => E::Nat(k),
+            E::BigNat(i) => E::BigNat(self.bignat(i)),
+            E::Str(i) => E::Str(self.str_lit(i)),
+            E::Sort(l) => E::Sort(Level(self.level(l))),
+            E::Const(n, us) => E::Const(Name(self.name(n)), Levels(self.level_list(us))),
+            E::App(f, a) => E::App(child(self, f), child(self, a)),
+            E::Lam(n, bi, t, b) => E::Lam(Name(self.name(n)), bi, child(self, t), child(self, b)),
+            E::Pi(n, bi, t, b) => E::Pi(Name(self.name(n)), bi, child(self, t), child(self, b)),
+            E::Let(n, t, v, b, nd) => E::Let(Name(self.name(n)), child(self, t), child(self, v), child(self, b), nd),
+            E::Proj(s, idx, y) => {
+                let s = Name(self.name(s));
+                let idx = match idx {
+                    ProjIndex::Small(i) => ProjIndex::Small(i),
+                    ProjIndex::Big(i) => ProjIndex::Big(self.bignat(i)),
+                };
+                E::Proj(s, idx, child(self, y))
+            }
+            E::MData(kv, y) => E::MData(KV(self.kv(kv)), child(self, y)),
+            E::FVar(_) | E::MVar(_) => panic!("a module's output mentions a free variable or a metavariable"),
+        };
+        let node = Node::of(local_e);
+        let id = u32::try_from(self.nodes.len()).expect("local node count");
+        if let Some(index) = &mut self.node_index {
+            let hash = rustc_hash::FxBuildHasher.hash_one(node);
+            if let Some(&known) = index.find(hash, |&i| self.nodes[i as usize] == node) {
+                return known;
+            }
+            index.insert_unique(hash, id, |&i| rustc_hash::FxBuildHasher.hash_one(self.nodes[i as usize]));
+        }
+        self.nodes.push(node);
+        id
+    }
+
+    fn local_proof(&mut self, proof: &crate::env::proof::ProofValue) -> u32 {
+        self.node_index.get_or_insert_with(|| {
+            let mut index = hashbrown::HashTable::with_capacity(self.nodes.len());
+            for (i, node) in self.nodes.iter().enumerate() {
+                index.insert_unique(rustc_hash::FxBuildHasher.hash_one(node), i as u32,
+                    |&j| rustc_hash::FxBuildHasher.hash_one(self.nodes[j as usize]));
+            }
+            index
+        });
+        proof.fold(self.st, |node| Expr(self.emit_node(node, |_, child| child)))
+            .expect("local proof archive").0
     }
 }
 
@@ -503,6 +534,10 @@ fn write_section(st: &Store, cs: &[&Const], env: Option<&Env>) -> Vec<u8> {
     let structural_names: Vec<u32> = structural_entries.iter().map(|&(n, _)| n).collect();
 
     // Pass 1: non-proof fields of every constant, plus wf and structural terms.
+    enum Body {
+        Stored(Expr),
+        Local(crate::env::proof::ProofValue),
+    }
     struct PreConst {
         name: u32,
         lparams: Vec<u32>,
@@ -513,7 +548,7 @@ fn write_section(st: &Store, cs: &[&Const], env: Option<&Env>) -> Vec<u8> {
     enum PreKind {
         Axiom,
         Def { value: u32, hints: Hints, all: Vec<u32>, partial: bool },
-        Thm { value_expr: Option<Expr>, all: Vec<u32> },
+        Thm { body: Option<Body>, all: Vec<u32> },
         Opaque { value: u32, all: Vec<u32> },
         Quot(u8),
         Induct { nparams: u32, nindices: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, reflexive: bool, nnested: u32 },
@@ -538,7 +573,11 @@ fn write_section(st: &Store, cs: &[&Const], env: Option<&Env>) -> Vec<u8> {
                 value: w.expr(*value), hints: *hints, all: block_names(&mut w, all), partial: *partial,
             },
             Kind::Thm { value, all } => PreKind::Thm {
-                value_expr: env.map(|env| env.thm_value(st, value)), all: block_names(&mut w, all),
+                body: env.map(|env| match value.unread_local() {
+                    Some(proof) => Body::Local(proof.clone()),
+                    None => Body::Stored(env.thm_value(st, value)),
+                }),
+                all: block_names(&mut w, all),
             },
             Kind::Opaque { value, all } => PreKind::Opaque {
                 value: w.expr(*value), all: block_names(&mut w, all),
@@ -627,10 +666,14 @@ fn write_section(st: &Store, cs: &[&Const], env: Option<&Env>) -> Vec<u8> {
                 }
                 push_u32s(&mut const_records, &all);
             }
-            PreKind::Thm { value_expr, all } => {
-                if let Some(value) = value_expr {
+            PreKind::Thm { body, all } => {
+                if let Some(body) = body {
+                    let node = match body {
+                        Body::Stored(value) => w.expr(value),
+                        Body::Local(proof) => w.local_proof(&proof),
+                    };
                     push_u32(&mut const_records, 2 | unsafe_bit);
-                    push_u32(&mut const_records, w.expr(value));
+                    push_u32(&mut const_records, node);
                 } else {
                     push_u32(&mut const_records, THEOREM_HEADER | unsafe_bit);
                 }
@@ -1162,6 +1205,15 @@ impl<'a> ConstSection<'a> {
     }
 
     pub(crate) fn decode_expr(&self, id: u32, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Expr {
+        self.fold_expr(id, sink, memo, |sink, node| sink.intern_node(Node::of(node)))
+    }
+
+    /// Visit the reachable DAG once in postorder. The child IDs passed to
+    /// `emit` belong to its output, so a transport or a digest can consume
+    /// a proof without installing its nodes in the command's store.
+    pub(crate) fn fold_expr<S: InternSink>(&self, id: u32, sink: &mut S, memo: &mut DecodeMemo,
+        mut emit: impl FnMut(&mut S, E) -> Expr,
+    ) -> Expr {
         if let Some(&e) = memo.exprs.get(&id) { return e; }
         let mut stack = vec![(id, false)];
         while let Some((x, ready)) = stack.pop() {
@@ -1200,7 +1252,7 @@ impl<'a> ConstSection<'a> {
                 E::MData(kv, y) => E::MData(self.decode_kv(kv.0, sink, memo), memo.exprs[&y.0]),
                 E::FVar(_) | E::MVar(_) => unreachable!("no fvars or mvars in constants section"),
             };
-            let expr = sink.intern_node(Node::of(e));
+            let expr = emit(sink, e);
             memo.exprs.insert(x, expr);
         }
         memo.exprs[&id]
