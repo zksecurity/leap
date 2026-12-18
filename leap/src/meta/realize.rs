@@ -207,7 +207,7 @@ impl Meta {
         if !proof.pending.is_empty() {
             let kernel = self.kernel.as_mut().expect("proof query session");
             for index in proof.pending.drain(..) {
-                kernel.park_proof_header(index, self.env.at(&self.st, index));
+                kernel.park_proof_header(index, self.env.name_at(index));
             }
         }
         Ok(())

@@ -975,9 +975,9 @@ impl BuildKernel {
     /// ask for its kernel from a saved realization environment where a
     /// later declaration is absent, or its name has another meaning.
     /// The branch selection in `with_parked` picks the installations to send.
-    pub(crate) fn park_proof_header(&mut self, index: usize, c: &Const) {
+    pub(crate) fn park_proof_header(&mut self, index: usize, name: Name) {
         if let Self::Background(w) = self {
-            w.kept.parked.insert(Installation { name: c.name, index });
+            w.kept.parked.insert(Installation { name, index });
         }
     }
 

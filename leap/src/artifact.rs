@@ -24,7 +24,7 @@ const LEAN: &[u8; 32] = &{
     a
 };
 const ALIGN: usize = 64;
-const PAGE: usize = 4096;
+pub const PAGE: usize = 4096;
 
 pub type Hash = [u8; 32];
 
@@ -354,8 +354,8 @@ pub fn map_immutable(file: &std::fs::File) -> io::Result<memmap2::Mmap> {
     leap_sys::mmap::map_immutable(file)
 }
 
-/// Map a byte range of an immutable file read-only, page-aligning the mapping offset and returning `(mmap, prefix)`
-/// where `&mmap[prefix..prefix + len]` is the requested slice.
+/// Map an immutable byte range read-only, page-aligning the mapping offset and returning `(mmap, prefix)`
+/// where `&mmap[prefix..prefix + len]` is the requested slice. The prefix must also be immutable.
 pub fn map_immutable_range(file: &std::fs::File, offset: usize, len: usize) -> io::Result<(memmap2::Mmap, usize)> {
     leap_sys::mmap::map_immutable_range(file, offset, len, PAGE)
 }

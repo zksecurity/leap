@@ -473,18 +473,30 @@ fn pad(out: &mut Vec<u8>, align: usize) {
 
 /// Encode a module's constants, `wf`, and `structural` equation sources into the random-access binary layout.
 pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
+    write_section(st, cs, Some(env))
+}
+
+/// A worker's view of a command. Its theorem rows refer to separate
+/// proof handles. Publishing the signature must never force the body.
+pub(crate) fn write_headers(st: &Store, cs: &[&Const]) -> Vec<u8> {
+    write_section(st, cs, None)
+}
+
+fn write_section(st: &Store, cs: &[&Const], env: Option<&Env>) -> Vec<u8> {
     let mut w = Writer::new(st, cs.len());
 
     // Pass 0: intern declaration, wf, and structural names first so `Zygote::install` touches only the name prefix.
     let const_meta: Vec<[u32; 2]> = cs.iter().map(|c| [w.name(c.name), c.lparams.len() as u32]).collect();
     let mut wf_entries: Vec<(u32, &WfEqnInfo)> = Vec::new();
     let mut structural_entries: Vec<(u32, &StructuralEqnInfo)> = Vec::new();
-    for c in cs {
-        if let Some(info) = env.wf_get(st, c.name) {
-            wf_entries.push((w.name(c.name), info));
-        }
-        if let Some(info) = env.structural_get(st, c.name) {
-            structural_entries.push((w.name(c.name), info));
+    if let Some(env) = env {
+        for c in cs {
+            if let Some(info) = env.wf_get(st, c.name) {
+                wf_entries.push((w.name(c.name), info));
+            }
+            if let Some(info) = env.structural_get(st, c.name) {
+                structural_entries.push((w.name(c.name), info));
+            }
         }
     }
     let wf_names: Vec<u32> = wf_entries.iter().map(|&(n, _)| n).collect();
@@ -501,7 +513,7 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     enum PreKind {
         Axiom,
         Def { value: u32, hints: Hints, all: Vec<u32>, partial: bool },
-        Thm { value_expr: Expr, all: Vec<u32> },
+        Thm { value_expr: Option<Expr>, all: Vec<u32> },
         Opaque { value: u32, all: Vec<u32> },
         Quot(u8),
         Induct { nparams: u32, nindices: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, reflexive: bool, nnested: u32 },
@@ -526,7 +538,7 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
                 value: w.expr(*value), hints: *hints, all: block_names(&mut w, all), partial: *partial,
             },
             Kind::Thm { value, all } => PreKind::Thm {
-                value_expr: env.thm_value(st, value), all: block_names(&mut w, all),
+                value_expr: env.map(|env| env.thm_value(st, value)), all: block_names(&mut w, all),
             },
             Kind::Opaque { value, all } => PreKind::Opaque {
                 value: w.expr(*value), all: block_names(&mut w, all),
@@ -593,7 +605,6 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
     let mut const_records = Vec::new();
     let mut const_offsets = Vec::with_capacity(pre_consts.len());
     for pc in pre_consts {
-        let thm_val = if let PreKind::Thm { value_expr, .. } = &pc.kind { Some(w.expr(*value_expr)) } else { None };
         const_offsets.push(u32::try_from(const_records.len()).expect("const_records size"));
         push_u32(&mut const_records, pc.name);
         push_u32s(&mut const_records, &pc.lparams);
@@ -616,9 +627,13 @@ pub(crate) fn write(st: &Store, cs: &[&Const], env: &Env) -> Vec<u8> {
                 }
                 push_u32s(&mut const_records, &all);
             }
-            PreKind::Thm { all, .. } => {
-                push_u32(&mut const_records, 2 | unsafe_bit);
-                push_u32(&mut const_records, thm_val.unwrap());
+            PreKind::Thm { value_expr, all } => {
+                if let Some(value) = value_expr {
+                    push_u32(&mut const_records, 2 | unsafe_bit);
+                    push_u32(&mut const_records, w.expr(value));
+                } else {
+                    push_u32(&mut const_records, THEOREM_HEADER | unsafe_bit);
+                }
                 push_u32s(&mut const_records, &all);
             }
             PreKind::Opaque { value, all } => {
@@ -897,6 +912,14 @@ impl<'a> Cursor<'a> {
         let rev_deps = (0..self.u32()).map(|_| (0..self.u32()).map(|_| (0..self.u32()).map(|_| self.u32()).collect()).collect()).collect();
         (perms, rev_deps)
     }
+}
+
+/// Internal to a module's proof archive. A header has no proof node.
+const THEOREM_HEADER: u32 = 8;
+
+enum ProofSource<'a> {
+    Module(Option<u32>),
+    Local(Option<&'a crate::env::proof::ProofValue>),
 }
 
 impl<'a> ConstSection<'a> {
@@ -1290,7 +1313,7 @@ impl<'a> ConstSection<'a> {
     /// Decode constant `idx`. When `lazy_module` is `Some(mod_idx)`, a theorem's proof value is NOT decoded and is
     /// returned as `LazyExpr::lazy(mod_idx, proof_node_id)`.
     pub(crate) fn decode_const(&self, idx: usize, lazy_module: Option<u32>, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Const {
-        self.decode_const_with(idx, lazy_module, true, None, None, sink, memo)
+        self.decode_const_with(idx, ProofSource::Module(lazy_module), true, None, None, sink, memo)
     }
 
     /// [`ConstSection::decode_const`] with a definition's or opaque's value left to its node, which it gives, and, unless
@@ -1298,7 +1321,7 @@ impl<'a> ConstSection<'a> {
     /// lazy value root stands for the value).
     pub(crate) fn decode_const_shell(&self, idx: usize, lazy_module: Option<u32>, typed: bool, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> (Const, Option<u32>) {
         let mut value = None;
-        let c = self.decode_const_with(idx, lazy_module, typed, None, Some(&mut value), sink, memo);
+        let c = self.decode_const_with(idx, ProofSource::Module(lazy_module), typed, None, Some(&mut value), sink, memo);
         (c, value)
     }
 
@@ -1307,12 +1330,17 @@ impl<'a> ConstSection<'a> {
     pub(crate) fn decode_lazy_shell(&self, idx: usize, lazy_module: Option<u32>, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> (Const, u32, Option<u32>) {
         let mut ty_node = 0;
         let mut value = None;
-        let c = self.decode_const_with(idx, lazy_module, false, Some(&mut ty_node), Some(&mut value), sink, memo);
+        let c = self.decode_const_with(idx, ProofSource::Module(lazy_module), false, Some(&mut ty_node), Some(&mut value), sink, memo);
         (c, ty_node, value)
     }
 
+    pub(crate) fn decode_header(&self, idx: usize, proof: Option<&crate::env::proof::ProofValue>, st: &Store) -> Const {
+        self.decode_const_with(idx, ProofSource::Local(proof), true, None, None,
+            &mut SharedStoreSink { st }, &mut DecodeMemo::default())
+    }
+
     /// `typed`: the type is decoded; `value_node`: a definition's or opaque's value is not decoded, its node given there.
-    fn decode_const_with(&self, idx: usize, lazy_module: Option<u32>, typed: bool, mut type_node: Option<&mut u32>, mut value_node: Option<&mut Option<u32>>,
+    fn decode_const_with(&self, idx: usize, proof: ProofSource<'_>, typed: bool, mut type_node: Option<&mut u32>, mut value_node: Option<&mut Option<u32>>,
                          sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Const {
         let RecordHead { name, mut lparams, ty, flags, rest: mut c } = self.record_head(idx);
         if let Some(slot) = type_node.as_deref_mut() { *slot = ty; }
@@ -1343,11 +1371,12 @@ impl<'a> ConstSection<'a> {
                 let all = read_block(all_ids, &mut |id| self.decode_name(id, sink, memo));
                 Kind::Def { value, hints, all, partial }
             }
-            2 => {
-                let val_node = c.u32();
-                let value = match lazy_module {
-                    Some(mod_idx) => LazyExpr::lazy(mod_idx, val_node),
-                    None => LazyExpr::ready(self.decode_expr(val_node, sink, memo)),
+            2 | THEOREM_HEADER => {
+                let value = match (kind_tag, proof) {
+                    (2, ProofSource::Module(Some(mod_idx))) => LazyExpr::lazy(mod_idx, c.u32()),
+                    (2, ProofSource::Module(None)) => LazyExpr::ready(self.decode_expr(c.u32(), sink, memo)),
+                    (THEOREM_HEADER, ProofSource::Local(Some(value))) => LazyExpr::local(value.clone()),
+                    _ => panic!("theorem has the wrong proof source"),
                 };
                 let all_ids = c.u32s();
                 let all = read_block(all_ids, &mut |id| self.decode_name(id, sink, memo));
