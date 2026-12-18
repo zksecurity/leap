@@ -1258,7 +1258,7 @@ impl<C: crate::core::Core> Elab<C> {
     /// Only consecutive theorem declarations can dispatch a new proof
     /// before the preceding proof's declarations need to be installed.
     pub(crate) fn can_pipeline_theorem(&self, syntax: &Syntax) -> bool {
-        syntax.kind() == self.k.declaration && syntax.arg(1).kind() == self.k.theorem
+        syntax.kind() == self.k.declaration && syntax.nargs() > 1 && syntax.arg(1).kind() == self.k.theorem
     }
 
     /// A sibling or handler can still append runtime-local data to the

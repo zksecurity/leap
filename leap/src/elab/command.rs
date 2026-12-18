@@ -2670,7 +2670,6 @@ impl<C: Core> Elab<C> {
             "defeq" => |me, decl, _| me.defeq_attr(decl),
             "backward_defeq" => |me, decl, _| me.backward_defeq_attr(decl),
             "ext" => Self::ext_attr,
-            "partial_fixpoint_monotone" => Self::monotone_attr,
             "norm_cast" => Self::norm_cast_attr,
             _ => return None,
         })

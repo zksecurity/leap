@@ -2078,6 +2078,12 @@ impl<C: Core> Elab<C> {
             } else {
                 Ok(None)
             };
+            // The recursive local and the body's binders belong to the
+            // proof task. Attributes and docstrings run outside its telescope.
+            if !matches!(&dispatched, Ok(None)) {
+                let outer = self.m.ctx_erase(inputs.saved, &inputs.header_ids);
+                self.m.set_lctx(outer);
+            }
             match dispatched {
                 Ok(Some(header)) => {
                     dispatched_async = true;

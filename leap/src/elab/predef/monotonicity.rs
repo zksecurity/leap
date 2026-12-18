@@ -1,55 +1,14 @@
-//! Lean's `Monotonicity` (`Elab/Tactic/Monotonicity`): the `@[partial_fixpoint_monotone]` attribute (`monotoneExt`)
-//! and `solveMono`, which proves a `partial_fixpoint` body monotone in its recursive calls when no `monotonicity`
-//! term is given.
+//! Lean's `solveMono` tactic for partial fixpoints. The registered
+//! `partial_fixpoint_monotone` handler builds the discrimination tree
+//! in Lean, where its keys retain their free variable identities.
 use super::super::Elab;
-use super::super::instances::AttrKind;
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
-use crate::meta::{MKind, R, Transparency, err};
+use crate::meta::{MKind, R, err};
 use crate::meta::msg_data::MsgData;
 use crate::name::Name;
-use crate::syntax::Syntax;
 
 impl<C: Core> Elab<C> {
-    /// The `partial_fixpoint_monotone` attribute on `decl`: its `monotoneExt` entry, the keys of the body of the
-    /// function its conclusion `monotone f` is about, as the elaboration-data record stock writes.
-    pub(in crate::elab) fn monotone_attr(&mut self, decl: Name, inst: &Syntax) -> R<()> {
-        let kind = AttrKind::of(&inst.arg(0));
-        let (_, ty) = self.attribute_types(decl)?;
-        let s = self.m.save();
-        let lctx = self.m.lctx();
-        let saved_level_depth = self.m.enter_depth();
-        let r = (|| {
-            // `withReducible <| forallMetaTelescopeReducing`.
-            let old = self.m.transparency();
-            self.m.set_transparency(Transparency::Reducible);
-            let t = self.m.meta_telescope_reducing(ty);
-            self.m.set_transparency(old);
-            let (_, _, t) = t?;
-            let Some([_, _, _, _, f]) = self.monotone_args(t) else {
-                let mono = self.m.n("Lean.Order.monotone");
-                return self.throw_msg(crate::md![
-                    "`[partial_fixpoint_monotone]` attribute only applies to lemmas proving ", MsgData::ConstName(mono),
-                ]);
-            };
-            let f = self.mono_fun(f)?;
-            let (_, e) = self.lambda_bounded(f, 1);
-            let keys = self.m.with_transparency(Transparency::Reducible, |m| m.dt_path(e))?;
-            keys.iter().map(|&k| self.key_string(k)).collect::<R<Vec<_>>>()
-        })();
-        self.m.exit_depth(saved_level_depth);
-        self.m.set_lctx(lctx);
-        self.m.restore(s);
-        let keys = r?;
-        if kind == AttrKind::Local {
-            return err("local partial_fixpoint_monotone attribute not supported yet");
-        }
-        let scope = (kind == AttrKind::Scoped).then_some(self.scope.ns);
-        let rec = crate::record::Record::PartialFixpointMonotone { name: decl, keys, scope };
-        self.pend_entry(rec);
-        Ok(())
-    }
-
     /// The arguments `α inst_α β inst_β f` of `Lean.Order.monotone`.
     fn monotone_args(&mut self, t: Expr) -> Option<[Expr; 5]> {
         let (h, args) = self.m.st_ref().app_args(t);
