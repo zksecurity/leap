@@ -923,20 +923,14 @@ fn run_pool_job(
                 Vec::new()
             };
             let local = LocalLintContext { epoch: worker_epoch, trees, messages: proof_log };
-            // Publication precedes this handshake. The command can inspect
-            // the completed theorem before deciding where to run its linter.
-            let context = if local_lint.try_recv().is_ok() {
+            // Publish the body and its commit packet before waiting. The
+            // command can demand either during attribute evaluation. Only
+            // a synchronous linter needs a copy of the proof's trees.
+            let context = if local_lint.recv().is_ok() {
                 cursor.lint_context = Some(local);
                 ProofContext::OnProducer
             } else {
-                match local.transfer(e) {
-                    Ok(packet) => ProofContext::Transferred(packet),
-                    Err(error) => {
-                        local_lint.recv().map_err(|_| error)?;
-                        cursor.lint_context = Some(local);
-                        ProofContext::OnProducer
-                    }
-                }
+                ProofContext::Transferred(local.transfer(e)?)
             };
             Ok(ProofInfo { epoch: worker_epoch, context, declarations })
         })();
