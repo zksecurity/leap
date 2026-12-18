@@ -8,6 +8,7 @@ use crate::name::Name;
 use bytemuck::{Pod, Zeroable};
 use num_bigint::BigUint;
 use std::hash::BuildHasher;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
 pub struct Expr(pub u32);
@@ -90,7 +91,7 @@ pub enum KVal {
     Name(Name),
     Nat(BigUint),
     Int(num_bigint::BigInt),
-    Syntax(std::sync::Arc<syntax_value::SyntaxValue>),
+    Syntax(Arc<syntax_value::SyntaxValue>),
 }
 
 /// The snapshot form of a node. In local storage, an application's unused `c` and `d` cache its head and arity.
@@ -326,7 +327,6 @@ pub fn hash_node(n: &Node) -> u32 {
 /// Linear probing over local node indices and hash fingerprints. Empty slots are zero; occupied slots hold
 /// the one-based index below the hash bits outside the mask, the smallest power of two minus one that covers the
 /// table. A hash's probe starts at its bits under the mask scaled to the table. Full equality resolves collisions.
-#[derive(Clone)]
 struct LocalTable {
     slots: Vec<u32>,
     len: usize,
@@ -715,7 +715,7 @@ impl<'a, T> IntoIterator for &'a Pool<T> {
 /// The expressions available to a reader at publication. Persistent IDs keep the same meaning
 /// while the writer elaborates later declarations.
 pub(crate) struct PublishedExpressions {
-    base: std::sync::Arc<BaseNodes>,
+    base: Arc<BaseNodes>,
     base_info: &'static [Info],
     base_properties: &'static [u16],
     persisted: PersistedSlab<StoredNode>,
@@ -756,7 +756,7 @@ const APP_TABLE_DIRECT_BITS: u32 = 14;
 const APP_TABLE_MAX_BITS: u32 = 16;
 
 pub struct Exprs {
-    base_nodes: std::sync::Arc<BaseNodes>,
+    base_nodes: Arc<BaseNodes>,
     base_info: &'static [Info],
     base_properties: &'static [u16],
     base_table: &'static [u32],
@@ -775,11 +775,11 @@ pub struct Exprs {
     app_table_len: usize,
     app_table_gen: u32,
     app_table_exact: bool,
-    /// The index of the persisted terms: all of them, or in a lane those it persisted itself (`zygote_index`).
+    /// The mutable index of the terms this store has persisted.
     pindex: std::cell::RefCell<PersistedIndex>,
-    /// In a lane, the index of the terms the zygote had persisted when it forked the lane: read, never written, so
-    /// the lane does not copy its pages ([`Exprs::layer_for_lane`]).
-    zygote_index: Option<std::sync::Arc<PersistedIndex>>,
+    /// Earlier owners' read-only indexes. A lane inherits its zygote's
+    /// prefix and all proof workers share the lane's module-entry prefix.
+    frozen: FrozenIndex,
     /// Direct-mapped inline-key cache in front of both tables for non-`App` nodes: zero `StoredNode`/`BaseNodes`
     /// reads on hit. Starts at `1 << FRONT_MIN_BITS` entries (8 KiB) and grows fourfold up to `1 << FRONT_BITS` (256 KiB).
     bvar_cache: [u32; 64],
@@ -831,7 +831,7 @@ impl Exprs {
         let persistent_capacity = (EXPR_ID_END - first_persisted) as usize;
         assert!(persistent_capacity > 0, "space for persistent expression IDs");
         let mut e = Exprs {
-            base_nodes: std::sync::Arc::new(base.nodes),
+            base_nodes: Arc::new(base.nodes),
             base_info: base.info,
             base_properties: base.properties,
             base_table: base.table,
@@ -846,7 +846,7 @@ impl Exprs {
             app_table_gen: 1,
             app_table_exact: true,
             pindex: std::cell::RefCell::new(PersistedIndex::new(0)),
-            zygote_index: None,
+            frozen: FrozenIndex::default(),
             bvar_cache: [u32::MAX; 64],
             front: vec![FrontEntry::default(); 1 << FRONT_MIN_BITS].into_boxed_slice(),
             front_shift: 32 - FRONT_MIN_BITS,
@@ -1340,9 +1340,7 @@ impl Exprs {
         if let Some(e) = self.lasting_local(&n, h) {
             return Some(e);
         }
-        if let Some(z) = &self.zygote_index
-            && let Some(idx) = z.find_app(h, f.0, a.0, self.nodes.persisted())
-        {
+        if let Some(idx) = self.frozen.find_app(h, f.0, a.0, self.nodes.persisted()) {
             return Some(Expr(self.persist_start() + idx));
         }
         let slot = match self.pindex.get_mut().find_or_slot(h, &n, self.nodes.persisted()) {
@@ -1489,7 +1487,7 @@ impl Exprs {
                 if self.closed_persisted {
                     let pslot = if self.nodes.plen() > 0 {
                         let persisted = self.nodes.persisted();
-                        if let Some(idx) = self.zygote_index.as_ref().and_then(|z| z.find_app(h, f.0, a.0, persisted)) {
+                        if let Some(idx) = self.frozen.find_app(h, f.0, a.0, persisted) {
                             self.note_persisted_use(idx as usize);
                             return Expr(persist_start + idx);
                         }
@@ -1540,7 +1538,7 @@ impl Exprs {
                 if self.closed_persisted {
                     let pslot = if self.nodes.plen() > 0 {
                         let persisted = self.nodes.persisted();
-                        if let Some(idx) = self.zygote_index.as_ref().and_then(|z| z.find(h, &n, persisted)) {
+                        if let Some(idx) = self.frozen.find(h, &n, persisted) {
                             self.note_persisted_use(idx as usize);
                             return Expr(persist_start + idx);
                         }
@@ -1726,9 +1724,7 @@ impl Exprs {
         if let Some(e) = self.lasting_local(&n, h) {
             return Some(e);
         }
-        if let Some(z) = &self.zygote_index
-            && let Some(idx) = z.find(h, &n, self.nodes.persisted())
-        {
+        if let Some(idx) = self.frozen.find(h, &n, self.nodes.persisted()) {
             return Some(Expr(self.persist_start() + idx));
         }
         let slot = match self.pindex.get_mut().find_or_slot(h, &n, self.nodes.persisted()) {
@@ -1802,9 +1798,7 @@ impl Exprs {
         if let Some(e) = self.lasting_local(&n, h) {
             return Some(e);
         }
-        if let Some(z) = &self.zygote_index
-            && let Some(idx) = z.find(h, &n, self.nodes.persisted())
-        {
+        if let Some(idx) = self.frozen.find(h, &n, self.nodes.persisted()) {
             return Some(Expr(self.persist_start() + idx));
         }
         let mut pindex = self.pindex.borrow_mut();
@@ -1828,21 +1822,21 @@ impl Exprs {
     #[inline]
     fn persisted_find_mut(&mut self, h: u32, n: &Node) -> Option<u32> {
         let persisted = self.nodes.persisted();
-        self.zygote_index.as_ref().and_then(|z| z.find(h, n, persisted)).or_else(|| self.pindex.get_mut().find(h, n, persisted))
+        self.frozen.find(h, n, persisted).or_else(|| self.pindex.get_mut().find(h, n, persisted))
     }
     #[inline]
     fn persisted_find_app_mut(&mut self, h: u32, f: u32, a: u32) -> Option<u32> {
         let persisted = self.nodes.persisted();
-        self.zygote_index.as_ref().and_then(|z| z.find_app(h, f, a, persisted)).or_else(|| self.pindex.get_mut().find_app(h, f, a, persisted))
+        self.frozen.find_app(h, f, a, persisted).or_else(|| self.pindex.get_mut().find_app(h, f, a, persisted))
     }
     /// In a lane just forked from the zygote: the persisted index becomes a read-only layer under a fresh one for the
     /// terms the lane persists, so that the lane's interning writes no page of the zygote's index.
     pub(crate) fn layer_for_lane(&mut self) {
-        assert!(self.zygote_index.is_none(), "a lane forked from a lane");
+        assert!(self.frozen.zygote.is_none() && self.frozen.lane.is_none(), "a lane forked from a lane");
         let own = PersistedIndex::new(self.nodes.plen());
         let mut zygote = std::mem::replace(self.pindex.get_mut(), own);
         zygote.open_hashes = Vec::new();
-        self.zygote_index = Some(std::sync::Arc::new(zygote));
+        self.frozen.zygote = Some(Arc::new(zygote));
     }
     /// The id of the first persisted term.
     #[inline]
@@ -1969,7 +1963,7 @@ impl Exprs {
     }
 
     pub(crate) fn release_file_pages(&mut self) {
-        if let Some(base) = std::sync::Arc::get_mut(&mut self.base_nodes) {
+        if let Some(base) = Arc::get_mut(&mut self.base_nodes) {
             base.release_pages();
         }
     }
@@ -2015,7 +2009,6 @@ const INDEX_BITS: u32 = 26;
 /// runs of about one size merge into a run built in fresh memory, so that no page of a closed run is written again. A
 /// process forked from this one (a lane, from the zygote) then keeps sharing those pages while this one grows the
 /// index, instead of keeping the old copy of every page an insert writes.
-#[derive(Clone)]
 struct PersistedIndex {
     /// A one-bit filter over the closed runs' hashes, allocated only when a run closes (`closed` is non-empty):
     /// a single-module lane rarely closes a run, so it avoids allocating and faulting an 8 MiB filter array.
@@ -2023,6 +2016,26 @@ struct PersistedIndex {
     closed: Vec<Run>,
     open: Run,
     open_hashes: Vec<u32>,
+}
+
+#[derive(Default)]
+struct FrozenIndex {
+    zygote: Option<Arc<PersistedIndex>>,
+    lane: Option<Arc<Run>>,
+}
+
+impl FrozenIndex {
+    #[inline]
+    fn find(&self, h: u32, n: &Node, persisted: &[StoredNode]) -> Option<u32> {
+        self.zygote.as_ref().and_then(|z| z.find(h, n, persisted))
+            .or_else(|| self.lane.as_ref()?.find(h, n, persisted))
+    }
+
+    #[inline]
+    fn find_app(&self, h: u32, f: u32, a: u32, persisted: &[StoredNode]) -> Option<u32> {
+        self.zygote.as_ref().and_then(|z| z.find_app(h, f, a, persisted))
+            .or_else(|| self.lane.as_ref()?.find_app(h, f, a, persisted))
+    }
 }
 
 impl PersistedIndex {
@@ -2111,7 +2124,6 @@ impl PersistedIndex {
 /// The terms at positions from `from` of the persistent segment that a run of a [`PersistedIndex`] holds: hash slots
 /// (positions relative to `from`) and a one-bit filter of their hashes, which most lookups of other terms stop at, empty
 /// until the run's first term.
-#[derive(Clone)]
 struct Run {
     from: usize,
     table: LocalTable,
@@ -2326,7 +2338,7 @@ mod tests {
         // A lane's terms go to an index of its own over the zygote's, which it only reads.
         st.ex.layer_for_lane();
         let own: Vec<_> = (n..n + 2 * OPEN_RUN as u32).map(|i| st.ex.intern_persisted(&st.lv, Node::of(E::BVar(i))).unwrap()).collect();
-        assert_eq!(st.ex.zygote_index.as_ref().unwrap().closed.len(), 2);
+        assert_eq!(st.ex.frozen.zygote.as_ref().unwrap().closed.len(), 2);
         for (i, &e) in first.iter().chain(&own).enumerate() {
             assert_eq!(st.ex.intern_persisted(&st.lv, Node::of(E::BVar(i as u32))), Some(e));
         }
@@ -2384,6 +2396,32 @@ mod tests {
             // Through half again a power of two and back.
             table.rebuild(LocalTable::step(table.slots.len()), infos.iter().enumerate().map(|(j, info)| (j as u32, info.hash)));
         }
+    }
+
+    #[test]
+    fn proof_workers_intern_against_one_frozen_prefix_and_private_suffixes() {
+        let mut st = crate::env::Store::empty();
+        let inherited = st.ex.intern_persisted(&st.lv, Node::of(E::BVar(1))).unwrap();
+        st.ex.layer_for_lane();
+        let lane = st.ex.intern_persisted(&st.lv, Node::of(E::BVar(2))).unwrap();
+        let app = st.ex.intern_persisted(&st.lv, Node::of(E::App(inherited, lane))).unwrap();
+        let base = st.ex.snapshot_for_proof_worker();
+        let next = st.ex.intern_persisted(&st.lv, Node::of(E::BVar(3))).unwrap();
+        assert!(base.lane_index.get().is_none());
+        let mut one = base.install();
+        let mut two = base.install();
+        assert!(Arc::ptr_eq(one.frozen.lane.as_ref().unwrap(), two.frozen.lane.as_ref().unwrap()));
+        assert!(Arc::ptr_eq(one.frozen.zygote.as_ref().unwrap(), st.ex.frozen.zygote.as_ref().unwrap()));
+        for worker in [&mut one, &mut two] {
+            assert_eq!(worker.intern_persisted(&st.lv, Node::of(E::BVar(1))), Some(inherited));
+            assert_eq!(worker.intern_persisted(&st.lv, Node::of(E::BVar(2))), Some(lane));
+            assert_eq!(worker.intern_persisted(&st.lv, Node::of(E::App(inherited, lane))), Some(app));
+            assert_eq!(worker.pindex.borrow().open.table.len, 0);
+        }
+        assert_eq!(one.intern_persisted(&st.lv, Node::of(E::BVar(4))), Some(next));
+        assert_eq!(two.intern_persisted(&st.lv, Node::of(E::BVar(5))), Some(next));
+        assert_ne!(one.node(next), two.node(next));
+        assert_ne!(one.node(next), st.ex.node(next));
     }
 
     #[test]
@@ -2464,8 +2502,8 @@ mod tests {
 
 #[derive(Clone)]
 struct ProofPoolBase<T: Clone> {
-    local: std::sync::Arc<Vec<T>>,
-    persisted: std::sync::Arc<Vec<T>>,
+    local: Arc<Vec<T>>,
+    persisted: Arc<Vec<T>>,
     persists_new: bool,
 }
 
@@ -2476,8 +2514,8 @@ impl<T: Clone + Eq + std::hash::Hash> Pool<T> {
             persisted.push(self.persisted.get(i).clone());
         }
         ProofPoolBase {
-            local: std::sync::Arc::new(self.local.clone()),
-            persisted: std::sync::Arc::new(persisted),
+            local: Arc::new(self.local.clone()),
+            persisted: Arc::new(persisted),
             persists_new: self.persists_new,
         }
     }
@@ -2501,18 +2539,14 @@ impl<T: Clone + Eq + std::hash::Hash> ProofPoolBase<T> {
 /// Thread-shareable module-entry snapshot of [`Exprs`].
 #[derive(Clone)]
 pub(crate) struct ProofExprsBase {
-    base_nodes: std::sync::Arc<BaseNodes>,
-    base_info: &'static [Info],
-    base_properties: &'static [u16],
+    published: Arc<PublishedExpressions>,
     base_table: &'static [u32],
     base_id_mask: u32,
     base_len: u32,
     base_limits: [u32; 5],
     persistent_capacity: usize,
-    persisted_nodes: std::sync::Arc<Vec<StoredNode>>,
-    persisted_properties: std::sync::Arc<Vec<u32>>,
-    zygote_index: Option<std::sync::Arc<PersistedIndex>>,
-    pindex: std::sync::Arc<PersistedIndex>,
+    zygote_index: Option<Arc<PersistedIndex>>,
+    lane_index: Arc<OnceLock<Arc<Run>>>,
     bignats: ProofPoolBase<BigUint>,
     strs: ProofPoolBase<Box<str>>,
     kvs: ProofPoolBase<Box<[(Name, KVal)]>>,
@@ -2521,24 +2555,17 @@ pub(crate) struct ProofExprsBase {
 }
 
 impl Exprs {
-    pub(crate) fn snapshot_for_proof_worker(&mut self) -> ProofExprsBase {
+    pub(crate) fn snapshot_for_proof_worker(&self) -> ProofExprsBase {
         assert_eq!(self.nodes.len(), 0, "Exprs::snapshot_for_proof_worker requires rewound local segment");
-        let persisted_nodes = std::sync::Arc::new(self.nodes.persisted().to_vec());
-        let persisted_properties = std::sync::Arc::new(self.properties.persisted().to_vec());
-        let pindex = std::sync::Arc::new(self.pindex.get_mut().clone());
         ProofExprsBase {
-            base_nodes: self.base_nodes.clone(),
-            base_info: self.base_info,
-            base_properties: self.base_properties,
+            published: Arc::new(self.publish()),
             base_table: self.base_table,
             base_id_mask: self.base_id_mask,
             base_len: self.base_len,
             base_limits: self.base_limits,
             persistent_capacity: self.nodes.persistent_capacity(),
-            persisted_nodes,
-            persisted_properties,
-            zygote_index: self.zygote_index.clone(),
-            pindex,
+            zygote_index: self.frozen.zygote.clone(),
+            lane_index: Arc::default(),
             bignats: self.bignats.snapshot_for_proof_worker(),
             strs: self.strs.snapshot_for_proof_worker(),
             kvs: self.kvs.snapshot_for_proof_worker(),
@@ -2552,12 +2579,20 @@ impl ProofExprsBase {
     pub(crate) fn install(&self) -> Exprs {
         let mut nodes = Slab::new(self.persistent_capacity);
         let mut properties = Slab::new(self.persistent_capacity);
-        for &n in self.persisted_nodes.iter() { nodes.persist(n); }
-        for &pr in self.persisted_properties.iter() { properties.persist(pr); }
+        // The published slices stop at the snapshot even as the lane
+        // appends terms. Local slabs keep the same numeric prefix. Only
+        // the worker's own suffix needs a mutable interning table.
+        let prefix = self.published.persisted.as_slice();
+        for &n in prefix { nodes.persist(n); }
+        for &pr in self.published.persisted_properties.as_slice() { properties.persist(pr); }
+        let start = self.zygote_index.as_ref().map_or(0, |z| z.open.from + z.open.table.len);
+        let lane = (start < prefix.len()).then(|| {
+            self.lane_index.get_or_init(|| Arc::new(Run::build(start, prefix.len(), prefix))).clone()
+        });
         Exprs {
-            base_nodes: self.base_nodes.clone(),
-            base_info: self.base_info,
-            base_properties: self.base_properties,
+            base_nodes: self.published.base.clone(),
+            base_info: self.published.base_info,
+            base_properties: self.published.base_properties,
             base_table: self.base_table,
             base_id_mask: self.base_id_mask,
             nodes,
@@ -2569,8 +2604,8 @@ impl ProofExprsBase {
             app_table_len: 0,
             app_table_gen: 1,
             app_table_exact: true,
-            pindex: std::cell::RefCell::new((*self.pindex).clone()),
-            zygote_index: self.zygote_index.clone(),
+            pindex: std::cell::RefCell::new(PersistedIndex::new(prefix.len())),
+            frozen: FrozenIndex { zygote: self.zygote_index.clone(), lane },
             bvar_cache: [u32::MAX; 64],
             front: vec![FrontEntry::default(); 1 << FRONT_MIN_BITS].into_boxed_slice(),
             front_shift: 32 - FRONT_MIN_BITS,
