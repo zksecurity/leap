@@ -2137,15 +2137,19 @@ impl<C: Core> Elab<C> {
     /// private theorem can keep its signature even when its proof task
     /// dropped the constant promise. An exported axiom has only a signature.
     pub(super) fn attribute_types(&mut self, n: Name) -> R<(Expr, Expr)> {
-        let Some(resolved) = self.m.resolve(n) else {
-            return Err(Ex::error(self.unknown_constant(n)));
+        let exported = self.module_file && self.exporting();
+        let types = |m: &mut C| {
+            let resolved = m.resolve(n)?;
+            let ty = m.materialize(resolved).ty;
+            let abandoned = matches!(resolved, crate::meta::Resolved::Indexed { i, axiom: false }
+                if m.is_commit_abandoned(i));
+            Some((ty, abandoned))
         };
-        let ty = self.m.materialize(resolved).ty;
-        if let crate::meta::Resolved::Indexed { i, axiom: false } = resolved
-            && self.m.is_commit_abandoned(i)
-        {
-            return Ok((ty, self.fallback_theorem_type()));
-        }
+        // A public scope hides definition bodies. Lean's getConstInfo
+        // selects the actual exported installation, including theorem axioms.
+        let result = if exported { self.m.with_exported_lookup(types) } else { types(&mut self.m) };
+        let Some((ty, abandoned)) = result else { return Err(Ex::error(self.unknown_constant(n))) };
+        if abandoned { return Ok((ty, self.fallback_theorem_type())); }
         Ok((ty, ty))
     }
 

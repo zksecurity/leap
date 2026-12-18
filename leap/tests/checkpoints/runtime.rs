@@ -1525,17 +1525,20 @@ universe u
 class PoolClass : Prop where done : True
 
 @[instance] private theorem inst : PoolClass :=
-  (fun (_ : Type u) => PoolClass.mk True.intro) (ULift.{u} Unit)
+  PoolClass.mk True.intro
 #synth PoolClass
 
 @[default_instance] private theorem privateDefault : PoolClass :=
-  (fun (_ : Type u) => PoolClass.mk True.intro) (ULift.{u} Unit)
+  PoolClass.mk True.intro
 @[default_instance] theorem publicDefault : PoolClass :=
-  (fun (_ : Type u) => PoolClass.mk True.intro) (ULift.{u} Unit)
+  PoolClass.mk True.intro
 #check privateDefault
 #check publicDefault
 "#);
-    let project = fixture_on_stock(&[("CompPoly", &source)], &["CompPoly"]);
+    let project = fixture(&[("CompPoly", &source)]);
+    let failing = source.replace("PoolClass.mk True.intro",
+        "(fun (_ : Type u) => PoolClass.mk True.intro) (ULift.{u} Unit)");
+    std::fs::write(project.0.join("CompPoly.lean"), failing).unwrap();
     let out = project.0.join("out");
     let result = build(&project, &out, "CompPoly", &[]);
     let row = rows(&out).pop().unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&result.stderr)));
