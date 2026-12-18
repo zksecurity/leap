@@ -33,7 +33,7 @@ pub struct RootKernels {
 struct ProofKernel {
     pid: u32,
     own_from: usize,
-    pending: Vec<usize>,
+    pending: Vec<(usize, crate::kernel::worker::CheckLimit)>,
 }
 
 /// What an import root's kernel is opened with.
@@ -56,9 +56,9 @@ impl RootKernels {
 
     pub(super) fn is_proof_worker(&self) -> bool { self.proof.is_some() }
 
-    pub(super) fn record_proof_header(&mut self, index: usize) {
+    pub(super) fn record_proof_header(&mut self, index: usize, limit: crate::kernel::worker::CheckLimit) {
         if let Some(proof) = &mut self.proof {
-            proof.pending.push(index);
+            proof.pending.push((index, limit));
         }
     }
 
@@ -206,9 +206,10 @@ impl Meta {
         }
         if !proof.pending.is_empty() {
             let kernel = self.kernel.as_mut().expect("proof query session");
-            for index in proof.pending.drain(..) {
-                kernel.park_proof_header(index, self.env.name_at(index));
+            for (index, limit) in &proof.pending {
+                kernel.park_proof_header(&self.st, &mut self.env, *index, *limit).map_err(super::Ex::error)?;
             }
+            proof.pending.clear();
         }
         Ok(())
     }

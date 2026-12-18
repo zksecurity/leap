@@ -43,6 +43,7 @@ struct RealizationEffects {
 }
 use crate::core::Core as _;
 use crate::env::{Const, Store};
+use crate::kernel::worker::CheckLimit;
 use crate::expr::Expr;
 use crate::meta::{Ex, Meta as NativeMeta, ProofModuleBase, R};
 use crate::modules::Exported;
@@ -381,6 +382,7 @@ pub(super) fn try_dispatch_eligible_body(
     let cmd_id = session.current_cmd_id;
     let (proof_tx, proof_rx) = channel::<Result<ProofCommitPacket, String>>();
     let (info_tx, info_rx) = channel();
+    let check_limit = crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit();
     let (writer, value) = match session.capture.module_wm.proofs.reserve() {
         Ok(pair) => pair,
         Err(err) => {
@@ -399,6 +401,7 @@ pub(super) fn try_dispatch_eligible_body(
                 header_fvar_limit,
                 cmd_info_epoch,
                 worker_epoch,
+                check_limit,
                 writer,
                 proof_tx,
                 info_tx,
@@ -449,7 +452,7 @@ pub(super) fn try_dispatch_eligible_body(
         body: value,
         ty: commit.ty,
         private_proof,
-        check_limit: crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit(),
+        check_limit,
         cmd_id,
         record_revision,
         receiver: proof_rx,
@@ -580,6 +583,7 @@ fn run_pool_job(
     header_fvar_limit: u32,
     cmd_info_epoch: u64,
     worker_epoch: usize,
+    check_limit: CheckLimit,
     writer: crate::env::proof::ProofPublisher,
     proof_tx: Sender<Result<ProofCommitPacket, String>>,
     info_tx: Sender<Result<ProofInfo, String>>,
@@ -648,7 +652,7 @@ fn run_pool_job(
         // the environment and auxiliary overlay. Only published effects and
         // adoptions belong here. Auxiliary declarations travel separately,
         // with their position relative to the theorem and kernel limits.
-        let realized_consts = {
+        let (realized_consts, realized) = {
             let mut cs: Vec<Const> = Vec::new();
             let mut by_name: FxHashMap<Name, Exported> = Default::default();
             let modules = e.m.modules.as_ref().expect("proof worker in module");
@@ -667,14 +671,15 @@ fn run_pool_job(
                     cs.push(c.clone());
                 }
             }
-            if cs.is_empty() {
+            let packet = if cs.is_empty() {
                 None
             } else {
                 let refs: Vec<&Const> = cs.iter().collect();
                 let (bytes, ordered) = crate::build::write::Writer::transport_ordered_in(&e.m.st, &e.m.env, &refs);
                 let ordered_exps: Vec<Exported> = ordered.iter().map(|c| by_name[&c.name]).collect();
                 Some((bytes, ordered_exps))
-            }
+            };
+            (packet, cs)
         };
 
         let realization_effects = {
@@ -795,7 +800,12 @@ fn run_pool_job(
                 (proof, Err(reason))
             }
         };
-        if let Err(error) = writer.publish(&e.m.st, &e.m.env, &proof) {
+        let publish = match aux_before {
+            Ok(before) => publish_checked_branch(writer, &mut e.m.st, &e.m.env, &proof, check_limit,
+                &realized, &e.aux_decls[header_len..], before),
+            Err(_) => writer.publish(&e.m.st, &e.m.env, &proof),
+        };
+        if let Err(error) = publish {
             let _ = proof_tx.send(Err(error));
             return Ok(());
         }
@@ -1149,9 +1159,6 @@ fn commit_one_proof(
             }
             let default_limit = pending.check_limit;
 
-            // Collect ALL before-theorem dependencies (realized constants + aux_decls[..worker_aux_before])
-            // and sort them topologically via `Writer::transport_ordered` so dependencies such as
-            // `_sparseCasesOn_1.else_eq` always precede realized eq lemmas like `match_1.eq_2`!
             struct StagedConst {
                 c: Const,
                 export: Exported,
@@ -1218,44 +1225,8 @@ fn commit_one_proof(
                 }
             }
 
-            // True topological sort of before-theorem constants by `Expr` `E::Const` references
-            // (`Writer::transport_ordered` preserves input order for non-inductive constants).
-            let before_sorted_names: Vec<Name> = if before_order_input.len() <= 1 {
-                before_order_input
-            } else {
-                let mut sorted = Vec::with_capacity(before_order_input.len());
-                let mut visiting: FxHashSet<Name> = Default::default();
-                let mut visited: FxHashSet<Name> = Default::default();
-                fn visit_before(
-                    name: Name,
-                    st: &Store,
-                    env: &crate::env::Env,
-                    map: &FxHashMap<Name, StagedConst>,
-                    visiting: &mut FxHashSet<Name>,
-                    visited: &mut FxHashSet<Name>,
-                    sorted: &mut Vec<Name>,
-                ) {
-                    if visited.contains(&name) || !visiting.insert(name) {
-                        return;
-                    }
-                    if let Some(staged) = map.get(&name) {
-                        let mut deps = Vec::new();
-                        collect_const_deps(st, env, &staged.c, &mut deps);
-                        for dep in deps {
-                            if map.contains_key(&dep) {
-                                visit_before(dep, st, env, map, visiting, visited, sorted);
-                            }
-                        }
-                    }
-                    visiting.remove(&name);
-                    visited.insert(name);
-                    sorted.push(name);
-                }
-                for cname in before_order_input {
-                    visit_before(cname, &e.m.st, &e.m.env, &before_map, &mut visiting, &mut visited, &mut sorted);
-                }
-                sorted
-            };
+            let before_sorted_names = dependency_order(&e.m.st, &e.m.env, before_order_input,
+                |n| before_map.get(&n).map(|d| &d.c));
 
             // File output includes adopted realizations. Only declarations
             // queued by the installation belong in this kernel transaction.
@@ -1449,6 +1420,67 @@ fn commit_one_proof(
         }
     }
     Ok(())
+}
+
+/// A kernel query inside a later proof can run before the command thread
+/// installs this branch. Publish the entire checked input with the proof.
+/// Keep a refused declaration's kernel form out of the elaborated view.
+#[allow(clippy::too_many_arguments)]
+fn publish_checked_branch(
+    writer: crate::env::proof::ProofPublisher, st: &mut Store, env: &crate::env::Env, proof: &Const,
+    limit: CheckLimit, realized: &[Const], aux: &[super::decl::AuxDecl], before: usize,
+) -> Result<(), String> {
+    if realized.is_empty() && aux.is_empty() {
+        return writer.publish(st, env, proof);
+    }
+    let helpers: Vec<_> = aux.iter().map(|d| {
+        let c = if let Some(replacement) = &d.kernel_replacement {
+            (**replacement).clone()
+        } else {
+            let ty = crate::env::strip_unexported_mdata(st, d.ty);
+            let value = crate::env::strip_unexported_mdata(st, d.value);
+            Const { name: d.name, lparams: d.lparams.clone(), ty, kind: d.const_kind(value), unsafe_: d.unsafe_ }
+        };
+        (c, d.check_limit.unwrap_or(limit))
+    }).collect();
+    let mut by_name = FxHashMap::default();
+    let mut input = Vec::new();
+    for (c, budget) in realized.iter().map(|c| (c, limit)).chain(helpers[..before].iter().map(|(c, l)| (c, *l))) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = by_name.entry(c.name) {
+            input.push(c.name);
+            slot.insert((c, budget));
+        }
+    }
+    let names = dependency_order(st, env, input, |n| by_name.get(&n).map(|&(c, _)| c));
+    let mut children: Vec<_> = names.into_iter().map(|n| by_name[&n]).collect();
+    let boundary = children.len();
+    children.extend(helpers[before..].iter().map(|(c, l)| (c, *l)));
+    writer.publish_branch(st, env, proof, &children, boundary)
+}
+
+/// Realized lemmas and auxiliaries are collected separately. Traverse
+/// dependencies in the same order for the file and every worker kernel.
+fn dependency_order<'a>(
+    st: &Store, env: &crate::env::Env, input: Vec<Name>, get: impl Fn(Name) -> Option<&'a Const>,
+) -> Vec<Name> {
+    if input.len() <= 1 { return input; }
+    let mut seen = FxHashSet::default();
+    let mut order = Vec::with_capacity(input.len());
+    let mut stack = Vec::new();
+    let mut deps = Vec::new();
+    for name in input {
+        stack.push((name, false));
+        while let Some((n, done)) = stack.pop() {
+            if done {
+                order.push(n);
+            } else if let Some(c) = get(n) && seen.insert(n) {
+                stack.push((n, true));
+                collect_const_deps(st, env, c, &mut deps);
+                stack.extend(deps.drain(..).rev().map(|d| (d, false)));
+            }
+        }
+    }
+    order
 }
 
 fn collect_const_deps(st: &Store, env: &crate::env::Env, c: &Const, out: &mut Vec<Name>) {

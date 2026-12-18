@@ -975,9 +975,22 @@ impl BuildKernel {
     /// ask for its kernel from a saved realization environment where a
     /// later declaration is absent, or its name has another meaning.
     /// The branch selection in `with_parked` picks the installations to send.
-    pub(crate) fn park_proof_header(&mut self, index: usize, name: Name) {
+    pub(crate) fn park_proof_header(&mut self, st: &Store, env: &mut Env, index: usize, limit: CheckLimit) -> Result<(), String> {
         if let Self::Background(w) = self {
-            w.kept.parked.insert(Installation { name, index });
+            env.prepare_checked_children(st, index, |name, limit| {
+                w.kept.child_limits.entry(name).or_insert(limit);
+            })?;
+            w.limits.insert(index, limit);
+            w.kept.parked.insert(Installation { name: env.name_at(index), index });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pending_limit(&self, index: usize) -> CheckLimit {
+        match self {
+            Self::Background(w) => w.limits.get(&index).copied().unwrap_or_default(),
+            #[cfg(test)]
+            Self::Local(_) => CheckLimit::default(),
         }
     }
 
@@ -2029,7 +2042,7 @@ impl Worker {
     fn check_limits(&self, st: &Store, env: Declarations<'_>, written: &[&Const]) -> Vec<CheckLimit> {
         written.iter().map(|c| match self.kept.key(st, env, c) {
             Some(Confirmed::At(index) | Confirmed::Held(index)) => self.limits.get(&index).copied().unwrap_or_default(),
-            _ => CheckLimit::default(),
+            _ => self.kept.child_limits.get(&c.name).copied().unwrap_or_default(),
         }).collect()
     }
 
@@ -2239,6 +2252,9 @@ impl Worker {
                 {
                     self.kept.fallbacks.insert(i, fallback);
                 }
+                if self.kept.child_limits.contains_key(&n) && matches!(k, Confirmed::Named(_)) {
+                    self.kept.unresolved.push((n, None));
+                }
                 if fallback == Some(Fallback::None) || self.kept.confirm(k) {
                     layer_keys.push(k);
                 }
@@ -2319,6 +2335,9 @@ struct Kept {
     next_layer_id: u64,
     /// Retracted or deferred declarations, waiting for a view that selects their installation.
     parked: FxHashSet<Installation>,
+    /// A proof can see an earlier theorem before the parent installs the
+    /// theorem's nested declarations at individual environment positions.
+    child_limits: FxHashMap<Name, CheckLimit>,
 }
 
 /// A tentative layer: its declarations' names, what it confirmed, and its prefix hash over `0..=self`.
@@ -2429,6 +2448,27 @@ impl Kept {
         }));
         pending.sort_by_key(|c| env.index_of(c.name).unwrap_or(usize::MAX));
         pending.dedup_by_key(|c| c.name);
+        if !self.child_limits.is_empty() {
+            // The signature was installed first. Replay nested declarations
+            // in the proof's order, even after the command thread has added
+            // some of them to the ordinary installation queue.
+            let mut seen = FxHashSet::default();
+            let mut ordered = Vec::with_capacity(pending.len());
+            let mut emit = |c: &'e Const| {
+                if seen.insert(c.name) {
+                    ordered.push(c);
+                }
+            };
+            for c in pending {
+                let children = env.index_of(c.name).and_then(|i| env.env.checked_children(i));
+                let Some(children) = children else { emit(c); continue };
+                let (before, after) = children.declarations.split_at(children.before);
+                for d in before { emit(d); }
+                emit(c);
+                for d in after { emit(d); }
+            }
+            pending = ordered;
+        }
         std::borrow::Cow::Owned(pending)
     }
     fn remove_replayed(&mut self, env: Declarations<'_>, cs: &[&Const]) {

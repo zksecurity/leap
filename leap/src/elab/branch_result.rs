@@ -493,7 +493,7 @@ enum BranchSimp {
 pub(super) struct BranchModuleStep {
     adoptions: Vec<(usize, Exported)>,
     constants: Option<crate::env::proof::PublishedDeclarations>,
-    exports: Vec<Exported>,
+    exports: Vec<(Exported, crate::kernel::worker::CheckLimit)>,
     records: Vec<serde_json::Value>,
     native_terms: BranchTerms,
     matcher_kinds: Vec<BranchMatcherKind>,
@@ -554,7 +554,8 @@ impl BranchModuleStep {
                         new_thms.push((c.name, sig));
                     }
                     consts.push(c);
-                    exports.push(export);
+                    let limit = m.kernel.as_ref().map(|k| k.pending_limit(i)).unwrap_or_default();
+                    exports.push((export, limit));
                 }
             }
         }

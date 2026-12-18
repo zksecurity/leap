@@ -1037,6 +1037,8 @@ pub(crate) enum LazyDeclaration {
 struct TailSlot {
     constant: OnceLock<Box<Const>>,
     header: Option<proof::Header>,
+    /// Private kernel dependencies are visible with their owner's installation only.
+    checked: Option<Box<proof::CheckedChildren>>,
 }
 
 #[derive(Default)]
@@ -1718,6 +1720,22 @@ impl Env {
         let count = self.imported.len();
         if i < count { self.imported.name_at(i) } else { self.consts.name_at(i - count) }
     }
+    pub(crate) fn prepare_checked_children(&mut self, st: &Store, i: usize,
+        record: impl FnMut(Name, crate::kernel::worker::CheckLimit)) -> Result<(), String>
+    {
+        let Kind::Thm { value, .. } = &self.at(st, i).kind else { return Ok(()) };
+        let Some(proof) = value.local_proof() else { return Ok(()) };
+        if let Some(children) = proof.checked_children(st, record)? {
+            self.consts.tail[i - self.imported.len() - self.consts.prefix.len].checked = Some(Box::new(children));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn checked_children(&self, i: usize) -> Option<&proof::CheckedChildren> {
+        let slot = i.checked_sub(self.imported.len() + self.consts.prefix.len)?;
+        self.consts.tail.get(slot)?.checked.as_deref()
+    }
+
     pub(crate) fn publish(&self) -> PublishedConstants {
         // SAFETY: the journal only appends. Selecting a branch changes the current index and cursor.
         let revisions = self.revisions.publish_prefix(self.revisions.len());

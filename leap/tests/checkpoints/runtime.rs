@@ -1305,3 +1305,17 @@ run_cmd do
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
 }
+
+#[test]
+fn proof_pool_checked_prefix_includes_private_dependencies() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+theorem earlier : 1 < 3 := by decide +kernel
+theorem later : 2 < 5 := by decide +kernel
+theorem arithmetic (n : Nat) : n < n + 2 := by omega
+run_meta pure ()
+theorem joined : 3 < 7 := by decide +kernel
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}

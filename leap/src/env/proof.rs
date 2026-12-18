@@ -3,6 +3,7 @@
 //! or definition. A theorem's body has its own producer and read handle.
 #![forbid(unsafe_code)]
 use super::{Const, Env, Expr, Name, Store};
+use crate::kernel::worker::CheckLimit;
 use crate::modules::Exported;
 use crate::build::const_section::{self, ConstSection, SharedStoreSink};
 use std::fs::File;
@@ -106,15 +107,15 @@ impl HeaderBlock {
 pub(crate) struct PublishedDeclarations(Arc<HeaderBlock>);
 
 impl PublishedDeclarations {
-    pub(crate) fn install(&self, m: &mut crate::meta::Meta, exports: &[Exported]) {
+    pub(crate) fn install(&self, m: &mut crate::meta::Meta, exports: &[(Exported, CheckLimit)]) {
         let section = self.0.section();
         assert_eq!(section.const_count(), exports.len());
         let mut memo = Default::default();
-        for (row, &export) in exports.iter().enumerate() {
+        for (row, &(export, limit)) in exports.iter().enumerate() {
             let (id, lparams) = section.const_name_and_lparams(row);
             let name = section.decode_name(id, &mut SharedStoreSink { st: &m.st }, &mut memo);
             let header = Header { block: Arc::clone(&self.0), row };
-            m.add_proof_header(name, lparams, header, export);
+            m.add_proof_header(name, lparams, header, export, limit);
         }
     }
 }
@@ -141,7 +142,29 @@ struct Range {
 struct Slot {
     storage: Arc<Storage>,
     id: u32,
-    result: OnceLock<Result<Range, String>>,
+    result: OnceLock<Result<Publication, String>>,
+}
+
+#[derive(Debug)]
+struct Publication {
+    body: Range,
+    children: Option<Children>,
+}
+
+/// A checked prefix includes declarations produced inside a proof. Their
+/// indices are relative to the producing task, independent of the order
+/// in which the parent installs those declarations.
+#[derive(Debug)]
+struct Children {
+    range: Range,
+    before: usize,
+    limits: Box<[CheckLimit]>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CheckedChildren {
+    pub(crate) declarations: Box<[Const]>,
+    pub(crate) before: usize,
 }
 
 /// The job owns the only publisher, even while queued. An exit at any
@@ -150,10 +173,25 @@ pub(crate) struct ProofPublisher(Arc<Slot>);
 
 impl ProofPublisher {
     pub(crate) fn publish(self, st: &Store, env: &Env, c: &Const) -> Result<(), String> {
-        let bytes = const_section::write(st, &[c], env);
-        let range = self.0.storage.write(&bytes, 1);
-        let status = range.clone().map(|_| ());
-        self.0.result.set(range).expect("a single theorem producer");
+        self.publish_branch(st, env, c, &[], 0)
+    }
+
+    pub(crate) fn publish_branch(
+        self, st: &Store, env: &Env, c: &Const, children: &[(&Const, CheckLimit)], before: usize,
+    ) -> Result<(), String> {
+        let publication = (|| {
+            let children = if children.is_empty() {
+                None
+            } else {
+                let (cs, limits): (Vec<_>, Vec<_>) = children.iter().copied().unzip();
+                let range = self.0.storage.write(&const_section::write(st, &cs, env), 1)?;
+                Some(Children { range, before, limits: limits.into() })
+            };
+            let body = self.0.storage.write(&const_section::write(st, &[c], env), 1)?;
+            Ok(Publication { body, children })
+        })();
+        let status = publication.as_ref().map(|_| ()).map_err(Clone::clone);
+        self.0.result.set(publication).expect("a single theorem producer");
         status
     }
 }
@@ -174,11 +212,32 @@ pub(crate) struct ProofValue(Arc<Slot>);
 impl ProofValue {
     pub(crate) fn id(&self) -> u32 { self.0.id }
 
-    fn read<T>(&self, f: impl FnOnce(ConstSection<'_>, u32) -> T) -> Result<T, String> {
-        let range = self.0.result.wait().as_ref().map_err(Clone::clone)?;
+    fn bytes(&self, range: Range) -> Result<Vec<u8>, String> {
         let mut bytes = vec![0; range.len];
         self.0.storage.file.read_exact_at(&mut bytes, range.offset)
-            .map_err(|e| format!("reading theorem body: {e}"))?;
+            .map_err(|e| format!("reading a proof archive record: {e}"))?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn checked_children(&self, st: &Store, mut record: impl FnMut(Name, CheckLimit))
+        -> Result<Option<CheckedChildren>, String>
+    {
+        let publication = self.0.result.wait().as_ref().map_err(Clone::clone)?;
+        let Some(children) = &publication.children else { return Ok(None) };
+        let bytes = self.bytes(children.range)?;
+        let section = ConstSection::parse(&bytes)?;
+        let mut memo = Default::default();
+        let declarations = children.limits.iter().enumerate().map(|(i, &limit)| {
+            let c = section.decode_const(i, None, &mut SharedStoreSink { st }, &mut memo);
+            record(c.name, limit);
+            c
+        }).collect();
+        Ok(Some(CheckedChildren { declarations, before: children.before }))
+    }
+
+    fn read<T>(&self, f: impl FnOnce(ConstSection<'_>, u32) -> T) -> Result<T, String> {
+        let publication = self.0.result.wait().as_ref().map_err(Clone::clone)?;
+        let bytes = self.bytes(publication.body)?;
         let section = ConstSection::parse(&bytes)?;
         let root = section.theorem_root(0)?;
         Ok(f(section, root))
@@ -257,7 +316,8 @@ mod tests {
         use crate::env::{Const, Env, Kind, Store};
         use crate::info::Info;
         use crate::meta::Meta;
-        use crate::modules::Exported;
+        use crate::kernel::worker::CheckLimit;
+use crate::modules::Exported;
 
         let mut main = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
         let base = main.snapshot_for_proof_worker();
@@ -285,7 +345,7 @@ mod tests {
             let mut reader = base.install();
             for i in 0..start { reader.st.names.of(&format!("local{i}")); }
             let initial = reader.st.ex.persisted_len();
-            block.install(&mut reader, &[Exported::AsIs; 3]);
+            block.install(&mut reader, &[(Exported::AsIs, CheckLimit::default()); 3]);
             let n = reader.st.names.of("result");
             let previous = reader.st.names.of("before");
             let after = reader.st.names.of("after");

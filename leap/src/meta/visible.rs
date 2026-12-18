@@ -252,14 +252,14 @@ impl Meta {
 
     /// The permanent headers of a proof worker survive every realization
     /// fork. Keep them out of the fork's temporary kernel queue.
-    pub(crate) fn add_proof_header(&mut self, name: Name, lparams: u32, header: crate::env::proof::Header, export: Exported) {
+    pub(crate) fn add_proof_header(&mut self, name: Name, lparams: u32, header: crate::env::proof::Header, export: Exported, limit: crate::kernel::worker::CheckLimit) {
         let i = if self.aux.entry(name).is_some() {
             // A provisional axiom in the overlay needs its replacement.
             self.install_constant(header.decode(&self.st), export)
         } else {
             self.install_lazy_const(name, LazyDeclaration::Header(header), lparams, export)
         };
-        self.root_kernels.record_proof_header(i);
+        self.root_kernels.record_proof_header(i, limit);
     }
 
     fn install_constant(&mut self, c: Const, export: Exported) -> usize {
