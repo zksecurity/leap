@@ -6,11 +6,19 @@ How leap is versioned, branched and kept compatible with Lean, and why.
 
 A release tag is `<lean version>-<major>.<minor>`: the Lean version leap builds, then leap's own version, e.g. `4.36-0.9` for leap 0.9 building Lean 4.36. There are no patch releases: a fix ships as the next minor version, e.g. `4.36-0.10` after `4.36-0.9`.
 
-One leap version is released for every maintained Lean version together, cut from the same leap code, each a release of its own with its own binary and toolchain set, e.g. `4.35-0.10`, `4.36-0.10` and `4.37-0.10`. So the same leap version means the same leap across Lean versions. A Lean version that is no longer maintained skips the leap versions after it. [`release/`](release) holds the release tooling and the lists of published tags.
+When a new release goes out, it will support at least one (the current latest) Lean version, plus optionally some older Lean versions that we still support with ongoing improvements. All the Lean versions that take part in such a leap release get the same leap version.
 
 ## Branches
 
-`main` builds the newest released Lean version. One to three older Lean versions stay maintained on `lean-X.Y` branches, which merge `main` to keep its fixes and improvements, with only the changes their Lean version needs on top. The next Lean version can be prepared on its own branch before its release. Changes land on `main` first; a maintenance branch takes them through its next merge of `main`.
+`main` builds the newest released Lean version. When `main` moves to a new Lean version, the previous one continues on a `lean-X.Y` branch. The next Lean version is being prepared on the `next` branch before its release; it tracks upstream Lean developments and adapts to them quickly.
+
+We maintain an [explicit list of old-version branches](release/old-branches.txt) that still receive `main`'s general improvements by merging them in. Typically that list will have length 0, 1 or 2.
+
+Improvements and speed/memory optimizations target `main`, and `next` keeps merging them. Regular large-scale speed, memory and coverage regression tests monitor both `main` and `next`. For older version branches, we run only coverage regression tests, and only when such a branch changes.
+
+The only changes that specifically target old-version branches are when they need critical correctness fixes. That means, even as an old-version branch merges `main`, we don't validate that the speed improvements that helped main also help that old-version branch.
+
+The verified kernel on `main` supports the Lean versions of `main` and the listed old-version branches, with a switch for each kernel rule that differs between them, set by each release. `next` carries its Lean version's kernel changes on top of `main`'s kernel until it becomes `main`. When an old-version branch leaves the list, it keeps its own kernel from then on, and `main`'s kernel drops the switches only that version needed.
 
 ## Compatibility
 
