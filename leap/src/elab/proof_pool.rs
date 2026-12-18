@@ -248,6 +248,7 @@ pub(crate) struct ProofPoolSession {
     producers: ProofGroup,
     /// A notification means that this proof's next job is its own linter.
     /// Drop it before closing the pool or receiving trees synchronously.
+    /// Keep this field before `pool` so unwinding also releases the producer before joining it.
     local_lint: Option<Sender<()>>,
     command_infos: Vec<Receiver<Result<ProofInfo, String>>>,
     pending_lints: VecDeque<PendingLint>,
@@ -1229,6 +1230,7 @@ impl ProofPoolSession {
             kind: b.cmd_kind.clone(),
             reason: b.errors.join("\n"),
         });
+        assert!(e.module_messages.ordered.is_none(), "one command sequence per module");
         e.module_messages.ordered = Some(Box::new(messages));
         first
     }
