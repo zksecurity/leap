@@ -1,18 +1,28 @@
 # leap
 
-Leap is a Lean 4 toolchain written from scratch in Rust, built around [`leap-kernel`](kernel/), an independent safe-Rust kernel whose typed checking engine has a [machine-checked proof of soundness and consistency](kernel/verification/README.md). It runs directly on existing Lean 4 projects without changing `lean-toolchain` or replacing your Lean installation.
+Leap is a **fast, experimental Lean 4 toolchain** written from scratch in Rust. It runs directly on existing Lean 4 projects as a drop-in `lake` replacement, without changing `lean-toolchain` or replacing your Lean installation.
+
+Leap's own Lean kernel, [`leap-kernel`](kernel/), has a [machine-checked proof of soundness and consistency](kernel/verification/README.md) and is >50x faster than the official kernel on the [Lean Kernel Arena](https://arena.lean-lang.org/). At the time of writing it's by far the fastest formally verified checker.
+
+Leap currently supports Lean **4.35** and **4.36**, with 4.37 coming soon. It successfully builds most major Lean projects, see the [project matrix](https://github.com/zksecurity/leap/blob/main/bench/projects/README.md) for known compatibility results.
 
 ## Usage
 
-Install Leap:
+> For detailed usage, see our [`SKILL.md`](.agents/skills/leap/SKILL.md).
+
+Install Leap, and use it with the same commands as `lake` in any Lean project:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zksecurity/leap/main/install.sh | sh
 ```
 
-Then run `leap` with the same commands as `lake` in any Lean project (for example `leap build`) and expect it to just work. For Mathlib projects, run `leap cache get` to fetch Leap's prebuilt dependency cache (`lake exe cache get` fetches stock `.olean` files).
+```sh
+leap build
+```
 
-For the full CLI reference, flags, toolchains, caches, editor setup, platform details, and troubleshooting, see [`.agents/skills/leap/SKILL.md`](.agents/skills/leap/SKILL.md).
+For Mathlib projects, run `leap cache get` to fetch Leap's prebuilt dependency cache.
+
+Leap also has its own LSP that is compatible with the popular Lean4 VS code extension.
 
 ## Goals
 
@@ -25,7 +35,7 @@ For the full CLI reference, flags, toolchains, caches, editor setup, platform de
 
 ## Benchmarks
 
-leap 4.36-0.9 against stock Lean 4.36.0 on Mathlib, on a 14-core Intel Core Ultra 5 235. A ratio is stock divided by leap, so above 1 means leap is faster or uses less memory:
+leap 4.36-0.9 against stock Lean 4.36.0 on Mathlib, on a 14-core Intel Core Ultra 5 235. Ratio above 1 means leap is better.
 
 | Time | Stock Lean | leap | Ratio |
 | --- | ---: | ---: | ---: |
