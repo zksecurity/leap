@@ -1278,6 +1278,15 @@ impl<'a> ConstSection<'a> {
         RecordHead { name, lparams, ty, flags, rest: c }
     }
 
+    /// The term behind a local proof handle. Read the record directly so
+    /// that a value lookup need not re-intern the signature.
+    pub(crate) fn theorem_root(&self, idx: usize) -> Result<u32, String> {
+        if idx >= self.num_consts || self.kind_tag(idx) != 2 {
+            return Err("expected a theorem in the proof file".into());
+        }
+        Ok(self.record_head(idx).rest.u32())
+    }
+
     /// Decode constant `idx`. When `lazy_module` is `Some(mod_idx)`, a theorem's proof value is NOT decoded and is
     /// returned as `LazyExpr::lazy(mod_idx, proof_node_id)`.
     pub(crate) fn decode_const(&self, idx: usize, lazy_module: Option<u32>, sink: &mut impl InternSink, memo: &mut DecodeMemo) -> Const {

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 mod index;
+pub(crate) mod proof;
 
 /// The environment in which an inductive declaration installs the kernel's generated nested recursors.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,17 +48,24 @@ impl Block {
     }
 }
 
-/// A theorem's proof term: either already interned in the store (`expr != u32::MAX`) or a lazy handle into a mapped
-/// module artifact (`source = (mapped_mod_idx, local_node_idx)`), decoded on first read.
+/// The term in this store, or its immutable source. A source may be copied
+/// between stores; an interned expression ID belongs to one store.
 #[derive(Debug)]
 pub struct LazyExpr {
     expr: AtomicU32,
-    source: (u32, u32),
+    source: ProofSource,
+}
+
+#[derive(Clone, Debug)]
+enum ProofSource {
+    Ready,
+    Module(u32, u32),
+    Local(proof::ProofValue),
 }
 
 impl Clone for LazyExpr {
     fn clone(&self) -> Self {
-        Self { expr: AtomicU32::new(self.expr.load(Ordering::Acquire)), source: self.source }
+        Self { expr: AtomicU32::new(self.expr.load(Ordering::Acquire)), source: self.source.clone() }
     }
 }
 
@@ -69,11 +77,17 @@ impl From<Expr> for LazyExpr {
 impl LazyExpr {
     #[inline]
     pub fn ready(e: Expr) -> Self {
-        Self { expr: AtomicU32::new(e.0), source: (u32::MAX, 0) }
+        Self { expr: AtomicU32::new(e.0), source: ProofSource::Ready }
     }
     #[inline]
     pub fn lazy(module: u32, node: u32) -> Self {
-        Self { expr: AtomicU32::new(u32::MAX), source: (module, node) }
+        Self { expr: AtomicU32::new(u32::MAX), source: ProofSource::Module(module, node) }
+    }
+    pub(crate) fn local(proof: proof::ProofValue) -> Self {
+        Self { expr: AtomicU32::new(u32::MAX), source: ProofSource::Local(proof) }
+    }
+    pub(crate) fn local_proof(&self) -> Option<&proof::ProofValue> {
+        match &self.source { ProofSource::Local(v) => Some(v), _ => None }
     }
     #[inline]
     pub fn get_ready(&self) -> Option<Expr> {
@@ -86,7 +100,7 @@ impl LazyExpr {
     }
     #[inline]
     pub fn source(&self) -> Option<(u32, u32)> {
-        (self.source.0 != u32::MAX).then_some(self.source)
+        match self.source { ProofSource::Module(m, n) => Some((m, n)), _ => None }
     }
     #[inline]
     pub(crate) fn set(&self, e: Expr) {
@@ -95,8 +109,11 @@ impl LazyExpr {
     /// Identity for caching without forcing lazy proof decoding.
     #[inline]
     pub fn identity(&self) -> (u32, u32) {
-        let e = self.expr.load(Ordering::Acquire);
-        if e != u32::MAX { (e, u32::MAX) } else { self.source }
+        match &self.source {
+            ProofSource::Local(p) => (u32::MAX - 1, p.id()),
+            ProofSource::Module(m, n) if self.get_ready().is_none() => (*m, *n),
+            _ => (self.expect_ready().0, u32::MAX),
+        }
     }
 }
 
@@ -1488,6 +1505,11 @@ impl Env {
         if let Some(e) = value.get_ready() {
             return e;
         }
+        if let Some(proof) = value.local_proof() {
+            let e = proof.decode(st).expect("local theorem body");
+            value.set(e);
+            return e;
+        }
         let (mod_idx, node_idx) = value.source().expect("lazy theorem proof source");
         if let Some(cache) = &self.lane_thm_values {
             return *cache.get_or_init((mod_idx, node_idx), || self.decode_lazy_expr(st, mod_idx, node_idx));
@@ -1538,19 +1560,20 @@ impl Env {
         self.kernel_only.len()
     }
 
-    /// Add a constant, after the environment's; its terms must outlive the declaration (persisted). Its
-    /// position among the constants is returned.
-    /// Replace a pending local theorem's placeholder proof value once its async proof finishes.
-    pub fn set_thm_value(&mut self, name: Name, value: Expr) {
-        let idx = self.index_of(name).expect("pending theorem in env");
-        let local = idx.checked_sub(self.imported.len()).expect("pending theorem is local");
-        let c = self.consts.get_mut_local(local).expect("pending theorem is in mutable tail");
-        match &mut c.kind {
-            Kind::Thm { value: slot, .. } => *slot = value.into(),
-            _ => panic!("set_thm_value on non-theorem"),
-        }
+    /// Fill the command store's memo without discarding the body shared
+    /// with all later elaboration branches.
+    pub fn set_thm_value(&mut self, name: Name, value: Expr) -> Result<(), String> {
+        let local = self.index_of(name).and_then(|i| i.checked_sub(self.imported.len()))
+            .and_then(|i| self.consts.get_mut_local(i));
+        let Some(Const { kind: Kind::Thm { value: slot, .. }, .. }) = local else {
+            return Err("pending theorem has no local declaration".into());
+        };
+        slot.set(value);
+        Ok(())
     }
 
+    /// Add a constant, after the environment's; its terms must outlive the declaration (persisted). Its
+    /// position among the constants is returned.
     pub fn push(&mut self, c: Const) -> usize {
         let (i, n) = (self.len(), c.name.0 as usize);
         while self.index.len() <= n {

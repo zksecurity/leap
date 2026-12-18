@@ -1155,13 +1155,20 @@ impl<C: Core> Elab<C> {
         }
         let el = el?;
         let ty = crate::env::strip_unexported_mdata(self.m.st(), el.ty);
-        let value = crate::env::strip_unexported_mdata(self.m.st(), el.value);
         let theorem = el.kind == super::decl::DeclKind::Theorem || (el.kind == super::decl::DeclKind::Instance && self.m.is_prop(ty)?);
-        let kind = match el.kind {
-            _ if theorem => crate::env::Kind::Thm { value: value.into(), all: el.all },
-            super::decl::DeclKind::Abbrev => crate::env::Kind::Def { value, hints: crate::env::Hints::Abbrev, all: el.all, partial: false },
-            super::decl::DeclKind::Opaque => crate::env::Kind::Opaque { value, all: el.all },
-            _ => crate::env::Kind::Def { value, hints: el.hints.unwrap_or_else(|| self.regular_hints(value)), all: el.all, partial: false },
+        let kind = if theorem {
+            let value = match el.value.get_ready() {
+                Some(v) => crate::env::strip_unexported_mdata(self.m.st(), v).into(),
+                None => el.value,
+            };
+            crate::env::Kind::Thm { value, all: el.all }
+        } else {
+            let value = crate::env::strip_unexported_mdata(self.m.st(), el.value.expect_ready());
+            match el.kind {
+                super::decl::DeclKind::Abbrev => crate::env::Kind::Def { value, hints: crate::env::Hints::Abbrev, all: el.all, partial: false },
+                super::decl::DeclKind::Opaque => crate::env::Kind::Opaque { value, all: el.all },
+                _ => crate::env::Kind::Def { value, hints: el.hints.unwrap_or_else(|| self.regular_hints(value)), all: el.all, partial: false },
+            }
         };
         // An asynchronous theorem's outer registration uses the command's option.
         let async_theorem = el.kind == super::decl::DeclKind::Theorem && self.branch_decls.contains(&name);

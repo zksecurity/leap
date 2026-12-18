@@ -92,7 +92,7 @@ type RealizationMemoFp = ([usize; 14], u64);
 pub(super) struct ProofStepCapture {
     shared_names: usize,
     parser: ParserCapture,
-    module_wm: BranchModuleWatermark,
+    pub(super) module_wm: BranchModuleWatermark,
     ext_tracker: BranchExtensionStateTracker,
     scope_len: usize,
     cached_realization_memo: Option<(RealizationMemoFp, Arc<BranchRealizationMemo>)>,

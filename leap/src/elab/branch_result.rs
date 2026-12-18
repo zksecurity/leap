@@ -1,7 +1,6 @@
 //! An elaborated declaration transported back to the command thread.
 #![forbid(unsafe_code)]
 use super::Elab;
-use super::decl::Elaborated;
 use crate::branch_terms::{BranchTerms, TermRoots};
 use crate::core::Core;
 use crate::env::{Block, Store};
@@ -181,26 +180,6 @@ enum BranchBlock {
     Mutual(Vec<u32>),
 }
 
-/// The command thread owns the signature, attributes and declaration group.
-/// Only the proof term and its position among the auxiliaries come back.
-pub(super) struct BranchTheorem {
-    terms: BranchTerms,
-    aux_before: usize,
-}
-
-impl BranchTheorem {
-    pub(super) fn capture(result: Elaborated, st: &Store) -> Self {
-        let terms = BranchTerms::capture(st, &TermRoots {
-            names: Vec::new(), levels: Vec::new(), exprs: vec![result.value],
-        });
-        Self { terms, aux_before: result.aux_before }
-    }
-
-    pub(super) fn replay(self, st: &mut Store) -> (crate::expr::Expr, usize) {
-        (self.terms.replay(st).exprs[0], self.aux_before)
-    }
-}
-
 struct BranchWfEqn {
     key: u32,
     lparams: Vec<u32>,
@@ -236,6 +215,7 @@ enum BranchMatcherKind {
 /// Command-thread watermarks for O(delta) permanent module step capture.
 #[derive(Default)]
 pub(super) struct BranchModuleWatermark {
+    pub(super) proofs: crate::env::proof::ProofArchive,
     next_env_idx: usize,
     module_records: usize,
     simp_len: usize,
@@ -306,10 +286,15 @@ enum BranchConstBlock {
     Mutual(Vec<u32>),
 }
 
+enum BranchProof {
+    Transient(u32),
+    Local(crate::env::proof::ProofValue),
+}
+
 enum BranchConstKind {
     Axiom,
     Def { value: u32, hints: crate::env::Hints, all: BranchConstBlock, partial: bool },
-    Thm { value: u32, all: BranchConstBlock },
+    Thm { value: BranchProof, all: BranchConstBlock },
     Opaque { value: u32, all: BranchConstBlock },
     Quot(u8),
     Induct { nparams: u32, nindices: u32, all: Vec<u32>, ctors: Vec<u32>, is_rec: bool, reflexive: bool, nnested: u32 },
@@ -367,8 +352,11 @@ impl BranchConsts {
                     all: add_block(all, &mut add_name),
                     partial: *partial,
                 },
-                crate::env::Kind::Thm { all, .. } => BranchConstKind::Thm {
-                    value: add_expr(c.ready_value().expect("theorem value in BranchConsts")),
+                crate::env::Kind::Thm { value, all } => BranchConstKind::Thm {
+                    value: match value.local_proof() {
+                        Some(body) => BranchProof::Local(body.clone()),
+                        None => BranchProof::Transient(add_expr(value.expect_ready())),
+                    },
                     all: add_block(all, &mut add_name),
                 },
                 crate::env::Kind::Opaque { value, all } => BranchConstKind::Opaque {
@@ -427,7 +415,10 @@ impl BranchConsts {
                     partial: *partial,
                 },
                 BranchConstKind::Thm { value, all } => crate::env::Kind::Thm {
-                    value: ex(*value).into(),
+                    value: match value {
+                        BranchProof::Transient(v) => ex(*v).into(),
+                        BranchProof::Local(proof) => crate::env::LazyExpr::local(proof.clone()),
+                    },
                     all: blk(all),
                 },
                 BranchConstKind::Opaque { value, all } => crate::env::Kind::Opaque {
@@ -527,7 +518,6 @@ impl BranchModuleStep {
         e: &mut Elab<crate::meta::Meta>,
         wm: &BranchModuleWatermark,
     ) -> Result<(Self, BranchModuleWatermarkUpdate), String> {
-        let opaque_thm_val = e.m.st.prop();
         let m = &e.m;
         let modules = m.modules.as_ref().expect("proof branch outside a module");
         let current = modules.current.expect("proof branch outside a module");
@@ -558,21 +548,21 @@ impl BranchModuleStep {
                 let c = m.env().at(m.st_ref(), i);
                 if m.branch_installation(c.name) == Some(i as u32) && m.sees_name_in_view(c.name) {
                     let export = modules.exported_form(current, i).expect("module constant export");
-                    // Proof workers and stateless linters treat committed theorems as opaque (matching Lean `Elab.async`).
-                    // Strip theorem proof terms so workers never serialize/decode megabytes of proof DAGs, and skip
-                    // re-sending a theorem whose opaque signature was already sent when stubbed.
-                    if let crate::env::Kind::Thm { ref all, .. } = c.kind {
+                    // Every later branch observes the same proof through the
+                    // header. Inline proofs have an immediately ready source.
+                    if let crate::env::Kind::Thm { value, all } = &c.kind {
                         let sig = (c.ty, export, c.unsafe_, c.lparams.len());
                         if wm.seen_thms.get(&c.name) == Some(&sig) {
                             continue;
                         }
                         new_thms.push((c.name, sig));
+                        let body = match value.local_proof() {
+                            Some(body) => body.clone(),
+                            None => wm.proofs.ready(m.st_ref(), m.env(), c)?,
+                        };
                         consts.push(crate::env::Const {
-                            name: c.name,
-                            lparams: c.lparams.clone(),
-                            ty: c.ty,
-                            kind: crate::env::Kind::Thm { value: opaque_thm_val.into(), all: all.clone() },
-                            unsafe_: c.unsafe_,
+                            kind: crate::env::Kind::Thm { value: crate::env::LazyExpr::local(body), all: all.clone() },
+                            ..c.clone()
                         });
                         exports.push(export);
                     } else {

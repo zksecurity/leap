@@ -977,11 +977,6 @@ impl BuildKernel {
     /// The branch selection in `with_parked` picks the installations to send.
     pub(crate) fn park_proof_header(&mut self, index: usize, c: &Const) {
         if let Self::Background(w) = self {
-            if matches!(c.kind, crate::env::Kind::Thm { .. }) {
-                // A proof can use the signature of a preceding opaque theorem.
-                // Its body is checked by the module's kernel on commit.
-                w.kept.held.insert(index, Const { kind: crate::env::Kind::Axiom, ..c.clone() });
-            }
             w.kept.parked.insert(Installation { name: c.name, index });
         }
     }

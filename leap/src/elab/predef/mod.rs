@@ -686,7 +686,7 @@ impl<C: Core> Elab<C> {
             all: decl.all,
             lparams: decl.lparams,
             ty: decl.ty,
-            value: decl.value,
+            value: decl.value.into(),
             kind,
             aux_before: self.aux_decls.len(),
             hints,

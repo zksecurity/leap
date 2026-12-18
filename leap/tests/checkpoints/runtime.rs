@@ -1240,3 +1240,22 @@ theorem afterSyntax : True := by
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
 }
+
+#[test]
+fn proof_pool_reads_the_elaborated_and_checked_proof() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Util.CollectAxioms");
+    source.push_str(r#"
+open Lean
+axiom proofPoolAxiom : True
+theorem proofPoolPrior : True := proofPoolAxiom
+theorem proofPoolRead : True := by
+  run_tac do
+    let .thmInfo thm ← getConstInfo ``proofPoolPrior | throwError "expected theorem"
+    unless thm.value.isConstOf ``proofPoolAxiom do throwError "wrong proof {thm.value}"
+    let axs ← collectAxioms ``proofPoolPrior
+    unless axs == #[``proofPoolAxiom] do throwError "wrong axioms {axs}"
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}

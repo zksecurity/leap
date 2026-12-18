@@ -8307,7 +8307,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `axiom name : sorryAx.{1} Prop true`, `addAsAxiom`'s last replacement.
-    fn sorry_axiom(&mut self, name: crate::name::Name) -> crate::env::Const {
+    pub(super) fn sorry_axiom(&mut self, name: crate::name::Name) -> crate::env::Const {
         let st = self.m.st();
         let sorry = st.names.of("sorryAx");
         let one = st.lv.succ(crate::level::LevelStore::ZERO);

@@ -217,8 +217,8 @@ impl<C: Core> Elab<C> {
             super::fun_ind::RecEqnInfo::Structural { decl_names, .. } => (decl_names.clone(), None),
         };
         if !self.m.find(target).is_some_and(|c| c.has_value()) {
-            let hints = self.regular_hints(d.value);
-            self.add_realized(crate::env::Const { name: target, lparams: d.lparams.clone(), ty: d.ty, kind: Kind::Def { value: d.value, hints, all: Block::Alone, partial: false }, unsafe_: false });
+            let hints = self.regular_hints(d.value.expect_ready());
+            self.add_realized(crate::env::Const { name: target, lparams: d.lparams.clone(), ty: d.ty, kind: Kind::Def { value: d.value.expect_ready(), hints, all: Block::Alone, partial: false }, unsafe_: false });
         }
         let suffixes = ["induct", "induct_unfolding", "mutual_induct", "mutual_induct_unfolding", "fun_cases", "fun_cases_unfolding"];
         let mut fns = names.clone();
@@ -291,7 +291,7 @@ impl<C: Core> Elab<C> {
         let Some(info) = self.rec_eqn_infos.get(&target).cloned() else { return true };
         let super::fun_ind::RecEqnInfo::Wf { non_rec, .. } = &*info else { return true };
         let ours = if *non_rec == target {
-            d.map(|d| d.value)
+            d.and_then(|d| d.value.get_ready())
         } else {
             self.aux_decls.iter().find(|a| a.name == *non_rec).map(|a| a.value)
         };
@@ -779,7 +779,7 @@ impl<C: Core> Elab<C> {
     /// Report where the target `d` and the auxiliary declarations from `aux0` on differ from stock's beyond binder
     /// names.
     fn dev_report(&mut self, target: Name, aux0: usize, d: &Elaborated) {
-        let mut made: Vec<(Name, Expr, Option<Expr>)> = vec![(target, d.ty, Some(d.value))];
+        let mut made: Vec<(Name, Expr, Option<Expr>)> = vec![(target, d.ty, d.value.get_ready())];
         made.extend(self.aux_decls[aux0..].iter().map(|a| (a.name, a.ty, (a.kind != AuxKind::Thm).then_some(a.value))));
         for (n, ty, v) in made {
             for (what, x) in [("type", Some(ty)), ("value", v)] {

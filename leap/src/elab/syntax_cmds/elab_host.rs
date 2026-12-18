@@ -250,7 +250,7 @@ impl<C: Core> Elab<C> {
             };
             lparams = elab.lparams;
             ty = elab.ty;
-            x = elab.value;
+            x = elab.value.expect_ready();
             aux_before = Some(elab.aux_before);
             custom_hints = elab.hints;
             groups = elab.groups;

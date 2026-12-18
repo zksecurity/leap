@@ -3097,8 +3097,10 @@ fn encode_constant_terms<C: Core>(h: &mut H<C>, c: &Const, ty: Obj, value: Optio
             Some(v) => (2, Obj::ctor(0, [cv, v, all1(h)], 0)),
             // A lazy proof: a lazy value root in the real `TheoremVal`.
             None => {
-                let source = thm_val.source().expect("lazy theorem proof source");
-                let root = super::lazy_value::make(h, source, super::lazy_value::THEOREM);
+                let root = match thm_val.local_proof() {
+                    Some(body) => super::lazy_value::local(body.clone()),
+                    None => super::lazy_value::make(h, thm_val.source().expect("imported proof"), super::lazy_value::THEOREM),
+                };
                 (2, Obj::ctor(0, [cv, root, all1(h)], 0))
             }
         },
