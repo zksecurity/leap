@@ -294,6 +294,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn elab_nested_declaration(&mut self, stx: &Stx, reference: &Syntax) -> R<()> {
         self.m.reset_command_caches();
         self.section_fvars.clear();
+        let outer_work = self.take_command_work();
         self.commands_running += 1;
         let r = self.with_nested_command_handlers(|me| me.with_ref(reference, |me| {
             let result = me.with_declaration_syntax(stx, |me, c| {
@@ -307,6 +308,7 @@ impl<C: Core> Elab<C> {
         if r.is_err() {
             self.clear_command_work();
         }
+        self.restore_command_work(outer_work);
         r
     }
 
@@ -396,6 +398,7 @@ impl<C: Core> Elab<C> {
         let reference = s.clone();
         let outer_traces = std::mem::take(&mut self.traces);
         let outer_floor = std::mem::replace(&mut self.trace_floor, 0);
+        let outer_work = self.take_command_work();
         let tasks = self.task_logs.len();
         self.commands_running += 1;
         let nested = self.commands_running > 1;
@@ -440,17 +443,43 @@ impl<C: Core> Elab<C> {
         if r.is_err() {
             self.clear_command_work();
         }
+        self.restore_command_work(outer_work);
         r
+    }
+
+    fn take_command_work(&mut self) -> super::SavedCommandWork {
+        super::SavedCommandWork {
+            compile_queue: std::mem::take(&mut self.compile_queue),
+            after_compile: std::mem::take(&mut self.after_compile),
+            after_compile_ranges: std::mem::take(&mut self.after_compile_ranges),
+            decl_quotation: self.decl_quotation.take(),
+            class_def_checks: std::mem::take(&mut self.class_def_checks),
+            inline_marks: std::mem::take(&mut self.inline_marks),
+            implemented_by: std::mem::take(&mut self.implemented_by),
+            decl_doc_lctx: self.decl_doc_lctx.take(),
+        }
+    }
+
+    fn restore_command_work(&mut self, work: super::SavedCommandWork) {
+        self.compile_queue = work.compile_queue;
+        self.after_compile = work.after_compile;
+        self.after_compile_ranges = work.after_compile_ranges;
+        self.decl_quotation = work.decl_quotation;
+        self.class_def_checks = work.class_def_checks;
+        self.inline_marks = work.inline_marks;
+        self.implemented_by = work.implemented_by;
+        self.decl_doc_lctx = work.decl_doc_lctx;
     }
 
     fn clear_command_work(&mut self) {
         self.compile_queue.clear();
         self.after_compile.clear();
         self.after_compile_ranges.clear();
+        self.decl_quotation = None;
         self.class_def_checks.clear();
         self.inline_marks.clear();
-        self.extern_decls.clear();
         self.implemented_by.clear();
+        self.decl_doc_lctx = None;
     }
 
     /// What a command leaves for its end, done in the scope it was elaborated in: the namespaces and records it
@@ -507,9 +536,9 @@ impl<C: Core> Elab<C> {
                 Some((b, p, i)) if *b == ctx.aux_name_base && *p == ctx.aux_name_parents => (*i).max(ctx.aux_name_idx),
                 _ => ctx.aux_name_idx,
             };
-            let saved = (self.decl_attrs, self.aux_name_base, self.aux_name_idx, std::mem::take(&mut self.aux_name_parents));
-            (self.decl_attrs, self.aux_name_base, self.aux_name_idx, self.aux_name_parents) =
-                (ctx.decl_attrs, ctx.aux_name_base, idx, ctx.aux_name_parents.clone());
+            let saved = (self.decl_attrs, self.check_deprecated, self.aux_name_base, self.aux_name_idx, std::mem::take(&mut self.aux_name_parents));
+            (self.decl_attrs, self.check_deprecated, self.aux_name_base, self.aux_name_idx, self.aux_name_parents) =
+                (ctx.decl_attrs, ctx.check_deprecated, ctx.aux_name_base, idx, ctx.aux_name_parents.clone());
             let before = self.aux_decls.len();
             let moved = ctx.ns != self.scope.ns || *ctx.active != *self.scope.active;
             let outer = moved.then(|| {
@@ -523,7 +552,7 @@ impl<C: Core> Elab<C> {
                 self.scope.sync(&mut self.m);
             }
             last = Some((ctx.aux_name_base, ctx.aux_name_parents, self.aux_name_idx));
-            (self.decl_attrs, self.aux_name_base, self.aux_name_idx, self.aux_name_parents) = saved;
+            (self.decl_attrs, self.check_deprecated, self.aux_name_base, self.aux_name_idx, self.aux_name_parents) = saved;
             r?;
             self.publish_pending_entries();
         }
@@ -668,18 +697,55 @@ impl<C: Core> Elab<C> {
         self.elab_command_kind(stx, syntax, true)
     }
 
+    /// Lean 4.37 `isDeprecatedDeclSyntax`: whether `cmd` is a declaration with `@[deprecated]`,
+    /// possibly preceded by further `in` commands.
+    fn is_deprecated_decl_stx(&mut self, mut cmd: &Stx) -> bool {
+        while cmd.node_kind() == Some(self.k.in_cmd) {
+            let Some(next) = cmd.args().get(2) else { return false };
+            cmd = next;
+        }
+        if cmd.node_kind() != Some(self.k.declaration) {
+            return false;
+        }
+        let Some(mods) = cmd.args().first() else { return false };
+        let Some(opt_attrs) = mods.args().get(1) else { return false };
+        let Some(attrs) = opt_attrs.args().first() else { return false };
+        let Some(sep) = attrs.args().get(1) else { return false };
+        let deprecated = self.m.n("Lean.deprecated");
+        sep.args().iter().step_by(2).any(|a| a.args().get(1).and_then(|x| x.node_kind()) == Some(deprecated))
+    }
+
     /// `elabCommand` past `expandMacroImpl?` for `stx`; `builtin_macros` when the native elaborator stands for the
     /// builtin macros of a `declaration` or `mutual` command (their expansions' scopes are its).
     fn elab_command_kind(&mut self, stx: &Stx, syntax: &Syntax, builtin_macros: bool) -> R<()> {
+        // `Lean.Parser.Command.InternalSyntax.without_check_deprecated` (Lean 4.37):
+        // disables deprecation warnings while elaborating the inner command.
+        if stx.node_kind() == Some(self.m.n("Lean.Parser.Command.InternalSyntax.without_check_deprecated")) {
+            let prev = std::mem::replace(&mut self.check_deprecated, false);
+            let r = self.elab_nested_command(&stx.args()[1]);
+            self.check_deprecated = prev;
+            return r;
+        }
         // `cmd₁ in cmd₂` is Lean's macro for `section cmd₁ end_local_scope 1 cmd₂ end`: the local attribute entries
         // `cmd₂` adds reach the enclosing scope too (`ScopedEnvExtension.addLocalEntry` past a non-delimiting scope).
         // Its scopes are those of `elabCommand` on the expansion: `expandInCmd`'s attempt, the sequence and `section`
         // before `cmd₁`, `end_local_scope` before `cmd₂`, and `end`.
+        // In Lean 4.37, if `cmd₂` is a `@[deprecated]` declaration (possibly preceded by further `in` commands),
+        // `cmd₁` is wrapped in `without_check_deprecated`.
         if stx.node_kind() == Some(self.k.in_cmd) {
             let ns = self.scope.ns;
+            let dep_cmd2 = self.is_deprecated_decl_stx(&stx.args()[2]);
             self.take_macro_scopes(3);
             self.push_scope(Name::ANON, ns)?;
-            let r = self.elab_nested_command(&stx.args()[0]).and_then(|_| {
+            let r = (if dep_cmd2 {
+                self.take_macro_scopes(1);
+                let prev = std::mem::replace(&mut self.check_deprecated, false);
+                let res = self.elab_nested_command(&stx.args()[0]);
+                self.check_deprecated = prev;
+                res
+            } else {
+                self.elab_nested_command(&stx.args()[0])
+            }).and_then(|_| {
                 self.take_macro_scopes(1);
                 self.end_local_scope(1);
                 let before = self.scope.local_attrs_len();
@@ -1134,7 +1200,8 @@ impl<C: Core> Elab<C> {
         if let Some(start) = self.proof_branch_starts.remove(&name) && self.branch_decls.contains(&name) {
             let published = self.effects.consts.get(start..).unwrap_or_default().iter().map(|c| c.name);
             let made = consts.iter().map(|(c, _, _, _)| c.name).filter(|&n| n == name || self.branch_decls.contains(&n));
-            self.proof_branches.insert(name, published.chain(made).collect());
+            let mut seen = rustc_hash::FxHashSet::default();
+            self.proof_branches.insert(name, published.chain(made).filter(|&n| seen.insert(n)).collect());
         }
         self.commit_aux_info();
         // `addDecl` under `withRef preDef.ref`: each declaration's identifier.
@@ -1308,7 +1375,11 @@ impl<C: Core> Elab<C> {
         let body = doc.arg(1);
         if body.kind() == self.m.n("Lean.Parser.Command.versoCommentBody") {
             let args = Syntax::node(self.k.null, vec![Syntax::ident(name), doc, binders]);
-            return self.lean_builtin_command("Leap.versoDocCommand", "addVersoDocString", false, &Stx::of_syntax(&args));
+            let lctx = self
+                .decl_doc_lctx
+                .filter(|&(_, g)| g == self.reset_generation)
+                .map_or(crate::meta::Ctx(0), |(c, _)| c);
+            return self.lean_verso_doc(lctx, &args);
         }
         let has_text = (body.kind() == self.m.n("Lean.Parser.Command.commentBody") && body.arg(0).atom_val().is_some())
             || body.atom_val().is_some();
@@ -1543,14 +1614,16 @@ impl<C: Core> Elab<C> {
                     return err("Coinductive predicates are not allowed inside of macro scopes");
                 }
                 let mut later = Vec::new();
-                for stx in std::mem::take(a) {
+                let taken = std::mem::take(a);
+                let deprecated = taken.iter().any(|stx| stx.atom_val().is_none() && self.attr_named(stx, "deprecated"));
+                for stx in taken {
                     if stx.atom_val().is_some() { continue; }
                     let inst = stx;
                     let attr = self.attr_inst_name(&inst);
                     let attr = self.m.n(&attr);
                     if self.lean_attr_time(attr) == super::lean_meta::AttrTime::BeforeElaboration {
                         let before = self.aux_decls.len();
-                        self.with_aux_name_base(user, |me| me.apply_attr(user, &inst))?;
+                        self.with_deprecation_context(deprecated, |me| me.with_aux_name_base(user, |me| me.apply_attr(user, &inst)))?;
                         self.commit_aux_since(before)?;
                         self.publish_pending_entries();
                     } else {
@@ -2517,8 +2590,8 @@ impl<C: Core> Elab<C> {
     /// Lean's `applyAttributesAt` for one application time: the attributes of `attrs` applied after compilation
     /// when `after_compilation`, else those applied after type checking, in order.
     pub(super) fn apply_decl_attrs_at(&mut self, decl: Name, attrs: &[Syntax], after_compilation: bool) -> R<()> {
-        // `applyAttributesCore` under `withDeclName`.
-        self.with_aux_name_base(decl, |me| {
+        // `applyAttributesCore` under `withoutCheckDeprecated` (when deprecated) and `withDeclName`.
+        self.with_deprecation_attrs(attrs, |me| me.with_aux_name_base(decl, |me| {
             for a in attrs {
                 if me.attr_after_compilation(a) == after_compilation {
                     if after_compilation {
@@ -2534,7 +2607,7 @@ impl<C: Core> Elab<C> {
                 }
             }
             Ok(())
-        })
+        }))
     }
 
     /// Lean's attribute application in a file: `inst`, an `attrInstance`, applied to the constant `decl`, its

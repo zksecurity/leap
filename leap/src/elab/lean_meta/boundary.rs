@@ -1901,7 +1901,11 @@ fn instantiate_mvars_of<C: Core>(rt: &mut Rt<H<C>>, mctx: Ref<'_, lean::MetavarC
             None => match handles::known_expr(&mut rt.host, term.borrow().erase())? {
                 Some(x) => {
                     let r = rt.elab().m.instantiate_mvars(x);
-                    lean_expr(&mut rt.host, r)
+                    if r == x {
+                        term
+                    } else {
+                        rt.host.hs.conv_rev_expr(r).unwrap_or_else(|| lean_expr(&mut rt.host, r))
+                    }
                 }
                 None => terms::instantiate_mvars_in(rt, mctx, term.borrow())?,
             },
@@ -2860,7 +2864,6 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let command = std::mem::replace(&mut rt.host.command, false);
     // The caller's `suppressElabErrors` (`Command.Context`) is the command's.
     let outer_suppress = std::mem::replace(&mut rt.elab().suppress_elab_errors, suppress);
-    let outer_parser_entries = std::mem::take(&mut rt.host.forwarded_parser_entries);
     let forward_depth = rt.host.forward_depth;
     rt.host.forward_depth += 1;
     let scope = super::messages::enter(rt, super::messages::Caller::Command(csref.to_owned()));
@@ -2884,11 +2887,6 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     state::replace_projection_counters(rt, outer_indices);
     rt.elab().m.replace_core_budget(outer_budget);
     rt.host.sync.resume_command(outer);
-    // The parser entries of the command: also those of a command Lean code runs this one in.
-    let entries = std::mem::replace(&mut rt.host.forwarded_parser_entries, outer_parser_entries);
-    if forward_depth > 0 {
-        rt.host.forwarded_parser_entries.extend(entries);
-    }
     // The scopes the elaborator leaves are the caller's.
     let scopes = super::scopes::all(rt);
     let (scopes, set) = match scopes {
@@ -2919,7 +2917,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
 /// The command `stx` elaborated for the Lean caller of `elab_command` (its arguments `a`), in the namespace and
 /// visibility of the caller's innermost scope: its kernel diagnostic, if the kernel refused a declaration.
 /// Its info trees and parser entries are the caller's.
-fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cctx: Ref<'_, lean::CommandContext>, csref: Ref<'_, StRef<lean::CommandState>>, stx: &crate::parse::stx::Stx, entry: CommandEntry) -> R<crate::meta::R<Option<crate::kernel::report::Report>>> {
+fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>, cctx: Ref<'_, lean::CommandContext>, csref: Ref<'_, StRef<lean::CommandState>>, stx: &crate::parse::stx::Stx, entry: CommandEntry) -> R<crate::meta::R<Option<crate::kernel::report::Report>>> {
     super::take_up_before_native(rt, csref)?;
     let state = csref.get_owned();
     let env = state.borrow().env().to_owned();
@@ -3010,18 +3008,6 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, 
     let epoch = super::env::forwarded_effects(rt, before, &added, states, csref)?;
     if let Some(layer) = layer {
         super::env::bind_record_layer_at(rt, layer, epoch);
-    }
-    if !rt.host.forwarded_parser_entries.is_empty() {
-        let arr = Obj::array_of(rt.host.forwarded_parser_entries.iter().cloned());
-        // Lean's parser attribute hooks (the formatter's and parenthesizer's compilers) run MetaM code from an empty
-        // metavariable context: it extends a base of its own, as in the frame of a Lean command the engine runs.
-        drop(super::state::record_base(rt)?);
-        let out = lean_rt::calls::forwarded_parser_entries_command(rt, arr.borrow(), syntax, cctx, csref, Erased);
-        super::state::restore_base(rt);
-        rt.host.sync.clear();
-        if out?.borrow().tag() != 0 {
-            return trap("Leap.parserEntriesCommand failed in Lean code's command state");
-        }
     }
     Ok(r)
 }
@@ -3583,7 +3569,9 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
     entered_try!(rt, old, decl_ngen_from_core(&mut rt.host, m.csref));
     let exporting = m.csref.with_value(rt, |st| super::env::Env::lean(st.env()).exporting());
     // Marked in the caller's environment, after what it went back from left (`for_core_state`).
-    let (r, before) = entered_try!(rt, old, for_core_state(rt, m.csref, |rt| {
+    // Enter the caller's message log so `warn_if_uses_sorry` sees errors logged in `m.csref`.
+    let saved_msgs = super::messages::enter(rt, super::messages::Caller::Core(m.csref.to_owned()));
+    let aux_res = for_core_state(rt, m.csref, |rt| {
         let e = rt.elab();
         let before = e.aux_decls.len();
         // The caller's flag, which `mkAuxLemma` reads (`isExporting`) for its cache key and the lemma's visibility; its
@@ -3593,7 +3581,9 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
         let r = e.mk_aux_theorem_kind(ty, value, zeta, &kind, base, cache);
         e.set_exporting(exporting);
         (r, before)
-    }));
+    });
+    let leave_msgs = super::messages::leave(rt, saved_msgs);
+    let (r, before) = entered_try!(rt, old, leave_msgs.and(aux_res));
     let names: Vec<crate::name::Name> = rt.elab().aux_decls[before..].iter().map(|d| d.name).collect();
     decl_ngen_to_core(rt, m.csref)?;
     super::env::added_constants(rt, &names, m.csref)?;

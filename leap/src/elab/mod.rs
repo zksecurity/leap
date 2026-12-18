@@ -354,6 +354,7 @@ enum ImplicitLambda {
 #[derive(Clone)]
 pub struct AttrCtx {
     pub decl_attrs: bool,
+    pub check_deprecated: bool,
     pub aux_name_base: Name,
     pub aux_name_idx: usize,
     pub aux_name_parents: Vec<usize>,
@@ -368,6 +369,18 @@ enum AfterCompilation {
     Attribute(Name, Syntax, AttrCtx),
     ParserEntries(Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>),
     DeclarationRange(Name, Syntax, Syntax),
+}
+
+/// Per-command pending work isolated across nested `elab_command` / `elab_nested_declaration` calls.
+struct SavedCommandWork {
+    compile_queue: Vec<CompileGroup>,
+    after_compile: Vec<AfterCompilation>,
+    after_compile_ranges: smallvec::SmallVec<[(Name, Syntax); 1]>,
+    decl_quotation: Option<hygiene::HandlerQuotation>,
+    class_def_checks: Vec<(Name, Syntax)>,
+    inline_marks: Vec<(Name, u8, bool)>,
+    implemented_by: Vec<(Name, Name)>,
+    decl_doc_lctx: Option<(crate::meta::Ctx, u64)>,
 }
 
 /// A staged auxiliary registration. When its layer is suspended, the registration's value stays with the
@@ -509,6 +522,9 @@ pub struct Elab<C: Core> {
     pub parser_frontend: Option<Box<dyn ParserFrontend<C>>>,
     /// Lean's `sectionFVars`: the section variables' unique names (`varUIds`) with their locals in the declaration.
     pub section_fvars: Vec<(Name, Expr)>,
+    /// The section-variable local context (paired with `reset_generation`) captured before `addDecl`, for Verso
+    /// docstrings (`addPreDefDocs docCtx`).
+    pub(super) decl_doc_lctx: Option<(crate::meta::Ctx, u64)>,
     /// Lean's `letRecsToLift`: the `let rec` blocks registered, in registration order.
     pub let_recs_to_lift: Vec<Vec<let_rec::LetRecToLift>>,
     /// Lean's `defHeightOverrideExt`: the heights `getMaxHeight` takes for the structural `_f` helpers, abbreviations.
@@ -968,6 +984,7 @@ impl<C: Core> Elab<C> {
             syntax_ranges: Default::default(),
             parser_frontend: None,
             section_fvars: Vec::new(),
+            decl_doc_lctx: None,
             let_recs_to_lift: Vec::new(),
             height_overrides: rustc_hash::FxHashMap::default(),
             target_height: None,
@@ -1284,6 +1301,7 @@ impl<C: Core> Elab<C> {
         // (Command.runTermElabM). The enclosing macro expansion unwinds when its command returns.
         self.term_reader.fixed = Default::default();
         self.section_fvars.clear();
+        self.decl_doc_lctx = None;
         self.let_recs_to_lift.clear();
         self.auto_bound = None;
         self.auto_bound_forbidden.clear();

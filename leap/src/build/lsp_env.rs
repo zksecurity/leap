@@ -168,7 +168,7 @@ pub(crate) struct LspSession {
     learned_dir: PathBuf,
     /// Shared reader lease on the workspace dependency set keeping restored artifacts unpruned while open.
     #[allow(dead_code)]
-    set_reader_lease: Option<std::fs::File>,
+    set_reader_lease: Option<super::deps::SetLock>,
     /// Cache lease on a preloaded workspace-prefix kernel image when `LspSession::enter` reused one.
     #[allow(dead_code)]
     ws_kernel_lease: Option<std::fs::File>,
@@ -489,7 +489,7 @@ pub(crate) struct LspBase {
     kernel_lease: Option<driver::DependencyImage>,
     /// Shared reader lease on `set_dir` keeping base artifacts unpruned while template and forked workers run.
     #[allow(dead_code)]
-    set_reader_lease: Option<std::fs::File>,
+    set_reader_lease: Option<super::deps::SetLock>,
 }
 
 /// What a template of file workers loads ([`LspBase::load`]): the base of a dependency set, the runtime's roots over

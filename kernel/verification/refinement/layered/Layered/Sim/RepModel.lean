@@ -224,7 +224,7 @@ def SafeBlockRefs (s : parse.Input) (rows : U32 → Option env.Decl) : Prop :=
 structure SavedMark where
   inpC : parse.Input
   cp : parse.transaction.Checkpoint
-  tokenId : TokenId
+  tokenId : Leap.Statement.TokenId
   e0 : env.Environment
   rowsC : U32 → Option env.Decl
 

@@ -743,6 +743,7 @@ pub struct SharedImports<H: Host> {
     names: crate::load::FunctionIndex,
     reduced: FxHashMap<u32, u32>,
     exported: FxHashMap<u32, u32>,
+    export_symbols: std::sync::Arc<FxHashMap<String, u32>>,
     inits: FxHashMap<u32, u32>,
     uninitialized: FxHashMap<u32, u32>,
     key: Option<blake3::Hash>,
@@ -1242,6 +1243,7 @@ pub struct Rt<H: Host> {
     /// Original reduced bodies behind full-arity overrides, without the adapter back to the override.
     pub(crate) reduced_original: FxHashMap<u32, u32>,
     pub(crate) exported_original: FxHashMap<u32, u32>,
+    pub(crate) export_symbols: std::sync::Arc<FxHashMap<String, u32>>,
     /// Initializers: a nullary declaration's value is computed by the `IO` action of its `[init]` function.
     pub inits: FxHashMap<u32, u32>,
     /// The regular `[init]` initializers of declarations whose module's initialization waits for an import
@@ -1350,7 +1352,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), inits: FxHashMap::default(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), learning: None, directory_key: None, file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None }
+        Rt { registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), learning: None, directory_key: None, file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None }
     }
 
     /// Track observations of the current module's `fileName` string object at `addr`.
@@ -1553,6 +1555,7 @@ impl<H: Host> Rt<H> {
             } else { self.imported_names.clone() },
             reduced: self.reduced_original.iter().filter(|entry| only_imported(*entry)).map(|(&a, &b)| (a, b)).collect(),
             exported: self.exported_original.iter().filter(|entry| only_imported(*entry)).map(|(&a, &b)| (a, b)).collect(),
+            export_symbols: std::sync::Arc::clone(&self.export_symbols),
             inits: self.inits.iter().filter(|entry| only_imported(*entry)).map(|(&a, &b)| (a, b)).collect(),
             uninitialized: self.uninitialized.iter().filter(|entry| only_imported(*entry)).map(|(&a, &b)| (a, b)).collect(),
             key: self.directory_key,
@@ -1567,6 +1570,7 @@ impl<H: Host> Rt<H> {
         self.imported_names = shared.names;
         self.reduced_original = shared.reduced;
         self.exported_original = shared.exported;
+        self.export_symbols = shared.export_symbols;
         self.inits = shared.inits;
         self.uninitialized = shared.uninitialized;
         self.directory_key = shared.key;
@@ -1857,6 +1861,14 @@ impl<H: Host> Rt<H> {
             && let Err(e) = b.1.check(f.head.as_ref().unwrap())
         {
             self.signature_errors.push(format!("primitive {}: {e}", name.to_string()));
+        }
+        if d.erase().tag() == 1 && !self.export_symbols.is_empty() {
+            let imp = self.fns[id as usize].head.as_ref()
+                .and_then(|h| h.extern_symbols())
+                .and_then(|syms| syms.iter().find_map(|s| self.export_symbols.get(s).copied()));
+            if let Some(imp) = imp {
+                self.export(id, imp);
+            }
         }
         self.native_for_added(id, d.addr());
         self.learn_decl(id, d.addr());
@@ -3862,6 +3874,39 @@ mod tests {
         assert!(!rt.file_name_observed());
         rt.observe_str(file.borrow().addr());
         assert!(!rt.file_name_observed(), "cleared tracker must ignore later accesses");
+    }
+
+    #[test]
+    fn add_ir_decl_links_extern_against_export_symbols() {
+        let mut rt = Rt::new(TestHost);
+        let anon = Obj::<crate::views::Name>::anonymous_impl();
+        let target_name = crate::name::mk_str(anon.clone(), "exportedTarget");
+        let target_id = rt.fun_id_of(target_name.borrow());
+        let mut syms = FxHashMap::default();
+        syms.insert("my_exported_sym".to_string(), target_id);
+        rt.export_symbols = std::sync::Arc::new(syms);
+
+        let ext_name = crate::name::mk_str(anon.clone(), "dynamicExtern");
+        let entry = Obj::ctor(
+            2,
+            [
+                crate::name::mk_str(anon, "all").erase(),
+                Obj::<crate::view::Str>::string_of("my_exported_sym").erase(),
+            ],
+            0,
+        );
+        let ext_list = Obj::ctor(1, [entry, Obj::scalar(0)], 0);
+        let decl = Obj::ctor(
+            1,
+            [ext_name.clone().erase(), Obj::array_of(std::iter::empty::<Obj>()).erase(), Obj::scalar(7), ext_list],
+            0,
+        )
+        .downcast::<crate::views::IrDecl>()
+        .unwrap();
+
+        rt.add_ir_decl(decl.borrow());
+        let ext_id = rt.fun_id_of(ext_name.borrow());
+        assert!(matches!(rt.fns[ext_id as usize].kind, Kind::Alias(id) if id == target_id));
     }
 
     fn ref_word<'a>(w: u64) -> Ref<'a> {

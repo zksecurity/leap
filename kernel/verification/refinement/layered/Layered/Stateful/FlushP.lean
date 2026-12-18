@@ -625,7 +625,7 @@ private theorem workerDeclarationLoop_key
     obtain ⟨⟨verdicts, writeBack⟩, writeBackRun, run⟩ := bind_lift_ok run
     unfold nbe.Store.verdicts at writeBackRun
     cases Result.ok_injective writeBackRun
-    obtain ⟨⟨accepted, terms, native⟩, mid, authorized, run⟩ := bind_body_ok run
+    obtain ⟨⟨settledDecls, terms, native⟩, mid, authorized, run⟩ := bind_body_ok run
     obtain ⟨_, cut⟩ := body_prefix _ _ authorized
     exact (ih () _ mid out rest (MBody.evalWith_call_ok run) dead
       (allReplies_suffix (cut ▸ legal)) checkedKey).trans (checkedKey.trans inputKey.symm)
@@ -1193,7 +1193,7 @@ environment, verdict-holder, and store invariants across `Twin.Body.Kernel.nativ
 private theorem workerAuthorized_stepP
     {t terms : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {rows : U32 → Option env.Decl} {s : nbe.Store} {G : Ghost}
-    {op : U32} {accepted : Bool} {native' : NativeVerdicts}
+    {op : U32} {settledDecls : Bool} {native' : NativeVerdicts}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (dead : ctx.live = false) (phys : TermsPhysOK t) (flat : LevelMapBaseOK t)
     (envOK : EnvOK t ev ctx rows)
@@ -1204,7 +1204,7 @@ private theorem workerAuthorized_stepP
     (storeInv : StoreInv (staticWorld t ev ctx ctx.known) G s ev)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : let body := Twin.Body.Kernel.native.authorized t ev ctx s.native op
-      body.eval body.entry q = .ok ((accepted, terms, native'), rest)) :
+      body.eval body.entry q = .ok ((settledDecls, terms, native'), rest)) :
     TermsPhysOK terms ∧ TermsPrefix t terms ∧
       Layered.Stateful.TermsBackingKept t terms ∧ Layered.Session.MapKeep t terms ∧
       LevelMapBaseOK terms ∧ EnvOK terms ev ctx rows ∧ DeclsClosed terms ev ∧
@@ -1543,7 +1543,7 @@ private theorem workerDeclarationLoop_cert_coreP
     obtain ⟨⟨verdicts, writeBack⟩, writeBackRun, run⟩ := bind_lift_ok run
     unfold nbe.Store.verdicts at writeBackRun
     cases Result.ok_injective writeBackRun
-    obtain ⟨⟨accepted, terms, native'⟩, mid, authorized, run⟩ := bind_body_ok run
+    obtain ⟨⟨settledDecls, terms, native'⟩, mid, authorized, run⟩ := bind_body_ok run
     obtain ⟨_, cut⟩ := body_prefix _ _ authorized
     have legalNext := allReplies_suffix (cut ▸ legalAfterTyped)
     have checkedKey : checked.s.verdict_known = ctx.known :=
@@ -2012,7 +2012,7 @@ private theorem workerDeclarationLoop_full_postP
     obtain ⟨⟨verdicts, writeBack⟩, writeBackRun, run⟩ := bind_lift_ok run
     unfold nbe.Store.verdicts at writeBackRun
     cases Result.ok_injective writeBackRun
-    obtain ⟨⟨accepted, terms, native'⟩, mid, authorized, run⟩ := bind_body_ok run
+    obtain ⟨⟨settledDecls, terms, native'⟩, mid, authorized, run⟩ := bind_body_ok run
     obtain ⟨_, cut⟩ := body_prefix _ _ authorized
     have legalNext := allReplies_suffix (cut ▸ legalAfterTyped)
     have checkedKey : checked.s.verdict_known = ctx.known :=
@@ -9037,7 +9037,7 @@ theorem query_loop_simP
     obtain ⟨⟨hm, vback⟩, hVerd, run⟩ := bind_lift_ok run
     unfold nbe.Store.verdicts at hVerd
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hVerd)
-    obtain ⟨⟨accepted, t2, hm1⟩, mid3, hAuth, run⟩ := bind_body_ok run
+    obtain ⟨⟨settledDecls, t2, hm1⟩, mid3, hAuth, run⟩ := bind_body_ok run
     obtain ⟨_, hcutAuth⟩ := body_prefix _ _ hAuth
     have hlegAfterAuth : AllReplies (LegalReply pureSessionProgram.closures o) mid3 :=
       allReplies_suffix (hcutAuth ▸ hlegAfterAns)

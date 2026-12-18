@@ -3134,7 +3134,7 @@ private theorem localMapT_append_singleton_other {xs : List Nat} {n i y : Nat}
 private theorem reads_substOne_freshVar_gen {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup} {priv : Nat → Name}
     (n0 i : Nat) :
-    ∀ {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ₁ φ₂ : Nat → Option (Var n)}
+    ∀ {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ₁ φ₂ : Nat → Option (Var n)}
       {B : OpenTerm} {d : Nat} {e : Expr ζ ps.length n} (hn : n = n0 + 1 + d),
       B.ClosedAt (d + 1) →
       φ₁ i = none → φ₂ i = some ⟨n0, by omega⟩ →
@@ -3200,7 +3200,7 @@ private theorem reads_substOne_freshVar_gen {ζ : Sigs} {E : Env ζ} {pre : puni
 private theorem reads_abstractOne_freshVar_gen {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup} {priv : Nat → Name}
     (n0 i : Nat) :
-    ∀ {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ₁ φ₂ : Nat → Option (Var n)}
+    ∀ {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ₁ φ₂ : Nat → Option (Var n)}
       {t : OpenTerm} {d : Nat} {e : Expr ζ ps.length n} (hn : n = n0 + 1 + d),
       t.ClosedAt d →
       φ₁ i = none → φ₂ i = some ⟨n0, by omega⟩ →
@@ -6339,7 +6339,7 @@ private theorem ulevel_denotes_levelsIn {ps : List Name} {l : ULevel} {u : Level
 private theorem reads_term_invariants {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup}
     {N : List Name} (hfresh : ∀ n ∈ N, ρ.coord n = none)
-    {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ : Nat → Option (Var n)}
+    {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)}
     {t : Term} {e : Expr ζ ps.length n} (hr : Reads E R ρ ps hnd Ξ φ t e) :
     Term.LevelsIn ps t ∧ t.NoConstIn N ∧ (φ = (fun _ => none) → ∀ z, t.toOpen.freeIn z = false) := by
   induction hr with

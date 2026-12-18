@@ -92,7 +92,7 @@ open scoped ReleaseAudit
 open Leap.EndStatement
 
 #audit_export two_process_commit_import_witness :
-  ∀ (b : BuildIdentity), auditArg% host (ExtractionAndHostPremises b) →
+  ∀ (b : Leap.Statement.BuildIdentity), auditArg% host (Leap.Statement.StdLibAndImagePremises b) →
     TwoProcessCommitImportWitness b
 
 end Layered.Stateful

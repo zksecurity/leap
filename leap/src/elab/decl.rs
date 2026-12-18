@@ -611,11 +611,15 @@ impl<C: Core> Elab<C> {
         // A private constant's auxiliary declarations are named under the realizing module, as Lean re-privatizes the
         // prefix: two modules that realize it independently declare distinct auxiliaries, which an importer of both takes.
         let base = if self.m.st_ref().names.is_private(key) { self.mk_private_name(key) } else { key };
-        // `realizeAndReport` runs in a fresh `Core.State`; its info trees never merge into the caller's command.
+        // `realizeAndReport` runs in a fresh `Core.State` and `Meta.Context` (`Transparency::Default`); its info
+        // trees never merge into the caller's command.
         let info_enabled = std::mem::replace(&mut self.info.enabled, false);
+        let saved_transparency = self.m.transparency();
+        self.m.set_transparency(crate::meta::Transparency::Default);
         let hb = self.m.enter_realization_heartbeats();
         let r = self.as_realization_of(owner, |me| me.in_task_log(|me| me.with_realization_quot_context(|me| me.with_fresh_aux_name_base(base, realize))));
         self.m.leave_realization_heartbeats(hb);
+        self.m.set_transparency(saved_transparency);
         self.info.enabled = info_enabled;
         self.in_imported_realization = prev_imp;
         if imported_owner {
@@ -1139,13 +1143,18 @@ impl<C: Core> Elab<C> {
                 // `elabAttr`: the declaration is a dependency, exported unless it is private or every attribute local.
                 let exporting = !self.m.st_ref().names.is_private(decl) && global.is_some();
                 self.with_exporting(exporting, |me| me.record_extra_mod_use_from_decl(decl, false))?;
-                for attr in &additions {
-                    // Each handler runs in the environment its preceding handlers leave.
-                    let before = self.aux_decls.len();
-                    self.with_aux_name_base(decl, |me| me.apply_attr(decl, attr))?;
-                    self.commit_aux_since(before)?;
-                    self.publish_pending_entries();
-                }
+                // `applyAttributesCore` suppresses deprecation warnings if the target is deprecated or being deprecated.
+                let deprecated = additions.iter().any(|a| self.attr_named(a, "deprecated")) || self.is_deprecated_decl(decl)?;
+                self.with_deprecation_context(deprecated, |me| {
+                    for attr in &additions {
+                        // Each handler runs in the environment its preceding handlers leave.
+                        let before = me.aux_decls.len();
+                        me.with_aux_name_base(decl, |me| me.apply_attr(decl, attr))?;
+                        me.commit_aux_since(before)?;
+                        me.publish_pending_entries();
+                    }
+                    Ok(())
+                })?;
                 for &attr in &erasures {
                     self.erase_attribute(decl, attr, ident)?;
                 }
@@ -1556,6 +1565,7 @@ impl<C: Core> Elab<C> {
         self.decl_short = Name::ANON;
         std::rc::Rc::make_mut(&mut self.aux_rec_decls).clear();
         self.section_fvars.clear();
+        self.decl_doc_lctx = None;
         self.let_recs_to_lift.clear();
         self.target_height = None;
         let d = stx.arg(1);
@@ -1874,6 +1884,7 @@ impl<C: Core> Elab<C> {
         self.scope_level_names = self.level_names.clone();
         self.add_decl_univs(decl_id)?;
         self.section_fvars = vars.iter().map(|v| v.uid).zip(var_fvars[var_fvars.len() - vars.len()..].iter().copied()).collect();
+        self.decl_doc_lctx = Some((self.m.lctx(), self.reset_generation));
         // Header (Lean's `elabHeaders`).
         let binders: Vec<Syntax> = sig.arg(0).args().to_vec();
         let ty_spec = sig.arg(1);

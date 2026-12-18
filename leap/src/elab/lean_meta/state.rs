@@ -2599,7 +2599,7 @@ fn sync_go<C: Core>(rt: &mut Rt<MetaHost<C>>, mc: Ref<'_, lean::MetavarContext>)
     }
     if !moved.is_empty() {
         // Conversions of Lean's terms that mention the names are the earlier metavariables'.
-        rt.host.hs.release_conversions();
+        rt.host.hs.release_volatile_conversions();
     }
     for (key, v, _) in assigns {
         let Some(&j) = rt.host.hs.mvar_bindings().get(&NameRef(key)) else {
@@ -2851,7 +2851,8 @@ fn write_back_go<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>
         }
         if let Some(v) = rt.elab().m.assignment(i) {
             let name = mvar_name(&mut rt.host, i);
-            let v = super::boundary::lean_expr(&mut rt.host, v);
+            let v = rt.host.hs.conv_rev_expr(v)
+                .unwrap_or_else(|| super::boundary::lean_expr(&mut rt.host, v));
             m = assign_expr(m, name.borrow(), v);
         }
     }
