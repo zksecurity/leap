@@ -215,21 +215,37 @@ impl Meta {
     /// speculative elaboration environment. Worker runtimes open their
     /// own read-only import view on the first explicit kernel query.
     pub(crate) fn prepare_proof_query(&mut self) -> super::R<()> {
-        use crate::kernel::worker::BuildKernel;
-        let Some(proof) = &mut self.root_kernels.proof else {
+        if !self.root_kernels.is_proof_worker() {
             let end = self.open_proof_prefix();
             if end == 0 { return Ok(()) }
             let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
-            let headers = self.kernel_pending[..end].iter().filter_map(|&n| {
+            let mut headers = self.kernel_pending[..end].iter().filter_map(|&n| {
                 let i = self.env.index_of(n)?;
                 Some((i, kernel.pending_limit(i)))
             }).collect::<Vec<_>>();
             let branch = self.branch_viewing.then_some(&self.branch_view);
-            return kernel.check_proof_prefix(&self.st, &mut self.env, branch, &headers).map_err(super::Ex::error);
-        };
+            return kernel.check_proof_prefix(&self.st, &mut self.env, branch, &mut headers).map_err(super::Ex::error);
+        }
+        if self.modules.as_ref().and_then(|ms| ms.current).is_some_and(|m| self.root_kernels.roots.contains_key(&m)) {
+            return Ok(());
+        }
+        self.open_proof_kernel()?;
+        let proof = self.root_kernels.proof.as_mut().expect("proof worker");
+        if !proof.pending.is_empty() {
+            let kernel = self.kernel.as_mut().expect("proof query session");
+            let branch = self.branch_viewing.then_some(&self.branch_view);
+            kernel.check_proof_prefix(&self.st, &mut self.env, branch, &mut proof.pending).map_err(super::Ex::error)?;
+        }
+        Ok(())
+    }
+
+    /// Opening an import root needs a session to return to, but does
+    /// not query any of the enclosing module's pending declarations.
+    fn open_proof_kernel(&mut self) -> super::R<()> {
+        use crate::kernel::worker::BuildKernel;
+        let proof = self.root_kernels.proof.as_ref().expect("proof worker");
         let modules = self.modules.as_ref().expect("proof module");
         let current = modules.current.expect("proof module");
-        if self.root_kernels.roots.contains_key(&current) { return Ok(()); }
         if self.kernel.is_none() {
             let sources = &self.root_kernels.sources;
             let imports = modules.import_indices(current);
@@ -245,12 +261,6 @@ impl Meta {
                 || BuildKernel::open_session_on(proof.pid), sources, &sections,
                 modules.len() as u32, &name, &imports, &partial, proof.own_from,
             ).map_err(super::Ex::error)?);
-        }
-        if !proof.pending.is_empty() {
-            let kernel = self.kernel.as_mut().expect("proof query session");
-            let branch = self.branch_viewing.then_some(&self.branch_view);
-            kernel.check_proof_prefix(&self.st, &mut self.env, branch, &proof.pending).map_err(super::Ex::error)?;
-            proof.pending.clear();
         }
         Ok(())
     }
@@ -522,7 +532,7 @@ impl Meta {
         // An import root's environment checks with the root's kernel, the others with the module's.
         let (from, to) = (self.root_kernels.key(self.modules.as_ref()), self.root_kernels.key(env.modules.as_ref()));
         if from != to && self.root_kernels.is_proof_worker() && self.kernel.is_none() {
-            self.prepare_proof_query().expect("opening the module kernel before entering an import root");
+            self.open_proof_kernel().expect("opening the module kernel before entering an import root");
         }
         Self::swap_realization_data(self, &mut inner);
         let kernels = (from != to && inner.kernel.is_some()).then(|| {

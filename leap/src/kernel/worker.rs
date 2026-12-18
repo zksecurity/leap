@@ -1004,11 +1004,18 @@ impl BuildKernel {
     /// take that prefix back with the candidate. A realization can first
     /// ask for it in a branch that hides some of the installations.
     pub(crate) fn check_proof_prefix(
-        &mut self, st: &Store, env: &mut Env, branch: Option<&crate::meta::BranchView>, headers: &[(usize, CheckLimit)],
+        &mut self, st: &Store, env: &mut Env, branch: Option<&crate::meta::BranchView>, headers: &mut Vec<(usize, CheckLimit)>,
     ) -> Result<(), String> {
         if let Self::Background(w) = self {
             w.select_branch(st, env, branch);
-            for &(index, limit) in headers {
+            // Do not open a body to park its children when the owner is
+            // outside this view. The body can itself be waiting for the
+            // realization whose callback made this query.
+            let visible = |env: &Env, index: usize| {
+                Declarations::branch(env, branch, w.own_from).index_of(env.name_at(index)) == Some(index)
+            };
+            for &(index, limit) in headers.iter() {
+                if !visible(env, index) { continue; }
                 if w.kept.confirmed.contains(&Confirmed::At(index)) || w.kept.confirmed.contains(&Confirmed::Held(index))
                     || w.kept.preliminary_only.contains(&index) || w.kept.fallbacks.get(&index) == Some(&Fallback::None)
                 {
@@ -1027,6 +1034,7 @@ impl BuildKernel {
             }
             // Only replay visible parked installations. The current proof's
             // pending and staged declarations still belong to its own branch.
+            headers.retain(|&(index, _)| !visible(env, index));
             w.submit(st, env, &[])?;
             w.finish()?;
         }
@@ -7033,7 +7041,14 @@ mod tests {
         let ty = st.cnst(p.name, &[]);
         let mut env = Env::new(Vec::new());
         let index = env.push(p);
-        kernel.check_proof_prefix(&st, &mut env, None, &[(index, CheckLimit::default())]).unwrap();
+        let mut pending = vec![(index, CheckLimit::default())];
+        let mut hidden = crate::meta::BranchView::default();
+        std::sync::Arc::make_mut(&mut hidden).insert(env.name_at(index), None);
+        kernel.check_proof_prefix(&st, &mut env, Some(&hidden), &mut pending).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(kernel.tentative_depth(), 0);
+        kernel.check_proof_prefix(&st, &mut env, None, &mut pending).unwrap();
+        assert!(pending.is_empty());
         let name = st.names.of("candidate");
         let mut candidate = Const { name, lparams: vec![], ty, kind: Kind::Thm { value: prop.into(), all: Block::Alone }, unsafe_: false };
         kernel.check_tentative(&st, &env, &[], &[&candidate], false, &Limits::NONE).unwrap_err();
