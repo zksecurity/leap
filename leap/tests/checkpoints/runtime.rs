@@ -1711,6 +1711,38 @@ run_meta do
 }
 
 #[test]
+fn proof_pool_looks_up_reserved_names_across_branches() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Meta.Eqns");
+    source.push_str(r#"
+open Lean
+@[expose] def subject (x : Nat) := x + 1
+meta def checkLookup : MetaM Unit := do
+  let env ← getEnv
+  let n := `subject.eq_1
+  for e in [env, env.setExporting true] do
+    for skip in [true, false, true] do
+      let visible := !skip
+      guard (e.contains n skip == visible)
+      guard ((e.find? n skip).isSome == visible)
+      guard ((e.findAsync? n skip).isSome == visible)
+      guard ((e.findConstVal? n skip).isSome == visible)
+      guard ((e.findTask n skip).get.isSome == visible)
+theorem makeEquation : True := by
+  run_tac do
+    let some _ ← Meta.getEqnsFor? `subject | failure
+  trivial
+theorem readEquation : (by
+  run_tac checkLookup
+  exact True) := by
+  run_tac checkLookup
+  trivial
+run_meta checkLookup
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
 fn proof_pool_applies_lifted_attributes_in_the_proof_context() {
     let attributes = r#"module
 public import Lean.Elab.Command
