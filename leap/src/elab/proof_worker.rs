@@ -84,6 +84,9 @@ use std::sync::{Arc, Condvar, Mutex};
 
 struct PoolQueue {
     jobs: VecDeque<Job>,
+    /// Queued and running jobs. A proof and its immediate continuation
+    /// occupy just one worker until both finish.
+    outstanding: usize,
     closed: bool,
     startup_error: Option<String>,
 }
@@ -100,18 +103,19 @@ pub(super) struct ProofPool {
 impl ProofPool {
     pub(super) fn new(max_workers: usize) -> Self {
         Self {
-            queue: Arc::new((Mutex::new(PoolQueue { jobs: VecDeque::new(), closed: false, startup_error: None }), Condvar::new())),
+            queue: Arc::new((Mutex::new(PoolQueue { jobs: VecDeque::new(), outstanding: 0, closed: false, startup_error: None }), Condvar::new())),
             max_workers: max_workers.max(1),
             threads: Vec::new(),
             worker_steps: Vec::new(),
         }
     }
 
-    pub(super) fn needs_worker(&self, in_flight: usize) -> bool {
+    pub(super) fn needs_worker(&self) -> bool {
         if self.threads.len() >= self.max_workers {
             return false;
         }
-        self.threads.is_empty() || in_flight > self.threads.len()
+        let q = self.queue.0.lock().expect("proof pool lock");
+        q.outstanding >= self.threads.len()
     }
 
     pub(super) fn spawn_worker<D: 'static>(
@@ -172,6 +176,9 @@ impl ProofPool {
                     // at geometric intervals as the small-object heap grows.
                     elab.reset();
                     crate::elab::lean_meta::trim_worker_caches(&mut elab);
+                    if next.is_none() {
+                        lock.lock().expect("proof pool lock").outstanding -= 1;
+                    }
                 }
                 let observed = super::lean_meta::with_proof_runtime(&mut elab, |rt| {
                     rt.io.take_observed().map(|o| (o, rt.file_name_observed()))
@@ -201,6 +208,7 @@ impl ProofPool {
             return Err(error.clone());
         }
         group.0.lock().expect("proof group lock").pending += 1;
+        q.outstanding += 1;
         q.jobs.push_back(Job::Proof(Box::new(work), group));
         cv.notify_one();
         Ok(())
@@ -222,6 +230,7 @@ impl ProofPool {
         }
         let mut group = group.0.lock().expect("proof group lock");
         if group.pending == 0 {
+            q.outstanding += 1;
             q.jobs.push_back(Job::Lint(run));
             cv.notify_one();
         } else {
@@ -280,6 +289,25 @@ mod tests {
     use crate::expr::E;
     use crate::info::Info;
     use crate::modules::Exported;
+
+    #[test]
+    fn a_proofs_linter_uses_the_same_worker_slot() {
+        let mut pool = ProofPool::new(3);
+        assert!(pool.needs_worker());
+        for _ in 0..2 {
+            pool.spawn_worker(|| {
+                Ok((Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Info::default())), ()))
+            }).unwrap();
+        }
+        let group = ProofGroup::default();
+        let (release, wait) = channel();
+        pool.submit_proof(group.clone(), move |_, _| { let _ = wait.recv(); }).unwrap();
+        let lint = pool.submit_lint(group, |_, _| ()).unwrap();
+        let free = !pool.needs_worker();
+        release.send(()).unwrap();
+        lint.recv().unwrap();
+        assert!(free);
+    }
 
     #[test]
     fn only_the_last_producer_runs_its_linter() {

@@ -284,12 +284,12 @@ impl ProofPoolSession {
         }
     }
 
-    fn in_flight(&self) -> usize {
-        self.pending_proofs.len() + self.pending_lints.len()
+    /// Only the current command's producer has trees for its linter.
+    pub(crate) fn has_proof_info(&self) -> bool {
+        !self.command_infos.is_empty()
     }
 
-    fn ensure_worker_capacity(&mut self, e: &mut Elab<NativeMeta>, extra: usize) -> Result<&mut ProofPool, String> {
-        let in_flight = self.in_flight() + extra;
+    fn ensure_worker_capacity(&mut self, e: &mut Elab<NativeMeta>) -> Result<&mut ProofPool, String> {
         let pool = self.pool.get_or_insert_with(|| ProofPool::new(self.max_workers));
         if let Some(min_step) = pool.min_worker_step() && min_step > self.step_log_pruned {
             let mut log = self.step_log.lock().expect("proof step log lock");
@@ -299,7 +299,7 @@ impl ProofPoolSession {
             }
             self.step_log_pruned = end;
         }
-        if pool.needs_worker(in_flight) {
+        if pool.needs_worker() {
             if self.captured_runtime.is_none() {
                 self.captured_runtime = Some(ProofRuntime::capture(e)?);
             }
@@ -406,7 +406,7 @@ pub(super) fn try_dispatch_eligible_body(
         }
     };
     let producers = session.producers.clone();
-    let submit_res = session.ensure_worker_capacity(e, 1).and_then(|pool| {
+    let submit_res = session.ensure_worker_capacity(e).and_then(|pool| {
         pool.submit_proof(producers, move |worker, cursor| {
             run_pool_job(
                 sig,
@@ -521,7 +521,7 @@ fn submit_command_linter(
     top_ref: &Syntax,
     header_messages: Option<lean_meta::BranchMessageLog>,
 ) -> Result<bool, String> {
-    if !e.proof_pool.as_ref().is_some_and(|p| p.activated && p.pool.is_some()) || trace_elab_info_enabled(e) {
+    if trace_elab_info_enabled(e) {
         return Ok(false);
     }
     let guard_kind = e.m.st.names.of("Lean.guardMsgsCmd");
@@ -579,7 +579,8 @@ fn schedule_linter(
         header_messages,
         proof_infos,
     };
-    let receiver = session.ensure_worker_capacity(e, 1)?.submit_lint(producers, move |worker, cursor| {
+    let pool = session.pool.as_ref().expect("linter follows its proof");
+    let receiver = pool.submit_lint(producers, move |worker, cursor| {
         run_lint_job(packet, worker, cursor)
     })?;
     // A running producer is still attached to its group until it sends

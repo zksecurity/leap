@@ -2665,7 +2665,8 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 let workers0 = (crate::instr::background(), crate::instr::tools());
                 let i0 = crate::instr::raw();
                 e.complete_command_info(0, &top_ref);
-                let offloaded = if !profiling && !terminal && e.proof_pool.is_some() {
+                let has_proof = e.proof_pool.as_ref().is_some_and(|p| p.has_proof_info());
+                let offloaded = if !profiling && !terminal && has_proof {
                     match crate::elab::proof_pool::try_offload_command_linters(e, &top_ref) {
                         Ok((yes, main_errors)) => {
                             errors = main_errors;
@@ -2676,17 +2677,16 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 } else {
                     false
                 };
+                // Only a synchronous consumer of this command's proof trees
+                // needs to join the producer. Other commands keep their own
+                // trees on the command thread, even while earlier proofs run.
+                let keep = if terminal || (has_proof && !offloaded) { 0 } else { crate::elab::proof_pool::COMMIT_WINDOW };
+                if let Err(reason) = crate::elab::proof_pool::drain_pending_proofs(e, Some(&mut consts), keep) {
+                    return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
+                }
                 if offloaded {
-                    // Non-blocking drain of any proofs already finished so the kernel stays pipelined.
-                    match crate::elab::proof_pool::drain_pending_proofs(e, Some(&mut consts), crate::elab::proof_pool::COMMIT_WINDOW) {
-                        Ok(_) => {}
-                        Err(reason) => return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason }),
-                    }
                     stages.elaborated(i0, meta0, workers0);
                 } else {
-                    if let Err(reason) = crate::elab::proof_pool::drain_pending_proofs(e, Some(&mut consts), 0) {
-                        return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
-                    }
                     let linted = e.lean_meta_frontend_linters(&top_ref);
                     if e.proof_pool.is_some() && let Err(reason) = crate::elab::lean_meta::finish_worker_tasks(e) {
                         return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
