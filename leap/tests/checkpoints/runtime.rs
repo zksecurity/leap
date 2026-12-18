@@ -1319,3 +1319,20 @@ theorem joined : 3 < 7 := by decide +kernel
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
 }
+
+#[test]
+fn proof_pool_lints_runtime_local_custom_info() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+structure ProofNote where
+  cell : IO.Ref Nat
+  deriving TypeName
+theorem withNote : True := by
+  run_tac do
+    let cell ← IO.mkRef 0
+    Lean.Elab.pushInfoLeaf (.ofCustomInfo { stx := ← Lean.getRef, value := Dynamic.mk (ProofNote.mk cell) })
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}

@@ -6655,34 +6655,34 @@ impl<C: Core> Elab<C> {
     }
 
 
-    /// Convert proof-worker info trees into a `Send` `BranchInfoTrees` packet.
-    pub(in crate::elab) fn lean_meta_capture_proof_info(
+    /// Freeze a proof's native contexts while its arena is live. A linter
+    /// on the producing runtime can keep the resulting Lean objects intact.
+    pub(in crate::elab) fn lean_meta_freeze_proof_info(
         &mut self,
         header_fvar_limit: u32,
         cmd_info_epoch: u64,
         worker_epoch: usize,
-    ) -> Result<Option<info::BranchInfoTrees>, String> {
-        if self.info.trees.is_empty() {
-            return Ok(None);
-        }
+    ) -> Result<Vec<crate::elab::info_tree::LeanTree>, String> {
+        if self.info.trees.is_empty() { return Ok(Vec::new()); }
         let (trees, holes) = (std::mem::take(&mut self.info.trees), std::mem::take(&mut self.info.assignment));
-        let Some(mut meta) = Meta::enter(self) else {
-            return Ok(None);
-        };
-        let r = (|| {
-            let converted = info::convert_for_proof_worker(
-                &mut meta.rt,
-                &trees,
-                &holes,
-                header_fvar_limit,
-                cmd_info_epoch,
-                worker_epoch,
-            ).map_err(|Trap(t)| format!("proof info convert: {t}"))?;
-            let cap = info::BranchInfoTrees::capture(&mut meta.rt, &converted)?;
-            Ok(Some(cap))
-        })();
-        drop(meta);
-        r
+        let mut meta = Meta::enter(self).ok_or("missing proof runtime")?;
+        info::convert_for_proof_worker(
+            &mut meta.rt, &trees, &holes, header_fvar_limit, cmd_info_epoch, worker_epoch,
+        ).map_err(|Trap(t)| format!("proof info convert: {t}"))
+    }
+
+    pub(in crate::elab) fn lean_meta_transfer_proof_info(
+        &mut self, trees: &[crate::elab::info_tree::LeanTree],
+    ) -> Result<info::BranchInfoTrees, String> {
+        let mut meta = Meta::enter(self).ok_or("missing proof runtime")?;
+        info::BranchInfoTrees::capture(&mut meta.rt, trees)
+    }
+
+    pub(in crate::elab) fn lean_meta_local_proof_info(
+        &mut self, trees: Vec<crate::elab::info_tree::LeanTree>,
+    ) -> Result<Vec<crate::elab::info_tree::LeanTree>, String> {
+        let mut meta = Meta::enter(self).ok_or("missing proof runtime")?;
+        info::restore_local(&mut meta.rt, trees)
     }
 
     /// Whether stateless frontend linters can safely run on a worker thread for this command:

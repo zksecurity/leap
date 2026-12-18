@@ -88,9 +88,14 @@ impl ProofDeclarations {
     }
 }
 
+enum ProofTrees {
+    OnProducer,
+    Transferred(BranchInfoTrees),
+}
+
 struct ProofInfo {
     epoch: usize,
-    trees: Option<BranchInfoTrees>,
+    trees: Option<ProofTrees>,
     messages: Option<lean_meta::BranchMessageLog>,
     declarations: Arc<ProofDeclarations>,
 }
@@ -178,6 +183,9 @@ pub(crate) struct ProofPoolSession {
     /// Owned by this command's linter, even when an attribute has already
     /// demanded its proof and joined the proof result.
     producers: ProofGroup,
+    /// A notification means that this proof's next job is its own linter.
+    /// Drop it before closing the pool or receiving trees synchronously.
+    local_lint: Option<Sender<()>>,
     command_infos: Vec<Receiver<Result<ProofInfo, String>>>,
     pending_lints: VecDeque<PendingLint>,
     pool: Option<ProofPool>,
@@ -236,6 +244,7 @@ impl ProofPoolSession {
             pool: None,
             pending_proofs: VecDeque::new(),
             producers: ProofGroup::default(),
+            local_lint: None,
             command_infos: Vec::new(),
             pending_lints: VecDeque::new(),
             buckets: Vec::new(),
@@ -344,7 +353,12 @@ pub(super) fn try_dispatch_eligible_body(
     let Some(mut session) = e.proof_pool.take() else {
         return Ok(None);
     };
-    if !session.activated {
+    // A synchronous linter needs this command's complete trees, including
+    // custom values that cannot be sent to a different runtime. A single
+    // producer owns the immediate linter continuation.
+    if !session.activated || !session.command_infos.is_empty()
+        || trace_elab_info_enabled(e) || !e.lean_meta_can_async_lint()
+    {
         e.proof_pool = Some(session);
         return Ok(None);
     }
@@ -382,6 +396,7 @@ pub(super) fn try_dispatch_eligible_body(
     let cmd_id = session.current_cmd_id;
     let (proof_tx, proof_rx) = channel::<Result<ProofCommitPacket, String>>();
     let (info_tx, info_rx) = channel();
+    let (notify, local_lint) = channel();
     let check_limit = crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit();
     let (writer, value) = match session.capture.module_wm.proofs.reserve() {
         Ok(pair) => pair,
@@ -405,6 +420,7 @@ pub(super) fn try_dispatch_eligible_body(
                 writer,
                 proof_tx,
                 info_tx,
+                local_lint,
             );
         })
     });
@@ -460,6 +476,7 @@ pub(super) fn try_dispatch_eligible_body(
     if info_enabled {
         e.info.trees.push(ProofInfoAssignments::hole(worker_epoch));
     }
+    session.local_lint = Some(notify);
     session.command_infos.push(info_rx);
     e.proof_pool = Some(session);
     Ok(Some(header))
@@ -565,6 +582,11 @@ fn schedule_linter(
     let receiver = session.ensure_worker_capacity(e, 1)?.submit_lint(producers, move |worker, cursor| {
         run_lint_job(packet, worker, cursor)
     })?;
+    // A running producer is still attached to its group until it sends
+    // its trees. After submit_lint it is guaranteed to run this linter.
+    if let Some(notify) = session.local_lint.take() {
+        let _ = notify.send(());
+    }
     // runLintersAsync uses wrapAsyncAsSnapshot once. The worker starts
     // with the pre-fork generator, while the parent keeps the next index.
     if e.scope_option("Elab.async").as_deref() != Some("false") {
@@ -587,6 +609,7 @@ fn run_pool_job(
     writer: crate::env::proof::ProofPublisher,
     proof_tx: Sender<Result<ProofCommitPacket, String>>,
     info_tx: Sender<Result<ProofInfo, String>>,
+    local_lint: Receiver<()>,
 ) {
     lean_meta::sync_worker_local_registry(e);
     if let Err(err) = BranchProofSignature::advance_worker(&sig.step_log, sig.target_step, e, cursor) {
@@ -836,22 +859,36 @@ fn run_pool_job(
             e.info.trees.push(Tree::Context(context, Box::new(body_tree)));
         }
 
-        // A worker's local handles belong to this proof's discarded arena.
-        // Freeze the trees before reset, even if the same worker will lint.
-        let info = if info_enabled {
-            e.lean_meta_capture_proof_info(
-                header_fvar_limit,
-                cmd_info_epoch,
-                worker_epoch,
-            )
-        } else {
-            Ok(None)
-        };
-        let _ = info_tx.send(info.and_then(|trees| {
+        let info = (|| {
             let messages = lean_meta::BranchMessageLog::capture(e, proof_log.as_ref())
                 .map_err(|err| format!("proof messages: {err}"))?;
+            let trees = if info_enabled {
+                e.lean_meta_freeze_proof_info(header_fvar_limit, cmd_info_epoch, worker_epoch)?
+            } else {
+                Vec::new()
+            };
+            let trees = if trees.is_empty() {
+                None
+            } else if local_lint.try_recv().is_ok() {
+                cursor.lint_trees = Some((worker_epoch, trees));
+                Some(ProofTrees::OnProducer)
+            } else {
+                // A proof that finishes before its header can release this
+                // worker by sending portable trees. With a runtime-local
+                // value, wait for the linter decision only after publishing
+                // both the proof value and the command's commit packet.
+                match e.lean_meta_transfer_proof_info(&trees) {
+                    Ok(packet) => Some(ProofTrees::Transferred(packet)),
+                    Err(error) => {
+                        local_lint.recv().map_err(|_| error)?;
+                        cursor.lint_trees = Some((worker_epoch, trees));
+                        Some(ProofTrees::OnProducer)
+                    }
+                }
+            };
             Ok(ProofInfo { epoch: worker_epoch, trees, declarations, messages })
-        }));
+        })();
+        let _ = info_tx.send(info);
 
         e.info.enabled = false;
         e.info.trees.clear();
@@ -891,7 +928,14 @@ fn run_lint_job(
                 log.replay(e).map_err(Ex::error)?;
             }
             if let Some(trees) = pf.trees {
-                let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default()).map_err(Ex::error)?;
+                let body = match trees {
+                    ProofTrees::OnProducer => {
+                        let (_, local) = cursor.lint_trees.take().filter(|(epoch, _)| *epoch == pf.epoch)
+                            .ok_or_else(|| Ex::error("missing local proof context"))?;
+                        e.lean_meta_local_proof_info(local)
+                    }
+                    ProofTrees::Transferred(packet) => e.lean_meta_replay_branch_info(&packet, &ProofInfoAssignments::default()),
+                }.map_err(Ex::error)?;
                 proofs.insert(pf.epoch, body).map_err(Ex::error)?;
             }
         }
@@ -990,6 +1034,7 @@ pub(crate) fn drain_pending_proofs(
         // A synchronous linter takes completed trees at the file boundary.
         // Never replay them inside a nested Lean callback or reset.
         if driver_consts.is_some() && keep_at_most == 0 {
+            session.local_lint = None;
             session.producers = ProofGroup::default();
             let mut proofs = ProofInfoAssignments::default();
             for info in session.command_infos.drain(..) {
@@ -998,6 +1043,7 @@ pub(crate) fn drain_pending_proofs(
                     log.replay(e)?;
                 }
                 if let Some(trees) = pf.trees {
+                    let ProofTrees::Transferred(trees) = trees else { return Err("misdirected proof context".into()) };
                     let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default())?;
                     proofs.insert(pf.epoch, body)?;
                 }
@@ -1110,6 +1156,7 @@ pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
     let Some(mut session) = e.proof_pool.take() else { return 0 };
     e.pending_proof_names.clear();
     e.m.info.proof_simp = None;
+    session.local_lint = None;
     if let Some(pool) = session.pool.take() {
         drop(pool);
         for pending in session.pending_proofs.drain(..) {

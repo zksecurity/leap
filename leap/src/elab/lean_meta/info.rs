@@ -1697,6 +1697,17 @@ fn restore_info_tree_envs<C: Core>(
     }
 }
 
+/// Re-register frozen contexts after the proof's declaration reset.
+/// CustomInfo may contain mutable objects private to this Lean runtime.
+pub(super) fn restore_local<C: Core>(rt: &mut Rt<H<C>>, trees: Vec<LeanTree>) -> Result<Vec<LeanTree>, String> {
+    let module = rt.elab().module;
+    let cur_env = env::environment(rt, module).map_err(|Trap(t)| t)?;
+    let holes = ProofInfoAssignments::default();
+    Ok(trees.into_iter().map(|tree| {
+        LeanTree(restore_info_tree_envs(rt, cur_env.ref_handle(), tree.0.borrow(), &holes))
+    }).collect())
+}
+
 impl BranchInfoTrees {
     pub(in crate::elab) fn capture<C: Core>(
         rt: &mut Rt<H<C>>,

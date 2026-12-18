@@ -10,6 +10,8 @@ use std::thread::{Builder, JoinHandle};
 #[derive(Default)]
 pub(super) struct WorkerCursor {
     pub step: usize,
+    /// Only the immediate linter continuation may consume the producer's trees.
+    pub lint_trees: Option<(usize, Vec<super::info_tree::LeanTree>)>,
     pub remapped_nodes: rustc_hash::FxHashMap<u32, lean_rt::obj::Obj>,
 }
 
