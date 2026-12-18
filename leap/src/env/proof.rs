@@ -169,7 +169,12 @@ pub(crate) struct Documentation {
 /// instead resolves the slot to an error, never a Lean fallback.
 #[derive(Debug)]
 enum Publication {
-    Committed { body: Range, children: Option<Children>, docs: Option<Arc<Documentation>> },
+    Committed {
+        body: Range,
+        children: Option<Children>,
+        records: Option<Range>,
+        docs: Option<Arc<Documentation>>,
+    },
     Abandoned { fallback: Range },
 }
 
@@ -186,7 +191,6 @@ struct Children {
     range: Range,
     before: usize,
     entries: Box<[ChildEntry]>,
-    records: Option<Range>,
 }
 
 #[derive(Debug)]
@@ -267,11 +271,12 @@ impl ProofPublisher {
                     }
                 }).collect();
                 let range = self.0.storage.write(&const_section::write(st, &cs, env), 1)?;
-                let records = if records.is_empty() { None } else { Some(self.0.storage.write(records, 1)?) };
-                Some(Children { range, before, entries, records })
+                Some(Children { range, before, entries })
             };
+            // A branch can replay extension entries for existing declarations.
+            let records = if records.is_empty() { None } else { Some(self.0.storage.write(records, 1)?) };
             let body = self.0.storage.write(&const_section::write(st, &[c], env), 1)?;
-            Ok(Publication::Committed { body, children, docs })
+            Ok(Publication::Committed { body, children, records, docs })
         })();
         self.complete(publication)
     }
@@ -373,9 +378,8 @@ impl ProofValue {
     }
 
     pub(crate) fn records(&self, names: &mut crate::name::Names) -> Result<Vec<crate::record::Record>, String> {
-        let Publication::Committed { children: Some(children), .. } = self.publication()? else { return Ok(Vec::new()) };
-        let Some(range) = children.records else { return Ok(Vec::new()) };
-        crate::record_bin::decode(names, &self.bytes(range)?)
+        let Publication::Committed { records: Some(range), .. } = self.publication()? else { return Ok(Vec::new()) };
+        crate::record_bin::decode(names, &self.bytes(*range)?)
     }
 
     fn read<T>(&self, f: impl FnOnce(ConstSection<'_>, u32) -> T) -> Result<T, String> {
@@ -454,6 +458,25 @@ mod tests {
         assert!(reader.env.consts.get_if_decoded(i - reader.env.imported_len()).is_none());
         let param = reader.st.names.of("u");
         assert_eq!(reader.env.at(&reader.st, i).lparams, [param]);
+    }
+
+    #[test]
+    fn records_are_published_without_auxiliary_declarations() {
+        use crate::record::{Record, Tag};
+        let (writer, value) = ProofArchive::default().reserve().unwrap();
+        let mut st = Store::empty();
+        let entry = Record::Tag(Tag::Protected, st.names.of("existing"));
+        let records = crate::record_bin::encode(&st.names, [&entry]);
+        let proof = Const {
+            name: st.names.of("result"), lparams: Vec::new(), ty: st.prop(), unsafe_: false,
+            kind: Kind::Thm { value: st.prop().into(), all: Block::Alone },
+        };
+        writer.publish_branch(&st, &Env::new(Vec::new()), &proof, &[], 0, &records, None).unwrap();
+        let mut reader = Store::empty();
+        reader.names.of("other");
+        assert!(value.children().unwrap().is_none());
+        let entries = value.records(&mut reader.names).unwrap();
+        assert_eq!(entries, [Record::Tag(Tag::Protected, reader.names.of("existing"))]);
     }
 
     #[test]
