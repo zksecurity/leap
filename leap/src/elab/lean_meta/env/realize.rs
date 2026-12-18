@@ -39,7 +39,7 @@ pub(super) struct Scopes {
     /// Constant lookups answered in frozen contexts (`lookup_constant`), by context, environment epoch, exporting
     /// view and name: the constant (retained) or none. A context does not change once frozen; its answers go when its
     /// slot expires.
-    lookups: FxHashMap<(usize, usize, bool, u32), Option<State>>,
+    lookups: FxHashMap<(usize, usize, bool, u32), Option<(State, Option<usize>)>>,
     /// Answers of the read-only extension queries in frozen contexts (`env::kept_query`), by context, environment
     /// epoch, frozen extension versions, exporting view, query, extension, name and the query's other input: the
     /// answer, and whether it is a Lean object (retained).
@@ -414,11 +414,11 @@ impl Scopes {
         collected
     }
     /// The answer of a lookup `lookup_constant` made in a frozen context, if it made it (the constant borrowed).
-    pub(super) fn lookup(&self, key: (usize, usize, bool, u32)) -> Option<Option<State>> {
+    pub(super) fn lookup(&self, key: (usize, usize, bool, u32)) -> Option<Option<(State, Option<usize>)>> {
         self.lookups.get(&key).cloned()
     }
     /// Keep a frozen context's lookup answer (`value` retained).
-    pub(super) fn keep_lookup(&mut self, key: (usize, usize, bool, u32), value: Option<State>) {
+    pub(super) fn keep_lookup(&mut self, key: (usize, usize, bool, u32), value: Option<(State, Option<usize>)>) {
         self.lookups.insert(key, value);
     }
     /// The answer of a query `kept_query` answered in a frozen context, if it did (an object borrowed).
