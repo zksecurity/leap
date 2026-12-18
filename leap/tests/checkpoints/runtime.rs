@@ -1336,3 +1336,43 @@ theorem withNote : True := by
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
 }
+
+/// A header and proof may both hold runtime-local values. The proof's
+/// diagnostics precede the linter's, including on the command runtime.
+#[test]
+fn proof_pool_lints_local_headers_and_lazy_diagnostics() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean
+structure ProofNote where
+  cell : IO.Ref Nat
+  deriving TypeName
+theorem twoNotes (h : True) : (by
+  run_tac do
+    let cell ← IO.mkRef 0
+    Elab.pushInfoLeaf (.ofCustomInfo { stx := ← getRef, value := Dynamic.mk (ProofNote.mk cell) })
+  exact True) := by
+  run_tac do
+    let cell ← IO.mkRef 0
+    Elab.pushInfoLeaf (.ofCustomInfo { stx := ← getRef, value := Dynamic.mk (ProofNote.mk cell) })
+    logWarning "proof with custom info"
+  trivial
+theorem lazyDiagnostic (k : True) : True := by
+  run_tac do
+    let cell ← IO.mkRef (7 : Nat)
+    logWarning <| MessageData.ofLazyM do
+      let n ← cell.get
+      return m!"proof with cell {n}"
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    let out = project.0.join("out");
+    let row = rows(&out).pop().unwrap();
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 61, "{row}");
+    let log = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let warnings: Vec<_> = log.lines().filter_map(|line| line.split_once(": warning: ").map(|(_, text)| text)).collect();
+    assert_eq!(warnings, [
+        "proof with custom info", "Variable name `h` is not explicitly referenced.",
+        "proof with cell 7", "Variable name `k` is not explicitly referenced.",
+    ], "{log}");
+}

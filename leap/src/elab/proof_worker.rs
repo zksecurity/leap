@@ -10,8 +10,8 @@ use std::thread::{Builder, JoinHandle};
 #[derive(Default)]
 pub(super) struct WorkerCursor {
     pub step: usize,
-    /// Only the immediate linter continuation may consume the producer's trees.
-    pub lint_trees: Option<(usize, Vec<super::info_tree::LeanTree>)>,
+    /// Only the producing proof's immediate continuation may read this state.
+    pub lint_context: Option<super::proof_pool::LocalLintContext>,
     pub remapped_nodes: rustc_hash::FxHashMap<u32, lean_rt::obj::Obj>,
 }
 
@@ -268,6 +268,8 @@ impl ProofPool {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().expect("proof pool lock");
         q.closed = true;
+        // Drain earlier commands even when a later one failed. Their
+        // diagnostics must not depend on which jobs a worker has started.
         cv.notify_all();
     }
 }

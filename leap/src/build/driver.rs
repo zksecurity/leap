@@ -2696,7 +2696,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                         if e.proof_pool.is_some() {
                             let sync_msgs = e.take_module_messages();
                             if let Some(pool) = &mut e.proof_pool {
-                                pool.record_sync_command_messages(sync_msgs);
+                                pool.record_sync_lint_messages(sync_msgs);
                             }
                         }
                     }

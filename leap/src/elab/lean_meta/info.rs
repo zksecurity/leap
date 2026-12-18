@@ -1708,7 +1708,48 @@ pub(super) fn restore_local<C: Core>(rt: &mut Rt<H<C>>, trees: Vec<LeanTree>) ->
     }).collect())
 }
 
+/// The linter reads the whole command in one runtime. A custom value
+/// created by the header may own a mutable cell, in which case its proof
+/// must also run here. Native nodes are portable by construction.
+fn custom_values(tree: &Tree, values: &mut Vec<Obj>) {
+    fn visit(tree: Ref<'_, lean::InfoTree>, values: &mut Vec<Obj>) {
+        use lean::{InfoTreeView as T, InfoView as I};
+        match tree.view() {
+            T::Context(c) => visit(c.t(), values),
+            T::Node(n) => {
+                if let I::OfCustomInfo(info) = n.i().view() {
+                    values.push(info.i().value().to_owned());
+                }
+                let mut children = Vec::new();
+                state::pa_elems(n.children(), &mut children);
+                for child in children { visit(child, values); }
+            }
+            T::Hole(_) => {}
+        }
+    }
+    match tree {
+        Tree::Context(_, child) => custom_values(child, values),
+        Tree::Node(_, children) => {
+            for child in children { custom_values(child, values); }
+        }
+        Tree::Lean(t) | Tree::Frozen(t) => visit(t.0.borrow(), values),
+        Tree::Hole(_) => {}
+    }
+}
+
 impl BranchInfoTrees {
+    pub(in crate::elab) fn header_portable<C: Core>(e: &mut crate::elab::Elab<C>) -> bool {
+        let info = &e.info;
+        let mut values = Vec::new();
+        for t in info.trees.iter().chain(info.frames.iter().flatten()).chain(info.assignment.values().map(|t| t.as_ref())) {
+            custom_values(t, &mut values);
+        }
+        if values.is_empty() { return true; }
+        let Some(mut meta) = super::Meta::enter(e) else { return false };
+        let roots: Vec<_> = values.iter().map(Obj::borrow).collect();
+        super::proof_graph::BranchLeanGraph::capture(&mut meta.rt, &roots).is_ok()
+    }
+
     pub(in crate::elab) fn capture<C: Core>(
         rt: &mut Rt<H<C>>,
         trees: &[LeanTree],

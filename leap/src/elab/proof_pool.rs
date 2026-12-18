@@ -88,15 +88,48 @@ impl ProofDeclarations {
     }
 }
 
-enum ProofTrees {
+/// Logs and trees may both refer to the same runtime-local objects.
+/// Preserve them together until the command chooses its linter.
+pub(super) struct LocalLintContext {
+    epoch: usize,
+    trees: Vec<super::info_tree::LeanTree>,
+    messages: Option<lean_meta::LeanMessageLog>,
+}
+
+struct TransferredContext {
+    trees: Option<BranchInfoTrees>,
+    messages: Option<lean_meta::BranchMessageLog>,
+}
+
+impl LocalLintContext {
+    fn transfer(&self, e: &mut Elab<NativeMeta>) -> Result<TransferredContext, String> {
+        let messages = lean_meta::BranchMessageLog::capture(e, self.messages.as_ref())?;
+        let trees = if self.trees.is_empty() { None } else {
+            Some(e.lean_meta_transfer_proof_info(&self.trees)?)
+        };
+        Ok(TransferredContext { trees, messages })
+    }
+}
+
+impl TransferredContext {
+    fn replay(self, e: &mut Elab<NativeMeta>, epoch: usize, proofs: &mut ProofInfoAssignments) -> Result<(), String> {
+        if let Some(log) = self.messages { log.replay(e)?; }
+        if let Some(trees) = self.trees {
+            let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default())?;
+            proofs.insert(epoch, body)?;
+        }
+        Ok(())
+    }
+}
+
+enum ProofContext {
     OnProducer,
-    Transferred(BranchInfoTrees),
+    Transferred(TransferredContext),
 }
 
 struct ProofInfo {
     epoch: usize,
-    trees: Option<ProofTrees>,
-    messages: Option<lean_meta::BranchMessageLog>,
+    context: ProofContext,
     declarations: Arc<ProofDeclarations>,
 }
 
@@ -111,6 +144,7 @@ struct ProofCommitPacket {
 struct PendingProof {
     decl_name: Name,
     body: crate::env::proof::ProofValue,
+    reference: Syntax,
     ty: Expr,
     private_proof: bool,
     check_limit: crate::kernel::worker::CheckLimit,
@@ -220,7 +254,7 @@ impl ProofPoolSession {
         settings: Option<&str>,
     ) -> Option<Self> {
         let max_workers = Self::configured_workers();
-        if max_workers == 0 || text.len() < 4096 {
+        if text.len() < 4096 {
             return None;
         }
         e.m.st.ex.rewind();
@@ -282,6 +316,12 @@ impl ProofPoolSession {
         if let Some(b) = self.buckets.get_mut(self.current_cmd_id) {
             b.main_messages.extend(messages);
         }
+    }
+
+    /// A synchronous linter can consume a previously dispatched proof.
+    /// Its output follows the proof task's messages, as in runLintersAsync.
+    pub(crate) fn record_sync_lint_messages(&mut self, messages: Vec<String>) {
+        self.buckets[self.current_cmd_id].lint_messages.extend(messages);
     }
 
     /// Only the current command's producer has trees for its linter.
@@ -358,6 +398,11 @@ pub(super) fn try_dispatch_eligible_body(
     if !session.activated || !session.command_infos.is_empty()
         || trace_elab_info_enabled(e) || !e.lean_meta_can_async_lint()
     {
+        e.proof_pool = Some(session);
+        return Ok(None);
+    }
+    let log = e.messages.lean.clone();
+    if !BranchInfoTrees::header_portable(e) || lean_meta::BranchMessageLog::capture(e, log.as_ref()).is_err() {
         e.proof_pool = Some(session);
         return Ok(None);
     }
@@ -465,6 +510,7 @@ pub(super) fn try_dispatch_eligible_body(
     session.pending_proofs.push_back(PendingProof {
         decl_name,
         body: value,
+        reference: commit.decl_id.clone(),
         ty: commit.ty,
         private_proof,
         check_limit,
@@ -589,9 +635,7 @@ fn schedule_linter(
     }
     // runLintersAsync uses wrapAsyncAsSnapshot once. The worker starts
     // with the pre-fork generator, while the parent keeps the next index.
-    if e.scope_option("Elab.async").as_deref() != Some("false") {
-        e.with_command_aux_names(|me| me.aux_name_idx += 1);
-    }
+    e.with_command_aux_names(|me| me.aux_name_idx += 1);
     session.pending_lints.push_back(PendingLint { cmd_id, receiver });
     Ok(true)
 }
@@ -706,9 +750,9 @@ fn run_pool_job(
         };
 
         let realization_effects = {
-            let new_inlines = &e.inline_marks[inline_before..];
-            let new_impls = &e.implemented_by[impl_before..];
-            let new_compiles = &e.compile_queue[compile_before..];
+            let new_inlines = e.inline_marks.split_off(inline_before);
+            let new_impls = e.implemented_by.split_off(impl_before);
+            let new_compiles = e.compile_queue.split_off(compile_before);
             let mut new_recs: Vec<crate::record::Record> = e.module_records[body_records_start..].to_vec();
             // The signature cannot determine whether the body recurses.
             if let Ok(proof) = &out {
@@ -758,7 +802,7 @@ fn run_pool_job(
                 let implemented_by: Vec<(u32, u32)> = new_impls.iter().map(|&(n, imp)| (name_idx(n), name_idx(imp))).collect();
                 let mut compile_groups = Vec::with_capacity(new_compiles.len());
                 for group in new_compiles {
-                    let options = match group.compiler_options.clone().map(lean_rt::obj::PublishedObj::pure).transpose() {
+                    let options = match group.compiler_options.map(lean_rt::obj::PublishedObj::pure).transpose() {
                         Ok(options) => options,
                         Err(err) => {
                             let _ = proof_tx.send(Err(err));
@@ -788,9 +832,6 @@ fn run_pool_job(
                 })
             }
         };
-        e.inline_marks.truncate(inline_before);
-        e.implemented_by.truncate(impl_before);
-        e.compile_queue.truncate(compile_before);
 
         let [header_len, _, _] = header.positions();
         let aux_decls: Vec<BranchAuxDecl> = e.aux_decls[header_len..].iter().map(|a| {
@@ -860,33 +901,28 @@ fn run_pool_job(
         }
 
         let info = (|| {
-            let messages = lean_meta::BranchMessageLog::capture(e, proof_log.as_ref())
-                .map_err(|err| format!("proof messages: {err}"))?;
             let trees = if info_enabled {
                 e.lean_meta_freeze_proof_info(header_fvar_limit, cmd_info_epoch, worker_epoch)?
             } else {
                 Vec::new()
             };
-            let trees = if trees.is_empty() {
-                None
-            } else if local_lint.try_recv().is_ok() {
-                cursor.lint_trees = Some((worker_epoch, trees));
-                Some(ProofTrees::OnProducer)
+            let local = LocalLintContext { epoch: worker_epoch, trees, messages: proof_log };
+            // Publication precedes this handshake. The command can inspect
+            // the completed theorem before deciding where to run its linter.
+            let context = if local_lint.try_recv().is_ok() {
+                cursor.lint_context = Some(local);
+                ProofContext::OnProducer
             } else {
-                // A proof that finishes before its header can release this
-                // worker by sending portable trees. With a runtime-local
-                // value, wait for the linter decision only after publishing
-                // both the proof value and the command's commit packet.
-                match e.lean_meta_transfer_proof_info(&trees) {
-                    Ok(packet) => Some(ProofTrees::Transferred(packet)),
+                match local.transfer(e) {
+                    Ok(packet) => ProofContext::Transferred(packet),
                     Err(error) => {
                         local_lint.recv().map_err(|_| error)?;
-                        cursor.lint_trees = Some((worker_epoch, trees));
-                        Some(ProofTrees::OnProducer)
+                        cursor.lint_context = Some(local);
+                        ProofContext::OnProducer
                     }
                 }
             };
-            Ok(ProofInfo { epoch: worker_epoch, trees, declarations, messages })
+            Ok(ProofInfo { epoch: worker_epoch, context, declarations })
         })();
         let _ = info_tx.send(info);
 
@@ -924,19 +960,19 @@ fn run_lint_job(
         for info in packet.proof_infos {
             let pf = info.try_recv().map_err(|err| Ex::error(format!("missing proof worker info: {err}")))?.map_err(Ex::error)?;
             pf.declarations.install_for_lint(e);
-            if let Some(log) = pf.messages {
-                log.replay(e).map_err(Ex::error)?;
-            }
-            if let Some(trees) = pf.trees {
-                let body = match trees {
-                    ProofTrees::OnProducer => {
-                        let (_, local) = cursor.lint_trees.take().filter(|(epoch, _)| *epoch == pf.epoch)
-                            .ok_or_else(|| Ex::error("missing local proof context"))?;
-                        e.lean_meta_local_proof_info(local)
+            match pf.context {
+                ProofContext::OnProducer => {
+                    let local = cursor.lint_context.take().filter(|l| l.epoch == pf.epoch)
+                        .ok_or_else(|| Ex::error("missing local proof context"))?;
+                    if let Some(log) = local.messages {
+                        log.inherit_for_lint(e).map_err(Ex::error)?;
                     }
-                    ProofTrees::Transferred(packet) => e.lean_meta_replay_branch_info(&packet, &ProofInfoAssignments::default()),
-                }.map_err(Ex::error)?;
-                proofs.insert(pf.epoch, body).map_err(Ex::error)?;
+                    if !local.trees.is_empty() {
+                        let body = e.lean_meta_local_proof_info(local.trees).map_err(Ex::error)?;
+                        proofs.insert(pf.epoch, body).map_err(Ex::error)?;
+                    }
+                }
+                ProofContext::Transferred(context) => context.replay(e, pf.epoch, &mut proofs).map_err(Ex::error)?,
             }
         }
         let trees = match &packet.header_info {
@@ -1039,14 +1075,10 @@ pub(crate) fn drain_pending_proofs(
             let mut proofs = ProofInfoAssignments::default();
             for info in session.command_infos.drain(..) {
                 let pf = info.recv().map_err(|_| "proof worker info exited".to_string())??;
-                if let Some(log) = pf.messages {
-                    log.replay(e)?;
-                }
-                if let Some(trees) = pf.trees {
-                    let ProofTrees::Transferred(trees) = trees else { return Err("misdirected proof context".into()) };
-                    let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default())?;
-                    proofs.insert(pf.epoch, body)?;
-                }
+                let ProofContext::Transferred(context) = pf.context else {
+                    return Err("misdirected proof context".into());
+                };
+                context.replay(e, pf.epoch, &mut proofs)?;
             }
             proofs.fill(&mut e.info.trees);
         }
@@ -1289,6 +1321,7 @@ fn commit_one_proof(
                         e.install_const_with_limit(st.c, st.export, st.limit).map_err(|ex| e.failure_text(ex))?;
                         e.m.env_get(name).cloned().expect("installed proof auxiliary")
                     };
+                    e.decl_refs.insert(name, pending.reference.clone());
                     if let Some(axiom) = st.replacement {
                         e.keep_refused_kernel_form(*axiom);
                     }
@@ -1350,7 +1383,7 @@ fn commit_one_proof(
                         session.compile_queue.push(super::CompileGroup {
                             names,
                             errors: group.errors,
-                            reference: e.reference.clone(),
+                            reference: pending.reference.clone(),
                             realized_for: group.realized_for.map(at),
                             compiler_options: group.options.map(lean_rt::obj::PublishedObj::into_obj),
                         });
