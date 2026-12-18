@@ -402,6 +402,98 @@ impl LeanMessage {
 }
 #[derive(Clone)]
 pub(in crate::elab) struct LeanMessageLog(Obj<lean::MessageLog>);
+
+/// The command log a linter inherits. Keep the structured messages, their
+/// ranges and their tags. The module has already reported them in source order.
+pub(in crate::elab) struct BranchMessageLog(Box<super::proof_graph::BranchLeanGraph>);
+
+/// A diagnostic's metavariables, locals, printing options and tags are
+/// part of the message. Its Environment contains runtime-local indices,
+/// so bind that field to the command snapshot in the receiving runtime.
+fn lint_message_data(d: Ref<'_, lean::MessageData>, env: Ref<'_>) -> Result<Obj<lean::MessageData>, String> {
+    use lean::MessageDataView as D;
+    type Data = Obj<lean::MessageData>;
+    let map = |d| lint_message_data(d, env);
+    Ok(match d.view() {
+        D::WithContext(c) => {
+            let Some([_, mctx, lctx, opts]) = c.field0().ctor_fields() else {
+                return Err("invalid Lean.MessageDataContext".into());
+            };
+            let ctx = Obj::ctor(0, [env.to_owned(), (*mctx).to_owned(), (*lctx).to_owned(), (*opts).to_owned()], 0);
+            Data::with_context(ctx, map(c.field1())?)
+        }
+        D::WithNamingContext(c) => Data::with_naming_context(c.field0().to_owned(), map(c.field1())?),
+        D::OfOriginatingSyntax(c) => Data::of_originating_syntax(c.field0().to_owned(), map(c.field1())?),
+        D::OfWidget(c) => Data::of_widget(c.field0().to_owned(), map(c.field1())?),
+        D::Nest(c) => Data::nest(c.field0().to_owned(), map(c.field1())?),
+        D::Group(c) => Data::group(map(c.field0())?),
+        D::Compose(c) => Data::compose(map(c.field0())?, map(c.field1())?),
+        D::Tagged(c) => Data::tagged(c.field0().to_owned(), map(c.field1())?),
+        D::Trace(c) => {
+            let children = c.children().iter().map(map).collect::<Result<Vec<_>, _>>()?;
+            Data::trace(c.data().to_owned(), map(c.msg())?, Obj::array_of(children.into_iter()))
+        }
+        D::OfGoal(_) | D::OfFormatWithInfos(_) | D::OfLazy(_) => d.to_owned(),
+    })
+}
+
+fn lint_messages(log: Ref<'_, lean::MessageLog>, env: Ref<'_>) -> Result<Obj<lean::MessageLog>, String> {
+    let mut map = |m: Ref<'_, LeanMsg>| {
+        let data = lint_message_data(m.data(), env)?;
+        let mut msg = m.to_owned().into_mut();
+        msg.set_data(data);
+        Ok::<_, String>(msg.into_obj())
+    };
+    Ok(Obj::<lean::MessageLog>::new(
+        state::pa_map_ref(log.reported(), &mut map)?,
+        state::pa_map_ref(log.unreported(), &mut map)?,
+        log.logged_kinds().to_owned(),
+    ))
+}
+
+impl BranchMessageLog {
+    pub(in crate::elab) fn capture<C: Core>(
+        e: &mut Elab<C>, log: Option<&LeanMessageLog>,
+    ) -> Result<Option<Self>, String> {
+        let Some(log) = log else { return Ok(None) };
+        let log = log.0.borrow();
+        if sequence::len(log).map_err(|Trap(t)| t)? == 0 && matches!(log.logged_kinds().view(), lean::TreeImplView::Leaf) {
+            return Ok(None);
+        }
+        let mut meta = Meta::enter(e).ok_or("missing message runtime")?;
+        let root = lint_messages(log, Obj::scalar(0).borrow())?;
+        super::proof_graph::BranchLeanGraph::capture(&mut meta.rt, &[root.borrow().erase()]).map(|g| Some(Self(Box::new(g))))
+    }
+
+    pub(in crate::elab) fn replay<C: Core>(self, e: &mut Elab<C>) -> Result<(), String> {
+        let module = e.module;
+        let mut meta = Meta::enter(e).ok_or("missing linter runtime")?;
+        let mut roots = self.0.replay(&mut meta.rt, &mut Default::default());
+        let log = roots.pop().ok_or("missing linter messages")?.downcast::<lean::MessageLog>()?;
+        let env = env::environment(&mut meta.rt, module).map_err(|Trap(t)| t)?;
+        let log = lint_messages(log.borrow(), env.ref_handle())?;
+        inherit_lint_log(&mut meta.rt, log).map_err(|Trap(t)| t)
+    }
+}
+
+impl LeanMessageLog {
+    pub(in crate::elab) fn inherit_for_lint<C: Core>(self, e: &mut Elab<C>) -> Result<(), String> {
+        let mut meta = Meta::enter(e).ok_or("missing linter runtime")?;
+        inherit_lint_log(&mut meta.rt, self.0).map_err(|Trap(t)| t)
+    }
+}
+
+/// `Command.runLintersAsync` starts with the reported command messages
+/// followed by the reported logs of its proof tasks.
+fn inherit_lint_log<C: Core>(rt: &mut Rt<MetaHost<C>>, log: Obj<lean::MessageLog>) -> RuntimeResult<()> {
+    let log = lean_rt::calls::message_log_mark_all_reported(rt, log)?;
+    let log = match rt.elab().messages.lean.clone() {
+        Some(earlier) => lean_rt::calls::message_log_append(rt, earlier.0, log)?,
+        None => log,
+    };
+    install(rt, log.borrow())
+}
+
 /// The snapshot tasks Lean code logged (`Core.State.snapshotTasks`, `logSnapshotTask`), reported after the messages of
 /// the log they were logged in, in the order logged (`report_task_logs`), as stock's frontend reports them.
 #[derive(Clone)]
