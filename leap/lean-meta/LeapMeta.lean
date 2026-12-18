@@ -4392,15 +4392,14 @@ partial def renameIRBody (r : Name → Name) : IR.FnBody → IR.FnBody
       | .default b => .default (renameIRBody r b))
   | b => b
 
-/-- The IR declarations `decls`, which an evaluation reaches in an environment of its own (one Lake loaded a lakefile
-into, `#eval`'s), under names of evaluation scope `k`: each name and the calls and partial applications among them
-prefixed with `_leap_eval.k`, so that the runtime, whose functions are named, holds them apart from another
-environment's declarations of the same names. An extern keeps its name: it has no body to hold apart, and an
-`adhoc` extern's C symbol is its name's. With `n` (one of them, or not) under its name there. -/
+/-- Give an evaluation's own IR functions and the calls and partial applications among them a unique
+suffix. Keeping the original name as a prefix preserves the owners of compiler specializations, which
+the interpreter uses to select their runtime implementations. Externs keep their names and C symbols.
+Return the declarations and the name under which to evaluate `n`. -/
 def scopeIRDecls (k : Nat) (decls : Array IR.Decl) (n : Name) : Array IR.Decl × Name :=
   let own : NameSet := decls.foldl (fun s d => if d matches .fdecl .. then s.insert d.name else s) {}
   let scope := Name.mkNum `_leap_eval k
-  let r (f : Name) : Name := if own.contains f then scope ++ f else f
+  let r (f : Name) : Name := if own.contains f then f ++ scope else f
   let decl : IR.Decl → IR.Decl
     | .fdecl f xs ty b info => .fdecl (r f) xs ty (renameIRBody r b) info
     | d@(.extern ..) => d

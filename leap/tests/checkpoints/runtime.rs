@@ -1510,3 +1510,27 @@ theorem inlineDecl : True := by
         "info: inlineDecl : True",
     ], "{log}");
 }
+
+/// Generated evaluation code and named meta declarations share the declaration's realization memo.
+#[test]
+fn scoped_evaluations_preserve_specialized_realizations() {
+    check_project(&[("CompPoly", r#"module
+public meta import Lean.Elab.Tactic.BuiltinTactic
+public section
+open Lean
+meta section
+deriving instance TypeName for String
+deriving instance TypeName for Nat
+@[noinline] def realizeNat (n : Nat) : MetaM Nat :=
+  Meta.realizeValue `subject "key" (pure n)
+end
+def subject := 42
+run_meta do
+  let v ← realizeNat 11
+  let w ← Meta.realizeValue `subject "key" (pure 22 : MetaM Nat)
+  unless v == 11 && w == v do throwError "expected the same cached value"
+run_meta do
+  let v ← Meta.realizeValue `subject "key" (pure 33 : MetaM Nat)
+  unless v == 11 do throwError "lost the cached value in a later evaluation"
+"#)]);
+}
