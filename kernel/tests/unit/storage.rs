@@ -25,8 +25,13 @@ impl<T> Base<T> {
 
 mod tests {
     use super::*;
-    #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
     struct Key(u32);
+    impl Hash for Key {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            state.write_u32(7);
+        }
+    }
     impl StableHash for Key {
         fn stable_hash(&self) -> u32 {
             7
