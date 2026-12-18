@@ -1668,14 +1668,15 @@ fn prefault_artifact_headers(roots: &[String]) {
                     stack.push(imp.module.clone());
                 }
             }
+            let in_pack = |h: &[u8; 32]| STARTUP_PACK.with(|p| p.borrow().as_ref().is_some_and(|p| p.entries.contains_key(h)));
             let entries = d.directory.place(crate::artifact::Section::Entries).ok().and_then(|(o, l, h)| {
-                let hit = cached_region_header(&h).is_some_and(|c| c.parts_rel[0] != 0 && c.parts_rel[1] != 0 && c.parts_rel[2] != 0);
+                let hit = in_pack(&h) || cached_region_header(&h).is_some_and(|c| c.parts_rel[0] != 0 && c.parts_rel[1] != 0 && c.parts_rel[2] != 0);
                 (!hit).then_some((o as u64, l))
             });
             let want_ir = complete || toolchain.is_some_and(|t| t.contains_key(&name)) || !toolchain_module(&name);
             let ir = (want_ir && d.directory.has_section(crate::artifact::Section::Ir))
                 .then(|| d.directory.place(crate::artifact::Section::Ir).ok().and_then(|(o, l, h)| {
-                    cached_region_header(&h).is_none().then_some((o as u64, l))
+                    (!in_pack(&h) && cached_region_header(&h).is_none()).then_some((o as u64, l))
                 }))
                 .flatten();
             if entries.is_some() || ir.is_some() {
@@ -1791,6 +1792,12 @@ fn startup_pack_key<'a>(sections: impl Iterator<Item = (&'a [u8; 32], usize)>) -
 fn workspace_subpack(
     dir: &std::path::Path, hashes: &rustc_hash::FxHashSet<[u8; 32]>, bytes: usize,
 ) -> Option<([u8; 32], std::path::PathBuf, std::path::PathBuf)> {
+    workspace_subpack_min(dir, hashes, bytes, 3, 4)
+}
+
+fn workspace_subpack_min(
+    dir: &std::path::Path, hashes: &rustc_hash::FxHashSet<[u8; 32]>, bytes: usize, min_num: usize, min_den: usize,
+) -> Option<([u8; 32], std::path::PathBuf, std::path::PathBuf)> {
     let mut best: Option<(usize, std::cmp::Reverse<usize>, ([u8; 32], std::path::PathBuf, std::path::PathBuf))> = None;
     for file in std::fs::read_dir(dir).ok()?.flatten() {
         let path = file.path();
@@ -1806,7 +1813,7 @@ fn workspace_subpack(
                 matched_bytes += e.size;
             }
         }
-        if matched_count * 4 < hashes.len() * 3 || matched_bytes * 4 < bytes * 3 { continue; }
+        if matched_count * min_den < hashes.len() * min_num || matched_bytes * min_den < bytes * min_num { continue; }
         let score = (matched_bytes, std::cmp::Reverse(entries.len()));
         if best.as_ref().is_some_and(|(b_bytes, b_len, _)| score <= (*b_bytes, *b_len)) { continue; }
         let pack = path.with_extension("pack");
@@ -1954,8 +1961,15 @@ pub(crate) fn set_allow_startup_pack_create(allow: bool) {
     ALLOW_STARTUP_PACK_CREATE.with(|c| c.set(allow));
 }
 
-fn prepare_startup_pack(roots: &[String]) -> bool {
-    if std::env::var_os("LEAP_NO_REGION_PACK").is_some() { return false; }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartupPackMatch {
+    None,
+    Partial,
+    Full,
+}
+
+fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
+    if std::env::var_os("LEAP_NO_REGION_PACK").is_some() { return StartupPackMatch::None; }
     // Only write a new pack when building enough modules that lane forking amortizes pack creation,
     // or when building over a cached workspace-prefix set shared across incremental edits.
     let allow_create = is_multi_module_build() || ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get);
@@ -2030,23 +2044,31 @@ fn prepare_startup_pack(roots: &[String]) -> bool {
             }
         });
     }
-    if mod_count < 32 || raw.is_empty() { return false; }
+    if mod_count < 32 || raw.is_empty() { return StartupPackMatch::None; }
     let (key, pack_path, idx_path, _) = startup_pack_location(&mut raw);
     if STARTUP_PACK.with(|cell| cell.borrow().is_some()) {
-        return STARTUP_PACK.with(|cell| cell.borrow().as_ref().is_some_and(|p| p.key == key));
+        let all_covered = STARTUP_PACK.with(|cell| {
+            cell.borrow().as_ref().is_some_and(|p| seen_hashes.iter().all(|h| p.entries.contains_key(h)))
+        });
+        return if all_covered { StartupPackMatch::Full } else { StartupPackMatch::Partial };
     }
     let (key, pack_path, idx_path) = if pack_path.is_file() && idx_path.is_file() {
         (key, pack_path, idx_path)
-    } else if allow_create
-        && let Some(paths) = workspace_subpack(pack_path.parent().expect("region-packs dir"), &seen_hashes,
-            raw.iter().map(|r| r.3).sum())
+    } else if (allow_create || !is_multi_module_build())
+        && let Some(paths) = workspace_subpack_min(
+            pack_path.parent().expect("region-packs dir"),
+            &seen_hashes,
+            raw.iter().map(|r| r.3).sum(),
+            if is_multi_module_build() { 3 } else { 1 },
+            4,
+        )
     {
         paths
     } else if allow_create {
-        let Some(paths) = write_startup_pack_if_missing(raw, 16) else { return false; };
+        let Some(paths) = write_startup_pack_if_missing(raw, 16) else { return StartupPackMatch::None; };
         paths
     } else {
-        return false;
+        return StartupPackMatch::None;
     };
     let try_load = || -> Option<StartupPack> {
         let idx_bytes = std::fs::read(&idx_path).ok()?;
@@ -2059,10 +2081,11 @@ fn prepare_startup_pack(roots: &[String]) -> bool {
         Some(StartupPack { key, range, entries: entries.into_iter().collect() })
     };
     if let Some(pack) = try_load() {
+        let all_covered = seen_hashes.iter().all(|h| pack.entries.contains_key(h));
         STARTUP_PACK.with(|cell| *cell.borrow_mut() = Some(pack));
-        return true;
+        return if all_covered { StartupPackMatch::Full } else { StartupPackMatch::Partial };
     }
-    false
+    StartupPackMatch::None
 }
 
 /// The images of the requested modules, `LeapMeta` and their imports, found on the Lean path.
@@ -2081,7 +2104,7 @@ fn load_images(path: &str, names: Vec<String>) -> Images {
             ordered.push(n);
         }
     }
-    if !prepare_startup_pack(&ordered) {
+    if prepare_startup_pack(&ordered) != StartupPackMatch::Full {
         prefault_artifact_headers(&ordered);
     }
     let roots: Vec<_> = ordered.iter().map(|n| Obj::<lean_rt::views::Name>::of_str(n).persist()).collect();
@@ -5413,6 +5436,36 @@ mod trace_messages_tests {
 #[cfg(test)]
 mod startup_cache_tests {
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn workspace_subpack_min_respects_threshold_ratio() {
+        use super::{PackedSection, startup_pack_key, workspace_subpack, workspace_subpack_min};
+        let dir = std::env::temp_dir().join(format!("leap-subpack-ratio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let h1 = [1u8; 32];
+        let h2 = [2u8; 32];
+        let h3 = [3u8; 32];
+        let h4 = [4u8; 32];
+        // Pack covers 2 of 4 sections (50% count, 50% bytes): passes 1/4, fails 3/4.
+        let entries = vec![
+            (h1, PackedSection { offset: 0, size: 100, root_rel: 0, parts_rel: [0; 4] }),
+            (h2, PackedSection { offset: 100, size: 100, root_rel: 0, parts_rel: [0; 4] }),
+        ];
+        let key = startup_pack_key(entries.iter().map(|(h, e)| (h, e.size)));
+        let idx_path = dir.join("half.idx");
+        let pack_path = dir.join("half.pack");
+        std::fs::write(&pack_path, vec![0u8; 200]).unwrap();
+        std::fs::write(&idx_path, bincode::serialize(&(key, 200usize, entries)).unwrap()).unwrap();
+
+        let wanted: rustc_hash::FxHashSet<[u8; 32]> = [h1, h2, h3, h4].into_iter().collect();
+        assert!(workspace_subpack(&dir, &wanted, 400).is_none());
+        let hit = workspace_subpack_min(&dir, &wanted, 400, 1, 4).expect("1/4 threshold should accept 50% subpack");
+        assert_eq!(hit.0, key);
+        assert_eq!(hit.1, pack_path);
+        assert_eq!(hit.2, idx_path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn workspace_subpack_requires_compatible_sections_and_version() {
