@@ -170,6 +170,7 @@ struct PendingProof {
     private_proof: bool,
     check_limit: crate::kernel::worker::CheckLimit,
     record_revision: usize,
+    record_position: usize,
     cmd_id: usize,
     receiver: Receiver<Result<ProofCommitPacket, String>>,
     lint: Option<LintSubmission>,
@@ -327,6 +328,9 @@ pub(crate) struct ProofPoolSession {
     captured_runtime: Option<ProofRuntime>,
     step_log_pruned: usize,
     pending_proofs: VecDeque<PendingProof>,
+    /// Worker snapshots consume an append-only record log. Once they
+    /// close, move each proof's records in front of its command's entries.
+    record_moves: Vec<(std::ops::Range<usize>, usize)>,
     /// Owned by this command's linter, even when an attribute has already
     /// demanded its proof and joined the proof result.
     producers: ProofGroup,
@@ -406,6 +410,7 @@ impl ProofPoolSession {
             step_log_pruned: 0,
             pool: None,
             pending_proofs: VecDeque::new(),
+            record_moves: Vec::new(),
             producers: ProofGroup::default(),
             local_lint: None,
             command_infos: Vec::new(),
@@ -669,6 +674,7 @@ pub(super) fn try_dispatch_eligible_body(
         check_limit,
         cmd_id,
         record_revision,
+        record_position: e.module_records.len(),
         receiver: proof_rx,
         lint: None,
     });
@@ -1364,6 +1370,9 @@ pub(crate) fn finish_commands(
         if let Some(pool) = session.pool.take() {
             pool.finish(e)?;
         }
+        for (span, count) in session.record_moves.drain(..) {
+            e.module_records[span].rotate_right(count);
+        }
         Ok(session.finish_messages(e))
     })();
     e.proof_pool = Some(session);
@@ -1442,6 +1451,7 @@ fn commit_one_proof(
             // artifact construction.
             let updated_thm = header.clone();
             let default_limit = pending.check_limit;
+            let records_before = e.module_records.len();
 
             struct StagedConst {
                 c: Const,
@@ -1627,6 +1637,17 @@ fn commit_one_proof(
                 if matches!(c.kind, crate::env::Kind::Thm { .. }) && crate::meta::discr::contains_noindex(&e.m.st, c.ty) {
                     let records = e.no_index_records(c.name).map_err(|ex| e.failure_text(ex))?;
                     e.module_records.extend(records);
+                }
+            }
+
+            let end = e.module_records.len();
+            if end != records_before {
+                let added = end - records_before;
+                // FIFO commits: an outstanding header's insertion point
+                // follows this proof, even if both forked at the same offset.
+                for later in &mut session.pending_proofs { later.record_position += added; }
+                if pending.record_position < records_before {
+                    session.record_moves.push((pending.record_position..end, added));
                 }
             }
 
