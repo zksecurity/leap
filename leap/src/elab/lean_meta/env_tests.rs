@@ -792,6 +792,9 @@ fn pending_theorem_signature_is_available_before_commit_const() {
             elab.pending_proof_names.insert(name);
             let u = elab.m.st.names.of("u");
             let ty = elab.m.st.prop();
+            // The declaration overlay still contains its provisional axiom
+            // when the command applies the theorem's attributes.
+            elab.m.aux.push(Const { name, lparams: vec![u], ty, unsafe_: false, kind: Kind::Axiom }, Exported::AsIs);
             elab.m.add_const(Const {
                 name, lparams: vec![u], ty, unsafe_: false,
                 kind: Kind::Thm { value: crate::env::LazyExpr::local(proof), all: crate::env::Block::Alone },

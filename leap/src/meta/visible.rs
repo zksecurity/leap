@@ -304,11 +304,6 @@ impl Meta {
         };
         let ty = self.st.persist(c.ty).expect("the persistent segment is full");
         let c = Const { ty, kind, ..c };
-        // A recursive function's provisional axiom lives in the declaration overlay. Publishing its
-        // definition must replace that lookup too, while earlier checkpoints retain their axiom.
-        if self.aux.entry(c.name).is_some() {
-            self.aux.push(c.clone(), export);
-        }
         // A name a module outside this one's import closure also defines (Lean allows that): both constants kept. So
         // too a constant of an environment the Lean code the engine works for went back from, which other environments
         // still have (`branch_view`).
@@ -319,6 +314,11 @@ impl Meta {
             }
             _ => self.env.push(c.clone()),
         };
+        // A recursive function's provisional axiom lives in the declaration overlay. Publishing its
+        // definition must replace that lookup too, while earlier checkpoints retain their axiom.
+        if self.aux.entry(c.name).is_some() {
+            self.aux.replace_with_installation(c.clone(), export, i);
+        }
         if self.environment_limit != usize::MAX { self.environment_limit = self.env.len(); }
         if let Some(modules) = &mut self.modules {
             let m = modules.current.expect("add_const outside a module");
@@ -1055,10 +1055,12 @@ mod tests {
         m.aux.push(prototype.clone(), Exported::AsIs);
         let before = m.environment_checkpoint();
         m.add_const(Const { kind: Kind::Def { value, hints: Hints::Abbrev, all: crate::env::Block::Alone, partial: false }, ..prototype }, Exported::AsIs);
+        assert!(matches!(m.resolve(name), Some(crate::meta::Resolved::Indexed { i, axiom: false }) if Some(i) == m.env.index_of(name)));
         assert!(matches!(m.find(name).unwrap().kind, Kind::Def { .. }));
         assert!(matches!(m.env.get(&m.st, name).unwrap().kind, Kind::Def { .. }));
         assert!(m.restore_environment(&before));
         assert!(m.env.get(&m.st, name).is_none());
+        assert!(matches!(m.resolve(name), Some(crate::meta::Resolved::Aux(_))));
         assert!(matches!(m.find(name).unwrap().kind, Kind::Axiom));
     }
 

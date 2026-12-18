@@ -2510,7 +2510,7 @@ impl Meta {
     fn resolve_in<const KERNEL: bool>(&self, n: Name) -> Option<Resolved<'_>> {
         if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
             if let Some(entry) = self.branch_aux(n) {
-                return self.find_aux(entry).map(Resolved::Aux);
+                return self.resolve_aux(entry);
             }
             if self.searching > 0 {
                 self.searched_hidden.set(true);
@@ -2521,7 +2521,7 @@ impl Meta {
         if !self.aux.is_empty()
             && let Some(entry) = self.aux.entry(n)
         {
-            return self.find_aux(entry).map(Resolved::Aux);
+            return self.resolve_aux(entry);
         }
         if self.is_hidden(n) {
             if self.searching > 0 {
@@ -2604,6 +2604,16 @@ impl Meta {
     /// `find` of an auxiliary declaration of the current declaration; out of line, so that `find` stays small where
     /// every caller inlines it.
     #[inline(never)]
+    fn resolve_aux<'a>(&self, entry: &'a aux::Entry) -> Option<Resolved<'a>> {
+        let c = self.find_aux(entry)?;
+        Some(match entry.installation {
+            Some(i) => Resolved::Indexed {
+                i, axiom: self.exported_lookup && entry.exported == crate::modules::Exported::Axiom,
+            },
+            None => Resolved::Aux(c),
+        })
+    }
+
     fn find_aux<'a>(&self, entry: &'a aux::Entry) -> Option<&'a crate::env::Const> {
         // A result that read it must not be shared: later declarations see the stock constant.
         if self.searching > 0 {

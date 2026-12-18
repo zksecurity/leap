@@ -69,6 +69,9 @@ pub(crate) enum Check {
 #[derive(Clone)]
 pub(super) struct Entry {
     check: Check,
+    /// A declaration that superseded a provisional axiom in this view.
+    /// Its installation owns the asynchronous theorem promises.
+    pub(super) installation: Option<usize>,
     pub(super) constant: Const,
     pub(super) exported: Exported,
     axiom: OnceCell<Box<Const>>,
@@ -116,7 +119,12 @@ impl AuxDecls {
         self.push_checked(constant, exported, Check::Ordinary);
     }
     pub(crate) fn push_checked(&mut self, constant: Const, exported: Exported, check: Check) {
-        self.push_entry(Entry { constant, exported, check, axiom: OnceCell::new(), revision: 0 });
+        self.push_entry(Entry { constant, exported, check, installation: None, axiom: OnceCell::new(), revision: 0 });
+    }
+    pub(super) fn replace_with_installation(&mut self, constant: Const, exported: Exported, i: usize) {
+        self.push_entry(Entry {
+            constant, exported, check: Check::Ordinary, installation: Some(i), axiom: OnceCell::new(), revision: 0,
+        });
     }
     pub(crate) fn check(&self, name: Name) -> Check {
         self.entry(name).map_or(Check::Ordinary, |e| e.check)
@@ -203,7 +211,7 @@ impl AuxDecls {
                 _ => {}
             }
             self.frozen.by_name.insert(constant.name, self.frozen.declarations.len());
-            self.frozen.declarations.push_back(Entry { constant, exported: c.exported, check: c.check, axiom: OnceCell::new(), revision: 0 });
+            self.frozen.declarations.push_back(Entry { constant, exported: c.exported, check: c.check, installation: c.installation, axiom: OnceCell::new(), revision: 0 });
         }
         self.frozen.clone()
     }
