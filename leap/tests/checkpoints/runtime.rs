@@ -1660,3 +1660,99 @@ private theorem later : (by
     let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
     assert!(messages.contains("match n with"), "{messages}");
 }
+
+#[test]
+fn proof_pool_shares_the_declaration_realization_map() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean
+deriving instance TypeName for String
+deriving instance TypeName for Nat
+deriving instance TypeName for Lean.Expr
+structure SharedValue where
+  cell : IO.Ref Nat
+  deriving TypeName
+
+set_option pp.universes true in
+def origin : Nat := 7
+def laterDecl : Nat := origin
+
+run_meta do
+  for n in [`origin, `Nat.succ] do
+    let _ ← Meta.realizeValue n "byCommand" (pure 11 : MetaM Nat)
+
+theorem readMaps : True := by
+  run_tac do
+    for n in [`origin, `Nat.succ] do
+      let x ← Meta.realizeValue n "byCommand" (pure 22 : MetaM Nat)
+      unless x == 11 do throwError "command memo lost for {n}"
+      let s ← Meta.realizeValue n "byWorker" do
+        return SharedValue.mk (← IO.mkRef 0)
+      s.cell.set 77
+      let _ ← Meta.realizeValue n "expression" (pure (mkNatLit 33) : MetaM Expr)
+    let view ← Meta.realizeValue `origin "view" do
+      let env ← getEnv
+      let opts ← getOptions
+      return s!"{env.contains `origin} {env.contains `laterDecl} {opts.getBool `pp.universes false}"
+    unless view == "true false true" do throwError "wrong environment {view}"
+  trivial
+
+run_meta do
+  let _ ← getConstInfo ``readMaps
+  for n in [`origin, `Nat.succ] do
+    let s ← Meta.realizeValue n "byWorker" do
+      return SharedValue.mk (← IO.mkRef 0)
+    unless (← s.cell.get) == 77 do throwError "worker memo lost for {n}"
+    let e ← Meta.realizeValue n "expression" (pure (mkNatLit 44) : MetaM Expr)
+    unless e == mkNatLit 33 do throwError "worker expression lost for {n}"
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_applies_lifted_attributes_in_the_proof_context() {
+    let attributes = r#"module
+public import Lean.Elab.Command
+public meta import Lean.Elab.Command
+public meta import Lean.Meta.Eqns
+public meta section
+open Lean Elab Meta
+
+syntax (name := observeLocal) "observeLocal" : attr
+initialize registerBuiltinAttribute {
+  name := `observeLocal
+  descr := "read a lifted declaration's realization context"
+  applicationTime := .afterCompilation
+  add := fun decl _ _ => MetaM.run' do
+    let _ ← getConstInfo decl
+    let saved ← Meta.withEqnOptions decl do
+      return (← getOptions).getBool `backward.defeqAttrib.useBackward false
+    logInfo m!"realizations {(← getEnv).areRealizationsEnabledForConst decl} options {saved}"
+}
+"#;
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import CompPoly.Bivariate.Bytes");
+    source.push_str(r#"
+open Lean
+set_option backward.defeqAttrib.useBackward true in
+theorem withWhere : True := localProof
+where
+  @[observeLocal] localProof : True := by trivial
+set_option backward.defeqAttrib.useBackward true in
+theorem withLet : True := by
+  let rec @[observeLocal] localProof : True := by trivial
+  exact localProof
+run_meta do
+  for n in [``withWhere.localProof, ``withLet.localProof] do
+    if (← getEnv).areRealizationsEnabledForConst n then throwError "context escaped for {n}"
+    Meta.withEqnOptions n do
+      if (← getOptions).getBool `backward.defeqAttrib.useBackward false then throwError "options escaped for {n}"
+"#);
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", attributes), ("CompPoly", &source)]);
+    let out = project.0.join("out");
+    let row = rows(&out).into_iter().find(|row| row["module"] == "CompPoly").unwrap();
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 62, "{row}");
+    let log = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let lines: Vec<_> = log.lines().filter_map(|line| line.split_once(": ").map(|(_, text)| text)).collect();
+    assert_eq!(lines, ["info: realizations true options true"; 2], "{log}");
+}
