@@ -531,9 +531,7 @@ impl<C: Core> Elab<C> {
     }
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
-        if !self.pending_proof_names.is_empty() {
-            let _ = self.drain_pending_proofs_barrier();
-        }
+        debug_assert!(self.proof_pool.is_none(), "incremental snapshots belong to the server");
         self.scope = s.scope.clone();
         self.scopes = s.scopes.clone();
         self.scope_generation = s.scope_generation.max(self.scope_generation + 1);

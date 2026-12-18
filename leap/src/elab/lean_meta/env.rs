@@ -5623,7 +5623,7 @@ lean_rt::prim! {
         } else {
             with_kernel_environment(rt, checked_env, |rt| {
                 if hidden(rt, checked_env, n) || rt.elab().m.find_kernel(n).is_none() { return Ok(None); }
-                if !rt.elab().pending_proof_names.is_empty() { let _ = rt.elab().drain_pending_proofs_barrier(); }
+                rt.elab().drain_pending_proofs_barrier().map_err(Trap)?;
                 let replacement = rt.elab().m.checked_kernel_replacement(n).map_err(|e| lean_rt::interp::Trap(format!("{e:?}")))?;
                 if let Some(c) = replacement {
                     return Ok(Some(c.map_or_else(|| Obj::scalar(0), |c| some_obj(encode_constant_info(&mut rt.host, &c)))));
@@ -6998,7 +6998,7 @@ fn kernel_query<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::Lo
         if let Some(result) = query_projection(&mut rt.elab().m, &mut terms, op) {
             return Ok(result);
         }
-        if !rt.elab().pending_proof_names.is_empty() { let _ = rt.elab().drain_pending_proofs_barrier(); }
+        rt.elab().drain_pending_proofs_barrier().map_err(Trap)?;
         Ok(rt.elab().m.kernel_query(&terms, op).map_err(KernelRefusal::Engine))
     });
     rt.elab().m.set_lctx(saved);
@@ -7048,7 +7048,7 @@ fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean:
                 _ => {}
             }
         }
-        if !rt.elab().pending_proof_names.is_empty() { let _ = rt.elab().drain_pending_proofs_barrier(); }
+        rt.elab().drain_pending_proofs_barrier().map_err(Trap)?;
         Ok(rt.elab().m.check_with_kernel(e).map_err(KernelRefusal::Engine))
     });
     rt.elab().m.set_lctx(saved);
@@ -10114,7 +10114,7 @@ fn axioms_of<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut AxiomCtx<'_>, c: Name) -> R<(
     }
     ctx.in_progress.insert(c);
     if rt.elab().pending_proof_names.contains(&c) {
-        let _ = rt.elab().drain_pending_proofs_barrier();
+        rt.elab().drain_pending_proofs_barrier().map_err(Trap)?;
     }
     let (axiom, roots, ctors) = {
         let m = &rt.elab().m;
@@ -13637,7 +13637,7 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
             if !async_check {
                 // An asynchronous predecessor owns its refusal and its recovery.
                 // Keep it out of the synchronous candidate's atomic check.
-                let _ = elab.drain_pending_proofs_barrier();
+                elab.drain_pending_proofs_barrier().map_err(crate::meta::Ex::error)?;
                 elab.m.submit_pending_kernel_declarations()?;
                 let batch = decls.iter().map(|(c, _)| c).collect::<Vec<_>>();
                 if let Err(e) = elab.m.check_declaration_batch(&batch, mutual, &limits) {
