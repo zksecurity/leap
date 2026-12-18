@@ -126,7 +126,7 @@ impl ProofPool {
             .stack_size(crate::stack::STACK_BYTES)
             .spawn(move || {
                 lean_rt::obj::return_cells_to(returns);
-                let (mut elab, _lifetime) = match bootstrap() {
+                let (mut elab, lifetime) = match bootstrap() {
                     Ok(started) => started,
                     Err(error) => {
                         // Drop outstanding senders so a caller waiting for the first
@@ -171,9 +171,16 @@ impl ProofPool {
                     elab.reset();
                     crate::elab::lean_meta::trim_worker_caches(&mut elab);
                 }
-                super::lean_meta::with_proof_runtime(&mut elab, |rt| {
+                let observed = super::lean_meta::with_proof_runtime(&mut elab, |rt| {
                     rt.io.take_observed().map(|o| (o, rt.file_name_observed()))
-                }).flatten().ok_or_else(|| "missing proof runtime observations".to_string())
+                }).flatten().ok_or_else(|| "missing proof runtime observations".to_string());
+                // Once the worker exits, no thread can reclaim its chunks.
+                // Release the local roots before the last free-list sweep.
+                drop(cursor);
+                drop(elab);
+                drop(lifetime);
+                lean_rt::obj::reclaim_unused_small_objects_now();
+                observed
             })
             .map_err(|e| format!("spawning proof pool worker: {e}"))?;
         self.threads.push(handle);

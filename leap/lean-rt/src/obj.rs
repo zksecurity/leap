@@ -3632,6 +3632,30 @@ mod tests {
     }
 
     #[test]
+    fn returning_cells_can_race_with_owner_reuse_and_sweeps() {
+        std::thread::spawn(|| {
+            let (send, receive) = std::sync::mpsc::sync_channel::<Vec<PublishedObj>>(2);
+            let returns = cell_returns();
+            let worker = std::thread::spawn(move || {
+                return_cells_to(returns);
+                for batch in receive { drop(batch); }
+            });
+            for turn in 0..128 {
+                let objects = (0..512).map(|i| {
+                    let x = Obj::ctor(0, [Obj::scalar(i)], (i % 6) * 8);
+                    PublishedObj::pure(x).unwrap()
+                }).collect();
+                send.send(objects).unwrap();
+                if turn % 4 == 0 { with_free(release_empty_chunks); }
+            }
+            drop(send);
+            worker.join().unwrap();
+            with_free(release_empty_chunks);
+            assert_eq!(small_object_reserved(), 0);
+        }).join().unwrap();
+    }
+
+    #[test]
     fn empty_chunks_release_without_moving_live_objects_or_leaving_free_list_links() {
         for chunk_size in [1 << 12, CHUNK] {
             let mut f = Free { chunk_size, ..Free::new() };
