@@ -1378,12 +1378,12 @@ pub struct Env {
     last_walk: Option<Walk>,
     /// Every constant of a name that modules outside each other's import closures both define (Lean allows that),
     /// in the order they were added; the index has the one the current module sees.
-    repeated: rustc_hash::FxHashMap<Name, Vec<u32>>,
+    repeated: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<u32>>>,
     /// Local installations kept by the kernel but absent from the declaring module's elaboration environment.
-    kernel_only: rustc_hash::FxHashSet<usize>,
+    kernel_only: crate::shared::Shared<rustc_hash::FxHashSet<usize>>,
     /// Local installations of asynchronous theorems whose signature was committed and whose `commitConst` was never
     /// reached: the elaborator has their signature, Lean's `find?` its fallback constant, the kernel nothing.
-    commit_abandoned: rustc_hash::FxHashSet<usize>,
+    commit_abandoned: crate::shared::Shared<rustc_hash::FxHashSet<usize>>,
 }
 
 impl Env {
@@ -1425,7 +1425,7 @@ impl Env {
         Env { imported: Arc::default(), consts: consts.into_iter().collect(), mapped: Vec::new(), index, index_base,
             wf: Default::default(), structural: Default::default(), wf_lazy: Default::default(),
             structural_lazy: Default::default(), lane_decoded: None, lane_memos: None, lane_wf: None, lane_structural: None, lane_thm_values: None,
-            revisions: MapVec::default(), revision: 0, last_walk: None, repeated,
+            revisions: MapVec::default(), revision: 0, last_walk: None, repeated: repeated.into(),
             kernel_only: Default::default(), commit_abandoned: Default::default() }
     }
 
@@ -1637,10 +1637,10 @@ impl Env {
     }
     /// The constants of name `n` that `keep` keeps stay the ones the name has besides the indexed one (`repeated`).
     pub fn unlist(&mut self, n: Name, keep: impl Fn(usize) -> bool) {
-        if let Some(is) = self.repeated.get_mut(&n) {
-            is.retain(|&i| keep(i as usize));
-            if is.len() < 2 { self.repeated.remove(&n); }
-        }
+        if !self.is_repeated(n) { return; }
+        let is = self.repeated.get_mut(&n).expect("repeated name");
+        is.retain(|&i| keep(i as usize));
+        if is.len() < 2 { self.repeated.remove(&n); }
     }
     /// Make the `i`-th constant the one of its name.
     pub fn point(&mut self, i: usize) {
@@ -2621,7 +2621,7 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
         mapped, index, index_base: Arc::new(IndexBase::File(index_file)), wf: read_wf(dir).expect("wf.bin").into(),
         structural: read_structural(dir).expect("structural.bin").into(), wf_lazy,
         structural_lazy, lane_decoded: None, lane_memos: None, lane_wf: None, lane_structural: None, lane_thm_values: None, revisions: MapVec::default(),
-        revision: 0, last_walk: None, repeated, kernel_only: Default::default(), commit_abandoned: Default::default() };
+        revision: 0, last_walk: None, repeated: repeated.into(), kernel_only: Default::default(), commit_abandoned: Default::default() };
     (Store { names, lv, ex, pool: MapPool::default(), fvar_alias: Default::default(), aliased_roots: Default::default(), fvar_alias_ver: 0, aliased_root_events: Vec::new() }, env, stamp)
 }
 
@@ -3128,9 +3128,9 @@ pub(crate) struct ProofEnvBase {
     structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, StructuralEqnInfo>>,
     wf_lazy: crate::shared::Shared<rustc_hash::FxHashMap<Name, LazyWf>>,
     structural_lazy: crate::shared::Shared<rustc_hash::FxHashMap<Name, LazyStructural>>,
-    repeated: Arc<rustc_hash::FxHashMap<Name, Vec<u32>>>,
-    kernel_only: Arc<rustc_hash::FxHashSet<usize>>,
-    commit_abandoned: Arc<rustc_hash::FxHashSet<usize>>,
+    repeated: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<u32>>>,
+    kernel_only: crate::shared::Shared<rustc_hash::FxHashSet<usize>>,
+    commit_abandoned: crate::shared::Shared<rustc_hash::FxHashSet<usize>>,
 }
 
 impl Env {
@@ -3151,9 +3151,9 @@ impl Env {
             structural: self.structural.clone(),
             wf_lazy: self.wf_lazy.clone(),
             structural_lazy: self.structural_lazy.clone(),
-            repeated: Arc::new(self.repeated.clone()),
-            kernel_only: Arc::new(self.kernel_only.clone()),
-            commit_abandoned: Arc::new(self.commit_abandoned.clone()),
+            repeated: self.repeated.clone(),
+            kernel_only: self.kernel_only.clone(),
+            commit_abandoned: self.commit_abandoned.clone(),
         }
     }
 }
@@ -3187,9 +3187,9 @@ impl ProofEnvBase {
             revisions: MapVec::default(),
             revision: 0,
             last_walk: None,
-            repeated: (*self.repeated).clone(),
-            kernel_only: (*self.kernel_only).clone(),
-            commit_abandoned: (*self.commit_abandoned).clone(),
+            repeated: self.repeated.clone(),
+            kernel_only: self.kernel_only.clone(),
+            commit_abandoned: self.commit_abandoned.clone(),
         };
         env.layer_for_lane();
         env
@@ -3221,6 +3221,36 @@ mod proof_env_base_tests {
         one.forget(name);
         assert_eq!(two.index_of(name), Some(selected));
         assert_eq!(env.index_of(name), Some(0));
+    }
+
+    #[test]
+    fn workers_share_installation_tables_until_their_own_branch_changes() {
+        use crate::shared::Shared;
+        let mut st = Store::empty();
+        let name = st.names.of("duplicate");
+        let other = st.names.of("ordinary");
+        let ty = st.prop();
+        let decl = |name| Const { name, lparams: Vec::new(), ty, kind: Kind::Axiom, unsafe_: false };
+        let mut env = Env::new(vec![decl(name), decl(name), decl(other)]);
+        env.mark_kernel_only(0);
+        let base = env.snapshot_for_proof_worker();
+        let mut one = base.install();
+        let two = base.install();
+        one.unlist(other, |_| false);
+        assert!(Shared::ptr_eq(&env.repeated, &one.repeated));
+        assert!(Shared::ptr_eq(&two.repeated, &one.repeated));
+        assert!(Shared::ptr_eq(&env.kernel_only, &one.kernel_only));
+        assert!(Shared::ptr_eq(&env.commit_abandoned, &one.commit_abandoned));
+        one.unlist(name, |i| i != 0);
+        one.mark_kernel_only(1);
+        one.mark_commit_abandoned(2);
+        env.push_repeated(decl(name));
+        assert_eq!(one.copies(name), None);
+        assert_eq!(two.copies(name), Some(&[0, 1][..]));
+        assert_eq!(env.copies(name), Some(&[0, 1, 3][..]));
+        assert!(two.is_kernel_only(0));
+        assert!(!two.is_kernel_only(1));
+        assert!(!two.is_commit_abandoned(2));
     }
 
     #[test]
