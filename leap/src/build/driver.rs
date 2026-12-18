@@ -2758,6 +2758,15 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: None, line: None, kind: None, reason: message(e, x) });
     }
     if let Some(failed) = first_error {
+        // Lean's frontend reports the kernel checks still running when the file ends, a failed file's too.
+        if let Some(kernel) = &mut e.m.kernel
+            && let Err(reason) = kernel.finish()
+        {
+            return Status::Failed { stage: "check", command: None, line: None, kind: None, reason };
+        }
+        if let Err(reason) = kernel_refusals(e, &mut consts) {
+            return Status::Failed { stage: "check", command: None, line: None, kind: None, reason };
+        }
         return failed;
     }
     let imports = fe.imports.clone();

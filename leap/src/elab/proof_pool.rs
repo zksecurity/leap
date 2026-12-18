@@ -387,6 +387,7 @@ pub(super) fn try_dispatch_eligible_body(
     e: &mut Elab<NativeMeta>,
     inputs: &DeclBodyInputs,
     commit: &AsyncProofCommit,
+    exported: Exported,
 ) -> R<Option<Elaborated>> {
     // A Lean caller can inspect its nested command's snapshot tasks and info
     // trees immediately on return, before the frontend commits this command.
@@ -485,14 +486,7 @@ pub(super) fn try_dispatch_eligible_body(
         return Ok(None);
     }
 
-    let exported = e.aux_export(decl_name, super::decl::AuxKind::Thm);
-    let effective_export = match e.private_decl_export(decl_name) {
-        Some(Exported::AsIs) => Exported::Axiom,
-        Some(exp) => exp,
-        None => exported,
-    };
-    let private_proof = effective_export == Exported::Absent;
-
+    let private_proof = exported == Exported::Absent;
     let mut group = PreDefGroup {
         members: vec![(decl_name, Vec::new())],
         docs: inputs.modifiers.doc.clone().map(|d| vec![(decl_name, d, Syntax::missing())]).unwrap_or_default(),
@@ -1518,6 +1512,7 @@ fn commit_one_proof(
             // The signature remains visible. Lean's checkedEnvPromise
             // defaults to the environment before this declaration.
             e.m.kernel_omit(decl_name);
+            e.m.abandon_commit(decl_name);
         }
     }
     Ok(())

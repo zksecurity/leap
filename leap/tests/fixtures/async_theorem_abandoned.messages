@@ -1,0 +1,9 @@
+13:0-13:37: error: type of theorem `asyncAbandonedType` is not a proposition
+  Nat
+15:0-15:6: info: asyncAbandonedType : Nat
+17:0-17:8: info: signature [] Nat
+17:0-17:8: info: theorem [] sorry sorry
+17:0-17:8: info: axioms []
+27:0-27:88: error: AddConstAsyncResult.commitConst: constant has level params [u] but expected []
+29:0-29:6: info: asyncAbandonedLevels : True
+31:8-31:25: error: (kernel) unknown constant 'asyncAbandonedType'

@@ -139,6 +139,15 @@ impl Meta {
 
     /// The declaring module adds only `Declaration.getNames` to its elaboration environment. After import, its
     /// private module data brings the other kernel constants into the elaboration environment as well.
+    /// Mark the installation of the asynchronous theorem `n` as one whose `commitConst` was never reached.
+    pub(crate) fn abandon_commit(&mut self, n: crate::name::Name) {
+        let i = self.env.index_of(n).expect("the abandoned theorem's installation");
+        self.env.mark_commit_abandoned(i);
+    }
+    /// Whether installation `i` is an asynchronous theorem whose `commitConst` was never reached.
+    pub(crate) fn is_commit_abandoned(&self, i: usize) -> bool {
+        self.env.is_commit_abandoned(i)
+    }
     pub(crate) fn is_kernel_only(&self, i: usize) -> bool {
         self.env.is_kernel_only(i)
             && self.modules.as_ref().is_none_or(|modules| modules.current == Some(modules.of_const(i)))
