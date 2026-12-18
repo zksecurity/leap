@@ -1478,6 +1478,11 @@ theorem later : True := by
 #check earlier
 theorem usesEarlier : True := earlier
 #check usesEarlier
+set_option Elab.async false
+theorem inlineDecl : True := by
+  run_tac logInfo "inline"
+  exact earlier
+#check inlineDecl
 "#);
     let project = fixture(&[("CompPoly", &source)]);
     let failing = source.replace("earlier : True := by trivial",
@@ -1500,5 +1505,8 @@ theorem usesEarlier : True := earlier
         "info: earlier : True",
         "error: (kernel) unknown constant 'earlier'",
         "info: usesEarlier : True",
+        "info: inline",
+        "error: (kernel) unknown constant 'earlier'",
+        "info: inlineDecl : True",
     ], "{log}");
 }
