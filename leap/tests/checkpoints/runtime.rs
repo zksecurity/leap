@@ -1514,6 +1514,47 @@ theorem inlineDecl : True := by
     ], "{log}");
 }
 
+/// Instance keys depend on the signature even when full information is
+/// unavailable. The exported axiom also keeps its type for attribute checks.
+#[test]
+fn proof_pool_preserves_the_two_instance_views_after_commit_failure() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"open Lean
+universe u
+
+class PoolClass : Prop where done : True
+
+@[instance] private theorem inst : PoolClass :=
+  (fun (_ : Type u) => PoolClass.mk True.intro) (ULift.{u} Unit)
+#synth PoolClass
+
+@[default_instance] private theorem privateDefault : PoolClass :=
+  (fun (_ : Type u) => PoolClass.mk True.intro) (ULift.{u} Unit)
+@[default_instance] theorem publicDefault : PoolClass :=
+  (fun (_ : Type u) => PoolClass.mk True.intro) (ULift.{u} Unit)
+#check privateDefault
+#check publicDefault
+"#);
+    let project = fixture_on_stock(&[("CompPoly", &source)], &["CompPoly"]);
+    let out = project.0.join("out");
+    let result = build(&project, &out, "CompPoly", &[]);
+    let row = rows(&out).pop().unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&result.stderr)));
+    assert_eq!(row["status"], "failed", "{row}");
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 63, "{row}");
+    let log = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let commit = "error: AddConstAsyncResult.commitConst: constant has level params [u] but expected []";
+    let lines: Vec<_> = log.lines().filter_map(|line| line.split_once(": ").map(|(_, text)| text)).collect();
+    assert_eq!(lines, [
+        commit,
+        "info: inst",
+        "error: invalid default instance `privateDefault`, it has type `(sorryAx ...)`, but `sorryAx` is not a type class",
+        commit,
+        commit,
+        "info: privateDefault : PoolClass",
+        "info: publicDefault : PoolClass",
+    ], "{log}");
+}
+
 /// Generated evaluation code and named meta declarations share the declaration's realization memo.
 #[test]
 fn scoped_evaluations_preserve_specialized_realizations() {

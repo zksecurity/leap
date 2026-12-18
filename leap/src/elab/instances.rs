@@ -554,18 +554,23 @@ impl<C: Core> Elab<C> {
         let attr = inst.arg(1);
         let prio = if attr.arg(1).nargs() > 0 { self.priority(&attr.arg(1).arg(0))? } else { 1000 };
         AttrKind::of(&inst.arg(0)).require_global("default_instance")?;
-        let name = self.m.st_ref().names.display(decl);
-        let Some(ty) = self.m.find(decl).map(|c| c.ty) else { return Err(crate::meta::Ex::error(self.unknown_constant(decl))); };
+        use crate::meta::msg_data::MsgData;
+        let (_, ty) = self.attribute_types(decl)?;
         let saved = self.m.lctx();
         let (_, target) = self.m.forall_telescope_reducing(ty)?;
         let class = self.m.st_ref().head_const(target);
         self.m.set_lctx(saved);
         let Some(class) = class else {
-            return err(format!("invalid default instance `{name}`, type must be of the form `(C ...)` where `C` is a type class"));
+            return self.throw_msg(crate::md![
+                "invalid default instance `", MsgData::ConstName(decl), "`, type must be of the form `(C ...)` where `C` is a type class",
+            ]);
         };
         if !self.m.info().classes.contains_key(&class) {
-            let class = self.m.st_ref().names.display(class);
-            return err(format!("invalid default instance `{name}`, it has type `({class} ...)`, but `{class}` is not a type class"));
+            let class_name = self.m.st_ref().names.display(class);
+            return self.throw_msg(crate::md![
+                "invalid default instance `", MsgData::ConstName(decl), "`, it has type `(", class_name,
+                " ...)`, but `", MsgData::ConstName(class), "` is not a type class",
+            ]);
         }
         self.pend_entry(crate::record::Record::DefaultInstance { name: decl, class, priority: prio });
         self.publish_pending_entries();
@@ -590,11 +595,13 @@ impl<C: Core> Elab<C> {
 
     /// The record of `decl` as a global instance of priority `prio`.
     pub(super) fn instance_record(&mut self, decl: Name, prio: u32) -> R<crate::record::Record> {
-        let Some(ty) = self.m.find(decl).map(|c| c.ty) else { return Err(crate::meta::Ex::error(self.unknown_constant(decl))); };
-        if !self.has_sorry(ty) {
-            self.check_instance_type(decl, ty)?;
+        // `addInstance` validates the full info but `mkInstanceKey` infers
+        // the type of the constant, which uses its committed signature.
+        let (signature, info) = self.attribute_types(decl)?;
+        if !self.has_sorry(info) {
+            self.check_instance_type(decl, info)?;
         }
-        let (keys, class) = self.instance_keys(ty)?;
+        let (keys, class) = self.instance_keys(signature)?;
         self.check_instance_reducibility(decl)?;
         let synth_order = self.synth_order(decl)?;
         Ok(crate::record::Record::Instance { name: decl, class, priority: prio, synth_order, scope: None, keys })

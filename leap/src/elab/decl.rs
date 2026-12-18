@@ -2132,6 +2132,22 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// The types seen by `getConstVal` and `getConstInfo`, respectively. A
+    /// private theorem can keep its signature even when its proof task
+    /// dropped the constant promise. An exported axiom has only a signature.
+    pub(super) fn attribute_types(&mut self, n: Name) -> R<(Expr, Expr)> {
+        let Some(resolved) = self.m.resolve(n) else {
+            return Err(Ex::error(self.unknown_constant(n)));
+        };
+        let ty = self.m.materialize(resolved).ty;
+        if let crate::meta::Resolved::Indexed { i, axiom: false } = resolved
+            && self.m.is_commit_abandoned(i)
+        {
+            return Ok((ty, self.fallback_theorem_type()));
+        }
+        Ok((ty, ty))
+    }
+
     /// `mkFallbackConstInfo`'s type: `sorryAx Prop true`.
     fn fallback_theorem_type(&mut self) -> Expr {
         let st = self.m.st();

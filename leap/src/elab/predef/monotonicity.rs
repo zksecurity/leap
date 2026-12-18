@@ -5,7 +5,7 @@ use super::super::Elab;
 use super::super::instances::AttrKind;
 use crate::core::Core;
 use crate::expr::{BI, E, Expr};
-use crate::meta::{Ex, MKind, R, Transparency, err};
+use crate::meta::{MKind, R, Transparency, err};
 use crate::meta::msg_data::MsgData;
 use crate::name::Name;
 use crate::syntax::Syntax;
@@ -15,10 +15,7 @@ impl<C: Core> Elab<C> {
     /// function its conclusion `monotone f` is about, as the elaboration-data record stock writes.
     pub(in crate::elab) fn monotone_attr(&mut self, decl: Name, inst: &Syntax) -> R<()> {
         let kind = AttrKind::of(&inst.arg(0));
-        if kind == AttrKind::Local {
-            return err("local partial_fixpoint_monotone attribute not supported yet");
-        }
-        let ty = self.m.find(decl).map(|c| c.ty).ok_or_else(|| Ex::error("unknown constant"))?;
+        let (_, ty) = self.attribute_types(decl)?;
         let s = self.m.save();
         let lctx = self.m.lctx();
         let saved_level_depth = self.m.enter_depth();
@@ -30,7 +27,10 @@ impl<C: Core> Elab<C> {
             self.m.set_transparency(old);
             let (_, _, t) = t?;
             let Some([_, _, _, _, f]) = self.monotone_args(t) else {
-                return err("`[partial_fixpoint_monotone]` attribute only applies to lemmas proving `Lean.Order.monotone`");
+                let mono = self.m.n("Lean.Order.monotone");
+                return self.throw_msg(crate::md![
+                    "`[partial_fixpoint_monotone]` attribute only applies to lemmas proving ", MsgData::ConstName(mono),
+                ]);
             };
             let f = self.mono_fun(f)?;
             let (_, e) = self.lambda_bounded(f, 1);
@@ -41,6 +41,9 @@ impl<C: Core> Elab<C> {
         self.m.set_lctx(lctx);
         self.m.restore(s);
         let keys = r?;
+        if kind == AttrKind::Local {
+            return err("local partial_fixpoint_monotone attribute not supported yet");
+        }
         let scope = (kind == AttrKind::Scoped).then_some(self.scope.ns);
         let rec = crate::record::Record::PartialFixpointMonotone { name: decl, keys, scope };
         self.pend_entry(rec);

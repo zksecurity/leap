@@ -2656,8 +2656,7 @@ impl<C: Core> Elab<C> {
         }))
     }
 
-    /// Handlers that apply to a theorem from its signature and produce
-    /// native records. A user handler can put runtime-local objects into
+    /// Handlers that produce native records. A user handler can put runtime-local objects into
     /// the command's diagnostics after its proof has already started.
     fn theorem_attr_handler(name: &str) -> Option<fn(&mut Self, Name, &Syntax) -> R<()>> {
         Some(match name {

@@ -26,7 +26,7 @@ impl<C: Core> Elab<C> {
         } else {
             decl
         };
-        let ty = self.m.find(decl).map(|c| c.ty).ok_or_else(|| Ex::error("unknown constant"))?;
+        let (_, ty) = self.attribute_types(decl)?;
         // Validate it and take the keys of the equation's type (at default transparency, as Lean's `withDefault`).
         let s = self.m.save();
         let saved_level_depth = self.m.enter_depth();
@@ -44,7 +44,10 @@ impl<C: Core> Elab<C> {
             let (f, args) = self.m.st_ref().app_args(t);
             let is_mvar = |m: &Self, e: Expr| matches!(m.m.st_ref().get(e), E::MVar(_));
             if self.m.st_ref().const_name(f) != Some(eq) || args.len() != 3 || !is_mvar(self, args[1]) || !is_mvar(self, args[2]) {
-                return err("`[ext]` attribute only applies to structures and to theorems proving `x = y` where `x` and `y` are variables");
+                return self.throw_msg(crate::md![
+                    "`[ext]` attribute only applies to structures and to theorems proving `x = y` where `x` and `y` are variables, but this theorem proves",
+                    crate::meta::msg_data::MsgData::indent_d(t),
+                ]);
             }
             self.m.with_transparency(Transparency::Reducible, |m| m.dt_path(args[0]))
         })();
