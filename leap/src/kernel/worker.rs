@@ -971,17 +971,26 @@ impl BuildKernel {
         }
     }
 
-    /// Queue a permanent declaration by installation. A proof can first
-    /// ask for its kernel from a saved realization environment where a
-    /// later declaration is absent, or its name has another meaning.
-    /// The branch selection in `with_parked` picks the installations to send.
-    pub(crate) fn park_proof_header(&mut self, st: &Store, env: &mut Env, index: usize, limit: CheckLimit) -> Result<(), String> {
+    /// The checked environment of preceding commands is a layer of its own.
+    /// A failed synchronous addDecl (or a restored tactic state) must not
+    /// take that prefix back with the candidate. A realization can first
+    /// ask for it in a branch that hides some of the installations.
+    pub(crate) fn check_proof_prefix(
+        &mut self, st: &Store, env: &mut Env, branch: Option<&crate::meta::BranchView>, headers: &[(usize, CheckLimit)],
+    ) -> Result<(), String> {
         if let Self::Background(w) = self {
-            env.prepare_checked_children(st, index, |name, limit| {
-                w.kept.child_limits.entry(name).or_insert(limit);
-            })?;
-            w.limits.insert(index, limit);
-            w.kept.parked.insert(Installation { name: env.name_at(index), index });
+            w.select_branch(st, env, branch);
+            for &(index, limit) in headers {
+                env.prepare_checked_children(st, index, |name, limit| {
+                    w.kept.child_limits.entry(name).or_insert(limit);
+                })?;
+                w.limits.insert(index, limit);
+                w.kept.parked.insert(Installation { name: env.name_at(index), index });
+            }
+            // Only replay visible parked installations. The current proof's
+            // pending and staged declarations still belong to its own branch.
+            w.submit(st, env, &[])?;
+            w.finish()?;
         }
         Ok(())
     }
@@ -6265,29 +6274,56 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn kernel_pair() -> (BuildKernel, std::thread::JoinHandle<()>) {
+        use std::os::fd::AsRawFd;
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let client_rw = client.try_clone().unwrap();
+        let client_r = client;
+        let client_fd = client_r.as_raw_fd();
+        let server_rw = server.try_clone().unwrap();
+        let server_r = server;
+        let server_thread = std::thread::spawn(move || {
+            let mut ep = Endpoint::local();
+            let mut out = BufWriter::new(server_rw);
+            let mut inp = BufReader::new(server_r);
+            send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+            let trust = std::sync::Mutex::new(TrustState::new());
+            let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust);
+        });
+        let bk = Worker::ready(None, Box::new(client_rw), Box::new(client_r), client_fd).unwrap();
+        (bk, server_thread)
+    }
+
+    #[test]
+    fn proof_prefix_survives_failed_and_retracted_synchronous_checks() {
+        let (mut kernel, thread) = kernel_pair();
+        kernel.register_module(0, &native(0).name).unwrap();
+        kernel.begin_module(native(0)).unwrap();
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let p = Const { name: st.names.of("P"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let ty = st.cnst(p.name, &[]);
+        let mut env = Env::new(Vec::new());
+        let index = env.push(p);
+        kernel.check_proof_prefix(&st, &mut env, None, &[(index, CheckLimit::default())]).unwrap();
+        let name = st.names.of("candidate");
+        let mut candidate = Const { name, lparams: vec![], ty, kind: Kind::Thm { value: prop.into(), all: Block::Alone }, unsafe_: false };
+        kernel.check_tentative(&st, &env, &[], &[&candidate], false, &Limits::NONE).unwrap_err();
+        assert_eq!(kernel.tentative_depth(), 1);
+        assert!(!kernel.has_parked());
+        candidate.kind = Kind::Axiom;
+        kernel.check_tentative(&st, &env, &[], &[&candidate], false, &Limits::NONE).unwrap();
+        assert_eq!(kernel.tentative_depth(), 2);
+        assert!(kernel.retract(&env, &[name]).is_empty());
+        assert_eq!(kernel.tentative_depth(), 1);
+        kernel.commit_module(Provenance::Source).unwrap();
+        drop(kernel);
+        thread.join().unwrap();
+    }
+
     #[test]
     fn stand_in_fresh_scope_rejects_stale_unresolved_and_preliminary_state() {
-        use std::os::fd::AsRawFd;
-        let start_pair = || {
-            let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
-            let client_rw = client.try_clone().unwrap();
-            let client_r = client;
-            let client_fd = client_r.as_raw_fd();
-            let server_rw = server.try_clone().unwrap();
-            let server_r = server;
-            let server_thread = std::thread::spawn(move || {
-                let mut ep = Endpoint::local();
-                let mut out = BufWriter::new(server_rw);
-                let mut inp = BufReader::new(server_r);
-                send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
-                let trust = std::sync::Mutex::new(TrustState::new());
-                let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust);
-            });
-            let bk = Worker::ready(None, Box::new(client_rw), Box::new(client_r), client_fd).unwrap();
-            (bk, server_thread)
-        };
-
-        let (mut bk, server_thread) = start_pair();
+        let (mut bk, server_thread) = kernel_pair();
         let mut st = Store::empty();
         let one = st.lv.succ(crate::level::LevelStore::ZERO);
         let type0 = st.sort(one);
@@ -6391,7 +6427,7 @@ mod tests {
 
         // 5. Non-module client control (`EnterRoot` / `RootKernels`): `published` outside a module
         // MUST continue resolving `unresolved` entries into `Confirmed::At`.
-        let (mut bk_root, root_thread) = start_pair();
+        let (mut bk_root, root_thread) = kernel_pair();
         if let BuildKernel::Background(w) = &mut bk_root {
             w.request(&Request::NewRoot);
             w.done().unwrap();

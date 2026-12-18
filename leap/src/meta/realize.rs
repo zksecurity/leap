@@ -206,9 +206,8 @@ impl Meta {
         }
         if !proof.pending.is_empty() {
             let kernel = self.kernel.as_mut().expect("proof query session");
-            for (index, limit) in &proof.pending {
-                kernel.park_proof_header(&self.st, &mut self.env, *index, *limit).map_err(super::Ex::error)?;
-            }
+            let branch = self.branch_viewing.then_some(&self.branch_view);
+            kernel.check_proof_prefix(&self.st, &mut self.env, branch, &proof.pending).map_err(super::Ex::error)?;
             proof.pending.clear();
         }
         Ok(())
