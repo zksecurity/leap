@@ -1435,3 +1435,48 @@ theorem withAttribute (n : Nat) : n = n := by
         "info: inherited: proof target n = n",
     ], "{log}");
 }
+
+/// A theorem's signature is committed before the body is elaborated. When
+/// commitConst fails, Lean keeps that signature, supplies fallback info
+/// for the full declaration, and leaves the checked environment alone.
+#[test]
+fn proof_pool_abandoned_theorem_has_only_a_signature() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Util.CollectAxioms");
+    source.push_str(r#"
+open Lean
+universe u
+theorem earlier : True := by trivial
+theorem later : True := by
+  run_tac do
+    let e ← getEnv
+    let some sig := e.findConstVal? ``earlier | throwError "no signature"
+    logInfo m!"sig {sig.levelParams} {sig.type}"
+    let some (.thmInfo t) := e.find? ``earlier | throwError "no theorem"
+    logInfo m!"info {t.levelParams} {t.type} {t.value}"
+    let some a := e.findAsync? ``earlier | throwError "no async theorem"
+    logInfo m!"async {a.sig.get.type} {a.constInfo.get.type}"
+    logInfo m!"axioms {← collectAxioms ``earlier}"
+  trivial
+#check earlier
+"#);
+    let project = fixture(&[("CompPoly", &source)]);
+    let failing = source.replace("earlier : True := by trivial",
+        "earlier : True := (fun (_ : Type u) => True.intro) (ULift.{u} Unit)");
+    std::fs::write(project.0.join("CompPoly.lean"), failing).unwrap();
+    let out = project.0.join("out");
+    let result = build(&project, &out, "CompPoly", &[]);
+    let row = rows(&out).pop().unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&result.stderr)));
+    assert_eq!(row["status"], "failed", "{row}");
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 62, "{row}");
+    assert_eq!(row["runtimeSwallowed"], 0, "{row}");
+    let log = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let lines: Vec<_> = log.lines().filter_map(|line| line.split_once(": ").map(|(_, text)| text)).collect();
+    assert_eq!(lines, [
+        "error: AddConstAsyncResult.commitConst: constant has level params [u] but expected []",
+        "info: sig [] True",
+        "info: info [] sorry sorry",
+        "info: async True sorry",
+        "info: axioms []",
+        "info: earlier : True",
+    ], "{log}");
+}

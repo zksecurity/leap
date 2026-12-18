@@ -1587,7 +1587,9 @@ impl Env {
     }
 
     pub(crate) fn is_commit_abandoned(&self, i: usize) -> bool {
-        !self.commit_abandoned.is_empty() && self.commit_abandoned.contains(&i)
+        // A worker can hold this signature before the command thread
+        // records its outcome. Only full and checked lookups consult it.
+        self.commit_abandoned.contains(&i) || self.proof_at(i).is_some_and(proof::ProofValue::abandoned)
     }
 
     #[inline(always)]

@@ -69,7 +69,11 @@ impl ProofArchive {
                     None => {
                         // An inline proof can precede pool activation.
                         let (writer, value) = self.reserve()?;
-                        writer.publish(st, env, c)?;
+                        if env.index_of(c.name).is_some_and(|i| env.is_commit_abandoned(i)) {
+                            writer.abandon(st, env, c)?;
+                        } else {
+                            writer.publish(st, env, c)?;
+                        }
                         value
                     }
                 }),
@@ -245,6 +249,10 @@ impl ProofValue {
         self.0.result.wait().as_ref().map_err(Clone::clone)
     }
 
+    pub(super) fn abandoned(&self) -> bool {
+        matches!(self.0.result.wait(), Ok(Publication::Abandoned { .. }))
+    }
+
     pub(super) fn checked(&self, st: &Store, mut record: impl FnMut(Name, CheckLimit))
         -> Result<CheckedProof, String>
     {
@@ -334,6 +342,7 @@ mod tests {
             kind: Kind::Thm { value: main.st.prop().into(), all: Block::Alone },
         };
         writer.abandon(&main.st, &main.env, &fallback).unwrap();
+        assert!(reader.env.is_commit_abandoned(i));
         assert!(!reader.env.prepare_proof_header(&reader.st, i, |_, _| unreachable!()).unwrap());
         assert!(reader.env.checked_children(i).is_none());
         assert!(reader.env.consts.get_if_decoded(i - reader.env.imported_len()).is_none());
