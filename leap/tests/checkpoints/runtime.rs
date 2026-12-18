@@ -1075,7 +1075,7 @@ fn proof_pool_reserves_linter_names_on_the_command_thread() {
 run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
 set_option Elab.async false
 set_option Elab.async true in
-theorem innerAsync (n : Nat) (h : n < 1) : n = 0 := by omega
+theorem innerAsync : 0 < 1 := by omega
 run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
 set_option Elab.async true
 run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
@@ -1423,8 +1423,10 @@ theorem withAttribute (n : Nat) : n = n := by
   rfl
 "#);
     let project = check_project(&[("CompPoly.Bivariate.Bytes", attributes), ("CompPoly", &source)]);
-    check_pool_output(&project, "CompPoly");
-    let log = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    let output = project.0.join("out");
+    let row = rows(&output).into_iter().find(|row| row["module"] == "CompPoly").unwrap();
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 60, "{row}");
+    let log = std::fs::read_to_string(output.join("CompPoly.messages")).unwrap();
     let lines: Vec<_> = log.lines().filter_map(|line| line.split_once(": ").map(|(_, text)| text)).collect();
     assert_eq!(lines, [
         "warning: attribute cell 41",
