@@ -1182,7 +1182,10 @@ impl Core for Meta {
         // without a kernel base. Both can elaborate commands that publish declarations.
         self.prepare_proof_query()?;
         self.select_kernel_branch();
-        let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
+        let Some(kernel) = self.kernel.as_mut() else {
+            self.kernel_missed = true;
+            return Ok(());
+        };
         let pending = self.kernel_pending.iter().map(|&n| {
             self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
         }).collect::<R<Vec<_>>>()?;
@@ -1200,7 +1203,10 @@ impl Core for Meta {
     fn check_staged_declaration_batch(&mut self, prefix: &[(Const, crate::kernel::worker::CheckLimit)], cs: &[&Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()> {
         self.prepare_proof_query()?;
         self.select_kernel_branch();
-        let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
+        let Some(kernel) = self.kernel.as_mut() else {
+            self.kernel_missed = true;
+            return Ok(());
+        };
         let pending = self.kernel_pending.iter().map(|&n| {
             self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
         }).collect::<R<Vec<_>>>()?;

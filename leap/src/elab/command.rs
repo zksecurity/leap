@@ -884,6 +884,7 @@ impl<C: Core> Elab<C> {
     /// scopes open, no options set, and none of the module's matchers or auxiliary lemmas made yet.
     pub fn new_file(&mut self, module: Name, module_file: bool) {
         self.in_file = true;
+        self.top_level_commands = 0;
         self.declaration_options.clear();
         self.proof_docs.clear();
         self.module = module;

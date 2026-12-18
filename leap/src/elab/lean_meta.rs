@@ -165,11 +165,14 @@ pub struct MetaHost<C: Core> {
     source_text: Option<(std::sync::Arc<str>, Obj<lean_rt::view::Str>)>,
     /// Extra reference keeping the current module's `fileName` string object alive and unshared while tracked.
     file_name_obj: Option<Obj<lean_rt::view::Str>>,
-    /// Cached canonical package root and synthetic perturbed-prefix probe target for the current module
-    /// (computed once in `set_source_file`, `None` when the module's file path is not canonical).
-    probe_target: Option<ProbeTarget>,
-    /// Whether a command runs again under the probe's perturbed prefix, whose nested commands are not probed.
-    in_file_name_probe: bool,
+    /// The current module's package root (`None` when its file path is not `{root}/{module}.lean`): commands are
+    /// watched for observing `fileName` only under one.
+    pkg_root: Option<std::path::PathBuf>,
+    /// What the current module's elaboration did with its `fileName` so far.
+    file_name_log: FileNameLog,
+    /// While the reference cells Lean code sets are recorded to be set back ([`begin_prefix_refs`]), the cell invocation
+    /// before.
+    prefix_refs: Option<usize>,
     diagnostic_file: Option<Obj<messages::DiagnosticFile>>,
     /// The LeapMeta functions building Lean's info trees, and the number of info tree conversions so far.
     /// The term primitives' Lean functions, resolved at load.
@@ -2139,8 +2142,9 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         source: persistent_source(""),
         source_text: None,
         file_name_obj: None,
-        probe_target: None,
-        in_file_name_probe: false,
+        pkg_root: None,
+        file_name_log: FileNameLog::default(),
+        prefix_refs: None,
         diagnostic_file: None,
         term_fns: None,
         info_epoch: 0,
@@ -2951,15 +2955,14 @@ impl<C: Core> Meta<C> {
         })
     }
 
-    /// Replaying a command to check whether the file path matters must
-    /// checkpoint the frontend's linter references in either runtime.
+    /// Run the frontend linter with its own view of realized declarations.
     fn run_frontend_linters(
         &mut self,
         stx: Obj<lean_rt::views::Syntax>,
         trees: Obj<lean_rt::view::Array<lean_rt::views::InfoTree>>,
     ) -> Result<Option<Vec<LeanRecord>>, String> {
         let outer = self.rt.elab().begin_lint_realized();
-        let result = self.run_lean_command_impl(crate::meta::Ctx(0), stx.clone(), true, |rt, spec| {
+        let result = self.run_lean_command(stx.clone(), |rt, spec| {
             lean_rt::calls::run_frontend_linters(rt, spec, stx.clone(), trees.clone(), lean_rt::typed::Erased)
         });
         self.rt.elab().end_lint_realized(outer);
@@ -2974,7 +2977,7 @@ impl<C: Core> Meta<C> {
         ref_stx: Obj<lean_rt::views::Syntax>,
         run: impl FnMut(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>) -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
     ) -> Result<Option<Vec<LeanRecord>>, String> {
-        self.run_lean_command_impl(crate::meta::Ctx(0), ref_stx, false, run)
+        self.run_lean_command_impl(crate::meta::Ctx(0), ref_stx, run)
     }
 
     fn run_lean_command_in(
@@ -2983,17 +2986,16 @@ impl<C: Core> Meta<C> {
         ref_stx: Obj<lean_rt::views::Syntax>,
         run: impl FnMut(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>) -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
     ) -> Result<Option<Vec<LeanRecord>>, String> {
-        self.run_lean_command_impl(frame_lctx, ref_stx, false, run)
+        self.run_lean_command_impl(frame_lctx, ref_stx, run)
     }
 
-    /// Like [`Self::run_lean_command`], additionally checkpointing `FRONTEND_LINTER_REFS` when `is_frontend_linters`
-    /// is true so a perturbed-prefix non-interference probe can replay `runFrontendLinters` without duplicating
-    /// `frontendLintCommands`.
+    /// Run a Lean command. While the module's file reads are recorded and `fileName` has not been observed, the command
+    /// is watched: its IO observation, the pre-existing `ST.Ref`s it writes and the snapshot tasks it logs are its own.
+    /// A watched command that observes `fileName` is classified by [`note_file_name_observation`].
     fn run_lean_command_impl(
         &mut self,
         frame_lctx: crate::meta::Ctx,
         ref_stx: Obj<lean_rt::views::Syntax>,
-        is_frontend_linters: bool,
         mut run: impl FnMut(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>) -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
     ) -> Result<Option<Vec<LeanRecord>>, String> {
         let rt = &mut self.rt;
@@ -3023,44 +3025,31 @@ impl<C: Core> Meta<C> {
         let frames0 = std::mem::take(&mut rt.host.exts.frames_epoch);
         let parent_scope_frame = rt.host.scope_frame.replace(scopes::CommandFrame::default());
         // A command nested in another (a native command a Lean command elaborator forwards, which runs Lean code of
-        // its own) is probed on its own, so the enclosing command observes `fileName` only through what it does itself.
-        let probe_target = if rt.io.is_observing_active()
-            && !rt.file_name_observed()
-            && !rt.host.in_file_name_probe
-            // Without exclusive access, retain the file dependency instead
-            // of rolling back another runtime's changes during a probe.
-            && rt.can_replay_ref_writes()
-        {
-            rt.host.probe_target.clone()
-        } else {
-            None
-        };
-        let watch = probe_target.is_some();
-        let spec_for_probe = watch.then(|| spec.clone());
-        let (saved_obs, msgs_before, msg_count_before, snap_before, mod_msgs_mark, frontend_ckpt_before, saved_inv, aux_name_before, quot_next_before) = if watch {
+        // its own) is watched on its own, so the enclosing command observes `fileName` only through what it does itself.
+        let watch = rt.io.is_observing_active() && !rt.file_name_observed() && rt.host.pkg_root.is_some()
+            // The verification digest and its undo log must describe this
+            // command alone. Concurrent readers require a full comparison.
+            && rt.has_exclusive_local_registry();
+        let (saved_obs, before, mod_msgs_mark, saved_inv) = if watch {
             let saved_obs = rt.io.swap_observed(Some(Default::default()));
-            let msgs_before = rt.elab().messages.clone();
-            let msg_count_before = msgs_before.len();
-            let snap_before = msgs_before.snapshot_tasks.as_ref().map_or(0, |t| t.0.borrow().len());
-            let mod_msgs_mark = rt.elab().module_messages.mark();
-            let frontend_ckpt = is_frontend_linters.then(|| save_frontend_linter_refs_rt(rt));
-            let aux_name_before = {
-                let e = rt.elab();
-                (e.aux_name_base, e.aux_name_idx, e.aux_name_parents.clone())
+            let e = rt.elab();
+            let before = Before {
+                messages: e.messages.clone(),
+                tasks: e.messages.snapshot_tasks.as_ref().map(|t| t.0.clone()),
+                info: (e.info.trees.len(), e.info.frames.len(), e.info.frames.last().map_or(0, Vec::len)),
             };
-            let quot_next_before = crate::elab::hygiene::next_scope();
+            let mod_msgs_mark = e.module_messages.mark();
             let (saved_inv, cmd_inv) = env::enter_cell_invocation(rt);
             rt.begin_ref_undo(Some((cmd_inv, env::BOOTSTRAP_CONTEXT)));
-            (saved_obs, Some(msgs_before), msg_count_before, snap_before, Some(mod_msgs_mark), frontend_ckpt, Some(saved_inv), Some(aux_name_before), quot_next_before)
+            (saved_obs, Some(before), Some(mod_msgs_mark), Some(saved_inv))
         } else {
-            (None, None, 0, 0, None, None, None, None, 0)
+            (None, None, None, None)
         };
         rt.host.lean_commands += 1;
         let r = run(rt, spec);
-        let snap1_raw = if watch && r.is_ok() {
-            force_new_snapshot_tasks(rt, snap_before)
-        } else {
-            Ok(None)
+        let snap1_raw = match &before {
+            Some(before) if r.is_ok() => force_new_snapshot_tasks(rt, before.tasks.as_ref().map_or(0, |t| t.borrow().len())),
+            _ => Ok(None),
         };
         rt.host.lean_commands -= 1;
         let scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
@@ -3068,64 +3057,19 @@ impl<C: Core> Meta<C> {
         rt.host.command_aux = aux;
         rt.host.command = false;
         rt.elab().command_aux_commits.truncate(commits_before);
-        let (undo1, cmd_obs1) = if watch {
+        if let (Some(before), Some(mod_msgs_mark), Some(saved_inv)) = (before, mod_msgs_mark, saved_inv) {
             let undo = rt.end_ref_undo();
-            if let Some(prev_inv) = saved_inv {
-                env::leave_cell_invocation(rt, prev_inv);
+            env::leave_cell_invocation(rt, saved_inv);
+            let mut cmd_obs = rt.io.swap_observed(saved_obs).unwrap_or_default();
+            if rt.file_name_observed() {
+                let unchanged = CommandUnchanged {
+                    env0_root: &env0_root, epoch0, xcache_stored0, forwarded0, mark0, generation, env_len_before, queued,
+                    parser_before, applied_before, scope_frame: &scope_frame, undo: &undo, before: &before,
+                };
+                note_file_name_observation(rt, &unchanged, &r, &snap1_raw, &mut cmd_obs, mod_msgs_mark);
             }
-            let cmd_obs = rt.io.swap_observed(saved_obs).unwrap_or_default();
-            (Some(undo), Some(cmd_obs))
-        } else {
-            (None, None)
-        };
-        // Fast path: `fileName` was not observed during this command (99.9% of calls). Merge command IO back and go on.
-        if watch && !rt.file_name_observed() {
-            if let Some(cmd_obs) = cmd_obs1 && !cmd_obs.is_empty() {
-                if let Some(mod_obs) = rt.io.observed.as_mut() {
-                    mod_obs.extend_from(cmd_obs);
-                }
-            }
-        } else if let (Some(target), Some(spec_for_probe), Some(undo1), Some(mut cmd_obs1), Some(msgs_before), Some(mod_msgs_mark), Some(aux_name_before)) =
-            (probe_target, spec_for_probe, undo1, cmd_obs1, msgs_before, mod_msgs_mark, aux_name_before)
-        {
-            // Slow path: `fileName` flipped false -> true inside this command. Run an isolated perturbed-prefix
-            // replay to verify whether the command's outputs, extension updates, global `ST.Ref` writes, and
-            // package-relative IO are independent of the checkout prefix; fail closed on any difference or side effect.
-            let verified = verify_command_file_name_non_interference(
-                rt,
-                &target,
-                &env0_root,
-                epoch0,
-                xcache_stored0,
-                &spec_for_probe,
-                lctx,
-                quot_next_before,
-                forwarded0,
-                mark0,
-                generation,
-                env_len_before,
-                queued,
-                commits_before,
-                parser_before,
-                applied_before,
-                &r,
-                &snap1_raw,
-                &undo1,
-                &mut cmd_obs1,
-                &msgs_before,
-                msg_count_before,
-                snap_before,
-                mod_msgs_mark,
-                frontend_ckpt_before.as_ref(),
-                &aux_name_before,
-                &scope_frame,
-                &mut run,
-            );
-            if let Some(mod_obs) = rt.io.observed.as_mut() && !cmd_obs1.is_empty() {
-                mod_obs.extend_from(cmd_obs1);
-            }
-            if verified {
-                rt.set_file_name_observed(false);
+            if !cmd_obs.is_empty() && let Some(mod_obs) = rt.io.observed.as_mut() {
+                mod_obs.extend_from(cmd_obs);
             }
         }
         let r = r.map_err(|Trap(t)| format!("meta layer: {t} (in {})", rt.trap_frames()));
@@ -3955,58 +3899,14 @@ fn persistent_source(text: &str) -> Obj<lean_rt::view::Str> {
     source
 }
 
-/// Perturbed-prefix probe configuration for a module with a canonical `{pkg_root}/{module}.lean` path.
-#[derive(Clone)]
-struct ProbeTarget {
-    pkg_root: std::path::PathBuf,
-    probe_root: std::path::PathBuf,
-    probe_file: String,
-}
-
-/// Build a canonical perturbed-prefix probe target for `module_name` at `file`, or `None` when `file`
-/// is not an absolute canonical `{pkg_root}/{module with . -> /}.lean` path.
-fn compute_probe_target(file: &str, module_name: &str) -> Option<ProbeTarget> {
-    let raw = std::path::Path::new(file);
-    if !raw.is_absolute() {
-        return None;
-    }
-    let norm = crate::build::user_cache::normalize_source(raw);
-    let pkg_root = crate::build::user_cache::module_source_root(&norm, module_name)?;
-    let rel = norm.strip_prefix(&pkg_root).ok()?;
-    if rel.as_os_str().is_empty() {
-        return None;
-    }
-    let pkg_str = pkg_root.to_string_lossy();
-    let mut probe_str = String::from("/__leap_probe_root_alpha/__leap_probe_seg_beta");
-    while pkg_str.contains(&probe_str) || module_name.contains("__leap_probe_") {
-        probe_str.push_str("_x");
-    }
-    if probe_str.len() % 2 == pkg_str.len() % 2 {
-        probe_str.push('z');
-    }
-    let probe_root = std::path::PathBuf::from(probe_str);
-    let probe_file = probe_root.join(rel).to_string_lossy().into_owned();
-    Some(ProbeTarget { pkg_root, probe_root, probe_file })
-}
-
 fn set_source_file<C: Core>(rt: &mut Rt<MetaHost<C>>, file: &str, source: Obj<lean_rt::view::Str>) -> lean_rt::interp::R<()> {
     let file_obj = Obj::<lean_rt::view::Str>::string_of(file);
     rt.track_file_name(file_obj.borrow().addr());
     rt.host.file_name_obj = Some(file_obj.clone());
     let module = rt.elab().module;
     let module_name = rt.elab().m.st_ref().names.display(module);
-    rt.host.probe_target = compute_probe_target(file, &module_name);
-    let out = lean_rt::calls::set_file(rt, file_obj, source, lean_rt::typed::Erased)?;
-    rt.host.diagnostic_file = Some(io_value(rt, out, "the source file")?);
-    Ok(())
-}
-
-/// Temporarily switch `Core.Context.fileName` and `DiagnosticFile` to `file_obj` without recomputing `probe_target`.
-fn switch_source_file_obj<C: Core>(rt: &mut Rt<MetaHost<C>>, file_obj: Obj<lean_rt::view::Str>, observed: bool) -> lean_rt::interp::R<()> {
-    rt.track_file_name(file_obj.borrow().addr());
-    rt.set_file_name_observed(observed);
-    rt.host.file_name_obj = Some(file_obj.clone());
-    let source = rt.host.source.clone();
+    rt.host.pkg_root = package_root(file, &module_name);
+    rt.host.file_name_log = FileNameLog::default();
     let out = lean_rt::calls::set_file(rt, file_obj, source, lean_rt::typed::Erased)?;
     rt.host.diagnostic_file = Some(io_value(rt, out, "the source file")?);
     Ok(())
@@ -4042,13 +3942,6 @@ fn save_frontend_linter_refs_rt<C: Core>(rt: &mut Rt<MetaHost<C>>) -> FrontendLi
         }
     }
     FrontendLinterCheckpoint { refs }
-}
-
-/// Restore `LeapMeta`'s cross-command frontend linter refs directly on an active runtime.
-fn restore_frontend_linter_refs_rt<C: Core>(rt: &mut Rt<MetaHost<C>>, saved: &FrontendLinterCheckpoint) {
-    for (r, val) in &saved.refs {
-        let _ = r.borrow().swap(rt, val.clone().into_obj());
-    }
 }
 
 /// Force newly logged snapshot tasks (`tasks[snap_before..]`) without consuming or reordering
@@ -4155,10 +4048,11 @@ fn render_snapshot_msgs<C: Core>(
     Ok(out)
 }
 
-/// Extract `(env, next_macro_scope, scopes_opt_is_none)` from a successful `IoResult<CommandOut>` without consuming it.
+/// Extract `(env, next_macro_scope, info_tree_count, scopes_opt_is_none)` from a successful `IoResult<CommandOut>`
+/// without consuming it.
 fn extract_command_out<'a>(
     r: &'a lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-) -> Option<(Ref<'a>, usize, bool)> {
+) -> Option<(Ref<'a>, usize, usize, bool)> {
     let Ok(io_out) = r else { return None };
     let io_ref = io_out.borrow();
     if io_ref.is_scalar() || io_ref.obj_tag() != 0 {
@@ -4172,11 +4066,14 @@ fn extract_command_out<'a>(
     let env = tup.field(0);
     let tail = tup.field(1);
     let next = tail.field(0).downcast::<lean_rt::view::Nat>().ok()?.small()?;
+    let trees = tail.field(1).field(0).array_size();
     let scopes_opt = tail.field(1).field(1);
-    Some((env, next, scopes_opt.is_scalar()))
+    Some((env, next, trees, scopes_opt.is_scalar()))
 }
 
-fn observed_is_probe_clean(obs: &lean_rt::prims::io::Observed) -> bool {
+/// Whether a command's IO is file reads alone: no listing, `lstat`, untracked `stat`, resolved path, current
+/// directory, environment variable, process or write.
+fn observed_reads_only(obs: &lean_rt::prims::io::Observed) -> bool {
     obs.listed.is_empty()
         && obs.lstat.is_empty()
         && !obs.stat_untracked
@@ -4187,367 +4084,305 @@ fn observed_is_probe_clean(obs: &lean_rt::prims::io::Observed) -> bool {
         && !obs.cwd
 }
 
-/// Compare Pass 1 (`obs1`, real prefix `pkg_root`) and Pass 2 (`obs2`, perturbed prefix `probe_root` redirected to
-/// `pkg_root`) IO observations. Returns `true` iff every non-temp read matches 1-to-1 under checkout-prefix
-/// normalization, promoting matched `pkg_root`-relative reads in `obs1` to `source_relative = true`.
-fn normalize_and_promote_reads(
-    obs1: &mut lean_rt::prims::io::Observed,
-    obs2: &lean_rt::prims::io::Observed,
-    pkg_root: &std::path::Path,
-    probe_root: &std::path::Path,
-) -> bool {
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    enum Key {
-        Cwd(PathBuf),
-        PkgRel(PathBuf),
-        Abs(PathBuf),
+/// The package root of the module `module_name` at the absolute path `file` (`{root}/{module with . -> /}.lean`), or
+/// `None` when `file` is not such a path.
+fn package_root(file: &str, module_name: &str) -> Option<std::path::PathBuf> {
+    let raw = std::path::Path::new(file);
+    if !raw.is_absolute() {
+        return None;
     }
-    if !observed_is_probe_clean(obs1) || !observed_is_probe_clean(obs2) {
-        return false;
-    }
-    let norm_pkg = crate::build::user_cache::normalize_source(pkg_root);
-    let norm_probe = crate::build::user_cache::normalize_source(probe_root);
-    let mut keys1 = BTreeSet::new();
-    for r in &obs1.read_details {
-        if obs1.is_created_temp(&r.abs) {
-            continue;
-        }
-        let key = if !r.raw.is_absolute() {
-            Key::Cwd(r.raw.clone())
-        } else {
-            let clean_abs = crate::build::user_cache::normalize_source(&r.abs);
-            if let Ok(rel) = clean_abs.strip_prefix(&norm_pkg) && !rel.as_os_str().is_empty() {
-                Key::PkgRel(rel.to_path_buf())
-            } else {
-                Key::Abs(clean_abs)
-            }
-        };
-        keys1.insert(key);
-    }
-    let mut keys2 = BTreeSet::new();
-    for r in &obs2.read_details {
-        if obs2.is_created_temp(&r.abs) {
-            continue;
-        }
-        let key = if let Some(from) = &r.redirected_from {
-            let clean_from = crate::build::user_cache::normalize_source(from);
-            let Ok(rel) = clean_from.strip_prefix(&norm_probe) else {
-                return false;
-            };
-            if rel.as_os_str().is_empty() {
-                return false;
-            }
-            Key::PkgRel(rel.to_path_buf())
-        } else if !r.raw.is_absolute() {
-            Key::Cwd(r.raw.clone())
-        } else {
-            Key::Abs(crate::build::user_cache::normalize_source(&r.abs))
-        };
-        keys2.insert(key);
-    }
-    if keys1 != keys2 {
-        return false;
-    }
-    if !obs1.read_details.is_empty() {
-        let mut promoted = BTreeSet::new();
-        for mut r in std::mem::take(&mut obs1.read_details) {
-            if !obs1.is_created_temp(&r.abs) && r.raw.is_absolute() {
-                let clean_abs = crate::build::user_cache::normalize_source(&r.abs);
-                if let Ok(rel) = clean_abs.strip_prefix(&norm_pkg)
-                    && !rel.as_os_str().is_empty()
-                    && keys1.contains(&Key::PkgRel(rel.to_path_buf()))
-                {
-                    r.source_relative = true;
-                }
-            }
-            promoted.insert(r);
-        }
-        obs1.read_details = promoted;
-    }
-    true
+    let norm = crate::build::user_cache::normalize_source(raw);
+    let root = crate::build::user_cache::module_source_root(&norm, module_name)?;
+    (norm != root).then_some(root)
 }
 
-/// Perturbed-prefix 2-safety probe for any `run_lean_command` invocation that observed `Core.Context.fileName`:
-/// replays the command under a disjoint, opposite-parity synthetic prefix redirected to `target.pkg_root`, verifying
-/// identical environment updates, messages, console output, snapshot-task messages, pre-existing `ST.Ref` final
-/// values, and package-relative IO reads. Fails closed (`false`) on any discrepancy or non-undoable effect.
-///
-/// The info trees the command returns are not compared. The module's later linters read them, so a command that puts
-/// data derived from the path in an info tree, read later by a linter that does not itself inspect `fileName`, is
-/// published as portable. Comparing them needs a comparison up to a renaming of the metavariables and free variables
-/// each pass makes: the engine numbers its own monotonically, so Pass 2's names and the `MetavarContext` maps keyed
-/// by them differ from Pass 1's.
-#[allow(clippy::too_many_arguments)]
-fn verify_command_file_name_non_interference<C: Core>(
-    rt: &mut Rt<MetaHost<C>>,
-    target: &ProbeTarget,
-    env0_root: &env::State,
+/// What a module's elaboration did with its `fileName` so far ([`FileNameVerdict`]).
+#[derive(Default)]
+pub(crate) struct FileNameLog {
+    /// The chain of the diagnostic commands that observed it ([`note_file_name_observation`]).
+    digest: blake3::Hasher,
+    /// The top-level command of the last of them.
+    last: Option<usize>,
+    /// Whether it was observed otherwise.
+    full: bool,
+    /// The `[init]` declarations' reference cells those commands changed, with their values before: the module's end
+    /// sets them back, so the next module elaborated in the process starts from them as one in a process of its own.
+    changed: rustc_hash::FxHashMap<usize, (Obj, Obj)>,
+}
+
+/// How a module's elaboration depends on its `fileName`, the path of its checkout.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileNameVerdict {
+    /// It never observed it.
+    Unobserved,
+    /// Only diagnostic commands observed it (commands that change nothing but the messages, counters and reads that
+    /// `digest` covers), the last of them in top-level command `last`. Its elaboration at another path is the same
+    /// when its top-level commands `0..=last` give the same verdict there.
+    Prefix { last: usize, digest: [u8; 32] },
+    /// Something else observed it: its elaboration at another path is the same when its outputs there are.
+    Full,
+}
+
+/// A watched command's messages, snapshot tasks and info trees when it started.
+struct Before {
+    messages: super::log::MessageLog,
+    tasks: Option<Obj<lean_rt::view::Array<Any>>>,
+    /// The number of info trees, of enclosing nodes', and of the innermost one's trees.
+    info: (usize, usize, usize),
+}
+
+/// A watched command's starting state, to tell whether it changed anything but its messages.
+struct CommandUnchanged<'a> {
+    env0_root: &'a env::State,
     epoch0: usize,
     xcache_stored0: u64,
-    spec: &Obj<lean_rt::views::FrameSpec>,
-    lctx: crate::meta::Ctx,
-    quot_next_before: u64,
     forwarded0: usize,
     mark0: usize,
     generation: u64,
     env_len_before: usize,
     queued: usize,
-    commits_before: usize,
     parser_before: usize,
     applied_before: usize,
-    r1: &lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-    snap1_raw: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
-    undo1: &lean_rt::interp::RefUndoLog,
-    cmd_obs1: &mut lean_rt::prims::io::Observed,
-    msgs_before: &super::log::MessageLog,
-    msg_count_before: usize,
-    snap_before: usize,
+    scope_frame: &'a scopes::CommandFrame,
+    undo: &'a lean_rt::interp::RefUndoLog,
+    before: &'a Before,
+}
+
+/// The `frontendLintCommands` reference: the commands the module's frontend linters have run on, to which a linter
+/// run adds its command's syntax, which comes from the module's source alone.
+fn frontend_lint_commands_addr<C: Core>(rt: &mut Rt<MetaHost<C>>) -> Option<usize> {
+    let f = rt.find_str("_private.LeapMeta.0.Leap.frontendLintCommands")?;
+    let r = rt.call_objs(f, Vec::new()).ok()?;
+    let addr = r.borrow().as_any_ref().map(|cell| cell.addr());
+    addr
+}
+
+/// The reference cells `[init]` declarations hold, as their values (no field) or in a field of them (`Std.Mutex`), by
+/// address, with the declaration's name and the field.
+fn initialized_ref_holders<C: Core>(rt: &mut Rt<MetaHost<C>>) -> rustc_hash::FxHashMap<usize, (String, Option<usize>)> {
+    let mut fs: Vec<(String, u32)> = rt.inits.keys().copied().filter(|&f| rt.has_value(f)).map(|f| (rt.name_of(f), f)).collect();
+    fs.sort_unstable();
+    let mut out = rustc_hash::FxHashMap::default();
+    for (name, f) in fs {
+        let Ok(v) = rt.call_objs(f, Vec::new()) else { continue };
+        let v = v.borrow();
+        let mut cells = Vec::new();
+        if v.as_any_ref().is_some() {
+            cells.push((v.addr(), None));
+        } else if !v.is_scalar() && v.obj_tag() <= usize::from(lean_rt::obj::MAX_CTOR_TAG) {
+            for i in 0..v.num_objs() {
+                let field = v.field(i);
+                if field.as_any_ref().is_some() {
+                    cells.push((field.addr(), Some(i)));
+                }
+            }
+        }
+        for (cell, field) in cells {
+            out.entry(cell).or_insert_with(|| (name.clone(), field));
+        }
+    }
+    out
+}
+
+/// A watched command observed `fileName`. When it is diagnostic (it leaves the environment, its scopes and the parser
+/// as they were, changes no pre-existing `ST.Ref` but `frontendLintCommands` and those `[init]` declarations hold with
+/// plain data, returns no info trees and did IO only by reading files), its messages, counters, changed references and
+/// reads go into the module's digest and the observation is cleared, so later commands are watched again; its reads
+/// under the package root are recorded relative to it. Otherwise the module's verdict is [`FileNameVerdict::Full`].
+#[allow(clippy::too_many_arguments)]
+fn note_file_name_observation<C: Core>(
+    rt: &mut Rt<MetaHost<C>>,
+    c: &CommandUnchanged<'_>,
+    r: &lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
+    snap_raw: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
+    cmd_obs: &mut lean_rt::prims::io::Observed,
     mod_msgs_mark: super::log::ModuleMessagesMark,
-    frontend_ckpt_before: Option<&FrontendLinterCheckpoint>,
-    aux_name_before: &(Name, usize, Vec<usize>),
-    scope_frame1: &scopes::CommandFrame,
-    run: &mut impl FnMut(&mut Rt<MetaHost<C>>, Obj<lean_rt::views::FrameSpec>) -> lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-) -> bool {
-    let Some((env1_ref, next1, scopes1_none)) = extract_command_out(r1) else {
-        return false;
-    };
-    let Ok(snap1_opt) = snap1_raw else {
-        return false;
-    };
-    let env1_obj = env1_ref.to_owned();
-    // Reclaim any temporary constants discarded via `withoutModifyingEnv` (e.g. `evalExpr` inside
-    // config elaborators) before verifying that Pass 1 left the engine's constant table unchanged.
-    match forget_unseen(rt, epoch0, env1_obj.borrow()) {
-        Ok(true) => rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0),
+) {
+    // The end of input's linters run the module's linters and change the environment.
+    if !rt.host.file_name_log.full
+        && !rt.elab().end_of_input
+        && let Some(index) = rt.elab().top_level_commands.checked_sub(1)
+        && let Some((digest, changed)) = diagnostic_command_digest(rt, c, r, snap_raw, cmd_obs, mod_msgs_mark)
+    {
+        let log = &mut rt.host.file_name_log;
+        log.digest.update(&(index as u64).to_le_bytes());
+        log.digest.update(&digest);
+        log.last = Some(index);
+        for (addr, cell, original) in changed {
+            log.changed.entry(addr).or_insert((cell, original));
+        }
+        rt.set_file_name_observed(false);
+    } else {
+        rt.host.file_name_log.full = true;
+    }
+}
+
+/// The digest of a diagnostic command's messages, counters, changed references and reads, with those references
+/// (address, cell, value before), or `None` when it is not diagnostic.
+fn diagnostic_command_digest<C: Core>(
+    rt: &mut Rt<MetaHost<C>>,
+    c: &CommandUnchanged<'_>,
+    r: &lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
+    snap_raw: &lean_rt::interp::R<Option<Obj<lean_rt::view::Array<lean_rt::views::BaseMessage<lean_rt::views::MessageData>>>>>,
+    cmd_obs: &mut lean_rt::prims::io::Observed,
+    mod_msgs_mark: super::log::ModuleMessagesMark,
+) -> Option<([u8; 32], Vec<(usize, Obj, Obj)>)> {
+    let (env1, next, trees, scopes_none) = extract_command_out(r)?;
+    let Ok(snap) = snap_raw else { return None };
+    let env1 = env1.to_owned();
+    // Temporary constants discarded via `withoutModifyingEnv` (`evalExpr` in a config elaborator) are reclaimed
+    // before the engine's constant table is compared with the one the command started with.
+    match forget_unseen(rt, c.epoch0, env1.borrow()) {
+        Ok(true) => rt.elab().m.engine().xcache_keep_stored_by(c.xcache_stored0),
         Ok(false) => {}
-        Err(_) => return false,
+        Err(_) => return None,
     }
-    let frontend_ref_addrs: Vec<usize> = frontend_ckpt_before
-        .map(|c| c.refs.iter().map(|(r, _)| r.borrow().addr()).collect())
-        .unwrap_or_default();
-    if !scopes1_none
-        || !scope_frame1.is_unchanged()
-        || undo1.non_undoable
-        || !observed_is_probe_clean(cmd_obs1)
-        || rt.elab().reset_generation != generation
-        || rt.elab().m.env().len() != env_len_before
-        || rt.elab().aux_decls.len() != queued
-        || rt.elab().effects.parser.len() != parser_before
-        || rt.host.applied_parser_effects.len() != applied_before
-        || env::forwarded_mark(rt) != forwarded0
-        || rt.elab().realized_undo.len() != mark0
+    let pkg_root = rt.host.pkg_root.clone()?;
+    // It added to the messages and snapshot tasks before it, and to no info tree (a nested frame or a message's
+    // forced trees push theirs to the command's directly).
+    let e = rt.elab();
+    let tasks_kept = match (&c.before.tasks, &e.messages.snapshot_tasks) {
+        (None, _) => true,
+        (Some(t0), Some(t1)) => {
+            let (t0, t1) = (t0.borrow(), t1.0.borrow());
+            t1.len() >= t0.len() && (0..t0.len()).all(|i| t0.get(i).zip(t1.get(i)).is_some_and(|(a, b)| a.same(b)))
+        }
+        (Some(t0), None) => t0.borrow().len() == 0,
+    };
+    let info = (e.info.trees.len(), e.info.frames.len(), e.info.frames.last().map_or(0, Vec::len));
+    if !e.messages.extends(&c.before.messages) || !tasks_kept || info != c.before.info {
+        return None;
+    }
+    let msg_count_before = c.before.messages.len();
+    if trees != 0
+        || !scopes_none
+        || !c.scope_frame.is_unchanged()
+        || c.undo.non_undoable
+        || !observed_reads_only(cmd_obs)
+        || rt.elab().reset_generation != c.generation
+        || rt.elab().m.env().len() != c.env_len_before
+        || rt.elab().aux_decls.len() != c.queued
+        || rt.elab().effects.parser.len() != c.parser_before
+        || rt.host.applied_parser_effects.len() != c.applied_before
+        || env::forwarded_mark(rt) != c.forwarded0
+        || rt.elab().realized_undo.len() != c.mark0
     {
-        return false;
+        return None;
     }
-    let Some(real_file_obj) = rt.host.file_name_obj.clone() else {
-        return false;
-    };
-    let aux_name_after_1 = {
-        let e = rt.elab();
-        (e.aux_name_base, e.aux_name_idx, e.aux_name_parents.clone())
-    };
-    let quot_next_after_1 = crate::elab::hygiene::next_scope();
-    let msgs_after_1 = rt.elab().messages.clone();
-    let sync_msgs1 = render_sync_msgs_since(rt, msg_count_before);
-    let Ok(snap_msgs1) = render_snapshot_msgs(rt, snap1_opt.as_ref()) else {
-        return false;
-    };
-    let console_diff1 = rt.elab().module_messages.diff_since(mod_msgs_mark);
-    let frontend_ckpt_after_1 = frontend_ckpt_before.map(|_| save_frontend_linter_refs_rt(rt));
-    let ref_finals_1: Vec<(usize, Obj, Obj)> = undo1
-        .originals
-        .iter()
-        .map(|(&addr, (ref_obj, _))| (addr, ref_obj.clone(), ref_obj.borrow().read_ref_cell(false)))
-        .collect();
-
-    // Roll back Pass 1 state so Pass 2 starts with zero information about the real checkout prefix.
-    if rt.rollback_ref_undo(undo1).is_err() {
-        return false;
+    let (Ok(e0), Ok(e1)) = (env::Env::of(c.env0_root.ref_handle()), env::Env::of(env1.borrow())) else { return None };
+    if !env1.borrow().same(c.env0_root.ref_handle()) && !env::environments_equivalent(rt, c.env0_root.ref_handle(), e0, e1).unwrap_or(false) {
+        return None;
     }
-    if let Some(ckpt) = frontend_ckpt_before {
-        rt.without_ref_undo(|rt| restore_frontend_linter_refs_rt(rt, ckpt));
+    // The pre-existing references it changed: each one an `[init]` declaration holds, with plain data, by name.
+    let lint_commands = frontend_lint_commands_addr(rt);
+    let mut changed = Vec::new();
+    for (&addr, (ref_obj, original)) in &c.undo.originals {
+        let value = ref_obj.borrow().read_ref_cell(false);
+        if Some(addr) != lint_commands && !value.borrow().structurally_equal(original.borrow()) {
+            changed.push((addr, ref_obj.clone(), original.clone(), value));
+        }
     }
-    // The engine's cache keeps nothing Pass 1 stored: Pass 2 computes from what the command started with.
-    rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0);
-    crate::elab::hygiene::set_next_scope(quot_next_before);
-    if rt.elab().reset_generation == generation {
-        state::restore_base(rt);
-        rt.elab().m.set_lctx(lctx);
-    }
-    {
-        let e = rt.elab();
-        e.aux_name_base = aux_name_before.0;
-        e.aux_name_idx = aux_name_before.1;
-        e.aux_name_parents = aux_name_before.2.clone();
-        e.messages = msgs_before.clone();
-        e.module_messages.restore(mod_msgs_mark);
-    }
-
-    let probe_file_obj = Obj::<lean_rt::view::Str>::string_of(&target.probe_file);
-    let switched = switch_source_file_obj(rt, probe_file_obj, false).is_ok();
-    let mut verified = false;
-    if switched {
-        // Pass 2's context has the probe's file name, but Lean code may have kept the real one in its state before
-        // (a reference cell, an extension), which Pass 2 would then read as Pass 1 does: Pass 2 tracks the real object,
-        // and any inspection of it fails the probe.
-        rt.track_file_name(real_file_obj.borrow().addr());
-        let saved_obs2 = rt.io.swap_observed(Some(Default::default()));
-        rt.io.set_path_redirect(vec![target.probe_root.clone()], target.pkg_root.clone());
-        let (saved_inv2, cmd_inv2) = env::enter_cell_invocation(rt);
-        rt.begin_ref_undo(Some((cmd_inv2, env::BOOTSTRAP_CONTEXT)));
-        rt.host.command = true;
-        let aux2 = std::mem::replace(&mut rt.host.command_aux, queued);
-        let frames2 = std::mem::take(&mut rt.host.exts.frames_epoch);
-        let parent2 = rt.host.scope_frame.replace(scopes::CommandFrame::default());
-        let probing = std::mem::replace(&mut rt.host.in_file_name_probe, true);
-        rt.host.lean_commands += 1;
-        // Pass 2 runs with a metavariable state of its own (`state::isolated_metavariables`): the universe
-        // metavariables Pass 1 left in the engine do not reach the context Pass 2's Lean code sees (through the
-        // level extensions and the named-level log, which restoring the base keeps), and Pass 1's numbering and
-        // handles are as Pass 1 left them after.
-        // Its messages are rendered inside, while the metavariable names they print are Pass 2's.
-        let (r2, read_kept_file_name, sync_msgs2, snap_msgs2) = state::isolated_metavariables(rt, |rt| {
-            let r2 = run(rt, spec.clone());
-            let snap2_raw = if r2.is_ok() { force_new_snapshot_tasks(rt, snap_before) } else { Ok(None) };
-            let sync_msgs2 = render_sync_msgs_since(rt, msg_count_before);
-            let snap_msgs2 = match &snap2_raw {
-                Ok(opt) => render_snapshot_msgs(rt, opt.as_ref()).ok(),
-                Err(_) => None,
-            };
-            // After rendering, which runs a message's lazy parts, as Pass 1's rendering did.
-            let read_kept_file_name = rt.file_name_observed();
-            Ok((r2, read_kept_file_name, sync_msgs2, snap_msgs2))
-        })
-        .unwrap_or_else(|t| (Err(t), true, Vec::new(), None));
-        rt.host.lean_commands -= 1;
-        rt.host.in_file_name_probe = probing;
-        let scope_frame2 = std::mem::replace(&mut rt.host.scope_frame, parent2).unwrap();
-        rt.host.exts.frames_epoch = frames2;
-        rt.host.command_aux = aux2;
-        rt.host.command = false;
-        rt.elab().command_aux_commits.truncate(commits_before);
-        let undo2 = rt.end_ref_undo();
-        env::leave_cell_invocation(rt, saved_inv2);
-        rt.io.clear_path_redirect();
-        let cmd_obs2 = rt.io.swap_observed(saved_obs2).unwrap_or_default();
-
-        let out2 = extract_command_out(&r2).map(|(e2, n2, s2)| (e2.to_owned(), n2, s2));
-        let forget2_ok = if let Some((env2_obj, _, _)) = out2.as_ref() {
-            match forget_unseen(rt, epoch0, env2_obj.borrow()) {
-                Ok(true) => {
-                    rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0);
-                    true
-                }
-                Ok(false) => true,
-                Err(_) => false,
+    let mut h = blake3::Hasher::new_derive_key("leap fileName diagnostic command v1");
+    let mut named = Vec::with_capacity(changed.len());
+    if !changed.is_empty() {
+        let holders = initialized_ref_holders(rt);
+        for (addr, _, _, value) in &changed {
+            let (name, field) = holders.get(addr)?.clone();
+            let mut vh = blake3::Hasher::new();
+            if !value.borrow().plain_digest(&mut vh) {
+                return None;
             }
+            named.push((name, field, *vh.finalize().as_bytes()));
+        }
+        named.sort();
+    }
+    h.update(&(named.len() as u64).to_le_bytes());
+    for (name, field, value) in &named {
+        h.update(&(name.len() as u64).to_le_bytes());
+        h.update(name.as_bytes());
+        h.update(&field.map_or(0, |i| i as u64 + 1).to_le_bytes());
+        h.update(value);
+    }
+    let changed: Vec<(usize, Obj, Obj)> = changed.into_iter().map(|(addr, cell, original, _)| (addr, cell, original)).collect();
+    let msg = |h: &mut blake3::Hasher, m: &ComparableMsg| {
+        h.update(&[m.severity, u8::from(m.silent), u8::from(m.reported)]);
+        for n in [m.line, m.column, m.end.map_or(0, |e| e.0 + 1), m.end.map_or(0, |e| e.1)] {
+            h.update(&(n as u64).to_le_bytes());
+        }
+        for part in [m.name.as_deref().unwrap_or(""), &m.text] {
+            h.update(&(part.len() as u64).to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        h.update(&[u8::from(m.name.is_some())]);
+    };
+    let sync = render_sync_msgs_since(rt, msg_count_before);
+    let snap = render_snapshot_msgs(rt, snap.as_ref()).ok()?;
+    for list in [&sync, &snap] {
+        h.update(&(list.len() as u64).to_le_bytes());
+        for m in list {
+            msg(&mut h, m);
+        }
+    }
+    rt.elab().module_messages.diff_since(mod_msgs_mark).digest(&mut h);
+    let e = rt.elab();
+    let base = e.m.st_ref().names.display(e.aux_name_base).to_string();
+    h.update(&(base.len() as u64).to_le_bytes());
+    h.update(base.as_bytes());
+    h.update(&(e.aux_name_idx as u64).to_le_bytes());
+    h.update(&(e.aux_name_parents.len() as u64).to_le_bytes());
+    for p in &e.aux_name_parents {
+        h.update(&(*p as u64).to_le_bytes());
+    }
+    h.update(&crate::elab::hygiene::next_scope().to_le_bytes());
+    h.update(&(next as u64).to_le_bytes());
+    // Its reads, by their path under the package root, else as named, with their contents. Those under the package
+    // root are recorded relative to it.
+    let norm_root = crate::build::user_cache::normalize_source(&pkg_root);
+    let mut reads = std::collections::BTreeSet::new();
+    let mut relative = Vec::new();
+    for read in &cmd_obs.read_details {
+        if cmd_obs.is_created_temp(&read.abs) {
+            continue;
+        }
+        let clean_abs = crate::build::user_cache::normalize_source(&read.abs);
+        let key = if !read.raw.is_absolute() {
+            format!("cwd:{}", read.raw.display())
+        } else if let Ok(rel) = clean_abs.strip_prefix(&norm_root) && !rel.as_os_str().is_empty() {
+            if crate::build::user_cache::normalize_source(&read.raw) == clean_abs {
+                relative.push(read.clone());
+            }
+            format!("pkg:{}", rel.display())
         } else {
-            false
+            // Outside the package root, a path derived from the file name (`../x`) may be another checkout's too.
+            return None;
         };
-
-        // Snapshot Pass 2's final `ST.Ref` values and messages BEFORE restoring Pass 1's state.
-        let mut refs_match = forget2_ok && !undo2.non_undoable;
-        if refs_match && let Some(after1) = frontend_ckpt_after_1.as_ref() {
-            for (r, v1) in &after1.refs {
-                let v2 = r.borrow().get_owned();
-                if !v1.ref_handle().structurally_equal(v2.borrow()) {
-                    refs_match = false;
-                    break;
-                }
-            }
-        }
-        if refs_match {
-            for (addr, ref_obj, v1) in &ref_finals_1 {
-                if frontend_ref_addrs.contains(addr) {
-                    continue;
-                }
-                let v2 = ref_obj.borrow().read_ref_cell(false);
-                if !v1.borrow().structurally_equal(v2.borrow()) {
-                    refs_match = false;
-                    break;
-                }
-            }
-        }
-        if refs_match {
-            for (&addr, (ref_obj, orig2)) in &undo2.originals {
-                if !undo1.originals.contains_key(&addr) && !frontend_ref_addrs.contains(&addr) {
-                    let v2 = ref_obj.borrow().read_ref_cell(false);
-                    if !orig2.borrow().structurally_equal(v2.borrow()) {
-                        refs_match = false;
-                        break;
-                    }
-                }
-            }
-        }
-        let aux_name_after_2 = {
-            let e = rt.elab();
-            (e.aux_name_base, e.aux_name_idx, e.aux_name_parents.clone())
+        let content = match std::fs::metadata(&read.abs) {
+            Ok(m) if m.is_file() => Some(*blake3::hash(&std::fs::read(&read.abs).ok()?).as_bytes()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => return None,
         };
-        let quot_next_after_2 = crate::elab::hygiene::next_scope();
-        let console_diff2 = rt.elab().module_messages.diff_since(mod_msgs_mark);
-
-        let pass2_clean = !read_kept_file_name
-            && refs_match
-            && aux_name_after_1 == aux_name_after_2
-            && quot_next_after_1 == quot_next_after_2
-            && scope_frame2.is_unchanged()
-            && rt.elab().reset_generation == generation
-            && rt.elab().m.env().len() == env_len_before
-            && rt.elab().aux_decls.len() == queued
-            && rt.elab().effects.parser.len() == parser_before
-            && rt.host.applied_parser_effects.len() == applied_before
-            && env::forwarded_mark(rt) == forwarded0
-            && rt.elab().realized_undo.len() == mark0
-            && sync_msgs1 == sync_msgs2
-            && console_diff1 == console_diff2
-            && snap_msgs2.as_ref() == Some(&snap_msgs1);
-
-        if pass2_clean
-            && let Some((env2_obj, next2, scopes2_none)) = out2.as_ref()
-            && *scopes2_none
-            && next1 == *next2
-            && let (Ok(e1), Ok(e2)) = (env::Env::of(env1_obj.borrow()), env::Env::of(env2_obj.borrow()))
-            && env::environments_equivalent(rt, env0_root.ref_handle(), e1, e2).unwrap_or(false)
-            && normalize_and_promote_reads(cmd_obs1, &cmd_obs2, &target.pkg_root, &target.probe_root)
-        {
-            verified = true;
-        }
-
-        // Unconditionally restore Pass 1's state regardless of whether Pass 2 matched.
-        let _ = rt.rollback_ref_undo(&undo2);
-        rt.host.applied_parser_effects.truncate(applied_before);
-        scope_frame2.restore(rt.elab());
-        if rt.elab().reset_generation == generation {
-            rt.elab().restore_async_views(mark0);
-        }
-        if let Ok(e0) = env::Env::of(env0_root.ref_handle()) {
-            env::end_forwarded(rt, forwarded0, e0);
-        }
-        let _ = forget_unseen(rt, epoch0, env0_root.ref_handle());
-        rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0);
+        reads.insert((key, content));
     }
-
-    rt.without_ref_undo(|rt| {
-        for (_, ref_obj, v1) in ref_finals_1 {
-            let _ = lean_rt::prims::sys::swap_ref(rt, ref_obj.borrow(), v1);
-        }
-        if let Some(ckpt) = frontend_ckpt_after_1.as_ref() {
-            restore_frontend_linter_refs_rt(rt, ckpt);
-        }
-    });
-    crate::elab::hygiene::set_next_scope(quot_next_after_1);
-    {
-        let e = rt.elab();
-        e.aux_name_base = aux_name_after_1.0;
-        e.aux_name_idx = aux_name_after_1.1;
-        e.aux_name_parents = aux_name_after_1.2;
-        e.messages = msgs_after_1;
-        e.module_messages.apply_diff(mod_msgs_mark, &console_diff1);
+    for mut read in relative {
+        cmd_obs.read_details.remove(&read);
+        read.source_relative = true;
+        cmd_obs.read_details.insert(read);
     }
-    let _ = switch_source_file_obj(rt, real_file_obj, true);
-    verified
+    h.update(&(reads.len() as u64).to_le_bytes());
+    for (key, content) in &reads {
+        h.update(&(key.len() as u64).to_le_bytes());
+        h.update(key.as_bytes());
+        match content {
+            Some(c) => {
+                h.update(&[1]);
+                h.update(c);
+            }
+            None => {
+                h.update(&[0]);
+            }
+        }
+    }
+    Some((*h.finalize().as_bytes(), changed))
 }
 
 /// Save `LeapMeta`'s cross-command frontend linter state at a command boundary.
@@ -4810,7 +4645,7 @@ pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
 /// (declining cache publication) if the meta runtime or observation state is unavailable, or if elaboration observed
 /// `symlinkMetadata` (`lstat`), `readDir` (`listed`), or a `metadata` (`stat`) call on a non-regular file (such as a
 /// directory) or non-`NotFound` error that `UserCache` cannot content-hash. A read of the current directory or a resolved
-/// path, which are the checkout's own path, marks `fileName` observed, so it precedes [`take_file_name_observed`].
+/// path, which are the checkout's own path, marks `fileName` observed, so it precedes [`take_file_name_verdict`].
 pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<Vec<lean_rt::prims::io::ObservedRead>> {
     let mut meta = Meta::enter(e)?;
     let observed = meta.rt.io.take_observed()?;
@@ -4831,13 +4666,46 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<Vec<lean_rt::prims::i
     )
 }
 
-/// Whether Lean code inspected the current module's source `fileName` string during elaboration, clearing the tracker.
-/// Returns `None` if the meta runtime is unavailable so callers fail closed rather than assuming portability.
-pub fn take_file_name_observed<C: Core>(e: &mut Elab<C>) -> Option<bool> {
+/// Record the reference cells Lean code sets from here on, to set them back ([`undo_prefix_refs`]): the first commands
+/// of a module elaborated to verify a cache entry leave the cells as the module's initializers left them.
+pub fn begin_prefix_refs<C: Core>(e: &mut Elab<C>) {
+    if let Some(mut meta) = Meta::enter(e) {
+        let (saved, inv) = env::enter_cell_invocation(&mut meta.rt);
+        meta.rt.begin_ref_undo(Some((inv, env::BOOTSTRAP_CONTEXT)));
+        meta.rt.host.prefix_refs = Some(saved);
+    }
+}
+
+/// Set back the reference cells set since [`begin_prefix_refs`], if it ran. Returns whether everything set since was
+/// undoable.
+pub fn undo_prefix_refs<C: Core>(e: &mut Elab<C>) -> bool {
+    let Some(mut meta) = Meta::enter(e) else { return false };
+    let Some(saved) = meta.rt.host.prefix_refs.take() else { return true };
+    let log = meta.rt.end_ref_undo();
+    env::leave_cell_invocation(&mut meta.rt, saved);
+    meta.rt.rollback_ref_undo(&log).is_ok() && !log.non_undoable
+}
+
+/// How the current module's elaboration depended on its `fileName`, clearing the tracker. Returns `None` if the meta
+/// runtime is unavailable so callers fail closed rather than assuming portability.
+pub fn take_file_name_verdict<C: Core>(e: &mut Elab<C>) -> Option<FileNameVerdict> {
     let mut meta = Meta::enter(e)?;
     meta.rt.host.file_name_obj = None;
-    meta.rt.host.probe_target = None;
-    Some(meta.rt.clear_file_name())
+    meta.rt.host.pkg_root = None;
+    let log = std::mem::take(&mut meta.rt.host.file_name_log);
+    meta.rt.without_ref_undo(|rt| {
+        for (cell, original) in log.changed.into_values() {
+            let _ = lean_rt::prims::sys::swap_ref(rt, cell.borrow(), original);
+        }
+    });
+    let observed = meta.rt.clear_file_name();
+    Some(if observed || log.full {
+        FileNameVerdict::Full
+    } else if let Some(last) = log.last {
+        FileNameVerdict::Prefix { last, digest: *log.digest.finalize().as_bytes() }
+    } else {
+        FileNameVerdict::Unobserved
+    })
 }
 
 /// Compacted regions exported for a module: its hot `.olean` parts (`Section::Entries`),

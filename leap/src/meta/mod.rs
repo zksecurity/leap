@@ -1944,6 +1944,8 @@ pub struct Meta {
     pub import_rank: std::sync::Arc<[u32]>,
     /// True when the last `enter_module_for_restore` skipped full elaboration view setup (`set_instance_view`, `initialize_instance_view`, `import_rank`).
     pub(crate) restore_view_only: bool,
+    /// Whether elaboration asked for a kernel check or query the build has no kernel for, since it was last cleared.
+    pub(crate) kernel_missed: bool,
     /// Instance candidates shared across declarations.
     pub xcands: xcands::XCands,
     pub lasting: lasting::Lasting,
@@ -2209,6 +2211,7 @@ impl Meta {
             exporting: true,
             import_rank: std::sync::Arc::from([]),
             restore_view_only: false,
+            kernel_missed: false,
             xcands: xcands::XCands::default(),
             lasting: lasting::Lasting::default(),
             fvbound: fvbound::FvBound::default(),

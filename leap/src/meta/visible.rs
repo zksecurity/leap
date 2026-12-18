@@ -238,7 +238,10 @@ impl Meta {
         }
         self.prepare_proof_query().map_err(|e| format!("{e:?}"))?;
         self.select_kernel_branch();
-        let kernel = self.kernel.as_mut().ok_or("no kernel")?;
+        let Some(kernel) = self.kernel.as_mut() else {
+            self.kernel_missed = true;
+            return Err("no kernel".into());
+        };
         let before: Vec<Const> = self.kernel_pending.iter().filter_map(|&n| self.env.get(&self.st, n).cloned()).collect();
         kernel.check(&self.st, &self.env, &before.iter().collect::<Vec<_>>())?;
         // Raw inductive blocks take addDecl’s synchronous path and retain their kernel form in the export.

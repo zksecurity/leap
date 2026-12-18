@@ -1456,10 +1456,10 @@ impl<H: Host> Rt<H> {
         }
     }
 
-    /// A replay swaps the contents of pre-existing references. Every runtime
-    /// that can use those cells, including a worker still starting, holds
-    /// the same local registry so it can resolve closures stored in them.
-    pub fn can_replay_ref_writes(&mut self) -> bool {
+    /// Every runtime that can use the module's shared cells, including a
+    /// worker still starting, holds the local registry to resolve closures
+    /// stored in those cells.
+    pub fn has_exclusive_local_registry(&mut self) -> bool {
         self.local_registry.as_mut().is_none_or(|reg| std::sync::Arc::get_mut(&mut reg.0).is_some())
     }
 
@@ -5093,19 +5093,19 @@ mod tests {
     }
 
     #[test]
-    fn ref_replay_requires_exclusive_access_through_worker_shutdown() {
+    fn registry_is_shared_through_worker_shutdown() {
         let mut owner = Rt::new(TestHost);
         owner.fns.finish_imports();
-        assert!(owner.can_replay_ref_writes());
+        assert!(owner.has_exclusive_local_registry());
         let registry = owner.shared_local_registry();
-        assert!(!owner.can_replay_ref_writes());
+        assert!(!owner.has_exclusive_local_registry());
         let mut worker = Rt::new(TestHost);
         worker.fns.finish_imports();
         worker.install_shared_local_registry(registry);
-        assert!(!worker.can_replay_ref_writes());
-        assert!(!owner.can_replay_ref_writes());
+        assert!(!worker.has_exclusive_local_registry());
+        assert!(!owner.has_exclusive_local_registry());
         drop(worker);
-        assert!(owner.can_replay_ref_writes());
+        assert!(owner.has_exclusive_local_registry());
     }
 
     #[test]

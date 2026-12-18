@@ -188,6 +188,28 @@ impl Drop for UserCache {
     }
 }
 
+/// Which checkouts a module's cache entry serves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Scope {
+    /// Any checkout of its package.
+    Portable,
+    /// Its own source path only.
+    PathDependent,
+    /// Its own source path, and another one once the module is verified there ([`UserCache::lookup_unverified`]).
+    /// `prefix` is the module's top-level command and digest of `FileNameVerdict::Prefix`, none for
+    /// `FileNameVerdict::Full`.
+    Conditional { prefix: Option<(usize, Hash)> },
+}
+
+/// A module's entry made at another source path, which serves this one once the module is verified here: its
+/// top-level commands up to `prefix`'s give the same digest here, or (no `prefix`) a build here gives the same entry.
+pub(crate) struct Unverified {
+    pub(crate) entry: Entry,
+    pub(crate) prefix: Option<(usize, Hash)>,
+    /// The producer's scoped index entry, as recorded.
+    scoped: serde_json::Value,
+}
+
 /// Candidate entry read from an index file before validating its `stock_files` and `reads` hashes,
 /// enabling `cached_prefix` to walk topological artifact hashes first and validate files in parallel.
 pub(crate) struct CandidateEntry {
@@ -720,11 +742,13 @@ impl UserCache {
         build: &Path,
         path_dependent: bool,
     ) -> bool {
-        self.record_with_interface(module, key, None, None, artifact, messages, reads, source, workspace, None, build, path_dependent)
+        let scope = if path_dependent { Scope::PathDependent } else { Scope::Portable };
+        self.record_with_interface(module, key, None, None, artifact, messages, reads, source, workspace, None, build, scope)
     }
 
-    /// Like [`UserCache::record`], additionally publishing under `iface_key` and storing `self_digests` so
-    /// downstream `module` builds can reuse this artifact across private edits to its imports.
+    /// Like [`UserCache::record`], with the entry's [`Scope`] `scope`, additionally publishing under `iface_key` and
+    /// storing `self_digests` so downstream `module` builds can reuse this artifact across private edits to its
+    /// imports. An absolute read of the module's own tree makes it [`Scope::PathDependent`].
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_with_interface(
         &self,
@@ -739,7 +763,7 @@ impl UserCache {
         workspace: &Path,
         module_name: Option<&str>,
         build: &Path,
-        path_dependent: bool,
+        scope: Scope,
     ) -> bool {
         let norm_src = normalize_source(source);
         let dir = norm_src.parent().expect("a source's directory");
@@ -747,7 +771,7 @@ impl UserCache {
         let norm_ws = normalize_source(workspace);
         let mod_root = module_name.and_then(|n| module_source_root(&norm_src, n));
         let canon_mod_root = mod_root.as_ref().map(|r| canonical_path(r));
-        let mut effective_path_dependent = path_dependent;
+        let mut scope = scope;
         let mut recorded_reads: Vec<serde_json::Value> = Vec::with_capacity(reads.len());
         for read in reads {
             if read.raw.as_os_str().is_empty() || !read.abs.is_absolute() {
@@ -781,7 +805,7 @@ impl UserCache {
                         if !rel.as_os_str().is_empty() && !rel.is_absolute() && (up == 0 || no_symlink_ancestors(dir, up)) {
                             ("parent_rel", rel, clean_abs)
                         } else {
-                            effective_path_dependent = true;
+                            scope = Scope::PathDependent;
                             ("abs", clean_abs.clone(), clean_abs)
                         }
                     }
@@ -790,7 +814,7 @@ impl UserCache {
                     // reusable across worktrees on this machine via exact BLAKE3 validation, omitted from packs.
                     ("external_abs", clean_abs.clone(), clean_abs)
                 } else {
-                    effective_path_dependent = true;
+                    scope = Scope::PathDependent;
                     ("abs", clean_abs.clone(), clean_abs)
                 }
             };
@@ -809,10 +833,9 @@ impl UserCache {
             }));
         }
         link(&crate::artifact::path(build, artifact), &crate::artifact::path(&self.store, artifact));
-        self.write_source_index(key, artifact, messages, &recorded_reads, &norm_src, effective_path_dependent, self_digests);
-        if let Some(ik) = iface_key {
-            self.write_source_index(ik, artifact, messages, &recorded_reads, &norm_src, effective_path_dependent, self_digests);
-        }
+        let real_src = canonical_path(&norm_src);
+        let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: mod_root.as_deref() };
+        self.write_source_index(key, iface_key, artifact, messages, &recorded_reads, &site, scope, self_digests);
         self.touch_module_mark(module);
         true
     }
@@ -821,35 +844,141 @@ impl UserCache {
     fn write_source_index(
         &self,
         key: &Hash,
+        iface_key: Option<&Hash>,
         artifact: &Hash,
         messages: &str,
         recorded_reads: &[serde_json::Value],
-        norm_src: &Path,
-        effective_path_dependent: bool,
+        site: &Site<'_>,
+        scope: Scope,
         self_digests: Option<crate::build::interface::SelfDigests>,
     ) {
-        if effective_path_dependent {
-            let real_src = canonical_path(norm_src);
-            let path_key = key_for_path(key, norm_src, &real_src);
-            let mut scoped = serde_json::json!({
-                "artifact": crate::artifact::hex(artifact),
-                "messages": messages,
-                "reads": recorded_reads,
-                "source_path": norm_src.to_string_lossy(),
-                "real_source_path": real_src.to_string_lossy(),
-            });
-            if let Some(d) = self_digests {
-                scoped["self_digests"] = serde_json::to_value(d).expect("self_digests");
-            }
-            self.write_index(&path_key, &scoped);
-            self.write_index(key, &serde_json::json!({"path_dependent": true}));
-        } else {
-            let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
-            if let Some(d) = self_digests {
-                entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
-            }
-            self.write_index(key, &entry);
+        let mut entry = serde_json::json!({"artifact": crate::artifact::hex(artifact), "messages": messages, "reads": recorded_reads});
+        if let Some(d) = self_digests {
+            entry["self_digests"] = serde_json::to_value(d).expect("self_digests");
         }
+        match scope {
+            Scope::Portable => {
+                self.write_index(key, &entry);
+                if let Some(ik) = iface_key {
+                    self.write_index(ik, &entry);
+                }
+            }
+            Scope::PathDependent => {
+                for k in std::iter::once(key).chain(iface_key) {
+                    self.write_scoped(k, entry.clone(), site.source);
+                    self.write_index(k, &serde_json::json!({"path_dependent": true}));
+                }
+            }
+            Scope::Conditional { prefix } => self.write_conditional(key, iface_key, entry, site, prefix),
+        }
+    }
+
+    /// Write `entry` under `key` scoped to the source path `norm_src`, returning its scoped form.
+    fn write_scoped(&self, key: &Hash, mut entry: serde_json::Value, norm_src: &Path) -> serde_json::Value {
+        let real_src = canonical_path(norm_src);
+        entry["source_path"] = serde_json::Value::from(norm_src.to_string_lossy());
+        entry["real_source_path"] = serde_json::Value::from(real_src.to_string_lossy());
+        self.write_index(&key_for_path(key, norm_src, &real_src), &entry);
+        entry
+    }
+
+    /// Write the [`Scope::Conditional`] entry `entry` (unscoped) of the module at `site` under `key`: scoped to its
+    /// source path, with a marker at `key` naming it for verification at other paths. When the marker names an entry
+    /// that is this one, made at another site whose paths all differ from this one's with lengths of the other parity,
+    /// `key` gets the entry, portable: the module's elaboration was the same at both, as far as its `fileName`, its
+    /// resolved path and its working directory could tell them apart. A portable entry the cache has for `key` stays.
+    /// The interface key `iface_key` gets the portable entry when `key` does, else a scoped one.
+    fn write_conditional(&self, key: &Hash, iface_key: Option<&Hash>, entry: serde_json::Value, site: &Site<'_>, prefix: Option<(usize, Hash)>) {
+        let scoped = self.write_scoped(key, entry.clone(), site.source);
+        // A portable entry that is this one stays.
+        let portable = |c: &Self, k: &Hash| {
+            c.read_index(k).is_some_and(|(_, e)| e.get("path_dependent").and_then(|v| v.as_bool()) != Some(true) && same_entry(&e, &entry))
+        };
+        if let Some(ik) = iface_key && !portable(self, ik) {
+            self.write_scoped(ik, entry.clone(), site.source);
+            self.write_index(ik, &serde_json::json!({"path_dependent": true}));
+        }
+        if portable(self, key) {
+            return;
+        }
+        // A file outside the package tree that a build of the module read at its full path may be named through its
+        // path (`../x`, kept in a reference by an earlier command): the same file for both sites, another for a third.
+        let external = entry["reads"].as_array().is_some_and(|r| r.iter().any(|r| r.get("kind").and_then(|k| k.as_str()) == Some("external_abs")));
+        if let Some((_, marker)) = self.read_index(key)
+            && let Some(verify) = marker.get("verify")
+            && let Some(other) = Site::of_marker(verify)
+            && let Some((_, other_entry)) = self.read_index(&key_for_path(key, other.source, other.real_source))
+            && same_entry(&other_entry, &entry)
+        {
+            if site.apart_from(&other) && !external {
+                self.write_index(key, &entry);
+                if let Some(ik) = iface_key {
+                    self.write_index(ik, &entry);
+                }
+                return;
+            }
+            // The marker names this entry, verifiable by its prefix: it stays.
+            if prefix.is_none() && verify.get("prefix").is_some_and(|p| !p.is_null()) {
+                return;
+            }
+        }
+        let mut verify = serde_json::json!({
+            "source_path": scoped["source_path"],
+            "real_source_path": scoped["real_source_path"],
+            "workspace": site.workspace.to_string_lossy(),
+            "package_root": site.package_root.map(|r| r.to_string_lossy().into_owned()),
+            "prefix": serde_json::Value::Null,
+        });
+        if let Some((last, digest)) = prefix {
+            verify["prefix"] = serde_json::json!([last, crate::artifact::hex(&digest)]);
+        }
+        self.write_index(key, &serde_json::json!({"path_dependent": true, "verify": verify}));
+    }
+
+    /// The entry of `key` another source path made, which serves `source` in `workspace` once the module is verified
+    /// here ([`Scope::Conditional`]): its artifact is in the store and the files it read, relative to `source`, are
+    /// unchanged.
+    pub(crate) fn lookup_unverified(&self, key: &Hash, source: &Path, workspace: &Path, leap_only: bool) -> Option<Unverified> {
+        let canon_ws = canonical_path(workspace);
+        let norm_src = normalize_source(source);
+        let (_, marker) = self.read_index(key)?;
+        let verify = marker.get("verify")?;
+        let other_src = verify.get("source_path").and_then(|v| v.as_str())?;
+        let other_real = verify.get("real_source_path").and_then(|v| v.as_str())?;
+        if other_src == norm_src.to_string_lossy() {
+            return None;
+        }
+        let prefix = match verify.get("prefix")? {
+            serde_json::Value::Null => None,
+            p => Some((p.get(0)?.as_u64()? as usize, crate::artifact::of_hex(p.get(1)?.as_str()?).ok()?)),
+        };
+        let (other_src, other_real) = (Path::new(other_src), Path::new(other_real));
+        let (path, scoped) = self.read_index(&key_for_path(key, other_src, other_real))?;
+        if scoped["reads"].as_array()?.iter().any(|r| r.get("kind").and_then(|k| k.as_str()) == Some("abs")) {
+            return None;
+        }
+        let mut entry = self.validate_entry(&scoped, &path, &norm_src, Some(&canon_ws), Some((other_src, other_real)), Vec::new(), true)?;
+        if leap_only && !leap_built(self, &entry) {
+            return None;
+        }
+        entry.path_dependent = true;
+        Some(Unverified { entry, prefix, scoped })
+    }
+
+    /// Record `u`'s entry for `source` in `workspace` (of module `module_name`, module key `module`, interface key
+    /// `iface_key`), where the module was verified.
+    pub(crate) fn record_verified(&self, module: &Hash, key: &Hash, iface_key: Option<&Hash>, u: &Unverified, source: &Path, workspace: &Path, module_name: &str) {
+        let norm_src = normalize_source(source);
+        let real_src = canonical_path(&norm_src);
+        let canon_ws = canonical_path(workspace);
+        let root = module_source_root(&norm_src, module_name);
+        let site = Site { source: &norm_src, real_source: &real_src, workspace: &canon_ws, package_root: root.as_deref() };
+        let mut entry = u.scoped.clone();
+        let fields = entry.as_object_mut().expect("an index entry");
+        fields.remove("source_path");
+        fields.remove("real_source_path");
+        self.write_conditional(key, iface_key, entry, &site, u.prefix);
+        self.touch_module_mark(module);
     }
 
     /// Record a converted stock `.olean` (`Origin::StandIn`) under a workspace- and source-scoped key bound to the
@@ -1017,6 +1146,53 @@ impl UserCache {
     }
 }
 
+/// Where a module was built: its source path, the path that resolves to, its workspace and its package root.
+struct Site<'a> {
+    source: &'a Path,
+    real_source: &'a Path,
+    workspace: &'a Path,
+    package_root: Option<&'a Path>,
+}
+
+impl<'a> Site<'a> {
+    /// The site a [`Scope::Conditional`] marker's `verify` names.
+    fn of_marker(verify: &'a serde_json::Value) -> Option<Site<'a>> {
+        let path = |f: &str| verify.get(f).and_then(|v| v.as_str()).map(Path::new);
+        Some(Site { source: path("source_path")?, real_source: path("real_source_path")?, workspace: path("workspace")?, package_root: path("package_root") })
+    }
+
+    /// Whether each path of the two sites has lengths of opposite parity (so differs), a package root on both.
+    fn apart_from(&self, other: &Site<'_>) -> bool {
+        let opposite = |a: &Path, b: &Path| a.as_os_str().len() % 2 != b.as_os_str().len() % 2;
+        let (Some(root), Some(other_root)) = (self.package_root, other.package_root) else { return false };
+        opposite(self.source, other.source)
+            && opposite(self.real_source, other.real_source)
+            && opposite(self.workspace, other.workspace)
+            && opposite(root, other_root)
+    }
+}
+
+/// Whether two index entries of a module have the same artifact, messages and reads (in any order).
+fn same_entry(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    let reads = |e: &serde_json::Value| {
+        let mut r: Vec<String> = e.get("reads").and_then(|v| v.as_array()).map(|a| a.iter().map(|x| x.to_string()).collect()).unwrap_or_default();
+        r.sort();
+        r
+    };
+    a.get("artifact") == b.get("artifact") && a.get("messages") == b.get("messages") && a.get("reads").is_some() && reads(a) == reads(b)
+}
+
+/// Whether the index file `local` yields to `incoming`, from a dependency archive: `local` is scoped to source paths
+/// (a path-dependent marker) and `incoming` is portable.
+pub(crate) fn yields_to(local: &Path, incoming: &Path) -> bool {
+    let marker = |p: &Path| {
+        std::fs::read_to_string(p).ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .map(|e| e.get("path_dependent").and_then(|v| v.as_bool()) == Some(true))
+    };
+    marker(local) == Some(true) && marker(incoming) == Some(false)
+}
+
 fn leading_parents(path: &Path) -> usize {
     path.components().take_while(|c| matches!(c, std::path::Component::ParentDir)).count()
 }
@@ -1150,7 +1326,7 @@ fn link(from: &Path, to: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ObservedRead, UserCache};
+    use super::{Hash, ObservedRead, Scope, UserCache, yields_to};
 
     fn src_read(path: std::path::PathBuf) -> ObservedRead {
         ObservedRead { raw: path.clone(), abs: path, source_relative: true, redirected_from: None }
@@ -1218,6 +1394,92 @@ mod tests {
         assert_eq!(entry.reads, [root.join("b/pkg/Src/../js/widget.js")]);
         std::fs::write(root.join("b/pkg/js/widget.js"), "changed").unwrap();
         assert!(cache.lookup(&key, &root.join("b/pkg/Src/M.lean")).is_none(), "a changed read file");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A conditional entry serves its own checkout, and another once verified there; verified, or made the same, at
+    /// two checkouts whose paths have lengths of opposite parity, it is portable. A local path-dependent marker yields
+    /// to an archive's portable entry.
+    #[test]
+    fn conditional_entries_verify_and_promote_across_opposite_parity_checkouts() {
+        let root = std::env::temp_dir().join(format!("leap-user-cache-conditional-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = UserCache { store: root.join("artifacts"), index: root.join("index"), modules: root.join("modules"), stamps_dir: Some(root.join("file-stamps")), file_stamps: std::sync::RwLock::new(None) };
+        let build = root.join("build");
+        // Checkouts `a` and `ccc` have paths of one parity, `bb` of the other.
+        for dir in [&cache.store, &cache.index, &cache.modules, &build, &root.join("a/Pkg"), &root.join("bb/Pkg"), &root.join("ccc/Pkg")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let ws = |c: &str| root.join(c);
+        let src = |c: &str| {
+            let p = root.join(c).join("Pkg/M.lean");
+            std::fs::write(&p, "def x := 1").unwrap();
+            p
+        };
+        let write_art = |bytes: &[u8]| {
+            let h = *blake3::hash(bytes).as_bytes();
+            let p = crate::artifact::path(&build, &h);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, bytes).unwrap();
+            h
+        };
+        let (art, other_art) = (write_art(b"artifact"), write_art(b"other artifact"));
+        let module = [1; 32];
+        let record = |key: &Hash, c: &str, art: &Hash, prefix: Option<(usize, Hash)>| {
+            assert!(cache.record_with_interface(&module, key, None, None, art, "", &[], &src(c), &ws(c), Some("Pkg.M"), &build, Scope::Conditional { prefix }));
+        };
+
+        // Prefix: a hit in its own checkout, unverified in another, portable once verified there.
+        let key = [2; 32];
+        record(&key, "a", &art, Some((0, [5; 32])));
+        assert!(cache.lookup(&key, &src("a")).is_some_and(|e| e.path_dependent && e.artifact == art));
+        assert!(cache.lookup(&key, &src("bb")).is_none());
+        assert!(cache.lookup_unverified(&key, &src("a"), &ws("a"), false).is_none(), "its own checkout's entry is no other's");
+        let u = cache.lookup_unverified(&key, &src("bb"), &ws("bb"), false).expect("unverified in bb");
+        assert_eq!((u.prefix, u.entry.artifact), (Some((0, [5; 32])), art));
+        cache.record_verified(&module, &key, None, &u, &src("bb"), &ws("bb"), "Pkg.M");
+        assert!(cache.lookup(&key, &src("ccc")).is_some_and(|e| !e.path_dependent && e.artifact == art), "portable once verified");
+
+        // Verified at a checkout of the same parity: only that checkout's.
+        let key = [3; 32];
+        record(&key, "a", &art, Some((0, [5; 32])));
+        let u = cache.lookup_unverified(&key, &src("ccc"), &ws("ccc"), false).expect("unverified in ccc");
+        cache.record_verified(&module, &key, None, &u, &src("ccc"), &ws("ccc"), "Pkg.M");
+        assert!(cache.lookup(&key, &src("ccc")).is_some_and(|e| e.path_dependent));
+        assert!(cache.lookup(&key, &src("bb")).is_none());
+
+        // Full: the same entry built at a checkout of the other parity is portable; a different one is not.
+        let key = [4; 32];
+        record(&key, "a", &art, None);
+        assert!(cache.lookup_unverified(&key, &src("bb"), &ws("bb"), false).is_some_and(|u| u.prefix.is_none()));
+        record(&key, "ccc", &art, None);
+        assert!(cache.lookup(&key, &src("bb")).is_none(), "the same parity proves nothing");
+        record(&key, "bb", &art, None);
+        assert!(cache.lookup(&key, &src("a")).is_some_and(|e| !e.path_dependent));
+        let key = [6; 32];
+        record(&key, "a", &art, None);
+        record(&key, "bb", &other_art, None);
+        assert!(cache.lookup(&key, &src("ccc")).is_none());
+        assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| e.artifact == other_art));
+
+        // A portable entry that is the same stays; another (its reads changed since) gives way.
+        let key = [7; 32];
+        assert!(cache.record_with_interface(&module, &key, None, None, &art, "", &[], &src("a"), &ws("a"), Some("Pkg.M"), &build, Scope::Portable));
+        record(&key, "ccc", &art, None);
+        assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| !e.path_dependent && e.artifact == art));
+        record(&key, "bb", &other_art, None);
+        assert!(cache.lookup(&key, &src("a")).is_none());
+        assert!(cache.lookup(&key, &src("bb")).is_some_and(|e| e.path_dependent && e.artifact == other_art));
+
+        // An archive's portable entry replaces a local marker, not a portable entry.
+        let (marker, portable, incoming) = (root.join("marker"), root.join("portable"), root.join("incoming"));
+        std::fs::write(&marker, r#"{"path_dependent":true,"verify":{}}"#).unwrap();
+        std::fs::write(&portable, r#"{"artifact":"00","messages":"","reads":[]}"#).unwrap();
+        std::fs::write(&incoming, r#"{"artifact":"01","messages":"","reads":[]}"#).unwrap();
+        assert!(yields_to(&marker, &incoming));
+        assert!(!yields_to(&portable, &incoming));
+        assert!(!yields_to(&marker, &marker));
+
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1919,7 +2181,7 @@ mod tests {
 
         assert!(cache.record_with_interface(
             &mod_key, &exact_old, Some(&iface_key), Some(digests),
-            &art_old, "warn\n", std::slice::from_ref(&read), &src, &ws, None, &build, false,
+            &art_old, "warn\n", std::slice::from_ref(&read), &src, &ws, None, &build, Scope::Portable,
         ));
         let hit = cache.lookup_in(&iface_key, &src, &ws, false).expect("interface key hits");
         assert_eq!(hit.artifact, art_old);
@@ -2005,7 +2267,7 @@ mod tests {
             &wt1.join("app"),
             Some("Mathlib.Data.Foo"),
             &build,
-            false,
+            Scope::Portable,
         ));
         let hit2 = cache.lookup_in(&key_hdr, &src2, &wt2.join("app"), false).expect("portable hit in wt2");
         assert!(!hit2.path_dependent);
@@ -2034,7 +2296,7 @@ mod tests {
             &wt1.join("app"),
             Some("Mathlib.Data.Lit"),
             &build,
-            false,
+            Scope::Portable,
         ));
         assert!(cache.lookup_in(&key_lit, &src_lit1, &wt1.join("app"), false).unwrap().path_dependent);
         assert!(cache.lookup_in(&key_lit, &src_lit2, &wt2.join("app"), false).is_none());
@@ -2054,7 +2316,7 @@ mod tests {
             &wt1.join("app"),
             Some("Mathlib.Data.Foo"),
             &build,
-            false,
+            Scope::Portable,
         ));
         let ext_hit = cache.lookup_in(&key_ext, &src2, &wt2.join("app"), false).expect("cross-worktree hit for toolchain binary");
         assert!(!ext_hit.path_dependent);

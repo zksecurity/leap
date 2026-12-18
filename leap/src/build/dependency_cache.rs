@@ -266,7 +266,8 @@ fn admit(files: &[PathBuf], what: &str, staging: &Path, cache: &Path) -> Result<
     }
     for rel in files.iter().filter(|rel| derived(rel).is_none()) {
         let to = cache.join(rel);
-        if to.exists() { continue; }
+        // A file the cache has stays, but an index entry scoped to source paths yields to the archive's portable one.
+        if to.exists() && !(rel.starts_with("index") && super::user_cache::yields_to(&to, &staging.join(rel))) { continue; }
         std::fs::create_dir_all(to.parent().expect("a cache directory")).map_err(|e| format!("{}: {e}", to.display()))?;
         std::fs::rename(staging.join(rel), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }

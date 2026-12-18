@@ -477,6 +477,10 @@ pub struct Elab<C: Core> {
     /// The position where the top-level command being elaborated begins (`Command.Context.cmdPos`, `doElab`'s
     /// `beginPos`): its first token's, the whitespace before it being the previous command's trailing whitespace.
     pub command_pos: u32,
+    /// The number of top-level commands of the file entered so far (the end of input counts as one).
+    pub top_level_commands: usize,
+    /// Whether the top-level command is the end of input.
+    pub end_of_input: bool,
     /// The namespaces this file's `namespace` and `section` commands registered.
     pub file_namespaces: rustc_hash::FxHashSet<Name>,
     /// The namespaces the current command registered that importers do not know yet.
@@ -988,6 +992,8 @@ impl<C: Core> Elab<C> {
             scope: Scope::default(),
             project_options: Vec::new(),
             command_pos: 0,
+            top_level_commands: 0,
+            end_of_input: false,
             scopes: Vec::new(),
             next_scope_id: 1,
             scope_generation: 0,
