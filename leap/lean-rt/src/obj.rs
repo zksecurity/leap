@@ -277,6 +277,35 @@ impl Permanent {
     const fn new() -> Self { Self { next: ptr::null_mut(), end: ptr::null_mut(), reserved: 0, live: 0 } }
 }
 
+/// One return stack per size class for a single producer and a single
+/// consumer. Only the allocating thread takes lists and releases chunks.
+struct ReturnedLists {
+    owner: usize,
+    heads: [AtomicPtr<u8>; SMALL / 8 + 1],
+}
+
+/// The unique sending end of the calling thread's return lists.
+pub struct CellReturns(std::sync::Arc<ReturnedLists>);
+
+pub fn cell_returns() -> CellReturns {
+    with_free(|f| {
+        if f.owner == 0 { f.owner = NEXT_OWNER.fetch_add(1, Ordering::Relaxed); }
+        f.incoming.retain(|sender| std::sync::Arc::strong_count(sender) > 1 ||
+            sender.heads.iter().any(|head| !head.load(Ordering::Acquire).is_null()));
+        let lists = std::sync::Arc::new(ReturnedLists {
+            owner: f.owner,
+            heads: [const { AtomicPtr::new(ptr::null_mut()) }; SMALL / 8 + 1],
+        });
+        f.incoming.push(lists.clone());
+        CellReturns(lists)
+    })
+}
+
+/// Recycle the sender's cells there. Worker-local cells stay on the worker's own lists.
+pub fn return_cells_to(sender: CellReturns) {
+    with_free(|f| f.outgoing = Some(sender.0))
+}
+
 struct Free {
     /// The head of each size class's list; a free cell's first word is the next one.
     heads: [*mut u8; SMALL / 8 + 1],
@@ -296,13 +325,15 @@ struct Free {
     chunk_size: usize,
     owner: usize,
     reclaim_at: usize,
+    incoming: Vec<std::sync::Arc<ReturnedLists>>,
+    outgoing: Option<std::sync::Arc<ReturnedLists>>,
     permanent: Permanent,
 }
 
 impl Free {
     const fn new() -> Self {
         Self { heads: [ptr::null_mut(); SMALL / 8 + 1], next: ptr::null_mut(), end: ptr::null_mut(), beats: 0, addr_uses: 0, impure_epoch: 0, reserved: 0, tails: 0,
-            chunks: Vec::new(), chunk_size: 0, owner: 0, reclaim_at: 64 << 20, permanent: Permanent::new() }
+            chunks: Vec::new(), chunk_size: 0, owner: 0, reclaim_at: 64 << 20, incoming: Vec::new(), outgoing: None, permanent: Permanent::new() }
     }
 }
 
@@ -342,6 +373,8 @@ pub fn after_fork() {
         f.reserved = 0;
         f.tails = 0;
         f.reclaim_at = 64 << 20;
+        f.incoming = Vec::new();
+        f.outgoing = None;
         // Inherited chunks belong to another owner: this thread neither counts nor releases them.
         f.owner = NEXT_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         f.permanent = Permanent::new();
@@ -461,6 +494,21 @@ fn release_empty_chunks(f: &mut Free) -> usize {
     // or deallocates it after unlinking every cell belonging to it from `f.heads`.
     unsafe {
         let chunk_size = f.chunk_size;
+        // Acquire each returned list before the sweep counts free cells.
+        // Producers only prepend. No one can modify the detached list.
+        for incoming in &f.incoming {
+            for (class, returned) in incoming.heads.iter().enumerate() {
+                let mut cell = returned.swap(ptr::null_mut(), Ordering::Acquire);
+                while !cell.is_null() {
+                    let next = *(cell as *const *mut u8);
+                    *(cell as *mut *mut u8) = f.heads[class];
+                    #[cfg(feature = "heap-check")]
+                    heap_check::relinked(cell, class);
+                    f.heads[class] = cell;
+                    cell = next;
+                }
+            }
+        }
         let current = if f.end.is_null() { None } else { Some(f.end.sub(chunk_size)) };
         if let Some(base) = current { (*(base as *mut Chunk)).used = f.next as usize - base as usize - CHUNK_HEADER; }
         for &chunk in &f.chunks { (*chunk).free = 0; }
@@ -703,6 +751,20 @@ fn carve(f: &mut Free, sz: usize) -> O {
     // SAFETY: `f` is exclusively borrowed; new chunks are allocated with power-of-two size/alignment `chunk_size`,
     // initialized with a `Chunk` header at offset 0, and carved sequentially up to `f.end`.
     unsafe {
+        // Each acquired list belongs exclusively to this thread. The caller
+        // has already exhausted its local list of this size.
+        for incoming in &f.incoming {
+            let c = sz / 8;
+            let head = &incoming.heads[c];
+            if !head.load(Ordering::Relaxed).is_null() {
+                let h = head.swap(ptr::null_mut(), Ordering::Acquire);
+                debug_assert!(f.heads[c].is_null() && !h.is_null());
+                #[cfg(feature = "heap-check")]
+                heap_check::taking(h, c);
+                f.heads[c] = *(h as *mut *mut u8);
+                return h.cast();
+            }
+        }
         if (f.end as usize) - (f.next as usize) < sz {
             if !f.next.is_null() {
                 (**f.chunks.last().expect("current small-object chunk")).used =
@@ -761,6 +823,26 @@ unsafe fn raw_free(o: O, sz: usize, free: Option<&mut Free>) {
             unsafe {
                 #[cfg(feature = "heap-check")]
                 heap_check::freeing(o as *mut u8, c);
+                if let Some(outgoing) = &f.outgoing {
+                    let chunk_size = CHUNK_LAYOUT.load(Ordering::Relaxed) & !1;
+                    let chunk = o.map_addr(|a| a & !(chunk_size - 1)) as *const Chunk;
+                    if (*chunk).owner == outgoing.owner {
+                        let head = &outgoing.heads[c];
+                        let mut prev = head.load(Ordering::Relaxed);
+                        // Only this worker pushes, so prev can only become
+                        // null while we prepare the link. The owner may recycle
+                        // the detached cells immediately. Never dereference prev.
+                        loop {
+                            *(o as *mut *mut u8) = prev;
+                            #[cfg(feature = "heap-check")]
+                            heap_check::mark(o as *mut u8, c);
+                            match head.compare_exchange_weak(prev, o.cast(), Ordering::Release, Ordering::Relaxed) {
+                                Ok(_) => return,
+                                Err(next) => prev = next,
+                            }
+                        }
+                    }
+                }
                 *(o as *mut *mut u8) = f.heads[c];
                 #[cfg(feature = "heap-check")]
                 heap_check::mark(o as *mut u8, c);
@@ -3098,9 +3180,7 @@ unsafe fn destroy(mut o: O) {
                     if size > 0 && size <= SMALL {
                         #[cfg(not(any(feature = "rc-check", feature = "heap-check")))]
                         {
-                            let c = (size + 7) >> 3;
-                            *(o as *mut *mut u8) = free.heads[c];
-                            free.heads[c] = o as *mut u8;
+                            raw_free(o, size, Some(free));
                             if !next.is_null() {
                                 o = next;
                                 continue;
@@ -3507,6 +3587,47 @@ mod tests {
                 assert_eq!(cached.erase().field(1).unbox(), i);
                 assert_eq!(cached.erase().field(0).ref_count(), 0);
             }
+        }).join().unwrap();
+    }
+
+    #[cfg(not(feature = "rc-check"))]
+    #[test]
+    fn workers_return_shared_cells_for_owner_reuse_and_reclamation() {
+        std::thread::spawn(|| {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let make = |i| Obj::ctor(0, [Obj::scalar(i)], 24);
+            let mut cells = Vec::new();
+            let mut threads = Vec::new();
+            for w in 0..3 {
+                let items: Vec<_> = (0..4096).map(|i| {
+                    let item = make(w * 4096 + i);
+                    cells.push(item.borrow().addr());
+                    PublishedObj::pure(item).unwrap()
+                }).collect();
+                let sender = cell_returns();
+                let ready = barrier.clone();
+                threads.push(std::thread::spawn(move || {
+                    return_cells_to(sender);
+                    ready.wait();
+                    drop(items);
+                }));
+            }
+            barrier.wait();
+            for t in threads { t.join().unwrap(); }
+            let again: Vec<_> = (0..cells.len()).map(make).collect();
+            let mut reused = again.iter().map(|o| o.borrow().addr()).collect::<Vec<_>>();
+            cells.sort_unstable();
+            reused.sort_unstable();
+            assert_eq!(cells, reused);
+            let items: Vec<_> = again.into_iter().map(|o| PublishedObj::pure(o).unwrap()).collect();
+            let returns = cell_returns();
+            std::thread::spawn(move || {
+                return_cells_to(returns);
+                drop(items);
+            }).join().unwrap();
+            let reserved = small_object_reserved();
+            assert_eq!(with_free(release_empty_chunks), reserved);
+            assert_eq!(small_object_reserved(), 0);
         }).join().unwrap();
     }
 

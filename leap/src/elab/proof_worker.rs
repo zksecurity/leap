@@ -120,10 +120,12 @@ impl ProofPool {
         let idx = self.threads.len();
         let step_progress = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let worker_step = Arc::clone(&step_progress);
+        let returns = lean_rt::obj::cell_returns();
         let handle = Builder::new()
             .name(format!("Lean proof-{idx}"))
             .stack_size(crate::stack::STACK_BYTES)
             .spawn(move || {
+                lean_rt::obj::return_cells_to(returns);
                 let (mut elab, _lifetime) = match bootstrap() {
                     Ok(started) => started,
                     Err(error) => {
