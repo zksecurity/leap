@@ -1788,3 +1788,100 @@ run_meta do
     let lines: Vec<_> = log.lines().filter_map(|line| line.split_once(": ").map(|(_, text)| text)).collect();
     assert_eq!(lines, ["info: realizations true options true"; 2], "{log}");
 }
+
+#[test]
+fn proof_pool_freezes_cliques_at_their_own_enable_points() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean
+deriving instance TypeName for String
+mutual
+  def firstD : Nat := 1
+  def secondD : Nat := firstD
+end
+
+meta def checkView (key : String) : MetaM Unit := do
+  let first ← Meta.realizeValue `firstD key do
+    let e ← getEnv
+    return toString (e.contains `firstD, e.contains `secondD, e.areRealizationsEnabledForConst `secondD)
+  let second ← Meta.realizeValue `secondD key do
+    let e ← getEnv
+    return toString (e.contains `firstD, e.contains `secondD, e.areRealizationsEnabledForConst `firstD)
+  unless first == "(true, (false, false))" && second == "(true, (true, true))" do
+    throwError "incorrect realization environments {first} {second}"
+
+theorem fromWorker : True := by
+  run_tac checkView "proof"
+  trivial
+theorem fromHeader : (by run_tac checkView "header"; exact True) := by trivial
+run_meta checkView "command"
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    assert_eq!(rows(&project.0.join("out"))[0]["workerProofs"], 62);
+}
+
+#[test]
+fn proof_pool_keeps_proof_documentation_on_its_own_branch() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean
+meta def checkDocs (n : Name) : MetaM Unit := do
+  let env ← getEnv
+  let expected := some "A proof."
+  unless (← findDocString? env n) == expected &&
+      (docStringExt.find? env n (asyncMode := .local)).isNone &&
+      (docStringExt.find? env n (asyncMode := .async .mainEnv)).isNone &&
+      docStringExt.find? env n (asyncMode := .async .asyncEnv) == expected &&
+      docStringExt.find? env n (asyncMode := .sync) == expected &&
+      docStringExt.contains env n do
+    throwError "incorrect documentation for {n}"
+
+/-- A proof. -/
+theorem documented : True := by trivial
+theorem proofView : True := by
+  run_tac checkDocs ``documented
+  trivial
+theorem headerView : (by run_tac checkDocs ``documented; exact True) := by trivial
+run_meta checkDocs ``documented
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_uses_the_header_owner_for_matcher_visibility_and_record_order() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean
+deriving instance TypeName for String
+def origin : Nat := 7
+theorem earlier (n : Nat) : True := by
+  match n with
+  | 0 => trivial
+  | _ => trivial
+open Nat in
+theorem later : True := by
+  run_tac do
+    let e ← getEnv
+    let .thmInfo t ← getConstInfo ``earlier | failure
+    let mut found := false
+    for n in t.value.getUsedConstants do
+      unless e.containsOnBranch n do
+        found := true
+        unless e.contains n && (e.find? n).isSome do throwError "missing helper {n}"
+        let view ← Meta.realizeValue `origin "helper" do
+          let old ← getEnv
+          return toString (old.contains ``earlier, old.contains n, (old.find? n).isSome)
+        unless view == "(false, (false, false))" do throwError "future declaration visible: {view}"
+    unless found do throwError "expected a helper on a different branch"
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let inline = project.0.join("inline");
+    let stderr = run_build(&project, &inline, "CompPoly", &[("LEAP_PROFILE_BUILD", "1".into())]);
+    assert_eq!(statuses(&inline, &stderr), ["CompPoly"], "{stderr}");
+    assert!(rows(&inline)[0].get("workerProofs").is_none());
+    assert_eq!(artifacts(&inline), artifacts(&project.0.join("out")));
+}
