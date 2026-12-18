@@ -1155,7 +1155,7 @@ pub struct Exts {
     /// The explicit extension states of the current forwarded command's Lean environment.
     forwarded_exts: Option<State>,
     /// Persistent checked-kernel extension states retained across incremental worker step advances.
-    worker_checked_exts: Option<State>,
+    worker_checked_exts: Option<WorkerCheckedExts>,
     /// A module's joined proof dependencies, absent from its local branch.
     proof_uses: Option<ProofUses>,
     /// The epoch at which Lean code, or a command it elaborated natively, added each constant.
@@ -1765,7 +1765,7 @@ pub fn environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<State> {
     let env = sync_const_gen(rt, env);
     // Rebuilding an environment for a new constants epoch preserves the
     // checked extension version, including one received by a worker.
-    let checked = rt.host.exts.worker_checked_exts.as_ref().or_else(||
+    let checked = rt.host.exts.worker_checked_exts.as_ref().map(|worker| &worker.state).or_else(||
         rt.host.exts.proof_uses.as_ref().map(|uses| &uses.checked));
     let env = if let Some(checked) = checked
         && rt.host.exts.realizations.active() == 0
@@ -1955,6 +1955,13 @@ pub(in crate::elab) struct BranchExtensionStateTracker {
     initialized: bool,
 }
 
+/// A worker's checked state and the extension whose checked entries
+/// include dependencies joined from other branches.
+struct WorkerCheckedExts {
+    state: State,
+    joined_uses: Option<usize>,
+}
+
 /// Incremental extension-state delta between two monotonic module checkpoints.
 pub(in crate::elab) struct BranchExtensionStatesDelta {
     local_decls: Option<lean_rt::interp::LocalDecls>,
@@ -1969,6 +1976,7 @@ pub(in crate::elab) struct BranchExtensionStatesDelta {
     checked_is_current: bool,
     checked_updates: Vec<(usize, usize)>,
     checked_removed: Vec<usize>,
+    joined_uses: Option<usize>,
     scope_len: usize,
 }
 
@@ -2167,6 +2175,7 @@ impl BranchExtensionStatesDelta {
             checked_is_current,
             checked_updates,
             checked_removed,
+            joined_uses: rt.host.exts.proof_uses.as_ref().map(|uses| uses.index),
             scope_len: rt.host.exts.scope_log.len(),
         })
     }
@@ -2233,7 +2242,7 @@ impl BranchExtensionStatesDelta {
             } else {
                 let mut states = match &rt.host.exts.worker_checked_exts {
                     Some(prev) => {
-                        let prev_v = exts_version(prev.ref_handle()).map_err(|Trap(m)| m)?;
+                        let prev_v = exts_version(prev.state.ref_handle()).map_err(|Trap(m)| m)?;
                         realize::version_states(rt, prev_v)
                     }
                     None => ExtensionStates::default(),
@@ -2244,7 +2253,10 @@ impl BranchExtensionStatesDelta {
                 for &(i, index) in &self.checked_updates {
                     states.insert(i, state(index));
                 }
-                Some(State::from(rt.host.exts.push_version(states, 0)))
+                Some(WorkerCheckedExts {
+                    state: State::from(rt.host.exts.push_version(states, 0)),
+                    joined_uses: self.joined_uses,
+                })
             };
         }
         rt.host.exts.envs.clear();
@@ -3288,11 +3300,13 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
     for version in [v, cv, cv0] { sync_version(rt, version)?; }
     let mut states = realize::version_states(rt, v);
     let mut changed = false;
+    let joined_uses = rt.host.exts.proof_uses.as_ref().map(|uses| uses.index)
+        .or_else(|| rt.host.exts.worker_checked_exts.as_ref().and_then(|worker| worker.joined_uses));
     for (i, s) in realize::version_states(rt, cv) {
         // modifyCheckedAsync has already applied the command to its
         // local state. Substituting the checked state here would also
         // copy dependencies from sibling proofs into the main branch.
-        if rt.host.exts.proof_uses.as_ref().is_some_and(|uses| uses.index == i) { continue; }
+        if joined_uses == Some(i) { continue; }
         if rt.host.exts.checked_extensions.contains(&i) && states.get(&i) != Some(&s)
             && realize::version_state(rt, cv0, i).as_ref() != Some(&s) {
             states.insert(i, s);

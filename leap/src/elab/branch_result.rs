@@ -962,6 +962,9 @@ impl BranchTransientHeader {
     }
 
     pub(super) fn install_transient(self, e: &mut Elab<crate::meta::Meta>) -> Result<(), String> {
+        // Permanent replay belongs to prior commands. The transient header and
+        // the work it spawns share a fresh command-local record boundary.
+        e.begin_command_records();
         // A fresh realization has its own visibility. Both proofs and linters
         // run with the view of the command at the point that forked them.
         e.set_exporting(self.exporting);

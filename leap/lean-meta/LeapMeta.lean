@@ -3504,10 +3504,13 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
       let (a, t) : AliasEntry := unsafeCast entry
       (record [("alias", nameToJson a), ("target", nameToJson t)], #[⟨aliasExtension.name, entry⟩]))
   if changed.contains extraModUses.name then
-    out := out ++ (← persistentRecords extraModUses.name fun es => return es.toArray.map fun entry =>
-      let e : ExtraModUse := unsafeCast entry
-      (record [("extraModUse", nameToJson e.module), ("exported", e.isExported), ("meta", e.isMeta)],
-        #[⟨extraModUses.name, entry⟩]))
+    -- The log belongs to this branch, as do the membership tests in recordExtraModUseCore.
+    -- The checked state also contains entries from sibling proofs, including duplicates.
+    let entries (env : Environment) := ModuleEntries.ofList (extraModUses.getEntries (asyncMode := .local) env)
+    out := out ++ (← addedRecords recent held extraModUses.name (entries env₀) (entries env) unsafeCast fun es =>
+      return es.toArray.map fun e =>
+        (record [("extraModUse", nameToJson e.module), ("exported", e.isExported), ("meta", e.isMeta)],
+          #[recordEntry extraModUses.name e]))
   if changed.contains indirectModUseExt.name then
     out := out ++ (← persistentRecords indirectModUseExt.name fun es => return es.toArray.map fun entry =>
       let e : IndirectModUse := unsafeCast entry
