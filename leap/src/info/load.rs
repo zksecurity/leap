@@ -224,6 +224,7 @@ impl Info {
         SimpSaved {
             simp_data: self.simp_data.clone(),
             big_lits: self.big_lits.clone(),
+            proof_simp: self.proof_simp.clone(),
             saved_simp: self.saved_simp.clone(),
             defeq: self.defeq.clone(),
             backward_defeq: self.backward_defeq.clone(),
@@ -233,6 +234,7 @@ impl Info {
     pub(crate) fn restore_simp_state(&mut self, saved: SimpSaved) {
         self.simp_data = saved.simp_data;
         self.big_lits = saved.big_lits;
+        self.proof_simp = saved.proof_simp;
         self.saved_simp = saved.saved_simp;
         self.defeq = saved.defeq;
         self.backward_defeq = saved.backward_defeq;
@@ -241,6 +243,7 @@ impl Info {
     pub(crate) fn swap_simp_state(&mut self, saved: &mut SimpSaved) {
         std::mem::swap(&mut self.simp_data, &mut saved.simp_data);
         std::mem::swap(&mut self.big_lits, &mut saved.big_lits);
+        std::mem::swap(&mut self.proof_simp, &mut saved.proof_simp);
         std::mem::swap(&mut self.saved_simp, &mut saved.saved_simp);
         std::mem::swap(&mut self.defeq, &mut saved.defeq);
         std::mem::swap(&mut self.backward_defeq, &mut saved.backward_defeq);
@@ -376,7 +379,7 @@ impl Info {
             Record::Instance { name, class, priority, synth_order, scope, keys: ks } => {
                 let e = InstEntry {
                     name: *name, class: class.unwrap_or(Name::ANON), prio: *priority,
-                    synth_order: std::rc::Rc::new(synth_order.clone()), scope: *scope, module,
+                    synth_order: std::sync::Arc::new(synth_order.clone()), scope: *scope, module,
                 };
                 let idx = self.instances.len() as u32;
                 let keys = keys(names, &mut self.big_lits, ks);
@@ -1159,6 +1162,7 @@ impl Clone for Info {
             big_lits: self.big_lits.clone(),
             simp_sets: self.simp_sets.clone(),
             simp_data: self.simp_data.clone(),
+            proof_simp: self.proof_simp.clone(),
             saved_simp: self.saved_simp.clone(),
             simp_entries: self.simp_entries.clone(),
             simp_restage_delta: None,
@@ -1303,5 +1307,195 @@ mod lifetime_tests {
         assert!(views.layers[1].is_none());
         assert_eq!(views.layers[views.bases[&41]].as_ref().unwrap().aliases[&Name(1)], vec![(Name(3), 0)]);
         assert_eq!(saved[&Name(1)], vec![(Name(2), 0)]);
+    }
+}
+
+/// Thread-shareable module-entry snapshot of [`Info`].
+#[derive(Clone)]
+pub(crate) struct ProofInfoBase {
+    view: Option<u64>,
+    big_lits: crate::shared::Shared<FxHashMap<num_bigint::BigUint, u32>>,
+    simp_sets: crate::shared::Shared<SimpSets>,
+    simp_data: crate::shared::Shared<FxHashMap<Name, crate::shared::Shared<SimpSet>>>,
+    saved_simp: crate::shared::Shared<Vec<SavedSimpSet>>,
+    simprocs: crate::shared::Shared<Vec<SimprocEntry>>,
+    red: ProofReducibilityBase,
+    instances: InstVec,
+    instance_records: usize,
+    default_instance_records: usize,
+    inst_keys: crate::shared::LayeredMap<u32, Box<[crate::meta::discr::Key]>>,
+    added: AddedLog,
+    namespace_flat: Option<FlatInfo>,
+    namespace_heads: crate::shared::LayeredMap<Name, u32>,
+    namespace_links: crate::shared::AppendVec<(u32, u32)>,
+    namespace_indexed: usize,
+    source_order: crate::shared::Shared<Vec<u32>>,
+    inst_trie: crate::meta::discr::InstTrie,
+    inst_view: InstanceView,
+    inst_private: (usize, std::sync::Arc<Vec<u64>>),
+    scoped_instances: SharedMap<Name, im::Vector<u32>>,
+    default_instances: SharedMap<Name, Vec<(Name, u32, u32)>>,
+    classes: ClassMap,
+    structures: StructMap,
+    aux_parent_projections: AuxParentProjMap,
+    projections: ProjMap,
+    matchers: MatcherMap,
+    sparse_cases_on: SparseCasesMap,
+    congr_kinds: CongrKindsMap,
+    aux_recursors: InfoNameSet,
+    match_patterns: crate::name::NameSet,
+    no_confusion: InfoNameSet,
+    elab_as_elim: InfoNameSet,
+    elab_without_expected_type: InfoNameSet,
+    coes: SharedMap<Name, CoeInfo>,
+    coe_decls: InfoNameSet,
+    aliases: SharedMap<Name, Vec<(Name, u32)>>,
+    protected: InfoNameSet,
+    namespaces: crate::name::NameSet,
+    recursive: InfoNameSet,
+    structural_rec: StructuralRecMap,
+    extra_mod_uses: crate::shared::LayeredMap<(u32, Name, bool, bool), ()>,
+    indirect_mod_uses: crate::shared::LayeredMap<(u32, Name, String), ()>,
+    custom_eliminators: SharedMap<(bool, Vec<Name>), Vec<(u32, Name)>>,
+    entry_rank: EntryRank,
+    ext_theorems: im::Vector<(ExtEntry, u32)>,
+    refl_lemmas: im::Vector<(Name, Vec<crate::meta::discr::Key>, u32)>,
+    monotone_lemmas: im::Vector<(Name, Vec<crate::meta::discr::Key>, u32)>,
+    unification_hints: UnificationHints,
+    congr_thms: SharedMap<Name, Vec<(CongrThm, u32)>>,
+    no_index_keys: NoIndexMap,
+    defeq: InfoNameSet,
+    backward_defeq: InfoNameSet,
+    wf_rec: InfoNameSet,
+    partial_fixpoint: InfoNameSet,
+}
+
+impl Info {
+    pub(crate) fn snapshot_for_proof_worker(&self) -> ProofInfoBase {
+        ProofInfoBase {
+            view: self.view,
+            big_lits: self.big_lits.clone(),
+            simp_sets: self.simp_sets.clone(),
+            simp_data: self.simp_data.clone(),
+            saved_simp: self.saved_simp.clone(),
+            simprocs: self.simprocs.clone(),
+            red: self.red.snapshot_for_proof_worker(),
+            instances: self.instances.clone(),
+            instance_records: self.instance_records,
+            default_instance_records: self.default_instance_records,
+            inst_keys: self.inst_keys.clone(),
+            added: self.added.clone(),
+            namespace_flat: self.namespace_flat.clone(),
+            namespace_heads: self.namespace_heads.clone(),
+            namespace_links: self.namespace_links.clone(),
+            namespace_indexed: self.namespace_indexed,
+            source_order: self.source_order.clone(),
+            inst_trie: self.inst_trie.clone(),
+            inst_view: self.inst_view.clone(),
+            inst_private: self.inst_private.clone(),
+            scoped_instances: self.scoped_instances.clone(),
+            default_instances: self.default_instances.clone(),
+            classes: self.classes.clone(),
+            structures: self.structures.clone(),
+            aux_parent_projections: self.aux_parent_projections.clone(),
+            projections: self.projections.clone(),
+            matchers: self.matchers.clone(),
+            sparse_cases_on: self.sparse_cases_on.clone(),
+            congr_kinds: self.congr_kinds.clone(),
+            aux_recursors: self.aux_recursors.clone(),
+            match_patterns: self.match_patterns.clone(),
+            no_confusion: self.no_confusion.clone(),
+            elab_as_elim: self.elab_as_elim.clone(),
+            elab_without_expected_type: self.elab_without_expected_type.clone(),
+            coes: self.coes.clone(),
+            coe_decls: self.coe_decls.clone(),
+            aliases: self.aliases.clone(),
+            protected: self.protected.clone(),
+            namespaces: self.namespaces.clone(),
+            recursive: self.recursive.clone(),
+            structural_rec: self.structural_rec.clone(),
+            extra_mod_uses: self.extra_mod_uses.clone(),
+            indirect_mod_uses: self.indirect_mod_uses.clone(),
+            custom_eliminators: self.custom_eliminators.clone(),
+            entry_rank: self.entry_rank.clone(),
+            ext_theorems: self.ext_theorems.clone(),
+            refl_lemmas: self.refl_lemmas.clone(),
+            monotone_lemmas: self.monotone_lemmas.clone(),
+            unification_hints: self.unification_hints.clone(),
+            congr_thms: self.congr_thms.clone(),
+            no_index_keys: self.no_index_keys.clone(),
+            defeq: self.defeq.clone(),
+            backward_defeq: self.backward_defeq.clone(),
+            wf_rec: self.wf_rec.clone(),
+            partial_fixpoint: self.partial_fixpoint.clone(),
+        }
+    }
+}
+
+impl ProofInfoBase {
+    pub(crate) fn install(&self) -> Info {
+        Info {
+            view: self.view,
+            big_lits: self.big_lits.clone(),
+            simp_sets: self.simp_sets.clone(),
+            simp_data: self.simp_data.clone(),
+            proof_simp: None,
+            saved_simp: self.saved_simp.clone(),
+            simp_entries: std::rc::Rc::new(std::cell::RefCell::new(SimpEntries::default())),
+            simp_restage_delta: None,
+            inst_restage_delta: None,
+            simprocs: self.simprocs.clone(),
+            red: self.red.install(),
+            instances: self.instances.clone(),
+            instance_records: self.instance_records,
+            default_instance_records: self.default_instance_records,
+            inst_keys: self.inst_keys.clone(),
+            added: self.added.clone(),
+            namespace_flat: self.namespace_flat.clone(),
+            namespace_heads: self.namespace_heads.clone(),
+            namespace_links: self.namespace_links.clone(),
+            namespace_indexed: self.namespace_indexed,
+            source_order: self.source_order.clone(),
+            inst_trie: self.inst_trie.clone(),
+            inst_view: self.inst_view.clone(),
+            inst_private: self.inst_private.clone(),
+            scoped_instances: self.scoped_instances.clone(),
+            default_instances: self.default_instances.clone(),
+            classes: self.classes.clone(),
+            structures: self.structures.clone(),
+            aux_parent_projections: self.aux_parent_projections.clone(),
+            projections: self.projections.clone(),
+            matchers: self.matchers.clone(),
+            sparse_cases_on: self.sparse_cases_on.clone(),
+            congr_kinds: self.congr_kinds.clone(),
+            aux_recursors: self.aux_recursors.clone(),
+            match_patterns: self.match_patterns.clone(),
+            no_confusion: self.no_confusion.clone(),
+            elab_as_elim: self.elab_as_elim.clone(),
+            elab_without_expected_type: self.elab_without_expected_type.clone(),
+            coes: self.coes.clone(),
+            coe_decls: self.coe_decls.clone(),
+            aliases: self.aliases.clone(),
+            protected: self.protected.clone(),
+            namespaces: self.namespaces.clone(),
+            recursive: self.recursive.clone(),
+            structural_rec: self.structural_rec.clone(),
+            extra_mod_uses: self.extra_mod_uses.clone(),
+            indirect_mod_uses: self.indirect_mod_uses.clone(),
+            custom_eliminators: self.custom_eliminators.clone(),
+            entry_rank: self.entry_rank.clone(),
+            ext_theorems: self.ext_theorems.clone(),
+            refl_lemmas: self.refl_lemmas.clone(),
+            monotone_lemmas: self.monotone_lemmas.clone(),
+            unification_hints: self.unification_hints.clone(),
+            congr_thms: self.congr_thms.clone(),
+            no_index_keys: self.no_index_keys.clone(),
+            defeq: self.defeq.clone(),
+            backward_defeq: self.backward_defeq.clone(),
+            wf_rec: self.wf_rec.clone(),
+            partial_fixpoint: self.partial_fixpoint.clone(),
+            views: Default::default(),
+            in_lane: true,
+        }
     }
 }

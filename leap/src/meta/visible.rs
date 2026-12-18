@@ -222,6 +222,7 @@ impl Meta {
                 return Err(format!("(kernel) constant has already been declared '{}'", self.st.names.display(c.name)));
             }
         }
+        self.prepare_proof_query().map_err(|e| format!("{e:?}"))?;
         self.select_kernel_branch();
         let kernel = self.kernel.as_mut().ok_or("no kernel")?;
         let before: Vec<Const> = self.kernel_pending.iter().filter_map(|&n| self.env.get(&self.st, n).cloned()).collect();
@@ -243,6 +244,20 @@ impl Meta {
         Ok(())
     }
     pub fn add_const(&mut self, c: Const, export: Exported) {
+        if self.kernel.is_some() || self.root_kernels.is_proof_worker() {
+            self.kernel_pending.push(c.name);
+        }
+        self.install_constant(c, export);
+    }
+
+    /// The permanent headers of a proof worker survive every realization
+    /// fork. Keep them out of the fork's temporary kernel queue.
+    pub(crate) fn add_proof_header(&mut self, c: Const, export: Exported) {
+        let i = self.install_constant(c, export);
+        self.root_kernels.record_proof_header(i);
+    }
+
+    fn install_constant(&mut self, c: Const, export: Exported) -> usize {
         self.environment_generation += 1;
         let kind = match c.kind {
             Kind::Def { value, hints, all, partial } => {
@@ -274,9 +289,6 @@ impl Meta {
         if self.aux.entry(c.name).is_some() {
             self.aux.push(c.clone(), export);
         }
-        if self.kernel.is_some() {
-            self.kernel_pending.push(c.name);
-        }
         // A name a module outside this one's import closure also defines (Lean allows that): both constants kept. So
         // too a constant of an environment the Lean code the engine works for went back from, which other environments
         // still have (`branch_view`).
@@ -296,6 +308,7 @@ impl Meta {
         if let Some(kernel) = &mut self.kernel {
             kernel.published(&self.env, i);
         }
+        i
     }
     /// Register an artifact-backed constant lazily during `Zygote::install` (`restore_artifact`) without decoding its
     /// terms or constant record.

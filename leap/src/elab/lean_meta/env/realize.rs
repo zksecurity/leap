@@ -34,6 +34,7 @@ pub(super) struct Scopes {
     invocation: usize,
     next_invocation: usize,
     objects: super::super::handles::Objects,
+    shared_objects: super::super::handles::Objects,
     native_options: Option<NativeOptions>,
     /// Constant lookups answered in frozen contexts (`lookup_constant`), by context, environment epoch, exporting
     /// view and name: the constant (retained) or none. A context does not change once frozen; its answers go when its
@@ -289,6 +290,13 @@ pub(in crate::elab::lean_meta) fn retain_cell_value<C: Core>(rt: &mut Rt<H<C>>, 
     r
 }
 
+pub(in crate::elab::lean_meta) fn retain_shared_value<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>, previous: usize) -> R<Obj> {
+    let mut objects = std::mem::take(&mut rt.host.exts.realizations.shared_objects);
+    let r = objects.copy_shared(rt, value, previous);
+    rt.host.exts.realizations.shared_objects = objects;
+    r
+}
+
 /// `o` (borrowed) made lasting with its immutable compound values published, so that later values sharing them
 /// convert only what they add.
 pub(in crate::elab::lean_meta) fn published<C: Core, T: lean_rt::verified::Shape>(rt: &mut Rt<H<C>>, o: Ref<'_, T>) -> R<Obj<T>> {
@@ -363,7 +371,10 @@ pub(super) fn certify_imported_pair<C: Core>(rt: &mut Rt<H<C>>, entries: Ref<'_>
 impl Scopes {
     pub(super) fn objects_mut(&mut self) -> &mut super::super::handles::Objects { &mut self.objects }
     pub(super) fn retained_contexts(&self) -> usize { self.contexts.iter().filter(|c| c.strong_count() > 0).count() }
-    pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
+    pub(super) fn end_declaration(&mut self) {
+        self.objects.end_declaration();
+        self.shared_objects.end_declaration();
+    }
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn retain_declared(&mut self, mut keep: impl FnMut(u32) -> bool) {
@@ -371,10 +382,11 @@ impl Scopes {
     }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
+        self.shared_objects.end_module();
         self.declared.clear();
     }
     pub(super) fn forget_imported(&mut self) {
-        self.objects.end_declaration();
+        self.end_declaration();
         self.imported.clear();
         self.declared.clear();
     }

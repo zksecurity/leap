@@ -30,7 +30,7 @@ enum Value {
     Name(u32),
     Nat(BigUint),
     Int(BigInt),
-    Syntax(Vec<u8>),
+    Syntax(std::sync::Arc<SyntaxValue>),
 }
 #[derive(Debug, PartialEq, Eq)]
 enum Projection {
@@ -81,18 +81,87 @@ struct RootIndices {
     exprs: Vec<u32>,
 }
 
-/// Syntax and source ranges transported without sharing their thread-local `Rc` nodes.
-pub(crate) struct BranchSyntax(Vec<u8>);
+/// Syntax and source ranges transported directly as a `Send` tree without copying source text or bincode.
+#[derive(Debug)]
+enum BranchSyntaxResolved {
+    Namespace(crate::expr::syntax_value::SyntaxName),
+    Decl(crate::expr::syntax_value::SyntaxName, Box<[Box<str>]>),
+}
+
+#[derive(Debug)]
+enum BranchSyntaxNode {
+    Missing,
+    Atom(crate::syntax::Info, Box<str>),
+    Ident(crate::syntax::Info, crate::expr::syntax_value::SyntaxName, Box<[BranchSyntaxResolved]>),
+    Node(crate::syntax::Info, crate::expr::syntax_value::SyntaxName, Box<[BranchSyntaxNode]>),
+}
+
+impl BranchSyntaxNode {
+    fn capture(stx: &Syntax, names: &crate::name::Names) -> Self {
+        use crate::expr::syntax_value::SyntaxName;
+        use crate::syntax::{Node, Pre};
+        match &*stx.0 {
+            Node::Missing => Self::Missing,
+            Node::Atom(s) => Self::Atom(stx.1, s.as_ref().into()),
+            Node::Ident(n, ps) => {
+                let ps = ps
+                    .iter()
+                    .map(|p| match p {
+                        Pre::Namespace(ns) => BranchSyntaxResolved::Namespace(SyntaxName::capture(names, *ns)),
+                        Pre::Decl(d, fs) => BranchSyntaxResolved::Decl(
+                            SyntaxName::capture(names, *d),
+                            fs.iter().map(|f| f.as_ref().into()).collect(),
+                        ),
+                    })
+                    .collect();
+                Self::Ident(stx.1, SyntaxName::capture(names, *n), ps)
+            }
+            Node::Node(k, xs) => Self::Node(
+                stx.1,
+                SyntaxName::capture(names, *k),
+                xs.iter().map(|x| Self::capture(x, names)).collect(),
+            ),
+        }
+    }
+
+    fn replay(self, names: &mut crate::name::Names) -> Syntax {
+        use crate::syntax::{Node, Pre};
+        match self {
+            Self::Missing => Syntax::missing(),
+            Self::Atom(info, s) => Syntax::with_info(Node::Atom(Rc::from(s.as_ref())), info),
+            Self::Ident(info, n, ps) => {
+                let n = n.intern(names);
+                let ps = ps
+                    .into_vec()
+                    .into_iter()
+                    .map(|p| match p {
+                        BranchSyntaxResolved::Namespace(ns) => Pre::Namespace(ns.intern(names)),
+                        BranchSyntaxResolved::Decl(d, fs) => Pre::Decl(
+                            d.intern(names),
+                            fs.into_vec().into_iter().map(|f| Rc::from(f.as_ref())).collect(),
+                        ),
+                    })
+                    .collect();
+                Syntax::with_info(Node::Ident(n, ps), info)
+            }
+            Self::Node(info, k, xs) => {
+                let k = k.intern(names);
+                let args = xs.into_vec().into_iter().map(|x| x.replay(names)).collect();
+                Syntax::with_info(Node::Node(k, args), info)
+            }
+        }
+    }
+}
+
+pub(crate) struct BranchSyntax(BranchSyntaxNode);
 
 impl BranchSyntax {
-    pub(crate) fn capture(stx: &Syntax, st: &Store, source: &Rc<str>) -> Self {
-        let value = SyntaxValue::capture(stx, &st.names, source);
-        Self(bincode::serialize(&value).expect("branch syntax"))
+    pub(crate) fn capture(stx: &Syntax, st: &Store, _source: &std::sync::Arc<str>) -> Self {
+        Self(BranchSyntaxNode::capture(stx, &st.names))
     }
 
     pub(crate) fn replay(self, st: &mut Store) -> Syntax {
-        let value: SyntaxValue = bincode::deserialize(&self.0).expect("branch syntax");
-        value.to_syntax(&mut st.names)
+        self.0.replay(&mut st.names)
     }
 }
 
@@ -198,9 +267,7 @@ impl<'a> Capture<'a> {
             KVal::Name(n) => Value::Name(self.name(*n)),
             KVal::Nat(n) => Value::Nat(n.clone()),
             KVal::Int(n) => Value::Int(n.clone()),
-            KVal::Syntax(stx) => {
-                Value::Syntax(bincode::serialize(stx.as_ref()).expect("syntax metadata"))
-            }
+            KVal::Syntax(stx) => Value::Syntax(std::sync::Arc::clone(stx)),
         }
     }
 
@@ -289,93 +356,95 @@ impl BranchTerms {
 
     /// Intern the graph in another store and return its roots in capture order.
     pub(crate) fn replay(self, st: &mut Store) -> TermRoots {
+        self.replay_ref(st)
+    }
+
+    /// Borrow-based replay so shared step deltas can be applied to multiple workers without cloning.
+    pub(crate) fn replay_ref(&self, st: &mut Store) -> TermRoots {
         let mut names = Vec::with_capacity(self.names.len());
-        for node in self.names {
+        for node in &self.names {
             let n = match node {
                 NameNode::Anon => Name::ANON,
-                NameNode::Str(p, s) => st.names.str(names[p as usize], &s),
-                NameNode::Num(p, k) => st.names.num(names[p as usize], k),
+                NameNode::Str(p, s) => st.names.str(names[*p as usize], s),
+                NameNode::Num(p, k) => st.names.num(names[*p as usize], *k),
             };
             names.push(n);
         }
         let mut levels = Vec::with_capacity(self.levels.len());
-        for node in self.levels {
+        for node in &self.levels {
             let l = match node {
                 LevelNode::Zero => Level(0),
-                LevelNode::Succ(a) => st.lv.mk(LNode::Succ(levels[a as usize])),
+                LevelNode::Succ(a) => st.lv.mk(LNode::Succ(levels[*a as usize])),
                 LevelNode::Max(a, b) => {
-                    st.lv.mk(LNode::Max(levels[a as usize], levels[b as usize]))
+                    st.lv.mk(LNode::Max(levels[*a as usize], levels[*b as usize]))
                 }
                 LevelNode::IMax(a, b) => st
                     .lv
-                    .mk(LNode::IMax(levels[a as usize], levels[b as usize])),
-                LevelNode::Param(n) => st.lv.mk(LNode::Param(names[n as usize])),
-                LevelNode::MVar(id) => st.lv.mk(LNode::MVar(id)),
+                    .mk(LNode::IMax(levels[*a as usize], levels[*b as usize])),
+                LevelNode::Param(n) => st.lv.mk(LNode::Param(names[*n as usize])),
+                LevelNode::MVar(id) => st.lv.mk(LNode::MVar(*id)),
             };
             levels.push(l);
         }
         let lists: Vec<Levels> = self
             .lists
-            .into_iter()
+            .iter()
             .map(|ls| {
                 st.lv.list(
-                    &ls.into_iter()
-                        .map(|i| levels[i as usize])
+                    &ls.iter()
+                        .map(|&i| levels[i as usize])
                         .collect::<Vec<_>>(),
                 )
             })
             .collect();
         let mut exprs = Vec::with_capacity(self.exprs.len());
-        for node in self.exprs {
+        for node in &self.exprs {
             let e = match node {
-                ExprNode::BVar(id) => E::BVar(id),
-                ExprNode::FVar(id) => E::FVar(id),
-                ExprNode::MVar(id) => E::MVar(id),
-                ExprNode::Sort(l) => E::Sort(levels[l as usize]),
-                ExprNode::Const(n, us) => E::Const(names[n as usize], lists[us as usize]),
-                ExprNode::App(f, a) => E::App(exprs[f as usize], exprs[a as usize]),
+                ExprNode::BVar(id) => E::BVar(*id),
+                ExprNode::FVar(id) => E::FVar(*id),
+                ExprNode::MVar(id) => E::MVar(*id),
+                ExprNode::Sort(l) => E::Sort(levels[*l as usize]),
+                ExprNode::Const(n, us) => E::Const(names[*n as usize], lists[*us as usize]),
+                ExprNode::App(f, a) => E::App(exprs[*f as usize], exprs[*a as usize]),
                 ExprNode::Lam(n, bi, t, b) => {
-                    E::Lam(names[n as usize], bi, exprs[t as usize], exprs[b as usize])
+                    E::Lam(names[*n as usize], *bi, exprs[*t as usize], exprs[*b as usize])
                 }
                 ExprNode::Pi(n, bi, t, b) => {
-                    E::Pi(names[n as usize], bi, exprs[t as usize], exprs[b as usize])
+                    E::Pi(names[*n as usize], *bi, exprs[*t as usize], exprs[*b as usize])
                 }
                 ExprNode::Let(n, t, v, b, nd) => E::Let(
-                    names[n as usize],
-                    exprs[t as usize],
-                    exprs[v as usize],
-                    exprs[b as usize],
-                    nd,
+                    names[*n as usize],
+                    exprs[*t as usize],
+                    exprs[*v as usize],
+                    exprs[*b as usize],
+                    *nd,
                 ),
-                ExprNode::Nat(n) => E::Nat(n),
-                ExprNode::BigNat(n) => E::BigNat(st.ex.bignats.intern(n)),
-                ExprNode::Str(s) => E::Str(st.ex.strs.intern(s)),
+                ExprNode::Nat(n) => E::Nat(*n),
+                ExprNode::BigNat(n) => E::BigNat(st.ex.bignats.intern(n.clone())),
+                ExprNode::Str(s) => E::Str(st.ex.strs.intern(s.clone())),
                 ExprNode::Proj(n, i, y) => {
                     let i = match i {
-                        Projection::Small(i) => ProjIndex::Small(i),
-                        Projection::Big(i) => st.ex.proj_index(i),
+                        Projection::Small(i) => ProjIndex::Small(*i),
+                        Projection::Big(i) => st.ex.proj_index(i.clone()),
                     };
-                    E::Proj(names[n as usize], i, exprs[y as usize])
+                    E::Proj(names[*n as usize], i, exprs[*y as usize])
                 }
                 ExprNode::MData(entries, y) => {
                     let entries = entries
-                        .into_iter()
+                        .iter()
                         .map(|(n, v)| {
                             let v = match v {
-                                Value::Str(s) => KVal::Str(s),
-                                Value::Bool(b) => KVal::Bool(b),
-                                Value::Name(n) => KVal::Name(names[n as usize]),
-                                Value::Nat(n) => KVal::Nat(n),
-                                Value::Int(n) => KVal::Int(n),
-                                Value::Syntax(bytes) => KVal::Syntax(Rc::new(
-                                    bincode::deserialize::<SyntaxValue>(&bytes)
-                                        .expect("syntax metadata"),
-                                )),
+                                Value::Str(s) => KVal::Str(s.clone()),
+                                Value::Bool(b) => KVal::Bool(*b),
+                                Value::Name(n) => KVal::Name(names[*n as usize]),
+                                Value::Nat(n) => KVal::Nat(n.clone()),
+                                Value::Int(n) => KVal::Int(n.clone()),
+                                Value::Syntax(stx) => KVal::Syntax(std::sync::Arc::clone(stx)),
                             };
-                            (names[n as usize], v)
+                            (names[*n as usize], v)
                         })
                         .collect::<Vec<_>>();
-                    E::MData(st.kv(&entries), exprs[y as usize])
+                    E::MData(st.kv(&entries), exprs[*y as usize])
                 }
             };
             exprs.push(st.mk(e));
@@ -384,20 +453,20 @@ impl BranchTerms {
             names: self
                 .roots
                 .names
-                .into_iter()
-                .map(|i| names[i as usize])
+                .iter()
+                .map(|&i| names[i as usize])
                 .collect(),
             levels: self
                 .roots
                 .levels
-                .into_iter()
-                .map(|i| levels[i as usize])
+                .iter()
+                .map(|&i| levels[i as usize])
                 .collect(),
             exprs: self
                 .roots
                 .exprs
-                .into_iter()
-                .map(|i| exprs[i as usize])
+                .iter()
+                .map(|&i| exprs[i as usize])
                 .collect(),
         }
     }
@@ -434,14 +503,14 @@ mod tests {
         let literal = source.mk(E::BigNat(literal_index));
         let string_index = source.ex.strs.intern("branch value".into());
         let string = source.mk(E::Str(string_index));
-        let syntax = SyntaxValue::capture(&Syntax::missing(), &source.names, &Rc::<str>::from(""));
+        let syntax = SyntaxValue::capture(&Syntax::missing(), &source.names, &std::sync::Arc::<str>::from(""));
         let metadata = source.kv(&[
             (name, KVal::Str("text".into())),
             (binder, KVal::Bool(true)),
             (name, KVal::Name(binder)),
             (binder, KVal::Nat(big)),
             (name, KVal::Int((-17).into())),
-            (binder, KVal::Syntax(Rc::new(syntax))),
+            (binder, KVal::Syntax(std::sync::Arc::new(syntax))),
         ]);
         let root = source.mk(E::MData(metadata, projection));
         let extra_name = source.names.of("only.context.uses.this");
@@ -461,7 +530,7 @@ mod tests {
         assert_eq!(BranchTerms::capture(&target, &copied), original);
 
         let syntax = Syntax::node(name, vec![Syntax::ident(binder), Syntax::atom("proof")]);
-        let source_text: Rc<str> = "proof".into();
+        let source_text: std::sync::Arc<str> = "proof".into();
         let copied = BranchSyntax::capture(&syntax, &source, &source_text).replay(&mut target);
         assert_eq!(
             target.names.display(copied.kind()),

@@ -2230,6 +2230,44 @@ impl Meta {
         m
     }
 
+    /// Clear transient reduction, inference, defeq, and instance synthesis caches so an eligible
+    /// proof body sees the exact same cache baseline whether it runs inline or on a proof worker.
+    pub fn clear_proof_caches(&mut self) {
+        crate::shared::clear_map(&mut self.dq.transient);
+        crate::shared::clear_map(&mut self.dq.fun_info);
+        self.caches.clear();
+        self.syntactic.clear();
+        crate::shared::clear_map(&mut self.closed_let_to_have);
+        self.whnf_memo.clear();
+        self.infer_memo.clear();
+        self.imv_memo.clear(self.assign_epoch, self.undo_epoch);
+        self.view_epoch += 1;
+        self.stashed_views = [None, None, None];
+        self.synth.clear_answers();
+        self.synth.clear_scope_caches();
+        self.found = Default::default();
+        for slot in self.recent_finds.iter() { slot.set(Name::ANON); }
+    }
+
+    /// Reset the scratch fvar/ctx/mvar arenas to empty (after scope sync, before replaying a branch context).
+    pub(crate) fn clear_branch_arena(&mut self) {
+        self.fvars.truncate(1);
+        self.st.clear_fvar_aliases();
+        self.ctx_nodes.truncate(1);
+        self.clear_ctx_membership();
+        crate::shared::clear_map(&mut self.ctx_names);
+        crate::shared::clear_map(&mut self.ctx_bis);
+        self.lctx = Ctx(0);
+        crate::shared::clear_vec(&mut self.mvars);
+        self.lazy_mvar_tys.clear();
+        self.user_names = Default::default();
+        crate::shared::clear_vec(&mut self.massign);
+        crate::shared::clear_map(&mut self.dassign);
+        crate::shared::clear_vec(&mut self.lmvars);
+        crate::shared::clear_vec(&mut self.lassign);
+        self.trail.clear();
+    }
+
     /// Forget everything about the previous declaration.
     pub fn reset(&mut self) {
         self.checkpoint_tables.take();
@@ -5186,5 +5224,127 @@ mod fvars_in_context_incremental_tests {
             }
             m.clear_ctx_membership();
         }
+    }
+}
+
+/// Thread-shareable module-entry snapshot of [`Meta`], sharing imported names, constants, metadata, and views.
+#[derive(Clone)]
+pub(crate) struct ProofModuleBase {
+    kernel: Option<(u32, crate::shared::Shared<crate::kernel::worker::KernelSources>)>,
+    st: crate::env::ProofStoreBase,
+    env: crate::env::ProofEnvBase,
+    info: crate::info::ProofInfoBase,
+    modules: Option<crate::modules::ProofModulesBase>,
+    visible: Option<crate::modules::ModuleSet>,
+    visible_constants: Option<crate::modules::ModuleSet>,
+    loaded: Option<crate::modules::ModuleSet>,
+    import_revision: Option<(usize, usize)>,
+    import_all_modules: Vec<Name>,
+    import_rank: std::sync::Arc<[u32]>,
+    data_names: u32,
+    project_opts: Opts,
+}
+
+impl Meta {
+    pub(crate) fn snapshot_for_proof_worker(&mut self) -> ProofModuleBase {
+        let st = self.st.snapshot_for_proof_worker();
+        let env = self.env.snapshot_for_proof_worker();
+        let info = self.info.snapshot_for_proof_worker();
+        let modules = self.modules.as_ref().map(|m| m.snapshot_for_proof_worker());
+        ProofModuleBase {
+            kernel: self.kernel.as_ref().and_then(|k| k.worker_pid()).map(|pid| (pid, self.root_kernels.sources.clone())),
+            st,
+            env,
+            info,
+            modules,
+            visible: self.visible.clone(),
+            visible_constants: self.visible_constants.clone(),
+            loaded: self.loaded.clone(),
+            import_revision: self.import_revision,
+            import_all_modules: self.import_all_modules.clone(),
+            import_rank: self.import_rank.clone(),
+            data_names: self.data_names,
+            project_opts: self.project_opts,
+        }
+    }
+}
+
+impl ProofModuleBase {
+    pub(crate) fn install(&self) -> Meta {
+        let st = self.st.install();
+        let env = self.env.install();
+        let info = self.info.install();
+        let mut m = Meta::new(st, env, info);
+        if let Some((pid, sources)) = &self.kernel {
+            m.root_kernels.sources = sources.clone();
+            m.root_kernels.set_proof_worker(*pid, m.env.len());
+        }
+        m.modules = self.modules.as_ref().map(|md| md.install());
+        m.visible = self.visible.clone();
+        m.visible_constants = self.visible_constants.clone();
+        m.loaded = self.loaded.clone();
+        m.import_revision = self.import_revision.map(|(_, len)| (m.env.revision(), len));
+        m.import_all_modules = self.import_all_modules.clone();
+        m.import_rank = self.import_rank.clone();
+        m.data_names = self.data_names;
+        m.project_opts = self.project_opts;
+        m.opts = self.project_opts;
+        m.xcache.red_version = m.info.red.version();
+        m.initialize_instance_view();
+        if let Some(cur) = m.modules.as_ref().and_then(|md| md.current) {
+            m.synth.view = 0;
+            m.synth.change_view(cur);
+        }
+        m
+    }
+}
+
+#[cfg(test)]
+mod proof_module_base_tests {
+    use super::*;
+
+    #[test]
+    fn proof_module_base_is_send_sync_and_isolates_workers() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ProofModuleBase>();
+
+        let mut main = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+        let shared_name = main.st.names.of("Shared.Base.val");
+        let prop = main.st.prop();
+        main.env.push(crate::env::Const {
+            name: shared_name, lparams: Vec::new(), ty: prop,
+            kind: crate::env::Kind::Axiom, unsafe_: false,
+        });
+        main.reset();
+        let base = main.snapshot_for_proof_worker();
+
+        // Main appends a new constant after snapshot (must go to private tail, not race with workers).
+        let main_only = main.st.names.of("Main.After.val");
+        let prop_m = main.st.prop();
+        main.env.push(crate::env::Const {
+            name: main_only, lparams: Vec::new(), ty: prop_m,
+            kind: crate::env::Kind::Axiom, unsafe_: false,
+        });
+
+        let handles: Vec<_> = (0..2).map(|idx| {
+            let base = base.clone();
+            std::thread::spawn(move || {
+                let mut w = base.install();
+                let sn = w.st.names.of("Shared.Base.val");
+                assert_eq!(sn, shared_name);
+                assert!(w.env.index_of(sn).is_some());
+                assert!(w.st.names.find_str(Name::ANON, "Main").is_none());
+                let wn = w.st.names.of(&format!("Worker.{idx}.val"));
+                let p = w.st.prop();
+                w.env.push(crate::env::Const {
+                    name: wn, lparams: Vec::new(), ty: p,
+                    kind: crate::env::Kind::Axiom, unsafe_: false,
+                });
+                assert!(w.env.index_of(wn).is_some());
+                w.clear_proof_caches();
+            })
+        }).collect();
+        for h in handles { h.join().unwrap(); }
+        assert!(main.env.index_of(main_only).is_some());
     }
 }

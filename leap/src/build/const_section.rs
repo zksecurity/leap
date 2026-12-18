@@ -70,7 +70,7 @@ impl DecodeMemo {
 
 /// A memo table by section-local ID: a read-only base a lane inherited, and the entries made since.
 pub(crate) struct MemoMap<V> {
-    base: Option<std::rc::Rc<FxHashMap<u32, V>>>,
+    base: Option<std::sync::Arc<FxHashMap<u32, V>>>,
     own: FxHashMap<u32, V>,
 }
 
@@ -91,7 +91,7 @@ impl<V> MemoMap<V> {
     /// The entries so far become the base, read and never written again. A memo is frozen once, in its lane.
     fn freeze(&mut self) {
         assert!(self.base.is_none(), "a decode memo frozen twice");
-        self.base = Some(std::rc::Rc::new(std::mem::take(&mut self.own)));
+        self.base = Some(std::sync::Arc::new(std::mem::take(&mut self.own)));
     }
 }
 

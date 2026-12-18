@@ -68,6 +68,9 @@ pub(super) struct Entries {
     base_ext: Option<Ref<'static>>,
     mono_ext: Option<Ref<'static>>,
     spec_ext: Option<Ref<'static>>,
+    spec_cache_ext: Option<Ref<'static>>,
+    spec_cache_key: Option<(Name, usize)>,
+    spec_cache_index: FxHashMap<u32, smallvec::SmallVec<[(State, State); 1]>>,
     impure_sig_ext: Option<Ref<'static>>,
     ir_decl_map_ext: Option<Ref<'static>>,
     pub(super) instance_pext: Option<Ref<'static>>,
@@ -110,6 +113,8 @@ impl Entries {
         crate::shared::clear_map(&mut self.impl_by_cases_on_cache);
         self.to_lcnf_flags_key = None;
         self.to_lcnf_flags_stamp = None;
+        self.spec_cache_key = None;
+        crate::shared::clear_map(&mut self.spec_cache_index);
     }
 
     pub(super) fn simp_decl_cache_matches(
@@ -1166,6 +1171,116 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(get_impure_sig_red_arg::<C>());
     rt.over_sig(ir_find_env_decl::<C>());
     rt.over_sig(lcnf_get_spec_entry_core::<C>());
+    rt.over("Lean.Compiler.LCNF.Specialize.findSpecCache?", find_spec_cache::<C>, Own::Borrow);
+    rt.over("Lean.Compiler.LCNF.Specialize.findSpecCache?._redArg", find_spec_cache::<C>, Own::Borrow);
+}
+
+const SPEC_CACHE_EXT: &str = "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt";
+
+#[inline]
+fn expr_hash_u32<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_>) -> R<u32> {
+    if !e.is_external() {
+        Ok(e.scalar_field::<u64>(e.num_objs(), 0) as u32)
+    } else {
+        Ok((super::super::handles::expr_data(rt, e)? & 0xFFFF_FFFF) as u32)
+    }
+}
+
+fn ensure_spec_cache_index<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
+    let module = rt.elab().module;
+    let key = (module, rt.host.exts.entries_revision);
+    if rt.host.exts.compiler_entries.spec_cache_key == Some(key) {
+        return Ok(());
+    }
+    let image_table = image_entry_table(rt, SPEC_CACHE_EXT)?;
+    let build_entries = collect_project_entries(rt, SPEC_CACHE_EXT);
+    let build_map: FxHashMap<ModuleId, Ref<'static>> = build_entries.into_iter().collect();
+    let srcs = imported(rt, module)?.srcs.clone();
+    let mut index: FxHashMap<u32, smallvec::SmallVec<[(State, State); 1]>> =
+        FxHashMap::with_capacity_and_hasher(16384, Default::default());
+    for (src, _) in srcs {
+        let arr: Option<Ref<'static>> = match src {
+            Src::Image(m) => visible_image_entries(rt, m as usize, &image_table).map(Persistent::get),
+            Src::Build(_, id) => build_map.get(&id).copied(),
+        };
+        let Some(arr) = arr else { continue };
+        let len = arr.array_size();
+        for k in 0..len {
+            let entry = arr.array_get(k);
+            let ek = entry.field(0);
+            let dn = entry.field(1);
+            let h = expr_hash_u32(rt, ek)?;
+            index.entry(h).or_default().push((State::of(ek), State::of(dn)));
+        }
+    }
+    rt.host.exts.compiler_entries.spec_cache_index = index;
+    rt.host.exts.compiler_entries.spec_cache_key = Some(key);
+    Ok(())
+}
+
+fn find_spec_cache_lookup<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env_ref: Ref<'_>,
+    key_ref: Ref<'_>,
+) -> R<Option<Obj>> {
+    let checked_env = Env::resolve(rt, env_ref)?;
+    if !checked_env.engine() || lean_states(checked_env.exts()) {
+        return Ok(None);
+    }
+    let key_h = expr_hash_u32(rt, key_ref)?;
+    let key_typed: Ref<'_, lean::Expr> = key_ref.downcast().map_err(Trap)?;
+    let ext = cached_ext(rt, |e| &mut e.spec_cache_ext, SPEC_CACHE_EXT)?;
+    let ext_base = ext.field(0);
+    let ext_i = ext_idx(ext_base);
+    let v = exts_version(checked_env.exts())?;
+    let has_local = v != 0
+        || rt.host.exts.carried.contains(&ext_i)
+        || rt.host.exts.base.contains_key(&ext_i);
+    if has_local {
+        let s = env_state(rt, ext_base, v, checked_env)?;
+        let mut local_matches: smallvec::SmallVec<[(State, State); 4]> = smallvec::SmallVec::new();
+        let mut list = s.ref_handle().field(1).field(0);
+        while !list.is_scalar() {
+            let entry = list.field(0);
+            let ek = entry.field(0);
+            if expr_hash_u32(rt, ek)? == key_h {
+                local_matches.push((State::of(ek), State::of(entry.field(1))));
+            }
+            list = list.field(1);
+        }
+        for (ek, dn) in local_matches {
+            let ek_typed: Ref<'_, lean::Expr> = ek.ref_handle().downcast().map_err(Trap)?;
+            if super::super::terms::expr_eq(rt, key_typed, ek_typed, false)? {
+                return Ok(Some(Obj::ctor(1, [dn.into_obj()], 0)));
+            }
+        }
+    }
+    ensure_spec_cache_index(rt)?;
+    let candidates = rt.host.exts.compiler_entries.spec_cache_index.get(&key_h).cloned();
+    if let Some(cands) = candidates {
+        for (ek, dn) in cands.into_iter().rev() {
+            let ek_typed: Ref<'_, lean::Expr> = ek.ref_handle().downcast().map_err(Trap)?;
+            if super::super::terms::expr_eq(rt, key_typed, ek_typed, false)? {
+                return Ok(Some(Obj::ctor(1, [dn.into_obj()], 0)));
+            }
+        }
+    }
+    Ok(Some(Obj::scalar(0)))
+}
+
+fn find_spec_cache<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
+    if !super::super::file_build() || a.len() < 3 {
+        return rt.fallback(a);
+    }
+    let Some([key, core_st_raw]) = rt.object_args(a, [0, a.len() - 2]) else {
+        return rt.fallback(a);
+    };
+    let env = core_st_raw.read_ref_cell(false).borrow().field(0).to_owned();
+    if let Some(opt) = find_spec_cache_lookup(rt, env.borrow(), key)? {
+        let out = Obj::ctor(0, [opt, Obj::scalar(0)], 0);
+        return Ok(out.into_raw() as u64);
+    }
+    rt.fallback(a)
 }
 
 pub(in crate::elab::lean_meta) fn trivial_struct_ext<C: Core>(rt: &mut Rt<H<C>>) -> R<Ref<'static>> {

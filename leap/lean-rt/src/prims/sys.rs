@@ -35,7 +35,7 @@ pub fn pure_thunk(value: Obj) -> Obj {
 
 /// Consume a value for storage in a cell that can outlive this native invocation.
 pub(crate) fn stored<H: Host>(rt: &mut Rt<H>, target: Ref<'_>, value: Obj) -> R<Obj> {
-    if target.object_kind() == ObjKind::Task { return retain_stored(rt, value, bx(0) as usize); }
+    if target.object_kind() == ObjKind::Task { return H::retain_shared_value(rt, value.borrow(), bx(0) as usize); }
     // A cell reachable from a cached global constant outlives every native invocation.
     if !target.is_persistent() && target.cell_context() == *H::cell_context(rt) { return Ok(value); }
     let previous = target.cell_value_addr();
@@ -76,7 +76,7 @@ pub fn ref_set<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<()>
     rt.note_ref_before_write(reference);
     if reference.is_shared_cell() {
         let previous = rt.taken.remove(&reference.addr()).unwrap_or(bx(0) as usize);
-        let value = retain_stored(rt, value, previous)?;
+        let value = H::retain_shared_value(rt, value.borrow(), previous)?;
         reference.put_shared_ref(value);
         return Ok(());
     }
@@ -89,7 +89,7 @@ pub fn swap_ref<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<Ob
     rt.note_ref_before_write(reference);
     if reference.is_shared_cell() {
         let previous = reference.read_ref_cell(false);
-        let value = retain_stored(rt, value, previous.borrow().addr())?;
+        let value = H::retain_shared_value(rt, value.borrow(), previous.borrow().addr())?;
         return Ok(reference.swap_shared_ref(value));
     }
     let value = stored(rt, reference, value)?;
@@ -149,7 +149,7 @@ fn force_shared_thunk<H: Host>(rt: &mut Rt<H>, thunk: Ref<'_>) -> R<Obj> {
         };
         // The application consumes its reference to the closure. Keep one to restore on a runtime trap.
         let result = rt.apply_obj::<Obj>(function.clone(), [Obj::scalar(0)])
-            .and_then(|value| retain_stored(rt, value, bx(0) as usize));
+            .and_then(|value| H::retain_shared_value(rt, value.borrow(), bx(0) as usize));
         match result {
             Ok(value) => return Ok(thunk.thunk_publish_shared_value(value)),
             Err(error) => {

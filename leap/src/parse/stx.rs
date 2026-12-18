@@ -2,15 +2,56 @@
 //! byte offsets into the file).
 use crate::name::Name;
 use std::rc::Rc;
+use std::sync::Arc;
+use num_bigint::BigInt;
+use crate::syntax::{LARGE_POSITIONS, intern_position, position_value};
 
 /// Lean's `SourceInfo`: `Orig` spans `pos..end` with leading whitespace from `lead` and trailing whitespace to
 /// `trail`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[derive(serde::Serialize, serde::Deserialize)]
+#[serde(into = "StoredInfo", try_from = "StoredInfo")]
 pub enum Info {
     None,
     Orig { lead: u32, pos: u32, trail: u32, end: u32 },
     Synth { pos: u32, end: u32, canonical: bool },
+}
+
+/// Parser closures can outlive the process that interned a synthetic span.
+/// Keep ordinary byte offsets in the compact syntax encoding.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum StoredInfo {
+    None,
+    Orig { lead: u32, pos: u32, trail: u32, end: u32 },
+    Synth { pos: u32, end: u32, canonical: bool },
+    LargeSynth { pos: Arc<BigInt>, end: Arc<BigInt>, canonical: bool },
+}
+
+impl From<Info> for StoredInfo {
+    fn from(info: Info) -> Self {
+        match info {
+            Info::None => Self::None,
+            Info::Orig { lead, pos, trail, end } => Self::Orig { lead, pos, trail, end },
+            Info::Synth { pos, end, canonical } if pos.max(end) >= LARGE_POSITIONS =>
+                Self::LargeSynth { pos: position_value(pos), end: position_value(end), canonical },
+            Info::Synth { pos, end, canonical } => Self::Synth { pos, end, canonical },
+        }
+    }
+}
+
+impl TryFrom<StoredInfo> for Info {
+    type Error = String;
+
+    fn try_from(info: StoredInfo) -> Result<Self, String> {
+        Ok(match info {
+            StoredInfo::None => Self::None,
+            StoredInfo::Orig { lead, pos, trail, end } => Self::Orig { lead, pos, trail, end },
+            StoredInfo::Synth { pos, end, canonical } => Self::Synth { pos, end, canonical },
+            StoredInfo::LargeSynth { pos, end, canonical } => Self::Synth {
+                pos: intern_position(pos)?, end: intern_position(end)?, canonical,
+            },
+        })
+    }
 }
 
 impl Info {
@@ -181,4 +222,14 @@ impl Stx {
             Stx::Missing => None,
         }
     }
+}
+
+#[test]
+fn large_synthetic_parser_positions_are_portable() {
+    let n = Arc::new(BigInt::from(1u128 << 101));
+    let info = Info::Synth { pos: intern_position(n.clone()).unwrap(), end: 42, canonical: false };
+    let bytes = bincode::serialize(&info).unwrap();
+    let StoredInfo::LargeSynth { pos, end, .. } = bincode::deserialize(&bytes).unwrap() else { panic!() };
+    assert_eq!((pos, end), (n, Arc::new(42.into())));
+    assert_eq!(bincode::deserialize::<Info>(&bytes).unwrap(), info);
 }

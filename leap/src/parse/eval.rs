@@ -335,7 +335,7 @@ pub struct Eval<'a, 'b> {
     kn: &'a Known,
     consts: &'a mut crate::shared::LaneMap<Name, V>,
     /// The file's text, for the substrings of syntax values.
-    pub text: Rc<str>,
+    pub text: std::sync::Arc<str>,
     /// The parser declarations being evaluated, innermost last.
     stack: Vec<Name>,
     /// The other declarations being unfolded, innermost last.
@@ -851,7 +851,7 @@ impl<'a, 'b> Eval<'a, 'b> {
         let pos = |e: &mut Self, p: u32| ctor(e, "String.Pos.Raw.mk", vec![V::Nat(p as u64)]);
         let substr = |e: &mut Self, a: u32, b: u32| {
             let (pa, pb) = (pos(e, a), pos(e, b));
-            ctor(e, "Substring.Raw.mk", vec![V::Str(src.clone()), pa, pb])
+            ctor(e, "Substring.Raw.mk", vec![V::Str(Rc::from(src.as_ref())), pa, pb])
         };
         let info = |e: &mut Self, i: Info| match i {
             Info::None => ctor(e, "Lean.SourceInfo.none", vec![]),
@@ -1406,7 +1406,7 @@ pub struct Rt<'a, 'b> {
     src: &'a mut Src<'b>,
     k: &'a Kinds,
     /// The file's text.
-    text: Rc<str>,
+    text: std::sync::Arc<str>,
     preds: &'a mut Preds,
 }
 
@@ -1419,7 +1419,7 @@ pub trait NsScope {
 }
 
 impl<'a, 'b> Rt<'a, 'b> {
-    pub fn new(src: &'a mut Src<'b>, k: &'a Kinds, text: Rc<str>, preds: &'a mut Preds) -> Rt<'a, 'b> {
+    pub fn new(src: &'a mut Src<'b>, k: &'a Kinds, text: std::sync::Arc<str>, preds: &'a mut Preds) -> Rt<'a, 'b> {
         Rt { src, k, text, preds }
     }
 }

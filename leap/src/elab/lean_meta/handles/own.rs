@@ -93,17 +93,14 @@ impl Drop for Objects {
 /// an owning reference, preventing pointer recycling and exclusive updates while it is recognized.
 #[derive(Default)]
 struct Published {
+    /// A lasting handle still names a slot in its runtime. Values entering
+    /// shared cells must carry ordinary Lean constructors for every term.
+    shared: bool,
     zygote_nodes: FxHashSet<Root>,
     nodes: FxHashSet<Root>,
     live_after_sweep: usize,
     path: SmallPath,
     open: Vec<bool>,
-}
-
-/// Whether `o` is a handle of the declaration's terms.
-#[inline(always)]
-fn local_handle(o: Ref<'_>) -> bool {
-    matches!(kind_of(o), Some((K_EXPR | K_LEVEL, HandleSlot::Local(_))))
 }
 
 /// Whether `o` is an environment's extensions object.
@@ -113,6 +110,13 @@ fn extensions(o: Ref<'_>) -> bool {
 }
 
 impl Published {
+    #[inline(always)]
+    fn convert_handle(&self, o: Ref<'_>) -> bool {
+        matches!(kind_of(o), Some((K_EXPR | K_LEVEL, slot))
+            if self.shared || matches!(slot, HandleSlot::Local(_)))
+    }
+
+
     fn layer_for_lane(&mut self) {
         assert!(self.zygote_nodes.is_empty(), "a lane forked from a lane");
         self.zygote_nodes = std::mem::take(&mut self.nodes);
@@ -172,7 +176,7 @@ impl Published {
                 true
             }
             lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk => field.ref_count() > 0,
-            lean_rt::obj::GraphNode::External => extensions(field) || local_handle(field),
+            lean_rt::obj::GraphNode::External => extensions(field) || self.convert_handle(field),
             lean_rt::obj::GraphNode::Promise | lean_rt::obj::GraphNode::Task => true,
         };
         if !kind_needs { return false; }
@@ -219,7 +223,7 @@ impl Published {
                 return Some(state.completed && state.converted && state.stable);
             }
             lean_rt::obj::GraphNode::External => {
-                return Some(!(extensions(o) || local_handle(o)));
+                return Some(!(extensions(o) || self.convert_handle(o)));
             }
         };
         let addr = o.addr();
@@ -311,7 +315,7 @@ impl Published {
                     continue;
                 }
                 lean_rt::obj::GraphNode::External => {
-                    if extensions(o) || local_handle(o) {
+                    if extensions(o) || self.convert_handle(o) {
                         if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                     }
                     continue;
@@ -386,7 +390,7 @@ impl Published {
                 return Some(state.completed && state.converted && state.stable);
             }
             lean_rt::obj::GraphNode::External => {
-                return Some(!(extensions(o) || local_handle(o)));
+                return Some(!(extensions(o) || self.convert_handle(o)));
             }
         };
         let addr = o.addr();
@@ -494,7 +498,7 @@ impl Published {
                     }
                     continue;
                 }
-                lean_rt::obj::GraphNode::External if extensions(o) || local_handle(o) => {
+                lean_rt::obj::GraphNode::External if extensions(o) || self.convert_handle(o) => {
                     if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                     continue;
                 }
@@ -840,6 +844,17 @@ impl Objects {
         self.copy_delta(rt, root, previous.as_ref().map_or_else(|| Ref::scalar(0), Obj::borrow)).map(|(value, _)| value)
     }
 
+    /// Keep a distinct publication index for shared cells. A graph certified
+    /// for the lifetime of this runtime may contain a handle in its table.
+    pub(crate) fn copy_shared<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: usize) -> R<Obj> {
+        self.published.shared = true;
+        // A single command can replace a shared reference many times.
+        // Release dead versions as the index grows, including while a
+        // declaration is still elaborating.
+        self.published.collect_grown(&mut self.persistent);
+        self.copy_cell(rt, root, previous)
+    }
+
     fn copy_graph<C: Core, const PUBLISH: bool>(&mut self, rt: &mut Rt<MetaHost<C>>, root: Ref, previous: Ref) -> R<(Obj, bool)> {
         let _meter = super::super::meters::enter(super::super::meters::Kind::Terms);
         if root.is_scalar() { return Ok((root.to_owned(), true)); }
@@ -857,7 +872,11 @@ impl Objects {
         if let Some((_, output)) = self.stable.get(&key) {
             return Ok((output.clone(), true));
         }
-        if PUBLISH {
+        // The immutability walk only recognizes converted outputs. A
+        // repeated shared write may instead extend the original input,
+        // with handles still in it. Use the conversion walk directly in
+        // that case so it stops at the memoized input as well.
+        if PUBLISH && !(self.published.shared && !self.stable.is_empty()) {
             let images = &mut rt.host.hs.images;
             let known_prior = !previous.is_scalar()
                 && (images.contains(previous.addr())
@@ -901,8 +920,12 @@ impl Objects {
                     if o.same(prior) {
                         let node_kind = o.graph_node();
                         if !matches!(node_kind, lean_rt::obj::GraphNode::Task | lean_rt::obj::GraphNode::Promise) {
-                            // A shared published subtree may still contain mutable cells.
-                            values.insert(key, Out::UnchangedUnstable);
+                            // Shared writes take their predecessor from
+                            // the immutable publication index. Other delta
+                            // callers can pass an uncertified predecessor.
+                            if !self.published.shared {
+                                values.insert(key, Out::UnchangedUnstable);
+                            }
                             continue;
                         }
                     }
@@ -915,13 +938,13 @@ impl Objects {
                         lean_rt::obj::GraphNode::Compound(fields) if !fields.is_empty() => {
                             (Shape::Compound, Children::Slice(fields))
                         }
-                        lean_rt::obj::GraphNode::External if local_handle(o) => {
+                        lean_rt::obj::GraphNode::External if self.published.convert_handle(o) => {
                             let (kind, id) = handle_id(o)?;
                             let st = rt.elab().m.st();
                             let closed = if kind == K_EXPR {
                                 !st.ex.has_fvar(Expr(id)) && !st.ex.has_any_mvar(Expr(id))
                             } else { !st.lv.has_mvar(Level(id)) };
-                            if closed {
+                            if closed && !self.published.shared {
                                 // Publication owns a persistent handle. The live handle keeps its slot and projected fields.
                                 let output = if kind == K_EXPR {
                                     let e = st.persist(Expr(id)).expect("a closed expression");
@@ -1006,7 +1029,7 @@ impl Objects {
                             lean_rt::obj::GraphNode::Leaf => continue,
                             lean_rt::obj::GraphNode::Compound(fs) if fs.is_empty() => continue,
                             lean_rt::obj::GraphNode::Ref | lean_rt::obj::GraphNode::Thunk if child.ref_count() <= 0 => continue,
-                            lean_rt::obj::GraphNode::External if !extensions(child) && !local_handle(child) => continue,
+                            lean_rt::obj::GraphNode::External if !extensions(child) && !self.published.convert_handle(child) => continue,
                             _ => {}
                         }
                         let crc = child.ref_count();
@@ -1171,6 +1194,12 @@ impl Objects {
                     if o.same(root) || shared {
                         self.published.retain(out);
                     }
+                    // A shared input that held native handles may occur
+                    // in many writes. Retain the conversion of the input
+                    // as well as certifying its portable result.
+                    if self.published.shared && shared && !o.same(out) {
+                        self.stable.insert(key, (o.to_owned(), output.clone()));
+                    }
                 } else if stable {
                     self.stable.insert(key, (o.to_owned(), output.clone()));
                 }
@@ -1303,6 +1332,57 @@ mod tests {
         assert!(published.immutable::<true>(next.borrow(), prior.borrow(), &mut images, &mut persistent));
         assert!(!published.nodes.contains(&child_id));
         assert!(published.nodes.contains(&next.borrow().id()));
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn shared_cells_materialize_lasting_native_handles() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            type Native = crate::meta::Meta;
+            super::super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::super::Meta::<Native>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
+            layer.rt.with_test_elab(&mut elab, |rt| {
+                let term = rt.elab().m.st().nat_lit(19);
+                let term = rt.elab().m.st().persist(term).unwrap();
+                let handle = expr(&mut rt.host, term);
+                let root = Obj::ctor(0, [handle.clone(), handle], 0);
+                let local = Objects::default().copy_published(rt, root.borrow()).unwrap();
+                assert!(local.borrow().same(root.borrow()));
+                let mut shared = Objects::default();
+                let first = shared.copy_shared(rt, local.borrow(), Ref::scalar(0).addr()).unwrap();
+                assert!(kind_of(first.borrow().field(0)).is_none());
+                assert!(first.borrow().field(0).same(first.borrow().field(1)));
+                let next = Obj::ctor(0, [first.clone(), root], 0);
+                let second = shared.copy_shared(rt, next.borrow(), first.borrow().addr()).unwrap();
+                assert!(second.borrow().field(0).same(first.borrow()));
+                assert!(kind_of(second.borrow().field(1).field(0)).is_none());
+                assert!(first.borrow().same(second.borrow().field(1)));
+
+                // The input of a growing list can still contain native
+                // terms. Each write reuses the converted tail.
+                let mut input = local;
+                let mut output = first.clone();
+                for i in 0..1024 {
+                    let next = Obj::ctor(0, [Obj::scalar(i), input], 0);
+                    input = next.clone();
+                    let published = shared.copy_shared(rt, next.borrow(), output.borrow().addr()).unwrap();
+                    assert!(published.borrow().field(1).same(output.borrow()));
+                    output = published;
+                }
+
+                // One long command repeatedly swaps a reference. Only
+                // the last version and the live roots above must survive.
+                let mut value = Obj::scalar(0);
+                for i in 0..10_000 {
+                    let next = Obj::ctor(0, [Obj::scalar(i)], 0);
+                    value = shared.copy_shared(rt, next.borrow(), value.borrow().addr()).unwrap();
+                }
+                assert!(shared.published.nodes.len() < 4096);
+                assert!(shared.published.contains(first.borrow()));
+                assert!(shared.published.contains(value.borrow()));
+            });
+        }).unwrap().join().unwrap();
     }
 
     #[test]

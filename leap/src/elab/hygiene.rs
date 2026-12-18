@@ -21,7 +21,7 @@ const FIRST_SCOPE: u64 = FRONTEND_SCOPE + 1;
 struct Quot {
     module: Option<Name>,
     /// The indices the module's contexts have taken (Lean's `usedQuotCtxts`).
-    used: std::rc::Rc<rustc_hash::FxHashSet<u32>>,
+    used: im::HashSet<u32, rustc_hash::FxBuildHasher>,
     idx: Option<u32>,
     next: u64,
     /// The counter shared by deferred handlers of the current declaration.
@@ -48,6 +48,30 @@ pub(super) struct HandlerQuotation {
 
 thread_local! {
     static QUOT: RefCell<Quot> = RefCell::new(Quot::default());
+}
+
+/// A proof continues its header's quotation context. The used indices
+/// are persistent, while each branch advances its own scope counter.
+pub(super) struct BranchQuotation {
+    used: im::HashSet<u32, rustc_hash::FxBuildHasher>,
+    idx: Option<u32>,
+    next: u64,
+    realizing: bool,
+}
+
+impl BranchQuotation {
+    pub(super) fn capture() -> Self {
+        QUOT.with_borrow(|q| Self {
+            used: q.used.clone(), idx: q.idx, next: q.next, realizing: q.realizing,
+        })
+    }
+
+    pub(super) fn install(self, module: Name) {
+        QUOT.set(Quot {
+            module: Some(module), used: self.used, idx: self.idx, next: self.next,
+            handlers: None, realizing: self.realizing,
+        });
+    }
 }
 
 /// The command's macro scope counter (Lean's `Command.State.nextMacroScope`, threaded into `Core` and `Term`): the
@@ -140,7 +164,7 @@ impl<C: Core> Elab<C> {
             while q.used.contains(&idx) {
                 idx = idx.wrapping_add(1);
             }
-            std::rc::Rc::make_mut(&mut q.used).insert(idx);
+            q.used.insert(idx);
             let outer = (q.idx.replace(idx), q.next, q.handlers.take(), scope);
             q.next = FIRST_SCOPE;
             outer
@@ -454,4 +478,27 @@ mod tests {
         let r = review(&mut names, v.name, imported, ctx, &[53]);
         assert_eq!(names.display(r), "x._@.M.123._hygCtx.41.M.123._hygCtx._hyg.53");
     }
+
+    #[test]
+    fn proof_worker_continues_the_headers_quotation_context() {
+        let saved = QUOT.take();
+        QUOT.set(Quot { idx: Some(123), next: 41, used: [123u32].into_iter().collect(), ..Quot::default() });
+        let first = BranchQuotation::capture();
+        advance_next_scope(45);
+        let second = BranchQuotation::capture();
+        QUOT.set(saved);
+        std::thread::spawn(move || {
+            let mut names = Names::new();
+            let module = names.of("M");
+            first.install(module);
+            let ctx = quot_context(&mut names, module);
+            assert_eq!(names.display(ctx), "M.123._hygCtx");
+            assert!(QUOT.with_borrow(|q| q.used.contains(&123)));
+            assert_eq!(next_scope(), 41);
+            advance_next_scope(80);
+            second.install(module);
+            assert_eq!(next_scope(), 45);
+        }).join().unwrap();
+    }
+
 }

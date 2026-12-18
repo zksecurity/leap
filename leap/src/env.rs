@@ -6,7 +6,6 @@ use crate::level::{LNode, Level, LevelStore, Levels};
 use crate::name::{MapPrefix, MapVec, Name, Names};
 use num_bigint::BigUint;
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 mod index;
@@ -624,7 +623,7 @@ impl ImportedConstants {
 
     #[cold]
     #[inline(never)]
-    fn decode_value(&self, i: usize, mapped: &[Rc<MappedModule>], st: &Store, lane_memos: Option<&LaneMemos>) -> Const {
+    fn decode_value(&self, i: usize, mapped: &[Arc<MappedModule>], st: &Store, lane_memos: Option<&LaneMemos>) -> Const {
         match &self.lazy {
             Some(l) => {
                 let meta = l.get(i);
@@ -635,7 +634,7 @@ impl ImportedConstants {
     }
 
     #[inline]
-    fn get_with(&self, i: usize, mapped: &[Rc<MappedModule>], st: &Store) -> &Const {
+    fn get_with(&self, i: usize, mapped: &[Arc<MappedModule>], st: &Store) -> &Const {
         self.decoded_slot(i).get_or_init(|| Box::new(self.decode_value(i, mapped, st, None)))
     }
 
@@ -654,7 +653,7 @@ impl ImportedConstants {
 pub(crate) struct Walk {
     from: usize,
     to: usize,
-    steps: std::rc::Rc<[(Name, u32, u32)]>,
+    steps: Arc<[(Name, u32, u32)]>,
 }
 
 const ZYGOTE_CONST_BASE: usize = 0x5c00_0000_0000;
@@ -776,7 +775,7 @@ pub struct MappedModule {
     /// Validated `ConstSection` header offsets, parsed once on first access.
     layout: OnceLock<crate::build::const_section::ConstSectionLayout>,
     /// Per-module decode memo in this process (lane), allocated on first constant decode.
-    memo: std::cell::RefCell<Option<Box<crate::build::const_section::DecodeMemo>>>,
+    memo: std::sync::Mutex<Option<Box<crate::build::const_section::DecodeMemo>>>,
 }
 
 impl MappedModule {
@@ -788,7 +787,7 @@ impl MappedModule {
             artifact,
             artifact_id: intern_artifact(artifact),
             layout: OnceLock::new(),
-            memo: std::cell::RefCell::new(None),
+            memo: std::sync::Mutex::new(None),
         })
     }
 
@@ -800,7 +799,7 @@ impl MappedModule {
             artifact,
             artifact_id: intern_artifact(artifact),
             layout: OnceLock::new(),
-            memo: std::cell::RefCell::new(None),
+            memo: std::sync::Mutex::new(None),
         }
     }
 
@@ -869,7 +868,7 @@ impl MappedModule {
             let memo = map.entry(mod_idx).or_insert_with(|| Box::new(crate::build::const_section::DecodeMemo::default()));
             return f(memo);
         }
-        let mut guard = self.memo.borrow_mut();
+        let mut guard = self.memo.lock().expect("mapped module decode memo");
         let memo = guard.get_or_insert_with(|| Box::new(crate::build::const_section::DecodeMemo::default()));
         f(memo)
     }
@@ -1009,6 +1008,10 @@ impl LocalMeta {
 #[derive(Default)]
 struct LocalConstants {
     prefix: ConstantPrefix,
+    /// When true, `prefix` is shared with proof workers and must not be mutated; new constants go to `tail`.
+    frozen: bool,
+    /// Thread-private constants appended after `prefix.len` once `frozen` is set.
+    tail: Vec<Option<Box<Const>>>,
     /// Fixed-size chunks of packed 12-byte `LocalMeta` records (eliminates doubling slack).
     meta_chunks: Vec<Vec<LocalMeta>>,
     wide_lparams: rustc_hash::FxHashMap<usize, u32>,
@@ -1016,6 +1019,11 @@ struct LocalConstants {
 
 impl LocalConstants {
     fn reserve_slot(&mut self) -> usize {
+        if self.frozen {
+            let index = self.prefix.len + self.tail.len();
+            self.tail.push(None);
+            return index;
+        }
         let index = self.prefix.len;
         if index % CONSTANT_CHUNK == 0 {
             Arc::make_mut(&mut self.prefix.chunks).push(OnceLock::new());
@@ -1041,12 +1049,21 @@ impl LocalConstants {
         self.meta_chunks[index / LOCAL_META_CHUNK][index % LOCAL_META_CHUNK]
     }
 
+    fn get_mut_local(&mut self, index: usize) -> Option<&mut Const> {
+        let tail_idx = index.checked_sub(self.prefix.len)?;
+        self.tail.get_mut(tail_idx)?.as_deref_mut()
+    }
+
     fn push(&mut self, constant: Const) {
         let name = constant.name;
         let lparams = constant.lparams.len() as u32;
         let index = self.reserve_slot();
         self.push_meta(index, name, LOCAL_META_EAGER_MOD, 0, lparams);
-        self.prefix.slot(index).set(Box::new(constant)).expect("a new constant position");
+        if self.frozen {
+            self.tail[index - self.prefix.len] = Some(Box::new(constant));
+        } else {
+            self.prefix.slot(index).set(Box::new(constant)).expect("a new constant position");
+        }
     }
 
     fn push_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) {
@@ -1056,7 +1073,7 @@ impl LocalConstants {
     }
 
     #[inline]
-    fn len(&self) -> usize { self.prefix.len }
+    fn len(&self) -> usize { self.prefix.len + self.tail.len() }
 
     #[inline]
     fn name_at(&self, index: usize) -> Name { self.meta_at(index).name }
@@ -1073,19 +1090,26 @@ impl LocalConstants {
 
     #[inline]
     fn get_if_decoded(&self, index: usize) -> Option<&Const> {
-        self.prefix.get_slot(index)?.get().map(Box::as_ref)
+        if index < self.prefix.len {
+            self.prefix.get_slot(index)?.get().map(Box::as_ref)
+        } else {
+            self.tail.get(index - self.prefix.len)?.as_deref()
+        }
     }
 
     #[cold]
     #[inline(never)]
-    fn decode_value(&self, index: usize, mapped: &[Rc<MappedModule>], st: &Store, lane_memos: Option<&LaneMemos>) -> Const {
+    fn decode_value(&self, index: usize, mapped: &[Arc<MappedModule>], st: &Store, lane_memos: Option<&LaneMemos>) -> Const {
         let (mod_idx, const_idx) = self.meta_at(index).source();
         assert!(mod_idx != u32::MAX, "uninitialized eager constant slot {index}");
         mapped[mod_idx as usize].decode_const(mod_idx, const_idx, st, lane_memos)
     }
 
     #[inline]
-    fn at(&self, index: usize, mapped: &[Rc<MappedModule>], st: &Store) -> &Const {
+    fn at(&self, index: usize, mapped: &[Arc<MappedModule>], st: &Store) -> &Const {
+        if index >= self.prefix.len {
+            return self.tail[index - self.prefix.len].as_deref().expect("decoded tail constant");
+        }
         let slot = self.prefix.slot(index);
         if let Some(c) = slot.get() {
             return c;
@@ -1095,13 +1119,13 @@ impl LocalConstants {
 
     #[cold]
     #[inline(never)]
-    fn decode_lazy<'a>(&self, index: usize, slot: &'a OnceLock<Box<Const>>, mapped: &[Rc<MappedModule>], st: &Store) -> &'a Const {
+    fn decode_lazy<'a>(&self, index: usize, slot: &'a OnceLock<Box<Const>>, mapped: &[Arc<MappedModule>], st: &Store) -> &'a Const {
         let (mod_idx, const_idx) = self.meta_at(index).source();
         assert!(mod_idx != u32::MAX, "uninitialized eager constant slot {index}");
         slot.get_or_init(|| Box::new(mapped[mod_idx as usize].decode_const(mod_idx, const_idx, st, None))).as_ref()
     }
 
-    fn iter<'a>(&'a self, mapped: &'a [Rc<MappedModule>], st: &'a Store) -> impl Iterator<Item = &'a Const> {
+    fn iter<'a>(&'a self, mapped: &'a [Arc<MappedModule>], st: &'a Store) -> impl Iterator<Item = &'a Const> {
         (0..self.len()).map(move |i| self.at(i, mapped, st))
     }
 }
@@ -1290,7 +1314,7 @@ pub struct Env {
     imported: Arc<ImportedConstants>,
     consts: LocalConstants,
     /// Mapped artifact `Section::Constants` backing lazy constants, `wf`, `structural`, and theorem proofs.
-    mapped: Vec<Rc<MappedModule>>,
+    mapped: Vec<Arc<MappedModule>>,
     /// The constant of each name id, `u32::MAX` for names without one: the snapshot's, mapped, then those
     /// [`Env::push`] adds.
     index: MapVec<u32>,
@@ -1306,6 +1330,7 @@ pub struct Env {
     lane_memos: Option<LaneMemos>,
     lane_wf: Option<LaneCache<Name, WfEqnInfo>>,
     lane_structural: Option<LaneCache<Name, StructuralEqnInfo>>,
+    lane_thm_values: Option<LaneCache<(u32, u32), Expr>>,
     revisions: MapVec<ConstantRevision>,
     revision: usize,
     /// The latest walk [`Env::enter`] took, which the next entry with the same revisions takes again.
@@ -1323,7 +1348,7 @@ impl Env {
     /// Drop per-module constant decode memos (e.g. after single-module parser startup).
     pub fn clear_decode_memos(&self) {
         for m in &self.mapped {
-            *m.memo.borrow_mut() = None;
+            *m.memo.lock().expect("mapped module decode memo") = None;
         }
         if let Some(lane_memos) = &self.lane_memos {
             lane_memos.borrow_mut().clear();
@@ -1355,7 +1380,7 @@ impl Env {
         let index_base = Arc::new(IndexBase::Constants(consts.len()));
         Env { imported: Arc::default(), consts: consts.into_iter().collect(), mapped: Vec::new(), index, index_base,
             wf: Default::default(), structural: Default::default(), wf_lazy: Default::default(),
-            structural_lazy: Default::default(), lane_decoded: None, lane_memos: None, lane_wf: None, lane_structural: None,
+            structural_lazy: Default::default(), lane_decoded: None, lane_memos: None, lane_wf: None, lane_structural: None, lane_thm_values: None,
             revisions: MapVec::default(), revision: 0, last_walk: None, repeated,
             kernel_only: Default::default() }
     }
@@ -1366,11 +1391,12 @@ impl Env {
         self.lane_memos = Some(Default::default());
         self.lane_wf = Some(LaneCache::new());
         self.lane_structural = Some(LaneCache::new());
+        self.lane_thm_values = Some(LaneCache::new());
     }
 
     pub(crate) fn add_mapped_module(&mut self, module: MappedModule) -> u32 {
         let idx = u32::try_from(self.mapped.len()).expect("mapped module count fits in u32");
-        self.mapped.push(Rc::new(module));
+        self.mapped.push(Arc::new(module));
         idx
     }
 
@@ -1463,6 +1489,9 @@ impl Env {
             return e;
         }
         let (mod_idx, node_idx) = value.source().expect("lazy theorem proof source");
+        if let Some(cache) = &self.lane_thm_values {
+            return *cache.get_or_init((mod_idx, node_idx), || self.decode_lazy_expr(st, mod_idx, node_idx));
+        }
         let e = self.decode_lazy_expr(st, mod_idx, node_idx);
         value.set(e);
         e
@@ -1511,6 +1540,17 @@ impl Env {
 
     /// Add a constant, after the environment's; its terms must outlive the declaration (persisted). Its
     /// position among the constants is returned.
+    /// Replace a pending local theorem's placeholder proof value once its async proof finishes.
+    pub fn set_thm_value(&mut self, name: Name, value: Expr) {
+        let idx = self.index_of(name).expect("pending theorem in env");
+        let local = idx.checked_sub(self.imported.len()).expect("pending theorem is local");
+        let c = self.consts.get_mut_local(local).expect("pending theorem is in mutable tail");
+        match &mut c.kind {
+            Kind::Thm { value: slot, .. } => *slot = value.into(),
+            _ => panic!("set_thm_value on non-theorem"),
+        }
+    }
+
     pub fn push(&mut self, c: Const) -> usize {
         let (i, n) = (self.len(), c.name.0 as usize);
         while self.index.len() <= n {
@@ -1605,7 +1645,7 @@ impl Env {
         } else {
             if let Some(c) = self.consts.get_if_decoded(i - count) { return c; }
             if let Some(lane) = &self.lane_decoded && let Some(c) = lane.get(i) { return c; }
-            self.consts.prefix.at(i - count)
+            self.consts.get_if_decoded(i - count).expect("eager local constant")
         }
     }
     #[inline]
@@ -2377,7 +2417,7 @@ fn read_lazy_deps(
     path: &Path,
     artifacts_dir: Option<&Path>,
     repeated: &mut rustc_hash::FxHashMap<Name, Vec<u32>>,
-) -> (ImportedConstants, Vec<Rc<MappedModule>>, rustc_hash::FxHashMap<Name, LazyWf>, rustc_hash::FxHashMap<Name, LazyStructural>) {
+) -> (ImportedConstants, Vec<Arc<MappedModule>>, rustc_hash::FxHashMap<Name, LazyWf>, rustc_hash::FxHashMap<Name, LazyStructural>) {
     let map = snapshot_mapping(path).unwrap_or_else(|| panic!("{}: empty lazy_deps", path.display()));
     let (consts_offset, n_consts, mapped, wf_lazy, structural_lazy) = {
         let data: &[u8] = &map;
@@ -2395,7 +2435,7 @@ fn read_lazy_deps(
             r.1 += 8;
             let len = u64::from_le_bytes(r.0[r.1..r.1 + 8].try_into().unwrap()) as usize;
             r.1 += 8;
-            mapped.push(Rc::new(MappedModule::deferred(crate::artifact::path(store_dir, &hash), offset, len, hash)));
+            mapped.push(Arc::new(MappedModule::deferred(crate::artifact::path(store_dir, &hash), offset, len, hash)));
         }
         let n_consts = r.u32() as usize;
         let consts_offset = r.1;
@@ -2481,7 +2521,7 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
     let env = Env { imported, consts: LocalConstants::default(),
         mapped, index, index_base: Arc::new(IndexBase::File(index_file)), wf: read_wf(dir).expect("wf.bin").into(),
         structural: read_structural(dir).expect("structural.bin").into(), wf_lazy,
-        structural_lazy, lane_decoded: None, lane_memos: None, lane_wf: None, lane_structural: None, revisions: MapVec::default(),
+        structural_lazy, lane_decoded: None, lane_memos: None, lane_wf: None, lane_structural: None, lane_thm_values: None, revisions: MapVec::default(),
         revision: 0, last_walk: None, repeated, kernel_only: Default::default() };
     (Store { names, lv, ex, pool: MapPool::default(), fvar_alias: Default::default(), aliased_roots: Default::default(), fvar_alias_ver: 0, aliased_root_events: Vec::new() }, env, stamp)
 }
@@ -2971,5 +3011,134 @@ mod structural_source_tests {
         assert_eq!(lc.name_at(eager_idx), Name(999_999));
         assert_eq!(lc.lparam_count(eager_idx), 300);
         assert_eq!(lc.meta_at(eager_idx).source(), (u32::MAX, 0));
+    }
+}
+
+/// Thread-shareable module-entry snapshot of [`Env`].
+#[derive(Clone)]
+pub(crate) struct ProofEnvBase {
+    imported: Arc<ImportedConstants>,
+    local_prefix: ConstantPrefix,
+    local_tail: Arc<Vec<Option<Const>>>,
+    meta_chunks: Arc<Vec<Vec<LocalMeta>>>,
+    wide_lparams: Arc<rustc_hash::FxHashMap<usize, u32>>,
+    mapped: Arc<Vec<Arc<MappedModule>>>,
+    index: Arc<Vec<u32>>,
+    index_base: Arc<IndexBase>,
+    wf: crate::shared::Shared<rustc_hash::FxHashMap<Name, WfEqnInfo>>,
+    structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, StructuralEqnInfo>>,
+    wf_lazy: crate::shared::Shared<rustc_hash::FxHashMap<Name, LazyWf>>,
+    structural_lazy: crate::shared::Shared<rustc_hash::FxHashMap<Name, LazyStructural>>,
+    repeated: Arc<rustc_hash::FxHashMap<Name, Vec<u32>>>,
+    kernel_only: Arc<rustc_hash::FxHashSet<usize>>,
+}
+
+impl Env {
+    /// Freeze the current constant prefix for proof workers and return a `Send + Sync` snapshot.
+    /// Both the command thread and every worker decode subsequent lazy constants into thread-private lane caches.
+    pub(crate) fn snapshot_for_proof_worker(&mut self) -> ProofEnvBase {
+        if self.lane_decoded.is_none() {
+            self.layer_for_lane();
+        }
+        self.consts.frozen = true;
+        let tail: Vec<Option<Const>> = self.consts.tail.iter().map(|c| c.as_deref().cloned()).collect();
+        ProofEnvBase {
+            imported: self.imported.clone(),
+            local_prefix: self.consts.prefix.clone(),
+            local_tail: Arc::new(tail),
+            meta_chunks: Arc::new(self.consts.meta_chunks.clone()),
+            wide_lparams: Arc::new(self.consts.wide_lparams.clone()),
+            mapped: Arc::new(self.mapped.clone()),
+            index: Arc::new(self.index.as_slice().to_vec()),
+            index_base: self.index_base.clone(),
+            wf: self.wf.clone(),
+            structural: self.structural.clone(),
+            wf_lazy: self.wf_lazy.clone(),
+            structural_lazy: self.structural_lazy.clone(),
+            repeated: Arc::new(self.repeated.clone()),
+            kernel_only: Arc::new(self.kernel_only.clone()),
+        }
+    }
+}
+
+impl ProofEnvBase {
+    pub(crate) fn install(&self) -> Env {
+        let mut index = MapVec::default();
+        index.extend_from_slice(&self.index);
+        let tail: Vec<Option<Box<Const>>> = self.local_tail.iter().map(|c| c.clone().map(Box::new)).collect();
+        let mut env = Env {
+            imported: self.imported.clone(),
+            consts: LocalConstants {
+                prefix: self.local_prefix.clone(),
+                frozen: true,
+                tail,
+                meta_chunks: (*self.meta_chunks).clone(),
+                wide_lparams: (*self.wide_lparams).clone(),
+            },
+            mapped: (*self.mapped).clone(),
+            index,
+            index_base: self.index_base.clone(),
+            wf: self.wf.clone(),
+            structural: self.structural.clone(),
+            wf_lazy: self.wf_lazy.clone(),
+            structural_lazy: self.structural_lazy.clone(),
+            lane_decoded: None,
+            lane_memos: None,
+            lane_wf: None,
+            lane_structural: None,
+            lane_thm_values: None,
+            revisions: MapVec::default(),
+            revision: 0,
+            last_walk: None,
+            repeated: (*self.repeated).clone(),
+            kernel_only: (*self.kernel_only).clone(),
+        };
+        env.layer_for_lane();
+        env
+    }
+}
+
+#[cfg(test)]
+mod proof_env_base_tests {
+    use super::*;
+    #[test]
+    fn proof_bases_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ProofEnvBase>();
+        assert_send_sync::<crate::info::ProofInfoBase>();
+        assert_send_sync::<crate::modules::ProofModulesBase>();
+    }
+}
+
+/// Thread-shareable module-entry snapshot of [`Store`].
+#[derive(Clone)]
+pub(crate) struct ProofStoreBase {
+    names: crate::name::ProofNamesBase,
+    lv: crate::level::ProofLevelsBase,
+    ex: crate::expr::ProofExprsBase,
+}
+
+impl Store {
+    pub(crate) fn snapshot_for_proof_worker(&mut self) -> ProofStoreBase {
+        ProofStoreBase {
+            names: self.names.snapshot_for_proof_worker(),
+            lv: self.lv.snapshot_for_proof_worker(),
+            ex: self.ex.snapshot_for_proof_worker(),
+        }
+    }
+}
+
+impl ProofStoreBase {
+    pub(crate) fn install(&self) -> Store {
+        Store {
+            names: self.names.install(),
+            lv: self.lv.install(),
+            ex: self.ex.install(),
+            pool: MapPool::default(),
+            fvar_alias: Default::default(),
+            aliased_roots: Default::default(),
+            fvar_alias_ver: 0,
+            aliased_root_events: Vec::new(),
+        }
     }
 }

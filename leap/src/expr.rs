@@ -90,7 +90,7 @@ pub enum KVal {
     Name(Name),
     Nat(BigUint),
     Int(num_bigint::BigInt),
-    Syntax(std::rc::Rc<syntax_value::SyntaxValue>),
+    Syntax(std::sync::Arc<syntax_value::SyntaxValue>),
 }
 
 /// The snapshot form of a node. In local storage, an application's unused `c` and `d` cache its head and arity.
@@ -326,6 +326,7 @@ pub fn hash_node(n: &Node) -> u32 {
 /// Linear probing over local node indices and hash fingerprints. Empty slots are zero; occupied slots hold
 /// the one-based index below the hash bits outside the mask, the smallest power of two minus one that covers the
 /// table. A hash's probe starts at its bits under the mask scaled to the table. Full equality resolves collisions.
+#[derive(Clone)]
 struct LocalTable {
     slots: Vec<u32>,
     len: usize,
@@ -778,7 +779,7 @@ pub struct Exprs {
     pindex: std::cell::RefCell<PersistedIndex>,
     /// In a lane, the index of the terms the zygote had persisted when it forked the lane: read, never written, so
     /// the lane does not copy its pages ([`Exprs::layer_for_lane`]).
-    zygote_index: Option<PersistedIndex>,
+    zygote_index: Option<std::sync::Arc<PersistedIndex>>,
     /// Direct-mapped inline-key cache in front of both tables for non-`App` nodes: zero `StoredNode`/`BaseNodes`
     /// reads on hit. Starts at `1 << FRONT_MIN_BITS` entries (8 KiB) and grows fourfold up to `1 << FRONT_BITS` (256 KiB).
     bvar_cache: [u32; 64],
@@ -1841,7 +1842,7 @@ impl Exprs {
         let own = PersistedIndex::new(self.nodes.plen());
         let mut zygote = std::mem::replace(self.pindex.get_mut(), own);
         zygote.open_hashes = Vec::new();
-        self.zygote_index = Some(zygote);
+        self.zygote_index = Some(std::sync::Arc::new(zygote));
     }
     /// The id of the first persisted term.
     #[inline]
@@ -2014,6 +2015,7 @@ const INDEX_BITS: u32 = 26;
 /// runs of about one size merge into a run built in fresh memory, so that no page of a closed run is written again. A
 /// process forked from this one (a lane, from the zygote) then keeps sharing those pages while this one grows the
 /// index, instead of keeping the old copy of every page an insert writes.
+#[derive(Clone)]
 struct PersistedIndex {
     /// A one-bit filter over the closed runs' hashes, allocated only when a run closes (`closed` is non-empty):
     /// a single-module lane rarely closes a run, so it avoids allocating and faulting an 8 MiB filter array.
@@ -2109,6 +2111,7 @@ impl PersistedIndex {
 /// The terms at positions from `from` of the persistent segment that a run of a [`PersistedIndex`] holds: hash slots
 /// (positions relative to `from`) and a one-bit filter of their hashes, which most lookups of other terms stop at, empty
 /// until the run's first term.
+#[derive(Clone)]
 struct Run {
     from: usize,
     table: LocalTable,
@@ -2456,5 +2459,137 @@ mod tests {
         let late_lam = st.mk(E::Lam(Name(1), BI::Default, f, late_fvar));
         assert_eq!(st.mk(E::Lam(Name(1), BI::Default, f, late_fvar)), late_lam);
         assert_eq!(st.app(cur, late_fvar), st.app(cur, late_fvar));
+    }
+}
+
+#[derive(Clone)]
+struct ProofPoolBase<T: Clone> {
+    local: std::sync::Arc<Vec<T>>,
+    persisted: std::sync::Arc<Vec<T>>,
+    persists_new: bool,
+}
+
+impl<T: Clone + Eq + std::hash::Hash> Pool<T> {
+    fn snapshot_for_proof_worker(&self) -> ProofPoolBase<T> {
+        let mut persisted = Vec::with_capacity(self.persisted.len());
+        for i in 0..self.persisted.len() {
+            persisted.push(self.persisted.get(i).clone());
+        }
+        ProofPoolBase {
+            local: std::sync::Arc::new(self.local.clone()),
+            persisted: std::sync::Arc::new(persisted),
+            persists_new: self.persists_new,
+        }
+    }
+}
+
+impl<T: Clone + Eq + std::hash::Hash> ProofPoolBase<T> {
+    fn install(&self) -> Pool<T> {
+        let persisted = ChunkedArena::new();
+        for item in self.persisted.iter() {
+            persisted.push_shared(item.clone());
+        }
+        Pool {
+            local: (*self.local).clone(),
+            persisted,
+            index: std::cell::RefCell::new(None),
+            persists_new: self.persists_new,
+        }
+    }
+}
+
+/// Thread-shareable module-entry snapshot of [`Exprs`].
+#[derive(Clone)]
+pub(crate) struct ProofExprsBase {
+    base_nodes: std::sync::Arc<BaseNodes>,
+    base_info: &'static [Info],
+    base_properties: &'static [u16],
+    base_table: &'static [u32],
+    base_id_mask: u32,
+    base_len: u32,
+    base_limits: [u32; 5],
+    persistent_capacity: usize,
+    persisted_nodes: std::sync::Arc<Vec<StoredNode>>,
+    persisted_properties: std::sync::Arc<Vec<u32>>,
+    zygote_index: Option<std::sync::Arc<PersistedIndex>>,
+    pindex: std::sync::Arc<PersistedIndex>,
+    bignats: ProofPoolBase<BigUint>,
+    strs: ProofPoolBase<Box<str>>,
+    kvs: ProofPoolBase<Box<[(Name, KVal)]>>,
+    checkpoint: (usize, usize, usize, usize),
+    closed_persisted: bool,
+}
+
+impl Exprs {
+    pub(crate) fn snapshot_for_proof_worker(&mut self) -> ProofExprsBase {
+        assert_eq!(self.nodes.len(), 0, "Exprs::snapshot_for_proof_worker requires rewound local segment");
+        let persisted_nodes = std::sync::Arc::new(self.nodes.persisted().to_vec());
+        let persisted_properties = std::sync::Arc::new(self.properties.persisted().to_vec());
+        let pindex = std::sync::Arc::new(self.pindex.get_mut().clone());
+        ProofExprsBase {
+            base_nodes: self.base_nodes.clone(),
+            base_info: self.base_info,
+            base_properties: self.base_properties,
+            base_table: self.base_table,
+            base_id_mask: self.base_id_mask,
+            base_len: self.base_len,
+            base_limits: self.base_limits,
+            persistent_capacity: self.nodes.persistent_capacity(),
+            persisted_nodes,
+            persisted_properties,
+            zygote_index: self.zygote_index.clone(),
+            pindex,
+            bignats: self.bignats.snapshot_for_proof_worker(),
+            strs: self.strs.snapshot_for_proof_worker(),
+            kvs: self.kvs.snapshot_for_proof_worker(),
+            checkpoint: self.checkpoint,
+            closed_persisted: self.closed_persisted,
+        }
+    }
+}
+
+impl ProofExprsBase {
+    pub(crate) fn install(&self) -> Exprs {
+        let mut nodes = Slab::new(self.persistent_capacity);
+        let mut properties = Slab::new(self.persistent_capacity);
+        for &n in self.persisted_nodes.iter() { nodes.persist(n); }
+        for &pr in self.persisted_properties.iter() { properties.persist(pr); }
+        Exprs {
+            base_nodes: self.base_nodes.clone(),
+            base_info: self.base_info,
+            base_properties: self.base_properties,
+            base_table: self.base_table,
+            base_id_mask: self.base_id_mask,
+            nodes,
+            properties,
+            local: LocalTable::new(),
+            local_hashes: Vec::new(),
+            app_table: vec![[0; 4]; 1 << APP_TABLE_MIN_BITS].into_boxed_slice(),
+            app_table_shift: 32 - APP_TABLE_MIN_BITS,
+            app_table_len: 0,
+            app_table_gen: 1,
+            app_table_exact: true,
+            pindex: std::cell::RefCell::new((*self.pindex).clone()),
+            zygote_index: self.zygote_index.clone(),
+            bvar_cache: [u32::MAX; 64],
+            front: vec![FrontEntry::default(); 1 << FRONT_MIN_BITS].into_boxed_slice(),
+            front_shift: 32 - FRONT_MIN_BITS,
+            front_misses: 0,
+            front_gen: 1,
+            inst1: vec![[0; 4]; 1 << CACHE_MIN_BITS].into_boxed_slice(),
+            inst1_shift: 64 - CACHE_MIN_BITS,
+            inst1_puts: 0,
+            inst1_gen: 1,
+            bignats: self.bignats.install(),
+            strs: self.strs.install(),
+            kvs: self.kvs.install(),
+            base_len: self.base_len,
+            base_limits: self.base_limits,
+            checkpoint: self.checkpoint,
+            owned: Vec::new(),
+            owned_words: Vec::new(),
+            closed_persisted: self.closed_persisted,
+            local_has_closed: false,
+        }
     }
 }

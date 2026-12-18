@@ -299,7 +299,7 @@ pub trait Core: 'static {
     /// views, until `exit_entries` brings the engine's back.
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         other: &[crate::record::Record],
-        instances: Option<&std::rc::Rc<crate::info::InstanceViewChange>>,
+        instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
         hints: Option<&crate::info::UnificationHintView>, reducibility: &[(Name, crate::info::Red)],
     ) -> EntriesSaved;
     /// Bring the engine's entries back, with the records the native run added since `enter_entries`.
@@ -624,6 +624,14 @@ pub trait Core: 'static {
     fn is_class(&mut self, ty: Expr) -> R<Option<Name>>;
     fn fun_info(&mut self, f: Expr, nargs: usize) -> R<FunInfo>;
     fn instantiate_mvars(&mut self, e: Expr) -> Expr;
+    fn instantiate_mvars_batched(
+        &mut self,
+        e: Expr,
+        _pass1_cache: &mut crate::env::TCache,
+        _already_norm: &mut rustc_hash::FxHashMap<u32, (Expr, bool)>,
+    ) -> Expr {
+        self.instantiate_mvars(e)
+    }
     fn instantiate_level(&mut self, l: Level) -> Level;
     fn normalize_level(&mut self, l: Level) -> Level;
     /// `Level.normLt u v` on the levels as they are, assigned metavariables included.
@@ -894,6 +902,7 @@ impl Core for Meta {
         Meta::sees_name(self, n)
     }
     fn submit_pending_kernel_declarations(&mut self) -> R<()> {
+        self.prepare_proof_query()?;
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
         if !self.kernel_pending.is_empty() || kernel.has_parked() {
@@ -912,6 +921,7 @@ impl Core for Meta {
         Ok(kernel.take_refusals_of(&self.st, names))
     }
     fn checked_kernel_replacement(&mut self, n: Name) -> R<Option<Option<Const>>> {
+        self.prepare_proof_query()?;
         self.select_kernel_branch();
         if self.aux_const(n).is_some() && self.aux.check(n) != crate::meta::aux::Check::Ordinary {
             let term = self.st.cnst(n, &[]);
@@ -1158,6 +1168,7 @@ impl Core for Meta {
     fn check_declaration_batch(&mut self, cs: &[&Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()> {
         // The declaration corpus checks the whole block in its gate. Diagnostic prefix builds run
         // without a kernel base. Both can elaborate commands that publish declarations.
+        self.prepare_proof_query()?;
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
         let pending = self.kernel_pending.iter().map(|&n| {
@@ -1175,6 +1186,7 @@ impl Core for Meta {
         }
     }
     fn check_staged_declaration_batch(&mut self, prefix: &[(Const, crate::kernel::worker::CheckLimit)], cs: &[&Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()> {
+        self.prepare_proof_query()?;
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
         let pending = self.kernel_pending.iter().map(|&n| {
@@ -1296,7 +1308,7 @@ impl Core for Meta {
     }
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         other: &[crate::record::Record],
-        instances: Option<&std::rc::Rc<crate::info::InstanceViewChange>>,
+        instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
         hints: Option<&crate::info::UnificationHintView>, reducibility: &[(Name, crate::info::Red)],
     ) -> EntriesSaved {
         if self.overlay_entries.is_empty() && self.entry_journals.is_empty()

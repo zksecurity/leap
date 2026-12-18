@@ -1,4 +1,5 @@
 //! The native command scope read by a proof body on a worker.
+#![forbid(unsafe_code)]
 use super::{OpenDecl, Scope};
 use crate::branch_terms::{BranchSyntax, BranchTerms, TermRoots};
 use crate::elab::lean_meta::ScopeOp;
@@ -48,12 +49,59 @@ enum BranchRedChange {
     Local(u32, crate::info::Red),
 }
 
-/// A scope whose local ext, simproc and macro registrations are absent. Lean Options are carried by `BranchScopeOptions`.
+enum BranchDiscrKey {
+    Star,
+    Other,
+    Arrow,
+    Lit(u64),
+    BigLit(u32),
+    Str(u32),
+    Const(u32, u32),
+    FVar(u32, u32),
+    Proj(u32, u32, u32),
+}
+
+struct BranchExtEntry {
+    name: u32,
+    prio: u32,
+    keys: Vec<BranchDiscrKey>,
+    scope: Option<u32>,
+}
+
+enum BranchPat {
+    Any(Option<u32>),
+    Kinds(Vec<u32>, Option<u32>),
+    Node(u32, Vec<BranchPat>),
+    Null(Vec<BranchPat>),
+    Ident(u32),
+    Lit(u32, String),
+}
+
+enum BranchPre {
+    Namespace(u32),
+    Decl(u32, Vec<String>),
+}
+
+enum BranchTmpl {
+    Atom(String),
+    Ident(u32, Vec<BranchPre>, bool),
+    Node(u32, Vec<BranchTmpl>),
+    Var(u32, Option<(u32, u32)>),
+}
+
+struct BranchNativeMacro {
+    decl: u32,
+    kind: u32,
+    alts: Vec<(BranchPat, BranchTmpl)>,
+}
+
+/// Native scope packet transported across proof runtimes. Lean Options are carried by `BranchScopeOptions`.
 /// The packet's names and syntax can be replayed against an independent worker store.
 pub(super) struct BranchNativeScope {
     terms: BranchTerms,
     /// Registration prefixes that the native scope events index into.
     registrations: (usize, usize, usize),
+    native_options: crate::meta::Opts,
     ns: u32,
     opens: Vec<BranchOpenDecl>,
     univs: Vec<u32>,
@@ -63,6 +111,10 @@ pub(super) struct BranchNativeScope {
     instance_scope: Vec<(usize, BranchInstanceAction)>,
     hint_scope: Vec<(usize, BranchHintAction)>,
     red_scope: Vec<(usize, BranchRedChange)>,
+    local_ext: Vec<BranchExtEntry>,
+    ext_erasures: Vec<(u32, bool)>,
+    simproc_erasures: Vec<(u32, bool)>,
+    local_macros: Vec<(u64, BranchNativeMacro)>,
     simp_depth: usize,
     expose: bool,
     meta: bool,
@@ -114,11 +166,18 @@ impl BranchExtensionScope {
         Self { terms, ops }
     }
 
-    pub(super) fn replay(self, st: &mut Store) -> Vec<ScopeOp> {
-        let names = self.terms.replay(st).names;
+    pub(super) fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    pub(super) fn replay_ref(&self, st: &mut Store) -> Vec<ScopeOp> {
+        if self.ops.is_empty() {
+            return Vec::new();
+        }
+        let names = self.terms.replay_ref(st).names;
         self.ops
-            .into_iter()
-            .map(|op| match op {
+            .iter()
+            .map(|op| match *op {
                 BranchScopeOp::Push => ScopeOp::Push,
                 BranchScopeOp::Pop => ScopeOp::Pop,
                 BranchScopeOp::Activate(index) => ScopeOp::Activate(names[index as usize]),
@@ -132,21 +191,14 @@ impl BranchNativeScope {
     /// Capture the command scope at the proof's signature. Local ext, simproc and macro registrations require their own packet.
     pub(super) fn capture(
         scope: &Scope,
-        st: &Store,
-        info: &crate::info::Info,
-        source: &Rc<str>,
+        m: &crate::meta::Meta,
+        source: &std::sync::Arc<str>,
     ) -> Result<Self, String> {
-        if !scope.local_ext.is_empty()
-            || !scope.ext_erasures.is_empty()
-            || !scope.simproc_erasures.is_empty()
-            || !scope.local_macros.is_empty()
-        {
-            return Err(
-                "proof signature has native local registrations outside the scope packet".into(),
-            );
-        }
+        let st = &m.st;
+        let info = &m.info;
+
         let registrations = (
-            info.instances.len(),
+            m.registered_instances_len(),
             info.unification_hints.entries.len(),
             info.red.extra_len(),
         );
@@ -258,6 +310,62 @@ impl BranchNativeScope {
                 (event.after, change)
             })
             .collect();
+        let local_ext: Vec<BranchExtEntry> = scope.local_ext.iter().map(|entry| {
+            let keys = entry.keys.iter().map(|k| match *k {
+                crate::meta::discr::Key::Star => BranchDiscrKey::Star,
+                crate::meta::discr::Key::Other => BranchDiscrKey::Other,
+                crate::meta::discr::Key::Arrow => BranchDiscrKey::Arrow,
+                crate::meta::discr::Key::Lit(v) => BranchDiscrKey::Lit(v),
+                crate::meta::discr::Key::BigLit(i) => BranchDiscrKey::BigLit(i),
+                crate::meta::discr::Key::Str(n) => BranchDiscrKey::Str(name(n)),
+                crate::meta::discr::Key::Const(n, a) => BranchDiscrKey::Const(name(n), a),
+                crate::meta::discr::Key::FVar(id, a) => BranchDiscrKey::FVar(id, a),
+                crate::meta::discr::Key::Proj(n, i, a) => BranchDiscrKey::Proj(name(n), i, a),
+            }).collect();
+            BranchExtEntry {
+                name: name(entry.name),
+                prio: entry.prio,
+                keys,
+                scope: entry.scope.map(&mut name),
+            }
+        }).collect();
+        let ext_erasures: Vec<(u32, bool)> = scope.ext_erasures.iter().map(|&(n, b)| (name(n), b)).collect();
+        let simproc_erasures: Vec<(u32, bool)> = scope.simproc_erasures.iter().map(|&(n, b)| (name(n), b)).collect();
+        fn cap_pat(p: &super::syntax_cmds::native_macro::Pat, name: &mut impl FnMut(Name) -> u32) -> BranchPat {
+            use super::syntax_cmds::native_macro::Pat;
+            match p {
+                Pat::Any(x) => BranchPat::Any(x.map(&mut *name)),
+                Pat::Kinds(ks, x) => BranchPat::Kinds(ks.iter().copied().map(&mut *name).collect(), x.map(&mut *name)),
+                Pat::Node(k, ps) => BranchPat::Node(name(*k), ps.iter().map(|c| cap_pat(c, name)).collect()),
+                Pat::Null(ps) => BranchPat::Null(ps.iter().map(|c| cap_pat(c, name)).collect()),
+                Pat::Ident(n) => BranchPat::Ident(name(*n)),
+                Pat::Lit(k, s) => BranchPat::Lit(name(*k), s.to_string()),
+            }
+        }
+        fn cap_tmpl(t: &super::syntax_cmds::native_macro::Tmpl, name: &mut impl FnMut(Name) -> u32) -> BranchTmpl {
+            use super::syntax_cmds::native_macro::Tmpl;
+            match t {
+                Tmpl::Atom(s) => BranchTmpl::Atom(s.to_string()),
+                Tmpl::Ident(n, pres, hyg) => BranchTmpl::Ident(
+                    name(*n),
+                    pres.iter().map(|p| match p {
+                        crate::syntax::Pre::Namespace(ns) => BranchPre::Namespace(name(*ns)),
+                        crate::syntax::Pre::Decl(d, fs) => BranchPre::Decl(name(*d), fs.iter().map(|f| f.to_string()).collect()),
+                    }).collect(),
+                    *hyg,
+                ),
+                Tmpl::Node(k, ts) => BranchTmpl::Node(name(*k), ts.iter().map(|c| cap_tmpl(c, name)).collect()),
+                Tmpl::Var(v, idn) => BranchTmpl::Var(name(*v), idn.map(|i| (name(i.kind), name(i.null)))),
+            }
+        }
+        let local_macros: Vec<(u64, BranchNativeMacro)> = scope.local_macros.iter().map(|(id, m)| {
+            let bm = BranchNativeMacro {
+                decl: name(m.decl),
+                kind: name(m.kind),
+                alts: m.alts.iter().map(|(p, t)| (cap_pat(p, &mut name), cap_tmpl(t, &mut name))).collect(),
+            };
+            (*id, bm)
+        }).collect();
         let var_decls = scope.var_decls.iter().map(syntax).collect();
         let var_uids = scope.var_uids.iter().copied().map(&mut name).collect();
         let vars = scope
@@ -275,6 +383,7 @@ impl BranchNativeScope {
         Ok(Self {
             terms: BranchTerms::capture(st, &roots),
             registrations,
+            native_options: m.opts,
             ns,
             opens,
             univs,
@@ -284,6 +393,10 @@ impl BranchNativeScope {
             instance_scope,
             hint_scope,
             red_scope,
+            local_ext,
+            ext_erasures,
+            simproc_erasures,
+            local_macros,
             simp_depth: scope.simp_depth,
             expose: scope.expose,
             meta: scope.meta,
@@ -297,19 +410,50 @@ impl BranchNativeScope {
 
     pub(super) fn replay(
         self,
-        st: &mut Store,
-        info: &crate::info::Info,
+        m: &mut crate::meta::Meta,
         options: super::lean_meta::ScopeOptions,
     ) -> Scope {
-        assert_eq!(
-            (
-                info.instances.len(),
-                info.unification_hints.entries.len(),
-                info.red.extra_len()
-            ),
-            self.registrations,
-            "proof worker registration prefixes must match the signature",
+        self.replay_checked(m, options, true)
+    }
+
+    pub(super) fn replay_for_lint(
+        self,
+        m: &mut crate::meta::Meta,
+        options: super::lean_meta::ScopeOptions,
+    ) -> Scope {
+        self.replay_checked(m, options, false)
+    }
+
+    fn replay_checked(
+        self,
+        m: &mut crate::meta::Meta,
+        options: super::lean_meta::ScopeOptions,
+        exact: bool,
+    ) -> Scope {
+        // The worker resets between jobs before the new command scope is installed.
+        // Its native options must match the captured Lean reader for this command.
+        m.opts = self.native_options;
+        let actual = (
+            m.registered_instances_len(),
+            m.info.unification_hints.entries.len(),
+            m.info.red.extra_len(),
         );
+        if exact {
+            assert_eq!(
+                actual,
+                self.registrations,
+                "proof worker registration prefixes must match the signature",
+            );
+        } else {
+            assert!(
+                actual.0 >= self.registrations.0
+                    && actual.1 >= self.registrations.1
+                    && actual.2 >= self.registrations.2,
+                "linter worker registration prefixes must be at least the command snapshot: actual={actual:?} expected={:?}",
+                self.registrations,
+            );
+        }
+        let st = &mut m.st;
         let names = self.terms.replay(st).names;
         let at = |i: u32| names[i as usize];
         Scope {
@@ -350,7 +494,7 @@ impl BranchNativeScope {
                                 closed,
                                 erased,
                                 restored,
-                            } => InstanceScopeAction::View(Rc::new(
+                            } => InstanceScopeAction::View(std::sync::Arc::new(
                                 crate::info::InstanceViewChange {
                                     leaves: leaves
                                         .into_iter()
@@ -380,7 +524,7 @@ impl BranchNativeScope {
                         action: match action {
                             BranchHintAction::Open(n) => UnificationHintAction::Open(at(n)),
                             BranchHintAction::View { entries, active } => {
-                                UnificationHintAction::View(Rc::new(
+                                UnificationHintAction::View(std::sync::Arc::new(
                                     crate::info::UnificationHintView {
                                         entries: entries
                                             .into_iter()
@@ -408,6 +552,68 @@ impl BranchNativeScope {
                     })
                     .collect(),
             ),
+            local_ext: super::local_entries::LocalEntries::of_module(
+                self.local_ext.into_iter().map(|e| crate::info::ExtEntry {
+                    name: at(e.name),
+                    prio: e.prio,
+                    keys: e.keys.into_iter().map(|k| match k {
+                        BranchDiscrKey::Star => crate::meta::discr::Key::Star,
+                        BranchDiscrKey::Other => crate::meta::discr::Key::Other,
+                        BranchDiscrKey::Arrow => crate::meta::discr::Key::Arrow,
+                        BranchDiscrKey::Lit(v) => crate::meta::discr::Key::Lit(v),
+                        BranchDiscrKey::BigLit(i) => crate::meta::discr::Key::BigLit(i),
+                        BranchDiscrKey::Str(n) => crate::meta::discr::Key::Str(at(n)),
+                        BranchDiscrKey::Const(n, a) => crate::meta::discr::Key::Const(at(n), a),
+                        BranchDiscrKey::FVar(id, a) => crate::meta::discr::Key::FVar(id, a),
+                        BranchDiscrKey::Proj(n, i, a) => crate::meta::discr::Key::Proj(at(n), i, a),
+                    }).collect(),
+                    scope: e.scope.map(&at),
+                }).collect(),
+            ),
+            ext_erasures: super::local_entries::LocalEntries::of_module(
+                self.ext_erasures.into_iter().map(|(n, b)| (at(n), b)).collect(),
+            ),
+            simproc_erasures: super::local_entries::LocalEntries::of_module(
+                self.simproc_erasures.into_iter().map(|(n, b)| (at(n), b)).collect(),
+            ),
+            local_macros: {
+                fn rep_pat(p: BranchPat, at: &impl Fn(u32) -> Name) -> super::syntax_cmds::native_macro::Pat {
+                    use super::syntax_cmds::native_macro::Pat;
+                    match p {
+                        BranchPat::Any(x) => Pat::Any(x.map(at)),
+                        BranchPat::Kinds(ks, x) => Pat::Kinds(ks.into_iter().map(at).collect(), x.map(at)),
+                        BranchPat::Node(k, ps) => Pat::Node(at(k), ps.into_iter().map(|c| rep_pat(c, at)).collect()),
+                        BranchPat::Null(ps) => Pat::Null(ps.into_iter().map(|c| rep_pat(c, at)).collect()),
+                        BranchPat::Ident(n) => Pat::Ident(at(n)),
+                        BranchPat::Lit(k, s) => Pat::Lit(at(k), Rc::from(s)),
+                    }
+                }
+                fn rep_tmpl(t: BranchTmpl, at: &impl Fn(u32) -> Name) -> super::syntax_cmds::native_macro::Tmpl {
+                    use super::syntax_cmds::native_macro::{IdentNode, Tmpl};
+                    match t {
+                        BranchTmpl::Atom(s) => Tmpl::Atom(Rc::from(s)),
+                        BranchTmpl::Ident(n, pres, hyg) => Tmpl::Ident(
+                            at(n),
+                            pres.into_iter().map(|p| match p {
+                                BranchPre::Namespace(ns) => crate::syntax::Pre::Namespace(at(ns)),
+                                BranchPre::Decl(d, fs) => crate::syntax::Pre::Decl(at(d), fs.into_iter().map(Rc::from).collect()),
+                            }).collect(),
+                            hyg,
+                        ),
+                        BranchTmpl::Node(k, ts) => Tmpl::Node(at(k), ts.into_iter().map(|c| rep_tmpl(c, at)).collect()),
+                        BranchTmpl::Var(v, idn) => Tmpl::Var(at(v), idn.map(|(k, n)| IdentNode { kind: at(k), null: at(n) })),
+                    }
+                }
+                super::local_entries::LocalEntries::of_module(
+                    self.local_macros.into_iter().map(|(id, m)| {
+                        (id, Rc::new(super::syntax_cmds::native_macro::NativeMacro {
+                            decl: at(m.decl),
+                            kind: at(m.kind),
+                            alts: m.alts.into_iter().map(|(p, t)| (rep_pat(p, &at), rep_tmpl(t, &at))).collect(),
+                        }))
+                    }).collect(),
+                )
+            },
             simp_depth: self.simp_depth,
             expose: self.expose,
             meta: self.meta,
@@ -486,27 +692,6 @@ mod tests {
             }],
             ..Scope::default()
         };
-        let source_info = crate::info::Info::default();
-        let packet =
-            BranchNativeScope::capture(&scope, &source, &source_info, &Rc::from("")).unwrap();
-        let mut worker = Store::empty();
-        worker.names.of("unrelated");
-        let worker_info = crate::info::Info::default();
-        let replayed = packet.replay(&mut worker, &worker_info, Default::default());
-        assert_eq!(worker.names.display(replayed.ns), "Proof.Scope");
-        assert_eq!(worker.names.display(replayed.univs[0]), "u");
-        assert_eq!(worker.names.display(replayed.vars[0].name), "x");
-        assert!(replayed.expose && replayed.public);
-        assert_eq!(replayed.opens.len(), 1);
-        assert!(
-            matches!(replayed.instance_scope[0].action, InstanceScopeAction::Open(n) if worker.names.display(n) == "Std.Data")
-        );
-        assert!(
-            matches!(replayed.unification_hint_scope[0].action, UnificationHintAction::Open(n) if worker.names.display(n) == "Std.Data")
-        );
-        assert!(
-            matches!(replayed.red_scope[0].change, crate::info::RedScopeChange::Open(n) if worker.names.display(n) == "Std.Data")
-        );
         scope.local_ext.push(
             crate::info::ExtEntry {
                 name: var,
@@ -516,7 +701,31 @@ mod tests {
             },
             crate::record::MODULE_LAYER,
         );
-        assert!(BranchNativeScope::capture(&scope, &source, &source_info, &Rc::from("")).is_err());
+        let mut source_meta = crate::meta::Meta::new(source, crate::env::Env::new(Vec::new()), crate::info::Info::default());
+        source_meta.opts.simprocs = false;
+        let packet =
+            BranchNativeScope::capture(&scope, &source_meta, &std::sync::Arc::from("")).unwrap();
+        let mut worker = Store::empty();
+        worker.names.of("unrelated");
+        let mut worker_meta = crate::meta::Meta::new(worker, crate::env::Env::new(Vec::new()), crate::info::Info::default());
+        let replayed = packet.replay(&mut worker_meta, Default::default());
+        assert!(!worker_meta.opts.simprocs);
+        assert_eq!(worker_meta.st.names.display(replayed.ns), "Proof.Scope");
+        assert_eq!(worker_meta.st.names.display(replayed.univs[0]), "u");
+        assert_eq!(worker_meta.st.names.display(replayed.vars[0].name), "x");
+        assert!(replayed.expose && replayed.public);
+        assert_eq!(replayed.opens.len(), 1);
+        assert_eq!(replayed.local_ext.len(), 1);
+        assert_eq!(worker_meta.st.names.display(replayed.local_ext[0].name), "x");
+        assert!(
+            matches!(replayed.instance_scope[0].action, InstanceScopeAction::Open(n) if worker_meta.st.names.display(n) == "Std.Data")
+        );
+        assert!(
+            matches!(replayed.unification_hint_scope[0].action, UnificationHintAction::Open(n) if worker_meta.st.names.display(n) == "Std.Data")
+        );
+        assert!(
+            matches!(replayed.red_scope[0].change, crate::info::RedScopeChange::Open(n) if worker_meta.st.names.display(n) == "Std.Data")
+        );
 
         let ops = [
             ScopeOp::Push,
@@ -524,11 +733,11 @@ mod tests {
             ScopeOp::DelimitsLocal(2),
             ScopeOp::Pop,
         ];
-        let packet = BranchExtensionScope::capture(&source, &ops);
-        let replayed = packet.replay(&mut worker);
+        let packet = BranchExtensionScope::capture(&source_meta.st, &ops);
+        let replayed = packet.replay_ref(&mut worker_meta.st);
         assert!(
             matches!(replayed.as_slice(), [ScopeOp::Push, ScopeOp::Activate(n), ScopeOp::DelimitsLocal(2), ScopeOp::Pop]
-            if worker.names.display(*n) == "Std.Data")
+            if worker_meta.st.names.display(*n) == "Std.Data")
         );
     }
 }

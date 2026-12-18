@@ -547,7 +547,7 @@ impl Cache {
             rt.install_imports(functions);
             (name_hashes, row_sig_offsets)
         };
-        rt.imported_names = FunctionIndex::from_mapped(slots_bytes, dir.slots_file.2);
+        rt.imported_names = std::sync::Arc::new(FunctionIndex::from_mapped(slots_bytes, dir.slots_file.2));
         rt.inits = dir.inits;
         rt.init_order = dir.init_order;
         rt.init_origins = dir.init_origins;

@@ -3,7 +3,6 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -1361,7 +1360,7 @@ struct ZygoteNameSet {
 #[derive(Clone, Default)]
 pub struct InfoNameSet {
     mapped: Option<(FlatInfo, usize)>,
-    zygote: Option<Rc<ZygoteNameSet>>,
+    zygote: Option<Arc<ZygoteNameSet>>,
     zygote_ver: u64,
     changes: im::HashMap<Name, bool, FxBuildHasher>,
     bloom: u64,
@@ -1371,7 +1370,7 @@ pub struct InfoNameSet {
 
 pub struct InfoNameSetIdentity {
     mapped_base: Option<(std::sync::Weak<FlatInfoInner>, usize)>,
-    zygote_base: Option<std::rc::Weak<ZygoteNameSet>>,
+    zygote_base: Option<std::sync::Weak<ZygoteNameSet>>,
     zygote_ver: u64,
     changes: im::HashMap<Name, bool, FxBuildHasher>,
     len: usize,
@@ -1398,7 +1397,7 @@ impl InfoNameSet {
     pub fn identity(&self) -> InfoNameSetIdentity {
         InfoNameSetIdentity {
             mapped_base: self.mapped.as_ref().map(|(flat, idx)| (Arc::downgrade(&flat.0), *idx)),
-            zygote_base: self.zygote.as_ref().map(Rc::downgrade),
+            zygote_base: self.zygote.as_ref().map(Arc::downgrade),
             zygote_ver: self.zygote_ver,
             changes: self.changes.clone(),
             len: self.len,
@@ -1419,7 +1418,7 @@ impl InfoNameSet {
         }
         match (&self.zygote, &id.zygote_base) {
             (None, None) => true,
-            (Some(rc), Some(w)) => w.ptr_eq(&Rc::downgrade(rc)),
+            (Some(rc), Some(w)) => w.ptr_eq(&Arc::downgrade(rc)),
             _ => false,
         }
     }
@@ -1458,7 +1457,7 @@ impl InfoNameSet {
             && self.changes.is_empty()
             && match &mut self.zygote {
                 None => true,
-                Some(rc) => Rc::get_mut(rc).is_some(),
+                Some(rc) => Arc::get_mut(rc).is_some(),
             }
     }
 
@@ -1468,7 +1467,7 @@ impl InfoNameSet {
                 return false;
             }
             let in_mapped = self.mapped_contains(key);
-            let z = Rc::get_mut(self.zygote.get_or_insert_with(|| Rc::new(ZygoteNameSet::default()))).unwrap();
+            let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteNameSet::default()))).unwrap();
             if in_mapped {
                 z.entries.remove(&key);
             } else {
@@ -1498,7 +1497,7 @@ impl InfoNameSet {
                 return false;
             }
             let in_mapped = self.mapped_contains(*key);
-            let z = Rc::get_mut(self.zygote.get_or_insert_with(|| Rc::new(ZygoteNameSet::default()))).unwrap();
+            let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteNameSet::default()))).unwrap();
             if in_mapped {
                 z.bits.insert(*key);
                 z.entries.insert(*key, false);
@@ -1607,8 +1606,8 @@ impl<K, V> Default for ZygoteMap<K, V> {
 #[derive(Clone)]
 struct OverlayMap<K, V> {
     mapped: Option<FlatInfo>,
-    zygote: Option<Rc<ZygoteMap<K, V>>>,
-    changes: im::HashMap<K, Option<Rc<V>>, FxBuildHasher>,
+    zygote: Option<Arc<ZygoteMap<K, V>>>,
+    changes: im::HashMap<K, Option<Arc<V>>, FxBuildHasher>,
     bloom: u64,
     len: usize,
     frozen: bool,
@@ -1660,7 +1659,7 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
             && self.changes.is_empty()
             && match &mut self.zygote {
                 None => true,
-                Some(rc) => Rc::get_mut(rc).is_some(),
+                Some(rc) => Arc::get_mut(rc).is_some(),
             }
     }
 
@@ -1701,7 +1700,7 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
 
     fn insert_with(&mut self, key: K, value: V, mask: u64, base_get: impl FnOnce(&FlatInfo, &K) -> Option<V>) -> Option<V> {
         if self.can_mut_zygote() {
-            let z = Rc::get_mut(self.zygote.get_or_insert_with(|| Rc::new(ZygoteMap::default()))).unwrap();
+            let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteMap::default()))).unwrap();
             let old = match z.entries.get_mut(&key) {
                 Some(slot) => slot.replace(value),
                 None => {
@@ -1723,7 +1722,7 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
         };
         self.len += usize::from(old.is_none());
         self.bloom |= mask;
-        self.changes.insert(key, Some(Rc::new(value)));
+        self.changes.insert(key, Some(Arc::new(value)));
         old
     }
 
@@ -1731,7 +1730,7 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
         if self.can_mut_zygote() {
             let in_mapped = self.mapped.as_ref().and_then(|f| base_get(f, key));
             if let Some(rc) = &mut self.zygote {
-                let z = Rc::get_mut(rc).unwrap();
+                let z = Arc::get_mut(rc).unwrap();
                 match z.entries.get_mut(key) {
                     Some(None) => return None,
                     Some(slot) => {
@@ -1746,7 +1745,7 @@ impl<K: Clone + Eq + std::hash::Hash + HasName, V: Clone> OverlayMap<K, V> {
                 }
             }
             let old = in_mapped?;
-            let z = Rc::get_mut(self.zygote.get_or_insert_with(|| Rc::new(ZygoteMap::default()))).unwrap();
+            let z = Arc::get_mut(self.zygote.get_or_insert_with(|| Arc::new(ZygoteMap::default()))).unwrap();
             z.bits.insert(key.name_key());
             z.entries.insert(key.clone(), None);
             self.len -= 1;
@@ -3033,6 +3032,7 @@ pub(super) fn read_elab(dir: &Path, stamp: u64, schema: u64) -> Info {
         simp_sets: super::SimpSets::map(&dir.join("simp.bin"), stamp).into(),
         simp_data: Default::default(),
         saved_simp: Default::default(),
+        proof_simp: None,
         simp_entries: Default::default(),
         simp_restage_delta: None,
         inst_restage_delta: None,

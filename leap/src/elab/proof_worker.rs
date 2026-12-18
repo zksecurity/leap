@@ -1,51 +1,62 @@
 //! One thread-owned elaborator for declaration bodies in a module.
+#![forbid(unsafe_code)]
 use super::Elab;
+#[cfg(test)]
 use super::lean_meta::ProofRuntime;
 use crate::meta::Meta;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::thread::{Builder, JoinHandle};
 
-type Job = Box<dyn FnOnce(&mut Elab<Meta>) + Send>;
-
-pub(super) struct ProofWorker {
-    jobs: Option<Sender<Job>>,
-    thread: Option<JoinHandle<()>>,
+#[derive(Default)]
+pub(super) struct WorkerCursor {
+    pub step: usize,
+    pub remapped_nodes: rustc_hash::FxHashMap<u32, lean_rt::obj::Obj>,
 }
 
+type Action = Box<dyn FnOnce(&mut Elab<Meta>, &mut WorkerCursor) + Send>;
+
+enum Job {
+    Proof(Action, ProofGroup),
+    Lint(Action),
+}
+
+/// A command's last proof can run its linter without blocking a second
+/// worker or moving a worker back to an earlier environment.
+#[derive(Clone, Default)]
+pub(super) struct ProofGroup(Arc<Mutex<Producers>>);
+
+#[derive(Default)]
+struct Producers {
+    pending: usize,
+    lint: Option<Action>,
+}
+
+impl ProofGroup {
+    fn complete(self) -> Option<Job> {
+        let mut group = self.0.lock().expect("proof group lock");
+        group.pending -= 1;
+        if group.pending == 0 { group.lint.take().map(Job::Lint) } else { None }
+    }
+}
+
+/// A single worker for tests of runtime bootstrap and graph transport.
+#[cfg(test)]
+pub(super) struct ProofWorker(ProofPool);
+
+#[cfg(test)]
 impl ProofWorker {
     pub(super) fn start<D: 'static>(
         bootstrap: impl FnOnce() -> Result<(Elab<Meta>, D), String> + Send + 'static,
     ) -> Result<Self, String> {
-        let (jobs, requests) = channel::<Job>();
+        let mut pool = ProofPool::new(1);
         let (ready, started) = channel();
-        let thread = Builder::new()
-            .name("Lean proof".into())
-            .stack_size(crate::stack::STACK_BYTES)
-            .spawn(move || {
-                let (elab, lifetime) = match bootstrap() {
-                    Ok(started) => {
-                        let _ = ready.send(Ok(()));
-                        started
-                    }
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
-                        return;
-                    }
-                };
-                let _lifetime = lifetime;
-                let mut elab = elab;
-                for job in requests {
-                    job(&mut elab);
-                }
-            })
-            .map_err(|error| format!("starting a proof worker: {error}"))?;
-        started
-            .recv()
-            .map_err(|_| "the proof worker stopped during startup".to_string())??;
-        Ok(Self {
-            jobs: Some(jobs),
-            thread: Some(thread),
-        })
+        pool.spawn_worker(move || {
+            let result = bootstrap();
+            let _ = ready.send(result.as_ref().map(|_| ()).map_err(Clone::clone));
+            result
+        })?;
+        started.recv().map_err(|_| "the proof worker stopped during startup".to_string())??;
+        Ok(Self(pool))
     }
 
     pub(super) fn start_native(
@@ -62,22 +73,189 @@ impl ProofWorker {
         &self,
         work: impl FnOnce(&mut Elab<Meta>) -> T + Send + 'static,
     ) -> Result<Receiver<T>, String> {
-        let (result, reply) = channel();
-        self.jobs
-            .as_ref()
-            .expect("a live proof worker")
-            .send(Box::new(move |elab| {
-                let _ = result.send(work(elab));
-            }))
-            .map_err(|_| "the proof worker stopped".to_string())?;
-        Ok(reply)
+        self.0.submit_lint(ProofGroup::default(), move |elab, _| work(elab))
     }
 }
 
-impl Drop for ProofWorker {
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
+
+struct PoolQueue {
+    jobs: VecDeque<Job>,
+    closed: bool,
+    startup_error: Option<String>,
+}
+
+/// Multi-worker pool for intra-module proof bodies and stateless frontend linters.
+/// Workers initialize lazily and take jobs from a FIFO so each sees commands in source order.
+pub(super) struct ProofPool {
+    queue: Arc<(Mutex<PoolQueue>, Condvar)>,
+    max_workers: usize,
+    threads: Vec<JoinHandle<Result<(lean_rt::prims::io::Observed, bool), String>>>,
+    worker_steps: Vec<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl ProofPool {
+    pub(super) fn new(max_workers: usize) -> Self {
+        Self {
+            queue: Arc::new((Mutex::new(PoolQueue { jobs: VecDeque::new(), closed: false, startup_error: None }), Condvar::new())),
+            max_workers: max_workers.max(1),
+            threads: Vec::new(),
+            worker_steps: Vec::new(),
+        }
+    }
+
+    pub(super) fn needs_worker(&self, in_flight: usize) -> bool {
+        if self.threads.len() >= self.max_workers {
+            return false;
+        }
+        self.threads.is_empty() || in_flight > self.threads.len()
+    }
+
+    pub(super) fn spawn_worker<D: 'static>(
+        &mut self,
+        bootstrap: impl FnOnce() -> Result<(Elab<Meta>, D), String> + Send + 'static,
+    ) -> Result<(), String> {
+        let queue = Arc::clone(&self.queue);
+        let idx = self.threads.len();
+        let step_progress = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_step = Arc::clone(&step_progress);
+        let handle = Builder::new()
+            .name(format!("Lean proof-{idx}"))
+            .stack_size(crate::stack::STACK_BYTES)
+            .spawn(move || {
+                let (mut elab, _lifetime) = match bootstrap() {
+                    Ok(started) => started,
+                    Err(error) => {
+                        // Drop outstanding senders so a caller waiting for the first
+                        // job is released even if no worker could enter the module.
+                        let (lock, cv) = &*queue;
+                        let mut q = lock.lock().expect("proof pool lock");
+                        q.startup_error = Some(error.clone());
+                        q.closed = true;
+                        q.jobs.clear();
+                        cv.notify_all();
+                        return Err(error);
+                    }
+                };
+                super::lean_meta::record_file_reads(&mut elab);
+                let mut cursor = WorkerCursor::default();
+                let (lock, cv) = &*queue;
+                let mut next = None;
+                loop {
+                    let job = next.take().or_else(|| {
+                        let mut q = lock.lock().expect("proof pool lock");
+                        loop {
+                            if let Some(job) = q.jobs.pop_front() {
+                                break Some(job);
+                            }
+                            if q.closed {
+                                break None;
+                            }
+                            q = cv.wait(q).expect("proof pool condvar");
+                        }
+                    });
+                    let Some(job) = job else { break };
+                    match job {
+                        Job::Proof(run, group) => {
+                            run(&mut elab, &mut cursor);
+                            next = group.complete();
+                        }
+                        Job::Lint(run) => run(&mut elab, &mut cursor),
+                    }
+                    worker_step.store(cursor.step, std::sync::atomic::Ordering::Release);
+                    // reset releases scratch pages and sweeps the free lists
+                    // at geometric intervals as the small-object heap grows.
+                    elab.reset();
+                    crate::elab::lean_meta::trim_worker_caches(&mut elab);
+                }
+                super::lean_meta::with_proof_runtime(&mut elab, |rt| {
+                    rt.io.take_observed().map(|o| (o, rt.file_name_observed()))
+                }).flatten().ok_or_else(|| "missing proof runtime observations".to_string())
+            })
+            .map_err(|e| format!("spawning proof pool worker: {e}"))?;
+        self.threads.push(handle);
+        self.worker_steps.push(step_progress);
+        Ok(())
+    }
+
+    pub(super) fn submit_proof(
+        &self,
+        group: ProofGroup,
+        work: impl FnOnce(&mut Elab<Meta>, &mut WorkerCursor) + Send + 'static,
+    ) -> Result<(), String> {
+        let (lock, cv) = &*self.queue;
+        let mut q = lock.lock().expect("proof pool lock");
+        if let Some(error) = &q.startup_error {
+            return Err(error.clone());
+        }
+        group.0.lock().expect("proof group lock").pending += 1;
+        q.jobs.push_back(Job::Proof(Box::new(work), group));
+        cv.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn submit_lint<T: Send + 'static>(
+        &self,
+        group: ProofGroup,
+        work: impl FnOnce(&mut Elab<Meta>, &mut WorkerCursor) -> T + Send + 'static,
+    ) -> Result<Receiver<T>, String> {
+        let (result, reply) = channel();
+        let run: Action = Box::new(move |elab, cursor| {
+            let _ = result.send(work(elab, cursor));
+        });
+        let (lock, cv) = &*self.queue;
+        let mut q = lock.lock().expect("proof pool lock");
+        if let Some(error) = &q.startup_error {
+            return Err(error.clone());
+        }
+        let mut group = group.0.lock().expect("proof group lock");
+        if group.pending == 0 {
+            q.jobs.push_back(Job::Lint(run));
+            cv.notify_one();
+        } else {
+            // The producer still owns a cursor at or before the linter's
+            // step. It runs this continuation after its usual arena reset.
+            group.lint = Some(run);
+        }
+        Ok(reply)
+    }
+
+    pub(super) fn min_worker_step(&self) -> Option<usize> {
+        if self.threads.len() < self.max_workers || self.worker_steps.is_empty() {
+            return None;
+        }
+        self.worker_steps.iter().map(|s| s.load(std::sync::atomic::Ordering::Acquire)).min()
+    }
+}
+
+impl ProofPool {
+    /// File reads and source path observations affect the cached module even
+    /// when they only happened in a proof body or a linter.
+    pub(super) fn finish(mut self, e: &mut Elab<Meta>) -> Result<(), String> {
+        self.close();
+        while let Some(thread) = self.threads.pop() {
+            let (reads, path) = thread.join().map_err(|_| "proof worker panicked")??;
+            super::lean_meta::with_proof_runtime(e, |rt| {
+                rt.io.merge_observations(reads);
+                if path { rt.set_file_name_observed(true); }
+            }).ok_or("missing command runtime")?;
+        }
+        Ok(())
+    }
+
+    fn close(&self) {
+        let (lock, cv) = &*self.queue;
+        let mut q = lock.lock().expect("proof pool lock");
+        q.closed = true;
+        cv.notify_all();
+    }
+}
+
+impl Drop for ProofPool {
     fn drop(&mut self) {
-        drop(self.jobs.take());
-        if let Some(thread) = self.thread.take() {
+        self.close();
+        for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
     }
@@ -91,6 +269,46 @@ mod tests {
     use crate::expr::E;
     use crate::info::Info;
     use crate::modules::Exported;
+
+    #[test]
+    fn only_the_last_producer_runs_its_linter() {
+        let mut pool = ProofPool::new(2);
+        for _ in 0..2 {
+            pool.spawn_worker(|| {
+                Ok((Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Info::default())), ()))
+            }).unwrap();
+        }
+        let group = ProofGroup::default();
+        let (release, wait) = channel();
+        pool.submit_proof(group.clone(), move |_, cursor| {
+            cursor.step = 1;
+            wait.recv().unwrap();
+        }).unwrap();
+        pool.submit_proof(group.clone(), |_, cursor| cursor.step = 2).unwrap();
+        let lint = pool.submit_lint(group, |_, cursor| cursor.step).unwrap();
+        let later = pool.submit_lint(ProofGroup::default(), |_, cursor| {
+            assert_eq!(cursor.step, 2);
+            cursor.step = 3;
+        }).unwrap();
+        let result = later.recv_timeout(std::time::Duration::from_secs(10));
+        release.send(()).unwrap();
+        result.unwrap();
+        assert_eq!(lint.recv().unwrap(), 1);
+    }
+
+    #[test]
+    fn failed_bootstrap_disconnects_pending_jobs() {
+        let mut pool = ProofPool::new(1);
+        let (release, gate) = channel();
+        pool.spawn_worker::<()>(move || {
+            gate.recv().unwrap();
+            Err("bootstrap failed".into())
+        }).unwrap();
+        let reply = pool.submit_lint(ProofGroup::default(), |_, _| ()).unwrap();
+        release.send(()).unwrap();
+        assert!(reply.recv().is_err());
+        assert_eq!(pool.submit_lint(ProofGroup::default(), |_, _| ()).unwrap_err(), "bootstrap failed");
+    }
 
     #[test]
     fn worker_owns_its_store_and_returns_terms() {

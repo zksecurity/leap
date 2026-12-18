@@ -19,11 +19,21 @@ pub(super) struct Parent {
 /// while it runs; the caller's waits here.
 #[derive(Default)]
 pub struct RootKernels {
-    pub sources: crate::kernel::worker::KernelSources,
+    pub sources: crate::shared::Shared<crate::kernel::worker::KernelSources>,
+    proof: Option<ProofKernel>,
     /// Each root, by its module index.
     roots: rustc_hash::FxHashMap<u32, Root>,
     /// The kernels not in use, by root (none for the module's own).
     waiting: rustc_hash::FxHashMap<Option<u32>, crate::kernel::worker::BuildKernel>,
+}
+
+/// A proof worker's private query session. Its import view is immutable.
+/// Module steps contribute signatures in order, independently of the
+/// temporary declarations made inside a single proof.
+struct ProofKernel {
+    pid: u32,
+    own_from: usize,
+    pending: Vec<usize>,
 }
 
 /// What an import root's kernel is opened with.
@@ -40,6 +50,18 @@ pub struct Root {
 }
 
 impl RootKernels {
+    pub(super) fn set_proof_worker(&mut self, pid: u32, own_from: usize) {
+        self.proof = Some(ProofKernel { pid, own_from, pending: Vec::new() });
+    }
+
+    pub(super) fn is_proof_worker(&self) -> bool { self.proof.is_some() }
+
+    pub(super) fn record_proof_header(&mut self, index: usize) {
+        if let Some(proof) = &mut self.proof {
+            proof.pending.push(index);
+        }
+    }
+
     /// Import root `root`, new: a kernel an earlier root of its index had (one a rollback forgot) is closed.
     pub fn add_root(&mut self, root: u32, r: Root) {
         self.waiting.remove(&Some(root));
@@ -158,6 +180,39 @@ pub(super) struct Tables {
 pub(super) type TablesKey = (usize, u64, bool, u64, usize);
 
 impl Meta {
+    /// An explicit Lean kernel query needs its own read-only import view.
+    /// No kernel session, image mapping or replay is needed until that query.
+    pub(crate) fn prepare_proof_query(&mut self) -> super::R<()> {
+        use crate::kernel::worker::BuildKernel;
+        let Some(proof) = &mut self.root_kernels.proof else { return Ok(()) };
+        let modules = self.modules.as_ref().expect("proof module");
+        let current = modules.current.expect("proof module");
+        if self.root_kernels.roots.contains_key(&current) { return Ok(()); }
+        if self.kernel.is_none() {
+            let sources = &self.root_kernels.sources;
+            let imports = modules.import_indices(current);
+            let sections: Vec<_> = sources.closure(&imports).into_iter().map(|(module, at)| {
+                let partial_axioms = crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index);
+                (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone())
+            }).collect();
+            let partial = crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, current);
+            let name = self.st.names.display(modules.name(current));
+            // An import root publishes no artifact, so it gets a fresh slot,
+            // separate from the file's registered native module slot.
+            self.kernel = Some(BuildKernel::open_root_with(
+                || BuildKernel::open_session_on(proof.pid), sources, &sections,
+                modules.len() as u32, &name, &imports, &partial, proof.own_from,
+            ).map_err(super::Ex::error)?);
+        }
+        if !proof.pending.is_empty() {
+            let kernel = self.kernel.as_mut().expect("proof query session");
+            for index in proof.pending.drain(..) {
+                kernel.park_proof_header(index, self.env.at(&self.st, index));
+            }
+        }
+        Ok(())
+    }
+
     fn kernel_imported_sections(&self) -> Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt)> {
         let modules = self.modules.as_ref().expect("the build's modules");
         let sources = &self.root_kernels.sources;
@@ -422,9 +477,12 @@ impl Meta {
         let empty_env = self.realization_envs.pop().unwrap_or_else(|| Env::new(Vec::new()));
         let memos = self.realization_memos.pop();
         let mut inner = Meta::with_known_memos(empty, empty_env, env.info.clone(), self.k.clone(), memos, false);
-        Self::swap_realization_data(self, &mut inner);
         // An import root's environment checks with the root's kernel, the others with the module's.
-        let (from, to) = (inner.root_kernels.key(self.modules.as_ref()), inner.root_kernels.key(env.modules.as_ref()));
+        let (from, to) = (self.root_kernels.key(self.modules.as_ref()), self.root_kernels.key(env.modules.as_ref()));
+        if from != to && self.root_kernels.is_proof_worker() && self.kernel.is_none() {
+            self.prepare_proof_query().expect("opening the module kernel before entering an import root");
+        }
+        Self::swap_realization_data(self, &mut inner);
         let kernels = (from != to && inner.kernel.is_some()).then(|| {
             let caller = inner.kernel.take().expect("the caller's kernel");
             inner.root_kernels.waiting.insert(from, caller);

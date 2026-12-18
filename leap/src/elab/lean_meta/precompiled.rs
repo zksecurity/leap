@@ -18,8 +18,10 @@ use std::cell::RefCell;
 thread_local! {
     /// The build's modules that Lake precompiles, by name.
     static PRECOMPILED: RefCell<FxHashSet<String>> = RefCell::new(FxHashSet::default());
-    /// The precompiled modules whose library this process has loaded.
+    /// The precompiled modules whose library this thread's runtime has loaded.
     static LOADED: RefCell<FxHashSet<String>> = RefCell::new(FxHashSet::default());
+    /// `(module, .so path)` pairs loaded into this thread's runtime, for worker runtimes to bind.
+    static LOADED_LIBS: RefCell<Vec<(String, std::path::PathBuf)>> = RefCell::new(Vec::new());
     /// The shared library of each precompiled module's library's link inputs (`set_natives`), and those loaded.
     static NATIVES: RefCell<rustc_hash::FxHashMap<String, std::path::PathBuf>> = RefCell::new(Default::default());
     static NATIVES_LOADED: RefCell<FxHashSet<std::path::PathBuf>> = RefCell::new(FxHashSet::default());
@@ -148,7 +150,46 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
     load_natives(module);
     let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module).then_some(ModuleSource::Declarations))
         .unwrap_or_else(|e| panic!("native code for {module}: {e}"));
+    LOADED_LIBS.with(|l| l.borrow_mut().push((module.to_owned(), lib.clone())));
     if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
         eprintln!("[native] {module} (precompiled): {} functions installed at load", loaded.functions);
+    }
+}
+
+/// Snapshot of precompiled module configuration and loaded `.so` libraries for a worker runtime.
+#[derive(Clone)]
+pub(super) struct ProofPrecompiled {
+    precompiled: FxHashSet<String>,
+    natives: rustc_hash::FxHashMap<String, std::path::PathBuf>,
+    loaded_libs: Vec<(String, std::path::PathBuf)>,
+}
+
+impl ProofPrecompiled {
+    pub(super) fn capture() -> Self {
+        Self {
+            precompiled: PRECOMPILED.with(|p| p.borrow().clone()),
+            natives: NATIVES.with(|n| n.borrow().clone()),
+            loaded_libs: LOADED_LIBS.with(|l| l.borrow().clone()),
+        }
+    }
+
+    pub(super) fn install_tls(&self) {
+        PRECOMPILED.with(|p| *p.borrow_mut() = self.precompiled.clone());
+        NATIVES.with(|n| *n.borrow_mut() = self.natives.clone());
+    }
+
+    pub(super) fn install_loaded_libs<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) {
+        if native_mode() == NativeMode::Off {
+            return;
+        }
+        for (module, lib) in &self.loaded_libs {
+            if !LOADED.with(|l| l.borrow_mut().insert(module.clone())) {
+                continue;
+            }
+            load_natives(module);
+            let _ = rt.load_native(lib, &mut |n| (n.to_string() == *module).then_some(ModuleSource::Declarations))
+                .unwrap_or_else(|e| panic!("worker native code for {module}: {e}"));
+            LOADED_LIBS.with(|l| l.borrow_mut().push((module.clone(), lib.clone())));
+        }
     }
 }

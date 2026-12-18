@@ -1,49 +1,106 @@
 //! A proof worker's Lean runtime, linked to the command thread's initialized imports.
 #![forbid(unsafe_code)]
-use super::{IMPORTS, Meta, MetaHost, env, lend};
+use super::{Meta, MetaHost, env, lend};
 use crate::elab::Elab;
 use crate::meta::Meta as NativeMeta;
 use lean_rt::images::Images;
-use lean_rt::interp::{InitializedConstants, SharedImports, Trap};
+use lean_rt::interp::{InitializedConstants, SharedImports, SharedLocalRegistry, Trap};
 use rustc_hash::FxHashMap;
 
+#[derive(Clone)]
 pub(in crate::elab) struct ProofRuntime {
-    path: String,
+    path: std::sync::Arc<str>,
     images: Images,
-    expected_extensions: FxHashMap<usize, String>,
+    expected_extensions: std::sync::Arc<FxHashMap<usize, String>>,
     initialized: InitializedConstants,
     imports_directory: SharedImports<MetaHost<NativeMeta>>,
-    imports: Option<Vec<String>>,
+    local_registry: SharedLocalRegistry,
+    bootstrap: std::sync::Arc<super::WorkerBootstrap>,
+    build_entries: std::sync::Arc<[env::BuildEntrySource]>,
+    env_seed: env::WorkerEnvSeed,
+    precompiled: std::sync::Arc<super::precompiled::ProofPrecompiled>,
 }
 
 impl ProofRuntime {
     /// Capture the immutable program and initialized import values while the command runtime is entered.
-    pub(in crate::elab) fn capture(e: &mut Elab<NativeMeta>) -> Result<Self, String> {
-        let path = super::runtime_search_path().ok_or("no Lean runtime search path")?;
+    pub(crate) fn capture(e: &mut Elab<NativeMeta>) -> Result<Self, String> {
+        let path: std::sync::Arc<str> = super::runtime_search_path().ok_or("no Lean runtime search path")?.into();
         let mut meta = Meta::<NativeMeta>::enter(e).ok_or("no Lean meta layer")?;
         let rt = &mut meta.rt;
-        let expected_extensions = env::extension_names(rt).map_err(|Trap(error)| error)?;
+        // An initializer or a synchronous linter can publish a pending
+        // task in a shared IO.Ref. Its scheduler stays on the command
+        // thread, which can block waiting for the first proof to finish.
+        lean_rt::tasks::finish(rt).map_err(|Trap(error)| error)?;
+        let expected_extensions = std::sync::Arc::new(env::extension_names(rt).map_err(|Trap(error)| error)?);
+        // The frontend's module and command state is runtime-local. User
+        // initializers and their registrations still have process-wide identity.
+        let private = super::FRONTEND_LINTER_REFS.into_iter().chain([
+            "Leap.fileRef",
+            "_private.LeapMeta.0.Leap.commandPosRef",
+            "_private.LeapMeta.0.Leap.frontendProfile",
+            "Leap.closedTermsBefore",
+            "Leap.compileNGenCounts",
+        ]).filter_map(|name| rt.find_str(name)).collect::<Vec<_>>();
         Ok(Self {
             path,
             images: rt.host.im.clone(),
             expected_extensions,
-            initialized: rt.initialized_constants(),
+            initialized: rt.initialized_constants_except(&private),
             imports_directory: rt.shared_imports(),
-            imports: IMPORTS.with(|imports| imports.borrow().clone()),
+            local_registry: rt.shared_local_registry(),
+            bootstrap: std::sync::Arc::new(super::WorkerBootstrap::capture(rt)),
+            build_entries: env::visible_build_entry_sources(rt),
+            env_seed: env::capture_worker_env_seed(rt),
+            precompiled: std::sync::Arc::new(super::precompiled::ProofPrecompiled::capture()),
         })
+    }
+
+    /// Take the captured persistent `import_built` entries for installation after `begin_proof_module`.
+    pub(crate) fn take_import_built(&mut self) -> Vec<(usize, lean_rt::containers::SendObjs, bool)> {
+        std::mem::take(&mut self.env_seed.import_built)
     }
 
     /// Install one runtime on the proof thread before constructing its elaborator.
     pub(in crate::elab) fn install(self) -> Result<lend::WorkerRuntimeLifetime, String> {
-        IMPORTS.with(|value| value.replace(self.imports));
+        env::mark_proof_worker_thread();
+        self.precompiled.install_tls();
         let mut meta = Meta::<NativeMeta>::from_initialized_images(
             &self.path,
             self.images,
             self.initialized,
             self.imports_directory,
+            self.local_registry,
+            (*self.bootstrap).clone(),
+        );
+        self.precompiled.install_loaded_libs(&mut meta.rt);
+        env::install_worker_module_ids_and_ir_owners(
+            &mut meta.rt,
+            &self.env_seed.module_names,
+            self.env_seed.ir_owners.clone(),
+        );
+        for src in self.build_entries.iter() {
+            let ir_none = src.ir.is_none();
+            env::install_pending_module_entries(
+                &mut meta.rt,
+                &src.module,
+                src.entries.clone(),
+                src.content,
+                src.cold.clone(),
+                src.has_cold_split,
+                src.ir.clone(),
+            );
+            if ir_none {
+                let id = meta.rt.host.exts.intern_module(&src.module);
+                env::ensure_module_entries_by_id(&mut meta.rt, id);
+            }
+        }
+        env::install_worker_init_flags(
+            &mut meta.rt,
+            &self.env_seed.ran_build_inits,
+            &self.env_seed.build_has_regular_init,
         );
         let actual = env::extension_names(&mut meta.rt).map_err(|Trap(error)| error)?;
-        if actual != self.expected_extensions {
+        if actual != *self.expected_extensions {
             return Err("proof runtime's extension indices differ".into());
         }
         Ok(lend::install_worker_runtime(meta))
@@ -80,7 +137,13 @@ mod tests {
                     ))
                 };
                 let mut main = fresh();
+                use super::super::{BUILD_MODULES, DEPENDENCY_IMAGES, add_build_module, is_build_module};
+                use std::sync::Arc;
+                add_build_module("AtCapture");
                 let runtime = ProofRuntime::capture(&mut main).unwrap();
+                let dependencies = DEPENDENCY_IMAGES.with_borrow(Arc::clone);
+                let modules = BUILD_MODULES.with_borrow(Arc::clone);
+                add_build_module("LaterOnMain");
                 let imports = {
                     let layer = super::super::Meta::<NativeMeta>::enter(&mut main).unwrap();
                     layer.rt.host.im.modules().as_ptr() as usize
@@ -90,10 +153,16 @@ mod tests {
                     .submit(move |e| {
                         let mut layer = super::super::Meta::<NativeMeta>::enter(e).unwrap();
                         assert_eq!(layer.rt.host.im.modules().as_ptr() as usize, imports);
+                        DEPENDENCY_IMAGES.with_borrow(|d| assert!(Arc::ptr_eq(d, &dependencies)));
+                        BUILD_MODULES.with_borrow(|m| assert!(Arc::ptr_eq(m, &modules)));
+                        assert!(is_build_module("AtCapture"));
+                        assert!(!is_build_module("LaterOnMain"));
+                        add_build_module("OnWorker");
                         super::env::extension_names(&mut layer.rt).unwrap().len()
                     })
                     .unwrap();
                 assert_ne!(result.recv().unwrap(), 0);
+                assert!(!is_build_module("OnWorker"));
             })
             .unwrap()
             .join()
@@ -170,7 +239,7 @@ mod tests {
                     // Under a persistent parent, as a value the proof worker receives.
                     let parent = lean_rt::obj::Obj::ctor(0, [root.clone(), untouched.clone()], 0);
                     parent.mark_persistent();
-                    BranchLeanGraph::capture(&mut layer.rt, &[parent.borrow()], &rustc_hash::FxHashSet::default()).unwrap()
+                    BranchLeanGraph::capture(&mut layer.rt, &[parent.borrow()]).unwrap()
                 };
                 let runtime = ProofRuntime::capture(&mut main).unwrap();
                 let worker = ProofWorker::start_native(runtime, move || Elab::new(crate::load(&snapshot))).unwrap();
@@ -184,7 +253,7 @@ mod tests {
                         let there = e.m.env.add_mapped_module(crate::env::MappedModule::deferred(path, 0, len, hash));
                         assert_ne!(there, m);
                         let mut layer = super::super::Meta::<NativeMeta>::enter(e).unwrap();
-                        let copied = graph.replay(&mut layer.rt, &rustc_hash::FxHashMap::default());
+                        let copied = graph.replay(&mut layer.rt, &mut rustc_hash::FxHashMap::default());
                         let parent = copied[0].borrow();
                         // The untouched root: first Lean's observation, then native use.
                         let untouched = parent.field(1);
@@ -318,10 +387,10 @@ mod tests {
                     let root = lean_rt::obj::Obj::ctor(0, [handle, pure.clone()], 0);
                     let address = root.borrow().field(0).addr();
                     let packet = super::super::proof_graph::BranchLeanGraph::capture(
-                        &mut layer.rt, &[root.borrow()], &rustc_hash::FxHashSet::default(),
+                        &mut layer.rt, &[root.borrow()],
                     ).unwrap();
                     let repeated = super::super::proof_graph::BranchLeanGraph::capture(
-                        &mut layer.rt, &[root.borrow()], &rustc_hash::FxHashSet::default(),
+                        &mut layer.rt, &[root.borrow()],
                     ).unwrap();
                     assert!(repeated.reuses(pure.borrow()));
                     let lasting_handle = super::super::handles::expr(&mut layer.rt.host, ty);
@@ -329,7 +398,7 @@ mod tests {
                     lasting.mark_persistent();
                     let lasting_address = lasting.borrow().field(0).addr();
                     let lasting_packet = super::super::proof_graph::BranchLeanGraph::capture(
-                        &mut layer.rt, &[lasting.borrow()], &rustc_hash::FxHashSet::default(),
+                        &mut layer.rt, &[lasting.borrow()],
                     ).unwrap();
                     (packet, repeated, address, pure.borrow().addr(), lasting_packet, lasting_address)
                 };
@@ -345,14 +414,14 @@ mod tests {
                         assert_eq!(e.m.massign[goal_id as usize], Some(e.m.st.fvar(fvar_id)));
                         let (graph, repeated_graph, source_handle, pure, lasting_graph, lasting_handle) = graph;
                         let mut layer = super::super::Meta::<NativeMeta>::enter(e).unwrap();
-                        let copied = graph.replay(&mut layer.rt, &rustc_hash::FxHashMap::default());
+                        let copied = graph.replay(&mut layer.rt, &mut rustc_hash::FxHashMap::default());
                         let child = copied[0].borrow().field(0);
                         assert_ne!(child.addr(), source_handle);
-                        let repeated = repeated_graph.replay(&mut layer.rt, &rustc_hash::FxHashMap::default());
+                        let repeated = repeated_graph.replay(&mut layer.rt, &mut rustc_hash::FxHashMap::default());
                         assert_eq!(repeated[0].borrow().field(1).addr(), pure);
                         assert_ne!(repeated[0].borrow().field(0).addr(), source_handle);
                         let (_, copied_id) = super::super::handles::handle_id(child).unwrap();
-                        let lasting = lasting_graph.replay(&mut layer.rt, &rustc_hash::FxHashMap::default());
+                        let lasting = lasting_graph.replay(&mut layer.rt, &mut rustc_hash::FxHashMap::default());
                         let lasting_child = lasting[0].borrow().field(0);
                         assert_ne!(lasting_child.addr(), lasting_handle);
                         let (_, lasting_id) = super::super::handles::handle_id(lasting_child).unwrap();

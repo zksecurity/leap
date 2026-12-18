@@ -5,6 +5,43 @@ use rustc_hash::FxHashSet;
 use serde_json::Value;
 use std::rc::Rc;
 
+use std::sync::{Arc, LazyLock, Mutex};
+use num_bigint::BigInt;
+
+/// Delaborator positions are arbitrary naturals. Native syntax uses compact
+/// handles shared by the module's threads. Persistent syntax stores values.
+pub(crate) const LARGE_POSITIONS: u32 = 0xF000_0000;
+
+#[derive(Default)]
+struct LargePositions {
+    values: Vec<Arc<BigInt>>,
+    indices: rustc_hash::FxHashMap<Arc<BigInt>, u32>,
+}
+
+static LARGE: LazyLock<Mutex<LargePositions>> = LazyLock::new(Default::default);
+
+pub(crate) fn intern_position(value: Arc<BigInt>) -> Result<u32, String> {
+    if let Ok(p) = u32::try_from(value.as_ref()) && p < LARGE_POSITIONS {
+        return Ok(p);
+    }
+    let mut large = LARGE.lock().unwrap();
+    if let Some(&pos) = large.indices.get(&value) {
+        return Ok(pos);
+    }
+    let i = u32::try_from(large.values.len()).ok().filter(|&i| i < u32::MAX - LARGE_POSITIONS)
+        .ok_or_else(|| "syntax position table full".to_string())?;
+    large.values.push(value.clone());
+    large.indices.insert(value, LARGE_POSITIONS + i);
+    Ok(LARGE_POSITIONS + i)
+}
+
+pub(crate) fn position_value(p: u32) -> Arc<BigInt> {
+    if p < LARGE_POSITIONS {
+        return Arc::new(p.into());
+    }
+    LARGE.lock().unwrap().values[(p - LARGE_POSITIONS) as usize].clone()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Pre {

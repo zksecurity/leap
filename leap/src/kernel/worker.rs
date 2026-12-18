@@ -971,6 +971,21 @@ impl BuildKernel {
         }
     }
 
+    /// Queue a permanent declaration by installation. A proof can first
+    /// ask for its kernel from a saved realization environment where a
+    /// later declaration is absent, or its name has another meaning.
+    /// The branch selection in `with_parked` picks the installations to send.
+    pub(crate) fn park_proof_header(&mut self, index: usize, c: &Const) {
+        if let Self::Background(w) = self {
+            if matches!(c.kind, crate::env::Kind::Thm { .. }) {
+                // A proof can use the signature of a preceding opaque theorem.
+                // Its body is checked by the module's kernel on commit.
+                w.kept.held.insert(index, Const { kind: crate::env::Kind::Axiom, ..c.clone() });
+            }
+            w.kept.parked.insert(Installation { name: c.name, index });
+        }
+    }
+
     /// Queue completed declarations while elaboration continues. `finish` is required before accepting the module.
     pub fn submit(&mut self, st: &Store, env: &Env, cs: &[&Const]) -> Result<(), String> {
         match self {

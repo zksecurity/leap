@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod flat;
 mod load;
+pub(crate) use load::ProofInfoBase;
 pub use flat::{
     AuxParentProjMap, ClassMap, CongrKindsMap, InfoNameSet, InfoNameSetIdentity, InstVec, MatcherMap, NoIndexMap,
     ProjMap, SparseCasesMap, StructMap, StructuralRecMap,
@@ -136,7 +137,7 @@ pub struct RedScopeEvent {
     pub change: RedScopeChange,
 }
 
-pub type RedScope = std::rc::Rc<Vec<RedScopeEvent>>;
+pub type RedScope = std::sync::Arc<Vec<RedScopeEvent>>;
 
 /// A persistent entry in `reducibilityExtraExt`.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -149,7 +150,7 @@ struct RedExtra {
 /// Imported reducibility entries share one source index. A view retains its visible sources and local overrides.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Reducibility {
-    entries: SharedMap<Name, Option<Red>>,
+    entries: im::OrdMap<Name, Option<Red>>,
     imported: RedIndex,
     sources: crate::shared::Shared<Vec<u64>>,
     extra: im::Vector<RedExtra>,
@@ -170,13 +171,105 @@ fn red_version() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+#[derive(Clone)]
+pub(crate) struct ProofReducibilityBase {
+    entries: im::OrdMap<Name, Option<Red>>,
+    imported: RedIndex,
+    sources: crate::shared::Shared<Vec<u64>>,
+    extra: im::Vector<RedExtra>,
+    scope: RedScope,
+    overrides: SharedMap<Name, Red>,
+    version: u64,
+}
+
+/// Changes between consecutive equation realization contexts. Immutable
+/// import tables are already present in the worker's initial module view.
+pub(crate) struct EquationRedDelta {
+    entries: Vec<(u32, Option<Option<Red>>)>,
+    extra: Vec<(Option<u32>, u32, Red)>,
+    scope: Option<Vec<(usize, u32, Option<Red>)>>,
+}
+
+impl Reducibility {
+    pub(crate) fn equation_delta(&self, next: &Self, mut name: impl FnMut(Name) -> u32) -> EquationRedDelta {
+        use im::ordmap::DiffItem;
+        let entries = self.entries.diff(&next.entries).map(|d| match d {
+            DiffItem::Add(k, v) | DiffItem::Update { new: (k, v), .. } => (name(*k), Some(*v)),
+            DiffItem::Remove(k, _) => (name(*k), None),
+        }).collect();
+        let extra = (self.extra.len()..next.extra.len()).map(|i| {
+            let item = next.extra[i];
+            (item.scope.map(&mut name), name(item.name), item.status)
+        }).collect();
+        let scope = (!std::sync::Arc::ptr_eq(&self.scope, &next.scope)).then(|| {
+            next.scope.iter().map(|event| match event.change {
+                RedScopeChange::Open(n) => (event.after, name(n), None),
+                RedScopeChange::Local(n, status) => (event.after, name(n), Some(status)),
+            }).collect()
+        });
+        EquationRedDelta { entries, extra, scope }
+    }
+
+    pub(crate) fn next_equation_view(&self, delta: &EquationRedDelta, name: impl Fn(u32) -> Name) -> Self {
+        let mut next = self.clone();
+        for &(key, value) in &delta.entries {
+            if let Some(value) = value { next.entries.insert(name(key), value); }
+            else { next.entries.remove(&name(key)); }
+        }
+        for &(scope, n, status) in &delta.extra {
+            next.extra.push_back(RedExtra { scope: scope.map(&name), name: name(n), status });
+        }
+        if let Some(scope) = &delta.scope {
+            next.scope = std::sync::Arc::new(scope.iter().map(|&(after, n, status)| {
+                let change = match status {
+                    None => RedScopeChange::Open(name(n)),
+                    Some(red) => RedScopeChange::Local(name(n), red),
+                };
+                RedScopeEvent { after, change }
+            }).collect());
+        }
+        if delta.scope.is_some() || !delta.extra.is_empty() { next.rebuild_overrides(); }
+        next.changed();
+        next
+    }
+}
+
+impl Reducibility {
+    pub(crate) fn snapshot_for_proof_worker(&self) -> ProofReducibilityBase {
+        ProofReducibilityBase {
+            entries: self.entries.clone(),
+            imported: self.imported.clone(),
+            sources: self.sources.clone(),
+            extra: self.extra.clone(),
+            scope: self.scope.clone(),
+            overrides: self.overrides.clone(),
+            version: self.version,
+        }
+    }
+}
+
+impl ProofReducibilityBase {
+    pub(crate) fn install(&self) -> Reducibility {
+        Reducibility {
+            entries: self.entries.clone(),
+            imported: self.imported.clone(),
+            sources: self.sources.clone(),
+            extra: self.extra.clone(),
+            scope: self.scope.clone(),
+            overrides: self.overrides.clone(),
+            memo: red_memo(),
+            version: self.version,
+        }
+    }
+}
+
 fn red_memo() -> std::cell::OnceCell<Box<[std::cell::Cell<Option<(Name, Red)>>; 1024]>> {
     std::cell::OnceCell::new()
 }
 
 impl Default for Reducibility {
     fn default() -> Self {
-        Self { entries: SharedMap::default(), imported: RedIndex::default(), sources: Default::default(),
+        Self { entries: im::OrdMap::default(), imported: RedIndex::default(), sources: Default::default(),
             extra: Default::default(), scope: Default::default(), overrides: SharedMap::default(),
             memo: red_memo(), version: red_version() }
     }
@@ -220,7 +313,7 @@ impl Reducibility {
 
     /// Install the local state of `reducibilityExtraExt` in the current lexical scope.
     pub(crate) fn set_scope(&mut self, scope: &RedScope) -> bool {
-        if std::rc::Rc::ptr_eq(&self.scope, scope) {
+        if std::sync::Arc::ptr_eq(&self.scope, scope) {
             return false;
         }
         self.scope.clone_from(scope);
@@ -344,7 +437,7 @@ impl Reducibility {
         extra: im::Vector<RedExtra>,
     ) -> Self {
         Self {
-            entries,
+            entries: entries.into_iter().collect(),
             imported,
             sources: sources.into(),
             extra,
@@ -361,7 +454,7 @@ pub struct InstEntry {
     pub name: Name,
     pub class: Name,
     pub prio: u32,
-    pub synth_order: std::rc::Rc<Vec<u32>>,
+    pub synth_order: std::sync::Arc<Vec<u32>>,
     pub scope: Option<Name>,
     /// The module that added it ([`ALWAYS`] for none).
     pub module: u32,
@@ -372,14 +465,14 @@ pub struct InstEntry {
 pub(crate) struct InstanceView {
     id: u64,
     len: usize,
-    bits: std::rc::Rc<Vec<u64>>,
+    bits: std::sync::Arc<Vec<u64>>,
 }
 
 impl InstanceView {
     fn new(len: usize, bits: Vec<u64>) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, len, bits: std::rc::Rc::new(bits) }
+        Self { id, len, bits: std::sync::Arc::new(bits) }
     }
     fn contains(&self, index: u32) -> bool {
         let i = index as usize;
@@ -392,7 +485,7 @@ pub enum InstanceScopeAction {
     Open(Name),
     Local(Name, u32),
     Erase(Name),
-    View(std::rc::Rc<InstanceViewChange>),
+    View(std::sync::Arc<InstanceViewChange>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -417,7 +510,7 @@ pub struct InstanceScopeEvent {
     pub action: InstanceScopeAction,
 }
 
-pub type InstanceScope = std::rc::Rc<Vec<InstanceScopeEvent>>;
+pub type InstanceScope = std::sync::Arc<Vec<InstanceScopeEvent>>;
 
 /// The module of entries every declaration sees (Lean's builtin ones).
 pub const ALWAYS: u32 = u32::MAX;
@@ -854,6 +947,9 @@ pub(crate) struct SimpSaved {
     simp_data: crate::shared::Shared<FxHashMap<Name, crate::shared::Shared<SimpSet>>>,
     big_lits: crate::shared::Shared<FxHashMap<num_bigint::BigUint, u32>>,
     saved_simp: crate::shared::Shared<Vec<SavedSimpSet>>,
+    /// The module's simp operations in application order, including local entries
+    /// and erasures omitted from its export. Snapshots roll back the log with the sets.
+    pub(crate) proof_simp: Option<im::Vector<crate::meta::layers::Take>>,
     defeq: InfoNameSet,
     backward_defeq: InfoNameSet,
 }
@@ -1774,10 +1870,10 @@ pub struct UnificationHintScope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnificationHintAction {
     Open(Name),
-    View(std::rc::Rc<UnificationHintView>),
+    View(std::sync::Arc<UnificationHintView>),
 }
 
-pub type UnificationHintScopes = std::rc::Rc<Vec<UnificationHintScope>>;
+pub type UnificationHintScopes = std::sync::Arc<Vec<UnificationHintScope>>;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct UnificationHints {
@@ -1839,6 +1935,9 @@ pub struct Info {
     /// them (`Meta::add_entry`), which [`Info::simp_set`] shows after the mapped sets.
     pub(crate) simp_data: crate::shared::Shared<FxHashMap<Name, crate::shared::Shared<SimpSet>>>,
     saved_simp: crate::shared::Shared<Vec<SavedSimpSet>>,
+    /// The module's simp operations in application order, including local entries
+    /// and erasures omitted from its export. Snapshots roll back the log with the sets.
+    pub(crate) proof_simp: Option<im::Vector<crate::meta::layers::Take>>,
     /// What the latest entries of Lean code's environment made of the module's simp sets ([`Info::entered_simp`]),
     /// shared by the clones of this state. Native runs enter the same environment again and again (`overlay::enter`),
     /// each time adding the same theorems to sets the saved entries share, which copies each set the entry adds to;
@@ -1877,7 +1976,7 @@ pub struct Info {
     /// The instances the current view sees.
     pub(crate) inst_view: InstanceView,
     /// Which of the first `inst_private.0` instances have a private name.
-    inst_private: (usize, std::rc::Rc<Vec<u64>>),
+    inst_private: (usize, std::sync::Arc<Vec<u64>>),
     /// Visible registrations in each namespace, in the order the import view added them.
     pub(crate) scoped_instances: SharedMap<Name, im::Vector<u32>>,
     /// Lean's `defaultInstanceExtension`: each class's default instances with their priorities and modules, in load
@@ -2384,7 +2483,7 @@ impl Info {
         let n = self.instances.len();
         let (known, private) = &mut self.inst_private;
         if *known < n {
-            let bits = std::rc::Rc::make_mut(private);
+            let bits = std::sync::Arc::make_mut(private);
             bits.resize(n.div_ceil(64), 0);
             for i in *known..n {
                 if names.is_private(self.instances.at(i).name) { bits[i / 64] |= 1 << (i % 64); }
@@ -2753,7 +2852,7 @@ impl Info {
         let n = self.instances.len();
         let (known, private) = &mut self.inst_private;
         if *known < n {
-            let bits = std::rc::Rc::make_mut(private);
+            let bits = std::sync::Arc::make_mut(private);
             bits.resize(n.div_ceil(64), 0);
             for i in *known..n {
                 if names.is_private(self.instances.at(i).name) { bits[i / 64] |= 1 << (i % 64); }
@@ -2980,7 +3079,7 @@ impl Info {
         let n = self.instances.len();
         let (known, private) = &mut self.inst_private;
         if *known < n {
-            let bits = std::rc::Rc::make_mut(private);
+            let bits = std::sync::Arc::make_mut(private);
             bits.resize(n.div_ceil(64), 0);
             for (i, e) in self.instances.iter().enumerate().skip(*known) {
                 if names.is_private(e.name) { bits[i / 64] |= 1 << (i % 64); }
@@ -3023,13 +3122,13 @@ mod tests {
         let (n, ns) = (Name(1), Name(2));
         red.insert(n, Red::Irreducible);
         let open = RedScopeEvent { after: 0, change: RedScopeChange::Open(ns) };
-        red.set_scope(&std::rc::Rc::new(vec![open.clone()]));
+        red.set_scope(&std::sync::Arc::new(vec![open.clone()]));
         assert_eq!(red.lookup(n), Red::Irreducible);
         red.add_extra(Some(ns), n, Red::Semireducible);
         assert_eq!(red.lookup(n), Red::Semireducible);
 
         let local = RedScopeEvent { after: 1, change: RedScopeChange::Local(n, Red::Reducible) };
-        let section = std::rc::Rc::new(vec![open, local]);
+        let section = std::sync::Arc::new(vec![open, local]);
         red.set_scope(&section);
         assert_eq!(red.lookup(n), Red::Reducible);
         red.insert(n, Red::ImplicitReducible);
@@ -3039,7 +3138,7 @@ mod tests {
         red.set_scope(&Default::default());
         assert_eq!(red.lookup(n), Red::ImplicitReducible);
         let open_again = RedScopeEvent { after: 2, change: RedScopeChange::Open(ns) };
-        red.set_scope(&std::rc::Rc::new(vec![open_again]));
+        red.set_scope(&std::sync::Arc::new(vec![open_again]));
         assert_eq!(red.lookup(n), Red::Semireducible);
         red.set_scope(&Default::default());
         assert_eq!(red.lookup(n), Red::ImplicitReducible);

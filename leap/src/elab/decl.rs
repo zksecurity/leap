@@ -81,11 +81,12 @@ pub struct Elaborated {
 
 /// Inputs to a declaration body after its header and section-variable context have been elaborated.
 /// Syntax is owned so the body does not borrow the header command's stack.
-struct DeclBodyInputs {
+#[derive(Clone)]
+pub(super) struct DeclBodyInputs {
     kind: DeclKind,
-    decl: Syntax,
-    val: Syntax,
-    decl_id: Syntax,
+    pub(super) decl: Syntax,
+    pub(super) val: Syntax,
+    pub(super) decl_id: Syntax,
     decl_name: Name,
     unsafe_: bool,
     header: Expr,
@@ -93,6 +94,7 @@ struct DeclBodyInputs {
     ty_stx: Option<Syntax>,
     saved: crate::meta::Ctx,
     header_ids: Vec<u32>,
+    binder_ids: Vec<Syntax>,
     bfvars: Vec<Expr>,
     body_lctx: Option<crate::meta::Ctx>,
     used_for_thm: Option<Vec<u32>>,
@@ -100,12 +102,12 @@ struct DeclBodyInputs {
     fun_local: Option<u32>,
     termination: super::predef::TerminationHints,
     user_univs: Vec<Name>,
-    modifiers: super::predef::Modifiers,
+    pub(super) modifiers: super::predef::Modifiers,
     fork: bool,
 }
 
 /// Declaration-body inputs and native context owned independently of the command thread.
-struct BranchBodyInputs {
+pub(super) struct BranchBodyInputs {
     context: BranchContext,
     kind: DeclKind,
     decl: BranchSyntax,
@@ -115,6 +117,7 @@ struct BranchBodyInputs {
     ty_stx: Option<BranchSyntax>,
     saved: crate::meta::Ctx,
     header_ids: Vec<u32>,
+    binder_ids: Vec<BranchSyntax>,
     bfvar_count: usize,
     body_lctx: Option<crate::meta::Ctx>,
     used_for_thm: Option<Vec<u32>>,
@@ -151,10 +154,22 @@ struct BranchModifiers {
 }
 
 impl BranchBodyInputs {
-    fn capture(inputs: DeclBodyInputs, m: &crate::meta::Meta, source: &std::rc::Rc<str>) -> Self {
+    pub(super) fn capture(inputs: &DeclBodyInputs, m: &crate::meta::Meta, source: &std::sync::Arc<str>) -> Self {
+        Self::capture_pruned(inputs, m, source, &[], &[], &[])
+    }
+
+    pub(super) fn capture_pruned(
+        inputs: &DeclBodyInputs,
+        m: &crate::meta::Meta,
+        source: &std::sync::Arc<str>,
+        extra_ctxs: &[crate::meta::Ctx],
+        extra_fvars: &[u32],
+        extra_exprs: &[Expr],
+    ) -> Self {
+        let inputs = inputs.clone();
         let DeclBodyInputs {
             kind, decl, val, decl_id, decl_name, unsafe_, header, ty, ty_stx, saved,
-            header_ids, bfvars, body_lctx, used_for_thm, var_ids, fun_local, termination,
+            header_ids, binder_ids, bfvars, body_lctx, used_for_thm, var_ids, fun_local, termination,
             user_univs, modifiers, fork,
         } = inputs;
         let syntax = |s: &Syntax| BranchSyntax::capture(s, &m.st, source);
@@ -164,7 +179,16 @@ impl BranchBodyInputs {
             exprs: std::iter::once(header).chain(std::iter::once(ty)).chain(bfvars.iter().copied()).collect(),
         };
         let bfvar_count = bfvars.len();
-        let context = BranchContext::capture(m, roots);
+        let mut live_ctxs = Vec::with_capacity(extra_ctxs.len() + 2);
+        live_ctxs.push(saved);
+        if let Some(c) = body_lctx { live_ctxs.push(c); }
+        live_ctxs.extend_from_slice(extra_ctxs);
+        let mut live_fvars = Vec::with_capacity(header_ids.len() + var_ids.len() + extra_fvars.len() + 1);
+        live_fvars.extend_from_slice(&header_ids);
+        live_fvars.extend_from_slice(&var_ids);
+        if let Some(f) = fun_local { live_fvars.push(f); }
+        live_fvars.extend_from_slice(extra_fvars);
+        let context = BranchContext::capture_pruned(m, roots, &live_ctxs, &live_fvars, extra_exprs);
         let termination = BranchTerminationHints {
             ref_: syntax(&termination.ref_),
             by_q: termination.by_q.as_ref().map(syntax),
@@ -185,11 +209,12 @@ impl BranchBodyInputs {
         Self {
             context, kind, decl: syntax(&decl), val: syntax(&val), decl_id: syntax(&decl_id),
             unsafe_, ty_stx: ty_stx.as_ref().map(syntax), saved, header_ids, bfvar_count,
+            binder_ids: binder_ids.iter().map(syntax).collect(),
             body_lctx, used_for_thm, var_ids, fun_local, termination, modifiers, fork,
         }
     }
 
-    fn replay(self, m: &mut crate::meta::Meta) -> DeclBodyInputs {
+    pub(super) fn replay(self, m: &mut crate::meta::Meta) -> DeclBodyInputs {
         let roots = self.context.replay(m);
         assert_eq!(roots.exprs.len(), self.bfvar_count + 2);
         let mut exprs = roots.exprs.into_iter();
@@ -220,6 +245,7 @@ impl BranchBodyInputs {
             kind: self.kind, decl: syntax(self.decl, m), val: syntax(self.val, m),
             decl_id: syntax(self.decl_id, m), decl_name, unsafe_: self.unsafe_, header, ty,
             ty_stx: self.ty_stx.map(|s| syntax(s, m)), saved: self.saved,
+            binder_ids: self.binder_ids.into_iter().map(|s| syntax(s, m)).collect(),
             header_ids: self.header_ids, bfvars: exprs.collect(), body_lctx: self.body_lctx,
             used_for_thm: self.used_for_thm, var_ids: self.var_ids, fun_local: self.fun_local,
             termination, user_univs: names.collect(), modifiers, fork: self.fork,
@@ -253,6 +279,7 @@ mod branch_body_tests {
             ty_stx: Some(Syntax::atom("Nat")),
             saved: crate::meta::Ctx(0),
             header_ids: Vec::new(),
+            binder_ids: Vec::new(),
             bfvars: Vec::new(),
             body_lctx: None,
             used_for_thm: None,
@@ -263,7 +290,7 @@ mod branch_body_tests {
             modifiers: super::super::predef::Modifiers::default(),
             fork: true,
         };
-        let packet = BranchBodyInputs::capture(inputs, &source, &std::rc::Rc::from(""));
+        let packet = BranchBodyInputs::capture(&inputs, &source, &std::sync::Arc::from(""));
         let mut target = crate::meta::Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
         target.st.names.of("other.first");
         let copied = packet.replay(&mut target);
@@ -277,15 +304,16 @@ mod branch_body_tests {
 }
 
 /// The command branch's data for checking and recording an asynchronous proof result.
-struct AsyncProofCommit {
-    lparams: Vec<Name>,
-    ty: Expr,
-    decl_name: Name,
-    decl: Syntax,
-    decl_id: Syntax,
-    fun_local: Option<u32>,
-    fun_lctx: crate::meta::Ctx,
-    info_enabled: bool,
+#[derive(Clone)]
+pub(super) struct AsyncProofCommit {
+    pub(super) lparams: Vec<Name>,
+    pub(super) ty: Expr,
+    pub(super) decl_name: Name,
+    pub(super) decl: Syntax,
+    pub(super) decl_id: Syntax,
+    pub(super) fun_local: Option<u32>,
+    pub(super) fun_lctx: crate::meta::Ctx,
+    pub(super) info_enabled: bool,
 }
 
 #[derive(Default)]
@@ -303,6 +331,16 @@ pub struct PreDefGroup {
     /// The length of the compile queue once the clique is added: the definitions compiled before the next clique's
     /// attributes apply (`addAndCompileNonRec` compiles each clique as it adds it).
     pub compile_end: usize,
+}
+
+impl PreDefGroup {
+    /// The recursion extension records the packed fixed point and each
+    /// source declaration in the clique.
+    pub(super) fn recursion_records(&self) -> impl Iterator<Item = crate::record::Record> + '_ {
+        self.packed.into_iter().chain(self.members.iter().map(|(n, _)| *n))
+            .filter(|_| self.recursive)
+            .map(|name| crate::record::Record::Tag(crate::record::Tag::Recursive, name))
+    }
 }
 
 /// Operations on a predefinition's equation options and saved environment, in publication order.
@@ -2003,11 +2041,6 @@ impl<C: Core> Elab<C> {
                 rest = b;
             }
             ty = self.m.st().instantiate_rev(rest, &xs);
-            // The parameters' info nodes again, for their new variables, after the auto-bound ones.
-            let skip = xs.len() - binder_ids.len();
-            for (id, &x) in binder_ids.iter().zip(&xs[skip..]) {
-                self.add_local_var_info(id, x);
-            }
             bfvars = xs;
             (f, body_lctx, (clean != body_lctx).then_some(body_lctx))
         };
@@ -2016,22 +2049,50 @@ impl<C: Core> Elab<C> {
         // them (`wrapAsyncAsSnapshot` logs it), and the declaration ends with it.
         let inputs = DeclBodyInputs {
             kind, decl: decl.clone(), val: val.clone(), decl_id: decl_id.clone(), decl_name, unsafe_,
-            header, ty, ty_stx, saved, header_ids, bfvars, body_lctx, used_for_thm, var_ids,
+            header, ty, ty_stx, saved, header_ids, binder_ids, bfvars, body_lctx, used_for_thm, var_ids,
             fun_local, termination, user_univs, modifiers, fork,
         };
+        let mut dispatched_async = false;
         let result = if let Some((lparams, ty)) = signature {
             let commit = AsyncProofCommit { lparams, ty, decl_name, decl: decl.clone(), decl_id: decl_id.clone(),
                 fun_local, fun_lctx, info_enabled: proof_info.is_some() };
-            self.in_task_log(|me| me.elaborate_decl_body(inputs).and_then(|proof| {
-                me.commit_async_decl_body(proof, commit)
-            }).or_else(|ex| {
-                me.log_exception(ex)?;
-                Err(Ex::abort())
-            }))
+            if self.proof_pool.is_some() {
+                let pool_res = if let Some(native) = (&mut *self as &mut dyn std::any::Any).downcast_mut::<Elab<crate::meta::Meta>>() {
+                    super::proof_pool::try_dispatch_eligible_body(native, &inputs, &commit)
+                } else {
+                    Ok(None)
+                };
+                match pool_res {
+                    Ok(Some(stub)) => {
+                        dispatched_async = true;
+                        Ok(stub)
+                    }
+                    Ok(None) => {
+                        let res = self.in_task_log(|me| me.elaborate_decl_body(inputs).and_then(|proof| {
+                            me.commit_async_decl_body(proof, commit)
+                        }).or_else(|ex| {
+                            me.log_exception(ex)?;
+                            Err(Ex::abort())
+                        }));
+                        if let Some(pool) = self.proof_pool.as_mut() {
+                            pool.record_inline_theorem();
+                        }
+                        res
+                    }
+                    Err(ex) => Err(ex),
+                }
+            } else {
+                self.in_task_log(|me| me.elaborate_decl_body(inputs).and_then(|proof| {
+                    me.commit_async_decl_body(proof, commit)
+                }).or_else(|ex| {
+                    me.log_exception(ex)?;
+                    Err(Ex::abort())
+                }))
+            }
         } else {
             self.elaborate_decl_body(inputs)
         };
-        if let Some(start) = proof_info {
+        if let Some(start) = proof_info && !dispatched_async {
             use super::info_tree::{Context, Info, Tree};
             let children = self.info.trees.split_off(start);
             let body = Tree::Node(Info::AsyncBody { stx: val.clone() }, children);
@@ -2047,7 +2108,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Check a proof against its committed signature and add the branch's binder info.
-    fn commit_async_decl_body(&mut self, mut proof: Elaborated, commit: AsyncProofCommit) -> R<Elaborated> {
+    pub(super) fn commit_async_decl_body(&mut self, mut proof: Elaborated, commit: AsyncProofCommit) -> R<Elaborated> {
         let AsyncProofCommit { lparams, ty, decl_name, decl, decl_id, fun_local, fun_lctx, info_enabled } = commit;
         // `commitConst` requires the proof declaration to agree with the main branch's signature.
         if proof.lparams != lparams {
@@ -2084,12 +2145,18 @@ impl<C: Core> Elab<C> {
     }
 
     /// Elaborate a declaration body from the state captured after its header.
-    fn elaborate_decl_body(&mut self, inputs: DeclBodyInputs) -> R<Elaborated> {
+    pub(super) fn elaborate_decl_body(&mut self, inputs: DeclBodyInputs) -> R<Elaborated> {
         let DeclBodyInputs {
             kind, decl, val, decl_id, decl_name, unsafe_, header, ty, ty_stx, saved,
-            header_ids, bfvars, body_lctx, used_for_thm, var_ids, fun_local, termination,
+            header_ids, binder_ids, bfvars, body_lctx, used_for_thm, var_ids, fun_local, termination,
             user_univs, modifiers, fork,
         } = inputs;
+        // The parameters' second set of info nodes belongs under AsyncBody,
+        // along with the proof using the freshly bound variables.
+        let skip = bfvars.len() - binder_ids.len();
+        for (id, &x) in binder_ids.iter().zip(&bfvars[skip..]) {
+            self.add_local_var_info(id, x);
+        }
         // The branch's additions to `auxLemmasExt` and `matcherExt` (`asyncMode := .local`) are discarded with the
         // branch.
         // The body under `withDeclName`: a fresh name generator, whose child the branch takes (`mkChild` of index 1).
@@ -2385,14 +2452,14 @@ impl<C: Core> Elab<C> {
     /// Compile `names` once the command has added its constants, at the current reference, as Lean compiles them.
     pub(in crate::elab) fn queue_compile(&mut self, names: Vec<Name>, errors: super::CompileErrors) {
         let reference = self.reference.clone();
-        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: None });
+        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: None, compiler_options: None });
     }
 
     /// `queue_compile` of the constants a realization for `for_const` made (`realizeConst` compiles them in the
     /// environment `enableRealizationsForConst` saved for it).
     pub(in crate::elab) fn queue_realization_compile(&mut self, names: Vec<Name>, errors: super::CompileErrors, for_const: Name) {
         let reference = self.reference.clone();
-        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: Some(for_const) });
+        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: Some(for_const), compiler_options: None });
     }
 
     /// The forks of the declaration name generator when a declaration of `kind` is added under `Elab.async`:

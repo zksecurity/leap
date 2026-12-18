@@ -1,0 +1,1434 @@
+//! Production parallel proof worker pool for intra-module async theorem proofs and stateless frontend linters.
+#![forbid(unsafe_code)]
+use super::Elab;
+use super::branch_result::{BranchAuxDecl, BranchTheorem, BranchTransientHeader};
+use super::branch_scope::BranchNativeScope;
+use super::decl::{AsyncProofCommit, DeclBodyInputs, DeclKind, Elaborated, PreDefGroup, PreDefRealization};
+use super::info_tree::{Context, Info, Tree};
+use super::lean_meta::{self, BranchInfoTrees, BranchScopeOptions, ProofInfoAssignments, ProofRuntime};
+use super::proof_signature::{BranchProofSignature, ProofStepCapture, ProofStepLog};
+use super::proof_worker::{ProofGroup, ProofPool};
+use crate::branch_terms::{BranchSyntax, BranchTerms, TermRoots};
+
+/// Fixed deterministic sliding window of pending proofs between barriers.
+/// Keeping commits deterministic (never polling `try_recv()` for proof commits) ensures
+/// identical `.oleap` artifacts across runs and across worker counts.
+pub(crate) const COMMIT_WINDOW: usize = 32;
+
+/// Only constants published by the elaborator cross the branch boundary.
+/// Their realization keys allow a later synchronous request to promote a
+/// proof-local realization to the command branch's public view.
+struct ProofRealization {
+    name: u32,
+    owner: Option<u32>,
+    branch_only: bool,
+    private: bool,
+    memo: Option<(Vec<u32>, Vec<(bool, serde_json::Value)>)>,
+}
+
+struct BranchCompileGroup {
+    names: Vec<u32>,
+    errors: super::CompileErrors,
+    realized_for: Option<u32>,
+    options: Option<lean_rt::obj::PublishedObj<lean_rt::views::Options>>,
+}
+
+struct RealizationEffects {
+    realizations: Vec<ProofRealization>,
+    names: BranchTerms,
+    inline_marks: Vec<(u32, u8, bool)>,
+    implemented_by: Vec<(u32, u32)>,
+    compile_groups: Vec<BranchCompileGroup>,
+    records_bytes: Vec<u8>,
+}
+use crate::core::Core as _;
+use crate::env::{Const, Store};
+use crate::expr::Expr;
+use crate::meta::{Ex, Meta as NativeMeta, ProofModuleBase, R};
+use crate::modules::Exported;
+use crate::name::Name;
+use crate::syntax::Syntax;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::VecDeque;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+
+/// Proof trees can reference private matchers and realizations created by
+/// the body. The command commit and its linter share their portable terms.
+struct ProofDeclarations {
+    aux_decls: Vec<BranchAuxDecl>,
+    realized_consts: Option<(Vec<u8>, Vec<Exported>)>,
+}
+
+impl ProofDeclarations {
+    fn realizations<'a>(&'a self, st: &mut Store) -> impl Iterator<Item = (Const, Exported)> + use<'a> {
+        let (cs, exports) = if let Some((bytes, exports)) = &self.realized_consts {
+            let (next, cs) = crate::ingest::read_module(std::mem::replace(st, Store::empty()), bytes);
+            *st = next;
+            (cs, exports.as_slice())
+        } else {
+            (Vec::new(), &[][..])
+        };
+        cs.into_iter().zip(exports.iter().copied())
+    }
+
+    fn install_for_lint(&self, e: &mut Elab<NativeMeta>) {
+        for (c, export) in self.realizations(&mut e.m.st) {
+            if !e.m.contains_kernel(c.name) {
+                e.m.add_aux(c, export);
+            }
+        }
+        for decl in &self.aux_decls {
+            let (d, _, _) = decl.replay(&mut e.m.st);
+            if !e.m.contains_kernel(d.name) {
+                e.install_queued_aux(&d);
+            }
+        }
+    }
+}
+
+struct ProofInfo {
+    epoch: usize,
+    trees: BranchInfoTrees,
+    declarations: Arc<ProofDeclarations>,
+}
+
+struct ProofCommitPacket {
+    result: Result<BranchTheorem, String>,
+    declarations: Arc<ProofDeclarations>,
+    realization_effects: Option<RealizationEffects>,
+    rendered_errors: Vec<String>,
+    messages: Vec<String>,
+}
+
+struct PendingProof {
+    decl_name: Name,
+    ty: Expr,
+    private_proof: bool,
+    check_limit: crate::kernel::worker::CheckLimit,
+    record_revision: usize,
+    cmd_id: usize,
+    receiver: Receiver<Result<ProofCommitPacket, String>>,
+}
+
+struct LintJobPacket {
+    target_step: usize,
+    step_log: ProofStepLog,
+    transient: BranchTransientHeader,
+    native_scope: BranchNativeScope,
+    options: BranchScopeOptions,
+    stx: BranchSyntax,
+    header_info: Option<BranchInfoTrees>,
+    proof_infos: Vec<Receiver<Result<Option<ProofInfo>, String>>>,
+}
+
+struct LintResultPacket {
+    entries: Vec<lean_rt::obj::PublishedObj>,
+    errors: Vec<String>,
+    messages: Vec<String>,
+}
+
+struct PendingLint {
+    cmd_id: usize,
+    receiver: Receiver<Result<LintResultPacket, String>>,
+}
+
+/// Ordered per-command message and error buckets so async proofs and async linters emit diagnostics
+/// in exact source order at end of file.
+#[derive(Default)]
+struct CommandBucket {
+    main_messages: Vec<String>,
+    proof_messages: Vec<String>,
+    lint_messages: Vec<String>,
+    lint_index: usize,
+    errors: Vec<String>,
+    cmd_index: usize,
+    cmd_line: usize,
+    cmd_kind: Option<String>,
+}
+
+/// Error returned when a deferred async proof or async linter produced diagnostics.
+pub(crate) struct DeferredCommandError {
+    pub command: usize,
+    pub line: usize,
+    pub kind: Option<String>,
+    pub reason: String,
+}
+
+/// Per-module production parallel proof and stateless frontend linter worker session.
+pub(crate) struct ProofPoolSession {
+    base: ProofModuleBase,
+    rec_eqn_infos: FxHashMap<Name, Arc<super::predef::fun_ind::RecEqnInfo>>,
+    project_options: Vec<(String, String)>,
+    module_name: String,
+    is_module: bool,
+    file_name: String,
+    file_text: std::sync::Arc<str>,
+    settings: Option<String>,
+    max_workers: usize,
+    step_log: ProofStepLog,
+    capture: ProofStepCapture,
+    captured_runtime: Option<ProofRuntime>,
+    step_log_pruned: usize,
+    pending_proofs: VecDeque<PendingProof>,
+    /// Owned by this command's linter, even when an attribute has already
+    /// demanded its proof and joined the proof result.
+    producers: ProofGroup,
+    command_infos: Vec<Receiver<Result<Option<ProofInfo>, String>>>,
+    pending_lints: VecDeque<PendingLint>,
+    pool: Option<ProofPool>,
+    buckets: Vec<CommandBucket>,
+    deferred_driver_patches: Vec<(Name, Const, Vec<Name>, Vec<Const>, Vec<Const>)>,
+    // A query can join earlier proofs inside a tactic or an example. The
+    // caller may consume or discard its own compile queue before returning.
+    // Publish committed code at the next compiler boundary or driver commit.
+    compile_queue: Vec<super::CompileGroup>,
+    inline_marks: Vec<(Name, u8, bool)>,
+    implemented_by: Vec<(Name, Name)>,
+    current_cmd_id: usize,
+    /// Proof results received from workers during this module.
+    pub(crate) worker_proofs: usize,
+    next_worker_epoch: usize,
+    inline_theorems: usize,
+    activated: bool,
+}
+
+impl ProofPoolSession {
+    pub(crate) fn configured_workers() -> usize {
+        let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+        cpus.saturating_sub(2).clamp(1, 3)
+    }
+
+    pub(crate) fn prepare(
+        e: &mut Elab<NativeMeta>,
+        module_name: &str,
+        is_module: bool,
+        file: &std::path::Path,
+        text: &str,
+        settings: Option<&str>,
+    ) -> Option<Self> {
+        let max_workers = Self::configured_workers();
+        if max_workers == 0 || text.len() < 4096 {
+            return None;
+        }
+        e.m.st.ex.rewind();
+        e.m.st.lv.rewind();
+        let base = e.m.snapshot_for_proof_worker();
+        e.m.info.proof_simp = Some(Default::default());
+        Some(Self {
+            base,
+            rec_eqn_infos: e.rec_eqn_infos.clone(),
+            project_options: e.project_options.clone(),
+            module_name: module_name.to_owned(),
+            is_module,
+            file_name: file.to_string_lossy().into_owned(),
+            file_text: std::sync::Arc::from(text),
+            settings: settings.map(str::to_owned),
+            max_workers,
+            step_log: Arc::new(Mutex::new(Vec::new())),
+            capture: ProofStepCapture::default(),
+            captured_runtime: None,
+            step_log_pruned: 0,
+            pool: None,
+            pending_proofs: VecDeque::new(),
+            producers: ProofGroup::default(),
+            command_infos: Vec::new(),
+            pending_lints: VecDeque::new(),
+            buckets: Vec::new(),
+            deferred_driver_patches: Vec::new(),
+            compile_queue: Vec::new(),
+            inline_marks: Vec::new(),
+            implemented_by: Vec::new(),
+            current_cmd_id: 0,
+            worker_proofs: 0,
+            next_worker_epoch: 1 << 26,
+            inline_theorems: 0,
+            activated: false,
+        })
+    }
+
+    pub(super) fn record_inline_theorem(&mut self) {
+        self.inline_theorems += 1;
+        // The same signatures must run on workers regardless of machine load.
+        if self.inline_theorems >= 4 {
+            self.activated = true;
+        }
+    }
+
+    pub(crate) fn begin_command(&mut self, cmd_index: usize, cmd_line: usize, cmd_kind: Option<String>) {
+        self.current_cmd_id = self.buckets.len();
+        self.buckets.push(CommandBucket {
+            cmd_index,
+            cmd_line,
+            cmd_kind,
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn record_sync_command_messages(&mut self, messages: Vec<String>) {
+        if let Some(b) = self.buckets.get_mut(self.current_cmd_id) {
+            b.main_messages.extend(messages);
+        }
+    }
+
+    fn in_flight(&self) -> usize {
+        self.pending_proofs.len() + self.pending_lints.len()
+    }
+
+    fn ensure_worker_capacity(&mut self, e: &mut Elab<NativeMeta>, extra: usize) -> Result<&mut ProofPool, String> {
+        let in_flight = self.in_flight() + extra;
+        let pool = self.pool.get_or_insert_with(|| ProofPool::new(self.max_workers));
+        if let Some(min_step) = pool.min_worker_step() && min_step > self.step_log_pruned {
+            let mut log = self.step_log.lock().expect("proof step log lock");
+            let end = min_step.min(log.len());
+            for slot in &mut log[self.step_log_pruned..end] {
+                *slot = None;
+            }
+            self.step_log_pruned = end;
+        }
+        if pool.needs_worker(in_flight) {
+            if self.captured_runtime.is_none() {
+                self.captured_runtime = Some(ProofRuntime::capture(e)?);
+            }
+            let mut runtime = self.captured_runtime.as_ref().expect("captured proof runtime").clone();
+            let import_built = runtime.take_import_built();
+            let base = self.base.clone();
+            let rec_eqn_infos = self.rec_eqn_infos.clone();
+            let project_options = self.project_options.clone();
+            let module_name = self.module_name.clone();
+            let is_module = self.is_module;
+            let file_name = self.file_name.clone();
+            let file_text = self.file_text.clone();
+            let settings = self.settings.clone();
+            pool.spawn_worker(move || {
+                let lifetime = runtime.install()?;
+                let m = base.install();
+                let mut elab = Elab::new(m);
+                elab.rec_eqn_infos = rec_eqn_infos;
+                elab.project_options = project_options;
+                let (view, order) = (elab.m.module_view(), elab.m.module_import_order());
+                lean_meta::enter_module(&elab, &view, &order);
+                let mod_n = elab.m.st.names.of(&module_name);
+                elab.new_file(mod_n, is_module);
+                elab.file_text = file_text.clone();
+                elab.file_lines = crate::parse::engine::line_starts(&file_text);
+                lean_meta::begin_proof_module(&mut elab, &file_name, &file_text, settings.as_deref())?;
+                lean_meta::install_worker_import_built(&mut elab, import_built)?;
+                elab.m.project_opts = crate::meta::Opts::default();
+                for (k, v) in &elab.project_options { elab.m.project_opts.set(k, v); }
+                elab.m.opts = elab.m.project_opts;
+                Ok((elab, lifetime))
+            })?;
+        }
+        Ok(self.pool.as_mut().expect("initialized proof pool"))
+    }
+
+}
+
+/// Dispatch an eligible theorem body onto the production `ProofPool`, returning a stub `Elaborated`
+/// so the command thread immediately registers the theorem's signature and continues.
+pub(super) fn try_dispatch_eligible_body(
+    e: &mut Elab<NativeMeta>,
+    inputs: &DeclBodyInputs,
+    commit: &AsyncProofCommit,
+) -> R<Option<Elaborated>> {
+    // A Lean caller can inspect its nested command's snapshot tasks and info
+    // trees immediately on return, before the frontend commits this command.
+    if lean_meta::in_forwarded_command::<NativeMeta>() || e.in_example || e.m.opts().proof_as_sorry || e.m.opts().in_server {
+        return Ok(None);
+    }
+    let Some(mut session) = e.proof_pool.take() else {
+        return Ok(None);
+    };
+    if !session.activated {
+        e.proof_pool = Some(session);
+        return Ok(None);
+    }
+    let captured = BranchProofSignature::capture_incremental(
+        e,
+        inputs,
+        commit,
+        &mut session.capture,
+        &session.step_log,
+    );
+    let sig = match captured {
+        Ok(ok) => ok,
+        Err(_) => {
+            e.proof_pool = Some(session);
+            return Ok(None);
+        }
+    };
+
+    let record_revision = lean_meta::record_revision();
+    let header_fvar_limit = e.m.fvars.len() as u32;
+    let cmd_info_epoch = if commit.info_enabled {
+        e.reserve_header_epoch(header_fvar_limit)
+    } else {
+        0
+    };
+    let worker_epoch = session.next_worker_epoch;
+    session.next_worker_epoch = session.next_worker_epoch.wrapping_add(1);
+    let info_enabled = commit.info_enabled;
+
+    let cmd_id = session.current_cmd_id;
+    let (proof_tx, proof_rx) = channel::<Result<ProofCommitPacket, String>>();
+    let (info_tx, info_rx) = channel();
+    let producers = session.producers.clone();
+    let submit_res = session.ensure_worker_capacity(e, 1).and_then(|pool| {
+        pool.submit_proof(producers, move |worker, cursor| {
+            run_pool_job(
+                sig,
+                worker,
+                cursor,
+                info_enabled,
+                header_fvar_limit,
+                cmd_info_epoch,
+                worker_epoch,
+                proof_tx,
+                info_tx,
+            );
+        })
+    });
+    if submit_res.is_err() {
+        e.proof_pool = Some(session);
+        return Ok(None);
+    }
+
+    let decl_name = commit.decl_name;
+    let check_res = e.ensure_eqn_reserved_names_available(decl_name);
+    if let Err(ex) = check_res {
+        e.proof_pool = Some(session);
+        return Err(ex);
+    }
+
+    let exported = e.aux_export(decl_name, super::decl::AuxKind::Thm);
+    let effective_export = match e.private_decl_export(decl_name) {
+        Some(Exported::AsIs) => Exported::Axiom,
+        Some(exp) => exp,
+        None => exported,
+    };
+    let private_proof = effective_export == Exported::Absent;
+
+    let mut group = PreDefGroup {
+        members: vec![(decl_name, inputs.modifiers.attrs.clone())],
+        docs: inputs.modifiers.doc.clone().map(|d| vec![(decl_name, d, Syntax::missing())]).unwrap_or_default(),
+        ..Default::default()
+    };
+    group.realizations.extend([
+        PreDefRealization::SaveOptions(decl_name),
+        PreDefRealization::Enable(decl_name),
+    ]);
+
+    e.proof_branch_starts.insert(decl_name, e.effects.consts.len());
+    e.branch_decls.insert(decl_name);
+    e.pending_proof_names.insert(decl_name);
+
+    let placeholder_name = e.m.st.names.of("_leap_pending_proof");
+    let placeholder = e.m.st.cnst(placeholder_name, &[]);
+    let stub = Elaborated {
+        all: crate::env::Block::Alone,
+        lparams: commit.lparams.clone(),
+        ty: commit.ty,
+        value: placeholder,
+        kind: DeclKind::Theorem,
+        aux_before: e.aux_decls.len(),
+        hints: None,
+        exported,
+        groups: vec![group],
+    };
+
+    session.pending_proofs.push_back(PendingProof {
+        decl_name,
+        ty: commit.ty,
+        private_proof,
+        check_limit: crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit(),
+        cmd_id,
+        record_revision,
+        receiver: proof_rx,
+    });
+    if info_enabled {
+        e.info.trees.push(ProofInfoAssignments::hole(worker_epoch));
+    }
+    session.command_infos.push(info_rx);
+    e.proof_pool = Some(session);
+    Ok(Some(stub))
+}
+
+fn syntax_contains_kind(stx: &Syntax, kind: Name) -> bool {
+    if stx.kind() == kind {
+        return true;
+    }
+    stx.args().iter().any(|a| syntax_contains_kind(a, kind))
+}
+
+fn trace_elab_info_enabled(e: &Elab<NativeMeta>) -> bool {
+    let check = |k: &str| e.scope_option(k).as_deref() == Some("true");
+    check("trace.Elab.info") || check("trace.Elab") || check("trace.all")
+}
+
+/// Enqueue the linter after all of its command's proof producers.
+pub(crate) fn try_offload_command_linters(
+    e: &mut Elab<NativeMeta>,
+    top_ref: &Syntax,
+) -> Result<bool, String> {
+    if !e.proof_pool.as_ref().is_some_and(|p| p.activated && p.pool.is_some()) || trace_elab_info_enabled(e) {
+        return Ok(false);
+    }
+    let guard_kind = e.m.st.names.of("Lean.guardMsgsCmd");
+    if syntax_contains_kind(top_ref, guard_kind) {
+        return Ok(false);
+    }
+    if !e.lean_meta_can_async_lint() {
+        return Ok(false);
+    }
+    let Some(mut session) = e.proof_pool.take() else {
+        return Ok(false);
+    };
+
+    let cmd_id = session.current_cmd_id;
+
+    // A linter observes the completed command, including the declaration,
+    // its attributes and the command's extension states. This applies even
+    // when it runs on the worker that just proved the theorem.
+    let env_cap = BranchProofSignature::capture_lint_env(e, &mut session.capture, &session.step_log);
+    let (target_step, transient, native_scope, options) = match env_cap {
+        Ok(v) => v,
+        Err(_) => {
+            e.proof_pool = Some(session);
+            return Ok(false);
+        }
+    };
+    // A nonportable command environment keeps its linter on this thread.
+    // Only consume the command trees once the worker can take that environment.
+    let header_info = match e.lean_meta_capture_command_info() {
+        Ok(h) => h,
+        Err(_) => {
+            e.proof_pool = Some(session);
+            return Ok(false);
+        }
+    };
+    let stx = BranchSyntax::capture(top_ref, &e.m.st, &e.file_text);
+    session.buckets[cmd_id].lint_index = e.lean_meta_record_frontend_lint_cmd(top_ref)?;
+
+    // Attach the linter before a later command advances the workers.
+    let producers = std::mem::take(&mut session.producers);
+    let proof_infos = std::mem::take(&mut session.command_infos);
+    let packet = LintJobPacket {
+        target_step,
+        step_log: Arc::clone(&session.step_log),
+        transient,
+        native_scope,
+        options,
+        stx,
+        header_info,
+        proof_infos,
+    };
+    let receiver = session.ensure_worker_capacity(e, 1)?.submit_lint(producers, move |worker, cursor| {
+        run_lint_job(packet, worker, cursor)
+    })?;
+    // runLintersAsync uses wrapAsyncAsSnapshot once. The worker starts
+    // with the pre-fork generator, while the parent keeps the next index.
+    if e.scope_option("Elab.async").as_deref() != Some("false") {
+        e.with_command_aux_names(|me| me.aux_name_idx += 1);
+    }
+    session.pending_lints.push_back(PendingLint { cmd_id, receiver });
+    e.proof_pool = Some(session);
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pool_job(
+    sig: BranchProofSignature,
+    e: &mut Elab<NativeMeta>,
+    cursor: &mut super::proof_worker::WorkerCursor,
+    info_enabled: bool,
+    header_fvar_limit: u32,
+    cmd_info_epoch: u64,
+    worker_epoch: usize,
+    proof_tx: Sender<Result<ProofCommitPacket, String>>,
+    info_tx: Sender<Result<Option<ProofInfo>, String>>,
+) {
+    lean_meta::sync_worker_local_registry(e);
+    if let Err(err) = BranchProofSignature::advance_worker(&sig.step_log, sig.target_step, e, cursor) {
+        let _ = proof_tx.send(Err(err.clone()));
+        return;
+    }
+    let perm_records_len = e.module_records.len();
+    let saved_eqn_owner = e.eqn_thm_owner.clone();
+    let _ = e.with_discarded_environment(|e| {
+        let (body, commit, inherited) = match sig.install_transient(e) {
+            Ok(v) => v,
+            Err(err) => {
+                let _ = proof_tx.send(Err(err.clone()));
+                return Ok(());
+            }
+        };
+        // The command thread owns the header queue. A rollback in the
+        // body can remove entries, so follow its live prefix with a task mark.
+        let header = e.mark_task_entries();
+        // Transient header records belong to the command. Only the body's
+        // additions travel back to the command thread for publication.
+        let body_records_start = e.module_records.len();
+        e.m.clear_proof_caches();
+        let val_stx = body.val.clone();
+        e.info.enabled = info_enabled;
+        e.info.trees.clear();
+        e.info.assignment.clear();
+        let info_start = e.info.trees.len();
+        let async_start = e.async_log.len();
+        let adoptions = e.m.modules.as_ref().expect("proof worker in module").proof_adoptions();
+        let inline_before = e.inline_marks.len();
+        let impl_before = e.implemented_by.len();
+        let compile_before = e.compile_queue.len();
+        let entries_before = e.effects.entries.len();
+        let new_entries_before = e.new_entries.len();
+        let aux_restore_before = e.aux_restore.len();
+
+        let out = inherited.with(|| {
+            // The file driver owns the command on the submitting thread.
+            // Here its proof still runs in a snapshot task, including its
+            // isolated streams, trace log and any nested snapshot tasks.
+            let tasks = e.task_logs.len();
+            e.commands_running += 1;
+            e.info_readers += 1;
+            let result = e.in_task_log(|me| {
+                me.elaborate_decl_body(body).and_then(|proof| {
+                    me.commit_async_decl_body(proof, commit)
+                }).or_else(|ex| {
+                    // The worker ends the command's async body here. A
+                    // resource limit is reported in this body's task log.
+                    me.log_command_exception(ex)?;
+                    Err(Ex::abort())
+                })
+            });
+            e.info_readers -= 1;
+            e.commands_running -= 1;
+            e.report_task_logs(tasks)?;
+            result
+        });
+
+        // A recursive proof also uses temporary function declarations in
+        // the environment and auxiliary overlay. Only published effects and
+        // adoptions belong here. Auxiliary declarations travel separately,
+        // with their position relative to the theorem and kernel limits.
+        let realized_consts = {
+            let mut cs: Vec<Const> = Vec::new();
+            let mut by_name: FxHashMap<Name, Exported> = Default::default();
+            let modules = e.m.modules.as_ref().expect("proof worker in module");
+            let current = modules.current.expect("proof worker current module");
+            for c in &e.effects.consts {
+                let i = e.m.env.index_of(c.name).expect("published realization");
+                let export = modules.exported_form(current, i).expect("realization export");
+                if by_name.insert(c.name, export).is_none() {
+                    cs.push(c.clone());
+                }
+            }
+            for (i, exp) in adoptions.additions(modules, current) {
+                let c = e.m.env.at(&e.m.st, i);
+                if let std::collections::hash_map::Entry::Vacant(slot) = by_name.entry(c.name) {
+                    slot.insert(exp);
+                    cs.push(c.clone());
+                }
+            }
+            if cs.is_empty() {
+                None
+            } else {
+                let refs: Vec<&Const> = cs.iter().collect();
+                let (bytes, ordered) = crate::build::write::Writer::transport_ordered_in(&e.m.st, &e.m.env, &refs);
+                let ordered_exps: Vec<Exported> = ordered.iter().map(|c| by_name[&c.name]).collect();
+                Some((bytes, ordered_exps))
+            }
+        };
+
+        let realization_effects = {
+            let new_inlines = &e.inline_marks[inline_before..];
+            let new_impls = &e.implemented_by[impl_before..];
+            let new_compiles = &e.compile_queue[compile_before..];
+            let mut new_recs: Vec<crate::record::Record> = e.module_records[body_records_start..].to_vec();
+            // The signature cannot determine whether the body recurses.
+            if let Ok(proof) = &out {
+                new_recs.extend(proof.groups.iter().flat_map(PreDefGroup::recursion_records));
+            }
+            new_recs.extend(e.effects.entries.visible_since(entries_before).cloned());
+            new_recs.extend(e.new_entries.visible_since(new_entries_before).cloned());
+            for reg in &e.aux_restore[aux_restore_before..] {
+                if reg.suspended.is_none()
+                    && let Some(rec) = e.aux_record(&reg.restore)
+                    && !new_recs.contains(&rec)
+                {
+                    new_recs.push(rec);
+                }
+            }
+            let realized = &e.async_log[async_start..];
+            if realized.is_empty() && new_inlines.is_empty() && new_impls.is_empty() && new_compiles.is_empty() && new_recs.is_empty() {
+                None
+            } else {
+                let mut names_vec: Vec<Name> = Vec::new();
+                let mut name_idx = |n: Name| -> u32 {
+                    let i = names_vec.len() as u32;
+                    names_vec.push(n);
+                    i
+                };
+                let mut seen = FxHashSet::default();
+                let realizations = realized.iter().copied().filter(|&n| seen.insert(n)).map(|n| {
+                    let owner = e.realization_owner(n, e.m.env.index_of(n)).map(|o| name_idx(o.name));
+                    let memo = e.realized_by.get(&n).map(|r| {
+                        let consts = r.consts.iter().copied().map(&mut name_idx).collect();
+                        let records = r.records.iter().map(|entry| {
+                            let (installed, record) = match entry {
+                                super::RealizationRecord::Installed(record) => (true, record),
+                                super::RealizationRecord::Pending(record) => (false, record),
+                            };
+                            (installed, record.to_json(&e.m.st.names))
+                        }).collect();
+                        (consts, records)
+                    });
+                    ProofRealization {
+                        name: name_idx(n), owner, memo,
+                        branch_only: e.branch_only_realized.contains(&n),
+                        private: e.private_realizations.contains(&n),
+                    }
+                }).collect();
+                let inline_marks: Vec<(u32, u8, bool)> = new_inlines.iter().map(|&(n, k, a)| (name_idx(n), k, a)).collect();
+                let implemented_by: Vec<(u32, u32)> = new_impls.iter().map(|&(n, imp)| (name_idx(n), name_idx(imp))).collect();
+                let mut compile_groups = Vec::with_capacity(new_compiles.len());
+                for group in new_compiles {
+                    let options = match group.compiler_options.clone().map(lean_rt::obj::PublishedObj::pure).transpose() {
+                        Ok(options) => options,
+                        Err(err) => {
+                            let _ = proof_tx.send(Err(err));
+                            return Ok(());
+                        }
+                    };
+                    compile_groups.push(BranchCompileGroup {
+                        names: group.names.iter().copied().map(&mut name_idx).collect(),
+                        errors: group.errors,
+                        realized_for: group.realized_for.map(&mut name_idx),
+                        options,
+                    });
+                }
+                let names = BranchTerms::capture(&e.m.st, &TermRoots { names: names_vec, levels: Vec::new(), exprs: Vec::new() });
+                let records_bytes = if new_recs.is_empty() {
+                    Vec::new()
+                } else {
+                    crate::record_bin::encode(&e.m.st.names, &new_recs)
+                };
+                Some(RealizationEffects {
+                    realizations,
+                    names,
+                    inline_marks,
+                    implemented_by,
+                    compile_groups,
+                    records_bytes,
+                })
+            }
+        };
+        e.inline_marks.truncate(inline_before);
+        e.implemented_by.truncate(impl_before);
+        e.compile_queue.truncate(compile_before);
+
+        let [header_len, _, _] = header.positions();
+        let aux_decls: Vec<BranchAuxDecl> = e.aux_decls[header_len..].iter().map(|a| {
+            BranchAuxDecl::capture(
+                a,
+                &e.m.st,
+                e.branch_decls.contains(&a.name),
+                e.branch_realized.contains(&a.name),
+            )
+        }).collect();
+        let rendered_errors = e.command_logged_errors();
+        let messages = e.take_module_messages();
+
+        let result = match out {
+            Ok(mut el) => {
+                el.aux_before -= header_len;
+                Ok(BranchTheorem::capture(el, &e.m.st))
+            }
+            Err(ex) => Err(e.failure_text(ex)),
+        };
+
+        // A task reachable from a shared reference must finish before this
+        // worker returns its result to the command thread.
+        if let Err(error) = lean_meta::finish_worker_tasks(e) {
+            let _ = proof_tx.send(Err(error.clone()));
+            return Ok(());
+        }
+        let declarations = Arc::new(ProofDeclarations { aux_decls, realized_consts });
+        let _ = proof_tx.send(Ok(ProofCommitPacket {
+            result,
+            declarations: Arc::clone(&declarations),
+            realization_effects,
+            rendered_errors,
+            messages,
+        }));
+
+        // Wrap proof InfoTrees in `AsyncBody` while still on this worker.
+        if info_enabled {
+            let children = e.info.trees.split_off(info_start);
+            let body_tree = Tree::Node(Info::AsyncBody { stx: val_stx }, children);
+            let context = match e.lean_meta_command_info_context() {
+                Some(Ok(context)) => Context::SavedCommand(context),
+                Some(Err(_)) | None => Context::Command,
+            };
+            e.info.trees.push(Tree::Context(context, Box::new(body_tree)));
+        }
+
+        // A worker's local handles belong to this proof's discarded arena.
+        // Freeze the trees before reset, even if the same worker will lint.
+        let info = if info_enabled {
+            e.lean_meta_capture_proof_info(
+                header_fvar_limit,
+                cmd_info_epoch,
+                worker_epoch,
+            )
+        } else {
+            Ok(None)
+        };
+        let _ = info_tx.send(info.map(|trees| trees.map(|trees| ProofInfo { epoch: worker_epoch, trees, declarations })));
+
+        e.info.enabled = false;
+        e.info.trees.clear();
+        e.info.assignment.clear();
+        Ok(())
+    });
+    e.module_records.truncate(perm_records_len);
+    e.eqn_thm_owner = saved_eqn_owner;
+    clear_branch_state(e);
+}
+
+fn run_lint_job(
+    packet: LintJobPacket,
+    e: &mut Elab<NativeMeta>,
+    cursor: &mut super::proof_worker::WorkerCursor,
+) -> Result<LintResultPacket, String> {
+    lean_meta::sync_worker_local_registry(e);
+    BranchProofSignature::advance_worker(&packet.step_log, packet.target_step, e, cursor)?;
+    let perm_records_len = e.module_records.len();
+    let saved_eqn_owner = e.eqn_thm_owner.clone();
+    let res = e.with_discarded_environment(|e| {
+        packet.transient.install_transient(e).map_err(Ex::error)?;
+        let (options, inherited) = packet.options.install();
+        e.scope = packet.native_scope.replay_for_lint(&mut e.m, options);
+        e.scope.sync(&mut e.m);
+        e.m.clear_branch_arena();
+        let stx = packet.stx.replay(&mut e.m.st);
+        e.replace_ref(stx.clone());
+        let mut proofs = ProofInfoAssignments::default();
+        for info in packet.proof_infos {
+            if let Some(pf) = info.try_recv().map_err(|err| Ex::error(format!("missing proof worker info: {err}")))?.map_err(Ex::error)? {
+                pf.declarations.install_for_lint(e);
+                let body = e.lean_meta_replay_branch_info(&pf.trees, &ProofInfoAssignments::default()).map_err(Ex::error)?;
+                proofs.insert(pf.epoch, body).map_err(Ex::error)?;
+            }
+        }
+        let trees = match &packet.header_info {
+            Some(hdr) => e.lean_meta_replay_branch_info(hdr, &proofs).map_err(Ex::error)?,
+            None => Vec::new(),
+        };
+        drop(proofs);
+        let mut errors = Vec::new();
+        e.start_output(e.command_pos);
+        let linted = inherited.with(|| e.with_command_aux_names(|me| me.lean_meta_run_preconverted_linters(&stx, trees)));
+        lean_meta::finish_worker_tasks(e).map_err(Ex::error)?;
+        match linted {
+            Ok(()) => {
+                errors = e.command_logged_errors();
+            }
+            Err(ex) => {
+                errors.push(e.failure_text(ex));
+            }
+        }
+        let messages = e.take_module_messages();
+        Ok(LintResultPacket {
+            entries: e.take_lint_entries().map_err(Ex::error)?,
+            errors,
+            messages,
+        })
+    });
+    e.module_records.truncate(perm_records_len);
+    e.eqn_thm_owner = saved_eqn_owner;
+    clear_branch_state(e);
+    res.map_err(|ex| e.failure_text(ex))
+}
+
+fn clear_branch_state(e: &mut Elab<NativeMeta>) {
+    e.replace_ref(Syntax::missing());
+    e.suppress_elab_errors = false;
+    e.term_reader = Default::default();
+    e.proof_mod_uses.clear();
+    e.realized_by.clear();
+    e.realized_consts.clear();
+    e.realizations_enabled.clear();
+    e.held_realizations.clear();
+    e.realized_for.clear();
+    e.realizations_of.clear();
+    e.realizations_off.clear();
+    e.realization_barriers.clear();
+    e.dropped_realized.clear();
+    e.replayed.clear();
+    e.branch_decls.clear();
+    e.branch_realized.clear();
+    e.async_realized.clear();
+    e.async_log.clear();
+    e.async_linted = 0;
+    e.branch_only_realized.clear();
+    e.private_realizations.clear();
+    e.unsafe_cliques.clear();
+    e.superseded.clear();
+    e.proof_branches.clear();
+    e.proof_branch_starts.clear();
+    e.aux_name_base = Name::ANON;
+    e.aux_name_idx = 1;
+    e.aux_name_parents.clear();
+}
+
+/// Drain completed pending proofs in exact source order.
+pub(crate) fn drain_pending_proofs(
+    e: &mut Elab<NativeMeta>,
+    mut driver_consts: Option<&mut Vec<Const>>,
+    keep_at_most: usize,
+) -> Result<Vec<String>, String> {
+    let Some(mut session) = e.proof_pool.take() else {
+        return Ok(Vec::new());
+    };
+    let mut errors = Vec::new();
+    let res = (|| -> Result<(), String> {
+        if let Some(cs) = driver_consts.as_deref_mut() {
+            for (decl_name, updated_thm, pulled_names, before_consts, after_consts) in session.deferred_driver_patches.drain(..) {
+                let _ = patch_consts_vec(cs, decl_name, &updated_thm, &pulled_names, &before_consts, &after_consts);
+            }
+        }
+        while session.pending_proofs.len() > keep_at_most {
+            let Some(front) = session.pending_proofs.front() else { break };
+            let r = front.receiver.recv().map_err(|_| "proof worker exited unexpectedly".to_string())?;
+            let packet = r?;
+            session.worker_proofs += 1;
+            let pending = session.pending_proofs.pop_front().expect("checked front");
+            e.pending_proof_names.remove(&pending.decl_name);
+
+            commit_one_proof(
+                e,
+                pending,
+                packet,
+                driver_consts.as_deref_mut(),
+                &mut session,
+                &mut errors,
+            )?;
+        }
+        // A synchronous linter takes completed trees at the file boundary.
+        // Never replay them inside a nested Lean callback or reset.
+        if driver_consts.is_some() && keep_at_most == 0 {
+            session.producers = ProofGroup::default();
+            let mut proofs = ProofInfoAssignments::default();
+            for info in session.command_infos.drain(..) {
+                if let Some(pf) = info.recv().map_err(|_| "proof worker info exited".to_string())?? {
+                    let body = e.lean_meta_replay_branch_info(&pf.trees, &ProofInfoAssignments::default())?;
+                    proofs.insert(pf.epoch, body)?;
+                }
+            }
+            proofs.fill(&mut e.info.trees);
+        }
+        // Bound outstanding lints even across long stretches without theorems.
+        while let Some(front) = session.pending_lints.front() {
+            let result = if session.pending_lints.len() > COMMIT_WINDOW {
+                front.receiver.recv().map_err(|_| TryRecvError::Disconnected)
+            } else {
+                front.receiver.try_recv()
+            };
+            match result {
+                Ok(res) => {
+                    let lint = session.pending_lints.pop_front().expect("checked front");
+                    let pkt = res?;
+                    if let Some(b) = session.buckets.get_mut(lint.cmd_id) {
+                        e.commit_lint_entries(b.lint_index, pkt.entries)?;
+                        b.lint_messages.extend(pkt.messages);
+                        b.errors.extend(pkt.errors);
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Err("linter worker exited unexpectedly".into()),
+            }
+        }
+        Ok(())
+    })();
+    e.proof_pool = Some(session);
+    res?;
+    if driver_consts.is_some() {
+        e.compile_committed_proofs().map_err(|ex| e.failure_text(ex))?;
+    }
+    Ok(errors)
+}
+
+impl<C: crate::core::Core> Elab<C> {
+    /// A realization can replace a closed term in the compiler cache. Publish
+    /// earlier proof code before a later definition chooses its lifted names.
+    pub(super) fn compile_pending_proofs(&mut self) -> R<()> {
+        self.drain_pending_proofs_barrier().map_err(Ex::error)?;
+        self.compile_committed_proofs()
+    }
+
+    /// Keep the command's queue intact, including the offsets of its cliques.
+    /// A sliding-window commit compiles only the prefix it has joined.
+    fn compile_committed_proofs(&mut self) -> R<()> {
+        let Some(session) = self.proof_pool.as_mut() else { return Ok(()) };
+        if session.compile_queue.is_empty() && session.inline_marks.is_empty() && session.implemented_by.is_empty() {
+            return Ok(());
+        }
+        let groups = std::mem::take(&mut session.compile_queue);
+        let inlines = std::mem::take(&mut session.inline_marks);
+        let impls = std::mem::take(&mut session.implemented_by);
+        self.compile_groups(groups, inlines, impls)
+    }
+}
+
+/// Blocking drain of ALL pending proofs AND pending async frontend linters (called before EOI / end_file).
+pub(crate) fn drain_all_and_flush_messages(
+    e: &mut Elab<NativeMeta>,
+    driver_consts: &mut Vec<Const>,
+) -> Result<Option<DeferredCommandError>, String> {
+    let _ = drain_pending_proofs(e, Some(driver_consts), 0)?;
+    let Some(mut session) = e.proof_pool.take() else {
+        return Ok(None);
+    };
+    let res = (|| -> Result<Option<DeferredCommandError>, String> {
+        while let Some(lint) = session.pending_lints.pop_front() {
+            let pkt = lint.receiver.recv().map_err(|_| "linter worker exited unexpectedly".to_string())??;
+            if let Some(b) = session.buckets.get_mut(lint.cmd_id) {
+                e.commit_lint_entries(b.lint_index, pkt.entries)?;
+                b.lint_messages.extend(pkt.messages);
+                b.errors.extend(pkt.errors);
+            }
+        }
+        if let Some(pool) = session.pool.take() {
+            pool.finish(e)?;
+        }
+        let mut first_err: Option<DeferredCommandError> = None;
+        for b in session.buckets.drain(..) {
+            for m in b.main_messages { e.module_messages.push(m); }
+            for m in b.proof_messages { e.module_messages.push(m); }
+            for m in b.lint_messages { e.module_messages.push(m); }
+            if first_err.is_none() && !b.errors.is_empty() {
+                first_err = Some(DeferredCommandError {
+                    command: b.cmd_index,
+                    line: b.cmd_line,
+                    kind: b.cmd_kind,
+                    reason: b.errors.join("\n"),
+                });
+            }
+        }
+        Ok(first_err)
+    })();
+    e.proof_pool = Some(session);
+    res
+}
+
+fn commit_one_proof(
+    e: &mut Elab<NativeMeta>,
+    pending: PendingProof,
+    packet: ProofCommitPacket,
+    mut driver_consts: Option<&mut Vec<Const>>,
+    session: &mut ProofPoolSession,
+    errors: &mut Vec<String>,
+) -> Result<(), String> {
+    let decl_name = pending.decl_name;
+    let cmd_id = pending.cmd_id;
+    if let Some(b) = session.buckets.get_mut(cmd_id) {
+        b.proof_messages.extend(packet.messages);
+        b.errors.extend(packet.rendered_errors.iter().cloned());
+    } else {
+        for msg in packet.messages {
+            e.module_messages.push(msg);
+        }
+    }
+    let reported = !packet.rendered_errors.is_empty();
+    errors.extend(packet.rendered_errors);
+
+    match packet.result {
+        Ok(branch_el) => {
+            let (raw_value, worker_aux_before) = branch_el.replay(&mut e.m.st);
+            let real_value = crate::env::strip_unexported_mdata(&mut e.m.st, raw_value);
+            let real_value = e.m.st.persist(real_value).expect("the persistent segment is full");
+
+            let default_limit = pending.check_limit;
+
+            // Collect ALL before-theorem dependencies (realized constants + aux_decls[..worker_aux_before])
+            // and sort them topologically via `Writer::transport_ordered` so dependencies such as
+            // `_sparseCasesOn_1.else_eq` always precede realized eq lemmas like `match_1.eq_2`!
+            struct StagedConst {
+                c: Const,
+                export: Exported,
+                limit: crate::kernel::worker::CheckLimit,
+                replacement: Option<Box<Const>>,
+                in_branch_decls: bool,
+                realization: bool,
+            }
+            let mut before_map: FxHashMap<Name, StagedConst> = Default::default();
+            let mut before_order_input: Vec<Name> = Vec::new();
+            let mut after_staged: Vec<StagedConst> = Vec::new();
+
+            for (c, export) in packet.declarations.realizations(&mut e.m.st) {
+                if e.m.contains_kernel(c.name) || before_map.contains_key(&c.name) {
+                    continue;
+                }
+                let cname = c.name;
+                before_order_input.push(cname);
+                before_map.insert(cname, StagedConst {
+                    c,
+                    export,
+                    limit: default_limit,
+                    replacement: None,
+                    in_branch_decls: false,
+                    realization: true,
+                });
+            }
+
+            for (idx, baux) in packet.declarations.aux_decls.iter().enumerate() {
+                let (aux, in_branch_decls, in_branch_realized) = baux.replay(&mut e.m.st);
+                if e.m.contains_kernel(aux.name) {
+                    continue;
+                }
+                let ty = crate::env::strip_unexported_mdata(&mut e.m.st, aux.ty);
+                let value = crate::env::strip_unexported_mdata(&mut e.m.st, aux.value);
+                let kind = aux.const_kind(value);
+                let export = if pending.private_proof && in_branch_decls && !in_branch_realized {
+                    Exported::Absent
+                } else {
+                    aux.exported
+                };
+                let c = Const {
+                    name: aux.name,
+                    lparams: aux.lparams,
+                    ty,
+                    kind,
+                    unsafe_: aux.unsafe_,
+                };
+                let staged = StagedConst {
+                    c,
+                    export,
+                    limit: aux.check_limit.unwrap_or(default_limit),
+                    replacement: aux.kernel_replacement,
+                    in_branch_decls,
+                    realization: in_branch_realized,
+                };
+                if idx < worker_aux_before {
+                    if !before_map.contains_key(&aux.name) {
+                        before_order_input.push(aux.name);
+                        before_map.insert(aux.name, staged);
+                    }
+                } else {
+                    after_staged.push(staged);
+                }
+            }
+
+            // True topological sort of before-theorem constants by `Expr` `E::Const` references
+            // (`Writer::transport_ordered` preserves input order for non-inductive constants).
+            let before_sorted_names: Vec<Name> = if before_order_input.len() <= 1 {
+                before_order_input
+            } else {
+                let mut sorted = Vec::with_capacity(before_order_input.len());
+                let mut visiting: FxHashSet<Name> = Default::default();
+                let mut visited: FxHashSet<Name> = Default::default();
+                fn visit_before(
+                    name: Name,
+                    st: &Store,
+                    env: &crate::env::Env,
+                    map: &FxHashMap<Name, StagedConst>,
+                    visiting: &mut FxHashSet<Name>,
+                    visited: &mut FxHashSet<Name>,
+                    sorted: &mut Vec<Name>,
+                ) {
+                    if visited.contains(&name) || !visiting.insert(name) {
+                        return;
+                    }
+                    if let Some(staged) = map.get(&name) {
+                        let mut deps = Vec::new();
+                        collect_const_deps(st, env, &staged.c, &mut deps);
+                        for dep in deps {
+                            if map.contains_key(&dep) {
+                                visit_before(dep, st, env, map, visiting, visited, sorted);
+                            }
+                        }
+                    }
+                    visiting.remove(&name);
+                    visited.insert(name);
+                    sorted.push(name);
+                }
+                for cname in before_order_input {
+                    visit_before(cname, &e.m.st, &e.m.env, &before_map, &mut visiting, &mut visited, &mut sorted);
+                }
+                sorted
+            };
+
+            // File output includes adopted realizations. Only declarations
+            // queued by the installation belong in this kernel transaction.
+            let mut install = |group: Vec<StagedConst>| -> Result<_, String> {
+                let queue_start = e.m.kernel_pending.len();
+                let mut consts = Vec::with_capacity(group.len());
+                for st in group {
+                    let name = st.c.name;
+                    if e.m.contains_kernel(name) { continue; }
+                    let added = if st.realization {
+                        e.install_realization(st.c, st.export, st.limit).map_err(|ex| e.failure_text(ex))?
+                    } else {
+                        e.install_const_with_limit(st.c, st.export, st.limit).map_err(|ex| e.failure_text(ex))?;
+                        e.m.env_get(name).cloned().expect("installed proof auxiliary")
+                    };
+                    if let Some(axiom) = st.replacement {
+                        e.keep_refused_kernel_form(*axiom);
+                    }
+                    if st.in_branch_decls && let Some(branch) = e.proof_branches.get_mut(&decl_name) {
+                        let mut names = branch.to_vec();
+                        names.push(name);
+                        *branch = names.into();
+                    }
+                    consts.push(added);
+                }
+                Ok((consts, e.m.kernel_pending.split_off(queue_start)))
+            };
+            let before = before_sorted_names.into_iter().map(|name| before_map.remove(&name).unwrap()).collect();
+            let (before_consts, before_names) = install(before)?;
+            let (after_consts, after_names) = install(after_staged)?;
+
+            // Replay realization side effects (inline attributes, records, and splitter compile queue)
+            // for constants newly installed by this proof commit.
+            if let Some(fx) = packet.realization_effects {
+                let newly_installed: FxHashSet<Name> = before_consts.iter().chain(&after_consts).map(|c| c.name).collect();
+                let replayed = fx.names.replay(&mut e.m.st).names;
+                let at = |i: u32| replayed[i as usize];
+                for r in fx.realizations {
+                    let n = at(r.name);
+                    // A later command may already have realized this name on
+                    // the main branch while the worker was still running.
+                    if !newly_installed.contains(&n) { continue; }
+                    e.async_realized.insert(n);
+                    if r.branch_only { e.branch_only_realized.insert(n); }
+                    if r.private { e.private_realizations.insert(n); }
+                    if let Some(owner) = r.owner { e.note_realization_owner(n, at(owner)); }
+                    if let Some((consts, records)) = r.memo {
+                        let records = records.into_iter().map(|(installed, value)| {
+                            let rec = crate::record::Record::from_value(&mut e.m.st.names, &value)?;
+                            Ok(if installed { super::RealizationRecord::Installed(rec) }
+                               else { super::RealizationRecord::Pending(rec) })
+                        }).collect::<Result<Vec<_>, String>>()?;
+                        let consts: std::rc::Rc<[Name]> = consts.into_iter().map(at).collect();
+                        e.realized_consts.extend(consts.iter().copied());
+                        e.realized_by.insert(n, super::Realization { consts, records: records.into() });
+                    }
+                }
+                for (ni, kind, attr) in fx.inline_marks {
+                    let n = replayed[ni as usize];
+                    if newly_installed.contains(&n) {
+                        session.inline_marks.push((n, kind, attr));
+                    }
+                }
+                for (ni, impi) in fx.implemented_by {
+                    let n = replayed[ni as usize];
+                    let imp = replayed[impi as usize];
+                    if newly_installed.contains(&n) {
+                        session.implemented_by.push((n, imp));
+                    }
+                }
+                for group in fx.compile_groups {
+                    let names: Vec<Name> = group.names.into_iter().map(at).filter(|n| newly_installed.contains(n)).collect();
+                    if !names.is_empty() {
+                        session.compile_queue.push(super::CompileGroup {
+                            names,
+                            errors: group.errors,
+                            reference: e.reference.clone(),
+                            realized_for: group.realized_for.map(at),
+                            compiler_options: group.options.map(lean_rt::obj::PublishedObj::into_obj),
+                        });
+                    }
+                }
+                if !fx.records_bytes.is_empty() {
+                    let recs = crate::record_bin::decode(&mut e.m.st.names, &fx.records_bytes)?;
+                    let mut uses = Vec::new();
+                    for rec in recs {
+                        if matches!(rec, crate::record::Record::ExtraModUse { .. }) {
+                            uses.push(rec);
+                        } else if !e.module_records.contains(&rec) {
+                            e.m.add_entry(&rec);
+                            e.module_records.push(rec);
+                        }
+                    }
+                    if !uses.is_empty() {
+                        lean_meta::with_proof_runtime(e, |rt| {
+                            lean_meta::join_proof_uses(rt, pending.record_revision, &uses)
+                        }).ok_or("proof commit has no Lean runtime")?.map_err(|lean_rt::interp::Trap(t)| t)?;
+                    }
+                }
+            }
+
+            // These declarations enter the file driver's output directly,
+            // bypassing the command's ordinary add_no_index_records pass.
+            for c in before_consts.iter().chain(&after_consts) {
+                if matches!(c.kind, crate::env::Kind::Thm { .. }) && crate::meta::discr::contains_noindex(&e.m.st, c.ty) {
+                    let records = e.no_index_records(c.name).map_err(|ex| e.failure_text(ex))?;
+                    e.module_records.extend(records);
+                }
+            }
+
+            // Patch `decl_name`'s theorem value in `e.m.env`, `consts`, and `e.m.kernel_pending`.
+            e.m.env.set_thm_value(decl_name, real_value);
+            let updated_thm = e.m.env_get(decl_name).cloned().expect("patched theorem const");
+
+            // If a later main-thread command already realized a constant that this proof or its
+            // staged realizations reference (e.g. `_sparseCasesOn_1.else_eq`), that constant now sits
+            // in `kernel_pending` and `consts` AFTER `decl_name`. Pull it (and its transitive deps
+            // in the tail, preserving their relative order) ahead of `before_names`.
+            let mut pulled_names: Vec<Name> = Vec::new();
+            if let Some(pos) = e.m.kernel_pending.iter().position(|&n| n == decl_name) {
+                let tail_slice = &e.m.kernel_pending[pos + 1..];
+                if !tail_slice.is_empty() {
+                    let tail_set: FxHashSet<Name> = tail_slice.iter().copied().collect();
+                    let mut needed: FxHashSet<Name> = Default::default();
+                    let mut worklist: Vec<Name> = Vec::new();
+                    let mut raw_deps: Vec<Name> = Vec::new();
+                    for c in before_consts.iter().chain(std::iter::once(&updated_thm)).chain(after_consts.iter()) {
+                        raw_deps.clear();
+                        collect_const_deps(&e.m.st, &e.m.env, c, &mut raw_deps);
+                        for dep in raw_deps.drain(..) {
+                            if tail_set.contains(&dep) && needed.insert(dep) {
+                                worklist.push(dep);
+                            }
+                        }
+                    }
+                    while let Some(dep) = worklist.pop() {
+                        if let Some(dc) = e.m.env_get(dep) {
+                            raw_deps.clear();
+                            collect_const_deps(&e.m.st, &e.m.env, dc, &mut raw_deps);
+                            for sub in raw_deps.drain(..) {
+                                if tail_set.contains(&sub) && needed.insert(sub) {
+                                    worklist.push(sub);
+                                }
+                            }
+                        }
+                    }
+                    if !needed.is_empty() {
+                        for &n in tail_slice {
+                            if needed.contains(&n) {
+                                pulled_names.push(n);
+                            }
+                        }
+                    }
+                }
+                if !pulled_names.is_empty() || !before_names.is_empty() || !after_names.is_empty() {
+                    let pulled_set: FxHashSet<Name> = pulled_names.iter().copied().collect();
+                    let tail = e.m.kernel_pending.split_off(pos + 1);
+                    let thm_name = e.m.kernel_pending.pop().expect("decl_name at pos");
+                    e.m.kernel_pending.extend(pulled_names.iter().copied());
+                    e.m.kernel_pending.extend(before_names);
+                    e.m.kernel_pending.push(thm_name);
+                    e.m.kernel_pending.extend(after_names);
+                    e.m.kernel_pending.extend(tail.into_iter().filter(|n| !pulled_set.contains(n)));
+                }
+            }
+
+            let patched = patch_consts_vec(&mut e.effects.consts, decl_name, &updated_thm, &pulled_names, &before_consts, &after_consts)
+                || driver_consts.as_deref_mut().is_some_and(|cs| {
+                    patch_consts_vec(cs, decl_name, &updated_thm, &pulled_names, &before_consts, &after_consts)
+                });
+            if !patched {
+                session.deferred_driver_patches.push((decl_name, updated_thm, pulled_names, before_consts, after_consts));
+            }
+        }
+        Err(err_msg) => {
+            if !reported {
+                errors.push(err_msg.clone());
+                if let Some(b) = session.buckets.get_mut(cmd_id) {
+                    b.errors.push(err_msg);
+                }
+            }
+            {
+                let sorry = e.mk_sorry(pending.ty, false).map_err(|ex| e.failure_text(ex))?;
+                let sorry = e.m.st.persist(sorry).expect("the persistent segment is full");
+                e.m.env.set_thm_value(decl_name, sorry);
+                if let Some(updated) = e.m.env_get(decl_name).cloned() {
+                    let patched = patch_consts_vec(&mut e.effects.consts, decl_name, &updated, &[], &[], &[])
+                        || driver_consts.as_deref_mut().is_some_and(|cs| {
+                            patch_consts_vec(cs, decl_name, &updated, &[], &[], &[])
+                        });
+                    if !patched {
+                        session.deferred_driver_patches.push((decl_name, updated, Vec::new(), Vec::new(), Vec::new()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_const_deps(st: &Store, env: &crate::env::Env, c: &Const, out: &mut Vec<Name>) {
+    let mut stack = vec![c.ty];
+    if let Some(val) = env.value(st, c) {
+        stack.push(val);
+    }
+    let mut seen: FxHashSet<Expr> = Default::default();
+    while let Some(expr) = stack.pop() {
+        if !seen.insert(expr) {
+            continue;
+        }
+        match st.get(expr) {
+            crate::expr::E::Const(n, _) => out.push(n),
+            crate::expr::E::App(f, a) => {
+                stack.push(f);
+                stack.push(a);
+            }
+            crate::expr::E::Lam(_, _, ty, body) | crate::expr::E::Pi(_, _, ty, body) => {
+                stack.push(ty);
+                stack.push(body);
+            }
+            crate::expr::E::Let(_, ty, val, body, _) => {
+                stack.push(ty);
+                stack.push(val);
+                stack.push(body);
+            }
+            crate::expr::E::Proj(n, _, s) => {
+                out.push(n);
+                stack.push(s);
+            }
+            crate::expr::E::MData(_, inner) => stack.push(inner),
+            crate::expr::E::BVar(_)
+            | crate::expr::E::FVar(_)
+            | crate::expr::E::MVar(_)
+            | crate::expr::E::Sort(_)
+            | crate::expr::E::Nat(_)
+            | crate::expr::E::BigNat(_)
+            | crate::expr::E::Str(_) => {}
+        }
+    }
+}
+
+fn patch_consts_vec(
+    consts: &mut Vec<Const>,
+    decl_name: Name,
+    updated: &Const,
+    pulled_names: &[Name],
+    before: &[Const],
+    after: &[Const],
+) -> bool {
+    let Some(pos) = consts.iter().rposition(|c| c.name == decl_name) else {
+        return false;
+    };
+    consts[pos] = updated.clone();
+    if !pulled_names.is_empty() || !before.is_empty() || !after.is_empty() {
+        let pulled_set: FxHashSet<Name> = pulled_names.iter().copied().collect();
+        let tail = consts.split_off(pos + 1);
+        let thm = consts.pop().expect("thm at pos");
+        let mut pulled = Vec::with_capacity(pulled_set.len());
+        let mut rest = Vec::with_capacity(tail.len());
+        for c in tail {
+            if pulled_set.contains(&c.name) {
+                pulled.push(c);
+            } else {
+                rest.push(c);
+            }
+        }
+        consts.extend(pulled);
+        consts.extend_from_slice(before);
+        consts.push(thm);
+        consts.extend_from_slice(after);
+        consts.extend(rest);
+    }
+    true
+}

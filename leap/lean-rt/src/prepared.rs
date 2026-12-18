@@ -20,6 +20,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 /// A module's IR image as the runtime loaded it.
+#[derive(Clone)]
 pub struct PreparedImage {
     pub name: String,
     pub begin: usize,
@@ -317,6 +318,10 @@ fn index_of<T: PartialEq>(table: &mut Vec<T>, x: T) -> u32 {
 
 impl<H: Host> Rt<H> {
     /// Keep prepared code in `dir` for the functions of `images`. Call after the host's registrations.
+    pub fn prepared_images(&self) -> Option<Vec<PreparedImage>> {
+        self.prepared.as_ref().map(|s| s.images.clone())
+    }
+
     pub fn open_prepared(&mut self, dir: std::path::PathBuf, mut images: Vec<PreparedImage>) {
         if cfg!(feature = "rc-check") {
             return;

@@ -667,6 +667,89 @@ lean_rt::prim! {
     }
 }
 
+/// Snapshot of a `LazyTrie` external for cross-thread proof graph transport.
+pub(in crate::elab::lean_meta) enum LazyGraphRepr<'a> {
+    Built(Ref<'a>),
+    Deferred {
+        kind: usize,
+        base: Option<Ref<'a>>,
+        entries: Vec<(Ref<'a>, Ref<'a>)>,
+    },
+}
+
+fn inspect_lazy_typed<'a, V: LazyValue>(o: Ref<'a>) -> Option<LazyGraphRepr<'a>> {
+    let l = o.external::<LazyTrie<V>>()?;
+    let t = l.get();
+    if let Some(built) = t.built.get() {
+        return Some(LazyGraphRepr::Built(built.erase()));
+    }
+    let len = t.len.get();
+    let base = t.base.map(Ref::erase);
+    let pending = t.pending.borrow();
+    let entries = pending.borrow().entries[..len]
+        .iter()
+        .map(|&(k, v)| (k.erase(), v.erase()))
+        .collect();
+    Some(LazyGraphRepr::Deferred { kind: V::KIND, base, entries })
+}
+
+/// Inspect a `K_LAZY_TRIE` or `K_LAZY_INST_TRIE` external for cross-thread transport without forcing it.
+pub(in crate::elab::lean_meta) fn inspect_for_graph<'a>(o: Ref<'a>) -> Option<LazyGraphRepr<'a>> {
+    let (k, _) = o.external_word()?;
+    match k & 0xff {
+        K_LAZY_TRIE => inspect_lazy_typed::<SimpTheorem>(o),
+        K_LAZY_INST_TRIE => inspect_lazy_typed::<InstanceEntry>(o),
+        _ => None,
+    }
+}
+
+fn rebuild_lazy_typed<C: Core, V: LazyValue>(
+    rt: &mut Rt<H<C>>,
+    base: Option<Obj>,
+    entries: Vec<(Obj, Obj)>,
+) -> Obj
+where
+    V::Lean: lean_rt::verified::Shape,
+{
+    let base_ref = base.map(|b| {
+        let b_typed: Obj<DiscrTrie<V::Lean>> = b.borrow().downcast::<DiscrTrie<V::Lean>>().expect("a DiscrTrie").to_owned();
+        b_typed.persist()
+    });
+    let persisted: Vec<Entry<V::Lean>> = entries
+        .into_iter()
+        .map(|(k, v)| {
+            let kt: Obj<Array<DiscrKey>> = k.borrow().downcast::<Array<DiscrKey>>().expect("a DiscrKey array").to_owned();
+            let vt: Obj<V::Lean> = v.borrow().downcast::<V::Lean>().expect("a lazy trie value").to_owned();
+            (kt.persist(), vt.persist())
+        })
+        .collect();
+    let len = persisted.len();
+    let pending = Rc::new(RefCell::new(Pending { entries: persisted, built: Vec::new() }));
+    let lazy = LazyTrie::<V> {
+        base: base_ref,
+        pending: RefCell::new(pending),
+        len: Cell::new(len),
+        open: Cell::new(false),
+        built: Cell::new(None),
+        eager: Cell::new(None),
+    };
+    rt.host.exts.lazy_tries.make(lazy).erase().to_owned()
+}
+
+/// Construct a fresh, sealed, worker-owned `LazyTrie` from replayed parts.
+pub(in crate::elab::lean_meta) fn rebuild_from_graph<C: Core>(
+    rt: &mut Rt<H<C>>,
+    kind: usize,
+    base: Option<Obj>,
+    entries: Vec<(Obj, Obj)>,
+) -> Obj {
+    match kind {
+        K_LAZY_TRIE => rebuild_lazy_typed::<C, SimpTheorem>(rt, base, entries),
+        K_LAZY_INST_TRIE => rebuild_lazy_typed::<C, InstanceEntry>(rt, base, entries),
+        _ => unreachable!("unexpected lazy trie kind {kind}"),
+    }
+}
+
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(simp_trie_added::<C>());
 }

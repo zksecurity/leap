@@ -562,17 +562,30 @@ pub enum ConcreteDiscrTrie<'a, T> {
 }
 
 /// Owned Lean object roots verified free of mutable cells, tasks, and non-`Send` externals, with atomic refcounts.
+#[derive(Clone)]
 pub struct SendObjs(Vec<Obj>);
 
-// SAFETY: `SendObjs::try_new` verifies every reachable object outside immutable mapped images is either a scalar,
+// SAFETY: Both constructors verify every reachable object outside immutable mapped images is either a scalar,
 // an immutable value (`Ctor`/`Array`/`Closure`/`String`/`ScalarArray`/`StructArray`/`BigNum`), or a sendable external
 // (`Ref::is_sendable_external`), refusing `Ref`/`Thunk`/`Task`/`Promise` and non-sync externals, and marks every root
 // multi-threaded (`mark_mt`) so shared reference counts are atomic.
 unsafe impl Send for SendObjs {}
 
 impl SendObjs {
-    /// Verify `roots` are safe to move to another thread, mark every reachable object multi-threaded, and wrap them.
-    pub fn try_new(roots: Vec<Obj>, images: &crate::images::Images) -> Result<Self, &'static str> {
+    /// Values usable directly in another runtime with the same function directory.
+    /// A sendable external can still refer to a slot in the sender's handle table.
+    /// Only graph transport, which remaps such slots, can accept those objects.
+    pub fn try_portable(roots: Vec<Obj>, images: &crate::images::Images) -> Result<Self, &'static str> {
+        Self::try_portable_with(roots, images, |_| Ok(()))
+    }
+
+    /// Check every closure outside the shared images against the receiving function directory.
+    /// The caller can release its copy of the roots as soon as the packet is handed off.
+    pub fn try_portable_with(
+        roots: Vec<Obj>,
+        images: &crate::images::Images,
+        mut check_closure: impl FnMut(u32) -> Result<(), &'static str>,
+    ) -> Result<Self, &'static str> {
         let mut ranges = Vec::new();
         images.mapped_ranges(&mut ranges);
         ranges.sort_unstable();
@@ -595,6 +608,72 @@ impl SendObjs {
             }
             match o.object_kind() {
                 ObjKind::Ctor(_) | ObjKind::Array | ObjKind::Closure => {
+                    if let Some(closure) = o.closure() {
+                        check_closure(closure.fun_id())?;
+                    }
+                    pending.extend(o.children());
+                }
+                ObjKind::External => return Err("runtime-specific external object"),
+                ObjKind::Ref | ObjKind::Thunk | ObjKind::Task | ObjKind::Promise => {
+                    return Err("mutable cell or task");
+                }
+                _ => {}
+            }
+        }
+        for root in &roots {
+            root.mark_mt();
+        }
+        Ok(Self(roots))
+    }
+
+    pub fn as_slice(&self) -> &[Obj] {
+        &self.0
+    }
+}
+
+/// Incremental `SendObjs` verifier that caches immutable mapped image ranges and already-verified
+/// persistent/multi-threaded subtrees across steps of one module. Owns a reference to every verified
+/// batch root so cached addresses remain live (preventing ABA) for the verifier's lifetime.
+pub struct SendVerifier {
+    ranges: Vec<(usize, usize)>,
+    verified: rustc_hash::FxHashSet<usize>,
+    kept: Vec<Obj>,
+}
+
+impl SendVerifier {
+    pub fn new(images: &crate::images::Images) -> Self {
+        let mut ranges = Vec::new();
+        images.mapped_ranges(&mut ranges);
+        ranges.sort_unstable();
+        Self {
+            ranges,
+            verified: Default::default(),
+            kept: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn in_image(&self, addr: usize) -> bool {
+        let i = self.ranges.partition_point(|r| r.0 <= addr);
+        i > 0 && addr < self.ranges[i - 1].1
+    }
+
+    pub fn try_wrap(&mut self, roots: Vec<Obj>) -> Result<SendObjs, &'static str> {
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut pending: Vec<Ref<'_>> = roots.iter().map(Obj::borrow).collect();
+        while let Some(o) = pending.pop() {
+            if o.is_scalar() {
+                continue;
+            }
+            let addr = o.addr();
+            if (o.is_persistent() && self.in_image(addr)) || self.verified.contains(&addr) {
+                continue;
+            }
+            if !seen.insert(addr) {
+                continue;
+            }
+            match o.object_kind() {
+                ObjKind::Ctor(_) | ObjKind::Array | ObjKind::Closure => {
                     pending.extend(o.children());
                 }
                 ObjKind::External => {
@@ -610,12 +689,10 @@ impl SendObjs {
         }
         for root in &roots {
             root.mark_mt();
+            self.kept.push(root.clone());
         }
-        Ok(Self(roots))
-    }
-
-    pub fn as_slice(&self) -> &[Obj] {
-        &self.0
+        self.verified.extend(seen);
+        Ok(SendObjs(roots))
     }
 }
 
@@ -662,6 +739,35 @@ mod tests {
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&output.stderr).contains("array marked by `Array.markLinear` was used non-linearly"));
+    }
+
+    #[test]
+    fn sendable_handle_is_not_portable_across_runtimes() {
+        let handle = crate::obj::ExternalEntry::new(1, 0, 0);
+        let root = Obj::ctor(0, [handle.object().to_owned()], 0);
+        let images = crate::images::Images::new(Vec::new());
+        assert!(SendVerifier::new(&images).try_wrap(vec![root.clone()]).is_ok());
+        assert!(SendObjs::try_portable(vec![root], &images).is_err());
+    }
+
+    #[test]
+    fn portable_packet_checks_nested_closures_and_owns_no_lasting_roots() {
+        let images = crate::images::Images::new(Vec::new());
+        let closure = Obj::closure(42, 1);
+        let root = Obj::ctor(0, [closure.clone(), closure.clone()], 0);
+        let refused = SendObjs::try_portable_with(vec![root.clone()], &images, |_| Err("local closure"));
+        assert!(matches!(refused, Err("local closure")));
+        assert!(root.is_exclusive());
+        let mut ids = Vec::new();
+        let packet = SendObjs::try_portable_with(vec![root.clone()], &images, |id| {
+            ids.push(id);
+            Ok(())
+        }).unwrap();
+        assert_eq!(ids, [42]);
+        drop(packet);
+        assert_eq!(root.borrow().ref_count(), -1);
+        drop(root);
+        assert_eq!(closure.borrow().ref_count(), -1);
     }
 
     struct Pending(std::cell::RefCell<Vec<u32>>);

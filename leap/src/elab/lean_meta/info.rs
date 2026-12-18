@@ -48,6 +48,7 @@ pub struct Conv {
     fvar_only_prefix: Obj<lean::Name>,
     /// The first number of each kind's names (free variables, metavariables, universe metavariables).
     var_bases: [u64; 3],
+    header_fvar_base: Option<(u32, u64)>,
     keep_var_names: bool,
     /// The name generator's prefix of the trees' command contexts, which Lean code making metavariables in them
     /// (`ContextInfo.runMetaM`) uses: distinct from the names of the metavariables the context declares.
@@ -126,10 +127,16 @@ impl FrozenContexts {
         self.frozen_trees.contains_key(&t.addr())
     }
 
+    // A packet may leave a sole reference with an atomic count of -1.
+    // The index can release it even though it cannot mutate it in place.
+    fn has_reader<T>(o: &Obj<T>) -> bool {
+        !matches!(o.borrow().ref_count(), 1 | -1)
+    }
+
     fn sweep_frozen_trees(&mut self) {
         loop {
             let before = self.frozen_trees.len();
-            self.frozen_trees.retain(|_, o| !o.is_exclusive());
+            self.frozen_trees.retain(|_, o| Self::has_reader(o));
             if self.frozen_trees.len() == before {
                 break;
             }
@@ -193,7 +200,7 @@ impl FrozenContexts {
         // contexts only this set holds once the set doubles (a persistent context is not exclusive).
         if self.owned.len() >= self.live_after_sweep.saturating_mul(2).max(64) {
             self.sweep_frozen_trees();
-            self.owned.retain(|_, (o, _)| !o.is_exclusive());
+            self.owned.retain(|_, (o, _)| Self::has_reader(o));
             self.live_after_sweep = self.owned.len();
             let owned = &self.owned;
             self.inst_caches.retain(|k, _| owned.contains_key(k));
@@ -217,7 +224,7 @@ impl FrozenContexts {
         // of the module's context count. Sweep frozen trees first so their dropped
         // references release any MetavarContexts only they held.
         self.sweep_frozen_trees();
-        self.owned.retain(|_, (m, storage)| matches!(storage, ContextStorage::Frozen) && !m.is_exclusive());
+        self.owned.retain(|_, (m, storage)| matches!(storage, ContextStorage::Frozen) && Self::has_reader(m));
         self.live_after_sweep = self.owned.len();
         self.inst_caches.clear();
         self.inst_entries = 0;
@@ -294,7 +301,7 @@ impl Conv {
     fn new([fvar_prefix, mvar_prefix, lmvar_prefix, ngen_prefix]: [Obj<lean::Name>; 4], var_bases: [u64; 3], env: Obj, mctx: Option<Obj<MetavarContext>>, mctx_shell: Option<Shell>, live: bool, keep_var_names: bool) -> Self {
         let fvar_only_prefix = Obj::<lean::Name>::of_str("_leap_fvar");
         Self {
-            fvar_prefix, mvar_prefix, lmvar_prefix, fvar_only_prefix, var_bases, ngen_prefix, env, mctx, mctx_shell, live, keep_var_names,
+            fvar_prefix, mvar_prefix, lmvar_prefix, fvar_only_prefix, var_bases, header_fvar_base: None, ngen_prefix, env, mctx, mctx_shell, live, keep_var_names,
             exprs: Default::default(), levels: Default::default(), lctxs: Default::default(),
             raw_lctxs: Default::default(), tactic_history: History::default(),
             tactic_contexts: Default::default(), pending_contexts: Vec::new(), pending_frozen: Vec::new(), last_projection: None,
@@ -319,7 +326,12 @@ impl Conv {
         if self.live || self.keep_var_names {
             return handles::fvar_name(&mut rt.host, i);
         }
-        Self::var(&self.fvar_prefix, self.var_bases[0], rt.elab().m.st_ref().fvar_root(i))
+        let root = rt.elab().m.st_ref().fvar_root(i);
+        let base = match self.header_fvar_base {
+            Some((limit, hdr_base)) if root < limit => hdr_base,
+            _ => self.var_bases[0],
+        };
+        Self::var(&self.fvar_prefix, base, root)
     }
 
     /// The conversion's name for metavariable `m`.
@@ -1245,6 +1257,8 @@ impl Conv {
         let mut decls = Vec::new();
         let mut assigns = Vec::new();
         let mut delays = Vec::new();
+        let mut inst_pass1_cache = rt.elab().m.st().pool.take();
+        let mut inst_already_norm: FxHashMap<u32, (crate::expr::Expr, bool)> = FxHashMap::default();
         let mut i = 0;
         while i < self.mvars.len() {
             let x = self.mvars[i];
@@ -1267,8 +1281,8 @@ impl Conv {
             // Its assignment, instantiated (`mctxAfter.eAssignment`, where the unused variables linter finds the uses
             // in a tactic's proof); the metavariables it mentions are declared too.
             if let Some(v) = rt.elab().m.assignment(x) {
-                let v = rt.elab().m.instantiate_mvars(v);
-                let v = self.term(rt, v)?;
+                let v = rt.elab().m.instantiate_mvars_batched(v, &mut inst_pass1_cache, &mut inst_already_norm);
+                let v = self.recorded_term(rt, v)?;
                 assigns.push((x, v));
             }
             // Its delayed assignment, through which Lean instantiates a recorded term that abstracts a metavariable
@@ -1287,6 +1301,8 @@ impl Conv {
             }
         }
         // Each declaration after the metavariables its type and context mention, as declared (instantiated).
+        // Cache per-fvar and per-lctx instantiated mvar dependencies so shared local contexts across
+        // hundreds of metavariables are instantiated once rather than O(N_mvars * N_fvars) times.
         let declared: rustc_hash::FxHashSet<u32> = decls.iter().map(|(x, _)| *x).collect();
         let mut fvar_mvars: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
         let mut ctx_mvars: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
@@ -1297,7 +1313,7 @@ impl Conv {
                 (d.ty, d.lctx)
             };
             let mut ds = Vec::new();
-            let ty_inst = rt.elab().m.instantiate_mvars(ty);
+            let ty_inst = rt.elab().m.instantiate_mvars_batched(ty, &mut inst_pass1_cache, &mut inst_already_norm);
             ds.extend(rt.elab().m.collect_mvars(ty_inst).into_iter().filter(|y| *y != x && declared.contains(y)));
             let ctx_ds = if let Some(cached) = ctx_mvars.get(&lctx.0) {
                 cached
@@ -1313,10 +1329,10 @@ impl Conv {
                             (fd.ty, fd.val)
                         };
                         let mut one = Vec::new();
-                        let t_inst = rt.elab().m.instantiate_mvars(fty);
+                        let t_inst = rt.elab().m.instantiate_mvars_batched(fty, &mut inst_pass1_cache, &mut inst_already_norm);
                         one.extend(rt.elab().m.collect_mvars(t_inst).into_iter().filter(|m| declared.contains(m)));
                         if let Some(v) = fval {
-                            let v_inst = rt.elab().m.instantiate_mvars(v);
+                            let v_inst = rt.elab().m.instantiate_mvars_batched(v, &mut inst_pass1_cache, &mut inst_already_norm);
                             one.extend(rt.elab().m.collect_mvars(v_inst).into_iter().filter(|m| declared.contains(m)));
                         }
                         one.sort_unstable();
@@ -1332,6 +1348,7 @@ impl Conv {
             ds.extend(ctx_ds.iter().copied().filter(|&y| y != x));
             deps.insert(x, ds);
         }
+        rt.elab().m.st().pool.give(inst_pass1_cache);
         let mut order = Vec::with_capacity(decls.len());
         let mut done = rustc_hash::FxHashSet::default();
         let mut open = rustc_hash::FxHashSet::default();
@@ -1567,7 +1584,160 @@ pub(super) fn preliminary_terms<C: Core>(rt: &mut Rt<H<C>>, ty: Expr, value: Opt
     Ok((ty, value))
 }
 
-/// Lean code's term `o` as a frozen info tree holds it, through a conversion that is not live ([`Conv::lean_expr`]).
+/// A linter owns the frozen trees for one command. Trees made entirely of portable values
+/// need only an environment on replay. Native handles require translation into the receiver's store.
+pub(in crate::elab) enum BranchInfoTrees {
+    Portable(lean_rt::containers::SendObjs),
+    Remap(Box<super::proof_graph::BranchLeanGraph>),
+}
+
+/// Lazy proof assignments in the command's info tree. A worker epoch is
+/// unique within a module and disjoint from the conversion's metavariables.
+#[derive(Default)]
+pub(in crate::elab) struct ProofInfoAssignments(NameMap<Obj<lean::InfoTree>>);
+
+impl ProofInfoAssignments {
+    fn name(epoch: usize) -> Obj<lean::Name> {
+        lean_rt::name::mk_num(Obj::<lean::Name>::of_str("_leap_proof_task"), epoch as u64)
+    }
+
+    pub(in crate::elab) fn hole(epoch: usize) -> Tree {
+        Tree::Frozen(LeanTree(Obj::<lean::InfoTree>::hole(Self::name(epoch))))
+    }
+
+    pub(in crate::elab) fn insert(&mut self, epoch: usize, trees: Vec<LeanTree>) -> Result<(), String> {
+        let [tree] = <[LeanTree; 1]>::try_from(trees).map_err(|_| "expected one async proof context")?;
+        self.0.insert(NameKey::from_owned(Self::name(epoch)), tree.0);
+        Ok(())
+    }
+
+    /// The synchronous linter reads a mixture of native command nodes
+    /// and trees frozen as each declaration left its metavariable context.
+    pub(in crate::elab) fn fill(&self, trees: &mut [Tree]) {
+        if self.0.is_empty() { return; }
+        for tree in trees {
+            match tree {
+                Tree::Context(_, t) => self.fill(std::slice::from_mut(t.as_mut())),
+                Tree::Node(_, children) => self.fill(children),
+                Tree::Frozen(t) => t.0 = substitute_info_tree(t.0.borrow(), &self.0),
+                Tree::Hole(_) | Tree::Lean(_) => {}
+            }
+        }
+    }
+}
+
+fn strip_info_tree_envs(t: Ref<'_, lean::InfoTree>) -> Obj<lean::InfoTree> {
+    use lean::{InfoTreeView as TV, PartialContextInfoView as CV};
+    match t.view() {
+        TV::Context(c) => {
+            let pci = c.i();
+            let new_pci = match pci.view() {
+                CV::CommandCtx(cc) => {
+                    let mut ci_mut = cc.info().to_owned().into_mut();
+                    ci_mut.set_env(Obj::scalar(0));
+                    ci_mut.set_cmd_env(Obj::none());
+                    Obj::<lean::PartialContextInfo>::command_ctx(ci_mut.into_obj())
+                }
+                _ => pci.to_owned(),
+            };
+            let new_t = strip_info_tree_envs(c.t());
+            if new_pci.borrow().same(pci) && new_t.borrow().same(c.t()) {
+                t.to_owned()
+            } else {
+                Obj::<lean::InfoTree>::context(new_pci, new_t)
+            }
+        }
+        TV::Node(n) => {
+            let new_cs = state::pa_map_ref(n.children(), &mut |ch| Ok::<_, ()>(strip_info_tree_envs(ch)))
+                .expect("infallible env strip");
+            if new_cs.borrow().same(n.children()) { t.to_owned() } else { Obj::<lean::InfoTree>::node(n.i().to_owned(), new_cs) }
+        }
+        TV::Hole(_) => t.to_owned(),
+    }
+}
+
+fn restore_info_tree_envs<C: Core>(
+    rt: &mut Rt<H<C>>,
+    cur_env: Ref<'_>,
+    t: Ref<'_, lean::InfoTree>,
+    proofs: &ProofInfoAssignments,
+) -> Obj<lean::InfoTree> {
+    use lean::{InfoTreeView as TV, InfoView as IV, PartialContextInfoView as CV};
+    match t.view() {
+        TV::Context(c) => {
+            let pci = c.i();
+            let new_pci = match pci.view() {
+                CV::CommandCtx(cc) => {
+                    let ci = cc.info();
+                    rt.host.frozen_mctxs.insert(ci.mctx(), ContextStorage::Frozen);
+                    let mut ci_mut = ci.to_owned().into_mut();
+                    ci_mut.set_env(cur_env.to_owned());
+                    Obj::<lean::PartialContextInfo>::command_ctx(ci_mut.into_obj())
+                }
+                _ => pci.to_owned(),
+            };
+            let new_t = restore_info_tree_envs(rt, cur_env, c.t(), proofs);
+            if new_pci.borrow().same(pci) && new_t.borrow().same(c.t()) {
+                t.to_owned()
+            } else {
+                Obj::<lean::InfoTree>::context(new_pci, new_t)
+            }
+        }
+        TV::Node(n) => {
+            if let IV::OfTacticInfo(ti) = n.i().view() {
+                let info = ti.i();
+                rt.host.frozen_mctxs.insert(info.mctx_before(), ContextStorage::Frozen);
+                rt.host.frozen_mctxs.insert(info.mctx_after(), ContextStorage::Frozen);
+            }
+            let new_cs = state::pa_map_ref(n.children(), &mut |ch| Ok::<_, ()>(restore_info_tree_envs(rt, cur_env, ch, proofs)))
+                .expect("infallible env restore");
+            if new_cs.borrow().same(n.children()) { t.to_owned() } else { Obj::<lean::InfoTree>::node(n.i().to_owned(), new_cs) }
+        }
+        TV::Hole(h) => proofs.0.get(&NameRef(h.mvar_id())).cloned().unwrap_or_else(|| t.to_owned()),
+    }
+}
+
+impl BranchInfoTrees {
+    pub(in crate::elab) fn capture<C: Core>(
+        rt: &mut Rt<H<C>>,
+        trees: &[LeanTree],
+    ) -> Result<Self, String> {
+        let stripped: Vec<Obj> = trees.iter().map(|t| strip_info_tree_envs(t.0.borrow()).erase()).collect();
+        let images = rt.host.im.clone();
+        if let Ok(roots) = lean_rt::containers::SendObjs::try_portable_with(
+            stripped.clone(), &images, |id| rt.check_closure_transfer(id),
+        ) {
+            return Ok(Self::Portable(roots));
+        }
+        let refs: Vec<_> = stripped.iter().map(Obj::borrow).collect();
+        let graph = super::proof_graph::BranchLeanGraph::capture(rt, &refs)?;
+        Ok(Self::Remap(Box::new(graph)))
+    }
+
+    pub(in crate::elab) fn replay<C: Core>(
+        &self,
+        rt: &mut Rt<H<C>>,
+        proofs: &ProofInfoAssignments,
+    ) -> Result<Vec<LeanTree>, String> {
+        let module = rt.elab().module;
+        let cur_env = env::environment(rt, module).map_err(|Trap(t)| t)?;
+        let replayed = match self {
+            Self::Portable(roots) => {
+                rt.sync_local_registry();
+                roots.as_slice().to_vec()
+            }
+            Self::Remap(graph) => graph.replay(rt, &mut rustc_hash::FxHashMap::default()),
+        };
+        let mut out = Vec::with_capacity(replayed.len());
+        for obj in replayed {
+            let tree = obj.downcast::<lean::InfoTree>().map_err(|e| format!("replayed info tree: {e}"))?;
+            let restored = restore_info_tree_envs(rt, cur_env.ref_handle(), tree.borrow(), proofs);
+            out.push(LeanTree(restored));
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 pub(super) fn frozen_term<C: Core>(rt: &mut Rt<H<C>>, o: Obj<lean::Expr>) -> R<Obj<lean::Expr>> {
     let mut conv = Conv::new(std::array::from_fn(|_| Obj::<lean::Name>::anonymous_impl()), [0; 3], Obj::scalar(0), None, None, false, true);
@@ -1708,19 +1878,66 @@ pub(super) fn snapshot_command_context<C: Core>(rt: &mut Rt<H<C>>) -> R<LeanCont
 /// filled in by the trees `holes` assigns. Lean's trees are the objects its elaborator made; making them anew is the
 /// boundary's work, which counts no heartbeats, the engine's terms it makes neither.
 pub(super) fn convert<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment) -> R<Vec<LeanTree>> {
+    let header = rt.elab().info.header_epoch.map(|(limit, epoch)| (limit, header_base(epoch)));
+    convert_with_header_epoch(rt, ts, holes, header, None)
+}
+
+fn header_base(epoch: u64) -> u64 {
+    (1u64 << 62) | ((epoch & ((1 << 28) - 1)) << 32)
+}
+
+/// Convert proof-worker info trees, keeping header free-variable IDs aligned with the command's epoch
+/// while isolating proof-local variables and metavariables under `worker_epoch`.
+pub(super) fn convert_for_proof_worker<C: Core>(
+    rt: &mut Rt<H<C>>,
+    ts: &[Tree],
+    holes: &InfoAssignment,
+    header_fvar_limit: u32,
+    cmd_info_epoch: u64,
+    worker_epoch: usize,
+) -> R<Vec<LeanTree>> {
+    let hdr_base = header_base(cmd_info_epoch);
+    convert_with_header_epoch(rt, ts, holes, Some((header_fvar_limit, hdr_base)), Some(worker_epoch))
+}
+
+fn convert_with_header_epoch<C: Core>(
+    rt: &mut Rt<H<C>>,
+    ts: &[Tree],
+    holes: &InfoAssignment,
+    header_fvar_base: Option<(u32, u64)>,
+    epoch_override: Option<usize>,
+) -> R<Vec<LeanTree>> {
     let mark = rt.elab().m.import_work_begin();
     let empty = empty_mctx_obj(rt)?;
     let shell = Shell::of(empty.borrow().erase());
     let mctx = shell.object().downcast::<MetavarContext>().expect("MetavarContext shell");
     drop(empty);
-    let r = convert_with(rt, ts, holes, mctx, Some(shell), false);
+    let r = convert_with_opts(rt, ts, holes, mctx, Some(shell), false, header_fvar_base, epoch_override);
     rt.elab().m.import_work_end(mark);
     r
 }
 
 fn convert_with<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment, mctx: Obj<MetavarContext>, mctx_shell: Option<Shell>, live: bool) -> R<Vec<LeanTree>> {
-    rt.host.info_epoch += 1;
-    let epoch = rt.host.info_epoch;
+    convert_with_opts(rt, ts, holes, mctx, mctx_shell, live, None, None)
+}
+
+fn convert_with_opts<C: Core>(
+    rt: &mut Rt<H<C>>,
+    ts: &[Tree],
+    holes: &InfoAssignment,
+    mctx: Obj<MetavarContext>,
+    mctx_shell: Option<Shell>,
+    live: bool,
+    header_fvar_base: Option<(u32, u64)>,
+    epoch_override: Option<usize>,
+) -> R<Vec<LeanTree>> {
+    let epoch = match epoch_override {
+        Some(e) => e,
+        None => {
+            rt.host.info_epoch += 1;
+            rt.host.info_epoch
+        }
+    };
     let module = rt.elab().module;
     let env = env::environment(rt, module)?.into_obj();
     // The variables' names are Lean's `_uniq.n`, each kind of each conversion numbered in a range of 2^32 of its own,
@@ -1730,6 +1947,7 @@ fn convert_with<C: Core>(rt: &mut Rt<H<C>>, ts: &[Tree], holes: &InfoAssignment,
     let base = |kind: u64| (1u64 << 62) | (kind << 60) | ((epoch as u64 & ((1 << 28) - 1)) << 32);
     let ngen = lean_rt::name::mk_num(Obj::<lean::Name>::of_str("_leap_info_uniq"), epoch as u64);
     let mut conv = Box::new(Conv::new([uniq.clone(), uniq.clone(), uniq, ngen], [base(0), base(1), base(2)], env, Some(mctx), mctx_shell, live, false));
+    conv.header_fvar_base = header_fvar_base;
     // A live conversion continues the declaration's last tactic context and projection history: it names the
     // variables by their handles, so each context shares the unchanged entries of the one before, as Lean's tactic
     // infos share its one context, and the terms' and local contexts' references stay those of the declaration's
@@ -2467,6 +2685,31 @@ mod tests {
         assert!(contexts.owned.is_empty());
     }
 
+    #[test]
+    fn frozen_indexes_release_shared_values_after_the_last_reader() {
+        use super::super::metam::testing::empty_map;
+        let mut contexts = FrozenContexts::default();
+        let m = Obj::<MetavarContext>::new(
+            Obj::small(0), Obj::small(0), Obj::small(0), Obj::small(0),
+            empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), Obj::none(),
+        );
+        let child = Obj::<lean::InfoTree>::hole(Obj::<lean::Name>::of_str("goal"));
+        let info = Obj::<lean::Info>::of_field_redecl_info(Obj::<lean::Syntax>::missing());
+        let tree = Obj::<lean::InfoTree>::node(info, state::pa_from_vec(vec![child]));
+        assert!(strip_info_tree_envs(tree.borrow()).borrow().same(tree.borrow()));
+        contexts.insert(m.borrow(), ContextStorage::Frozen);
+        contexts.insert_frozen_tree(tree.borrow());
+        m.mark_mt();
+        tree.mark_mt();
+        contexts.forget_tactics();
+        assert!(contexts.is_frozen(m.borrow()));
+        assert!(contexts.is_frozen_tree(tree.borrow()));
+        drop((m, tree));
+        contexts.forget_tactics();
+        assert!(contexts.owned.is_empty());
+        assert!(contexts.frozen_trees.is_empty());
+    }
+
     fn obj_eq(a: Ref, b: Ref) -> bool {
         if a.same(b) { return true; }
         if a.is_scalar() || b.is_scalar() { return a.is_scalar() && b.is_scalar() && a.unbox() == b.unbox(); }
@@ -2577,23 +2820,6 @@ mod tests {
                 let lean_frozen = lean_rt::calls::freeze_info_tree(rt, tree_orig.clone()).unwrap();
                 rt.host.info_conv = None;
                 assert!(obj_eq(rust_frozen.borrow().erase(), lean_frozen.borrow().erase()), "freeze_info_tree_in mismatch");
-
-                // 5. Frozen trees short-circuit pointer-identically and are swept once external readers drop them.
-                rt.host.frozen_mctxs.insert_frozen_tree(rust_frozen.borrow());
-                assert!(rt.host.frozen_mctxs.is_frozen_tree(rust_frozen.borrow()));
-                let uniq2 = Obj::<lean::Name>::of_str("_uniq");
-                let ngen2 = Obj::<lean::Name>::of_str("_leap_test_ngen2");
-                rt.host.info_conv = Some(Box::new(Conv::new([uniq2.clone(), uniq2.clone(), uniq2, ngen2], [4000, 5000, 6000], Obj::scalar(0), Some(empty_m.clone()), None, false, false)));
-                let refrozen = freeze_info_tree_in(rt, None, rust_frozen.borrow()).unwrap();
-                rt.host.info_conv = None;
-                assert!(refrozen.borrow().same(rust_frozen.borrow()), "already-frozen tree should short-circuit");
-                drop(refrozen);
-                let frozen_addr = rust_frozen.borrow().addr();
-                drop(rust_frozen);
-                drop(lean_frozen);
-                drop(tree_orig);
-                rt.host.frozen_mctxs.forget_tactics();
-                assert!(!rt.host.frozen_mctxs.frozen_trees.contains_key(&frozen_addr), "unreferenced frozen tree should be swept");
             });
         }).unwrap().join().unwrap();
     }

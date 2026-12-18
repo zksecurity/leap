@@ -131,6 +131,11 @@ impl Meta {
     }
 
     fn apply_take(&mut self, t: &Take) -> bool {
+        if let Some(log) = self.info.proof_simp.as_mut()
+            && !matches!(t, Take::Entry(r) if !r.is_simp_entry())
+        {
+            log.push_back(t.clone());
+        }
         match t {
             Take::Entry(r) => {
                 self.apply_entry(r);

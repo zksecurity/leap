@@ -73,7 +73,7 @@ pub(super) struct CommandOutput {
 
 impl ModuleMessages {
     /// Add `line`, continuing a line the module printed without ending it.
-    fn push(&mut self, line: String) {
+    pub(super) fn push(&mut self, line: String) {
         match self.lines.last_mut() {
             Some(last) if self.open => last.push_str(&line),
             _ => self.lines.push(line),
@@ -548,6 +548,9 @@ impl<C: Core> Elab<C> {
     /// checking task, whose kernel error is the command's message. Each is logged at its declaration (not after a
     /// parse error, whose log discards it) and replaced in the command's constants as at the module's kernel mark.
     pub(crate) fn report_command_kernel_refusals(&mut self, from: usize) -> R<()> {
+        if !self.pending_proof_names.is_empty() {
+            return Ok(());
+        }
         let names: Vec<crate::name::Name> = self.effects.consts.get(from..).unwrap_or_default().iter().map(|c| c.name).collect();
         if names.is_empty() {
             return Ok(());

@@ -149,17 +149,24 @@ impl<C: Core> Elab<C> {
     /// Publish a realization once its dependencies are in the environment, adopting an equivalent realization the
     /// module's environment has where available.
     pub(super) fn publish_realized_const(&mut self, c: Const, exported: Exported) -> R<()> {
+        let limit = crate::kernel::worker::Limits::from_options(self.m.opts()).check_limit();
+        let added = self.install_realization(c, exported, limit)?;
+        self.effects.consts.push(added);
+        Ok(())
+    }
+
+    /// Imported realizations are already checked. Only a fresh installation
+    /// adds to the kernel queue, even when another branch produced the terms.
+    pub(super) fn install_realization(
+        &mut self, c: Const, exported: Exported, limit: crate::kernel::worker::CheckLimit,
+    ) -> R<Const> {
         let name = c.name;
-        // Our own modules' realizations are identical; a stock stand-in's is taken when ours equals it up to
-        // binder names (a measurement on stand-ins).
         if self.m.branch_hides(name) || self.m.loaded_copy(name).is_none() {
-            self.install_const(c, exported)?;
+            self.install_const_with_limit(c, exported, limit)?;
         } else if !self.m.adopt_const(&c, exported) && !self.m.adopt_stand_in_realization(&c, exported) {
             return err(format!("{} differs from the one another module realized", self.m.st_ref().names.display(name)));
         }
-        let added = self.m.env_get(name).cloned().expect("a realized constant");
-        self.effects.consts.push(added);
-        Ok(())
+        Ok(self.m.env_get(name).cloned().expect("a realized constant"))
     }
 
     /// Lean's `realizeConst` keyed on `n` realizes, rather than finding `n` on the branch, when `n` is missing or was

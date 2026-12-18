@@ -120,9 +120,9 @@ impl AuxDecls {
         self.inherited.declarations.iter().chain(self.declarations.iter()).map(|entry| &entry.constant)
     }
     /// Declarations a branch sees before it publishes its own additions.
-    pub fn entries(&self) -> impl DoubleEndedIterator<Item = (&Const, Exported)> {
+    pub(crate) fn entries(&self) -> impl DoubleEndedIterator<Item = (&Const, Exported, Check)> {
         self.inherited.declarations.iter().chain(self.declarations.iter())
-            .map(|entry| (&entry.constant, entry.exported))
+            .map(|entry| (&entry.constant, entry.exported, entry.check))
     }
     pub(super) fn since(&self, len: usize) -> &[Entry] {
         &self.declarations[len - self.inherited.declarations.len()..]

@@ -644,9 +644,516 @@ elab "#drop_bad" : command => do
     }
 }
 
+/// A single build lane can still dispatch proofs to multiple runtimes.
+fn proof_pool_module(imports: &str) -> String {
+    let mut source = format!("module\n{imports}\npublic section\n");
+    for i in 0..64 {
+        source.push_str(&format!(
+            "theorem poolAdd{i} (n : Nat) : n + {i} = {i} + n := by exact Nat.add_comm _ _\n"
+        ));
+    }
+    source
+}
+
+fn check_pool_output(project: &Project, module: &str) {
+    let out = project.0.join("out");
+    let status = std::fs::read_to_string(out.join("status.jsonl")).unwrap();
+    let row = status.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|row| row["module"] == module).unwrap();
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 60, "{row}");
+    let file = out.join(format!("{module}.messages"));
+    if file.exists() {
+        let messages = std::fs::read_to_string(file).unwrap();
+        assert!(messages.is_empty(), "{messages}");
+    }
+}
+
+#[test]
+fn proof_pool_exports_public_theorems_and_transfers_header_matchers() {
+    let mut source = proof_pool_module("public import Init");
+    source.push_str(r#"
+theorem poolAddZero : (n : Nat) → 0 + n = n
+  | 0 => rfl
+  | n+1 => congrArg Nat.succ (poolAddZero n)
+
+abbrev poolDenote (p : Nat × Nat) : Prop := p.1 = p.2
+set_option allowUnsafeReducibility true in
+attribute [semireducible] poolDenote
+theorem poolDenote_self (n : Nat) : poolDenote (n, n) := by simp [poolDenote]
+
+section
+def poolLocalValue (n : Nat) : Nat := 0 + n
+@[local simp] theorem poolLocal (n : Nat) : poolLocalValue n = n := Nat.zero_add n
+theorem poolLocalUse (n : Nat) : poolLocalValue n = n := by simp
+end
+
+def poolHead : List Nat → Nat
+  | [] => 0
+  | n :: _ => n
+@[simp, grind =] theorem poolHead_nil : poolHead [] = 0 := by simp [poolHead]
+def poolHeadNext (xs : List Nat) := poolHead xs + 1
+
+structure PoolPoint where
+  x : Nat
+
+@[ext] theorem PoolPoint.ext {a b : PoolPoint} (h : a.x = b.x) : a = b := by
+  cases a; cases b; exact congrArg PoolPoint.mk h
+
+inductive Choice where
+  | yes | no | unknown | missing
+
+theorem poolMatch (c : Choice) :
+    match c with
+    | .yes => c = .yes
+    | .no => c = .no
+    | _ => c ≠ .yes ∧ c ≠ .no := by
+  split <;> simp_all
+"#);
+    let project = check_project(&[
+        ("CompPoly.Bivariate.Bytes", &source),
+        ("CompPoly", "module\npublic import CompPoly.Bivariate.Bytes\npublic section\ntheorem usePool (n : Nat) : n + 63 = 63 + n := poolAdd63 n\nexample := poolMatch Choice.no\n"),
+    ]);
+    check_pool_output(&project, "CompPoly.Bivariate.Bytes");
+}
+
+/// The header tactic instantiates the section variable's type in its local
+/// context. The proof worker must bind every version of that variable.
+#[test]
+fn proof_pool_binds_section_variables_after_header_tactics() {
+    let mut source = proof_pool_module("public import Init");
+    source.push_str(r#"
+variable {x : Option Nat}
+theorem poolBind (n : Nat) (h : x = (by exact some n : Option Nat)) : x = some n := h
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+/// Both the signature and the well-founded recursion tactic create an
+/// auxiliary theorem under the declaration's name.
+#[test]
+fn proof_pool_decreasing_proofs_keep_header_auxiliaries() {
+    let mut source = proof_pool_module("public import Init");
+    source.push_str(r#"
+private theorem poolDecrease (n m : Nat) (h : n < m) :
+    (⟨n, by omega⟩ : Fin (m + 1)).val = n := by
+  cases n with
+  | zero => rfl
+  | succ k => exact congrArg Nat.succ (poolDecrease k m (by omega))
+termination_by n + 1
+decreasing_by omega
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_kernel_queries_see_imports_and_prior_signatures() {
+    let mut source = proof_pool_module("public import Mathlib.Algebra.Group.Defs\npublic meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean
+theorem poolChecked : True := by
+  run_tac
+    let env ← getEnv
+    for name in [`Nat.add_comm, `poolAdd0, `poolAdd63] do
+      unless (Kernel.check env {} (mkConst name)).isOk do
+        throwError "kernel could not check {name}"
+    if (Kernel.check env {} (mkConst `poolFuture)).isOk then
+      throwError "kernel saw a future theorem"
+    Elab.Tactic.closeMainGoal `run_tac (mkConst ``True.intro)
+theorem poolFuture : True := by trivial
+
+@[to_additive]
+theorem pool_mul_one {M : Type} [Monoid M] (a : M) : a * 1 = a := by simp
+
+theorem poolAfterAttr {M : Type} [AddMonoid M] (a : M) : a + 0 = a := by exact pool_add_zero a
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_runs_a_linter_registered_by_an_import_initializer() {
+    let linter = r#"module
+public meta import Lean.Elab.Command
+public meta import Lean.Linter.Util
+public meta section
+open Lean Elab Command Linter
+initialize poolTask : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 1)
+def poolLinter : Linter where
+  run := fun stx => do
+    if stx.isMissing then throwError "expected command syntax"
+    unless (← poolTask.get).get == 1 do throwError "wrong task result"
+    poolTask.set (Task.spawn fun _ => 1)
+    if stx.isOfKind ``Lean.Parser.Command.declaration then
+      let name := stx[1][1][0].getId
+      let env ← getEnv
+      if env.isExporting then throwError "expected the private command view"
+      let ts ← getInfoTrees
+      unless ts.size == 1 && ts.toList.flatMap getDeclsByBody == [name] do
+        throwError "expected the proof inside the declaration tree"
+      unless env.contains name do throwError "missing declaration {name}"
+      if name != `poolAdd63 && env.contains `poolAdd63 then throwError "saw a later declaration"
+def poolModuleLinter : ModuleLinter where
+  run := fun cmds => do
+    let decls := cmds.filter (·.isOfKind ``Lean.Parser.Command.declaration)
+    unless decls.size == 64 do throwError "expected 64 declarations, got {decls.size}"
+    let positions : Array Nat := decls.map fun stx => (stx.getPos?.getD 0).byteIdx
+    for i in [1:positions.size] do
+      unless positions[i-1]! < positions[i]! do throwError "commands out of order"
+initialize addLinter poolLinter
+initialize addModuleLinter poolModuleLinter
+"#;
+    let source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", linter), ("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
 #[test]
 fn native_evaluation_can_retry_after_state_restore() {
     check_project(&[("Aeneas", include_str!("../fixtures/retry_native_evaluation.lean"))]);
+}
+
+/// A limit belongs to the failing proof, even when the same worker
+/// immediately goes on to prove the remaining declarations.
+#[test]
+fn proof_pool_reports_a_runtime_limit_once() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str("\nopen Lean\ntheorem poolLimit : True := by trivial\n");
+    for i in 0..8 {
+        source.push_str(&format!("theorem afterLimit{i} : True := by trivial\n"));
+    }
+    let project = fixture(&[("CompPoly", &source)]);
+    let failing = source.replace("poolLimit : True := by trivial", "poolLimit : True := by run_tac (throwMaxRecDepthAt (← getRef) : Elab.Tactic.TacticM Unit)");
+    std::fs::write(project.0.join("CompPoly.lean"), failing).unwrap();
+    let out = project.0.join("out");
+    let result = build(&project, &out, "CompPoly", &[]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 69, "{row}");
+    assert_eq!(row["runtimeSwallowed"], 0, "{row}");
+    let reason = row["reason"].as_str().unwrap();
+    assert_eq!(reason.matches("maximum recursion depth has been reached").count(), 1, "{row}");
+}
+
+/// A tactic compiles a private auxiliary definition in the proof's
+/// environment. The module must retain its executable code.
+#[test]
+fn proof_pool_publishes_auxiliary_code_compiled_by_tactics() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean
+theorem poolCompile : True := by
+  run_tac
+    let name ← mkAuxDeclName (kind := `_compiled)
+    withOptions (fun opts => opts.set `compiler.extract_closed false) do
+      addAndCompile (.defnDecl {
+        name, levelParams := [], type := mkApp (mkConst ``List [.zero]) (mkConst ``Nat),
+        value := toExpr ([2, 3, 5, 7] : List Nat), hints := .abbrev, safety := .safe
+      })
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let names = ir_names(&project, "CompPoly");
+    assert!(names.iter().any(|n| n.contains("poolCompile._compiled")), "{names:?}");
+    assert!(!names.iter().any(|n| n.contains("poolCompile._compiled") && n.contains("._closed_")), "{names:?}");
+}
+
+/// A following example joins the earlier proof, then compiles in its own
+/// discarded environment. The proof's splitter belongs to the module.
+#[test]
+fn proof_pool_preserves_queued_compilation_across_examples() {
+    let mut source = proof_pool_module("public import Init");
+    source.push_str(r#"
+@[expose] def poolFlip (b : Bool) : Nat :=
+  match b with
+  | true => 1
+  | false => 0
+
+theorem poolFlip_le (b : Bool) : poolFlip b ≤ 1 := by
+  unfold poolFlip
+  split <;> decide
+
+example : True := by trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let names = ir_names(&project, "CompPoly");
+    assert!(names.iter().any(|n| n.contains("poolFlip.") && n.ends_with(".splitter")), "{names:?}");
+}
+
+/// The constructor-name linter reduces the type of the binder in the
+/// proof's info tree. The matcher only exists in that proof's environment.
+#[test]
+fn proof_pool_linter_can_reduce_a_proof_local_matcher() {
+    let mut source = proof_pool_module("public import Init");
+    source.push_str(r#"
+theorem poolMatchBinder (b : Bool) : True := by
+  have f : (match b with | true => Nat | false => Bool) → True :=
+    fun x => by clear x; trivial
+  clear f
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+/// A private import loads induction principles without exposing them.
+/// A proof that realizes them again adopts the checked declarations.
+#[test]
+fn proof_pool_adopts_imported_realizations() {
+    let mut source = proof_pool_module("public import CompPoly.Bivariate.Bytes\nimport CompPoly.Bivariate.GuruswamiSudan");
+    source.push_str(r#"
+theorem poolSum_nonneg (xs : List Nat) : 0 ≤ funIndFixtureSum xs := by
+  induction xs using funIndFixtureSum.induct <;> omega
+theorem poolLoop_nonneg (n acc : Nat) : 0 ≤ funIndFixtureLoop n acc := by
+  fun_induction funIndFixtureLoop <;> omega
+"#);
+    let project = check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/fun_induction_producer.lean")),
+        ("CompPoly.Bivariate.CMvEquiv", include_str!("../fixtures/fun_induction_importer.lean")),
+        ("CompPoly.Bivariate.GuruswamiSudan", include_str!("../fixtures/repeated_realization_hider.lean")),
+        ("CompPoly", &source),
+    ]);
+    check_pool_output(&project, "CompPoly");
+}
+
+/// A proof's snapshot task collects stdout and stderr together and reports
+/// them after the messages logged by the tactic, at the command reference.
+#[test]
+fn proof_pool_preserves_the_snapshot_output_and_macro_context() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+open Lean Elab Tactic
+
+elab "pool_write" : tactic => do
+  IO.print "first"
+  dbg_trace " second"
+  logInfo "logged"
+
+theorem poolWrite : True := by pool_write; trivial
+
+macro (name := poolWrapped) "pool_wrapped " n:ident t:term : command =>
+  `(theorem $n : True := $t)
+elab "pool_stack" : tactic => do
+  let stack := (← readThe Term.Context).macroStack
+  unless stack.any (fun e => e.before.getKind == ``poolWrapped) do
+    throwError "missing command macro"
+
+pool_wrapped poolNested (by pool_stack; trivial)
+theorem poolAfter : True := by pool_write; trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    let out = project.0.join("out");
+    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap();
+    assert_eq!(row["workerProofs"], 63, "{row}");
+    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    assert_eq!(messages, concat!(
+        "76:31-76:41: info: logged\n76:0: info: first second\n\n",
+        "86:31-86:41: info: logged\n86:0: info: first second\n\n",
+    ));
+}
+
+/// A proof realizes a splitter whose closed term takes precedence over
+/// the original definition's when the compiler lifts the same value again.
+#[test]
+fn proof_pool_compiles_realizations_before_later_definitions() {
+    let mut source = proof_pool_module("public import Init");
+    source.push_str(r#"
+@[expose] def poolSign : Int → Int
+  | 0 => 0
+  | .ofNat n => .ofNat (n + 1)
+  | .negSucc n => .negSucc n
+
+theorem poolSign_zero : poolSign 0 = 0 := by simp [poolSign]
+
+def poolOrZero (x : Int) (b : Bool) : Int := if b then x else 0
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let status = rows(&project.0.join("out"));
+    assert_eq!(status[0]["workerProofs"], 61);
+    let decls = ir_decls(&project, "CompPoly", |d| {
+        let name = d.field(0).downcast::<lean_rt::views::Name>().unwrap().to_string();
+        (name, object_text(d.field(0)), object_text(d))
+    });
+    let (_, helper, _) = decls.iter().find(|(n, _, _)| n == "_private.CompPoly.0.poolSign.match_1.splitter._redArg._closed_0").unwrap();
+    let (_, _, body) = decls.iter().find(|(n, _, _)| n == "poolOrZero").unwrap();
+    assert!(body.contains(helper), "{body}");
+}
+
+#[test]
+fn proof_pool_publishes_header_records_once() {
+    let mut source = proof_pool_module("public import Init");
+    source.push_str(r#"
+private theorem optionDefault (n : Option Nat) : (match n with
+    | some m => m
+    | none => 0) = n.getD 0 := by cases n <;> rfl
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let records = std::fs::read_to_string(project.0.join("out/CompPoly.jsonl")).unwrap();
+    let matchers: Vec<_> = records.lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|row| row["matcher"].is_array())
+        .collect();
+    assert_eq!(matchers.len(), 1, "{matchers:?}");
+}
+
+#[test]
+fn proof_pool_reconstructs_lazy_extension_state() {
+    let extension = r#"module
+public meta import Lean.Elab.Command
+public meta import Lean.Elab.Tactic.BuiltinTactic
+public import Lean.EnvExtension
+public meta section
+open Lean Elab Command
+initialize lazyValues : SimplePersistentEnvExtension Nat (Array (Thunk Nat)) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := fun xs n => xs.push (Thunk.mk fun _ => n + 1)
+    addImportedFn := fun _ => #[]
+  }
+elab "push_lazy " n:num : command => do
+  modifyEnv fun env => lazyValues.addEntry env n.getNat
+"#;
+    let mut source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
+    let start = source.find("theorem").unwrap();
+    source.insert_str(start, "push_lazy 41\n");
+    source.push_str(r#"
+open Lean
+theorem forceInProof : True := by
+  run_tac
+    let values := lazyValues.getState (← getEnv)
+    unless values.map (·.get) == #[42] do throwError "wrong lazy state"
+  trivial
+run_meta do
+  let values := lazyValues.getState (← getEnv)
+  unless values.map (·.get) == #[42] do throwError "wrong command state"
+push_lazy 99
+theorem forceBoth : True := by
+  run_tac
+    let values := lazyValues.getState (← getEnv)
+    unless values.map (·.get) == #[42, 100] do throwError "wrong extended state"
+  trivial
+"#);
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", extension), ("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_decodes_imported_types_in_the_receiving_store() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+private theorem headerUse : (show Prop from by
+    run_tac Lean.recordExtraModUse `Init.Omega false
+    exact True) := by trivial
+theorem bodyUse : True := by
+  run_tac Lean.recordExtraModUse `Init.Data.Bool false
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_keeps_helpers_across_temporary_declarations() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+theorem smallNat (n : Nat) (h : n < 1) : n = 0 := by omega
+run_meta pure ()
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_reserves_linter_names_on_the_command_thread() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
+set_option Elab.async false
+run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
+set_option Elab.async true
+run_meta do Lean.logInfo (toString (← Lean.mkAuxDeclName `match))
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    let out = project.0.join("out");
+    assert_eq!(rows(&out)[0]["workerProofs"], 60);
+    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    assert_eq!(messages, concat!(
+        "69:0-69:8: info: _private.CompPoly.0.match_66\n",
+        "71:0-71:8: info: _private.CompPoly.0.match_67\n",
+        "73:0-73:8: info: _private.CompPoly.0.match_68\n",
+    ));
+}
+
+/// Two proof branches and the command thread each record the use once.
+/// A later proof sees the command's entry even if its worker ran a sibling.
+#[test]
+fn proof_pool_keeps_extra_module_uses_local_until_export() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+theorem useFirst (n : Nat) (h : n < 1) : n = 0 := by omega
+run_meta pure ()
+theorem useSecond (n : Nat) (h : n < 1) : n = 0 := by omega
+private def useMain (n : Nat) (h : n < 1) : Nat := by
+  have hn : n = 0 := by omega
+  exact (⟨n, hn⟩ : { x : Nat // x = 0 }).val
+theorem useAfter (n : Nat) (h : n < 1) : n = 0 := by omega
+"#);
+    let module = "CompPoly.Data.Bytes.Bias";
+    let project = check_project(&[
+        (module, &source),
+        ("CompPoly", include_str!("../fixtures/proof_branch_mod_use_root.lean")),
+    ]);
+    check_pool_output(&project, module);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert!(messages.contains("private Init.Omega uses 3"), "{messages}");
+}
+
+/// A command can wait for preceding proof entries without inheriting them in
+/// its branch. The importer sees all three writes in declaration order.
+#[test]
+fn proof_pool_checked_module_uses_follow_declaration_order() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\nimport all Lean.ExtraModUses");
+    source.push_str(r#"
+theorem firstRead : True := by
+  run_tac Lean.recordExtraModUse `First false
+  trivial
+
+open Lean in
+run_meta do
+  let env ← getEnv
+  let localUses := extraModUses.getEntries (asyncMode := .local) env
+  let syncUses := extraModUses.getEntries (asyncMode := .sync) env
+  if localUses.any (·.module == `First) then throwError "unexpected local dependency"
+  unless (syncUses.filter (·.module == `First)).length == 1 do throwError "missing checked dependency"
+  recordExtraModUse `Middle false
+
+theorem lastRead : True := by
+  run_tac Lean.recordExtraModUse `Last false
+  trivial
+"#);
+    let module = "CompPoly.Data.Bytes.Bias";
+    let project = check_project(&[
+        (module, &source),
+        ("CompPoly", r#"module
+import all CompPoly.Data.Bytes.Bias
+public meta import Lean.Elab.Command
+public meta import Lean.ExtraModUses
+
+open Lean in
+run_meta do
+  let env ← getEnv
+  let some i := env.getModuleIdx? `CompPoly.Data.Bytes.Bias | throwError "no module"
+  let uses := getExtraModUses env i
+  let modules := uses.filterMap fun u => if [`First, `Middle, `Last].contains u.module then some u.module else none
+  unless modules == #[`First, `Middle, `Last] do throwError m!"unexpected dependency order {modules}"
+"#),
+    ]);
+    check_pool_output(&project, module);
 }
 
 /// `Nat.shiftLeft` with base `0` and `Nat.pow` with base `0`/`1` or exponent `0` take fast paths
@@ -660,4 +1167,21 @@ fn nat_shift_left_and_pow_fast_paths() {
 #[test]
 fn dynamic_extern_links_imported_export_symbol() {
     check_project(&[("Aeneas", include_str!("../fixtures/export_extern_link.lean"))]);
+}
+
+/// The defProp linter needs the private command view to see a private
+/// definition at all and to see a public definition as more than an axiom.
+#[test]
+fn proof_pool_linter_sees_the_command_definitions() {
+    let mut source = proof_pool_module("public import Init");
+    source.push_str("private def poolPrivate : True := by trivial\ndef poolPublic : True := by trivial\n");
+    let project = check_project(&[("CompPoly", &source)]);
+    let out = project.0.join("out");
+    assert_eq!(rows(&out)[0]["workerProofs"], 60);
+    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let expected = ["poolPrivate", "poolPublic"].map(|name| {
+        format!("Definition `{name}` is a proposition; use `theorem` instead of `def`")
+    });
+    let warnings: Vec<_> = messages.lines().filter_map(|line| line.split_once("warning: ").map(|(_, m)| m)).collect();
+    assert_eq!(warnings, expected, "{messages}");
 }

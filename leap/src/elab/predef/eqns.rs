@@ -12,7 +12,8 @@ use crate::name::Name;
 /// import environment. Consecutive declarations with the same view share its persistent roots.
 #[derive(Clone, Default)]
 pub(in crate::elab) struct EquationViews {
-    views: Vec<crate::info::Reducibility>,
+    pub(in crate::elab) views: Vec<crate::info::Reducibility>,
+    pub(in crate::elab) enabled: im::Vector<(Name, usize)>,
     definitions: rustc_hash::FxHashMap<Name, usize>,
 }
 
@@ -20,6 +21,7 @@ impl EquationViews {
     pub(in crate::elab) fn new_file(&mut self, red: &crate::info::Reducibility) {
         self.views.clear();
         self.definitions.clear();
+        self.enabled.clear();
         self.views.push(red.clone());
     }
 
@@ -28,7 +30,24 @@ impl EquationViews {
         if self.views.last().is_none_or(|v| !v.same_view(red)) {
             self.views.push(red.clone());
         }
-        self.definitions.insert(name, self.views.len() - 1);
+        self.bind(name, self.views.len() - 1);
+    }
+
+    pub(in crate::elab) fn mark(&self) -> (usize, usize) {
+        (self.views.len(), self.enabled.len())
+    }
+
+    pub(in crate::elab) fn restore(&mut self, (views, enabled): (usize, usize)) {
+        while self.enabled.len() > enabled {
+            let (n, _) = self.enabled.pop_back().expect("a discarded definition");
+            self.definitions.remove(&n);
+        }
+        self.views.truncate(views);
+    }
+
+    pub(in crate::elab) fn bind(&mut self, name: Name, index: usize) {
+        self.definitions.insert(name, index);
+        self.enabled.push_back((name, index));
     }
 }
 

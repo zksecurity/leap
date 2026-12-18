@@ -6,6 +6,7 @@ pub use set::NameSet;
 use hashbrown::HashTable;
 use std::hash::BuildHasher;
 use std::path::Path;
+use std::sync::Arc;
 
 pub(crate) use leap_sys::mmap::{MapPrefix, MapVec, PersistedSlab, PublishedStrTable, Slab, StrTable, release_mmap_pages};
 
@@ -48,12 +49,118 @@ impl BNode {
 
 /// The hash tables of a snapshot's names and symbols, mapped from its files: open addressing over one more than
 /// each id (0 for an empty slot); the anonymous name is not in its table.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Base {
     name_table: &'static [u32],
     sym_table: &'static [u32],
     names: usize,
     symbols: usize,
+}
+
+/// Append-only array that shares an immutable published prefix across proof workers with zero copies.
+enum SplitMapVec<T: Copy> {
+    Owned(MapVec<T>),
+    Split { prefix: MapPrefix<T>, suffix: MapVec<T> },
+}
+
+impl<T: Copy> Default for SplitMapVec<T> {
+    fn default() -> Self { Self::Owned(MapVec::default()) }
+}
+
+impl<T: Copy> SplitMapVec<T> {
+    #[inline]
+    fn len(&self) -> usize {
+        match self { Self::Owned(v) => v.len(), Self::Split { prefix, suffix } => prefix.as_slice().len() + suffix.len() }
+    }
+    #[inline]
+    fn push(&mut self, x: T) {
+        self.push_shared(x);
+    }
+    #[inline]
+    fn push_shared(&self, x: T) {
+        match self { Self::Owned(v) => v.push_shared(x), Self::Split { suffix, .. } => suffix.push_shared(x) }
+    }
+    fn truncate(&mut self, len: usize) {
+        match self {
+            Self::Owned(v) => v.truncate(len),
+            Self::Split { prefix, suffix } => {
+                let p = prefix.as_slice().len();
+                assert!(len >= p, "cannot truncate split worker name array past published prefix");
+                suffix.truncate(len - p);
+            }
+        }
+    }
+    fn publish_prefix(&self, len: usize) -> MapPrefix<T> {
+        match self { Self::Owned(v) => v.publish_prefix(len), Self::Split { .. } => panic!("cannot publish split worker name array") }
+    }
+    fn as_slice(&self) -> &[T] {
+        match self { Self::Owned(v) => v.as_slice(), Self::Split { .. } => panic!("cannot slice split worker name array") }
+    }
+}
+
+impl<T: Copy> std::ops::Index<usize> for SplitMapVec<T> {
+    type Output = T;
+    #[inline(always)]
+    fn index(&self, i: usize) -> &T {
+        match self {
+            Self::Owned(v) => &v[i],
+            Self::Split { prefix, suffix } => {
+                let p = prefix.as_slice();
+                if i < p.len() { &p[i] } else { &suffix[i - p.len()] }
+            }
+        }
+    }
+}
+
+/// String table that shares an immutable published prefix across proof workers with zero copies.
+enum SplitStrTable {
+    Owned(StrTable),
+    Split { prefix: PublishedStrTable, prefix_len: usize, suffix: StrTable },
+}
+
+impl Default for SplitStrTable {
+    fn default() -> Self { Self::Owned(StrTable::default()) }
+}
+
+impl SplitStrTable {
+    #[inline]
+    fn len(&self) -> usize {
+        match self { Self::Owned(t) => t.len(), Self::Split { prefix_len, suffix, .. } => *prefix_len + suffix.len() }
+    }
+    #[inline(always)]
+    fn get(&self, id: u32) -> &str {
+        match self {
+            Self::Owned(t) => t.get(id),
+            Self::Split { prefix, prefix_len, suffix } => {
+                if (id as usize) < *prefix_len { prefix.get(id) } else { suffix.get(id - *prefix_len as u32) }
+            }
+        }
+    }
+    #[inline]
+    fn push(&self, s: &str) -> u32 {
+        match self {
+            Self::Owned(t) => t.push(s),
+            Self::Split { prefix_len, suffix, .. } => *prefix_len as u32 + suffix.push(s),
+        }
+    }
+    fn publish_prefix(&self) -> PublishedStrTable {
+        match self { Self::Owned(t) => t.publish_prefix(), Self::Split { .. } => panic!("cannot publish split worker string table") }
+    }
+    fn ends(&self) -> &[u32] {
+        match self { Self::Owned(t) => t.ends(), Self::Split { .. } => panic!("cannot save split worker string table") }
+    }
+    fn bytes(&self) -> &[u8] {
+        match self { Self::Owned(t) => t.bytes(), Self::Split { .. } => panic!("cannot save split worker string table") }
+    }
+    fn truncate(&mut self, len: usize) {
+        match self {
+            Self::Owned(t) => t.truncate(len),
+            Self::Split { prefix_len, suffix, .. } => {
+                assert!(len >= *prefix_len, "cannot truncate split worker string table past published prefix");
+                suffix.truncate(len - *prefix_len);
+            }
+        }
+    }
 }
 
 /// A reader's view of the names and their symbol bytes at one elaboration boundary.
@@ -83,24 +190,28 @@ impl PublishedNames {
 pub struct Names {
     base: Base,
     /// Every name: its prefix and last component.
-    nodes: MapVec<BNode>,
+    nodes: SplitMapVec<BNode>,
     /// Number of components of each name.
-    depth: MapVec<u32>,
+    depth: SplitMapVec<u32>,
     /// Names after the base, and in a lane those after the zygote's (`zygote_map`).
     map: std::cell::RefCell<HashTable<Name>>,
     /// In a lane, the names after the base the zygote had when it forked the lane: read, never written, so the lane
     /// does not copy the zygote's pages of the table ([`Names::layer_for_lane`]).
-    zygote_map: HashTable<Name>,
+    zygote_map: Arc<HashTable<Name>>,
+    /// Additional frozen map captured at module entry for proof workers.
+    frozen_map: Option<Arc<HashTable<Name>>>,
     /// Every symbol: UTF-8 string table backed by mapped byte and offset arrays.
-    syms: StrTable,
+    syms: SplitStrTable,
     /// Symbols after the base, and in a lane those after the zygote's (`zygote_str_map`).
     str_map: std::cell::RefCell<HashTable<u32>>,
     /// In a lane, the zygote's symbols after the base, read only.
-    zygote_str_map: HashTable<u32>,
+    zygote_str_map: Arc<HashTable<u32>>,
+    /// Additional frozen symbol map captured at module entry for proof workers.
+    frozen_str_map: Option<Arc<HashTable<u32>>>,
     /// The names `of` made, by their dotted strings, layered for lanes.
     of_map: crate::shared::LaneMap<Box<str>, Name>,
     /// Lean computed hashes for the immutable names whose hash has been read (layered for lanes).
-    zygote_lean_hashes: LeanHashPages,
+    zygote_lean_hashes: Arc<LeanHashPages>,
     lean_hashes: std::cell::RefCell<LeanHashPages>,
 }
 
@@ -191,10 +302,52 @@ impl Names {
     /// under fresh ones the lane adds to, so that its interning writes no page it shares with the zygote.
     pub(crate) fn layer_for_lane(&mut self) {
         assert!(self.zygote_map.is_empty() && self.zygote_str_map.is_empty(), "a lane forked from a lane");
-        self.zygote_map = std::mem::take(self.map.get_mut());
-        self.zygote_str_map = std::mem::take(self.str_map.get_mut());
+        self.zygote_map = Arc::new(std::mem::take(self.map.get_mut()));
+        self.zygote_str_map = Arc::new(std::mem::take(self.str_map.get_mut()));
         self.of_map.layer_for_lane();
-        self.zygote_lean_hashes = std::mem::take(self.lean_hashes.get_mut());
+        self.zygote_lean_hashes = Arc::new(std::mem::take(self.lean_hashes.get_mut()));
+    }
+
+    /// Freeze current names for proof workers with zero copies of the underlying arrays or lookup tables.
+    pub(crate) fn snapshot_for_proof_worker(&mut self) -> ProofNamesBase {
+        if self.frozen_map.is_none() && !self.map.get_mut().is_empty() {
+            self.frozen_map = Some(Arc::new(std::mem::take(self.map.get_mut())));
+        } else if let Some(fm) = &mut self.frozen_map && !self.map.get_mut().is_empty() {
+            let mut merged = (**fm).clone();
+            let nodes = &self.nodes;
+            for n in self.map.get_mut().drain() {
+                let node = nodes[n.0 as usize];
+                let h = part_hash(Name(node.pre), node.part());
+                merged.insert_unique(h, n, |id| {
+                    let nd = nodes[id.0 as usize];
+                    part_hash(Name(nd.pre), nd.part())
+                });
+            }
+            *fm = Arc::new(merged);
+        }
+        if self.frozen_str_map.is_none() && !self.str_map.get_mut().is_empty() {
+            self.frozen_str_map = Some(Arc::new(std::mem::take(self.str_map.get_mut())));
+        } else if let Some(fsm) = &mut self.frozen_str_map && !self.str_map.get_mut().is_empty() {
+            let mut merged = (**fsm).clone();
+            let syms = &self.syms;
+            for id in self.str_map.get_mut().drain() {
+                let h = rustc_hash::FxBuildHasher.hash_one(syms.get(id));
+                merged.insert_unique(h, id, |&k| rustc_hash::FxBuildHasher.hash_one(syms.get(k)));
+            }
+            *fsm = Arc::new(merged);
+        }
+        ProofNamesBase {
+            base: self.base,
+            nodes: self.nodes.publish_prefix(self.nodes.len()),
+            depth: self.depth.publish_prefix(self.depth.len()),
+            syms: self.syms.publish_prefix(),
+            syms_len: self.syms.len(),
+            zygote_map: self.zygote_map.clone(),
+            frozen_map: self.frozen_map.clone(),
+            zygote_str_map: self.zygote_str_map.clone(),
+            frozen_str_map: self.frozen_str_map.clone(),
+            zygote_lean_hashes: self.zygote_lean_hashes.clone(),
+        }
     }
     pub(crate) fn publish(&self) -> PublishedNames {
         PublishedNames {
@@ -265,12 +418,14 @@ impl Names {
         if let Some(id) = self.base_sym(s) { return Some(id); }
         let hash = rustc_hash::FxBuildHasher.hash_one(s);
         if let Some(&id) = self.zygote_str_map.find(hash, |&id| self.sym_str(id) == s) { return Some(id); }
+        if let Some(fm) = &self.frozen_str_map && let Some(&id) = fm.find(hash, |&id| self.sym_str(id) == s) { return Some(id); }
         self.str_map.borrow().find(hash, |&id| self.sym_str(id) == s).copied()
     }
     pub fn sym(&mut self, s: &str) -> u32 {
         if let Some(id) = self.base_sym(s) { return id; }
         let hash = rustc_hash::FxBuildHasher.hash_one(s);
         if let Some(&id) = self.zygote_str_map.find(hash, |&id| self.sym_str(id) == s) { return id; }
+        if let Some(fm) = &self.frozen_str_map && let Some(&id) = fm.find(hash, |&id| self.sym_str(id) == s) { return id; }
         let syms = &self.syms;
         let entry = self.str_map.get_mut().entry(hash,
             |&id| syms.get(id) == s, |&id| rustc_hash::FxBuildHasher.hash_one(syms.get(id)));
@@ -280,6 +435,7 @@ impl Names {
         if let Some(id) = self.base_sym(s) { return id; }
         let hash = rustc_hash::FxBuildHasher.hash_one(s);
         if let Some(&id) = self.zygote_str_map.find(hash, |&id| self.sym_str(id) == s) { return id; }
+        if let Some(fm) = &self.frozen_str_map && let Some(&id) = fm.find(hash, |&id| self.sym_str(id) == s) { return id; }
         let mut str_map = self.str_map.borrow_mut();
         let entry = str_map.entry(hash,
             |&id| self.syms.get(id) == s, |&id| rustc_hash::FxBuildHasher.hash_one(self.syms.get(id)));
@@ -292,6 +448,7 @@ impl Names {
         let hash = part_hash(pre, p);
         if let Some(n) = self.base_find(pre, p, hash) { return n; }
         if let Some(&n) = self.zygote_map.find(hash, |id| self.nodes[id.0 as usize].matches(pre, p)) { return n; }
+        if let Some(fm) = &self.frozen_map && let Some(&n) = fm.find(hash, |id| self.nodes[id.0 as usize].matches(pre, p)) { return n; }
         let nodes = &self.nodes;
         let depth = &self.depth;
         let entry = self.map.get_mut().entry(hash, |id| nodes[id.0 as usize].matches(pre, p), |id| {
@@ -313,6 +470,7 @@ impl Names {
         let hash = part_hash(pre, p);
         if let Some(n) = self.base_find(pre, p, hash) { return n; }
         if let Some(&n) = self.zygote_map.find(hash, |id| self.nodes[id.0 as usize].matches(pre, p)) { return n; }
+        if let Some(fm) = &self.frozen_map && let Some(&n) = fm.find(hash, |id| self.nodes[id.0 as usize].matches(pre, p)) { return n; }
         let mut map = self.map.borrow_mut();
         let entry = map.entry(hash, |id| self.nodes[id.0 as usize].matches(pre, p), |id| {
             let node = self.nodes[id.0 as usize];
@@ -343,13 +501,14 @@ impl Names {
         let matches = |id: &Name| self.nodes[id.0 as usize].matches(pre, p);
         self.base_find(pre, p, hash)
             .or_else(|| self.zygote_map.find(hash, matches).copied())
+            .or_else(|| self.frozen_map.as_ref().and_then(|fm| fm.find(hash, matches).copied()))
             .or_else(|| self.map.borrow().find(hash, matches).copied())
     }
     pub fn find_str(&self, pre: Name, s: &str) -> Option<Name> {
         let symbol = self.base_sym(s).or_else(|| {
             let hash = rustc_hash::FxBuildHasher.hash_one(s);
             let matches = |&id: &u32| self.sym_str(id) == s;
-            self.zygote_str_map.find(hash, matches).copied()
+            self.zygote_str_map.find(hash, matches).copied().or_else(|| self.frozen_str_map.as_ref().and_then(|fm| fm.find(hash, matches).copied()))
                 .or_else(|| self.str_map.borrow().find(hash, matches).copied())
         })?;
         self.find(pre, Part::Str(symbol))
@@ -605,9 +764,9 @@ impl Names {
     /// The first `names` names and `syms` symbols that `save` wrote to `dir`, mapped, with hash tables of their own.
     pub fn map_prefix(dir: &Path, names: usize, syms: usize) -> Names {
         let mut n = Names {
-            nodes: MapVec::of_file(&dir.join("name_nodes.bin")),
-            depth: MapVec::of_file(&dir.join("name_depth.bin")),
-            syms: StrTable::of_files(&dir.join("sym_bytes.bin"), &dir.join("sym_end.bin")),
+            nodes: SplitMapVec::Owned(MapVec::of_file(&dir.join("name_nodes.bin"))),
+            depth: SplitMapVec::Owned(MapVec::of_file(&dir.join("name_depth.bin"))),
+            syms: SplitStrTable::Owned(StrTable::of_files(&dir.join("sym_bytes.bin"), &dir.join("sym_end.bin"))),
             ..Default::default()
         };
         assert!(names <= n.nodes.len() && syms <= n.syms.len(), "a prefix beyond the snapshot's names");
@@ -630,9 +789,9 @@ impl Names {
         };
         Names {
             base,
-            nodes,
-            depth: MapVec::of_file(&dir.join("name_depth.bin")),
-            syms,
+            nodes: SplitMapVec::Owned(nodes),
+            depth: SplitMapVec::Owned(MapVec::of_file(&dir.join("name_depth.bin"))),
+            syms: SplitStrTable::Owned(syms),
             ..Default::default()
         }
     }
@@ -780,4 +939,39 @@ pub fn name_json(names: &Names, n: Name) -> serde_json::Value {
     }
     parts.reverse();
     serde_json::Value::Array(parts)
+}
+
+/// Thread-shareable zero-copy snapshot of [`Names`] at module entry.
+#[derive(Clone)]
+pub(crate) struct ProofNamesBase {
+    base: Base,
+    nodes: MapPrefix<BNode>,
+    depth: MapPrefix<u32>,
+    syms: PublishedStrTable,
+    syms_len: usize,
+    zygote_map: Arc<HashTable<Name>>,
+    frozen_map: Option<Arc<HashTable<Name>>>,
+    zygote_str_map: Arc<HashTable<u32>>,
+    frozen_str_map: Option<Arc<HashTable<u32>>>,
+    zygote_lean_hashes: Arc<LeanHashPages>,
+}
+
+impl ProofNamesBase {
+    pub(crate) fn install(&self) -> Names {
+        Names {
+            base: self.base,
+            nodes: SplitMapVec::Split { prefix: self.nodes.clone(), suffix: MapVec::default() },
+            depth: SplitMapVec::Split { prefix: self.depth.clone(), suffix: MapVec::default() },
+            map: std::cell::RefCell::new(HashTable::new()),
+            zygote_map: self.zygote_map.clone(),
+            frozen_map: self.frozen_map.clone(),
+            syms: SplitStrTable::Split { prefix: self.syms.clone(), prefix_len: self.syms_len, suffix: StrTable::default() },
+            str_map: std::cell::RefCell::new(HashTable::new()),
+            zygote_str_map: self.zygote_str_map.clone(),
+            frozen_str_map: self.frozen_str_map.clone(),
+            of_map: Default::default(),
+            zygote_lean_hashes: self.zygote_lean_hashes.clone(),
+            lean_hashes: std::cell::RefCell::new(LeanHashPages::default()),
+        }
+    }
 }

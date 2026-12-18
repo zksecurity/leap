@@ -173,6 +173,7 @@ impl<C: Core> Elab<C> {
     /// branch.
     pub(super) fn with_example_env(&mut self, f: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
         // The example's separate kernel queue can refer to declarations the enclosing command has published.
+        self.compile_pending_proofs()?;
         self.m.submit_pending_kernel_declarations()?;
         self.set_exporting(false);
         self.with_discarded_environment(|me| {
@@ -202,6 +203,7 @@ impl<C: Core> Elab<C> {
         let branch_realized = self.branch_realized.clone();
         let simp_const_thms = self.simp_const_thms.clone();
         let rec_eqn_infos = self.rec_eqn_infos.clone();
+        let equation_views = self.equation_views.mark();
         let realized_undo = self.realized_undo.len();
         let lean_environment = super::lean_meta::environment_checkpoint::<C>();
         let branch = self.enter_discarded_branch();
@@ -247,6 +249,7 @@ impl<C: Core> Elab<C> {
         self.branch_realized = branch_realized;
         self.simp_const_thms = simp_const_thms;
         self.rec_eqn_infos = rec_eqn_infos;
+        self.equation_views.restore(equation_views);
         self.realized_undo.truncate(realized_undo);
         self.module_matchers.truncate(matchers);
         self.module_aux_lemmas.truncate(aux_lemmas);
@@ -273,11 +276,16 @@ mod tests {
     #[test]
     fn discarded_environment_returns_an_owned_result_and_restores_constants() {
         let mut e = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+        e.equation_views.new_file(&e.m.info.red);
+        let before = e.equation_views.mark();
         let result = e.with_discarded_environment(|e| {
             let name = e.m.st.names.of("Proof.temporary");
             let ty = e.m.st.prop();
             e.m.add_const(Const { name, lparams: Vec::new(), ty, kind: Kind::Axiom, unsafe_: false }, Exported::AsIs);
             assert!(e.m.find(name).is_some());
+            e.m.info.red.insert(name, crate::info::Red::Reducible);
+            e.equation_views.enable(name, &e.m.info.red);
+            assert_ne!(e.equation_views.mark(), before);
             e.effects.consts.push(e.m.find(name).unwrap().clone());
             Ok(BranchTerms::capture(&e.m.st, &TermRoots { names: vec![name], levels: Vec::new(), exprs: vec![ty] }))
         }).unwrap();
@@ -285,5 +293,8 @@ mod tests {
         assert_eq!(e.m.st.names.display(roots.names[0]), "Proof.temporary");
         assert!(e.m.find(roots.names[0]).is_none());
         assert!(e.effects.consts.is_empty());
+        assert_eq!(e.equation_views.mark(), before);
+        e.equation_views.enable(roots.names[0], &e.m.info.red);
+        assert_eq!(e.equation_views.mark(), (1, 1));
     }
 }

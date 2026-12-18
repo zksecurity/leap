@@ -256,6 +256,10 @@ impl<'a, 'b> Reader<'a, 'b> {
 }
 
 impl Record {
+    pub(crate) fn is_simp_entry(&self) -> bool {
+        matches!(self, Self::SimpThm { .. } | Self::SimpUnfold { .. } | Self::SimpUnfoldThms { .. })
+    }
+
     /// The record whose JSON form is the `serde_json` value `v`.
     pub fn from_value(names: &mut Names, v: &Value) -> R<Record> {
         Record::from_json(names, &J::parse(&v.to_string()))

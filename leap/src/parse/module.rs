@@ -9,10 +9,11 @@ use super::stx::{Info, Stx};
 use crate::name::{Name, Names};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A file being parsed, and where its next command starts (`ModuleParserState`).
 pub struct File {
-    pub src: Rc<str>,
+    pub src: Arc<str>,
     pub(crate) lines: Vec<u32>,
     pub pos: u32,
     pub recovering: bool,

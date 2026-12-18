@@ -901,6 +901,23 @@ mod tests {
     }
 
     #[test]
+    fn proof_worker_axiom_views_use_their_own_decoded_types() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let c = Const { name: st.names.of("foo"), lparams: vec![], ty: prop,
+            kind: Kind::Thm { value: prop.into(), all: crate::env::Block::Alone }, unsafe_: false };
+        let mut modules = Modules::empty();
+        modules.axioms = Axioms::from_indices([0]);
+        let checkpoint = modules.clone();
+        let worker = modules.snapshot_for_proof_worker().install();
+
+        // A restored command checkpoint can decode the same import after the fork.
+        let local = Const { ty: crate::expr::Expr(99), ..c.clone() };
+        assert_eq!(checkpoint.axiom_form(0, &c).unwrap().ty, prop);
+        assert_eq!(worker.axiom_form(0, &local).unwrap().ty, local.ty);
+    }
+
+    #[test]
     fn lazy_axiom_cache_handles_sibling_reuse_and_lane_isolation() {
         let mut st = Store::empty();
         let a_mod = st.names.of("ModA");
@@ -1119,7 +1136,7 @@ struct Axioms {
 #[derive(Default)]
 struct AxiomViews {
     positions: Box<[u32]>,
-    values: Box<[std::cell::OnceCell<Box<Const>>]>,
+    values: Box<[std::sync::OnceLock<Box<Const>>]>,
 }
 
 impl AxiomViews {
@@ -1131,12 +1148,12 @@ impl AxiomViews {
         for i in indices {
             if positions[i as usize] != u32::MAX { continue; }
             positions[i as usize] = values.len() as u32;
-            values.push(std::cell::OnceCell::new());
+            values.push(std::sync::OnceLock::new());
         }
         Self { positions: positions.into_boxed_slice(), values: values.into_boxed_slice() }
     }
     #[inline]
-    fn get(&self, i: &u32) -> Option<&std::cell::OnceCell<Box<Const>>> {
+    fn get(&self, i: &u32) -> Option<&std::sync::OnceLock<Box<Const>>> {
         let &position = self.positions.get(*i as usize)?;
         (position != u32::MAX).then(|| &self.values[position as usize])
     }
@@ -1178,7 +1195,7 @@ impl Axioms {
     }
     #[cold]
     #[inline(never)]
-    fn materialize_cell<'a>(&'a self, i: u32, cell: &'a std::cell::OnceCell<Box<Const>>, c: &Const) -> &'a Const {
+    fn materialize_cell<'a>(&'a self, i: u32, cell: &'a std::sync::OnceLock<Box<Const>>, c: &Const) -> &'a Const {
         if self.lane.is_some() {
             return self.materialize_cached(i, c);
         }
@@ -1683,6 +1700,25 @@ impl Modules {
     pub fn name(&self, m: u32) -> Name {
         self.names[m as usize]
     }
+    pub(crate) fn adoption_version(&self) -> AdoptionVersion {
+        AdoptionVersion(crate::shared::Shared::identity(&self.adopted))
+    }
+
+    /// The discarded proof branch already shares its adoption table with
+    /// the parent. Keep that baseline and only scan if the branch writes it.
+    pub(crate) fn proof_adoptions(&self) -> ProofAdoptions {
+        ProofAdoptions(self.adopted.clone())
+    }
+
+    /// Imported constants taken up by this module, in environment order.
+    pub(crate) fn adopted_by(&self, m: u32) -> Vec<(usize, Exported)> {
+        let mut out: Vec<(usize, Exported)> = self.adopted.iter()
+            .filter_map(|(&i, owners)| owners.iter().find(|(owner, _)| *owner == m).map(|&(_, form)| (i as usize, form)))
+            .collect();
+        out.sort_unstable_by_key(|&(i, _)| i);
+        out
+    }
+
     /// Set module `m`'s export view of the environment's `i`-th constant, `c`. Realization replay updates that
     /// owner's view; independently realizing modules retain their own views, which import merges.
     pub fn adopt(&mut self, m: u32, i: usize, _c: &Const, export: Exported) {
@@ -2348,5 +2384,93 @@ impl Modules {
                 })
                 .collect()
         }
+    }
+}
+
+/// Thread-shareable module-entry snapshot of [`Modules`].
+#[derive(Clone)]
+pub(crate) struct ProofModulesBase {
+    current: Option<u32>,
+    server: crate::shared::Shared<rustc_hash::FxHashSet<u32>>,
+    names: crate::shared::Shared<Vec<Name>>,
+    by_name: crate::shared::Shared<FxHashMap<Name, u32>>,
+    imports: crate::shared::Shared<Vec<crate::shared::Shared<Vec<Import>>>>,
+    is_module: crate::shared::Shared<Vec<bool>>,
+    of_const: crate::shared::AppendVec<u32>,
+    by_module: ModuleConstIndex,
+    form: crate::shared::AppendVec<Exported>,
+    axioms_base: crate::shared::Shared<FxHashMap<u32, Const>>,
+    adopted: crate::shared::Shared<FxHashMap<u32, Vec<(u32, Exported)>>>,
+    adopted_bits: crate::shared::Shared<Vec<u64>>,
+    state_gen: u64,
+}
+
+impl Modules {
+    pub(crate) fn snapshot_for_proof_worker(&self) -> ProofModulesBase {
+        ProofModulesBase {
+            current: self.current,
+            server: self.server.clone(),
+            names: self.names.clone(),
+            by_name: self.by_name.clone(),
+            imports: self.imports.clone(),
+            is_module: self.is_module.clone(),
+            of_const: self.of_const.clone(),
+            by_module: self.by_module.clone(),
+            form: self.form.clone(),
+            axioms_base: self.axioms.base.clone(),
+            adopted: self.adopted.clone(),
+            adopted_bits: self.adopted_bits.clone(),
+            state_gen: self.state_gen,
+        }
+    }
+}
+
+impl ProofModulesBase {
+    pub(crate) fn install(&self) -> Modules {
+        Modules {
+            current: self.current,
+            closures: std::rc::Rc::new(std::cell::RefCell::new(im::HashMap::default())),
+            headers: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            server: self.server.clone(),
+            names: self.names.clone(),
+            by_name: self.by_name.clone(),
+            imports: self.imports.clone(),
+            is_module: self.is_module.clone(),
+            of_const: self.of_const.clone(),
+            by_module: self.by_module.clone(),
+            form: self.form.clone(),
+            axioms: Axioms {
+                base: self.axioms_base.clone(),
+                // Lazy axiom views contain expression IDs from the store that
+                // decoded the constant. Only eager views predate the fork.
+                ..Default::default()
+            },
+            adopted: self.adopted.clone(),
+            adopted_bits: self.adopted_bits.clone(),
+            state_gen: self.state_gen,
+        }
+    }
+}
+
+/// A weak identity lets proof capture skip the adoption map while it is unchanged.
+pub(crate) struct AdoptionVersion(crate::shared::Identity<FxHashMap<u32, Vec<(u32, Exported)>>>);
+
+impl AdoptionVersion {
+    pub(crate) fn matches(&self, modules: &Modules) -> bool {
+        self.0.is(&modules.adopted)
+    }
+}
+
+pub(crate) struct ProofAdoptions(crate::shared::Shared<FxHashMap<u32, Vec<(u32, Exported)>>>);
+
+impl ProofAdoptions {
+    pub(crate) fn additions(&self, modules: &Modules, owner: u32) -> Vec<(usize, Exported)> {
+        if crate::shared::Shared::ptr_eq(&self.0, &modules.adopted) {
+            return Vec::new();
+        }
+        let mut adopted = modules.adopted_by(owner);
+        adopted.retain(|&(i, _)| !self.0.get(&(i as u32))
+            .is_some_and(|owners| owners.iter().any(|&(m, _)| m == owner)));
+        adopted
     }
 }

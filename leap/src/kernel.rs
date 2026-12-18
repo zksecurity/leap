@@ -1772,6 +1772,7 @@ impl crate::meta::Meta {
     fn kernel_query_with_aux(&mut self, terms: &[Expr], op: Op) -> crate::meta::R<(Answer, Vec<Const>)> {
         use crate::meta::{Ex, err};
         let terms: Vec<Expr> = terms.iter().map(|&t| self.instantiate_mvars(t)).collect();
+        self.prepare_proof_query()?;
         let (xs, params, aux) = self.kernel_inputs(&terms)?;
         let mut closed = Vec::with_capacity(terms.len());
         for &t in &terms {

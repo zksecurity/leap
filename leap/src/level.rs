@@ -1045,3 +1045,106 @@ mod publication_tests {
         assert_eq!(name_cmp_root(&names, a_b_val, a_b_val), Ordering::Equal);
     }
 }
+
+/// Thread-shareable module-entry snapshot of [`LevelStore`].
+#[derive(Clone)]
+pub(crate) struct ProofLevelsBase {
+    nodes: MapPrefix<LNode>,
+    flags: MapPrefix<u8>,
+    lists: MapPrefix<(u32, u32)>,
+    list_data: MapPrefix<Level>,
+    list_flags: MapPrefix<u8>,
+    base: (usize, usize, usize),
+    pnodes: MapPrefix<LNode>,
+    pflags: MapPrefix<u8>,
+    plists: MapPrefix<(u32, u32)>,
+    plist_data: MapPrefix<Level>,
+    plist_flags: MapPrefix<u8>,
+    closed_persisted: bool,
+}
+
+impl LevelStore {
+    pub(crate) fn snapshot_for_proof_worker(&self) -> ProofLevelsBase {
+        ProofLevelsBase {
+            nodes: self.nodes.publish_prefix(self.nodes.len()),
+            flags: self.flags.publish_prefix(self.flags.len()),
+            lists: self.lists.publish_prefix(self.lists.len()),
+            list_data: self.list_data.publish_prefix(self.list_data.len()),
+            list_flags: self.list_flags.publish_prefix(self.list_flags.len()),
+            base: self.base,
+            pnodes: self.pnodes.publish_prefix(self.pnodes.len()),
+            pflags: self.pflags.publish_prefix(self.pflags.len()),
+            plists: self.plists.publish_prefix(self.plists.len()),
+            plist_data: self.plist_data.publish_prefix(self.plist_data.len()),
+            plist_flags: self.plist_flags.publish_prefix(self.plist_flags.len()),
+            closed_persisted: self.closed_persisted,
+        }
+    }
+}
+
+impl ProofLevelsBase {
+    pub(crate) fn install(&self) -> LevelStore {
+        let mut nodes = LevelVec::default();
+        nodes.extend_from_slice(self.nodes.as_slice());
+        let mut flags = LevelVec::default();
+        flags.extend_from_slice(self.flags.as_slice());
+        let mut lists = LevelVec::default();
+        lists.extend_from_slice(self.lists.as_slice());
+        let mut list_data = LevelVec::default();
+        list_data.extend_from_slice(self.list_data.as_slice());
+        let mut list_flags = LevelVec::default();
+        list_flags.extend_from_slice(self.list_flags.as_slice());
+        let mut pnodes = LevelVec::default();
+        pnodes.extend_from_slice(self.pnodes.as_slice());
+        let mut pflags = LevelVec::default();
+        pflags.extend_from_slice(self.pflags.as_slice());
+        let mut plists = LevelVec::default();
+        plists.extend_from_slice(self.plists.as_slice());
+        let mut plist_data = LevelVec::default();
+        plist_data.extend_from_slice(self.plist_data.as_slice());
+        let mut plist_flags = LevelVec::default();
+        plist_flags.extend_from_slice(self.plist_flags.as_slice());
+
+        let mut map = hashbrown::HashTable::with_capacity(nodes.len() + pnodes.len());
+        for (i, &n) in nodes.as_slice().iter().enumerate() {
+            let l = Level(i as u32);
+            let h = LevelStore::hash_lnode(n);
+            map.insert_unique(h, l, |&k| LevelStore::hash_lnode(if k.0 < PERSIST_BASE { nodes[k.0 as usize] } else { pnodes[(k.0 - PERSIST_BASE) as usize] }));
+        }
+        for (i, &n) in pnodes.as_slice().iter().enumerate() {
+            let l = Level(PERSIST_BASE + i as u32);
+            let h = LevelStore::hash_lnode(n);
+            map.insert_unique(h, l, |&k| LevelStore::hash_lnode(if k.0 < PERSIST_BASE { nodes[k.0 as usize] } else { pnodes[(k.0 - PERSIST_BASE) as usize] }));
+        }
+        let mut list_map = hashbrown::HashTable::with_capacity(lists.len() + plists.len());
+        let get_list = |k: Levels| -> &[Level] {
+            if k.0 < PERSIST_BASE {
+                let (s, l) = lists[k.0 as usize];
+                &list_data.as_slice()[s as usize..(s + l) as usize]
+            } else {
+                let (s, l) = plists[(k.0 - PERSIST_BASE) as usize];
+                &plist_data.as_slice()[s as usize..(s + l) as usize]
+            }
+        };
+        for (i, &(st, ln)) in lists.as_slice().iter().enumerate() {
+            let ls = Levels(i as u32);
+            let h = LevelStore::hash_levels(&list_data.as_slice()[st as usize..(st + ln) as usize]);
+            list_map.insert_unique(h, ls, |&k| LevelStore::hash_levels(get_list(k)));
+        }
+        for (i, &(st, ln)) in plists.as_slice().iter().enumerate() {
+            let ls = Levels(PERSIST_BASE + i as u32);
+            let h = LevelStore::hash_levels(&plist_data.as_slice()[st as usize..(st + ln) as usize]);
+            list_map.insert_unique(h, ls, |&k| LevelStore::hash_levels(get_list(k)));
+        }
+        LevelStore {
+            nodes, flags, map: std::cell::RefCell::new(map),
+            front: vec![LevelFront::default(); 1 << LEVEL_FRONT_BITS].into_boxed_slice(),
+            front_epoch: std::cell::Cell::new(1),
+            lists, list_data, list_flags, list_map: std::cell::RefCell::new(list_map),
+            list_front: vec![LevelListFront::default(); 1 << LEVEL_LIST_FRONT_BITS].into_boxed_slice(),
+            list_front_epoch: std::cell::Cell::new(1),
+            base: self.base, pnodes, pflags, plists, plist_data, plist_flags,
+            closed_persisted: self.closed_persisted,
+        }
+    }
+}

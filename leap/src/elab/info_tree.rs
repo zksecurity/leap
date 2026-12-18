@@ -142,6 +142,8 @@ pub type InfoAssignment = im::HashMap<u32, std::rc::Rc<Tree>, rustc_hash::FxBuil
 pub struct State {
     pub enabled: bool,
     pub assignment: InfoAssignment,
+    /// Reserved identity for the header binders shared with an async proof.
+    pub header_epoch: Option<(u32, u64)>,
     pub trees: Vec<Tree>,
     /// The trees of the enclosing nodes being recorded, set aside for their children's.
     pub frames: Vec<Vec<Tree>>,
@@ -152,7 +154,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { enabled: true, assignment: Default::default(), trees: Vec::new(), frames: Vec::new(), tactic_elaborator: None }
+        State { enabled: true, header_epoch: None, assignment: Default::default(), trees: Vec::new(), frames: Vec::new(), tactic_elaborator: None }
     }
 }
 

@@ -72,7 +72,7 @@ pub(crate) struct CommandElabSnapshot {
     marked_meta: super::MarkedMeta,
     module_macros: super::local_entries::LocalEntries<(u64, Option<Name>, std::rc::Rc<super::syntax_cmds::native_macro::NativeMacro>)>,
     macro_seq: u64,
-    rec_eqn_infos: rustc_hash::FxHashMap<Name, std::rc::Rc<super::predef::fun_ind::RecEqnInfo>>,
+    rec_eqn_infos: rustc_hash::FxHashMap<Name, std::sync::Arc<super::predef::fun_ind::RecEqnInfo>>,
     pf_eqn_infos: rustc_hash::FxHashMap<Name, std::rc::Rc<super::predef::partial_fixpoint::EqnInfo>>,
     fun_ind_infos: rustc_hash::FxHashMap<Name, super::predef::fun_ind::FunIndInfo>,
     height_overrides: rustc_hash::FxHashMap<Name, u32>,
@@ -531,6 +531,9 @@ impl<C: Core> Elab<C> {
     }
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
+        if !self.pending_proof_names.is_empty() {
+            let _ = self.drain_pending_proofs_barrier();
+        }
         self.scope = s.scope.clone();
         self.scopes = s.scopes.clone();
         self.scope_generation = s.scope_generation.max(self.scope_generation + 1);
@@ -2554,7 +2557,7 @@ mod replay_tests {
                 check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone,
             }, None, None);
             el.compile_queue.push(super::super::CompileGroup {
-                names: vec![name], errors: super::super::CompileErrors::Ignore, reference: Syntax::missing(), realized_for: None,
+                names: vec![name], errors: super::super::CompileErrors::Ignore, reference: Syntax::missing(), realized_for: None, compiler_options: None,
             });
             el.inline_marks.push((name, 1, false));
         };
