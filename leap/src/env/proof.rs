@@ -156,12 +156,20 @@ struct Slot {
     rendezvous: AtomicBool,
 }
 
+/// The Markdown values Lean actually inserted on an asynchronous branch,
+/// after validation and indentation handling. Names cross store boundaries.
+#[derive(Debug)]
+pub(crate) struct Documentation {
+    pub(crate) owner: crate::expr::syntax_value::SyntaxName,
+    pub(crate) entries: Vec<(crate::expr::syntax_value::SyntaxName, Box<str>)>,
+}
+
 /// A dropped Lean promise has fallback information for elaboration, but
 /// no declaration in the checked environment. An infrastructure failure
 /// instead resolves the slot to an error, never a Lean fallback.
 #[derive(Debug)]
 enum Publication {
-    Committed { body: Range, children: Option<Children> },
+    Committed { body: Range, children: Option<Children>, docs: Option<Arc<Documentation>> },
     Abandoned { fallback: Range },
 }
 
@@ -235,11 +243,13 @@ pub(crate) struct ProofPublisher(Arc<Slot>);
 
 impl ProofPublisher {
     pub(crate) fn publish(self, st: &Store, env: &Env, c: &Const) -> Result<(), String> {
-        self.publish_branch(st, env, c, &[], 0, &[])
+        self.publish_branch(st, env, c, &[], 0, &[], None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish_branch(
         self, st: &Store, env: &Env, c: &Const, children: &[Child<'_>], before: usize, records: &[u8],
+        docs: Option<Arc<Documentation>>,
     ) -> Result<(), String> {
         let publication = (|| {
             let children = if children.is_empty() {
@@ -261,7 +271,7 @@ impl ProofPublisher {
                 Some(Children { range, before, entries, records })
             };
             let body = self.0.storage.write(&const_section::write(st, &[c], env), 1)?;
-            Ok(Publication::Committed { body, children })
+            Ok(Publication::Committed { body, children, docs })
         })();
         self.complete(publication)
     }
@@ -321,6 +331,13 @@ impl ProofValue {
         let slot = Arc::clone(&self.0);
         move || slot.result.get().map(|r| {
             r.as_ref().map(|p| matches!(p, Publication::Committed { .. })).map_err(Clone::clone)
+        })
+    }
+
+    pub(crate) fn documentation(&self) -> Result<Option<&Arc<Documentation>>, String> {
+        Ok(match self.publication()? {
+            Publication::Committed { docs, .. } => docs.as_ref(),
+            Publication::Abandoned { .. } => None,
         })
     }
 

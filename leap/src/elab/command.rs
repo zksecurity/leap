@@ -369,7 +369,7 @@ impl<C: Core> Elab<C> {
         visit(self, stx, builtin, &mut Default::default(), &mut kinds);
         if kinds.is_empty() { return Ok(()); }
         let input = Syntax::node(self.k.null, kinds).to_stx();
-        self.with_exporting(false, |me| me.lean_builtin_command("Leap.recordUsedSyntaxKinds", "parser dependencies", false, &input))
+        self.with_exporting(false, |me| me.lean_extension_command("Leap.recordUsedSyntaxKinds", "parser dependencies", &input))
     }
 
     /// Lean's `elabCommand`: one command, its effects added to those `take_effects` returns. A command a syntax
@@ -885,6 +885,7 @@ impl<C: Core> Elab<C> {
     pub fn new_file(&mut self, module: Name, module_file: bool) {
         self.in_file = true;
         self.declaration_options.clear();
+        self.proof_docs.clear();
         self.module = module;
         self.module_file = module_file;
         self.scope = Scope::default();
@@ -1423,7 +1424,7 @@ impl<C: Core> Elab<C> {
             return Ok(());
         }
         let args = Syntax::node(self.k.null, vec![Syntax::ident(name), doc]);
-        self.lean_builtin_command("Leap.markdownDocCommand", "addMarkdownDocString", false, &Stx::of_syntax(&args))
+        self.lean_extension_command("Leap.markdownDocCommand", "addMarkdownDocString", &Stx::of_syntax(&args))
     }
 
     /// The parameter binders of the declaration command `cmd` (`header.binders`), for its Verso comment.
@@ -2002,7 +2003,7 @@ impl<C: Core> Elab<C> {
             });
         }
         if super::lean_meta::in_file_build() {
-            self.lean_builtin_command("Leap.finishPreDefRealizations", "predefinition realizations", false, &Syntax::node(self.k.null, args).to_stx())?;
+            self.lean_extension_command("Leap.finishPreDefRealizations", "predefinition realizations", &Syntax::node(self.k.null, args).to_stx())?;
         }
         Ok(())
     }

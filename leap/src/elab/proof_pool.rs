@@ -853,6 +853,7 @@ fn run_pool_job(
         // Transient header records belong to the command. Only the body's
         // additions travel back to the command thread for publication.
         let body_records_start = e.module_records.len();
+        let docs_before = e.proof_docs.len();
         e.m.clear_proof_caches();
         let val_stx = body.val.clone();
         e.info.enabled = info_enabled;
@@ -1052,7 +1053,7 @@ fn run_pool_job(
         let publish = match aux_before {
             Ok(before) => publish_checked_branch(writer, &mut e.m.st, &e.m.env, &proof, check_limit,
                 &realized, &realized_exports, &e.aux_decls[header_len..], &aux_decls, exported, before,
-                realization_effects.as_ref().map_or(&[], |fx| fx.records_bytes.as_slice())),
+                realization_effects.as_ref().map_or(&[], |fx| fx.records_bytes.as_slice()), e.proof_docs.get(docs_before).cloned()),
             Err(_) => writer.abandon(&e.m.st, &e.m.env, &proof),
         };
         if let Err(error) = publish {
@@ -1450,6 +1451,7 @@ fn commit_one_proof(
             // Keep the file-backed body through kernel submission and
             // artifact construction.
             let updated_thm = header.clone();
+            if let Some(docs) = pending.body.documentation()? { e.proof_docs.push(Arc::clone(docs)); }
             let default_limit = pending.check_limit;
             let records_before = e.module_records.len();
 
@@ -1735,10 +1737,11 @@ fn publish_checked_branch(
     writer: crate::env::proof::ProofPublisher, st: &mut Store, env: &crate::env::Env, proof: &Const,
     limit: CheckLimit, realized: &[Const], exports: &FxHashMap<Name, Exported>,
     aux: &[super::decl::AuxDecl], flags: &[BranchAuxDecl], exported: Exported, before: usize, records: &[u8],
+    docs: Option<Arc<crate::env::proof::Documentation>>,
 ) -> Result<(), String> {
     use crate::env::proof::Child;
     if realized.is_empty() && aux.is_empty() {
-        return writer.publish(st, env, proof);
+        return writer.publish_branch(st, env, proof, &[], 0, records, docs);
     }
     let helpers: Vec<_> = aux.iter().map(|d| {
         let ty = crate::env::strip_unexported_mdata(st, d.ty);
@@ -1770,7 +1773,7 @@ fn publish_checked_branch(
     let mut children: Vec<_> = names.into_iter().map(|n| by_name[&n]).collect();
     let boundary = children.len();
     children.extend((before..aux.len()).map(helper));
-    writer.publish_branch(st, env, proof, &children, boundary, records)
+    writer.publish_branch(st, env, proof, &children, boundary, records, docs)
 }
 
 /// Realized lemmas and auxiliaries are collected separately. Traverse

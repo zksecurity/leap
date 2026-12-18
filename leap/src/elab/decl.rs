@@ -321,6 +321,8 @@ pub struct PreDefGroup {
     pub members: Vec<(Name, Vec<Syntax>)>,
     /// The members' doc comments with their parameter binders, which `addPreDefDocs` adds after the clique compiles.
     pub docs: Vec<(Name, Syntax, Syntax)>,
+    /// Written on the proof branch and visible to other branches only on commit.
+    pub(super) proof_docs: Option<std::sync::Arc<crate::env::proof::Documentation>>,
     pub realizations: Vec<PreDefRealization>,
     /// Structural and fixed-point translations mark their source definitions as recursive.
     pub recursive: bool,
@@ -2229,6 +2231,9 @@ impl<C: Core> Elab<C> {
                 let term = self.m.st().fvar(local);
                 self.add_term_info(&decl_id, term, None, Some(fun_lctx), Elaborator::Anonymous, true);
             }
+        }
+        if let Some(docs) = proof.groups.first_mut().and_then(|g| g.proof_docs.take()) {
+            self.proof_docs.push(docs);
         }
         Ok(proof)
     }

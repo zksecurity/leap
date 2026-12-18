@@ -1158,6 +1158,7 @@ pub struct Exts {
     /// Persistent checked-kernel extension states retained across incremental worker step advances.
     worker_checked_exts: Option<WorkerCheckedExts>,
     /// A module's joined proof dependencies, absent from its local branch.
+    doc_string_ext: Option<usize>,
     proof_uses: Option<ProofUses>,
     /// The epoch at which Lean code, or a command it elaborated natively, added each constant.
     added_at: BoundConstants,
@@ -7691,6 +7692,37 @@ impl<C: Core> crate::elab::Elab<C> {
         let index = aux_lemmas_ext_index(rt).unwrap_or_else(|e| panic!("meta layer: auxLemmasExt: {e:?}"));
         Some(ProofExtensionMark { index, state: rt.host.exts.base.get(&index).cloned() })
     }
+    pub(in crate::elab) fn proof_documents_mark(&mut self) -> Option<ProofExtensionMark> {
+        if !super::file_build() { return None; }
+        let mut meta = super::Meta::enter(self)?;
+        let rt = &mut meta.rt;
+        let index = doc_string_ext(rt).expect("docStringExt");
+        Some(ProofExtensionMark { index, state: rt.host.exts.base.get(&index).cloned() })
+    }
+
+    /// Take the values inserted by Lean's Markdown command. Keep all
+    /// validation, diagnostics and text processing on the producing branch.
+    pub(in crate::elab) fn proof_documents(
+        &mut self, mark: &ProofExtensionMark, names: &[Name],
+    ) -> crate::meta::R<Option<std::sync::Arc<crate::env::proof::Documentation>>> {
+        use crate::expr::syntax_value::SyntaxName;
+        let Some(mut meta) = super::Meta::enter(self) else { return Ok(None) };
+        let rt = &mut meta.rt;
+        let Some(state) = rt.host.exts.base.get(&mark.index).cloned() else { return Ok(None) };
+        let mut entries = Vec::new();
+        for &name in names {
+            let key = super::syntax::lean_name_owned(&mut rt.host, name);
+            if let Some(value) = name_tree_find(state.ref_handle().field(1), key.borrow().erase()) {
+                let text = value.downcast::<lean_rt::view::Str>().map_err(crate::meta::Ex::error)?;
+                entries.push((SyntaxName::capture(&rt.host.elab_ref().m.st_ref().names, name), text.as_str().into()));
+            }
+        }
+        if entries.is_empty() { return Ok(None); }
+        let e = rt.host.elab_ref();
+        let owner = SyntaxName::capture(&e.m.st_ref().names, e.decl_name);
+        Ok(Some(std::sync::Arc::new(crate::env::proof::Documentation { owner, entries })))
+    }
+
     /// The equation options of the command branch before a proof
     /// gives its lifted declarations their own options.
     pub(in crate::elab) fn proof_equation_options_mark(&mut self) -> Option<ProofExtensionMark> {
@@ -9729,6 +9761,7 @@ pub fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts: &[Name
             [out.field(0).to_owned(), out.field(1).to_owned(), out.field(2).to_owned()]
         } else {
             let unmodified = !carried
+                && !(name_str == DOC_STRINGS && !rt.host.elab_ref().proof_docs.is_empty())
                 && !rt.host.exts.proof_uses.as_ref().is_some_and(|uses| uses.index == i)
                 && !by_extension.contains_key(name_str)
                 && exts_ver.is_some_and(|v| !may_have_modified_ext_state(rt, ext, v).unwrap_or(true));
@@ -11585,6 +11618,78 @@ fn env_ext_unrecorded_disallowed(env_ext: Ref<'_>, gen_recorded: bool) -> bool {
     if !env_ext.field(5).is_scalar() { !gen_recorded } else { env_ext.scalar_field::<u8>(6, 0) == 0 }
 }
 
+const DOC_STRINGS: &str = "Lean.docStringExt";
+
+fn doc_string_ext<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
+    if let Some(index) = rt.host.exts.doc_string_ext { return Ok(index); }
+    let index = pext_idx_by_name(rt, DOC_STRINGS)?.ok_or_else(|| Trap("missing docStringExt".into()))?;
+    rt.host.exts.doc_string_ext = Some(index);
+    Ok(index)
+}
+
+/// docStringExt uses .async .asyncEnv. A local read sees no writes
+/// from sibling branches. A named read selects its producer, whereas
+/// the checked map (including export) joins every visible producer.
+fn proof_doc_state<C: Core>(
+    rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, mode: Ref<'_>, decl: Ref<'_>,
+) -> R<Option<State>> {
+    if !rt.host.has_elab() || !env.engine() || mode.is_scalar() && mode.unbox() != 0 { return Ok(None); }
+    let e = rt.host.elab_ref();
+    if e.proof_docs.is_empty() && e.m.env().proof_branches.is_empty() { return Ok(None); }
+    let index = ext_idx(ext);
+    if index != doc_string_ext(rt)? { return Ok(None); }
+    let selected = if mode.is_scalar() { None } else {
+        let n = super::syntax::native_name_ref(&mut rt.host, decl);
+        if n.is_anon() { return Err(Trap("called on async extension without asyncDecl".into())); }
+        Some((n, mode.scalar_field::<u8>(0, 0) != 0))
+    };
+    let entries = realize::with_environment(rt, env, |rt| {
+        let e = rt.host.elab_ref();
+        let m = &e.m;
+        let pending = &m.env().proof_branches;
+        let mut docs = Vec::new();
+        for owner in pending.names() {
+            if let Some((n, async_env)) = selected {
+                if n == owner {
+                    if !async_env { continue; }
+                } else if pending.owner_name(m.env(), m.st_ref(), n) != Some(owner) { continue; }
+            }
+            if hidden_binding(rt, env, owner) { continue; }
+            if let Some(proof) = m.env().index_of(owner).and_then(|i| m.env().proof_at(i))
+                && let Some(d) = proof.documentation().map_err(Trap)?
+            {
+                docs.push(d.clone());
+            }
+        }
+        for i in 0..e.proof_docs.len() {
+            let doc = rt.host.elab_ref().proof_docs[i].clone();
+            let owner = doc.owner.intern(&mut rt.elab().m.st().names);
+            if hidden_binding(rt, env, owner) || rt.host.elab_ref().m.env().index_of(owner).is_none() { continue; }
+            if let Some((n, async_env)) = selected {
+                if n == owner {
+                    if !async_env { continue; }
+                } else if !doc.entries.iter().any(|(key, _)| key.intern(&mut rt.elab().m.st().names) == n) { continue; }
+            }
+            docs.push(doc);
+        }
+        Ok(docs)
+    })?;
+    if entries.is_empty() { return Ok(None); }
+    let descriptor = persistent_ext(rt, index)?.ok_or_else(|| Trap("missing docStringExt descriptor".into()))?;
+    let v = if mode.is_scalar() { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
+    let initial = env_state(rt, ext, v, env)?;
+    let mut payload = initial.ref_handle().field(1).to_owned();
+    for doc in entries {
+        for (key, text) in &doc.entries {
+            let n = key.intern(&mut rt.elab().m.st().names);
+            let name = super::syntax::lean_name_owned(&mut rt.host, n).erase();
+            let pair = Obj::ctor(0, [name, Obj::string(text)], 0);
+            payload = rt.apply_obj(descriptor.ref_handle().field(3).to_owned(), [payload, pair])?;
+        }
+    }
+    Ok(Some(State::from(replace_field(initial.ref_handle(), 1, payload))))
+}
+
 fn get_state_unsafe_in<C: Core>(
     rt: &mut Rt<H<C>>, has_sigma: bool, inst: Ref, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj, gen_recorded: u8,
 ) -> R<Obj> {
@@ -11602,6 +11707,9 @@ fn get_state_unsafe_in<C: Core>(
         } else {
             rt.fallback_fn((inst, ext, env, async_mode, async_decl, gen_recorded))
         };
+    }
+    if let Some(state) = proof_doc_state(rt, ext, checked_env_, async_mode, async_decl.borrow())? {
+        return Ok(state.into_obj());
     }
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
     let v = if checked { checked_exts_version(rt, env.borrow())? } else { exts_version(checked_env_.exts())? };
@@ -11913,6 +12021,9 @@ lean_rt::prim! {
         let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), gen_recorded != 0);
         if reported || unrecorded || lean_states(checked_env.exts()) {
             return rt.fallback_fn((inst, ext, env, async_mode, async_decl, gen_recorded));
+        }
+        if let Some(state) = proof_doc_state(rt, ext.field(0), checked_env, async_mode, async_decl.borrow())? {
+            return Ok(state.ref_handle().field(1).to_owned());
         }
         persistent_state_in(rt, ext, checked_env, async_mode)
     }
@@ -12280,6 +12391,12 @@ fn local_find<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<
     if env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false) {
         return Ok(None);
     }
+    if async_mode.is_scalar() && async_mode.unbox() == 0
+        && let Some(state) = proof_doc_state(rt, ext.field(0), env, async_mode, name)?
+    {
+        return Ok(Some(name_tree_find(map(state.ref_handle().field(1)), name)
+            .map_or_else(|| Obj::scalar(0), |value| some_obj(value.to_owned()))));
+    }
     if local_decl_state_empty(rt, ext, env, async_mode)? {
         return Ok(Some(Obj::scalar(0)));
     }
@@ -12294,6 +12411,11 @@ fn local_find<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<
 fn local_contains<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<'_>, async_mode: Ref<'_>, set: impl for<'s> FnOnce(Ref<'s>) -> Ref<'s>) -> R<Option<u64>> {
     if env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false) {
         return Ok(None);
+    }
+    if async_mode.is_scalar() && async_mode.unbox() == 0
+        && let Some(state) = proof_doc_state(rt, ext.field(0), env, async_mode, name)?
+    {
+        return Ok(Some(name_tree_find(set(state.ref_handle().field(1)), name).is_some() as u64));
     }
     if local_decl_state_empty(rt, ext, env, async_mode)? {
         return Ok(Some(0));

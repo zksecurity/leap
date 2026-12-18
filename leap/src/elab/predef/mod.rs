@@ -200,7 +200,23 @@ impl<C: Core> Elab<C> {
         let opts = self.m.opts();
         let changed = !opts.nonrecursive_eqns || !opts.deep_recursive_split || opts.defeq_use_backward;
         let options = if self.async_proof && changed { self.proof_equation_options_mark() } else { None };
-        let result = self.with_public_def_view(|me| me.add_pre_definitions_core(preds, &mut branch));
+        let documents = if self.async_proof && preds.iter().any(|p| p.modifiers.doc.is_some()) {
+            self.proof_documents_mark().map(|mark| {
+                let names: Vec<_> = preds.iter().filter(|p| p.modifiers.doc.is_some()).map(|p| p.name).collect();
+                (mark, names)
+            })
+        } else { None };
+        let mut result = self.with_public_def_view(|me| me.add_pre_definitions_core(preds, &mut branch));
+        if let Some((mark, names)) = documents {
+            let docs = self.proof_documents(&mark, &names);
+            self.restore_proof_extension(mark);
+            if let Ok(el) = &mut result {
+                match docs {
+                    Ok(docs) => el.groups[0].proof_docs = docs,
+                    Err(error) => result = Err(error),
+                }
+            }
+        }
         // `commitConst` publishes the nested declarations, but not the proof's localRealizationCtxMap.
         if !branch.is_empty() {
             for n in branch {
@@ -225,10 +241,19 @@ impl<C: Core> Elab<C> {
         let attrs = group.members.iter().any(|(n, a)| *n != target && !a.is_empty());
         let opts = self.m.opts();
         let changed = !opts.nonrecursive_eqns || !opts.deep_recursive_split || opts.defeq_use_backward;
-        // An unobserved, final context dies with the proof. Only saving
-        // non-default options can produce a trace in that case.
-        if !later && !attrs && group.docs.is_empty() && !changed { return Ok(()); }
-
+        // A final context with default options dies with the proof.
+        // Markdown needs only the validated text and the declaration name.
+        let verso = !group.docs.is_empty() && {
+            let kind = self.m.n("Lean.Parser.Command.versoCommentBody");
+            group.docs.iter().any(|(_, doc, _)| doc.arg(1).kind() == kind)
+        };
+        if !later && !attrs && !changed && !verso {
+            for (name, doc, binders) in group.docs.drain(..) {
+                self.add_doc_comment(name, doc, binders)?;
+            }
+            return Ok(());
+        }
+        let recursive = group.recursive;
         let saved = std::mem::replace(&mut self.decl_attrs, true);
         let result = (|| {
             if attrs {
@@ -238,39 +263,43 @@ impl<C: Core> Elab<C> {
                 group.recursive = false;
                 group.packed = None;
             }
+            if (attrs || verso || later) && !self.compile_queue.is_empty() {
+                // The worker needs executable code for these handlers.
+                // The command runtime compiles the published declarations
+                // in source order without repeating diagnostics.
+                let replay = super::lean_meta::in_proof_worker().then(|| {
+                    let mut groups = self.compile_queue.clone();
+                    for g in &mut groups { g.errors = super::CompileErrors::Ignore; }
+                    (groups, self.inline_marks.clone(), self.implemented_by.clone())
+                });
+                self.lean_meta_compile()?;
+                if let Some((groups, inlines, impls)) = replay {
+                    self.compile_queue = groups;
+                    self.inline_marks = inlines;
+                    self.implemented_by = impls;
+                }
+            }
+            if recursive {
+                for (n, doc, binders) in group.docs.drain(..) {
+                    self.add_doc_comment(n, doc, binders)?;
+                }
+            }
             for action in &actions {
                 if let Enable(n) = *action && !self.realizations_enabled.contains_key(&n) {
                     branch.push(n);
                 }
             }
             self.finish_predef_realizations(&actions)?;
-            if attrs || !group.docs.is_empty() {
-                if !self.compile_queue.is_empty() {
-                    // The worker needs executable code for these handlers.
-                    // The command runtime compiles the published declarations
-                    // in source order without repeating diagnostics.
-                    let replay = super::lean_meta::in_proof_worker().then(|| {
-                        let mut groups = self.compile_queue.clone();
-                        for g in &mut groups { g.errors = super::CompileErrors::Ignore; }
-                        (groups, self.inline_marks.clone(), self.implemented_by.clone())
-                    });
-                    self.lean_meta_compile()?;
-                    if let Some((groups, inlines, impls)) = replay {
-                        self.compile_queue = groups;
-                        self.inline_marks = inlines;
-                        self.implemented_by = impls;
-                    }
-                }
+            for (n, doc, binders) in group.docs.drain(..) {
+                self.add_doc_comment(n, doc, binders)?;
+            }
+            if attrs {
                 for (n, attrs) in &mut group.members {
-                    if let Some((_, doc, binders)) = group.docs.iter().find(|(d, _, _)| d == n) {
-                        self.add_doc_comment(*n, doc.clone(), binders.clone())?;
-                    }
                     if *n != target {
                         self.apply_decl_attrs_at(*n, attrs, true)?;
                         attrs.clear();
                     }
                 }
-                group.docs.clear();
             }
             Ok(())
         })();

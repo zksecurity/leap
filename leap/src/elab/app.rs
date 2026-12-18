@@ -62,6 +62,7 @@ pub(crate) struct CommandElabSnapshot {
     parser_scopes: usize,
     command_aux_name_idx: usize,
     module_records_len: usize,
+    proof_docs_len: usize,
     file_namespaces: rustc_hash::FxHashSet<Name>,
     new_namespaces: Vec<Name>,
     decl_refs: rustc_hash::FxHashMap<Name, Syntax>,
@@ -497,6 +498,7 @@ impl<C: Core> Elab<C> {
             parser_scopes: self.parser_scopes,
             command_aux_name_idx: self.command_aux_name_idx,
             module_records_len: self.module_records.len(),
+            proof_docs_len: self.proof_docs.len(),
             file_namespaces: self.file_namespaces.clone(),
             new_namespaces: self.new_namespaces.clone(),
             decl_refs: self.decl_refs.clone(),
@@ -538,6 +540,7 @@ impl<C: Core> Elab<C> {
         self.parser_scopes = s.parser_scopes;
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
+        self.proof_docs.truncate(s.proof_docs_len);
         self.file_namespaces = s.file_namespaces.clone();
         self.new_namespaces = s.new_namespaces.clone();
         self.decl_refs = s.decl_refs.clone();

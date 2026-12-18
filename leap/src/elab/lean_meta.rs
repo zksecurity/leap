@@ -7338,6 +7338,19 @@ impl<C: Core> Elab<C> {
 
     /// Run an interpreted builtin command on the native environment and retain its extension entries.
     pub(super) fn lean_builtin_command(&mut self, decl: &str, label: &str, core_tactic: bool, stx: &crate::parse::stx::Stx) -> R<()> {
+        self.builtin_command_with(decl, label, core_tactic, stx, Meta::run_command)
+    }
+
+    /// Run a builtin whose only effects are extension entries in the
+    /// caller's view. It needs no compiler boundary or proof join.
+    pub(super) fn lean_extension_command(&mut self, decl: &str, label: &str, stx: &crate::parse::stx::Stx) -> R<()> {
+        self.builtin_command_with(decl, label, false, stx, Meta::run_command_in_view)
+    }
+
+    fn builtin_command_with(
+        &mut self, decl: &str, label: &str, core_tactic: bool, stx: &crate::parse::stx::Stx,
+        run: impl FnOnce(&mut Meta<C>, u32, Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String>,
+    ) -> R<()> {
         let Some(mut meta) = Meta::enter(self) else { return err(format!("{label} needs the meta layer")) };
         let Some(f) = meta.rt.find_str(decl) else {
             return err(format!("meta layer: no IR for {decl}"));
@@ -7345,13 +7358,7 @@ impl<C: Core> Elab<C> {
         let out = meta.core_run(core_tactic, label, |meta| {
             let source = meta.rt.host.source.clone();
             let l = parser::encode_stx(&mut meta.rt.host, source.borrow(), stx);
-            // Parser dependencies read only the imported kinds of this
-            // command. They never add declarations or compile code.
-            if decl == "Leap.recordUsedSyntaxKinds" {
-                meta.run_command_in_view(f, l)
-            } else {
-                meta.run_command(f, l)
-            }
+            run(meta, f, l)
         });
         drop(meta);
         match out {

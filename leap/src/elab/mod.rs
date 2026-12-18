@@ -508,6 +508,8 @@ pub struct Elab<C: Core> {
     pub effects: command::CommandEffects,
     /// Records committed by earlier commands of this module, in publication order.
     pub(crate) module_records: Vec<crate::record::Record>,
+    /// Entries of docStringExt written on completed asynchronous branches.
+    pub(crate) proof_docs: Vec<std::sync::Arc<crate::env::proof::Documentation>>,
     /// The realizations a restore of the environment took back and no request realized again since: the restored
     /// environment lacks them, so the next request realizes them again (Lean's realization context hands back their
     /// constants and the environment takes them anew).
@@ -1000,6 +1002,7 @@ impl<C: Core> Elab<C> {
             command_aux_name_idx: 1,
             effects: command::CommandEffects::default(),
             module_records: Vec::new(),
+            proof_docs: Vec::new(),
             dropped_realized: Default::default(),
             command_scope: hygiene::FRONTEND_SCOPE,
             deriving_quot_scope: None,

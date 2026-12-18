@@ -218,6 +218,7 @@ pub(super) struct BranchModuleWatermark {
     pub(super) proofs: crate::env::proof::ProofArchive,
     next_env_idx: usize,
     module_records: usize,
+    proof_docs: usize,
     simp_len: usize,
     equation_views: usize,
     equation_names: usize,
@@ -239,6 +240,7 @@ pub(super) struct BranchModuleWatermark {
 pub(super) struct BranchModuleWatermarkUpdate {
     next_env_idx: usize,
     module_records: usize,
+    proof_docs: usize,
     simp_len: usize,
     equation_views: usize,
     equation_names: usize,
@@ -260,6 +262,7 @@ impl BranchModuleWatermark {
     pub(super) fn apply(&mut self, u: BranchModuleWatermarkUpdate) {
         self.next_env_idx = u.next_env_idx;
         self.module_records = u.module_records;
+        self.proof_docs = u.proof_docs;
         self.simp_len = u.simp_len;
         self.equation_views = u.equation_views;
         self.equation_names = u.equation_names;
@@ -495,6 +498,7 @@ pub(super) struct BranchModuleStep {
     constants: Option<crate::env::proof::PublishedDeclarations>,
     exports: Vec<(Exported, crate::kernel::worker::CheckLimit)>,
     records: Vec<u8>,
+    proof_docs: Vec<std::sync::Arc<crate::env::proof::Documentation>>,
     native_terms: BranchTerms,
     matcher_kinds: Vec<BranchMatcherKind>,
     aux_flags: Vec<(bool, bool)>,
@@ -522,6 +526,7 @@ impl BranchModuleStep {
         let start_idx = wm.next_env_idx.max(imported);
         if env_len < wm.next_env_idx
             || e.module_records.len() < wm.module_records
+            || e.proof_docs.len() < wm.proof_docs
             || e.module_matchers.len() < wm.module_matchers
             || e.module_aux_lemmas.len() < wm.module_aux_lemmas
         {
@@ -717,6 +722,7 @@ impl BranchModuleStep {
             adoptions: adoptions.clone(),
             next_env_idx: env_len,
             module_records: e.module_records.len(),
+            proof_docs: e.proof_docs.len(),
             simp_len,
             equation_views: views.len(),
             equation_names: enabled.len(),
@@ -736,6 +742,7 @@ impl BranchModuleStep {
             constants,
             exports,
             records,
+            proof_docs: e.proof_docs[wm.proof_docs..].to_vec(),
             native_terms,
             matcher_kinds,
             aux_flags,
@@ -752,6 +759,7 @@ impl BranchModuleStep {
     }
 
     pub(super) fn install_permanent(&self, e: &mut Elab<crate::meta::Meta>) -> Result<(), String> {
+        e.proof_docs.extend(self.proof_docs.iter().cloned());
         if !self.adoptions.is_empty() {
             let modules = e.m.modules.as_mut().expect("proof worker module");
             let current = modules.current.expect("proof worker current module");
