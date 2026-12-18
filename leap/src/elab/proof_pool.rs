@@ -1164,6 +1164,18 @@ pub(crate) fn drain_pending_proofs(
 }
 
 impl<C: crate::core::Core> Elab<C> {
+    /// A sibling or handler can still append runtime-local data to the
+    /// enclosing command's messages and info trees. Only the final command
+    /// can pass its linter to a proof producer.
+    pub(super) fn with_command_continuation<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.proof_pool.as_mut().map(|pool| std::mem::take(&mut pool.async_linter));
+        let result = f(self);
+        if let Some(saved) = saved {
+            self.proof_pool.as_mut().expect("active command").async_linter = saved;
+        }
+        result
+    }
+
     /// A realization can replace a closed term in the compiler cache. Publish
     /// earlier proof code before a later definition chooses its lifted names.
     pub(super) fn compile_pending_proofs(&mut self) -> R<()> {

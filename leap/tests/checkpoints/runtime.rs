@@ -1425,6 +1425,16 @@ theorem withAttribute (n : Nat) : n = n := by
     Elab.pushInfoLeaf (.ofCustomInfo { stx := ← getRef, value := Dynamic.mk (ProofNote.mk cell) })
     logWarning m!"proof target {← Elab.Tactic.getMainTarget}"
   rfl
+
+macro "addAttributedProof" : command => `(
+  theorem lateAttribute : True := by
+    run_tac do
+      let cell ← IO.mkRef 0
+      Elab.pushInfoLeaf (.ofCustomInfo { stx := ← getRef, value := Dynamic.mk (ProofNote.mk cell) })
+      logWarning "macro proof"
+    trivial
+  attribute [lazy_header] lateAttribute)
+addAttributedProof
 "#);
     let project = check_project(&[("CompPoly.Bivariate.Bytes", attributes), ("CompPoly", &source)]);
     let output = project.0.join("out");
@@ -1437,6 +1447,10 @@ theorem withAttribute (n : Nat) : n = n := by
         "warning: proof target n = n",
         "info: inherited: attribute cell 41",
         "info: inherited: proof target n = n",
+        "warning: attribute cell 41",
+        "warning: macro proof",
+        "info: inherited: attribute cell 41",
+        "info: inherited: macro proof",
     ], "{log}");
 }
 

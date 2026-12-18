@@ -255,7 +255,7 @@ impl<C: Core> Elab<C> {
             }
         };
         let result = match &scope {
-            Some(scope) => self.with_handler_quotation(scope.quotation.clone(), run),
+            Some(scope) => self.with_command_continuation(|me| me.with_handler_quotation(scope.quotation.clone(), run)),
             None => run(self),
         };
         if scope.is_some() {
@@ -641,8 +641,11 @@ impl<C: Core> Elab<C> {
         // A sequence of commands (a macro's expansion into several) is elaborated command by command, each under
         // its `elabCommand`'s `withLogging`.
         if stx.node_kind() == Some(self.k.null) {
-            for c in stx.args() {
-                self.with_command_logging(|me| me.elab_nested_command(c))?;
+            if let Some((last, prefix)) = stx.args().split_last() {
+                self.with_command_continuation(|me| {
+                    prefix.iter().try_for_each(|c| me.with_command_logging(|me| me.elab_nested_command(c)))
+                })?;
+                self.with_command_logging(|me| me.elab_nested_command(last))?;
             }
             return Ok(());
         }
@@ -741,14 +744,14 @@ impl<C: Core> Elab<C> {
             let dep_cmd2 = self.is_deprecated_decl_stx(&stx.args()[2]);
             self.take_macro_scopes(3);
             self.push_scope(Name::ANON, ns)?;
-            let r = (if dep_cmd2 {
-                self.take_macro_scopes(1);
-                let prev = std::mem::replace(&mut self.check_deprecated, false);
-                let res = self.elab_nested_command(&stx.args()[0]);
-                self.check_deprecated = prev;
+            let r = self.with_command_continuation(|me| if dep_cmd2 {
+                me.take_macro_scopes(1);
+                let prev = std::mem::replace(&mut me.check_deprecated, false);
+                let res = me.elab_nested_command(&stx.args()[0]);
+                me.check_deprecated = prev;
                 res
             } else {
-                self.elab_nested_command(&stx.args()[0])
+                me.elab_nested_command(&stx.args()[0])
             }).and_then(|_| {
                 self.take_macro_scopes(1);
                 self.end_local_scope(1);
