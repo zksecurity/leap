@@ -1534,3 +1534,26 @@ run_meta do
   unless v == 11 do throwError "lost the cached value in a later evaluation"
 "#)]);
 }
+
+/// The proof's local equation options and realization environment do not enter the command branch.
+#[test]
+fn proof_pool_keeps_theorem_realizations_on_the_proof_branch() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Meta.Eqns");
+    source.push_str(r#"
+open Lean
+set_option backward.defeqAttrib.useBackward true in
+theorem subject : True := by trivial
+meta def checkBranch : MetaM Unit := do
+  for n in [`poolAdd0, `subject] do
+    if (← getEnv).areRealizationsEnabledForConst n then throwError "unexpected realization context {n}"
+    Meta.withEqnOptions n do
+      if (← getOptions).getBool `backward.defeqAttrib.useBackward false then
+        throwError "unexpected equation options {n}"
+run_meta checkBranch
+theorem observeSubject : True := by
+  run_tac checkBranch
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}

@@ -2984,6 +2984,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             e.info_readers += 1;
             let r = e.run_handler_command(cmd, hscope);
             e.info_readers -= 1;
+            // Publish the proof's helpers and records before the linter takes its environment. This is
+            // outside the declaration's restore points, so a later rollback cannot retract its kernel work.
+            if let Err(reason) = e.drain_pending_proofs_barrier() {
+                return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
+            }
             let (fe_back, ps_back, entries_back) = e.parser_frontend.take().expect("command parser")
                 .into_any().downcast::<CommandParser>().expect("command parser").into_parts();
             fe = fe_back;

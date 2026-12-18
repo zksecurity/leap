@@ -3,7 +3,7 @@
 use super::Elab;
 use super::branch_result::{BranchAuxDecl, BranchTransientHeader};
 use super::branch_scope::BranchNativeScope;
-use super::decl::{AsyncProofCommit, DeclBodyInputs, DeclKind, Elaborated, PreDefGroup, PreDefRealization};
+use super::decl::{AsyncProofCommit, DeclBodyInputs, DeclKind, Elaborated, PreDefGroup};
 use super::info_tree::{Context, Info, Tree};
 use super::lean_meta::{self, BranchInfoTrees, BranchScopeOptions, ProofInfoAssignments, ProofRuntime};
 use super::proof_signature::{BranchProofSignature, ProofStepCapture, ProofStepLog};
@@ -522,15 +522,11 @@ pub(super) fn try_dispatch_eligible_body(
     }
 
     let private_proof = exported == Exported::Absent;
-    let mut group = PreDefGroup {
+    let group = PreDefGroup {
         members: vec![(decl_name, inputs.modifiers.attrs.clone())],
         docs: inputs.modifiers.doc.clone().map(|d| vec![(decl_name, d, Syntax::missing())]).unwrap_or_default(),
         ..Default::default()
     };
-    group.realizations.extend([
-        PreDefRealization::SaveOptions(decl_name),
-        PreDefRealization::Enable(decl_name),
-    ]);
 
     e.proof_branch_starts.insert(decl_name, e.effects.consts.len());
     e.branch_decls.insert(decl_name);

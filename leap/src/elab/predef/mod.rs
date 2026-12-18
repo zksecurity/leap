@@ -195,10 +195,17 @@ impl<C: Core> Elab<C> {
     /// (when := …)` covers both), so in a `module` file the recursion of an exposed definition sees only exposed
     /// bodies.
     pub fn add_pre_definitions(&mut self, preds: Vec<PreDef>) -> R<Elaborated> {
-        self.with_public_def_view(|me| me.add_pre_definitions_core(preds))
+        let mut branch = Vec::new();
+        let result = self.with_public_def_view(|me| me.add_pre_definitions_core(preds, &mut branch));
+        // `commitConst` publishes the nested declarations, but not the proof's localRealizationCtxMap.
+        for n in branch {
+            self.realizations_enabled.remove(&n);
+            self.realization_env_len.remove(&n);
+        }
+        result
     }
 
-    fn add_pre_definitions_core(&mut self, preds: Vec<PreDef>) -> R<Elaborated> {
+    fn add_pre_definitions_core(&mut self, preds: Vec<PreDef>, branch: &mut Vec<Name>) -> R<Elaborated> {
         // `elabMutualDef`'s `checkAllDeclNamesDistinct` on `MutualClosure.main`'s pre-definitions, `let rec`s and `where`
         // declarations included.
         self.check_all_decl_names_distinct(&preds)?;
@@ -233,7 +240,8 @@ impl<C: Core> Elab<C> {
         }
         let mut out = None;
         let mut groups = Vec::new();
-        for clique in self.partition_pre_defs(&preds) {
+        let mut cliques = self.partition_pre_defs(&preds).into_iter().peekable();
+        while let Some(clique) = cliques.next() {
             let clique: Vec<PreDef> = clique.into_iter().map(|i| preds[i].clone()).collect();
             let members = clique.iter().map(|p| (p.name, p.modifiers.attrs.clone())).collect();
             let docs = clique.iter().filter_map(|p| p.modifiers.doc.clone().map(|d| (p.name, d, p.binders.clone()))).collect();
@@ -298,9 +306,29 @@ impl<C: Core> Elab<C> {
             // Each clique enables its realizations before the next clique in the block elaborates
             // (`addPreDefinitions` runs cliques in order), so later cliques can realize constants
             // (such as `congr_simp`) for earlier cliques.
-            for action in &group.realizations {
-                if let Enable(name) = *action {
-                    self.enable_realization_context(name);
+            if self.async_proof {
+                // Both the equation options (asyncMode := .local) and the realization contexts belong to
+                // finishElab's branch. Only a later clique on that branch can consult these contexts.
+                let opts = self.m.opts();
+                let changed = !opts.nonrecursive_eqns || !opts.deep_recursive_split || opts.defeq_use_backward;
+                let trace = changed && self.trace_enabled("Elab.definition.eqns")?;
+                for action in group.realizations.drain(..) {
+                    match action {
+                        Enable(n) if cliques.peek().is_some() && !self.realizations_enabled.contains_key(&n) => {
+                            self.enable_realization_context(n);
+                            branch.push(n);
+                        }
+                        SaveOptions(n) if trace => {
+                            self.capture_trace("Elab.definition.eqns", &[Part::Text("saving equation-affecting options for "), Part::Name(n)])?;
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                for action in &group.realizations {
+                    if let Enable(name) = *action {
+                        self.enable_realization_context(name);
+                    }
                 }
             }
             group.compile_end = self.compile_queue.len();
