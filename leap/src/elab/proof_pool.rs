@@ -152,6 +152,7 @@ struct PendingProof {
     record_revision: usize,
     cmd_id: usize,
     receiver: Receiver<Result<ProofCommitPacket, String>>,
+    lint: Option<LintSubmission>,
 }
 
 struct LintJobPacket {
@@ -164,23 +165,46 @@ struct LintJobPacket {
     header_info: Option<BranchInfoTrees>,
     header_messages: Option<lean_meta::BranchMessageLog>,
     proof_infos: Vec<Receiver<Result<ProofInfo, String>>>,
-    checks: LintChecks,
+    checks: Receiver<LintChecks>,
 }
 
 /// The kernel snapshot tasks of this command only. The driver reports the diagnostics,
 /// but Lean's runLintersAsync also inherits them after the proof's own messages.
 struct LintChecks {
     log: crate::kernel::worker::CheckLog,
-    references: Vec<(crate::kernel::worker::WireName, crate::syntax::Info)>,
+    references: Vec<LintReference>,
+}
+
+type LintReference = (crate::kernel::worker::WireName, crate::syntax::Info);
+
+/// The command has given its linter the header and proof trees. Only the
+/// check for this command's declarations is still outstanding.
+struct LintSubmission {
+    references: Vec<LintReference>,
+    reply: Sender<LintChecks>,
+}
+
+impl LintSubmission {
+    fn submit(self, e: &mut Elab<NativeMeta>) -> Result<(), String> {
+        let checks = LintChecks::submit(e, self.references)?;
+        let _ = self.reply.send(checks);
+        Ok(())
+    }
 }
 
 impl LintChecks {
-    fn capture(e: &mut Elab<NativeMeta>) -> Result<Self, String> {
-        let log = e.m.kernel.as_mut().ok_or("no kernel for the proof's linter")?.observe_checks()?;
-        let references = e.effects.consts.iter().filter(|c| !e.suppressed_decls.contains(&c.name)).map(|c| {
+    fn references(e: &Elab<NativeMeta>) -> Vec<LintReference> {
+        e.effects.consts.iter().filter(|c| !e.suppressed_decls.contains(&c.name)).map(|c| {
             let at = e.decl_refs.get(&c.name).unwrap_or_else(|| e.get_ref());
             (crate::kernel::worker::wire_name(&e.m.st.names, c.name), at.synth_info())
-        }).collect();
+        }).collect()
+    }
+
+    fn submit(e: &mut Elab<NativeMeta>, references: Vec<LintReference>) -> Result<Self, String> {
+        // The next proof owns its slot in the kernel queue until its
+        // auxiliaries and realizations have been placed around the theorem.
+        e.m.submit_kernel_prefix(&e.pending_proof_names, None)?;
+        let log = e.m.kernel.as_mut().ok_or("no kernel for the proof's linter")?.observe_checks()?;
         Ok(Self { log, references })
     }
 
@@ -403,6 +427,11 @@ impl ProofPoolSession {
         !self.command_infos.is_empty()
     }
 
+    /// A producer may be waiting in its linter for the ordered kernel
+    /// submission. Leave one worker free to run a body demanded by the
+    /// following header or an attribute, even at the smallest pool size.
+    pub(crate) fn proof_window(&self) -> usize { self.max_workers - 1 }
+
     fn ensure_worker_capacity(&mut self, e: &mut Elab<NativeMeta>) -> Result<&mut ProofPool, String> {
         let pool = self.pool.get_or_insert_with(|| ProofPool::new(self.max_workers));
         if let Some(min_step) = pool.min_worker_step() && min_step > self.step_log_pruned {
@@ -591,6 +620,7 @@ pub(super) fn try_dispatch_eligible_body(
         cmd_id,
         record_revision,
         receiver: proof_rx,
+        lint: None,
     });
     if info_enabled {
         e.info.trees.push(ProofInfoAssignments::hole(worker_epoch));
@@ -624,9 +654,6 @@ pub(crate) fn try_offload_command_linters(
     if let Some(pool) = &mut e.proof_pool {
         pool.record_sync_command_messages(lines);
     }
-    // The command has published all its declarations. Keep the kernel check concurrent
-    // with subsequent elaboration, while letting the linter observe this batch's reply.
-    e.m.submit_pending_kernel_declarations().map_err(|ex| e.failure_text(ex))?;
     let sent = match lean_meta::BranchMessageLog::capture(e, log.as_ref()) {
         Ok(messages) => submit_command_linter(e, top_ref, messages)?,
         Err(_) => false,
@@ -690,6 +717,13 @@ fn schedule_linter(
     // Attach the linter before a later command advances the workers.
     let producers = std::mem::take(&mut session.producers);
     let proof_infos = std::mem::take(&mut session.command_infos);
+    let (reply, checks) = channel();
+    let submission = LintSubmission { references: LintChecks::references(e), reply };
+    if let Some(pending) = session.pending_proofs.back_mut().filter(|p| p.cmd_id == cmd_id) {
+        pending.lint = Some(submission);
+    } else {
+        submission.submit(e)?;
+    }
     let packet = LintJobPacket {
         target_step,
         step_log: Arc::clone(&session.step_log),
@@ -700,7 +734,7 @@ fn schedule_linter(
         header_info,
         header_messages,
         proof_infos,
-        checks: LintChecks::capture(e)?,
+        checks,
     };
     let pool = session.pool.as_ref().expect("linter follows its proof");
     let receiver = pool.submit_lint(producers, move |worker, cursor| {
@@ -1064,7 +1098,8 @@ fn run_lint_job(
             None => Vec::new(),
         };
         drop(proofs);
-        packet.checks.inherit(e)?;
+        let checks = packet.checks.recv().map_err(|_| Ex::error("command ended before kernel submission"))?;
+        checks.inherit(e)?;
         let mut errors = Vec::new();
         e.start_output(e.command_pos);
         let linted = inherited.with(|| e.with_command_aux_names(|me| me.lean_meta_run_preconverted_linters(&stx, trees)));
@@ -1170,7 +1205,8 @@ pub(crate) fn drain_pending_proofs(
             }
             proofs.fill(&mut e.info.trees);
             if sync_lint {
-                LintChecks::capture(e)?.inherit(e).map_err(|ex| e.failure_text(ex))?;
+                let references = LintChecks::references(e);
+                LintChecks::submit(e, references)?.inherit(e).map_err(|ex| e.failure_text(ex))?;
             }
         }
         // Bound outstanding lints even across long stretches without theorems.
@@ -1205,6 +1241,12 @@ pub(crate) fn drain_pending_proofs(
 }
 
 impl<C: crate::core::Core> Elab<C> {
+    /// Only consecutive theorem declarations can dispatch a new proof
+    /// before the preceding proof's declarations need to be installed.
+    pub(crate) fn can_pipeline_theorem(&self, syntax: &Syntax) -> bool {
+        syntax.kind() == self.k.declaration && syntax.arg(1).kind() == self.k.theorem
+    }
+
     /// A sibling or handler can still append runtime-local data to the
     /// enclosing command's messages and info trees. Only the final command
     /// can pass its linter to a proof producer.
@@ -1289,6 +1331,8 @@ pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
     e.pending_proof_names.clear();
     e.m.info.proof_simp = None;
     session.local_lint = None;
+    // The producer can be in its linter waiting on the kernel reply.
+    for proof in &mut session.pending_proofs { proof.lint = None; }
     if let Some(pool) = session.pool.take() {
         drop(pool);
         for pending in session.pending_proofs.drain(..) {
@@ -1309,7 +1353,7 @@ pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
 
 fn commit_one_proof(
     e: &mut Elab<NativeMeta>,
-    pending: PendingProof,
+    mut pending: PendingProof,
     packet: ProofCommitPacket,
     mut driver_consts: Option<&mut Vec<Const>>,
     session: &mut ProofPoolSession,
@@ -1422,6 +1466,9 @@ fn commit_one_proof(
                     };
                     let reference = references.remove(&name).map(|span| Syntax::ident(name).quoted_at(span))
                         .unwrap_or_else(|| pending.reference.clone());
+                    if let Some(lint) = &mut pending.lint && !e.suppressed_decls.contains(&name) {
+                        lint.references.push((crate::kernel::worker::wire_name(&e.m.st.names, name), reference.synth_info()));
+                    }
                     e.decl_refs.insert(name, reference);
                     session.messages.owners.insert(name, cmd_id);
                     if let Some(axiom) = st.replacement {
@@ -1591,6 +1638,7 @@ fn commit_one_proof(
             e.m.abandon_commit(decl_name);
         }
     }
+    if let Some(lint) = pending.lint { lint.submit(e)?; }
     Ok(())
 }
 

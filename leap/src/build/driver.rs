@@ -2961,6 +2961,15 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         // runLintersAsync uses the enclosing command's options after
         // elaboration. A local `set_option ... in` only affects the proof.
         let async_linter = e.proof_pool.is_some() && !terminal && e.scope_option("Elab.async").as_deref() != Some("false");
+        // A non-theorem command can enter a temporary environment, compile
+        // code, or inspect a declaration's private helpers. Join outside
+        // its save points, before any of those operations begins.
+        if !e.pending_proof_names.is_empty()
+            && (!async_linter || !e.can_pipeline_theorem(&top_ref))
+            && let Err(reason) = crate::elab::proof_pool::drain_pending_proofs(e, Some(&mut consts), 0)
+        {
+            return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
+        }
         if let Some(pool) = &mut e.proof_pool {
             pool.begin_command(k, cmd_line, kind.clone(), async_linter);
         }
@@ -2984,11 +2993,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             e.info_readers += 1;
             let r = e.run_handler_command(cmd, hscope);
             e.info_readers -= 1;
-            // Publish the proof's helpers and records before the linter takes its environment. This is
-            // outside the declaration's restore points, so a later rollback cannot retract its kernel work.
-            if let Err(reason) = e.drain_pending_proofs_barrier() {
-                return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
-            }
             let (fe_back, ps_back, entries_back) = e.parser_frontend.take().expect("command parser")
                 .into_any().downcast::<CommandParser>().expect("command parser").into_parts();
             fe = fe_back;
@@ -3046,10 +3050,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 } else {
                     false
                 };
-                // Only a synchronous consumer of this command's proof trees
-                // needs to join the producer. Other commands keep their own
-                // trees on the command thread, even while earlier proofs run.
-                let keep = if terminal || (has_proof && !offloaded) { 0 } else { crate::elab::proof_pool::COMMIT_WINDOW };
+                let keep = if offloaded && !terminal {
+                    e.proof_pool.as_ref().expect("offloaded linter").proof_window()
+                } else { 0 };
                 if let Err(reason) = crate::elab::proof_pool::drain_pending_proofs(e, Some(&mut consts), keep) {
                     return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
                 }
@@ -3337,22 +3340,10 @@ fn submit_declarations_until(
     stages: &mut Stages,
     pending_proofs: &rustc_hash::FxHashSet<crate::name::Name>,
 ) -> Result<bool, String> {
-    m.select_kernel_branch();
-    let cut = if pending_proofs.is_empty() {
-        m.kernel_pending.len()
-    } else {
-        m.kernel_pending.iter().position(|n| pending_proofs.contains(n)).unwrap_or(m.kernel_pending.len())
-    };
-    if cut == 0 && !m.kernel.as_ref().is_some_and(|kernel| kernel.has_parked()) { return Ok(false) }
     let i0 = crate::instr::count_with_workers();
-    let pending: Vec<_> = m.kernel_pending[..cut].iter().filter_map(|&n| m.env.get(&m.st, n)).collect();
-    let result = match &mut m.kernel {
-        Some(kernel) => kernel.submit(&m.st, &m.env, &pending),
-        None => Err(unloaded.clone().unwrap_or_else(|| "no kernel".into())),
-    };
+    let result = m.submit_kernel_prefix(pending_proofs, unloaded.as_deref());
     stages.check += crate::instr::count_with_workers() - i0;
-    if result.is_ok() { m.kernel_pending.drain(..cut); }
-    result.map(|()| cut != 0)
+    result
 }
 
 /// Discard the failed build of module `m`, whose constants start at `start` in the environment: its kernel module

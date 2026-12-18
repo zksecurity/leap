@@ -2941,6 +2941,10 @@ impl<C: Core> Meta<C> {
         // A command may compile a temporary declaration under withoutModifyingEnv.
         // Commit preceding proofs and their helpers before it captures that environment.
         self.rt.elab().drain_pending_proofs_barrier()?;
+        self.run_command_in_view(f, stx)
+    }
+
+    fn run_command_in_view(&mut self, f: u32, stx: Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String> {
         let cmd = closure(&mut self.rt, f).map_err(|Trap(t)| format!("meta layer: {t}"))?;
         self.run_lean_command(stx.clone(), |rt, spec| {
             lean_rt::calls::run_command(rt, spec, cmd.clone(), stx.clone(), lean_rt::typed::Erased)
@@ -7341,7 +7345,13 @@ impl<C: Core> Elab<C> {
         let out = meta.core_run(core_tactic, label, |meta| {
             let source = meta.rt.host.source.clone();
             let l = parser::encode_stx(&mut meta.rt.host, source.borrow(), stx);
-            meta.run_command(f, l)
+            // Parser dependencies read only the imported kinds of this
+            // command. They never add declarations or compile code.
+            if decl == "Leap.recordUsedSyntaxKinds" {
+                meta.run_command_in_view(f, l)
+            } else {
+                meta.run_command(f, l)
+            }
         });
         drop(meta);
         match out {

@@ -180,6 +180,27 @@ pub(super) struct Tables {
 pub(super) type TablesKey = (usize, u64, bool, u64, usize);
 
 impl Meta {
+    /// Submit only the source-ordered prefix whose proof bodies have been
+    /// committed. Later headers reserve their position in this queue.
+    pub(crate) fn submit_kernel_prefix(
+        &mut self, pending_proofs: &rustc_hash::FxHashSet<crate::name::Name>, unloaded: Option<&str>,
+    ) -> Result<bool, String> {
+        self.select_kernel_branch();
+        let cut = if pending_proofs.is_empty() {
+            self.kernel_pending.len()
+        } else {
+            self.kernel_pending.iter().position(|n| pending_proofs.contains(n)).unwrap_or(self.kernel_pending.len())
+        };
+        if cut == 0 && !self.kernel.as_ref().is_some_and(|kernel| kernel.has_parked()) { return Ok(false) }
+        let pending: Vec<_> = self.kernel_pending[..cut].iter().filter_map(|&n| self.env.get(&self.st, n)).collect();
+        let result = match &mut self.kernel {
+            Some(kernel) => kernel.submit(&self.st, &self.env, &pending),
+            None => Err(unloaded.unwrap_or("no kernel").to_owned()),
+        };
+        if result.is_ok() { self.kernel_pending.drain(..cut); }
+        result.map(|()| cut != 0)
+    }
+
     /// An explicit Lean kernel query needs its own read-only import view.
     /// No kernel session, image mapping or replay is needed until that query.
     pub(crate) fn prepare_proof_query(&mut self) -> super::R<()> {
