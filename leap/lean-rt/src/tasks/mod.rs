@@ -779,10 +779,12 @@ pub(crate) fn run_event_completions<H: Host>(rt: &mut Rt<H>) -> R<bool> {
     Ok(dispatched)
 }
 
+/// Report completion as progress even if every action it queued was cancelled.
 fn run_ready<H: Host>(rt: &mut Rt<H>) -> R<bool> {
+    let mut progressed = false;
     loop {
         run_dropped_promises(rt)?;
-        let progressed = process_shared_completions(rt, false)?;
+        progressed |= process_shared_completions(rt, false)?;
         let Some(task) = rt.tasks.ready.iter_mut().rev().find_map(VecDeque::pop_front) else {
             return Ok(progressed);
         };
@@ -1270,7 +1272,8 @@ mod tests {
             complete(rt, child.borrow(), result)
         });
         complete(&mut other, source.borrow(), Obj::scalar(42)).unwrap();
-        assert!(!run_ready(&mut rt).unwrap());
+        assert!(run_ready(&mut rt).unwrap());
+        assert!(!rt.tasks.sched.runnable.is_empty());
         assert!(wait_for_event(&mut rt).unwrap());
         finish(&mut rt).unwrap();
         assert_eq!(task.borrow().task_result().unwrap().unbox(), 42);
