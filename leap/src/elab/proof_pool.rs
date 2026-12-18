@@ -1,7 +1,7 @@
 //! Production parallel proof worker pool for intra-module async theorem proofs and stateless frontend linters.
 #![forbid(unsafe_code)]
 use super::Elab;
-use super::branch_result::{BranchAuxDecl, BranchTransientHeader};
+use super::branch_result::{BranchAuxDecl, BranchTransientHeader, ModulePrefix};
 use super::branch_scope::BranchNativeScope;
 use super::decl::{AsyncProofCommit, DeclBodyInputs, DeclKind, Elaborated, PreDefGroup};
 use super::info_tree::{Context, Info, Tree};
@@ -324,7 +324,8 @@ pub(crate) struct ProofPoolSession {
     capture: ProofStepCapture,
     /// None when the declaration-time environment contains runtime-local
     /// data. Later proofs need that environment and stay on this runtime.
-    contexts: Option<Vec<(Name, lean_meta::ProofRealization)>>,
+    contexts: Option<Vec<(Name, ModulePrefix, lean_meta::ProofRealization)>>,
+    enabled_in_command: bool,
     captured_runtime: Option<ProofRuntime>,
     step_log_pruned: usize,
     pending_proofs: VecDeque<PendingProof>,
@@ -356,19 +357,6 @@ pub(crate) struct ProofPoolSession {
     next_worker_epoch: usize,
     inline_theorems: usize,
     activated: bool,
-}
-
-/// Publish only contexts which survived their command's rollback scopes.
-pub(crate) fn publish_realizations(e: &mut Elab<NativeMeta>) {
-    if !e.proof_pool.as_ref().and_then(|s| s.contexts.as_ref()).is_some_and(|pending| !pending.is_empty()) {
-        return;
-    }
-    let mut session = e.proof_pool.take().expect("active proof pool");
-    let contexts = session.contexts.take().expect("pending realization contexts");
-    if session.capture.record_contexts(e, &session.step_log, contexts).is_ok() {
-        session.contexts = Some(Vec::new());
-    }
-    e.proof_pool = Some(session);
 }
 
 impl ProofPoolSession {
@@ -406,6 +394,7 @@ impl ProofPoolSession {
             step_log: Arc::new(Mutex::new(Vec::new())),
             capture: ProofStepCapture::new(e.m.st.names.len()),
             contexts: Some(Vec::new()),
+            enabled_in_command: false,
             captured_runtime: None,
             step_log_pruned: 0,
             pool: None,
@@ -429,10 +418,11 @@ impl ProofPoolSession {
         })
     }
 
-    pub(super) fn note_realization(&mut self, n: Name, context: Result<lean_meta::ProofRealization, String>) {
+    pub(super) fn note_realization(&mut self, n: Name, prefix: ModulePrefix, context: Result<lean_meta::ProofRealization, String>) {
         if let Some(contexts) = &mut self.contexts {
+            self.enabled_in_command = true;
             match context {
-                Ok(shared) => contexts.push((n, shared)),
+                Ok(shared) => contexts.push((n, prefix, shared)),
                 Err(_) => self.contexts = None,
             }
         }
@@ -448,6 +438,7 @@ impl ProofPoolSession {
 
     pub(crate) fn begin_command(&mut self, cmd_index: usize, cmd_line: usize, cmd_kind: Option<String>, async_linter: bool) {
         self.async_linter = async_linter;
+        self.enabled_in_command = false;
         self.current_cmd_id = self.messages.buckets.len();
         self.messages.buckets.push(CommandBucket {
             cmd_index,
@@ -553,7 +544,7 @@ pub(super) fn try_dispatch_eligible_body(
     // custom values that cannot be sent to a different runtime. A single
     // producer owns the immediate linter continuation.
     if !session.activated || !session.async_linter || !session.command_infos.is_empty()
-        || session.contexts.as_ref().is_none_or(|pending| !pending.is_empty())
+        || session.contexts.is_none() || session.enabled_in_command
         || trace_elab_info_enabled(e) || !e.lean_meta_can_async_lint()
     {
         e.proof_pool = Some(session);
@@ -572,6 +563,15 @@ pub(super) fn try_dispatch_eligible_body(
     }
     let log = e.messages.lean.clone();
     if !BranchInfoTrees::header_portable(e) || lean_meta::BranchMessageLog::capture(e, log.as_ref()).is_err() {
+        e.proof_pool = Some(session);
+        return Ok(None);
+    }
+    // A definition-only module never needs a worker serialization. Once
+    // we have a consumer, publish only the contexts still installed from
+    // earlier commands. This command can still be rolled back.
+    let contexts = session.contexts.as_mut().expect("portable module");
+    if !contexts.is_empty() && session.capture.record_contexts(e, &session.step_log, contexts.drain(..)).is_err() {
+        session.contexts = None;
         e.proof_pool = Some(session);
         return Ok(None);
     }

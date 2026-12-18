@@ -212,6 +212,36 @@ enum BranchMatcherKind {
     Replay,
 }
 
+/// The histories kept by the elaborator outside a frozen native environment.
+/// Keep just their endpoints until a proof actually needs this prefix.
+pub(super) struct ModulePrefix {
+    constants: usize,
+    records: usize,
+    docs: usize,
+    matchers: usize,
+    lemmas: usize,
+    equation_views: usize,
+    equation_names: usize,
+    owners: im::HashMap<Name, Name>,
+    rec_eqns: usize,
+}
+
+impl ModulePrefix {
+    pub(super) fn at<C: Core>(e: &Elab<C>) -> Self {
+        Self {
+            constants: e.m.env().len(),
+            records: e.module_records.len(),
+            docs: e.proof_docs.len(),
+            matchers: e.module_matchers.len(),
+            lemmas: e.module_aux_lemmas.len(),
+            equation_views: e.equation_views.views.len(),
+            equation_names: e.equation_views.enabled.len(),
+            owners: e.eqn_thm_owner.clone(),
+            rec_eqns: e.rec_eqn_infos.len(),
+        }
+    }
+}
+
 /// Command-thread watermarks for O(delta) permanent module step capture.
 #[derive(Default)]
 pub(super) struct BranchModuleWatermark {
@@ -518,17 +548,32 @@ impl BranchModuleStep {
         e: &mut Elab<crate::meta::Meta>,
         wm: &BranchModuleWatermark,
     ) -> Result<(Self, BranchModuleWatermarkUpdate), String> {
+        Self::capture_prefix(e, wm, &ModulePrefix::at(e))
+    }
+
+    pub(super) fn capture_prefix(
+        e: &Elab<crate::meta::Meta>,
+        wm: &BranchModuleWatermark,
+        end: &ModulePrefix,
+    ) -> Result<(Self, BranchModuleWatermarkUpdate), String> {
         let m = &e.m;
         let modules = m.modules.as_ref().expect("proof branch outside a module");
         let current = modules.current.expect("proof branch outside a module");
-        let env_len = m.env().len();
+        let env_len = end.constants;
         let imported = m.env().imported_len();
         let start_idx = wm.next_env_idx.max(imported);
-        if env_len < wm.next_env_idx
-            || e.module_records.len() < wm.module_records
-            || e.proof_docs.len() < wm.proof_docs
-            || e.module_matchers.len() < wm.module_matchers
-            || e.module_aux_lemmas.len() < wm.module_aux_lemmas
+        if env_len > m.env().len()
+            || end.records > e.module_records.len()
+            || end.docs > e.proof_docs.len()
+            || end.matchers > e.module_matchers.len()
+            || end.lemmas > e.module_aux_lemmas.len()
+            || end.equation_views > e.equation_views.views.len()
+            || end.equation_names > e.equation_views.enabled.len()
+            || env_len < wm.next_env_idx
+            || end.records < wm.module_records
+            || end.docs < wm.proof_docs
+            || end.matchers < wm.module_matchers
+            || end.lemmas < wm.module_aux_lemmas
         {
             return Err("proof module state shrank since previous checkpoint".into());
         }
@@ -567,7 +612,7 @@ impl BranchModuleStep {
         let constants = wm.proofs.capture_declarations(&m.st, m.env(), &consts)?;
         // An inline proof can precede pool activation. Its private uses
         // belong to the checked module, not a sibling proof's local view.
-        let mut visible = e.module_records[wm.module_records..].iter()
+        let mut visible = e.module_records[wm.module_records..end.records].iter()
             .filter(|r| !matches!(r, Record::ExtraModUse { module, exported, meta }
                 if e.proof_mod_uses.contains_key(&(*module, *exported, *meta))))
             .peekable();
@@ -578,12 +623,12 @@ impl BranchModuleStep {
         };
 
         use super::matcher::ModuleMatcherKind;
-        let new_matchers = &e.module_matchers[wm.module_matchers..];
-        let new_aux = &e.module_aux_lemmas[wm.module_aux_lemmas..];
+        let new_matchers = &e.module_matchers[wm.module_matchers..end.matchers];
+        let new_aux = &e.module_aux_lemmas[wm.module_aux_lemmas..end.lemmas];
         let mut new_eqn_owner_pairs = Vec::new();
         let mut new_eqn_owners = Vec::new();
-        if e.eqn_thm_owner.len() != wm.seen_eqn_owners.len() {
-            for (&thm, &owner) in &e.eqn_thm_owner {
+        if end.owners.len() != wm.seen_eqn_owners.len() {
+            for (&thm, &owner) in &end.owners {
                 if !wm.seen_eqn_owners.contains(&thm) {
                     new_eqn_owner_pairs.push((thm, owner));
                     new_eqn_owners.push(thm);
@@ -609,7 +654,7 @@ impl BranchModuleStep {
         }).collect();
         let aux_flags = new_aux.iter().map(|entry| (entry.private, entry.defeq)).collect();
 
-        let rec_now = if wm.recursion_json.is_none() || e.rec_eqn_infos.len() != wm.rec_eqn_infos_len {
+        let rec_now = if wm.recursion_json.is_none() || end.rec_eqns != wm.rec_eqn_infos_len {
             let r = e.recursion_json_indices(modules.constants(current));
             if wm.recursion_json.as_ref() == Some(&r) { None } else { Some(r) }
         } else {
@@ -707,12 +752,12 @@ impl BranchModuleStep {
         // reducibility at enableRealizationsForConst, even after scope changes.
         let views = &e.equation_views.views;
         let enabled = &e.equation_views.enabled;
-        if views.len() < wm.equation_views || enabled.len() < wm.equation_names {
+        if end.equation_views < wm.equation_views || end.equation_names < wm.equation_names {
             return Err("equation contexts shrank since previous checkpoint".into());
         }
-        let equation_views = (wm.equation_views.max(1)..views.len())
+        let equation_views = (wm.equation_views.max(1)..end.equation_views)
             .map(|i| views[i-1].equation_delta(&views[i], &mut add_name)).collect();
-        let equation_names = (wm.equation_names..enabled.len()).map(|i| {
+        let equation_names = (wm.equation_names..end.equation_names).map(|i| {
             let (n, v) = enabled[i];
             (add_name(n), v)
         }).collect();
@@ -721,20 +766,20 @@ impl BranchModuleStep {
             adoption_version: modules.adoption_version(),
             adoptions: adoptions.clone(),
             next_env_idx: env_len,
-            module_records: e.module_records.len(),
-            proof_docs: e.proof_docs.len(),
+            module_records: end.records,
+            proof_docs: end.docs,
             simp_len,
-            equation_views: views.len(),
-            equation_names: enabled.len(),
-            module_matchers: e.module_matchers.len(),
-            module_aux_lemmas: e.module_aux_lemmas.len(),
+            equation_views: end.equation_views,
+            equation_names: end.equation_names,
+            module_matchers: end.matchers,
+            module_aux_lemmas: end.lemmas,
             new_eqn_owners,
             new_wf,
             new_structural,
             new_thms,
             wf_id: Some((crate::shared::Shared::identity(&m.env().wf), m.env().wf.len())),
             structural_id: Some((crate::shared::Shared::identity(&m.env().structural), m.env().structural.len())),
-            rec_eqn_infos_len: e.rec_eqn_infos.len(),
+            rec_eqn_infos_len: end.rec_eqns,
             new_recursion: rec_now.clone(),
         };
         Ok((Self {
@@ -742,7 +787,7 @@ impl BranchModuleStep {
             constants,
             exports,
             records,
-            proof_docs: e.proof_docs[wm.proof_docs..].to_vec(),
+            proof_docs: e.proof_docs[wm.proof_docs..end.docs].to_vec(),
             native_terms,
             matcher_kinds,
             aux_flags,

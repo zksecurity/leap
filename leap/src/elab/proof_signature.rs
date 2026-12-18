@@ -1,7 +1,7 @@
 //! Proof-body signature transport and source-ordered worker environment updates.
 #![forbid(unsafe_code)]
 use super::branch_result::{
-    BranchModuleStep, BranchModuleWatermark, BranchRealizationMemo,
+    BranchModuleStep, BranchModuleWatermark, BranchRealizationMemo, ModulePrefix,
     BranchTransientHeader,
 };
 use super::branch_scope::{BranchExtensionScope, BranchNativeScope};
@@ -66,7 +66,7 @@ pub(super) struct ProofStepDelta {
     parser: Option<BranchParserView>,
     ext_scope: BranchExtensionScope,
     ext_states: BranchExtensionStatesDelta,
-    contexts: Vec<lean_meta::ProofRealization>,
+    context: Option<lean_meta::ProofRealization>,
 }
 
 impl ProofStepDelta {
@@ -78,7 +78,10 @@ impl ProofStepDelta {
         lean_meta::with_proof_runtime(e, |rt| {
             lean_meta::install_proof_scope_ref(rt, &self.ext_scope);
             self.ext_states.install_incremental(rt, &mut cursor.remapped_nodes)?;
-            lean_meta::ProofRealization::install(rt, &self.contexts)
+            if let Some(context) = &self.context {
+                context.install(rt)?;
+            }
+            Ok::<_, String>(())
         }).ok_or("proof worker has no Lean runtime")??;
         Ok(())
     }
@@ -105,28 +108,41 @@ impl ProofStepCapture {
         Self { shared_names, ..Self::default() }
     }
 
-    /// A declaration-time realization context can precede the next worker
-    /// job by several commands. Preserve its own prefix in the same log.
+    /// Each enable freezes a distinct environment, even inside one
+    /// declaration block. Move the permanent cursor to that prefix before
+    /// installing the worker's context, sharing only Lean's memo cell.
     pub(super) fn record_contexts(
         &mut self,
         e: &mut Elab<NativeMeta>,
         step_log: &ProofStepLog,
-        mut contexts: Vec<(Name, lean_meta::ProofRealization)>,
+        contexts: impl Iterator<Item = (Name, ModulePrefix, lean_meta::ProofRealization)>,
     ) -> Result<(), String> {
         lean_meta::with_proof_runtime(e, |rt| {
-            contexts.retain(|(n, context)| context.installed(rt, *n));
-        }).ok_or("realization capture has no Lean runtime")?;
-        if !contexts.is_empty() {
-            self.append(e, step_log, contexts.into_iter().map(|(_, c)| c).collect(), |_| Ok(()))?;
-        }
-        Ok(())
+            for (name, end, context) in contexts {
+                let step = context.with_source(rt, name, |rt| {
+                    let (module, update) = BranchModuleStep::capture_prefix(rt.host.elab_held(), &self.module_wm, &end)?;
+                    let (ext_scope, len) = lean_meta::capture_proof_scope_from(rt, self.scope_len);
+                    if len < self.scope_len {
+                        return Err("proof scope log shrank since previous checkpoint".into());
+                    }
+                    let ext_states = BranchExtensionStatesDelta::capture_frozen(rt, &mut self.ext_tracker)?;
+                    self.scope_len = len;
+                    self.module_wm.apply(update);
+                    Ok((module, ext_scope, ext_states))
+                })?;
+                if let Some((module, ext_scope, ext_states)) = step {
+                    let step = ProofStepDelta { module, parser: None, ext_scope, ext_states, context: Some(context) };
+                    step_log.lock().expect("proof step log lock").push(Some(Arc::new(Mutex::new(step))));
+                }
+            }
+            Ok(())
+        }).ok_or("realization capture has no Lean runtime")?
     }
 
     fn append<T>(
         &mut self,
         e: &mut Elab<NativeMeta>,
         step_log: &ProofStepLog,
-        contexts: Vec<lean_meta::ProofRealization>,
         capture: impl FnOnce(&mut lean_rt::interp::Rt<lean_meta::MetaHost<NativeMeta>>) -> Result<T, String>,
     ) -> Result<(usize, T), String> {
         let (module_step, wm_update) = BranchModuleStep::capture_incremental(e, &self.module_wm)?;
@@ -147,7 +163,7 @@ impl ProofStepCapture {
             parser: e.parser_view.as_ref().and_then(|view| self.parser.advance(view, &e.m.st.names, self.shared_names)),
             ext_scope,
             ext_states,
-            contexts,
+            context: None,
         }));
         let target_step = {
             let mut log = step_log.lock().expect("proof step log lock");
@@ -189,7 +205,7 @@ impl BranchProofSignature {
     ) -> Result<(usize, BranchTransientHeader, BranchNativeScope, BranchScopeOptions), String> {
         let transient = BranchTransientHeader::capture(e);
         let native_scope = BranchNativeScope::capture(&e.scope, &e.m, &e.file_text)?;
-        let (target_step, options) = cap.append(e, step_log, Vec::new(), |rt| {
+        let (target_step, options) = cap.append(e, step_log, |rt| {
             BranchScopeOptions::capture(rt).map_err(|lean_rt::interp::Trap(message)| message)
         })?;
         Ok((target_step, transient, native_scope, options))

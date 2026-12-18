@@ -2031,6 +2031,26 @@ impl BranchExtensionStatesDelta {
         }
         sync_version(rt, current).map_err(tr)?;
         sync_version(rt, checked_version).map_err(tr)?;
+        Self::capture_selected(rt, tracker, current, checked_version)
+    }
+
+    /// A declaration-time environment already folds its main and checked
+    /// extension versions into the persistent roots in its view.
+    pub(in crate::elab) fn capture_frozen<C: Core>(
+        rt: &mut Rt<H<C>>,
+        tracker: &mut BranchExtensionStateTracker,
+    ) -> Result<Self, String> {
+        Self::capture_selected(rt, tracker, 0, 0)
+    }
+
+    fn capture_selected<C: Core>(
+        rt: &mut Rt<H<C>>,
+        tracker: &mut BranchExtensionStateTracker,
+        current: usize,
+        checked_version: usize,
+    ) -> Result<Self, String> {
+        let tr = |Trap(message)| message;
+        let module = rt.elab().module;
         // Extensions that received Lean-only records (GrindEmatch, Simproc) are not in `carried`
         // because they are record-backed, yet workers cannot synthesize those records natively.
         // Sync their caught-up base states alongside `carried`.

@@ -1328,7 +1328,8 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     drop(out);
     if env_checked.scope() == 0 && !rt.host.elab_ref().async_proof && rt.host.elab_ref().proof_pool.is_some() {
         let shared = ProofRealization::capture(rt, n, &mut context);
-        rt.elab().proof_pool.as_mut().expect("module pool").note_realization(n, shared);
+        let prefix = crate::elab::branch_result::ModulePrefix::at(rt.host.elab_ref());
+        rt.elab().proof_pool.as_mut().expect("module pool").note_realization(n, prefix, shared);
     }
     rt.host.exts.realizations.declared.insert(n.0, State::from(context.clone()));
     let f = rt.host.fns.realization_helpers[3];
@@ -1394,28 +1395,46 @@ impl ProofRealization {
         Ok(Self { name, options, memo, order })
     }
 
-    pub(in crate::elab) fn installed<C: Core>(&self, rt: &Rt<H<C>>, n: Name) -> bool {
-        rt.host.exts.realizations.declared.get(&n.0)
-            .is_some_and(|c| c.ref_handle().field(2).same(self.memo.to_obj().borrow().erase()))
+    /// Select the very same persistent roots as Lean's realization. The
+    /// command keeps the append-only elaborator histories, so the caller
+    /// can select their corresponding prefixes while visiting these roots.
+    /// A declaration rolled back by its command has no step to publish.
+    pub(in crate::elab) fn with_source<C: Core, T>(
+        &self, rt: &mut Rt<H<C>>, n: Name, f: impl FnOnce(&mut Rt<H<C>>) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        let Some(decl) = rt.host.exts.realizations.declared.get(&n.0) else { return Ok(None); };
+        let decl = decl.ref_handle();
+        if !decl.field(2).same(self.memo.to_obj().borrow().erase()) { return Ok(None); }
+        let id = super::Env::of(decl.field(0)).map_err(|Trap(message)| message)?.scope();
+        let ctx = rt.host.exts.realizations.context(id);
+        let (mut core, mut view, records) = {
+            let body = ctx.body();
+            (rt.elab().m.fork_realization(&body.native), body.view.clone(), body.records.clone())
+        };
+        std::mem::swap(&mut rt.elab().m, &mut core);
+        view.swap(&mut rt.host.exts);
+        let records = super::super::RECORDS.with(|r| r.replace(records));
+        let result = f(rt);
+        super::super::RECORDS.with(|r| r.replace(records));
+        view.swap(&mut rt.host.exts);
+        std::mem::swap(&mut rt.elab().m, &mut core);
+        rt.elab().m.restore_realization(core);
+        result.map(Some)
     }
 
-    pub(in crate::elab) fn install<C: Core>(rt: &mut Rt<H<C>>, entries: &[Self]) -> Result<(), String> {
-        if entries.is_empty() { return Ok(()); }
+    pub(in crate::elab) fn install<C: Core>(&self, rt: &mut Rt<H<C>>) -> Result<(), String> {
         let module = rt.elab().module;
         let env = super::environment(rt, module).map_err(|Trap(message)| message)?;
         let env = super::Env::of(env.ref_handle()).map_err(|Trap(message)| message)?;
         let frozen = freeze(rt, env, false).map_err(|Trap(message)| message)?;
         let id = super::Env::of(frozen.borrow()).map_err(|Trap(message)| message)?.scope();
-        for entry in entries {
-            let name = entry.name.intern(&mut rt.elab().m.st().names);
-            let scopes = &mut rt.host.exts.realizations;
-            scopes.proof_enabled.insert(name, entry.order);
-            let context = Obj::ctor(0, [frozen.clone(), entry.options.to_obj(), entry.memo.to_obj().erase()], 0);
-            scopes.proof_contexts.insert(name.0, State::from(context));
-        }
-        let scopes = &rt.host.exts.realizations;
-        let context = scopes.context(id);
-        context.body.borrow_mut().as_mut().expect("new realization context").realizations_enabled = scopes.proof_enabled.clone();
+        let name = self.name.intern(&mut rt.elab().m.st().names);
+        let scopes = &mut rt.host.exts.realizations;
+        scopes.proof_enabled.insert(name, self.order);
+        let ctx = scopes.context(id);
+        ctx.body.borrow_mut().as_mut().expect("new realization context").realizations_enabled = scopes.proof_enabled.clone();
+        let context = Obj::ctor(0, [frozen, self.options.to_obj(), self.memo.to_obj().erase()], 0);
+        scopes.proof_contexts.insert(name.0, State::from(context));
         Ok(())
     }
 }
