@@ -1763,16 +1763,32 @@ pub fn environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<State> {
     rt.host.exts.envs.insert(module.0, initial.clone());
     let env = State::from(realize::initialize(rt, module, initial.ref_handle())?);
     let env = sync_const_gen(rt, env);
-    // Rebuilding an environment for a new constants epoch preserves the
-    // checked extension version, including one received by a worker.
-    let checked = rt.host.exts.worker_checked_exts.as_ref().map(|worker| &worker.state).or_else(||
-        rt.host.exts.proof_uses.as_ref().map(|uses| &uses.checked));
+    // A checked proof contributes its own extension changes. A forwarded
+    // command also owns explicit states (including the IR for declarations
+    // its earlier siblings compiled). Preserve those when rebuilding a
+    // constants epoch, even before the enclosing command publishes them.
+    let checked = rt.host.exts.worker_checked_exts.as_ref().map(|worker| worker.state.clone()).or_else(||
+        rt.host.exts.proof_uses.as_ref().map(|uses| uses.checked.clone()));
     let env = if let Some(checked) = checked
         && rt.host.exts.realizations.active() == 0
     {
         let kernel = env.ref_handle().field(2).task_result()
             .ok_or_else(|| Trap("pending checked kernel in command environment".into()))?;
-        let checked = replace_field(kernel, 3, checked.clone().into_obj());
+        let local = exts_version(kernel.field(3))?;
+        let joined = exts_version(checked.ref_handle())?;
+        let states = if local == 0 || local == joined {
+            checked.into_obj()
+        } else {
+            sync_version(rt, local)?;
+            sync_version(rt, joined)?;
+            let mut merged = realize::version_states(rt, local);
+            for (i, state) in realize::version_states(rt, joined) {
+                merged.insert(i, state);
+            }
+            let scope = realize::extension_scope(rt, local);
+            rt.host.exts.push_version(merged, scope)
+        };
+        let checked = replace_field(kernel, 3, states);
         State::from(replace_field(env.ref_handle(), 2, Obj::completed_task(checked, rt.tasks.owner_id())))
     } else { env };
     rt.host.exts.envs.insert(module.0, env.clone());
