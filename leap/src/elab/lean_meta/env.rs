@@ -4536,13 +4536,13 @@ fn memo_generation<C: Core>(h: &mut H<C>) -> u64 {
 
 /// The installation belongs to the selected view. Temporary and retired
 /// constants need not refer to the current installation of the same name.
-struct Lookup {
+struct SelectedConstant {
     constant: Constant,
     slot: Option<usize>,
     installation: Option<(Name, usize)>,
 }
 
-impl Lookup {
+impl SelectedConstant {
     fn complete(constant: Constant) -> Self {
         Self { constant, slot: None, installation: None }
     }
@@ -4596,7 +4596,7 @@ fn in_environments_view<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<
     r
 }
 
-fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<Option<Lookup>> {
+fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<Option<SelectedConstant>> {
     if !env.engine() {
         let name = name.downcast::<lean::Name>().map_err(Trap)?.to_owned();
         let found = if !env.full() {
@@ -4604,20 +4604,20 @@ fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) ->
         } else {
             lean_rt::calls::environment_find(rt, env.get().to_owned(), name, false)?
         };
-        return Ok(found.borrow().get().map(|c| Lookup::complete(Constant::of(c.erase()))));
+        return Ok(found.borrow().get().map(|c| SelectedConstant::complete(Constant::of(c.erase()))));
     }
     let id = env.scope();
     let consts = env.constants();
     if !env.full() {
         let value = constants_find(rt, consts, name)?;
         read_grind_constant(rt, name, value.as_ref().map(Constant::ref_handle));
-        return Ok(value.map(Lookup::complete));
+        return Ok(value.map(SelectedConstant::complete));
     }
     if constants_ref(consts).extra.is_some() {
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         if let Some(ci) = extra_constant(consts, n) {
             read_grind_constant(rt, name, Some(ci.ref_handle()));
-            return Ok(Some(Lookup::complete(Constant::from(ci))));
+            return Ok(Some(SelectedConstant::complete(Constant::from(ci))));
         }
     }
     let public = env.exporting();
@@ -4634,7 +4634,7 @@ fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) ->
             return Ok(None);
         }
         read_grind_constant(rt, name, Some(value.ref_handle()));
-        return Ok(Some(Lookup { constant: Constant::from(value), slot: Some(i), installation: None }));
+        return Ok(Some(SelectedConstant { constant: Constant::from(value), slot: Some(i), installation: None }));
     }
     environment_entry_miss(rt, env, consts, name, public, memo.map(|(generation, _)| generation))
 }
@@ -4642,7 +4642,7 @@ fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) ->
 #[inline(never)]
 fn environment_entry_miss<C: Core>(
     rt: &mut Rt<H<C>>, env: Env<'_>, consts: Ref<'_>, name: Ref<'_>, public: bool, generation: Option<u64>,
-) -> R<Option<Lookup>> {
+) -> R<Option<SelectedConstant>> {
     let n = super::syntax::native_name_ref(&mut rt.host, name);
     // Keep the selected installation with the signature in a frozen view.
     // Val never joins a proof, even if an earlier Info lookup already did.
@@ -4683,7 +4683,7 @@ fn environment_entry_miss<C: Core>(
         }
     }
     read_grind_constant(rt, name, found.as_ref().map(|(value, _)| value.ref_handle()));
-    Ok(found.map(|(c, at)| Lookup { constant: Constant::from(c), slot, installation: at.map(|i| (n, i)) }))
+    Ok(found.map(|(c, at)| SelectedConstant { constant: Constant::from(c), slot, installation: at.map(|i| (n, i)) }))
 }
 
 /// The object `form` of the constant `name` of `env` (both borrowed), or `none`: the one kept with the constant's
@@ -4740,8 +4740,8 @@ fn make_form<C: Core>(rt: &Rt<H<C>>, constant: Constant, form: Form) -> Obj {
     }
 }
 
-fn selected_form<C: Core>(rt: &mut Rt<H<C>>, found: Option<Lookup>, form: Form) -> R<Obj> {
-    let Some(Lookup { constant, slot, installation }) = found else { return Ok(Obj::scalar(0)) };
+fn selected_form<C: Core>(rt: &mut Rt<H<C>>, found: Option<SelectedConstant>, form: Form) -> R<Obj> {
+    let Some(SelectedConstant { constant, slot, installation }) = found else { return Ok(Obj::scalar(0)) };
     if let Some(i) = slot && let Some(o) = rt.host.exts.find_memo.entries[i].forms[form as usize].clone() {
         return Ok(o.into_obj());
     }
