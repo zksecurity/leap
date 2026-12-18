@@ -1313,7 +1313,7 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     let mut context = out.borrow().field(0).copy_ctor();
     context.set(0, saved);
     drop(out);
-    if env_checked.scope() == 0 && rt.host.elab_ref().proof_pool.is_some() {
+    if env_checked.scope() == 0 && !rt.host.elab_ref().async_proof && rt.host.elab_ref().proof_pool.is_some() {
         let shared = ProofRealization::capture(rt, n, &mut context);
         rt.elab().proof_pool.as_mut().expect("module pool").note_realization(n, shared);
     }

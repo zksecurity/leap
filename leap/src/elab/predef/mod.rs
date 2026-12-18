@@ -196,12 +196,85 @@ impl<C: Core> Elab<C> {
     /// bodies.
     pub fn add_pre_definitions(&mut self, preds: Vec<PreDef>) -> R<Elaborated> {
         let mut branch = Vec::new();
+        let views = self.equation_views.mark();
+        let opts = self.m.opts();
+        let changed = !opts.nonrecursive_eqns || !opts.deep_recursive_split || opts.defeq_use_backward;
+        let options = if self.async_proof && changed { self.proof_equation_options_mark() } else { None };
         let result = self.with_public_def_view(|me| me.add_pre_definitions_core(preds, &mut branch));
         // `commitConst` publishes the nested declarations, but not the proof's localRealizationCtxMap.
-        for n in branch {
-            self.realizations_enabled.remove(&n);
-            self.realization_env_len.remove(&n);
+        if !branch.is_empty() {
+            for n in branch {
+                self.realizations_enabled.remove(&n);
+                self.realization_env_len.remove(&n);
+                self.realization_snap.remove(&n);
+            }
+            self.equation_views.restore(views);
+            super::lean_meta::retain_declared_realizations::<C>(&self.realizations_enabled);
         }
+        if let Some(mark) = options { self.restore_proof_extension(mark); }
+        result
+    }
+
+    /// `finishElab` on the proof branch. The header's attributes belong
+    /// to the command. Lifted definitions keep their own attributes and
+    /// docstrings, with the branch's realization contexts in scope.
+    fn finish_proof_clique(
+        &mut self, group: &mut PreDefGroup, target: Name, later: bool, branch: &mut Vec<Name>,
+    ) -> R<()> {
+        let actions = std::mem::take(&mut group.realizations);
+        let attrs = group.members.iter().any(|(n, a)| *n != target && !a.is_empty());
+        let opts = self.m.opts();
+        let changed = !opts.nonrecursive_eqns || !opts.deep_recursive_split || opts.defeq_use_backward;
+        // An unobserved, final context dies with the proof. Only saving
+        // non-default options can produce a trace in that case.
+        if !later && !attrs && group.docs.is_empty() && !changed { return Ok(()); }
+
+        let saved = std::mem::replace(&mut self.decl_attrs, true);
+        let result = (|| {
+            if attrs {
+                self.apply_predef_group_attrs(group, |me, n, attrs| {
+                    if n == target { Ok(()) } else { me.apply_decl_attrs_at(n, attrs, false) }
+                })?;
+                group.recursive = false;
+                group.packed = None;
+            }
+            for action in &actions {
+                if let Enable(n) = *action && !self.realizations_enabled.contains_key(&n) {
+                    branch.push(n);
+                }
+            }
+            self.finish_predef_realizations(&actions)?;
+            if attrs || !group.docs.is_empty() {
+                if !self.compile_queue.is_empty() {
+                    // The worker needs executable code for these handlers.
+                    // The command runtime compiles the published declarations
+                    // in source order without repeating diagnostics.
+                    let replay = super::lean_meta::in_proof_worker().then(|| {
+                        let mut groups = self.compile_queue.clone();
+                        for g in &mut groups { g.errors = super::CompileErrors::Ignore; }
+                        (groups, self.inline_marks.clone(), self.implemented_by.clone())
+                    });
+                    self.lean_meta_compile()?;
+                    if let Some((groups, inlines, impls)) = replay {
+                        self.compile_queue = groups;
+                        self.inline_marks = inlines;
+                        self.implemented_by = impls;
+                    }
+                }
+                for (n, attrs) in &mut group.members {
+                    if let Some((_, doc, binders)) = group.docs.iter().find(|(d, _, _)| d == n) {
+                        self.add_doc_comment(*n, doc.clone(), binders.clone())?;
+                    }
+                    if *n != target {
+                        self.apply_decl_attrs_at(*n, attrs, true)?;
+                        attrs.clear();
+                    }
+                }
+                group.docs.clear();
+            }
+            Ok(())
+        })();
+        self.decl_attrs = saved;
         result
     }
 
@@ -307,23 +380,7 @@ impl<C: Core> Elab<C> {
             // (`addPreDefinitions` runs cliques in order), so later cliques can realize constants
             // (such as `congr_simp`) for earlier cliques.
             if self.async_proof {
-                // Both the equation options (asyncMode := .local) and the realization contexts belong to
-                // finishElab's branch. Only a later clique on that branch can consult these contexts.
-                let opts = self.m.opts();
-                let changed = !opts.nonrecursive_eqns || !opts.deep_recursive_split || opts.defeq_use_backward;
-                let trace = changed && self.trace_enabled("Elab.definition.eqns")?;
-                for action in group.realizations.drain(..) {
-                    match action {
-                        Enable(n) if cliques.peek().is_some() && !self.realizations_enabled.contains_key(&n) => {
-                            self.enable_realization_context(n);
-                            branch.push(n);
-                        }
-                        SaveOptions(n) if trace => {
-                            self.capture_trace("Elab.definition.eqns", &[Part::Text("saving equation-affecting options for "), Part::Name(n)])?;
-                        }
-                        _ => {}
-                    }
-                }
+                self.finish_proof_clique(&mut group, target, cliques.peek().is_some(), branch)?;
             } else {
                 for action in &group.realizations {
                     if let Enable(name) = *action {

@@ -7606,25 +7606,35 @@ fn aux_lemmas_ext_index<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
     Ok(ext_idx(ext.borrow().erase()))
 }
 
-/// `auxLemmasExt`'s module state at the start of a forked proof body ([`crate::elab::Elab::aux_lemma_cache_mark`]).
-pub(crate) struct AuxLemmaMark {
+/// The module state of an extension local to the proof branch.
+pub(crate) struct ProofExtensionMark {
     index: usize,
     state: Option<State>,
 }
 
 impl<C: Core> crate::elab::Elab<C> {
     /// The module's `auxLemmasExt` state as a forked proof body starts, which the body's end restores
-    /// ([`Self::restore_aux_lemma_cache`]).
-    pub(in crate::elab) fn aux_lemma_cache_mark(&mut self) -> Option<AuxLemmaMark> {
+    /// ([`Self::restore_proof_extension`]).
+    pub(in crate::elab) fn aux_lemma_cache_mark(&mut self) -> Option<ProofExtensionMark> {
         if !super::Meta::<C>::loaded() { return None; }
         let mut meta = super::Meta::enter(self)?;
         let rt = &mut meta.rt;
         let index = aux_lemmas_ext_index(rt).unwrap_or_else(|e| panic!("meta layer: auxLemmasExt: {e:?}"));
-        Some(AuxLemmaMark { index, state: rt.host.exts.base.get(&index).cloned() })
+        Some(ProofExtensionMark { index, state: rt.host.exts.base.get(&index).cloned() })
     }
-    /// Lean's `auxLemmasExt` as it was at `mark`: what Lean code added to it in a forked proof body stays on the
-    /// body's branch (`asyncMode := .local`), as the native elaborator's own auxiliary lemmas do.
-    pub(in crate::elab) fn restore_aux_lemma_cache(&mut self, mark: AuxLemmaMark) {
+    /// The equation options of the command branch before a proof
+    /// gives its lifted declarations their own options.
+    pub(in crate::elab) fn proof_equation_options_mark(&mut self) -> Option<ProofExtensionMark> {
+        if !super::file_build() { return None; }
+        let mut meta = super::Meta::enter(self)?;
+        let rt = &mut meta.rt;
+        let index = pext_idx_by_name(rt, "Lean.Meta.eqnOptionsExt")
+            .expect("equation options extension").expect("registered equation options extension");
+        Some(ProofExtensionMark { index, state: rt.host.exts.base.get(&index).cloned() })
+    }
+
+    /// Extensions using `asyncMode := .local` do not escape the proof.
+    pub(in crate::elab) fn restore_proof_extension(&mut self, mark: ProofExtensionMark) {
         let Some(mut meta) = super::Meta::enter(self) else { return };
         let rt = &mut meta.rt;
         let result = match mark.state {
@@ -7635,7 +7645,7 @@ impl<C: Core> crate::elab::Elab<C> {
             }
         };
         drop(meta);
-        result.unwrap_or_else(|e| panic!("meta layer: restoring auxLemmasExt: {e:?}"))
+        result.unwrap_or_else(|e| panic!("meta layer: restoring proof-local extension: {e:?}"))
     }
     /// Enter the auxiliary lemma `name` the native elaborator made into the `auxLemmasExt` of the environment Lean
     /// code sees (the caller's in a Lean callback), so that Lean's `mkAuxLemma` finds it as it finds its own.
@@ -10299,6 +10309,8 @@ thread_local! {
     static ZYGOTE_ARENA: std::cell::RefCell<Option<Result<lean_rt::region::RegionArena, ()>>> = const { std::cell::RefCell::new(None) };
     static IN_PROOF_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+pub(in crate::elab) fn in_proof_worker() -> bool { IN_PROOF_WORKER.get() }
 
 pub(super) fn mark_proof_worker_thread() {
     IN_PROOF_WORKER.with(|f| f.set(true));

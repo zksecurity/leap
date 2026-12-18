@@ -2358,7 +2358,7 @@ impl<C: Core> Elab<C> {
         if fork {
             self.truncate_module_lists(self.aux_decls.len(), aux_lemmas, matchers);
             if let Some(mark) = lean_aux_lemmas {
-                self.restore_aux_lemma_cache(mark);
+                self.restore_proof_extension(mark);
             }
         }
         result

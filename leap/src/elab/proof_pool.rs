@@ -619,7 +619,6 @@ pub(super) fn try_dispatch_eligible_body(
     let private_proof = exported == Exported::Absent;
     let group = PreDefGroup {
         members: vec![(decl_name, inputs.modifiers.attrs.clone())],
-        docs: inputs.modifiers.doc.clone().map(|d| vec![(decl_name, d, Syntax::missing())]).unwrap_or_default(),
         ..Default::default()
     };
 

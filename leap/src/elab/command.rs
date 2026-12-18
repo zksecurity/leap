@@ -2629,7 +2629,7 @@ impl<C: Core> Elab<C> {
         self.with_deprecation_attrs(attrs, |me| me.with_aux_name_base(decl, |me| {
             for a in attrs {
                 if me.attr_after_compilation(a) == after_compilation {
-                    if after_compilation {
+                    if after_compilation && !me.async_proof {
                         me.defer_attribute(decl, a);
                         continue;
                     }
