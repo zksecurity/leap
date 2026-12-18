@@ -15,7 +15,15 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
                 i += 1;
             }
         }
-        entries.extend(self.sealed_entries());
+        for (i, layer) in self.layers.iter().enumerate() {
+            for (key, value) in layer.iter() {
+                if let Some(value) = value {
+                    if !self.shadowed(key, i + 1) {
+                        entries.push((key, value));
+                    }
+                }
+            }
+        }
         for (k, v) in &self.local {
             entries.push((k, v));
         }

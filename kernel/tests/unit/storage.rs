@@ -243,7 +243,7 @@ mod tests {
         let mut entries = map.entries_cloned();
         entries.sort();
         assert_eq!(entries, [(Key(1), 101), (Key(3), 30), (Key(4), 44)]);
-        assert_eq!(map.sorted_local_entries(), [(&Key(1), &101), (&Key(4), &44)]);
+        assert_eq!(map.sorted_local_entries(), [(Key(1), 101), (Key(4), 44)]);
         let sorted: Vec<_> = map.sorted_sources_uncached().into_iter()
             .map(|(key, source)| {
                 let value = *map.get_sorted_value_uncached(&key, source).as_ref();

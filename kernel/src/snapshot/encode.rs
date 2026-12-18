@@ -511,14 +511,14 @@ fn write_decls<W: Write + Seek>(
             while bi < base_count && decls.is_overridden_or_removed(&base_decls[bi * 8]) {
                 bi += 1;
             }
-            if bi < base_count && (li == local.len() || base_decls[bi * 8] < *local[li].0) {
+            if bi < base_count && (li == local.len() || base_decls[bi * 8] < local[li].0) {
                 let rec = &base_decls[bi * 8..bi * 8 + 8];
                 written += 1;
                 decl_index[rec[0] as usize] = narrow(written);
                 out.u32s(DECLS, rec)?;
                 bi += 1;
             } else if li < local.len() {
-                let (&name, d) = local[li];
+                let (name, ref d) = local[li];
                 let rec = encode_decl_record(name, d, pool);
                 written += 1;
                 decl_index[name as usize] = narrow(written);

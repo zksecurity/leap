@@ -99,8 +99,13 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         false
     }
 
-    /// Live sealed entries in layer order. Only the newest binding of each key can contribute.
-    fn sealed_entries(&self) -> Vec<(&K, &V)> {
+    /// Live post-image entries in layer order, then private entries. Only the newest binding
+    /// of each key can contribute. Declaration entries own a name ID and an Arc handle.
+    fn post_image_entries(&self) -> Vec<(K, V)>
+    where
+        K: Clone,
+        V: Clone,
+    {
         let mut entries = Vec::new();
         let mut i = 0;
         while let Some(layer) = self.layers.get(i) {
@@ -108,24 +113,25 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
             for (key, value) in layer.iter() {
                 if let Some(value) = value {
                     if !self.shadowed(key, i) {
-                        entries.push((key, value));
+                        entries.push((key.clone(), value.clone()));
                     }
                 }
             }
+        }
+        for (key, value) in &self.local {
+            entries.push((key.clone(), value.clone()));
         }
         entries
     }
 
     /// Live post-image bindings in key order.
-    pub(crate) fn sorted_local_entries(&self) -> Vec<(&K, &V)>
+    pub(crate) fn sorted_local_entries(&self) -> Vec<(K, V)>
     where
-        K: Ord,
+        K: Ord + Clone,
+        V: Clone,
     {
-        let mut entries = self.sealed_entries();
-        for (key, value) in &self.local {
-            entries.push((key, value));
-        }
-        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let mut entries = self.post_image_entries();
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         entries
     }
 
@@ -147,11 +153,8 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
                 i += 1;
             }
         }
-        for (k, v) in self.sealed_entries() {
-            entries.push((k.clone(), v.clone()));
-        }
-        for (k, v) in &self.local {
-            entries.push((k.clone(), v.clone()));
+        for entry in self.post_image_entries() {
+            entries.push(entry);
         }
         entries
     }
@@ -160,6 +163,7 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
     pub(crate) fn sorted_sources_uncached(&self) -> Vec<(K, SortedSource)>
     where
         K: Ord + Clone,
+        V: Clone,
         (K, V): PageRecord,
     {
         let mut order: Vec<(K, SortedSource)> = Vec::with_capacity(self.len());
@@ -174,11 +178,8 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
                 i += 1;
             }
         }
-        for (k, _) in self.sealed_entries() {
-            order.push((k.clone(), SortedSource::Local));
-        }
-        for k in self.local.keys() {
-            order.push((k.clone(), SortedSource::Local));
+        for (k, _) in self.post_image_entries() {
+            order.push((k, SortedSource::Local));
         }
         order.sort_by(|a, b| a.0.cmp(&b.0));
         order
