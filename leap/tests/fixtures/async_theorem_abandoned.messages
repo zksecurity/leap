@@ -16,8 +16,15 @@ use `set_option diagnostics true` to get diagnostic information
   Nat
 44:8-44:32: warning: `asyncAbandonedDeprecated` has been deprecated: bad
 44:0-44:6: info: asyncAbandonedDeprecated : Nat
-46:0-48:9: error: unused universe parameter 'v'
-50:0-50:8: info: signature [] sorry
-50:0-50:8: info: theorem [] sorry sorry
-57:8-57:25: error: (kernel) unknown constant 'asyncAbandonedType'
-59:0-59:6: info: Nat : Type
+46:2-46:14: error: unexpected eliminator resulting type
+  Nat
+46:0-46:53: error: type of theorem `asyncAbandonedElim` is not a proposition
+  Nat
+48:2-48:17: error: Scoped attributes must be used inside namespaces
+48:0-48:58: error: type of theorem `asyncAbandonedScoped` is not a proposition
+  Nat
+50:0-52:9: error: unused universe parameter 'v'
+54:0-54:8: info: signature [] sorry
+54:0-54:8: info: theorem [] sorry sorry
+61:8-61:25: error: (kernel) unknown constant 'asyncAbandonedType'
+63:0-63:6: info: Nat : Type

@@ -739,8 +739,8 @@ pub struct Elab<C: Core> {
     /// constant (`supersede_hidden`).
     pub(in crate::elab) superseded: rustc_hash::FxHashSet<Name>,
     /// The asynchronous theorem the current declaration installed at its signature when its proof never reached
-    /// `commitConst`, whose attributes the main branch still applies.
-    pub(super) abandoned_theorem: Option<Name>,
+    /// `commitConst`, with its elaborated attributes, which the main branch still applies.
+    pub(super) abandoned_theorem: Option<(Name, Vec<Syntax>)>,
     /// The module's declarations the kernel refused that Lean's environment keeps as their preliminary constants
     /// (`publish_refused`): the module's constant of each is `addAsAxiom`'s axiom.
     pub(crate) refused_consts: Vec<Name>,

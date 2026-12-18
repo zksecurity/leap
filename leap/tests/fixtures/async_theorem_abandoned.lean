@@ -43,6 +43,10 @@ theorem asyncAbandonedRuntime : True := depthAtMissing
 
 #check (asyncAbandonedDeprecated)
 
+@[elab_as_elim] theorem asyncAbandonedElim : Nat := 7
+
+@[scoped coe_decl] theorem asyncAbandonedScoped : Nat := 7
+
 theorem asyncAbandonedSignature.{v} : True := by
   let _ := Type v
   trivial

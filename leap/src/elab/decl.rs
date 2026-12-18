@@ -2017,7 +2017,6 @@ impl<C: Core> Elab<C> {
                     let ty = self.fallback_theorem_type();
                     let sig = crate::env::Const { name: decl_name, lparams: Vec::new(), ty, kind: crate::env::Kind::Axiom, unsafe_: false };
                     self.install_abandoned_theorem(sig, export)?;
-                    self.abandoned_theorem = None;
                     return Err(x);
                 }
             }
@@ -2062,6 +2061,7 @@ impl<C: Core> Elab<C> {
         // Under `Elab.async` the theorem's body is elaborated and added in a task (`elabAsync`), whose messages the
         // command reports after its own (attributes are applied on the main branch). The task's exception is among
         // them (`wrapAsyncAsSnapshot` logs it), and the declaration ends with it.
+        let attrs = modifiers.attrs.clone();
         let inputs = DeclBodyInputs {
             kind, decl: decl.clone(), val: val.clone(), decl_id: decl_id.clone(), decl_name, unsafe_,
             header, ty, ty_stx, saved, header_ids, binder_ids, bfvars, body_lctx, used_for_thm, var_ids,
@@ -2091,6 +2091,7 @@ impl<C: Core> Elab<C> {
                         me.commit_async_decl_body(proof, commit)
                     }).or_else(|ex| {
                         me.install_abandoned_theorem(abandoned, export)?;
+                        me.abandoned_theorem = Some((decl_name, attrs));
                         me.log_async_exception(ex)?;
                         Err(Ex::abort())
                     }));
@@ -2182,7 +2183,6 @@ impl<C: Core> Elab<C> {
         self.install_const_with_limit(c, export, crate::kernel::worker::CheckLimit::default())?;
         self.m.kernel_omit(name);
         self.m.abandon_commit(name);
-        self.abandoned_theorem = Some(name);
         self.register_name_prefixes(name)
     }
 

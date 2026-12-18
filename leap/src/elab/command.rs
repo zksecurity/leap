@@ -1166,14 +1166,18 @@ impl<C: Core> Elab<C> {
             Err(x) => {
                 // `elabAsync` applies an asynchronous theorem's attributes on the main branch, its proof committed or
                 // not.
-                if abandoned == Some(name) {
-                    let attrs = super::initialize::attr_instances(&mods.arg(1));
+                if let Some((abandoned, attrs)) = abandoned
+                    && abandoned == name
+                {
                     let previous = std::mem::replace(&mut self.decl_attrs, true);
                     let r = self.decl_modifiers(&commands[0], name, examples[0], &command_ref)
                         .and_then(|()| self.apply_decl_attrs_at(name, &attrs, false))
                         .and_then(|()| self.apply_decl_attrs_at(name, &attrs, true));
                     self.decl_attrs = previous;
                     r?;
+                    // The after-compilation phase runs on the main branch too, before the command ends with the
+                    // proof's error.
+                    self.after_compilation()?;
                 }
                 return Err(x);
             }
