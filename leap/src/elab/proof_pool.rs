@@ -136,7 +136,7 @@ struct ProofInfo {
 
 struct ProofCommitPacket {
     aux_before: Result<usize, String>,
-    references: Vec<(crate::expr::syntax_value::SyntaxName, BranchSyntax)>,
+    references: Vec<(crate::expr::syntax_value::SyntaxName, crate::syntax::Info)>,
     declarations: Arc<ProofDeclarations>,
     realization_effects: Option<RealizationEffects>,
     rendered_errors: Vec<String>,
@@ -840,14 +840,14 @@ fn run_pool_job(
         };
 
         let [header_len, _, _] = header.positions();
-        // addDecl records its reference inside the proof. Only published
-        // declarations move to the command's diagnostic map.
+        // Lean.logAt reads getPos? and getTailPos? of addDecl's reference.
+        // Several auxiliaries can share an entire tactic or declaration.
         let references = realized.iter().map(|c| c.name)
             .chain(e.aux_decls[header_len..].iter().map(|a| a.name))
             .filter_map(|n| {
                 let reference = e.decl_refs.get(&n)?;
                 Some((crate::expr::syntax_value::SyntaxName::capture(&e.m.st.names, n),
-                    BranchSyntax::capture(reference, &e.m.st, &e.file_text)))
+                    reference.synth_info()))
             }).collect();
         let aux_decls: Vec<BranchAuxDecl> = e.aux_decls[header_len..].iter().map(|a| {
             BranchAuxDecl::capture(
@@ -1345,7 +1345,7 @@ fn commit_one_proof(
                         e.install_const_with_limit(st.c, st.export, st.limit).map_err(|ex| e.failure_text(ex))?;
                         e.m.env_get(name).cloned().expect("installed proof auxiliary")
                     };
-                    let reference = references.remove(&name).map(|r| r.replay(&mut e.m.st))
+                    let reference = references.remove(&name).map(|span| Syntax::ident(name).quoted_at(span))
                         .unwrap_or_else(|| pending.reference.clone());
                     e.decl_refs.insert(name, reference);
                     if let Some(axiom) = st.replacement {
