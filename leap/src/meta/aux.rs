@@ -15,7 +15,30 @@ struct ProofBranch {
     user: Name,
     private: Name,
     value: crate::env::proof::ProofValue,
-    children: OnceCell<Box<AuxDecls>>,
+    children: OnceCell<Box<[OnceCell<Entry>]>>,
+}
+
+impl ProofBranch {
+    fn installed(&self, env: &crate::env::Env) -> bool {
+        env.index_of(self.name).and_then(|i| env.proof_at(i)).is_some_and(|p| p.same_producer(&self.value))
+    }
+
+    fn child(&self, st: &Store, n: Name, realized: bool) -> Result<Option<&Entry>, String> {
+        let Some(rows) = self.value.children()? else { return Ok(None) };
+        for i in rows.matching(st.names.lean_hash(n), realized) {
+            let cache = self.children.get_or_init(|| (0..rows.len()).map(|_| OnceCell::new()).collect());
+            let slot = &cache[i];
+            if slot.get().is_none() {
+                let (constant, exported) = rows.read(st, i)?;
+                let _ = slot.set(Entry {
+                    constant, exported, check: Check::Ordinary, installation: None, axiom: OnceCell::new(), revision: 0,
+                });
+            }
+            let entry = slot.get().expect("decoded proof child");
+            if entry.constant.name == n { return Ok(Some(entry)); }
+        }
+        Ok(None)
+    }
 }
 
 impl ProofBranches {
@@ -39,7 +62,7 @@ impl ProofBranches {
         let parent = names.prefix(n);
         self.0.iter().filter(|b| {
             (names.is_prefix_of(b.user, parent) || names.is_prefix_of(b.private, parent))
-                && env.index_of(b.name).and_then(|i| env.proof_at(i)).is_some_and(|p| p.same_producer(&b.value))
+                && b.installed(env)
         }).max_by_key(|b| names.num_parts(b.user))
     }
 
@@ -48,13 +71,22 @@ impl ProofBranches {
     }
 
     pub(super) fn entry(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<&Entry> {
-        let b = self.owner(env, st, n)?;
-        b.children.get_or_init(|| {
-            let mut view = Box::<AuxDecls>::default();
-            b.value.children(st, |c, export, _| view.push(c, export))
-                .expect("published proof declarations");
-            view
-        }).entry(n)
+        self.owner(env, st, n)?.child(st, n, false).expect("published proof declarations")
+    }
+
+    /// Lean's `allRealizations` contains the original, private information
+    /// for reserved names made on any visible asynchronous branch.
+    pub(crate) fn realization(
+        &self, env: &crate::env::Env, st: &Store, n: Name, visible: impl Fn(Name) -> bool,
+    ) -> Result<Option<&Const>, String> {
+        for branch in self.0.iter().rev() {
+            if visible(branch.name) && branch.installed(env)
+                && let Some(entry) = branch.child(st, n, true)?
+            {
+                return Ok(Some(&entry.constant));
+            }
+        }
+        Ok(None)
     }
 }
 

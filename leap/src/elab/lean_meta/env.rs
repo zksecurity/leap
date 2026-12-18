@@ -4559,7 +4559,7 @@ impl SelectedConstant {
 /// A retained ConstantInfo after this environment's visibility, hidden-target
 /// and asynchronous commitment checks.
 pub(super) fn lookup_constant<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<Option<Constant>> {
-    in_environments_view(rt, |rt| Ok(environment_entry(rt, env, name)?.map(|found| found.info(rt))))
+    in_environments_view(rt, |rt| Ok(environment_entry(rt, env, name, false)?.map(|found| found.info(rt))))
 }
 
 /// Look up a constant in the caller's environment, retaining its typed view.
@@ -4597,7 +4597,42 @@ fn in_environments_view<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<
     r
 }
 
-fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<Option<SelectedConstant>> {
+/// Only reserved names consult Lean's `allRealizations` after a miss.
+/// A branch may publish its realizations after a negative lookup with
+/// `skipRealize`. Keep the two searches separate even on memo hits.
+fn proof_realization<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n: Name) -> R<Option<Const>> {
+    if rt.host.elab_ref().m.env().proof_branches.is_empty() || n.is_anon() { return Ok(None); }
+    let key = name.downcast::<lean::Name>().map_err(Trap)?.to_owned();
+    if !lean_rt::calls::is_reserved_name(rt, env.get().to_owned(), key)? { return Ok(None); }
+    let m = &rt.host.elab_ref().m;
+    let found = m.env().proof_branches.realization(m.env(), m.st_ref(), n, |owner| !hidden(rt, env, owner)).map_err(Trap)?;
+    Ok(found.cloned())
+}
+
+fn missing_entry<C: Core>(
+    rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, skip_realize: bool,
+) -> R<Option<SelectedConstant>> {
+    let found = if !skip_realize && !rt.host.elab_ref().m.env().proof_branches.is_empty() {
+        let n = super::syntax::native_name_ref(&mut rt.host, name);
+        realize::with_environment(rt, env, |rt| {
+            let Some(c) = proof_realization(rt, env, name, n)? else { return Ok(None) };
+            let version = ConstVersion::of(&c);
+            let info = match rt.host.exts.consts.get(&n.0).filter(|(v, _)| *v == version) {
+                Some((_, o)) => o.clone(),
+                None => {
+                    let o = State::from(encode_constant_info(&mut rt.host, &c));
+                    rt.host.exts.consts.insert(n.0, (version, o.clone()));
+                    o
+                }
+            };
+            Ok(Some(SelectedConstant::complete(Constant::from(info))))
+        })?
+    } else { None };
+    read_grind_constant(rt, name, found.as_ref().map(|f| f.constant.ref_handle()));
+    Ok(found)
+}
+
+fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, skip_realize: bool) -> R<Option<SelectedConstant>> {
     if !env.engine() {
         let name = name.downcast::<lean::Name>().map_err(Trap)?.to_owned();
         let found = if !env.full() {
@@ -4631,18 +4666,17 @@ fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) ->
     if let Some((_, Some(i))) = memo {
         let value = rt.host.exts.find_memo.entries[i].value.clone();
         if value.ref_handle().is_scalar() {
-            read_grind_constant(rt, name, None);
-            return Ok(None);
+            return missing_entry(rt, env, name, skip_realize);
         }
         read_grind_constant(rt, name, Some(value.ref_handle()));
         return Ok(Some(SelectedConstant { constant: Constant::from(value), slot: Some(i), installation: None }));
     }
-    environment_entry_miss(rt, env, consts, name, public, memo.map(|(generation, _)| generation))
+    environment_entry_miss(rt, env, consts, name, public, memo.map(|(generation, _)| generation), skip_realize)
 }
 
 #[inline(never)]
 fn environment_entry_miss<C: Core>(
-    rt: &mut Rt<H<C>>, env: Env<'_>, consts: Ref<'_>, name: Ref<'_>, public: bool, generation: Option<u64>,
+    rt: &mut Rt<H<C>>, env: Env<'_>, consts: Ref<'_>, name: Ref<'_>, public: bool, generation: Option<u64>, skip_realize: bool,
 ) -> R<Option<SelectedConstant>> {
     let n = super::syntax::native_name_ref(&mut rt.host, name);
     // Keep the selected installation with the signature in a frozen view.
@@ -4683,16 +4717,24 @@ fn environment_entry_miss<C: Core>(
             }
         }
     }
-    read_grind_constant(rt, name, found.as_ref().map(|(value, _)| value.ref_handle()));
-    Ok(found.map(|(c, at)| SelectedConstant { constant: Constant::from(c), slot, installation: at.map(|i| (n, i)) }))
+    let Some((c, at)) = found else { return missing_entry(rt, env, name, skip_realize) };
+    read_grind_constant(rt, name, Some(c.ref_handle()));
+    Ok(Some(SelectedConstant { constant: Constant::from(c), slot, installation: at.map(|i| (n, i)) }))
 }
 
 /// The object `form` of the constant `name` of `env` (both borrowed), or `none`: the one kept with the constant's
 /// `FindMemo` entry, made first when missing.
-fn find_form<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, form: Form) -> R<Obj> {
+fn find_form<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, form: Form, skip_realize: bool) -> R<Obj> {
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     in_environments_view(rt, |rt| {
         if env.engine() && env.full() && !name.is_scalar() {
+            if skip_realize && !rt.host.elab_ref().async_realized.is_empty() {
+                let n = super::syntax::native_name_ref(&mut rt.host, name);
+                if realize::with_environment(rt, env, |rt| Ok(off_branch(rt.elab(), n)))? {
+                    read_grind_constant(rt, name, None);
+                    return Ok(Obj::scalar(0));
+                }
+            }
             let id = env.scope();
             let consts = env.constants();
             if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
@@ -4702,10 +4744,8 @@ fn find_form<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, form: Form
                 if let Some(i) = rt.host.exts.find_memo.get(name, bindings, public, generation) {
                     let entry = &rt.host.exts.find_memo.entries[i];
                     if entry.value.ref_handle().is_scalar() {
-                        if rt.host.grind_simprocs.is_reading() {
-                            read_grind_constant_slow(rt, name, None);
-                        }
-                        return Ok(Obj::scalar(0));
+                        let found = missing_entry(rt, env, name, skip_realize)?;
+                        return selected_form(rt, found, form);
                     }
                     if let Some(cached) = entry.forms[form as usize].as_ref() {
                         let cached = cached.clone();
@@ -4723,11 +4763,11 @@ fn find_form<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, form: Form
                     rt.host.exts.find_memo.entries[i].forms[form as usize] = Some(State::from(o.clone()));
                     return Ok(o);
                 }
-                let found = environment_entry_miss(rt, env, consts, name, public, Some(generation))?;
+                let found = environment_entry_miss(rt, env, consts, name, public, Some(generation), skip_realize)?;
                 return selected_form(rt, found, form);
             }
         }
-        let found = environment_entry(rt, env, name)?;
+        let found = environment_entry(rt, env, name, skip_realize)?;
         selected_form(rt, found, form)
     })
 }
@@ -5646,7 +5686,7 @@ pub(super) fn induct_num_ctors_in_env<C: Core>(
 
 /// The constant `name` of `env` (both borrowed), an `Option ConstantInfo`.
 fn find_constant<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<Obj> {
-    find_form(rt, env, name, Form::Info)
+    find_form(rt, env, name, Form::Info, false)
 }
 lean_rt::prim! {
     /// `Environment.find? (env) (n) (skipRealize)`.
@@ -5661,7 +5701,7 @@ lean_rt::prim! {
                 checked
             }
         };
-        find_constant(rt, checked_env, name.borrow())
+        find_form(rt, checked_env, name.borrow(), Form::Info, skip_realize & 1 != 0)
     }
 }
 lean_rt::prim! {
@@ -5702,7 +5742,7 @@ fn constant_val(ci: Ref<'_>) -> Ref<'_> {
 }
 /// `findConstVal? (env) (n)` (both borrowed): an `Option ConstantVal`.
 pub(super) fn find_const_val_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<Obj> {
-    find_form(rt, env, name, Form::Val)
+    find_form(rt, env, name, Form::Val, false)
 }
 lean_rt::prim! {
     fn find_const_val[C: Core](rt: H<C>, env: Obj, name: Obj, skip_realize: u8) -> Obj {
@@ -5710,7 +5750,7 @@ lean_rt::prim! {
         if !checked_env.engine() || has_lean_async(checked_env) {
             return rt.fallback_fn((env, name, skip_realize));
         }
-        find_const_val_in(rt, checked_env, name.borrow())
+        find_form(rt, checked_env, name.borrow(), Form::Val, skip_realize & 1 != 0)
     }
 }
 lean_rt::prim! {
@@ -5720,7 +5760,7 @@ lean_rt::prim! {
             return rt.fallback_fn((env, name, skip_realize));
         }
         // `Task (Option AsyncConstantInfo)`.
-        let r = find_form(rt, checked_env, name.borrow(), Form::Async)?;
+        let r = find_form(rt, checked_env, name.borrow(), Form::Async, skip_realize & 1 != 0)?;
         Ok(Obj::completed_task(r, rt.tasks.owner_id()))
     }
 }
@@ -5731,7 +5771,7 @@ lean_rt::prim! {
         if !checked_env.engine() || has_lean_async(checked_env) {
             return rt.fallback_fn((env, name, skip_realize));
         }
-        find_form(rt, checked_env, name.borrow(), Form::Async)
+        find_form(rt, checked_env, name.borrow(), Form::Async, skip_realize & 1 != 0)
     }
 }
 /// The `AsyncConstantInfo` of a completed declaration.
@@ -5971,7 +6011,7 @@ fn environment_contains_miss<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref
         let _meter = super::meters::enter(super::meters::Kind::Environment);
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         if !skip_realize {
-            if contains_any_named(rt, env, name, n)? == 1 { return Ok(1); }
+            if contains_any_named(rt, env, name, n)? == 1 || proof_realization(rt, env, name, n)?.is_some() { return Ok(1); }
             // `findAsyncConst?`'s `allRealizations`: a reserved name the module realized, on whichever branch and
             // whatever the environment exports, keyed on it or made by the realization of another key.
             let e = rt.elab();
@@ -6005,11 +6045,12 @@ fn contains_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64
 }
 #[inline]
 fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n: Name) -> R<u64> {
-    let e = rt.elab();
-    if !e.async_realized.is_empty() && e.async_realized.contains(&n) && !e.branch_realized.contains(&n) {
-        return Ok(0);
-    }
+    if off_branch(rt.elab(), n) { return Ok(0); }
     contains_any_named(rt, env, name, n)
+}
+#[inline]
+fn off_branch<C: Core>(e: &crate::elab::Elab<C>, n: Name) -> bool {
+    !e.async_realized.is_empty() && e.async_realized.contains(&n) && !e.branch_realized.contains(&n)
 }
 fn contains_any<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64> {
     let n = super::syntax::native_name_ref(&mut rt.host, name);

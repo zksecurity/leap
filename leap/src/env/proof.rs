@@ -183,6 +183,7 @@ struct Children {
 
 #[derive(Debug)]
 struct ChildEntry {
+    name_hash: u64,
     export: Exported,
     limit: CheckLimit,
     checked_row: usize,
@@ -204,6 +205,28 @@ pub(crate) struct Child<'a> {
 pub(crate) struct CheckedChildren {
     pub(crate) declarations: Box<[Const]>,
     pub(crate) before: usize,
+}
+
+pub(crate) struct ChildRows<'a> {
+    proof: &'a ProofValue,
+    children: &'a Children,
+}
+
+impl ChildRows<'_> {
+    pub(crate) fn len(&self) -> usize { self.children.entries.len() }
+
+    pub(crate) fn matching(&self, hash: u64, realized: bool) -> impl Iterator<Item = usize> {
+        self.children.entries.iter().enumerate().rev().filter_map(move |(i, entry)| {
+            (entry.name_hash == hash && (!realized || entry.realized)).then_some(i)
+        })
+    }
+
+    pub(crate) fn read(&self, st: &Store, i: usize) -> Result<(Const, Exported), String> {
+        let bytes = self.proof.bytes(self.children.range)?;
+        let section = ConstSection::parse(&bytes)?;
+        let c = section.decode_const(i, None, &mut SharedStoreSink { st }, &mut Default::default());
+        Ok((c, self.children.entries[i].export))
+    }
 }
 
 /// The job owns the only publisher, even while queued. An exit at any
@@ -228,7 +251,10 @@ impl ProofPublisher {
                         cs.push(replacement);
                         cs.len() - 1
                     } else { i };
-                    ChildEntry { export: d.export, limit: d.limit, checked_row, realized: d.realized }
+                    ChildEntry {
+                        name_hash: st.names.lean_hash(d.constant.name),
+                        export: d.export, limit: d.limit, checked_row, realized: d.realized,
+                    }
                 }).collect();
                 let range = self.0.storage.write(&const_section::write(st, &cs, env), 1)?;
                 let records = if records.is_empty() { None } else { Some(self.0.storage.write(records, 1)?) };
@@ -321,18 +347,12 @@ impl ProofValue {
         Ok(CheckedProof::Committed(Some(CheckedChildren { declarations, before: children.before })))
     }
 
-    /// The branch is immutable at commitConst. A later elaborator can
-    /// inspect it before the driver has installed its output.
-    pub(crate) fn children(&self, st: &Store, mut add: impl FnMut(Const, Exported, bool)) -> Result<(), String> {
-        let Publication::Committed { children: Some(children), .. } = self.publication()? else { return Ok(()) };
-        let bytes = self.bytes(children.range)?;
-        let section = ConstSection::parse(&bytes)?;
-        let mut memo = Default::default();
-        for (i, entry) in children.entries.iter().enumerate() {
-            let c = section.decode_const(i, None, &mut SharedStoreSink { st }, &mut memo);
-            add(c, entry.export, entry.realized);
-        }
-        Ok(())
+    /// The declarations and realizations visible after `commitConst`.
+    /// The hash is only a filter. Readers compare the decoded name in
+    /// their own store before using a candidate.
+    pub(crate) fn children(&self) -> Result<Option<ChildRows<'_>>, String> {
+        let Publication::Committed { children: Some(children), .. } = self.publication()? else { return Ok(None) };
+        Ok(Some(ChildRows { proof: self, children }))
     }
 
     pub(crate) fn records(&self, names: &mut crate::name::Names) -> Result<Vec<crate::record::Record>, String> {
