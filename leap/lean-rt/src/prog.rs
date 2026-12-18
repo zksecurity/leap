@@ -467,10 +467,11 @@ pub fn eval_bi_obj(bi: Bi, a: &[u64]) -> Option<u64> {
                 match bi {
                     Bi::RefGet => Some(Ref::from_word(a[2]).read_ref_cell(false).into_raw() as u64),
                     Bi::RefTake => {
-                        if crate::interp::ref_undo_watching() {
+                        let cell = Ref::from_word(a[2]);
+                        if cell.is_shared_cell() || crate::interp::ref_undo_watching() {
                             return None;
                         }
-                        Some(Ref::from_word(a[2]).read_ref_cell(true).into_raw() as u64)
+                        Some(cell.read_ref_cell(true).into_raw() as u64)
                     }
                     Bi::StrGet { .. } => {
                         if a[1] & 1 == 0 { return None; }

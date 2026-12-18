@@ -1342,9 +1342,8 @@ pub struct Rt<H: Host> {
     pub(crate) fallback_native: FxHashMap<u32, crate::native::NativeFn>,
     /// Prepared code kept across runs ([`Rt::open_prepared`]).
     pub(crate) prepared: Option<Box<crate::prepared::Store>>,
-    /// The value last taken from each converted cell (an escaped or shared one, `ST.Ref.take`), unowned, by the cell's
-    /// address: the cell's next write offers it to the host as the value it replaces ([`Host::retain_cell_value`]).
-    pub(crate) taken: rustc_hash::FxHashMap<usize, usize>,
+    /// Outstanding `ST.Ref.take` operations on escaped or shared cells, keyed by cell address.
+    pub(crate) taken: rustc_hash::FxHashMap<usize, crate::prims::sys::TakenRef>,
     /// What this forked process learns for its parent ([`crate::learned`]).
     pub(crate) learning: Option<Box<crate::learned::Learning>>,
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
@@ -3829,14 +3828,8 @@ impl<H: Host> Rt<H> {
                     #[cfg(not(feature = "rc-check"))]
                     if inline {
                         let r = ref_at!(reference);
-                        if take {
-                            self.note_ref_before_write(r);
-                        }
-                        let value = r.read_ref_cell(take).into_raw();
-                        if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {
-                            self.taken.insert(r.addr(), value as usize);
-                        }
-                        wr!(x, value as u64);
+                        let value = if take { crate::prims::sys::take_ref(self, r) } else { r.read_ref_cell(false) };
+                        wr!(x, value.into_raw() as u64);
                         continue;
                     }
                     #[cfg(feature = "rc-check")]
@@ -4814,10 +4807,9 @@ mod tests {
                     let cell = Obj::new_cell_in(REF, old.clone(), Obj::scalar(0), context);
                     if persistent {
                         cell.borrow().header().unwrap().rc.store(0, std::sync::atomic::Ordering::Relaxed);
-                        if !fail {
-                            old.mark_mt();
-                            drop(cell.borrow().read_ref_cell(true));
-                        }
+                        old.mark_mt();
+                        drop(crate::prims::sys::take_ref(&mut rt, cell.borrow()));
+                        assert_eq!(cell.borrow().cell_value_addr(), 0);
                     }
                     let result = rt.call(f, &[cell.borrow().addr() as u64, value.clone().into_raw() as u64]);
                     assert_eq!(result.is_err(), escaped && fail);
@@ -4825,7 +4817,11 @@ mod tests {
                     assert_eq!(rt.host.calls, usize::from(escaped));
                     assert_eq!(cell.borrow().cell_value_addr(), if escaped && fail { old_addr } else { value_addr });
                     assert_eq!(cell.borrow().cell_context(), if escaped && !persistent { ESCAPED_CONTEXT } else { context });
-                    if persistent { cell.borrow().header().unwrap().rc.store(1, std::sync::atomic::Ordering::Relaxed); }
+                    if persistent {
+                        assert!(rt.taken.is_empty());
+                        assert_eq!(cell.borrow().read_ref_cell(false).borrow().addr(), if fail { old_addr } else { value_addr });
+                        cell.borrow().header().unwrap().rc.store(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     drop(cell);
                     assert!(old.borrow().is_sole_reference() && value.borrow().is_sole_reference());
                     drop((old, value));

@@ -416,14 +416,11 @@ impl<'a, T> Ref<'a, StRef<T>> {
     }
 
     /// Move the value out of this cell, owned, give it to `f`, which may run Lean code that does not read this cell
-    /// (it is empty meanwhile), and put back what `f` gives through `ST.Ref.set`: Lean's `ST.Ref.take` then `set`. An
-    /// error of `f` leaves it empty.
+    /// (it is empty meanwhile), and put back what `f` gives through `ST.Ref.set`: Lean's `ST.Ref.take` then `set`.
+    /// On error a shared cell recovers its original value, and a local one stays empty.
     pub fn take_with<H: Host, U>(self, rt: &mut Rt<H>, f: impl FnOnce(&mut Rt<H>, Obj<T>) -> R<(Obj<T>, U)>) -> R<U> {
         let cell = self.erase();
-        let value = cell.read_ref_cell(true);
-        if cell.is_shared_cell() || cell.cell_context() == ESCAPED_CONTEXT {
-            rt.taken.insert(cell.addr(), value.borrow().addr());
-        }
+        let value = crate::prims::sys::take_ref(rt, cell);
         // SAFETY: a `StRef<T>` cell holds values of type `T`.
         let value: Obj<T> = unsafe { value.cast() };
         let (value, result) = match f(rt, value) {
