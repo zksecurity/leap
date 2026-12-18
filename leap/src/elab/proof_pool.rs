@@ -351,6 +351,9 @@ pub(crate) struct ProofPoolSession {
     inline_marks: Vec<(Name, u8, bool)>,
     implemented_by: Vec<(Name, Name)>,
     current_cmd_id: usize,
+    /// Earlier commands can be installed only before this command starts
+    /// elaborating or when it returns to the driver.
+    expanding: bool,
     async_linter: bool,
     /// Proof results received from workers during this module.
     pub(crate) worker_proofs: usize,
@@ -410,6 +413,7 @@ impl ProofPoolSession {
             inline_marks: Vec::new(),
             implemented_by: Vec::new(),
             current_cmd_id: 0,
+            expanding: false,
             async_linter: false,
             worker_proofs: 0,
             next_worker_epoch: 1 << 26,
@@ -437,6 +441,7 @@ impl ProofPoolSession {
     }
 
     pub(crate) fn begin_command(&mut self, cmd_index: usize, cmd_line: usize, cmd_kind: Option<String>, async_linter: bool) {
+        self.expanding = !self.pending_proofs.is_empty();
         self.async_linter = async_linter;
         self.enabled_in_command = false;
         self.current_cmd_id = self.messages.buckets.len();
@@ -1310,29 +1315,45 @@ pub(crate) fn drain_pending_proofs(
 }
 
 impl<C: crate::core::Core> Elab<C> {
-    /// Only consecutive theorem declarations can dispatch a new proof
-    /// before the preceding proof's declarations need to be installed.
-    pub(crate) fn can_pipeline_theorem(&self, syntax: &Syntax) -> bool {
-        syntax.kind() == self.k.declaration && syntax.nargs() > 1 && syntax.arg(1).kind() == self.k.theorem
+    /// Decide whether to overlap this command with earlier proofs at the
+    /// end of macro expansion. In particular a command macro can produce a
+    /// theorem. Scope modifiers in front of it introduce no declarations.
+    /// Once the command body starts, callbacks, compiler invocations and
+    /// snapshot tasks can query published proofs, but must never commit one
+    /// into a state that a subsequent restore could discard.
+    pub(super) fn enter_expanded_command(&mut self, syntax: &Syntax) -> R<()> {
+        let Some(pool) = self.proof_pool.as_mut() else { return Ok(()) };
+        if !pool.expanding || lean_meta::in_forwarded_command::<C>() { return Ok(()) }
+        let k = &self.k;
+        if syntax.kind() == k.in_cmd && syntax.nargs() > 2
+            && [k.open, k.set_option, k.omit, k.include].contains(&syntax.arg(0).kind())
+        {
+            return Ok(());
+        }
+        pool.expanding = false;
+        if syntax.kind() == k.declaration && syntax.nargs() > 1 && syntax.arg(1).kind() == k.theorem {
+            return Ok(());
+        }
+        // A definition can reuse a closed term that a previous proof
+        // realized. Install and compile that prefix before its elaboration.
+        let native = (self as &mut dyn std::any::Any).downcast_mut::<Elab<NativeMeta>>().expect("native proof pool");
+        drain_pending_proofs(native, None, 0).map_err(Ex::error)?;
+        native.compile_committed_proofs()
     }
 
     /// A sibling or handler can still append runtime-local data to the
     /// enclosing command's messages and info trees. Only the final command
     /// can pass its linter to a proof producer.
     pub(super) fn with_command_continuation<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = self.proof_pool.as_mut().map(|pool| std::mem::take(&mut pool.async_linter));
+        let saved = self.proof_pool.as_mut().map(|pool| {
+            (std::mem::take(&mut pool.async_linter), std::mem::take(&mut pool.expanding))
+        });
         let result = f(self);
         if let Some(saved) = saved {
-            self.proof_pool.as_mut().expect("active command").async_linter = saved;
+            let pool = self.proof_pool.as_mut().expect("active command");
+            (pool.async_linter, pool.expanding) = saved;
         }
         result
-    }
-
-    /// A realization can replace a closed term in the compiler cache. Publish
-    /// earlier proof code before a later definition chooses its lifted names.
-    pub(super) fn compile_pending_proofs(&mut self) -> R<()> {
-        self.drain_pending_proofs_barrier().map_err(Ex::error)?;
-        self.compile_committed_proofs()
     }
 
     /// Keep the command's queue intact, including the offsets of its cliques.

@@ -114,10 +114,11 @@ impl<C: Core> Elab<C> {
             "Lean.Elab.ConfigEval.declareTermConfigElab" => ConfigMonad::Term,
             "Lean.Elab.ConfigEval.declareTacticConfig" => ConfigMonad::Tactic,
             "Lean.Elab.ConfigEval.declareCommandConfig" => ConfigMonad::Command,
-            "Lean.Elab.ConfigEval.defEvalConfigItemCmd" => return Some(self.elab_def_eval_config_item(c)),
+            "Lean.Elab.ConfigEval.defEvalConfigItemCmd" => return Some(self.enter_expanded_command(c)
+                .and_then(|()| self.elab_def_eval_config_item(c))),
             _ => return None,
         };
-        Some(self.expand_declare_config_elab(c, monad))
+        Some(self.enter_expanded_command(c).and_then(|()| self.expand_declare_config_elab(c, monad)))
     }
 
     // Identifiers of quotations.

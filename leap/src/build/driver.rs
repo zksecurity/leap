@@ -2999,11 +2999,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         // runLintersAsync uses the enclosing command's options after
         // elaboration. A local `set_option ... in` only affects the proof.
         let async_linter = e.proof_pool.is_some() && !terminal && e.scope_option("Elab.async").as_deref() != Some("false");
-        // A non-theorem command can enter a temporary environment, compile
-        // code, or inspect a declaration's private helpers. Join outside
-        // its save points, before any of those operations begins.
-        if !e.pending_proof_names.is_empty()
-            && (!async_linter || !e.can_pipeline_theorem(&top_ref))
+        // A synchronous command starts with every earlier task settled.
+        // For an asynchronous one the elaborator identifies its declaration
+        // after macro expansion, before entering any declaration scopes.
+        if !async_linter && !e.pending_proof_names.is_empty()
             && let Err(reason) = crate::elab::proof_pool::drain_pending_proofs(e, Some(&mut consts), 0)
         {
             return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });

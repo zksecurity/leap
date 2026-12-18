@@ -2942,13 +2942,6 @@ impl<C: Core> Meta<C> {
     /// Run the command elaborator `f` on `stx` (consumed): `Ok(Some(records))`, the records of what it added to
     /// extensions (its constants are added as it adds them), or `Ok(None)` when it throws `unsupportedSyntax`.
     fn run_command(&mut self, f: u32, stx: Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String> {
-        // A command may compile a temporary declaration under withoutModifyingEnv.
-        // Commit preceding proofs and their helpers before it captures that environment.
-        self.rt.elab().drain_pending_proofs_barrier()?;
-        self.run_command_in_view(f, stx)
-    }
-
-    fn run_command_in_view(&mut self, f: u32, stx: Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String> {
         let cmd = closure(&mut self.rt, f).map_err(|Trap(t)| format!("meta layer: {t}"))?;
         self.run_lean_command(stx.clone(), |rt, spec| {
             lean_rt::calls::run_command(rt, spec, cmd.clone(), stx.clone(), lean_rt::typed::Erased)
@@ -6378,9 +6371,6 @@ impl<C: Core> Elab<C> {
     /// Lean's `compileDecls` on the first `n` definitions of the compile queue, with the code generation hints applied
     /// so far.
     pub(super) fn compile_queued(&mut self, n: usize) -> R<()> {
-        if n != 0 {
-            self.compile_pending_proofs()?;
-        }
         let rest = self.compile_queue.split_off(n);
         let groups = std::mem::replace(&mut self.compile_queue, rest);
         let inlines = std::mem::take(&mut self.inline_marks);
@@ -6448,7 +6438,6 @@ impl<C: Core> Elab<C> {
 
     /// Compile a published declaration group before elaborating its dependents.
     pub(super) fn compile_published(&mut self, names: &[Name]) -> R<()> {
-        self.compile_pending_proofs()?;
         let group = super::CompileGroup { names: names.to_vec(), errors: super::CompileErrors::Report, reference: self.reference.clone(), realized_for: None, compiler_options: None };
         self.compile_batch(&[group], &[], &[], false)
     }
@@ -6456,7 +6445,6 @@ impl<C: Core> Elab<C> {
     /// Compile the executable part of recursive recovery within its synchronous attempt.
     /// If the compiler declines it, the caller restores the clique and installs sorry bodies.
     pub(super) fn compile_recovery(&mut self, from: usize) -> R<()> {
-        self.compile_pending_proofs()?;
         let groups = self.compile_queue.split_off(from);
         self.compile_batch(&groups, &[], &[], true)
     }
@@ -7206,19 +7194,6 @@ impl<C: Core> Elab<C> {
 
     /// Run an interpreted builtin command on the native environment and retain its extension entries.
     pub(super) fn lean_builtin_command(&mut self, decl: &str, label: &str, core_tactic: bool, stx: &crate::parse::stx::Stx) -> R<()> {
-        self.builtin_command_with(decl, label, core_tactic, stx, Meta::run_command)
-    }
-
-    /// Run a builtin whose only effects are extension entries in the
-    /// caller's view. It needs no compiler boundary or proof join.
-    pub(super) fn lean_extension_command(&mut self, decl: &str, label: &str, stx: &crate::parse::stx::Stx) -> R<()> {
-        self.builtin_command_with(decl, label, false, stx, Meta::run_command_in_view)
-    }
-
-    fn builtin_command_with(
-        &mut self, decl: &str, label: &str, core_tactic: bool, stx: &crate::parse::stx::Stx,
-        run: impl FnOnce(&mut Meta<C>, u32, Obj<lean_rt::views::Syntax>) -> Result<Option<Vec<LeanRecord>>, String>,
-    ) -> R<()> {
         let Some(mut meta) = Meta::enter(self) else { return err(format!("{label} needs the meta layer")) };
         let Some(f) = meta.rt.find_str(decl) else {
             return err(format!("meta layer: no IR for {decl}"));
@@ -7226,7 +7201,7 @@ impl<C: Core> Elab<C> {
         let out = meta.core_run(core_tactic, label, |meta| {
             let source = meta.rt.host.source.clone();
             let l = parser::encode_stx(&mut meta.rt.host, source.borrow(), stx);
-            run(meta, f, l)
+            meta.run_command(f, l)
         });
         drop(meta);
         match out {
@@ -7993,13 +7968,6 @@ impl<C: Core> Elab<C> {
     /// Lean's handler of the attribute `name`, whichever module registers it, applied to `decl` (`inst`, an
     /// `attrInstance`) through `LeapMeta.runAttribute`.
     pub(super) fn lean_meta_handler(&mut self, decl: crate::name::Name, inst: &Stx, name: &str) -> Option<R<()>> {
-        // A Lean attribute can inspect or transform its declaration's
-        // proof. Join its producer before entering the handler's environment.
-        if self.pending_proof_names.contains(&decl)
-            && let Err(error) = self.drain_pending_proofs_barrier()
-        {
-            return Some(err(error));
-        }
         let n = self.m.n(name);
         let mut meta = Meta::enter(self)?;
         let ran = meta.run_attribute(decl, n, inst);

@@ -663,10 +663,6 @@ impl<C: Core> Elab<C> {
     /// Lean's snapshot tasks `tasks` reported, each run to its end in the order logged: their trees' messages added
     /// to the log (`SnapshotTree.runAndReport`).
     pub(in crate::elab) fn report_snapshot_tasks(&mut self, tasks: LeanSnapshotTasks) -> Result<(), String> {
-        if !self.pending_proof_names.is_empty() {
-            self.drain_pending_proofs_barrier()?;
-            self.report_command_kernel_refusals(0).map_err(|ex| self.failure_text(ex))?;
-        }
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
         let rt = &mut meta.rt;
         let reported = (|| {

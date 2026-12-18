@@ -612,10 +612,10 @@ impl<C: Core> Elab<C> {
     /// checking task, whose kernel error is the command's message. Each is logged at its declaration (not after a
     /// parse error, whose log discards it) and replaced in the command's constants as at the module's kernel mark.
     pub(crate) fn report_command_kernel_refusals(&mut self, from: usize) -> R<()> {
-        if !self.pending_proof_names.is_empty() {
-            return Ok(());
-        }
-        let names: Vec<crate::name::Name> = self.effects.consts.get(from..).unwrap_or_default().iter().map(|c| c.name).collect();
+        // Pending theorems report through their own snapshot. A nested
+        // command still observes the checks of its own declarations.
+        let names: Vec<crate::name::Name> = self.effects.consts.get(from..).unwrap_or_default().iter()
+            .map(|c| c.name).filter(|n| !self.pending_proof_names.contains(n)).collect();
         if names.is_empty() {
             return Ok(());
         }

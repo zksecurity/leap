@@ -844,18 +844,6 @@ pub struct Elab<C: Core> {
 
 
 impl<C: Core> Elab<C> {
-    /// Blocking drain of any pending async theorem proofs on the production pool (used at barriers).
-    pub(crate) fn drain_pending_proofs_barrier(&mut self) -> Result<(), String> {
-        if self.pending_proof_names.is_empty() {
-            return Ok(());
-        }
-        if let Some(native) = (&mut *self as &mut dyn std::any::Any).downcast_mut::<Elab<crate::meta::Meta>>() {
-            proof_pool::drain_pending_proofs(native, None, 0)
-        } else {
-            Ok(())
-        }
-    }
-
     /// Roll the auxiliary declarations, auxiliary lemmas and module matchers back to these lengths.
     pub(crate) fn truncate_module_lists(&mut self, aux_decls: usize, aux_lemmas: usize, matchers: usize) {
         self.aux_decls.truncate(aux_decls);
