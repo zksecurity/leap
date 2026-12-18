@@ -169,8 +169,11 @@ mod tests {
                 name: new, params: vec![], ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None,
             }).unwrap();
             input.count += 1;
+            crate::storage::take_map_copies();
             let f = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+            assert!(crate::storage::take_map_copies() > 0);
             input = thaw(&f, NonZeroUsize::MIN);
+            assert_eq!(crate::storage::take_map_copies(), 0);
             assert_eq!(input.env.name_map().unshared_entries(&f.name_map), 0);
             assert_eq!(input.env.name_intern.unshared_entries(&f.name_intern), 0);
             assert_eq!(input.env.decls().unshared_entries(&f.decls), 0);

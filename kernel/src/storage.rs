@@ -362,7 +362,7 @@ pub(crate) struct FlatMap<K, V> {
 
 /// Post-image changes, oldest first. A present key with no value hides all older bindings.
 type Layer<K, V> = Arc<FxHashMap<K, Option<V>>>;
-const MAX_LAYERS: usize = 4;
+const MAX_LAYERS: usize = 2;
 
 #[inline]
 fn lookup_layer<'a, K: Hash + Eq + Borrow<Q>, V, Q: Hash + Eq + ?Sized>(
@@ -383,6 +383,8 @@ fn fold_layers<K: Hash + Eq + Clone, V: Clone>(layers: &[Layer<K, V>]) -> FxHash
     let mut table = FxHashMap::default();
     let mut i = 0;
     while let Some(layer) = layers.get(i) {
+        #[cfg(test)]
+        count_map_copies(layer.len());
         for (key, value) in layer.iter() {
             table.insert(key.clone(), value.clone());
         }
@@ -394,6 +396,8 @@ fn fold_layers<K: Hash + Eq + Clone, V: Clone>(layers: &[Layer<K, V>]) -> FxHash
 fn add_delta<K: Hash + Eq + Clone, V: Clone>(
     mut table: FxHashMap<K, Option<V>>, local: &FxHashMap<K, V>, removed: &FxHashMap<K, ()>,
 ) -> FxHashMap<K, Option<V>> {
+    #[cfg(test)]
+    count_map_copies(local.len() + removed.len());
     for (key, _) in removed {
         table.insert(key.clone(), None);
     }
@@ -447,6 +451,8 @@ impl<K, V> Default for Map<K, V> {
 }
 impl<K: Clone, V: Clone> Clone for Map<K, V> {
     fn clone(&self) -> Self {
+        #[cfg(test)]
+        count_map_copies(self.local.len() + self.removed.len());
         Self {
             flat: self.flat.clone(),
             local: self.local.clone(),

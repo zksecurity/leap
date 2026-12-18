@@ -292,3 +292,16 @@ impl<K, V> Map<K, V> {
             .filter(|(a, b)| !Arc::ptr_eq(a, b)).map(|(layer, _)| layer.len()).sum::<usize>()
     }
 }
+
+// Isolate concurrent tests and count entries copied even if the resulting table is immediately dropped.
+thread_local! {
+    static MAP_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_map_copies(entries: usize) {
+    MAP_COPIES.with(|n| n.set(n.get() + entries));
+}
+
+pub(crate) fn take_map_copies() -> usize {
+    MAP_COPIES.with(|n| n.replace(0))
+}
