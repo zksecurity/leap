@@ -344,9 +344,8 @@ pub(crate) struct ProofPoolSession {
     pool: Option<ProofPool>,
     pub(super) messages: OrderedMessages,
     deferred_driver_patches: Vec<(Name, Const, Vec<Name>, Vec<Const>, Vec<Const>)>,
-    // A query can join earlier proofs inside a tactic or an example. The
-    // caller may consume or discard its own compile queue before returning.
-    // Publish committed code at the next compiler boundary or driver commit.
+    // Keep joined proof work separate from the current declaration's
+    // compiler queue, whose clique offsets must remain valid.
     compile_queue: Vec<super::CompileGroup>,
     inline_marks: Vec<(Name, u8, bool)>,
     implemented_by: Vec<(Name, Name)>,
@@ -558,11 +557,7 @@ pub(super) fn try_dispatch_eligible_body(
     // A user attribute or a Verso elaborator can add values that
     // only the command runtime can read after the body has forked.
     // Keep that linter and both of its inputs in the same runtime.
-    if inputs.modifiers.attrs.iter().any(|a| !e.native_theorem_attr(a))
-        || inputs.modifiers.doc.as_ref().is_some_and(|doc| {
-            doc.arg(1).kind() == e.m.n("Lean.Parser.Command.versoCommentBody")
-        })
-    {
+    if !e.proof_handlers_on_worker(inputs.modifiers.attrs.iter(), inputs.modifiers.doc.as_ref()) {
         e.proof_pool = Some(session);
         return Ok(None);
     }
@@ -1322,25 +1317,37 @@ pub(crate) fn drain_pending_proofs(
 }
 
 impl<C: crate::core::Core> Elab<C> {
-    /// Decide whether to overlap this command with earlier proofs at the
-    /// end of macro expansion. In particular a command macro can produce a
-    /// theorem. Scope modifiers in front of it introduce no declarations.
-    /// Once the command body starts, callbacks, compiler invocations and
-    /// snapshot tasks can query published proofs, but must never commit one
-    /// into a state that a subsequent restore could discard.
+    fn proof_handlers_on_worker<'a>(&mut self, mut attrs: impl Iterator<Item = &'a Syntax>, doc: Option<&Syntax>) -> bool {
+        attrs.all(|a| self.native_theorem_attr(a))
+            && !doc.is_some_and(|d| d.arg(1).kind() == self.m.n("Lean.Parser.Command.versoCommentBody"))
+    }
+
+    /// Keep a prefix of plain theorem commands in flight. Inspect a
+    /// command under `in` before pushing its scope: that scope's compiler
+    /// options and extension entries belong only to the nested command.
+    /// A macro or option change in the prefix can select a synchronous
+    /// body, which needs the preceding compiler output before it starts.
+    fn follows_pending_proofs(&mut self, mut command: &Syntax) -> bool {
+        while command.kind() == self.k.in_cmd {
+            let [prefix, _, next, ..] = command.args() else { return false };
+            if ![self.k.open, self.k.omit, self.k.include].contains(&prefix.kind()) { return false; }
+            command = next;
+        }
+        if command.kind() != self.k.declaration || command.arg(1).kind() != self.k.theorem { return false; }
+        let modifiers = command.arg(0);
+        let doc = modifiers.arg(0);
+        let attrs = modifiers.arg(1).arg(0).arg(1);
+        self.proof_handlers_on_worker(attrs.args().iter().filter(|a| a.atom_val().is_none()), doc.args().first())
+    }
+
+    /// Decide at the end of macro expansion, before entering any scopes.
+    /// Inside the command, speculative callbacks can query a publication
+    /// but must never commit one into state that they can roll back.
     pub(super) fn enter_expanded_command(&mut self, syntax: &Syntax) -> R<()> {
         let Some(pool) = self.proof_pool.as_mut() else { return Ok(()) };
         if !pool.expanding || lean_meta::in_forwarded_command::<C>() { return Ok(()) }
-        let k = &self.k;
-        if syntax.kind() == k.in_cmd && syntax.nargs() > 2
-            && [k.open, k.set_option, k.omit, k.include].contains(&syntax.arg(0).kind())
-        {
-            return Ok(());
-        }
         pool.expanding = false;
-        if syntax.kind() == k.declaration && syntax.nargs() > 1 && syntax.arg(1).kind() == k.theorem {
-            return Ok(());
-        }
+        if self.follows_pending_proofs(syntax) { return Ok(()) }
         // A definition can reuse a closed term that a previous proof
         // realized. Install and compile that prefix before its elaboration.
         let native = (self as &mut dyn std::any::Any).downcast_mut::<Elab<NativeMeta>>().expect("native proof pool");
