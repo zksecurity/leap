@@ -64,7 +64,7 @@ pub(crate) fn transit_leave(pid: u32) {
 }
 
 /// Wake schedulers that have a waiter or dependent of a task completed on another runtime.
-pub(crate) fn notify_shared_completion() {
+pub fn notify_shared_completion() {
     let (waiting, changed) = &*COMPLETION_WAIT;
     let _guard = waiting.lock().unwrap();
     COMPLETION_GENERATION.fetch_add(1, Ordering::Release);
@@ -134,7 +134,7 @@ struct Scheduler {
 /// touches the Lean values captured by the resolver.
 struct Deferred {
     task: Obj,
-    result: Box<dyn FnOnce() -> R<Obj>>,
+    poll: Box<dyn Fn() -> Option<R<Obj>>>,
 }
 
 /// The task manager's state.
@@ -145,7 +145,7 @@ pub struct Tasks {
     dependents: rustc_hash::FxHashMap<usize, (Obj, Vec<Obj>)>,
     /// Tasks that can start, owned by the scheduler.
     ready: [VecDeque<Obj>; DEDICATED],
-    deferred: VecDeque<Deferred>,
+    deferred: rustc_hash::FxHashMap<usize, Deferred>,
     /// Promise results published by the event loop. Their dependents can run once the callbacks return.
     event_completions: VecDeque<Obj>,
     /// The fibers waiting on each pending task, by its address (with the waited-on task kept alive).
@@ -414,8 +414,9 @@ pub fn finish<H: Host>(rt: &mut Rt<H>) -> R<()> {
     loop {
         let s = &mut rt.tasks.sched;
         let others = s.fibers.iter().enumerate().any(|(i, f)| i != cur && f.is_some());
-        if !others && rt.tasks.ready.iter().all(VecDeque::is_empty) && rt.tasks.deferred.is_empty() {
-            return Ok(());
+        if !others && rt.tasks.ready.iter().all(VecDeque::is_empty) {
+            rt.tasks.deferred.retain(|_, d| !d.task.borrow().is_sole_reference());
+            if rt.tasks.deferred.is_empty() { return Ok(()); }
         }
         // The running fiber runs again once the others wait or finish.
         s.queue(cur, false);
@@ -458,7 +459,15 @@ fn process_shared_completions<H: Host>(rt: &mut Rt<H>, force: bool) -> R<bool> {
     let generation = COMPLETION_GENERATION.load(Ordering::Acquire);
     if !force && rt.tasks.seen_completion == generation { return Ok(false); }
     rt.tasks.seen_completion = generation;
+    // A native producer publishes only its source data. The runtime owning the Lean task builds
+    // the result and runs its continuations here, outside the producer's thread and locks.
     let mut changed = false;
+    if !rt.tasks.deferred.is_empty() {
+        let pending: smallvec::SmallVec<[usize; 4]> = rt.tasks.deferred.keys().copied().collect();
+        for key in pending {
+            changed |= poll_deferred(rt, key)?;
+        }
+    }
     let sources: Vec<Obj> = rt.tasks.dependents.values().map(|(t, _)| t.clone()).collect();
     for task in sources {
         match value(rt, task.borrow()) {
@@ -517,6 +526,7 @@ fn task_may_complete_remotely(task: Ref<'_>, my_id: usize, here: u32, state: &Sh
 /// a shared cell sets foreign observation without sharing its resolver, so a leaked local promise fails instead of
 /// waiting forever.
 fn shared_pending<H: Host>(rt: &Rt<H>) -> bool {
+    if !rt.tasks.deferred.is_empty() { return true; }
     let state = SHARED_STATE.lock().unwrap();
     let here = std::process::id();
     rt.tasks.waiters.values().map(|(t, _)| t.borrow())
@@ -568,24 +578,28 @@ pub(super) fn pending_task<H: Host>(rt: &mut Rt<H>, action: Obj) -> Obj {
     Obj::pending_task(action, rt.tasks.id)
 }
 
-/// Delay joining an independently running producer until its result is
-/// requested. The producer must never depend on this runtime making progress.
-/// As for a pure Lean task, dropping the last reader avoids the join.
-pub fn deferred_task<H: Host>(rt: &mut Rt<H>, result: impl FnOnce() -> R<Obj> + 'static) -> Obj {
+/// A task whose independently running producer calls [`notify_shared_completion`] after publication,
+/// including on failure. Only the owner runs `poll`, which must never block. A reader can also observe the
+/// published data directly, before its notification arrives.
+pub fn deferred_task<H: Host>(rt: &mut Rt<H>, poll: impl Fn() -> Option<R<Obj>> + 'static) -> Obj {
     let task = pending_task(rt, Obj::scalar(0));
-    rt.tasks.deferred.push_back(Deferred { task: task.clone(), result: Box::new(result) });
+    rt.tasks.deferred.insert(task.borrow().addr(), Deferred { task: task.clone(), poll: Box::new(poll) });
     task
 }
 
-fn join_deferred<H: Host>(rt: &mut Rt<H>, source: Deferred) -> R<()> {
-    let Deferred { task, result } = source;
-    match result() {
-        Ok(v) => complete(rt, task.borrow(), v),
-        Err(error) => {
-            fail_task(rt, task.borrow(), error);
-            Ok(())
-        }
+fn poll_deferred<H: Host>(rt: &mut Rt<H>, key: usize) -> R<bool> {
+    let Some(source) = rt.tasks.deferred.get(&key) else { return Ok(false) };
+    if source.task.borrow().is_sole_reference() {
+        rt.tasks.deferred.remove(&key);
+        return Ok(true);
     }
+    let Some(result) = (source.poll)() else { return Ok(false) };
+    let source = rt.tasks.deferred.remove(&key).expect("polled by its owner");
+    match result {
+        Ok(v) => complete(rt, source.task.borrow(), v)?,
+        Err(error) => fail_task(rt, source.task.borrow(), error),
+    }
+    Ok(true)
 }
 
 /// Create a completed task in this runtime for an already computed result.
@@ -768,15 +782,9 @@ pub(crate) fn run_event_completions<H: Host>(rt: &mut Rt<H>) -> R<bool> {
 fn run_ready<H: Host>(rt: &mut Rt<H>) -> R<bool> {
     loop {
         run_dropped_promises(rt)?;
-        process_shared_completions(rt, false)?;
+        let progressed = process_shared_completions(rt, false)?;
         let Some(task) = rt.tasks.ready.iter_mut().rev().find_map(VecDeque::pop_front) else {
-            // A map, bind or waitAny may be the only remaining reader.
-            while let Some(source) = rt.tasks.deferred.pop_front() {
-                if source.task.borrow().is_sole_reference() { continue; }
-                join_deferred(rt, source)?;
-                return Ok(true);
-            }
-            return Ok(false);
+            return Ok(progressed);
         };
         if start_task(rt, task) {
             return Ok(true);
@@ -789,9 +797,7 @@ pub fn task_value<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<Obj> {
         if let Some(result) = value(rt, task.borrow())? {
             return Ok(result);
         }
-        if let Some(i) = rt.tasks.deferred.iter().position(|s| s.task.borrow().same(task.borrow())) {
-            let source = rt.tasks.deferred.remove(i).unwrap();
-            join_deferred(rt, source)?;
+        if !rt.tasks.deferred.is_empty() && poll_deferred(rt, task.borrow().addr())? {
             continue;
         }
         if run_ready(rt)? {
@@ -843,6 +849,7 @@ fn submit<H: Host>(rt: &mut Rt<H>, kind: u8, source: Obj, f: Obj, priority: usiz
 }
 
 fn map_or_bind<H: Host>(rt: &mut Rt<H>, kind: u8, source: Obj, f: Obj, prio: Obj, sync: u8) -> R<Obj> {
+    if !rt.tasks.deferred.is_empty() { poll_deferred(rt, source.borrow().addr())?; }
     if sync != 0 && let Some(val) = value(rt, source.borrow())? {
         let result = if kind & IO == 0 {
             rt.apply_obj(f, [val])?
@@ -907,59 +914,69 @@ crate::prim! {
         task_value(rt, t)
     }
 }
-crate::prim! {
-    /// `IO.waitAny (tasks : @& List (Task α)) (h)`: the value of the first task of `tasks` to finish.
-    pub(crate) fn io_wait_any(rt, _t: Erased, tasks: Ref, _h: Erased, _w: Erased) -> Obj {
-        loop {
-            let mut l = tasks;
-            while !l.is_scalar() {
-                if let Some(v) = value(rt, l.field(0))? {
-                    return Ok(v);
-                }
-                l = l.field(1);
+fn wait_any<H: Host>(rt: &mut Rt<H>, tasks: Ref<'_>) -> R<Obj> {
+    loop {
+        let mut l = tasks;
+        while !l.is_scalar() {
+            if !rt.tasks.deferred.is_empty() { poll_deferred(rt, l.field(0).addr())?; }
+            if let Some(v) = value(rt, l.field(0))? {
+                return Ok(v);
             }
-            if run_ready(rt)? {
-                continue;
-            }
-            let me = running(rt);
-            let mut l = tasks;
-            while !l.is_scalar() {
-                let t = l.field(0);
-                rt.tasks.waiters.entry(t.addr()).or_insert_with(|| (t.to_owned(), Vec::new())).1.push(me);
-                if t.task_owner() != rt.tasks.id { t.task_observe(); }
-                l = l.field(1);
-            }
-            let mut complete = false;
-            l = tasks;
-            while !l.is_scalar() {
-                complete |= !matches!(value(rt, l.field(0)), Ok(None));
-                l = l.field(1);
-            }
-            if complete {
-                l = tasks;
-                while !l.is_scalar() {
-                    unwatch(rt, l.field(0), me);
-                    l = l.field(1);
-                }
-                continue;
-            }
-            let result = block(rt);
+            l = l.field(1);
+        }
+        if run_ready(rt)? {
+            continue;
+        }
+        let me = running(rt);
+        let mut l = tasks;
+        while !l.is_scalar() {
+            let t = l.field(0);
+            rt.tasks.waiters.entry(t.addr()).or_insert_with(|| (t.to_owned(), Vec::new())).1.push(me);
+            if t.task_owner() != rt.tasks.id { t.task_observe(); }
+            l = l.field(1);
+        }
+        let mut complete = false;
+        l = tasks;
+        while !l.is_scalar() {
+            complete |= !matches!(value(rt, l.field(0)), Ok(None));
+            l = l.field(1);
+        }
+        if complete {
             l = tasks;
             while !l.is_scalar() {
                 unwatch(rt, l.field(0), me);
                 l = l.field(1);
             }
-            result?;
+            continue;
         }
+        let result = block(rt);
+        l = tasks;
+        while !l.is_scalar() {
+            unwatch(rt, l.field(0), me);
+            l = l.field(1);
+        }
+        result?;
     }
 }
+
+crate::prim! {
+    /// `IO.waitAny (tasks : @& List (Task α)) (h)`: the value of the first task of `tasks` to finish.
+    pub(crate) fn io_wait_any(rt, _t: Erased, tasks: Ref, _h: Erased, _w: Erased) -> Obj {
+        wait_any(rt, tasks)
+    }
+}
+fn task_state<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<u8> {
+    if !rt.tasks.deferred.is_empty() { poll_deferred(rt, t.addr())?; }
+    if value(rt, t)?.is_some() {
+        return Ok(2);
+    }
+    Ok(if t.task_action_scalar().is_none() { 0 } else { 1 })
+}
+
 crate::prim! {
     /// `IO.getTaskState (t : @&)`: waiting (0), running (1) or finished (2).
     pub(crate) fn io_task_state(rt, _t: Erased, t: Ref, _w: Erased) -> u8 {
-        if value(rt, t)?.is_some() {
-            return Ok(2);
-        }
-        Ok(if t.task_action_scalar().is_none() { 0 } else { 1 })
+        task_state(rt, t)
     }
 }
 /// Mark task `t` cancelled.
@@ -1171,8 +1188,8 @@ mod tests {
     #[test]
     fn getting_one_external_result_leaves_other_producers_alone() {
         let mut rt = Rt::new(NoHost);
-        let other = deferred_task(&mut rt, || panic!("unused producer was joined"));
-        let wanted = deferred_task(&mut rt, || Ok(Obj::scalar(37)));
+        let other = deferred_task(&mut rt, || None);
+        let wanted = deferred_task(&mut rt, || Some(Ok(Obj::scalar(37))));
         assert!(wanted.borrow().task_result().is_none());
         assert_eq!(task_value(&mut rt, wanted.clone()).unwrap().borrow().unbox(), 37);
         assert_eq!(task_value(&mut rt, wanted).unwrap().borrow().unbox(), 37);
@@ -1184,9 +1201,60 @@ mod tests {
     #[test]
     fn a_deferred_failure_reaches_its_reader() {
         let mut rt = Rt::new(NoHost);
-        let t = deferred_task(&mut rt, || Err(Trap("failed producer".into())));
+        let t = deferred_task(&mut rt, || Some(Err(Trap("failed producer".into()))));
         let Err(error) = task_value(&mut rt, t) else { panic!("unexpected task value") };
         assert_eq!(error.0, "failed producer");
+    }
+
+    #[test]
+    fn finishing_discards_unobserved_external_results_before_the_event_loop() {
+        let mut rt = Rt::new(NoHost);
+        let timer = crate::prims::uv::UvHandle::timer().unwrap();
+        let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+        ALARMS.with(|a| a.borrow_mut().insert(timer.addr(), (running(&mut rt), fired.clone())));
+        assert_eq!(timer.timer_start(on_alarm::<NoHost>, 0, 0), 0);
+        drop(deferred_task(&mut rt, || panic!("no reader")));
+        finish(&mut rt).unwrap();
+        ALARMS.with(|a| a.borrow_mut().remove(&timer.addr()));
+        timer.timer_stop();
+        timer.close();
+        assert!(!fired.get());
+        assert!(rt.tasks.deferred.is_empty());
+    }
+
+    #[test]
+    fn an_external_result_does_not_block_an_unrelated_wait() {
+        let mut rt = Rt::new(NoHost);
+        let gate = std::rc::Rc::new(std::cell::Cell::new(false));
+        let ready = gate.clone();
+        let other = deferred_task(&mut rt, move || ready.get().then(|| Ok(Obj::scalar(19))));
+        let wanted = deferred_task(&mut rt, || Some(Ok(Obj::scalar(37))));
+        let list = Obj::ctor(1, [other.clone(), Obj::ctor(1, [wanted, Obj::scalar(0)], 0)], 0);
+        let result = wait_any(&mut rt, list.borrow()).unwrap();
+        assert_eq!(result.borrow().unbox(), 37);
+        assert_eq!(task_state(&mut rt, other.borrow()).unwrap(), 1);
+        gate.set(true);
+        assert_eq!(task_state(&mut rt, other.borrow()).unwrap(), 2);
+        assert_eq!(task_value(&mut rt, other).unwrap().borrow().unbox(), 19);
+    }
+
+    #[test]
+    fn external_publication_wakes_a_waiter_without_blocking_a_ready_fiber() {
+        let mut rt = Rt::new(NoHost);
+        let published = std::sync::Arc::new(std::sync::OnceLock::new());
+        let observed = published.clone();
+        let task = deferred_task(&mut rt, move || observed.get().map(|&v| Ok(Obj::scalar(v))));
+        let response = pending_task(&mut rt, Obj::scalar(0));
+        let target = response.clone();
+        spawn(&mut rt, response.clone(), HostState::default(), move |rt| {
+            let v = task_value(rt, task)?;
+            complete(rt, target.borrow(), v)
+        });
+        assert!(response.borrow().task_result().is_none());
+        published.set(71).unwrap();
+        notify_shared_completion();
+        finish(&mut rt).unwrap();
+        assert_eq!(response.borrow().task_result().unwrap().unbox(), 71);
     }
 
     #[test]
