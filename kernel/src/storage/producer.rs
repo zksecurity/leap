@@ -99,9 +99,8 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         false
     }
 
-    /// Live post-image entries in layer order, then private entries. Only the newest binding
-    /// of each key can contribute. Declaration entries own a name ID and an Arc handle.
-    fn post_image_entries(&self) -> Vec<(K, V)>
+    /// Live sealed entries in layer order. Only the newest binding of each key can contribute.
+    fn sealed_entries(&self) -> Vec<(K, V)>
     where
         K: Clone,
         V: Clone,
@@ -118,9 +117,6 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
                 }
             }
         }
-        for (key, value) in &self.local {
-            entries.push((key.clone(), value.clone()));
-        }
         entries
     }
 
@@ -130,7 +126,10 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         K: Ord + Clone,
         V: Clone,
     {
-        let mut entries = self.post_image_entries();
+        let mut entries = self.sealed_entries();
+        for (key, value) in &self.local {
+            entries.push((key.clone(), value.clone()));
+        }
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         entries
     }
@@ -153,8 +152,11 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
                 i += 1;
             }
         }
-        for entry in self.post_image_entries() {
+        for entry in self.sealed_entries() {
             entries.push(entry);
+        }
+        for (key, value) in &self.local {
+            entries.push((key.clone(), value.clone()));
         }
         entries
     }
@@ -163,7 +165,6 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
     pub(crate) fn sorted_sources_uncached(&self) -> Vec<(K, SortedSource)>
     where
         K: Ord + Clone,
-        V: Clone,
         (K, V): PageRecord,
     {
         let mut order: Vec<(K, SortedSource)> = Vec::with_capacity(self.len());
@@ -178,8 +179,17 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
                 i += 1;
             }
         }
-        for (k, _) in self.post_image_entries() {
-            order.push((k, SortedSource::Local));
+        let mut i = 0;
+        while let Some(layer) = self.layers.get(i) {
+            i += 1;
+            for (key, value) in layer.iter() {
+                if value.is_some() && !self.shadowed(key, i) {
+                    order.push((key.clone(), SortedSource::Local));
+                }
+            }
+        }
+        for key in self.local.keys() {
+            order.push((key.clone(), SortedSource::Local));
         }
         order.sort_by(|a, b| a.0.cmp(&b.0));
         order
