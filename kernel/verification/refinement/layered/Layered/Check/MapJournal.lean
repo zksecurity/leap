@@ -1,3 +1,4 @@
+import Layered.Check.MapLayers
 import Layered.Check.MapSpec
 
 /-!
@@ -20,42 +21,6 @@ namespace Layered.Check
 variable {K V : Type} [DecidableEq K] {P : storage.PageRecord (K × V)}
 
 /-! ### Overlay states -/
-
-/-- The value a finite map holds at a key. -/
-def fmLook (m : FiniteMap K V) (k : K) : Option V :=
-  (m.entries.find? (fun p => decide (p.1 = k))).map Prod.snd
-
-theorem fmLook_erase (m : FiniteMap K V) (k : K) : fmLook (m.erase k) = Function.update (fmLook m) k none := by
-  funext q
-  by_cases hq : q = k
-  · subst hq
-    simp only [fmLook, FiniteMap.erase, Function.update_self]
-    rw [List.find?_filter]
-    rw [List.find?_eq_none.mpr]
-    · rfl
-    · intro p _
-      simp only [decide_eq_true_eq, ne_eq, not_and]
-      intro h; exact h
-  · rw [Function.update_of_ne hq]
-    simp only [fmLook, FiniteMap.erase]
-    rw [List.find?_filter]
-    congr 2
-    funext p
-    by_cases hp : p.1 = q
-    · simp [hp, hq]
-    · simp [hp]
-
-theorem fmLook_put (m : FiniteMap K V) (k : K) (v : V) :
-    fmLook (m.put k v) = Function.update (fmLook m) k (some v) := by
-  funext q
-  simp only [fmLook, FiniteMap.put, List.find?_cons]
-  by_cases hq : q = k
-  · subst hq; simp
-  · have hkq : ¬ k = q := fun e => hq e.symm
-    simp only [hkq, decide_false, Function.update_of_ne hq]
-    have := congrFun (fmLook_erase m k) q
-    simp only [fmLook, Function.update_of_ne hq] at this
-    exact this
 
 /-- The overlay of a map and its tombstones, as lookups. -/
 abbrev OverlayState (K V : Type) := (K → Option V) × (K → Bool)
