@@ -1235,7 +1235,7 @@ pub fn flatten_merged(flat: Option<FlatTrie<'_>>, added: Option<&Trie>, added_fr
 
 /// Create a read-write temporary file in `dir` and unlink it immediately so it leaves no directory entry and
 /// releases its page cache as soon as the `File` drops, without using anonymous memory or `shmem`.
-fn unlinked_temp(dir: &std::path::Path, tag: &str) -> std::io::Result<std::fs::File> {
+pub(crate) fn unlinked_temp(dir: &std::path::Path, tag: &str) -> std::io::Result<std::fs::File> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
@@ -1244,7 +1244,7 @@ fn unlinked_temp(dir: &std::path::Path, tag: &str) -> std::io::Result<std::fs::F
         let p = dir.join(format!(".{tag}.{pid}.{seq}.tmp"));
         match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&p) {
             Ok(f) => {
-                let _ = std::fs::remove_file(&p);
+                std::fs::remove_file(&p)?;
                 return Ok(f);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

@@ -58,7 +58,7 @@ pub(crate) use messages::StructuredMessage;
 mod registry;
 pub(crate) use registry::LeanRegistration;
 pub(super) use messages::Captures;
-pub(super) use messages::{LeanMessage, LeanMessageLog, LeanSnapshotTasks, has_errors};
+pub(super) use messages::{BranchMessageLog, LeanMessage, LeanMessageLog, LeanSnapshotTasks, has_errors};
 mod options;
 mod term_reader;
 pub(super) use term_reader::TermReader;
@@ -8307,7 +8307,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `axiom name : sorryAx.{1} Prop true`, `addAsAxiom`'s last replacement.
-    fn sorry_axiom(&mut self, name: crate::name::Name) -> crate::env::Const {
+    pub(super) fn sorry_axiom(&mut self, name: crate::name::Name) -> crate::env::Const {
         let st = self.m.st();
         let sorry = st.names.of("sorryAx");
         let one = st.lv.succ(crate::level::LevelStore::ZERO);

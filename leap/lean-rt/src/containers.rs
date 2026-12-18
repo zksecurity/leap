@@ -447,10 +447,15 @@ impl<T: ExternalKind> Obj<External<T>> {
 }
 
 impl<T: ExternalKind + Send + Sync> Obj<External<T>> {
+    /// An owned object whose payload is safe to share across runtimes.
+    pub fn new_sync(value: T) -> Self {
+        // SAFETY: an external object of `T`'s kind owning `value`, marked `EXTERNAL_SYNC`.
+        unsafe { Obj::external_owned_sync(T::KIND, value).cast::<External<T>>() }
+    }
+
     /// A new persistent object owning a `Send + Sync` `value`, marked safe to share across threads.
     pub fn new_persistent_sync(value: T) -> Ref<'static, External<T>> {
-        // SAFETY: an external object of `T`'s kind owning `value`, marked `EXTERNAL_SYNC`.
-        unsafe { Obj::external_owned_sync(T::KIND, value).cast::<External<T>>() }.persist()
+        Self::new_sync(value).persist()
     }
 }
 

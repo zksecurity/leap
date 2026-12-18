@@ -6,13 +6,11 @@ use crate::elab::Elab;
 use crate::elab::command::ParserEffect;
 use crate::env::Const;
 use crate::name::Name;
-use crate::parse::engine::Scope;
+use super::parser_view::{CategoryInfo, ParserView};
 use crate::parse::module::Kind;
 use crate::parse::parsers::AliasInfo;
 use crate::parse::stx::Stx;
 use crate::syntax::Syntax;
-use rustc_hash::FxHashMap;
-use std::rc::Rc;
 
 /// The declaration ranges of the definitions a syntax command makes, as Lean's elaboration of the `def`s its
 /// expansion makes gives them (the syntax's reference positions): the parser definitions', the category
@@ -24,18 +22,10 @@ pub struct SyntaxRanges {
     pub other: Option<(Syntax, Syntax)>,
 }
 
-/// What the elaborator sees of the parser while it elaborates a command: the parser state the command was
-/// parsed in, the parser aliases, and the file's text. The driver sets it before each command.
-#[derive(Clone)]
-pub struct ParserView {
-    pub scope: Rc<Scope>,
-    pub aliases: Rc<FxHashMap<Name, AliasInfo>>,
-    pub src: std::sync::Arc<str>,
-}
-
 struct ElabHost<'a, C: Core> {
     e: &'a mut Elab<C>,
     view: ParserView,
+    added_kinds: Vec<Name>,
 }
 
 impl<C: Core> ElabHost<'_, C> {
@@ -72,7 +62,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn finish_syntax(&mut self, out: &mut Out) -> R<()> {
         for (entry, _) in &out.parser {
             if let crate::parse::state::Entry::Kind(k) = entry {
-                Rc::make_mut(&mut self.view.scope).kinds.insert(*k);
+                self.added_kinds.push(*k);
             }
         }
         self.e.apply_out(std::mem::take(out)).and_then(|()| self.e.finish_command()).map_err(|e| match e.report_message() {
@@ -86,8 +76,8 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn module(&self) -> Name {
         self.e.module
     }
-    fn parser_scope(&self) -> &Scope {
-        &self.view.scope
+    fn parser_category(&self, name: Name) -> Option<CategoryInfo> {
+        self.view.category(name)
     }
     fn resolve_global(&mut self, id: Name) -> Vec<(Name, Vec<String>)> {
         let r = self.e.resolve_global(id);
@@ -134,7 +124,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.quotation_vars_in(scope)
     }
     fn is_node_kind(&self, n: Name) -> bool {
-        self.view.scope.kinds.contains(&n)
+        self.added_kinds.contains(&n) || self.view.is_node_kind(n)
     }
     fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.e.syntax_value(v, ty, decl, attrs)
@@ -170,7 +160,7 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.record_extra_mod_use_from_decl(decl, is_meta).map_err(super::Error::from)
     }
     fn alias(&self, n: Name) -> Option<AliasInfo> {
-        self.view.aliases.get(&n).copied()
+        self.view.alias(n)
     }
 }
 
@@ -260,7 +250,7 @@ impl<C: Core> Elab<C> {
             };
             lparams = elab.lparams;
             ty = elab.ty;
-            x = elab.value;
+            x = elab.value.expect_ready();
             aux_before = Some(elab.aux_before);
             custom_hints = elab.hints;
             groups = elab.groups;
@@ -352,7 +342,7 @@ impl<C: Core> Elab<C> {
 
     fn host(&mut self) -> crate::meta::R<ElabHost<'_, C>> {
         let Some(view) = self.parser_view.clone() else { return crate::meta::err("the parser view is not set (set_parser_view)") };
-        Ok(ElabHost { e: self, view })
+        Ok(ElabHost { e: self, view, added_kinds: Vec::new() })
     }
 
     /// `stx` as the elaborator's tree, its quotations and syntax matches expanded.

@@ -11,6 +11,7 @@ use super::lean_meta::{
     SavedOptions,
 };
 use super::proof_worker::WorkerCursor;
+use super::syntax_cmds::parser_view::{BranchParserView, ParserCapture};
 use super::Elab;
 use crate::branch_terms::{BranchSyntax, BranchTerms, TermRoots};
 use crate::meta::Meta as NativeMeta;
@@ -62,6 +63,7 @@ impl BranchCommitInputs {
 /// Strictly monotonic permanent module delta shared across all workers in a module.
 pub(super) struct ProofStepDelta {
     module: BranchModuleStep,
+    parser: Option<BranchParserView>,
     ext_scope: BranchExtensionScope,
     ext_states: BranchExtensionStatesDelta,
 }
@@ -69,6 +71,9 @@ pub(super) struct ProofStepDelta {
 impl ProofStepDelta {
     fn apply_permanent(&self, e: &mut Elab<NativeMeta>, cursor: &mut WorkerCursor) -> Result<(), String> {
         self.module.install_permanent(e)?;
+        if let Some(parser) = &self.parser {
+            e.parser_view = Some(parser.replay(&mut e.m.st.names));
+        }
         lean_meta::with_proof_runtime(e, |rt| {
             lean_meta::install_proof_scope_ref(rt, &self.ext_scope);
             self.ext_states.install_incremental(rt, &mut cursor.remapped_nodes)
@@ -85,10 +90,18 @@ type RealizationMemoFp = ([usize; 14], u64);
 
 #[derive(Default)]
 pub(super) struct ProofStepCapture {
-    module_wm: BranchModuleWatermark,
+    shared_names: usize,
+    parser: ParserCapture,
+    pub(super) module_wm: BranchModuleWatermark,
     ext_tracker: BranchExtensionStateTracker,
     scope_len: usize,
     cached_realization_memo: Option<(RealizationMemoFp, Arc<BranchRealizationMemo>)>,
+}
+
+impl ProofStepCapture {
+    pub(super) fn new(shared_names: usize) -> Self {
+        Self { shared_names, ..Self::default() }
+    }
 }
 
 /// Theorem signature and transient header state needed to elaborate one eligible proof body on a worker thread.
@@ -137,6 +150,7 @@ impl BranchProofSignature {
         cap.scope_len = new_scope_len;
         let step = Arc::new(Mutex::new(ProofStepDelta {
             module: module_step,
+            parser: e.parser_view.as_ref().and_then(|view| cap.parser.advance(view, &e.m.st.names, cap.shared_names)),
             ext_scope,
             ext_states,
         }));
@@ -182,6 +196,7 @@ impl BranchProofSignature {
         cap.scope_len = new_scope_len;
         let step = Arc::new(Mutex::new(ProofStepDelta {
             module: module_step,
+            parser: e.parser_view.as_ref().and_then(|view| cap.parser.advance(view, &e.m.st.names, cap.shared_names)),
             ext_scope,
             ext_states,
         }));

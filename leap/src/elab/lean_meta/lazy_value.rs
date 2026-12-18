@@ -26,13 +26,15 @@ pub(in crate::elab::lean_meta) const OPAQUE: usize = 1;
 pub(in crate::elab::lean_meta) const THEOREM: usize = 2;
 pub(in crate::elab::lean_meta) const TYPE: usize = 3;
 
-/// A lazy value or type: the artifact node of mapped module `source.0` it decodes from, and Lean's own persistent
-/// `Expr` of it once something observed it (values; types delegate to the runtime's lasting `K_EXPR` handle).
+enum Source {
+    /// Module indices can change across runtimes, so retain the identity
+    /// of the mapped artifact as well as the original index.
+    Artifact { module: u32, node: u32, artifact_id: u32 },
+    Local(crate::env::proof::ProofValue),
+}
+
 pub(in crate::elab::lean_meta) struct LazyValue {
-    /// The mapped module's index where the root was made, and the node of the expression in its constants section.
-    source: (u32, u32),
-    /// Compact process-wide id of that section's artifact hash: another runtime finds its mapped module by this.
-    artifact_id: u32,
+    source: Source,
     kind: u8,
     /// The runtime-independent expression graph of an observed value.
     built: std::sync::OnceLock<Persistent>,
@@ -63,25 +65,32 @@ pub(in crate::elab::lean_meta) fn make<C: Core>(h: &mut H<C>, (m, node): (u32, u
     h.exts.lazy_values.made[kind] += 1;
     let artifact_id = h.elab_ref().m.env().mapped_module(m).artifact_id();
     handles::uncounted(|| Obj::<External<LazyValue>>::new_persistent_sync(LazyValue {
-        source: (m, node),
-        artifact_id,
+        source: Source::Artifact { module: m, node, artifact_id },
         kind: kind as u8,
         built: Default::default(),
     }).to_owned().erase())
 }
 
-/// The index of this runtime's mapped module of the root's artifact: the one it was made with when that is still it,
-/// else found by the artifact's id.
-fn module<C: Core>(h: &mut H<C>, l: &LazyValue) -> u32 {
+/// The same-module proof log is owned by live readers. Making its roots
+/// persistent would keep the file open across module boundaries.
+pub(super) fn local(body: crate::env::proof::ProofValue) -> Obj {
+    handles::uncounted(|| Obj::<External<LazyValue>>::new_sync(LazyValue {
+        source: Source::Local(body),
+        kind: THEOREM as u8,
+        built: Default::default(),
+    }).erase())
+}
+
+/// Find the same mapped artifact even if a different runtime created the root.
+fn module<C: Core>(h: &H<C>, m: u32, artifact_id: u32) -> u32 {
     let env = h.elab_ref().m.env();
-    let m = l.source.0;
-    if (m as usize) < env.mapped_len() && env.mapped_module(m).artifact_id() == l.artifact_id {
+    if (m as usize) < env.mapped_len() && env.mapped_module(m).artifact_id() == artifact_id {
         return m;
     }
-    (0..env.mapped_len() as u32).find(|&k| env.mapped_module(k).artifact_id() == l.artifact_id)
+    (0..env.mapped_len() as u32).find(|&k| env.mapped_module(k).artifact_id() == artifact_id)
         .unwrap_or_else(|| panic!(
             "a lazy value of artifact {}, which this process has not loaded",
-            crate::artifact::hex(&crate::env::artifact_hash(l.artifact_id)),
+            crate::artifact::hex(&crate::env::artifact_hash(artifact_id)),
         ))
 }
 
@@ -111,12 +120,15 @@ pub(in crate::elab::lean_meta) fn term<C: Core>(h: &mut H<C>, o: Ref) -> Option<
 #[cold]
 #[inline(never)]
 fn decode<C: Core>(h: &mut H<C>, l: &LazyValue) -> Expr {
-    let (m, node) = (module(h, l), l.source.1);
     let (e, rows, inside) = {
         let meta = &h.elab_ref().m;
         let st = meta.st_ref();
         let (before, inside) = (st.ex.persisted_len(), st.ex.local_len() > 0);
-        let e = meta.env().decode_lazy_expr(st, m, node);
+        let e = match &l.source {
+            Source::Artifact { module: m, node, artifact_id } =>
+                meta.env().decode_lazy_expr(st, module(h, *m, *artifact_id), *node),
+            Source::Local(body) => body.decode(st).expect("local theorem body"),
+        };
         (e, meta.st_ref().ex.persisted_len() - before, inside)
     };
     let stats = &mut h.exts.lazy_values;
@@ -132,9 +144,12 @@ fn decode<C: Core>(h: &mut H<C>, l: &LazyValue) -> Expr {
 }
 
 fn mapped_constants<C: Core>(h: &mut H<C>, root: &LazyValue) -> Vec<crate::name::Name> {
-    let m = module(h, root);
     let meta = &h.elab_ref().m;
-    meta.env().lazy_constants(meta.st_ref(), m, root.source.1)
+    match &root.source {
+        Source::Artifact { module: m, node, artifact_id } =>
+            meta.env().lazy_constants(meta.st_ref(), module(h, *m, *artifact_id), *node),
+        Source::Local(body) => body.used_constants(meta.st_ref()).expect("local theorem dependencies"),
+    }
 }
 
 // Compiled callers of getUsedConstants can run its entire fold in native code.

@@ -1185,3 +1185,120 @@ fn proof_pool_linter_sees_the_command_definitions() {
     let warnings: Vec<_> = messages.lines().filter_map(|line| line.split_once("warning: ").map(|(_, m)| m)).collect();
     assert_eq!(warnings, expected, "{messages}");
 }
+
+/// Records replayed from earlier commands precede the current proof's
+/// native callbacks, even when both use the same persistent extension.
+#[test]
+fn proof_pool_local_records_start_at_the_command_boundary() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\nimport all Lean.ExtraModUses");
+    source.push_str(r#"
+theorem firstRead : True := by
+  run_tac Lean.recordExtraModUse `First false
+  trivial
+run_meta pure ()
+run_meta Lean.recordExtraModUse `Middle false
+def project (x : Option Nat) : Option Nat :=
+  match x with | some n => some n | none => none
+theorem testSome {a : Nat} {x : Option Nat} : (project x = some a) ↔ x = some a := by
+  cases x <;> grind [project]
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+/// A doc elaborator in a later command revisits a term whose dependency
+/// is already in a checked proof, but is new to its own branch.
+#[test]
+fn proof_pool_doc_terms_diff_the_local_extension() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\nimport all Lean.ExtraModUses");
+    source.push_str(r#"
+theorem useWF : True := by
+  run_tac Lean.recordExtraModUse `Init.WF false
+  trivial
+run_meta pure ()
+run_meta Lean.recordExtraModUse `Middle false
+set_option doc.verso true
+/-- See {lean}`Acc Nat.lt 0` and {lean}`Acc Nat.lt 0`. -/
+def wfTest : Prop := True
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+/// A worker expanding a syntax quotation uses the parser view of its
+/// command, including a syntax kind registered after the pool started.
+#[test]
+fn proof_pool_quoted_tactic_sees_command_syntax() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+theorem beforeSyntax : True := by
+  run_tac do Lean.Elab.Tactic.evalTactic (← `(tactic|trivial))
+macro "finishGoal" : tactic => `(tactic|trivial)
+theorem afterSyntax : True := by
+  run_tac do Lean.Elab.Tactic.evalTactic (← `(tactic|finishGoal))
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_reads_the_elaborated_and_checked_proof() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Util.CollectAxioms");
+    source.push_str(r#"
+open Lean
+axiom proofPoolAxiom : True
+theorem proofPoolPrior : True := proofPoolAxiom
+theorem proofPoolRead : True := by
+  run_tac do
+    let .thmInfo thm ← getConstInfo ``proofPoolPrior | throwError "expected theorem"
+    unless thm.value.isConstOf ``proofPoolAxiom do throwError "wrong proof {thm.value}"
+    let axs ← collectAxioms ``proofPoolPrior
+    unless axs == #[``proofPoolAxiom] do throwError "wrong axioms {axs}"
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+/// Lean's unused-variables linter skips a command whose proof logged an
+/// error. The next command still gets its own warning.
+#[test]
+fn proof_pool_linter_inherits_only_this_commands_messages() {
+    let source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    let project = fixture(&[("CompPoly", &source)]);
+    let mut failing = source;
+    failing.push_str(r#"
+theorem wrong (h : True) (n : Nat) : n = n := by exact nope
+theorem fine (h : True) (n : Nat) : n = n := by rfl
+"#);
+    std::fs::write(project.0.join("CompPoly.lean"), failing).unwrap();
+    let out = project.0.join("out");
+    let result = build(&project, &out, "CompPoly", &[]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 62, "{row}");
+    let log = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    assert_eq!(log.matches("Unknown identifier `nope`").count(), 1, "{log}");
+    assert_eq!(log.matches("is not explicitly referenced").count(), 1, "{log}");
+    assert!(log.contains("70:14-70:15: warning: Variable name `h`"), "{log}");
+}
+
+/// The checked branch adds a proof dependency before an elaborator
+/// forwards several declarations sharing a compiler specialization.
+#[test]
+fn proof_pool_checked_extensions_keep_forwarded_ir() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\nimport all Lean.ExtraModUses");
+    source.push_str(r#"
+open Lean Elab Command
+theorem poolUses : True := by
+  run_tac Lean.recordExtraModUse `First false
+  trivial
+run_cmd do
+  for i in [0:3] do
+    let name := mkIdent <| Name.mkSimple s!"many{i}"
+    elabCommand (← `(command| @[expose] def $name (x : List Nat) := x.map Nat.succ))
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}

@@ -179,7 +179,7 @@ pub fn elab_syntax<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<Name> 
 fn elab_syntax_exporting<H: Host>(h: &mut H, c: &SyntaxCmd, out: &mut Out) -> R<Name> {
     let kind = c.kind.unwrap_or(Kind::Global);
     let cat = h.st_ref().names.erase_macro_scopes(c.cat);
-    let Some(cat_decl) = h.parser_scope().cats.get(&cat).map(|c| c.decl) else {
+    let Some(cat_decl) = h.parser_category(cat).map(|c| c.decl) else {
         return Err(format!("unknown category `{}`", h.st_ref().names.display(cat)).into());
     };
     // The category must be imported but is not directly referenced afterwards.

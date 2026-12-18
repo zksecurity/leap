@@ -104,7 +104,7 @@ impl BranchLeanGraph {
             }
             let handle_kind = o.external_word().map(|(k, _)| k & 0xff);
             let persistent = o.is_persistent();
-            let root = persistent && handle_kind == Some(super::lazy_value::K_LAZY_EXPR);
+            let root = handle_kind == Some(super::lazy_value::K_LAZY_EXPR) && o.is_sendable_external();
             if root || (persistent && rt.host.hs.immutable_image_contains(&rt.host.im, o.addr())) {
                 image_roots.insert(o.addr());
                 continue;

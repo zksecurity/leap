@@ -66,7 +66,7 @@ pub struct Elaborated {
     pub all: crate::env::Block,
     pub lparams: Vec<Name>,
     pub ty: Expr,
-    pub value: Expr,
+    pub value: crate::env::LazyExpr,
     pub kind: DeclKind,
     /// The number of auxiliary declarations added before the declaration itself.
     pub aux_before: usize,
@@ -2063,9 +2063,9 @@ impl<C: Core> Elab<C> {
                     Ok(None)
                 };
                 match pool_res {
-                    Ok(Some(stub)) => {
+                    Ok(Some(header)) => {
                         dispatched_async = true;
-                        Ok(stub)
+                        Ok(header)
                     }
                     Ok(None) => {
                         let res = self.in_task_log(|me| me.elaborate_decl_body(inputs).and_then(|proof| {
