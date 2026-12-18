@@ -254,7 +254,8 @@ impl Meta {
                 self.env.mark_kernel_only(i);
             }
         }
-        self.kernel_pending.clear();
+        let prefix = self.open_proof_prefix();
+        self.kernel_pending.truncate(prefix);
         Ok(())
     }
     pub fn add_const(&mut self, c: Const, export: Exported) {
@@ -325,7 +326,7 @@ impl Meta {
         }
         self.branch_take_up(c.name);
         if let Some(kernel) = &mut self.kernel {
-            kernel.published(&self.env, i);
+            kernel.published(&self.st, &self.env, i);
         }
         i
     }
@@ -349,7 +350,7 @@ impl Meta {
         }
         self.branch_take_up(name);
         if let Some(kernel) = &mut self.kernel {
-            kernel.published(&self.env, i);
+            kernel.published(&self.st, &self.env, i);
         }
         i
     }

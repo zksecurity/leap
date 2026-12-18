@@ -910,6 +910,7 @@ impl Core for Meta {
     }
     fn submit_pending_kernel_declarations(&mut self) -> R<()> {
         self.prepare_proof_query()?;
+        let prefix = self.open_proof_prefix();
         self.select_kernel_branch();
         let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
         if !self.kernel_pending.is_empty() || kernel.has_parked() {
@@ -917,7 +918,7 @@ impl Core for Meta {
                 self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
             }).collect::<R<Vec<_>>>()?;
             kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error)?;
-            self.kernel_pending.clear();
+            self.kernel_pending.truncate(prefix);
         }
         Ok(())
     }
@@ -929,6 +930,7 @@ impl Core for Meta {
     }
     fn checked_kernel_replacement(&mut self, n: Name) -> R<Option<Option<Const>>> {
         self.prepare_proof_query()?;
+        let prefix = self.open_proof_prefix();
         self.select_kernel_branch();
         if self.aux_const(n).is_some() && self.aux.check(n) != crate::meta::aux::Check::Ordinary {
             let term = self.st.cnst(n, &[]);
@@ -941,7 +943,7 @@ impl Core for Meta {
                 self.env.get(&self.st, n).ok_or_else(|| crate::meta::Ex::error("kernel check: pending declaration is absent"))
             }).collect::<R<Vec<_>>>()?;
             kernel.submit(&self.st, &self.env, &pending).map_err(crate::meta::Ex::error)?;
-            self.kernel_pending.clear();
+            self.kernel_pending.truncate(prefix);
         }
         kernel.checked_replacement(&mut self.st, &self.env, n).map_err(crate::meta::Ex::error)
     }

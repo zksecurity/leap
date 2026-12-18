@@ -201,11 +201,32 @@ impl Meta {
         result.map(|()| cut != 0)
     }
 
-    /// An explicit Lean kernel query needs its own read-only import view.
-    /// No kernel session, image mapping or replay is needed until that query.
+    /// The command queue through the last outstanding proof. Keep those
+    /// positions across synchronous queries: a later command can backtrack
+    /// to any of its checkpoints, and only the driver installs the proof's
+    /// children, records and code. Proof workers keep their prefix separately.
+    pub(crate) fn open_proof_prefix(&self) -> usize {
+        if self.env.proof_branches.is_empty() || self.root_kernels.is_proof_worker() { return 0; }
+        self.kernel_pending.iter().rposition(|&n| self.env.proof_branches.names().any(|owner| owner == n))
+            .map_or(0, |i| i + 1)
+    }
+
+    /// Check the visible prefix without publishing anything into a
+    /// speculative elaboration environment. Worker runtimes open their
+    /// own read-only import view on the first explicit kernel query.
     pub(crate) fn prepare_proof_query(&mut self) -> super::R<()> {
         use crate::kernel::worker::BuildKernel;
-        let Some(proof) = &mut self.root_kernels.proof else { return Ok(()) };
+        let Some(proof) = &mut self.root_kernels.proof else {
+            let end = self.open_proof_prefix();
+            if end == 0 { return Ok(()) }
+            let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
+            let headers = self.kernel_pending[..end].iter().filter_map(|&n| {
+                let i = self.env.index_of(n)?;
+                Some((i, kernel.pending_limit(i)))
+            }).collect::<Vec<_>>();
+            let branch = self.branch_viewing.then_some(&self.branch_view);
+            return kernel.check_proof_prefix(&self.st, &mut self.env, branch, &headers).map_err(super::Ex::error);
+        };
         let modules = self.modules.as_ref().expect("proof module");
         let current = modules.current.expect("proof module");
         if self.root_kernels.roots.contains_key(&current) { return Ok(()); }

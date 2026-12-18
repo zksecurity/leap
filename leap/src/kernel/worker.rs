@@ -907,9 +907,12 @@ impl BuildKernel {
     }
 
     /// Bind a checked declaration to the installation its publisher just added.
-    pub(crate) fn published(&mut self, env: &Env, index: usize) {
+    pub(crate) fn published(&mut self, st: &Store, env: &Env, index: usize) {
         if let Self::Background(w) = self {
             let name = env.name_at(index);
+            if w.kept.children.contains_key(&name) {
+                w.kept.bind_child(env, env.at(st, index), Confirmed::At(index));
+            }
             if let Some(candidate) = w.kept.unresolved.iter().position(|&(n, _)| n == name) {
                 w.kept.unresolved.swap_remove(candidate);
                 w.kept.confirm_in_layer(name, Confirmed::At(index));
@@ -985,6 +988,7 @@ impl BuildKernel {
         match self {
             Self::Background(w) => {
                 let i = env.index_of(n).expect("an installed constant");
+                w.kept.bind_child(env, &replacement, Confirmed::Held(i));
                 w.kept.held.insert(i, replacement);
                 if w.kept.confirmed.contains(&Confirmed::At(i)) {
                     w.kept.confirm_in_layer(n, Confirmed::Held(i));
@@ -1005,8 +1009,15 @@ impl BuildKernel {
         if let Self::Background(w) = self {
             w.select_branch(st, env, branch);
             for &(index, limit) in headers {
+                if w.kept.confirmed.contains(&Confirmed::At(index)) || w.kept.confirmed.contains(&Confirmed::Held(index))
+                    || w.kept.preliminary_only.contains(&index) || w.kept.fallbacks.get(&index) == Some(&Fallback::None)
+                {
+                    continue;
+                }
+                let mut row = 0;
                 if !env.prepare_proof_header(st, index, |name, limit| {
-                    w.kept.child_limits.entry(name).or_insert(limit);
+                    w.kept.children.entry(name).or_insert(CheckedChild { owner: index, row, limit, fallback: None });
+                    row += 1;
                 })? {
                     w.kept.preliminary_only.insert(index);
                     continue;
@@ -1097,8 +1108,16 @@ impl BuildKernel {
         w.finish()?;
         let env = Declarations::branch(env, w.branch.as_ref(), w.own_from);
         w.kept.resolve(env);
-        let Some(i) = env.index_of(n) else { return Ok(None) };
-        Ok(w.kept.checked_replacement(st, env.env, i))
+        if let Some(i) = env.index_of(n) {
+            return Ok(w.kept.checked_replacement(st, env.env, i));
+        }
+        let Some(child) = w.kept.children.get(&n) else { return Ok(None) };
+        if !child.visible(env) || !w.kept.confirmed.contains(&Confirmed::Child(n)) { return Ok(None) }
+        let c = child.constant(env.env);
+        Ok(Some(match child.fallback {
+            Some(fallback) => fallback.replacement(st, c),
+            None => Some(c.clone()),
+        }))
     }
 
     /// The checked axioms that differ from the elaborator's preliminary declarations
@@ -2004,6 +2023,28 @@ enum Confirmed {
     At(usize),
     Held(usize),
     Named(Name),
+    /// A declaration in a published proof, before it has a module index.
+    Child(Name),
+}
+
+/// The proof header owns this immutable declaration. Its position in the
+/// branch, not the spelling of a later installation, identifies the input
+/// the kernel checked.
+struct CheckedChild {
+    owner: usize,
+    row: usize,
+    limit: CheckLimit,
+    fallback: Option<Fallback>,
+}
+
+impl CheckedChild {
+    fn constant<'a>(&self, env: &'a Env) -> &'a Const {
+        &env.checked_children(self.owner).expect("checked proof branch").declarations[self.row]
+    }
+
+    fn visible(&self, env: Declarations<'_>) -> bool {
+        env.index_of(env.env.name_at(self.owner)) == Some(self.owner)
+    }
 }
 
 /// Whether `a` and `b` are one constant: the same name, universe parameters, kind, type and value.
@@ -2198,7 +2239,7 @@ impl Worker {
     fn check_limits(&self, st: &Store, env: Declarations<'_>, written: &[&Const]) -> Vec<CheckLimit> {
         written.iter().map(|c| match self.kept.key(st, env, c) {
             Some(Confirmed::At(index) | Confirmed::Held(index)) => self.limits.get(&index).copied().unwrap_or_default(),
-            _ => self.kept.child_limits.get(&c.name).copied().unwrap_or_default(),
+            _ => self.kept.children.get(&c.name).map(|child| child.limit).unwrap_or_default(),
         }).collect()
     }
 
@@ -2471,10 +2512,11 @@ impl Worker {
                 {
                     self.kept.fallbacks.insert(i, fallback);
                 }
-                if self.kept.child_limits.contains_key(&n) && matches!(k, Confirmed::Named(_)) {
-                    self.kept.unresolved.push((n, None));
+                if let Confirmed::Child(name) = k {
+                    self.kept.children.get_mut(&name).expect("submitted proof child").fallback = fallback;
                 }
-                if fallback == Some(Fallback::None) || self.kept.confirm(k) {
+                let absent = fallback == Some(Fallback::None) && !matches!(k, Confirmed::Child(_));
+                if absent || self.kept.confirm(k) {
                     layer_keys.push(k);
                 }
             }
@@ -2560,7 +2602,7 @@ struct Kept {
     parked: FxHashSet<Installation>,
     /// A proof can see an earlier theorem before the parent installs the
     /// theorem's nested declarations at individual environment positions.
-    child_limits: FxHashMap<Name, CheckLimit>,
+    children: FxHashMap<Name, CheckedChild>,
 }
 
 /// A tentative layer: its declarations' names, what it confirmed, and its prefix hash over `0..=self`.
@@ -2591,7 +2633,13 @@ impl Kept {
     /// position, or the name the environment does not have; nothing for another constant of a name the environment
     /// has.
     fn key<'a>(&self, st: &'a Store, env: impl Into<Declarations<'a>>, c: &Const) -> Option<Confirmed> {
-        let Some((i, indexed)) = env.into().get_indexed(st, c.name) else { return Some(Confirmed::Named(c.name)) };
+        let env = env.into();
+        let Some((i, indexed)) = env.get_indexed(st, c.name) else {
+            if let Some(child) = self.children.get(&c.name) {
+                return (child.visible(env) && same(child.constant(env.env), c)).then_some(Confirmed::Child(c.name));
+            }
+            return Some(Confirmed::Named(c.name));
+        };
         if same(indexed, c) {
             Some(Confirmed::At(i))
         } else if self.held.get(&i).is_some_and(|h| same(h, c)) {
@@ -2600,6 +2648,16 @@ impl Kept {
             None
         }
     }
+    /// Only the exact checked input may reuse a branch check. Tentative
+    /// candidates have a separate publication protocol (`unresolved`).
+    fn bind_child(&mut self, env: &Env, c: &Const, key: Confirmed) {
+        let Some(child) = self.children.get(&c.name) else { return };
+        if !self.confirmed.contains(&Confirmed::Child(c.name)) || !same(child.constant(env), c) { return }
+        let (Confirmed::At(i) | Confirmed::Held(i)) = key else { unreachable!() };
+        if let Some(fallback) = child.fallback { self.fallbacks.insert(i, fallback); }
+        self.confirm_in_layer(c.name, key);
+    }
+
     fn alloc_layer_id(&mut self) -> u64 {
         self.next_layer_id += 1;
         self.next_layer_id
@@ -2671,7 +2729,7 @@ impl Kept {
         }));
         pending.sort_by_key(|c| env.index_of(c.name).unwrap_or(usize::MAX));
         pending.dedup_by_key(|c| c.name);
-        if !self.child_limits.is_empty() {
+        if !self.children.is_empty() {
             // The signature was installed first. Replay nested declarations
             // in the proof's order, even after the command thread has added
             // some of them to the ordinary installation queue.
@@ -2715,15 +2773,18 @@ impl Kept {
         self.fallbacks.clear();
         self.preliminary_only.clear();
         self.parked.clear();
+        self.children.clear();
     }
     fn commit_module(&mut self) {
         self.module.take().expect("active module");
+        for &name in self.children.keys() { self.confirmed.remove(&Confirmed::Child(name)); }
         self.unresolved.clear();
         self.tentative.clear();
         self.held.clear();
         self.fallbacks.clear();
         self.preliminary_only.clear();
         self.parked.clear();
+        self.children.clear();
     }
     fn rollback_module(&mut self) {
         for k in self.module.take().expect("active module") { self.confirmed.remove(&k); }
@@ -2733,6 +2794,7 @@ impl Kept {
         self.preliminary_only.clear();
         self.tentative.clear();
         self.parked.clear();
+        self.children.clear();
     }
     /// A batch the worker installed as a tentative layer: what the environment has is confirmed by position, the
     /// rest once it is published.
@@ -7040,7 +7102,7 @@ mod tests {
 
         // Simulate `install_stand_in` publishing a same-named ill-typed decl BEFORE `begin_module`.
         let bad_idx = env.push(c_bad_target.clone());
-        bk.published(&env, bad_idx);
+        bk.published(&st, &env, bad_idx);
         bk.begin_module(native(1)).unwrap();
         let err = bk.check_stand_in(&st, &env, &[&c_nat, &c_zero, &c_bad_target], &Limits::NONE).unwrap_err();
         assert_eq!(err.kind, "kernel", "expected kernel rejection of ill-typed target, got {err:?}");
@@ -7104,7 +7166,7 @@ mod tests {
         let mut root_env = Env::new(vec![]);
         bk_root.check_tentative(&st, &root_env, &[], &[&c_valid], false, &Limits::NONE).unwrap();
         let root_idx = root_env.push(c_valid.clone());
-        bk_root.published(&root_env, root_idx);
+        bk_root.published(&st, &root_env, root_idx);
         if let BuildKernel::Background(w) = &bk_root {
             assert!(w.kept.unresolved.is_empty(), "non-module published must resolve unresolved entries");
             assert!(w.kept.confirmed.contains(&Confirmed::At(root_idx)));
