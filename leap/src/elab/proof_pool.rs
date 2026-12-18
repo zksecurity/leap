@@ -89,7 +89,8 @@ impl ProofDeclarations {
 
 struct ProofInfo {
     epoch: usize,
-    trees: BranchInfoTrees,
+    trees: Option<BranchInfoTrees>,
+    messages: Option<lean_meta::BranchMessageLog>,
     declarations: Arc<ProofDeclarations>,
 }
 
@@ -119,6 +120,7 @@ struct LintJobPacket {
     options: BranchScopeOptions,
     stx: BranchSyntax,
     header_info: Option<BranchInfoTrees>,
+    header_messages: Option<lean_meta::BranchMessageLog>,
     proof_infos: Vec<Receiver<Result<Option<ProofInfo>, String>>>,
 }
 
@@ -359,6 +361,11 @@ pub(super) fn try_dispatch_eligible_body(
         }
     };
 
+    let decl_name = commit.decl_name;
+    if let Err(ex) = e.ensure_eqn_reserved_names_available(decl_name) {
+        e.proof_pool = Some(session);
+        return Err(ex);
+    }
     let record_revision = lean_meta::record_revision();
     let header_fvar_limit = e.m.fvars.len() as u32;
     let cmd_info_epoch = if commit.info_enabled {
@@ -392,13 +399,6 @@ pub(super) fn try_dispatch_eligible_body(
     if submit_res.is_err() {
         e.proof_pool = Some(session);
         return Ok(None);
-    }
-
-    let decl_name = commit.decl_name;
-    let check_res = e.ensure_eqn_reserved_names_available(decl_name);
-    if let Err(ex) = check_res {
-        e.proof_pool = Some(session);
-        return Err(ex);
     }
 
     let exported = e.aux_export(decl_name, super::decl::AuxKind::Thm);
@@ -466,10 +466,32 @@ fn trace_elab_info_enabled(e: &Elab<NativeMeta>) -> bool {
     check("trace.Elab.info") || check("trace.Elab") || check("trace.all")
 }
 
-/// Enqueue the linter after all of its command's proof producers.
+/// Both ways of running the linter see the command's completed log. A
+/// nonportable header stays on the command thread along with its messages.
 pub(crate) fn try_offload_command_linters(
     e: &mut Elab<NativeMeta>,
     top_ref: &Syntax,
+) -> Result<(bool, Vec<String>), String> {
+    let (errors, log) = e.command_log_for_linter();
+    let lines = e.take_module_messages();
+    if let Some(pool) = &mut e.proof_pool {
+        pool.record_sync_command_messages(lines);
+    }
+    let sent = match lean_meta::BranchMessageLog::capture(e, log.as_ref()) {
+        Ok(messages) => submit_command_linter(e, top_ref, messages)?,
+        Err(_) => false,
+    };
+    if !sent && let Some(log) = log {
+        log.inherit_for_lint(e)?;
+    }
+    Ok((sent, errors))
+}
+
+/// Enqueue the linter after all of its command's proof producers.
+fn submit_command_linter(
+    e: &mut Elab<NativeMeta>,
+    top_ref: &Syntax,
+    header_messages: Option<lean_meta::BranchMessageLog>,
 ) -> Result<bool, String> {
     if !e.proof_pool.as_ref().is_some_and(|p| p.activated && p.pool.is_some()) || trace_elab_info_enabled(e) {
         return Ok(false);
@@ -521,6 +543,7 @@ pub(crate) fn try_offload_command_linters(
         options,
         stx,
         header_info,
+        header_messages,
         proof_infos,
     };
     let receiver = session.ensure_worker_capacity(e, 1)?.submit_lint(producers, move |worker, cursor| {
@@ -736,7 +759,7 @@ fn run_pool_job(
                 e.branch_realized.contains(&a.name),
             )
         }).collect();
-        let rendered_errors = e.command_logged_errors();
+        let (rendered_errors, proof_log) = e.command_log_for_linter();
         let messages = e.take_module_messages();
 
         let result = match out {
@@ -784,7 +807,11 @@ fn run_pool_job(
         } else {
             Ok(None)
         };
-        let _ = info_tx.send(info.map(|trees| trees.map(|trees| ProofInfo { epoch: worker_epoch, trees, declarations })));
+        let _ = info_tx.send(info.and_then(|trees| {
+            let messages = lean_meta::BranchMessageLog::capture(e, proof_log.as_ref())
+                .map_err(|err| format!("proof messages: {err}"))?;
+            Ok(Some(ProofInfo { epoch: worker_epoch, trees, declarations, messages }))
+        }));
 
         e.info.enabled = false;
         e.info.trees.clear();
@@ -813,12 +840,20 @@ fn run_lint_job(
         e.m.clear_branch_arena();
         let stx = packet.stx.replay(&mut e.m.st);
         e.replace_ref(stx.clone());
+        if let Some(log) = packet.header_messages {
+            log.replay(e).map_err(Ex::error)?;
+        }
         let mut proofs = ProofInfoAssignments::default();
         for info in packet.proof_infos {
             if let Some(pf) = info.try_recv().map_err(|err| Ex::error(format!("missing proof worker info: {err}")))?.map_err(Ex::error)? {
                 pf.declarations.install_for_lint(e);
-                let body = e.lean_meta_replay_branch_info(&pf.trees, &ProofInfoAssignments::default()).map_err(Ex::error)?;
-                proofs.insert(pf.epoch, body).map_err(Ex::error)?;
+                if let Some(log) = pf.messages {
+                    log.replay(e).map_err(Ex::error)?;
+                }
+                if let Some(trees) = pf.trees {
+                    let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default()).map_err(Ex::error)?;
+                    proofs.insert(pf.epoch, body).map_err(Ex::error)?;
+                }
             }
         }
         let trees = match &packet.header_info {
@@ -922,8 +957,13 @@ pub(crate) fn drain_pending_proofs(
             let mut proofs = ProofInfoAssignments::default();
             for info in session.command_infos.drain(..) {
                 if let Some(pf) = info.recv().map_err(|_| "proof worker info exited".to_string())?? {
-                    let body = e.lean_meta_replay_branch_info(&pf.trees, &ProofInfoAssignments::default())?;
-                    proofs.insert(pf.epoch, body)?;
+                    if let Some(log) = pf.messages {
+                        log.replay(e)?;
+                    }
+                    if let Some(trees) = pf.trees {
+                        let body = e.lean_meta_replay_branch_info(&trees, &ProofInfoAssignments::default())?;
+                        proofs.insert(pf.epoch, body)?;
+                    }
                 }
             }
             proofs.fill(&mut e.info.trees);

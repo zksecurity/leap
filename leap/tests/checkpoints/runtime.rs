@@ -1240,3 +1240,27 @@ theorem afterSyntax : True := by
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
 }
+
+/// Lean's unused-variables linter skips a command whose proof logged an
+/// error. The next command still gets its own warning.
+#[test]
+fn proof_pool_linter_inherits_only_this_commands_messages() {
+    let source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    let project = fixture(&[("CompPoly", &source)]);
+    let mut failing = source;
+    failing.push_str(r#"
+theorem wrong (h : True) (n : Nat) : n = n := by exact nope
+theorem fine (h : True) (n : Nat) : n = n := by rfl
+"#);
+    std::fs::write(project.0.join("CompPoly.lean"), failing).unwrap();
+    let out = project.0.join("out");
+    let result = build(&project, &out, "CompPoly", &[]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 62, "{row}");
+    let log = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    assert_eq!(log.matches("Unknown identifier `nope`").count(), 1, "{log}");
+    assert_eq!(log.matches("is not explicitly referenced").count(), 1, "{log}");
+    assert!(log.contains("70:14-70:15: warning: Variable name `h`"), "{log}");
+}

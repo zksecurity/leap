@@ -485,12 +485,25 @@ impl<C: Core> Elab<C> {
     /// command's snapshot tree in that order), all of them the module's; its errors.
     pub(crate) fn command_logged_errors(&mut self) -> Vec<String> {
         let (messages, extra_errors) = self.finish_command_log();
-        let mut errors = messages.errors_since(0);
+        self.report_command_log(&messages, extra_errors)
+    }
+
+    /// The module consumes a command's diagnostics once. Its linter also sees
+    /// the structured Lean messages, including those from snapshot tasks.
+    pub(super) fn command_log_for_linter(&mut self) -> (Vec<String>, Option<LeanMessageLog>) {
+        let (messages, extra_errors) = self.finish_command_log();
+        let errors = self.report_command_log(&messages, extra_errors);
+        (errors, messages.lean)
+    }
+
+    fn report_command_log(&mut self, messages: &MessageLog, extra_errors: Vec<String>) -> Vec<String> {
+        let mut errors: Vec<_> = messages.iter().filter(|m| !m.reported && m.severity == Severity::Error)
+            .map(|m| m.text().to_owned()).collect();
         errors.extend(extra_errors);
         if errors.is_empty() {
             errors.extend(messages.suppressed_kernel_refusals.iter().cloned());
         }
-        for line in Self::module_lines(&messages) {
+        for line in Self::module_lines(messages) {
             self.module_messages.push(line);
         }
         errors
