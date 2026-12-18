@@ -1902,7 +1902,7 @@ theorem later : True := by
 
 #[test]
 fn proof_pool_keeps_local_proof_info_with_the_enclosing_linter() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.GuardMsgs");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
     source.push_str(r#"
 open Lean
 structure ProofNote where
