@@ -154,6 +154,55 @@ mod tests {
         assert_eq!(encode(&loaded, &registry, (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner(), bytes);
     }
 
+    #[test]
+    fn snapshot_bytes_are_independent_of_map_seals_and_merges() {
+        fn history(mapped: bool, seals: &[usize]) -> Vec<u8> {
+            let mut input = if mapped {
+                image_backed()
+            } else {
+                let mut input = fixture();
+                // Frozen storage keeps packed hints only. Hold the hint set fixed across histories.
+                input.t.clear_hints();
+                input
+            };
+            let old = input.env.name("decl0");
+            let ty = input.env.get(old).unwrap().ty;
+            let mut first = 0;
+            for step in 0..10 {
+                let name = input.env.name(&format!("extra{step}"));
+                input.t.level(Univ::Param(name));
+                input.env.insert(Decl {
+                    name, params: vec![], ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None,
+                }).unwrap();
+                input.count += 1;
+                if step == 0 {
+                    first = name;
+                } else if step == 2 {
+                    assert!(input.env.decls_mut().remove(&old));
+                    input.count -= 1;
+                } else if step == 4 {
+                    assert!(input.env.decls_mut().remove(&first));
+                    input.count -= 1;
+                } else if step == 7 {
+                    input.env.insert(Decl {
+                        name: first, params: vec![], ty, kind: Kind::Axiom, unsafe_: true, partial: false, identity: None,
+                    }).unwrap();
+                    input.count += 1;
+                }
+                if seals.contains(&step) {
+                    let frozen = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+                    input = thaw(&frozen, NonZeroUsize::MIN);
+                }
+            }
+            encode(&input, b"registry", (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner()
+        }
+        for mapped in [false, true] {
+            let plain = history(mapped, &[]);
+            assert_eq!(plain, history(mapped, &[5]));
+            assert_eq!(plain, history(mapped, &[0, 1, 2, 3, 4, 5, 6, 7, 8]));
+        }
+    }
+
     /// A staged base dropped before its rename, after a partial write or a panic, leaves neither its temporary file
     /// nor anything under its name.
     #[test]

@@ -73,6 +73,7 @@ struct OwnerUndo {
 pub(crate) struct OwnerMap {
     base: Option<Arc<MappedOwnerBase>>,
     local: FxHashMap<u32, (u32, u32)>,
+    layers: Vec<super::Layer<u32, (u32, u32)>>,
     len: usize,
     undo: Option<OwnerUndo>,
 }
@@ -90,20 +91,41 @@ impl OwnerMap {
         Self {
             base: Some(Arc::new(MappedOwnerBase { decl_index, owners, range, len })),
             local: FxHashMap::default(),
+            layers: Vec::new(),
             len,
+            undo: None,
+        }
+    }
+
+    fn is_local_only(&self) -> bool {
+        self.base.is_none() && self.layers.is_empty()
+    }
+
+    pub(crate) fn sealed(&self) -> Self {
+        if self.undo.is_some() {
+            return self.clone();
+        }
+        Self {
+            base: self.base.clone(),
+            layers: super::seal_layers(&self.layers, &self.local, &FxHashMap::default()),
+            local: FxHashMap::default(),
+            len: self.len(),
             undo: None,
         }
     }
 
     #[inline]
     pub(crate) fn len(&self) -> usize {
-        if self.base.is_none() { self.local.len() } else { self.len }
+        if self.is_local_only() { self.local.len() } else { self.len }
     }
 
     #[inline]
     pub(crate) fn lookup_entry(&self, name: u32) -> Option<(u32, u32)> {
         if let Some(&v) = self.local.get(&name) {
             return Some(v);
+        }
+        if let Some(value) = super::lookup_layer(&self.layers, &name) {
+            return *value;
         }
         self.base.as_ref()?.get(name)
     }
@@ -125,12 +147,12 @@ impl OwnerMap {
 
     #[inline]
     pub(crate) fn insert(&mut self, name: u32, value: (u32, u32)) {
-        if self.base.is_none() && self.undo.is_none() {
+        if self.is_local_only() && self.undo.is_none() {
             self.local.insert(name, value);
             return;
         }
         let existed = self.contains_key(name);
-        if self.base.is_some() && !existed {
+        if !self.is_local_only() && !existed {
             self.len += 1;
         }
         let old = self.local.insert(name, value);

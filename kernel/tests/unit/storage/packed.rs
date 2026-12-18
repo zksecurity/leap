@@ -1,23 +1,18 @@
 impl OwnerMap {
     pub(crate) fn declaration_rows_count(&self) -> usize {
-        let base_rows = self.base.as_ref().map_or(0, |b| {
-            let words: &[u32] = bytemuck::cast_slice(&b.owners.bytes()[b.range.clone()]);
-            (0..b.len).filter(|&i| words[i * 2 + 1] != NO_DECLARATION_ROW).count()
-        });
-        let mut count = base_rows;
-        for (&name, &(_, row)) in &self.local {
-            let had_row = self
-                .base
-                .as_ref()
-                .and_then(|b| b.get(name))
-                .is_some_and(|(_, r)| r != NO_DECLARATION_ROW);
-            if had_row && row == NO_DECLARATION_ROW {
-                count -= 1;
-            } else if !had_row && row != NO_DECLARATION_ROW {
-                count += 1;
+        let mut names = rustc_hash::FxHashSet::default();
+        if let Some(base) = &self.base {
+            for (i, &slot) in base.decl_index.as_slice().iter().enumerate() {
+                if slot != 0 {
+                    names.insert(i as u32);
+                }
             }
         }
-        count
+        for layer in &self.layers {
+            names.extend(layer.keys().copied());
+        }
+        names.extend(self.local.keys().copied());
+        names.into_iter().filter(|&n| self.declaration_row(n).is_some()).count()
     }
 }
 
@@ -62,6 +57,33 @@ mod tests {
         map.commit();
         assert_eq!(map.len(), 3);
         assert_eq!(map.declaration_row(2), Some((30, 5)));
+    }
+
+    #[test]
+    fn ownership_sentinel_masks_a_mapped_row_across_merges() {
+        let index = DenseIndex(Data::U32(Arc::new(vec![0, 1])));
+        let data = Data::U32(Arc::new(vec![10, 7]));
+        let mut map = OwnerMap::from_mapped(index, data, 0..8, 1);
+        map.insert(1, (11, NO_DECLARATION_ROW));
+        let reader = map.sealed();
+        map = reader.clone();
+        for n in 2..12 {
+            map.insert(n, (20, n));
+            map = map.sealed();
+            assert_eq!(map.len(), n as usize);
+            assert_eq!(map.owner(1), Some(11));
+            assert_eq!(map.declaration_row(1), None);
+            assert!(map.layers.len() <= crate::storage::MAX_LAYERS);
+        }
+        map.begin();
+        map.insert(1, (21, 8));
+        let mut copy = map.sealed();
+        copy.rollback();
+        assert_eq!(copy.declaration_row(1), None);
+        map.commit();
+        assert_eq!(map.sealed().declaration_row(1), Some((21, 8)));
+        assert_eq!(reader.len(), 1);
+        assert_eq!(reader.declaration_row(1), None);
     }
 
     #[test]

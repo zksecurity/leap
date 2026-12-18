@@ -1565,3 +1565,30 @@ fn a_string_literal_in_the_block_declaring_list_is_refused() {
     })).and_then(|()| input.flush());
     assert_eq!(result.map_err(|e| e.to_string()), Err("missing literal support: String.ofList".into()));
 }
+
+#[test]
+fn frozen_views_keep_ownership_and_resolution_private_to_each_worker() {
+    use crate::snapshot::{freeze, thaw};
+    let mut b = base();
+    let (name, copy) = two_simp_lemmas(&mut b);
+    b.input.name_native_module(20, "Future").unwrap();
+    let frozen = freeze(b.input).unwrap_or_else(|(e, _)| panic!("{e}"));
+    let mut reader = thaw(&frozen, NonZeroUsize::MIN);
+    let mut writer = thaw(&frozen, NonZeroUsize::MIN);
+    let original = reader.copies();
+    for m in 2..12 {
+        assert_eq!(resolved(&mut writer, m, &[m - 1], name), copy);
+        writer.name_native_module(m + 20, &format!("Later{m}")).unwrap();
+        let next = freeze(writer).unwrap_or_else(|(e, _)| panic!("{e}"));
+        writer = thaw(&next, NonZeroUsize::MIN);
+    }
+    assert_eq!(writer.native_module_index("Future"), Some(20));
+    assert_eq!(writer.native_module_name(22), Some("Later2"));
+    assert_eq!(reader.native_module_name(22), None);
+    assert_eq!(writer.copies(), original);
+    assert_eq!(reader.copies(), original);
+    assert_eq!(writer.views.owners.owner(copy), Some(1));
+    assert_eq!(reader.views.owners.owner(name), Some(0));
+    assert_eq!(resolved(&mut reader, 2, &[0], name), name);
+    assert_eq!(resolved(&mut writer, 12, &[2], name), copy);
+}

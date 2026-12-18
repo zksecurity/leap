@@ -23,6 +23,7 @@ impl<T> EntryRef<'_, T> {
 #[derive(Clone, Copy)]
 pub(crate) enum SortedSource {
     Flat(usize),
+    /// A live post-image binding, private or sealed.
     Local,
 }
 
@@ -79,17 +80,51 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         flat.entries.image_prefix()
     }
 
-    /// Whether `key` is shadowed by a local insertion or marked removed relative to the flat base.
+    /// Whether `key` is shadowed by an insertion or removal since the image.
     pub(crate) fn is_overridden_or_removed(&self, key: &K) -> bool {
-        self.local.contains_key(key) || self.removed.contains(key)
+        self.local.contains_key(key) || self.removed.contains_key(key) || super::lookup_layer(&self.layers, key).is_some()
     }
 
-    /// Sorted local overlay keys (those inserted or updated since the flat base).
+    /// Does a newer binding (including a removal) hide this layer's entry?
+    fn shadowed(&self, key: &K, mut newer: usize) -> bool {
+        if self.local.contains_key(key) || self.removed.contains_key(key) {
+            return true;
+        }
+        while let Some(layer) = self.layers.get(newer) {
+            if layer.contains_key(key) {
+                return true;
+            }
+            newer += 1;
+        }
+        false
+    }
+
+    /// Live sealed entries in layer order. Only the newest binding of each key can contribute.
+    fn sealed_entries(&self) -> Vec<(&K, &V)> {
+        let mut entries = Vec::new();
+        let mut i = 0;
+        while let Some(layer) = self.layers.get(i) {
+            i += 1;
+            for (key, value) in layer.iter() {
+                if let Some(value) = value {
+                    if !self.shadowed(key, i) {
+                        entries.push((key, value));
+                    }
+                }
+            }
+        }
+        entries
+    }
+
+    /// Live post-image bindings in key order.
     pub(crate) fn sorted_local_entries(&self) -> Vec<(&K, &V)>
     where
         K: Ord,
     {
-        let mut entries: Vec<(&K, &V)> = self.local.iter().collect();
+        let mut entries = self.sealed_entries();
+        for (key, value) in &self.local {
+            entries.push((key, value));
+        }
         entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
         entries
     }
@@ -106,11 +141,14 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
             let mut i = 0;
             while i < flat.entries.len() {
                 let (k, v) = &flat.entries[i];
-                if !self.local.contains_key(k) && !self.removed.contains(k) {
+                if !self.is_overridden_or_removed(k) {
                     entries.push((k.clone(), v.clone()));
                 }
                 i += 1;
             }
+        }
+        for (k, v) in self.sealed_entries() {
+            entries.push((k.clone(), v.clone()));
         }
         for (k, v) in &self.local {
             entries.push((k.clone(), v.clone()));
@@ -130,11 +168,14 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
             while i < flat.entries.len() {
                 let entry = flat.entries.get_uncached(i);
                 let k = &entry.as_ref().0;
-                if !self.local.contains_key(k) && !self.removed.contains(k) {
+                if !self.is_overridden_or_removed(k) {
                     order.push((k.clone(), SortedSource::Flat(i)));
                 }
                 i += 1;
             }
+        }
+        for (k, _) in self.sealed_entries() {
+            order.push((k.clone(), SortedSource::Local));
         }
         for k in self.local.keys() {
             order.push((k.clone(), SortedSource::Local));
@@ -156,7 +197,8 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
                     EntryRef::Owned((_, v)) => EntryRef::Owned(v),
                 }
             }
-            SortedSource::Local => EntryRef::Borrowed(&self.local[key]),
+            // The producer emits Local only for live post-image bindings, so lookup stops before the image.
+            SortedSource::Local => EntryRef::Borrowed(&self[key]),
         }
     }
 }

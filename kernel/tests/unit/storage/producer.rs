@@ -9,12 +9,13 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
             let mut i = 0;
             while i < flat.entries.len() {
                 let (k, v) = &flat.entries[i];
-                if !self.local.contains_key(k) && !self.removed.contains(k) {
+                if !self.is_overridden_or_removed(k) {
                     entries.push((k, v));
                 }
                 i += 1;
             }
         }
+        entries.extend(self.sealed_entries());
         for (k, v) in &self.local {
             entries.push((k, v));
         }

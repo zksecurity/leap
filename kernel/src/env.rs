@@ -362,7 +362,7 @@ impl Environment {
     pub(crate) fn held(&self) -> bool {
         self.decls_held() || self.names_ledger.held() || self.names.leased() || self.name_keys.leased()
     }
-    /// The tables a frozen base keeps (`snapshot::freeze`): the name arenas sealed and shared, the maps as they are.
+    /// The tables a frozen base keeps (`snapshot::freeze`): the name arenas and maps sealed and shared.
     /// `None` when an arena is forked, an undo-backed save is open, or a family holds a map: the environment is not quiescent.
     #[allow(clippy::type_complexity)]
     pub(crate) fn freeze_tables(
@@ -374,7 +374,7 @@ impl Environment {
         }
         let names = self.names.seal_shared()?;
         let name_keys = self.name_keys.seal_shared()?;
-        Some((names, name_keys, (*self.name_map).clone(), self.name_intern.clone(), (*self.decls).clone()))
+        Some((names, name_keys, self.name_map.sealed(), self.name_intern.sealed(), self.decls.sealed()))
     }
     /// An environment of tables loaded from a snapshot image: a fresh owner, which no family holds.
     pub(crate) fn from_loaded(

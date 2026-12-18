@@ -89,23 +89,23 @@ impl ModuleViews {
         self.repeated.seal();
     }
     /// The registry and ownership these views hold outside a module, as a loaded image restores them: the sealed
-    /// module sequences shared, the maps copied, no current module.
+    /// module sequences and frozen map layers shared, no current module.
     pub(crate) fn share(&self) -> Self {
         assert!(self.current.is_none(), "share views inside a module");
         Self {
-            modules: self.modules.clone(),
-            ordinals_by_name: self.ordinals_by_name.clone(),
+            modules: self.modules.sealed(),
+            ordinals_by_name: self.ordinals_by_name.sealed(),
             names: self.names.share(),
             parents: self.parents.share(),
             closures: self.closures.share(),
             base: self.base,
-            owners: self.owners.clone(),
-            native_modules: self.native_modules.clone(),
-            native_indices: self.native_indices.clone(),
-            artifacts: self.artifacts.clone(),
+            owners: self.owners.sealed(),
+            native_modules: self.native_modules.sealed(),
+            native_indices: self.native_indices.sealed(),
+            artifacts: self.artifacts.sealed(),
             identities: self.identities.share(),
-            copies: self.copies.clone(),
-            copy_of: self.copy_of.clone(),
+            copies: self.copies.sealed(),
+            copy_of: self.copy_of.sealed(),
             repeated: self.repeated.share(),
             ..Self::default()
         }
