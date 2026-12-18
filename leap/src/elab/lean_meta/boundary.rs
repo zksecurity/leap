@@ -3601,11 +3601,24 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
 /// code sees it, as Lean's matcher creation adds it at once.
 fn matcher_info_of<C: Core>(rt: &mut Rt<H<C>>, env: Obj<Any>, name: Obj<lean::Name>) -> R<Obj<Opt<lean::MatcherInfo>>> {
     let r: Obj<Opt<lean::MatcherInfo>> = rt.fallback_fn((env, name.clone()))?;
-    if !r.borrow().is_scalar() || super::file_build() {
-        return Ok(r);
-    }
+    if !r.borrow().is_scalar() { return Ok(r); }
+    let file = super::file_build();
+    if file && rt.elab().m.env().proof_branches.is_empty() { return Ok(r); }
     let n = super::syntax::native_name_ref(&mut rt.host, name.borrow());
-    let Some(mi) = rt.elab().m.info().matchers.get(&n).map(|m| m.to_owned()) else { return Ok(r) };
+    let m = &mut rt.elab().m;
+    // A worker can see the matcher through a theorem branch whose
+    // extension entries have yet to reach the command thread.
+    let mi = if file {
+        let Some(proof) = m.env().proof_branches.source(m.env(), m.st_ref(), n).cloned() else { return Ok(r) };
+        let records = proof.records(&mut m.st().names).map_err(lean_rt::interp::Trap)?;
+        records.iter().find_map(|r| match r {
+            crate::record::Record::Matcher { name, .. } if *name == n => crate::info::MatcherInfo::of_record(r),
+            _ => None,
+        })
+    } else {
+        m.info().matchers.get(&n).map(|m| m.to_owned())
+    };
+    let Some(mi) = mi else { return Ok(r) };
     Ok(Obj::some(super::records::matcher_info(rt, &mi)?))
 }
 

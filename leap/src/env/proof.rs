@@ -177,7 +177,27 @@ pub(super) enum CheckedProof {
 struct Children {
     range: Range,
     before: usize,
-    limits: Box<[CheckLimit]>,
+    entries: Box<[ChildEntry]>,
+    records: Option<Range>,
+}
+
+#[derive(Debug)]
+struct ChildEntry {
+    export: Exported,
+    limit: CheckLimit,
+    checked_row: usize,
+    realized: bool,
+}
+
+/// The elaboration view can differ from the axiom submitted after a
+/// refusal. Both readers use the same row unless that happened.
+#[derive(Clone, Copy)]
+pub(crate) struct Child<'a> {
+    pub(crate) constant: &'a Const,
+    pub(crate) export: Exported,
+    pub(crate) replacement: Option<&'a Const>,
+    pub(crate) limit: CheckLimit,
+    pub(crate) realized: bool,
 }
 
 #[derive(Clone)]
@@ -192,19 +212,27 @@ pub(crate) struct ProofPublisher(Arc<Slot>);
 
 impl ProofPublisher {
     pub(crate) fn publish(self, st: &Store, env: &Env, c: &Const) -> Result<(), String> {
-        self.publish_branch(st, env, c, &[], 0)
+        self.publish_branch(st, env, c, &[], 0, &[])
     }
 
     pub(crate) fn publish_branch(
-        self, st: &Store, env: &Env, c: &Const, children: &[(&Const, CheckLimit)], before: usize,
+        self, st: &Store, env: &Env, c: &Const, children: &[Child<'_>], before: usize, records: &[u8],
     ) -> Result<(), String> {
         let publication = (|| {
             let children = if children.is_empty() {
                 None
             } else {
-                let (cs, limits): (Vec<_>, Vec<_>) = children.iter().copied().unzip();
+                let mut cs: Vec<_> = children.iter().map(|d| d.constant).collect();
+                let entries = children.iter().enumerate().map(|(i, d)| {
+                    let checked_row = if let Some(replacement) = d.replacement {
+                        cs.push(replacement);
+                        cs.len() - 1
+                    } else { i };
+                    ChildEntry { export: d.export, limit: d.limit, checked_row, realized: d.realized }
+                }).collect();
                 let range = self.0.storage.write(&const_section::write(st, &cs, env), 1)?;
-                Some(Children { range, before, limits: limits.into() })
+                let records = if records.is_empty() { None } else { Some(self.0.storage.write(records, 1)?) };
+                Some(Children { range, before, entries, records })
             };
             let body = self.0.storage.write(&const_section::write(st, &[c], env), 1)?;
             Ok(Publication::Committed { body, children })
@@ -285,12 +313,32 @@ impl ProofValue {
         let bytes = self.bytes(children.range)?;
         let section = ConstSection::parse(&bytes)?;
         let mut memo = Default::default();
-        let declarations = children.limits.iter().enumerate().map(|(i, &limit)| {
-            let c = section.decode_const(i, None, &mut SharedStoreSink { st }, &mut memo);
-            record(c.name, limit);
+        let declarations = children.entries.iter().map(|entry| {
+            let c = section.decode_const(entry.checked_row, None, &mut SharedStoreSink { st }, &mut memo);
+            record(c.name, entry.limit);
             c
         }).collect();
         Ok(CheckedProof::Committed(Some(CheckedChildren { declarations, before: children.before })))
+    }
+
+    /// The branch is immutable at commitConst. A later elaborator can
+    /// inspect it before the driver has installed its output.
+    pub(crate) fn children(&self, st: &Store, mut add: impl FnMut(Const, Exported, bool)) -> Result<(), String> {
+        let Publication::Committed { children: Some(children), .. } = self.publication()? else { return Ok(()) };
+        let bytes = self.bytes(children.range)?;
+        let section = ConstSection::parse(&bytes)?;
+        let mut memo = Default::default();
+        for (i, entry) in children.entries.iter().enumerate() {
+            let c = section.decode_const(i, None, &mut SharedStoreSink { st }, &mut memo);
+            add(c, entry.export, entry.realized);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn records(&self, names: &mut crate::name::Names) -> Result<Vec<crate::record::Record>, String> {
+        let Publication::Committed { children: Some(children), .. } = self.publication()? else { return Ok(Vec::new()) };
+        let Some(range) = children.records else { return Ok(Vec::new()) };
+        crate::record_bin::decode(names, &self.bytes(range)?)
     }
 
     fn read<T>(&self, f: impl FnOnce(ConstSection<'_>, u32) -> T) -> Result<T, String> {

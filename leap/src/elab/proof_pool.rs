@@ -575,6 +575,7 @@ pub(super) fn try_dispatch_eligible_body(
                 header_fvar_limit,
                 cmd_info_epoch,
                 worker_epoch,
+                exported,
                 check_limit,
                 writer,
                 proof_tx,
@@ -598,6 +599,7 @@ pub(super) fn try_dispatch_eligible_body(
     e.proof_branch_starts.insert(decl_name, e.effects.consts.len());
     e.branch_decls.insert(decl_name);
     e.pending_proof_names.insert(decl_name);
+    e.open_proof_branch(decl_name, value.clone());
 
     let header = Elaborated {
         all: crate::env::Block::Alone,
@@ -629,6 +631,14 @@ pub(super) fn try_dispatch_eligible_body(
     session.command_infos.push(info_rx);
     e.proof_pool = Some(session);
     Ok(Some(header))
+}
+
+impl Elab<NativeMeta> {
+    pub(super) fn open_proof_branch(&mut self, name: Name, value: crate::env::proof::ProofValue) {
+        let user = self.private_to_user(name);
+        let private = self.mk_private_name(user);
+        self.m.env.proof_branches.push(name, user, private, value);
+    }
 }
 
 fn syntax_contains_kind(stx: &Syntax, kind: Name) -> bool {
@@ -761,6 +771,7 @@ fn run_pool_job(
     header_fvar_limit: u32,
     cmd_info_epoch: u64,
     worker_epoch: usize,
+    exported: Exported,
     check_limit: CheckLimit,
     writer: crate::env::proof::ProofPublisher,
     proof_tx: Sender<Result<ProofCommitPacket, String>>,
@@ -829,7 +840,7 @@ fn run_pool_job(
         // the environment and auxiliary overlay. Only published effects and
         // adoptions belong here. Auxiliary declarations travel separately,
         // with their position relative to the theorem and kernel limits.
-        let (realized_consts, realized) = {
+        let (realized_consts, realized, realized_exports) = {
             let mut cs: Vec<Const> = Vec::new();
             let mut by_name: FxHashMap<Name, Exported> = Default::default();
             let modules = e.m.modules.as_ref().expect("proof worker in module");
@@ -856,7 +867,7 @@ fn run_pool_job(
                 let ordered_exps: Vec<Exported> = ordered.iter().map(|c| by_name[&c.name]).collect();
                 Some((bytes, ordered_exps))
             };
-            (packet, cs)
+            (packet, cs, by_name)
         };
 
         let realization_effects = {
@@ -986,7 +997,8 @@ fn run_pool_job(
         };
         let publish = match aux_before {
             Ok(before) => publish_checked_branch(writer, &mut e.m.st, &e.m.env, &proof, check_limit,
-                &realized, &e.aux_decls[header_len..], before),
+                &realized, &realized_exports, &e.aux_decls[header_len..], &aux_decls, exported, before,
+                realization_effects.as_ref().map_or(&[], |fx| fx.records_bytes.as_slice())),
             Err(_) => writer.abandon(&e.m.st, &e.m.env, &proof),
         };
         if let Err(error) = publish {
@@ -1126,6 +1138,7 @@ fn run_lint_job(
 }
 
 fn clear_branch_state(e: &mut Elab<NativeMeta>) {
+    e.m.env.proof_branches.clear();
     e.replace_ref(Syntax::missing());
     e.suppress_elab_errors = false;
     e.term_reader = Default::default();
@@ -1180,6 +1193,7 @@ pub(crate) fn drain_pending_proofs(
             session.worker_proofs += 1;
             let pending = session.pending_proofs.pop_front().expect("checked front");
             e.pending_proof_names.remove(&pending.decl_name);
+            e.m.env.proof_branches.remove(pending.decl_name);
 
             commit_one_proof(
                 e,
@@ -1329,6 +1343,7 @@ impl ProofPoolSession {
 pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
     let Some(mut session) = e.proof_pool.take() else { return 0 };
     e.pending_proof_names.clear();
+    e.m.env.proof_branches.clear();
     e.m.info.proof_simp = None;
     session.local_lint = None;
     // The producer can be in its linter waiting on the kernel reply.
@@ -1648,34 +1663,44 @@ fn commit_one_proof(
 #[allow(clippy::too_many_arguments)]
 fn publish_checked_branch(
     writer: crate::env::proof::ProofPublisher, st: &mut Store, env: &crate::env::Env, proof: &Const,
-    limit: CheckLimit, realized: &[Const], aux: &[super::decl::AuxDecl], before: usize,
+    limit: CheckLimit, realized: &[Const], exports: &FxHashMap<Name, Exported>,
+    aux: &[super::decl::AuxDecl], flags: &[BranchAuxDecl], exported: Exported, before: usize, records: &[u8],
 ) -> Result<(), String> {
+    use crate::env::proof::Child;
     if realized.is_empty() && aux.is_empty() {
         return writer.publish(st, env, proof);
     }
     let helpers: Vec<_> = aux.iter().map(|d| {
-        let c = if let Some(replacement) = &d.kernel_replacement {
-            (**replacement).clone()
-        } else {
-            let ty = crate::env::strip_unexported_mdata(st, d.ty);
-            let value = crate::env::strip_unexported_mdata(st, d.value);
-            Const { name: d.name, lparams: d.lparams.clone(), ty, kind: d.const_kind(value), unsafe_: d.unsafe_ }
-        };
-        (c, d.check_limit.unwrap_or(limit))
+        let ty = crate::env::strip_unexported_mdata(st, d.ty);
+        let value = crate::env::strip_unexported_mdata(st, d.value);
+        Const { name: d.name, lparams: d.lparams.clone(), ty, kind: d.const_kind(value), unsafe_: d.unsafe_ }
     }).collect();
+    let helper = |i: usize| {
+        let d = &aux[i];
+        let f = &flags[i];
+        let export = if exported == Exported::Absent && f.in_branch_decls && !f.in_branch_realized {
+            Exported::Absent
+        } else { d.exported };
+        Child { constant: &helpers[i], export, limit: d.check_limit.unwrap_or(limit),
+            replacement: d.kernel_replacement.as_deref(), realized: f.in_branch_realized }
+    };
     let mut by_name = FxHashMap::default();
     let mut input = Vec::new();
-    for (c, budget) in realized.iter().map(|c| (c, limit)).chain(helpers[..before].iter().map(|(c, l)| (c, *l))) {
-        if let std::collections::hash_map::Entry::Vacant(slot) = by_name.entry(c.name) {
-            input.push(c.name);
-            slot.insert((c, budget));
+    let realizations = realized.iter().map(|c| Child {
+        constant: c, export: exports[&c.name], replacement: None, limit, realized: true,
+    });
+    for child in realizations.chain((0..before).map(helper)) {
+        let n = child.constant.name;
+        if let std::collections::hash_map::Entry::Vacant(slot) = by_name.entry(n) {
+            input.push(n);
+            slot.insert(child);
         }
     }
-    let names = dependency_order(st, env, input, |n| by_name.get(&n).map(|&(c, _)| c));
+    let names = dependency_order(st, env, input, |n| by_name.get(&n).map(|d| d.constant));
     let mut children: Vec<_> = names.into_iter().map(|n| by_name[&n]).collect();
     let boundary = children.len();
-    children.extend(helpers[before..].iter().map(|(c, l)| (c, *l)));
-    writer.publish_branch(st, env, proof, &children, boundary)
+    children.extend((before..aux.len()).map(helper));
+    writer.publish_branch(st, env, proof, &children, boundary, records)
 }
 
 /// Realized lemmas and auxiliaries are collected separately. Traverse

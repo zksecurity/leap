@@ -22,6 +22,21 @@ fn u(v: &J) -> u32 {
     v.as_u64().expect("integer") as u32
 }
 
+impl MatcherInfo {
+    pub(crate) fn of_record(r: &Record) -> Option<Self> {
+        let Record::Matcher { num_params, num_discrs, alt_num_params, alt_infos, u_elim_pos, discr_infos, overlaps, .. } = r else { return None };
+        Some(Self {
+            num_params: *num_params,
+            num_discrs: *num_discrs,
+            alt_num_params: alt_num_params.clone(),
+            alt_infos: alt_infos.iter().map(|a| AltInfo { num_fields: a.num_fields, num_overlaps: a.num_overlaps, has_unit_thunk: a.has_unit_thunk }).collect(),
+            uelim_pos: *u_elim_pos,
+            discr_hnames: discr_infos.clone(),
+            overlaps: overlaps.clone(),
+        })
+    }
+}
+
 impl Info {
     /// Apply one module's elaboration records (binary `LREC` or JSONL) for `module`.
     pub(crate) fn load_bytes(&mut self, names: &mut Names, bytes: &[u8], module: u32, label: &str) {
@@ -424,17 +439,8 @@ impl Info {
             Record::Projection { name, ctor, nparams, i, from_class } => {
                 self.projections.insert(*name, ProjInfo { ctor: *ctor, nparams: *nparams, i: *i, from_class: *from_class });
             }
-            Record::Matcher { name, num_params, num_discrs, alt_num_params, alt_infos, u_elim_pos, discr_infos, overlaps } => {
-                let m = MatcherInfo {
-                    num_params: *num_params,
-                    num_discrs: *num_discrs,
-                    alt_num_params: alt_num_params.clone(),
-                    alt_infos: alt_infos.iter().map(|a| AltInfo { num_fields: a.num_fields, num_overlaps: a.num_overlaps, has_unit_thunk: a.has_unit_thunk }).collect(),
-                    uelim_pos: *u_elim_pos,
-                    discr_hnames: discr_infos.clone(),
-                    overlaps: overlaps.clone(),
-                };
-                self.matchers.insert(*name, m);
+            Record::Matcher { name, .. } => {
+                self.matchers.insert(*name, MatcherInfo::of_record(r).expect("matcher record"));
             }
             Record::SparseCasesOn { name, ind_name, major_pos, arity, ctors } => {
                 self.sparse_cases_on.insert(*name, SparseCasesOnInfo { ind: *ind_name, major_pos: *major_pos, arity: *arity, ctors: ctors.clone() });

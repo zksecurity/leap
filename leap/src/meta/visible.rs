@@ -179,7 +179,9 @@ impl Meta {
         if self.modules.as_ref().is_some_and(|ms| ms.current.is_some_and(|c| !ms.is_module(c))) {
             return self.find(n).is_some_and(|c| c.has_value());
         }
-        let Some((i, c)) = self.env.get_indexed(&self.st, n) else { return false };
+        let Some((i, c)) = self.env.get_indexed(&self.st, n) else {
+            return self.proof_child(n).and_then(|entry| entry.get(true)).is_some_and(Const::has_value);
+        };
         c.has_value() && self.modules.as_ref().expect("the snapshot's modules").exposed(i, self.visible_constants.as_ref())
     }
     /// Lean's `env.isExporting`, which only a `module` file's environment takes on (`setExporting`): its public scope
@@ -212,7 +214,10 @@ impl Meta {
             return entry.get(self.is_export_module()).is_some();
         }
         if self.modules.as_ref().is_some_and(|ms| ms.current.is_some_and(|c| !ms.is_module(c))) { return true; }
-        let Some(i) = self.env.index_of(n) else { return !self.st.names.is_private(n) };
+        let Some(i) = self.env.index_of(n) else {
+            if let Some(entry) = self.proof_child(n) { return entry.get(true).is_some(); }
+            return !self.st.names.is_private(n);
+        };
         self.modules.as_ref().expect("the snapshot's modules").contains_public(i, self.visible_constants.as_ref())
     }
     /// Add a constant the elaboration of a command made (Lean's `addDecl`), for the rest of the run: its terms are

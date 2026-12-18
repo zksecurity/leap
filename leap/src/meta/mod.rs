@@ -2529,9 +2529,18 @@ impl Meta {
             }
             return None;
         }
-        let (i, axiom) = self.seen_form::<KERNEL>(n)?;
+        let Some((i, axiom)) = self.seen_form::<KERNEL>(n) else {
+            return self.proof_child(n).and_then(|entry| self.find_aux(entry)).map(Resolved::Aux);
+        };
         self.note_find(n);
         Some(Resolved::Indexed { i, axiom })
+    }
+
+    #[inline]
+    fn proof_child(&self, n: Name) -> Option<&aux::Entry> {
+        let branches = &self.env.proof_branches;
+        if branches.is_empty() || n.is_anon() || self.env.index_of(n).is_some() { return None }
+        branches.entry(&self.env, &self.st, n)
     }
 
     #[inline(always)]

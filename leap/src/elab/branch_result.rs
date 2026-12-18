@@ -901,6 +901,7 @@ fn header_records(e: &Elab<crate::meta::Meta>) -> impl Iterator<Item = (crate::r
 
 /// Intra-command unmerged header additions installed transiently inside `with_discarded_environment`.
 pub(super) struct BranchTransientHeader {
+    proof_branches: Vec<crate::expr::syntax_value::SyntaxName>,
     exporting: bool,
     command_exporting: bool,
     in_example: bool,
@@ -928,6 +929,7 @@ impl BranchTransientHeader {
         let records = header_records(e).map(|(_, record)| record).collect::<Vec<_>>();
         let pending_records = crate::record_bin::encode(&m.st.names, &records);
         Self {
+            proof_branches: m.env.proof_branches.names().map(|n| crate::expr::syntax_value::SyntaxName::capture(&m.st.names, n)).collect(),
             exporting: e.exporting(), command_exporting: e.command_exporting,
             in_example: e.in_example, suppress_elab_errors: e.suppress_elab_errors,
             command_pos: e.command_pos, command_scope: e.command_scope,
@@ -939,6 +941,12 @@ impl BranchTransientHeader {
     pub(super) fn install_transient(self, e: &mut Elab<crate::meta::Meta>) -> Result<(), String> {
         // Permanent replay belongs to prior commands. The transient header and
         // the work it spawns share a fresh command-local record boundary.
+        for name in self.proof_branches {
+            let n = name.intern(&mut e.m.st.names);
+            let value = e.m.env.index_of(n).and_then(|i| e.m.env.proof_at(i))
+                .ok_or("missing proof branch header")?.clone();
+            e.open_proof_branch(n, value);
+        }
         e.begin_command_records();
         // A fresh realization has its own visibility. Both proofs and linters
         // run with the view of the command at the point that forked them.

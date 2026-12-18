@@ -4,6 +4,60 @@ use crate::{env::{Const, Kind, Store}, modules::Exported, name::Name};
 use rustc_hash::FxHashMap;
 use std::{cell::OnceCell, rc::Rc};
 
+/// A proof snapshot can see a theorem header before its children enter
+/// the module index. Only an actual lookup under that prefix joins the
+/// branch. The cache belongs to the reader's store and its command view.
+#[derive(Default)]
+pub(crate) struct ProofBranches(Vec<ProofBranch>);
+
+struct ProofBranch {
+    name: Name,
+    user: Name,
+    private: Name,
+    value: crate::env::proof::ProofValue,
+    children: OnceCell<Box<AuxDecls>>,
+}
+
+impl ProofBranches {
+    pub(crate) fn push(&mut self, name: Name, user: Name, private: Name, value: crate::env::proof::ProofValue) {
+        self.0.push(ProofBranch { name, user, private, value, children: OnceCell::new() });
+    }
+
+    pub(crate) fn remove(&mut self, name: Name) { self.0.retain(|b| b.name != name); }
+    pub(crate) fn clear(&mut self) { self.0.clear(); }
+    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = Name> + '_ {
+        self.0.iter().map(|b| b.name)
+    }
+
+    /// Lean's AsyncConsts.findPrefix? compares privateToUserName on both
+    /// sides. A difference only in privacy never selects a child.
+    fn owner(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<&ProofBranch> {
+        if n.is_anon() { return None; }
+        let names = &st.names;
+        let parent = names.prefix(n);
+        self.0.iter().filter(|b| {
+            (names.is_prefix_of(b.user, parent) || names.is_prefix_of(b.private, parent))
+                && env.index_of(b.name).and_then(|i| env.proof_at(i)).is_some_and(|p| p.same_producer(&b.value))
+        }).max_by_key(|b| names.num_parts(b.user))
+    }
+
+    pub(crate) fn source(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<&crate::env::proof::ProofValue> {
+        self.owner(env, st, n).map(|b| &b.value)
+    }
+
+    pub(super) fn entry(&self, env: &crate::env::Env, st: &Store, n: Name) -> Option<&Entry> {
+        let b = self.owner(env, st, n)?;
+        b.children.get_or_init(|| {
+            let mut view = Box::<AuxDecls>::default();
+            b.value.children(st, |c, export, _| view.push(c, export))
+                .expect("published proof declarations");
+            view
+        }).entry(n)
+    }
+}
+
 /// Only staged Lean addDecls need the checked view before publication.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Check {
