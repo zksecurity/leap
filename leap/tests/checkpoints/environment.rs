@@ -2059,9 +2059,10 @@ fn inductive_declaration_terms_are_checked_first() {
 }
 
 /// An asynchronous theorem whose proof never reaches `commitConst` (its type is not a proposition; its proof has
-/// universe parameters its signature lacks) keeps the signature `commitSignature` committed: `#check` and
-/// `findConstVal?` show it, `find?` gives `mkFallbackConstInfo`, and the kernel has no declaration, so `collectAxioms`
-/// finds none and a later proof using it fails there, with stock's messages.
+/// universe parameters its signature lacks; a runtime error) keeps the signature `commitSignature` committed and its
+/// attributes: `#check`, `findConstVal?` and `findTask`'s signature show it, `find?` gives `mkFallbackConstInfo`, and
+/// the kernel has no declaration, so `collectAxioms` finds none and a later proof using it fails there, its error before
+/// the next command's messages, as stock's.
 #[test]
 fn abandoned_async_theorem_keeps_its_signature() {
     // The module fails, so it is no reference of its own: it is compared with the pinned project's module of its name.

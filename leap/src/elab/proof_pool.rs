@@ -743,9 +743,7 @@ fn run_pool_job(
                 me.elaborate_decl_body(body).and_then(|proof| {
                     me.commit_async_decl_body(proof, commit)
                 }).or_else(|ex| {
-                    // The worker ends the command's async body here. A
-                    // resource limit is reported in this body's task log.
-                    me.log_command_exception(ex)?;
+                    me.log_async_exception(ex)?;
                     Err(Ex::abort())
                 })
             });

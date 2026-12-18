@@ -5,8 +5,9 @@ public meta import Lean.Util.CollectAxioms
 public section
 
 /-! An asynchronous theorem whose proof never reaches `commitConst` (a type that is not a proposition; universe
-parameters its signature lacks) keeps its committed signature: `#check` shows it, `findConstVal?` gives it, `find?`
-gives `mkFallbackConstInfo`, and the kernel has no declaration, so `collectAxioms` finds none. -/
+parameters its signature lacks; a runtime error) keeps its committed signature and its attributes: `#check` shows it,
+`findConstVal?` gives it, `find?` gives `mkFallbackConstInfo`, and the kernel has no declaration, so `collectAxioms`
+finds none and a later proof using it fails there, its error before the next command's messages. -/
 
 open Lean
 
@@ -21,6 +22,9 @@ run_meta do
   let some (.thmInfo t) := env.find? ``asyncAbandonedType | logInfo "no theorem"
   logInfo m!"theorem {t.levelParams} {t.type} {t.value}"
   logInfo m!"axioms {← collectAxioms ``asyncAbandonedType}"
+  let some a := (env.findTask ``asyncAbandonedType).get | logInfo "no task"
+  logInfo m!"task {a.sig.get.type} {repr a.kind} {a.toConstantInfo.type}"
+  logInfo m!"kernel {env.constants.contains ``asyncAbandonedType}"
 
 universe u
 
@@ -28,4 +32,28 @@ theorem asyncAbandonedLevels : True := (fun (_ : Type u) => True.intro) (ULift.{
 
 #check asyncAbandonedLevels
 
+open Lean Elab Term in
+elab "depthAtMissing" : term => throwMaxRecDepthAt .missing
+
+theorem asyncAbandonedRuntime : True := depthAtMissing
+
+#check asyncAbandonedRuntime
+
+@[deprecated "bad" (since := "2025-01-01")] theorem asyncAbandonedDeprecated : Nat := 7
+
+#check (asyncAbandonedDeprecated)
+
+theorem asyncAbandonedSignature.{v} : True := by
+  let _ := Type v
+  trivial
+
+run_meta do
+  let env ← getEnv
+  let some sig := env.findConstVal? ``asyncAbandonedSignature | logInfo "no signature"
+  logInfo m!"signature {sig.levelParams} {sig.type}"
+  let some (.thmInfo t) := env.find? ``asyncAbandonedSignature | logInfo "no theorem"
+  logInfo m!"theorem {t.levelParams} {t.type} {t.value}"
+
 theorem asyncAbandonedUse : asyncAbandonedType = asyncAbandonedType := rfl
+
+#check Nat

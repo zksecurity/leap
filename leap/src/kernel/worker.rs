@@ -961,6 +961,15 @@ impl BuildKernel {
         }
     }
 
+    /// Whether a submitted batch still awaits the kernel's reply.
+    pub fn has_pending_batch(&self) -> bool {
+        match self {
+            Self::Background(w) => w.pending.is_some(),
+            #[cfg(test)]
+            Self::Local(_) => false,
+        }
+    }
+
     pub fn preliminary_only(&self, index: usize) -> bool {
         match self {
             Self::Background(w) => w.kept.preliminary_only.contains(&index),

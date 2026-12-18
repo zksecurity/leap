@@ -3113,9 +3113,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             if terminal { break; }
             continue;
         }
-        if let Err(reason) = submit_declarations_until(&mut e.m, &cx.unloaded, stages, &e.pending_proof_names) {
-            return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
-        }
+        let submits = match submit_declarations_until(&mut e.m, &cx.unloaded, stages, &e.pending_proof_names) {
+            Ok(submits) => submits,
+            Err(reason) => return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason }),
+        };
         // Profiling checks the command's declarations before the next command elaborates, so that the kernel worker's
         // instructions for them are the command's.
         if profiling && let Some(kernel) = &mut e.m.kernel {
@@ -3134,7 +3135,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             }
             Ok(_) => {}
         }
-        e.mark_kernel_batch();
+        // A batch's kernel messages follow its command's: a command that submits nothing keeps them there while the
+        // batch is still being checked, as Lean reports the command snapshots in order.
+        if submits || !e.m.kernel.as_ref().is_some_and(|kernel| kernel.has_pending_batch()) {
+            e.mark_kernel_batch();
+        }
         if terminal { break; }
     }
     let meta0 = meta_instructions();
@@ -3318,7 +3323,7 @@ fn module_records(elab: &crate::elab::Elab<crate::meta::Meta>, records: Vec<crat
 /// accepts them together, or discards its suffix before stock's stand-in replaces a failed build.
 pub(super) fn submit_declarations(m: &mut crate::meta::Meta, unloaded: &Option<String>, stages: &mut Stages) -> Result<(), String> {
     let empty = rustc_hash::FxHashSet::default();
-    submit_declarations_until(m, unloaded, stages, &empty)
+    submit_declarations_until(m, unloaded, stages, &empty).map(drop)
 }
 
 fn submit_declarations_until(
@@ -3326,14 +3331,14 @@ fn submit_declarations_until(
     unloaded: &Option<String>,
     stages: &mut Stages,
     pending_proofs: &rustc_hash::FxHashSet<crate::name::Name>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     m.select_kernel_branch();
     let cut = if pending_proofs.is_empty() {
         m.kernel_pending.len()
     } else {
         m.kernel_pending.iter().position(|n| pending_proofs.contains(n)).unwrap_or(m.kernel_pending.len())
     };
-    if cut == 0 && !m.kernel.as_ref().is_some_and(|kernel| kernel.has_parked()) { return Ok(()) }
+    if cut == 0 && !m.kernel.as_ref().is_some_and(|kernel| kernel.has_parked()) { return Ok(false) }
     let i0 = crate::instr::count_with_workers();
     let pending: Vec<_> = m.kernel_pending[..cut].iter().filter_map(|&n| m.env.get(&m.st, n)).collect();
     let result = match &mut m.kernel {
@@ -3342,7 +3347,7 @@ fn submit_declarations_until(
     };
     stages.check += crate::instr::count_with_workers() - i0;
     if result.is_ok() { m.kernel_pending.drain(..cut); }
-    result
+    result.map(|()| cut != 0)
 }
 
 /// Discard the failed build of module `m`, whose constants start at `start` in the environment: its kernel module

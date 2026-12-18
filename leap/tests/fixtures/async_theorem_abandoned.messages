@@ -1,9 +1,23 @@
-13:0-13:37: error: type of theorem `asyncAbandonedType` is not a proposition
+14:0-14:37: error: type of theorem `asyncAbandonedType` is not a proposition
   Nat
-15:0-15:6: info: asyncAbandonedType : Nat
-17:0-17:8: info: signature [] Nat
-17:0-17:8: info: theorem [] sorry sorry
-17:0-17:8: info: axioms []
-27:0-27:88: error: AddConstAsyncResult.commitConst: constant has level params [u] but expected []
-29:0-29:6: info: asyncAbandonedLevels : True
-31:8-31:25: error: (kernel) unknown constant 'asyncAbandonedType'
+16:0-16:6: info: asyncAbandonedType : Nat
+18:0-18:8: info: signature [] Nat
+18:0-18:8: info: theorem [] sorry sorry
+18:0-18:8: info: axioms []
+18:0-18:8: info: task Nat Lean.ConstantKind.thm sorry
+18:0-18:8: info: kernel false
+31:0-31:88: error: AddConstAsyncResult.commitConst: constant has level params [u] but expected []
+33:0-33:6: info: asyncAbandonedLevels : True
+38:0-38:54: error: maximum recursion depth has been reached
+use `set_option maxRecDepth <num>` to increase limit
+use `set_option diagnostics true` to get diagnostic information
+40:0-40:6: info: asyncAbandonedRuntime : True
+42:0-42:87: error: type of theorem `asyncAbandonedDeprecated` is not a proposition
+  Nat
+44:8-44:32: warning: `asyncAbandonedDeprecated` has been deprecated: bad
+44:0-44:6: info: asyncAbandonedDeprecated : Nat
+46:0-48:9: error: unused universe parameter 'v'
+50:0-50:8: info: signature [] sorry
+50:0-50:8: info: theorem [] sorry sorry
+57:8-57:25: error: (kernel) unknown constant 'asyncAbandonedType'
+59:0-59:6: info: Nat : Type

@@ -3008,6 +3008,10 @@ fn indexed_constant_info<C: Core, const KERNEL: bool>(h: &mut H<C>, n: Name) -> 
     h.elab_held();
     let aux = match resolve(&h.elab_ref().m, n)? {
         Resolved::Indexed { i, axiom } => {
+            // The kernel never received an asynchronous theorem whose `commitConst` was never reached.
+            if KERNEL && h.elab_ref().m.is_commit_abandoned(i) {
+                return None;
+            }
             if let Some((c, _)) = h.exts.preliminary_consts.get(&i) {
                 return Some((c.clone(), None));
             }
@@ -5701,8 +5705,8 @@ lean_rt::prim! {
         if !checked_env.engine() || has_lean_async(checked_env) {
             return rt.fallback_fn((env, name, skip_realize));
         }
-        let _meter = super::meters::enter(super::meters::Kind::Environment);
-        let r = find_constant(rt, checked_env, name.borrow())?;
+        // `Task (Option AsyncConstantInfo)`.
+        let r = find_form(rt, checked_env, name.borrow(), Form::Async)?;
         Ok(Obj::completed_task(r, rt.tasks.owner_id()))
     }
 }

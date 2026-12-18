@@ -305,7 +305,7 @@ impl<C: Core> Elab<C> {
 }
 
 /// The `attrInstance`s of an optional `attributes` node (`@[a, b]`), separators dropped.
-fn attr_instances(attrs: &Syntax) -> Vec<Syntax> {
+pub(super) fn attr_instances(attrs: &Syntax) -> Vec<Syntax> {
     if attrs.nargs() == 0 {
         return Vec::new();
     }
