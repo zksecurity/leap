@@ -35,7 +35,7 @@ struct LocalName {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable, Hash, Eq, PartialEq)]
 struct LocalLevel {
     tag: u32,
     a: u32,
@@ -117,6 +117,13 @@ pub(crate) trait InternSink {
     fn rename_decl(&self, name: Name) -> Name { name }
 }
 
+/// A proof coming from the archive and a term in the active arena can
+/// use different store IDs for the same level or list of levels.
+struct LevelIndex {
+    levels: FxHashMap<LocalLevel, u32>,
+    lists: FxHashMap<Vec<u32>, u32>,
+}
+
 struct Writer<'a> {
     st: &'a Store,
     name_map: FxHashMap<Name, u32>,
@@ -125,21 +132,22 @@ struct Writer<'a> {
     sym_ends: Vec<u32>,
     sym_bytes: Vec<u8>,
 
+    level_index: Option<Box<LevelIndex>>,
     level_map: FxHashMap<Level, u32>,
     levels: Vec<LocalLevel>,
     level_list_map: FxHashMap<Levels, u32>,
     level_lists: Vec<[u32; 2]>,
     level_list_data: Vec<u32>,
 
-    bignat_map: FxHashMap<u32, u32>,
+    bignat_map: FxHashMap<&'a BigUint, u32>,
     bignat_offsets: Vec<u32>,
     bignat_bytes: Vec<u8>,
 
-    str_map: FxHashMap<u32, u32>,
+    str_map: FxHashMap<&'a str, u32>,
     str_offsets: Vec<u32>,
     str_bytes: Vec<u8>,
 
-    kv_map: FxHashMap<KV, u32>,
+    kv_map: FxHashMap<&'a [(Name, KVal)], u32>,
     kv_offsets: Vec<u32>,
     kv_bytes: Vec<u8>,
 
@@ -164,6 +172,7 @@ impl<'a> Writer<'a> {
             sym_map: FxHashMap::with_capacity_and_hasher(name_cap, Default::default()),
             sym_ends: Vec::with_capacity(name_cap),
             sym_bytes: Vec::with_capacity(name_cap * 8),
+            level_index: None,
             level_map: FxHashMap::default(),
             levels: vec![LocalLevel { tag: 0, a: 0, b: 0 }],
             level_list_map: FxHashMap::default(),
@@ -268,6 +277,13 @@ impl<'a> Writer<'a> {
                 LNode::MVar(_) => unreachable!(),
             };
             let local = u32::try_from(self.levels.len()).expect("local level count");
+            if let Some(index) = &mut self.level_index {
+                let found = *index.levels.entry(entry).or_insert(local);
+                if found != local {
+                    self.level_map.insert(x, found);
+                    continue;
+                }
+            }
             self.levels.push(entry);
             self.level_map.insert(x, local);
         }
@@ -281,46 +297,58 @@ impl<'a> Writer<'a> {
         let ls: Vec<u32> = self.st.lv.list_get(us).iter().map(|&l| self.level(l)).collect();
         let start = u32::try_from(self.level_list_data.len()).expect("level list data");
         let len = u32::try_from(ls.len()).expect("level list len");
-        self.level_list_data.extend_from_slice(&ls);
         let local = u32::try_from(self.level_lists.len()).expect("local level list count");
+        if let Some(index) = &mut self.level_index {
+            if let Some(&known) = index.lists.get(&ls) {
+                self.level_list_map.insert(us, known);
+                return known;
+            }
+        }
+        self.level_list_data.extend_from_slice(&ls);
+        if let Some(index) = &mut self.level_index {
+            index.lists.insert(ls, local);
+        }
         self.level_lists.push([start, len]);
         self.level_list_map.insert(us, local);
         local
     }
 
     fn bignat(&mut self, i: u32) -> u32 {
-        if let Some(&local) = self.bignat_map.get(&i) {
+        let value = &self.st.ex.bignats[i as usize];
+        if let Some(&local) = self.bignat_map.get(value) {
             return local;
         }
-        let bytes = self.st.ex.bignats[i as usize].to_bytes_le();
+        let bytes = value.to_bytes_le();
         let off = u32::try_from(self.bignat_bytes.len()).expect("bignat bytes");
         self.bignat_bytes.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         self.bignat_bytes.extend_from_slice(&bytes);
         let local = u32::try_from(self.bignat_offsets.len()).expect("local bignat count");
         self.bignat_offsets.push(off);
-        self.bignat_map.insert(i, local);
+        self.bignat_map.insert(value, local);
         local
     }
 
     fn str_lit(&mut self, i: u32) -> u32 {
-        if let Some(&local) = self.str_map.get(&i) {
+        let value = self.st.ex.strs[i as usize].as_ref();
+        if let Some(&local) = self.str_map.get(value) {
             return local;
         }
-        let bytes = self.st.ex.strs[i as usize].as_bytes();
+        let bytes = value.as_bytes();
         let off = u32::try_from(self.str_bytes.len()).expect("str bytes");
         self.str_bytes.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         self.str_bytes.extend_from_slice(bytes);
         let local = u32::try_from(self.str_offsets.len()).expect("local str count");
         self.str_offsets.push(off);
-        self.str_map.insert(i, local);
+        self.str_map.insert(value, local);
         local
     }
 
     fn kv(&mut self, kv: KV) -> u32 {
-        if let Some(&local) = self.kv_map.get(&kv) {
+        let value = self.st.ex.kvs[kv.0 as usize].as_ref();
+        if let Some(&local) = self.kv_map.get(value) {
             return local;
         }
-        let entries = self.st.ex.kvs[kv.0 as usize].to_vec();
+        let entries = value;
         let keys: Vec<(u32, u32)> = entries.iter().map(|(k, v)| {
             (self.name(*k), if let KVal::Name(n) = v { self.name(*n) } else { 0 })
         }).collect();
@@ -366,7 +394,7 @@ impl<'a> Writer<'a> {
         }
         let local = u32::try_from(self.kv_offsets.len()).expect("local kv count");
         self.kv_offsets.push(off);
-        self.kv_map.insert(kv, local);
+        self.kv_map.insert(value, local);
         local
     }
 
@@ -453,6 +481,14 @@ impl<'a> Writer<'a> {
     }
 
     fn local_proof(&mut self, proof: &crate::env::proof::ProofValue) -> u32 {
+        self.level_index.get_or_insert_with(|| {
+            let levels = self.levels.iter().enumerate().map(|(i, &l)| (l, i as u32)).collect();
+            let lists = self.level_lists.iter().enumerate().map(|(i, &[start, n])| {
+                let ls = &self.level_list_data[start as usize..][..n as usize];
+                (ls.to_vec(), i as u32)
+            }).collect();
+            Box::new(LevelIndex { levels, lists })
+        });
         self.node_index.get_or_insert_with(|| {
             let mut index = hashbrown::HashTable::with_capacity(self.nodes.len());
             for (i, node) in self.nodes.iter().enumerate() {

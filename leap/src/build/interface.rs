@@ -1261,9 +1261,14 @@ mod tests {
         let prop = st.prop();
         let n = st.names.of("p");
         let dependency = st.names.of("M.dep");
-        let dep = st.cnst(dependency, &[crate::level::LevelStore::ZERO]);
+        let level = st.lv.mk(crate::level::LNode::Succ(crate::level::LevelStore::ZERO));
+        let dep = st.cnst(dependency, &[level]);
         let x = st.bvar(0);
-        let pair = st.apps(dep, &[x, x]);
+        let big = st.ex.bignats.intern(num_bigint::BigUint::from(1u64) << 72usize);
+        let lit = st.mk(E::BigNat(big));
+        let string = st.ex.strs.intern("proof".into());
+        let word = st.mk(E::Str(string));
+        let pair = st.apps(dep, &[x, lit, word, x]);
         let p = st.mk(E::Proj(dependency, ProjIndex::Small(1), pair));
         let body = st.mk(E::Let(n, prop, p, pair, false));
         let lam = st.mk(E::Lam(n, BI::Implicit, prop, body));
@@ -1272,7 +1277,7 @@ mod tests {
         let ty = st.mk(E::Pi(n, BI::Implicit, prop, prop));
         let mut eager = Vec::new();
         let mut mixed = Vec::new();
-        for (i, term) in [dep, annotated, lam, annotated].into_iter().enumerate() {
+        for (i, term) in [pair, annotated, lam, annotated].into_iter().enumerate() {
             let name = st.names.num(n, i as u64);
             let mut c = Const { name, lparams: vec![], ty, unsafe_: false,
                 kind: Kind::Thm { value: term.into(), all: Block::Alone } };
