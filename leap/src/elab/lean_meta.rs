@@ -4688,17 +4688,6 @@ pub fn begin_stand_in_module<C: Core>(
         .map_err(|Trap(t)| format!("meta layer: {t}"))
 }
 
-/// Like [`begin_module`] for a proof worker thread: sets up the source file, Lake options, and import initializers,
-/// but skips `options::install_package` so `rt.host.exts.carried` stays empty for `BranchExtensionStates::install`
-/// (which carries the package extension state from the command thread).
-pub(in crate::elab) fn install_worker_import_built<C: Core>(
-    e: &mut Elab<C>,
-    entries: Vec<(usize, lean_rt::containers::SendObjs, bool)>,
-) -> Result<(), String> {
-    let Some(mut meta) = Meta::enter(e) else { return Ok(()); };
-    env::install_worker_import_built(&mut meta.rt, &entries).map_err(|Trap(t)| format!("meta layer: {t}"))
-}
-
 /// Drop per-job transient caches in a proof worker's Lean runtime between jobs so worker memory stays bounded.
 pub(in crate::elab) fn trim_worker_caches<C: Core>(e: &mut Elab<C>) {
     let Some(mut meta) = Meta::enter(e) else { return };
@@ -4709,7 +4698,15 @@ pub(in crate::elab) fn trim_worker_caches<C: Core>(e: &mut Elab<C>) {
     rt.host.info_lasting_exprs.clear();
 }
 
-pub(in crate::elab) fn begin_proof_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: Option<&str>) -> Result<(), String> {
+/// Seed the imported extension states before the first environment read.
+/// The worker gets its package state with the command's branch extensions.
+pub(in crate::elab) fn begin_proof_module<C: Core>(
+    e: &mut Elab<C>,
+    file: &str,
+    text: &str,
+    settings: Option<&str>,
+    import_built: &[(usize, lean_rt::containers::SendObjs, bool)],
+) -> Result<(), String> {
     let module = e.module;
     e.deprecated_syntax = None;
     let settings = settings.unwrap_or(NO_LAKE_SETTINGS);
@@ -4737,6 +4734,7 @@ pub(in crate::elab) fn begin_proof_module<C: Core>(e: &mut Elab<C>, file: &str, 
             let server = options::in_server(rt);
             rt.elab().m.set_server_level(module, server);
         })
+        .and_then(|()| env::install_worker_import_built(rt, import_built))
         .and_then(|()| traces::begin_profile(rt))
         // The command thread already ran `env::run_initializers` for this module before capturing `ProofRuntime`,
         // populating process-wide IO.Refs and transferring all initialized constants via `InitializedConstants`.

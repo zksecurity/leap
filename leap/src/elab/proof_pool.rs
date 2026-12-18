@@ -325,8 +325,7 @@ impl ProofPoolSession {
                 elab.new_file(mod_n, is_module);
                 elab.file_text = file_text.clone();
                 elab.file_lines = crate::parse::engine::line_starts(&file_text);
-                lean_meta::begin_proof_module(&mut elab, &file_name, &file_text, settings.as_deref())?;
-                lean_meta::install_worker_import_built(&mut elab, import_built)?;
+                lean_meta::begin_proof_module(&mut elab, &file_name, &file_text, settings.as_deref(), &import_built)?;
                 elab.m.project_opts = crate::meta::Opts::default();
                 for (k, v) in &elab.project_options { elab.m.project_opts.set(k, v); }
                 elab.m.opts = elab.m.project_opts;

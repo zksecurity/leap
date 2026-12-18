@@ -55,7 +55,7 @@ impl ProofRuntime {
         })
     }
 
-    /// Take the captured persistent `import_built` entries for installation after `begin_proof_module`.
+    /// Take the captured persistent `import_built` entries for the worker’s first environment.
     pub(crate) fn take_import_built(&mut self) -> Vec<(usize, lean_rt::containers::SendObjs, bool)> {
         std::mem::take(&mut self.env_seed.import_built)
     }

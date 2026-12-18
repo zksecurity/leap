@@ -494,7 +494,7 @@ pub(super) struct BranchModuleStep {
     adoptions: Vec<(usize, Exported)>,
     constants: Option<crate::env::proof::PublishedDeclarations>,
     exports: Vec<(Exported, crate::kernel::worker::CheckLimit)>,
-    records: Vec<serde_json::Value>,
+    records: Vec<u8>,
     native_terms: BranchTerms,
     matcher_kinds: Vec<BranchMatcherKind>,
     aux_flags: Vec<(bool, bool)>,
@@ -562,12 +562,15 @@ impl BranchModuleStep {
         let constants = wm.proofs.capture_declarations(&m.st, m.env(), &consts)?;
         // An inline proof can precede pool activation. Its private uses
         // belong to the checked module, not a sibling proof's local view.
-        let records: Vec<serde_json::Value> = e.module_records[wm.module_records..]
-            .iter()
+        let mut visible = e.module_records[wm.module_records..].iter()
             .filter(|r| !matches!(r, Record::ExtraModUse { module, exported, meta }
                 if e.proof_mod_uses.contains_key(&(*module, *exported, *meta))))
-            .map(|r| r.to_json(&m.st.names))
-            .collect();
+            .peekable();
+        let records = if visible.peek().is_some() {
+            crate::record_bin::encode(&m.st.names, visible)
+        } else {
+            Vec::new()
+        };
 
         use super::matcher::ModuleMatcherKind;
         let new_matchers = &e.module_matchers[wm.module_matchers..];
@@ -839,8 +842,7 @@ impl BranchModuleStep {
                 }
             }
         }
-        for value in &self.records {
-            let record = Record::from_value(&mut e.m.st.names, value)?;
+        crate::record_bin::decode_each(e, |e| &mut e.m.st.names, &self.records, |e, record| {
             if record.is_simp_entry() {
                 e.m.log_entry(&record);
             } else if matches!(record, Record::GrindEmatch { .. } | Record::Simproc { .. }) {
@@ -849,7 +851,7 @@ impl BranchModuleStep {
                 e.m.add_entry(&record);
             }
             e.module_records.push(record);
-        }
+        })?;
         if !self.matcher_kinds.is_empty() || !self.aux_flags.is_empty() || self.eqn_owners > 0 {
             use super::matcher::ModuleMatcherKind;
             let roots = permanent_roots(&self.native_terms, &mut e.m.st);

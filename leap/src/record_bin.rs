@@ -285,10 +285,12 @@ impl<'a> Encoder<'a> {
 }
 
 /// Encode `records` into the binary `Section::Records` format.
-pub(crate) fn encode(names: &Names, records: &[Record]) -> Vec<u8> {
+pub(crate) fn encode<'a>(names: &Names, records: impl IntoIterator<Item = &'a Record>) -> Vec<u8> {
     let mut enc = Encoder::new(names);
+    let mut count = 0;
     for r in records {
         enc.record(r);
+        count += 1;
     }
     let mut out = Vec::with_capacity(16 + enc.body.len() + enc.local_names.len() * 8);
     out.extend_from_slice(MAGIC);
@@ -304,7 +306,7 @@ pub(crate) fn encode(names: &Names, records: &[Record]) -> Vec<u8> {
         put_u32(&mut out, pre);
         put_u64(&mut out, val);
     }
-    put_u32(&mut out, records.len() as u32);
+    put_u32(&mut out, count);
     out.extend_from_slice(&enc.body);
     out
 }
