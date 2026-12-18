@@ -313,6 +313,10 @@ pub type Synth = im::HashMap<u32, SynthKind, std::hash::BuildHasherDefault<rustc
 /// The reference each synthetic metavariable was registered at (`SyntheticMVarDecl.stx`).
 pub type SynthRefs = im::HashMap<u32, Syntax, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>;
 
+/// Declaration-time contexts retain exactly the realization order visible
+/// at their declaration. Snapshots share the unchanged part of that map.
+type RealizationOrder = im::HashMap<Name, usize, rustc_hash::FxBuildHasher>;
+
 #[derive(Clone, Debug)]
 pub enum SynthKind {
     TypeClass { note: Option<crate::meta::InstanceNote> },
@@ -769,7 +773,7 @@ pub struct Elab<C: Core> {
     /// The module's constants with a realization context (`enableRealizationsForConst`), from where Lean's elaborators
     /// and Lean code give them one, each with its place in the order they got one: only these, and imported constants,
     /// have constants realized for them.
-    pub(in crate::elab) realizations_enabled: rustc_hash::FxHashMap<Name, usize>,
+    pub(in crate::elab) realizations_enabled: RealizationOrder,
     pub(in crate::elab) realization_env_len: rustc_hash::FxHashMap<Name, usize>,
     pub(in crate::elab) realizing_env_len: Vec<usize>,
     /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they

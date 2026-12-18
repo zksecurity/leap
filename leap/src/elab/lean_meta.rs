@@ -859,7 +859,7 @@ pub(in crate::elab) fn environment_checkpoint<C: Core>() -> EnvironmentCheckpoin
 /// nothing happens when the records, the extension view and Lean's environment are still the saved ones, and the
 /// view keeps its derived lookups.
 /// Drop cached declaration-time realization contexts for declarations no longer present (e.g. after LSP rollback).
-pub(in crate::elab) fn retain_declared_realizations<C: Core>(enabled: &rustc_hash::FxHashMap<crate::name::Name, usize>) {
+pub(in crate::elab) fn retain_declared_realizations<C: Core>(enabled: &super::RealizationOrder) {
     if !Meta::<C>::loaded() { return; }
     if let Some(mut m) = Meta::<C>::enter_alone() {
         m.rt.host.exts.retain_declared_realizations(|n| enabled.contains_key(&crate::name::Name(n)));

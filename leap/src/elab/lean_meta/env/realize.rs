@@ -1,6 +1,7 @@
 //! Declaration-time environments for Lean's generic realization cache.
 #![forbid(unsafe_code)]
 use super::*;
+use crate::elab::RealizationOrder;
 use std::rc::{Rc, Weak};
 use lean_rt::typed::Arg as _;
 
@@ -32,7 +33,8 @@ pub(super) struct Scopes {
     declared: FxHashMap<u32, State>,
     /// Permanent declaration contexts received from the command runtime.
     /// A worker's temporary proof environment can roll back independently.
-    proof_contexts: FxHashMap<u32, (State, usize)>,
+    proof_contexts: FxHashMap<u32, State>,
+    proof_enabled: RealizationOrder,
     pub(super) active: usize,
     invocation: usize,
     next_invocation: usize,
@@ -59,7 +61,7 @@ struct NativeOptions {
 struct ContextBody {
     native: crate::meta::realize::Environment,
     records: super::super::Records,
-    realizations_enabled: FxHashMap<Name, usize>,
+    realizations_enabled: RealizationOrder,
     realization_barriers: Vec<Rc<Vec<Name>>>,
     view: View,
     epoch: usize,
@@ -388,12 +390,14 @@ impl Scopes {
         self.shared_objects.end_module();
         self.declared.clear();
         self.proof_contexts.clear();
+        self.proof_enabled.clear();
     }
     pub(super) fn forget_imported(&mut self) {
         self.end_declaration();
         self.imported.clear();
         self.declared.clear();
         self.proof_contexts.clear();
+        self.proof_enabled.clear();
     }
     pub(super) fn collect(&mut self) -> bool {
         let mut collected = false;
@@ -662,7 +666,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
         }
     }
     let epoch = env.epoch();
-    let realizations_enabled = if imported { FxHashMap::default() } else { rt.elab().realizations_enabled.clone() };
+    let realizations_enabled = if imported { RealizationOrder::default() } else { rt.elab().realizations_enabled.clone() };
     let realization_barriers = if imported { Vec::new() } else { rt.elab().realization_barriers.clone() };
     let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled, realization_barriers, view, epoch }));
     Ok(register_context(rt, |_slot| Context { module, module_file, body,
@@ -735,7 +739,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     root_view.swap(&mut rt.host.exts);
     let epoch = rt.host.exts.current_epoch;
     let module_file = rt.elab().module_file;
-    let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled: FxHashMap::default(), realization_barriers: Vec::new(), view: root_view, epoch }));
+    let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled: RealizationOrder::default(), realization_barriers: Vec::new(), view: root_view, epoch }));
     let context = register_context(rt, |_slot| Context { module: root, module_file, body,
         template, extensions_loaded: load_exts, built: Default::default(), query_view: Default::default(), const2modidx: Default::default(), cached_layers: std::cell::Cell::new(None), _slot });
     let env = root_environment(rt, &context, opts)?;
@@ -1398,23 +1402,23 @@ impl ProofRealization {
         let env = super::Env::of(env.ref_handle()).map_err(|Trap(message)| message)?;
         let frozen = freeze(rt, env, false).map_err(|Trap(message)| message)?;
         let id = super::Env::of(frozen.borrow()).map_err(|Trap(message)| message)?.scope();
-        let mut enabled: FxHashMap<Name, usize> = rt.host.exts.realizations.proof_contexts.iter()
-            .map(|(&n, &(_, order))| (Name(n), order)).collect();
         for entry in entries {
             let name = entry.name.intern(&mut rt.elab().m.st().names);
-            enabled.insert(name, entry.order);
+            let scopes = &mut rt.host.exts.realizations;
+            scopes.proof_enabled.insert(name, entry.order);
             let context = Obj::ctor(0, [frozen.clone(), entry.options.to_obj(), entry.memo.to_obj().erase()], 0);
-            rt.host.exts.realizations.proof_contexts.insert(name.0, (State::from(context), entry.order));
+            scopes.proof_contexts.insert(name.0, State::from(context));
         }
-        let context = rt.host.exts.realizations.context(id);
-        context.body.borrow_mut().as_mut().expect("new realization context").realizations_enabled = enabled;
+        let scopes = &rt.host.exts.realizations;
+        let context = scopes.context(id);
+        context.body.borrow_mut().as_mut().expect("new realization context").realizations_enabled = scopes.proof_enabled.clone();
         Ok(())
     }
 }
 
 fn proof_context<C: Core>(rt: &Rt<H<C>>, n: Name) -> Option<&State> {
     let scopes = &rt.host.exts.realizations;
-    let (context, _) = scopes.proof_contexts.get(&n.0)?;
+    let context = scopes.proof_contexts.get(&n.0)?;
     if scopes.active() != 0 && !rt.host.elab_ref().realizations_enabled.contains_key(&n) { return None; }
     Some(context)
 }

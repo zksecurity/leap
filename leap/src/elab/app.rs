@@ -79,7 +79,7 @@ pub(crate) struct CommandElabSnapshot {
     equation_views: super::predef::EquationViews,
     realized_by: rustc_hash::FxHashMap<Name, super::Realization>,
     realized_consts: rustc_hash::FxHashSet<Name>,
-    realizations_enabled: rustc_hash::FxHashMap<Name, usize>,
+    realizations_enabled: super::RealizationOrder,
     realization_env_len: rustc_hash::FxHashMap<Name, usize>,
     held_realizations: rustc_hash::FxHashMap<Name, super::HeldRealization>,
     realized_for: rustc_hash::FxHashMap<Name, Vec<(Option<usize>, super::RealizationOwner)>>,
