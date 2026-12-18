@@ -322,6 +322,18 @@ impl ProofValue {
         self.0.result.get().is_none()
     }
 
+    /// A completed publication can rule out a realization without a
+    /// disk read. Pending proofs still require Lean's reserved-name test
+    /// before the reader decides whether to wait.
+    pub(crate) fn may_realize(&self, hash: u64) -> bool {
+        match self.0.result.get() {
+            None | Some(Err(_)) => true,
+            Some(Ok(Publication::Committed { children: Some(children), .. })) =>
+                children.entries.iter().any(|entry| entry.realized && entry.name_hash == hash),
+            Some(Ok(_)) => false,
+        }
+    }
+
     /// Register before polling. A reader racing publication sees the result on its first
     /// poll, even if the producer has already checked for observers.
     pub(crate) fn observe_commit(&self) -> impl Fn() -> Option<Result<bool, String>> + use<> {
@@ -470,6 +482,28 @@ mod tests {
         assert!(value.children().unwrap().is_none());
         let entries = value.records(&mut reader.names).unwrap();
         assert_eq!(entries, [Record::Tag(Tag::Protected, reader.names.of("existing"))]);
+    }
+
+    #[test]
+    fn only_a_published_proof_can_rule_out_a_realization() {
+        let (writer, value) = ProofArchive::default().reserve().unwrap();
+        let mut st = Store::empty();
+        let proof = Const {
+            name: st.names.of("result"), lparams: Vec::new(), ty: st.prop(), unsafe_: false,
+            kind: Kind::Thm { value: st.prop().into(), all: Block::Alone },
+        };
+        let realized = Const { name: st.names.of("subject.eq_1"), ..proof.clone() };
+        let helper = Const { name: st.names.of("result.helper"), ..proof.clone() };
+        let hash = st.names.lean_hash(realized.name);
+        let other = st.names.lean_hash(helper.name);
+        assert!(value.may_realize(hash) && value.may_realize(other));
+        let children = [
+            Child { constant: &realized, export: Exported::AsIs, replacement: None, limit: CheckLimit::default(), realized: true },
+            Child { constant: &helper, export: Exported::AsIs, replacement: None, limit: CheckLimit::default(), realized: false },
+        ];
+        writer.publish_branch(&st, &Env::new(Vec::new()), &proof, &children, 2, &[], None).unwrap();
+        assert!(value.may_realize(hash));
+        assert!(!value.may_realize(other));
     }
 
     #[test]

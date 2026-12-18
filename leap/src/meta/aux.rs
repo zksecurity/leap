@@ -82,6 +82,10 @@ impl ProofBranches {
         owner.child(st, n, false).expect("published proof declarations")
     }
 
+    pub(crate) fn may_realize(&self, hash: u64) -> bool {
+        self.0.iter().any(|branch| branch.value.may_realize(hash))
+    }
+
     /// Lean's `allRealizations` contains the original, private information
     /// for reserved names made on any visible asynchronous branch.
     pub(crate) fn realization(

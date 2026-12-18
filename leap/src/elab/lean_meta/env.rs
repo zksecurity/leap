@@ -4642,7 +4642,7 @@ fn in_environments_view<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<
 /// A branch may publish its realizations after a negative lookup with
 /// `skipRealize`. Keep the two searches separate even on memo hits.
 fn proof_realization<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n: Name) -> R<Option<Const>> {
-    if rt.host.elab_ref().m.env().proof_branches.is_empty() || n.is_anon() { return Ok(None); }
+    if n.is_anon() { return Ok(None); }
     let key = name.downcast::<lean::Name>().map_err(Trap)?.to_owned();
     if !lean_rt::calls::is_reserved_name(rt, env.get().to_owned(), key)? { return Ok(None); }
     let m = &rt.host.elab_ref().m;
@@ -4653,7 +4653,8 @@ fn proof_realization<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n:
 fn missing_entry<C: Core>(
     rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, skip_realize: bool,
 ) -> R<Option<SelectedConstant>> {
-    let found = if !skip_realize && !rt.host.elab_ref().m.env().proof_branches.is_empty() {
+    let branches = &rt.host.elab_ref().m.env().proof_branches;
+    let found = if !skip_realize && !branches.is_empty() && branches.may_realize(name_raw_hash(name)) {
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         realize::with_environment(rt, env, |rt| {
             let Some(c) = proof_realization(rt, env, name, n)? else { return Ok(None) };
@@ -6052,7 +6053,13 @@ fn environment_contains_miss<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref
         let _meter = super::meters::enter(super::meters::Kind::Environment);
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         if !skip_realize {
-            if contains_any_named(rt, env, name, n)? == 1 || proof_realization(rt, env, name, n)?.is_some() { return Ok(1); }
+            if contains_any_named(rt, env, name, n)? == 1 { return Ok(1); }
+            let branches = &rt.host.elab_ref().m.env().proof_branches;
+            if !branches.is_empty() && branches.may_realize(name_raw_hash(name))
+                && proof_realization(rt, env, name, n)?.is_some()
+            {
+                return Ok(1);
+            }
             // `findAsyncConst?`'s `allRealizations`: a reserved name the module realized, on whichever branch and
             // whatever the environment exports, keyed on it or made by the realization of another key.
             let e = rt.elab();
