@@ -534,7 +534,8 @@ impl LspBase {
         lsp_phase("open: dependency snapshot");
         let base_key = base.key();
         let partial_axioms = bincode::deserialize(
-            &std::fs::read(snap.join(SET_PARTIAL_AXIOMS)).map_err(|e| (0, e.to_string()))?,
+            // The snapshot's own data from the snapshot itself; `snap` may be a run's mirror of it.
+            &std::fs::read(deps_lease.path.join(SET_PARTIAL_AXIOMS)).map_err(|e| (0, e.to_string()))?,
         )
         .map_err(|e| (0, e.to_string()))?;
 
@@ -547,7 +548,7 @@ impl LspBase {
             partial_axioms,
         );
         let set_data: Vec<super::deps::SetModuleData> = crate::json::from_slice_deep(
-            &std::fs::read(snap.join(SET_DATA)).map_err(|e| (0, e.to_string()))?,
+            &std::fs::read(deps_lease.path.join(SET_DATA)).map_err(|e| (0, e.to_string()))?,
         )
         .map_err(|e| (0, e.to_string()))?;
 
