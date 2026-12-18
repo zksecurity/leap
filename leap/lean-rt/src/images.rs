@@ -51,7 +51,8 @@ struct Directory(ImageEntries);
 struct MappedImages {
     modules: Vec<Module>,
     generation: AtomicUsize,
-    mapping: Mutex<()>,
+    /// Mapping and publishing its sorted address ranges use the same lock.
+    mapping: Mutex<Option<Arc<[(usize, usize)]>>>,
     entries: OnceLock<Directory>,
     indexing: Mutex<()>,
     ir_entries: OnceLock<Directory>,
@@ -87,7 +88,7 @@ impl Images {
         Images {
             search: search.into(),
             mapped: Arc::new(MappedImages {
-                modules: Vec::new(), generation: AtomicUsize::new(1), mapping: Mutex::new(()),
+                modules: Vec::new(), generation: AtomicUsize::new(1), mapping: Mutex::new(None),
                 entries: OnceLock::new(), indexing: Mutex::new(()),
                 ir_entries: OnceLock::new(), ir_indexing: Mutex::new(()),
             }),
@@ -106,15 +107,22 @@ impl Images {
     /// Changes when another immutable object region is mapped.
     pub fn generation(&self) -> usize { self.mapped.generation.load(Ordering::Acquire) }
 
-    /// Append the active image ranges and return their generation.
-    pub fn mapped_ranges(&self, ranges: &mut Vec<(usize, usize)>) -> usize {
-        let _mapping = self.mapped.mapping.lock().unwrap();
-        ranges.extend(self.modules().iter().flat_map(|module| {
-            std::iter::once(module.ir).chain(module.ir_sig).chain(module.mapped_olean().into_iter().flatten())
-                .chain(module.cold_olean.into_iter().flatten())
-                .chain(module.ir_olean.get().copied())
-        }).map(|region| (region.begin, region.begin + region.size)));
-        self.generation()
+    /// One immutable address index per generation, shared by every graph
+    /// transfer and handle converter using these images. A new mapping
+    /// invalidates the index without invalidating existing readers.
+    pub fn mapped_ranges(&self) -> (usize, Arc<[(usize, usize)]>) {
+        let mut mapping = self.mapped.mapping.lock().unwrap();
+        let ranges = mapping.get_or_insert_with(|| {
+            let mut ranges: Vec<_> = self.modules().iter().flat_map(|module| {
+                std::iter::once(module.ir).chain(module.ir_sig).chain(module.mapped_olean().into_iter().flatten())
+                    .chain(module.cold_olean.into_iter().flatten())
+                    .chain(module.ir_olean.get().copied())
+            }).map(|region| (region.begin, region.begin + region.size)).collect();
+            ranges.sort_unstable();
+            ranges.dedup();
+            ranges.into()
+        });
+        (self.generation(), Arc::clone(ranges))
     }
 
     /// The images of modules `roots` and their imports, a module `provided` gives taken from it. The images keep the
@@ -256,9 +264,10 @@ impl Images {
                 module.ir.root()
             } else {
                 if module.ir_olean.get().is_none() {
-                    let _mapping = self.mapped.mapping.lock().unwrap();
+                    let mut mapping = self.mapped.mapping.lock().unwrap();
                     if module.ir_olean.get().is_none() {
                         let image = module_parts(&module.path)?[2];
+                        *mapping = None;
                         self.mapped.generation.fetch_add(1, Ordering::Relaxed);
                         module.ir_olean.set(image).expect("the first IR image mapping of a module");
                     }
@@ -397,9 +406,10 @@ impl Images {
     pub fn olean(&self, i: usize) -> Result<[Region; 3], region::Error> {
         let module = &self.modules()[i];
         if let Some(parts) = module.mapped_olean() { return Ok(parts); }
-        let _mapping = self.mapped.mapping.lock().unwrap();
+        let mut mapping = self.mapped.mapping.lock().unwrap();
         if let Some(parts) = module.mapped_olean() { return Ok(parts); }
         let parts = if module.ir_sig.is_some() { module_parts(&module.path)? } else { [module.ir; 3] };
+        *mapping = None;
         self.mapped.generation.fetch_add(1, Ordering::Relaxed);
         module.olean.set(parts).expect("the first mapping of a module");
         Ok(parts)
@@ -456,7 +466,9 @@ mod tests {
         }
         let module = Obj::<crate::views::Name>::of_str("Fixture").persist();
         let images = Images::imported(vec![dir.clone()], &[module], &mut |_| None).unwrap();
-        let initial = images.generation();
+        let (initial, early) = images.mapped_ranges();
+        assert_eq!(early.len(), 2);
+        assert!(Arc::ptr_eq(&early, &images.clone().mapped_ranges().1));
         let read = |images: &Images| {
             let rows: Vec<_> = images.extension_entries("fixtureExt").unwrap().collect();
             let [Some(public), Some(private)] = rows[0].1.map(|a| a.map(|a| a.get().addr())) else { panic!("both entries arrays") };
@@ -464,8 +476,9 @@ mod tests {
             let [Some(typed_public), Some(typed_private)] = typed[0].1 else { panic!("both entries arrays") };
             assert_eq!([typed_public.addr(), typed_private.addr()], [public, private]);
             assert_eq!([typed_public.get(0).unwrap().addr(), typed_private.get(0).unwrap().addr()], [bx(42) as usize; 2]);
-            let mut ranges = Vec::new();
-            let generation = images.mapped_ranges(&mut ranges);
+            let (generation, ranges) = images.mapped_ranges();
+            assert!(Arc::ptr_eq(&ranges, &images.mapped_ranges().1));
+            assert!(ranges.windows(2).all(|pair| pair[0] < pair[1]));
             let directory = images.entry_directory().unwrap() as *const ImageEntries as usize;
             (directory, public, private, generation, ranges.len())
         };
@@ -481,6 +494,9 @@ mod tests {
             let result = read(&images);
             assert_eq!(worker.join().unwrap(), result);
             assert_eq!((result.3, result.4), (initial + 1, 5));
+            let (_, current) = images.mapped_ranges();
+            assert!(!Arc::ptr_eq(&early, &current));
+            assert!(early.iter().all(|r| current.contains(r)));
         });
         std::fs::remove_dir_all(dir).unwrap();
     }

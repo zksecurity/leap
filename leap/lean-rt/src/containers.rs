@@ -591,9 +591,7 @@ impl SendObjs {
         images: &crate::images::Images,
         mut check_closure: impl FnMut(u32) -> Result<(), &'static str>,
     ) -> Result<Self, &'static str> {
-        let mut ranges = Vec::new();
-        images.mapped_ranges(&mut ranges);
-        ranges.sort_unstable();
+        let (_, ranges) = images.mapped_ranges();
         let in_image = |addr: usize| {
             let i = ranges.partition_point(|r| r.0 <= addr);
             i > 0 && addr < ranges[i - 1].1
@@ -640,16 +638,14 @@ impl SendObjs {
 /// persistent/multi-threaded subtrees across steps of one module. Owns a reference to every verified
 /// batch root so cached addresses remain live (preventing ABA) for the verifier's lifetime.
 pub struct SendVerifier {
-    ranges: Vec<(usize, usize)>,
+    ranges: std::sync::Arc<[(usize, usize)]>,
     verified: rustc_hash::FxHashSet<usize>,
     kept: Vec<Obj>,
 }
 
 impl SendVerifier {
     pub fn new(images: &crate::images::Images) -> Self {
-        let mut ranges = Vec::new();
-        images.mapped_ranges(&mut ranges);
-        ranges.sort_unstable();
+        let (_, ranges) = images.mapped_ranges();
         Self {
             ranges,
             verified: Default::default(),

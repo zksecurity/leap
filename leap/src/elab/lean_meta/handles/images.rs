@@ -15,8 +15,10 @@ impl ImageRanges {
     pub(super) fn update(&mut self, images: &lean_rt::images::Images) {
         let generation = images.generation();
         if self.generation == generation { return; }
+        let (generation, ranges) = images.mapped_ranges();
         self.ranges.clear();
-        self.generation = images.mapped_ranges(&mut self.ranges);
+        self.ranges.extend_from_slice(&ranges);
+        self.generation = generation;
         self.sort_ranges();
     }
 
