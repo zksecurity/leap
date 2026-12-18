@@ -980,9 +980,12 @@ impl BuildKernel {
         if let Self::Background(w) = self {
             w.select_branch(st, env, branch);
             for &(index, limit) in headers {
-                env.prepare_checked_children(st, index, |name, limit| {
+                if !env.prepare_proof_header(st, index, |name, limit| {
                     w.kept.child_limits.entry(name).or_insert(limit);
-                })?;
+                })? {
+                    w.kept.preliminary_only.insert(index);
+                    continue;
+                }
                 w.limits.insert(index, limit);
                 w.kept.parked.insert(Installation { name: env.name_at(index), index });
             }
