@@ -1521,17 +1521,16 @@ open Lean
 meta section
 deriving instance TypeName for String
 deriving instance TypeName for Nat
-@[noinline] def realizeNat (n : Nat) : MetaM Nat :=
-  Meta.realizeValue `subject "key" (pure n)
 end
 def subject := 42
 run_meta do
-  let v ← realizeNat 11
+  let v ← Meta.realizeValue `subject "key" (pure 11 : MetaM Nat)
   let w ← Meta.realizeValue `subject "key" (pure 22 : MetaM Nat)
   unless v == 11 && w == v do throwError "expected the same cached value"
+@[noinline] meta def realizeNat (n : Nat) : MetaM Nat :=
+  Meta.realizeValue `subject "key" (pure n)
 run_meta do
-  let v ← Meta.realizeValue `subject "key" (pure 33 : MetaM Nat)
-  unless v == 11 do throwError "lost the cached value in a later evaluation"
+  unless (← realizeNat 33) == 11 do throwError "lost the cached value in a later evaluation"
 "#)]);
 }
 
