@@ -2998,7 +2998,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         let top_ref = stx.to_syntax();
         // runLintersAsync uses the enclosing command's options after
         // elaboration. A local `set_option ... in` only affects the proof.
-        let async_linter = e.proof_pool.is_some() && !terminal && e.scope_option("Elab.async").as_deref() != Some("false");
+        let async_linter = !terminal && e.worker_linter(&top_ref);
         // A synchronous command starts with every earlier task settled.
         // For an asynchronous one the elaborator identifies its declaration
         // after macro expansion, before entering any declaration scopes.

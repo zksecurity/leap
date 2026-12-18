@@ -550,7 +550,7 @@ pub(super) fn try_dispatch_eligible_body(
     // producer owns the immediate linter continuation.
     if !session.activated || !session.async_linter || !session.command_infos.is_empty()
         || session.contexts.is_none() || session.enabled_in_command
-        || trace_elab_info_enabled(e) || !e.lean_meta_can_async_lint()
+        || !e.worker_linter_options() || !e.lean_meta_can_async_lint()
     {
         e.proof_pool = Some(session);
         return Ok(None);
@@ -707,9 +707,23 @@ fn syntax_contains_kind(stx: &Syntax, kind: Name) -> bool {
     stx.args().iter().any(|a| syntax_contains_kind(a, kind))
 }
 
-fn trace_elab_info_enabled(e: &Elab<NativeMeta>) -> bool {
-    let check = |k: &str| e.scope_option(k).as_deref() == Some("true");
-    check("trace.Elab.info") || check("trace.Elab") || check("trace.all")
+impl<C: crate::core::Core> Elab<C> {
+    fn worker_linter_options(&self) -> bool {
+        let enabled = |k: &str| self.scope_option(k).as_deref() == Some("true");
+        self.scope_option("Elab.async").as_deref() != Some("false")
+            && !enabled("trace.Elab.info") && !enabled("trace.Elab") && !enabled("trace.all")
+    }
+}
+
+impl Elab<NativeMeta> {
+    /// Decide on the enclosing command, before a local scope can change
+    /// its options. The proof and a linter that inspects runtime-local
+    /// data have to run together. Like elabCommandTopLevel, look for
+    /// guardMsgsCmd anywhere in the original syntax, including quotations.
+    pub(crate) fn worker_linter(&mut self, top: &Syntax) -> bool {
+        self.proof_pool.is_some() && self.worker_linter_options()
+            && !syntax_contains_kind(top, self.m.st.names.of("Lean.guardMsgsCmd"))
+    }
 }
 
 /// Both ways of running the linter see the command's completed log. A
@@ -739,13 +753,6 @@ fn submit_command_linter(
     top_ref: &Syntax,
     header_messages: Option<lean_meta::BranchMessageLog>,
 ) -> Result<bool, String> {
-    if e.scope_option("Elab.async").as_deref() == Some("false") || trace_elab_info_enabled(e) {
-        return Ok(false);
-    }
-    let guard_kind = e.m.st.names.of("Lean.guardMsgsCmd");
-    if syntax_contains_kind(top_ref, guard_kind) {
-        return Ok(false);
-    }
     if !e.lean_meta_can_async_lint() {
         return Ok(false);
     }
@@ -1349,9 +1356,14 @@ impl<C: crate::core::Core> Elab<C> {
             (std::mem::take(&mut pool.async_linter), std::mem::take(&mut pool.expanding))
         });
         let result = f(self);
-        if let Some(saved) = saved {
+        if let Some((linter, expanding)) = saved {
+            // A sequence produced by a macro can set options before its
+            // last declaration. A local option cannot grant a linter that
+            // the enclosing command did not have.
+            let linter = linter && self.worker_linter_options();
             let pool = self.proof_pool.as_mut().expect("active command");
-            (pool.async_linter, pool.expanding) = saved;
+            pool.async_linter = linter;
+            pool.expanding = expanding;
         }
         result
     }

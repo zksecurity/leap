@@ -1899,3 +1899,38 @@ theorem later : True := by
     assert!(rows(&inline)[0].get("workerProofs").is_none());
     assert_eq!(artifacts(&inline), artifacts(&project.0.join("out")));
 }
+
+#[test]
+fn proof_pool_keeps_local_proof_info_with_the_enclosing_linter() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.GuardMsgs");
+    source.push_str(r#"
+open Lean
+structure ProofNote where
+  cell : IO.Ref Nat
+  deriving TypeName
+
+theorem quotedGuard (k : True) : True := by
+  run_tac do
+    let _ ← `(command| #guard_msgs in #check True)
+    let cell ← IO.mkRef 0
+    Elab.pushInfoLeaf (.ofCustomInfo { stx := ← getRef, value := Dynamic.mk (ProofNote.mk cell) })
+    logWarning "quoted guard"
+  trivial
+
+set_option trace.Elab.info true
+set_option trace.Elab.info false in
+theorem tracedFromOutside : True := by
+  run_tac do
+    let cell ← IO.mkRef 0
+    Elab.pushInfoLeaf (.ofCustomInfo { stx := ← getRef, value := Dynamic.mk (ProofNote.mk cell) })
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    let out = project.0.join("out");
+    let row = rows(&out).pop().unwrap();
+    assert_eq!(row["workerProofs"], 60);
+    let log = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    let warnings: Vec<_> = log.lines().filter_map(|line| line.split_once(": warning: ").map(|(_, text)| text)).collect();
+    assert_eq!(warnings, ["quoted guard"], "{log}");
+    assert!(log.contains("[Elab.info]") && log.contains("tracedFromOutside"), "{log}");
+}
