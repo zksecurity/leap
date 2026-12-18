@@ -424,8 +424,12 @@ pub fn finish<H: Host>(rt: &mut Rt<H>) -> R<()> {
         s.queue(cur, false);
         if let Some(next) = s.next() {
             switch_to(rt, next);
-        } else if !run_ready(rt)? && !wait_for_event(rt, !others)? {
-            return Ok(());
+        } else if !run_ready(rt)? {
+            // Let the event loop serve blocked fibers first. Even when nothing can wake
+            // them, finalization still owes the retained tasks their external results.
+            if others && wait_for_event(rt, false)? { continue; }
+            if rt.tasks.deferred.is_empty() { return Ok(()); }
+            wait_for_event(rt, true)?;
         }
     }
 }
@@ -1229,6 +1233,30 @@ mod tests {
         timer.close();
         assert!(!fired.get());
         assert!(rt.tasks.deferred.is_empty());
+    }
+
+    #[test]
+    fn finishing_resolves_retained_results_even_with_a_stalled_fiber() {
+        let mut rt = Rt::new(NoHost);
+        let gate = pending_task(&mut rt, Obj::scalar(0));
+        let input = gate.clone();
+        let response = pending_task(&mut rt, Obj::scalar(0));
+        let target = response.clone();
+        spawn(&mut rt, response.clone(), HostState::default(), move |rt| {
+            let v = task_value(rt, input)?;
+            complete(rt, target.borrow(), v)
+        });
+        let polls = std::cell::Cell::new(0);
+        let external = deferred_task(&mut rt, move || {
+            polls.set(polls.get() + 1);
+            (polls.get() == 3).then(|| Ok(Obj::scalar(37)))
+        });
+        finish(&mut rt).unwrap();
+        assert_eq!(external.borrow().task_result().unwrap().unbox(), 37);
+        assert!(response.borrow().task_result().is_none());
+        complete(&mut rt, gate.borrow(), Obj::scalar(42)).unwrap();
+        finish(&mut rt).unwrap();
+        assert_eq!(response.borrow().task_result().unwrap().unbox(), 42);
     }
 
     #[test]
