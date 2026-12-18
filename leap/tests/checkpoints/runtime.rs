@@ -1851,8 +1851,16 @@ theorem headerView : (by
   exact True) := by trivial
 run_meta checkDocs ``documented
 "#);
-    let project = check_project(&[("CompPoly", &source)]);
-    check_pool_output(&project, "CompPoly");
+    let consumer = r#"module
+import all CompPoly.Bivariate.Bytes
+public meta import Lean.DocString
+open Lean
+run_meta do
+  unless (← findDocString? (← getEnv) ``documented) == some "A proof." do
+    throwError "missing imported documentation"
+"#;
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", &source), ("CompPoly", consumer)]);
+    check_pool_output(&project, "CompPoly.Bivariate.Bytes");
 }
 
 #[test]
