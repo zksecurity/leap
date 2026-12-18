@@ -145,7 +145,6 @@ struct PendingProof {
     decl_name: Name,
     body: crate::env::proof::ProofValue,
     reference: Syntax,
-    ty: Expr,
     private_proof: bool,
     check_limit: crate::kernel::worker::CheckLimit,
     record_revision: usize,
@@ -511,7 +510,6 @@ pub(super) fn try_dispatch_eligible_body(
         decl_name,
         body: value,
         reference: commit.decl_id.clone(),
-        ty: commit.ty,
         private_proof,
         check_limit,
         cmd_id,
@@ -867,7 +865,7 @@ fn run_pool_job(
         let publish = match aux_before {
             Ok(before) => publish_checked_branch(writer, &mut e.m.st, &e.m.env, &proof, check_limit,
                 &realized, &e.aux_decls[header_len..], before),
-            Err(_) => writer.publish(&e.m.st, &e.m.env, &proof),
+            Err(_) => writer.abandon(&e.m.st, &e.m.env, &proof),
         };
         if let Err(error) = publish {
             let _ = proof_tx.send(Err(error));
@@ -1225,17 +1223,18 @@ fn commit_one_proof(
     bucket.proof_messages.extend(packet.messages);
     bucket.errors.extend(packet.rendered_errors);
 
+    let Some(header) = e.m.env_get(decl_name) else {
+        return Err("pending theorem has no local declaration".into());
+    };
+    if !matches!(&header.kind, crate::env::Kind::Thm { value, .. }
+        if value.local_proof().is_some_and(|p| p.same_producer(&pending.body))) {
+        return Err("a different declaration replaced a pending theorem".into());
+    }
     match packet.aux_before {
         Ok(worker_aux_before) => {
-            // The producer has published the body. Keep its file handle
-            // through kernel submission and artifact construction.
-            let Some(updated_thm) = e.m.env_get(decl_name).cloned() else {
-                return Err("pending theorem has no local declaration".into());
-            };
-            if !matches!(&updated_thm.kind, crate::env::Kind::Thm { value, .. }
-                if value.local_proof().is_some_and(|p| p.same_producer(&pending.body))) {
-                return Err("a different declaration replaced a pending theorem".into());
-            }
+            // Keep the file-backed body through kernel submission and
+            // artifact construction.
+            let updated_thm = header.clone();
             let default_limit = pending.check_limit;
 
             struct StagedConst {
@@ -1483,20 +1482,9 @@ fn commit_one_proof(
             if !reported {
                 session.buckets[cmd_id].errors.push(err_msg);
             }
-            {
-                let sorry = e.mk_sorry(pending.ty, false).map_err(|ex| e.failure_text(ex))?;
-                let sorry = e.m.st.persist(sorry).expect("the persistent segment is full");
-                e.m.env.set_thm_value(decl_name, sorry)?;
-                if let Some(updated) = e.m.env_get(decl_name).cloned() {
-                    let patched = patch_consts_vec(&mut e.effects.consts, decl_name, &updated, &[], &[], &[])
-                        || driver_consts.as_deref_mut().is_some_and(|cs| {
-                            patch_consts_vec(cs, decl_name, &updated, &[], &[], &[])
-                        });
-                    if !patched {
-                        session.deferred_driver_patches.push((decl_name, updated, Vec::new(), Vec::new(), Vec::new()));
-                    }
-                }
-            }
+            // The signature remains visible. Lean's checkedEnvPromise
+            // defaults to the environment before this declaration.
+            e.m.kernel_omit(decl_name);
         }
     }
     Ok(())

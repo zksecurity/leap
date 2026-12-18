@@ -127,8 +127,12 @@ pub(crate) struct Header {
 }
 
 impl Header {
+    pub(super) fn proof(&self) -> Option<&ProofValue> {
+        self.block.proofs[self.row].as_ref()
+    }
+
     pub(crate) fn decode(&self, st: &Store) -> Const {
-        self.block.section().decode_header(self.row, self.block.proofs[self.row].as_ref(), st)
+        self.block.section().decode_header(self.row, self.proof(), st)
     }
 }
 
@@ -145,10 +149,18 @@ struct Slot {
     result: OnceLock<Result<Publication, String>>,
 }
 
+/// A dropped Lean promise has fallback information for elaboration, but
+/// no declaration in the checked environment. An infrastructure failure
+/// instead resolves the slot to an error, never a Lean fallback.
 #[derive(Debug)]
-struct Publication {
-    body: Range,
-    children: Option<Children>,
+enum Publication {
+    Committed { body: Range, children: Option<Children> },
+    Abandoned { fallback: Range },
+}
+
+pub(super) enum CheckedProof {
+    Committed(Option<CheckedChildren>),
+    Abandoned,
 }
 
 /// A checked prefix includes declarations produced inside a proof. Their
@@ -188,8 +200,18 @@ impl ProofPublisher {
                 Some(Children { range, before, limits: limits.into() })
             };
             let body = self.0.storage.write(&const_section::write(st, &[c], env), 1)?;
-            Ok(Publication { body, children })
+            Ok(Publication::Committed { body, children })
         })();
+        self.complete(publication)
+    }
+
+    pub(crate) fn abandon(self, st: &Store, env: &Env, info: &Const) -> Result<(), String> {
+        let bytes = const_section::write(st, &[info], env);
+        let publication = self.0.storage.write(&bytes, 1).map(|fallback| Publication::Abandoned { fallback });
+        self.complete(publication)
+    }
+
+    fn complete(self, publication: Result<Publication, String>) -> Result<(), String> {
         let status = publication.as_ref().map(|_| ()).map_err(Clone::clone);
         self.0.result.set(publication).expect("a single theorem producer");
         status
@@ -219,11 +241,18 @@ impl ProofValue {
         Ok(bytes)
     }
 
-    pub(crate) fn checked_children(&self, st: &Store, mut record: impl FnMut(Name, CheckLimit))
-        -> Result<Option<CheckedChildren>, String>
+    fn publication(&self) -> Result<&Publication, String> {
+        self.0.result.wait().as_ref().map_err(Clone::clone)
+    }
+
+    pub(super) fn checked(&self, st: &Store, mut record: impl FnMut(Name, CheckLimit))
+        -> Result<CheckedProof, String>
     {
-        let publication = self.0.result.wait().as_ref().map_err(Clone::clone)?;
-        let Some(children) = &publication.children else { return Ok(None) };
+        let children = match self.publication()? {
+            Publication::Abandoned { .. } => return Ok(CheckedProof::Abandoned),
+            Publication::Committed { children: None, .. } => return Ok(CheckedProof::Committed(None)),
+            Publication::Committed { children: Some(children), .. } => children,
+        };
         let bytes = self.bytes(children.range)?;
         let section = ConstSection::parse(&bytes)?;
         let mut memo = Default::default();
@@ -232,12 +261,15 @@ impl ProofValue {
             record(c.name, limit);
             c
         }).collect();
-        Ok(Some(CheckedChildren { declarations, before: children.before }))
+        Ok(CheckedProof::Committed(Some(CheckedChildren { declarations, before: children.before })))
     }
 
     fn read<T>(&self, f: impl FnOnce(ConstSection<'_>, u32) -> T) -> Result<T, String> {
-        let publication = self.0.result.wait().as_ref().map_err(Clone::clone)?;
-        let bytes = self.bytes(publication.body)?;
+        let range = match self.publication()? {
+            Publication::Committed { body, .. } => *body,
+            Publication::Abandoned { fallback } => *fallback,
+        };
+        let bytes = self.bytes(range)?;
         let section = ConstSection::parse(&bytes)?;
         let root = section.theorem_root(0)?;
         Ok(f(section, root))
@@ -274,6 +306,39 @@ mod tests {
         let reader = std::thread::spawn(move || value.decode(&Store::empty()));
         drop(writer);
         assert!(reader.join().unwrap().unwrap_err().contains("exited before publication"));
+    }
+
+    #[test]
+    fn uncommitted_theorem_keeps_its_signature_outside_the_kernel() {
+        use crate::kernel::worker::CheckLimit;
+        use crate::meta::Meta;
+        let mut main = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let base = main.snapshot_for_proof_worker();
+        let archive = ProofArchive::default();
+        let (writer, value) = archive.reserve().unwrap();
+        let name = main.st.names.of("result");
+        let u = main.st.names.of("u");
+        let signature = Const {
+            name, lparams: vec![u], ty: main.st.prop(), unsafe_: false,
+            kind: Kind::Thm { value: super::super::LazyExpr::local(value), all: Block::Alone },
+        };
+        let block = archive.capture_declarations(&main.st, &main.env, &[&signature]).unwrap().unwrap();
+        let mut reader = base.install();
+        block.install(&mut reader, &[(Exported::AsIs, CheckLimit::default())]);
+        let result = reader.st.names.of("result");
+        let i = reader.env.index_of(result).unwrap();
+        // Access to the already committed signature must not join the publisher.
+        assert_eq!(reader.env.lparam_count(result), Some(1));
+        let fallback = Const {
+            name, lparams: Vec::new(), ty: main.st.prop(), unsafe_: false,
+            kind: Kind::Thm { value: main.st.prop().into(), all: Block::Alone },
+        };
+        writer.abandon(&main.st, &main.env, &fallback).unwrap();
+        assert!(!reader.env.prepare_proof_header(&reader.st, i, |_, _| unreachable!()).unwrap());
+        assert!(reader.env.checked_children(i).is_none());
+        assert!(reader.env.consts.get_if_decoded(i - reader.env.imported_len()).is_none());
+        let param = reader.st.names.of("u");
+        assert_eq!(reader.env.at(&reader.st, i).lparams, [param]);
     }
 
     #[test]
@@ -317,7 +382,6 @@ mod tests {
         use crate::info::Info;
         use crate::meta::Meta;
         use crate::kernel::worker::CheckLimit;
-use crate::modules::Exported;
 
         let mut main = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
         let base = main.snapshot_for_proof_worker();

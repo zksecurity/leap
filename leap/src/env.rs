@@ -1085,11 +1085,6 @@ impl LocalConstants {
         self.meta_chunks[index / LOCAL_META_CHUNK][index % LOCAL_META_CHUNK]
     }
 
-    fn get_mut_local(&mut self, index: usize) -> Option<&mut Const> {
-        let tail_idx = index.checked_sub(self.prefix.len)?;
-        self.tail.get_mut(tail_idx)?.constant.get_mut().map(Box::as_mut)
-    }
-
     fn push(&mut self, constant: Const) {
         let name = constant.name;
         let lparams = constant.lparams.len() as u32;
@@ -1589,18 +1584,6 @@ impl Env {
         self.kernel_only.len()
     }
 
-    /// Fill the command store's memo without discarding the body shared
-    /// with all later elaboration branches.
-    pub fn set_thm_value(&mut self, name: Name, value: Expr) -> Result<(), String> {
-        let local = self.index_of(name).and_then(|i| i.checked_sub(self.imported.len()))
-            .and_then(|i| self.consts.get_mut_local(i));
-        let Some(Const { kind: Kind::Thm { value: slot, .. }, .. }) = local else {
-            return Err("pending theorem has no local declaration".into());
-        };
-        slot.set(value);
-        Ok(())
-    }
-
     /// Add a constant, after the environment's; its terms must outlive the declaration (persisted). Its
     /// position among the constants is returned.
     pub fn push(&mut self, c: Const) -> usize {
@@ -1720,15 +1703,33 @@ impl Env {
         let count = self.imported.len();
         if i < count { self.imported.name_at(i) } else { self.consts.name_at(i - count) }
     }
-    pub(crate) fn prepare_checked_children(&mut self, st: &Store, i: usize,
-        record: impl FnMut(Name, crate::kernel::worker::CheckLimit)) -> Result<(), String>
-    {
-        let Kind::Thm { value, .. } = &self.at(st, i).kind else { return Ok(()) };
-        let Some(proof) = value.local_proof() else { return Ok(()) };
-        if let Some(children) = proof.checked_children(st, record)? {
-            self.consts.tail[i - self.imported.len() - self.consts.prefix.len].checked = Some(Box::new(children));
+    /// A shared header already carries the proof's publication. Looking
+    /// up its status does not need the type or any part of the proof term.
+    pub(crate) fn proof_at(&self, i: usize) -> Option<&proof::ProofValue> {
+        let local = i.checked_sub(self.imported.len())?;
+        if let Some(tail) = local.checked_sub(self.consts.prefix.len)
+            && let Some(header) = &self.consts.tail.get(tail)?.header
+        {
+            return header.proof();
         }
-        Ok(())
+        let Kind::Thm { value, .. } = &self.consts.get_if_decoded(local)?.kind else { return None };
+        value.local_proof()
+    }
+
+    /// Join the checked input of a worker header. Only a fulfilled
+    /// commitConst promise contributes a declaration to the kernel.
+    pub(crate) fn prepare_proof_header(&mut self, st: &Store, i: usize,
+        record: impl FnMut(Name, crate::kernel::worker::CheckLimit)) -> Result<bool, String>
+    {
+        let Some(proof) = self.proof_at(i) else { return Ok(true) };
+        match proof.checked(st, record)? {
+            proof::CheckedProof::Abandoned => return Ok(false),
+            proof::CheckedProof::Committed(Some(children)) => {
+                self.consts.tail[i - self.imported.len() - self.consts.prefix.len].checked = Some(Box::new(children));
+            }
+            proof::CheckedProof::Committed(None) => {}
+        }
+        Ok(true)
     }
 
     pub(crate) fn checked_children(&self, i: usize) -> Option<&proof::CheckedChildren> {
