@@ -1248,14 +1248,36 @@ impl<C: Core> Elab<C> {
             if d.kind() == me.k.instance { d.arg(3).arg(0) } else if d.kind() == me.k.example { d.arg(0) } else { d.arg(1) }
         };
         let main_id = decl_id(self, &commands[0]);
-        for (c, e, replacement, limit) in consts {
-            // A declaration of the block at its identifier, an auxiliary one where it was made.
-            let reference = match names.iter().position(|&n| n == c.name) {
-                Some(i) => decl_id(self, &commands[i]),
-                None => self.decl_refs.get(&c.name).cloned().unwrap_or_else(|| main_id.clone()),
-            };
-            self.with_ref(&reference, |me| me.publish_decl(c, e, replacement, limit))?;
+        let cliques = el.groups.len();
+        if cliques > 1 {
+            // The recursion compilers staged the whole block so a later
+            // clique could use an earlier one. Publish in Lean's order:
+            // a realization enabled now must not see the later cliques.
+            self.m.truncate_aux(el.groups[0].overlay_end);
+            for group in &el.groups {
+                for action in &group.realizations {
+                    if let super::decl::PreDefRealization::Enable(n) = *action {
+                        self.realizations_enabled.remove(&n);
+                    }
+                }
+            }
         }
+        let count = consts.len();
+        let mut consts = consts.into_iter();
+        let mut published = 0;
+        let mut publish_through = |me: &mut Self, end: usize| -> R<()> {
+            for (c, e, replacement, limit) in consts.by_ref().take(end - published) {
+                // A declaration of the block at its identifier, an auxiliary one where it was made.
+                let reference = match names.iter().position(|&n| n == c.name) {
+                    Some(i) => decl_id(me, &commands[i]),
+                    None => me.decl_refs.get(&c.name).cloned().unwrap_or_else(|| main_id.clone()),
+                };
+                me.with_ref(&reference, |me| me.publish_decl(c, e, replacement, limit))?;
+            }
+            published = end;
+            Ok(())
+        };
+        publish_through(self, if cliques > 1 { el.groups[0].declarations_end } else { count })?;
         // Attributes run on the main branch, without the realizations known only on the proof branch.
         self.branch_realized.retain(|n| !self.async_realized.contains(n));
         // The declaration is the module's now: the commands after it see it.
@@ -1263,9 +1285,13 @@ impl<C: Core> Elab<C> {
         let source = |name: Name| names.iter().position(|&n| n == name).map(|i| (&commands[i], examples[i]));
         let previous = std::mem::replace(&mut self.decl_attrs, true);
         let result = (|| {
-            let cliques = el.groups.len();
             let mut compiled = 0;
             for (i, group) in el.groups.into_iter().enumerate() {
+                if i != 0 {
+                    self.decl_attrs = previous;
+                    publish_through(self, if i + 1 == cliques { count } else { group.declarations_end })?;
+                    self.decl_attrs = true;
+                }
                 self.apply_predef_group_attrs(&group, |me, name, attrs| {
                     if let Some((cmd, example)) = source(name) {
                         me.decl_modifiers(cmd, name, example, &command_ref)?;
@@ -1278,7 +1304,6 @@ impl<C: Core> Elab<C> {
                     }
                     Ok(())
                 })?;
-                self.finish_predef_realizations(&group.realizations)?;
                 // `addAndCompileNonRec` compiles a clique before the next one's attributes apply, and before its
                 // docstrings (`addPreDefDocs`), whose Verso code may run it; the command's last is otherwise compiled when
                 // it ends.
@@ -1291,11 +1316,12 @@ impl<C: Core> Elab<C> {
                     r?;
                     compiled = group.compile_end;
                 }
+                if !group.recursive { self.finish_predef_realizations(&group.realizations)?; }
+                for (name, doc, binders) in group.docs {
+                    self.add_doc_comment(name, doc, binders)?;
+                }
+                if group.recursive { self.finish_predef_realizations(&group.realizations)?; }
                 for (name, attrs) in &group.members {
-                    // `addPreDefDocs`, lifted definitions' (`where`, `let rec`) included.
-                    if let Some((_, doc, binders)) = group.docs.iter().find(|(n, _, _)| n == name) {
-                        self.add_doc_comment(*name, doc.clone(), binders.clone())?;
-                    }
                     self.apply_decl_attrs_at(*name, attrs, true)?;
                     if let Some((cmd, _)) = source(*name)
                         && !(async_theorem && *name == names[0])

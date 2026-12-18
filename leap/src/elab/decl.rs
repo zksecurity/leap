@@ -330,6 +330,10 @@ pub struct PreDefGroup {
     pub packed: Option<Name>,
     /// `addPreDefsFromUnary` applies after-type-checking attributes with `allowUnsafeReducibility`.
     pub from_unary: bool,
+    /// The emitted declarations and the provisional overlay through
+    /// this clique, before any declarations of the following clique.
+    pub(super) declarations_end: usize,
+    pub(super) overlay_end: usize,
     /// The length of the compile queue once the clique is added: the definitions compiled before the next clique's
     /// attributes apply (`addAndCompileNonRec` compiles each clique as it adds it).
     pub compile_end: usize,

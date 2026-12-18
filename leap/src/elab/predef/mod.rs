@@ -417,6 +417,8 @@ impl<C: Core> Elab<C> {
                     }
                 }
             }
+            group.declarations_end = self.aux_decls.len() + usize::from(out.is_some());
+            group.overlay_end = self.m.aux_len();
             group.compile_end = self.compile_queue.len();
             groups.push(group);
         }
