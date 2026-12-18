@@ -33,10 +33,38 @@ pub fn pure_thunk(value: Obj) -> Obj {
     Obj::new_cell_in(THUNK, value, Obj::scalar(0), 0)
 }
 
+/// A trap abandons the critical sections opened by the failing call,
+/// including a successful take in a nested function. The caller and
+/// other fibers can have live critical sections of their own.
+#[derive(Default)]
+pub(crate) struct TakenRefs {
+    next: u64,
+    cells: rustc_hash::FxHashMap<usize, TakenRef>,
+}
+
+impl TakenRefs {
+    #[inline]
+    pub(crate) fn mark(&self) -> u64 { self.next }
+
+    #[cold]
+    pub(crate) fn unwind(&mut self, mark: u64, fiber: usize) {
+        self.cells.retain(|_, t| t.id < mark || t.fiber != fiber);
+    }
+
+    pub(crate) fn remove(&mut self, addr: &usize) -> Option<TakenRef> {
+        self.cells.remove(addr)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool { self.cells.is_empty() }
+}
+
 /// A shared reference is locked from `take` through conversion of
 /// the replacement. Keep its immutable original until the write succeeds:
 /// a trap or an unwinding conversion must release readers too.
 pub(crate) struct TakenRef {
+    id: u64,
+    fiber: usize,
     previous: usize,
     restore: Option<(Obj, Obj)>,
 }
@@ -55,10 +83,16 @@ pub(crate) fn take_ref<H: Host>(rt: &mut Rt<H>, cell: Ref<'_>) -> Obj {
     let value = cell.read_ref_cell(true);
     let shared = cell.is_shared_cell();
     if shared || cell.cell_context() == ESCAPED_CONTEXT {
-        rt.taken.insert(cell.addr(), TakenRef {
+        let id = rt.taken.next;
+        rt.taken.next += 1;
+        let old = rt.taken.cells.insert(cell.addr(), TakenRef {
+            id, fiber: rt.tasks.current_fiber(),
             previous: value.borrow().addr(),
             restore: shared.then(|| (cell.to_owned(), value.clone())),
         });
+        // A fresh take acquired a full cell. A put from another runtime
+        // can already have completed a previous critical section.
+        if let Some(mut old) = old { old.restore = None; }
     }
     value
 }

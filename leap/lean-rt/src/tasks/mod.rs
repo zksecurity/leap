@@ -169,6 +169,7 @@ impl Tasks {
         tasks
     }
     pub fn owner_id(&self) -> usize { self.id }
+    pub(crate) fn current_fiber(&self) -> usize { self.sched.current }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.
     pub fn end_declaration(&mut self) {
         for queue in &mut self.ready {

@@ -49,12 +49,25 @@ impl<H: Host> Rt<H> {
         fs.join(" < ")
     }
 
-    fn unwind_frames(&mut self, base: usize, failed: bool) {
-        if failed && self.trapped_frames.is_empty() {
-            self.trapped_frames.clone_from(&self.frames);
-        }
-        self.frames.truncate(base);
+    #[inline]
+    fn frame_mark(&self) -> FrameMark {
+        FrameMark { depth: self.frames.len(), taken: self.taken.mark() }
     }
+
+    fn unwind_frames(&mut self, base: FrameMark, failed: bool) {
+        if failed {
+            self.taken.unwind(base.taken, self.tasks.current_fiber());
+            if self.trapped_frames.is_empty() {
+                self.trapped_frames.clone_from(&self.frames);
+            }
+        }
+        self.frames.truncate(base.depth);
+    }
+}
+
+struct FrameMark {
+    depth: usize,
+    taken: u64,
 }
 
 pub type Prim<H> = fn(&mut Rt<H>, &[u64]) -> R<u64>;
@@ -1343,7 +1356,7 @@ pub struct Rt<H: Host> {
     /// Prepared code kept across runs ([`Rt::open_prepared`]).
     pub(crate) prepared: Option<Box<crate::prepared::Store>>,
     /// Outstanding `ST.Ref.take` operations on escaped or shared cells, keyed by cell address.
-    pub(crate) taken: rustc_hash::FxHashMap<usize, crate::prims::sys::TakenRef>,
+    pub(crate) taken: crate::prims::sys::TakenRefs,
     /// What this forked process learns for its parent ([`crate::learned`]).
     pub(crate) learning: Option<Box<crate::learned::Learning>>,
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
@@ -2817,7 +2830,7 @@ impl<H: Host> Rt<H> {
             && let Kind::PrimBorrow(p) = self.fns[f as usize].kind
         {
             // The primitive borrows every argument. No owned IR argument crosses this boundary.
-            let base = self.frames.len();
+            let base = self.frame_mark();
             self.frames.push(f);
             let metered = self.meter_switch(if self.fns[f as usize].host { 2 } else { 1 });
             let result = p(self, args);
@@ -2841,8 +2854,8 @@ impl<H: Host> Rt<H> {
         self.ensure_fn_id(f);
         let native = self.fns[f as usize].host && self.fns[f as usize].kind.is_prim();
         let metered = self.meter_switch(if native { 2 } else { 1 });
-        let base = self.frames.len();
-        if base == 0 && let Some(p) = &mut self.profile { p.reset(); }
+        let base = self.frame_mark();
+        if base.depth == 0 && let Some(p) = &mut self.profile { p.reset(); }
         #[cfg(feature = "rc-check")]
         let r = {
             self.check_borrowed(f, args, "a borrowed argument at the call");
@@ -2854,7 +2867,7 @@ impl<H: Host> Rt<H> {
         };
         #[cfg(not(feature = "rc-check"))]
         let r = self.call_checked(f, args);
-        if base == 0 && let Some(p) = &mut self.profile { p.sample(&[f]); }
+        if base.depth == 0 && let Some(p) = &mut self.profile { p.sample(&[f]); }
         self.unwind_frames(base, r.is_err());
         self.meter_switch(metered);
         r
@@ -3104,7 +3117,7 @@ impl<H: Host> Rt<H> {
 
     /// Run `f`'s flattened body on arguments `args`, in a new frame.
     fn enter(&mut self, f: u32, code: &Prog, args: &[u64]) -> R<u64> {
-        let base = self.frames.len();
+        let base = self.frame_mark();
         let fp = self.stack.frame(code, 0)?;
         for (i, &a) in args.iter().enumerate() {
             // SAFETY: `args.len() <= code.nvars` and `fp` is the newly pushed frame of `code.nvars` words.
@@ -3328,7 +3341,7 @@ impl<H: Host> Rt<H> {
                     // SAFETY: `a.len() <= p.nvars` and every index `y` lies within caller frame `fp`.
                     unsafe { *nfp.add(i) = val(fp, y) };
                 }
-                let base = self.frames.len();
+                let base = self.frame_mark();
                 self.frames.push(g);
                 let r = self.run(p, nfp);
                 self.stack.pop(nfp);
@@ -4020,7 +4033,7 @@ impl<H: Host> Rt<H> {
                     return result;
                 }
                 Entry::Prim(p, mut owned) => {
-                    let base = self.frames.len();
+                    let base = self.frame_mark();
                     self.frames.push(f);
                     let metered = self.meter_switch(if self.fns[f as usize].host { 2 } else { 1 });
                     let result = p(self, args);
@@ -4688,6 +4701,40 @@ mod tests {
                 }
                 drop((result, cell));
             }
+        }
+    }
+
+    #[test]
+    fn a_trap_releases_only_the_shared_references_taken_by_the_failed_call() {
+        for trace in [false, true] {
+            let mut rt = Rt::new(TestHost);
+            rt.trace = trace;
+            let name = "ST.Prim.Ref.take";
+            let take = crate::prims::sys::ref_take::<TestHost>();
+            rt.prim(name, take.imp, Own::Typed(take.sig));
+            let g = named(&mut rt, name);
+            rt.fns[g as usize].head = Some(DeclHead::new(rt.fns[g as usize].name(), (0..4).map(|x| Param {
+                x, borrow: true, ty: if x == 2 { Ty::Object } else { Ty::Erased },
+            }).collect(), Ty::Object, None).into());
+            let read = ir(&mut rt, "take_inner", 1, vec![
+                Op::RefRead { x: 1, reference: 0, take: true, a: 0, n: 4, f: g },
+                Op::Ret { y: 1 },
+            ], vec![0, 0, 0, 0]);
+            let fail = ir(&mut rt, "fail_after_take", 1, vec![
+                Op::Fap { x: 1, f: read, a: 0, n: 1 }, Op::Dec { x: 1 }, Op::Unreachable,
+            ], vec![0]);
+            let outer = Obj::new_cell(Obj::scalar(5));
+            let inner = Obj::new_cell(Obj::string("held"));
+            outer.mark_mt();
+            inner.mark_mt();
+            let original = inner.borrow().cell_value_addr();
+            drop(crate::prims::sys::take_ref(&mut rt, outer.borrow()));
+            assert!(rt.call(fail, &[inner.borrow().addr() as u64]).is_err());
+            assert_eq!(inner.borrow().cell_value_addr(), original);
+            assert_eq!(outer.borrow().cell_value_addr(), 0);
+            crate::prims::sys::ref_set(&mut rt, outer.borrow(), Obj::scalar(9)).unwrap();
+            assert!(rt.taken.is_empty());
+            assert_eq!(outer.borrow().cell_value_addr(), bx(9) as usize);
         }
     }
 

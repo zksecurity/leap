@@ -805,6 +805,7 @@ impl<H: Host> Rt<H> {
     /// native call's again once it returns: the callbacks of native code always use the innermost live reference.
     #[inline]
     pub(crate) fn call_native(&mut self, n: NativeFn, args: &[u64]) -> Result<u64, Trap> {
+        let taken = self.taken.mark();
         let context = H::cell_context(self) as *const usize;
         // Derive `ctx` before `me` so borrowing `self.native` does not invalidate `me` under Stacked Borrows;
         // `State.ctx` is an `Rc<NativeCtx>` with `Cell` fields, so callbacks re-entering `&mut Rt<H>` do not retag it.
@@ -820,6 +821,7 @@ impl<H: Host> Rt<H> {
             (*ctx).cell_context.set(outer_context);
             if (*ctx).trapped.get() != 0 {
                 (*ctx).trapped.set(0);
+                self.taken.unwind(taken, self.tasks.current_fiber());
                 let st = self.native.as_mut().expect("native state");
                 return Err(st.trap.take().unwrap_or_else(|| Trap("trap in native code".into())));
             }
