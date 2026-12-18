@@ -1378,3 +1378,58 @@ theorem lazyDiagnostic (k : True) : True := by
         "proof with cell 7", "Variable name `k` is not explicitly referenced.",
     ], "{log}");
 }
+
+/// A command's attribute and its proof can each keep a runtime-local value.
+/// The linter reads the diagnostics from both, in declaration order.
+#[test]
+fn proof_pool_lints_an_attribute_and_a_proof_with_local_values() {
+    let attributes = r#"module
+public import Lean.Elab.Command
+public meta import Lean.Elab.Command
+public meta section
+open Lean Elab
+
+syntax (name := lazyHeader) "lazy_header" : attr
+initialize registerBuiltinAttribute {
+  name := `lazyHeader
+  descr := "capture a private reference in an attribute diagnostic"
+  add := fun _ _ _ => do
+    let cell ← IO.mkRef (41 : Nat)
+    logWarning <| MessageData.ofLazyM do
+      let x ← cell.get
+      return m!"attribute cell {x}"
+}
+
+initialize Command.addLinter {
+  name := `readMessages
+  run := fun _ => do
+    for m in (← get).messages.reportedPlusUnreported.toList do
+      if m.severity == .warning then
+        logInfo m!"inherited: {← m.data.toString}"
+}
+"#;
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import CompPoly.Bivariate.Bytes");
+    source.push_str(r#"
+open Lean
+structure ProofNote where
+  cell : IO.Ref Nat
+  deriving TypeName
+@[lazy_header]
+theorem withAttribute (n : Nat) : n = n := by
+  run_tac do
+    let cell ← IO.mkRef 0
+    Elab.pushInfoLeaf (.ofCustomInfo { stx := ← getRef, value := Dynamic.mk (ProofNote.mk cell) })
+    logWarning m!"proof target {← Elab.Tactic.getMainTarget}"
+  rfl
+"#);
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", attributes), ("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let log = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    let lines: Vec<_> = log.lines().filter_map(|line| line.split_once(": ").map(|(_, text)| text)).collect();
+    assert_eq!(lines, [
+        "warning: attribute cell 41",
+        "warning: proof target n = n",
+        "info: inherited: attribute cell 41",
+        "info: inherited: proof target n = n",
+    ], "{log}");
+}

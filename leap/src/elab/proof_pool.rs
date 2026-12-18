@@ -394,6 +394,14 @@ pub(super) fn try_dispatch_eligible_body(
     if lean_meta::in_forwarded_command::<NativeMeta>() || e.in_example || e.m.opts().proof_as_sorry || e.m.opts().in_server {
         return Ok(None);
     }
+    // Attribute handlers and Verso elaborators run after the proof forks.
+    // They can put runtime-local values in the command's log or trees, just
+    // as the proof can in its own. Keep both inputs to the linter together.
+    if !inputs.modifiers.attrs.is_empty() || inputs.modifiers.doc.as_ref().is_some_and(|doc| {
+        doc.arg(1).kind() == e.m.n("Lean.Parser.Command.versoCommentBody")
+    }) {
+        return Ok(None);
+    }
     let Some(mut session) = e.proof_pool.take() else {
         return Ok(None);
     };
@@ -487,7 +495,7 @@ pub(super) fn try_dispatch_eligible_body(
     let private_proof = effective_export == Exported::Absent;
 
     let mut group = PreDefGroup {
-        members: vec![(decl_name, inputs.modifiers.attrs.clone())],
+        members: vec![(decl_name, Vec::new())],
         docs: inputs.modifiers.doc.clone().map(|d| vec![(decl_name, d, Syntax::missing())]).unwrap_or_default(),
         ..Default::default()
     };
