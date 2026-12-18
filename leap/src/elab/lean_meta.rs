@@ -4273,6 +4273,12 @@ fn normalize_and_promote_reads(
 /// replays the command under a disjoint, opposite-parity synthetic prefix redirected to `target.pkg_root`, verifying
 /// identical environment updates, messages, console output, snapshot-task messages, pre-existing `ST.Ref` final
 /// values, and package-relative IO reads. Fails closed (`false`) on any discrepancy or non-undoable effect.
+///
+/// The info trees the command returns are not compared. The module's later linters read them, so a command that puts
+/// data derived from the path in an info tree, read later by a linter that does not itself inspect `fileName`, is
+/// published as portable. Comparing them needs a comparison up to a renaming of the metavariables and free variables
+/// each pass makes: the engine numbers its own monotonically, so Pass 2's names and the `MetavarContext` maps keyed
+/// by them differ from Pass 1's.
 #[allow(clippy::too_many_arguments)]
 fn verify_command_file_name_non_interference<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
@@ -4397,9 +4403,24 @@ fn verify_command_file_name_non_interference<C: Core>(
         let parent2 = rt.host.scope_frame.replace(scopes::CommandFrame::default());
         let probing = std::mem::replace(&mut rt.host.in_file_name_probe, true);
         rt.host.lean_commands += 1;
-        let r2 = run(rt, spec.clone());
-        let snap2_raw = if r2.is_ok() { force_new_snapshot_tasks(rt, snap_before) } else { Ok(None) };
-        let read_kept_file_name = rt.file_name_observed();
+        // Pass 2 runs with a metavariable state of its own (`state::isolated_metavariables`): the universe
+        // metavariables Pass 1 left in the engine do not reach the context Pass 2's Lean code sees (through the
+        // level extensions and the named-level log, which restoring the base keeps), and Pass 1's numbering and
+        // handles are as Pass 1 left them after.
+        // Its messages are rendered inside, while the metavariable names they print are Pass 2's.
+        let (r2, read_kept_file_name, sync_msgs2, snap_msgs2) = state::isolated_metavariables(rt, |rt| {
+            let r2 = run(rt, spec.clone());
+            let snap2_raw = if r2.is_ok() { force_new_snapshot_tasks(rt, snap_before) } else { Ok(None) };
+            let sync_msgs2 = render_sync_msgs_since(rt, msg_count_before);
+            let snap_msgs2 = match &snap2_raw {
+                Ok(opt) => render_snapshot_msgs(rt, opt.as_ref()).ok(),
+                Err(_) => None,
+            };
+            // After rendering, which runs a message's lazy parts, as Pass 1's rendering did.
+            let read_kept_file_name = rt.file_name_observed();
+            Ok((r2, read_kept_file_name, sync_msgs2, snap_msgs2))
+        })
+        .unwrap_or_else(|t| (Err(t), true, Vec::new(), None));
         rt.host.lean_commands -= 1;
         rt.host.in_file_name_probe = probing;
         let scope_frame2 = std::mem::replace(&mut rt.host.scope_frame, parent2).unwrap();
@@ -4465,11 +4486,6 @@ fn verify_command_file_name_non_interference<C: Core>(
             (e.aux_name_base, e.aux_name_idx, e.aux_name_parents.clone())
         };
         let quot_next_after_2 = crate::elab::hygiene::next_scope();
-        let sync_msgs2 = render_sync_msgs_since(rt, msg_count_before);
-        let snap_msgs2 = match &snap2_raw {
-            Ok(opt) => render_snapshot_msgs(rt, opt.as_ref()).ok(),
-            Err(_) => None,
-        };
         let console_diff2 = rt.elab().module_messages.diff_since(mod_msgs_mark);
 
         let pass2_clean = !read_kept_file_name
