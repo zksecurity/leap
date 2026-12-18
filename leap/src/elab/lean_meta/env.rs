@@ -1173,6 +1173,8 @@ pub struct Exts {
     find_memo: FindMemo,
     /// Constant versions in the native environment, separately for original and axiom export forms.
     imported_consts: FxHashMap<(usize, bool), State>,
+    /// Pending theorem signatures and their runtime-local constInfo tasks, by installation.
+    pending_async: FxHashMap<usize, PendingInfo>,
     /// A rejected declaration's preliminary elaboration info, keyed by its installation.
     preliminary_consts: FxHashMap<usize, (State, Exported)>,
     /// The axiom forms the public environment has of constants without an exposed value, by constant name.
@@ -1653,6 +1655,7 @@ impl Exts {
             cache.clear_query_trees();
         }
         self.consts.clear();
+        self.pending_async.clear();
         // A view only the table holds is out of Lean code's reach.
         self.async_views.retain(|v| v.ref_handle().is_shared() && !v.ref_handle().is_persistent());
         loop {
@@ -3039,6 +3042,11 @@ fn indexed_info<C: Core>(h: &mut H<C>, i: usize, axiom: bool) -> State {
     if let Some(o) = h.exts.imported_consts.get(&(i, axiom)) {
         return o.clone();
     }
+    if !axiom && let Some(pending) = h.exts.pending_async.get(&i)
+        && h.elab_ref().m.env().proof_at(i).is_some_and(|p| p.same_producer(&pending.proof))
+    {
+        return pending.constant.clone();
+    }
     let mark = h.elab_held().m.import_work_begin();
     let o = match h.elab_ref().m.env().unmaterialized_source(i) {
         // Not decoded yet: the record's header with both its type and any definition/opaque value as lazy roots
@@ -3067,7 +3075,9 @@ fn indexed_info<C: Core>(h: &mut H<C>, i: usize, axiom: bool) -> State {
     // A pending header keeps its index when the proof is installed.
     // Only the exported axiom is already immutable at that index.
     let e = h.elab_ref();
-    if axiom || e.pending_proof_names.is_empty() || !e.pending_proof_names.contains(&e.m.env().name_at(i)) {
+    if axiom || ((e.pending_proof_names.is_empty() || !e.pending_proof_names.contains(&e.m.env().name_at(i)))
+        && !e.m.env().proof_at(i).is_some_and(|p| p.is_pending()))
+    {
         h.exts.imported_consts.insert((i, axiom), o.clone());
     }
     o
@@ -4392,6 +4402,18 @@ pub(super) fn some_obj(o: Obj) -> Obj {
 /// A constant retained across an isolated environment's temporary cache lifetime.
 pub(super) struct Constant(State);
 
+struct PendingInfo {
+    proof: crate::env::proof::ProofValue,
+    constant: State,
+    query: State,
+}
+
+/// Drop the lookup cache before checking for outstanding task readers.
+pub(super) fn finish_tasks<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
+    rt.host.exts.pending_async.clear();
+    lean_rt::tasks::finish(rt)
+}
+
 impl Constant {
     /// Another reference to the `ConstantInfo` `o`.
     fn of(o: Ref<'_>) -> Self { Self(State::of(o)) }
@@ -4750,12 +4772,24 @@ fn find_form_miss<C: Core>(
         {
             // findAsync? returns the installed signature and kind immediately.
             // Only reading constInfo needs the result of commitConst.
+            if let Some(pending) = rt.host.exts.pending_async.get(&i)
+                && pending.proof.same_producer(&proof)
+            {
+                return Ok(pending.query.clone().into_obj());
+            }
+            let poll = proof.observe_commit();
             let fallback = fallback_theorem_info(&mut rt.host, n).into_obj();
             let info = constant.ref_handle().to_owned();
             let task = lean_rt::tasks::deferred_task(rt, move || {
-                Ok(if proof.wait_for_commit().map_err(Trap)? { info } else { fallback })
+                poll().map(|result| result.map(|committed| {
+                    if committed { info.clone() } else { fallback.clone() }
+                }).map_err(Trap))
             });
-            return Ok(some_obj(async_with_info(rt.tasks.owner_id(), &constant, task)));
+            let query = some_obj(async_with_info(rt.tasks.owner_id(), &constant, task));
+            rt.host.exts.pending_async.insert(i, PendingInfo {
+                proof, constant: constant.0, query: State::from(query.clone()),
+            });
+            return Ok(query);
         }
         if m.is_commit_abandoned(i) {
             let fallback = Constant::from(fallback_theorem_info(&mut rt.host, n));
@@ -12566,7 +12600,7 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
         _ => return trap("invalid arity of 'main'"),
     };
     // As a compiled program's `main` does after the user's: the tasks it left running finish first.
-    lean_rt::tasks::finish(rt)?;
+    finish_tasks(rt)?;
     if result.borrow().tag() != 0 {
         let error = result.borrow().field(0).to_owned();
         let message = lean_rt::calls::io_error_to_string(rt, error)?;

@@ -789,6 +789,7 @@ fn pending_theorem_signature_is_available_before_commit_const() {
             let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
             let (writer, proof) = archive.reserve().unwrap();
             let name = elab.m.st.names.of(if commit { "Test.success" } else { "Test.abandoned" });
+            elab.pending_proof_names.insert(name);
             let u = elab.m.st.names.of("u");
             let ty = elab.m.st.prop();
             elab.m.add_const(Const {
@@ -804,6 +805,9 @@ fn pending_theorem_signature_is_available_before_commit_const() {
                 assert!(!sig.field(1).is_scalar());
                 let task = info.field(2);
                 assert!(task.task_result().is_none());
+                let again = find_form(rt, super::Env::lean(env.ref_handle()), query.borrow().erase(), Form::Async).unwrap();
+                assert!(task.same(again.borrow().field(0).field(2)));
+                assert_eq!(rt.host.exts.pending_async.len(), 1);
                 let m = &rt.elab().m;
                 let result = Const {
                     name, lparams: if commit { vec![u] } else { vec![] }, ty, unsafe_: false,

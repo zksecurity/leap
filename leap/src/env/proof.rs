@@ -8,7 +8,7 @@ use crate::modules::Exported;
 use crate::build::const_section::{self, ConstSection, SharedStoreSink};
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Debug)]
@@ -53,7 +53,7 @@ impl ProofArchive {
     pub(crate) fn reserve(&self) -> Result<(ProofPublisher, ProofValue), String> {
         let storage = self.storage()?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let slot = Arc::new(Slot { storage, id, result: OnceLock::new() });
+        let slot = Arc::new(Slot { storage, id, result: OnceLock::new(), observed: AtomicBool::new(false) });
         Ok((ProofPublisher(Arc::clone(&slot)), ProofValue(slot)))
     }
 
@@ -151,6 +151,7 @@ struct Slot {
     storage: Arc<Storage>,
     id: u32,
     result: OnceLock<Result<Publication, String>>,
+    observed: AtomicBool,
 }
 
 /// A dropped Lean promise has fallback information for elaboration, but
@@ -227,6 +228,10 @@ impl Drop for ProofPublisher {
         if self.0.result.get().is_none() {
             let _ = self.0.result.set(Err("theorem producer exited before publication".into()));
         }
+        // Every exit, including a panic, resolves the task in each observing runtime.
+        if self.0.observed.load(Ordering::Acquire) {
+            lean_rt::tasks::notify_shared_completion();
+        }
     }
 }
 
@@ -253,8 +258,14 @@ impl ProofValue {
         self.0.result.get().is_none()
     }
 
-    pub(crate) fn wait_for_commit(&self) -> Result<bool, String> {
-        Ok(matches!(self.publication()?, Publication::Committed { .. }))
+    /// Register before polling. A reader racing publication sees the result on its first
+    /// poll, even if the producer has already checked for observers.
+    pub(crate) fn observe_commit(&self) -> impl Fn() -> Option<Result<bool, String>> + use<> {
+        self.0.observed.store(true, Ordering::Release);
+        let slot = Arc::clone(&self.0);
+        move || slot.result.get().map(|r| {
+            r.as_ref().map(|p| matches!(p, Publication::Committed { .. })).map_err(Clone::clone)
+        })
     }
 
     pub(super) fn abandoned(&self) -> bool {

@@ -29,7 +29,7 @@ impl ProofRuntime {
         // An initializer or a synchronous linter can publish a pending
         // task in a shared IO.Ref. Its scheduler stays on the command
         // thread, which can block waiting for the first proof to finish.
-        lean_rt::tasks::finish(rt).map_err(|Trap(error)| error)?;
+        env::finish_tasks(rt).map_err(|Trap(error)| error)?;
         let expected_extensions = std::sync::Arc::new(env::extension_names(rt).map_err(|Trap(error)| error)?);
         // The frontend's module and command state is runtime-local. User
         // initializers and their registrations still have process-wide identity.
