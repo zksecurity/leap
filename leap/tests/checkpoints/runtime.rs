@@ -1606,11 +1606,14 @@ theorem observeSubject : True := by
 
 #[test]
 fn proof_pool_keeps_checked_children_through_header_rollback() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Tactic.AsAuxLemma\npublic meta import Lean.Util.CollectAxioms");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Util.CollectAxioms");
     source.push_str(r#"
 open Lean
 axiom proofBranchAxiom : True
-theorem earlier : True := by as_aux_lemma => exact proofBranchAxiom
+theorem earlier (n : Nat) : True := by
+  match n with
+  | 0 => exact proofBranchAxiom
+  | _ => trivial
 private theorem header : (by
   first
   | run_tac do
