@@ -332,13 +332,13 @@ pub fn report_kind(report: Option<&super::report::Report>, message: &str) -> &'s
 
 /// Only a refusal leaves the endpoint available for rollback or a different attempt.
 /// Losing the reply to a commit is also irreversible for its caller.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum RequestError {
     Refused(String),
     Irreversible(String),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Response {
     #[serde(with = "bytes::result")]
     result: Result<Vec<u8>, RequestError>,
@@ -1055,6 +1055,20 @@ impl BuildKernel {
             #[cfg(test)]
             Self::Local(_) => Ok(()),
         }
+    }
+
+    /// Share the latest submitted check with the command's linter, including a refusal
+    /// already available because another request forced the check.
+    pub(crate) fn observe_checks(&mut self) -> Result<CheckLog, String> {
+        let Self::Background(w) = self else { return Ok(CheckLog::default()) };
+        w.ensure_connected()?;
+        let pending = w.pending.as_mut().map(|batch| {
+            let check = batch.observed.get_or_insert_with(|| {
+                std::sync::Arc::new(ObservedCheck::new(w.output.take().expect("kernel reply stream")))
+            });
+            (std::sync::Arc::clone(check), batch.preliminary.clone())
+        });
+        Ok(CheckLog { ready: w.refused.clone(), pending })
     }
 
     /// The declarations the kernel refused in the batches checked so far, with their replacements, once.
@@ -1859,7 +1873,8 @@ pub struct Worker {
     /// The worker's process, when this process started it; a session another opened for it ends with its connection.
     child: Option<Child>,
     input: BufWriter<Box<dyn Write + Send>>,
-    output: BufReader<Box<dyn Read + Send>>,
+    /// Lent exclusively to the pending check when a linter observes its reply.
+    output: Option<WorkerOutput>,
     /// `output`'s descriptor, which the wait for a cancellable answer polls.
     fd: std::os::fd::RawFd,
     /// The endpoint of the kernel process serving this client, which a cancelled check is cancelled at.
@@ -2039,6 +2054,62 @@ struct PendingBatch {
     names: Vec<(Name, Option<Confirmed>, WireName)>,
     /// Term faults detected before the worker checks the declaration's type.
     preliminary: Vec<Refusal>,
+    observed: Option<std::sync::Arc<ObservedCheck>>,
+}
+
+type WorkerOutput = BufReader<Box<dyn Read + Send>>;
+
+/// A check precedes the linter in the command's snapshot tree. Whichever of the linter
+/// and the next kernel operation needs the answer first reads it. Only the kernel client
+/// recovers the stream, charges the counters and installs the checked layer.
+struct ObservedCheck {
+    output: std::sync::Mutex<Option<WorkerOutput>>,
+    answer: std::sync::OnceLock<Result<Response, String>>,
+}
+
+impl ObservedCheck {
+    fn new(output: WorkerOutput) -> Self {
+        Self { output: std::sync::Mutex::new(Some(output)), answer: Default::default() }
+    }
+
+    fn answer(&self) -> Result<Response, String> {
+        self.answer.get_or_init(|| {
+            let mut reader = self.output.lock().expect("kernel reply reader");
+            receive(reader.as_mut().expect("reader until the answer is known"))
+        }).clone()
+    }
+
+    fn finish(&self) -> (WorkerOutput, Result<Response, String>) {
+        let response = self.answer();
+        let reader = self.output.lock().expect("kernel reply reader").take().expect("one kernel client");
+        (reader, response)
+    }
+}
+
+/// The diagnostics visible to a linter. Reading them does not consume any declaration's
+/// error or replacement in the module driver.
+#[derive(Default)]
+pub(crate) struct CheckLog {
+    ready: Vec<Refusal>,
+    pending: Option<(std::sync::Arc<ObservedCheck>, Vec<Refusal>)>,
+}
+
+impl CheckLog {
+    pub(crate) fn read(mut self) -> Result<Vec<Refusal>, String> {
+        if let Some((check, preliminary)) = self.pending {
+            let bytes = check.answer()?.result.map_err(|e| match e {
+                RequestError::Refused(message) | RequestError::Irreversible(message) => message,
+            })?;
+            let refused = decode_refusals(&bytes)?;
+            append_refusals(&mut self.ready, preliminary, refused);
+        }
+        Ok(self.ready)
+    }
+}
+
+fn decode_refusals(bytes: &[u8]) -> Result<Vec<Refusal>, String> {
+    if bytes.is_empty() { return Ok(Vec::new()); }
+    bincode::deserialize(bytes).map_err(|e| format!("kernel refusals: {e}"))
 }
 
 impl Worker {
@@ -2179,7 +2250,7 @@ impl Worker {
         let batch = written.iter().map(|c| (c.name, self.kept.key(st, env, c), name(st, c.name))).collect();
         let budgets = self.check_limits(st, env, &written);
         self.request(&Request::Check(packet, budgets));
-        self.pending = Some(PendingBatch { names: batch, preliminary });
+        self.pending = Some(PendingBatch { names: batch, preliminary, observed: None });
         Ok(())
     }
     // A transport failure loses the kernel environment. Panic in the active module or stand-in
@@ -2187,7 +2258,7 @@ impl Worker {
     /// The worker on these pipes, once it reports that it is ready.
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
-            output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: None, pending_imports: 0, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None,
+            output: Some(BufReader::new(output)), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: None, pending_imports: 0, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
             trust_log: None, owns_trust_log: false, ended: false,
@@ -2258,7 +2329,7 @@ impl Worker {
         if cancelled() {
             self.endpoint.cancel();
         }
-        if self.output.buffer().is_empty() {
+        if self.output.as_ref().expect("no check in flight").buffer().is_empty() {
             // Until the answer arrives (or the connection ends, which the read reports), polling every 10 ms.
             while !leap_sys::process::poll_read(self.fd, 10).unwrap_or(false) {
                 if cancelled() {
@@ -2272,7 +2343,15 @@ impl Worker {
 
     /// The outer result covers the protocol. The inner result is the kernel's check.
     fn read_done(&mut self) -> Result<Result<Vec<u8>, String>, String> {
-        let Response { result, report, instructions, cpu, cycles } = receive(&mut self.output)?;
+        let response = if let Some(check) = self.pending.as_mut().and_then(|b| b.observed.take()) {
+            // Normal completion and shutdown both recover the stream before the next request.
+            let (output, result) = check.finish();
+            self.output = Some(output);
+            result?
+        } else {
+            receive(self.output.as_mut().expect("kernel reply stream"))?
+        };
+        let Response { result, report, instructions, cpu, cycles } = response;
         self.reported = Totals { instructions, cycles, cpu };
         self.charge();
         // The last refusal's exception stays until it is taken: an `addAsAxiom` checked after the refusal does not
@@ -2310,7 +2389,7 @@ impl Worker {
     }
     fn drain_ready(&mut self) -> Result<(), String> {
         while self.pending_imports > 0 {
-            let ready = !self.output.buffer().is_empty()
+            let ready = !self.output.as_ref().expect("no check in flight").buffer().is_empty()
                 || matches!(leap_sys::process::poll_read(self.fd, 0), Ok(true));
             if !ready {
                 break;
@@ -2368,8 +2447,10 @@ impl Worker {
         self.finish_bootstrap()?;
         self.drain_imports()?;
         if let Some(error) = &self.deferred_failure { return Err(error.clone()); }
-        let Some(PendingBatch { names, preliminary }) = self.pending.take() else { return Ok(()) };
-        let bytes = match self.answer()? {
+        if self.pending.is_none() { return Ok(()); }
+        let reply = self.answer();
+        let PendingBatch { names, preliminary, .. } = self.pending.take().expect("pending check");
+        let bytes = match reply? {
             Ok(bytes) => bytes,
             Err(error) => {
                 // Queries can catch this error, but the module that submitted the batch must still fail.
@@ -2377,7 +2458,7 @@ impl Worker {
                 return Err(error);
             }
         };
-        let refused: Vec<Refusal> = if bytes.is_empty() { Vec::new() } else { bincode::deserialize(&bytes).map_err(|e| self.retire(format!("kernel refusals: {e}")))? };
+        let refused = decode_refusals(&bytes).map_err(|e| self.retire(e))?;
         // The batch is a layer. A refused declaration without a replacement leaves the kernel nothing of its name.
         let mut layer_names = Vec::with_capacity(names.len());
         let mut layer_keys = Vec::new();
@@ -2399,16 +2480,20 @@ impl Worker {
             }
         }
         self.kept.push_layer(layer_names, layer_keys);
-        // Lean checks a definition or theorem's type before inspecting its
-        // value. If that times out, the value's term fault was never reached.
-        self.refused.extend(preliminary.into_iter().filter(|p| {
-            p.fallback != Fallback::AtType || !refused.iter().any(|r| {
-                r.name == p.name && r.report.as_ref().is_some_and(super::report::Report::exhausted)
-            })
-        }));
-        self.refused.extend(refused);
+        append_refusals(&mut self.refused, preliminary, refused);
         Ok(())
     }
+}
+
+fn append_refusals(out: &mut Vec<Refusal>, preliminary: Vec<Refusal>, refused: Vec<Refusal>) {
+    // Lean checks a definition or theorem's type before inspecting its
+    // value. If that times out, the value's term fault was never reached.
+    out.extend(preliminary.into_iter().filter(|p| {
+        p.fallback != Fallback::AtType || !refused.iter().any(|r| {
+            r.name == p.name && r.report.as_ref().is_some_and(super::report::Report::exhausted)
+        })
+    }));
+    out.extend(refused);
 }
 
 /// O(1) checkpoint of the open module's kernel tentative stack and client-side bookkeeping at a command boundary.
@@ -4514,7 +4599,7 @@ fn take_named(refused: &mut Vec<Refusal>, names: &[WireName]) -> Vec<Refusal> {
 }
 
 /// A declaration the kernel refused in a `Check`, and what Lean's `addAsAxiom` put in its place.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Refusal {
     pub(crate) name: WireName,
     /// The kernel's error.
@@ -6833,6 +6918,46 @@ mod tests {
         });
         let bk = Worker::ready(None, Box::new(client_rw), Box::new(client_r), client_fd).unwrap();
         (bk, server_thread)
+    }
+
+    #[test]
+    fn linters_and_the_driver_share_one_kernel_reply_in_either_order() {
+        let (mut kernel, thread) = kernel_pair();
+        kernel.register_module(0, &native(0).name).unwrap();
+        kernel.begin_module(native(0)).unwrap();
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let mut env = Env::new(Vec::new());
+        for (i, linter_first) in [true, false].into_iter().enumerate() {
+            let name = st.names.of(&format!("refused_{i}"));
+            let c = Const { name, lparams: vec![], ty: prop, unsafe_: false,
+                kind: Kind::Thm { value: prop.into(), all: Block::Alone } };
+            let index = env.push(c);
+            kernel.submit(&st, &env, &[env.at(&st, index)]).unwrap();
+            let log = kernel.observe_checks().unwrap();
+            let lint = move || std::thread::spawn(|| log.read().unwrap()).join().unwrap();
+            let seen = if linter_first {
+                let seen = lint();
+                kernel.finish().unwrap();
+                seen
+            } else {
+                kernel.finish().unwrap();
+                lint()
+            };
+            let refused = kernel.take_refusals();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(seen[0].name(&mut st), name);
+            assert_eq!(seen[0].message, refused[0].message);
+            assert!(kernel.take_refusals().is_empty());
+        }
+        let valid = Const { name: st.names.of("accepted"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let index = env.push(valid);
+        kernel.submit(&st, &env, &[env.at(&st, index)]).unwrap();
+        let log = kernel.observe_checks().unwrap();
+        drop(kernel);
+        assert!(log.read().unwrap().is_empty());
+        thread.join().unwrap();
     }
 
     #[test]

@@ -164,6 +164,43 @@ struct LintJobPacket {
     header_info: Option<BranchInfoTrees>,
     header_messages: Option<lean_meta::BranchMessageLog>,
     proof_infos: Vec<Receiver<Result<ProofInfo, String>>>,
+    checks: LintChecks,
+}
+
+/// The kernel snapshot tasks of this command only. The driver reports the diagnostics,
+/// but Lean's runLintersAsync also inherits them after the proof's own messages.
+struct LintChecks {
+    log: crate::kernel::worker::CheckLog,
+    references: Vec<(crate::kernel::worker::WireName, crate::syntax::Info)>,
+}
+
+impl LintChecks {
+    fn capture(e: &mut Elab<NativeMeta>) -> Result<Self, String> {
+        let log = e.m.kernel.as_mut().ok_or("no kernel for the proof's linter")?.observe_checks()?;
+        let references = e.effects.consts.iter().filter(|c| !e.suppressed_decls.contains(&c.name)).map(|c| {
+            let at = e.decl_refs.get(&c.name).unwrap_or_else(|| e.get_ref());
+            (crate::kernel::worker::wire_name(&e.m.st.names, c.name), at.synth_info())
+        }).collect();
+        Ok(Self { log, references })
+    }
+
+    fn inherit(self, e: &mut Elab<NativeMeta>) -> R<()> {
+        let refusals = self.log.read().map_err(Ex::error)?;
+        if refusals.is_empty() { return Ok(()); }
+        let outer = std::mem::take(&mut e.messages);
+        let result: R<()> = (|| {
+            for r in refusals {
+                let Some((_, span)) = self.references.iter().find(|(name, _)| *name == r.name) else { continue };
+                let reference = Syntax::ident(r.name(&mut e.m.st)).quoted_at(*span);
+                e.log_kernel_error(&reference, &r)?;
+            }
+            Ok(())
+        })();
+        let log = std::mem::replace(&mut e.messages, outer);
+        result?;
+        if let Some(log) = log.lean { log.inherit_for_lint(e).map_err(Ex::error)?; }
+        Ok(())
+    }
 }
 
 struct LintResultPacket {
@@ -587,6 +624,9 @@ pub(crate) fn try_offload_command_linters(
     if let Some(pool) = &mut e.proof_pool {
         pool.record_sync_command_messages(lines);
     }
+    // The command has published all its declarations. Keep the kernel check concurrent
+    // with subsequent elaboration, while letting the linter observe this batch's reply.
+    e.m.submit_pending_kernel_declarations().map_err(|ex| e.failure_text(ex))?;
     let sent = match lean_meta::BranchMessageLog::capture(e, log.as_ref()) {
         Ok(messages) => submit_command_linter(e, top_ref, messages)?,
         Err(_) => false,
@@ -660,6 +700,7 @@ fn schedule_linter(
         header_info,
         header_messages,
         proof_infos,
+        checks: LintChecks::capture(e)?,
     };
     let pool = session.pool.as_ref().expect("linter follows its proof");
     let receiver = pool.submit_lint(producers, move |worker, cursor| {
@@ -1023,6 +1064,7 @@ fn run_lint_job(
             None => Vec::new(),
         };
         drop(proofs);
+        packet.checks.inherit(e)?;
         let mut errors = Vec::new();
         e.start_output(e.command_pos);
         let linted = inherited.with(|| e.with_command_aux_names(|me| me.lean_meta_run_preconverted_linters(&stx, trees)));
@@ -1118,6 +1160,7 @@ pub(crate) fn drain_pending_proofs(
             session.local_lint = None;
             session.producers = ProofGroup::default();
             let mut proofs = ProofInfoAssignments::default();
+            let sync_lint = session.has_proof_info();
             for info in session.command_infos.drain(..) {
                 let pf = info.recv().map_err(|_| "proof worker info exited".to_string())??;
                 let ProofContext::Transferred(context) = pf.context else {
@@ -1126,6 +1169,9 @@ pub(crate) fn drain_pending_proofs(
                 context.replay(e, pf.epoch, &mut proofs)?;
             }
             proofs.fill(&mut e.info.trees);
+            if sync_lint {
+                LintChecks::capture(e)?.inherit(e).map_err(|ex| e.failure_text(ex))?;
+            }
         }
         // Bound outstanding lints even across long stretches without theorems.
         while let Some(front) = session.pending_lints.front() {

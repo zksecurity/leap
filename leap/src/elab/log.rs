@@ -468,6 +468,13 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    pub(super) fn log_kernel_error(&mut self, reference: &Syntax, r: &crate::kernel::worker::Refusal) -> R<()> {
+        match &r.report {
+            Some(rep) => super::lean_meta::log_kernel_refusal(self, reference, rep),
+            None => self.log_at(reference, Severity::Error, format!("(kernel) {}", r.message).into()),
+        }
+    }
+
     /// Report kernel refusals and return the rendered structured messages for LSP diagnostics.
     /// Every non-suppressed refusal produces at least one error diagnostic even if structured formatting fails.
     pub(crate) fn report_kernel_refusals_messages(
@@ -487,10 +494,7 @@ impl<C: Core> Elab<C> {
             }
             let reference = self.decl_refs.get(&name).cloned().unwrap_or_else(|| self.get_ref().clone());
             let outer = std::mem::take(&mut self.messages);
-            let logged = match &r.report {
-                Some(rep) => super::lean_meta::log_kernel_refusal(self, &reference, rep),
-                None => self.log_at(&reference, Severity::Error, format!("(kernel) {}", r.message).into()),
-            };
+            let logged = self.log_kernel_error(&reference, &r);
             self.render_message_texts();
             let kernel_messages = std::mem::replace(&mut self.messages, outer);
             let produced: Vec<Rc<Message>> = kernel_messages.iter().filter(|m| !m.reported).cloned().collect();
@@ -566,10 +570,7 @@ impl<C: Core> Elab<C> {
             }
             let reference = self.decl_refs.get(&name).cloned().unwrap_or_else(|| self.get_ref().clone());
             let outer = std::mem::take(&mut self.messages);
-            let logged = match &r.report {
-                Some(rep) => super::lean_meta::log_kernel_refusal(self, &reference, rep),
-                None => self.log_at(&reference, Severity::Error, format!("(kernel) {}", r.message).into()),
-            };
+            let logged = self.log_kernel_error(&reference, &r);
             self.render_message_texts();
             let kernel_messages = std::mem::replace(&mut self.messages, outer);
             logged?;
@@ -619,10 +620,7 @@ impl<C: Core> Elab<C> {
             if !self.suppressed_decls.contains(&name) {
                 let reference = self.decl_refs.get(&name).cloned().unwrap_or_else(|| self.get_ref().clone());
                 let had_own_error = before_errors > 0;
-                let logged = match &r.report {
-                    Some(rep) => super::lean_meta::log_kernel_refusal(self, &reference, rep),
-                    None => self.log_at(&reference, Severity::Error, format!("(kernel) {}", r.message).into()),
-                };
+                let logged = self.log_kernel_error(&reference, &r);
                 if logged.is_err() || (!had_own_error && self.messages.own_errors() == 0) {
                     self.log_at(&reference, Severity::Error, format!("(kernel) {}", r.message).into())?;
                 }

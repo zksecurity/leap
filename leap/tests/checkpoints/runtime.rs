@@ -1476,7 +1476,9 @@ theorem later : True := by
     logInfo m!"axioms {← collectAxioms ``earlier}"
   trivial
 #check earlier
-theorem usesEarlier : True := earlier
+theorem usesEarlier (h : True) : True := by
+  run_tac logWarning "proof warning"
+  exact earlier
 #check usesEarlier
 set_option Elab.async false
 theorem inlineDecl : True := by
@@ -1503,8 +1505,9 @@ theorem inlineDecl : True := by
         "info: async True sorry",
         "info: axioms []",
         "info: earlier : True",
+        "warning: proof warning",
         "error: (kernel) unknown constant 'earlier'",
-        "info: usesEarlier : True",
+        "info: usesEarlier (h : True) : True",
         "info: inline",
         "error: (kernel) unknown constant 'earlier'",
         "info: inlineDecl : True",
