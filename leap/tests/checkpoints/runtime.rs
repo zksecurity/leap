@@ -1794,7 +1794,9 @@ fn proof_pool_freezes_cliques_at_their_own_enable_points() {
     let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
     source.push_str(r#"
 open Lean
+meta section
 deriving instance TypeName for String
+end
 mutual
   def firstD : Nat := 1
   def secondD : Nat := firstD
@@ -1813,7 +1815,9 @@ meta def checkView (key : String) : MetaM Unit := do
 theorem fromWorker : True := by
   run_tac checkView "proof"
   trivial
-theorem fromHeader : (by run_tac checkView "header"; exact True) := by trivial
+theorem fromHeader : (by
+  run_tac checkView "header"
+  exact True) := by trivial
 run_meta checkView "command"
 "#);
     let project = check_project(&[("CompPoly", &source)]);
@@ -1823,7 +1827,7 @@ run_meta checkView "command"
 
 #[test]
 fn proof_pool_keeps_proof_documentation_on_its_own_branch() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.DocString");
     source.push_str(r#"
 open Lean
 meta def checkDocs (n : Name) : MetaM Unit := do
@@ -1842,7 +1846,9 @@ theorem documented : True := by trivial
 theorem proofView : True := by
   run_tac checkDocs ``documented
   trivial
-theorem headerView : (by run_tac checkDocs ``documented; exact True) := by trivial
+theorem headerView : (by
+  run_tac checkDocs ``documented
+  exact True) := by trivial
 run_meta checkDocs ``documented
 "#);
     let project = check_project(&[("CompPoly", &source)]);
