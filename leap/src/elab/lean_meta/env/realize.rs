@@ -1244,7 +1244,12 @@ pub(super) fn initialize<C: Core>(rt: &mut Rt<H<C>>, module: Name, env: Ref<'_>)
     let context = if let Some(ctx) = rt.host.exts.realizations.imported.get(&module.0) { ctx.clone() } else {
         let saved = freeze(rt, super::Env::of(env.borrow())?, true)?;
         let opts = super::super::options::imported(rt)?.erase();
-        let ref_ = Obj::<lean_rt::view::StRef<Any>>::unattached(map).erase();
+        let e = rt.host.elab_ref();
+        let ref_ = if let Some(imports) = &e.proof_imports && module == e.module {
+            imports.memo(map).map_err(Trap)?
+        } else {
+            Obj::<lean_rt::view::StRef<Any>>::unattached(map).erase()
+        };
         let ctx = State::from(Obj::ctor(0, [saved, opts, ref_], 0));
         rt.host.exts.realizations.imported.insert(module.0, ctx.clone());
         ctx

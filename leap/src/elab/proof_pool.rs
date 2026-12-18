@@ -10,6 +10,26 @@ use super::proof_signature::{BranchProofSignature, ProofStepCapture, ProofStepLo
 use super::proof_worker::{ProofGroup, ProofPool};
 use crate::branch_terms::{BranchSyntax, BranchTerms, TermRoots};
 
+pub(crate) const MIN_MODULE_BYTES: usize = 4096;
+
+type PublishedMemo = lean_rt::obj::PublishedObj<lean_rt::view::StRef<lean_rt::obj::Any>>;
+
+/// Lean gives all imported constants the same realization context. The
+/// environment and options belong to their runtime. The memo, including
+/// promises for values still being computed, belongs to the whole module.
+#[derive(Clone, Default)]
+pub(crate) struct ImportRealizations(Arc<Mutex<Option<PublishedMemo>>>);
+
+impl ImportRealizations {
+    pub(super) fn memo(&self, empty: lean_rt::obj::Obj) -> Result<lean_rt::obj::Obj, String> {
+        let mut slot = self.0.lock().expect("import realization map");
+        if slot.is_none() {
+            *slot = Some(lean_rt::obj::PublishedObj::pure_ref(empty)?);
+        }
+        Ok(slot.as_ref().expect("initialized import realization map").to_obj().erase())
+    }
+}
+
 /// Fixed deterministic sliding window of pending proofs between barriers.
 /// Keeping commits deterministic (never polling `try_recv()` for proof commits) ensures
 /// identical `.oleap` artifacts across runs and across worker counts.
@@ -362,7 +382,7 @@ impl ProofPoolSession {
         settings: Option<&str>,
     ) -> Option<Self> {
         let max_workers = Self::configured_workers();
-        if text.len() < 4096 {
+        if text.len() < MIN_MODULE_BYTES {
             return None;
         }
         e.m.st.ex.rewind();
@@ -474,6 +494,7 @@ impl ProofPoolSession {
             }
             let mut runtime = self.captured_runtime.as_ref().expect("captured proof runtime").clone();
             let import_built = runtime.take_import_built();
+            let proof_imports = e.proof_imports.clone();
             let base = self.base.clone();
             let rec_eqn_infos = self.rec_eqn_infos.clone();
             let project_options = self.project_options.clone();
@@ -492,6 +513,7 @@ impl ProofPoolSession {
                 lean_meta::enter_module(&elab, &view, &order);
                 let mod_n = elab.m.st.names.of(&module_name);
                 elab.new_file(mod_n, is_module);
+                elab.proof_imports = proof_imports;
                 elab.file_text = file_text.clone();
                 elab.file_lines = crate::parse::engine::line_starts(&file_text);
                 lean_meta::begin_proof_module(&mut elab, &file_name, &file_text, settings.as_deref(), &import_built)?;
@@ -1367,6 +1389,7 @@ impl ProofPoolSession {
 /// End the module before the lane reuses the elaborator. On early failure
 /// keep diagnostics from completed jobs, but publish none of their effects.
 pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
+    e.proof_imports = None;
     let Some(mut session) = e.proof_pool.take() else { return 0 };
     e.pending_proof_names.clear();
     e.m.env.proof_branches.clear();

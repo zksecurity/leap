@@ -2836,6 +2836,12 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let mut fe = Box::new(fe);
     stages.parse += crate::instr::raw() - i0;
     e.new_file(name, header.to_syntax().has_atom("module"));
+    let profiling = std::env::var_os("LEAP_PROFILE_BUILD").is_some();
+    let pool_candidate = cx.solo_lane && !profiling && !crate::tactic_dump::enabled()
+        && text.len() >= crate::elab::proof_pool::MIN_MODULE_BYTES;
+    // Initializers and header checks can populate the import context
+    // before the first theorem is eligible to start a worker.
+    e.proof_imports = pool_candidate.then(Default::default);
     e.file_text = fe.file.src.clone();
     e.file_lines.clone_from(&fe.file.lines);
     if let Err(reason) = crate::elab::lean_meta::begin_module(e, &file.to_string_lossy(), &text, settings) {
@@ -2878,10 +2884,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     }
     let (mut consts, mut parser_entries) = (Vec::new(), Vec::new());
     let aliases = cx.ps.alias_info.clone();
-    let profiling = std::env::var_os("LEAP_PROFILE_BUILD").is_some();
     // Lean's frontend logs a command's parse and elaboration errors and goes on with the next command; a module whose
     // messages have errors fails, at its first.
-    if cx.solo_lane && !profiling && !crate::tactic_dump::enabled() && !e.m.opts.in_server {
+    if pool_candidate && !e.m.opts.in_server {
         if let Some(session) = crate::elab::proof_pool::ProofPoolSession::prepare(e, m, header.to_syntax().has_atom("module"), file, &text, settings) {
             e.proof_pool = Some(Box::new(session));
         }
