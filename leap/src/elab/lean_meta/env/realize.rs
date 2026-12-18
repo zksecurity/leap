@@ -18,6 +18,8 @@ pub(super) enum Kept {
     Object(State),
 }
 
+pub(super) type Declared = im::HashMap<u32, State, rustc_hash::FxBuildHasher>;
+
 #[derive(Default)]
 pub(super) struct Scopes {
     contexts: Vec<Weak<Context>>,
@@ -30,7 +32,7 @@ pub(super) struct Scopes {
     /// The realization contexts `enableRealizationsForConst` made for the module's constants when they were declared, by
     /// constant, kept with their memo for the rest of the module: the environments the native elaborator gives Lean
     /// code later do not carry them.
-    declared: FxHashMap<u32, State>,
+    pub(super) declared: Declared,
     /// Permanent declaration contexts received from the command runtime.
     /// A worker's temporary proof environment can roll back independently.
     proof_contexts: FxHashMap<u32, State>,
@@ -1402,6 +1404,10 @@ impl ProofRealization {
     pub(in crate::elab) fn with_source<C: Core, T>(
         &self, rt: &mut Rt<H<C>>, n: Name, f: impl FnOnce(&mut Rt<H<C>>) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
+        // A callback can have restored its caller's environment or installed a
+        // new declaration of the same name. Only a context whose owner is still
+        // selected may advance the permanent module cursor.
+        let Some(owner) = rt.host.elab_ref().m.env().index_of(n) else { return Ok(None); };
         let Some(decl) = rt.host.exts.realizations.declared.get(&n.0) else { return Ok(None); };
         let decl = decl.ref_handle();
         if !decl.field(2).same(self.memo.to_obj().borrow().erase()) { return Ok(None); }
@@ -1411,6 +1417,10 @@ impl ProofRealization {
             let body = ctx.body();
             (rt.elab().m.fork_realization(&body.native), body.view.clone(), body.records.clone())
         };
+        if core.env().index_of(n) != Some(owner) {
+            rt.elab().m.restore_realization(core);
+            return Ok(None);
+        }
         std::mem::swap(&mut rt.elab().m, &mut core);
         view.swap(&mut rt.host.exts);
         let records = super::super::RECORDS.with(|r| r.replace(records));

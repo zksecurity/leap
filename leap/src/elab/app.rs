@@ -81,7 +81,7 @@ pub(crate) struct CommandElabSnapshot {
     realized_by: rustc_hash::FxHashMap<Name, super::Realization>,
     realized_consts: rustc_hash::FxHashSet<Name>,
     realizations_enabled: super::RealizationOrder,
-    realization_env_len: rustc_hash::FxHashMap<Name, usize>,
+    realization_env_len: im::HashMap<Name, usize, rustc_hash::FxBuildHasher>,
     held_realizations: rustc_hash::FxHashMap<Name, super::HeldRealization>,
     realized_for: rustc_hash::FxHashMap<Name, Vec<(Option<usize>, super::RealizationOwner)>>,
     realization_owners_generation: u64,

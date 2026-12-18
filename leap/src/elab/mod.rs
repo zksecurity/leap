@@ -786,7 +786,7 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) realization_local_consts: rustc_hash::FxHashSet<Name>,
     pub(in crate::elab) realization_matcher_skip: (usize, usize),
     pub(in crate::elab) realization_aux_lemma_skip: (usize, usize),
-    pub(in crate::elab) realization_snap: rustc_hash::FxHashMap<Name, (usize, usize)>,
+    pub(in crate::elab) realization_snap: im::HashMap<Name, (usize, usize), rustc_hash::FxBuildHasher>,
     /// The command's constants Lean code declared again after going back from the environment of their earlier
     /// constant (`supersede_hidden`).
     pub(in crate::elab) superseded: rustc_hash::FxHashSet<Name>,
@@ -821,7 +821,7 @@ pub struct Elab<C: Core> {
     /// and Lean code give them one, each with its place in the order they got one: only these, and imported constants,
     /// have constants realized for them.
     pub(in crate::elab) realizations_enabled: RealizationOrder,
-    pub(in crate::elab) realization_env_len: rustc_hash::FxHashMap<Name, usize>,
+    pub(in crate::elab) realization_env_len: im::HashMap<Name, usize, rustc_hash::FxBuildHasher>,
     pub(in crate::elab) realizing_env_len: Vec<usize>,
     /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they
     /// stay memoized and return to the module when a request replays them into its environment.
@@ -1140,7 +1140,7 @@ impl<C: Core> Elab<C> {
             realization_local_consts: Default::default(),
             realization_matcher_skip: (0, 0),
             realization_aux_lemma_skip: (0, 0),
-            realization_snap: rustc_hash::FxHashMap::default(),
+            realization_snap: Default::default(),
             superseded: Default::default(),
             abandoned_theorem: None,
             refused_consts: Vec::new(),

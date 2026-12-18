@@ -202,6 +202,11 @@ impl<C: Core> Elab<C> {
         let branch_realized = self.branch_realized.clone();
         let simp_const_thms = self.simp_const_thms.clone();
         let rec_eqn_infos = self.rec_eqn_infos.clone();
+        // The realization contexts enabled here belong to this environment.
+        // Keep their persistent roots with the equation view that uses them.
+        let enabled = self.realizations_enabled.clone();
+        let lengths = self.realization_env_len.clone();
+        let snapshots = self.realization_snap.clone();
         let equation_views = self.equation_views.mark();
         let realized_undo = self.realized_undo.len();
         let lean_environment = super::lean_meta::environment_checkpoint::<C>();
@@ -230,7 +235,7 @@ impl<C: Core> Elab<C> {
         }).collect();
         self.m.retract_all_pending_decide();
         let retracted = self.m.retract_declarations(&installed);
-        let retired = branch.map_or(Ok(()), |epoch| self.retire_discarded(&made, epoch));
+        let retired = branch.map_or(Ok(()), |branch| self.retire_discarded(&made, branch));
         self.freeze_info_trees();
         self.freeze_diagnostics();
         self.pending_diagnostics = diagnostics;
@@ -249,6 +254,9 @@ impl<C: Core> Elab<C> {
         self.branch_realized = branch_realized;
         self.simp_const_thms = simp_const_thms;
         self.rec_eqn_infos = rec_eqn_infos;
+        self.realizations_enabled = enabled;
+        self.realization_env_len = lengths;
+        self.realization_snap = snapshots;
         self.equation_views.restore(equation_views);
         self.realized_undo.truncate(realized_undo);
         self.module_matchers.truncate(matchers);
@@ -284,7 +292,8 @@ mod tests {
             e.m.add_const(Const { name, lparams: Vec::new(), ty, kind: Kind::Axiom, unsafe_: false }, Exported::AsIs);
             assert!(e.m.find(name).is_some());
             e.m.info.red.insert(name, crate::info::Red::Reducible);
-            e.equation_views.enable(name, &e.m.info.red);
+            e.enable_realizations(name);
+            assert!(e.can_realize_for(name));
             assert_ne!(e.equation_views.mark(), before);
             e.effects.consts.push(e.m.find(name).unwrap().clone());
             Ok(BranchTerms::capture(&e.m.st, &TermRoots { names: vec![name], levels: Vec::new(), exprs: vec![ty] }))
@@ -292,6 +301,9 @@ mod tests {
         let roots = result.replay(&mut e.m.st);
         assert_eq!(e.m.st.names.display(roots.names[0]), "Proof.temporary");
         assert!(e.m.find(roots.names[0]).is_none());
+        assert!(!e.can_realize_for(roots.names[0]));
+        assert!(!e.realization_env_len.contains_key(&roots.names[0]));
+        assert!(!e.realization_snap.contains_key(&roots.names[0]));
         assert!(e.effects.consts.is_empty());
         assert_eq!(e.equation_views.mark(), before);
         e.equation_views.enable(roots.names[0], &e.m.info.red);

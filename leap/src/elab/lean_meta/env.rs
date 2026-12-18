@@ -4357,11 +4357,17 @@ pub(super) fn retire_dropped<C: Core>(rt: &mut Rt<H<C>>, removed: Vec<std::rc::R
     retire_records(&mut rt.host.exts, retired);
 }
 
-/// A constants epoch of the module after the current one, for native work on a branch of its own.
-pub(super) fn enter_branch<C: Core>(rt: &mut Rt<H<C>>) -> usize {
+/// Native work on a discarded branch gets its own epoch and declaration-time realization contexts.
+pub(in crate::elab) struct DiscardedBranch {
+    epoch: usize,
+    declared: realize::Declared,
+}
+
+pub(super) fn enter_branch<C: Core>(rt: &mut Rt<H<C>>) -> DiscardedBranch {
     let module = rt.elab().module;
     let current = rt.host.exts.current_epoch;
-    rt.host.exts.enter_constants_epoch(module, current, &[])
+    let epoch = rt.host.exts.enter_constants_epoch(module, current, &[]);
+    DiscardedBranch { epoch, declared: rt.host.exts.realizations.declared.clone() }
 }
 
 /// The records `removed` that left the module's log as the native elaborator went back to a checkpoint, whose constants
@@ -4537,7 +4543,9 @@ fn kernel_only_binding<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> bool
 /// The constants `names` of a native branch at constants epoch `epoch` that the native elaborator discards (an
 /// `example`'s, which Lean elaborates without modifying the environment): the environments that saw the branch keep
 /// them, as they keep its records (`retire_rolled_back`). Runs while the branch's constants are still there.
-pub(super) fn retire_discarded<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], epoch: usize) -> R<()> {
+pub(super) fn retire_discarded<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], branch: DiscardedBranch) -> R<()> {
+    let DiscardedBranch { epoch, declared } = branch;
+    rt.host.exts.realizations.declared = declared;
     for &n in names {
         let private = constant_info_in::<C, true>(&mut rt.host, n);
         let public = public_constant(&mut rt.host, n);

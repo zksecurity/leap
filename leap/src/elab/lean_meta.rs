@@ -8089,17 +8089,17 @@ impl<C: Core> Elab<C> {
     /// Native work whose environment is discarded afterwards (an `example`, which Lean elaborates without modifying the
     /// environment) runs at a constants epoch of its own, after the checkpoint it goes back to: the environments Lean
     /// code makes in it are told apart from those after `restore_environment`, and keep what they saw. The branch's
-    /// epoch, for `retire_discarded`.
-    pub(super) fn enter_discarded_branch(&mut self) -> Option<usize> {
+    /// state at entry is passed to `retire_discarded`.
+    pub(super) fn enter_discarded_branch(&mut self) -> Option<env::DiscardedBranch> {
         let mut meta = Meta::enter(self)?;
         Some(env::enter_branch(&mut meta.rt))
     }
 
-    /// The constants `names` of the discarded branch at constants epoch `epoch` leave with it: the environments Lean
+    /// The constants `names` of the discarded branch leave with it: the environments Lean
     /// code keeps from it (a message's) keep them. Runs before the branch's constants go.
-    pub(super) fn retire_discarded(&mut self, names: &[crate::name::Name], epoch: usize) -> R<()> {
+    pub(super) fn retire_discarded(&mut self, names: &[crate::name::Name], branch: env::DiscardedBranch) -> R<()> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
-        let r = env::retire_discarded(&mut meta.rt, names, epoch);
+        let r = env::retire_discarded(&mut meta.rt, names, branch);
         drop(meta);
         r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
     }

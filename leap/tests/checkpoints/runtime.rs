@@ -1061,6 +1061,42 @@ theorem bodyUse : True := by
     check_pool_output(&project, "CompPoly");
 }
 
+/// Only declaration-time environments of surviving constants can advance a worker.
+/// An example and a command that restores its environment can both reuse names.
+#[test]
+fn proof_pool_discards_realizations_with_their_owners() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command");
+    source.push_str(r#"
+open Lean Elab Command
+example : Nat := 7
+run_cmd do
+  withoutModifyingEnv <| elabCommand (← `(command| def $(mkIdent `temporary):ident : Nat := 3))
+def firstAfter : Nat := 1
+theorem checkFirst : True := by
+  run_tac do
+    let env ← getEnv
+    for n in [mkPrivateName env `_example, mkPrivateName env `_eval, `temporary] do
+      if env.contains n || env.areRealizationsEnabledForConst n then throwError "leaked {n}"
+    unless env.contains ``firstAfter do throwError "lost definition"
+  trivial
+example : Bool := true
+run_cmd do
+  withoutModifyingEnv <| elabCommand (← `(command| def $(mkIdent `temporary):ident : Bool := false))
+def temporary : Bool := true
+theorem checkSecond : True := by
+  run_tac do
+    let env ← getEnv
+    if env.contains (mkPrivateName env `_example) then throwError "leaked example"
+    unless env.areRealizationsEnabledForConst ``temporary do throwError "missing realization context"
+  trivial
+example : True := by trivial
+theorem checkThird : True := by trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    assert_eq!(rows(&project.0.join("out"))[0]["workerProofs"], 63);
+}
+
 #[test]
 fn proof_pool_keeps_helpers_across_temporary_declarations() {
     let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
