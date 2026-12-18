@@ -7324,11 +7324,11 @@ mod tests {
         assert!(pending.is_empty());
         let name = st.names.of("candidate");
         let mut candidate = Const { name, lparams: vec![], ty, kind: Kind::Thm { value: prop.into(), all: Block::Alone }, unsafe_: false };
-        kernel.check_tentative(&st, &env, &[], &[&candidate], false, &Limits::NONE).unwrap_err();
+        kernel.check_tentative(&mut st, &env, &[], &[&candidate], false, &Limits::NONE).unwrap_err();
         assert_eq!(kernel.tentative_depth(), 1);
         assert!(!kernel.has_parked());
         candidate.kind = Kind::Axiom;
-        kernel.check_tentative(&st, &env, &[], &[&candidate], false, &Limits::NONE).unwrap();
+        kernel.check_tentative(&mut st, &env, &[], &[&candidate], false, &Limits::NONE).unwrap();
         assert_eq!(kernel.tentative_depth(), 2);
         assert!(kernel.retract(&env, &[name]).is_empty());
         assert_eq!(kernel.tentative_depth(), 1);
