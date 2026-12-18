@@ -2636,9 +2636,36 @@ impl<C: Core> Elab<C> {
         }))
     }
 
+    /// Handlers that apply to a theorem from its signature and produce
+    /// native records. A user handler can put runtime-local objects into
+    /// the command's diagnostics after its proof has already started.
+    fn theorem_attr_handler(name: &str) -> Option<fn(&mut Self, Name, &Syntax) -> R<()>> {
+        Some(match name {
+            "instance" => Self::instance_attr,
+            "default_instance" => Self::default_instance_attr,
+            "simp" => Self::simp_attr,
+            "defeq" => |me, decl, _| me.defeq_attr(decl),
+            "backward_defeq" => |me, decl, _| me.backward_defeq_attr(decl),
+            "ext" => Self::ext_attr,
+            "partial_fixpoint_monotone" => Self::monotone_attr,
+            "norm_cast" => Self::norm_cast_attr,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn native_theorem_attr(&mut self, inst: &Syntax) -> bool {
+        let name = self.attr_inst_name(inst);
+        if Self::theorem_attr_handler(&name).is_some() { return true; }
+        let n = self.m.n(&name);
+        matches!(self.dependency_attribute(n), Some(super::lean_meta::AttrKind::Simp))
+    }
+
     fn apply_attr_core(&mut self, decl: Name, inst: &Syntax) -> R<()> {
         let local = inst.arg(0).has_atom("local") || inst.arg(0).has_atom("scoped");
         let name = self.attr_inst_name(inst);
+        if let Some(apply) = Self::theorem_attr_handler(&name) {
+            return apply(self, decl, inst);
+        }
         let (red, status) = match name.as_str() {
             // Code generation hints, which no record carries: the compiler's, in a file build.
             "inline" | "noinline" | "macro_inline" | "inline_if_reduce" | "always_inline" => {
@@ -2682,11 +2709,6 @@ impl<C: Core> Elab<C> {
             "semireducible" => (crate::info::Red::Semireducible, "semireducible"),
             "instance_reducible" => (crate::info::Red::InstanceReducible, "instanceReducible"),
             "implicit_reducible" => (crate::info::Red::ImplicitReducible, "implicitReducible"),
-            "instance" => return self.instance_attr(decl, inst),
-            "default_instance" => return self.default_instance_attr(decl, inst),
-            "simp" => return self.simp_attr(decl, inst),
-            "defeq" => return self.defeq_attr(decl),
-            "backward_defeq" => return self.backward_defeq_attr(decl),
             "coe" => return self.coe_attr(decl, local),
             "coe_decl" => {
                 self.ensure_attr_no_args(&inst.arg(1))?;
@@ -2739,9 +2761,6 @@ impl<C: Core> Elab<C> {
                 self.pend_entry(rec);
                 return Ok(());
             }
-            "ext" => return self.ext_attr(decl, inst),
-            "partial_fixpoint_monotone" => return self.monotone_attr(decl, inst),
-            "norm_cast" => return self.norm_cast_attr(decl, inst),
             "grind" | "grind!" | "grind?" | "grind!?" | "lia" | "lia!" | "lia?" | "lia!?" => return self.grind_attr(decl, inst, &name),
             _ if !name.starts_with("builtin_") && name.ends_with("_parser") => {
                 let cat_str = &name[..name.len() - "_parser".len()];

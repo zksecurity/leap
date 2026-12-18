@@ -713,6 +713,10 @@ theorem poolMatch (c : Choice) :
         ("CompPoly.Bivariate.Bytes", &source),
         ("CompPoly", "module\npublic import CompPoly.Bivariate.Bytes\npublic section\ntheorem usePool (n : Nat) : n + 63 = 63 + n := poolAdd63 n\nexample := poolMatch Choice.no\n"),
     ]);
+    // The local simp and ext attributes run on the command thread
+    // while their bodies and the following uses still run on workers.
+    let row = rows(&project.0.join("out")).into_iter().find(|row| row["module"] == "CompPoly.Bivariate.Bytes").unwrap();
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 66, "{row}");
     check_pool_output(&project, "CompPoly.Bivariate.Bytes");
 }
 
