@@ -15,6 +15,7 @@ pub(super) struct BranchTheorems {
     names: BranchTerms,
     members: Vec<(u32, Option<Vec<u32>>)>,
     owners: Vec<(u32, Option<u32>)>,
+    writes: Vec<(u32, Option<super::lean_meta::BranchWrites>)>,
 }
 
 impl BranchTheorems {
@@ -40,7 +41,10 @@ impl BranchTheorems {
         let owners = changes(&before.owners, &after.owners).map(|(n, owner)| {
             (name(n), owner.copied().map(&mut name))
         }).collect();
-        Self { names: BranchTerms::capture(st, &roots), members, owners }
+        let writes = changes(&before.writes, &after.writes).map(|(n, writes)| {
+            (name(n), writes.cloned())
+        }).collect();
+        Self { names: BranchTerms::capture(st, &roots), members, owners, writes }
     }
 
     pub(super) fn install(&self, st: &mut Store, branches: &mut super::TheoremBranches) {
@@ -52,6 +56,13 @@ impl BranchTheorems {
                 branches.members.insert(key, made.iter().copied().map(at).collect());
             } else {
                 branches.members.remove(&key);
+            }
+        }
+        for (n, writes) in &self.writes {
+            if let Some(writes) = writes {
+                branches.writes.insert(at(*n), writes.clone());
+            } else {
+                branches.writes.remove(&at(*n));
             }
         }
         for &(n, owner) in &self.owners {

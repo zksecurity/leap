@@ -214,6 +214,7 @@ pub(in crate::elab::lean_meta) type Applied = FxHashMap<usize, (State, usize)>;
 /// either changes.
 #[derive(Default)]
 pub(super) struct View {
+    sync: super::checked::View,
     base: ExtensionStates,
     envs: FxHashMap<u32, State>,
     current_epoch: usize,
@@ -248,7 +249,7 @@ pub(super) struct View {
 impl Clone for View {
     fn clone(&self) -> Self {
         let out = Self {
-            base: self.base.clone(), envs: self.envs.clone(), current_epoch: self.current_epoch, frames_epoch: self.frames_epoch, forwarded_prefix: self.forwarded_prefix, forwarded_exts: self.forwarded_exts.clone(), added_at: self.added_at.clone(),
+            sync: self.sync.clone(), base: self.base.clone(), envs: self.envs.clone(), current_epoch: self.current_epoch, frames_epoch: self.frames_epoch, forwarded_prefix: self.forwarded_prefix, forwarded_exts: self.forwarded_exts.clone(), added_at: self.added_at.clone(),
             consts: self.consts.clone(), dependency_layer: self.dependency_layer, layers_ready: self.layers_ready,
             main_module: self.main_module, order: self.order.clone(), scoped_dependency_layer: self.scoped_dependency_layer,
             scoped_entries_layer: self.scoped_entries_layer, scope_log: self.scope_log.clone(), scope_seen: self.scope_seen.clone(),
@@ -271,7 +272,7 @@ impl View {
     }
     pub(super) fn swap(&mut self, exts: &mut Exts) {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
-        fields!(base, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, added_at, consts, dependency_layer, layers_ready,
+        fields!(sync, base, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, added_at, consts, dependency_layer, layers_ready,
             main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial,
             replay_local, record_module, visible, module_error, project, carried,
             entries_layer, applied, found, checked_env, record_layers, layered_bases);
@@ -281,7 +282,7 @@ impl View {
     /// restored view, and the caller keeps its warmed caches.
     pub(super) fn capture(exts: &Exts) -> Self {
         Self {
-            base: exts.base.clone(), envs: Default::default(), current_epoch: exts.current_epoch, frames_epoch: exts.frames_epoch, forwarded_prefix: exts.forwarded_prefix, forwarded_exts: exts.forwarded_exts.clone(), added_at: exts.added_at.clone(),
+            sync: exts.sync.clone(), base: exts.base.clone(), envs: Default::default(), current_epoch: exts.current_epoch, frames_epoch: exts.frames_epoch, forwarded_prefix: exts.forwarded_prefix, forwarded_exts: exts.forwarded_exts.clone(), added_at: exts.added_at.clone(),
             consts: Default::default(), dependency_layer: exts.dependency_layer, layers_ready: exts.layers_ready,
             main_module: exts.main_module, order: exts.order.clone(), scoped_dependency_layer: exts.scoped_dependency_layer,
             scoped_entries_layer: exts.scoped_entries_layer, scope_log: exts.scope_log.clone(), scope_seen: exts.scope_seen.clone(),
@@ -299,7 +300,7 @@ impl View {
     /// form of its binding. Swapping again goes back.
     pub(super) fn swap_extensions(&mut self, exts: &mut Exts) {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
-        fields!(base, envs, forwarded_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer,
+        fields!(sync, base, envs, forwarded_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer,
             scoped_entries_layer, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project,
             carried, entries_layer, applied, record_layers, layered_bases);
     }
@@ -309,7 +310,7 @@ impl View {
             (Some(a), Some(b)) => Shared::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        self.base.ptr_eq(&exts.base) && self.forwarded_exts == exts.forwarded_exts
+        self.sync.same(&exts.sync) && self.base.ptr_eq(&exts.base) && self.forwarded_exts == exts.forwarded_exts
             && self.dependency_layer == exts.dependency_layer && self.layers_ready == exts.layers_ready
             && self.main_module == exts.main_module && Shared::ptr_eq(&self.order, &exts.order) && self.scoped_dependency_layer == exts.scoped_dependency_layer
             && self.scoped_entries_layer == exts.scoped_entries_layer && Shared::ptr_eq(&self.scope_log, &exts.scope_log)
@@ -326,7 +327,7 @@ impl View {
             (Some(a), Some(b)) => Shared::ptr_eq(a, b),
             (a, b) => a.is_none() && b.is_none(),
         };
-        self.base.ptr_eq(&exts.base) && self.current_epoch == exts.current_epoch && self.frames_epoch == exts.frames_epoch && self.forwarded_prefix == exts.forwarded_prefix && self.forwarded_exts == exts.forwarded_exts && self.added_at.ptr_eq(&exts.added_at)
+        self.sync.same(&exts.sync) && self.base.ptr_eq(&exts.base) && self.current_epoch == exts.current_epoch && self.frames_epoch == exts.frames_epoch && self.forwarded_prefix == exts.forwarded_prefix && self.forwarded_exts == exts.forwarded_exts && self.added_at.ptr_eq(&exts.added_at)
             && self.dependency_layer == exts.dependency_layer && self.layers_ready == exts.layers_ready
             && self.main_module == exts.main_module && Shared::ptr_eq(&self.order, &exts.order) && self.scoped_dependency_layer == exts.scoped_dependency_layer
             && self.scoped_entries_layer == exts.scoped_entries_layer && Shared::ptr_eq(&self.scope_log, &exts.scope_log)
@@ -655,6 +656,7 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
     let mut view = View::capture(&mut rt.host.exts);
     view.forwarded_prefix = None;
     view.forwarded_exts = None;
+    view.sync.forwarded = None;
     // A realization's records are the realized declarations', whatever layer it runs in.
     view.record_layers = Default::default();
     view.layered_bases = Default::default();
@@ -787,6 +789,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let mut root_view = View::capture(&rt.host.exts);
     root_view.forwarded_prefix = None;
     root_view.forwarded_exts = None;
+    root_view.sync.forwarded = None;
     root_view.record_layers = Default::default();
     root_view.layered_bases = Default::default();
     let (visible, project, missing) = view_modules(rt, view);
@@ -948,6 +951,7 @@ fn suspend_live_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<Rc<Context>> {
     let mut view = View::capture(&rt.host.exts);
     view.forwarded_prefix = None;
     view.forwarded_exts = None;
+    view.sync.forwarded = None;
     view.record_layers = Default::default();
     view.layered_bases = Default::default();
     let records = super::super::RECORDS.with(|r| r.borrow().clone());
@@ -1143,7 +1147,9 @@ fn retag_exts<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, from_id: usize, to_id: 
     } else if v > 0 && v & FROZEN == 0 && rt.host.exts.version_scopes[v - 1] == from_id {
         let states = rt.host.exts.versions[v - 1].clone();
         let marks = rt.host.exts.version_records[v - 1].clone();
-        Ok(rt.host.exts.push_marked_version(states, to_id, marks))
+        let out = rt.host.exts.push_marked_version(states, to_id, marks);
+        rt.host.exts.sync_versions.inherit(v, exts_version(out.borrow())?);
+        Ok(out)
     } else {
         Ok(exts.to_owned())
     }
@@ -1297,6 +1303,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         let mut final_view = View::capture(&rt.host.exts);
         final_view.forwarded_prefix = None;
         final_view.forwarded_exts = None;
+        final_view.sync.forwarded = None;
         final_view.record_layers = Default::default();
         final_view.layered_bases = Default::default();
         let final_records = super::super::RECORDS.with(|r| r.borrow().clone());

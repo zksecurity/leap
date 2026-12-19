@@ -12,7 +12,7 @@ mod diagnostics;
 mod do_handlers;
 pub(in crate::elab) use do_handlers::DoOp;
 mod env;
-pub(crate) use env::Documentation;
+pub(crate) use env::{BranchWrites, Documentation, ProofUpdates};
 pub(crate) mod stock;
 pub(super) use env::State as PreliminaryConstant;
 mod frame;
@@ -53,7 +53,7 @@ pub(super) mod traces;
 pub(crate) use traces::finish_profile;
 pub(super) use options::SavedOptions;
 pub(in crate::elab) use options::BranchScopeOptions;
-pub(in crate::elab) use env::{BranchExtensionStateTracker, BranchExtensionStatesDelta, ProofRealization, in_proof_worker, join_proof_uses, capture_proof_scope_from, install_proof_scope_ref};
+pub(in crate::elab) use env::{BranchExtensionStateTracker, BranchExtensionStatesDelta, ProofRealization, join_proof_updates, join_proof_uses, capture_proof_scope_from, install_proof_scope_ref};
 
 pub(crate) use messages::StructuredMessage;
 mod registry;
@@ -1068,7 +1068,8 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     let tr = |Trap(t)| format!("meta layer: {t}");
     let changed = env::changed_extensions(rt, env0_root.ref_handle(), checked).map_err(tr)?;
     let plain = env::changed_plain_extensions(rt, env0_root.ref_handle(), checked).map_err(tr)?;
-    if changed.is_empty() && plain.is_empty() {
+    let synchronous = env::changed_checked(rt, env0_root.ref_handle(), checked).map_err(tr)?;
+    if changed.is_empty() && plain.is_empty() && synchronous.is_empty() {
         return Ok(Vec::new());
     }
     let mut taken = Vec::new();
@@ -1179,6 +1180,9 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     // So does a local simp attribute: its entries are the native elaborator's local ones of the current scope.
     overlay::take_up_local_simp(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?;
     carried.extend(replayed.into_iter().map(|(_, idx)| idx));
+    for i in synchronous {
+        if !carried.contains(&i) { carried.push(i); }
+    }
     env::carry(rt, checked, &carried).map_err(tr)?;
     Ok(out.as_ref().map_or_else(Vec::new, lean_records))
 }
@@ -6518,60 +6522,6 @@ fn report_profile_of<C: Core>(m: &mut Meta<C>) {
     }
 }
 
-/// Code used by a lifted definition's handlers on a proof worker. Each
-/// clique consumes only its own compiler inputs. Keep the completed inputs
-/// apart until the proof returns them to the command for installation.
-#[derive(Default)]
-pub(super) struct CompiledProof {
-    groups: Vec<super::CompileGroup>,
-    inlines: Vec<(Name, u8, bool)>,
-    impls: Vec<(Name, Name)>,
-}
-
-impl CompiledProof {
-    pub(super) fn compile<C: Core>(&mut self, e: &mut Elab<C>) -> R<()> {
-        if !in_proof_worker() { return e.lean_meta_compile() }
-        let opts = {
-            let Some(mut meta) = Meta::enter(e) else { return err("compileDecls without the meta layer") };
-            let rt = &mut meta.rt;
-            options::caller(rt).and_then(|opts| env::publish_value(rt, opts.borrow()))
-                .map_err(|Trap(t)| crate::meta::Ex::error(t))?
-        };
-        let mut pending = Vec::new();
-        for mut g in std::mem::take(&mut e.compile_queue) {
-            // A tactic that called compileDecls directly already ran the
-            // compiler and saved its own Core reader for the command.
-            if g.compiler_options.is_none() {
-                pending.push(g.clone());
-                g.compiler_options = Some(opts.clone());
-                g.errors = super::CompileErrors::Ignore;
-            }
-            self.groups.push(g);
-        }
-        let inlines = std::mem::take(&mut e.inline_marks);
-        let impls = std::mem::take(&mut e.implemented_by);
-        self.inlines.extend_from_slice(&inlines);
-        self.impls.extend_from_slice(&impls);
-        let result = e.compile_groups(pending, inlines, impls);
-        // The native groups above include the realized-for declaration
-        // and syntax. Their calls to compileDecls report the same groups.
-        e.compile_queue.clear();
-        result
-    }
-
-    pub(super) fn publish(self, e: &mut Elab<impl Core>) {
-        fn prepend<T>(mut earlier: Vec<T>, queued: &mut Vec<T>) {
-            if !earlier.is_empty() {
-                earlier.append(queued);
-                *queued = earlier;
-            }
-        }
-        prepend(self.groups, &mut e.compile_queue);
-        prepend(self.inlines, &mut e.inline_marks);
-        prepend(self.impls, &mut e.implemented_by);
-    }
-}
-
 /// `Leap.compileDeclarations`' arguments: the `@[inline]`-family marks (declaration, kind, whether an attribute set it), the
 /// `implemented_by` pairs, and the groups to compile (their declarations, error mode, reference, and the declaration
 /// a realization compiles them for).
@@ -6868,15 +6818,8 @@ impl<C: Core> Elab<C> {
     /// and its visibility are observable by the tactic requesting it.
     pub(super) fn compile_splitter(&mut self, name: Name, errors: super::CompileErrors, owner: Name) -> R<()> {
         let group = super::CompileGroup { names: vec![name], errors, reference: self.reference.clone(),
-            realized_for: Some(owner), compiler_options: None };
-        let start = self.compile_queue.len();
-        self.compile_batch(&[group], &[(name, 0, false)], &[], false)?;
-        // `compile_decls` records a worker's completed compilation for
-        // silent replay. Keep the realization context with that input.
-        for saved in &mut self.compile_queue[start..] {
-            if saved.names == [name] { saved.realized_for = Some(owner); }
-        }
-        Ok(())
+            realized_for: Some(owner) };
+        self.compile_batch(&[group], &[(name, 0, false)], &[], false)
     }
 
     pub(super) fn compile_groups(
@@ -6895,79 +6838,12 @@ impl<C: Core> Elab<C> {
         groups.retain(|group| group.names.iter().copied().all(visible));
         inlines.retain(|&(n, _, _)| visible(n));
         impls.retain(|&(n, i)| visible(n) && visible(i));
-        if !groups.iter().any(|g| g.realized_for.is_some() || g.compiler_options.is_some()) {
-            return self.compile_batch(&groups, &inlines, &impls, false);
-        }
-        // Declarations a realization queued (`realized_for.is_some()`) belong to that realization, not the enclosing
-        // command (ideas/heartbeats.md, rule 5): compile them in order with realization heartbeat scoping while
-        // keeping the command's own hints and declarations under the command's count.
-        let mut hints = Some((inlines, impls));
-        if groups.first().is_some_and(|g| g.realized_for.is_some())
-            && hints.as_ref().is_some_and(|(i, m)| !i.is_empty() || !m.is_empty())
-        {
-            let (inlines, impls) = hints.take().unwrap();
-            self.compile_batch(&[], &inlines, &impls, false)?;
-        }
-        let mut i = 0;
-        while i < groups.len() {
-            let realized = groups[i].realized_for.is_some();
-            let mut j = i + 1;
-            while j < groups.len() && groups[j].realized_for.is_some() == realized
-                && groups[i].compiler_options.is_none() && groups[j].compiler_options.is_none() {
-                j += 1;
-            }
-            let hb = realized.then(|| self.m.enter_realization_heartbeats());
-            // The realization's own branch has a direct binding for
-            // the splitter, even after the module has joined the proof.
-            let mut inserted = Vec::new();
-            let (inlines, impls) = if realized {
-                let inlines = groups[i..j].iter().flat_map(|group| &group.names).map(|&name| {
-                    if self.branch_realized.insert(name) { inserted.push(name); }
-                    (name, 0, false)
-                }).collect();
-                (inlines, Vec::new())
-            } else { hints.take().unwrap_or_default() };
-            let r = if let Some(opts) = &groups[i].compiler_options {
-                self.replay_compilation(&groups[i..j], &inlines, &impls, opts.clone())
-            } else {
-                self.compile_batch(&groups[i..j], &inlines, &impls, false)
-            };
-            for n in inserted { self.branch_realized.remove(&n); }
-            if let Some(hb) = hb { self.m.leave_realization_heartbeats(hb); }
-            r?;
-            i = j;
-        }
-        if let Some((inlines, impls)) = hints {
-            self.compile_batch(&[], &inlines, &impls, false)?;
-        }
-        Ok(())
-    }
-
-    /// Rebuild the worker's executable declarations in the command runtime.
-    /// The proof task owns its compiler messages, traces and snapshot tasks.
-    fn replay_compilation(
-        &mut self, groups: &[super::CompileGroup], inlines: &[(Name, u8, bool)], impls: &[(Name, Name)],
-        opts: Obj<lean_rt::views::Options>,
-    ) -> R<()> {
-        let Some(mut meta) = Meta::enter(self) else { return err("compileDecls without the meta layer") };
-        options::with_native(&mut meta.rt, opts, |rt| {
-            let me = rt.elab();
-            let messages = std::mem::take(&mut me.messages);
-            let traces = std::mem::take(&mut me.traces);
-            let tasks = std::mem::take(&mut me.task_logs);
-            let output = std::mem::take(&mut me.module_messages);
-            let result = me.compile_batch(groups, inlines, impls, false);
-            me.module_messages = output;
-            me.task_logs = tasks;
-            me.traces = traces;
-            me.messages = messages;
-            result
-        }).map_err(|Trap(t)| crate::meta::Ex::error(t))?
+        self.compile_batch(&groups, &inlines, &impls, false)
     }
 
     /// Compile a published declaration group before elaborating its dependents.
     pub(super) fn compile_published(&mut self, names: &[Name]) -> R<()> {
-        let group = super::CompileGroup { names: names.to_vec(), errors: super::CompileErrors::Report, reference: self.reference.clone(), realized_for: None, compiler_options: None };
+        let group = super::CompileGroup { names: names.to_vec(), errors: super::CompileErrors::Report, reference: self.reference.clone(), realized_for: None };
         self.compile_batch(&[group], &[], &[], false)
     }
 

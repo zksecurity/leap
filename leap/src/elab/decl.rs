@@ -79,6 +79,7 @@ pub struct Elaborated {
     pub groups: Vec<PreDefGroup>,
     /// Written on the proof branch and visible to other branches only on commit.
     pub(super) proof_docs: Option<std::sync::Arc<crate::elab::lean_meta::Documentation>>,
+    pub(super) proof_updates: Option<std::sync::Arc<crate::elab::lean_meta::ProofUpdates>>,
 }
 
 /// Inputs to a declaration body after its header and section-variable context have been elaborated.
@@ -2377,9 +2378,9 @@ impl<C: Core> Elab<C> {
         if fork {
             self.truncate_module_lists(self.aux_decls.len(), aux_lemmas, matchers);
             if let Some(marks) = extensions {
-                let docs = self.finish_proof_extensions(marks, decl_name, result.is_ok());
+                let extensions = self.finish_proof_extensions(marks, decl_name, result.is_ok());
                 let mut proof = result?;
-                proof.proof_docs = docs?;
+                (proof.proof_docs, proof.proof_updates) = extensions?;
                 return Ok(proof);
             }
         }
@@ -2564,7 +2565,7 @@ impl<C: Core> Elab<C> {
     /// Compile `names` once the command has added its constants, at the current reference, as Lean compiles them.
     pub(in crate::elab) fn queue_compile(&mut self, names: Vec<Name>, errors: super::CompileErrors) {
         let reference = self.reference.clone();
-        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: None, compiler_options: None });
+        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: None });
     }
 
     /// The forks of the declaration name generator when a declaration of `kind` is added under `Elab.async`:

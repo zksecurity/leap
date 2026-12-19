@@ -50,8 +50,6 @@ struct BranchCompileGroup {
     names: Vec<u32>,
     reference: BranchSyntax,
     errors: super::CompileErrors,
-    realized_for: Option<u32>,
-    options: Option<lean_rt::obj::PublishedObj<lean_rt::views::Options>>,
 }
 
 struct RealizationEffects {
@@ -705,7 +703,7 @@ pub(super) fn try_dispatch_eligible_body(
         hints: None,
         exported,
         groups: vec![group],
-        proof_docs: None,
+        proof_docs: None, proof_updates: None,
     };
 
     let record_index = session.record_moves.len();
@@ -1033,23 +1031,13 @@ fn run_pool_job(
                 }).collect();
                 let inline_marks: Vec<(u32, u8, bool)> = new_inlines.iter().map(|&(n, k, a)| (name_idx(n), k, a)).collect();
                 let implemented_by: Vec<(u32, u32)> = new_impls.iter().map(|&(n, imp)| (name_idx(n), name_idx(imp))).collect();
-                let mut compile_groups = Vec::with_capacity(new_compiles.len());
-                for group in new_compiles {
-                    let options = match group.compiler_options.map(lean_rt::obj::PublishedObj::pure).transpose() {
-                        Ok(options) => options,
-                        Err(err) => {
-                            let _ = proof_tx.send(Err(err));
-                            return Ok(());
-                        }
-                    };
-                    compile_groups.push(BranchCompileGroup {
-                        names: group.names.iter().copied().map(&mut name_idx).collect(),
-                        reference: BranchSyntax::capture(&group.reference, &e.m.st, &e.file_text),
-                        errors: group.errors,
-                        realized_for: group.realized_for.map(&mut name_idx),
-                        options,
-                    });
-                }
+                // Only declarations queued for later compilation cross
+                // as compiler inputs. A completed call publishes its output.
+                let compile_groups = new_compiles.into_iter().map(|group| BranchCompileGroup {
+                    names: group.names.iter().copied().map(&mut name_idx).collect(),
+                    reference: BranchSyntax::capture(&group.reference, &e.m.st, &e.file_text),
+                    errors: group.errors,
+                }).collect();
                 let names = BranchTerms::capture(&e.m.st, &TermRoots { names: names_vec, levels: Vec::new(), exprs: Vec::new() });
                 let records_bytes = if new_recs.is_empty() {
                     Vec::new()
@@ -1091,6 +1079,7 @@ fn run_pool_job(
         let (rendered_errors, proof_log) = e.command_log_for_linter();
         let messages = e.take_module_messages();
 
+        let updates = out.as_ref().ok().and_then(|el| el.proof_updates.clone());
         let (proof, aux_before) = match out {
             Ok(el) => {
                 let value = crate::env::strip_unexported_mdata(&mut e.m.st, el.value.expect_ready());
@@ -1115,7 +1104,7 @@ fn run_pool_job(
                 &realized, &realized_exports, &e.aux_decls[header_len..], &aux_decls, exported, before,
                 realization_effects.as_ref().map_or(&[], |fx| fx.records_bytes.as_slice()),
                 crate::env::proof::ProofExtensions {
-                    docs: e.proof_docs.get(docs_before).cloned(), equations: equations.clone(),
+                    docs: e.proof_docs.get(docs_before).cloned(), equations: equations.clone(), updates,
                 }),
             Err(_) => writer.abandon(&e.m.st, &e.m.env, &proof),
         };
@@ -1553,6 +1542,13 @@ fn commit_one_proof(
             // artifact construction.
             let updated_thm = header.clone();
             if let Some(docs) = pending.body.documentation()? { e.proof_docs.push(Arc::clone(docs)); }
+            if let Some(updates) = pending.body.updates()? {
+                if let Some(writes) = &updates.branch {
+                    e.proof_branches.writes.insert(decl_name, writes.clone());
+                }
+                lean_meta::with_proof_runtime(e, |rt| lean_meta::join_proof_updates(rt, &pending.body, updates))
+                    .ok_or("proof commit has no Lean runtime")?.map_err(|lean_rt::interp::Trap(t)| t)?;
+            }
             let default_limit = pending.check_limit;
             let records_before = e.module_records.len();
             let order = &mut session.record_moves[pending.record_index];
@@ -1665,7 +1661,7 @@ fn commit_one_proof(
             e.proof_branches.extend(decl_name, members);
             if let Some(eq) = &packet.declarations.equations { eq.install(e); }
 
-            // Replay realization side effects (inline attributes, records, and splitter compile queue)
+            // Install the realization records, compiler hints and deferred work
             // for constants newly installed by this proof commit.
             if let Some(fx) = packet.realization_effects {
                 let newly_installed: FxHashSet<Name> = before_consts.iter().chain(&after_consts).map(|c| c.name).collect();
@@ -1711,8 +1707,7 @@ fn commit_one_proof(
                             names,
                             errors: group.errors,
                             reference: group.reference.replay(&mut e.m.st),
-                            realized_for: group.realized_for.map(at),
-                            compiler_options: group.options.map(lean_rt::obj::PublishedObj::into_obj),
+                            realized_for: None,
                         });
                     }
                 }

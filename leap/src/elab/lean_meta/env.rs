@@ -99,6 +99,10 @@ pub(super) fn checkpoint_extensions_current(exts: &Exts, saved: &Checkpoint) -> 
 }
 mod async_consts;
 mod documents;
+mod checked;
+pub(crate) use checked::{BranchWrites, ProofUpdates};
+pub(in crate::elab) use checked::join_proof_updates;
+pub(super) use checked::changed_checked;
 pub(crate) use documents::Documentation;
 use documents::proof_doc_state;
 pub(super) mod compiler;
@@ -1172,6 +1176,9 @@ pub struct Exts {
     /// The header-sized table shared by extensions with no entries in any import.
     empty_import_entries: Option<LastingArray>,
     versions: Vec<ExtensionStates>,
+    sync_versions: checked::Versions,
+    projections: checked::Projections,
+    sync: checked::View,
     /// Slots whose last environment reference has been released.
     free_versions: Vec<usize>,
     /// Retired version slots share one empty trie.
@@ -1696,6 +1703,7 @@ impl Exts {
             for version in dead {
                 self.versions[version - 1] = self.empty_version.clone();
                 self.checked_views.remove(&version);
+                self.sync_versions.remove(version);
                 self.frozen_lsp_versions.remove(&version);
                 self.version_undo.retain(|u| u.version != version);
                 self.free_versions.push(version);
@@ -1718,6 +1726,7 @@ impl Exts {
         }
         self.consts.clear();
         self.pending_async.clear();
+        self.projections.clear();
         // A view only the table holds is out of Lean code's reach.
         self.async_views.retain(|v| v.ref_handle().is_shared() && !v.ref_handle().is_persistent());
         loop {
@@ -1838,25 +1847,15 @@ pub fn environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<State> {
     // constants epoch, even before the enclosing command publishes them.
     let checked = rt.host.exts.worker_checked_exts.as_ref().map(|worker| worker.state.clone()).or_else(||
         rt.host.exts.proof_uses.as_ref().map(|uses| uses.checked.clone()));
-    let env = if let Some(checked) = checked
+    let env = if let Some(states) = &rt.host.exts.sync.forwarded {
+        State::from(with_checked_states(env.into_obj(), states, rt.tasks.owner_id()))
+    } else if (checked.is_some() || !rt.host.exts.sync.is_empty())
         && rt.host.exts.realizations.active() == 0
     {
         let kernel = env.ref_handle().field(2).task_result()
             .ok_or_else(|| Trap("pending checked kernel in command environment".into()))?;
         let local = exts_version(kernel.field(3))?;
-        let joined = exts_version(checked.ref_handle())?;
-        let states = if local == 0 || local == joined {
-            checked.into_obj()
-        } else {
-            sync_version(rt, local)?;
-            sync_version(rt, joined)?;
-            let mut merged = realize::version_states(rt, local);
-            for (i, state) in realize::version_states(rt, joined) {
-                merged.insert(i, state);
-            }
-            let scope = realize::extension_scope(rt, local);
-            rt.host.exts.push_version(merged, scope)
-        };
+        let states = checked::checked_version(rt, local, checked)?;
         let checked = replace_field(kernel, 3, states);
         State::from(replace_field(env.ref_handle(), 2, Obj::completed_task(checked, rt.tasks.owner_id())))
     } else { env };
@@ -2060,6 +2059,7 @@ pub(in crate::elab) struct BranchExtensionStatesDelta {
     checked_updates: Vec<(usize, usize)>,
     checked_removed: Vec<usize>,
     joined_uses: Option<usize>,
+    joined: Vec<crate::env::proof::ProofValue>,
     scope_len: usize,
 }
 
@@ -2278,6 +2278,7 @@ impl BranchExtensionStatesDelta {
             checked_updates,
             checked_removed,
             joined_uses: rt.host.exts.proof_uses.as_ref().map(|uses| uses.index),
+            joined: rt.host.exts.sync.joined.clone(),
             scope_len: rt.host.exts.scope_log.len(),
         })
     }
@@ -2338,6 +2339,7 @@ impl BranchExtensionStatesDelta {
                 Some(State::from(rt.host.exts.push_version(states, 0)))
             };
         }
+        rt.host.exts.sync.joined.clone_from(&self.joined);
         if self.checked_changed {
             rt.host.exts.worker_checked_exts = if self.checked_is_current {
                 None
@@ -3392,6 +3394,7 @@ pub(in crate::elab) fn join_proof_uses<C: Core>(
 
 /// The extension states of the checked kernel environment of `env` (borrowed), waiting for it.
 fn checked_exts<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Obj> {
+    if env.num_objs() == 8 { return Ok(env.field(3).to_owned()); }
     let task = env.field(2);
     if let Some(kernel) = task.task_result() {
         return Ok(kernel.field(3).to_owned());
@@ -3403,6 +3406,7 @@ fn checked_exts<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Obj> {
 /// The extension version of the checked kernel environment of `env` (borrowed) without cloning the extensions object.
 #[inline(always)]
 fn checked_exts_version<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<usize> {
+    if env.num_objs() == 8 { return exts_version(env.field(3)); }
     let task = env.field(2);
     if let Some(kernel) = task.task_result() {
         return exts_version(kernel.field(3));
@@ -3427,7 +3431,7 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
         // modifyCheckedAsync has already applied the command to its
         // local state. Substituting the checked state here would also
         // copy dependencies from sibling proofs into the main branch.
-        if joined_uses == Some(i) { continue; }
+        if joined_uses == Some(i) || rt.host.exts.sync_versions.tracks(cv, i) { continue; }
         if rt.host.exts.checked_extensions.contains(&i) && states.get(&i) != Some(&s)
             && realize::version_state(rt, cv0, i).as_ref() != Some(&s) {
             states.insert(i, s);
@@ -3437,6 +3441,7 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
     if !changed { return Ok(env.get().to_owned()); }
     let scope = realize::extension_scope(rt, v);
     let exts = rt.host.exts.push_version(states, scope);
+    rt.host.exts.sync_versions.inherit(v, exts_version(exts.borrow())?);
     let base = env.get().field(0);
     let kernel = replace_field(base.field(0), 3, exts);
     Ok(replace_field(env.get(), 0, replace_field(base, 0, kernel)))
@@ -3697,7 +3702,16 @@ fn with_epoch<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, epoch: usize) -> Obj {
 }
 
 fn with_env_constants(exts: &mut Exts, owner: usize, env: Ref<'_>, consts: Obj) -> Obj {
-    with_env_kernel(exts, owner, env, |kernel| replace_field(kernel, 0, consts))
+    let mut next = with_env_kernel(exts, owner, env, |kernel| replace_field(kernel, 0, consts));
+    // Adding native constants advances both kernel environments. A branch
+    // can have the same declarations and different extension states.
+    if env.num_objs() != 8 && let Some(kernel) = env.field(2).task_result()
+        && !kernel.field(3).same(env.field(0).field(0).field(3))
+    {
+        let constants = next.borrow().field(0).field(0).field(0).to_owned();
+        next.set(2, Obj::completed_task(replace_field(kernel, 0, constants), owner));
+    }
+    next
 }
 
 /// A copy of the constructor `o` (borrowed) with field `i` `value`, sharing its other fields.
@@ -4182,11 +4196,47 @@ fn sync_forwarded_declarations<C: Core>(rt: &mut Rt<H<C>>) {
     }
 }
 
+/// The two views of a Lean caller. A forwarded declaration can change
+/// either independently before returning its environment to Lean.
+pub(super) struct ForwardedExtensions {
+    local: State,
+    checked: State,
+}
+
+impl ForwardedExtensions {
+    pub(super) fn read<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<Self> {
+        Ok(Self {
+            local: State::of(env.exts()),
+            checked: State::from(checked_exts(rt, env.get())?),
+        })
+    }
+
+    fn install(self, exts: &mut Exts, owner: usize, env: Ref<'_>, consts: Option<Obj>) -> Obj {
+        let out = with_env_kernel(exts, owner, env, |kernel| {
+            let mut kernel = replace_field(kernel, 3, self.local.into_obj());
+            if let Some(consts) = consts { kernel.set(0, consts); }
+            kernel
+        });
+        with_checked_states(out, &self.checked, owner)
+    }
+}
+
+fn with_checked_states(mut env: Obj, states: &State, owner: usize) -> Obj {
+    let kernel = env.borrow().field(0).field(0);
+    if !kernel.field(3).same(states.ref_handle()) {
+        let checked = replace_field(kernel, 3, states.clone().into_obj());
+        let next = Obj::completed_task(checked, owner);
+        if env.is_exclusive() { env.set(2, next); }
+        else { return replace_field(env.borrow(), 2, next); }
+    }
+    env
+}
+
 /// A command Lean code elaborated natively (the Lean caller's Command state reference `state_ref`) added constants
 /// `names`, starting from the module's extension states `before`: a new constants epoch, at which the caller's
 /// environment sees them, what Lean code added under the command and the extension states it left; an earlier
 /// environment sees none of it ([`end_forwarded`]).
-pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, names: &[Name], states: State,
+pub(super) fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, names: &[Name], states: ForwardedExtensions,
     state: Ref<'_, lean_rt::view::StRef<lean_rt::views::CommandState>>) -> R<usize> {
     let parent = state.with_value(rt, |st| Env::lean(st.env()).epoch());
     let module = rt.elab().module;
@@ -4196,11 +4246,7 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
     let epoch = rt.host.exts.enter_constants_epoch(module, parent, &names);
     update_state_environment(rt, state, |rt, env| {
         let consts = constants_object(&rt.host.exts, realize::with_epoch_data(Env::lean(env), epoch), &rt.host.exts.added_at);
-        with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |kernel| {
-            let mut kernel = replace_field(kernel, 0, consts);
-            kernel.set(3, states.into_obj());
-            kernel
-        })
+        states.install(&mut rt.host.exts, rt.tasks.owner_id(), env, Some(consts))
     })?;
     rt.host.exts.forwarded.push(Forwarded { epoch, start: before });
     Ok(epoch)
@@ -4208,13 +4254,19 @@ pub fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedStart, nam
 
 /// Use the caller's explicit extension states when a forwarded command runs Lean code.
 pub(super) fn with_forwarded_extensions<C: Core, T>(
-    rt: &mut Rt<H<C>>, states: State, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
-) -> R<(T, State)> {
-    let outer = rt.host.exts.forwarded_exts.replace(states);
-    rt.host.exts.envs.clear();
+    rt: &mut Rt<H<C>>, states: ForwardedExtensions, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
+) -> R<(T, ForwardedExtensions)> {
+    let exts = &mut rt.host.exts;
+    let outer = exts.forwarded_exts.replace(states.local);
+    let checked = exts.sync.forwarded.replace(states.checked);
+    exts.envs.clear();
     let result = f(rt);
-    let states = std::mem::replace(&mut rt.host.exts.forwarded_exts, outer).expect("forwarded extension states");
-    rt.host.exts.envs.clear();
+    let exts = &mut rt.host.exts;
+    let states = ForwardedExtensions {
+        local: std::mem::replace(&mut exts.forwarded_exts, outer).expect("forwarded local states"),
+        checked: std::mem::replace(&mut exts.sync.forwarded, checked).expect("forwarded checked states"),
+    };
+    exts.envs.clear();
     result.map(|value| (value, states))
 }
 
@@ -4224,12 +4276,18 @@ pub(super) fn with_forwarded_extensions<C: Core, T>(
 pub(super) fn with_caller_extensions<C: Core, T>(
     rt: &mut Rt<H<C>>, state: CoreRef<'_>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
 ) -> R<T> {
-    let states = state.with_value(rt, |st| Env::of(st.env()).map(|e| State::of(e.exts())))?;
-    let (value, states) = with_forwarded_extensions(rt, states, f)?;
-    let changed = state.with_value(rt, |st| Env::of(st.env()).map(|e| e.exts()).map(|exts| !exts.same(states.ref_handle())))?;
+    let env = state.with_value(rt, |st| st.env().to_owned());
+    let before = ForwardedExtensions::read(rt, Env::of(env.borrow())?)?;
+    drop(env);
+    let (value, states) = with_forwarded_extensions(rt, before, f)?;
+    let changed = state.with_value(rt, |st| {
+        let env = Env::lean(st.env());
+        !env.exts().same(states.local.ref_handle())
+            || env.get().field(2).task_result().is_none_or(|k| !k.field(3).same(states.checked.ref_handle()))
+    });
     if changed {
         let owner = rt.tasks.owner_id();
-        update_state_environment(rt, state, |rt, env| with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, states.into_obj())))?;
+        update_state_environment(rt, state, |rt, env| states.install(&mut rt.host.exts, owner, env, None))?;
     }
     Ok(value)
 }
@@ -4747,7 +4805,7 @@ fn proof_realization<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n:
     if !lean_rt::calls::is_reserved_name(rt, env.get().to_owned(), key)? { return Ok(None); }
     let m = &rt.host.elab_ref().m;
     let found = m.env().proof_branches.realization(m.env(), m.st_ref(), n, |owner| !hidden(rt, env, owner)).map_err(Trap)?;
-    Ok(found.cloned())
+    Ok(found.map(|(_, c)| c.clone()))
 }
 
 fn missing_entry<C: Core>(
@@ -9671,6 +9729,7 @@ pub(super) fn forget_import_option_states<C: Core>(rt: &mut Rt<H<C>>) {
 
 fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.proof_uses = None;
+    rt.host.exts.sync = checked::View::default();
     rt.host.exts.import_built = None;
     rt.host.exts.proof_imports = None;
     rt.host.exts.lazy_tries.forget_shared();
@@ -9718,21 +9777,27 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
     if idxs.is_empty() { return Ok(()); }
     let v = exts_version(env.exts())?;
     sync_version(rt, v)?;
-    if let Some(exts) = &rt.host.exts.forwarded_exts {
-        // The enclosing Lean command selects which environment it keeps. Publishing to the
-        // module here would let its saved environments read this branch through the base.
-        let from = exts_version(exts.ref_handle())?;
-        sync_version(rt, from)?;
-        let mut states = realize::version_states(rt, from);
-        for i in idxs {
-            states.insert(*i, rt.host.exts.versions[v - 1][i].clone());
-        }
-        let scope = realize::extension_scope(rt, from);
-        rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version(states, scope)));
+    if let Some(local) = &rt.host.exts.forwarded_exts
+        && let Some(checked) = &rt.host.exts.sync.forwarded
+    {
+        // Only the enclosing Lean command knows whether this environment
+        // survives. Keep its writes in the versions the caller will select.
+        let (from, checked_from) = (local.clone(), checked.clone());
+        let cv = checked_exts_version(rt, env.get())?;
+        let local = checked::forward(rt, &from, v, idxs)?;
+        let checked = if checked_from == from && cv == v {
+            local.clone()
+        } else {
+            checked::forward(rt, &checked_from, cv, idxs)?
+        };
+        rt.host.exts.forwarded_exts = Some(local);
+        rt.host.exts.sync.forwarded = Some(checked);
         rt.host.exts.envs.clear();
         return Ok(());
     }
+    let cv = checked_exts_version(rt, env.get())?;
     for &i in idxs {
+        if checked::carry(rt, env, v, cv, i)? { continue; }
         let s = rt.host.exts.versions[v - 1][&i].clone();
         install_state(rt, i, s, "carry")?;
         // The carried state has already taken the journal through this version's mark.
@@ -9883,9 +9948,8 @@ pub fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts: &[Name
             by_extension.entry(name).or_default().push(State::of(pair.field(1)));
         }
     }
-    let exts_ver = {
-        let exts = Env::of(env).map(|e| e.exts())?;
-        if !lean_states(exts) { Some(exts_version(exts)?) } else { None }
+    let exts_ver = if lean_states(Env::of(env)?.exts()) { None } else {
+        Some(checked_exts_version(rt, env)?)
     };
     let empty_entries = Obj::<lean_rt::view::Array<Any>>::array_of(std::iter::empty());
     let pexts = pexts.borrow();
@@ -10585,8 +10649,6 @@ thread_local! {
     static ZYGOTE_ARENA: std::cell::RefCell<Option<Result<lean_rt::region::RegionArena, ()>>> = const { std::cell::RefCell::new(None) };
     static IN_PROOF_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-
-pub(in crate::elab) fn in_proof_worker() -> bool { IN_PROOF_WORKER.get() }
 
 pub(super) fn mark_proof_worker_thread() {
     IN_PROOF_WORKER.with(|f| f.set(true));
@@ -11762,7 +11824,9 @@ fn set_version<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, ext: Ref<'_>, s: Obj) 
     let scope = realize::extension_scope(rt, v);
     let mut m = if v == 0 || v & (1 << 63) != 0 { ExtensionStates::default() } else { rt.host.exts.versions[v - 1].clone() };
     m.insert(ext_idx(ext), State::from(s));
-    Ok(rt.host.exts.push_version(m, scope))
+    let out = rt.host.exts.push_version(m, scope);
+    rt.host.exts.sync_versions.inherit(v, exts_version(out.borrow())?);
+    Ok(out)
 }
 
 /// Set an owned extension array, reusing a unique version as Lean's `Array.set` does.
@@ -11890,13 +11954,25 @@ fn proof_extension_state<C: Core>(
     if let Some(v) = proof_doc_state(rt, ext, env, mode, decl)? { return Ok(Some(v)); }
     let local = mode.is_scalar() && mode.unbox() != 0;
     let checked = mode.is_scalar() && !local;
+    if checked && ext.field(2).is_scalar() && ext.field(2).unbox() == 0 {
+        return checked::pending(rt, env, ext);
+    }
     let e = rt.host.elab_ref();
     let pending = !local && !e.m.env().proof_branches.is_empty();
     let project = !checked && !ext.field(2).is_scalar() &&
         (!e.proof_branches.owners.is_empty() || !mode.is_scalar() && !e.proof_branches.members.is_empty());
-    if !project && (!pending || mode.is_scalar() && ext.field(2).is_scalar()) { return Ok(None); }
-    let Some((descriptor, name)) = record_taker(rt, ext_idx(ext))? else { return Ok(None) };
+    let named = !mode.is_scalar() && !ext.field(2).is_scalar()
+        && (!e.branch_realized.is_empty() || !e.realized_consts.is_empty()
+            || !e.proof_branches.writes.is_empty() || pending);
+    if !named && !project && (!pending || mode.is_scalar() && ext.field(2).is_scalar()) { return Ok(None); }
     let selected = extension_decl(rt, mode, decl)?;
+    let Some((descriptor, name)) = record_taker(rt, ext_idx(ext))? else {
+        if checked { return checked::pending(rt, env, ext); }
+        if let Some(selected) = selected {
+            return realize::with_environment(rt, env, |rt| checked::declaration(rt, env, ext, selected));
+        }
+        return Ok(None);
+    };
     let (proofs, mut state) = realize::with_environment(rt, env, |rt| {
         let proofs = if pending { extension_producers(rt, env, selected) } else { Vec::new() };
         let state = if project { declaration_state(rt, env, ext, &descriptor, &name, selected)? } else { None };
@@ -12918,11 +12994,14 @@ fn modify_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Obj, f: Obj) -> 
         rt.host.exts.versions[v - 1].remove(&ext_idx(ext))
     } else { None };
     let s = match s { Some(s) => s, None => state(rt, ext, v)? };
+    let edit = checked::Edit::modify(rt, ext, &s, &f)?;
     let s2 = {
         let _callback = super::meters::pause();
         rt.apply_obj(f, [s.into_obj()])?
     };
-    set_owned_version(rt, exts, ext, s2)
+    let out = set_owned_version(rt, exts, ext, s2)?;
+    if let Some(edit) = edit { edit.record(&mut rt.host.exts, &out)?; }
+    Ok(out)
 }
 lean_rt::prim! {
     /// `setStateImpl (σ) (ext : @&) (exts) (s)`.
@@ -12931,7 +13010,10 @@ lean_rt::prim! {
             return rt.fallback_fn((Erased, ext, exts, s));
         }
         let _meter = super::meters::enter(super::meters::Kind::Environment);
-        set_owned_version(rt, exts, ext, s)
+        let edit = checked::Edit::set(rt, ext, &exts, &s)?;
+        let out = set_owned_version(rt, exts, ext, s)?;
+        if let Some(edit) = edit { edit.record(&mut rt.host.exts, &out)?; }
+        Ok(out)
     }
 }
 
@@ -13121,13 +13203,13 @@ fn pext_idx_by_name<C: Core>(rt: &mut Rt<H<C>>, target: &str) -> R<Option<usize>
     Ok(None)
 }
 
-fn ordinary_ext_state<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: usize) -> R<Option<Option<State>>> {
+fn ordinary_ext_state<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: usize, checked: bool) -> R<Option<Option<State>>> {
     let env = Env::resolve(rt, env_obj)?;
     let exts = env.exts();
     if lean_states(exts) || (!rt.host.exts.retired.is_empty() && rt.host.exts.applied.contains_key(&idx)) {
         return Ok(None);
     }
-    let v = exts_version(exts)?;
+    let v = if checked { checked_exts_version(rt, env_obj)? } else { exts_version(exts)? };
     if v != 0 {
         if v & (1 << 63) != 0
             || rt.host.exts.checked_views.contains_key(&v)
@@ -13152,7 +13234,7 @@ fn ordinary_ext_state<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: usize) 
 }
 
 fn ordinary_ext_state_addr<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: usize) -> R<Option<Option<usize>>> {
-    Ok(ordinary_ext_state(rt, env_obj, idx)?.map(|s| s.map(|st| st.addr())))
+    Ok(ordinary_ext_state(rt, env_obj, idx, false)?.map(|s| s.map(|st| st.addr())))
 }
 
 /// Whether `n` is not defined locally in `env`'s `Lean.IR.declMapExt` (so an already-imported
@@ -13166,7 +13248,10 @@ fn ir_decl_map_allows_direct<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_
             i
         }
     };
-    let Some(s_env) = ordinary_ext_state(rt, env, idx)? else { return Ok(false); };
+    // A compiled closure can outlive the environment in which it was
+    // evaluated. Its local dependencies are in the checked IR extension.
+    if rt.host.has_elab() && !rt.host.elab_ref().m.env().proof_branches.is_empty() { return Ok(false); }
+    let Some(s_env) = ordinary_ext_state(rt, env, idx, true)? else { return Ok(false); };
     let base_addr = rt.host.exts.base.get(&idx).map(State::addr);
     if s_env.as_ref().map(State::addr) == base_addr {
         return Ok(true);
@@ -13822,27 +13907,7 @@ fn add_decl_in<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>) -> R<Obj> {
 fn compile_decls<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     // `decls`, `logErrors`, the Core context and state and the world, after any erased arguments.
     let i = a.len() - 5;
-    // A tactic may need executable code immediately to evaluate a certificate.
-    // The proof owns that compiler state and its diagnostics. Replay the
-    // compilation silently for declarations that survive the proof commit.
-    let replay = if IN_PROOF_WORKER.get() && rt.host.has_elab() && rt.elab().async_proof {
-        let [decls, ctx] = rt.object_args(a, [i, i + 2]).ok_or_else(|| Trap("compileDecls arguments".into()))?;
-        let ctx = ctx.downcast::<lean::CoreContext>().map_err(Trap)?;
-        let opts = publish_value(rt, ctx.to_cold().options())?;
-        Some((decls.downcast::<lean_rt::view::Array<lean::Name>>().map_err(Trap)?, opts))
-    } else {
-        None
-    };
-    let result = rt.call_borrowing(rt.host.fns.compile_decls_in_place, &a[i..])?;
-    if let Some((decls, opts)) = replay {
-        let names = decls.iter().map(|n| super::syntax::native_name_ref(&mut rt.host, n)).collect();
-        let e = rt.elab();
-        e.compile_queue.push(crate::elab::CompileGroup {
-            names, reference: e.reference.clone(), errors: crate::elab::CompileErrors::Ignore,
-            realized_for: None, compiler_options: Some(opts),
-        });
-    }
-    Ok(result)
+    rt.call_borrowing(rt.host.fns.compile_decls_in_place, &a[i..])
 }
 
 /// The constants of a definition, theorem, axiom, opaque or mutual-definition `Declaration` (borrowed), as auxiliary

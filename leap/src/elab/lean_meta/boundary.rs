@@ -2926,7 +2926,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
         let checked = super::env::Env::of(env.borrow())?;
         super::env::select_constants_epoch(rt, checked);
         super::layers::select_environment(rt, checked.epoch(), super::layers::Selection::After(0)).map_err(lean_rt::interp::Trap)?;
-        (checked.exporting(), super::env::State::of(checked.exts()))
+        (checked.exporting(), super::env::ForwardedExtensions::read(rt, checked)?)
     };
     // In the caller's scopes (`Command.State.scopes`), which Lean code may have changed (`withWeakNamespace`,
     // `withScope`, `modifyScope`, the commands it ran).

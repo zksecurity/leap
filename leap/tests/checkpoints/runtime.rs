@@ -1042,6 +1042,139 @@ private theorem optionDefault (n : Option Nat) : (match n with
     assert_eq!(matchers.len(), 1, "{matchers:?}");
 }
 
+/// A checked environment includes proof writes in declaration order. The
+/// local view belongs to the branch doing the read, including at a fork.
+#[test]
+fn proof_pool_preserves_checked_extension_updates() {
+    let extension = r#"module
+public meta import Lean.Elab.Tactic.BuiltinTactic
+public meta import Lean.Elab.Command
+public import Lean.Environment
+public meta section
+open Lean
+initialize proofEntries : EnvExtension (Array Nat) ←
+  registerEnvExtension (pure #[]) (asyncMode := .sync)
+def checkEntries (expected here : Array Nat) : CoreM Unit := do
+  let env ← getEnv
+  let checked := proofEntries.getState env
+  let own := proofEntries.getState (asyncMode := .local) env
+  unless checked == expected && own == here do
+    throwError "expected {expected} and {here}, saw {checked} and {own}"
+"#;
+    let mut source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
+    source.push_str(r#"
+open Lean
+run_meta modifyEnv fun e => proofEntries.modifyState e (·.push 1)
+theorem firstWrite : True := by
+  run_tac do
+    modifyEnv fun e => proofEntries.modifyState e (·.push 2)
+    checkEntries #[1, 2] #[1, 2]
+  trivial
+theorem secondWrite : True := by
+  run_tac do
+    checkEntries #[1, 2] #[1]
+    modifyEnv fun e => proofEntries.modifyState e (·.push 3)
+    withoutModifyingEnv do
+      modifyEnv fun e => proofEntries.setState e #[99]
+      checkEntries #[99] #[99]
+    checkEntries #[1, 2, 3] #[1, 3]
+  trivial
+theorem readBoth : True := by
+  run_tac checkEntries #[1, 2, 3] #[1]
+  trivial
+run_meta do
+  checkEntries #[1, 2, 3] #[1]
+  modifyEnv fun e => proofEntries.modifyState e (·.push 4)
+theorem replaceChecked : True := by
+  run_tac do
+    checkEntries #[1, 2, 3, 4] #[1, 4]
+    modifyEnv fun e => proofEntries.setState e #[5]
+  trivial
+theorem readReplacement : True := by
+  run_tac checkEntries #[5] #[1, 4]
+  trivial
+run_meta checkEntries #[5] #[1, 4]
+
+theorem thirdWrite : True := by
+  run_tac modifyEnv fun e => proofEntries.modifyState e (·.push 6)
+  trivial
+theorem headerWrite : (by
+    run_tac modifyEnv fun e => proofEntries.modifyState e (·.push 7)
+    exact True) := by
+  run_tac do
+    checkEntries #[5, 6, 7] #[1, 4, 7]
+    modifyEnv fun e => proofEntries.modifyState e (·.push 8) (asyncMode := .local)
+    checkEntries #[5, 6, 7] #[1, 4, 7, 8]
+  trivial
+theorem readHeader : True := by
+  run_tac checkEntries #[5, 6, 7] #[1, 4, 7]
+  trivial
+run_meta checkEntries #[5, 6, 7] #[1, 4, 7]
+"#);
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", extension), ("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
+fn proof_pool_selects_declaration_extension_branches() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Compiler.InlineAttrs\npublic meta import Lean.Compiler.IR.CompilerM\npublic meta import Lean.Compiler.ClosedTermCache");
+    source.push_str(r#"
+open Lean
+meta def checkBranch (n : Name) (here parent body : Bool) : CoreM Unit := do
+  let env ← getEnv
+  let ext := Compiler.inlineAttrs.ext
+  unless ((ext.getState (asyncMode := .local) env).contains n == here) do throwError "unexpected local state for {n}"
+  unless ((ext.getState (asyncMode := .async .mainEnv) (asyncDecl := n) env).contains n == parent) do throwError "unexpected parent state for {n}"
+  unless ((ext.getState (asyncMode := .async .asyncEnv) (asyncDecl := n) env).contains n == body) do throwError "unexpected proof state for {n}"
+  unless ((ext.getState (asyncMode := .sync) env).contains n) do throwError "unexpected checked state for {n}"
+
+@[expose] def signOf : Int → Int
+  | 0 => 0
+  | .ofNat n => .ofNat (n + 1)
+  | .negSucc n => .negSucc n
+
+theorem atZero : signOf 0 = 0 := by simp [signOf]
+
+theorem observeSplitter : True := by
+  run_tac do
+    let env ← getEnv
+    let n := mkPrivateName env `signOf.match_1.splitter
+    checkBranch n false true true
+    guard ((IR.declMapExt.getState env).contains n)
+    guard (!(IR.declMapExt.getState (asyncMode := .local) env).contains n)
+    guard (closedTermCacheExt.getState (asyncMode := .local) env).revExprs.isEmpty
+  trivial
+
+theorem withHelper (b : Nat) : True := by
+  let _ := helper b
+  trivial
+where
+  @[inline] helper (v : Nat) : Nat := v + 1
+
+theorem writer : True := by
+  run_tac do
+    checkBranch (mkPrivateName (← getEnv) `withHelper.helper) false true true
+    modifyEnv (Compiler.inlineAttrs.ext.addEntry (asyncMode := .async .asyncEnv)
+      (asyncDecl := `writer) · (`writer, .inline))
+    checkBranch `writer true true true
+  trivial
+theorem reader : True := by
+  run_tac checkBranch `writer false false true
+  trivial
+run_meta do
+  checkBranch `writer false false true
+  checkBranch (mkPrivateName (← getEnv) `withHelper.helper) false true true
+  checkBranch (mkPrivateName (← getEnv) `signOf.match_1.splitter) false true true
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let inline = project.0.join("inline");
+    let stderr = run_build(&project, &inline, "CompPoly", &[("LEAP_PROFILE_BUILD", "1".into())]);
+    assert_eq!(statuses(&inline, &stderr), ["CompPoly"], "{stderr}");
+    assert_eq!(artifacts(&inline), artifacts(&project.0.join("out")));
+}
+
+
 #[test]
 fn proof_pool_reconstructs_lazy_extension_state() {
     let extension = r#"module
@@ -1900,7 +2033,7 @@ run_meta do
 
 #[test]
 fn proof_pool_looks_up_reserved_names_across_branches() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Meta.Match.MatchEqsExt\npublic meta import Lean.Meta.Eqns\npublic meta import Lean.Compiler.LCNF.PublicDeclsExt");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Meta.Match.MatchEqsExt\npublic meta import Lean.Meta.Eqns\npublic meta import Lean.Compiler.IR.CompilerM");
     source.push_str(r#"
 open Lean
 @[expose] def subject (x : Nat) := x + 1
@@ -1950,6 +2083,10 @@ private theorem privateHeader (n : Nat) : (match n with | 0 => True | _ => True)
 
 theorem afterPrivate : True := by
   run_tac checkSplit `privateHeader.match_1.splitter false false
+  run_tac do
+    let e ← getEnv
+    let n := mkPrivateName e `privateHeader.match_1.splitter
+    guard (Compiler.LCNF.isDeclPublic e n && (IR.getDecls e).any (·.name == n))
   trivial
 
 theorem publicHeader (n : Nat) : (match n with | 0 => True | _ => True) := by

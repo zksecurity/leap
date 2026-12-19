@@ -201,8 +201,6 @@ pub(super) struct CompileGroup {
     pub(super) errors: CompileErrors,
     pub(super) reference: Syntax,
     pub(super) realized_for: Option<Name>,
-    /// The Core reader of a compilation completed on a proof worker.
-    pub(super) compiler_options: Option<lean_rt::obj::Obj<lean_rt::views::Options>>,
 }
 
 /// Compiler diagnostics for a declaration group. The variants match `Leap.CompileErrors`.
@@ -355,10 +353,12 @@ impl RealizationOrder {
 struct TheoremBranches {
     members: im::OrdMap<Name, std::rc::Rc<[Name]>>,
     owners: im::OrdMap<Name, Name>,
+    writes: im::OrdMap<Name, lean_meta::BranchWrites>,
 }
 
 impl TheoremBranches {
     fn insert(&mut self, owner: Name, members: std::rc::Rc<[Name]>) {
+        self.writes.remove(&owner);
         if let Some(old) = self.members.insert(owner, members.clone()) {
             for n in old.iter() {
                 if self.owners.get(n) == Some(&owner) { self.owners.remove(n); }
@@ -383,6 +383,7 @@ impl TheoremBranches {
     fn clear(&mut self) {
         self.members.clear();
         self.owners.clear();
+        self.writes.clear();
     }
 }
 

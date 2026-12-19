@@ -390,10 +390,13 @@ fn lookup_ext<C: Core>(
     let checked = if sync { checked_exts_version(rt, env)? } else { 0 };
     let local: Obj = kept_query(rt, checked_env, kind, ext, name, 1, checked, |_| Ok(None), |rt| {
         let version = if sync { checked } else { exts_version(checked_env.exts())? };
-        if !may_have_local_ext_state(rt, env_ext, version)? {
-            return Ok(Obj::scalar(0));
-        }
-        let state = state(rt, env_ext, version)?;
+        let pending = if sync { checked::pending(rt, checked_env, env_ext)? } else { None };
+        let state = if let Some(s) = pending {
+            s
+        } else {
+            if !may_have_local_ext_state(rt, env_ext, version)? { return Ok(Obj::scalar(0)); }
+            state(rt, env_ext, version)?
+        };
         let local_raw = if simple_local { state.ref_handle().field(1).field(1) } else { state.ref_handle().field(1) };
         let local = local_raw.downcast::<lean::PersistentHashMap<lean::Name, Any>>().map_err(Trap)?;
         let name_typed = name.downcast::<lean::Name>().map_err(Trap)?;

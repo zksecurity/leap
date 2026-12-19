@@ -36,6 +36,10 @@ fn indices<C: Core>(rt: &mut Rt<H<C>>) -> R<Indices> {
     Ok(result)
 }
 
+pub(super) fn handles(exts: &Exts, index: usize) -> bool {
+    exts.doc_extensions.is_some_and(|ids| ids.0.contains(&index))
+}
+
 /// Keep Lean's processed text, resolved aliases and structured Verso
 /// values. A custom Verso element can contain native expression handles.
 enum Value {
@@ -116,6 +120,7 @@ fn capture<C: Core>(
 }
 
 pub(in crate::elab) struct ProofMarks {
+    checked: checked::Fork,
     aux: ProofExtensionMark,
     docs: Option<[ProofExtensionMark; 3]>,
 }
@@ -128,18 +133,21 @@ impl<C: Core> crate::elab::Elab<C> {
         let aux = aux_lemmas_ext_index(rt).expect("auxLemmasExt");
         let maps = file_build().then(|| indices(rt).expect("documentation extensions"));
         let mark = |index| ProofExtensionMark { index, state: rt.host.exts.base.get(&index).cloned() };
-        Some(ProofMarks { aux: mark(aux), docs: maps.map(|ids| ids.0.map(mark)) })
+        Some(ProofMarks {
+            aux: mark(aux), docs: maps.map(|ids| ids.0.map(mark)), checked: checked::fork(&mut rt.host.exts),
+        })
     }
 
     /// The branch includes tactic and attribute writes as well as the
     /// declarations' own docstrings. An abandoned proof publishes none.
     pub(in crate::elab) fn finish_proof_extensions(
         &mut self, marks: ProofMarks, owner: Name, commit: bool,
-    ) -> crate::meta::R<Option<Arc<Documentation>>> {
+    ) -> crate::meta::R<(Option<Arc<Documentation>>, Option<Arc<ProofUpdates>>)> {
         self.restore_proof_extension(marks.aux);
-        let Some(marks) = marks.docs else { return Ok(None) };
-        let Some(mut meta) = Meta::enter(self) else { return Ok(None) };
+        let Some(mut meta) = Meta::enter(self) else { return Ok((None, None)) };
         let rt = &mut meta.rt;
+        let updates = checked::finish(rt, marks.checked, commit).map_err(crate::meta::Ex::error)?;
+        let Some(marks) = marks.docs else { return Ok((None, updates)) };
         let mut entries = Vec::new();
         let mut captured = Ok(());
         for (map, mark) in MAPS.into_iter().zip(marks) {
@@ -156,9 +164,9 @@ impl<C: Core> crate::elab::Elab<C> {
             }
         }
         captured.map_err(crate::meta::Ex::error)?;
-        if entries.is_empty() { return Ok(None); }
+        if entries.is_empty() { return Ok((None, updates)); }
         let owner = SyntaxName::capture(&rt.host.elab_ref().m.st_ref().names, owner);
-        Ok(Some(Arc::new(Documentation { owner, entries })))
+        Ok((Some(Arc::new(Documentation { owner, entries })), updates))
     }
 }
 

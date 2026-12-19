@@ -2577,7 +2577,7 @@ mod replay_tests {
                 check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone,
             }, None, None);
             el.compile_queue.push(super::super::CompileGroup {
-                names: vec![name], errors: super::super::CompileErrors::Ignore, reference: Syntax::missing(), realized_for: None, compiler_options: None,
+                names: vec![name], errors: super::super::CompileErrors::Ignore, reference: Syntax::missing(), realized_for: None,
             });
             el.inline_marks.push((name, 1, false));
         };

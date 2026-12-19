@@ -37,7 +37,6 @@ impl ProofRuntime {
             "Leap.fileRef",
             "_private.LeapMeta.0.Leap.commandPosRef",
             "_private.LeapMeta.0.Leap.frontendProfile",
-            "Leap.closedTermsBefore",
             "Leap.compileNGenCounts",
         ]).filter_map(|name| rt.find_str(name)).collect::<Vec<_>>();
         let env_seed = env::capture_worker_env_seed(rt, &expected_extensions);

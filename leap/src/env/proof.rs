@@ -3,7 +3,7 @@
 //! or definition. A theorem's body has its own producer and read handle.
 #![forbid(unsafe_code)]
 use super::{Const, Env, Expr, Name, Store};
-use crate::elab::{ProofEquations, lean_meta::Documentation};
+use crate::elab::{ProofEquations, lean_meta::{Documentation, ProofUpdates}};
 use crate::kernel::worker::CheckLimit;
 use crate::modules::Exported;
 use crate::build::const_section::{self, ConstSection, SharedStoreSink};
@@ -175,6 +175,7 @@ enum Publication {
 #[derive(Debug, Default)]
 pub(crate) struct ProofExtensions {
     pub docs: Option<Arc<Documentation>>,
+    pub updates: Option<Arc<ProofUpdates>>,
     pub equations: Option<Arc<ProofEquations>>,
 }
 
@@ -348,6 +349,13 @@ impl ProofValue {
         let slot = Arc::clone(&self.0);
         move || slot.result.get().map(|r| {
             r.as_ref().map(|p| matches!(p, Publication::Committed { .. })).map_err(Clone::clone)
+        })
+    }
+
+    pub(crate) fn updates(&self) -> Result<Option<&ProofUpdates>, String> {
+        Ok(match self.publication()? {
+            Publication::Committed { extensions, .. } => extensions.updates.as_deref(),
+            Publication::Abandoned { .. } => None,
         })
     }
 

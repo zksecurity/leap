@@ -1285,6 +1285,9 @@ impl<C: Core> Elab<C> {
             let made = consts.iter().map(|(c, _, _, _)| c.name).filter(|&n| n == name || self.branch_decls.contains(&n));
             let mut seen = rustc_hash::FxHashSet::default();
             self.proof_branches.insert(name, published.chain(made).filter(|&n| seen.insert(n)).collect());
+            if let Some(writes) = el.proof_updates.as_ref().and_then(|u| u.branch.as_ref()) {
+                self.proof_branches.writes.insert(name, writes.clone());
+            }
         }
         self.commit_aux_info();
         // `addDecl` under `withRef preDef.ref`: each declaration's identifier.

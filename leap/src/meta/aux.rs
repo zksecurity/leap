@@ -90,12 +90,12 @@ impl ProofBranches {
     /// for reserved names made on any visible asynchronous branch.
     pub(crate) fn realization(
         &self, env: &crate::env::Env, st: &Store, n: Name, visible: impl Fn(Name) -> bool,
-    ) -> Result<Option<&Const>, String> {
+    ) -> Result<Option<(Name, &Const)>, String> {
         for branch in self.0.iter().rev() {
             if visible(branch.name) && branch.installed(env)
                 && let Some(entry) = branch.child(st, n, true)?
             {
-                return Ok(Some(&entry.constant));
+                return Ok(Some((branch.name, &entry.constant)));
             }
         }
         Ok(None)

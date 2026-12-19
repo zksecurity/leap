@@ -116,7 +116,6 @@ pub struct PreDef {
 #[derive(Default)]
 struct ProofBranch {
     contexts: Vec<Name>,
-    compiled: super::lean_meta::CompiledProof,
 }
 
 impl<C: Core> Elab<C> {
@@ -210,7 +209,6 @@ impl<C: Core> Elab<C> {
         let options = if self.async_proof && changed { self.proof_equation_options_mark() } else { None };
         let result = self.with_public_def_view(|me| me.add_pre_definitions_core(preds, &mut branch));
         // `commitConst` publishes the nested declarations, but not the proof's localRealizationCtxMap.
-        branch.compiled.publish(self);
         if !branch.contexts.is_empty() {
             for n in branch.contexts {
                 self.forget_realization_context(n);
@@ -255,7 +253,7 @@ impl<C: Core> Elab<C> {
                 group.packed = None;
             }
             if (attrs || verso || later) && !self.compile_queue.is_empty() {
-                branch.compiled.compile(self)?;
+                self.lean_meta_compile()?;
             }
             if recursive {
                 for (n, doc, binders) in group.docs.drain(..) {
@@ -789,7 +787,7 @@ impl<C: Core> Elab<C> {
             hints,
             exported: decl.exported,
             groups: Vec::new(),
-            proof_docs: None,
+            proof_docs: None, proof_updates: None,
         }
     }
 

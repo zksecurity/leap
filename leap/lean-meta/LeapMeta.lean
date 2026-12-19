@@ -4272,18 +4272,17 @@ def runCompileDeclsSnapshot (decls : Array Name) (logErrors : Bool) : CoreM (Opt
       addTraceAsMessages
   Core.mkSnapshot? output (← read) (← get) (desc := "Lean.compileDecls")
 
-/-- The module whose declarations `closedTermsBefore` holds, and for each of its compiled declarations the closed-term
-cache (`closedTermCacheExt`) before Lean compiled it: the cache of the environment `enableRealizationsForConst` saved
-for it, which Lean saves before it compiles the declaration (`mkMatcherAuxDefinition`). -/
-initialize closedTermsBefore : IO.Ref (Name × NameMap ClosedTermCache) ← IO.mkRef (.anonymous, {})
+/-- The compiler cache at declaration time, used by realizations such as matcher splitters.
+A proof starts with the declaration contexts of its own environment. -/
+initialize closedTermsBefore : EnvExtension (NameMap ClosedTermCache) ←
+  registerEnvExtension (pure {}) (asyncMode := .local)
 
-/-- The closed-term caches the module's declarations `names` see as Lean compiles them, now, in `closedTermsBefore`. -/
+/-- Save the cache before compiling a declaration group. -/
 def recordClosedTermsBefore (names : Array Name) : CoreM (NameMap ClosedTermCache) := do
-  let module := (← getEnv).mainModule
-  let (owner, cache) ← closedTermsBefore.get
-  let before := closedTermCacheExt.getState (← getEnv)
-  let cache := names.foldl (init := if owner == module then cache else {}) fun c n => c.insert n before
-  closedTermsBefore.set (module, cache)
+  let env ← getEnv
+  let before := closedTermCacheExt.getState env
+  let cache := names.foldl (init := closedTermsBefore.getState env) fun c n => c.insert n before
+  setEnv (closedTermsBefore.setState env cache)
   return cache
 
 /-- The declaration groups compiled in the current module, for giving repeated groups distinct compiler variables. -/
@@ -4321,11 +4320,11 @@ def compileDeclsInPlace (decls : Array Name) (logErrors : Bool) : CoreM Unit := 
   let (_, parentNGen) := (← getNGen).mkChild
   let (childDeclNGen, parentDeclNGen) := (← getDeclNGen).mkChild
   let outer ← get
-  set { outer with ngen := compilerNGen, auxDeclNGen := childDeclNGen }
+  let branch ← outer.env.promiseChecked
+  set { outer with env := branch.asyncEnv, ngen := compilerNGen, auxDeclNGen := childDeclNGen }
   let snapshot ← runCompileDeclsSnapshot decls logErrors
-  let inner ← get
-  set { inner with ngen := parentNGen, auxDeclNGen := parentDeclNGen, messages := outer.messages,
-                   traceState := outer.traceState, snapshotTasks := outer.snapshotTasks, infoState := outer.infoState }
+  branch.commitChecked (← getEnv)
+  set { outer with env := branch.mainEnv, ngen := parentNGen, auxDeclNGen := parentDeclNGen }
   if let some tree := snapshot then
     Core.logSnapshotTask (.finished none tree)
 
@@ -4344,7 +4343,8 @@ def compileRealization (forConst : Name) (names : Array Name) (logErrors : Bool)
   let saved ← if ((← getEnv).getModuleIdxFor? forConst).isSome then pure {} else
     pure ((cache.find? forConst).getD (closedTermCacheExt.getState (← getEnv)))
   let current := closedTermCacheExt.getState (← getEnv)
-  modifyEnv (closedTermCacheExt.setState · saved)
+  let branch ← (← getEnv).promiseChecked
+  setEnv (closedTermCacheExt.setState branch.asyncEnv saved)
   try
     compileDecls names (logErrors := logErrors)
   finally
@@ -4353,7 +4353,8 @@ def compileRealization (forConst : Name) (names : Array Name) (logErrors : Bool)
     let replayed := newExprs.foldl (init := current) fun s e =>
       let c := after.map.find! e
       { s with map := s.map.insert e c, constNames := s.constNames.insert c, revExprs := e :: s.revExprs }
-    modifyEnv (closedTermCacheExt.setState · replayed)
+    branch.commitChecked (closedTermCacheExt.setState (← getEnv) replayed)
+    setEnv branch.mainEnv
 
 /-- The inline attributes `inlines` (kinds numbered as `InlineAttributeKind`; an attribute application runs the
 attribute's `add`, Lean's own marks `setInlineAttribute`) and the
