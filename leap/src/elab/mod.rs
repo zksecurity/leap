@@ -790,7 +790,7 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) realization_local_consts: rustc_hash::FxHashSet<Name>,
     pub(in crate::elab) realization_matcher_skip: (usize, usize),
     pub(in crate::elab) realization_aux_lemma_skip: (usize, usize),
-    pub(in crate::elab) realization_snap: rustc_hash::FxHashMap<Name, (usize, usize)>,
+    pub(in crate::elab) realization_snap: PersistentMap<Name, (usize, usize)>,
     /// The command's constants Lean code declared again after going back from the environment of their earlier
     /// constant (`supersede_hidden`).
     pub(in crate::elab) superseded: rustc_hash::FxHashSet<Name>,
@@ -1188,7 +1188,7 @@ impl<C: Core> Elab<C> {
             realization_local_consts: Default::default(),
             realization_matcher_skip: (0, 0),
             realization_aux_lemma_skip: (0, 0),
-            realization_snap: rustc_hash::FxHashMap::default(),
+            realization_snap: Default::default(),
             superseded: Default::default(),
             abandoned_theorem: None,
             refused_consts: Vec::new(),

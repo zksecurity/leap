@@ -3330,7 +3330,8 @@ fn replayed_installed_constants<C: Core>(
         let el = rt.elab();
         el.restore_realization(n);
         if el.in_file && let Some(i) = inst && !el.effects.consts.iter().any(|c| c.name == n) {
-            let c = el.m.engine().env.at(&el.m.engine().st, i as usize).clone();
+            let m = el.m.engine();
+            let c = m.env.at(&m.st, i as usize).clone();
             el.effects.consts.push(c);
         }
     }
@@ -13879,8 +13880,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
                 Some(s) => s,
                 None => empty_aux_lemmas_state(rt)?,
             };
-            let aux_len = rt.elab().realization_snap.get(&owner)
-                .map_or(rt.elab().module_aux_lemmas.len(), |&(_, a)| a);
+            let el = rt.host.elab_ref();
+            let aux_len = el.realization_snap.get(&owner)
+                .map_or(el.module_aux_lemmas.len(), |&(_, a)| a);
             (field6, aux, RealizingScope::Native(owner), None, aux_len)
         }
     };
