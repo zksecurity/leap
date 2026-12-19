@@ -20,6 +20,9 @@ thread_local! {
     /// The shared library of each precompiled module's library's link inputs (`set_natives`), and those loaded.
     static NATIVES: RefCell<rustc_hash::FxHashMap<String, std::path::PathBuf>> = RefCell::new(Default::default());
     static NATIVES_LOADED: RefCell<FxHashSet<std::path::PathBuf>> = RefCell::new(FxHashSet::default());
+    /// When set, limits eager startup `precompiled::install` to modules in the target's actual import closure
+    /// so unrelated dependencies loaded only for shared `startup/` caches never run native constructors.
+    static STARTUP_SCOPE: RefCell<Option<FxHashSet<String>>> = RefCell::new(None);
 }
 
 /// The shared library of the link inputs of each module's library (`moreLinkObjs`, `moreLinkLibs`, `extern_lib`s), which
@@ -54,6 +57,16 @@ pub(crate) fn is_precompiled(module: &str) -> bool {
     PRECOMPILED.with(|p| p.borrow().contains(module))
 }
 
+/// Limit eager startup precompiled installation to `scope` (`None` permits all loaded modules).
+pub fn set_startup_scope(scope: Option<FxHashSet<String>>) {
+    STARTUP_SCOPE.with(|s| *s.borrow_mut() = scope);
+}
+
+/// Whether `module` is permitted for eager startup native installation.
+pub(super) fn in_startup_scope(module: &str) -> bool {
+    STARTUP_SCOPE.with(|s| s.borrow().as_ref().is_none_or(|allowed| allowed.contains(module)))
+}
+
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
 /// Lake precompiles it.
 pub(super) fn load<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref<'_, Name>, decls: Ref<'_, Array<Any>>, exports: &[(Ref<'_, Name>, String)], content: [u8; 32]) {
@@ -71,8 +84,44 @@ pub(super) fn exports<'a>(entries: Option<Ref<'a>>) -> Vec<(Ref<'a, Name>, Strin
     }).collect()
 }
 
+/// Per-directory cache of `.so` filenames for [`stock_precompiled`] so startup scans each directory at most once
+/// instead of calling `read_dir` for every imported module.
+#[derive(Default)]
+pub(super) struct StockPrecompiledCache {
+    so_files: rustc_hash::FxHashMap<std::path::PathBuf, Vec<String>>,
+}
+
+impl StockPrecompiledCache {
+    pub(super) fn contains(&mut self, olean: &std::path::Path, module: &str) -> bool {
+        let Some(dir) = (0..module.split('.').count()).try_fold(olean, |p, _| p.parent()) else { return false };
+        let files = match self.so_files.get(dir) {
+            Some(files) => files,
+            None => {
+                let list: Vec<String> = std::fs::read_dir(dir)
+                    .map(|entries| {
+                        entries
+                            .flatten()
+                            .filter_map(|e| {
+                                let name = e.file_name().into_string().ok()?;
+                                name.ends_with(".so").then_some(name)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.so_files.entry(dir.to_path_buf()).or_insert(list)
+            }
+        };
+        if files.is_empty() {
+            return false;
+        }
+        let suffix = format!("_{}.so", module.replace('.', "_"));
+        files.iter().any(|n| n.ends_with(&suffix))
+    }
+}
+
 /// Whether Lake precompiled the module `module` whose olean is at `olean` (with or without its extension): stock's
 /// shared library for it, `PACKAGE_MODULE.so` with the name's components joined by `_`, lies in the library directory.
+#[cfg(test)]
 pub(super) fn stock_precompiled(olean: &std::path::Path, module: &str) -> bool {
     let Some(dir) = (0..module.split('.').count()).try_fold(olean, |p, _| p.parent()) else { return false };
     let suffix = format!("_{}.so", module.replace('.', "_"));
@@ -159,7 +208,7 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
 /// selects work. A declaration's image and offset identify the code we execute.
 #[derive(Default)]
 pub struct HotImports {
-    hits: rustc_hash::FxHashMap<u128, u32>,
+    hits: rustc_hash::FxHashMap<super::env::IrNameKey, u32>,
     compiled: FxHashSet<super::env::ModuleId>,
     waiting: std::collections::VecDeque<HotJob>,
     assigned: Option<(usize, HotJob)>,
@@ -202,7 +251,7 @@ impl HotImports {
     // importer's contribution so at least 64 need to execute the function.
     const HOT: u32 = 8192;
 
-    fn sample(&mut self, key: u128, n: u32) -> bool {
+    fn sample(&mut self, key: super::env::IrNameKey, n: u32) -> bool {
         let hits = self.hits.entry(key).or_default();
         if *hits >= Self::HOT { return false; }
         *hits += n.min(Self::HOT / 64);
@@ -210,7 +259,7 @@ impl HotImports {
     }
 
     /// Install completed libraries and prepare code for the next lanes. Return the number of images processed.
-    pub fn observe<C: Core>(&mut self, e: &mut super::Elab<C>, samples: Vec<(u128, u32)>) -> usize {
+    pub fn observe<C: Core>(&mut self, e: &mut super::Elab<C>, samples: Vec<(super::env::IrNameKey, u32)>) -> usize {
         if !super::is_multi_module_build() || native_mode() != NativeMode::On || super::cache_base_dir().is_some() { return 0; }
         let ready: Vec<_> = samples.into_iter().filter_map(|(k, n)| self.sample(k, n).then_some(k)).collect();
         if ready.is_empty() && self.finished.is_empty() { return 0; }
@@ -283,10 +332,52 @@ impl HotImports {
 fn hot_imports_require_repeated_use() {
     let mut hot = HotImports::default();
     for _ in 0..63 {
-        assert!(!hot.sample(1, u32::MAX));
-        assert!(!hot.sample(2, 2));
+        assert!(!hot.sample([1; 16], u32::MAX));
+        assert!(!hot.sample([2; 16], 2));
     }
-    assert!(hot.sample(1, u32::MAX));
-    assert!(!hot.sample(1, u32::MAX));
-    assert!(!hot.sample(2, 2));
+    assert!(hot.sample([1; 16], u32::MAX));
+    assert!(!hot.sample([1; 16], u32::MAX));
+    assert!(!hot.sample([2; 16], 2));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stock_precompiled_cache_matches_direct_scan() {
+        let root = std::env::temp_dir().join(format!("leap-stock-precompiled-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sub = root.join("Foo");
+        std::fs::create_dir_all(&sub).unwrap();
+        let olean_hit = sub.join("Bar.olean");
+        let olean_miss = sub.join("Baz.olean");
+        std::fs::write(&olean_hit, b"").unwrap();
+        std::fs::write(&olean_miss, b"").unwrap();
+        std::fs::write(root.join("pkg_Foo_Bar.so"), b"").unwrap();
+        std::fs::write(root.join("unrelated.txt"), b"").unwrap();
+
+        let mut cache = StockPrecompiledCache::default();
+        assert_eq!(cache.contains(&olean_hit, "Foo.Bar"), stock_precompiled(&olean_hit, "Foo.Bar"));
+        assert!(cache.contains(&olean_hit, "Foo.Bar"));
+        assert_eq!(cache.contains(&olean_miss, "Foo.Baz"), stock_precompiled(&olean_miss, "Foo.Baz"));
+        assert!(!cache.contains(&olean_miss, "Foo.Baz"));
+        assert_eq!(cache.so_files.len(), 1);
+        assert_eq!(cache.so_files[&root], vec!["pkg_Foo_Bar.so"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_scope_excludes_unrelated_precompiled_dependencies() {
+        set_startup_scope(None);
+        assert!(in_startup_scope("DepA"));
+        assert!(in_startup_scope("DepB"));
+
+        let scope: FxHashSet<String> = ["DepB".to_string()].into_iter().collect();
+        set_startup_scope(Some(scope));
+        assert!(!in_startup_scope("DepA"));
+        assert!(in_startup_scope("DepB"));
+
+        set_startup_scope(None);
+    }
 }

@@ -304,7 +304,7 @@ fn build_with(
     let deps = out.join("deps");
     std::fs::create_dir_all(&deps).expect("create OUT/deps");
     let _set_reader_lease = super::deps::acquire_reader_lease(&set.dir);
-    let (mut settings, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
+    let (settings, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
             let mut settings = super::options::resolve(project, lake_workspace, &targets);
@@ -323,12 +323,7 @@ fn build_with(
             (rows.settings(), rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
         }
     };
-    #[derive(serde::Deserialize)]
-    struct Precompile { precompile: bool }
-    crate::elab::lean_meta::precompiled::set_precompiled(settings.iter()
-        .filter(|(m, row)| !skip_precompile.contains(m.as_str())
-            && serde_json::from_str::<Precompile>(row.get()).expect("a resolved module's precompile flag").precompile)
-        .map(|(m, _)| m.clone()));
+    let mut settings = share_settings(settings);
     // `leap build`'s cache of module artifacts across builds, from which a plan's build takes the modules it has; a
     // program's run builds its one module afresh.
     let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none()).then(super::user_cache::UserCache::open);
@@ -410,23 +405,67 @@ fn build_with(
         |stripe| { let (order, lane) = stripe.plan(&layout, &selected, &held.present); (order, Some(lane)) },
     );
     if stripe.is_some() && order.is_empty() { return None; }
-    let static_roots: Vec<String> = if program_extra.is_empty() {
-        layout.roots(&order).into_iter().map(str::to_owned).collect()
-    } else {
-        let mut imported = vec![false; full_deps];
-        for &k in &order {
-            for &(j, _) in &layout.imports[k] {
-                if j < full_deps { imported[j] = true; }
-            }
-        }
-        (0..full_deps).filter(|&j| imported[j]).map(|j| layout.names[j].clone()).collect()
-    };
+    // Restrict eager precompiled native installation to modules actually reachable from this build's
+    // targets (`run_main` keeps full set scope since programs may dynamically import any set module).
+    #[derive(serde::Deserialize)]
+    struct Precompile { precompile: bool }
+    let reachable_names: Option<rustc_hash::FxHashSet<String>> = run_main.is_none().then(|| {
+        let reachable = layout.reachable(&order);
+        layout
+            .names
+            .iter()
+            .enumerate()
+            .filter(|&(k, _)| reachable[k])
+            .map(|(_, name)| name.clone())
+            .collect()
+    });
+    crate::elab::lean_meta::precompiled::set_precompiled(settings.iter()
+        .filter(|(m, row)| !skip_precompile.contains(m.as_str())
+            && reachable_names.as_ref().is_none_or(|allowed| allowed.contains(m.as_str()))
+            && serde_json::from_str::<Precompile>(row.get()).expect("a resolved module's precompile flag").precompile)
+        .map(|(m, _)| m.clone()));
+    crate::elab::lean_meta::precompiled::set_startup_scope(reachable_names.clone());
     // A running program may import any module of its set at run time (`Lean.importModules`): its run maps them all, and
     // runs at start the initializers of its static imports alone.
-    let (roots, startup_roots) = if run_main.is_some() {
+    let direct_roots = || -> Vec<String> {
+        if program_extra.is_empty() {
+            layout.roots(&order).into_iter().map(str::to_owned).collect()
+        } else {
+            let mut imported = vec![false; full_deps];
+            for &k in &order {
+                for &(j, _) in &layout.imports[k] {
+                    if j < full_deps { imported[j] = true; }
+                }
+            }
+            (0..full_deps).filter(|&j| imported[j]).map(|j| layout.names[j].clone()).collect()
+        }
+    };
+    let (roots, direct_fallback, startup_roots) = if run_main.is_some() {
         crate::elab::lean_meta::set_running_program();
-        (layout.names[..full_deps].to_vec(), static_roots)
-    } else { (static_roots, crate::elab::lean_meta::STOCK_STARTUP_ROOTS.map(String::from).to_vec()) };
+        (layout.names[..full_deps].to_vec(), None, direct_roots())
+    } else {
+        let direct = direct_roots();
+        let (roots, fallback) = if program_extra.is_empty()
+            && !toolchain
+            && let Some(layers) = set.layers
+        {
+            let dep_layer_end = if is_ws_set || layers.base > layers.toolchain {
+                layers.base
+            } else {
+                full_deps
+            };
+            let canonical: Vec<String> = layout
+                .canonical_roots(&order, layers.toolchain, dep_layer_end)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let fallback = (canonical != direct).then_some(direct);
+            (canonical, fallback)
+        } else {
+            (direct, None)
+        };
+        (roots, fallback, crate::elab::lean_meta::STOCK_STARTUP_ROOTS.map(String::from).to_vec())
+    };
     std::fs::write(deps.join("roots.txt"), roots.iter().map(|n| format!("{n}\n")).collect::<String>()).expect("write roots.txt");
     // The meta layer imports the dependencies alone; the project's modules are the build's own.
     startup_phase("input plan", &mut phase);
@@ -512,7 +551,13 @@ fn build_with(
     // The snapshot's own data from the snapshot itself; `snap` may be a run's mirror of it (`lean_meta::writable_snapshot`).
     let partial_axioms = bincode::deserialize(&std::fs::read(cache_lease.path.join(SET_PARTIAL_AXIOMS)).expect("the set's partial axiom exports"))
         .expect("the set's partial axiom exports");
-    let mut artifacts = super::artifacts::Artifacts::new(stripe.as_ref().map_or_else(|| out.join("artifacts"), Stripe::artifacts), &set, &layout, partial_axioms);
+    let mut artifacts = super::artifacts::Artifacts::new_with_digests(
+        stripe.as_ref().map_or_else(|| out.join("artifacts"), Stripe::artifacts),
+        &set,
+        &layout,
+        partial_axioms,
+        Some(&set_digests),
+    );
     if let Some(hashes) = early_kernel_hashes.take() {
         for (k, hash) in hashes {
             artifacts.set_kernel(k as usize, hash);
@@ -572,6 +617,7 @@ fn build_with(
     });
     crate::elab::lean_meta::set_multi_module_build(uncached_build_count >= 16 && !bundled);
     crate::elab::lean_meta::set_build_imports(&roots, startup_roots, &layout.names[full_deps..], images);
+    crate::elab::lean_meta::set_direct_imports(direct_fallback.zip(reachable_names));
     eprintln!("dependency snapshot prepared: {:.3} G instructions", (crate::instr::count_with_workers() - dependency_start) as f64 / 1e9);
     let i0 = crate::instr::raw();
     phase = i0;
@@ -606,7 +652,9 @@ fn build_with(
             start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, cache_source, can_project, &mut m.root_kernels.sources)
         };
         let start_early = (lanes.is_none() && prep.is_cached())
-            || (preselected_ws_kernel.is_none() && matches!(prep, KernelImagePrep::Projected(_)));
+            || (preselected_ws_kernel.is_none()
+                && (matches!(prep, KernelImagePrep::Projected(_))
+                    || (!*startup_only && prep.is_cached())));
         if start_early {
             let dep_img = prep.finish();
             let path = dep_img.lease.path.join("kernel.image");
@@ -2259,8 +2307,7 @@ fn deps_snapshot_with_hook(
             let loaded = super::par::map(chunk, |module| {
                 let a = module.open();
                 let (const_off, const_len, _) = a.place(Section::Constants).unwrap_or_else(|e| panic!("{}: {e}", module.header.module));
-                let const_bytes = a.section_lazy(Section::Constants).unwrap_or_else(|e| panic!("{}: {e}", module.header.module));
-                let sec = super::const_section::ConstSection::parse(const_bytes)
+                let sec = super::const_section::ConstSection::of_artifact(&a)
                     .unwrap_or_else(|e| panic!("{}: random-access constants section: {e}", module.header.module));
                 sec.prefault_index();
                 let rec_bytes = a.section(Section::Records).unwrap_or_else(|e| panic!("{}: {e}", module.header.module)).to_vec();
@@ -2269,8 +2316,7 @@ fn deps_snapshot_with_hook(
             for (offset_k, ((a, const_off, const_len, rec_bytes), module)) in loaded.into_iter().zip(chunk.iter()).enumerate() {
                 let k = start_k + offset_k;
                 lazy_modules.push((module.hash, const_off, const_len));
-                let const_bytes = a.section_lazy(Section::Constants).unwrap_or_else(|e| panic!("{}: {e}", module.header.module));
-                let sec = super::const_section::ConstSection::parse(const_bytes)
+                let sec = super::const_section::ConstSection::of_artifact(&a)
                     .unwrap_or_else(|e| panic!("{}: random-access constants section: {e}", module.header.module));
                 let mut memo = super::const_section::DecodeMemo::default();
                 let mut sink = super::const_section::MutStoreSink { st: &mut st, persist: false, renamed: &empty_renames };
@@ -3178,7 +3224,7 @@ fn load_parser_bootstrap(set: super::deps::DependencySet, names: &mut crate::nam
     st.names = std::mem::take(names);
     let mut consts = Vec::new();
     for module in set.modules {
-        let artifact = module.open();
+        let artifact = module.open_whole();
         let bytes = artifact.section(crate::artifact::Section::Constants).expect("parser bootstrap constants");
         let (next, cs) = crate::ingest::read_module(st, bytes);
         st = next;
@@ -3273,6 +3319,27 @@ impl Cx {
     }
 }
 
+/// Modules in a library usually share a settings row. Intern by the exact JSON bytes
+/// used in the module cache key, including any per-module command-line overrides.
+pub(super) type Settings = std::collections::HashMap<String, std::sync::Arc<serde_json::value::RawValue>>;
+
+fn share_settings(rows: std::collections::HashMap<String, Box<serde_json::value::RawValue>>) -> Settings {
+    use std::sync::Arc;
+    let mut shared = FxHashMap::<String, Arc<serde_json::value::RawValue>>::default();
+    rows.into_iter().map(|(module, row)| {
+        let value = match shared.get(row.get()) {
+            Some(value) => Arc::clone(value),
+            None => {
+                let key = row.get().to_owned();
+                let value = Arc::from(row);
+                shared.insert(key, Arc::clone(&value));
+                value
+            }
+        };
+        (module, value)
+    }).collect()
+}
+
 /// Module `k`'s module key in the user's cache over the toolchain's set of key `base`: its source and its Lake settings
 /// `settings`.
 pub(super) fn module_cache_key(
@@ -3357,7 +3424,10 @@ fn embeds_source_path(
         return Ok(true);
     }
     let artifact = crate::artifact::Artifact::open(store, hash)?;
-    Ok(needles.iter().any(|n| artifact.contains_bytes(n)))
+    for n in &needles {
+        if artifact.contains_bytes(n)? { return Ok(true); }
+    }
+    Ok(false)
 }
 
 pub(super) fn enter_module(cx: &mut Cx, m: &str) -> crate::name::Name {
@@ -3421,7 +3491,13 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     // `include_str` match stock Lake. Synthetic stock-export layouts canonicalize their symlink farms in `Layout::place`.
     // `lean` reads its file as bytes and decodes them lossily (`decodeLossyUTF8`); `mkInputContext` normalizes its line
     // endings (`String.crlfToLf`, which keeps every character's line and column).
-    let text = std::fs::read(file).map(|b| crlf_to_lf(decode_lossy_utf8(&b)));
+    let text = std::fs::read(file).map(|b| {
+        let s = crlf_to_lf(decode_lossy_utf8(&b));
+        match crate::parse::module::strip_hash_lang(&s) {
+            Ok(rest) if rest.len() != s.len() => rest.to_owned(),
+            _ => s,
+        }
+    });
     let name = enter_module(cx, m);
     stages.load += crate::instr::raw() - i0;
     if let Some(reason) = cx.e.m.import_conflict() {
@@ -3676,23 +3752,92 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                     && !terminal
                     && stop_after.is_none()
                     && !crate::tactic_dump::enabled()
-                    && e.m.kernel.is_some();
+                    && e.m.kernel.is_some()
+                    && (!e.m.kernel_pending.is_empty()
+                        || e.m.kernel.as_ref().is_some_and(|kernel| kernel.has_pending_batch() || kernel.has_parked()));
                 if can_defer {
-                    match e.capture_pending_lint(&top_ref, all.clone()) {
-                        Ok(Some((lint, _))) => {
-                            let module_msg_slot = e.module_messages_len();
-                            captured_lint = Some(DriverPendingLint {
-                                lint,
-                                module_msg_slot,
-                                cmd_idx: k,
-                                cmd_line,
-                                kind: kind.clone(),
-                                from_handler: !std::rc::Rc::ptr_eq(&text, &fe.file.src),
-                            });
-                            stages.elaborated(i0, meta0, workers0);
+                    // Submit the command's declarations first so the background kernel worker checks them
+                    // while `prepare_frontend_linters_for_driver` converts the command's info trees. If the
+                    // batch has already finished by then, lint in place without freezing the environment.
+                    if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
+                        stages.elaborated(i0, meta0, workers0);
+                        return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
+                    }
+                    match e.prepare_frontend_linters_for_driver(&top_ref) {
+                        Ok(Some(prepared)) => {
+                            let kernel_done = match e.m.kernel.as_mut() {
+                                Some(kernel) => match kernel.try_finish(2) {
+                                    Ok(done) => done,
+                                    Err(reason) => {
+                                        stages.elaborated(i0, meta0, workers0);
+                                        return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
+                                    }
+                                },
+                                None => true,
+                            };
+                            if kernel_done {
+                                let own_refusals = e.m.kernel.as_mut()
+                                    .map_or_else(Vec::new, |k| k.take_refusals_of(&e.m.st, &all));
+                                if !own_refusals.is_empty() {
+                                    let mut cmd_consts = std::mem::take(&mut e.effects.consts);
+                                    e.apply_refusal_fallbacks(&own_refusals, &mut cmd_consts);
+                                    e.apply_refusal_fallbacks(&own_refusals, &mut consts);
+                                    e.effects.consts = cmd_consts;
+                                }
+                                let linted = e.prepare_async_linter_tasks(own_refusals)
+                                    .and_then(|()| e.run_prepared_frontend_linters_sync(prepared));
+                                e.clear_linted_trees();
+                                if linted.is_ok() { errors = e.command_logged_errors(); }
+                                stages.elaborated(i0, meta0, workers0);
+                                if let Err(x) = linted {
+                                    let reason = message(e, x);
+                                    return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
+                                }
+                            } else {
+                                match e.capture_pending_lint_from_prepared(&top_ref, all.clone(), prepared) {
+                                    Ok(Some(lint)) => {
+                                        let module_msg_slot = e.module_messages_len();
+                                        captured_lint = Some(DriverPendingLint {
+                                            lint,
+                                            module_msg_slot,
+                                            cmd_idx: k,
+                                            cmd_line,
+                                            kind: kind.clone(),
+                                            from_handler: !std::rc::Rc::ptr_eq(&text, &fe.file.src),
+                                        });
+                                        stages.elaborated(i0, meta0, workers0);
+                                    }
+                                    Ok(None) => {
+                                        let (linted, later) = match lint_command_sync(e, &cx.unloaded, stages, &top_ref, &all, &mut consts, lint_in_place, true, false) {
+                                            Ok(l) => (l.linted.map(|_| ()), l.later),
+                                            Err(reason) => return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason }),
+                                        };
+                                        let linted = linted.and_then(|()| {
+                                            let mut cmd_consts = std::mem::take(&mut e.effects.consts);
+                                            let r = if later.is_empty() { Ok(()) } else {
+                                                e.apply_refusal_fallbacks(&later, &mut consts);
+                                                e.report_kernel_refusals_in_command(later, &mut cmd_consts)
+                                            };
+                                            e.effects.consts = cmd_consts;
+                                            r
+                                        });
+                                        if linted.is_ok() { errors = e.command_logged_errors(); }
+                                        stages.elaborated(i0, meta0, workers0);
+                                        if let Err(x) = linted {
+                                            let reason = message(e, x);
+                                            return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
+                                        }
+                                    }
+                                    Err(x) => {
+                                        stages.elaborated(i0, meta0, workers0);
+                                        let reason = message(e, x);
+                                        return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason });
+                                    }
+                                }
+                            }
                         }
                         Ok(None) => {
-                            let (linted, later) = match lint_command_sync(e, &cx.unloaded, stages, &top_ref, &all, &mut consts, lint_in_place, true) {
+                            let (linted, later) = match lint_command_sync(e, &cx.unloaded, stages, &top_ref, &all, &mut consts, lint_in_place, true, false) {
                                 Ok(l) => (l.linted.map(|_| ()), l.later),
                                 Err(reason) => return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason }),
                             };
@@ -3719,7 +3864,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                         }
                     }
                 } else {
-                    let (linted, later, later_packed) = match lint_command_sync(e, &cx.unloaded, stages, &top_ref, &all, &mut consts, lint_in_place, true) {
+                    let (linted, later, later_packed) = match lint_command_sync(e, &cx.unloaded, stages, &top_ref, &all, &mut consts, lint_in_place, true, false) {
                         Ok(l) => (l.linted.map(|_| ()), l.later, l.later_packed),
                         Err(reason) => return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason }),
                     };
@@ -4077,6 +4222,7 @@ pub(super) fn lint_command_sync(
     module_consts: &mut Vec<crate::env::Const>,
     lint_in_place: bool,
     kernel_ready: bool,
+    keep_trees: bool,
 ) -> Result<LintedCommand, String> {
     let own: Vec<crate::name::Name> = all.iter().copied().filter(|&n| !lint_in_place || !e.declared_async(n)).collect();
     let waited = kernel_ready && !all.is_empty() && e.m.kernel.is_some();
@@ -4129,7 +4275,11 @@ pub(super) fn lint_command_sync(
         e.clear_linted_trees();
         return Ok(LintedCommand { linted: Err(x), waited, later, later_packed });
     }
-    let linted = e.lean_meta_frontend_linters_with_trees(top_ref);
+    let linted = if keep_trees {
+        e.lean_meta_frontend_linters_with_trees(top_ref)
+    } else {
+        e.lean_meta_frontend_linters_for_driver(top_ref)
+    };
     e.clear_linted_trees();
     Ok(LintedCommand { linted, waited, later, later_packed })
 }
@@ -4390,7 +4540,13 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         olean_fault("decode", m);
         // The module starts as its header starts it ([`module`]), Lake's settings and its imports' initializers included:
         // what those register (simp, simproc and grind sets, options) is what its records' Lean code finds.
-        let text = std::fs::read(file).map(|b| crlf_to_lf(decode_lossy_utf8(&b))).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?;
+        let text = std::fs::read(file).map(|b| {
+            let s = crlf_to_lf(decode_lossy_utf8(&b));
+            match crate::parse::module::strip_hash_lang(&s) {
+                Ok(rest) if rest.len() != s.len() => rest.to_owned(),
+                _ => s,
+            }
+        }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?;
         let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
         cx.e.new_file(name, stock.visibility["module"] == true);
         let has_noindex = stock.consts.iter().any(|c| {
@@ -5207,7 +5363,7 @@ fn crlf_to_lf(text: String) -> String {
 
 /// Lean's `decodeLossyUTF8` (`lean_mk_string_from_bytes`): the bytes as UTF-8, each byte that does not start a valid
 /// encoding (`validate_utf8_one`) with the continuation bytes after it replaced by U+FFFD.
-fn decode_lossy_utf8(b: &[u8]) -> String {
+pub(crate) fn decode_lossy_utf8(b: &[u8]) -> String {
     // The length of the valid encoding at `i`, if there is one.
     let one = |i: usize| -> Option<usize> {
         let c = b[i] as u32;
@@ -5612,6 +5768,16 @@ mod tests {
     use crate::expr::{BI, Base, E, Expr, Exprs, KVal};
     use crate::level::LevelStore;
     use crate::name::{Name, Names};
+
+    #[test]
+    fn settings_share_identical_bytes_only() {
+        let rows = [("A", "[]"), ("B", "[]"), ("C", "[ ]")].into_iter()
+            .map(|(name, raw)| (name.to_owned(), serde_json::from_str(raw).unwrap())).collect();
+        let settings = super::share_settings(rows);
+        assert!(std::sync::Arc::ptr_eq(&settings["A"], &settings["B"]));
+        assert!(!std::sync::Arc::ptr_eq(&settings["A"], &settings["C"]));
+        assert_eq!(settings["C"].get(), "[ ]");
+    }
 
     fn store() -> Store {
         let mut st = Store { names: Names::new(), lv: LevelStore::new(), ex: Exprs::new(Base::default(), Vec::new(), Vec::new(), Vec::new()),
