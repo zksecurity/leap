@@ -782,14 +782,25 @@ fn proof_pool_runs_a_linter_registered_by_an_import_initializer() {
     let linter = r#"module
 public meta import Lean.Elab.Command
 public meta import Lean.Linter.Util
+public meta import Lean.Elab.Tactic.BuiltinTactic
 public meta section
 open Lean Elab Command Linter
+syntax (name := provePair) "prove_pair " ident ident : command
+elab_rules : command
+  | `(command| prove_pair $a:ident $b:ident) => do
+    for name in #[a, b] do
+      elabCommand (← `(command| theorem $name : True := by exact True.intro))
+
 initialize poolTask : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 1)
 def poolLinter : Linter where
   run := fun stx => do
     if stx.isMissing then throwError "expected command syntax"
     unless (← poolTask.get).get == 1 do throwError "wrong task result"
     poolTask.set (Task.spawn fun _ => 1)
+    if stx.isOfKind ``provePair then
+      let names := (← getInfoTrees).toList.flatMap getDeclsByBody
+      unless names == [stx[1].getId, stx[2].getId] do
+        throwError "expected both forwarded proof bodies, got {names}"
     if stx.isOfKind ``Lean.Parser.Command.declaration then
       let name := stx[1][1][0].getId
       let env ← getEnv
@@ -809,7 +820,8 @@ def poolModuleLinter : ModuleLinter where
 initialize addLinter poolLinter
 initialize addModuleLinter poolModuleLinter
 "#;
-    let source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
+    let mut source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
+    source.push_str("prove_pair firstLeft firstRight\nprove_pair nextLeft nextRight\n");
     let project = check_project(&[("CompPoly.Bivariate.Bytes", linter), ("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
 }
