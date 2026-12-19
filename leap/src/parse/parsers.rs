@@ -518,18 +518,6 @@ impl Parsers {
         out.into_iter().collect()
     }
 
-    /// Drop startup import-loading tables after the sole module's `fe.start` has materialized its `Scope`.
-    pub fn drop_startup_bases(&mut self) {
-        self.builtin = Scope { tokens: TokenTable::default(), cats: Default::default(), scoped: Default::default(), deferred_scoped: Default::default(), active: Default::default(), kinds: Default::default() };
-        self.modules = Default::default();
-        self.lane_modules = Default::default();
-        self.scopes = Default::default();
-        self.layers = Vec::new();
-        self.bases = Default::default();
-        self.dependencies = Default::default();
-        self.base_layers = Default::default();
-    }
-
     /// Freeze inherited zygote parser tables so a forked lane writes only to its own overlay.
     pub fn layer_for_lane(&mut self) {
         self.lane_mode = true;

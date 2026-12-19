@@ -257,7 +257,7 @@ impl BranchProofSignature {
         extra_exprs.push(commit.ty);
         extra_exprs.extend(e.section_fvars.iter().map(|&(_, ex)| ex));
         extra_exprs.extend(e.expr_stx.iter().copied());
-        let body_pkt = BranchBodyInputs::capture_pruned(body, &e.m, &e.file_text, &extra_ctxs, &extra_fvars, &extra_exprs);
+        let body_pkt = BranchBodyInputs::capture(body, &e.m, &e.file_text, &extra_ctxs, &extra_fvars, &extra_exprs);
         let commit_pkt = BranchCommitInputs::capture(commit, &e.m);
         let syntax = |s| BranchSyntax::capture(s, &e.m.st, &e.file_text);
         let expansions = e.term_reader.expansions.iter().map(|(a, b)| (syntax(a), syntax(b))).collect();

@@ -92,7 +92,6 @@ impl Entries {
 
     /// A position in the log, valid across environment selection.
     pub fn len(&self) -> usize { self.records.len() }
-    pub fn is_empty(&self) -> bool { self.iter().next().is_none() }
     pub fn truncate(&mut self, n: usize) { self.records.truncate(n); }
     pub fn clear(&mut self) {
         self.records.clear();

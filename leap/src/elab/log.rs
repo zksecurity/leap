@@ -239,10 +239,10 @@ impl MessageLog {
         log.errors = log.items.iter().filter(|m| m.severity == Severity::Error).count();
     }
 
-    pub fn errors_since(&self, from: usize) -> Vec<String> {
+    fn unreported_errors(&self) -> Vec<String> {
         if !self.has_errors() { return Vec::new(); }
-        self.iter().skip(from)
-            .filter(|m| m.severity == Severity::Error).map(|m| m.text().to_owned()).collect()
+        self.iter().filter(|m| !m.reported && m.severity == Severity::Error)
+            .map(|m| m.text().to_owned()).collect()
     }
 }
 
@@ -544,8 +544,7 @@ impl<C: Core> Elab<C> {
     }
 
     fn report_command_log(&mut self, messages: &MessageLog, extra_errors: Vec<String>) -> Vec<String> {
-        let mut errors: Vec<_> = messages.iter().filter(|m| !m.reported && m.severity == Severity::Error)
-            .map(|m| m.text().to_owned()).collect();
+        let mut errors = messages.unreported_errors();
         errors.extend(extra_errors);
         if errors.is_empty() {
             errors.extend(messages.suppressed_kernel_refusals.iter().cloned());
