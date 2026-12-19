@@ -4190,31 +4190,40 @@ fn frontend_lint_commands_addr<C: Core>(rt: &mut Rt<MetaHost<C>>) -> Option<usiz
     addr
 }
 
-/// The reference cells `[init]` declarations hold, as their values (no field) or in a field of them (`Std.Mutex`), by
-/// address, with the declaration's name and the field.
-fn initialized_ref_holders<C: Core>(rt: &mut Rt<MetaHost<C>>) -> rustc_hash::FxHashMap<usize, (String, Option<usize>)> {
-    let mut fs: Vec<(String, u32)> = rt.inits.keys().copied().filter(|&f| rt.has_value(f)).map(|f| (rt.name_of(f), f)).collect();
-    fs.sort_unstable();
-    let mut out = rustc_hash::FxHashMap::default();
-    for (name, f) in fs {
+/// Of the reference cells `cells`, those `[init]` declarations hold, as their values (no field) or in a field of them
+/// (`Std.Mutex`), by address, with the declaration's name and the field.
+fn initialized_ref_holders<C: Core>(
+    rt: &mut Rt<MetaHost<C>>, cells: &rustc_hash::FxHashSet<usize>,
+) -> rustc_hash::FxHashMap<usize, (String, Option<usize>)> {
+    let fs: Vec<u32> = rt.inits.keys().copied().filter(|&f| rt.has_value(f)).collect();
+    let mut best: rustc_hash::FxHashMap<usize, (String, u32, Option<usize>)> = rustc_hash::FxHashMap::default();
+    for f in fs {
         let Ok(v) = rt.call_objs(f, Vec::new()) else { continue };
         let v = v.borrow();
-        let mut cells = Vec::new();
+        let mut held = Vec::new();
         if v.as_any_ref().is_some() {
-            cells.push((v.addr(), None));
+            held.push((v.addr(), None));
         } else if !v.is_scalar() && v.obj_tag() <= usize::from(lean_rt::obj::MAX_CTOR_TAG) {
             for i in 0..v.num_objs() {
                 let field = v.field(i);
                 if field.as_any_ref().is_some() {
-                    cells.push((field.addr(), Some(i)));
+                    held.push((field.addr(), Some(i)));
                 }
             }
         }
-        for (cell, field) in cells {
-            out.entry(cell).or_insert_with(|| (name.clone(), field));
+        let mut name: Option<String> = None;
+        for (cell, field) in held {
+            if !cells.contains(&cell) {
+                continue;
+            }
+            // A cell two declarations hold is named by the first of them by `(name, f)`, keeping its earliest field.
+            let n = name.get_or_insert_with(|| rt.name_of(f));
+            if best.get(&cell).is_none_or(|(held_by, held_f, _)| (n.as_str(), f) < (held_by.as_str(), *held_f)) {
+                best.insert(cell, (n.clone(), f, field));
+            }
         }
     }
-    out
+    best.into_iter().map(|(cell, (name, _, field))| (cell, (name, field))).collect()
 }
 
 /// A watched command observed `fileName`. When it is diagnostic (it leaves the environment, its scopes and the parser
@@ -4322,7 +4331,7 @@ fn diagnostic_command_digest<C: Core>(
     let mut h = blake3::Hasher::new_derive_key("leap fileName diagnostic command v1");
     let mut named = Vec::with_capacity(changed.len());
     if !changed.is_empty() {
-        let holders = initialized_ref_holders(rt);
+        let holders = initialized_ref_holders(rt, &changed.iter().map(|(addr, ..)| *addr).collect());
         for (addr, _, _, value) in &changed {
             let (name, field) = holders.get(addr)?.clone();
             let mut vh = blake3::Hasher::new();

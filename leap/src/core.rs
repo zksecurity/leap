@@ -576,6 +576,8 @@ pub trait Core: 'static {
     fn with_zeta_delta<T>(&mut self, on: bool, set: rustc_hash::FxHashSet<u32>, f: impl FnOnce(&mut Self) -> T) -> T;
     /// The current `zetaDelta` and `zetaDeltaSet`.
     fn zeta_delta_config(&self) -> (bool, rustc_hash::FxHashSet<u32>);
+    /// Current `zetaDelta` when no explicit `zetaDeltaSet`, custom `can_unfold`, or zeta tracking is active.
+    fn zeta_delta_cache_key(&self) -> Option<bool>;
     /// `with_zeta_delta` in two halves, for code outside `Core`; `None` when the configuration is already that.
     fn enter_zeta_delta(&mut self, on: bool, set: rustc_hash::FxHashSet<u32>) -> Option<crate::meta::ZetaSaved>;
     fn exit_zeta_delta(&mut self, saved: Option<crate::meta::ZetaSaved>);
@@ -1916,6 +1918,9 @@ impl Core for Meta {
     }
     fn zeta_delta_config(&self) -> (bool, rustc_hash::FxHashSet<u32>) {
         (self.zeta_delta, self.zeta_delta_set.clone())
+    }
+    fn zeta_delta_cache_key(&self) -> Option<bool> {
+        self.config_stashable().then_some(self.zeta_delta)
     }
     fn enter_zeta_delta(&mut self, on: bool, set: rustc_hash::FxHashSet<u32>) -> Option<crate::meta::ZetaSaved> {
         (self.zeta_delta != on || self.zeta_delta_set != set).then(|| Meta::enter_zeta_delta(self, on, set))

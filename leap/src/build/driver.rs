@@ -344,6 +344,7 @@ fn build_with(
     let started_list = super::startup_files::prefetch(inputs, &set, &base, selected_build_count);
     let mut precomputed_user_cache = None;
     let mut preselected_ws_kernel = None;
+    let mut preselected_dep_sections: Option<Vec<(u32, crate::artifact::Hash)>> = None;
     if lanes.is_some()
         && matches!(inputs, super::Inputs::Plan { .. })
         && !toolchain
@@ -365,6 +366,7 @@ fn build_with(
         let mut precomputed = super::checkpoint::precompute_user_cache(&layout, &selected, &ci);
         if super::checkpoint::has_ws_kernel_candidates(cache_source)
             && let Some(dep_sections) = try_read_dep_kernel_sections(&set, cache_source)
+                .or_else(|| is_ws_set.then(|| expected_ws_dep_kernel_sections(&set, cache_source)).flatten())
             && let Some(pre) = super::checkpoint::select_reusable_ws_kernel(
                 cache_source,
                 &dep_sections,
@@ -389,6 +391,7 @@ fn build_with(
                     }
                 }
                 preselected_ws_kernel = Some(pre);
+                preselected_dep_sections = Some(dep_sections);
             }
         }
         precomputed_user_cache = Some(precomputed);
@@ -430,10 +433,32 @@ fn build_with(
     startup_phase("input plan", &mut phase);
     let snap = deps.join("snap");
     let mut bootstrap_lease_early: Option<DependencyImage> = None;
+    let mut preselected_dep_lease: Option<DependencyImage> = None;
+    let mut preselected_ws_fallback_dep: Option<super::checkpoint::WsFallbackDep> = None;
     let mut deferred_dep_replay: Option<DeferredDepKernelReplay> = None;
     let mut early_kernel_hashes: Option<Vec<(u32, crate::artifact::Hash)>> = None;
     let mut early_image_slots: Option<(Vec<u32>, u32)> = None;
     let mut pending_live_ws_placed: Option<Vec<crate::kernel::worker::SectionAt>> = None;
+    if is_ws_set
+        && preselected_ws_kernel.is_some()
+        && let Some(expected_sections) = preselected_dep_sections.take()
+    {
+        let placed = place_kernel_sections(&set);
+        early_kernel_hashes = Some(placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect());
+        if let Some(dep_img) = try_cached_ws_bootstrap(&set, &placed, cache_source) {
+            preselected_dep_lease = Some(dep_img);
+        } else {
+            let manifest_meta = dep_manifest_meta_for(&set, &placed);
+            preselected_ws_fallback_dep = Some(super::checkpoint::WsFallbackDep::BuildOnDemand {
+                source: cache_source.to_path_buf(),
+                key: KernelImageKeys::dependencies().key(&set.key()),
+                placed,
+                expected_sections,
+                manifest_meta,
+                dep_partial_axioms_len: 0,
+            });
+        }
+    }
     let early_live_ws = is_ws_set
         && program_extra.is_empty()
         && stripe.is_none()
@@ -493,6 +518,11 @@ fn build_with(
         for (k, hash) in hashes {
             artifacts.set_kernel(k as usize, hash);
         }
+    }
+    if let Some(super::checkpoint::WsFallbackDep::BuildOnDemand { dep_partial_axioms_len, .. }) =
+        preselected_ws_fallback_dep.as_mut()
+    {
+        *dep_partial_axioms_len = artifacts.partial_axioms().len();
     }
     startup_phase("artifact store", &mut phase);
     let set_data: Vec<super::deps::SetModuleData> = crate::json::from_slice_deep(&std::fs::read(cache_lease.path.join(SET_DATA)).expect("the set's module data"))
@@ -562,7 +592,11 @@ fn build_with(
     let set_renamed = visible_renames(&set_renames, |_| true);
     let set_renamed_stock = renamed_stock(&set_renames);
     let mut modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
-    let kernel_prep = if bootstrap_lease_early.is_some() || deferred_dep_replay.is_some() {
+    let kernel_prep = if bootstrap_lease_early.is_some()
+        || deferred_dep_replay.is_some()
+        || preselected_dep_lease.is_some()
+        || preselected_ws_fallback_dep.is_some()
+    {
         None
     } else if kernel_worker.is_ok() {
         let can_project = set.layers.is_some() && layout.dep_end == layout.deps && stripe.is_none() && run_main.is_none();
@@ -819,7 +853,11 @@ fn build_with(
     eprintln!("dependencies loaded: {} constants, {:.2} G instructions", cx.e.m.env.len(), load as f64 / 1e9);
     // Held to the end of the build, as the dependency snapshot's lease is.
     let has_early_bootstrap = bootstrap_lease_early.is_some();
-    let mut bootstrap_lease = bootstrap_lease_early.or_else(|| kernel_prep.map(|prep| prep.finish()));
+    let mut bootstrap_lease = bootstrap_lease_early
+        .or(preselected_dep_lease)
+        .or_else(|| kernel_prep.map(|prep| prep.finish()));
+    let mut _fallback_dep_lease: Option<DependencyImage> = None;
+    let mut _ws_kernel_lease: Option<std::fs::File> = None;
     let mut _live_ws_base_lease: Option<std::fs::File> = None;
     startup_phase("dependencies' kernel image", &mut phase);
     // A lanes build's startup ends when the zygote has warmed what the lanes share, just before it forks them.
@@ -906,17 +944,33 @@ fn build_with(
             && cached.is_some()
             && cx.e.m.root_kernels.sources.image_slots.is_none())
             .then_some(cache_source);
+        let can_arm_ws_capture = !defer_kernel_init
+            && is_ws_set
+            && matches!(inputs, super::Inputs::Plan { .. })
+            && !toolchain
+            && parser_bootstrap.is_none()
+            && cached.is_some()
+            && cx.e.m.kernel.is_some()
+            && cx.e.m.root_kernels.sources.image_slots.is_none();
         let mut zygote = super::checkpoint::Zygote::new(&mut cx, &layout, &selected, lanes, &mut held, cached, dep_kernel_cache, defer_kernel_init, precomputed_user_cache);
+        zygote.set_pending_dep_write(deferred_dep_write.take());
         zygote.publish_cached();
-        let _ws_kernel_lease = if defer_kernel_init {
-            zygote.init_kernel_image(
-                bootstrap_lease.as_ref().expect("the dependencies' kernel image"),
+        if defer_kernel_init {
+            let fallback_dep = preselected_ws_fallback_dep.take().unwrap_or_else(|| {
+                let dep_img = bootstrap_lease.as_ref().expect("the dependencies' kernel image");
+                super::checkpoint::WsFallbackDep::Ready {
+                    path: dep_img.lease.path.join("kernel.image"),
+                    sections: dep_img.sections.clone(),
+                }
+            });
+            _ws_kernel_lease = zygote.init_kernel_image(
+                fallback_dep,
                 ws_kernel_source,
                 preselected_ws_kernel,
-            )
-        } else {
-            None
-        };
+            );
+        } else if can_arm_ws_capture {
+            zygote.arm_ws_kernel_capture(cache_source);
+        }
         if zygote.remaining_unpublished() > 1 {
             if zygote.is_remaining_chain() {
                 zygote.finish_before_fork();
@@ -951,6 +1005,8 @@ fn build_with(
                 zygote.save_dependency_kernel_image(&set_hashes, dep_toolchain_len, cache_source, layout.dep_end);
             }
             deferred_ws_restage = zygote.start_and_detach_ws_kernel_restage();
+            deferred_dep_write = zygote.take_pending_dep_write();
+            _fallback_dep_lease = zygote.take_fallback_dep_lease();
             drop(zygote);
             let only_name = layout.names[only_k].clone();
             settings.retain(|k, _| k == &only_name);
@@ -993,18 +1049,20 @@ fn build_with(
                 if code == 0 && can_save_dep_kernel {
                     zygote.save_dependency_kernel_image(&set_hashes, dep_toolchain_len, cache_source, layout.dep_end);
                 }
-                zygote.finish_pending_ws_kernel_restage();
-                crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
-                drop(zygote);
                 if code == 0 {
-                    if let Some(dep_write) = deferred_dep_write.take() {
-                        dep_write.finish(&mut cx.e.m.kernel);
-                    }
-                    drop(cx.e.m.kernel.take());
+                    zygote.finish_pending_dep_write();
+                    zygote.finish_pending_ws_kernel_restage();
                 } else {
-                    drop(cx.e.m.kernel.take());
-                    drop(deferred_dep_write.take());
+                    deferred_dep_write = zygote.take_pending_dep_write();
+                    if deferred_dep_write.is_none() {
+                        zygote.finish_pending_ws_kernel_restage();
+                    }
                 }
+                crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
+                _fallback_dep_lease = zygote.take_fallback_dep_lease();
+                drop(zygote);
+                drop(cx.e.m.kernel.take());
+                drop(deferred_dep_write.take());
                 std::mem::forget(cx);
                 return Some(code);
             }
@@ -2493,6 +2551,38 @@ pub(super) fn try_read_dep_kernel_sections(
     (secs.len() == set.modules.len()).then_some(secs)
 }
 
+/// Build the expected kernel section replay order for `placed` over an optional base prefix replay order
+/// `base_secs`, shared between [`try_start_live_ws_replay`] and [`expected_ws_dep_kernel_sections`].
+fn merge_base_dep_order(
+    placed: &[crate::kernel::worker::SectionAt],
+    base_secs: Option<&[(u32, crate::artifact::Hash)]>,
+) -> Vec<(u32, crate::artifact::Hash)> {
+    let mut order: Vec<(u32, crate::artifact::Hash)> =
+        placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect();
+    if let Some(base) = base_secs {
+        let start = base.len();
+        if start > 0 && start < order.len() {
+            order[..start].copy_from_slice(base);
+        }
+    }
+    order
+}
+
+/// Compute the kernel section replay order for a workspace-prefix dependency set (`ws-sets/`) when its
+/// `ws-snapshots/<key>-image` has not been materialized on disk, matching [`try_start_live_ws_replay`]'s exact
+/// `recorded_order` (`base_secs` followed by sequential suffix sections).
+fn expected_ws_dep_kernel_sections(
+    set: &super::deps::DependencySet,
+    source: &Path,
+) -> Option<Vec<(u32, crate::artifact::Hash)>> {
+    if set.modules.is_empty() {
+        return None;
+    }
+    let placed = place_kernel_sections(set);
+    let base = find_base_kernel_image(set, source, &placed);
+    Some(merge_base_dep_order(&placed, base.as_ref().map(|(_, secs, _)| secs.as_slice())))
+}
+
 /// Project a cached superset kernel image (`ws-kernels/` for a workspace-prefix set, or `snapshots/*-image-<version>`
 /// for a dependency set such as a project importing a subset of Mathlib) onto `set`'s compact elaborator layout,
 /// translating module indices only at kernel entry via `sources.image_slots`.
@@ -2570,7 +2660,24 @@ fn place_kernel_sections(set: &super::deps::DependencySet) -> Vec<crate::kernel:
     placed
 }
 
-type DepManifestMeta = (usize, Vec<(u32, String, crate::artifact::Hash, crate::artifact::Hash)>);
+pub(super) type DepManifestMeta = (usize, Vec<(u32, String, crate::artifact::Hash, crate::artifact::Hash)>);
+
+fn dep_manifest_meta_for(
+    set: &super::deps::DependencySet,
+    placed: &[crate::kernel::worker::SectionAt],
+) -> Option<DepManifestMeta> {
+    set.layers.filter(|l| l.toolchain > 0 && l.toolchain < set.modules.len()).map(|l| {
+        let entries = set.modules[l.toolchain..]
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let k = l.toolchain + i;
+                (k as u32, m.header.module.clone(), m.hash, placed[k].hash)
+            })
+            .collect();
+        (l.toolchain, entries)
+    })
+}
 
 struct DeferredDepKernelReplay {
     key: String,
@@ -2584,7 +2691,7 @@ struct DeferredDepKernelReplay {
     manifest_meta: Option<DepManifestMeta>,
 }
 
-struct DetachedDepKernelWrite {
+pub(super) struct DetachedDepKernelWrite {
     worker_pid: u32,
     _staging: super::cache::WsDepStaging,
     image: std::path::PathBuf,
@@ -2595,7 +2702,13 @@ struct DetachedDepKernelWrite {
 }
 
 impl DetachedDepKernelWrite {
-    fn finish(self, kernel: &mut Option<crate::kernel::worker::BuildKernel>) {
+    pub(super) fn is_done(&self, kernel: &mut Option<crate::kernel::worker::BuildKernel>) -> bool {
+        let alive = kernel.as_mut()
+            .is_some_and(|k| k.worker_pid() == Some(self.worker_pid) && k.alive());
+        self.image.exists() || self.image.with_extension("err").exists() || !alive
+    }
+
+    pub(super) fn finish(self, kernel: &mut Option<crate::kernel::worker::BuildKernel>) {
         let wait_res = if let Some(k) = kernel.as_mut()
             && k.worker_pid() == Some(self.worker_pid)
             && k.alive()
@@ -2685,22 +2798,9 @@ fn try_start_live_ws_replay(
     if suffix_bytes > super::checkpoint::available_memory() / 4 {
         return None;
     }
-    let manifest_meta: Option<DepManifestMeta> =
-        set.layers.filter(|l| l.toolchain > 0 && l.toolchain < set.modules.len()).map(|l| {
-            let entries = set.modules[l.toolchain..]
-                .iter()
-                .enumerate()
-                .map(|(i, m)| {
-                    let k = l.toolchain + i;
-                    (k as u32, m.header.module.clone(), m.hash, placed[k].hash)
-                })
-                .collect();
-            (l.toolchain, entries)
-        });
+    let manifest_meta = dep_manifest_meta_for(set, placed);
     let sections = super::artifacts::bootstrap_sections_from(&layout.names, &layout.imports, partial_axioms, placed, modules, start);
-    let mut recorded_order: Vec<(u32, crate::artifact::Hash)> =
-        placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect();
-    recorded_order[..start].copy_from_slice(&base_secs);
+    let recorded_order = merge_base_dep_order(placed, Some(&base_secs));
     let suffix_registered: Vec<(u32, String)> = sections.sections[start..]
         .iter()
         .map(|(m, _)| (m.index, m.name.clone()))
@@ -2737,15 +2837,19 @@ fn try_start_live_ws_replay(
     })
 }
 
-fn build_dep_kernel_image_from_placed(
+pub(super) fn build_dep_kernel_image_from_placed(
     artifacts: &super::artifacts::Artifacts,
     modules: &crate::modules::Modules,
     source: &Path,
     key: &str,
     placed: &[crate::kernel::worker::SectionAt],
     manifest_meta: Option<DepManifestMeta>,
+    partial_axioms_len: Option<usize>,
 ) -> DependencyImage {
-    let sections = artifacts.bootstrap_sections(placed, modules);
+    let sections = match partial_axioms_len {
+        Some(len) => artifacts.bootstrap_sections_prefix(placed, modules, len),
+        None => artifacts.bootstrap_sections(placed, modules),
+    };
     let mut lease = super::cache::Lease::acquire(source, key);
     lease.prepare_snapshot(|staging| {
         let mut kernel = crate::kernel::worker::BuildKernel::start()
@@ -2808,6 +2912,7 @@ fn finish_live_ws_bootstrap(
             &replay.key,
             &replay.placed,
             replay.manifest_meta,
+            None,
         );
         install_dependencies(cx, &dep_img);
         *bootstrap_lease = Some(dep_img);
@@ -2980,16 +3085,23 @@ pub(super) struct DependencyImage {
 
 /// Install the dependencies in the build's kernel from their image ([`prepare_dependencies`]).
 pub(super) fn install_dependencies(cx: &mut Cx, image: &DependencyImage) {
-    let path = image.lease.path.join("kernel.image");
+    install_dependencies_from_path(cx, &image.lease.path.join("kernel.image"), image.sections.clone());
+}
+
+pub(super) fn install_dependencies_from_path(
+    cx: &mut Cx,
+    path: &Path,
+    sections: Vec<(u32, crate::artifact::Hash)>,
+) {
     let kernel = cx.e.m.kernel.as_mut().expect("the build's kernel");
     if kernel.has_pending_bootstrap() {
         kernel.await_bootstrap_image()
             .unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
     } else {
-        kernel.load_bootstrap_image(&path, image.sections.clone())
+        kernel.load_bootstrap_image(path, sections.clone())
             .unwrap_or_else(|e| panic!("loading the dependencies' kernel image: {e}"));
     }
-    cx.e.m.root_kernels.sources.image = Some((path, image.sections.clone()));
+    cx.e.m.root_kernels.sources.image = Some((path.to_path_buf(), sections));
     cx.e.m.root_kernels.sources.partial_axioms = cx.artifacts.partial_axioms().to_vec();
     cx.e.m.root_kernels.sources.trust_log = cx.e.m.kernel.as_ref().and_then(|k| k.trust_log_path().map(std::path::Path::to_path_buf));
 }
@@ -6138,5 +6250,27 @@ mod tests {
         assert_eq!(super::next_image_slot(&[(0, h), (1, h), (2, h)]), 3);
         assert_eq!(super::next_image_slot(&[(0, h), (1, h), (3, h)]), 4);
         assert_eq!(super::next_image_slot(&[(5, h), (2, h)]), 6);
+    }
+
+    #[test]
+    fn merge_base_dep_order_preserves_base_replay_order_and_appends_suffix() {
+        let mk = |b: u8| crate::kernel::worker::SectionAt {
+            path: std::path::PathBuf::new(),
+            offset: 0,
+            len: 1,
+            hash: [b; 32],
+        };
+        let placed = vec![mk(1), mk(2), mk(3), mk(4)];
+        // Base image replayed index 1 before index 0; suffix 2, 3 follow sequentially.
+        let base_secs = vec![(1, [2; 32]), (0, [1; 32])];
+        assert_eq!(
+            super::merge_base_dep_order(&placed, Some(&base_secs)),
+            vec![(1, [2; 32]), (0, [1; 32]), (2, [3; 32]), (3, [4; 32])]
+        );
+        // Without a base image, order is sequential 0..n.
+        assert_eq!(
+            super::merge_base_dep_order(&placed, None),
+            vec![(0, [1; 32]), (1, [2; 32]), (2, [3; 32]), (3, [4; 32])]
+        );
     }
 }
