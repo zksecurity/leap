@@ -346,12 +346,20 @@ impl RealizationOrder {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct TheoremBranch {
+    /// Stable across runtimes even when their constant indices differ.
+    position: u32,
+    members: std::rc::Rc<[Name]>,
+}
+
 /// Lean's async constants in declaration order within each theorem.
 /// Queries for a single nested declaration go straight to its owner.
 /// Both maps share their roots with saved elaboration states.
 #[derive(Clone, Default)]
 struct TheoremBranches {
-    members: im::OrdMap<Name, std::rc::Rc<[Name]>>,
+    next: u32,
+    members: im::OrdMap<Name, TheoremBranch>,
     owners: im::OrdMap<Name, Name>,
     writes: im::OrdMap<Name, lean_meta::BranchWrites>,
 }
@@ -359,8 +367,10 @@ struct TheoremBranches {
 impl TheoremBranches {
     fn insert(&mut self, owner: Name, members: std::rc::Rc<[Name]>) {
         self.writes.remove(&owner);
-        if let Some(old) = self.members.insert(owner, members.clone()) {
-            for n in old.iter() {
+        let branch = TheoremBranch { position: self.next, members: members.clone() };
+        self.next = self.next.checked_add(1).expect("too many proof branches");
+        if let Some(old) = self.members.insert(owner, branch) {
+            for n in old.members.iter() {
                 if self.owners.get(n) == Some(&owner) { self.owners.remove(n); }
             }
         }
@@ -373,7 +383,7 @@ impl TheoremBranches {
         if added.is_empty() { return; }
         let Some(branch) = self.members.get_mut(&owner) else { return };
         for &n in &added { self.owners.insert(n, owner); }
-        *branch = branch.iter().copied().chain(added).collect();
+        branch.members = branch.members.iter().copied().chain(added).collect();
     }
 
     fn owner(&self, n: Name) -> Option<Name> {
@@ -381,6 +391,7 @@ impl TheoremBranches {
     }
 
     fn clear(&mut self) {
+        self.next = 0;
         self.members.clear();
         self.owners.clear();
         self.writes.clear();

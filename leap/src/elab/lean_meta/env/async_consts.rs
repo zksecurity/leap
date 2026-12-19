@@ -208,7 +208,7 @@ fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> V
     let mut theorem_of: FxHashMap<Name, Name> = FxHashMap::default();
     for &n in &names {
         if let Some(branch) = branches.get(&n) {
-            for &b in branch.iter() { theorem_of.insert(b, n); }
+            for &b in branch.members.iter() { theorem_of.insert(b, n); }
         }
     }
     let mut out = Vec::new();
@@ -224,7 +224,7 @@ fn async_entries<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, public: bool) -> V
         if top != n && async_constant(rt, consts, n, public).is_none() { continue; }
         placed.insert(top);
         let mut seen = FxHashSet::default();
-        let branch = branches[&top]
+        let branch = branches[&top].members
             .iter()
             .copied()
             .filter(|&b| seen.insert(b) && async_constant(rt, consts, b, public).is_some())

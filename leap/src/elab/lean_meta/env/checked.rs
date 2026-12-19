@@ -150,6 +150,7 @@ fn tracking<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<bool> {
     let i = ext_idx(ext);
     if documents::handles(&rt.host.exts, i) { return Ok(false); }
     if !mode.is_scalar() && !keep_actions(rt) && rt.host.elab_ref().realizing.is_empty()
+        && rt.host.elab_ref().proof_branches.members.is_empty()
         && !rt.host.exts.sync.checked.contains_key(&i)
     {
         return Ok(false);
@@ -186,11 +187,17 @@ impl Edit {
     }
 }
 
+/// The first local write after a fork preserves the input shared by
+/// the preceding proofs. The upper bound is exclusive. A run of proofs
+/// without an intervening write needs no additional extension roots.
+pub(super) type History = im::OrdMap<(usize, u32), State>;
+
 /// Native views are persistent. The proof's journal follows the same
 /// checkpoints and realization contexts as its other extension states.
 #[derive(Clone, Default)]
 pub(super) struct View {
     checked: ExtensionStates,
+    pub(super) history: History,
     pub(super) forwarded: Option<State>,
     branch: Option<Changes>,
     pub(super) joined: Vec<ProofValue>,
@@ -199,7 +206,8 @@ pub(super) struct View {
 
 impl View {
     pub(super) fn same(&self, other: &Self) -> bool {
-        self.checked.ptr_eq(&other.checked) && self.forwarded == other.forwarded && same_proofs(&self.joined, &other.joined) && match (&self.branch, &other.branch) {
+        self.checked.ptr_eq(&other.checked) && self.history.ptr_eq(&other.history)
+            && self.forwarded == other.forwarded && same_proofs(&self.joined, &other.joined) && match (&self.branch, &other.branch) {
             (None, None) => true,
             (Some(a), Some(b)) => a.ptr_eq(b),
             _ => false,
@@ -299,8 +307,12 @@ pub(super) fn finish<C: Core>(
     rt: &mut Rt<H<C>>, fork: Fork, commit: bool,
 ) -> Result<Option<Arc<ProofUpdates>>, String> {
     let updates = rt.host.exts.sync.branch.take().expect("proof extension journal");
-    if commit { rt.host.exts.sync.branch = fork.saved.branch; }
-    else { rt.host.exts.sync = fork.saved; }
+    if commit {
+        rt.host.exts.sync.branch = fork.saved.branch;
+        rt.host.exts.sync.history = fork.saved.history;
+    } else {
+        rt.host.exts.sync = fork.saved;
+    }
     if updates.is_empty() { return Ok(None); }
     rt.host.exts.envs.clear();
     let mut checked = Vec::new();
@@ -394,12 +406,23 @@ pub(super) fn carry<C: Core>(
     let checked_change = log.get(&checked).and_then(|edits| edits.get(&i));
     let Some(write) = checked_change.or(local) else { return Ok(false); };
     let checked_only = local.is_none();
+    let end = rt.host.elab_ref().proof_branches.next;
+    let save = local.filter(|edit| end != 0 && !edit.ext.ref_handle().field(2).is_scalar()
+        && !rt.host.exts.sync.history.contains_key(&(i, end)))
+        .map(|edit| edit.before.clone());
     // A write with an explicit '.local' override never ran on the
     // checked task. Retain its old checked state across the local write.
     let mut change = checked_change.cloned().unwrap_or_else(|| {
         let before = realize::version_state(rt, checked, i).unwrap_or_else(|| write.before.clone());
         Rc::new(Change::new(write.ext.clone(), before))
     });
+    if let Some(input) = save {
+        let saved = match rt.host.exts.base.get(&i) {
+            Some(s) if *s == input => s.clone(),
+            _ => State::from(publish_value(rt, input.ref_handle())?),
+        };
+        rt.host.exts.sync.history.insert((i, end), saved);
+    }
     preceding(rt, env)?;
     let mut value = realize::version_state(rt, checked, i).unwrap_or_else(|| change.before.clone());
     if !rt.host.exts.sync.joined.is_empty()
@@ -496,16 +519,18 @@ pub(super) fn declaration<C: Core>(
     let branches = &e.proof_branches;
     let pending = &m.env().proof_branches;
     let i = ext_idx(ext);
-    let writes = if let Some(owner) = branches.owner(n).or_else(|| {
+    let mut owner = branches.owner(n).or_else(|| {
         (body && branches.members.contains_key(&n)).then_some(n)
-    }) && !hidden_binding(rt, env, owner) && let Some(writes) = branches.writes.get(&owner) {
+    }).filter(|&owner| !hidden_binding(rt, env, owner));
+    let writes = if let Some(writes) = owner.and_then(|owner| branches.writes.get(&owner)) {
         Some(writes.clone())
     } else if !pending.is_empty() {
         let mut producers = extension_producers(rt, env, Some(selected));
         if producers.is_empty() && m.env().index_of(n).is_none() && m.find(n).is_none()
-            && let Some((owner, _)) = pending.realization(m.env(), m.st_ref(), n, |owner| !hidden_binding(rt, env, owner)).map_err(Trap)?
-            && let Some(proof) = m.env().index_of(owner).and_then(|j| m.env().proof_at(j))
+            && let Some((parent, _)) = pending.realization(m.env(), m.st_ref(), n, |owner| !hidden_binding(rt, env, owner)).map_err(Trap)?
+            && let Some(proof) = m.env().index_of(parent).and_then(|j| m.env().proof_at(j))
         {
+            owner = Some(parent);
             producers.push(proof.clone());
         }
         let mut writes = None;
@@ -516,12 +541,26 @@ pub(super) fn declaration<C: Core>(
         }
         writes
     } else { None };
-    if let Some(writes) = writes && let Some(packet) = writes.0.iter().find(|p| p.index == i) {
-        let mut value = env_state(rt, ext, exts_version(env.exts())?, env)?;
+    let packet = writes.as_ref().and_then(|w| w.0.iter().find(|p| p.index == i));
+    let before = if let Some(branch) = owner.and_then(|owner| branches.members.get(&owner)) {
+        // The next local write can still belong to the Lean command
+        // making this query. It enters the history only at carry.
+        let local = exts_version(env.exts())?;
+        let exts = &rt.host.exts;
+        exts.sync.history.range((i, branch.position + 1)..=(i, u32::MAX)).next()
+            .map(|(_, input)| input.clone())
+            .or_else(|| exts.sync_versions.0.get(&local)?.get(&i).map(|edit| edit.before.clone()))
+    } else { None };
+    if let Some(packet) = packet {
+        let mut value = match before {
+            Some(value) => value,
+            None => env_state(rt, ext, exts_version(env.exts())?, env)?,
+        };
         let (_, actions) = packet.load(rt);
         for action in actions { value = action.apply(rt, value)?; }
         return Ok(Some(value));
     }
+    if before.is_some() { return Ok(before); }
     // A realization publishes its changes without replacing the caller's
     // local state. The active branch records its own names until the end
     // of the command. The module retains the memoized declarations.

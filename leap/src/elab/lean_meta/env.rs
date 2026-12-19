@@ -2026,6 +2026,7 @@ impl BranchExtensionStates {
 /// in-place mutation and allocator address reuse (ABA) so pointer equality is sound.
 #[derive(Default)]
 pub(in crate::elab) struct BranchExtensionStateTracker {
+    history: checked::History,
     base_states: FxHashMap<usize, State>,
     current_states: FxHashMap<usize, State>,
     checked_states: FxHashMap<usize, State>,
@@ -2046,6 +2047,7 @@ struct WorkerCheckedExts {
 
 /// Incremental extension-state delta between two monotonic module checkpoints.
 pub(in crate::elab) struct BranchExtensionStatesDelta {
+    history: Vec<((usize, u32), Option<usize>)>,
     local_decls: Option<lean_rt::interp::LocalDecls>,
     graph: Option<super::proof_graph::BranchLeanGraph>,
     base_updates: Vec<(usize, usize)>,
@@ -2206,6 +2208,13 @@ impl BranchExtensionStatesDelta {
             roots.push(s);
             index
         });
+        let history = tracker.history.diff(&rt.host.exts.sync.history).map(|change| {
+            use im::ordmap::DiffItem::*;
+            match change {
+                Add(&key, value) | Update { new: (&key, value), .. } => (key, Some(add(value.clone()))),
+                Remove(&key, _) => (key, None),
+            }
+        }).collect();
         let mut base_updates = Vec::with_capacity(base_changed.len());
         for (i, s) in base_changed {
             base_updates.push((i, add(s)));
@@ -2255,6 +2264,7 @@ impl BranchExtensionStatesDelta {
         };
 
         // Commit tracker updates only after capture succeeds.
+        tracker.history = rt.host.exts.sync.history.clone();
         tracker.base_states = next_base_states;
         tracker.current_states = next_current_states;
         tracker.checked_states = next_checked_states;
@@ -2265,6 +2275,7 @@ impl BranchExtensionStatesDelta {
         tracker.initialized = true;
 
         Ok(Self {
+            history,
             local_decls,
             graph,
             base_updates,
@@ -2305,6 +2316,13 @@ impl BranchExtensionStatesDelta {
         };
         let state = |index: usize| State::of(values[index].borrow());
         let revision = super::record_revision();
+        for &(key, index) in &self.history {
+            if let Some(index) = index {
+                rt.host.exts.sync.history.insert(key, state(index));
+            } else {
+                rt.host.exts.sync.history.remove(&key);
+            }
+        }
         for &i in &self.base_removed {
             rt.host.exts.base.remove(&i);
             rt.host.exts.carried.remove(&i);
