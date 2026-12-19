@@ -154,6 +154,83 @@ mod tests {
         assert_eq!(encode(&loaded, &registry, (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner(), bytes);
     }
 
+    #[test]
+    fn thaw_shares_all_post_image_map_entries() {
+        let mut input = image_backed();
+        let name = input.env.name("decl0");
+        input.base_modules(&[("Base".into(), vec![])]).unwrap();
+        input.base_owner(name, 0).unwrap();
+        for n in 1..=8 {
+            let new = input.env.name(&format!("extra{n}"));
+            input.t.level(Univ::Param(new));
+            input.name_native_module(n, &format!("Module{n}")).unwrap();
+            let ty = input.env.get(name).unwrap().ty;
+            input.env.insert(Decl {
+                name: new, params: vec![], ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None,
+            }).unwrap();
+            input.count += 1;
+            crate::storage::take_map_copies();
+            let f = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+            assert!(crate::storage::take_map_copies() > 0);
+            input = thaw(&f, NonZeroUsize::MIN);
+            assert_eq!(crate::storage::take_map_copies(), 0);
+            assert_eq!(input.env.name_map().unshared_entries(&f.name_map), 0);
+            assert_eq!(input.env.name_intern.unshared_entries(&f.name_intern), 0);
+            assert_eq!(input.env.decls().unshared_entries(&f.decls), 0);
+            assert_eq!(input.t.u.map.frozen_map().unwrap().unshared_entries(&f.level_map), 0);
+            assert_eq!(input.unshared_view_entries(&f.views), 0);
+        }
+    }
+
+    #[test]
+    fn snapshot_bytes_are_independent_of_map_seals_and_merges() {
+        fn history(mapped: bool, seals: &[usize]) -> Vec<u8> {
+            let mut input = if mapped {
+                image_backed()
+            } else {
+                let mut input = fixture();
+                // Frozen storage keeps packed hints only. Hold the hint set fixed across histories.
+                input.t.clear_hints();
+                input
+            };
+            let old = input.env.name("decl0");
+            let ty = input.env.get(old).unwrap().ty;
+            let mut first = 0;
+            for step in 0..10 {
+                let name = input.env.name(&format!("extra{step}"));
+                input.t.level(Univ::Param(name));
+                input.env.insert(Decl {
+                    name, params: vec![], ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None,
+                }).unwrap();
+                input.count += 1;
+                if step == 0 {
+                    first = name;
+                } else if step == 2 {
+                    assert!(input.env.decls_mut().remove(&old));
+                    input.count -= 1;
+                } else if step == 4 {
+                    assert!(input.env.decls_mut().remove(&first));
+                    input.count -= 1;
+                } else if step == 7 {
+                    input.env.insert(Decl {
+                        name: first, params: vec![], ty, kind: Kind::Axiom, unsafe_: true, partial: false, identity: None,
+                    }).unwrap();
+                    input.count += 1;
+                }
+                if seals.contains(&step) {
+                    let frozen = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+                    input = thaw(&frozen, NonZeroUsize::MIN);
+                }
+            }
+            encode(&input, b"registry", (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner()
+        }
+        for mapped in [false, true] {
+            let plain = history(mapped, &[]);
+            assert_eq!(plain, history(mapped, &[5]));
+            assert_eq!(plain, history(mapped, &[0, 1, 2, 3, 4, 5, 6, 7, 8]));
+        }
+    }
+
     /// A staged base dropped before its rename, after a partial write or a panic, leaves neither its temporary file
     /// nor anything under its name.
     #[test]

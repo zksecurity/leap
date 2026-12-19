@@ -8,8 +8,8 @@ import all Aeneas.Std.Core.Core
 
 `alloc.sync.Arc.make_mut` (`models/KernelModel/Std.lean:923`) at `env.rs:860, 866, 892, 908` is no
 host site: its reply is a function of the value, and the clone it may take is `Map::clone` on
-`Map U32 (Arc Decl)` or `Map (Arc Str) U32`, which returns its argument over the linked
-`HashMap::clone` and `HashSet::clone` models (`models/KernelModel/Collections.lean`).
+`Map U32 (Arc Decl)` or `Map (Arc Str) U32`, which returns its argument by cloning private hash maps and sharing the sealed layers
+through the linked models (`models/KernelModel/Collections.lean`).
 -/
 
 @[expose] public section
@@ -36,16 +36,24 @@ theorem hashSet_clone_eq {T S A : Type} (ct : core.clone.Clone T) (cs : core.clo
   unfold std.collections.hash.set.HashSet.Insts.CoreCloneClone.clone
   rw [hashMap_clone_eq _ _ _ _ hct (fun _ => rfl), Std.bind_ok]
 
-theorem vec_clone_builtin {T : Type} (v : alloc.vec.Vec T) :
-    alloc.vec.CloneVec.clone (BuiltinClone T) v = Result.ok v := by
+theorem vec_clone_eq {T : Type} (c : core.clone.Clone T) (hc : ∀ t, c.clone t = Result.ok t)
+    (v : alloc.vec.Vec T) : alloc.vec.CloneVec.clone c v = Result.ok v := by
   unfold alloc.vec.CloneVec.clone
-  have hsp := Slice.clone_spec (clone := (BuiltinClone T).clone) (s := v.slice) (fun _ _ => rfl)
-  cases hs : Slice.clone (BuiltinClone T).clone v.slice using Result.cases with
+  have hsp := Slice.clone_spec (clone := c.clone) (s := v.slice) (fun x _ => hc x)
+  cases hs : Slice.clone c.clone v.slice using Result.cases with
   | ret s' =>
     rw [hs, WP.spec_ok] at hsp
     rw [← hsp]; simp
   | vis _ _ => rw [hs] at hsp; simp at hsp
   | div => rw [hs] at hsp; simp at hsp
+
+theorem vec_clone_builtin {T : Type} (v : alloc.vec.Vec T) :
+    alloc.vec.CloneVec.clone (BuiltinClone T) v = Result.ok v :=
+  vec_clone_eq _ (fun _ => rfl) v
+
+theorem vec_clone_arcs {T : Type} (v : alloc.vec.Vec (alloc.sync.Arc T)) :
+    alloc.vec.CloneVec.clone (core.clone.CloneArc T) v = Result.ok v :=
+  vec_clone_eq _ (fun _ => rfl) v
 
 /-- `Map::clone` with identity key and value clones is the map itself. -/
 theorem map_clone_eq {K V : Type} (ck : core.clone.Clone K) (cv : core.clone.Clone V)
@@ -68,7 +76,7 @@ theorem map_clone_eq {K V : Type} (ck : core.clone.Clone K) (cv : core.clone.Clo
         Kernel.storage.MapUndo.Insts.CoreCloneClone.clone,
         lift, core.clone.impls.CloneUsize.clone, Std.bind_ok, vec_clone_builtin]
   rw [hflat, Std.bind_ok, hashMap_clone_eq _ _ _ _ hck hcv, Std.bind_ok,
-    hashSet_clone_eq _ _ _ hck, Std.bind_ok, hundo, Std.bind_ok]
+    hashMap_clone_eq _ _ _ _ hck (fun _ => rfl), Std.bind_ok, vec_clone_arcs, Std.bind_ok, hundo, Std.bind_ok]
 
 /-- `Arc::make_mut` backing lemma for `env.decls : Map U32 (Arc Decl)` (`env.rs:860, 892`). -/
 theorem decl_map_clone_eq_self

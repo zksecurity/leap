@@ -25,8 +25,13 @@ impl<T> Base<T> {
 
 mod tests {
     use super::*;
-    #[derive(Clone, Hash, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
     struct Key(u32);
+    impl Hash for Key {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            state.write_u32(7);
+        }
+    }
     impl StableHash for Key {
         fn stable_hash(&self) -> u32 {
             7
@@ -88,7 +93,7 @@ mod tests {
         assert_eq!(map.iter().count(), 3);
         assert!(map.remove(&Key(4)));
         assert!(!map.local.contains_key(&Key(4)));
-        assert!(map.removed.contains(&Key(1)));
+        assert!(map.removed.contains_key(&Key(1)));
     }
     #[test]
     fn transaction_restores_shadows_tombstones_and_copy_on_write_changes() {
@@ -194,4 +199,109 @@ mod tests {
         assert_eq!((copy.len(), copy[2], imageless[3]), (3, 9, 10));
         assert!(copy.contiguous().is_empty());
     }
+
+    #[test]
+    fn sealed_layers_preserve_collisions_tombstones_and_journals() {
+        let mut base = Base::new();
+        base.append(&mut vec![(Key(1), 10), (Key(2), 20), (Key(3), 30)]);
+        let mut map = Map::from_mapped_hash(base, packed::HashSlots::owned(table(&[7, 7, 7])));
+        map.insert(Key(1), 11);
+        map.insert(Key(4), 40);
+        let reader = map.sealed();
+        map = reader.clone();
+        assert!(map.remove(&Key(1)));
+        assert!(map.remove(&Key(4)));
+        map = map.sealed();
+        for n in 0..10 {
+            map.insert(Key(2), n);
+            map = map.sealed();
+            assert!(map.layers.len() <= MAX_LAYERS);
+            assert!(map.local.is_empty() && map.removed.is_empty());
+            assert_eq!(map.len(), 2);
+            assert_eq!(map.get(&Key(1)), None);
+            assert_eq!(map.get(&Key(4)), None);
+            assert_eq!(map.get(&Key(2)), Some(&n));
+        }
+        assert_eq!(reader.get(&Key(1)), Some(&11));
+        assert_eq!(reader.get(&Key(4)), Some(&40));
+        map.begin();
+        assert!(map.insert_if_absent(Key(1), 101));
+        assert!(!map.insert_if_absent(Key(2), 99));
+        map.begin();
+        assert!(map.remove(&Key(2)));
+        let mut fork = map.sealed();
+        fork.rollback();
+        assert_eq!(fork.get(&Key(2)), Some(&9));
+        assert_eq!(fork.len(), 3);
+        fork.rollback();
+        assert_eq!(fork.len(), 2);
+        assert_eq!(fork.get(&Key(1)), None);
+        map.commit();
+        map.commit();
+        map = map.sealed();
+        map.insert(Key(4), 44);
+        let mut entries = map.entries_cloned();
+        entries.sort();
+        assert_eq!(entries, [(Key(1), 101), (Key(3), 30), (Key(4), 44)]);
+        assert_eq!(map.sorted_local_entries(), [(Key(1), 101), (Key(4), 44)]);
+        let sorted: Vec<_> = map.sorted_sources_uncached().into_iter()
+            .map(|(key, source)| {
+                let value = *map.get_sorted_value_uncached(&key, source).as_ref();
+                (key, value)
+            }).collect();
+        assert_eq!(sorted, entries);
+    }
+
+    #[test]
+    fn sharing_a_full_stack_copies_no_entries() {
+        let mut map = Map::default();
+        for i in 0..MAX_LAYERS as u32 {
+            map.insert(i, Arc::<str>::from("value"));
+            map = map.sealed();
+        }
+        assert_eq!(map.len(), MAX_LAYERS);
+        assert_eq!(map.layers.len(), MAX_LAYERS);
+        let fork = map.clone();
+        let shared = map.sealed();
+        for i in 0..MAX_LAYERS {
+            assert!(Arc::ptr_eq(&map.layers[i], &fork.layers[i]));
+            assert!(Arc::ptr_eq(&map.layers[i], &shared.layers[i]));
+            assert_eq!(Arc::strong_count(&map[&(i as u32)]), 1);
+        }
+        match map.entry(0) {
+            Entry::Occupied(value) => assert_eq!(&*value, "value"),
+            Entry::Vacant(_) => panic!("missing sealed binding"),
+        }
+        assert!(map.remove(&0));
+        match map.entry(0) {
+            Entry::Vacant(entry) => entry.insert(Arc::from("new")),
+            Entry::Occupied(_) => panic!("removed binding"),
+        }
+        assert_eq!(map.len(), MAX_LAYERS);
+        assert_eq!(&*map[&0], "new");
+        assert_eq!(&*shared[&0], "value");
+    }
+
+}
+
+impl<K, V> Map<K, V> {
+    /// Count private entries and entries in layers other than the frozen handles.
+    pub(crate) fn unshared_entries(&self, frozen: &Self) -> usize {
+        assert_eq!(self.layers.len(), frozen.layers.len());
+        self.local.len() + self.removed.len() + self.layers.iter().zip(&frozen.layers)
+            .filter(|(a, b)| !Arc::ptr_eq(a, b)).map(|(layer, _)| layer.len()).sum::<usize>()
+    }
+}
+
+// Isolate concurrent tests and count entries copied even if the resulting table is immediately dropped.
+thread_local! {
+    static MAP_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_map_copies(entries: usize) {
+    MAP_COPIES.with(|n| n.set(n.get() + entries));
+}
+
+pub(crate) fn take_map_copies() -> usize {
+    MAP_COPIES.with(|n| n.replace(0))
 }

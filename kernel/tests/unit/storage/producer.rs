@@ -9,10 +9,19 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
             let mut i = 0;
             while i < flat.entries.len() {
                 let (k, v) = &flat.entries[i];
-                if !self.local.contains_key(k) && !self.removed.contains(k) {
+                if !self.is_overridden_or_removed(k) {
                     entries.push((k, v));
                 }
                 i += 1;
+            }
+        }
+        for (i, layer) in self.layers.iter().enumerate() {
+            for (key, value) in layer.iter() {
+                if let Some(value) = value {
+                    if !self.shadowed(key, i + 1) {
+                        entries.push((key, value));
+                    }
+                }
             }
         }
         for (k, v) in &self.local {

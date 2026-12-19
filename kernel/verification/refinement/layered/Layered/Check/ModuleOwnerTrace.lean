@@ -11,6 +11,74 @@ open Leap.Refinement.Models (hashMap_insert_spec hashMap_get_spec eqSpec_u32 vec
 
 namespace Layered.Check.ModuleCodec
 
+def _root_.Kernel.storage.packed.OwnerMap.backing (m : storage.packed.OwnerMap) := (m.base, m.layers)
+
+/-- The selected route updates one private entry, preserves both immutable sources, and
+records the previous private value if a journal is open. -/
+theorem owner_insert_parts {before after : storage.packed.OwnerMap} {key : U32} {value : U32 × U32}
+    (call : before.insert key value = Result.ok after) :
+    ∃ old,
+      std.collections.hash.map.HashMap.insert core.cmp.EqU32 U32.Insts.CoreHashHash
+        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher before.local key value = Result.ok (old, after.local) ∧
+      after.backing = before.backing ∧
+      match before.undo with
+      | none => after.undo = none
+      | some undo =>
+        ∃ entries : alloc.vec.Vec (U32 × Option (U32 × U32)),
+          after.undo = some { undo with entries } ∧
+          entries.val = undo.entries.val ++ [(key, old)] := by
+  unfold storage.packed.OwnerMap.insert at call
+  obtain ⟨_, -, call⟩ := bind_eq_ok call
+  obtain ⟨route, routed, call⟩ := bind_eq_ok call
+  cases route with
+  | inr out =>
+    cases Result.ok_injective call
+    split at routed
+    · dsimp only at routed
+      split at routed
+      · rename_i unmarked
+        obtain ⟨⟨old, localMap⟩, inserted, routed⟩ := bind_eq_ok routed
+        cases Result.ok_injective routed
+        have absent : before.undo = none := by simpa [core.option.Option.is_none] using unmarked
+        refine ⟨old, inserted, rfl, ?_⟩
+        simp [absent]
+      · cases Result.ok_injective routed
+    · cases Result.ok_injective routed
+  | inl proceed =>
+    have heq : proceed = before := by
+      split at routed
+      · split at routed
+        · obtain ⟨⟨_, _⟩, -, routed⟩ := bind_eq_ok routed
+          cases Result.ok_injective routed
+        · exact (Sum.inl.inj (Result.ok_injective routed)).symm
+      · exact (Sum.inl.inj (Result.ok_injective routed)).symm
+    subst proceed
+    obtain ⟨_, -, call⟩ := bind_eq_ok call
+    obtain ⟨_, -, call⟩ := bind_eq_ok call
+    obtain ⟨next, hn, call⟩ := bind_eq_ok call
+    have lengthOnly : ∃ n, next = { before with len := n } := by
+      split at hn
+      · exact ⟨before.len, (Result.ok_injective hn).symm⟩
+      · split at hn
+        · exact ⟨before.len, (Result.ok_injective hn).symm⟩
+        · obtain ⟨n, -, hn⟩ := bind_eq_ok hn
+          exact ⟨n, (Result.ok_injective hn).symm⟩
+    obtain ⟨_, rfl⟩ := lengthOnly
+    obtain ⟨⟨old, _⟩, inserted, call⟩ := bind_eq_ok call
+    split at call
+    · rename_i absent
+      cases Result.ok_injective call
+      refine ⟨old, inserted, rfl, ?_⟩
+      simp only at absent
+      simp [absent]
+    · rename_i undo present
+      obtain ⟨entries, pushed, call⟩ := bind_eq_ok call
+      cases Result.ok_injective call
+      refine ⟨old, inserted, rfl, ?_⟩
+      simp only at present
+      rw [present]
+      exact ⟨entries, rfl, vec_push_val pushed⟩
+
 /-- The append-only body of owner registration updates one key and leaves the
 mapped backing and other lookups fixed. -/
 theorem owner_entry_insert {before after : storage.packed.OwnerMap}
@@ -18,34 +86,8 @@ theorem owner_entry_insert {before after : storage.packed.OwnerMap}
     (call : storage.packed.OwnerMap.insert before key value = Result.ok after) :
     ∀ n, storage.packed.OwnerMap.lookup_entry after n =
       if n = key then Result.ok (some value) else storage.packed.OwnerMap.lookup_entry before n := by
-  unfold storage.packed.OwnerMap.insert at call
-  have update : ∃ old,
-      std.collections.hash.map.HashMap.insert core.cmp.EqU32 U32.Insts.CoreHashHash
-        rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher before.local key value = Result.ok (old, after.local) ∧
-      after.base = before.base := by
-    obtain ⟨route, routed, call⟩ := bind_eq_ok call
-    cases route with
-    | inr out =>
-      cases Result.ok_injective call
-      split at routed
-      · dsimp only at routed
-        split at routed
-        · obtain ⟨⟨old, entries⟩, inserted, routed⟩ := bind_eq_ok routed
-          cases Result.ok_injective routed
-          exact ⟨old, inserted, rfl⟩
-        · cases Result.ok_injective routed
-      · cases Result.ok_injective routed
-    | inl _ =>
-      obtain ⟨_, _, call⟩ := bind_eq_ok call
-      obtain ⟨_, _, call⟩ := bind_eq_ok call
-      obtain ⟨⟨old, entries⟩, inserted, call⟩ := bind_eq_ok call
-      split at call
-      · cases Result.ok_injective call
-        exact ⟨old, inserted, rfl⟩
-      · obtain ⟨_, _, call⟩ := bind_eq_ok call
-        cases Result.ok_injective call
-        exact ⟨old, inserted, rfl⟩
-  obtain ⟨old, inserted, backing⟩ := update
+  obtain ⟨old, inserted, frame, -⟩ := owner_insert_parts call
+  obtain ⟨backing, layers⟩ := Prod.mk.inj frame
   obtain ⟨_, selected, other⟩ := hashMap_insert_spec _ _ _ eqSpec_u32 _ _ _ _ old inserted
   intro n
   have lookup (om : storage.packed.OwnerMap) :
@@ -59,7 +101,7 @@ theorem owner_entry_insert {before after : storage.packed.OwnerMap}
   by_cases same : n = key
   · subst n
     simp only [selected, bind_ok, eq_self, ↓reduceIte]
-  · simp only [other n same, backing, same, ↓reduceIte]
+  · simp only [other n same, backing, layers, same, ↓reduceIte]
 
 /-- The order of actual registrations, including the display supplied
 to the owner map at each call. -/

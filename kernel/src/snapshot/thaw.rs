@@ -15,8 +15,8 @@ use std::{io, num::NonZeroUsize, sync::Arc};
 /// and ownership that [`write_bootstrap`](super::write_bootstrap) writes and [`load_bootstrap_mapped`](super::load_bootstrap_mapped) reads back, without the codec, and no
 /// export indices, value stores or traversal caches. It keeps every native module identity named, as a fork of the
 /// input would, where an image keeps those of its sections. Nothing mutates it; every input [`thaw`] makes reads its tables:
-/// an image's records through one decode cache, the values written since as sealed chunks, and a copy of each map's
-/// entries since the image.
+/// an image's records through one decode cache, the values written since as sealed chunks and the map changes as
+/// immutable layers.
 pub struct Frozen {
     pub(super) storage: FrozenStorage,
     pub(super) levels: Base<Univ>,

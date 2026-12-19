@@ -9,7 +9,7 @@
 //!
 //! `page_cache::Pages<T>` denotes a fixed sequence and `get(i)` returns its ith
 //! value, record `i` as `T::decode` (`PageRecord`) decodes it.
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::{
     borrow::Borrow,
     hash::Hash,
@@ -359,10 +359,75 @@ pub(crate) struct FlatMap<K, V> {
     entries: Base<(K, V)>,
     lookup: Lookup,
 }
+
+/// Post-image changes, oldest first. A present key with no value hides all older bindings.
+type Layer<K, V> = Arc<FxHashMap<K, Option<V>>>;
+const MAX_LAYERS: usize = 2;
+
+#[inline]
+fn lookup_layer<'a, K: Hash + Eq + Borrow<Q>, V, Q: Hash + Eq + ?Sized>(
+    layers: &'a [Layer<K, V>], key: &Q,
+) -> Option<&'a Option<V>> {
+    let mut i = layers.len();
+    while i > 0 {
+        i -= 1;
+        if let Some(value) = layers.get(i)?.get(key) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Fold oldest first so the last binding, including a removal, wins.
+fn fold_layers<K: Hash + Eq + Clone, V: Clone>(layers: &[Layer<K, V>]) -> FxHashMap<K, Option<V>> {
+    let mut table = FxHashMap::default();
+    let mut i = 0;
+    while let Some(layer) = layers.get(i) {
+        #[cfg(test)]
+        count_map_copies(layer.len());
+        for (key, value) in layer.iter() {
+            table.insert(key.clone(), value.clone());
+        }
+        i += 1;
+    }
+    table
+}
+
+fn add_delta<K: Hash + Eq + Clone, V: Clone>(
+    mut table: FxHashMap<K, Option<V>>, local: &FxHashMap<K, V>, removed: &FxHashMap<K, ()>,
+) -> FxHashMap<K, Option<V>> {
+    #[cfg(test)]
+    count_map_copies(local.len() + removed.len());
+    for (key, _) in removed {
+        table.insert(key.clone(), None);
+    }
+    for (key, value) in local {
+        table.insert(key.clone(), Some(value.clone()));
+    }
+    table
+}
+
+fn seal_layers<K: Hash + Eq + Clone, V: Clone>(
+    layers: &Vec<Layer<K, V>>, local: &FxHashMap<K, V>, removed: &FxHashMap<K, ()>,
+) -> Vec<Layer<K, V>> {
+    // A thaw shares even a full stack. Only publishing changes can trigger a merge.
+    if local.is_empty() && removed.is_empty() {
+        return layers.clone();
+    }
+    let (mut shared, table) = if layers.len() >= MAX_LAYERS {
+        (Vec::new(), fold_layers(layers))
+    } else {
+        (layers.clone(), FxHashMap::default())
+    };
+    shared.push(Arc::new(add_delta(table, local, removed)));
+    shared
+}
+
 pub(crate) struct Map<K, V> {
     flat: Option<Arc<FlatMap<K, V>>>,
     local: FxHashMap<K, V>,
-    removed: FxHashSet<K>,
+    removed: FxHashMap<K, ()>,
+    layers: Vec<Layer<K, V>>,
     len: usize,
     undo: Option<MapUndo<K, V>>,
 }
@@ -377,7 +442,8 @@ impl<K, V> Default for Map<K, V> {
         Self {
             flat: None,
             local: FxHashMap::default(),
-            removed: FxHashSet::default(),
+            removed: FxHashMap::default(),
+            layers: Vec::new(),
             len: 0,
             undo: None,
         }
@@ -385,10 +451,13 @@ impl<K, V> Default for Map<K, V> {
 }
 impl<K: Clone, V: Clone> Clone for Map<K, V> {
     fn clone(&self) -> Self {
+        #[cfg(test)]
+        count_map_copies(self.local.len() + self.removed.len());
         Self {
             flat: self.flat.clone(),
             local: self.local.clone(),
             removed: self.removed.clone(),
+            layers: self.layers.clone(),
             len: self.len,
             undo: self.undo.clone(),
         }
@@ -477,7 +546,7 @@ where
 {
     #[inline]
     pub(crate) fn entry(&mut self, key: K) -> Entry<'_, K, V> {
-        if self.flat.is_none() && self.undo.is_none() {
+        if self.is_local_only() && self.undo.is_none() {
             self.local_entry(key)
         } else {
             self.overlay_entry(key)
@@ -500,6 +569,25 @@ where
 
 }
 impl<K: Hash + Eq + StableHash, V> Map<K, V> {
+    /// Share a snapshot of the live bindings. A journal must keep its original private tables and base.
+    pub(crate) fn sealed(&self) -> Self
+    where
+        K: Clone,
+        V: Clone,
+    {
+        if self.undo.is_some() {
+            return self.clone();
+        }
+        Self {
+            flat: self.flat.clone(),
+            layers: seal_layers(&self.layers, &self.local, &self.removed),
+            local: FxHashMap::default(),
+            removed: FxHashMap::default(),
+            len: self.len(),
+            undo: None,
+        }
+    }
+
     /// The bytes decoded in this map's image cache when another map reads through it too, else 0.
     pub(crate) fn shared_page_bytes(&self) -> usize {
         match &self.flat {
@@ -533,23 +621,24 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         Self {
             flat: Some(Arc::new(FlatMap { entries, lookup })),
             local: FxHashMap::default(),
-            removed: FxHashSet::default(),
+            removed: FxHashMap::default(),
+            layers: Vec::new(),
             len,
             undo: None,
         }
     }
     pub(crate) fn len(&self) -> usize {
-        if self.flat.is_none() { self.local.len() } else { self.len }
+        if self.is_local_only() { self.local.len() } else { self.len }
     }
     pub(crate) fn reserve(&mut self, additional: usize) {
         self.local.reserve(additional);
     }
     pub(crate) fn is_local_only(&self) -> bool {
-        self.flat.is_none()
+        self.flat.is_none() && self.layers.is_empty()
     }
-    /// The entries of a map without a flat base ([`Map::is_local_only`]).
+    /// The entries of a map without a shared base ([`Map::is_local_only`]).
     pub(crate) fn local_entries(&self) -> std::collections::hash_map::Iter<'_, K, V> {
-        assert!(self.flat.is_none(), "the local entries of a map with a flat base are not all of it");
+        assert!(self.is_local_only(), "the local entries of a map with a flat base are not all of it");
         self.local.iter()
     }
     pub(crate) fn capacity(&self) -> usize {
@@ -568,13 +657,24 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         if let Some(value) = self.local.get(key) {
             return Some(value);
         }
-        if self.flat.is_none() || self.removed.contains(key) {
+        if self.is_local_only() || self.removed.contains_key(key) {
             return None;
         }
         self.get_base(key)
     }
-    #[cold]
+    #[inline]
     fn get_base<Q: Hash + Eq + StableHash + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        (K, V): PageRecord,
+    {
+        match lookup_layer(&self.layers, key) {
+            Some(value) => value.as_ref(),
+            None => self.get_flat(key),
+        }
+    }
+    #[cold]
+    fn get_flat<Q: Hash + Eq + StableHash + ?Sized>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
         (K, V): PageRecord,
@@ -625,15 +725,15 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         K: Clone,
         (K, V): PageRecord,
     {
-        if self.flat.is_none() && self.undo.is_none() {
+        if self.is_local_only() && self.undo.is_none() {
             self.local.insert(key, value);
             return;
         }
-        if self.flat.is_some() && !self.contains_key(&key) {
+        if !self.is_local_only() && !self.contains_key(&key) {
             self.len += 1;
         }
         let undo_key = self.undo.as_ref().map(|_| key.clone());
-        let removed = self.removed.remove(&key);
+        let removed = self.removed.remove(&key).is_some();
         let old = self.local.insert(key, value);
         if let Some(key) = undo_key {
             self.undo.as_mut().unwrap().entries.push((key, old, removed));
@@ -647,7 +747,7 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         K: Clone,
         (K, V): PageRecord,
     {
-        if self.flat.is_none() && self.undo.is_none() {
+        if self.is_local_only() && self.undo.is_none() {
             return match self.local.entry(key) {
                 std::collections::hash_map::Entry::Occupied(_) => false,
                 std::collections::hash_map::Entry::Vacant(e) => {
@@ -667,18 +767,18 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         K: Clone,
         (K, V): PageRecord,
     {
-        if self.flat.is_none() && self.undo.is_none() {
+        if self.is_local_only() && self.undo.is_none() {
             return self.local.remove(key).is_some();
         }
         if !self.contains_key(key) {
             return false;
         }
-        let removed = self.removed.contains(key);
+        let removed = self.removed.contains_key(key);
         if self.get_base(key).is_some() {
-            self.removed.insert(key.clone());
+            self.removed.insert(key.clone(), ());
         }
         let old = self.local.remove(key);
-        if self.flat.is_some() { self.len -= 1; }
+        if !self.is_local_only() { self.len -= 1; }
         if let Some(undo) = &mut self.undo {
             undo.entries.push((key.clone(), old, removed));
         }
@@ -703,7 +803,7 @@ impl<K: Hash + Eq + StableHash, V> Map<K, V> {
         let (len, start) = checkpoint.unwrap_or((undo.len, 0));
         while undo.entries.len() > start {
             let (key, old, removed) = undo.entries.pop().unwrap();
-            if removed { self.removed.insert(key.clone()); }
+            if removed { self.removed.insert(key.clone(), ()); }
             else { self.removed.remove(&key); }
             match old {
                 Some(value) => { self.local.insert(key, value); }
