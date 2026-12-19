@@ -2394,7 +2394,8 @@ fn instantiate_assignments<C: Core, const FROZEN: bool>(rt: &mut Rt<H<C>>, mctx:
     inst_assign_go::<C, true>(rt, mctx, e, &mut done, false, true)
 }
 
-fn instantiate_assignments_in<C: Core, const FROZEN: bool>(rt: &mut Rt<H<C>>, mctx: Ref<lean::MetavarContext>, e: E, done: &mut Instantiated) -> R<Obj<lean::Expr>> {
+/// Instantiate a root using only the memo of its own metavariable context.
+pub(super) fn instantiate_assignments_in<C: Core, const FROZEN: bool>(rt: &mut Rt<H<C>>, mctx: Ref<lean::MetavarContext>, e: E, done: &mut Instantiated) -> R<Obj<lean::Expr>> {
     if let Some((_, r)) = done.terms.get(&e.addr()) {
         return Ok(r.clone());
     }

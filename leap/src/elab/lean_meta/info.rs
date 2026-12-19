@@ -1910,7 +1910,7 @@ fn tree_now<C: Core>(rt: &mut Rt<H<C>>, t: &Tree) -> R<Obj<lean::InfoTree>> {
             {
                 return Ok(t);
             }
-            let frozen = freeze_info_tree_in(rt, None, t.borrow())?;
+            let frozen = freeze_info_tree_in(rt, &mut TreeContext::default(), t.borrow())?;
             with_conv(rt, |cv, _| {
                 lean_holes(frozen.borrow(), cv.mvar_prefix.borrow().addr(), cv.var_bases[1], &mut cv.holes);
                 Ok(())
@@ -2181,21 +2181,30 @@ fn freeze_expr_in<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>) -> R<Obj<l
     with_conv(rt, |c, rt| c.lean_expr(rt, e))
 }
 
-fn freeze_expr_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContext>>, e: Ref<'_, lean::Expr>) -> R<Obj<lean::Expr>> {
-    if let Some(m) = mctx
+/// One Lean command context in the tree. Its descendants instantiate
+/// against the same assignments. A nested command gets its own memo and
+/// releases it with the subtree, before the enclosing walk continues.
+#[derive(Default)]
+struct TreeContext<'a> {
+    source: Option<Ref<'a, MetavarContext>>,
+    assignments: super::terms::Instantiated,
+}
+
+fn freeze_expr_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, e: Ref<'_, lean::Expr>) -> R<Obj<lean::Expr>> {
+    if let Some(m) = mctx.source
         && (handles::expr_data(rt, e.erase())? >> 41) & 3 != 0
     {
         let inst = if rt.host.frozen_mctxs.is_frozen(m) {
             super::terms::instantiate_frozen_mvars(rt, m, e)?
         } else {
-            super::terms::instantiate_mvars_in(rt, m, e)?
+            super::terms::instantiate_assignments_in::<C, false>(rt, m, e, &mut mctx.assignments)?
         };
         return freeze_expr_in(rt, inst.borrow());
     }
     freeze_expr_in(rt, e)
 }
 
-fn freeze_opt_expr_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContext>>, e: Ref<'_, Opt<lean::Expr>>) -> R<Obj<Opt<lean::Expr>>> {
+fn freeze_opt_expr_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, e: Ref<'_, Opt<lean::Expr>>) -> R<Obj<Opt<lean::Expr>>> {
     match e.get() {
         Some(inner) => {
             let new_inner = freeze_expr_in_mctx(rt, mctx, inner)?;
@@ -2247,11 +2256,11 @@ fn frozen_mctx_in<C: Core>(rt: &mut Rt<H<C>>, m: Ref<'_, MetavarContext>) -> R<O
     }
 }
 
-fn freeze_lctx_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContext>>, l: Ref<'_, lean::LocalContext>) -> R<Obj<lean::LocalContext>> {
+fn freeze_lctx_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, l: Ref<'_, lean::LocalContext>) -> R<Obj<lean::LocalContext>> {
     let Some(c) = &rt.host.info_conv else {
         return Ok(l.to_owned());
     };
-    let key = (mctx.map_or(0, |m| m.addr()), l.addr());
+    let key = (mctx.source.map_or(0, |m| m.addr()), l.addr());
     if let Some((_, _, r)) = c.lean_lctxs.get(&key) {
         return Ok(r.clone());
     }
@@ -2312,13 +2321,13 @@ fn freeze_lctx_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarC
         out
     };
     with_conv(rt, |c, _| {
-        c.lean_lctxs.insert(key, (mctx.map(|m| m.to_owned()), l.to_owned(), r.clone()));
+        c.lean_lctxs.insert(key, (mctx.source.map(|m| m.to_owned()), l.to_owned(), r.clone()));
         Ok(())
     })?;
     Ok(r)
 }
 
-fn freeze_term_info_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContext>>, i: Ref<'_, lean::TermInfo>) -> R<Obj<lean::TermInfo>> {
+fn freeze_term_info_in<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, i: Ref<'_, lean::TermInfo>) -> R<Obj<lean::TermInfo>> {
     let new_lctx = freeze_lctx_in_mctx(rt, mctx, i.lctx())?;
     let new_expected = freeze_opt_expr_in_mctx(rt, mctx, i.expected_type())?;
     let new_expr = freeze_expr_in_mctx(rt, mctx, i.expr())?;
@@ -2354,7 +2363,7 @@ fn freeze_object_in<C: Core>(rt: &mut Rt<H<C>>, a: Ref<'_>) -> R<Obj> {
     env::retain_value(rt, a)
 }
 
-fn freeze_info_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContext>>, info: Ref<'_, lean::Info>) -> R<Obj<lean::Info>> {
+fn freeze_info_in<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, info: Ref<'_, lean::Info>) -> R<Obj<lean::Info>> {
     use lean::{CompletionInfoView as CV, InfoView as IV};
     match info.view() {
         IV::OfTermInfo(v) => {
@@ -2526,7 +2535,7 @@ fn freeze_info_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContex
     }
 }
 
-fn freeze_partial_context_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContext>>, c: Ref<'_, lean::PartialContextInfo>) -> R<Obj<lean::PartialContextInfo>> {
+fn freeze_partial_context_in<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, c: Ref<'_, lean::PartialContextInfo>) -> R<Obj<lean::PartialContextInfo>> {
     use lean::PartialContextInfoView as V;
     match c.view() {
         V::CommandCtx(cc) => {
@@ -2560,22 +2569,24 @@ fn freeze_partial_context_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, Me
 
 /// Pure-Rust `Leap.freezeInfoTreeIn`: materializes engine handles/variables in a Lean-created `InfoTree`
 /// with pointer-identity short-circuiting for unchanged subtrees.
-fn freeze_info_tree_in<C: Core>(rt: &mut Rt<H<C>>, mctx: Option<Ref<'_, MetavarContext>>, t: Ref<'_, lean::InfoTree>) -> R<Obj<lean::InfoTree>> {
+fn freeze_info_tree_in<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, t: Ref<'_, lean::InfoTree>) -> R<Obj<lean::InfoTree>> {
     use lean::{InfoTreeView as TV, PartialContextInfoView as CV};
     if rt.host.frozen_mctxs.is_frozen_tree(t)
-        && (mctx.is_none() || matches!(t.view(), TV::Context(c) if matches!(c.i().view(), CV::CommandCtx(_))))
+        && (mctx.source.is_none() || matches!(t.view(), TV::Context(c) if matches!(c.i().view(), CV::CommandCtx(_))))
     {
         return Ok(t.to_owned());
     }
     match t.view() {
         TV::Context(c) => {
             let pci = c.i();
-            let inner = match pci.view() {
-                CV::CommandCtx(cc) => Some(cc.info().mctx()),
-                _ => mctx,
-            };
             let new_pci = freeze_partial_context_in(rt, mctx, pci)?;
-            let new_t = freeze_info_tree_in(rt, inner, c.t())?;
+            let new_t = match pci.view() {
+                CV::CommandCtx(cc) => {
+                    let mut inner = TreeContext { source: Some(cc.info().mctx()), ..Default::default() };
+                    freeze_info_tree_in(rt, &mut inner, c.t())?
+                }
+                _ => freeze_info_tree_in(rt, mctx, c.t())?,
+            };
             if new_pci.borrow().same(pci) && new_t.borrow().same(c.t()) {
                 Ok(t.to_owned())
             } else {
@@ -2650,7 +2661,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Leap.freezeLCtx (lctx : @&)`.
     fn freeze_lctx[C: Core](rt: H<C>) for lean_rt::overrides::LeapFreezeLCtx => (lctx) -> Obj<lean::LocalContext> {
-        freeze_lctx_in_mctx(rt, None, lctx)
+        freeze_lctx_in_mctx(rt, &mut TreeContext::default(), lctx)
     }
 }
 
@@ -2782,6 +2793,43 @@ mod tests {
             assert!(!child.is_exclusive());
             drop(node);
             assert!(child.is_exclusive());
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn tree_instantiation_keeps_nested_command_assignments_separate() {
+        use super::super::terms::constructors::{mk_const, mk_mvar};
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            super::super::set_imports(&["Lean".into()]);
+            let mut meta = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
+            let mut elab = crate::elab::Elab::new(crate::meta::Meta::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            meta.rt.with_test_elab(&mut elab, |rt| {
+                let x = Obj::<lean::Name>::of_str("goal");
+                let input = mk_mvar(x.clone());
+                let empty = empty_mctx_obj(rt).unwrap();
+                let assigned = |v| {
+                    let mut context = empty.clone().into_mut();
+                    context.update_e_assignment(|a| state::mvar_phm_insert(a, x.clone(), v));
+                    context.into_obj()
+                };
+                let nat = mk_const(rt, Obj::<lean::Name>::of_str("Nat"), Obj::list_of(std::iter::empty())).unwrap();
+                let bool_ty = mk_const(rt, Obj::<lean::Name>::of_str("Bool"), Obj::list_of(std::iter::empty())).unwrap();
+                let a = assigned(nat.clone());
+                let b = assigned(bool_ty.clone());
+                let mut outer = TreeContext { source: Some(a.borrow()), ..Default::default() };
+                let mut inner = TreeContext { source: Some(b.borrow()), ..Default::default() };
+                for (ctx, expected) in [(&mut outer, &nat), (&mut inner, &bool_ty)] {
+                    for _ in 0..2 {
+                        let found = freeze_expr_in_mctx(rt, ctx, input.borrow()).unwrap();
+                        assert!(found.borrow().same(expected.borrow()));
+                    }
+                }
+                let after = freeze_expr_in_mctx(rt, &mut outer, input.borrow()).unwrap();
+                assert!(after.borrow().same(nat.borrow()));
+            });
         }).unwrap().join().unwrap();
     }
 
@@ -3010,7 +3058,7 @@ mod tests {
                 let mctx_for_conv = empty_m.clone();
                 let conv = Box::new(Conv::new([uniq.clone(), uniq.clone(), uniq, ngen], [1000, 2000, 3000], Obj::scalar(0), Some(mctx_for_conv), None, false, false));
                 rt.host.info_conv = Some(conv);
-                let rust_frozen = freeze_info_tree_in(rt, None, tree_orig.borrow()).unwrap();
+                let rust_frozen = freeze_info_tree_in(rt, &mut TreeContext::default(), tree_orig.borrow()).unwrap();
                 let lean_frozen = lean_rt::calls::freeze_info_tree(rt, tree_orig.clone()).unwrap();
                 rt.host.info_conv = None;
                 assert!(obj_eq(rust_frozen.borrow().erase(), lean_frozen.borrow().erase()), "freeze_info_tree_in mismatch");
@@ -3021,7 +3069,7 @@ mod tests {
                 let uniq2 = Obj::<lean::Name>::of_str("_uniq");
                 let ngen2 = Obj::<lean::Name>::of_str("_leap_test_ngen2");
                 rt.host.info_conv = Some(Box::new(Conv::new([uniq2.clone(), uniq2.clone(), uniq2, ngen2], [4000, 5000, 6000], Obj::scalar(0), Some(empty_m.clone()), None, false, false)));
-                let refrozen = freeze_info_tree_in(rt, None, rust_frozen.borrow()).unwrap();
+                let refrozen = freeze_info_tree_in(rt, &mut TreeContext::default(), rust_frozen.borrow()).unwrap();
                 rt.host.info_conv = None;
                 assert!(refrozen.borrow().same(rust_frozen.borrow()), "already-frozen tree should short-circuit");
                 drop(refrozen);
