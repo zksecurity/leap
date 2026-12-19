@@ -29,6 +29,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     fn input() -> Input {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         Input::new(NonZeroUsize::new(2).unwrap())
     }
     fn definition(name: Name, ty: Expr, value: Expr) -> Declaration {

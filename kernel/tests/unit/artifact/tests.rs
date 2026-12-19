@@ -28,6 +28,7 @@ const BOOTSTRAP_DEPENDENT: &str = r#"{"meta":{"format":{"version":"3.1.0"}}}
 "#;
 
 fn input() -> Input {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     Input::new(NonZeroUsize::MIN)
 }
 

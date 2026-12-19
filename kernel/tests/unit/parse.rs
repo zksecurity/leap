@@ -49,6 +49,7 @@ mod tests {
     use super::*;
 
     fn input_with(threads: usize) -> Input {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         Input::new(NonZeroUsize::new(threads).unwrap())
     }
 
@@ -2401,6 +2402,7 @@ mod redeclaration_tests {
     use crate::declaration::{Declaration, Signature};
     #[test]
     fn identical_typed_declaration_does_not_queue_or_copy_the_environment() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let name = input.env.name("A");
         let ty = input.t.node(Node::Sort(0));

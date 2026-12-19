@@ -18,6 +18,7 @@ mod tests {
 
     #[test]
     fn freezing_refuses_a_root_and_an_open_transaction_and_hands_the_input_back() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let frozen = freeze(image_backed()).unwrap_or_else(|(e, _)| panic!("{e}"));
         let (_, root) = freeze(thaw(&frozen, NonZeroUsize::MIN).into_root()).map(|_| ()).unwrap_err();
         assert!(root.is_root());
@@ -35,6 +36,7 @@ mod tests {
     /// A freeze refused because a fork holds an arena seals nothing: the refused input rewinds as before.
     #[test]
     fn a_refused_freeze_seals_nothing() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = fixture();
         input.t.freeze();
         let (fork, lease) = input.t.fork_leased();
@@ -49,6 +51,7 @@ mod tests {
     /// leaves them: it does not evict under a reader.
     #[test]
     fn shared_caches_are_counted_and_pinned() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::storage::PageCache;
         let frozen = freeze(image_backed()).unwrap_or_else(|(e, _)| panic!("{e}"));
         let mut one = thaw(&frozen, NonZeroUsize::MIN);
@@ -67,6 +70,7 @@ mod tests {
     /// theirs, which ends with them.
     #[test]
     fn a_freeze_past_the_budget_gives_fresh_caches_and_the_old_ones_end_with_their_readers() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::storage::PageCache;
         let first = freeze(image_backed()).unwrap_or_else(|(e, _)| panic!("{e}"));
         let reader = thaw(&first, NonZeroUsize::MIN);
@@ -117,6 +121,7 @@ mod tests {
     /// that reader.
     #[test]
     fn a_failed_flush_refuses_the_snapshot() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Declaration, Safety, Signature};
         let fixture = Fixture::new();
         let mut input = Input::new(NonZeroUsize::MIN);
@@ -510,6 +515,7 @@ mod tests {
     }
     #[test]
     fn fresh_export_indices_and_checked_extension_survive_loading() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let text=b"{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Dependency\"}}\n{\"ie\":0,\"sort\":0}\n{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}\n";
         let mut original = Input::new(NonZeroUsize::MIN);
         original.read(&text[..], None).unwrap();
@@ -521,6 +527,7 @@ mod tests {
     }
     #[test]
     fn uninterpreted_definitions_keep_unsafe_and_partial_flags() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Declaration, Safety, Signature};
         let mut original = Input::new(NonZeroUsize::MIN);
         let prop = original.t.node(Node::Sort(0));
@@ -782,6 +789,7 @@ mod tests {
 
     #[test]
     fn freeze_thaw_preserves_unfrozen_saturated_free_nodes() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let sort = input.t.node(Node::Sort(0));
         // Push unfrozen saturated free nodes (free = 127 and 201) without calling `input.t.freeze()`.
@@ -840,6 +848,7 @@ mod tests {
     /// refuses every literal must be able to authorize native arithmetic.
     #[test]
     fn nat_limit_across_queries_and_frozen_verdicts() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use num_bigint::BigUint;
         const IMAGE: &str = "LEAP_TEST_NAT_IMAGE";
         let Some(path) = std::env::var_os(IMAGE) else {
@@ -983,6 +992,7 @@ mod tests {
     /// A frozen base carries the native verdicts of the operations it declares into every input thawed from it.
     #[test]
     fn a_thaw_starts_with_the_bases_native_verdicts() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let frozen = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
@@ -1000,6 +1010,7 @@ mod tests {
     /// the base checks it once it is declared.
     #[test]
     fn a_freeze_records_no_verdict_for_an_undeclared_spelling() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let text = crate::fixtures::text!("tests/nat-init");
         let modulo = crate::fixtures::name_id(text, "Nat.mod");
         let cut = text.find(&format!(r#"{{"def":{{"all":[{modulo}],"#)).unwrap();

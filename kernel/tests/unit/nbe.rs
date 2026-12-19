@@ -108,6 +108,7 @@ mod tests {
     /// as if the comparison had not failed.
     #[test]
     fn a_limit_reached_in_conversion_rejects_the_check() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature};
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
@@ -139,6 +140,7 @@ mod tests {
 
     #[test]
     fn successor_scan_is_iterative_and_only_marks_complete_walks() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let wrapper = input.env.name("wrappedSucc");
@@ -203,6 +205,7 @@ mod tests {
 
     #[test]
     fn native_size_estimates_and_count_precedence() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let huge = 1u64 << 32;
@@ -235,6 +238,7 @@ mod tests {
 
     #[test]
     fn native_gcd_and_pow_on_two_zeros() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let mut engine = Engine::new(
@@ -261,6 +265,7 @@ mod tests {
     /// reducing `x + (2^64 - 1)` one successor at a time.
     #[test]
     fn an_open_sum_with_a_large_numeral_is_no_numeral() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let mut engine = Engine::new(
@@ -357,26 +362,31 @@ mod tests {
 
     #[test]
     fn string_iota_requires_a_parameterless_constructor() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         assert!(string_iota_is_stuck(1, true, false, true));
     }
 
     #[test]
     fn string_iota_requires_a_positive_major_level() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         assert!(string_iota_is_stuck(0, false, false, true));
     }
 
     #[test]
     fn string_iota_does_not_use_k_reduction() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         assert!(string_iota_is_stuck(0, false, true, true));
     }
 
     #[test]
     fn string_iota_fires_at_a_positive_parameterless_constructor() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         assert!(!string_iota_is_stuck(0, true, false, true));
     }
 
     #[test]
     fn string_iota_declines_an_unsupported_expansion() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         assert!(string_iota_is_stuck(0, true, false, false));
     }
 
@@ -427,6 +437,7 @@ mod tests {
 
     #[test]
     fn small_limit_successor_scan_and_pending_addition_peak_checks() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
         let wrapper = input.env.name("wrappedSucc");
@@ -1302,6 +1313,7 @@ mod tests {
 
     #[test]
     fn structure_eta_declines_prop_structures_and_installed_prop_results() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
@@ -1353,6 +1365,7 @@ mod tests {
 
     #[test]
     fn constructor_projection_in_a_possible_proposition_checks_its_application() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
@@ -1493,6 +1506,7 @@ mod tests {
 
     #[test]
     fn checked_projection_of_a_declared_prop_owner_keeps_to_proofs() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
         let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         let one = input.t.succ(0);
@@ -1774,6 +1788,7 @@ mod tests {
 
     #[test]
     fn direct_beta_redex_accepts_convertible_stuck_acc_family_with_closed_body_type() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature};
         let mut i = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
         let u0 = i.level(Univ::Zero);

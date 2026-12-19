@@ -7,6 +7,7 @@ mod tests {
 
     #[test]
     fn whnf_and_def_eq_in_a_local_context() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let name = input.env.str_name(0, "PropAlias");
         let one = input.t.succ(0);
@@ -37,6 +38,7 @@ mod tests {
 
     #[test]
     fn inference_in_a_local_context_returns_structured_exceptions() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let type0 = input.t.node(Node::Sort(one));
@@ -62,6 +64,7 @@ mod tests {
 
     #[test]
     fn whnf_and_infer_under_reject_out_of_scope_universe_params() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let u = input.env.str_name(0, "u");
         let lu = input.t.level(crate::level_ast::Univ::Param(u));

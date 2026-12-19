@@ -6,6 +6,7 @@ fn clique() -> &'static str { crate::fixtures::text!("tests/mutual-definitions/u
 fn unsafe_clique() -> &'static str { crate::fixtures::text!("tests/mutual-definitions/unsafe-clique") }
 
 fn input() -> Input {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     Input::new(NonZeroUsize::new(2).unwrap())
 }
 

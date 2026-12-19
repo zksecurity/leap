@@ -22,6 +22,7 @@ mod tests {
     ];
 
     fn input(threads: usize) -> Input {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         Input::new(NonZeroUsize::new(threads).unwrap())
     }
 

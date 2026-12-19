@@ -61,6 +61,7 @@ fn plain_records_with_a_free_local_are_rejected() {
 
 #[test]
 fn inductive_records_with_a_free_local_are_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     rejected(&block(2, 1, ""), "N");
     rejected(&block(0, 2, ""), "N.z");
     rejected(&block(0, 1, &rec(2, 1)), "N.rec");
@@ -77,6 +78,7 @@ const LOOSE_BOUND: &str =
 
 #[test]
 fn safe_definitions_must_be_closed_before_queueing() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use crate::declaration::Declaration;
 
     let mut input = Input::new(NonZeroUsize::MIN);
@@ -120,6 +122,7 @@ fn free_local_diagnostic_precedes_loose_bound_diagnostic() {
 
 #[test]
 fn loose_indices_in_block_and_quotient_roots_are_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for record in [
         block(2, 1, ""),
         block(0, 2, ""),

@@ -83,6 +83,7 @@ fn two_simp_lemmas(b: &mut Base) -> (Name, Name) {
 
 #[test]
 fn modules_outside_each_others_closure_declare_the_same_name() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let (n, copy) = two_simp_lemmas(&mut b);
     assert_eq!(b.input.env.names()[copy as usize].as_ref(), "forall_const._simp_2._leap_copy.#1");
@@ -100,6 +101,7 @@ fn modules_outside_each_others_closure_declare_the_same_name() {
 
 #[test]
 fn lookups_resolve_per_view() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let (n, copy) = two_simp_lemmas(&mut b);
     assert_eq!(resolved(&mut b.input, 2, &[0], n), n);
@@ -120,6 +122,7 @@ fn lookups_resolve_per_view() {
 
 #[test]
 fn two_visible_copies_are_an_import_clash() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let (n, copy) = two_simp_lemmas(&mut b);
     let checkpoint = b.input.checkpoint().unwrap();
@@ -143,6 +146,7 @@ fn two_visible_copies_are_an_import_clash() {
 
 #[test]
 fn subsumed_copies_are_one_declaration() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name("realized");
     let (p, hp) = (b.p, b.hp);
@@ -159,6 +163,7 @@ fn subsumed_copies_are_one_declaration() {
 
 #[test]
 fn equivalent_copies_follow_the_canonical_import_order() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for order in [[1, 2], [2, 1]] {
         let mut b = base();
         let claim = b.input.env.name("realized");
@@ -179,6 +184,7 @@ fn equivalent_copies_follow_the_canonical_import_order() {
 
 #[test]
 fn a_rolled_back_module_is_forgotten() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name("forall_const._simp_2");
     let (p, q, hp, hq) = (b.p, b.q, b.hp, b.hq);
@@ -205,6 +211,7 @@ fn a_rolled_back_module_is_forgotten() {
 
 #[test]
 fn rollback_forgets_base_module_classification() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let p = b.input.env.name("P");
     let checkpoint = b.input.checkpoint().unwrap();
@@ -221,6 +228,7 @@ fn rollback_forgets_base_module_classification() {
 
 #[test]
 fn failed_base_modules_leaves_the_registry_empty() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let checkpoint = b.input.checkpoint().unwrap();
     let error = b.input
@@ -258,6 +266,7 @@ fn inductive(input: &mut Input, two: bool) -> Result<()> {
 
 #[test]
 fn generated_names_of_a_copied_type_resolve_per_view() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     module(&mut input, 0, &[], |input| inductive(input, false)).unwrap();
     module(&mut input, 1, &[], |input| inductive(input, true)).unwrap();
@@ -277,6 +286,7 @@ fn generated_names_of_a_copied_type_resolve_per_view() {
 
 #[test]
 fn subsumption_compares_statements_by_structure() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name("not_or._simp_2");
     let p = b.p;
@@ -298,6 +308,7 @@ fn subsumption_compares_statements_by_structure() {
 
 #[test]
 fn base_declarations_belong_to_the_base_module_given() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name("hp");
     b.input.base_modules(&[("Base0".into(), vec![]), ("Base1".into(), vec![])]).unwrap();
@@ -318,6 +329,7 @@ fn base_declarations_belong_to_the_base_module_given() {
 
 #[test]
 fn giving_a_base_owner_again_does_nothing() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name("hp");
     b.input.base_modules(&[("Base0".into(), vec![]), ("Base1".into(), vec![])]).unwrap();
@@ -329,6 +341,7 @@ fn giving_a_base_owner_again_does_nothing() {
 
 #[test]
 fn an_identical_redeclaration_keeps_a_base_declaration_unowned() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name("hp");
     let p = b.p;
@@ -348,6 +361,7 @@ fn an_identical_redeclaration_keeps_a_base_declaration_unowned() {
 
 #[test]
 fn declaration_dependencies_are_checked_in_each_import_closure() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let mut proof = 0;
     module(&mut b.input, 0, &[], |input| {
@@ -369,6 +383,7 @@ fn declaration_dependencies_are_checked_in_each_import_closure() {
 
 #[test]
 fn unchecked_definition_bodies_cannot_use_an_unimported_constant() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use crate::declaration::Safety;
 
     let mut b = base();
@@ -391,6 +406,7 @@ fn unchecked_definition_bodies_cannot_use_an_unimported_constant() {
 
 #[test]
 fn an_identical_redeclaration_requires_a_visible_original() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let name = b.input.env.name("module_axiom");
     let declaration = || Declaration::Axiom {
@@ -406,6 +422,7 @@ fn an_identical_redeclaration_requires_a_visible_original() {
 
 #[test]
 fn native_declaration_identities_survive_relocation_and_rollback() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     fn named_module(b: &mut Base, id: u32) -> (Name, Name) {
         b.input.name_native_module(id, "Proofs").unwrap();
         let display = b.input.env.name("claim");
@@ -443,6 +460,7 @@ fn native_declaration_identities_survive_relocation_and_rollback() {
 
 #[test]
 fn only_declaration_name_makes_copy_names() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let copy = b.input.env.name("x._leap_copy");
     let copy = b.input.env.num_name(copy, 1u8.into());
@@ -472,6 +490,7 @@ fn only_declaration_name_makes_copy_names() {
 
 #[test]
 fn a_module_redeclares_an_imported_copy() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let (n, copy) = two_simp_lemmas(&mut b);
     let (p, q, hp, hq) = (b.p, b.q, b.hp, b.hq);
@@ -492,6 +511,7 @@ fn a_module_redeclares_an_imported_copy() {
 
 #[test]
 fn without_a_view_a_repeated_name_stays_a_duplicate() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name("hp");
     assert_eq!(b.input.declaration_name(n), n);
@@ -549,6 +569,7 @@ fn copy_name(source: &str, name: &str) -> String {
 /// `Bool.false`: a type that reduces by its recursor on it is `Nat`.
 #[test]
 fn a_copied_native_package_reduces_to_its_own_constructors() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use crate::declaration::Safety;
     let mut input = Input::new(NonZeroUsize::MIN);
     module(&mut input, 0, &[], bool_type).unwrap();
@@ -602,6 +623,7 @@ fn a_copied_native_package_reduces_to_its_own_constructors() {
 /// schemas find the copy as its addition, so `Nat.mul` computes natively and a huge product checks by `rfl`.
 #[test]
 fn an_operation_over_a_copied_helper_is_native() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let reference = crate::fixtures::text!("tests/nat-init");
     let renamed = copy_name(reference, "Nat.add");
@@ -647,6 +669,7 @@ fn an_operation_over_a_copied_helper_is_native() {
 /// After a failed check, the module registry and the checking stores change only through a rollback.
 #[test]
 fn a_failed_transaction_refuses_module_registration_and_memory_release() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name("refused");
     let (p, hq) = (b.p, b.hq);
@@ -665,6 +688,7 @@ fn a_failed_transaction_refuses_module_registration_and_memory_release() {
 
 #[test]
 fn a_hidden_blocks_omitted_recursor_name_gets_a_copy() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     module(&mut input, 0, &[], |input| inductive(input, false)).unwrap();
     // The export lane leaves an omitted recursor's row out of the installed package.
@@ -689,6 +713,7 @@ fn a_hidden_blocks_omitted_recursor_name_gets_a_copy() {
 /// that checked a job of either view serves a job of the other only fresh, in both directions.
 #[test]
 fn a_store_does_not_carry_one_views_recognitions_into_another() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let and = b.input.env.name("And");
     let prop = b.input.t.node(Node::Sort(0));
@@ -763,6 +788,7 @@ fn prelude_owned_by_base_module_zero() -> Input {
 /// refused.
 #[test]
 fn a_numeral_is_not_typed_at_a_views_copy_of_nat() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use crate::declaration::Safety;
     use crate::env::Hints;
     let mut input = prelude_owned_by_base_module_zero();
@@ -793,6 +819,7 @@ fn a_numeral_is_not_typed_at_a_views_copy_of_nat() {
 /// an unknown constant.
 #[test]
 fn a_module_without_nat_has_no_numerals() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = prelude_owned_by_base_module_zero();
     let result = module(&mut input, 2, &[1], |input| {
         let prop = input.t.node(Node::Sort(0));
@@ -810,6 +837,7 @@ fn a_module_without_nat_has_no_numerals() {
 /// signature is built from the `Iff` and `Eq` spelled so, which the module does not see, so it is refused.
 #[test]
 fn propext_is_not_validated_against_a_views_copies() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = prelude_owned_by_base_module_zero();
     let result = module(&mut input, 2, &[1], |input| {
         let prop = input.t.node(Node::Sort(0));
@@ -849,6 +877,7 @@ fn propext_is_not_validated_against_a_views_copies() {
 /// schemas hold of the installed definitions, which a check unfolds whatever its view names.
 #[test]
 fn a_native_result_does_not_depend_on_what_the_view_names() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use std::sync::atomic::AtomicBool;
     static NEVER: AtomicBool = AtomicBool::new(false);
     for order in [[2, 3], [3, 2]] {
@@ -892,6 +921,7 @@ fn queued_job(input: &Input, name: Name, value: Option<Expr>) -> crate::parse::J
 /// module 0 alone, has the original.
 #[test]
 fn a_view_routing_a_builtin_to_a_copy_has_none() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let n = b.input.env.name(crate::nbe::EAGER_REDUCE_NAME);
     let (p, hp) = (b.p, b.hp);
@@ -924,6 +954,7 @@ fn a_view_routing_a_builtin_to_a_copy_has_none() {
 /// whatever reached the check: the job here is built by hand, past the installation walk.
 #[test]
 fn a_check_refuses_a_numeral_under_a_route_to_a_copy() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use crate::declaration::Safety;
     use crate::env::Hints;
     let mut input = prelude_owned_by_base_module_zero();
@@ -964,6 +995,7 @@ fn a_check_refuses_a_numeral_under_a_route_to_a_copy() {
 /// Masking partial axioms is refused while checks are queued, which read the declarations unmasked.
 #[test]
 fn a_mask_waits_for_the_queued_checks() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let checkpoint = b.input.checkpoint().unwrap();
     let q = b.input.env.name("queued");
@@ -978,6 +1010,7 @@ fn a_mask_waits_for_the_queued_checks() {
 /// resolves as before, and a store that checked a job of the earlier one serves a job of the later one fresh.
 #[test]
 fn a_rollback_or_an_ownership_starts_a_context_generation() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let p = b.p;
     let axiom = move |input: &mut Input, name: &str| -> crate::parse::Job {
@@ -1024,6 +1057,7 @@ fn a_rollback_or_an_ownership_starts_a_context_generation() {
 /// nest the copied inductive without failing `replace_prefix`.
 #[test]
 fn copied_inductive_can_be_nested() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     // Module 0 declares `Box : Type → Type` with constructor `Box.mk`.
     module(&mut input, 0, &[], |input| {
@@ -1118,6 +1152,7 @@ fn copied_inductive_can_be_nested() {
 /// installation orders (`B then D` and `D then B`).
 #[test]
 fn exact_key_after_prefix_relocated_copy_tracks_clashes_and_partial_masks() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use crate::declaration::{MutualDefinition, Safety};
     for b_first in [true, false] {
         let mut input = Input::new(NonZeroUsize::MIN);
@@ -1185,6 +1220,7 @@ fn exact_key_after_prefix_relocated_copy_tracks_clashes_and_partial_masks() {
 /// Crafted names containing `_leap_copy` are not prefix-relocated and stay rejected by `screen_copy_name`.
 #[test]
 fn crafted_copy_name_under_copied_prefix_is_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     module(&mut input, 0, &[], |input| {
@@ -1214,6 +1250,7 @@ fn crafted_copy_name_under_copied_prefix_is_rejected() {
 /// `._leap_copy.#k` (preserving `display_name`) if the relocated candidate name is already taken.
 #[test]
 fn prefix_relocation_survives_nested_rollback_and_taken_candidate_fallback() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     module(&mut input, 0, &[], |input| {
@@ -1253,6 +1290,7 @@ fn prefix_relocation_survives_nested_rollback_and_taken_candidate_fallback() {
 
 #[test]
 fn a_failed_transaction_enters_no_module() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let (q, hp) = (b.q, b.hp);
     let wrong = b.input.env.name("wrong");
@@ -1268,6 +1306,7 @@ fn a_failed_transaction_enters_no_module() {
 #[test]
 #[should_panic(expected = "spelling context generation overflow")]
 fn spelling_context_generations_do_not_wrap() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     b.input.generations = u64::MAX;
     b.input.refresh_context(true);
@@ -1275,6 +1314,7 @@ fn spelling_context_generations_do_not_wrap() {
 
 #[test]
 fn registering_a_copy_of_a_spelling_refreshes_context() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut b = base();
     let prop = b.input.t.node(Node::Sort(0));
     let out_param = b.input.env.name("outParam");
@@ -1377,6 +1417,7 @@ fn check_builtin_nat_jobs(
 /// prelude, and one from a rolled-back importing view whose ordinal the hiding view takes over.
 #[test]
 fn a_module_artifact_view_without_the_builtins_owner_resolves_none_of_its_spellings() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use crate::parse::artifact::{Import, Module, Provenance};
     const TOOLCHAIN: crate::parse::artifact::Digest = [17; 32];
     let mut input = Input::new(NonZeroUsize::MIN);
@@ -1419,6 +1460,7 @@ fn a_module_artifact_view_without_the_builtins_owner_resolves_none_of_its_spelli
 /// entered; a root importing that base module resolves them.
 #[test]
 fn a_root_view_without_the_builtins_owner_resolves_none_of_its_spellings() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let owned = ["Nat", "Nat.zero", "Nat.succ", "Iff", "Eq"];
     for (imports, sees) in [(&[1][..], false), (&[0, 1][..], true)] {
         let mut root = prelude_owned_by_base_module_zero().into_root();
@@ -1468,6 +1510,7 @@ fn and_type(input: &mut Input) -> Result<Name> {
 /// provisional row in its later stages.
 #[test]
 fn an_inductive_check_resolves_spellings_in_its_view() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = prelude_owned_by_base_module_zero();
     let mut and = 0;
     module(&mut input, 2, &[0], |input| {
@@ -1505,6 +1548,7 @@ fn an_inductive_check_resolves_spellings_in_its_view() {
 /// context resolves the literal's support names to, which before the block's install is nothing.
 #[test]
 fn a_numeral_in_the_block_declaring_nat_is_an_inductive_occurrence() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     let one = input.t.succ(0);
@@ -1538,6 +1582,7 @@ fn a_numeral_in_the_block_declaring_nat_is_an_inductive_occurrence() {
 /// block's `List`, not yet installed, would be part.
 #[test]
 fn a_string_literal_in_the_block_declaring_list_is_refused() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let prop = input.t.node(Node::Sort(0));
     let one = input.t.succ(0);

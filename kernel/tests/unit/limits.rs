@@ -61,6 +61,7 @@ mod tests {
 
     #[test]
     fn a_check_stops_at_its_limits() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         static CANCELLED: AtomicBool = AtomicBool::new(true);
         assert!(declare_unfolding(0, &UNSET).is_ok());
         assert!(declare_unfolding(1000, &UNSET).is_ok());
@@ -108,6 +109,7 @@ mod tests {
 
     #[test]
     fn recursion_limit_bounds_nested_arguments_and_application_spines() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         for wide_spine in [false, true] {
             assert!(declare_deep_value(0, wide_spine).is_ok());
             let error = declare_deep_value(1, wide_spine).unwrap_err();
