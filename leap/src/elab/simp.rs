@@ -5041,7 +5041,7 @@ impl<C: Core> Elab<C> {
 
     /// The discrimination tree path of an equation's left side under its index configuration and unfolded lets.
     pub(super) fn thm_keys(&mut self, val: Expr, cfg: SimpCfg, zeta_set: FxHashSet<u32>, no_index_at_args: bool) -> R<Option<(Vec<crate::meta::discr::Key>, bool)>> {
-        let s = self.m.save();
+        let p = self.m.point();
         let saved_level_depth = self.m.enter_depth();
         let r = (|| {
             let t = self.m.infer(val)?;
@@ -5064,9 +5064,9 @@ impl<C: Core> Elab<C> {
         self.m.exit_depth(saved_level_depth);
         // `mkSimpTheoremKeys`'s depth scope preserves the zeta-delta reductions observed during indexing.
         if r.is_ok() {
-            self.m.restore_preserving_zeta(s);
+            self.m.restore_point_preserving_zeta(p);
         } else {
-            self.m.restore(s);
+            self.m.restore_point(p);
         }
         r
     }
