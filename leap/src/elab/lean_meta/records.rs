@@ -279,6 +279,14 @@ pub(super) fn record_could_target(r: &Record, ext: &str) -> bool {
 /// export only this way: a record kind without a `Leap.*Entries` producer here, or an extension missing from
 /// `Leap.decodedExtensions`, is invisible to importers' Lean code.
 pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<(Entries, bool)> {
+    native_in(rt, env, r, None)
+}
+
+/// Resolve a branch's records against its own pre-definitions. Handles
+/// for a pending branch belong to this read, not the live environment.
+pub(super) fn native_in<C: Core>(
+    rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record, equations: Option<&crate::elab::branch_result::EquationView>,
+) -> R<(Entries, bool)> {
     let env_dependent = matches!(r, Record::Reducibility { .. } | Record::CongrKinds { .. } | Record::FunIndInfo { .. } | Record::Instance { .. });
     let none = || Obj::array_of(std::iter::empty());
     let expr = |rt: &mut Rt<H<C>>, e| super::boundary::lean_expr(&mut rt.host, e);
@@ -334,7 +342,8 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
         Record::Tag(Tag::PartialFixpoint, name) => {
             // The clique's cleaned definitions, which native declarations keep in the file's fixpoint information
             // before publishing this record.
-            let Some(info) = rt.elab().pf_eqn_infos.get(name).cloned() else {
+            let defs = match equations { Some(v) => &v.partial, None => &rt.host.elab_ref().pf_eqn_infos };
+            let Some(info) = defs.get(name).cloned() else {
                 return trap(format!("a partial fixpoint record without its definition: {}", rt.elab().m.st_ref().names.display(*name)));
             };
             let i = info.decl_names.iter().position(|n| n == name).expect("a function of its clique");
@@ -351,7 +360,11 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
         Record::Tag(Tag::WfRec, name) => {
             // Native declarations register the cleaned definitions in the persistent store before publishing this
             // record; their argument packer stays with the file's recursion information.
-            let (Some(info), Some(eqns)) = (rt.elab().m.env().wf.get(name).cloned(), rt.elab().rec_eqn_infos.get(name).cloned()) else {
+            let (defs, recursion) = match equations {
+                Some(v) => (&v.wf, &v.recursion),
+                None => (&rt.host.elab_ref().m.env().wf, &rt.host.elab_ref().rec_eqn_infos),
+            };
+            let (Some(info), Some(eqns)) = (defs.get(name).cloned(), recursion.get(name).cloned()) else {
                 return trap(format!("a well-founded recursion record without its definition: {}", rt.elab().m.st_ref().names.display(*name)));
             };
             let crate::elab::predef::fun_ind::RecEqnInfo::Wf { ap, .. } = &*eqns else {
@@ -485,7 +498,8 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
         Record::StructuralRec { name, .. } => {
             // Interpreted declarations supply their entry with the record. Native declarations register the
             // complete predefinition in the persistent store before publishing this record.
-            let Some(info) = rt.elab().m.env().structural.get(name).cloned() else {
+            let defs = match equations { Some(v) => &v.structural, None => &rt.host.elab_ref().m.env().structural };
+            let Some(info) = defs.get(name).cloned() else {
                 return Ok((none(), false));
             };
             let perms = Obj::array_of(info.perms.iter().map(|perm| opt_nats(perm.iter().map(|x| x.map(|k| k as u64)))));

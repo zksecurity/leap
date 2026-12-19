@@ -1997,6 +1997,66 @@ where
 }
 
 #[test]
+fn proof_pool_publishes_lifted_equation_info() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Elab.PreDefinition.Structural.Eqns\npublic meta import Lean.Elab.PreDefinition.WF.Eqns\npublic meta import Lean.Elab.PreDefinition.PartialFixpoint.Eqns");
+    source.push_str(r#"
+open Lean
+
+theorem structural (x : Nat) : True := by
+  let _ := twice x
+  trivial
+where
+  twice : Nat → Nat
+    | 0 => 0
+    | n + 1 => other n + 1
+  other : Nat → Nat
+    | 0 => 0
+    | n + 1 => twice n + 1
+
+theorem wellFounded (x : Nat) : True := by
+  run_tac do
+    let env ← getEnv
+    for name in [`structural.twice, `structural.other] do
+      unless Elab.Structural.eqnInfoExt.contains env (mkPrivateName env name) do
+        throwError "missing structural equations for {name}"
+  let _ := twice x
+  trivial
+where
+  twice (n : Nat) : Nat :=
+    if h : n = 0 then 0 else twice (n - 1) + 2
+  termination_by n
+  decreasing_by exact Nat.sub_lt (Nat.zero_lt_of_ne_zero h) (by decide)
+
+theorem part (x : Nat) : True := by
+  run_tac do
+    let env ← getEnv
+    unless Elab.WF.eqnInfoExt.contains env (mkPrivateName env `wellFounded.twice) do
+      throwError "missing well-founded equations"
+  let _ := loop x
+  trivial
+where
+  loop (n : Nat) : Option Nat := if n == 0 then some 0 else loop (n - 1)
+  partial_fixpoint
+
+theorem readFixpoint : True := by
+  run_tac do
+    let env ← getEnv
+    unless Elab.PartialFixpoint.eqnInfoExt.contains env (mkPrivateName env `part.loop) do
+      throwError "missing partial fixpoint equations"
+  trivial
+
+run_cmd do
+  let env ← getEnv
+  unless Elab.Structural.eqnInfoExt.contains env (mkPrivateName env `structural.twice)
+      && Elab.WF.eqnInfoExt.contains env (mkPrivateName env `wellFounded.twice)
+      && Elab.PartialFixpoint.eqnInfoExt.contains env (mkPrivateName env `part.loop) do
+    throwError "missing committed equations"
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
 fn proof_pool_freezes_cliques_at_their_own_enable_points() {
     let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
     source.push_str(r#"

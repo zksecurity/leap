@@ -79,7 +79,7 @@ use std::sync::{Arc, Mutex};
 /// the body. The command commit and its linter share their portable terms.
 struct ProofDeclarations {
     aux_decls: Vec<BranchAuxDecl>,
-    equations: Option<Box<ProofEquations>>,
+    equations: Option<Arc<ProofEquations>>,
     realized_consts: Option<(Vec<u8>, Vec<Exported>)>,
 }
 
@@ -1048,7 +1048,10 @@ fn run_pool_job(
         let publish = match aux_before {
             Ok(before) => publish_checked_branch(writer, &mut e.m.st, &e.m.env, &proof, check_limit,
                 &realized, &realized_exports, &e.aux_decls[header_len..], &aux_decls, exported, before,
-                realization_effects.as_ref().map_or(&[], |fx| fx.records_bytes.as_slice()), e.proof_docs.get(docs_before).cloned()),
+                realization_effects.as_ref().map_or(&[], |fx| fx.records_bytes.as_slice()),
+                crate::env::proof::ProofExtensions {
+                    docs: e.proof_docs.get(docs_before).cloned(), equations: equations.clone(),
+                }),
             Err(_) => writer.abandon(&e.m.st, &e.m.env, &proof),
         };
         if let Err(error) = publish {
@@ -1769,11 +1772,11 @@ fn publish_checked_branch(
     writer: crate::env::proof::ProofPublisher, st: &mut Store, env: &crate::env::Env, proof: &Const,
     limit: CheckLimit, realized: &[Const], exports: &FxHashMap<Name, Exported>,
     aux: &[super::decl::AuxDecl], flags: &[BranchAuxDecl], exported: Exported, before: usize, records: &[u8],
-    docs: Option<Arc<crate::elab::lean_meta::Documentation>>,
+    extensions: crate::env::proof::ProofExtensions,
 ) -> Result<(), String> {
     use crate::env::proof::Child;
     if realized.is_empty() && aux.is_empty() {
-        return writer.publish_branch(st, env, proof, &[], 0, records, docs);
+        return writer.publish_branch(st, env, proof, &[], 0, records, extensions);
     }
     let helpers: Vec<_> = aux.iter().map(|d| {
         let ty = crate::env::strip_unexported_mdata(st, d.ty);
@@ -1805,7 +1808,7 @@ fn publish_checked_branch(
     let mut children: Vec<_> = names.into_iter().map(|n| by_name[&n]).collect();
     let boundary = children.len();
     children.extend((before..aux.len()).map(helper));
-    writer.publish_branch(st, env, proof, &children, boundary, records, docs)
+    writer.publish_branch(st, env, proof, &children, boundary, records, extensions)
 }
 
 /// Realized lemmas and auxiliaries are collected separately. Traverse

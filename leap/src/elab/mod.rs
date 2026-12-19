@@ -24,6 +24,7 @@ pub mod congr_simp;
 pub mod conv;
 pub mod decl;
 mod branch_result;
+pub(crate) use branch_result::ProofEquations;
 mod branch_scope;
 pub(crate) mod proof_pool;
 pub(crate) mod proof_signature;

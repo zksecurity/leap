@@ -192,6 +192,7 @@ enum BranchBlock {
     Mutual(Vec<u32>),
 }
 
+#[derive(Debug)]
 struct BranchWfEqn {
     key: u32,
     lparams: Vec<u32>,
@@ -205,6 +206,7 @@ struct BranchWfEqn {
     module: u32,
 }
 
+#[derive(Debug)]
 struct BranchStructuralEqn {
     key: u32,
     lparams: Vec<u32>,
@@ -508,6 +510,7 @@ impl BranchConsts {
 }
 
 /// The entire clique shares its unfolding equation and fixed parameter permutation.
+#[derive(Debug)]
 struct BranchPartialFixpoint {
     decl_names: Vec<u32>,
     non_rec: u32,
@@ -521,6 +524,7 @@ struct BranchPartialFixpoint {
 
 /// Recursion records refer to cleaned pre-definitions held outside the
 /// constant table. Both directions of a proof transfer use the same roots.
+#[derive(Debug)]
 struct EquationEntries {
     wf_eqns: Vec<BranchWfEqn>,
     structural_eqns: Vec<BranchStructuralEqn>,
@@ -591,10 +595,19 @@ impl EquationEntries {
     }
 
     fn install(&self, e: &mut Elab<crate::meta::Meta>, eq: &TermRoots) {
+        self.restore(eq, &mut e.m.env.wf, &mut e.m.env.structural, &mut e.pf_eqn_infos);
+    }
+
+    fn restore(
+        &self, eq: &TermRoots,
+        wf: &mut crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::WfEqnInfo>>,
+        structural: &mut crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::StructuralEqnInfo>>,
+        partial: &mut im::HashMap<Name, std::rc::Rc<super::predef::partial_fixpoint::EqnInfo>>,
+    ) {
         let nm = |i: u32| eq.names[i as usize];
         let ex = |i: u32| eq.exprs[i as usize];
         if !self.wf_eqns.is_empty() {
-            let wf = &mut *e.m.env.wf;
+            let wf = &mut **wf;
             for w in &self.wf_eqns {
                 wf.insert(nm(w.key), crate::env::WfEqnInfo {
                     lparams: w.lparams.iter().copied().map(nm).collect(),
@@ -610,7 +623,7 @@ impl EquationEntries {
             }
         }
         if !self.structural_eqns.is_empty() {
-            let st_map = &mut *e.m.env.structural;
+            let st_map = &mut **structural;
             for s_eq in &self.structural_eqns {
                 st_map.insert(nm(s_eq.key), crate::env::StructuralEqnInfo {
                     lparams: s_eq.lparams.iter().copied().map(nm).collect(),
@@ -637,7 +650,7 @@ impl EquationEntries {
                 fix_eq: pf.fix_eq.map(nm),
             });
             for &name in &info.decl_names {
-                e.pf_eqn_infos.insert(name, info.clone());
+                partial.insert(name, info.clone());
             }
         }
     }
@@ -645,14 +658,25 @@ impl EquationEntries {
 
 /// A proof returns only the equation entries named by its own extension
 /// records. Its lifted definitions can still be in the auxiliary overlay.
-pub(super) struct ProofEquations {
+#[derive(Debug)]
+pub(crate) struct ProofEquations {
     entries: EquationEntries,
     terms: BranchTerms,
     recursion: serde_json::Value,
 }
 
+/// Local handles for a read of a published branch. A query may run in a
+/// saved environment and must not install a sibling's declarations in it.
+#[derive(Default)]
+pub(super) struct EquationView {
+    pub wf: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::WfEqnInfo>>,
+    pub structural: crate::shared::Shared<rustc_hash::FxHashMap<Name, crate::env::StructuralEqnInfo>>,
+    pub partial: im::HashMap<Name, std::rc::Rc<super::predef::partial_fixpoint::EqnInfo>>,
+    pub recursion: im::HashMap<Name, std::sync::Arc<super::predef::fun_ind::RecEqnInfo>>,
+}
+
 impl ProofEquations {
-    pub(super) fn capture(e: &Elab<crate::meta::Meta>, records: &[Record]) -> Option<Box<Self>> {
+    pub(super) fn capture(e: &Elab<crate::meta::Meta>, records: &[Record]) -> Option<std::sync::Arc<Self>> {
         use crate::record::Tag;
         let (mut wf, mut structural, mut partial) = (Vec::new(), Vec::new(), Vec::new());
         for record in records {
@@ -668,7 +692,14 @@ impl ProofEquations {
         let entries = EquationEntries::capture(e, &mut eqn_roots, &wf, &structural, partial.into_iter());
         let terms = BranchTerms::capture(&e.m.st, &eqn_roots);
         let recursion = e.recursion_json_names(wf.into_iter().chain(structural));
-        Some(Box::new(Self { entries, terms, recursion }))
+        Some(std::sync::Arc::new(Self { entries, terms, recursion }))
+    }
+
+    pub(super) fn view(&self, st: &mut Store) -> EquationView {
+        let mut v = EquationView::default();
+        self.entries.restore(&self.terms.replay_ref(st), &mut v.wf, &mut v.structural, &mut v.partial);
+        super::predef::fun_ind::restore_cliques(&mut st.names, &self.recursion, &mut v.recursion);
+        v
     }
 
     pub(super) fn install(&self, e: &mut Elab<crate::meta::Meta>) {

@@ -3,7 +3,7 @@
 //! or definition. A theorem's body has its own producer and read handle.
 #![forbid(unsafe_code)]
 use super::{Const, Env, Expr, Name, Store};
-use crate::elab::lean_meta::Documentation;
+use crate::elab::{ProofEquations, lean_meta::Documentation};
 use crate::kernel::worker::CheckLimit;
 use crate::modules::Exported;
 use crate::build::const_section::{self, ConstSection, SharedStoreSink};
@@ -166,9 +166,16 @@ enum Publication {
         body: Range,
         children: Option<Children>,
         records: Option<Range>,
-        docs: Option<Arc<Documentation>>,
+        extensions: ProofExtensions,
     },
     Abandoned { fallback: Range },
+}
+
+/// Extension entries whose payloads are not stored in the record stream.
+#[derive(Debug, Default)]
+pub(crate) struct ProofExtensions {
+    pub docs: Option<Arc<Documentation>>,
+    pub equations: Option<Arc<ProofEquations>>,
 }
 
 pub(super) enum CheckedProof {
@@ -240,13 +247,13 @@ pub(crate) struct ProofPublisher(Arc<Slot>);
 
 impl ProofPublisher {
     pub(crate) fn publish(self, st: &Store, env: &Env, c: &Const) -> Result<(), String> {
-        self.publish_branch(st, env, c, &[], 0, &[], None)
+        self.publish_branch(st, env, c, &[], 0, &[], ProofExtensions::default())
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn publish_branch(
         self, st: &Store, env: &Env, c: &Const, children: &[Child<'_>], before: usize, records: &[u8],
-        docs: Option<Arc<Documentation>>,
+        extensions: ProofExtensions,
     ) -> Result<(), String> {
         let publication = (|| {
             let children = if children.is_empty() {
@@ -269,7 +276,7 @@ impl ProofPublisher {
             // A branch can replay extension entries for existing declarations.
             let records = if records.is_empty() { None } else { Some(self.0.storage.write(records, 1)?) };
             let body = self.0.storage.write(&const_section::write(st, &[c], env), 1)?;
-            Ok(Publication::Committed { body, children, records, docs })
+            Ok(Publication::Committed { body, children, records, extensions })
         })();
         self.complete(publication)
     }
@@ -346,7 +353,14 @@ impl ProofValue {
 
     pub(crate) fn documentation(&self) -> Result<Option<&Arc<Documentation>>, String> {
         Ok(match self.publication()? {
-            Publication::Committed { docs, .. } => docs.as_ref(),
+            Publication::Committed { extensions, .. } => extensions.docs.as_ref(),
+            Publication::Abandoned { .. } => None,
+        })
+    }
+
+    pub(crate) fn equations(&self) -> Result<Option<&ProofEquations>, String> {
+        Ok(match self.publication()? {
+            Publication::Committed { extensions, .. } => extensions.equations.as_deref(),
             Publication::Abandoned { .. } => None,
         })
     }
@@ -476,7 +490,7 @@ mod tests {
             name: st.names.of("result"), lparams: Vec::new(), ty: st.prop(), unsafe_: false,
             kind: Kind::Thm { value: st.prop().into(), all: Block::Alone },
         };
-        writer.publish_branch(&st, &Env::new(Vec::new()), &proof, &[], 0, &records, None).unwrap();
+        writer.publish_branch(&st, &Env::new(Vec::new()), &proof, &[], 0, &records, ProofExtensions::default()).unwrap();
         let mut reader = Store::empty();
         reader.names.of("other");
         assert!(value.children().unwrap().is_none());
@@ -501,7 +515,7 @@ mod tests {
             Child { constant: &realized, export: Exported::AsIs, replacement: None, limit: CheckLimit::default(), realized: true },
             Child { constant: &helper, export: Exported::AsIs, replacement: None, limit: CheckLimit::default(), realized: false },
         ];
-        writer.publish_branch(&st, &Env::new(Vec::new()), &proof, &children, 2, &[], None).unwrap();
+        writer.publish_branch(&st, &Env::new(Vec::new()), &proof, &children, 2, &[], ProofExtensions::default()).unwrap();
         assert!(value.may_realize(hash));
         assert!(!value.may_realize(other));
     }

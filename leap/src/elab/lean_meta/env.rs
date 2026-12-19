@@ -11622,6 +11622,76 @@ fn env_ext_unrecorded_disallowed(env_ext: Ref<'_>, gen_recorded: bool) -> bool {
     if !env_ext.field(5).is_scalar() { !gen_recorded } else { env_ext.scalar_field::<u8>(6, 0) == 0 }
 }
 
+fn extension_decl<C: Core>(rt: &mut Rt<H<C>>, mode: Ref<'_>, decl: Ref<'_>) -> R<Option<(Name, bool)>> {
+    if mode.is_scalar() { return Ok(None); }
+    let n = native_name_ref(&mut rt.host, decl);
+    if n.is_anon() { return Err(Trap("called on async extension without asyncDecl".into())); }
+    Ok(Some((n, mode.scalar_field::<u8>(0, 0) != 0)))
+}
+
+/// Select the producers in the queried environment, before joining any
+/// of them. A frozen realization can be computing a result they need.
+fn extension_producers<C: Core>(
+    rt: &Rt<H<C>>, env: Env<'_>, selected: Option<(Name, bool)>,
+) -> Vec<crate::env::proof::ProofValue> {
+    let m = &rt.host.elab_ref().m;
+    let pending = &m.env().proof_branches;
+    let mut proofs = Vec::new();
+    for owner in pending.names() {
+        if hidden_binding(rt, env, owner) { continue; }
+        if let Some((n, async_env)) = selected {
+            if n == owner {
+                if !async_env { continue; }
+            } else if pending.owner_name(m.env(), m.st_ref(), n) != Some(owner) || m.find(n).is_none() {
+                continue;
+            }
+        }
+        if let Some(proof) = m.env().index_of(owner).and_then(|i| m.env().proof_at(i)) {
+            proofs.push(proof.clone());
+        }
+    }
+    proofs
+}
+
+/// Select the state reported by a proof for Lean's declaration-keyed
+/// extensions. Nested synchronous declarations read the parent proof in
+/// both async modes. At the theorem itself only asyncEnv reads that proof.
+fn proof_extension_state<C: Core>(
+    rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, mode: Ref<'_>, decl: Ref<'_>,
+) -> R<Option<State>> {
+    if !rt.host.has_elab() || !env.engine() || mode.is_scalar() && mode.unbox() != 0 { return Ok(None); }
+    if let Some(v) = proof_doc_state(rt, ext, env, mode, decl)? { return Ok(Some(v)); }
+    if rt.host.elab_ref().m.env().proof_branches.is_empty() || mode.is_scalar() && ext.field(2).is_scalar() { return Ok(None); }
+    let selected = extension_decl(rt, mode, decl)?;
+    let proofs = realize::with_environment(rt, env, |rt| Ok(extension_producers(rt, env, selected)))?;
+    if proofs.is_empty() { return Ok(None); }
+    let Some((descriptor, name)) = record_taker(rt, ext_idx(ext))? else { return Ok(None) };
+    let add = descriptor.ref_handle().field(3).to_owned();
+    let mut state = None;
+    for proof in proofs {
+        let records = proof.records(&mut rt.elab().m.st().names).map_err(Trap)?;
+        let mut entries = records.iter().filter(|r| super::records::record_could_target(r, &name)).peekable();
+        if entries.peek().is_none() { continue; }
+        let equations = proof.equations().map_err(Trap)?.map(|eq| eq.view(rt.elab().m.st()));
+        let initial = match state {
+            Some(s) => s,
+            None => {
+                let v = if mode.is_scalar() { checked_exts_version(rt, env.get())? } else { exts_version(env.exts())? };
+                env_state(rt, ext, v, env)?
+            }
+        };
+        let mut payload = initial.ref_handle().field(1).to_owned();
+        for record in entries {
+            let (es, _) = super::records::native_in(rt, env.get(), record, equations.as_ref())?;
+            for entry in entries_of(es.borrow().erase(), descriptor.ref_handle().field(1)) {
+                payload = rt.apply_obj(add.clone(), [payload, entry.to_owned()])?;
+            }
+        }
+        state = Some(State::from(replace_field(initial.ref_handle(), 1, payload)));
+    }
+    Ok(state)
+}
+
 fn get_state_unsafe_in<C: Core>(
     rt: &mut Rt<H<C>>, has_sigma: bool, inst: Ref, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj, gen_recorded: u8,
 ) -> R<Obj> {
@@ -11629,8 +11699,8 @@ fn get_state_unsafe_in<C: Core>(
 
     let checked_env = checked_env_;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
-    // Lean's lookup of an `async` extension's state for a declaration ends at the environment's own states unless an
-    // asynchronous constant of its collection reports states of its own: none of those the engine makes does.
+    // Lean-owned choices of branch and recorded dependencies stay in Lean.
+    // The engine's pending declarations select their producer below.
     let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env_);
     let unrecorded = checked_env_.is_recording_deps() && env_ext_unrecorded_disallowed(ext, gen_recorded != 0);
     if reported || unrecorded || lean_states(checked_env_.exts()) {
@@ -11640,7 +11710,7 @@ fn get_state_unsafe_in<C: Core>(
             rt.fallback_fn((inst, ext, env, async_mode, async_decl, gen_recorded))
         };
     }
-    if let Some(state) = proof_doc_state(rt, ext, checked_env_, async_mode, async_decl.borrow())? {
+    if let Some(state) = proof_extension_state(rt, ext, checked_env_, async_mode, async_decl.borrow())? {
         return Ok(state.into_obj());
     }
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
@@ -11954,7 +12024,7 @@ lean_rt::prim! {
         if reported || unrecorded || lean_states(checked_env.exts()) {
             return rt.fallback_fn((inst, ext, env, async_mode, async_decl, gen_recorded));
         }
-        if let Some(state) = proof_doc_state(rt, ext.field(0), checked_env, async_mode, async_decl.borrow())? {
+        if let Some(state) = proof_extension_state(rt, ext.field(0), checked_env, async_mode, async_decl.borrow())? {
             return Ok(state.ref_handle().field(1).to_owned());
         }
         persistent_state_in(rt, ext, checked_env, async_mode)
@@ -12328,7 +12398,7 @@ fn local_find<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<
         return Ok(None);
     }
     if async_mode.is_scalar() && async_mode.unbox() == 0
-        && let Some(state) = proof_doc_state(rt, ext.field(0), env, async_mode, name)?
+        && let Some(state) = proof_extension_state(rt, ext.field(0), env, async_mode, name)?
     {
         return Ok(Some(name_tree_find(map(state.ref_handle().field(1)), name)
             .map_or_else(|| Obj::scalar(0), |value| some_obj(value.to_owned()))));
@@ -12349,7 +12419,7 @@ fn local_contains<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: 
         return Ok(None);
     }
     if async_mode.is_scalar() && async_mode.unbox() == 0
-        && let Some(state) = proof_doc_state(rt, ext.field(0), env, async_mode, name)?
+        && let Some(state) = proof_extension_state(rt, ext.field(0), env, async_mode, name)?
     {
         return Ok(Some(name_tree_find(set(state.ref_handle().field(1)), name).is_some() as u64));
     }

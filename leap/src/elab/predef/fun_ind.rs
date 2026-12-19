@@ -133,25 +133,31 @@ impl<C: Core> Elab<C> {
 
     /// Install the recursion metadata [`Self::recursion_json`] recorded under each function of its clique.
     pub fn restore_recursion(&mut self, cliques: &serde_json::Value) {
-        fn parse<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> T { serde_json::from_value(v.clone()).expect("recursion metadata") }
-        for clique in cliques.as_array().expect("recursion cliques") {
-            let names = &mut self.m.st().names;
-            let mut name_list = |v: &serde_json::Value| v.as_array().expect("names").iter().map(|n| crate::info::name(names, n)).collect::<Vec<_>>();
-            let p = &clique["perms"];
-            let perms = FixedParamPerms { num_fixed: parse(&p["numFixed"]), perms: parse(&p["perms"]), rev_deps: parse(&p["revDeps"]) };
-            let info = if clique.get("structural").is_some() {
-                RecEqnInfo::Structural { decl_names: name_list(&clique["structural"]), rec_arg_pos: parse(&clique["recArgPos"]), perms }
-            } else {
-                let decl_names = name_list(&clique["wf"]);
-                let var_namess = clique["varNamess"].as_array().expect("variable names").iter().map(&mut name_list).collect();
-                let non_rec = crate::info::name(names, &clique["nonRec"]);
-                RecEqnInfo::Wf { decl_names, non_rec, ap: ArgsPacker { var_namess }, perms }
-            };
-            let info = std::sync::Arc::new(info);
-            let (RecEqnInfo::Structural { decl_names, .. } | RecEqnInfo::Wf { decl_names, .. }) = &*info;
-            for &n in decl_names {
-                self.rec_eqn_infos.insert(n, info.clone());
-            }
+        restore_cliques(&mut self.m.st().names, cliques, &mut self.rec_eqn_infos);
+    }
+}
+
+pub(in crate::elab) fn restore_cliques(
+    names: &mut crate::name::Names, cliques: &serde_json::Value,
+    target: &mut im::HashMap<Name, std::sync::Arc<RecEqnInfo>>,
+) {
+    fn parse<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> T { serde_json::from_value(v.clone()).expect("recursion metadata") }
+    for clique in cliques.as_array().expect("recursion cliques") {
+        let mut name_list = |v: &serde_json::Value| v.as_array().expect("names").iter().map(|n| crate::info::name(names, n)).collect::<Vec<_>>();
+        let p = &clique["perms"];
+        let perms = FixedParamPerms { num_fixed: parse(&p["numFixed"]), perms: parse(&p["perms"]), rev_deps: parse(&p["revDeps"]) };
+        let info = if clique.get("structural").is_some() {
+            RecEqnInfo::Structural { decl_names: name_list(&clique["structural"]), rec_arg_pos: parse(&clique["recArgPos"]), perms }
+        } else {
+            let decl_names = name_list(&clique["wf"]);
+            let var_namess = clique["varNamess"].as_array().expect("variable names").iter().map(&mut name_list).collect();
+            let non_rec = crate::info::name(names, &clique["nonRec"]);
+            RecEqnInfo::Wf { decl_names, non_rec, ap: ArgsPacker { var_namess }, perms }
+        };
+        let info = std::sync::Arc::new(info);
+        let (RecEqnInfo::Structural { decl_names, .. } | RecEqnInfo::Wf { decl_names, .. }) = &*info;
+        for &n in decl_names {
+            target.insert(n, info.clone());
         }
     }
 }

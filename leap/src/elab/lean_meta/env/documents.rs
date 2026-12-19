@@ -175,30 +175,12 @@ pub(super) fn proof_doc_state<C: Core>(
     let index = ext_idx(ext);
     let Some(i) = indices(rt)?.0.iter().position(|&id| id == index) else { return Ok(None) };
     let map = MAPS[i];
-    let selected = if mode.is_scalar() { None } else {
-        let n = native_name_ref(&mut rt.host, decl);
-        if n.is_anon() { return Err(Trap("called on async extension without asyncDecl".into())); }
-        Some((n, mode.scalar_field::<u8>(0, 0) != 0))
-    };
+    let selected = extension_decl(rt, mode, decl)?;
     let entries = realize::with_environment(rt, env, |rt| {
         let e = rt.host.elab_ref();
-        let m = &e.m;
-        let pending = &m.env().proof_branches;
         let mut docs = Vec::new();
-        for owner in pending.names() {
-            if hidden_binding(rt, env, owner) { continue; }
-            if let Some((n, async_env)) = selected {
-                if n == owner {
-                    if !async_env { continue; }
-                } else if pending.owner_name(m.env(), m.st_ref(), n) != Some(owner) || m.find(n).is_none() {
-                    continue;
-                }
-            }
-            if let Some(proof) = m.env().index_of(owner).and_then(|i| m.env().proof_at(i))
-                && let Some(d) = proof.documentation().map_err(Trap)?
-            {
-                docs.push(d.clone());
-            }
+        for proof in extension_producers(rt, env, selected) {
+            if let Some(d) = proof.documentation().map_err(Trap)? { docs.push(d.clone()); }
         }
         let branch = selected.and_then(|(n, _)| e.proof_branches.owner(n));
         for i in 0..e.proof_docs.len() {
