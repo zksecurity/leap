@@ -1460,4 +1460,16 @@ mod tests {
             });
         }).unwrap().join().unwrap();
     }
+
+    #[test]
+    fn immutable_fresh_avoids_exponential_shared_dag() {
+        let mut node = Obj::new_cell(Obj::scalar(0));
+        for _ in 0..40 {
+            node = Obj::ctor(0, [node.clone(), node], 0);
+        }
+        let mut published = Published::default();
+        let mut images = super::ImageRanges::default();
+        let mut persistent = super::persistent::Persistent::default();
+        assert!(!published.immutable_fresh(node.borrow(), &mut images, &mut persistent));
+    }
 }
