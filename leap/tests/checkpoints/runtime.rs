@@ -1255,6 +1255,28 @@ def checkReplayInputs : CoreM Unit := do
       replayLog.getState retried == #[7, 0, 1, 3, 3, 3, 3] do
     throwError "replay did not extend the checked environment"
 
+def checkAlternateReplay : CoreM Unit := do
+  let dest := (← getEnv).setExporting false
+  let some (before, after, _) ← replayInputs.get | throwError "missing replay inputs"
+  let n := `replayOwner.direct
+  let alt ← withoutModifyingEnv do
+    setEnv before.unlockAsync
+    let t := mkConst ``True
+    let pf := mkConst ``True.intro
+    addDecl <| .thmDecl { name := n, levelParams := [], type := mkApp2 (mkConst ``And) t t,
+                          value := mkApp4 (mkConst ``And.intro) t t pf pf }
+    getEnv
+  let altFirst ← alt.replayConsts before after (skipExisting := true)
+  let split ← dest.replayConsts before alt (skipExisting := true)
+  let head := fun (c : Option ConstantInfo) => c.map (·.type.getAppFn.constName?)
+  let altType := some (some ``And)
+  let original := some (some ``True)
+  unless head (altFirst.find? n) == altType && head (altFirst.constants.find? n) == altType do
+    throwError "a direct declaration was replaced by a proof helper"
+  unless head (split.find? n) == altType && head (split.constants.find? n) == original &&
+      head (dest.constants.find? n) == original && split.containsOnBranch n && !before.contains n do
+    throwError "the checked and direct maps selected the same declaration"
+
 initialize proofEntries : EnvExtension (Array Nat) ←
   registerEnvExtension (pure #[]) (asyncMode := .sync)
 def checkEntries (expected here : Array Nat) : CoreM Unit := do
@@ -1337,6 +1359,7 @@ theorem readReplay : True := by
         (← env.getLocalConstantInfos).any (·.name == n) do
       throwError "the checked proof branch is missing a helper"
     if env.containsOnBranch n || env.contains n then throwError "a nested helper became a direct declaration"
+    checkAlternateReplay
   trivial
 run_meta do
   checkReplay #[7, 0, 1, 3, 3]
@@ -1345,6 +1368,12 @@ run_meta do
   if (env.find? `replayOwner.direct).isSome || env.contains `replayOwner.direct then
     throwError "helper outside the proof prefix is visible"
   checkReplayInputs
+  checkAlternateReplay
+run_meta do
+  let env := (← getEnv).setExporting false
+  let n := `replayOwner.direct
+  unless (env.constants.find? n).any (·.type.isConstOf ``True) && !env.contains n do
+    throwError "the temporary declaration escaped into the next command"
 
 run_meta modifyEnv fun e => proofEntries.modifyState e (·.push 1)
 theorem firstWrite : True := by
@@ -1764,9 +1793,32 @@ run_meta do
   unless (syncUses.filter (·.module == `First)).length == 1 do throwError "missing checked dependency"
   recordExtraModUse `Middle false
 
-theorem lastRead : True := by
-  run_tac Lean.recordExtraModUse `Last false
-  trivial
+open Lean in
+theorem rolledBackRead : ([] : List Nat).length = 0 := by
+  run_tac do
+    let before ← getEnv
+    recordExtraModUse `Dropped false
+    Elab.Tactic.evalTactic (← `(tactic| simp only [List.length_nil]))
+    setEnv before
+
+open Lean in
+run_meta do
+  let uses := extraModUses.getEntries (asyncMode := .sync) (← getEnv)
+  if uses.any fun u => !u.isExported && [`Dropped, `Init.Data.List.Basic].contains u.module then
+    throwError "a restored proof published a dependency"
+
+open Lean in
+theorem lastRead : ([] : List Nat).length = 0 := by
+  run_tac do
+    recordExtraModUse `Last false
+    Elab.Tactic.evalTactic (← `(tactic| simp only [List.length_nil]))
+
+open Lean in
+run_meta do
+  let uses := extraModUses.getEntries (asyncMode := .sync) (← getEnv)
+  let kept := uses.filterMap fun u =>
+    if !u.isExported && [`Dropped, `Last, `Init.Data.List.Basic].contains u.module then some u.module else none
+  unless kept == [`Init.Data.List.Basic, `Last] do throwError m!"unexpected proof dependencies {kept}"
 "#);
     let module = "CompPoly.Data.Bytes.Bias";
     let project = check_project(&[
@@ -3082,4 +3134,29 @@ where
     assert!(log.contains("withHelper.helper") && !log.contains("def _private.CompPoly.0.signOf"), "{log}");
     assert_eq!(log, messages(&inline));
     assert_eq!(artifacts(&inline), artifacts(&out));
+}
+
+/// A deferred goal uses the checked compiler extension when its
+/// delaborator returns syntax declared in the same file.
+#[test]
+fn proof_pool_diagnostics_keep_checked_syntax() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\nimport all Lean.ExtraModUses\npublic meta import Lean.Elab.GuardMsgs\npublic meta import Lean.PrettyPrinter");
+    source.push_str(r#"
+theorem retained : True := by
+  run_tac Lean.recordExtraModUse `First false
+  trivial
+
+namespace ShowGoal
+open Lean PrettyPrinter Delaborator
+def marker : Prop := True
+scoped syntax (name := goalStx) "showGoal!" : term
+@[scoped delab app.ShowGoal.marker]
+meta def showMarker : Delab := `(showGoal!)
+/-- error: unsolved goals
+⊢ showGoal! -/
+#guard_msgs in example : marker := by done
+end ShowGoal
+"#);
+    let project = check_project(&[("Aeneas", &source)]);
+    check_pool_output(&project, "Aeneas");
 }

@@ -721,6 +721,9 @@ impl Drop for Version {
 /// The two Lean visibility forms of a retired constant. A staged declaration has no index
 /// position yet, so restoring its branch also needs the pending declaration and its queue slot.
 struct RetiredConstant {
+    /// Displacing a proof child preserves its kernel entry without
+    /// adding it to the caller's direct async declarations.
+    nested: bool,
     forms: [Option<State>; 2],
     staged: Option<Box<(usize, crate::elab::decl::AuxDecl)>>,
 }
@@ -751,6 +754,12 @@ impl Binding {
     /// A binding at `epoch` of `installation`, which replaces this binding's in the environments that see it.
     fn superseded(&self, epoch: usize, owns_installation: bool, installation: Option<u32>) -> Self {
         Self { epoch, previous: Some(std::rc::Rc::new(self.clone())), owns_installation, retired: Default::default(), installation, ..self.clone() }
+    }
+
+    /// A declaration already forwarded by a nested frame. An installation
+    /// displaced by an addDecl on a saved prefix belongs to the old branch.
+    fn forwarded(&self, installation: Option<u32>) -> bool {
+        self.installation == installation || self.retired.get().is_none()
     }
 
     /// The newest of this binding and those it supersedes that environments at `seen` see.
@@ -1799,10 +1808,7 @@ pub fn lsp_snapshot_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<S
     sync_version(rt, v)?;
     rt.host.exts.version_records[v - 1] = Marks::through(usize::MAX);
     rt.host.exts.frozen_versions.insert(v);
-    let frozen = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| {
-        replace_field(kernel, 3, extensions)
-    });
-    Ok(State::from(frozen))
+    Ok(State::from(with_snapshot_extensions(rt.tasks.owner_id(), base.ref_handle(), extensions)))
 }
 
 /// The environment of module `module`, retained independently of the current epoch's lookup cache.
@@ -2532,7 +2538,7 @@ pub(super) fn own_diagnostic_environment<C: Core>(
                 // The pinned states hold the module's records they had taken: those since join them when read.
                 let (caught_up, marks) = caught_up_pins(rt, &pinned)?;
                 let extensions = rt.host.exts.push_marked_version(caught_up, 0, marks);
-                let environment = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| replace_field(kernel, 3, extensions)));
+                let environment = State::from(with_snapshot_extensions(rt.tasks.owner_id(), base.ref_handle(), extensions));
                 let environment = State::from(realize::updated_state(rt, environment.ref_handle(), base.ref_handle())?.0);
                 rt.host.exts.diagnostic_env.as_mut().expect("owned diagnostic base").extensions = Some((states, environment.clone()));
                 environment
@@ -2567,7 +2573,7 @@ fn diagnostic_auxiliary_environment<C: Core>(
             }
         };
         let binding = Binding::new(module, epoch, None);
-        assert!(binding.retired.set(RetiredConstant { forms: [Some(private), public], staged: None }).is_ok());
+        assert!(binding.retired.set(RetiredConstant { nested: false, forms: [Some(private), public], staged: None }).is_ok());
         bindings.insert(c.name.0, binding);
     }
     let consts = constants_object_with_extra(&rt.host.exts, constants.epoch_scope, &bindings, constants.extra.clone(), constants.saved.clone());
@@ -3517,7 +3523,7 @@ impl Exts {
         let epoch = self.epochs.enter(parent);
         for (n, owns_installation, installation) in names {
             let binding = match self.added_at.get(&n.0) {
-                Some(b) if b.epoch == epoch || self.sees_epoch(parent, b.epoch) => continue,
+                Some(b) if b.epoch == epoch || self.sees_epoch(parent, b.epoch) && b.forwarded(installation) => continue,
                 // A forwarded command can publish a declaration already installed by a nested frame. Both branches
                 // refer to that installation until it is retracted.
                 Some(b) if b.installation == installation && b.retired.get().is_none_or(|r| r.staged.is_none()) => b.on_branch(epoch),
@@ -3563,9 +3569,10 @@ impl Exts {
     fn retract_binding(&mut self, n: u32, epoch0: usize, restored: &Constants) -> Option<Retracted> {
         let binding = self.added_at.remove(n).expect("a changed binding");
         let seen = realize::epoch(restored.epoch_scope);
+        let selected = binding.seen_by(&self.epochs, seen);
         let kept = restored.bindings.get(&n).and_then(|b| b.seen_by(&self.epochs, seen))
-            .or_else(|| binding.seen_by(&self.epochs, seen))
-            .or_else(|| binding.before(epoch0)).cloned();
+            .map(|b| selected.filter(|s| std::rc::Rc::ptr_eq(&s.retired, &b.retired)).unwrap_or(b))
+            .or(selected).or_else(|| binding.before(epoch0)).cloned();
         if let Some(kept) = kept {
             self.added_at.insert(n, kept.clone(), self.newest_epoch());
             if !std::rc::Rc::ptr_eq(&kept.retired, &binding.retired)
@@ -3663,9 +3670,41 @@ fn shadowed_proof<C: Core>(e: &mut crate::elab::Elab<C>, n: Name, exporting: boo
 /// `env` at constants epoch `epoch`: a copy whose kernel environment carries it.
 fn with_epoch<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, epoch: usize) -> Obj {
     let extra = if env.engine() { constants_ref(env.constants()).extra.clone() } else { None };
-    let saved = env.engine().then(|| constants_ref(env.constants()).saved.clone()).flatten();
+    let mut saved = env.engine().then(|| constants_ref(env.constants()).saved.clone()).flatten();
+    // An extension of a transferred snapshot can bind a name that this
+    // runtime has already installed on a different proof branch. Retain
+    // its own direct declaration independently of that installation.
+    if let Some(selection) = &mut saved && selection.source.is_some() && epoch != env.epoch() {
+        let added: Vec<_> = rt.host.exts.added_at.log.iter().rev().take_while(|(e, _)| *e == epoch)
+            .map(|&(_, n)| Name(n)).collect();
+        for n in added.into_iter().rev() {
+            if transfer::excluded(rt, env.constants(), n) {
+                let forms = [constant_info(&mut rt.host, n), public_constant(&mut rt.host, n)];
+                std::rc::Rc::make_mut(selection).insert(n, forms);
+            }
+        }
+    }
     let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(env, epoch), &rt.host.exts.added_at, extra, saved);
     with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env.get(), consts)
+}
+
+/// Pin the live extensions of a diagnostic or editor snapshot. A
+/// checked task can already hold a different version, including compiled
+/// declarations that the local branch never receives. Keep that task
+/// intact. A shared version freezes on both sides, with each side's own
+/// constants.
+fn with_snapshot_extensions(owner: usize, env: Ref<'_>, extensions: Obj) -> Obj {
+    let base = env.field(0).field(0);
+    let local = replace_field(base, 3, extensions);
+    let mut snapshot = replace_field(env, 0, Obj::ctor(0, [local.clone(), local.clone()], 0));
+    if let Some(checked) = env.field(2).task_result()
+        && checked.field(3).same(base.field(3))
+    {
+        let pinned = if checked.same(base) { local }
+            else { replace_field(checked, 3, local.borrow().field(3).to_owned()) };
+        snapshot.set(2, Obj::completed_task(pinned, owner));
+    }
+    snapshot
 }
 
 fn with_env_constants(exts: &mut Exts, owner: usize, env: Ref<'_>, consts: Obj) -> Obj {
@@ -3801,18 +3840,21 @@ fn bind_constants<C: Core>(rt: &mut Rt<H<C>>, names: impl ExactSizeIterator<Item
         return Ok(None);
     }
     let parent = state_epoch(rt, state);
-    let names: Vec<(Name, bool)> = names.collect();
-    // The environment has them already (the native elaborator put them there for the same Lean code), at the
-    // epochs of their bindings.
+    let names: Vec<_> = names.map(|(n, owns)| {
+        let m = &rt.host.elab_ref().m;
+        // A staged auxiliary is still in the overlay. An installation
+        // hidden by the caller is not this declaration's installation.
+        let at = m.env().index_of(n).filter(|_| !m.branch_hides(n)).map(|i| i as u32);
+        (n, owns, at)
+    }).collect();
     let exts = &rt.host.exts;
-    let bound: Option<Vec<usize>> = names.iter()
-        .map(|(n, _)| exts.added_at.get(&n.0).filter(|b| exts.sees_epoch(parent, b.epoch)).map(|b| b.epoch)).collect();
+    let bound: Option<Vec<usize>> = names.iter().map(|(n, _, at)| {
+        exts.added_at.get(&n.0).filter(|b| exts.sees_epoch(parent, b.epoch) && b.forwarded(*at)).map(|b| b.epoch)
+    }).collect();
     if let Some(epochs) = bound {
         return Ok(epochs.into_iter().max());
     }
     let module = rt.elab().module;
-    let installations = installed(rt, names.iter().map(|&(n, _)| n));
-    let names = names.into_iter().zip(installations).map(|((n, owns), (_, at))| (n, owns, at));
     let epoch = rt.host.exts.enter_constants_epoch_with_ownership(module, parent, names);
     set_state_epoch(rt, state, epoch)?;
     // The native elaborator goes on in the environment of the Core state it runs in, and so do the frames it enters.
@@ -3941,6 +3983,34 @@ fn select_epoch<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> usize {
     seen
 }
 
+/// The constants epoch identifies a runtime-local map. Only a
+/// transferred environment restricts its prefix to the sender's names.
+pub(super) struct CallerView {
+    epoch: usize,
+    transferred: Option<Obj>,
+}
+
+impl CallerView {
+    pub(super) fn of(env: Env<'_>) -> Self {
+        let transferred = constants_ref(env.constants()).saved.as_ref()
+            .is_some_and(|s| s.source.is_some()).then(|| env.constants().to_owned());
+        Self { epoch: env.epoch(), transferred }
+    }
+
+    pub(super) fn select<C: Core>(self, rt: &mut Rt<H<C>>) -> crate::meta::BranchView {
+        let mut view = hidden_constants(rt, self.epoch);
+        if let Some(consts) = self.transferred {
+            let e = rt.elab();
+            for n in e.m.module_constants(e.module, true) {
+                if transfer::excluded(rt, consts.borrow(), n) && constants_ref(consts.borrow()).local_forms(n).is_none() {
+                    std::sync::Arc::make_mut(&mut view).insert(n, None);
+                }
+            }
+        }
+        view
+    }
+}
+
 /// The constants of the module that environment `env` (borrowed) does not see, but realizations: bound in
 /// environments Lean code went back from, or in other branches.
 pub(super) fn hidden_constants<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> crate::meta::BranchView {
@@ -4001,7 +4071,18 @@ pub fn retract_bindings<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) -> R<()> {
 /// stay, superseded where the new ones are bound (`Binding::superseded`).
 pub fn supersede_bindings<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) -> R<()> {
     for &n in names {
-        let Some(binding) = rt.host.exts.added_at.get(&n.0).cloned() else { continue };
+        // The kernel may have acquired this declaration when an earlier
+        // proof committed. It then has an installation even when the
+        // caller never bound it, or bound it as a pending auxiliary.
+        let e = rt.host.elab_ref();
+        let Some(i) = e.m.env().index_of(n).map(|i| i as u32) else { continue };
+        let mut binding = rt.host.exts.added_at.get(&n.0).cloned()
+            .unwrap_or_else(|| Binding { owns_installation: false, ..Binding::new(e.module, 0, None) });
+        if binding.installation.is_none() {
+            binding.installation = Some(i);
+            let epoch = rt.host.exts.newest_epoch();
+            rt.host.exts.added_at.insert(n.0, binding.clone(), epoch);
+        }
         rt.host.exts.envs.clear();
         retire_binding(rt, n, &binding, None)?;
         if let Some(i) = binding.installation {
@@ -4037,7 +4118,11 @@ fn retire_binding<C: Core>(
         };
         if let Some(ci) = &private { super::handles::make_lasting(&mut rt.host, ci.ref_handle(), Ref::scalar(0))?; }
         if let Some(ci) = &public { super::handles::make_lasting(&mut rt.host, ci.ref_handle(), private.as_ref().map_or(Ref::scalar(0), State::ref_handle))?; }
-        let _ = binding.retired.set(RetiredConstant { forms: [private, public], staged });
+        let e = rt.host.elab_ref();
+        let nested = binding.installation.is_some() && e.proof_branches.owner(n).is_some()
+            && !e.is_direct_realization(n) && !binding.previous.as_deref().is_some_and(|earlier|
+                earlier.retired.get().is_some_and(|r| r.nested));
+        let _ = binding.retired.set(RetiredConstant { nested, forms: [private, public], staged });
     }
     rt.host.exts.public_axioms.remove(&n.0);
     rt.host.exts.consts.remove(&n.0);
@@ -4101,6 +4186,11 @@ pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: Env<'_>
             }
             Retracted::Superseded(binding, kept) => {
                 retire_binding(rt, Name(n), &binding, None)?;
+                if binding.installation.is_none() {
+                    let e = rt.elab();
+                    e.m.retract_pending_decide(&[Name(n)]);
+                    e.aux_decls.extract_from(0, |d| d.name == Name(n)).for_each(drop);
+                }
                 // Consecutive bindings can refer to the same installation. A
                 // saved environment can skip any number of distinct siblings.
                 let mut displaced: Vec<_> = std::iter::successors(Some(&binding), |b| b.previous.as_deref())
@@ -4235,6 +4325,13 @@ pub(super) fn with_forwarded_extensions<C: Core, T>(
     };
     exts.envs.clear();
     result.map(|value| (value, states))
+}
+
+/// The native callback has its own pair of extension states. A local
+/// edit must also reach these states before the callback hands them
+/// back to the Lean caller.
+pub(super) fn forwarding_extensions<C: Core>(rt: &Rt<H<C>>) -> bool {
+    rt.host.exts.forwarded_exts.is_some() && rt.host.exts.sync.forwarded.is_some()
 }
 
 /// Run native elaboration in the caller's Core state reference `state`. Nested Lean code reads the caller's
@@ -4616,34 +4713,51 @@ impl From<State> for Constant {
 /// A constant retained by this environment, including an explicit absence
 /// in the public view. A shared bindings root can still select a sibling's
 /// earlier installation when the environment was restored before a freeze.
+struct RetainedForm<'a> {
+    info: Option<Ref<'a>>,
+    nested: bool,
+}
+
 #[inline]
-fn retained_form<'a, C: Core>(rt: &'a Rt<H<C>>, consts: Ref<'a>, n: Name, public: bool) -> Option<Option<Ref<'a>>> {
+fn retained_form<'a, C: Core>(rt: &'a Rt<H<C>>, consts: Ref<'a>, n: Name, public: bool) -> Option<RetainedForm<'a>> {
+    let direct = |info| Some(RetainedForm { info, nested: false });
     let map = constants_ref(consts);
     if let Some(ci) = map.extra.as_ref().and_then(|e| e.get(&n.0)) {
-        return Some(ci.0.as_ref().map(|o| o.borrow()));
+        return direct(ci.0.as_ref().map(|o| o.borrow()));
     }
     if let Some(forms) = map.local_forms(n) {
-        return Some(forms[public as usize].as_ref().map(State::ref_handle));
+        return direct(forms[public as usize].as_ref().map(State::ref_handle));
     }
     let exts = &rt.host.exts;
     let same = map.bindings.ptr_eq(&exts.added_at);
     let seen = realize::epoch(map.epoch_scope);
     if (!same || exts.added_at.alternatives != 0)
-        && let Some(head) = map.bindings.get(&n.0)
+        && let Some(head) = map.bindings.get(&n.0).or_else(|| exts.added_at.get(&n.0))
         && (!same || !exts.sees_epoch(seen, head.epoch))
+        && !transfer::excluded(rt, consts, n)
         && let Some(binding) = head.seen_by(&exts.epochs, seen)
-        && let Some(RetiredConstant { forms, .. }) = binding.retired.get()
+        && let Some(RetiredConstant { forms, nested, .. }) = binding.retired.get()
     {
         let m = &rt.host.elab_ref().m;
-        if m.is_hidden(n) && m.find_kernel(n).is_none() { return Some(None); }
-        return Some(forms[public as usize].as_ref().map(State::ref_handle));
+        let visible = !m.is_hidden(n) || m.find_kernel(n).is_some();
+        let info = forms[public as usize].as_ref().filter(|_| visible).map(State::ref_handle);
+        return Some(RetainedForm { info, nested: *nested });
     }
     let (_, forms) = exts.discarded.get(&n.0)?.iter().rev().find(|&&(e, _)| exts.sees_epoch(seen, e))?;
-    Some(forms[public as usize].as_ref().map(State::ref_handle))
+    direct(forms[public as usize].as_ref().map(State::ref_handle))
 }
 
 fn retired_constant<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<Option<State>> {
-    retained_form(rt, consts, n, public).map(|ci| ci.map(State::of))
+    retained_form(rt, consts, n, public).map(|form| form.info.map(State::of))
+}
+
+/// Direct lookup follows the longest matching theorem prefix for
+/// nested declarations, including those held by a saved environment.
+fn retained_lookup<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<Option<State>> {
+    let form = retained_form(rt, consts, n, public)?;
+    let value = form.info.map(State::of);
+    if form.nested && shadowed_proof(rt.elab(), n, public) { return Some(None); }
+    Some(value)
 }
 
 /// A saved environment can see an earlier installation of this name. Check that installation's visibility.
@@ -4859,7 +4973,7 @@ fn environment_entry_miss<C: Core>(
         None => {
             let found = realize::with_environment(rt, env, |rt| {
                 Ok(if kernel_only_binding(rt, consts, n) { None }
-                    else if let Some(value) = retired_constant(rt, consts, n, public) { value.map(|c| (c, None)) }
+                    else if let Some(value) = retained_lookup(rt, consts, n, public) { value.map(|c| (c, None)) }
                     else if hidden(rt, env, n) || shadowed_proof(rt.elab(), n, public) { None }
                     else if public { public_constant(&mut rt.host, n).map(|c| (c, None)) }
                     else { constant_info_at::<C, false>(&mut rt.host, n) })
@@ -6051,7 +6165,7 @@ fn original_kind_active<C: Core>(rt: &mut Rt<H<C>>, env_arg: Obj, name: Obj<lean
     let checked_env = Env::of(env)?;
     let n = super::syntax::native_name_ref(&mut rt.host, name.borrow());
     let consts = checked_env.constants();
-    if let Some(visible) = retired_constant(rt, consts, n, checked_env.exporting()) {
+    if let Some(visible) = retained_lookup(rt, consts, n, checked_env.exporting()) {
         let original = visible.and_then(|_| retired_constant(rt, consts, n, false).flatten());
         return Ok(original.map_or(Obj::scalar(0), |c| some_obj(Obj::scalar(info_kind(c.ref_handle())))));
     }
@@ -6100,13 +6214,14 @@ fn constants_find_active<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, key: Ref<'
 
 fn constant_at<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name) -> Option<State> {
     if let Some(ci) = retired_constant(rt, consts, n, false) { return ci; }
-    if !hidden_constant(rt, consts, n) && let Some(ci) = constant_info_in::<C, true>(&mut rt.host, n) {
+    let hidden = hidden_constant(rt, consts, n);
+    if !hidden && let Some(ci) = constant_info_in::<C, true>(&mut rt.host, n) {
         return Some(ci);
     }
     let elab = rt.host.elab_ref();
     let m = &elab.m;
     let env = m.env();
-    if env.proof_branches.is_empty() || env.index_of(n).is_some() { return None; }
+    if env.proof_branches.is_empty() || (!hidden && env.index_of(n).is_some()) { return None; }
     let child = env.proof_branches.kernel_child(env, m.st_ref(), n, |owner| {
         !m.is_hidden(owner) && !hidden_constant(rt, consts, owner)
             && (realize::scope_of(constants_data(consts)) != 0 || !elab.hidden_by_realization(owner))
@@ -6258,7 +6373,7 @@ fn contains_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64
     // when it was first made inside a different proof.
     if (pending_owner(e, n).is_some() || e.proof_branches.owner(n).is_some())
         && !e.is_direct_realization(n)
-        && retained_form(rt, env.constants(), n, env.exporting()).is_none()
+        && retained_form(rt, env.constants(), n, env.exporting()).is_none_or(|form| form.nested)
     {
         return Ok(0);
     }
@@ -6299,7 +6414,7 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
     if kernel_only_binding(rt, consts, n) {
         return Ok(0);
     }
-    if let Some(form) = retained_form(rt, consts, n, env.exporting()) {
+    if let Some(form) = retained_lookup(rt, consts, n, env.exporting()) {
         return Ok(form.is_some() as u64);
     }
     if transfer::excluded(rt, consts, n) || shadowed_proof(rt.elab(), n, env.exporting())
@@ -7350,15 +7465,7 @@ fn with_kernel_environment<C: Core, T>(
 ) -> R<T> {
     if !env.engine() { return query(rt); }
     realize::with_environment(rt, env, |rt| {
-        let mut view = hidden_constants(rt, env.epoch());
-        if constants_ref(env.constants()).saved.is_some() {
-            let e = rt.elab();
-            for n in e.m.module_constants(e.module, true) {
-                if transfer::excluded(rt, env.constants(), n) {
-                    std::sync::Arc::make_mut(&mut view).insert(n, None);
-                }
-            }
-        }
+        let view = CallerView::of(env).select(rt);
         let outer = rt.elab().m.replace_branch_view(view);
         let result = query(rt);
         super::leave_caller(rt, outer);
@@ -7523,13 +7630,17 @@ lean_rt::prim! {
         let mut checked_retained = Vec::new();
         let mut separate = !kernel.constants().same(checked_env.constants());
         for n in names {
-            let private = retired_constant(rt, new.constants(), n, false);
-            let existing = (!skip || private.is_some()) && constant_at(rt, kernel.constants(), n).is_some();
+            let mut private = retired_constant(rt, new.constants(), n, false);
+            let hidden = hidden_constant(rt, checked_env.constants(), n);
+            let existing = (!skip || private.is_some() || hidden) && constant_at(rt, kernel.constants(), n).is_some();
+            if hidden && existing && private.is_none() {
+                private = Some(async_consts::async_constant(rt, new.constants(), n, false));
+            }
             if !skip && existing && constant_at(rt, new.constants(), n).is_some_and(|ci| !unsafe_replay(ci.ref_handle())) {
                 rejected = true;
             }
             if let Some(private) = private {
-                let public = retired_constant(rt, new.constants(), n, true).flatten();
+                let public = async_consts::async_constant(rt, new.constants(), n, true);
                 let forms = [private, public];
                 // A proof helper may already be checked without being
                 // a direct declaration. skipExisting applies separately
@@ -7542,7 +7653,7 @@ lean_rt::prim! {
                 if !skip || nested || async_consts::async_constant(rt, checked_env.constants(), n, false).is_none() {
                     retained.push((n, forms));
                 }
-            } else if hidden_constant(rt, checked_env.constants(), n) {
+            } else if hidden {
                 additions.push(n);
             }
         }
@@ -13789,7 +13900,7 @@ fn add_decl_to<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bool
 
 fn add_decl_here<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, d: Ref<'_>, check: bool, limits: &crate::kernel::worker::Limits) -> R<Obj> {
     let outer = if env.engine() {
-        let view = hidden_constants(rt, env.epoch());
+        let view = CallerView::of(env).select(rt);
         Some(rt.elab().m.replace_branch_view(view))
     } else {
         None

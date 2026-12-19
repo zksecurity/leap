@@ -38,7 +38,7 @@ impl Sources {
 /// Keep their private and exported forms in the order of the source branch.
 #[derive(Clone, Default)]
 pub(super) struct Selection {
-    source: Option<(usize, std::rc::Rc<FxHashSet<Name>>)>,
+    pub(super) source: Option<(usize, std::rc::Rc<FxHashSet<Name>>)>,
     pub(super) local: Vec<(Name, [Option<State>; 2])>,
 }
 
@@ -167,7 +167,7 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
                 let name = Name(n);
                 let Some(b) = head.seen_by(&rt.host.exts.epochs, epoch) else { continue };
                 if b.module != module || excluded(rt, o, name) || map.local_forms(name).is_some() { continue; }
-                if visible.contains(&name) && b.retired.get().is_none()
+                if visible.contains(&name) && b.retired.get().is_none_or(|r| r.nested)
                     && !rt.host.elab_ref().branch_decls.contains(&name) { continue; }
                 pending.push((b.epoch, b.installation, name));
             }

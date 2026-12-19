@@ -261,6 +261,18 @@ impl Meta {
         self.kernel_pending.truncate(prefix);
         Ok(())
     }
+
+    /// A declaration staged in a temporary environment can shadow
+    /// an installed constant. Selecting that installation restores
+    /// the provisional overlay as well as the module's name index.
+    pub(crate) fn restore_aux_installation(&mut self, n: Name, i: usize) {
+        if self.aux.entry(n).is_none() { return; }
+        let c = self.env.at(&self.st, i).clone();
+        let export = self.modules.as_ref().and_then(|modules|
+            modules.current.and_then(|m| modules.exported_form(m, i)))
+            .unwrap_or(if self.st.names.is_private(n) { Exported::Absent } else { Exported::AsIs });
+        self.aux.replace_with_installation(c, export, i);
+    }
     pub fn add_const(&mut self, c: Const, export: Exported) {
         self.add_const_inner(c, export, None);
     }

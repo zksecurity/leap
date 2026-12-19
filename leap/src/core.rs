@@ -1080,7 +1080,10 @@ impl Core for Meta {
         let retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &[n])).unwrap_or_default();
         self.env.unlist(n, |i| !displaced.contains(&(i as u32)));
         match kept {
-            Some(i) => self.env.point(i as usize),
+            Some(i) => {
+                self.env.point(i as usize);
+                self.restore_aux_installation(n, i as usize);
+            }
             None => self.env.forget(n),
         }
         self.environment_generation += 1;

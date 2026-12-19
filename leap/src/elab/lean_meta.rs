@@ -3817,8 +3817,11 @@ pub(super) fn forget_unseen<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0: usize, en
 /// Lean code went back from is found again when Lean code returns to an environment that sees it. The view before,
 /// which `leave_caller` restores.
 pub(super) fn enter_caller<C: Core, S: env::EnvState>(rt: &mut Rt<MetaHost<C>>, state: Ref<'_, lean_rt::view::StRef<S>>) -> crate::meta::BranchState {
-    let (engine, seen) = state.with_value(rt, |st| { let env = env::Env::lean(S::env_of(st)); (env.engine(), env.epoch()) });
-    let hidden = if engine { env::hidden_constants(rt, seen) } else { rt.host.exts.none_hidden() };
+    let view = state.with_value(rt, |st| {
+        let env = env::Env::lean(S::env_of(st));
+        env.engine().then(|| env::CallerView::of(env))
+    });
+    let hidden = if let Some(view) = view { view.select(rt) } else { rt.host.exts.none_hidden() };
     rt.elab().m.replace_branch_view(hidden)
 }
 
@@ -9165,10 +9168,10 @@ impl<C: Core> Elab<C> {
                     // Lean can restore this frame's state or discard a task's
                     // result. Only the environment it returns contributes
                     // writes to the checked extension journal.
-                    env::update_state_environment(rt, state.borrow(), |_, _| out.borrow().fst().to_owned())
-                } else {
-                    records::carry_local(rt, out)
+                    env::update_state_environment(rt, state.borrow(), |_, _| out.borrow().fst().to_owned())?;
+                    if !env::forwarding_extensions(rt) { return Ok(()); }
                 }
+                records::carry_local(rt, out)
             });
             drop(layer);
             result.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
