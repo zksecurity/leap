@@ -629,6 +629,10 @@ impl ToKernel {
                 }
             }
         }
+        let spelling = |n: Name| st.names.parts(n).into_iter().map(|p| match p {
+            Part::Str(s) => report::Part::Str(st.names.sym_str(s).into()),
+            Part::Num(i) => report::Part::Num(i),
+        }).collect();
         let binders = |h: kt::Expr| {
             let mut x = *ours.get(&h)?;
             while let E::MData(_, y) = st.get(x) {
@@ -639,10 +643,7 @@ impl ToKernel {
                 E::Let(n, ..) => (n, crate::expr::BI::Default),
                 _ => return None,
             };
-            let parts = st.names.parts(n).into_iter().map(|p| match p {
-                Part::Str(s) => report::Part::Str(st.names.sym_str(s).into()),
-                Part::Num(i) => report::Part::Num(i),
-            }).collect();
+            let parts = spelling(n);
             let info = match bi {
                 crate::expr::BI::Default => 0,
                 crate::expr::BI::Implicit => 1,
@@ -651,7 +652,10 @@ impl ToKernel {
             };
             Some((parts, info))
         };
-        report::of_error(k, e, &binders)
+        let aliases = self.rename.iter().filter_map(|(&original, key)| {
+            self.names.get(key).map(|&h| (h, spelling(original)))
+        });
+        report::of_error(k, e, &binders, aliases)
     }
 
     /// The structured exception of the last declaration the kernel refused, once.
@@ -718,6 +722,19 @@ impl Op {
             Op::IsDefEq => 2,
         }
     }
+}
+
+/// A kernel query in the supplied environment. The local context is the
+/// first `nlocals` binders of each term. An unavailable name must remain
+/// unbound even if another branch has a declaration with that spelling.
+#[derive(Clone, Copy)]
+pub(crate) struct Query<'a> {
+    pub params: &'a [Name],
+    pub aux: &'a [Const],
+    pub unbound: &'a [Name],
+    pub terms: &'a [Expr],
+    pub nlocals: usize,
+    pub op: Op,
 }
 
 /// [`Kernel::query`]'s answer: a reduct closed over the query's local binders, whether the terms convert, or that the
@@ -1149,11 +1166,10 @@ impl Kernel {
         self.to.take_report()
     }
 
-    /// Lean's `Kernel.whnf`, `Kernel.isDefEq` or `Kernel.check` (`op`) on `queries`, closed terms whose first `nlocals`
-    /// λ/let binders stand for the local context, with universe parameters `params` and the auxiliary constants
-    /// `aux` declared under fresh names and checked, in a transaction rolled back either way. A reduct comes back
-    /// closed over the same binders as λs, naming the auxiliary constants as `aux` does.
-    pub fn query(&mut self, st: &mut Store, params: &[Name], aux: &[Const], queries: &[Expr], nlocals: usize, op: Op) -> Result<Answer, String> {
+    /// Check the query's auxiliaries and terms in a transaction, rolled back
+    /// either way. Read a reduct or exception back under the user's names.
+    pub(crate) fn query(&mut self, st: &mut Store, query: Query<'_>) -> Result<Answer, String> {
+        let Query { params, aux, unbound, terms: queries, nlocals, op } = query;
         if queries.iter().any(|&e| st.ex.has_wide_projection(e)) {
             return Err("invalid projection".into());
         }
@@ -1163,15 +1179,18 @@ impl Kernel {
             let mut fk = FromKernel::default();
             let prefix = st.names.of("_leap_kernel_check");
             let mut serial = self.input.name_count() as u64;
-            for c in aux {
+            // The kernel decides whether a name is needed. A reduction can
+            // leave an unknown head untouched and a check can fail before
+            // reaching it. Reserve a fresh, undeclared key for such names.
+            for original in aux.iter().map(|c| c.name).chain(unbound.iter().copied()) {
                 let (name, key) = loop {
                     let name = st.names.num(prefix, serial);
                     serial += 1;
                     let key = self.to.name(st, &mut self.input, name);
-                    if self.input.get_decl(key).is_err() { break (name, key) }
+                    if self.input.visible_constant(key) == key && self.input.get_decl(key).is_err() { break (name, key) }
                 };
-                self.to.rename(c.name, name);
-                fk.names.insert(key, c.name);
+                self.to.rename(original, name);
+                fk.names.insert(key, original);
             }
             self.to.declare(st, &mut self.input, &aux.iter().collect::<Vec<_>>())?;
             let params: Vec<kt::Name> = params.iter().map(|&p| self.to.name(st, &mut self.input, p)).collect();
@@ -1635,10 +1654,17 @@ fn instantiate_params(st: &mut Store, mut ty: Expr, params: &[Expr]) -> Expr {
     ty
 }
 
+pub(crate) struct KernelInputs {
+    locals: Vec<u32>,
+    params: Vec<Name>,
+    pub aux: Vec<Const>,
+    unbound: Vec<Name>,
+}
+
 impl crate::meta::Meta {
-    /// What a kernel query of the terms `roots` needs: the local variables of the current context they reach (in
-    /// context order), the universe parameters, and the current declaration's auxiliary declarations they reach.
-    pub(crate) fn kernel_inputs(&mut self, roots: &[Expr]) -> crate::meta::R<(Vec<u32>, Vec<Name>, Vec<Const>)> {
+    /// The local variables, universe parameters, auxiliary declarations and
+    /// unbound names reachable from the terms of a kernel query.
+    pub(crate) fn kernel_inputs(&mut self, roots: &[Expr]) -> crate::meta::R<KernelInputs> {
         use crate::meta::err;
         let mut xs = self.ctx_fvars(self.lctx);
         let mut locals = rustc_hash::FxHashSet::default();
@@ -1650,6 +1676,7 @@ impl crate::meta::Meta {
         let mut roots = roots.to_vec();
         let mut seen = rustc_hash::FxHashSet::default();
         let mut aux_names = rustc_hash::FxHashSet::default();
+        let mut unbound = rustc_hash::FxHashSet::default();
         let mut params = Vec::new();
         let mut levels = Vec::new();
         let mut level_seen = rustc_hash::FxHashSet::default();
@@ -1681,8 +1708,9 @@ impl crate::meta::Meta {
                 _ => {}
             }
             if let Some(n) = name {
-                if self.find(n).is_none() {
-                    return err(format!("kernel check: unknown or hidden constant {}", self.st.names.display(n)));
+                if self.resolve_kernel(n).is_none() {
+                    unbound.insert(n);
+                    continue;
                 }
                 if let Some(c) = self.aux_const(n)
                     && aux_names.insert(n)
@@ -1749,7 +1777,7 @@ impl crate::meta::Meta {
                 _ => Some(c),
             }).collect();
         }
-        Ok((xs, params, aux))
+        Ok(KernelInputs { locals: xs, params, aux, unbound: unbound.into_iter().collect() })
     }
 
     /// Lean's `Kernel.check` in the current local context: `e` checked by the kernel (`Op::Check`), independently of
@@ -1773,7 +1801,7 @@ impl crate::meta::Meta {
         use crate::meta::{Ex, err};
         let terms: Vec<Expr> = terms.iter().map(|&t| self.instantiate_mvars(t)).collect();
         self.prepare_proof_query()?;
-        let (xs, params, aux) = self.kernel_inputs(&terms)?;
+        let KernelInputs { locals: xs, params, aux, unbound } = self.kernel_inputs(&terms)?;
         let mut closed = Vec::with_capacity(terms.len());
         for &t in &terms {
             let c = self.mk_binding_ext(true, &xs, t, false, true, false)?;
@@ -1798,7 +1826,8 @@ impl crate::meta::Meta {
                 let prefix = self.open_proof_prefix();
                 self.kernel_pending.truncate(prefix);
             }
-            kernel.query(&mut self.st, &self.env, &params, &aux, &closed, xs.len(), op).map_err(Ex::error)
+            let query = Query { params: &params, aux: &aux, unbound: &unbound, terms: &closed, nlocals: xs.len(), op };
+            kernel.query(&mut self.st, &self.env, query).map_err(Ex::error)
         })();
         self.kernel = Some(kernel);
         match result? {

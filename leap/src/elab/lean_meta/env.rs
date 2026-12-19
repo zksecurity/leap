@@ -7113,16 +7113,17 @@ enum KernelRefusal {
     WideProjection(crate::expr::Expr),
 }
 
-fn kernel_refusal<C: Core>(rt: &mut Rt<H<C>>, lctx: Ref<'_, lean::LocalContext>, refusal: KernelRefusal) -> R<Obj> {
+fn kernel_refusal<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::LocalContext>, refusal: KernelRefusal) -> R<Obj> {
+    let root = State::of(env.get());
     let ex = match refusal {
         KernelRefusal::Engine(e) => {
             let text = super::messages::ex_text(rt, &e);
             let report = rt.elab().m.take_kernel_report();
-            super::kernel_exception::exception_object(rt, report.as_ref(), &text)?
+            super::kernel_exception::exception_in(rt, root, report.as_ref(), &text)?
         }
         KernelRefusal::WideProjection(e) => {
             let projection = super::handles::term(&mut rt.host, e);
-            super::kernel_exception::invalid_projection(rt, lctx, projection)?
+            super::kernel_exception::invalid_projection(rt, root, lctx, projection)?
         }
     };
     Ok(Obj::ctor(0, [ex], 0))
@@ -7198,25 +7199,38 @@ fn with_kernel_environment<C: Core, T>(
     })
 }
 
-fn kernel_query<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::LocalContext>, args: &[Ref<'_>], op: crate::kernel::Op) -> R<Obj> {
-    drop(rt.elab().m.take_kernel_report());
+/// Read the result, including a refusal's report and terms, while the
+/// selected branch and its kernel session are still active.
+fn run_kernel_query<C: Core>(
+    rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::LocalContext>,
+    query: impl FnOnce(&mut Rt<H<C>>) -> R<Result<Obj, KernelRefusal>>,
+) -> R<Obj> {
     let saved = rt.elab().m.lctx();
     let result = with_kernel_environment(rt, env, |rt| {
+        drop(rt.elab().m.take_kernel_report());
         let ctx = super::state::to_ctx_typed(rt, lctx)?;
         rt.elab().m.set_lctx(ctx);
-        let terms = args[..op.arity()].iter().map(|&t| super::handles::to_expr(&mut rt.host, t)).collect::<R<Vec<_>>>()?;
-        let mut terms: Vec<_> = terms.into_iter().map(|e| super::boundary::in_context(rt, e)).collect();
-        if let Some(result) = query_projection(&mut rt.elab().m, &mut terms, op) {
-            return Ok(result);
+        match query(rt)? {
+            Ok(value) => Ok(Obj::ctor(1, [value], 0)),
+            Err(e) => kernel_refusal(rt, env, lctx, e),
         }
-        Ok(rt.elab().m.kernel_query(&terms, op).map_err(KernelRefusal::Engine))
     });
     rt.elab().m.set_lctx(saved);
-    Ok(match result? {
-        Ok(crate::kernel::Answer::Whnf(e)) => Obj::ctor(1, [expr(&mut rt.host, e).erase()], 0),
-        Ok(crate::kernel::Answer::IsDefEq(b)) => Obj::ctor(1, [Obj::scalar(usize::from(b))], 0),
-        Ok(crate::kernel::Answer::Checked) => return trap("kernel query: `Kernel.check` is `kernel_check`"),
-        Err(e) => return kernel_refusal(rt, lctx, e),
+    result
+}
+
+fn kernel_query<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::LocalContext>, args: &[Ref<'_>], op: crate::kernel::Op) -> R<Obj> {
+    run_kernel_query(rt, env, lctx, |rt| {
+        let terms = args[..op.arity()].iter().map(|&t| super::handles::to_expr(&mut rt.host, t)).collect::<R<Vec<_>>>()?;
+        let mut terms: Vec<_> = terms.into_iter().map(|e| super::boundary::in_context(rt, e)).collect();
+        let result = query_projection(&mut rt.elab().m, &mut terms, op)
+            .unwrap_or_else(|| rt.elab().m.kernel_query(&terms, op).map_err(KernelRefusal::Engine));
+        Ok(match result {
+            Ok(crate::kernel::Answer::Whnf(e)) => Ok(expr(&mut rt.host, e).erase()),
+            Ok(crate::kernel::Answer::IsDefEq(b)) => Ok(Obj::scalar(usize::from(b))),
+            Ok(crate::kernel::Answer::Checked) => return trap("kernel query: `Kernel.check` is `kernel_check`"),
+            Err(e) => Err(e),
+        })
     })
 }
 
@@ -7229,44 +7243,17 @@ lean_rt::prim! {
 }
 
 fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean::LocalContext>, term: Ref<'_>) -> R<Obj> {
-    drop(rt.elab().m.take_kernel_report());
-    let saved = rt.elab().m.lctx();
-    let result = with_kernel_environment(rt, env, |rt| {
-        let ctx = super::state::to_ctx_typed(rt, lctx)?;
-        rt.elab().m.set_lctx(ctx);
+    run_kernel_query(rt, env, lctx, |rt| {
         let e = super::handles::to_expr(&mut rt.host, term)?;
-        // The term's free variable names, as the local context's declarations (`boundary::in_context`).
         let e = super::boundary::in_context(rt, e);
-        let mut roots = vec![e];
-        let mut seen = rustc_hash::FxHashSet::default();
-        while let Some(x) = roots.pop() {
-            if !seen.insert(x) { continue }
-            use crate::expr::E;
-            match rt.elab().m.st_ref().get(x) {
-                E::Const(n, _) | E::Proj(n, _, _) if hidden(rt, env, n) => return trap("kernel check: constant outside the supplied environment"),
-                E::Proj(_, crate::expr::ProjIndex::Big(_), _) => return Ok(Err(KernelRefusal::WideProjection(x))),
-                E::App(f, a) => roots.extend([f, a]),
-                E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => roots.extend([t, b]),
-                E::Let(_, t, v, b, _) => roots.extend([t, v, b]),
-                E::Proj(_, _, x) | E::MData(_, x) => roots.push(x),
-                E::FVar(i) => {
-                    let Some(i) = rt.elab().m.local_fvar(ctx, i) else { continue };
-                    let d = rt.elab().m.fdecl(i).clone();
-                    roots.push(d.ty);
-                    roots.extend(d.val);
-                }
-                _ => {}
-            }
+        if let Some(proj) = rt.elab().m.st_ref().wide_projection(e) {
+            return Ok(Err(KernelRefusal::WideProjection(proj)));
         }
-        Ok(rt.elab().m.check_with_kernel(e).map_err(KernelRefusal::Engine))
-    });
-    rt.elab().m.set_lctx(saved);
-    if rt.trace_frames {
-        eprintln!("[kernel] check {}", if result.is_ok() { "passed" } else { "rejected" });
-    }
-    Ok(match result? {
-        Ok(ty) => Obj::ctor(1, [expr(&mut rt.host, ty).erase()], 0),
-        Err(e) => return kernel_refusal(rt, lctx, e),
+        let result = rt.elab().m.check_with_kernel(e);
+        if rt.trace_frames {
+            eprintln!("[kernel] check {}", if result.is_ok() { "passed" } else { "rejected" });
+        }
+        Ok(result.map(|ty| expr(&mut rt.host, ty).erase()).map_err(KernelRefusal::Engine))
     })
 }
 

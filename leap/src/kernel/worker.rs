@@ -228,7 +228,7 @@ enum Request {
     Retract(u32),
     /// Lean's `Kernel.whnf`, `Kernel.isDefEq` or `Kernel.check`: auxiliary declarations, then the query's terms as
     /// definitions (`Op::arity` of them) closed over the given number of leading local binders.
-    KernelQuery(#[serde(with = "bytes")] Vec<u8>, u32, super::Op),
+    KernelQuery(#[serde(with = "bytes")] Vec<u8>, Vec<WireName>, u32, super::Op),
     Declared(WireName),
     /// Open a session of this kernel for another client, which connects to the abstract unix socket of the name: outside
     /// any module, thawed with the requested number of checking threads. Answers the session's [`EndpointId`].
@@ -1301,9 +1301,10 @@ impl BuildKernel {
 
     /// Lean's `Kernel.whnf`, `Kernel.isDefEq` or `Kernel.check` (`Kernel::query`): the auxiliary declarations `aux` in a transaction
     /// rolled back after, then the `queries` closed over `nlocals` leading local binders.
-    pub fn query(&mut self, st: &mut Store, env: &Env, params: &[Name], aux: &[Const], queries: &[Expr], nlocals: usize, op: super::Op) -> Result<super::Answer, String> {
+    pub(crate) fn query(&mut self, st: &mut Store, env: &Env, query: super::Query<'_>) -> Result<super::Answer, String> {
         match self {
             Self::Background(w) => {
+                let super::Query { params, aux, unbound, terms: queries, nlocals, op } = query;
                 w.finish()?;
                 w.clear_pending_decide_and_replay(st, env)?;
                 w.settle_absent(st, env, &aux.iter().collect::<Vec<_>>(), queries);
@@ -1314,7 +1315,8 @@ impl BuildKernel {
                 }).collect();
                 let mut cs: Vec<&Const> = aux.iter().collect();
                 cs.extend(qs.iter());
-                w.request(&Request::KernelQuery(Writer::transport(st, &cs), nlocals as u32, op));
+                let unbound = unbound.iter().map(|&n| name(st, n)).collect();
+                w.request(&Request::KernelQuery(Writer::transport(st, &cs), unbound, nlocals as u32, op));
                 let bytes = w.done()?;
                 Ok(match op {
                     super::Op::Whnf => {
@@ -1328,7 +1330,7 @@ impl BuildKernel {
                 })
             }
             #[cfg(test)]
-            Self::Local(k) => k.query(st, params, aux, queries, nlocals, op),
+            Self::Local(k) => k.query(st, query),
         }
     }
 
@@ -4717,7 +4719,7 @@ fn requests(
                     .map(|refused| if refused.is_empty() { Vec::new() } else { bincode::serialize(&refused).expect("serialize refusals") })
             }
             Request::Retract(depth) => tentative.retract(kernel, depth as usize).map(|()| Vec::new()),
-            Request::KernelQuery(bytes, nlocals, op) => {
+            Request::KernelQuery(bytes, unbound, nlocals, op) => {
                 let mut cs = decode(&mut store, &bytes);
                 drop(bytes);
                 let st = store.as_mut().unwrap();
@@ -4727,7 +4729,9 @@ fn requests(
                 let queries = cs.split_off(at);
                 let params = queries[0].lparams.clone();
                 let terms: Vec<Expr> = queries.iter().map(|q| q.ready_value().expect("a query definition")).collect();
-                kernel.query(st, &params, &cs, &terms, nlocals as usize, op).map(|answer| match answer {
+                let unbound: Vec<_> = unbound.into_iter().map(|n| intern(st, n)).collect();
+                let query = super::Query { params: &params, aux: &cs, unbound: &unbound, terms: &terms, nlocals: nlocals as usize, op };
+                kernel.query(st, query).map(|answer| match answer {
                     super::Answer::Whnf(e) => {
                         let c = Const { name: Name::ANON, lparams: params, ty: e, kind: Kind::Def { value: e, hints: Hints::Opaque, all: Block::Alone, partial: false }, unsafe_: false };
                         Writer::transport(st, &[&c])
@@ -5762,8 +5766,8 @@ mod tests {
         let query = |value| Const { name: Name::ANON, kind: Kind::Def { value, hints: Hints::Opaque, all: Block::Alone, partial: false }, ..prefix.clone() };
         let mut input = Vec::new();
         for request in [register(3), Request::BeginModule(native(3)), check(Writer::transport(&st, &[&prefix])),
-            Request::KernelQuery(Writer::transport(&st, &[&aux, &query(value)]), 0, super::super::Op::Check),
-            Request::KernelQuery(Writer::transport(&st, &[&aux, &query(ill_typed)]), 0, super::super::Op::Check),
+            Request::KernelQuery(Writer::transport(&st, &[&aux, &query(value)]), vec![], 0, super::super::Op::Check),
+            Request::KernelQuery(Writer::transport(&st, &[&aux, &query(ill_typed)]), vec![], 0, super::super::Op::Check),
             check(Writer::transport(&st, &[&suffix])), Request::RollbackModule,
             Request::Declared(name(&st, prefix.name)), Request::Declared(name(&st, suffix.name)),
             Request::Declared(name(&st, aux.name)), Request::Quit] {
@@ -6235,7 +6239,7 @@ mod tests {
         let ill_typed = st.app(prop, prop);
         for value in [value, ill_typed] {
             let query = Const { name: Name::ANON, kind: Kind::Def { value, hints: Hints::Opaque, all: Block::Alone, partial: false }, ..good.clone() };
-            send(&mut input, &Request::KernelQuery(Writer::transport(&st, &[&query]), 0, super::super::Op::Check)).unwrap();
+            send(&mut input, &Request::KernelQuery(Writer::transport(&st, &[&query]), vec![], 0, super::super::Op::Check)).unwrap();
         }
         send(&mut input, &Request::Declared(name(&st, good.name))).unwrap();
         send(&mut input, &Request::Declared(name(&st, bad.name))).unwrap();
@@ -7763,11 +7767,15 @@ mod tests {
             }
             assert!(bk.declared(&st, p_n) && bk.declared(&st, hp_n) && bk.declared(&st, lem_n));
             // Query directly (as when `kernel_pending` is empty) referencing `hp`.
-            let ans = bk.query(&mut st, &env, &[], &[], &[hp_e], 0, crate::kernel::Op::Check).unwrap();
+            let ans = bk.query(&mut st, &env, crate::kernel::Query {
+                params: &[], aux: &[], unbound: &[], terms: &[hp_e], nlocals: 0, op: crate::kernel::Op::Check,
+            }).unwrap();
             assert!(matches!(ans, crate::kernel::Answer::Checked));
             assert!(bk.declared(&st, p_n) && bk.declared(&st, hp_n), "prefix layer must stay installed");
             assert!(!bk.declared(&st, lem_n), "intervening query must retract unconsumed pending decide");
-            assert!(bk.query(&mut st, &env, &[], &[], &[lem_e], 0, crate::kernel::Op::Check).is_err(), "retracted decide must not be visible");
+            assert!(bk.query(&mut st, &env, crate::kernel::Query {
+                params: &[], aux: &[], unbound: &[], terms: &[lem_e], nlocals: 0, op: crate::kernel::Op::Check,
+            }).is_err(), "retracted decide must not be visible");
             bk.commit_module(Provenance::Source).unwrap();
             drop(bk);
             server_thread.join().unwrap();
@@ -7794,7 +7802,9 @@ mod tests {
             bk.check_pending_decide(&mut st, &env, &[], &c_lem2, &Limits::NONE).unwrap();
             let lem2_idx = env.push(c_lem2.clone());
             bk.published(&st, &env, lem2_idx);
-            let ans = bk.query(&mut st, &env, &[], &[], &[lem2_e], 0, crate::kernel::Op::Check).unwrap();
+            let ans = bk.query(&mut st, &env, crate::kernel::Query {
+                params: &[], aux: &[], unbound: &[], terms: &[lem2_e], nlocals: 0, op: crate::kernel::Op::Check,
+            }).unwrap();
             assert!(matches!(ans, crate::kernel::Answer::Checked), "stacked confirmed layer must be replayed after retracting earlier pending decide");
             assert!(bk.declared(&st, p_n) && bk.declared(&st, lem2_n));
             assert!(!bk.declared(&st, lem_n), "unconsumed D1 must be gone");

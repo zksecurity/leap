@@ -942,7 +942,7 @@ impl Core for Meta {
         self.select_kernel_branch();
         if self.aux_const(n).is_some() && self.aux.check(n) != crate::meta::aux::Check::Ordinary {
             let term = self.st.cnst(n, &[]);
-            let (_, _, aux) = self.kernel_inputs(&[term])?;
+            let aux = self.kernel_inputs(&[term])?.aux;
             return Ok(Some(aux.into_iter().find(|c| c.name == n)));
         }
         let Some(kernel) = self.kernel.as_mut() else { return Ok(None) };

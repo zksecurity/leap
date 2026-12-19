@@ -1135,6 +1135,17 @@ meta def inspectBranch (key : String) : MetaM Unit := do
       let some a := env.findAsync? `selected | throwError "lost async entry"
       unless k.type == d.type && a.sig.get.type == d.type && a.constInfo.get.type == d.type do
         throwError "inconsistent views of selected"
+      let missing := mkConst `sibling
+      let .error (.unknownConstant checked who) := Kernel.check env {} (mkApp missing (mkConst `other))
+        | throwError "expected an unknown constant"
+      unless who == `sibling && (checked.find? `sibling).isNone &&
+          (checked.find? `retained).isSome == (n == `retained) do
+        throwError "kernel error in the wrong environment"
+      let .error (.funExpected ..) := Kernel.check env {} (mkApp (mkConst ``Nat.zero) missing)
+        | throwError "checked the argument before the function"
+      unless (Kernel.whnf env {} missing).toOption == some missing &&
+          (Kernel.isDefEq env {} missing missing).toOption == some true do
+        throwError "unexpected lookup of a missing constant"
       return s!"{d.type.isConstOf ``Nat} {env.contains `sibling} {env.contains `retained}"
     let expected := if n == `selected then "true false false" else "true false true"
     unless view == expected do throwError "wrong environment for {n}: {view}"

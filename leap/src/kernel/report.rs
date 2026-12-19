@@ -242,9 +242,16 @@ impl Builder<'_> {
 }
 
 /// The report of the refusal `e`, whose handles are `k`'s, the elaborator's binders read back by `binders`.
-pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) -> Report {
+pub fn of_error(
+    k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>,
+    aliases: impl Iterator<Item = (kt::Name, Vec<Part>)>,
+) -> Report {
     let out = Report::without_terms(Exception::Interrupted);
     let mut b = Builder { k, binders, names: FxHashMap::default(), levels: FxHashMap::default(), terms: FxHashMap::default(), out };
+    for (key, spelling) in aliases {
+        b.names.insert(key, b.out.names.len() as u32);
+        b.out.names.push(spelling);
+    }
     for s in e.provisional_constants() {
         let c = (b.name(s.name), s.params.iter().map(|&p| b.name(p)).collect(), b.term(s.ty));
         b.out.provisional.push(c);
