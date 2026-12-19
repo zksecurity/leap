@@ -4042,7 +4042,13 @@ pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: Env<'_>
             }
             Retracted::Superseded(binding, kept) => {
                 retire_binding(rt, Name(n), &binding, None)?;
-                superseded.push((Name(n), kept));
+                // Consecutive bindings can refer to the same installation. A
+                // saved environment can skip any number of distinct siblings.
+                let mut displaced: Vec<_> = std::iter::successors(Some(&binding), |b| b.previous.as_deref())
+                    .take_while(|b| b.installation != kept)
+                    .filter_map(|b| b.installation).collect();
+                displaced.dedup();
+                superseded.push(Superseded { name: Name(n), kept, displaced });
             }
         }
     }
@@ -4060,7 +4066,15 @@ pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: Env<'_>
 pub struct Dropped {
     pub gone: Vec<Name>,
     pub held: Vec<Name>,
-    pub superseded: Vec<(Name, Option<u32>)>,
+    pub superseded: Vec<Superseded>,
+}
+
+/// A binding restored by the selected environment, and the installations
+/// displaced on the way back to it, newest first.
+pub struct Superseded {
+    pub name: Name,
+    pub kept: Option<u32>,
+    pub displaced: Vec<u32>,
 }
 
 /// A nested native command shares its declaration environment with every Lean frame it enters.

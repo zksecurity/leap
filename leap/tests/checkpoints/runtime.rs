@@ -1117,7 +1117,10 @@ run_cmd do
   let first ← withoutModifyingEnv do
     elabCommand (← `(command| def $(mkIdent `selected):ident : Nat := 7))
     getEnv
+  let base ← getEnv
   elabCommand (← `(command| def $(mkIdent `selected):ident : Bool := true))
+  setEnv base
+  elabCommand (← `(command| def $(mkIdent `selected):ident : String := "other"))
   setEnv first
   withoutModifyingEnv <| elabCommand (← `(command| def $(mkIdent `sibling):ident : Nat := 9))
   elabCommand (← `(command| def $(mkIdent `retained):ident : Nat := 8))

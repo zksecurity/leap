@@ -3816,16 +3816,16 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     }
     // The realizations the environment left are not the module's unless a request replays them into it.
     rt.elab().hold_realizations(&dropped.held);
-    // A name whose later installation left: the module's constant is the earlier one the environment has again, and
-    // the later one's entry leaves the module's constants.
-    for (n, kept) in dropped.superseded {
-        let published = rt.elab().m.repoint_const(n, kept)?;
-        env::restore_declaration_context(rt, n, kept);
-        if !published { continue }
+    // Preserve the selected declaration at its original position among the
+    // command's other effects, even across several retries of the same name.
+    for env::Superseded { name, kept, displaced } in dropped.superseded {
+        let published = rt.elab().m.repoint_const(name, kept, &displaced);
+        env::restore_declaration_context(rt, name, kept);
+        if published == 0 { continue }
         let consts = &mut rt.elab().effects.consts;
-        if let Some(last) = consts.iter().rposition(|c| c.name == n) {
-            consts.remove(last);
-        }
+        let start = consts.iter().enumerate().rev().filter(|(_, c)| c.name == name)
+            .nth(published - 1).map_or(0, |(i, _)| i);
+        consts.extract_if(start.., |c| c.name == name).for_each(drop);
     }
     forget_dropped(rt, dropped.gone)?;
     Ok(rolled_back)
