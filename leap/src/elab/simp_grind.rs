@@ -1,5 +1,5 @@
 //! Native implementations of `Lean.Meta.Grind`'s builtin simprocs (`SimpUtil.lean`, `ForallProp.lean`,
-//! `ForallAnd.lean`, `MatchDiscrOnly.lean`, `Util.lean`, and `Arith/Simproc.lean`), matching stock Lean's
+//! `MatchDiscrOnly.lean`, `Util.lean`, and `Arith/Simproc.lean`), matching stock Lean's
 //! exact branches, proof terms, and options.
 
 use super::Elab;
