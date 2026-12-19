@@ -1346,7 +1346,7 @@ mod tests {
         match run_fold(&mut overlay, 1, mk_name_2("Task", "get"), vec![Obj::<LcnfArg>::erased(), fvar_arg(&pure_fv)]) {
             ConstFoldOut::Folded { value, .. } => {
                 let LcnfLetValueView::Fvar(f) = value.borrow().view() else { panic!("expected fvar") };
-                assert!(fvar_eq(f.fvar_id(), payload.borrow()));
+                assert!(lean_rt::name::eq(f.fvar_id(), payload.borrow()));
             }
             _ => panic!("expected Task.get (Task.pure x) -> x"),
         }
