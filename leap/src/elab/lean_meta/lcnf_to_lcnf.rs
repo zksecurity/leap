@@ -181,8 +181,6 @@ struct SpecialNames {
     false_rec: NativeName,
     empty_rec: NativeName,
     lc_unreachable: NativeName,
-    with_ptr_eq: NativeName,
-    with_ptr_eq_unsafe: NativeName,
 }
 
 impl SpecialNames {
@@ -207,8 +205,6 @@ impl SpecialNames {
         let false_rec = st.names.of("False.rec");
         let empty_rec = st.names.of("Empty.rec");
         let lc_unreachable = st.names.of("lcUnreachable");
-        let with_ptr_eq = st.names.of("withPtrEq");
-        let with_ptr_eq_unsafe = st.names.of("withPtrEqUnsafe");
         Self {
             lc_proof,
             lc_proof_const,
@@ -229,8 +225,6 @@ impl SpecialNames {
             false_rec,
             empty_rec,
             lc_unreachable,
-            with_ptr_eq,
-            with_ptr_eq_unsafe,
         }
     }
 }
@@ -649,8 +643,7 @@ impl<'a> ToLcnfRunner<'a> {
         }
         let lean_name = syntax::lean_name_owned(&mut rt.host, decl_name);
         let mut flags = 0u8;
-        let compiler_builtin = decl_name == self.special.quot_mk || decl_name == self.special.quot_lift
-            || decl_name == self.special.with_ptr_eq;
+        let compiler_builtin = decl_name == self.special.quot_mk || decl_name == self.special.quot_lift;
         let is_ext = lean_rt::calls::is_extern(rt, self.env.clone(), lean_name.clone())?;
         let has_imp = lean_rt::calls::lcnf_get_implemented_by(rt, self.env.clone(), lean_name.clone())?
             .borrow()
@@ -1877,27 +1870,6 @@ impl<'a> ToLcnfRunner<'a> {
             let flags = self.const_flags(rt, decl_name)?;
             if !self.ignore_noncomputable && (flags & FLAG_COMPUTABLE_OK) == 0 {
                 return Err(ToLcnfErr::BailToLean);
-            }
-            if decl_name == self.special.with_ptr_eq {
-                if args.len() < 5 {
-                    let expanded = self.eta_expand_n(rt, e, 5 - args.len())?;
-                    return self.visit(rt, expanded);
-                }
-                let ctx = rt.elab().m.lctx();
-                let lctx = super::state::lean_lctx(rt, ctx)?;
-                let ty = boundary::lean_expr(&mut rt.host, args[0]);
-                self.flush_and_reload(rt, |rt, _, _, core_ctx, core_st| {
-                    let mut meta_ctx = lean_rt::calls::fresh_meta_context(rt, Obj::scalar(0))?.into_mut();
-                    meta_ctx.set_lctx(lctx);
-                    let init = lean_rt::calls::meta_state_default(rt)?;
-                    let meta_st = rt.new_ref(init);
-                    unwrap_est(lean_rt::calls::lcnf_check_ptr_eq_type(rt, ty, meta_ctx.into_obj().borrow(),
-                        meta_st.borrow(), core_ctx, core_st, Erased)?)
-                })?;
-                let st = rt.elab().m.st();
-                let head = st.mk(E::Const(self.special.with_ptr_eq_unsafe, us_id));
-                let lowered = st.apps(head, &args);
-                return self.visit_core(rt, lowered);
             }
             if decl_name == self.special.quot_lift {
                 return self.visit_quot_lift(rt, e, fn_e, &args);

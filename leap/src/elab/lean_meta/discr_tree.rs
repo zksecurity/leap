@@ -41,62 +41,42 @@ fn match_loop_in<'a, C: Core>(
         node,
     )];
     while let Some((mut todo, node)) = work.pop() {
-        match node.try_concrete().expect("resolved trie node") {
-            lean_rt::containers::ConcreteDiscrTrie::Chain { key: chain_key, child } => {
-                if todo.is_empty() {
-                    continue;
+        if todo.is_empty() {
+            result = result.extend_from(node.vs(rt)?);
+            continue;
+        }
+        let children = node.children(rt)?;
+        if children.is_empty() {
+            continue;
+        }
+        let e = todo.pop().unwrap();
+        let reduced = meta_call!(rt, calls::get_key_args, m, e, true, false)?;
+        let Some(pair) = reduced.borrow().ok() else {
+            return Ok(reduced.rethrow());
+        };
+        let (key, extra) = (pair.fst(), pair.snd());
+        if !matches!(key.view(), DiscrKeyView::Star) {
+            let n = children.len();
+            let found = children.bin_search(0, n - 1, |entry| {
+                let other = entry.fst();
+                if key_lt(other, key) {
+                    std::cmp::Ordering::Less
+                } else if key_lt(key, other) {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
                 }
-                let e = todo.pop().unwrap();
-                let reduced = meta_call!(rt, calls::get_key_args, m, e, true, false)?;
-                let Some(pair) = reduced.borrow().ok() else {
-                    return Ok(reduced.rethrow());
-                };
-                let (k, extra) = (pair.fst(), pair.snd());
-                if matches!(chain_key.view(), DiscrKeyView::Star) {
-                    work.push((todo, child));
-                } else if !key_lt(chain_key, k) && !key_lt(k, chain_key) {
-                    todo.extend(extra.iter().map(Ref::to_owned));
-                    work.push((todo, child));
-                }
+            });
+            if let Some(entry) = found {
+                let mut next = todo.clone();
+                next.extend(extra.iter().map(Ref::to_owned));
+                // The exact edge goes on the stack first so the wildcard edge runs first.
+                work.push((next, entry.snd()));
             }
-            lean_rt::containers::ConcreteDiscrTrie::Node { vs, children } => {
-                if todo.is_empty() {
-                    result = result.extend_from(vs);
-                    continue;
-                }
-                if children.is_empty() {
-                    continue;
-                }
-                let e = todo.pop().unwrap();
-                let reduced = meta_call!(rt, calls::get_key_args, m, e, true, false)?;
-                let Some(pair) = reduced.borrow().ok() else {
-                    return Ok(reduced.rethrow());
-                };
-                let (key, extra) = (pair.fst(), pair.snd());
-                if !matches!(key.view(), DiscrKeyView::Star) {
-                    let n = children.len();
-                    let found = children.bin_search(0, n - 1, |entry| {
-                        let other = entry.fst();
-                        if key_lt(other, key) {
-                            std::cmp::Ordering::Less
-                        } else if key_lt(key, other) {
-                            std::cmp::Ordering::Greater
-                        } else {
-                            std::cmp::Ordering::Equal
-                        }
-                    });
-                    if let Some(entry) = found {
-                        let mut next = todo.clone();
-                        next.extend(extra.iter().map(Ref::to_owned));
-                        // The exact edge goes on the stack first so the wildcard edge runs first.
-                        work.push((next, entry.snd()));
-                    }
-                }
-                let first = children.get(0).unwrap();
-                if matches!(first.fst().view(), DiscrKeyView::Star) {
-                    work.push((todo, first.snd()));
-                }
-            }
+        }
+        let first = children.get(0).unwrap();
+        if matches!(first.fst().view(), DiscrKeyView::Star) {
+            work.push((todo, first.snd()));
         }
     }
     Ok(Obj::<IoResult<Array<Any>>>::ok(result))
@@ -131,9 +111,7 @@ fn match_core_in<C: Core>(
     let star = Obj::<lean::DiscrKey>::star();
     if let Some(node) = root_find(root, star.borrow()) {
         let node = super::simp::trie::lazy::resolved_any(rt, node)?;
-        if let lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. } = node.try_concrete().expect("resolved trie node") {
-            result = result.extend_from(vs);
-        }
+        result = result.extend_from(node.vs(rt)?);
     }
     let reduced = meta_call!(rt, calls::get_key_args, m, e, true, true)?;
     let Some(pair) = reduced.borrow().ok() else {
@@ -353,7 +331,7 @@ mod tests {
                     } }
                 }
                 let values = Obj::<Array<Any>>::array_of(std::iter::once(Obj::scalar(7)));
-                let trie = Obj::<Trie>::node(values.clone(), Obj::array_of(std::iter::empty()));
+                let trie = Obj::<Trie>::new(values.clone(), Obj::array_of(std::iter::empty()));
                 let todo = Obj::<Array<lean::Expr>>::array_of(std::iter::empty());
                 let initial = Obj::<Array<Any>>::array_of(std::iter::once(Obj::scalar(3)));
                 let matched = match_loop_in(rt, todo, trie.borrow(), initial, m).unwrap();

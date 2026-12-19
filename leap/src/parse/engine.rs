@@ -886,7 +886,7 @@ impl Graph {
             PView::Node(n, q) | PView::TrailingNodeAux(n, q) => Action::Node(n, q),
             PView::Alias(q) | PView::Atomic(q) | PView::Lookahead(q) | PView::Many1NoAntiquot(q) | PView::TokenWithAntiquot(q) | PView::WithPosition(q) | PView::WithPositionAfterLinebreak(q) | PView::AddQuotDepth(_, q) | PView::SuppressInsideQuot(q) | PView::WithoutPosition(q) | PView::WithForbidden(_, q) | PView::WithoutForbidden(q) | PView::WithCache(_, q) | PView::WithResetCache(q) | PView::SetExpected(_, q) | PView::Recover(q, _) | PView::WithForbiddens(_, q) | PView::WithoutVerso(q) | PView::WithSetOption(q, _) | PView::WithOpen(q, _) => Action::Delegate(q),
             PView::AndThen(a, b) | PView::WithAntiquotSuffixSplice(_, a, b) => Action::Seq(a, b),
-            PView::OrElse(a, b) | PView::WithAntiquot(a, b, _) | PView::IfVerso(a, b, _) => Action::Merge(a, b),
+            PView::OrElse(a, b) | PView::WithAntiquot(a, b, _) => Action::Merge(a, b),
             PView::OptionalNoAntiquot(q) => Action::Opt(q),
             PView::ManyNoAntiquot(q) | PView::Many1Unbox(q) => Action::UnknownOf(q),
             PView::SepByNoAntiquot { p, sep, one, .. } => Action::SepBy { p, sep, one },
@@ -909,7 +909,7 @@ impl Graph {
             PView::HexnumNoAntiquot => Action::Ready(PInfo::atomic("hexnum")),
             PView::IdentNoAntiquot | PView::IdentEq(_) => Action::Ready(PInfo::atomic("ident")),
             PView::FieldIdxFn => Action::Ready(PInfo::atomic("fieldIdx")),
-            PView::WithoutInfo(_) | PView::RawIdentNoAntiquot | PView::ErrorAtSavedPos(..) | PView::NotFollowedBy(..) | PView::CheckColEq(_) | PView::CheckColGt(_) | PView::CheckLineEq(_) | PView::CheckNoImmediateColon | PView::Eoi | PView::Category(..) | PView::PushNone | PView::CommentBody | PView::Unsupported(_) | PView::TakeUntil(_) | PView::TakeWhile(_) | PView::Ch(..) | PView::Raw(..) | PView::FinishCommentBlock(..) | PView::CheckStackTop(..) | PView::InterpolatedStr(_) | PView::ParserOfStack(..) => Action::Ready(PInfo::unknown()),
+            PView::WithoutInfo(_) | PView::RawIdentNoAntiquot | PView::ErrorAtSavedPos(..) | PView::NotFollowedBy(..) | PView::CheckColEq(_) | PView::CheckColGt(_) | PView::CheckLineEq(_) | PView::CheckNoImmediateColon | PView::Eoi | PView::Category(..) | PView::PushNone | PView::CommentBody | PView::Unsupported(_) | PView::IfVerso(..) | PView::TakeUntil(_) | PView::TakeWhile(_) | PView::Ch(..) | PView::Raw(..) | PView::FinishCommentBlock(..) | PView::CheckStackTop(..) | PView::InterpolatedStr(_) | PView::ParserOfStack(..) => Action::Ready(PInfo::unknown()),
         };
         let same = |g: &mut Graph, q: Pid| (*g.info(q)).clone();
         let info = match action {
@@ -1728,45 +1728,18 @@ impl<'a> Engine<'a> {
                 }
             }
             PView::CommentBody => {
-                // Lean's `commentBodyFn` + `docCommentCloseFn`: text atom (with trailing space/newline
-                // before `-/`) followed by the closing `"-/"` atom (with trailing whitespace).
-                let start = s.pos as usize;
                 let lx = Lexer::new(self.src, &c.scope.tokens);
-                match lx.finish_comment_block(start, 1) {
-                    Err(e) => {
-                        s.pos = e.pos as u32;
-                        s.mk_unexpected(e.msg, true);
-                    }
-                    Ok(stop) => {
-                        let closer_pos = stop - 2;
-                        let mut text_end = closer_pos;
-                        let bytes = self.src.as_bytes();
-                        while text_end > start && matches!(bytes[text_end - 1], b' ' | b'\n') {
-                            text_end -= 1;
-                        }
-                        let text_info = Info::Orig {
-                            lead: start as u32,
-                            pos: start as u32,
-                            end: text_end as u32,
-                            trail: closer_pos as u32,
-                        };
-                        s.stack.push(Stx::Atom(text_info, self.src[start..text_end].into()));
-                        let (after_ws, failed) = match lx.whitespace(stop) {
-                            Ok(p) => (p, None),
-                            Err(e) => (e.pos, Some(e.msg)),
-                        };
-                        let close_info = Info::Orig {
-                            lead: closer_pos as u32,
-                            pos: closer_pos as u32,
-                            end: stop as u32,
-                            trail: after_ws as u32,
-                        };
-                        s.pos = after_ws as u32;
-                        s.stack.push(Stx::Atom(close_info, "-/".into()));
-                        if let Some(msg) = failed {
-                            s.mk_unexpected(msg, false);
-                        }
-                    }
+                // `rawAux`: the atom pushed after its whitespace, also when the whitespace fails.
+                let (t, failed) = match lx.comment_body(s.pos as usize) {
+                    Ok(t) => (t, None),
+                    Err(LexError { token: Some(t), msg, .. }) => (t, Some(msg)),
+                    Err(e) => return self.lex_error(e, s),
+                };
+                let info = Info::Orig { lead: t.start as u32, pos: t.start as u32, trail: t.trail as u32, end: t.stop as u32 };
+                s.pos = t.trail as u32;
+                s.stack.push(Stx::Atom(info, self.src[t.start..t.stop].into()));
+                if let Some(msg) = failed {
+                    s.mk_unexpected(msg, false);
                 }
             }
             PView::CheckWsBefore(m) => {

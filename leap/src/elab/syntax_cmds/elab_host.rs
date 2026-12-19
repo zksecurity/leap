@@ -306,17 +306,11 @@ impl<C: Core> Elab<C> {
         if self.m.st_ref().ex.has_any_mvar(x) {
             return Err("elaboration: the value has metavariables left".into());
         }
-        let probe = Const { name: decl, lparams, ty, kind: crate::env::Kind::Def { value: x, hints: crate::env::Hints::Opaque, all: crate::env::Block::Alone, partial: false }, unsafe_: false };
-        let exported = self.syntax_export(&probe, attrs);
-        let hints = custom_hints.unwrap_or_else(|| {
-            let outer = self.replace_exporting(exported == crate::modules::Exported::AsIs);
-            let h = self.regular_hints(x);
-            self.set_exporting(outer);
-            h
-        });
-        let c = Const { kind: crate::env::Kind::Def { value: x, hints, all: crate::env::Block::Alone, partial: false }, ..probe };
+        let hints = custom_hints.unwrap_or_else(|| self.regular_hints(x));
+        let c = Const { name: decl, lparams, ty, kind: crate::env::Kind::Def { value: x, hints, all: crate::env::Block::Alone, partial: false }, unsafe_: false };
         let reference = self.get_ref().clone();
         self.warn_if_uses_sorry(&reference, &[&c])?;
+        let exported = self.syntax_export(&c, attrs);
         out.push((c, exported));
         for a in aux_iter {
             push_aux(self, a, &mut out)?;

@@ -621,9 +621,7 @@ impl<C: Core> Elab<C> {
         let info = self.control_info_seq(&seq)?;
         let unit = self.punit(ctx);
         if !info.breaks && !self.do_def_eq_guarded(dec.ty, unit) {
-            let mut u_tok = Syntax::atom("unreachable!");
-            u_tok.1 = stx.arg(0).synth_info();
-            let u = Syntax::node(self.k.unreachable, vec![u_tok]);
+            let u = Syntax::node(self.k.unreachable, vec![Syntax::atom("unreachable!")]);
             let u = Syntax::node(self.k.do_expr, vec![u]);
             expanded = Syntax::node(self.k.do_nested, vec![Syntax::atom("do"), self.do_seq(vec![expanded, u])]);
         }

@@ -97,6 +97,7 @@ Mathlib.SetTheory.Lists
 Mathlib.Tactic.Algebra.Basic
 Mathlib.Tactic.CategoryTheory.Bicategory.Datatypes
 Mathlib.Tactic.DeriveFintype
+Mathlib.Tactic.Inclusion.Extension.Interval
 Mathlib.Tactic.Inclusion.ExtensionAPI.Basic
 Mathlib.Tactic.Matrix.ListMatrix
 Mathlib.Tactic.Measurability

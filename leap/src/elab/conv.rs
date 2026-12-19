@@ -424,7 +424,7 @@ impl<C: Core> Elab<C> {
         let ty = self.m.infer(lhs)?;
         let ty = self.whnf_d(ty)?;
         if !matches!(self.m.st_ref().get(ty), E::Pi(..)) {
-            return self.throw_msg(md!["invalid `ext` conv tactic, function or arrow expected", MsgData::indent_d(md![MsgData::Expr(lhs), " : ", MsgData::Expr(ty)])]);
+            return self.throw_msg(md!["invalid 'ext' conv tactic, function or arrow expected", MsgData::indent_d(md![MsgData::Expr(lhs), " : ", MsgData::Expr(ty)])]);
         }
         let funext = self.m.n("funext");
         let mut inner = vec![g];
@@ -456,7 +456,7 @@ impl<C: Core> Elab<C> {
         let (lhs, rhs) = self.conv_sides(g)?;
         let lhs = self.cleanup_annotations(lhs);
         if !matches!(self.m.st_ref().get(lhs), E::App(..)) {
-            return self.throw_msg(md!["invalid `arg 0` conv tactic, application expected", MsgData::indent_expr(lhs)]);
+            return self.throw_msg(md!["invalid 'arg 0' conv tactic, application expected", MsgData::indent_expr(lhs)]);
         }
         let (f, xs) = self.m.st_ref().app_args(lhs);
         let (f2, next) = self.conv_goal_for(f)?;
@@ -477,7 +477,7 @@ impl<C: Core> Elab<C> {
         let (lhs, rhs) = self.conv_sides(g)?;
         let lhs = self.cleanup_annotations(lhs);
         let E::App(f, a) = self.m.st_ref().get(lhs) else {
-            return self.throw_msg(md!["invalid `fun` conv tactic, application expected", MsgData::indent_expr(lhs)]);
+            return self.throw_msg(md!["invalid 'fun' conv tactic, application expected", MsgData::indent_expr(lhs)]);
         };
         let (f2, next) = self.conv_goal_for(f)?;
         let proof = self.mk_congr_fun(next, a)?;
@@ -596,7 +596,7 @@ impl<C: Core> Elab<C> {
             return Ok(());
         }
         if !matches!(self.m.st_ref().get(lhs), E::App(..)) {
-            return self.throw_msg(md!["invalid `congr` conv tactic, application or implication expected", MsgData::indent_expr(lhs)]);
+            return self.throw_msg(md!["invalid 'congr' conv tactic, application or implication expected", MsgData::indent_expr(lhs)]);
         }
         let (f, xs) = self.m.st_ref().app_args(lhs);
         let tag = self.m.mdecl(g).user_name;

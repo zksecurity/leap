@@ -5,44 +5,13 @@ use std::path::PathBuf;
 fn main() {
     let elan = lean_version(&PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../lean-meta/lean-toolchain"));
     let home = std::env::var("HOME").unwrap();
-    let tc = PathBuf::from(home).join(".elan/toolchains").join(elan);
+    let lib = PathBuf::from(home).join(".elan/toolchains").join(elan).join("lib/libuv.a");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-
-    let uv = tc.join("lib/libuv.a");
-    std::fs::copy(&uv, out.join("libuv.a")).unwrap_or_else(|e| panic!("{}: {e}", uv.display()));
-
-    // Link stock Lean's CaDiCaL C++ binding (`cadical.cpp.o` from `libleanrt.a`) and `libcadical.a`
-    // against leap's C ABI (`capi.rs`), keeping `cadical.cpp.o` whole so `dlsym` resolves every `lean_cadical_*`.
-    let leanrt = tc.join("lib/lean/libleanrt.a");
-    let cadical_o = out.join("cadical.cpp.o");
-    let st = std::process::Command::new("ar").args(["x", leanrt.to_str().unwrap(), "cadical.cpp.o"]).current_dir(&out).status()
-        .unwrap_or_else(|e| panic!("ar x cadical.cpp.o: {e}"));
-    assert!(st.success() && cadical_o.is_file(), "extracting cadical.cpp.o from {}", leanrt.display());
-    let glue_a = out.join("libcadical_glue.a");
-    let _ = std::fs::remove_file(&glue_a);
-    let st = std::process::Command::new("ar").args(["rcs", glue_a.to_str().unwrap(), "cadical.cpp.o"]).current_dir(&out).status()
-        .unwrap_or_else(|e| panic!("ar rcs libcadical_glue.a: {e}"));
-    assert!(st.success(), "archiving libcadical_glue.a");
-
-    for (src_rel, dst_name) in [
-        ("lib/lean/libcadical.a", "libcadical.a"),
-        ("lib/libc++.a", "libc++.a"),
-        ("lib/libc++abi.a", "libc++abi.a"),
-    ] {
-        let src = tc.join(src_rel);
-        std::fs::copy(&src, out.join(dst_name)).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
-        println!("cargo:rerun-if-changed={}", src.display());
-    }
-
+    std::fs::copy(&lib, out.join("libuv.a")).unwrap_or_else(|e| panic!("{}: {e}", lib.display()));
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=uv");
-    println!("cargo:rustc-link-lib=static:+whole-archive=cadical_glue");
-    println!("cargo:rustc-link-lib=static=cadical");
-    println!("cargo:rustc-link-lib=static=c++");
-    println!("cargo:rustc-link-lib=static=c++abi");
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed={}", uv.display());
-    println!("cargo:rerun-if-changed={}", leanrt.display());
+    println!("cargo:rerun-if-changed={}", lib.display());
 }
 
 /// The Lean version leap targets, from its one source, `leap/lean-meta/lean-toolchain` (`leanprover/lean4:vX.Y.Z`), as

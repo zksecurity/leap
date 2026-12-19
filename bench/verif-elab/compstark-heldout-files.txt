@@ -16,7 +16,6 @@ CompStark/Complete/Lde.lean
 CompStark/Complete/LogUpQuotient.lean
 CompStark/Complete/Merkle.lean
 CompStark/Complete/Pcs.lean
-CompStark/Fri/FoldWordsCorrectness.lean
 CompStark/Fri/Refines.lean
 CompStark/Fri/Shapes.lean
 CompStark/Fri/Verifier.lean
@@ -70,8 +69,6 @@ CompStark/Poseidon2/ArithmeticLemmas.lean
 CompStark/Poseidon2/Basic.lean
 CompStark/Poseidon2/KoalaBear.lean
 CompStark/Poseidon2/PackedField.lean
-CompStark/Poseidon2/PackedInstances.lean
-CompStark/Poseidon2/PackedKoalaBear.lean
 CompStark/Poseidon2/PackedLanes.lean
 CompStark/Poseidon2/Unrolled.lean
 CompStark/Sound/Algebra.lean

@@ -304,12 +304,12 @@ fn hidden_realization_is_the_realizers_own() {
         ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/adopted_realization_a.lean")),
         ("CompPoly.Data.Classes.LawfulBEq", include_str!("../fixtures/adopted_realization_middle.lean")),
         ("CompPoly.Data.Option.Lemmas", include_str!("../fixtures/adopted_realization_last.lean")),
-        ("CompPoly.Multilinear.Unique", include_str!("../fixtures/adopted_realization_hidden.lean")),
+        ("CompPoly.Multilinear.TransformEquiv", include_str!("../fixtures/adopted_realization_hidden.lean")),
         ("CompPoly", include_str!("../fixtures/adopted_realization_root.lean")),
     ]);
     let messages = std::fs::read_to_string(project.0.join("out").join("CompPoly.messages")).unwrap();
     assert!(messages.contains("CompPoly.Data.Classes.LawfulBEq: true"), "{messages}");
-    assert!(messages.contains("CompPoly.Multilinear.Unique: true"), "{messages}");
+    assert!(messages.contains("CompPoly.Multilinear.TransformEquiv: true"), "{messages}");
 }
 
 /// An importer's Lean code finds a build module's `partial_fixpoint` definition in `PartialFixpoint.eqnInfoExt`, with
@@ -339,7 +339,7 @@ fn diamond_realizations_keep_auxiliary_names_apart() {
     check_project(&[
         ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/sparse_diamond_a.lean")),
         ("CompPoly.Data.Classes.LawfulBEq", include_str!("../fixtures/sparse_diamond_b.lean")),
-        ("CompPoly.Multilinear.Unique", include_str!("../fixtures/sparse_diamond_c.lean")),
+        ("CompPoly.Multilinear.TransformEquiv", include_str!("../fixtures/sparse_diamond_c.lean")),
         ("CompPoly", include_str!("../fixtures/sparse_diamond_root.lean")),
     ]);
 }
@@ -352,7 +352,7 @@ fn equations_of_exposed_definitions_are_proved_in_the_public_view() {
     check_project(&[
         ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/private_instance_eqn_a.lean")),
         ("CompPoly.Data.Classes.LawfulBEq", include_str!("../fixtures/private_instance_eqn_b.lean")),
-        ("CompPoly.Multilinear.Unique", include_str!("../fixtures/private_instance_eqn_c.lean")),
+        ("CompPoly.Multilinear.TransformEquiv", include_str!("../fixtures/private_instance_eqn_c.lean")),
         ("CompPoly", include_str!("../fixtures/private_instance_eqn_root.lean")),
     ]);
 }

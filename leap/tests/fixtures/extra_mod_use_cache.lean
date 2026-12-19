@@ -1,8 +1,8 @@
 module
 
 /-! The first expansion of a macro of a module the environment has no recorded use of records one (Lean's
-`recordExtraModUseFromDecl` after `liftMacroM`), an unlogged `modifyEnv` that keeps persistent `synthInstance`
-answers: an instance the header synthesized is reused in the body with the header's binder name. -/
+`recordExtraModUseFromDecl` after `liftMacroM`), which as a `modifyEnv` in `MetaM` drops the instance cache: an
+instance the header synthesized is synthesized again in the body, its lambda taking the body's binder name. -/
 
 universe u v
 
@@ -28,7 +28,7 @@ info: private def extraModUseCe.{u, v} : {Ω : Type u} →
   {m : ExtraModUseMS Ω} → {α : Type v} → ExtraModUseFilt (α → Ω) (@ExtraModUseMS.pi α (fun x => Ω) fun a => m) :=
 fun {Ω} {m} {α} =>
   @ExtraModUseFilt.mk (α → Ω) (@ExtraModUseMS.pi α (fun x => Ω) fun a => m) fun x =>
-    @extraModUseCyl α (fun a => Ω) (fun a => m) (@List.nil α)
+    @extraModUseCyl α (fun a => Ω) (fun i => m) (@List.nil α)
 -/
 #guard_msgs in
 set_option pp.explicit true in

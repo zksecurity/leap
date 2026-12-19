@@ -106,7 +106,7 @@ pub(super) mod testing {
         let traces = Obj::<lean::HashMapRaw<lean::Name, Any>>::new(Obj::small(0), Obj::array_of(std::iter::once(Obj::<lean::AssocList<lean::Name, Any>>::nil())));
         let cold = Obj::<lean::CoreColdContext>::new(Obj::<Str>::string_of(""), Obj::<lean::FileMap>::new(Obj::<Str>::string_of(""), Obj::array_of(std::iter::once(Obj::small(0)))), options, Obj::small(limit), anonymous(), Obj::list_of(std::iter::empty()),
             Obj::small(0), Obj::small(0), anonymous(), Obj::small(0), Obj::none(), traces);
-        Obj::<lean::CoreContext>::new(cold, Obj::small(0), Obj::<lean::Syntax>::missing(), super::super::options::OPT_FLAGS_DEFAULT, false, false)
+        Obj::<lean::CoreContext>::new(cold, Obj::small(0), Obj::<lean::Syntax>::missing(), false, false)
     }
 
     /// A state cell with Lean's default fields and the engine's initial metavariable context.
@@ -127,9 +127,7 @@ pub(super) mod testing {
         let z = || Obj::scalar(0);
         let caches = Obj::<lean::CoreCache>::new(empty_map(), empty_map());
         let messages = lean_rt::calls::message_log_empty(rt).expect("Lean's empty message log");
-        let empty_opts = Obj::<lean::Options>::new(Obj::<lean::TreeImpl<lean::Name, lean::DataValue>>::leaf(), false).erase();
-        let recorded_deps = Obj::ctor(0, [Obj::<Array<Any>>::array_of(std::iter::empty()).erase(), empty_opts, Obj::<Array<Any>>::array_of(std::iter::empty()).erase(), Obj::small(0).erase(), Obj::small(0).erase(), Obj::small(0).erase()], 0);
-        let state = Obj::<lean::CoreState>::new(env, Obj::small(0), Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::small(1)), Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::small(1), Obj::list_of(std::iter::empty())), z(), caches, recorded_deps, messages, lean_rt::calls::info_state_default(rt).expect("Lean's default info state"), Obj::<Array<Any>>::array_of(std::iter::empty()));
+        let state = Obj::<lean::CoreState>::new(env, Obj::small(0), Obj::<lean::NameGenerator>::new(Obj::<lean::Name>::of_str("_uniq"), Obj::small(1)), Obj::<lean::DeclNameGenerator>::new(Obj::<lean::Name>::anonymous_impl(), Obj::small(1), Obj::list_of(std::iter::empty())), z(), caches, messages, lean_rt::calls::info_state_default(rt).expect("Lean's default info state"), Obj::<Array<Any>>::array_of(std::iter::empty()));
         rt.new_ref(state)
     }
 }

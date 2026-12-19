@@ -3,8 +3,8 @@ module
 @[expose] public section
 
 /-! A structural definition's equations are first asked for by `simp` under `backward.isDefEq.respectTransparency
-false`: `mkEqns` makes their statements inside `realizeValue` under the definition's options (`respectTransparency`
-true), so the caller's option does not change how `toSubtype`'s second equation splits. -/
+false`: `getEqnsFor?` makes their statements under the caller's options (`withEqnOptions` changes only the equation
+options), so the match in `toSubtype`'s second equation reduces to its alternative, as in Mathlib's `TypeVec`. -/
 
 universe u v
 
@@ -63,11 +63,7 @@ theorem toSubtype_fz_probe {n : Nat} {α : TypeVec.{u} (n + 1)} (p : α ⟹ Type
 
 /--
 info: TypeVec.toSubtype.eq_2 : ∀ (n : Nat) (x_5 : TypeVec n.succ) (x_6 : x_5 ⟹ TypeVec.repeat n.succ Prop)
-  (x_7 : { x // TypeVec.ofRepeat (x_6 Fin2.fz x) }),
-  TypeVec.toSubtype x_6 Fin2.fz x_7 =
-    match n.succ, x_5, x_6, Fin2.fz, x_7 with
-    | n.succ, x, p, i.fs, x_1 => TypeVec.toSubtype (TypeVec.dropFun p) i x_1
-    | n.succ, x, x_1, Fin2.fz, x_2 => x_2
+  (x_7 : { x // TypeVec.ofRepeat (x_6 Fin2.fz x) }), TypeVec.toSubtype x_6 Fin2.fz x_7 = x_7
 -/
 #guard_msgs in
 #check @TypeVec.toSubtype.eq_2

@@ -340,7 +340,6 @@ Leap.bodyInfo as body_info
 Leap.asyncBodyInfo as async_body_info
 Leap.unusedSimpArgsInfo as unused_simp_args_info
 Leap.coeExpansionInfo as coe_expansion_info
-Leap.choiceResolutionInfo as choice_resolution_info
 Leap.commandCtx as info_command_ctx
 Leap.parentDeclCtx as info_parent_decl_ctx
 Leap.autoImplicitCtx as info_auto_implicit_ctx
@@ -543,7 +542,6 @@ Lean.Compiler.LCNF.getOtherDeclMonoType as lcnf_get_other_decl_mono_type
 Lean.Compiler.LCNF.InferType.Pure.inferConstType as lcnf_infer_const_type
 _private.Lean.Compiler.LCNF.ToLCNF.0.Lean.Compiler.LCNF.ToLCNF.constantReplacer.inlineMatcher.aux as lcnf_inline_matcher_alts
 Lean.Name.append as append_name
-Lean.Compiler.LCNF.checkWithPtrEqType as lcnf_check_ptr_eq_type
 Lean.Language.Lean.setOption as language_set_option
 String.toName as string_to_name
 Leap.makeNativeSnapshotTask as make_native_snapshot_task

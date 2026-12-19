@@ -235,15 +235,8 @@ impl Meta {
         inst
     }
 
-    pub(crate) fn xkey(&mut self, key_ty: Expr, insts: &[u32], alpha_ok: bool) -> Option<XKey> {
-        // Stock 4.36 persists and normalizes `.noMVars` top-level queries (no expression/level metavariables before
-        // out-param erasure, and no let-bound fvars) with `BEq` (alpha-equivalence, ignoring binder names/info and fvar
-        // BinderInfo). Match that tier with alpha keys, and keep exact binder keys for queries stock does not normalize.
-        if alpha_ok {
-            if let Some(k) = self.xkey_mode(key_ty, insts, true) {
-                return Some(k);
-            }
-        }
+    pub(crate) fn xkey(&mut self, key_ty: Expr, insts: &[u32], _alpha_ok: bool) -> Option<XKey> {
+        // Lean 4.35 has no persistent alpha-normalized `env.synthCache`: always preserve binder names/info in XKey.
         self.xkey_mode(key_ty, insts, false)
     }
 

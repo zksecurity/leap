@@ -271,26 +271,19 @@ fn compare<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, l: Lazy<'static, V>) -> R<(
     Ok(())
 }
 
-/// Where two trie subtrees differ: constructor, values by identity and in order, children by key and in order.
+/// Where two trie subtrees differ: values by identity and in order, children by key and in order.
 fn differ<T>(a: Ref<DiscrTrie<T>>, b: Ref<DiscrTrie<T>>) -> Option<String> {
-    match (a.try_concrete().expect("a concrete trie node"), b.try_concrete().expect("a concrete trie node")) {
-        (lean_rt::containers::ConcreteDiscrTrie::Chain { key: ka, child: ca }, lean_rt::containers::ConcreteDiscrTrie::Chain { key: kb, child: cb }) => {
-            if !super::map::same_key(ka, kb) { return Some("chain key".into()); }
-            differ(ca, cb).map(|d| format!("chain: {d}"))
-        }
-        (lean_rt::containers::ConcreteDiscrTrie::Node { vs: va, children: ca }, lean_rt::containers::ConcreteDiscrTrie::Node { vs: vb, children: cb }) => {
-            if va.len() != vb.len() || va.iter().zip(vb.iter()).any(|(x, y)| !x.same(y)) {
-                return Some(format!("values {} against {}", va.len(), vb.len()));
-            }
-            if ca.len() != cb.len() { return Some(format!("children {} against {}", ca.len(), cb.len())); }
-            for (j, (x, y)) in ca.iter().zip(cb.iter()).enumerate() {
-                if !super::map::same_key(x.fst(), y.fst()) { return Some(format!("child {j}'s key")); }
-                if let Some(d) = differ(x.snd(), y.snd()) { return Some(format!("child {j}: {d}")); }
-            }
-            None
-        }
-        _ => Some("chain against node".into()),
+    let (va, ca) = a.try_node_fields().expect("a concrete trie node");
+    let (vb, cb) = b.try_node_fields().expect("a concrete trie node");
+    if va.len() != vb.len() || va.iter().zip(vb.iter()).any(|(x, y)| !x.same(y)) {
+        return Some(format!("values {} against {}", va.len(), vb.len()));
     }
+    if ca.len() != cb.len() { return Some(format!("children {} against {}", ca.len(), cb.len())); }
+    for (j, (x, y)) in ca.iter().zip(cb.iter()).enumerate() {
+        if !super::map::same_key(x.fst(), y.fst()) { return Some(format!("child {j}'s key")); }
+        if let Some(d) = differ(x.snd(), y.snd()) { return Some(format!("child {j}: {d}")); }
+    }
+    None
 }
 
 /// The subtree lazy subtree `l` stands for, built on first use: the entries folded by Lean's `insertAux` onto the
@@ -384,11 +377,10 @@ pub(in crate::elab::lean_meta) fn tag<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>) ->
 /// Field `i` of the `DiscrTree.Trie` lazy subtree `o` stands for, borrowed from it.
 pub(in crate::elab::lean_meta) fn field<'a, C: Core>(rt: &mut Rt<H<C>>, o: Ref<'a>, i: usize) -> R<Ref<'a>> {
     fn field_of<'a, T>(built: Ref<'a, DiscrTrie<T>>, i: usize) -> R<Ref<'a>> {
-        match (built.try_concrete().expect("a forced trie node"), i) {
-            (lean_rt::containers::ConcreteDiscrTrie::Chain { key, .. }, 0) => Ok(key.erase()),
-            (lean_rt::containers::ConcreteDiscrTrie::Chain { child, .. }, 1) => Ok(child.erase()),
-            (lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. }, 0) => Ok(vs.erase()),
-            (lean_rt::containers::ConcreteDiscrTrie::Node { children, .. }, 1) => Ok(children.erase()),
+        let (vs, children) = built.try_node_fields().expect("a forced trie node");
+        match i {
+            0 => Ok(vs.erase()),
+            1 => Ok(children.erase()),
             _ => lean_rt::interp::trap(format!("Trie field {i}")),
         }
     }
@@ -464,14 +456,8 @@ fn path_order(a: &[Ref<DiscrKey>], b: &[Ref<DiscrKey>]) -> std::cmp::Ordering {
 /// The node at `path` below `t`, if it has one.
 fn descend<T: 'static>(mut t: Ref<'static, DiscrTrie<T>>, path: &[Ref<DiscrKey>]) -> Option<Ref<'static, DiscrTrie<T>>> {
     for k in path {
-        t = match t.try_concrete()? {
-            lean_rt::containers::ConcreteDiscrTrie::Chain { key, child } => {
-                if super::map::same_key(key, *k) { child } else { return None; }
-            }
-            lean_rt::containers::ConcreteDiscrTrie::Node { children, .. } => {
-                children.iter().find(|c| super::map::same_key(c.fst(), *k))?.snd()
-            }
-        };
+        let cs = t.try_children()?;
+        t = cs.iter().find(|c| super::map::same_key(c.fst(), *k))?.snd();
     }
     Some(t)
 }
@@ -479,10 +465,7 @@ fn descend<T: 'static>(mut t: Ref<'static, DiscrTrie<T>>, path: &[Ref<DiscrKey>]
 /// The values of the node at `path` of the subtree `entries` make over `base`, as insertion leaves them: each entry
 /// whose keys below the root are `path` replaces the first equal value or is appended.
 fn node_values<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, base: Option<Ref<'static, DiscrTrie<V::Lean>>>, entries: &[Entry<V::Lean>], at: &[Ref<DiscrKey>]) -> R<Vec<Ref<'static, V::Lean>>> {
-    let mut vs: Vec<Ref<'static, V::Lean>> = base.and_then(|b| descend(b, at)).and_then(|n| n.try_concrete()).map(|n| match n {
-        lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. } => vs.iter().collect(),
-        lean_rt::containers::ConcreteDiscrTrie::Chain { .. } => Vec::new(),
-    }).unwrap_or_default();
+    let mut vs: Vec<Ref<'static, V::Lean>> = base.and_then(|b| descend(b, at)).and_then(|n| n.try_vs()).map(|v| v.iter().collect()).unwrap_or_default();
     for &(keys, value) in entries {
         if !same_path(&path(keys), at) { continue; }
         let mut found = None;
@@ -566,20 +549,14 @@ fn simp_trie_values_concrete<'a>(
     t: Ref<'a, SimpTrie>,
     out: &mut Vec<Ref<'a, lean::MetaSimpTheorem>>,
 ) {
-    match t.try_concrete().expect("resolved simp trie") {
-        lean_rt::containers::ConcreteDiscrTrie::Chain { child, .. } => {
-            simp_trie_values_concrete(names, child, out);
+    let (vs, children) = t.try_node_fields().expect("resolved simp trie");
+    for v in vs.iter() {
+        if !super::map::origin_in(names, v.origin()) {
+            out.push(v);
         }
-        lean_rt::containers::ConcreteDiscrTrie::Node { vs, children } => {
-            for v in vs.iter() {
-                if !super::map::origin_in(names, v.origin()) {
-                    out.push(v);
-                }
-            }
-            for pair in children.iter() {
-                simp_trie_values_concrete(names, pair.snd(), out);
-            }
-        }
+    }
+    for pair in children.iter() {
+        simp_trie_values_concrete(names, pair.snd(), out);
     }
 }
 
@@ -592,45 +569,26 @@ fn simp_trie_added_concrete<'a>(
     if old.same(new) {
         return;
     }
-    enum OldChildren<'b> {
-        Chain(Ref<'b, DiscrKey>, Ref<'b, SimpTrie>),
-        Many(Ref<'b, Array<lean_rt::view::Prod<DiscrKey, SimpTrie>>>),
-    }
-    let old_cs = match old.try_concrete().expect("resolved old simp trie") {
-        lean_rt::containers::ConcreteDiscrTrie::Chain { key, child } => OldChildren::Chain(key, child),
-        lean_rt::containers::ConcreteDiscrTrie::Node { children, .. } => OldChildren::Many(children),
-    };
+    let old_cs = old.try_children().expect("resolved old simp trie");
     let find_old = |k: Ref<'_, DiscrKey>| -> Option<Ref<'_, SimpTrie>> {
-        match old_cs {
-            OldChildren::Chain(ok, oc) => super::map::same_key(ok, k).then_some(oc),
-            OldChildren::Many(arr) => {
-                let n = arr.len();
-                if n == 0 {
-                    return None;
-                }
-                let found = arr.bin_search(0, n - 1, |entry| super::key_cmp_typed(entry.fst(), k))?;
-                Some(found.snd())
-            }
+        let n = old_cs.len();
+        if n == 0 {
+            return None;
         }
+        let found = old_cs.bin_search(0, n - 1, |entry| super::key_cmp_typed(entry.fst(), k))?;
+        Some(found.snd())
     };
-    match new.try_concrete().expect("resolved new simp trie") {
-        lean_rt::containers::ConcreteDiscrTrie::Chain { key, child } => match find_old(key) {
-            Some(oc) => simp_trie_added_concrete(names, oc, child, out),
-            None => simp_trie_values_concrete(names, child, out),
-        },
-        lean_rt::containers::ConcreteDiscrTrie::Node { vs, children } => {
-            for v in vs.iter() {
-                if !super::map::origin_in(names, v.origin()) {
-                    out.push(v);
-                }
-            }
-            for pair in children.iter() {
-                let (k, c) = (pair.fst(), pair.snd());
-                match find_old(k) {
-                    Some(oc) => simp_trie_added_concrete(names, oc, c, out),
-                    None => simp_trie_values_concrete(names, c, out),
-                }
-            }
+    let (vs, children) = new.try_node_fields().expect("resolved new simp trie");
+    for v in vs.iter() {
+        if !super::map::origin_in(names, v.origin()) {
+            out.push(v);
+        }
+    }
+    for pair in children.iter() {
+        let (k, c) = (pair.fst(), pair.snd());
+        match find_old(k) {
+            Some(oc) => simp_trie_added_concrete(names, oc, c, out),
+            None => simp_trie_values_concrete(names, c, out),
         }
     }
 }
@@ -639,15 +597,15 @@ lean_rt::prim! {
     /// `Leap.simpTrieAdded (names₀) (t₀ t) (out)`: from the lazy entries when `t` continues `t₀`, else a direct
     /// concrete trie walk in Rust without Lean allocations.
     fn simp_trie_added[C: Core](rt: H<C>) for lean_rt::overrides::LeapSimpTrieAdded => (names, old, new, out) -> Obj<Array<lean::MetaSimpTheorem>> {
-        if old.borrow().same(new.borrow()) {
+        if old.same(new) {
             return Ok(out);
         }
-        let fast = origins_added(rt, old.borrow(), new.borrow(), names)?;
+        let fast = origins_added(rt, old, new, names)?;
         let added = match fast {
             Some(added) => {
                 if checking(rt) {
                     let from = out.borrow().len();
-                    let slow: Obj<Array<lean::MetaSimpTheorem>> = rt.fallback_fn((names, old.clone(), new.clone(), out.clone()))?;
+                    let slow: Obj<Array<lean::MetaSimpTheorem>> = rt.fallback_fn((names, old, new, out.clone()))?;
                     let tail: Vec<_> = slow.borrow().iter().skip(from).collect();
                     if tail.len() != added.len() || tail.iter().zip(&added).any(|(a, b)| !a.same(*b)) {
                         return lean_rt::interp::trap(format!("the lazy subtree diff found {} theorems where Leap.simpTrieAdded gives {}", added.len(), tail.len()));
@@ -656,8 +614,8 @@ lean_rt::prim! {
                 added.into_iter().map(|v| v.to_owned()).collect::<Vec<_>>()
             }
             None => {
-                let old_r = resolved(rt, old.borrow())?;
-                let new_r = resolved(rt, new.borrow())?;
+                let old_r = resolved(rt, old)?;
+                let new_r = resolved(rt, new)?;
                 let mut found = Vec::new();
                 simp_trie_added_concrete(names, old_r, new_r, &mut found);
                 found.into_iter().map(|v| v.to_owned()).collect::<Vec<_>>()

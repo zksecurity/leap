@@ -905,37 +905,25 @@ impl Meta {
             E::BVar(_) | E::Proj(..) => LB3::Undef,
         }
     }
-    /// Lean's `isArrowProposition'`: `Ok(r)`, or `Err((i, num_args))` for a result `x a_1 ... a_num_args`
-    /// whose head `x` is the `i`-th enclosing binder.
-    fn is_arrow_proposition(&mut self, t: Expr, n: u32, sub: &LSub) -> Result<LB3, (u32, u32)> {
+    /// Lean's `isArrowProposition'`: `Ok(r)`, or `Err(i)` for a result that is the `i`-th enclosing binder's type.
+    fn is_arrow_proposition(&mut self, t: Expr, n: u32, sub: &LSub) -> Result<LB3, u32> {
         let r = match self.st.get(t) {
             E::Pi(_, _, d, b) if n > 0 => (self.is_arrow_proposition(b, n - 1, sub), d),
             E::Let(_, d, _, b, _) => (self.is_arrow_proposition(b, n, sub), d),
             E::MData(_, x) => return self.is_arrow_proposition(x, n, sub),
-            E::BVar(i) if n == 0 => return Err((i, 0)),
-            _ if n == 0 => {
-                let mut f = t;
-                let mut num_args = 0u32;
-                while let E::App(fun, _) = self.st.get(f) {
-                    f = fun;
-                    num_args += 1;
-                }
-                if let E::BVar(i) = self.st.get(f) {
-                    return Err((i, num_args));
-                }
-                return Ok(self.is_prop_quick_sub(t, sub));
-            }
+            E::BVar(i) if n == 0 => return Err(i),
+            _ if n == 0 => return Ok(self.is_prop_quick_sub(t, sub)),
             _ => return Ok(LB3::Undef),
         };
         match r {
-            (Err((0, num_args)), d) => Ok(self.check_prop(d, num_args, sub)),
-            (Err((i, num_args)), _) => Err((i - 1, num_args)),
+            (Err(0), d) => Ok(self.check_prop(d, sub)),
+            (Err(i), _) => Err(i - 1),
             (r, _) => r,
         }
     }
-    fn check_prop(&mut self, e: Expr, num_args: u32, sub: &LSub) -> LB3 {
+    fn check_prop(&mut self, e: Expr, sub: &LSub) -> LB3 {
         match self.st.get(e) {
-            E::Sort(l) if num_args == 0 => {
+            E::Sort(l) => {
                 let l = self.sub_level(l, sub);
                 if self.st.lv.is_never_zero(l) {
                     LB3::False
@@ -945,9 +933,7 @@ impl Meta {
                     LB3::Undef
                 }
             }
-            E::Pi(_, _, _, b) if num_args > 0 => self.check_prop(b, num_args - 1, sub),
-            E::MData(_, x) => self.check_prop(x, num_args, sub),
-            E::App(f, a) if self.st.is_const_of(f, self.k.out_param) => self.check_prop(a, num_args, sub),
+            E::App(f, a) if self.st.is_const_of(f, self.k.out_param) => self.check_prop(a, sub),
             _ => LB3::Undef,
         }
     }

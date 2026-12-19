@@ -105,7 +105,7 @@ impl<C: Core> Elab<C> {
                     // An existing instance of the target type, unless it is from a non-defeq diamond.
                     let saved = self.m.save();
                     match self.m.synth_instance(arg_ty) {
-                        Ok(Some(new)) if self.with_exporting(expose_aux && self.exporting(), |me| me.m.with_transparency(T::Default, |m| m.is_def_eq(new, arg))).unwrap_or(false) => {
+                        Ok(Some(new)) if self.m.with_transparency(T::Default, |m| m.is_def_eq(new, arg)).unwrap_or(false) => {
                             self.m.assign(m, new);
                             is_eta = false;
                             continue;
@@ -140,7 +140,7 @@ impl<C: Core> Elab<C> {
                     let reused = match self.m.synth_instance(base_ty) {
                         Ok(Some(existing)) => {
                             let proj = self.mk_projection(existing, field)?;
-                            if self.with_exporting(expose_aux && self.exporting(), |me| me.m.with_transparency(T::Default, |m| m.is_def_eq(proj, arg)))? { Some(proj) } else { None }
+                            if self.m.with_transparency(T::Default, |m| m.is_def_eq(proj, arg))? { Some(proj) } else { None }
                         }
                         Ok(None) => None,
                         Err(ex) if ex.is_stuck() => None,

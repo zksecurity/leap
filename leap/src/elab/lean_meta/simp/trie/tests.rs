@@ -31,12 +31,6 @@ pub(super) fn test_key(j: usize) -> Obj {
 }
 
 pub(super) fn same(a: Ref<'_>, b: Ref<'_>) {
-    assert_eq!(a.tag(), b.tag());
-    if a.tag() == 0 {
-        assert!(a.field(0).same(b.field(0)));
-        same(a.field(1), b.field(1));
-        return;
-    }
     let (av, bv, ac, bc) = (a.field(0), b.field(0), a.field(1), b.field(1));
     assert_eq!(av.array_size(), bv.array_size());
     for j in 0..av.array_size() {
@@ -59,25 +53,21 @@ fn imported_singleton_paths_share_suffixes_and_release_their_last_root() {
     let whole = make(&mut paths, 7, 0);
     let leaf = make(&mut paths, 7, 3);
     let separate = make(&mut paths, 8, 0);
-    fn only_child(node: Ref<'_>) -> Ref<'_> {
-        assert_eq!(node.tag(), 0);
-        node.field(1)
-    }
+    fn only_child(node: Ref<'_>) -> Ref<'_> { node.field(1).array_get(0).field(1) }
     assert!(only_child(only_child(whole.borrow())).same(suffix.borrow()));
     assert!(only_child(suffix.borrow()).same(leaf.borrow()));
-    assert_eq!(leaf.borrow().tag(), 1);
     assert!(leaf.borrow().field(0).array_get(0).same(Ref::scalar(7)));
     assert!(!separate.borrow().same(whole.borrow()));
     drop(separate);
     paths.release_unused();
     assert_eq!(paths.roots.len(), 1);
-    let child1 = whole.borrow().field(1).to_owned();
+    let pair = whole.borrow().field(1).array_get(0).to_owned();
     drop(whole);
     paths.release_unused();
     assert_eq!(paths.roots.values().next().expect("a root").0, 1);
     let rebuilt = make(&mut paths, 7, 0);
-    assert!(rebuilt.borrow().field(1).same(child1.borrow()));
-    drop((child1, rebuilt));
+    assert!(rebuilt.borrow().field(1).array_get(0).field(1).same(pair.borrow().field(1)));
+    drop((pair, rebuilt));
     paths.release_unused();
     assert!(make(&mut paths, 7, 2).borrow().same(suffix.borrow()));
     drop(suffix);
@@ -160,8 +150,8 @@ fn simp_trie_insertion_equals_lean_including_replacement_and_shared_versions() {
             }
             drop((array, entries, cases));
 
-            let mut expected = Obj::ctor(1, [Obj::array(std::iter::empty()), Obj::array(std::iter::empty())], 0);
-            let mut actual = Obj::ctor(1, [Obj::array(std::iter::empty()), Obj::array(std::iter::empty())], 0);
+            let mut expected = Obj::ctor(0, [Obj::array(std::iter::empty()), Obj::array(std::iter::empty())], 0);
+            let mut actual = Obj::ctor(0, [Obj::array(std::iter::empty()), Obj::array(std::iter::empty())], 0);
             let mut keys = Vec::new();
             let mut values = Vec::new();
             for j in 0..35 {

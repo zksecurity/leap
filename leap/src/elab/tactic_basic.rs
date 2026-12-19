@@ -653,7 +653,7 @@ impl<C: Core> Elab<C> {
     /// equal `t`, whose holes it fills.
     pub(super) fn tac_change(&mut self, t_stx: &Syntax, loc: &Syntax, goals: &mut Goals) -> R<()> {
         self.with_location(&self.expand_location(loc), goals, |el, hyp, gs| el.change_at(t_stx, hyp, gs, ChangeError::Change),
-            |_, _| err("`change` tactic failed"))
+            |_, _| err("'change' tactic failed"))
     }
 
     /// `show` elaborates against each goal in order, restoring the elaboration state between attempts.
@@ -723,13 +723,13 @@ impl<C: Core> Elab<C> {
         if !ok {
             let (before, between) = match error {
                 ChangeError::Change => ("'change' tactic failed, pattern", "\nis not definitionally equal to target"),
-                ChangeError::Show => ("`show` tactic failed, pattern", "\nis not definitionally equal to target"),
+                ChangeError::Show => ("'show' tactic failed, pattern", "\nis not definitionally equal to target"),
                 ChangeError::ShowMany => (
-                    "`show` tactic failed, no goals unify with the given pattern.\n\nIn the first goal, the pattern",
+                    "'show' tactic failed, no goals unify with the given pattern.\n\nIn the first goal, the pattern",
                     "\nis not definitionally equal to the target",
                 ),
             };
-            let diff = MsgData::ExprDiff { before, lhs: t, between, rhs: old, disable_smart_unfolding: false };
+            let diff = MsgData::ExprDiff { before, lhs: t, between, rhs: old };
             let msg = if matches!(error, ChangeError::ShowMany) {
                 crate::md![diff, "\n(Errors for other goals omitted)"]
             } else {

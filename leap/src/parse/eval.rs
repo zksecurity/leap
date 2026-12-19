@@ -119,9 +119,7 @@ pub enum Prim {
     WithoutInfo,
     WithAntiquotSuffixSplice,
     Skip,
-    DocCommentOpen,
     CommentBody,
-    VersoCommentBody,
     Pp(super::engine::PpOp),
     PpWrap(super::engine::PpOp),
     SepByIndent(bool),
@@ -145,8 +143,6 @@ pub enum Prim {
     FinishCommentBlock,
     CheckStackTopFn,
     InterpolatedStrFn,
-    IfVerso,
-    IfVersoModuleDocs,
     IfVersoFn,
     IfVersoModuleDocsFn,
     CharOfNat,
@@ -249,9 +245,7 @@ fn prim_table(n: &mut Names) -> FxHashMap<Name, (Prim, usize)> {
         ("trailingNode", TrailingNode, 4),
         ("sepByIndent", SepByIndent(false), 4),
         ("sepBy1Indent", SepByIndent(true), 4),
-        ("Command.docCommentOpen", DocCommentOpen, 1),
         ("Command.commentBody", CommentBody, 0),
-        ("Command.versoCommentBody", VersoCommentBody, 0),
         ("evalInsideQuot", Identity, 2),
         ("dbgTraceState", Identity, 2),
         ("withSetOption", WithSetOption(false), 1),
@@ -272,8 +266,6 @@ fn prim_table(n: &mut Names) -> FxHashMap<Name, (Prim, usize)> {
     ];
     let data = [
         ("Lean.Doc.Parser.withoutVersoSyntax", WithoutVerso, 1),
-        ("Lean.Doc.Parser.ifVerso", IfVerso, 2),
-        ("Lean.Doc.Parser.ifVersoModuleDocs", IfVersoModuleDocs, 2),
         ("Lean.Doc.Parser.ifVersoFn", IfVersoFn, 2),
         ("Lean.Doc.Parser.ifVersoModuleDocsFn", IfVersoModuleDocsFn, 2),
         ("Char.ofNat", CharOfNat, 1),
@@ -1185,51 +1177,7 @@ impl<'a, 'b> Eval<'a, 'b> {
                 let x = self.parser(&a[0])?;
                 return self.add(P::PpWrap(op, x));
             }
-            DocCommentOpen => {
-                let s = self.str(&a[0])?;
-                let id = self.g.add(P::DocCommentOpen(s.trim_ascii().into()));
-                self.g.symbol_insert(id, super::engine::Written { sym: s, ascii: None, preserve: false });
-                V::P(id)
-            }
-            CommentBody => {
-                let inner = self.g.add(P::CommentBody);
-                let kind = self.src.names_mut().of("Lean.Parser.Command.commentBody");
-                return self.add(P::Node(kind, inner));
-            }
-            VersoCommentBody => {
-                let verso_name = self.src.names_mut().of("Lean.Parser.Command.versoCommentBody");
-                let mut kinds = Vec::new();
-                let doc_kinds = self.src.names_mut().of("Lean.Doc.Parser.documentKinds");
-                if let Ok(v) = self.constant(doc_kinds)
-                    && let Ok(xs) = self.list(&Self::val(v))
-                {
-                    for x in xs {
-                        if let Ok(k) = self.name(&x) {
-                            kinds.push(k);
-                        }
-                    }
-                }
-                let fail_kind = self.src.names_mut().of("Lean.Doc.parseFailureKind");
-                if let Ok(v) = self.constant(fail_kind)
-                    && let Ok(k) = self.name(&Self::val(v))
-                {
-                    kinds.push(k);
-                }
-                kinds.push(verso_name);
-                let info = PInfo { first: First::Unknown, tokens: Vec::new(), kinds };
-                let fn_id = if self.src.runs_lean() {
-                    self.lean_parser(verso_name, Vec::new()).unwrap_or_else(|_| {
-                        let u = self.g.add(P::Unsupported(verso_name));
-                        self.g.decl_node_insert(u, verso_name);
-                        u
-                    })
-                } else {
-                    let u = self.g.add(P::Unsupported(verso_name));
-                    self.g.decl_node_insert(u, verso_name);
-                    u
-                };
-                return self.add(P::Mk(fn_id, Rc::new(info)));
-            }
+            CommentBody => return self.add(P::CommentBody),
             Identity => return self.force(a.last().unwrap()),
             FieldIdxFn => V::Fn(self.g.add(P::FieldIdxFn)),
             WithForbiddens => {
@@ -1284,10 +1232,6 @@ impl<'a, 'b> Eval<'a, 'b> {
             InterpolatedStrFn => {
                 let x = self.fnp(&a[0])?;
                 V::Fn(self.g.add(P::InterpolatedStr(x)))
-            }
-            IfVerso | IfVersoModuleDocs => {
-                let (x, y) = (self.parser(&a[0])?, self.parser(&a[1])?);
-                return self.add(P::IfVerso(x, y, p == IfVersoModuleDocs));
             }
             IfVersoFn | IfVersoModuleDocsFn => {
                 let (x, y) = (self.fnp(&a[0])?, self.fnp(&a[1])?);

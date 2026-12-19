@@ -186,7 +186,7 @@ fn zygote_leaves_constants_no_process_computed() {
     let project = fixture(&[
         ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/uncomputed_constant_a.lean")),
         ("CompPoly.Data.Classes.LawfulBEq", include_str!("../fixtures/uncomputed_constant_b.lean")),
-        ("CompPoly.Multilinear.Unique", include_str!("../fixtures/uncomputed_constant_c.lean")),
+        ("CompPoly.Multilinear.TransformEquiv", include_str!("../fixtures/uncomputed_constant_c.lean")),
         ("CompPoly", include_str!("../fixtures/uncomputed_constant_root.lean")),
     ]);
     let out = project.0.join("out");
@@ -296,7 +296,7 @@ fn a_lane_build_s_prepared_code_reaches_the_store() {
     let project = fixture(&[
         ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/uncomputed_constant_a.lean")),
         ("CompPoly.Data.Classes.LawfulBEq", include_str!("../fixtures/uncomputed_constant_b.lean")),
-        ("CompPoly.Multilinear.Unique", include_str!("../fixtures/uncomputed_constant_c.lean")),
+        ("CompPoly.Multilinear.TransformEquiv", include_str!("../fixtures/uncomputed_constant_c.lean")),
         ("CompPoly", include_str!("../fixtures/uncomputed_constant_root.lean")),
     ]);
     let (out, home) = (project.0.join("out"), project.0.join("home"));

@@ -116,7 +116,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn file_example(&mut self, c: &Syntax) -> R<()> {
         let c = self.example_as_def(c);
         // `expandDeclId`'s `mkDeclName`: private in a module file unless `public` (`applyVisibility`).
-        let name = self.file_decl_name_ex(&c, true)?;
+        let name = self.file_decl_name(&c)?;
         // `runTermElabM` elaborates the section variables before `elabMutualDef`'s `withoutModifyingEnv`, under
         // `elabDeclaration`'s `withExporting (isExporting := scope.isPublic)`: what they record is kept. An error is the
         // declaration's, reported where it elaborates them again.

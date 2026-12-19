@@ -64,7 +64,6 @@ impl<C: Core> Elab<C> {
                 lhs,
                 between: "\nis not definitionally equal to the right-hand side",
                 rhs,
-                disable_smart_unfolding: true,
             };
             let msg = if private {
                 crate::md![diff, MsgData::note("This theorem is exported from the current module. \

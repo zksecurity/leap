@@ -126,6 +126,12 @@ impl<'a> Lexer<'a> {
             }
         }
     }
+    /// The body of a doc or module comment after its `/--` or `/-!` (Lean's `commentBody`), as an atom.
+    pub fn comment_body(&self, start: usize) -> R<Tok> {
+        let stop = self.finish_comment_block(start, 1)?;
+        self.mk(Kind::Atom, start, stop)
+    }
+
     /// The token from `start` to `stop` with its trailing whitespace; when the whitespace fails, the error carries the
     /// token with the whitespace up to it.
     fn mk(&self, kind: Kind, start: usize, stop: usize) -> R<Tok> {

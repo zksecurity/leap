@@ -379,61 +379,46 @@ fn arrow_proposition_const_fast<C: Core>(
                     crate::expr::E::Pi(_, _, d, b) if arity != 0 => { binders.push(d); cur = b; arity -= 1; }
                     crate::expr::E::Let(_, d, _, b, _) => { binders.push(d); cur = b; }
                     crate::expr::E::MData(_, b) => cur = b,
-                    _ if arity == 0 => {
-                        let mut f = cur;
-                        let mut num_args = 0usize;
-                        while let crate::expr::E::App(fun, _) = st.get(f) {
-                            f = fun;
-                            num_args += 1;
-                        }
-                        if let crate::expr::E::BVar(idx) = st.get(f) {
-                            let Some(bi) = binders.len().checked_sub(idx as usize + 1) else {
-                                return Ok(Some(io_ok(Obj::<LBool>::undef())));
-                            };
-                            let mut bt = binders[bi];
-                            loop {
-                                match st.get(bt) {
-                                    crate::expr::E::Sort(u) if num_args == 0 => {
-                                        let ps: smallvec::SmallVec<[crate::name::Name; 4]> = if st.lv.has_param(u) {
-                                            lparams.iter().map(|n| super::super::syntax::native_name_ref(&mut rt.host, n)).collect()
-                                        } else {
-                                            smallvec::SmallVec::new()
-                                        };
-                                        let us_vec: smallvec::SmallVec<[Ref<lean::Level>; 4]> = if ps.is_empty() {
-                                            smallvec::SmallVec::new()
-                                        } else {
-                                            us.iter().collect()
-                                        };
-                                        if never_zero_native_subst(rt, u, &ps, &us_vec)? {
-                                            return Ok(Some(io_ok(Obj::<LBool>::false_())));
-                                        }
-                                        if always_zero_native_subst(rt, u, &ps, &us_vec)? == ZeroCheck::True {
-                                            return Ok(Some(io_ok(Obj::<LBool>::true_())));
-                                        }
+                    crate::expr::E::BVar(idx) if arity == 0 => {
+                        let Some(bi) = binders.len().checked_sub(idx as usize + 1) else {
+                            return Ok(Some(io_ok(Obj::<LBool>::undef())));
+                        };
+                        let mut bt = binders[bi];
+                        loop {
+                            match st.get(bt) {
+                                crate::expr::E::Sort(u) => {
+                                    let ps: smallvec::SmallVec<[crate::name::Name; 4]> = if st.lv.has_param(u) {
+                                        lparams.iter().map(|n| super::super::syntax::native_name_ref(&mut rt.host, n)).collect()
+                                    } else {
+                                        smallvec::SmallVec::new()
+                                    };
+                                    let us_vec: smallvec::SmallVec<[Ref<lean::Level>; 4]> = if ps.is_empty() {
+                                        smallvec::SmallVec::new()
+                                    } else {
+                                        us.iter().collect()
+                                    };
+                                    if never_zero_native_subst(rt, u, &ps, &us_vec)? {
+                                        return Ok(Some(io_ok(Obj::<LBool>::false_())));
+                                    }
+                                    if always_zero_native_subst(rt, u, &ps, &us_vec)? == ZeroCheck::True {
+                                        return Ok(Some(io_ok(Obj::<LBool>::true_())));
+                                    }
+                                    return Ok(Some(io_ok(Obj::<LBool>::undef())));
+                                }
+                                crate::expr::E::App(f, a) => {
+                                    let crate::expr::E::Const(cn, _) = st.get(f) else {
+                                        return Ok(Some(io_ok(Obj::<LBool>::undef())));
+                                    };
+                                    if !st.names.prefix(cn).is_anon() || st.names.part(cn) != crate::name::Part::Str(st.names.find_sym("outParam").unwrap_or(u32::MAX)) {
                                         return Ok(Some(io_ok(Obj::<LBool>::undef())));
                                     }
-                                    crate::expr::E::Pi(_, _, _, b) if num_args > 0 => {
-                                        bt = b;
-                                        num_args -= 1;
-                                    }
-                                    crate::expr::E::MData(_, x) => {
-                                        bt = x;
-                                    }
-                                    crate::expr::E::App(f, a) => {
-                                        let crate::expr::E::Const(cn, _) = st.get(f) else {
-                                            return Ok(Some(io_ok(Obj::<LBool>::undef())));
-                                        };
-                                        if !st.names.prefix(cn).is_anon() || st.names.part(cn) != crate::name::Part::Str(st.names.find_sym("outParam").unwrap_or(u32::MAX)) {
-                                            return Ok(Some(io_ok(Obj::<LBool>::undef())));
-                                        }
-                                        bt = a;
-                                    }
-                                    _ => return Ok(Some(io_ok(Obj::<LBool>::undef()))),
+                                    bt = a;
                                 }
+                                _ => return Ok(Some(io_ok(Obj::<LBool>::undef()))),
                             }
                         }
-                        break;
                     }
+                    _ if arity == 0 => break,
                     _ => return Ok(Some(io_ok(Obj::<LBool>::undef()))),
                 }
             }
@@ -665,22 +650,15 @@ fn never_zero<C: Core>(rt: &mut Rt<H<C>>, level: Ref<lean::Level>) -> R<bool> {
     })
 }
 
-fn check_prop<C: Core>(rt: &mut Rt<H<C>>, mut e: E, mut num_args: usize) -> R<Obj<lean::LBool>> {
+fn check_prop<C: Core>(rt: &mut Rt<H<C>>, mut e: E) -> R<Obj<lean::LBool>> {
     use lean::LBool;
     loop {
         match e.view(rt)? {
-            ExprView::Sort(v) if num_args == 0 => {
+            ExprView::Sort(v) => {
                 let level = v.u(rt)?;
                 return Ok(if never_zero(rt, level)? { Obj::<LBool>::false_() }
                     else if matches!(level.view(rt)?, LevelView::Zero) { Obj::<LBool>::true_() }
                     else { Obj::<LBool>::undef() });
-            }
-            ExprView::ForallE(v) if num_args > 0 => {
-                e = v.body(rt)?;
-                num_args -= 1;
-            }
-            ExprView::Mdata(v) => {
-                e = v.expr(rt)?;
             }
             ExprView::App(a) => {
                 let head = a.fn_(rt)?;
@@ -707,20 +685,12 @@ fn arrow_proposition_ref_in<C: Core>(
             ExprView::ForallE(v) if arity != 0 => { binders.push(v.binder_type(rt)?); cursor = v.body(rt)?; arity -= 1; }
             ExprView::LetE(v) => { binders.push(v.type_(rt)?); cursor = v.body(rt)?; }
             ExprView::Mdata(v) => cursor = v.expr(rt)?,
-            _ if arity == 0 => {
-                let mut f = cursor;
-                let mut num_args = 0usize;
-                while let ExprView::App(a) = f.view(rt)? {
-                    f = a.fn_(rt)?;
-                    num_args += 1;
-                }
-                if let ExprView::Bvar(v) = f.view(rt)? {
-                    let i = v.de_bruijn_index(rt)?.small().and_then(|i| binders.len().checked_sub(i + 1));
-                    let Some(i) = i else { return Ok(io_ok(Obj::<LBool>::undef())) };
-                    return Ok(io_ok(check_prop(rt, binders[i], num_args)?));
-                }
-                return quick_ref_in::<C, false>(rt, cursor, ctx, session);
+            ExprView::Bvar(v) if arity == 0 => {
+                let i = v.de_bruijn_index(rt)?.small().and_then(|i| binders.len().checked_sub(i + 1));
+                let Some(i) = i else { return Ok(io_ok(Obj::<LBool>::undef())) };
+                return Ok(io_ok(check_prop(rt, binders[i])?));
             }
+            _ if arity == 0 => return quick_ref_in::<C, false>(rt, cursor, ctx, session),
             _ => return Ok(io_ok(Obj::<LBool>::undef())),
         }
     }

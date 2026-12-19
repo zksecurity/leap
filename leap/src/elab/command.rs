@@ -634,17 +634,7 @@ impl<C: Core> Elab<C> {
         // `elabCommand` never lets out (no elaborator, or all of them declining, is an error of its own); so the
         // first alternative, its error the command's.
         if stx.node_kind() == Some(self.k.choice) {
-            for (i, alt) in stx.args().iter().enumerate() {
-                match self.elab_command_core(alt, &syntax.arg(i)) {
-                    Err(ex) if ex.is_unsupported_syntax() => continue,
-                    Ok(()) => {
-                        self.push_info_leaf(super::info_tree::Info::ChoiceResolution { stx: syntax.clone(), chosen_alt_idx: i });
-                        return Ok(());
-                    }
-                    r => return r,
-                }
-            }
-            return Err(crate::meta::Ex::unsupported_syntax());
+            return self.elab_command_core(&stx.args()[0], &syntax.arg(0));
         }
         // A sequence of commands (a macro's expansion into several) is elaborated command by command, each under
         // its `elabCommand`'s `withLogging`.
@@ -795,13 +785,11 @@ impl<C: Core> Elab<C> {
             }
             if let crate::syntax::Node::Node(_, args) = &*syntax.0
                 && let Some(body) = args.get(1)
-                && let crate::syntax::Node::Node(body_kind, body_args) = &*body.0
-                && body_args.len() == 2
-                && let crate::syntax::Node::Atom(val) = &*body_args[0].0
-                && self.m.st_ref().names.display(*body_kind) == "Lean.Parser.Command.commentBody"
+                && let crate::syntax::Node::Atom(val) = &*body.0
+                && let Some(text) = val.strip_suffix("-/")
             {
                 let Some(range) = self.declaration_range(syntax) else { return Ok(()); };
-                if self.lean_meta_add_module_doc(val, range)? {
+                if self.lean_meta_add_module_doc(text, range)? {
                     return Ok(());
                 }
             }
@@ -1149,9 +1137,9 @@ impl<C: Core> Elab<C> {
         self.with_decl_quot_context(hint, |me| {
             let mut names = Vec::new();
             let mut privates = Vec::new();
-            for (d, &is_example) in cmds.iter().zip(examples) {
-                privates.push(me.decl_private_ex(&d.arg(0), is_example));
-                names.push(me.file_decl_name_ex(d, is_example)?);
+            for d in &cmds {
+                privates.push(me.decl_private(&d.arg(0)));
+                names.push(me.file_decl_name(d)?);
             }
             me.reset();
             me.hide_existing_file_targets(&names);
@@ -1232,11 +1220,7 @@ impl<C: Core> Elab<C> {
         // An asynchronous theorem's outer registration uses the command's option.
         let async_theorem = el.kind == super::decl::DeclKind::Theorem && self.branch_decls.contains(&name);
         let export = if async_theorem {
-            match self.private_decl_export(name) {
-                Some(crate::modules::Exported::AsIs) => crate::modules::Exported::Axiom,
-                Some(export) => export,
-                None => el.exported,
-            }
+            self.private_decl_export(name).unwrap_or(el.exported)
         } else {
             el.exported
         };
@@ -1448,9 +1432,7 @@ impl<C: Core> Elab<C> {
                 .map_or(crate::meta::Ctx(0), |(c, _)| c);
             return self.lean_verso_doc(lctx, &args);
         }
-        let has_text = (body.kind() == self.m.n("Lean.Parser.Command.commentBody") && body.arg(0).atom_val().is_some())
-            || body.atom_val().is_some();
-        if !has_text {
+        if body.atom_val().is_none() {
             return Ok(());
         }
         let args = Syntax::node(self.k.null, vec![Syntax::ident(name), doc]);
@@ -1469,7 +1451,7 @@ impl<C: Core> Elab<C> {
     /// `elabVisibility`'s `linter.redundantVisibility` (off by default) for the declaration modifiers `mods`, as
     /// `elabModifiers` elaborates them in the scope's exporting mode (`Scope.isPublic`): a written `private` outside a
     /// `public section` of a module, a written `public` inside one or outside modules.
-    fn lint_visibility(&mut self, mods: &Syntax, is_example: bool) -> R<()> {
+    fn lint_visibility(&mut self, mods: &Syntax) -> R<()> {
         let vis = mods.arg(2);
         if vis.nargs() == 0 {
             return Ok(());
@@ -1488,7 +1470,7 @@ impl<C: Core> Elab<C> {
             }
             "`private` has no effect in a `module` file outside `public section`; declarations are already `private` by default".to_string()
         } else {
-            if !((self.scope.public && !is_example) || !self.module_file) {
+            if !(self.scope.public || !self.module_file) {
                 return Ok(());
             }
             format!("`public` is the default visibility{}; the modifier has no effect", if self.module_file { " inside a `public section`" } else { "" })
@@ -1498,12 +1480,8 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `Visibility.isInferredPublic`'s negation for a declaration's modifiers: `private`, or in a `module`
-    /// file neither `public` nor in a `public section` (an `example` is private unless marked `public`).
+    /// file neither `public` nor in a `public section`.
     pub(super) fn decl_private(&self, mods: &Syntax) -> bool {
-        self.decl_private_ex(mods, false)
-    }
-
-    pub(super) fn decl_private_ex(&self, mods: &Syntax, is_example: bool) -> bool {
         let vis = mods.arg(2);
         if vis.has_atom("private") {
             return true;
@@ -1511,18 +1489,14 @@ impl<C: Core> Elab<C> {
         if vis.has_atom("public") {
             return false;
         }
-        self.module_file && (is_example || !self.scope.public)
+        self.module_file && !self.scope.public
     }
 
     /// Lean's `mkDeclName` for the declaration command `c` of a file: its identifier in the current namespace, or
     /// at the root under `_root_`, private under `private`; an error when it shadows a structure field or is taken.
     pub(super) fn file_decl_name(&mut self, c: &Syntax) -> R<Name> {
-        self.file_decl_name_ex(c, false)
-    }
-
-    pub(super) fn file_decl_name_ex(&mut self, c: &Syntax, is_example: bool) -> R<Name> {
-        self.lint_visibility(&c.arg(0), is_example)?;
-        let private = self.decl_private_ex(&c.arg(0), is_example);
+        self.lint_visibility(&c.arg(0))?;
+        let private = self.decl_private(&c.arg(0));
         let d = c.arg(1);
         let decl_id = if d.kind() == self.k.instance { d.arg(3).arg(0) } else { d.arg(1) };
         // The identifier with its macro scopes, as Lean's `mkDeclName` keeps them.
@@ -2146,33 +2120,13 @@ impl<C: Core> Elab<C> {
         }
         if let Some(c) = self.mk_ctor_idx(ind)? {
             let n = c.name;
-            let lparams = c.lparams.clone();
-            let decl_type = c.ty;
             self.add_derived(c, index_export, &["completionBlackList", "protected"])?;
             if self.marked_meta.contains(&ind) {
                 self.mark_meta(n);
             }
-            let num_ctors = match self.m.env_get(ind).map(|c| &c.kind) {
-                Some(crate::env::Kind::Induct { ctors, .. }) => ctors.len(),
-                _ => 0,
-            };
-            if num_ctors == 1 {
-                // A single constructor's `@[macro_inline]`.
+            // A single constructor's `@[macro_inline]`.
+            if matches!(self.m.env_get(ind).map(|c| &c.kind), Some(crate::env::Kind::Induct { ctors, .. }) if ctors.len() == 1) {
                 self.set_inline(n, 2);
-            } else if !self.is_runtime_builtin_type(ind) {
-                let get_obj_tag = self.m.n("getObjTagNat");
-                if self.m.find(get_obj_tag).is_some() {
-                    let impl_c = self.mk_ctor_idx_impl(ind, &lparams, decl_type)?;
-                    let impl_name = impl_c.name;
-                    self.add_derived(impl_c, index_export, &["completionBlackList", "protected"])?;
-                    if self.marked_meta.contains(&ind) {
-                        self.mark_meta(impl_name);
-                    }
-                    // `InlineAttributeKind.alwaysInline` = 4.
-                    self.set_inline(impl_name, 4);
-                    self.compile_later(&[impl_name]);
-                    self.set_implemented_by(n, impl_name);
-                }
             }
             self.compile_later(&[n]);
             // `mkCtorIdx`'s `enableRealizationsForConst`.
@@ -3371,11 +3325,11 @@ impl<C: Core> Elab<C> {
             }
             self.lean_meta_sync_macro_scopes();
         } else if k == self.k.variable {
-            // Lean's `elabVariable`: `optional visibility >> "variable" >> many1 bracketedBinder`.
+            // Lean's `elabVariable`: the binders after `replaceBinderAnnotation`, which updates the scope's binders.
             // Both binder annotation updates and the new binders elaborate in the command's current scope.
             self.scope.sync(&mut self.m);
             let mut binders = Vec::new();
-            for b in c.arg(2).args() {
+            for b in c.arg(1).args() {
                 binders.extend(self.replace_binder_annotation(b)?);
             }
             let mut decls = self.scope.var_decls.clone();

@@ -558,6 +558,7 @@ Std.Internal.Order.Lemmas
 Std.Internal.Order.OfProp
 Std.Internal.Order.PredTrans
 Std.Internal.Order.PreservesSup
+Std.Internal.Order.PropLattice
 Std.Internal.Parsec
 Std.Internal.Parsec.Basic
 Std.Internal.Parsec.ByteArray

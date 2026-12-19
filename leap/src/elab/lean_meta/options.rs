@@ -27,29 +27,23 @@ fn inherited() -> Option<(Obj<lean::Options>, usize, u64)> {
     INHERITED.with_borrow(|i| i.clone())
 }
 
-/// `Lean.OptionFlags` bits (see `Lean.OptionFlags.ofOptions` in `Lean/CoreM.lean`).
-pub(super) const OPT_FLAG_SMART_UNFOLDING: u16 = 0x080;
-pub(super) const OPT_FLAG_DIAG: u16 = 0x200;
-/// `OptionFlags.ofOptions {}`: bits 0..=7 default `true`; `throwOnStuckAfterApp` (0x100) and `diag` (0x200) default `false`.
-pub(super) const OPT_FLAGS_DEFAULT: u16 = 0x0ff;
-
-/// `Core.Context.optionFlags.diag`.
-#[inline(always)]
-pub(super) fn core_diag(core: Ref<'_, lean::CoreContext>) -> bool {
-    (core.option_flags() & OPT_FLAG_DIAG) != 0
-}
-
 pub(super) fn ignore_borrow_annotation(core: Ref<'_, lean::CoreContext>) -> bool {
     IGNORE_BORROW_ANNOTATION.with(|key| bool_in(core.to_cold().options(), key.borrow(), false))
 }
 
-/// `Core.Context.optionFlags.smartUnfolding`.
+/// The direct reader matters for commands such as `#reduce` that set this option via `withTheReader`.
 pub(super) fn smart_unfolding(core: Ref<'_, lean::CoreContext>) -> bool {
-    (core.option_flags() & OPT_FLAG_SMART_UNFOLDING) != 0
+    SMART_UNFOLDING.with(|key| bool_in(core.to_cold().options(), key.borrow(), true))
 }
 
-pub(super) fn smart_unfolding_cached<C: Core>(_rt: &mut Rt<MetaHost<C>>, core: Ref<'_, lean::CoreContext>) -> bool {
-    (core.option_flags() & OPT_FLAG_SMART_UNFOLDING) != 0
+pub(super) fn smart_unfolding_cached<C: Core>(rt: &mut Rt<MetaHost<C>>, core: Ref<'_, lean::CoreContext>) -> bool {
+    let opts = core.to_cold().options();
+    if let Some((cached, val)) = &rt.host.smart_unfolding_cache && cached.borrow().same(opts) {
+        return *val;
+    }
+    let val = SMART_UNFOLDING.with(|key| bool_in(opts, key.borrow(), true));
+    rt.host.smart_unfolding_cache = Some((opts.to_owned(), val));
+    val
 }
 
 /// The Lean option reader inherited by a native term and the extent of its source option scope.

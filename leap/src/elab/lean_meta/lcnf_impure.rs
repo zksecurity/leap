@@ -198,22 +198,6 @@ impl ImpureTypeConsts {
     }
 }
 
-type SpillDecls = SmallVec<[Obj<LcnfLetDecl>; 2]>;
-
-fn spill_depth(field: Ref<'_, LcnfCtorFieldInfo>) -> ImpR<usize> {
-    match field.view() {
-        LcnfCtorFieldInfoView::Spilled(s) => s.depth().to_machine::<usize>().ok_or(ImpErr::Bail),
-        _ => Ok(0),
-    }
-}
-
-fn attach_spills(spills: SpillDecls, mut code: Obj<LcnfCode>) -> Obj<LcnfCode> {
-    for decl in spills.into_iter().rev() {
-        code = Obj::<LcnfCode>::let_(decl, code);
-    }
-    code
-}
-
 struct ToImpureCtx<'a, 'e> {
     overlay: ImpureOverlay,
     consts: ImpureTypeConsts,
@@ -621,54 +605,10 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
         }
     }
 
-    fn make_spill<C: Core>(&mut self, rt: &mut Rt<H<C>>, value: Obj<LcnfLetValue>) -> R<Obj<LcnfLetDecl>> {
-        let name = self.overlay.mk_fresh_binder_name(Obj::<Name>::of_str("_spill"));
-        Ok(self.overlay.mk_let_decl(name, self.consts.object(rt)?, value))
-    }
-
-    fn project_spills<C: Core>(
-        &mut self, rt: &mut Rt<H<C>>, base: Ref<'_, FVarId>, info: Ref<'_, LcnfCtorInfo>, depth: usize,
-    ) -> ImpR<SpillDecls> {
-        let mut spills = SpillDecls::new();
-        if depth > 0 {
-            let link = info.size().to_machine::<usize>().and_then(|n| n.checked_sub(1)).ok_or(ImpErr::Bail)?;
-            let mut object = base.to_owned();
-            for _ in 0..depth {
-                let decl = self.make_spill(rt, Obj::<LcnfLetValue>::oproj(Obj::small(link), object))?;
-                object = decl.borrow().fvar_id().to_owned();
-                spills.push(decl);
-            }
-        }
-        Ok(spills)
-    }
-
-    fn pack_spills<C: Core>(
-        &mut self, rt: &mut Rt<H<C>>, info: Ref<'_, LcnfCtorInfo>, args: &mut SmallVec<[Obj<LcnfArg>; 8]>,
-    ) -> ImpR<SpillDecls> {
-        let mut spills = SpillDecls::new();
-        let size = info.size().to_machine::<usize>().ok_or(ImpErr::Bail)?;
-        if args.len() > size {
-            // The final object slot in the published constructor layout links to the next object.
-            let link = size.checked_sub(1).filter(|n| *n > 0).ok_or(ImpErr::Bail)?;
-            let spill_name = lean_rt::name::mk_str(info.name().to_owned(), "spill");
-            for depth in (1..=(args.len() - 1) / link).rev() {
-                let start = depth * link;
-                let layout = Obj::<LcnfCtorInfo>::new(spill_name.clone(), Obj::small(0), Obj::small(args.len() - start),
-                    Obj::small(0), Obj::small(0));
-                let fields = Obj::array_of(args.drain(start..));
-                let decl = self.make_spill(rt, Obj::<LcnfLetValue>::ctor_(layout, fields))?;
-                args.push(Obj::<LcnfArg>::fvar(decl.borrow().fvar_id().to_owned()));
-                spills.push(decl);
-            }
-        }
-        Ok(spills)
-    }
-
     fn lower_proj<C: Core>(
         &mut self,
         rt: &mut Rt<H<C>>,
         base: Ref<'_, FVarId>,
-        spills: &[Obj<LcnfLetDecl>],
         ci: Ref<'_, LcnfCtorInfo>,
         field: Ref<'_, LcnfCtorFieldInfo>,
     ) -> ImpR<(Obj<LcnfLetValue>, Obj<Expr>)> {
@@ -677,11 +617,6 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                 Obj::<LcnfLetValue>::oproj(o.i().to_owned(), base.to_owned()),
                 o.type_().to_owned(),
             )),
-            LcnfCtorFieldInfoView::Spilled(f) => {
-                let index = spill_depth(field)?.checked_sub(1).ok_or(ImpErr::Bail)?;
-                let spill = spills.get(index).ok_or(ImpErr::Bail)?;
-                Ok((Obj::<LcnfLetValue>::oproj(f.i().to_owned(), spill.borrow().fvar_id().to_owned()), f.type_().to_owned()))
-            }
             LcnfCtorFieldInfoView::Usize(u) => Ok((
                 Obj::<LcnfLetValue>::uproj(u.i().to_owned(), base.to_owned()),
                 self.consts.usize_(rt)?,
@@ -842,9 +777,8 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                             let Some(field) = fields.get(idx) else {
                                 return Err(ImpErr::Bail);
                             };
-                            let spills = self.project_spills(rt, norm_fv.borrow(), layout.borrow().ctor_info(), spill_depth(field)?)?;
                             let (res, ty) =
-                                self.lower_proj(rt, norm_fv.borrow(), &spills, layout.borrow().ctor_info(), field)?;
+                                self.lower_proj(rt, norm_fv.borrow(), layout.borrow().ctor_info(), field)?;
                             if matches!(res.borrow().view(), LcnfLetValueView::Erased) {
                                 self.subst
                                     .insert(decl.fvar_id().to_owned(), Obj::<LcnfArg>::erased());
@@ -856,7 +790,7 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                                     ty,
                                     res,
                                 );
-                                Ok(attach_spills(spills, self.continue_let(rt, nd, k)?))
+                                self.continue_let(rt, nd, k)
                             }
                         }
                         None => {
@@ -966,12 +900,11 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                         for i in 0..fields.borrow().len() {
                             if matches!(
                                 fields.borrow().get(i).unwrap().view(),
-                                LcnfCtorFieldInfoView::Object(_) | LcnfCtorFieldInfoView::Spilled(_)
+                                LcnfCtorFieldInfoView::Object(_)
                             ) {
                                 obj_args.push(ir_args.borrow().get(nparams + i).unwrap().to_owned());
                             }
                         }
-                        let spills = self.pack_spills(rt, ctor_info.borrow(), &mut obj_args)?;
                         let ctor_ty = self.ctor_info_type(rt, ctor_info.borrow())?;
                         let ctor_decl = Obj::<LcnfLetDecl>::new(
                             decl.fvar_id().to_owned(),
@@ -1013,13 +946,13 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                                             body,
                                         );
                                     }
-                                    LcnfCtorFieldInfoView::Object(_) | LcnfCtorFieldInfoView::Spilled(_)
+                                    LcnfCtorFieldInfoView::Object(_)
                                     | LcnfCtorFieldInfoView::Erased
                                     | LcnfCtorFieldInfoView::Void => {}
                                 }
                             }
                         }
-                        Ok(attach_spills(spills, Obj::<LcnfCode>::let_(ctor_decl, body)))
+                        Ok(Obj::<LcnfCode>::let_(ctor_decl, body))
                     }
                     FindKind::DefOrOpaque => {
                         let ty = self.to_impure_type(rt, decl.type_())?;
@@ -1070,16 +1003,11 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                 if params.len() != fields.borrow().len() {
                     return Err(ImpErr::Bail);
                 }
-                let mut depth = 0;
-                for field in fields.borrow().iter() {
-                    depth = depth.max(spill_depth(field)?);
-                }
-                let spills = self.project_spills(rt, discr, ctor_info.borrow(), depth)?;
                 let mut lets: SmallVec<[Obj<LcnfLetDecl>; 8]> = SmallVec::new();
                 for i in 0..params.len() {
                     let p = params.get(i).unwrap();
                     let f = fields.borrow().get(i).unwrap();
-                    let (res, ty) = self.lower_proj(rt, discr, &spills, ctor_info.borrow(), f)?;
+                    let (res, ty) = self.lower_proj(rt, discr, ctor_info.borrow(), f)?;
                     if matches!(res.borrow().view(), LcnfLetValueView::Erased) {
                         self.subst
                             .insert(p.fvar_id().to_owned(), Obj::<LcnfArg>::erased());
@@ -1098,7 +1026,7 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
                 for d in lets.into_iter().rev() {
                     body = Obj::<LcnfCode>::let_(d, body);
                 }
-                Ok(Obj::<LcnfAlt>::ctor_alt(ctor_info, attach_spills(spills, body)))
+                Ok(Obj::<LcnfAlt>::ctor_alt(ctor_info, body))
             }
             LcnfAltView::Default(d) => {
                 let nk = self.code_to_impure(rt, d.code())?;

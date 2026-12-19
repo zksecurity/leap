@@ -2,9 +2,9 @@
 #![forbid(unsafe_code)]
 use super::addr::{ip_addr_ntop, of_sockaddr, to_sockaddr};
 use super::handles::buffers;
-use leap_sys::uv::{Req, SockAddr, UV_ENOBUFS, UV_UDP_PARTIAL, UV_UDP_SEND, Writes, set_buf, uv_buf_t, uv_handle_t, uv_req_t};
+use leap_sys::uv::{Req, SockAddr, UV_ENOBUFS, UV_UDP_SEND, Writes, set_buf, uv_buf_t, uv_handle_t, uv_req_t};
 use super::tcp::name_of;
-use super::{Handle, UvHandle, UvState, except_error, except_ok, handle_ref, in_callback, new_handle, ok_value, recv_size_error, resolve_with_code, uv_error, uv_fail,
+use super::{Handle, UvHandle, UvState, except_error, except_ok, handle_ref, in_callback, new_handle, ok_value, resolve_with_code, uv_error, uv_fail,
     uv_status};
 use crate::containers::ByteArray;
 use crate::interp::{Host, R};
@@ -109,17 +109,12 @@ extern "C" fn alloc_recv(h: *mut uv_handle_t, _suggested: usize, buf: *mut uv_bu
     set_buf(buf, &mut bytes);
     s.bytes.set(Some(bytes));
 }
-extern "C" fn on_recv<H: Host>(h: *mut uv_handle_t, nread: isize, _buf: *const uv_buf_t, addr: *const sockaddr, flags: u32) {
-    if nread == 0 && addr.is_null() {
-        return;
-    }
+extern "C" fn on_recv<H: Host>(h: *mut uv_handle_t, nread: isize, _buf: *const uv_buf_t, addr: *const sockaddr, _flags: u32) {
     UvHandle::of_callback(h).udp_recv_stop();
     let s = handle_ref::<Socket>(h).state();
     let (promise, bytes, keep) = (s.read.take(), s.bytes.take(), s.reading.take());
     in_callback::<H>(|rt| {
-        let v = if nread >= 0 && (flags & UV_UDP_PARTIAL) != 0 {
-            except_error(uv_error(-libc::EMSGSIZE))
-        } else if nread >= 0 {
+        let v = if nread >= 0 {
             let mut bytes = bytes.expect("a receive's buffer");
             // libuv filled the first `nread` bytes of the buffer it was given.
             bytes.truncate(nread as usize);
@@ -146,9 +141,6 @@ crate::prim! {
         if s.receiving() {
             return already();
         }
-        if let Some(err) = recv_size_error(size) {
-            return err;
-        }
         let promise = new_promise(rt);
         s.bytes.set(Some(vec![0; size as usize]));
         s.read.set(Some(promise.clone()));
@@ -165,20 +157,19 @@ crate::prim! {
 extern "C" fn alloc_none(_h: *mut uv_handle_t, _suggested: usize, buf: *mut uv_buf_t) {
     set_buf(buf, &mut []);
 }
-extern "C" fn on_readable<H: Host>(h: *mut uv_handle_t, nread: isize, _buf: *const uv_buf_t, addr: *const sockaddr, _flags: u32) {
-    if nread == 0 && addr.is_null() {
-        return;
-    }
+extern "C" fn on_readable<H: Host>(h: *mut uv_handle_t, nread: isize, _buf: *const uv_buf_t, _addr: *const sockaddr, _flags: u32) {
     UvHandle::of_callback(h).udp_recv_stop();
     let s = handle_ref::<Socket>(h).state();
     let (promise, keep) = (s.read.take(), s.reading.take());
     in_callback::<H>(|rt| {
         let promise = promise.expect("a wait's promise");
         let n = nread as i32;
-        if n < 0 && n != UV_ENOBUFS {
+        if n == UV_ENOBUFS {
+            resolve(rt, promise.borrow(), except_ok(Obj::scalar(0)))
+        } else if n < 0 {
             resolve(rt, promise.borrow(), except_error(uv_error(n)))
         } else {
-            resolve(rt, promise.borrow(), except_ok(Obj::scalar(0)))
+            Ok(())
         }
     });
     drop(keep);
@@ -210,7 +201,6 @@ crate::prim! {
         }
         s.uv.udp_recv_stop();
         drop((s.read.take(), s.bytes.take(), s.reading.take()));
-        crate::tasks::flush_dropped_promises(rt)?;
         unit()
     }
 }

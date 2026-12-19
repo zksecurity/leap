@@ -8946,20 +8946,15 @@ fn mk_array_borrowed_name(kind: u8) -> Obj<Name> {
     }
 }
 
-struct DerivedUndo {
-    child: u32,
-    prev: DerivedNode,
-    pushed_parents: SmallVec<[u32; 2]>,
-}
-
 struct ExplicitRcCtx {
     env: Obj<Any>,
     lctx: Obj<LcnfLCtx>,
     fvar_to_id: HashTable<(u64, Obj<FVarId>, u32)>,
     id_to_fvar: Vec<Obj<FVarId>>,
-    reset_targets: BitSet,
-    unconditional_borrows: Vec<u32>,
+    type_is_possible_ref: Vec<Option<bool>>,
     derived: Vec<DerivedNode>,
+    borrowed_values: BitSet,
+    ret_live_vars: RcLiveVars,
     var_map: Vec<Option<RcVarInfo>>,
     jp_live_map: FxHashMap<u32, RcLiveVars>,
     jp_params_map: FxHashMap<u32, Obj<Array<LcnfParam>>>,
@@ -8983,6 +8978,7 @@ impl ExplicitRcCtx {
         let owned = fv.to_owned();
         self.fvar_to_id.insert_unique(h, (h, owned.clone(), id), |&(eh, _, _)| eh);
         self.id_to_fvar.push(owned);
+        self.type_is_possible_ref.push(None);
         self.derived.push(DerivedNode::default());
         self.var_map.push(None);
         id
@@ -8996,106 +8992,149 @@ impl ExplicitRcCtx {
             .map(|&(_, _, id)| id)
     }
 
-    fn push_derived_value(&mut self, parents: &[u32], child: u32) -> DerivedUndo {
-        let mut pushed_parents: SmallVec<[u32; 2]> = SmallVec::new();
-        let prev = std::mem::replace(
-            &mut self.derived[child as usize],
-            DerivedNode {
-                present: true,
-                parents: SmallVec::from_slice(parents),
-                children: SmallVec::new(),
-            },
-        );
-        if !self.reset_targets.contains(child) {
-            for &p in parents {
-                let pnode = &mut self.derived[p as usize];
-                if pnode.present {
-                    pnode.children.push(child);
-                    pushed_parents.push(p);
-                }
+    fn is_possible_ref_by_id<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, id: u32) -> R<Option<bool>> {
+        if let Some(v) = self.type_is_possible_ref[id as usize] {
+            return Ok(Some(v));
+        }
+        let ty = {
+            let fv = self.id_to_fvar[id as usize].borrow();
+            let lctx = self.lctx.borrow();
+            if let Some(d) = fvar_hashmap_find(lctx.let_decls_impure(), fv) {
+                d.type_().to_owned()
+            } else if let Some(p) = fvar_hashmap_find(lctx.params_impure(), fv) {
+                p.type_().to_owned()
+            } else if let Some(f) = fvar_hashmap_find(lctx.fun_decls_impure(), fv) {
+                f.type_().to_owned()
+            } else {
+                return Ok(None);
+            }
+        };
+        let r = impure_type_is_possible_ref(rt, ty.borrow())?;
+        self.type_is_possible_ref[id as usize] = Some(r);
+        Ok(Some(r))
+    }
+
+    fn add_derived_value(&mut self, parents: &[u32], child: u32) {
+        for &p in parents {
+            let pnode = &mut self.derived[p as usize];
+            if pnode.present && !pnode.children.contains(&child) {
+                pnode.children.push(child);
             }
         }
-        DerivedUndo { child, prev, pushed_parents }
+        let cnode = &mut self.derived[child as usize];
+        cnode.present = true;
+        cnode.parents.clear();
+        cnode.parents.extend_from_slice(parents);
+        cnode.children.clear();
     }
 
-    fn pop_derived_value(&mut self, undo: DerivedUndo) {
-        for p in undo.pushed_parents.into_iter().rev() {
-            self.derived[p as usize].children.pop();
-        }
-        self.derived[undo.child as usize] = undo.prev;
-    }
-
-    fn push_derived_let_value(&mut self, raw_parents: &[u32], child: u32, is_possible_ref: bool) -> Option<DerivedUndo> {
-        if !is_possible_ref {
-            return None;
+    fn add_derived_let_value<C: Core>(
+        &mut self,
+        rt: &mut Rt<MetaHost<C>>,
+        raw_parents: &[u32],
+        child: u32,
+        child_is_possible_ref: bool,
+    ) -> R<bool> {
+        if !child_is_possible_ref {
+            return Ok(true);
         }
         let mut filtered: SmallVec<[u32; 2]> = SmallVec::new();
         for &p in raw_parents {
-            if self.var_map[p as usize].as_ref().is_some_and(|i| i.is_possible_ref) {
+            let Some(pr) = self.is_possible_ref_by_id(rt, p)? else {
+                return Ok(false);
+            };
+            if pr {
                 filtered.push(p);
             }
         }
-        Some(self.push_derived_value(&filtered, child))
+        self.add_derived_value(&filtered, child);
+        if filtered.is_empty() {
+            self.borrowed_values.insert(child);
+        }
+        Ok(true)
     }
 
-    fn push_derived_let_decl(
-        &mut self,
-        decl: Ref<'_, LcnfLetDecl>,
-        child: u32,
-        is_possible_ref: bool,
-    ) -> Option<Option<DerivedUndo>> {
-        match decl.value().view() {
-            LcnfLetValueView::Oproj(p) => {
-                let pid = self.intern(p.var());
-                Some(self.push_derived_let_value(&[pid], child, is_possible_ref))
-            }
-            LcnfLetValueView::Fap(f) => {
-                let args = f.args();
-                match name_is_array_fn(f.fn_()) {
-                    1 | 3 => {
-                        let a1 = args.get(1)?;
-                        if let LcnfArgView::Fvar(parent) = a1.view() {
-                            let pid = self.intern(parent.fvar_id());
-                            Some(self.push_derived_let_value(&[pid], child, is_possible_ref))
-                        } else {
-                            Some(None)
-                        }
-                    }
-                    2 => {
-                        let a1 = args.get(1)?;
-                        let a2 = args.get(2)?;
-                        let mut parents: SmallVec<[u32; 2]> = SmallVec::new();
-                        if let LcnfArgView::Fvar(parent) = a1.view() {
-                            parents.push(self.intern(parent.fvar_id()));
-                        }
-                        if let LcnfArgView::Fvar(parent) = a2.view() {
-                            parents.push(self.intern(parent.fvar_id()));
-                        }
-                        Some(self.push_derived_let_value(&parents, child, is_possible_ref))
-                    }
-                    _ => {
-                        let undo = self.push_derived_let_value(&[], child, is_possible_ref);
-                        if args.len() == 0 {
-                            self.unconditional_borrows.push(child);
-                        }
-                        Some(undo)
-                    }
+    fn visit_param<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, p: Ref<'_, LcnfParam>) -> R<()> {
+        let id = self.intern(p.fvar_id());
+        let pr = impure_type_is_possible_ref(rt, p.type_())?;
+        self.type_is_possible_ref[id as usize] = Some(pr);
+        self.add_derived_value(&[], id);
+        if p.borrow() && pr {
+            self.borrowed_values.insert(id);
+        }
+        Ok(())
+    }
+
+    fn remove_from_parents(&mut self, child: u32) {
+        if !self.derived[child as usize].present {
+            return;
+        }
+        let parents: SmallVec<[u32; 2]> = self.derived[child as usize].parents.clone();
+        for p in parents {
+            let pnode = &mut self.derived[p as usize];
+            if pnode.present {
+                if let Some(pos) = pnode.children.iter().position(|&c| c == child) {
+                    pnode.children.swap_remove(pos);
                 }
             }
-            LcnfLetValueView::Ctor(_) | LcnfLetValueView::Reuse(_) => {
-                Some(self.push_derived_let_value(&[], child, is_possible_ref))
-            }
-            _ => Some(None),
         }
     }
 
-    fn collect_reset_targets(&mut self, mut code: Ref<'_, LcnfCode>) -> bool {
+    fn collect_derived_code<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, mut code: Ref<'_, LcnfCode>) -> R<bool> {
         loop {
             match code.view() {
                 LcnfCodeView::Let(c) => {
-                    if let LcnfLetValueView::Reset(r) = c.decl().value().view() {
-                        let tid = self.intern(r.var());
-                        self.reset_targets.insert(tid);
+                    let decl = c.decl();
+                    let cid = self.intern(decl.fvar_id());
+                    let cpr = impure_type_is_possible_ref(rt, decl.type_())?;
+                    self.type_is_possible_ref[cid as usize] = Some(cpr);
+                    match decl.value().view() {
+                        LcnfLetValueView::Oproj(p) => {
+                            let pid = self.intern(p.var());
+                            if !self.add_derived_let_value(rt, &[pid], cid, cpr)? {
+                                return Ok(false);
+                            }
+                        }
+                        LcnfLetValueView::Fap(f) => {
+                            let args = f.args();
+                            match name_is_array_fn(f.fn_()) {
+                                1 | 3 => {
+                                    let Some(a1) = args.get(1) else { return Ok(false); };
+                                    if let LcnfArgView::Fvar(parent) = a1.view() {
+                                        let pid = self.intern(parent.fvar_id());
+                                        if !self.add_derived_let_value(rt, &[pid], cid, cpr)? {
+                                            return Ok(false);
+                                        }
+                                    }
+                                }
+                                2 => {
+                                    let Some(a1) = args.get(1) else { return Ok(false); };
+                                    let Some(a2) = args.get(2) else { return Ok(false); };
+                                    let mut parents: SmallVec<[u32; 2]> = SmallVec::new();
+                                    if let LcnfArgView::Fvar(parent) = a1.view() {
+                                        parents.push(self.intern(parent.fvar_id()));
+                                    }
+                                    if let LcnfArgView::Fvar(parent) = a2.view() {
+                                        parents.push(self.intern(parent.fvar_id()));
+                                    }
+                                    if !self.add_derived_let_value(rt, &parents, cid, cpr)? {
+                                        return Ok(false);
+                                    }
+                                }
+                                _ => {
+                                    if args.len() == 0 {
+                                        if !self.add_derived_let_value(rt, &[], cid, cpr)? {
+                                            return Ok(false);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        LcnfLetValueView::Reset(r) => {
+                            let tid = self.intern(r.var());
+                            self.remove_from_parents(tid);
+                        }
+                        _ => {}
                     }
                     code = c.k();
                 }
@@ -9103,8 +9142,12 @@ impl ExplicitRcCtx {
                     let decl = c.decl();
                     let jpid = self.intern(decl.fvar_id());
                     self.jp_params_map.insert(jpid, decl.params().to_owned());
-                    if !self.collect_reset_targets(decl.value()) {
-                        return false;
+                    let ps = decl.params();
+                    for i in 0..ps.len() {
+                        self.visit_param(rt, ps.get(i).unwrap())?;
+                    }
+                    if !self.collect_derived_code(rt, decl.value())? {
+                        return Ok(false);
                     }
                     code = c.k();
                 }
@@ -9116,16 +9159,16 @@ impl ExplicitRcCtx {
                             LcnfAltView::CtorAlt(a) => a.code(),
                             LcnfAltView::Default(a) => a.code(),
                         };
-                        if !self.collect_reset_targets(k) {
-                            return false;
+                        if !self.collect_derived_code(rt, k)? {
+                            return Ok(false);
                         }
                     }
-                    return true;
+                    return Ok(true);
                 }
                 LcnfCodeView::Sset(c) => { code = c.k(); }
                 LcnfCodeView::Uset(c) => { code = c.k(); }
-                LcnfCodeView::Return(_) | LcnfCodeView::Jmp(_) | LcnfCodeView::Unreach(_) => return true,
-                _ => return false,
+                LcnfCodeView::Return(_) | LcnfCodeView::Jmp(_) | LcnfCodeView::Unreach(_) => return Ok(true),
+                _ => return Ok(false),
             }
         }
     }
@@ -9141,7 +9184,7 @@ impl ExplicitRcCtx {
             return;
         }
         let n_children = node.children.len();
-        for ci in (0..n_children).rev() {
+        for ci in 0..n_children {
             let child = derived[fvar_id as usize].children[ci];
             let cinfo = &derived[child as usize];
             let parents_ok = cinfo
@@ -9155,22 +9198,14 @@ impl ExplicitRcCtx {
         }
     }
 
-    fn add_borrows(&self, mut lv: RcLiveVars) -> RcLiveVars {
+    fn init_ret_live_vars(&mut self) {
+        let mut lv = RcLiveVars::default();
         let derived = &self.derived;
-        let orig_vars = lv.vars.clone();
-        let should_add = |y: u32, _: &RcLiveVars| !orig_vars.contains(y);
-        for &x in self.unconditional_borrows.iter().rev() {
+        self.borrowed_values.for_each_one(|x| {
             lv.borrows.insert(x);
-            Self::add_descendants_into(derived, x, &mut lv, &should_add);
-        }
-        orig_vars.for_each_one(|x| {
-            Self::add_descendants_into(derived, x, &mut lv, &should_add);
+            Self::add_descendants_into(derived, x, &mut lv, &|_, _| true);
         });
-        let borrows_snap = lv.borrows.clone();
-        borrows_snap.for_each_one(|x| {
-            Self::add_descendants_into(derived, x, &mut lv, &should_add);
-        });
-        lv
+        self.ret_live_vars = lv;
     }
 
     fn use_var(&mut self, id: u32) {
@@ -9550,21 +9585,10 @@ impl ExplicitRcCtx {
                     ctor_info,
                 });
                 self.idx = saved_idx + 1;
-                let saved_ub_len = self.unconditional_borrows.len();
-                let Some(derived_undo) = self.push_derived_let_decl(decl.borrow(), decl_id, is_possible_ref) else {
-                    self.unconditional_borrows.truncate(saved_ub_len);
-                    self.var_map[decl_id as usize] = saved_info;
-                    self.idx = saved_idx;
-                    return Ok(None);
-                };
                 let res = match self.code_explicit_rc(rt, k.clone())? {
                     Some(k1) => self.let_decl_explicit_rc(rt, code.clone(), decl.borrow(), k.borrow(), k1)?,
                     None => None,
                 };
-                if let Some(undo) = derived_undo {
-                    self.pop_derived_value(undo);
-                }
-                self.unconditional_borrows.truncate(saved_ub_len);
                 self.var_map[decl_id as usize] = saved_info;
                 self.idx = saved_idx;
                 Ok(res)
@@ -9574,8 +9598,7 @@ impl ExplicitRcCtx {
                 let k = jx.k().to_owned();
                 let ps = decl.borrow().params().to_owned();
                 let saved_idx = self.idx;
-                let saved_ub_len = self.unconditional_borrows.len();
-                let mut saved_params: SmallVec<[(u32, Option<RcVarInfo>, DerivedUndo); 8]> = SmallVec::with_capacity(ps.borrow().len());
+                let mut saved_params: SmallVec<[(u32, Option<RcVarInfo>); 8]> = SmallVec::with_capacity(ps.borrow().len());
                 for i in 0..ps.borrow().len() {
                     let p = ps.borrow().get(i).unwrap();
                     let pid = self.intern(p.fvar_id());
@@ -9587,11 +9610,7 @@ impl ExplicitRcCtx {
                         idx: self.idx,
                         ctor_info: None,
                     });
-                    let undo = self.push_derived_value(&[], pid);
-                    if p.borrow() && is_possible_ref {
-                        self.unconditional_borrows.push(pid);
-                    }
-                    saved_params.push((pid, old, undo));
+                    saved_params.push((pid, old));
                     self.idx += 1;
                 }
                 let saved_live = std::mem::take(&mut self.live_vars);
@@ -9602,11 +9621,9 @@ impl ExplicitRcCtx {
                     None => None,
                 };
                 let jp_live = std::mem::replace(&mut self.live_vars, saved_live);
-                for (pid, old, undo) in saved_params.into_iter().rev() {
-                    self.pop_derived_value(undo);
+                for (pid, old) in saved_params.into_iter().rev() {
                     self.var_map[pid as usize] = old;
                 }
-                self.unconditional_borrows.truncate(saved_ub_len);
                 self.idx = saved_idx;
                 let Some(new_val) = val_res2 else { return Ok(None); };
                 let new_decl = if new_val.borrow().same(old_val.borrow()) {
@@ -9743,7 +9760,7 @@ impl ExplicitRcCtx {
             LcnfCodeView::Jmp(jx) => {
                 let Some(jp_id) = self.get_id(jx.fvar_id()) else { return Ok(None); };
                 let Some(jp_live) = self.jp_live_map.get(&jp_id).cloned() else { return Ok(None); };
-                self.live_vars = self.add_borrows(jp_live);
+                self.live_vars = jp_live;
                 let ps_obj = match self.jp_params_map.get(&jp_id) {
                     Some(ps) => ps.clone(),
                     None => match fvar_hashmap_find(self.lctx.borrow().fun_decls_impure(), jx.fvar_id()) {
@@ -9764,7 +9781,7 @@ impl ExplicitRcCtx {
                 Ok(Some(new_code))
             }
             LcnfCodeView::Return(rx) => {
-                self.live_vars = self.add_borrows(RcLiveVars::default());
+                self.live_vars = self.ret_live_vars.clone();
                 let id = self.intern(rx.fvar_id());
                 let Some(is_possible_ref) = self.var_map[id as usize].as_ref().map(|i| i.is_possible_ref) else {
                     return Ok(None);
@@ -9806,7 +9823,7 @@ impl ExplicitRcCtx {
                 }
             }
             LcnfCodeView::Unreach(_) => {
-                self.live_vars = self.add_borrows(RcLiveVars::default());
+                self.live_vars = self.ret_live_vars.clone();
                 Ok(Some(code))
             }
             _ => Ok(None),
@@ -9827,9 +9844,10 @@ lean_rt::prim! {
             lctx,
             fvar_to_id: HashTable::new(),
             id_to_fvar: Vec::new(),
-            reset_targets: BitSet::default(),
-            unconditional_borrows: Vec::new(),
+            type_is_possible_ref: Vec::new(),
             derived: Vec::new(),
+            borrowed_values: BitSet::default(),
+            ret_live_vars: RcLiveVars::default(),
             var_map: Vec::new(),
             jp_live_map: FxHashMap::default(),
             jp_params_map: FxHashMap::default(),
@@ -9840,11 +9858,15 @@ lean_rt::prim! {
             sig_cache: HashTable::new(),
         };
         let params = decl.borrow().to_signature().params().to_owned();
-        // 1. collectResetTargets
-        if !ctx.collect_reset_targets(code.borrow()) {
+        // 1. CollectDerivedValInfo.collect
+        for i in 0..params.borrow().len() {
+            ctx.visit_param(rt, params.borrow().get(i).unwrap())?;
+        }
+        if !ctx.collect_derived_code(rt, code.borrow())? {
             drop(ctx);
             return rt.fallback_fn((decl, c_ctx, c_st, core_ctx, core_st, w));
         }
+        ctx.init_ret_live_vars();
         // 2. withParams decl.params { code.explicitRc >>= addDecForDeadParams decl.params }
         for i in 0..params.borrow().len() {
             let p = params.borrow().get(i).unwrap();
@@ -9857,10 +9879,6 @@ lean_rt::prim! {
                 idx: ctx.idx,
                 ctor_info: None,
             });
-            let _ = ctx.push_derived_value(&[], pid);
-            if p.borrow() && is_possible_ref {
-                ctx.unconditional_borrows.push(pid);
-            }
             ctx.idx += 1;
         }
         let Some(code1) = ctx.code_explicit_rc(rt, code.clone())? else {

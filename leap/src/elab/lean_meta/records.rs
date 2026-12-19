@@ -344,8 +344,7 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
             let rev_deps = Obj::array_of(info.perms.rev_deps.iter().map(|ds| Obj::array_of(ds.iter().map(|d| nats(d.iter().map(|&k| k as u32))))));
             let (n, lparams, ty, value) = (nm(rt, *name), names(rt, &info.lparams), expr(rt, info.fun_types[i]), expr(rt, info.values[i]));
             let (decl_names, non_rec) = (names(rt, &info.decl_names), nm(rt, info.non_rec));
-            let fix_eq = match info.fix_eq { Some(f) => Obj::some(nm(rt, f)), None => Obj::none() };
-            let out = calls::partial_fixpoint_entries(rt, n, lparams, ty, value, decl_names, non_rec, kinds, nat(info.perms.num_fixed as u32), perms, rev_deps, fix_eq, Erased);
+            let out = calls::partial_fixpoint_entries(rt, n, lparams, ty, value, decl_names, non_rec, kinds, nat(info.perms.num_fixed as u32), perms, rev_deps, Erased);
             entries(rt, out, "Leap.partialFixpointEntries")?
         }
         Record::Tag(Tag::WfRec, name) => {

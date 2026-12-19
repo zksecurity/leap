@@ -37,7 +37,7 @@ pub enum MsgData {
     /// `mkHasTypeButIsExpectedMsg actual expected`.
     HasTypeButIsExpected(Expr, Expr),
     /// A pair of indented terms with `addPPExplicitToExposeDiff` applied when rendered.
-    ExprDiff { before: &'static str, lhs: Expr, between: &'static str, rhs: Expr, disable_smart_unfolding: bool },
+    ExprDiff { before: &'static str, lhs: Expr, between: &'static str, rhs: Expr },
     /// `MessageData.note` of the parts composed.
     Note(Vec<MsgData>),
     /// `MessageData.hint'`.
@@ -265,7 +265,7 @@ impl MsgData {
             MsgData::HasTypeButIsExpected(a, b) => {
                 out.push_str(&format!("has type\n  {}\nbut is expected to have type\n  {}", show(*a), show(*b)));
             }
-            MsgData::ExprDiff { before, lhs, between, rhs, .. } => {
+            MsgData::ExprDiff { before, lhs, between, rhs } => {
                 out.push_str(before);
                 out.push_str("\n  ");
                 out.push_str(&show(*lhs));

@@ -2569,7 +2569,7 @@ impl Fun<'_> {
 /// index's `HashMap` (its `DHashMap.Raw` at run time) and `AsyncConsts`; and the impure phase's `obj` and `tobj` of a
 /// `case` with only a default, which stand for any type. A `case` on any other type reads its object's tag, and the
 /// projections of its alternatives read their fields.
-const HOST_CASED: [&str; 9] = ["Lean.Expr", "Lean.Level", "Lean.SMap", "Std.DHashMap.Raw", "Std.HashMap.Raw", "Lean.AsyncConsts", "Lean.Meta.DiscrTree.Trie", "obj", "tobj"];
+const HOST_CASED: [&str; 8] = ["Lean.Expr", "Lean.Level", "Lean.SMap", "Std.DHashMap.Raw", "Std.HashMap.Raw", "Lean.AsyncConsts", "obj", "tobj"];
 
 
 /// Variables in `code` that can never hold a host external object: created by constructor/closure/box expressions,

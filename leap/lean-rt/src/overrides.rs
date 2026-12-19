@@ -3484,8 +3484,8 @@ impl ParamAt<2> for LeapSimpTrieAdded { type T = DiscrTrie<MetaSimpTheorem>; }
 impl ParamAt<3> for LeapSimpTrieAdded { type T = Array<MetaSimpTheorem>; }
 impl Signature for LeapSimpTrieAdded {
     const NAME: &'static str = "Leap.simpTrieAdded";
-    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, PhmNode<SimpOrigin, Any>> as Param>::PASS, <Obj<DiscrTrie<MetaSimpTheorem>> as Param>::PASS, <Obj<DiscrTrie<MetaSimpTheorem>> as Param>::PASS, <Obj<Array<MetaSimpTheorem>> as Param>::PASS], result: <Obj<Array<MetaSimpTheorem>> as Give>::PASS };
-    type Params<'a> = (Ref<'a, PhmNode<SimpOrigin, Any>>, Obj<DiscrTrie<MetaSimpTheorem>>, Obj<DiscrTrie<MetaSimpTheorem>>, Obj<Array<MetaSimpTheorem>>, );
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, PhmNode<SimpOrigin, Any>> as Param>::PASS, <Ref<'static, DiscrTrie<MetaSimpTheorem>> as Param>::PASS, <Ref<'static, DiscrTrie<MetaSimpTheorem>> as Param>::PASS, <Obj<Array<MetaSimpTheorem>> as Param>::PASS], result: <Obj<Array<MetaSimpTheorem>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, PhmNode<SimpOrigin, Any>>, Ref<'a, DiscrTrie<MetaSimpTheorem>>, Ref<'a, DiscrTrie<MetaSimpTheorem>>, Obj<Array<MetaSimpTheorem>>, );
     type Result = Obj<Array<MetaSimpTheorem>>;
     #[inline(always)]
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }

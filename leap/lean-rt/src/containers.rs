@@ -525,40 +525,35 @@ impl<'a, T> Ref<'a, crate::views::DiscrTrie<T>> {
         unsafe { self.cast() }
     }
 
-    /// The concrete constructor and fields of a non-external `DiscrTrie`, or `None` if `self` is an unresolved
+    /// The `(vs, children)` fields of a concrete (non-external) `DiscrTrie.node`, or `None` if `self` is an unresolved
     /// stand-in external object.
     #[inline(always)]
-    pub fn try_concrete(self) -> Option<ConcreteDiscrTrie<'a, T>> {
+    pub fn try_node_fields(
+        self,
+    ) -> Option<(
+        Ref<'a, Array<T>>,
+        Ref<'a, Array<crate::view::Prod<crate::views::DiscrKey, crate::views::DiscrTrie<T>>>>,
+    )> {
         if self.is_external() {
             return None;
         }
-        // SAFETY: `self` is a non-external `DiscrTrie` (`chain` = tag 0, `node` = tag 1, both with 2 object fields).
-        unsafe {
-            match self.obj_tag() {
-                0 => Some(ConcreteDiscrTrie::Chain {
-                    key: self.obj_field(0, 2, 0),
-                    child: self.obj_field(0, 2, 1),
-                }),
-                1 => Some(ConcreteDiscrTrie::Node {
-                    vs: self.obj_field(1, 2, 0),
-                    children: self.obj_field(1, 2, 1),
-                }),
-                t => unreachable!("a Lean.Meta.DiscrTree.Trie of constructor index {t}"),
-            }
-        }
+        // SAFETY: `self` is a non-external `DiscrTrie.node` (constructor 0 with 2 object fields).
+        unsafe { Some((self.obj_field(0, 2, 0), self.obj_field(0, 2, 1))) }
     }
-}
 
-/// A concrete (non-external) `Lean.Meta.DiscrTree.Trie` node, inspected without a runtime.
-pub enum ConcreteDiscrTrie<'a, T> {
-    Chain {
-        key: Ref<'a, crate::views::DiscrKey>,
-        child: Ref<'a, crate::views::DiscrTrie<T>>,
-    },
-    Node {
-        vs: Ref<'a, Array<T>>,
-        children: Ref<'a, Array<crate::view::Prod<crate::views::DiscrKey, crate::views::DiscrTrie<T>>>>,
-    },
+    /// The `vs` array of a concrete `DiscrTrie.node`, or `None` if `self` is a stand-in external object.
+    #[inline(always)]
+    pub fn try_vs(self) -> Option<Ref<'a, Array<T>>> {
+        self.try_node_fields().map(|(vs, _)| vs)
+    }
+
+    /// The `children` array of a concrete `DiscrTrie.node`, or `None` if `self` is a stand-in external object.
+    #[inline(always)]
+    pub fn try_children(
+        self,
+    ) -> Option<Ref<'a, Array<crate::view::Prod<crate::views::DiscrKey, crate::views::DiscrTrie<T>>>>> {
+        self.try_node_fields().map(|(_, children)| children)
+    }
 }
 
 /// Owned Lean object roots verified free of mutable cells, tasks, and non-`Send` externals, with atomic refcounts.
@@ -678,11 +673,7 @@ mod tests {
         assert!(r.is_persistent());
         r.get().0.borrow_mut().push(2);
         let seen = r.stand_in();
-        assert!(seen.try_concrete().is_none());
-        let leaf = Obj::<crate::views::DiscrTrie<Any>>::node(Obj::empty(), Obj::empty());
-        assert!(matches!(leaf.borrow().try_concrete(), Some(ConcreteDiscrTrie::Node { .. })));
-        let chain = Obj::<crate::views::DiscrTrie<Any>>::chain(Obj::<crate::views::DiscrKey>::star(), leaf);
-        assert!(matches!(chain.borrow().try_concrete(), Some(ConcreteDiscrTrie::Chain { .. })));
+        assert!(seen.try_node_fields().is_none());
         let back = seen.external::<Pending>().expect("an external of the kind");
         assert_eq!(*back.get().0.borrow(), vec![1, 2]);
         assert!(back.same(r));

@@ -84,96 +84,18 @@ pub(crate) fn resolve_with_code<H: Host>(rt: &mut Rt<H>, promise: Ref<'_, Promis
     crate::tasks::resolve(rt, promise, v)
 }
 
-/// `Some(err)` when `size` is zero: libuv reports an empty receive buffer as `UV_ENOBUFS`, which reads as a resource
-/// shortage rather than an invalid argument.
-pub(crate) fn recv_size_error(size: u64) -> Option<R<crate::obj::Obj>> {
-    (size == 0).then(|| super::io::invalid_argument("receive buffer size must be positive"))
-}
-
 crate::prim! {
-    /// `Std.Internal.UV.Loop.configure (options : @&) : IO Unit`: { accumulateIdleTime, blockSigProfSignal : Bool }.
-    pub(crate) fn loop_configure(rt, options: crate::obj::Ref, _w: crate::typed::Erased) -> crate::obj::Obj {
-        uv_status(ffi::loop_configure(options.scalar_field::<u8>(0, 0) != 0, options.scalar_field::<u8>(0, 1) != 0))
+    /// `Std.Internal.UV.Loop.configure (options)`: { accumulateIdleTime, blockSigProfSignal : Bool }.
+    pub(crate) fn loop_configure(rt, options: crate::obj::Obj, _w: crate::typed::Erased) -> crate::obj::Obj {
+        let o = options.borrow();
+        let r = ffi::loop_configure(o.scalar_field::<u8>(0, 0) != 0, o.scalar_field::<u8>(0, 1) != 0);
+        if r != 0 { return uv_fail(r); }
+        Ok(crate::obj::Obj::scalar(0))
     }
 }
 crate::prim! {
     /// `Std.Internal.UV.Loop.alive`.
     pub(crate) fn loop_alive(rt, _w: crate::typed::Erased) -> bool {
-        if !inside_run() {
-            poll_nowait(rt)?;
-        }
         Ok(ffi::loop_alive())
-    }
-}
-
-#[cfg(all(test, not(miri)))]
-mod tests {
-    use super::*;
-    use crate::interp::{Host, R, Rt};
-    use crate::obj::{Obj, Ref};
-    use crate::typed::{Plain, Typed};
-
-    struct NoHost;
-    impl Host for NoHost {
-        fn can_hold_local_handles(&self) -> bool { false }
-        fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
-        fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
-        fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
-    }
-
-    fn call(rt: &mut Rt<NoHost>, p: Typed<NoHost>, args: &[u64]) -> Obj {
-        let w = (p.imp)(rt, args).unwrap_or_else(|e| panic!("prim trapped: {e:?}"));
-        <Obj as Plain>::decode(w).expect("object result")
-    }
-
-    fn ref_word(o: &Obj) -> u64 { o.borrow().addr() as u64 }
-    fn is_ok(o: Ref<'_>) -> bool { !o.is_scalar() && o.tag() == 0 }
-    fn is_err(o: Ref<'_>) -> bool { !o.is_scalar() && o.tag() == 1 }
-
-    #[test]
-    fn uv_436_contracts() {
-        let mut rt = Rt::new(NoHost);
-
-        // `Loop.configure` returns `IO Unit` (`EST.Out.ok ()`: tag 0 heap ctor, not scalar 0).
-        let opts = Obj::ctor(0, [], 2);
-        let res = call(&mut rt, loop_configure(), &[ref_word(&opts), 1]);
-        assert!(is_ok(res.borrow()), "Loop.configure must return EST.Out.ok");
-        assert_eq!(res.borrow().field(0).unbox(), 0);
-
-        // `System.osSetPriority` out-of-range i64 returns `EST.Out.error` (tag 1).
-        let res = call(&mut rt, system::os_setpriority(), &[0, (i32::MAX as i64 + 1) as u64, 1]);
-        assert!(is_err(res.borrow()), "out-of-range priority must error");
-
-        // `System.random` > 0x7FFF_FFFF returns `EST.Out.error` (UV_E2BIG) without allocating.
-        let res = call(&mut rt, system::random(), &[0x8000_0000, 1]);
-        assert!(is_err(res.borrow()), "oversized random request must error");
-
-        // `TCP.Socket.recv?` with size 0 returns `EST.Out.error` (invalidArgument), and `waitAcceptable` before
-        // `listen` returns `EST.Out.error` (invalidArgument).
-        let sock_res = call(&mut rt, tcp::tcp_new(), &[1]);
-        assert!(is_ok(sock_res.borrow()));
-        let sock = sock_res.borrow().field(0).to_owned();
-        let recv0 = call(&mut rt, tcp::tcp_recv(), &[ref_word(&sock), 0, 1]);
-        assert!(is_err(recv0.borrow()), "tcp_recv(0) must error");
-        let wait_acc = call(&mut rt, tcp::tcp_wait_acceptable(), &[ref_word(&sock), 1]);
-        assert!(is_err(wait_acc.borrow()), "waitAcceptable on non-listening socket must error");
-
-        // `UDP.Socket.recv` with size 0 returns `EST.Out.error` (invalidArgument).
-        let udp_res = call(&mut rt, udp::udp_new(), &[1]);
-        assert!(is_ok(udp_res.borrow()));
-        let usock = udp_res.borrow().field(0).to_owned();
-        let urecv0 = call(&mut rt, udp::udp_recv(), &[ref_word(&usock), 0, 1]);
-        assert!(is_err(urecv0.borrow()), "udp_recv(0) must error");
-
-        // `Timer.mk` with timeout 0 & repeating=true starts, cancels, and stops cleanly without leaking.
-        let t_res = call(&mut rt, timer::timer_mk(), &[0, 1, 1]);
-        assert!(is_ok(t_res.borrow()));
-        let t = t_res.borrow().field(0).to_owned();
-        let p_res = call(&mut rt, timer::timer_next(), &[ref_word(&t), 1]);
-        assert!(is_ok(p_res.borrow()));
-        let _ = call(&mut rt, timer::timer_cancel(), &[ref_word(&t), 1]);
-        let _ = call(&mut rt, timer::timer_stop(), &[ref_word(&t), 1]);
-        drop((p_res, t, t_res, urecv0, usock, udp_res, wait_acc, recv0, sock, sock_res, opts, res));
-        while run_once(&mut rt).unwrap() {}
     }
 }

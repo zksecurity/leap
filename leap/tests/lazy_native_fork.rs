@@ -4,7 +4,7 @@ use lean_native::{compile, emit, link, tools};
 use lean_rt::interp::{Host, R, Rt};
 use lean_rt::native::{Image, ModuleSource};
 use lean_rt::obj::{Obj, Ref};
-use lean_rt::view::{Array, Nat, Opt, Str};
+use lean_rt::view::{Array, Nat, Str};
 use lean_rt::views::{IrArg, IrDecl, IrDeclInfo, IrExpr, IrFnBody, IrLitVal, IrParam, IrType, Name};
 use leap_sys::process;
 use std::io::{Read, Write};
@@ -29,8 +29,7 @@ fn mk_decl_call(name: &str, callee: &str) -> Obj<IrDecl> {
         e,
         Obj::<IrFnBody>::ret(Obj::<IrArg>::var(Obj::<Nat>::small(1))),
     );
-    let none: Obj<Opt<Name>> = Obj::scalar(0).downcast().unwrap();
-    let info = Obj::<IrDeclInfo>::new(none, Obj::<Nat>::small(0), Obj::<Nat>::small(1));
+    let info: Obj<IrDeclInfo> = Obj::scalar(0).downcast().unwrap();
     Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), xs, Obj::<IrType>::object(), body, info)
 }
 
@@ -45,8 +44,7 @@ fn mk_decl_str_lit(name: &str, text: &str) -> Obj<IrDecl> {
         e,
         Obj::<IrFnBody>::ret(Obj::<IrArg>::var(Obj::<Nat>::small(1))),
     );
-    let none: Obj<Opt<Name>> = Obj::scalar(0).downcast().unwrap();
-    let info = Obj::<IrDeclInfo>::new(none, Obj::<Nat>::small(0), Obj::<Nat>::small(1));
+    let info: Obj<IrDeclInfo> = Obj::scalar(0).downcast().unwrap();
     Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), xs, Obj::<IrType>::object(), body, info)
 }
 

@@ -33,7 +33,6 @@ CompPoly/Bivariate/Kronecker.lean
 CompPoly/Bivariate/ToPoly.lean
 CompPoly/Data/Array/Lemmas.lean
 CompPoly/Data/ByteArray/Pack.lean
-CompPoly/Data/ByteArray/PackConfig.lean
 CompPoly/Data/ByteArray/Packed.lean
 CompPoly/Data/Bytes/Vector.lean
 CompPoly/Data/Classes/CanonicalNat.lean
@@ -46,7 +45,6 @@ CompPoly/Data/MvPolynomial/Notation.lean
 CompPoly/Data/Nat/Bitwise.lean
 CompPoly/Data/Polynomial/Frobenius.lean
 CompPoly/Data/Polynomial/RabinCertificate.lean
-CompPoly/Data/Polynomial/RabinCertificateBinary.lean
 CompPoly/Data/RingTheory/AlgebraTower/Basis.lean
 CompPoly/Data/RingTheory/AlgebraTower/Coordinates.lean
 CompPoly/Data/RingTheory/CanonicalEuclideanDomain.lean
@@ -62,7 +60,6 @@ CompPoly/Fields/BabyBear/FastExt4.lean
 CompPoly/Fields/BabyBear/InterpolateCoset.lean
 CompPoly/Fields/Basic.lean
 CompPoly/Fields/Binary/AdditiveNTT/Algorithm.lean
-CompPoly/Fields/Binary/AdditiveNTT/Coset.lean
 CompPoly/Fields/Binary/AdditiveNTT/Impl.lean
 CompPoly/Fields/Binary/AdditiveNTT/NovelPolynomialBasis.lean
 CompPoly/Fields/Binary/Aes/Bytes.lean
@@ -70,19 +67,14 @@ CompPoly/Fields/Binary/Aes/Certificate.lean
 CompPoly/Fields/Binary/Aes/Ghash.lean
 CompPoly/Fields/Binary/BF128Ghash/Arithmetic.lean
 CompPoly/Fields/Binary/BF128Ghash/Basic.lean
-CompPoly/Fields/Binary/BF128Ghash/Fast/Basic.lean
-CompPoly/Fields/Binary/BF128Ghash/Fast/Defs.lean
-CompPoly/Fields/Binary/BF128Ghash/Fast/Square.lean
 CompPoly/Fields/Binary/BF128Ghash/Impl.lean
+CompPoly/Fields/Binary/BF128Ghash/XPowTwoPowGcdCertificate.lean
 CompPoly/Fields/Binary/BF64/BaseCertificate.lean
 CompPoly/Fields/Binary/BF64/Basic.lean
 CompPoly/Fields/Binary/BF64/Bytes.lean
-CompPoly/Fields/Binary/BF64/Ext2.lean
 CompPoly/Fields/Binary/BF64/Ext3.lean
-CompPoly/Fields/Binary/BF64/Fast/Kernel.lean
 CompPoly/Fields/Binary/BF64/Reduce.lean
 CompPoly/Fields/Binary/Common.lean
-CompPoly/Fields/Binary/Common/Word.lean
 CompPoly/Fields/Binary/Tower/Abstract/Core.lean
 CompPoly/Fields/Binary/Tower/Bytes.lean
 CompPoly/Fields/Binary/Tower/Concrete/Algebra.lean
@@ -104,7 +96,6 @@ CompPoly/Fields/Extension/Bytes.lean
 CompPoly/Fields/Extension/Cardinality.lean
 CompPoly/Fields/Extension/Field.lean
 CompPoly/Fields/Extension/Map.lean
-CompPoly/Fields/Extension/Quadratic.lean
 CompPoly/Fields/Goldilocks.lean
 CompPoly/Fields/Goldilocks/Basic.lean
 CompPoly/Fields/Hachi.lean
@@ -119,12 +110,13 @@ CompPoly/Fields/KoalaBear/InterpolateCoset.lean
 CompPoly/Fields/Mersenne31/Basic.lean
 CompPoly/Fields/Mersenne31/Bytes.lean
 CompPoly/Fields/Mersenne31/Fast.lean
-CompPoly/Fields/Montgomery/Divstep.lean
 CompPoly/Fields/Montgomery/InterpolateCosetPackedCorrectness.lean
 CompPoly/Fields/Montgomery/Native32Bytes.lean
 CompPoly/Fields/Montgomery/Native64x4Field.lean
 CompPoly/Fields/Montgomery/Native64x4Inv.lean
 CompPoly/Fields/Montgomery/Native64x4Mul.lean
+CompPoly/Fields/Montgomery/Native64x8Field.lean
+CompPoly/Fields/Montgomery/Native64x8Inv.lean
 CompPoly/Fields/Pasta.lean
 CompPoly/Fields/Pasta/Basic.lean
 CompPoly/Fields/Secp256k1.lean
@@ -154,7 +146,6 @@ CompPoly/LinearAlgebra/PolynomialMatrix/Operations.lean
 CompPoly/LinearAlgebra/PolynomialMatrix/RowSpan.lean
 CompPoly/LinearAlgebra/PolynomialMatrix/Shifted.lean
 CompPoly/LinearAlgebra/TensorProduct/Basis.lean
-CompPoly/Multilinear/ArrayKernels.lean
 CompPoly/Multilinear/Basic.lean
 CompPoly/Multilinear/Bytes.lean
 CompPoly/Multilinear/ManyEval.lean
@@ -166,7 +157,6 @@ CompPoly/Multivariate/MvPolyEquiv/Eval.lean
 CompPoly/Multivariate/Operations.lean
 CompPoly/Multivariate/Unlawful.lean
 CompPoly/Multivariate/VarsDegrees.lean
-CompPoly/ToMathlib/MvPolynomial/Nullstellensatz.lean
 CompPoly/ToMathlib/Order/WithBot.lean
 CompPoly/ToMathlib/Polynomial/BivariateMultiplicity.lean
 CompPoly/ToMathlib/Polynomial/Irreducible.lean
@@ -195,6 +185,7 @@ CompPoly/Univariate/NTTFast/Butterfly.lean
 CompPoly/Univariate/NTTFast/Correctness.lean
 CompPoly/Univariate/NTTFast/Correctness/Radix4DIT.lean
 CompPoly/Univariate/NTTFast/Interpolation.lean
+CompPoly/Univariate/NTTFast/Natural.lean
 CompPoly/Univariate/NTTFast/Packed/BitReversal.lean
 CompPoly/Univariate/NTTFast/Packed/Columns.lean
 CompPoly/Univariate/NTTFast/Packed/ColumnsCorrectness.lean
@@ -221,7 +212,6 @@ CompPoly/Univariate/Raw/Core.lean
 CompPoly/Univariate/Raw/Division.lean
 CompPoly/Univariate/Raw/Ops.lean
 CompPoly/Univariate/Raw/Proofs.lean
-CompPoly/Univariate/Raw/Size.lean
 CompPoly/Univariate/ReedSolomon.lean
 CompPoly/Univariate/ReedSolomon/GaoNTT.lean
 CompPoly/Univariate/Roots.lean

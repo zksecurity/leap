@@ -323,40 +323,6 @@ impl<C: Core> Elab<C> {
         let name = self.m.st().names.str(ind, "ctorIdx");
         Ok(Some(Const { name, lparams: c.lparams.clone(), ty, kind: Kind::Def { value, hints, all: Block::Alone, partial: false }, unsafe_: c.unsafe_ }))
     }
-
-    /// Lean's `Compiler.LCNF.isRuntimeBuiltinType`: inductive types whose runtime representation does
-    /// not carry a normal constructor tag.
-    pub(super) fn is_runtime_builtin_type(&self, ind: Name) -> bool {
-        matches!(
-            self.m.st_ref().names.display(ind).as_str(),
-            "String" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
-                | "Float" | "Float32" | "Thunk" | "Task"
-                | "Array" | "ByteArray" | "FloatArray" | "Nat" | "Int"
-        )
-    }
-
-    /// Lean's `mkCtorIdxImpl`: `unsafe def I.ctorIdx._impl : declType := fun params indices x => @getObjTagNat.{u} (I params indices) x`.
-    pub(super) fn mk_ctor_idx_impl(&mut self, ind: Name, lparams: &[Name], decl_type: Expr) -> R<Const> {
-        let ctor_idx = self.m.st().names.str(ind, "ctorIdx");
-        let impl_name = self.m.st().names.str(ctor_idx, "_impl");
-        let get_obj_tag = self.m.n("getObjTagNat");
-        let lctx = self.m.lctx();
-        let (args, _) = self.m.forall_telescope(decl_type);
-        let discr = *args.last().expect("ctorIdx takes a discriminant");
-        let ind_type = self.m.infer(discr)?;
-        let u = self.m.get_level(ind_type)?;
-        let tag_fn = self.m.st().cnst(get_obj_tag, &[u]);
-        let body = self.m.st().apps(tag_fn, &[ind_type, discr]);
-        let value = self.m.mk_lambda(&args, body)?;
-        self.m.set_lctx(lctx);
-        Ok(Const {
-            name: impl_name,
-            lparams: lparams.to_vec(),
-            ty: decl_type,
-            kind: Kind::Def { value, hints: crate::env::Hints::Opaque, all: Block::Alone, partial: false },
-            unsafe_: true,
-        })
-    }
 }
 
 

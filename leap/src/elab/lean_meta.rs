@@ -142,6 +142,7 @@ const KEPT_RECORDED_EXTENSIONS: &[&str] = &["Lean.Elab.Term.termElabAttribute", 
 /// The interpreter's host: the elaborator it runs on behalf of.
 pub struct MetaHost<C: Core> {
     elab: lend::ElabSlot<C>,
+    stage0: bool,
     /// Frontend output written directly to the process, such as the profiler's listening address.
     console_to_process: bool,
     /// Native names as Lean objects (persistent), and the native names of persistent Lean names by address.
@@ -575,6 +576,7 @@ impl<C: Core> TaskContext<C> {
 }
 
 impl<C: Core> Host for MetaHost<C> {
+    fn is_stage0(&self) -> bool { self.stage0 }
     fn can_hold_local_handles(&self) -> bool { self.has_elab() }
     fn cell_context(rt: &Rt<Self>) -> &usize { env::cell_context(rt) }
     /// Printed output goes into the message lines of the module elaborating.
@@ -928,6 +930,8 @@ thread_local! {
     static STARTUP_ROOTS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
     /// Whether this process runs a program (`--run-main`).
     static RUNNING_PROGRAM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The bootstrap compiler's runtime stage for a build of the toolchain.
+    static STAGE0: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The file build's own modules, excluded from stock image extension entries even when loaded by `LeapMeta`.
     static BUILD_MODULES: std::cell::RefCell<rustc_hash::FxHashSet<String>> = std::cell::RefCell::new(Default::default());
     /// The toolchain our stack built ([`toolchain_set`]), once read.
@@ -2141,6 +2145,7 @@ fn load_images(path: &str, names: Vec<String>) -> Images {
 fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImports<MetaHost<C>>>) -> (Rt<MetaHost<C>>, Images) {
     let host = MetaHost {
         elab: lend::ElabSlot::empty(),
+        stage0: STAGE0.get(),
         console_to_process: false,
         names: Default::default(),
         native_names: Default::default(),
@@ -3321,8 +3326,7 @@ pub fn partial_fixpoint_eqn_info<C: Core>(
         fun_types.push(ty);
         values.push(val);
     }
-    let fix_eq = info.fix_eq().get().map(|n| syntax::native_name_ref(&mut rt.host, n));
-    Some(EqnInfo { decl_names, non_rec, perms, types, fun_types, values, lparams, fix_eq })
+    Some(EqnInfo { decl_names, non_rec, perms, types, fun_types, values, lparams })
 }
 
 /// The planned target and scoped layer through which a zygote folds each hot scoped extension's imported state for its
@@ -5729,9 +5733,10 @@ fn initialized_at_start(im: &lean_rt::images::Images, roots: Option<&[String]>) 
     seen
 }
 
-pub fn set_build_imports(names: &[String], startup: Vec<String>, build_modules: &[String], dependencies: Vec<(String, DependencyImage)>) {
+pub fn set_build_imports(names: &[String], startup: Vec<String>, build_modules: &[String], dependencies: Vec<(String, DependencyImage)>, stage0: bool) {
     IMPORTS.with(|i| *i.borrow_mut() = Some(names.to_vec()));
     STARTUP_ROOTS.with(|r| *r.borrow_mut() = Some(startup));
+    STAGE0.set(stage0);
     BUILD_MODULES.with(|b| *b.borrow_mut() = build_modules.iter().cloned().collect());
     DEPENDENCY_IMAGES.with(|d| *d.borrow_mut() = dependencies.into_iter().collect());
 }
@@ -6864,13 +6869,13 @@ impl<C: Core> Elab<C> {
             let frozen = frozen.map_err(|Trap(t)| crate::meta::Ex::error(format!("freeze lint context: {t}")))?;
             (frozen, has_stateful)
         };
-        // Stock `runLintersAsync` (skipped on partial syntax under `suppressElabErrors`) and
-        // `runStatefulLintersAsync` each advance the parent command's `auxDeclNGen` via `wrapAsync`
-        // when spawning their linter task (both skipped for `#guard_msgs`).
+        // Stock Lean 4.35 `runLintersAsync` and `runStatefulLintersAsync` each advance the parent
+        // command's `auxDeclNGen` via `wrapAsync` when spawning their linter task (both skipped
+        // only for `#guard_msgs`; partial syntax under `suppressElabErrors` still runs both).
         let command_aux_name_idx = self.with_command_aux_names(|me| {
             let idx = me.aux_name_idx;
             if !is_guard {
-                me.aux_name_idx += usize::from(!me.suppress_elab_errors) + usize::from(has_stateful);
+                me.aux_name_idx += 1 + usize::from(has_stateful);
             }
             idx
         });
@@ -8853,9 +8858,6 @@ impl<C: Core> Elab<C> {
         if let Some((declared, scope)) = self.declaration_options.get(&decl).cloned() {
             *self.m.opts_mut() = declared;
             self.scope.options = scope;
-        } else if self.is_imported_const(decl) {
-            *self.m.opts_mut() = self.m.project_opts();
-            self.scope.options = Default::default();
         }
         self.set_eqn_options(entries);
         let result = f(self);
@@ -9417,16 +9419,13 @@ impl<C: Core> Elab<C> {
         let kind = self.m.st_ref().names.display(stx.kind());
         if kind == "choice" {
             // Lean's `evalChoice`: the first alternative that does not reject its syntax as unsupported.
-            for (i, alt) in stx.args().to_vec().into_iter().enumerate() {
+            for alt in stx.args().to_vec() {
                 match self.backtracking(goals, |e, g| e.eval_tactic(&alt, g)) {
                     Err(ex) => return Some(Err(ex)),
                     Ok(Err(crate::meta::Caught::Error(ref msg)))
                         if msg.formatted().is_some_and(|m| m.starts_with("unsupported syntax")) => continue,
                     Ok(Err(crate::meta::Caught::UnsupportedSyntax)) => continue,
-                    Ok(Ok(())) => {
-                        self.push_info_leaf(super::info_tree::Info::ChoiceResolution { stx: stx.clone(), chosen_alt_idx: i });
-                        return Some(Ok(()));
-                    }
+                    Ok(Ok(())) => return Some(Ok(())),
                     Ok(Err(caught)) => return Some(Err(caught.raise())),
                 }
             }

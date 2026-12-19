@@ -694,16 +694,11 @@ impl<C: Core> Elab<C> {
         let base = self.save_elab();
         let mut results: AppResults<C::Snap> = Vec::new();
         self.elab_app_fn(f, Vec::new(), &named, &args, expected, false, ellipsis, false, &base, &mut results)?;
-        let commit = |me: &mut Self, s: ElabBranch<C::Snap>, choices: Vec<(Syntax, usize)>, ok: bool| {
+        let commit = |me: &mut Self, s: ElabBranch<C::Snap>, _choices: Vec<(Syntax, usize)>, _ok: bool| {
             me.goto_elab(&base, &s);
             me.info.assignment = s.info_assignment;
             if me.info.enabled {
                 me.info.trees.extend(s.info_trees);
-            }
-            if ok {
-                for (stx, chosen_alt_idx) in choices {
-                    me.push_info_leaf(super::info_tree::Info::ChoiceResolution { stx, chosen_alt_idx });
-                }
             }
         };
         if results.len() == 1 {
@@ -711,10 +706,6 @@ impl<C: Core> Elab<C> {
             let ok = r.is_ok();
             if let Some(s) = snap {
                 commit(self, s, choices, ok);
-            } else if ok {
-                for (stx, chosen_alt_idx) in choices {
-                    self.push_info_leaf(super::info_tree::Info::ChoiceResolution { stx, chosen_alt_idx });
-                }
             }
             return r;
         }
@@ -774,7 +765,6 @@ impl<C: Core> Elab<C> {
             }
             let interpretations = if fully.is_empty() { &ok } else { &fully };
             let mut messages = Vec::with_capacity(interpretations.len());
-            let mut choice_children = Vec::new();
             for &i in interpretations {
                 let (result, branch, _) = &results[i];
                 let branch = branch.as_ref().unwrap();
@@ -782,47 +772,12 @@ impl<C: Core> Elab<C> {
                 let expr = *result.as_ref().unwrap();
                 let ty = self.m.infer(expr);
                 let message = ty.map(|ty| self.msg(crate::md![expr, " : ", ty]));
-                if self.info.enabled && !branch.info_trees.is_empty() {
-                    let trees: Vec<_> = branch.info_trees.iter().cloned().filter(|t| !matches!(t, super::info_tree::Tree::Node(super::info_tree::Info::ChoiceResolution { .. }, _))).collect();
-                    if !trees.is_empty() {
-                        let partial = super::info_tree::Tree::Node(
-                            super::info_tree::Info::PartialTerm {
-                                elaborator: super::info_tree::Elaborator::Anonymous,
-                                stx: self.get_ref().clone(),
-                                lctx: self.m.lctx(),
-                                expected,
-                            },
-                            trees,
-                        );
-                        choice_children.push(super::info_tree::Tree::Context(super::info_tree::Context::Command, Box::new(partial)));
-                    }
-                }
                 self.restore_elab(&base);
                 messages.push(message?);
-            }
-            if self.info.enabled {
-                let stx = self.get_ref().clone();
-                self.push_info_tree(super::info_tree::Tree::Node(
-                    super::info_tree::Info::Choice { elaborator: super::info_tree::Elaborator::Anonymous, stx },
-                    choice_children,
-                ));
             }
             return self.with_ref(f, |me| Err(Ex::error(me.app_ambiguity(&messages))));
         }
         self.restore_elab(&base);
-        if self.info.enabled {
-            let mut choice_children = Vec::new();
-            for (_, branch, _) in &results {
-                if let Some(tree) = branch.as_ref().and_then(|b| b.info_trees.first()).cloned() {
-                    choice_children.push(super::info_tree::Tree::Context(super::info_tree::Context::Command, Box::new(tree)));
-                }
-            }
-            let stx = f.clone();
-            self.push_info_tree(super::info_tree::Tree::Node(
-                super::info_tree::Info::Choice { elaborator: super::info_tree::Elaborator::Anonymous, stx },
-                choice_children,
-            ));
-        }
         let errors = results.into_iter().filter_map(|(r, _, _)| r.err());
         self.with_ref(f, |me| me.throw_nested_errors("overloaded", errors))
     }

@@ -17,7 +17,7 @@ use num_traits::Zero;
 use smallvec::SmallVec;
 
 use super::lcnf_simp::PureOverlay;
-use super::{env, lcnf_types, terms, MetaHost};
+use super::{env, terms, MetaHost};
 
 pub(super) enum ConstFoldOut {
     None,
@@ -59,11 +59,6 @@ fn arg_fvar(args: Ref<'_, Array<LcnfArg>>, i: usize) -> Option<Ref<'_, FVarId>> 
         LcnfArgView::Fvar(f) => Some(f.fvar_id()),
         _ => None,
     }
-}
-
-#[inline]
-fn fvar_eq(a: Ref<'_, FVarId>, b: Ref<'_, FVarId>) -> bool {
-    a.same(b) || lean_rt::name::eq(a, b)
 }
 
 #[inline]
@@ -111,11 +106,9 @@ fn get_bool_lit(overlay: &PureOverlay, fv: Ref<'_, FVarId>) -> Option<bool> {
 
 #[inline]
 fn get_char_lit(overlay: &PureOverlay, fv: Ref<'_, FVarId>) -> Option<char> {
+    // Lean 4.35 `ConstantFold.lean`: `Literal Char := mkNatWrapperInstance Char.ofNat ``Char.ofNat Char.toNat`
+    // (does not match unwrapped mono `uint32` literals).
     match get_let_val(overlay, fv)?.view() {
-        LcnfLetValueView::Lit(l) => match l.value().view() {
-            LcnfLitValueView::Uint32(v) => char::from_u32(v.val()),
-            _ => None,
-        },
         LcnfLetValueView::Const(c) if is_name_2(c.decl_name(), b"Char", b"ofNat") && c.args().len() == 1 => {
             let nfv = arg_fvar(c.args(), 0)?;
             let n = get_nat_lit(overlay, nfv)?;
@@ -284,7 +277,6 @@ fn get_usize_pow2_exp(x: u64) -> Option<u64> {
 trait FoldEnv {
     fn has_shift_decl(&mut self, name: Ref<'_, Name>, phase: u8) -> R<Option<bool>>;
     fn mk_type_const(&mut self, name: Obj<Name>) -> R<Obj<Expr>>;
-    fn fold_get_obj_tag_nat(&mut self, overlay: &PureOverlay, args: Ref<'_, Array<LcnfArg>>) -> R<ConstFoldOut>;
 }
 
 struct MetaFoldEnv<'r, 'e, C: Core> {
@@ -300,10 +292,6 @@ impl<C: Core> FoldEnv for MetaFoldEnv<'_, '_, C> {
 
     fn mk_type_const(&mut self, name: Obj<Name>) -> R<Obj<Expr>> {
         terms::mk_const(self.rt, name, Obj::list_of(std::iter::empty()))
-    }
-
-    fn fold_get_obj_tag_nat(&mut self, overlay: &PureOverlay, args: Ref<'_, Array<LcnfArg>>) -> R<ConstFoldOut> {
-        fold_get_obj_tag_nat(self.rt, self.env_obj, overlay, args)
     }
 }
 
@@ -359,7 +347,6 @@ macro_rules! fold_uint_family {
                     let (a1, a2) = ($get_lit(overlay, f1), $get_lit(overlay, f2));
                     if let (Some(x), Some(y)) = (a1, a2) { return Ok(folded($mk_lv(x.wrapping_sub(y)))); }
                     if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1))); }
-                    if fvar_eq(f1, f2) { return Ok(folded($mk_lv(0))); }
                 }
                 b"mul" if n_args == 2 => {
                     let f1 = arg_fvar(args, 0);
@@ -404,7 +391,6 @@ macro_rules! fold_uint_family {
                     if let (Some(f1r), Some(_)) = (f1, f2) {
                         if a2 == Some(1) { return Ok(folded(mk_fvar_lv(f1r))); }
                     }
-                    if a1 == Some(0) { return Ok(folded($mk_lv(0))); }
                     if let Some(y) = a2 {
                         if y != 0 && y.is_power_of_two() {
                             let exp = y.trailing_zeros() as $ty;
@@ -413,22 +399,6 @@ macro_rules! fold_uint_family {
                                 args.get(0).unwrap().to_owned(), Obj::<LcnfLitValue>::$mk_lit(exp),
                             );
                         }
-                    }
-                }
-                b"mod" if n_args == 2 => {
-                    let f1 = arg_fvar(args, 0);
-                    let f2 = arg_fvar(args, 1);
-                    let a1 = f1.and_then(|f| $get_lit(overlay, f));
-                    let a2 = f2.and_then(|f| $get_lit(overlay, f));
-                    if let (Some(x), Some(y)) = (a1, a2) {
-                        return Ok(folded($mk_lv(if y == 0 { x } else { x % y })));
-                    }
-                    if let (Some(f1r), Some(_)) = (f1, f2) {
-                        if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1r))); }
-                    }
-                    if a1 == Some(0) || a2 == Some(1) { return Ok(folded($mk_lv(0))); }
-                    if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                        if fvar_eq(f1r, f2r) { return Ok(folded($mk_lv(0))); }
                     }
                 }
                 b"shiftLeft" if n_args == 2 => {
@@ -442,7 +412,6 @@ macro_rules! fold_uint_family {
                     if let (Some(f1r), Some(_)) = (f1, f2) {
                         if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1r))); }
                     }
-                    if a1 == Some(0) { return Ok(folded($mk_lv(0))); }
                 }
                 b"shiftRight" if n_args == 2 => {
                     let f1 = arg_fvar(args, 0);
@@ -455,7 +424,6 @@ macro_rules! fold_uint_family {
                     if let (Some(f1r), Some(_)) = (f1, f2) {
                         if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1r))); }
                     }
-                    if a1 == Some(0) { return Ok(folded($mk_lv(0))); }
                 }
                 b"land" if n_args == 2 => {
                     let f1 = arg_fvar(args, 0);
@@ -464,15 +432,6 @@ macro_rules! fold_uint_family {
                     let a2 = f2.and_then(|f| $get_lit(overlay, f));
                     if let (Some(x), Some(y)) = (a1, a2) { return Ok(folded($mk_lv(x & y))); }
                     if a1 == Some(0) || a2 == Some(0) { return Ok(folded($mk_lv(0))); }
-                    if let (Some(_), Some(f2r)) = (f1, f2) {
-                        if a1 == Some(<$ty>::MAX) { return Ok(folded(mk_fvar_lv(f2r))); }
-                    }
-                    if let (Some(f1r), Some(_)) = (f1, f2) {
-                        if a2 == Some(<$ty>::MAX) { return Ok(folded(mk_fvar_lv(f1r))); }
-                    }
-                    if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                        if fvar_eq(f1r, f2r) { return Ok(folded(mk_fvar_lv(f1r))); }
-                    }
                 }
                 b"lor" if n_args == 2 => {
                     let f1 = arg_fvar(args, 0);
@@ -486,10 +445,6 @@ macro_rules! fold_uint_family {
                     if let (Some(f1r), Some(_)) = (f1, f2) {
                         if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1r))); }
                     }
-                    if a1 == Some(<$ty>::MAX) || a2 == Some(<$ty>::MAX) { return Ok(folded($mk_lv(<$ty>::MAX))); }
-                    if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                        if fvar_eq(f1r, f2r) { return Ok(folded(mk_fvar_lv(f1r))); }
-                    }
                 }
                 b"xor" if n_args == 2 => {
                     let (Some(f1), Some(f2)) = (arg_fvar(args, 0), arg_fvar(args, 1)) else { return Ok(ConstFoldOut::None); };
@@ -497,17 +452,6 @@ macro_rules! fold_uint_family {
                     if let (Some(x), Some(y)) = (a1, a2) { return Ok(folded($mk_lv(x ^ y))); }
                     if a1 == Some(0) { return Ok(folded(mk_fvar_lv(f2))); }
                     if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1))); }
-                    if fvar_eq(f1, f2) { return Ok(folded($mk_lv(0))); }
-                }
-                b"complement" if n_args == 1 => {
-                    if let Some(x) = arg_fvar(args, 0).and_then(|f| $get_lit(overlay, f)) {
-                        return Ok(folded($mk_lv(!x)));
-                    }
-                }
-                b"neg" if n_args == 1 => {
-                    if let Some(x) = arg_fvar(args, 0).and_then(|f| $get_lit(overlay, f)) {
-                        return Ok(folded($mk_lv(x.wrapping_neg())));
-                    }
                 }
                 b"decEq" if n_args == 2 => {
                     if let (Some(x), Some(y)) = (
@@ -543,43 +487,9 @@ macro_rules! fold_uint_family {
                         return Ok(folded($mk_lv(n.to_u64_wrapping() as $ty)));
                     }
                 }
-                b"ofNatClamp" if n_args == 1 => {
-                    if let Some(n) = arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)) {
-                        return Ok(folded($mk_lv(n.to_machine::<$ty>().unwrap_or(<$ty>::MAX))));
-                    }
-                }
                 b"toNat" if n_args == 1 => {
                     if let Some(x) = arg_fvar(args, 0).and_then(|f| $get_lit(overlay, f)) {
                         return Ok(folded(mk_nat_lv(Obj::<Nat>::of_u64(x as u64))));
-                    }
-                }
-                b"toUInt8" if n_args == 1 && $bits != 8 => {
-                    if let Some(x) = arg_fvar(args, 0).and_then(|f| $get_lit(overlay, f)) {
-                        return Ok(folded(mk_u8_lv(x as u8)));
-                    }
-                }
-                b"toUInt16" if n_args == 1 && $bits != 16 => {
-                    if let Some(x) = arg_fvar(args, 0).and_then(|f| $get_lit(overlay, f)) {
-                        return Ok(folded(mk_u16_lv(x as u16)));
-                    }
-                }
-                b"toUInt32" if n_args == 1 && $bits != 32 => {
-                    if let Some(x) = arg_fvar(args, 0).and_then(|f| $get_lit(overlay, f)) {
-                        return Ok(folded(mk_u32_lv(x as u32)));
-                    }
-                }
-                b"toUInt64" if n_args == 1 && $bits != 64 => {
-                    if let Some(x) = arg_fvar(args, 0).and_then(|f| $get_lit(overlay, f)) {
-                        return Ok(folded(mk_u64_lv(x as u64)));
-                    }
-                }
-                b"toUSize" if n_args == 1 => {
-                    if let Some(x) = arg_fvar(args, 0).and_then(|f| $get_lit(overlay, f)) {
-                        let r64 = x as u64;
-                        let r32 = x as u32;
-                        if (r64 as u32) == r32 {
-                            return Ok(folded(mk_usize_lv(r64)));
-                        }
                     }
                 }
                 _ => {}
@@ -606,7 +516,8 @@ fn fold_usize<E: FoldEnv>(
     fn bin_usize(x: u64, y: u64, f64: fn(u64, u64) -> u64, f32: fn(u32, u32) -> u32) -> Option<Obj<LcnfLetValue>> {
         let r64 = f64(x, y);
         let r32 = f32(x as u32, y as u32);
-        ((r64 as u32) == r32).then(|| mk_usize_lv(r64))
+        // Lean 4.35 `ConstantFold.lean`: `unless res32.toUInt64 == res64 do return none`.
+        ((r32 as u64) == r64).then(|| mk_usize_lv(r64))
     }
     match leaf {
         b"add" if n_args == 2 => {
@@ -625,7 +536,6 @@ fn fold_usize<E: FoldEnv>(
                 if let Some(v) = bin_usize(x, y, u64::wrapping_sub, u32::wrapping_sub) { return Ok(folded(v)); }
             }
             if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1))); }
-            if fvar_eq(f1, f2) { return Ok(folded(mk_usize_lv(0))); }
         }
         b"mul" if n_args == 2 => {
             let f1 = arg_fvar(args, 0);
@@ -672,7 +582,6 @@ fn fold_usize<E: FoldEnv>(
             if let (Some(f1r), Some(_)) = (f1, f2) {
                 if a2 == Some(1) { return Ok(folded(mk_fvar_lv(f1r))); }
             }
-            if a1 == Some(0) { return Ok(folded(mk_usize_lv(0))); }
             if let Some(y) = a2 {
                 if let Some(exp) = get_usize_pow2_exp(y) {
                     return emit_shift_fold(
@@ -680,24 +589,6 @@ fn fold_usize<E: FoldEnv>(
                         args.get(0).unwrap().to_owned(), Obj::<LcnfLitValue>::usize(exp),
                     );
                 }
-            }
-        }
-        b"mod" if n_args == 2 => {
-            let f1 = arg_fvar(args, 0);
-            let f2 = arg_fvar(args, 1);
-            let a1 = f1.and_then(|f| get_usize_lit(overlay, f));
-            let a2 = f2.and_then(|f| get_usize_lit(overlay, f));
-            if let (Some(x), Some(y)) = (a1, a2) {
-                if let Some(v) = bin_usize(x, y, |a, b| if b == 0 { a } else { a % b }, |a, b| if b == 0 { a } else { a % b }) {
-                    return Ok(folded(v));
-                }
-            }
-            if let (Some(f1r), Some(_)) = (f1, f2) {
-                if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1r))); }
-            }
-            if a1 == Some(0) || a2 == Some(1) { return Ok(folded(mk_usize_lv(0))); }
-            if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                if fvar_eq(f1r, f2r) { return Ok(folded(mk_usize_lv(0))); }
             }
         }
         b"shiftLeft" if n_args == 2 => {
@@ -713,7 +604,6 @@ fn fold_usize<E: FoldEnv>(
             if let (Some(f1r), Some(_)) = (f1, f2) {
                 if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1r))); }
             }
-            if a1 == Some(0) { return Ok(folded(mk_usize_lv(0))); }
         }
         b"shiftRight" if n_args == 2 => {
             let f1 = arg_fvar(args, 0);
@@ -728,7 +618,6 @@ fn fold_usize<E: FoldEnv>(
             if let (Some(f1r), Some(_)) = (f1, f2) {
                 if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1r))); }
             }
-            if a1 == Some(0) { return Ok(folded(mk_usize_lv(0))); }
         }
         b"land" if n_args == 2 => {
             let f1 = arg_fvar(args, 0);
@@ -739,15 +628,6 @@ fn fold_usize<E: FoldEnv>(
                 if let Some(v) = bin_usize(x, y, |a, b| a & b, |a, b| a & b) { return Ok(folded(v)); }
             }
             if a1 == Some(0) || a2 == Some(0) { return Ok(folded(mk_usize_lv(0))); }
-            if let (Some(_), Some(f2r)) = (f1, f2) {
-                if a1 == Some(u64::MAX) { return Ok(folded(mk_fvar_lv(f2r))); }
-            }
-            if let (Some(f1r), Some(_)) = (f1, f2) {
-                if a2 == Some(u64::MAX) { return Ok(folded(mk_fvar_lv(f1r))); }
-            }
-            if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                if fvar_eq(f1r, f2r) { return Ok(folded(mk_fvar_lv(f1r))); }
-            }
         }
         b"lor" if n_args == 2 => {
             let f1 = arg_fvar(args, 0);
@@ -763,10 +643,6 @@ fn fold_usize<E: FoldEnv>(
             if let (Some(f1r), Some(_)) = (f1, f2) {
                 if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1r))); }
             }
-            if a1 == Some(u64::MAX) || a2 == Some(u64::MAX) { return Ok(folded(mk_usize_lv(u64::MAX))); }
-            if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                if fvar_eq(f1r, f2r) { return Ok(folded(mk_fvar_lv(f1r))); }
-            }
         }
         b"xor" if n_args == 2 => {
             let (Some(f1), Some(f2)) = (arg_fvar(args, 0), arg_fvar(args, 1)) else { return Ok(ConstFoldOut::None); };
@@ -776,16 +652,6 @@ fn fold_usize<E: FoldEnv>(
             }
             if a1 == Some(0) { return Ok(folded(mk_fvar_lv(f2))); }
             if a2 == Some(0) { return Ok(folded(mk_fvar_lv(f1))); }
-            if fvar_eq(f1, f2) { return Ok(folded(mk_usize_lv(0))); }
-        }
-        b"neg" if n_args == 1 => {
-            if let Some(x) = arg_fvar(args, 0).and_then(|f| get_usize_lit(overlay, f)) {
-                let r64 = x.wrapping_neg();
-                let r32 = (x as u32).wrapping_neg();
-                if (r64 as u32) == r32 {
-                    return Ok(folded(mk_usize_lv(r64)));
-                }
-            }
         }
         b"decEq" if n_args == 2 => {
             if let (Some(x), Some(y)) = (
@@ -822,41 +688,10 @@ fn fold_usize<E: FoldEnv>(
                 return Ok(folded(mk_usize_lv(n.to_u64_wrapping())));
             }
         }
-        b"ofNatClamp" if n_args == 1 => {
-            if let Some(n) = arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)) {
-                let r64 = n.to_machine::<u64>().unwrap_or(u64::MAX);
-                let r32 = n.to_machine::<u32>().unwrap_or(u32::MAX);
-                if (r64 as u32) == r32 {
-                    return Ok(folded(mk_usize_lv(r64)));
-                }
-            }
-        }
         b"toNat" if n_args == 1 => {
             if let Some(x) = arg_fvar(args, 0).and_then(|f| get_usize_lit(overlay, f)) {
                 if (x as u32 as u64) == x {
                     return Ok(folded(mk_nat_lv(Obj::<Nat>::of_u64(x))));
-                }
-            }
-        }
-        b"toUInt8" if n_args == 1 => {
-            if let Some(x) = arg_fvar(args, 0).and_then(|f| get_usize_lit(overlay, f)) {
-                return Ok(folded(mk_u8_lv(x as u8)));
-            }
-        }
-        b"toUInt16" if n_args == 1 => {
-            if let Some(x) = arg_fvar(args, 0).and_then(|f| get_usize_lit(overlay, f)) {
-                return Ok(folded(mk_u16_lv(x as u16)));
-            }
-        }
-        b"toUInt32" if n_args == 1 => {
-            if let Some(x) = arg_fvar(args, 0).and_then(|f| get_usize_lit(overlay, f)) {
-                return Ok(folded(mk_u32_lv(x as u32)));
-            }
-        }
-        b"toUInt64" if n_args == 1 => {
-            if let Some(x) = arg_fvar(args, 0).and_then(|f| get_usize_lit(overlay, f)) {
-                if (x as u32 as u64) == x {
-                    return Ok(folded(mk_u64_lv(x)));
                 }
             }
         }
@@ -924,9 +759,6 @@ fn fold_nat<E: FoldEnv>(
             if let (Some(f1r), Some(_)) = (f1, f2) {
                 if a2.is_some_and(nat_is_zero) { return Ok(folded(mk_fvar_lv(f1r))); }
             }
-            if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                if fvar_eq(f1r, f2r) { return Ok(folded(mk_nat_lv(Obj::<Nat>::small(0)))); }
-            }
         }
         b"mul" if n_args == 2 => {
             let f1 = arg_fvar(args, 0);
@@ -968,7 +800,6 @@ fn fold_nat<E: FoldEnv>(
             if let (Some(f1r), Some(_)) = (f1, f2) {
                 if a2.is_some_and(nat_is_one) { return Ok(folded(mk_fvar_lv(f1r))); }
             }
-            if a1.is_some_and(nat_is_zero) { return Ok(folded(mk_nat_lv(Obj::<Nat>::small(0)))); }
             if let Some(y) = a2 {
                 if let Some(exp) = nat_pow2_exp(y) {
                     return emit_shift_fold(
@@ -976,31 +807,6 @@ fn fold_nat<E: FoldEnv>(
                         args.get(0).unwrap().to_owned(), Obj::<LcnfLitValue>::nat(Obj::<Nat>::of_u64(exp)),
                     );
                 }
-            }
-        }
-        b"mod" if n_args == 2 => {
-            let f1 = arg_fvar(args, 0);
-            let f2 = arg_fvar(args, 1);
-            let a1 = f1.and_then(|f| get_nat_lit(overlay, f));
-            let a2 = f2.and_then(|f| get_nat_lit(overlay, f));
-            if let (Some(x), Some(y)) = (a1, a2) {
-                let res = match (x.small(), y.small()) {
-                    (Some(a), Some(b)) => Obj::<Nat>::small(if b == 0 { a } else { a % b }),
-                    _ => {
-                        let yb = y.big();
-                        if yb.is_zero() { x.to_owned() } else { Obj::<Nat>::of_big(x.big() % yb) }
-                    }
-                };
-                return Ok(folded(mk_nat_lv(res)));
-            }
-            if let (Some(f1r), Some(_)) = (f1, f2) {
-                if a2.is_some_and(nat_is_zero) { return Ok(folded(mk_fvar_lv(f1r))); }
-            }
-            if a1.is_some_and(nat_is_zero) || a2.is_some_and(nat_is_one) {
-                return Ok(folded(mk_nat_lv(Obj::<Nat>::small(0))));
-            }
-            if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                if fvar_eq(f1r, f2r) { return Ok(folded(mk_nat_lv(Obj::<Nat>::small(0)))); }
             }
         }
         b"shiftLeft" if n_args == 2 => {
@@ -1023,7 +829,6 @@ fn fold_nat<E: FoldEnv>(
             if let (Some(f1r), Some(_)) = (f1, f2) {
                 if a2.is_some_and(nat_is_zero) { return Ok(folded(mk_fvar_lv(f1r))); }
             }
-            if a1.is_some_and(nat_is_zero) { return Ok(folded(mk_nat_lv(Obj::<Nat>::small(0)))); }
         }
         b"shiftRight" if n_args == 2 => {
             let f1 = arg_fvar(args, 0);
@@ -1043,7 +848,6 @@ fn fold_nat<E: FoldEnv>(
             if let (Some(f1r), Some(_)) = (f1, f2) {
                 if a2.is_some_and(nat_is_zero) { return Ok(folded(mk_fvar_lv(f1r))); }
             }
-            if a1.is_some_and(nat_is_zero) { return Ok(folded(mk_nat_lv(Obj::<Nat>::small(0)))); }
         }
         b"land" if n_args == 2 => {
             let f1 = arg_fvar(args, 0);
@@ -1060,9 +864,6 @@ fn fold_nat<E: FoldEnv>(
             if a1.is_some_and(nat_is_zero) || a2.is_some_and(nat_is_zero) {
                 return Ok(folded(mk_nat_lv(Obj::<Nat>::small(0))));
             }
-            if let (Some(f1r), Some(f2r)) = (f1, f2) {
-                if fvar_eq(f1r, f2r) { return Ok(folded(mk_fvar_lv(f1r))); }
-            }
         }
         b"lor" if n_args == 2 => {
             let (Some(f1), Some(f2)) = (arg_fvar(args, 0), arg_fvar(args, 1)) else { return Ok(ConstFoldOut::None); };
@@ -1076,7 +877,6 @@ fn fold_nat<E: FoldEnv>(
             }
             if a1.is_some_and(nat_is_zero) { return Ok(folded(mk_fvar_lv(f2))); }
             if a2.is_some_and(nat_is_zero) { return Ok(folded(mk_fvar_lv(f1))); }
-            if fvar_eq(f1, f2) { return Ok(folded(mk_fvar_lv(f1))); }
         }
         b"xor" if n_args == 2 => {
             let (Some(f1), Some(f2)) = (arg_fvar(args, 0), arg_fvar(args, 1)) else { return Ok(ConstFoldOut::None); };
@@ -1090,7 +890,6 @@ fn fold_nat<E: FoldEnv>(
             }
             if a1.is_some_and(nat_is_zero) { return Ok(folded(mk_fvar_lv(f2))); }
             if a2.is_some_and(nat_is_zero) { return Ok(folded(mk_fvar_lv(f1))); }
-            if fvar_eq(f1, f2) { return Ok(folded(mk_nat_lv(Obj::<Nat>::small(0)))); }
         }
         b"pow" if n_args == 2 => {
             let f1 = arg_fvar(args, 0);
@@ -1107,12 +906,6 @@ fn fold_nat<E: FoldEnv>(
                         return Ok(folded(mk_nat_lv(res)));
                     }
                 }
-            }
-            if let (Some(f1r), Some(_)) = (f1, f2) {
-                if a2.is_some_and(nat_is_one) { return Ok(folded(mk_fvar_lv(f1r))); }
-            }
-            if a2.is_some_and(nat_is_zero) || a1.is_some_and(nat_is_one) {
-                return Ok(folded(mk_nat_lv(Obj::<Nat>::small(1))));
             }
         }
         b"nextPowerOfTwo" if n_args == 1 => {
@@ -1159,47 +952,6 @@ fn fold_nat<E: FoldEnv>(
                 return Ok(folded(mk_dec_lv(phase, !y.lt(x))));
             }
         }
-        b"beq" if n_args == 2 => {
-            if let (Some(x), Some(y)) = (
-                arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)),
-                arg_fvar(args, 1).and_then(|f| get_nat_lit(overlay, f)),
-            ) {
-                return Ok(folded(mk_bool_lv(x.eq(y))));
-            }
-        }
-        b"ble" if n_args == 2 => {
-            let a1 = arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f));
-            let a2 = arg_fvar(args, 1).and_then(|f| get_nat_lit(overlay, f));
-            if let (Some(x), Some(y)) = (a1, a2) { return Ok(folded(mk_bool_lv(!y.lt(x)))); }
-            if a1.is_some_and(nat_is_zero) { return Ok(folded(mk_bool_lv(true))); }
-        }
-        b"blt" if n_args == 2 => {
-            let a1 = arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f));
-            let a2 = arg_fvar(args, 1).and_then(|f| get_nat_lit(overlay, f));
-            if let (Some(x), Some(y)) = (a1, a2) { return Ok(folded(mk_bool_lv(x.lt(y)))); }
-            if a2.is_some_and(nat_is_zero) { return Ok(folded(mk_bool_lv(false))); }
-        }
-        b"testBit" if n_args == 2 => {
-            let a1 = arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f));
-            let a2 = arg_fvar(args, 1).and_then(|f| get_nat_lit(overlay, f));
-            if let (Some(x), Some(y)) = (a1, a2) {
-                let bit = match (x.small(), y.small()) {
-                    (Some(n), Some(i)) => i < usize::BITS as usize && ((n >> i) & 1) != 0,
-                    _ => match y.to_machine::<u64>() {
-                        Some(i) => x.big().bit(i),
-                        None => false,
-                    },
-                };
-                return Ok(folded(mk_bool_lv(bit)));
-            }
-            if a1.is_some_and(nat_is_zero) { return Ok(folded(mk_bool_lv(false))); }
-        }
-        b"ctorIdx" if n_args == 1 => {
-            if let Some(x) = arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)) {
-                let idx = if nat_is_zero(x) { 0 } else { 1 };
-                return Ok(folded(mk_nat_lv(Obj::<Nat>::small(idx))));
-            }
-        }
         _ => {}
     }
     Ok(ConstFoldOut::None)
@@ -1214,36 +966,6 @@ fn fold_bool(phase: u8, overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<
                 arg_fvar(args, 1).and_then(|f| get_bool_lit(overlay, f)),
             ) {
                 return folded(mk_dec_lv(phase, x == y));
-            }
-        }
-        b"toNat" if n_args == 1 => {
-            if let Some(b) = arg_fvar(args, 0).and_then(|f| get_bool_lit(overlay, f)) {
-                return folded(mk_nat_lv(Obj::<Nat>::small(b as usize)));
-            }
-        }
-        b"toUInt8" if n_args == 1 => {
-            if let Some(b) = arg_fvar(args, 0).and_then(|f| get_bool_lit(overlay, f)) {
-                return folded(mk_u8_lv(b as u8));
-            }
-        }
-        b"toUInt16" if n_args == 1 => {
-            if let Some(b) = arg_fvar(args, 0).and_then(|f| get_bool_lit(overlay, f)) {
-                return folded(mk_u16_lv(b as u16));
-            }
-        }
-        b"toUInt32" if n_args == 1 => {
-            if let Some(b) = arg_fvar(args, 0).and_then(|f| get_bool_lit(overlay, f)) {
-                return folded(mk_u32_lv(b as u32));
-            }
-        }
-        b"toUInt64" if n_args == 1 => {
-            if let Some(b) = arg_fvar(args, 0).and_then(|f| get_bool_lit(overlay, f)) {
-                return folded(mk_u64_lv(b as u64));
-            }
-        }
-        b"toUSize" if n_args == 1 => {
-            if let Some(b) = arg_fvar(args, 0).and_then(|f| get_bool_lit(overlay, f)) {
-                return folded(mk_usize_lv(b as u64));
             }
         }
         _ => {}
@@ -1291,74 +1013,25 @@ fn fold_string(phase: u8, overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Arra
                 return folded(mk_str_lv(Obj::<Str>::string_of(&out)));
             }
         }
-        b"hash" if n_args == 1 => {
-            if let Some(s) = arg_fvar(args, 0).and_then(|f| get_str_lit(overlay, f)) {
-                return folded(mk_u64_lv(lean_rt::name::string_hash(s.bytes())));
-            }
-        }
-        b"utf8ByteSize" if n_args == 1 => {
-            if let Some(s) = arg_fvar(args, 0).and_then(|f| get_str_lit(overlay, f)) {
-                return folded(mk_nat_lv(Obj::<Nat>::of_u64(s.bytes().len() as u64)));
-            }
-        }
         _ => {}
     }
     ConstFoldOut::None
 }
 
-fn fold_char(phase: u8, overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<LcnfArg>>) -> ConstFoldOut {
+fn fold_char(_phase: u8, overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<LcnfArg>>) -> ConstFoldOut {
     let n_args = args.len();
     match leaf {
-        b"ofNat" if n_args == 1 && phase >= 1 => {
+        b"ofNat" if n_args == 1 => {
+            // Lean 4.35 `ConstantFold.lean`: `(``Char.ofNat, Folder.ofNat (fun v => .uint32 (Char.ofNat v).val))`
+            // (no phase guard; Lean 4.36 added `Folder.charOfNat` with `if (← getPhase) < .mono then return none`).
             if let Some(n) = arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)) {
                 let c = n.to_machine::<u32>().and_then(char::from_u32).unwrap_or('\0');
                 return folded(mk_u32_lv(c as u32));
             }
         }
-        b"utf8Size" if n_args == 1 => {
-            if let Some(c) = arg_fvar(args, 0).and_then(|f| get_char_lit(overlay, f)) {
-                return folded(mk_nat_lv(Obj::<Nat>::small(c.len_utf8())));
-            }
-        }
         _ => {}
     }
     ConstFoldOut::None
-}
-
-fn fold_get_obj_tag_nat<C: Core>(
-    rt: &mut Rt<MetaHost<C>>,
-    env_obj: Ref<'_, Any>,
-    overlay: &PureOverlay,
-    args: Ref<'_, Array<LcnfArg>>,
-) -> R<ConstFoldOut> {
-    if args.len() != 2 {
-        return Ok(ConstFoldOut::None);
-    }
-    let Some(fv) = arg_fvar(args, 1) else { return Ok(ConstFoldOut::None); };
-    let Some(LcnfLetValueView::Const(c)) = get_let_val(overlay, fv).map(|v| v.view()) else {
-        return Ok(ConstFoldOut::None);
-    };
-    let decl_name = c.decl_name().to_owned();
-    let Some(ctor_opt) = env::ctor_val_obj_in_env(rt, env_obj, decl_name.borrow())? else {
-        return Ok(ConstFoldOut::FallbackToLean);
-    };
-    let Some(ctor_val) = ctor_opt else {
-        return Ok(ConstFoldOut::None);
-    };
-    let induct = ctor_val.borrow().induct().to_owned();
-    if lcnf_types::is_runtime_builtin_lean_name(induct.borrow()) {
-        return Ok(ConstFoldOut::None);
-    }
-    let Some(num_ctors_opt) = env::induct_num_ctors_in_env(rt, env_obj, induct.borrow())? else {
-        return Ok(ConstFoldOut::FallbackToLean);
-    };
-    let Some(num_ctors) = num_ctors_opt else {
-        return Ok(ConstFoldOut::None);
-    };
-    if num_ctors == 1 {
-        return Ok(ConstFoldOut::None);
-    }
-    Ok(folded(mk_nat_lv(ctor_val.borrow().cidx().to_owned())))
 }
 
 fn try_builtin_constant_fold_with<E: FoldEnv>(
@@ -1373,19 +1046,6 @@ fn try_builtin_constant_fold_with<E: FoldEnv>(
     };
     let leaf = leaf_s.str().bytes();
     match leaf_s.pre().view() {
-        NameView::Anonymous => match leaf {
-            b"mixHash" if args.len() == 2 => {
-                if let (Some(x), Some(y)) = (
-                    arg_fvar(args, 0).and_then(|f| get_u64_lit(overlay, f)),
-                    arg_fvar(args, 1).and_then(|f| get_u64_lit(overlay, f)),
-                ) {
-                    return Ok(folded(mk_u64_lv(lean_rt::name::mix_hash(x, y))));
-                }
-                Ok(ConstFoldOut::None)
-            }
-            b"getObjTagNat" => fenv.fold_get_obj_tag_nat(overlay, args),
-            _ => Ok(ConstFoldOut::None),
-        },
         NameView::Str(pre_s) if matches!(pre_s.pre().view(), NameView::Anonymous) => match pre_s.str().bytes() {
             b"Nat" => fold_nat(fenv, phase, overlay, leaf, args),
             b"UInt8" => fold_uint8(fenv, phase, overlay, leaf, args),
@@ -1455,10 +1115,6 @@ mod tests {
 
         fn mk_type_const(&mut self, name: Obj<Name>) -> R<Obj<Expr>> {
             Ok(Obj::<Expr>::const_impl(0, name, Obj::list_of(std::iter::empty())))
-        }
-
-        fn fold_get_obj_tag_nat(&mut self, _overlay: &PureOverlay, _args: Ref<'_, Array<LcnfArg>>) -> R<ConstFoldOut> {
-            Ok(ConstFoldOut::None)
         }
     }
 
@@ -1584,7 +1240,7 @@ mod tests {
             run_fold(&mut overlay, 1, mk_name_2("USize", "shiftLeft"), vec![fvar_arg(&u1), fvar_arg(&u32_shift)]),
             ConstFoldOut::None
         ));
-        // decEq / decLt / toNat / div / ofNatClamp disagree for values >= 2^32 -> must NOT fold.
+        // USize.decEq / decLt / toNat disagree for values >= 2^32 (32-bit vs 64-bit) -> must NOT fold.
         assert!(matches!(
             run_fold(&mut overlay, 1, mk_name_2("USize", "decEq"), vec![fvar_arg(&u_hi), fvar_arg(&u0)]),
             ConstFoldOut::None
@@ -1613,7 +1269,7 @@ mod tests {
             }
             _ => panic!("expected USize.div (1<<32) 2 to fall through to shiftRight"),
         }
-        // USize.toNat 10 agrees -> folds to Nat 10.
+        // USize.toNat 10 agrees on 32-bit and 64-bit -> folds to Nat 10.
         match run_fold(&mut overlay, 1, mk_name_2("USize", "toNat"), vec![fvar_arg(&u10)]) {
             ConstFoldOut::Folded { value, .. } => {
                 let LcnfLetValueView::Lit(l) = value.borrow().view() else { panic!("expected lit") };
@@ -1622,7 +1278,7 @@ mod tests {
             }
             _ => panic!("expected USize.toNat 10 to fold"),
         }
-        // USize.ofNatClamp (1<<32) disagrees between u32::MAX and 1<<32 -> None.
+        // Lean 4.35 does not register USize.ofNatClamp as a builtin folder -> None.
         let n_hi = bind_let(&mut overlay, mk_nat_lv(Obj::<Nat>::of_u64(1u64 << 32)));
         assert!(matches!(
             run_fold(&mut overlay, 1, mk_name_2("USize", "ofNatClamp"), vec![fvar_arg(&n_hi)]),
@@ -1667,19 +1323,17 @@ mod tests {
             _ => panic!("expected Bool.true at phase 1"),
         }
 
-        // Char.ofNat only folds at phase >= 1.
+        // Lean 4.35 `ConstantFold.lean` folds `Char.ofNat` in both phase 0 and phase 1.
         let n65 = bind_let(&mut overlay, mk_nat_lv(Obj::<Nat>::small(65)));
-        assert!(matches!(
-            run_fold(&mut overlay, 0, mk_name_2("Char", "ofNat"), vec![fvar_arg(&n65)]),
-            ConstFoldOut::None
-        ));
-        match run_fold(&mut overlay, 1, mk_name_2("Char", "ofNat"), vec![fvar_arg(&n65)]) {
-            ConstFoldOut::Folded { value, .. } => {
-                let LcnfLetValueView::Lit(l) = value.borrow().view() else { panic!("expected lit") };
-                let LcnfLitValueView::Uint32(v) = l.value().view() else { panic!("expected u32") };
-                assert_eq!(v.val(), 65);
+        for phase in [0u8, 1u8] {
+            match run_fold(&mut overlay, phase, mk_name_2("Char", "ofNat"), vec![fvar_arg(&n65)]) {
+                ConstFoldOut::Folded { value, .. } => {
+                    let LcnfLetValueView::Lit(l) = value.borrow().view() else { panic!("expected lit") };
+                    let LcnfLitValueView::Uint32(v) = l.value().view() else { panic!("expected u32") };
+                    assert_eq!(v.val(), 65);
+                }
+                _ => panic!("expected Char.ofNat 65 to fold at phase {phase}"),
             }
-            _ => panic!("expected Char.ofNat 65 to fold at phase 1"),
         }
     }
 
@@ -1697,7 +1351,7 @@ mod tests {
         match run_fold(&mut overlay, 1, mk_name_2("Task", "get"), vec![Obj::<LcnfArg>::erased(), fvar_arg(&pure_fv)]) {
             ConstFoldOut::Folded { value, .. } => {
                 let LcnfLetValueView::Fvar(f) = value.borrow().view() else { panic!("expected fvar") };
-                assert!(fvar_eq(f.fvar_id(), payload.borrow()));
+                assert!(lean_rt::name::eq(f.fvar_id(), payload.borrow()));
             }
             _ => panic!("expected Task.get (Task.pure x) -> x"),
         }

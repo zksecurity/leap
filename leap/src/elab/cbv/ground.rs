@@ -522,7 +522,7 @@ impl<C: Core> Elab<C> {
                 let r = self.mk_raw_nat(BigUint::from(*c));
                 self.m.st().app(of_nat, r)
             }
-            Val::Str(text) => self.mk_str_lit(text),
+            Val::Str(_) => unreachable!("no ground operation returns a string"),
         }
     }
 
@@ -885,7 +885,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `evalBinBoolPred` (`==`, `!=`).
     fn ground_bool_pred(&mut self, cx: &mut SimpCx<'_, C>, ne: bool, alpha: Expr, a: Expr, b: Expr) -> R<SymRes> {
         let Some(ty) = self.ground_type(alpha) else { return Ok(SymRes::RFL) };
-        if ty == Ty::String {
+        if matches!(ty, Ty::Char | Ty::String) {
             return Ok(SymRes::RFL);
         }
         let (Some(x), Some(y)) = (self.read(cx, ty, a), self.read(cx, ty, b)) else { return Ok(SymRes::RFL) };
@@ -1148,73 +1148,6 @@ impl<C: Core> Elab<C> {
         })
     }
 
-    /// One ground operation on a finite index. A bound supplied as an argument is read
-    /// at the same position as in the declaration, including erased proof arguments.
-    fn ground_fin_operation(&mut self, cx: &mut SimpCx<'_, C>, name: &str, args: &[Expr]) -> Option<Val> {
-        let nat = |me: &mut Self, e| me.sym_nat_value(cx.sym, e);
-        let fin = |me: &mut Self, e| me.sym_fin_value(cx.sym, e);
-        let (bound, value) = match (name, args) {
-            ("Fin.mk", [n, v, _]) | ("Fin.ofNat", [n, _, v]) => {
-                let n = nat(self, *n)?;
-                if n.is_zero() { return None; }
-                let v = nat(self, *v)? % &n;
-                (n, v)
-            }
-            ("Fin.last", [n]) => {
-                let n = nat(self, *n)?;
-                (&n + 1u32, n)
-            }
-            ("Fin.val", [_, a]) => return Some(Val::Nat(fin(self, *a)?.1)),
-            ("Fin.succ", [_, a]) => {
-                let (n, v) = fin(self, *a)?;
-                (n + 1u32, v + 1u32)
-            }
-            ("Fin.castSucc", [_, a]) => {
-                let (n, v) = fin(self, *a)?;
-                (n + 1u32, v)
-            }
-            ("Fin.rev", [_, a]) => {
-                let (n, v) = fin(self, *a)?;
-                let rev = &n - 1u32 - v;
-                (n, rev)
-            }
-            ("Fin.pred", [_, a, _]) => {
-                let (n, v) = fin(self, *a)?;
-                if v.is_zero() { return None; }
-                (n - 1u32, v - 1u32)
-            }
-            ("Fin.castAdd", [_, m, a]) => {
-                let (n, v) = fin(self, *a)?;
-                (n + nat(self, *m)?, v)
-            }
-            ("Fin.addNat", [_, a, m]) | ("Fin.natAdd", [_, m, a]) => {
-                let (n, v) = fin(self, *a)?;
-                let m = nat(self, *m)?;
-                (n + &m, v + m)
-            }
-            ("Fin.castLT", [n, _, a, _]) => {
-                let (_, v) = fin(self, *a)?;
-                let n = nat(self, *n)?;
-                if v >= n { return None; }
-                (n, v)
-            }
-            ("Fin.castLE", [_, m, _, a]) => {
-                let (n, v) = fin(self, *a)?;
-                let m = nat(self, *m)?;
-                if n > m { return None; }
-                (m, v)
-            }
-            ("Fin.subNat", [_, m, a, _]) => {
-                let (n, v) = fin(self, *a)?;
-                let m = nat(self, *m)?;
-                if m > v { return None; }
-                (n - &m, v - m)
-            }
-            _ => return None,
-        };
-        Some(Val::Fin(bound, value))
-    }
-
     /// Lean's `evalGround`.
     pub(super) fn cbv_eval_ground(&mut self, cx: &mut SimpCx<'_, C>, e: Expr) -> R<SymRes> {
         let e0 = self.sym_cleanup_annotations(e);
@@ -1225,70 +1158,6 @@ impl<C: Core> Elab<C> {
         let name = self.m.st_ref().names.display(c);
         let n = args.len();
         match (name.as_str(), n) {
-            ("OfNat.ofNat", 3) => {
-                let Some(ty) = self.match_app(args[0], cx.sym.ns.fin, 1) else { return Ok(SymRes::RFL) };
-                let raw = self.sym_raw_nat(args[1]);
-                let canonical = raw.is_some() && self.sym_nat_value(cx.sym, ty[0]).is_some();
-                let Some(v) = raw.or_else(|| self.sym_nat_value(cx.sym, args[1])) else { return Ok(SymRes::RFL) };
-                let Some(n) = self.m.eval_nat(ty[0]) else { return Ok(SymRes::RFL) };
-                if n.is_zero() || (canonical && v < n) { return Ok(SymRes::RFL); }
-                let v = v % &n;
-                let r = self.ground_val(cx, None, &Val::Fin(n, v))?;
-                Ok(match r { SymRes::Step { e: result, .. } if result == e => SymRes::RFL, _ => r })
-            }
-            ("Fin.last" | "Fin.val" | "Fin.succ" | "Fin.castSucc" | "Fin.rev" | "Fin.pred"
-                | "Fin.castAdd" | "Fin.addNat" | "Fin.natAdd" | "Fin.castLT" | "Fin.castLE"
-                | "Fin.subNat" | "Fin.mk" | "Fin.ofNat", _) => {
-                let Some(v) = self.ground_fin_operation(cx, &name, &args) else { return Ok(SymRes::RFL) };
-                self.ground_val(cx, None, &v)
-            }
-            ("Char.ofNat", 1) => {
-                let Some(n) = self.sym_nat_value(cx.sym, args[0]) else { return Ok(SymRes::RFL) };
-                let c = n.to_u32().and_then(char::from_u32).unwrap_or('\0');
-                self.ground_val(cx, None, &Val::Char(c as u32))
-            }
-            ("Char.toNat" | "Char.val" | "Char.toLower" | "Char.toUpper" | "Char.isWhitespace"
-                | "Char.isUpper" | "Char.isLower" | "Char.isAlpha" | "Char.isDigit" | "Char.isAlphanum"
-                | "String.singleton", 1) => {
-                let Some(c) = self.sym_char_value(cx.sym, args[0]).and_then(char::from_u32) else { return Ok(SymRes::RFL) };
-                let v = match name.as_str() {
-                    "Char.toNat" => Val::Nat(BigUint::from(c as u32)),
-                    "Char.val" => Val::UInt(32, BigUint::from(c as u32)),
-                    "Char.toLower" => Val::Char(c.to_ascii_lowercase() as u32),
-                    "Char.toUpper" => Val::Char(c.to_ascii_uppercase() as u32),
-                    "Char.isWhitespace" => Val::Bool(matches!(c, ' ' | '\t' | '\r' | '\n')),
-                    "Char.isUpper" => Val::Bool(c.is_ascii_uppercase()),
-                    "Char.isLower" => Val::Bool(c.is_ascii_lowercase()),
-                    "Char.isAlpha" => Val::Bool(c.is_ascii_alphabetic()),
-                    "Char.isDigit" => Val::Bool(c.is_ascii_digit()),
-                    "Char.isAlphanum" => Val::Bool(c.is_ascii_alphanumeric()),
-                    _ => Val::Str(c.to_string()),
-                };
-                match v {
-                    Val::Bool(b) => self.ground_bool(cx, b),
-                    _ => self.ground_val(cx, None, &v),
-                }
-            }
-            ("ToString.toString", 3) if self.ground_type(args[0]) == Some(Ty::Char) => {
-                let Some(c) = self.sym_char_value(cx.sym, args[2]).and_then(char::from_u32) else { return Ok(SymRes::RFL) };
-                self.ground_val(cx, None, &Val::Str(c.to_string()))
-            }
-            ("String.push", 2) => {
-                let Some(mut text) = self.sym_string_value(args[0]) else { return Ok(SymRes::RFL) };
-                let Some(c) = self.sym_char_value(cx.sym, args[1]).and_then(char::from_u32) else { return Ok(SymRes::RFL) };
-                text.push(c);
-                self.ground_val(cx, None, &Val::Str(text))
-            }
-            ("Int.toNat" | "Int.natAbs", 1) => {
-                let Some(a) = self.sym_int_value(cx.sym, args[0]) else { return Ok(SymRes::RFL) };
-                let n = if name == "Int.natAbs" { a.magnitude().clone() } else { a.to_biguint().unwrap_or_default() };
-                self.ground_val(cx, None, &Val::Nat(n))
-            }
-            ("UInt8.toNat" | "UInt16.toNat" | "UInt32.toNat" | "UInt64.toNat", 1) => {
-                let width = match name.as_str() { "UInt8.toNat" => 8, "UInt16.toNat" => 16, "UInt32.toNat" => 32, _ => 64 };
-                let Some(a) = self.sym_nat_value(cx.sym, args[0]) else { return Ok(SymRes::RFL) };
-                self.ground_val(cx, None, &Val::Nat(a % pow2(width)))
-            }
             ("HAdd.hAdd", 6) => self.ground_bin(cx, Op::Add, args[0], args[4], args[5]),
             ("HSub.hSub", 6) => self.ground_bin(cx, Op::Sub, args[0], args[4], args[5]),
             ("HMul.hMul", 6) => self.ground_bin(cx, Op::Mul, args[0], args[4], args[5]),

@@ -15,18 +15,17 @@ impl<C: Core> Elab<C> {
         let original = matches!(stx.head_info(), Some(Info::Orig { .. }));
         let befores = if original { Vec::new() } else { self.latest_macro_befores(2)? };
         let names = &self.m.st_ref().names;
-        let show = |n| crate::pretty::names::to_string(names, n);
         let (reference, msg) = match &befores[..] {
             [macro_stx, caller] => {
                 let expanded_from = if caller.kind() != macro_stx.kind() {
-                    format!(" (expanded from '{}')", show(caller.kind()))
+                    format!(" (expanded from '{}')", names.display(caller.kind()))
                 } else {
                     String::new()
                 };
-                (macro_stx.clone(), format!("macro '{}'{expanded_from} produces deprecated syntax '{}'{extra}", show(macro_stx.kind()), show(kind)))
+                (macro_stx.clone(), format!("macro '{}'{expanded_from} produces deprecated syntax '{}'{extra}", names.display(macro_stx.kind()), names.display(kind)))
             }
-            [macro_stx] => (macro_stx.clone(), format!("macro '{}' produces deprecated syntax '{}'{extra}", show(macro_stx.kind()), show(kind))),
-            _ => (stx.clone(), format!("syntax '{}' has been deprecated{extra}", show(kind))),
+            [macro_stx] => (macro_stx.clone(), format!("macro '{}' produces deprecated syntax '{}'{extra}", names.display(macro_stx.kind()), names.display(kind))),
+            _ => (stx.clone(), format!("syntax '{}' has been deprecated{extra}", names.display(kind))),
         };
         if self.default_on_linter_enabled("linter.deprecated.syntax")? {
             let linter = self.m.n("linter.deprecated.syntax");

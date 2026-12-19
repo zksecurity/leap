@@ -204,8 +204,8 @@ const fn number(s: &str) -> u64 {
     n
 }
 konst!(closure_max_args, 16);
-konst!(max_ctor_num_objs, 255);
-konst!(max_ctor_scalars_size, 1023);
+konst!(max_ctor_fields, 256);
+konst!(max_ctor_scalars_size, 1024);
 konst!(max_ctor_tag, 243);
 konst!(
     /// `USize`'s and the platform's number of bits.
@@ -334,7 +334,12 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `false` (`isStage0`, `version.getIsRelease`, the platform tests).
+    pub(crate) fn is_stage0(rt, _u: Obj) -> bool {
+        Ok(rt.host.is_stage0())
+    }
+}
+crate::prim! {
+    /// `false` (`version.getIsRelease`, the platform tests).
     pub(crate) fn konst_false(rt, _u: Obj) -> bool {
         Ok(false)
     }
@@ -473,9 +478,9 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `getObjTagNat (x : @& α) : Nat`.
-    pub(crate) fn obj_tag_nat(rt, _a: Erased, x: Ref) -> Obj<Nat> {
-        Ok(Obj::of_u64(if x.is_scalar() { x.unbox() as u64 } else { x.tag() as u64 }))
+    /// `Lean.Shell.decodeLossyUTF8 (b : @&)`.
+    pub(crate) fn decode_lossy_utf8(rt, b: Ref<crate::containers::ByteArray>) -> Obj<crate::view::Str> {
+        Ok(super::string::string_from_bytes(b.as_slice()))
     }
 }
 crate::prim! {

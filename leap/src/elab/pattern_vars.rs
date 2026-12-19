@@ -109,12 +109,8 @@ impl<C: Core> Elab<C> {
             return Ok(Syntax::node(k, args));
         }
         if k == kk.choice {
-            let alts = stx.args();
-            if let Some(idx) = alts.iter().position(|a| a.kind() == self.k.struct_inst) {
-                self.push_info_leaf(super::info_tree::Info::ChoiceResolution { stx: stx.clone(), chosen_alt_idx: idx });
-                return self.collect_pattern(&alts[idx], vars);
-            }
-            let alts: Vec<Syntax> = alts.to_vec();
+            let alts: Vec<Syntax> = stx.args().to_vec();
+            let alts: Vec<Syntax> = if alts.iter().any(|a| a.kind() == self.k.struct_inst) { alts.into_iter().filter(|a| a.kind() == self.k.struct_inst).collect() } else { alts };
             let saved = vars.clone();
             let first = self.collect_pattern(&alts[0], vars)?;
             let after = vars.clone();

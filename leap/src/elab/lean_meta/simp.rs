@@ -232,50 +232,29 @@ fn trie_added<'a, T>(old: Option<Ref<'a, DiscrTrie<T>>>, new: Ref<'a, DiscrTrie<
     if old.is_some_and(|o| o.same(new)) {
         return;
     }
-    match new.try_concrete().expect("a concrete trie node") {
-        lean_rt::containers::ConcreteDiscrTrie::Chain { key: nkey, child: nchild } => {
-            let nk = TreeKey(nkey);
-            let old_child = old.and_then(|o| match o.try_concrete().expect("a concrete trie node") {
-                lean_rt::containers::ConcreteDiscrTrie::Chain { key: okey, child: ochild } => (TreeKey(okey) == nk).then_some(ochild),
-                lean_rt::containers::ConcreteDiscrTrie::Node { children: ocs, .. } => ocs.iter().find(|c| TreeKey(c.fst()) == nk).map(|c| c.snd()),
-            });
-            trie_added(old_child, nchild, out);
-        }
-        lean_rt::containers::ConcreteDiscrTrie::Node { vs, children: cs } => {
-            let ovs = old.and_then(|o| match o.try_concrete().expect("a concrete trie node") {
-                lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. } => Some(vs),
-                lean_rt::containers::ConcreteDiscrTrie::Chain { .. } => None,
-            });
-            if !ovs.is_some_and(|o| o.same(vs)) {
-                for v in vs.iter() {
-                    if !ovs.is_some_and(|ovs| ovs.iter().any(|w| w.same(v))) {
-                        out.push(v);
-                    }
-                }
+    let (vs, cs) = new.try_node_fields().expect("a concrete trie node");
+    let ovs = old.and_then(|o| o.try_vs());
+    if !ovs.is_some_and(|o| o.same(vs)) {
+        for v in vs.iter() {
+            if !ovs.is_some_and(|ovs| ovs.iter().any(|w| w.same(v))) {
+                out.push(v);
             }
-            if cs.is_empty() { return; }
-            match old.map(|o| o.try_concrete().expect("a concrete trie node")) {
-                Some(lean_rt::containers::ConcreteDiscrTrie::Chain { key: okey, child: ochild }) => {
-                    let ok = TreeKey(okey);
-                    for c in cs.iter() {
-                        let oc_match = (TreeKey(c.fst()) == ok).then_some(ochild);
-                        trie_added(oc_match, c.snd(), out);
-                    }
-                }
-                Some(lean_rt::containers::ConcreteDiscrTrie::Node { children: ocs, .. }) => {
-                    let mut old_children = FxHashMap::default();
-                    for child in ocs.iter() {
-                        old_children.entry(TreeKey(child.fst())).or_insert(child.snd());
-                    }
-                    for c in cs.iter() {
-                        trie_added(old_children.get(&TreeKey(c.fst())).copied(), c.snd(), out);
-                    }
-                }
-                None => {
-                    for c in cs.iter() {
-                        trie_added(None, c.snd(), out);
-                    }
-                }
+        }
+    }
+    if cs.is_empty() { return; }
+    match old.and_then(|o| o.try_children()) {
+        Some(ocs) => {
+            let mut old_children = FxHashMap::default();
+            for child in ocs.iter() {
+                old_children.entry(TreeKey(child.fst())).or_insert(child.snd());
+            }
+            for c in cs.iter() {
+                trie_added(old_children.get(&TreeKey(c.fst())).copied(), c.snd(), out);
+            }
+        }
+        None => {
+            for c in cs.iter() {
+                trie_added(None, c.snd(), out);
             }
         }
     }
@@ -1072,13 +1051,9 @@ fn trie_entries<'a, T>(root: Ref<'a, DiscrTree<T>>, out: &mut Vec<Ref<'a, T>>) {
     phm_all(root, &mut ts);
     let mut stack: Vec<Ref<'a, DiscrTrie<T>>> = ts.into_iter().map(|(_, t)| t).collect();
     while let Some(t) = stack.pop() {
-        match t.try_concrete().expect("a concrete trie node") {
-            lean_rt::containers::ConcreteDiscrTrie::Chain { child, .. } => stack.push(child),
-            lean_rt::containers::ConcreteDiscrTrie::Node { vs, children } => {
-                out.extend(vs.iter());
-                stack.extend(children.iter().map(|c| c.snd()));
-            }
-        }
+        let (vs, children) = t.try_node_fields().expect("a concrete trie node");
+        out.extend(vs.iter());
+        stack.extend(children.iter().map(|c| c.snd()));
     }
 }
 
@@ -2391,7 +2366,7 @@ mod tests {
         Obj::<lean::DiscrKey>::const_(Obj::of_str(name), Obj::small(0))
     }
     fn trie(values: &[usize], children: Vec<Obj<lean_rt::view::Prod<lean::DiscrKey, DiscrTrie<Nat>>>>) -> Obj<DiscrTrie<Nat>> {
-        Obj::<DiscrTrie<Nat>>::node(Obj::array_of(values.iter().map(|&v| Obj::small(v))), Obj::array_of(children.into_iter()))
+        Obj::<DiscrTrie<Nat>>::new(Obj::array_of(values.iter().map(|&v| Obj::small(v))), Obj::array_of(children.into_iter()))
     }
     fn child(key: Obj<lean::DiscrKey>, trie: Obj<DiscrTrie<Nat>>) -> Obj<lean_rt::view::Prod<lean::DiscrKey, DiscrTrie<Nat>>> {
         Obj::pair(key, trie)

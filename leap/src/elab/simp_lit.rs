@@ -188,12 +188,8 @@ impl<C: Core> Elab<C> {
         }
         // `Int`: negation, the other divisions, conversions.
         if c == k.neg_neg && n == 3 && self.typed(&a, &[0], int) && self.simproc_on(ctx, "Int.reduceNeg") {
-            let (of_f, of_args) = self.m.st_ref().app_args(a[2]);
-            if self.m.st_ref().const_name(of_f) == Some(k.of_nat) && of_args.len() == 3 {
-                // Lean 4.36: `-0` is not a normal form and reduces to `0`; non-zero negated literals are done.
-                if matches!(self.m.st_ref().get(of_args[1]), E::Nat(0)) {
-                    return Some(a[2]);
-                }
+            // A negated literal is a value: `done` without change, so `Neg.neg` is not unfolded.
+            if self.m.st_ref().const_name(self.m.st_ref().app_fn(a[2])) == Some(k.of_nat) && self.m.st_ref().app_args(a[2]).1.len() == 3 {
                 return Some(e);
             }
             let v = self.lit_int(a[2])?;
@@ -370,18 +366,7 @@ impl<C: Core> Elab<C> {
             };
         }
         let ty_of = |me: &Self, e: Expr| UINTS.iter().copied().find(|(t, _)| me.m.st_ref().const_name(e).is_some_and(|c| me.m.st_ref().names.display(c) == *t));
-        let bin = [
-            ("HAdd.hAdd", "reduceAdd"),
-            ("HMul.hMul", "reduceMul"),
-            ("HSub.hSub", "reduceSub"),
-            ("HDiv.hDiv", "reduceDiv"),
-            ("HMod.hMod", "reduceMod"),
-            ("HAnd.hAnd", "reduceAnd"),
-            ("HOr.hOr", "reduceOr"),
-            ("HXor.hXor", "reduceXor"),
-            ("HShiftLeft.hShiftLeft", "reduceShiftLeft"),
-            ("HShiftRight.hShiftRight", "reduceShiftRight"),
-        ];
+        let bin = [("HAdd.hAdd", "reduceAdd"), ("HMul.hMul", "reduceMul"), ("HSub.hSub", "reduceSub"), ("HDiv.hDiv", "reduceDiv"), ("HMod.hMod", "reduceMod")];
         if let Some(&(_, name)) = bin.iter().find(|(h, _)| *h == cname) {
             if a.len() != 6 {
                 return None;
@@ -394,36 +379,14 @@ impl<C: Core> Elab<C> {
             let x = uint_wrap(self.of_nat_lit(a[4], ty)?, bits);
             let y = uint_wrap(self.of_nat_lit(a[5], ty)?, bits);
             let size = BigUint::one() << bits;
-            let mask = &size - BigUint::one();
             let v = match name {
                 "reduceAdd" => (x + y) % &size,
                 "reduceMul" => (x * y) % &size,
                 "reduceSub" => (x + &size - y) % &size,
                 "reduceDiv" => if y.is_zero() { BigUint::zero() } else { x / y },
-                "reduceMod" => if y.is_zero() { x } else { x % y },
-                "reduceAnd" => x & y,
-                "reduceOr" => x | y,
-                "reduceXor" => x ^ y,
-                "reduceShiftLeft" => {
-                    let sh = (&y % BigUint::from(bits)).to_u32_digits().first().copied().unwrap_or(0) as usize;
-                    (x << sh) & &mask
-                }
-                _ => {
-                    let sh = (&y % BigUint::from(bits)).to_u32_digits().first().copied().unwrap_or(0) as usize;
-                    x >> sh
-                }
+                _ => if y.is_zero() { x } else { x % y },
             };
             return Some(self.uint_expr(t, v));
-        }
-        if cname == "Complement.complement" && a.len() == 3 {
-            let (t, bits) = ty_of(self, a[0])?;
-            if !self.simproc_on(ctx, &format!("{t}.reduceNot")) {
-                return None;
-            }
-            let ty = self.m.n(t);
-            let x = uint_wrap(self.of_nat_lit(a[2], ty)?, bits);
-            let mask = (BigUint::one() << bits) - BigUint::one();
-            return Some(self.uint_expr(t, mask ^ x));
         }
         let pred = [("BEq.beq", "reduceBEq"), ("bne", "reduceBNe")];
         if let Some(&(_, name)) = pred.iter().find(|(h, _)| *h == cname) {

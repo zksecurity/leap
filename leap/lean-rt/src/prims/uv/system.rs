@@ -208,10 +208,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn os_setpriority(rt, pid: u64, priority: u64, _w: Erased) -> Obj {
-        let Ok(priority) = i32::try_from(priority as i64) else {
-            return uv_fail(-libc::EINVAL);
-        };
-        uv_status(ffi::setpriority(pid as libc::pid_t, priority))
+        uv_status(ffi::setpriority(pid as libc::pid_t, priority as i64 as i32))
     }
 }
 crate::prim! {
@@ -251,10 +248,6 @@ extern "C" fn on_random<H: Host>(req: *mut uv_req_t, status: i32, _buf: *mut lib
 crate::prim! {
     /// `System.random (size)`: the promise of `size` random bytes.
     pub(crate) fn random(rt, size: u64, _w: Erased) -> Obj {
-        // libuv rejects larger requests with `UV_E2BIG`; checking first avoids allocating the buffer.
-        if size > 0x7FFF_FFFF {
-            return uv_fail(-libc::E2BIG);
-        }
         let promise = new_promise(rt);
         // `UV_RANDOM`.
         let req = Req::new(10, RandomReq { promise: promise.clone(), bytes: vec![0u8; size as usize] });

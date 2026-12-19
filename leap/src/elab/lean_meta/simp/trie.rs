@@ -161,12 +161,11 @@ impl<T> Paths<T> {
     fn release_unused(&mut self) {
         self.roots.retain(|_, (first, root)| {
             while root.is_exclusive() {
-                // Other folds may still own a suffix directly.
+                // Other folds may still own a suffix, directly or through a shared child array or pair.
                 // Release this prefix before testing whether the suffix has another reader.
-                let child = match root.borrow().try_concrete().expect("a concrete trie node") {
-                    lean_rt::containers::ConcreteDiscrTrie::Chain { child, .. } => child.to_owned(),
-                    lean_rt::containers::ConcreteDiscrTrie::Node { .. } => return false,
-                };
+                let children = root.borrow().try_children().expect("a concrete trie node");
+                if children.is_empty() { return false; }
+                let child = children.get(0).expect("a child").snd().to_owned();
                 *root = child;
                 *first += 1;
             }
@@ -185,11 +184,8 @@ impl<T> Paths<T> {
         }
         let mut child = root.borrow();
         for _ in *first..start {
-            // A cached path is a chain of singleton nodes down to the leaf value.
-            child = match child.try_concrete().expect("a concrete trie node") {
-                lean_rt::containers::ConcreteDiscrTrie::Chain { child, .. } => child,
-                lean_rt::containers::ConcreteDiscrTrie::Node { .. } => panic!("a chain node"),
-            };
+            // A cached path contains exactly one child at each level before the value.
+            child = child.try_children().expect("a concrete trie node").get(0).expect("a child").snd();
         }
         child.to_owned()
     }
@@ -211,13 +207,14 @@ impl ImportedPaths {
 }
 
 fn leaf<T>(value: Ref<T>) -> Obj<DiscrTrie<T>> {
-    Obj::<DiscrTrie<T>>::node(Obj::array_of([value.to_owned()].into_iter()), Obj::array_of(std::iter::empty()))
+    Obj::<DiscrTrie<T>>::new(Obj::array_of([value.to_owned()].into_iter()), Obj::array_of(std::iter::empty()))
 }
 
 /// Wrap an owned trie in the keys at `start..end` as Lean's `DiscrTree.createNodes` does.
 fn prepend<T>(keys: Ref<Array<DiscrKey>>, start: usize, end: usize, mut child: Obj<DiscrTrie<T>>) -> Obj<DiscrTrie<T>> {
     for i in (start..end).rev() {
-        child = Obj::<DiscrTrie<T>>::chain(keys.get(i).expect("a key").to_owned(), child);
+        let pair = Obj::<Prod<DiscrKey, DiscrTrie<T>>>::pair(keys.get(i).expect("a key").to_owned(), child);
+        child = Obj::<DiscrTrie<T>>::new(Obj::array_of(std::iter::empty()), Obj::array_of([pair].into_iter()));
     }
     child
 }
@@ -233,76 +230,40 @@ fn create<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, valu
 
 fn insert<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, value: Ref<V::Lean>, i: usize, node: Obj<DiscrTrie<V::Lean>>) -> R<Obj<DiscrTrie<V::Lean>>> {
     let node = V::resolve(rt, node)?;
-    match node.into_mut() {
-        lean::DiscrTrieMut::Chain(c) => {
-            if i < keys.len() {
-                let key = keys.get(i).expect("a key");
-                let same = match c.get().try_concrete().expect("a concrete chain") {
-                    lean_rt::containers::ConcreteDiscrTrie::Chain { key: ck, .. } => {
-                        !key_lt_typed(ck, key) && !key_lt_typed(key, ck)
-                    }
-                    lean_rt::containers::ConcreteDiscrTrie::Node { .. } => unreachable!(),
-                };
-                if same {
-                    let c = c.try_update_child(|child| insert::<C, V>(rt, keys, value, i + 1, child))?;
-                    return Ok(c.into_obj());
-                }
-                let (ck, cchild) = match c.get().try_concrete().expect("a concrete chain") {
-                    lean_rt::containers::ConcreteDiscrTrie::Chain { key, child } => (key.to_owned(), child.to_owned()),
-                    lean_rt::containers::ConcreteDiscrTrie::Node { .. } => unreachable!(),
-                };
-                drop(c);
-                let before = key_lt_typed(key, ck.borrow());
-                let existing = Obj::<Prod<DiscrKey, DiscrTrie<V::Lean>>>::pair(ck, cchild);
-                let added = Obj::<Prod<DiscrKey, DiscrTrie<V::Lean>>>::pair(key.to_owned(), create::<C, V>(rt, keys, value, i + 1));
-                let pair = if before { [added, existing] } else { [existing, added] };
-                Ok(Obj::<DiscrTrie<V::Lean>>::node(Obj::empty(), Obj::array_of(pair.into_iter())))
-            } else {
-                let (ck, cchild) = match c.get().try_concrete().expect("a concrete chain") {
-                    lean_rt::containers::ConcreteDiscrTrie::Chain { key, child } => (key.to_owned(), child.to_owned()),
-                    lean_rt::containers::ConcreteDiscrTrie::Node { .. } => unreachable!(),
-                };
-                drop(c);
-                let existing = Obj::<Prod<DiscrKey, DiscrTrie<V::Lean>>>::pair(ck, cchild);
-                Ok(Obj::<DiscrTrie<V::Lean>>::node(Obj::array_of([value.to_owned()].into_iter()), Obj::array_of([existing].into_iter())))
-            }
+    let mut node = node.into_mut();
+    if i >= keys.len() {
+        let mut values = node.replace_vs(Obj::empty());
+        let mut found = None;
+        for (j, old) in values.borrow().iter().enumerate() {
+            if V::eq(rt, value, old)? { found = Some(j); break; }
         }
-        lean::DiscrTrieMut::Node(mut node) => {
-            if i >= keys.len() {
-                let mut values = node.replace_vs(Obj::empty());
-                let mut found = None;
-                for (j, old) in values.borrow().iter().enumerate() {
-                    if V::eq(rt, value, old)? { found = Some(j); break; }
-                }
-                values = if let Some(j) = found { values.set(j, value.to_owned()) } else { values.push(value.to_owned()) };
-                node.set_vs(values);
-            } else {
-                let key = keys.get(i).expect("a key");
-                let mut children = node.replace_children(Obj::empty());
-                let (mut lo, mut hi) = (0, children.borrow().len());
-                let mut found = None;
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let other = children.borrow().get(mid).expect("a child").fst();
-                    if key_lt_typed(other, key) { lo = mid + 1; }
-                    else if key_lt_typed(key, other) { hi = mid; }
-                    else { found = Some(mid); break; }
-                }
-                if let Some(j) = found {
-                    children = children.try_update(j, |pair| {
-                        let mut pair = pair.into_mut().try_update_snd(|child| insert::<C, V>(rt, keys, value, i + 1, child))?;
-                        pair.set_fst(key.to_owned());
-                        Ok(pair.into_obj())
-                    })?;
-                } else {
-                    let pair = Obj::<Prod<DiscrKey, DiscrTrie<V::Lean>>>::pair(key.to_owned(), create::<C, V>(rt, keys, value, i + 1));
-                    children = children.insert(lo, pair);
-                }
-                node.set_children(children);
-            }
-            Ok(node.into_obj())
+        values = if let Some(j) = found { values.set(j, value.to_owned()) } else { values.push(value.to_owned()) };
+        node.set_vs(values);
+    } else {
+        let key = keys.get(i).expect("a key");
+        let mut children = node.replace_children(Obj::empty());
+        let (mut lo, mut hi) = (0, children.borrow().len());
+        let mut found = None;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let other = children.borrow().get(mid).expect("a child").fst();
+            if key_lt_typed(other, key) { lo = mid + 1; }
+            else if key_lt_typed(key, other) { hi = mid; }
+            else { found = Some(mid); break; }
         }
+        if let Some(j) = found {
+            children = children.try_update(j, |pair| {
+                let mut pair = pair.into_mut().try_update_snd(|child| insert::<C, V>(rt, keys, value, i + 1, child))?;
+                pair.set_fst(key.to_owned());
+                Ok(pair.into_obj())
+            })?;
+        } else {
+            let pair = Obj::<Prod<DiscrKey, DiscrTrie<V::Lean>>>::pair(key.to_owned(), create::<C, V>(rt, keys, value, i + 1));
+            children = children.insert(lo, pair);
+        }
+        node.set_children(children);
     }
+    Ok(node.into_obj())
 }
 
 macro_rules! insert_prim {

@@ -5,12 +5,12 @@ use super::addr::{of_sockaddr, to_sockaddr};
 use super::handles::buffers;
 use leap_sys::uv::{Req, SockAddr, UV_CONNECT, UV_EAGAIN, UV_ENOBUFS, UV_EOF, UV_SHUTDOWN, UV_WRITE, Writes, set_buf, uv_buf_t, uv_handle_t,
     uv_req_t, uv_stream_t};
-use super::{Handle, UvHandle, UvState, except_error, except_ok, handle_ref, in_callback, new_handle, ok_value, recv_size_error, resolve_with_code, uv_error, uv_fail,
+use super::{Handle, UvHandle, UvState, except_error, except_ok, handle_ref, in_callback, new_handle, ok_value, resolve_with_code, uv_error, uv_fail,
     uv_status};
 use crate::containers::ByteArray;
 use crate::interp::{Host, R};
 use crate::obj::*;
-use crate::prims::io::{fail, invalid_argument, unit};
+use crate::prims::io::{fail, unit};
 use crate::tasks::{Promise, new_promise, resolve};
 use crate::typed::Erased;
 use crate::view::{Array, Opt};
@@ -35,8 +35,6 @@ pub(crate) struct Socket {
     reading: Cell<Option<SocketObj>>,
     accepting: Cell<Option<SocketObj>>,
     shutdown_requested: Cell<bool>,
-    listening: Cell<bool>,
-    pending_connections: Cell<usize>,
 }
 
 impl UvState for Socket {
@@ -56,8 +54,7 @@ fn is_set<T>(cell: &Cell<Option<T>>) -> bool {
 fn new_socket() -> Result<SocketObj, i32> {
     let uv = UvHandle::tcp()?;
     Ok(new_handle(Socket { uv, accept: Cell::new(None), read: Cell::new(None), shutdown: Cell::new(None), bytes: Cell::new(None),
-        client: Cell::new(None), reading: Cell::new(None), accepting: Cell::new(None), shutdown_requested: Cell::new(false),
-        listening: Cell::new(false), pending_connections: Cell::new(0) }))
+        client: Cell::new(None), reading: Cell::new(None), accepting: Cell::new(None), shutdown_requested: Cell::new(false) }))
 }
 
 /// `IO.Error.otherError code details`.
@@ -143,9 +140,6 @@ extern "C" fn alloc_recv(h: *mut uv_handle_t, _suggested: usize, buf: *mut uv_bu
     s.bytes.set(Some(bytes));
 }
 extern "C" fn on_recv<H: Host>(stream: *mut uv_stream_t, nread: isize, _buf: *const uv_buf_t) {
-    if nread == 0 {
-        return;
-    }
     UvHandle::of_callback(stream).read_stop();
     let s = handle_ref::<Socket>(stream).state();
     let (promise, bytes, keep) = (s.read.take(), s.bytes.take(), s.reading.take());
@@ -175,9 +169,6 @@ crate::prim! {
         if is_set(&s.read) {
             return already();
         }
-        if let Some(err) = recv_size_error(size) {
-            return err;
-        }
         let promise = new_promise(rt);
         s.bytes.set(Some(vec![0; size as usize]));
         s.read.set(Some(promise.clone()));
@@ -196,21 +187,12 @@ extern "C" fn alloc_none(_h: *mut uv_handle_t, _suggested: usize, buf: *mut uv_b
     set_buf(buf, &mut []);
 }
 extern "C" fn on_readable<H: Host>(stream: *mut uv_stream_t, nread: isize, _buf: *const uv_buf_t) {
-    if nread == 0 {
-        return;
-    }
     UvHandle::of_callback(stream).read_stop();
     let s = handle_ref::<Socket>(stream).state();
     let (promise, keep) = (s.read.take(), s.reading.take());
     in_callback::<H>(|rt| {
         let n = nread as i32;
-        let v = if n == UV_EOF {
-            except_ok(Obj::scalar(0))
-        } else if n < 0 && n != UV_ENOBUFS {
-            except_error(uv_error(n))
-        } else {
-            except_ok(Obj::scalar(1))
-        };
+        let v = if n == UV_ENOBUFS { except_ok(Obj::scalar(1)) } else if n == UV_EOF { except_ok(Obj::scalar(0)) } else { except_error(uv_error(n)) };
         resolve(rt, promise.expect("a wait's promise").borrow(), v)
     });
     drop(keep);
@@ -242,7 +224,6 @@ crate::prim! {
         }
         s.uv.read_stop();
         drop((s.read.take(), s.bytes.take(), s.reading.take()));
-        crate::tasks::flush_dropped_promises(rt)?;
         unit()
     }
 }
@@ -254,53 +235,31 @@ crate::prim! {
 
 extern "C" fn on_connection<H: Host>(stream: *mut uv_stream_t, status: i32) {
     let s = handle_ref::<Socket>(stream).state();
-    let client = s.client.take();
-    // libuv reports a connection once and keeps it queued until `uv_accept` takes it.
-    if status >= 0 && client.is_none() {
-        s.pending_connections.set(s.pending_connections.get() + 1);
-    }
     let Some(promise) = s.accept.take() else { return };
-    let keep = s.accepting.take();
+    let (client, keep) = (s.client.take().expect("an accept's socket"), s.accepting.take());
     in_callback::<H>(|rt| {
         if status < 0 {
             return resolve_with_code(rt, promise.borrow(), status);
         }
-        if let Some(client) = client {
-            let r = s.uv.accept(client.borrow().state().uv);
-            if r < 0 {
-                return resolve_with_code(rt, promise.borrow(), r);
-            }
-            resolve(rt, promise.borrow(), except_ok(client.erase()))
-        } else {
-            resolve(rt, promise.borrow(), except_ok(Obj::scalar(0)))
+        let r = s.uv.accept(client.borrow().state().uv);
+        if r < 0 {
+            return resolve_with_code(rt, promise.borrow(), r);
         }
+        resolve(rt, promise.borrow(), except_ok(client.erase()))
     });
     drop(keep);
-}
-fn not_listening() -> R<Obj> {
-    invalid_argument("socket is not listening")
-}
-fn parallel_accept_error() -> R<Obj> {
-    fail(other_error(libc::EALREADY, "parallel accept is not allowed! consider binding multiple sockets to the same address and accepting on them instead"))
 }
 crate::prim! {
     /// `Socket.listen (socket : @&) (backlog : Int32)`.
     pub(crate) fn tcp_listen(rt, sock: Ref<Handle<Socket>>, backlog: u32, _w: Erased) -> Obj {
-        let s = sock.state();
-        let r = s.uv.listen(backlog as i32, on_connection::<H>);
-        if r == 0 {
-            s.listening.set(true);
-        }
-        uv_status(r)
+        // The callback finds its accept in the socket.
+        uv_status(sock.state().uv.listen(backlog as i32, on_connection::<H>))
     }
 }
 /// A new socket with a connection accepted from `s`: `Ok(Some)`, `Ok(None)` when none waits, or the libuv error.
 fn accept_now(s: &Socket) -> Result<Option<SocketObj>, i32> {
     let client = new_socket()?;
     let r = s.uv.accept(client.borrow().state().uv);
-    if r != UV_EAGAIN && s.pending_connections.get() > 0 {
-        s.pending_connections.set(s.pending_connections.get() - 1);
-    }
     if r >= 0 {
         return Ok(Some(client));
     }
@@ -311,20 +270,17 @@ crate::prim! {
     pub(crate) fn tcp_accept(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
         let s = sock.state();
         if is_set(&s.accept) {
-            return parallel_accept_error();
+            return already();
         }
-        if !s.listening.get() {
-            return not_listening();
-        }
+        let promise = new_promise(rt);
         let client = match new_socket() {
             Ok(c) => c,
-            Err(r) => return uv_fail(r),
+            Err(r) => {
+                resolve_with_code(rt, promise.borrow(), r)?;
+                return ok_value(promise);
+            }
         };
-        let promise = new_promise(rt);
         let r = s.uv.accept(client.borrow().state().uv);
-        if r != UV_EAGAIN && s.pending_connections.get() > 0 {
-            s.pending_connections.set(s.pending_connections.get() - 1);
-        }
         if r >= 0 {
             resolve(rt, promise.borrow(), except_ok(client.erase()))?;
         } else if r != UV_EAGAIN {
@@ -342,10 +298,7 @@ crate::prim! {
     pub(crate) fn tcp_try_accept(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
         let s = sock.state();
         if is_set(&s.accept) {
-            return parallel_accept_error();
-        }
-        if !s.listening.get() {
-            return not_listening();
+            return already();
         }
         match accept_now(s) {
             Ok(c) => ok_value(except_ok(match c {
@@ -357,26 +310,6 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `Socket.waitAcceptable (socket : @&)`: resolves once a connection is queued for `tryAccept`.
-    pub(crate) fn tcp_wait_acceptable(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
-        let s = sock.state();
-        if is_set(&s.accept) {
-            return already();
-        }
-        if !s.listening.get() {
-            return not_listening();
-        }
-        let promise = new_promise(rt);
-        if s.pending_connections.get() > 0 {
-            resolve(rt, promise.borrow(), except_ok(Obj::scalar(0)))?;
-        } else {
-            s.accepting.set(Some(sock.to_owned()));
-            s.accept.set(Some(promise.clone()));
-        }
-        ok_value(promise)
-    }
-}
-crate::prim! {
     /// `Socket.cancelAccept (socket : @&)`: the accept in progress stops, its promise dropped.
     pub(crate) fn tcp_cancel_accept(rt, sock: Ref<Handle<Socket>>, _w: Erased) -> Obj {
         let s = sock.state();
@@ -384,7 +317,6 @@ crate::prim! {
             return unit();
         }
         drop((s.accept.take(), s.client.take(), s.accepting.take()));
-        crate::tasks::flush_dropped_promises(rt)?;
         unit()
     }
 }

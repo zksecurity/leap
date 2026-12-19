@@ -17,10 +17,10 @@ fn reset_extra_mod_uses_allows_recording_again() {
     assert_eq!(extra_mod_use_modules(include_str!("../fixtures/reset_extra_mod_uses.lean")), ["Init.Data.List.Basic"]);
 }
 
-/// A macro of a module with no recorded use records one without dropping persistent `synthInstance` answers: the
-/// body reuses the instance the header synthesized.
+/// A macro of a module with no recorded use records one, which drops the instance cache: the body synthesizes an
+/// instance the header did again.
 #[test]
-fn extra_mod_use_keeps_instance_cache() {
+fn extra_mod_use_drops_instance_cache() {
     check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_use_cache.lean"))]);
 }
 

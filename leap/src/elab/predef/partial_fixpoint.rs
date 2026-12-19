@@ -32,7 +32,6 @@ pub struct EqnInfo {
     pub fun_types: Vec<Expr>,
     pub values: Vec<Expr>,
     pub lparams: Vec<Name>,
-    pub fix_eq: Option<Name>,
 }
 
 impl<C: Core> Elab<C> {
@@ -429,7 +428,6 @@ impl<C: Core> Elab<C> {
             }
             let fix = if self.type_is_app_of(packed_inst, "Lean.Order.CCPO")? { "Lean.Order.fix" } else { "Lean.Order.lfp_monotone" };
             let packed_value = self.app_opt_m(fix, &[Some(packed_type), Some(packed_inst), None, Some(hmono)])?;
-            let packed_value = self.erase_rec_app_syntax(packed_value);
             let ty = self.m.mk_forall(&fixed, packed_type)?;
             let value = self.m.mk_lambda(&fixed, packed_value)?;
             Ok((ty, value))
@@ -507,11 +505,6 @@ impl<C: Core> Elab<C> {
             }
         }
         if !clique.iter().all(|p| p.kind == DeclKind::Theorem) && !all_props {
-            let fix_eq = if non_rec_name != clique[0].name {
-                Some(self.mk_fix_eq(non_rec_name)?)
-            } else {
-                None
-            };
             let info = std::rc::Rc::new(EqnInfo {
                 decl_names: names.clone(),
                 non_rec: non_rec_name,
@@ -520,7 +513,6 @@ impl<C: Core> Elab<C> {
                 fun_types,
                 values,
                 lparams: clique[0].lparams.clone(),
-                fix_eq,
             });
             for &nm in &names {
                 self.pf_eqn_infos.insert(nm, info.clone());
@@ -611,7 +603,6 @@ impl<C: Core> Elab<C> {
                 fun_types: vec![self.m.st().persist(k.ty).expect("the persistent segment is full")],
                 values: vec![value],
                 lparams: k.lparams.clone(),
-                fix_eq: None,
             })
         })();
         self.m.set_lctx(saved);
@@ -635,23 +626,14 @@ impl<C: Core> Elab<C> {
             let f = self.cnst(c, &us);
             let lhs = self.m.st().apps(f, &xs);
             let eq = self.mk_eq(lhs, body)?;
-            let (h, alpha, new_lhs) = if let Some(fix_eq) = info.fix_eq {
-                let lhs2 = self.delta_expand_const(lhs, c);
-                let h = self.rw_fix_eq_with(info.non_rec, fix_eq, info.perms.num_fixed, lhs2)?;
-                let ht = self.m.infer(h)?;
-                let Some((alpha, _, new_lhs)) = self.match_eq(ht)? else { return err("rwFixEqWith: an equation expected") };
-                (h, alpha, self.m.st().head_beta(new_lhs))
-            } else {
-                // `deltaLHSUntilFix`.
-                let mut lhs2 = lhs;
-                for d in [c, info.non_rec] {
-                    lhs2 = self.delta_expand_const(lhs2, d);
-                }
-                let h = self.rw_fix_under(lhs2)?;
-                let ht = self.m.infer(h)?;
-                let Some((alpha, _, new_lhs)) = self.match_eq(ht)? else { return err("rwFixUnder: an equation expected") };
-                (h, alpha, new_lhs)
-            };
+            // `deltaLHSUntilFix`.
+            let mut lhs2 = lhs;
+            for d in [c, info.non_rec] {
+                lhs2 = self.delta_expand_const(lhs2, d);
+            }
+            let h = self.rw_fix_under(lhs2)?;
+            let ht = self.m.infer(h)?;
+            let Some((alpha, _, new_lhs)) = self.match_eq(ht)? else { return err("rwFixUnder: an equation expected") };
             let u = self.m.get_level(alpha)?;
             let refl = self.mk_const_app("Eq.refl", &[u], &[alpha, body]);
             let proof = self.mk_const_app("Eq.trans", &[u], &[alpha, lhs, new_lhs, body, h, refl]);
@@ -664,133 +646,6 @@ impl<C: Core> Elab<C> {
         let (ty, value) = r?;
         self.add_realized_const(c, Const { name, lparams, ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false })?;
         Ok(true)
-    }
-
-    /// Lean's `PartialFixpoint.mkFixEq`: adds `decl_name_non_rec._functional` (noncomputable abbrev) and
-    /// `decl_name_non_rec._fix_eq`, the fixpoint equation of a mutual block's packed definition.
-    fn mk_fix_eq(&mut self, decl_name_non_rec: Name) -> R<Name> {
-        let has_exposed = self.has_exposed_body(decl_name_non_rec);
-        let prev_exporting = self.replace_exporting(has_exposed);
-        let r = (|| {
-            let name = self.eq_like_name(decl_name_non_rec, "_fix_eq");
-            let functional_name = self.eq_like_name(decl_name_non_rec, "_functional");
-            let Some(info) = self.m.find(decl_name_non_rec).cloned() else {
-                return err(format!("mkFixEq: unknown constant {}", self.m.st_ref().names.display(decl_name_non_rec)));
-            };
-            let Some(val) = self.m.const_value(&info) else {
-                return err(format!("mkFixEq: no value for {}", self.m.st_ref().names.display(decl_name_non_rec)));
-            };
-            let val = self.m.st().strip_mdata(val);
-            let us: Vec<Level> = info.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
-            let saved = self.m.lctx();
-            let built = (|| {
-                let (xs, body) = self.lambda_telescope(val);
-                let (f_head, body_args) = self.m.st_ref().app_args(body);
-                let body_args = body_args.to_vec();
-                let fix_name = self.m.n("Lean.Order.fix");
-                let lfp_name = self.m.n("Lean.Order.lfp_monotone");
-                let (is_fix, body_levels) = match self.m.st_ref().get(f_head) {
-                    E::Const(c, ls) if body_args.len() == 4 && (c == fix_name || c == lfp_name) => {
-                        (c == fix_name, self.m.st_ref().lv.list_get(ls).to_vec())
-                    }
-                    _ => return self.throw_msg(crate::md!["mkFixEq: unexpected body of `", MsgData::ConstName(decl_name_non_rec), "`:", MsgData::Indent(body)]),
-                };
-                let f_expr = body_args[2];
-                let f_ty = self.m.infer(f_expr)?;
-                let functional_type = self.m.mk_forall(&xs, f_ty)?;
-                let functional_value = self.m.mk_lambda(&xs, f_expr)?;
-                let func_kind = super::super::decl::AuxKind::Def(crate::env::Hints::Abbrev);
-                let func_decl = super::super::decl::AuxDecl {
-                    name: functional_name,
-                    lparams: info.lparams.clone(),
-                    ty: functional_type,
-                    value: functional_value,
-                    kind: func_kind,
-                    exported: self.aux_export(functional_name, func_kind),
-                    unsafe_: false,
-                    partial: false,
-                    check_limit: None, kernel_replacement: None,
-                    all: Block::Alone,
-                };
-                self.push_aux_decl(func_decl, None, None);
-                self.mark_compute_kind(functional_name, super::ComputeKind::Noncomputable);
-                self.fork_on_add(func_kind, false);
-
-                let non_rec_c = self.cnst(decl_name_non_rec, &us);
-                let lhs = self.m.st().apps(non_rec_c, &xs);
-                let func_c = self.cnst(functional_name, &us);
-                let func_app = self.m.st().apps(func_c, &xs);
-                let rhs = self.m.st().app(func_app, lhs);
-                let thm = if is_fix { "Lean.Order.fix_eq" } else { "Lean.Order.lfp_monotone_fix" };
-                let thm_val = self.mk_const_app(thm, &body_levels, &body_args);
-                let eq = self.mk_eq(lhs, rhs)?;
-                let thm_type = self.m.mk_forall(&xs, eq)?;
-                let thm_value = self.m.mk_lambda(&xs, thm_val)?;
-                let (thm_kind, unsafe_) = if info.unsafe_ {
-                    (super::super::decl::AuxKind::Def(crate::env::Hints::Opaque), true)
-                } else {
-                    (super::super::decl::AuxKind::Thm, false)
-                };
-                let thm_decl = super::super::decl::AuxDecl {
-                    name,
-                    lparams: info.lparams.clone(),
-                    ty: thm_type,
-                    value: thm_value,
-                    kind: thm_kind,
-                    exported: self.aux_export(name, thm_kind),
-                    unsafe_,
-                    partial: false,
-                    check_limit: None, kernel_replacement: None,
-                    all: Block::Alone,
-                };
-                self.push_aux_decl(thm_decl, None, None);
-                self.fork_on_add(thm_kind, false);
-                Ok(name)
-            })();
-            self.m.set_lctx(saved);
-            built
-        })();
-        self.set_exporting(prev_exporting);
-        r
-    }
-
-    /// Lean's `PartialFixpoint.rwFixEqWith`: rewrites the occurrence of `decl_name_non_rec fixed` in `lhs` using
-    /// `fix_eq` and a single `congrArg`.
-    fn rw_fix_eq_with(&mut self, decl_name_non_rec: Name, fix_eq: Name, num_fixed: usize, lhs: Expr) -> R<Expr> {
-        let mut todo = vec![lhs];
-        let mut seen = rustc_hash::FxHashSet::default();
-        let mut packed = None;
-        while let Some(e) = todo.pop() {
-            if !seen.insert(e) { continue; }
-            let (h, args) = self.m.st_ref().app_args(e);
-            if self.m.st_ref().const_name(h) == Some(decl_name_non_rec) && args.len() == num_fixed {
-                packed = Some(e);
-                break;
-            }
-            match self.m.st_ref().get(e) {
-                E::App(f, a) => todo.extend([a, f]),
-                E::Lam(_, _, ty, b) | E::Pi(_, _, ty, b) => todo.extend([b, ty]),
-                E::Let(_, ty, v, b, _) => todo.extend([b, v, ty]),
-                E::MData(_, b) | E::Proj(_, _, b) => todo.push(b),
-                _ => {}
-            }
-        }
-        let Some(packed) = packed else {
-            return self.throw_msg(crate::md!["rwFixEqWith: no application of `", MsgData::ConstName(decl_name_non_rec), "` found"]);
-        };
-        let packed_ty = self.m.infer(packed)?;
-        let abs = self.m.kabstract(lhs, packed, &crate::meta::kabstract::Occurrences::All)?;
-        let p = self.m.n("p");
-        let f = self.m.st().lam(p, BI::Default, packed_ty, abs);
-        let (pf, pargs) = self.m.st_ref().app_args(packed);
-        let levels = match self.m.st_ref().get(pf) {
-            E::Const(_, ls) => self.m.st_ref().lv.list_get(ls).to_vec(),
-            _ => unreachable!(),
-        };
-        let pargs = pargs.to_vec();
-        let fix_eq_c = self.cnst(fix_eq, &levels);
-        let h = self.m.st().apps(fix_eq_c, &pargs);
-        self.mk_congr_arg(f, h)
     }
 
     /// `deltaExpand e (· == d)`: the occurrences of `d` replaced by its value, beta-reduced.

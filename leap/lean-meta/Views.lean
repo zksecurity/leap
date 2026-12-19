@@ -185,7 +185,6 @@ def ctorOf (known : Known) (tps : Array Nat) (ctor : Name) : MetaM VCtor := do
       | .usize i => fields := fields.push (.usize name lean i)
       | .scalar sz off _ => fields := fields.push (.scalar name lean (scalarType sz decl.type) off)
       | .erased | .void => pure ()
-      | .spilled _ _ _ => throwError "spilled field {name} in {ctor} is not supported by leap-views"
     let variant := match ctor with
       | .str _ s => camel (snake s)
       | _ => "Ctor"

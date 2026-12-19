@@ -1266,6 +1266,7 @@ impl Core for Meta {
     }
     fn meta_env_modified(&mut self) {
         self.environment_generation += 1;
+        self.synth.change_view(("modifyEnv", self.environment_generation));
     }
     fn log_entry(&mut self, r: &crate::record::Record) -> crate::record::RecordLayer {
         Meta::log_entry(self, r)

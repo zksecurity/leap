@@ -1,6 +1,6 @@
 //! A proof worker's Lean runtime, linked to the command thread's initialized imports.
 #![forbid(unsafe_code)]
-use super::{IMPORTS, Meta, MetaHost, env, lend};
+use super::{IMPORTS, Meta, MetaHost, STAGE0, env, lend};
 use crate::elab::Elab;
 use crate::meta::Meta as NativeMeta;
 use lean_rt::images::Images;
@@ -14,6 +14,7 @@ pub(in crate::elab) struct ProofRuntime {
     initialized: InitializedConstants,
     imports_directory: SharedImports<MetaHost<NativeMeta>>,
     imports: Option<Vec<String>>,
+    stage0: bool,
 }
 
 impl ProofRuntime {
@@ -30,12 +31,14 @@ impl ProofRuntime {
             initialized: rt.initialized_constants(),
             imports_directory: rt.shared_imports(),
             imports: IMPORTS.with(|imports| imports.borrow().clone()),
+            stage0: rt.host.stage0,
         })
     }
 
     /// Install one runtime on the proof thread before constructing its elaborator.
     pub(in crate::elab) fn install(self) -> Result<lend::WorkerRuntimeLifetime, String> {
         IMPORTS.with(|value| value.replace(self.imports));
+        STAGE0.set(self.stage0);
         let mut meta = Meta::<NativeMeta>::from_initialized_images(
             &self.path,
             self.images,

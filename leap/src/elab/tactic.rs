@@ -418,17 +418,8 @@ impl<C: Core> Elab<C> {
             self.enter_goal(g);
         }
         let k = stx.kind();
-        let deprecated_tactic = if k != self.k.null && !stx.is_missing() {
-            let dep = self.deprecated_syntax_of(k)?.is_some();
-            if dep && self.check_deprecated {
-                self.check_deprecated_syntax(stx)?;
-            }
-            dep
-        } else {
-            false
-        };
-        if deprecated_tactic {
-            return self.with_deprecation_context(true, |me| me.eval_tactic_body(stx, k, goals));
+        if k != self.k.null && self.check_deprecated && !stx.is_missing() {
+            self.check_deprecated_syntax(stx)?;
         }
         self.eval_tactic_body(stx, k, goals)
     }
@@ -2529,13 +2520,7 @@ impl<C: Core> Elab<C> {
             r
         })?;
         if self.m.st_ref().ex.lbr(abst) == 0 {
-            let old_t = self.m.transparency();
-            let old_no_offset = std::mem::replace(&mut self.m.cfg_mut().no_offset, !cfg.offset_constraints);
-            self.m.set_transparency(cfg.transparency);
-            let ex = self.rewrite_error(LeanThrow::RewriteNoOccurrence, vec![goal, e, lhs], "Did not find an occurrence of the rewrite pattern".into());
-            self.m.set_transparency(old_t);
-            self.m.cfg_mut().no_offset = old_no_offset;
-            return Err(ex);
+            return Err(self.rewrite_error(LeanThrow::RewriteNoOccurrence, vec![goal, e, lhs], "Did not find an occurrence of the rewrite pattern".into()));
         }
         let e_new = self.m.st().instantiate1(abst, rhs);
         let e_new = self.m.instantiate_mvars(e_new);

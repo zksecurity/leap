@@ -761,7 +761,7 @@ inductive NativeMsg where
   | inlineExprTrailing (e : Expr)
   | level (l : Level)
   | exprList (es : Array Expr)
-  | exprDiff (before : String) (lhs : Expr) (between : String) (rhs : Expr) (disableSmartUnfolding : Bool)
+  | exprDiff (before : String) (lhs : Expr) (between : String) (rhs : Expr)
   | levelList (ls : Array Level)
   | universeConstraint (entry : Meta.PostponedEntry) (stuck : Bool)
 
@@ -803,13 +803,9 @@ partial def NativeMsg.toMessageData : NativeMsg → MetaM MessageData
   | .inlineExprTrailing e => pure (Lean.inlineExprTrailing e)
   | .level l => pure (.ofLevel l)
   | .exprList es => pure (Lean.toMessageData es.toList)
-  | .exprDiff before lhs between rhs disableSmartUnfolding => do
-    let config ← getConfig
-    pure <| MessageData.ofLazyM (es := #[lhs, rhs]) <| withConfig (fun _ => config) do
-      let (lhs, rhs) ← if disableSmartUnfolding then
-        withOptions (smartUnfolding.set · false) <| addPPExplicitToExposeDiff lhs rhs
-      else
-        addPPExplicitToExposeDiff lhs rhs
+  | .exprDiff before lhs between rhs =>
+    pure <| MessageData.ofLazyM (es := #[lhs, rhs]) do
+      let (lhs, rhs) ← addPPExplicitToExposeDiff lhs rhs
       return m!"{before}{indentExpr lhs}{between}{indentExpr rhs}"
   | .levelList ls => pure (Lean.toMessageData ls.toList)
   | .universeConstraint entry stuck =>
@@ -1169,6 +1165,7 @@ def FrameSpec.coreContext (s : FrameSpec) : IO Core.Context := do
     fileName, fileMap, options := fo.options, currNamespace := s.currNamespace, openDecls := s.openDecls,
     maxRecDepth := s.maxRecDepth?.getD fo.maxRecDepth, currRecDepth := s.recDepth, ref := s.ref, maxHeartbeats := fo.maxHeartbeats,
     initHeartbeats, quotContext := s.mainModule, currMacroScope := s.currMacroScope,
+    diag := diagnostics.get fo.options,
     suppressElabErrors := ← suppressElabErrors }
   return ctx
 
@@ -1623,7 +1620,7 @@ def throwApplyUnification (subject : Nat) (hasConclusion : Bool) (goal term type
     | 0 => none
     | 1 => some m!"`{term}`"
     | _ => some m!"'{.ofConstName term.constName!}'"
-  Lean.Meta.throwApplyError goal.mvarId! type (if hasConclusion then some conclusion else none) target term? false
+  Lean.Meta.throwApplyError goal.mvarId! type (if hasConclusion then some conclusion else none) target term?
 
 def throwReflAssigned (goal : Expr) : MetaM Unit := goal.mvarId!.checkNotAssigned `refl
 
@@ -1637,9 +1634,8 @@ def throwRflExpectedRelation (goal : Expr) : MetaM Unit :=
   throwTacticEx `rfl goal.mvarId! <| m!"Expected the goal to be a binary relation"
     ++ MessageData.hint' m!"Reflexivity tactics can only be used on goals of the form `x ~ x` or `R x x`"
 
-def throwRflMismatch (goal lhs rhs : Expr) : MetaM Unit := do
-  let config ← getConfig
-  throwTacticEx `rfl goal.mvarId! <| MessageData.ofLazyM (es := #[lhs, rhs]) <| withConfig (fun _ => config) do
+def throwRflMismatch (goal lhs rhs : Expr) : MetaM Unit :=
+  throwTacticEx `rfl goal.mvarId! <| MessageData.ofLazyM (es := #[lhs, rhs]) do
     let (lhs, rhs) ← addPPExplicitToExposeDiff lhs rhs
     return m!"The left-hand side{indentExpr lhs}\nis not definitionally equal to the right-hand side{indentExpr rhs}"
 
@@ -2362,6 +2358,7 @@ def FrameSpec.command (s : FrameSpec) : IO (Command.Context × Command.State) :=
     messages := ← currentMessages
     snapshotTasks := ← currentSnapshotTasks
     prevLinterStates := ← frontendLinterStates.get
+    codeQualityEntryTasks := ← frontendCodeQualityEntryTasks.get
     scopes := mkScope s.scopeHeader opts s.currNamespace s.openDecls s.levelNames s.varDecls s.varUIds s.includedVars s.omittedVars
       s.isNoncomputableSection s.isPublic s.isMetaSection s.expose :: s.outerScopes
     nextMacroScope := s.nextMacroScope, ngen := { namePrefix := s.namePrefix, idx := s.ngenIdx }, auxDeclNGen := ← auxDeclNGen }
@@ -2412,6 +2409,7 @@ def runCommand (s : FrameSpec) (cmd : Command.CommandElab) (stx : Syntax) :
     commitMessages initial st.messages
     commitSnapshotTasks initialTasks st.snapshotTasks
     frontendLinterStates.set st.prevLinterStates
+    frontendCodeQualityEntryTasks.set st.codeQualityEntryTasks
     -- The scopes the command leaves, when it changed them (`modifyScope`, scope commands it ran).
     let scopes := if sameScopes st.scopes scopes0 then none else some st.scopes
     forwardedLazyInfo.set <| st.infoState.lazyAssignment.toList.toArray.map fun (m, t) => (m, t.get)
@@ -2457,11 +2455,8 @@ private unsafe def instanceLeafChanges (keys : Array DiscrTree.Key)
   if let (some before, some after) := (before, after) then
     if ptrAddrUnsafe before == ptrAddrUnsafe after then return changes
   let empty : DiscrTree.Trie InstanceEntry := .node #[] #[]
-  let unpack : DiscrTree.Trie InstanceEntry → Array InstanceEntry × Array (DiscrTree.Key × DiscrTree.Trie InstanceEntry)
-    | .node vs cs => (vs, cs)
-    | .chain k c => (#[], #[(k, c)])
-  let (oldValues, oldChildren) := unpack (before.getD empty)
-  let (values, children) := unpack (after.getD empty)
+  let .node oldValues oldChildren := before.getD empty
+  let .node values children := after.getD empty
   let mut changes := changes
   if (!oldValues.isEmpty || !values.isEmpty) && ptrAddrUnsafe oldValues != ptrAddrUnsafe values then
     changes := changes.push (keys.map keyToString, values.filterMap fun entry => do
@@ -2620,15 +2615,31 @@ def attributeUseError (env : Environment) (name : Name) : Option String := Id.ru
 def attributeApplicationTime (env : Environment) (n : Name) : IO AttributeApplicationTime :=
   return (getAttributeImpl env n).toOption.map (·.applicationTime) |>.getD .afterTypeChecking
 
-/-- Apply pending scope operations to a scoped extension's stack, preserving 4.36 scope-change and write-log tracking. -/
+/-- Apply pending scope operations to a scoped extension's stack in one environment update. -/
 def scopeOps (env : Environment) (ext : ScopedEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState)
     (ops : Array (Nat × Name × Nat)) : Environment :=
-  ops.foldl (init := env) fun env (op, ns, depth) =>
-    match op with
-    | 0 => ext.pushScope env
-    | 1 => ext.popScope env
-    | 2 => ext.activateScoped env ns
-    | _ => ext.setDelimitsLocal env depth
+  ext.ext.modifyState (asyncMode := .local) env fun s =>
+    let stateStack := ops.foldl (init := s.stateStack) fun stack (op, ns, depth) =>
+      match stack with
+      | [] => []
+      | top :: rest =>
+        match op with
+        | 0 => { top with delimitsLocal := true } :: stack
+        | 1 => if rest.isEmpty then stack else rest
+        | 2 =>
+          if top.activeScopes.contains ns then stack
+          else
+            let state := match s.scopedEntries.map.find? ns with
+              | some entries => entries.foldl ext.descr.addEntry top.state
+              | none => top.state
+            { top with state, activeScopes := top.activeScopes.insert ns } :: rest
+        | _ => nonDelimiting depth stack
+    { s with stateStack }
+where
+  nonDelimiting : Nat → List (ScopedEnvExtension.State EnvExtensionState) → List (ScopedEnvExtension.State EnvExtensionState)
+    | 0, stack => stack
+    | _, [] => []
+    | n + 1, top :: rest => { top with delimitsLocal := false } :: nonDelimiting n rest
 
 /-- Parser-category membership in the environment of a pre-parsed declaration. -/
 def parserCategoryContains (env : Environment) (category kind : Name) : Bool :=
@@ -3220,7 +3231,7 @@ predefinition), its clique, packed non-recursive definition, fixed parameters an
 partial, 1 coinductive, 2 inductive), used by its equations and (co)induction principles. -/
 unsafe def partialFixpointEntries (n : Name) (levelParams : Array Name) (type value : Expr) (declNames : Array Name)
     (declNameNonRec : Name) (kinds : Array Nat) (numFixed : Nat) (perms : Array FixedParamPerm)
-    (revDeps : Array (Array (Array Nat))) (fixEq? : Option Name) : IO (Array RecordEntry) := do
+    (revDeps : Array (Array (Array Nat))) : IO (Array RecordEntry) := do
   let kind : Nat → PartialFixpointType
     | 0 => .partialFixpoint
     | 1 => .coinductiveFixpoint
@@ -3231,7 +3242,6 @@ unsafe def partialFixpointEntries (n : Name) (levelParams : Array Name) (type va
     type, value, declNames, declNameNonRec
     fixedParamPerms := { numFixed, perms, revDeps }
     fixpointType := kinds.map kind
-    fixEq?
   }
   return #[recordEntry PartialFixpoint.eqnInfoExt.name (n, info)]
 
@@ -3781,7 +3791,6 @@ unsafe def unificationHintScopeViews (env₀ env : Environment) : Array (Nat × 
 partial def simpTrieValues (names₀ : PHashSet Origin) (t : DiscrTree.Trie SimpTheorem) (out : Array SimpTheorem) :
     Array SimpTheorem :=
   match t with
-  | .chain _ c => simpTrieValues names₀ c out
   | .node vs cs =>
     let out := vs.foldl (fun out v => if names₀.contains v.origin then out else out.push v) out
     cs.foldl (fun out (_, c) => simpTrieValues names₀ c out) out
@@ -3790,16 +3799,13 @@ partial def simpTrieValues (names₀ : PHashSet Origin) (t : DiscrTree.Trie Simp
 unsafe def simpTrieAdded (names₀ : PHashSet Origin) (t₀ t : DiscrTree.Trie SimpTheorem) (out : Array SimpTheorem) :
     Array SimpTheorem :=
   if ptrAddrUnsafe t₀ == ptrAddrUnsafe t then out else
-  let unpack : DiscrTree.Trie SimpTheorem → Array SimpTheorem × Array (DiscrTree.Key × DiscrTree.Trie SimpTheorem)
-    | .node vs cs => (vs, cs)
-    | .chain k c => (#[], #[(k, c)])
-  let (_, cs₀) := unpack t₀
-  let (vs, cs) := unpack t
-  let out := vs.foldl (fun out v => if names₀.contains v.origin then out else out.push v) out
-  cs.foldl (init := out) fun out (k, c) =>
-    match cs₀.binSearch (k, default) (fun a b => a.1 < b.1) with
-    | some (_, c₀) => simpTrieAdded names₀ c₀ c out
-    | none => simpTrieValues names₀ c out
+  match t₀, t with
+  | .node _ cs₀, .node vs cs =>
+    let out := vs.foldl (fun out v => if names₀.contains v.origin then out else out.push v) out
+    cs.foldl (init := out) fun out (k, c) =>
+      match cs₀.binSearch (k, default) (fun a b => a.1 < b.1) with
+      | some (_, c₀) => simpTrieAdded names₀ c₀ c out
+      | none => simpTrieValues names₀ c out
 
 /-- `simpTrieValues names₀` of each root trie of `n`, the root node of a discrimination tree whose earlier version has
 root tries `root₀` (sharing `n₀`'s nodes), visiting only the nodes `n` does not share with `n₀`, in `foldlM`'s order. -/
@@ -4619,9 +4625,6 @@ def coeExpansionInfo (stx : Syntax) (decls : Array Name) : Elab.Info :=
 def unusedSimpArgsInfo (stx : Syntax) (mask : Array Bool) : Elab.Info :=
   .ofCustomInfo { stx, value := .mk ({ mask } : Tactic.UnusedSimpArgsInfo) }
 
-def choiceResolutionInfo (stx : Syntax) (chosenAltIdx : Nat) : Elab.Info :=
-  .ofChoiceResolutionInfo { stx, chosenAltIdx }
-
 /-- The command context of a native elaboration's trees, in the build's file. -/
 def commandCtx (env : Environment) (mctx : MetavarContext) (options : Options) (currNamespace : Name)
     (openDecls : List OpenDecl) (namePrefix : Name) : IO Elab.PartialContextInfo := do
@@ -4719,7 +4722,7 @@ def freezeInfo (m : Option MetavarContext) : Elab.Info → Elab.Info
   | .ofDelabTermInfo i => .ofDelabTermInfo { i with
       toTermInfo := freezeTermInfo m i.toTermInfo, mkDocString? := freezeObject i.mkDocString? }
   | i@(.ofCommandInfo _) | i@(.ofOptionInfo _) | i@(.ofErrorNameInfo _) | i@(.ofFieldRedeclInfo _)
-  | i@(.ofChoiceInfo _) | i@(.ofChoiceResolutionInfo _) | i@(.ofDocInfo _) | i@(.ofDocElabInfo _) => i
+  | i@(.ofChoiceInfo _) | i@(.ofDocInfo _) | i@(.ofDocElabInfo _) => i
 
 def freezePartialContext (m : Option MetavarContext) : Elab.PartialContextInfo → Elab.PartialContextInfo
   | .commandCtx c => .commandCtx { c with mctx := frozenMCtx c.mctx }
@@ -4774,19 +4777,14 @@ def runFrontendLinters (s : FrameSpec) (stx : Syntax) (trees : Array InfoTree) (
     -- The guard elaborator runs its own top-level command and collects its linter messages.
     let linted ← if (stx.find? (·.isOfKind ``Lean.guardMsgsCmd)).isSome then pure linted else do
       try
-        unless (← read).suppressElabErrors do
-          Command.runLintersAsync stx
+        Command.runLintersAsync stx (← frontendLintCommands.get)
         Command.runStatefulLintersAsync stx
-        if Parser.isTerminalCommand stx then
-          Command.runModuleLintersAsync (← frontendLintCommands.get)
         getInfoState
       finally
         modifyInfoState fun _ => old
-    -- `runFrontend`: accumulate per-command capture tasks without leaking them into the next command's state,
-    -- then merge them into the module's environment at end of file.
-    frontendCodeQualityEntryTasks.modify (· ++ (← get).codeQualityEntryTasks)
+    -- `runFrontend`: once the last command's linters ran, the entries they captured go into the module's environment.
     if Parser.isTerminalCommand stx then
-      for task in ← frontendCodeQualityEntryTasks.get do
+      for task in (← get).codeQualityEntryTasks do
         modifyEnv fun env => Linter.codeQualityLogExt.modifyState env (· ++ task.get)
     -- `Language.Lean`'s report of the command's info tree under `trace.Elab.info`, after its messages, once the
     -- linters' trees are in it.

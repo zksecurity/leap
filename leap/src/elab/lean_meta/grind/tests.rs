@@ -104,7 +104,6 @@ fn completed_simprocs_match_lean_and_follow_environment_inputs() {
             let state: Obj<lean::CoreState> = Obj::ctor(0, [
                 env_root.ref_handle().to_owned(), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0),
                 Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0),
-                Obj::scalar(0),
             ], 0).downcast().unwrap();
             let core_state: Obj<StRef<lean::CoreState>> = Obj::unattached(state);
             let mut cold = Obj::ctor(0, [
@@ -112,7 +111,7 @@ fn completed_simprocs_match_lean_and_follow_environment_inputs() {
                 Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0),
                 Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0),
             ], 0);
-            let mut ctx = Obj::ctor(0, [cold.clone(), Obj::scalar(0), Obj::scalar(0)], 4);
+            let mut ctx = Obj::ctor(0, [cold.clone(), Obj::scalar(0), Obj::scalar(0)], 2);
             let mk_args = |ctx: &Obj| vec![Value::Obj(ctx.clone()), Value::Obj(core_state.clone().erase()), Value::Obj(Obj::scalar(0))];
             let expected = rt.call_ir_values(f, mk_args(&ctx)).unwrap();
             assert_eq!(expected.borrow().tag(), 0);
@@ -133,7 +132,7 @@ fn completed_simprocs_match_lean_and_follow_environment_inputs() {
                         let old_opts = cold.borrow().field(2).copy_ctor();
                         cold = cold.borrow().copy_ctor();
                         cold.set(2, old_opts);
-                        ctx = Obj::ctor(0, [cold.clone(), Obj::scalar(0), Obj::scalar(0)], 4);
+                        ctx = Obj::ctor(0, [cold.clone(), Obj::scalar(0), Obj::scalar(0)], 2);
                     }
                     1 => {
                         core_state.borrow().modify(rt, |st| {

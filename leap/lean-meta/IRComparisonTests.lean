@@ -22,7 +22,7 @@ private def exampleDecl (swap : Bool) (dependency := false) (check := true) : IR
     if dependency then FnBody.vdecl ⟨8⟩ .usize (.fap `inspect #[a]) k else k
   let jump := FnBody.jmp ⟨7⟩ jumpArgs
   let body := if swap then castB (castA (inspect jump)) else castA (inspect (castB jump))
-  return .fdecl `test params .usize (.jdecl ⟨7⟩ joinParams result body) { maxJp := 0, maxVar := 0 }
+  return .fdecl `test params .usize (.jdecl ⟨7⟩ joinParams result body) {}
 
 private def canonicalBody (d : IR.Decl) : FnBody :=
   match Leap.canonIRDecl d with
@@ -51,7 +51,7 @@ private def tiedDecl (swap : Bool) (onlyLast := false) : IR.Decl :=
     .ctor ⟨`Bool.true, 1, 0, 0, 0⟩ (jump (swap && !onlyLast)),
     .default (jump swap)]
   let dest := FnBody.dec p.x 1 true false (.dec q.x 1 true false (.ret .erased))
-  .fdecl `tied params .void (.jdecl j (if swap then #[q, p] else #[p, q]) dest body) { maxJp := 0, maxVar := 0 }
+  .fdecl `tied params .void (.jdecl j (if swap then #[q, p] else #[p, q]) dest body) {}
 
 run_meta do
   unless canonicalBody (tiedDecl false) == canonicalBody (tiedDecl true) do
@@ -68,11 +68,11 @@ private def closureDecls (swap : Bool) (updateBoth := true) : Array IR.Decl :=
   let result (e : IR.Expr) := FnBody.vdecl ⟨4⟩ .tobject e (.ret (.var ⟨4⟩))
   let entry (name : Name) (swapped : Bool) :=
     let args := if swapped then #[Arg.var q.x, .var p.x] else #[.var p.x, .var q.x]
-    Decl.fdecl name #[p, q] .tobject (result (.pap boxed args)) { maxJp := 0, maxVar := 0 }
+    Decl.fdecl name #[p, q] .tobject (result (.pap boxed args)) {}
   #[
     .fdecl leaf (if swap then #[q, p, tail] else #[p, q, tail]) .tobject
-      (result (.fap `combine #[.var p.x, .var q.x, .var tail.x])) { maxJp := 0, maxVar := 0 },
-    .fdecl boxed #[p, q, tail] .tobject (result (.fap leaf #[.var p.x, .var q.x, .var tail.x])) { maxJp := 0, maxVar := 0 },
+      (result (.fap `combine #[.var p.x, .var q.x, .var tail.x])) {},
+    .fdecl boxed #[p, q, tail] .tobject (result (.fap leaf #[.var p.x, .var q.x, .var tail.x])) {},
     entry `make swap,
     entry `alsoMake (swap && updateBoth)
   ]
@@ -90,7 +90,7 @@ run_meta do
 run_meta do
   let p : Param := ⟨⟨1⟩, false, .tobject⟩
   let q : Param := ⟨⟨2⟩, false, .tobject⟩
-  let canon (b : FnBody) := canonicalBody (.fdecl `release #[p, q] .void b { maxJp := 0, maxVar := 0 })
+  let canon (b : FnBody) := canonicalBody (.fdecl `release #[p, q] .void b {})
   let dec (k : FnBody) := FnBody.dec p.x 1 true false k
   let del (k : FnBody) := FnBody.del q.x k
   let inc (k : FnBody) := FnBody.inc p.x 1 true false k
@@ -117,7 +117,7 @@ private def repeatedCastDecl (swap : Bool) (releaseEarly := false) : IR.Decl :=
   let finalA := if releaseEarly then releaseA (readA 9 jump) else readA 9 (releaseA jump)
   let body := if swap then readB (readA 7 finalA) else readA 7 (readB finalA)
   let result := FnBody.vdecl ⟨10⟩ .usize (.fap `combine #[.var p.x, .var q.x, .var r.x]) (.ret (.var ⟨10⟩))
-  .fdecl `repeatedCast #[a, b] .usize (.jdecl j (if swap then #[q, p, r] else #[p, q, r]) result body) { maxJp := 0, maxVar := 0 }
+  .fdecl `repeatedCast #[a, b] .usize (.jdecl j (if swap then #[q, p, r] else #[p, q, r]) result body) {}
 
 run_meta do
   unless canonicalBody (repeatedCastDecl false) == canonicalBody (repeatedCastDecl true) do
@@ -134,7 +134,7 @@ run_meta do
   let ret := FnBody.ret .erased
   let jump := FnBody.jmp j #[.var a.x, .var b.x]
   let canon (dest : FnBody) :=
-    canonicalBody (.fdecl `joinReleases #[a, b] .void (.jdecl j #[p, q] dest jump) { maxJp := 0, maxVar := 0 })
+    canonicalBody (.fdecl `joinReleases #[a, b] .void (.jdecl j #[p, q] dest jump) {})
   let original := canon (.del p.x (.del q.x ret))
   unless original == canon (.del q.x (.del p.x ret)) do
     throwError "reordering releases changed the jump's parameter order"

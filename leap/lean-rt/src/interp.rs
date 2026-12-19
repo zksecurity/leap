@@ -960,6 +960,8 @@ impl<H: Host> std::ops::IndexMut<usize> for Functions<H> {
 
 /// What the interpreter asks of its host: the meaning of external objects (store handles).
 pub trait Host: Sized {
+    /// Whether this runtime is building the toolchain from its bootstrap parsers.
+    fn is_stage0(&self) -> bool { false }
     /// Whether values returned by host primitives can contain handles local to the current elaboration.
     fn can_hold_local_handles(&self) -> bool;
     /// Native context in which newly allocated mutable cells may retain external handles: where the host keeps it, so

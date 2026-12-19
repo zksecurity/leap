@@ -23,7 +23,7 @@ fn instance_state_stack<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Obj> {
     let extension = calls::instance_extension(rt)?;
     let persistent = extension.borrow().ext().erase().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(lean_rt::interp::Trap)?;
     let mode = persistent.to_env_extension().async_mode();
-    calls::pext_get_state(rt, Obj::scalar(0), persistent, env.to_owned(), mode, Obj::<lean::Name>::anonymous_impl(), false)
+    calls::pext_get_state(rt, Obj::scalar(0), persistent, env.to_owned(), mode, Obj::<lean::Name>::anonymous_impl())
 }
 
 /// The instance map of the innermost scope of the instance extension's state in `env`, when `env` has a scope.
@@ -218,20 +218,10 @@ fn instance_leaf_changes_concrete<'a, C: Core>(
         Some(a) => Some(super::simp::trie::lazy::resolved_instance(rt, a)?),
         None => None,
     };
-    enum Children<'a> {
-        Empty,
-        Chain(Ref<'a, DiscrKey>, Ref<'a, InstanceTrie>),
-        Many(Ref<'a, Array<Prod<DiscrKey, InstanceTrie>>>),
-    }
-    fn unpack<'a>(t: Option<Ref<'a, InstanceTrie>>) -> (Option<Ref<'a, Array<lean::MetaInstanceEntry>>>, Children<'a>) {
-        match t.and_then(|t| t.try_concrete()) {
-            None => (None, Children::Empty),
-            Some(lean_rt::containers::ConcreteDiscrTrie::Chain { key, child }) => (None, Children::Chain(key, child)),
-            Some(lean_rt::containers::ConcreteDiscrTrie::Node { vs, children }) => (Some(vs), Children::Many(children)),
-        }
-    }
-    let (old_vs, old_cs) = unpack(before);
-    let (new_vs, new_cs) = unpack(after);
+    let old_fields = before.and_then(|t| t.try_node_fields());
+    let new_fields = after.and_then(|t| t.try_node_fields());
+    let (old_vs, old_cs) = (old_fields.map(|(vs, _)| vs), old_fields.map(|(_, cs)| cs));
+    let (new_vs, new_cs) = (new_fields.map(|(vs, _)| vs), new_fields.map(|(_, cs)| cs));
     let old_empty = old_vs.is_none_or(|v| v.is_empty());
     let new_empty = new_vs.is_none_or(|v| v.is_empty());
     let same_vs = match (old_vs, new_vs) {
@@ -247,46 +237,22 @@ fn instance_leaf_changes_concrete<'a, C: Core>(
         };
         leaves.push(crate::info::InstanceLeafChange { keys: key_strs, values });
     }
-    fn lookup_in<'a>(cs: &Children<'a>, key: Ref<'_, DiscrKey>) -> Option<Ref<'a, InstanceTrie>> {
-        match *cs {
-            Children::Empty => None,
-            Children::Chain(k, c) => super::simp::trie::map::same_key(k, key).then_some(c),
-            Children::Many(arr) => find_child(arr, key),
-        }
-    }
-    match new_cs {
-        Children::Empty => {}
-        Children::Chain(k, c) => {
+    if let Some(arr) = new_cs {
+        for pair in arr.iter() {
+            let (k, c) = (pair.fst(), pair.snd());
             keys.push(k);
-            instance_leaf_changes_concrete(rt, keys, lookup_in(&old_cs, k), Some(c), leaves)?;
+            let old_c = old_cs.and_then(|a| find_child(a, k));
+            instance_leaf_changes_concrete(rt, keys, old_c, Some(c), leaves)?;
             keys.pop();
         }
-        Children::Many(arr) => {
-            for pair in arr.iter() {
-                let (k, c) = (pair.fst(), pair.snd());
-                keys.push(k);
-                instance_leaf_changes_concrete(rt, keys, lookup_in(&old_cs, k), Some(c), leaves)?;
-                keys.pop();
-            }
-        }
     }
-    match old_cs {
-        Children::Empty => {}
-        Children::Chain(k, c) => {
-            if lookup_in(&new_cs, k).is_none() {
+    if let Some(arr) = old_cs {
+        for pair in arr.iter() {
+            let (k, c) = (pair.fst(), pair.snd());
+            if new_cs.and_then(|a| find_child(a, k)).is_none() {
                 keys.push(k);
                 instance_leaf_changes_concrete(rt, keys, Some(c), None, leaves)?;
                 keys.pop();
-            }
-        }
-        Children::Many(arr) => {
-            for pair in arr.iter() {
-                let (k, c) = (pair.fst(), pair.snd());
-                if lookup_in(&new_cs, k).is_none() {
-                    keys.push(k);
-                    instance_leaf_changes_concrete(rt, keys, Some(c), None, leaves)?;
-                    keys.pop();
-                }
             }
         }
     }
@@ -447,7 +413,7 @@ mod tests {
                 let mode = persistent.field(0).field(2);
                 let persistent_ref = persistent.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().unwrap();
                 let state = calls::pext_get_state(rt, Obj::scalar(0), persistent_ref, env.clone(), mode,
-                    Obj::<lean::Name>::anonymous_impl(), false).unwrap();
+                    Obj::<lean::Name>::anonymous_impl()).unwrap();
                 let instance = Obj::scalar(0);
                 let empty = calls::phm_empty(rt, Erased, Erased, instance.borrow(), instance.borrow()).unwrap()
                     .erase().downcast::<lean::PersistentHashMap<Any, Any>>().unwrap();
@@ -465,8 +431,7 @@ mod tests {
                     }
                     let mut payload = state.borrow().copy_ctor();
                     payload.set(0, stack);
-                    // `log := .missing`, `setState`'s default.
-                    rt.call_values(set_state, vec![Value::Obj(persistent.to_owned()), Value::Obj(env.clone()), Value::Obj(payload), Value::Obj(Obj::scalar(0))]).unwrap()
+                    rt.call_values(set_state, vec![Value::Obj(persistent.to_owned()), Value::Obj(env.clone()), Value::Obj(payload)]).unwrap()
                 };
                 for (top, top0) in [(&empty, &empty), (&below, &below), (&top, &below), (&below, &top), (&top, &independent)] {
                     for depth in 0..=3 {

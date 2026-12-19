@@ -216,22 +216,8 @@ impl<C: Core> Elab<C> {
                     let id = self.simp_arg_id();
                     self.elab_decl_to_unfold_or_theorem(ctx, Origin::Stx { id, stx: arg.clone() }, e, post, inv, kind)
                 }
-                ResolveSimpId::Simproc(name) => {
-                    if inv {
-                        return self.with_ref(&arg.arg(1), |me| {
-                            me.throw_msg(crate::md!["Invalid `←` modifier: `", crate::meta::msg_data::MsgData::ConstName(name), "` is a simproc"])
-                        });
-                    }
-                    Ok(SimpArgResult::AddSimproc { name, post })
-                }
-                ResolveSimpId::Ext(n) => {
-                    if inv {
-                        return self.with_ref(&arg.arg(1), |me| {
-                            me.throw_msg(crate::md!["Invalid `←` modifier: Cannot be used on a simp extension"])
-                        });
-                    }
-                    Ok(SimpArgResult::Ext(n))
-                }
+                ResolveSimpId::Simproc(name) => Ok(SimpArgResult::AddSimproc { name, post }),
+                ResolveSimpId::Ext(n) => Ok(SimpArgResult::Ext(n)),
                 ResolveSimpId::None => {
                     let id = self.simp_arg_id();
                     self.elab_simp_theorem(ctx, Origin::Stx { id, stx: arg.clone() }, &term, post, inv)

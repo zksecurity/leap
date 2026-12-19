@@ -13,7 +13,6 @@ CompStark/Complete/Quotient.lean
 CompStark/Complete/Stark.lean
 CompStark/DomainSeparator.lean
 CompStark/Fri/Assumptions.lean
-CompStark/Fri/FoldWords.lean
 CompStark/Fri/Prover.lean
 CompStark/Fs/Batch.lean
 CompStark/Fs/BatchAccept.lean
@@ -66,10 +65,8 @@ CompStark/Poseidon2/BabyBear.lean
 CompStark/Poseidon2/Impl.lean
 CompStark/Poseidon2/Map.lean
 CompStark/Poseidon2/Packed.lean
-CompStark/Poseidon2/PackedBabyBear.lean
 CompStark/Poseidon2/PackedCorrectness.lean
 CompStark/Poseidon2/PackedCorrectness24.lean
-CompStark/Poseidon2/PackedKernels.lean
 CompStark/Primitives.lean
 CompStark/Sound/BatchRbr.lean
 CompStark/Sound/Decoding.lean
@@ -83,7 +80,6 @@ CompStark/Sound/Steps.lean
 CompStark/Sound/Telescope.lean
 CompStark/Stark/Air.lean
 CompStark/Stark/Constraints.lean
-CompStark/Stark/Fast/Chunks.lean
 CompStark/Stark/Fast/Commit.lean
 CompStark/Stark/Fast/Lde.lean
 CompStark/Stark/Fast/LookupQuotient.lean

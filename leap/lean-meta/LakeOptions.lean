@@ -168,9 +168,9 @@ def resolveLibFacet (ws : Workspace) (lib : LeanLib) (facet : Name)
       throw <| IO.userError s!"unsupported {LeanLib.facetKind} facet `{facet.toString false}` in leap (leap builds Lean library artifacts: default, leanArts, elabArts, irArts)"
   let mods ← lib.getModuleArray
   -- `elabArts` builds the modules' elaboration artifacts alone, without their IR (`irArts`); so does `default` when
-  -- the library's default facets are `elabArts` alone.
+  -- the library's default facets are `elabArts` alone. (Lean 4.35 Lake has no `LeanLib.elabArtsFacet` constant.)
   let facets := if facet.isAnonymous || facet == `default then lib.defaultFacets else #[LeanLib.facetKind ++ facet]
-  let elabOnly := facets.all (· == LeanLib.elabArtsFacet)
+  let elabOnly := facets.all (· == LeanLib.facetKind ++ `elabArts)
   let row := (Json.mkObj [("target", lib.name.toString), ("modules", toJson (mods.map (·.name))), ("exe", Json.null),
     ("elabOnly", toJson elabOnly)], mods)
   return (#[row], #[])
@@ -448,7 +448,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("globs", Json.arr (lib.config.globs.map globJ)),
     ("precompileModules", toJson lib.config.precompileModules),
     ("hasExtraDeps", toJson (!lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty)),
-    ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
+    ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.facetKind ++ `elabArts))),
     ("lean", leanCfgJ lib.config.toLeanConfig)
   ]
   let exes := pkg.leanExes.map fun exe => Json.mkObj [
@@ -685,7 +685,7 @@ unsafe def stock (ws : Workspace) (modules out : System.FilePath) (githash : Str
   let ws := { ws with lakeEnv := { ws.lakeEnv with githashOverride := githash } }
   let mods := (← IO.FS.lines modules).filterMap (ws.findModule? ·.toName)
   let rows ← ws.runBuild (cfg := { noBuild := true, verbosity := .quiet }) do
-    let jobs ← mods.mapM fun mod => unmonitored do return (← mod.elabArts.fetch).mapResult (sync := true) fun
+    let jobs ← mods.mapM fun mod => unmonitored do return (← mod.leanArts.fetch).mapResult (sync := true) fun
       | .ok _ s => .ok (some (mod.name.toString, mod.oleanFile.toString)) { s with log := {} }
       -- Out of date, or an import is: Lake would build it.
       | .error _ s => .ok none { s with log := {}, wantsRebuild := false }
@@ -747,7 +747,7 @@ unsafe def stockNative (ws : Workspace) (modules out : System.FilePath) (githash
   let bctx := { bctx with toBuildConfig := { bctx.toBuildConfig with oldMode := true } }
   let fetch : FetchM (Job (Array ((ModuleSetup × String) × Array Lake.Module × Nat))) := do
     let js ← mods.mapM fun mod => withCurrPackage mod.pkg do
-      let build ← mod.irArts.fetch
+      let build ← mod.leanArts.fetch
       let presetup ← mod.presetup.fetch
       let imports ← (← mod.imports.fetch).await
       let closure ← (← mod.transImports.fetch).await
@@ -901,7 +901,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("allowNonModules", toJson lib.allowNonModules),
         ("requiresModuleSystem", toJson lib.requiresModuleSystem),
         ("hasNatives", toJson (hasNatives lib)),
-        ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet)))
+        ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.facetKind ++ `elabArts)))
       ]
     for exe in pkg.leanExes.reverse do
       exes := exes.push <| Json.mkObj [

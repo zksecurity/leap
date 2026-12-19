@@ -545,7 +545,7 @@ fn enter_caller_view<'a, C: Core>(rt: &mut Rt<H<C>>, m: MetaRefs<'a>, exported: 
     let view = engine.enter_view(exported);
     let config = engine.enter_meta_config(key, zeta_set, univ_approx, in_tc, track, can_unfold);
     let pending = engine.replace_postponed_levels(pending);
-    let diagnostics = super::options::core_diag(m.cctx);
+    let diagnostics = m.cctx.diag();
     let outer_diagnostics = std::mem::replace(&mut engine.opts_mut().diagnostics, diagnostics);
     let reduction = diagnostics.then(|| std::mem::take(engine.reduction_diagnostics()));
     let su = super::options::smart_unfolding_cached(rt, m.cctx);
@@ -892,7 +892,7 @@ fn whnf_head<'a, C: Core>(rt: &mut Rt<H<C>>, term: Ref<'a, lean::Expr>) -> R<(bo
 /// Fast path for `whnf` when the head is guaranteed not to reduce at transparency `mode`, avoiding
 /// `m.enter` / `sync_context` / `to_expr` / `leave` while still enforcing recursion depth and heartbeats.
 fn whnf_unchanged<C: Core>(rt: &mut Rt<H<C>>, term: Ref<'_, lean::Expr>, m: MetaRefs<'_>, mode: u8) -> R<Option<Obj<IoResult<lean::Expr>>>> {
-    if super::options::core_diag(m.cctx) {
+    if m.cctx.diag() {
         return Ok(None);
     }
     let custom_unfold = m.ctx.custom_can_unfold_predicate().get().is_some()
@@ -994,7 +994,7 @@ fn whnf_enter<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: MetaRefs<'_
     let cfg = m.ctx.keyed_config().config();
     let old = if cfg.transparency() == 2 && !m.ctx.track_zeta_delta() && m.ctx.zeta_delta_set().is_scalar()
         && m.ctx.custom_can_unfold_predicate().get().is_none() && cfg.can_unfold_predicate_config() == 0
-        && !super::options::core_diag(m.cctx)
+        && !m.cctx.diag()
     {
         let exported = m.csref.with_value(rt, |st| super::env::Env::lean(st.env()).exporting());
         enter_in_view(rt, m, exported, Some(e))?
@@ -1218,7 +1218,7 @@ fn head_const_name<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>) -> R<Opti
 fn whnf_core_unchanged<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: MetaRefs<'_>) -> R<bool> {
     match e.view(rt)? {
         ExprView::Sort(_) | ExprView::Lam(_) | ExprView::ForallE(_) | ExprView::Lit(_) | ExprView::Const(_) => Ok(true),
-        ExprView::App(_) if !super::options::core_diag(m.cctx) => {
+        ExprView::App(_) if !m.cctx.diag() => {
             let Some(name) = head_const_name(rt, e)? else { return Ok(false) };
             let info = { let core = m.csref.get_owned(); super::env::lookup_constant_info(rt, core.borrow().env(), name.borrow())? };
             let Some(info) = info else { return Ok(false) };
@@ -1243,7 +1243,7 @@ fn whnf_core_unchanged<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: Me
 pub(super) fn discr_step_unchanged<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: super::metam::MetaArgs<'_>) -> R<bool> {
     match e.view(rt)? {
         ExprView::Sort(_) | ExprView::Lam(_) | ExprView::ForallE(_) | ExprView::Lit(_) => Ok(true),
-        ExprView::Const(_) | ExprView::App(_) if !super::options::core_diag(m.core_ctx) => {
+        ExprView::Const(_) | ExprView::App(_) if !m.core_ctx.diag() => {
             let custom_unfold = m.ctx.custom_can_unfold_predicate().get().is_some()
                 || m.ctx.keyed_config().config().can_unfold_predicate_config() != 0;
             let mode = m.ctx.keyed_config().config().transparency();
@@ -2731,13 +2731,9 @@ pub(super) fn native_msg<C: Core>(rt: &mut Rt<H<C>>, m: &crate::meta::msg_data::
         MsgData::InlineExprTrailing(e) => Obj::ctor(19, [expr(&mut rt.host, *e)], 0),
         MsgData::Level(l) => Obj::ctor(20, [super::handles::level(&mut rt.host, *l).erase()], 0),
         MsgData::ExprList(es) => Obj::ctor(21, [Obj::array(es.iter().map(|&e| expr(&mut rt.host, e)))], 0),
-        MsgData::ExprDiff { before, lhs, between, rhs, disable_smart_unfolding } => {
-            let mut message = Obj::ctor(22, [
-                Obj::string(before), expr(&mut rt.host, *lhs), Obj::string(between), expr(&mut rt.host, *rhs),
-            ], 1);
-            message.set_scalar_field::<u8>(4, 0, u8::from(*disable_smart_unfolding));
-            message
-        }
+        MsgData::ExprDiff { before, lhs, between, rhs } => Obj::ctor(22, [
+            Obj::string(before), expr(&mut rt.host, *lhs), Obj::string(between), expr(&mut rt.host, *rhs),
+        ], 0),
         MsgData::LevelList(ls) => Obj::ctor(23, [Obj::array(ls.iter().map(|&l| super::handles::level(&mut rt.host, l).erase()))], 0),
         MsgData::UniverseConstraint { entry, stuck, .. } => {
             let mut message = Obj::ctor(24, [super::postponed::encode_entry(rt, entry, None)?.erase()], 1);

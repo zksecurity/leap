@@ -687,7 +687,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     let (trust_level, load_exts) = (key.2, key.3);
     let mut header = header(rt, root)?.ref_handle().copy_ctor();
     header.set(0, Obj::scalar(0));
-    header.set_scalar_field::<u32>(8, 0, trust_level);
+    header.set_scalar_field::<u32>(7, 0, trust_level);
     let consts = constants_object(&rt.host.exts, rt.host.exts.current_epoch, &rt.host.exts.added_at);
     let exts = rt.host.exts.version_object(0);
     let fresh = State::from(new_environment(rt, consts, exts, header)?);
@@ -758,7 +758,7 @@ fn root_environment<C: Core>(rt: &mut Rt<H<C>>, context: &Rc<Context>, opts: Ref
     let map = helper_obj(rt, f, [Obj::scalar(0)])?;
     let epoch = context.body().epoch;
     let saved = frozen_environment(rt, id, context.template.ref_handle(), epoch);
-    let is_module = super::header(rt, context.module)?.ref_handle().scalar_field::<u8>(8, 4) != 0;
+    let is_module = super::header(rt, context.module)?.ref_handle().scalar_field::<u8>(7, 4) != 0;
     let saved = super::at_import_level(rt, context.module, is_module, State::from(saved))?.into_obj();
     let cell = Obj::<lean_rt::view::StRef<Any>>::unattached(map.clone()).erase();
     let realization = Obj::ctor(0, [saved, opts.to_owned(), cell], 0);
@@ -1297,7 +1297,7 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
         let r = add(rt)?;
         if r.borrow().obj_tag() != 1 { return Ok(r); }
         let out = r.borrow().field(0);
-        let branch = if out.num_objs() == 8 { freeze_kernel(rt, out, template)? } else { freeze(rt, super::Env::of(out)?, false)? };
+        let branch = if out.num_objs() == 6 { freeze_kernel(rt, out, template)? } else { freeze(rt, super::Env::of(out)?, false)? };
         let mut copy = r.unshared();
         copy.set(0, branch);
         Ok(copy)
@@ -1452,7 +1452,7 @@ pub(super) fn value<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
     // Closed values and internal lambdas share the specialization prefix, but are not cache calls.
     let n = a.len();
     if n < 5 { return rt.fallback(a); }
-    let Some(env) = rt.object_arg(a, n - 5).filter(|env| env.object_kind() == ObjKind::Ctor(0) && env.num_objs() == 13) else {
+    let Some(env) = rt.object_arg(a, n - 5).filter(|env| env.object_kind() == ObjKind::Ctor(0) && env.num_objs() == 8) else {
         return rt.fallback(a);
     };
     let (key_index, action_index) = (n - 3, n - 2);
@@ -1526,22 +1526,22 @@ mod tests {
     #[test]
     fn realization_templates_release_replaced_native_fields() {
         let state = Obj::string("native environment state");
-        let mut kernel = Obj::ctor(0, [state.clone(), Obj::scalar(2), state.clone(), state.clone(), Obj::scalar(3), Obj::scalar(9), Obj::scalar(10), Obj::scalar(4)], 1);
-        kernel.set_scalar_field::<u8>(8, 0, 1);
+        let mut kernel = Obj::ctor(0, [state.clone(), Obj::scalar(2), state.clone(), state.clone(), Obj::scalar(3), Obj::scalar(4)], 1);
+        kernel.set_scalar_field::<u8>(6, 0, 1);
         let base = Obj::ctor(0, [kernel.clone(), kernel.clone()], 0);
         let task = Obj::completed_task(kernel, 1);
         // `asyncConstsMap`: a collection Lean code made at the private level, none at the public one.
         let collection = Obj::string("collection Lean code made");
         let collection_at = collection.borrow().addr();
         let async_consts = Obj::ctor(0, [collection, Obj::scalar(0)], 0);
-        let env = State::from(Obj::ctor(0, [base, state.clone(), task, async_consts, Obj::scalar(6), Obj::scalar(7), Obj::scalar(8), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0), Obj::scalar(0)], 2));
+        let env = State::from(Obj::ctor(0, [base, state.clone(), task, async_consts, Obj::scalar(6), Obj::scalar(7), Obj::scalar(8), Obj::scalar(0)], 1));
         let template = environment_template(env.ref_handle());
         drop(env);
         assert_eq!(state.borrow().ref_count(), 1, "the template must not retain overwritten native state");
         let template = template.ref_handle();
         let kernel = template.field(0).field(0);
-        assert!([1, 4, 7].iter().zip([2, 3, 4]).all(|(&i, n)| kernel.field(i).same(Ref::scalar(n))));
-        assert_eq!(kernel.scalar_field::<u8>(8, 0), 1);
+        assert!([1, 4, 5].iter().zip([2, 3, 4]).all(|(&i, n)| kernel.field(i).same(Ref::scalar(n))));
+        assert_eq!(kernel.scalar_field::<u8>(6, 0), 1);
         let map = template.field(3);
         assert_eq!(map.field(0).addr(), collection_at);
         assert!(map.field(1).same(Ref::scalar(0)));
@@ -1559,7 +1559,7 @@ mod tests {
         let found = Obj::<lean_rt::views::Name>::of_str("found");
         exts.found.insert(found.borrow().erase());
         let checked = State::from(Obj::string("checked environment"));
-        let kernel = Obj::ctor(0, std::array::from_fn::<Obj, 8, _>(|_| Obj::scalar(0)), 1);
+        let kernel = Obj::ctor(0, std::array::from_fn::<Obj, 6, _>(|_| Obj::scalar(0)), 1);
         let kernel = kernel.borrow().downcast::<lean_rt::views::KernelEnvironment>().unwrap().to_owned();
         exts.checked_env = Some(CheckedEnvironment { object: checked.clone(), kernel: State::from(kernel.erase()), scope: 0, exporting: false });
         let dependency = exts.intern_module("Dependency");

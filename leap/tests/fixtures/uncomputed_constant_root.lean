@@ -1,1 +1,1 @@
-import CompPoly.Multilinear.Unique
+import CompPoly.Multilinear.TransformEquiv
