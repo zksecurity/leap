@@ -3172,8 +3172,25 @@ def descend : Nat → Nat
   | 0 => 0
   | .succ n => descend n
 
+def climb : Nat → Nat
+  | 0 => 0
+  | .succ n => climb n
+
+meta def checkEntries (e : Environment) (first second : Bool) : MetaM Unit := do
+  let a := getFunInductName ``descend true
+  let b := getFunInductName ``climb true
+  let view := fun (n : Name) (mode : EnvExtension.AsyncMode) =>
+    let m := funIndInfoExt.toPersistentEnvExtension.getState e (asyncMode := mode) (asyncDecl := n)
+    (m.contains a, m.contains b)
+  guard (view a .local == (false, false))
+  guard (view a .sync == (first, second))
+  for mode in [EnvExtension.AsyncMode.async .mainEnv, .async .asyncEnv] do
+    guard (view a mode == (first, false))
+    guard (view b mode == (false, second))
+
 meta def checkRule (direct : Bool) : MetaM Unit := do
   let e ← getEnv
+  checkEntries e true true
   let n := getFunInductName ``descend true
   guard (e.containsOnBranch n == direct)
   guard ((funIndInfoExt.find? e n (asyncMode := .local)).isNone)
@@ -3182,6 +3199,14 @@ meta def checkRule (direct : Bool) : MetaM Unit := do
       throwError "missing declaration metadata for {n}"
 
 private theorem inductionA (n : Nat) : descend n = 0 := by
+  run_tac do
+    let originalEnv ← getEnv
+    let some _ ← getFunInduct? true false ``descend | failure
+    let first ← getEnv
+    let some _ ← getFunInduct? true false ``climb | failure
+    checkEntries originalEnv false false
+    checkEntries first true false
+    checkEntries (← getEnv) true true
   fun_induction descend n <;> simp_all
 private theorem inductionB (n : Nat) : descend n = 0 := by
   run_tac checkRule false

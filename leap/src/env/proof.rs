@@ -200,7 +200,9 @@ struct ChildEntry {
     export: Exported,
     limit: CheckLimit,
     checked_row: usize,
-    realized: bool,
+    /// Equal only within one publication. A direct proof declaration has
+    /// no realization and reads the enclosing proof's extensions.
+    realization: Option<u32>,
 }
 
 /// The elaboration view can differ from the axiom submitted after a
@@ -211,7 +213,7 @@ pub(crate) struct Child<'a> {
     pub(crate) export: Exported,
     pub(crate) replacement: Option<&'a Const>,
     pub(crate) limit: CheckLimit,
-    pub(crate) realized: bool,
+    pub(crate) realization: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -230,9 +232,11 @@ impl ChildRows<'_> {
 
     pub(crate) fn matching(&self, hash: u64, realized: bool) -> impl Iterator<Item = usize> {
         self.children.entries.iter().enumerate().rev().filter_map(move |(i, entry)| {
-            (entry.name_hash == hash && (!realized || entry.realized)).then_some(i)
+            (entry.name_hash == hash && (!realized || entry.realization.is_some())).then_some(i)
         })
     }
+
+    pub(crate) fn realization(&self, i: usize) -> Option<u32> { self.children.entries[i].realization }
 
     /// Materializing a branch reads the section once and shares the
     /// decoding memo across all its declarations.
@@ -280,7 +284,7 @@ impl ProofPublisher {
                     } else { i };
                     ChildEntry {
                         name_hash: st.names.lean_hash(d.constant.name),
-                        export: d.export, limit: d.limit, checked_row, realized: d.realized,
+                        export: d.export, limit: d.limit, checked_row, realization: d.realization,
                     }
                 }).collect();
                 let range = self.0.storage.write(&const_section::write(st, &cs, env), 1)?;
@@ -353,7 +357,7 @@ impl ProofValue {
         match self.0.result.get() {
             None | Some(Err(_)) => true,
             Some(Ok(Publication::Committed { children: Some(children), .. })) =>
-                children.entries.iter().any(|entry| entry.realized && entry.name_hash == hash),
+                children.entries.iter().any(|entry| entry.realization.is_some() && entry.name_hash == hash),
             Some(Ok(_)) => false,
         }
     }
@@ -536,8 +540,8 @@ mod tests {
         let other = st.names.lean_hash(helper.name);
         assert!(value.may_realize(hash) && value.may_realize(other));
         let children = [
-            Child { constant: &realized, export: Exported::AsIs, replacement: None, limit: CheckLimit::default(), realized: true },
-            Child { constant: &helper, export: Exported::AsIs, replacement: None, limit: CheckLimit::default(), realized: false },
+            Child { constant: &realized, export: Exported::AsIs, replacement: None, limit: CheckLimit::default(), realization: Some(realized.name.0) },
+            Child { constant: &helper, export: Exported::AsIs, replacement: None, limit: CheckLimit::default(), realization: None },
         ];
         writer.publish_branch(&st, &Env::new(Vec::new()), &proof, &children, 2, &[], ProofExtensions::default()).unwrap();
         assert!(value.may_realize(hash));

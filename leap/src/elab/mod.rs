@@ -3300,6 +3300,9 @@ fn expand_coe_node<C: Core>(m: &mut C, e: Expr, depth: u32, coe: Name, names: &m
 pub(in crate::elab) struct RealizationOwner {
     pub(in crate::elab) name: Name,
     pub(in crate::elab) installation: Option<u32>,
+    /// The innermost realization that supplied this declaration's extension
+    /// states. Native declarations acquire their key when the action returns.
+    key: Option<Name>,
 }
 
 /// Branch-local state before a realization was added or replayed.
@@ -3414,13 +3417,17 @@ impl<C: Core> Elab<C> {
     }
 
     /// Realized constant `n` lives in the context of constant `owner`.
-    pub(in crate::elab) fn note_realization_owner(&mut self, n: Name, owner: Name) {
+    pub(in crate::elab) fn note_realization_owner(&mut self, n: Name, owner: Name, key: Option<Name>) {
         if n == owner { return; }
-        let owner = RealizationOwner { name: owner, installation: self.m.engine().branch_installation(owner) };
+        let mut owner = RealizationOwner { name: owner, installation: self.m.engine().branch_installation(owner), key };
         let installation = self.m.env().index_of(n).filter(|_| !self.m.branch_hides(n));
         let owners = self.realized_for.entry(n).or_default();
         if let Some((_, previous)) = owners.iter_mut().find(|entry| entry.0 == installation) {
-            if previous.name != owner.name || *previous == owner { return; }
+            if previous.name != owner.name { return; }
+            // An enclosing replay also includes its nested realizations.
+            // Their declarations already have their own extension states.
+            owner.key = previous.key.or(key);
+            if *previous == owner { return; }
             *previous = owner;
         } else {
             owners.push((installation, owner));
@@ -3428,6 +3435,10 @@ impl<C: Core> Elab<C> {
             if !owned.contains(&n) { owned.push(n); }
         }
         self.realization_owners_generation += 1;
+    }
+
+    fn declaration_realization(&self, n: Name) -> Name {
+        self.realization_owner(n, self.m.env().index_of(n)).and_then(|owner| owner.key).unwrap_or(n)
     }
 
     fn realization_owner(&self, n: Name, installation: Option<usize>) -> Option<RealizationOwner> {

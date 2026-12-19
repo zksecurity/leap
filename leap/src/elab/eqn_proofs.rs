@@ -131,7 +131,7 @@ impl<C: Core> Elab<C> {
         self.note_realized(name);
         if !self.in_file {
             self.add_realized(c);
-            self.note_realization_owner(name, for_const);
+            self.note_realization_owner(name, for_const, None);
             return Ok(());
         }
         let exported = self.realized_export(for_const, &c, lean_reserved);
@@ -152,7 +152,7 @@ impl<C: Core> Elab<C> {
             self.publish_realized_const(c, exported)?;
             self.apply_aux_limit(name, check_limit);
         }
-        self.note_realization_owner(name, for_const);
+        self.note_realization_owner(name, for_const, None);
         Ok(())
     }
 

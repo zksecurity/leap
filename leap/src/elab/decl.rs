@@ -722,7 +722,7 @@ impl<C: Core> Elab<C> {
         let fresh_made = if fresh && r.is_ok() {
             self.memoize_realization(key, start);
             let made = self.realized_by[&key].consts.clone();
-            for &n in made.iter() { self.note_realization_owner(n, owner); }
+            for &n in made.iter() { self.note_realization_owner(n, owner, Some(key)); }
             self.bind_native_realization(&made);
             if let Some(start) = checked && let Err(ex) = self.finish_checked_realization(start, &made) {
                 r = Err(ex);

@@ -23,7 +23,7 @@ impl ProofBranch {
         env.index_of(self.name).and_then(|i| env.proof_at(i)).is_some_and(|p| p.same_producer(&self.value))
     }
 
-    fn child(&self, st: &Store, n: Name, realized: bool) -> Result<Option<&Entry>, String> {
+    fn child(&self, st: &Store, n: Name, realized: bool) -> Result<Option<(&Entry, Option<u32>)>, String> {
         let Some(rows) = self.value.children()? else { return Ok(None) };
         for i in rows.matching(st.names.lean_hash(n), realized) {
             let cache = self.children.get_or_init(|| (0..rows.len()).map(|_| OnceCell::new()).collect());
@@ -35,7 +35,7 @@ impl ProofBranch {
                 });
             }
             let entry = slot.get().expect("decoded proof child");
-            if entry.constant.name == n { return Ok(Some(entry)); }
+            if entry.constant.name == n { return Ok(Some((entry, rows.realization(i)))); }
         }
         Ok(None)
     }
@@ -79,7 +79,7 @@ impl ProofBranches {
     ) -> Option<&Entry> {
         let owner = self.owner(env, st, n)?;
         if !visible(owner.name) { return None; }
-        owner.child(st, n, false).expect("published proof declarations")
+        owner.child(st, n, false).expect("published proof declarations").map(|(entry, _)| entry)
     }
 
     /// The checked kernel includes every child, including declarations
@@ -90,12 +90,21 @@ impl ProofBranches {
     ) -> Option<&Const> {
         for branch in &self.0 {
             if visible(branch.name) && branch.installed(env)
-                && let Some(entry) = branch.child(st, n, false).expect("published proof declarations")
+                && let Some((entry, _)) = branch.child(st, n, false).expect("published proof declarations")
             {
                 return Some(&entry.constant);
             }
         }
         None
+    }
+
+    /// The realization that supplied this declaration's extension state,
+    /// using the same name check and decoded rows as constant lookup.
+    pub(crate) fn declaration_realization(
+        &self, st: &Store, proof: &crate::env::proof::ProofValue, n: Name,
+    ) -> Result<Option<u32>, String> {
+        let Some(branch) = self.0.iter().find(|b| b.value.same_producer(proof)) else { return Ok(None) };
+        Ok(branch.child(st, n, true)?.and_then(|(_, realization)| realization))
     }
 
     pub(crate) fn may_realize(&self, hash: u64) -> bool {
@@ -109,7 +118,7 @@ impl ProofBranches {
     ) -> Result<Option<(Name, &Const)>, String> {
         for branch in self.0.iter().rev() {
             if visible(branch.name) && branch.installed(env)
-                && let Some(entry) = branch.child(st, n, true)?
+                && let Some((entry, _)) = branch.child(st, n, true)?
             {
                 return Ok(Some((branch.name, &entry.constant)));
             }

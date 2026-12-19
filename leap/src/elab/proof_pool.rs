@@ -40,7 +40,7 @@ pub(crate) const COMMIT_WINDOW: usize = 32;
 /// proof-local realization to the command branch's public view.
 struct ProofRealization {
     name: u32,
-    owner: Option<u32>,
+    owner: Option<(u32, Option<u32>)>,
     branch_only: bool,
     private: bool,
     memo: Option<(Vec<u32>, Vec<(bool, serde_json::Value)>)>,
@@ -1048,7 +1048,8 @@ fn run_pool_job(
                 };
                 let mut seen = FxHashSet::default();
                 let realizations = realized.iter().copied().filter(|&n| seen.insert(n)).map(|n| {
-                    let owner = e.realization_owner(n, e.m.env.index_of(n)).map(|o| name_idx(o.name));
+                    let owner = e.realization_owner(n, e.m.env.index_of(n))
+                        .map(|o| (name_idx(o.name), o.key.map(&mut name_idx)));
                     let memo = e.realized_by.get(&n).map(|r| {
                         let consts = r.consts.iter().copied().map(&mut name_idx).collect();
                         let records = r.records.iter().map(|entry| {
@@ -1142,8 +1143,8 @@ fn run_pool_job(
             }
         };
         let publish = match aux_before {
-            Ok(before) => publish_checked_branch(writer, &mut e.m.st, &e.m.env, &proof, check_limit,
-                &realized, &realized_exports, &e.aux_decls[header_len..], &aux_decls, before,
+            Ok(before) => publish_checked_branch(writer, e, &proof, check_limit,
+                &realized, &realized_exports, header_len, &aux_decls, before,
                 realization_effects.as_ref().map_or(&[], |fx| fx.records_bytes.as_slice()),
                 crate::env::proof::ProofExtensions {
                     docs: e.proof_docs.get(docs_before).cloned(), equations: equations.clone(), updates,
@@ -1751,7 +1752,9 @@ fn commit_one_proof(
                     e.async_realized.insert(n);
                     if r.branch_only { e.branch_only_realized.insert(n); }
                     if r.private { e.private_realizations.insert(n); }
-                    if let Some(owner) = r.owner { e.note_realization_owner(n, at(owner)); }
+                    if let Some((owner, key)) = r.owner {
+                        e.note_realization_owner(n, at(owner), key.map(at));
+                    }
                     if let Some((consts, records)) = r.memo {
                         let records = records.into_iter().map(|(installed, value)| {
                             let rec = crate::record::Record::from_value(&mut e.m.st.names, &value)?;
@@ -1904,12 +1907,14 @@ fn commit_one_proof(
 /// Keep a refused declaration's kernel form out of the elaborated view.
 #[allow(clippy::too_many_arguments)]
 fn publish_checked_branch(
-    writer: crate::env::proof::ProofPublisher, st: &mut Store, env: &crate::env::Env, proof: &Const,
+    writer: crate::env::proof::ProofPublisher, e: &mut Elab<NativeMeta>, proof: &Const,
     limit: CheckLimit, realized: &[Const], exports: &FxHashMap<Name, Exported>,
-    aux: &[super::decl::AuxDecl], flags: &[BranchAuxDecl], before: usize, records: &[u8],
+    header_len: usize, flags: &[BranchAuxDecl], before: usize, records: &[u8],
     extensions: crate::env::proof::ProofExtensions,
 ) -> Result<(), String> {
     use crate::env::proof::Child;
+    let aux = &e.aux_decls[header_len..];
+    let (st, env) = (&mut e.m.st, &e.m.env);
     if realized.is_empty() && aux.is_empty() {
         return writer.publish_branch(st, env, proof, &[], 0, records, extensions);
     }
@@ -1918,16 +1923,18 @@ fn publish_checked_branch(
         let value = crate::env::strip_unexported_mdata(st, d.value);
         Const { name: d.name, lparams: d.lparams.clone(), ty, kind: d.const_kind(value), unsafe_: d.unsafe_ }
     }).collect();
+    let st = &e.m.st;
     let helper = |i: usize| {
         let d = &aux[i];
         let f = &flags[i];
         Child { constant: &helpers[i], export: f.exported, limit: d.check_limit.unwrap_or(limit),
-            replacement: d.kernel_replacement.as_deref(), realized: f.in_branch_realized }
+            replacement: d.kernel_replacement.as_deref(),
+            realization: f.in_branch_realized.then(|| e.declaration_realization(d.name).0) }
     };
     let mut by_name = FxHashMap::default();
     let mut input = Vec::new();
     let realizations = realized.iter().map(|c| Child {
-        constant: c, export: exports[&c.name], replacement: None, limit, realized: true,
+        constant: c, export: exports[&c.name], replacement: None, limit, realization: Some(e.declaration_realization(c.name).0),
     });
     for child in realizations.chain((0..before).map(helper)) {
         let n = child.constant.name;

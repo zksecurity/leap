@@ -12169,13 +12169,16 @@ fn declaration_state<C: Core>(
         if hidden_binding(rt, env, owner) { return None; }
         Some((owner, index.index_of(owner)?))
     });
+    let realization = selected.and_then(|(key, _)| {
+        (e.realized_consts.contains(&key) || e.async_realized.contains(&key))
+            .then(|| e.declaration_realization(key))
+    });
     let visible = |n: Name| {
         // realizeConst merges constants into the caller's async map and
         // replays the checked kernel. Its declaration extensions still
         // belong to the realization, even after the caller adopts it.
         if (e.realized_consts.contains(&n) || e.async_realized.contains(&n)) && e.realizing.is_empty() {
-            return selected.is_some_and(|(key, _)| key == n ||
-                e.realized_by.get(&key).is_some_and(|r| r.consts.contains(&n)));
+            return realization.is_some_and(|key| key == e.declaration_realization(n));
         }
         if let Some(owner) = e.proof_branches.owner(n) {
             return branch.is_some_and(|(b, _)| b == owner);
@@ -12251,6 +12254,14 @@ fn proof_extension_state<C: Core>(
         let records = proof.records(&mut rt.elab().m.st().names).map_err(Trap)?;
         let mut entries = records.iter().filter(|r| super::records::record_could_target(r, &name)).peekable();
         if entries.peek().is_none() { continue; }
+        // A proof can realize several unrelated declarations. A checked
+        // read combines their records, but a named read takes just the
+        // extension state of the selected declaration.
+        let group = |rt: &Rt<H<C>>, n| {
+            let m = &rt.host.elab_ref().m;
+            m.env().proof_branches.declaration_realization(m.st_ref(), &proof, n).map_err(Trap)
+        };
+        let wanted = selected.map(|(key, _)| group(rt, key)).transpose()?;
         let equations = proof.equations().map_err(Trap)?.map(|eq| eq.view(rt.elab().m.st()));
         let initial = match state {
             Some(s) => s,
@@ -12261,6 +12272,10 @@ fn proof_extension_state<C: Core>(
         };
         let mut payload = initial.ref_handle().field(1).to_owned();
         for record in entries {
+            if let Some(wanted) = wanted {
+                let owner = super::records::declaration(record).map(|n| group(rt, n)).transpose()?.flatten();
+                if owner != wanted { continue; }
+            }
             let (es, _) = super::records::native_in(rt, env.get(), record, equations.as_ref())?;
             for entry in entries_of(es.borrow().erase(), descriptor.ref_handle().field(1)) {
                 payload = rt.apply_obj(add.clone(), [payload, entry.to_owned()])?;
@@ -14846,7 +14861,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         let e = rt.elab();
         let made = e.realized_by[&n].consts.clone();
         for &m in made.iter() {
-            e.note_realization_owner(m, for_const);
+            e.note_realization_owner(m, for_const, Some(n));
             e.note_realized(m);
         }
         let env1 = core_state.get_owned();

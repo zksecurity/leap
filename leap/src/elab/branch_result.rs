@@ -79,6 +79,13 @@ impl BranchTheorems {
     }
 }
 
+struct BranchRealizationOwner {
+    installed: bool,
+    owner: u32,
+    owner_installed: bool,
+    key: Option<u32>,
+}
+
 /// A command's native realization view, in the receiving store's names.
 /// Both the body and its linter can observe adoptions and restorations
 /// that leave the number of constants and records unchanged.
@@ -97,7 +104,7 @@ struct BranchRealizationMemo {
     superseded: Vec<u32>,
     unsafe_cliques: Vec<u32>,
     replayed: Vec<u32>,
-    realized_for: Vec<(u32, Vec<(bool, u32, bool)>)>,
+    realized_for: Vec<(u32, Vec<BranchRealizationOwner>)>,
     realizations_of: Vec<(u32, Vec<u32>)>,
     realizations_off: Vec<(u32, Vec<u32>)>,
     realization_barriers: Vec<Vec<u32>>,
@@ -133,7 +140,10 @@ impl BranchRealizationMemo {
         let unsafe_cliques = e.unsafe_cliques.iter().copied().map(&mut name).collect();
         let replayed = e.replayed.iter().copied().map(&mut name).collect();
         let realized_for = e.realized_for.iter().map(|(&n, owners)| {
-            let mapped = owners.iter().map(|&(inst, owner)| (inst.is_some(), name(owner.name), owner.installation.is_some())).collect();
+            let mapped = owners.iter().map(|&(inst, owner)| BranchRealizationOwner {
+                installed: inst.is_some(), owner: name(owner.name),
+                owner_installed: owner.installation.is_some(), key: owner.key.map(&mut name),
+            }).collect();
             (name(n), mapped)
         }).collect();
         let realizations_of = e.realizations_of.iter().map(|(&owner, owned)|
@@ -180,11 +190,11 @@ impl BranchRealizationMemo {
         e.replayed.extend(self.replayed.iter().copied().map(at));
         for (n_idx, owners) in &self.realized_for {
             let n = at(*n_idx);
-            let mapped = owners.iter().map(|&(has_inst, owner_idx, owner_has_inst)| {
-                let owner_name = at(owner_idx);
-                let inst = has_inst.then(|| e.m.env.index_of(n)).flatten();
-                let owner_inst = owner_has_inst.then(|| e.m.branch_installation(owner_name)).flatten();
-                (inst, super::RealizationOwner { name: owner_name, installation: owner_inst })
+            let mapped = owners.iter().map(|o| {
+                let name = at(o.owner);
+                let inst = o.installed.then(|| e.m.env.index_of(n)).flatten();
+                let installation = o.owner_installed.then(|| e.m.branch_installation(name)).flatten();
+                (inst, super::RealizationOwner { name, installation, key: o.key.map(at) })
             }).collect();
             e.realized_for.insert(n, mapped);
         }
