@@ -75,6 +75,8 @@ fn main() {
     assert!(!cfg!(debug_assertions));
     assert_eq!(std::hint::black_box(usize::MAX) + std::hint::black_box(1), 0);
     assert!(cfg!(target_endian = "little") && usize::BITS == 64);
+    // The loader replays stored values, which no rule of either preset changes.
+    limits::configure(limits::Rules::LEAN_4_37).unwrap();
     println!("KERNEL_BASE_ABI\t{}", env!("KERNEL_BASE_ABI"));
     flat::check_rejection_values();
     flat::check_stable_backing();
