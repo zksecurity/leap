@@ -49,7 +49,7 @@ impl<C: Core> Elab<C> {
                     crate::meta::msg_data::MsgData::indent_d(t),
                 ]);
             }
-            self.m.with_transparency(Transparency::Reducible, |m| m.dt_path(args[0]))
+            self.m.with_transparency(Transparency::Reducible, |m| m.dt_path(args[0], false))
         })();
         self.m.exit_depth(saved_level_depth);
         self.m.restore(s);

@@ -1413,7 +1413,7 @@ enum Table {
 /// An attribute the dependencies register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttrKind {
-    /// A simp set's (`register_simp_attr`).
+    /// Lean's `mkSimpAttr` for the corresponding simp set.
     Simp,
     Other,
 }
@@ -9489,24 +9489,34 @@ impl<C: Core> Elab<C> {
         r.unwrap_or_else(|Trap(t)| panic!("meta layer: isBuiltinSimproc: {t}")).borrow().unbox() != 0
     }
 
-    /// Whether the dependencies' Lean environment registers attribute `n` (Lean's `isAttribute`), and whether it is a
-    /// simp set's (`getSimpExtension?`); `None` when it does not, or the meta layer is not loaded.
+    /// A simp set can share its name with an attribute with its own syntax and semantics.
+    /// Only run native `mkSimpAttr` for its actual handler, applied to this name and extension.
     pub fn dependency_attribute(&mut self, n: crate::name::Name) -> Option<AttrKind> {
         let mut meta = Meta::enter(self)?;
         let rt = &mut meta.rt;
         let module = rt.elab().module;
         let r = env::environment(rt, module).and_then(|env| {
             let ln = syntax::lean_name_owned(&mut rt.host, n);
-            let out = lean_rt::calls::attribute_kind(rt, env.into_obj(), ln.borrow(), lean_rt::typed::Erased)?;
-            Ok(io_value(rt, out, "an attribute's kind")?.borrow().small().unwrap_or(0))
+            let out = lean_rt::calls::attribute_handlers(rt, env.into_obj(), ln.clone(), lean_rt::typed::Erased)?;
+            let handlers = io_value(rt, out, "the attribute handlers")?;
+            let Some(registered) = handlers.borrow().get() else { return Ok(None); };
+            let Some(set) = registered.get() else { return Ok(Some(AttrKind::Other)); };
+            let (add, simp) = (set.snd().fst(), set.snd().snd());
+            // `mkSimpAttr` captures the attribute name, a fixed argument and the target extension.
+            if let Some(handler) = simp.closure_info()
+                && add.closure_info() == Some(handler)
+                && let [name, fixed, ext] = add.children_slice()
+                && let [_, simp_fixed, _] = simp.children_slice()
+                && fixed.same(*simp_fixed) && ext.same(set.fst())
+                && let Ok(name) = name.check_shape::<lean_rt::views::Name>()
+                && name.eq(ln.borrow())
+            {
+                return Ok(Some(AttrKind::Simp));
+            }
+            Ok(Some(AttrKind::Other))
         });
         drop(meta);
-        let k = r.unwrap_or_else(|Trap(t)| panic!("meta layer: attributeKind: {t}"));
-        match k {
-            1 => Some(AttrKind::Simp),
-            2 => Some(AttrKind::Other),
-            _ => None,
-        }
+        r.unwrap_or_else(|Trap(t)| panic!("meta layer: attributeHandlers: {t}"))
     }
 
     /// Query the error explanation extension, preserving an explanation with no removal version.

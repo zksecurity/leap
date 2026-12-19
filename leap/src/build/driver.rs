@@ -4018,7 +4018,7 @@ fn stand_in(cx: &mut Cx, m: &str, k: usize, stock: usize, visibility: &str, star
     // The stand-in's records are stock's, under the renaming; its Lean entries are those of stock's `.olean`.
     let stock_records = String::from_utf8(read(meta_dir)).expect("UTF-8");
     let lines = stock_records.lines().filter(|l| !l.is_empty()).map(|l| if records.is_empty() { l.to_string() } else {
-        records.apply(crate::json::J::parse(l).to_value()).to_string()
+        records.apply(super::equiv::record_json_value(&crate::json::J::parse(l))).to_string()
     }).collect();
     let regions = crate::elab::lean_meta::export_stand_in_entries(&mut cx.e, m)?;
     // `Limits::NONE` is strictly confined to this non-CLI validation-reference stand-in path (`Inputs::Stock`);

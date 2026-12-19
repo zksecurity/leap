@@ -130,7 +130,7 @@ pub struct Environment {
     active: Vec<Name>,
     unification_hint_scope: UnificationHintScopes,
     hint_overlay: Option<std::rc::Rc<super::unification_hint::Overlay>>,
-    local_instances: Vec<(Name, u32)>,
+    local_instances: Vec<(Name, crate::record::InstancePriority)>,
     erased: Vec<Name>,
 }
 
@@ -145,7 +145,7 @@ pub struct Checkpoint {
     active: Vec<Name>,
     unification_hint_scope: UnificationHintScopes,
     hint_overlay: Option<std::rc::Rc<super::unification_hint::Overlay>>,
-    instances: Vec<(Name, u32)>,
+    instances: Vec<(Name, crate::record::InstancePriority)>,
     erased: Vec<Name>,
     pending: crate::shared::Shared<Vec<Name>>,
     branch: super::BranchState,

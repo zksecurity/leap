@@ -379,17 +379,20 @@ impl<C: Core> Elab<C> {
 
 /// Lean's `Name.append`: `a ++ b` in the name before the macro scopes of the one that has some.
 pub fn name_append(names: &mut Names, a: Name, b: Name) -> Name {
-    if names.has_macro_scopes(a) {
-        let v = extract_macro_scopes(names, a);
-        let n = names.append(v.name, b);
-        return review(names, n, v.imported, v.ctx, &v.scopes);
+    match (names.has_macro_scopes(a), names.has_macro_scopes(b)) {
+        (true, true) => Name::ANON,
+        (true, false) => {
+            let v = extract_macro_scopes(names, a);
+            let n = names.append(v.name, b);
+            review(names, n, v.imported, v.ctx, &v.scopes)
+        }
+        (false, true) => {
+            let v = extract_macro_scopes(names, b);
+            let n = names.append(a, v.name);
+            review(names, n, v.imported, v.ctx, &v.scopes)
+        }
+        (false, false) => names.append(a, b),
     }
-    if names.has_macro_scopes(b) {
-        let v = extract_macro_scopes(names, b);
-        let n = names.append(a, v.name);
-        return review(names, n, v.imported, v.ctx, &v.scopes);
-    }
-    names.append(a, b)
 }
 
 /// Lean's `appendTag`: `suffix` without its macro scopes appended to `tag`'s base name (`Name.modifyBase`).
@@ -406,8 +409,11 @@ struct MacroScopes {
     scopes: Vec<u64>,
 }
 
-/// Lean's `MacroScopesView.review`: `name._@.imported.ctx._hyg.scopes`.
+/// Lean's `MacroScopesView.review`: `name._@.imported.ctx._hyg.scopes`, `name` without scopes.
 fn review(names: &mut Names, name: Name, imported: Name, ctx: Name, scopes: &[u64]) -> Name {
+    if scopes.is_empty() {
+        return name;
+    }
     let mut m = names.str(name, "_@");
     m = names.append(m, imported);
     m = names.append(m, ctx);
@@ -441,6 +447,10 @@ fn extract_macro_scopes(names: &mut Names, n: Name) -> MacroScopes {
         while imported_start > 0 && !is_at(&parts[imported_start - 1], names) {
             imported_start -= 1;
         }
+    }
+    // A `_hyg` name without `_@`: `extractMainModule`'s or `extractImported`'s `panic`, the default view.
+    if imported_start == 0 {
+        return MacroScopes { name: Name::ANON, imported: Name::ANON, ctx: Name::ANON, scopes: Vec::new() };
     }
     let assemble = |names: &mut Names, ps: &[Part]| ps.iter().fold(Name::ANON, |a, p| names.mk(a, *p));
     let at = imported_start - 1;
@@ -501,4 +511,13 @@ mod tests {
         }).join().unwrap();
     }
 
+    #[test]
+    fn a_hyg_name_without_its_marker_is_the_default_view() {
+        let mut names = Names::new();
+        let n = name(&mut names, &["x", "_hyg", "3"]);
+        let v = extract_macro_scopes(&mut names, n);
+        assert!(v.name.is_anon() && v.imported.is_anon() && v.ctx.is_anon() && v.scopes.is_empty());
+        let b = name(&mut names, &["b"]);
+        assert_eq!(name_append(&mut names, n, b), b);
+    }
 }
