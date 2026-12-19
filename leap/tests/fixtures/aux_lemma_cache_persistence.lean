@@ -307,26 +307,29 @@ run_cmd liftTermElabM do
 
 -- 5. Speculative native `enable_realizations` (matcher registration) rolled back by tactic backtracking,
 --    then retried after seeding `auxLemmasExt`, must still capture the seeded cache.
-theorem speculativeMatcherRollback : True := by
+def speculativeMatcherRollback (x y : Nat) : Nat := by
   first
-  | have _ : Nat := match (0 : Nat) with | 0 => 0 | n + 1 => n
+  | let m : Nat := match x, y with | 0, 0 => 0 | _, _ => 1
     fail
-  | run_tac do
+  | run_tac Lean.Elab.Tactic.withMainContext do
       let (ty53, pf53) := mkEqNat 53
       let _ ← mkAuxLemma [] ty53 pf53 (cache := true)
-    have _ : Nat := match (0 : Nat) with | 0 => 0 | n + 1 => n
-    run_tac do
+    let m : Nat := match x, y with | 0, 0 => 0 | _, _ => 1
+    run_tac Lean.Elab.Tactic.withMainContext do
       let (ty53, _) := mkEqNat 53
-      let owner := `speculativeMatcherRollback.match_1
-      realizeConst owner `speculativeMatcherRollback.match_1.aux_retry_probe do
+      let some decl := (← getLCtx).findFromUserName? `m | throwError "missing m"
+      let some val := decl.value? | throwError "missing value of m"
+      let owner := val.getAppFn.constName!
+      let probeName := owner ++ `aux_retry_probe
+      realizeConst owner probeName do
         let envIn ← getEnv
         let key53 : AuxLemmaKey := { type := ty53, isPrivate := !envIn.isExporting, defeq := false }
         unless ((auxLemmasExt.getState envIn).lemmas.find? key53).isSome do
           throwError "expected seeded aux lemma to be captured on retried native matcher enable"
         addDecl <| .thmDecl {
-          name := `speculativeMatcherRollback.match_1.aux_retry_probe
+          name := probeName
           levelParams := []
           type := mkConst ``True
           value := mkConst ``True.intro
         }
-    trivial
+    exact m
