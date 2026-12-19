@@ -7379,6 +7379,7 @@ impl<C: Core> Elab<C> {
             marked_meta, extern_decls,
             top_level_commands, command_aux_name_idx, all: _, decl_refs, suppressed_decls, parser_view,
         } = pending;
+        let shared_runtime = self.proof_pool.is_some();
         let hb = self.m.enter_realization_heartbeats();
         let res = (|| -> R<(super::log::MessageLog, Vec<String>)> {
             let Some(mut meta) = Meta::enter(self) else {
@@ -7436,6 +7437,11 @@ impl<C: Core> Elab<C> {
                             let lint_res = elab.with_command_aux_names(|me| {
                                 me.run_prepared_frontend_linters(stx, trees, lazy, true, false)
                             });
+                            // A linter can publish a spawned task in a shared initializer.
+                            // Run it in the producing scope before another worker reads it.
+                            if shared_runtime {
+                                finish_worker_tasks(elab).map_err(crate::meta::Ex::error)?;
+                            }
                             if let Err(x) = lint_res {
                                 if log_lint_error {
                                     let _ = elab.with_ref(&top_ref, |e| e.log_command_exception(x));
