@@ -3356,6 +3356,24 @@ def recordExtensions : IO (Array Name) := do
       indirectModUseExt.name, extraModUses.name] ++
       (← grindExtensions).map (·.2.ext.name)
 
+/-- The extension arrays of the checked environment include records from all proof branches. A
+local read keeps the caller's own edits and removes entries belonging to other branches. -/
+def localDeclarationMap {α} (s : NameMap α) (hidden : Array Name) : NameMap α :=
+  hidden.foldl (fun s n => s.erase n) s
+
+def localDeclarationSet (s : NameSet) (hidden : Array Name) : NameSet :=
+  hidden.foldl (fun s n => s.erase n) s
+
+def localDeclarationTags (s : List Name × NameSet) (hidden : Array Name) : List Name × NameSet :=
+  let keys := NameSet.ofList hidden.toList
+  (s.1.filter (!keys.contains ·), localDeclarationSet s.2 hidden)
+
+def localMatcherEntries (s : List Meta.Match.Extension.Entry × Meta.Match.Extension.State)
+    (hidden : Array Name) : List Meta.Match.Extension.Entry × Meta.Match.Extension.State :=
+  let keys := NameSet.ofList hidden.toList
+  let localMap := hidden.foldl (fun m n => m.erase n) s.2.map.map₂
+  (s.1.filter (fun e => !keys.contains e.name), { map := { s.2.map with map₂ := localMap } })
+
 /-- The declarations the tag extension named `ext` tags in `env` (`TagDeclarationExtension`'s state). -/
 unsafe def tagStateUnsafe (ext : Name) (env : Environment) : IO NameSet := do
   let some e := (← persistentEnvExtensionsRef.get).find? (·.name == ext) | throw <| IO.userError s!"no extension {ext}"

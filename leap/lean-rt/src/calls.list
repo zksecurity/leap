@@ -546,3 +546,7 @@ Lean.Name.append as append_name
 Lean.Compiler.LCNF.checkWithPtrEqType as lcnf_check_ptr_eq_type
 Lean.Language.Lean.setOption as language_set_option
 String.toName as string_to_name
+Leap.localDeclarationMap as local_declaration_map
+Leap.localDeclarationSet as local_declaration_set
+Leap.localDeclarationTags as local_declaration_tags
+Leap.localMatcherEntries as local_matcher_entries

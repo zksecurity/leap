@@ -3297,6 +3297,30 @@ pub fn string_to_name<H: Host>(rt: &mut Rt<H>, s: Obj<Str>) -> R<Obj<Name>> {
     rt.call_stub(547, (s, ))
 }
 
+/// `Leap.localDeclarationMap : {α : Type} → Lean.NameMap α → Array Lean.Name → Lean.NameMap α`
+#[inline(always)]
+pub fn local_declaration_map<H: Host>(rt: &mut Rt<H>, field0: Erased, s: Obj<TreeImpl<Name, Any>>, hidden: Ref<'_, Array<Name>>) -> R<Obj<TreeImpl<Name, Any>>> {
+    rt.call_stub(548, (field0, s, hidden, ))
+}
+
+/// `Leap.localDeclarationSet : Lean.NameSet → Array Lean.Name → Lean.NameSet`
+#[inline(always)]
+pub fn local_declaration_set<H: Host>(rt: &mut Rt<H>, s: Obj<TreeImpl<Name, Any>>, hidden: Ref<'_, Array<Name>>) -> R<Obj<TreeImpl<Name, Any>>> {
+    rt.call_stub(549, (s, hidden, ))
+}
+
+/// `Leap.localDeclarationTags : Prod (List Lean.Name) Lean.NameSet → Array Lean.Name → Prod (List Lean.Name) Lean.NameSet`
+#[inline(always)]
+pub fn local_declaration_tags<H: Host>(rt: &mut Rt<H>, s: Obj<Prod<List<Name>, TreeImpl<Name, Any>>>, hidden: Obj<Array<Name>>) -> R<Obj<Prod<List<Name>, TreeImpl<Name, Any>>>> {
+    rt.call_stub(550, (s, hidden, ))
+}
+
+/// `Leap.localMatcherEntries : Prod (List Lean.Meta.Match.Extension.Entry) Lean.Meta.Match.Extension.State → Array Lean.Name → Prod (List Lean.Meta.Match.Extension.Entry) Lean.Meta.Match.Extension.State`
+#[inline(always)]
+pub fn local_matcher_entries<H: Host>(rt: &mut Rt<H>, s: Obj<Prod<List<Any>, SMap<Name, MatcherInfo>>>, hidden: Obj<Array<Name>>) -> R<Obj<Prod<List<Any>, SMap<Name, MatcherInfo>>>> {
+    rt.call_stub(551, (s, hidden, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -3847,4 +3871,8 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.Compiler.LCNF.checkWithPtrEqType", Sig { params: &[<Obj<Expr> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
     ("Lean.Language.Lean.setOption", Sig { params: &[<Obj<Options> as Param>::PASS, <Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS, <Obj<Str> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Options>> as Param>::PASS }),
     ("String.toName", Sig { params: &[<Obj<Str> as Param>::PASS], result: <Obj<Name> as Param>::PASS }),
+    ("Leap.localDeclarationMap", Sig { params: &[<Erased as Param>::PASS, <Obj<TreeImpl<Name, Any>> as Param>::PASS, <Ref<'static, Array<Name>> as Param>::PASS], result: <Obj<TreeImpl<Name, Any>> as Param>::PASS }),
+    ("Leap.localDeclarationSet", Sig { params: &[<Obj<TreeImpl<Name, Any>> as Param>::PASS, <Ref<'static, Array<Name>> as Param>::PASS], result: <Obj<TreeImpl<Name, Any>> as Param>::PASS }),
+    ("Leap.localDeclarationTags", Sig { params: &[<Obj<Prod<List<Name>, TreeImpl<Name, Any>>> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS], result: <Obj<Prod<List<Name>, TreeImpl<Name, Any>>> as Param>::PASS }),
+    ("Leap.localMatcherEntries", Sig { params: &[<Obj<Prod<List<Any>, SMap<Name, MatcherInfo>>> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS], result: <Obj<Prod<List<Any>, SMap<Name, MatcherInfo>>> as Param>::PASS }),
 ];

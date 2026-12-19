@@ -2071,6 +2071,8 @@ def following : Nat → Nat
   | 0 => 0
   | n + 1 => following n + 1
 
+def editedMarker (x : Nat) := x
+
 run_cmd do
   let env ← getEnv
   unless Elab.Structural.eqnInfoExt.contains env (mkPrivateName env `structural.twice)
@@ -2094,6 +2096,29 @@ run_cmd do
       && all.contains n && all.contains m && all.contains `following
       && (Elab.Structural.eqnInfoExt.find? env m (asyncMode := .local)).isNone do
     throwError "incorrect committed proof branch"
+  let some info := here.find? `initial | throwError "missing initial equations"
+  let edited := Elab.Structural.eqnInfoExt.insert env `editedMarker info
+  for (current, present) in [(env, false), (edited, true), (env, false)] do
+    let localState := ext.getState current (asyncMode := .local)
+    let main := ext.getState current (asyncMode := .async .mainEnv) (asyncDecl := `editedMarker)
+    let checked := ext.getState current (asyncMode := .sync)
+    let child := ext.getState current (asyncMode := .async .asyncEnv) (asyncDecl := n)
+    unless localState.contains `editedMarker == present && main.contains `editedMarker == present
+        && checked.contains `editedMarker == present && !child.contains `editedMarker
+        && !localState.contains n && checked.contains n && child.contains n do
+      throwError "incorrect visibility of a local extension update"
+  let tagged := Meta.recExt.tag env `editedMarker
+  unless Meta.recExt.isTagged tagged `editedMarker (asyncMode := .local)
+      && !Meta.recExt.isTagged tagged n (asyncMode := .local)
+      && !Meta.recExt.isTagged env `editedMarker (asyncMode := .sync) do
+    throwError "incorrect visibility of a local tag"
+  setReducibilityStatus `editedMarker .reducible
+  unless getReducibilityStatusCore (← getEnv) `editedMarker matches .reducible do
+    throwError "missing reducibility change during command"
+
+run_cmd do
+  unless getReducibilityStatusCore (← getEnv) `editedMarker matches .reducible do
+    throwError "missing recorded reducibility change"
 "#);
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

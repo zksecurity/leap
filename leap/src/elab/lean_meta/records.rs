@@ -282,6 +282,25 @@ pub(super) fn declaration(r: &Record) -> Option<Name> {
     }
 }
 
+/// Remove sibling declarations from the caller's current state. The decoded async
+/// extensions use a declaration map, a tag attribute, a tag extension, or the
+/// matcher's local table paired with its log of entries.
+pub(super) fn local_declarations<C: Core>(
+    rt: &mut Rt<H<C>>, extension: &str, state: Obj, hidden: &[Name],
+) -> R<Obj> {
+    let hidden = names(rt, hidden);
+    Ok(match extension {
+        "Lean.Meta.Match.Extension.extension" =>
+            calls::local_matcher_entries(rt, state.downcast().map_err(Trap)?, hidden)?.erase(),
+        "Lean.auxRecExt" | "_private.Lean.AuxRecursor.0.Lean.sparseCasesOnExt"
+        | "_private.Lean.Compiler.MetaAttr.0.Lean.metaExt" | "recExt" =>
+            calls::local_declaration_tags(rt, state.downcast().map_err(Trap)?, hidden)?.erase(),
+        "Lean.defeqAttr" | "Lean.backwardDefeqAttr" =>
+            calls::local_declaration_set(rt, state.downcast().map_err(Trap)?, hidden.borrow())?.erase(),
+        _ => calls::local_declaration_map(rt, Erased, state.downcast().map_err(Trap)?, hidden.borrow())?.erase(),
+    })
+}
+
 /// Conservative filter: whether `native(rt, env, r)` can produce any `RecordEntry` targeting extension `ext`.
 /// Used by `env::catch_up`, `env::retired_view`, and `env::sync_version` to skip decoding unrelated native records.
 pub(super) fn record_could_target(r: &Record, ext: &str) -> bool {

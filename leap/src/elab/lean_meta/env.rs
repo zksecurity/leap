@@ -11661,11 +11661,13 @@ fn extension_producers<C: Core>(
 /// current branch. A read on another proof starts with the main branch
 /// at its fork and includes that proof's own additions.
 fn declaration_state<C: Core>(
-    rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, p: &State, selected: Option<(Name, bool)>,
+    rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, p: &State, name: &str, selected: Option<(Name, bool)>,
 ) -> R<Option<State>> {
     let bucket = ext_record_bucket_for(rt, ext_idx(ext), p.ref_handle());
     let bit = 1u64 << bucket;
-    if super::last_record_for_bucket(record_module(rt), bucket) == 0 && rt.host.exts.retired.is_empty() {
+    if super::last_record_for_bucket(record_module(rt), bucket) == 0 && rt.host.exts.retired.is_empty()
+        && (selected.is_none() || exts_version(env.exts())? == 0)
+    {
         return Ok(None);
     }
     super::layers::select_for_read(rt, env).map_err(Trap)?;
@@ -11694,16 +11696,25 @@ fn declaration_state<C: Core>(
     let retired = rt.host.exts.retired.iter()
         .filter(|r| rt.host.exts.sees_epoch(env.epoch(), r.epoch)).map(|r| &r.record);
     let mut kept = Vec::new();
-    let mut omitted = false;
+    let mut hidden = Vec::new();
     for rec in records.iter().chain(retired) {
         if super::records::record_bucket_mask(&rec.record) & bit == 0 { continue; }
-        if super::records::declaration(&rec.record).is_some_and(|n| !visible(n)) {
-            omitted = true;
-        } else {
+        if let Some(n) = super::records::declaration(&rec.record).filter(|&n| !visible(n)) {
+            hidden.push(n);
+        } else if branch.is_some() {
             kept.push(rec.clone());
         }
     }
-    if !omitted { return Ok(None); }
+    if branch.is_none() {
+        // A command can edit a copy of the environment without publishing
+        // its edits as records. Preserve the version selected by its caller.
+        if hidden.is_empty() { return Ok(None); }
+        let current = env_state(rt, ext, exts_version(env.exts())?, env)?;
+        let payload = super::records::local_declarations(rt, name, current.ref_handle().field(1).to_owned(), &hidden)?;
+        return Ok(Some(State::from(replace_field(current.ref_handle(), 1, payload))));
+    }
+    // A selected proof starts at its fork even if there are no later records
+    // to remove. A local change made after that fork is not a proof entry.
     if !rt.host.exts.retired.is_empty() { kept.sort_by_key(|r| r.id); }
     let initial = import_state(rt, ext)?;
     let payload = add_record_entries(rt, p, initial.ref_handle().field(1).to_owned(), env.get(), &kept, Some(bit))?;
@@ -11729,7 +11740,7 @@ fn proof_extension_state<C: Core>(
     let selected = extension_decl(rt, mode, decl)?;
     let (proofs, mut state) = realize::with_environment(rt, env, |rt| {
         let proofs = if pending { extension_producers(rt, env, selected) } else { Vec::new() };
-        let state = if project { declaration_state(rt, env, ext, &descriptor, selected)? } else { None };
+        let state = if project { declaration_state(rt, env, ext, &descriptor, &name, selected)? } else { None };
         Ok((proofs, state))
     })?;
     if proofs.is_empty() { return Ok(state); }
