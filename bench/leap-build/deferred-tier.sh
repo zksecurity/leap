@@ -104,7 +104,9 @@ for p in dep base; do
 done
 grep -q "^packed dep .*with the set's snapshot and kernel image" "$work/pack.log" || { cat "$work/pack.log" >&2; fail "dep's archive has no kernel image"; }
 grep -q "^packed base (1 modules, [0-9]* MB)" "$work/pack.log" || { cat "$work/pack.log" >&2; fail "base's archive does not hold base alone, without the set's derived files"; }
-[ "$(find "$work/served" -name '*.tar.zst' | wc -l)" = 2 ] || { find "$work/served" >&2; fail "not an archive per package"; }
+[ "$(find "$work/served" -name '*.tar.zst' ! -name '*.derived-*' | wc -l)" = 2 ] || { find "$work/served" >&2; fail "not an archive per package"; }
+# What the producer's build derived from the set, in an archive of its own beside dep's, the top package's, alone.
+[ "$(find "$work/served" -name '*.derived-*.tar.zst' | wc -l)" = 1 ] || { find "$work/served" >&2; fail "not one archive of what the build derived from the set"; }
 
 # consumer NAME: a fresh home and copy of the workspace, its dependency downloaded partial; HOME and the working
 # directory its.
@@ -127,6 +129,7 @@ consumer() {
   for p in dep base; do
     grep -q "^downloaded $p " "$work/$1-get.log" || { cat "$work/$1-get.log" >&2; fail "$1: leap cache get did not download $p's archive"; }
   done
+  grep -q "^downloaded what a build derived from dep's dependency set" "$work/$1-get.log" || { cat "$work/$1-get.log" >&2; fail "$1: leap cache get did not download what the build derived from the set"; }
   ls "$HOME/.cache/leap/partial/"*.json > /dev/null 2>&1 || fail "$1: leap cache get left no partial artifact"
 }
 # partial: how many of the downloaded artifacts are still partial.
