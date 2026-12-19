@@ -710,6 +710,87 @@ fn check_replaced_descriptor() {
 }
 
 #[test]
+#[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+fn lsp_snapshot_and_diagnostic_preserve_checked_base() {
+    std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(check_lsp_snapshot_checked_base).unwrap().join().unwrap();
+}
+
+/// `lsp_snapshot_environment`, `own_diagnostic_environment`, and `checked_environment` must preserve a diverged
+/// `checked_base` entry independently of `base`, and snapshots must stay isolated from later mutations.
+fn check_lsp_snapshot_checked_base() {
+    type Native = crate::meta::Meta;
+    super::super::set_imports(&["Lean".into()]);
+    let mut layer = super::super::Meta::<Native>::load().expect("LEAP_LEAN_PATH");
+    let mut elab = Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
+    elab.in_file = true;
+    layer.rt.with_test_elab(&mut elab, |rt| {
+        let module = rt.elab().module;
+        let is_aux = super::super::fun(rt, "Lean.isAuxRecursor");
+        let aux_ext_fn = super::super::fun(rt, "Lean.auxRecExt");
+        let holds_local = |rt: &mut Rt<H<Native>>, env: Ref<'_>, name: &str| {
+            let name = Obj::<lean::Name>::of_str(name).erase();
+            rt.call_values_scalar(is_aux, vec![Value::Obj(env.to_owned()), Value::Obj(name)]).unwrap()
+        };
+        let holds_checked = |rt: &mut Rt<H<Native>>, env: Ref<'_>, name: &str| {
+            let c_exts = checked_exts(rt, env).unwrap();
+            let c_env = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |k| replace_field(k, 3, c_exts));
+            let name = Obj::<lean::Name>::of_str(name).erase();
+            rt.call_values_scalar(is_aux, vec![Value::Obj(c_env), Value::Obj(name)]).unwrap()
+        };
+        // Materialize `auxRecExt` in `base`, then install a diverged state in `checked_base`.
+        let env0 = environment(rt, module).unwrap();
+        let absent = holds_local(rt, env0.ref_handle(), "LspChecked.kA");
+        let ext = rt.call_objs(aux_ext_fn, Vec::new()).unwrap();
+        let i = ext_idx(ext.borrow().field(0));
+        rt.host.exts.checked_extensions.insert(i);
+        let base_state = state_from_array(rt, ext.borrow().field(0), super::Env::of(env0.ref_handle()).unwrap().exts()).unwrap();
+        // Add `LspChecked.kA` into a temporary version to obtain a valid updated `auxRecExt` state.
+        let r_ka = crate::record::Record::Tag(crate::record::Tag::AuxRecursor, rt.elab().m.st().names.of("LspChecked.kA"));
+        let mod_name = rt.elab().m.st_ref().names.display(module).to_string();
+        super::super::log_record(|| mod_name.clone(), &r_ka, crate::record::MODULE_LAYER);
+        let env_after_ka = environment(rt, module).unwrap();
+        assert_ne!(holds_local(rt, env_after_ka.ref_handle(), "LspChecked.kA"), absent);
+        let checked_state_ka = rt.host.exts.base.get(&i).cloned().expect("auxRecExt state after kA");
+        // Restore `base` to the pre-`kA` state and keep `kA` ONLY in `checked_base` (simulating a checked-only replay).
+        rt.host.exts.base.insert(i, base_state.clone());
+        rt.host.exts.checked_base.insert(i, checked_state_ka.clone());
+        rt.host.exts.checked_base_records.insert(i, super::super::record_revision());
+        if let Some((_, taken)) = rt.host.exts.applied.get_mut(&i) {
+            *taken = super::super::record_revision();
+        }
+        rt.host.exts.envs.clear();
+
+        // 1. `lsp_snapshot_environment` preserves `kA` in `.sync` and excludes it in `.local`.
+        let snap = lsp_snapshot_environment(rt, module).unwrap();
+        assert_eq!(holds_local(rt, snap.ref_handle(), "LspChecked.kA"), absent, "LSP snapshot .local must exclude kA");
+        assert_ne!(holds_checked(rt, snap.ref_handle(), "LspChecked.kA"), absent, "LSP snapshot .sync must include kA");
+
+        // 2. `own_diagnostic_environment` preserves `kA` in `.sync` and excludes it in `.local`.
+        let pinned = capture_diagnostic_environment(rt, module).unwrap();
+        let diag = own_diagnostic_environment(rt, pinned, module, &[]).unwrap();
+        assert_eq!(holds_local(rt, diag.ref_handle(), "LspChecked.kA"), absent, "diagnostic .local must exclude kA");
+        assert_ne!(holds_checked(rt, diag.ref_handle(), "LspChecked.kA"), absent, "diagnostic .sync must include kA");
+
+        // 3. `checked_environment` views `checked_exts_version` (sees `kA`).
+        let cenv = checked_environment(rt).unwrap();
+        assert_ne!(holds_local(rt, cenv.ref_handle(), "LspChecked.kA"), absent, "checked_environment must see kA");
+
+        // 4. Later mutation clearing `checked_base` and changing `base` must NOT leak backwards into `snap`.
+        rt.host.exts.checked_base.remove(&i);
+        rt.host.exts.checked_base_records.remove(&i);
+        let r_kb = crate::record::Record::Tag(crate::record::Tag::AuxRecursor, rt.elab().m.st().names.of("LspChecked.kB"));
+        super::super::log_record(|| mod_name.clone(), &r_kb, crate::record::MODULE_LAYER);
+        rt.host.exts.envs.clear();
+        let env_later = environment(rt, module).unwrap();
+        assert_eq!(holds_checked(rt, env_later.ref_handle(), "LspChecked.kA"), absent);
+        assert_ne!(holds_local(rt, env_later.ref_handle(), "LspChecked.kB"), absent);
+        assert_ne!(holds_checked(rt, snap.ref_handle(), "LspChecked.kA"), absent, "LSP snapshot .sync must keep kA after later mutation");
+        assert_eq!(holds_local(rt, snap.ref_handle(), "LspChecked.kB"), absent, "LSP snapshot .local must not see later kB");
+        assert_eq!(holds_checked(rt, snap.ref_handle(), "LspChecked.kB"), absent, "LSP snapshot .sync must not see later kB");
+    });
+}
+
+#[test]
 fn scope_catch_up_keeps_delimiter_changes_in_enclosing_scopes() {
     use ScopeOp::{Activate, DelimitsLocal, Pop, Push};
 

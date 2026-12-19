@@ -734,7 +734,41 @@ run_cmd liftTermElabM do
   let some ciBReplay := (← getEnv).find? `sharedNativeKey | throwError "missing replayed B"
   unless ciBReplay.type == tyB && (← runsA.get) == 1 && (← runsB.get) == 1 do
     throwError "expected nativeOwnerB replay to keep tyB without rerunning"
+  -- Replaying `B.outer` (whose callback requests B's memoized `sharedNativeKey` = 222) while the
+  -- caller already sees A's `sharedNativeKey` = 111 must preserve 111 both immediately and on
+  -- memo replay of `B.outer`, including native lookup and export (`Environment.lean:3118–3149`).
   setEnv baseEnv
+  realizeConst ``nativeOwnerA `sharedNativeKey do
+    throwError "expected replay of nativeOwnerA memo before B.outer"
+  let afterA ← getEnv
+  realizeConst ``nativeOwnerB `nativeOwnerB.outer do
+    realizeConst ``nativeOwnerB `sharedNativeKey do
+      throwError "expected replay of nativeOwnerB memo inside B.outer"
+    let some ciInB := (← getEnv).find? `sharedNativeKey | throwError "missing sharedNativeKey inside B.outer"
+    unless ciInB.type == tyB do
+      throwError "expected B.outer callback to see B's sharedNativeKey (222)"
+    addDecl <| .thmDecl {
+      name := `nativeOwnerB.outer
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  let some ciAfterOuter := (← getEnv).find? `sharedNativeKey | throwError "missing sharedNativeKey after B.outer"
+  unless ciAfterOuter.type == tyA do
+    throwError "expected caller to keep A's sharedNativeKey (111) after B.outer"
+  unless (← getEnv).contains `nativeOwnerB.outer do
+    throwError "expected nativeOwnerB.outer after B.outer"
+  setEnv afterA
+  realizeConst ``nativeOwnerB `nativeOwnerB.outer do
+    throwError "expected replay of nativeOwnerB.outer from memo"
+  let some ciAfterOuterReplay := (← getEnv).find? `sharedNativeKey | throwError "missing sharedNativeKey after B.outer memo replay"
+  unless ciAfterOuterReplay.type == tyA do
+    throwError "expected caller to keep A's sharedNativeKey (111) after B.outer memo replay"
+  unless (← getEnv).contains `nativeOwnerB.outer do
+    throwError "expected nativeOwnerB.outer after memo replay"
+
+example : 111 = 111 := sharedNativeKey
+example : True := nativeOwnerB.outer
 
 -- 9. Nested `Core.State` frames routed through native `Term.elabTerm` must see the caller's live
 --    `localRealizationCtxMap` and must not leak discarded nested enables globally.
@@ -1189,3 +1223,89 @@ run_cmd liftTermElabM do
     pure ({ sawLater := r.toOption.isSome } : NativeRealizeVal)
   if res.sawLater then
     throwError "expected post-enable @[instance] not to be synthesized inside nativeInstOwner.realizeValue"
+
+-- 21. Enabling a new local owner after a checked-only replay (§17) must preserve the owner's saved
+--     `checked` overlay inside its `realizeConst` callback (`.sync` sees `kA`, `.local` excludes `kA`).
+run_cmd liftTermElabM do
+  let owner := `checkedOverlayOwner
+  addDecl <| .defnDecl {
+    name := owner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 67
+    hints := .abbrev
+    safety := .safe
+  }
+  enableRealizationsForConst owner
+  realizeConst owner `checkedOverlayOwner.aux_probe do
+    let envIn ← getEnv
+    unless (congrKindsExt.find? (asyncMode := .sync) envIn `nativeEarly.aux_congr_ext).isSome do
+      throwError "expected owner's saved checked overlay (.sync) to contain kA inside callback"
+    if (congrKindsExt.find? (asyncMode := .local) envIn `nativeEarly.aux_congr_ext).isSome then
+      throwError "expected owner's saved .local state to exclude kA inside callback"
+    addDecl <| .thmDecl {
+      name := `checkedOverlayOwner.aux_probe
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+
+-- 22. Transitioning a diverged `checked` extension back to equal `base` via `setState (asyncMode := .sync)`
+--     must clear the `checked` overlay immediately and across command boundaries.
+run_cmd liftTermElabM do
+  let env0 ← getEnv
+  unless (congrKindsExt.find? (asyncMode := .sync) env0 `nativeEarly.aux_congr_ext).isSome do
+    throwError "expected kA present in .sync before clearing"
+  let localSt := congrKindsExt.toEnvExtension.getState (asyncMode := .local) env0
+  modifyEnv fun env => congrKindsExt.toEnvExtension.setState (asyncMode := .sync) env localSt
+  if (congrKindsExt.find? (asyncMode := .sync) (← getEnv) `nativeEarly.aux_congr_ext).isSome then
+    throwError "expected kA absent in .sync immediately after setState"
+
+run_cmd liftTermElabM do
+  if (congrKindsExt.find? (asyncMode := .sync) (← getEnv) `nativeEarly.aux_congr_ext).isSome then
+    throwError "expected kA absent in .sync in the next command after setState"
+  -- Re-populate §17's entries so the module's final `congrKindsExt` export matches §17's records.
+  modifyEnv fun env =>
+    let env := congrKindsExt.insert env `nativeEarly.aux_congr_ext #[.fixed]
+    congrKindsExt.insert env `nativeEarly.aux_congr_ext_b #[.fixed]
+
+-- 23. Callback that discards `X`, keeps `Y`, then reintroduces `X` with a distinct type must keep
+--     the final `X` and `Y` in order without reintroducing the discarded `X`.
+run_cmd liftTermElabM do
+  let pre ← getEnv
+  let (tyOld, pfOld) := mkEqNat 201
+  let (tyNew, pfNew) := mkEqNat 202
+  let xName := `nativeEarly.aux_reintro_x
+  let yName := `nativeEarly.aux_reintro_y
+  realizeConst ``nativeEarly xName do
+    withoutModifyingEnv do
+      addDecl <| .thmDecl {
+        name := xName
+        levelParams := []
+        type := tyOld
+        value := pfOld
+      }
+    addDecl <| .thmDecl {
+      name := yName
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+    addDecl <| .thmDecl {
+      name := xName
+      levelParams := []
+      type := tyNew
+      value := pfNew
+    }
+  let some ciX := (← getEnv).find? xName | throwError "missing reintroduced X"
+  unless ciX.type == tyNew && (← getEnv).contains yName do
+    throwError "expected reintroduced X (202) and Y immediately"
+  setEnv pre
+  realizeConst ``nativeEarly xName do
+    throwError "expected memo replay of reintroduced X"
+  let some ciXReplay := (← getEnv).find? xName | throwError "missing reintroduced X on replay"
+  unless ciXReplay.type == tyNew && (← getEnv).contains yName do
+    throwError "expected reintroduced X (202) and Y on memo replay"
+
+example : 202 = 202 := nativeEarly.aux_reintro_x
+example : True := nativeEarly.aux_reintro_y

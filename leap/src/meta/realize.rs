@@ -112,8 +112,8 @@ pub struct Environment {
     erased: Vec<Name>,
 }
 
-/// Lightweight O(1) persistent enable-time snapshot of native constant, instance, reducibility, and
-/// auxiliary-declaration state, avoiding any `Shared<T>` COW pinning when captured on `enable_realization_context`.
+/// Lightweight enable-time snapshot of native constant, instance, reducibility, and auxiliary-declaration
+/// state captured on `enable_realization_context` (avoiding copying full `Info` / `Module` tables).
 pub struct EnableSnapshot {
     pub revision: usize,
     pub constants: usize,

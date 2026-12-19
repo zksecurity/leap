@@ -1070,10 +1070,10 @@ pub(super) enum MemoOutcome {
     Ok {
         consts: Vec<(Name, Option<u32>)>,
         records: std::rc::Rc<[crate::elab::RealizationRecord]>,
-        /// Frozen owner environment and its extension states, kept alive so memo hits can invoke every
+        /// Frozen owner environment and its `checked` extension states, kept alive so memo hits can invoke every
         /// registered `EnvExtension.replay?` even when `old == new` (`Environment.lean:3105–3110`).
         owner_saved_env: State,
-        owner_saved_exts: State,
+        owner_saved_checked_exts: State,
         /// Per-declaration async extension snapshot (`realizeEnv'.base.private.extensions`) for `.async` lookups.
         decl_exts: State,
         /// `(old_state, new_state)` deltas by extension index for extensions where `old_state != new_state`.
@@ -1112,7 +1112,7 @@ pub struct Exts {
     /// `EnvExtension.replay?`), kept distinct from `base` so `asyncMode := .local` stays unpolluted across commands.
     pub(super) checked_base: ExtensionStates,
     /// Record-log revisions that each entry in `checked_base` has already incorporated (`Marks::pinned`).
-    checked_base_records: FxHashMap<usize, usize>,
+    checked_base_records: Shared<FxHashMap<usize, usize>>,
     /// Per-declaration frozen `realizeEnv'.base.private.extensions` (plus owning `owner_saved_env` root) for
     /// `asyncMode := .async _` lookups keyed by `(decl_name, installation)` (`Environment.lean:3086–3090`).
     realized_decl_exts: FxHashMap<(Name, Option<u32>), (State, State)>,
@@ -1193,8 +1193,8 @@ pub struct Exts {
     empty_version: ExtensionStates,
     checked_extensions: rustc_hash::FxHashSet<usize>,
     /// The versions that are views of the checked environment (`checked_environment`), each with the version it
-    /// views.
-    checked_views: FxHashMap<usize, usize>,
+    /// views and a retained handle to its extension object so the viewed slot stays alive.
+    checked_views: FxHashMap<usize, (usize, State)>,
     /// The module's extension states at import, for checked views: extensions other than the checked ones keep them
     /// there.
     import_states: FxHashMap<usize, State>,
@@ -1788,6 +1788,8 @@ pub fn lsp_snapshot_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<S
     let base = environment(rt, module)?;
     let pinned = PinnedStates {
         states: rt.host.exts.base.clone(),
+        checked: rt.host.exts.checked_base.clone(),
+        checked_records: rt.host.exts.checked_base_records.clone(),
         applied: rt.host.exts.applied.clone(),
         scope_log: rt.host.exts.scope_log.len(),
         scope_seen: rt.host.exts.scope_seen.clone(),
@@ -1798,9 +1800,22 @@ pub fn lsp_snapshot_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<S
     sync_version(rt, v)?;
     rt.host.exts.version_records[v - 1] = Marks::through(usize::MAX);
     rt.host.exts.frozen_lsp_versions.insert(v);
-    let frozen = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| {
+    let mut frozen = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| {
         replace_field(kernel, 3, extensions)
     });
+    if !pinned.checked.is_empty() {
+        let mut checked_states = rt.host.exts.versions[v - 1].clone();
+        for (i, state) in &pinned.checked {
+            checked_states.insert(*i, state.clone());
+        }
+        let checked_marks = Marks::pinned(super::record_revision(), (*pinned.checked_records).clone());
+        let checked_exts = rt.host.exts.push_marked_version(checked_states, 0, checked_marks);
+        let cv = exts_version(checked_exts.borrow())?;
+        sync_version(rt, cv)?;
+        rt.host.exts.version_records[cv - 1] = Marks::through(usize::MAX);
+        rt.host.exts.frozen_lsp_versions.insert(cv);
+        frozen = with_checked_exts(rt, frozen.borrow(), checked_exts)?;
+    }
     Ok(State::from(frozen))
 }
 
@@ -1860,7 +1875,7 @@ pub fn environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<State> {
             env
         }
     } else if rt.host.exts.forwarded_exts.is_none() && !rt.host.exts.checked_base.is_empty() {
-        let marks = Marks::pinned(super::record_revision(), rt.host.exts.checked_base_records.clone());
+        let marks = Marks::pinned(super::record_revision(), (*rt.host.exts.checked_base_records).clone());
         let checked_obj = rt.host.exts.push_marked_version(rt.host.exts.checked_base.clone(), 0, marks);
         State::from(with_checked_exts(rt, env.ref_handle(), checked_obj)?)
     } else {
@@ -2069,6 +2084,8 @@ pub(super) struct DiagnosticEnvironmentInput {
 #[derive(Clone)]
 struct PinnedStates {
     states: ExtensionStates,
+    checked: ExtensionStates,
+    checked_records: Shared<FxHashMap<usize, usize>>,
     /// The records the states had taken (`Exts::applied` then).
     applied: Shared<realize::Applied>,
     scope_log: usize,
@@ -2079,15 +2096,22 @@ struct DiagnosticEnvironment {
     // Only a live input environment can serve as the identity key.
     input: Option<State>,
     owned: State,
-    extensions: Option<(ExtensionStates, State)>,
+    extensions: Option<(ExtensionStates, ExtensionStates, State)>,
 }
 
 pub(super) fn capture_diagnostic_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<DiagnosticEnvironmentInput> {
     let env = environment(rt, module)?;
     let exts = &rt.host.exts;
-    let base = (exts_version(Env::of(env.ref_handle()).map(|e| e.exts())?)? == 0 && !exts.base.is_empty())
-        .then(|| PinnedStates { states: exts.base.clone(), applied: exts.applied.clone(), scope_log: exts.scope_log.len(),
-            scope_seen: exts.scope_seen.clone() });
+    let base = (exts_version(Env::of(env.ref_handle()).map(|e| e.exts())?)? == 0
+        && (!exts.base.is_empty() || !exts.checked_base.is_empty()))
+        .then(|| PinnedStates {
+            states: exts.base.clone(),
+            checked: exts.checked_base.clone(),
+            checked_records: exts.checked_base_records.clone(),
+            applied: exts.applied.clone(),
+            scope_log: exts.scope_log.len(),
+            scope_seen: exts.scope_seen.clone(),
+        });
     Ok(DiagnosticEnvironmentInput { env, base })
 }
 
@@ -2172,18 +2196,35 @@ pub(super) fn own_diagnostic_environment<C: Core>(
         None => base,
         Some(pinned) => {
             let cached = rt.host.exts.diagnostic_env.as_ref().and_then(|saved| saved.extensions.as_ref());
-            if let Some((previous, environment)) = cached && pinned.states.ptr_eq(previous) {
+            if let Some((previous, previous_checked, environment)) = cached
+                && pinned.states.ptr_eq(previous)
+                && pinned.checked.ptr_eq(previous_checked)
+            {
                 environment.clone()
             } else {
                 let states = pinned.states.clone();
+                let checked_pin = pinned.checked.clone();
                 // Replacing the extension version changes only the wrapper. Start
                 // from the owned base so unchanged fields witness the delta.
                 // The pinned states hold the module's records they had taken: those since join them when read.
                 let (caught_up, marks) = caught_up_pins(rt, &pinned)?;
-                let extensions = rt.host.exts.push_marked_version(caught_up, 0, marks);
-                let environment = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| replace_field(kernel, 3, extensions)));
-                let environment = State::from(realize::updated_state(rt, environment.ref_handle(), base.ref_handle())?.0);
-                rt.host.exts.diagnostic_env.as_mut().expect("owned diagnostic base").extensions = Some((states, environment.clone()));
+                let extensions = rt.host.exts.push_marked_version(caught_up.clone(), 0, marks.clone());
+                let mut environment = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| replace_field(kernel, 3, extensions));
+                if !pinned.checked.is_empty() {
+                    let mut checked_states = caught_up;
+                    for (i, state) in &pinned.checked {
+                        checked_states.insert(*i, state.clone());
+                    }
+                    let mut behind = marks.behind.as_deref().cloned().unwrap_or_default();
+                    for (&i, &rev) in pinned.checked_records.iter() {
+                        behind.insert(i, rev);
+                    }
+                    let checked_marks = Marks::pinned(marks.all, behind);
+                    let checked_exts = rt.host.exts.push_marked_version(checked_states, 0, checked_marks);
+                    environment = with_checked_exts(rt, environment.borrow(), checked_exts)?;
+                }
+                let environment = State::from(realize::updated_state(rt, environment.borrow(), base.ref_handle())?.0);
+                rt.host.exts.diagnostic_env.as_mut().expect("owned diagnostic base").extensions = Some((states, checked_pin, environment.clone()));
                 environment
             }
         }
@@ -3439,26 +3480,30 @@ pub fn added_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: CoreRe
 }
 
 /// Bind `consts` (with their exact native installations) onto `state`'s current branch epoch without altering
-/// `effects.consts` or record layers.
+/// `effects.consts` or record layers, skipping any name already visible on the caller's branch regardless of
+/// installation (`Environment.lean:3118–3149`). Returns the newly bound subset.
 fn bind_realized_on_caller<C: Core>(
     rt: &mut Rt<H<C>>,
     consts: &[(Name, Option<u32>)],
     state: CoreRef<'_>,
-) -> R<()> {
-    if consts.is_empty() { return Ok(()); }
+) -> R<Vec<(Name, Option<u32>)>> {
+    if consts.is_empty() { return Ok(Vec::new()); }
     let parent = state_epoch(rt, state);
-    let all_bound = consts.iter().all(|&(n, inst)| {
+    let all_bound = consts.iter().all(|&(n, _)| {
         rt.host.exts.added_at.get(&n.0)
-            .and_then(|b| b.seen_by(&rt.host.exts.epochs, parent))
-            .is_some_and(|b| b.installation == inst)
+            .is_some_and(|b| b.seen_by(&rt.host.exts.epochs, parent).is_some())
     });
-    if all_bound { return Ok(()); }
+    if all_bound { return Ok(Vec::new()); }
     let module = rt.elab().module;
     let epoch = rt.host.exts.epochs.enter(parent);
+    let mut newly_bound = Vec::new();
     for &(n, inst) in consts {
         let head = rt.host.exts.added_at.get(&n.0).cloned();
+        if head.as_ref().is_some_and(|b| b.seen_by(&rt.host.exts.epochs, epoch).is_some()) {
+            continue;
+        }
+        newly_bound.push((n, inst));
         match head {
-            Some(b) if b.epoch == epoch || rt.host.exts.sees_epoch(parent, b.epoch) => continue,
             Some(b) if b.installation == inst && b.retired.get().is_none_or(|r| r.staged.is_none()) => {
                 let next = b.on_branch(epoch);
                 rt.host.exts.added_at.insert(n.0, next, epoch);
@@ -3515,7 +3560,7 @@ fn bind_realized_on_caller<C: Core>(
         let seen = state_epoch(rt, state);
         select_epoch(rt, seen);
     }
-    Ok(())
+    Ok(newly_bound)
 }
 
 /// Replay the constants (with their exact native installation indices) and records of a per-context memoized
@@ -3530,14 +3575,14 @@ fn replayed_installed_constants<C: Core>(
     let had_hidden = consts.iter().any(|&(n, _)| {
         rt.elab().held_realizations.contains_key(&n) || state.with_value(rt, |st| hidden(rt, Env::lean(st.env()), n))
     });
-    bind_realized_on_caller(rt, consts, state)?;
-    for &(n, inst) in consts {
+    let newly_bound = bind_realized_on_caller(rt, consts, state)?;
+    for &(n, inst) in &newly_bound {
         rt.elab().restore_realization_installation(n, inst);
     }
     if let Some(active) = rt.elab().realizing_replayed.last_mut() {
-        active.extend(consts.iter().map(|&(n, _)| n));
+        active.extend(newly_bound.iter().map(|&(n, _)| n));
     }
-    if !records.is_empty() && had_hidden {
+    if !records.is_empty() && had_hidden && !newly_bound.is_empty() {
         let layer = super::layers::enter(rt);
         rt.elab().install_realization_records(records);
         super::layers::leave_into(rt, layer, state)?;
@@ -3750,7 +3795,9 @@ fn select_epoch<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> usize {
 /// environments Lean code went back from, or in other branches.
 pub(super) fn hidden_constants<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> crate::meta::BranchView {
     let hidden = rt.host.exts.hidden_from(seen);
-    if hidden.is_empty() {
+    if hidden.is_empty()
+        || rt.host.exts.realizing_epochs.iter().any(|&cb| rt.host.exts.sees_epoch(seen, cb))
+    {
         return hidden;
     }
     // A realization lives in the context of the constant it was realized for: Lean memoizes it for every branch that
@@ -4091,7 +4138,7 @@ struct Forwarded {
 pub struct ForwardedStart {
     base: ExtensionStates,
     checked_base: ExtensionStates,
-    checked_base_records: FxHashMap<usize, usize>,
+    checked_base_records: Shared<FxHashMap<usize, usize>>,
     applied: Shared<realize::Applied>,
     carried: Shared<rustc_hash::FxHashSet<usize>>,
     scope_log: usize,
@@ -7477,22 +7524,49 @@ fn changed_extensions_with<C: Core>(
     Ok(out)
 }
 
-/// The persistent extensions whose `env.checked` state changed from `env0.checked` and differs from `env.base`.
-pub(super) fn changed_checked_extensions<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Env<'_>) -> R<Vec<(String, State, usize)>> {
+fn changed_checked_indices<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Env<'_>) -> R<Vec<usize>> {
     let (cv0, cv) = (checked_exts_version(rt, env0)?, checked_exts_version(rt, env.get())?);
     let v = exts_version(env.exts())?;
-    if cv == cv0 || cv == 0 || cv == v || cv & (1 << 63) != 0 {
+    if cv == cv0 || cv & (1 << 63) != 0 {
         return Ok(Vec::new());
     }
-    let at_base = |rt: &Rt<H<C>>, i: usize| {
-        if v == 0 { rt.host.exts.base.get(&i).cloned() } else { realize::version_state(rt, v, i).or_else(|| rt.host.exts.base.get(&i).cloned()) }
+    if cv == v && rt.host.exts.checked_base.is_empty() && rt.host.exts.forwarded_checked_exts.is_none() {
+        return Ok(Vec::new());
+    }
+    let at_base = |i: usize| {
+        if v == 0 || v & (1 << 63) != 0 {
+            rt.host.exts.base.get(&i).cloned()
+        } else {
+            realize::version_state(rt, v, i).or_else(|| rt.host.exts.base.get(&i).cloned())
+        }
     };
-    let idxs: Vec<usize> = rt.host.exts.versions[cv - 1].keys().copied()
-        .filter(|&i| {
-            let scv = realize::version_state(rt, cv, i);
-            scv != realize::version_state(rt, cv0, i) && scv != at_base(rt, i)
-        })
-        .collect();
+    let at_checked = |c: usize, i: usize| {
+        if c == 0 {
+            rt.host.exts.base.get(&i).cloned()
+        } else {
+            realize::version_state(rt, c, i).or_else(|| rt.host.exts.base.get(&i).cloned())
+        }
+    };
+    let mut candidates = rustc_hash::FxHashSet::default();
+    if cv != 0 {
+        candidates.extend(rt.host.exts.versions[cv - 1].keys().copied());
+    }
+    if cv0 != 0 && cv0 & (1 << 63) == 0 {
+        candidates.extend(rt.host.exts.versions[cv0 - 1].keys().copied());
+    }
+    candidates.extend(rt.host.exts.checked_base.keys().copied());
+    let has_forwarded_checked = rt.host.exts.forwarded_checked_exts.is_some();
+    Ok(candidates.into_iter().filter(|&i| {
+        let scv = at_checked(cv, i);
+        scv != at_checked(cv0, i)
+            && (scv != at_base(i) || rt.host.exts.checked_base.contains_key(&i) || has_forwarded_checked)
+    }).collect())
+}
+
+/// The persistent extensions whose `env.checked` state changed from `env0.checked` (either diverging from
+/// `env.base` or reconciling a previously diverged `checked_base` entry back to `env.base`).
+pub(super) fn changed_checked_extensions<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Env<'_>) -> R<Vec<(String, State, usize)>> {
+    let idxs = changed_checked_indices(rt, env0, env)?;
     if idxs.is_empty() { return Ok(Vec::new()); }
     let r = lean_rt::calls::pexts_ref(rt)?;
     let pexts = r.borrow().get_owned().erase();
@@ -7508,22 +7582,9 @@ pub(super) fn changed_checked_extensions<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'
     Ok(out)
 }
 
-/// The non-persistent extensions whose `env.checked` state changed from `env0.checked` and differs from `env.base`.
+/// The non-persistent extensions whose `env.checked` state changed from `env0.checked`.
 pub(super) fn changed_checked_plain_extensions<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Env<'_>) -> R<Vec<usize>> {
-    let (cv0, cv) = (checked_exts_version(rt, env0)?, checked_exts_version(rt, env.get())?);
-    let v = exts_version(env.exts())?;
-    if cv == cv0 || cv == 0 || cv == v || cv & (1 << 63) != 0 {
-        return Ok(Vec::new());
-    }
-    let at_base = |rt: &Rt<H<C>>, i: usize| {
-        if v == 0 { rt.host.exts.base.get(&i).cloned() } else { realize::version_state(rt, v, i).or_else(|| rt.host.exts.base.get(&i).cloned()) }
-    };
-    let idxs: Vec<usize> = rt.host.exts.versions[cv - 1].keys().copied()
-        .filter(|&i| {
-            let scv = realize::version_state(rt, cv, i);
-            scv != realize::version_state(rt, cv0, i) && scv != at_base(rt, i)
-        })
-        .collect();
+    let idxs = changed_checked_indices(rt, env0, env)?;
     let mut out = Vec::new();
     for i in idxs {
         if persistent_ext(rt, i)?.is_none() {
@@ -8503,7 +8564,7 @@ fn state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<State> {
 /// context's) rather than the module's.
 fn state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<(State, bool)> {
     let _meter = super::meters::enter(super::meters::Kind::ExtensionBuild);
-    if !rt.host.exts.checked_views.is_empty() && let Some(&viewed) = rt.host.exts.checked_views.get(&version) {
+    if !rt.host.exts.checked_views.is_empty() && let Some(&(viewed, _)) = rt.host.exts.checked_views.get(&version) {
         let i = ext_idx(ext);
         if rt.host.exts.checked_extensions.contains(&i) {
             return state_of(rt, ext, viewed);
@@ -8641,10 +8702,11 @@ fn import_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<State> {
 pub(super) fn checked_environment<C: Core>(rt: &mut Rt<H<C>>) -> R<State> {
     let module = rt.elab().module;
     let env = environment(rt, module)?;
-    let viewed = exts_version(Env::of(env.ref_handle()).map(|e| e.exts())?)?;
+    let viewed_obj = checked_exts(rt, env.ref_handle())?;
+    let viewed = exts_version(viewed_obj.borrow())?;
     let view = rt.host.exts.push_version(ExtensionStates::default(), 0);
     let index = exts_version(view.borrow())?;
-    rt.host.exts.checked_views.insert(index, viewed);
+    rt.host.exts.checked_views.insert(index, (viewed, State::from(viewed_obj)));
     Ok(State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env.ref_handle(), |kernel| replace_field(kernel, 3, view))))
 }
 
@@ -9743,28 +9805,42 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
         let next = State::from(rt.host.exts.push_version(states, scope));
         let same_checked = rt.host.exts.forwarded_checked_exts.as_ref()
             .is_some_and(|c| c.ref_handle().same(exts.ref_handle()));
+        let cv = checked_exts_version(rt, env.get())?;
         if same_checked {
             rt.host.exts.forwarded_checked_exts = Some(next.clone());
         } else if let Some(cexts) = rt.host.exts.forwarded_checked_exts.clone() {
             let cfrom = exts_version(cexts.ref_handle())?;
             sync_version(rt, cfrom)?;
             let mut cstates = realize::version_states(rt, cfrom);
-            for i in idxs {
-                cstates.insert(*i, rt.host.exts.versions[v - 1][i].clone());
+            let mut copied = false;
+            for &i in idxs {
+                let s = &rt.host.exts.versions[v - 1][&i];
+                if cv == v || (cv != 0 && cv & (1 << 63) == 0 && realize::version_state(rt, cv, i).as_ref() == Some(s)) {
+                    cstates.insert(i, s.clone());
+                    copied = true;
+                }
             }
-            let cscope = realize::extension_scope(rt, cfrom);
-            rt.host.exts.forwarded_checked_exts = Some(State::from(rt.host.exts.push_version(cstates, cscope)));
+            if copied {
+                let cscope = realize::extension_scope(rt, cfrom);
+                rt.host.exts.forwarded_checked_exts = Some(State::from(rt.host.exts.push_version(cstates, cscope)));
+            }
         }
         rt.host.exts.forwarded_exts = Some(next);
         rt.host.exts.envs.clear();
         return Ok(());
     }
+    let cv = checked_exts_version(rt, env.get())?;
+    let mut cleared_checked = false;
     for &i in idxs {
         let s = rt.host.exts.versions[v - 1][&i].clone();
+        let same_in_checked = cv == v
+            || (cv != 0 && cv & (1 << 63) == 0 && realize::version_state(rt, cv, i).as_ref() == Some(&s));
         let installed = install_state(rt, i, s, "carry")?;
-        if rt.host.exts.checked_base.get(&i) == Some(&installed) {
-            rt.host.exts.checked_base.remove(&i);
+        if (same_in_checked || rt.host.exts.checked_base.get(&i) == Some(&installed))
+            && rt.host.exts.checked_base.remove(&i).is_some()
+        {
             rt.host.exts.checked_base_records.remove(&i);
+            cleared_checked = true;
         }
         // The carried state has already taken the journal through this version's mark.
         let through = rt.host.exts.version_records[v - 1].of(i);
@@ -9772,6 +9848,9 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
             *taken = through;
         }
         rt.host.exts.carried.insert(i);
+    }
+    if cleared_checked {
+        rt.host.exts.envs.clear();
     }
     Ok(())
 }
@@ -9781,15 +9860,23 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
 pub(super) fn carry_checked<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> {
     if idxs.is_empty() { return Ok(()); }
     let cv = checked_exts_version(rt, env.get())?;
-    if cv == 0 || cv & (1 << 63) != 0 { return Ok(()); }
-    sync_version(rt, cv)?;
+    if cv & (1 << 63) != 0 { return Ok(()); }
+    if cv != 0 {
+        sync_version(rt, cv)?;
+    }
     if let Some(exts) = rt.host.exts.forwarded_checked_exts.clone().or_else(|| rt.host.exts.forwarded_exts.clone()) {
         let from = exts_version(exts.ref_handle())?;
         sync_version(rt, from)?;
         let mut states = realize::version_states(rt, from);
         for &i in idxs {
-            if let Some(s) = rt.host.exts.versions[cv - 1].get(&i) {
-                states.insert(i, s.clone());
+            let next = if cv != 0 {
+                rt.host.exts.versions[cv - 1].get(&i).cloned()
+            } else {
+                None
+            }.or_else(|| rt.host.exts.base.get(&i).cloned());
+            match next {
+                Some(s) => { states.insert(i, s); }
+                None => { states.remove(&i); }
             }
         }
         let scope = realize::extension_scope(rt, from);
@@ -9799,15 +9886,20 @@ pub(super) fn carry_checked<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[us
     }
     let mut changed = false;
     for &i in idxs {
-        let Some(input) = rt.host.exts.versions[cv - 1].get(&i).cloned() else { continue };
-        let through = rt.host.exts.version_records[cv - 1].of(i);
-        if rt.host.exts.base.get(&i) == Some(&input) {
+        let input = if cv != 0 {
+            rt.host.exts.versions[cv - 1].get(&i).cloned()
+        } else {
+            None
+        }.or_else(|| rt.host.exts.base.get(&i).cloned());
+        if input.as_ref() == rt.host.exts.base.get(&i) {
             if rt.host.exts.checked_base.remove(&i).is_some() {
                 rt.host.exts.checked_base_records.remove(&i);
                 changed = true;
             }
             continue;
         }
+        let Some(input) = input else { continue };
+        let through = if cv != 0 { rt.host.exts.version_records[cv - 1].of(i) } else { super::record_revision() };
         if rt.host.exts.checked_base.get(&i) != Some(&input) {
             let prior = rt.host.exts.checked_base.get(&i).cloned();
             let previous = prior.as_ref().map_or(Ref::scalar(0), |s| s.ref_handle());
@@ -11977,7 +12069,7 @@ fn with_env_state_fast<C: Core, T>(
     {
         let exts = &rt.host.exts;
         while v != 0 && !exts.checked_views.is_empty() {
-            if let Some(&viewed) = exts.checked_views.get(&v) {
+            if let Some(&(viewed, _)) = exts.checked_views.get(&v) {
                 if exts.checked_extensions.contains(&i) {
                     v = viewed;
                 } else {
@@ -14241,7 +14333,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
                 advance_decl_ngen(rt, core_state)?;
                 return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(err.into_obj()).erase());
             }
-            MemoOutcome::Ok { consts, records, owner_saved_env, owner_saved_exts, decl_exts, ext_deltas } => {
+            MemoOutcome::Ok { consts, records, owner_saved_env, owner_saved_checked_exts, decl_exts, ext_deltas } => {
                 let live = {
                     let el = rt.host.elab_ref();
                     !el.dropped_realized.contains(&n)
@@ -14258,7 +14350,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
                 if live {
                     replayed_installed_constants(rt, &consts, &records, core_state)?;
                     let changed_checked = apply_realization_ext_deltas(
-                        rt, owner_saved_exts.ref_handle(), &ext_deltas, &consts, core_state,
+                        rt, owner_saved_checked_exts.ref_handle(), &ext_deltas, &consts, core_state,
                     )?;
                     for &(c, inst) in &consts {
                         rt.host.exts.realized_decl_exts.entry((c, inst))
@@ -14394,6 +14486,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let owner_saved_checked = Env::of(owner_saved_env.borrow())?;
     let owner_saved_scope = owner_saved_checked.scope();
     let owner_saved_exts = owner_saved_checked.exts().to_owned();
+    let owner_saved_checked_exts = checked_exts(rt, owner_saved_env.borrow())?;
     let owner_saved_epoch = {
         let e = owner_saved_checked.epoch();
         if e <= rt.host.exts.newest_epoch() { e } else { 0 }
@@ -14413,6 +14506,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         copy.set(1, owner_saved_exts.clone());
         copy.set(4, realizing_async_ctx);
         copy.set(6, realize_field6);
+        if !owner_saved_checked_exts.borrow().same(owner_saved_exts.borrow()) {
+            copy = with_checked_exts(rt, copy.borrow(), owner_saved_checked_exts.clone())?;
+        }
         Ok(copy)
     })?;
     let owner_view = hidden_constants(rt, callback_root_epoch);
@@ -14529,13 +14625,18 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         }).unwrap_or_else(|i| i);
         let mut seen_delta = rustc_hash::FxHashSet::default();
         let mut has_discarded_in_callback = false;
-        for &(_, name_id) in rt.host.exts.added_at.log.skip(after).iter() {
+        for &(entry_epoch, name_id) in rt.host.exts.added_at.log.skip(after).iter() {
             let c = Name(name_id);
-            if !seen_delta.insert(c) { continue; }
             let Some(head) = rt.host.exts.added_at.get(&name_id) else { continue };
             match head.seen_by(&rt.host.exts.epochs, inner_end_epoch) {
                 Some(sel) if sel.epoch > realize_start_epoch => {
-                    bound_consts_with_insts.push((c, sel.installation));
+                    if sel.epoch == entry_epoch {
+                        if seen_delta.insert(c) {
+                            bound_consts_with_insts.push((c, sel.installation));
+                        }
+                    } else {
+                        has_discarded_in_callback = true;
+                    }
                 }
                 _ => {
                     has_discarded_in_callback = true;
@@ -14566,12 +14667,12 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         }
         saved_decl_exts = Some(decl_exts_state);
         // Merge realized constants onto the caller's branch epoch (`Environment.lean:3118–3149`).
-        bind_realized_on_caller(rt, &bound_consts_with_insts, core_state)?;
-        // Replay every registered `EnvExtension.replay?` from the owner's saved environment onto the caller's
+        let _ = bind_realized_on_caller(rt, &bound_consts_with_insts, core_state)?;
+        // Replay every registered `EnvExtension.replay?` from the owner's saved checked environment onto the caller's
         // `checked` environment ONLY (`Environment.lean:2941–2949`, leaving `base.private` / `.local` unchanged).
         let inner_checked_exts = inner_checked_exts?;
         let (replayed_checked_exts, checked_changed, deltas) = replay_realization_extensions(
-            rt, owner_saved_exts.borrow(), inner_checked_exts.borrow(), outer_checked_exts, &retained_names,
+            rt, owner_saved_checked_exts.borrow(), inner_checked_exts.borrow(), outer_checked_exts, &retained_names,
         )?;
         if checked_changed {
             let env_now = core_state.get_owned().borrow().env().to_owned();
@@ -14664,7 +14765,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
                         consts: bound_consts_with_insts,
                         records: records.clone(),
                         owner_saved_env: State::from(owner_saved_env),
-                        owner_saved_exts: State::from(owner_saved_exts),
+                        owner_saved_checked_exts: State::from(owner_saved_checked_exts),
                         decl_exts,
                         ext_deltas,
                     },

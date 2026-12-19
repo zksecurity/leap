@@ -171,11 +171,13 @@ pub(in crate::elab::lean_meta) type Applied = FxHashMap<usize, (State, usize)>;
 pub(super) struct View {
     base: ExtensionStates,
     checked_base: ExtensionStates,
+    checked_base_records: Shared<FxHashMap<usize, usize>>,
     envs: FxHashMap<u32, State>,
     current_epoch: usize,
     frames_epoch: usize,
     forwarded_prefix: Option<usize>,
     forwarded_exts: Option<State>,
+    forwarded_checked_exts: Option<State>,
     added_at: BoundConstants,
     consts: FxHashMap<u32, (super::ConstVersion, State)>,
     dependency_layer: usize,
@@ -206,7 +208,7 @@ pub(super) struct View {
 impl Clone for View {
     fn clone(&self) -> Self {
         let out = Self {
-            base: self.base.clone(), checked_base: self.checked_base.clone(), envs: self.envs.clone(), current_epoch: self.current_epoch, frames_epoch: self.frames_epoch, forwarded_prefix: self.forwarded_prefix, forwarded_exts: self.forwarded_exts.clone(), added_at: self.added_at.clone(),
+            base: self.base.clone(), checked_base: self.checked_base.clone(), checked_base_records: self.checked_base_records.clone(), envs: self.envs.clone(), current_epoch: self.current_epoch, frames_epoch: self.frames_epoch, forwarded_prefix: self.forwarded_prefix, forwarded_exts: self.forwarded_exts.clone(), forwarded_checked_exts: self.forwarded_checked_exts.clone(), added_at: self.added_at.clone(),
             consts: self.consts.clone(), dependency_layer: self.dependency_layer, layers_ready: self.layers_ready,
             main_module: self.main_module, order: self.order.clone(), scoped_dependency_layer: self.scoped_dependency_layer,
             scoped_entries_layer: self.scoped_entries_layer, scope_log: self.scope_log.clone(), scope_seen: self.scope_seen.clone(),
@@ -231,7 +233,7 @@ impl View {
     }
     pub(super) fn swap(&mut self, exts: &mut Exts) {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
-        fields!(base, checked_base, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, added_at, consts, dependency_layer, layers_ready,
+        fields!(base, checked_base, checked_base_records, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, forwarded_checked_exts, added_at, consts, dependency_layer, layers_ready,
             main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial,
             replay_local, record_module, visible, module_error, project, carried,
             entries_layer, applied, found, checked_env, record_layers, layered_bases,
@@ -242,7 +244,7 @@ impl View {
     /// restored view, and the caller keeps its warmed caches.
     pub(super) fn capture(exts: &Exts) -> Self {
         Self {
-            base: exts.base.clone(), checked_base: exts.checked_base.clone(), envs: Default::default(), current_epoch: exts.current_epoch, frames_epoch: exts.frames_epoch, forwarded_prefix: exts.forwarded_prefix, forwarded_exts: exts.forwarded_exts.clone(), added_at: exts.added_at.clone(),
+            base: exts.base.clone(), checked_base: exts.checked_base.clone(), checked_base_records: exts.checked_base_records.clone(), envs: Default::default(), current_epoch: exts.current_epoch, frames_epoch: exts.frames_epoch, forwarded_prefix: exts.forwarded_prefix, forwarded_exts: exts.forwarded_exts.clone(), forwarded_checked_exts: exts.forwarded_checked_exts.clone(), added_at: exts.added_at.clone(),
             consts: Default::default(), dependency_layer: exts.dependency_layer, layers_ready: exts.layers_ready,
             main_module: exts.main_module, order: exts.order.clone(), scoped_dependency_layer: exts.scoped_dependency_layer,
             scoped_entries_layer: exts.scoped_entries_layer, scope_log: exts.scope_log.clone(), scope_seen: exts.scope_seen.clone(),
@@ -262,7 +264,7 @@ impl View {
     /// form of its binding. Swapping again goes back.
     pub(super) fn swap_extensions(&mut self, exts: &mut Exts) {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
-        fields!(base, checked_base, envs, forwarded_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer,
+        fields!(base, checked_base, checked_base_records, envs, forwarded_exts, forwarded_checked_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer,
             scoped_entries_layer, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project,
             carried, entries_layer, applied, record_layers, layered_bases,
             local_realization_ctx_map, native_realization_snapshots);
@@ -277,7 +279,10 @@ impl View {
             (Some(a), Some(b)) => a.ref_handle().same(b.ref_handle()),
             (a, b) => a.is_none() && b.is_none(),
         };
-        self.base.ptr_eq(&exts.base) && self.checked_base.ptr_eq(&exts.checked_base) && self.forwarded_exts == exts.forwarded_exts
+        self.base.ptr_eq(&exts.base) && self.checked_base.ptr_eq(&exts.checked_base)
+            && Shared::ptr_eq(&self.checked_base_records, &exts.checked_base_records)
+            && self.forwarded_exts == exts.forwarded_exts
+            && self.forwarded_checked_exts == exts.forwarded_checked_exts
             && self.dependency_layer == exts.dependency_layer && self.layers_ready == exts.layers_ready
             && self.main_module == exts.main_module && Shared::ptr_eq(&self.order, &exts.order) && self.scoped_dependency_layer == exts.scoped_dependency_layer
             && self.scoped_entries_layer == exts.scoped_entries_layer && Shared::ptr_eq(&self.scope_log, &exts.scope_log)
@@ -300,7 +305,10 @@ impl View {
             (Some(a), Some(b)) => a.ref_handle().same(b.ref_handle()),
             (a, b) => a.is_none() && b.is_none(),
         };
-        self.base.ptr_eq(&exts.base) && self.checked_base.ptr_eq(&exts.checked_base) && self.current_epoch == exts.current_epoch && self.frames_epoch == exts.frames_epoch && self.forwarded_prefix == exts.forwarded_prefix && self.forwarded_exts == exts.forwarded_exts && self.added_at.ptr_eq(&exts.added_at)
+        self.base.ptr_eq(&exts.base) && self.checked_base.ptr_eq(&exts.checked_base)
+            && Shared::ptr_eq(&self.checked_base_records, &exts.checked_base_records)
+            && self.current_epoch == exts.current_epoch && self.frames_epoch == exts.frames_epoch && self.forwarded_prefix == exts.forwarded_prefix && self.forwarded_exts == exts.forwarded_exts
+            && self.forwarded_checked_exts == exts.forwarded_checked_exts && self.added_at.ptr_eq(&exts.added_at)
             && self.dependency_layer == exts.dependency_layer && self.layers_ready == exts.layers_ready
             && self.main_module == exts.main_module && Shared::ptr_eq(&self.order, &exts.order) && self.scoped_dependency_layer == exts.scoped_dependency_layer
             && self.scoped_entries_layer == exts.scoped_entries_layer && Shared::ptr_eq(&self.scope_log, &exts.scope_log)
@@ -629,6 +637,7 @@ fn capture_env_view<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>) -> R<View> 
     let mut view = View::capture(&rt.host.exts);
     view.forwarded_prefix = None;
     view.forwarded_exts = None;
+    view.forwarded_checked_exts = None;
     // A realization's records are the realized declarations', whatever layer it runs in.
     view.record_layers = Default::default();
     view.layered_bases = Default::default();
@@ -646,23 +655,34 @@ fn capture_env_view<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>) -> R<View> 
     let checked = if !env.full() { env.exts().to_owned() } else { checked_exts(rt, env.get())? };
     let checked_version = exts_version(checked.borrow())?;
     sync_version(rt, checked_version)?;
-    if checked_version & FROZEN != 0 {
+    if checked_version == version {
+        view.checked_base.clear();
+        view.checked_base_records.clear();
+    } else if checked_version & FROZEN != 0 {
         let checked = version_states(rt, checked_version);
         if !checked.ptr_eq(&view.base) {
             for &i in &rt.host.exts.checked_extensions {
-                if let Some(state) = checked.get(&i)
-                    && view.base.get(&i) != Some(state)
-                {
-                    view.checked_base.insert(i, state.clone());
+                if let Some(state) = checked.get(&i) {
+                    if view.base.get(&i) != Some(state) {
+                        view.checked_base.insert(i, state.clone());
+                    } else {
+                        view.checked_base.remove(&i);
+                        view.checked_base_records.remove(&i);
+                    }
                 }
             }
         }
-    } else if checked_version != version && checked_version != 0 {
+    } else if checked_version != 0 {
         for (i, state) in version_states(rt, checked_version) {
-            if rt.host.exts.checked_extensions.contains(&i)
-                && view.base.get(&i) != Some(&state)
-            {
-                capture_version_state(rt, &mut view.checked_base, i, state)?;
+            if rt.host.exts.checked_extensions.contains(&i) {
+                if view.base.get(&i) != Some(&state) {
+                    capture_version_state(rt, &mut view.checked_base, i, state)?;
+                    let through = rt.host.exts.version_records[checked_version - 1].of(i);
+                    view.checked_base_records.insert(i, through);
+                } else {
+                    view.checked_base.remove(&i);
+                    view.checked_base_records.remove(&i);
+                }
             }
         }
     }
@@ -696,23 +716,29 @@ pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Opti
             let checked = if !env_checked.full() { env_checked.exts().to_owned() } else { checked_exts(rt, env_checked.get())? };
             let checked_version = exts_version(checked.borrow())?;
             sync_version(rt, checked_version)?;
-            if checked_version & FROZEN != 0 {
+            if checked_version == version {
+                checked_base.clear();
+            } else if checked_version & FROZEN != 0 {
                 let checked = version_states(rt, checked_version);
                 if !checked.ptr_eq(&base) {
                     for &i in &rt.host.exts.checked_extensions {
-                        if let Some(state) = checked.get(&i)
-                            && base.get(&i) != Some(state)
-                        {
-                            checked_base.insert(i, state.clone());
+                        if let Some(state) = checked.get(&i) {
+                            if base.get(&i) != Some(state) {
+                                checked_base.insert(i, state.clone());
+                            } else {
+                                checked_base.remove(&i);
+                            }
                         }
                     }
                 }
-            } else if checked_version != version && checked_version != 0 {
+            } else if checked_version != 0 {
                 for (i, state) in version_states(rt, checked_version) {
-                    if rt.host.exts.checked_extensions.contains(&i)
-                        && base.get(&i) != Some(&state)
-                    {
-                        capture_version_state(rt, &mut checked_base, i, state)?;
+                    if rt.host.exts.checked_extensions.contains(&i) {
+                        if base.get(&i) != Some(&state) {
+                            capture_version_state(rt, &mut checked_base, i, state)?;
+                        } else {
+                            checked_base.remove(&i);
+                        }
                     }
                 }
             }
@@ -982,15 +1008,18 @@ fn frozen_environment<C: Core>(rt: &mut Rt<H<C>>, id: usize, env: Ref<'_>, epoch
     let kcopy = frozen_kernel(rt, id, env.field(0).field(0), epoch);
     let exts = kcopy.borrow().field(3).to_owned();
     let map = super::async_consts::async_consts_map(&mut rt.host.exts, kcopy.borrow().field(0), env.field(3));
-    let checked_states = if rt.host.exts.realizations.active == id {
-        rt.host.exts.checked_base.clone()
+    let (checked_states, checked_records) = if rt.host.exts.realizations.active == id {
+        (rt.host.exts.checked_base.clone(), rt.host.exts.checked_base_records.clone())
     } else {
-        rt.host.exts.realizations.context(id).body().view.checked_base.clone()
+        let ctx = rt.host.exts.realizations.context(id);
+        let body = ctx.body();
+        (body.view.checked_base.clone(), body.view.checked_base_records.clone())
     };
     let checked_kcopy = if checked_states.is_empty() {
         kcopy.clone()
     } else {
-        let checked_exts = rt.host.exts.push_version(checked_states, id);
+        let marks = super::Marks::pinned(super::super::record_revision(), (*checked_records).clone());
+        let checked_exts = rt.host.exts.push_marked_version(checked_states, id, marks);
         super::replace_field(kcopy.borrow(), 3, checked_exts)
     };
     let mut copy = env.copy_ctor();
