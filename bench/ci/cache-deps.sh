@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# bench/ci/cache-deps.sh OUT P...: projects P (comppoly, compstark, aeneas) built through leap's public cache format,
+# with this checkout's leap-elab (leap/target/release) over its artifact toolchain set (deps/leap/NAME, NAME what
+# `leapmeta-key.py dir HEAD` names). For each P, in a workspace copied from its shared checkout without builds:
+# - the producer, in a home of its own: Mathlib's stock build (`lake exe cache get`), `leap build` of P's guard modules
+#   (bench/file-build/guards.txt), the same again after a change to one of them (the dependency set's snapshot and
+#   kernel image), then `leap cache pack OUT/served`;
+# - the consumer, in a fresh home and workspace: `leap cache get` from OUT/served (LEAP_CACHE_URL=file://...), then
+#   `leap build` of the guard modules.
+# OUT/P/*.log are the steps' logs and OUT/P/result.json their outcomes and wall times. Exits nonzero when a step fails.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+source "$repo/bench/lean-version.sh"
+s=${SCRATCH:-$HOME/code/leap-scratch}
+out=$(realpath -m "$1")
+shift
+bin=$repo/leap/target/release/leap-elab
+name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
+toolchain=$s/deps/leap/$name
+[ -s "$toolchain/format" ] || { echo "cache-deps: no artifact toolchain set $toolchain" >&2; exit 2; }
+declare -A checkout=([comppoly]=$s/projects/CompPoly [compstark]=$s/projects/CompStark [aeneas]=$s/aeneas-lib/backends/lean)
+export ELAN_HOME=${ELAN_HOME:-$HOME/.elan} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup} CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
+unset LEAP_BUILD_CACHE LEAN_PATH LEAP_LEAN_PATH LEAP_TOOLCHAIN
+work=$(mktemp -d)
+trap 'chmod -R u+w "$work" 2> /dev/null; rm -rf "$work"' EXIT
+mkdir -p "$out/served"
+leap() { (exec -a leap "$bin" "$@"); }
+# home DIR: a fresh home on the toolchain set.
+home() {
+  mkdir -p "$1/.cache/leap/toolchains"
+  ln -s "$toolchain" "$1/.cache/leap/toolchains/$LEAN_ELAN"
+}
+# workspace P DIR: P's checkout without builds.
+workspace() {
+  rsync -a --exclude /.lake/build --exclude /.lake/leap --exclude '/.lake/packages/*/.lake' "${checkout[$1]}/" "$2/"
+}
+# step P NAME CMD...: CMD in the current directory, logged to OUT/P/NAME.log, its status and wall time recorded.
+step() {
+  local p=$1 n=$2 start status=0
+  shift 2
+  start=$(date +%s.%N)
+  "$@" > "$out/$p/$n.log" 2>&1 || status=$?
+  printf '{"step": "%s", "status": %d, "wall": %.1f}\n' "$n" "$status" "$(echo "$(date +%s.%N) - $start" | bc)" >> "$out/$p/steps.jsonl"
+  return "$status"
+}
+status=0
+for p in "$@"; do
+  mapfile -t targets < <(awk -v p="$p" '$1 == p {print $2}' "$repo/bench/file-build/guards.txt")
+  [ ${#targets[@]} != 0 ] || { echo "cache-deps: no guard modules of $p" >&2; exit 2; }
+  mkdir -p "$out/$p"
+  : > "$out/$p/steps.jsonl"
+  (
+    set -e
+    export HOME=$work/$p-producer
+    home "$HOME"
+    workspace "$p" "$work/$p-producer-ws"
+    cd "$work/$p-producer-ws"
+    if [ -d .lake/packages/mathlib ]; then step "$p" stock-cache "$ELAN_HOME/bin/lake" exe cache get; fi
+    step "$p" producer-build leap build "${targets[@]}"
+    file=${targets[0]//.//}.lean
+    cp "$file" "$work/$p-saved.lean"
+    printf '\n-- cache-deps: a change, built over the dependency set\n' >> "$file"
+    step "$p" producer-again leap build "${targets[@]}"
+    cp "$work/$p-saved.lean" "$file"
+    step "$p" pack leap cache pack "$out/served"
+    export HOME=$work/$p-consumer
+    home "$HOME"
+    workspace "$p" "$work/$p-consumer-ws"
+    cd "$work/$p-consumer-ws"
+    export LEAP_CACHE_URL=file://$out/served
+    step "$p" get leap cache get
+    step "$p" consumer-build leap build "${targets[@]}"
+  ) || status=1
+  python3 -c 'import json, sys; print(json.dumps([json.loads(l) for l in open(sys.argv[1])]))' "$out/$p/steps.jsonl" > "$out/$p/result.json"
+done
+exit "$status"
