@@ -6384,6 +6384,11 @@ pub fn forget_terms<C: Core>() {
     if let Some(mut m) = Meta::<C>::enter_alone() {
         if file_build() {
             m.rt.host.exts.forget_file_terms();
+            // Info trees own the converted terms they still need. Retain the
+            // memo across declarations while it fits in ordinary scratch space.
+            if m.rt.host.info_lasting_exprs.capacity() > 1 << 16 {
+                m.rt.host.info_lasting_exprs = Default::default();
+            }
         } else {
             m.rt.host.exts.forget_terms();
         }
