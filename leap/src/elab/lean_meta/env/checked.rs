@@ -549,12 +549,16 @@ impl Replay {
 
     /// Keep the caller's branch-local array. Only the checked kernel
     /// sees the effects of `Environment.replayConsts.replayKernel`.
-    pub(super) fn apply<C: Core>(&self, rt: &mut Rt<H<C>>, caller: Ref<'_>, core: CoreRef<'_>) -> R<()> {
+    pub(super) fn replay<C: Core>(&self, rt: &mut Rt<H<C>>, caller: Ref<'_>) -> R<State> {
         let mut states = checked_exts(rt, caller)?;
         for (ext, f) in self.0.iter() {
             states = modify_state(rt, ext.ref_handle(), states, f.clone().into_obj())?;
         }
-        let checked = State::from(states);
+        Ok(State::from(states))
+    }
+
+    pub(super) fn apply<C: Core>(&self, rt: &mut Rt<H<C>>, caller: Ref<'_>, core: CoreRef<'_>) -> R<()> {
+        let checked = self.replay(rt, caller)?;
         let local = Env::of(caller)?.exts().to_owned();
         update_state_environment(rt, core, |rt, env| {
             let env = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |k| replace_field(k, 3, local));

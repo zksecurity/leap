@@ -6160,6 +6160,8 @@ lean_rt::prim! {
                 && (checked.scope == 0 || checked.scope == rt.host.exts.realizations.active())
                 && (!skip || rt.host.elab_ref().async_realized.is_empty())
                 && !name_ref.is_scalar()
+                && rt.host.elab_ref().realizing.is_empty()
+                && constants_ref(checked.kernel.ref_handle().field(0)).saved.is_none()
                 && rt.host.exts.found.contains(name_ref)
             {
                 return Ok(1);
@@ -6207,6 +6209,8 @@ fn environment_contains<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>,
             && (checked.scope == 0 || checked.scope == rt.host.exts.realizations.active())
             && (!skip_realize || rt.elab().async_realized.is_empty())
             && !name.is_scalar()
+            && rt.host.elab_ref().realizing.is_empty()
+            && constants_ref(env.constants()).saved.is_none()
             && rt.host.exts.found.contains(name)
         {
             return Ok(1);
@@ -6267,7 +6271,11 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
     if let Some(form) = retained_form(rt, consts, n, env.exporting()) {
         return Ok(form.is_some() as u64);
     }
-    if transfer::excluded(rt, consts, n) || shadowed_proof(rt.elab(), n, env.exporting()) { return Ok(0); }
+    if transfer::excluded(rt, consts, n) || shadowed_proof(rt.elab(), n, env.exporting())
+        || env.scope() == 0 && rt.host.elab_ref().hidden_by_realization(n)
+    {
+        return Ok(0);
+    }
     if env.exporting() {
         let e = rt.host.elab_ref();
         return Ok((!hidden(rt, env, n) && (public_on_proof(e, n) || e.m.contains_public(n))) as u64);
@@ -7383,23 +7391,32 @@ fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean:
 lean_rt::prim! {
     fn replay_consts[C: Core](rt: H<C>, dest: Obj, old_env: Obj, new_env: Obj, _skip_existing: u8, _w: Erased) -> Obj {
         let checked_env = Env::of(dest.borrow())?;
-        let (old, new) = (old_env.borrow(), new_env.borrow());
+        let (old, new) = (Env::of(old_env.borrow())?, Env::of(new_env.borrow())?);
+        if !checked_env.engine() || !old.engine() || !new.engine() {
+            return rt.fallback_fn((dest, old_env, new_env, _skip_existing, _w));
+        }
         let exts = &rt.host.exts;
-        let (dest_epoch, old_epoch, new_epoch) = (checked_env.epoch(), Env::of(old)?.epoch(), Env::of(new)?.epoch());
-        // An environment sees what its ancestors see.
-        if exts.sees_epoch(old_epoch, new_epoch) || exts.sees_epoch(dest_epoch, new_epoch) {
-            return Ok(dest);
+        let (dest_epoch, old_epoch, new_epoch) = (checked_env.epoch(), old.epoch(), new.epoch());
+        let visible = exts.sees_epoch(dest_epoch, new_epoch);
+        let names = if exts.sees_epoch(old_epoch, new_epoch) {
+            Vec::new()
+        } else {
+            let bindings = &constants_ref(new.constants()).bindings;
+            let mut names: Vec<_> = bindings.iter()
+                .filter(|&(&n, _)| exts.hidden_at(old.constants(), Name(n)))
+                .filter_map(|(&n, b)| b.seen_by(&exts.epochs, new_epoch).map(|b| (b.epoch, b.installation, Name(n)))).collect();
+            names.sort_unstable();
+            names.into_iter().map(|(_, _, n)| n).collect()
+        };
+        // The replay functions run before the kernel checks membership,
+        // even if the destination already contains the declarations.
+        let before = checked_exts_version(rt, old.get())?;
+        let after = checked_exts_version(rt, new.get())?;
+        let replay = Replay::capture(rt, before, after, &names)?;
+        let checked = replay.replay(rt, dest.borrow())?;
+        if visible || names.is_empty() {
+            return Ok(with_checked_states(dest, &checked, rt.tasks.owner_id()));
         }
-        let (old, new) = (Env::of(old)?.constants(), Env::of(new)?.constants());
-        let bindings = &constants_ref(new).bindings;
-        let mut names: Vec<(usize, Name)> = bindings.iter()
-            .filter(|&(&n, _)| exts.hidden_at(old, Name(n)))
-            .filter_map(|(&n, b)| b.seen_by(&exts.epochs, new_epoch).map(|b| (b.epoch, Name(n)))).collect();
-        if names.is_empty() {
-            return Ok(dest);
-        }
-        names.sort_unstable();
-        let names: Vec<Name> = names.into_iter().map(|(_, n)| n).collect();
         let module = rt.elab().module;
         let installations = installed(rt, names.iter().copied());
         let epoch = rt.host.exts.enter_constants_epoch(module, dest_epoch, &installations);
@@ -7417,7 +7434,8 @@ lean_rt::prim! {
                 bind_record_layer_at(rt, layer, epoch);
             }
         }
-        Ok(with_epoch(rt, checked_env, epoch))
+        let dest = with_epoch(rt, checked_env, epoch);
+        Ok(with_checked_states(dest, &checked, rt.tasks.owner_id()))
     }
 }
 
@@ -14428,7 +14446,6 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     }
     let meta_ctx = lean_rt::calls::fresh_meta_context(rt, Obj::scalar(0))?;
     let older = !rt.elab().m.is_hidden(for_const);
-    let again = rt.elab().m.find(n).is_some();
     let caller = core_state.with_value(rt, |st| State::of(st.env()));
     let initial = realize::realization_extensions(rt, caller.ref_handle(), call.for_const, for_const)?;
     let env0 = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), caller.ref_handle(), |k| {
@@ -14508,13 +14525,14 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             let s = format!("Lean.Meta.realizeConst: {} was not added to the environment", rt.elab().m.st_ref().names.display(n));
             return super::boundary::meta_error(rt, &s);
         }
-        // Command runners capture their extension changes together when the command returns.
-        if super::file_build() && !rt.host.command && !again {
+        // A realization's local array ends here. Take up its native records
+        // before replay restores the caller's array, including nested actions.
+        if super::file_build() {
             let env1 = core_state.get_owned().borrow().env().to_owned();
-            let changed = changed_extensions(rt, env0.ref_handle(), Env::of(env1.borrow())?)?;
-            let taken: Vec<_> = changed.into_iter().filter(|(name, _, _)|
-                matches!(name.as_str(), "Lean.Meta.congrKindsExt" | "Lean.Meta.funIndInfoExt" | "Lean.defeqAttr" | "Lean.backwardDefeqAttr")
-            ).collect();
+            let mut taken = Vec::new();
+            for c in changed_extensions(rt, env0.ref_handle(), Env::of(env1.borrow())?)? {
+                if decoded(rt, &c.0)? && super::record_extension(rt, &c.0)? { taken.push(c); }
+            }
             if !taken.is_empty() {
                 let records = super::new_records(rt, &env0, env1.borrow(), &taken)?;
                 let pairs: Vec<(String, Obj<lean_rt::view::Array<Any>>)> = records.borrow().iter()
