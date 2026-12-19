@@ -3,9 +3,10 @@
 # with this checkout's leap-elab (leap/target/release) over its artifact toolchain set (deps/leap/NAME, NAME what
 # `leapmeta-key.py dir HEAD` names). For each P, in a workspace copied from its shared checkout without builds:
 # - the producer, in a home of its own: `leap build --no-olean` of the workspace's default targets (every module built by
-#   leap, as the CI's dependency sets are), one of P's guard modules (bench/file-build/guards.txt) built again after a change to it (the
-#   dependency set's snapshot and kernel image), then `leap cache pack OUT/served`;
-# - the consumer, in a fresh home and workspace: `leap cache get` from OUT/served (LEAP_CACHE_URL=file://...), then
+#   leap, as the CI's dependency sets are), twice more in a copy at a path one character longer after a change to one
+#   of P's guard modules (bench/file-build/guards.txt), as release/cache-package.sh does, then `leap cache pack
+#   OUT/served`;
+# - the consumer, in a fresh home and workspace: `leap cache get` from a local HTTP server of OUT/served, then
 #   `leap build` of the guard modules.
 # OUT/P/*.log are the steps' logs and OUT/P/result.json their outcomes and wall times. Exits nonzero when a step fails.
 set -uo pipefail
@@ -46,25 +47,37 @@ step() {
 }
 # project P: P's producer and consumer, each step's failure ending it.
 project() {
-  local p=$1 file
+  local p=$1 dir=$work/$p-producer-ws server port status=0
   export HOME=$work/$p-producer
   home "$HOME"
-  workspace "$p" "$work/$p-producer-ws"
-  cd "$work/$p-producer-ws" || return 1
+  workspace "$p" "$dir"
+  cd "$dir" || return 1
   # The workspace's default targets: `leap cache pack` packs the dependency modules a build of them reads.
   step "$p" producer-build leap build --no-olean || return 1
-  file=${targets[0]//.//}.lean
-  cp "$file" "$work/$p-saved.lean"
-  printf '\n-- cache-deps: a change, built over the dependency set\n' >> "$file"
-  step "$p" producer-again leap build --no-olean "${targets[0]}" || echo "cache-deps: $p: the build over the dependency set failed; packing without its snapshot" >&2
-  cp "$work/$p-saved.lean" "$file"
+  # As release/cache-package.sh: the next builds run in a copy at a path one character longer, which verifies the
+  # dependencies' path-scoped entries and makes them portable; the first makes the whole dependency set, the second
+  # derives its snapshot and kernel image.
+  mkdir "${dir}2"
+  tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
+  dir=${dir}2
+  cd "$dir" || return 1
+  for n in 1 2; do
+    printf '\n' >> "${targets[0]//.//}.lean"
+    step "$p" producer-again-$n leap build --no-olean || return 1
+  done
   step "$p" pack leap cache pack "$out/served" || return 1
+  grep -q "with the set's snapshot and kernel image" "$out/$p/pack.log" || { echo "cache-deps: $p: the archive lacks the set's snapshot and kernel image" >&2; return 1; }
+  # The consumer, from a server of OUT/served on this machine (leap reads the cache over HTTP).
   export HOME=$work/$p-consumer
   home "$HOME"
   workspace "$p" "$work/$p-consumer-ws"
   cd "$work/$p-consumer-ws" || return 1
-  LEAP_CACHE_URL=file://$out/served step "$p" get leap cache get || return 1
-  step "$p" consumer-build leap build "${targets[@]}"
+  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  python3 -m http.server --bind 127.0.0.1 --directory "$out/served" "$port" > "$out/$p/server.log" 2>&1 & server=$!
+  until curl -s -o /dev/null "http://127.0.0.1:$port/"; do sleep 0.2; done
+  { LEAP_CACHE_URL=http://127.0.0.1:$port step "$p" get leap cache get && step "$p" consumer-build leap build "${targets[@]}"; } || status=1
+  kill "$server"
+  return "$status"
 }
 status=0
 for p in "$@"; do
