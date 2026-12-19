@@ -31,8 +31,8 @@ impl ImportRealizations {
 }
 
 /// Fixed deterministic sliding window of pending proofs between barriers.
-/// Keeping commits deterministic (never polling `try_recv()` for proof commits) ensures
-/// identical `.oleap` artifacts across runs and across worker counts.
+/// Only the oldest entry at a fixed boundary can commit. Readiness
+/// never decides which declarations a later command sees.
 pub(crate) const COMMIT_WINDOW: usize = 32;
 
 /// Only constants published by the elaborator cross the branch boundary.
@@ -289,6 +289,26 @@ struct LintResultPacket {
 struct PendingLint {
     cmd_id: usize,
     receiver: Receiver<Result<LintResultPacket, String>>,
+}
+
+/// A worker awaiting a task published by the command can itself supply
+/// that task's input. Service the owner while waiting for this specific
+/// reply, then block on the channel once the scheduler has nothing to do.
+fn wait_for_worker<T>(
+    e: &mut Elab<NativeMeta>, receiver: &Receiver<Result<T, String>>, kind: &str,
+) -> Result<T, String> {
+    let disconnected = || format!("{kind} worker exited unexpectedly");
+    let received = lean_meta::with_proof_runtime(e, |rt| {
+        lean_rt::tasks::run_published(rt, || match receiver.try_recv() {
+            Ok(reply) => Some(reply),
+            Err(TryRecvError::Disconnected) => Some(Err(disconnected())),
+            Err(TryRecvError::Empty) => None,
+        })
+    }).transpose().map_err(|lean_rt::interp::Trap(reason)| reason)?.flatten();
+    match received {
+        Some(reply) => reply,
+        None => receiver.recv().map_err(|_| disconnected())?,
+    }
 }
 
 /// Ordered per-command message and error buckets so async proofs and async linters emit diagnostics
@@ -687,8 +707,7 @@ pub(super) fn try_dispatch_eligible_body(
     // Service the command scheduler until either side has finished.
     let published = lean_meta::with_proof_runtime(e, |rt| {
         if !rt.tasks.has_published_work() { return Ok(()); }
-        let done = value.observe_commit();
-        lean_rt::tasks::run_published(rt, || done().is_none())
+        lean_rt::tasks::run_published(rt, value.observe_commit()).map(drop)
     }).expect("dispatched proof has a command runtime");
     if let Err(lean_rt::interp::Trap(reason)) = published {
         e.proof_pool = Some(session);
@@ -1130,8 +1149,8 @@ fn run_pool_job(
             return Ok(());
         }
 
-        // A task reachable from a shared reference must finish before this
-        // worker returns its result to the command thread.
+        // Run published actions before returning the proof. A suspended
+        // action can receive its input from the linter on this scheduler.
         if let Err(error) = lean_meta::finish_worker_tasks(e) {
             let _ = proof_tx.send(Err(error.clone()));
             return Ok(());
@@ -1317,8 +1336,7 @@ pub(crate) fn drain_pending_proofs(
         }
         while session.pending_proofs.len() > keep_at_most {
             let Some(front) = session.pending_proofs.front() else { break };
-            let r = front.receiver.recv().map_err(|_| "proof worker exited unexpectedly".to_string())?;
-            let packet = r?;
+            let packet = wait_for_worker(e, &front.receiver, "proof")?;
             session.worker_proofs += 1;
             let pending = session.pending_proofs.pop_front().expect("checked front");
             e.pending_proof_names.remove(&pending.decl_name);
@@ -1355,7 +1373,7 @@ pub(crate) fn drain_pending_proofs(
         // Bound outstanding lints even across long stretches without theorems.
         while let Some(front) = session.pending_lints.front() {
             let result = if session.pending_lints.len() > COMMIT_WINDOW {
-                front.receiver.recv().map_err(|_| TryRecvError::Disconnected)
+                Ok(wait_for_worker(e, &front.receiver, "linter"))
             } else {
                 front.receiver.try_recv()
             };
@@ -1468,7 +1486,7 @@ pub(crate) fn finish_commands(
     };
     let res = (|| -> Result<Option<DeferredCommandError>, String> {
         while let Some(lint) = session.pending_lints.pop_front() {
-            let pkt = lint.receiver.recv().map_err(|_| "linter worker exited unexpectedly".to_string())??;
+            let pkt = wait_for_worker(e, &lint.receiver, "linter")?;
             if let Some(b) = session.messages.buckets.get_mut(lint.cmd_id) {
                 e.commit_lint_entries(b.lint_index, pkt.entries)?;
                 b.lint_messages.extend(pkt.messages);

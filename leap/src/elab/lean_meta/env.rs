@@ -4574,9 +4574,9 @@ struct PendingInfo {
 }
 
 /// Drop the lookup cache before checking for outstanding task readers.
-pub(super) fn finish_tasks<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
+pub(super) fn finish_stage<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
     rt.host.exts.pending_async.clear();
-    lean_rt::tasks::finish(rt)
+    lean_rt::tasks::finish_stage(rt)
 }
 
 impl Constant {
@@ -13045,7 +13045,8 @@ fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Nam
         _ => return trap("invalid arity of 'main'"),
     };
     // As a compiled program's `main` does after the user's: the tasks it left running finish first.
-    finish_tasks(rt)?;
+    rt.host.exts.pending_async.clear();
+    lean_rt::tasks::finish(rt)?;
     if result.borrow().tag() != 0 {
         let error = result.borrow().field(0).to_owned();
         let message = lean_rt::calls::io_error_to_string(rt, error)?;

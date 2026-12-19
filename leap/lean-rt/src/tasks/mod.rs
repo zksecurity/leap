@@ -449,20 +449,33 @@ fn dispatch<H: Host>(rt: &mut Rt<H>, cur: usize) -> R<bool> {
 /// Service published actions while a concurrent consumer can be waiting
 /// for them. The consumer may itself resolve the promise enabling an
 /// action, so it must have started before this scheduler waits.
-pub fn run_published<H: Host>(rt: &mut Rt<H>, pending: impl Fn() -> bool) -> R<()> {
+pub fn run_published<H: Host, T>(rt: &mut Rt<H>, mut poll: impl FnMut() -> Option<T>) -> R<Option<T>> {
     let cur = current(rt);
     while rt.tasks.has_published_work() {
-        if !dispatch(rt, cur)? && (!pending() || !wait_for_event(rt, false)?) {
-            break;
+        if !dispatch(rt, cur)? {
+            if let Some(result) = poll() { return Ok(Some(result)); }
+            if !wait_for_event(rt, false)? { break; }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The tasks still running or queued when a program's `main` returns, run to their end, as stock's task manager
 /// finalization (`lean_finalize_task_manager`, after `main`) waits for them: the other fibers, the queued tasks and the
 /// event loop, until none is left or nothing can make progress.
 pub fn finish<H: Host>(rt: &mut Rt<H>) -> R<()> {
+    drain(rt, Drain::Program)
+}
+
+/// Between jobs the same scheduler remains alive. A shared promise's
+/// resolver can run in a later job, including the proof's own linter.
+pub fn finish_stage<H: Host>(rt: &mut Rt<H>) -> R<()> {
+    drain(rt, Drain::Stage)
+}
+
+enum Drain { Program, Stage }
+
+fn drain<H: Host>(rt: &mut Rt<H>, until: Drain) -> R<()> {
     let cur = current(rt);
     loop {
         let s = &mut rt.tasks.sched;
@@ -472,6 +485,11 @@ pub fn finish<H: Host>(rt: &mut Rt<H>) -> R<()> {
             if rt.tasks.deferred.is_empty() { return Ok(()); }
         }
         if !dispatch(rt, cur)? {
+            if matches!(until, Drain::Stage) && rt.tasks.waiters.values().any(|(t, _)| {
+                t.borrow().task_has_shared_resolver() && t.borrow().task_result().is_none()
+            }) {
+                return Ok(());
+            }
             // Let the event loop serve blocked fibers first. Even when nothing can wake
             // them, finalization still owes the retained tasks their external results.
             if others && wait_for_event(rt, false)? { continue; }
@@ -1307,9 +1325,32 @@ mod tests {
         let private = deferred_task(&mut rt, || None);
         let public = deferred_task(&mut rt, || Some(Ok(Obj::scalar(91))));
         public.mark_mt();
-        run_published(&mut rt, || true).unwrap();
+        assert_eq!(run_published(&mut rt, || None::<()>).unwrap(), None);
         assert_eq!(public.borrow().task_result().unwrap().unbox(), 91);
         assert!(private.borrow().task_result().is_none());
+        assert!(!rt.tasks.has_published_work());
+    }
+
+    #[test]
+    fn a_later_job_can_resolve_a_shared_input_of_a_suspended_task() {
+        let mut rt = Rt::new(NoHost);
+        let _consumer = Rt::new(NoHost);
+        let gate = new_promise(&mut rt);
+        gate.mark_mt();
+        let input = gate.borrow().task().to_owned();
+        let response = pending_task(&rt);
+        response.mark_mt();
+        let target = response.clone();
+        spawn(&mut rt, response.clone(), HostState::default(), move |rt| {
+            let v = task_value(rt, input)?;
+            complete(rt, target.borrow(), v)
+        });
+        finish_stage(&mut rt).unwrap();
+        assert_eq!(run_published(&mut rt, || Some(9)).unwrap(), Some(9));
+        assert!(response.borrow().task_result().is_none());
+        resolve(&mut rt, gate.borrow(), Obj::scalar(42)).unwrap();
+        finish_stage(&mut rt).unwrap();
+        assert_eq!(response.borrow().task_result().unwrap().field(0).unbox(), 42);
         assert!(!rt.tasks.has_published_work());
     }
 

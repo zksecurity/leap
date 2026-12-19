@@ -852,6 +852,50 @@ theorem resolveInput : (by
     check_pool_output(&project, "CompPoly");
 }
 
+/// The linter resolves inputs to both a command-thread continuation
+/// and a suspended task on its own proof worker.
+#[test]
+fn proof_pool_services_tasks_resolved_by_the_linter() {
+    let store = r#"module
+public meta import Lean.Elab.Command
+public meta import Lean.Linter.Util
+public meta import Lean.Elab.Tactic.BuiltinTactic
+public meta section
+open Lean Elab Command Linter
+initialize headerInput : IO.Ref (Option (IO.Promise Nat)) ← IO.mkRef none
+initialize headerResult : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 0)
+initialize bodyInput : IO.Ref (Option (IO.Promise Nat)) ← IO.mkRef none
+initialize bodyResult : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 0)
+def taskLinter : Linter where
+  run := fun stx => do
+    unless stx.isOfKind ``Lean.Parser.Command.declaration && stx[1][1][0].getId == `withTasks do return
+    let some header ← headerInput.get | throwError "expected header promise"
+    let some body ← bodyInput.get | throwError "expected proof promise"
+    header.resolve 11
+    body.resolve 37
+    unless (← headerResult.get).get == 11 do throwError "wrong header result"
+    unless (← bodyResult.get).get == 37 do throwError "wrong body result"
+initialize addLinter taskLinter
+"#;
+    let mut source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
+    source.push_str(r#"
+theorem withTasks : (by
+    run_tac do
+      let p ← IO.Promise.new
+      headerInput.set (some p)
+      headerResult.set (p.result?.map fun r => r.getD 0)
+    exact True) := by
+  run_tac do
+    let p ← IO.Promise.new
+    bodyInput.set (some p)
+    let t ← BaseIO.asTask do return (← IO.wait p.result?).getD 0
+    bodyResult.set t
+  trivial
+"#);
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", store), ("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
 #[test]
 fn proof_pool_runs_a_linter_registered_by_an_import_initializer() {
     let linter = r#"module

@@ -3394,7 +3394,7 @@ pub(in crate::elab) fn sync_worker_local_registry<C: Core>(e: &mut Elab<C>) {
 
 pub(crate) fn finish_worker_tasks<C: Core>(e: &mut Elab<C>) -> Result<(), String> {
     let mut meta = Meta::enter(e).ok_or("proof worker has no Lean runtime")?;
-    env::finish_tasks(&mut meta.rt).map_err(|Trap(message)| message)
+    env::finish_stage(&mut meta.rt).map_err(|Trap(message)| message)
 }
 
 pub fn enter_module<C: Core>(e: &Elab<C>, view: &[(crate::name::Name, bool)], order: &[(crate::name::Name, bool)]) {
