@@ -1185,6 +1185,9 @@ pub struct Exts {
     /// Persistent extensions' imported states ([`import_built`]), shared by the current module's realization contexts
     /// that have the import view they were built in.
     import_built: Option<ImportBuilt>,
+    /// The pool shares only the file's own import view. An isolated
+    /// realization or an explicit `importModules` may have another one.
+    proof_imports: Option<(ImportView, ProofImportStates)>,
     /// Environment objects by module, of the current constants epoch.
     pub envs: FxHashMap<u32, State>,
     /// The latest owned diagnostic base in this module and its declaration-local identity.
@@ -8478,6 +8481,50 @@ struct ImportBuilt {
     states: FxHashMap<usize, (State, Option<State>)>,
 }
 
+type SharedImport = (lean_rt::containers::SendObjs, bool);
+
+/// The extensions registered when the command runtime and workers split.
+/// A vacant slot can publish a verified state. An absent slot is local or
+/// being checked. No runtime waits on another runtime's Lean import code.
+#[derive(Clone, Default)]
+pub(in crate::elab) struct ProofImportStates(
+    std::sync::Arc<std::sync::Mutex<FxHashMap<usize, Option<SharedImport>>>>,
+);
+
+impl ProofImportStates {
+    fn publish<C: Core>(&self, rt: &mut Rt<H<C>>, i: usize, state: &State, takes_records: bool) {
+        {
+            let mut slots = self.0.lock().expect("proof imports");
+            if !matches!(slots.get(&i), Some(None)) { return; }
+            slots.remove(&i);
+        }
+        let roots = super::proof_graph::portable_import(rt, state.ref_handle());
+        if let Some(roots) = roots {
+            self.0.lock().expect("proof imports").insert(i, Some((roots, takes_records)));
+        }
+    }
+
+    fn get<C: Core>(&self, rt: &mut Rt<H<C>>, i: usize) -> Option<(State, bool)> {
+        let (roots, takes_records) = self.0.lock().expect("proof imports").get(&i)?.clone()?;
+        let root = roots.as_slice()[0].borrow();
+        let objects = rt.host.exts.realizations.objects_mut();
+        objects.certify_published(root);
+        Some((State::of(root), takes_records))
+    }
+}
+
+fn proof_imports(exts: &Exts, view: &ImportView) -> Option<ProofImportStates> {
+    let (own, imports) = exts.proof_imports.as_ref()?;
+    own.same(view).then(|| imports.clone())
+}
+
+fn remember_import(exts: &mut Exts, view: ImportView, i: usize, state: State, taker: Option<State>) {
+    if !exts.import_built.as_ref().is_some_and(|built| built.view.same(&view)) {
+        exts.import_built = Some(ImportBuilt { view, states: FxHashMap::default() });
+    }
+    exts.import_built.as_mut().expect("the shared imported states").states.insert(i, (state, taker));
+}
+
 /// Extension `ext` (index `i`)'s imported state, published ([`build_state`]), for the active context to take the
 /// module's records and scope changes into. A file build's persistent extension's is a function of the import view, so
 /// the module's realization contexts with the same view share it: each still takes the records from the first, as
@@ -8491,16 +8538,22 @@ fn import_built<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, i: usize) -> R<State> 
         if let Some(p) = taker.clone() { rt.host.exts.applied.insert(i, (p, 0)); }
         return Ok(state);
     }
+    let imports = view.as_ref().and_then(|v| proof_imports(&rt.host.exts, v));
+    if let Some((state, takes_records)) = imports.as_ref().and_then(|imports| imports.get(rt, i)) {
+        let taker = if takes_records { persistent_ext(rt, i)? } else { None };
+        if let Some(p) = taker.clone() { rt.host.exts.applied.insert(i, (p, 0)); }
+        remember_import(&mut rt.host.exts, view.expect("shared import view"), i, state.clone(), taker);
+        return Ok(state);
+    }
     let built = super::meters::publication(i, "import", || import_work(rt, |rt| build_state(rt, ext)), |_| false)?;
     let state = super::meters::publication(i, "build", || import_work(rt, |rt| built.publish(rt, i)), |_| false)?;
     let Some(view) = view else { return Ok(state) };
     let Some(p) = persistent_ext(rt, i)? else { return Ok(state) };
     let taker = rt.host.exts.applied.get(&i).filter(|(q, taken)| *q == p && *taken == 0).map(|_| p);
-    let exts = &mut rt.host.exts;
-    if !exts.import_built.as_ref().is_some_and(|built| built.view.same(&view)) {
-        exts.import_built = Some(ImportBuilt { view, states: FxHashMap::default() });
+    if let Some(imports) = imports {
+        import_work(rt, |rt| imports.publish(rt, i, &state, taker.is_some()));
     }
-    exts.import_built.as_mut().expect("the shared imported states").states.insert(i, (state.clone(), taker));
+    remember_import(&mut rt.host.exts, view, i, state.clone(), taker);
     Ok(state)
 }
 
@@ -8516,6 +8569,10 @@ fn import_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<State> {
             && let Some((state, _)) = built.states.get(&i)
         {
             let state = state.clone();
+            rt.host.exts.import_states.insert(i, state.clone());
+            return Ok(state);
+        }
+        if let Some((state, _)) = proof_imports(&rt.host.exts, &view).and_then(|imports| imports.get(rt, i)) {
             rt.host.exts.import_states.insert(i, state.clone());
             return Ok(state);
         }
@@ -9565,6 +9622,7 @@ pub(super) fn forget_import_option_states<C: Core>(rt: &mut Rt<H<C>>) {
 fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.proof_uses = None;
     rt.host.exts.import_built = None;
+    rt.host.exts.proof_imports = None;
     rt.host.exts.decl_entries_mod = None;
     rt.host.exts.decl_entries_cache.clear();
     rt.host.exts.compiler_entries.clear_module_cache();
@@ -10780,10 +10838,12 @@ pub(super) struct WorkerEnvSeed {
     pub ir_owners: Option<std::sync::Arc<IrOwnersBase>>,
     pub ran_build_inits: std::sync::Arc<[String]>,
     pub build_has_regular_init: std::sync::Arc<[(String, bool)]>,
-    pub import_built: Vec<(usize, lean_rt::containers::SendObjs, bool)>,
+    pub import_built: ProofImportStates,
 }
 
-pub(super) fn capture_worker_env_seed<C: Core>(rt: &Rt<H<C>>) -> WorkerEnvSeed {
+pub(super) fn capture_worker_env_seed<C: Core>(
+    rt: &mut Rt<H<C>>, extensions: &FxHashMap<usize, String>,
+) -> WorkerEnvSeed {
     let module_names: Vec<String> = rt.host.exts.module_names.names.iter().map(|s| s.to_string()).collect();
     let ir_owners = rt.host.exts.ir_owners.snapshot_shared();
     let ran_build_inits: Vec<String> = rt.host.exts.ran_build_inits.iter()
@@ -10795,16 +10855,18 @@ pub(super) fn capture_worker_env_seed<C: Core>(rt: &Rt<H<C>>) -> WorkerEnvSeed {
             Some((rt.host.exts.module_names.names[id.0 as usize].to_string(), has))
         })
         .collect();
-    let mut import_built = Vec::new();
-    if let Some(built) = &rt.host.exts.import_built {
-        for (&ext_idx, (state, taker)) in &built.states {
-            // Imported states with native handles are built lazily in each
-            // worker. The seed owns shared roots for the lifetime of the pool.
-            if let Ok(send) = lean_rt::containers::SendObjs::try_portable(vec![state.ref_handle().to_owned()], &rt.host.im) {
-                import_built.push((ext_idx, send, taker.is_some()));
+    let view = ImportView::current(rt);
+    let import_built = ProofImportStates::default();
+    import_built.0.lock().expect("proof imports").extend(extensions.keys().map(|&i| (i, None)));
+    if let Some(built) = &rt.host.exts.import_built && built.view.same(&view) {
+        let entries = built.states.clone();
+        import_work(rt, |rt| {
+            for (i, (state, taker)) in entries {
+                import_built.publish(rt, i, &state, taker.is_some());
             }
-        }
+        });
     }
+    rt.host.exts.proof_imports = Some((view, import_built.clone()));
     WorkerEnvSeed {
         module_names: module_names.into(),
         ir_owners,
@@ -10843,23 +10905,9 @@ pub(super) fn install_worker_init_flags<C: Core>(
     }
 }
 
-pub(super) fn install_worker_import_built<C: Core>(
-    rt: &mut Rt<H<C>>,
-    entries: &[(usize, lean_rt::containers::SendObjs, bool)],
-) -> R<()> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let mut states = FxHashMap::default();
-    states.reserve(entries.len());
-    for (ext_idx, send, has_taker) in entries {
-        let state = State::of(send.as_slice()[0].borrow());
-        let taker = if *has_taker { persistent_ext(rt, *ext_idx)? } else { None };
-        states.insert(*ext_idx, (state, taker));
-    }
+pub(super) fn install_worker_import_built<C: Core>(rt: &mut Rt<H<C>>, entries: ProofImportStates) {
     let view = ImportView::current(rt);
-    rt.host.exts.import_built = Some(ImportBuilt { view, states });
-    Ok(())
+    rt.host.exts.proof_imports = Some((view, entries));
 }
 
 pub fn install_pending_module_entries<C: Core>(

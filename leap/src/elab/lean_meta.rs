@@ -4641,7 +4641,7 @@ pub(in crate::elab) fn begin_proof_module<C: Core>(
     file: &str,
     text: &str,
     settings: Option<&str>,
-    import_built: &[(usize, lean_rt::containers::SendObjs, bool)],
+    import_built: env::ProofImportStates,
 ) -> Result<(), String> {
     let module = e.module;
     e.deprecated_syntax = None;
@@ -4670,7 +4670,7 @@ pub(in crate::elab) fn begin_proof_module<C: Core>(
             let server = options::in_server(rt);
             rt.elab().m.set_server_level(module, server);
         })
-        .and_then(|()| env::install_worker_import_built(rt, import_built))
+        .map(|()| env::install_worker_import_built(rt, import_built))
         .and_then(|()| traces::begin_profile(rt))
         // The command thread already ran `env::run_initializers` for this module before capturing `ProofRuntime`,
         // populating process-wide IO.Refs and sharing their initialized values via `SharedImports`.

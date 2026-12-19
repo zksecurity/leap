@@ -16,7 +16,7 @@ use super::super::H;
 use crate::core::Core;
 use lean_rt::containers::{External, ExternalKind, StandIn};
 use lean_rt::interp::{R, Rt};
-use lean_rt::obj::{Any, Obj, Ref};
+use lean_rt::obj::{Any, Obj, Persistent, Ref};
 use lean_rt::view::Array;
 use lean_rt::views::{self as lean, DiscrKey, DiscrTrie};
 use std::cell::{Cell, RefCell};
@@ -27,7 +27,7 @@ pub(in crate::elab::lean_meta) const K_LAZY_TRIE: usize = 19;
 /// External objects standing for a lazy subtree of an instance trie's root.
 pub(in crate::elab::lean_meta) const K_LAZY_INST_TRIE: usize = 21;
 
-pub(super) trait LazyValue: Value + Sized {
+pub(super) trait LazyValue: Value<Lean: lean_rt::verified::Shape> + Sized {
     const KIND: usize;
     fn push_open(tries: &mut LazyTries, o: Ref<'static, External<LazyTrie<Self>>>);
 }
@@ -75,6 +75,110 @@ impl<V: LazyValue> ExternalKind for LazyTrie<V> {
 
 impl<V: LazyValue> StandIn for LazyTrie<V> {
     type For = DiscrTrie<V::Lean>;
+}
+
+/// A sealed prefix of a trie whose inputs are independent of the runtime.
+/// The low byte selects the projection protocol. Only this representation
+/// carries the shared bit in the kind and a thread-safe external payload.
+struct ImportedTrie<V: LazyValue> {
+    base: Option<Persistent>,
+    entries: Box<[(Persistent, Persistent)]>,
+    built: std::sync::OnceLock<Persistent>,
+    value: std::marker::PhantomData<V>,
+}
+
+impl<V: LazyValue> ExternalKind for ImportedTrie<V> {
+    const KIND: usize = V::KIND | (1 << 8);
+}
+
+impl<V: LazyValue> StandIn for ImportedTrie<V> {
+    type For = DiscrTrie<V::Lean>;
+}
+
+impl<V: LazyValue> ImportedTrie<V> {
+    fn tree(b: Persistent) -> Ref<'static, DiscrTrie<V::Lean>> {
+        b.get().downcast().expect("a concrete imported subtree")
+    }
+
+    fn entries(&self) -> Vec<Entry<V::Lean>> {
+        self.entries.iter().map(|(keys, value)| (
+            keys.get().downcast().expect("an imported trie key"),
+            value.get().downcast().expect("an imported trie entry"),
+        )).collect()
+    }
+
+    /// An insertion can continue the imported prefix, but only the
+    /// inserting runtime owns the suffix and its memoized prefixes.
+    fn local(&self) -> LazyTrie<V> {
+        let pending = Pending { entries: self.entries(), built: Vec::new() };
+        LazyTrie {
+            base: self.base.map(Self::tree),
+            pending: RefCell::new(Rc::new(RefCell::new(pending))),
+            len: Cell::new(self.entries.len()),
+            open: Cell::new(false),
+            built: Cell::new(self.built.get().copied().map(Self::tree)),
+            eager: Cell::new(None),
+        }
+    }
+
+    fn force<C: Core>(&self, rt: &mut Rt<H<C>>) -> R<Ref<'static, DiscrTrie<V::Lean>>> {
+        if let Some(&b) = self.built.get() { return Ok(Self::tree(b)); }
+        // Only immutable constructors over the verified inputs escape.
+        // Do the fold outside the lock and publish only a successful result.
+        let built = fold::<C, V>(rt, self.base.map(Self::tree), &self.entries())?;
+        let root = self.built.get_or_init(|| {
+            rt.host.exts.lazy_tries.forced += 1;
+            let tree = if built.borrow().is_mt() { built.unshared() } else { built };
+            Persistent::of(tree.persist().erase()).expect("a persistent imported subtree")
+        });
+        Ok(Self::tree(*root))
+    }
+}
+
+/// A batch of sealed subtrees. Verify the base and every entry before
+/// exposing any of them to another runtime. Persistence alone says
+/// nothing about native handles, mutable cells or closures in the inputs.
+pub(in crate::elab::lean_meta) fn share_imports(
+    leaves: &[Ref<'_>],
+    images: &lean_rt::images::Images,
+    imported_functions: usize,
+) -> Option<Vec<Obj>> {
+    fn collect<V: LazyValue + Send + Sync>(o: Ref<'_>, inputs: &mut Vec<Obj>) -> Option<Obj> {
+        let t = o.external::<LazyTrie<V>>()?.get();
+        if t.open.get() { return None; }
+        if let Some(tree) = t.built.get().or(t.eager.get()) {
+            inputs.push(tree.erase().to_owned());
+            return Some(tree.erase().to_owned());
+        }
+        let mut keep = |r: Ref<'static>| {
+            inputs.push(r.to_owned());
+            Persistent::of(r)
+        };
+        let base = match t.base { Some(b) => Some(keep(b.erase())?), None => None };
+        let pending = t.pending.borrow();
+        let pending = pending.borrow();
+        let entries = pending.entries[..t.len.get()].iter()
+            .map(|&(k, v)| Some((keep(k.erase())?, keep(v.erase())?)))
+            .collect::<Option<Box<[_]>>>()?;
+        let imported = ImportedTrie::<V> {
+            base, entries, built: Default::default(), value: std::marker::PhantomData,
+        };
+        Some(Obj::<External<_>>::new_sync(imported).erase())
+    }
+    let mut inputs = Vec::new();
+    let roots = leaves.iter().map(|&o| match o.external_word()?.0 {
+        K_LAZY_TRIE => collect::<SimpTheorem>(o, &mut inputs),
+        K_LAZY_INST_TRIE => collect::<InstanceEntry>(o, &mut inputs),
+        _ => None,
+    }).collect::<Option<Vec<_>>>()?;
+    lean_rt::containers::SendObjs::try_portable_with(inputs, images, |f| {
+        if (f as usize) < imported_functions { Ok(()) } else { Err("local function in an imported trie") }
+    }).ok()?;
+    Some(roots)
+}
+
+pub(in crate::elab::lean_meta) fn is_shared(o: Ref<'_>) -> bool {
+    o.external::<ImportedTrie<SimpTheorem>>().is_some() || o.external::<ImportedTrie<InstanceEntry>>().is_some()
 }
 
 /// The state of the import fold that makes lazy subtrees, and their counts.
@@ -140,7 +244,10 @@ pub(super) fn try_append_open<V: LazyValue>(
 
 /// Whether inserting under a root value defers: always in an import fold, else into a lazy subtree not built yet.
 pub(super) fn defers<V: LazyValue>(lazy: &LazyTries, child: Option<Ref<DiscrTrie<V::Lean>>>) -> bool {
-    lazy.folding || child.and_then(|c| c.external::<LazyTrie<V>>()).is_some_and(|l| l.get().built.get().is_none())
+    lazy.folding || child.is_some_and(|c| {
+        c.external::<LazyTrie<V>>().is_some_and(|l| l.get().built.get().is_none())
+            || c.external::<ImportedTrie<V>>().is_some_and(|l| l.get().built.get().is_none())
+    })
 }
 
 /// The root value under the entry's first key after a deferred insertion of it ([`defers`]) into `child`, the value
@@ -148,10 +255,11 @@ pub(super) fn defers<V: LazyValue>(lazy: &LazyTries, child: Option<Ref<DiscrTrie
 /// an import fold.
 pub(super) fn defer<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, child: Option<Obj<DiscrTrie<V::Lean>>>, keys: Ref<Array<DiscrKey>>, value: Ref<V::Lean>) -> R<Obj<DiscrTrie<V::Lean>>> {
     let check = checking(rt);
-    let lazy_child = child.as_ref().and_then(|c| c.borrow().external::<LazyTrie<V>>());
+    let imported = child.as_ref().and_then(|c| c.borrow().external::<ImportedTrie<V>>()).map(|l| l.get().local());
+    let lazy_child = child.as_ref().and_then(|c| c.borrow().external::<LazyTrie<V>>()).map(|l| l.get()).or(imported.as_ref());
     let eager = if check {
         let before = match lazy_child {
-            Some(l) => l.get().eager.get(),
+            Some(l) => l.eager.get(),
             None => child.as_ref().map(|c| c.clone().persist()),
         };
         let folding = std::mem::replace(&mut rt.host.exts.lazy_tries.folding, false);
@@ -165,8 +273,7 @@ pub(super) fn defer<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, child: Option<Obj<
     let entry = (persist_ref(keys), persist_ref(value));
     let open = rt.host.exts.lazy_tries.folding;
     let next = match lazy_child {
-        Some(l) => {
-            let t = l.get();
+        Some(t) => {
             let len = t.len.get();
             if t.open.get() && open {
                 let mut pending_ref = t.pending.borrow_mut();
@@ -304,10 +411,20 @@ fn force<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, l: Lazy<'_, V>) -> R<Ref<'sta
         None => (0, t.base),
     };
     let entries: Vec<Entry<V::Lean>> = pending.borrow().entries[from..len].to_vec();
+    let built = fold::<C, V>(rt, start, &entries)?.persist();
+    pending.borrow_mut().built.push((len, built));
+    t.built.set(Some(built));
+    rt.host.exts.lazy_tries.forced += 1;
+    Ok(built)
+}
+
+fn fold<C: Core, V: LazyValue>(
+    rt: &mut Rt<H<C>>, start: Option<Ref<DiscrTrie<V::Lean>>>, entries: &[Entry<V::Lean>],
+) -> R<Obj<DiscrTrie<V::Lean>>> {
     let folding = std::mem::replace(&mut rt.host.exts.lazy_tries.folding, false);
     let built = super::super::super::env::import_work(rt, |rt| -> R<Obj<DiscrTrie<V::Lean>>> {
         let mut node = start.map(|b| b.to_owned());
-        for &(keys, value) in &entries {
+        for &(keys, value) in entries {
             node = Some(match node {
                 None => create::<C, V>(rt, keys, value, 1),
                 Some(n) => insert::<C, V>(rt, keys, value, 1, n)?,
@@ -316,19 +433,19 @@ fn force<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, l: Lazy<'_, V>) -> R<Ref<'sta
         Ok(node.expect("a lazy subtree's entry"))
     });
     rt.host.exts.lazy_tries.folding = folding;
-    let built = built?.persist();
-    pending.borrow_mut().built.push((len, built));
-    t.built.set(Some(built));
-    rt.host.exts.lazy_tries.forced += 1;
-    Ok(built)
+    built
+}
+
+fn read<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, o: Ref<'_>) -> R<Option<Ref<'static, DiscrTrie<V::Lean>>>> {
+    if let Some(l) = o.external::<LazyTrie<V>>() {
+        return force::<C, V>(rt, l).map(Some);
+    }
+    o.external::<ImportedTrie<V>>().map(|l| l.get().force(rt)).transpose()
 }
 
 /// A theorem trie's root value as Leap's typed readers take it: the subtree a lazy one stands for, built.
 pub(in crate::elab::lean_meta) fn resolved<'a, C: Core>(rt: &mut Rt<H<C>>, t: Ref<'a, SimpTrie>) -> R<Ref<'a, SimpTrie>> {
-    match t.external::<LazyTrie<SimpTheorem>>() {
-        Some(l) => Ok(force::<C, SimpTheorem>(rt, l)?),
-        None => Ok(t),
-    }
+    Ok(read::<C, SimpTheorem>(rt, t.erase())?.unwrap_or(t))
 }
 
 /// An instance trie's root value as Leap's typed readers take it: the subtree a lazy one stands for, built.
@@ -336,48 +453,32 @@ pub(in crate::elab::lean_meta) fn resolved_instance<'a, C: Core>(
     rt: &mut Rt<H<C>>,
     t: Ref<'a, DiscrTrie<lean::MetaInstanceEntry>>,
 ) -> R<Ref<'a, DiscrTrie<lean::MetaInstanceEntry>>> {
-    match t.external::<LazyTrie<InstanceEntry>>() {
-        Some(l) => Ok(force::<C, InstanceEntry>(rt, l)?),
-        None => Ok(t),
-    }
+    Ok(read::<C, InstanceEntry>(rt, t.erase())?.unwrap_or(t))
 }
 
 /// [`resolved`] for a root value read with its values as any values (`getMatchCore`'s override).
 pub(in crate::elab::lean_meta) fn resolved_any<'a, C: Core>(rt: &mut Rt<H<C>>, t: Ref<'a, DiscrTrie<Any>>) -> R<Ref<'a, DiscrTrie<Any>>> {
-    if let Some(l) = t.external::<LazyTrie<SimpTheorem>>() {
-        return Ok(force::<C, SimpTheorem>(rt, l)?.erase_values());
-    }
-    if let Some(l) = t.external::<LazyTrie<InstanceEntry>>() {
-        return Ok(force::<C, InstanceEntry>(rt, l)?.erase_values());
-    }
+    if let Some(built) = read::<C, SimpTheorem>(rt, t.erase())? { return Ok(built.erase_values()); }
+    if let Some(built) = read::<C, InstanceEntry>(rt, t.erase())? { return Ok(built.erase_values()); }
     Ok(t)
 }
 
 /// [`resolved`] for an owned root value.
 pub(super) fn resolved_owned<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, t: Obj<DiscrTrie<V::Lean>>) -> R<Obj<DiscrTrie<V::Lean>>> {
-    match t.borrow().external::<LazyTrie<V>>() {
-        Some(l) => force::<C, V>(rt, l).map(|b| b.to_owned()),
-        None => Ok(t),
-    }
+    Ok(read::<C, V>(rt, t.borrow().erase())?.map_or(t, |b| b.to_owned()))
 }
 
 /// The plain value of a lazy subtree, for a compacted region: the subtree built. None for another object.
 pub(in crate::elab::lean_meta) fn value<C: Core>(rt: &mut Rt<H<C>>, o: Ref) -> R<Option<Obj>> {
-    if let Some(l) = o.external::<LazyTrie<SimpTheorem>>() {
-        return Ok(Some(force::<C, SimpTheorem>(rt, l)?.to_owned().erase()));
-    }
-    if let Some(l) = o.external::<LazyTrie<InstanceEntry>>() {
-        return Ok(Some(force::<C, InstanceEntry>(rt, l)?.to_owned().erase()));
-    }
+    if let Some(built) = read::<C, SimpTheorem>(rt, o)? { return Ok(Some(built.to_owned().erase())); }
+    if let Some(built) = read::<C, InstanceEntry>(rt, o)? { return Ok(Some(built.to_owned().erase())); }
     Ok(None)
 }
 
 /// Constructor tag of the `DiscrTree.Trie` lazy subtree `o` stands for (0 = `chain`, 1 = `node`).
 pub(in crate::elab::lean_meta) fn tag<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>) -> R<usize> {
-    if let Some(l) = o.external::<LazyTrie<SimpTheorem>>() {
-        return Ok(force::<C, SimpTheorem>(rt, l)?.tag() as usize);
-    }
-    let built = force::<C, InstanceEntry>(rt, o.external::<LazyTrie<InstanceEntry>>().expect("a lazy subtree"))?;
+    if let Some(built) = read::<C, SimpTheorem>(rt, o)? { return Ok(built.tag() as usize); }
+    let built = read::<C, InstanceEntry>(rt, o)?.expect("a lazy subtree");
     Ok(built.tag() as usize)
 }
 
@@ -392,10 +493,8 @@ pub(in crate::elab::lean_meta) fn field<'a, C: Core>(rt: &mut Rt<H<C>>, o: Ref<'
             _ => lean_rt::interp::trap(format!("Trie field {i}")),
         }
     }
-    if let Some(l) = o.external::<LazyTrie<SimpTheorem>>() {
-        return field_of(force::<C, SimpTheorem>(rt, l)?, i);
-    }
-    let built = force::<C, InstanceEntry>(rt, o.external::<LazyTrie<InstanceEntry>>().expect("a lazy subtree"))?;
+    if let Some(built) = read::<C, SimpTheorem>(rt, o)? { return field_of(built, i); }
+    let built = read::<C, InstanceEntry>(rt, o)?.expect("a lazy subtree");
     field_of(built, i)
 }
 
@@ -424,9 +523,9 @@ fn continuation<V: LazyValue>(old: Option<Ref<DiscrTrie<V::Lean>>>, new: Ref<Dis
             if n.base.is_some() { return None; }
             0
         }
-        Some(old) => match old.external::<LazyTrie<V>>() {
-            Some(o) => {
-                let o = o.get();
+        Some(old) => {
+            let imported = old.external::<ImportedTrie<V>>().map(|l| l.get().local());
+            if let Some(o) = old.external::<LazyTrie<V>>().map(|l| l.get()).or(imported.as_ref()) {
                 let len = o.len.get();
                 if !same_base(o.base) || len > new_len { return None; }
                 let op = o.pending.borrow().clone();
@@ -435,10 +534,8 @@ fn continuation<V: LazyValue>(old: Option<Ref<DiscrTrie<V::Lean>>>, new: Ref<Dis
                     if !q.entries[..len].iter().zip(&p.entries[..len]).all(|(a, b)| a.0.same(b.0) && a.1.same(b.1)) { return None; }
                 }
                 len
-            }
-            None if n.base.is_some_and(|b| b.same(old)) => 0,
-            None => return None,
-        },
+            } else if n.base.is_some_and(|b| b.same(old)) { 0 } else { return None; }
+        }
     };
     Some(Continuation { base: n.base, entries: p.entries[..new_len].to_vec(), old_len })
 }
@@ -752,4 +849,75 @@ pub(in crate::elab::lean_meta) fn rebuild_from_graph<C: Core>(
 
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(simp_trie_added::<C>());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elab::{Elab, lean_meta, proof_worker::ProofWorker};
+    use crate::meta::Meta as NativeMeta;
+    use lean_rt::view::Nat;
+
+    fn instance(keys: &Obj<Array<DiscrKey>>, index: usize) -> Obj<lean::MetaInstanceEntry> {
+        let value = Obj::<lean::Expr>::bvar_impl(0, Obj::<Nat>::small(index));
+        Obj::<lean::MetaInstanceEntry>::new(keys.clone(), value, Obj::<Nat>::small(10), Obj::none(), Obj::empty(), 0)
+    }
+
+    #[test]
+    #[ignore = "requires a matching LeapMeta toolchain image"]
+    fn proof_runtime_shares_a_sealed_prefix_and_keeps_each_suffix_local() {
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            lean_meta::set_imports(&["Lean".into()]);
+            let fresh = || Elab::new(NativeMeta::new(
+                crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
+            ));
+            let mut main = fresh();
+            let (source, packet) = {
+                let mut layer = lean_meta::Meta::enter(&mut main).unwrap();
+                let rt = &mut layer.rt;
+                rt.host.exts.lazy_tries.check = Some(false);
+                rt.host.exts.lazy_tries.folding = true;
+                let keys = Obj::array_of([Obj::<DiscrKey>::star()].into_iter());
+                let entry = instance(&keys, 0);
+                let trie = defer::<_, InstanceEntry>(rt, None, keys.borrow(), entry.borrow()).unwrap();
+                let state = Obj::ctor(0, [trie.clone().erase(), trie.clone().erase()], 0);
+                assert!(lean_meta::proof_graph::portable_import(rt, state.borrow()).is_none());
+                rt.host.exts.lazy_tries.folding = false;
+                seal(rt).unwrap();
+                let packet = lean_meta::proof_graph::portable_import(rt, state.borrow()).unwrap();
+                let root = packet.as_slice()[0].borrow();
+                assert!(root.field(0).same(root.field(1)));
+                let shared = root.field(0).external::<ImportedTrie<InstanceEntry>>().unwrap();
+                assert!(shared.get().built.get().is_none());
+                let cell = rt.new_ref(Obj::scalar(0));
+                let local = Obj::ctor(0, [trie.clone().erase(), cell.erase()], 0);
+                assert!(lean_meta::proof_graph::portable_import(rt, local.borrow()).is_none());
+                (trie, packet)
+            };
+            let runtime = lean_meta::ProofRuntime::capture(&mut main).unwrap();
+            let worker = ProofWorker::start_native(runtime, fresh).unwrap();
+            let copy = packet.clone();
+            let remote = worker.submit(move |e| {
+                let mut layer = lean_meta::Meta::enter(e).unwrap();
+                let rt = &mut layer.rt;
+                rt.host.exts.lazy_tries.check = Some(false);
+                let old = copy.as_slice()[0].borrow().field(0).downcast().unwrap();
+                let keys = Obj::array_of([Obj::<DiscrKey>::star()].into_iter());
+                let entry = instance(&keys, 1);
+                let new = defer::<_, InstanceEntry>(rt, Some(old.to_owned()), keys.borrow(), entry.borrow()).unwrap();
+                let change = continuation::<InstanceEntry>(Some(old), new.borrow()).unwrap();
+                assert_eq!((change.old_len, change.entries.len()), (1, 2));
+                assert!(old.external::<ImportedTrie<InstanceEntry>>().unwrap().get().built.get().is_none());
+                let concrete = resolved_instance(rt, new.borrow()).unwrap();
+                assert_eq!(concrete.erase().field(0).array_size(), 2);
+                resolved_instance(rt, old).unwrap().addr()
+            }).unwrap().recv().unwrap();
+            let mut layer = lean_meta::Meta::enter(&mut main).unwrap();
+            let shared = packet.as_slice()[0].borrow().field(1);
+            let root = resolved_instance(&mut layer.rt, shared.downcast().unwrap()).unwrap();
+            assert_eq!(root.addr(), remote);
+            let expected = resolved_instance(&mut layer.rt, source.borrow()).unwrap();
+            assert_eq!(differ(root, expected), None);
+        }).unwrap().join().unwrap();
+    }
 }

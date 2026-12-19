@@ -41,6 +41,7 @@ impl ProofRuntime {
             "Leap.closedTermsBefore",
             "Leap.compileNGenCounts",
         ]).filter_map(|name| rt.find_str(name)).collect::<Vec<_>>();
+        let env_seed = env::capture_worker_env_seed(rt, &expected_extensions);
         Ok(Self {
             path,
             images: rt.host.im.clone(),
@@ -49,13 +50,13 @@ impl ProofRuntime {
             local_registry: rt.shared_local_registry(),
             bootstrap: std::sync::Arc::new(super::WorkerBootstrap::capture(rt)),
             build_entries: env::visible_build_entry_sources(rt),
-            env_seed: env::capture_worker_env_seed(rt),
+            env_seed,
             precompiled: std::sync::Arc::new(super::precompiled::ProofPrecompiled::capture()),
         })
     }
 
     /// Take the captured persistent `import_built` entries for the worker’s first environment.
-    pub(crate) fn take_import_built(&mut self) -> Vec<(usize, lean_rt::containers::SendObjs, bool)> {
+    pub(in crate::elab) fn take_import_built(&mut self) -> env::ProofImportStates {
         std::mem::take(&mut self.env_seed.import_built)
     }
 

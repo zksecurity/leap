@@ -9,6 +9,56 @@ use lean_rt::interp::Rt;
 use lean_rt::obj::{Obj, ObjKind, Ref};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+/// Imported extension states have no term translation step. Keep their
+/// immutable graph intact, replacing only the paths to sealed local tries.
+/// Check all other externals before handing the result to the Send verifier:
+/// even a thread-safe expression handle can name a runtime-local slot.
+pub(super) fn portable_import<C: Core>(rt: &mut Rt<MetaHost<C>>, root: Ref<'_>) -> Option<SendObjs> {
+    use super::simp::trie::lazy;
+    let images = rt.host.im.clone();
+    if let Ok(roots) = SendObjs::try_portable_with(vec![root.to_owned()], &images, |f| rt.check_closure_transfer(f)) {
+        return Some(roots);
+    }
+    let mut pending = vec![(root, false)];
+    let mut seen = FxHashSet::default();
+    let mut changed = FxHashSet::default();
+    let mut parents = Vec::new();
+    let mut leaves = Vec::new();
+    while let Some((o, ready)) = pending.pop() {
+        if ready {
+            if o.children().any(|c| changed.contains(&c.addr())) {
+                changed.insert(o.addr());
+                parents.push(o);
+            }
+            continue;
+        }
+        if o.is_scalar() || (o.is_persistent() && rt.host.hs.immutable_image_contains(&images, o.addr()))
+            || !seen.insert(o.addr()) { continue; }
+        match o.object_kind() {
+            ObjKind::Ctor(_) | ObjKind::Array | ObjKind::Closure => {
+                if let Some(closure) = o.closure() { rt.check_closure_transfer(closure.fun_id()).ok()?; }
+                pending.push((o, true));
+                pending.extend(o.children().map(|c| (c, false)));
+            }
+            ObjKind::External if lazy::is_shared(o) => {}
+            ObjKind::External => {
+                changed.insert(o.addr());
+                leaves.push(o);
+            }
+            ObjKind::Ref | ObjKind::Thunk | ObjKind::Task | ObjKind::Promise => return None,
+            _ => {}
+        }
+    }
+    let imports = lazy::share_imports(&leaves, &images, rt.imported_function_count())?;
+    let mut replaced: FxHashMap<_, _> = leaves.iter().map(|l| l.addr()).zip(imports).collect();
+    for parent in parents {
+        let copy = map_children(parent, |o| replaced.get(&o.addr()).cloned().unwrap_or_else(|| o.to_owned()));
+        replaced.insert(parent.addr(), copy);
+    }
+    let result = replaced.remove(&root.addr()).unwrap_or_else(|| root.to_owned());
+    SendVerifier::new(&images).try_wrap(vec![result]).ok()
+}
+
 /// Cross-step cache on the main thread for monotonic `BranchLeanGraph` captures.
 /// Every cached source address is kept alive by `kept_source_roots` so addresses are never reused.
 #[derive(Default)]
@@ -101,7 +151,8 @@ impl BranchLeanGraph {
             }
             let handle_kind = o.external_word().map(|(k, _)| k & 0xff);
             let persistent = o.is_persistent();
-            let root = handle_kind == Some(super::lazy_value::K_LAZY_EXPR) && o.is_sendable_external();
+            let root = (handle_kind == Some(super::lazy_value::K_LAZY_EXPR) && o.is_sendable_external())
+                || (handle_kind.is_some() && super::simp::trie::lazy::is_shared(o));
             if root || (persistent && rt.host.hs.immutable_image_contains(&rt.host.im, o.addr())) {
                 image_roots.insert(o.addr());
                 continue;
@@ -416,6 +467,10 @@ fn copy_with_children(o: Ref<'_>, image_roots: &FxHashSet<usize>, shared_roots: 
         if old.is_scalar() || image_roots.contains(&old.addr()) || shared_roots.contains(&old.addr()) { old.to_owned() }
         else { memo.get(&old.addr()).expect("mapped child").clone() }
     };
+    map_children(o, mapped)
+}
+
+fn map_children<'a>(o: Ref<'a>, mapped: impl Fn(Ref<'a>) -> Obj) -> Obj {
     match o.object_kind() {
         ObjKind::Ctor(_) => {
             let mut copy = o.copy_ctor();
