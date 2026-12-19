@@ -93,15 +93,6 @@ fn observe(mapped: &Mapped) -> (&[u8], bool) {
 fn mapped_bytes(mapped: &Mapped) -> &[u8] {
     mapped.read()
 }
-/// A file's bytes in 8-byte aligned heap storage.
-#[cfg(test)]
-struct Words(Vec<u64>, usize);
-#[cfg(test)]
-impl AsRef<[u8]> for Words {
-    fn as_ref(&self) -> &[u8] {
-        &bytemuck::cast_slice(self.0.as_slice())[..self.1]
-    }
-}
 pub(crate) struct Image {
     pub count: usize,
     pub sections: Vec<Data>,
@@ -237,7 +228,7 @@ pub(crate) fn read_directory(all: &[u8], source: (u64, u64), fingerprint: u64) -
     if end != file_len
         || counts[EXTRA - 1] > u32::MAX as usize
         || counts[LEVEL_ARGS - 1] >= (1 << 31)
-        || counts[WIDE_MASKS - 1] >= (1 << 31) - 1
+        || counts[WIDE_MASKS - 1] >= (1 << 31)
         || counts[NATS - 1] > u32::MAX as usize
         || counts[STRS - 1] > u32::MAX as usize
         || counts[FREE_BOUNDS - 1] > counts[PACKED_NODES - 1]
@@ -330,10 +321,5 @@ impl Image {
 mod writer;
 pub(crate) use writer::Writer;
 
-/// `bytes` as a backing for [`Image::load`]: a copy in 8-byte aligned heap storage.
 #[cfg(test)]
-pub(crate) fn owned(bytes: &[u8]) -> Backing {
-    let mut words = vec![0u64; bytes.len().div_ceil(8)];
-    bytemuck::cast_slice_mut::<u64, u8>(words.as_mut_slice())[..bytes.len()].copy_from_slice(bytes);
-    Arc::new(Words(words, bytes.len()))
-}
+include!("../tests/unit/flat.rs");

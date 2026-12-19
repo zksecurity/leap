@@ -13,6 +13,7 @@ transitions satisfy at every site return outside the limits group. -/
 namespace Leap.EndStatement
 
 open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.Statement Leap.Host Leap.Host.Occurrence Leap.Host.Generated
+open Leap.Host.Transfer (ArcReplyOK)
 
 /-! ### A body's run consumes a prefix of its cursor -/
 
@@ -98,11 +99,9 @@ theorem siteEffect_fineRowOK {p : Nat} {owner : Activation p} {tls : ThreadLocal
   case hintTailCapacity => exact h.1
   case cacheCapacity => exact h.1
   case mutexNew m =>
-    cases m
-    · obtain ⟨rfl, -⟩ := h; rfl
-    · obtain ⟨rfl, -⟩ := h; rfl
-    · obtain ⟨rfl, -⟩ := h; rfl
-    · obtain ⟨rfl, -⟩ := h; rfl
+    cases m with
+    | idle => rcases h.1 with ⟨rfl, -⟩ | ⟨rfl, -⟩ <;> rfl
+    | _ => obtain ⟨rfl, -⟩ := h; rfl
   all_goals trivial
 
 theorem FineRowOK.exclusiveOK {r : ReplyAt Generated.signature} (h : FineRowOK r) : FinePages.ExclusiveOK r := by
@@ -136,7 +135,7 @@ theorem Run.cursor_fineRowOK (hH : WellBehavedHost H) (r : Run b H) {j : Nat} (h
       split at heff
       · -- limits group: its sites carry no reply-value clause
         obtain ⟨site, arg, reply, ticket⟩ := x
-        cases site <;> first | trivial | (simp [Label.group, Site.group] at *)
+        cases site <;> trivial
       · obtain ⟨tls, -, heff⟩ := heff
         exact siteEffect_fineRowOK heff
     · cases hdr
@@ -150,15 +149,17 @@ theorem gread_ok {σ : Signature} {k : σ.Site} {arg : σ.Arg k} {v : σ.Reply k
   exact (takeReply_ok_iff k arg v q rest).1 h'
 
 /-- A proof-side classification: the cut keys whose simple-host rule keeps the reply state, and constrains the reply at most through the fine
-rows: memory, the claim queue, `BufWriter::new`, the mapped image, `Arc::get_mut`, the page cache except `pagesGet`,
+rows: memory, the claim queue, `BufWriter::new`, the mapped image, Arc operations, the page cache except `pagesGet`,
 and limits. -/
 def keepsReplyState : PureSite → Bool
   | .vecCapacity _ | .mapCapacity _ | .storeSize | .claimRange | .claimQueueNew | .bufNew | .mappedAligned
-  | .arcGetMut _ | .pagesNew _ | .pagesTrim _ | .pagesShare _ | .pagesRenewed _ | .pagesBytes _ | .pagesIsShared _
+  | .stagingLockNew | .stagingLock | .stagingUnlock
+  | .arcGetMut _ | .arcStrongCount _ | .arcPtrEqImage | .idleMutexNew
+  | .pagesNew _ | .pagesTrim _ | .pagesShare _ | .pagesRenewed _ | .pagesBytes _ | .pagesIsShared _
   | .limitsDeclaring | .cancelNever | .cancelPoll => true
   | .nextCheckpoint | .checkersRun | .handleWait | .catchWorker _ | .stagedCreate | .bufWriteAll
   | .bufStreamPosition | .bufSeek | .bufFlush | .bufIntoInner | .fileSyncAll | .fsRename | .fsRemoveFile
-  | .arcStrongCount _ | .arcPtrEqImage | .pagesGet _ => false
+  | .pagesGet _ => false
 
 /-- Obligation 3 at the keys that keep the reply state: a returning fine run on replies obeying their rows replies
 what the simple host's rule allows, in every reply state. -/
@@ -190,7 +191,13 @@ theorem fineOp_replyOK_stateless (closures : PureClosures) (owner : Option Input
   case claimRange => exact .claimRange
   case claimQueueNew => exact .claimQueueNew
   case bufNew => exact .bufNew
+  case stagingLockNew => exact .stagingLockNew
+  case stagingLock => exact .stagingLock
+  case stagingUnlock => exact .stagingUnlock
   case mappedAligned => exact .mappedAligned
+  case arcStrongCount => exact .arcStrongCount
+  case arcPtrEqImage => exact .arcPtrEqImage
+  case idleMutexNew => exact .idleMutexNew
   case pagesBytes => exact .pagesBytes
   case pagesIsShared => exact .pagesIsShared
   case limitsDeclaring => exact .limitsDeclaring
@@ -208,23 +215,5 @@ theorem simpleReplies_of_stateless {closures : PureClosures} {owner : Option Inp
   | cons r cs ih =>
     exact .cons (h r List.mem_cons_self σ) (ih (fun x hx => h x (List.mem_cons_of_mem _ hx)))
 
-/-- A public return whose coarse cursor uses only keys that keep the reply state: the cursor obeys the simple host's
-rules from every reply state, on a well-behaved host. -/
-theorem Run.pureEntry_stateless (hH : WellBehavedHost H) (r : Run b H) {j : Nat} (hj : j < r.log.length)
-    {owner : Activation r.p} {c : Call} {a : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c a ret}
-    (hl : r.log[j] = ⟨owner, .leaveABI c a ret out⟩) (E : CoarseEntry c a)
-    (same : Body.SameHistories (sessionEntryCode c a).body (E.body.expand Twin.fineOp)) :
-    ∃ cs, pureSessionProgram.entry c (SessionArgs.toSimple c a) cs =
-        .ok (simplePack c (SessionArgs.toSimple c a) ret (SessionWriteback.toSimple c a ret out), []) ∧
-      (AllReplies (fun x : ReplyAt pureSignature => keepsReplyState x.site = true) cs →
-        ∀ σ, SimpleReplies pureSessionProgram.closures (Call.targetInput c) σ cs σ) := by
-  obtain ⟨cs, hentry, hreal⟩ := r.pureEntry hj hl E same
-  refine ⟨cs, hentry, fun hst σ => simpleReplies_of_stateless ?_ σ⟩
-  have hrow := r.cursor_fineRowOK hH (Nat.le_of_lt hj) owner
-  have key := RealizedBy.allReplies (P := fun x : ReplyAt pureSignature => keepsReplyState x.site = true → ∀ σ,
-      ReplyOK pureSessionProgram.closures (Call.targetInput c) σ x σ)
-    (fun k a q v mid run hq t hk σ =>
-      fineOp_replyOK_stateless pureSessionProgram.closures (Call.targetInput c) hk run hq σ t) hreal hrow
-  exact fun x hx => key x hx (hst x hx)
 
 end Leap.EndStatement

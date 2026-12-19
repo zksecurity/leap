@@ -7,9 +7,9 @@ public import Metalean.Checker.Value.Projection
 public import Metalean.Checker.Value.RawSound
 
 /-!
-# End statement §2: Reading Rust syntax into `Metalean`
+# End statement: Reading Rust syntax into `Metalean`
 
-Transcribes `ideas/kernel-end-statement.md` §§2.1–2.3 (`NameKeyDenotes`, `RoleCoord`,
+Reading Rust syntax into `Metalean` (`NameKeyDenotes`, `RoleCoord`,
 `IndBlockDecor`, `BindingTable`, `ReadScope`, `World`, `RawUnivDenotes`, `UnivDenotes`,
 `LocalTele`, `recrHeadSpecWithPerm`, `denoteCoord`, named literal expansions `C/N/L/S`,
 `liftFree`, `StageOwnerOK`, `splitFields`, `ExprDenotes`, `TypedRead`) for M1–M3.
@@ -28,11 +28,11 @@ open Aeneas Aeneas.Std Metalean Metalean.Checker.Value CategoryTheory
 /-! ### UTF-8 / BigUint / UniverseArgs surface adapters -/
 
 /-- Exact nonnegative natural value of a `num_bigint::BigUint` (`BigUint.val` in `TypesExternal`). -/
-def BigUint.toNat (k : BigUint) : Nat := k.val
+def _root_.Leap.Statement.BigUint.toNat (k : Leap.Statement.BigUint) : Nat := k.val
 
-/-! ### §2.1 Names, occurrences, and role-coordinate bindings -/
+/-! ### Names, occurrences, and role-coordinate bindings -/
 
-/-- `pre` includes the known private `PUnit` seed (§2.1).
+/-- `pre` includes the known private `PUnit` seed.
 `resolve` and `support` are tied to the physical captured arena and cut placements by
 `ScopeResolveEq` in `Realizes.lean`. -/
 structure BindingTable {ζ : Sigs} (E : Env ζ) (pre : punitEnv.as ⟶ E.as) where
@@ -44,7 +44,7 @@ structure BindingTable {ζ : Sigs} (E : Env ζ) (pre : punitEnv.as ⟶ E.as) whe
     rc.entryIndex ≠ ((Head.here : Head punitSigs (.inductive PUnit.sig)).map pre.sigs).position
   support : Lean.Name → Option Occurrence
 
-/-- Private formation stage kind for a `ReadScope` (§2.1, §3.2). -/
+/-- Private formation stage kind for a `ReadScope`. -/
 inductive FormationStage where
   | completed
   | familyStage
@@ -52,15 +52,15 @@ inductive FormationStage where
   | recRuleZeroStage
   deriving DecidableEq, Repr
 
-/-- Captured M1–M3 read scope: epoch, event index, captured physical arenas, and stage (§2.1). -/
+/-- Captured M1–M3 read scope: epoch, event index, captured physical arenas, and stage. -/
 structure ReadScope where
-  epoch : InputId
+  epoch : Leap.Statement.InputId
   eventIdx : Nat
   arenas : CapturedArenas
   stage : FormationStage
 
 /-- Logical world at a history cut: seed environment extending `punitEnv`, endpoint environment `E`
-extending `seedEnv`, and scope-indexed `BindingTable`s (§2.1). -/
+extending `seedEnv`, and scope-indexed `BindingTable`s. -/
 structure World where
   ζseed : Sigs
   ζ : Sigs
@@ -70,7 +70,7 @@ structure World where
   aboveSeed : Env.Prefix seedEnv E
   atScope : ReadScope → BindingTable E (Env.Prefix.trans seedFromPUnit aboveSeed)
 
-/-- Denotation of a `RoleCoord` at universe arguments `us` (`ideas/kernel-end-statement.md` §2.3).
+/-- Denotation of a `RoleCoord` at universe arguments `us`.
 Returns `none` on missing decoration or incorrect level arity. -/
 noncomputable def denoteCoord {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     (B : BindingTable E pre) {ℓ : Nat}
@@ -100,15 +100,15 @@ noncomputable def denoteCoord {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.
   | .quotLift η => (quotHeadSpec E η .lift us).map HeadSpec.term
   | .quotInd η => (quotHeadSpec E η .ind us).map HeadSpec.term
 
-/-! ### Named literal expansions `C`, `N`, `L`, `S` (§2.3) -/
+/-! ### Named literal expansions `C`, `N`, `L`, `S` -/
 
-/-- `C(k, us)`: designated support-name head expansion in `Option` (§2.3). -/
+/-- `C(k, us)`: designated support-name head expansion in `Option`. -/
 noncomputable def litC {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     (B : BindingTable E pre) {ℓ : Nat} (k : Lean.Name) (us : List (Level ℓ)) :
     Option (Expr ζ ℓ 0) :=
   B.support k >>= B.coord >>= fun rc => denoteCoord E B rc us
 
-/-- `N(k)`: named Peano expansion of natural literal `k` (§2.3). -/
+/-- `N(k)`: named Peano expansion of natural literal `k`. -/
 noncomputable def litN {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     (B : BindingTable E pre) {ℓ : Nat} : Nat → Option (Expr ζ ℓ 0)
   | 0 => litC E B `Nat.zero List.nil
@@ -117,7 +117,7 @@ noncomputable def litN {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     let n ← litN E B k
     pure (.app s n)
 
-/-- `L(cs)`: named `List Char` expansion of Unicode scalar list `cs` (§2.3). -/
+/-- `L(cs)`: named `List Char` expansion of Unicode scalar list `cs`. -/
 noncomputable def litL {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     (B : BindingTable E pre) {ℓ : Nat} : List Char → Option (Expr ζ ℓ 0)
   | [] => do
@@ -132,7 +132,7 @@ noncomputable def litL {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     let tl ← litL E B cs
     pure (.app (.app (.app cons_ ch) (.app ofNat n)) tl)
 
-/-- `S(text)`: named `String.ofList (L(text.toList))` expansion of string literal `text` (§2.3). -/
+/-- `S(text)`: named `String.ofList (L(text.toList))` expansion of string literal `text`. -/
 noncomputable def litS {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     (B : BindingTable E pre) {ℓ : Nat} (text : String) : Option (Expr ζ ℓ 0) := do
   let ofL ← litC E B `String.ofList List.nil
@@ -141,65 +141,64 @@ noncomputable def litS {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
 
 /-! ### `liftFree`, `StageOwnerOK`, `splitFields`, `ExprDenotes`, and `TypedRead` -/
 
-/-- Lift a query free-variable map under one additional local binder (§2.3). -/
+/-- Lift a query free-variable map under one additional local binder. -/
 def liftFree {n : Nat} (φ : U32 → Option (Var n)) : U32 → Option (Var (n + 1)) :=
   fun f => (φ f).map Fin.castSucc
 
 /-- Declarative structural reading of a Rust `Expr` handle `e` under duplicate-free universe
 parameters `ps`, let-bearing local telescope `Ξ : LocalTele ζ ps.length n m`, and optional
-query free-variable map `φ : U32 → Option (Var n)` (empty for all declarations)
-(`ideas/kernel-end-statement.md` §2.3). -/
+query free-variable map `φ : U32 → Option (Var n)` (empty for all declarations). -/
 inductive ExprDenotes {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ) {pre : punitEnv.as ⟶ E.as}
     (B : BindingTable E pre)
     (nodes : Nat → Option Kernel.expr_ast.Node)
     (levels : Nat → Option Kernel.level_ast.Univ)
     (ps : List U32) (hnodup : ps.Nodup) :
-    {n m : Nat} → LocalTele ζ ps.length n m → (U32 → Option (Var n)) →
+    {n m : Nat} → LocalContext ζ ps.length n m → (U32 → Option (Var n)) →
     U32 → Expr ζ ps.length n → Prop where
-  | bound {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e} {idx : U32} (hlt : idx.val < n) :
+  | bound {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e} {idx : U32} (hlt : idx.val < n) :
       nodes e.val = some (.Bound idx) →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.var ⟨n - 1 - idx.val, by omega⟩)
-  | free {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e fv v} :
+  | free {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e fv v} :
       nodes e.val = some (.Free fv) → φ fv = some v →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.var v)
-  | sort {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e l u} :
+  | sort {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e l u} :
       nodes e.val = some (.«Sort» l) → UnivDenotes levels ps hnodup l u →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.sort u)
-  | const {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e cname us ls occ rc t} :
+  | const {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e cname us ls occ rc t} :
       nodes e.val = some (.Const cname us) →
       B.resolve cname = some occ → B.coord occ = some rc →
       List.Forall₂ (UnivDenotes levels ps hnodup) (UniverseArgs.toList us) ls →
       denoteCoord E B rc ls = some t →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e t.wkClosed
-  | app {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e f a f' a'} :
+  | app {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e f a f' a'} :
       nodes e.val = some (.App f a) →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ f f' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ a a' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.app f' a')
-  | lam {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e t b t' b'} :
+  | lam {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t b t' b'} :
       nodes e.val = some (.Lam t b) →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ t t' →
       ExprDenotes E K B nodes levels ps hnodup (Ξ.snocVar t') (liftFree φ) b b' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.lam t' b')
-  | pi {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e t b t' b'} :
+  | pi {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t b t' b'} :
       nodes e.val = some (.Pi t b) →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ t t' →
       ExprDenotes E K B nodes levels ps hnodup (Ξ.snocVar t') (liftFree φ) b b' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.forallE t' b')
-  | letE {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e t v b t' v' b'} :
+  | letE {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t v b t' v' b'} :
       nodes e.val = some (.Let t v b) →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ t t' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ v v' →
       ExprDenotes E K B nodes levels ps hnodup (Ξ.snocLet t' v') (liftFree φ) b b' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.letE t' v' b')
-  | natLit {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e k t} :
+  | natLit {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e k t} :
       nodes e.val = some (.Nat k) → litN E B k.val = some t →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e t.wkClosed
-  | strLit {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ e s t} :
+  | strLit {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e s t} :
       nodes e.val = some (.Str s) → litS E B s = some t →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e t.wkClosed
   | proj {ι : IndSig} {η : Head ζ (.inductive ι)} {n m : Nat}
-      {Ξ : LocalTele ζ ps.length n m} {φ e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx d} :
+      {Ξ : LocalContext ζ ps.length n m} {φ e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx d} :
       nodes e.val = some (.Proj owner idx s) →
       B.resolve owner = some occ → B.coord occ = some (.ind η sSort) →
       B.indDecor η = some d → (∀ c' : Fin (ι.nctors sSort), c' = c) →
@@ -214,7 +213,7 @@ inductive ExprDenotes {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ) {pre : punit
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e
         (canonicalProjTerm E η (Head.here.map pre.sigs) sSort c hi ls v ps_raw fieldIdx s')
 
-/-- Universal typed reading judgment `TypedRead` (`ideas/kernel-end-statement.md` §2.3):
+/-- Universal typed reading judgment `TypedRead`:
 `h` reads as `r`, `r[σ]` has type `T` in `Ξ.toCtx` under `K`, and every alternate reading `r'`
 of `h` is typed-equal to `r[σ]` at `T` under `K`. -/
 def TypedRead {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ) {pre : punitEnv.as ⟶ E.as}
@@ -222,7 +221,7 @@ def TypedRead {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ) {pre : punitEnv.as �
     (nodes : Nat → Option Kernel.expr_ast.Node)
     (levels : Nat → Option Kernel.level_ast.Univ)
     (ps : List U32) (hnodup : ps.Nodup)
-    {n m : Nat} (Ξ : LocalTele ζ ps.length n m) (φ : U32 → Option (Var n))
+    {n m : Nat} (Ξ : LocalContext ζ ps.length n m) (φ : U32 → Option (Var n))
     (h : U32) (r : Expr ζ ps.length n) (T : Expr ζ ps.length m) : Prop :=
   let R := ExprDenotes E K B nodes levels ps hnodup Ξ φ
   let σ := Ξ.letSubst

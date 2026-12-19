@@ -161,7 +161,9 @@ theorem toExpr_shift {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     split at h
     · next hi =>
       cases Option.some.inj h
-      simp only [RawTerm.shift, RawTerm.toExpr, Expr.rename, renShift]
+      change (RawTerm.shift cutoff amount (RawTerm.bound i)).toExpr D m =
+        some (Expr.var (renShift n m cutoff amount hm ⟨n - 1 - i, by omega⟩))
+      simp only [RawTerm.shift, RawTerm.toExpr, renShift]
       by_cases hlt : i < cutoff
       · have hlt' : i < m := by omega
         have hnot : ¬ (n - 1 - i < n - cutoff) := by omega
@@ -181,7 +183,8 @@ theorem toExpr_shift {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     intro n m cutoff amount hm e _ h
     simp only [RawTerm.toExpr, Option.map_eq_some_iff] at h
     obtain ⟨lv, hlv, rfl⟩ := h
-    simp only [RawTerm.shift, RawTerm.toExpr, hlv, Option.map_some, Expr.rename]
+    simp only [RawTerm.shift, RawTerm.toExpr, hlv, Option.map_some]
+    rfl
   | const nm us =>
     intro n m cutoff amount hm e _ h
     simp only [RawTerm.toExpr, Option.map_eq_some_iff] at h
@@ -191,7 +194,8 @@ theorem toExpr_shift {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     intro n m cutoff amount hm e hcut h
     simp only [RawTerm.toExpr, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨ef, hef, ea, hea, rfl⟩ := h
-    simp only [RawTerm.shift, RawTerm.toExpr, Bind.bind, ihf hm hcut hef, iha hm hcut hea, Option.bind_some, Expr.rename]
+    simp only [RawTerm.shift, RawTerm.toExpr, Bind.bind, ihf hm hcut hef, iha hm hcut hea, Option.bind_some]
+    rfl
   | lam ty b iht ihb =>
     intro n m cutoff amount hm e hcut h
     simp only [RawTerm.toExpr, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
@@ -302,7 +306,7 @@ theorem toExpr_substOne {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     split at ht
     · next hi =>
       cases Option.some.inj ht
-      simp only [RawTerm.substOne, RawTerm.substBlock, Expr.subst, liftN_extend_id_apply]
+      simp only [RawTerm.substOne, RawTerm.substBlock, Expr.subst_var, liftN_extend_id_apply]
       by_cases hlt : i < depth
       · have hlt' : i < n + depth := by omega
         have h1 : ¬ (n + 1 + depth - 1 - i < n) := by omega
@@ -332,7 +336,7 @@ theorem toExpr_substOne {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     intro n depth val e ev ht _
     simp only [RawTerm.toExpr, Option.map_eq_some_iff] at ht
     obtain ⟨lv, hlv, rfl⟩ := ht
-    simp only [RawTerm.substOne, RawTerm.substBlock, RawTerm.toExpr, hlv, Option.map_some, Expr.subst]
+    simp only [RawTerm.substOne, RawTerm.substBlock, RawTerm.toExpr, hlv, Option.map_some, Expr.subst_sort]
   | const nm us =>
     intro n depth val e ev ht _
     simp only [RawTerm.toExpr, Option.map_eq_some_iff] at ht
@@ -345,7 +349,7 @@ theorem toExpr_substOne {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     have hf := ihf hef hv; unfold RawTerm.substOne at hf
     have ha := iha hea hv; unfold RawTerm.substOne at ha
     simp only [RawTerm.substOne, RawTerm.substBlock, RawTerm.toExpr, Bind.bind,
-      hf, ha, Option.bind_some, Expr.subst]
+      hf, ha, Option.bind_some, Expr.subst_app]
   | lam ty b iht ihb =>
     intro n depth val e ev ht hv
     simp only [RawTerm.toExpr, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at ht
@@ -353,7 +357,7 @@ theorem toExpr_substOne {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     have ht' := iht het hv; unfold RawTerm.substOne at ht'
     have hb := ihb (n := n) (depth := depth + 1) heb hv; unfold RawTerm.substOne at hb
     simp only [RawTerm.substOne, RawTerm.substBlock, RawTerm.toExpr, Bind.bind,
-      ht', Option.bind_some, Expr.subst]
+      ht', Option.bind_some, Expr.subst_lam]
     rw [show RawTerm.toExpr D (n + depth + 1) (RawTerm.substBlock [val] (depth + 1) b) =
         some (eb.subst ((Subst.id.extend ev).liftN depth).lift) from hb]
     rfl
@@ -364,7 +368,7 @@ theorem toExpr_substOne {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     have ht' := iht het hv; unfold RawTerm.substOne at ht'
     have hb := ihb (n := n) (depth := depth + 1) heb hv; unfold RawTerm.substOne at hb
     simp only [RawTerm.substOne, RawTerm.substBlock, RawTerm.toExpr, Bind.bind,
-      ht', Option.bind_some, Expr.subst]
+      ht', Option.bind_some, Expr.subst_forallE]
     rw [show RawTerm.toExpr D (n + depth + 1) (RawTerm.substBlock [val] (depth + 1) b) =
         some (eb.subst ((Subst.id.extend ev).liftN depth).lift) from hb]
     rfl
@@ -376,7 +380,7 @@ theorem toExpr_substOne {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     have hv' := ihv hev' hv; unfold RawTerm.substOne at hv'
     have hb := ihb (n := n) (depth := depth + 1) heb hv; unfold RawTerm.substOne at hb
     simp only [RawTerm.substOne, RawTerm.substBlock, RawTerm.toExpr, Bind.bind,
-      ht', hv', Option.bind_some, Expr.subst]
+      ht', hv', Option.bind_some, Expr.subst_letE]
     rw [show RawTerm.toExpr D (n + depth + 1) (RawTerm.substBlock [val] (depth + 1) b) =
         some (eb.subst ((Subst.id.extend ev).liftN depth).lift) from hb]
     rfl

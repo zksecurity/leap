@@ -112,11 +112,20 @@ def Expr.beqRawSpec : (e₁ e₂ : Expr) → { b : Bool // e₁ = e₂ → b = t
       | .stringLit s₂, _ => ⟨s₁ == s₂, fun h => by cases h; simp⟩
     else ⟨false, fun hEq => absurd (congrArg Expr.ctorIdx hEq).symm h⟩
 termination_by e₁ _ => (sizeOf e₁, 0)
+decreasing_by
+  all_goals
+    first
+    | exact Prod.Lex.right _ Nat.zero_lt_one
+    | apply Prod.Lex.left
+      simp only [Expr.app.sizeOf_spec, Expr.lam.sizeOf_spec, Expr.forallE.sizeOf_spec, Expr.letE.sizeOf_spec,
+        Expr.proj.sizeOf_spec]
+      omega
 
 def Expr.beqSpec (e₁ e₂ : Expr) : { b : Bool // e₁ = e₂ → b = true } :=
   ⟨e₁.cachedHash == e₂.cachedHash && (Expr.beqRawSpec e₁ e₂).1,
    fun h => by cases h; simp [(Expr.beqRawSpec e₁ e₁).2 rfl]⟩
 termination_by (sizeOf e₁, 1)
+decreasing_by all_goals exact Prod.Lex.right _ Nat.zero_lt_one
 end
 
 /-- Wrapper giving `Export.Expr` O(1) `cachedHash` + structural `BEq` (hash pre-check followed by

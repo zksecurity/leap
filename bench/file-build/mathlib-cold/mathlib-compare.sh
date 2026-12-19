@@ -15,7 +15,7 @@ pin=$(awk '$1 == "Mathlib" { print $2 }' "$build/inputs.txt")
 revision=$(awk '$1 == "Leap" { print $2 }' "$build/inputs.txt")
 set=$(cat "$build/artifact-set.txt")
 test -s "$set/modules.txt"
-format=$(python3 -B bench/remote/export-format.py rev "$revision")
+format=$(python3 -B bench/export-format.py rev "$revision")
 # The comparison's meta-export runs on leap's installed toolchain (~/.cache/leap/toolchains/NAME, a VM's cache, which may
 # be empty): installed as the build's own set, the one its artifacts were made on (mathlib-cold.sh's base).
 key=$(awk '$1 == "Toolchain" { print $2 }' "$build/inputs.txt")
@@ -62,8 +62,8 @@ if [ "$pin" = "$shared_mathlib" ]; then
 fi
 reference=$work/reference
 python3 -B "$here/stock-reference.py" "$build" "$shared" "$mathlib_parser" "$format" "$reference"
-LEAP_BUILD_CACHE="$work/cache" /usr/bin/time -f 'wall=%e user=%U sys=%S maxrss_kib=%M' -o "$out/time.txt" \
-  "$repo/elab/target/release/leap-elab" compare-artifacts "$set" "$build/status.jsonl" \
+LEAP_BUILD_CACHE="$work/cache" LEAP_EQUIV_STOCK_VARIANTS="$repo/bench/file-build/stock_variants" /usr/bin/time -f 'wall=%e user=%U sys=%S maxrss_kib=%M' -o "$out/time.txt" \
+  "$repo/leap/target/release/leap-elab" compare-artifacts "$set" "$build/status.jsonl" \
     "$reference/modules" "$reference/meta" "$reference/parser.jsonl" "$work/comparison" \
     > "$out/compare.log" 2>&1
 cp "$work/comparison/status.jsonl" "$out/status.jsonl"

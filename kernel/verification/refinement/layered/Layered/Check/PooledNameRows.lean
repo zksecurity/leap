@@ -11,11 +11,9 @@ namespace Layered.Check
 theorem NativeMatch.has_decl {t ev ctx n} (receipt : NativeMatch t ev ctx n) :
     ∃ d, lookupDeclInMap ev.decls n = Result.ok (some d) := by
   induction receipt with
-  | run =>
-    rename_i checker _
-    have ⟨_, _, _, d, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, found, _⟩ :=
-      verify_calls checker
-    exact ⟨d, found⟩
+  | run _ _ _ envOK _ _ _ _ _ receipt _ =>
+    obtain ⟨decl, found, _, _⟩ := receipt.queryRow envOK
+    exact ⟨decl, found⟩
   | grow =>
     rename_i rows _ ih
     obtain ⟨d, found⟩ := ih

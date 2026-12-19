@@ -537,7 +537,7 @@ theorem Inv.of_fresh {W G Δ} {en en' : nbe.Engine} {lv : U32} {ty v : nbe.V} {D
     exact
       { world := hinv.world.of_same_static rfl rfl rfl rfl rfl rfl rfl
         levels := hinv.levels
-        clearable := by cases hinv.clearable; constructor <;> assumption
+        clearable := { hinv.clearable with vars := htCl }
         localEvalClearable := hinv.localEvalClearable
         cache := hc'
         valsRead := valsRead_same_vals hinv.valsRead hx rfl
@@ -564,8 +564,8 @@ theorem Inv.of_fresh {W G Δ} {en en' : nbe.Engine} {lv : U32} {ty v : nbe.V} {D
     have hx : StoreExtends (EngineRd en) (EngineRd { e1 with s := { e1.s with vars := t1 } }) :=
       (hext0.trans hx1).trans hext2
     let en' := { e1 with s := { e1.s with vars := t1 } }
-    have hclMid : StoreClearable { en.s with vars := t } := by
-      cases hinv.clearable; constructor <;> assumption
+    have hclMid : StoreClearable { en.s with vars := t } :=
+      { hinv.clearable with vars := htCl }
     have hcl1' := hcl1 hclMid
     have hcl' : StoreClearable en'.s := by
       obtain ⟨old, vacant, empty⟩ := probe_vacant hprobe
@@ -573,7 +573,7 @@ theorem Inv.of_fresh {W G Δ} {en en' : nbe.Engine} {lv : U32} {ty v : nbe.V} {D
       rw [hvarsEq] at ht1
       have hvars : TableClearable t1 := htCl.insert_at vacant empty
         (pack_ne_empty_right hkey (val_read_lt_max hinv.clearable hD)) ht1
-      cases hcl1'; constructor <;> assumption
+      exact { hcl1' with vars := hvars }
     let G' := G.withVal v1 (G.handles.val ty)
     have hg : GhostExtends G G' (EngineRd en) :=
       Ghost.withVal_extends (slotVal_none_of_ge_b (Nat.le_of_eq hvLen.symm))
@@ -813,7 +813,8 @@ theorem under_spec {T T2 : Type}
 theorem Inv.of_univ_growth {W G Δ} {en : nbe.Engine} {u' : term.Universes}
     (hinv : Inv W G Δ en)
     (hw' : LevelArenaWF u'.levels)
-    (hext : ArenaExtends en.s.u.levels u'.levels) :
+    (hext : ArenaExtends en.s.u.levels u'.levels)
+    (huFlat : LevelMapFlatOK u') :
     EnginePost W G Δ en { en with s := { en.s with u := u' } } G := by
   let en' := { en with s := { en.s with u := u' } }
   have hx : StoreExtends (EngineRd en) (EngineRd en') :=
@@ -851,7 +852,7 @@ theorem Inv.of_univ_growth {W G Δ} {en : nbe.Engine} {u' : term.Universes}
   exact
     { world := hinv.world.of_same_static rfl rfl rfl rfl rfl rfl rfl
       levels := hw'
-      clearable := by cases hinv.clearable; constructor <;> assumption
+      clearable := { hinv.clearable with uFlat := huFlat }
       localEvalClearable := hinv.localEvalClearable
       cache := hc'
       valsRead := valsRead_same_vals hinv.valsRead hx rfl
@@ -874,7 +875,7 @@ theorem Inv.of_univ_succ {W G Δ} {en : nbe.Engine} {l l' : U32} {u' : term.Univ
       (EngineRd { en with s := { en.s with u := u' } }).LvlReads l' ul.succ := by
   unfold term.Universes.succ at h
   obtain ⟨hw', hext, hcell⟩ := universes_level_spec hinv.levels h
-  exact ⟨Inv.of_univ_growth hinv hw' hext, .succ hcell (hl.mono hext)⟩
+  exact ⟨Inv.of_univ_growth hinv hw' hext (universes_level_uFlat hinv.clearable.uFlat h), .succ hcell (hl.mono hext)⟩
 
 theorem Inv.of_univ_imax {W G Δ} {en : nbe.Engine} {a b l' : U32} {u' : term.Universes} {ua ub : Lvl}
     (hinv : Inv W G Δ en)
@@ -893,7 +894,7 @@ theorem Inv.of_univ_imax {W G Δ} {en : nbe.Engine} {a b l' : U32} {u' : term.Un
     subst hidx
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨hw', hext, hev⟩ := make_imax_lvlEval hinv.levels ha hb hmk
-    exact ⟨Inv.of_univ_growth hinv hw' hext, hev⟩
+    exact ⟨Inv.of_univ_growth hinv hw' hext (make_imax_uFlat hinv.clearable.uFlat hmk), hev⟩
 
 /-! ### 5. `identity_levels` and `subst_root` -/
 
@@ -918,7 +919,7 @@ private theorem substOf_map_param (ps : List U32) :
         · exact ih hm'
     simp only [hzip hmem, hqp, Lvl.param]
 
-private theorem identity_levels_loop_spec {s : nbe.Store} (hw : ArenaWF s.u.levels) :
+private theorem identity_levels_loop_spec {s : nbe.Store} :
     ∀ {ps ls : List U32} {us : List Lvl}
       (iter : core.iter.adapters.zip.Zip (core.slice.iter.Iter U32) (core.slice.iter.Iter U32)),
       iter.fst.slice.val.drop iter.fst.i = ps →
@@ -992,9 +993,9 @@ private theorem identity_levels_loop_spec {s : nbe.Store} (hw : ArenaWF s.u.leve
             hdropA hdropB (by simpa using hlen) hfor' h2
           rw [huEq, htail]; rfl
 
-theorem identity_levels_spec {W G Δ} {en : nbe.Engine} {vw : nbe.View}
+theorem identity_levels_spec {en : nbe.Engine} {vw : nbe.View}
     {params : Slice U32} {levels : nbe.List} {us : List Lvl}
-    (hinv : Inv W G Δ en) (hvw : nbe.Engine.view en = ok vw)
+    (hvw : nbe.Engine.view en = ok vw)
     (hl : (EngineRd en).LvlsReads levels us)
     (hid : nbe.View.identity_levels vw params levels = ok true) :
     us = params.val.map Lvl.param ∧ params.val.length = us.length := by
@@ -1032,7 +1033,7 @@ theorem identity_levels_spec {W G Δ} {en : nbe.Engine} {vw : nbe.View}
         SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter,
         bind_ok] at hitZ
       cases Result.ok_injective hitZ
-      have hus := identity_levels_loop_spec hinv.levels.mem
+      have hus := identity_levels_loop_spec (s := en.s)
         (iter := { fst := { slice := params, i := 0 }, snd := { slice := lvls1, i := 0 } })
         (by simp) (by simp) hlenVal hfor (by rw [← hs]; exact hloop)
       exact ⟨hus, by rw [hus, List.length_map]⟩
@@ -1089,7 +1090,7 @@ theorem Inv.of_subst_root {W G Δ} {en en' : nbe.Engine} {n : U32} {levels : nbe
     cases bid with
     | true =>
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      obtain ⟨hus, _⟩ := identity_levels_spec hinv hvw hl hbid
+      obtain ⟨hus, _⟩ := identity_levels_spec hvw hl hbid
       have hderef : (alloc.vec.Vec.deref declVal.params).val = d.params := by
         simp [alloc.vec.Vec.deref, hdiP]
       rw [hderef] at hus
@@ -1388,7 +1389,6 @@ theorem lvlEval_to_valueReads {source : verified_arena.Arena level_ast.Univ}
 
 theorem verified_universe_equivalent_sound_lvlEval
     {source : verified_arena.Arena level_ast.Univ} {a b : U32} {u v : Lvl}
-    (hw : ArenaWF source)
     (hu : LvlEval (arenaCell source) a u) (hv : LvlEval (arenaCell source) b v)
     (h : verified_universe.equivalent source a b = ok true) :
     u = v := by
@@ -1397,8 +1397,8 @@ theorem verified_universe_equivalent_sound_lvlEval
   cases b1 with
   | false => simp at h
   | true =>
-    have hc1 := compare_sound source a b hw _ hb1
-    have hc2 := compare_sound source b a hw _ h
+    have hc1 := compare_sound source a b _ hb1
+    have hc2 := compare_sound source b a _ h
     funext ρ
     have hempty : assignment [] ρ = ρ := by funext p; rfl
     have hle1 : u ρ ≤ v ρ := by
@@ -1413,11 +1413,10 @@ theorem verified_universe_equivalent_sound_lvlEval
 
 theorem verified_universe_less_or_equal_sound_lvlEval
     {source : verified_arena.Arena level_ast.Univ} {a b : U32} {u v : Lvl}
-    (hw : ArenaWF source)
     (hu : LvlEval (arenaCell source) a u) (hv : LvlEval (arenaCell source) b v)
     (h : verified_universe.less_or_equal source a b = ok true) :
     ∀ ρ, u ρ ≤ v ρ := by
-  have hc := compare_sound source a b hw _ h
+  have hc := compare_sound source a b _ h
   intro ρ
   have hempty : assignment [] ρ = ρ := by funext p; rfl
   apply hc ρ (u ρ) (v ρ)
@@ -1695,7 +1694,7 @@ theorem Inv.of_level_eq {W G Δ} {en en' : nbe.Engine} {a b : U32} {res : Bool} 
       obtain ⟨⟨_, hm⟩, hins, h⟩ := bind_eq_ok h
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       have hsound : r0 = true → u = v := fun ht => by
-        subst ht; exact verified_universe_equivalent_sound_lvlEval hinv.levels.mem hu hv hr0
+        subst ht; exact verified_universe_equivalent_sound_lvlEval hu hv hr0
       have hzero : r0 = false → (a = 0#u32 ∨ b = 0#u32) → u ≠ v := fun hf hz => by
         subst hf; exact verified_universe_equivalent_zero_complete hinv.levels hu hv hr0 hz
       have hinsMem := hashmap_insert_mem_u32_u32 hins

@@ -247,14 +247,9 @@ theorem NatPredV.mono_world (hX : WorldExtends W W') {v r : CVal} (h : NatPredV 
   unfold NatPredV at h ⊢
   split at h <;> (try rw [hX.known]) <;> exact h
 
-theorem SuccLit.world_iff (hX : WorldExtends W W') {h : CHead} {args : List CVal} {a : CVal} :
-    SuccLit W' h args a ↔ SuccLit W h args a := by
-  unfold SuccLit; rw [hX.known]
-
 theorem NeutralApplication.mono_world (hX : WorldExtends W W') {h : CHead} {args : List CVal} {a : CVal}
     (hn : NeutralApplication W h args a) : NeutralApplication W' h args a :=
-  ⟨fun hs => hn.1 ((SuccLit.world_iff hX).mp hs),
-    fun n us k h1 h2 h3 => (hn.2 n us k h1 h2 h3).mono_world hX⟩
+  fun n us k h1 h2 h3 => (hn n us k h1 h2 h3).mono_world hX
 
 theorem ProjStuck.mono_world (hX : WorldExtends W W') {s : CVal} {n : Std.U32} {i : Nat}
     (h : ProjStuck W s n i) : ProjStuck W' s n i := by
@@ -297,20 +292,36 @@ theorem TagRel.mono_world (hX : WorldExtends W W') {k : TagKind} {a b : k.Code}
     (h : TagRel W.ClassFits k a b) : TagRel W'.ClassFits k a b :=
   h.mono (fun _ _ hc => hc.mono_world hX)
 
-
-/-- Transport a side condition of a derivation rule to an extended world. -/
-macro "wm" hX:term:max h:term:max : tactic => `(tactic| first
-  | exact $h
-  | exact WorldExtends.node $hX _ _ $h
-  | exact WorldExtends.decl $hX _ _ $h
-  | exact WorldExtends.level $hX _ _ $h
-  | exact WorldExtends.natOp $hX _ _ $h
-  | exact WorldExtends.authorized $hX _ $h
-  | exact World.args_mono $hX $h
-  | exact ($h).mono_world $hX
-  | (rw [WorldExtends.known $hX]; exact $h)
-  | (rw [WorldExtends.known $hX]; exact ($h).mono_world $hX)
-  | exact TagRel.mono_world $hX $h)
+open Lean Elab Tactic Meta in
+/-- Transport a side condition of a derivation rule to an extended world: `wm hX h` reads the type of `h`
+and applies the one extension lemma for it. -/
+elab "wm " hX:term:max h:term:max : tactic => withMainContext do
+  let ext ← whnfR (← inferType (← elabTerm hX none))
+  let W := ext.getArg! 0
+  let ty ← instantiateMVars (← inferType (← elabTerm h none))
+  let mentions (e : Expr) : Bool := (e.find? (· == W)).isSome
+  let field (e : Expr) : Option Name := e.getAppFn.constName?.filter fun c =>
+    c ∈ [``World.node, ``World.srcLevel, ``World.level, ``World.decl, ``World.natOp, ``World.args] &&
+      e.getAppNumArgs ≥ 1 && e.getArg! 0 == W
+  let head := ty.getAppFn.constName?
+  let known := ty.find? fun e => e.isAppOfArity ``World.known 1 && e.getArg! 0 == W
+  let tac ← if !mentions ty then `(tactic| exact $h)
+    else if let some c := ty.eq?.bind fun (_, lhs, _) => field lhs then
+      match c with
+      | ``World.node => `(tactic| exact WorldExtends.node $hX _ _ $h)
+      | ``World.srcLevel => `(tactic| exact WorldExtends.srcLevel $hX _ _ $h)
+      | ``World.level => `(tactic| exact WorldExtends.level $hX _ _ $h)
+      | ``World.decl => `(tactic| exact WorldExtends.decl $hX _ _ $h)
+      | ``World.natOp => `(tactic| exact WorldExtends.natOp $hX _ _ $h)
+      | _ => `(tactic| exact World.args_mono $hX $h)
+    else if head == some ``World.authorized then `(tactic| exact WorldExtends.authorized $hX _ $h)
+    else if head == some ``TagRel then `(tactic| exact TagRel.mono_world $hX $h)
+    else if let some k := known then
+      if mentions (ty.replace fun e => if e == k then some (mkConst ``Unit) else none) then
+        `(tactic| (rw [WorldExtends.known $hX]; exact ($h).mono_world $hX))
+      else `(tactic| (rw [WorldExtends.known $hX]; exact $h))
+    else `(tactic| exact ($h).mono_world $hX)
+  evalTactic tac
 
 /-- `Derives` is monotone in the world: a derivation stays valid in every extension. -/
 theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f) :
@@ -542,6 +553,5 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
   | checkValueLamDiff h1 h2 h3 _ _ _ _ _ _ h10 h11 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro _ hX; exact .checkValueLamDiff (by wm hX h1) (by wm hX h2) (by wm hX h3) (ih1 hX) (ih2 hX) (ih3 hX) (ih4 hX) (fun hd => ih5 hd hX) (fun hd => ih6 hd hX) (by wm hX h10) (by wm hX h11) (ih7 hX)
 
-#print axioms Derives.mono_world
 
 end Layered.Nbe

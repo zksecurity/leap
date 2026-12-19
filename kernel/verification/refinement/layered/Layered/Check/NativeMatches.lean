@@ -80,6 +80,5 @@ theorem nativeAuthorizedFrame : NativeAuthorizedFrame := fun _ _ _ _ _ _ hok hlw
   ⟨NativeMatch.of_extends hok hlw hE hxN hxL,
     NativeMatch.mono hxN hxL (IndexExtends.refl _) (IndexExtends.refl _) (fun _ _ h => h) (fun _ _ h => h)⟩
 
-#print axioms nativeAuthorizedFrame
 
 end Layered.Check

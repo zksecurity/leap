@@ -44,3 +44,4 @@ milestone projects/CompPoly/.lake/packages
 milestone deps/leap/{lmkey}
 snap-rebuild verif-elab/comppoly-env/modules
 snap-rebuild verif-elab/comppoly-env/meta
+cli deps/leap/{lmkey}

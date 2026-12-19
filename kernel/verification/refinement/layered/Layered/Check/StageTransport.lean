@@ -1,4 +1,5 @@
 import Layered.Check.StageLit
+import SessionTheory.ListLemmas
 import Layered.Check.StageNat
 import Layered.Check.LitScoping
 import Layered.Check.MetaStore
@@ -198,7 +199,12 @@ theorem stage2_transport {inp : parse.Input} {rows : U32 → Option env.Decl} {c
       rcases hz' with h | h
       · exact hres z hm _ h (by unfold reservedCtorTexts; exact List.mem_cons_self)
       · exact hres z hm _ h (by unfold reservedCtorTexts; exact List.mem_cons_of_mem _ List.mem_cons_self)
-    rw [foldl_update_not_mem ds rows hzn]
+    have hfold : List.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) =>
+        Function.update r d.name (some d)) rows ds z = rows z :=
+      foldl_update_eq_of_forall_ne (·.name) id ds rows z (by
+        intro x hx hxz
+        exact hzn (List.mem_map.mpr ⟨x, hx, hxz⟩))
+    rw [hfold]
     exact hz z hz'
   obtain ⟨hA31, hA13⟩ := stageGate_agrees (names := fun i => arenaCell inp.env.names i) hcls hres' hnatCtors
   -- the first stage's world has no `Nat` for the `Nat` gate and no string schema for the string gate
@@ -276,7 +282,7 @@ displaying `Nat` has no parameters and constructors displaying `Nat.zero` and `N
 theorem block_families_validated {inds : List inductive.Ind} {ils : List U32} {dsMeta : List env.Decl}
     {base : U32 → Option env.Decl} {ev : env.Environment} {recursive reflexive : Bool} {res : U32}
     (hMeta : List.Forall₂ (MetaRow recursive reflexive 0#usize res) (inds.zip ils) dsMeta)
-    (hils : ils.length = inds.length) (hw : ArenaWF ev.names)
+    (hils : ils.length = inds.length)
     (hval : ∀ n ∈ inds.map (·.d.name), ∃ d,
       dsMeta.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) base n =
         some d ∧ ∃ (t t' : term.Terms) (ctx : synthetic.Context), builtins.validate t ev ctx d = Result.ok (.Ok (), t')) :
@@ -294,7 +300,7 @@ theorem block_families_validated {inds : List inductive.Ind} {ils : List U32} {d
     obtain ⟨d, hd, t, t', ctx, hv⟩ := hval n hn
     obtain ⟨ind, hind, rfl⟩ := List.mem_map.mp hn
     rcases foldl_update_mem_or (·.name) (fun x => x) dsMeta base _ d hd with ⟨x, hx, hxn, rfl⟩ | ⟨-, hne⟩
-    · obtain ⟨ik, hik, ident, rfl⟩ := forall₂_mem_right' hMeta hx
+    · obtain ⟨ik, hik, ident, rfl⟩ := List.Forall₂.mem_right hMeta _ hx
       exact ⟨ik, hik, ident, _, hxn, rfl, t, t', ctx, hv⟩
     · exfalso
       obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hind
@@ -302,18 +308,18 @@ theorem block_families_validated {inds : List inductive.Ind} {ils : List U32} {d
       have hmem : (inds[j], ils[j]) ∈ inds.zip ils := by
         have := List.getElem_mem (l := inds.zip ils) (n := j) (by simp only [List.length_zip]; omega)
         simpa using this
-      obtain ⟨y, hy, ident, rfl⟩ := forall₂_mem_left_mem hMeta hmem
+      obtain ⟨y, hy, ident, rfl⟩ := List.Forall₂.mem_left hMeta hmem
       exact hne _ hy rfl
   refine ⟨fun n hn text htx => ?_, fun n hn htx => ?_⟩
   · obtain ⟨ik, -, ident, d, hikn, rfl, t, t', ctx, hv⟩ := hrow n hn
     refine family_text_not_ctor (d := { ik.1.d with
         kind := (env.Kind.Inductive ik.1.params ik.1.indices ik.1.ctors recursive reflexive 0#usize ik.1.all res ik.2),
         identity := some ident })
-      (Layered.Terms.arena_index_of_cell hw (by rw [Layered.Terms.cast_usize_val]; simp only; rw [hikn]; exact htx)) hv
+      (Layered.Terms.arena_index_of_cell (by rw [Layered.Terms.cast_usize_val]; simp only; rw [hikn]; exact htx)) hv
       ⟨_, _, _, _, _, _, _, _, _, rfl⟩
   · obtain ⟨ik, hik, ident, d, hikn, rfl, t, t', ctx, hv⟩ := hrow n hn
     obtain ⟨cs, r1, r2, r3, all, r4, r5, hk, z, s, hzs, hz, hs⟩ :=
-      nat_family_shape (Layered.Terms.arena_index_of_cell hw (by rw [Layered.Terms.cast_usize_val]; simp only; rw [hikn]; exact htx)) hv
+      nat_family_shape (Layered.Terms.arena_index_of_cell (by rw [Layered.Terms.cast_usize_val]; simp only; rw [hikn]; exact htx)) hv
     simp only [env.Kind.Inductive.injEq] at hk
     obtain ⟨hp, -, hc, -⟩ := hk
     refine ⟨ik.1, (List.of_mem_zip hik).1, hp, z, s, ?_, ?_, ?_⟩

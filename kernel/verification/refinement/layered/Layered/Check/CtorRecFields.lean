@@ -21,10 +21,11 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele ExprDenotes liftFree
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext ExprDenotes liftFree
     denoteCoord litC litN litL litS fixedSpellings arenaCell UnivDenotes)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv SubstEquiv ctxEquiv_refl ctxEquiv_toRight)
 
 namespace Layered.Check
 
@@ -128,7 +129,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
     (idx₀ : Fin (ι.nindices t) → Expr L.ζ ι.nlevels (N + a))
     {rbody : RawTerm} (hpeel : rawPiPeel rd a = some rbody)
     (hTele : ∀ (j : Nat) (hj : j < a) (ra rb : RawTerm), rawPiPeel rd j = some (.pi ra rb) →
-      ∀ x, RawTermDenotes L.nodes x ra → ∀ (Ξ : LocalTele L.ζ L.ps.length (n + j) (n + j))
+      ∀ x, RawTermDenotes L.nodes x ra → ∀ (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length (n + j) (n + j))
         (Γ' : Metalean.Ctx L.ζ L.ps.length 0 (n + j)) (Y : Metalean.Ctx L.ζ ι.nlevels N (N + j))
         (Z : Metalean.Ctx L.ζ ι.nlevels (N + j) (N + a)),
         CtxEquiv L.E Ξ.toCtx Γ' → SubstEquiv L.E Γ' Subst.id Ξ.letSubst → Y ++ Z = X →
@@ -140,7 +141,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
     (hArgLen : (RawTerm.spine rbody).2.length = ι.nparams + ι.nindices t)
     (hArgs : ∀ (k : Nat) (hk : k < (RawTerm.spine rbody).2.length) (x : U32),
       RawTermDenotes L.nodes x ((RawTerm.spine rbody).2[k]) →
-      ∀ (Ξ : LocalTele L.ζ L.ps.length (n + a) (n + a)) (Γ' : Metalean.Ctx L.ζ L.ps.length 0 (n + a))
+      ∀ (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length (n + a) (n + a)) (Γ' : Metalean.Ctx L.ζ L.ps.length 0 (n + a))
         (Y : Metalean.Ctx L.ζ ι.nlevels N (N + a)) (Z : Metalean.Ctx L.ζ ι.nlevels (N + a) (N + a)),
         CtxEquiv L.E Ξ.toCtx Γ' → SubstEquiv L.E Γ' Subst.id Ξ.letSubst → Y ++ Z = X →
         CtxEquiv L.E Γ' (ctxRecast hnl (by omega) (ΓI ++ Y)) →
@@ -177,7 +178,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
   have hheadNotPi : ∀ ra rb, rbody ≠ .pi ra rb := fun ra rb h => by
     rw [h] at hhead; simp [RawTerm.spine] at hhead
   let Q : Nat → U32 → CVal → (n' len' : Nat) → Metalean.Ctx L.ζ L.ps.length 0 n' →
-      LocalTele L.ζ L.ps.length len' n' → (U32 → Option (Var len')) → Subst L.ζ L.ps.length len' n' → Prop :=
+      Leap.EndStatement.LocalContext L.ζ L.ps.length len' n' → (U32 → Option (Var len')) → Subst L.ζ L.ps.length len' n' → Prop :=
     fun j e τ' n' len' Γ' _ φ' sub =>
       ∃ (hl : len' = n + j) (hn' : n' = n + j), j ≤ a ∧ (hl ▸ φ') = liftFreeN j φ ∧
         (∀ v : Var len', sub v = .var ⟨v.val, by omega⟩) ∧
@@ -202,7 +203,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
       subst hsubid
       obtain ⟨ra, rb, rfl, hra, _⟩ := rawTermDenotes_pi_inv hr hc
       obtain ⟨e', he', -⟩ := hTele j (hja j _ ra rb hjle hpj rfl) ra rb hpj a' hra Ξ Γ' Y Z hctx hsubEq hYZ hEq
-      refine cleanTerm_of_exprDenotes hnd₀ he' (fun fv v hv => ?_) hRes hStr
+      refine cleanTerm_of_exprDenotes hnd₀ he' (fun fv v hv => ?_) hRes (fun _ => hStr)
       rw [liftFreeN_apply] at hv
       cases hφv : φ fv with
       | none => rw [hφv] at hv; cases hv
@@ -260,7 +261,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
       · exact absurd (by rw [hb]; rfl) hφa
       · exact hb φa)
     hInf ⟨0, .mk fun _ h => by simp at h⟩ (cleanEnvFor_empty W₀ S F d) hΓ
-    (by rw [varTele_toCtx]; exact CtxEquiv.refl hΓ) (by rw [varTele_letSubst]; exact fun _ => .inl rfl)
+    (by rw [varTele_toCtx]; exact ctxEquiv_refl hΓ) (by rw [varTele_letSubst]; exact fun _ => .inl rfl)
     hLocOK₀ rfl hFree
     (cenvRepOn_empty_of_avoids (envTyped_id hΓ)
       fun i _ => avoids_of_maxBound hnd₀ hrd (by rw [hrdB]) (Nat.zero_le i))
@@ -302,8 +303,8 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
     obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hx
     have hk' : k < (RawTerm.spine rbody).2.length := by rw [← hargsR.length_eq]; exact hk
     obtain ⟨e₂, he₂, _⟩ := hArgs k hk' _ (hargsR.get hk hk') ΞF ΓF Y .nil hctxF hsubEqF (by rw [Tele.append_nil]) hEqF
-    exact cleanTerm_of_exprDenotes hnd₀ he₂ hφa hRes hStr
-  have hdIC : CleanTerm W₀ S F dI.ty := cleanTerm_of_exprDenotes hnd₀ hty'D (fun _ _ h => by simp at h) hRes hStr
+    exact cleanTerm_of_exprDenotes hnd₀ he₂ hφa hRes (fun _ => hStr)
+  have hdIC : CleanTerm W₀ S F dI.ty := cleanTerm_of_exprDenotes hnd₀ hty'D (fun _ _ h => by simp at h) hRes (fun _ => hStr)
   let Xs := ctxRecast hnl rfl (I.params ++ I.indices t)
   let Ph : Expr L.ζ L.ps.length (n + a) → Prop := fun H =>
     L.E[ΓF] ⊢ H ≡ (Metalean.Ctx.pi (.sort lv₀) Xs).subst Fin.elim0 typ
@@ -371,7 +372,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
   -- the field's sort along the telescope is the block's universe
   have hRsort0 : L.E[ΓF] ⊢ R ≡ .sort lv₀ typ := by
     obtain ⟨σR, -, hRσ⟩ := PiApps.tele L.hE hΓF Fin.elim0 Xs (.sort lv₀) hPA (by simp [hxsLen]) hPh
-    simpa [Expr.subst] using hRσ
+    simpa only [Expr.subst_sort] using hRσ
   obtain ⟨_, hWhF₀⟩ := derives_strengthen_stage1 hSubW hKn hWhF hLocSub cτF
   have ihW : MotiveWhnf W₀ g Δ₀ (maskVal W₀ S F τF) (maskVal W₀ S F (.sort x)) := derives_sound hkm₀ hWhF₀
   have hLW : WorldAgreesC W₀ g (Form.inputNames W₀ Δ₀ (.whnf (maskVal W₀ S F τF) (maskVal W₀ S F (.sort x)))) L :=
@@ -476,7 +477,7 @@ def CtorRecMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀.a
         ((I.ctors s c).recursive f).indices i = (idx₀ (i.cast (ι.allNindices_eq_nindices h0 _))).map (.step .refl)) ∧
       (∀ (j : Nat) (hj : j < (ι.ctors s c).recursiveArity f) (ra' rb' : RawTerm),
         rawPiPeel (ra.substBlock (qs.map fun q => RawTerm.free q.1) 0) j = some (.pi ra' rb') →
-        ∀ x, RawTermDenotes nodes x ra' → ∀ (Ξ : LocalTele ζ₀ ps.length (n + j) (n + j))
+        ∀ x, RawTermDenotes nodes x ra' → ∀ (Ξ : Leap.EndStatement.LocalContext ζ₀ ps.length (n + j) (n + j))
           (Γ : Metalean.Ctx ζ₀ ps.length 0 (n + j))
           (Y : Metalean.Ctx ζ₀ ι.nlevels (ι.nparams + (ι.ctors s c).nfields) (ι.nparams + (ι.ctors s c).nfields + j))
           (Z : Metalean.Ctx ζ₀ ι.nlevels (ι.nparams + (ι.ctors s c).nfields + j)
@@ -488,7 +489,7 @@ def CtorRecMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀.a
             (Metalean.Ctx.entry ((I.ctors s c).recursive f).tele (Nat.le_add_right _ j) (by omega))) ∧
       (∀ (k : Nat) (hk : k < (RawTerm.spine rbody).2.length) (x : U32),
         RawTermDenotes nodes x ((RawTerm.spine rbody).2[k]) →
-        ∀ (Ξ : LocalTele ζ₀ ps.length (n + (ι.ctors s c).recursiveArity f) (n + (ι.ctors s c).recursiveArity f))
+        ∀ (Ξ : Leap.EndStatement.LocalContext ζ₀ ps.length (n + (ι.ctors s c).recursiveArity f) (n + (ι.ctors s c).recursiveArity f))
           (Γ : Metalean.Ctx ζ₀ ps.length 0 (n + (ι.ctors s c).recursiveArity f))
           (Y : Metalean.Ctx ζ₀ ι.nlevels (ι.nparams + (ι.ctors s c).nfields)
             (ι.nparams + (ι.ctors s c).nfields + (ι.ctors s c).recursiveArity f))
@@ -508,6 +509,5 @@ theorem ctorFreeSpec_take {n np : Nat} {sh : List (Option (U32 × Usize))} {qs :
   have hj' : j < qs.length := by simp at hj; omega
   simpa [List.getElem_take] using h j hj' hcond
 
-#print axioms recField_read
 
 end Layered.Check

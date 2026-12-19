@@ -199,8 +199,10 @@ def quotSoundType : Expr ζ 1 0 :=
               (.quotMk ηquot (.param ⟨0, by decide⟩) #0 r #2)
               (.quotMk ηquot (.param ⟨0, by decide⟩) #0 r #3)
 
-theorem quotSoundType_isType (heq : (E.get ηeq).block = Eq.block) :
-    E[.nil] ⊢ quotSoundType ηeq ηquot typ := by
+private theorem quotSound_rel_typed :
+    let l : Level 1 := .param ⟨0, by decide⟩
+    let Γ₁ : Ctx ζ 1 0 4 := #t[.sort l, Quot.relType #0, #0, #0]
+    E[Γ₁] ⊢ (.appList #1 [#2, #3]) : .prop := by
   let l : Level 1 := .param ⟨0, by decide⟩
   let Γ₁ : Ctx ζ 1 0 4 := #t[.sort l, Quot.relType #0, #0, #0]
   have hα₁ : E[Γ₁] ⊢ #0 : .sort l := .var .sortDF
@@ -210,12 +212,17 @@ theorem quotSoundType_isType (heq : (E.get ηeq).block = Eq.block) :
   have hb₁ : E[Γ₁] ⊢ #3 : #0 := .var hα₁
   have hcod : E[Γ₁.snoc #0] ⊢ .forallE #0 .prop : .sort (.imax l .one) :=
     .forallEDF (.var .sortDF) .sortDF .sortDF
-  have hrel : E[Γ₁] ⊢ (.appList #1 [#2, #3]) : .prop :=
-    .appDF (t' := .prop) hα₁ .sortDF
-      (by
-        simpa [Expr.inst, Subst.extend, Subst.id] using
-          Defeq.appDF hα₁ hcod hr₁ ha₁ (hcod.inst_congr ha₁))
-      hb₁ .sortDF
+  exact .appDF (t' := .prop) hα₁ .sortDF
+    (by
+      have hty : (Expr.forallE #0 .prop : Expr ζ 1 5).inst #2 = Expr.forallE #0 .prop := rfl
+      exact hty ▸ Defeq.appDF hα₁ hcod hr₁ ha₁ (hcod.inst_congr ha₁))
+    hb₁ .sortDF
+
+theorem quotSoundType_isType (heq : (E.get ηeq).block = Eq.block) :
+    E[.nil] ⊢ quotSoundType ηeq ηquot typ := by
+  let l : Level 1 := .param ⟨0, by decide⟩
+  let Γ₁ : Ctx ζ 1 0 4 := #t[.sort l, Quot.relType #0, #0, #0]
+  have hrel : E[Γ₁] ⊢ (.appList #1 [#2, #3]) : .prop := quotSound_rel_typed
   let Γ₂ := Γ₁.snoc (.appList #1 [#2, #3])
   have hα₂ : E[Γ₂] ⊢ #0 : .sort l := .var .sortDF
   have hr₂ : E[Γ₂] ⊢ #1 : Quot.relType #0 :=

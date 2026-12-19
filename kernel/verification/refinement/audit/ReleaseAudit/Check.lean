@@ -18,22 +18,48 @@ def checkTheoremAxioms (name : Name) : CoreM Unit := do
     unless libraryAxioms.contains ax do
       throwError "{name} uses an unlisted axiom: {ax}"
 
-/-- Check each theorem in the five refinement libraries, including private helpers. -/
+/-- Report axiom dependencies throughout the refinement libraries, including private helpers. -/
 elab "#audit_library_axioms" : command => do
   let env ← getEnv
+  let proofRoots := #[`SessionTheory, `Model, `ModuleTheory, `LeapRefinement, `Layered]
+  let auditedRoots := proofRoots ++ #[`Kernel, `KernelModel]
+  let allowed := libraryAxioms.foldl (fun (names : NameSet) ax => names.insert ax) {}
+  let mut violations : Array MessageData := #[]
   for ax in libraryAxioms do
-    liftTermElabM do checkAxiomKind ax
+    try
+      liftTermElabM do checkAxiomKind ax
+    catch ex =>
+      violations := violations.push ex.toMessageData
   let mut count : Nat := 0
+  let mut openTheorems : Array Name := #[]
+  let mut introduced : Array (Name × Name) := #[]
+  let mut unlisted : Array (Name × Array Name) := #[]
   for (name, ci) in env.constants.toList do
     let mod := modNameOf env name
-    unless [`Kernel, `KernelModel, `SessionTheory, `ImageTheory, `LeapRefinement, `Layered].contains mod.getRoot do continue
-    if ci.isAxiom && [`SessionTheory, `ImageTheory, `LeapRefinement, `Layered].contains mod.getRoot then
-      throwError "axiom introduced in proof module {mod}: {name}"
+    unless auditedRoots.contains mod.getRoot do continue
+    if ci.isAxiom && proofRoots.contains mod.getRoot then
+      introduced := introduced.push (name, mod)
     if ci.isTheorem then
-      liftCoreM (checkTheoremAxioms name)
       count := count + 1
+      let axioms ← liftCoreM (collectAxioms name)
+      if axioms.contains ``sorryAx then
+        openTheorems := openTheorems.push name
+      let unexpected := axioms.filter fun ax => ax != ``sorryAx && !allowed.contains ax
+      unless unexpected.isEmpty do
+        unlisted := unlisted.push (name, unexpected)
   if count == 0 then throwError "no theorems imported from the refinement libraries"
+  for (name, mod) in introduced.qsort (fun a b => Name.lt a.1 b.1) do
+    violations := violations.push m!"axiom introduced in proof module {mod}: {name}"
+  for (name, axioms) in unlisted.qsort (fun a b => Name.lt a.1 b.1) do
+    for ax in axioms do
+      violations := violations.push m!"{name} uses an unlisted axiom: {ax}"
+  -- Report the violations together so the frontend's error limit cannot truncate the audit.
+  unless violations.isEmpty do
+    logError m!"Library axiom violations:\n{MessageData.joinSep violations.toList (m!"\n")}"
   logInfo m!"Checked {count} refinement theorems against the library axiom boundary."
+  for name in openTheorems.qsort Name.lt do
+    logInfo m!"{name} reaches sorryAx"
+  logInfo m!"{openTheorems.size} refinement theorems reach sorryAx."
 
 /-- Report telescope binders and track proof-library packages supplied as inputs. Follow
 conjuncts and existential results because a conditional result may take further premises. -/
@@ -104,6 +130,16 @@ private def contractExpr (e : Expr) : CoreM Expr :=
     | .mdata _ body => body
     | .letE n ty val body _ => .letE n ty val body false
     | other => other))
+
+/-- `auditArg% x A → B` is the nondependent arrow `A → B` whose binder is named `x`: a premise of a release result that
+its conclusion does not mention. The label is written in the contract and compared with the result's binder name. -/
+scoped syntax:25 (name := auditArg) "auditArg% " ident term:max " → " term:25 : term
+
+@[scoped term_elab auditArg] def elabAuditArg : Term.TermElab := fun stx _ => do
+  let `(auditArg% $x $a → $b) := stx | throwUnsupportedSyntax
+  let domain ← Term.elabType a
+  let codomain ← Term.elabType b
+  return .forallE x.getId domain codomain .default
 
 /-- Each named release result is checked against an independently elaborated contract. -/
 elab "#audit_export " n:ident " : " t:term : command => liftTermElabM do

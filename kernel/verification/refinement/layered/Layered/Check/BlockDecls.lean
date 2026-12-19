@@ -1,5 +1,6 @@
 import Layered.Check.ValidateAllMarks
 import Layered.Check.CheckBlock
+import SessionTheory.ListLemmas
 
 /-!
 # Closed Declarations across an Inductive Block
@@ -46,7 +47,7 @@ theorem RootMarked.literals {b : parse.Input} {r : U32} (hlit : LiteralAdmission
 
 /-- `install_inductive_metadata` and `validate_all` (`inductive.rs:795-797`): every name of `used` with a row has
 its type and its rules' right-hand sides marked or quiet leaves, and every mark stays. -/
-theorem block_tail_marks (hbv : BuiltinsValidateFrame) {inX input5 out : parse.Input}
+theorem block_tail_marks {inX input5 out : parse.Input}
     {inds : alloc.vec.Vec inductive.Ind} {recursive reflexive : Bool} {nested : Usize} {res : U32}
     {ils : alloc.vec.Vec U32} {used : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
     (hinst : inductive.install_inductive_metadata inX (alloc.vec.Vec.deref inds) recursive reflexive nested res
@@ -66,10 +67,10 @@ theorem block_tail_marks (hbv : BuiltinsValidateFrame) {inX input5 out : parse.I
   rw [vec_deref_val, vec_deref_val] at hds
   have ht5 : input5.t = inX.t := by rw [hinp5]
   have hdc5 : DepClosed input5 :=
-    DepClosed.grow hdc4 hokR (by rw [ht5]; exact TermArenasExtend.refl _)
+    DepClosed.grow hdc4 (by rw [ht5]; exact TermArenasExtend.refl _)
       (fun n hn => declared_of_rows hE5.table (by rw [hinp5]) hn (foldl_update_isSome _ _ _ (declared_rows hER.table hn)))
       (by rw [hinp5]) (by rw [hinp5]) (by rw [hinp5])
-  obtain ⟨-, -, hall⟩ := validate_all_marks hbv hval hE5.table (by rw [ht5]; exact hokR) (by rw [ht5]; exact hlwR)
+  obtain ⟨-, -, hall⟩ := validate_all_marks hval hE5.table (by rw [ht5]; exact hokR) (by rw [ht5]; exact hlwR)
     (by rw [ht5]; exact hinstR) hdc5
   obtain ⟨hev6, -⟩ := validate_all_safe hval hE5.table hE5.namesWF
   exact ⟨ds, hds, hev6 ▸ hE5.table, hall⟩
@@ -129,15 +130,6 @@ theorem DeclsClosed.of_rows {t0 t : term.Terms} {ev0 ev : env.Environment} {ctx 
     · exact hspell nm hm (hg.str m d (old hr) root mem e s below cell nm hm)
     · exact ((hnew m d hR hr).2.2 root mem).2 nm ⟨e, below, .inr ⟨⟨s, cell⟩, hm⟩⟩
 
-theorem forall₂_mem_in {α β : Type} {P : α → β → Prop} :
-    ∀ {l₁ : List α} {l₂ : List β}, List.Forall₂ P l₁ l₂ → ∀ b ∈ l₂, ∃ a ∈ l₁, P a b
-  | _, _, .nil, _, hb => by cases hb
-  | _, _, .cons h t, b, hb => by
-    rcases List.mem_cons.mp hb with rfl | hb
-    · exact ⟨_, List.mem_cons_self, h⟩
-    · obtain ⟨a, ha, hp⟩ := forall₂_mem_in t b hb
-      exact ⟨a, List.mem_cons_of_mem _ ha, hp⟩
-
 theorem foldl_update_cases {α : Type} (key : α → U32) (val : α → env.Decl) :
     ∀ (ds : List α) {R : U32 → Option env.Decl} {n : U32} {d : env.Decl},
       ds.foldl (fun (r : U32 → Option env.Decl) (x : α) => Function.update r (key x) (some (val x))) R n = some d →
@@ -157,21 +149,10 @@ theorem foldl_update_cases {α : Type} (key : α → U32) (val : α → env.Decl
       · rw [Function.update_of_ne hn] at hR
         exact .inr hR
 
-theorem foldl_update_keep {α : Type} (key : α → U32) (val : α → env.Decl) :
-    ∀ (ds : List α) {R : U32 → Option env.Decl} {n : U32}, (∀ x ∈ ds, key x ≠ n) →
-      ds.foldl (fun (r : U32 → Option env.Decl) (x : α) => Function.update r (key x) (some (val x))) R n = R n := by
-  intro ds
-  induction ds with
-  | nil => intro R n _; rfl
-  | cons x xs ih =>
-    intro R n hk
-    rw [List.foldl_cons, ih (fun y hy => hk y (List.mem_cons_of_mem _ hy))]
-    exact Function.update_of_ne (fun h => hk x List.mem_cons_self h.symm) _ _
-
 /-- The tail of `check_block` (`install_inductive_metadata`, `validate_all`) keeps the declarations closed: the earlier
 rows grow with the store; a member's metadata row and every row the block adds is walked by `validate_all`, so its
 constants are declared and its literals spelled through the marks, and its metadata names rows of the block. -/
-theorem block_tail_declsClosed (hbv : BuiltinsValidateFrame) {input out4 input5 out : parse.Input}
+theorem block_tail_declsClosed {input out4 input5 out : parse.Input}
     {ctx : synthetic.Context} {rows R : U32 → Option env.Decl}
     {inds : alloc.vec.Vec inductive.Ind} {ctors : alloc.vec.Vec inductive.Ctor} {decls : alloc.vec.Vec env.Decl}
     {recursive reflexive : Bool} {nested : Usize} {res : U32} {ils : alloc.vec.Vec U32}
@@ -196,9 +177,9 @@ theorem block_tail_declsClosed (hbv : BuiltinsValidateFrame) {input out4 input5 
     (hx : TermArenasExtend input.t.scope out.t.scope)
     (hspell : ∀ nm ∈ strLitNames, Spelled input.env nm → Spelled out.env nm) :
     DeclsClosed out.t out.env := by
-  obtain ⟨ds, hds, hrowsOut, hmarks⟩ := block_tail_marks hbv hinst hval hokR hlwR hinstR hER hres hfsR hdc4
+  obtain ⟨ds, hds, hrowsOut, hmarks⟩ := block_tail_marks hinst hval hokR hlwR hinstR hER hres hfsR hdc4
   obtain ⟨ds', -, -, -, -, -, -, -, -, -, -, -, -, hE', -, hcov⟩ :=
-    block_tail_ok hbv hinst hval R hokR hlwR hinstR hER hres hfsR
+    block_tail_ok hinst hval R hokR hlwR hinstR hER hres hfsR
   let R' := ds.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) R
   have same : ∀ n, ds'.foldl (fun (r : U32 → Option env.Decl) (d : env.Decl) => Function.update r d.name (some d)) R n =
       R' n := fun n => Result.ok_injective ((hE'.table.map n).symm.trans (hrowsOut.map n))
@@ -232,15 +213,15 @@ theorem block_tail_declsClosed (hbv : BuiltinsValidateFrame) {input out4 input5 
   refine DeclsClosed.of_rows hdc henv hx hrowsOut (fun n d hd => ?_) hspell (fun n d hR' hrn => ?_)
   · have hne : ∀ x ∈ ds, x.name ≠ n := by
       intro x hx hxn
-      obtain ⟨ik, hik, ident, rfl⟩ := forall₂_mem_in hds x hx
+      obtain ⟨ik, hik, ident, rfl⟩ := List.Forall₂.mem_right hds x hx
       have hi : ik.1 ∈ inds.val := (List.of_mem_zip hik).1
       rw [hfreshB _ (by simpa [← hxn] using indName ik.1 hi)] at hd
       cases hd
-    exact (foldl_update_keep (·.name) id ds (R := R) hne).trans (hkeep n d hd)
+    exact (foldl_update_eq_of_forall_ne (·.name) id ds R n hne).trans (hkeep n d hd)
   · rcases foldl_update_cases (·.name) id ds (R := R) hR' with ⟨x, hx, hxn, hxd⟩ | hRn
     · simp only [id] at hxd
       subst hxd
-      obtain ⟨ik, hik, ident, rfl⟩ := forall₂_mem_in hds x hx
+      obtain ⟨ik, hik, ident, rfl⟩ := List.Forall₂.mem_right hds x hx
       have hi : ik.1 ∈ inds.val := (List.of_mem_zip hik).1
       obtain ⟨hp, hctors, hall⟩ := hindMeta ik.1 hi
       refine ⟨fun h => (by rw [hp] at h; cases h), fun m hm => ?_, ?_⟩

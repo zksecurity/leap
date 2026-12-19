@@ -13,7 +13,7 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele ExprDenotes liftFree
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext ExprDenotes liftFree
     denoteCoord litC litN litL litS fixedSpellings arenaCell UnivDenotes)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
@@ -25,9 +25,9 @@ theorem BindRawDenotes.clos_eq {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     {pre : punitEnv.as ⟶ E.as} {B : BindingTable E pre}
     {nodes : Nat → Option expr_ast.Node} {levels : Nat → Option level_ast.Univ}
     {ps : List U32} {hnodup : ps.Nodup} {k : Nat} {φ₀ : U32 → Option (Var k)}
-    {m m' : Nat} {clos clos' : List U32} {Ξ : LocalTele ζ ps.length (k + clos.length) m}
+    {m m' : Nat} {clos clos' : List U32} {Ξ : Leap.EndStatement.LocalContext ζ ps.length (k + clos.length) m}
     {xs : List (U32 × RawTerm)} {Δ : Metalean.Ctx ζ ps.length (k + clos.length) (k + clos'.length)}
-    {Ξ' : LocalTele ζ ps.length (k + clos'.length) m'}
+    {Ξ' : Leap.EndStatement.LocalContext ζ ps.length (k + clos'.length) m'}
     (h : BindRawDenotes E K B nodes levels ps hnodup φ₀ clos Ξ xs clos' Δ Ξ') :
     clos' = (xs.map (·.1)).reverse ++ clos := by
   induction h with
@@ -39,7 +39,7 @@ theorem exprDenotes_closeStack_free {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ
     {pre : punitEnv.as ⟶ E.as} {B : BindingTable E pre}
     {nodes : Nat → Option expr_ast.Node} {levels : Nat → Option level_ast.Univ}
     {ps : List U32} {hnodup : ps.Nodup} {k m : Nat} (φ₀ : U32 → Option (Var k))
-    {clos : List U32} (hnd : clos.Nodup) {Ξ : LocalTele ζ ps.length (k + clos.length) m}
+    {clos : List U32} (hnd : clos.Nodup) {Ξ : Leap.EndStatement.LocalContext ζ ps.length (k + clos.length) m}
     {x : U32} (hx : x ∈ clos) {v : Var (k + clos.length)} (hv : extendFreeStack φ₀ clos x = some v)
     {e : U32} (he : RawTermDenotes nodes e (closeStack (.free x) clos 0)) :
     ExprDenotes E K B nodes levels ps hnodup Ξ (liftFreeN clos.length φ₀) e (.var v) ∧
@@ -51,7 +51,6 @@ theorem exprDenotes_closeStack_free {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ
   cases he with
   | bound hc => exact ⟨.bound (by omega) hc, .bound hc⟩
 
-#print axioms exprDenotes_closeStack_free
 
 /-- The body of a recursor's type: the motive applied to the index locals, applied to the major premise. -/
 def recBodyRaw (iq : List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm)) : RawTerm :=
@@ -67,9 +66,9 @@ theorem recTyRaw_read {L : LogicalWorld} {Pv Mv Miv : List (U32 × RawTerm)}
     {Δ3 : Metalean.Ctx L.ζ L.ps.length (0 + c2.length) (0 + c3.length)}
     {Δ4 : Metalean.Ctx L.ζ L.ps.length (0 + c3.length) (0 + c4.length)}
     {Δ5 : Metalean.Ctx L.ζ L.ps.length (0 + c4.length) (0 + c5.length)}
-    {Ξ1 : LocalTele L.ζ L.ps.length (0 + c1.length) m1} {Ξ2 : LocalTele L.ζ L.ps.length (0 + c2.length) m2}
-    {Ξ3 : LocalTele L.ζ L.ps.length (0 + c3.length) m3} {Ξ4 : LocalTele L.ζ L.ps.length (0 + c4.length) m4}
-    {Ξ5 : LocalTele L.ζ L.ps.length (0 + c5.length) m5}
+    {Ξ1 : Leap.EndStatement.LocalContext L.ζ L.ps.length (0 + c1.length) m1} {Ξ2 : Leap.EndStatement.LocalContext L.ζ L.ps.length (0 + c2.length) m2}
+    {Ξ3 : Leap.EndStatement.LocalContext L.ζ L.ps.length (0 + c3.length) m3} {Ξ4 : Leap.EndStatement.LocalContext L.ζ L.ps.length (0 + c4.length) m4}
+    {Ξ5 : Leap.EndStatement.LocalContext L.ζ L.ps.length (0 + c5.length) m5}
     (h1 : BindRawDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup (k := 0) (fun _ => none) List.nil .nil Pv
       c1 Δ1 Ξ1)
     (h2 : BindRawDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup (k := 0) (fun _ => none) c1 Ξ1 Mv c2 Δ2 Ξ2)
@@ -124,7 +123,6 @@ theorem recTyRaw_read {L : LogicalWorld} {Pv Mv Miv : List (U32 × RawTerm)}
   simp only [Bool.false_eq_true, ↓reduceIte] at h
   exact h
 
-#print axioms recTyRaw_read
 
 theorem closeStack_foldl_app (clos : List U32) (D : Nat) :
     ∀ (args : List RawTerm) (h : RawTerm),
@@ -143,7 +141,7 @@ theorem mem_of_extendFreeStack_none {clos : List U32} {x : U32} {v : Var (0 + cl
 /-- **A recursor's body.** Closed over the recursor's locals, the motive local applied to the index locals and the
 major premise reads as the motive's variable applied to the index variables and the major premise's variable. -/
 theorem recBody_read {L : LogicalWorld} {iq : List (U32 × RawTerm) × (U32 × RawTerm) × (U32 × RawTerm)}
-    {c5 : List U32} (hnd : c5.Nodup) {m5 : Nat} {Ξ5 : LocalTele L.ζ L.ps.length (0 + c5.length) m5}
+    {c5 : List U32} (hnd : c5.Nodup) {m5 : Nat} {Ξ5 : Leap.EndStatement.LocalContext L.ζ L.ps.length (0 + c5.length) m5}
     {vM vMaj : Var (0 + c5.length)} {vs : List (Var (0 + c5.length))}
     (hM : extendFreeStack (k := 0) (fun _ => none) c5 iq.2.2.1 = some vM)
     (hMaj : extendFreeStack (k := 0) (fun _ => none) c5 iq.2.1.1 = some vMaj)
@@ -177,7 +175,6 @@ theorem recBody_read {L : LogicalWorld} {iq : List (U32 × RawTerm) × (U32 × R
     obtain ⟨hda, hpa⟩ := hfree hMaj _ ha
     exact ⟨.app hc hdf hda, .app hc hpf hpa⟩
 
-#print axioms recBody_read
 
 /-- Locals stacked above a base stack read their base locals at the same variables. -/
 theorem extendFreeStack_append_lift {k : Nat} (φ₀ : U32 → Option (Var k)) (S c : List U32) {fv : U32}
@@ -268,7 +265,6 @@ theorem baseBinders_read {L : LogicalWorld} {c1 : List U32} {Γ1 : Metalean.Ctx 
       rw [h1, h2]; exact hemb
     · rw [hassoc]; exact hokr
 
-#print axioms baseBinders_read
 
 /-- A binder list read over the variables of `Γ` ends over the variables of `Γ` extended by its telescope. -/
 theorem BindRawDenotes.xi_eq {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
@@ -277,7 +273,7 @@ theorem BindRawDenotes.xi_eq {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     {ps : List U32} {hnodup : ps.Nodup} {k : Nat} {φ₀ : U32 → Option (Var k)} :
     ∀ (xs : List (U32 × RawTerm)) (clos clos' : List U32) (Γ : Metalean.Ctx ζ ps.length 0 (k + clos.length))
       (Δ : Metalean.Ctx ζ ps.length (k + clos.length) (k + clos'.length)) {m' : Nat}
-      (Ξ' : LocalTele ζ ps.length (k + clos'.length) m'),
+      (Ξ' : Leap.EndStatement.LocalContext ζ ps.length (k + clos'.length) m'),
       BindRawDenotes E K B nodes levels ps hnodup φ₀ clos (varTele Γ) xs clos' Δ Ξ' →
       HEq Ξ' (varTele (Γ ++ Δ))
   | [], _, _, _, _, _, _, h => by cases h; exact HEq.rfl
@@ -319,7 +315,7 @@ theorem ownIndices_read {L : LogicalWorld} {c1 S3 : List U32} {Γ1 : Metalean.Ct
           Expr L.ζ L.ps.length (0 + (S3 ++ c1).length))) 0 .nil) Δw _ (by simp) (by simp; omega) hw
     (fun q hq => hfr q hq) (fun _ h => by cases h)
   have hx := eq_of_heq (BindRawDenotes.xi_eq _ _ _ _ _ _ hw)
-  have hx' := congrArg LocalTele.toCtx hx
+  have hx' := congrArg LocalContext.toCtx hx
   rw [varTele_toCtx, varTele_toCtx, Tele.nil_append] at hx'
   refine ⟨Δ4, ?_, ?_⟩
   · rw [heq] at hb
@@ -327,7 +323,6 @@ theorem ownIndices_read {L : LogicalWorld} {c1 S3 : List U32} {Γ1 : Metalean.Ct
   · rw [hx']
     exact heq.symm
 
-#print axioms ownIndices_read
 
 /-- Binder lists over consecutive stacks concatenate. -/
 theorem BindRawDenotes.append {L : LogicalWorld} {k : Nat} {φ₀ : U32 → Option (Var k)} :
@@ -335,7 +330,7 @@ theorem BindRawDenotes.append {L : LogicalWorld} {k : Nat} {φ₀ : U32 → Opti
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 (k + clos.length))
       (Δ1 : Metalean.Ctx L.ζ L.ps.length (k + clos.length) (k + c'.length))
       (Δ2 : Metalean.Ctx L.ζ L.ps.length (k + c'.length) (k + clos''.length)) {m' m'' : Nat}
-      (Ξ1 : LocalTele L.ζ L.ps.length (k + c'.length) m') (Ξ'' : LocalTele L.ζ L.ps.length (k + clos''.length) m''),
+      (Ξ1 : Leap.EndStatement.LocalContext L.ζ L.ps.length (k + c'.length) m') (Ξ'' : Leap.EndStatement.LocalContext L.ζ L.ps.length (k + clos''.length) m''),
       BindRawDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup φ₀ clos (varTele Γ) xs c' Δ1 Ξ1 →
       BindRawDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup φ₀ c' (varTele (Γ ++ Δ1)) ys clos'' Δ2 Ξ'' →
       BindRawDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup φ₀ clos (varTele Γ) (xs ++ ys) clos''
@@ -354,14 +349,13 @@ theorem BindRawDenotes.append {L : LogicalWorld} {k : Nat} {φ₀ : U32 → Opti
     rw [Tele.append_assoc]
     exact .cons hf hn hR hD hP ih
 
-#print axioms BindRawDenotes.append
 
 /-- A binder in the middle of a binder list reads over the binders before it. -/
 theorem BindRawDenotes.mid {L : LogicalWorld} {k : Nat} {φ₀ : U32 → Option (Var k)} (q : U32 × RawTerm)
     (ys : List (U32 × RawTerm)) :
     ∀ (xs : List (U32 × RawTerm)) (clos clos' : List U32) (Γ : Metalean.Ctx L.ζ L.ps.length 0 (k + clos.length))
       (Δ : Metalean.Ctx L.ζ L.ps.length (k + clos.length) (k + clos'.length)) {m' : Nat}
-      (Ξ' : LocalTele L.ζ L.ps.length (k + clos'.length) m'),
+      (Ξ' : Leap.EndStatement.LocalContext L.ζ L.ps.length (k + clos'.length) m'),
       BindRawDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup φ₀ clos (varTele Γ) (xs ++ q :: ys) clos' Δ Ξ' →
       ∃ (cA : List U32) (ΔA : Metalean.Ctx L.ζ L.ps.length (k + clos.length) (k + cA.length)) (ty : U32)
         (A : Expr L.ζ L.ps.length (k + cA.length))
@@ -394,6 +388,5 @@ theorem BindRawDenotes.mid {L : LogicalWorld} {k : Nat} {φ₀ : U32 → Option 
     · rw [hΔ]
       exact (Tele.append_assoc (Tele.nil.snoc A0) ΔA (Tele.append (Tele.nil.snoc A) ΔB)).symm
 
-#print axioms BindRawDenotes.mid
 
 end Layered.Check

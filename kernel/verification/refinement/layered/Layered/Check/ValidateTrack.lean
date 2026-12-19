@@ -31,7 +31,7 @@ theorem validate_rules_trackP {P : parse.Input → Prop} (hP : TrackPred P) {n0 
   partial_induct inductive.validate_all_loop0_loop0
   intro loop ih iter input res h T
   obtain ⟨⟨o1, iter2⟩, -, h1⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h1
+  simp only [Aeneas.Std.uncurry_apply_pair] at h1
   cases o1 with
   | none =>
     cases Result.ok_injective h1
@@ -39,7 +39,7 @@ theorem validate_rules_trackP {P : parse.Input → Prop} (hP : TrackPred P) {n0 
   | some rule =>
     simp only at h1
     obtain ⟨⟨r, input1⟩, hcd, h2⟩ := bind_eq_ok h1
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h2
+    simp only [Aeneas.Std.uncurry_apply_pair] at h2
     have T1 := hP.core T (check_dependencies_install_core hcd)
     cases r with
     | Err _ =>
@@ -64,24 +64,24 @@ theorem validate_all_loop_trackP {P : parse.Input → Prop} (hP : TrackPred P) :
     obtain ⟨r, -, h⟩ := bind_eq_ok h
     cases r with
     | Err e =>
-      try simp only at h
+      simp only at h
       obtain ⟨e1, -, h⟩ := bind_eq_ok h
       cases Result.ok_injective h
       exact T
     | Ok val =>
-      try simp only at h
+      simp only at h
       obtain ⟨declaration1, -, h⟩ := bind_eq_ok h
       obtain ⟨d, -, h⟩ := bind_eq_ok h
       obtain ⟨⟨r1, input1⟩, hcd, h⟩ := bind_eq_ok h
-      try simp only [Aeneas.Std.uncurry_apply_pair] at h
+      simp only [Aeneas.Std.uncurry_apply_pair] at h
       have T1 := hP.core T (check_dependencies_install_core hcd)
       cases r1 with
       | Err _ =>
-        try simp only at h
+        simp only at h
         cases Result.ok_injective h
         exact T1
       | Ok _ =>
-        try simp only at h
+        simp only at h
         obtain ⟨d1, -, h⟩ := bind_eq_ok h
         obtain ⟨s, hs, h⟩ := bind_eq_ok h
         rcases s with ⟨input2, iter2⟩ | q
@@ -97,10 +97,10 @@ theorem validate_all_loop_trackP {P : parse.Input → Prop} (hP : TrackPred P) :
                 exact T3
               · cases Result.ok_injective hs
             | _ =>
-              try simp only at hs
+              simp only at hs
               cases Result.ok_injective hs
               exact T1
-          try simp only at h
+          simp only at h
           obtain ⟨context, _hc, h⟩ := bind_eq_ok h
           obtain ⟨c, -, h⟩ := bind_eq_ok h
           obtain ⟨d2, -, h⟩ := bind_eq_ok h
@@ -123,9 +123,9 @@ theorem validate_all_loop_trackP {P : parse.Input → Prop} (hP : TrackPred P) :
               · cases Result.ok_injective hs
                 exact T3
             | _ =>
-              try simp only at hs
+              simp only at hs
               cases Result.ok_injective hs
-          try simp only at h
+          simp only at h
           cases Result.ok_injective h
           exact T2
 /-- `inductive::validate_all` keeps every tracking predicate. -/

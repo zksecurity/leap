@@ -1,3 +1,5 @@
+import LeapRefinement.Host.PureRun
+import LeapRefinement.Host.Twin.Bodies.L014_0
 import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.CoreBodiesC1
 
@@ -79,6 +81,70 @@ private theorem slice_get_usize_eq {α : Type} {s : Slice α} {i : Usize} {o : O
   dsimp only at h
   unfold core.slice.index.Usize.get at h
   exact (Result.ok_injective h).symm
+
+/-- The engine `make_local` leaves after a fresh local allocation. -/
+private def allocLocalEngine (self2 : nbe.Engine) (v1 : alloc.vec.Vec nbe.LocalInfo)
+  (hm : std.collections.hash.map.HashMap (U32 × U32 × U32 × Option U32) nbe.V
+    rustc_hash.FxBuildHasher alloc.alloc.Global) : nbe.Engine :=
+  { self2 with s := { self2.s with locals := v1, local_ids := hm } }
+
+/-- The caches survive a fresh local allocation: one blank value slot, one local, one local id. -/
+private theorem alloc_local_cache {W G G' Δ} {en self2 : nbe.Engine} {slot : nbe.Slot}
+  {v1 : alloc.vec.Vec nbe.LocalInfo}
+  {hm : std.collections.hash.map.HashMap (U32 × U32 × U32 × Option U32) nbe.V
+    rustc_hash.FxBuildHasher alloc.alloc.Global}
+  (hinv : Inv W G Δ en)
+  (heq : self2 = { en with s := { en.s with vals := self2.s.vals } })
+  (hvalsEq : self2.s.vals.val = en.s.vals.val ++ [slot])
+  (hblankW : slot.whnfMemo = nbe.NONE) (hblankD : slot.domainMemo = nbe.NONE)
+  (hblankR : slot.red = nbe.NONE)
+  (hx : StoreExtends (EngineRd en) (EngineRd (allocLocalEngine self2 v1 hm)))
+  (hg : GhostExtends G G' (EngineRd en)) :
+  CacheOK W G' (EngineRd (allocLocalEngine self2 v1 hm)) :=
+  hinv.cache.of_growth hx hg (by dsimp only [allocLocalEngine]; rw [heq])
+    (whnf_memo_push_blank hinv.cache hx hg hvalsEq hblankW)
+    (dom_memo_push_blank hinv.cache hx hg hvalsEq hblankD)
+    (red_memo_push_blank hinv.cache hx hg hvalsEq hblankR)
+    (by dsimp only [allocLocalEngine]; rw [heq])
+    (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)
+    (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)
+    (by dsimp only [allocLocalEngine]; rw [heq])
+    (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)
+    (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)
+    (by dsimp only [allocLocalEngine]; rw [heq]) (by dsimp only [allocLocalEngine]; rw [heq])
+    (by dsimp only [allocLocalEngine]; rw [heq])
+    (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)
+    ⟨hinv.cache.sorts.mono hx (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk),
+      hinv.cache.sortsOrigin_mono hg (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
+    ⟨hinv.cache.vars.mono hx (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk),
+      hinv.cache.varsOrigin_mono hx hg (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
+    ⟨hinv.cache.heads.mono hx (by dsimp only [allocLocalEngine]; rw [heq])
+        (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk),
+      hinv.cache.headsOrigin_mono hx hg (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
+    ⟨hinv.cache.literals.mono hx (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk),
+      hinv.cache.literalsOrigin_mono hg (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
+    ⟨hinv.cache.natIds.mono hx (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk),
+      hinv.cache.natIdsOrigin_mono hg (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
+    (hinv.cache.listTables.mono hx
+      (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)
+      (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)
+      (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk))
+    (hinv.cache.imported.mono hx (by dsimp only [allocLocalEngine]; rw [heq]))
+    (hinv.cache.constLists.mono hx (by dsimp only [allocLocalEngine]; rw [heq]))
+    (hinv.cache.constSubstLists.mono hx (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk))
+    (hinv.cache.substLevels.mono hx (by dsimp only [allocLocalEngine]; rw [heq]))
+    (hinv.cache.substLists.mono hx (by dsimp only [allocLocalEngine]; rw [heq]))
+    ⟨hinv.cache.extended.mono hx (fun _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk),
+      hinv.cache.extendedOrigin_mono hx hg (fun _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk)⟩
+    (hinv.cache.envChain.mono_same_envs (by dsimp only [allocLocalEngine]; rw [heq]))
+    (hinv.cache.substRoots_mono hx hg (by dsimp only [allocLocalEngine]; rw [heq]))
+    (by dsimp only [allocLocalEngine]; rw [heq])
+    (hinv.cache.keyEnv.mono_same hx hg
+      (by dsimp only [allocLocalEngine]; rw [heq]) (by dsimp only [allocLocalEngine]; rw [heq])
+      (by dsimp only [allocLocalEngine]; rw [heq]) (by dsimp only [allocLocalEngine]; rw [heq])
+      (by dsimp only [allocLocalEngine]; rw [heq]) (by dsimp only [allocLocalEngine]; rw [heq]))
+    (by dsimp only [allocLocalEngine]; rw [heq])
+    (hinv.cache.substIds.mono hx (fun _ _ hk => by dsimp only [allocLocalEngine] at hk; rw [heq] at hk; exact hk))
 
 /-- Standalone preservation of `Inv` under fresh local allocation (as performed by
 `nbe.Engine.make_local` on a `local_ids` miss): pushes `Val.Neutral (Head.Local id) 0#u32`,
@@ -185,50 +251,7 @@ theorem Inv.of_alloc_local {W G Δ} {en self2 : nbe.Engine}
     .neutral hSlotV (.loc hLocId (hTyR.mono hx)) hSp0
   have hClV : Closed (l.code id.val) := fun k => .neutral (.loc (hTyCl k)) (by simp)
   have hc' : CacheOK W G' (EngineRd en') :=
-    hinv.cache.of_growth hx hg (by dsimp only [en']; rw [heq])
-      (whnf_memo_push_blank hinv.cache hx hg hvalsEq (by rfl))
-      (dom_memo_push_blank hinv.cache hx hg hvalsEq (by rfl))
-      (red_memo_push_blank hinv.cache hx hg hvalsEq rfl)
-      (by dsimp only [en']; rw [heq])
-      (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)
-      (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)
-      (by dsimp only [en']; rw [heq])
-      (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)
-      (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)
-      (by dsimp only [en']; rw [heq]) (by dsimp only [en']; rw [heq])
-      (by dsimp only [en']; rw [heq])
-      (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)
-      ⟨hinv.cache.sorts.mono hx (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk),
-        hinv.cache.sortsOrigin_mono hg (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)⟩
-      ⟨hinv.cache.vars.mono hx (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk),
-        hinv.cache.varsOrigin_mono hx hg (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)⟩
-      ⟨hinv.cache.heads.mono hx (by dsimp only [en']; rw [heq])
-          (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk),
-        hinv.cache.headsOrigin_mono hx hg (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)⟩
-      ⟨hinv.cache.literals.mono hx (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk),
-        hinv.cache.literalsOrigin_mono hg (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)⟩
-      ⟨hinv.cache.natIds.mono hx (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk),
-        hinv.cache.natIdsOrigin_mono hg (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)⟩
-      (hinv.cache.listTables.mono hx
-        (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)
-        (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)
-        (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk))
-      (hinv.cache.imported.mono hx (by dsimp only [en']; rw [heq]))
-      (hinv.cache.constLists.mono hx (by dsimp only [en']; rw [heq]))
-      (hinv.cache.constSubstLists.mono hx (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk))
-      (hinv.cache.substLevels.mono hx (by dsimp only [en']; rw [heq]))
-      (hinv.cache.substLists.mono hx (by dsimp only [en']; rw [heq]))
-      ⟨hinv.cache.extended.mono hx (fun _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk),
-        hinv.cache.extendedOrigin_mono hx hg (fun _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk)⟩
-      (hinv.cache.envChain.mono_same_envs (by dsimp only [en']; rw [heq]))
-      (hinv.cache.substRoots_mono hx hg (by dsimp only [en']; rw [heq]))
-      (by dsimp only [en']; rw [heq])
-      (hinv.cache.keyEnv.mono_same hx hg
-        (by dsimp only [en']; rw [heq]) (by dsimp only [en']; rw [heq])
-        (by dsimp only [en']; rw [heq]) (by dsimp only [en']; rw [heq])
-        (by dsimp only [en']; rw [heq]) (by dsimp only [en']; rw [heq]))
-      (by dsimp only [en']; rw [heq])
-      (hinv.cache.substIds.mono hx (fun _ _ hk => by dsimp only [en'] at hk; rw [heq] at hk; exact hk))
+    alloc_local_cache hinv heq hvalsEq rfl rfl rfl hx hg
   have hLocalHead' : LocalHeadOK G' (EngineRd en') := by
     intro lid li hli
     change v1.val[lid.val]? = some li at hli
@@ -416,7 +439,7 @@ theorem Inv.of_alloc_local {W G Δ} {en self2 : nbe.Engine}
       hcl2.subst_ids, hcl2.subst_levels, hcl2.subst_lists, hcl2.eval, hcl2.consts,
       hcl2.const_infer, hcl2.const_lists, hcl2.const_subst_lists, hcl2.infer, hcl2.checked,
       hcl2.equal0, hcl2.equal1, hcl2.unequal0, hcl2.unequal1, hcl2.incongruent0, hcl2.incongruent1,
-      hcl2.valsBound, hcl2.envsBound, hcl2.listsBound, hcl2.substsBound, hcl2.initialized⟩
+      hcl2.valsBound, hcl2.envsBound, hcl2.listsBound, hcl2.substsBound, hcl2.initialized, hcl2.uFlat⟩
   refine ⟨G', ⟨?_, hx, hg,
     by dsimp only [en']; rw [heq], by dsimp only [en']; rw [heq],
     by dsimp only [en']; rw [heq], by dsimp only [en']; rw [heq],
@@ -628,6 +651,183 @@ theorem local_step {W : World} {fs : Proof.Core.Functions}
           ok (core.result.Result.Ok val, { self1 with local_values := index_mut_back (some val) })) = ok (r, en') := hcall
       split at hcall'
       · obtain ⟨vRes, hvRes, hcall'⟩ := bind_eq_ok hcall'
+        obtain ⟨⟨cur, back⟩, hmut, hcall'⟩ := bind_eq_ok hcall'
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall')
+        have hlv' : LocalValuesOK G1 Δ { self1 with local_values := back (some val) } := by
+          intro k x hk
+          rcases vec_index_mut_option_set hmut k x hk with ⟨rfl, rfl⟩ | hkOld
+          · rw [cast_u32_usize_val]
+            exact ⟨lid, l, hgl, hidx, hr, hcl, hGv⟩
+          · exact hp1.inv.extra.localValues k x (vec_resize_option_get hvRes k x hkOld)
+        have hp2 := Inv.setLocalValues hp1.inv hlv'
+        exact ⟨G1, hp1.trans hp2, lid, l, hgl, hidx, hr, hcl, hGv⟩
+      · obtain ⟨⟨cur, back⟩, hmut, hcall'⟩ := bind_eq_ok hcall'
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall')
+        have hlv' : LocalValuesOK G1 Δ { self1 with local_values := back (some val) } := by
+          intro k x hk
+          rcases vec_index_mut_option_set hmut k x hk with ⟨rfl, rfl⟩ | hkOld
+          · rw [cast_u32_usize_val]
+            exact ⟨lid, l, hgl, hidx, hr, hcl, hGv⟩
+          · exact hp1.inv.extra.localValues k x hkOld
+        have hp2 := Inv.setLocalValues hp1.inv hlv'
+        exact ⟨G1, hp1.trans hp2, lid, l, hgl, hidx, hr, hcl, hGv⟩
+
+
+/-! ### Twin replays of `make_local_step` and `local_step` -/
+
+open Leap.Host Leap.Host.PureRun Leap.Host.Occurrence Leap.Statement Leap.EndStatement
+
+private noncomputable abbrev makeLocalMember :=
+  Leap.Host.Twin.Body.Kernel.nbe.Engine.make_local.member
+
+/-- `make_local_step` over the twin's pure member. -/
+theorem make_local_stepP {W : World} {cl : PureClosures} {own : Option InputId}
+    {cc : ∀ i, Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In i →
+      Core pureSignature (Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out i)}
+    (hEval : ∀ q, AllReplies (LegalReply cl own) q →
+      EvalFnSpec W (fun x1 x2 x3 =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.eval.index) q (x1, x2, x3))) :
+    ∀ q, AllReplies (LegalReply cl own) q →
+      LocalSpec W (fun en i =>
+        atCursor (fun x => (makeLocalMember x).evalWith cc (makeLocalMember x).entry) q (en, i)) := by
+  intro q hleg G Δ en en' i r hinv h0
+  obtain ⟨rest, hcall⟩ := of_atCursor h0
+  dsimp only [makeLocalMember] at hcall
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.make_local.member.eq_body] at hcall
+  obtain ⟨i1, hi1, hcall⟩ := bind_lift_ok hcall
+  have hi1Eq : i1 = UScalar.cast .Usize i := (Result.ok_injective hi1).symm
+  subst hi1Eq
+  obtain ⟨o, ho, hcall⟩ := bind_lift_ok hcall
+  have hget := slice_get_usize_eq ho
+  rw [cast_u32_usize_val] at hget
+  cases o with
+  | none =>
+    dsimp only at hcall
+    obtain ⟨hcall, -⟩ := MBody.evalWith_lift_ok hcall
+    obtain ⟨⟨f, en1⟩, hf, hcall⟩ := bind_eq_ok hcall
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+    exact ⟨G, EnginePost.of_fail_str hinv hf, FailureIn.of_plain (fail_str_plain hf)⟩
+  | some p =>
+    dsimp only at hcall
+    obtain ⟨ty, value⟩ := p
+    have hslot : en.locals.val[i.val]? = some (ty, value) := by
+      simpa [alloc.vec.Vec.deref, Slice.from_val] using hget.symm
+    obtain ⟨o1, ho1, hcall⟩ := bind_lift_ok hcall
+    have hSp0 : Reads (EngineRd en) .spine 0#u32 [] := Reads.spine_zero hinv.cache.spines0
+    cases o1 with
+    | some v =>
+      dsimp only at hcall
+      obtain ⟨hcall, -⟩ := MBody.evalWith_lift_ok hcall
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+      obtain ⟨k0, hk0, hmem⟩ := hashmap_get_some_mem ⟨fun _ => rfl, eq_spec_tuple4_loc⟩ ho1
+      cases hk0
+      obtain ⟨lid, info, T, hinf, h1, h2, h3, hsv, hT, hcl, hgl, hGv⟩ :=
+        hinv.extra.localIds _ _ _ _ _ hmem
+      rw [hinv.frame.context] at hgl hGv
+      subst h3
+      have hR : ReadsVal (EngineRd en) info.head
+          (LocalCode.code ⟨info.index.val, T, info.value⟩ lid.val) := .neutral hsv (.loc hinf hT) hSp0
+      rw [h1, h2] at hR
+      exact ⟨G, EnginePost.refl hinv, lid.val, ⟨i.val, T, value⟩, hgl, rfl, hR,
+        fun k => .neutral (.loc (hcl k)) (by simp), hGv⟩
+    | none =>
+      dsimp only at hcall
+      obtain ⟨⟨r1, self1⟩, _, hevT, hcall⟩ := bind_call_ok hcall
+      obtain ⟨G1, hp1, hevOut⟩ := hEval q hleg hinv (envRep_root_id hinv.cache.substRoots)
+        CEnv.Below.root (by rw [hinv.cache.substRootsOrigin.1]; trivial) (atCursor_of hevT)
+      obtain ⟨hcall, -⟩ := MBody.evalWith_lift_ok hcall
+      cases r1 with
+      | Err e =>
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+        exact ⟨G1, hp1, (by receipt)⟩
+      | Ok val1 =>
+        obtain ⟨a, haR, haSc, haUs, haEv⟩ := hevOut
+        obtain ⟨id, hid, hcall⟩ := bind_eq_ok hcall
+        obtain ⟨⟨v, self2⟩, hpush, hcall⟩ := bind_eq_ok hcall
+        obtain ⟨v1, hv1, hcall⟩ := bind_eq_ok hcall
+        obtain ⟨⟨old, hm⟩, hhm, hcall⟩ := bind_eq_ok hcall
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+        have hctx : self1.s.context = en.s.context :=
+          UScalar.eq_of_val_eq (hp1.inv.frame.context.trans hinv.frame.context.symm)
+        have hslot1 : self1.locals.val[i.val]? = some (ty, value) := by
+          rw [hp1.sameLocalsVec]; exact hslot
+        have hRef : (evalOrigin W Δ G1.handles nbe.ROOT ty).Refines (.dependent Δ.context) := by
+          unfold evalOrigin
+          split
+          · exact LocalOrigin.Refines.refl _
+          · rw [hp1.inv.cache.substRootsOrigin.1]; exact LocalOrigin.Refines.independent _
+        obtain ⟨G', hp2, hgl, hR, hCl, hGv⟩ := Inv.of_alloc_local hp1.inv hslot1
+          (fun Δ' hcur hal => haEv Δ' hcur (hRef Δ' hal)) haR (fun k => haSc k CEnv.Below.root)
+          (LocalOrigin.Refines.trans haUs hRef) hid hpush hv1 (by rw [hctx]; exact hhm)
+        exact ⟨G', hp1.trans hp2, id.val, _, hgl, rfl, hR, hCl, hGv⟩
+
+private noncomputable abbrev localMember :=
+  Leap.Host.Twin.Body.Kernel.nbe.Engine.local.member
+
+/-- `local_step` over the twin's pure member. -/
+theorem local_stepP {W : World} {cl : PureClosures} {own : Option InputId}
+    {cc : ∀ i, Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In i →
+      Core pureSignature (Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out i)}
+    (hMakeLocal : ∀ q, AllReplies (LegalReply cl own) q →
+      LocalSpec W (fun x1 x2 =>
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.make_local.index) q (x1, x2))) :
+    ∀ q, AllReplies (LegalReply cl own) q →
+      LocalSpec W (fun en i =>
+        atCursor (fun x => (localMember x).evalWith cc (localMember x).entry) q (en, i)) := by
+  intro q hleg G Δ en en' i r hinv h0
+  obtain ⟨rest, hcall⟩ := of_atCursor h0
+  dsimp only [localMember] at hcall
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.local.member.eq_body] at hcall
+  obtain ⟨i1, hi1, hcall⟩ := bind_lift_ok hcall
+  have hi1Eq : i1 = UScalar.cast .Usize i := (Result.ok_injective hi1).symm
+  subst hi1Eq
+  obtain ⟨o, ho, hcall⟩ := bind_lift_ok hcall
+  obtain ⟨s1, hs1, hcall⟩ := bind_lift_ok hcall
+  have hgetSpec : ∀ v, o = some (some v) → en.local_values.val[i.val]? = some (some v) := by
+    intro v hov
+    have hget := slice_get_usize_eq ho
+    rw [hov] at hget
+    have hcast : (UScalar.cast .Usize i).val = i.val := cast_u32_usize_val i
+    simpa [alloc.vec.Vec.deref, Slice.from_val, hcast] using hget.symm
+  cases s1 with
+  | inr p =>
+    dsimp only at hcall
+    obtain ⟨hcall, -⟩ := MBody.evalWith_lift_ok hcall
+    obtain ⟨rfl⟩ := Result.ok_injective hcall
+    cases o with
+    | none => simp at hs1
+    | some o1 =>
+      cases o1 with
+      | none => simp at hs1
+      | some v =>
+        cases Result.ok_injective hs1
+        obtain ⟨lid, l, hgl, hidx, hr, hcl, hGv⟩ := hinv.extra.localValues i.val v (hgetSpec v rfl)
+        exact ⟨G, EnginePost.refl hinv, lid, l, hgl, hidx, hr, hcl, hGv⟩
+  | inl u =>
+    dsimp only at hcall
+    obtain ⟨⟨r1, self1⟩, _, hmlT, hcall⟩ := bind_call_ok hcall
+    obtain ⟨G1, hp1, hmlPost⟩ := hMakeLocal q hleg hinv (atCursor_of hmlT)
+    obtain ⟨hcall, -⟩ := MBody.evalWith_lift_ok hcall
+    cases r1 with
+    | Err e =>
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall)
+      exact ⟨G1, hp1, (by receipt)⟩
+    | Ok val =>
+      obtain ⟨lid, l, hgl, hidx, hr, hcl, hGv⟩ := hmlPost
+      have hcall' : (if self1.local_values.len ≤ UScalar.cast .Usize i then do
+          let i2 ← lift (Usize.wrapping_add (UScalar.cast .Usize i) 1#usize)
+          let v ← alloc.vec.Vec.resize (core.option.Option.Insts.CoreCloneClone
+            nbe.V.Insts.CoreCloneClone) self1.local_values i2 none
+          let (_, index_mut_back) ← alloc.vec.Vec.index_mut
+            (core.slice.index.SliceIndexUsizeSlice (Option nbe.V)) v (UScalar.cast .Usize i)
+          ok (core.result.Result.Ok val, { self1 with local_values := index_mut_back (some val) })
+        else do
+          let (_, index_mut_back) ← alloc.vec.Vec.index_mut
+            (core.slice.index.SliceIndexUsizeSlice (Option nbe.V)) self1.local_values (UScalar.cast .Usize i)
+          ok (core.result.Result.Ok val, { self1 with local_values := index_mut_back (some val) })) = ok (r, en') := hcall
+      split at hcall'
+      · simp only [lift, bind_ok] at hcall'
+        obtain ⟨vRes, hvRes, hcall'⟩ := bind_eq_ok hcall'
         obtain ⟨⟨cur, back⟩, hmut, hcall'⟩ := bind_eq_ok hcall'
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hcall')
         have hlv' : LocalValuesOK G1 Δ { self1 with local_values := back (some val) } := by

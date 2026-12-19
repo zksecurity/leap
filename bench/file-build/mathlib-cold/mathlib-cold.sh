@@ -75,6 +75,19 @@ if [ -s "$state/set/modules.txt" ]; then
   mv -T "$state/set" "$retained/set"
   printf '%s\n' "$retained/set" > "$out/artifact-set.txt"
 fi
+# Under LEAP_HEARTBEAT_SYNC (the nightly's project shards), the heartbeat report's synchronous pass (lab/ideas/heartbeats.md,
+# G2), once everything above has what it reads of the build: the root package's modules again with `Elab.async` false
+# (LEAP_ELAB_SYNC), each command's proofs and linters inside it as on stock's side of the report, over the dependencies
+# the build made; its per-command rows (OUT/heartbeats-sync.tsv) and its exit and wall time (OUT/sync-pass.json).
+if [ -n "${LEAP_HEARTBEAT_SYNC:-}" ] && [ "$status" = 0 ]; then
+  find "$state" -name '*.log' -delete
+  start=$(date +%s.%N)
+  sync_status=0
+  LEAP_ELAB_SYNC=1 "${sandbox[@]}" "$project" build "${targets[@]}" > "$out/build-sync.out" 2>&1 || sync_status=$?
+  printf '{"exit": %s, "wallSeconds": %s}\n' "$sync_status" "$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')" > "$out/sync-pass.json"
+  python3 -B "$repo/bench/heartbeats/leap-rows.py" "$state" > "$out/heartbeats-sync.tsv" ||
+    printf 'The synchronous pass'"'"'s heartbeat rows could not be read.\n' >&2
+fi
 if [ -d "$out/.lake/leap" ]; then
   python3 - "$sources" "$out" "$base/modules.txt" "${modules:+closure}" "$scope_sources" "$olean" <<'PY'
 from collections import Counter

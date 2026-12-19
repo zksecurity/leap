@@ -23,9 +23,9 @@ def oldNext {I P T : Type} (it : core.iter.traits.iterator.Iterator I T) (p : co
     Result (Option T × core.iter.adapters.take_while.TakeWhile I P) := do
   if self.flag then .ok (none, self)
   else
-    let (item, iter) ← it.next self.iter
+    let (item, iter) ← it.next self.source
     match item with
-    | none => .ok (none, { self with iter, flag := true })
+    | none => .ok (none, { self with source := iter, flag := true })
     | some x =>
       let (keep, predicate) ← p.call_mut self.predicate x
       if keep then .ok (some x, ⟨iter, false, predicate⟩)
@@ -48,7 +48,7 @@ theorem exhausted_poll (c : Src) (h : c.chunks = []) :
 /-- Old and corrected states of one run: equal, or differing only in a flag the old model set over an
 exhausted source. -/
 def Related {P : Type} (o n : TW P) : Prop :=
-  o = n ∨ (o.flag = true ∧ n.flag = false ∧ o.iter = n.iter ∧ o.predicate = n.predicate ∧ n.iter.chunks = [])
+  o = n ∨ (o.flag = true ∧ n.flag = false ∧ o.source = n.source ∧ o.predicate = n.predicate ∧ n.source.chunks = [])
 
 /-- `k` calls of `next`, continued with their results and the final state. -/
 def pullK {I T β : Type} (next : I → Result (Option T × I)) : Nat → I → (List (Option T) → I → Result β) → Result β

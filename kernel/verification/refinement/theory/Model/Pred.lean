@@ -437,7 +437,7 @@ theorem writtenCtorTeleT_lift {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : En
   · rw [decor_map_srcFields, ← Ctx.map_append]; exact CtxWF.map ext hok₂
   · have := TypeEqR.map ext hK hw
     rw [decor_map_srcFields, ← Ctx.map_append]
-    simp only [Expr.map] at this
+    simp only [Expr.map.ind, Expr.map.var] at this
     convert this using 3
   · refine ⟨hd.map ext.sigs, ?_, ?_⟩
     · simpa [RoleCoord.map] using Roles.denote_map hext (rc := .ind η sSort) hhd

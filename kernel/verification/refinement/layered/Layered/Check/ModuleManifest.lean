@@ -35,6 +35,100 @@ private def sparseReadReturn :
     let (refs, tail) := pair
     Result.ok (.Ok refs, tail)
 
+private abbrev SparseReadContinue :=
+  parse.artifact.wire.Reader × parse.Input × U32 × Array U8 32#usize × Usize ×
+    alloc.vec.Vec (alloc.sync.Arc parse.artifact.Installed) ×
+    std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global × Usize
+
+private def sparseIdentityRun (r : parse.artifact.wire.Reader) (input : parse.Input)
+    (importer : U32) (toolchain : Array U8 32#usize) (count : Usize)
+    (prior : alloc.vec.Vec (alloc.sync.Arc parse.artifact.Installed))
+    (seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
+    (i : Usize) (wireHash : Slice U8) (installed : alloc.sync.Arc parse.artifact.Installed) :
+    Result (SparseReadResult ⊕ SparseReadContinue) := do
+  let identity ← lift (alloc.sync.Arc.deref installed)
+  let toolchainDiffers ← core.array.equality.PartialEqArray.ne core.cmp.PartialEqU8 identity.toolchain toolchain
+  let checked ← if toolchainDiffers then Result.ok (Sum.inl r) else do
+    let hashIdentity ← lift (alloc.sync.Arc.deref installed)
+    let hash ← lift (Array.to_slice hashIdentity.hash)
+    let hashDiffers ← core.cmp.impls.PartialEqShared.ne
+      (Slice.Insts.CoreCmpPartialEqSlice core.cmp.PartialEqU8) wireHash hash
+    if hashDiffers then Result.ok (Sum.inl r) else do
+      let reference ← lift (alloc.sync.Arc.clone installed)
+      let prior₁ ← alloc.vec.Vec.push prior reference
+      let next ← lift (i.wrapping_add 1#usize)
+      Result.ok (Sum.inr (r, input, importer, toolchain, count, prior₁, seen, next))
+  match checked with
+  | .inl r₁ =>
+    let err ← core.convert.IntoFrom.into error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+      (toStr "kernel artifact reference import identity mismatch")
+    Result.ok (.inl (.Err err, r₁))
+  | .inr next => Result.ok (.inr next)
+
+private theorem sparseIdentityRun_spec {r input importer toolchain count prior seen i wireHash installed step}
+    (h : sparseIdentityRun r input importer toolchain count prior seen i wireHash installed = Result.ok step) :
+    match step with
+    | .inl (result, _) => ∃ err, result = .Err err
+    | .inr next => ∃ prior₁,
+      next = (r, input, importer, toolchain, count, prior₁, seen, i.wrapping_add 1#usize) ∧
+      (alloc.sync.Arc.deref installed).toolchain = toolchain ∧
+      wireHash = Array.to_slice (alloc.sync.Arc.deref installed).hash ∧
+      alloc.vec.Vec.push prior installed = Result.ok prior₁ := by
+  unfold sparseIdentityRun at h
+  simp only [lift, bind_ok] at h
+  rw [u8_array_ne, bind_ok] at h
+  by_cases hToolchain : (alloc.sync.Arc.deref installed).toolchain = toolchain
+  · rw [decide_eq_false (fun h => h hToolchain)] at h
+    simp only [Bool.false_eq_true, ↓reduceIte] at h
+    obtain ⟨checked, hChecks, h⟩ := bind_eq_ok h
+    obtain ⟨different, hDifferent, hChecks⟩ := bind_eq_ok hChecks
+    cases different with
+    | true =>
+      cases Result.ok_injective hChecks
+      obtain ⟨err, _, h⟩ := bind_eq_ok h
+      cases Result.ok_injective h
+      exact ⟨err, rfl⟩
+    | false =>
+      obtain ⟨prior₁, hPush, hChecks⟩ := bind_eq_ok hChecks
+      cases Result.ok_injective hChecks
+      cases Result.ok_injective h
+      exact ⟨prior₁, rfl, hToolchain, slice_u8_ne_false hDifferent, hPush⟩
+  · simp only [decide_eq_true hToolchain, ↓reduceIte, bind_ok] at h
+    obtain ⟨err, _, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    exact ⟨err, rfl⟩
+
+private theorem sparse_read_prepend {input : parse.Input} {importer index : U32}
+    {toolchain : Array U8 32#usize} {installed : alloc.sync.Arc parse.artifact.Installed}
+    {seen seen₁ : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {r r₂ tail : parse.artifact.wire.Reader} {n : Nat}
+    {moduleName : String} {hash : Digest} {refs : List SparseRef}
+    (hRead : readDependency (remainingBytes r) = some ((moduleName, hash), remainingBytes r₂))
+    (hRest : reads (readMany n readDependency) (remainingBytes r₂) (refs.map Prod.fst) (remainingBytes tail))
+    (hDistinct : (refs.map (·.2.1)).Nodup)
+    (hClosed : ∀ ref ∈ refs, SparseRefAt input importer toolchain ref ∧ ¬ SetMem seen₁ ref.2.1)
+    (hFresh : ¬ SetMem seen index)
+    (hMembers : ∀ x, SetMem seen₁ x ↔ x = index ∨ SetMem seen x)
+    (hSpec : SparseRefAt input importer toolchain ((moduleName, hash), index, installed)) :
+    let next : List SparseRef := ((moduleName, hash), index, installed) :: refs
+    reads (readMany (n + 1) readDependency) (remainingBytes r) (next.map Prod.fst) (remainingBytes tail) ∧
+      (next.map (·.2.1)).Nodup ∧
+      ∀ ref ∈ next, SparseRefAt input importer toolchain ref ∧ ¬ SetMem seen ref.2.1 := by
+  refine ⟨?_, ?_, ?_⟩
+  · change readMany n readDependency (remainingBytes r₂) =
+      some (refs.map Prod.fst, remainingBytes tail) at hRest
+    simp only [reads, readMany, Bind.bind, StateT.bind, hRead, Option.bind_some, hRest]
+    rfl
+  · refine List.nodup_cons.mpr ⟨?_, hDistinct⟩
+    intro hMem
+    obtain ⟨ref, inRefs, hIndex⟩ := List.mem_map.mp hMem
+    exact (hClosed ref inRefs).2 ((hMembers _).mpr (.inl hIndex))
+  · intro ref inRefs
+    rcases List.mem_cons.mp inRefs with rfl | inRefs
+    · exact ⟨hSpec, hFresh⟩
+    · obtain ⟨witness, unseen⟩ := hClosed ref inRefs
+      exact ⟨witness, fun wasSeen => unseen ((hMembers _).mpr (.inr wasSeen))⟩
+
 /-- A successful sparse lookup reads its records in wire order and appends exactly their
 registered dependencies. Each appended module index is fresh among those already seen. -/
 private theorem sparse_read_loop_fields :
@@ -123,61 +217,36 @@ private theorem sparse_read_loop_fields :
                   cases entry <;> simp [core.option.Option.ok_or] at hEffective
                   exact congrArg some hEffective
                 rw [registry] at hEntry
-                simp only [lift, bind_ok] at nextRun
-                rw [u8_array_ne, bind_ok] at nextRun
-                by_cases hToolchain : (alloc.sync.Arc.deref installed).toolchain = toolchain
-                · rw [decide_eq_false (fun h => h hToolchain)] at nextRun
-                  simp only [Bool.false_eq_true, ↓reduceIte] at nextRun
-                  obtain ⟨guarded, hChecks, result⟩ := bind_eq_ok nextRun
-                  obtain ⟨different, hDifferent, hChecks⟩ := bind_eq_ok hChecks
-                  cases different with
-                  | true =>
-                    cases Result.ok_injective hChecks
-                    obtain ⟨_, _, result⟩ := bind_eq_ok result
-                    cases Result.ok_injective result
-                    cases Result.ok_injective h
-                    cases Result.ok_injective verdict
-                  | false =>
-                    obtain ⟨_, hPush, hChecks⟩ := bind_eq_ok hChecks
-                    cases Result.ok_injective hChecks
-                    cases Result.ok_injective result
-                    obtain ⟨refs, hReadRest, hOut, hDistinct, hClosed⟩ := ih _ _ _ _ _ _ _ _ _ _ _ h verdict
-                    obtain ⟨moduleName, hash, hName, hashBytes, hRead⟩ := reader_dependency_fields hText hDigest
-                    have hHash : wireHash = Array.to_slice (alloc.sync.Arc.deref installed).hash :=
-                      slice_u8_ne_false hDifferent
-                    have spec : SparseRefAt input importer toolchain ((moduleName, hash), index, installed) := by
-                      refine ⟨spelling, hName, hRegistered, hIncluded, hEntry, hToolchain, ?_⟩
-                      rw [hashBytes, hHash]
-                      simp [Array.to_slice]
-                    obtain ⟨fresh, _, members⟩ := hashset_insert_mem _ _ _ lawfulEq_u32 hInsert
-                    have nextIndex := usize_wrapping_succ_val i (len := count.val) (by scalar_tac) (by scalar_tac)
-                    refine ⟨((moduleName, hash), index, installed) :: refs, ?_, ?_, ?_, ?_⟩
-                    · change i.val < count.val at more
-                      have remaining : count.val - i.val = count.val - (i.wrapping_add 1#usize).val + 1 := by
-                        rw [nextIndex]
-                        omega
-                      rw [remaining]
-                      change readDependency (remainingBytes r) = some ((moduleName, hash), remainingBytes r₂) at hRead
-                      change readMany (count.val - (i.wrapping_add 1#usize).val) readDependency
-                        (remainingBytes r₂) = some (refs.map Prod.fst, remainingBytes tail) at hReadRest
-                      simp only [reads, readMany, Bind.bind, StateT.bind, hRead, Option.bind_some, hReadRest]
-                      rfl
-                    · rw [hOut, vec_push_val hPush, List.append_assoc]
-                      rfl
-                    · refine List.nodup_cons.mpr ⟨?_, hDistinct⟩
-                      intro hMem
-                      obtain ⟨ref, inRefs, hIndex⟩ := List.mem_map.mp hMem
-                      exact (hClosed ref inRefs).2 ((members _).mpr (.inl hIndex))
-                    · intro ref inRefs
-                      rcases List.mem_cons.mp inRefs with rfl | inRefs
-                      · exact ⟨spec, fresh rfl⟩
-                      · obtain ⟨witness, unseen⟩ := hClosed ref inRefs
-                        exact ⟨witness, fun wasSeen => unseen ((members _).mpr (.inr wasSeen))⟩
-                · simp only [decide_eq_true hToolchain, ↓reduceIte, bind_ok] at nextRun
-                  obtain ⟨_, _, nextRun⟩ := bind_eq_ok nextRun
-                  cases Result.ok_injective nextRun
+                have hIdentity := sparseIdentityRun_spec
+                  (show sparseIdentityRun r₂ input importer toolchain count prior seen₁ i wireHash installed =
+                    Result.ok next from nextRun)
+                cases next with
+                | inl stopped =>
+                  obtain ⟨err, hErr⟩ := hIdentity
                   cases Result.ok_injective h
+                  obtain ⟨_, _⟩ := stopped
+                  dsimp only at hErr verdict
+                  rw [hErr] at verdict
                   cases Result.ok_injective verdict
+                | inr next =>
+                  obtain ⟨prior₁, rfl, hToolchain, hHash, hPush⟩ := hIdentity
+                  obtain ⟨refs, hReadRest, hOut, hDistinct, hClosed⟩ := ih _ _ _ _ _ _ _ _ _ _ _ h verdict
+                  obtain ⟨moduleName, hash, hName, hashBytes, hRead⟩ := reader_dependency_fields hText hDigest
+                  have spec : SparseRefAt input importer toolchain ((moduleName, hash), index, installed) := by
+                    refine ⟨spelling, hName, hRegistered, hIncluded, hEntry, hToolchain, ?_⟩
+                    rw [hashBytes, hHash]
+                    simp [Array.to_slice]
+                  obtain ⟨fresh, _, members⟩ := hashset_insert_mem _ _ _ lawfulEq_u32 hInsert
+                  have nextIndex := usize_wrapping_succ_val i (len := count.val) (by scalar_tac) (by scalar_tac)
+                  change i.val < count.val at more
+                  have remaining : count.val - i.val = count.val - (i.wrapping_add 1#usize).val + 1 := by
+                    rw [nextIndex]
+                    omega
+                  obtain ⟨hReadAll, hNoDup, hRefs⟩ := sparse_read_prepend
+                    hRead hReadRest hDistinct hClosed (fresh rfl) members spec
+                  refine ⟨_, remaining.symm ▸ hReadAll, ?_, hNoDup, hRefs⟩
+                  rw [hOut, vec_push_val hPush, List.append_assoc]
+                  rfl
   · simp only [more, ↓reduceIte] at h
     cases Result.ok_injective h
     obtain ⟨hOut, rfl⟩ := Prod.mk.inj (Result.ok_injective verdict)

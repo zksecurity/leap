@@ -4,7 +4,7 @@ public import Model.Inductive.Generate
 public import Model.Reserved
 
 /-!
-# Inductive block freshness, positive layout, support checks, and `BlockRows` (milestone 1c §1.2)
+# Inductive block freshness, positive layout, support checks, and `BlockRows`
 
 `BlockFresh`, `blockFresh_of_freshName`, `reservedOK_inductive_rows_indep`, `GadgetsOK`,
 `ContainerCatalogueT`, `FieldWalkT`, `ScopedT`, `BinderScopeT`, `ExitAtT`, `recIdsBeforeT`,
@@ -331,7 +331,7 @@ def DExpr.MentionsOutsidePeeledHead (matchedHead : Option SessionHead) (target :
        | _ => hd.Mentions (fun h => h = target) (fun _ _ => False)) ∨
       ∃ a ∈ args, a.Mentions (fun h => h = target) (fun _ _ => False)
 
-/-- Confined zero check R1–R4 (§0.3, N7b, N8) with direct row-lookup trigger. Equivalent to
+/-- Confined zero check R1–R4 (N7b, N8) with direct row-lookup trigger. Equivalent to
 `ZeroCheckNestedOK` under `(rows₀.map (·.name)).Nodup` and `GroupOrderOK`. -/
 def ZeroCheckNestedOKTrig (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) : Prop :=
   (syn.registry ≠ [] ∧ (∃ φ, syn.resultLevel.eval φ = 0) ∧
@@ -397,7 +397,7 @@ def ZeroCheckNestedOKTrig (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b
                   DExpr.MentionsOutsidePeeledHead matchedHead (.priv a'.val) bDom →
                   pos (gp.groupOf a') < pos g
 
-/-- Confined zero check R1–R4 (§0.3, N7b, N8), strictly positive in `rows₀` by reading nested
+/-- Confined zero check R1–R4 (N7b, N8), strictly positive in `rows₀` by reading nested
 counts from the group partition `gp`. -/
 def ZeroCheckNestedOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) : Prop :=
   ∃ (gp : GroupPartition rows₀ syn.registry) (pos : Fin gp.ngroups → Nat),
@@ -499,7 +499,8 @@ def BlockLayoutPos (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs :
   syn.outss.length = memberCountT b syn.registry ∧
   (∀ s : Fin b.types.length,
     syn.arity s.val = (b.types[s]).indices ∧
-    syn.former (Fin.castAdd syn.registry.length s) = (b.types[s]).sig.type.toOpen) ∧
+    syn.former (Fin.castAdd syn.registry.length s) = (b.types[s]).sig.type.toOpen ∧
+    (b.types[s]).sig.type.toOpen.ClosedAt 0) ∧
   (∀ a : Fin syn.registry.length,
     ∃ r ∈ rows₀, r.name = syn.registry[a].key.containerOcc ∧
       ∃ np ni cs rec refl nst all res idx,
@@ -529,7 +530,8 @@ def BlockLayoutPos (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs :
     (syn.P.map Prod.fst ++ (syn.pubFields s c).map Prod.fst).Nodup ∧
     (∀ p ∈ syn.pubParams s c, p.2.ClosedAt 0) ∧
     (∀ f ∈ syn.pubFields s c, f.2.ClosedAt 0) ∧
-    (syn.pubRet s c).ClosedAt 0) ∧
+    (syn.pubRet s c).ClosedAt 0 ∧
+    ∃ hd us, (syn.pubRet s c).spine.1 = .const hd us) ∧
   (∀ j c, OpenedCtorT syn.unaryGadgets syn.binaryGadgets (syn.expandedRoot j c)
     syn.P (syn.ctorParams j c) (syn.fields j c) (syn.unannotated j c) (syn.ret j c)) ∧
   (∀ j c g,
@@ -552,6 +554,45 @@ def BlockLayoutPos (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs :
   UniformOccsOK b syn ∧
   GroupOrderOK rows₀ b syn ∧
   ZeroCheckNestedOK rows₀ b syn
+
+/-- Binders around a body, outermost first. -/
+def Term.lams (doms : List Term) (body : Term) : Term := doms.foldr .lam body
+
+/-- The `m` outermost binders of a rule body under `total` binders, read from under `lift` more
+binders, outermost first. -/
+def outerVars (lift total m : Nat) : List Term :=
+  (List.range m).map fun i => Term.bound (total - 1 - i + lift)
+
+/-- An induction hypothesis (`inductive.rs:1934-1942`): binders `xs` around a recursor row of the block
+applied to the rule's own parameters, motives and minors, to that recursor's indices, and to a field
+applied to `xs`. The target recursor shares the parameter, motive and minor counts, and its index count
+is the number of index arguments, so the field application is at its major slot. Direct recursion has
+no binder. Binder domains and index expressions are unconstrained. -/
+def IHShaped (rs : List Row) (np nm nmin nfields : Nat) (t : Term) : Prop :=
+  ∃ (xdoms : List Term) (target : Row) (us : List ULevel) (indices : List Term) (field : Nat),
+    target ∈ rs ∧
+    (∃ rules k ind, target.kind = .recursor np indices.length nm nmin rules k ind) ∧
+    field < nfields ∧
+    t = Term.lams xdoms ((Term.const target.name us).apps
+      (outerVars xdoms.length (np + nm + nmin + nfields) (np + nm + nmin) ++ indices ++
+        [(Term.bound (field + xdoms.length)).apps ((List.range xdoms.length).reverse.map Term.bound)]))
+
+/-- A generated or restored rule (`inductive.rs:1926-1955`, restored by `restore_binders`): under
+binders for the parameters, motives, minors and fields (innermost last), one minor applied to field
+variables and to induction hypotheses. The binder domains are unconstrained. -/
+def RuleShaped (rs : List Row) (np nm nmin : Nat) (ru : Rule) : Prop :=
+  ∃ doms body, doms.length = np + nm + nmin + ru.nfields ∧ ru.rhs = Term.lams doms body ∧
+    ∃ (minor : Nat) (fields : List Nat) (ihs : List Term),
+      ru.nfields ≤ minor ∧ minor < ru.nfields + nmin ∧ (∀ i ∈ fields, i < ru.nfields) ∧
+      body = (Term.bound minor).apps ((fields.map Term.bound) ++ ihs) ∧
+      ∀ ih ∈ ihs, IHShaped rs np nm nmin ru.nfields ih
+
+/-- The rules of every recursor of an unsafe block have the generated shape; each induction
+hypothesis targets a recursor row of the same block with the same parameter, motive and minor counts.
+When the K flag is set (`kernel/src/inductive.rs:1283`), every rule has zero constructor fields. -/
+def UnsafeRulesShaped (rs : List Row) : Prop :=
+  ∀ r ∈ rs, ∀ np ni nm nmin rules k ind, r.kind = .recursor np ni nm nmin rules k ind →
+    ∀ ru ∈ rules, RuleShaped rs np nm nmin ru ∧ (k = true → ru.nfields = 0)
 
 /-- Unsafe block layout (zero lookups into `rows₀`). -/
 def BlockUnsafeLayout (b : BlockDecl) (rs : List Row) : Prop :=
@@ -578,7 +619,8 @@ def BlockUnsafeLayout (b : BlockDecl) (rs : List Row) : Prop :=
       ∃ r b0, b.types[0]? = some b0 ∧
         rs[b.types.length + totalCtorsT b + b.types.length + a.val]? = some r ∧
         r.name = .str b0.sig.name s!"rec_{a.val + 1}" ∧
-        ∃ np ni nm nmin rules k ind, r.kind = .recursor np ni nm nmin rules k ind)
+        ∃ np ni nm nmin rules k ind, r.kind = .recursor np ni nm nmin rules k ind) ∧
+    UnsafeRulesShaped rs
 
 /-- Full syntactic layout behind `Model.Step.RowsOf` for `.inductive`. -/
 def BlockRows (rows₀ : List Row) (flagged : List Name) (b : BlockDecl) (rs : List Row) : Prop :=

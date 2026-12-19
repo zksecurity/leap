@@ -486,52 +486,34 @@ section identity
 variable {b : ByteArray} {d : Directory} {k : Nat} {q : List Nat}
 
 theorem decodeIdentity_none (hk : k = 0) : decodeIdentity b d (k :: q) = some none := by
-  unfold decodeIdentity
-  rw [show idx (k :: q) 0 = some k from rfl]
-  simp only [Option.bind_eq_bind, Option.bind_some]
-  split
-  all_goals first | omega | exact absurd hk (by assumption) | rfl
+  subst k
+  rfl
 
 theorem decodeIdentity_body {v : Nat} {th : Bool} (hk : k = if th then 2 else 1) :
     decodeIdentity b d (k :: v :: q) = some (some (.body v th)) := by
-  unfold decodeIdentity
-  rw [show idx (k :: v :: q) 0 = some k from rfl]
-  simp only [Option.bind_eq_bind, Option.bind_some]
-  cases th <;> simp only [Bool.false_eq_true, ↓reduceIte] at hk <;> split
-  all_goals first | omega | exact absurd hk (by assumption) | rfl
+  subst k
+  cases th <;> rfl
 
 theorem decodeIdentity_theorem {w0 w1 w2 w3 : Nat} (hk : k = 5) :
     decodeIdentity b d (k :: w0 :: w1 :: w2 :: w3 :: q) =
       some (some (.theoremHash ([w0, w1, w2, w3].foldl (fun f w => (f * 2 ^ 32 + w) % 2 ^ 128) 0))) := by
-  unfold decodeIdentity
-  rw [show idx (k :: w0 :: w1 :: w2 :: w3 :: q) 0 = some k from rfl]
-  simp only [Option.bind_eq_bind, Option.bind_some]
-  split
-  all_goals try (first | omega | exact absurd hk (by assumption))
-  rw [show ((List.range 4).mapM fun j => idx (5 :: w0 :: w1 :: w2 :: w3 :: q) (j + 1)) = some [w0, w1, w2, w3]
-    from rfl]
+  subst k
   rfl
 
 theorem decodeIdentity_former {a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 : Nat} {cs al : List Nat} (hk : k = 3)
     (hc : poolWords b d a6 a7 = some cs) (ha : poolWords b d a8 a9 = some al) :
     decodeIdentity b d (k :: a1 :: a2 :: a3 :: a4 :: a5 :: a6 :: a7 :: a8 :: a9 :: a10 :: q) =
       some (some (.former a1 a2 cs al a3 (a4 ≠ 0) (a5 ≠ 0) (a10 ≠ 0))) := by
-  unfold decodeIdentity
-  rw [show idx (k :: a1 :: a2 :: a3 :: a4 :: a5 :: a6 :: a7 :: a8 :: a9 :: a10 :: q) 0 = some k from rfl]
-  simp only [Option.bind_eq_bind, Option.bind_some]
-  split
-  all_goals try (first | omega | exact absurd hk (by assumption))
-  simp only [idx, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.bind_some,
-    hc, ha]
-  rfl
+  subst k
+  change (poolWords b d a6 a7 >>= fun ctors =>
+    poolWords b d a8 a9 >>= fun all =>
+      some (some (IdentityView.former a1 a2 ctors all a3 (a4 ≠ 0) (a5 ≠ 0) (a10 ≠ 0)))) = _
+  exact bind_some_of hc (bind_some_of ha rfl)
 
 theorem decodeIdentity_ctor {a1 a2 a3 a4 : Nat} (hk : k = 4) :
     decodeIdentity b d (k :: a1 :: a2 :: a3 :: a4 :: q) = some (some (.ctor a1 a2 a3 (a4 ≠ 0))) := by
-  unfold decodeIdentity
-  rw [show idx (k :: a1 :: a2 :: a3 :: a4 :: q) 0 = some k from rfl]
-  simp only [Option.bind_eq_bind, Option.bind_some]
-  split
-  all_goals first | omega | exact absurd hk (by assumption) | rfl
+  subst k
+  rfl
 
 end identity
 
@@ -549,12 +531,21 @@ theorem decodeDecl_of {b : ByteArray} {d : Directory} {i a0 a1 a2 a3 a4 a5 a6 a7
     (hpre : identityPrefix a4 ≤ p.length) (hi : decodeIdentity b d (p.drop (identityPrefix a4)) = some iv)
     (hf : a5 / 4 = 0) (hps : poolWords b d a1 a2 = some ps) :
     decodeDecl b d i = some (a0, RowView.mk ⟨a0, ps, a3⟩ kv (decide (a5 % 2 = 1)) (decide (a5 / 2 % 2 = 1)) iv) := by
-  have hpre' : ¬ identityPrefix a4 > p.length := by omega
-  have hf' : ¬ a5 / 4 ≠ 0 := by omega
-  unfold decodeDecl
-  rw [hr]
-  simp only [idx, List.getElem?_cons_zero, List.getElem?_cons_succ, Option.bind_eq_bind, Option.bind_some,
-    hp, hk, hpre', hf', ite_false, Option.pure_def, hi, hps]
+  refine bind_some_of hr ?_
+  change (poolWords b d a6 a7 >>= fun payload =>
+    decodeKind b d a4 payload >>= fun kind =>
+      if identityPrefix a4 > payload.length then none else
+        decodeIdentity b d (payload.drop (identityPrefix a4)) >>= fun identity =>
+          if a5 / 4 ≠ 0 then none else
+            poolWords b d a1 a2 >>= fun params =>
+              some (a0, RowView.mk ⟨a0, params, a3⟩ kind (decide (a5 % 2 = 1))
+                (decide (a5 / 2 % 2 = 1)) identity)) = _
+  refine bind_some_of hp (bind_some_of hk ?_)
+  rw [ite_eq_right (Nat.not_lt.mpr hpre)]
+  refine bind_some_of hi ?_
+  rw [ite_eq_right (not_ne_iff.mpr hf)]
+  exact bind_some_of hps rfl
+
 
 /-- `declK` of a row read back from an encoded declaration. -/
 theorem declK_of {nm : U32} {d : Kernel.env.Decl} {ps : List Nat} {kv : KindView Nat}
@@ -580,6 +571,256 @@ theorem declK_of {nm : U32} {d : Kernel.env.Decl} {ps : List Nat} {kv : KindView
       subst hi
       simp only [declK, hj, u32?_val, u32Vec?_val, hk, Option.bind_eq_bind, Option.bind_some, Option.pure_def,
         hu, hpa]
+
+private noncomputable def finishDeclRecord (nm : U32) (d : Kernel.env.Decl) (ps nps kind : U32)
+    (payload : alloc.vec.Vec U32) (pool : Kernel.snapshot.encode.Pools) :
+    Result (Std.Array U32 8#usize × Kernel.snapshot.encode.Pools) := do
+  let ((offset, n), pool') ← Kernel.snapshot.encode.Pools.impl.words pool (alloc.vec.Vec.deref payload)
+  let unsafeFlag ← lift (UScalar.cast_fromBool .U32 d.unsafe_)
+  let partialFlag ← lift (UScalar.cast_fromBool .U32 d.partial)
+  let partialBit ← lift (Std.UScalar.wrapping_shl_IScalar partialFlag 1#i32)
+  let flags ← lift (unsafeFlag ||| partialBit)
+  .ok (Std.Array.make 8#usize ([ nm, ps, nps, d.ty, kind, flags, offset, n]), pool')
+
+/-- The identity match of `encode_decl_record`, with the common record write factored out. -/
+private noncomputable def encodeDeclIdentity (nm : U32) (d : Kernel.env.Decl) (ps nps kind : U32)
+    (payload : alloc.vec.Vec U32) (pool2 : Kernel.snapshot.encode.Pools)
+    (o : Option Kernel.env.Identity) :
+    Result (Std.Array U32 8#usize × Kernel.snapshot.encode.Pools) := do
+  match o with
+  | none =>
+    let payload1 ← alloc.vec.Vec.push payload 0#u32
+    finishDeclRecord nm d ps nps kind payload1 pool2
+  | some i =>
+    match i with
+    | Kernel.env.Identity.Body value «theorem» =>
+      if «theorem»
+      then
+        let s1 ← lift (Std.Array.to_slice (Std.Array.make 2#usize ([ 2#u32, value ])))
+        let payload1 ←
+          alloc.vec.Vec.extend_from_slice core.clone.CloneU32 payload s1
+        finishDeclRecord nm d ps nps kind payload1 pool2
+      else
+        let s1 ← lift (Std.Array.to_slice (Std.Array.make 2#usize ([ 1#u32, value ])))
+        let payload1 ←
+          alloc.vec.Vec.extend_from_slice core.clone.CloneU32 payload s1
+        finishDeclRecord nm d ps nps kind payload1 pool2
+    | Kernel.env.Identity.Theorem fingerprint =>
+      let i1 ← Shared0U128.Insts.CoreOpsBitShrI32U128.shr fingerprint 96#i32
+      let i2 ← lift (UScalar.cast .U32 i1)
+      let i3 ← Shared0U128.Insts.CoreOpsBitShrI32U128.shr fingerprint 64#i32
+      let i4 ← lift (UScalar.cast .U32 i3)
+      let i5 ← Shared0U128.Insts.CoreOpsBitShrI32U128.shr fingerprint 32#i32
+      let i6 ← lift (UScalar.cast .U32 i5)
+      let i7 ← lift (UScalar.cast .U32 fingerprint)
+      let s1 ←
+        lift (Std.Array.to_slice (Std.Array.make 5#usize ([ 5#u32, i2, i4, i6, i7 ])))
+      let payload1 ←
+        alloc.vec.Vec.extend_from_slice core.clone.CloneU32 payload s1
+      finishDeclRecord nm d ps nps kind payload1 pool2
+    | Kernel.env.Identity.Inductive params indices ctors all nested recursive
+      reflexive unsafe_ =>
+      let s1 := alloc.vec.Vec.deref ctors
+      let ((cs, ncs), pool3) ← Kernel.snapshot.encode.Pools.impl.words pool2 s1
+      let s2 := alloc.vec.Vec.deref all
+      let ((all1, nall), pool4) ← Kernel.snapshot.encode.Pools.impl.words pool3 s2
+      let i1 ← Kernel.snapshot.encode.narrow params
+      let i2 ← Kernel.snapshot.encode.narrow indices
+      let i3 ← Kernel.snapshot.encode.narrow nested
+      let i4 ← lift (UScalar.cast_fromBool .U32 recursive)
+      let i5 ← lift (UScalar.cast_fromBool .U32 reflexive)
+      let i6 ← lift (UScalar.cast_fromBool .U32 unsafe_)
+      let s3 ←
+        lift (Std.Array.to_slice
+          (Std.Array.make 11#usize ([
+            3#u32, i1, i2, i3, i4, i5, cs, ncs, all1, nall, i6
+            ])))
+      let payload1 ←
+        alloc.vec.Vec.extend_from_slice core.clone.CloneU32 payload s3
+      finishDeclRecord nm d ps nps kind payload1 pool4
+    | Kernel.env.Identity.Constructor induct params fields unsafe_ =>
+      let i1 ← Kernel.snapshot.encode.narrow params
+      let i2 ← Kernel.snapshot.encode.narrow fields
+      let i3 ← lift (UScalar.cast_fromBool .U32 unsafe_)
+      let s1 ←
+        lift (Std.Array.to_slice
+          (Std.Array.make 5#usize ([ 4#u32, induct, i1, i2, i3 ])))
+      let payload1 ←
+        alloc.vec.Vec.extend_from_slice core.clone.CloneU32 payload s1
+      finishDeclRecord nm d ps nps kind payload1 pool2
+
+private theorem finish_decl_record {nm ps nps kind : U32} {d : Kernel.env.Decl}
+    {payload : alloc.vec.Vec U32} {pool pool' : Kernel.snapshot.encode.Pools}
+    {rec : Std.Array U32 8#usize}
+    (h : finishDeclRecord nm d ps nps kind payload pool = .ok (rec, pool')) :
+    ∃ (offset n flags : U32),
+      rec.val = [nm, ps, nps, d.ty, kind, flags, offset, n] ∧
+      flags.val = (if d.unsafe_ then 1 else 0) + 2 * (if d.partial then 1 else 0) ∧
+      PoolExt pool pool' ∧ pool'.words.val = pool.words.val ++ payload.val ∧
+      offset.val = pool.words_base.val + pool.words.val.length ∧ n.val = payload.val.length := by
+  unfold finishDeclRecord at h
+  obtain ⟨⟨⟨offset, n⟩, written⟩, hw, h⟩ := bind_eq_ok h
+  obtain ⟨f0, hf0, h⟩ := bind_eq_ok h
+  obtain ⟨f1, hf1, h⟩ := bind_eq_ok h
+  obtain ⟨f2, hf2, h⟩ := bind_eq_ok h
+  obtain ⟨flags, hflags, h⟩ := bind_eq_ok h
+  have hh := Result.ok_injective h
+  simp only [Prod.mk.injEq] at hh
+  obtain ⟨rfl, rfl⟩ := hh
+  have hfl : flags.val = (if d.unsafe_ then 1 else 0) + 2 * (if d.partial then 1 else 0) := by
+    rw [← Result.ok_injective hflags, ← Result.ok_injective hf2, ← Result.ok_injective hf1,
+      ← Result.ok_injective hf0]
+    exact flags_val d.unsafe_ d.partial
+  obtain ⟨hoff, hn, hwb, hbb, hby, hwd, -⟩ := pools_words hw
+  simp only [alloc.vec.Vec.deref, Slice.from_val] at hwd hn
+  exact ⟨offset, n, flags, rfl, hfl, ⟨hwb, hbb, by rw [hwd]; exact List.prefix_append _ _, by simp [hby]⟩,
+    hwd, hoff, hn⟩
+
+private theorem decl_record_identity {nm ps nps kind : U32} {d : Kernel.env.Decl}
+    {payload : alloc.vec.Vec U32} {pool2 pool' : Kernel.snapshot.encode.Pools}
+    {rec : Std.Array U32 8#usize}
+    (h : encodeDeclIdentity nm d ps nps kind payload pool2 d.identity = .ok (rec, pool')) :
+    ∃ (mid idw : List U32) (payload2 n flags : U32),
+    rec.val = [nm, ps, nps, d.ty, kind, flags, payload2, n] ∧
+    flags.val = (if d.unsafe_ then 1 else 0) + 2 * (if d.partial then 1 else 0) ∧
+    PoolExt pool2 pool' ∧ pool'.words.val = pool2.words.val ++ mid ++ (payload.val ++ idw) ∧
+    payload2.val = pool2.words_base.val + (pool2.words.val ++ mid).length ∧
+    n.val = (payload.val ++ idw).length ∧
+    ∀ b dir Wd Bd, PoolReads b dir Wd Bd → PoolIn Wd Bd pool' →
+      ∃ iv, decodeIdentity b dir (wordsN idw) = some iv ∧
+        (match iv with | none => some none | some j => (identityK j).map some) = some d.identity := by
+  have hdv : ∀ v : alloc.vec.Vec U32, (alloc.vec.Vec.deref v).val = v.val := fun v => by
+    simp [alloc.vec.Vec.deref, Slice.from_val]
+  unfold encodeDeclIdentity at h
+  rcases d with ⟨dn, dp, dty, dk, du, dpar, did⟩
+  cases did with
+  | none =>
+    obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
+    obtain ⟨payload2, n, flags, hrec, hfl, hext, hwd, hp2, hn2⟩ := finish_decl_record h
+    have hp1' := push_val32 hp1
+    refine ⟨[], [0#u32], payload2, n, flags, hrec, hfl, hext,
+      by rw [hwd, hp1']; simp, by rw [hp2]; simp, by rw [hn2, hp1'],
+      fun _ _ _ _ _ _ => ⟨none, decodeIdentity_none rfl, rfl⟩⟩
+  | some idn =>
+    cases idn with
+    | Body v th =>
+      cases th with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at h
+        obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+        obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
+        obtain ⟨payload2, n, flags, hrec, hfl, hext, hwd, hp2, hn2⟩ := finish_decl_record h
+        have hp1' := extend_val32 hp1
+        rw [← Result.ok_injective hs1] at hp1'
+        refine ⟨[], [1#u32, v], payload2, n, flags, hrec, hfl, hext,
+          by rw [hwd, hp1']; simp, by rw [hp2]; simp, by rw [hn2, hp1']; rfl,
+          fun _ _ _ _ _ _ => ⟨_, decodeIdentity_body (th := false) rfl, ?_⟩⟩
+        simp only [identityK, u32?_val, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some]
+      | true =>
+        simp only [↓reduceIte] at h
+        obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+        obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
+        obtain ⟨payload2, n, flags, hrec, hfl, hext, hwd, hp2, hn2⟩ := finish_decl_record h
+        have hp1' := extend_val32 hp1
+        rw [← Result.ok_injective hs1] at hp1'
+        refine ⟨[], [2#u32, v], payload2, n, flags, hrec, hfl, hext,
+          by rw [hwd, hp1']; simp, by rw [hp2]; simp, by rw [hn2, hp1']; rfl,
+          fun _ _ _ _ _ _ => ⟨_, decodeIdentity_body (th := true) rfl, ?_⟩⟩
+        simp only [identityK, u32?_val, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some]
+    | Theorem fp =>
+      obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
+      obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
+      obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
+      obtain ⟨i4, hi4, h⟩ := bind_eq_ok h
+      obtain ⟨i5, hi5, h⟩ := bind_eq_ok h
+      obtain ⟨i6, hi6, h⟩ := bind_eq_ok h
+      obtain ⟨i7, hi7, h⟩ := bind_eq_ok h
+      obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+      obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
+      obtain ⟨payload2, n, flags, hrec, hfl, hext, hwd, hp2, hn2⟩ := finish_decl_record h
+      have hp1' := extend_val32 hp1
+      rw [← Result.ok_injective hs1] at hp1'
+      simp only [Shared0U128.Insts.CoreOpsBitShrI32U128.shr] at hi1 hi3 hi5
+      have v2 : i2.val = fp.val / 2 ^ 96 % 2 ^ 32 := by
+        rw [← Result.ok_injective hi2, UScalar.cast_val_eq, ← Result.ok_injective hi1,
+          shr128_val fp _ 96 rfl (by omega)]; rfl
+      have v4 : i4.val = fp.val / 2 ^ 64 % 2 ^ 32 := by
+        rw [← Result.ok_injective hi4, UScalar.cast_val_eq, ← Result.ok_injective hi3,
+          shr128_val fp _ 64 rfl (by omega)]; rfl
+      have v6 : i6.val = fp.val / 2 ^ 32 % 2 ^ 32 := by
+        rw [← Result.ok_injective hi6, UScalar.cast_val_eq, ← Result.ok_injective hi5,
+          shr128_val fp _ 32 rfl (by omega)]; rfl
+      have v7 : i7.val = fp.val % 2 ^ 32 := by
+        rw [← Result.ok_injective hi7, UScalar.cast_val_eq]; rfl
+      have hF : fp.val < 2 ^ 128 := fp.bv.isLt
+      refine ⟨[], [5#u32, i2, i4, i6, i7], payload2, n, flags, hrec, hfl, hext, by rw [hwd, hp1']; simp,
+        by rw [hp2]; simp, by rw [hn2, hp1']; rfl, fun _ _ _ _ _ _ => ⟨_, decodeIdentity_theorem rfl, ?_⟩⟩
+      change ((identityK (.theoremHash ([i2.val, i4.val, i6.val, i7.val].foldl
+        (fun f w => (f * 2 ^ 32 + w) % 2 ^ 128) 0))).map some) = some (some (.Theorem fp))
+      rw [v2, v4, v6, v7, fp_fold fp.val hF]
+      simp only [identityK, u128?_val, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some]
+    | Inductive iparams iindices ictors iall inested irec irefl iuns =>
+      obtain ⟨⟨⟨cs, ncs⟩, pool3⟩, hw3, h⟩ := bind_eq_ok h
+      obtain ⟨⟨⟨all1, nall⟩, pool4⟩, hw4, h⟩ := bind_eq_ok h
+      obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
+      obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
+      obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
+      obtain ⟨i4, hi4, h⟩ := bind_eq_ok h
+      obtain ⟨i5, hi5, h⟩ := bind_eq_ok h
+      obtain ⟨i6, hi6, h⟩ := bind_eq_ok h
+      obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
+      obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
+      obtain ⟨payload2, n, flags, hrec, hfl, hext, hwd, hp2, hn2⟩ := finish_decl_record h
+      obtain ⟨hcs, hncs, hb3, hbb3, hby3, hwd3, -⟩ := pools_words hw3
+      obtain ⟨hall, hnall, hb4, hbb4, hby4, hwd4, -⟩ := pools_words hw4
+      have hp1' := extend_val32 hp1
+      rw [hdv] at hwd3 hncs hwd4 hnall
+      rw [← Result.ok_injective hs3] at hp1'
+      have e4 : i4 = UScalar.cast_fromBool .U32 irec := (Result.ok_injective hi4).symm
+      have e5 : i5 = UScalar.cast_fromBool .U32 irefl := (Result.ok_injective hi5).symm
+      have e6 : i6 = UScalar.cast_fromBool .U32 iuns := (Result.ok_injective hi6).symm
+      have hext23 : PoolExt pool2 pool3 :=
+        ⟨hb3, hbb3, by rw [hwd3]; exact List.prefix_append _ _, by rw [hby3]⟩
+      have hext34 : PoolExt pool2 pool' :=
+        hext23.trans (PoolExt.trans ⟨hb4, hbb4, by rw [hwd4]; exact List.prefix_append _ _, by rw [hby4]⟩ hext)
+      refine ⟨ictors.val ++ iall.val, [3#u32, i1, i2, i3, i4, i5, cs, ncs, all1, nall, i6], payload2, n, flags,
+        hrec, hfl, hext34, by rw [hwd, hwd4, hwd3, hp1']; simp,
+        by rw [hp2, hwd4, hwd3, hb4, hb3]; simp, by rw [hn2, hp1']; rfl, fun b dir Wd Bd hr hin => ?_⟩
+      have hwd5 : pool'.words.val = pool2.words.val ++ ictors.val ++ iall.val ++ payload1.val := by
+        rw [hwd, hwd4, hwd3]
+      have hc := PoolIn.words hr hin pool2.words.val.length ictors.val.length (by rw [hwd5]; simp)
+      have hmc : ((pool'.words.val.drop pool2.words.val.length).take ictors.val.length) = ictors.val := by
+        rw [hwd5]; simp
+      rw [hmc, hext.1, hb4, hb3, ← hcs, ← hncs] at hc
+      have ha := PoolIn.words hr hin (pool2.words.val.length + ictors.val.length) iall.val.length
+        (by rw [hwd5]; simp; omega)
+      have hma : ((pool'.words.val.drop (pool2.words.val.length + ictors.val.length)).take iall.val.length) =
+          iall.val := by
+        rw [hwd5]; simp
+      rw [hma, hext.1, hb4, ← Nat.add_assoc, show pool3.words_base.val + pool2.words.val.length + ictors.val.length
+        = pool3.words_base.val + (pool2.words.val ++ ictors.val).length by simp; omega, ← hwd3, ← hall,
+        ← hnall] at ha
+      refine ⟨_, decodeIdentity_former rfl hc ha, ?_⟩
+      rw [e4, e5, e6]
+      simp only [identityK, usize?_narrow hi1, usize?_narrow hi2, usize?_narrow hi3, u32Vec?_val,
+        Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some, fromBool_val]
+      cases irec <;> cases irefl <;> cases iuns <;> rfl
+    | Constructor cinduct cparams cfields cuns =>
+      obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
+      obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
+      obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
+      obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+      obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
+      obtain ⟨payload2, n, flags, hrec, hfl, hext, hwd, hp2, hn2⟩ := finish_decl_record h
+      have hp1' := extend_val32 hp1
+      rw [← Result.ok_injective hs1] at hp1'
+      have e3 : i3 = UScalar.cast_fromBool .U32 cuns := (Result.ok_injective hi3).symm
+      refine ⟨[], [4#u32, cinduct, i1, i2, i3], payload2, n, flags, hrec, hfl, hext, by rw [hwd, hp1']; simp,
+        by rw [hp2]; simp, by rw [hn2, hp1']; rfl, fun _ _ _ _ _ _ => ⟨_, decodeIdentity_ctor rfl, ?_⟩⟩
+      rw [e3]
+      simp only [identityK, u32?_val, usize?_narrow hi1, usize?_narrow hi2, Option.bind_eq_bind,
+        Option.bind_some, Option.pure_def, Option.map_some, fromBool_val]
+      cases cuns <;> rfl
 
 theorem decl_record_reads {nm : U32} {d : Kernel.env.Decl} {pool pool' : Kernel.snapshot.encode.Pools}
     {rec : Std.Array U32 8#usize}
@@ -771,222 +1012,8 @@ theorem decl_record_reads {nm : U32} {d : Kernel.env.Decl} {pool pool' : Kernel.
   subst hoe
   have hdv : ∀ v : alloc.vec.Vec U32, (alloc.vec.Vec.deref v).val = v.val := fun v => by
     simp [alloc.vec.Vec.deref, Slice.from_val]
-  have hI : ∃ (mid idw : List U32) (payload2 n flags : U32),
-      rec.val = [nm, ps, nps, d.ty, kind, flags, payload2, n] ∧
-      flags.val = (if d.unsafe_ then 1 else 0) + 2 * (if d.partial then 1 else 0) ∧
-      PoolExt pool2 pool' ∧ pool'.words.val = pool2.words.val ++ mid ++ (payload.val ++ idw) ∧
-      payload2.val = pool2.words_base.val + (pool2.words.val ++ mid).length ∧
-      n.val = (payload.val ++ idw).length ∧
-      ∀ b dir Wd Bd, PoolReads b dir Wd Bd → PoolIn Wd Bd pool' →
-        ∃ iv, decodeIdentity b dir (wordsN idw) = some iv ∧
-          (match iv with | none => some none | some j => (identityK j).map some) = some d.identity := by
-    clear hdecK hw1
-    rcases d with ⟨dn, dp, dty, dk, du, dpar, did⟩
-    cases did with
-    | none =>
-      obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
-      obtain ⟨⟨⟨payload2, n⟩, pool3⟩, hw, h⟩ := bind_eq_ok h
-      obtain ⟨f0, hf0, h⟩ := bind_eq_ok h
-      obtain ⟨f1, hf1, h⟩ := bind_eq_ok h
-      obtain ⟨f2, hf2, h⟩ := bind_eq_ok h
-      obtain ⟨f3, hf3, h⟩ := bind_eq_ok h
-      have hh := Result.ok_injective h
-      simp only [Prod.mk.injEq] at hh
-      obtain ⟨rfl, rfl⟩ := hh
-      have hfl : f3.val = (if du then 1 else 0) + 2 * (if dpar then 1 else 0) := by
-        rw [← Result.ok_injective hf3, ← Result.ok_injective hf2, ← Result.ok_injective hf1,
-          ← Result.ok_injective hf0]
-        exact flags_val du dpar
-      obtain ⟨hp2, hn2, hwb, hbb, hby, hwd, -⟩ := pools_words hw
-      have hp1' := push_val32 hp1
-      rw [hdv] at hwd hn2
-      refine ⟨[], [0#u32], payload2, n, f3, rfl, hfl, ⟨hwb, hbb, by rw [hwd]; exact List.prefix_append _ _,
-        by simp [hby]⟩, by rw [hwd, hp1']; simp, by rw [hp2]; simp, by rw [hn2, hp1'],
-        fun _ _ _ _ _ _ => ⟨none, decodeIdentity_none rfl, rfl⟩⟩
-    | some idn =>
-      cases idn with
-      | Body v th =>
-        cases th with
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at h
-          obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-          obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
-          obtain ⟨⟨⟨payload2, n⟩, pool3⟩, hw, h⟩ := bind_eq_ok h
-          obtain ⟨f0, hf0, h⟩ := bind_eq_ok h
-          obtain ⟨f1, hf1, h⟩ := bind_eq_ok h
-          obtain ⟨f2, hf2, h⟩ := bind_eq_ok h
-          obtain ⟨f3, hf3, h⟩ := bind_eq_ok h
-          have hh := Result.ok_injective h
-          simp only [Prod.mk.injEq] at hh
-          obtain ⟨rfl, rfl⟩ := hh
-          have hfl : f3.val = (if du then 1 else 0) + 2 * (if dpar then 1 else 0) := by
-            rw [← Result.ok_injective hf3, ← Result.ok_injective hf2, ← Result.ok_injective hf1,
-              ← Result.ok_injective hf0]
-            exact flags_val du dpar
-          obtain ⟨hp2, hn2, hwb, hbb, hby, hwd, -⟩ := pools_words hw
-          have hp1' := extend_val32 hp1
-          rw [hdv] at hwd hn2
-          rw [← Result.ok_injective hs1] at hp1'
-          refine ⟨[], [1#u32, v], payload2, n, f3, rfl, hfl, ⟨hwb, hbb, by rw [hwd]; exact List.prefix_append _ _,
-            by simp [hby]⟩, by rw [hwd, hp1']; simp, by rw [hp2]; simp, by rw [hn2, hp1']; rfl,
-            fun _ _ _ _ _ _ => ⟨_, decodeIdentity_body (th := false) rfl, ?_⟩⟩
-          simp only [identityK, u32?_val, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some]
-        | true =>
-          simp only [↓reduceIte] at h
-          obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-          obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
-          obtain ⟨⟨⟨payload2, n⟩, pool3⟩, hw, h⟩ := bind_eq_ok h
-          obtain ⟨f0, hf0, h⟩ := bind_eq_ok h
-          obtain ⟨f1, hf1, h⟩ := bind_eq_ok h
-          obtain ⟨f2, hf2, h⟩ := bind_eq_ok h
-          obtain ⟨f3, hf3, h⟩ := bind_eq_ok h
-          have hh := Result.ok_injective h
-          simp only [Prod.mk.injEq] at hh
-          obtain ⟨rfl, rfl⟩ := hh
-          have hfl : f3.val = (if du then 1 else 0) + 2 * (if dpar then 1 else 0) := by
-            rw [← Result.ok_injective hf3, ← Result.ok_injective hf2, ← Result.ok_injective hf1,
-              ← Result.ok_injective hf0]
-            exact flags_val du dpar
-          obtain ⟨hp2, hn2, hwb, hbb, hby, hwd, -⟩ := pools_words hw
-          have hp1' := extend_val32 hp1
-          rw [hdv] at hwd hn2
-          rw [← Result.ok_injective hs1] at hp1'
-          refine ⟨[], [2#u32, v], payload2, n, f3, rfl, hfl, ⟨hwb, hbb, by rw [hwd]; exact List.prefix_append _ _,
-            by simp [hby]⟩, by rw [hwd, hp1']; simp, by rw [hp2]; simp, by rw [hn2, hp1']; rfl,
-            fun _ _ _ _ _ _ => ⟨_, decodeIdentity_body (th := true) rfl, ?_⟩⟩
-          simp only [identityK, u32?_val, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some]
-      | Theorem fp =>
-        obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-        obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
-        obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
-        obtain ⟨i4, hi4, h⟩ := bind_eq_ok h
-        obtain ⟨i5, hi5, h⟩ := bind_eq_ok h
-        obtain ⟨i6, hi6, h⟩ := bind_eq_ok h
-        obtain ⟨i7, hi7, h⟩ := bind_eq_ok h
-        obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-        obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
-        obtain ⟨⟨⟨payload2, n⟩, pool3⟩, hw, h⟩ := bind_eq_ok h
-        obtain ⟨f0, hf0, h⟩ := bind_eq_ok h
-        obtain ⟨f1, hf1, h⟩ := bind_eq_ok h
-        obtain ⟨f2, hf2, h⟩ := bind_eq_ok h
-        obtain ⟨f3, hf3, h⟩ := bind_eq_ok h
-        have hh := Result.ok_injective h
-        simp only [Prod.mk.injEq] at hh
-        obtain ⟨rfl, rfl⟩ := hh
-        have hfl : f3.val = (if du then 1 else 0) + 2 * (if dpar then 1 else 0) := by
-          rw [← Result.ok_injective hf3, ← Result.ok_injective hf2, ← Result.ok_injective hf1,
-            ← Result.ok_injective hf0]
-          exact flags_val du dpar
-        obtain ⟨hp2, hn2, hwb, hbb, hby, hwd, -⟩ := pools_words hw
-        have hp1' := extend_val32 hp1
-        rw [hdv] at hwd hn2
-        rw [← Result.ok_injective hs1] at hp1'
-        simp only [Shared0U128.Insts.CoreOpsBitShrI32U128.shr] at hi1 hi3 hi5
-        have v2 : i2.val = fp.val / 2 ^ 96 % 2 ^ 32 := by
-          rw [← Result.ok_injective hi2, UScalar.cast_val_eq, ← Result.ok_injective hi1,
-            shr128_val fp _ 96 rfl (by omega)]; rfl
-        have v4 : i4.val = fp.val / 2 ^ 64 % 2 ^ 32 := by
-          rw [← Result.ok_injective hi4, UScalar.cast_val_eq, ← Result.ok_injective hi3,
-            shr128_val fp _ 64 rfl (by omega)]; rfl
-        have v6 : i6.val = fp.val / 2 ^ 32 % 2 ^ 32 := by
-          rw [← Result.ok_injective hi6, UScalar.cast_val_eq, ← Result.ok_injective hi5,
-            shr128_val fp _ 32 rfl (by omega)]; rfl
-        have v7 : i7.val = fp.val % 2 ^ 32 := by
-          rw [← Result.ok_injective hi7, UScalar.cast_val_eq]; rfl
-        have hF : fp.val < 2 ^ 128 := fp.bv.isLt
-        refine ⟨[], [5#u32, i2, i4, i6, i7], payload2, n, f3, rfl, hfl, ⟨hwb, hbb,
-          by rw [hwd]; exact List.prefix_append _ _, by simp [hby]⟩, by rw [hwd, hp1']; simp,
-          by rw [hp2]; simp, by rw [hn2, hp1']; rfl, fun _ _ _ _ _ _ => ⟨_, decodeIdentity_theorem rfl, ?_⟩⟩
-        change ((identityK (.theoremHash ([i2.val, i4.val, i6.val, i7.val].foldl
-          (fun f w => (f * 2 ^ 32 + w) % 2 ^ 128) 0))).map some) = some (some (.Theorem fp))
-        rw [v2, v4, v6, v7, fp_fold fp.val hF]
-        simp only [identityK, u128?_val, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some]
-      | Inductive iparams iindices ictors iall inested irec irefl iuns =>
-        obtain ⟨⟨⟨cs, ncs⟩, pool3⟩, hw3, h⟩ := bind_eq_ok h
-        obtain ⟨⟨⟨all1, nall⟩, pool4⟩, hw4, h⟩ := bind_eq_ok h
-        obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-        obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
-        obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
-        obtain ⟨i4, hi4, h⟩ := bind_eq_ok h
-        obtain ⟨i5, hi5, h⟩ := bind_eq_ok h
-        obtain ⟨i6, hi6, h⟩ := bind_eq_ok h
-        obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
-        obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
-        obtain ⟨⟨⟨payload2, n⟩, pool5⟩, hw, h⟩ := bind_eq_ok h
-        obtain ⟨f0, hf0, h⟩ := bind_eq_ok h
-        obtain ⟨f1, hf1, h⟩ := bind_eq_ok h
-        obtain ⟨f2, hf2, h⟩ := bind_eq_ok h
-        obtain ⟨f3, hf3, h⟩ := bind_eq_ok h
-        have hh := Result.ok_injective h
-        simp only [Prod.mk.injEq] at hh
-        obtain ⟨rfl, rfl⟩ := hh
-        have hfl : f3.val = (if du then 1 else 0) + 2 * (if dpar then 1 else 0) := by
-          rw [← Result.ok_injective hf3, ← Result.ok_injective hf2, ← Result.ok_injective hf1,
-            ← Result.ok_injective hf0]
-          exact flags_val du dpar
-        obtain ⟨hp2, hn2, hwb, hbb, hby, hwd, -⟩ := pools_words hw
-        obtain ⟨hcs, hncs, hb3, hbb3, hby3, hwd3, -⟩ := pools_words hw3
-        obtain ⟨hall, hnall, hb4, hbb4, hby4, hwd4, -⟩ := pools_words hw4
-        have hp1' := extend_val32 hp1
-        rw [hdv] at hwd hn2 hwd3 hncs hwd4 hnall
-        rw [← Result.ok_injective hs3] at hp1'
-        have e4 : i4 = UScalar.cast_fromBool .U32 irec := (Result.ok_injective hi4).symm
-        have e5 : i5 = UScalar.cast_fromBool .U32 irefl := (Result.ok_injective hi5).symm
-        have e6 : i6 = UScalar.cast_fromBool .U32 iuns := (Result.ok_injective hi6).symm
-        refine ⟨ictors.val ++ iall.val, [3#u32, i1, i2, i3, i4, i5, cs, ncs, all1, nall, i6], payload2, n, f3,
-          rfl, hfl, ⟨hwb.trans (hb4.trans hb3), hbb.trans (hbb4.trans hbb3),
-          by rw [hwd, hwd4, hwd3]; simp only [List.append_assoc]; exact List.prefix_append _ _,
-          by rw [hby, hby4, hby3]⟩, by rw [hwd, hwd4, hwd3, hp1']; simp,
-          by rw [hp2, hwd4, hwd3, hb4, hb3]; simp, by rw [hn2, hp1']; rfl, fun b dir Wd Bd hr hin => ?_⟩
-        have hwd5 : pool5.words.val = pool2.words.val ++ ictors.val ++ iall.val ++ payload1.val := by
-          rw [hwd, hwd4, hwd3]
-        have hc := PoolIn.words hr hin pool2.words.val.length ictors.val.length (by rw [hwd5]; simp)
-        have hmc : ((pool5.words.val.drop pool2.words.val.length).take ictors.val.length) = ictors.val := by
-          rw [hwd5]; simp
-        rw [hmc, hwb, hb4, hb3, ← hcs, ← hncs] at hc
-        have ha := PoolIn.words hr hin (pool2.words.val.length + ictors.val.length) iall.val.length
-          (by rw [hwd5]; simp; omega)
-        have hma : ((pool5.words.val.drop (pool2.words.val.length + ictors.val.length)).take iall.val.length) =
-            iall.val := by
-          rw [hwd5]; simp
-        rw [hma, hwb, hb4, ← Nat.add_assoc, show pool3.words_base.val + pool2.words.val.length + ictors.val.length
-          = pool3.words_base.val + (pool2.words.val ++ ictors.val).length by simp; omega, ← hwd3, ← hall,
-          ← hnall] at ha
-        refine ⟨_, decodeIdentity_former rfl hc ha, ?_⟩
-        rw [e4, e5, e6]
-        simp only [identityK, usize?_narrow hi1, usize?_narrow hi2, usize?_narrow hi3, u32Vec?_val,
-          Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.map_some, fromBool_val]
-        cases irec <;> cases irefl <;> cases iuns <;> rfl
-      | Constructor cinduct cparams cfields cuns =>
-        obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-        obtain ⟨i2, hi2, h⟩ := bind_eq_ok h
-        obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
-        obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-        obtain ⟨payload1, hp1, h⟩ := bind_eq_ok h
-        obtain ⟨⟨⟨payload2, n⟩, pool3⟩, hw, h⟩ := bind_eq_ok h
-        obtain ⟨f0, hf0, h⟩ := bind_eq_ok h
-        obtain ⟨f1, hf1, h⟩ := bind_eq_ok h
-        obtain ⟨f2, hf2, h⟩ := bind_eq_ok h
-        obtain ⟨f3, hf3, h⟩ := bind_eq_ok h
-        have hh := Result.ok_injective h
-        simp only [Prod.mk.injEq] at hh
-        obtain ⟨rfl, rfl⟩ := hh
-        have hfl : f3.val = (if du then 1 else 0) + 2 * (if dpar then 1 else 0) := by
-          rw [← Result.ok_injective hf3, ← Result.ok_injective hf2, ← Result.ok_injective hf1,
-            ← Result.ok_injective hf0]
-          exact flags_val du dpar
-        obtain ⟨hp2, hn2, hwb, hbb, hby, hwd, -⟩ := pools_words hw
-        have hp1' := extend_val32 hp1
-        rw [hdv] at hwd hn2
-        rw [← Result.ok_injective hs1] at hp1'
-        have e3 : i3 = UScalar.cast_fromBool .U32 cuns := (Result.ok_injective hi3).symm
-        refine ⟨[], [4#u32, cinduct, i1, i2, i3], payload2, n, f3, rfl, hfl, ⟨hwb, hbb,
-          by rw [hwd]; exact List.prefix_append _ _, by simp [hby]⟩, by rw [hwd, hp1']; simp,
-          by rw [hp2]; simp, by rw [hn2, hp1']; rfl, fun _ _ _ _ _ _ => ⟨_, decodeIdentity_ctor rfl, ?_⟩⟩
-        rw [e3]
-        simp only [identityK, u32?_val, usize?_narrow hi1, usize?_narrow hi2, Option.bind_eq_bind,
-          Option.bind_some, Option.pure_def, Option.map_some, fromBool_val]
-        cases cuns <;> rfl
+  change encodeDeclIdentity nm d ps nps kind payload pool2 d.identity = .ok (rec, pool') at h
+  have hI := decl_record_identity h
   obtain ⟨mid, idw, payload2, n, flags, hrec, hfl, hext2, hwd', hp2, hn, hdecI⟩ := hI
   rw [hdv] at hwd1 hnps
   have hext01 : PoolExt pool pool1 := ⟨hb1, hbb1, by rw [hwd1]; exact List.prefix_append _ _, by simp [hby1]⟩

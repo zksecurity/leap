@@ -1,4 +1,8 @@
 import Layered.Nbe.Physical.InvBatchB
+import Layered.Nbe.Physical.KeyEnvFrames
+import LeapRefinement.Host.PureRun
+import LeapRefinement.Host.Twin.Bodies.L002_1
+import LeapRefinement.Host.Twin.Bodies.L014_0
 
 /-!
 # Batch C1 Store, String, Native-Arithmetic, and Increment-Chain Helpers (`InvBatchC1`)
@@ -23,9 +27,6 @@ open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.Refinement.Le
 namespace Layered.Nbe.Physical
 
 /-! ### 1. HashMap Lookup/Contains/Insert Helpers -/
-
-private theorem eq_spec_u32_c1 : KernelModel.EqSpec core.cmp.EqU32 := fun k q => by
-  by_cases h : k = q <;> simp [liftFun2, core.cmp.impls.PartialEqU32.eq, h]
 
 private theorem eq_spec_pair_u32_u32_c1 :
     KernelModel.EqSpec (Pair.Insts.CoreCmpEq core.cmp.EqU32 core.cmp.EqU32) := fun k q => by
@@ -67,7 +68,7 @@ theorem hashmap_get_mem_u32 {V : Type}
       rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
       (core.borrow.Borrow.Blanket U32) U32.Insts.CoreHashHash core.cmp.EqU32 m k = ok (some v)) :
     (k, v) ∈ m.contents.entries := by
-  obtain ⟨k0, hk0, hmem⟩ := hashmap_get_some_mem ⟨fun _ => rfl, eq_spec_u32_c1⟩ h
+  obtain ⟨k0, hk0, hmem⟩ := hashmap_get_some_mem borrow_spec_u32 h
   exact hk0 ▸ hmem
 
 theorem hashmap_insert_mem_u32 {V : Type}
@@ -76,7 +77,7 @@ theorem hashmap_insert_mem_u32 {V : Type}
     (h : std.collections.hash.map.HashMap.insert core.cmp.EqU32 U32.Insts.CoreHashHash
       rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher m k v = ok (old, m')) :
     ∀ k' v', (k', v') ∈ m'.contents.entries → (k' = k ∧ v' = v) ∨ (k', v') ∈ m.contents.entries :=
-  hashmap_insert_entries_mem eq_spec_u32_c1 h
+  hashmap_insert_entries_mem Leap.Refinement.Models.eqSpec_u32 h
 
 /-! ### 2. Batch C1 Cache and Store Update Lemmas -/
 
@@ -441,32 +442,6 @@ private theorem pow2_eq_of_testBit {m i : Nat} (hp : m.isPowerOfTwo)
 
 private theorem ne_pow2_of_not_isPowerOfTwo {m i : Nat} (hp : ¬ m.isPowerOfTwo) :
     m ≠ 2 ^ i := fun heq => hp ⟨i, heq⟩
-
-private theorem env_node_sparse_frame_start_spec {n : nbe.EnvNode} {s : U32}
-    (h : nbe.EnvNode.frame_start n = ok s)
-    (hne : frameWord n.link ≠ nbe.NONE) (hd : isDenseFrameWord (frameWord n.link) = false) :
-    s = frameWord n.link := by
-  unfold nbe.EnvNode.frame_start at h
-  rw [env_link_mask_val, bind_ok] at h
-  cases Result.ok_injective h
-  have hge : ¬ n.link.val < 1073741824 := fun hlt => hne (frameWord_of_lt hlt)
-  have hz : (n.link &&& DENSE_FRAME_MASK) = 0#u32 := by
-    by_contra hne0
-    have hfw : frameWord n.link = DENSE_FRAME_MASK ||| (n.link &&& 0x3fffffff#u32) := by
-      unfold frameWord; simp [hge, hne0]
-    have hfwNe : frameWord n.link ≠ nbe.NONE := hne
-    have hfwBit : (frameWord n.link &&& DENSE_FRAME_MASK) ≠ 0#u32 := by
-      intro hz0
-      have h31 := congrArg (fun x : U32 => x.val.testBit 31) hz0
-      rw [hfw] at h31
-      have hdm31 : DENSE_FRAME_MASK.val.testBit 31 = true := by decide
-      simp [Nat.testBit_and, Nat.testBit_or, hdm31] at h31
-    have hdt : isDenseFrameWord (frameWord n.link) = true := by
-      unfold isDenseFrameWord
-      simp [bne_iff_ne, hfwNe, hfwBit]
-    rw [hdt] at hd; cases hd
-  unfold frameWord
-  simp [hge, hz]
 
 private theorem push_env_values_loop0_extends {self : nbe.View} {t : term.Terms}
     {s : nbe.Store} {e : env.Environment} {k : nbe.Known} :
@@ -1091,18 +1066,134 @@ private theorem closed_of_pending_top {W G Δ} {en : nbe.Engine}
   | str _ => exact .str
   | unused _ => exact .unused
 
+private theorem closed_set_false {en₀ : nbe.Engine} : ∀ (clA : alloc.vec.Vec (Option Bool)) (idx : Usize) (x : Option Bool)
+    (back : Option Bool → alloc.vec.Vec (Option Bool)),
+    ClosedListOK (EngineRd en₀) clA.val →
+    alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice (Option Bool)) clA idx = ok (x, back) →
+    ClosedListOK (EngineRd en₀) (back (some false)).val := by
+  intro clA idx x back hok hm u hu
+  obtain ⟨_, _, hback⟩ := vec_index_mut_usize_c1 hm
+  rw [hback] at hu
+  by_cases heq : u.val = idx.val
+  · rw [heq, List.getElem?_set_self (by obtain ⟨hlt, _, _⟩ := vec_index_mut_usize_c1 hm; exact hlt)] at hu
+    cases hu
+  · rw [List.getElem?_set_ne (Ne.symm heq)] at hu
+    exact hok u hu
+
+private theorem closed_set_true {en₀ : nbe.Engine} {cl0 : alloc.vec.Vec (Option Bool)}
+    {v5 : nbe.V} (hclOK : ClosedListOK (EngineRd en₀) cl0.val) : ∀ (x : Option Bool) (back : Option Bool → alloc.vec.Vec (Option Bool)),
+    alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice (Option Bool))
+      cl0 (UScalar.cast .Usize v5) = ok (x, back) →
+    (∃ a0, ReadsVal (EngineRd en₀) v5 a0 ∧ Closed a0) →
+    ClosedListOK (EngineRd en₀) (back (some true)).val ∧
+    (back (some true)).val[v5.val]? = some (some true) ∧
+    (∀ (u : nbe.V), cl0.val[u.val]? = some (some true) → (back (some true)).val[u.val]? = some (some true)) := by
+  intro x back hm hclV5
+  obtain ⟨hlt, _, hback⟩ := vec_index_mut_usize_c1 hm
+  rw [cast_u32_usize_val] at hlt
+  refine ⟨?_, ?_, ?_⟩
+  · intro u hu
+    rw [hback, cast_u32_usize_val] at hu
+    by_cases heq : u.val = v5.val
+    · have huv : u = v5 := UScalar.eq_of_val_eq heq
+      subst huv; exact hclV5
+    · rw [List.getElem?_set_ne (Ne.symm heq)] at hu
+      exact hclOK u hu
+  · rw [hback, cast_u32_usize_val, List.getElem?_set_self hlt]
+  · intro u hu
+    rw [hback, cast_u32_usize_val]
+    by_cases heq : u.val = v5.val
+    · rw [heq, List.getElem?_set_self hlt]
+    · rw [List.getElem?_set_ne (Ne.symm heq)]; exact hu
+
+private theorem closed_env_read {R : Rd} {v5 : nbe.V} {v7 : nbe.Val} {env1 : nbe.EnvId}
+    (hvr : ValsReadOK R) (hv7Slot : R.slotVal v5 = some v7)
+    (hshape : (∃ d b, v7 = .Lam d env1 b) ∨ (∃ d b, v7 = .Pi d env1 b) ∨
+      (∃ dom b, v7 = .LamType dom env1 b)) : ∃ σ, EnvRep R env1 σ := by
+  obtain ⟨sl0, hsl0, _⟩ := Option.map_eq_some_iff.mp hv7Slot
+  obtain ⟨aV5, haV5⟩ := hvr v5 sl0 hsl0
+  rcases hshape with ⟨d, b, rfl⟩ | ⟨d, b, rfl⟩ | ⟨dom, b, rfl⟩
+  · cases haV5 with
+    | lam hv he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
+    | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+      rw [hv7Slot] at hv; cases hv
+  · cases haV5 with
+    | pi hv he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
+    | neutral hv _ _ | lam hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
+      rw [hv7Slot] at hv; cases hv
+  · cases haV5 with
+    | lamType hv _ he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
+    | neutral hv _ _ | lam hv _ | pi hv _ | sort hv _ | nat hv _ | str hv | unused hv =>
+      rw [hv7Slot] at hv; cases hv
+
+private theorem closed_leaf_read {R : Rd} {u : nbe.V} {v : nbe.Val}
+    (hvr : ValsReadOK R) (hv : R.slotVal u = some v)
+    (hleaf : match v with
+      | .Sort _ | .Nat _ | .Str _ | .Unused => True
+      | _ => False) :
+    ∃ a, ReadsVal R u a ∧ Closed a := by
+  obtain ⟨sl, hsl, _⟩ := Option.map_eq_some_iff.mp hv
+  obtain ⟨a, ha⟩ := hvr u sl hsl
+  refine ⟨a, ha, fun _ => ?_⟩
+  cases ha with
+  | sort _ _ => exact .sort
+  | nat _ _ => exact .nat
+  | str _ => exact .str
+  | unused _ => exact .unused
+  | neutral h _ _ | lam h _ | pi h _ | lamType h _ _ =>
+    rw [hv] at h
+    cases h
+    contradiction
+
+private theorem pending_pop {R : Rd} {cl cl' : List (Option Bool)}
+    {todo : List (nbe.V × Bool)} {v : nbe.V} {done : Bool}
+    (hpend : PendingOK R cl (todo ++ [(v, done)]))
+    (hmono : ∀ (u : nbe.V), cl[u.val]? = some (some true) → cl'[u.val]? = some (some true))
+    (hv : cl'[v.val]? = some (some true)) : PendingOK R cl' todo := by
+  intro j u hget
+  have hj := (List.getElem?_eq_some_iff.mp hget).1
+  simpa using pendingOK_step (extra := []) hpend hmono (.inl hv) j u hj (by simpa using hget)
+
+private theorem pending_push {R : Rd} {cl : List (Option Bool)}
+    {todo1 extra : List (nbe.V × Bool)} {v5 : nbe.V} {v7 : nbe.Val}
+    (hpendOK : PendingOK R cl (todo1 ++ [(v5, false)]))
+    (hv7Slot : R.slotVal v5 = some v7)
+    (hextraFalse : ∀ x d, (x, d) ∈ extra → d = false)
+    (htopBody : PendingBody R cl extra v7) :
+    PendingOK R cl (todo1 ++ (v5, true) :: extra) := by
+  intro j u hget
+  by_cases hj : j < todo1.length
+  · exact pendingOK_step (todo1 := todo1) (extra := (v5, true) :: extra)
+      hpendOK (fun _ hx => hx) (.inr ⟨true, by simp⟩) j u hj hget
+  · rw [List.getElem?_append_right (Nat.le_of_not_lt hj)] at hget
+    by_cases hjeq : j = todo1.length
+    · subst hjeq
+      rw [Nat.sub_self] at hget
+      simp only [List.getElem?_cons_zero, Option.some.injEq, Prod.mk.injEq] at hget
+      obtain ⟨rfl, _⟩ := hget
+      have hdrop2 : List.drop (todo1.length + 1) (todo1 ++ (v5, true) :: extra) = extra := by
+        rw [List.drop_append]; simp
+      rw [hdrop2]
+      exact ⟨v7, hv7Slot, htopBody⟩
+    · have hgt : ∃ k, j - todo1.length = k + 1 := ⟨j - todo1.length - 1, by omega⟩
+      obtain ⟨k, hk⟩ := hgt
+      rw [hk, List.getElem?_cons_succ] at hget
+      have hmem := List.mem_of_getElem? hget
+      have hfalse := hextraFalse u true hmem
+      cases hfalse
+
 private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
     (hinv : Inv W G Δ en₀) {self : nbe.Engine} :
     ∀ {todo : alloc.vec.Vec (nbe.V × Bool)} {t : term.Terms}
       {e : env.Environment} {c : synthetic.Context} {s : nbe.Store}
       {v : alloc.vec.Vec U32} {v1 : alloc.vec.Vec (U32 × Option U32)}
       {v2 : alloc.vec.Vec (U32 × U32)} {t1 t2 : table.Table nbe.V}
-      {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known}
+      {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known} {cf : limits.Config}
       {o : Option Bool} {b1 : Bool} {mode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
       {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32}
       {v4 : alloc.vec.Vec nbe.reduction.Evaluation} {o1 : Option U32} {b4 : Bool}
       {oFail : Option nbe.Failure} {root : nbe.V} {res : Bool} {s' : nbe.Store},
-      nbe.Engine.closed_loop_loop self todo t e c s v v1 v2 t1 t2 v3 i b k o b1 mode wanted i1 i2 i3 b2
+      nbe.Engine.closed_loop_loop self todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wanted i1 i2 i3 b2
         a b3 i4 v4 o1 b4 oFail root = ok (res, s') →
       (∃ cl0, s = { en₀.s with closed := cl0 }) →
       ClosedListOK (EngineRd en₀) s.closed.val →
@@ -1112,7 +1203,7 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
           (∀ (u : nbe.V), s.closed.val[u.val]? = some (some true) → cl'.val[u.val]? = some (some true)) ∧
           (∀ u d, (u, d) ∈ todo.val → cl'.val[u.val]? = some (some true)))) := by
   partial_induct nbe.Engine.closed_loop_loop
-  intro loop ih todo t e c s v v1 v2 t1 t2 v3 i b k o b1 mode wanted i1 i2 i3 b2 a b3 i4 v4 o1 b4 oFail root res s'
+  intro loop ih todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wanted i1 i2 i3 b2 a b3 i4 v4 o1 b4 oFail root res s'
     h hsEq hclOK hpendOK
   obtain ⟨cl0, rfl⟩ := hsEq
   dsimp only at h
@@ -1131,45 +1222,6 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
     have ho3Get := vec_index_usize_eq_c1 ho3
     rw [cast_u32_usize_val] at ho3Get
     obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-    -- Helper: setting an entry of cl0 to `some false` preserves `ClosedListOK`.
-    have hsetFalse : ∀ (clA : alloc.vec.Vec (Option Bool)) (idx : Usize) (x : Option Bool)
-        (back : Option Bool → alloc.vec.Vec (Option Bool)),
-        ClosedListOK (EngineRd en₀) clA.val →
-        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice (Option Bool)) clA idx = ok (x, back) →
-        ClosedListOK (EngineRd en₀) (back (some false)).val := by
-      intro clA idx x back hok hm u hu
-      obtain ⟨_, _, hback⟩ := vec_index_mut_usize_c1 hm
-      rw [hback] at hu
-      by_cases heq : u.val = idx.val
-      · rw [heq, List.getElem?_set_self (by obtain ⟨hlt, _, _⟩ := vec_index_mut_usize_c1 hm; exact hlt)] at hu
-        cases hu
-      · rw [List.getElem?_set_ne (Ne.symm heq)] at hu
-        exact hok u hu
-    -- Helper: setting a `none` entry `v5` to `some true` given `Closed` preserves `ClosedListOK` & monotonicity.
-    have hsetTrue : ∀ (x : Option Bool) (back : Option Bool → alloc.vec.Vec (Option Bool)),
-        alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice (Option Bool))
-          cl0 (UScalar.cast .Usize v5) = ok (x, back) →
-        (∃ a0, ReadsVal (EngineRd en₀) v5 a0 ∧ Closed a0) →
-        ClosedListOK (EngineRd en₀) (back (some true)).val ∧
-        (back (some true)).val[v5.val]? = some (some true) ∧
-        (∀ (u : nbe.V), cl0.val[u.val]? = some (some true) → (back (some true)).val[u.val]? = some (some true)) := by
-      intro x back hm hclV5
-      obtain ⟨hlt, _, hback⟩ := vec_index_mut_usize_c1 hm
-      rw [cast_u32_usize_val] at hlt
-      refine ⟨?_, ?_, ?_⟩
-      · intro u hu
-        rw [hback, cast_u32_usize_val] at hu
-        by_cases heq : u.val = v5.val
-        · have huv : u = v5 := UScalar.eq_of_val_eq heq
-          subst huv; exact hclV5
-        · rw [List.getElem?_set_ne (Ne.symm heq)] at hu
-          exact hclOK u hu
-      · rw [hback, cast_u32_usize_val, List.getElem?_set_self hlt]
-      · intro u hu
-        rw [hback, cast_u32_usize_val]
-        by_cases heq : u.val = v5.val
-        · rw [heq, List.getElem?_set_self hlt]
-        · rw [List.getElem?_set_ne (Ne.symm heq)]; exact hu
     cases o3 with
     | none =>
       cases done1 with
@@ -1178,13 +1230,9 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
         obtain ⟨⟨_, back⟩, hm, hs1⟩ := bind_eq_ok hs1
         cases Result.ok_injective hs1
         have hclV5 := closed_of_pending_top hinv hclOK (htodoEq ▸ hpendOK)
-        obtain ⟨hcl1, hv5True, hmono⟩ := hsetTrue _ _ hm hclV5
-        have hpend1 : PendingOK (EngineRd en₀) (back (some true)).val todo1.val := by
-          intro j u hget
-          have hj : j < todo1.length := (List.getElem?_eq_some_iff.mp hget).1
-          have h1 := pendingOK_step (todo1 := todo1.val) (extra := []) (htodoEq ▸ hpendOK) hmono (.inl hv5True)
-            j u hj (by simpa using hget)
-          simpa using h1
+        obtain ⟨hcl1, hv5True, hmono⟩ := closed_set_true (cl0 := cl0) hclOK _ _ hm hclV5
+        have hpend1 : PendingOK (EngineRd en₀) (back (some true)).val todo1.val :=
+          pending_pop (htodoEq ▸ hpendOK) hmono hv5True
         obtain ⟨cl', hs', hcl', hres⟩ := ih h ⟨back (some true), rfl⟩ hcl1 hpend1
         refine ⟨cl', hs', hcl', fun htrue => ?_⟩
         obtain ⟨hkeep, hall⟩ := hres htrue
@@ -1224,12 +1272,8 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
           subst hs2Eq
           cases Result.ok_injective hs3
           cases Result.ok_injective hs1
-          have hpend1 : PendingOK (EngineRd en₀) cl1.val todo1.val := by
-            intro j u hget
-            have hj : j < todo1.length := (List.getElem?_eq_some_iff.mp hget).1
-            have h1 := pendingOK_step (todo1 := todo1.val) (extra := []) (htodoEq ▸ hpendOK) hmono (.inl hv5T)
-              j u hj (by simpa using hget)
-            simpa using h1
+          have hpend1 : PendingOK (EngineRd en₀) cl1.val todo1.val :=
+            pending_pop (htodoEq ▸ hpendOK) hmono hv5T
           obtain ⟨cl', hs', hcl', hres⟩ := ih h ⟨cl1, rfl⟩ hcl1 hpend1
           refine ⟨cl', hs', hcl', fun htrue => ?_⟩
           obtain ⟨hkeep, hall⟩ := hres htrue
@@ -1252,27 +1296,8 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
           subst hs3Eq
           cases Result.ok_injective hs1
           have hpend2 : PendingOK (EngineRd en₀) cl0.val todo2.val := by
-            intro j u hget
-            rw [htodo2] at hget ⊢
-            by_cases hj : j < todo1.val.length
-            · exact pendingOK_step (todo1 := todo1.val) (extra := (v5, true) :: extra)
-                (htodoEq ▸ hpendOK) (fun _ hx => hx) (.inr ⟨true, by simp⟩) j u hj hget
-            · rw [List.getElem?_append_right (Nat.le_of_not_lt hj)] at hget
-              by_cases hjeq : j = todo1.val.length
-              · subst hjeq
-                rw [Nat.sub_self] at hget
-                simp only [List.getElem?_cons_zero, Option.some.injEq, Prod.mk.injEq] at hget
-                obtain ⟨rfl, _⟩ := hget
-                have hdrop2 : List.drop (todo1.val.length + 1) (todo1.val ++ (v5, true) :: extra) = extra := by
-                  rw [List.drop_append]; simp
-                rw [hdrop2]
-                exact ⟨v7, hv7Slot, htopBody⟩
-              · have hgt : ∃ k, j - todo1.val.length = k + 1 := ⟨j - todo1.val.length - 1, by omega⟩
-                obtain ⟨k, hk⟩ := hgt
-                rw [hk, List.getElem?_cons_succ] at hget
-                have hmem := List.mem_of_getElem? hget
-                have hfalse := hextraFalse u true hmem
-                cases hfalse
+            rw [htodo2]
+            exact pending_push (htodoEq ▸ hpendOK) hv7Slot hextraFalse htopBody
           obtain ⟨cl', hs', hcl', hres⟩ := ih h ⟨cl0, rfl⟩ hclOK hpend2
           refine ⟨cl', hs', hcl', fun htrue => ?_⟩
           obtain ⟨hkeep, hall⟩ := hres htrue
@@ -1307,23 +1332,7 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
             rw [hsl0] at hget8; cases hget8; exact hval0
           subst hv8Eq
           have hpush3Val : todo3.val = todo1.val ++ [(v5, true)] := vec_push_eq hpush3
-          obtain ⟨sl0, hsl0, _⟩ := hslotV5
-          obtain ⟨aV5, haV5⟩ := hinv.valsRead v5 sl0 hsl0
-          have henvRep : ∃ σ, EnvRep (EngineRd en₀) env1 σ := by
-            rcases hshape with ⟨d, b, rfl⟩ | ⟨d, b, rfl⟩ | ⟨dom, b, rfl⟩
-            · cases haV5 with
-              | lam hv he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
-              | neutral hv _ _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
-                rw [hv7Slot] at hv; cases hv
-            · cases haV5 with
-              | pi hv he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
-              | neutral hv _ _ | lam hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv | unused hv =>
-                rw [hv7Slot] at hv; cases hv
-            · cases haV5 with
-              | lamType hv _ he => rw [hv7Slot] at hv; cases hv; exact ⟨_, he⟩
-              | neutral hv _ _ | lam hv _ | pi hv _ | sort hv _ | nat hv _ | str hv | unused hv =>
-                rw [hv7Slot] at hv; cases hv
-          obtain ⟨σ0, hσ0⟩ := henvRep
+          obtain ⟨σ0, hσ0⟩ := closed_env_read hinv.valsRead hv7Slot hshape
           have hv6Envs : v6.s.envs = (EngineRd en₀).s.envs := by rw [hv6Eq]
           have hv6Fv : v6.s.frame_values = (EngineRd en₀).s.frame_values := by rw [hv6Eq]
           obtain ⟨added, htodo4, hfalseA, hcovA⟩ :=
@@ -1353,11 +1362,8 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
                 · exact hfalseA x d h1
                 · rw [List.mem_singleton] at h2; cases h2; rfl)
               ⟨.inr ⟨false, by simp⟩, henvCov (added ++ [(dom, false)]) (fun _ hx => List.mem_append_left _ hx)⟩
-        have hslotV5 : ∃ sl, en₀.s.vals.val[v5.val]? = some sl ∧ sl.val = v7 := by
-          unfold Rd.slotVal at hv7Slot
-          cases hg : en₀.s.vals.val[v5.val]? with
-          | none => rw [hg] at hv7Slot; simp at hv7Slot
-          | some sl => rw [hg] at hv7Slot; exact ⟨sl, rfl, Option.some.inj (by simpa using hv7Slot)⟩
+        have hslotV5 : ∃ sl, en₀.s.vals.val[v5.val]? = some sl ∧ sl.val = v7 :=
+          Option.map_eq_some_iff.mp hv7Slot
         have hleafSolve : ∀ (hclV5 : ∃ a0, ReadsVal (EngineRd en₀) v5 a0 ∧ Closed a0)
             (hbody : (do
               let (_, index_mut_back) ←
@@ -1371,7 +1377,7 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
           intro hclV5 hbody
           obtain ⟨⟨_, back⟩, hm, hbody⟩ := bind_eq_ok hbody
           cases Result.ok_injective hbody
-          obtain ⟨hcl1, hv5T, hmono⟩ := hsetTrue _ _ hm hclV5
+          obtain ⟨hcl1, hv5T, hmono⟩ := closed_set_true (cl0 := cl0) hclOK _ _ hm hclV5
           exact hleaf (back (some true)) rfl hcl1 hv5T hmono
         cases v7 with
         | Neutral hd sp =>
@@ -1385,8 +1391,8 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
             cases Result.ok_injective hs3
             cases Result.ok_injective hs1
             obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-            have hclA := hsetFalse cl0 _ _ bA hclOK hmA
-            have hclB := hsetFalse (bA (some false)) _ _ bB hclA hmB
+            have hclA := closed_set_false cl0 _ _ bA hclOK hmA
+            have hclB := closed_set_false (bA (some false)) _ _ bB hclA hmB
             exact ⟨bB (some false), rfl, hclB, fun hc => nomatch hc⟩
           | Local lid =>
             cases Result.ok_injective hs4
@@ -1448,53 +1454,15 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
         | LamType dom env1 b =>
           cases Result.ok_injective hs2
           exact hclosureCase env1 rfl hslotV5 (.inr (.inr ⟨dom, b, rfl⟩))
-        | «Sort» l =>
-          obtain ⟨sl0, hsl0, _⟩ := hslotV5
-          obtain ⟨a0, ha0⟩ := hinv.valsRead v5 sl0 hsl0
-          have hcl0 : Closed a0 := fun _ => by
-            cases ha0 with
-            | sort _ _ => exact .sort
-            | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | nat hv _ | str hv | unused hv =>
-              rw [hv7Slot] at hv; cases hv
-          exact hleafSolve ⟨a0, ha0, hcl0⟩ (by dsimp only at hs2; exact hs2)
-        | Nat idx =>
-          obtain ⟨sl0, hsl0, _⟩ := hslotV5
-          obtain ⟨a0, ha0⟩ := hinv.valsRead v5 sl0 hsl0
-          have hcl0 : Closed a0 := fun _ => by
-            cases ha0 with
-            | nat _ _ => exact .nat
-            | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | str hv | unused hv =>
-              rw [hv7Slot] at hv; cases hv
-          exact hleafSolve ⟨a0, ha0, hcl0⟩ (by dsimp only at hs2; exact hs2)
-        | Str e =>
-          obtain ⟨sl0, hsl0, _⟩ := hslotV5
-          obtain ⟨a0, ha0⟩ := hinv.valsRead v5 sl0 hsl0
-          have hcl0 : Closed a0 := fun _ => by
-            cases ha0 with
-            | str _ => exact .str
-            | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | unused hv =>
-              rw [hv7Slot] at hv; cases hv
-          exact hleafSolve ⟨a0, ha0, hcl0⟩ (by dsimp only at hs2; exact hs2)
-        | Unused =>
-          obtain ⟨sl0, hsl0, _⟩ := hslotV5
-          obtain ⟨a0, ha0⟩ := hinv.valsRead v5 sl0 hsl0
-          have hcl0 : Closed a0 := fun _ => by
-            cases ha0 with
-            | unused _ => exact .unused
-            | neutral hv _ _ | lam hv _ | pi hv _ | lamType hv _ _ | sort hv _ | nat hv _ | str hv =>
-              rw [hv7Slot] at hv; cases hv
-          exact hleafSolve ⟨a0, ha0, hcl0⟩ (by dsimp only at hs2; exact hs2)
+        | «Sort» _ | Nat _ | Str _ | Unused =>
+          exact hleafSolve (closed_leaf_read hinv.valsRead hv7Slot trivial) (by dsimp only at hs2; exact hs2)
     | some clVal =>
       cases clVal with
       | true =>
         simp only [↓reduceIte] at hs1
         cases Result.ok_injective hs1
-        have hpend1 : PendingOK (EngineRd en₀) cl0.val todo1.val := by
-          intro j u hget
-          have hj : j < todo1.length := (List.getElem?_eq_some_iff.mp hget).1
-          have h1 := pendingOK_step (todo1 := todo1.val) (extra := []) (htodoEq ▸ hpendOK)
-            (fun _ hx => hx) (.inl ho3Get) j u hj (by simpa using hget)
-          simpa using h1
+        have hpend1 : PendingOK (EngineRd en₀) cl0.val todo1.val :=
+          pending_pop (htodoEq ▸ hpendOK) (fun _ hx => hx) ho3Get
         obtain ⟨cl', hs', hcl', hres⟩ := ih h ⟨cl0, rfl⟩ hclOK hpend1
         refine ⟨cl', hs', hcl', fun htrue => ?_⟩
         obtain ⟨hkeep, hall⟩ := hres htrue
@@ -1508,7 +1476,7 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
         obtain ⟨⟨_, back⟩, hm, hs1⟩ := bind_eq_ok hs1
         cases Result.ok_injective hs1
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact ⟨back (some false), rfl, hsetFalse cl0 _ _ back hclOK hm, fun hc => nomatch hc⟩
+        exact ⟨back (some false), rfl, closed_set_false cl0 _ _ back hclOK hm, fun hc => nomatch hc⟩
 
 private theorem list_resize_none_some_true {l : List (Option Bool)} {n i : Nat}
     (h : (l.resize n none)[i]? = some (some true)) : l[i]? = some (some true) := by
@@ -1697,7 +1665,6 @@ theorem string_type_step {W G Δ} {en en' : nbe.Engine} {r : core.result.Result 
       exact ⟨G', frame.trans post, n, _, known, ⟨cls, fits, rfl⟩, read,
         fun _ => .neutral .const (by simp), origin, (schema rfl).1⟩
 
-#print axioms string_type_step
 
 theorem Inv.of_string_parts {W G Δ} {en en' : nbe.Engine}
     {r : core.result.Result (U32 × U32 × U32 × U32 × U32) nbe.Fail}
@@ -2087,7 +2054,7 @@ private theorem digitsValue_drop_words (ds : List U32) (w : Nat) :
 
 private theorem digits_length_bound (n : Nat) : n < 4294967296 ^ (num_bigint.biguint.BigUint.digits n).length := by
   induction n using Nat.strong_induction_on with
-  | h n ih =>
+  | ind n ih =>
     rw [num_bigint.biguint.BigUint.digits]
     split
     · rename_i h0; subst h0; simp
@@ -2339,18 +2306,20 @@ private theorem PendingChain.origRoot_reads {W G en add one vOne origRoot aOrig 
   | cons _ hOpR _ _ _ _ _ _ _ _ ih => exact ih hOpR
 
 theorem finish_increment_pending_loop_spec {W Δ add one vOne origRoot aOrig}
-    (hcls : W.ClassIs add .Definition) (hop : W.natOp add = some .Add) (hauth : W.authorized add) :
+    {byN : num_bigint.biguint.BigUint} {isOne : Bool}
+    (hcls : W.ClassIs add .Definition) (hop : W.natOp add = some .Add) (hauth : W.authorized add)
+    (hIsOne : isOne = decide (byN.val = 1)) :
     ∀ {pending : alloc.vec.Vec (nbe.V × nbe.V)} {en : nbe.Engine}
       {number : num_bigint.biguint.BigUint} {number' : num_bigint.biguint.BigUint}
       {en' : nbe.Engine} {pending' : alloc.vec.Vec (nbe.V × nbe.V)}
       {G : Ghost} {curRoot : nbe.V} {aCur : CVal},
       Inv W G Δ en →
       ReadsVal (EngineRd en) one vOne →
-      Evidence W G.locals (G.handles.val one) (.asNat vOne 1) →
+      Evidence W G.locals (G.handles.val one) (.asNat vOne byN.val) →
       ReadsVal (EngineRd en) curRoot aCur →
       Evidence W G.locals (G.handles.val curRoot) (.asNat aCur number.val) →
       PendingChain W G en add one vOne origRoot aOrig curRoot aCur pending.val.reverse →
-      nbe.Engine.finish_increment_pending_loop pending en number = ok (number', en', pending') →
+      nbe.Engine.finish_increment_pending_loop pending en number byN isOne = ok (number', en', pending') →
       ∃ G', EnginePost W G Δ en en' G' ∧
         Evidence W G'.locals (G.handles.val origRoot) (.asNat aOrig number'.val) := by
   partial_induct nbe.Engine.finish_increment_pending_loop
@@ -2386,9 +2355,18 @@ theorem finish_increment_pending_loop_spec {W Δ add one vOne origRoot aOrig}
       simp only [lift, bind_ok] at h
       obtain ⟨⟨sApp, backApp⟩, hidxApp, h⟩ := bind_eq_ok h
       obtain ⟨⟨sOp, backOp⟩, hidxOp, h⟩ := bind_eq_ok h
-      have hnum1Val : number1.val = number.val + 1 := by
-        unfold num_bigint.biguint.BigUint.Insts.CoreOpsArithAddAssignU32.add_assign at hnum1
-        cases Result.ok_injective hnum1; rfl
+      have hnum1Val : number1.val = number.val + byN.val := by
+        cases isOne with
+        | true =>
+          have hby : byN.val = 1 := of_decide_eq_true hIsOne.symm
+          simp only [↓reduceIte] at hnum1
+          unfold num_bigint.biguint.BigUint.Insts.CoreOpsArithAddAssignU32.add_assign at hnum1
+          cases Result.ok_injective hnum1; simp [hby]
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte] at hnum1
+          simp only [num_bigint.biguint.BigUint.Insts.CoreCloneClone.clone_spec, bind_ok,
+            num_bigint.biguint.BigUint.Insts.CoreOpsArithAddBigUintBigUint.add_spec] at hnum1
+          cases Result.ok_injective hnum1; rfl
       have hbuEq : bu = number1 := by
         simpa using (Result.ok_injective hbu).symm
       subst hbuEq
@@ -2406,7 +2384,7 @@ theorem finish_increment_pending_loop_spec {W Δ add one vOne origRoot aOrig}
         rw [hp1.ghost.valOrigin hAppR]
         have hCur1 : Evidence W G1.locals (G.handles.val application) (.asNat aCur number.val) :=
           fun Δ0 hL hO => Evidence.mono_locals hp1.ghost.locals hCurNat Δ0 hL (huAppCur Δ0 hO)
-        have hOne1 : Evidence W G1.locals (G.handles.val application) (.asNat vOne 1) :=
+        have hOne1 : Evidence W G1.locals (G.handles.val application) (.asNat vOne byN.val) :=
           fun Δ0 hL hO => Evidence.mono_locals hp1.ghost.locals hOneNat Δ0 hL (huAppOne Δ0 hO)
         intro Δ0 hL hO
         exact .stepNative hcls hop hauth (hCur1 Δ0 hL hO) (hOne1 Δ0 hL hO)
@@ -2458,17 +2436,19 @@ theorem finish_increment_pending_loop_spec {W Δ add one vOne origRoot aOrig}
 
 theorem finish_increment_pending_spec {W G Δ add one vOne origRoot aOrig curRoot aCur}
     {pending pending' : alloc.vec.Vec (nbe.V × nbe.V)} {en en' : nbe.Engine}
-    {number number' : num_bigint.biguint.BigUint}
+    {number number' byN : num_bigint.biguint.BigUint}
     (hcls : W.ClassIs add .Definition) (hop : W.natOp add = some .Add) (hauth : W.authorized add)
     (hinv : Inv W G Δ en)
     (hone : ReadsVal (EngineRd en) one vOne)
-    (hOneNat : Evidence W G.locals (G.handles.val one) (.asNat vOne 1))
+    (hOneNat : Evidence W G.locals (G.handles.val one) (.asNat vOne byN.val))
     (hCur : ReadsVal (EngineRd en) curRoot aCur)
     (hCurNat : Evidence W G.locals (G.handles.val curRoot) (.asNat aCur number.val))
     (hchain : PendingChain W G en add one vOne origRoot aOrig curRoot aCur pending.val.reverse)
-    (h : nbe.Engine.finish_increment_pending en number pending = ok (number', en', pending')) :
+    (h : nbe.Engine.finish_increment_pending en number byN pending = ok (number', en', pending')) :
     ∃ G', EnginePost W G Δ en en' G' ∧
-      Evidence W G'.locals (G.handles.val origRoot) (.asNat aOrig number'.val) :=
-  finish_increment_pending_loop_spec hcls hop hauth hinv hone hOneNat hCur hCurNat hchain h
+      Evidence W G'.locals (G.handles.val origRoot) (.asNat aOrig number'.val) := by
+  unfold nbe.Engine.finish_increment_pending at h
+  rw [Leap.Refinement.Models.bigUint_is_one_iff, bind_ok] at h
+  exact finish_increment_pending_loop_spec hcls hop hauth rfl hinv hone hOneNat hCur hCurNat hchain h
 
 end Layered.Nbe.Physical

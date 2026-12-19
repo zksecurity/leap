@@ -16,8 +16,9 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Kernel Metalean
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele denoteCoord litC litN litL litS
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
    StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
+open Leap.SessionTheory (canonicalProjTerm_typing_inv)
 
 namespace Layered.Nbe.Sound
 
@@ -74,7 +75,7 @@ theorem sound_bound {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e i : 
     obtain ⟨v', hcell', hrep'⟩ := hσ.2.2.2 i.val hlt hnotAv
     rw [hcell] at hcell'; cases hcell'
     refine ⟨CEnv.Below.cell hσB hcell, sub ⟨k - 1 - i.val, by omega⟩, hrep', fun T hT => ?_⟩
-    simpa [InstLevel.inst, Expr.subst] using hT
+    exact hT
   | _ => simp_all
 
 theorem sound_free {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e i : Std.U32}
@@ -104,7 +105,7 @@ theorem sound_free {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e i : S
       have hcodeRep : RepC W L Γ ρ (l.code lid) (sub v) :=
         .neutral (args' := []) (.loc hγidx htyRep hsubT) rfl (fun _ hi => by cases hi)
       refine ⟨hcodeB, sub v, hcodeRep, fun T' hT => ?_⟩
-      simpa [InstLevel.inst, Expr.subst] using hT
+      exact hT
     | _ => simp_all
 
 theorem sound_sort {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e j : Std.U32}
@@ -124,7 +125,7 @@ theorem sound_sort {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e j : S
     have hlvd := UnivDenotes_lvlDenotes huden hraw
     have hinst := LvlDenotes.inst hσ.1 hlvd
     refine ⟨.sort, .sort (u'{ls}), .sort hinst, fun T hT => ?_⟩
-    simpa [InstLevel.inst, Expr.subst] using hT
+    exact hT
   | _ => simp_all
 
 theorem sound_nat {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e : Std.U32}
@@ -206,7 +207,7 @@ theorem sound_letE {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
         · exact .ofKey (.inr (.inl hy))
       · exact .ofKey (.inr (.inr (.letBody hnd hy)))
     obtain ⟨T₀, hT₀⟩ := hty
-    simp only [InstLevel.inst, Expr.instL, Expr.subst] at hT₀
+    simp only [Expr.inst_letE, Expr.subst_letE] at hT₀
     have hzeta := WHRed.zeta_defeq L.hE hΓ hT₀
     rw [Expr.subst_lift_inst] at hzeta
     obtain ⟨_, _, hvTy, _, _⟩ := Defeq.letE_inv hT₀ hΓ
@@ -229,7 +230,7 @@ theorem sound_letE {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
         ls (sub.extend x') b'
         hΓ hρ hloc (hσB.push hxB) (FreeMapSound.extend x' hfm) hpushRep hbden hbpt ⟨T₀, hsubEq.right⟩
     refine ⟨hrB, r', hrRep, fun T hT => ?_⟩
-    simp only [InstLevel.inst, Expr.instL, Expr.subst] at hT ⊢
+    simp only [Expr.inst_letE, Expr.subst_letE] at hT ⊢
     have h1 := WHRed.zeta_defeq L.hE hΓ hT
     rw [Expr.subst_lift_inst] at h1
     have h2 := Defeq.retype L.hE hΓ hsubEq h1.right
@@ -723,10 +724,16 @@ theorem sound_levelSort {W : World} {g : GenContextC} {Δ : Ctx} {T : CVal} {u :
     have huEq : u₀ = Level.succ lv := TypeEq.sort_inj L.hE hΓ hteq
     exact ⟨Level.succ lv, hlv.succ, huEq ▸ hT'u₀⟩
 
+theorem repC_forall_of_isPi {W : World} {L : LogicalWorld} {n : Nat}
+    {Γ : Metalean.Ctx L.ζ L.ps.length 0 n} {ρ : VarMap L.ζ L.ps.length n}
+    {v : CVal} {e : Expr L.ζ L.ps.length n} (hpi : IsPi v) (hr : RepC W L Γ ρ v e) :
+    ∃ D B, e = .forallE D B := by
+  cases v <;> simp [IsPi] at hpi <;> cases hr <;> exact ⟨_, _, rfl⟩
+
 theorem sound_levelPi {W : World} {g : GenContextC} {Δ : Ctx}
     {T P D B : CVal} {u₁ u₂ : Lvl} {k : Nat}
     (ihW : SoundnessMotive W g Δ (.whnf T P))
-    (_hpi : IsPi P)
+    (hpi : IsPi P)
     (ihDom : SoundnessMotive W g Δ (.dom P D))
     (ihLv1 : SoundnessMotive W g Δ (.level D u₁))
     (hPB : P.Below k)
@@ -774,11 +781,7 @@ theorem sound_levelPi {W : World} {g : GenContextC} {Δ : Ctx}
   obtain ⟨u₀, hT'u₀⟩ := hTSort
   obtain ⟨hPBd, P', hPRep, hTPEq⟩ := ihW.2 L hLw d Γ ρ T' hΓ hρ hloc hTB hTRep ⟨.sort u₀, hT'u₀⟩
   have hTPEq' := hTPEq (.sort u₀) hT'u₀
-  have hPiShape : ∃ D₀ B₀, P' = .forallE D₀ B₀ := by
-    cases P with
-    | pi _ _ _ | lamType _ _ _ => cases hPRep; exact ⟨_, _, rfl⟩
-    | _ => simp [IsPi] at _hpi
-  obtain ⟨D₀, B₀, rfl⟩ := hPiShape
+  obtain ⟨D₀, B₀, rfl⟩ := repC_forall_of_isPi hpi hPRep
   obtain ⟨⟨uD₀, hD₀Ty⟩, ⟨uB₀, hB₀Ty⟩⟩ := Defeq.forallE_inv hTPEq'.right
   obtain ⟨hDBd, D', hDRep, hD₀Eq⟩ :=
     ihDom.2.1 L hLdom d Γ ρ D₀ B₀ hΓ hρ hloc hPBd (.inl hPRep) ⟨uD₀, hD₀Ty⟩
@@ -874,7 +877,7 @@ theorem sound_propSort {W : World} {g : GenContextC} {Δ : Ctx} {T : CVal} {u : 
 theorem sound_propPi {W : World} {g : GenContextC} {Δ : Ctx}
     {T P D B : CVal} {k : Nat} {b : Bool}
     (ihW : SoundnessMotive W g Δ (.whnf T P))
-    (_hpi : IsPi P)
+    (hpi : IsPi P)
     (ihDom : SoundnessMotive W g Δ (.dom P D))
     (hPB : P.Below k)
     (hDB : D.Below k)
@@ -914,11 +917,7 @@ theorem sound_propPi {W : World} {g : GenContextC} {Δ : Ctx}
   obtain ⟨u₀, hT'u₀⟩ := hTSort
   obtain ⟨hPBd, P', hPRep, hTPEq⟩ := ihW.2 L hL d Γ ρ T' hΓ hρ hloc hTB hTRep ⟨.sort u₀, hT'u₀⟩
   have hTPEq' := hTPEq (.sort u₀) hT'u₀
-  have hPiShape : ∃ D₀ B₀, P' = .forallE D₀ B₀ := by
-    cases P with
-    | pi _ _ _ | lamType _ _ _ => cases hPRep; exact ⟨_, _, rfl⟩
-    | _ => simp [IsPi] at _hpi
-  obtain ⟨D₀, B₀, rfl⟩ := hPiShape
+  obtain ⟨D₀, B₀, rfl⟩ := repC_forall_of_isPi hpi hPRep
   obtain ⟨⟨uD₀, hD₀Ty⟩, ⟨uB₀, hB₀Ty⟩⟩ := Defeq.forallE_inv hTPEq'.right
   obtain ⟨_, D', hDRep, hD₀Eq⟩ :=
     ihDom.2.1 L hLdom d Γ ρ D₀ B₀ hΓ hρ hloc hPBd (.inl hPRep) ⟨uD₀, hD₀Ty⟩

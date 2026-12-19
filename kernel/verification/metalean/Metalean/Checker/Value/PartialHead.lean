@@ -125,7 +125,7 @@ private theorem lam_wkClosed_apps_beta_aux {ζ : Sigs} {E : Env ζ} {ℓ n k : N
     have hnat : v = Fin.natAdd 0 ⟨v.val, by omega⟩ := Fin.ext (by simp)
     rw [hnat]
     have hv := Subst.liftN_var (Fin.elim0 : Subst ζ ℓ 0 n) (⟨v.val, by omega⟩ : Fin k)
-    simp only [Subst.comp, hv, Expr.subst, Fin.append_right]
+    rw [Subst.comp, hv]; dsimp only [Expr.subst]; rw [Fin.append_right]
     congr 1; apply Fin.ext; simp
   rwa [hcomp] at hbeta
 
@@ -352,28 +352,28 @@ theorem Expr.rename?_eq_rename {ζ : Sigs} {ℓ m n : Nat}
     e' = e.rename r := by
   induction e generalizing n with
   | var v =>
-    simp only [Expr.rename?, Option.map_eq_some_iff] at h
+    dsimp only [Expr.rename?] at h; simp only [Option.map_eq_some_iff] at h
     obtain ⟨w, hw, rfl⟩ := h
-    simp [Expr.rename, hagree v w hw]
-  | sort l => simp only [Expr.rename?, Option.some.injEq] at h; subst h; rfl
-  | const η ls => simp only [Expr.rename?, Option.some.injEq] at h; subst h; rfl
+    dsimp only [Expr.rename]; rw [hagree v w hw]
+  | sort l => dsimp only [Expr.rename?] at h; simp only [Option.some.injEq] at h; subst h; rfl
+  | const η ls => dsimp only [Expr.rename?] at h; simp only [Option.some.injEq] at h; subst h; rfl
   | ind η s ls ps is ihps ihis =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨ps', hps, is', his, rfl⟩ := h
-    simp only [Expr.rename]; congr 1
+    dsimp only [Expr.rename]; congr 1
     · funext p; exact ihps p hagree (finMapM_some hps p)
     · funext i; exact ihis i hagree (finMapM_some his i)
   | ctor η s c ls ps fds recFds ihps ihfds ihrec =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨ps', hps, fds', hfds, rec', hrec, rfl⟩ := h
-    simp only [Expr.rename]; congr 1
+    dsimp only [Expr.rename]; congr 1
     · funext p; exact ihps p hagree (finMapM_some hps p)
     · funext f; exact ihfds f hagree (finMapM_some hfds f)
     · funext f; exact ihrec f hagree (finMapM_some hrec f)
   | recr η s ls l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨msL, hmsL, msR, hmsR, minsL, hminsL, minsR, hminsR, ps', hps, is', his, maj', hmaj, rfl⟩ := h
-    simp only [Expr.rename]; congr 1
+    dsimp only [Expr.rename]; congr 1
     · funext p; exact ihps p hagree (finMapM_some hps p)
     · funext t; cases t with
       | inl s₀ => exact ihms (.inl s₀) hagree (finMapM_some hmsL s₀)
@@ -384,29 +384,27 @@ theorem Expr.rename?_eq_rename {ζ : Sigs} {ℓ m n : Nat}
     · funext i; exact ihis i hagree (finMapM_some his i)
     · exact ihmaj hagree hmaj
   | quot η l α r' ihα ihr =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨α', hα, r'', hr, rfl⟩ := h
-    simp only [Expr.rename, ihα hagree hα, ihr hagree hr]
+    dsimp only [Expr.rename]; rw [ihα hagree hα, ihr hagree hr]
   | quotMk η l α r' a ihα ihr iha =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨α', hα, r'', hr, a', ha, rfl⟩ := h
-    simp only [Expr.rename, ihα hagree hα, ihr hagree hr, iha hagree ha]
+    dsimp only [Expr.rename]; rw [ihα hagree hα, ihr hagree hr, iha hagree ha]
   | quotLift η l₁ l₂ α r' β f hh a ihα ihr ihβ ihf ihh iha =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨α', hα, r'', hr, β', hβ, f', hf, hh', hhh, a', ha, rfl⟩ := h
-    simp only [Expr.rename, ihα hagree hα, ihr hagree hr, ihβ hagree hβ,
-      ihf hagree hf, ihh hagree hhh, iha hagree ha]
+    dsimp only [Expr.rename]; rw [ihα hagree hα, ihr hagree hr, ihβ hagree hβ, ihf hagree hf, ihh hagree hhh, iha hagree ha]
   | quotInd η l α r' β f a ihα ihr ihβ ihf iha =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨α', hα, r'', hr, β', hβ, f', hf, a', ha, rfl⟩ := h
-    simp only [Expr.rename, ihα hagree hα, ihr hagree hr, ihβ hagree hβ,
-      ihf hagree hf, iha hagree ha]
+    dsimp only [Expr.rename]; rw [ihα hagree hα, ihr hagree hr, ihβ hagree hβ, ihf hagree hf, iha hagree ha]
   | app f a ihf iha =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨f', hf, a', ha, rfl⟩ := h
-    simp only [Expr.rename, ihf hagree hf, iha hagree ha]
+    dsimp only [Expr.rename]; rw [ihf hagree hf, iha hagree ha]
   | lam d b ihd ihb =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨d', hd, b', hb, rfl⟩ := h
     have hlift : ∀ v w, liftMap? ρ v = some w → r.lift v = w := by
       intro v w hvw
@@ -418,9 +416,9 @@ theorem Expr.rename?_eq_rename {ζ : Sigs} {ℓ m n : Nat}
         simp only [liftMap?, Fin.val_castSucc, u.isLt, ↓reduceDIte, Option.map_eq_some_iff] at hvw
         obtain ⟨w', hw', rfl⟩ := hvw
         rw [Ren.lift_castSucc, hagree u w' hw']
-    simp only [Expr.rename, ihd hagree hd, ihb hlift hb]
+    dsimp only [Expr.rename]; rw [ihd hagree hd, ihb hlift hb]
   | forallE d b ihd ihb =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨d', hd, b', hb, rfl⟩ := h
     have hlift : ∀ v w, liftMap? ρ v = some w → r.lift v = w := by
       intro v w hvw
@@ -432,9 +430,9 @@ theorem Expr.rename?_eq_rename {ζ : Sigs} {ℓ m n : Nat}
         simp only [liftMap?, Fin.val_castSucc, u.isLt, ↓reduceDIte, Option.map_eq_some_iff] at hvw
         obtain ⟨w', hw', rfl⟩ := hvw
         rw [Ren.lift_castSucc, hagree u w' hw']
-    simp only [Expr.rename, ihd hagree hd, ihb hlift hb]
+    dsimp only [Expr.rename]; rw [ihd hagree hd, ihb hlift hb]
   | letE t v b iht ihv ihb =>
-    simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    dsimp only [Expr.rename?] at h; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨t', ht, v', hv, b', hb, rfl⟩ := h
     have hlift : ∀ u w, liftMap? ρ u = some w → r.lift u = w := by
       intro u w huw
@@ -446,7 +444,7 @@ theorem Expr.rename?_eq_rename {ζ : Sigs} {ℓ m n : Nat}
         simp only [liftMap?, Fin.val_castSucc, u₀.isLt, ↓reduceDIte, Option.map_eq_some_iff] at huw
         obtain ⟨w', hw', rfl⟩ := huw
         rw [Ren.lift_castSucc, hagree u₀ w' hw']
-    simp only [Expr.rename, iht hagree ht, ihv hagree hv, ihb hlift hb]
+    dsimp only [Expr.rename]; rw [iht hagree ht, ihv hagree hv, ihb hlift hb]
 
 /-- `Δ'` is a permutation of `Δ` along `p : Perm k` (every Lean slot `j` equals the corresponding
 canonical slot `p.toMeta j` weakened to `a + k` and renamed along `p.toRen`). -/
@@ -511,24 +509,24 @@ theorem Perm.teleMatch_of_permute? {ζ : Sigs} {ℓ a k : Nat} (p : Perm k)
       clear hag r₁
       induction e generalizing m₂ m₃ with
       | var v =>
-        simp only [Expr.rename?, Option.map_eq_some_iff] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Option.map_eq_some_iff] at hre ⊢
         obtain ⟨w, hw, rfl⟩ := hre
         exact ⟨r₂ w, ⟨w, hw, rfl⟩, rfl⟩
-      | sort _ => simp only [Expr.rename?, Option.some.injEq] at hre ⊢; subst hre; rfl
-      | const _ _ => simp only [Expr.rename?, Option.some.injEq] at hre ⊢; subst hre; rfl
+      | sort _ => dsimp only [Expr.rename?] at hre ⊢; simp only [Option.some.injEq] at hre ⊢; subst hre; rfl
+      | const _ _ => dsimp only [Expr.rename?] at hre ⊢; simp only [Option.some.injEq] at hre ⊢; subst hre; rfl
       | ind _ _ _ ps is ihps ihis =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨ps', hps, is', his, rfl⟩ := hre
         refine ⟨fun p => (ps' p).rename r₂, finMapM_eq_some fun p => ihps p (finMapM_some hps p),
           fun i => (is' i).rename r₂, finMapM_eq_some fun i => ihis i (finMapM_some his i), rfl⟩
       | ctor _ _ _ _ ps fds rec ihps ihfds ihrec =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨ps', hps, fds', hfds, rec', hrec, rfl⟩ := hre
         refine ⟨fun p => (ps' p).rename r₂, finMapM_eq_some fun p => ihps p (finMapM_some hps p),
           fun f => (fds' f).rename r₂, finMapM_eq_some fun f => ihfds f (finMapM_some hfds f),
           fun r => (rec' r).rename r₂, finMapM_eq_some fun r => ihrec r (finMapM_some hrec r), rfl⟩
       | recr _ _ _ _ ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨msL, hmsL, msR, hmsR, minsL, hminsL, minsR, hminsR, ps', hps, is', his, maj', hmaj, rfl⟩ := hre
         refine ⟨fun t => (msL t).rename r₂, finMapM_eq_some fun t => ihms (.inl t) (finMapM_some hmsL t),
           fun a => (msR a).rename r₂, finMapM_eq_some fun a => ihms (.inr a) (finMapM_some hmsR a),
@@ -539,34 +537,34 @@ theorem Perm.teleMatch_of_permute? {ζ : Sigs} {ℓ a k : Nat} (p : Perm k)
           fun p => (ps' p).rename r₂, finMapM_eq_some fun p => ihps p (finMapM_some hps p),
           fun i => (is' i).rename r₂, finMapM_eq_some fun i => ihis i (finMapM_some his i),
           maj'.rename r₂, ihmaj hmaj, ?_⟩
-        simp only [Expr.rename]
+        dsimp only [Expr.rename]
         congr 1
         · funext t; cases t <;> rfl
         · funext t c; cases t <;> rfl
       | quot _ _ α r ihα ihr =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨α', hα, r', hr, rfl⟩ := hre
         exact ⟨α'.rename r₂, ihα hα, r'.rename r₂, ihr hr, rfl⟩
       | quotMk _ _ α r a ihα ihr iha =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨α', hα, r', hr, a', ha, rfl⟩ := hre
         exact ⟨α'.rename r₂, ihα hα, r'.rename r₂, ihr hr, a'.rename r₂, iha ha, rfl⟩
       | quotLift _ _ _ α r β f hh a ihα ihr ihβ ihf ihh iha =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨α', hα, r', hr, β', hβ, f', hf, hh', hhh, a', ha, rfl⟩ := hre
         exact ⟨α'.rename r₂, ihα hα, r'.rename r₂, ihr hr, β'.rename r₂, ihβ hβ,
           f'.rename r₂, ihf hf, hh'.rename r₂, ihh hhh, a'.rename r₂, iha ha, rfl⟩
       | quotInd _ _ α r β f a ihα ihr ihβ ihf iha =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨α', hα, r', hr, β', hβ, f', hf, a', ha, rfl⟩ := hre
         exact ⟨α'.rename r₂, ihα hα, r'.rename r₂, ihr hr, β'.rename r₂, ihβ hβ,
           f'.rename r₂, ihf hf, a'.rename r₂, iha ha, rfl⟩
       | app f a ihf iha =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨f', hf, a', ha, rfl⟩ := hre
         exact ⟨f'.rename r₂, ihf hf, a'.rename r₂, iha ha, rfl⟩
       | lam d b ihd ihb =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨d', hd, b', hb, rfl⟩ := hre
         have hliftEq : liftMap? (fun v => (ρ v).map r₂) = fun v => (liftMap? ρ v).map r₂.lift := by
           funext v; cases v using Fin.lastCases with
@@ -576,7 +574,7 @@ theorem Perm.teleMatch_of_permute? {ζ : Sigs} {ℓ a k : Nat} (p : Perm k)
             congr 1; funext x; exact (Ren.lift_castSucc r₂ x).symm
         exact ⟨d'.rename r₂, ihd hd, b'.rename r₂.lift, hliftEq ▸ ihb hb, rfl⟩
       | forallE d b ihd ihb =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨d', hd, b', hb, rfl⟩ := hre
         have hliftEq : liftMap? (fun v => (ρ v).map r₂) = fun v => (liftMap? ρ v).map r₂.lift := by
           funext v; cases v using Fin.lastCases with
@@ -586,7 +584,7 @@ theorem Perm.teleMatch_of_permute? {ζ : Sigs} {ℓ a k : Nat} (p : Perm k)
             congr 1; funext x; exact (Ren.lift_castSucc r₂ x).symm
         exact ⟨d'.rename r₂, ihd hd, b'.rename r₂.lift, hliftEq ▸ ihb hb, rfl⟩
       | letE t v b iht ihv ihb =>
-        simp only [Expr.rename?, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
+        dsimp only [Expr.rename?] at hre ⊢; simp only [Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at hre ⊢
         obtain ⟨t', ht, v', hv, b', hb, rfl⟩ := hre
         have hliftEq : liftMap? (fun v => (ρ v).map r₂) = fun v => (liftMap? ρ v).map r₂.lift := by
           funext v; cases v using Fin.lastCases with
@@ -607,7 +605,8 @@ theorem Perm.teleMatch_id {ζ : Sigs} {ℓ a k : Nat} (Δ : Ctx ζ ℓ a (a + k)
     (Perm.id k).TeleMatch Δ Δ := by
   intro j
   have hren : (Perm.id k).toRen (a := a) = Ren.id := by
-    funext v; unfold Perm.toRen Perm.id; split <;> (apply Fin.ext; simp [Ren.id]; try omega)
+    funext v; unfold Perm.toRen Perm.id; split <;> (apply Fin.ext; simp [Ren.id])
+    omega
   rw [hren, Expr.rename_id]
   rfl
 
@@ -880,8 +879,8 @@ theorem ctorCanonVarsR {K : HeadRuleSet ζ} {ι : IndSig} {η : Head ζ (.induct
       simp only [expr_rename_eq_subst, Expr.wkN_eq_subst, Expr.subst_subst, RecField.instantiatedType_subst]
       congr 1; funext v
       cases v using Fin.addCases with
-      | left q => simp [Fin.append_left, Expr.subst]; rfl
-      | right f => simp [Fin.append_right, Expr.boundVars, Expr.subst]; rfl
+      | left q => rw [Subst.comp, Subst.comp, Fin.append_left, Fin.append_left]; dsimp only [Expr.subst, Ren.wkN]; rfl
+      | right f => rw [Subst.comp, Subst.comp, Fin.append_right, Fin.append_right]; dsimp only [Expr.subst, Expr.boundVars, Ren.wkN]; rfl
     rwa [hget] at hv
   exact ⟨hcanonWF, hpsC, hfdsC, hrecC⟩
 
@@ -909,12 +908,12 @@ theorem ctorHeadSpec_ret_of_substR {K : HeadRuleSet ζ} {ι : IndSig} {η : Head
         (fun i => ((E.get η).block.ctors s c).targetIndex ls
           (fun q => .var ⟨q.val, by omega⟩) (fun f => .var ⟨ι.nparams + f.val, by omega⟩) i)).subst p.toSubst =
       (ctorHeadSpec E η s c ls p fields').ret := by
-    simp only [ctorHeadSpec, Expr.subst, Ctor.targetIndex_subst, Perm.toSubst, Perm.toRen]
+    dsimp only [ctorHeadSpec, Expr.subst]; simp only [Ctor.targetIndex_subst, Perm.toSubst, Perm.toRen]
     congr 1
     · funext q; simp [q.isLt]
     · funext i; congr 1
-      · funext q; simp [q.isLt]
-      · funext f; simp [show ¬ (ι.nparams + f.val < ι.nparams) by omega, Nat.add_sub_cancel_left]; rfl
+      · funext q; dsimp only [Expr.subst, Perm.toSubst, Perm.toRen]; simp [q.isLt]
+      · funext f; dsimp only [Expr.subst, Perm.toSubst, Perm.toRen]; simp [show ¬ (ι.nparams + f.val < ι.nparams) by omega, Nat.add_sub_cancel_left]; rfl
   rw [hpermRet] at hsub
   exact hsub
 
@@ -954,7 +953,7 @@ theorem ctorHeadSpec_wf_of_substR {K : HeadRuleSet ζ} {ι : IndSig} {η : Head 
         (fun f => .var ⟨ι.nparams + f.val, by omega⟩)
         (fun r => .var ⟨ι.nparams + (ι.ctors s c).nfields + r.val, by omega⟩)).subst p.toSubst =
       (ctorHeadSpec E η s c ls p fields').body := by
-    simp only [ctorHeadSpec, Expr.subst, Perm.toSubst, Perm.toRen]
+    dsimp only [ctorHeadSpec, Expr.subst]; simp only [Perm.toSubst, Perm.toRen]
     congr 1
     · funext q; simp [q.isLt]
     · funext f; simp [show ¬ (ι.nparams + f.val < ι.nparams) by omega, Nat.add_sub_cancel_left]; rfl
@@ -967,12 +966,12 @@ theorem ctorHeadSpec_wf_of_substR {K : HeadRuleSet ζ} {ι : IndSig} {η : Head 
         (fun i => ((E.get η).block.ctors s c).targetIndex ls
           (fun q => .var ⟨q.val, by omega⟩) (fun f => .var ⟨ι.nparams + f.val, by omega⟩) i)).subst p.toSubst =
       (ctorHeadSpec E η s c ls p fields').ret := by
-    simp only [ctorHeadSpec, Expr.subst, Ctor.targetIndex_subst, Perm.toSubst, Perm.toRen]
+    dsimp only [ctorHeadSpec, Expr.subst]; simp only [Ctor.targetIndex_subst, Perm.toSubst, Perm.toRen]
     congr 1
     · funext q; simp [q.isLt]
     · funext i; congr 1
-      · funext q; simp [q.isLt]
-      · funext f; simp [show ¬ (ι.nparams + f.val < ι.nparams) by omega, Nat.add_sub_cancel_left]; rfl
+      · funext q; dsimp only [Expr.subst, Perm.toSubst, Perm.toRen]; simp [q.isLt]
+      · funext f; dsimp only [Expr.subst, Perm.toSubst, Perm.toRen]; simp [show ¬ (ι.nparams + f.val < ι.nparams) by omega, Nat.add_sub_cancel_left]; rfl
   rwa [hpermCtor, hpermRet] at hsub
 
 theorem ctorHeadSpec_wf_of_subst {ι : IndSig} {η : Head ζ (.inductive ι)}
@@ -1141,13 +1140,49 @@ def quotHeadSpec (E : Env ζ) (η : Head ζ .quot) :
     }
   | _, _ => none
 
+private theorem quotHeadSpec_wf_ind {η : Head ζ .quot} (u : Level ℓ)
+    (hT1 : E[(#t[.sort u, Quot.relType (.var ⟨0, by omega⟩)] : Ctx ζ ℓ 0 2)] ⊢ ok) :
+    let Γ₁ : Ctx ζ ℓ 0 2 := #t[.sort u, Quot.relType (.var ⟨0, by omega⟩)]
+    let Γ₂ : Ctx ζ ℓ 0 3 := Γ₁.snoc (Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
+    let Γ₃ : Ctx ζ ℓ 0 4 := Γ₂.snoc (Quot.minorType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩))
+    let Γ₄ : Ctx ζ ℓ 0 5 := Γ₃.snoc (.quot η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
+    E[Γ₄] ⊢ ok ∧
+    E[Γ₄] ⊢ .quotInd η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩)
+      (.var ⟨3, by omega⟩) (.var ⟨4, by omega⟩) : .app (.var ⟨2, by omega⟩) (.var ⟨4, by omega⟩) := by
+  let Γ₁ : Ctx ζ ℓ 0 2 := #t[.sort u, Quot.relType (.var ⟨0, by omega⟩)]
+  let Γ₂ : Ctx ζ ℓ 0 3 := Γ₁.snoc (Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
+  let Γ₃ : Ctx ζ ℓ 0 4 := Γ₂.snoc (Quot.minorType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩))
+  let Γ₄ : Ctx ζ ℓ 0 5 := Γ₃.snoc (.quot η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
+  have hα1 : E[Γ₁] ⊢ .var ⟨0, by omega⟩ : .sort u := by exact hT1.var ⟨0, by omega⟩
+  have hr1 : E[Γ₁] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by exact hT1.var ⟨1, by omega⟩
+  have hT2 : E[Γ₂] ⊢ ok := hT1.snoc (Quot.motiveType_isType (η := η) hα1 hr1)
+  have hα2 : E[Γ₂] ⊢ .var ⟨0, by omega⟩ : .sort u := by exact hT2.var ⟨0, by omega⟩
+  have hr2 : E[Γ₂] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by exact hT2.var ⟨1, by omega⟩
+  have hβ2 : E[Γ₂] ⊢ .var ⟨2, by omega⟩ : Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) := by
+    exact hT2.var ⟨2, by omega⟩
+  have hT3 : E[Γ₃] ⊢ ok := hT2.snoc (Quot.minorType_isType hα2 hr2 hβ2)
+  have hα3 : E[Γ₃] ⊢ .var ⟨0, by omega⟩ : .sort u := by exact hT3.var ⟨0, by omega⟩
+  have hr3 : E[Γ₃] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by exact hT3.var ⟨1, by omega⟩
+  have hT4 : E[Γ₄] ⊢ ok := hT3.snoc ⟨u, Defeq.quotDF hα3 hr3⟩
+  have hα4 : E[Γ₄] ⊢ .var ⟨0, by omega⟩ : .sort u := by exact hT4.var ⟨0, by omega⟩
+  have hr4 : E[Γ₄] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by exact hT4.var ⟨1, by omega⟩
+  have hβ4 : E[Γ₄] ⊢ .var ⟨2, by omega⟩ : Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) := by
+    exact hT4.var ⟨2, by omega⟩
+  have hf4 : E[Γ₄] ⊢ .var ⟨3, by omega⟩ : Quot.minorType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩) := by
+    exact hT4.var ⟨3, by omega⟩
+  have ha4 : E[Γ₄] ⊢ .var ⟨4, by omega⟩ : .quot η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) := by
+    exact hT4.var ⟨4, by omega⟩
+  have hres4 : E[Γ₄] ⊢ .app (.var ⟨2, by omega⟩) (.var ⟨4, by omega⟩) : .prop :=
+    Defeq.appDF (t' := .prop) (Defeq.quotDF hα4 hr4) .sortDF hβ4 ha4 .sortDF
+  exact ⟨hT4, Defeq.quotIndDF hα4 hr4 hβ4 hf4 ha4 hres4⟩
+
 theorem quotHeadSpec_wf {η : Head ζ .quot} {kind : KQuotKind} {ls : List (Level ℓ)}
     {H : HeadSpec ζ ℓ} (hE : EnvWF E) (hH : quotHeadSpec E η kind ls = some H) :
     E[H.tele] ⊢ ok ∧ E[H.tele] ⊢ H.body : H.ret := by
   have h0 (u : Level ℓ) : E[(#t[.sort u] : Ctx ζ ℓ 0 1)] ⊢ ok :=
     (Tele.Forall.nil : E[.nil] ⊢ ok).snoc ⟨_, .sortDF⟩
   have hvar0 (u : Level ℓ) : E[(#t[.sort u] : Ctx ζ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort u := by
-    simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using (h0 u).var ⟨0, by omega⟩
+    exact (h0 u).var ⟨0, by omega⟩
   have h1 (u : Level ℓ) : E[(#t[.sort u, Quot.relType (.var ⟨0, by omega⟩)] : Ctx ζ ℓ 0 2)] ⊢ ok :=
     (h0 u).snoc ⟨_, Quot.relType_congr (hvar0 u)⟩
   cases kind with
@@ -1161,8 +1196,8 @@ theorem quotHeadSpec_wf {η : Head ζ .quot} {kind : KQuotKind} {ls : List (Leve
         simp only [quotHeadSpec, Option.some.injEq] at hH; subst hH
         have hT := h1 u
         refine ⟨hT, Defeq.quotDF
-          (by simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT.var ⟨0, by omega⟩)
-          (by simpa [Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT.var ⟨1, by omega⟩)⟩
+          (by exact hT.var ⟨0, by omega⟩)
+          (by exact hT.var ⟨1, by omega⟩)⟩
   | mk =>
     cases ls with
     | nil => cases hH
@@ -1173,11 +1208,11 @@ theorem quotHeadSpec_wf {η : Head ζ .quot} {kind : KQuotKind} {ls : List (Leve
         simp only [quotHeadSpec, Option.some.injEq] at hH; subst hH
         have hT1 := h1 u
         have hT2 : E[(#t[.sort u, Quot.relType (.var ⟨0, by omega⟩), .var ⟨0, by omega⟩] : Ctx ζ ℓ 0 3)] ⊢ ok :=
-          hT1.snoc ⟨u, by simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT1.var ⟨0, by omega⟩⟩
+          hT1.snoc ⟨u, by exact hT1.var ⟨0, by omega⟩⟩
         refine ⟨hT2, Defeq.quotMkDF
-          (by simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT2.var ⟨0, by omega⟩)
-          (by simpa [Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT2.var ⟨1, by omega⟩)
-          (by simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT2.var ⟨2, by omega⟩)⟩
+          (by exact hT2.var ⟨0, by omega⟩)
+          (by exact hT2.var ⟨1, by omega⟩)
+          (by exact hT2.var ⟨2, by omega⟩)⟩
   | lift =>
     cases ls with
     | nil => cases hH
@@ -1198,37 +1233,37 @@ theorem quotHeadSpec_wf {η : Head ζ .quot} {kind : KQuotKind} {ls : List (Leve
           have hT1 : E[Γ₁] ⊢ ok := h1 u
           have hT2 : E[Γ₂] ⊢ ok := hT1.snoc ⟨_, .sortDF⟩
           have hα2 : E[Γ₂] ⊢ .var ⟨0, by omega⟩ : .sort u := by
-            simpa [Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT2.var ⟨0, by omega⟩
+            exact hT2.var ⟨0, by omega⟩
           have hβ2 : E[Γ₂] ⊢ .var ⟨2, by omega⟩ : .sort v := by
-            simpa [Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT2.var ⟨2, by omega⟩
+            exact hT2.var ⟨2, by omega⟩
           have hT3 : E[Γ₃] ⊢ ok := hT2.snoc
-            ⟨_, .forallEDF hα2 (by simpa [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hβ2.wk _)
-              (by simpa [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hβ2.wk _)⟩
+            ⟨_, .forallEDF hα2 (by exact hβ2.wk _)
+              (by exact hβ2.wk _)⟩
           have hα3 : E[Γ₃] ⊢ .var ⟨0, by omega⟩ : .sort u := by
-            simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT3.var ⟨0, by omega⟩
+            exact hT3.var ⟨0, by omega⟩
           have hr3 : E[Γ₃] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-            simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT3.var ⟨1, by omega⟩
+            exact hT3.var ⟨1, by omega⟩
           have hβ3 : E[Γ₃] ⊢ .var ⟨2, by omega⟩ : .sort v := by
-            simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT3.var ⟨2, by omega⟩
+            exact hT3.var ⟨2, by omega⟩
           have hf3 : E[Γ₃] ⊢ Expr.var ⟨3, by omega⟩ : .forallE (.var ⟨0, by omega⟩) (Expr.var ⟨2, by omega⟩).wk := by
-            simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT3.var ⟨3, by omega⟩
+            exact hT3.var ⟨3, by omega⟩
           have hT4 : E[Γ₄] ⊢ ok := hT3.snoc (Quot.compatType_isType (hE.eqBlock η) hα3 hr3 hβ3 hf3)
           have hα4 : E[Γ₄] ⊢ Expr.var ⟨0, by omega⟩ : .sort u := by
-            simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT4.var ⟨0, by omega⟩
+            exact hT4.var ⟨0, by omega⟩
           have hr4 : E[Γ₄] ⊢ Expr.var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-            simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT4.var ⟨1, by omega⟩
+            exact hT4.var ⟨1, by omega⟩
           have hT5 : E[Γ₅] ⊢ ok := hT4.snoc ⟨u, Defeq.quotDF hα4 hr4⟩
           have hvecEq : (fun a : Fin 2 => Expr.rename ((Ren.wkFrom 5).comp (Ren.wkFrom 4))
               (![(Expr.var 2 : Expr ζ ℓ 7), (Expr.var 3).app (.var 4)] a)) =
               ![(Expr.var 2 : Expr ζ ℓ 9), (Expr.var 3).app (.var 6)] := by
             funext a; match a with | ⟨0, _⟩ => rfl | ⟨1, _⟩ => rfl
           refine ⟨hT5, Defeq.quotLiftDF
-            (by simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT5.var ⟨0, by omega⟩)
-            (by simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT5.var ⟨1, by omega⟩)
-            (by simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT5.var ⟨2, by omega⟩)
-            (by simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT5.var ⟨3, by omega⟩)
-            (by simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.compatType, Quot.eqApp, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Fin.fun_vecEmpty, Fin.const_fin_one, hvecEq] using hT5.var ⟨4, by omega⟩)
-            (by simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT5.var ⟨5, by omega⟩)⟩
+            (by exact hT5.var ⟨0, by omega⟩)
+            (by exact hT5.var ⟨1, by omega⟩)
+            (by exact hT5.var ⟨2, by omega⟩)
+            (by exact hT5.var ⟨3, by omega⟩)
+            (by have hv := hT5.var ⟨4, by omega⟩; dsimp only [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.compatType, Quot.eqApp, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] at hv ⊢; simpa [Fin.fun_vecEmpty, Fin.const_fin_one, hvecEq] using hv)
+            (by exact hT5.var ⟨5, by omega⟩)⟩
   | ind =>
     cases ls with
     | nil => cases hH
@@ -1237,41 +1272,7 @@ theorem quotHeadSpec_wf {η : Head ζ .quot} {kind : KQuotKind} {ls : List (Leve
       | cons _ _ => cases hH
       | nil =>
         simp only [quotHeadSpec, Option.some.injEq] at hH; subst hH
-        let Γ₁ : Ctx ζ ℓ 0 2 := #t[.sort u, Quot.relType (.var ⟨0, by omega⟩)]
-        let Γ₂ : Ctx ζ ℓ 0 3 := Γ₁.snoc (Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
-        let Γ₃ : Ctx ζ ℓ 0 4 := Γ₂.snoc (Quot.minorType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩))
-        let Γ₄ : Ctx ζ ℓ 0 5 := Γ₃.snoc (.quot η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
-        have hT1 : E[Γ₁] ⊢ ok := h1 u
-        have hα1 : E[Γ₁] ⊢ .var ⟨0, by omega⟩ : .sort u := by
-          simpa [Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT1.var ⟨0, by omega⟩
-        have hr1 : E[Γ₁] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-          simpa [Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT1.var ⟨1, by omega⟩
-        have hT2 : E[Γ₂] ⊢ ok := hT1.snoc (Quot.motiveType_isType (η := η) hα1 hr1)
-        have hα2 : E[Γ₂] ⊢ .var ⟨0, by omega⟩ : .sort u := by
-          simpa [Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT2.var ⟨0, by omega⟩
-        have hr2 : E[Γ₂] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-          simpa [Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT2.var ⟨1, by omega⟩
-        have hβ2 : E[Γ₂] ⊢ .var ⟨2, by omega⟩ : Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) := by
-          simpa [Γ₂, Γ₁, Ctx.get, Quot.motiveType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT2.var ⟨2, by omega⟩
-        have hT3 : E[Γ₃] ⊢ ok := hT2.snoc (Quot.minorType_isType hα2 hr2 hβ2)
-        have hα3 : E[Γ₃] ⊢ .var ⟨0, by omega⟩ : .sort u := by
-          simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT3.var ⟨0, by omega⟩
-        have hr3 : E[Γ₃] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-          simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT3.var ⟨1, by omega⟩
-        have hT4 : E[Γ₄] ⊢ ok := hT3.snoc ⟨u, Defeq.quotDF hα3 hr3⟩
-        have hα4 : E[Γ₄] ⊢ .var ⟨0, by omega⟩ : .sort u := by
-          simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT4.var ⟨0, by omega⟩
-        have hr4 : E[Γ₄] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-          simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT4.var ⟨1, by omega⟩
-        have hβ4 : E[Γ₄] ⊢ .var ⟨2, by omega⟩ : Quot.motiveType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) := by
-          simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.motiveType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT4.var ⟨2, by omega⟩
-        have hf4 : E[Γ₄] ⊢ .var ⟨3, by omega⟩ : Quot.minorType η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩) := by
-          simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.minorType, Quot.minorQuotMk, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT4.var ⟨3, by omega⟩
-        have ha4 : E[Γ₄] ⊢ .var ⟨4, by omega⟩ : .quot η u (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) := by
-          simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hT4.var ⟨4, by omega⟩
-        have hres4 : E[Γ₄] ⊢ .app (.var ⟨2, by omega⟩) (.var ⟨4, by omega⟩) : .prop :=
-          Defeq.appDF (t' := .prop) (Defeq.quotDF hα4 hr4) .sortDF hβ4 ha4 .sortDF
-        exact ⟨hT4, Defeq.quotIndDF hα4 hr4 hβ4 hf4 ha4 hres4⟩
+        exact quotHeadSpec_wf_ind u (h1 u)
 
 /-- Canonical-order constructor head specification (`Perm.id`). -/
 def canonCtorHeadSpec {ι : IndSig} (E : Env ζ) (η : Head ζ (.inductive ι))
@@ -1426,7 +1427,7 @@ theorem KHead.Denotes.wf_of_typed {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : C
   | quot _ _ _ hH => exact quotHeadSpec_wf hE hH
   | @recr _ _ ι η s _ _ rls rl _ _ _ _ _ =>
     obtain ⟨Δ', σ, B, hbody⟩ := Ctx.lam_wkClosed_inv _ _ hΓ ht
-    simp only [recrHeadSpec, Expr.subst] at hbody
+    dsimp only [recrHeadSpec, Expr.subst] at hbody
     have ⟨_, _, _, _, _, hallow, _, _, _, _, _, _, _⟩ := Defeq.recr_inv hbody
     exact recrHeadSpec_wf hE hallow
 
@@ -1531,10 +1532,10 @@ private theorem allRecrTele_map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : 
   unfold Env.allRecrTele Env.primaryMotiveBinders Env.auxMotiveBinders
     Env.primaryCaseBinders Env.auxCaseBinders
   change Tele.snoc (Ctx.map pre.sigs _) _ = Tele.snoc _ _
-  simp only [Ctx.map_append, Ctx.map_instL, Ctx.ofTypes_map,
+  dsimp only [Expr.map]; simp only [Ctx.map_append, Ctx.map_instL, Ctx.ofTypes_map,
     Env.allMotiveType_map, Env.allCaseFnType_map, Env.allIndexTele_map,
-    Inductive.sortType_map, Expr.map_wkN, Expr.map, Env.get_map pre, Entry.block_map,
-    Inductive.map]
+    Inductive.sortType_map, Expr.map_wkN, Env.get_map pre, Entry.block_map,
+    Inductive.map]; dsimp only [Expr.map]
   refine congrArg (fun x => Tele.snoc x _) (congrArg (fun x => x ++ _) ?_)
   refine congrArg₂ (· ++ ·) (congrArg (fun x => _ ++ x) ?_) ?_
   · congr 1; funext tag; congr 1; funext t; cases t <;> rfl
@@ -1619,8 +1620,7 @@ theorem KHead.Denotes.instL {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ : Nat}
         | nil =>
           simp only [List.map, quotHeadSpec, Option.some.injEq] at hH ⊢
           subst hH
-          simp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType,
-            Expr.instL, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop, hzero, hmk]
+          dsimp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType, Expr.instL, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop]; simp only [hzero, hmk]
     | mk =>
       cases rls₀ with
       | nil => cases hH
@@ -1630,8 +1630,7 @@ theorem KHead.Denotes.instL {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ : Nat}
         | nil =>
           simp only [List.map, quotHeadSpec, Option.some.injEq] at hH ⊢
           subst hH
-          simp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType,
-            Expr.instL, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop, hzero, hmk]
+          dsimp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType, Expr.instL, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop]; simp only [hzero, hmk]
     | lift =>
       cases rls₀ with
       | nil => cases hH
@@ -1647,10 +1646,7 @@ theorem KHead.Denotes.instL {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ : Nat}
             have hv : (fun i : Fin 1 => Level.inst (fun j => (⟦rls j⟧ : Level ℓ₂)) (![Quotient.mk' v] i)) =
                 ![Quotient.mk' (RawLevel.inst rls v)] := by
               funext i; match i with | ⟨0, _⟩ => exact hmk v
-            simp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType,
-              Quot.compatType, Quot.eqApp, Expr.appList, List.foldl, Expr.instL, Expr.wk,
-              Expr.wkFrom, Expr.rename, Expr.prop, hzero, hmk, hv,
-              Fin.fun_vecCons, Fin.fun_vecEmpty]
+            dsimp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType, Quot.compatType, Quot.eqApp, Expr.appList, List.foldl, Expr.instL, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop]; simp only [hzero, hmk, hv, Fin.fun_vecCons, Fin.fun_vecEmpty]; dsimp only [Expr.instL]
     | ind =>
       cases rls₀ with
       | nil => cases hH
@@ -1660,9 +1656,7 @@ theorem KHead.Denotes.instL {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ : Nat}
         | nil =>
           simp only [List.map, quotHeadSpec, Option.some.injEq] at hH ⊢
           subst hH
-          simp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType,
-            Quot.motiveType, Quot.minorType, Quot.minorQuotMk, Expr.instL, Expr.wk, Expr.wkFrom,
-            Expr.rename, Expr.prop, hzero, hmk]
+          dsimp only [HeadSpec.instL, InstLevel.inst, Ctx.instL, Tele.map, Quot.relType, Quot.motiveType, Quot.minorType, Quot.minorQuotMk, Expr.instL, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop]; simp only [hzero, hmk]
 
 theorem KHead.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂}
     (pre : E₁.as ⟶ E₂.as) {ℓ : Nat} {h : KHead} {H : HeadSpec ζ₁ ℓ}
@@ -1673,16 +1667,14 @@ theorem KHead.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ
     have hspec : (indHeadSpec E₁ η ⟨s, hs⟩ fun j => ⟦rls₀ j⟧).map pre.sigs =
         indHeadSpec E₂ (η.map pre.sigs) ⟨s, hs⟩ (fun j => ⟦rls₀ j⟧) := by
       unfold HeadSpec.map indHeadSpec Inductive.argTele
-      simp only [Ctx.map_instL, Ctx.map_append, Expr.map, Env.get_map pre, Entry.block_map,
-        Inductive.map]
+      dsimp only [Expr.map]; simp only [Ctx.map_instL, Ctx.map_append, Env.get_map pre, Entry.block_map, Inductive.map]
     rw [hspec]
     exact .ind hs (Env.lookup_map pre hlu) hls₀ hdls₀
   | @ctor pos s c ι η fls₀ rls₀ hs hc hlu hls₀ hdls₀ =>
     have hspec : (canonCtorHeadSpec E₁ η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls₀ j⟧).map pre.sigs =
         canonCtorHeadSpec E₂ (η.map pre.sigs) ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls₀ j⟧) := by
       unfold HeadSpec.map canonCtorHeadSpec ctorHeadSpec
-      simp only [Ctx.map_append, Ctx.map_instL, Expr.map, Ctor.targetIndex_map,
-        Env.get_map pre, Entry.block_map, Inductive.map]
+      dsimp only [Expr.map]; simp only [Ctx.map_append, Ctx.map_instL, Ctor.targetIndex_map, Env.get_map pre, Entry.block_map, Inductive.map]
       congr 1
       congr 1
       change Tele.map _ (Tele.castEnd _ _) = Tele.castEnd _ _
@@ -1700,7 +1692,7 @@ theorem KHead.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ
         recrHeadSpec E₂ (η.map pre.sigs) s (fun j => ⟦rls₀ j⟧) ⟦rl₀⟧ := by
       unfold HeadSpec.map recrHeadSpec
       rw [allRecrTele_map pre]
-      simp only [IndSig.recrBody, Inductive.motiveResult_map, Expr.map]
+      dsimp only [IndSig.recrBody, Expr.map]; simp only [Inductive.motiveResult_map]; dsimp only [Expr.map]
     rw [hspec]
     exact .recr (Env.lookup_map pre hlu) hs hls₀ hdls₀ hdl₀
   | @quot pos η kind fls₀ rls₀ H hlu hls₀ hdls₀ hH =>
@@ -1715,7 +1707,7 @@ theorem KHead.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ
         | nil =>
           simp only [List.map, quotHeadSpec, Option.some.injEq] at hH ⊢
           subst hH
-          simp only [HeadSpec.map, Ctx.map, Tele.map, Quot.relType, Expr.map, Expr.wk, Expr.wkFrom, Expr.rename]
+          dsimp only [HeadSpec.map, Ctx.map, Tele.map, Quot.relType, Expr.map, Expr.wk, Expr.wkFrom, Expr.rename]
     | mk =>
       cases rls₀ with
       | nil => cases hH
@@ -1725,7 +1717,7 @@ theorem KHead.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ
         | nil =>
           simp only [List.map, quotHeadSpec, Option.some.injEq] at hH ⊢
           subst hH
-          simp only [HeadSpec.map, Ctx.map, Tele.map, Quot.relType, Expr.map, Expr.wk, Expr.wkFrom, Expr.rename]
+          dsimp only [HeadSpec.map, Ctx.map, Tele.map, Quot.relType, Expr.map, Expr.wk, Expr.wkFrom, Expr.rename]
     | lift =>
       cases rls₀ with
       | nil => cases hH
@@ -1743,9 +1735,7 @@ theorem KHead.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ
             have hempty : (fun i : Fin 0 => Expr.map pre.sigs (![] i : Expr ζ₁ ℓ (0 + 1 + 1 + 1 + 1 + 1 + 1 + 1))) =
                 (![] : Fin 0 → Expr ζ₂ ℓ (0 + 1 + 1 + 1 + 1 + 1 + 1 + 1)) :=
               funext fun i => i.elim0
-            simp only [HeadSpec.map, Ctx.map, Tele.map, Quot.relType, Quot.compatType,
-              Quot.eqApp, Expr.appList, List.foldl, Expr.map, Expr.wk, Expr.wkFrom, Expr.rename,
-              Expr.prop, heqHead, Fin.fun_vecCons, hempty]
+            dsimp only [HeadSpec.map, Ctx.map, Tele.map, Quot.relType, Quot.compatType, Quot.eqApp, Expr.appList, List.foldl, Expr.map, Expr.wk, Expr.wkFrom, Expr.rename, Expr.prop]; simp only [heqHead, Fin.fun_vecCons, hempty]; dsimp only [Expr.map]
     | ind =>
       cases rls₀ with
       | nil => cases hH
@@ -1755,8 +1745,7 @@ theorem KHead.Denotes.map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ
         | nil =>
           simp only [List.map, quotHeadSpec, Option.some.injEq] at hH ⊢
           subst hH
-          simp only [HeadSpec.map, Ctx.map, Tele.map, Quot.relType, Quot.motiveType,
-            Quot.minorType, Quot.minorQuotMk, Expr.map, Expr.wk, Expr.wkFrom, Expr.rename]
+          dsimp only [HeadSpec.map, Ctx.map, Tele.map, Quot.relType, Quot.motiveType, Quot.minorType, Quot.minorQuotMk, Expr.map, Expr.wk, Expr.wkFrom, Expr.rename]
 
 end Metalean.Checker.Value
 

@@ -17,7 +17,7 @@ part, `from_loaded` installs its argument, a checking snapshot shares the map an
 
 set_option autoImplicit false
 
-open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.Image
+open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.Image Leap.Refinement.Terms
 
 namespace Layered.Check
 
@@ -35,7 +35,7 @@ macro "decls_leaves" hb:ident lem:ident : tactic => `(tactic| (
   rw [$hb:ident]
   exact $lem (by assumption)))
 
-theorem rollback_transaction_flat (hArc : ArcGetMutLaw) {e e' : env.Environment} {n : Usize}
+theorem rollback_transaction_flat {e e' : env.Environment} {n : Usize}
     (h : env.Environment.rollback_transaction e n = Result.ok e') : e'.decls.flat = e.decls.flat := by
   unfold env.Environment.rollback_transaction at h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
@@ -44,20 +44,20 @@ theorem rollback_transaction_flat (hArc : ArcGetMutLaw) {e e' : env.Environment}
   simp only [uncurry_apply_pair] at h
   obtain ⟨⟨m, back⟩, hx, h⟩ := bind_eq_ok h
   simp only [uncurry_apply_pair] at h
-  obtain ⟨rfl, hback⟩ := arc_exclusive_mut_ok hArc hx
+  obtain ⟨rfl, hback⟩ := arc_exclusive_mut_ok arcGetMutLaw hx
   decls_leaves hback map_rollback_flat
 
-theorem commit_transaction_flat (hArc : ArcGetMutLaw) {e e' : env.Environment}
+theorem commit_transaction_flat {e e' : env.Environment}
     (h : env.Environment.commit_transaction e = Result.ok e') : e'.decls.flat = e.decls.flat := by
   unfold env.Environment.commit_transaction at h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨⟨m, back⟩, hx, h⟩ := bind_eq_ok h
   simp only [uncurry_apply_pair] at h
-  obtain ⟨rfl, hback⟩ := arc_exclusive_mut_ok hArc hx
+  obtain ⟨rfl, hback⟩ := arc_exclusive_mut_ok arcGetMutLaw hx
   decls_leaves hback map_commit_flat
 
-theorem replace_view_declaration_flat (hArc : ArcGetMutLaw) {e e' : env.Environment}
+theorem replace_view_declaration_flat {e e' : env.Environment}
     {d : alloc.sync.Arc env.Decl} (h : env.Environment.replace_view_declaration e d = Result.ok e') :
     e'.decls.flat = e.decls.flat := by
   unfold env.Environment.replace_view_declaration at h
@@ -67,17 +67,13 @@ theorem replace_view_declaration_flat (hArc : ArcGetMutLaw) {e e' : env.Environm
   simp only [uncurry_apply_pair] at h
   obtain ⟨⟨m, back⟩, hx, h⟩ := bind_eq_ok h
   simp only [uncurry_apply_pair] at h
-  obtain ⟨rfl, hback⟩ := arc_exclusive_mut_ok hArc hx
+  obtain ⟨rfl, hback⟩ := arc_exclusive_mut_ok arcGetMutLaw hx
   decls_leaves hback map_insert_flat
-
-theorem begin_transaction_flat (hArc : ArcGetMutLaw) {e e' : env.Environment} {r}
-    (h : env.Environment.begin_transaction e = Result.ok (r, e')) : e'.decls.flat = e.decls.flat := by
-  sorry
 
 /-- The page cache a declaration map lends `pages_mut`: a map without a flat part, or whose cache is
 not exclusively held, lends none and is written back unchanged; otherwise it lends its cache, in the
 family, and a cache of the family written back keeps its shape. -/
-theorem decls_pages_mut (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize}
+theorem decls_pages_mut {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize}
     {m : alloc.sync.Arc (storage.Map U32 (alloc.sync.Arc env.Decl))} {o back}
     (hs : DeclsShape img n m)
     (h : alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut
@@ -87,7 +83,7 @@ theorem decls_pages_mut (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel.flat.
   unfold alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut at h
   obtain ⟨⟨o0, gb⟩, hg, h⟩ := bind_eq_ok h
   simp only [uncurry_apply_pair] at h
-  rcases hArc m o0 gb hg with ⟨rfl, hgb⟩ | ⟨rfl, hgb⟩
+  rcases arcGetMutLaw m o0 gb hg with ⟨rfl, hgb⟩ | ⟨rfl, hgb⟩
   · simp only at h
     cases Result.ok_injective h
     simp only [hgb]
@@ -105,7 +101,7 @@ theorem decls_pages_mut (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel.flat.
     · simp only [hfa] at hpm
       obtain ⟨⟨o2, gb2⟩, hg2, hpm⟩ := bind_eq_ok hpm
       simp only [uncurry_apply_pair] at hpm
-      rcases hArc fa o2 gb2 hg2 with ⟨rfl, hgb2⟩ | ⟨rfl, hgb2⟩
+      rcases arcGetMutLaw fa o2 gb2 hg2 with ⟨rfl, hgb2⟩ | ⟨rfl, hgb2⟩
       · simp only at hpm
         cases Result.ok_injective hpm
         simp only [hgb, hgb2]
@@ -128,7 +124,7 @@ theorem decls_pages_mut (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel.flat.
 
 /-- A budget visit of the declaration map, which may trim its cache, keeps its shape: the cache it
 holds after a trim is the one `Pages::trim` returned, written back in place of its source. -/
-theorem visit_decls_shape (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize}
+theorem visit_decls_shape {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize}
     {bud bud' : parse.pages.Budget} {m m' : alloc.sync.Arc (storage.Map U32 (alloc.sync.Arc env.Decl))}
     (hs : DeclsShape img n m)
     (h : parse.pages.Budget.visit (alloc.sync.Arc.Insts.Leap_kernelStoragePageCache
@@ -137,7 +133,7 @@ theorem visit_decls_shape (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel.fla
   unfold parse.pages.Budget.visit at h
   obtain ⟨⟨o, back⟩, hpm, h⟩ := bind_eq_ok h
   simp only [uncurry_apply_pair] at h
-  obtain ⟨hb0, hfam, hq⟩ := decls_pages_mut hArc hs hpm
+  obtain ⟨hb0, hfam, hq⟩ := decls_pages_mut hs hpm
   obtain ⟨s, hs', h⟩ := bind_eq_ok h
   have hsel : (∃ c, s = Sum.inl c ∧ DeclsShape img n c) ∨
       (∃ b c, s = Sum.inr (b, c) ∧ DeclsShape img n c) := by
@@ -179,7 +175,7 @@ theorem visit_decls_shape (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel.fla
     cases (Prod.mk.inj (Result.ok_injective h)).2
     exact hc
 
-theorem trim_pass_decls_shape (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize}
+theorem trim_pass_decls_shape {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize}
     {e e' : env.Environment} {bud bud' : parse.pages.Budget} (hs : DeclsShape img n e.decls)
     (h : env.Environment.trim_pass e bud = Result.ok (e', bud')) : DeclsShape img n e'.decls := by
   unfold env.Environment.trim_pass at h
@@ -187,7 +183,7 @@ theorem trim_pass_decls_shape (hArc : ArcGetMutLaw) {img : alloc.sync.Arc Kernel
   obtain ⟨⟨b5, a3⟩, hv, h⟩ := bind_eq_ok h
   simp only [uncurry_apply_pair] at h
   cases (Prod.mk.inj (Result.ok_injective h)).1
-  exact visit_decls_shape hArc hs hv
+  exact visit_decls_shape hs hv
 
 set_option hygiene false in
 /-- Walk the binds of `h` to its return. -/
@@ -246,11 +242,5 @@ theorem snapshot_for_checking_decls {e e' : env.Environment} {s lease}
   simp only [Prod.mk.injEq] at hh
   obtain ⟨⟨rfl, -⟩, rfl⟩ := hh
   exact ⟨rfl, rfl⟩
-
-/-- `restore_decls` installs a declaration map saved as a copy. -/
-theorem restore_decls_decls {e e' : env.Environment} {saved : env.SavedDecls}
-    {map : alloc.sync.Arc (storage.Map U32 (alloc.sync.Arc env.Decl))} (hm : saved.map = some map)
-    (h : env.Environment.restore_decls e saved = Result.ok e') : e'.decls = map := by
-  sorry
 
 end Layered.Check

@@ -19,18 +19,18 @@ open Model (Name ULevel Term)
 /-- Convert `Model.Roles` into statement-level `Leap.Statement.Roles`. -/
 def Roles.ofModel {ζ : Sigs} {E : Env ζ} {pre : Env.Prefix punitEnv E}
     (ρ : Model.Roles E pre) : Roles E where
-  seed := pre
+  basePrefix := pre
   coord := ρ.coord
   indDecor := ρ.indDecor
   coordInj := ρ.coordInj
-  seedPriv := ρ.seedPriv
+  disjointFromBase := ρ.seedPriv
 
 /-- Convert statement-level `Leap.Statement.Roles` back into `Model.Roles`. -/
-def Roles.toModel {ζ : Sigs} {E : Env ζ} (ρ : Roles E) : Model.Roles E ρ.seed where
+def Roles.toModel {ζ : Sigs} {E : Env ζ} (ρ : Roles E) : Model.Roles E ρ.basePrefix where
   coord := ρ.coord
   indDecor := ρ.indDecor
   coordInj := ρ.coordInj
-  seedPriv := ρ.seedPriv
+  seedPriv := ρ.disjointFromBase
 
 /-- Proof idea: witness `Env.Prefix.refl`. -/
 private theorem env_prefix_trans_sigs {ζ₀ ζ₁ ζ₂ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁} {E₂ : Env ζ₂}
@@ -47,24 +47,35 @@ private theorem roleCoord_map_refl {ζ : Sigs} (rc : RoleCoord (ζ := ζ)) :
 private theorem expr_map_refl {ζ : Sigs} {ℓ n : Nat} (e : Expr ζ ℓ n) :
     e.map Sigs.Prefix.refl = e := by
   induction e with
-  | var _ | sort _ => rfl
-  | const _ _ => rfl
-  | app _ _ ihf iha => simp [Expr.map, ihf, iha]
-  | lam _ _ ihd ihb => simp [Expr.map, ihd, ihb]
-  | forallE _ _ ihd ihb => simp [Expr.map, ihd, ihb]
-  | letE _ _ _ iht ihv ihb => simp [Expr.map, iht, ihv, ihb]
-  | ind _ _ _ _ _ ihp ihi =>
-    simp only [Expr.map]; congr 1 <;> (funext _; simp [*])
-  | ctor _ _ _ _ _ _ ihp ihf =>
-    simp only [Expr.map]; congr 1 <;> (funext _; simp [*])
-  | recr _ _ _ _ _ _ _ _ _ ihp ihm ihmn ihi ihmaj =>
-    simp only [Expr.map, Head.map, ihp, ihm, ihmn, ihi, ihmaj]; rfl
-  | quot _ _ _ _ ihA ihR => simp [Expr.map, Head.map, ihA, ihR]
-  | quotMk _ _ _ _ _ ihA ihR iha => simp [Expr.map, Head.map, ihA, ihR, iha]
-  | quotLift _ _ _ _ _ _ _ _ _ ihA ihR ihB ihf ihh ihq =>
-    simp [Expr.map, Head.map, ihA, ihR, ihB, ihf, ihh, ihq]
-  | quotInd _ _ _ _ _ _ _ ihA ihR ihB ihh ihq =>
-    simp [Expr.map, Head.map, ihA, ihR, ihB, ihh, ihq]
+  | var _ | sort _ | const _ _ => rfl
+  | app _ _ ihf iha => exact congrArg₂ Expr.app ihf iha
+  | lam _ _ ihd ihb => exact congrArg₂ Expr.lam ihd ihb
+  | forallE _ _ ihd ihb => exact congrArg₂ Expr.forallE ihd ihb
+  | letE _ _ _ iht ihv ihb =>
+    change Expr.letE _ _ _ = _; rw [iht, ihv, ihb]
+  | ind η us ls _ _ ihp ihi =>
+    change Expr.ind η us ls _ _ = _
+    exact congrArg₂ (Expr.ind η us ls) (funext ihp) (funext ihi)
+  | ctor η c us ls _ _ _ ihp ihf ihr =>
+    change Expr.ctor η c us ls _ _ _ = _
+    rw [show (fun a => Expr.map Sigs.Prefix.refl _) = _ from funext ihp,
+        show (fun a => Expr.map Sigs.Prefix.refl _) = _ from funext ihf,
+        show (fun a => Expr.map Sigs.Prefix.refl _) = _ from funext ihr]
+  | recr η r us l _ _ _ _ _ ihp ihm ihmn ihi ihmaj =>
+    change Expr.recr η r us l _ _ _ _ _ = _
+    rw [show (fun a => Expr.map Sigs.Prefix.refl _) = _ from funext ihp,
+        show (fun a => Expr.map Sigs.Prefix.refl _) = _ from funext ihm,
+        show (fun s c => Expr.map Sigs.Prefix.refl _) = _ from funext (fun s => funext (ihmn s)),
+        show (fun a => Expr.map Sigs.Prefix.refl _) = _ from funext ihi,
+        ihmaj]
+  | quot η u _ _ ihA ihR =>
+    change Expr.quot η u _ _ = _; rw [ihA, ihR]
+  | quotMk η u _ _ _ ihA ihR iha =>
+    change Expr.quotMk η u _ _ _ = _; rw [ihA, ihR, iha]
+  | quotLift η u v _ _ _ _ _ _ ihA ihR ihB ihf ihh ihq =>
+    change Expr.quotLift η u v _ _ _ _ _ _ = _; rw [ihA, ihR, ihB, ihf, ihh, ihq]
+  | quotInd η u _ _ _ _ _ ihA ihR ihB ihh ihq =>
+    change Expr.quotInd η u _ _ _ _ _ = _; rw [ihA, ihR, ihB, ihh, ihq]
 
 private theorem ctx_map_refl {ζ : Sigs} {ℓ n k : Nat} (Γ : Ctx ζ ℓ n k) :
     Γ.map Sigs.Prefix.refl = Γ := by
@@ -100,23 +111,43 @@ private theorem expr_map_trans {ζ₀ ζ₁ ζ₂ : Sigs} (p : ζ₀ ⟶ ζ₁) 
     (e.map p).map q = e.map (Sigs.Prefix.trans p q) := by
   induction e with
   | var _ | sort _ => rfl
-  | const _ _ => simp [Expr.map, head_map_trans]
-  | app _ _ ihf iha => simp [Expr.map, ihf, iha]
-  | lam _ _ ihd ihb => simp [Expr.map, ihd, ihb]
-  | forallE _ _ ihd ihb => simp [Expr.map, ihd, ihb]
-  | letE _ _ _ iht ihv ihb => simp [Expr.map, iht, ihv, ihb]
-  | ind _ _ _ _ _ ihp ihi =>
-    simp only [Expr.map, head_map_trans]; congr 1 <;> (funext _; simp [*])
-  | ctor _ _ _ _ _ _ ihp ihf =>
-    simp only [Expr.map, head_map_trans]; congr 1 <;> (funext _; simp [*])
-  | recr _ _ _ _ _ _ _ _ _ ihp ihm ihmn ihi ihmaj =>
-    simp only [Expr.map, head_map_trans, ihp, ihm, ihmn, ihi, ihmaj]
-  | quot _ _ _ _ ihA ihR => simp [Expr.map, head_map_trans, ihA, ihR]
-  | quotMk _ _ _ _ _ ihA ihR iha => simp [Expr.map, head_map_trans, ihA, ihR, iha]
-  | quotLift _ _ _ _ _ _ _ _ _ ihA ihR ihB ihf ihh ihq =>
-    simp [Expr.map, head_map_trans, ihA, ihR, ihB, ihf, ihh, ihq]
-  | quotInd _ _ _ _ _ _ _ ihA ihR ihB ihh ihq =>
-    simp [Expr.map, head_map_trans, ihA, ihR, ihB, ihh, ihq]
+  | const η us =>
+    change Expr.const ((η.map p).map q) us = Expr.const (η.map (Sigs.Prefix.trans p q)) us
+    rw [head_map_trans]
+  | app _ _ ihf iha => exact congrArg₂ Expr.app ihf iha
+  | lam _ _ ihd ihb => exact congrArg₂ Expr.lam ihd ihb
+  | forallE _ _ ihd ihb => exact congrArg₂ Expr.forallE ihd ihb
+  | letE _ _ _ iht ihv ihb =>
+    change Expr.letE _ _ _ = Expr.letE _ _ _; rw [iht, ihv, ihb]
+  | ind η us ls _ _ ihp ihi =>
+    change Expr.ind ((η.map p).map q) us ls _ _ = Expr.ind (η.map (Sigs.Prefix.trans p q)) us ls _ _
+    rw [head_map_trans]; exact congrArg₂ (Expr.ind _ us ls) (funext ihp) (funext ihi)
+  | ctor η c us ls _ _ _ ihp ihf ihr =>
+    change Expr.ctor ((η.map p).map q) c us ls _ _ _ = Expr.ctor (η.map (Sigs.Prefix.trans p q)) c us ls _ _ _
+    rw [head_map_trans,
+        show (fun a => Expr.map q (Expr.map p _)) = _ from funext ihp,
+        show (fun a => Expr.map q (Expr.map p _)) = _ from funext ihf,
+        show (fun a => Expr.map q (Expr.map p _)) = _ from funext ihr]
+  | recr η r us l _ _ _ _ _ ihp ihm ihmn ihi ihmaj =>
+    change Expr.recr ((η.map p).map q) r us l _ _ _ _ _ = Expr.recr (η.map (Sigs.Prefix.trans p q)) r us l _ _ _ _ _
+    rw [head_map_trans,
+        show (fun a => Expr.map q (Expr.map p _)) = _ from funext ihp,
+        show (fun a => Expr.map q (Expr.map p _)) = _ from funext ihm,
+        show (fun s c => Expr.map q (Expr.map p _)) = _ from funext (fun s => funext (ihmn s)),
+        show (fun a => Expr.map q (Expr.map p _)) = _ from funext ihi,
+        ihmaj]
+  | quot η u _ _ ihA ihR =>
+    change Expr.quot ((η.map p).map q) u _ _ = Expr.quot (η.map (Sigs.Prefix.trans p q)) u _ _
+    rw [head_map_trans, ihA, ihR]
+  | quotMk η u _ _ _ ihA ihR iha =>
+    change Expr.quotMk ((η.map p).map q) u _ _ _ = Expr.quotMk (η.map (Sigs.Prefix.trans p q)) u _ _ _
+    rw [head_map_trans, ihA, ihR, iha]
+  | quotLift η u v _ _ _ _ _ _ ihA ihR ihB ihf ihh ihq =>
+    change Expr.quotLift ((η.map p).map q) u v _ _ _ _ _ _ = Expr.quotLift (η.map (Sigs.Prefix.trans p q)) u v _ _ _ _ _ _
+    rw [head_map_trans, ihA, ihR, ihB, ihf, ihh, ihq]
+  | quotInd η u _ _ _ _ _ ihA ihR ihB ihh ihq =>
+    change Expr.quotInd ((η.map p).map q) u _ _ _ _ _ = Expr.quotInd (η.map (Sigs.Prefix.trans p q)) u _ _ _ _ _
+    rw [head_map_trans, ihA, ihR, ihB, ihh, ihq]
 
 private theorem ctx_map_trans {ζ₀ ζ₁ ζ₂ : Sigs} (p : ζ₀ ⟶ ζ₁) (q : ζ₁ ⟶ ζ₂)
     {ℓ n k : Nat} (Γ : Ctx ζ₀ ℓ n k) :
@@ -237,7 +268,7 @@ private theorem roles_litS_eq_model {ζ : Sigs} {E : Env ζ} (ρ : Roles E) {ℓ
   simp only [Roles.litS, Model.Roles.litS, roles_head_eq_model, roles_litL_eq_model]
 
 theorem reads_iff_model {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Name} (hnd : ps.Nodup)
-    {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {t : Term} {e : Expr ζ ps.length n} :
+    {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {t : Term} {e : Expr ζ ps.length n} :
     Reads E ρ ps Ξ t e ↔ Model.Reads E .all ρ.toModel ps hnd Ξ (fun _ => none) t e := by
   constructor
   · intro h
@@ -281,7 +312,7 @@ theorem reads_iff_model {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Name}
       exact .proj hlt hco hdec huniq (ihs hφ) hsty hgp
 
 theorem typedReads_iff_model {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Name} (hnd : ps.Nodup)
-    {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {t : Term} {r : Expr ζ ps.length n}
+    {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {t : Term} {r : Expr ζ ps.length n}
     {T : Expr ζ ps.length m} :
     TypedReads E ρ ps Ξ t r T ↔
       Model.TypedReads E .all ρ.toModel ps hnd Ξ (fun _ => none) t r T := by
@@ -289,13 +320,13 @@ theorem typedReads_iff_model {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List 
 
 /-- Map a `LocalTele` along a signature prefix. -/
 def localTeleMap {ζ₀ ζ₁ : Sigs} (pre : ζ₀ ⟶ ζ₁) {ℓ : Nat} :
-    {n m : Nat} → LocalTele ζ₀ ℓ n m → LocalTele ζ₁ ℓ n m
+    {n m : Nat} → LocalContext ζ₀ ℓ n m → LocalContext ζ₁ ℓ n m
   | _, _, .nil => .nil
   | _, _, .snocVar Ξ d => (localTeleMap pre Ξ).snocVar (d.map pre)
   | _, _, .snocLet Ξ ty v => (localTeleMap pre Ξ).snocLet (ty.map pre) (v.map pre)
 
 private theorem localTeleMap_eq_layered {ζ₀ ζ₁ : Sigs} (pre : ζ₀ ⟶ ζ₁) {ℓ n m : Nat}
-    (Ξ : LocalTele ζ₀ ℓ n m) :
+    (Ξ : LocalContext ζ₀ ℓ n m) :
     localTeleMap pre Ξ = Layered.Check.localTeleMap pre Ξ := by
   induction Ξ with
   | nil => rfl
@@ -304,7 +335,7 @@ private theorem localTeleMap_eq_layered {ζ₀ ζ₁ : Sigs} (pre : ζ₀ ⟶ ζ
 
 theorem Reads.map {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {ρ₀ : Roles E₀} {E₁ : Env ζ₁} {ρ₁ : Roles E₁}
     {ext : Env.Prefix E₀ E₁} (hext : Model.Roles.Extends ρ₀.toModel ρ₁.toModel ext)
-    {ps : List Name} (hnd : ps.Nodup) {n m : Nat} {Ξ : LocalTele ζ₀ ps.length n m}
+    {ps : List Name} (hnd : ps.Nodup) {n m : Nat} {Ξ : LocalContext ζ₀ ps.length n m}
     {t : Term} {e : Expr ζ₀ ps.length n}
     (h : Reads E₀ ρ₀ ps Ξ t e) :
     Reads E₁ ρ₁ ps (localTeleMap ext.sigs Ξ) t (e.map ext.sigs) := by

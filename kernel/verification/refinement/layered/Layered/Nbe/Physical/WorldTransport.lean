@@ -343,7 +343,5 @@ theorem StoreInv.mono_world (hX : WorldExtends W W') {s : nbe.Store} {env : env.
       W'.natOp n = some op → W.natOp n = some op) (h : StoreInv W G s env) : StoreInv W' G s env :=
   h.mono_world_of_native hX (h.native.mono_world hX href)
 
-#print axioms Inv.mono_world
-#print axioms StoreInv.mono_world
 
 end Layered.Nbe.Physical

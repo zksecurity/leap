@@ -32,14 +32,58 @@ theorem sessionLeaveState_toSimple {st st' : HostState} {c : Call} {a : SessionA
     {out : SessionWriteback c a ret} (h : sessionLeaveState st c a ret out = some st') :
     simpleLeaveState st.toSimple c (SessionArgs.toSimple c a) ret (SessionWriteback.toSimple c a ret out) =
       some st'.toSimple := by
-  cases c <;> simp only [sessionLeaveState] at h <;> (repeat' split at h) <;>
-    simp_all [simpleLeaveState, HostState.toSimple, SimpleState.updateInput, SimpleState.allocInput,
-      SimpleState.allocToken, SimpleState.dropToken, setKey, SessionArgs.toSimple, SessionWriteback.toSimple]
-  all_goals subst_vars
-  all_goals try simp only [setKey, and_self, and_true, true_and]
-  all_goals try rfl
-  all_goals (repeat' apply And.intro)
-  all_goals rfl
+  cases c with
+  | newInput _ =>
+    simp only [sessionLeaveState] at h
+    split at h
+    · cases Option.some.inj h; rename_i hEq
+      simp only [simpleLeaveState, SessionWriteback.toSimple,
+        HostState.toSimple, SimpleState.allocInput, hEq, ↓reduceIte]
+      rfl
+    · cases h
+  | inspect _ _ =>
+    cases Option.some.inj h; rfl
+  | checkpoint _ =>
+    simp only [sessionLeaveState] at h
+    rcases ret with tid | e₁ <;> rcases out with ⟨inp', cp | e₂⟩
+    · simp only at h
+      split at h
+      · cases Option.some.inj h; rename_i hEq
+        simp only [simpleLeaveState, SessionWriteback.toSimple,
+          HostState.toSimple, SimpleState.updateInput, SimpleState.allocToken, hEq, ↓reduceIte]
+        rfl
+      · cases h
+    · cases h
+    · cases h
+    · simp only at h
+      split at h
+      · cases Option.some.inj h; rename_i hEq
+        simp only [simpleLeaveState, SessionWriteback.toSimple,
+          HostState.toSimple, SimpleState.updateInput, hEq, ↓reduceIte]
+        rfl
+      · cases h
+  | commitCheckpoint _ _ =>
+    simp only [sessionLeaveState] at h
+    rcases ret with ⟨⟩ | e
+    · simp only at h
+      split at h
+      · split at h
+        · cases Option.some.inj h; rfl
+        · cases h
+      · cases h
+    · cases Option.some.inj h; rfl
+  | rollbackCheckpoint _ _ =>
+    simp only [sessionLeaveState] at h
+    rcases ret with ⟨⟩ | e
+    · simp only at h
+      split at h
+      · split at h
+        · cases Option.some.inj h; rfl
+        · cases h
+      · cases h
+    · cases Option.some.inj h; rfl
+  | _ =>
+    cases Option.some.inj h; rfl
 
 /-- The caller's drop keeps the simple view's counters and removes handles only. -/
 theorem sessionDropState_afterDrops {st st' : HostState} {d : SessionDrop} (h : sessionDropState st d = some st') :
@@ -69,7 +113,7 @@ theorem SimpleState.AfterDrops.trans {a b c : SimpleState} (hab : SimpleState.Af
     fun t cp h => hab.2.2.2 t cp (hbc.2.2.2 t cp h)⟩
 
 
-/-! ### Positions of a run's calls (end §1.3 (B), signed) -/
+/-! ### Positions of a run's calls -/
 
 variable {b : BuildIdentity} {H : Host sessionABI}
 
@@ -216,7 +260,8 @@ theorem projectLeaveReturns_length {p : Nat} (log : List (Label sessionABI p)) :
     rw [List.filterMap_append, List.length_append]
     congr 1
     obtain ⟨act, obs⟩ := x
-    cases obs <;> simp [isLeave, List.filter_cons]
+    simp only [List.filter_cons, List.filter_nil, List.getElem?_concat_length]
+    cases obs <;> rfl
 
 theorem Run.transcript_length (r : Run b H) : r.transcript.length = r.leaves.length := by
   unfold Run.transcript Run.leaves
@@ -306,7 +351,7 @@ theorem Run.enterPos_matches (r : Run b H) (hc : r.WellBehavedCaller) {j : Nat} 
       ∀ e, r.enterPos j < e → e < j → ∀ l, r.log[e]? = some l → l.activation = act → l.isABI = false := by
   have hpre : r.log.take j ++ [r.log[j]] <+: r.log := by
     rw [← List.take_succ_eq_append_getElem hj]; exact List.take_prefix _ _
-  obtain ⟨-, prior, inner, hsplit, hinner⟩ := hc.2.1 _ _ hpre c a ret out (by rw [hl])
+  obtain ⟨-, prior, inner, hsplit, hinner⟩ := hc.2.1.1 _ _ hpre c a ret out (by rw [hl])
   rw [hl] at hsplit
   dsimp only at hsplit hinner
   have hlen : prior.length < j := by
@@ -383,31 +428,119 @@ theorem sessionLeaveState_counters {st st' : HostState} {c : Call} {a : SessionA
   all_goals subst_vars
   all_goals simp
 
+private theorem pubFresh_updateInput {st : HostState} (hf : PubFresh st) {iid : InputId}
+    (hiid : iid < st.nextInputId) (inp : Kernel.parse.Input)
+    {a : InputId → List Nat} {t : TokenId → Option Nat} :
+    PubFresh { st with inputs := setKey st.inputs iid (some inp), activeOwnerIds := a, tokenOwnerIds := t } := by
+  refine ⟨fun i hne => ?_, hf.2⟩
+  simp only [setKey] at hne
+  split at hne
+  · subst i; exact hiid
+  · exact hf.1 i hne
+
+private theorem pubFresh_allocInput {st : HostState} (hf : PubFresh st) (inp : Kernel.parse.Input) :
+    PubFresh { st with inputs := setKey st.inputs st.nextInputId (some inp),
+                       nextInputId := st.nextInputId + 1 } := by
+  refine ⟨fun i hne => ?_, fun t cp ht => hf.2 t cp ht⟩
+  simp only [setKey] at hne
+  split at hne
+  · subst i; exact Nat.lt_succ_self _
+  · exact Nat.lt_succ_of_lt (hf.1 i hne)
+
+private theorem pubFresh_checkpoint {st : HostState} (hf : PubFresh st) {iid : InputId}
+    (hiid : iid < st.nextInputId) (inp : Kernel.parse.Input) (cp : Kernel.parse.transaction.Checkpoint)
+    {a : InputId → List Nat} {t : TokenId → Option Nat} :
+    PubFresh { st with
+      inputs := setKey st.inputs iid (some inp)
+      tokens := setKey st.tokens (st.nextTokenEvent, 0) (some cp)
+      nextTokenEvent := st.nextTokenEvent + 1
+      activeOwnerIds := a
+      tokenOwnerIds := t } := by
+  refine ⟨fun i hne => ?_, fun x y hne => ?_⟩
+  · simp only [setKey] at hne
+    split at hne
+    · subst i; exact hiid
+    · exact hf.1 i hne
+  · simp only [setKey] at hne
+    split at hne
+    · rename_i heq; rw [(Prod.mk.inj heq).1]; exact Nat.lt_succ_self _
+    · exact Nat.lt_succ_of_lt (hf.2 x y hne)
+
+private theorem pubFresh_rollback {st : HostState} (hf : PubFresh st) {iid : InputId}
+    (hiid : iid < st.nextInputId) (inp : Kernel.parse.Input) (tid : TokenId)
+    {a : InputId → List Nat} {t : TokenId → Option Nat} :
+    PubFresh { st with
+      inputs := setKey st.inputs iid (some inp)
+      tokens := setKey st.tokens tid none
+      activeOwnerIds := a
+      tokenOwnerIds := t } := by
+  refine ⟨fun i hne => ?_, fun x y hne => ?_⟩
+  · simp only [setKey] at hne
+    split at hne
+    · subst i; exact hiid
+    · exact hf.1 i hne
+  · simp only [setKey] at hne
+    split at hne
+    · exact absurd rfl hne
+    · exact hf.2 x y hne
+
 theorem sessionLeaveState_fresh {st st' : HostState} {c : Call} {a : SessionArgs c} {ret : CallReturn c}
     {out : SessionWriteback c a ret} (hf : PubFresh st)
     (hrcv : ∀ i, receiverOf c = some i → i < st.nextInputId)
     (h : sessionLeaveState st c a ret out = some st') : PubFresh st' := by
-  obtain ⟨hi, ht⟩ := hf
-  cases c <;> simp only [sessionLeaveState] at h <;> (repeat' split at h) <;>
-    simp only [Option.some.injEq, reduceCtorEq] at h <;> (try subst h) <;>
-    simp only [receiverOf, receiverAccess, Option.some.injEq, forall_eq'] at hrcv
-  all_goals refine ⟨fun i hne => ?_, fun x y hne => ?_⟩
-  all_goals try simp only [setKey] at hne ⊢
-  all_goals (try split_ifs at hne) <;> (try subst_vars) <;>
-    first
-    | omega
-    | (have := hi _ hne; omega)
-    | (have := ht _ _ hne; omega)
-    | (simp_all; done)
-    | (simp_all; omega)
-    | exact Nat.lt_succ_of_lt (hi _ hne)
-    | exact Nat.lt_succ_of_lt (ht _ _ hne)
+  cases c with
+  | newInput _ =>
+    simp only [sessionLeaveState] at h
+    split at h
+    · cases Option.some.inj h; exact pubFresh_allocInput hf _
+    · cases h
+  | inspect _ _ =>
+    cases Option.some.inj h; exact hf
+  | checkpoint iid =>
+    have hiid : iid < st.nextInputId := hrcv iid rfl
+    simp only [sessionLeaveState] at h
+    rcases ret with tid | e₁ <;> rcases out with ⟨inp', cp | e₂⟩
+    · simp only at h
+      split at h
+      · cases Option.some.inj h; rename_i htid; subst htid
+        exact pubFresh_checkpoint hf hiid _ _
+      · cases h
+    · cases h
+    · cases h
+    · simp only at h
+      split at h
+      · cases Option.some.inj h; exact pubFresh_updateInput hf hiid _
+      · cases h
+  | commitCheckpoint iid _ =>
+    have hiid : iid < st.nextInputId := hrcv iid rfl
+    simp only [sessionLeaveState] at h
+    rcases ret with ⟨⟩ | e
+    · simp only at h
+      split at h
+      · split at h
+        · cases Option.some.inj h; exact pubFresh_updateInput hf hiid _
+        · cases h
+      · cases h
+    · cases Option.some.inj h; exact pubFresh_updateInput hf hiid _
+  | rollbackCheckpoint iid tid =>
+    have hiid : iid < st.nextInputId := hrcv iid rfl
+    simp only [sessionLeaveState] at h
+    rcases ret with ⟨⟩ | e
+    · simp only at h
+      split at h
+      · split at h
+        · cases Option.some.inj h; exact pubFresh_rollback hf hiid _ tid
+        · cases h
+      · cases h
+    · cases Option.some.inj h; exact pubFresh_rollback hf hiid _ tid
+  | _ =>
+    cases Option.some.inj h; exact pubFresh_updateInput hf (hrcv _ rfl) _
 
 theorem sessionDropState_fresh {st st' : HostState} {d : SessionDrop} (hf : PubFresh st)
     (h : sessionDropState st d = some st') : PubFresh st' := by
   obtain ⟨hi, ht⟩ := hf
   cases d <;> simp only [sessionDropState, Option.some.injEq] at h <;> subst h <;>
-    refine ⟨fun i hne => ?_, fun x y hne => ?_⟩ <;> (try simp only [setKey] at hne ⊢) <;>
+    refine ⟨fun i hne => ?_, fun x y hne => ?_⟩ <;> simp only [setKey] at hne ⊢ <;>
     (try split_ifs at hne) <;> first | exact hi _ hne | exact ht _ _ hne | simp at hne
 
 
@@ -519,6 +652,12 @@ theorem openCalls_snoc_mem {p : Nat} {pre : List (Label sessionABI p)} {l : Labe
     intro heq
     have := hl heq.symm
     simp [Label.isABI] at this
+  | leaveUnwoundABI c' a' =>
+    refine List.mem_filter.mpr ⟨hmem, ?_⟩
+    simp only [ne_eq, decide_eq_true_eq]
+    intro heq
+    have := hl heq.symm
+    simp [Label.isABI] at this
   | _ => exact hmem
 
 theorem openCalls_mem_of_enter {p : Nat} {pre : List (Label sessionABI p)} {owner : Activation p} {c : Call}
@@ -545,7 +684,7 @@ theorem openCalls_mem_append {p : Nat} {pre : List (Label sessionABI p)} {owner 
 
 /-- The token a call uses, if any. -/
 def tokenOf : Call → Option TokenId
-  | .commitCp _ t | .rollbackCp _ t => some t
+  | .commitCheckpoint _ t | .rollbackCheckpoint _ t => some t
   | _ => none
 
 theorem sessionArgsAt_congr {st st' : HostState} {c : Call}
@@ -553,7 +692,7 @@ theorem sessionArgsAt_congr {st st' : HostState} {c : Call}
     (ht : ∀ t, tokenOf c = some t → st'.tokens t = st.tokens t) :
     sessionArgsAt st' c = sessionArgsAt st c := by
   cases c <;> simp only [sessionArgsAt, receiverOf, receiverAccess, tokenOf, Option.some.injEq, forall_eq'] at hi ht ⊢
-  all_goals first | (rw [hi, ht]) | (rw [hi]) | rfl
+  all_goals first | (rw [hi, ht]) | (rw [hi])
 
 theorem sessionArgsAt_token {st : HostState} {c : Call} {a : SessionArgs c} (h : sessionArgsAt st c = some a)
     {t : TokenId} (ht : tokenOf c = some t) : st.tokens t ≠ none := by
@@ -584,30 +723,30 @@ theorem leave_preserves_input {st st' : HostState} {c : Call} {args : SessionArg
     · cases h
     · cases h
     · split at h <;> cases h; dsimp only; exact setKey_ne' hji
-  | commitCp j tid =>
+  | commitCheckpoint j tid =>
     have hji : iid ≠ j := fun heq => hne (by simp [receiverAccess, heq])
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
       · split at h <;> cases h; dsimp only; exact setKey_ne' hji
       · cases h
     · cases h; dsimp only; exact setKey_ne' hji
-  | rollbackCp j tid =>
+  | rollbackCheckpoint j tid =>
     have hji : iid ≠ j := fun heq => hne (by simp [receiverAccess, heq])
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
       · split at h <;> cases h; dsimp only; exact setKey_ne' hji
       · cases h
     · cases h; dsimp only; exact setKey_ne' hji
-  | strName j _ _ | numName j _ _ | level j _ | node j _ | declare j _ | flush j
+  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | declare j _ | flush j
   | whnfUnder j _ _ _ | inferUnder j _ _ _ | defEqUnder j _ _ _ _ | viewOp j _
-  | releaseMem j | takeRelease j =>
+  | releaseCheckingMemory j | takeRelease j =>
     have hji : iid ≠ j := fun heq => hne (by simp [receiverAccess, heq])
     cases h; dsimp only; exact setKey_ne' hji
 
 /-- A leave keeps a token below the counter that it does not consume. -/
 theorem leave_preserves_token {st st' : HostState} {c : Call} {args : SessionArgs c} {ret : CallReturn c}
     {out : SessionWriteback c args ret} {t : TokenId} (h : sessionLeaveState st c args ret out = some st')
-    (hne : ∀ i, c ≠ .rollbackCp i t) (hlt : t.1 < st.nextTokenEvent) : st'.tokens t = st.tokens t := by
+    (hne : ∀ i, c ≠ .rollbackCheckpoint i t) (hlt : t.1 < st.nextTokenEvent) : st'.tokens t = st.tokens t := by
   have hfresh : t ≠ (st.nextTokenEvent, 0) := fun he => by rw [he] at hlt; exact Nat.lt_irrefl _ hlt
   cases c with
   | newInput _ =>
@@ -626,22 +765,22 @@ theorem leave_preserves_token {st st' : HostState} {c : Call} {args : SessionArg
     · cases h
     · cases h
     · split at h <;> cases h; rfl
-  | commitCp j tid =>
+  | commitCheckpoint j tid =>
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
       · split at h <;> cases h; rfl
       · cases h
     · cases h; rfl
-  | rollbackCp j tid =>
+  | rollbackCheckpoint j tid =>
     have htt : t ≠ tid := fun he => hne j (by rw [he])
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
       · split at h <;> cases h; dsimp only; exact setKey_ne' htt
       · cases h
     · cases h; dsimp only; exact setKey_ne' htt
-  | strName j _ _ | numName j _ _ | level j _ | node j _ | declare j _ | flush j
+  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | declare j _ | flush j
   | whnfUnder j _ _ _ | inferUnder j _ _ _ | defEqUnder j _ _ _ _ | viewOp j _
-  | releaseMem j | takeRelease j =>
+  | releaseCheckingMemory j | takeRelease j =>
     cases h; rfl
 
 /-- A call entered at `e` is open after every later prefix up to `m` that has no public entry or return of its
@@ -669,10 +808,10 @@ theorem Run.open_between (r : Run b H) {e m : Nat} {act : Activation r.p} {c : C
 
 
 theorem uses_token_commit {i : InputId} {t : TokenId} :
-    (SessionDrop.token t, Leap.Statement.Use.shared) ∈ sessionUses (.commitCp i t) := by simp [sessionUses]
+    (SessionDrop.token t, Leap.Statement.Use.shared) ∈ sessionUses (.commitCheckpoint i t) := by simp [sessionUses]
 
 theorem uses_token_rollback {i : InputId} {t : TokenId} :
-    (SessionDrop.token t, Leap.Statement.Use.moved) ∈ sessionUses (.rollbackCp i t) := by simp [sessionUses]
+    (SessionDrop.token t, Leap.Statement.Use.moved) ∈ sessionUses (.rollbackCheckpoint i t) := by simp [sessionUses]
 
 theorem uses_token_of {c : Call} {t : TokenId} (h : tokenOf c = some t) :
     ∃ u, (SessionDrop.token t, u) ∈ sessionUses c := by
@@ -781,7 +920,7 @@ theorem Run.argsAtLeave (r : Run b H) (hc : r.WellBehavedCaller) {j : Nat} (hj :
         · cases he'
       | leaveABI c' a' ret' out' =>
         refine leave_preserves_input hpub (fun hex => ?_) hilt
-        obtain ⟨hopen', -⟩ := hc.2.1 _ _ hpre c' a' ret' out' rfl
+        obtain ⟨hopen', -⟩ := hc.2.1.1 _ _ hpre c' a' ret' out' rfl
         have hmem : (act', ReceiverAccess.exclusive i) ∈ OpenPublic (r.log.take m) :=
           mem_openPublic.2 ⟨c', hopen', hex⟩
         rw [htakeM d (by omega)] at hmem
@@ -826,7 +965,7 @@ theorem Run.argsAtLeave (r : Run b H) (hc : r.WellBehavedCaller) {j : Nat} (hj :
         refine leave_preserves_token hpub (fun i' hcr => ?_) htlt
         subst hcr
         -- the other call consumes `t`: its entry and ours cannot both be open with `t` used
-        have hlm' : r.log[m] = ⟨act', .leaveABI (.rollbackCp i' t) a' ret' out'⟩ := hlm
+        have hlm' : r.log[m] = ⟨act', .leaveABI (.rollbackCheckpoint i' t) a' ret' out'⟩ := hlm
         obtain ⟨he'm, hen', hbet'⟩ := r.enterPos_matches hc hm hlm'
         set e' := r.enterPos m
         have hactne : act' ≠ act := by
@@ -844,7 +983,7 @@ theorem Run.argsAtLeave (r : Run b H) (hc : r.WellBehavedCaller) {j : Nat} (hj :
             (fun x h1 h2 l hxl hact => hbet x h1 (by omega) l hxl hact)
           have he'l : e' < r.log.length := by omega
           have hpre' := r.prefix_take_succ he'l
-          have henter' : r.log[e'] = ⟨act', .enterABI (.rollbackCp i' t) a'⟩ := by
+          have henter' : r.log[e'] = ⟨act', .enterABI (.rollbackCheckpoint i' t) a'⟩ := by
             rw [List.getElem?_eq_getElem he'l] at hen'; exact Option.some.inj hen'
           rw [henter'] at hpre'
           obtain ⟨-, hall⟩ := hc.1.1 _ _ hpre' _ a' rfl
@@ -922,19 +1061,6 @@ structure CoarseEntry (c : Call) (a : SessionArgs c) where
     body.eval body.entry cs = .ok ((sessionEntryCode c a).pack ⟨ret, out⟩, []) →
     pureSessionProgram.entry c (SessionArgs.toSimple c a) cs =
       .ok (simplePack c (SessionArgs.toSimple c a) ret (SessionWriteback.toSimple c a ret out), [])
-
-/-- Obligation 2 with the tie: a public return is a pure entry run over a coarse cursor realized by the cut keys' fine
-runs on the activation's replies. -/
-theorem Run.pureEntry (r : Run b H) {j : Nat} (hj : j < r.log.length) {owner : Activation r.p} {c : Call}
-    {a : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c a ret}
-    (hl : r.log[j] = ⟨owner, .leaveABI c a ret out⟩) (E : CoarseEntry c a)
-    (same : Body.SameHistories (sessionEntryCode c a).body (E.body.expand Twin.fineOp)) :
-    ∃ cs, pureSessionProgram.entry c (SessionArgs.toSimple c a) cs =
-        .ok (simplePack c (SessionArgs.toSimple c a) ret (SessionWriteback.toSimple c a ret out), []) ∧
-      RealizedBy Twin.fineOp (cursorFor owner (r.log.take j)) cs [] := by
-  obtain ⟨cs, hcs, hreal⟩ := r.coarseCursor hj hl E.body same
-  exact ⟨cs, E.pure cs ret out hcs, hreal⟩
-
 
 /-! ### The `k`-th step's arguments and leave state -/
 

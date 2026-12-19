@@ -186,17 +186,18 @@ theorem Ctx.substN_wkN_vars {ζ : Sigs} {ℓ m a d k : Nat}
     change Tele.snoc (Ctx.substN _ k Δ) _ = Tele.snoc (Ctx.liftTele d (Ctx.wkLeft m Δ)) _
     rw [ih, Expr.rename_rename, ← Expr.subst_vars]
     congr 1; congr 1; funext v
-    simp only [Ren.comp, addLeftRen, subst_liftN_apply_bd]
+    dsimp only [Ren.comp, addLeftRen]
+    rw [subst_liftN_apply_bd]
     by_cases hv : v.val < a
     · have hmv : m + v.val < m + a := by omega
-      simp only [hv, ↓reduceDIte]
-      rw [Expr.wkN_eq_rename]; simp only [Expr.rename, Ren.wkN]
+      rw [dite_eq_left hv, Expr.wkN_eq_rename]
+      dsimp only [Expr.rename, Ren.wkN]
       congr 1; apply Fin.ext
       change (Fin.castAdd k (⟨m + v.val, by omega⟩ : Var (m + a + d))).val =
         ((Ren.wkN d).liftN k (⟨m + v.val, by omega⟩ : Var (m + a + k))).val
       rw [ren_liftN_wkN_apply]; simp [hmv]
     · have hnmv : ¬ (m + v.val < m + a) := by omega
-      simp only [hv, ↓reduceDIte]
+      rw [dite_eq_right hv]
       congr 1; apply Fin.ext
       change m + a + d + (v.val - a) =
         ((Ren.wkN d).liftN k (⟨m + v.val, by omega⟩ : Var (m + a + k))).val
@@ -738,7 +739,7 @@ theorem mkRecIHExpr_spec_forall {ζ : Sigs} {E : Env ζ} {ℓ n pos nfieldVars a
             Expr ζ (ι.nlevels + 1) (M + (ι.nparams + nfieldVars))).wkN arity) =
             .var ⟨D - 1 - (arity + nfieldVars + ι.nparams), by omega⟩ := by
           rw [Expr.wkN_eq_rename]
-          simp only [Expr.rename, Ren.wkN]
+          dsimp only [Expr.rename, Ren.wkN]
           congr 1; apply Fin.ext; simp [D, M]; omega
         exact kApplyBound_denotes (k := M + (ι.nparams + nfieldVars)) (a := arity)
           (by rw [hr_wk]; exact .bvar (by omega)))
@@ -755,7 +756,8 @@ theorem mkRecIHExpr_spec_forall {ζ : Sigs} {E : Env ζ} {ℓ n pos nfieldVars a
     rw [hteleEq]
     congr 1
     dsimp only [body']
-    simp only [Expr.inst_recr, Expr.subst, InstLevel.inst_tuple]
+    rw [Expr.inst_recr]
+    dsimp only [Expr.subst, InstLevel.inst_tuple]
     congr 1
     · funext j
       change (Level.param j.castSucc){snocFn ls l} = ls j
@@ -763,9 +765,9 @@ theorem mkRecIHExpr_spec_forall {ζ : Sigs} {E : Env ζ} {ℓ n pos nfieldVars a
     · change (Level.param (Fin.last ι.nlevels)){snocFn ls l} = l
       rw [Level.inst_param, snocFn_last]
     · funext p
-      simp only [Expr.inst_var, Expr.subst, subst_liftN_apply_bd,
-        show M + p.val < ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars) by omega,
-        ↓reduceDIte]
+      rw [Expr.inst_var]; dsimp only [Expr.subst]
+      rw [subst_liftN_apply_bd,
+        dite_eq_left (show M + p.val < ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars) by omega)]
       have hv1 : (⟨M + p.val, by omega⟩ : Fin (ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars))) =
           Fin.natAdd (ι.motiveCount + ι.minorCount + 1) (Fin.castAdd nfieldVars p) := Fin.ext (by simp [M])
       dsimp only [σ]
@@ -774,9 +776,9 @@ theorem mkRecIHExpr_spec_forall {ζ : Sigs} {E : Env ζ} {ℓ n pos nfieldVars a
       have ht := ι.motiveIdx_lt t
       change ((Expr.var ⟨ι.motiveIdx t, by omega⟩ : Expr ζ (ι.nlevels + 1) D){snocFn ls l}).subst
         (Subst.liftN σ arity) = (ms t).wkN arity
-      simp only [Expr.inst_var, Expr.subst, subst_liftN_apply_bd,
-        show ι.motiveIdx t < ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars) by omega,
-        ↓reduceDIte]
+      rw [Expr.inst_var]; dsimp only [Expr.subst]
+      rw [subst_liftN_apply_bd,
+        dite_eq_left (show ι.motiveIdx t < ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars) by omega)]
       have hv1 : (⟨ι.motiveIdx t, by omega⟩ : Fin (ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars))) =
           Fin.castAdd (ι.nparams + nfieldVars)
             (Fin.castAdd 1 (Fin.castAdd ι.minorCount ⟨ι.motiveIdx t, ht⟩)) := Fin.ext (by simp)
@@ -786,9 +788,9 @@ theorem mkRecIHExpr_spec_forall {ζ : Sigs} {E : Env ζ} {ℓ n pos nfieldVars a
       have hc := ι.minorIdx_lt t c
       change ((Expr.var ⟨ι.motiveCount + ι.minorIdx t c, by omega⟩ : Expr ζ (ι.nlevels + 1) D){snocFn ls l}).subst
         (Subst.liftN σ arity) = (mins t c).wkN arity
-      simp only [Expr.inst_var, Expr.subst, subst_liftN_apply_bd,
-        show ι.motiveCount + ι.minorIdx t c < ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars) by omega,
-        ↓reduceDIte]
+      rw [Expr.inst_var]; dsimp only [Expr.subst]
+      rw [subst_liftN_apply_bd,
+        dite_eq_left (show ι.motiveCount + ι.minorIdx t c < ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars) by omega)]
       have hv1 : (⟨ι.motiveCount + ι.minorIdx t c, by omega⟩ : Fin (ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars))) =
           Fin.castAdd (ι.nparams + nfieldVars)
             (Fin.castAdd 1 (Fin.natAdd ι.motiveCount ⟨ι.minorIdx t c, hc⟩)) := Fin.ext (by simp)
@@ -801,12 +803,15 @@ theorem mkRecIHExpr_spec_forall {ζ : Sigs} {E : Env ζ} {ℓ n pos nfieldVars a
       rw [Level.inst_param, snocFn_castSucc]
     · rw [Expr.applyBound_eq_apps, Expr.applyBound_eq_apps, Expr.instL_apps, Expr.subst_apps]
       congr 1
-      · rw [Expr.wkN_instL, Expr.wkN_eq_rename, Expr.rename_subst]
-        simp only [Subst.precomp, Expr.inst_var, Expr.subst, Ren.wkN, Fin.val_castAdd,
-          subst_liftN_apply_bd,
-          show ι.motiveCount + ι.minorCount < ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars) by omega,
-          ↓reduceDIte]
-        have hv1 : (⟨ι.motiveCount + ι.minorCount, by omega⟩ :
+      · rw [Expr.wkN_instL, Expr.wkN_eq_rename, Expr.rename_subst, Expr.inst_var]
+        dsimp only [Subst.precomp, Expr.subst, Ren.wkN]
+        have hca : (Fin.castAdd arity (⟨ι.motiveCount + ι.minorCount, by omega⟩ :
+            Fin (M + (ι.nparams + nfieldVars))) : Var D).val <
+            ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars) := by
+          simp only [Fin.val_castAdd]; omega
+        rw [subst_liftN_apply_bd, dite_eq_left hca]
+        have hv1 : (⟨(Fin.castAdd arity (⟨ι.motiveCount + ι.minorCount, by omega⟩ :
+            Fin (M + (ι.nparams + nfieldVars)))).val, hca⟩ :
             Fin (ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars))) =
             Fin.castAdd (ι.nparams + nfieldVars)
               (Fin.natAdd (ι.motiveCount + ι.minorCount) ⟨0, by omega⟩) := Fin.ext (by simp)
@@ -815,11 +820,11 @@ theorem mkRecIHExpr_spec_forall {ζ : Sigs} {E : Env ζ} {ℓ n pos nfieldVars a
       · funext j
         change ((Expr.var (Fin.natAdd (M + (ι.nparams + nfieldVars)) j) : Expr ζ (ι.nlevels + 1) D){snocFn ls l}).subst
           (Subst.liftN σ arity) = .var (Fin.natAdd n j)
-        simp only [Expr.inst_var, Expr.subst, subst_liftN_apply_bd,
-          show ¬ ((Fin.natAdd (M + (ι.nparams + nfieldVars)) j).val <
-            ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars)) by simp [M]]
-        simp only [↓reduceDIte, Fin.val_natAdd, M, Nat.add_sub_cancel_left]
-        rfl
+        rw [Expr.inst_var]; dsimp only [Expr.subst]
+        rw [subst_liftN_apply_bd,
+          dite_eq_right (show ¬ ((Fin.natAdd (M + (ι.nparams + nfieldVars)) j).val <
+            ι.motiveCount + ι.minorCount + 1 + (ι.nparams + nfieldVars)) by simp [M])]
+        congr 1; apply Fin.ext; simp [M]
 
 theorem mkRecIHExpr_spec {ζ : Sigs} {E : Env ζ} {ℓ n pos nfieldVars arity : Nat}
     {ι : IndSig} {η : Head ζ (.inductive ι)} {target : ι.SortIdx}
@@ -894,12 +899,13 @@ private theorem Expr.rename_subst_liftN_addLeft {ζ : Sigs} {ℓ m a b c : Nat}
       e.subst (Subst.liftN (fun q => (σ q).rename (addLeftRen m a 0)) c) := by
   rw [Expr.subst_rename]
   congr 1; funext v
-  simp only [Subst.rename, subst_liftN_apply_bd]
+  dsimp only [Subst.rename]
+  rw [subst_liftN_apply_bd, subst_liftN_apply_bd]
   by_cases hv : v.val < b
-  · simp only [hv, ↓reduceDIte]
-    rw [Expr.wkN_eq_rename, Expr.wkN_eq_rename, Expr.rename_rename, Expr.rename_rename]
+  · rw [dite_eq_left hv, dite_eq_left hv, Expr.wkN_eq_rename, Expr.wkN_eq_rename, Expr.rename_rename, Expr.rename_rename]
     congr 1
-  · simp only [hv, ↓reduceDIte, Expr.rename, addLeftRen]
+  · rw [dite_eq_right hv, dite_eq_right hv]
+    dsimp only [Expr.rename, addLeftRen]
     congr 1; apply Fin.ext; simp; omega
 
 private theorem KExpr.Denotes.wkN_two {ζ : Sigs} {E : Env ζ} {ℓ k d₁ d₂ : Nat}
@@ -996,28 +1002,269 @@ private theorem subst_addLeft_wkN_rename {ζ : Sigs} {ℓ m a d r c : Nat}
         (Subst.liftN (fun v : Var a => (Expr.var ⟨m + v.val, by have := v.isLt; omega⟩ : Expr ζ ℓ (m + a + d))) c) :=
     Function.hfunext rfl fun v₁ v₂ hv => by
       cases eq_of_heq hv
-      simp only [Subst.rename, addLeftRen, subst_liftN_apply_bd]
+      dsimp only [Subst.rename, addLeftRen]
+      rw [subst_liftN_apply_bd]
       by_cases hlt : v₁.val < a
       · have hmv : m + v₁.val < m + a := by omega
         have hmv2 : m + v₁.val < m + a + d := by omega
-        simp only [hlt, ↓reduceDIte, Expr.wkN_var, Expr.rename]
+        rw [dite_eq_left hlt, Expr.wkN_var]
+        dsimp only [Expr.rename]
         exact expr_var_heq hcast (by simp [ren_liftN_wkN_apply, hmv, hmv2])
       · have hnmv : ¬ (m + v₁.val < m + a) := by omega
         have hge2 : ¬ (m + a + d + (v₁.val - a) < m + a + d) := by omega
-        simp only [hlt, ↓reduceDIte, Expr.rename]
+        rw [dite_eq_right hlt]
+        dsimp only [Expr.rename]
         exact expr_var_heq hcast (by simp [ren_liftN_wkN_apply, hnmv, hge2]; omega)
   exact congr(Expr.subst (n := $hcast) $hfn $rfl)
 
 /-! ### Primary case-function type specification (`kPrimaryCaseFnTypeExpr_spec`) -/
+
+private theorem primaryCase_ih_applyBound_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
+    {s₀ : Fin ι.nsorts} {c : Fin (ι.nctors s₀)} {r : Nat} (hr' : r < (ι.ctors s₀ c).nrecFields) :
+    let M := ι.motiveCount
+    KExpr.Denotes E ι.nlevels
+      (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
+        (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+      (kApplyBound
+        (.bvar ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + ((ι.ctors s₀ c).nrecFields - 1 - r)))
+        ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩))
+      ((((ι.ctors s₀ c).fieldRecursive ⟨r, hr'⟩).applyBound
+          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)).rename
+          (Ren.liftN (Ren.wkN r) ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩))) := by
+  intro M
+  have hab : (((ι.ctors s₀ c).fieldRecursive ⟨r, hr'⟩).applyBound
+      ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)).rename
+      (Ren.liftN (Ren.wkN r) ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)) =
+      (Expr.var ⟨M + ι.nparams + (ι.ctors s₀ c).nfields + r, by omega⟩ :
+        Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r)).applyBound
+        ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) := by
+    rw [Expr.applyBound_eq_apps, Expr.applyBound_eq_apps, Expr.rename_apps]
+    congr 1
+    · dsimp only [CtorSig.fieldRecursive]
+      rw [Expr.wkN_var, Expr.wkN_var]
+      dsimp only [Expr.rename]
+      congr 1; apply Fin.ext
+      rw [ren_liftN_wkN_apply]
+      dsimp only; rw [Fin.val_natAdd]
+      rw [ite_eq_left (show M + ι.nparams + (ι.ctors s₀ c).nfields + r <
+        M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields by omega)]
+    · funext j
+      dsimp only [Expr.rename]
+      congr 1; apply Fin.ext
+      rw [ren_liftN_wkN_apply, Fin.val_natAdd, Fin.val_natAdd,
+        ite_eq_right (show ¬ (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + j.val <
+          M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields) by omega)]
+      omega
+  rw [hab]
+  refine kApplyBound_denotes ?_
+  rw [Expr.wkN_var]
+  have hidx : M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
+      (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ - 1 -
+      ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + ((ι.ctors s₀ c).nrecFields - 1 - r)) =
+      M + ι.nparams + (ι.ctors s₀ c).nfields + r := by omega
+  have hbv := KExpr.Denotes.bvar (E := E) (ℓ := ι.nlevels)
+    (k := M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
+      (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+    (idx := (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + ((ι.ctors s₀ c).nrecFields - 1 - r)) (by omega)
+  exact (congrArg (fun x => KExpr.Denotes E ι.nlevels _ _ (Expr.var x)) (Fin.ext hidx)).mp hbv
+
+private theorem primaryCase_ih_tele_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
+    {η : Head ζ (.inductive ι)} {kI : KInductive} {I : Inductive ζ ι}
+    (hden : KInductive.Denotes E η kI I)
+    (s₀ : Fin ι.nsorts) (c : Fin (ι.nctors s₀)) {r : Nat} (hr' : r < (ι.ctors s₀ c).nrecFields) :
+    let M := ι.motiveCount
+    let kc := (kI.ctors[s₀.val]'(hden.ctorsSize.symm ▸ s₀.isLt))[c.val]'((hden.ctorsRow s₀).symm ▸ c.isLt)
+    let hr_lt : r < kc.recursive.size := by rw [(hden.ctors s₀ c).recursiveSize]; exact hr'
+    KTele.Denotes E ι.nlevels
+      (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r)
+      (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
+        (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+      (kTeleLift (kc.recursive[r]'hr_lt).tele (kc.recursive.size + r))
+      (Ctx.liftTele r
+        (Ctx.substN (fun v : Var (ι.nparams + (ι.ctors s₀ c).nfields) =>
+          (Expr.var ⟨M + v.val, by have := v.isLt; omega⟩ :
+            Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)))
+          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) ((I.ctors s₀ c).recursive ⟨r, hr'⟩).tele)) := by
+  intro M kc hr_lt
+  have hcden := hden.ctors s₀ c
+  have hnr : kc.recursive.size = (ι.ctors s₀ c).nrecFields := hcden.recursiveSize
+  have hrfden := hcden.recursive ⟨r, hr'⟩
+  have htele_heq :
+      Ctx.liftTele ((ι.ctors s₀ c).nrecFields + r) (Ctx.wkLeft M ((I.ctors s₀ c).recursive ⟨r, hr'⟩).tele) ≍
+      Ctx.liftTele r
+        (Ctx.substN (fun v : Var (ι.nparams + (ι.ctors s₀ c).nfields) =>
+          (Expr.var ⟨M + v.val, by have := v.isLt; omega⟩ :
+            Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)))
+          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) ((I.ctors s₀ c).recursive ⟨r, hr'⟩).tele) :=
+    (Ctx.liftTele_add (d₁ := (ι.ctors s₀ c).nrecFields) (d₂ := r) _).trans
+      (congr(Ctx.liftTele (a := $(by omega)) r
+        $(Ctx.substN_addLeftAt_wkN (m := M) (a := ι.nparams) (b := (ι.ctors s₀ c).nfields)
+          (d := (ι.ctors s₀ c).nrecFields) ((I.ctors s₀ c).recursive ⟨r, hr'⟩).tele)))
+  exact (congrArg (fun x => KTele.Denotes E ι.nlevels _ _ (kTeleLift (kc.recursive[r]'hr_lt).tele (x + r)) _) hnr).mpr
+    (((hrfden.tele.wkLeft M).lift (d := (ι.ctors s₀ c).nrecFields + r)).heqCast
+      (by omega) (by omega) htele_heq)
+
+private theorem primaryCase_ih_motive_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
+    {η : Head ζ (.inductive ι)} {kI : KInductive} {I : Inductive ζ ι}
+    (hden : KInductive.Denotes E η kI I)
+    (s₀ : Fin ι.nsorts) (c : Fin (ι.nctors s₀)) {r : Nat} (hr' : r < (ι.ctors s₀ c).nrecFields) :
+    let M := ι.motiveCount
+    let ms₀ : ι.SortIdx → Expr ζ ι.nlevels (M + ι.nparams) :=
+      fun t => .var ⟨ι.motiveIdx t, by have := ι.motiveIdx_lt t; omega⟩
+    let kc := (kI.ctors[s₀.val]'(hden.ctorsSize.symm ▸ s₀.isLt))[c.val]'((hden.ctorsRow s₀).symm ▸ c.isLt)
+    let hr_lt : r < kc.recursive.size := by rw [(hden.ctors s₀ c).recursiveSize]; exact hr'
+    let krf := kc.recursive[r]'hr_lt
+    let arity := krf.tele.size
+    let shift := kc.recursive.size + r
+    let mIdx := arity + r + kc.recursive.size + kc.ordinary.size + kI.params.size +
+      (kI.motiveCount - 1 - kI.motiveIdx krf.target)
+    KExpr.Denotes E ι.nlevels
+      (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
+        (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+      (kApps (.bvar mIdx) (krf.indices.map (·.lift arity shift)))
+      (Expr.apps
+        (((ms₀ ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩)).wkN (ι.ctors s₀ c).nfields).wkN
+            (ι.ctors s₀ c).nrecFields |>.wkN ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+          |>.rename (Ren.liftN (Ren.wkN r) ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)))
+        (fun i =>
+          (((I.ctors s₀ c).recursive ⟨r, hr'⟩).instantiatedIndices η Level.param
+            (fun v : Var (ι.nparams + (ι.ctors s₀ c).nfields) =>
+              (Expr.var ⟨M + v.val, by have := v.isLt; omega⟩ :
+                Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields))) i).rename
+            (Ren.liftN (Ren.wkN r) ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)))) := by
+  intro M ms₀ kc hr_lt krf arity shift mIdx
+  have hcden := hden.ctors s₀ c
+  have hnp : kI.params.size = ι.nparams := by have := hden.params.size; omega
+  have hnf : kc.ordinary.size = (ι.ctors s₀ c).nfields := hcden.ordinarySize
+  have hnr : kc.recursive.size = (ι.ctors s₀ c).nrecFields := hcden.recursiveSize
+  have hM : kI.motiveCount = M := hden.motiveCount_eq
+  have hrfden := hcden.recursive ⟨r, hr'⟩
+  have harity : arity = (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ := by
+    have hsz := hrfden.tele.size
+    change arity =
+      ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ -
+        (ι.nparams + (ι.ctors s₀ c).nfields) at hsz
+    omega
+  refine kApps_denotes ?_ ((Array.size_map ..).trans hrfden.indicesSize) (fun i => ?_)
+  · dsimp only [ms₀]
+    rw [Expr.wkN_var, Expr.wkN_var, Expr.wkN_var]
+    dsimp only [Expr.rename]
+    have hltM : ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩) < M :=
+      ι.motiveIdx_lt ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩)
+    have hrenVal : ((Ren.wkN (n := M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields) r).liftN
+        ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+        ⟨ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩), by omega⟩).val =
+        ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩) := by
+      rw [ren_liftN_wkN_apply]; simp [show ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩) <
+        M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields by omega]
+    have hmEq : kI.motiveIdx krf.target =
+        ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩) := by
+      rw [hrfden.targetEq, hden.motiveIdx_eq]
+    have hfin : ((Ren.wkN (n := M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields) r).liftN
+        ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+        ⟨ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩), by omega⟩) =
+        ⟨M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
+          (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ - 1 -
+          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + (ι.ctors s₀ c).nrecFields +
+            (ι.ctors s₀ c).nfields + ι.nparams +
+            (M - 1 - ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩))), by omega⟩ :=
+      Fin.ext (by rw [hrenVal]; dsimp only; omega)
+    have hmIdxEq :
+        mIdx =
+        (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + (ι.ctors s₀ c).nrecFields +
+          (ι.ctors s₀ c).nfields + ι.nparams +
+          (M - 1 - ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩)) := by
+      dsimp only [mIdx]; rw [harity, hnr, hnf, hnp, hM, hmEq]
+    rw [hfin]
+    exact (congrArg (fun idx => KExpr.Denotes E ι.nlevels _ (.bvar idx) _) hmIdxEq).mpr (.bvar (by omega))
+  · simp only [Array.getElem_map]
+    dsimp only [RecField.instantiatedIndices]
+    rw [Expr.instL_param]
+    have hliftEq :
+        (krf.indices[i.val]'(by have := i.isLt; rw [hrfden.indicesSize]; exact this)).lift arity shift =
+        (krf.indices[i.val]'(by have := i.isLt; rw [hrfden.indicesSize]; exact this)).lift
+          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) ((ι.ctors s₀ c).nrecFields + r) :=
+      congrArg₂ (fun a b => KExpr.lift a (b + r) _) harity hnr
+    have hd0 := KExpr.lift_denotes (c := (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+      (d := (ι.ctors s₀ c).nrecFields + r) ((hrfden.indices i).wkLeftAt (m := M))
+    have hheq := subst_addLeft_wkN_rename (m := M) (a := ι.nparams + (ι.ctors s₀ c).nfields)
+      (d := (ι.ctors s₀ c).nrecFields) (r := r) (c := (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
+      (A := M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)
+      (by omega) (((I.ctors s₀ c).recursive ⟨r, hr'⟩).indices i |>.instSelf η)
+    exact (congrArg (fun k => KExpr.Denotes E ι.nlevels _ k _) hliftEq).mpr (hd0.heqCast (by omega) hheq)
+
+private theorem primaryCase_field_append {ζ : Sigs} {ι : IndSig}
+    (s₀ : Fin ι.nsorts) (c : Fin (ι.nctors s₀)) :
+    let M := ι.motiveCount
+    let ps₀ : Fin ι.nparams → Expr ζ ι.nlevels (M + ι.nparams) := fun p => .var ⟨M + p.val, by omega⟩
+    Fin.append ((ι.ctors s₀ c).fieldParams ps₀) (ι.ctors s₀ c).fieldOrdinary =
+      fun v : Var (ι.nparams + (ι.ctors s₀ c).nfields) =>
+        (Expr.var ⟨M + v.val, by have := v.isLt; omega⟩ :
+          Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)) := by
+  intro M ps₀
+  funext v
+  cases v using Fin.addCases with
+  | left p =>
+    rw [Fin.append_left]
+    dsimp only [CtorSig.fieldParams, ps₀]
+    rw [Expr.wkN_var, Expr.wkN_var]
+    rfl
+  | right f =>
+    rw [Fin.append_right]
+    dsimp only [CtorSig.fieldOrdinary]
+    rw [Expr.wkN_var]
+    congr 1; apply Fin.ext
+    dsimp only [Fin.natAdd]; omega
+
+private theorem primaryCase_ih_entry_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
+    {η : Head ζ (.inductive ι)} {kI : KInductive} {I : Inductive ζ ι}
+    (hden : KInductive.Denotes E η kI I)
+    (s₀ : Fin ι.nsorts) (c : Fin (ι.nctors s₀)) {r : Nat} (hr' : r < (ι.ctors s₀ c).nrecFields) :
+    let M := ι.motiveCount
+    let ps₀ : Fin ι.nparams → Expr ζ ι.nlevels (M + ι.nparams) :=
+      fun p => .var ⟨M + p.val, Nat.add_lt_add_left p.isLt M⟩
+    let ms₀ : ι.SortIdx → Expr ζ ι.nlevels (M + ι.nparams) :=
+      fun t => .var ⟨ι.motiveIdx t, Nat.lt_add_right ι.nparams (ι.motiveIdx_lt t)⟩
+    let kc := (kI.ctors[s₀.val]'(hden.ctorsSize.symm ▸ s₀.isLt))[c.val]'((hden.ctorsRow s₀).symm ▸ c.isLt)
+    let hr_lt : r < kc.recursive.size := (hden.ctors s₀ c).recursiveSize.symm ▸ hr'
+    let krf := kc.recursive[r]'hr_lt
+    let arity := krf.tele.size
+    let shift := kc.recursive.size + r
+    let mIdx := arity + r + kc.recursive.size + kc.ordinary.size + kI.params.size +
+      (kI.motiveCount - 1 - kI.motiveIdx krf.target)
+    let rIdx := arity + r + (kc.recursive.size - 1 - r)
+    let tele := kTeleLift krf.tele shift
+    let idxs := krf.indices.map (·.lift arity shift)
+    KExpr.Denotes E ι.nlevels
+      (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r)
+      (kPiTele tele (.app (kApps (.bvar mIdx) idxs) (kApplyBound (.bvar rIdx) arity)))
+      (((I.ctors s₀ c).ihType η Level.param ps₀ ms₀ ⟨r, hr'⟩).wkN r) := by
+  intro M ps₀ ms₀ kc hr_lt krf arity shift mIdx rIdx tele idxs
+  have hcden := hden.ctors s₀ c
+  have hnr : kc.recursive.size = (ι.ctors s₀ c).nrecFields := hcden.recursiveSize
+  have hrfden := hcden.recursive ⟨r, hr'⟩
+  have harity : arity = (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ :=
+    hrfden.tele.size.trans (Nat.add_sub_cancel_left _ _)
+  dsimp only [Ctor.ihType, Ctor.ihTypeWith, RecField.ihType,
+    RecField.instantiatedTelescope]
+  rw [Ctx.pi_wkN, Ctx.instL_param, primaryCase_field_append s₀ c]
+  refine kPiTele_denotes (primaryCase_ih_tele_denotes hden s₀ c hr') ?_
+  dsimp only [Inductive.motiveResult, Expr.rename]
+  rw [Expr.rename_apps]
+  refine .app (primaryCase_ih_motive_denotes hden s₀ c hr') ?_
+  dsimp only [rIdx]
+  rw [harity, hnr]
+  exact primaryCase_ih_applyBound_denotes hr'
 
 private theorem primaryCase_ih_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
     {η : Head ζ (.inductive ι)} {kI : KInductive} {I : Inductive ζ ι}
     (hden : KInductive.Denotes E η kI I)
     (s₀ : Fin ι.nsorts) (c : Fin (ι.nctors s₀)) :
     let M := ι.motiveCount
-    let ps₀ : Fin ι.nparams → Expr ζ ι.nlevels (M + ι.nparams) := fun p => .var ⟨M + p.val, by omega⟩
+    let ps₀ : Fin ι.nparams → Expr ζ ι.nlevels (M + ι.nparams) :=
+      fun p => .var ⟨M + p.val, Nat.add_lt_add_left p.isLt M⟩
     let ms₀ : ι.SortIdx → Expr ζ ι.nlevels (M + ι.nparams) :=
-      fun t => .var ⟨ι.motiveIdx t, by have := ι.motiveIdx_lt t; omega⟩
+      fun t => .var ⟨ι.motiveIdx t, Nat.lt_add_right ι.nparams (ι.motiveIdx_lt t)⟩
     let kc := (kI.ctors[s₀.val]'(hden.ctorsSize.symm ▸ s₀.isLt))[c.val]'((hden.ctorsRow s₀).symm ▸ c.isLt)
     KTele.Denotes E ι.nlevels
       (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)
@@ -1034,146 +1281,13 @@ private theorem primaryCase_ih_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
         kPiTele tele (.app (kApps (.bvar mIdx) idxs) (kApplyBound (.bvar rIdx) arity)))
       ((I.ctors s₀ c).ihTele η Level.param ps₀ ms₀) := by
   intro M ps₀ ms₀ kc
-  have hcden := hden.ctors s₀ c
-  have hnp : kI.params.size = ι.nparams := by have := hden.params.size; omega
-  have hnf : kc.ordinary.size = (ι.ctors s₀ c).nfields := hcden.ordinarySize
-  have hnr : kc.recursive.size = (ι.ctors s₀ c).nrecFields := hcden.recursiveSize
-  have hM : kI.motiveCount = M := hden.motiveCount_eq
-  refine ⟨by simp [hnr], fun r hr => ?_⟩
-  have hr' : r < (ι.ctors s₀ c).nrecFields := by omega
-  have hrfden := hcden.recursive ⟨r, hr'⟩
-  have hr_lt : r < kc.recursive.size := by omega
-  have harity : (kc.recursive[r]'hr_lt).tele.size = (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ := by
-    have hsz := hrfden.tele.size
-    change (kc.recursive[r]'hr_lt).tele.size =
-      ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ -
-        (ι.nparams + (ι.ctors s₀ c).nfields) at hsz
-    omega
-  simp only [Array.getElem_ofFn]
+  have hnr : kc.recursive.size = (ι.ctors s₀ c).nrecFields := (hden.ctors s₀ c).recursiveSize
+  refine ⟨(Array.size_ofFn ..).trans (hnr.trans (Nat.add_sub_cancel_left _ _).symm), fun r hr => ?_⟩
+  have hr' : r < (ι.ctors s₀ c).nrecFields := by rw [Nat.add_sub_cancel_left] at hr; exact hr
+  rw [Array.getElem_ofFn]
   dsimp only [Ctor.ihTele]
-  conv_rhs => rw [Ctx.entry_ofTypes (f := ⟨r, hr'⟩)]
-  have hfs : Fin.append ((ι.ctors s₀ c).fieldParams ps₀) (ι.ctors s₀ c).fieldOrdinary =
-      fun v : Var (ι.nparams + (ι.ctors s₀ c).nfields) =>
-        (Expr.var ⟨M + v.val, by have := v.isLt; omega⟩ :
-          Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)) := by
-    funext v
-    cases v using Fin.addCases with
-    | left p => simp [CtorSig.fieldParams, ps₀]
-    | right f => simp [CtorSig.fieldOrdinary]; apply Fin.ext; simp; omega
-  dsimp only [Ctor.ihType, Ctor.ihTypeWith, RecField.ihType,
-    RecField.instantiatedTelescope, RecField.instantiatedIndices]
-  conv_rhs => rw [Ctx.pi_wkN, Ctx.instL_param, hfs]
-  have htele_heq :
-      Ctx.liftTele ((ι.ctors s₀ c).nrecFields + r) (Ctx.wkLeft M ((I.ctors s₀ c).recursive ⟨r, hr'⟩).tele) ≍
-      Ctx.liftTele r
-        (Ctx.substN (fun v : Var (ι.nparams + (ι.ctors s₀ c).nfields) =>
-          (Expr.var ⟨M + v.val, by have := v.isLt; omega⟩ :
-            Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)))
-          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) ((I.ctors s₀ c).recursive ⟨r, hr'⟩).tele) :=
-    (Ctx.liftTele_add (d₁ := (ι.ctors s₀ c).nrecFields) (d₂ := r) _).trans
-      (congr(Ctx.liftTele (a := $(by omega)) r
-        $(Ctx.substN_addLeftAt_wkN (m := M) (a := ι.nparams) (b := (ι.ctors s₀ c).nfields)
-          (d := (ι.ctors s₀ c).nrecFields) ((I.ctors s₀ c).recursive ⟨r, hr'⟩).tele)))
-  have htele_den : KTele.Denotes E ι.nlevels
-      (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r)
-      (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
-        (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
-      (kTeleLift (kc.recursive[r]'hr_lt).tele (kc.recursive.size + r))
-      (Ctx.liftTele r
-        (Ctx.substN (fun v : Var (ι.nparams + (ι.ctors s₀ c).nfields) =>
-          (Expr.var ⟨M + v.val, by have := v.isLt; omega⟩ :
-            Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)))
-          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) ((I.ctors s₀ c).recursive ⟨r, hr'⟩).tele)) :=
-    (congrArg (fun x => KTele.Denotes E ι.nlevels _ _ (kTeleLift (kc.recursive[r]'hr_lt).tele (x + r)) _) hnr).mpr
-      (((hrfden.tele.wkLeft M).lift (d := (ι.ctors s₀ c).nrecFields + r)).heqCast
-        (by omega) (by omega) htele_heq)
-  refine kPiTele_denotes htele_den ?_
-  simp only [Inductive.motiveResult, Expr.rename, Expr.rename_apps]
-  refine .app ?_ ?_
-  · refine kApps_denotes ?_ ((Array.size_map ..).trans hrfden.indicesSize) (fun i => ?_)
-    · simp only [ms₀, Expr.wkN_var, Expr.rename]
-      have hltM : ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩) < M :=
-        ι.motiveIdx_lt ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩)
-      have hrenVal : ((Ren.wkN (n := M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields) r).liftN
-          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
-          ⟨ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩), by omega⟩).val =
-          ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩) := by
-        rw [ren_liftN_wkN_apply]; simp [show ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩) <
-          M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields by omega]
-      have hmEq : kI.motiveIdx (kc.recursive[r]'hr_lt).target =
-          ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩) := by
-        rw [hrfden.targetEq, hden.motiveIdx_eq]
-      have hfin : ((Ren.wkN (n := M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields) r).liftN
-          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
-          ⟨ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩), by omega⟩) =
-          ⟨M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
-            (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ - 1 -
-            ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + (ι.ctors s₀ c).nrecFields +
-              (ι.ctors s₀ c).nfields + ι.nparams +
-              (M - 1 - ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩))), by omega⟩ :=
-        Fin.ext (by rw [hrenVal]; dsimp only; omega)
-      have hmIdxEq :
-          (kc.recursive[r]'hr_lt).tele.size + r + kc.recursive.size + kc.ordinary.size + kI.params.size +
-            (kI.motiveCount - 1 - kI.motiveIdx (kc.recursive[r]'hr_lt).target) =
-          (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + (ι.ctors s₀ c).nrecFields +
-            (ι.ctors s₀ c).nfields + ι.nparams +
-            (M - 1 - ι.motiveIdx ((ι.ctors s₀ c).recursiveTarget ⟨r, hr'⟩)) := by
-        rw [harity, hnr, hnf, hnp, hM, hmEq]
-      rw [hfin]
-      exact (congrArg (fun idx => KExpr.Denotes E ι.nlevels _ (.bvar idx) _) hmIdxEq).mpr (.bvar (by omega))
-    · simp only [Array.getElem_map]
-      dsimp only [RecField.instantiatedIndices]
-      rw [Expr.instL_param]
-      have hliftEq :
-          ((kc.recursive[r]'hr_lt).indices[i.val]'(by have := i.isLt; rw [hrfden.indicesSize]; exact this)).lift
-            (kc.recursive[r]'hr_lt).tele.size (kc.recursive.size + r) =
-          ((kc.recursive[r]'hr_lt).indices[i.val]'(by have := i.isLt; rw [hrfden.indicesSize]; exact this)).lift
-            ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) ((ι.ctors s₀ c).nrecFields + r) :=
-        congrArg₂ (fun a b => KExpr.lift a (b + r) _) harity hnr
-      have hd0 := KExpr.lift_denotes (c := (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
-        (d := (ι.ctors s₀ c).nrecFields + r) ((hrfden.indices i).wkLeftAt (m := M))
-      have hheq := subst_addLeft_wkN_rename (m := M) (a := ι.nparams + (ι.ctors s₀ c).nfields)
-        (d := (ι.ctors s₀ c).nrecFields) (r := r) (c := (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
-        (A := M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)
-        (by omega) (((I.ctors s₀ c).recursive ⟨r, hr'⟩).indices i |>.instSelf η)
-      exact (congrArg (fun k => KExpr.Denotes E ι.nlevels _ k _) hliftEq).mpr (hd0.heqCast (by omega) hheq)
-  · have harityEq : kApplyBound (.bvar ((kc.recursive[r]'hr_lt).tele.size + r + (kc.recursive.size - 1 - r)))
-        (kc.recursive[r]'hr_lt).tele.size =
-      kApplyBound (.bvar ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + ((ι.ctors s₀ c).nrecFields - 1 - r)))
-        ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) := by
-      rw [harity, hnr]
-    refine (congrArg (fun k => KExpr.Denotes E ι.nlevels _ k _) harityEq).mpr ?_
-    have hab : (((ι.ctors s₀ c).fieldRecursive ⟨r, hr'⟩).applyBound
-        ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)).rename
-        (Ren.liftN (Ren.wkN r) ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)) =
-        (Expr.var ⟨M + ι.nparams + (ι.ctors s₀ c).nfields + r, by omega⟩ :
-          Expr ζ ι.nlevels (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r)).applyBound
-          ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩) := by
-      rw [Expr.applyBound_eq_apps, Expr.applyBound_eq_apps, Expr.rename_apps]
-      congr 1
-      · simp only [CtorSig.fieldRecursive, Expr.wkN_var, Expr.rename]
-        congr 1; apply Fin.ext
-        rw [ren_liftN_wkN_apply]
-        simp [show M + ι.nparams + (ι.ctors s₀ c).nfields + r <
-          M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields by omega]
-      · funext j
-        simp only [Expr.rename]
-        congr 1; apply Fin.ext
-        rw [ren_liftN_wkN_apply]
-        simp [show ¬ (M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + j.val <
-          M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields) by omega]; omega
-    conv_rhs => rw [hab]
-    refine kApplyBound_denotes ?_
-    conv_rhs => rw [Expr.wkN_var]
-    have hidx : M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
-        (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ - 1 -
-        ((ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + ((ι.ctors s₀ c).nrecFields - 1 - r)) =
-        M + ι.nparams + (ι.ctors s₀ c).nfields + r := by omega
-    have hbv := KExpr.Denotes.bvar (E := E) (ℓ := ι.nlevels)
-      (k := M + ι.nparams + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + r +
-        (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩)
-      (idx := (ι.ctors s₀ c).recursiveArity ⟨r, hr'⟩ + r + ((ι.ctors s₀ c).nrecFields - 1 - r)) (by omega)
-    exact (congrArg (fun x => KExpr.Denotes E ι.nlevels _ _ (Expr.var x)) (Fin.ext hidx)).mp hbv
+  rw [Ctx.entry_ofTypes (f := ⟨r, hr'⟩)]
+  exact primaryCase_ih_entry_denotes hden s₀ c hr'
 
 private theorem primaryCase_ret_denotes {ζ : Sigs} {E : Env ζ} {pos : Nat} {ι : IndSig}
     {η : Head ζ (.inductive ι)} {kI : KInductive} {I : Inductive ζ ι}
@@ -1368,17 +1482,97 @@ theorem kPrimaryCaseFnTypeExpr_spec {ζ : Sigs} {E : Env ζ} {ℓ n pos : Nat} {
     rw [Env.allCaseFnType_instL, Env.allCaseFnType_subst]
     congr 1
     · funext p
-      simp only [ps₀, InstLevel.inst_tuple, Expr.inst_var, Expr.subst]
+      dsimp only [ps₀, InstLevel.inst_tuple]; rw [Expr.inst_var]; dsimp only [Expr.subst]
       have hfin : (⟨M + p.val, by omega⟩ : Fin (M + ι.nparams)) = Fin.natAdd M p := Fin.ext rfl
       rw [hfin, Fin.append_right]
     · funext t
       change ((ms₀ t){ls}).subst (Fin.append (flattenMotives ms) ps) = ms t
-      simp only [ms₀, Expr.inst_var, Expr.subst]
+      dsimp only [ms₀]; rw [Expr.inst_var]; dsimp only [Expr.subst]
       have hfin : (⟨ι.motiveIdx t, by have := ι.motiveIdx_lt t; omega⟩ : Fin (M + ι.nparams)) =
           Fin.castAdd ι.nparams ⟨ι.motiveIdx t, ι.motiveIdx_lt t⟩ := Fin.ext rfl
       rw [hfin, Fin.append_left, flattenMotives_motiveIdx]
 
 /-! ### Auxiliary case-function type specification (`kAuxCaseFnTypeExpr_spec`) -/
+
+private theorem auxCase_ih_applyBound_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
+    {a : Fin ι.nnested} {c : Fin (ι.auxNctors a)} {r : Nat} (hr' : r < (ι.auxCtors a c).nIhs) :
+    let M := ι.motiveCount
+    KExpr.Denotes E ι.nlevels
+      (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r +
+        (ι.auxCtors a c).ihArity ⟨r, hr'⟩)
+      (kApplyBound
+        (.bvar ((ι.auxCtors a c).ihArity ⟨r, hr'⟩ + r +
+          ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields - 1 -
+            ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val)))
+        ((ι.auxCtors a c).ihArity ⟨r, hr'⟩))
+      (((Fin.append (ι.auxCtors a c).fieldOrdinary (ι.auxCtors a c).fieldRecursive
+          ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩)).applyBound
+          ((ι.auxCtors a c).ihArity ⟨r, hr'⟩)).rename
+          (Ren.liftN (Ren.wkN r) ((ι.auxCtors a c).ihArity ⟨r, hr'⟩))) := by
+  intro M
+  have hfp : Fin.append (ι.auxCtors a c).fieldOrdinary (ι.auxCtors a c).fieldRecursive
+      ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩) =
+      (Expr.var ⟨M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val,
+        by have := ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).isLt; omega⟩ :
+        Expr ζ ι.nlevels (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)) := by
+    have hgen : ∀ x : Fin ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields),
+        Fin.append (ι.auxCtors a c).fieldOrdinary (ι.auxCtors a c).fieldRecursive x =
+        (Expr.var ⟨M + ι.nparams + x.val, by have := x.isLt; omega⟩ :
+          Expr ζ ι.nlevels (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)) := by
+      intro x
+      cases x using Fin.addCases with
+      | left f => simp [AuxCtorSig.fieldOrdinary]; apply Fin.ext; simp
+      | right rf => simp [AuxCtorSig.fieldRecursive]; apply Fin.ext; simp; omega
+    exact hgen _
+  have hab : ((Fin.append (ι.auxCtors a c).fieldOrdinary (ι.auxCtors a c).fieldRecursive
+      ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩)).applyBound
+      ((ι.auxCtors a c).ihArity ⟨r, hr'⟩)).rename
+      (Ren.liftN (Ren.wkN r) ((ι.auxCtors a c).ihArity ⟨r, hr'⟩)) =
+      (Expr.var ⟨M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val,
+        by have := ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).isLt; omega⟩ :
+        Expr ζ ι.nlevels (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r)).applyBound
+        ((ι.auxCtors a c).ihArity ⟨r, hr'⟩) := by
+    rw [hfp, Expr.applyBound_eq_apps, Expr.applyBound_eq_apps, Expr.rename_apps]
+    congr 1
+    · rw [Expr.wkN_var, Expr.wkN_var]; dsimp only [Expr.rename]
+      congr 1; apply Fin.ext
+      rw [ren_liftN_wkN_apply]
+      have := ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).isLt
+      rw [ite_eq_left (show M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val <
+        M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields by omega)]
+    · funext j
+      dsimp only [Expr.rename]
+      congr 1; apply Fin.ext
+      rw [ren_liftN_wkN_apply, Fin.val_natAdd, Fin.val_natAdd,
+        ite_eq_right (show ¬ (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + j.val <
+          M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) by omega)]
+      omega
+  rw [hab]
+  refine kApplyBound_denotes ?_
+  rw [Expr.wkN_var]
+  have hltp := ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).isLt
+  have hidx : M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r +
+      (ι.auxCtors a c).ihArity ⟨r, hr'⟩ - 1 -
+      ((ι.auxCtors a c).ihArity ⟨r, hr'⟩ + r +
+        ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields - 1 -
+          ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val)) =
+      M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val := by omega
+  have hbv := KExpr.Denotes.bvar (E := E) (ℓ := ι.nlevels)
+    (k := M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r +
+      (ι.auxCtors a c).ihArity ⟨r, hr'⟩)
+    (idx := (ι.auxCtors a c).ihArity ⟨r, hr'⟩ + r +
+      ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields - 1 -
+        ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val)) (by omega)
+  have hfin : (⟨M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r +
+      (ι.auxCtors a c).ihArity ⟨r, hr'⟩ - 1 -
+      ((ι.auxCtors a c).ihArity ⟨r, hr'⟩ + r +
+        ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields - 1 -
+          ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val)), by omega⟩ :
+      Var (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r +
+        (ι.auxCtors a c).ihArity ⟨r, hr'⟩)) =
+    ⟨M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val, by omega⟩ := Fin.ext hidx
+  rw [hfin] at hbv
+  exact hbv
 
 private theorem auxCase_ih_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
     {η : Head ζ (.inductive ι)} {kI : KInductive} {kIa : KInductive}
@@ -1509,10 +1703,13 @@ private theorem auxCase_ih_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
           ((ι.auxCtors a c).ihArity ⟨r, hr'⟩) (((aux.ctors c).ihTele ⟨r, hr'⟩).instSelf η))) :=
     ((htele_den0.wkLeft M).lift (d := r)).heqCast (by omega) (by omega) htele_heq
   refine kPiTele_denotes htele_den ?_
-  simp only [Inductive.motiveResult, Expr.rename, Expr.rename_apps]
+  dsimp only [Inductive.motiveResult, Expr.rename]
+  rw [Expr.rename_apps]
   refine .app ?_ ?_
   · refine kApps_denotes ?_ ((Array.size_map ..).trans (hacden.ihIndicesRow ⟨r, hr'⟩)) (fun i => ?_)
-    · simp only [ms₀, Expr.wkN_var, Expr.rename]
+    · dsimp only [ms₀]
+      rw [Expr.wkN_var, Expr.wkN_var, Expr.wkN_var]
+      dsimp only [Expr.rename]
       have hltM : ι.motiveIdx ((ι.auxCtors a c).ihTarget ⟨r, hr'⟩) < M :=
         ι.motiveIdx_lt ((ι.auxCtors a c).ihTarget ⟨r, hr'⟩)
       have hrenVal : ((Ren.wkN (n := M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) r).liftN
@@ -1547,62 +1744,10 @@ private theorem auxCase_ih_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
         (by omega) (((aux.ctors c).ihIndices ⟨r, hr'⟩ i).instSelf η)
       rw [Nat.zero_add] at h0 hheq
       exact h0.heqCast (by omega) hheq
-  · simp only [harity]
-    have hfp : Fin.append (ι.auxCtors a c).fieldOrdinary (ι.auxCtors a c).fieldRecursive
-        ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩) =
-        (Expr.var ⟨M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val,
-          by have := ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).isLt; omega⟩ :
-          Expr ζ ι.nlevels (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)) := by
-      have hgen : ∀ x : Fin ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields),
-          Fin.append (ι.auxCtors a c).fieldOrdinary (ι.auxCtors a c).fieldRecursive x =
-          (Expr.var ⟨M + ι.nparams + x.val, by have := x.isLt; omega⟩ :
-            Expr ζ ι.nlevels (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)) := by
-        intro x
-        cases x using Fin.addCases with
-        | left f => simp [AuxCtorSig.fieldOrdinary]; apply Fin.ext; simp
-        | right rf => simp [AuxCtorSig.fieldRecursive]; apply Fin.ext; simp; omega
-      exact hgen _
-    have hab : ((Fin.append (ι.auxCtors a c).fieldOrdinary (ι.auxCtors a c).fieldRecursive
-        ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩)).applyBound
-        ((ι.auxCtors a c).ihArity ⟨r, hr'⟩)).rename
-        (Ren.liftN (Ren.wkN r) ((ι.auxCtors a c).ihArity ⟨r, hr'⟩)) =
-        (Expr.var ⟨M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val,
-          by have := ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).isLt; omega⟩ :
-          Expr ζ ι.nlevels (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r)).applyBound
-          ((ι.auxCtors a c).ihArity ⟨r, hr'⟩) := by
-      rw [hfp, Expr.applyBound_eq_apps, Expr.applyBound_eq_apps, Expr.rename_apps]
-      congr 1
-      · simp only [Expr.wkN_var, Expr.rename]
-        congr 1; apply Fin.ext
-        rw [ren_liftN_wkN_apply]
-        have := ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).isLt
-        simp [show M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val <
-          M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields by omega]
-      · funext j
-        simp only [Expr.rename]
-        congr 1; apply Fin.ext
-        rw [ren_liftN_wkN_apply]
-        simp [show ¬ (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + j.val <
-          M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) by omega]; omega
-    conv_rhs => rw [hab]
-    refine kApplyBound_denotes ?_
-    conv_rhs => rw [Expr.wkN_var]
-    have hfpos : kac.ihFieldPos[r] = ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val :=
+  · have hfpos : kac.ihFieldPos[r] = ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val :=
       hacden.ihFieldPos ⟨r, hr'⟩
-    have hltp := ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).isLt
-    have hidx : M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r +
-        (ι.auxCtors a c).ihArity ⟨r, hr'⟩ - 1 -
-        ((ι.auxCtors a c).ihArity ⟨r, hr'⟩ + r +
-          ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields - 1 -
-            ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val)) =
-        M + ι.nparams + ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val := by omega
-    have hbv := KExpr.Denotes.bvar (E := E) (ℓ := ι.nlevels)
-      (k := M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + r +
-        (ι.auxCtors a c).ihArity ⟨r, hr'⟩)
-      (idx := (ι.auxCtors a c).ihArity ⟨r, hr'⟩ + r +
-        ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields - 1 -
-          ((ι.auxCtors a c).ihFieldPos ⟨r, hr'⟩).val)) (by omega)
-    simpa [hnf, hnr, hfpos, hidx] using hbv
+    rw [harity, hnf, hnr, hfpos]
+    exact auxCase_ih_applyBound_denotes hr'
 
 private theorem auxCase_ret_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
     {η : Head ζ (.inductive ι)} {kI : KInductive} {kIa : KInductive}
@@ -1746,11 +1891,12 @@ private theorem auxCase_ret_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
                   (ι.auxCtors a c).caseOrdinary (f.cast harity_eq.1) := by
                 rw [Fin.append, Fin.addCases_right]
               rw [hrhs]
-              simp only [Subst.rename, Fin.val_natAdd, subst_liftN_apply_bd,
-                show ¬ (aux.containerSig.nparams + f.val < aux.containerSig.nparams) by omega,
-                ↓reduceDIte, Expr.rename, Ren.comp, Ren.wkN, addLeftRen,
-                AuxCtorSig.caseOrdinary, AuxCtorSig.fieldOrdinary, Expr.wkN_var]
-              exact expr_var_heq hcast (by simp; omega)
+              dsimp only [Subst.rename, AuxCtorSig.caseOrdinary, AuxCtorSig.fieldOrdinary]
+              rw [subst_liftN_apply_bd,
+                dite_eq_right (by rw [Fin.val_natAdd]; omega)]
+              dsimp only [Expr.rename, Ren.comp, Ren.wkN, addLeftRen]
+              rw [Expr.wkN_var, Expr.wkN_var]
+              exact expr_var_heq hcast (by simp only [Fin.val_castAdd, Fin.val_natAdd, Fin.val_cast]; omega)
         exact congr(Expr.subst (n := $hcast) $hfn $rfl)
       rw [hkcAden.ordinarySize, hnr, hnih]
       exact hwk.heqCast (by omega) heq_ti
@@ -1808,6 +1954,153 @@ private theorem auxCase_ret_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
             M + ι.nparams + (ι.auxCtors a c).ctorNfields + r.val := by omega
         simpa [hnr, hnih, hidx] using h)
 
+private theorem auxCase_field_denotes {ζ : Sigs} {E : Env ζ} {ι : IndSig}
+    {η : Head ζ (.inductive ι)} {kI kIa : KInductive}
+    (hden : KInductive.Denotes E η kI (E.get η).block)
+    (a : Fin ι.nnested) (c : Fin (ι.auxNctors a))
+    (hkIa_den : KInductive.Denotes E ((E.get η).block.auxSorts a).head kIa
+      (E.get ((E.get η).block.auxSorts a).head).block) :
+    let M := ι.motiveCount
+    let ps₀ : Fin ι.nparams → Expr ζ ι.nlevels (M + ι.nparams) := fun p => .var ⟨M + p.val, by omega⟩
+    let ha : a.val < kI.auxSorts.size := by rw [hden.auxSize]; exact a.isLt
+    let hcs : (kI.auxSorts[a.val]).sort < kIa.ctors.size := by
+      rw [hkIa_den.ctorsSize, (hden.auxSorts a).sortEq]; exact ((E.get η).block.auxSorts a).sort.isLt
+    let hcA_lt : c.val < kIa.ctors[(kI.auxSorts[a.val]).sort].size := by
+      have h1 : kIa.ctors[(kI.auxSorts[a.val]).sort] =
+          kIa.ctors[((E.get η).block.auxSorts a).sort.val]'(hkIa_den.ctorsSize.symm ▸ ((E.get η).block.auxSorts a).sort.isLt) := by
+        congr 1; exact (hden.auxSorts a).sortEq
+      rw [h1, hkIa_den.ctorsRow ((E.get η).block.auxSorts a).sort, ((E.get η).block.auxSorts a).nctors_eq]; exact c.isLt
+    KTele.Denotes E ι.nlevels (M + ι.nparams)
+      (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)
+      ((Array.ofFn fun f : Fin (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size =>
+          ((kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary[f]).type.instSubst
+            (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params f.val) ++
+        Array.ofFn fun r : Fin (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive.size =>
+          ((kRecFieldTypeExpr (kI.auxSorts[a.val]).containerPos kIa
+            (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size
+            (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive[r]).instSubst
+              (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params
+              (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size).lift 0 r.val)
+      (E.allFieldTele η Level.param ps₀ (.inr a) c) := by
+  intro M ps₀ ha hcs hcA_lt
+  have hauxden := hden.auxSorts a
+  let aux := (E.get η).block.auxSorts a
+  let c' : Fin (aux.containerSig.nctors aux.sort) := c.cast aux.nctors_eq.symm
+  have hkcA_eq : kIa.ctors[(kI.auxSorts[a.val]).sort][c.val] =
+      (kIa.ctors[aux.sort.val]'(hkIa_den.ctorsSize.symm ▸ aux.sort.isLt))[c'.val]'(
+        (hkIa_den.ctorsRow aux.sort).symm ▸ c'.isLt) := by
+    simp only [c', Fin.val_cast]; congr 2; exact hauxden.sortEq
+  have hkcAden : KCtor.Denotes E aux.head (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val])
+      ((E.get aux.head).block.ctors aux.sort c') := by
+    rw [hkcA_eq]; exact hkIa_den.ctors aux.sort c'
+  have harity_eq := aux.ctorArity_eq c
+  choose rlsAux hrlsAux hrlAuxEq using hauxden.levels
+  have hauxLs_eq : (E.get η).block.auxLevels a Level.param = fun j => ⟦rlsAux j⟧ := by
+    funext j; simp [Inductive.auxLevels, hrlAuxEq j]
+  have hauxPs_eq : (E.get η).block.auxParams η a Level.param ps₀ =
+      fun q => ((aux.params q).instSelf η).rename (addLeftRen M ι.nparams 0) := by
+    funext q
+    simp only [Inductive.auxParams, Expr.instL_param]
+    exact subst_addLeft_liftN (m := M) (a := ι.nparams) (c := 0) ((aux.params q).instSelf η)
+  have hord : KTele.Denotes E ι.nlevels (M + ι.nparams)
+      (M + ι.nparams + (aux.containerSig.ctors aux.sort c').nfields)
+      (Array.ofFn fun f : Fin (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size =>
+        ((kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary[f]).type.instSubst
+          (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params f.val)
+      (((E.get aux.head).block.ctors aux.sort c').ordinaryFieldTele aux.head
+        ((E.get η).block.auxLevels a Level.param) ((E.get η).block.auxParams η a Level.param ps₀)) := by
+    refine ⟨by simp [hkcAden.ordinarySize], fun j hj => ?_⟩
+    have hj' : j < (aux.containerSig.ctors aux.sort c').nfields := by omega
+    simp only [Array.getElem_ofFn, Ctor.ordinaryFieldTele,
+      Ctor.ordinaryFieldTeleAux_entry (f := ⟨j, hj'⟩), hauxLs_eq, hauxPs_eq]
+    have hinst := KExpr.instSubst_denotes hauxden.levelsSize hrlsAux hauxden.paramsSize
+      hauxden.params (c := j) (hkcAden.ordinary ⟨j, hj'⟩).type
+    have hwk := hinst.wkLeftAt (m := M)
+    rw [Expr.rename_subst_liftN_addLeft] at hwk
+    exact hwk
+  have hrec : KTele.Denotes E ι.nlevels
+      (M + ι.nparams + (aux.containerSig.ctors aux.sort c').nfields)
+      (M + ι.nparams + (aux.containerSig.ctors aux.sort c').nfields +
+        (aux.containerSig.ctors aux.sort c').nrecFields)
+      (Array.ofFn fun r : Fin (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive.size =>
+        ((kRecFieldTypeExpr (kI.auxSorts[a.val]).containerPos kIa
+          (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size
+          (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive[r]).instSubst
+            (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params
+            (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size).lift 0 r.val)
+      (((E.get aux.head).block.ctors aux.sort c').recursiveFieldTeleAux (E.get aux.head).block aux.head
+        ((E.get η).block.auxLevels a Level.param)
+        (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
+          (aux.containerSig.ctors aux.sort c').nfields)
+        (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0)
+        (aux.containerSig.ctors aux.sort c').nrecFields le_rfl) := by
+    refine ⟨by simp [hkcAden.recursiveSize], fun r hr => ?_⟩
+    have hr' : r < (aux.containerSig.ctors aux.sort c').nrecFields := by omega
+    have hr'' : r < (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive.size := by
+      rw [hkcAden.recursiveSize]; exact hr'
+    simp only [Array.getElem_ofFn]
+    dsimp only [Ctor.recursiveFieldTeleAux]
+    rw [Ctx.entry_ofTypes (f := ⟨r, hr'⟩)]
+    obtain ⟨(rfe' : Expr ζ aux.containerSig.nlevels
+        (aux.containerSig.nparams + (aux.containerSig.ctors aux.sort c').nfields)), hrfeDen, hrfeEq⟩ :=
+      kRecFieldTypeExpr_spec hauxden.containerLookup hkIa_den (s := aux.sort) (c := c') ⟨r, hr'⟩
+        ((E.get η).block.auxLevels a Level.param)
+        (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
+          (aux.containerSig.ctors aux.sort c').nfields)
+        (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0)
+    have hrfeDen' : KExpr.Denotes E aux.containerSig.nlevels
+        (aux.containerSig.nparams + (aux.containerSig.ctors aux.sort c').nfields)
+        (kRecFieldTypeExpr (kI.auxSorts[a.val]).containerPos kIa
+          (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size
+          ((kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive[r]'hr'')) rfe' := by
+      rw [hkcAden.ordinarySize]
+      simpa [hkcA_eq] using hrfeDen
+    have hinst := KExpr.instSubst_denotes hauxden.levelsSize hrlsAux hauxden.paramsSize
+      hauxden.params (c := (aux.containerSig.ctors aux.sort c').nfields) hrfeDen'
+    have hwk := KExpr.lift0_denotes (d := r)
+      (hinst.wkLeftAt (m := M) (a := ι.nparams) (k := (aux.containerSig.ctors aux.sort c').nfields))
+    have heq_rec : ((((E.get aux.head).block.ctors aux.sort c').recursive ⟨r, hr'⟩).instantiatedType
+        (E.get aux.head).block aux.head ((E.get η).block.auxLevels a Level.param)
+        (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
+          (aux.containerSig.ctors aux.sort c').nfields)
+        (Fin.append (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
+          (aux.containerSig.ctors aux.sort c').nfields)
+          (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0))) =
+        (Expr.subst
+          (Subst.liftN (fun q => (aux.params q).instSelf η)
+            (aux.containerSig.ctors aux.sort c').nfields)
+          (rfe'{fun j => (⟦rlsAux j⟧ : Level ι.nlevels)})).rename
+          (addLeftRen M ι.nparams (aux.containerSig.ctors aux.sort c').nfields) := by
+      change ((E.get aux.head).block.ctors aux.sort c').recursiveFieldExpr
+        (E.get aux.head).block aux.head ((E.get η).block.auxLevels a Level.param)
+        (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
+          (aux.containerSig.ctors aux.sort c').nfields)
+        (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0) ⟨r, hr'⟩ = _
+      rw [← hrfeEq, Expr.rename_subst_liftN_addLeft, hauxLs_eq]
+      congr 1; funext v
+      cases v using Fin.addCases with
+      | left q =>
+        rw [Fin.append_left, subst_liftN_apply_bd, dite_eq_left (by rw [Fin.val_castAdd]; exact q.isLt)]
+        rw [hauxPs_eq]; rfl
+      | right f =>
+        rw [Fin.append_right, subst_liftN_apply_bd,
+          dite_eq_right (by rw [Fin.val_natAdd]; omega)]
+        dsimp only [Expr.boundVars]
+        congr 1; apply Fin.ext; simp
+    change KExpr.Denotes E ι.nlevels _ _
+      (((((E.get aux.head).block.ctors aux.sort c').recursive ⟨r, hr'⟩).instantiatedType
+        (E.get aux.head).block aux.head ((E.get η).block.auxLevels a Level.param)
+        (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
+          (aux.containerSig.ctors aux.sort c').nfields)
+        (Fin.append (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
+          (aux.containerSig.ctors aux.sort c').nfields)
+          (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0))).wkN r)
+    rw [heq_rec]
+    exact (congrArg (fun x => KExpr.Denotes E ι.nlevels _
+      (KExpr.lift 0 r (KExpr.instSubst (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params x _)) _)
+      hkcAden.ordinarySize).mpr hwk
+  exact (hord.append hrec).castEnd (by rw [harity_eq.1, harity_eq.2])
+
 /-- Specification of `kAuxCaseFnTypeExpr`: denotes `E.allCaseFnType` on `(.inr a, c)`. -/
 theorem kAuxCaseFnTypeExpr_spec {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ n pos : Nat} {ι : IndSig}
     {η : Head ζ (.inductive ι)} {kI : KInductive}
@@ -1833,7 +2126,6 @@ theorem kAuxCaseFnTypeExpr_spec {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ n pos 
   · have ha : a.val < kI.auxSorts.size := by rw [hden.auxSize]; exact a.isLt
     have hauxden := hden.auxSorts a
     let aux := (E.get η).block.auxSorts a
-    let c' : Fin (aux.containerSig.nctors aux.sort) := c.cast aux.nctors_eq.symm
     obtain ⟨kIa, hkIa_eq, hkIa_den⟩ := hE.getInd_of_lookup hauxden.containerLookup
     have hcs : (kI.auxSorts[a.val]).sort < kIa.ctors.size := by
       rw [hkIa_den.ctorsSize, hauxden.sortEq]; exact aux.sort.isLt
@@ -1845,22 +2137,6 @@ theorem kAuxCaseFnTypeExpr_spec {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ n pos 
     have hcAux_lt : c.val < (kI.auxSorts[a.val]).ctors.size := by rw [hauxden.ctorsSize]; exact c.isLt
     unfold kAuxCaseFnTypeExpr
     simp only [ha, ↓reduceDIte, hkIa_eq, hcs, hcA_lt, hcAux_lt, and_self]
-    have hkcA_eq : kIa.ctors[(kI.auxSorts[a.val]).sort][c.val] =
-        (kIa.ctors[aux.sort.val]'(hkIa_den.ctorsSize.symm ▸ aux.sort.isLt))[c'.val]'(
-          (hkIa_den.ctorsRow aux.sort).symm ▸ c'.isLt) := by
-      simp only [c', Fin.val_cast]; congr 2; exact hauxden.sortEq
-    have hkcAden : KCtor.Denotes E aux.head (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val])
-        ((E.get aux.head).block.ctors aux.sort c') := by
-      rw [hkcA_eq]; exact hkIa_den.ctors aux.sort c'
-    have harity_eq := aux.ctorArity_eq c
-    choose rlsAux hrlsAux hrlAuxEq using hauxden.levels
-    have hauxLs_eq : (E.get η).block.auxLevels a Level.param = fun j => ⟦rlsAux j⟧ := by
-      funext j; simp [Inductive.auxLevels, hrlAuxEq j]
-    have hauxPs_eq : (E.get η).block.auxParams η a Level.param ps₀ =
-        fun q => ((aux.params q).instSelf η).rename (addLeftRen M ι.nparams 0) := by
-      funext q
-      simp only [Inductive.auxParams, Expr.instL_param]
-      exact subst_addLeft_liftN (m := M) (a := ι.nparams) (c := 0) ((aux.params q).instSelf η)
     have he'_eq : e' =
         (E.allFieldTele η Level.param ps₀ (.inr a) c).pi
           ((E.allIhTele η Level.param ps₀ ms₀ (.inr a) c).pi
@@ -1868,127 +2144,19 @@ theorem kAuxCaseFnTypeExpr_spec {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ n pos 
       dsimp only [e', Env.allCaseFnType, Env.allCaseTele, Ctx.pi]
       rw [Tele.foldr_append]
     rw [he'_eq, ← kPiTele_append]
-    have hord : KTele.Denotes E ι.nlevels (M + ι.nparams)
-        (M + ι.nparams + (aux.containerSig.ctors aux.sort c').nfields)
-        (Array.ofFn fun f : Fin (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size =>
-          ((kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary[f]).type.instSubst
-            (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params f.val)
-        (((E.get aux.head).block.ctors aux.sort c').ordinaryFieldTele aux.head
-          ((E.get η).block.auxLevels a Level.param) ((E.get η).block.auxParams η a Level.param ps₀)) := by
-      refine ⟨by simp [hkcAden.ordinarySize], fun j hj => ?_⟩
-      have hj' : j < (aux.containerSig.ctors aux.sort c').nfields := by omega
-      simp only [Array.getElem_ofFn, Ctor.ordinaryFieldTele,
-        Ctor.ordinaryFieldTeleAux_entry (f := ⟨j, hj'⟩), hauxLs_eq, hauxPs_eq]
-      have hinst := KExpr.instSubst_denotes hauxden.levelsSize hrlsAux hauxden.paramsSize
-        hauxden.params (c := j) (hkcAden.ordinary ⟨j, hj'⟩).type
-      have hwk := hinst.wkLeftAt (m := M)
-      rw [Expr.rename_subst_liftN_addLeft] at hwk
-      exact hwk
-    have hrec : KTele.Denotes E ι.nlevels
-        (M + ι.nparams + (aux.containerSig.ctors aux.sort c').nfields)
-        (M + ι.nparams + (aux.containerSig.ctors aux.sort c').nfields +
-          (aux.containerSig.ctors aux.sort c').nrecFields)
-        (Array.ofFn fun r : Fin (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive.size =>
-          ((kRecFieldTypeExpr (kI.auxSorts[a.val]).containerPos kIa
-            (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size
-            (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive[r]).instSubst
-              (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params
-              (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size).lift 0 r.val)
-        (((E.get aux.head).block.ctors aux.sort c').recursiveFieldTeleAux (E.get aux.head).block aux.head
-          ((E.get η).block.auxLevels a Level.param)
-          (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
-            (aux.containerSig.ctors aux.sort c').nfields)
-          (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0)
-          (aux.containerSig.ctors aux.sort c').nrecFields le_rfl) := by
-      refine ⟨by simp [hkcAden.recursiveSize], fun r hr => ?_⟩
-      have hr' : r < (aux.containerSig.ctors aux.sort c').nrecFields := by omega
-      have hr'' : r < (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive.size := by
-        rw [hkcAden.recursiveSize]; exact hr'
-      simp only [Array.getElem_ofFn]
-      dsimp only [Ctor.recursiveFieldTeleAux]
-      rw [Ctx.entry_ofTypes (f := ⟨r, hr'⟩)]
-      obtain ⟨(rfe' : Expr ζ aux.containerSig.nlevels
-          (aux.containerSig.nparams + (aux.containerSig.ctors aux.sort c').nfields)), hrfeDen, hrfeEq⟩ :=
-        kRecFieldTypeExpr_spec hauxden.containerLookup hkIa_den (s := aux.sort) (c := c') ⟨r, hr'⟩
-          ((E.get η).block.auxLevels a Level.param)
-          (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
-            (aux.containerSig.ctors aux.sort c').nfields)
-          (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0)
-      have hrfeDen' : KExpr.Denotes E aux.containerSig.nlevels
-          (aux.containerSig.nparams + (aux.containerSig.ctors aux.sort c').nfields)
-          (kRecFieldTypeExpr (kI.auxSorts[a.val]).containerPos kIa
-            (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size
-            ((kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive[r]'hr'')) rfe' := by
-        rw [hkcAden.ordinarySize]
-        simpa [hkcA_eq] using hrfeDen
-      have hinst := KExpr.instSubst_denotes hauxden.levelsSize hrlsAux hauxden.paramsSize
-        hauxden.params (c := (aux.containerSig.ctors aux.sort c').nfields) hrfeDen'
-      have hwk := KExpr.lift0_denotes (d := r)
-        (hinst.wkLeftAt (m := M) (a := ι.nparams) (k := (aux.containerSig.ctors aux.sort c').nfields))
-      have heq_rec : ((((E.get aux.head).block.ctors aux.sort c').recursive ⟨r, hr'⟩).instantiatedType
-          (E.get aux.head).block aux.head ((E.get η).block.auxLevels a Level.param)
-          (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
-            (aux.containerSig.ctors aux.sort c').nfields)
-          (Fin.append (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
-            (aux.containerSig.ctors aux.sort c').nfields)
-            (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0))) =
-          (Expr.subst
-            (Subst.liftN (fun q => (aux.params q).instSelf η)
-              (aux.containerSig.ctors aux.sort c').nfields)
-            (rfe'{fun j => (⟦rlsAux j⟧ : Level ι.nlevels)})).rename
-            (addLeftRen M ι.nparams (aux.containerSig.ctors aux.sort c').nfields) := by
-        change ((E.get aux.head).block.ctors aux.sort c').recursiveFieldExpr
-          (E.get aux.head).block aux.head ((E.get η).block.auxLevels a Level.param)
-          (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
-            (aux.containerSig.ctors aux.sort c').nfields)
-          (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0) ⟨r, hr'⟩ = _
-        rw [← hrfeEq, Expr.rename_subst_liftN_addLeft, hauxLs_eq]
-        congr 1; funext v
-        cases v using Fin.addCases with
-        | left q => simp only [Fin.append_left, Fin.val_castAdd, subst_liftN_apply_bd, q.isLt, ↓reduceDIte, hauxPs_eq]
-        | right f =>
-          simp only [Fin.append_right, Fin.val_natAdd, subst_liftN_apply_bd,
-            show ¬ (aux.containerSig.nparams + f.val < aux.containerSig.nparams) by omega,
-            ↓reduceDIte, Expr.boundVars]
-          congr 1; apply Fin.ext; simp
-      change KExpr.Denotes E ι.nlevels _ _
-        (((((E.get aux.head).block.ctors aux.sort c').recursive ⟨r, hr'⟩).instantiatedType
-          (E.get aux.head).block aux.head ((E.get η).block.auxLevels a Level.param)
-          (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
-            (aux.containerSig.ctors aux.sort c').nfields)
-          (Fin.append (fun p => ((E.get η).block.auxParams η a Level.param ps₀ p).wkN
-            (aux.containerSig.ctors aux.sort c').nfields)
-            (Expr.boundVars (M + ι.nparams) (aux.containerSig.ctors aux.sort c').nfields 0))).wkN r)
-      rw [heq_rec]
-      exact (congrArg (fun x => KExpr.Denotes E ι.nlevels _
-        (KExpr.lift 0 r (KExpr.instSubst (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params x _)) _)
-        hkcAden.ordinarySize).mpr hwk
-    have hfield : KTele.Denotes E ι.nlevels (M + ι.nparams)
-        (M + ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)
-        ((Array.ofFn fun f : Fin (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size =>
-            ((kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary[f]).type.instSubst
-              (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params f.val) ++
-          Array.ofFn fun r : Fin (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive.size =>
-            ((kRecFieldTypeExpr (kI.auxSorts[a.val]).containerPos kIa
-              (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size
-              (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).recursive[r]).instSubst
-                (kI.auxSorts[a.val]).levels (kI.auxSorts[a.val]).params
-                (kIa.ctors[(kI.auxSorts[a.val]).sort][c.val]).ordinary.size).lift 0 r.val)
-        (E.allFieldTele η Level.param ps₀ (.inr a) c) :=
-      (hord.append hrec).castEnd (by rw [harity_eq.1, harity_eq.2])
-    exact kPiTele_denotes hfield (kPiTele_denotes
+    exact kPiTele_denotes (auxCase_field_denotes hden a c hkIa_den) (kPiTele_denotes
       (auxCase_ih_denotes hden a c hkIa_den)
       (auxCase_ret_denotes hden a c hkIa_den))
   · dsimp only [e']
     rw [Env.allCaseFnType_instL, Env.allCaseFnType_subst]
     congr 1
     · funext p
-      simp only [ps₀, InstLevel.inst_tuple, Expr.inst_var, Expr.subst]
+      dsimp only [ps₀, InstLevel.inst_tuple]; rw [Expr.inst_var]; dsimp only [Expr.subst]
       have hfin : (⟨M + p.val, by omega⟩ : Fin (M + ι.nparams)) = Fin.natAdd M p := Fin.ext rfl
       rw [hfin, Fin.append_right]
     · funext t
       change ((ms₀ t){ls}).subst (Fin.append (flattenMotives ms) ps) = ms t
-      simp only [ms₀, Expr.inst_var, Expr.subst]
+      dsimp only [ms₀]; rw [Expr.inst_var]; dsimp only [Expr.subst]
       have hfin : (⟨ι.motiveIdx t, by have := ι.motiveIdx_lt t; omega⟩ : Fin (M + ι.nparams)) =
           Fin.castAdd ι.nparams ⟨ι.motiveIdx t, ι.motiveIdx_lt t⟩ := Fin.ext rfl
       rw [hfin, Fin.append_left, flattenMotives_motiveIdx]

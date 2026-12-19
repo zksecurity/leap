@@ -7,7 +7,7 @@ public import Metalean.SetSemantics.Consistency.RelativeSoundness
 /-!
 # Consistency under the standard axioms
 
-Milestone 1a §7: `StandardAxioms` and `K_consistent`.
+`StandardAxioms` and `K_consistent`.
 -/
 
 @[expose] public section
@@ -39,34 +39,39 @@ def StandardAxioms (P : Pred) : Prop :=
 
 private theorem expr_map_eq_sort {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
     {e : Expr ζ₁ ℓ n} {l : Level ℓ} (h : e.map pre = .sort l) : e = .sort l := by
-  cases e <;> simp [Expr.map] at h
-  exact congrArg Expr.sort h
+  cases e with
+  | sort l' => cases h; rfl
+  | _ => cases h
 
 private theorem expr_map_eq_var {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
     {e : Expr ζ₁ ℓ n} {v : Var n} (h : e.map pre = .var v) : e = .var v := by
-  cases e <;> simp [Expr.map] at h
-  exact congrArg Expr.var h
+  cases e with
+  | var v' => cases h; rfl
+  | _ => cases h
 
 private theorem expr_map_eq_forallE {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
     {e : Expr ζ₁ ℓ n} {A : Expr ζ₂ ℓ n} {B : Expr ζ₂ ℓ (n + 1)}
     (h : e.map pre = .forallE A B) :
     ∃ A₀ B₀, e = .forallE A₀ B₀ ∧ A₀.map pre = A ∧ B₀.map pre = B := by
-  cases e <;> simp [Expr.map] at h
-  exact ⟨_, _, rfl, h.1, h.2⟩
+  cases e with
+  | forallE A₀ B₀ => cases h; exact ⟨A₀, B₀, rfl, rfl, rfl⟩
+  | _ => cases h
 
 private theorem expr_map_eq_lam {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
     {e : Expr ζ₁ ℓ n} {A : Expr ζ₂ ℓ n} {b : Expr ζ₂ ℓ (n + 1)}
     (h : e.map pre = .lam A b) :
     ∃ A₀ b₀, e = .lam A₀ b₀ ∧ A₀.map pre = A ∧ b₀.map pre = b := by
-  cases e <;> simp [Expr.map] at h
-  exact ⟨_, _, rfl, h.1, h.2⟩
+  cases e with
+  | lam A₀ b₀ => cases h; exact ⟨A₀, b₀, rfl, rfl, rfl⟩
+  | _ => cases h
 
 private theorem expr_map_eq_app {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
     {e : Expr ζ₁ ℓ n} {f a : Expr ζ₂ ℓ n}
     (h : e.map pre = .app f a) :
     ∃ f₀ a₀, e = .app f₀ a₀ ∧ f₀.map pre = f ∧ a₀.map pre = a := by
-  cases e <;> simp [Expr.map] at h
-  exact ⟨_, _, rfl, h.1, h.2⟩
+  cases e with
+  | app f₀ a₀ => cases h; exact ⟨f₀, a₀, rfl, rfl, rfl⟩
+  | _ => cases h
 
 private theorem expr_map_eq_ind {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
     {e : Expr ζ₁ ℓ n} {ι : IndSig} {η : Head ζ₂ (.inductive ι)} {s : Fin ι.nsorts}
@@ -77,30 +82,29 @@ private theorem expr_map_eq_ind {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {�
       (is₀ : Fin (ι.nindices s) → Expr ζ₁ ℓ n),
       e = .ind η₀ s ls ps₀ is₀ ∧ η₀.map pre = η ∧
       (∀ p, (ps₀ p).map pre = ps p) ∧ (∀ i, (is₀ i).map pre = is i) := by
-  cases e <;> simp [Expr.map] at h
-  rename_i ι₀ η₀ s₀ ls₀ ps₀ is₀
-  obtain ⟨rfl, hη, hs, hls, hps, his⟩ := h
-  cases hs; cases hls
-  simp only [heq_eq_eq] at hη hps his
-  refine ⟨η₀, ps₀, is₀, rfl, hη, fun p => congrFun hps p, fun i => congrFun his i⟩
+  cases e with
+  | ind η₀ s₀ ls₀ ps₀ is₀ =>
+    cases h
+    exact ⟨η₀, ps₀, is₀, rfl, rfl, fun _ => rfl, fun _ => rfl⟩
+  | _ => cases h
 
 private theorem expr_map_eq_quot {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
     {e : Expr ζ₁ ℓ n} {η : Head ζ₂ .quot} {u : Level ℓ} {α r : Expr ζ₂ ℓ n}
     (h : e.map pre = .quot η u α r) :
     ∃ (η₀ : Head ζ₁ .quot) (α₀ r₀ : Expr ζ₁ ℓ n),
       e = .quot η₀ u α₀ r₀ ∧ η₀.map pre = η ∧ α₀.map pre = α ∧ r₀.map pre = r := by
-  cases e <;> simp [Expr.map] at h
-  obtain ⟨hη, rfl, hα, hr⟩ := h
-  exact ⟨_, _, _, rfl, hη, hα, hr⟩
+  cases e with
+  | quot η₀ u₀ α₀ r₀ => cases h; exact ⟨η₀, α₀, r₀, rfl, rfl, rfl, rfl⟩
+  | _ => cases h
 
 private theorem expr_map_eq_quotMk {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} {ℓ n : Nat}
     {e : Expr ζ₁ ℓ n} {η : Head ζ₂ .quot} {u : Level ℓ} {α r a : Expr ζ₂ ℓ n}
     (h : e.map pre = .quotMk η u α r a) :
     ∃ (η₀ : Head ζ₁ .quot) (α₀ r₀ a₀ : Expr ζ₁ ℓ n),
       e = .quotMk η₀ u α₀ r₀ a₀ ∧ η₀.map pre = η ∧ α₀.map pre = α ∧ r₀.map pre = r ∧ a₀.map pre = a := by
-  cases e <;> simp [Expr.map] at h
-  obtain ⟨hη, rfl, hα, hr, ha⟩ := h
-  exact ⟨_, _, _, _, rfl, hη, hα, hr, ha⟩
+  cases e with
+  | quotMk η₀ u₀ α₀ r₀ a₀ => cases h; exact ⟨η₀, α₀, r₀, a₀, rfl, rfl, rfl, rfl, rfl⟩
+  | _ => cases h
 
 private theorem tele_eq_nil {α : Nat → Type*} {a : Nat} (t : Tele α a a) : t = .nil := by
   cases t with
@@ -342,12 +346,12 @@ private theorem expr_rename_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} 
     obtain ⟨A₀, b₀, rfl, hA, hb⟩ := expr_map_eq_lam h
     obtain ⟨A₁, rfl, hA₁⟩ := ihA r hs.1 hA
     obtain ⟨b₁, rfl, hb₁⟩ := ihb r.lift hs.2 hb
-    exact ⟨.lam A₁ b₁, rfl, by simp [Expr.map, hA₁, hb₁]⟩
+    exact ⟨.lam A₁ b₁, rfl, by change Expr.lam (A₁.map pre) (b₁.map pre) = _; rw [hA₁, hb₁]⟩
   | forallE A B ihA ihB =>
     obtain ⟨A₀, B₀, rfl, hA, hB⟩ := expr_map_eq_forallE h
     obtain ⟨A₁, rfl, hA₁⟩ := ihA r hs.1 hA
     obtain ⟨B₁, rfl, hB₁⟩ := ihB r.lift hs.2 hB
-    exact ⟨.forallE A₁ B₁, rfl, by simp [Expr.map, hA₁, hB₁]⟩
+    exact ⟨.forallE A₁ B₁, rfl, by change Expr.forallE (A₁.map pre) (B₁.map pre) = _; rw [hA₁, hB₁]⟩
   | ind η s ls ps is ihp ihi =>
     obtain ⟨η₀, ps₀, is₀, rfl, hη, hps, his⟩ := expr_map_eq_ind h
     have hp := fun p => ihp p r (hs.1 p) (hps p)
@@ -355,19 +359,25 @@ private theorem expr_rename_of_map {ζ₁ ζ₂ : Sigs} {pre : ζ₁ ⟶ ζ₂} 
     choose ps₁ hpsR hpsM using hp
     choose is₁ hisR hisM using hi
     refine ⟨.ind η₀ s ls ps₁ is₁, ?_, ?_⟩
-    · simp [Expr.rename, funext hpsR, funext hisR]
-    · simp [Expr.map, hη, funext hpsM, funext hisM]
+    · change Expr.ind η₀ s ls ps₀ is₀ = Expr.ind η₀ s ls (fun p => (ps₁ p).rename r) (fun i => (is₁ i).rename r)
+      congr 1
+      · funext p; exact hpsR p
+      · funext i; exact hisR i
+    · change Expr.ind (η₀.map pre) s ls (fun p => (ps₁ p).map pre) (fun i => (is₁ i).map pre) = Expr.ind η s ls ps is
+      rw [hη]; congr 1
+      · funext p; exact hpsM p
+      · funext i; exact hisM i
   | quot η u α r' ihα ihr =>
     obtain ⟨η₀, α₀, r₀, rfl, hη, hα, hr⟩ := expr_map_eq_quot h
     obtain ⟨α₁, rfl, hα₁⟩ := ihα r hs.1 hα
     obtain ⟨r₁, rfl, hr₁⟩ := ihr r hs.2 hr
-    exact ⟨.quot η₀ u α₁ r₁, rfl, by simp [Expr.map, hη, hα₁, hr₁]⟩
+    exact ⟨.quot η₀ u α₁ r₁, rfl, by change Expr.quot (η₀.map pre) u (α₁.map pre) (r₁.map pre) = _; rw [hη, hα₁, hr₁]⟩
   | quotMk η u α r' a ihα ihr iha =>
     obtain ⟨η₀, α₀, r₀, a₀, rfl, hη, hα, hr, ha⟩ := expr_map_eq_quotMk h
     obtain ⟨α₁, rfl, hα₁⟩ := ihα r hs.1 hα
     obtain ⟨r₁, rfl, hr₁⟩ := ihr r hs.2.1 hr
     obtain ⟨a₁, rfl, ha₁⟩ := iha r hs.2.2 ha
-    exact ⟨.quotMk η₀ u α₁ r₁ a₁, rfl, by simp [Expr.map, hη, hα₁, hr₁, ha₁]⟩
+    exact ⟨.quotMk η₀ u α₁ r₁ a₁, rfl, by change Expr.quotMk (η₀.map pre) u (α₁.map pre) (r₁.map pre) (a₁.map pre) = _; rw [hη, hα₁, hr₁, ha₁]⟩
   | app _ _ | const _ _ | ctor _ _ _ _ _ _ | recr _ _ _ _ _ _ _ _ _ _
   | quotLift _ _ _ _ _ _ _ _ | quotInd _ _ _ _ _ _ _ | letE _ _ _ => cases hs
 
@@ -633,12 +643,13 @@ private theorem eqHeadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {ℓ n :
   have hret : (indHeadSpec E ηeq ⟨0, by decide⟩ ls).ret.subst ![β, x, y] = .sort .zero := by
     simp [indHeadSpec, heq, Eq.block]
   rw [hret] at h'
-  convert h' using 1
-  simp only [indHeadSpec, Quot.eqApp, Expr.subst, ls]
-  congr 1
-  · funext i; match i with | ⟨0, _⟩ => rfl
-  · funext p; match p with | ⟨0, _⟩ => rfl | ⟨1, _⟩ => rfl
-  · funext i; match i with | ⟨0, _⟩ => rfl
+  have hbody : (indHeadSpec E ηeq ⟨0, by decide⟩ ls).body.subst ![β, x, y] = Quot.eqApp ηeq l β x y := by
+    change Expr.ind ηeq ⟨0, by decide⟩ ls _ _ = Expr.ind ηeq ⟨0, by decide⟩ ![l] ![β, x] ![y]
+    congr 1
+    · funext i; match i with | ⟨0, _⟩ => rfl
+    · funext p; match p with | ⟨0, _⟩ => rfl | ⟨1, _⟩ => rfl
+    · funext i; match i with | ⟨0, _⟩ => rfl
+  rwa [hbody] at h'
 
 private theorem iffHeadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {n : Nat}
     {ηiff : Head ζ (.inductive Iff.sig)} (hiff : (E.get ηiff).block = Iff.block)
@@ -663,10 +674,12 @@ private theorem iffHeadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {n : Na
   have hret : (indHeadSpec E ηiff ⟨0, by decide⟩ ![]).ret.subst ![a, b] = .sort .zero := by
     simp [indHeadSpec, hiff, Iff.block]
   rw [hret] at h'
-  convert h' using 1
-  simp only [indHeadSpec, Expr.subst]
-  congr 1
-  funext p; match p with | ⟨0, _⟩ => rfl | ⟨1, _⟩ => rfl
+  have hbody : (indHeadSpec E ηiff ⟨0, by decide⟩ ![]).body.subst ![a, b] =
+      .ind ηiff ⟨0, by decide⟩ ![] ![a, b] ![] := by
+    change Expr.ind ηiff ⟨0, by decide⟩ ![] _ _ = Expr.ind ηiff ⟨0, by decide⟩ ![] ![a, b] ![]
+    congr 1
+    · funext p; match p with | ⟨0, _⟩ => rfl | ⟨1, _⟩ => rfl
+  rwa [hbody] at h'
 
 private theorem nonemptyHeadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {n : Nat}
     {ηne : Head ζ (.inductive Nonempty.sig)} (hne : (E.get ηne).block = Nonempty.block)
@@ -691,10 +704,12 @@ private theorem nonemptyHeadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {n
   have hret : (indHeadSpec E ηne ⟨0, by decide⟩ ls).ret.subst ![α] = .sort .zero := by
     simp [indHeadSpec, hne, Nonempty.block]
   rw [hret] at h'
-  convert h' using 1
-  simp only [indHeadSpec, Expr.subst, ls]
-  congr 1
-  · funext p; match p with | ⟨0, _⟩ => rfl
+  have hbody : (indHeadSpec E ηne ⟨0, by decide⟩ ls).body.subst ![α] =
+      .ind ηne ⟨0, by decide⟩ (fun _ => .param 0) ![α] ![] := by
+    change Expr.ind ηne ⟨0, by decide⟩ (fun _ => .param 0) _ _ = Expr.ind ηne ⟨0, by decide⟩ (fun _ => .param 0) ![α] ![]
+    congr 1
+    · funext p; match p with | ⟨0, _⟩ => rfl
+  rwa [hbody] at h'
 
 private theorem propextReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     {ηeq : Head ζ (.inductive Eq.sig)} {ηiff : Head ζ (.inductive Iff.sig)}
@@ -705,16 +720,20 @@ private theorem propextReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
   have hΓ1 : E[Γ1] ⊢ ok := (.nil : E[.nil] ⊢ ok).snoc ⟨_, .sortDF⟩
   have hΓ2 : E[Γ2] ⊢ ok := hΓ1.snoc ⟨_, .sortDF⟩
   have ha2 : E[Γ2] ⊢ (#0 : Expr ζ 0 2) : .prop := by
-    simpa [Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename] using hΓ2.var ⟨0, by decide⟩
+    have h := hΓ2.var ⟨0, by decide⟩
+    exact h
   have hb2 : E[Γ2] ⊢ (#1 : Expr ζ 0 2) : .prop := by
-    simpa [Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename] using hΓ2.var ⟨1, by decide⟩
+    have h := hΓ2.var ⟨1, by decide⟩
+    exact h
   have hIff := iffHeadExpr_conv hE hiff hΓ2 ha2 hb2
   let Γ3 := Γ2.snoc (.app (.app (iffHeadExpr ηiff).wkClosed #0) #1)
   have hΓ3 : E[Γ3] ⊢ ok := hΓ2.snoc ⟨_, hIff.left⟩
   have ha3 : E[Γ3] ⊢ (#0 : Expr ζ 0 3) : .prop := by
-    simpa [Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename] using hΓ3.var ⟨0, by decide⟩
+    have h := hΓ3.var ⟨0, by decide⟩
+    exact h
   have hb3 : E[Γ3] ⊢ (#1 : Expr ζ 0 3) : .prop := by
-    simpa [Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename] using hΓ3.var ⟨1, by decide⟩
+    have h := hΓ3.var ⟨1, by decide⟩
+    exact h
   have hEq : E[Γ3] ⊢ .app (.app (.app (eqHeadExpr ηeq (.succ .zero)).wkClosed .prop) #0) #1 ≡
       .ind ηeq ⟨0, by decide⟩ (fun _ => .succ .zero) ![.prop, #0] ![#1] : .sort .zero := by
     have h := eqHeadExpr_conv hE (.succ .zero) heq hΓ3 .sortDF ha3 hb3
@@ -736,7 +755,8 @@ private theorem choiceReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
   let Γ2 := Γ1.snoc (.app (nonemptyHeadExpr ηne).wkClosed #0)
   have hΓ2 : E[Γ2] ⊢ ok := hΓ1.snoc ⟨_, hNe.left⟩
   have hα2 : E[Γ2] ⊢ (#0 : Expr ζ 1 2) : .sort u := by
-    simpa [Γ2, Γ1, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename] using hΓ2.var ⟨0, by decide⟩
+    have h := hΓ2.var ⟨0, by decide⟩
+    exact h
   refine pi_conv .sortDF (IsType.typeEq ⟨_, .sortDF⟩) ?_
   exact pi_conv hNe.left (TypeEq.ofDefEq hNe) (IsType.typeEq ⟨_, hα2⟩)
 
@@ -748,33 +768,34 @@ private theorem quotSoundReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
   let Γ2 : Ctx ζ 1 0 2 := #t[.sort u, Quot.relType #0]
   have hΓ2 : E[Γ2] ⊢ ok := ctx_alpha_rel_ok u
   have hα2 : E[Γ2] ⊢ (#0 : Expr ζ 1 2) : .sort u := by
-    simpa [Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename] using hΓ2.var ⟨0, by decide⟩
+    have h := hΓ2.var ⟨0, by decide⟩
+    exact h
   let Γ3 := Γ2.snoc #0
   have hΓ3 : E[Γ3] ⊢ ok := hΓ2.snoc ⟨_, hα2⟩
   have hα3 : E[Γ3] ⊢ (#0 : Expr ζ 1 3) : .sort u := by
-    simpa [Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename] using hΓ3.var ⟨0, by decide⟩
+    have h := hΓ3.var ⟨0, by decide⟩
+    exact h
   let Γ4 := Γ3.snoc #0
   have hΓ4 : E[Γ4] ⊢ ok := hΓ3.snoc ⟨_, hα3⟩
   have hα4 : E[Γ4] ⊢ (#0 : Expr ζ 1 4) : .sort u := by
-    simpa [Γ4, Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename] using hΓ4.var ⟨0, by decide⟩
+    have h := hΓ4.var ⟨0, by decide⟩
+    exact h
   have hr4 : E[Γ4] ⊢ (#1 : Expr ζ 1 4) : Quot.relType #0 := by
-    simpa [Γ4, Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Ren.lift,
-      Quot.relType] using hΓ4.var ⟨1, by decide⟩
+    have h := hΓ4.var ⟨1, by decide⟩
+    exact h
   have hx4 : E[Γ4] ⊢ (#2 : Expr ζ 1 4) : #0 := by
-    simpa [Γ4, Γ3, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ4.var ⟨2, by decide⟩
+    have h := hΓ4.var ⟨2, by decide⟩
+    exact h
   have hy4 : E[Γ4] ⊢ (#3 : Expr ζ 1 4) : #0 := by
-    simpa [Γ4, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ4.var ⟨3, by decide⟩
+    have h := hΓ4.var ⟨3, by decide⟩
+    exact h
   have hrel4 : E[Γ4] ⊢ .app (.app #1 #2) #3 : .sort .zero := rel_app2 hα4 hr4 hx4 hy4
   let Γ5 := Γ4.snoc (.app (.app #1 #2) #3)
   have hΓ5 : E[Γ5] ⊢ ok := hΓ4.snoc ⟨_, hrel4⟩
-  have hg50 : Γ5.get ⟨0, by decide⟩ = .sort u := by
-    simp [Γ5, Γ4, Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename]
-  have hg51 : Γ5.get ⟨1, by decide⟩ = Quot.relType #0 := by
-    simp [Γ5, Γ4, Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Ren.lift, Quot.relType]
-  have hg52 : Γ5.get ⟨2, by decide⟩ = #0 := by
-    simp [Γ5, Γ4, Γ3, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
-  have hg53 : Γ5.get ⟨3, by decide⟩ = #0 := by
-    simp [Γ5, Γ4, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+  have hg50 : Γ5.get ⟨0, by decide⟩ = .sort u := rfl
+  have hg51 : Γ5.get ⟨1, by decide⟩ = Quot.relType #0 := rfl
+  have hg52 : Γ5.get ⟨2, by decide⟩ = #0 := rfl
+  have hg53 : Γ5.get ⟨3, by decide⟩ = #0 := rfl
   have hQ5 := qApp_conv hE ηquot u (by omega) hΓ5 (tyArgs_typed ηquot u (by omega) hΓ5 hg50 hg51)
   obtain ⟨hTeleM, hBodyM⟩ := quotHeadSpec_wf hE (quotHeadSpec_mk E ηquot u)
   have hMkX := saturate hE hΓ5 (quotMkSpec ηquot u) hTeleM hBodyM
@@ -840,7 +861,7 @@ private theorem quotSoundReadExpr_conv {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
 
 private theorem read_bound_c {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
     {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup} {n m : Nat}
-    {Ξ : LocalTele ζ ps.length n m} {φ : Nat → Option (Var n)} {i : Nat} {v : Var n}
+    {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)} {i : Nat} {v : Var n}
     (hlt : i < n) (hv : v.val = n - 1 - i) :
     Reads E R ρ ps hnd Ξ φ (.bound i) (.var v) := by
   have : v = ⟨n - 1 - i, by omega⟩ := Fin.ext hv
@@ -849,7 +870,7 @@ private theorem read_bound_c {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre 
 
 private theorem reads_const_coord {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup}
-    {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ : Nat → Option (Var n)}
+    {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)}
     {c : Name} {us : List ULevel} {e : Expr ζ ps.length n}
     (h : Reads E R ρ ps hnd Ξ φ (.const c us) e) :
     ∃ rc, ρ.coord c = some rc := by
@@ -858,6 +879,35 @@ private theorem reads_const_coord {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
   obtain ⟨rc, hrc, _⟩ := hhd
   exact ⟨rc, hrc⟩
 
+private theorem expectedType_propext_eq :
+    expectedType `propext List.nil =
+    .pi (.sort .zero)
+      (.pi (.sort .zero)
+        (.pi (.app (.app (.const `Iff List.nil) (.bound 1)) (.bound 0))
+          (.app (.app (.app (.const `Eq ([.succ .zero])) (.sort .zero)) (.bound 2)) (.bound 1)))) :=
+  rfl
+
+private theorem expectedType_choice_eq (u : Name) :
+    expectedType `Classical.choice ([u]) =
+    .pi (.sort (.param u))
+      (.pi (.app (.const `Nonempty ([.param u])) (.bound 0)) (.bound 1)) :=
+  rfl
+
+private theorem expectedType_quotSound_eq (u : Name) :
+    expectedType `Quot.sound ([u]) =
+    .pi (.sort (.param u))
+      (.pi (.pi (.bound 0) (.pi (.bound 1) (.sort .zero)))
+        (.pi (.bound 1)
+          (.pi (.bound 2)
+            (.pi (.app (.app (.bound 2) (.bound 1)) (.bound 0))
+              (.app
+                (.app
+                  (.app (.const `Eq ([.param u]))
+                    (.app (.app (.const `Quot ([.param u])) (.bound 4)) (.bound 3)))
+                  (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 2)))
+                (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 1))))))) :=
+  rfl
+
 private theorem reads_propext_eq (P : Pred) {ty : Expr P.ζ 0 0}
     (hR : Reads P.E .all P.ρ List.nil List.nodup_nil .nil (fun _ => none)
       (expectedType `propext List.nil) ty) :
@@ -865,7 +915,7 @@ private theorem reads_propext_eq (P : Pred) {ty : Expr P.ζ 0 0}
       (P.E.get ηeq).block = Eq.block ∧ (P.E.get ηiff).block = Iff.block ∧
       ty = propextReadExpr ηeq ηiff := by
   have hco : (∃ rcIff, P.ρ.coord `Iff = some rcIff) ∧ (∃ rcEq, P.ρ.coord `Eq = some rcEq) := by
-    simp only [expectedType] at hR
+    rw [expectedType_propext_eq] at hR
     cases hR with | pi _ hR =>
     cases hR with | pi _ hR =>
     cases hR with | pi hIffR hEqR =>
@@ -891,7 +941,7 @@ private theorem reads_propext_eq (P : Pred) {ty : Expr P.ζ 0 0}
     congr 1; congr 1; funext i; match i with | ⟨0, _⟩ => rfl
   have hFwd : Reads P.E .all P.ρ List.nil List.nodup_nil .nil (fun _ => none)
       (expectedType `propext List.nil) (propextReadExpr ηeq ηiff) := by
-    simp only [expectedType, propextReadExpr]
+    rw [expectedType_propext_eq]; simp only [propextReadExpr]
     exact .pi (.sort .zero) (.pi (.sort .zero)
       (.pi (.app (.app (.const .nil hhdIff) (read_bound_c (by decide) (by decide)))
           (read_bound_c (by decide) (by decide)))
@@ -899,7 +949,7 @@ private theorem reads_propext_eq (P : Pred) {ty : Expr P.ζ 0 0}
           (read_bound_c (by decide) (by decide)))
           (read_bound_c (by decide) (by decide)))))
   have hnp : Term.NoProj (expectedType `propext List.nil) := by
-    simp [expectedType, Term.NoProj]
+    rw [expectedType_propext_eq]; simp [Term.NoProj]
   exact ⟨ηeq, ηiff, hblkEq, hblkIff, Reads.det_noProj hnp hR hFwd⟩
 
 private theorem reads_choice_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
@@ -908,7 +958,7 @@ private theorem reads_choice_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
     ∃ ηne : Head P.ζ (.inductive Nonempty.sig),
       (P.E.get ηne).block = Nonempty.block ∧ ty = choiceReadExpr ηne := by
   have hco : ∃ rcNe, P.ρ.coord `Nonempty = some rcNe := by
-    simp only [expectedType] at hR
+    rw [expectedType_choice_eq] at hR
     cases hR with | pi _ hR =>
     cases hR with | pi hNeR _ =>
     cases hNeR with | app hNeC _ =>
@@ -922,12 +972,12 @@ private theorem reads_choice_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
     congr 1; congr 1; funext i; match i with | ⟨0, _⟩ => rfl
   have hFwd : Reads P.E .all P.ρ ([u]) (List.nodup_singleton u) .nil (fun _ => none)
       (expectedType `Classical.choice ([u])) (choiceReadExpr ηne) := by
-    simp only [expectedType, choiceReadExpr]
+    rw [expectedType_choice_eq]; simp only [choiceReadExpr]
     exact .pi (.sort (.param ⟨0, by simp⟩))
       (.pi (.app (.const (.cons (.param ⟨0, by simp⟩) .nil) hhdNe) (read_bound_c (by decide) (by decide)))
         (read_bound_c (by decide) (by decide)))
   have hnp : Term.NoProj (expectedType `Classical.choice ([u])) := by
-    simp [expectedType, Term.NoProj]
+    rw [expectedType_choice_eq]; simp [Term.NoProj]
   exact ⟨ηne, hblkNe, Reads.det_noProj hnp hR hFwd⟩
 
 private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
@@ -938,7 +988,7 @@ private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
   have hco : (∃ rcEq, P.ρ.coord `Eq = some rcEq) ∧
       (∃ rcQ, P.ρ.coord `Quot = some rcQ) ∧
       (∃ rcMk, P.ρ.coord `Quot.mk = some rcMk) := by
-    simp only [expectedType] at hR
+    rw [expectedType_quotSound_eq] at hR
     cases hR with | pi _ hR =>
     cases hR with | pi _ hR =>
     cases hR with | pi _ hR =>
@@ -971,7 +1021,7 @@ private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
     simp [Roles.head, hcoMk, Roles.denote, quotHeadSpec_mk]
   have hFwd : Reads P.E .all P.ρ ([u]) (List.nodup_singleton u) .nil (fun _ => none)
       (expectedType `Quot.sound ([u])) (quotSoundReadExpr ηeq ηquot) := by
-    simp only [expectedType, quotSoundReadExpr, Quot.relType]
+    rw [expectedType_quotSound_eq]; simp only [quotSoundReadExpr, Quot.relType]
     exact .pi (.sort (.param ⟨0, by simp⟩))
       (.pi (.pi (read_bound_c (by decide) (by decide))
           (.pi (read_bound_c (by decide) (by decide)) (.sort .zero)))
@@ -991,7 +1041,7 @@ private theorem reads_quotSound_eq (P : Pred) {u : Name} {ty : Expr P.ζ 1 0}
                   (read_bound_c (by decide) (by decide))) (read_bound_c (by decide) (by decide)))
                   (read_bound_c (by decide) (by decide))))))))
   have hnp : Term.NoProj (expectedType `Quot.sound ([u])) := by
-    simp [expectedType, Term.NoProj]
+    rw [expectedType_quotSound_eq]; simp [Term.NoProj]
   exact ⟨ηeq, ηquot, hblkEq, Reads.det_noProj hnp hR hFwd⟩
 
 /-! ### Discharging `StepOK Entry.SetSupported` along `P.pre` and `K_consistent` -/
@@ -1111,15 +1161,24 @@ private theorem stepOK_of_standardAxioms (P : Pred) (hax : StandardAxioms P) :
         exact .quotSound ηeq₀ ηquot₀ hblkEq₀ (quotSoundReadExpr_conv hE₀ hblkEq₀)
 
 /-- If every safe axiom row of the checked prefix is one of the three standard axioms at its
-canonical statement, no closed term of the environment has type `∀ P : Prop, P` (which implies
-`P.E.Con`). -/
-theorem K_consistent {k : K} (_h : Inv k) (P : Pred)
+canonical statement, the environment `P.E` has a Metalean set-theoretic model (`Env.Model.{0} P.E`). -/
+theorem K_model {k : K} (_h : Inv k) (P : Pred)
     (_hP : P.rows = logical (checkedPrefix k.entries))
     (hax : StandardAxioms P) :
-    ¬ ∃ e : Expr P.ζ 0 0, P.E[.nil] ⊢ e : .falseTy := by
+    Nonempty (Env.Model.{0} P.E) := by
   have hStepOK : Env.Prefix.ForallEnv (StepOK Entry.SetSupported) P.pre :=
     stepOK_of_standardAxioms P hax P.pre .refl P.supported P.wf
   obtain ⟨⟨m, _⟩⟩ := classical_model_exists_setSupported punitModel P.pre P.wf hStepOK
+  exact ⟨m⟩
+
+/-- If every safe axiom row of the checked prefix is one of the three standard axioms at its
+canonical statement, no closed term of the environment has type `∀ P : Prop, P` (which implies
+`P.E.Con`). -/
+theorem K_consistent {k : K} (h : Inv k) (P : Pred)
+    (hP : P.rows = logical (checkedPrefix k.entries))
+    (hax : StandardAxioms P) :
+    ¬ ∃ e : Expr P.ζ 0 0, P.E[.nil] ⊢ e : .falseTy := by
+  obtain ⟨m⟩ := K_model h P hP hax
   exact (model_sound P.wf m).2.1
 
 end Model

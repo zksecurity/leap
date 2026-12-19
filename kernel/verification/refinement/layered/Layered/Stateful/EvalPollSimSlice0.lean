@@ -1,0 +1,167 @@
+import Layered.Stateful.EvalPollSimSolver
+
+set_option autoImplicit false
+
+namespace Layered.Stateful.EvalPollSim.L014
+
+derive_l014_step reduction.Engine.scoped_whnf
+derive_l014_step Engine.whnf_walk
+derive_l014_step Engine.whnf_walk_loop0
+split_l014_step Engine.step 4
+split_l014_step Engine.step 2
+split_l014_step Engine.step 2
+split_l014_step Engine.step 2
+derive_l014_step Engine.step
+derive_l014_step Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once
+split_l014_step Engine.quot 16
+split_l014_step Engine.quot 8
+split_l014_step Engine.quot 16
+split_l014_step Engine.quot 8
+split_l014_step Engine.quot 16
+split_l014_step Engine.quot 8
+split_l014_step Engine.quot 16
+split_l014_step Engine.quot 8
+derive_l014_step Engine.quot
+derive_l014_step Engine.apply_many
+split_l014_step Engine.apply_many_loop0 16
+split_l014_step Engine.apply_many_loop0 8
+split_l014_step Engine.apply_many_loop0 16
+derive_l014_step Engine.apply_many_loop0
+derive_l014_step Engine.apply
+derive_l014_step Engine.eval_under_args
+derive_l014_step Engine.eval_under_args_mut
+derive_l014_step Engine.eval_memo
+derive_l014_step Engine.eval_memo_keyed
+derive_l014_step Engine.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once
+derive_l014_step Engine.eval_compound
+split_l014_step Engine.project 16
+split_l014_step Engine.project 8
+split_l014_step Engine.project 16
+split_l014_step Engine.project 8
+split_l014_step Engine.project 16
+split_l014_step Engine.project 8
+derive_l014_step Engine.project
+split_l014_step Engine.projection_type 16
+split_l014_step Engine.projection_type 8
+split_l014_step Engine.projection_type 16
+split_l014_step Engine.projection_type 8
+split_l014_step Engine.projection_type 16
+split_l014_step Engine.projection_type 8
+split_l014_step Engine.projection_type 16
+derive_l014_step Engine.projection_type
+split_l014_step Engine.projection_type_loop0 2
+split_l014_step Engine.projection_type_loop0 2
+split_l014_step Engine.projection_type_loop0 2
+split_l014_step Engine.projection_type_loop0 2
+split_l014_step Engine.projection_type_loop0 2
+split_l014_step Engine.projection_type_loop0 2
+split_l014_step Engine.projection_type_loop0 2
+split_l014_step Engine.projection_type_loop0 1
+split_l014_step Engine.projection_type_loop0 1
+derive_l014_step Engine.projection_type_loop0
+split_l014_step Engine.pi_apply 4
+derive_l014_step Engine.pi_apply
+derive_l014_step Engine.instantiate
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 3
+split_l014_step Engine.infer 2
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+split_l014_step Engine.infer 16
+split_l014_step Engine.infer 8
+derive_l014_step Engine.infer
+derive_l014_step Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once
+split_l014_step Engine.infer_compound 16
+split_l014_step Engine.infer_compound 8
+split_l014_step Engine.infer_compound 16
+split_l014_step Engine.infer_compound 8
+split_l014_step Engine.infer_compound 16
+split_l014_step Engine.infer_compound 8
+split_l014_step Engine.infer_compound 16
+split_l014_step Engine.infer_compound 8
+split_l014_step Engine.infer_compound 16
+split_l014_step Engine.infer_compound 8
+split_l014_step Engine.infer_compound 16
+split_l014_step Engine.infer_compound 8
+split_l014_step Engine.infer_compound 16
+split_l014_step Engine.infer_compound 8
+split_l014_step Engine.infer_compound 16
+split_l014_step Engine.infer_compound 8
+split_l014_step Engine.infer_compound 16
+derive_l014_step Engine.infer_compound
+derive_l014_step Engine.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once
+derive_l014_step Engine.source_sort_level
+derive_l014_step Engine.sort_level
+split_l014_step Engine.whnf 16
+split_l014_step Engine.whnf 8
+split_l014_step Engine.whnf 16
+split_l014_step Engine.whnf 8
+split_l014_step Engine.whnf 16
+split_l014_step Engine.whnf 8
+derive_l014_step Engine.whnf
+derive_l014_step Engine.observe_whnf
+derive_l014_step Engine.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once
+split_l014_step Engine.infer_compound_loop1 16
+split_l014_step Engine.infer_compound_loop1 8
+split_l014_step Engine.infer_compound_loop1 16
+split_l014_step Engine.infer_compound_loop1 8
+split_l014_step Engine.infer_compound_loop1 16
+split_l014_step Engine.infer_compound_loop1 8
+split_l014_step Engine.infer_compound_loop1 16
+split_l014_step Engine.infer_compound_loop1 8
+split_l014_step Engine.infer_compound_loop1 16
+split_l014_step Engine.infer_compound_loop1 8
+split_l014_step Engine.infer_compound_loop1 16
+derive_l014_step Engine.infer_compound_loop1
+derive_l014_step Engine.ty_value
+derive_l014_step Engine.eval
+derive_l014_step Engine.eval_leaf
+derive_l014_step Engine.local
+derive_l014_step Engine.make_local
+derive_l014_step Engine.lam_domain
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 16 including_lifts
+split_l014_step Engine.infer_compound_loop1_loop2 11 including_lifts
+derive_l014_step Engine.infer_compound_loop1_loop2
+
+end Layered.Stateful.EvalPollSim.L014

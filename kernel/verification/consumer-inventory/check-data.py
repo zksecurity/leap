@@ -46,6 +46,47 @@ def check(record, data, binaries):
         require(checksum(native / f"{name}.jsonl") == lib["recordsSha256"], f"native descriptors differ: {name}")
     operations = {s["callee"] for s in sites["typedKernelSites"]}
     operations.update(s["callee"] for s in sites["monoBoundary"] if s["callee"].startswith("leap_kernel["))
+    dispatch = sites.get("dispatch")
+    require(isinstance(dispatch, list) and len(dispatch) > 0, "dispatch must be a non-empty list")
+    command_patterns = {
+        arm["pattern"]
+        for arm in dispatch
+        if isinstance(arm, dict)
+        and isinstance(arm.get("owner"), str)
+        and isinstance(arm.get("pattern"), str)
+        and arm["owner"].split("::", 1)[1:] == ["command"]
+    }
+    cli_dispatchers = {"leap", "lake", "lean"}
+    run_program = 'Some("run-program")'
+    kernel_worker = 'Some("kernel-worker")'
+    require(run_program in command_patterns and kernel_worker in command_patterns,
+            "dispatch command arms missing required run-program or kernel-worker mode")
+    expected_root_modes = sorted(cli_dispatchers | command_patterns)
+    root_modes_list = sites.get("rootModes")
+    require(isinstance(root_modes_list, list) and root_modes_list == expected_root_modes,
+            "rootModes differs from CLI dispatchers union dispatch::command arms")
+    root_modes = set(root_modes_list)
+    internal_modes = root_modes - cli_dispatchers
+    expected_roots_by_consumer = {
+        "cli": sorted(cli_dispatchers | {run_program}),
+        "elaborator-worker": sorted(internal_modes | {run_program}),
+    }
+    mode_summary = sites.get("modeSummary")
+    require(isinstance(mode_summary, dict) and set(mode_summary) == root_modes,
+            "modeSummary keys differ from rootModes")
+    for mode_name, info in mode_summary.items():
+        require(
+            isinstance(info, dict)
+            and type(info.get("reachedNodes")) is int and info["reachedNodes"] >= 0
+            and type(info.get("indirectSites")) is int and info["indirectSites"] >= 0
+            and type(info.get("withoutCandidates")) is int
+            and 0 <= info["withoutCandidates"] <= info["indirectSites"]
+            and isinstance(info.get("processHandoffs"), list)
+            and all(isinstance(h, str) for h in info["processHandoffs"])
+            and info["processHandoffs"] == sorted(set(info["processHandoffs"]))
+            and set(info["processHandoffs"]).issubset(root_modes),
+            f"invalid modeSummary entry for {mode_name}",
+        )
     for name in ("cli", "elaborator-worker"):
         manifest = read(record / f"{name}.json")
         require(manifest == read(summary / f"{name}.json"), f"{name}: published manifest differs")
@@ -54,7 +95,20 @@ def check(record, data, binaries):
                 and manifest["sourceCommit"] == build["sourceCommit"], f"{name}: build identity differs")
         require(checksum(data / manifest["siteIndex"]["path"]) == manifest["siteIndex"]["sha256"],
                 f"{name}: site dictionary differs")
-        roots = set(manifest["roots"])
+        expected_roots = expected_roots_by_consumer[name]
+        require(isinstance(manifest.get("roots"), list) and manifest["roots"] == expected_roots,
+                f"{name}: roots differ from exact required mode set")
+        roots = set(expected_roots)
+        expected_handoffs = sorted({h for m in roots for h in mode_summary[m]["processHandoffs"]})
+        require(isinstance(manifest.get("processHandoffModes"), list)
+                and manifest["processHandoffModes"] == expected_handoffs,
+                f"{name}: processHandoffModes differs")
+        expected_unresolved = {m: mode_summary[m]["withoutCandidates"] for m in expected_roots}
+        actual_unresolved = manifest.get("unresolvedByMode")
+        require(isinstance(actual_unresolved, dict)
+                and all(type(v) is int for v in actual_unresolved.values())
+                and actual_unresolved == expected_unresolved,
+                f"{name}: unresolvedByMode differs")
         listed = manifest["operationsWithReferences"]
         require(set(listed).isdisjoint(manifest["otherCompiledOperations"])
                 and operations == set(listed).union(manifest["otherCompiledOperations"]),

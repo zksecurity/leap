@@ -66,14 +66,16 @@ theorem FExpr.Denotes.coherent {E : Σ ζ, Env ζ} {k n : Nat} {fe : FExpr}
   | @bvar n k i j hi hj =>
     have @FExpr.Denotes.bvar _ _ _ _ i₂ _ hi₂ hj₂ := h₂
     obtain rfl : i = i₂ := by omega
-    simp only [Expr.subst] at he₁ ⊢
+    change E.2[Δ] ⊢ σ₁ ⟨i, by omega⟩ : t₁ at he₁
+    change E.2[Δ] ⊢ σ₁ ⟨i, by omega⟩ ≡ σ₂ ⟨i, by omega⟩ : t₁
     rcases hσ ⟨i, by omega⟩ with heq | ⟨_, hT⟩
     · rw [← heq]
       exact he₁
     · exact Defeq.retype hE hΔ hT he₁
   | @fvar n k i hi =>
     have .fvar hi₂ := h₂
-    simp only [Expr.subst] at he₁ ⊢
+    change E.2[Δ] ⊢ σ₁ ⟨i, by omega⟩ : t₁ at he₁
+    change E.2[Δ] ⊢ σ₁ ⟨i, by omega⟩ ≡ σ₂ ⟨i, by omega⟩ : t₁
     rcases hσ ⟨i, by omega⟩ with heq | ⟨_, hT⟩
     · rw [← heq]
       exact he₁

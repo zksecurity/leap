@@ -1,7 +1,7 @@
 import Layered.Nbe.Sound.MetaleanHelpers
 
 /-!
-# Item 4 Per-Rule Preservation Proofs: Builtins & Conversion Rules
+# Per-Rule Preservation Proofs: Builtins & Conversion Rules
 
 Per-rule preservation proofs against the frozen `Judgments.lean` and `Motives.lean` at
 `db1a7b6e21`:
@@ -19,7 +19,7 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Kernel Metalean CategoryTheory
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele denoteCoord litC litN litL litS
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
    StageOwnerOK splitFields ExprDenotes UnivDenotes fixedSpellings)
 
 namespace Layered.Nbe.Sound
@@ -300,7 +300,7 @@ private theorem instL_var_eq {ζ : Sigs} {ℓ₁ ℓ₂ n : Nat} (ls : Param ℓ
 private theorem decode_schemaDomain {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L) {e u : Std.U32}
     (hsch : W.SchemaDomain e u) (hnd : ([u] : List Std.U32).Nodup)
-    {n m : Nat} {Ξ : LocalTele L.ζ ([u] : List Std.U32).length n m} {e' : Expr L.ζ ([u] : List Std.U32).length n}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ([u] : List Std.U32).length n m} {e' : Expr L.ζ ([u] : List Std.U32).length n}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels ([u]) hnd Ξ (fun _ => none) e e') :
     e' = .sort (Level.param ⟨0, by simp⟩).succ := by
   obtain ⟨l, hndE, hlv⟩ := hsch
@@ -324,7 +324,7 @@ private theorem decode_schemaListType {W : World} {g : GenContextC} {K : Std.U32
     (hcoList : L.B.coord occList = some rcList)
     (hsch : W.SchemaListType listName e u idx)
     (hnd : ([u] : List Std.U32).Nodup)
-    {n m : Nat} {Ξ : LocalTele L.ζ ([u] : List Std.U32).length n m} {e' : Expr L.ζ ([u] : List Std.U32).length n}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ([u] : List Std.U32).length n m} {e' : Expr L.ζ ([u] : List Std.U32).length n}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels ([u]) hnd Ξ (fun _ => none) e e') :
     ∃ (tList : Expr L.ζ ([u] : List Std.U32).length 0) (hlt : idx < n),
       denoteCoord L.E L.B rcList ([Level.param ⟨0, by simp⟩]) = some tList ∧
@@ -715,7 +715,7 @@ theorem sound_stringFullSchema {W : World} {g : GenContextC} {Δ : Ctx}
             (.forallE (.app listT0.wk.wk (.var ⟨0, by omega⟩))
               (.app listT0.wk.wk.wk (.var ⟨0, by omega⟩)))).inst charT =
           .forallE charT (.forallE (.app listT0.wk charT.wk) (.app listT0.wk.wk charT.wk.wk)) := by
-        simp only [Expr.inst, Expr.subst, wk2_s, wk3_s, Expr.wkClosed, Subst.extend, Subst.lift]
+        simp only [Expr.inst, Expr.subst_forallE, Expr.subst_app, Expr.subst_var, wk2_s, wk3_s, Expr.wkClosed, Subst.extend, Subst.lift]
         rfl
       rw [hinst] at h1
       exact h1
@@ -728,7 +728,7 @@ theorem sound_stringFullSchema {W : World} {g : GenContextC} {Δ : Ctx}
         refine ⟨.app nilT0 charT, ?_, ?_⟩
         · simp [litL, hlitNil0, hlitChar]
         · have h1 := Defeq.app_typed hnilTy' hcharTy
-          simp only [Expr.inst, Expr.subst, wk1_s, Expr.wkClosed, Subst.extend] at h1
+          simp only [Expr.inst, Expr.subst_app, Expr.subst_var, wk1_s, Expr.wkClosed, Subst.extend] at h1
           have hsn : Fin.snoc (α := fun _ => Expr L.ζ L.ps.length 0)
               (Subst.id (ζ := L.ζ) (ℓ := L.ps.length) (n := 0)) charT ⟨0, by omega⟩ = charT := by
             simp [Fin.snoc]
@@ -742,11 +742,11 @@ theorem sound_stringFullSchema {W : World} {g : GenContextC} {Δ : Ctx}
         have hstep1 : L.E[.nil] ⊢ .app (.app consT0 charT) (.app ofNatT nt) :
             .forallE (.app listT0 charT) (.app listT0.wk charT.wk) := by
           have h1 := Defeq.app_typed hconsChar hchTy
-          simpa only [Expr.inst, Expr.subst, wk1_s, wk2_s, Expr.wkClosed] using h1
+          simpa only [Expr.inst, Expr.subst_forallE, Expr.subst_app, wk1_s, wk2_s, Expr.wkClosed] using h1
         have hstep2 : L.E[.nil] ⊢ .app (.app (.app consT0 charT) (.app ofNatT nt)) tl :
             .app listT0 charT := by
           have h1 := Defeq.app_typed hstep1 htlTy
-          simpa only [Expr.inst, Expr.subst, wk1_s, Expr.wkClosed] using h1
+          simpa only [Expr.inst, Expr.subst_app, wk1_s, Expr.wkClosed] using h1
         refine ⟨.app (.app (.app consT0 charT) (.app ofNatT nt)) tl, ?_, hstep2⟩
         simp [litL, hlitCons0, hlitChar, hlitOfNat, hlitNt, hlitTl]
     obtain ⟨lT, hlitL, hlTTy⟩ := hlitL_typed s.toList
@@ -779,7 +779,6 @@ theorem sound_stringFullSchema {W : World} {g : GenContextC} {Δ : Ctx}
 /-- Full two-sided conversion soundness for `Derives.convProof` (`SoundnessMotive`). -/
 theorem sound_convProof {W : World} {g : GenContextC} {Δ : Ctx}
     {x y tx ty : CVal} {dir : Bool}
-    (_hx : ¬ IsTypeOrLit x) (_hy : ¬ IsTypeOrLit y)
     (ihVx : SoundnessMotive W g Δ (.vtype .io x tx))
     (ihProp : SoundnessMotive W g Δ (.isProp tx true))
     (ihVy : SoundnessMotive W g Δ (.vtype .io y ty))

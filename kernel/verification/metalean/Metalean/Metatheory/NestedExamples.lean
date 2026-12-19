@@ -24,7 +24,7 @@ and `IsStructure.projectable`:
 3. `forestEnv`: `List`, parameterized nested `PTree (A : Type) : Type`, and `Forest` nested
    through the nested container `PTree` (with two mutually recursive auxiliary views
    `PTree Forest` and `List (PTree Forest)`).
-4. Edge examples from `ideas/kernel-soundness/nested-inductive-metatheory.md`:
+4. Edge examples from `lab/ideas/kernel-soundness/nested-inductive-metatheory.md`:
    - `bigIxEnv`: `BigIx : Type 1 → Type` (unrestricted index universe `(M2)`);
    - `rgTreeEnv`: `RGBox.{u}` and `RGTree.{u}` with `node : (Prop → RGBox.{u} RGTree) → RGTree`
      (unrestricted recursive-field binder universe `(M4)`);
@@ -309,7 +309,8 @@ local macro "simp_ih" : tactic =>
       head_map_refl, head_map_step, ctx_instL_nil, ctx_instL_snoc, ctx_substN_succ,
       AuxSort.map, Ctor.map, Field.map, RecField.map,
       Sigs.Prefix.toHeadRen, HeadRen.liftSelf, Ctx.get, Ctx.substN, Ctx.ofTypes,
-      Expr.wk, Expr.wkFrom, Expr.rename, Expr.wkN_eq_rename, Subst.liftN]))
+      Expr.wk, Expr.wkFrom, Expr.rename.var, Expr.rename.sort, Expr.rename.ind,
+      Expr.rename.forallE, Expr.rename.app, Expr.wkN_eq_rename, Subst.liftN]))
 
 local macro "close_ind_eq" : tactic =>
   `(tactic| (
@@ -742,6 +743,58 @@ abbrev forestBlock :
               fun | ⟨0, _⟩ => fun i => Fin.elim0 i | ⟨1, _⟩ => fun i => Fin.elim0 i⟩
       }
 
+private theorem forestBlock_auxSort0_ih1 :
+    TypeEqNoRec ptreeEnv forestBlock
+      ((forestBlock.params.map (.step .refl) :
+          Ctx (((Sigs.nil.snoc (.inductive listSig)).snoc (.inductive ptreeSig)).snoc (.inductive forestSig)) _ _ _) ++
+        (ptreeEnv.snoc (.inductive forestBlock)).allFieldTele .here Level.param .var (.inr 0) 0)
+      (Ctx.get ⟨forestSig.nparams + ((forestSig.auxCtors 0 0).ihFieldPos 1).val, by decide⟩
+        ((forestBlock.params.map (.step .refl) :
+            Ctx (((Sigs.nil.snoc (.inductive listSig)).snoc (.inductive ptreeSig)).snoc (.inductive forestSig)) _ _ _) ++
+          (ptreeEnv.snoc (.inductive forestBlock)).allFieldTele .here Level.param .var (.inr 0) 0))
+      (Ctx.pi
+        (((ptreeEnv.snoc (.inductive forestBlock)).get .here).block.sortType .here
+          ((forestSig.auxCtors 0 0).ihTarget 1) Level.param
+          (fun p => .var ⟨p.val, by omega⟩) (((forestBlock.auxSorts 0).ctors 0).ihIndices 1))
+        (((forestBlock.auxSorts 0).ctors 0).ihTele 1)) := by
+  refine typeEq_of_eq .one (by
+    simp_ih
+    dsimp only [Inductive.auxLevels, Inductive.map, ptreeBlock, AuxSort.map]
+    simp only [Expr.rename.ind, fin1]
+    congr 1
+    · funext i; exact Fin.elim0 i
+    · apply fin1_eq
+      simp [Inductive.auxParams, fin1, Expr.rename.ind]
+      repeat (first
+        | exact funext (fun x => Fin.elim0 x)
+        | apply And.intro
+        | (apply fin1_eq; simp [fin1]))
+    · funext i; exact Fin.elim0 i) ?_
+  simp_ih
+  refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
+  refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
+  exact indHere (fun p => Fin.elim0 p) (fun i => Fin.elim0 i)
+
+private theorem forestBlock_auxSort1_ih1 :
+    TypeEqNoRec ptreeEnv forestBlock
+      ((forestBlock.params.map (.step .refl) :
+          Ctx (((Sigs.nil.snoc (.inductive listSig)).snoc (.inductive ptreeSig)).snoc (.inductive forestSig)) _ _ _) ++
+        (ptreeEnv.snoc (.inductive forestBlock)).allFieldTele .here Level.param .var (.inr 1) 1)
+      (Ctx.get ⟨forestSig.nparams + ((forestSig.auxCtors 1 1).ihFieldPos 1).val, by decide⟩
+        ((forestBlock.params.map (.step .refl) :
+            Ctx (((Sigs.nil.snoc (.inductive listSig)).snoc (.inductive ptreeSig)).snoc (.inductive forestSig)) _ _ _) ++
+          (ptreeEnv.snoc (.inductive forestBlock)).allFieldTele .here Level.param .var (.inr 1) 1))
+      (Ctx.pi
+        (((ptreeEnv.snoc (.inductive forestBlock)).get .here).block.sortType .here
+          ((forestSig.auxCtors 1 1).ihTarget 1) Level.param
+          (fun p => .var ⟨p.val, by omega⟩) (((forestBlock.auxSorts 1).ctors 1).ihIndices 1))
+        (((forestBlock.auxSorts 1).ctors 1).ihTele 1)) := by
+  refine typeEq_of_eq .one (by close_ind_eq) ?_
+  simp_ih
+  refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
+  refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
+  exact indHere (fun p => Fin.elim0 p) (fun i => Fin.elim0 i)
+
 theorem forestBlock_wf : InductiveBlockWF ptreeEnv forestBlock where
   params := teleNil
   indices := fun _ => teleNil
@@ -769,12 +822,7 @@ theorem forestBlock_wf : InductiveBlockWF ptreeEnv forestBlock where
                 | ⟨0, _⟩ => by
                     refine typeEq_of_eq .one (by close_ind_eq) ?_
                     simp_ih; exact indHere (fun p => Fin.elim0 p) (fun i => Fin.elim0 i)
-                | ⟨1, _⟩ => by
-                    refine typeEq_of_eq .one (by close_ind_eq) ?_
-                    simp_ih
-                    refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
-                    refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
-                    exact indHere (fun p => Fin.elim0 p) (fun i => Fin.elim0 i)
+                | ⟨1, _⟩ => forestBlock_auxSort0_ih1
             }
       }
     | ⟨1, _⟩ => {
@@ -799,12 +847,7 @@ theorem forestBlock_wf : InductiveBlockWF ptreeEnv forestBlock where
                     simp_ih
                     refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
                     exact indHere (fun p => Fin.elim0 p) (fun i => Fin.elim0 i)
-                | ⟨1, _⟩ => by
-                    refine typeEq_of_eq .one (by close_ind_eq) ?_
-                    simp_ih
-                    refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
-                    refine indThere (fun | ⟨0, _⟩ => ?_) (fun i => Fin.elim0 i)
-                    exact indHere (fun p => Fin.elim0 p) (fun i => Fin.elim0 i)
+                | ⟨1, _⟩ => forestBlock_auxSort1_ih1
             }
       }
 
@@ -1410,7 +1453,7 @@ theorem funTreeEnv_wf : EnvWF funTreeEnv :=
                   | ⟨0, _⟩ => by
                       refine typeEq_of_eq .one (by
                         simp_ih
-                        simp [Subst.lift, fin1, fin2, Expr.wk, Expr.rename]
+                        simp [Subst.lift, fin1, fin2, Expr.wk]
                         exact ⟨funext fun x => Fin.elim0 x, funext fun x => Fin.elim0 x⟩) ?_
                       simp_ih
                       simp [Subst.lift, fin1, fin2, Expr.wk]
@@ -1598,7 +1641,7 @@ theorem ixTreeEnv_wf : EnvWF ixTreeEnv :=
                   | ⟨0, _⟩ => by
                       refine typeEq_of_eq .one (by
                         simp_ih
-                        simp [Subst.lift, fin1, Expr.wk, Expr.rename]
+                        simp [Subst.lift, fin1, Expr.wk]
                         exact ⟨funext fun x => Fin.elim0 x, funext fun x => Fin.elim0 x,
                           funext fun x => Fin.elim0 x⟩) ?_
                       simp_ih; exact indHere (fun p => Fin.elim0 p) (fun i => Fin.elim0 i)
@@ -1732,19 +1775,19 @@ abbrev boxWrapRecTerm : Expr boxWrapSigs 1 1 :=
 
 private theorem wrapTy_subst {n m : Nat} (σ : Subst boxWrapSigs 1 n m) :
     (wrapTy (n := n)).subst σ = wrapTy := by
-  simp only [wrapTy, Expr.subst]
+  simp only [wrapTy, Expr.subst_ind]
   exact congrArg₂ (Expr.ind wrapHead 0 (fin1 (Level.param 0)))
     (funext fun p => Fin.elim0 p) (funext fun i => Fin.elim0 i)
 
 private theorem wrapTy_rename {n m : Nat} (ρ : Ren n m) :
     (wrapTy (n := n)).rename ρ = wrapTy := by
-  simp only [wrapTy, Expr.rename]
+  simp only [wrapTy, Expr.rename.ind]
   exact congrArg₂ (Expr.ind wrapHead 0 (fin1 (Level.param 0)))
     (funext fun p => Fin.elim0 p) (funext fun i => Fin.elim0 i)
 
 private theorem boxWrapTy_rename {n m : Nat} (ρ : Ren n m) :
     (boxWrapTy (n := n)).rename ρ = boxWrapTy := by
-  simp only [boxWrapTy, Expr.rename]
+  simp only [boxWrapTy, Expr.rename.ind]
   refine congrArg₂ (Expr.ind boxHead 0 (fin1 (Level.param 0))) ?_ (funext fun i => Fin.elim0 i)
   apply fin1_eq; exact wrapTy_rename ρ
 
@@ -2041,13 +2084,13 @@ private theorem boxWrapRecTerm_typed :
             have h := hvar1'
             simpa [Ctor.ordinaryFieldExpr, env_get_here, env_get_there, entry_map_inductive,
               entry_block_inductive, Entry.block_map, inductive_map_ctors, Ctor.map, Field.map,
-              fin1, Expr.subst, Expr.instL] using h))
+              fin1, Expr.subst_var] using h))
           (fun f => Fin.elim0 f)
           (fun | ⟨0, _⟩ => (by
             have h := wrapTy_typed (Γ := (boxWrapCtx.snoc wrapTy).snoc ((Expr.lam wrapTy wrapTy).app (.var ⟨1, by decide⟩)))
             simpa [Ctor.ordinaryFieldExpr, env_get_here, env_get_there, entry_map_inductive,
               entry_block_inductive, Entry.block_map, inductive_map_ctors, Ctor.map, Field.map,
-              fin1, Expr.subst, Expr.instL] using h))
+              fin1, Expr.subst_var] using h))
           (fun f => Fin.elim0 f)
           (by
             have h := boxWrapTy_typed (Γ := (boxWrapCtx.snoc wrapTy).snoc ((Expr.lam wrapTy wrapTy).app (.var ⟨1, by decide⟩)))
@@ -2146,7 +2189,7 @@ theorem boxWrap_structAuxIota_beta :
   have hβ1 := WHRed.defeq boxWrapEnv_wf (WHRed.frame (K := .app _) .beta) boxWrapCtx_ok h1'.right
   have hβ2 := WHRed.defeq boxWrapEnv_wf .beta boxWrapCtx_ok hβ1.right
   have hfinal := h1'.trans (hβ1.trans hβ2)
-  simp only [Expr.inst, Expr.subst, Subst.extend, Subst.lift] at hfinal
+  simp only [Expr.inst, Expr.subst_var, Subst.extend, Subst.lift] at hfinal
   change boxWrapEnv[boxWrapCtx] ⊢ boxWrapRecTerm ≡ boxWrapProj.wk.inst _ : wrapTy at hfinal
   rwa [Expr.inst_wk] at hfinal
 

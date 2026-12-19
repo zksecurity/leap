@@ -74,22 +74,26 @@ private theorem hasLit_proj {e n i s : Std.U32} (h : W.node e = some (.Proj n i 
 
 theorem Derives.inferFullLit {Δ : Ctx} {f : Form} (h : Derives W Δ f) : InferFullLit W g f := by
   induction h
-  all_goals try trivial
+  all_goals try exact True.intro
   case inferBound h1 _ _ _ =>
     cases ‹Grade› with
-    | full => intro ht; exact absurd ht (hasLit_leaf h1 (by simp) (by simp) (by simp) (by simp) (by simp) (by simp) (by simp))
+    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferFree h1 _ _ =>
     cases ‹Grade› with
-    | full => intro ht; exact absurd ht (hasLit_leaf h1 (by simp) (by simp) (by simp) (by simp) (by simp) (by simp) (by simp))
+    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferSort h1 _ _ =>
     cases ‹Grade› with
-    | full => intro ht; exact absurd ht (hasLit_leaf h1 (by simp) (by simp) (by simp) (by simp) (by simp) (by simp) (by simp))
+    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferConst h1 _ _ _ _ _ _ =>
     cases ‹Grade› with
-    | full => intro ht; exact absurd ht (hasLit_leaf h1 (by simp) (by simp) (by simp) (by simp) (by simp) (by simp) (by simp))
+    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferNat h1 h2 _ =>
     cases ‹Grade› with

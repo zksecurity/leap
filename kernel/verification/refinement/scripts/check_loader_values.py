@@ -7,9 +7,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
+from external_values.stamped import build_stamp, stamped_kernel
 
-from check_external_templates import GEN, MODELS, ROOT, parse_defined_names
+from check_external_templates import MODELS, ROOT, parse_defined_names
 
 LOADER = Path(__file__).parent / "loader"
 CASTS = {
@@ -36,7 +36,8 @@ def compare_cast(src, dst, words, result):
         lines.append("  rfl")
     else:
         codec = "decode, List.range_succ, List.mapM, List.mapM.loop" if src == "U8" else f"encode, core.num.{src}.to_le_bytes, BitVec.toLEBytes"
-        lines.extend([f"  simp [{codec}, bounded, show {len(result)} ≤ Usize.max by scalar_tac]", "  all_goals rfl"])
+        lines.append(f"  simp [{codec}, bounded, show {len(result)} ≤ Usize.max by scalar_tac]")
+        lines.append("  rfl")
     return "\n".join(lines)
 
 
@@ -132,20 +133,12 @@ def write_coverage(counts, contract_cases):
 
 
 def main():
-    stamp = dict(line.split(" ", 1) for line in (GEN / "Generated.stamp").read_text().splitlines())
-    if stamp["patches"] != "none" or stamp["mode"] != "whole":
-        raise ValueError("the loader contract requires an unpatched whole extraction")
+    stamp = build_stamp()
     subprocess.run(["lake", "build", "Kernel"], cwd=ROOT, check=True)
     for check in ("CastUses.lean", "UnusedExternals.lean"):
-        subprocess.run(["lake", "env", "lean", str(LOADER / check)], cwd=ROOT, check=True)
-    with tempfile.TemporaryDirectory() as workspace:
-        temp = Path(workspace)
-        archive = temp / "kernel.tar"
-        with archive.open("wb") as stream:
-            subprocess.run(["git", "archive", stamp["commit"], "kernel"], cwd=ROOT.parents[2], stdout=stream, check=True)
-        subprocess.run(["tar", "-xf", str(archive)], cwd=temp, check=True)
-        kernel = temp / "kernel"
-        (kernel / "examples").mkdir(exist_ok=True)
+        subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(LOADER / check)], cwd=ROOT, check=True)
+    with stamped_kernel() as kernel:
+        temp = kernel.parent
         example = kernel / "examples/loader_values"
         shutil.copytree(kernel / "src", example)
         shutil.copyfile(LOADER / "values.rs", example / "main.rs")
@@ -172,7 +165,7 @@ def main():
         if not match:
             raise ValueError(f"invalid build-script fingerprint: {abi_line}")
         fingerprint = 0xcbf29ce484222325
-        inputs = sorted((p for p in (kernel / "src").rglob("*") if p.suffix in {".rs", ".ndjson"}),
+        inputs = sorted((p for p in (kernel / "src").rglob("*") if p.suffix == ".rs"),
                         key=lambda p: p.parts)
         for source in inputs:
             for byte in source.read_bytes():
@@ -181,7 +174,7 @@ def main():
             raise ValueError(f"{len(inputs)} ABI inputs give {fingerprint:016x}, but Cargo supplied {match[1]}")
         references = (LOADER.parent / "external_values/CaseReferences.lean").read_text()
         counts = {}
-        equations = ["import Kernel", "import Lean", references,
+        equations = ["import Kernel", "import LeapRefinement.Fixpoint", "import Lean", references,
                      "open Aeneas Aeneas.Std Result Kernel KernelModel.FlatCast"]
         add_checked_case(equations, counts, "flat.fingerprint",
                          f"example : flat.fingerprint = ok 0x{match[1]}#u64 := by rfl")
@@ -206,11 +199,15 @@ def main():
                     error = f"(flat.invalidDataError (toStr {json.dumps(message, ensure_ascii=False)}))"
                 else:
                     raise ValueError(f"unexpected rejection kind: {row}")
-                add_checked_case(equations, contract_cases, "flat.Rejection.into_io",
-                                 f"example : Kernel.flat.Rejection.into_io .{variant} = ok {error} := by simp [Kernel.flat.Rejection.into_io, flat.bad, Shared0SliceU8.Insts.AllocIoReadRead.read_exact, core.result.Result.unwrap_err, core.slice.index.Slice.index]")
+                add_checked_case(equations, contract_cases, "Kernel.flat.Rejection.into_io",
+                                 (f"example : Kernel.flat.Rejection.into_io .{variant} = ok {error} := by simp [Kernel.flat.Rejection.into_io, core.array.Array.index, core.ops.index.IndexSlice, core.slice.index.Slice.index, core.slice.index.SliceIndexRangeFullSlice.index, Array.to_slice, Array.to_slice_mut, lift, bind_ok, Shared0SliceU8.Insts.AllocIoReadRead.read_exact, core.result.Result.unwrap_err]" if variant == "Eof" else f"example : Kernel.flat.Rejection.into_io .{variant} = ok {error} := by simp [Kernel.flat.Rejection.into_io, flat.bad]"))
                 rejections.add(variant)
                 continue
             fields = row.split("\t")
+            if fields[0] == "host-row":
+                _, symbol = fields
+                contract_cases[symbol] = contract_cases.get(symbol, 0) + 1
+                continue
             if fields[0] == "refused":
                 _, caller, kind, message = fields
                 if kind != "Other" or caller not in {"freeze_within", "held"} or caller in refusals:
@@ -265,7 +262,7 @@ def main():
         commands = [f"#check_thaw_refusal Kernel.snapshot.thaw.{caller} {json.dumps(message)}"
                     for caller, message in sorted(refusals.items())]
         uses.write_text((LOADER / "RefusalUses.lean").read_text() + "\n" + "\n".join(commands) + "\n")
-        subprocess.run(["lake", "env", "lean", str(uses)], cwd=ROOT, check=True)
+        subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(uses)], cwd=ROOT, check=True)
         required_ranges = [(0, 0), (0, 16), (4, 12), (0, 3), (1, 5), (2, 6), (3, 7), (1, 1)]
         if sorted(dense_ranges) != sorted((a, b, "misaligned" if a % 4 else "aligned") for a, b in required_ranges):
             raise ValueError(f"unexpected dense index ranges: {dense_ranges}")
@@ -278,20 +275,19 @@ def main():
             raise ValueError(f"unexpected cast outcomes: {seen}")
         file = temp / "LoaderValues.lean"
         file.write_text("\n\n".join(equations) + "\n")
-        checked = subprocess.run(["lake", "env", "lean", str(file)], cwd=ROOT, text=True, stdout=subprocess.PIPE)
+        checked = subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(file)], cwd=ROOT, text=True, stdout=subprocess.PIPE)
         print(checked.stdout, end="")
         checked.check_returncode()
         receipts = re.findall(r"^LoaderCaseReference (\S+) (\S+)$", checked.stdout, re.M)
-        references = {target for theorem, target in receipts if theorem.startswith("LoaderHostRows.")}
-        rejection = "flat.Rejection.into_io"
+        references = {(target, theorem) for theorem, target in receipts if theorem.startswith("LoaderHostRows.")}
+        rejection = "Kernel.flat.Rejection.into_io"
         if sum(name == rejection and theorem.startswith("LoaderValueCase.") for theorem, name in receipts) != len(rejections):
             raise ValueError("the rejection arms lack a checked reference to into_io")
-        references.add(rejection)
         # A perturbed Rust display must fail the same equation as the positive observation.
         control = temp / "RejectionMessageControl.lean"
         control.write_text("import Kernel\nopen Aeneas Aeneas.Std Result Kernel\n"
                            'example : Kernel.flat.Rejection.into_io .Format = ok (flat.invalidDataError (toStr "mutated message")) := by simp [Kernel.flat.Rejection.into_io, flat.bad]\n')
-        proc = subprocess.run(["lake", "env", "lean", str(control)], cwd=ROOT, capture_output=True, text=True)
+        proc = subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(control)], cwd=ROOT, capture_output=True, text=True)
         if proc.returncode != 1 or re.findall(r"RejectionMessageControl.lean:(\d+):\d+: error", proc.stdout) != ["3"]:
             raise ValueError(f"changed rejection message control failed: {proc.stdout}")
         print("Negative control rejected the changed .Format display at its equation")
@@ -303,7 +299,7 @@ def main():
         print(f"Checked fingerprint {match[1]}, {len(rejections)} rejections, {len(refusals)} thaw refusals, "
               f"{len(dense_ranges)} dense ranges, {len(seen)} casts, "
               f"{2 * library_cases['slice-array']} slice/array comparisons and {library_cases['range-clone']} "
-              f"range clones at {stamp['commit']}.")
+              f"range clones at {stamp['sources']}.")
 
         return direct, set(contract_cases), references
 

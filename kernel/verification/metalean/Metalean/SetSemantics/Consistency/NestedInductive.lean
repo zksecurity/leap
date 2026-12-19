@@ -853,7 +853,7 @@ theorem denote_substParams₂ (k : Fin nStates) (X : ZFSet.{u}) {k₁ k₂ : Nat
       funext v
       have h := Expr.denote_substLiftN_append (ε := candAtoms m ls vps level X) (ν := ![])
         vps ((S k).params{ls}) vfds (.var v)
-      simp only [Expr.subst, Expr.denote, InstLevel.inst_apply] at h
+      simp only [Expr.subst_var, Expr.denote, InstLevel.inst_apply] at h
       exact h,
     ← Expr.map_instL, ← Expr.map_instL,
     Expr.denote_map (.step .refl) (candAtoms_map m ls vps level X), Expr.instL_instL]
@@ -943,7 +943,7 @@ theorem ctorOrdCtx_recTake_semCtx (hvps : m.atoms[![]] ⊨ vps : I.params{ls})
       funext v
       have h := Expr.denote_substLiftN_append (ε := candAtoms m ls vps level X) (ν := ![])
         vps ((S k).params{ls}) vfds (.var v)
-      simp only [Expr.subst, Expr.denote, InstLevel.inst_apply] at h
+      simp only [Expr.subst_var, Expr.denote, InstLevel.inst_apply] at h
       exact h,
     ← Expr.map_instL, ← Expr.map_instL,
     Expr.denote_map (.step .refl) (candAtoms_map m ls vps level X), Expr.instL_instL]
@@ -2152,7 +2152,7 @@ theorem EnvWF.inductiveOrdType {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     rw [Ctx.map_append, Ctor.ordinaryTeleAux_map]
     rfl
   rw [hmap] at hty
-  simpa only [hblk, Inductive.map, Ctor.map, Field.map, Expr.map] using hty
+  simpa only [hblk, Inductive.map, Ctor.map, Field.map, Expr.map.sort] using hty
 
 omit hE₀ hB S hvalid ls vps level hlevel in
 theorem teleWF_domsMemAt {ζ : Sigs} {E : Env ζ} (m₀ : Env.Model.{u} E) (hE : EnvWF E)
@@ -2234,6 +2234,455 @@ theorem domsMemAt_of_proj_eq {ζ₁ ζ₂ : Sigs}
         rw [← hlast]
         exact ht₁ _ hs₁
 
+private theorem stateRecGuardAux_reach_iff
+    (k : Fin nStates) (X : ZFSet.{u})
+    (c : Fin ((S k).sig.nctors (S k).sort))
+    (r : Fin ((S k).sig.ctors (S k).sort c).nrecFields)
+    (vfds stripped : Slots ((S k).sig.ctors (S k).sort c).nfields)
+    (len : Nat) (hlen : len ≤ ((S k).sig.ctors (S k).sort c).recursiveArity r)
+    (b : Nat) (hb : b = (S k).sig.nparams + ((S k).sig.ctors (S k).sort c).nfields + len)
+    (Δ : Ctx ζ₀ 0 ((S k).sig.nparams + ((S k).sig.ctors (S k).sort c).nfields) b)
+    (hproj : ∀ (j : Fin len) (δ' : Slots j.val),
+      Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
+        (Ctx.denote m.atoms ![] ((hb ▸ Δ).take j.val j.isLt.le))
+        (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ') →
+      m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ']⟦Ctx.proj j (hb ▸ Δ)⟧ =
+      m.atoms[Fin.append (Fin.append vps stripped) δ']⟦(((hvalid k).ctors c).recTeleNoHere r (j.castLE hlen)).choose{ls}⟧)
+    (hmem : SemTele.DomsMemAt level (· = Fin.append (stateParams m S ls vps level k X) vfds)
+      (Ctx.denote m.atoms ![] (hb ▸ Δ)))
+    (δ' : Slots len) :
+    Reachable (· = Fin.append vps stripped) (stateRecGuardAux m S hvalid ls level k c r len hlen)
+      (Fin.append (Fin.append vps stripped) δ') ↔
+    Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds) (Ctx.denote m.atoms ![] (hb ▸ Δ))
+      (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ') := by
+  induction len generalizing b with
+  | zero =>
+    cases Δ with
+    | nil =>
+      simp only [stateRecGuardAux, Ctx.denote]
+      have hL1 : Fin.append (Fin.append vps stripped) δ' = Fin.append vps stripped := by
+        funext x; simp
+      have hL2 : Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ' =
+          Fin.append (stateParams m S ls vps level k X) vfds := by
+        funext x; simp
+      rw [hL1, hL2]
+      constructor <;> intro _ <;> exact .nil rfl
+    | snoc Δ' _ => exact absurd Δ'.le (by omega)
+  | succ len ihLen =>
+    cases Δ with
+    | nil => omega
+    | @snoc b' Δ t =>
+      have hb' : b' = (S k).sig.nparams + ((S k).sig.ctors (S k).sort c).nfields + len := by omega
+      subst hb'
+      obtain ⟨hmemΔ, ht⟩ := hmem
+      have hprevProj (j : Fin len) (δ₀ : Slots j.val)
+          (hr : Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
+            (Ctx.denote m.atoms ![] (Ctx.take Δ j.val j.isLt.le))
+            (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ₀)) :
+          m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ₀]⟦Ctx.proj j Δ⟧ =
+          m.atoms[Fin.append (Fin.append vps stripped) δ₀]⟦
+            (((hvalid k).ctors c).recTeleNoHere r (j.castLE (Nat.le_of_succ_le hlen))).choose{ls}⟧ := by
+        have h := hproj j.castSucc δ₀
+        simp only [Fin.val_castSucc] at h
+        rw [Ctx.take_snoc_le' Δ t j.val j.isLt.le, Ctx.proj_castSucc] at h
+        exact h hr
+      have hih := ihLen (Nat.le_of_succ_le hlen) _ rfl Δ hprevProj hmemΔ (Fin.init δ')
+      have hsnoc {a : Nat} (base : Slots a) :
+          Fin.append base δ' = Slots.snoc (Fin.append base (Fin.init δ')) (δ' (Fin.last len)) := by
+        funext x
+        cases x using Fin.lastCases with
+        | last =>
+          have hx : (Fin.last (a + len) : Fin (a + len + 1)) = Fin.natAdd a (Fin.last len) := by ext; simp
+          change Fin.append base δ' (Fin.last (a + len)) = _
+          rw [hx, Fin.append_right]; simp [Slots.snoc]
+        | cast x =>
+          simp only [Slots.snoc, Fin.snoc_castSucc]
+          cases x using Fin.addCases with
+          | left p =>
+            change Fin.append base δ' (p.castAdd (len + 1)) = Fin.append base (Fin.init δ') (p.castAdd len)
+            rw [Fin.append_left, Fin.append_left]
+          | right g =>
+            have hx : ((Fin.natAdd a g).castSucc : Fin (a + (len + 1))) = Fin.natAdd a g.castSucc := by ext; simp
+            rw [hx, Fin.append_right, Fin.append_right]; rfl
+      rw [hsnoc (Fin.append vps stripped), hsnoc (Fin.append (stateParams m S ls vps level k X) vfds)]
+      change Reachable (· = Fin.append vps stripped)
+          ((stateRecGuardAux m S hvalid ls level k c r len (Nat.le_of_succ_le hlen)).snoc
+            (fun γ => guardU level m.atoms[γ]⟦(((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧))
+          (Slots.snoc (Fin.append (Fin.append vps stripped) (Fin.init δ')) (δ' (Fin.last len))) ↔
+        Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
+          ((Ctx.denote m.atoms ![] Δ).snoc (fun γ => m.atoms[γ]⟦t⟧))
+          (Slots.snoc (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')) (δ' (Fin.last len)))
+      constructor <;> intro h
+      · have hinit := hih.mp (by simpa only [Slots.snoc, Fin.init_snoc] using Reachable.init h)
+        have hlast : δ' (Fin.last len) ∈ guardU level m.atoms[Fin.append (Fin.append vps stripped) (Fin.init δ')]⟦
+            (((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
+          have hl := Reachable.last h
+          simpa only [Slots.snoc, Fin.init_snoc, Fin.snoc_last] using hl
+        have htEq : m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')]⟦t⟧ =
+            m.atoms[Fin.append (Fin.append vps stripped) (Fin.init δ')]⟦
+              (((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
+          have h0 := hproj (Fin.last len) (Fin.init δ')
+          dsimp only at h0
+          simp only [Fin.val_last] at h0
+          rw [Ctx.take_snoc_le' Δ t len le_rfl, Ctx.take_full, Ctx.proj_last] at h0
+          exact h0 hinit
+        rw [← htEq, guardU_eq_of_mem (ht _ hinit)] at hlast
+        exact .snoc (by simpa only [Slots.snoc, Fin.init_snoc] using hinit)
+          (by simpa only [Slots.snoc, Fin.init_snoc, Fin.snoc_last] using hlast)
+      · have hinit : Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
+            (Ctx.denote m.atoms ![] Δ) (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')) := by
+          simpa only [Slots.snoc, Fin.init_snoc] using Reachable.init h
+        have hlast : δ' (Fin.last len) ∈ m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')]⟦t⟧ := by
+          have hl := Reachable.last h
+          simpa only [Slots.snoc, Fin.init_snoc, Fin.snoc_last] using hl
+        have htEq : m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')]⟦t⟧ =
+            m.atoms[Fin.append (Fin.append vps stripped) (Fin.init δ')]⟦
+              (((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
+          have h0 := hproj (Fin.last len) (Fin.init δ')
+          dsimp only at h0
+          simp only [Fin.val_last] at h0
+          rw [Ctx.take_snoc_le' Δ t len le_rfl, Ctx.take_full, Ctx.proj_last] at h0
+          exact h0 hinit
+        refine .snoc (by simpa only [Slots.snoc, Fin.init_snoc] using hih.mpr hinit) ?_
+        have hlast' : δ' (Fin.last len) ∈ guardU level m.atoms[Fin.append (Fin.append vps stripped) (Fin.init δ')]⟦
+            (((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
+          rwa [← htEq, guardU_eq_of_mem (ht _ hinit)]
+        simpa only [Slots.snoc, Fin.init_snoc, Fin.snoc_last] using hlast'
+
+private theorem stateRecGuardAux_lam_eq
+    (k : Fin nStates) (X : ZFSet.{u})
+    (c : Fin ((S k).sig.nctors (S k).sort))
+    (r : Fin ((S k).sig.ctors (S k).sort c).nrecFields)
+    (vfds stripped : Slots ((S k).sig.ctors (S k).sort c).nfields)
+    (len : Nat) (hlen : len ≤ ((S k).sig.ctors (S k).sort c).recursiveArity r)
+    (b : Nat) (hb : b = (S k).sig.nparams + ((S k).sig.ctors (S k).sort c).nfields + len)
+    (Δ : Ctx ζ₀ 0 ((S k).sig.nparams + ((S k).sig.ctors (S k).sort c).nfields) b)
+    (hproj : ∀ (j : Fin len) (δ' : Slots j.val),
+      Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
+        (Ctx.denote m.atoms ![] ((hb ▸ Δ).take j.val j.isLt.le))
+        (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ') →
+      m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ']⟦Ctx.proj j (hb ▸ Δ)⟧ =
+      m.atoms[Fin.append (Fin.append vps stripped) δ']⟦(((hvalid k).ctors c).recTeleNoHere r (j.castLE hlen)).choose{ls}⟧)
+    (hmem : SemTele.DomsMemAt level (· = Fin.append (stateParams m S ls vps level k X) vfds)
+      (Ctx.denote m.atoms ![] (hb ▸ Δ)))
+    (g : Slots len → ZFSet.{u}) :
+    (stateRecGuardAux m S hvalid ls level k c r len hlen).lam
+      (fun d => g (fun j => d (Fin.natAdd (ι.nparams + ((S k).sig.ctors (S k).sort c).nfields) j)))
+      (Fin.append vps stripped) =
+    (Ctx.denote m.atoms ![] (hb ▸ Δ)).lam
+      (fun d => g (fun j => d (Fin.natAdd ((S k).sig.nparams + ((S k).sig.ctors (S k).sort c).nfields) j)))
+      (Fin.append (stateParams m S ls vps level k X) vfds) := by
+  let nOrd := ((S k).sig.ctors (S k).sort c).nfields
+  induction len generalizing b with
+  | zero =>
+    cases Δ with
+    | nil => exact congrArg g (funext fun j => Fin.elim0 j)
+    | snoc Δ' _ => exact absurd Δ'.le (by omega)
+  | succ len ihLen =>
+    cases Δ with
+    | nil => omega
+    | @snoc b' Δ t =>
+      have hb' : b' = (S k).sig.nparams + nOrd + len := by omega
+      subst hb'
+      obtain ⟨hmemΔ, ht⟩ := hmem
+      have hprevProj (j : Fin len) (δ₀ : Slots j.val)
+          (hr : Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
+            (Ctx.denote m.atoms ![] (Ctx.take Δ j.val j.isLt.le))
+            (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ₀)) :
+          m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ₀]⟦Ctx.proj j Δ⟧ =
+          m.atoms[Fin.append (Fin.append vps stripped) δ₀]⟦
+            (((hvalid k).ctors c).recTeleNoHere r (j.castLE (Nat.le_of_succ_le hlen))).choose{ls}⟧ := by
+        have h := hproj j.castSucc δ₀
+        simp only [Fin.val_castSucc] at h
+        rw [Ctx.take_snoc_le' Δ t j.val j.isLt.le, Ctx.proj_castSucc] at h
+        exact h hr
+      have hsnocArg {a : Nat} (s : Slots (a + len)) (x : ZFSet.{u}) (j : Fin (len + 1)) :
+          (s.snoc x) (Fin.natAdd a j) = Fin.snoc (α := fun _ => ZFSet.{u}) (fun i => s (Fin.natAdd a i)) x j := by
+        cases j using Fin.lastCases with
+        | last =>
+          have hx : Fin.natAdd a (Fin.last len) = Fin.last (a + len) := by ext; simp
+          rw [hx, Slots.snoc, Fin.snoc_last, Fin.snoc_last]
+        | cast j =>
+          have hx : Fin.natAdd a j.castSucc = (Fin.natAdd a j).castSucc := by ext; simp
+          rw [hx, Slots.snoc, Fin.snoc_castSucc, Fin.snoc_castSucc]
+      change (stateRecGuardAux m S hvalid ls level k c r len (Nat.le_of_succ_le hlen)).lam
+          (fun s => Aczel.lam (guardU level m.atoms[s]⟦(((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
+            fun x => g (fun j => (s.snoc x) (Fin.natAdd (ι.nparams + nOrd) j))) (Fin.append vps stripped) =
+        (Ctx.denote m.atoms ![] Δ).lam
+          (fun s => Aczel.lam m.atoms[s]⟦t⟧
+            fun x => g (fun j => (s.snoc x) (Fin.natAdd ((S k).sig.nparams + nOrd) j)))
+          (Fin.append (stateParams m S ls vps level k X) vfds)
+      have h1 := SemTele.fold_congr (stateRecGuardAux m S hvalid ls level k c r len (Nat.le_of_succ_le hlen))
+        Aczel.lam (fun _ _ _ h => Aczel.lam_congr h) (Fin.append vps stripped)
+        (leaf₁ := fun s => Aczel.lam (guardU level m.atoms[s]⟦(((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
+          fun x => g (fun j => (s.snoc x) (Fin.natAdd (ι.nparams + nOrd) j)))
+        (leaf₂ := fun s => Aczel.lam (guardU level m.atoms[Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd (ι.nparams + nOrd) j))]⟦(((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
+          fun x => g (Fin.snoc (fun j => s (Fin.natAdd (ι.nparams + nOrd) j)) x))
+        fun s hs => by
+          have hb : (fun p : Fin (ι.nparams + nOrd) => s (p.castAdd len)) = Fin.append vps stripped := by
+            simpa [Fin.castAdd, Fin.castLE] using Reachable.base (reach := (· = _)) hs
+          have hsEq : Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd (ι.nparams + nOrd) j)) = s := by
+            rw [← hb]; exact Fin.append_castAdd_natAdd
+          rw [hsEq]
+          exact Aczel.lam_congr fun x _ => congrArg g (funext fun j => hsnocArg s x j)
+      have h2 := SemTele.fold_congr (Ctx.denote m.atoms ![] Δ)
+        Aczel.lam (fun _ _ _ h => Aczel.lam_congr h) (Fin.append (stateParams m S ls vps level k X) vfds)
+        (leaf₁ := fun s => Aczel.lam m.atoms[s]⟦t⟧
+          fun x => g (fun j => (s.snoc x) (Fin.natAdd ((S k).sig.nparams + nOrd) j)))
+        (leaf₂ := fun s => Aczel.lam (guardU level m.atoms[Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd ((S k).sig.nparams + nOrd) j))]⟦(((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
+          fun x => g (Fin.snoc (fun j => s (Fin.natAdd ((S k).sig.nparams + nOrd) j)) x))
+        fun s hs => by
+          have hb : (fun p : Fin ((S k).sig.nparams + nOrd) => s (p.castAdd len)) =
+              Fin.append (stateParams m S ls vps level k X) vfds := by
+            simpa [Fin.castAdd, Fin.castLE] using Reachable.base (reach := (· = _)) hs
+          have hsEq : Fin.append (Fin.append (stateParams m S ls vps level k X) vfds)
+              (fun j => s (Fin.natAdd ((S k).sig.nparams + nOrd) j)) = s := by
+            rw [← hb]; exact Fin.append_castAdd_natAdd
+          have hs' : Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
+              (Ctx.denote m.atoms ![] Δ)
+              (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds)
+                (fun j => s (Fin.natAdd ((S k).sig.nparams + nOrd) j))) := by rwa [hsEq]
+          have htEq : m.atoms[s]⟦t⟧ =
+              m.atoms[Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd ((S k).sig.nparams + nOrd) j))]⟦(((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
+            have h0 := hproj (Fin.last len) (fun j => s (Fin.natAdd ((S k).sig.nparams + nOrd) j))
+            simp only [Fin.val_last] at h0
+            rw [Ctx.take_snoc_le' Δ t len le_rfl, Ctx.take_full, Ctx.proj_last] at h0
+            have hLHS : m.atoms[s]⟦t⟧ = m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (fun j => s (Fin.natAdd ((S k).sig.nparams + nOrd) j))]⟦t⟧ :=
+              congrArg (fun γ => m.atoms[γ]⟦t⟧) hsEq.symm
+            exact hLHS.trans (h0 hs')
+          have hguard : guardU level m.atoms[Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd ((S k).sig.nparams + nOrd) j))]⟦(((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ =
+              m.atoms[s]⟦t⟧ := by
+            rw [← htEq]; exact guardU_eq_of_mem (ht _ hs)
+          rw [hguard]
+          exact Aczel.lam_congr fun x _ => congrArg g (funext fun j => hsnocArg s x j)
+      change SemTele.fold Aczel.lam _ (stateRecGuardAux m S hvalid ls level k c r len (Nat.le_of_succ_le hlen)) _ =
+        SemTele.fold Aczel.lam _ (Ctx.denote m.atoms ![] Δ) _
+      rw [h1, h2]
+      exact ihLen (Nat.le_of_succ_le hlen) _ rfl Δ hprevProj hmemΔ
+        (fun δ₀ => Aczel.lam (guardU level m.atoms[Fin.append (Fin.append vps stripped) δ₀]⟦(((hvalid k).ctors c).recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
+          fun x => g (Fin.snoc δ₀ x))
+
+include hE₀ hvalid hlevel in
+private theorem stateOrdGuardAux_reach (hvps : m.atoms[![]] ⊨ vps : I.params{ls})
+    (k : Fin nStates) (X : ZFSet.{u})
+    (c : Fin ((S k).sig.nctors (S k).sort))
+    (vfds : Slots ((S k).sig.ctors (S k).sort c).nfields)
+    (hnz : (E₀.get (S k).head).block.level{(S k).levels{ls}}.eval ![] ≠ 0)
+    (hle : (E₀.get (S k).head).block.level{(S k).levels{ls}}.eval ![] ≤ level + 1)
+    (hctxX_split : (m.atoms[![]] ⊨ stateParams m S ls vps level k X : (E₀.get (S k).head).block.params{(S k).levels{ls}}) ∧
+      ∀ f : Fin ((S k).sig.ctors (S k).sort c).nfields,
+        vfds f ∈ m.atoms[Fin.append (stateParams m S ls vps level k X) (fun g : Fin f.val => vfds (g.castLE f.isLt.le))]⟦
+          ((((E₀.get (S k).head).block.ctors (S k).sort c).ordinaryTele){(S k).levels{ls}}).proj f⟧)
+    (hprevX : ∀ (len : Nat) (hlen : len ≤ ((S k).sig.ctors (S k).sort c).nfields),
+      m.atoms[![]] ⊨ Fin.append (stateParams m S ls vps level k X) (fun f : Fin len => vfds (f.castLE hlen)) :
+        ((E₀.get (S k).head).block.params ++ ((E₀.get (S k).head).block.ctors (S k).sort c).ordinaryTeleAux len hlen){(S k).levels{ls}})
+    (len : Nat) (hlen : len ≤ ((S k).sig.ctors (S k).sort c).nfields) :
+    Reachable (· = vps) (stateOrdGuardAux m S hvalid ls level k c len hlen)
+      (Fin.append vps (fun f : Fin len => stripChildren ((hvalid k).ctors c).isChild vfds (f.castLE hlen))) := by
+  let st := S k
+  let I_st := (E₀.get st.head).block
+  let hc := (hvalid k).ctors c
+  let nOrd := (st.sig.ctors st.sort c).nfields
+  let stripped : Slots nOrd := stripChildren hc.isChild vfds
+  have hpub := m.sound.inductivePublic st.head (st.levels{ls})
+  induction len with
+  | zero =>
+    refine .nil ?_
+    funext p; exact Fin.append_left vps _ p
+  | succ len ihLen =>
+    have hprev := ihLen (Nat.le_of_succ_le hlen)
+    let f0 : Fin nOrd := ⟨len, hlen⟩
+    have happ : Fin.append vps (fun f : Fin (len + 1) => stripped (f.castLE hlen)) =
+        Slots.snoc (Fin.append vps (fun f : Fin len => stripped (f.castLE (Nat.le_of_succ_le hlen))))
+          (stripped f0) := by
+      funext x
+      cases x using Fin.lastCases with
+      | last =>
+        have hx : (Fin.last (ι.nparams + len) : Fin (ι.nparams + len + 1)) =
+            Fin.natAdd ι.nparams (Fin.last len) := by ext; simp
+        change Fin.append vps (fun f : Fin (len + 1) => stripped (f.castLE hlen))
+          (Fin.last (ι.nparams + len)) = _
+        rw [hx, Fin.append_right]
+        have hf0 : Fin.castLE hlen (Fin.last len) = f0 := by ext; simp [f0]
+        rw [hf0]
+        simp [Slots.snoc]
+      | cast x =>
+        simp only [Slots.snoc, Fin.snoc_castSucc]
+        cases x using Fin.addCases with
+        | left p =>
+          change Fin.append vps _ (p.castAdd (len + 1)) = Fin.append vps _ (p.castAdd len)
+          rw [Fin.append_left, Fin.append_left]
+        | right g =>
+          have hx : ((Fin.natAdd ι.nparams g).castSucc : Fin (ι.nparams + (len + 1))) =
+              Fin.natAdd ι.nparams g.castSucc := by ext; simp
+          rw [hx, Fin.append_right, Fin.append_right]; rfl
+    rw [happ]
+    unfold stateOrdGuardAux
+    dsimp only
+    by_cases hch : ((hvalid k).ctors c).isChild ⟨len, hlen⟩ = false
+    · simp only [hch]
+      refine .snoc (by simpa only [Slots.snoc, Fin.init_snoc] using hprev) ?_
+      simp only [Slots.snoc, Fin.init_snoc, Fin.snoc_last]
+      have hstrip : stripped f0 = vfds f0 := by simp [stripped, stripChildren, f0, hc, hch]
+      rw [hstrip]
+      let ty₀ := (hc.ordNonChild f0 hch).choose
+      have hconv := (hc.ordNonChild f0 hch).choose_spec.1
+      have havoid := (hc.ordNonChild f0 hch).choose_spec.2
+      let vfds_pre : Slots len := fun g => vfds (g.castLE (Nat.le_of_succ_le hlen))
+      have hmemX : vfds f0 ∈ m.atoms[Fin.append (stateParams m S ls vps level k X) vfds_pre]⟦
+          ((I_st.ctors st.sort c).ordinary f0).type{st.levels{ls}}⟧ := by
+        have hf := hctxX_split.2 f0
+        rw [← Ctx.proj_instL, Ctx.proj_eq_entry, Ctor.ordinaryTele, Ctor.ordinaryTeleAux_entry] at hf
+        simpa only [Fin.castLE_refl] using hf
+      have htySort := (soundness m.semDecls m.semDeclRules hE₀
+        ((EnvWF.inductiveOrdType hE₀ st.head st.sort c f0).instLevel (st.levels{ls}))
+        (Fin.append (stateParams m S ls vps level k X) vfds_pre)
+        (hprevX len (Nat.le_of_succ_le hlen))).mem
+      simp only [Expr.inst_sort, Expr.denote] at htySort
+      have htyU : m.atoms[Fin.append (stateParams m S ls vps level k X) vfds_pre]⟦
+          ((I_st.ctors st.sort c).ordinary f0).type{st.levels{ls}}⟧ ∈ U_ level := by
+        have hok := hpub.ordSmall st.sort c f0 (fun p => (st.levels{ls} p).eval ![])
+        have hok' : Nat.imax ((((I_st.ctors st.sort c).ordinary f0).level){st.levels{ls}}.eval ![])
+            (I_st.level{st.levels{ls}}.eval ![]) ≤ I_st.level{st.levels{ls}}.eval ![] := by
+          simpa only [Level.eval_inst, Level.eval_imax, Function.comp_def] using hok
+        exact levelOK_mem_type hnz hle hok' htySort
+      have hctx_cand := ctorOrdCtx_semCtx m S ls vps level hvps k X c
+        (Nat.le_of_succ_le hlen) vfds_pre (hprevX len (Nat.le_of_succ_le hlen))
+      have hconvEq := typeEq_noRec_denote m (candAtoms_map m ls vps level X)
+        (candAtoms_hself m ls vps level hlevel X) (hconv.instLevel ls) _ hctx_cand
+      rw [denote_substParams, ← Expr.map_instL,
+        Expr.denote_map (.step .refl) (candAtoms_map m ls vps level X)] at hconvEq
+      have havoidEq : m.atoms[Fin.append vps vfds_pre]⟦ty₀{ls}⟧ =
+          m.atoms[Fin.append vps (fun f : Fin len => stripped (f.castLE (Nat.le_of_succ_le hlen)))]⟦ty₀{ls}⟧ := by
+        refine Expr.denote_eq_of_avoidsVar (p := childAvoidMask (ι := ι) hc.isChild len 0 (Nat.le_of_succ_le hlen))
+          (by rwa [Expr.avoidsVar_instL]) fun v hv => ?_
+        have h := stripChildren_agree (ι := ι) vps hc.isChild vfds len 0 (Nat.le_of_succ_le hlen) ![] v hv
+        have hL : ∀ (g : Slots (ι.nparams + len)), Fin.append g (![] : Slots 0) v = g v :=
+          fun g => by simp
+        rw [hL, hL] at h
+        exact h
+      rw [hconvEq, havoidEq] at hmemX htyU
+      change vfds f0 ∈ guardU level m.atoms[Fin.append vps (fun f : Fin len => stripped (f.castLE (Nat.le_of_succ_le hlen)))]⟦ty₀{ls}⟧
+      rw [guardU_eq_of_mem htyU]
+      exact hmemX
+    · simp only [hch]
+      refine .snoc (by simpa only [Slots.snoc, Fin.init_snoc] using hprev) ?_
+      have hchT : hc.isChild f0 = true := by
+        cases h : ((hvalid k).ctors c).isChild ⟨len, hlen⟩ <;> simp_all [f0]
+      simp [Slots.snoc, stripped, stripChildren, hchT]
+
+include hvalid in
+open Classical in
+private theorem stateFibre_ordField_eval
+    (k : Fin nStates) (X : ZFSet.{u})
+    (c : Fin ((S k).sig.nctors (S k).sort))
+    (vfds : Slots ((S k).sig.ctors (S k).sort c).nfields)
+    (hchildDomEq : ∀ (f : Fin ((S k).sig.ctors (S k).sort c).nfields)
+      (hch : ((hvalid k).ctors c).isChild f = true)
+      (j : Fin (((hvalid k).ctors c).ordChild f hch).arity) (δ : Slots j.val),
+      m.atoms[Fin.append (Fin.append vps (fun g : Fin f.val => vfds (g.castLE f.isLt.le))) δ]⟦
+        ((((hvalid k).ctors c).ordChild f hch).tele{ls}).proj j⟧ =
+      m.atoms[Fin.append (Fin.append vps (fun g : Fin f.val => stripChildren ((hvalid k).ctors c).isChild vfds (g.castLE f.isLt.le))) δ]⟦
+        ((((hvalid k).ctors c).ordChild f hch).tele{ls}).proj j⟧)
+    (hchildDomsMem : ∀ (f : Fin ((S k).sig.ctors (S k).sort c).nfields)
+      (hch : ((hvalid k).ctors c).isChild f = true),
+      NestedTarget.isLive S (((hvalid k).ctors c).ordChild f hch).target →
+      SemTele.DomsMemAt level (· = Fin.append vps (fun g : Fin f.val => stripChildren ((hvalid k).ctors c).isChild vfds (g.castLE f.isLt.le)))
+        (Ctx.denote m.atoms ![] ((((hvalid k).ctors c).ordChild f hch).tele{ls})))
+    (hchildPi : ∀ (f : Fin ((S k).sig.ctors (S k).sort c).nfields)
+      (hch : ((hvalid k).ctors c).isChild f = true),
+      vfds f ∈ (Ctx.denote m.atoms ![] ((((hvalid k).ctors c).ordChild f hch).tele{ls})).pi
+        (fun d => (candAtoms m ls vps level X)[d]⟦
+          (NestedTarget.sortExpr S f.val (((hvalid k).ctors c).ordChild f hch).arity
+            (((hvalid k).ctors c).ordChild f hch).target (((hvalid k).ctors c).ordChild f hch).indices){ls}⟧)
+        (Fin.append vps (fun g : Fin f.val => vfds (g.castLE f.isLt.le))))
+    (f : Fin ((S k).sig.ctors (S k).sort c).nfields) :
+    (if hch : ((hvalid k).ctors c).isChild f = true then
+      if _ : NestedTarget.isLive S (((hvalid k).ctors c).ordChild f hch).target then
+        (childGuard m S hvalid ls level k c f hch).lam
+          (fun d =>
+            if _ : Reachable (· = fun x => Fin.append vps (stripChildren ((hvalid k).ctors c).isChild vfds) (x.castLE (Nat.add_le_add_left f.isLt.le ι.nparams)))
+                (childGuard m S hvalid ls level k c f hch) d then
+              Aczel.apps (vfds f) (fun j => d (Fin.natAdd (ι.nparams + f.val) j))
+            else ∅)
+          (fun x => Fin.append vps (stripChildren ((hvalid k).ctors c).isChild vfds) (x.castLE (Nat.add_le_add_left f.isLt.le ι.nparams)))
+      else ∅
+    else Fin.append vps (stripChildren ((hvalid k).ctors c).isChild vfds) (Fin.natAdd ι.nparams f)) = vfds f := by
+  let st := S k
+  let hc := (hvalid k).ctors c
+  let nOrd := (st.sig.ctors st.sort c).nfields
+  let stripped : Slots nOrd := stripChildren hc.isChild vfds
+  by_cases hch : ((hvalid k).ctors c).isChild f = true
+  · rw [dite_eq_left hch]
+    let pf := ((hvalid k).ctors c).ordChild f hch
+    by_cases hlive : NestedTarget.isLive S pf.target
+    · rw [dite_eq_left hlive]
+      have hbEq : (fun x : Fin (ι.nparams + f.val) => Fin.append vps stripped (x.castLE (Nat.add_le_add_left f.isLt.le ι.nparams))) =
+          Fin.append vps (fun g : Fin f.val => stripped (g.castLE f.isLt.le)) := by
+        funext x
+        cases x using Fin.addCases with
+        | left p =>
+          have hcl : ((p.castAdd f.val).castLE (Nat.add_le_add_left f.isLt.le ι.nparams) : Fin (ι.nparams + nOrd)) = p.castAdd nOrd := by ext; simp
+          rw [hcl, Fin.append_left, Fin.append_left]
+        | right g =>
+          have hcl : ((Fin.natAdd ι.nparams g).castLE (Nat.add_le_add_left f.isLt.le ι.nparams) : Fin (ι.nparams + nOrd)) =
+              Fin.natAdd ι.nparams (g.castLE f.isLt.le) := by ext; simp
+          rw [hcl, Fin.append_right, Fin.append_right]
+      have hcong := SemTele.fold_congr (childGuard m S hvalid ls level k c f hch)
+        Aczel.lam (fun _ _ _ h => Aczel.lam_congr h)
+        (fun x => Fin.append vps stripped (x.castLE (Nat.add_le_add_left f.isLt.le ι.nparams)))
+        (leaf₁ := fun d => if _ : Reachable (· = fun x => Fin.append vps stripped (x.castLE (Nat.add_le_add_left f.isLt.le ι.nparams)))
+            (childGuard m S hvalid ls level k c f hch) d then
+            Aczel.apps (vfds f) (fun j => d (Fin.natAdd (ι.nparams + f.val) j)) else ∅)
+        (leaf₂ := fun d => Aczel.apps (vfds f) (fun j => d (Fin.natAdd (ι.nparams + f.val) j)))
+        fun d hd => dite_eq_left hd
+      change SemTele.fold Aczel.lam _ (childGuard m S hvalid ls level k c f hch) _ = vfds f
+      rw [hcong, hbEq]
+      change (childGuard m S hvalid ls level k c f hch).lam _ _ = vfds f
+      unfold childGuard
+      rw [guardTele_lam_eq (hchildDomsMem f hch hlive),
+        ← SemTele.lam_eq_of_proj_eq (hchildDomEq f hch) (f := fun δ => Aczel.apps (vfds f) δ)]
+      have hid := SemTele.lamAt_id (Ctx.denote m.atoms ![] (pf.tele{ls}))
+        (fun d => (candAtoms m ls vps level X)[d]⟦
+          (NestedTarget.sortExpr S f.val pf.arity pf.target pf.indices){ls}⟧)
+        (Fin.append vps (fun g : Fin f.val => vfds (g.castLE f.isLt.le)))
+        (vfds f) (hchildPi f hch)
+      simpa only [SemTele.lam, SemTele.lamAt, SemTele.foldAt, SemTele.app_eq_apps] using hid
+    · rw [dite_eq_right hlive]
+      have hpi := hchildPi f hch
+      have hcodEmpty : ∀ d, (candAtoms m ls vps level X)[d]⟦
+          (NestedTarget.sortExpr S f.val pf.arity pf.target pf.indices){ls}⟧ = ∅ := by
+        intro d
+        have hauxE : ∀ (tgt : Sum (Fin ι.nsorts) (Fin nStates))
+            (idxs : Fin (NestedTarget.nindices S tgt) → Expr ζ₀ ι.nlevels (ι.nparams + f.val + pf.arity)),
+            ¬ NestedTarget.isLive S tgt →
+            (candAtoms m ls vps level X)[d]⟦(NestedTarget.sortExpr S f.val pf.arity tgt idxs){ls}⟧ = ∅ := by
+          intro tgt idxs hnl
+          cases tgt with
+          | inl s' => exact (hnl trivial).elim
+          | inr k' =>
+            have hk0 : (S k').sig.nctors (S k').sort = 0 := by
+              unfold NestedTarget.isLive at hnl; omega
+            simp only [NestedTarget.sortExpr, Expr.inst_ind, Expr.denote, InstLevel.inst_apply]
+            have hmapA := congrFun (candAtoms_map m ls vps level X)
+              (.ind (S k').head (S k').sort ((S k').levels{ls})
+                (fun x => (candAtoms m ls vps level X)[d]⟦((((S k').params x).wkN f.val).wkN pf.arity){ls}⟧)
+                (fun x => (candAtoms m ls vps level X)[d]⟦((idxs x).map (.step .refl)){ls}⟧))
+            exact (by simpa [Atom.map, Head.map] using hmapA : _ = _).trans
+              ((m.sound.inductivePublic (S k').head ((S k').levels{ls})).emptySort (S k').sort hk0 _ _)
+        exact hauxE pf.target pf.indices hlive
+      have hpi' : vfds f ∈ SemTele.pi (fun _ => ∅) (Ctx.denote m.atoms ![] (pf.tele{ls}))
+          (Fin.append vps (fun g : Fin f.val => vfds (g.castLE f.isLt.le))) := by
+        have hpi0 : vfds f ∈ SemTele.pi
+            (fun d => (candAtoms m ls vps level X)[d]⟦
+              (NestedTarget.sortExpr S f.val pf.arity pf.target pf.indices){ls}⟧)
+            (Ctx.denote m.atoms ![] (pf.tele{ls}))
+            (Fin.append vps (fun g : Fin f.val => vfds (g.castLE f.isLt.le))) := hpi
+        simpa only [hcodEmpty] using hpi0
+      exact (SemTele.pi_empty_eq_empty _ _ hpi').symm
+  · rw [dite_eq_right hch]
+    simp only [Fin.append_right, stripChildren, ite_eq_right hch]
+
 include hE₀ hvalid hlevel in
 /-- Every value in a container fibre `stateFibre k X vis` belongs to `closedSet` whenever
 every primary fibre of `X` is a subset of `closedSet`. -/
@@ -2283,99 +2732,9 @@ theorem stateFibre_subset_closedSet (hvps : m.atoms[![]] ⊨ vps : I.params{ls})
         rw [← Ctx.proj_instL, Ctx.proj_eq_entry, Ctor.ordinaryTeleAux_entry]
         exact hf
       -- Step 1: stripped ordinary tuple is reachable in `stateOrdGuard`
-      have hordReachAux : ∀ (len : Nat) (hlen : len ≤ nOrd),
-          Reachable (· = vps) (stateOrdGuardAux m S hvalid ls level k c len hlen)
-            (Fin.append vps (fun f : Fin len => stripped (f.castLE hlen))) := by
-        intro len
-        induction len with
-        | zero =>
-          intro _
-          refine .nil ?_
-          funext p; exact Fin.append_left vps _ p
-        | succ len ihLen =>
-          intro hlen
-          have hprev := ihLen (Nat.le_of_succ_le hlen)
-          let f0 : Fin nOrd := ⟨len, hlen⟩
-          have happ : Fin.append vps (fun f : Fin (len + 1) => stripped (f.castLE hlen)) =
-              Slots.snoc (Fin.append vps (fun f : Fin len => stripped (f.castLE (Nat.le_of_succ_le hlen))))
-                (stripped f0) := by
-            funext x
-            cases x using Fin.lastCases with
-            | last =>
-              have hx : (Fin.last (ι.nparams + len) : Fin (ι.nparams + len + 1)) =
-                  Fin.natAdd ι.nparams (Fin.last len) := by ext; simp
-              change Fin.append vps (fun f : Fin (len + 1) => stripped (f.castLE hlen))
-                (Fin.last (ι.nparams + len)) = _
-              rw [hx, Fin.append_right]
-              have hf0 : Fin.castLE hlen (Fin.last len) = f0 := by ext; simp [f0]
-              rw [hf0]
-              simp [Slots.snoc]
-            | cast x =>
-              simp only [Slots.snoc, Fin.snoc_castSucc]
-              cases x using Fin.addCases with
-              | left p =>
-                change Fin.append vps _ (p.castAdd (len + 1)) = Fin.append vps _ (p.castAdd len)
-                rw [Fin.append_left, Fin.append_left]
-              | right g =>
-                have hx : ((Fin.natAdd ι.nparams g).castSucc : Fin (ι.nparams + (len + 1))) =
-                    Fin.natAdd ι.nparams g.castSucc := by ext; simp
-                rw [hx, Fin.append_right, Fin.append_right]; rfl
-          rw [happ]
-          unfold stateOrdGuardAux
-          dsimp only
-          by_cases hch : ((hvalid k).ctors c).isChild ⟨len, hlen⟩ = false
-          · simp only [hch]
-            refine .snoc (by simpa only [Slots.snoc, Fin.init_snoc] using hprev) ?_
-            simp only [Slots.snoc, Fin.init_snoc, Fin.snoc_last]
-            have hstrip : stripped f0 = vfds f0 := by simp [stripped, stripChildren, f0, hc, hch]
-            rw [hstrip]
-            let ty₀ := (hc.ordNonChild f0 hch).choose
-            have hconv := (hc.ordNonChild f0 hch).choose_spec.1
-            have havoid := (hc.ordNonChild f0 hch).choose_spec.2
-            let vfds_pre : Slots len := fun g => vfds (g.castLE (Nat.le_of_succ_le hlen))
-            have hmemX : vfds f0 ∈ m.atoms[Fin.append (stateParams m S ls vps level k X) vfds_pre]⟦
-                ((I_st.ctors st.sort c).ordinary f0).type{st.levels{ls}}⟧ := by
-              have hf := hctxX_split.2 f0
-              rw [← Ctx.proj_instL, Ctx.proj_eq_entry, Ctor.ordinaryTele, Ctor.ordinaryTeleAux_entry] at hf
-              simpa only [Fin.castLE_refl] using hf
-            have htySort := (soundness m.semDecls m.semDeclRules hE₀
-              ((EnvWF.inductiveOrdType hE₀ st.head st.sort c f0).instLevel (st.levels{ls}))
-              (Fin.append (stateParams m S ls vps level k X) vfds_pre)
-              (hprevX len (Nat.le_of_succ_le hlen))).mem
-            simp only [Expr.inst_sort, Expr.denote] at htySort
-            have htyU : m.atoms[Fin.append (stateParams m S ls vps level k X) vfds_pre]⟦
-                ((I_st.ctors st.sort c).ordinary f0).type{st.levels{ls}}⟧ ∈ U_ level := by
-              have hok := hpub.ordSmall st.sort c f0 (fun p => (st.levels{ls} p).eval ![])
-              have hok' : Nat.imax ((((I_st.ctors st.sort c).ordinary f0).level){st.levels{ls}}.eval ![])
-                  (I_st.level{st.levels{ls}}.eval ![]) ≤ I_st.level{st.levels{ls}}.eval ![] := by
-                simpa only [Level.eval_inst, Level.eval_imax, Function.comp_def] using hok
-              exact levelOK_mem_type hnz hle hok' htySort
-            have hctx_cand := ctorOrdCtx_semCtx m S ls vps level hvps k X c
-              (Nat.le_of_succ_le hlen) vfds_pre (hprevX len (Nat.le_of_succ_le hlen))
-            have hconvEq := typeEq_noRec_denote m (candAtoms_map m ls vps level X)
-              (candAtoms_hself m ls vps level hlevel X) (hconv.instLevel ls) _ hctx_cand
-            rw [denote_substParams, ← Expr.map_instL,
-              Expr.denote_map (.step .refl) (candAtoms_map m ls vps level X)] at hconvEq
-            have havoidEq : m.atoms[Fin.append vps vfds_pre]⟦ty₀{ls}⟧ =
-                m.atoms[Fin.append vps (fun f : Fin len => stripped (f.castLE (Nat.le_of_succ_le hlen)))]⟦ty₀{ls}⟧ := by
-              refine Expr.denote_eq_of_avoidsVar (p := childAvoidMask (ι := ι) hc.isChild len 0 (Nat.le_of_succ_le hlen))
-                (by rwa [Expr.avoidsVar_instL]) fun v hv => ?_
-              have h := stripChildren_agree (ι := ι) vps hc.isChild vfds len 0 (Nat.le_of_succ_le hlen) ![] v hv
-              have hL : ∀ (g : Slots (ι.nparams + len)), Fin.append g (![] : Slots 0) v = g v :=
-                fun g => by simp
-              rw [hL, hL] at h
-              exact h
-            rw [hconvEq, havoidEq] at hmemX htyU
-            change vfds f0 ∈ guardU level m.atoms[Fin.append vps (fun f : Fin len => stripped (f.castLE (Nat.le_of_succ_le hlen)))]⟦ty₀{ls}⟧
-            rw [guardU_eq_of_mem htyU]
-            exact hmemX
-          · simp only [hch]
-            refine .snoc (by simpa only [Slots.snoc, Fin.init_snoc] using hprev) ?_
-            have hchT : hc.isChild f0 = true := by
-              cases h : ((hvalid k).ctors c).isChild ⟨len, hlen⟩ <;> simp_all [f0]
-            simp [Slots.snoc, stripped, stripChildren, hchT]
       have hordReach : Reachable (· = vps) (stateOrdGuard m S hvalid ls level k c) (Fin.append vps stripped) := by
-        simpa only [Fin.castLE_refl, stateOrdGuard] using hordReachAux nOrd le_rfl
+        simpa only [Fin.castLE_refl, stateOrdGuard] using
+          stateOrdGuardAux_reach m hE₀ S hvalid ls vps level hlevel hvps k X c vfds hnz hle hctxX_split hprevX nOrd le_rfl
       -- Step 2: helper equalities for child fields and recursive fields
       have hchildDomEq (f : Fin nOrd) (hch : hc.isChild f = true)
           (j : Fin (hc.ordChild f hch).arity) (δ : Slots j.val) :
@@ -2485,242 +2844,24 @@ theorem stateFibre_subset_closedSet (hvps : m.atoms[![]] ⊨ vps : I.params{ls})
             (Fin.append (Fin.append vps stripped) δ) ↔
           Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
             (Ctx.denote m.atoms ![] (((I_st.ctors st.sort c).recursive r).tele{st.levels{ls}}))
-            (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ) := by
-        let arity := (st.sig.ctors st.sort c).recursiveArity r
-        suffices ∀ (len : Nat) (hlen : len ≤ arity) (b : Nat) (hb : b = st.sig.nparams + nOrd + len)
-            (Δ : Ctx ζ₀ 0 (st.sig.nparams + nOrd) b),
-            (∀ (j : Fin len) (δ' : Slots j.val),
-              Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
-                (Ctx.denote m.atoms ![] ((hb ▸ Δ).take j.val j.isLt.le))
-                (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ') →
-              m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ']⟦Ctx.proj j (hb ▸ Δ)⟧ =
-              m.atoms[Fin.append (Fin.append vps stripped) δ']⟦(hc.recTeleNoHere r (j.castLE hlen)).choose{ls}⟧) →
-            SemTele.DomsMemAt level (· = Fin.append (stateParams m S ls vps level k X) vfds) (Ctx.denote m.atoms ![] (hb ▸ Δ)) →
-            ∀ (δ' : Slots len),
-              Reachable (· = Fin.append vps stripped) (stateRecGuardAux m S hvalid ls level k c r len hlen)
-                (Fin.append (Fin.append vps stripped) δ') ↔
-              Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds) (Ctx.denote m.atoms ![] (hb ▸ Δ))
-                (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ') from
-          this arity le_rfl _ rfl (((I_st.ctors st.sort c).recursive r).tele{st.levels{ls}})
-            (fun j δ' hr => by simpa only [Fin.castLE_refl] using hrecTeleProj r j δ' hr) (hrecDomsMem r) δ
-        intro len
-        induction len with
-        | zero =>
-          intro _ b hb Δ
-          cases Δ with
-          | nil =>
-            intro _ _ δ'
-            simp only [stateRecGuardAux, Ctx.denote]
-            have hL1 : Fin.append (Fin.append vps stripped) δ' = Fin.append vps stripped := by
-              funext x; simp
-            have hL2 : Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ' =
-                Fin.append (stateParams m S ls vps level k X) vfds := by
-              funext x; simp
-            rw [hL1, hL2]
-            constructor <;> intro _ <;> exact .nil rfl
-          | snoc Δ' _ => exact absurd Δ'.le (by omega)
-        | succ len ihLen =>
-          intro hlen b hb Δ
-          cases Δ with
-          | nil => omega
-          | @snoc b' Δ t =>
-            have hb' : b' = st.sig.nparams + nOrd + len := by omega
-            subst hb'
-            intro hproj hmem δ'
-            obtain ⟨hmemΔ, ht⟩ := hmem
-            have hprevProj (j : Fin len) (δ₀ : Slots j.val)
-                (hr : Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
-                  (Ctx.denote m.atoms ![] (Ctx.take Δ j.val j.isLt.le))
-                  (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ₀)) :
-                m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ₀]⟦Ctx.proj j Δ⟧ =
-                m.atoms[Fin.append (Fin.append vps stripped) δ₀]⟦
-                  (hc.recTeleNoHere r (j.castLE (Nat.le_of_succ_le hlen))).choose{ls}⟧ := by
-              have h := hproj j.castSucc δ₀
-              dsimp only at h
-              simp only [Fin.val_castSucc] at h
-              rw [Ctx.take_snoc_le' Δ t j.val j.isLt.le, Ctx.proj_castSucc] at h
-              exact h hr
-            have hih := ihLen (Nat.le_of_succ_le hlen) _ rfl Δ hprevProj hmemΔ (Fin.init δ')
-            have hsnoc {a : Nat} (base : Slots a) :
-                Fin.append base δ' = Slots.snoc (Fin.append base (Fin.init δ')) (δ' (Fin.last len)) := by
-              funext x
-              cases x using Fin.lastCases with
-              | last =>
-                have hx : (Fin.last (a + len) : Fin (a + len + 1)) = Fin.natAdd a (Fin.last len) := by ext; simp
-                change Fin.append base δ' (Fin.last (a + len)) = _
-                rw [hx, Fin.append_right]; simp [Slots.snoc]
-              | cast x =>
-                simp only [Slots.snoc, Fin.snoc_castSucc]
-                cases x using Fin.addCases with
-                | left p =>
-                  change Fin.append base δ' (p.castAdd (len + 1)) = Fin.append base (Fin.init δ') (p.castAdd len)
-                  rw [Fin.append_left, Fin.append_left]
-                | right g =>
-                  have hx : ((Fin.natAdd a g).castSucc : Fin (a + (len + 1))) = Fin.natAdd a g.castSucc := by ext; simp
-                  rw [hx, Fin.append_right, Fin.append_right]; rfl
-            rw [hsnoc (Fin.append vps stripped), hsnoc (Fin.append (stateParams m S ls vps level k X) vfds)]
-            change Reachable (· = Fin.append vps stripped)
-                ((stateRecGuardAux m S hvalid ls level k c r len (Nat.le_of_succ_le hlen)).snoc
-                  (fun γ => guardU level m.atoms[γ]⟦(hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧))
-                (Slots.snoc (Fin.append (Fin.append vps stripped) (Fin.init δ')) (δ' (Fin.last len))) ↔
-              Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
-                ((Ctx.denote m.atoms ![] Δ).snoc (fun γ => m.atoms[γ]⟦t⟧))
-                (Slots.snoc (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')) (δ' (Fin.last len)))
-            constructor <;> intro h
-            · have hinit := hih.mp (by simpa only [Slots.snoc, Fin.init_snoc] using Reachable.init h)
-              have hlast : δ' (Fin.last len) ∈ guardU level m.atoms[Fin.append (Fin.append vps stripped) (Fin.init δ')]⟦
-                  (hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
-                have hl := Reachable.last h
-                simpa only [Slots.snoc, Fin.init_snoc, Fin.snoc_last] using hl
-              have htEq : m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')]⟦t⟧ =
-                  m.atoms[Fin.append (Fin.append vps stripped) (Fin.init δ')]⟦
-                    (hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
-                have h0 := hproj (Fin.last len) (Fin.init δ')
-                dsimp only at h0
-                simp only [Fin.val_last] at h0
-                rw [Ctx.take_snoc_le' Δ t len le_rfl, Ctx.take_full, Ctx.proj_last] at h0
-                exact h0 hinit
-              rw [← htEq, guardU_eq_of_mem (ht _ hinit)] at hlast
-              exact .snoc (by simpa only [Slots.snoc, Fin.init_snoc] using hinit)
-                (by simpa only [Slots.snoc, Fin.init_snoc, Fin.snoc_last] using hlast)
-            · have hinit : Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
-                  (Ctx.denote m.atoms ![] Δ) (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')) := by
-                simpa only [Slots.snoc, Fin.init_snoc] using Reachable.init h
-              have hlast : δ' (Fin.last len) ∈ m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')]⟦t⟧ := by
-                have hl := Reachable.last h
-                simpa only [Slots.snoc, Fin.init_snoc, Fin.snoc_last] using hl
-              have htEq : m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (Fin.init δ')]⟦t⟧ =
-                  m.atoms[Fin.append (Fin.append vps stripped) (Fin.init δ')]⟦
-                    (hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
-                have h0 := hproj (Fin.last len) (Fin.init δ')
-                dsimp only at h0
-                simp only [Fin.val_last] at h0
-                rw [Ctx.take_snoc_le' Δ t len le_rfl, Ctx.take_full, Ctx.proj_last] at h0
-                exact h0 hinit
-              refine .snoc (by simpa only [Slots.snoc, Fin.init_snoc] using hih.mpr hinit) ?_
-              have hlast' : δ' (Fin.last len) ∈ guardU level m.atoms[Fin.append (Fin.append vps stripped) (Fin.init δ')]⟦
-                  (hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
-                rwa [← htEq, guardU_eq_of_mem (ht _ hinit)]
-              simpa only [Slots.snoc, Fin.init_snoc, Fin.snoc_last] using hlast'
+            (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ) :=
+        stateRecGuardAux_reach_iff m S hvalid ls vps level k X c r vfds stripped
+          ((st.sig.ctors st.sort c).recursiveArity r) le_rfl _ rfl
+          (((I_st.ctors st.sort c).recursive r).tele{st.levels{ls}})
+          (fun j δ' hr => by simpa only [Fin.castLE_refl] using hrecTeleProj r j δ' hr)
+          (hrecDomsMem r) δ
       have hrecLamEq (r : Fin (st.sig.ctors st.sort c).nrecFields)
           (f : Slots ((st.sig.ctors st.sort c).recursiveArity r) → ZFSet.{u}) :
           (stateRecGuard m S hvalid ls level k c r).lam
             (fun d => f (fun j => d (Fin.natAdd (ι.nparams + nOrd) j))) (Fin.append vps stripped) =
           (Ctx.denote m.atoms ![] (((I_st.ctors st.sort c).recursive r).tele{st.levels{ls}})).lam
             (fun d => f (fun j => d (Fin.natAdd (st.sig.nparams + nOrd) j)))
-            (Fin.append (stateParams m S ls vps level k X) vfds) := by
-        let arity := (st.sig.ctors st.sort c).recursiveArity r
-        suffices ∀ (len : Nat) (hlen : len ≤ arity) (b : Nat) (hb : b = st.sig.nparams + nOrd + len)
-            (Δ : Ctx ζ₀ 0 (st.sig.nparams + nOrd) b),
-            (∀ (j : Fin len) (δ' : Slots j.val),
-              Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
-                (Ctx.denote m.atoms ![] ((hb ▸ Δ).take j.val j.isLt.le))
-                (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ') →
-              m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ']⟦Ctx.proj j (hb ▸ Δ)⟧ =
-              m.atoms[Fin.append (Fin.append vps stripped) δ']⟦(hc.recTeleNoHere r (j.castLE hlen)).choose{ls}⟧) →
-            SemTele.DomsMemAt level (· = Fin.append (stateParams m S ls vps level k X) vfds) (Ctx.denote m.atoms ![] (hb ▸ Δ)) →
-            ∀ (g : Slots len → ZFSet.{u}),
-              (stateRecGuardAux m S hvalid ls level k c r len hlen).lam
-                (fun d => g (fun j => d (Fin.natAdd (ι.nparams + nOrd) j))) (Fin.append vps stripped) =
-              (Ctx.denote m.atoms ![] (hb ▸ Δ)).lam
-                (fun d => g (fun j => d (Fin.natAdd (st.sig.nparams + nOrd) j)))
-                (Fin.append (stateParams m S ls vps level k X) vfds) from
-          this arity le_rfl _ rfl (((I_st.ctors st.sort c).recursive r).tele{st.levels{ls}})
-            (fun j δ' hr => by simpa only [Fin.castLE_refl] using hrecTeleProj r j δ' hr) (hrecDomsMem r) f
-        intro len
-        induction len with
-        | zero =>
-          intro _ b hb Δ
-          cases Δ with
-          | nil => intro _ _ g; exact congrArg g (funext fun j => Fin.elim0 j)
-          | snoc Δ' _ => exact absurd Δ'.le (by omega)
-        | succ len ihLen =>
-          intro hlen b hb Δ
-          cases Δ with
-          | nil => omega
-          | @snoc b' Δ t =>
-            have hb' : b' = st.sig.nparams + nOrd + len := by omega
-            subst hb'
-            intro hproj hmem g
-            obtain ⟨hmemΔ, ht⟩ := hmem
-            have hprevProj (j : Fin len) (δ₀ : Slots j.val)
-                (hr : Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
-                  (Ctx.denote m.atoms ![] (Ctx.take Δ j.val j.isLt.le))
-                  (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ₀)) :
-                m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) δ₀]⟦Ctx.proj j Δ⟧ =
-                m.atoms[Fin.append (Fin.append vps stripped) δ₀]⟦
-                  (hc.recTeleNoHere r (j.castLE (Nat.le_of_succ_le hlen))).choose{ls}⟧ := by
-              have h := hproj j.castSucc δ₀
-              dsimp only at h
-              simp only [Fin.val_castSucc] at h
-              rw [Ctx.take_snoc_le' Δ t j.val j.isLt.le, Ctx.proj_castSucc] at h
-              exact h hr
-            have hsnocArg {a : Nat} (s : Slots (a + len)) (x : ZFSet.{u}) (j : Fin (len + 1)) :
-                (s.snoc x) (Fin.natAdd a j) = Fin.snoc (α := fun _ => ZFSet.{u}) (fun i => s (Fin.natAdd a i)) x j := by
-              cases j using Fin.lastCases with
-              | last =>
-                have hx : Fin.natAdd a (Fin.last len) = Fin.last (a + len) := by ext; simp
-                rw [hx, Slots.snoc, Fin.snoc_last, Fin.snoc_last]
-              | cast j =>
-                have hx : Fin.natAdd a j.castSucc = (Fin.natAdd a j).castSucc := by ext; simp
-                rw [hx, Slots.snoc, Fin.snoc_castSucc, Fin.snoc_castSucc]
-            change (stateRecGuardAux m S hvalid ls level k c r len (Nat.le_of_succ_le hlen)).lam
-                (fun s => Aczel.lam (guardU level m.atoms[s]⟦(hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
-                  fun x => g (fun j => (s.snoc x) (Fin.natAdd (ι.nparams + nOrd) j))) (Fin.append vps stripped) =
-              (Ctx.denote m.atoms ![] Δ).lam
-                (fun s => Aczel.lam m.atoms[s]⟦t⟧
-                  fun x => g (fun j => (s.snoc x) (Fin.natAdd (st.sig.nparams + nOrd) j)))
-                (Fin.append (stateParams m S ls vps level k X) vfds)
-            have h1 := SemTele.fold_congr (stateRecGuardAux m S hvalid ls level k c r len (Nat.le_of_succ_le hlen))
-              Aczel.lam (fun _ _ _ h => Aczel.lam_congr h) (Fin.append vps stripped)
-              (leaf₁ := fun s => Aczel.lam (guardU level m.atoms[s]⟦(hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
-                fun x => g (fun j => (s.snoc x) (Fin.natAdd (ι.nparams + nOrd) j)))
-              (leaf₂ := fun s => Aczel.lam (guardU level m.atoms[Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd (ι.nparams + nOrd) j))]⟦(hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
-                fun x => g (Fin.snoc (fun j => s (Fin.natAdd (ι.nparams + nOrd) j)) x))
-              fun s hs => by
-                have hb : (fun p : Fin (ι.nparams + nOrd) => s (p.castAdd len)) = Fin.append vps stripped := by
-                  simpa [Fin.castAdd, Fin.castLE] using Reachable.base (reach := (· = _)) hs
-                have hsEq : Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd (ι.nparams + nOrd) j)) = s := by
-                  rw [← hb]; exact Fin.append_castAdd_natAdd
-                rw [hsEq]
-                exact Aczel.lam_congr fun x _ => congrArg g (funext fun j => hsnocArg s x j)
-            have h2 := SemTele.fold_congr (Ctx.denote m.atoms ![] Δ)
-              Aczel.lam (fun _ _ _ h => Aczel.lam_congr h) (Fin.append (stateParams m S ls vps level k X) vfds)
-              (leaf₁ := fun s => Aczel.lam m.atoms[s]⟦t⟧
-                fun x => g (fun j => (s.snoc x) (Fin.natAdd (st.sig.nparams + nOrd) j)))
-              (leaf₂ := fun s => Aczel.lam (guardU level m.atoms[Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd (st.sig.nparams + nOrd) j))]⟦(hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
-                fun x => g (Fin.snoc (fun j => s (Fin.natAdd (st.sig.nparams + nOrd) j)) x))
-              fun s hs => by
-                have hb : (fun p : Fin (st.sig.nparams + nOrd) => s (p.castAdd len)) =
-                    Fin.append (stateParams m S ls vps level k X) vfds := by
-                  simpa [Fin.castAdd, Fin.castLE] using Reachable.base (reach := (· = _)) hs
-                have hsEq : Fin.append (Fin.append (stateParams m S ls vps level k X) vfds)
-                    (fun j => s (Fin.natAdd (st.sig.nparams + nOrd) j)) = s := by
-                  rw [← hb]; exact Fin.append_castAdd_natAdd
-                have hs' : Reachable (· = Fin.append (stateParams m S ls vps level k X) vfds)
-                    (Ctx.denote m.atoms ![] Δ)
-                    (Fin.append (Fin.append (stateParams m S ls vps level k X) vfds)
-                      (fun j => s (Fin.natAdd (st.sig.nparams + nOrd) j))) := by rwa [hsEq]
-                have htEq : m.atoms[s]⟦t⟧ =
-                    m.atoms[Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd (st.sig.nparams + nOrd) j))]⟦(hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ := by
-                  have h0 := hproj (Fin.last len) (fun j => s (Fin.natAdd (st.sig.nparams + nOrd) j))
-                  dsimp only at h0
-                  simp only [Fin.val_last] at h0
-                  rw [Ctx.take_snoc_le' Δ t len le_rfl, Ctx.take_full, Ctx.proj_last] at h0
-                  have hLHS : m.atoms[s]⟦t⟧ = m.atoms[Fin.append (Fin.append (stateParams m S ls vps level k X) vfds) (fun j => s (Fin.natAdd (st.sig.nparams + nOrd) j))]⟦t⟧ :=
-                    congrArg (fun γ => m.atoms[γ]⟦t⟧) hsEq.symm
-                  exact hLHS.trans (h0 hs')
-                have hguard : guardU level m.atoms[Fin.append (Fin.append vps stripped) (fun j => s (Fin.natAdd (st.sig.nparams + nOrd) j))]⟦(hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧ =
-                    m.atoms[s]⟦t⟧ := by
-                  rw [← htEq]; exact guardU_eq_of_mem (ht _ hs)
-                rw [hguard]
-                exact Aczel.lam_congr fun x _ => congrArg g (funext fun j => hsnocArg s x j)
-            change SemTele.fold Aczel.lam _ (stateRecGuardAux m S hvalid ls level k c r len (Nat.le_of_succ_le hlen)) _ =
-              SemTele.fold Aczel.lam _ (Ctx.denote m.atoms ![] Δ) _
-            rw [h1, h2]
-            exact ihLen (Nat.le_of_succ_le hlen) _ rfl Δ hprevProj hmemΔ
-              (fun δ₀ => Aczel.lam (guardU level m.atoms[Fin.append (Fin.append vps stripped) δ₀]⟦(hc.recTeleNoHere r ⟨len, hlen⟩).choose{ls}⟧)
-                fun x => g (Fin.snoc δ₀ x))
+            (Fin.append (stateParams m S ls vps level k X) vfds) :=
+        stateRecGuardAux_lam_eq m S hvalid ls vps level k X c r vfds stripped
+          ((st.sig.ctors st.sort c).recursiveArity r) le_rfl _ rfl
+          (((I_st.ctors st.sort c).recursive r).tele{st.levels{ls}})
+          (fun j δ' hr => by simpa only [Fin.castLE_refl] using hrecTeleProj r j δ' hr)
+          (hrecDomsMem r) f
       -- Step 3: Build `NodeShape.state` and `ch`, show all children ∈ `closedSet`, and `evalNode = v`
       let ch : NodeBranch m S hvalid ls vps level I (.state k c ⟨Fin.append vps stripped, hordReach⟩) → ZFSet.{u} := fun b =>
         match b with
@@ -2842,80 +2983,8 @@ theorem stateFibre_subset_closedSet (hvps : m.atoms[![]] ⊨ vps : I.params{ls})
         congr 1
         congr 1
         · funext f
-          have hfLt : f.val < nOrd := f.isLt
-          by_cases hch : ((hvalid k).ctors c).isChild f = true
-          · rw [dite_eq_left hch]
-            let pf := ((hvalid k).ctors c).ordChild f hch
-            by_cases hlive : NestedTarget.isLive S pf.target
-            · rw [dite_eq_left hlive]
-              have hbEq : (fun x : Fin (ι.nparams + f.val) => Fin.append vps stripped (x.castLE (by omega))) =
-                  Fin.append vps (fun g : Fin f.val => stripped (g.castLE f.isLt.le)) := by
-                funext x
-                cases x using Fin.addCases with
-                | left p =>
-                  have hcl : ((p.castAdd f.val).castLE (by omega) : Fin (ι.nparams + nOrd)) = p.castAdd nOrd := by ext; simp
-                  rw [hcl, Fin.append_left, Fin.append_left]
-                | right g =>
-                  have hcl : ((Fin.natAdd ι.nparams g).castLE (by omega) : Fin (ι.nparams + nOrd)) =
-                      Fin.natAdd ι.nparams (g.castLE f.isLt.le) := by ext; simp
-                  rw [hcl, Fin.append_right, Fin.append_right]
-              have hcong := SemTele.fold_congr (childGuard m S hvalid ls level k c f hch)
-                Aczel.lam (fun _ _ _ h => Aczel.lam_congr h)
-                (fun x => Fin.append vps stripped (x.castLE (by omega)))
-                (leaf₁ := fun d => if hd : Reachable (· = fun x => Fin.append vps stripped (x.castLE (by omega)))
-                    (childGuard m S hvalid ls level k c f hch) d then
-                    Aczel.apps (vfds f) (fun j => d (Fin.natAdd (ι.nparams + f.val) j)) else ∅)
-                (leaf₂ := fun d => Aczel.apps (vfds f) (fun j => d (Fin.natAdd (ι.nparams + f.val) j)))
-                fun d hd => dite_eq_left hd
-              dsimp only [ch]
-              change SemTele.fold Aczel.lam _ (childGuard m S hvalid ls level k c f hch) _ = vfds f
-              rw [hcong, hbEq]
-              change (childGuard m S hvalid ls level k c f hch).lam _ _ = vfds f
-              unfold childGuard
-              rw [guardTele_lam_eq (hchildDomsMem f hch hlive),
-                ← SemTele.lam_eq_of_proj_eq (hchildDomEq f hch) (f := fun δ => Aczel.apps (vfds f) δ)]
-              have hid := SemTele.lamAt_id (Ctx.denote m.atoms ![] (pf.tele{ls}))
-                (fun d => (candAtoms m ls vps level X)[d]⟦
-                  (NestedTarget.sortExpr S f.val pf.arity pf.target pf.indices){ls}⟧)
-                (Fin.append vps (fun g : Fin f.val => vfds (g.castLE f.isLt.le)))
-                (vfds f) (hchildPi f hch)
-              simpa only [SemTele.lam, SemTele.lamAt, SemTele.foldAt, SemTele.app_eq_apps] using hid
-            · rw [dite_eq_right hlive]
-              have hpi := hchildPi f hch
-              have hcodEmpty : ∀ d, (candAtoms m ls vps level X)[d]⟦
-                  (NestedTarget.sortExpr S f.val pf.arity pf.target pf.indices){ls}⟧ = ∅ := by
-                intro d
-                have hauxE : ∀ (tgt : Sum (Fin ι.nsorts) (Fin nStates))
-                    (idxs : Fin (NestedTarget.nindices S tgt) → Expr ζ₀ ι.nlevels (ι.nparams + f.val + pf.arity)),
-                    ¬ NestedTarget.isLive S tgt →
-                    (candAtoms m ls vps level X)[d]⟦(NestedTarget.sortExpr S f.val pf.arity tgt idxs){ls}⟧ = ∅ := by
-                  intro tgt idxs hnl
-                  cases tgt with
-                  | inl s' => exact (hnl trivial).elim
-                  | inr k' =>
-                    have hk0 : (S k').sig.nctors (S k').sort = 0 := by
-                      unfold NestedTarget.isLive at hnl; omega
-                    simp only [NestedTarget.sortExpr, Expr.inst_ind, Expr.denote, InstLevel.inst_apply]
-                    have hmapA := congrFun (candAtoms_map m ls vps level X)
-                      (.ind (S k').head (S k').sort ((S k').levels{ls})
-                        (fun x => (candAtoms m ls vps level X)[d]⟦((((S k').params x).wkN f.val).wkN pf.arity){ls}⟧)
-                        (fun x => (candAtoms m ls vps level X)[d]⟦((idxs x).map (.step .refl)){ls}⟧))
-                    exact (by simpa [Atom.map, Head.map] using hmapA : _ = _).trans
-                      ((m.sound.inductivePublic (S k').head ((S k').levels{ls})).emptySort (S k').sort hk0 _ _)
-                exact hauxE pf.target pf.indices hlive
-              have hpi' : vfds f ∈ SemTele.pi (fun _ => ∅) (Ctx.denote m.atoms ![] (pf.tele{ls}))
-                  (Fin.append vps (fun g : Fin f.val => vfds (g.castLE f.isLt.le))) := by
-                have hpi0 : vfds f ∈ SemTele.pi
-                    (fun d => (candAtoms m ls vps level X)[d]⟦
-                      (NestedTarget.sortExpr S f.val pf.arity pf.target pf.indices){ls}⟧)
-                    (Ctx.denote m.atoms ![] (pf.tele{ls}))
-                    (Fin.append vps (fun g : Fin f.val => vfds (g.castLE f.isLt.le))) := hpi
-                simpa only [hcodEmpty] using hpi0
-              exact (SemTele.pi_empty_eq_empty _ _ hpi').symm
-          · rw [dite_eq_right hch]
-            have hchF : hc.isChild f = false := by
-              cases h : ((hvalid k).ctors c).isChild f <;> simp_all [hc]
-            simp [Fin.append_right, stripped, stripChildren, hchF]
+          exact stateFibre_ordField_eval m S hvalid ls vps level k X c vfds
+            hchildDomEq hchildDomsMem hchildPi f
         · congr 1
           funext r
           have hcong := SemTele.fold_congr (stateRecGuard m S hvalid ls level k c r)

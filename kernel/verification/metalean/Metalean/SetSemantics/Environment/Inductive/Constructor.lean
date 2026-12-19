@@ -168,7 +168,7 @@ theorem type_denotes {h0 : ι.nnested = 0}
       typedRecFieldSet (code recFd source).tele (code recFd source).index (block δ) level δ := by
   have htype := RecField.instantiatedType_subst (recFd.map pre.sigs) (I.map pre.sigs) η ls
     (fun param => .var (param.castAdd nfields)) Subst.id σ
-  simp only [Expr.subst, Subst.id_comp] at htype
+  simp only [Expr.subst_var, Subst.id_comp] at htype
   rw [← htype, Expr.denote_subst, hσ]
   unfold typedRecFieldSet
   rw [← (code recFd source).tele.pi_base

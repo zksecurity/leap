@@ -88,17 +88,23 @@ structure Accel where
 variable {F} {ζ : Sigs} {ℓ : Nat}
 
 theorem FExpr.Denotes.op₂_natLit_inv {E : Env ζ} {k n nat pos num₁ num₂ : Nat}
-    {e : Expr ζ ℓ n} :
-    FExpr.Denotes ⟨ζ, E⟩ k
-      (.appList (.const pos #[]) [.natLit nat num₁, .natLit nat num₂]) e →
+    {e : Expr ζ ℓ n}
+    (hd : FExpr.Denotes ⟨ζ, E⟩ k
+      (.appList (.const pos #[]) [.natLit nat num₁, .natLit nat num₂]) e) :
     ∃ (ηNat : Head ζ (.inductive Nat.sig)) (kind : ConstKind)
       (ηOp : Head ζ (.const kind 0)),
       ζ.lookup nat = some ⟨.inductive Nat.sig, ηNat⟩ ∧
       ζ.lookup pos = some ⟨.const kind 0, ηOp⟩ ∧
-      e = Expr.op₂ ηOp (Expr.natLit ηNat num₁) (Expr.natLit ηNat num₂)
-  | .app (.app (.const rfl hηOp _) (.natLit hη)) (.natLit hη₂) => by
-    cases Sigs.lookup_head_eq hη₂ hη
-    exact ⟨_, _, _, hη, hηOp, congr(.appList (.const _ $(funext nofun)) [_, _])⟩
+      e = Expr.op₂ ηOp (Expr.natLit ηNat num₁) (Expr.natLit ηNat num₂) := by
+  change FExpr.Denotes ⟨ζ, E⟩ k (.app (.app (.const pos #[]) (.natLit nat num₁)) (.natLit nat num₂)) e at hd
+  have .app hf ha₂ := hd
+  have .app hconst ha₁ := hf
+  have .const hls hηOp _ := hconst
+  cases hls
+  have .natLit hη := ha₁
+  have .natLit hη₂ := ha₂
+  cases Sigs.lookup_head_eq hη₂ hη
+  exact ⟨_, _, _, hη, hηOp, congr(.appList (.const _ $(funext nofun)) [_, _])⟩
 
 theorem RedSpec.natOp {G : FCtx} {nat pos : Nat} {f : Nat → Nat → Nat} (num₁ num₂ : Nat) :
     NatOpSpec F nat pos f →

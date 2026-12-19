@@ -177,20 +177,33 @@ theorem normalizedBodyAction_mono (hA : ℒ.Comprehension Γ₁ ΓA)
   fun _ p _ => sectionValue_mono hA hB (p.1.unop ≫ σ) le_rfl p.2
     (D.rawExtend_mono (hC _ (p.1.unop ≫ σ).op (ρ.pullback p.1.unop)) (@le_rfl _ _ _))
 
+private theorem normalizedBodyAction_app (hA : ℒ.Comprehension Γ₁ ΓA)
+    (C : RawFamily Γ₁) (B : RawFamily ΓA)
+    (σ₁ : Γ₂ ⟶ Γ₁) (ρ : RawValuation Γ₂) {Γ₃ : CtxCat E ℓ}
+    (σ₂ : Γ₃ ⟶ Γ₂) (label : Tm_ Γ₃) (I : RawValue Γ₃) :
+    (normalizedBodyAction D hA C B σ₁ ρ).app _ (σ₂.op, label) I =
+      sectionValue hA B (σ₂ ≫ σ₁) (ρ.pullback σ₂) label
+        (D.rawExtend (C.app _ (σ₂ ≫ σ₁).op (ρ.pullback σ₂)) label I) := rfl
+
 theorem normalizedBodyAction_isFinitary
     (hA : ℒ.Comprehension Γ₁ ΓA) (C : RawFamily Γ₁)
     {B : RawFamily ΓA} (hB : B.IsFinitary)
     (σ₁ : Γ₂ ⟶ Γ₁) (ρ : RawValuation Γ₂) :
     (normalizedBodyAction D hA C B σ₁ ρ).IsFinitary := by
-  intro _ σ₂ label
-  exact show ΩLower.IsFinitary fun I => sectionValue hA B (σ₂ ≫ σ₁) (ρ.pullback σ₂) label
-      (D.rawExtend (C.app _ (σ₂ ≫ σ₁).op (ρ.pullback σ₂)) label I) from
+  intro Γ₃ σ₂ label
+  have hgoal : ΩLower.IsFinitary
+      (fun I => sectionValue hA B (σ₂ ≫ σ₁) (ρ.pullback σ₂) label
+        (D.rawExtend (C.app _ (σ₂ ≫ σ₁).op (ρ.pullback σ₂)) label I)) :=
     ΩLower.IsFinitary.comp (sectionValue_finitary hA hB (σ₂ ≫ σ₁) (ρ.pullback σ₂) label)
       (.of_eventually fun _ _ h => D.rawExtend_eventually label
         (fun {_} hc => Filter.Eventually.of_forall fun _ => hc) ΩLower.eventually_mem h)
-      (((bodyHom hA B).app _ ((σ₂ ≫ σ₁).op, label)).hom.monotone.comp
-        (monotone_const.prodMk monotone_id))
-      fun _ _ h => D.rawExtend_mono_right label h
+      (fun _ _ h => sectionValue_mono hA le_rfl (σ₂ ≫ σ₁) le_rfl label h)
+      (fun _ _ h => D.rawExtend_mono_right label h)
+  intro I y hy
+  rw [normalizedBodyAction_app] at hy
+  obtain ⟨l, hl, hy'⟩ := hgoal I hy
+  refine ⟨l, hl, ?_⟩
+  rwa [normalizedBodyAction_app]
 
 theorem sectionValue_iSup_le (hA : ℒ.Comprehension Γ₁ ΓA) (B : Nat → RawFamily ΓA)
     (σ₁ : Γ₂ ⟶ Γ₁) (ρ : RawValuation Γ₂) (label : Tm_ Γ₂) (I : RawValue Γ₂) :

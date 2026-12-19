@@ -1117,9 +1117,63 @@ inductive FExpr.NoProj : FExpr → Prop where
 mk_iff_of_inductive_prop Metalean.Checker.Fast.FExpr.NoProj
   Metalean.Checker.Fast.FExpr.noProj_iff
 
-@[instance] partial def FExpr.instDecidableNoProj (fe : FExpr) : Decidable fe.NoProj := by
-  letI (e : FExpr) : Decidable e.NoProj := FExpr.instDecidableNoProj e
-  cases fe <;> rw [FExpr.noProj_iff] <;> simp <;> infer_instance
+@[instance] partial def FExpr.instDecidableNoProj : (fe : FExpr) → Decidable fe.NoProj
+  | .bvar i => isTrue (.bvar i)
+  | .fvar i => isTrue (.fvar i)
+  | .sort l => isTrue (.sort l)
+  | .const pos ls => isTrue (.const pos ls)
+  | .ind _ _ _ ps is =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff ((∀ e ∈ ps, e.NoProj) ∧ (∀ e ∈ is, e.NoProj))
+      ⟨fun ⟨h1, h2⟩ => .ind h1 h2, fun | .ind h1 h2 => ⟨h1, h2⟩⟩
+  | .ctor _ _ _ _ ps fds recFds =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff ((∀ e ∈ ps, e.NoProj) ∧ (∀ e ∈ fds, e.NoProj) ∧ (∀ e ∈ recFds, e.NoProj))
+      ⟨fun ⟨h1, h2, h3⟩ => .ctor h1 h2 h3, fun | .ctor h1 h2 h3 => ⟨h1, h2, h3⟩⟩
+  | .recr _ _ _ _ ps ms mins is maj =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff
+      ((∀ e ∈ ps, e.NoProj) ∧ (∀ e ∈ ms, e.NoProj) ∧ (∀ e ∈ mins, e.NoProj) ∧
+        (∀ e ∈ is, e.NoProj) ∧ maj.NoProj)
+      ⟨fun ⟨h1, h2, h3, h4, h5⟩ => .recr h1 h2 h3 h4 h5,
+       fun | .recr h1 h2 h3 h4 h5 => ⟨h1, h2, h3, h4, h5⟩⟩
+  | .quot _ _ α r =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff (α.NoProj ∧ r.NoProj)
+      ⟨fun ⟨h1, h2⟩ => .quot h1 h2, fun | .quot h1 h2 => ⟨h1, h2⟩⟩
+  | .quotMk _ _ α r a =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff (α.NoProj ∧ r.NoProj ∧ a.NoProj)
+      ⟨fun ⟨h1, h2, h3⟩ => .quotMk h1 h2 h3, fun | .quotMk h1 h2 h3 => ⟨h1, h2, h3⟩⟩
+  | .quotLift _ _ _ α r β f h a =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff (α.NoProj ∧ r.NoProj ∧ β.NoProj ∧ f.NoProj ∧ h.NoProj ∧ a.NoProj)
+      ⟨fun ⟨h1, h2, h3, h4, h5, h6⟩ => .quotLift h1 h2 h3 h4 h5 h6,
+       fun | .quotLift h1 h2 h3 h4 h5 h6 => ⟨h1, h2, h3, h4, h5, h6⟩⟩
+  | .quotInd _ _ α r β f a =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff (α.NoProj ∧ r.NoProj ∧ β.NoProj ∧ f.NoProj ∧ a.NoProj)
+      ⟨fun ⟨h1, h2, h3, h4, h5⟩ => .quotInd h1 h2 h3 h4 h5,
+       fun | .quotInd h1 h2 h3 h4 h5 => ⟨h1, h2, h3, h4, h5⟩⟩
+  | .proj _ _ _ _ => isFalse fun h => nomatch h
+  | .app f a =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff (f.NoProj ∧ a.NoProj)
+      ⟨fun ⟨h1, h2⟩ => .app h1 h2, fun | .app h1 h2 => ⟨h1, h2⟩⟩
+  | .lam t b =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff (t.NoProj ∧ b.NoProj)
+      ⟨fun ⟨h1, h2⟩ => .lam h1 h2, fun | .lam h1 h2 => ⟨h1, h2⟩⟩
+  | .forallE t b =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff (t.NoProj ∧ b.NoProj)
+      ⟨fun ⟨h1, h2⟩ => .forallE h1 h2, fun | .forallE h1 h2 => ⟨h1, h2⟩⟩
+  | .letE t v b =>
+    letI := FExpr.instDecidableNoProj
+    decidable_of_iff (t.NoProj ∧ v.NoProj ∧ b.NoProj)
+      ⟨fun ⟨h1, h2, h3⟩ => .letE h1 h2 h3, fun | .letE h1 h2 h3 => ⟨h1, h2, h3⟩⟩
+  | .natLit nat num => isTrue (.natLit nat num)
+  | .strLit P str => isTrue (.strLit P str)
 
 private theorem FExpr.NoProj.rewriteStep {under : δ → δ} {pre : δ → FExpr → Option FExpr}
     {level : FLevel → FLevel} {d : δ} {fe : FExpr} (h : fe.NoProj)
@@ -1170,93 +1224,142 @@ theorem FExpr.NoProj.rewrite {under : δ → δ} {pre : δ → FExpr → Option 
   case natLit nat num => exact .natLit nat num
   case strLit P str => exact .strLit P str
 
-theorem FExpr.Denotes.unique {n k : Nat} {fe : FExpr} {e₁ e₂ : Expr E.1 ℓ n} :
-    FExpr.Denotes E k fe e₁ →
-    FExpr.Denotes E k fe e₂ →
-    fe.NoProj →
-    e₁ = e₂
-  | .bvar hi _, .bvar hi₂ _, _ => congrArg Expr.var (Fin.ext (by simp; omega))
-  | .fvar _, .fvar _, _ => rfl
-  | .sort hl, .sort hl₂, _ => by rw [hl.unique hl₂]
-  | .const _ hη hls', .const _ hη₂ hls'₂, _ => by
-    cases hη.symm.trans hη₂
-    obtain rfl : _ = _ := funext fun i => (hls' i).unique (hls'₂ i)
-    rfl
-  | .ind _ _ _ hη hs hls' hps his, .ind _ _ _ hη₂ hs₂ hls'₂ hps₂ his₂, .ind np ni => by
-    cases hη.symm.trans hη₂
-    cases Fin.ext (hs.trans hs₂.symm)
-    obtain rfl : _ = _ := funext fun i => (hls' i).unique (hls'₂ i)
-    congr 1 <;> funext i
-    exacts [(hps i).unique (hps₂ i) (np _ (Array.getElem_mem _)),
-      (his i).unique (his₂ i) (ni _ (Array.getElem_mem _))]
-  | .ctor _ _ _ _ hη hs hc hls' hps hfds hrecFds,
-    .ctor _ _ _ _ hη₂ hs₂ hc₂ hls'₂ hps₂ hfds₂ hrecFds₂, .ctor np nf nr => by
-    cases hη.symm.trans hη₂
-    cases Fin.ext (hs.trans hs₂.symm)
-    cases Fin.ext (hc.trans hc₂.symm)
-    obtain rfl : _ = _ := funext fun i => (hls' i).unique (hls'₂ i)
-    congr 1 <;> funext i
-    exacts [(hps i).unique (hps₂ i) (np _ (Array.getElem_mem _)),
-      (hfds i).unique (hfds₂ i) (nf _ (Array.getElem_mem _)),
-      (hrecFds i).unique (hrecFds₂ i) (nr _ (Array.getElem_mem _))]
-  | .recr _ _ _ _ _ hη h0 hs hls' hl hps hms hmins his hmaj,
-    .recr _ _ _ _ _ hη₂ _ hs₂ hls'₂ hl₂ hps₂ hms₂ hmins₂ his₂ hmaj₂, .recr np nm nmin ni nmaj => by
-    cases hη.symm.trans hη₂
-    cases Fin.ext (hs.trans hs₂.symm)
-    obtain rfl : _ = _ := funext fun i => (hls' i).unique (hls'₂ i)
-    obtain rfl := hl.unique hl₂
-    congr 1
-    · funext i
-      exact (hps i).unique (hps₂ i) (np _ (Array.getElem_mem _))
-    · funext i
-      cases i with
-      | inl t => exact (hms t).unique (hms₂ t) (nm _ (Array.getElem_mem _))
-      | inr a => exact Fin.elim0 (a.cast h0)
-    · funext i c
-      cases i with
-      | inl t => exact (hmins t c).unique (hmins₂ t c) (nmin _ (Array.getElem_mem _))
-      | inr a => exact Fin.elim0 (a.cast h0)
-    · funext i
-      exact (his i).unique (his₂ i) (ni _ (Array.getElem_mem _))
-    · exact hmaj.unique hmaj₂ nmaj
-  | .quot hη hl hα hr, .quot hη₂ hl₂ hα₂ hr₂, .quot nα nr => by
-    cases hη.symm.trans hη₂
-    obtain rfl := hl.unique hl₂
-    rw [hα.unique hα₂ nα, hr.unique hr₂ nr]
-  | .quotMk hη hl hα hr ha, .quotMk hη₂ hl₂ hα₂ hr₂ ha₂, .quotMk nα nr na => by
-    cases hη.symm.trans hη₂
-    obtain rfl := hl.unique hl₂
-    rw [hα.unique hα₂ nα, hr.unique hr₂ nr, ha.unique ha₂ na]
-  | .quotLift hη hl₁ hl₂ hα hr hβ hf hh ha,
-    .quotLift hη₂ hl₁₂ hl₂₂ hα₂ hr₂ hβ₂ hf₂ hh₂ ha₂, .quotLift nα nr nβ nf nh na => by
-    cases hη.symm.trans hη₂
-    obtain rfl := hl₁.unique hl₁₂
-    obtain rfl := hl₂.unique hl₂₂
-    rw [hα.unique hα₂ nα, hr.unique hr₂ nr, hβ.unique hβ₂ nβ, hf.unique hf₂ nf,
-      hh.unique hh₂ nh, ha.unique ha₂ na]
-  | .quotInd hη hl hα hr hβ hf ha, .quotInd hη₂ hl₂ hα₂ hr₂ hβ₂ hf₂ ha₂,
-    .quotInd nα nr nβ nf na => by
-    cases hη.symm.trans hη₂
-    obtain rfl := hl.unique hl₂
-    rw [hα.unique hα₂ nα, hr.unique hr₂ nr, hβ.unique hβ₂ nβ, hf.unique hf₂ nf,
-      ha.unique ha₂ na]
-  | .app hf ha, .app hf₂ ha₂, .app nf na => by rw [hf.unique hf₂ nf, ha.unique ha₂ na]
-  | .lam ht hb, .lam ht₂ hb₂, .lam nt nb => by rw [ht.unique ht₂ nt, hb.unique hb₂ nb]
-  | .forallE ht hb, .forallE ht₂ hb₂, .forallE nt nb => by
-    rw [ht.unique ht₂ nt, hb.unique hb₂ nb]
-  | .letE ht hv hb, .letE ht₂ hv₂ hb₂, .letE nt nv nb => by
-    rw [ht.unique ht₂ nt, hv.unique hv₂ nv, hb.unique hb₂ nb]
-  | .natLit hNat, .natLit hNat₂, _ => by
-    cases hNat.symm.trans hNat₂
-    rfl
-  | .strLit hNat hList hChar hOfNat hString,
-    .strLit hNat₂ hList₂ hChar₂ hOfNat₂ hString₂, _ => by
-    cases hNat.symm.trans hNat₂
-    cases hList.symm.trans hList₂
-    cases hChar.symm.trans hChar₂
-    cases hOfNat.symm.trans hOfNat₂
-    cases hString.symm.trans hString₂
-    rfl
+theorem FExpr.Denotes.unique {n k : Nat} {fe : FExpr} {e₁ e₂ : Expr E.1 ℓ n}
+    (h₁ : FExpr.Denotes E k fe e₁)
+    (h₂ : FExpr.Denotes E k fe e₂)
+    (hnp : fe.NoProj) :
+    e₁ = e₂ := by
+  induction h₁ with
+  | bvar hi _ =>
+    cases h₂ with
+    | bvar hi₂ _ => exact congrArg Expr.var (Fin.ext (by simp; omega))
+  | fvar _ =>
+    cases h₂ with
+    | fvar _ => rfl
+  | sort hl =>
+    cases h₂ with
+    | sort hl₂ => rw [hl.unique hl₂]
+  | const _ hη hls' =>
+    cases h₂ with
+    | const _ hη₂ hls'₂ =>
+      cases hη.symm.trans hη₂
+      obtain rfl : _ = _ := funext fun i => (hls' i).unique (hls'₂ i)
+      rfl
+  | ind _ _ _ hη hs hls' _ _ ihps ihis =>
+    cases h₂ with
+    | ind _ _ _ hη₂ hs₂ hls'₂ hps₂ his₂ =>
+      cases hnp with
+      | ind np ni =>
+        cases hη.symm.trans hη₂
+        cases Fin.ext (hs.trans hs₂.symm)
+        obtain rfl : _ = _ := funext fun i => (hls' i).unique (hls'₂ i)
+        congr 1 <;> funext i
+        exacts [ihps i (hps₂ i) (np _ (Array.getElem_mem _)),
+          ihis i (his₂ i) (ni _ (Array.getElem_mem _))]
+  | ctor _ _ _ _ hη hs hc hls' _ _ _ ihps ihfds ihrecFds =>
+    cases h₂ with
+    | ctor _ _ _ _ hη₂ hs₂ hc₂ hls'₂ hps₂ hfds₂ hrecFds₂ =>
+      cases hnp with
+      | ctor np nf nr =>
+        cases hη.symm.trans hη₂
+        cases Fin.ext (hs.trans hs₂.symm)
+        cases Fin.ext (hc.trans hc₂.symm)
+        obtain rfl : _ = _ := funext fun i => (hls' i).unique (hls'₂ i)
+        congr 1 <;> funext i
+        exacts [ihps i (hps₂ i) (np _ (Array.getElem_mem _)),
+          ihfds i (hfds₂ i) (nf _ (Array.getElem_mem _)),
+          ihrecFds i (hrecFds₂ i) (nr _ (Array.getElem_mem _))]
+  | recr _ _ _ _ _ hη h0 hs hls' hl _ _ _ _ _ ihps ihms ihmins ihis ihmaj =>
+    cases h₂ with
+    | recr _ _ _ _ _ hη₂ _ hs₂ hls'₂ hl₂ hps₂ hms₂ hmins₂ his₂ hmaj₂ =>
+      cases hnp with
+      | recr np nm nmin ni nmaj =>
+        cases hη.symm.trans hη₂
+        cases Fin.ext (hs.trans hs₂.symm)
+        obtain rfl : _ = _ := funext fun i => (hls' i).unique (hls'₂ i)
+        obtain rfl := hl.unique hl₂
+        congr 1
+        · funext i
+          exact ihps i (hps₂ i) (np _ (Array.getElem_mem _))
+        · funext i
+          cases i with
+          | inl t => exact ihms t (hms₂ t) (nm _ (Array.getElem_mem _))
+          | inr a => exact Fin.elim0 (a.cast h0)
+        · funext i c
+          cases i with
+          | inl t => exact ihmins t c (hmins₂ t c) (nmin _ (Array.getElem_mem _))
+          | inr a => exact Fin.elim0 (a.cast h0)
+        · funext i
+          exact ihis i (his₂ i) (ni _ (Array.getElem_mem _))
+        · exact ihmaj hmaj₂ nmaj
+  | quot hη hl _ _ ihα ihr =>
+    cases h₂ with
+    | quot hη₂ hl₂ hα₂ hr₂ =>
+      cases hnp with
+      | quot nα nr =>
+        cases hη.symm.trans hη₂
+        obtain rfl := hl.unique hl₂
+        rw [ihα hα₂ nα, ihr hr₂ nr]
+  | quotMk hη hl _ _ _ ihα ihr iha =>
+    cases h₂ with
+    | quotMk hη₂ hl₂ hα₂ hr₂ ha₂ =>
+      cases hnp with
+      | quotMk nα nr na =>
+        cases hη.symm.trans hη₂
+        obtain rfl := hl.unique hl₂
+        rw [ihα hα₂ nα, ihr hr₂ nr, iha ha₂ na]
+  | quotLift hη hl₁ hl₂ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+    cases h₂ with
+    | quotLift hη₂ hl₁₂ hl₂₂ hα₂ hr₂ hβ₂ hf₂ hh₂ ha₂ =>
+      cases hnp with
+      | quotLift nα nr nβ nf nh na =>
+        cases hη.symm.trans hη₂
+        obtain rfl := hl₁.unique hl₁₂
+        obtain rfl := hl₂.unique hl₂₂
+        rw [ihα hα₂ nα, ihr hr₂ nr, ihβ hβ₂ nβ, ihf hf₂ nf, ihh hh₂ nh, iha ha₂ na]
+  | quotInd hη hl _ _ _ _ _ ihα ihr ihβ ihf iha =>
+    cases h₂ with
+    | quotInd hη₂ hl₂ hα₂ hr₂ hβ₂ hf₂ ha₂ =>
+      cases hnp with
+      | quotInd nα nr nβ nf na =>
+        cases hη.symm.trans hη₂
+        obtain rfl := hl.unique hl₂
+        rw [ihα hα₂ nα, ihr hr₂ nr, ihβ hβ₂ nβ, ihf hf₂ nf, iha ha₂ na]
+  | proj => cases hnp
+  | app _ _ ihf iha =>
+    cases h₂ with
+    | app hf₂ ha₂ =>
+      cases hnp with
+      | app nf na => rw [ihf hf₂ nf, iha ha₂ na]
+  | lam _ _ iht ihb =>
+    cases h₂ with
+    | lam ht₂ hb₂ =>
+      cases hnp with
+      | lam nt nb => rw [iht ht₂ nt, ihb hb₂ nb]
+  | forallE _ _ iht ihb =>
+    cases h₂ with
+    | forallE ht₂ hb₂ =>
+      cases hnp with
+      | forallE nt nb => rw [iht ht₂ nt, ihb hb₂ nb]
+  | letE _ _ _ iht ihv ihb =>
+    cases h₂ with
+    | letE ht₂ hv₂ hb₂ =>
+      cases hnp with
+      | letE nt nv nb => rw [iht ht₂ nt, ihv hv₂ nv, ihb hb₂ nb]
+  | natLit hNat =>
+    cases h₂ with
+    | natLit hNat₂ =>
+      cases hNat.symm.trans hNat₂
+      rfl
+  | strLit hNat hList hChar hOfNat hString =>
+    cases h₂ with
+    | strLit hNat₂ hList₂ hChar₂ hOfNat₂ hString₂ =>
+      cases hNat.symm.trans hNat₂
+      cases hList.symm.trans hList₂
+      cases hChar.symm.trans hChar₂
+      cases hOfNat.symm.trans hOfNat₂
+      cases hString.symm.trans hString₂
+      rfl
 
 theorem FExpr.Denotes.strengthen {n : Nat} {fe : FExpr} {e : Expr E.1 ℓ (n + 1)}
     (hr : fe.fvarRange ≤ n) (hc : fe.data.looseBVarRange.toNat = 0) :

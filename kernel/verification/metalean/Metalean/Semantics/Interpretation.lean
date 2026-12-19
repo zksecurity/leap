@@ -21,7 +21,6 @@ namespace Metalean.CoherentShape
 
 variable {ζ : Sigs} {E : Env ζ} {ℓ : Nat} (D : CodeAssignment E ℓ)
 
-set_option linter.unusedVariables false in
 noncomputable def rawInterpret (Γ₁ : CtxCat E ℓ) : Expr ζ ℓ Γ₁.as.len → RawFamily Γ₁
   | .var v => RawFamily.lookup v.db
   | .sort l => RawFamily.sort l

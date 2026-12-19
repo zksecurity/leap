@@ -1,11 +1,13 @@
 module
 
-public import SessionTheory.ArmKinds
+public import SessionTheory.Lift
+public import SessionTheory.PropProj
+public import SessionTheory.Rows
 
 /-!
 # Canonical quotient signatures
 
-Theory paper §4.5: readings of canonical raw trees are unique (Q1); saturating a head term
+Readings of canonical raw trees are unique saturating a head term
 β-reduces to its body (Q2); the canonical quotient signatures read as the calculus's quotient
 types (Q3) and convert to them (Q4).
 -/
@@ -18,123 +20,6 @@ open Metalean Metalean.Checker.Value CategoryTheory Leap.EndStatement Layered.Ch
 
 variable {H : Type} (index : H → Nat)
 
-/-! ### Q1 -/
-
-theorem rawUnivDenotes_det {levels : Nat → Option (LevelView H)} {ps : List H} {hnd : ps.Nodup}
-    {l : H} {r r' : RawLevel ps.length} (h₁ : RawUnivDenotes index levels ps hnd l r)
-    (h₂ : RawUnivDenotes index levels ps hnd l r') : r = r' := by
-  induction h₁ generalizing r' with
-  | zero hc => cases h₂ <;> simp_all
-  | param hc hp =>
-    cases h₂ with
-    | param hc' hp' =>
-      rw [hc] at hc'; cases hc'
-      congr 1
-      exact Fin.ext ((List.Nodup.getElem_inj_iff hnd).mp (hp.trans hp'.symm))
-    | _ => simp_all
-  | succ hc _ ih =>
-    cases h₂ with
-    | succ hc' h' => rw [hc] at hc'; cases hc'; rw [ih h']
-    | _ => simp_all
-  | max hc _ _ ih₁ ih₂ =>
-    cases h₂ with
-    | max hc' h₁' h₂' => rw [hc] at hc'; cases hc'; rw [ih₁ h₁', ih₂ h₂']
-    | _ => simp_all
-  | imax hc _ _ ih₁ ih₂ =>
-    cases h₂ with
-    | imax hc' h₁' h₂' => rw [hc] at hc'; cases hc'; rw [ih₁ h₁', ih₂ h₂']
-    | _ => simp_all
-
-theorem univDenotes_det {levels : Nat → Option (LevelView H)} {ps : List H} {hnd : ps.Nodup}
-    {l : H} {u u' : Level ps.length} (h₁ : UnivDenotes index levels ps hnd l u)
-    (h₂ : UnivDenotes index levels ps hnd l u') : u = u' := by
-  obtain ⟨r, hr, rfl⟩ := h₁
-  obtain ⟨r', hr', rfl⟩ := h₂
-  rw [rawUnivDenotes_det index hr hr']
-
-theorem univs_det {levels : Nat → Option (LevelView H)} {ps : List H} {hnd : ps.Nodup} :
-    ∀ {us : List H} {ls ls' : List (Level ps.length)},
-      List.Forall₂ (UnivDenotes index levels ps hnd) us ls →
-      List.Forall₂ (UnivDenotes index levels ps hnd) us ls' → ls = ls'
-  | [], [], [], .nil, .nil => rfl
-  | _ :: _, _ :: _, _ :: _, .cons h₁ t₁, .cons h₂ t₂ => by
-    rw [univDenotes_det index h₁ h₂, univs_det t₁ t₂]
-
-/-- Q1: two readings of a canonical raw tree are equal. -/
-theorem reads_det {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
-    {B : BindingTable H E pre} {c : Cells H} {ps : List H} {hnd : ps.Nodup} {e : H} {r : RawT H}
-    (hr : RawAt index c e r) :
-    ∀ {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {φ : H → Option (Var n)} {X X' : Expr ζ ps.length n},
-      ExprDenotes index E K B c.node c.level ps hnd Ξ φ e X →
-      ExprDenotes index E K B c.node c.level ps hnd Ξ φ e X' → X = X' := by
-  induction hr with
-  | bound hc =>
-    intro n m Ξ φ X X' h₁ h₂
-    cases h₁ with
-    | bound _ hc₁ =>
-      cases h₂ with
-      | bound _ hc₂ => rw [hc] at hc₁ hc₂; cases hc₁; cases hc₂; rfl
-      | _ => simp_all
-    | _ => simp_all
-  | sort hc =>
-    intro n m Ξ φ X X' h₁ h₂
-    cases h₁ with
-    | sort hc₁ hu₁ =>
-      cases h₂ with
-      | sort hc₂ hu₂ =>
-        rw [hc] at hc₁ hc₂; cases hc₁; cases hc₂
-        rw [univDenotes_det index hu₁ hu₂]
-      | _ => simp_all
-    | _ => simp_all
-  | const hc =>
-    intro n m Ξ φ X X' h₁ h₂
-    cases h₁ with
-    | const hc₁ hres₁ hco₁ hls₁ hdt₁ =>
-      cases h₂ with
-      | const hc₂ hres₂ hco₂ hls₂ hdt₂ =>
-        rw [hc] at hc₁ hc₂; cases hc₁; cases hc₂
-        rw [hres₁] at hres₂; cases hres₂
-        rw [hco₁] at hco₂; cases hco₂
-        rw [univs_det index hls₁ hls₂, hdt₂] at hdt₁
-        cases hdt₁; rfl
-      | _ => simp_all
-    | _ => simp_all
-  | app hc _ _ ih₁ ih₂ =>
-    intro n m Ξ φ X X' h₁ h₂
-    cases h₁ with
-    | app hc₁ hf₁ ha₁ =>
-      cases h₂ with
-      | app hc₂ hf₂ ha₂ =>
-        rw [hc] at hc₁ hc₂; cases hc₁; cases hc₂
-        rw [ih₁ hf₁ hf₂, ih₂ ha₁ ha₂]
-      | _ => simp_all
-    | _ => simp_all
-  | pi hc _ _ ih₁ ih₂ =>
-    intro n m Ξ φ X X' h₁ h₂
-    cases h₁ with
-    | pi hc₁ ht₁ hb₁ =>
-      cases h₂ with
-      | pi hc₂ ht₂ hb₂ =>
-        rw [hc] at hc₁ hc₂; cases hc₁; cases hc₂
-        have := ih₁ ht₁ ht₂
-        subst this
-        rw [ih₂ hb₁ hb₂]
-      | _ => simp_all
-    | _ => simp_all
-
-/-- Q1, consequence: a typed reading of a canonical raw tree is a `TypedRead`. -/
-theorem typedRead_of_raw {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
-    {B : BindingTable H E pre} {c : Cells H} {ps : List H} {hnd : ps.Nodup} {e : H} {r : RawT H}
-    (hr : RawAt index c e r) {X T : Expr ζ ps.length 0}
-    (hX : ExprDenotes index E K B c.node c.level ps hnd .nil (fun _ => none) e X)
-    (hT : E[.nil] ⊢[K] X : T) :
-    TypedRead index E K B c.node c.level ps hnd .nil (fun _ => none) e X T := by
-  have hσ : (LocalTele.nil : LocalTele ζ ps.length 0 0).letSubst = Subst.id :=
-    funext fun v => v.elim0
-  refine ⟨hX, by simpa [LocalTele.toCtx, hσ] using hT, fun X' hX' => ?_⟩
-  rw [← reads_det index hr hX hX']
-  simpa [LocalTele.toCtx, hσ] using hT
-
 /-! ### Q2 -/
 
 /-- Q2: a saturated head term converts to its body. -/
@@ -144,49 +29,7 @@ theorem saturate {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Ctx ζ ℓ 0 n} (h
     E[Γ] ⊢ S.term.wkClosed.apps xs ≡ S.body.subst xs : S.ret.subst xs :=
   S.term_saturate_defeq hE hΓ (S.term_apps_hasType hTele hBody hxs)
 
-
 /-! ### Q3, Q4 -/
-
-theorem read_bound {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
-    {B : BindingTable H E pre} {nodes : Nat → Option (NodeView H)}
-    {levels : Nat → Option (LevelView H)} {ps : List H} {hnd : ps.Nodup} {n m : Nat}
-    {Ξ : LocalTele ζ ps.length n m} {φ : H → Option (Var n)} {e : H} {i : Nat} {v : Var n}
-    (hc : nodes (index e) = some (.bound i)) (hlt : i < n) (hv : v.val = n - 1 - i) :
-    ExprDenotes index E K B nodes levels ps hnd Ξ φ e (.var v) := by
-  have : v = ⟨n - 1 - i, by omega⟩ := Fin.ext hv
-  rw [this]
-  exact .bound hlt hc
-
-/-- Invert every `RawAt` hypothesis down to its cell equations. -/
-macro "raw_inv" : tactic => `(tactic|
-  repeat first
-    | cases ‹RawAt _ _ _ (.pi _ _)›
-    | cases ‹RawAt _ _ _ (.app _ _)›
-    | cases ‹RawAt _ _ _ (.sort _)›
-    | cases ‹RawAt _ _ _ (.bound _)›
-    | cases ‹RawAt _ _ _ (.const _ _)›)
-
-/-- Build the reading of a canonical raw tree from its cell equations. -/
-macro "read_raw" : tactic => `(tactic|
-  repeat first
-    | exact read_bound _ (by assumption) (by decide) (by decide)
-    | refine ExprDenotes.pi (by assumption) ?_ ?_
-    | refine ExprDenotes.app (by assumption) ?_ ?_
-    | exact ExprDenotes.const (ls := [Level.param ⟨0, by simp⟩]) (by assumption) (by assumption)
-        (by assumption) (.cons ⟨.param ⟨0, by simp⟩, .param (by assumption) rfl, rfl⟩ .nil) (by rfl)
-    | exact ExprDenotes.const (ls := [Level.param ⟨1, by simp⟩]) (by assumption) (by assumption)
-        (by assumption) (.cons ⟨.param ⟨1, by simp⟩, .param (by assumption) rfl, rfl⟩ .nil) (by rfl)
-    | exact ExprDenotes.sort (by assumption) ⟨_, .param (by assumption) rfl, rfl⟩
-    | exact ExprDenotes.sort (by assumption) ⟨_, .zero (by assumption), rfl⟩)
-
-/-- One step of building the projection companion of a canonical raw tree. -/
-macro "proj_raw" : tactic => `(tactic|
-  repeat first
-    | exact ProjTeleOK.bound (by assumption)
-    | exact ProjTeleOK.sort (by assumption)
-    | exact ProjTeleOK.const (by assumption)
-    | refine ProjTeleOK.pi (by assumption) ?_ ?_
-    | refine ProjTeleOK.app (by assumption) ?_ ?_)
 
 section QuotTypeSig
 
@@ -200,26 +43,13 @@ theorem quotTypeA_typed {E : Env ζ} (pu : Level ℓ) :
     E[.nil] ⊢ quotTypeA (ζ := ζ) pu : .sort (.imax (.succ pu) (.imax (.imax pu (.imax pu .one)) (.succ pu))) := by
   have h0 : E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ ok :=
     (Tele.Forall.nil : E[.nil] ⊢ ok).snoc ⟨_, .sortDF⟩
-  have hvar0 : E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort pu := by
-    simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h0.var ⟨0, by omega⟩
+  have hvar0 : E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort pu :=
+    h0.var ⟨0, by omega⟩
   have hrel : E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ Quot.relType (.var ⟨0, by omega⟩) :
       .sort (.imax pu (.imax pu .one)) := Quot.relType_congr hvar0
   exact .forallEDF .sortDF (.forallEDF hrel .sortDF .sortDF) (.forallEDF hrel .sortDF .sortDF)
 
 end QuotTypeSig
-
-/-- Q3 for `Quot`. -/
-theorem quotType_reads {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
-    {B : BindingTable H E pre} {c : Cells H} {e quot mk eq u v z pu : H}
-    (hraw : RawAt index c e (quotSigRaw .type quot mk eq u v z))
-    (hz : c.level (index z) = some .zero) (hu : c.level (index u) = some (.param pu)) :
-    ExprDenotes index E K B c.node c.level ([pu]) (List.nodup_singleton pu) .nil (fun _ => none) e
-      (quotTypeA (.param 0)) ∧
-    ProjTeleOK index E B c.node e (quotTypeA (ζ := ζ) (ℓ := 1) (.param 0)) := by
-  simp only [quotSigRaw, quotRelRaw] at hraw
-  raw_inv
-  exact ⟨by read_raw, by proj_raw⟩
-
 
 section QuotMember
 
@@ -249,9 +79,8 @@ theorem ctx_alpha_ok {E : Env ζ} (pu : Level ℓ) : E[(#t[.sort pu] : Ctx ζ �
   (Tele.Forall.nil : E[.nil] ⊢ ok).snoc ⟨_, .sortDF⟩
 
 theorem var0_alpha {E : Env ζ} (pu : Level ℓ) :
-    E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort pu := by
-  simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using
-    (ctx_alpha_ok (E := E) pu).var ⟨0, by omega⟩
+    E[(#t[.sort pu] : Ctx ζ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort pu :=
+  (ctx_alpha_ok (E := E) pu).var ⟨0, by omega⟩
 
 theorem ctx_alpha_rel_ok {E : Env ζ} (pu : Level ℓ) :
     E[(#t[.sort pu, Quot.relType (.var ⟨0, by omega⟩)] : Ctx ζ ℓ 0 2)] ⊢ ok :=
@@ -264,7 +93,8 @@ theorem quotMk_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : L
   let Γ2 : Ctx ζ ℓ 0 2 := #t[.sort pu, Quot.relType (.var ⟨0, by omega⟩)]
   have hΓ2 : E[Γ2] ⊢ ok := ctx_alpha_rel_ok pu
   have hv0 : E[Γ2] ⊢ (.var ⟨0, by omega⟩ : Expr ζ ℓ 2) : .sort pu := by
-    simpa [Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ2.var ⟨0, by omega⟩
+    have h : Γ2.get ⟨0, by omega⟩ = .sort pu := rfl
+    exact h ▸ hΓ2.var ⟨0, by omega⟩
   have hΓ3 : E[Γ2.snoc (.var ⟨0, by omega⟩)] ⊢ ok := hΓ2.snoc ⟨_, hv0⟩
   obtain ⟨hTele, hBody⟩ := quotHeadSpec_wf hE (quotHeadSpec_type E η pu)
   have hxs : E[Γ2.snoc (.var ⟨0, by omega⟩)] ⊢ Subst.wk ⊣ (quotTySpec η pu).tele :=
@@ -284,21 +114,6 @@ theorem quotMk_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : L
     (.forallEDF hrel (.forallEDF hv0 hQ' hQ') (.forallEDF hv0 hQ' hQ')))
 
 end QuotMember
-
-/-- Q3 for `Quot.mk`. -/
-theorem quotMk_reads {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
-    {B : BindingTable H E pre} {c : Cells H} {e quot mk eq u v z pu : H} {oQ : Placement}
-    {ηQ : Head ζ .quot}
-    (hraw : RawAt index c e (quotSigRaw .mk quot mk eq u v z))
-    (hz : c.level (index z) = some .zero) (hu : c.level (index u) = some (.param pu))
-    (hres : B.resolve quot = some oQ) (hco : B.coord oQ = some (.quotTy ηQ)) :
-    ExprDenotes index E K B c.node c.level ([pu]) (List.nodup_singleton pu) .nil (fun _ => none) e
-      (quotMkA ηQ (.param 0)) ∧
-    ProjTeleOK index E B c.node e (quotMkA (ℓ := 1) ηQ (.param 0)) := by
-  simp only [quotSigRaw, quotRelRaw] at hraw
-  raw_inv
-  exact ⟨by read_raw, by proj_raw⟩
-
 
 section QuotInd
 
@@ -351,22 +166,6 @@ theorem qApp_conv {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : Level �
 
 end QuotInd
 
-/-- Q3 for `Quot.ind`. -/
-theorem quotInd_reads {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
-    {B : BindingTable H E pre} {c : Cells H} {e quot mk eq u v z pu : H} {oQ oM : Placement}
-    {ηQ : Head ζ .quot}
-    (hraw : RawAt index c e (quotSigRaw .ind quot mk eq u v z))
-    (hz : c.level (index z) = some .zero) (hu : c.level (index u) = some (.param pu))
-    (hres : B.resolve quot = some oQ) (hco : B.coord oQ = some (.quotTy ηQ))
-    (hresM : B.resolve mk = some oM) (hcoM : B.coord oM = some (.quotMk ηQ)) :
-    ExprDenotes index E K B c.node c.level ([pu]) (List.nodup_singleton pu) .nil (fun _ => none) e
-      (quotIndA ηQ (.param 0)) ∧
-    ProjTeleOK index E B c.node e (quotIndA (ℓ := 1) ηQ (.param 0)) := by
-  simp only [quotSigRaw, quotRelRaw] at hraw
-  raw_inv
-  exact ⟨by read_raw, by proj_raw⟩
-
-
 section QuotIndConv
 
 variable {ζ : Sigs} {ℓ : Nat}
@@ -382,16 +181,15 @@ theorem tyArgs_typed {E : Env ζ} (η : Head ζ .quot) (pu : Level ℓ) {n : Nat
   | ⟨0, _⟩ =>
     have hv := hΓ.var ⟨0, by omega⟩
     rw [h0] at hv
-    simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hv
+    exact hv
   | ⟨1, _⟩ =>
     have hv := hΓ.var ⟨1, by omega⟩
     rw [h1] at hv
     convert hv using 2
     have hn : n ≠ 0 := by omega
-    simp [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Ren.lift, Quot.relType, hn]
+    simp [Ctx.get, Expr.wk, Expr.wkFrom, Ren.wkFrom, Ren.lift, Quot.relType, hn]
 
 end QuotIndConv
-
 
 section QuotIndConv2
 
@@ -410,7 +208,7 @@ theorem mkArgs_typed {E : Env ζ} (η : Head ζ .quot) (pu : Level ℓ) {n : Nat
   | ⟨0, _⟩ =>
     have hv := hΓ.var ⟨0, by omega⟩
     rw [h0] at hv
-    simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hv
+    exact hv
   | ⟨1, _⟩ =>
     have hv := hΓ.var ⟨1, by omega⟩
     rw [h1] at hv
@@ -418,10 +216,9 @@ theorem mkArgs_typed {E : Env ζ} (η : Head ζ .quot) (pu : Level ℓ) {n : Nat
   | ⟨2, _⟩ =>
     have hv := hΓ.var k
     rw [hk] at hv
-    simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hv
+    exact hv
 
 end QuotIndConv2
-
 
 section QuotIndConv3
 
@@ -454,15 +251,14 @@ theorem quotInd_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : 
     .forallEDF hq2.left .sortDF .sortDF
   have hΓ3 : E[Γ2.snoc T3] ⊢ ok := hΓ2.snoc ⟨_, hT3⟩
   have hv03 : E[Γ2.snoc T3] ⊢ (.var ⟨0, by omega⟩ : Expr ζ ℓ 3) : .sort pu := by
-    simpa [Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ3.var ⟨0, by omega⟩
+    have h : (Γ2.snoc T3).get ⟨0, by omega⟩ = .sort pu := rfl
+    exact h ▸ hΓ3.var ⟨0, by omega⟩
   let Γ3a := (Γ2.snoc T3).snoc (.var ⟨0, by omega⟩)
   have hΓ3a : E[Γ3a] ⊢ ok := hΓ3.snoc ⟨_, hv03⟩
-  have hget0 : Γ3a.get ⟨0, by omega⟩ = .sort pu := by
-    simp [Γ3a, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename]
+  have hget0 : Γ3a.get ⟨0, by omega⟩ = .sort pu := rfl
   have hget1 : Γ3a.get ⟨1, by omega⟩ = Quot.relType (.var ⟨0, by omega⟩) := by
-    simp [Γ3a, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Ren.lift, Quot.relType]
-  have hget3 : Γ3a.get ⟨3, by omega⟩ = .var ⟨0, by omega⟩ := by
-    simp [Γ3a, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+    simp [Γ3a, Γ2, Ctx.get, Expr.wk, Quot.relType]
+  have hget3 : Γ3a.get ⟨3, by omega⟩ = .var ⟨0, by omega⟩ := rfl
   have hq4 := qApp_conv hE η pu (by omega) hΓ3a (tyArgs_typed η pu (by omega) hΓ3a hget0 hget1)
   obtain ⟨hTeleM, hBodyM⟩ := quotHeadSpec_wf hE (quotHeadSpec_mk E η pu)
   have hM := saturate hE hΓ3a (quotMkSpec η pu) hTeleM hBodyM
@@ -475,7 +271,7 @@ theorem quotInd_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : 
     have := Defeq.defeqDF hq4.symm (by simpa using hM)
     exact this
   have hg32 : Γ3a.get ⟨2, by omega⟩ = .forallE (qApp η pu 4 (by omega)) (.sort .zero) := by
-    simp [Γ3a, T3, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.wkClosed]
+    simp [Γ3a, T3, Ctx.get, Expr.wk, Expr.wkFrom, Expr.wkClosed_rename]
   have hf3 : E[Γ3a] ⊢ (.var ⟨2, by omega⟩ : Expr ζ ℓ 4) : .forallE (qApp η pu 4 (by omega)) (.sort .zero) := by
     have h := hΓ3a.var ⟨2, by omega⟩; rw [hg32] at h; exact h
   have hbodyB : E[Γ3a] ⊢ .app (.var ⟨2, by omega⟩)
@@ -491,24 +287,22 @@ theorem quotInd_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : 
     pi_conv hv03 (IsType.typeEq ⟨_, hv03⟩) (TypeEq.ofDefEq hbodyB)
   let Γ4 := (Γ2.snoc T3).snoc T4
   have hΓ4 : E[Γ4] ⊢ ok := hΓ3.snoc ⟨_, hT4⟩
-  have hg40 : Γ4.get ⟨0, by omega⟩ = .sort pu := by
-    simp [Γ4, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename]
+  have hg40 : Γ4.get ⟨0, by omega⟩ = .sort pu := rfl
   have hg41 : Γ4.get ⟨1, by omega⟩ = Quot.relType (.var ⟨0, by omega⟩) := by
-    simp [Γ4, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Ren.lift, Quot.relType]
+    simp [Γ4, Γ2, Ctx.get, Expr.wk, Quot.relType]
   have hq4' := qApp_conv hE η pu (by omega) hΓ4 (tyArgs_typed η pu (by omega) hΓ4 hg40 hg41)
   let Γ5 := Γ4.snoc (qApp η pu 4 (by omega))
   have hΓ5 : E[Γ5] ⊢ ok := hΓ4.snoc ⟨_, hq4'.left⟩
   have hg52 : Γ5.get ⟨2, by omega⟩ = .forallE (qApp η pu 5 (by omega)) (.sort .zero) := by
-    simp [Γ5, Γ4, T3, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.wkClosed]
+    simp [Γ5, Γ4, T3, Ctx.get, Expr.wk, Expr.wkFrom, Expr.wkClosed_rename]
   have hf5 : E[Γ5] ⊢ (.var ⟨2, by omega⟩ : Expr ζ ℓ 5) : .forallE (qApp η pu 5 (by omega)) (.sort .zero) := by
     have h := hΓ5.var ⟨2, by omega⟩; rw [hg52] at h; exact h
   have ha5 : E[Γ5] ⊢ (.var ⟨4, by omega⟩ : Expr ζ ℓ 5) : qApp η pu 5 (by omega) :=
     hΓ5.var ⟨4, by omega⟩
   have hq5 : E[Γ5] ⊢ qApp η pu 5 (by omega) : .sort pu := by
-    have hg50 : Γ5.get ⟨0, by omega⟩ = .sort pu := by
-      simp [Γ5, Γ4, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename]
+    have hg50 : Γ5.get ⟨0, by omega⟩ = .sort pu := rfl
     have hg51 : Γ5.get ⟨1, by omega⟩ = Quot.relType (.var ⟨0, by omega⟩) := by
-      simp [Γ5, Γ4, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Ren.lift, Quot.relType]
+      simp [Γ5, Γ4, Γ2, Ctx.get, Expr.wk, Quot.relType]
     exact (qApp_conv hE η pu (by omega) hΓ5 (tyArgs_typed η pu (by omega) hΓ5 hg50 hg51)).left
   have hbody : E[Γ5] ⊢ .app (.var ⟨2, by omega⟩) (.var ⟨4, by omega⟩) : .sort .zero :=
     Defeq.appDF hq5 .sortDF hf5 ha5 .sortDF
@@ -521,7 +315,6 @@ theorem quotInd_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot) (pu : 
   exact pi_conv hq4'.left (TypeEq.ofDefEq hq4') (IsType.typeEq ⟨_, hbody⟩)
 
 end QuotIndConv3
-
 
 section QuotLift
 
@@ -544,23 +337,6 @@ abbrev quotLiftA (E : Env ζ) (η : Head ζ .quot) (ηEq : Head ζ (.inductive E
         (.forallE (qApp η (.param ⟨0, by omega⟩) 5 (by omega)) (.var ⟨2, by omega⟩))))))
 
 end QuotLift
-
-/-- Q3 for `Quot.lift`. -/
-theorem quotLift_reads {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
-    {B : BindingTable H E pre} {c : Cells H} {e quot mk eq u v z pu pv : H} {oQ oE : Placement}
-    {ηQ : Head ζ .quot} {ηEq : Head ζ (.inductive Eq.sig)} (hne : pu ≠ pv)
-    (hraw : RawAt index c e (quotSigRaw .lift quot mk eq u v z))
-    (hz : c.level (index z) = some .zero) (hu : c.level (index u) = some (.param pu))
-    (hv : c.level (index v) = some (.param pv))
-    (hres : B.resolve quot = some oQ) (hco : B.coord oQ = some (.quotTy ηQ))
-    (hresE : B.resolve eq = some oE) (hcoE : B.coord oE = some (.ind ηEq ⟨0, by decide⟩)) :
-    ExprDenotes index E K B c.node c.level ([pu, pv]) (by simp [hne]) .nil (fun _ => none) e
-      (quotLiftA E ηQ ηEq) ∧
-    ProjTeleOK index E B c.node e (quotLiftA E ηQ ηEq) := by
-  simp only [quotSigRaw, quotRelRaw] at hraw
-  raw_inv
-  exact ⟨by read_raw, by proj_raw⟩
-
 
 section QuotLiftConv
 
@@ -603,11 +379,10 @@ theorem eqHead_conv {E : Env ζ} (hE : EnvWF E) (ηEq : Head ζ (.inductive Eq.s
     simp [indHeadSpec, hblk, Eq.block]
   rw [hret] at h'
   convert h' using 1
-  simp only [indHeadSpec, Quot.eqApp, hls, Expr.subst]
+  simp only [indHeadSpec, Quot.eqApp, hls, Expr.subst_ind, Expr.subst_var]
   congr 1 <;> funext i <;> match i with | ⟨0, _⟩ => rfl | ⟨1, _⟩ => rfl
 
 end QuotLiftConv
-
 
 section QuotLiftConv2
 
@@ -630,7 +405,6 @@ theorem rel_app2 {E : Env ζ} {n : Nat} {Γ : Ctx ζ ℓ 0 n} {α r a b : Expr �
 
 end QuotLiftConv2
 
-
 section QuotLiftConv3
 
 variable {ζ : Sigs}
@@ -640,7 +414,61 @@ theorem var_get {ℓ : Nat} {E : Env ζ} {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : 
 
 macro "get_tac" : tactic => `(tactic| first
   | rfl
-  | simp [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Ren.lift, Quot.relType])
+  | simp [Ctx.get, Expr.wk, Expr.wkFrom, Ren.wkFrom, Ren.lift, Quot.relType])
+
+private theorem quotLift_compat_conv {E : Env ζ} (hE : EnvWF E)
+    (ηEq : Head ζ (.inductive Eq.sig)) (hblk : (E.get ηEq).block = Eq.block) :
+    let p0 : Level 2 := .param ⟨0, by omega⟩
+    let p1 : Level 2 := .param ⟨1, by omega⟩
+    let Γ2 : Ctx ζ 2 0 2 := #t[.sort p0, Quot.relType (.var ⟨0, by omega⟩)]
+    let Γ3 := Γ2.snoc (.sort p1)
+    let F : Expr ζ 2 3 := .forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩)
+    let Γ4 := Γ3.snoc F
+    E[Γ4] ⊢ .forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩)
+      (.forallE (.app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩))
+        (.app (.app (.app (eqHeadT E ηEq).wkClosed (.var ⟨2, by omega⟩))
+          (.app (.var ⟨3, by omega⟩) (.var ⟨4, by omega⟩)))
+          (.app (.var ⟨3, by omega⟩) (.var ⟨5, by omega⟩))))) ≡
+      Quot.compatType ηEq p1 (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)
+        (.var ⟨2, by omega⟩) (.var ⟨3, by omega⟩) typ := by
+  let p0 : Level 2 := .param ⟨0, by omega⟩
+  let p1 : Level 2 := .param ⟨1, by omega⟩
+  let Γ2 : Ctx ζ 2 0 2 := #t[.sort p0, Quot.relType (.var ⟨0, by omega⟩)]
+  have hΓ2 : E[Γ2] ⊢ ok := ctx_alpha_rel_ok p0
+  let Γ3 := Γ2.snoc (.sort p1)
+  have hΓ3 : E[Γ3] ⊢ ok := hΓ2.snoc ⟨_, .sortDF⟩
+  have hv0_3 : E[Γ3] ⊢ (.var ⟨0, by omega⟩ : Expr ζ 2 3) : .sort p0 := var_get hΓ3 ⟨0, by omega⟩ (by get_tac)
+  let Γ3a := Γ3.snoc (.var ⟨0, by omega⟩)
+  have hΓ3a : E[Γ3a] ⊢ ok := hΓ3.snoc ⟨_, hv0_3⟩
+  have hv2_3a : E[Γ3a] ⊢ (.var ⟨2, by omega⟩ : Expr ζ 2 4) : .sort p1 := var_get hΓ3a ⟨2, by omega⟩ (by get_tac)
+  let F : Expr ζ 2 3 := .forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩)
+  have hF : E[Γ3] ⊢ F : .sort (.imax p0 p1) := .forallEDF hv0_3 hv2_3a hv2_3a
+  let Γ4 := Γ3.snoc F
+  have hΓ4 : E[Γ4] ⊢ ok := hΓ3.snoc ⟨_, hF⟩
+  have hv0_4 : E[Γ4] ⊢ (.var ⟨0, by omega⟩ : Expr ζ 2 4) : .sort p0 := var_get hΓ4 ⟨0, by omega⟩ (by get_tac)
+  let Γ5a := Γ4.snoc (.var ⟨0, by omega⟩)
+  have hΓ5a : E[Γ5a] ⊢ ok := hΓ4.snoc ⟨_, hv0_4⟩
+  have hv0_5a : E[Γ5a] ⊢ (.var ⟨0, by omega⟩ : Expr ζ 2 5) : .sort p0 := var_get hΓ5a ⟨0, by omega⟩ (by get_tac)
+  let Γ5b := Γ5a.snoc (.var ⟨0, by omega⟩)
+  have hΓ5b : E[Γ5b] ⊢ ok := hΓ5a.snoc ⟨_, hv0_5a⟩
+  have hrab : E[Γ5b] ⊢ .app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩) :
+      .sort .zero :=
+    rel_app2 (var_get hΓ5b ⟨0, by omega⟩ (by get_tac)) (var_get hΓ5b ⟨1, by omega⟩ (by get_tac))
+      (var_get hΓ5b ⟨4, by omega⟩ (by get_tac)) (var_get hΓ5b ⟨5, by omega⟩ (by get_tac))
+  let Γ6 := Γ5b.snoc (.app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩))
+  have hΓ6 : E[Γ6] ⊢ ok := hΓ5b.snoc ⟨_, hrab⟩
+  have hv2_6 : E[Γ6] ⊢ (.var ⟨2, by omega⟩ : Expr ζ 2 7) : .sort p1 := var_get hΓ6 ⟨2, by omega⟩ (by get_tac)
+  have hv0_6 : E[Γ6] ⊢ (.var ⟨0, by omega⟩ : Expr ζ 2 7) : .sort p0 := var_get hΓ6 ⟨0, by omega⟩ (by get_tac)
+  have hv2_6a : E[Γ6.snoc (.var ⟨0, by omega⟩)] ⊢ (.var ⟨2, by omega⟩ : Expr ζ 2 8) : .sort p1 :=
+    var_get (hΓ6.snoc ⟨_, hv0_6⟩) ⟨2, by omega⟩ (by get_tac)
+  have hfa : E[Γ6] ⊢ .app (.var ⟨3, by omega⟩) (.var ⟨4, by omega⟩) : (.var ⟨2, by omega⟩ : Expr ζ 2 7) :=
+    Defeq.appDF hv0_6 hv2_6a (var_get hΓ6 ⟨3, by omega⟩ (by get_tac)) (var_get hΓ6 ⟨4, by omega⟩ (by get_tac)) hv2_6
+  have hfb : E[Γ6] ⊢ .app (.var ⟨3, by omega⟩) (.var ⟨5, by omega⟩) : (.var ⟨2, by omega⟩ : Expr ζ 2 7) :=
+    Defeq.appDF hv0_6 hv2_6a (var_get hΓ6 ⟨3, by omega⟩ (by get_tac)) (var_get hΓ6 ⟨5, by omega⟩ (by get_tac)) hv2_6
+  have hEq7 := eqHead_conv hE ηEq hblk hΓ6 hv2_6 hfa hfb
+  exact pi_conv hv0_4 (IsType.typeEq ⟨_, hv0_4⟩)
+    (pi_conv hv0_5a (IsType.typeEq ⟨_, hv0_5a⟩)
+      (pi_conv hrab (IsType.typeEq ⟨_, hrab⟩) (TypeEq.ofDefEq hEq7)))
 
 /-- Q4 for `Quot.lift`. -/
 theorem quotLift_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot)
@@ -665,37 +493,7 @@ theorem quotLift_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot)
   have hF : E[Γ3] ⊢ F : .sort (.imax p0 p1) := .forallEDF hv0_3 hv2_3a hv2_3a
   let Γ4 := Γ3.snoc F
   have hΓ4 : E[Γ4] ⊢ ok := hΓ3.snoc ⟨_, hF⟩
-  have hv0_4 : E[Γ4] ⊢ (.var ⟨0, by omega⟩ : Expr ζ 2 4) : .sort p0 := var_get hΓ4 ⟨0, by omega⟩ (by get_tac)
-  let Γ5a := Γ4.snoc (.var ⟨0, by omega⟩)
-  have hΓ5a : E[Γ5a] ⊢ ok := hΓ4.snoc ⟨_, hv0_4⟩
-  have hv0_5a : E[Γ5a] ⊢ (.var ⟨0, by omega⟩ : Expr ζ 2 5) : .sort p0 := var_get hΓ5a ⟨0, by omega⟩ (by get_tac)
-  let Γ5b := Γ5a.snoc (.var ⟨0, by omega⟩)
-  have hΓ5b : E[Γ5b] ⊢ ok := hΓ5a.snoc ⟨_, hv0_5a⟩
-  have hrab : E[Γ5b] ⊢ .app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩) :
-      .sort .zero :=
-    rel_app2 (var_get hΓ5b ⟨0, by omega⟩ (by get_tac)) (var_get hΓ5b ⟨1, by omega⟩ (by get_tac)) (var_get hΓ5b ⟨4, by omega⟩ (by get_tac))
-      (var_get hΓ5b ⟨5, by omega⟩ (by get_tac))
-  let Γ6 := Γ5b.snoc (.app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩))
-  have hΓ6 : E[Γ6] ⊢ ok := hΓ5b.snoc ⟨_, hrab⟩
-  have hv2_6 : E[Γ6] ⊢ (.var ⟨2, by omega⟩ : Expr ζ 2 7) : .sort p1 := var_get hΓ6 ⟨2, by omega⟩ (by get_tac)
-  have hv0_6 : E[Γ6] ⊢ (.var ⟨0, by omega⟩ : Expr ζ 2 7) : .sort p0 := var_get hΓ6 ⟨0, by omega⟩ (by get_tac)
-  have hv2_6a : E[Γ6.snoc (.var ⟨0, by omega⟩)] ⊢ (.var ⟨2, by omega⟩ : Expr ζ 2 8) : .sort p1 :=
-    var_get (hΓ6.snoc ⟨_, hv0_6⟩) ⟨2, by omega⟩ (by get_tac)
-  have hfa : E[Γ6] ⊢ .app (.var ⟨3, by omega⟩) (.var ⟨4, by omega⟩) : (.var ⟨2, by omega⟩ : Expr ζ 2 7) :=
-    Defeq.appDF hv0_6 hv2_6a (var_get hΓ6 ⟨3, by omega⟩ (by get_tac)) (var_get hΓ6 ⟨4, by omega⟩ (by get_tac)) hv2_6
-  have hfb : E[Γ6] ⊢ .app (.var ⟨3, by omega⟩) (.var ⟨5, by omega⟩) : (.var ⟨2, by omega⟩ : Expr ζ 2 7) :=
-    Defeq.appDF hv0_6 hv2_6a (var_get hΓ6 ⟨3, by omega⟩ (by get_tac)) (var_get hΓ6 ⟨5, by omega⟩ (by get_tac)) hv2_6
-  have hEq7 := eqHead_conv hE ηEq hblk hΓ6 hv2_6 hfa hfb
-  have hcompat : E[Γ4] ⊢ .forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩)
-      (.forallE (.app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩))
-        (.app (.app (.app (eqHeadT E ηEq).wkClosed (.var ⟨2, by omega⟩))
-          (.app (.var ⟨3, by omega⟩) (.var ⟨4, by omega⟩)))
-          (.app (.var ⟨3, by omega⟩) (.var ⟨5, by omega⟩))))) ≡
-      Quot.compatType ηEq p1 (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)
-        (.var ⟨2, by omega⟩) (.var ⟨3, by omega⟩) typ :=
-    pi_conv hv0_4 (IsType.typeEq ⟨_, hv0_4⟩)
-      (pi_conv hv0_5a (IsType.typeEq ⟨_, hv0_5a⟩)
-        (pi_conv hrab (IsType.typeEq ⟨_, hrab⟩) (TypeEq.ofDefEq hEq7)))
+  have hcompat := quotLift_compat_conv hE ηEq hblk
   obtain ⟨uC, hC⟩ := hcompat.left
   let Γ5 := Γ4.snoc (.forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩)
       (.forallE (.app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩))
@@ -703,11 +501,13 @@ theorem quotLift_converts {E : Env ζ} (hE : EnvWF E) (η : Head ζ .quot)
           (.app (.var ⟨3, by omega⟩) (.var ⟨4, by omega⟩)))
           (.app (.var ⟨3, by omega⟩) (.var ⟨5, by omega⟩))))))
   have hΓ5 : E[Γ5] ⊢ ok := hΓ4.snoc ⟨_, hC⟩
-  have hg50 : Γ5.get ⟨0, by omega⟩ = .sort p0 := by
-    simp [Γ5, Γ4, Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename]
+  have hg50 : Γ5.get ⟨0, by omega⟩ = .sort p0 := rfl
+  have hg41 : Γ4.get ⟨1, by omega⟩ = Quot.relType (.var ⟨0, by omega⟩) := by
+    simp [Γ4, Γ3, Γ2, Ctx.get, Expr.wk, Quot.relType]
   have hg51 : Γ5.get ⟨1, by omega⟩ = Quot.relType (.var ⟨0, by omega⟩) := by
-    simp [Γ5, Γ4, Γ3, Γ2, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Ren.lift,
-      Quot.relType]
+    change (Γ4.get ⟨1, by omega⟩).wk = _
+    rw [hg41]
+    simp [Expr.wk, Quot.relType]
   have hq5 := qApp_conv hE η p0 (by omega) hΓ5 (tyArgs_typed η p0 (by omega) hΓ5 hg50 hg51)
   let Γ6q := Γ5.snoc (qApp η p0 5 (by omega))
   have hΓ6q : E[Γ6q] ⊢ ok := hΓ5.snoc ⟨_, hq5.left⟩

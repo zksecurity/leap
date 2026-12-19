@@ -50,6 +50,23 @@ inductive Observation (A : ABI) (p : Nat) where
       (k : Generated.PageRecordKind) (l : Generated.OnceLockLevel)
       (cell : std.sync.once_lock.OnceLock (l.Value k)) (val : l.Value k)
   | unwindMutex (m : Generated.MutexKind) (cellId : Nat) (val : m.Value)
+  /-- `BufWriter<File>::drop`: normal disposal (e.g. `IntoInnerError`) or unwind flush/close of buffer `buffer` on `handle`. -/
+  | dropBuffer (buffer : Nat) (handle : Nat)
+  /-- Start of the pinned `Staged::drop` unwinding child activation for unsettled staging `path`. -/
+  | beginStagedDrop (ticket : ResourceId p .invocation) (path : std.path.PathBuf)
+  /-- Return of the pinned `Staged::drop` unwinding child activation, resuming its still-unwinding parent. -/
+  | endStagedDrop (ticket : ResourceId p .invocation) (path : std.path.PathBuf)
+  /-- A nested site activation (such as a `OnceLock::get_or_init` initializer whose body panics
+  inside `decode_page`) leaves by unwinding with an empty drop stack, leaving its target cell
+  unupdated and propagating unwinding (`unwinding := true`) to its waiting parent frame. -/
+  | leaveUnwoundSite (ticket : ResourceId p .invocation) (site : Generated.Site) (arg : Generated.Arg site)
+  /-- A root public ABI activation leaves by unwinding (empty drop stack); no return or writeback is emitted.
+  Note on build strategy: `Run b H` does not restrict on `b.panicAbort`; for `panic = "abort"` builds,
+  every real execution has no unwinding labels, so `Run b H` is an intentional sound over-approximation
+  of abort builds while also modeling `panic = "unwind"` library callers. -/
+  | leaveUnwoundABI (call : A.Call) (args : A.Args call)
+  /-- A root worker-thread activation leaves by unwinding (empty drop stack). -/
+  | leaveUnwoundThread (start : ThreadStart)
   /-- Another program's file event (`FileEnvEvent`), between this process's file calls. -/
   | envFile (e : FileEnvEvent)
 
@@ -69,7 +86,7 @@ def cursorFor {A p} (owner : Activation p) (ls : List (Label A p)) : Cursor Gene
 
 def Label.isABI {A p} (l : Label A p) : Bool :=
   match l.observation with
-  | .enterABI .. | .leaveABI .. => true
+  | .enterABI .. | .leaveABI .. | .leaveUnwoundABI .. => true
   | _ => false
 
 def BetweenOnly {A p} (ls : List (Label A p)) : Prop :=

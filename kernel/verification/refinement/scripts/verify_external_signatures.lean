@@ -5,639 +5,1292 @@ import Kernel.TypesExternal
 import Kernel.FunsExternal
 open Aeneas Aeneas.Std Result ControlFlow Error
 open Kernel
-set_option linter.unusedVariables false
-set_option maxHeartbeats 1000000
 
 namespace TemplateSignatureCheck
 
 noncomputable def check_type_0 : Type := @core.mem.alignment.Alignment
-noncomputable def check_type_1 : ∀ (T : Type _) (N : Std.Usize), Type := @core.array.iter.IntoIter
-noncomputable def check_type_2 : ∀ (I : Type _) (P1 : Type _), Type := @core.iter.adapters.take_while.TakeWhile
-noncomputable def check_type_3 : ∀ (I : Type _) (P1 : Type _), Type := @core.iter.adapters.filter.Filter
-noncomputable def check_type_4 : ∀ (A : Type _) (B : Type _), Type := @core.iter.adapters.chain.Chain
-noncomputable def check_type_5 : ∀ (T : Type _), Type := @core.cell.Cell
+example : @check_type_0 = @core.mem.alignment.Alignment := rfl
+noncomputable def check_type_1 (T : Type _) (N : Std.Usize) : Type := @core.array.iter.IntoIter T N
+example : @check_type_1 = @core.array.iter.IntoIter := rfl
+noncomputable def check_type_2 (I : Type _) (P1 : Type _) : Type := @core.iter.adapters.take_while.TakeWhile I P1
+example : @check_type_2 = @core.iter.adapters.take_while.TakeWhile := rfl
+noncomputable def check_type_3 (I : Type _) (P1 : Type _) : Type := @core.iter.adapters.filter.Filter I P1
+example : @check_type_3 = @core.iter.adapters.filter.Filter := rfl
+noncomputable def check_type_4 (A : Type _) (B : Type _) : Type := @core.iter.adapters.chain.Chain A B
+example : @check_type_4 = @core.iter.adapters.chain.Chain := rfl
+noncomputable def check_type_5 (T : Type _) : Type := @core.cell.Cell T
+example : @check_type_5 = @core.cell.Cell := rfl
 noncomputable def check_type_6 : Type := @core.io.error.Error
-noncomputable def check_type_7 : Type := @flat.Mapped
-noncomputable def check_type_8 : ∀ (T : Type _) (A : Type _), Type := @alloc.collections.vec_deque.VecDeque
-noncomputable def check_type_9 : ∀ (K : Type _) (V : Type _) (S : Type _) (A : Type _), Type := @std.collections.hash.map.HashMap
-noncomputable def check_type_10 : ∀ (T : Type _), Type := @std.sync.poison.mutex.Mutex
-noncomputable def check_type_11 : ∀ (T : Type _), Type := @std.sync.once_lock.OnceLock
-noncomputable def check_type_12 : ∀ (T : Type _) (S : Type _) (A : Type _), Type := @std.collections.hash.set.HashSet
-noncomputable def check_type_13 : ∀ (K : Type _) (V : Type _) (A : Type _), Type := @std.collections.hash.map.VacantEntry
+example : @check_type_6 = @core.io.error.Error := rfl
+noncomputable def check_type_7 : Type := @flat.mapped.Mapped
+example : @check_type_7 = @flat.mapped.Mapped := rfl
+noncomputable def check_type_8 (T : Type _) (A : Type _) : Type := @alloc.collections.vec_deque.VecDeque T A
+example : @check_type_8 = @alloc.collections.vec_deque.VecDeque := rfl
+noncomputable def check_type_9 (K : Type _) (V : Type _) (S : Type _) (A : Type _) : Type := @std.collections.hash.map.HashMap K V S A
+example : @check_type_9 = @std.collections.hash.map.HashMap := rfl
+noncomputable def check_type_10 (T : Type _) : Type := @std.sync.poison.mutex.Mutex T
+example : @check_type_10 = @std.sync.poison.mutex.Mutex := rfl
+noncomputable def check_type_11 (T : Type _) : Type := @std.sync.once_lock.OnceLock T
+example : @check_type_11 = @std.sync.once_lock.OnceLock := rfl
+noncomputable def check_type_12 (T : Type _) (S : Type _) (A : Type _) : Type := @std.collections.hash.set.HashSet T S A
+example : @check_type_12 = @std.collections.hash.set.HashSet := rfl
+noncomputable def check_type_13 (K : Type _) (V : Type _) (A : Type _) : Type := @std.collections.hash.map.VacantEntry K V A
+example : @check_type_13 = @std.collections.hash.map.VacantEntry := rfl
 noncomputable def check_type_14 : Type := @num_bigint.biguint.BigUint
+example : @check_type_14 = @num_bigint.biguint.BigUint := rfl
 noncomputable def check_type_15 : Type := @limits.CancelToken
-noncomputable def check_type_16 : ∀ (T : Type _) (Clause0_NonZeroInner : Type _), Type := @core.num.nonzero.NonZero
-noncomputable def check_type_17 : Type := @core.num.niche_types.NonZeroUsizeInner
-noncomputable def check_type_18 : ∀ (T : Type _), Type := @core.mem.maybe_uninit.MaybeUninit
-noncomputable def check_type_19 : Type := @core.num.error.ParseIntError
-noncomputable def check_type_20 : ∀ (T : Type _), Type := @std.sync.poison.mutex.MutexGuard
-noncomputable def check_type_21 : Type := @rustc_hash.FxHasher
-noncomputable def check_type_22 : ∀ (T : Type _), Type := @std.sync.poison.PoisonError
-noncomputable def check_type_23 : Type := @alloc.string.FromUtf8Error
-noncomputable def check_type_24 : ∀ (A : Type _) (Clause0_Item : Type _), Type := @smallvec.SmallVec
-noncomputable def check_type_25 : Type := @core.str.error.Utf8Error
-noncomputable def check_type_26 : ∀ (K : Type _) (V : Type _) (A : Type _), Type := @std.collections.hash.map.OccupiedEntry
-noncomputable def check_type_27 : ∀ (A : Type _) (Clause0_Item : Type _), Type := @smallvec.IntoIter
-noncomputable def check_type_28 : ∀ (T : Type _) (A : Type _), Type := @alloc.vec.drain.Drain
-noncomputable def check_type_29 : ∀ (K : Type _) (V : Type _), Type := @std.collections.hash.map.Iter
-noncomputable def check_type_30 : ∀ (K : Type _), Type := @std.collections.hash.set.Iter
-noncomputable def check_type_31 : ∀ (K : Type _) (A : Type _), Type := @std.collections.hash.set.IntoIter
-noncomputable def check_type_32 : Type := @core.str.iter.Bytes
-noncomputable def check_type_33 : ∀ (T : Type _), Type := @core.sync.atomic.private.Align1
-noncomputable def check_type_34 : ∀ (T : Type _), Type := @core.sync.atomic.private.Align8
-noncomputable def check_type_35 : ∀ (T : Type _) (Clause0_Storage : Type _), Type := @core.sync.atomic.Atomic
-noncomputable def check_type_36 : ∀ (K : Type _) (V : Type _), Type := @std.collections.hash.map.Keys
-noncomputable def check_type_37 : Type := @std.ffi.os_str.OsStr
-noncomputable def check_type_38 : Type := @std.ffi.os_str.OsString
-noncomputable def check_type_39 : Type := @std.fs.File
-noncomputable def check_type_40 : Type := @std.fs.OpenOptions
-noncomputable def check_type_41 : Type := @std.path.Path
-noncomputable def check_type_42 : Type := @std.path.PathBuf
-noncomputable def check_type_43 : ∀ (T : Type _), Type := @std.sync.mpsc.Receiver
-noncomputable def check_type_44 : ∀ (T : Type _), Type := @std.sync.mpsc.SyncSender
-noncomputable def check_type_45 : ∀ (T : Type _), Type := @std.thread.local.LocalKey
-noncomputable def check_type_46 : ∀ (W : Type _), Type := @alloc.io.buffered.bufwriter.BufWriter
-noncomputable def check_type_47 : ∀ (W : Type _), Type := @alloc.io.buffered.IntoInnerError
-noncomputable def check_type_48 : Type := @num_bigint.ParseBigIntError
-noncomputable def check_type_49 : ∀ (T : Type _), Type := @parse.checkers.Handle
+example : @check_type_15 = @limits.CancelToken := rfl
+noncomputable def check_type_16 (T : Type _) : Type := @std.sync.mpsc.Sender T
+example : @check_type_16 = @std.sync.mpsc.Sender := rfl
+noncomputable def check_type_17 (T : Type _) (Clause0_NonZeroInner : Type _) : Type := @core.num.nonzero.NonZero T Clause0_NonZeroInner
+example : @check_type_17 = @core.num.nonzero.NonZero := rfl
+noncomputable def check_type_18 : Type := @core.num.niche_types.NonZeroUsizeInner
+example : @check_type_18 = @core.num.niche_types.NonZeroUsizeInner := rfl
+noncomputable def check_type_19 (T : Type _) : Type := @core.mem.maybe_uninit.MaybeUninit T
+example : @check_type_19 = @core.mem.maybe_uninit.MaybeUninit := rfl
+noncomputable def check_type_20 : Type := @core.num.error.ParseIntError
+example : @check_type_20 = @core.num.error.ParseIntError := rfl
+noncomputable def check_type_21 (T : Type _) : Type := @std.sync.poison.mutex.MutexGuard T
+example : @check_type_21 = @std.sync.poison.mutex.MutexGuard := rfl
+noncomputable def check_type_22 : Type := @rustc_hash.FxHasher
+example : @check_type_22 = @rustc_hash.FxHasher := rfl
+noncomputable def check_type_23 (T : Type _) : Type := @std.sync.poison.PoisonError T
+example : @check_type_23 = @std.sync.poison.PoisonError := rfl
+noncomputable def check_type_24 : Type := @alloc.string.FromUtf8Error
+example : @check_type_24 = @alloc.string.FromUtf8Error := rfl
+noncomputable def check_type_25 (A : Type _) (Clause0_Item : Type _) : Type := @smallvec.SmallVec A Clause0_Item
+example : @check_type_25 = @smallvec.SmallVec := rfl
+noncomputable def check_type_26 : Type := @core.str.error.Utf8Error
+example : @check_type_26 = @core.str.error.Utf8Error := rfl
+noncomputable def check_type_27 (K : Type _) (V : Type _) (A : Type _) : Type := @std.collections.hash.map.OccupiedEntry K V A
+example : @check_type_27 = @std.collections.hash.map.OccupiedEntry := rfl
+noncomputable def check_type_28 (A : Type _) (Clause0_Item : Type _) : Type := @smallvec.IntoIter A Clause0_Item
+example : @check_type_28 = @smallvec.IntoIter := rfl
+noncomputable def check_type_29 (T : Type _) (A : Type _) : Type := @alloc.vec.drain.Drain T A
+example : @check_type_29 = @alloc.vec.drain.Drain := rfl
+noncomputable def check_type_30 (K : Type _) (V : Type _) : Type := @std.collections.hash.map.Iter K V
+example : @check_type_30 = @std.collections.hash.map.Iter := rfl
+noncomputable def check_type_31 (K : Type _) : Type := @std.collections.hash.set.Iter K
+example : @check_type_31 = @std.collections.hash.set.Iter := rfl
+noncomputable def check_type_32 (K : Type _) (A : Type _) : Type := @std.collections.hash.set.IntoIter K A
+example : @check_type_32 = @std.collections.hash.set.IntoIter := rfl
+noncomputable def check_type_33 : Type := @core.str.iter.Bytes
+example : @check_type_33 = @core.str.iter.Bytes := rfl
+noncomputable def check_type_34 (T : Type _) : Type := @core.sync.atomic.private.Align1 T
+example : @check_type_34 = @core.sync.atomic.private.Align1 := rfl
+noncomputable def check_type_35 (T : Type _) : Type := @core.sync.atomic.private.Align8 T
+example : @check_type_35 = @core.sync.atomic.private.Align8 := rfl
+noncomputable def check_type_36 (T : Type _) (Clause0_Storage : Type _) : Type := @core.sync.atomic.Atomic T Clause0_Storage
+example : @check_type_36 = @core.sync.atomic.Atomic := rfl
+noncomputable def check_type_37 (K : Type _) (V : Type _) : Type := @std.collections.hash.map.Keys K V
+example : @check_type_37 = @std.collections.hash.map.Keys := rfl
+noncomputable def check_type_38 : Type := @std.ffi.os_str.OsStr
+example : @check_type_38 = @std.ffi.os_str.OsStr := rfl
+noncomputable def check_type_39 : Type := @std.ffi.os_str.OsString
+example : @check_type_39 = @std.ffi.os_str.OsString := rfl
+noncomputable def check_type_40 : Type := @std.fs.File
+example : @check_type_40 = @std.fs.File := rfl
+noncomputable def check_type_41 : Type := @std.fs.OpenOptions
+example : @check_type_41 = @std.fs.OpenOptions := rfl
+noncomputable def check_type_42 : Type := @std.path.Path
+example : @check_type_42 = @std.path.Path := rfl
+noncomputable def check_type_43 : Type := @std.path.PathBuf
+example : @check_type_43 = @std.path.PathBuf := rfl
+noncomputable def check_type_44 (T : Type _) : Type := @std.sync.mpsc.Receiver T
+example : @check_type_44 = @std.sync.mpsc.Receiver := rfl
+noncomputable def check_type_45 (T : Type _) : Type := @std.sync.mpsc.SyncSender T
+example : @check_type_45 = @std.sync.mpsc.SyncSender := rfl
+noncomputable def check_type_46 : Type := @std.thread.builder.Builder
+example : @check_type_46 = @std.thread.builder.Builder := rfl
+noncomputable def check_type_47 (T : Type _) : Type := @std.thread.join_handle.JoinHandle T
+example : @check_type_47 = @std.thread.join_handle.JoinHandle := rfl
+noncomputable def check_type_48 (T : Type _) : Type := @std.thread.local.LocalKey T
+example : @check_type_48 = @std.thread.local.LocalKey := rfl
+noncomputable def check_type_49 (W : Type _) : Type := @alloc.io.buffered.bufwriter.BufWriter W
+example : @check_type_49 = @alloc.io.buffered.bufwriter.BufWriter := rfl
+noncomputable def check_type_50 (W : Type _) : Type := @alloc.io.buffered.IntoInnerError W
+example : @check_type_50 = @alloc.io.buffered.IntoInnerError := rfl
+noncomputable def check_type_51 : Type := @num_bigint.ParseBigIntError
+example : @check_type_51 = @num_bigint.ParseBigIntError := rfl
 
 noncomputable def check_fun_0 : Std.Usize → core.mem.alignment.Alignment → Result core.alloc.layout.Layout := @core.alloc.layout.Layout.from_size_alignment_unchecked
-noncomputable def check_fun_1 : ∀ {T : Type _} {U : Type _} {N : Std.Usize} (cmpPartialEqInst : core.cmp.PartialEq T U), Slice T → Array U N → Result Bool := @Slice.Insts.CoreCmpPartialEqArray.ne
-noncomputable def check_fun_2 : ∀ {T : Type _} {U : Type _} {N : Std.Usize} (cmpPartialEqInst : core.cmp.PartialEq T U), Slice T → Array U N → Result Bool := @Slice.Insts.CoreCmpPartialEqArray.eq
-noncomputable def check_fun_3 : ∀ {T : Type _} {U : Type _} {N : Std.Usize} (cmpPartialEqInst : core.cmp.PartialEq T U), Slice T → Array U N → Result Bool := @Shared0Slice.Insts.CoreCmpPartialEqArray.ne
-noncomputable def check_fun_4 : ∀ {Self : Type _} {S : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (accumSumInst : core.iter.traits.accum.Sum S Clause0_Item), Self → Result S := @core.iter.traits.iterator.Iterator.sum.default
-noncomputable def check_fun_5 : ∀ {Self : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (cmpOrdInst : core.cmp.Ord Clause0_Item), Self → Result (Option Clause0_Item) := @core.iter.traits.iterator.Iterator.min.default
-noncomputable def check_fun_6 : ∀ {Self : Type _} {P1 : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutPTupleClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), Self → P1 → Result ((Option Std.Usize) × Self) := @core.iter.traits.iterator.Iterator.position.default
-noncomputable def check_fun_7 : ∀ {Self : Type _} {P1 : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), Self → P1 → Result ((Option Clause0_Item) × Self) := @core.iter.traits.iterator.Iterator.find.default
-noncomputable def check_fun_8 : ∀ {Self : Type _} {F : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool), Self → F → Result (Bool × Self) := @core.iter.traits.iterator.Iterator.any.default
-noncomputable def check_fun_9 : ∀ {Self : Type _} {F : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool), Self → F → Result (Bool × Self) := @core.iter.traits.iterator.Iterator.all.default
-noncomputable def check_fun_10 : ∀ {Self : Type _} {P1 : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), Self → P1 → Result (core.iter.adapters.take_while.TakeWhile Self P1) := @core.iter.traits.iterator.Iterator.take_while.default
-noncomputable def check_fun_11 : ∀ {Self : Type _} {P1 : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), Self → P1 → Result (core.iter.adapters.filter.Filter Self P1) := @core.iter.traits.iterator.Iterator.filter.default
-noncomputable def check_fun_12 : ∀ {Self : Type _} {B : Type _} {F : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B), Self → F → Result (core.iter.adapters.map.Map Self F) := @core.iter.traits.iterator.Iterator.map.default
-noncomputable def check_fun_13 : ∀ {Self : Type _} {U : Type _} {Clause0_Item : Type _} {Clause1_IntoIter : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (collectIntoIteratorInst : core.iter.traits.collect.IntoIterator U Clause0_Item Clause1_IntoIter), Self → U → Result (core.iter.adapters.chain.Chain Self Clause1_IntoIter) := @core.iter.traits.iterator.Iterator.chain.default
-noncomputable def check_fun_14 : ∀ {T : Type _} {N : Std.Usize}, core.array.iter.IntoIter T N → Result Std.Usize := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.count
-noncomputable def check_fun_15 : ∀ {T : Type _} {Acc : Type _} {Fold : Type _} {N : Std.Usize} (opsfunctionFnMutFoldPairAccInst : core.ops.function.FnMut Fold (Acc × T) Acc), core.array.iter.IntoIter T N → Acc → Fold → Result Acc := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.fold
-noncomputable def check_fun_16 : ∀ {T : Type _} {N : Std.Usize}, core.array.iter.IntoIter T N → Result ((Option T) × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
-noncomputable def check_fun_17 : ∀ {T : Type _} {U : Type _} {Clause0_IntoIter : Type _} {N : Std.Usize} (itertraitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U T Clause0_IntoIter), core.array.iter.IntoIter T N → U → Result (core.iter.adapters.chain.Chain (core.array.iter.IntoIter T N) Clause0_IntoIter) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.chain
-noncomputable def check_fun_18 : ∀ {T : Type _} {B : Type _} {F : Type _} {N : Std.Usize} (opsfunctionFnMutFTupleTBInst : core.ops.function.FnMut F T B), core.array.iter.IntoIter T N → F → Result (core.iter.adapters.map.Map (core.array.iter.IntoIter T N) F) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.map
-noncomputable def check_fun_19 : ∀ {T : Type _} {P1 : Type _} {N : Std.Usize} (opsfunctionFnMutPTupleSharedTBoolInst : core.ops.function.FnMut P1 T Bool), core.array.iter.IntoIter T N → P1 → Result (core.iter.adapters.filter.Filter (core.array.iter.IntoIter T N) P1) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.filter
-noncomputable def check_fun_20 : ∀ {T : Type _} {P1 : Type _} {N : Std.Usize} (opsfunctionFnMutPTupleSharedTBoolInst : core.ops.function.FnMut P1 T Bool), core.array.iter.IntoIter T N → P1 → Result (core.iter.adapters.take_while.TakeWhile (core.array.iter.IntoIter T N) P1) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.take_while
-noncomputable def check_fun_21 : ∀ {T : Type _} {F : Type _} {N : Std.Usize} (opsfunctionFnMutFTupleTBoolInst : core.ops.function.FnMut F T Bool), core.array.iter.IntoIter T N → F → Result (Bool × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.all
-noncomputable def check_fun_22 : ∀ {T : Type _} {F : Type _} {N : Std.Usize} (opsfunctionFnMutFTupleTBoolInst : core.ops.function.FnMut F T Bool), core.array.iter.IntoIter T N → F → Result (Bool × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.any
-noncomputable def check_fun_23 : ∀ {T : Type _} {P1 : Type _} {N : Std.Usize} (opsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool), core.array.iter.IntoIter T N → P1 → Result ((Option T) × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.find
-noncomputable def check_fun_24 : ∀ {T : Type _} {P1 : Type _} {N : Std.Usize} (opsfunctionFnMutPTupleTBoolInst : core.ops.function.FnMut P1 T Bool), core.array.iter.IntoIter T N → P1 → Result ((Option Std.Usize) × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.position
-noncomputable def check_fun_25 : ∀ {T : Type _} {N : Std.Usize} (cmpOrdInst : core.cmp.Ord T), core.array.iter.IntoIter T N → Result (Option T) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.min
-noncomputable def check_fun_26 : ∀ {T : Type _} {S : Type _} {N : Std.Usize} (itertraitsaccumSumInst : core.iter.traits.accum.Sum S T), core.array.iter.IntoIter T N → Result S := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.sum
-noncomputable def check_fun_27 : ∀ {T : Type _} {N : Std.Usize}, Array T N → Result (core.array.iter.IntoIter T N) := @Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-noncomputable def check_fun_28 : ∀ {T : Type _} {B : Type _} {F : Type _} (opsfunctionFnMutFPairBSharedATBInst : core.ops.function.FnMut F (B × T) B), core.slice.iter.Iter T → B → F → Result B := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.fold
-noncomputable def check_fun_29 : ∀ {T : Type _}, core.slice.iter.Iter T → Result Std.Usize := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.count
-noncomputable def check_fun_30 : ∀ {T : Type _} {F : Type _} (opsfunctionFnMutFTupleSharedATBoolInst : core.ops.function.FnMut F T Bool), core.slice.iter.Iter T → F → Result (Bool × (core.slice.iter.Iter T)) := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all
-noncomputable def check_fun_31 : ∀ {T : Type _} {P1 : Type _} (opsfunctionFnMutPTupleSharedASharedATBoolInst : core.ops.function.FnMut P1 T Bool), core.slice.iter.Iter T → P1 → Result ((Option T) × (core.slice.iter.Iter T)) := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.find
-noncomputable def check_fun_32 : ∀ {T : Type _} {F : Type _} (opsfunctionFnMutFTupleSharedATBoolInst : core.ops.function.FnMut F T Bool), core.slice.iter.Iter T → F → Result (Bool × (core.slice.iter.Iter T)) := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
-noncomputable def check_fun_33 : ∀ {T : Type _} {P1 : Type _} (opsfunctionFnMutPTupleSharedATBoolInst : core.ops.function.FnMut P1 T Bool), core.slice.iter.Iter T → P1 → Result ((Option Std.Usize) × (core.slice.iter.Iter T)) := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.position
-noncomputable def check_fun_34 : ∀ {T : Type _} {F : Type _} {U : Type _} {N : Std.Usize} (opsfunctionFnMutFTupleTUInst : core.ops.function.FnMut F T U), Array T N → F → Result (Array U N) := @core.array.Array.map
-noncomputable def check_fun_35 : ∀ {T : Type _}, Bool → T → Result (Option T) := @core.bool.Bool.then_some
-noncomputable def check_fun_36 : ∀ {T : Type _}, T → Result T := @core.borrow.Borrow.Blanket.borrow
+example : @check_fun_0 = @core.alloc.layout.Layout.from_size_alignment_unchecked := rfl
+noncomputable def check_fun_1 {T : Type _} {U : Type _} {N : Std.Usize} (cmpPartialEqInst : core.cmp.PartialEq T U) : Slice T → Array U N → Result Bool := @Slice.Insts.CoreCmpPartialEqArray.ne T U N cmpPartialEqInst
+example : @check_fun_1 = @Slice.Insts.CoreCmpPartialEqArray.ne := rfl
+noncomputable def check_fun_2 {T : Type _} {U : Type _} {N : Std.Usize} (cmpPartialEqInst : core.cmp.PartialEq T U) : Slice T → Array U N → Result Bool := @Slice.Insts.CoreCmpPartialEqArray.eq T U N cmpPartialEqInst
+example : @check_fun_2 = @Slice.Insts.CoreCmpPartialEqArray.eq := rfl
+noncomputable def check_fun_3 {T : Type _} {U : Type _} {N : Std.Usize} (cmpPartialEqInst : core.cmp.PartialEq T U) : Slice T → Array U N → Result Bool := @Shared0Slice.Insts.CoreCmpPartialEqArray.ne T U N cmpPartialEqInst
+example : @check_fun_3 = @Shared0Slice.Insts.CoreCmpPartialEqArray.ne := rfl
+noncomputable def check_fun_4 {Self : Type _} {S : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (accumSumInst : core.iter.traits.accum.Sum S Clause0_Item) : Self → Result S := @core.iter.traits.iterator.Iterator.sum.default Self S Clause0_Item IteratorInst accumSumInst
+example : @check_fun_4 = @core.iter.traits.iterator.Iterator.sum.default := rfl
+noncomputable def check_fun_5 {Self : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (cmpOrdInst : core.cmp.Ord Clause0_Item) : Self → Result (Option Clause0_Item) := @core.iter.traits.iterator.Iterator.min.default Self Clause0_Item IteratorInst cmpOrdInst
+example : @check_fun_5 = @core.iter.traits.iterator.Iterator.min.default := rfl
+noncomputable def check_fun_6 {Self : Type _} {P1 : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutPTupleClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : Self → P1 → Result ((Option Std.Usize) × Self) := @core.iter.traits.iterator.Iterator.position.default Self P1 Clause0_Item IteratorInst opsfunctionFnMutPTupleClause0_ItemBoolInst
+example : @check_fun_6 = @core.iter.traits.iterator.Iterator.position.default := rfl
+noncomputable def check_fun_7 {Self : Type _} {P1 : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : Self → P1 → Result ((Option Clause0_Item) × Self) := @core.iter.traits.iterator.Iterator.find.default Self P1 Clause0_Item IteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst
+example : @check_fun_7 = @core.iter.traits.iterator.Iterator.find.default := rfl
+noncomputable def check_fun_8 {Self : Type _} {F : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool) : Self → F → Result (Bool × Self) := @core.iter.traits.iterator.Iterator.any.default Self F Clause0_Item IteratorInst opsfunctionFnMutFTupleClause0_ItemBoolInst
+example : @check_fun_8 = @core.iter.traits.iterator.Iterator.any.default := rfl
+noncomputable def check_fun_9 {Self : Type _} {F : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool) : Self → F → Result (Bool × Self) := @core.iter.traits.iterator.Iterator.all.default Self F Clause0_Item IteratorInst opsfunctionFnMutFTupleClause0_ItemBoolInst
+example : @check_fun_9 = @core.iter.traits.iterator.Iterator.all.default := rfl
+noncomputable def check_fun_10 {Self : Type _} {P1 : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : Self → P1 → Result (core.iter.adapters.take_while.TakeWhile Self P1) := @core.iter.traits.iterator.Iterator.take_while.default Self P1 Clause0_Item IteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst
+example : @check_fun_10 = @core.iter.traits.iterator.Iterator.take_while.default := rfl
+noncomputable def check_fun_11 {Self : Type _} {P1 : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : Self → P1 → Result (core.iter.adapters.filter.Filter Self P1) := @core.iter.traits.iterator.Iterator.filter.default Self P1 Clause0_Item IteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst
+example : @check_fun_11 = @core.iter.traits.iterator.Iterator.filter.default := rfl
+noncomputable def check_fun_12 {Self : Type _} {B : Type _} {F : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) : Self → F → Result (core.iter.adapters.map.Map Self F) := @core.iter.traits.iterator.Iterator.map.default Self B F Clause0_Item IteratorInst opsfunctionFnMutFTupleClause0_ItemBInst
+example : @check_fun_12 = @core.iter.traits.iterator.Iterator.map.default := rfl
+noncomputable def check_fun_13 {Self : Type _} {U : Type _} {Clause0_Item : Type _} {Clause1_IntoIter : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (collectIntoIteratorInst : core.iter.traits.collect.IntoIterator U Clause0_Item Clause1_IntoIter) : Self → U → Result (core.iter.adapters.chain.Chain Self Clause1_IntoIter) := @core.iter.traits.iterator.Iterator.chain.default Self U Clause0_Item Clause1_IntoIter IteratorInst collectIntoIteratorInst
+example : @check_fun_13 = @core.iter.traits.iterator.Iterator.chain.default := rfl
+noncomputable def check_fun_14 {T : Type _} {N : Std.Usize} : core.array.iter.IntoIter T N → Result Std.Usize := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.count T N
+example : @check_fun_14 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.count := rfl
+noncomputable def check_fun_15 {T : Type _} {Acc : Type _} {Fold : Type _} {N : Std.Usize} (opsfunctionFnMutFoldPairAccInst : core.ops.function.FnMut Fold (Acc × T) Acc) : core.array.iter.IntoIter T N → Acc → Fold → Result Acc := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.fold T Acc Fold N opsfunctionFnMutFoldPairAccInst
+example : @check_fun_15 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.fold := rfl
+noncomputable def check_fun_16 {T : Type _} {N : Std.Usize} : core.array.iter.IntoIter T N → Result ((Option T) × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next T N
+example : @check_fun_16 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.next := rfl
+noncomputable def check_fun_17 {T : Type _} {U : Type _} {Clause0_IntoIter : Type _} {N : Std.Usize} (itertraitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U T Clause0_IntoIter) : core.array.iter.IntoIter T N → U → Result (core.iter.adapters.chain.Chain (core.array.iter.IntoIter T N) Clause0_IntoIter) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.chain T U Clause0_IntoIter N itertraitscollectIntoIteratorInst
+example : @check_fun_17 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.chain := rfl
+noncomputable def check_fun_18 {T : Type _} {B : Type _} {F : Type _} {N : Std.Usize} (opsfunctionFnMutFTupleTBInst : core.ops.function.FnMut F T B) : core.array.iter.IntoIter T N → F → Result (core.iter.adapters.map.Map (core.array.iter.IntoIter T N) F) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.map T B F N opsfunctionFnMutFTupleTBInst
+example : @check_fun_18 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.map := rfl
+noncomputable def check_fun_19 {T : Type _} {P1 : Type _} {N : Std.Usize} (opsfunctionFnMutPTupleSharedTBoolInst : core.ops.function.FnMut P1 T Bool) : core.array.iter.IntoIter T N → P1 → Result (core.iter.adapters.filter.Filter (core.array.iter.IntoIter T N) P1) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.filter T P1 N opsfunctionFnMutPTupleSharedTBoolInst
+example : @check_fun_19 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.filter := rfl
+noncomputable def check_fun_20 {T : Type _} {P1 : Type _} {N : Std.Usize} (opsfunctionFnMutPTupleSharedTBoolInst : core.ops.function.FnMut P1 T Bool) : core.array.iter.IntoIter T N → P1 → Result (core.iter.adapters.take_while.TakeWhile (core.array.iter.IntoIter T N) P1) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.take_while T P1 N opsfunctionFnMutPTupleSharedTBoolInst
+example : @check_fun_20 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.take_while := rfl
+noncomputable def check_fun_21 {T : Type _} {F : Type _} {N : Std.Usize} (opsfunctionFnMutFTupleTBoolInst : core.ops.function.FnMut F T Bool) : core.array.iter.IntoIter T N → F → Result (Bool × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.all T F N opsfunctionFnMutFTupleTBoolInst
+example : @check_fun_21 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.all := rfl
+noncomputable def check_fun_22 {T : Type _} {F : Type _} {N : Std.Usize} (opsfunctionFnMutFTupleTBoolInst : core.ops.function.FnMut F T Bool) : core.array.iter.IntoIter T N → F → Result (Bool × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.any T F N opsfunctionFnMutFTupleTBoolInst
+example : @check_fun_22 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.any := rfl
+noncomputable def check_fun_23 {T : Type _} {P1 : Type _} {N : Std.Usize} (opsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool) : core.array.iter.IntoIter T N → P1 → Result ((Option T) × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.find T P1 N opsfunctionFnMutPTupleShared0TBoolInst
+example : @check_fun_23 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.find := rfl
+noncomputable def check_fun_24 {T : Type _} {P1 : Type _} {N : Std.Usize} (opsfunctionFnMutPTupleTBoolInst : core.ops.function.FnMut P1 T Bool) : core.array.iter.IntoIter T N → P1 → Result ((Option Std.Usize) × (core.array.iter.IntoIter T N)) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.position T P1 N opsfunctionFnMutPTupleTBoolInst
+example : @check_fun_24 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.position := rfl
+noncomputable def check_fun_25 {T : Type _} {N : Std.Usize} (cmpOrdInst : core.cmp.Ord T) : core.array.iter.IntoIter T N → Result (Option T) := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.min T N cmpOrdInst
+example : @check_fun_25 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.min := rfl
+noncomputable def check_fun_26 {T : Type _} {S : Type _} {N : Std.Usize} (itertraitsaccumSumInst : core.iter.traits.accum.Sum S T) : core.array.iter.IntoIter T N → Result S := @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.sum T S N itertraitsaccumSumInst
+example : @check_fun_26 = @core.array.iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.sum := rfl
+noncomputable def check_fun_27 {T : Type _} {N : Std.Usize} : Array T N → Result (core.array.iter.IntoIter T N) := @Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter T N
+example : @check_fun_27 = @Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter := rfl
+noncomputable def check_fun_28 {T : Type _} {B : Type _} {F : Type _} (opsfunctionFnMutFPairBSharedATBInst : core.ops.function.FnMut F (B × T) B) : core.slice.iter.Iter T → B → F → Result B := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.fold T B F opsfunctionFnMutFPairBSharedATBInst
+example : @check_fun_28 = @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.fold := rfl
+noncomputable def check_fun_29 {T : Type _} : core.slice.iter.Iter T → Result Std.Usize := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.count T
+example : @check_fun_29 = @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.count := rfl
+noncomputable def check_fun_30 {T : Type _} {F : Type _} (opsfunctionFnMutFTupleSharedATBoolInst : core.ops.function.FnMut F T Bool) : core.slice.iter.Iter T → F → Result (Bool × (core.slice.iter.Iter T)) := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all T F opsfunctionFnMutFTupleSharedATBoolInst
+example : @check_fun_30 = @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.all := rfl
+noncomputable def check_fun_31 {T : Type _} {P1 : Type _} (opsfunctionFnMutPTupleSharedASharedATBoolInst : core.ops.function.FnMut P1 T Bool) : core.slice.iter.Iter T → P1 → Result ((Option T) × (core.slice.iter.Iter T)) := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.find T P1 opsfunctionFnMutPTupleSharedASharedATBoolInst
+example : @check_fun_31 = @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.find := rfl
+noncomputable def check_fun_32 {T : Type _} {F : Type _} (opsfunctionFnMutFTupleSharedATBoolInst : core.ops.function.FnMut F T Bool) : core.slice.iter.Iter T → F → Result (Bool × (core.slice.iter.Iter T)) := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any T F opsfunctionFnMutFTupleSharedATBoolInst
+example : @check_fun_32 = @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any := rfl
+noncomputable def check_fun_33 {T : Type _} {P1 : Type _} (opsfunctionFnMutPTupleSharedATBoolInst : core.ops.function.FnMut P1 T Bool) : core.slice.iter.Iter T → P1 → Result ((Option Std.Usize) × (core.slice.iter.Iter T)) := @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.position T P1 opsfunctionFnMutPTupleSharedATBoolInst
+example : @check_fun_33 = @core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.position := rfl
+noncomputable def check_fun_34 {T : Type _} {F : Type _} {U : Type _} {N : Std.Usize} (opsfunctionFnMutFTupleTUInst : core.ops.function.FnMut F T U) : Array T N → F → Result (Array U N) := @core.array.Array.map T F U N opsfunctionFnMutFTupleTUInst
+example : @check_fun_34 = @core.array.Array.map := rfl
+noncomputable def check_fun_35 {T : Type _} : Bool → T → Result (Option T) := @core.bool.Bool.then_some T
+example : @check_fun_35 = @core.bool.Bool.then_some := rfl
+noncomputable def check_fun_36 {T : Type _} : T → Result T := @core.borrow.Borrow.Blanket.borrow' T
+example : @check_fun_36 = @core.borrow.Borrow.Blanket.borrow' := rfl
 noncomputable def check_fun_37 : Std.U8 → Result Char := @Char.Insts.CoreConvertFromU8.from
+example : @check_fun_37 = @Char.Insts.CoreConvertFromU8.from := rfl
 noncomputable def check_fun_38 : Std.U32 → Result (Option Char) := @core.char.methods.Char.from_u32
-noncomputable def check_fun_39 : ∀ {T : Type _} (CloneInst : core.clone.Clone T), T → MutRawPtr Std.U8 → Result Unit := @core.clone.CloneToUninit.Blanket.clone_to_uninit
-noncomputable def check_fun_40 : ∀ {T : Type _} (PartialEqInst : core.cmp.PartialEq T T), core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialEqReverse.eq
-noncomputable def check_fun_41 : ∀ {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T), core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.ge
-noncomputable def check_fun_42 : ∀ {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T), core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.gt
-noncomputable def check_fun_43 : ∀ {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T), core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.le
-noncomputable def check_fun_44 : ∀ {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T), core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.lt
-noncomputable def check_fun_45 : ∀ {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T), core.cmp.Reverse T → core.cmp.Reverse T → Result (Option Ordering) := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.partial_cmp
-noncomputable def check_fun_46 : ∀ {T : Type _} (OrdInst : core.cmp.Ord T), core.cmp.Reverse T → core.cmp.Reverse T → Result Ordering := @core.cmp.Reverse.Insts.CoreCmpOrd.cmp
+example : @check_fun_38 = @core.char.methods.Char.from_u32 := rfl
+noncomputable def check_fun_39 {T : Type _} (CloneInst : core.clone.Clone T) : T → MutRawPtr Std.U8 → Result Unit := @core.clone.CloneToUninit.Blanket.clone_to_uninit T CloneInst
+example : @check_fun_39 = @core.clone.CloneToUninit.Blanket.clone_to_uninit := rfl
+noncomputable def check_fun_40 {T : Type _} (PartialEqInst : core.cmp.PartialEq T T) : core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialEqReverse.eq T PartialEqInst
+example : @check_fun_40 = @core.cmp.Reverse.Insts.CoreCmpPartialEqReverse.eq := rfl
+noncomputable def check_fun_41 {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T) : core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.ge T PartialOrdInst
+example : @check_fun_41 = @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.ge := rfl
+noncomputable def check_fun_42 {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T) : core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.gt T PartialOrdInst
+example : @check_fun_42 = @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.gt := rfl
+noncomputable def check_fun_43 {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T) : core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.le T PartialOrdInst
+example : @check_fun_43 = @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.le := rfl
+noncomputable def check_fun_44 {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T) : core.cmp.Reverse T → core.cmp.Reverse T → Result Bool := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.lt T PartialOrdInst
+example : @check_fun_44 = @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.lt := rfl
+noncomputable def check_fun_45 {T : Type _} (PartialOrdInst : core.cmp.PartialOrd T T) : core.cmp.Reverse T → core.cmp.Reverse T → Result (Option Ordering) := @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.partial_cmp T PartialOrdInst
+example : @check_fun_45 = @core.cmp.Reverse.Insts.CoreCmpPartialOrdReverse.partial_cmp := rfl
+noncomputable def check_fun_46 {T : Type _} (OrdInst : core.cmp.Ord T) : core.cmp.Reverse T → core.cmp.Reverse T → Result Ordering := @core.cmp.Reverse.Insts.CoreCmpOrd.cmp' T OrdInst
+example : @check_fun_46 = @core.cmp.Reverse.Insts.CoreCmpOrd.cmp' := rfl
 noncomputable def check_fun_47 : Bool → Bool → Result Bool := @Bool.Insts.CoreCmpPartialEqBool.ne
-noncomputable def check_fun_48 : ∀ {A : Type _} (OrdInst : core.cmp.Ord A), A → A → Result Ordering := @Shared0A.Insts.CoreCmpOrd.cmp
-noncomputable def check_fun_49 : ∀ {T : Type _} {U : Type _} (AsRefInst : core.convert.AsRef T U), T → Result U := @Shared0T.Insts.CoreConvertAsRef.as_ref
+example : @check_fun_47 = @Bool.Insts.CoreCmpPartialEqBool.ne := rfl
+noncomputable def check_fun_48 {A : Type _} (OrdInst : core.cmp.Ord A) : A → A → Result Ordering := @Shared0A.Insts.CoreCmpOrd.cmp A OrdInst
+example : @check_fun_48 = @Shared0A.Insts.CoreCmpOrd.cmp := rfl
+noncomputable def check_fun_49 {T : Type _} {U : Type _} (AsRefInst : core.convert.AsRef T U) : T → Result U := @Shared0T.Insts.CoreConvertAsRef.as_ref T U AsRefInst
+example : @check_fun_49 = @Shared0T.Insts.CoreConvertAsRef.as_ref := rfl
 noncomputable def check_fun_50 : Std.U64 → Result (core.result.Result Std.U32 core.num.error.TryFromIntError) := @U32.Insts.CoreConvertTryFromU64TryFromIntError.try_from
+example : @check_fun_50 = @U32.Insts.CoreConvertTryFromU64TryFromIntError.try_from := rfl
 noncomputable def check_fun_51 : Std.U64 → Result (core.result.Result Std.Usize core.num.error.TryFromIntError) := @Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from
+example : @check_fun_51 = @Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from := rfl
 noncomputable def check_fun_52 : Result Unit := @Tuple.Insts.CoreDefaultDefault.default
+example : @check_fun_52 = @Tuple.Insts.CoreDefaultDefault.default := rfl
 noncomputable def check_fun_53 : core.fmt.Formatter → Str → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.fmt.Formatter.debug_tuple_field2_finish
+example : @check_fun_53 = @core.fmt.Formatter.debug_tuple_field2_finish := rfl
 noncomputable def check_fun_54 : core.fmt.Formatter → Str → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.fmt.Formatter.debug_tuple_field3_finish
-noncomputable def check_fun_55 : ∀ {T : Type _} (DisplayInst : core.fmt.Display T), T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Shared0T.Insts.CoreFmtDisplay.fmt
+example : @check_fun_54 = @core.fmt.Formatter.debug_tuple_field3_finish := rfl
+noncomputable def check_fun_55 {T : Type _} (DisplayInst : core.fmt.Display T) : T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Shared0T.Insts.CoreFmtDisplay.fmt T DisplayInst
+example : @check_fun_55 = @Shared0T.Insts.CoreFmtDisplay.fmt := rfl
 noncomputable def check_fun_56 : Str → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Str.Insts.CoreFmtDebug.fmt
+example : @check_fun_56 = @Str.Insts.CoreFmtDebug.fmt := rfl
 noncomputable def check_fun_57 : Str → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Str.Insts.CoreFmtDisplay.fmt
-noncomputable def check_fun_58 : ∀ {U : Type _} {T : Type _} (DebugInst : core.fmt.Debug U) (DebugInst1 : core.fmt.Debug T), (U × T) → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Pair.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_59 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (DebugInst : core.fmt.Debug W) (DebugInst1 : core.fmt.Debug V) (DebugInst2 : core.fmt.Debug U) (DebugInst3 : core.fmt.Debug T), (W × V × U × T) → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @TupleWVUT.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_60 : ∀ {T : Type _} (DebugInst : core.fmt.Debug T), Slice T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Slice.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_61 : ∀ {Self : Type _} {T : Type _} {Clause0_Hasher : Type _} (BuildHasherInst : core.hash.BuildHasher Self Clause0_Hasher) (HashInst : core.hash.Hash T) (HasherInst : core.hash.Hasher Clause0_Hasher), Self → T → Result Std.U64 := @core.hash.BuildHasher.hash_one.default
-noncomputable def check_fun_62 : ∀ {H : Type _} (HasherInst : core.hash.Hasher H), Std.U32 → H → Result H := @U32.Insts.CoreHashHash.hash
-noncomputable def check_fun_63 : ∀ {H : Type _} (HasherInst : core.hash.Hasher H), Std.Usize → H → Result H := @Usize.Insts.CoreHashHash.hash
-noncomputable def check_fun_64 : ∀ {H : Type _} (HasherInst : core.hash.Hasher H), Std.U128 → H → Result H := @U128.Insts.CoreHashHash.hash
-noncomputable def check_fun_65 : ∀ {H : Type _} (HasherInst : core.hash.Hasher H), Std.U8 → H → Result H := @U8.Insts.CoreHashHash.hash
-noncomputable def check_fun_66 : ∀ {H : Type _} (HasherInst : core.hash.Hasher H), Std.Isize → H → Result H := @Isize.Insts.CoreHashHash.hash
-noncomputable def check_fun_67 : ∀ {H : Type _} (HasherInst : core.hash.Hasher H), Std.U64 → H → Result H := @U64.Insts.CoreHashHash.hash
-noncomputable def check_fun_68 : ∀ {H : Type _} (HasherInst : core.hash.Hasher H), Bool → H → Result H := @Bool.Insts.CoreHashHash.hash
-noncomputable def check_fun_69 : ∀ {H : Type _} (HasherInst : core.hash.Hasher H), Str → H → Result H := @Str.Insts.CoreHashHash.hash
-noncomputable def check_fun_70 : ∀ {T : Type _} {B : Type _} {S : Type _} (HashInst : core.hash.Hash T) (HashInst1 : core.hash.Hash B) (HasherInst : core.hash.Hasher S), (T × B) → S → Result S := @Pair.Insts.CoreHashHash.hash
-noncomputable def check_fun_71 : ∀ {T : Type _} {B : Type _} {C : Type _} {S : Type _} (HashInst : core.hash.Hash T) (HashInst1 : core.hash.Hash B) (HashInst2 : core.hash.Hash C) (HasherInst : core.hash.Hasher S), (T × B × C) → S → Result S := @TupleTBC.Insts.CoreHashHash.hash
-noncomputable def check_fun_72 : ∀ {T : Type _} {B : Type _} {C : Type _} {D : Type _} {S : Type _} (HashInst : core.hash.Hash T) (HashInst1 : core.hash.Hash B) (HashInst2 : core.hash.Hash C) (HashInst3 : core.hash.Hash D) (HasherInst : core.hash.Hasher S), (T × B × C × D) → S → Result S := @TupleTBCD.Insts.CoreHashHash.hash
-noncomputable def check_fun_73 : ∀ {T : Type _} {H : Type _} (HashInst : core.hash.Hash T) (HasherInst : core.hash.Hasher H), Slice T → H → Result H := @Slice.Insts.CoreHashHash.hash
-noncomputable def check_fun_74 : ∀ {T : Type _} {H : Type _} (HashInst : core.hash.Hash T) (HasherInst : core.hash.Hasher H), T → H → Result H := @Shared0T.Insts.CoreHashHash.hash
-noncomputable def check_fun_75 : ∀ {T : Type _}, T → Result T := @core.hint.must_use
+example : @check_fun_57 = @Str.Insts.CoreFmtDisplay.fmt := rfl
+noncomputable def check_fun_58 {U : Type _} {T : Type _} (DebugInst : core.fmt.Debug U) (DebugInst1 : core.fmt.Debug T) : (U × T) → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Pair.Insts.CoreFmtDebug.fmt U T DebugInst DebugInst1
+example : @check_fun_58 = @Pair.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_59 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (DebugInst : core.fmt.Debug W) (DebugInst1 : core.fmt.Debug V) (DebugInst2 : core.fmt.Debug U) (DebugInst3 : core.fmt.Debug T) : (W × V × U × T) → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @TupleWVUT.Insts.CoreFmtDebug.fmt W V U T DebugInst DebugInst1 DebugInst2 DebugInst3
+example : @check_fun_59 = @TupleWVUT.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_60 {T : Type _} (DebugInst : core.fmt.Debug T) : Slice T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Slice.Insts.CoreFmtDebug.fmt T DebugInst
+example : @check_fun_60 = @Slice.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_61 {Self : Type _} {T : Type _} {Clause0_Hasher : Type _} (BuildHasherInst : core.hash.BuildHasher Self Clause0_Hasher) (HashInst : core.hash.Hash T) (HasherInst : core.hash.Hasher Clause0_Hasher) : Self → T → Result Std.U64 := @core.hash.BuildHasher.hash_one.default Self T Clause0_Hasher BuildHasherInst HashInst HasherInst
+example : @check_fun_61 = @core.hash.BuildHasher.hash_one.default := rfl
+noncomputable def check_fun_62 {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U32 → H → Result H := @U32.Insts.CoreHashHash.hash H HasherInst
+example : @check_fun_62 = @U32.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_63 {H : Type _} (HasherInst : core.hash.Hasher H) : Std.Usize → H → Result H := @Usize.Insts.CoreHashHash.hash H HasherInst
+example : @check_fun_63 = @Usize.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_64 {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U128 → H → Result H := @U128.Insts.CoreHashHash.hash H HasherInst
+example : @check_fun_64 = @U128.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_65 {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U8 → H → Result H := @U8.Insts.CoreHashHash.hash H HasherInst
+example : @check_fun_65 = @U8.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_66 {H : Type _} (HasherInst : core.hash.Hasher H) : Std.Isize → H → Result H := @Isize.Insts.CoreHashHash.hash H HasherInst
+example : @check_fun_66 = @Isize.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_67 {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U64 → H → Result H := @U64.Insts.CoreHashHash.hash H HasherInst
+example : @check_fun_67 = @U64.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_68 {H : Type _} (HasherInst : core.hash.Hasher H) : Bool → H → Result H := @Bool.Insts.CoreHashHash.hash H HasherInst
+example : @check_fun_68 = @Bool.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_69 {H : Type _} (HasherInst : core.hash.Hasher H) : Str → H → Result H := @Str.Insts.CoreHashHash.hash H HasherInst
+example : @check_fun_69 = @Str.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_70 {T : Type _} {B : Type _} {S : Type _} (HashInst : core.hash.Hash T) (HashInst1 : core.hash.Hash B) (HasherInst : core.hash.Hasher S) : (T × B) → S → Result S := @Pair.Insts.CoreHashHash.hash T B S HashInst HashInst1 HasherInst
+example : @check_fun_70 = @Pair.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_71 {T : Type _} {B : Type _} {C : Type _} {S : Type _} (HashInst : core.hash.Hash T) (HashInst1 : core.hash.Hash B) (HashInst2 : core.hash.Hash C) (HasherInst : core.hash.Hasher S) : (T × B × C) → S → Result S := @TupleTBC.Insts.CoreHashHash.hash T B C S HashInst HashInst1 HashInst2 HasherInst
+example : @check_fun_71 = @TupleTBC.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_72 {T : Type _} {B : Type _} {C : Type _} {D : Type _} {S : Type _} (HashInst : core.hash.Hash T) (HashInst1 : core.hash.Hash B) (HashInst2 : core.hash.Hash C) (HashInst3 : core.hash.Hash D) (HasherInst : core.hash.Hasher S) : (T × B × C × D) → S → Result S := @TupleTBCD.Insts.CoreHashHash.hash T B C D S HashInst HashInst1 HashInst2 HashInst3 HasherInst
+example : @check_fun_72 = @TupleTBCD.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_73 {T : Type _} {H : Type _} (HashInst : core.hash.Hash T) (HasherInst : core.hash.Hasher H) : Slice T → H → Result H := @Slice.Insts.CoreHashHash.hash T H HashInst HasherInst
+example : @check_fun_73 = @Slice.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_74 {T : Type _} {H : Type _} (HashInst : core.hash.Hash T) (HasherInst : core.hash.Hasher H) : T → H → Result H := @Shared0T.Insts.CoreHashHash.hash T H HashInst HasherInst
+example : @check_fun_74 = @Shared0T.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_75 {T : Type _} : T → Result T := @core.hint.must_use T
+example : @check_fun_75 = @core.hint.must_use := rfl
 noncomputable def check_fun_76 : core.io.error.Error → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.io.error.Error.Insts.CoreFmtDisplay.fmt
-noncomputable def check_fun_77 : ∀ {Self : Type _} (SeekInst : core.io.seek.Seek Self), Self → Result ((core.result.Result Std.U64 core.io.error.Error) × Self) := @core.io.seek.Seek.stream_position.default
-noncomputable def check_fun_78 : ∀ {Self : Type _} (WriteInst : core.io.write.Write Self), Self → Slice Std.U8 → Result ((core.result.Result Unit core.io.error.Error) × Self) := @core.io.write.Write.write_all.default
-noncomputable def check_fun_79 : ∀ {A : Type _} {B : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), core.iter.adapters.chain.Chain A B → P1 → Result ((Option Clause0_Item) × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.find
-noncomputable def check_fun_80 : ∀ {A : Type _} {B : Type _} {Acc : Type _} {F : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutFPairAccInst : core.ops.function.FnMut F (Acc × Clause0_Item) Acc), core.iter.adapters.chain.Chain A B → Acc → F → Result Acc := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.fold
-noncomputable def check_fun_81 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item), core.iter.adapters.chain.Chain A B → Result Std.Usize := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.count
-noncomputable def check_fun_82 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item), core.iter.adapters.chain.Chain A B → Result ((Option Clause0_Item) × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.next
-noncomputable def check_fun_83 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (traitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U Clause0_Item Clause0_IntoIter), core.iter.adapters.chain.Chain A B → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.chain.Chain A B) Clause0_IntoIter) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.chain
-noncomputable def check_fun_84 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {B1 : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B1), core.iter.adapters.chain.Chain A B → F → Result (core.iter.adapters.map.Map (core.iter.adapters.chain.Chain A B) F) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.map
-noncomputable def check_fun_85 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), core.iter.adapters.chain.Chain A B → P1 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.chain.Chain A B) P1) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.filter
-noncomputable def check_fun_86 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), core.iter.adapters.chain.Chain A B → P1 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.chain.Chain A B) P1) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.take_while
-noncomputable def check_fun_87 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool), core.iter.adapters.chain.Chain A B → F → Result (Bool × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.all
-noncomputable def check_fun_88 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool), core.iter.adapters.chain.Chain A B → F → Result (Bool × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.any
-noncomputable def check_fun_89 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutPTupleClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), core.iter.adapters.chain.Chain A B → P1 → Result ((Option Std.Usize) × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.position
-noncomputable def check_fun_90 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (cmpOrdInst : core.cmp.Ord Clause0_Item), core.iter.adapters.chain.Chain A B → Result (Option Clause0_Item) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.min
-noncomputable def check_fun_91 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (traitsaccumSumInst : core.iter.traits.accum.Sum S Clause0_Item), core.iter.adapters.chain.Chain A B → Result S := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.sum
-noncomputable def check_fun_92 : ∀ {I : Type _} {Acc : Type _} {Fold : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFoldPairAccPairUsizeClause0_ItemAccInst : core.ops.function.FnMut Fold (Acc × (Std.Usize × Clause0_Item)) Acc), core.iter.adapters.enumerate.Enumerate I → Acc → Fold → Result Acc := @core.iter.adapters.enumerate.Enumerate.Insts.CoreIterTraitsIteratorIteratorPairUsizeClause0_Item.fold
-noncomputable def check_fun_93 : ∀ {I : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item), core.iter.adapters.enumerate.Enumerate I → Result Std.Usize := @core.iter.adapters.enumerate.Enumerate.Insts.CoreIterTraitsIteratorIteratorPairUsizeClause0_Item.count
-noncomputable def check_fun_94 : ∀ {I : Type _} {P1 : Type _} {Acc : Type _} {Fold : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFoldPairAccInst : core.ops.function.FnMut Fold (Acc × Clause0_Item) Acc), core.iter.adapters.filter.Filter I P1 → Acc → Fold → Result Acc := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.fold
-noncomputable def check_fun_95 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), core.iter.adapters.filter.Filter I P1 → Result Std.Usize := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.count
-noncomputable def check_fun_96 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), core.iter.adapters.filter.Filter I P1 → Result ((Option Clause0_Item) × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.next
-noncomputable def check_fun_97 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (traitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U Clause0_Item Clause0_IntoIter), core.iter.adapters.filter.Filter I P1 → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.filter.Filter I P1) Clause0_IntoIter) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.chain
-noncomputable def check_fun_98 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {B : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B), core.iter.adapters.filter.Filter I P1 → F → Result (core.iter.adapters.map.Map (core.iter.adapters.filter.Filter I P1) F) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.map
-noncomputable def check_fun_99 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool), core.iter.adapters.filter.Filter I P1 → P2 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.filter.Filter I P1) P2) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.filter
-noncomputable def check_fun_100 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool), core.iter.adapters.filter.Filter I P1 → P2 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.filter.Filter I P1) P2) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.take_while
-noncomputable def check_fun_101 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool), core.iter.adapters.filter.Filter I P1 → F → Result (Bool × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.all
-noncomputable def check_fun_102 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool), core.iter.adapters.filter.Filter I P1 → F → Result (Bool × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.any
-noncomputable def check_fun_103 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool), core.iter.adapters.filter.Filter I P1 → P2 → Result ((Option Clause0_Item) × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.find
-noncomputable def check_fun_104 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleClause0_ItemBoolInst : core.ops.function.FnMut P2 Clause0_Item Bool), core.iter.adapters.filter.Filter I P1 → P2 → Result ((Option Std.Usize) × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.position
-noncomputable def check_fun_105 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (cmpOrdInst : core.cmp.Ord Clause0_Item), core.iter.adapters.filter.Filter I P1 → Result (Option Clause0_Item) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.min
-noncomputable def check_fun_106 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (traitsaccumSumInst : core.iter.traits.accum.Sum S Clause0_Item), core.iter.adapters.filter.Filter I P1 → Result S := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.sum
-noncomputable def check_fun_107 : ∀ {Self : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item), Self → Result Std.Usize := @core.iter.traits.iterator.Iterator.count.default
-noncomputable def check_fun_108 : ∀ {B : Type _} {I : Type _} {F : Type _} {Acc : Type _} {G : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutGPairAccInst : core.ops.function.FnMut G (Acc × B) Acc), core.iter.adapters.map.Map I F → Acc → G → Result Acc := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.fold
-noncomputable def check_fun_109 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B), core.iter.adapters.map.Map I F → Result ((Option B) × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.next
-noncomputable def check_fun_110 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B), core.iter.adapters.map.Map I F → Result Std.Usize := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.count
-noncomputable def check_fun_111 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (traitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U B Clause0_IntoIter), core.iter.adapters.map.Map I F → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.map.Map I F) Clause0_IntoIter) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.chain
-noncomputable def check_fun_112 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {B1 : Type _} {F1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutFTupleBBInst : core.ops.function.FnMut F1 B B1), core.iter.adapters.map.Map I F → F1 → Result (core.iter.adapters.map.Map (core.iter.adapters.map.Map I F) F1) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.map
-noncomputable def check_fun_113 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutPTupleSharedBBoolInst : core.ops.function.FnMut P1 B Bool), core.iter.adapters.map.Map I F → P1 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.map.Map I F) P1) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.filter
-noncomputable def check_fun_114 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutPTupleSharedBBoolInst : core.ops.function.FnMut P1 B Bool), core.iter.adapters.map.Map I F → P1 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.map.Map I F) P1) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.take_while
-noncomputable def check_fun_115 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {F1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutFTupleBBoolInst : core.ops.function.FnMut F1 B Bool), core.iter.adapters.map.Map I F → F1 → Result (Bool × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.all
-noncomputable def check_fun_116 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {F1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutFTupleBBoolInst : core.ops.function.FnMut F1 B Bool), core.iter.adapters.map.Map I F → F1 → Result (Bool × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.any
-noncomputable def check_fun_117 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutPTupleShared0BBoolInst : core.ops.function.FnMut P1 B Bool), core.iter.adapters.map.Map I F → P1 → Result ((Option B) × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.find
-noncomputable def check_fun_118 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutPTupleBBoolInst : core.ops.function.FnMut P1 B Bool), core.iter.adapters.map.Map I F → P1 → Result ((Option Std.Usize) × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.position
-noncomputable def check_fun_119 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (cmpOrdInst : core.cmp.Ord B), core.iter.adapters.map.Map I F → Result (Option B) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.min
-noncomputable def check_fun_120 : ∀ {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (traitsaccumSumInst : core.iter.traits.accum.Sum S B), core.iter.adapters.map.Map I F → Result S := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.sum
-noncomputable def check_fun_121 : ∀ {I : Type _} {P1 : Type _} {AAA : Type _} {FFF : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFFFPairAAAInst : core.ops.function.FnMut FFF (AAA × Clause0_Item) AAA), core.iter.adapters.take_while.TakeWhile I P1 → AAA → FFF → Result AAA := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.fold
-noncomputable def check_fun_122 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), core.iter.adapters.take_while.TakeWhile I P1 → Result ((Option Clause0_Item) × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.next
-noncomputable def check_fun_123 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool), core.iter.adapters.take_while.TakeWhile I P1 → Result Std.Usize := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.count
-noncomputable def check_fun_124 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (traitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U Clause0_Item Clause0_IntoIter), core.iter.adapters.take_while.TakeWhile I P1 → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.take_while.TakeWhile I P1) Clause0_IntoIter) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.chain
-noncomputable def check_fun_125 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {B : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B), core.iter.adapters.take_while.TakeWhile I P1 → F → Result (core.iter.adapters.map.Map (core.iter.adapters.take_while.TakeWhile I P1) F) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.map
-noncomputable def check_fun_126 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool), core.iter.adapters.take_while.TakeWhile I P1 → P2 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.take_while.TakeWhile I P1) P2) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.filter
-noncomputable def check_fun_127 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool), core.iter.adapters.take_while.TakeWhile I P1 → P2 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.take_while.TakeWhile I P1) P2) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.take_while
-noncomputable def check_fun_128 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool), core.iter.adapters.take_while.TakeWhile I P1 → F → Result (Bool × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.all
-noncomputable def check_fun_129 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool), core.iter.adapters.take_while.TakeWhile I P1 → F → Result (Bool × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.any
-noncomputable def check_fun_130 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool), core.iter.adapters.take_while.TakeWhile I P1 → P2 → Result ((Option Clause0_Item) × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.find
-noncomputable def check_fun_131 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleClause0_ItemBoolInst : core.ops.function.FnMut P2 Clause0_Item Bool), core.iter.adapters.take_while.TakeWhile I P1 → P2 → Result ((Option Std.Usize) × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.position
-noncomputable def check_fun_132 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (cmpOrdInst : core.cmp.Ord Clause0_Item), core.iter.adapters.take_while.TakeWhile I P1 → Result (Option Clause0_Item) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.min
-noncomputable def check_fun_133 : ∀ {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (traitsaccumSumInst : core.iter.traits.accum.Sum S Clause0_Item), core.iter.adapters.take_while.TakeWhile I P1 → Result S := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.sum
-noncomputable def check_fun_134 : ∀ {A : Type _} {B : Type _} {Acc : Type _} {F : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutFPairAccPairAccInst : core.ops.function.FnMut F (Acc × (Clause0_Item × Clause1_Item)) Acc), core.iter.adapters.zip.Zip A B → Acc → F → Result Acc := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.fold
-noncomputable def check_fun_135 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item), core.iter.adapters.zip.Zip A B → Result Std.Usize := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.count
-noncomputable def check_fun_136 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (traitscollectIntoIteratorUPairClause0_IntoIterInst : core.iter.traits.collect.IntoIterator U (Clause0_Item × Clause1_Item) Clause0_IntoIter), core.iter.adapters.zip.Zip A B → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.zip.Zip A B) Clause0_IntoIter) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.chain
-noncomputable def check_fun_137 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {B1 : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutFTuplePairBInst : core.ops.function.FnMut F (Clause0_Item × Clause1_Item) B1), core.iter.adapters.zip.Zip A B → F → Result (core.iter.adapters.map.Map (core.iter.adapters.zip.Zip A B) F) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.map
-noncomputable def check_fun_138 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutPTupleSharedPairBoolInst : core.ops.function.FnMut P1 (Clause0_Item × Clause1_Item) Bool), core.iter.adapters.zip.Zip A B → P1 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.zip.Zip A B) P1) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.filter
-noncomputable def check_fun_139 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutPTupleSharedPairBoolInst : core.ops.function.FnMut P1 (Clause0_Item × Clause1_Item) Bool), core.iter.adapters.zip.Zip A B → P1 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.zip.Zip A B) P1) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.take_while
-noncomputable def check_fun_140 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutFTuplePairBoolInst : core.ops.function.FnMut F (Clause0_Item × Clause1_Item) Bool), core.iter.adapters.zip.Zip A B → F → Result (Bool × (core.iter.adapters.zip.Zip A B)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.all
-noncomputable def check_fun_141 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutFTuplePairBoolInst : core.ops.function.FnMut F (Clause0_Item × Clause1_Item) Bool), core.iter.adapters.zip.Zip A B → F → Result (Bool × (core.iter.adapters.zip.Zip A B)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.any
-noncomputable def check_fun_142 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutPTupleShared0PairBoolInst : core.ops.function.FnMut P1 (Clause0_Item × Clause1_Item) Bool), core.iter.adapters.zip.Zip A B → P1 → Result ((Option (Clause0_Item × Clause1_Item)) × (core.iter.adapters.zip.Zip A B)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.find
-noncomputable def check_fun_143 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutPTuplePairBoolInst : core.ops.function.FnMut P1 (Clause0_Item × Clause1_Item) Bool), core.iter.adapters.zip.Zip A B → P1 → Result ((Option Std.Usize) × (core.iter.adapters.zip.Zip A B)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.position
-noncomputable def check_fun_144 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (cmpOrdPairInst : core.cmp.Ord (Clause0_Item × Clause1_Item)), core.iter.adapters.zip.Zip A B → Result (Option (Clause0_Item × Clause1_Item)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.min
-noncomputable def check_fun_145 : ∀ {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (traitsaccumSumSPairInst : core.iter.traits.accum.Sum S (Clause0_Item × Clause1_Item)), core.iter.adapters.zip.Zip A B → Result S := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.sum
-noncomputable def check_fun_146 : ∀ {Self : Type _} {B : Type _} {F : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutFPairBInst : core.ops.function.FnMut F (B × Clause0_Item) B), Self → B → F → Result B := @core.iter.traits.iterator.Iterator.fold.default
-noncomputable def check_fun_147 : ∀ {A : Type _} (StepInst : core.iter.range.Step A) (cmpOrdInst : core.cmp.Ord A), core.ops.range.Range A → Result (Option A) := @core.ops.range.Range.Insts.CoreIterTraitsIteratorIterator.min
-noncomputable def check_fun_148 : ∀ {A : Type _} (StepInst : core.iter.range.Step A), core.ops.range.Range A → Result Std.Usize := @core.ops.range.Range.Insts.CoreIterTraitsIteratorIterator.count
-noncomputable def check_fun_149 : ∀ {Self : Type _} {Clause0_Clause0_Item : Type _} (ExactSizeIteratorInst : core.iter.traits.exact_size.ExactSizeIterator Self Clause0_Clause0_Item), Self → Result Std.Usize := @core.iter.traits.exact_size.ExactSizeIterator.len.default
+example : @check_fun_76 = @core.io.error.Error.Insts.CoreFmtDisplay.fmt := rfl
+noncomputable def check_fun_77 {Self : Type _} (SeekInst : core.io.seek.Seek Self) : Self → Result ((core.result.Result Std.U64 core.io.error.Error) × Self) := @core.io.seek.Seek.stream_position.default Self SeekInst
+example : @check_fun_77 = @core.io.seek.Seek.stream_position.default := rfl
+noncomputable def check_fun_78 {Self : Type _} (WriteInst : core.io.write.Write Self) : Self → Slice Std.U8 → Result ((core.result.Result Unit core.io.error.Error) × Self) := @core.io.write.Write.write_all.default Self WriteInst
+example : @check_fun_78 = @core.io.write.Write.write_all.default := rfl
+noncomputable def check_fun_79 {A : Type _} {B : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : core.iter.adapters.chain.Chain A B → P1 → Result ((Option Clause0_Item) × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.find A B P1 Clause0_Item traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst
+example : @check_fun_79 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.find := rfl
+noncomputable def check_fun_80 {A : Type _} {B : Type _} {Acc : Type _} {F : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutFPairAccInst : core.ops.function.FnMut F (Acc × Clause0_Item) Acc) : core.iter.adapters.chain.Chain A B → Acc → F → Result Acc := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.fold A B Acc F Clause0_Item traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutFPairAccInst
+example : @check_fun_80 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.fold := rfl
+noncomputable def check_fun_81 {A : Type _} {B : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) : core.iter.adapters.chain.Chain A B → Result Std.Usize := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.count A B Clause0_Item traitsiteratorIteratorInst traitsiteratorIteratorInst1
+example : @check_fun_81 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.count := rfl
+noncomputable def check_fun_82 {A : Type _} {B : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) : core.iter.adapters.chain.Chain A B → Result ((Option Clause0_Item) × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.next A B Clause0_Item traitsiteratorIteratorInst traitsiteratorIteratorInst1
+example : @check_fun_82 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.next := rfl
+noncomputable def check_fun_83 {A : Type _} {B : Type _} {Clause0_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (traitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U Clause0_Item Clause0_IntoIter) : core.iter.adapters.chain.Chain A B → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.chain.Chain A B) Clause0_IntoIter) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.chain' A B Clause0_Item U Clause0_IntoIter traitsiteratorIteratorInst traitsiteratorIteratorInst1 traitscollectIntoIteratorInst
+example : @check_fun_83 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.chain' := rfl
+noncomputable def check_fun_84 {A : Type _} {B : Type _} {Clause0_Item : Type _} {B1 : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B1) : core.iter.adapters.chain.Chain A B → F → Result (core.iter.adapters.map.Map (core.iter.adapters.chain.Chain A B) F) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.map A B Clause0_Item B1 F traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutFTupleClause0_ItemBInst
+example : @check_fun_84 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.map := rfl
+noncomputable def check_fun_85 {A : Type _} {B : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : core.iter.adapters.chain.Chain A B → P1 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.chain.Chain A B) P1) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.filter A B Clause0_Item P1 traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutPTupleSharedClause0_ItemBoolInst
+example : @check_fun_85 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.filter := rfl
+noncomputable def check_fun_86 {A : Type _} {B : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : core.iter.adapters.chain.Chain A B → P1 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.chain.Chain A B) P1) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.take_while A B Clause0_Item P1 traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutPTupleSharedClause0_ItemBoolInst
+example : @check_fun_86 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.take_while := rfl
+noncomputable def check_fun_87 {A : Type _} {B : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool) : core.iter.adapters.chain.Chain A B → F → Result (Bool × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.all A B Clause0_Item F traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutFTupleClause0_ItemBoolInst
+example : @check_fun_87 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.all := rfl
+noncomputable def check_fun_88 {A : Type _} {B : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool) : core.iter.adapters.chain.Chain A B → F → Result (Bool × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.any A B Clause0_Item F traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutFTupleClause0_ItemBoolInst
+example : @check_fun_88 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.any := rfl
+noncomputable def check_fun_89 {A : Type _} {B : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (opsfunctionFnMutPTupleClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : core.iter.adapters.chain.Chain A B → P1 → Result ((Option Std.Usize) × (core.iter.adapters.chain.Chain A B)) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.position A B Clause0_Item P1 traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutPTupleClause0_ItemBoolInst
+example : @check_fun_89 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.position := rfl
+noncomputable def check_fun_90 {A : Type _} {B : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (cmpOrdInst : core.cmp.Ord Clause0_Item) : core.iter.adapters.chain.Chain A B → Result (Option Clause0_Item) := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.min A B Clause0_Item traitsiteratorIteratorInst traitsiteratorIteratorInst1 cmpOrdInst
+example : @check_fun_90 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.min := rfl
+noncomputable def check_fun_91 {A : Type _} {B : Type _} {Clause0_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause0_Item) (traitsaccumSumInst : core.iter.traits.accum.Sum S Clause0_Item) : core.iter.adapters.chain.Chain A B → Result S := @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.sum A B Clause0_Item S traitsiteratorIteratorInst traitsiteratorIteratorInst1 traitsaccumSumInst
+example : @check_fun_91 = @core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.sum := rfl
+noncomputable def check_fun_92 {I : Type _} {Acc : Type _} {Fold : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFoldPairAccPairUsizeClause0_ItemAccInst : core.ops.function.FnMut Fold (Acc × (Std.Usize × Clause0_Item)) Acc) : core.iter.adapters.enumerate.Enumerate I → Acc → Fold → Result Acc := @core.iter.adapters.enumerate.Enumerate.Insts.CoreIterTraitsIteratorIteratorPairUsizeClause0_Item.fold I Acc Fold Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutFoldPairAccPairUsizeClause0_ItemAccInst
+example : @check_fun_92 = @core.iter.adapters.enumerate.Enumerate.Insts.CoreIterTraitsIteratorIteratorPairUsizeClause0_Item.fold := rfl
+noncomputable def check_fun_93 {I : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) : core.iter.adapters.enumerate.Enumerate I → Result Std.Usize := @core.iter.adapters.enumerate.Enumerate.Insts.CoreIterTraitsIteratorIteratorPairUsizeClause0_Item.count I Clause0_Item traitsiteratorIteratorInst
+example : @check_fun_93 = @core.iter.adapters.enumerate.Enumerate.Insts.CoreIterTraitsIteratorIteratorPairUsizeClause0_Item.count := rfl
+noncomputable def check_fun_94 {I : Type _} {P1 : Type _} {Acc : Type _} {Fold : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFoldPairAccInst : core.ops.function.FnMut Fold (Acc × Clause0_Item) Acc) : core.iter.adapters.filter.Filter I P1 → Acc → Fold → Result Acc := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.fold I P1 Acc Fold Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst opsfunctionFnMutFoldPairAccInst
+example : @check_fun_94 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.fold := rfl
+noncomputable def check_fun_95 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : core.iter.adapters.filter.Filter I P1 → Result Std.Usize := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.count I P1 Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst
+example : @check_fun_95 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.count := rfl
+noncomputable def check_fun_96 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : core.iter.adapters.filter.Filter I P1 → Result ((Option Clause0_Item) × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.next I P1 Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst
+example : @check_fun_96 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.next := rfl
+noncomputable def check_fun_97 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (traitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U Clause0_Item Clause0_IntoIter) : core.iter.adapters.filter.Filter I P1 → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.filter.Filter I P1) Clause0_IntoIter) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.chain I P1 Clause0_Item U Clause0_IntoIter traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst traitscollectIntoIteratorInst
+example : @check_fun_97 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.chain := rfl
+noncomputable def check_fun_98 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {B : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) : core.iter.adapters.filter.Filter I P1 → F → Result (core.iter.adapters.map.Map (core.iter.adapters.filter.Filter I P1) F) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.map I P1 Clause0_Item B F traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst opsfunctionFnMutFTupleClause0_ItemBInst
+example : @check_fun_98 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.map := rfl
+noncomputable def check_fun_99 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool) : core.iter.adapters.filter.Filter I P1 → P2 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.filter.Filter I P1) P2) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.filter' I P1 Clause0_Item P2 traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1
+example : @check_fun_99 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.filter' := rfl
+noncomputable def check_fun_100 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool) : core.iter.adapters.filter.Filter I P1 → P2 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.filter.Filter I P1) P2) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.take_while I P1 Clause0_Item P2 traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1
+example : @check_fun_100 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.take_while := rfl
+noncomputable def check_fun_101 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool) : core.iter.adapters.filter.Filter I P1 → F → Result (Bool × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.all I P1 Clause0_Item F traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst opsfunctionFnMutFTupleClause0_ItemBoolInst
+example : @check_fun_101 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.all := rfl
+noncomputable def check_fun_102 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool) : core.iter.adapters.filter.Filter I P1 → F → Result (Bool × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.any I P1 Clause0_Item F traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst opsfunctionFnMutFTupleClause0_ItemBoolInst
+example : @check_fun_102 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.any := rfl
+noncomputable def check_fun_103 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool) : core.iter.adapters.filter.Filter I P1 → P2 → Result ((Option Clause0_Item) × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.find I P1 Clause0_Item P2 traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst1
+example : @check_fun_103 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.find := rfl
+noncomputable def check_fun_104 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleClause0_ItemBoolInst : core.ops.function.FnMut P2 Clause0_Item Bool) : core.iter.adapters.filter.Filter I P1 → P2 → Result ((Option Std.Usize) × (core.iter.adapters.filter.Filter I P1)) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.position I P1 Clause0_Item P2 traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst opsfunctionFnMutPTupleClause0_ItemBoolInst
+example : @check_fun_104 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.position := rfl
+noncomputable def check_fun_105 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (cmpOrdInst : core.cmp.Ord Clause0_Item) : core.iter.adapters.filter.Filter I P1 → Result (Option Clause0_Item) := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.min I P1 Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst cmpOrdInst
+example : @check_fun_105 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.min := rfl
+noncomputable def check_fun_106 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (traitsaccumSumInst : core.iter.traits.accum.Sum S Clause0_Item) : core.iter.adapters.filter.Filter I P1 → Result S := @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.sum I P1 Clause0_Item S traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst traitsaccumSumInst
+example : @check_fun_106 = @core.iter.adapters.filter.Filter.Insts.CoreIterTraitsIteratorIterator.sum := rfl
+noncomputable def check_fun_107 {Self : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) : Self → Result Std.Usize := @core.iter.traits.iterator.Iterator.count.default Self Clause0_Item IteratorInst
+example : @check_fun_107 = @core.iter.traits.iterator.Iterator.count.default := rfl
+noncomputable def check_fun_108 {B : Type _} {I : Type _} {F : Type _} {Acc : Type _} {G : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutGPairAccInst : core.ops.function.FnMut G (Acc × B) Acc) : core.iter.adapters.map.Map I F → Acc → G → Result Acc := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.fold B I F Acc G Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst opsfunctionFnMutGPairAccInst
+example : @check_fun_108 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.fold := rfl
+noncomputable def check_fun_109 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) : core.iter.adapters.map.Map I F → Result ((Option B) × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.next B I F Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst
+example : @check_fun_109 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.next := rfl
+noncomputable def check_fun_110 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) : core.iter.adapters.map.Map I F → Result Std.Usize := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.count B I F Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst
+example : @check_fun_110 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.count := rfl
+noncomputable def check_fun_111 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (traitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U B Clause0_IntoIter) : core.iter.adapters.map.Map I F → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.map.Map I F) Clause0_IntoIter) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.chain B I F Clause0_Item U Clause0_IntoIter traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst traitscollectIntoIteratorInst
+example : @check_fun_111 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.chain := rfl
+noncomputable def check_fun_112 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {B1 : Type _} {F1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutFTupleBBInst : core.ops.function.FnMut F1 B B1) : core.iter.adapters.map.Map I F → F1 → Result (core.iter.adapters.map.Map (core.iter.adapters.map.Map I F) F1) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.map' B I F Clause0_Item B1 F1 traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst opsfunctionFnMutFTupleBBInst
+example : @check_fun_112 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.map' := rfl
+noncomputable def check_fun_113 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutPTupleSharedBBoolInst : core.ops.function.FnMut P1 B Bool) : core.iter.adapters.map.Map I F → P1 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.map.Map I F) P1) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.filter B I F Clause0_Item P1 traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst opsfunctionFnMutPTupleSharedBBoolInst
+example : @check_fun_113 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.filter := rfl
+noncomputable def check_fun_114 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutPTupleSharedBBoolInst : core.ops.function.FnMut P1 B Bool) : core.iter.adapters.map.Map I F → P1 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.map.Map I F) P1) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.take_while B I F Clause0_Item P1 traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst opsfunctionFnMutPTupleSharedBBoolInst
+example : @check_fun_114 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.take_while := rfl
+noncomputable def check_fun_115 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {F1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutFTupleBBoolInst : core.ops.function.FnMut F1 B Bool) : core.iter.adapters.map.Map I F → F1 → Result (Bool × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.all B I F Clause0_Item F1 traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst opsfunctionFnMutFTupleBBoolInst
+example : @check_fun_115 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.all := rfl
+noncomputable def check_fun_116 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {F1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutFTupleBBoolInst : core.ops.function.FnMut F1 B Bool) : core.iter.adapters.map.Map I F → F1 → Result (Bool × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.any B I F Clause0_Item F1 traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst opsfunctionFnMutFTupleBBoolInst
+example : @check_fun_116 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.any := rfl
+noncomputable def check_fun_117 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutPTupleShared0BBoolInst : core.ops.function.FnMut P1 B Bool) : core.iter.adapters.map.Map I F → P1 → Result ((Option B) × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.find B I F Clause0_Item P1 traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst opsfunctionFnMutPTupleShared0BBoolInst
+example : @check_fun_117 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.find := rfl
+noncomputable def check_fun_118 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (opsfunctionFnMutPTupleBBoolInst : core.ops.function.FnMut P1 B Bool) : core.iter.adapters.map.Map I F → P1 → Result ((Option Std.Usize) × (core.iter.adapters.map.Map I F)) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.position B I F Clause0_Item P1 traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst opsfunctionFnMutPTupleBBoolInst
+example : @check_fun_118 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.position := rfl
+noncomputable def check_fun_119 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (cmpOrdInst : core.cmp.Ord B) : core.iter.adapters.map.Map I F → Result (Option B) := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.min B I F Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst cmpOrdInst
+example : @check_fun_119 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.min := rfl
+noncomputable def check_fun_120 {B : Type _} {I : Type _} {F : Type _} {Clause0_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) (traitsaccumSumInst : core.iter.traits.accum.Sum S B) : core.iter.adapters.map.Map I F → Result S := @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.sum B I F Clause0_Item S traitsiteratorIteratorInst opsfunctionFnMutFTupleClause0_ItemBInst traitsaccumSumInst
+example : @check_fun_120 = @core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.sum := rfl
+noncomputable def check_fun_121 {I : Type _} {P1 : Type _} {AAA : Type _} {FFF : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFFFPairAAAInst : core.ops.function.FnMut FFF (AAA × Clause0_Item) AAA) : core.iter.adapters.take_while.TakeWhile I P1 → AAA → FFF → Result AAA := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.fold I P1 AAA FFF Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst opsfunctionFnMutFFFPairAAAInst
+example : @check_fun_121 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.fold := rfl
+noncomputable def check_fun_122 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : core.iter.adapters.take_while.TakeWhile I P1 → Result ((Option Clause0_Item) × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.next I P1 Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst
+example : @check_fun_122 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.next := rfl
+noncomputable def check_fun_123 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) : core.iter.adapters.take_while.TakeWhile I P1 → Result Std.Usize := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.count I P1 Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst
+example : @check_fun_123 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.count := rfl
+noncomputable def check_fun_124 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (traitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U Clause0_Item Clause0_IntoIter) : core.iter.adapters.take_while.TakeWhile I P1 → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.take_while.TakeWhile I P1) Clause0_IntoIter) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.chain I P1 Clause0_Item U Clause0_IntoIter traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst traitscollectIntoIteratorInst
+example : @check_fun_124 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.chain := rfl
+noncomputable def check_fun_125 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {B : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBInst : core.ops.function.FnMut F Clause0_Item B) : core.iter.adapters.take_while.TakeWhile I P1 → F → Result (core.iter.adapters.map.Map (core.iter.adapters.take_while.TakeWhile I P1) F) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.map I P1 Clause0_Item B F traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst opsfunctionFnMutFTupleClause0_ItemBInst
+example : @check_fun_125 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.map := rfl
+noncomputable def check_fun_126 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool) : core.iter.adapters.take_while.TakeWhile I P1 → P2 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.take_while.TakeWhile I P1) P2) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.filter I P1 Clause0_Item P2 traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1
+example : @check_fun_126 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.filter := rfl
+noncomputable def check_fun_127 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool) : core.iter.adapters.take_while.TakeWhile I P1 → P2 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.take_while.TakeWhile I P1) P2) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.take_while' I P1 Clause0_Item P2 traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst1
+example : @check_fun_127 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.take_while' := rfl
+noncomputable def check_fun_128 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool) : core.iter.adapters.take_while.TakeWhile I P1 → F → Result (Bool × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.all I P1 Clause0_Item F traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst opsfunctionFnMutFTupleClause0_ItemBoolInst
+example : @check_fun_128 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.all := rfl
+noncomputable def check_fun_129 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutFTupleClause0_ItemBoolInst : core.ops.function.FnMut F Clause0_Item Bool) : core.iter.adapters.take_while.TakeWhile I P1 → F → Result (Bool × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.any I P1 Clause0_Item F traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst opsfunctionFnMutFTupleClause0_ItemBoolInst
+example : @check_fun_129 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.any := rfl
+noncomputable def check_fun_130 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst1 : core.ops.function.FnMut P2 Clause0_Item Bool) : core.iter.adapters.take_while.TakeWhile I P1 → P2 → Result ((Option Clause0_Item) × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.find I P1 Clause0_Item P2 traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst1
+example : @check_fun_130 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.find := rfl
+noncomputable def check_fun_131 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {P2 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (opsfunctionFnMutPTupleClause0_ItemBoolInst : core.ops.function.FnMut P2 Clause0_Item Bool) : core.iter.adapters.take_while.TakeWhile I P1 → P2 → Result ((Option Std.Usize) × (core.iter.adapters.take_while.TakeWhile I P1)) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.position I P1 Clause0_Item P2 traitsiteratorIteratorInst opsfunctionFnMutPTupleShared0Clause0_ItemBoolInst opsfunctionFnMutPTupleClause0_ItemBoolInst
+example : @check_fun_131 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.position := rfl
+noncomputable def check_fun_132 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (cmpOrdInst : core.cmp.Ord Clause0_Item) : core.iter.adapters.take_while.TakeWhile I P1 → Result (Option Clause0_Item) := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.min I P1 Clause0_Item traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst cmpOrdInst
+example : @check_fun_132 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.min := rfl
+noncomputable def check_fun_133 {I : Type _} {P1 : Type _} {Clause0_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator I Clause0_Item) (opsfunctionFnMutPTupleSharedClause0_ItemBoolInst : core.ops.function.FnMut P1 Clause0_Item Bool) (traitsaccumSumInst : core.iter.traits.accum.Sum S Clause0_Item) : core.iter.adapters.take_while.TakeWhile I P1 → Result S := @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.sum I P1 Clause0_Item S traitsiteratorIteratorInst opsfunctionFnMutPTupleSharedClause0_ItemBoolInst traitsaccumSumInst
+example : @check_fun_133 = @core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.sum := rfl
+noncomputable def check_fun_134 {A : Type _} {B : Type _} {Acc : Type _} {F : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutFPairAccPairAccInst : core.ops.function.FnMut F (Acc × (Clause0_Item × Clause1_Item)) Acc) : core.iter.adapters.zip.Zip A B → Acc → F → Result Acc := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.fold A B Acc F Clause0_Item Clause1_Item traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutFPairAccPairAccInst
+example : @check_fun_134 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.fold := rfl
+noncomputable def check_fun_135 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) : core.iter.adapters.zip.Zip A B → Result Std.Usize := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.count A B Clause0_Item Clause1_Item traitsiteratorIteratorInst traitsiteratorIteratorInst1
+example : @check_fun_135 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.count := rfl
+noncomputable def check_fun_136 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {U : Type _} {Clause0_IntoIter : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (traitscollectIntoIteratorUPairClause0_IntoIterInst : core.iter.traits.collect.IntoIterator U (Clause0_Item × Clause1_Item) Clause0_IntoIter) : core.iter.adapters.zip.Zip A B → U → Result (core.iter.adapters.chain.Chain (core.iter.adapters.zip.Zip A B) Clause0_IntoIter) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.chain A B Clause0_Item Clause1_Item U Clause0_IntoIter traitsiteratorIteratorInst traitsiteratorIteratorInst1 traitscollectIntoIteratorUPairClause0_IntoIterInst
+example : @check_fun_136 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.chain := rfl
+noncomputable def check_fun_137 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {B1 : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutFTuplePairBInst : core.ops.function.FnMut F (Clause0_Item × Clause1_Item) B1) : core.iter.adapters.zip.Zip A B → F → Result (core.iter.adapters.map.Map (core.iter.adapters.zip.Zip A B) F) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.map A B Clause0_Item Clause1_Item B1 F traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutFTuplePairBInst
+example : @check_fun_137 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.map := rfl
+noncomputable def check_fun_138 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutPTupleSharedPairBoolInst : core.ops.function.FnMut P1 (Clause0_Item × Clause1_Item) Bool) : core.iter.adapters.zip.Zip A B → P1 → Result (core.iter.adapters.filter.Filter (core.iter.adapters.zip.Zip A B) P1) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.filter A B Clause0_Item Clause1_Item P1 traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutPTupleSharedPairBoolInst
+example : @check_fun_138 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.filter := rfl
+noncomputable def check_fun_139 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutPTupleSharedPairBoolInst : core.ops.function.FnMut P1 (Clause0_Item × Clause1_Item) Bool) : core.iter.adapters.zip.Zip A B → P1 → Result (core.iter.adapters.take_while.TakeWhile (core.iter.adapters.zip.Zip A B) P1) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.take_while A B Clause0_Item Clause1_Item P1 traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutPTupleSharedPairBoolInst
+example : @check_fun_139 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.take_while := rfl
+noncomputable def check_fun_140 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutFTuplePairBoolInst : core.ops.function.FnMut F (Clause0_Item × Clause1_Item) Bool) : core.iter.adapters.zip.Zip A B → F → Result (Bool × (core.iter.adapters.zip.Zip A B)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.all A B Clause0_Item Clause1_Item F traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutFTuplePairBoolInst
+example : @check_fun_140 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.all := rfl
+noncomputable def check_fun_141 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {F : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutFTuplePairBoolInst : core.ops.function.FnMut F (Clause0_Item × Clause1_Item) Bool) : core.iter.adapters.zip.Zip A B → F → Result (Bool × (core.iter.adapters.zip.Zip A B)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.any A B Clause0_Item Clause1_Item F traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutFTuplePairBoolInst
+example : @check_fun_141 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.any := rfl
+noncomputable def check_fun_142 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutPTupleShared0PairBoolInst : core.ops.function.FnMut P1 (Clause0_Item × Clause1_Item) Bool) : core.iter.adapters.zip.Zip A B → P1 → Result ((Option (Clause0_Item × Clause1_Item)) × (core.iter.adapters.zip.Zip A B)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.find A B Clause0_Item Clause1_Item P1 traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutPTupleShared0PairBoolInst
+example : @check_fun_142 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.find := rfl
+noncomputable def check_fun_143 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {P1 : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (opsfunctionFnMutPTuplePairBoolInst : core.ops.function.FnMut P1 (Clause0_Item × Clause1_Item) Bool) : core.iter.adapters.zip.Zip A B → P1 → Result ((Option Std.Usize) × (core.iter.adapters.zip.Zip A B)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.position A B Clause0_Item Clause1_Item P1 traitsiteratorIteratorInst traitsiteratorIteratorInst1 opsfunctionFnMutPTuplePairBoolInst
+example : @check_fun_143 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.position := rfl
+noncomputable def check_fun_144 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (cmpOrdPairInst : core.cmp.Ord (Clause0_Item × Clause1_Item)) : core.iter.adapters.zip.Zip A B → Result (Option (Clause0_Item × Clause1_Item)) := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.min A B Clause0_Item Clause1_Item traitsiteratorIteratorInst traitsiteratorIteratorInst1 cmpOrdPairInst
+example : @check_fun_144 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.min := rfl
+noncomputable def check_fun_145 {A : Type _} {B : Type _} {Clause0_Item : Type _} {Clause1_Item : Type _} {S : Type _} (traitsiteratorIteratorInst : core.iter.traits.iterator.Iterator A Clause0_Item) (traitsiteratorIteratorInst1 : core.iter.traits.iterator.Iterator B Clause1_Item) (traitsaccumSumSPairInst : core.iter.traits.accum.Sum S (Clause0_Item × Clause1_Item)) : core.iter.adapters.zip.Zip A B → Result S := @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.sum A B Clause0_Item Clause1_Item S traitsiteratorIteratorInst traitsiteratorIteratorInst1 traitsaccumSumSPairInst
+example : @check_fun_145 = @core.iter.adapters.zip.Zip.Insts.CoreIterTraitsIteratorIteratorPair.sum := rfl
+noncomputable def check_fun_146 {Self : Type _} {B : Type _} {F : Type _} {Clause0_Item : Type _} (IteratorInst : core.iter.traits.iterator.Iterator Self Clause0_Item) (opsfunctionFnMutFPairBInst : core.ops.function.FnMut F (B × Clause0_Item) B) : Self → B → F → Result B := @core.iter.traits.iterator.Iterator.fold.default Self B F Clause0_Item IteratorInst opsfunctionFnMutFPairBInst
+example : @check_fun_146 = @core.iter.traits.iterator.Iterator.fold.default := rfl
+noncomputable def check_fun_147 {A : Type _} (StepInst : core.iter.range.Step A) (cmpOrdInst : core.cmp.Ord A) : core.ops.range.Range A → Result (Option A) := @core.ops.range.Range.Insts.CoreIterTraitsIteratorIterator.min A StepInst cmpOrdInst
+example : @check_fun_147 = @core.ops.range.Range.Insts.CoreIterTraitsIteratorIterator.min := rfl
+noncomputable def check_fun_148 {A : Type _} (StepInst : core.iter.range.Step A) : core.ops.range.Range A → Result Std.Usize := @core.ops.range.Range.Insts.CoreIterTraitsIteratorIterator.count A StepInst
+example : @check_fun_148 = @core.ops.range.Range.Insts.CoreIterTraitsIteratorIterator.count := rfl
+noncomputable def check_fun_149 {Self : Type _} {Clause0_Clause0_Item : Type _} (ExactSizeIteratorInst : core.iter.traits.exact_size.ExactSizeIterator Self Clause0_Clause0_Item) : Self → Result Std.Usize := @core.iter.traits.exact_size.ExactSizeIterator.len.default Self Clause0_Clause0_Item ExactSizeIteratorInst
+example : @check_fun_149 = @core.iter.traits.exact_size.ExactSizeIterator.len.default := rfl
 noncomputable def check_fun_150 : core.ops.range.Range Std.Usize → Result Std.Usize := @core.ops.range.RangeUsize.Insts.CoreIterTraitsExact_sizeExactSizeIteratorUsize.len
-noncomputable def check_fun_151 : ∀ {I : Type _} (iteratorIteratorIUsizeInst : core.iter.traits.iterator.Iterator I Std.Usize), I → Result Std.Usize := @Usize.Insts.CoreIterTraitsAccumSumUsize.sum
-noncomputable def check_fun_152 : ∀ {T : Type _}, core.marker.PhantomData T → Result (core.marker.PhantomData T) := @core.marker.PhantomData.Insts.CoreCloneClone.clone
-noncomputable def check_fun_153 : ∀ (T : Type _), Result Std.Usize := @core.mem.size_of
-noncomputable def check_fun_154 : ∀ {T : Type _}, T → Result Std.Usize := @core.mem.size_of_val
-noncomputable def check_fun_155 : ∀ {T : Type _} (defaultDefaultInst : core.default.Default T), T → Result (T × T) := @core.mem.take
-noncomputable def check_fun_156 : ∀ {T : Type _}, T → Result Unit := @core.mem.drop
-noncomputable def check_fun_157 : core.num.error.TryFromIntError → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_158 : Std.U8 → Result Bool := @core.num.U8.is_ascii_digit
-noncomputable def check_fun_159 : Unit → Std.U8 → Result (Bool × Unit) := @core.num.U8.is_ascii_digit.Insts.CoreOpsFunctionFnMutTupleShared0U8Bool.call_mut
-noncomputable def check_fun_160 : Unit → Std.U8 → Result Bool := @core.num.U8.is_ascii_digit.Insts.CoreOpsFunctionFnOnceTupleShared0U8Bool.call_once
-noncomputable def check_fun_161 : Std.U32 → Std.U32 → Result Std.U32 := @core.num.U32.saturating_mul
-noncomputable def check_fun_162 : Std.U64 → Result Std.U32 := @core.num.U64.trailing_zeros
-noncomputable def check_fun_163 : Std.U64 → Result Std.U32 := @core.num.U64.count_ones
-noncomputable def check_fun_164 : Std.U64 → Std.U64 → Result Std.U64 := @core.num.U64.div_ceil
-noncomputable def check_fun_165 : Std.Usize → Result (Option Std.Usize) := @core.num.Usize.checked_next_power_of_two
-noncomputable def check_fun_166 : Unit → Std.Usize → Result (Option Std.Usize) := @core.num.Usize.checked_next_power_of_two.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize.call_once
-noncomputable def check_fun_167 : Std.Usize → Std.Usize → Result Std.Usize := @core.num.Usize.saturating_mul
-noncomputable def check_fun_168 : Std.Usize → Result Std.Usize := @core.num.Usize.next_power_of_two
-noncomputable def check_fun_169 : Std.Usize → Std.Usize → Result Std.Usize := @core.num.Usize.div_ceil
-noncomputable def check_fun_170 : Std.Usize → Result Std.U32 := @core.num.Usize.trailing_zeros
-noncomputable def check_fun_171 : Str → Result (core.result.Result Std.U64 core.num.error.ParseIntError) := @U64.Insts.CoreStrTraitsFromStrParseIntError.from_str
-noncomputable def check_fun_172 : core.num.niche_types.NonZeroUsizeInner → Result core.num.niche_types.NonZeroUsizeInner := @core.num.niche_types.NonZeroUsizeInner.Insts.CoreCloneClone.clone
-noncomputable def check_fun_173 : ∀ {T : Type _} {Clause0_NonZeroInner : Type _} (ZeroablePrimitiveInst : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner), core.num.nonzero.NonZero T Clause0_NonZeroInner → Result T := @core.num.nonzero.NonZero.get
-noncomputable def check_fun_174 : Std.Usize → Std.Usize → Result Std.Usize := @Shared1Usize.Insts.CoreOpsArithAddShared0UsizeUsize.add
-noncomputable def check_fun_175 : Std.Usize → Std.Usize → Result Std.Usize := @Usize.Insts.CoreOpsArithAddShared0UsizeUsize.add
-noncomputable def check_fun_176 : Std.U64 → Std.U64 → Result Std.U64 := @Shared0U64.Insts.CoreOpsBitBitAndU64U64.bitand
-noncomputable def check_fun_177 : Std.U64 → Std.U32 → Result Std.U64 := @U64.Insts.CoreOpsBitShlShared0U32U64.shl
-noncomputable def check_fun_178 : Std.U128 → Std.I32 → Result Std.U128 := @Shared0U128.Insts.CoreOpsBitShrI32U128.shr
-noncomputable def check_fun_179 : ∀ {A : Type _} {F : Type _} {Clause0_Clause0_Clause0_Output : Type _} (FnInst : core.ops.function.Fn F A Clause0_Clause0_Clause0_Output), F → A → Result Clause0_Clause0_Clause0_Output := @Shared0F.Insts.CoreOpsFunctionFnOnce.call_once
-noncomputable def check_fun_180 : ∀ {A : Type _} {F : Type _} {Clause0_Clause0_Clause0_Output : Type _} (FnInst : core.ops.function.Fn F A Clause0_Clause0_Clause0_Output), F → A → Result (Clause0_Clause0_Clause0_Output × F) := @Shared0F.Insts.CoreOpsFunctionFnMut.call_mut
-noncomputable def check_fun_181 : ∀ {A : Type _} {F : Type _} {Clause0_Clause0_Clause0_Output : Type _} (FnInst : core.ops.function.Fn F A Clause0_Clause0_Clause0_Output), F → A → Result Clause0_Clause0_Clause0_Output := @Shared0F.Insts.CoreOpsFunctionFn.call
-noncomputable def check_fun_182 : ∀ {Idx : Type _} (cloneCloneInst : core.clone.Clone Idx), core.ops.range.Range Idx → Result (core.ops.range.Range Idx) := @core.ops.range.Range.Insts.CoreCloneClone.clone
-noncomputable def check_fun_183 : ∀ {Idx : Type _} {U : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd Idx Idx) (cmpPartialOrdInst1 : core.cmp.PartialOrd Idx U) (cmpPartialOrdInst2 : core.cmp.PartialOrd U Idx), core.ops.range.Range Idx → U → Result Bool := @core.ops.range.Range.contains
-noncomputable def check_fun_184 : ∀ {Idx : Type _} {U : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd Idx Idx) (cmpPartialOrdInst1 : core.cmp.PartialOrd Idx U) (cmpPartialOrdInst2 : core.cmp.PartialOrd U Idx), core.ops.range.RangeInclusive Idx → U → Result Bool := @core.ops.range.RangeInclusive.contains
-noncomputable def check_fun_185 : ∀ (T : Type _), core.ops.range.RangeFull → Result (core.ops.range.Bound T) := @core.ops.range.RangeFull.Insts.CoreOpsRangeRangeBounds.end_bound
-noncomputable def check_fun_186 : ∀ (T : Type _), core.ops.range.RangeFull → Result (core.ops.range.Bound T) := @core.ops.range.RangeFull.Insts.CoreOpsRangeRangeBounds.start_bound
-noncomputable def check_fun_187 : ∀ {T : Type _}, core.ops.range.RangeFrom T → Result (core.ops.range.Bound T) := @core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.end_bound
-noncomputable def check_fun_188 : ∀ {T : Type _}, core.ops.range.RangeFrom T → Result (core.ops.range.Bound T) := @core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.start_bound
-noncomputable def check_fun_189 : ∀ {T : Type _}, core.ops.range.Range T → Result (core.ops.range.Bound T) := @core.ops.range.Range.Insts.CoreOpsRangeRangeBounds.end_bound
-noncomputable def check_fun_190 : ∀ {T : Type _}, core.ops.range.Range T → Result (core.ops.range.Bound T) := @core.ops.range.Range.Insts.CoreOpsRangeRangeBounds.start_bound
-noncomputable def check_fun_191 : ∀ {T : Type _} (cloneCloneInst : core.clone.Clone T), Option T → Result (Option T) := @core.option.Option.Insts.CoreCloneClone.clone
-noncomputable def check_fun_192 : ∀ {T : Type _} (fmtDebugInst : core.fmt.Debug T), Option T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.option.Option.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_193 : ∀ {T : Type _} {__H : Type _} (hashHashInst : core.hash.Hash T) (hashHasherInst : core.hash.Hasher __H), Option T → __H → Result __H := @core.option.Option.Insts.CoreHashHash.hash
-noncomputable def check_fun_194 : ∀ {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq T T), Option T → Option T → Result Bool := @core.option.Option.Insts.CoreCmpPartialEqOption.eq
-noncomputable def check_fun_195 : ∀ {T : Type _}, T → Result (Option T) := @core.option.Option.Some.constructor
-noncomputable def check_fun_196 : ∀ {T : Type _}, Unit → T → Result (Option T) := @core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption.call_once
-noncomputable def check_fun_197 : ∀ {T0 : Type _}, Option T0 → Bool := @core.option.Option.is_some0Mut1T0
-noncomputable def check_fun_198 : ∀ {T : Type _} {T1 : Type _} (opsfunctionFnOnceT1TupleTBoolInst : core.ops.function.FnOnce T1 T Bool), Option T → T1 → Result Bool := @core.option.Option.is_none_or
-noncomputable def check_fun_199 : ∀ {T : Type _}, Option T → Result (Option T) := @core.option.Option.as_ref
-noncomputable def check_fun_200 : ∀ {T : Type _}, Option T → Result ((Option T) × (Option T → Option T)) := @core.option.Option.as_mut
-noncomputable def check_fun_201 : ∀ {T0 : Type _}, Option T0 → Str → Result (T0 × (T0 → Option T0)) := @core.option.Option.expect0Mut1T0
-noncomputable def check_fun_202 : ∀ {T0 : Type _}, Option T0 → Result (T0 × (T0 → Option T0)) := @core.option.Option.unwrapMut0T0
-noncomputable def check_fun_203 : ∀ {T : Type _} {F : Type _} (opsfunctionFnOnceFTupleTInst : core.ops.function.FnOnce F Unit T), Option T → F → Result T := @core.option.Option.unwrap_or_else
-noncomputable def check_fun_204 : ∀ {T : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTUInst : core.ops.function.FnOnce F T U), Option T → U → F → Result U := @core.option.Option.map_or
-noncomputable def check_fun_205 : ∀ {T : Type _} {U : Type _} {D : Type _} {F : Type _} (opsfunctionFnOnceDTupleUInst : core.ops.function.FnOnce D Unit U) (opsfunctionFnOnceFTupleTUInst : core.ops.function.FnOnce F T U), Option T → D → F → Result U := @core.option.Option.map_or_else
-noncomputable def check_fun_206 : ∀ {T : Type _} {E : Type _} {F : Type _} (opsfunctionFnOnceFTupleEInst : core.ops.function.FnOnce F Unit E), Option T → F → Result (core.result.Result T E) := @core.option.Option.ok_or_else
-noncomputable def check_fun_207 : ∀ {T : Type _} {Clause0_Target : Type _} (opsderefDerefInst : core.ops.deref.Deref T Clause0_Target), Option T → Result (Option Clause0_Target) := @core.option.Option.as_deref
-noncomputable def check_fun_208 : ∀ {T : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTOptionInst : core.ops.function.FnOnce F T (Option U)), Option T → F → Result (Option U) := @core.option.Option.and_then
-noncomputable def check_fun_209 : ∀ {T : Type _} {P1 : Type _} (opsfunctionFnOncePTupleSharedTBoolInst : core.ops.function.FnOnce P1 T Bool), Option T → P1 → Result (Option T) := @core.option.Option.filter
-noncomputable def check_fun_210 : ∀ {T : Type _}, Option T → Option T → Result (Option T) := @core.option.Option.or
-noncomputable def check_fun_211 : ∀ {T : Type _} {F : Type _} (opsfunctionFnOnceFTupleOptionInst : core.ops.function.FnOnce F Unit (Option T)), Option T → F → Result (Option T) := @core.option.Option.or_else
-noncomputable def check_fun_212 : ∀ {T : Type _} {F : Type _} (opsfunctionFnOnceFTupleTInst : core.ops.function.FnOnce F Unit T), Option T → F → Result (T × (T → Option T)) := @core.option.Option.get_or_insert_with
-noncomputable def check_fun_213 : ∀ {T : Type _}, Option T → T → Result ((Option T) × (Option T)) := @core.option.Option.replace
-noncomputable def check_fun_214 : ∀ {T : Type _} (markerCopyInst : core.marker.Copy T), Option T → Result (Option T) := @core.option.OptionShared0T.copied
-noncomputable def check_fun_215 : ∀ {T : Type _} (cloneCloneInst : core.clone.Clone T), Option T → Result (Option T) := @core.option.OptionShared0T.cloned
-noncomputable def check_fun_216 : ∀ (T : Type _), Result (Option T) := @core.option.Option.Insts.CoreDefaultDefault.default
-noncomputable def check_fun_217 : ∀ {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd T T), Option T → Option T → Result (Option Ordering) := @core.option.Option.Insts.CoreCmpPartialOrdOption.partial_cmp
-noncomputable def check_fun_218 : ∀ {T : Type _} (cmpOrdInst : core.cmp.Ord T), Option T → Option T → Result Ordering := @core.option.Option.Insts.CoreCmpOrd.cmp
-noncomputable def check_fun_219 : ∀ {T : Type _} {E : Type _} (fmtDebugInst : core.fmt.Debug T) (fmtDebugInst1 : core.fmt.Debug E), core.result.Result T E → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.result.Result.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_220 : ∀ {T : Type _} {E : Type _} {F : Type _} (opsfunctionFnOnceFTupleTBoolInst : core.ops.function.FnOnce F T Bool), core.result.Result T E → F → Result Bool := @core.result.Result.is_ok_and
-noncomputable def check_fun_221 : ∀ {T : Type _} {E : Type _}, core.result.Result T E → Result Bool := @core.result.Result.is_err
-noncomputable def check_fun_222 : ∀ {T : Type _} {E : Type _}, core.result.Result T E → Result (Option T) := @core.result.Result.ok
-noncomputable def check_fun_223 : ∀ {T : Type _} {E : Type _}, core.result.Result T E → Result (Option E) := @core.result.Result.err
-noncomputable def check_fun_224 : ∀ {T : Type _} {E : Type _}, core.result.Result T E → Result (core.result.Result T E) := @core.result.Result.as_ref
-noncomputable def check_fun_225 : ∀ {T : Type _} {E : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTUInst : core.ops.function.FnOnce F T U), core.result.Result T E → F → Result (core.result.Result U E) := @core.result.Result.map
-noncomputable def check_fun_226 : Result rustc_hash.FxBuildHasher := @rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault.default
-noncomputable def check_fun_227 : ∀ (T : Type _) {S : Type _} (coredefaultDefaultInst : core.default.Default S), Result (std.collections.hash.set.HashSet T S alloc.alloc.Global) := @std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default
-noncomputable def check_fun_228 : ∀ (K : Type _) (V : Type _) {S : Type _} (coredefaultDefaultInst : core.default.Default S), Result (std.collections.hash.map.HashMap K V S alloc.alloc.Global) := @std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default
-noncomputable def check_fun_229 : ∀ {T : Type _} (A : Type _), alloc.sync.Arc T → Result ((Option T) × (Option T → alloc.sync.Arc T)) := @alloc.sync.Arc.get_mut
-noncomputable def check_fun_230 : rustc_hash.FxBuildHasher → Result rustc_hash.FxHasher := @rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher.build_hasher
-noncomputable def check_fun_231 : rustc_hash.FxHasher → Result Std.U64 := @rustc_hash.FxHasher.Insts.CoreHashHasher.finish
-noncomputable def check_fun_232 : rustc_hash.FxHasher → Slice Std.U8 → Result rustc_hash.FxHasher := @rustc_hash.FxHasher.Insts.CoreHashHasher.write
-noncomputable def check_fun_233 : ∀ {T : Type _} (corehashHashInst : core.hash.Hash T) (corehashHasherFxHasherInst : core.hash.Hasher rustc_hash.FxHasher), rustc_hash.FxBuildHasher → T → Result Std.U64 := @rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher.hash_one
-noncomputable def check_fun_234 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result (Slice T) := @alloc.vec.Vec.into_boxed_slice
-noncomputable def check_fun_235 : ∀ {T : Type _} {A : Type _}, alloc.collections.vec_deque.VecDeque T A → T → Result (alloc.collections.vec_deque.VecDeque T A) := @alloc.collections.vec_deque.VecDeque.push_back
-noncomputable def check_fun_236 : ∀ {T : Type _}, std.sync.poison.PoisonError T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @std.sync.poison.PoisonError.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_237 : ∀ {T : Type _}, std.sync.poison.mutex.MutexGuard T → Result (T × (T → std.sync.poison.mutex.MutexGuard T)) := @std.sync.poison.mutex.MutexGuard.Insts.CoreOpsDerefDerefMut.deref_mut
-noncomputable def check_fun_238 : ∀ {T : Type _}, std.sync.poison.mutex.Mutex T → Result (core.result.Result (std.sync.poison.mutex.MutexGuard T) (std.sync.poison.PoisonError (std.sync.poison.mutex.MutexGuard T))) := @std.sync.poison.mutex.Mutex.lock
-noncomputable def check_fun_239 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow K Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q), std.collections.hash.map.HashMap K V S A → Q → Result ((Option V) × (std.collections.hash.map.HashMap K V S A)) := @std.collections.hash.map.HashMap.remove
-noncomputable def check_fun_240 : ∀ (T : Type _), Result (std.sync.once_lock.OnceLock T) := @std.sync.once_lock.OnceLock.new
-noncomputable def check_fun_241 : ∀ {T : Type _} {I : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator I T Clause0_IntoIter), I → Result (Slice T) := @BoxSlice.Insts.CoreIterTraitsCollectFromIterator.from_iter
-noncomputable def check_fun_242 : ∀ {T : Type _} {F : Type _} (coreopsfunctionFnOnceFTupleTInst : core.ops.function.FnOnce F Unit T), std.sync.once_lock.OnceLock T → F → Result T := @std.sync.once_lock.OnceLock.get_or_init
-noncomputable def check_fun_243 : ∀ {T : Type _} {P1 : Type _} (opsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool), Slice T → P1 → Result Std.Usize := @core.slice.Slice.partition_point
-noncomputable def check_fun_244 : flat.Mapped → Result (Slice Std.U8) := @flat.mapped_bytes
-noncomputable def check_fun_245 : ∀ {A : Type _} {B : Type _} (no_uninitNoUninitInst : bytemuck.no_uninit.NoUninit A) (anybitpatternAnyBitPatternInst : bytemuck.anybitpattern.AnyBitPattern B), Slice A → Result (Slice B) := @bytemuck.cast_slice
-noncomputable def check_fun_246 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result (Slice T) := @alloc.vec.Vec.as_slice
-noncomputable def check_fun_247 : ∀ {T : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq T) (corehashHashInst : core.hash.Hash T) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow T Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q), std.collections.hash.set.HashSet T S A → Q → Result Bool := @std.collections.hash.set.HashSet.contains
-noncomputable def check_fun_248 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow K Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q), std.collections.hash.map.HashMap K V S A → Q → Result (Option V) := @std.collections.hash.map.HashMap.get
-noncomputable def check_fun_249 : ∀ {T : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq T) (corehashHashInst : core.hash.Hash T) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow T Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q), std.collections.hash.set.HashSet T S A → Q → Result (Bool × (std.collections.hash.set.HashSet T S A)) := @std.collections.hash.set.HashSet.remove
-noncomputable def check_fun_250 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher), std.collections.hash.map.HashMap K V S A → K → V → Result ((Option V) × (std.collections.hash.map.HashMap K V S A)) := @std.collections.hash.map.HashMap.insert
-noncomputable def check_fun_251 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _}, std.collections.hash.map.HashMap K V S A → Result Bool := @std.collections.hash.map.HashMap.is_empty
-noncomputable def check_fun_252 : ∀ (T : Type _), Result (alloc.vec.Vec T) := @alloc.vec.Vec.Insts.CoreDefaultDefault.default
-noncomputable def check_fun_253 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result Bool := @alloc.vec.Vec.is_empty
-noncomputable def check_fun_254 : num_bigint.biguint.BigUint → Result (alloc.vec.Vec Std.U32) := @num_bigint.biguint.BigUint.to_u32_digits
-noncomputable def check_fun_255 : String → Result Str := @alloc.string.String.as_str
-noncomputable def check_fun_256 : Str → Result (Slice Std.U8) := @core.str.Str.as_bytes
-noncomputable def check_fun_257 : ∀ {T : Type _} {E : Type _} {F : Type _} (opsfunctionFnOnceFTupleETInst : core.ops.function.FnOnce F E T), core.result.Result T E → F → Result T := @core.result.Result.unwrap_or_else
-noncomputable def check_fun_258 : String → Result Std.Usize := @alloc.string.String.capacity
-noncomputable def check_fun_259 : alloc.vec.Vec Std.U8 → Result (core.result.Result String alloc.string.FromUtf8Error) := @alloc.string.String.from_utf8
-noncomputable def check_fun_260 : alloc.string.FromUtf8Error → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.string.FromUtf8Error.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_261 : num_bigint.biguint.BigUint → Result Std.U64 := @num_bigint.biguint.BigUint.bits
-noncomputable def check_fun_262 : Slice Std.U8 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.from_bytes_le
-noncomputable def check_fun_263 : String → Result (Slice Std.U8) := @alloc.string.String.as_bytes
-noncomputable def check_fun_264 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result Bool := @num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq
-noncomputable def check_fun_265 : String → String → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqString.eq
-noncomputable def check_fun_266 : ∀ {T : Type _}, core.slice.iter.ChunksExact T → Result Std.Usize := @core.slice.iter.ChunksExact.Insts.CoreIterTraitsIteratorIteratorSharedASlice.count
-noncomputable def check_fun_267 : ∀ (T : Type _), Result Std.Usize := @ArrayT4.Insts.SmallvecArray.size
-noncomputable def check_fun_268 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.SmallVec A Clause0_Item → Clause0_Item → Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.push
-noncomputable def check_fun_269 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), Std.Usize → Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.with_capacity
-noncomputable def check_fun_270 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.new
-noncomputable def check_fun_271 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.SmallVec A Clause0_Item → Result (alloc.vec.Vec Clause0_Item) := @smallvec.SmallVec.into_vec
-noncomputable def check_fun_272 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result ((Option T) × (alloc.vec.Vec T)) := @alloc.vec.Vec.pop
-noncomputable def check_fun_273 : ∀ {K : Type _} {Q : Type _} {V : Type _} {S : Type _} {A : Type _} {Clause5_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (coreborrowBorrowInst : core.borrow.Borrow K Q) (corecmpEqInst1 : core.cmp.Eq Q) (corehashHashInst1 : core.hash.Hash Q) (corehashBuildHasherInst : core.hash.BuildHasher S Clause5_Hasher), std.collections.hash.map.HashMap K V S A → Q → Result V := @std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index
-noncomputable def check_fun_274 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow K Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q), std.collections.hash.map.HashMap K V S A → Q → Result Bool := @std.collections.hash.map.HashMap.contains_key
-noncomputable def check_fun_275 : String → Result String := @alloc.string.String.Insts.CoreCloneClone.clone
-noncomputable def check_fun_276 : ∀ {T : Type _} {E : Type _} (defaultDefaultInst : core.default.Default T), core.result.Result T E → Result T := @core.result.Result.unwrap_or_default
-noncomputable def check_fun_277 : Str → Result Std.Usize := @core.str.Str.len
-noncomputable def check_fun_278 : Str → Result (alloc.sync.Arc Str) := @alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from
-noncomputable def check_fun_279 : core.str.error.Utf8Error → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.str.error.Utf8Error.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_280 : Slice Std.U8 → Result (core.result.Result Str core.str.error.Utf8Error) := @core.str.converts.from_utf8
-noncomputable def check_fun_281 : ∀ {T : Type _} (A : Type _) (corefmtDisplayInst : core.fmt.Display T), alloc.sync.Arc T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.sync.Arc.Insts.CoreFmtDisplay.fmt
-noncomputable def check_fun_282 : core.fmt.Arguments → Result String := @alloc.fmt.format
-noncomputable def check_fun_283 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _}, std.collections.hash.map.HashMap K V S A → Result Std.Usize := @std.collections.hash.map.HashMap.len
-noncomputable def check_fun_284 : String → Result String := @alloc.string.String.clear
-noncomputable def check_fun_285 : String → Char → Result String := @alloc.string.String.push
-noncomputable def check_fun_286 : String → Str → Result String := @alloc.string.String.push_str
-noncomputable def check_fun_287 : ∀ {K : Type _} {V : Type _} {A : Type _}, std.collections.hash.map.OccupiedEntry K V A → Result V := @std.collections.hash.map.OccupiedEntry.get
-noncomputable def check_fun_288 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher), std.collections.hash.map.HashMap K V S A → K → Result ((std.collections.hash.map.Entry K V A) × (std.collections.hash.map.Entry K V A → std.collections.hash.map.HashMap K V S A)) := @std.collections.hash.map.HashMap.entry
-noncomputable def check_fun_289 : ∀ {K : Type _} {V : Type _} {A : Type _}, std.collections.hash.map.VacantEntry K V A → V → Result (V × (V → std.collections.hash.map.VacantEntry K V A)) := @std.collections.hash.map.VacantEntry.insert
-noncomputable def check_fun_290 : ∀ {K : Type _} {V : Type _} {A : Type _}, std.collections.hash.map.VacantEntry K V A → Result K := @std.collections.hash.map.VacantEntry.key
-noncomputable def check_fun_291 : core.ops.range.Range Std.Usize → Str → Result (Str × (Str → Str)) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.index_mut
-noncomputable def check_fun_292 : core.ops.range.Range Std.Usize → Str → Result Str := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.index
-noncomputable def check_fun_293 : core.ops.range.Range Std.Usize → MutRawPtr Str → Result (MutRawPtr Str) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked_mut
-noncomputable def check_fun_294 : core.ops.range.Range Std.Usize → ConstRawPtr Str → Result (ConstRawPtr Str) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked
-noncomputable def check_fun_295 : core.ops.range.Range Std.Usize → Str → Result ((Option Str) × (Option Str → Str)) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_mut
-noncomputable def check_fun_296 : core.ops.range.Range Std.Usize → Str → Result (Option Str) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get
-noncomputable def check_fun_297 : ∀ {I : Type _} {Clause0_Output : Type _} (sliceindexSliceIndexIStrClause0_OutputInst : core.slice.index.SliceIndex I Str Clause0_Output), Str → I → Result Clause0_Output := @Str.Insts.CoreOpsIndexIndex.index
-noncomputable def check_fun_298 : ∀ {T : Type _} {A : Type _}, alloc.vec.into_iter.IntoIter T → Result ((Option T) × (alloc.vec.into_iter.IntoIter T)) := @alloc.vec.into_iter.IntoIter.Insts.CoreIterTraitsDouble_endedDoubleEndedIterator.next_back
-noncomputable def check_fun_299 : ∀ {T : Type _} {A : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFPairBInst : core.ops.function.FnMut F (B × T) B), alloc.vec.into_iter.IntoIter T → B → F → Result B := @alloc.vec.into_iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.fold
-noncomputable def check_fun_300 : ∀ {T : Type _} {A : Type _}, alloc.vec.into_iter.IntoIter T → Result Std.Usize := @alloc.vec.into_iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.count
-noncomputable def check_fun_301 : ∀ {Self : Type _} (ToPrimitiveInst : num_traits.cast.ToPrimitive Self), Self → Result (Option Std.U32) := @num_traits.cast.ToPrimitive.to_u32.default
-noncomputable def check_fun_302 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result (Option Ordering) := @num_bigint.biguint.BigUint.Insts.CoreCmpPartialOrdBigUint.partial_cmp
-noncomputable def check_fun_303 : num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreCloneClone.clone
-noncomputable def check_fun_304 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithRemBigUintBigUint.rem
-noncomputable def check_fun_305 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithDivBigUintBigUint.div
-noncomputable def check_fun_306 : Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreConvertFromU32.from
-noncomputable def check_fun_307 : num_bigint.biguint.BigUint → Result (Option Std.U64) := @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_u64
-noncomputable def check_fun_308 : num_bigint.biguint.BigUint → Result (Option Std.I64) := @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_i64
-noncomputable def check_fun_309 : num_bigint.biguint.BigUint → Result (Option Std.U32) := @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_u32
-noncomputable def check_fun_310 : Str → Str → Result (Option Ordering) := @Str.Insts.CoreCmpPartialOrdStr.partial_cmp
-noncomputable def check_fun_311 : Str → Str → Result Bool := @Str.Insts.CoreCmpPartialEqStr.eq
-noncomputable def check_fun_312 : Str → Str → Result Ordering := @Str.Insts.CoreCmpOrd.cmp
-noncomputable def check_fun_313 : ∀ {T : Type _} (cmpOrdInst : core.cmp.Ord T), Slice T → T → Result (core.result.Result Std.Usize Std.Usize) := @core.slice.Slice.binary_search
-noncomputable def check_fun_314 : core.ops.range.RangeFrom Std.Usize → Str → Result (Str × (Str → Str)) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.index_mut
-noncomputable def check_fun_315 : core.ops.range.RangeFrom Std.Usize → Str → Result Str := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.index
-noncomputable def check_fun_316 : core.ops.range.RangeFrom Std.Usize → MutRawPtr Str → Result (MutRawPtr Str) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked_mut
-noncomputable def check_fun_317 : core.ops.range.RangeFrom Std.Usize → ConstRawPtr Str → Result (ConstRawPtr Str) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked
-noncomputable def check_fun_318 : core.ops.range.RangeFrom Std.Usize → Str → Result ((Option Str) × (Option Str → Str)) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_mut
-noncomputable def check_fun_319 : core.ops.range.RangeFrom Std.Usize → Str → Result (Option Str) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get
-noncomputable def check_fun_320 : ∀ {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq T T), Slice T → Slice T → Result Bool := @core.slice.Slice.starts_with
-noncomputable def check_fun_321 : rustc_hash.FxBuildHasher → Result rustc_hash.FxBuildHasher := @rustc_hash.FxBuildHasher.Insts.CoreCloneClone.clone
-noncomputable def check_fun_322 : ∀ {T : Type _} {S : Type _} {A : Type _} (corecloneCloneInst : core.clone.Clone T) (corecloneCloneInst1 : core.clone.Clone S) (corecloneCloneInst2 : core.clone.Clone A), std.collections.hash.set.HashSet T S A → Result (std.collections.hash.set.HashSet T S A) := @std.collections.hash.set.HashSet.Insts.CoreCloneClone.clone
-noncomputable def check_fun_323 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _} (corecloneCloneInst : core.clone.Clone K) (corecloneCloneInst1 : core.clone.Clone V) (corecloneCloneInst2 : core.clone.Clone S) (corecloneCloneInst3 : core.clone.Clone A), std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.HashMap K V S A) := @std.collections.hash.map.HashMap.Insts.CoreCloneClone.clone
-noncomputable def check_fun_324 : ∀ {T : Type _} {A : Type _} (corecloneCloneToUninitInst : core.clone.CloneToUninit T) (coreallocAllocatorCloneInst : core.alloc.AllocatorClone A), alloc.sync.Arc T → Result (T × (T → alloc.sync.Arc T)) := @alloc.sync.Arc.make_mut
-noncomputable def check_fun_325 : ∀ {T : Type _} (A : Type _) {H : Type _} (corehashHashInst : core.hash.Hash T) (corehashHasherInst : core.hash.Hasher H), alloc.sync.Arc T → H → Result H := @alloc.sync.Arc.Insts.CoreHashHash.hash
-noncomputable def check_fun_326 : ∀ {H : Type _} (corehashHasherInst : core.hash.Hasher H), num_bigint.biguint.BigUint → H → Result H := @num_bigint.biguint.BigUint.Insts.CoreHashHash.hash
-noncomputable def check_fun_327 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result (core.slice.iter.Iter T) := @SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
-noncomputable def check_fun_328 : Result String := @alloc.string.String.new
-noncomputable def check_fun_329 : Str → Result String := @Str.Insts.AllocBorrowToOwnedString.to_owned
-noncomputable def check_fun_330 : alloc.vec.Vec Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.new
-noncomputable def check_fun_331 : Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesZero.zero
-noncomputable def check_fun_332 : ∀ {T : Type _} {A : Type _} (corecloneCloneInst : core.clone.Clone A), alloc.vec.Vec T → Std.Usize → Result ((alloc.vec.Vec T) × (alloc.vec.Vec T)) := @alloc.vec.Vec.split_off
-noncomputable def check_fun_333 : ∀ {T : Type _} (A : Type _), Unit → alloc.sync.Arc T → Result T := @alloc.sync.AsRefArcT.as_ref.Insts.CoreOpsFunctionFnOnceTupleShared0ArcShared0T.call_once
-noncomputable def check_fun_334 : ∀ {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq U U) (cmpPartialEqInst1 : core.cmp.PartialEq T T), (U × T) → (U × T) → Result Bool := @Pair.Insts.CoreCmpPartialEqPair.ne
-noncomputable def check_fun_335 : ∀ {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq U U) (cmpPartialEqInst1 : core.cmp.PartialEq T T), (U × T) → (U × T) → Result Bool := @Pair.Insts.CoreCmpPartialEqPair.eq
-noncomputable def check_fun_336 : Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesOne.one
-noncomputable def check_fun_337 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @Shared0BigUint.Insts.CoreOpsArithSubBigUintBigUint.sub
-noncomputable def check_fun_338 : ∀ {T : Type _} {S : Type _} {A : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq T) (corehashHashInst : core.hash.Hash T) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher), std.collections.hash.set.HashSet T S A → T → Result (Bool × (std.collections.hash.set.HashSet T S A)) := @std.collections.hash.set.HashSet.insert
-noncomputable def check_fun_339 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result ((core.slice.iter.IterMut T) × (core.slice.iter.IterMut T → alloc.vec.Vec T)) := @MutAVec.Insts.CoreIterTraitsCollectIntoIteratorMutATIterMut.into_iter
-noncomputable def check_fun_340 : ∀ {T : Type _} (A : Type _) {R : Type _} (corecloneCloneInst : core.clone.Clone T) (coreopsrangeRangeBoundsRUsizeInst : core.ops.range.RangeBounds R Std.Usize), alloc.vec.Vec T → R → Result (alloc.vec.Vec T) := @alloc.vec.Vec.extend_from_within
-noncomputable def check_fun_341 : num_bigint.biguint.BigUint → Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithAddAssignU32.add_assign
-noncomputable def check_fun_342 : limits.CancelToken → Result (Bool × limits.CancelToken) := @limits.CancelToken.poll
-noncomputable def check_fun_343 : ∀ {T : Type _} (A : Type _), T → Result T := @Box.Insts.CoreBorrowBorrow.borrow
-noncomputable def check_fun_344 : ∀ {T : Type _} (A : Type _) {H : Type _} (corehashHashInst : core.hash.Hash T) (corehashHasherInst : core.hash.Hasher H), T → H → Result H := @Box.Insts.CoreHashHash.hash
-noncomputable def check_fun_345 : ∀ {T : Type _} (A : Type _) (corecmpPartialEqInst : core.cmp.PartialEq T T), T → T → Result Bool := @Box.Insts.CoreCmpPartialEqBox.ne
-noncomputable def check_fun_346 : ∀ {T : Type _} (corecloneCloneInst : core.clone.Clone T), Slice T → Result (Slice T) := @BoxSlice.Insts.CoreConvertFromShared0Slice.from
-noncomputable def check_fun_347 : num_bigint.biguint.BigUint → Result Bool := @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesZero.is_zero
-noncomputable def check_fun_348 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithSubBigUintBigUint.sub
-noncomputable def check_fun_349 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.SmallVec A Clause0_Item → Result (Slice Clause0_Item) := @smallvec.SmallVec.Insts.CoreOpsDerefDerefSlice.deref
-noncomputable def check_fun_350 : ∀ {T : Type _}, Slice T → Result (Option T) := @core.slice.Slice.first
-noncomputable def check_fun_351 : ∀ {A : Type _} {I : Type _} {Clause0_Item : Type _} {Clause1_Output : Type _} (ArrayInst : smallvec.Array A Clause0_Item) (coresliceindexSliceIndexISliceClause1_OutputInst : core.slice.index.SliceIndex I (Slice Clause0_Item) Clause1_Output), smallvec.SmallVec A Clause0_Item → I → Result Clause1_Output := @smallvec.SmallVec.Insts.CoreOpsIndexIndex.index
-noncomputable def check_fun_352 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.SmallVec A Clause0_Item → Result Std.Usize := @smallvec.SmallVec.len
-noncomputable def check_fun_353 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @Shared0BigUint.Insts.CoreOpsArithAddBigUintBigUint.add
-noncomputable def check_fun_354 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.SmallVec A Clause0_Item → Result (core.slice.iter.Iter Clause0_Item) := @SharedASmallVec.Insts.CoreIterTraitsCollectIntoIteratorSharedAClause0_ItemIter.into_iter
-noncomputable def check_fun_355 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.SmallVec A Clause0_Item → Result Bool := @smallvec.SmallVec.is_empty
-noncomputable def check_fun_356 : ∀ {T : Type _}, Slice T → Result (Option T) := @core.slice.Slice.last
-noncomputable def check_fun_357 : ∀ {T : Type _} (A : Type _) {H : Type _} (corehashHashInst : core.hash.Hash T) (corehashHasherInst : core.hash.Hasher H), alloc.vec.Vec T → H → Result H := @alloc.vec.Vec.Insts.CoreHashHash.hash
-noncomputable def check_fun_358 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Std.Usize → Result (alloc.vec.Vec T) := @alloc.vec.Vec.reserve
-noncomputable def check_fun_359 : String → Str → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqStr.ne
-noncomputable def check_fun_360 : String → Str → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqStr.eq
-noncomputable def check_fun_361 : String → Result Str := @alloc.string.String.Insts.CoreOpsDerefDerefStr.deref
-noncomputable def check_fun_362 : ∀ {U : Type _} {T : Type _} (defaultDefaultInst : core.default.Default U) (defaultDefaultInst1 : core.default.Default T), Result (U × T) := @Pair.Insts.CoreDefaultDefault.default
-noncomputable def check_fun_363 : ∀ {V : Type _} {U : Type _} {T : Type _} (defaultDefaultInst : core.default.Default V) (defaultDefaultInst1 : core.default.Default U) (defaultDefaultInst2 : core.default.Default T), Result (V × U × T) := @TupleVUT.Insts.CoreDefaultDefault.default
-noncomputable def check_fun_364 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Std.Usize → Result (alloc.vec.Vec T) := @alloc.vec.Vec.truncate
-noncomputable def check_fun_365 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result (alloc.vec.Vec T) := @alloc.vec.Vec.clear
-noncomputable def check_fun_366 : ∀ (T : Type _), Result Std.Usize := @ArrayT8.Insts.SmallvecArray.size
-noncomputable def check_fun_367 : ∀ (T : Type _), Result Std.Usize := @ArrayT16.Insts.SmallvecArray.size
-noncomputable def check_fun_368 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.SmallVec A Clause0_Item → Result (smallvec.IntoIter A Clause0_Item) := @smallvec.SmallVec.Insts.CoreIterTraitsCollectIntoIteratorClause0_ItemIntoIter.into_iter
-noncomputable def check_fun_369 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.IntoIter A Clause0_Item → Result ((Option Clause0_Item) × (smallvec.IntoIter A Clause0_Item)) := @smallvec.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
-noncomputable def check_fun_370 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) (coremarkerCopyInst : core.marker.Copy Clause0_Item), smallvec.SmallVec A Clause0_Item → Slice Clause0_Item → Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.extend_from_slice
-noncomputable def check_fun_371 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) (coremarkerCopyInst : core.marker.Copy Clause0_Item), Slice Clause0_Item → Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.from_slice
-noncomputable def check_fun_372 : num_bigint.biguint.BigUint → Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.pow
-noncomputable def check_fun_373 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.Num_integerIntegerParseBigIntError.gcd
-noncomputable def check_fun_374 : num_bigint.biguint.BigUint → Result Bool := @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesOne.is_one
-noncomputable def check_fun_375 : num_bigint.biguint.BigUint → Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsBitShlU32BigUint.shl
-noncomputable def check_fun_376 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithMulBigUintBigUint.mul
-noncomputable def check_fun_377 : Std.U64 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreConvertFromU64.from
-noncomputable def check_fun_378 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitXorBigUintBigUint.bitxor
-noncomputable def check_fun_379 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitOrBigUintBigUint.bitor
-noncomputable def check_fun_380 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitAndBigUintBigUint.bitand
-noncomputable def check_fun_381 : num_bigint.biguint.BigUint → Std.U64 → Result num_bigint.biguint.BigUint := @Shared0BigUint.Insts.CoreOpsArithAddU64BigUint.add
-noncomputable def check_fun_382 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithAddBigUintBigUint.add
-noncomputable def check_fun_383 : ∀ {T : Type _} (A : Type _) {R : Type _} (coreopsrangeRangeBoundsRUsizeInst : core.ops.range.RangeBounds R Std.Usize), alloc.vec.Vec T → R → Result ((alloc.vec.drain.Drain T A) × (alloc.vec.Vec T)) := @alloc.vec.Vec.drain
-noncomputable def check_fun_384 : ∀ {T : Type _} {A : Type _}, alloc.vec.drain.Drain T A → Result ((Option T) × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.next
-noncomputable def check_fun_385 : ∀ {T : Type _} {A : Type _}, alloc.vec.drain.Drain T A → Result Std.Usize := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.count
-noncomputable def check_fun_386 : ∀ {T : Type _} {A : Type _} {U : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U T Clause0_IntoIter), alloc.vec.drain.Drain T A → U → Result (core.iter.adapters.chain.Chain (alloc.vec.drain.Drain T A) Clause0_IntoIter) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.chain
-noncomputable def check_fun_387 : ∀ {T : Type _} {A : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFTupleTBInst : core.ops.function.FnMut F T B), alloc.vec.drain.Drain T A → F → Result (core.iter.adapters.map.Map (alloc.vec.drain.Drain T A) F) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.map
-noncomputable def check_fun_388 : ∀ {T : Type _} {A : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool), alloc.vec.drain.Drain T A → P1 → Result (core.iter.adapters.filter.Filter (alloc.vec.drain.Drain T A) P1) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.filter
-noncomputable def check_fun_389 : ∀ {T : Type _} {A : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool), alloc.vec.drain.Drain T A → P1 → Result (core.iter.adapters.take_while.TakeWhile (alloc.vec.drain.Drain T A) P1) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.take_while
-noncomputable def check_fun_390 : ∀ {T : Type _} {A : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFPairBInst : core.ops.function.FnMut F (B × T) B), alloc.vec.drain.Drain T A → B → F → Result B := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.fold
-noncomputable def check_fun_391 : ∀ {T : Type _} {A : Type _} {F : Type _} (coreopsfunctionFnMutFTupleTBoolInst : core.ops.function.FnMut F T Bool), alloc.vec.drain.Drain T A → F → Result (Bool × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.all
-noncomputable def check_fun_392 : ∀ {T : Type _} {A : Type _} {F : Type _} (coreopsfunctionFnMutFTupleTBoolInst : core.ops.function.FnMut F T Bool), alloc.vec.drain.Drain T A → F → Result (Bool × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.any
-noncomputable def check_fun_393 : ∀ {T : Type _} {A : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool), alloc.vec.drain.Drain T A → P1 → Result ((Option T) × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.find
-noncomputable def check_fun_394 : ∀ {T : Type _} {A : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleTBoolInst : core.ops.function.FnMut P1 T Bool), alloc.vec.drain.Drain T A → P1 → Result ((Option Std.Usize) × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.position
-noncomputable def check_fun_395 : ∀ {T : Type _} {A : Type _} (corecmpOrdInst : core.cmp.Ord T), alloc.vec.drain.Drain T A → Result (Option T) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.min
-noncomputable def check_fun_396 : ∀ {T : Type _} {A : Type _} {S : Type _} (coreitertraitsaccumSumInst : core.iter.traits.accum.Sum S T), alloc.vec.drain.Drain T A → Result S := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.sum
-noncomputable def check_fun_397 : ∀ {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd U U) (cmpPartialOrdInst1 : core.cmp.PartialOrd T T), (U × T) → (U × T) → Result Bool := @Pair.Insts.CoreCmpPartialOrdPair.gt
-noncomputable def check_fun_398 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq W W) (cmpPartialEqInst1 : core.cmp.PartialEq V V) (cmpPartialEqInst2 : core.cmp.PartialEq U U) (cmpPartialEqInst3 : core.cmp.PartialEq T T), (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialEqTupleWVUT.ne
-noncomputable def check_fun_399 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq W W) (cmpPartialEqInst1 : core.cmp.PartialEq V V) (cmpPartialEqInst2 : core.cmp.PartialEq U U) (cmpPartialEqInst3 : core.cmp.PartialEq T T), (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialEqTupleWVUT.eq
-noncomputable def check_fun_400 : ∀ {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq V V) (cmpPartialEqInst1 : core.cmp.PartialEq U U) (cmpPartialEqInst2 : core.cmp.PartialEq T T), (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialEqTupleVUT.ne
-noncomputable def check_fun_401 : ∀ {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq V V) (cmpPartialEqInst1 : core.cmp.PartialEq U U) (cmpPartialEqInst2 : core.cmp.PartialEq T T), (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialEqTupleVUT.eq
-noncomputable def check_fun_402 : core.str.iter.Chars → Result Std.Usize := @core.str.iter.Chars.Insts.CoreIterTraitsIteratorIteratorChar.count
-noncomputable def check_fun_403 : ∀ {T : Type _} {U : Type _} (A : Type _) (corecmpPartialEqInst : core.cmp.PartialEq T U), alloc.vec.Vec T → Slice U → Result Bool := @alloc.vec.Vec.Insts.CoreCmpPartialEqShared0Slice.ne
-noncomputable def check_fun_404 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _}, std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.HashMap K V S A) := @std.collections.hash.map.HashMap.clear
-noncomputable def check_fun_405 : Str → Result String := @alloc.string.String.Insts.CoreConvertFromShared0Str.from
-noncomputable def check_fun_406 : Result limits.CancelToken := @limits.CancelToken.never
-noncomputable def check_fun_407 : ∀ {K : Type _} {V : Type _} {A : Type _}, std.collections.hash.map.Entry K V A → V → Result (V × (V → std.collections.hash.map.Entry K V A)) := @std.collections.hash.map.Entry.or_insert
-noncomputable def check_fun_408 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _}, std.collections.hash.map.HashMap K V S A → Result Std.Usize := @std.collections.hash.map.HashMap.capacity
-noncomputable def check_fun_409 : ∀ {K : Type _} {V : Type _}, std.collections.hash.map.Iter K V → Result ((Option (K × V)) × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next
-noncomputable def check_fun_410 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _}, std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.Iter K V) := @std.collections.hash.map.HashMap.iter
-noncomputable def check_fun_411 : Result limits.Limits := @limits.Limits.declaring
-noncomputable def check_fun_412 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _}, std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.Iter K V) := @SharedAHashMap.Insts.CoreIterTraitsCollectIntoIteratorPairSharedAKSharedAVIter.into_iter
-noncomputable def check_fun_413 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result ((Slice T) × (Slice T → alloc.vec.Vec T)) := @alloc.vec.Vec.as_mut_slice
-noncomputable def check_fun_414 : ∀ {H : Type _} (corehashHasherInst : core.hash.Hasher H), String → H → Result H := @alloc.string.String.Insts.CoreHashHash.hash
-noncomputable def check_fun_415 : String → Result Str := @alloc.string.String.Insts.CoreBorrowBorrowStr.borrow
-noncomputable def check_fun_416 : num_bigint.biguint.BigUint → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @num_bigint.biguint.BigUint.Insts.CoreFmtDisplay.fmt
-noncomputable def check_fun_417 : ∀ {T : Type _} (corefmtDisplayInst : core.fmt.Display T), T → Result String := @alloc.string.ToString.Blanket.to_string
-noncomputable def check_fun_418 : String → Str → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqShared0Str.eq
-noncomputable def check_fun_419 : ∀ {T : Type _} {S : Type _} {A : Type _}, std.collections.hash.set.HashSet T S A → Result Std.Usize := @std.collections.hash.set.HashSet.len
-noncomputable def check_fun_420 : ∀ {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item), smallvec.SmallVec A Clause0_Item → Result (Slice Clause0_Item) := @smallvec.SmallVec.as_slice
-noncomputable def check_fun_421 : ∀ {T : Type _} (A : Type _) {I : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator I T Clause0_IntoIter), alloc.vec.Vec T → I → Result (alloc.vec.Vec T) := @alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend
-noncomputable def check_fun_422 : Str → String → Result Bool := @Shared0Str.Insts.CoreCmpPartialEqString.eq
-noncomputable def check_fun_423 : ∀ {T : Type _}, Slice T → Result (Option (T × (Slice T))) := @core.slice.Slice.split_first
-noncomputable def check_fun_424 : Str → Result Bool := @core.str.Str.is_empty
-noncomputable def check_fun_425 : ∀ {T : Type _} {S : Type _} {A : Type _}, std.collections.hash.set.HashSet T S A → Result (std.collections.hash.set.HashSet T S A) := @std.collections.hash.set.HashSet.clear
-noncomputable def check_fun_426 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Std.Usize → Result (T × (alloc.vec.Vec T)) := @alloc.vec.Vec.swap_remove
-noncomputable def check_fun_427 : ∀ {K : Type _}, std.collections.hash.set.Iter K → Result ((Option K) × (std.collections.hash.set.Iter K)) := @std.collections.hash.set.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAK.next
-noncomputable def check_fun_428 : ∀ {T : Type _} {S : Type _} {A : Type _}, std.collections.hash.set.HashSet T S A → Result (std.collections.hash.set.Iter T) := @SharedAHashSet.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
-noncomputable def check_fun_429 : Std.Usize → Result String := @alloc.string.String.with_capacity
-noncomputable def check_fun_430 : ∀ {X : Type _} {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq X X) (cmpPartialEqInst1 : core.cmp.PartialEq W W) (cmpPartialEqInst2 : core.cmp.PartialEq V V) (cmpPartialEqInst3 : core.cmp.PartialEq U U) (cmpPartialEqInst4 : core.cmp.PartialEq T T), (X × W × V × U × T) → (X × W × V × U × T) → Result Bool := @TupleXWVUT.Insts.CoreCmpPartialEqTupleXWVUT.ne
-noncomputable def check_fun_431 : ∀ {K : Type _} {A : Type _}, std.collections.hash.set.IntoIter K A → Result ((Option K) × (std.collections.hash.set.IntoIter K A)) := @std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
-noncomputable def check_fun_432 : ∀ {T : Type _} {S : Type _} {A : Type _}, std.collections.hash.set.HashSet T S A → Result (std.collections.hash.set.IntoIter T A) := @std.collections.hash.set.HashSet.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
-noncomputable def check_fun_433 : ∀ {T : Type _} {K : Type _} {F : Type _} (coreopsfunctionFnMutFTupleShared0TKInst : core.ops.function.FnMut F T K) (corecmpOrdInst : core.cmp.Ord K), Slice T → F → Result (Slice T) := @alloc.slice.Slice.sort_by_key
-noncomputable def check_fun_434 : ∀ {T : Type _}, Slice T → Result ((Option T) × (Option T → Slice T)) := @core.slice.Slice.last_mut
-noncomputable def check_fun_435 : ∀ {T : Type _} {P1 : Type _} (SlicePatternInst : core.slice.SlicePattern P1 T) (cmpPartialEqInst : core.cmp.PartialEq T T), Slice T → P1 → Result (Option (Slice T)) := @core.slice.Slice.strip_prefix
-noncomputable def check_fun_436 : ∀ {T : Type _} (cmpOrdInst : core.cmp.Ord T), Slice T → Result (Slice T) := @core.slice.Slice.sort_unstable
-noncomputable def check_fun_437 : ∀ {T : Type _} {F : Type _} (opsfunctionFnMutFPairShared0TSharedTOrderingInst : core.ops.function.FnMut F (T × T) Ordering), Slice T → F → Result (Slice T) := @core.slice.Slice.sort_unstable_by
-noncomputable def check_fun_438 : ∀ {T : Type _} {K : Type _} {F : Type _} (opsfunctionFnMutFTupleShared0TKInst : core.ops.function.FnMut F T K) (cmpOrdInst : core.cmp.Ord K), Slice T → F → Result (Slice T) := @core.slice.Slice.sort_unstable_by_key
-noncomputable def check_fun_439 : ∀ {T : Type _}, Slice T → Result (Slice T) := @Slice.Insts.CoreSliceSlicePattern.as_slice
-noncomputable def check_fun_440 : ∀ {T : Type _} {N : Std.Usize}, Array T N → Result (Slice T) := @Array.Insts.CoreSliceSlicePattern.as_slice
-noncomputable def check_fun_441 : ∀ {F : Type _} (opsfunctionFnMutFTupleU8BoolInst : core.ops.function.FnMut F Std.U8 Bool), core.str.iter.Bytes → F → Result (Bool × core.str.iter.Bytes) := @core.str.iter.Bytes.Insts.CoreIterTraitsIteratorIteratorU8.all
-noncomputable def check_fun_442 : Str → Result core.str.iter.Bytes := @core.str.Str.bytes
-noncomputable def check_fun_443 : ∀ {F : Type _} {Clause0_Err : Type _} (traitsFromStrInst : core.str.traits.FromStr F Clause0_Err), Str → Result (core.result.Result F Clause0_Err) := @core.str.Str.parse
-noncomputable def check_fun_444 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpOrdInst : core.cmp.Ord W) (cmpOrdInst1 : core.cmp.Ord V) (cmpOrdInst2 : core.cmp.Ord U) (cmpOrdInst3 : core.cmp.Ord T), (W × V × U × T) → (W × V × U × T) → Result Ordering := @TupleWVUT.Insts.CoreCmpOrd.cmp
-noncomputable def check_fun_445 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T), (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.ge
-noncomputable def check_fun_446 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T), (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.gt
-noncomputable def check_fun_447 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T), (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.le
-noncomputable def check_fun_448 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T), (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.lt
-noncomputable def check_fun_449 : ∀ {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T), (W × V × U × T) → (W × V × U × T) → Result (Option Ordering) := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.partial_cmp
-noncomputable def check_fun_450 : ∀ {V : Type _} {U : Type _} {T : Type _} (cmpOrdInst : core.cmp.Ord V) (cmpOrdInst1 : core.cmp.Ord U) (cmpOrdInst2 : core.cmp.Ord T), (V × U × T) → (V × U × T) → Result Ordering := @TupleVUT.Insts.CoreCmpOrd.cmp
-noncomputable def check_fun_451 : ∀ {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T), (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.ge
-noncomputable def check_fun_452 : ∀ {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T), (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.gt
-noncomputable def check_fun_453 : ∀ {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T), (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.le
-noncomputable def check_fun_454 : ∀ {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T), (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.lt
-noncomputable def check_fun_455 : ∀ {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T), (V × U × T) → (V × U × T) → Result (Option Ordering) := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.partial_cmp
-noncomputable def check_fun_456 : ∀ {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd U U) (cmpPartialOrdInst1 : core.cmp.PartialOrd T T), (U × T) → (U × T) → Result Bool := @Pair.Insts.CoreCmpPartialOrdPair.le
-noncomputable def check_fun_457 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _}, std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.Keys K V) := @std.collections.hash.map.HashMap.keys
-noncomputable def check_fun_458 : ∀ {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher), std.collections.hash.map.HashMap K V S A → Std.Usize → Result (std.collections.hash.map.HashMap K V S A) := @std.collections.hash.map.HashMap.reserve
-noncomputable def check_fun_459 : ∀ {K : Type _} {V : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFPairBPairSharedAKSharedAVBInst : core.ops.function.FnMut F (B × (K × V)) B), std.collections.hash.map.Iter K V → B → F → Result B := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.fold
-noncomputable def check_fun_460 : ∀ {K : Type _} {V : Type _}, std.collections.hash.map.Iter K V → Result Std.Usize := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.count
-noncomputable def check_fun_461 : ∀ {K : Type _} {V : Type _} {U : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorUPairSharedAKSharedAVClause0_IntoIterInst : core.iter.traits.collect.IntoIterator U (K × V) Clause0_IntoIter), std.collections.hash.map.Iter K V → U → Result (core.iter.adapters.chain.Chain (std.collections.hash.map.Iter K V) Clause0_IntoIter) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.chain
-noncomputable def check_fun_462 : ∀ {K : Type _} {V : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBInst : core.ops.function.FnMut F (K × V) B), std.collections.hash.map.Iter K V → F → Result (core.iter.adapters.map.Map (std.collections.hash.map.Iter K V) F) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.map
-noncomputable def check_fun_463 : ∀ {K : Type _} {V : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst : core.ops.function.FnMut P1 (K × V) Bool), std.collections.hash.map.Iter K V → P1 → Result (core.iter.adapters.filter.Filter (std.collections.hash.map.Iter K V) P1) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.filter
-noncomputable def check_fun_464 : ∀ {K : Type _} {V : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst : core.ops.function.FnMut P1 (K × V) Bool), std.collections.hash.map.Iter K V → P1 → Result (core.iter.adapters.take_while.TakeWhile (std.collections.hash.map.Iter K V) P1) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.take_while
-noncomputable def check_fun_465 : ∀ {K : Type _} {V : Type _} {F : Type _} (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst : core.ops.function.FnMut F (K × V) Bool), std.collections.hash.map.Iter K V → F → Result (Bool × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.all
-noncomputable def check_fun_466 : ∀ {K : Type _} {V : Type _} {F : Type _} (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst : core.ops.function.FnMut F (K × V) Bool), std.collections.hash.map.Iter K V → F → Result (Bool × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.any
-noncomputable def check_fun_467 : ∀ {K : Type _} {V : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst : core.ops.function.FnMut P1 (K × V) Bool), std.collections.hash.map.Iter K V → P1 → Result ((Option (K × V)) × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.find
-noncomputable def check_fun_468 : ∀ {K : Type _} {V : Type _} {P1 : Type _} (coreopsfunctionFnMutPTuplePairSharedAKSharedAVBoolInst : core.ops.function.FnMut P1 (K × V) Bool), std.collections.hash.map.Iter K V → P1 → Result ((Option Std.Usize) × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.position
-noncomputable def check_fun_469 : ∀ {K : Type _} {V : Type _} (corecmpOrdPairSharedAKSharedAVInst : core.cmp.Ord (K × V)), std.collections.hash.map.Iter K V → Result (Option (K × V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.min
-noncomputable def check_fun_470 : ∀ {K : Type _} {V : Type _} {S : Type _} (coreitertraitsaccumSumSPairSharedAKSharedAVInst : core.iter.traits.accum.Sum S (K × V)), std.collections.hash.map.Iter K V → Result S := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.sum
-noncomputable def check_fun_471 : ∀ {K : Type _} {V : Type _}, std.collections.hash.map.Keys K V → Result ((Option K) × (std.collections.hash.map.Keys K V)) := @std.collections.hash.map.Keys.Insts.CoreIterTraitsIteratorIteratorSharedAK.next
-noncomputable def check_fun_472 : ∀ {K : Type _} (coreconvertAsRefKOsStrInst : core.convert.AsRef K std.ffi.os_str.OsStr), K → Result (Option std.ffi.os_str.OsString) := @std.env.var_os
-noncomputable def check_fun_473 : ∀ {T : Type _} (coreconvertAsRefTOsStrInst : core.convert.AsRef T std.ffi.os_str.OsStr), std.ffi.os_str.OsString → T → Result std.ffi.os_str.OsString := @std.ffi.os_str.OsString.push
-noncomputable def check_fun_474 : std.ffi.os_str.OsStr → Result std.ffi.os_str.OsString := @std.ffi.os_str.OsStr.to_os_string
-noncomputable def check_fun_475 : Str → Result std.ffi.os_str.OsStr := @Str.Insts.CoreConvertAsRefOsStr.as_ref
-noncomputable def check_fun_476 : String → Result std.ffi.os_str.OsStr := @alloc.string.String.Insts.CoreConvertAsRefOsStr.as_ref
-noncomputable def check_fun_477 : std.fs.File → Result (core.result.Result Unit core.io.error.Error) := @std.fs.File.sync_all
-noncomputable def check_fun_478 : std.fs.File → Result ((core.result.Result Unit core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoWriteWrite.flush
-noncomputable def check_fun_479 : std.fs.File → Slice Std.U8 → Result ((core.result.Result Std.Usize core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoWriteWrite.write
-noncomputable def check_fun_480 : std.fs.File → Slice Std.U8 → Result ((core.result.Result Unit core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoWriteWrite.write_all
-noncomputable def check_fun_481 : std.fs.File → Result ((core.result.Result Std.U64 core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoSeekSeek.stream_position
-noncomputable def check_fun_482 : std.fs.File → core.io.seek.SeekFrom → Result ((core.result.Result Std.U64 core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoSeekSeek.seek
-noncomputable def check_fun_483 : Result std.fs.OpenOptions := @std.fs.OpenOptions.new
-noncomputable def check_fun_484 : std.fs.OpenOptions → Bool → Result (std.fs.OpenOptions × (std.fs.OpenOptions → std.fs.OpenOptions)) := @std.fs.OpenOptions.write
-noncomputable def check_fun_485 : std.fs.OpenOptions → Bool → Result (std.fs.OpenOptions × (std.fs.OpenOptions → std.fs.OpenOptions)) := @std.fs.OpenOptions.create_new
-noncomputable def check_fun_486 : ∀ {P1 : Type _} (coreconvertAsRefPPathInst : core.convert.AsRef P1 std.path.Path), std.fs.OpenOptions → P1 → Result (core.result.Result std.fs.File core.io.error.Error) := @std.fs.OpenOptions.open
-noncomputable def check_fun_487 : ∀ {P1 : Type _} (coreconvertAsRefPPathInst : core.convert.AsRef P1 std.path.Path), P1 → Result (core.result.Result Unit core.io.error.Error) := @std.fs.remove_file
-noncomputable def check_fun_488 : ∀ {P1 : Type _} {Q : Type _} (coreconvertAsRefPPathInst : core.convert.AsRef P1 std.path.Path) (coreconvertAsRefQPathInst : core.convert.AsRef Q std.path.Path), P1 → Q → Result (core.result.Result Unit core.io.error.Error) := @std.fs.rename
-noncomputable def check_fun_489 : core.fmt.Arguments → Result Unit := @std.io.stdio._eprint
-noncomputable def check_fun_490 : std.ffi.os_str.OsString → Result std.path.PathBuf := @std.path.PathBuf.Insts.CoreConvertFromOsString.from
-noncomputable def check_fun_491 : std.path.Path → Result std.ffi.os_str.OsStr := @std.path.Path.as_os_str
-noncomputable def check_fun_492 : std.path.Path → Result std.path.Path := @std.path.Path.Insts.CoreConvertAsRefPath.as_ref
-noncomputable def check_fun_493 : std.path.PathBuf → Result std.path.Path := @std.path.PathBuf.Insts.CoreConvertAsRefPath.as_ref
-noncomputable def check_fun_494 : Result Std.U32 := @std.process.id
-noncomputable def check_fun_495 : ∀ {T : Type _}, std.sync.mpsc.SyncSender T → T → Result (core.result.Result Unit (std.sync.mpsc.SendError T)) := @std.sync.mpsc.SyncSender.send
-noncomputable def check_fun_496 : ∀ {T : Type _}, std.sync.mpsc.Receiver T → Result (core.result.Result T std.sync.mpsc.TryRecvError) := @std.sync.mpsc.Receiver.try_recv
-noncomputable def check_fun_497 : ∀ {T : Type _}, std.sync.once_lock.OnceLock T → Result ((Option T) × (Option T → std.sync.once_lock.OnceLock T)) := @std.sync.once_lock.OnceLock.get_mut
-noncomputable def check_fun_498 : ∀ {T : Type _}, std.sync.once_lock.OnceLock T → Result ((Option T) × (std.sync.once_lock.OnceLock T)) := @std.sync.once_lock.OnceLock.take
-noncomputable def check_fun_499 : ∀ {T : Type _}, T → Result (std.sync.poison.mutex.Mutex T) := @std.sync.poison.mutex.Mutex.new
-noncomputable def check_fun_500 : ∀ {T : Type _}, std.sync.poison.mutex.MutexGuard T → Result T := @std.sync.poison.mutex.MutexGuard.Insts.CoreOpsDerefDeref.deref
-noncomputable def check_fun_501 : ∀ {B : Type _} {Clause0_Owned : Type _} (ToOwnedInst : alloc.borrow.ToOwned B Clause0_Owned), alloc.borrow.Cow B Clause0_Owned → Result B := @alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref
-noncomputable def check_fun_502 : ∀ {B : Type _} {C : Type _} {Clause1_Owned : Type _} {Clause2_Owned : Type _} (corecmpPartialEqInst : core.cmp.PartialEq B C) (ToOwnedInst : alloc.borrow.ToOwned B Clause1_Owned) (ToOwnedInst1 : alloc.borrow.ToOwned C Clause2_Owned), alloc.borrow.Cow B Clause1_Owned → alloc.borrow.Cow C Clause2_Owned → Result Bool := @alloc.borrow.Cow.Insts.CoreCmpPartialEqCow.eq
-noncomputable def check_fun_503 : ∀ {B : Type _} {Clause1_Owned : Type _} (corefmtDisplayInst : core.fmt.Display B) (ToOwnedInst : alloc.borrow.ToOwned B Clause1_Owned) (corefmtDisplayInst1 : core.fmt.Display Clause1_Owned), alloc.borrow.Cow B Clause1_Owned → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.borrow.Cow.Insts.CoreFmtDisplay.fmt
-noncomputable def check_fun_504 : alloc.borrow.Cow Str String → Result Str := @BoxStr.Insts.CoreConvertFromCow0StrString.from
-noncomputable def check_fun_505 : ∀ {T : Type _} (A : Type _), Slice T → Result (core.slice.iter.Iter T) := @SharedABoxSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
-noncomputable def check_fun_506 : ∀ {T : Type _} (A : Type _) (corefmtDebugInst : core.fmt.Debug T), T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Box.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_507 : ∀ (T : Type _), Result (alloc.collections.vec_deque.VecDeque T alloc.alloc.Global) := @alloc.collections.vec_deque.VecDequeTGlobal.new
-noncomputable def check_fun_508 : ∀ {T : Type _} {A : Type _}, alloc.collections.vec_deque.VecDeque T A → Result ((Option T) × (alloc.collections.vec_deque.VecDeque T A)) := @alloc.collections.vec_deque.VecDeque.pop_front
-noncomputable def check_fun_509 : ∀ {W : Type _} (coreiowriteWriteInst : core.io.write.Write W), Std.Usize → W → Result (alloc.io.buffered.bufwriter.BufWriter W) := @alloc.io.buffered.bufwriter.BufWriter.with_capacity
-noncomputable def check_fun_510 : ∀ {W : Type _} (coreiowriteWriteInst : core.io.write.Write W), alloc.io.buffered.bufwriter.BufWriter W → Result (core.result.Result W (alloc.io.buffered.IntoInnerError (alloc.io.buffered.bufwriter.BufWriter W))) := @alloc.io.buffered.bufwriter.BufWriter.into_inner
-noncomputable def check_fun_511 : ∀ {W : Type _} (coreiowriteWriteInst : core.io.write.Write W), alloc.io.buffered.bufwriter.BufWriter W → Result ((core.result.Result Unit core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.flush
-noncomputable def check_fun_512 : ∀ {W : Type _} (coreiowriteWriteInst : core.io.write.Write W), alloc.io.buffered.bufwriter.BufWriter W → Slice Std.U8 → Result ((core.result.Result Unit core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write_all
-noncomputable def check_fun_513 : ∀ {W : Type _} (coreiowriteWriteInst : core.io.write.Write W), alloc.io.buffered.bufwriter.BufWriter W → Slice Std.U8 → Result ((core.result.Result Std.Usize core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write
-noncomputable def check_fun_514 : ∀ {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) (coreioseekSeekInst : core.io.seek.Seek W), alloc.io.buffered.bufwriter.BufWriter W → core.io.seek.SeekFrom → Result ((core.result.Result Std.U64 core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.seek
-noncomputable def check_fun_515 : ∀ {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) (coreioseekSeekInst : core.io.seek.Seek W), alloc.io.buffered.bufwriter.BufWriter W → Result ((core.result.Result Std.U64 core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.stream_position
-noncomputable def check_fun_516 : ∀ {W : Type _}, alloc.io.buffered.IntoInnerError W → Result core.io.error.Error := @alloc.io.buffered.IntoInnerError.into_error
-noncomputable def check_fun_517 : ∀ {Self : Type _} (ReadInst : alloc.io.read.Read Self), Self → Slice Std.U8 → Result ((core.result.Result Std.Usize core.io.error.Error) × Self × (Slice Std.U8)) := @alloc.io.read.Read.read.default
-noncomputable def check_fun_518 : ∀ {T : Type _} {F : Type _} (coreopsfunctionFnMutFPairShared0TSharedTOrderingInst : core.ops.function.FnMut F (T × T) Ordering), Slice T → F → Result (Slice T) := @alloc.slice.Slice.sort_by
-noncomputable def check_fun_519 : String → Str → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqShared0Str.ne
-noncomputable def check_fun_520 : alloc.borrow.Cow Str String → Str → Result Bool := @alloc.borrow.Cow0StrString.Insts.CoreCmpPartialEqStr.ne
-noncomputable def check_fun_521 : alloc.borrow.Cow Str String → Str → Result Bool := @alloc.borrow.Cow0StrString.Insts.CoreCmpPartialEqStr.eq
-noncomputable def check_fun_522 : String → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.string.String.Insts.CoreFmtDisplay.fmt
-noncomputable def check_fun_523 : String → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.string.String.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_524 : Str → Result String := @alloc.string.String.Insts.CoreConvertFromBoxStr.from
-noncomputable def check_fun_525 : ∀ {T : Type _} (A : Type _), alloc.sync.Arc T → Result Std.Usize := @alloc.sync.Arc.strong_count
-noncomputable def check_fun_526 : ∀ {T : Type _} (A : Type _), alloc.sync.Arc T → alloc.sync.Arc T → Result Bool := @alloc.sync.Arc.ptr_eq
-noncomputable def check_fun_527 : ∀ {T : Type _} (A : Type _) (corefmtDebugInst : core.fmt.Debug T), alloc.sync.Arc T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.sync.Arc.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_528 : ∀ (T : Type _), Unit → Unit → Result (alloc.vec.Vec T) := @alloc.vec.Vec.new.Insts.CoreOpsFunctionFnOnceTupleVec.call_once
-noncomputable def check_fun_529 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → Result Std.Usize := @alloc.vec.Vec.capacity
-noncomputable def check_fun_530 : ∀ {T : Type _} (A : Type _), alloc.vec.Vec T → alloc.vec.Vec T → Result ((alloc.vec.Vec T) × (alloc.vec.Vec T)) := @alloc.vec.Vec.append
-noncomputable def check_fun_531 : Std.U8 → Slice Std.U8 → Result (Option Std.Usize) := @memchr.memchr.memchr
-noncomputable def check_fun_532 : Std.U8 → Slice Std.U8 → Result (Option Std.Usize) := @memchr.memchr.memrchr
-noncomputable def check_fun_533 : mimalloc.MiMalloc → core.alloc.layout.Layout → Result (MutRawPtr Std.U8) := @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.alloc
-noncomputable def check_fun_534 : mimalloc.MiMalloc → core.alloc.layout.Layout → Result (MutRawPtr Std.U8) := @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.alloc_zeroed
-noncomputable def check_fun_535 : mimalloc.MiMalloc → MutRawPtr Std.U8 → core.alloc.layout.Layout → Result Unit := @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.dealloc
-noncomputable def check_fun_536 : mimalloc.MiMalloc → MutRawPtr Std.U8 → core.alloc.layout.Layout → Std.Usize → Result (MutRawPtr Std.U8) := @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.realloc
-noncomputable def check_fun_537 : Str → Result (core.result.Result num_bigint.biguint.BigUint num_bigint.ParseBigIntError) := @num_bigint.biguint.BigUint.Insts.CoreStrTraitsFromStrParseBigIntError.from_str
-noncomputable def check_fun_538 : num_bigint.biguint.BigUint → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @num_bigint.biguint.BigUint.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_539 : num_bigint.biguint.BigUint → Result (alloc.vec.Vec Std.U8) := @num_bigint.biguint.BigUint.to_bytes_le
-noncomputable def check_fun_540 : num_bigint.ParseBigIntError → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @num_bigint.ParseBigIntError.Insts.CoreFmtDebug.fmt
-noncomputable def check_fun_541 : flat.Mapped → Result flat.Mapped := @flat.Mapped.Insts.CoreCloneClone.clone
-noncomputable def check_fun_542 : Slice Std.U8 → Result (Array Std.U8 32#usize) := @parse.artifact.io.section_hash
-noncomputable def check_fun_543 : ∀ {T : Type _}, parse.checkers.Handle T → Result (core.result.Result T std.sync.mpsc.RecvError) := @parse.checkers.Handle.wait
-noncomputable def check_fun_544 : ∀ {T : Type _} {T1 : Type _} (coreopsfunctionFnOnceT1TuplePairTBoolInst : core.ops.function.FnOnce T1 Unit (T × Bool)), T1 → Result (core.result.Result (parse.checkers.Handle T) core.io.error.Error) := @parse.checkers.run
-noncomputable def check_fun_545 : ∀ {S : Type _} {O : Type _} {R : Type _} {F : Type _} (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O) (R × O)), S → O → F → Result ((core.result.Result R Unit) × O) := @parse.catch_worker
-noncomputable def check_fun_546 : Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize)) → Std.Usize → Result (Option (Std.Usize × Std.Usize)) := @parse.claim_range
-noncomputable def check_fun_547 : core.sync.atomic.Atomic Std.U64 (core.sync.atomic.private.Align8 Std.U64) → Result (Option Std.U64) := @parse.transaction.next_checkpoint
-noncomputable def check_fun_548 : Result (core.sync.atomic.Atomic Std.U64 (core.sync.atomic.private.Align8 Std.U64)) := @parse.transaction.CHECKPOINTS
-noncomputable def check_fun_549 : Str → Result core.io.error.Error := @flat.bad
-noncomputable def check_fun_550 : Result Std.U64 := @flat.fingerprint
-noncomputable def check_fun_551 : alloc.sync.Arc (Dyn (fun _dyn => core.convert.AsRef _dyn (Slice Std.U8))) → Result flat.Mapped := @flat.Mapped.new
-noncomputable def check_fun_552 : flat.Mapped → Result ((Slice Std.U8) × Bool) := @flat.observe
-noncomputable def check_fun_553 : flat.Rejection → Result core.io.error.Error := @flat.Rejection.into_io
-noncomputable def check_fun_554 : json.Elements → Result Std.Usize := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.count
-noncomputable def check_fun_555 : ∀ {U : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorUValueClause0_IntoIterInst : core.iter.traits.collect.IntoIterator U json.Value Clause0_IntoIter), json.Elements → U → Result (core.iter.adapters.chain.Chain json.Elements Clause0_IntoIter) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.chain
-noncomputable def check_fun_556 : ∀ {B : Type _} {F : Type _} (coreopsfunctionFnMutFTupleValueBInst : core.ops.function.FnMut F json.Value B), json.Elements → F → Result (core.iter.adapters.map.Map json.Elements F) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.map
-noncomputable def check_fun_557 : ∀ {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAValueBoolInst : core.ops.function.FnMut P1 json.Value Bool), json.Elements → P1 → Result (core.iter.adapters.filter.Filter json.Elements P1) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.filter
-noncomputable def check_fun_558 : ∀ {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAValueBoolInst : core.ops.function.FnMut P1 json.Value Bool), json.Elements → P1 → Result (core.iter.adapters.take_while.TakeWhile json.Elements P1) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.take_while
-noncomputable def check_fun_559 : ∀ {B : Type _} {F : Type _} (coreopsfunctionFnMutFPairBValueBInst : core.ops.function.FnMut F (B × json.Value) B), json.Elements → B → F → Result B := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.fold
-noncomputable def check_fun_560 : ∀ {F : Type _} (coreopsfunctionFnMutFTupleValueBoolInst : core.ops.function.FnMut F json.Value Bool), json.Elements → F → Result (Bool × json.Elements) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.all
-noncomputable def check_fun_561 : ∀ {F : Type _} (coreopsfunctionFnMutFTupleValueBoolInst : core.ops.function.FnMut F json.Value Bool), json.Elements → F → Result (Bool × json.Elements) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.any
-noncomputable def check_fun_562 : ∀ {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAValueBoolInst : core.ops.function.FnMut P1 json.Value Bool), json.Elements → P1 → Result ((Option json.Value) × json.Elements) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.find
-noncomputable def check_fun_563 : ∀ {P1 : Type _} (coreopsfunctionFnMutPTupleValueBoolInst : core.ops.function.FnMut P1 json.Value Bool), json.Elements → P1 → Result ((Option Std.Usize) × json.Elements) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.position
-noncomputable def check_fun_564 : ∀ (corecmpOrdValueInst : core.cmp.Ord json.Value), json.Elements → Result (Option json.Value) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.min
-noncomputable def check_fun_565 : ∀ {S : Type _} (coreitertraitsaccumSumSValueInst : core.iter.traits.accum.Sum S json.Value), json.Elements → Result S := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.sum
-noncomputable def check_fun_566 : ∀ {T0 : Type _} {T1 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (coreopsfunctionFnMutT1TupleSharedSliceU8ResultTupleErrorDiagnosticInst : core.ops.function.FnMut T1 (Slice Std.U8) (core.result.Result Unit (error_ast.Error error.Diagnostic))), T0 → T1 → Result (core.result.Result Unit (error_ast.Error error.Diagnostic)) := @ingest.blocks
-noncomputable def check_fun_567 : ∀ {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (allocioreadReadInst1 : alloc.io.read.Read T0), T0 → parse.Input.read_inner.closure T0 → Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) × (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0)) := @ingest.blocksT0read_innerclosure
-noncomputable def check_fun_568 : Result (core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1 Std.U8)) := @limits.NEVER
-noncomputable def check_fun_569 : Result (std.thread.local.LocalKey (core.cell.Cell limits.Limits)) := @limits.DECLARING
-noncomputable def check_fun_570 : ∀ {T : Type _} {T1 : Type _} (coreopsfunctionFnOnceT1TupleTInst : core.ops.function.FnOnce T1 Unit T), Std.U64 → Std.U32 → core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1 Std.U8) → T1 → Result T := @limits.with_limits
-noncomputable def check_fun_571 : limits.CancelToken → Result limits.CancelToken := @limits.CancelToken.Insts.CoreCloneClone.clone
-noncomputable def check_fun_572 : Result Unit := @main
-noncomputable def check_fun_573 : Str → Result core.io.error.Error := @snapshot.thaw.refused
-noncomputable def check_fun_574 : parse.Input → Slice Std.U8 → Std.U64 → Bool → Bool → String → Result (Bool × parse.Input × (Slice Std.U8) × Std.U64 × String) := @parse.Input.fast_lines_block
-noncomputable def check_fun_575 : parse.Input → Slice Std.U8 → Bool → Bool → String → Result ((Option ((Slice Std.U8) × Bool)) × parse.Input × String) := @parse.Input.fast_line_other
-noncomputable def check_fun_576 : std.path.Path → Result std.path.PathBuf := @snapshot.path
+example : @check_fun_150 = @core.ops.range.RangeUsize.Insts.CoreIterTraitsExact_sizeExactSizeIteratorUsize.len := rfl
+noncomputable def check_fun_151 {I : Type _} (iteratorIteratorIUsizeInst : core.iter.traits.iterator.Iterator I Std.Usize) : I → Result Std.Usize := @Usize.Insts.CoreIterTraitsAccumSumUsize.sum I iteratorIteratorIUsizeInst
+example : @check_fun_151 = @Usize.Insts.CoreIterTraitsAccumSumUsize.sum := rfl
+noncomputable def check_fun_152 {T : Type _} : core.marker.PhantomData T → Result (core.marker.PhantomData T) := @core.marker.PhantomData.Insts.CoreCloneClone.clone T
+example : @check_fun_152 = @core.marker.PhantomData.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_153 (T : Type _) : Result Std.Usize := @core.mem.size_of T
+example : @check_fun_153 = @core.mem.size_of := rfl
+noncomputable def check_fun_154 {T : Type _} : T → Result Std.Usize := @core.mem.size_of_val T
+example : @check_fun_154 = @core.mem.size_of_val := rfl
+noncomputable def check_fun_155 {T : Type _} (defaultDefaultInst : core.default.Default T) : T → Result (T × T) := @core.mem.take T defaultDefaultInst
+example : @check_fun_155 = @core.mem.take := rfl
+noncomputable def check_fun_156 {T : Type _} : T → Result Unit := @core.mem.drop T
+example : @check_fun_156 = @core.mem.drop := rfl
+noncomputable def check_fun_157 {T : Type _} : Unit → T → Result Unit := @core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple.call_once T
+example : @check_fun_157 = @core.mem.drop.Insts.CoreOpsFunctionFnOnceTupleTTuple.call_once := rfl
+noncomputable def check_fun_158 : core.num.error.TryFromIntError → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt
+example : @check_fun_158 = @core.num.error.TryFromIntError.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_159 : Std.U8 → Result Bool := @core.num.U8.is_ascii_digit
+example : @check_fun_159 = @core.num.U8.is_ascii_digit := rfl
+noncomputable def check_fun_160 : Unit → Std.U8 → Result (Bool × Unit) := @core.num.U8.is_ascii_digit.Insts.CoreOpsFunctionFnMutTupleShared0U8Bool.call_mut
+example : @check_fun_160 = @core.num.U8.is_ascii_digit.Insts.CoreOpsFunctionFnMutTupleShared0U8Bool.call_mut := rfl
+noncomputable def check_fun_161 : Unit → Std.U8 → Result Bool := @core.num.U8.is_ascii_digit.Insts.CoreOpsFunctionFnOnceTupleShared0U8Bool.call_once
+example : @check_fun_161 = @core.num.U8.is_ascii_digit.Insts.CoreOpsFunctionFnOnceTupleShared0U8Bool.call_once := rfl
+noncomputable def check_fun_162 : Std.U32 → Std.U32 → Result Std.U32 := @core.num.U32.saturating_mul
+example : @check_fun_162 = @core.num.U32.saturating_mul := rfl
+noncomputable def check_fun_163 : Std.U64 → Result Std.U32 := @core.num.U64.trailing_zeros
+example : @check_fun_163 = @core.num.U64.trailing_zeros := rfl
+noncomputable def check_fun_164 : Std.U64 → Result Std.U32 := @core.num.U64.count_ones
+example : @check_fun_164 = @core.num.U64.count_ones := rfl
+noncomputable def check_fun_165 : Std.U64 → Std.U64 → Result Std.U64 := @core.num.U64.div_ceil
+example : @check_fun_165 = @core.num.U64.div_ceil := rfl
+noncomputable def check_fun_166 : Std.Usize → Result (Option Std.Usize) := @core.num.Usize.checked_next_power_of_two
+example : @check_fun_166 = @core.num.Usize.checked_next_power_of_two := rfl
+noncomputable def check_fun_167 : Unit → Std.Usize → Result (Option Std.Usize) := @core.num.Usize.checked_next_power_of_two.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize.call_once
+example : @check_fun_167 = @core.num.Usize.checked_next_power_of_two.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionUsize.call_once := rfl
+noncomputable def check_fun_168 : Std.Usize → Std.Usize → Result Std.Usize := @core.num.Usize.saturating_mul
+example : @check_fun_168 = @core.num.Usize.saturating_mul := rfl
+noncomputable def check_fun_169 : Std.Usize → Result Std.Usize := @core.num.Usize.next_power_of_two
+example : @check_fun_169 = @core.num.Usize.next_power_of_two := rfl
+noncomputable def check_fun_170 : Std.Usize → Std.Usize → Result Std.Usize := @core.num.Usize.div_ceil
+example : @check_fun_170 = @core.num.Usize.div_ceil := rfl
+noncomputable def check_fun_171 : Std.Usize → Result Std.U32 := @core.num.Usize.trailing_zeros
+example : @check_fun_171 = @core.num.Usize.trailing_zeros := rfl
+noncomputable def check_fun_172 : Str → Result (core.result.Result Std.U64 core.num.error.ParseIntError) := @U64.Insts.CoreStrTraitsFromStrParseIntError.from_str
+example : @check_fun_172 = @U64.Insts.CoreStrTraitsFromStrParseIntError.from_str := rfl
+noncomputable def check_fun_173 : core.num.niche_types.NonZeroUsizeInner → Result core.num.niche_types.NonZeroUsizeInner := @core.num.niche_types.NonZeroUsizeInner.Insts.CoreCloneClone.clone
+example : @check_fun_173 = @core.num.niche_types.NonZeroUsizeInner.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_174 {T : Type _} {Clause0_NonZeroInner : Type _} (ZeroablePrimitiveInst : core.num.nonzero.ZeroablePrimitive T Clause0_NonZeroInner) : core.num.nonzero.NonZero T Clause0_NonZeroInner → Result T := @core.num.nonzero.NonZero.get T Clause0_NonZeroInner ZeroablePrimitiveInst
+example : @check_fun_174 = @core.num.nonzero.NonZero.get := rfl
+noncomputable def check_fun_175 : Std.Usize → Std.Usize → Result Std.Usize := @Shared1Usize.Insts.CoreOpsArithAddShared0UsizeUsize.add
+example : @check_fun_175 = @Shared1Usize.Insts.CoreOpsArithAddShared0UsizeUsize.add := rfl
+noncomputable def check_fun_176 : Std.Usize → Std.Usize → Result Std.Usize := @Usize.Insts.CoreOpsArithAddShared0UsizeUsize.add
+example : @check_fun_176 = @Usize.Insts.CoreOpsArithAddShared0UsizeUsize.add := rfl
+noncomputable def check_fun_177 : Std.U64 → Std.U64 → Result Std.U64 := @Shared0U64.Insts.CoreOpsBitBitAndU64U64.bitand
+example : @check_fun_177 = @Shared0U64.Insts.CoreOpsBitBitAndU64U64.bitand := rfl
+noncomputable def check_fun_178 : Std.U64 → Std.U32 → Result Std.U64 := @U64.Insts.CoreOpsBitShlShared0U32U64.shl
+example : @check_fun_178 = @U64.Insts.CoreOpsBitShlShared0U32U64.shl := rfl
+noncomputable def check_fun_179 : Std.U128 → Std.I32 → Result Std.U128 := @Shared0U128.Insts.CoreOpsBitShrI32U128.shr
+example : @check_fun_179 = @Shared0U128.Insts.CoreOpsBitShrI32U128.shr := rfl
+noncomputable def check_fun_180 {A : Type _} {F : Type _} {Clause0_Clause0_Clause0_Output : Type _} (FnInst : core.ops.function.Fn F A Clause0_Clause0_Clause0_Output) : F → A → Result Clause0_Clause0_Clause0_Output := @Shared0F.Insts.CoreOpsFunctionFnOnce.call_once A F Clause0_Clause0_Clause0_Output FnInst
+example : @check_fun_180 = @Shared0F.Insts.CoreOpsFunctionFnOnce.call_once := rfl
+noncomputable def check_fun_181 {A : Type _} {F : Type _} {Clause0_Clause0_Clause0_Output : Type _} (FnInst : core.ops.function.Fn F A Clause0_Clause0_Clause0_Output) : F → A → Result (Clause0_Clause0_Clause0_Output × F) := @Shared0F.Insts.CoreOpsFunctionFnMut.call_mut A F Clause0_Clause0_Clause0_Output FnInst
+example : @check_fun_181 = @Shared0F.Insts.CoreOpsFunctionFnMut.call_mut := rfl
+noncomputable def check_fun_182 {A : Type _} {F : Type _} {Clause0_Clause0_Clause0_Output : Type _} (FnInst : core.ops.function.Fn F A Clause0_Clause0_Clause0_Output) : F → A → Result Clause0_Clause0_Clause0_Output := @Shared0F.Insts.CoreOpsFunctionFn.call A F Clause0_Clause0_Clause0_Output FnInst
+example : @check_fun_182 = @Shared0F.Insts.CoreOpsFunctionFn.call := rfl
+noncomputable def check_fun_183 {Idx : Type _} (cloneCloneInst : core.clone.Clone Idx) : core.ops.range.Range Idx → Result (core.ops.range.Range Idx) := @core.ops.range.Range.Insts.CoreCloneClone.clone Idx cloneCloneInst
+example : @check_fun_183 = @core.ops.range.Range.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_184 {Idx : Type _} {U : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd Idx Idx) (cmpPartialOrdInst1 : core.cmp.PartialOrd Idx U) (cmpPartialOrdInst2 : core.cmp.PartialOrd U Idx) : core.ops.range.Range Idx → U → Result Bool := @core.ops.range.Range.contains Idx U cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2
+example : @check_fun_184 = @core.ops.range.Range.contains := rfl
+noncomputable def check_fun_185 {Idx : Type _} {U : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd Idx Idx) (cmpPartialOrdInst1 : core.cmp.PartialOrd Idx U) (cmpPartialOrdInst2 : core.cmp.PartialOrd U Idx) : core.ops.range.RangeInclusive Idx → U → Result Bool := @core.ops.range.RangeInclusive.contains Idx U cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2
+example : @check_fun_185 = @core.ops.range.RangeInclusive.contains := rfl
+noncomputable def check_fun_186 (T : Type _) : core.ops.range.RangeFull → Result (core.ops.range.Bound T) := @core.ops.range.RangeFull.Insts.CoreOpsRangeRangeBounds.end_bound T
+example : @check_fun_186 = @core.ops.range.RangeFull.Insts.CoreOpsRangeRangeBounds.end_bound := rfl
+noncomputable def check_fun_187 (T : Type _) : core.ops.range.RangeFull → Result (core.ops.range.Bound T) := @core.ops.range.RangeFull.Insts.CoreOpsRangeRangeBounds.start_bound T
+example : @check_fun_187 = @core.ops.range.RangeFull.Insts.CoreOpsRangeRangeBounds.start_bound := rfl
+noncomputable def check_fun_188 {T : Type _} : core.ops.range.RangeFrom T → Result (core.ops.range.Bound T) := @core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.end_bound T
+example : @check_fun_188 = @core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.end_bound := rfl
+noncomputable def check_fun_189 {T : Type _} : core.ops.range.RangeFrom T → Result (core.ops.range.Bound T) := @core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.start_bound T
+example : @check_fun_189 = @core.ops.range.RangeFrom.Insts.CoreOpsRangeRangeBounds.start_bound := rfl
+noncomputable def check_fun_190 {T : Type _} : core.ops.range.Range T → Result (core.ops.range.Bound T) := @core.ops.range.Range.Insts.CoreOpsRangeRangeBounds.end_bound T
+example : @check_fun_190 = @core.ops.range.Range.Insts.CoreOpsRangeRangeBounds.end_bound := rfl
+noncomputable def check_fun_191 {T : Type _} : core.ops.range.Range T → Result (core.ops.range.Bound T) := @core.ops.range.Range.Insts.CoreOpsRangeRangeBounds.start_bound T
+example : @check_fun_191 = @core.ops.range.Range.Insts.CoreOpsRangeRangeBounds.start_bound := rfl
+noncomputable def check_fun_192 {T : Type _} (cloneCloneInst : core.clone.Clone T) : Option T → Result (Option T) := @core.option.Option.Insts.CoreCloneClone.clone T cloneCloneInst
+example : @check_fun_192 = @core.option.Option.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_193 {T : Type _} (fmtDebugInst : core.fmt.Debug T) : Option T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.option.Option.Insts.CoreFmtDebug.fmt T fmtDebugInst
+example : @check_fun_193 = @core.option.Option.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_194 {T : Type _} {__H : Type _} (hashHashInst : core.hash.Hash T) (hashHasherInst : core.hash.Hasher __H) : Option T → __H → Result __H := @core.option.Option.Insts.CoreHashHash.hash T __H hashHashInst hashHasherInst
+example : @check_fun_194 = @core.option.Option.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_195 {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq T T) : Option T → Option T → Result Bool := @core.option.Option.Insts.CoreCmpPartialEqOption.eq T cmpPartialEqInst
+example : @check_fun_195 = @core.option.Option.Insts.CoreCmpPartialEqOption.eq := rfl
+noncomputable def check_fun_196 {T : Type _} : T → Result (Option T) := @core.option.Option.Some.constructor T
+example : @check_fun_196 = @core.option.Option.Some.constructor := rfl
+noncomputable def check_fun_197 {T : Type _} : Unit → T → Result (Option T) := @core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption.call_once T
+example : @check_fun_197 = @core.option.Option.Some.Insts.CoreOpsFunctionFnOnceTupleTOption.call_once := rfl
+noncomputable def check_fun_198 {T0 : Type _} : Option T0 → Bool := @core.option.Option.is_some0Mut1T0 T0
+example : @check_fun_198 = @core.option.Option.is_some0Mut1T0 := rfl
+noncomputable def check_fun_199 {T : Type _} {T1 : Type _} (opsfunctionFnOnceT1TupleTBoolInst : core.ops.function.FnOnce T1 T Bool) : Option T → T1 → Result Bool := @core.option.Option.is_none_or T T1 opsfunctionFnOnceT1TupleTBoolInst
+example : @check_fun_199 = @core.option.Option.is_none_or := rfl
+noncomputable def check_fun_200 {T : Type _} : Option T → Result (Option T) := @core.option.Option.as_ref T
+example : @check_fun_200 = @core.option.Option.as_ref := rfl
+noncomputable def check_fun_201 {T : Type _} : Option T → Result ((Option T) × (Option T → Option T)) := @core.option.Option.as_mut T
+example : @check_fun_201 = @core.option.Option.as_mut := rfl
+noncomputable def check_fun_202 {T0 : Type _} : Option T0 → Str → Result (T0 × (T0 → Option T0)) := @core.option.Option.expect0Mut1T0 T0
+example : @check_fun_202 = @core.option.Option.expect0Mut1T0 := rfl
+noncomputable def check_fun_203 {T0 : Type _} : Option T0 → Result (T0 × (T0 → Option T0)) := @core.option.Option.unwrapMut0T0 T0
+example : @check_fun_203 = @core.option.Option.unwrapMut0T0 := rfl
+noncomputable def check_fun_204 {T : Type _} {F : Type _} (opsfunctionFnOnceFTupleTInst : core.ops.function.FnOnce F Unit T) : Option T → F → Result T := @core.option.Option.unwrap_or_else T F opsfunctionFnOnceFTupleTInst
+example : @check_fun_204 = @core.option.Option.unwrap_or_else := rfl
+noncomputable def check_fun_205 {T : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTUInst : core.ops.function.FnOnce F T U) : Option T → U → F → Result U := @core.option.Option.map_or T U F opsfunctionFnOnceFTupleTUInst
+example : @check_fun_205 = @core.option.Option.map_or := rfl
+noncomputable def check_fun_206 {T : Type _} {U : Type _} {D : Type _} {F : Type _} (opsfunctionFnOnceDTupleUInst : core.ops.function.FnOnce D Unit U) (opsfunctionFnOnceFTupleTUInst : core.ops.function.FnOnce F T U) : Option T → D → F → Result U := @core.option.Option.map_or_else T U D F opsfunctionFnOnceDTupleUInst opsfunctionFnOnceFTupleTUInst
+example : @check_fun_206 = @core.option.Option.map_or_else := rfl
+noncomputable def check_fun_207 {T : Type _} {E : Type _} {F : Type _} (opsfunctionFnOnceFTupleEInst : core.ops.function.FnOnce F Unit E) : Option T → F → Result (core.result.Result T E) := @core.option.Option.ok_or_else T E F opsfunctionFnOnceFTupleEInst
+example : @check_fun_207 = @core.option.Option.ok_or_else := rfl
+noncomputable def check_fun_208 {T : Type _} {Clause0_Target : Type _} (opsderefDerefInst : core.ops.deref.Deref T Clause0_Target) : Option T → Result (Option Clause0_Target) := @core.option.Option.as_deref T Clause0_Target opsderefDerefInst
+example : @check_fun_208 = @core.option.Option.as_deref := rfl
+noncomputable def check_fun_209 {T : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTOptionInst : core.ops.function.FnOnce F T (Option U)) : Option T → F → Result (Option U) := @core.option.Option.and_then T U F opsfunctionFnOnceFTupleTOptionInst
+example : @check_fun_209 = @core.option.Option.and_then := rfl
+noncomputable def check_fun_210 {T : Type _} {P1 : Type _} (opsfunctionFnOncePTupleSharedTBoolInst : core.ops.function.FnOnce P1 T Bool) : Option T → P1 → Result (Option T) := @core.option.Option.filter T P1 opsfunctionFnOncePTupleSharedTBoolInst
+example : @check_fun_210 = @core.option.Option.filter := rfl
+noncomputable def check_fun_211 {T : Type _} : Option T → Option T → Result (Option T) := @core.option.Option.or T
+example : @check_fun_211 = @core.option.Option.or := rfl
+noncomputable def check_fun_212 {T : Type _} {F : Type _} (opsfunctionFnOnceFTupleOptionInst : core.ops.function.FnOnce F Unit (Option T)) : Option T → F → Result (Option T) := @core.option.Option.or_else T F opsfunctionFnOnceFTupleOptionInst
+example : @check_fun_212 = @core.option.Option.or_else := rfl
+noncomputable def check_fun_213 {T : Type _} {F : Type _} (opsfunctionFnOnceFTupleTInst : core.ops.function.FnOnce F Unit T) : Option T → F → Result (T × (T → Option T)) := @core.option.Option.get_or_insert_with T F opsfunctionFnOnceFTupleTInst
+example : @check_fun_213 = @core.option.Option.get_or_insert_with := rfl
+noncomputable def check_fun_214 {T : Type _} : Option T → T → Result ((Option T) × (Option T)) := @core.option.Option.replace T
+example : @check_fun_214 = @core.option.Option.replace := rfl
+noncomputable def check_fun_215 {T : Type _} (markerCopyInst : core.marker.Copy T) : Option T → Result (Option T) := @core.option.OptionShared0T.copied T markerCopyInst
+example : @check_fun_215 = @core.option.OptionShared0T.copied := rfl
+noncomputable def check_fun_216 {T : Type _} (cloneCloneInst : core.clone.Clone T) : Option T → Result (Option T) := @core.option.OptionShared0T.cloned T cloneCloneInst
+example : @check_fun_216 = @core.option.OptionShared0T.cloned := rfl
+noncomputable def check_fun_217 (T : Type _) : Result (Option T) := @core.option.Option.Insts.CoreDefaultDefault.default T
+example : @check_fun_217 = @core.option.Option.Insts.CoreDefaultDefault.default := rfl
+noncomputable def check_fun_218 {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd T T) : Option T → Option T → Result (Option Ordering) := @core.option.Option.Insts.CoreCmpPartialOrdOption.partial_cmp T cmpPartialOrdInst
+example : @check_fun_218 = @core.option.Option.Insts.CoreCmpPartialOrdOption.partial_cmp := rfl
+noncomputable def check_fun_219 {T : Type _} (cmpOrdInst : core.cmp.Ord T) : Option T → Option T → Result Ordering := @core.option.Option.Insts.CoreCmpOrd.cmp T cmpOrdInst
+example : @check_fun_219 = @core.option.Option.Insts.CoreCmpOrd.cmp := rfl
+noncomputable def check_fun_220 {T : Type _} {E : Type _} (fmtDebugInst : core.fmt.Debug T) (fmtDebugInst1 : core.fmt.Debug E) : core.result.Result T E → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.result.Result.Insts.CoreFmtDebug.fmt T E fmtDebugInst fmtDebugInst1
+example : @check_fun_220 = @core.result.Result.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_221 {T : Type _} {E : Type _} {F : Type _} (opsfunctionFnOnceFTupleTBoolInst : core.ops.function.FnOnce F T Bool) : core.result.Result T E → F → Result Bool := @core.result.Result.is_ok_and T E F opsfunctionFnOnceFTupleTBoolInst
+example : @check_fun_221 = @core.result.Result.is_ok_and := rfl
+noncomputable def check_fun_222 {T : Type _} {E : Type _} : core.result.Result T E → Result Bool := @core.result.Result.is_err T E
+example : @check_fun_222 = @core.result.Result.is_err := rfl
+noncomputable def check_fun_223 {T : Type _} {E : Type _} : core.result.Result T E → Result (Option T) := @core.result.Result.ok T E
+example : @check_fun_223 = @core.result.Result.ok := rfl
+noncomputable def check_fun_224 {T : Type _} {E : Type _} : core.result.Result T E → Result (Option E) := @core.result.Result.err T E
+example : @check_fun_224 = @core.result.Result.err := rfl
+noncomputable def check_fun_225 {T : Type _} {E : Type _} : core.result.Result T E → Result (core.result.Result T E) := @core.result.Result.as_ref T E
+example : @check_fun_225 = @core.result.Result.as_ref := rfl
+noncomputable def check_fun_226 {T : Type _} {E : Type _} {U : Type _} {F : Type _} (opsfunctionFnOnceFTupleTUInst : core.ops.function.FnOnce F T U) : core.result.Result T E → F → Result (core.result.Result U E) := @core.result.Result.map T E U F opsfunctionFnOnceFTupleTUInst
+example : @check_fun_226 = @core.result.Result.map := rfl
+noncomputable def check_fun_227 : Result rustc_hash.FxBuildHasher := @rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault.default
+example : @check_fun_227 = @rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault.default := rfl
+noncomputable def check_fun_228 (T : Type _) {S : Type _} (coredefaultDefaultInst : core.default.Default S) : Result (std.collections.hash.set.HashSet T S alloc.alloc.Global) := @std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default T S coredefaultDefaultInst
+example : @check_fun_228 = @std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default := rfl
+noncomputable def check_fun_229 (K : Type _) (V : Type _) {S : Type _} (coredefaultDefaultInst : core.default.Default S) : Result (std.collections.hash.map.HashMap K V S alloc.alloc.Global) := @std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default K V S coredefaultDefaultInst
+example : @check_fun_229 = @std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default := rfl
+noncomputable def check_fun_230 {T : Type _} (A : Type _) : alloc.sync.Arc T → Result ((Option T) × (Option T → alloc.sync.Arc T)) := @alloc.sync.Arc.get_mut T A
+example : @check_fun_230 = @alloc.sync.Arc.get_mut := rfl
+noncomputable def check_fun_231 : rustc_hash.FxBuildHasher → Result rustc_hash.FxHasher := @rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher.build_hasher
+example : @check_fun_231 = @rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher.build_hasher := rfl
+noncomputable def check_fun_232 : rustc_hash.FxHasher → Result Std.U64 := @rustc_hash.FxHasher.Insts.CoreHashHasher.finish
+example : @check_fun_232 = @rustc_hash.FxHasher.Insts.CoreHashHasher.finish := rfl
+noncomputable def check_fun_233 : rustc_hash.FxHasher → Slice Std.U8 → Result rustc_hash.FxHasher := @rustc_hash.FxHasher.Insts.CoreHashHasher.write
+example : @check_fun_233 = @rustc_hash.FxHasher.Insts.CoreHashHasher.write := rfl
+noncomputable def check_fun_234 {T : Type _} (corehashHashInst : core.hash.Hash T) (corehashHasherFxHasherInst : core.hash.Hasher rustc_hash.FxHasher) : rustc_hash.FxBuildHasher → T → Result Std.U64 := @rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher.hash_one T corehashHashInst corehashHasherFxHasherInst
+example : @check_fun_234 = @rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher.hash_one := rfl
+noncomputable def check_fun_235 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result (Slice T) := @alloc.vec.Vec.into_boxed_slice T A
+example : @check_fun_235 = @alloc.vec.Vec.into_boxed_slice := rfl
+noncomputable def check_fun_236 {T : Type _} {A : Type _} : alloc.collections.vec_deque.VecDeque T A → T → Result (alloc.collections.vec_deque.VecDeque T A) := @alloc.collections.vec_deque.VecDeque.push_back T A
+example : @check_fun_236 = @alloc.collections.vec_deque.VecDeque.push_back := rfl
+noncomputable def check_fun_237 {T : Type _} : std.sync.poison.PoisonError T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @std.sync.poison.PoisonError.Insts.CoreFmtDebug.fmt T
+example : @check_fun_237 = @std.sync.poison.PoisonError.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_238 {T : Type _} : std.sync.poison.mutex.MutexGuard T → Result (T × (T → std.sync.poison.mutex.MutexGuard T)) := @std.sync.poison.mutex.MutexGuard.Insts.CoreOpsDerefDerefMut.deref_mut T
+example : @check_fun_238 = @std.sync.poison.mutex.MutexGuard.Insts.CoreOpsDerefDerefMut.deref_mut := rfl
+noncomputable def check_fun_239 {T : Type _} : std.sync.poison.mutex.Mutex T → Result (core.result.Result (std.sync.poison.mutex.MutexGuard T) (std.sync.poison.PoisonError (std.sync.poison.mutex.MutexGuard T))) := @std.sync.poison.mutex.Mutex.lock T
+example : @check_fun_239 = @std.sync.poison.mutex.Mutex.lock := rfl
+noncomputable def check_fun_240 {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow K Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) : std.collections.hash.map.HashMap K V S A → Q → Result ((Option V) × (std.collections.hash.map.HashMap K V S A)) := @std.collections.hash.map.HashMap.remove K V S A Q Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst coreborrowBorrowInst corehashHashInst1 corecmpEqInst1
+example : @check_fun_240 = @std.collections.hash.map.HashMap.remove := rfl
+noncomputable def check_fun_241 (T : Type _) : Result (std.sync.once_lock.OnceLock T) := @std.sync.once_lock.OnceLock.new T
+example : @check_fun_241 = @std.sync.once_lock.OnceLock.new := rfl
+noncomputable def check_fun_242 {T : Type _} {I : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator I T Clause0_IntoIter) : I → Result (Slice T) := @BoxSlice.Insts.CoreIterTraitsCollectFromIterator.from_iter T I Clause0_IntoIter coreitertraitscollectIntoIteratorInst
+example : @check_fun_242 = @BoxSlice.Insts.CoreIterTraitsCollectFromIterator.from_iter := rfl
+noncomputable def check_fun_243 {T : Type _} {F : Type _} (coreopsfunctionFnOnceFTupleTInst : core.ops.function.FnOnce F Unit T) : std.sync.once_lock.OnceLock T → F → Result T := @std.sync.once_lock.OnceLock.get_or_init T F coreopsfunctionFnOnceFTupleTInst
+example : @check_fun_243 = @std.sync.once_lock.OnceLock.get_or_init := rfl
+noncomputable def check_fun_244 {T : Type _} {P1 : Type _} (opsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool) : Slice T → P1 → Result Std.Usize := @core.slice.Slice.partition_point T P1 opsfunctionFnMutPTupleShared0TBoolInst
+example : @check_fun_244 = @core.slice.Slice.partition_point := rfl
+noncomputable def check_fun_245 : flat.mapped.Mapped → Result (Slice Std.U8) := @flat.mapped.Mapped.read
+example : @check_fun_245 = @flat.mapped.Mapped.read := rfl
+noncomputable def check_fun_246 {A : Type _} {B : Type _} (no_uninitNoUninitInst : bytemuck.no_uninit.NoUninit A) (anybitpatternAnyBitPatternInst : bytemuck.anybitpattern.AnyBitPattern B) : Slice A → Result (Slice B) := @bytemuck.cast_slice A B no_uninitNoUninitInst anybitpatternAnyBitPatternInst
+example : @check_fun_246 = @bytemuck.cast_slice := rfl
+noncomputable def check_fun_247 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result (Slice T) := @alloc.vec.Vec.as_slice T A
+example : @check_fun_247 = @alloc.vec.Vec.as_slice := rfl
+noncomputable def check_fun_248 {T : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq T) (corehashHashInst : core.hash.Hash T) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow T Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) : std.collections.hash.set.HashSet T S A → Q → Result Bool := @std.collections.hash.set.HashSet.contains T S A Q Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst coreborrowBorrowInst corehashHashInst1 corecmpEqInst1
+example : @check_fun_248 = @std.collections.hash.set.HashSet.contains := rfl
+noncomputable def check_fun_249 {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow K Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) : std.collections.hash.map.HashMap K V S A → Q → Result (Option V) := @std.collections.hash.map.HashMap.get K V S A Q Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst coreborrowBorrowInst corehashHashInst1 corecmpEqInst1
+example : @check_fun_249 = @std.collections.hash.map.HashMap.get := rfl
+noncomputable def check_fun_250 {T : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq T) (corehashHashInst : core.hash.Hash T) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow T Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) : std.collections.hash.set.HashSet T S A → Q → Result (Bool × (std.collections.hash.set.HashSet T S A)) := @std.collections.hash.set.HashSet.remove T S A Q Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst coreborrowBorrowInst corehashHashInst1 corecmpEqInst1
+example : @check_fun_250 = @std.collections.hash.set.HashSet.remove := rfl
+noncomputable def check_fun_251 {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) : std.collections.hash.map.HashMap K V S A → K → V → Result ((Option V) × (std.collections.hash.map.HashMap K V S A)) := @std.collections.hash.map.HashMap.insert K V S A Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst
+example : @check_fun_251 = @std.collections.hash.map.HashMap.insert := rfl
+noncomputable def check_fun_252 {K : Type _} {V : Type _} {S : Type _} {A : Type _} : std.collections.hash.map.HashMap K V S A → Result Bool := @std.collections.hash.map.HashMap.is_empty K V S A
+example : @check_fun_252 = @std.collections.hash.map.HashMap.is_empty := rfl
+noncomputable def check_fun_253 (T : Type _) : Result (alloc.vec.Vec T) := @alloc.vec.Vec.Insts.CoreDefaultDefault.default T
+example : @check_fun_253 = @alloc.vec.Vec.Insts.CoreDefaultDefault.default := rfl
+noncomputable def check_fun_254 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result Bool := @alloc.vec.Vec.is_empty T A
+example : @check_fun_254 = @alloc.vec.Vec.is_empty := rfl
+noncomputable def check_fun_255 : num_bigint.biguint.BigUint → Result (alloc.vec.Vec Std.U32) := @num_bigint.biguint.BigUint.to_u32_digits
+example : @check_fun_255 = @num_bigint.biguint.BigUint.to_u32_digits := rfl
+noncomputable def check_fun_256 : String → Result Str := @alloc.string.String.as_str
+example : @check_fun_256 = @alloc.string.String.as_str := rfl
+noncomputable def check_fun_257 : Str → Result (Slice Std.U8) := @core.str.Str.as_bytes
+example : @check_fun_257 = @core.str.Str.as_bytes := rfl
+noncomputable def check_fun_258 {T : Type _} {E : Type _} {F : Type _} (opsfunctionFnOnceFTupleETInst : core.ops.function.FnOnce F E T) : core.result.Result T E → F → Result T := @core.result.Result.unwrap_or_else T E F opsfunctionFnOnceFTupleETInst
+example : @check_fun_258 = @core.result.Result.unwrap_or_else := rfl
+noncomputable def check_fun_259 : String → Result Std.Usize := @alloc.string.String.capacity
+example : @check_fun_259 = @alloc.string.String.capacity := rfl
+noncomputable def check_fun_260 : alloc.vec.Vec Std.U8 → Result (core.result.Result String alloc.string.FromUtf8Error) := @alloc.string.String.from_utf8
+example : @check_fun_260 = @alloc.string.String.from_utf8 := rfl
+noncomputable def check_fun_261 : alloc.string.FromUtf8Error → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.string.FromUtf8Error.Insts.CoreFmtDebug.fmt
+example : @check_fun_261 = @alloc.string.FromUtf8Error.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_262 : num_bigint.biguint.BigUint → Result Std.U64 := @num_bigint.biguint.BigUint.bits
+example : @check_fun_262 = @num_bigint.biguint.BigUint.bits := rfl
+noncomputable def check_fun_263 : Slice Std.U8 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.from_bytes_le
+example : @check_fun_263 = @num_bigint.biguint.BigUint.from_bytes_le := rfl
+noncomputable def check_fun_264 : String → Result (Slice Std.U8) := @alloc.string.String.as_bytes
+example : @check_fun_264 = @alloc.string.String.as_bytes := rfl
+noncomputable def check_fun_265 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result Bool := @num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq
+example : @check_fun_265 = @num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq := rfl
+noncomputable def check_fun_266 : String → String → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqString.eq
+example : @check_fun_266 = @alloc.string.String.Insts.CoreCmpPartialEqString.eq := rfl
+noncomputable def check_fun_267 {T : Type _} : core.slice.iter.ChunksExact T → Result Std.Usize := @core.slice.iter.ChunksExact.Insts.CoreIterTraitsIteratorIteratorSharedASlice.count T
+example : @check_fun_267 = @core.slice.iter.ChunksExact.Insts.CoreIterTraitsIteratorIteratorSharedASlice.count := rfl
+noncomputable def check_fun_268 (T : Type _) : Result Std.Usize := @ArrayT4.Insts.SmallvecArray.size T
+example : @check_fun_268 = @ArrayT4.Insts.SmallvecArray.size := rfl
+noncomputable def check_fun_269 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.SmallVec A Clause0_Item → Clause0_Item → Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.push A Clause0_Item ArrayInst
+example : @check_fun_269 = @smallvec.SmallVec.push := rfl
+noncomputable def check_fun_270 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : Std.Usize → Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.with_capacity A Clause0_Item ArrayInst
+example : @check_fun_270 = @smallvec.SmallVec.with_capacity := rfl
+noncomputable def check_fun_271 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.new A Clause0_Item ArrayInst
+example : @check_fun_271 = @smallvec.SmallVec.new := rfl
+noncomputable def check_fun_272 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.SmallVec A Clause0_Item → Result (alloc.vec.Vec Clause0_Item) := @smallvec.SmallVec.into_vec A Clause0_Item ArrayInst
+example : @check_fun_272 = @smallvec.SmallVec.into_vec := rfl
+noncomputable def check_fun_273 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result ((Option T) × (alloc.vec.Vec T)) := @alloc.vec.Vec.pop T A
+example : @check_fun_273 = @alloc.vec.Vec.pop := rfl
+noncomputable def check_fun_274 {K : Type _} {Q : Type _} {V : Type _} {S : Type _} {A : Type _} {Clause5_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (coreborrowBorrowInst : core.borrow.Borrow K Q) (corecmpEqInst1 : core.cmp.Eq Q) (corehashHashInst1 : core.hash.Hash Q) (corehashBuildHasherInst : core.hash.BuildHasher S Clause5_Hasher) : std.collections.hash.map.HashMap K V S A → Q → Result V := @std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index K Q V S A Clause5_Hasher corecmpEqInst corehashHashInst coreborrowBorrowInst corecmpEqInst1 corehashHashInst1 corehashBuildHasherInst
+example : @check_fun_274 = @std.collections.hash.map.HashMap.Insts.CoreOpsIndexIndexShared0QV.index := rfl
+noncomputable def check_fun_275 {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Q : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) (coreborrowBorrowInst : core.borrow.Borrow K Q) (corehashHashInst1 : core.hash.Hash Q) (corecmpEqInst1 : core.cmp.Eq Q) : std.collections.hash.map.HashMap K V S A → Q → Result Bool := @std.collections.hash.map.HashMap.contains_key K V S A Q Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst coreborrowBorrowInst corehashHashInst1 corecmpEqInst1
+example : @check_fun_275 = @std.collections.hash.map.HashMap.contains_key := rfl
+noncomputable def check_fun_276 : String → Result String := @alloc.string.String.Insts.CoreCloneClone.clone
+example : @check_fun_276 = @alloc.string.String.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_277 {T : Type _} {E : Type _} (defaultDefaultInst : core.default.Default T) : core.result.Result T E → Result T := @core.result.Result.unwrap_or_default T E defaultDefaultInst
+example : @check_fun_277 = @core.result.Result.unwrap_or_default := rfl
+noncomputable def check_fun_278 {T : Type _} {E : Type _} (fmtDebugInst : core.fmt.Debug T) : core.result.Result T E → Result E := @core.result.Result.unwrap_err T E fmtDebugInst
+example : @check_fun_278 = @core.result.Result.unwrap_err := rfl
+noncomputable def check_fun_279 : Str → Result Std.Usize := @core.str.Str.len
+example : @check_fun_279 = @core.str.Str.len := rfl
+noncomputable def check_fun_280 : Str → Result (alloc.sync.Arc Str) := @alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from
+example : @check_fun_280 = @alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from := rfl
+noncomputable def check_fun_281 : core.str.error.Utf8Error → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @core.str.error.Utf8Error.Insts.CoreFmtDebug.fmt
+example : @check_fun_281 = @core.str.error.Utf8Error.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_282 : Slice Std.U8 → Result (core.result.Result Str core.str.error.Utf8Error) := @core.str.converts.from_utf8
+example : @check_fun_282 = @core.str.converts.from_utf8 := rfl
+noncomputable def check_fun_283 {T : Type _} (A : Type _) (corefmtDisplayInst : core.fmt.Display T) : alloc.sync.Arc T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.sync.Arc.Insts.CoreFmtDisplay.fmt T A corefmtDisplayInst
+example : @check_fun_283 = @alloc.sync.Arc.Insts.CoreFmtDisplay.fmt := rfl
+noncomputable def check_fun_284 : core.fmt.Arguments → Result String := @alloc.fmt.format
+example : @check_fun_284 = @alloc.fmt.format := rfl
+noncomputable def check_fun_285 {K : Type _} {V : Type _} {S : Type _} {A : Type _} : std.collections.hash.map.HashMap K V S A → Result Std.Usize := @std.collections.hash.map.HashMap.len K V S A
+example : @check_fun_285 = @std.collections.hash.map.HashMap.len := rfl
+noncomputable def check_fun_286 : String → Result String := @alloc.string.String.clear
+example : @check_fun_286 = @alloc.string.String.clear := rfl
+noncomputable def check_fun_287 : String → Char → Result String := @alloc.string.String.push
+example : @check_fun_287 = @alloc.string.String.push := rfl
+noncomputable def check_fun_288 : String → Str → Result String := @alloc.string.String.push_str
+example : @check_fun_288 = @alloc.string.String.push_str := rfl
+noncomputable def check_fun_289 {K : Type _} {V : Type _} {A : Type _} : std.collections.hash.map.OccupiedEntry K V A → Result V := @std.collections.hash.map.OccupiedEntry.get K V A
+example : @check_fun_289 = @std.collections.hash.map.OccupiedEntry.get := rfl
+noncomputable def check_fun_290 {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) : std.collections.hash.map.HashMap K V S A → K → Result ((std.collections.hash.map.Entry K V A) × (std.collections.hash.map.Entry K V A → std.collections.hash.map.HashMap K V S A)) := @std.collections.hash.map.HashMap.entry K V S A Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst
+example : @check_fun_290 = @std.collections.hash.map.HashMap.entry := rfl
+noncomputable def check_fun_291 {K : Type _} {V : Type _} {A : Type _} : std.collections.hash.map.VacantEntry K V A → V → Result (V × (V → std.collections.hash.map.VacantEntry K V A)) := @std.collections.hash.map.VacantEntry.insert K V A
+example : @check_fun_291 = @std.collections.hash.map.VacantEntry.insert := rfl
+noncomputable def check_fun_292 {K : Type _} {V : Type _} {A : Type _} : std.collections.hash.map.VacantEntry K V A → Result K := @std.collections.hash.map.VacantEntry.key K V A
+example : @check_fun_292 = @std.collections.hash.map.VacantEntry.key := rfl
+noncomputable def check_fun_293 : core.ops.range.Range Std.Usize → Str → Result (Str × (Str → Str)) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.index_mut
+example : @check_fun_293 = @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.index_mut := rfl
+noncomputable def check_fun_294 : core.ops.range.Range Std.Usize → Str → Result Str := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.index
+example : @check_fun_294 = @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.index := rfl
+noncomputable def check_fun_295 : core.ops.range.Range Std.Usize → MutRawPtr Str → Result (MutRawPtr Str) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked_mut
+example : @check_fun_295 = @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked_mut := rfl
+noncomputable def check_fun_296 : core.ops.range.Range Std.Usize → ConstRawPtr Str → Result (ConstRawPtr Str) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked
+example : @check_fun_296 = @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked := rfl
+noncomputable def check_fun_297 : core.ops.range.Range Std.Usize → Str → Result ((Option Str) × (Option Str → Str)) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_mut
+example : @check_fun_297 = @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_mut := rfl
+noncomputable def check_fun_298 : core.ops.range.Range Std.Usize → Str → Result (Option Str) := @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get
+example : @check_fun_298 = @core.ops.range.RangeUsize.Insts.CoreSliceIndexSliceIndexStrStr.get := rfl
+noncomputable def check_fun_299 {I : Type _} {Clause0_Output : Type _} (sliceindexSliceIndexIStrClause0_OutputInst : core.slice.index.SliceIndex I Str Clause0_Output) : Str → I → Result Clause0_Output := @Str.Insts.CoreOpsIndexIndex.index I Clause0_Output sliceindexSliceIndexIStrClause0_OutputInst
+example : @check_fun_299 = @Str.Insts.CoreOpsIndexIndex.index := rfl
+noncomputable def check_fun_300 {T : Type _} {A : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFPairBInst : core.ops.function.FnMut F (B × T) B) : alloc.vec.into_iter.IntoIter T → B → F → Result B := @alloc.vec.into_iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.fold T A B F coreopsfunctionFnMutFPairBInst
+example : @check_fun_300 = @alloc.vec.into_iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.fold := rfl
+noncomputable def check_fun_301 {T : Type _} {A : Type _} : alloc.vec.into_iter.IntoIter T → Result Std.Usize := @alloc.vec.into_iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.count T A
+example : @check_fun_301 = @alloc.vec.into_iter.IntoIter.Insts.CoreIterTraitsIteratorIterator.count := rfl
+noncomputable def check_fun_302 {Self : Type _} (ToPrimitiveInst : num_traits.cast.ToPrimitive Self) : Self → Result (Option Std.U32) := @num_traits.cast.ToPrimitive.to_u32.default Self ToPrimitiveInst
+example : @check_fun_302 = @num_traits.cast.ToPrimitive.to_u32.default := rfl
+noncomputable def check_fun_303 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result (Option Ordering) := @num_bigint.biguint.BigUint.Insts.CoreCmpPartialOrdBigUint.partial_cmp
+example : @check_fun_303 = @num_bigint.biguint.BigUint.Insts.CoreCmpPartialOrdBigUint.partial_cmp := rfl
+noncomputable def check_fun_304 : num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreCloneClone.clone
+example : @check_fun_304 = @num_bigint.biguint.BigUint.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_305 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithRemBigUintBigUint.rem
+example : @check_fun_305 = @num_bigint.biguint.BigUint.Insts.CoreOpsArithRemBigUintBigUint.rem := rfl
+noncomputable def check_fun_306 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithDivBigUintBigUint.div
+example : @check_fun_306 = @num_bigint.biguint.BigUint.Insts.CoreOpsArithDivBigUintBigUint.div := rfl
+noncomputable def check_fun_307 : Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreConvertFromU32.from
+example : @check_fun_307 = @num_bigint.biguint.BigUint.Insts.CoreConvertFromU32.from := rfl
+noncomputable def check_fun_308 : num_bigint.biguint.BigUint → Result (Option Std.U64) := @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_u64
+example : @check_fun_308 = @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_u64 := rfl
+noncomputable def check_fun_309 : num_bigint.biguint.BigUint → Result (Option Std.I64) := @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_i64
+example : @check_fun_309 = @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_i64 := rfl
+noncomputable def check_fun_310 : num_bigint.biguint.BigUint → Result (Option Std.U32) := @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_u32
+example : @check_fun_310 = @num_bigint.biguint.BigUint.Insts.Num_traitsCastToPrimitive.to_u32 := rfl
+noncomputable def check_fun_311 : Str → Str → Result (Option Ordering) := @Str.Insts.CoreCmpPartialOrdStr.partial_cmp
+example : @check_fun_311 = @Str.Insts.CoreCmpPartialOrdStr.partial_cmp := rfl
+noncomputable def check_fun_312 : Str → Str → Result Bool := @Str.Insts.CoreCmpPartialEqStr.eq
+example : @check_fun_312 = @Str.Insts.CoreCmpPartialEqStr.eq := rfl
+noncomputable def check_fun_313 : Str → Str → Result Ordering := @Str.Insts.CoreCmpOrd.cmp
+example : @check_fun_313 = @Str.Insts.CoreCmpOrd.cmp := rfl
+noncomputable def check_fun_314 {T : Type _} (cmpOrdInst : core.cmp.Ord T) : Slice T → T → Result (core.result.Result Std.Usize Std.Usize) := @core.slice.Slice.binary_search T cmpOrdInst
+example : @check_fun_314 = @core.slice.Slice.binary_search := rfl
+noncomputable def check_fun_315 : core.ops.range.RangeFrom Std.Usize → Str → Result (Str × (Str → Str)) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.index_mut
+example : @check_fun_315 = @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.index_mut := rfl
+noncomputable def check_fun_316 : core.ops.range.RangeFrom Std.Usize → Str → Result Str := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.index
+example : @check_fun_316 = @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.index := rfl
+noncomputable def check_fun_317 : core.ops.range.RangeFrom Std.Usize → MutRawPtr Str → Result (MutRawPtr Str) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked_mut
+example : @check_fun_317 = @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked_mut := rfl
+noncomputable def check_fun_318 : core.ops.range.RangeFrom Std.Usize → ConstRawPtr Str → Result (ConstRawPtr Str) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked
+example : @check_fun_318 = @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_unchecked := rfl
+noncomputable def check_fun_319 : core.ops.range.RangeFrom Std.Usize → Str → Result ((Option Str) × (Option Str → Str)) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_mut
+example : @check_fun_319 = @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get_mut := rfl
+noncomputable def check_fun_320 : core.ops.range.RangeFrom Std.Usize → Str → Result (Option Str) := @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get
+example : @check_fun_320 = @core.ops.range.RangeFromUsize.Insts.CoreSliceIndexSliceIndexStrStr.get := rfl
+noncomputable def check_fun_321 {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq T T) : Slice T → Slice T → Result Bool := @core.slice.Slice.starts_with T cmpPartialEqInst
+example : @check_fun_321 = @core.slice.Slice.starts_with := rfl
+noncomputable def check_fun_322 : rustc_hash.FxBuildHasher → Result rustc_hash.FxBuildHasher := @rustc_hash.FxBuildHasher.Insts.CoreCloneClone.clone
+example : @check_fun_322 = @rustc_hash.FxBuildHasher.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_323 {T : Type _} {S : Type _} {A : Type _} (corecloneCloneInst : core.clone.Clone T) (corecloneCloneInst1 : core.clone.Clone S) (corecloneCloneInst2 : core.clone.Clone A) : std.collections.hash.set.HashSet T S A → Result (std.collections.hash.set.HashSet T S A) := @std.collections.hash.set.HashSet.Insts.CoreCloneClone.clone T S A corecloneCloneInst corecloneCloneInst1 corecloneCloneInst2
+example : @check_fun_323 = @std.collections.hash.set.HashSet.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_324 {K : Type _} {V : Type _} {S : Type _} {A : Type _} (corecloneCloneInst : core.clone.Clone K) (corecloneCloneInst1 : core.clone.Clone V) (corecloneCloneInst2 : core.clone.Clone S) (corecloneCloneInst3 : core.clone.Clone A) : std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.HashMap K V S A) := @std.collections.hash.map.HashMap.Insts.CoreCloneClone.clone K V S A corecloneCloneInst corecloneCloneInst1 corecloneCloneInst2 corecloneCloneInst3
+example : @check_fun_324 = @std.collections.hash.map.HashMap.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_325 {T : Type _} {A : Type _} (corecloneCloneToUninitInst : core.clone.CloneToUninit T) (coreallocAllocatorCloneInst : core.alloc.AllocatorClone A) : alloc.sync.Arc T → Result (T × (T → alloc.sync.Arc T)) := @alloc.sync.Arc.make_mut T A corecloneCloneToUninitInst coreallocAllocatorCloneInst
+example : @check_fun_325 = @alloc.sync.Arc.make_mut := rfl
+noncomputable def check_fun_326 {T : Type _} (A : Type _) {H : Type _} (corehashHashInst : core.hash.Hash T) (corehashHasherInst : core.hash.Hasher H) : alloc.sync.Arc T → H → Result H := @alloc.sync.Arc.Insts.CoreHashHash.hash T A H corehashHashInst corehashHasherInst
+example : @check_fun_326 = @alloc.sync.Arc.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_327 {H : Type _} (corehashHasherInst : core.hash.Hasher H) : num_bigint.biguint.BigUint → H → Result H := @num_bigint.biguint.BigUint.Insts.CoreHashHash.hash H corehashHasherInst
+example : @check_fun_327 = @num_bigint.biguint.BigUint.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_328 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result (core.slice.iter.Iter T) := @SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter T A
+example : @check_fun_328 = @SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter := rfl
+noncomputable def check_fun_329 : Result String := @alloc.string.String.new
+example : @check_fun_329 = @alloc.string.String.new := rfl
+noncomputable def check_fun_330 : Str → Result String := @Str.Insts.AllocBorrowToOwnedString.to_owned
+example : @check_fun_330 = @Str.Insts.AllocBorrowToOwnedString.to_owned := rfl
+noncomputable def check_fun_331 : alloc.vec.Vec Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.new
+example : @check_fun_331 = @num_bigint.biguint.BigUint.new := rfl
+noncomputable def check_fun_332 : Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesZero.zero
+example : @check_fun_332 = @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesZero.zero := rfl
+noncomputable def check_fun_333 {T : Type _} {A : Type _} (corecloneCloneInst : core.clone.Clone A) : alloc.vec.Vec T → Std.Usize → Result ((alloc.vec.Vec T) × (alloc.vec.Vec T)) := @alloc.vec.Vec.split_off T A corecloneCloneInst
+example : @check_fun_333 = @alloc.vec.Vec.split_off := rfl
+noncomputable def check_fun_334 {T : Type _} (A : Type _) : Unit → alloc.sync.Arc T → Result T := @alloc.sync.AsRefArcT.as_ref.Insts.CoreOpsFunctionFnOnceTupleShared0ArcShared0T.call_once T A
+example : @check_fun_334 = @alloc.sync.AsRefArcT.as_ref.Insts.CoreOpsFunctionFnOnceTupleShared0ArcShared0T.call_once := rfl
+noncomputable def check_fun_335 {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq U U) (cmpPartialEqInst1 : core.cmp.PartialEq T T) : (U × T) → (U × T) → Result Bool := @Pair.Insts.CoreCmpPartialEqPair.ne U T cmpPartialEqInst cmpPartialEqInst1
+example : @check_fun_335 = @Pair.Insts.CoreCmpPartialEqPair.ne := rfl
+noncomputable def check_fun_336 {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq U U) (cmpPartialEqInst1 : core.cmp.PartialEq T T) : (U × T) → (U × T) → Result Bool := @Pair.Insts.CoreCmpPartialEqPair.eq U T cmpPartialEqInst cmpPartialEqInst1
+example : @check_fun_336 = @Pair.Insts.CoreCmpPartialEqPair.eq := rfl
+noncomputable def check_fun_337 : Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesOne.one
+example : @check_fun_337 = @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesOne.one := rfl
+noncomputable def check_fun_338 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @Shared0BigUint.Insts.CoreOpsArithSubBigUintBigUint.sub
+example : @check_fun_338 = @Shared0BigUint.Insts.CoreOpsArithSubBigUintBigUint.sub := rfl
+noncomputable def check_fun_339 {T : Type _} {S : Type _} {A : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq T) (corehashHashInst : core.hash.Hash T) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) : std.collections.hash.set.HashSet T S A → T → Result (Bool × (std.collections.hash.set.HashSet T S A)) := @std.collections.hash.set.HashSet.insert T S A Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst
+example : @check_fun_339 = @std.collections.hash.set.HashSet.insert := rfl
+noncomputable def check_fun_340 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result ((core.slice.iter.IterMut T) × (core.slice.iter.IterMut T → alloc.vec.Vec T)) := @MutAVec.Insts.CoreIterTraitsCollectIntoIteratorMutATIterMut.into_iter T A
+example : @check_fun_340 = @MutAVec.Insts.CoreIterTraitsCollectIntoIteratorMutATIterMut.into_iter := rfl
+noncomputable def check_fun_341 {T : Type _} (A : Type _) {R : Type _} (corecloneCloneInst : core.clone.Clone T) (coreopsrangeRangeBoundsRUsizeInst : core.ops.range.RangeBounds R Std.Usize) : alloc.vec.Vec T → R → Result (alloc.vec.Vec T) := @alloc.vec.Vec.extend_from_within T A R corecloneCloneInst coreopsrangeRangeBoundsRUsizeInst
+example : @check_fun_341 = @alloc.vec.Vec.extend_from_within := rfl
+noncomputable def check_fun_342 : num_bigint.biguint.BigUint → Result Bool := @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesOne.is_one
+example : @check_fun_342 = @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesOne.is_one := rfl
+noncomputable def check_fun_343 : num_bigint.biguint.BigUint → Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithAddAssignU32.add_assign
+example : @check_fun_343 = @num_bigint.biguint.BigUint.Insts.CoreOpsArithAddAssignU32.add_assign := rfl
+noncomputable def check_fun_344 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithAddBigUintBigUint.add
+example : @check_fun_344 = @num_bigint.biguint.BigUint.Insts.CoreOpsArithAddBigUintBigUint.add := rfl
+noncomputable def check_fun_345 : limits.CancelToken → Result (Bool × limits.CancelToken) := @limits.CancelToken.poll
+example : @check_fun_345 = @limits.CancelToken.poll := rfl
+noncomputable def check_fun_346 {T : Type _} (A : Type _) : T → Result T := @Box.Insts.CoreBorrowBorrow.borrow T A
+example : @check_fun_346 = @Box.Insts.CoreBorrowBorrow.borrow := rfl
+noncomputable def check_fun_347 {T : Type _} (A : Type _) {H : Type _} (corehashHashInst : core.hash.Hash T) (corehashHasherInst : core.hash.Hasher H) : T → H → Result H := @Box.Insts.CoreHashHash.hash T A H corehashHashInst corehashHasherInst
+example : @check_fun_347 = @Box.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_348 {T : Type _} (A : Type _) (corecmpPartialEqInst : core.cmp.PartialEq T T) : T → T → Result Bool := @Box.Insts.CoreCmpPartialEqBox.ne T A corecmpPartialEqInst
+example : @check_fun_348 = @Box.Insts.CoreCmpPartialEqBox.ne := rfl
+noncomputable def check_fun_349 {T : Type _} (corecloneCloneInst : core.clone.Clone T) : Slice T → Result (Slice T) := @BoxSlice.Insts.CoreConvertFromShared0Slice.from T corecloneCloneInst
+example : @check_fun_349 = @BoxSlice.Insts.CoreConvertFromShared0Slice.from := rfl
+noncomputable def check_fun_350 : num_bigint.biguint.BigUint → Result Bool := @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesZero.is_zero
+example : @check_fun_350 = @num_bigint.biguint.BigUint.Insts.Num_traitsIdentitiesZero.is_zero := rfl
+noncomputable def check_fun_351 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithSubBigUintBigUint.sub
+example : @check_fun_351 = @num_bigint.biguint.BigUint.Insts.CoreOpsArithSubBigUintBigUint.sub := rfl
+noncomputable def check_fun_352 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.SmallVec A Clause0_Item → Result (Slice Clause0_Item) := @smallvec.SmallVec.Insts.CoreOpsDerefDerefSlice.deref A Clause0_Item ArrayInst
+example : @check_fun_352 = @smallvec.SmallVec.Insts.CoreOpsDerefDerefSlice.deref := rfl
+noncomputable def check_fun_353 {T : Type _} : Slice T → Result (Option T) := @core.slice.Slice.first T
+example : @check_fun_353 = @core.slice.Slice.first := rfl
+noncomputable def check_fun_354 {A : Type _} {I : Type _} {Clause0_Item : Type _} {Clause1_Output : Type _} (ArrayInst : smallvec.Array A Clause0_Item) (coresliceindexSliceIndexISliceClause1_OutputInst : core.slice.index.SliceIndex I (Slice Clause0_Item) Clause1_Output) : smallvec.SmallVec A Clause0_Item → I → Result Clause1_Output := @smallvec.SmallVec.Insts.CoreOpsIndexIndex.index A I Clause0_Item Clause1_Output ArrayInst coresliceindexSliceIndexISliceClause1_OutputInst
+example : @check_fun_354 = @smallvec.SmallVec.Insts.CoreOpsIndexIndex.index := rfl
+noncomputable def check_fun_355 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.SmallVec A Clause0_Item → Result Std.Usize := @smallvec.SmallVec.len A Clause0_Item ArrayInst
+example : @check_fun_355 = @smallvec.SmallVec.len := rfl
+noncomputable def check_fun_356 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @Shared0BigUint.Insts.CoreOpsArithAddBigUintBigUint.add
+example : @check_fun_356 = @Shared0BigUint.Insts.CoreOpsArithAddBigUintBigUint.add := rfl
+noncomputable def check_fun_357 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.SmallVec A Clause0_Item → Result (core.slice.iter.Iter Clause0_Item) := @SharedASmallVec.Insts.CoreIterTraitsCollectIntoIteratorSharedAClause0_ItemIter.into_iter A Clause0_Item ArrayInst
+example : @check_fun_357 = @SharedASmallVec.Insts.CoreIterTraitsCollectIntoIteratorSharedAClause0_ItemIter.into_iter := rfl
+noncomputable def check_fun_358 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.SmallVec A Clause0_Item → Result Bool := @smallvec.SmallVec.is_empty A Clause0_Item ArrayInst
+example : @check_fun_358 = @smallvec.SmallVec.is_empty := rfl
+noncomputable def check_fun_359 {T : Type _} : Slice T → Result (Option T) := @core.slice.Slice.last T
+example : @check_fun_359 = @core.slice.Slice.last := rfl
+noncomputable def check_fun_360 {T : Type _} (A : Type _) {H : Type _} (corehashHashInst : core.hash.Hash T) (corehashHasherInst : core.hash.Hasher H) : alloc.vec.Vec T → H → Result H := @alloc.vec.Vec.Insts.CoreHashHash.hash T A H corehashHashInst corehashHasherInst
+example : @check_fun_360 = @alloc.vec.Vec.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_361 {T : Type _} (A : Type _) : alloc.vec.Vec T → Std.Usize → Result (alloc.vec.Vec T) := @alloc.vec.Vec.reserve T A
+example : @check_fun_361 = @alloc.vec.Vec.reserve := rfl
+noncomputable def check_fun_362 : String → Str → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqStr.ne
+example : @check_fun_362 = @alloc.string.String.Insts.CoreCmpPartialEqStr.ne := rfl
+noncomputable def check_fun_363 : String → Str → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqStr.eq
+example : @check_fun_363 = @alloc.string.String.Insts.CoreCmpPartialEqStr.eq := rfl
+noncomputable def check_fun_364 : String → Result Str := @alloc.string.String.Insts.CoreOpsDerefDerefStr.deref
+example : @check_fun_364 = @alloc.string.String.Insts.CoreOpsDerefDerefStr.deref := rfl
+noncomputable def check_fun_365 {U : Type _} {T : Type _} (defaultDefaultInst : core.default.Default U) (defaultDefaultInst1 : core.default.Default T) : Result (U × T) := @Pair.Insts.CoreDefaultDefault.default U T defaultDefaultInst defaultDefaultInst1
+example : @check_fun_365 = @Pair.Insts.CoreDefaultDefault.default := rfl
+noncomputable def check_fun_366 {V : Type _} {U : Type _} {T : Type _} (defaultDefaultInst : core.default.Default V) (defaultDefaultInst1 : core.default.Default U) (defaultDefaultInst2 : core.default.Default T) : Result (V × U × T) := @TupleVUT.Insts.CoreDefaultDefault.default V U T defaultDefaultInst defaultDefaultInst1 defaultDefaultInst2
+example : @check_fun_366 = @TupleVUT.Insts.CoreDefaultDefault.default := rfl
+noncomputable def check_fun_367 {T : Type _} (A : Type _) : alloc.vec.Vec T → Std.Usize → Result (alloc.vec.Vec T) := @alloc.vec.Vec.truncate T A
+example : @check_fun_367 = @alloc.vec.Vec.truncate := rfl
+noncomputable def check_fun_368 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result (alloc.vec.Vec T) := @alloc.vec.Vec.clear T A
+example : @check_fun_368 = @alloc.vec.Vec.clear := rfl
+noncomputable def check_fun_369 (T : Type _) : Result Std.Usize := @ArrayT8.Insts.SmallvecArray.size T
+example : @check_fun_369 = @ArrayT8.Insts.SmallvecArray.size := rfl
+noncomputable def check_fun_370 (T : Type _) : Result Std.Usize := @ArrayT16.Insts.SmallvecArray.size T
+example : @check_fun_370 = @ArrayT16.Insts.SmallvecArray.size := rfl
+noncomputable def check_fun_371 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.SmallVec A Clause0_Item → Result (smallvec.IntoIter A Clause0_Item) := @smallvec.SmallVec.Insts.CoreIterTraitsCollectIntoIteratorClause0_ItemIntoIter.into_iter A Clause0_Item ArrayInst
+example : @check_fun_371 = @smallvec.SmallVec.Insts.CoreIterTraitsCollectIntoIteratorClause0_ItemIntoIter.into_iter := rfl
+noncomputable def check_fun_372 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.IntoIter A Clause0_Item → Result ((Option Clause0_Item) × (smallvec.IntoIter A Clause0_Item)) := @smallvec.IntoIter.Insts.CoreIterTraitsIteratorIterator.next A Clause0_Item ArrayInst
+example : @check_fun_372 = @smallvec.IntoIter.Insts.CoreIterTraitsIteratorIterator.next := rfl
+noncomputable def check_fun_373 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) (coremarkerCopyInst : core.marker.Copy Clause0_Item) : smallvec.SmallVec A Clause0_Item → Slice Clause0_Item → Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.extend_from_slice A Clause0_Item ArrayInst coremarkerCopyInst
+example : @check_fun_373 = @smallvec.SmallVec.extend_from_slice := rfl
+noncomputable def check_fun_374 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) (coremarkerCopyInst : core.marker.Copy Clause0_Item) : Slice Clause0_Item → Result (smallvec.SmallVec A Clause0_Item) := @smallvec.SmallVec.from_slice A Clause0_Item ArrayInst coremarkerCopyInst
+example : @check_fun_374 = @smallvec.SmallVec.from_slice := rfl
+noncomputable def check_fun_375 : num_bigint.biguint.BigUint → Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.pow
+example : @check_fun_375 = @num_bigint.biguint.BigUint.pow := rfl
+noncomputable def check_fun_376 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.Num_integerIntegerParseBigIntError.gcd
+example : @check_fun_376 = @num_bigint.biguint.BigUint.Insts.Num_integerIntegerParseBigIntError.gcd := rfl
+noncomputable def check_fun_377 : num_bigint.biguint.BigUint → Std.U32 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsBitShlU32BigUint.shl
+example : @check_fun_377 = @num_bigint.biguint.BigUint.Insts.CoreOpsBitShlU32BigUint.shl := rfl
+noncomputable def check_fun_378 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsArithMulBigUintBigUint.mul
+example : @check_fun_378 = @num_bigint.biguint.BigUint.Insts.CoreOpsArithMulBigUintBigUint.mul := rfl
+noncomputable def check_fun_379 : Std.U64 → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreConvertFromU64.from
+example : @check_fun_379 = @num_bigint.biguint.BigUint.Insts.CoreConvertFromU64.from := rfl
+noncomputable def check_fun_380 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitXorBigUintBigUint.bitxor
+example : @check_fun_380 = @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitXorBigUintBigUint.bitxor := rfl
+noncomputable def check_fun_381 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitOrBigUintBigUint.bitor
+example : @check_fun_381 = @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitOrBigUintBigUint.bitor := rfl
+noncomputable def check_fun_382 : num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result num_bigint.biguint.BigUint := @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitAndBigUintBigUint.bitand
+example : @check_fun_382 = @num_bigint.biguint.BigUint.Insts.CoreOpsBitBitAndBigUintBigUint.bitand := rfl
+noncomputable def check_fun_383 : num_bigint.biguint.BigUint → Std.U64 → Result num_bigint.biguint.BigUint := @Shared0BigUint.Insts.CoreOpsArithAddU64BigUint.add
+example : @check_fun_383 = @Shared0BigUint.Insts.CoreOpsArithAddU64BigUint.add := rfl
+noncomputable def check_fun_384 {T : Type _} (A : Type _) {R : Type _} (coreopsrangeRangeBoundsRUsizeInst : core.ops.range.RangeBounds R Std.Usize) : alloc.vec.Vec T → R → Result ((alloc.vec.drain.Drain T A) × (alloc.vec.Vec T)) := @alloc.vec.Vec.drain T A R coreopsrangeRangeBoundsRUsizeInst
+example : @check_fun_384 = @alloc.vec.Vec.drain := rfl
+noncomputable def check_fun_385 {T : Type _} {A : Type _} : alloc.vec.drain.Drain T A → Result ((Option T) × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.next T A
+example : @check_fun_385 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.next := rfl
+noncomputable def check_fun_386 {T : Type _} {A : Type _} : alloc.vec.drain.Drain T A → Result Std.Usize := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.count T A
+example : @check_fun_386 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.count := rfl
+noncomputable def check_fun_387 {T : Type _} {A : Type _} {U : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator U T Clause0_IntoIter) : alloc.vec.drain.Drain T A → U → Result (core.iter.adapters.chain.Chain (alloc.vec.drain.Drain T A) Clause0_IntoIter) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.chain T A U Clause0_IntoIter coreitertraitscollectIntoIteratorInst
+example : @check_fun_387 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.chain := rfl
+noncomputable def check_fun_388 {T : Type _} {A : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFTupleTBInst : core.ops.function.FnMut F T B) : alloc.vec.drain.Drain T A → F → Result (core.iter.adapters.map.Map (alloc.vec.drain.Drain T A) F) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.map T A B F coreopsfunctionFnMutFTupleTBInst
+example : @check_fun_388 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.map := rfl
+noncomputable def check_fun_389 {T : Type _} {A : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool) : alloc.vec.drain.Drain T A → P1 → Result (core.iter.adapters.filter.Filter (alloc.vec.drain.Drain T A) P1) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.filter T A P1 coreopsfunctionFnMutPTupleShared0TBoolInst
+example : @check_fun_389 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.filter := rfl
+noncomputable def check_fun_390 {T : Type _} {A : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool) : alloc.vec.drain.Drain T A → P1 → Result (core.iter.adapters.take_while.TakeWhile (alloc.vec.drain.Drain T A) P1) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.take_while T A P1 coreopsfunctionFnMutPTupleShared0TBoolInst
+example : @check_fun_390 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.take_while := rfl
+noncomputable def check_fun_391 {T : Type _} {A : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFPairBInst : core.ops.function.FnMut F (B × T) B) : alloc.vec.drain.Drain T A → B → F → Result B := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.fold T A B F coreopsfunctionFnMutFPairBInst
+example : @check_fun_391 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.fold := rfl
+noncomputable def check_fun_392 {T : Type _} {A : Type _} {F : Type _} (coreopsfunctionFnMutFTupleTBoolInst : core.ops.function.FnMut F T Bool) : alloc.vec.drain.Drain T A → F → Result (Bool × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.all T A F coreopsfunctionFnMutFTupleTBoolInst
+example : @check_fun_392 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.all := rfl
+noncomputable def check_fun_393 {T : Type _} {A : Type _} {F : Type _} (coreopsfunctionFnMutFTupleTBoolInst : core.ops.function.FnMut F T Bool) : alloc.vec.drain.Drain T A → F → Result (Bool × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.any T A F coreopsfunctionFnMutFTupleTBoolInst
+example : @check_fun_393 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.any := rfl
+noncomputable def check_fun_394 {T : Type _} {A : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleShared0TBoolInst : core.ops.function.FnMut P1 T Bool) : alloc.vec.drain.Drain T A → P1 → Result ((Option T) × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.find T A P1 coreopsfunctionFnMutPTupleShared0TBoolInst
+example : @check_fun_394 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.find := rfl
+noncomputable def check_fun_395 {T : Type _} {A : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleTBoolInst : core.ops.function.FnMut P1 T Bool) : alloc.vec.drain.Drain T A → P1 → Result ((Option Std.Usize) × (alloc.vec.drain.Drain T A)) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.position T A P1 coreopsfunctionFnMutPTupleTBoolInst
+example : @check_fun_395 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.position := rfl
+noncomputable def check_fun_396 {T : Type _} {A : Type _} (corecmpOrdInst : core.cmp.Ord T) : alloc.vec.drain.Drain T A → Result (Option T) := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.min T A corecmpOrdInst
+example : @check_fun_396 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.min := rfl
+noncomputable def check_fun_397 {T : Type _} {A : Type _} {S : Type _} (coreitertraitsaccumSumInst : core.iter.traits.accum.Sum S T) : alloc.vec.drain.Drain T A → Result S := @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.sum T A S coreitertraitsaccumSumInst
+example : @check_fun_397 = @alloc.vec.drain.Drain.Insts.CoreIterTraitsIteratorIterator.sum := rfl
+noncomputable def check_fun_398 {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd U U) (cmpPartialOrdInst1 : core.cmp.PartialOrd T T) : (U × T) → (U × T) → Result Bool := @Pair.Insts.CoreCmpPartialOrdPair.gt U T cmpPartialOrdInst cmpPartialOrdInst1
+example : @check_fun_398 = @Pair.Insts.CoreCmpPartialOrdPair.gt := rfl
+noncomputable def check_fun_399 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq W W) (cmpPartialEqInst1 : core.cmp.PartialEq V V) (cmpPartialEqInst2 : core.cmp.PartialEq U U) (cmpPartialEqInst3 : core.cmp.PartialEq T T) : (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialEqTupleWVUT.ne W V U T cmpPartialEqInst cmpPartialEqInst1 cmpPartialEqInst2 cmpPartialEqInst3
+example : @check_fun_399 = @TupleWVUT.Insts.CoreCmpPartialEqTupleWVUT.ne := rfl
+noncomputable def check_fun_400 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq W W) (cmpPartialEqInst1 : core.cmp.PartialEq V V) (cmpPartialEqInst2 : core.cmp.PartialEq U U) (cmpPartialEqInst3 : core.cmp.PartialEq T T) : (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialEqTupleWVUT.eq W V U T cmpPartialEqInst cmpPartialEqInst1 cmpPartialEqInst2 cmpPartialEqInst3
+example : @check_fun_400 = @TupleWVUT.Insts.CoreCmpPartialEqTupleWVUT.eq := rfl
+noncomputable def check_fun_401 {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq V V) (cmpPartialEqInst1 : core.cmp.PartialEq U U) (cmpPartialEqInst2 : core.cmp.PartialEq T T) : (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialEqTupleVUT.ne V U T cmpPartialEqInst cmpPartialEqInst1 cmpPartialEqInst2
+example : @check_fun_401 = @TupleVUT.Insts.CoreCmpPartialEqTupleVUT.ne := rfl
+noncomputable def check_fun_402 {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq V V) (cmpPartialEqInst1 : core.cmp.PartialEq U U) (cmpPartialEqInst2 : core.cmp.PartialEq T T) : (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialEqTupleVUT.eq V U T cmpPartialEqInst cmpPartialEqInst1 cmpPartialEqInst2
+example : @check_fun_402 = @TupleVUT.Insts.CoreCmpPartialEqTupleVUT.eq := rfl
+noncomputable def check_fun_403 : core.str.iter.Chars → Result Std.Usize := @core.str.iter.Chars.Insts.CoreIterTraitsIteratorIteratorChar.count
+example : @check_fun_403 = @core.str.iter.Chars.Insts.CoreIterTraitsIteratorIteratorChar.count := rfl
+noncomputable def check_fun_404 {T : Type _} {U : Type _} (A : Type _) (corecmpPartialEqInst : core.cmp.PartialEq T U) : alloc.vec.Vec T → Slice U → Result Bool := @alloc.vec.Vec.Insts.CoreCmpPartialEqShared0Slice.ne T U A corecmpPartialEqInst
+example : @check_fun_404 = @alloc.vec.Vec.Insts.CoreCmpPartialEqShared0Slice.ne := rfl
+noncomputable def check_fun_405 {K : Type _} {V : Type _} {S : Type _} {A : Type _} : std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.HashMap K V S A) := @std.collections.hash.map.HashMap.clear K V S A
+example : @check_fun_405 = @std.collections.hash.map.HashMap.clear := rfl
+noncomputable def check_fun_406 : Str → Result String := @alloc.string.String.Insts.CoreConvertFromShared0Str.from
+example : @check_fun_406 = @alloc.string.String.Insts.CoreConvertFromShared0Str.from := rfl
+noncomputable def check_fun_407 : Result limits.CancelToken := @limits.CancelToken.never
+example : @check_fun_407 = @limits.CancelToken.never := rfl
+noncomputable def check_fun_408 {K : Type _} {V : Type _} {A : Type _} : std.collections.hash.map.Entry K V A → V → Result (V × (V → std.collections.hash.map.Entry K V A)) := @std.collections.hash.map.Entry.or_insert K V A
+example : @check_fun_408 = @std.collections.hash.map.Entry.or_insert := rfl
+noncomputable def check_fun_409 : Result limits.Limits := @limits.Limits.declaring
+example : @check_fun_409 = @limits.Limits.declaring := rfl
+noncomputable def check_fun_410 {K : Type _} {V : Type _} {S : Type _} {A : Type _} : std.collections.hash.map.HashMap K V S A → Result Std.Usize := @std.collections.hash.map.HashMap.capacity K V S A
+example : @check_fun_410 = @std.collections.hash.map.HashMap.capacity := rfl
+noncomputable def check_fun_411 {K : Type _} {V : Type _} : std.collections.hash.map.Iter K V → Result ((Option (K × V)) × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next K V
+example : @check_fun_411 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next := rfl
+noncomputable def check_fun_412 {K : Type _} {V : Type _} {S : Type _} {A : Type _} : std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.Iter K V) := @std.collections.hash.map.HashMap.iter K V S A
+example : @check_fun_412 = @std.collections.hash.map.HashMap.iter := rfl
+noncomputable def check_fun_413 {K : Type _} {V : Type _} {S : Type _} {A : Type _} : std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.Iter K V) := @SharedAHashMap.Insts.CoreIterTraitsCollectIntoIteratorPairSharedAKSharedAVIter.into_iter K V S A
+example : @check_fun_413 = @SharedAHashMap.Insts.CoreIterTraitsCollectIntoIteratorPairSharedAKSharedAVIter.into_iter := rfl
+noncomputable def check_fun_414 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result ((Slice T) × (Slice T → alloc.vec.Vec T)) := @alloc.vec.Vec.as_mut_slice T A
+example : @check_fun_414 = @alloc.vec.Vec.as_mut_slice := rfl
+noncomputable def check_fun_415 {H : Type _} (corehashHasherInst : core.hash.Hasher H) : String → H → Result H := @alloc.string.String.Insts.CoreHashHash.hash H corehashHasherInst
+example : @check_fun_415 = @alloc.string.String.Insts.CoreHashHash.hash := rfl
+noncomputable def check_fun_416 : String → Result Str := @alloc.string.String.Insts.CoreBorrowBorrowStr.borrow
+example : @check_fun_416 = @alloc.string.String.Insts.CoreBorrowBorrowStr.borrow := rfl
+noncomputable def check_fun_417 : num_bigint.biguint.BigUint → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @num_bigint.biguint.BigUint.Insts.CoreFmtDisplay.fmt
+example : @check_fun_417 = @num_bigint.biguint.BigUint.Insts.CoreFmtDisplay.fmt := rfl
+noncomputable def check_fun_418 {T : Type _} (corefmtDisplayInst : core.fmt.Display T) : T → Result String := @alloc.string.ToString.Blanket.to_string T corefmtDisplayInst
+example : @check_fun_418 = @alloc.string.ToString.Blanket.to_string := rfl
+noncomputable def check_fun_419 : String → Str → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqShared0Str.eq
+example : @check_fun_419 = @alloc.string.String.Insts.CoreCmpPartialEqShared0Str.eq := rfl
+noncomputable def check_fun_420 {T : Type _} {S : Type _} {A : Type _} : std.collections.hash.set.HashSet T S A → Result Std.Usize := @std.collections.hash.set.HashSet.len T S A
+example : @check_fun_420 = @std.collections.hash.set.HashSet.len := rfl
+noncomputable def check_fun_421 {A : Type _} {Clause0_Item : Type _} (ArrayInst : smallvec.Array A Clause0_Item) : smallvec.SmallVec A Clause0_Item → Result (Slice Clause0_Item) := @smallvec.SmallVec.as_slice A Clause0_Item ArrayInst
+example : @check_fun_421 = @smallvec.SmallVec.as_slice := rfl
+noncomputable def check_fun_422 {T : Type _} (A : Type _) {I : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorInst : core.iter.traits.collect.IntoIterator I T Clause0_IntoIter) : alloc.vec.Vec T → I → Result (alloc.vec.Vec T) := @alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend T A I Clause0_IntoIter coreitertraitscollectIntoIteratorInst
+example : @check_fun_422 = @alloc.vec.Vec.Insts.CoreIterTraitsCollectExtend.extend := rfl
+noncomputable def check_fun_423 : Str → String → Result Bool := @Shared0Str.Insts.CoreCmpPartialEqString.eq
+example : @check_fun_423 = @Shared0Str.Insts.CoreCmpPartialEqString.eq := rfl
+noncomputable def check_fun_424 {T : Type _} : Slice T → Result (Option (T × (Slice T))) := @core.slice.Slice.split_first T
+example : @check_fun_424 = @core.slice.Slice.split_first := rfl
+noncomputable def check_fun_425 : Str → Result Bool := @core.str.Str.is_empty
+example : @check_fun_425 = @core.str.Str.is_empty := rfl
+noncomputable def check_fun_426 {T : Type _} {S : Type _} {A : Type _} : std.collections.hash.set.HashSet T S A → Result (std.collections.hash.set.HashSet T S A) := @std.collections.hash.set.HashSet.clear T S A
+example : @check_fun_426 = @std.collections.hash.set.HashSet.clear := rfl
+noncomputable def check_fun_427 {T : Type _} (A : Type _) : alloc.vec.Vec T → Std.Usize → Result (T × (alloc.vec.Vec T)) := @alloc.vec.Vec.swap_remove T A
+example : @check_fun_427 = @alloc.vec.Vec.swap_remove := rfl
+noncomputable def check_fun_428 {K : Type _} : std.collections.hash.set.Iter K → Result ((Option K) × (std.collections.hash.set.Iter K)) := @std.collections.hash.set.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAK.next K
+example : @check_fun_428 = @std.collections.hash.set.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAK.next := rfl
+noncomputable def check_fun_429 {T : Type _} {S : Type _} {A : Type _} : std.collections.hash.set.HashSet T S A → Result (std.collections.hash.set.Iter T) := @SharedAHashSet.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter T S A
+example : @check_fun_429 = @SharedAHashSet.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter := rfl
+noncomputable def check_fun_430 : Std.Usize → Result String := @alloc.string.String.with_capacity
+example : @check_fun_430 = @alloc.string.String.with_capacity := rfl
+noncomputable def check_fun_431 {X : Type _} {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialEqInst : core.cmp.PartialEq X X) (cmpPartialEqInst1 : core.cmp.PartialEq W W) (cmpPartialEqInst2 : core.cmp.PartialEq V V) (cmpPartialEqInst3 : core.cmp.PartialEq U U) (cmpPartialEqInst4 : core.cmp.PartialEq T T) : (X × W × V × U × T) → (X × W × V × U × T) → Result Bool := @TupleXWVUT.Insts.CoreCmpPartialEqTupleXWVUT.ne X W V U T cmpPartialEqInst cmpPartialEqInst1 cmpPartialEqInst2 cmpPartialEqInst3 cmpPartialEqInst4
+example : @check_fun_431 = @TupleXWVUT.Insts.CoreCmpPartialEqTupleXWVUT.ne := rfl
+noncomputable def check_fun_432 {K : Type _} {A : Type _} : std.collections.hash.set.IntoIter K A → Result ((Option K) × (std.collections.hash.set.IntoIter K A)) := @std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next K A
+example : @check_fun_432 = @std.collections.hash.set.IntoIter.Insts.CoreIterTraitsIteratorIterator.next := rfl
+noncomputable def check_fun_433 {T : Type _} {S : Type _} {A : Type _} : std.collections.hash.set.HashSet T S A → Result (std.collections.hash.set.IntoIter T A) := @std.collections.hash.set.HashSet.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter T S A
+example : @check_fun_433 = @std.collections.hash.set.HashSet.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter := rfl
+noncomputable def check_fun_434 {T : Type _} {K : Type _} {F : Type _} (coreopsfunctionFnMutFTupleShared0TKInst : core.ops.function.FnMut F T K) (corecmpOrdInst : core.cmp.Ord K) : Slice T → F → Result (Slice T) := @alloc.slice.Slice.sort_by_key T K F coreopsfunctionFnMutFTupleShared0TKInst corecmpOrdInst
+example : @check_fun_434 = @alloc.slice.Slice.sort_by_key := rfl
+noncomputable def check_fun_435 {T : Type _} : Slice T → Result ((Option T) × (Option T → Slice T)) := @core.slice.Slice.last_mut T
+example : @check_fun_435 = @core.slice.Slice.last_mut := rfl
+noncomputable def check_fun_436 {T : Type _} {P1 : Type _} (SlicePatternInst : core.slice.SlicePattern P1 T) (cmpPartialEqInst : core.cmp.PartialEq T T) : Slice T → P1 → Result (Option (Slice T)) := @core.slice.Slice.strip_prefix T P1 SlicePatternInst cmpPartialEqInst
+example : @check_fun_436 = @core.slice.Slice.strip_prefix := rfl
+noncomputable def check_fun_437 {T : Type _} (cmpOrdInst : core.cmp.Ord T) : Slice T → Result (Slice T) := @core.slice.Slice.sort_unstable T cmpOrdInst
+example : @check_fun_437 = @core.slice.Slice.sort_unstable := rfl
+noncomputable def check_fun_438 {T : Type _} {F : Type _} (opsfunctionFnMutFPairShared0TSharedTOrderingInst : core.ops.function.FnMut F (T × T) Ordering) : Slice T → F → Result (Slice T) := @core.slice.Slice.sort_unstable_by T F opsfunctionFnMutFPairShared0TSharedTOrderingInst
+example : @check_fun_438 = @core.slice.Slice.sort_unstable_by := rfl
+noncomputable def check_fun_439 {T : Type _} {K : Type _} {F : Type _} (opsfunctionFnMutFTupleShared0TKInst : core.ops.function.FnMut F T K) (cmpOrdInst : core.cmp.Ord K) : Slice T → F → Result (Slice T) := @core.slice.Slice.sort_unstable_by_key T K F opsfunctionFnMutFTupleShared0TKInst cmpOrdInst
+example : @check_fun_439 = @core.slice.Slice.sort_unstable_by_key := rfl
+noncomputable def check_fun_440 {T : Type _} : Slice T → Result (Slice T) := @Slice.Insts.CoreSliceSlicePattern.as_slice T
+example : @check_fun_440 = @Slice.Insts.CoreSliceSlicePattern.as_slice := rfl
+noncomputable def check_fun_441 {T : Type _} {N : Std.Usize} : Array T N → Result (Slice T) := @Array.Insts.CoreSliceSlicePattern.as_slice T N
+example : @check_fun_441 = @Array.Insts.CoreSliceSlicePattern.as_slice := rfl
+noncomputable def check_fun_442 {F : Type _} (opsfunctionFnMutFTupleU8BoolInst : core.ops.function.FnMut F Std.U8 Bool) : core.str.iter.Bytes → F → Result (Bool × core.str.iter.Bytes) := @core.str.iter.Bytes.Insts.CoreIterTraitsIteratorIteratorU8.all F opsfunctionFnMutFTupleU8BoolInst
+example : @check_fun_442 = @core.str.iter.Bytes.Insts.CoreIterTraitsIteratorIteratorU8.all := rfl
+noncomputable def check_fun_443 : Str → Result core.str.iter.Bytes := @core.str.Str.bytes
+example : @check_fun_443 = @core.str.Str.bytes := rfl
+noncomputable def check_fun_444 {F : Type _} {Clause0_Err : Type _} (traitsFromStrInst : core.str.traits.FromStr F Clause0_Err) : Str → Result (core.result.Result F Clause0_Err) := @core.str.Str.parse F Clause0_Err traitsFromStrInst
+example : @check_fun_444 = @core.str.Str.parse := rfl
+noncomputable def check_fun_445 {F : Type _} (opsfunctionFnMutFTupleU64OptionU64Inst : core.ops.function.FnMut F Std.U64 (Option Std.U64)) : core.sync.atomic.Atomic Std.U64 (core.sync.atomic.private.Align8 Std.U64) → core.sync.atomic.Ordering → core.sync.atomic.Ordering → F → Result (core.result.Result Std.U64 Std.U64) := @core.sync.atomic.AtomicU64Align8U64.fetch_update F opsfunctionFnMutFTupleU64OptionU64Inst
+example : @check_fun_445 = @core.sync.atomic.AtomicU64Align8U64.fetch_update := rfl
+noncomputable def check_fun_446 : Std.U64 → Result (core.sync.atomic.Atomic Std.U64 (core.sync.atomic.private.Align8 Std.U64)) := @core.sync.atomic.AtomicU64Align8U64.new
+example : @check_fun_446 = @core.sync.atomic.AtomicU64Align8U64.new := rfl
+noncomputable def check_fun_447 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpOrdInst : core.cmp.Ord W) (cmpOrdInst1 : core.cmp.Ord V) (cmpOrdInst2 : core.cmp.Ord U) (cmpOrdInst3 : core.cmp.Ord T) : (W × V × U × T) → (W × V × U × T) → Result Ordering := @TupleWVUT.Insts.CoreCmpOrd.cmp W V U T cmpOrdInst cmpOrdInst1 cmpOrdInst2 cmpOrdInst3
+example : @check_fun_447 = @TupleWVUT.Insts.CoreCmpOrd.cmp := rfl
+noncomputable def check_fun_448 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T) : (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.ge W V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2 cmpPartialOrdInst3
+example : @check_fun_448 = @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.ge := rfl
+noncomputable def check_fun_449 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T) : (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.gt W V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2 cmpPartialOrdInst3
+example : @check_fun_449 = @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.gt := rfl
+noncomputable def check_fun_450 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T) : (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.le W V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2 cmpPartialOrdInst3
+example : @check_fun_450 = @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.le := rfl
+noncomputable def check_fun_451 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T) : (W × V × U × T) → (W × V × U × T) → Result Bool := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.lt W V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2 cmpPartialOrdInst3
+example : @check_fun_451 = @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.lt := rfl
+noncomputable def check_fun_452 {W : Type _} {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd W W) (cmpPartialOrdInst1 : core.cmp.PartialOrd V V) (cmpPartialOrdInst2 : core.cmp.PartialOrd U U) (cmpPartialOrdInst3 : core.cmp.PartialOrd T T) : (W × V × U × T) → (W × V × U × T) → Result (Option Ordering) := @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.partial_cmp W V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2 cmpPartialOrdInst3
+example : @check_fun_452 = @TupleWVUT.Insts.CoreCmpPartialOrdTupleWVUT.partial_cmp := rfl
+noncomputable def check_fun_453 {V : Type _} {U : Type _} {T : Type _} (cmpOrdInst : core.cmp.Ord V) (cmpOrdInst1 : core.cmp.Ord U) (cmpOrdInst2 : core.cmp.Ord T) : (V × U × T) → (V × U × T) → Result Ordering := @TupleVUT.Insts.CoreCmpOrd.cmp V U T cmpOrdInst cmpOrdInst1 cmpOrdInst2
+example : @check_fun_453 = @TupleVUT.Insts.CoreCmpOrd.cmp := rfl
+noncomputable def check_fun_454 {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T) : (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.ge V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2
+example : @check_fun_454 = @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.ge := rfl
+noncomputable def check_fun_455 {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T) : (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.gt V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2
+example : @check_fun_455 = @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.gt := rfl
+noncomputable def check_fun_456 {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T) : (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.le V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2
+example : @check_fun_456 = @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.le := rfl
+noncomputable def check_fun_457 {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T) : (V × U × T) → (V × U × T) → Result Bool := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.lt V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2
+example : @check_fun_457 = @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.lt := rfl
+noncomputable def check_fun_458 {V : Type _} {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd V V) (cmpPartialOrdInst1 : core.cmp.PartialOrd U U) (cmpPartialOrdInst2 : core.cmp.PartialOrd T T) : (V × U × T) → (V × U × T) → Result (Option Ordering) := @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.partial_cmp V U T cmpPartialOrdInst cmpPartialOrdInst1 cmpPartialOrdInst2
+example : @check_fun_458 = @TupleVUT.Insts.CoreCmpPartialOrdTupleVUT.partial_cmp := rfl
+noncomputable def check_fun_459 {U : Type _} {T : Type _} (cmpPartialOrdInst : core.cmp.PartialOrd U U) (cmpPartialOrdInst1 : core.cmp.PartialOrd T T) : (U × T) → (U × T) → Result Bool := @Pair.Insts.CoreCmpPartialOrdPair.le U T cmpPartialOrdInst cmpPartialOrdInst1
+example : @check_fun_459 = @Pair.Insts.CoreCmpPartialOrdPair.le := rfl
+noncomputable def check_fun_460 {K : Type _} {V : Type _} {S : Type _} {A : Type _} : std.collections.hash.map.HashMap K V S A → Result (std.collections.hash.map.Keys K V) := @std.collections.hash.map.HashMap.keys K V S A
+example : @check_fun_460 = @std.collections.hash.map.HashMap.keys := rfl
+noncomputable def check_fun_461 {K : Type _} {V : Type _} {S : Type _} {A : Type _} {Clause2_Hasher : Type _} (corecmpEqInst : core.cmp.Eq K) (corehashHashInst : core.hash.Hash K) (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) : std.collections.hash.map.HashMap K V S A → Std.Usize → Result (std.collections.hash.map.HashMap K V S A) := @std.collections.hash.map.HashMap.reserve K V S A Clause2_Hasher corecmpEqInst corehashHashInst corehashBuildHasherInst
+example : @check_fun_461 = @std.collections.hash.map.HashMap.reserve := rfl
+noncomputable def check_fun_462 {K : Type _} {V : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFPairBPairSharedAKSharedAVBInst : core.ops.function.FnMut F (B × (K × V)) B) : std.collections.hash.map.Iter K V → B → F → Result B := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.fold K V B F coreopsfunctionFnMutFPairBPairSharedAKSharedAVBInst
+example : @check_fun_462 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.fold := rfl
+noncomputable def check_fun_463 {K : Type _} {V : Type _} : std.collections.hash.map.Iter K V → Result Std.Usize := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.count K V
+example : @check_fun_463 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.count := rfl
+noncomputable def check_fun_464 {K : Type _} {V : Type _} {U : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorUPairSharedAKSharedAVClause0_IntoIterInst : core.iter.traits.collect.IntoIterator U (K × V) Clause0_IntoIter) : std.collections.hash.map.Iter K V → U → Result (core.iter.adapters.chain.Chain (std.collections.hash.map.Iter K V) Clause0_IntoIter) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.chain K V U Clause0_IntoIter coreitertraitscollectIntoIteratorUPairSharedAKSharedAVClause0_IntoIterInst
+example : @check_fun_464 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.chain := rfl
+noncomputable def check_fun_465 {K : Type _} {V : Type _} {B : Type _} {F : Type _} (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBInst : core.ops.function.FnMut F (K × V) B) : std.collections.hash.map.Iter K V → F → Result (core.iter.adapters.map.Map (std.collections.hash.map.Iter K V) F) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.map' K V B F coreopsfunctionFnMutFTuplePairSharedAKSharedAVBInst
+example : @check_fun_465 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.map' := rfl
+noncomputable def check_fun_466 {K : Type _} {V : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst : core.ops.function.FnMut P1 (K × V) Bool) : std.collections.hash.map.Iter K V → P1 → Result (core.iter.adapters.filter.Filter (std.collections.hash.map.Iter K V) P1) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.filter K V P1 coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst
+example : @check_fun_466 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.filter := rfl
+noncomputable def check_fun_467 {K : Type _} {V : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst : core.ops.function.FnMut P1 (K × V) Bool) : std.collections.hash.map.Iter K V → P1 → Result (core.iter.adapters.take_while.TakeWhile (std.collections.hash.map.Iter K V) P1) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.take_while K V P1 coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst
+example : @check_fun_467 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.take_while := rfl
+noncomputable def check_fun_468 {K : Type _} {V : Type _} {F : Type _} (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst : core.ops.function.FnMut F (K × V) Bool) : std.collections.hash.map.Iter K V → F → Result (Bool × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.all K V F coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst
+example : @check_fun_468 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.all := rfl
+noncomputable def check_fun_469 {K : Type _} {V : Type _} {F : Type _} (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst : core.ops.function.FnMut F (K × V) Bool) : std.collections.hash.map.Iter K V → F → Result (Bool × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.any K V F coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst
+example : @check_fun_469 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.any := rfl
+noncomputable def check_fun_470 {K : Type _} {V : Type _} {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst : core.ops.function.FnMut P1 (K × V) Bool) : std.collections.hash.map.Iter K V → P1 → Result ((Option (K × V)) × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.find K V P1 coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst
+example : @check_fun_470 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.find := rfl
+noncomputable def check_fun_471 {K : Type _} {V : Type _} {P1 : Type _} (coreopsfunctionFnMutPTuplePairSharedAKSharedAVBoolInst : core.ops.function.FnMut P1 (K × V) Bool) : std.collections.hash.map.Iter K V → P1 → Result ((Option Std.Usize) × (std.collections.hash.map.Iter K V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.position K V P1 coreopsfunctionFnMutPTuplePairSharedAKSharedAVBoolInst
+example : @check_fun_471 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.position := rfl
+noncomputable def check_fun_472 {K : Type _} {V : Type _} (corecmpOrdPairSharedAKSharedAVInst : core.cmp.Ord (K × V)) : std.collections.hash.map.Iter K V → Result (Option (K × V)) := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.min K V corecmpOrdPairSharedAKSharedAVInst
+example : @check_fun_472 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.min := rfl
+noncomputable def check_fun_473 {K : Type _} {V : Type _} {S : Type _} (coreitertraitsaccumSumSPairSharedAKSharedAVInst : core.iter.traits.accum.Sum S (K × V)) : std.collections.hash.map.Iter K V → Result S := @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.sum K V S coreitertraitsaccumSumSPairSharedAKSharedAVInst
+example : @check_fun_473 = @std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.sum := rfl
+noncomputable def check_fun_474 {K : Type _} {V : Type _} : std.collections.hash.map.Keys K V → Result ((Option K) × (std.collections.hash.map.Keys K V)) := @std.collections.hash.map.Keys.Insts.CoreIterTraitsIteratorIteratorSharedAK.next K V
+example : @check_fun_474 = @std.collections.hash.map.Keys.Insts.CoreIterTraitsIteratorIteratorSharedAK.next := rfl
+noncomputable def check_fun_475 {K : Type _} (coreconvertAsRefKOsStrInst : core.convert.AsRef K std.ffi.os_str.OsStr) : K → Result (Option std.ffi.os_str.OsString) := @std.env.var_os K coreconvertAsRefKOsStrInst
+example : @check_fun_475 = @std.env.var_os := rfl
+noncomputable def check_fun_476 {T : Type _} (coreconvertAsRefTOsStrInst : core.convert.AsRef T std.ffi.os_str.OsStr) : std.ffi.os_str.OsString → T → Result std.ffi.os_str.OsString := @std.ffi.os_str.OsString.push T coreconvertAsRefTOsStrInst
+example : @check_fun_476 = @std.ffi.os_str.OsString.push := rfl
+noncomputable def check_fun_477 : std.ffi.os_str.OsStr → Result std.ffi.os_str.OsString := @std.ffi.os_str.OsStr.to_os_string
+example : @check_fun_477 = @std.ffi.os_str.OsStr.to_os_string := rfl
+noncomputable def check_fun_478 : Str → Result std.ffi.os_str.OsStr := @Str.Insts.CoreConvertAsRefOsStr.as_ref
+example : @check_fun_478 = @Str.Insts.CoreConvertAsRefOsStr.as_ref := rfl
+noncomputable def check_fun_479 : String → Result std.ffi.os_str.OsStr := @alloc.string.String.Insts.CoreConvertAsRefOsStr.as_ref
+example : @check_fun_479 = @alloc.string.String.Insts.CoreConvertAsRefOsStr.as_ref := rfl
+noncomputable def check_fun_480 : std.fs.File → Result (core.result.Result Unit core.io.error.Error) := @std.fs.File.sync_all
+example : @check_fun_480 = @std.fs.File.sync_all := rfl
+noncomputable def check_fun_481 : std.fs.File → Result ((core.result.Result Unit core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoWriteWrite.flush
+example : @check_fun_481 = @std.fs.File.Insts.CoreIoWriteWrite.flush := rfl
+noncomputable def check_fun_482 : std.fs.File → Slice Std.U8 → Result ((core.result.Result Std.Usize core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoWriteWrite.write
+example : @check_fun_482 = @std.fs.File.Insts.CoreIoWriteWrite.write := rfl
+noncomputable def check_fun_483 : std.fs.File → Slice Std.U8 → Result ((core.result.Result Unit core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoWriteWrite.write_all
+example : @check_fun_483 = @std.fs.File.Insts.CoreIoWriteWrite.write_all := rfl
+noncomputable def check_fun_484 : std.fs.File → Result ((core.result.Result Std.U64 core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoSeekSeek.stream_position
+example : @check_fun_484 = @std.fs.File.Insts.CoreIoSeekSeek.stream_position := rfl
+noncomputable def check_fun_485 : std.fs.File → core.io.seek.SeekFrom → Result ((core.result.Result Std.U64 core.io.error.Error) × std.fs.File) := @std.fs.File.Insts.CoreIoSeekSeek.seek
+example : @check_fun_485 = @std.fs.File.Insts.CoreIoSeekSeek.seek := rfl
+noncomputable def check_fun_486 : Result std.fs.OpenOptions := @std.fs.OpenOptions.new
+example : @check_fun_486 = @std.fs.OpenOptions.new := rfl
+noncomputable def check_fun_487 : std.fs.OpenOptions → Bool → Result (std.fs.OpenOptions × (std.fs.OpenOptions → std.fs.OpenOptions)) := @std.fs.OpenOptions.write
+example : @check_fun_487 = @std.fs.OpenOptions.write := rfl
+noncomputable def check_fun_488 : std.fs.OpenOptions → Bool → Result (std.fs.OpenOptions × (std.fs.OpenOptions → std.fs.OpenOptions)) := @std.fs.OpenOptions.create_new
+example : @check_fun_488 = @std.fs.OpenOptions.create_new := rfl
+noncomputable def check_fun_489 {P1 : Type _} (coreconvertAsRefPPathInst : core.convert.AsRef P1 std.path.Path) : std.fs.OpenOptions → P1 → Result (core.result.Result std.fs.File core.io.error.Error) := @std.fs.OpenOptions.open P1 coreconvertAsRefPPathInst
+example : @check_fun_489 = @std.fs.OpenOptions.open := rfl
+noncomputable def check_fun_490 {P1 : Type _} (coreconvertAsRefPPathInst : core.convert.AsRef P1 std.path.Path) : P1 → Result (core.result.Result Unit core.io.error.Error) := @std.fs.remove_file P1 coreconvertAsRefPPathInst
+example : @check_fun_490 = @std.fs.remove_file := rfl
+noncomputable def check_fun_491 {P1 : Type _} {Q : Type _} (coreconvertAsRefPPathInst : core.convert.AsRef P1 std.path.Path) (coreconvertAsRefQPathInst : core.convert.AsRef Q std.path.Path) : P1 → Q → Result (core.result.Result Unit core.io.error.Error) := @std.fs.rename P1 Q coreconvertAsRefPPathInst coreconvertAsRefQPathInst
+example : @check_fun_491 = @std.fs.rename := rfl
+noncomputable def check_fun_492 : core.fmt.Arguments → Result Unit := @std.io.stdio._eprint
+example : @check_fun_492 = @std.io.stdio._eprint := rfl
+noncomputable def check_fun_493 : std.ffi.os_str.OsString → Result std.path.PathBuf := @std.path.PathBuf.Insts.CoreConvertFromOsString.from
+example : @check_fun_493 = @std.path.PathBuf.Insts.CoreConvertFromOsString.from := rfl
+noncomputable def check_fun_494 : std.path.Path → Result std.ffi.os_str.OsStr := @std.path.Path.as_os_str
+example : @check_fun_494 = @std.path.Path.as_os_str := rfl
+noncomputable def check_fun_495 : std.path.Path → Result std.path.Path := @std.path.Path.Insts.CoreConvertAsRefPath.as_ref
+example : @check_fun_495 = @std.path.Path.Insts.CoreConvertAsRefPath.as_ref := rfl
+noncomputable def check_fun_496 : std.path.PathBuf → Result std.path.Path := @std.path.PathBuf.Insts.CoreConvertAsRefPath.as_ref
+example : @check_fun_496 = @std.path.PathBuf.Insts.CoreConvertAsRefPath.as_ref := rfl
+noncomputable def check_fun_497 : Result Std.U32 := @std.process.id
+example : @check_fun_497 = @std.process.id := rfl
+noncomputable def check_fun_498 (T : Type _) : Result ((std.sync.mpsc.Sender T) × (std.sync.mpsc.Receiver T)) := @std.sync.mpsc.channel T
+example : @check_fun_498 = @std.sync.mpsc.channel := rfl
+noncomputable def check_fun_499 {T : Type _} : std.sync.mpsc.Sender T → T → Result (core.result.Result Unit (std.sync.mpsc.SendError T)) := @std.sync.mpsc.Sender.send T
+example : @check_fun_499 = @std.sync.mpsc.Sender.send := rfl
+noncomputable def check_fun_500 {T : Type _} : std.sync.mpsc.Sender T → Result (std.sync.mpsc.Sender T) := @std.sync.mpsc.Sender.Insts.CoreCloneClone.clone T
+example : @check_fun_500 = @std.sync.mpsc.Sender.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_501 {T : Type _} : std.sync.mpsc.SyncSender T → T → Result (core.result.Result Unit (std.sync.mpsc.SendError T)) := @std.sync.mpsc.SyncSender.send T
+example : @check_fun_501 = @std.sync.mpsc.SyncSender.send := rfl
+noncomputable def check_fun_502 {T : Type _} : std.sync.mpsc.Receiver T → Result (core.result.Result T std.sync.mpsc.TryRecvError) := @std.sync.mpsc.Receiver.try_recv T
+example : @check_fun_502 = @std.sync.mpsc.Receiver.try_recv := rfl
+noncomputable def check_fun_503 {T : Type _} : std.sync.mpsc.Receiver T → Result (core.result.Result T std.sync.mpsc.RecvError) := @std.sync.mpsc.Receiver.recv T
+example : @check_fun_503 = @std.sync.mpsc.Receiver.recv := rfl
+noncomputable def check_fun_504 {T : Type _} : std.sync.once_lock.OnceLock T → Result ((Option T) × (Option T → std.sync.once_lock.OnceLock T)) := @std.sync.once_lock.OnceLock.get_mut T
+example : @check_fun_504 = @std.sync.once_lock.OnceLock.get_mut := rfl
+noncomputable def check_fun_505 {T : Type _} : std.sync.once_lock.OnceLock T → Result ((Option T) × (std.sync.once_lock.OnceLock T)) := @std.sync.once_lock.OnceLock.take T
+example : @check_fun_505 = @std.sync.once_lock.OnceLock.take := rfl
+noncomputable def check_fun_506 {T : Type _} : T → Result (std.sync.poison.mutex.Mutex T) := @std.sync.poison.mutex.Mutex.new T
+example : @check_fun_506 = @std.sync.poison.mutex.Mutex.new := rfl
+noncomputable def check_fun_507 {T : Type _} : std.sync.poison.mutex.Mutex T → Result (core.result.Result T (std.sync.poison.PoisonError T)) := @std.sync.poison.mutex.Mutex.into_inner T
+example : @check_fun_507 = @std.sync.poison.mutex.Mutex.into_inner := rfl
+noncomputable def check_fun_508 {T : Type _} : std.sync.poison.mutex.MutexGuard T → Result T := @std.sync.poison.mutex.MutexGuard.Insts.CoreOpsDerefDeref.deref T
+example : @check_fun_508 = @std.sync.poison.mutex.MutexGuard.Insts.CoreOpsDerefDeref.deref := rfl
+noncomputable def check_fun_509 {T : Type _} : std.sync.poison.PoisonError T → Result T := @std.sync.poison.PoisonError.into_inner T
+example : @check_fun_509 = @std.sync.poison.PoisonError.into_inner := rfl
+noncomputable def check_fun_510 {T : Type _} : Unit → std.sync.poison.PoisonError T → Result T := @std.sync.poison.PoisonError.into_inner.Insts.CoreOpsFunctionFnOnceTuplePoisonErrorT.call_once T
+example : @check_fun_510 = @std.sync.poison.PoisonError.into_inner.Insts.CoreOpsFunctionFnOnceTuplePoisonErrorT.call_once := rfl
+noncomputable def check_fun_511 : Result std.thread.builder.Builder := @std.thread.builder.Builder.new
+example : @check_fun_511 = @std.thread.builder.Builder.new := rfl
+noncomputable def check_fun_512 : std.thread.builder.Builder → String → Result std.thread.builder.Builder := @std.thread.builder.Builder.name
+example : @check_fun_512 = @std.thread.builder.Builder.name := rfl
+noncomputable def check_fun_513 : std.thread.builder.Builder → Std.Usize → Result std.thread.builder.Builder := @std.thread.builder.Builder.stack_size
+example : @check_fun_513 = @std.thread.builder.Builder.stack_size := rfl
+noncomputable def check_fun_514 {F : Type _} {T : Type _} (coreopsfunctionFnOnceFTupleTInst : core.ops.function.FnOnce F Unit T) : std.thread.builder.Builder → F → Result (core.result.Result (std.thread.join_handle.JoinHandle T) core.io.error.Error) := @std.thread.builder.Builder.spawn F T coreopsfunctionFnOnceFTupleTInst
+example : @check_fun_514 = @std.thread.builder.Builder.spawn := rfl
+noncomputable def check_fun_515 {B : Type _} {Clause0_Owned : Type _} (ToOwnedInst : alloc.borrow.ToOwned B Clause0_Owned) : alloc.borrow.Cow B Clause0_Owned → Result B := @alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref B Clause0_Owned ToOwnedInst
+example : @check_fun_515 = @alloc.borrow.Cow.Insts.CoreOpsDerefDeref.deref := rfl
+noncomputable def check_fun_516 {B : Type _} {C : Type _} {Clause1_Owned : Type _} {Clause2_Owned : Type _} (corecmpPartialEqInst : core.cmp.PartialEq B C) (ToOwnedInst : alloc.borrow.ToOwned B Clause1_Owned) (ToOwnedInst1 : alloc.borrow.ToOwned C Clause2_Owned) : alloc.borrow.Cow B Clause1_Owned → alloc.borrow.Cow C Clause2_Owned → Result Bool := @alloc.borrow.Cow.Insts.CoreCmpPartialEqCow.eq B C Clause1_Owned Clause2_Owned corecmpPartialEqInst ToOwnedInst ToOwnedInst1
+example : @check_fun_516 = @alloc.borrow.Cow.Insts.CoreCmpPartialEqCow.eq := rfl
+noncomputable def check_fun_517 {B : Type _} {Clause1_Owned : Type _} (corefmtDisplayInst : core.fmt.Display B) (ToOwnedInst : alloc.borrow.ToOwned B Clause1_Owned) (corefmtDisplayInst1 : core.fmt.Display Clause1_Owned) : alloc.borrow.Cow B Clause1_Owned → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.borrow.Cow.Insts.CoreFmtDisplay.fmt B Clause1_Owned corefmtDisplayInst ToOwnedInst corefmtDisplayInst1
+example : @check_fun_517 = @alloc.borrow.Cow.Insts.CoreFmtDisplay.fmt := rfl
+noncomputable def check_fun_518 : alloc.borrow.Cow Str String → Result Str := @BoxStr.Insts.CoreConvertFromCow0StrString.from
+example : @check_fun_518 = @BoxStr.Insts.CoreConvertFromCow0StrString.from := rfl
+noncomputable def check_fun_519 {T : Type _} (A : Type _) : Slice T → Result (core.slice.iter.Iter T) := @SharedABoxSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter T A
+example : @check_fun_519 = @SharedABoxSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter := rfl
+noncomputable def check_fun_520 {T : Type _} (A : Type _) (corefmtDebugInst : core.fmt.Debug T) : T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @Box.Insts.CoreFmtDebug.fmt T A corefmtDebugInst
+example : @check_fun_520 = @Box.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_521 (T : Type _) : Result (alloc.collections.vec_deque.VecDeque T alloc.alloc.Global) := @alloc.collections.vec_deque.VecDequeTGlobal.new T
+example : @check_fun_521 = @alloc.collections.vec_deque.VecDequeTGlobal.new := rfl
+noncomputable def check_fun_522 {T : Type _} {A : Type _} : alloc.collections.vec_deque.VecDeque T A → Result ((Option T) × (alloc.collections.vec_deque.VecDeque T A)) := @alloc.collections.vec_deque.VecDeque.pop_front T A
+example : @check_fun_522 = @alloc.collections.vec_deque.VecDeque.pop_front := rfl
+noncomputable def check_fun_523 {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) : Std.Usize → W → Result (alloc.io.buffered.bufwriter.BufWriter W) := @alloc.io.buffered.bufwriter.BufWriter.with_capacity W coreiowriteWriteInst
+example : @check_fun_523 = @alloc.io.buffered.bufwriter.BufWriter.with_capacity := rfl
+noncomputable def check_fun_524 {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) : alloc.io.buffered.bufwriter.BufWriter W → Result (core.result.Result W (alloc.io.buffered.IntoInnerError (alloc.io.buffered.bufwriter.BufWriter W))) := @alloc.io.buffered.bufwriter.BufWriter.into_inner W coreiowriteWriteInst
+example : @check_fun_524 = @alloc.io.buffered.bufwriter.BufWriter.into_inner := rfl
+noncomputable def check_fun_525 {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) : alloc.io.buffered.bufwriter.BufWriter W → Result ((core.result.Result Unit core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.flush W coreiowriteWriteInst
+example : @check_fun_525 = @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.flush := rfl
+noncomputable def check_fun_526 {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) : alloc.io.buffered.bufwriter.BufWriter W → Slice Std.U8 → Result ((core.result.Result Unit core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write_all W coreiowriteWriteInst
+example : @check_fun_526 = @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write_all := rfl
+noncomputable def check_fun_527 {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) : alloc.io.buffered.bufwriter.BufWriter W → Slice Std.U8 → Result ((core.result.Result Std.Usize core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write W coreiowriteWriteInst
+example : @check_fun_527 = @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write := rfl
+noncomputable def check_fun_528 {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) (coreioseekSeekInst : core.io.seek.Seek W) : alloc.io.buffered.bufwriter.BufWriter W → core.io.seek.SeekFrom → Result ((core.result.Result Std.U64 core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.seek W coreiowriteWriteInst coreioseekSeekInst
+example : @check_fun_528 = @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.seek := rfl
+noncomputable def check_fun_529 {W : Type _} (coreiowriteWriteInst : core.io.write.Write W) (coreioseekSeekInst : core.io.seek.Seek W) : alloc.io.buffered.bufwriter.BufWriter W → Result ((core.result.Result Std.U64 core.io.error.Error) × (alloc.io.buffered.bufwriter.BufWriter W)) := @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.stream_position W coreiowriteWriteInst coreioseekSeekInst
+example : @check_fun_529 = @alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.stream_position := rfl
+noncomputable def check_fun_530 {W : Type _} : alloc.io.buffered.IntoInnerError W → Result core.io.error.Error := @alloc.io.buffered.IntoInnerError.into_error W
+example : @check_fun_530 = @alloc.io.buffered.IntoInnerError.into_error := rfl
+noncomputable def check_fun_531 : Slice Std.U8 → Slice Std.U8 → Result ((core.result.Result Unit core.io.error.Error) × (Slice Std.U8) × (Slice Std.U8)) := @Shared0SliceU8.Insts.AllocIoReadRead.read_exact
+example : @check_fun_531 = @Shared0SliceU8.Insts.AllocIoReadRead.read_exact := rfl
+noncomputable def check_fun_532 {Self : Type _} (ReadInst : alloc.io.read.Read Self) : Self → Slice Std.U8 → Result ((core.result.Result Std.Usize core.io.error.Error) × Self × (Slice Std.U8)) := @alloc.io.read.Read.read'.default Self ReadInst
+example : @check_fun_532 = @alloc.io.read.Read.read'.default := rfl
+noncomputable def check_fun_533 {Self : Type _} (ReadInst : alloc.io.read.Read Self) : Self → Slice Std.U8 → Result ((core.result.Result Unit core.io.error.Error) × Self × (Slice Std.U8)) := @alloc.io.read.Read.read_exact.default Self ReadInst
+example : @check_fun_533 = @alloc.io.read.Read.read_exact.default := rfl
+noncomputable def check_fun_534 {T : Type _} {F : Type _} (coreopsfunctionFnMutFPairShared0TSharedTOrderingInst : core.ops.function.FnMut F (T × T) Ordering) : Slice T → F → Result (Slice T) := @alloc.slice.Slice.sort_by T F coreopsfunctionFnMutFPairShared0TSharedTOrderingInst
+example : @check_fun_534 = @alloc.slice.Slice.sort_by := rfl
+noncomputable def check_fun_535 : String → Str → Result Bool := @alloc.string.String.Insts.CoreCmpPartialEqShared0Str.ne
+example : @check_fun_535 = @alloc.string.String.Insts.CoreCmpPartialEqShared0Str.ne := rfl
+noncomputable def check_fun_536 : alloc.borrow.Cow Str String → Str → Result Bool := @alloc.borrow.Cow0StrString.Insts.CoreCmpPartialEqStr.ne
+example : @check_fun_536 = @alloc.borrow.Cow0StrString.Insts.CoreCmpPartialEqStr.ne := rfl
+noncomputable def check_fun_537 : alloc.borrow.Cow Str String → Str → Result Bool := @alloc.borrow.Cow0StrString.Insts.CoreCmpPartialEqStr.eq
+example : @check_fun_537 = @alloc.borrow.Cow0StrString.Insts.CoreCmpPartialEqStr.eq := rfl
+noncomputable def check_fun_538 : String → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.string.String.Insts.CoreFmtDisplay.fmt
+example : @check_fun_538 = @alloc.string.String.Insts.CoreFmtDisplay.fmt := rfl
+noncomputable def check_fun_539 : String → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.string.String.Insts.CoreFmtDebug.fmt
+example : @check_fun_539 = @alloc.string.String.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_540 : Str → Result String := @alloc.string.String.Insts.CoreConvertFromBoxStr.from
+example : @check_fun_540 = @alloc.string.String.Insts.CoreConvertFromBoxStr.from := rfl
+noncomputable def check_fun_541 {T : Type _} (A : Type _) : alloc.sync.Arc T → Result Std.Usize := @alloc.sync.Arc.strong_count T A
+example : @check_fun_541 = @alloc.sync.Arc.strong_count := rfl
+noncomputable def check_fun_542 {T : Type _} (A : Type _) : alloc.sync.Arc T → alloc.sync.Arc T → Result Bool := @alloc.sync.Arc.ptr_eq T A
+example : @check_fun_542 = @alloc.sync.Arc.ptr_eq := rfl
+noncomputable def check_fun_543 {T : Type _} (A : Type _) (corefmtDebugInst : core.fmt.Debug T) : alloc.sync.Arc T → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @alloc.sync.Arc.Insts.CoreFmtDebug.fmt T A corefmtDebugInst
+example : @check_fun_543 = @alloc.sync.Arc.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_544 (T : Type _) : Unit → Unit → Result (alloc.vec.Vec T) := @alloc.vec.Vec.new.Insts.CoreOpsFunctionFnOnceTupleVec.call_once T
+example : @check_fun_544 = @alloc.vec.Vec.new.Insts.CoreOpsFunctionFnOnceTupleVec.call_once := rfl
+noncomputable def check_fun_545 {T : Type _} (A : Type _) : alloc.vec.Vec T → Result Std.Usize := @alloc.vec.Vec.capacity T A
+example : @check_fun_545 = @alloc.vec.Vec.capacity := rfl
+noncomputable def check_fun_546 {T : Type _} (A : Type _) : alloc.vec.Vec T → alloc.vec.Vec T → Result ((alloc.vec.Vec T) × (alloc.vec.Vec T)) := @alloc.vec.Vec.append T A
+example : @check_fun_546 = @alloc.vec.Vec.append := rfl
+noncomputable def check_fun_547 : Std.U8 → Slice Std.U8 → Result (Option Std.Usize) := @memchr.memchr'.memchr''
+example : @check_fun_547 = @memchr.memchr'.memchr'' := rfl
+noncomputable def check_fun_548 : Std.U8 → Slice Std.U8 → Result (Option Std.Usize) := @memchr.memchr'.memrchr
+example : @check_fun_548 = @memchr.memchr'.memrchr := rfl
+noncomputable def check_fun_549 : mimalloc.MiMalloc → core.alloc.layout.Layout → Result (MutRawPtr Std.U8) := @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.alloc
+example : @check_fun_549 = @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.alloc := rfl
+noncomputable def check_fun_550 : mimalloc.MiMalloc → core.alloc.layout.Layout → Result (MutRawPtr Std.U8) := @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.alloc_zeroed
+example : @check_fun_550 = @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.alloc_zeroed := rfl
+noncomputable def check_fun_551 : mimalloc.MiMalloc → MutRawPtr Std.U8 → core.alloc.layout.Layout → Result Unit := @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.dealloc
+example : @check_fun_551 = @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.dealloc := rfl
+noncomputable def check_fun_552 : mimalloc.MiMalloc → MutRawPtr Std.U8 → core.alloc.layout.Layout → Std.Usize → Result (MutRawPtr Std.U8) := @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.realloc
+example : @check_fun_552 = @mimalloc.MiMalloc.Insts.CoreAllocGlobalGlobalAlloc.realloc := rfl
+noncomputable def check_fun_553 : Str → Result (core.result.Result num_bigint.biguint.BigUint num_bigint.ParseBigIntError) := @num_bigint.biguint.BigUint.Insts.CoreStrTraitsFromStrParseBigIntError.from_str
+example : @check_fun_553 = @num_bigint.biguint.BigUint.Insts.CoreStrTraitsFromStrParseBigIntError.from_str := rfl
+noncomputable def check_fun_554 : num_bigint.biguint.BigUint → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @num_bigint.biguint.BigUint.Insts.CoreFmtDebug.fmt
+example : @check_fun_554 = @num_bigint.biguint.BigUint.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_555 : num_bigint.biguint.BigUint → Result (alloc.vec.Vec Std.U8) := @num_bigint.biguint.BigUint.to_bytes_le
+example : @check_fun_555 = @num_bigint.biguint.BigUint.to_bytes_le := rfl
+noncomputable def check_fun_556 : num_bigint.ParseBigIntError → core.fmt.Formatter → Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter) := @num_bigint.ParseBigIntError.Insts.CoreFmtDebug.fmt
+example : @check_fun_556 = @num_bigint.ParseBigIntError.Insts.CoreFmtDebug.fmt := rfl
+noncomputable def check_fun_557 : flat.mapped.Mapped → Result flat.mapped.Mapped := @flat.mapped.Mapped.Insts.CoreCloneClone.clone
+example : @check_fun_557 = @flat.mapped.Mapped.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_558 : Slice Std.U8 → Result (Array Std.U8 32#usize) := @parse.artifact.io.section_hash
+example : @check_fun_558 = @parse.artifact.io.section_hash := rfl
+noncomputable def check_fun_559 {S : Type _} {O : Type _} {R : Type _} {F : Type _} (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O) (R × O)) : S → O → F → Result ((core.result.Result R Unit) × O) := @parse.catch_worker S O R F coreopsfunctionFnOnceFPairSMut0ORInst
+example : @check_fun_559 = @parse.catch_worker := rfl
+noncomputable def check_fun_560 : Str → Result core.io.error.Error := @flat.bad
+example : @check_fun_560 = @flat.bad := rfl
+noncomputable def check_fun_561 : Result Std.U64 := @flat.fingerprint
+example : @check_fun_561 = @flat.fingerprint := rfl
+noncomputable def check_fun_562 : alloc.sync.Arc (Dyn (fun _dyn => core.convert.AsRef _dyn (Slice Std.U8))) → Result flat.mapped.Mapped := @flat.mapped.Mapped.new
+example : @check_fun_562 = @flat.mapped.Mapped.new := rfl
+noncomputable def check_fun_563 : Slice Std.U8 → Result Bool := @flat.mapped.aligned
+example : @check_fun_563 = @flat.mapped.aligned := rfl
+noncomputable def check_fun_564 : json.Elements → Result Std.Usize := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.count
+example : @check_fun_564 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.count := rfl
+noncomputable def check_fun_565 {U : Type _} {Clause0_IntoIter : Type _} (coreitertraitscollectIntoIteratorUValueClause0_IntoIterInst : core.iter.traits.collect.IntoIterator U json.Value Clause0_IntoIter) : json.Elements → U → Result (core.iter.adapters.chain.Chain json.Elements Clause0_IntoIter) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.chain U Clause0_IntoIter coreitertraitscollectIntoIteratorUValueClause0_IntoIterInst
+example : @check_fun_565 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.chain := rfl
+noncomputable def check_fun_566 {B : Type _} {F : Type _} (coreopsfunctionFnMutFTupleValueBInst : core.ops.function.FnMut F json.Value B) : json.Elements → F → Result (core.iter.adapters.map.Map json.Elements F) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.map B F coreopsfunctionFnMutFTupleValueBInst
+example : @check_fun_566 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.map := rfl
+noncomputable def check_fun_567 {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAValueBoolInst : core.ops.function.FnMut P1 json.Value Bool) : json.Elements → P1 → Result (core.iter.adapters.filter.Filter json.Elements P1) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.filter P1 coreopsfunctionFnMutPTupleSharedAValueBoolInst
+example : @check_fun_567 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.filter := rfl
+noncomputable def check_fun_568 {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAValueBoolInst : core.ops.function.FnMut P1 json.Value Bool) : json.Elements → P1 → Result (core.iter.adapters.take_while.TakeWhile json.Elements P1) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.take_while P1 coreopsfunctionFnMutPTupleSharedAValueBoolInst
+example : @check_fun_568 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.take_while := rfl
+noncomputable def check_fun_569 {B : Type _} {F : Type _} (coreopsfunctionFnMutFPairBValueBInst : core.ops.function.FnMut F (B × json.Value) B) : json.Elements → B → F → Result B := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.fold B F coreopsfunctionFnMutFPairBValueBInst
+example : @check_fun_569 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.fold := rfl
+noncomputable def check_fun_570 {F : Type _} (coreopsfunctionFnMutFTupleValueBoolInst : core.ops.function.FnMut F json.Value Bool) : json.Elements → F → Result (Bool × json.Elements) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.all F coreopsfunctionFnMutFTupleValueBoolInst
+example : @check_fun_570 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.all := rfl
+noncomputable def check_fun_571 {F : Type _} (coreopsfunctionFnMutFTupleValueBoolInst : core.ops.function.FnMut F json.Value Bool) : json.Elements → F → Result (Bool × json.Elements) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.any F coreopsfunctionFnMutFTupleValueBoolInst
+example : @check_fun_571 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.any := rfl
+noncomputable def check_fun_572 {P1 : Type _} (coreopsfunctionFnMutPTupleSharedAValueBoolInst : core.ops.function.FnMut P1 json.Value Bool) : json.Elements → P1 → Result ((Option json.Value) × json.Elements) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.find P1 coreopsfunctionFnMutPTupleSharedAValueBoolInst
+example : @check_fun_572 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.find := rfl
+noncomputable def check_fun_573 {P1 : Type _} (coreopsfunctionFnMutPTupleValueBoolInst : core.ops.function.FnMut P1 json.Value Bool) : json.Elements → P1 → Result ((Option Std.Usize) × json.Elements) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.position P1 coreopsfunctionFnMutPTupleValueBoolInst
+example : @check_fun_573 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.position := rfl
+noncomputable def check_fun_574 (corecmpOrdValueInst : core.cmp.Ord json.Value) : json.Elements → Result (Option json.Value) := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.min corecmpOrdValueInst
+example : @check_fun_574 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.min := rfl
+noncomputable def check_fun_575 {S : Type _} (coreitertraitsaccumSumSValueInst : core.iter.traits.accum.Sum S json.Value) : json.Elements → Result S := @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.sum S coreitertraitsaccumSumSValueInst
+example : @check_fun_575 = @json.Elements.Insts.CoreIterTraitsIteratorIteratorValue.sum := rfl
+noncomputable def check_fun_576 {T0 : Type _} {T1 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (coreopsfunctionFnMutT1TupleSharedSliceU8ResultTupleErrorDiagnosticInst : core.ops.function.FnMut T1 (Slice Std.U8) (core.result.Result Unit (error_ast.Error error.Diagnostic))) : T0 → T1 → Result (core.result.Result Unit (error_ast.Error error.Diagnostic)) := @ingest.blocks T0 T1 allocioreadReadInst coreopsfunctionFnMutT1TupleSharedSliceU8ResultTupleErrorDiagnosticInst
+example : @check_fun_576 = @ingest.blocks := rfl
+noncomputable def check_fun_577 {T0 : Type _} (allocioreadReadInst : alloc.io.read.Read T0) (allocioreadReadInst1 : alloc.io.read.Read T0) : T0 → parse.Input.read_inner.closure T0 → Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) × (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0) × (parse.Input.read_inner.closure T0)) := @ingest.blocksT0read_innerclosure T0 allocioreadReadInst allocioreadReadInst1
+example : @check_fun_577 = @ingest.blocksT0read_innerclosure := rfl
+noncomputable def check_fun_578 : Result (std.sync.once_lock.OnceLock limits.Config) := @limits.CONFIG
+example : @check_fun_578 = @limits.CONFIG := rfl
+noncomputable def check_fun_579 : limits.Rules → Result (core.result.Result Unit Str) := @limits.configure
+example : @check_fun_579 = @limits.configure := rfl
+noncomputable def check_fun_580 : Result (core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1 Std.U8)) := @limits.NEVER
+example : @check_fun_580 = @limits.NEVER := rfl
+noncomputable def check_fun_581 : Result (std.thread.local.LocalKey (core.cell.Cell limits.Limits)) := @limits.DECLARING
+example : @check_fun_581 = @limits.DECLARING := rfl
+noncomputable def check_fun_582 {T : Type _} {T1 : Type _} (coreopsfunctionFnOnceT1TupleTInst : core.ops.function.FnOnce T1 Unit T) : Std.U64 → Std.U32 → core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1 Std.U8) → T1 → Result T := @limits.with_limits T T1 coreopsfunctionFnOnceT1TupleTInst
+example : @check_fun_582 = @limits.with_limits := rfl
+noncomputable def check_fun_583 : limits.CancelToken → Result limits.CancelToken := @limits.CancelToken.Insts.CoreCloneClone.clone
+example : @check_fun_583 = @limits.CancelToken.Insts.CoreCloneClone.clone := rfl
+noncomputable def check_fun_584 : Result Unit := @main
+example : @check_fun_584 = @main := rfl
+noncomputable def check_fun_585 : Str → Result core.io.error.Error := @snapshot.thaw.refused
+example : @check_fun_585 = @snapshot.thaw.refused := rfl
+noncomputable def check_fun_586 : parse.Input → Slice Std.U8 → Std.U64 → Bool → Bool → String → Result (Bool × parse.Input × (Slice Std.U8) × Std.U64 × String) := @parse.Input.fast_lines_block
+example : @check_fun_586 = @parse.Input.fast_lines_block := rfl
+noncomputable def check_fun_587 : parse.Input → Slice Std.U8 → Bool → Bool → String → Result ((Option ((Slice Std.U8) × Bool)) × parse.Input × String) := @parse.Input.fast_line_other
+example : @check_fun_587 = @parse.Input.fast_line_other := rfl
+noncomputable def check_fun_588 : std.path.Path → Result std.path.PathBuf := @snapshot.path
+example : @check_fun_588 = @snapshot.path := rfl
 
 
 end TemplateSignatureCheck

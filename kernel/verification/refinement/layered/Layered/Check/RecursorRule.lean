@@ -218,26 +218,26 @@ theorem rule_ok {self : inductive.Recursors} {ck ck' : check.Checker} {ctor mino
   obtain ⟨hok2, hx2, hu2, hr2⟩ := apps_store_ok hok1 hr1
     (by rw [hd]; exact hihs.imp (fun _ _ hr => hr.mono hx1.cells)) h2
   have hx02 := (hx0c.trans hx1).trans hx2
-  have hvars : ∀ {l : List U32} {vs : List (U32 × RawTerm)} {t : term.Terms},
-      TermArenasExtend N0 t.scope → List.Forall₂ (VarOK N0 ck.en.locals) l vs →
-      List.Forall₂ (VarOK t.scope ck.en.locals) l vs :=
+  have hvars : ∀ {l : List U32} {vs : List (U32 × RawTerm)} {N : scope_backend.Storage},
+      TermArenasExtend N0 N → List.Forall₂ (VarOK N0 ck.en.locals) l vs →
+      List.Forall₂ (VarOK N ck.en.locals) l vs :=
     fun hx hl => hl.imp (fun _ _ hv => hv.mono hx)
   obtain ⟨⟨rhs2, ck1⟩, hb1, h⟩ := bind_eq_ok h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨t2, rfl, hok3, hx3, hu3, hr3⟩ := checker_bind_ok (ck := { c with en := { c.en with t := t1 } })
-    hok2 (by simpa [hlocc] using hvars hx02 hFv) hsmall.2.2.2 hr2 hb1
+    hok2 (hlocc.symm ▸ hvars hx02 hFv) hsmall.2.2.2 hr2 hb1
   obtain ⟨⟨rhs3, ck2⟩, hb2, h⟩ := bind_eq_ok h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
-  obtain ⟨t3, rfl, hok4, hx4, hu4, hr4⟩ := checker_bind_ok
-    hok3 (by simpa [hlocc] using hvars (hx02.trans hx3) hMiv) hsmall.2.2.1 hr3 hb2
+  obtain ⟨t3, rfl, hok4, hx4, hu4, hr4⟩ := checker_bind_ok (ck := { c with en := { c.en with t := t2 } })
+    hok3 (hlocc.symm ▸ hvars (hx02.trans hx3) hMiv) hsmall.2.2.1 hr3 hb2
   obtain ⟨⟨rhs4, ck3⟩, hb3, h⟩ := bind_eq_ok h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
-  obtain ⟨t4, rfl, hok5, hx5, hu5, hr5⟩ := checker_bind_ok
-    hok4 (by simpa [hlocc] using hvars ((hx02.trans hx3).trans hx4) hMv) hsmall.2.1 hr4 hb3
+  obtain ⟨t4, rfl, hok5, hx5, hu5, hr5⟩ := checker_bind_ok (ck := { c with en := { c.en with t := t3 } })
+    hok4 (hlocc.symm ▸ hvars ((hx02.trans hx3).trans hx4) hMv) hsmall.2.1 hr4 hb3
   obtain ⟨⟨rhs5, ck4⟩, hb4, h⟩ := bind_eq_ok h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
-  obtain ⟨t5, rfl, hok6, hx6, hu6, hr6⟩ := checker_bind_ok
-    hok5 (by simpa [hlocc] using hvars (((hx02.trans hx3).trans hx4).trans hx5) hPv) hsmall.1 hr5 hb4
+  obtain ⟨t5, rfl, hok6, hx6, hu6, hr6⟩ := checker_bind_ok (ck := { c with en := { c.en with t := t4 } })
+    hok5 (hlocc.symm ▸ hvars (((hx02.trans hx3).trans hx4).trans hx5) hPv) hsmall.1 hr5 hb4
   cases Result.ok_injective h
   refine ⟨rfl, rfl, ?_, hok6, ?_, ?_, ?_⟩
   · rw [hc]
@@ -246,6 +246,5 @@ theorem rule_ok {self : inductive.Recursors} {ck ck' : check.Checker} {ctor mino
     rw [hu6, hu5, hu4, hu3, hu2, hu1, huc]
   · simpa [ruleRaw, List.foldl_append] using hr6
 
-#print axioms rule_ok
 
 end Layered.Check

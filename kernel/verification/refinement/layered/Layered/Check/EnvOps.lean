@@ -37,12 +37,6 @@ theorem EnvRows.restore {ev ev' : env.Environment} {rows : U32 → Option env.De
   metaNonrec c _ e := by rw [hc] at e; cases e
   metaPresent c _ e := by rw [hc] at e; cases e
 
-/-- `Environment::str_name` interns a structural name. -/
-theorem str_name_interns {ev ev' : env.Environment} {pre n : U32} {part : Str}
-    (h : env.Environment.str_name ev pre part = Result.ok (n, ev')) :
-    DeclsKept ev ev' ∧ NamesGrow ev ev' ∧ NamesKeep ev ev' ∧ NewCells ev ev' := by
-  sorry
-
 /-- `inductive::fresh_universe` interns a fresh universe name. -/
 theorem fresh_universe_interns {ev ev' : env.Environment} {ps : Slice U32} {n : U32}
     (h : inductive.fresh_universe ev ps = Result.ok (n, ev')) :
@@ -50,5 +44,12 @@ theorem fresh_universe_interns {ev ev' : env.Environment} {ps : Slice U32} {n : 
   unfold inductive.fresh_universe at h
   iterate 3 obtain ⟨_, _, h⟩ := bind_eq_ok h
   exact ⟨name_kept h, name_grow h, name_keep h, name_cells h⟩
+
+theorem fresh_universe_map_flat {ev ev' : env.Environment} {ps : Slice U32} {n : U32}
+    (h : inductive.fresh_universe ev ps = Result.ok (n, ev')) :
+    ev'.name_map.flat = ev.name_map.flat := by
+  unfold inductive.fresh_universe at h
+  iterate 3 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  exact name_map_flat h
 
 end Layered.Check

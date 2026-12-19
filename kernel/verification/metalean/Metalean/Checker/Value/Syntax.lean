@@ -200,6 +200,78 @@ def hashSumNat : Sum Nat Nat → UInt64
   | .inl n => mixHash 101 (Hashable.hash n)
   | .inr n => mixHash 102 (Hashable.hash n)
 
+def hashBVar (i : Nat) : UInt64 :=
+  mixHash 1 (Hashable.hash i)
+
+def hashSort (l : FLevel) : UInt64 :=
+  mixHash 2 (Hashable.hash l)
+
+def hashConst (p : Nat) (ls : Array FLevel) : UInt64 :=
+  mixHash 3 (mixHash (Hashable.hash p) (Hashable.hash ls))
+
+def hashHead (h : KHead) : UInt64 :=
+  mixHash 18 (Hashable.hash h)
+
+def hashIndHead (p s : Nat) (ls : Array FLevel) : UInt64 :=
+  mixHash 4 (mixHash (Hashable.hash p) (mixHash (Hashable.hash s) (Hashable.hash ls)))
+
+def hashCtorHead (p s c : Nat) (ls : Array FLevel) : UInt64 :=
+  mixHash 5 (mixHash (Hashable.hash p) (mixHash (Hashable.hash s)
+    (mixHash (Hashable.hash c) (Hashable.hash ls))))
+
+def hashRecrHead (p : Nat) (s : Sum Nat Nat) (ls : Array FLevel) (l : FLevel) : UInt64 :=
+  mixHash 6 (mixHash (Hashable.hash p) (mixHash (hashSumNat s)
+    (mixHash (Hashable.hash ls) (Hashable.hash l))))
+
+def hashQuot (p : Nat) (l : FLevel) (α r : UInt64) : UInt64 :=
+  mixHash 7 (mixHash (Hashable.hash p) (mixHash (Hashable.hash l) (mixHash α r)))
+
+def hashQuotMk (p : Nat) (l : FLevel) (α r a : UInt64) : UInt64 :=
+  mixHash 8 (mixHash (Hashable.hash p) (mixHash (Hashable.hash l) (mixHash α (mixHash r a))))
+
+def hashQuotLift (p : Nat) (l₁ l₂ : FLevel) (α r β f h a : UInt64) : UInt64 :=
+  mixHash 9 (mixHash (Hashable.hash p) (mixHash (Hashable.hash l₁) (mixHash (Hashable.hash l₂)
+    (mixHash α (mixHash r (mixHash β (mixHash f (mixHash h a))))))))
+
+def hashQuotInd (p : Nat) (l : FLevel) (α r β f a : UInt64) : UInt64 :=
+  mixHash 10 (mixHash (Hashable.hash p) (mixHash (Hashable.hash l)
+    (mixHash α (mixHash r (mixHash β (mixHash f a))))))
+
+def hashNatLit (np n : Nat) : UInt64 :=
+  mixHash 15 (mixHash (Hashable.hash np) (Hashable.hash n))
+
+def hashStrLit (sp : KStrPos) (s : String) : UInt64 :=
+  mixHash 16 (mixHash (Hashable.hash sp) (Hashable.hash s))
+
+def hashProj (pu p s : Nat) (fi : Sum Nat Nat) (e : UInt64) : UInt64 :=
+  mixHash 17 (mixHash (Hashable.hash pu) (mixHash (Hashable.hash p)
+    (mixHash (Hashable.hash s) (mixHash (hashSumNat fi) e))))
+
+def hashApp (f a : UInt64) : UInt64 := mixHash 11 (mixHash f a)
+def hashLam (t b : UInt64) : UInt64 := mixHash 12 (mixHash t b)
+def hashForallE (t b : UInt64) : UInt64 := mixHash 13 (mixHash t b)
+def hashLetE (t v b : UInt64) : UInt64 := mixHash 14 (mixHash t (mixHash v b))
+
+section
+
+private theorem kexpr_lt_add_right {a b c : Nat} (h : a < b) : a < b + c :=
+  Nat.lt_of_lt_of_le h (Nat.le_add_right b c)
+
+private theorem kexpr_lt_add_self {a b : Nat} (h : 0 < a) : b < a + b :=
+  Nat.lt_add_of_pos_left h
+
+private theorem kexpr_lt_of_lt_add {a b c : Nat} (h : a < b) : a < c + b :=
+  Nat.lt_of_lt_of_le h (Nat.le_add_left b c)
+
+local macro_rules
+  | `(tactic| decreasing_trivial) =>
+    `(tactic| (
+      try (apply Nat.lt_trans (Array.sizeOf_lt_of_mem (by assumption)))
+      repeat first
+        | exact kexpr_lt_add_self (by repeat (first | exact Nat.zero_lt_one | apply Nat.add_pos_left))
+        | exact kexpr_lt_of_lt_add (Nat.lt_succ_self _)
+        | apply kexpr_lt_add_right))
+
 /-- Pure core expression syntax for the value-based Lean kernel (de Bruijn indices). -/
 inductive KExpr where
   | bvar (idx : Nat)
@@ -224,295 +296,560 @@ inductive KExpr where
   | letE (t v b : KExpr)
 with
   @[computed_field] cachedHash : KExpr → UInt64
-    | .bvar i => mixHash 1 (Hashable.hash i)
-    | .sort l => mixHash 2 (Hashable.hash l)
-    | .const p ls => mixHash 3 (mixHash (Hashable.hash p) (Hashable.hash ls))
-    | .head h => mixHash 18 (Hashable.hash h)
+    | .bvar i => hashBVar i
+    | .sort l => hashSort l
+    | .const p ls => hashConst p ls
+    | .head h => hashHead h
     | .ind p s ls ps is =>
-      let h := mixHash 4 (mixHash (Hashable.hash p) (mixHash (Hashable.hash s) (Hashable.hash ls)))
-      let h := ps.foldl (fun acc x => mixHash acc x.cachedHash) h
-      is.foldl (fun acc x => mixHash acc x.cachedHash) h
+      Array.foldl (fun acc x => mixHash acc (cachedHash x))
+        (Array.foldl (fun acc x => mixHash acc (cachedHash x))
+          (hashIndHead p s ls) ps 0 ps.size) is 0 is.size
     | .ctor p s c ls ps fds rs =>
-      let h := mixHash 5 (mixHash (Hashable.hash p) (mixHash (Hashable.hash s)
-        (mixHash (Hashable.hash c) (Hashable.hash ls))))
-      let h := ps.foldl (fun acc x => mixHash acc x.cachedHash) h
-      let h := fds.foldl (fun acc x => mixHash acc x.cachedHash) h
-      rs.foldl (fun acc x => mixHash acc x.cachedHash) h
+      Array.foldl (fun acc x => mixHash acc (cachedHash x))
+        (Array.foldl (fun acc x => mixHash acc (cachedHash x))
+          (Array.foldl (fun acc x => mixHash acc (cachedHash x))
+            (hashCtorHead p s c ls) ps 0 ps.size) fds 0 fds.size) rs 0 rs.size
     | .recr p s ls l ps ms mins is maj =>
-      let h := mixHash 6 (mixHash (Hashable.hash p) (mixHash (hashSumNat s)
-        (mixHash (Hashable.hash ls) (Hashable.hash l))))
-      let h := ps.foldl (fun acc x => mixHash acc x.cachedHash) h
-      let h := ms.foldl (fun acc x => mixHash acc x.cachedHash) h
-      let h := mins.foldl (fun acc x => mixHash acc x.cachedHash) h
-      let h := is.foldl (fun acc x => mixHash acc x.cachedHash) h
-      mixHash h maj.cachedHash
-    | .quot p l α r =>
-      mixHash 7 (mixHash (Hashable.hash p) (mixHash (Hashable.hash l)
-        (mixHash α.cachedHash r.cachedHash)))
-    | .quotMk p l α r a =>
-      mixHash 8 (mixHash (Hashable.hash p) (mixHash (Hashable.hash l)
-        (mixHash α.cachedHash (mixHash r.cachedHash a.cachedHash))))
+      mixHash
+        (Array.foldl (fun acc x => mixHash acc (cachedHash x))
+          (Array.foldl (fun acc x => mixHash acc (cachedHash x))
+            (Array.foldl (fun acc x => mixHash acc (cachedHash x))
+              (Array.foldl (fun acc x => mixHash acc (cachedHash x))
+                (hashRecrHead p s ls l) ps 0 ps.size) ms 0 ms.size) mins 0 mins.size)
+          is 0 is.size)
+        (cachedHash maj)
+    | .quot p l α r => hashQuot p l (cachedHash α) (cachedHash r)
+    | .quotMk p l α r a => hashQuotMk p l (cachedHash α) (cachedHash r) (cachedHash a)
     | .quotLift p l₁ l₂ α r β f h a =>
-      mixHash 9 (mixHash (Hashable.hash p) (mixHash (Hashable.hash l₁) (mixHash (Hashable.hash l₂)
-        (mixHash α.cachedHash (mixHash r.cachedHash (mixHash β.cachedHash
-          (mixHash f.cachedHash (mixHash h.cachedHash a.cachedHash))))))))
+      hashQuotLift p l₁ l₂ (cachedHash α) (cachedHash r) (cachedHash β)
+        (cachedHash f) (cachedHash h) (cachedHash a)
     | .quotInd p l α r β f a =>
-      mixHash 10 (mixHash (Hashable.hash p) (mixHash (Hashable.hash l)
-        (mixHash α.cachedHash (mixHash r.cachedHash (mixHash β.cachedHash
-          (mixHash f.cachedHash a.cachedHash))))))
-    | .natLit np n => mixHash 15 (mixHash (Hashable.hash np) (Hashable.hash n))
-    | .strLit sp s => mixHash 16 (mixHash (Hashable.hash sp) (Hashable.hash s))
-    | .proj pu p s fi e =>
-      mixHash 17 (mixHash (Hashable.hash pu) (mixHash (Hashable.hash p)
-        (mixHash (Hashable.hash s) (mixHash (hashSumNat fi) e.cachedHash))))
-    | .app f a => mixHash 11 (mixHash f.cachedHash a.cachedHash)
-    | .lam t b => mixHash 12 (mixHash t.cachedHash b.cachedHash)
-    | .forallE t b => mixHash 13 (mixHash t.cachedHash b.cachedHash)
-    | .letE t v b => mixHash 14 (mixHash t.cachedHash (mixHash v.cachedHash b.cachedHash))
+      hashQuotInd p l (cachedHash α) (cachedHash r) (cachedHash β)
+        (cachedHash f) (cachedHash a)
+    | .natLit np n => hashNatLit np n
+    | .strLit sp s => hashStrLit sp s
+    | .proj pu p s fi e => hashProj pu p s fi (cachedHash e)
+    | .app f a => hashApp (cachedHash f) (cachedHash a)
+    | .lam t b => hashLam (cachedHash t) (cachedHash b)
+    | .forallE t b => hashForallE (cachedHash t) (cachedHash b)
+    | .letE t v b => hashLetE (cachedHash t) (cachedHash v) (cachedHash b)
   deriving Inhabited
 
-set_option maxHeartbeats 800000 in
--- 18-constructor mutual equality block with ctorIdx-guarded reflexivity sub-proofs
-mutual
-def KExpr.beqRawSpec : (e₁ e₂ : KExpr) → { b : Bool // e₁ = e₂ → b = true }
-  | .bvar i₁, e₂ =>
-    if h : e₂.ctorIdx = 0 then match e₂, h with
-      | .bvar i₂, _ => ⟨i₁ == i₂, fun h => by cases h; exact beq_self_eq_true _⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .sort l₁, e₂ =>
-    if h : e₂.ctorIdx = 1 then match e₂, h with
-      | .sort l₂, _ => ⟨l₁ == l₂, fun h => by cases h; exact beq_self_eq_true _⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .const p₁ ls₁, e₂ =>
-    if h : e₂.ctorIdx = 2 then match e₂, h with
-      | .const p₂ ls₂, _ =>
-        ⟨p₁ == p₂ && ls₁ == ls₂, fun h => by cases h; simp only [beq_self_eq_true, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .head h₁, e₂ =>
-    if h : e₂.ctorIdx = 3 then match e₂, h with
-      | .head h₂, _ => ⟨h₁ == h₂, fun h => by cases h; exact beq_self_eq_true _⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .ind p₁ s₁ ls₁ ps₁ is₁, e₂ =>
-    if h : e₂.ctorIdx = 4 then match e₂, h with
-      | .ind p₂ s₂ ls₂ ps₂ is₂, _ =>
-        ⟨p₁ == p₂ && s₁ == s₂ && ls₁ == ls₂ &&
-          (KExpr.beqArrSpec ps₁ ps₂).1 && (KExpr.beqArrSpec is₁ is₂).1,
-         fun h => by
-           cases h
-           simp only [beq_self_eq_true, (KExpr.beqArrSpec ps₁ ps₁).2 rfl,
-             (KExpr.beqArrSpec is₁ is₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .ctor p₁ s₁ c₁ ls₁ ps₁ fds₁ rs₁, e₂ =>
-    if h : e₂.ctorIdx = 5 then match e₂, h with
-      | .ctor p₂ s₂ c₂ ls₂ ps₂ fds₂ rs₂, _ =>
-        ⟨p₁ == p₂ && s₁ == s₂ && c₁ == c₂ && ls₁ == ls₂ &&
-          (KExpr.beqArrSpec ps₁ ps₂).1 && (KExpr.beqArrSpec fds₁ fds₂).1 && (KExpr.beqArrSpec rs₁ rs₂).1,
-         fun h => by
-           cases h
-           simp only [beq_self_eq_true, (KExpr.beqArrSpec ps₁ ps₁).2 rfl,
-             (KExpr.beqArrSpec fds₁ fds₁).2 rfl, (KExpr.beqArrSpec rs₁ rs₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .recr p₁ s₁ ls₁ l₁ ps₁ ms₁ mins₁ is₁ maj₁, e₂ =>
-    if h : e₂.ctorIdx = 6 then match e₂, h with
-      | .recr p₂ s₂ ls₂ l₂ ps₂ ms₂ mins₂ is₂ maj₂, _ =>
-        ⟨p₁ == p₂ && s₁ == s₂ && ls₁ == ls₂ && l₁ == l₂ &&
-          (KExpr.beqArrSpec ps₁ ps₂).1 && (KExpr.beqArrSpec ms₁ ms₂).1 &&
-          (KExpr.beqArrSpec mins₁ mins₂).1 && (KExpr.beqArrSpec is₁ is₂).1 && (KExpr.beqSpec maj₁ maj₂).1,
-         fun h => by
-           cases h
-           simp only [beq_self_eq_true, (KExpr.beqArrSpec ps₁ ps₁).2 rfl,
-             (KExpr.beqArrSpec ms₁ ms₁).2 rfl, (KExpr.beqArrSpec mins₁ mins₁).2 rfl,
-             (KExpr.beqArrSpec is₁ is₁).2 rfl, (KExpr.beqSpec maj₁ maj₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .quot p₁ l₁ α₁ r₁, e₂ =>
-    if h : e₂.ctorIdx = 7 then match e₂, h with
-      | .quot p₂ l₂ α₂ r₂, _ =>
-        ⟨p₁ == p₂ && l₁ == l₂ && (KExpr.beqSpec α₁ α₂).1 && (KExpr.beqSpec r₁ r₂).1,
-         fun h => by
-           cases h
-           simp only [beq_self_eq_true, (KExpr.beqSpec α₁ α₁).2 rfl,
-             (KExpr.beqSpec r₁ r₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .quotMk p₁ l₁ α₁ r₁ a₁, e₂ =>
-    if h : e₂.ctorIdx = 8 then match e₂, h with
-      | .quotMk p₂ l₂ α₂ r₂ a₂, _ =>
-        ⟨p₁ == p₂ && l₁ == l₂ && (KExpr.beqSpec α₁ α₂).1 && (KExpr.beqSpec r₁ r₂).1 && (KExpr.beqSpec a₁ a₂).1,
-         fun h => by
-           cases h
-           simp only [beq_self_eq_true, (KExpr.beqSpec α₁ α₁).2 rfl,
-             (KExpr.beqSpec r₁ r₁).2 rfl, (KExpr.beqSpec a₁ a₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .quotLift p₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁, e₂ =>
-    if h : e₂.ctorIdx = 9 then match e₂, h with
-      | .quotLift p₂ l₁' l₂' α₂ r₂ β₂ f₂ h₂ a₂, _ =>
-        ⟨p₁ == p₂ && l₁ == l₁' && l₂ == l₂' && (KExpr.beqSpec α₁ α₂).1 && (KExpr.beqSpec r₁ r₂).1 &&
-          (KExpr.beqSpec β₁ β₂).1 && (KExpr.beqSpec f₁ f₂).1 && (KExpr.beqSpec h₁ h₂).1 && (KExpr.beqSpec a₁ a₂).1,
-         fun h => by
-           cases h
-           simp only [beq_self_eq_true, (KExpr.beqSpec α₁ α₁).2 rfl,
-             (KExpr.beqSpec r₁ r₁).2 rfl, (KExpr.beqSpec β₁ β₁).2 rfl,
-             (KExpr.beqSpec f₁ f₁).2 rfl, (KExpr.beqSpec h₁ h₁).2 rfl,
-             (KExpr.beqSpec a₁ a₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .quotInd p₁ l₁ α₁ r₁ β₁ f₁ a₁, e₂ =>
-    if h : e₂.ctorIdx = 10 then match e₂, h with
-      | .quotInd p₂ l₂ α₂ r₂ β₂ f₂ a₂, _ =>
-        ⟨p₁ == p₂ && l₁ == l₂ && (KExpr.beqSpec α₁ α₂).1 && (KExpr.beqSpec r₁ r₂).1 &&
-          (KExpr.beqSpec β₁ β₂).1 && (KExpr.beqSpec f₁ f₂).1 && (KExpr.beqSpec a₁ a₂).1,
-         fun h => by
-           cases h
-           simp only [beq_self_eq_true, (KExpr.beqSpec α₁ α₁).2 rfl,
-             (KExpr.beqSpec r₁ r₁).2 rfl, (KExpr.beqSpec β₁ β₁).2 rfl,
-             (KExpr.beqSpec f₁ f₁).2 rfl, (KExpr.beqSpec a₁ a₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .natLit np₁ n₁, e₂ =>
-    if h : e₂.ctorIdx = 11 then match e₂, h with
-      | .natLit np₂ n₂, _ =>
-        ⟨np₁ == np₂ && n₁ == n₂, fun h => by cases h; simp only [beq_self_eq_true, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .strLit sp₁ s₁, e₂ =>
-    if h : e₂.ctorIdx = 12 then match e₂, h with
-      | .strLit sp₂ s₂, _ =>
-        ⟨sp₁ == sp₂ && s₁ == s₂, fun h => by cases h; simp only [beq_self_eq_true, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .proj pu₁ p₁ s₁ fi₁ e₁, e₂ =>
-    if h : e₂.ctorIdx = 13 then match e₂, h with
-      | .proj pu₂ p₂ s₂ fi₂ e₂, _ =>
-        ⟨pu₁ == pu₂ && p₁ == p₂ && s₁ == s₂ && fi₁ == fi₂ && (KExpr.beqSpec e₁ e₂).1,
-         fun h => by
-           cases h
-           simp only [beq_self_eq_true, (KExpr.beqSpec e₁ e₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .app f₁ a₁, e₂ =>
-    if h : e₂.ctorIdx = 14 then match e₂, h with
-      | .app f₂ a₂, _ =>
-        ⟨(KExpr.beqSpec f₁ f₂).1 && (KExpr.beqSpec a₁ a₂).1,
-         fun h => by
-           cases h
-           simp only [(KExpr.beqSpec f₁ f₁).2 rfl, (KExpr.beqSpec a₁ a₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .lam t₁ b₁, e₂ =>
-    if h : e₂.ctorIdx = 15 then match e₂, h with
-      | .lam t₂ b₂, _ =>
-        ⟨(KExpr.beqSpec t₁ t₂).1 && (KExpr.beqSpec b₁ b₂).1,
-         fun h => by
-           cases h
-           simp only [(KExpr.beqSpec t₁ t₁).2 rfl, (KExpr.beqSpec b₁ b₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .forallE t₁ b₁, e₂ =>
-    if h : e₂.ctorIdx = 16 then match e₂, h with
-      | .forallE t₂ b₂, _ =>
-        ⟨(KExpr.beqSpec t₁ t₂).1 && (KExpr.beqSpec b₁ b₂).1,
-         fun h => by
-           cases h
-           simp only [(KExpr.beqSpec t₁ t₁).2 rfl, (KExpr.beqSpec b₁ b₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-  | .letE t₁ v₁ b₁, e₂ =>
-    if h : e₂.ctorIdx = 17 then match e₂, h with
-      | .letE t₂ v₂ b₂, _ =>
-        ⟨(KExpr.beqSpec t₁ t₂).1 && (KExpr.beqSpec v₁ v₂).1 && (KExpr.beqSpec b₁ b₂).1,
-         fun h => by
-           cases h
-           simp only [(KExpr.beqSpec t₁ t₁).2 rfl, (KExpr.beqSpec v₁ v₁).2 rfl,
-             (KExpr.beqSpec b₁ b₁).2 rfl, Bool.and_true]⟩
-    else ⟨false, fun hEq => absurd (congrArg KExpr.ctorIdx hEq).symm h⟩
-termination_by e₁ _ => (sizeOf e₁, 0)
-
-def KExpr.beqSpec (e₁ e₂ : KExpr) : { b : Bool // e₁ = e₂ → b = true } :=
-  ⟨e₁.cachedHash == e₂.cachedHash && (KExpr.beqRawSpec e₁ e₂).1,
-   fun h => by cases h; rw [beq_self_eq_true, (KExpr.beqRawSpec e₁ e₁).2 rfl]; rfl⟩
-termination_by (sizeOf e₁, 1)
-
-def KExpr.beqListSpec : (xs ys : List KExpr) → { b : Bool // xs = ys → b = true }
-  | [], [] => ⟨true, fun _ => rfl⟩
-  | [], _ :: _ => ⟨false, fun h => by cases h⟩
-  | _ :: _, [] => ⟨false, fun h => by cases h⟩
-  | x :: xs, y :: ys =>
-    ⟨(KExpr.beqSpec x y).1 && (KExpr.beqListSpec xs ys).1,
-     fun h => by cases h; rw [(KExpr.beqSpec x x).2 rfl, (KExpr.beqListSpec xs xs).2 rfl]; rfl⟩
-termination_by xs _ => (sizeOf xs, 2)
-
-def KExpr.beqArrSpec : (xs ys : Array KExpr) → { b : Bool // xs = ys → b = true }
-  | ⟨xs⟩, ⟨ys⟩ =>
-    ⟨(KExpr.beqListSpec xs ys).1, fun h => by cases h; exact (KExpr.beqListSpec xs xs).2 rfl⟩
-termination_by xs _ => (sizeOf xs, 3)
 end
 
-@[inline] def KExpr.beq (e₁ e₂ : KExpr) : Bool := (KExpr.beqSpec e₁ e₂).1
-@[inline] def KExpr.beqList (xs ys : List KExpr) : Bool := (KExpr.beqListSpec xs ys).1
-@[inline] def KExpr.beqArr (xs ys : Array KExpr) : Bool := (KExpr.beqArrSpec xs ys).1
+def KExpr.beqListAttach : (xs : List KExpr) → (ys : List KExpr) →
+    ((x : KExpr) → x ∈ xs → KExpr → Bool) → Bool
+  | [], [], _ => true
+  | x :: xs, y :: ys, f =>
+    f x (List.Mem.head _) y && KExpr.beqListAttach xs ys (fun z hz => f z (List.Mem.tail _ hz))
+  | _, _, _ => false
 
-theorem KExpr.beq_refl (e : KExpr) : KExpr.beq e e = true := (KExpr.beqSpec e e).2 rfl
-theorem KExpr.beqList_refl (xs : List KExpr) : KExpr.beqList xs xs = true := (KExpr.beqListSpec xs xs).2 rfl
-theorem KExpr.beqArr_refl (xs : Array KExpr) : KExpr.beqArr xs xs = true := (KExpr.beqArrSpec xs xs).2 rfl
+@[inline] def KExpr.beqArrAttach (xs ys : Array KExpr)
+    (f : (x : KExpr) → x ∈ xs → KExpr → Bool) : Bool :=
+  KExpr.beqListAttach xs.toList ys.toList (fun x hx => f x (Array.mem_def.mpr hx))
+
+def KExpr.beqListWith (eq : KExpr → KExpr → Bool) : List KExpr → List KExpr → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => eq x y && KExpr.beqListWith eq xs ys
+  | _, _ => false
+
+def KExpr.beqArrWith (eq : KExpr → KExpr → Bool) (xs ys : Array KExpr) : Bool :=
+  KExpr.beqListWith eq xs.toList ys.toList
+
+section
+
+private theorem kexpr_beq_lt_add_right {a b c : Nat} (h : a < b) : a < b + c :=
+  Nat.lt_of_lt_of_le h (Nat.le_add_right b c)
+
+private theorem kexpr_beq_lt_add_self {a b : Nat} (h : 0 < a) : b < a + b :=
+  Nat.lt_add_of_pos_left h
+
+private theorem kexpr_beq_lt_of_lt_add {a b c : Nat} (h : a < b) : a < c + b :=
+  Nat.lt_of_lt_of_le h (Nat.le_add_left b c)
+
+local macro "kexpr_size_lt" : tactic =>
+  `(tactic| (
+    try (apply Nat.lt_trans (Array.sizeOf_lt_of_mem (by assumption)))
+    repeat first
+      | exact kexpr_beq_lt_add_self (by repeat (first | exact Nat.zero_lt_one | apply Nat.add_pos_left))
+      | exact kexpr_beq_lt_of_lt_add (Nat.lt_succ_self _)
+      | apply kexpr_beq_lt_add_right))
+
+def KExpr.beqInd (p₁ s₁ : Nat) (ls₁ : Array FLevel) (ps₁ is₁ : Array KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.ind p₁ s₁ ls₁ ps₁ is₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 4 then match e₂, h with
+    | .ind p₂ s₂ ls₂ ps₂ is₂, _ =>
+      p₁ == p₂ && s₁ == s₂ && ls₁ == ls₂ &&
+        KExpr.beqArrAttach ps₁ ps₂ (fun x _ y => rec x (by simp only [KExpr.ind.sizeOf_spec]; kexpr_size_lt) y) &&
+        KExpr.beqArrAttach is₁ is₂ (fun x _ y => rec x (by simp only [KExpr.ind.sizeOf_spec]; kexpr_size_lt) y)
+  else false
+
+def KExpr.beqCtor (p₁ s₁ c₁ : Nat) (ls₁ : Array FLevel) (ps₁ fds₁ rs₁ : Array KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.ctor p₁ s₁ c₁ ls₁ ps₁ fds₁ rs₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 5 then match e₂, h with
+    | .ctor p₂ s₂ c₂ ls₂ ps₂ fds₂ rs₂, _ =>
+      p₁ == p₂ && s₁ == s₂ && c₁ == c₂ && ls₁ == ls₂ &&
+        KExpr.beqArrAttach ps₁ ps₂ (fun x _ y => rec x (by simp only [KExpr.ctor.sizeOf_spec]; kexpr_size_lt) y) &&
+        KExpr.beqArrAttach fds₁ fds₂ (fun x _ y => rec x (by simp only [KExpr.ctor.sizeOf_spec]; kexpr_size_lt) y) &&
+        KExpr.beqArrAttach rs₁ rs₂ (fun x _ y => rec x (by simp only [KExpr.ctor.sizeOf_spec]; kexpr_size_lt) y)
+  else false
+
+def KExpr.beqRecr (p₁ : Nat) (s₁ : Sum Nat Nat) (ls₁ : Array FLevel) (l₁ : FLevel)
+    (ps₁ ms₁ mins₁ is₁ : Array KExpr) (maj₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.recr p₁ s₁ ls₁ l₁ ps₁ ms₁ mins₁ is₁ maj₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 6 then match e₂, h with
+    | .recr p₂ s₂ ls₂ l₂ ps₂ ms₂ mins₂ is₂ maj₂, _ =>
+      p₁ == p₂ && s₁ == s₂ && ls₁ == ls₂ && l₁ == l₂ &&
+        KExpr.beqArrAttach ps₁ ps₂ (fun x _ y => rec x (by simp only [KExpr.recr.sizeOf_spec]; kexpr_size_lt) y) &&
+        KExpr.beqArrAttach ms₁ ms₂ (fun x _ y => rec x (by simp only [KExpr.recr.sizeOf_spec]; kexpr_size_lt) y) &&
+        KExpr.beqArrAttach mins₁ mins₂ (fun x _ y => rec x (by simp only [KExpr.recr.sizeOf_spec]; kexpr_size_lt) y) &&
+        KExpr.beqArrAttach is₁ is₂ (fun x _ y => rec x (by simp only [KExpr.recr.sizeOf_spec]; kexpr_size_lt) y) &&
+        rec maj₁ (by simp only [KExpr.recr.sizeOf_spec]; kexpr_size_lt) maj₂
+  else false
+
+def KExpr.beqQuot (p₁ : Nat) (l₁ : FLevel) (α₁ r₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.quot p₁ l₁ α₁ r₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 7 then match e₂, h with
+    | .quot p₂ l₂ α₂ r₂, _ =>
+      p₁ == p₂ && l₁ == l₂ &&
+        rec α₁ (by simp only [KExpr.quot.sizeOf_spec]; kexpr_size_lt) α₂ &&
+        rec r₁ (by simp only [KExpr.quot.sizeOf_spec]; kexpr_size_lt) r₂
+  else false
+
+def KExpr.beqQuotMk (p₁ : Nat) (l₁ : FLevel) (α₁ r₁ a₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.quotMk p₁ l₁ α₁ r₁ a₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 8 then match e₂, h with
+    | .quotMk p₂ l₂ α₂ r₂ a₂, _ =>
+      p₁ == p₂ && l₁ == l₂ &&
+        rec α₁ (by simp only [KExpr.quotMk.sizeOf_spec]; kexpr_size_lt) α₂ &&
+        rec r₁ (by simp only [KExpr.quotMk.sizeOf_spec]; kexpr_size_lt) r₂ &&
+        rec a₁ (by simp only [KExpr.quotMk.sizeOf_spec]; kexpr_size_lt) a₂
+  else false
+
+def KExpr.beqQuotLift (p₁ : Nat) (l₁ l₂ : FLevel) (α₁ r₁ β₁ f₁ h₁ a₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.quotLift p₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 9 then match e₂, h with
+    | .quotLift p₂ l₁' l₂' α₂ r₂ β₂ f₂ h₂ a₂, _ =>
+      p₁ == p₂ && l₁ == l₁' && l₂ == l₂' &&
+        rec α₁ (by simp only [KExpr.quotLift.sizeOf_spec]; kexpr_size_lt) α₂ &&
+        rec r₁ (by simp only [KExpr.quotLift.sizeOf_spec]; kexpr_size_lt) r₂ &&
+        rec β₁ (by simp only [KExpr.quotLift.sizeOf_spec]; kexpr_size_lt) β₂ &&
+        rec f₁ (by simp only [KExpr.quotLift.sizeOf_spec]; kexpr_size_lt) f₂ &&
+        rec h₁ (by simp only [KExpr.quotLift.sizeOf_spec]; kexpr_size_lt) h₂ &&
+        rec a₁ (by simp only [KExpr.quotLift.sizeOf_spec]; kexpr_size_lt) a₂
+  else false
+
+def KExpr.beqQuotInd (p₁ : Nat) (l₁ : FLevel) (α₁ r₁ β₁ f₁ a₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.quotInd p₁ l₁ α₁ r₁ β₁ f₁ a₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 10 then match e₂, h with
+    | .quotInd p₂ l₂ α₂ r₂ β₂ f₂ a₂, _ =>
+      p₁ == p₂ && l₁ == l₂ &&
+        rec α₁ (by simp only [KExpr.quotInd.sizeOf_spec]; kexpr_size_lt) α₂ &&
+        rec r₁ (by simp only [KExpr.quotInd.sizeOf_spec]; kexpr_size_lt) r₂ &&
+        rec β₁ (by simp only [KExpr.quotInd.sizeOf_spec]; kexpr_size_lt) β₂ &&
+        rec f₁ (by simp only [KExpr.quotInd.sizeOf_spec]; kexpr_size_lt) f₂ &&
+        rec a₁ (by simp only [KExpr.quotInd.sizeOf_spec]; kexpr_size_lt) a₂
+  else false
+
+def KExpr.beqProj (pu₁ p₁ s₁ : Nat) (fi₁ : Sum Nat Nat) (e₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.proj pu₁ p₁ s₁ fi₁ e₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 13 then match e₂, h with
+    | .proj pu₂ p₂ s₂ fi₂ e₂, _ =>
+      pu₁ == pu₂ && p₁ == p₂ && s₁ == s₂ && fi₁ == fi₂ &&
+        rec e₁ (by simp only [KExpr.proj.sizeOf_spec]; kexpr_size_lt) e₂
+  else false
+
+def KExpr.beqApp (f₁ a₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.app f₁ a₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 14 then match e₂, h with
+    | .app f₂ a₂, _ =>
+      rec f₁ (by simp only [KExpr.app.sizeOf_spec]; kexpr_size_lt) f₂ &&
+        rec a₁ (by simp only [KExpr.app.sizeOf_spec]; kexpr_size_lt) a₂
+  else false
+
+def KExpr.beqLam (t₁ b₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.lam t₁ b₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 15 then match e₂, h with
+    | .lam t₂ b₂, _ =>
+      rec t₁ (by simp only [KExpr.lam.sizeOf_spec]; kexpr_size_lt) t₂ &&
+        rec b₁ (by simp only [KExpr.lam.sizeOf_spec]; kexpr_size_lt) b₂
+  else false
+
+def KExpr.beqForallE (t₁ b₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.forallE t₁ b₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 16 then match e₂, h with
+    | .forallE t₂ b₂, _ =>
+      rec t₁ (by simp only [KExpr.forallE.sizeOf_spec]; kexpr_size_lt) t₂ &&
+        rec b₁ (by simp only [KExpr.forallE.sizeOf_spec]; kexpr_size_lt) b₂
+  else false
+
+def KExpr.beqLetE (t₁ v₁ b₁ : KExpr)
+    (rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.letE t₁ v₁ b₁) → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  if h : e₂.ctorIdx = 17 then match e₂, h with
+    | .letE t₂ v₂ b₂, _ =>
+      rec t₁ (by simp only [KExpr.letE.sizeOf_spec]; kexpr_size_lt) t₂ &&
+        rec v₁ (by simp only [KExpr.letE.sizeOf_spec]; kexpr_size_lt) v₂ &&
+        rec b₁ (by simp only [KExpr.letE.sizeOf_spec]; kexpr_size_lt) b₂
+  else false
+
+def KExpr.beqStep (e₁ : KExpr) (rec : (x : KExpr) → sizeOf x < sizeOf e₁ → KExpr → Bool)
+    (e₂ : KExpr) : Bool :=
+  match e₁, rec with
+  | .bvar i₁, _ =>
+    if h : e₂.ctorIdx = 0 then match e₂, h with | .bvar i₂, _ => i₁ == i₂ else false
+  | .sort l₁, _ =>
+    if h : e₂.ctorIdx = 1 then match e₂, h with | .sort l₂, _ => l₁ == l₂ else false
+  | .const p₁ ls₁, _ =>
+    if h : e₂.ctorIdx = 2 then match e₂, h with | .const p₂ ls₂, _ => p₁ == p₂ && ls₁ == ls₂ else false
+  | .head h₁, _ =>
+    if h : e₂.ctorIdx = 3 then match e₂, h with | .head h₂, _ => h₁ == h₂ else false
+  | .ind p₁ s₁ ls₁ ps₁ is₁, rec => KExpr.beqInd p₁ s₁ ls₁ ps₁ is₁ rec e₂
+  | .ctor p₁ s₁ c₁ ls₁ ps₁ fds₁ rs₁, rec => KExpr.beqCtor p₁ s₁ c₁ ls₁ ps₁ fds₁ rs₁ rec e₂
+  | .recr p₁ s₁ ls₁ l₁ ps₁ ms₁ mins₁ is₁ maj₁, rec => KExpr.beqRecr p₁ s₁ ls₁ l₁ ps₁ ms₁ mins₁ is₁ maj₁ rec e₂
+  | .quot p₁ l₁ α₁ r₁, rec => KExpr.beqQuot p₁ l₁ α₁ r₁ rec e₂
+  | .quotMk p₁ l₁ α₁ r₁ a₁, rec => KExpr.beqQuotMk p₁ l₁ α₁ r₁ a₁ rec e₂
+  | .quotLift p₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁, rec => KExpr.beqQuotLift p₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁ rec e₂
+  | .quotInd p₁ l₁ α₁ r₁ β₁ f₁ a₁, rec => KExpr.beqQuotInd p₁ l₁ α₁ r₁ β₁ f₁ a₁ rec e₂
+  | .natLit np₁ n₁, _ =>
+    if h : e₂.ctorIdx = 11 then match e₂, h with | .natLit np₂ n₂, _ => np₁ == np₂ && n₁ == n₂ else false
+  | .strLit sp₁ s₁, _ =>
+    if h : e₂.ctorIdx = 12 then match e₂, h with | .strLit sp₂ s₂, _ => sp₁ == sp₂ && s₁ == s₂ else false
+  | .proj pu₁ p₁ s₁ fi₁ e₁, rec => KExpr.beqProj pu₁ p₁ s₁ fi₁ e₁ rec e₂
+  | .app f₁ a₁, rec => KExpr.beqApp f₁ a₁ rec e₂
+  | .lam t₁ b₁, rec => KExpr.beqLam t₁ b₁ rec e₂
+  | .forallE t₁ b₁, rec => KExpr.beqForallE t₁ b₁ rec e₂
+  | .letE t₁ v₁ b₁, rec => KExpr.beqLetE t₁ v₁ b₁ rec e₂
+
+end
+
+def KExpr.beq (e₁ e₂ : KExpr) : Bool :=
+  if e₁.cachedHash != e₂.cachedHash then false
+  else KExpr.beqStep e₁ (fun x _ y => KExpr.beq x y) e₂
+termination_by sizeOf e₁
+
+@[inline] def KExpr.beqList (xs ys : List KExpr) : Bool := KExpr.beqListWith KExpr.beq xs ys
+@[inline] def KExpr.beqArr (xs ys : Array KExpr) : Bool := KExpr.beqArrWith KExpr.beq xs ys
+
+private theorem KExpr.beqListAttach_refl :
+    ∀ {xs : List KExpr} {f : (x : KExpr) → x ∈ xs → KExpr → Bool},
+      (∀ x (hx : x ∈ xs), f x hx x = true) → KExpr.beqListAttach xs xs f = true
+  | [], _, _ => rfl
+  | x :: xs, f, h => by
+    simp only [KExpr.beqListAttach, Bool.and_eq_true]
+    exact ⟨h x (List.Mem.head _), KExpr.beqListAttach_refl fun y hy => h y (List.Mem.tail _ hy)⟩
+
+private theorem KExpr.beqArrAttach_refl {xs : Array KExpr}
+    {f : (x : KExpr) → x ∈ xs → KExpr → Bool}
+    (h : ∀ x (hx : x ∈ xs), f x hx x = true) : KExpr.beqArrAttach xs xs f = true :=
+  KExpr.beqListAttach_refl fun x hx => h x (Array.mem_def.mpr hx)
+
+private theorem KExpr.beqListWith_refl {eq : KExpr → KExpr → Bool} :
+    ∀ {xs : List KExpr}, (∀ x ∈ xs, eq x x = true) → KExpr.beqListWith eq xs xs = true
+  | [], _ => rfl
+  | x :: xs, h => by
+    simp only [KExpr.beqListWith, Bool.and_eq_true]
+    exact ⟨h x (List.Mem.head _), KExpr.beqListWith_refl fun y hy => h y (List.Mem.tail _ hy)⟩
+
+private theorem KExpr.beqArrWith_refl {eq : KExpr → KExpr → Bool} {xs : Array KExpr}
+    (h : ∀ x ∈ xs, eq x x = true) : KExpr.beqArrWith eq xs xs = true :=
+  KExpr.beqListWith_refl fun x hx => h x (Array.mem_def.mpr hx)
+
+private theorem KExpr.beqStep_refl (e : KExpr)
+    {rec : (x : KExpr) → sizeOf x < sizeOf e → KExpr → Bool}
+    (hrec : ∀ x hx, rec x hx x = true) : KExpr.beqStep e rec e = true := by
+  cases e with
+  | bvar _ => simp only [KExpr.beqStep, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true]
+  | sort _ => simp only [KExpr.beqStep, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true]
+  | const _ _ => simp only [KExpr.beqStep, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true]
+  | head _ => simp only [KExpr.beqStep, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true]
+  | ind _ _ _ ps is =>
+    simp only [KExpr.beqStep, KExpr.beqInd, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true,
+      KExpr.beqArrAttach_refl (fun x _ => hrec x _)]
+  | ctor _ _ _ _ ps fds rs =>
+    simp only [KExpr.beqStep, KExpr.beqCtor, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true,
+      KExpr.beqArrAttach_refl (fun x _ => hrec x _)]
+  | recr _ _ _ _ ps ms mins is maj =>
+    simp only [KExpr.beqStep, KExpr.beqRecr, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true,
+      KExpr.beqArrAttach_refl (fun x _ => hrec x _), hrec maj _]
+  | quot _ _ α r =>
+    simp only [KExpr.beqStep, KExpr.beqQuot, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true,
+      hrec α _, hrec r _]
+  | quotMk _ _ α r a =>
+    simp only [KExpr.beqStep, KExpr.beqQuotMk, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true,
+      hrec α _, hrec r _, hrec a _]
+  | quotLift _ _ _ α r β f hd a =>
+    simp only [KExpr.beqStep, KExpr.beqQuotLift, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true,
+      hrec α _, hrec r _, hrec β _, hrec f _, hrec hd _, hrec a _]
+  | quotInd _ _ α r β f a =>
+    simp only [KExpr.beqStep, KExpr.beqQuotInd, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true,
+      hrec α _, hrec r _, hrec β _, hrec f _, hrec a _]
+  | natLit _ _ => simp only [KExpr.beqStep, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true]
+  | strLit _ _ => simp only [KExpr.beqStep, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true]
+  | proj _ _ _ _ e =>
+    simp only [KExpr.beqStep, KExpr.beqProj, KExpr.ctorIdx, ↓reduceDIte, beq_self_eq_true, Bool.and_true, hrec e _]
+  | app f a =>
+    simp only [KExpr.beqStep, KExpr.beqApp, KExpr.ctorIdx, ↓reduceDIte, Bool.and_true, hrec f _, hrec a _]
+  | lam t b =>
+    simp only [KExpr.beqStep, KExpr.beqLam, KExpr.ctorIdx, ↓reduceDIte, Bool.and_true, hrec t _, hrec b _]
+  | forallE t b =>
+    simp only [KExpr.beqStep, KExpr.beqForallE, KExpr.ctorIdx, ↓reduceDIte, Bool.and_true, hrec t _, hrec b _]
+  | letE t v b =>
+    simp only [KExpr.beqStep, KExpr.beqLetE, KExpr.ctorIdx, ↓reduceDIte, Bool.and_true, hrec t _, hrec v _, hrec b _]
+
+theorem KExpr.beq_refl (e : KExpr) : KExpr.beq e e = true := by
+  rw [KExpr.beq]
+  simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+  exact KExpr.beqStep_refl e (fun x _ => KExpr.beq_refl x)
+termination_by sizeOf e
+
+theorem KExpr.beqList_refl (xs : List KExpr) : KExpr.beqList xs xs = true :=
+  KExpr.beqListWith_refl fun x _ => KExpr.beq_refl x
+
+theorem KExpr.beqArr_refl (xs : Array KExpr) : KExpr.beqArr xs xs = true :=
+  KExpr.beqArrWith_refl fun x _ => KExpr.beq_refl x
 
 instance : BEq KExpr := ⟨KExpr.beq⟩
 
-mutual
-theorem KExpr.eq_of_beqRawSpec : ∀ {e₁ e₂ : KExpr}, (KExpr.beqRawSpec e₁ e₂).1 = true → e₁ = e₂
-  | e₁, e₂, h => by
-    cases e₁ <;> cases e₂ <;>
-      simp only [KExpr.beqRawSpec, KExpr.ctorIdx, Nat.reduceEqDiff, ↓reduceDIte,
-        Bool.and_eq_true, beq_iff_eq] at h <;>
-      try exact absurd h (by decide)
-    · rw [h]
-    · rw [h]
-    · rw [h.1, h.2]
-    · rw [h]
-    · obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hps⟩, his⟩ := h
-      rw [KExpr.eq_of_beqArrSpec hps, KExpr.eq_of_beqArrSpec his]
-    · obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hps⟩, hfds⟩, hrs⟩ := h
-      rw [KExpr.eq_of_beqArrSpec hps, KExpr.eq_of_beqArrSpec hfds, KExpr.eq_of_beqArrSpec hrs]
-    · obtain ⟨⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hps⟩, hms⟩, hmins⟩, his⟩, hmaj⟩ := h
-      rw [KExpr.eq_of_beqArrSpec hps, KExpr.eq_of_beqArrSpec hms,
-        KExpr.eq_of_beqArrSpec hmins, KExpr.eq_of_beqArrSpec his, KExpr.eq_of_beqSpec hmaj]
-    · obtain ⟨⟨⟨rfl, rfl⟩, hα⟩, hr⟩ := h
-      rw [KExpr.eq_of_beqSpec hα, KExpr.eq_of_beqSpec hr]
-    · obtain ⟨⟨⟨⟨rfl, rfl⟩, hα⟩, hr⟩, ha⟩ := h
-      rw [KExpr.eq_of_beqSpec hα, KExpr.eq_of_beqSpec hr, KExpr.eq_of_beqSpec ha]
-    · obtain ⟨⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hα⟩, hr⟩, hβ⟩, hf⟩, hh⟩, ha⟩ := h
-      rw [KExpr.eq_of_beqSpec hα, KExpr.eq_of_beqSpec hr, KExpr.eq_of_beqSpec hβ,
-        KExpr.eq_of_beqSpec hf, KExpr.eq_of_beqSpec hh, KExpr.eq_of_beqSpec ha]
-    · obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, hα⟩, hr⟩, hβ⟩, hf⟩, ha⟩ := h
-      rw [KExpr.eq_of_beqSpec hα, KExpr.eq_of_beqSpec hr, KExpr.eq_of_beqSpec hβ,
-        KExpr.eq_of_beqSpec hf, KExpr.eq_of_beqSpec ha]
-    · rw [h.1, h.2]
-    · rw [h.1, h.2]
-    · obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, he⟩ := h
-      rw [KExpr.eq_of_beqSpec he]
-    · rw [KExpr.eq_of_beqSpec h.1, KExpr.eq_of_beqSpec h.2]
-    · rw [KExpr.eq_of_beqSpec h.1, KExpr.eq_of_beqSpec h.2]
-    · rw [KExpr.eq_of_beqSpec h.1, KExpr.eq_of_beqSpec h.2]
-    · rw [KExpr.eq_of_beqSpec h.1.1, KExpr.eq_of_beqSpec h.1.2, KExpr.eq_of_beqSpec h.2]
-termination_by e₁ _ _ => (sizeOf e₁, 0)
+private theorem KExpr.eq_of_beqListAttach :
+    ∀ {xs ys : List KExpr} {f : (x : KExpr) → x ∈ xs → KExpr → Bool},
+      (∀ x (hx : x ∈ xs) y, f x hx y = true → x = y) →
+      KExpr.beqListAttach xs ys f = true → xs = ys
+  | [], [], _, _, _ => rfl
+  | x :: xs, y :: ys, f, hf, h => by
+    simp only [KExpr.beqListAttach, Bool.and_eq_true] at h
+    rw [hf x (List.Mem.head _) y h.1,
+      KExpr.eq_of_beqListAttach (fun z hz => hf z (List.Mem.tail _ hz)) h.2]
+  | [], _ :: _, _, _, h | _ :: _, [], _, _, h => by cases h
 
-theorem KExpr.eq_of_beqSpec : ∀ {e₁ e₂ : KExpr}, (KExpr.beqSpec e₁ e₂).1 = true → e₁ = e₂
-  | e₁, e₂, h => by
-    simp only [KExpr.beqSpec, Bool.and_eq_true] at h
-    exact KExpr.eq_of_beqRawSpec h.2
-termination_by e₁ _ _ => (sizeOf e₁, 1)
+private theorem KExpr.eq_of_beqArrAttach {xs ys : Array KExpr}
+    {f : (x : KExpr) → x ∈ xs → KExpr → Bool}
+    (hf : ∀ x (hx : x ∈ xs) y, f x hx y = true → x = y)
+    (h : KExpr.beqArrAttach xs ys f = true) : xs = ys :=
+  Array.ext' (KExpr.eq_of_beqListAttach (fun x hx => hf x (Array.mem_def.mpr hx)) h)
 
-theorem KExpr.eq_of_beqListSpec : ∀ {xs ys : List KExpr}, (KExpr.beqListSpec xs ys).1 = true → xs = ys
+private theorem KExpr.eq_of_beqListWith {eq : KExpr → KExpr → Bool}
+    (heq : ∀ {x y}, eq x y = true → x = y) :
+    ∀ {xs ys : List KExpr}, KExpr.beqListWith eq xs ys = true → xs = ys
   | [], [], _ => rfl
   | x :: xs, y :: ys, h => by
-    simp only [KExpr.beqListSpec, Bool.and_eq_true] at h
-    rw [KExpr.eq_of_beqSpec h.1, KExpr.eq_of_beqListSpec h.2]
-  | [], _ :: _, h | _ :: _, [], h => by simp [KExpr.beqListSpec] at h
-termination_by xs _ _ => (sizeOf xs, 2)
+    simp only [KExpr.beqListWith, Bool.and_eq_true] at h
+    rw [heq h.1, KExpr.eq_of_beqListWith heq h.2]
+  | [], _ :: _, h | _ :: _, [], h => by cases h
 
-theorem KExpr.eq_of_beqArrSpec : ∀ {xs ys : Array KExpr}, (KExpr.beqArrSpec xs ys).1 = true → xs = ys
-  | ⟨_⟩, ⟨_⟩, h => congrArg Array.mk (KExpr.eq_of_beqListSpec (by simpa [KExpr.beqArrSpec] using h))
-termination_by xs _ _ => (sizeOf xs, 3)
-end
+private theorem KExpr.eq_of_beqArrWith {eq : KExpr → KExpr → Bool}
+    (heq : ∀ {x y}, eq x y = true → x = y) {xs ys : Array KExpr}
+    (h : KExpr.beqArrWith eq xs ys = true) : xs = ys :=
+  Array.ext' (KExpr.eq_of_beqListWith heq h)
 
-theorem KExpr.eq_of_beq {e₁ e₂ : KExpr} (h : KExpr.beq e₁ e₂ = true) : e₁ = e₂ :=
-  KExpr.eq_of_beqSpec h
+private theorem KExpr.eq_of_beqInd {p₁ s₁ : Nat} {ls₁ : Array FLevel} {ps₁ is₁ : Array KExpr}
+    {rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.ind p₁ s₁ ls₁ ps₁ is₁) → KExpr → Bool}
+    (hrec : ∀ x hx y, rec x hx y = true → x = y)
+    {e₂ : KExpr} (h : KExpr.beqInd p₁ s₁ ls₁ ps₁ is₁ rec e₂ = true) :
+    KExpr.ind p₁ s₁ ls₁ ps₁ is₁ = e₂ := by
+  dsimp only [KExpr.beqInd] at h
+  split at h
+  · next hidx => match e₂, hidx, h with
+    | .ind p₂ s₂ ls₂ ps₂ is₂, _, h =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hps⟩, his⟩ := h
+      rw [KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) hps,
+        KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) his]
+  · cases h
+
+private theorem KExpr.eq_of_beqCtor {p₁ s₁ c₁ : Nat} {ls₁ : Array FLevel} {ps₁ fds₁ rs₁ : Array KExpr}
+    {rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.ctor p₁ s₁ c₁ ls₁ ps₁ fds₁ rs₁) → KExpr → Bool}
+    (hrec : ∀ x hx y, rec x hx y = true → x = y)
+    {e₂ : KExpr} (h : KExpr.beqCtor p₁ s₁ c₁ ls₁ ps₁ fds₁ rs₁ rec e₂ = true) :
+    KExpr.ctor p₁ s₁ c₁ ls₁ ps₁ fds₁ rs₁ = e₂ := by
+  dsimp only [KExpr.beqCtor] at h
+  split at h
+  · next hidx => match e₂, hidx, h with
+    | .ctor p₂ s₂ c₂ ls₂ ps₂ fds₂ rs₂, _, h =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hps⟩, hfds⟩, hrs⟩ := h
+      rw [KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) hps,
+        KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) hfds,
+        KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) hrs]
+  · cases h
+
+private theorem KExpr.eq_of_beqRecr {p₁ : Nat} {s₁ : Sum Nat Nat} {ls₁ : Array FLevel}
+    {l₁ : FLevel} {ps₁ ms₁ mins₁ is₁ : Array KExpr} {maj₁ : KExpr}
+    {rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.recr p₁ s₁ ls₁ l₁ ps₁ ms₁ mins₁ is₁ maj₁) → KExpr → Bool}
+    (hrec : ∀ x hx y, rec x hx y = true → x = y)
+    {e₂ : KExpr} (h : KExpr.beqRecr p₁ s₁ ls₁ l₁ ps₁ ms₁ mins₁ is₁ maj₁ rec e₂ = true) :
+    KExpr.recr p₁ s₁ ls₁ l₁ ps₁ ms₁ mins₁ is₁ maj₁ = e₂ := by
+  dsimp only [KExpr.beqRecr] at h
+  split at h
+  · next hidx => match e₂, hidx, h with
+    | .recr p₂ s₂ ls₂ l₂ ps₂ ms₂ mins₂ is₂ maj₂, _, h =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, hps⟩, hms⟩, hmins⟩, his⟩, hmaj⟩ := h
+      rw [KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) hps,
+        KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) hms,
+        KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) hmins,
+        KExpr.eq_of_beqArrAttach (fun x _ y hy => hrec x _ y hy) his,
+        hrec maj₁ _ maj₂ hmaj]
+  · cases h
+
+private theorem KExpr.eq_of_beqQuotLift {p₁ : Nat} {l₁ l₂ : FLevel} {α₁ r₁ β₁ f₁ h₁ a₁ : KExpr}
+    {rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.quotLift p₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁) → KExpr → Bool}
+    (hrec : ∀ x hx y, rec x hx y = true → x = y)
+    {e₂ : KExpr} (h : KExpr.beqQuotLift p₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁ rec e₂ = true) :
+    KExpr.quotLift p₁ l₁ l₂ α₁ r₁ β₁ f₁ h₁ a₁ = e₂ := by
+  dsimp only [KExpr.beqQuotLift] at h
+  split at h
+  · next hidx => match e₂, hidx, h with
+    | .quotLift p₂ l₁' l₂' α₂ r₂ β₂ f₂ h₂ a₂, _, h =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hα⟩, hr⟩, hβ⟩, hf⟩, hh⟩, ha⟩ := h
+      rw [hrec α₁ _ α₂ hα, hrec r₁ _ r₂ hr, hrec β₁ _ β₂ hβ,
+        hrec f₁ _ f₂ hf, hrec h₁ _ h₂ hh, hrec a₁ _ a₂ ha]
+  · cases h
+
+private theorem KExpr.eq_of_beqQuotInd {p₁ : Nat} {l₁ : FLevel} {α₁ r₁ β₁ f₁ a₁ : KExpr}
+    {rec : (x : KExpr) → sizeOf x < sizeOf (KExpr.quotInd p₁ l₁ α₁ r₁ β₁ f₁ a₁) → KExpr → Bool}
+    (hrec : ∀ x hx y, rec x hx y = true → x = y)
+    {e₂ : KExpr} (h : KExpr.beqQuotInd p₁ l₁ α₁ r₁ β₁ f₁ a₁ rec e₂ = true) :
+    KExpr.quotInd p₁ l₁ α₁ r₁ β₁ f₁ a₁ = e₂ := by
+  dsimp only [KExpr.beqQuotInd] at h
+  split at h
+  · next hidx => match e₂, hidx, h with
+    | .quotInd p₂ l₂ α₂ r₂ β₂ f₂ a₂, _, h =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, hα⟩, hr⟩, hβ⟩, hf⟩, ha⟩ := h
+      rw [hrec α₁ _ α₂ hα, hrec r₁ _ r₂ hr, hrec β₁ _ β₂ hβ, hrec f₁ _ f₂ hf, hrec a₁ _ a₂ ha]
+  · cases h
+
+private theorem KExpr.eq_of_beqStep {e₁ e₂ : KExpr}
+    {rec : (x : KExpr) → sizeOf x < sizeOf e₁ → KExpr → Bool}
+    (hrec : ∀ x hx y, rec x hx y = true → x = y)
+    (h : KExpr.beqStep e₁ rec e₂ = true) : e₁ = e₂ := by
+  cases e₁ with
+  | bvar i₁ =>
+    dsimp only [KExpr.beqStep] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .bvar i₂, _, h => simp only [beq_iff_eq] at h; rw [h]
+    · cases h
+  | sort l₁ =>
+    dsimp only [KExpr.beqStep] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .sort l₂, _, h => simp only [beq_iff_eq] at h; rw [h]
+    · cases h
+  | const p₁ ls₁ =>
+    dsimp only [KExpr.beqStep] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .const p₂ ls₂, _, h =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at h; rw [h.1, h.2]
+    · cases h
+  | head h₁ =>
+    dsimp only [KExpr.beqStep] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .head h₂, _, h => simp only [beq_iff_eq] at h; rw [h]
+    · cases h
+  | ind _ _ _ _ _ => exact KExpr.eq_of_beqInd hrec h
+  | ctor _ _ _ _ _ _ _ => exact KExpr.eq_of_beqCtor hrec h
+  | recr _ _ _ _ _ _ _ _ _ => exact KExpr.eq_of_beqRecr hrec h
+  | quot p₁ l₁ α₁ r₁ =>
+    dsimp only [KExpr.beqStep, KExpr.beqQuot] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .quot p₂ l₂ α₂ r₂, _, h =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨⟨⟨rfl, rfl⟩, hα⟩, hr⟩ := h
+        rw [hrec α₁ _ α₂ hα, hrec r₁ _ r₂ hr]
+    · cases h
+  | quotMk p₁ l₁ α₁ r₁ a₁ =>
+    dsimp only [KExpr.beqStep, KExpr.beqQuotMk] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .quotMk p₂ l₂ α₂ r₂ a₂, _, h =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨⟨⟨⟨rfl, rfl⟩, hα⟩, hr⟩, ha⟩ := h
+        rw [hrec α₁ _ α₂ hα, hrec r₁ _ r₂ hr, hrec a₁ _ a₂ ha]
+    · cases h
+  | quotLift _ _ _ _ _ _ _ _ _ => exact KExpr.eq_of_beqQuotLift hrec h
+  | quotInd _ _ _ _ _ _ _ => exact KExpr.eq_of_beqQuotInd hrec h
+  | natLit np₁ n₁ =>
+    dsimp only [KExpr.beqStep] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .natLit np₂ n₂, _, h =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at h; rw [h.1, h.2]
+    · cases h
+  | strLit sp₁ s₁ =>
+    dsimp only [KExpr.beqStep] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .strLit sp₂ s₂, _, h =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at h; rw [h.1, h.2]
+    · cases h
+  | proj pu₁ p₁ s₁ fi₁ e₁ =>
+    dsimp only [KExpr.beqStep, KExpr.beqProj] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .proj pu₂ p₂ s₂ fi₂ e₂, _, h =>
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, he⟩ := h
+        rw [hrec e₁ _ e₂ he]
+    · cases h
+  | app f₁ a₁ =>
+    dsimp only [KExpr.beqStep, KExpr.beqApp] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .app f₂ a₂, _, h =>
+        simp only [Bool.and_eq_true] at h; rw [hrec f₁ _ f₂ h.1, hrec a₁ _ a₂ h.2]
+    · cases h
+  | lam t₁ b₁ =>
+    dsimp only [KExpr.beqStep, KExpr.beqLam] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .lam t₂ b₂, _, h =>
+        simp only [Bool.and_eq_true] at h; rw [hrec t₁ _ t₂ h.1, hrec b₁ _ b₂ h.2]
+    · cases h
+  | forallE t₁ b₁ =>
+    dsimp only [KExpr.beqStep, KExpr.beqForallE] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .forallE t₂ b₂, _, h =>
+        simp only [Bool.and_eq_true] at h; rw [hrec t₁ _ t₂ h.1, hrec b₁ _ b₂ h.2]
+    · cases h
+  | letE t₁ v₁ b₁ =>
+    dsimp only [KExpr.beqStep, KExpr.beqLetE] at h
+    split at h
+    · next hidx => match e₂, hidx, h with
+      | .letE t₂ v₂ b₂, _, h =>
+        simp only [Bool.and_eq_true] at h
+        rw [hrec t₁ _ t₂ h.1.1, hrec v₁ _ v₂ h.1.2, hrec b₁ _ b₂ h.2]
+    · cases h
+
+theorem KExpr.eq_of_beq {e₁ e₂ : KExpr} (h : KExpr.beq e₁ e₂ = true) : e₁ = e₂ := by
+  rw [KExpr.beq] at h
+  split at h
+  · cases h
+  · exact KExpr.eq_of_beqStep (fun x _ y hy => KExpr.eq_of_beq hy) h
+termination_by sizeOf e₁
 
 theorem KExpr.eq_of_beqList {xs ys : List KExpr} (h : KExpr.beqList xs ys = true) : xs = ys :=
-  KExpr.eq_of_beqListSpec h
+  KExpr.eq_of_beqListWith KExpr.eq_of_beq h
 
 theorem KExpr.eq_of_beqArr {xs ys : Array KExpr} (h : KExpr.beqArr xs ys = true) : xs = ys :=
-  KExpr.eq_of_beqArrSpec h
+  KExpr.eq_of_beqArrWith KExpr.eq_of_beq h
 
 /-- Pure check that a `KExpr` contains no generalized `.proj` subterm. -/
 def KExpr.noProj : KExpr → Bool
@@ -630,7 +967,7 @@ instance : Inhabited KAuxSort := ⟨⟨0, 0, 0, #[], #[], #[]⟩⟩
 /-- Pure kernel inductive block supporting both primary and nested auxiliary sorts.
 `isRec` carries the §9 derived syntactic recursiveness bit from the source front end
 (default `false` for direct positional blocks) and gates source-visible structure shortcuts
-(`isStructure`) without restricting primitive projections (`ideas/kernel-soundness/inductive-admission.md` §9). -/
+(`isStructure`) without restricting primitive projections (`lab/ideas/kernel-soundness/inductive-admission.md` §9). -/
 structure KInductive where
   nlevels : Nat
   params : Array KExpr
@@ -667,7 +1004,7 @@ def minorIdx (I : KInductive) : Sum Nat Nat → Nat → Nat
   | .inr a, c => I.auxMinorOffset a + c
 
 /-- Pure decidable check of `Inductive.IsStructure` (including `no_nested`, `projectable`,
-and `!I.isRec` per `ideas/kernel-soundness/inductive-admission.md` §9). -/
+and `!I.isRec` per `lab/ideas/kernel-soundness/inductive-admission.md` §9). -/
 def isStructure (I : KInductive) : Bool :=
   if h0 : I.isRec = false then
     if h1 : I.ctors.size = 1 then

@@ -124,7 +124,7 @@ private theorem mutualEta_tagIdx {ζ : Sigs} (E : Env ζ) :
       Tele.Forall.snoc hwf1
         ⟨Level.param 0, by simpa [Ctx.get, Expr.wk, Expr.wkFrom] using hwf1.var (v := ⟨0, Nat.zero_lt_succ _⟩)⟩
     have hvar := hwf.var (v := ⟨1, by decide⟩)
-    simpa [Inductive.indexType, Ctx.get, Ctx.proj, Expr.wk, Expr.wkFrom, Expr.subst,
+    simpa [Inductive.indexType, Ctx.get, Ctx.proj, Expr.wk, Expr.wkFrom, Expr.subst_var,
       Subst.lift, Fin.append, Fin.addCases, fin1] using hvar
 
 theorem mutualEtaBlock_wf {ζ : Sigs} (E : Env ζ) :
@@ -205,8 +205,8 @@ private theorem mutualEta_param {ℓ : Nat} (u : Level ℓ) :
   intro ⟨0, _⟩
   have hA2 := (mutualEta_ctx_ok u).var ⟨0, by decide⟩
   simpa [env_get_here, Entry.map, Entry.block, Inductive.map, Inductive.paramType,
-    Ctx.get, Ctx.entry, Ctx.instL, Ctx.mapHead, Expr.wk, Expr.wkFrom, Expr.subst,
-    Expr.map, Expr.mapHead, fin1] using hA2
+    Ctx.get, Ctx.entry, Ctx.instL, Ctx.mapHead, Expr.wk, Expr.wkFrom, Expr.subst_sort,
+    Expr.map.sort, Expr.mapHead, fin1] using hA2
 
 private theorem mutualEta_major {ℓ : Nat} (u : Level ℓ) :
     mutualEtaEnv[mutualEtaCtx ℓ u] ⊢ (.var ⟨1, by decide⟩ : Expr _ ℓ 2) :
@@ -228,7 +228,7 @@ theorem mutualEta_proj_typed {ℓ : Nat} (u : Level ℓ) :
     ⟨0, by decide⟩ (mutualEta_ctx_ok u) (mutualEta_param u) (mutualEta_major u)
   simpa [Inductive.IsStructure.projType_eq, Ctor.ordinaryFieldExpr, env_get_here,
     Entry.map, Entry.block, Inductive.map, Ctor.map, Field.map,
-    Expr.map, Expr.mapHead, Expr.subst, Fin.append, Fin.addCases, fin1] using h
+    Expr.map.var, Expr.mapHead, Expr.subst_var, Fin.append, Fin.addCases, fin1] using h
 
 /-- Concrete `Defeq.etaStruct` derivation on sort 0 of the 2-sort non-recursive mutual block
     at any level `u`. -/

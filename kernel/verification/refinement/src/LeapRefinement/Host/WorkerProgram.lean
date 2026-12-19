@@ -16,4 +16,10 @@ noncomputable def threadEntryCode {A : ABI} (start : ThreadStart) : EntryCode (E
   ⟨_, Body.Kernel.parse.checkers.Checkers.start.closure.Insts.CoreOpsFunctionFnOnceTupleCheckersTuple.call_once
     start.1 start.2, id⟩
 
+/-- Entry code for the pinned `Staged::drop` unwinding child activation (`snapshot.rs:102-108`), invoked on an
+unsettled staging path (`settled := false`). -/
+noncomputable def stagedDropEntryCode {A : ABI} (path : std.path.PathBuf) :
+    EntryCode (Entry.stagedDrop (A := A) path) :=
+  ⟨_, Body.Kernel.snapshot.Staged.Insts.CoreOpsDropDrop.drop ⟨path, false⟩, fun _ => ⟨path, false⟩⟩
+
 end Leap.Host.Occurrence

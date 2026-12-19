@@ -19,11 +19,10 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl} (hF : NativeAuthorizedFrame)
+variable {rows : U32 → Option env.Decl}
 
 /-! ### `check_ctor_param_domains` -/
 
-include hF in
 /-- The closure of `inductive.rs:check_ctor_param_domains`: below `np` binders it returns the next
 parameter after typing the binder's domain and converting it with the parameter's type; at `np` it
 stops the walk. -/
@@ -34,7 +33,7 @@ theorem param_domains_closure_ok {G : Ghost} {Δ : Ctx} {np : Usize} {params : S
     (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) :
     s' = (np, params, c0) ∧ ck'.gadgets = ck.gadgets ∧ ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧
       (count = np → o = none) ∧ (count ≠ np → ∃ p, params.val[count.val]? = some p ∧ o = some p) := by
-  unfold inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut at h
+  erw [inductive.check_ctor_param_domains.closure.Insts.CoreOpsFunctionFnMutTupleMut4CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic.call_mut.eq_def] at h
   change (if count = np then _ else _) = _ at h
   split at h
   · rename_i heq
@@ -64,14 +63,14 @@ theorem param_domains_closure_ok {G : Ghost} {Δ : Ctx} {np : Usize} {params : S
           | Err _ => cases Result.ok_injective hs1'
           | Ok _ =>
             cases Result.ok_injective hs1'
-            obtain ⟨G0, hq0, hckI, -⟩ := infer_sort_post hF hinv ho hinf
+            obtain ⟨G0, hq0, hckI, -⟩ := infer_sort_post hinv ho hinf
             exact ⟨G0, hq0, (congrArg check.Checker.gadgets hckI).trans rfl⟩
         · cases Result.ok_injective hs1
           exact ⟨G, QuotePost.refl hinv ho, rfl⟩
       obtain ⟨G0, hq0, hgB⟩ := hq0
       simp only at h
       obtain ⟨⟨rd, ckD⟩, hdq, h⟩ := bind_eq_ok h
-      try simp only [Aeneas.Std.uncurry_apply_pair] at h
+      simp only [Aeneas.Std.uncurry_apply_pair] at h
       cases rd with
       | Err _ => cases Result.ok_injective h
       | Ok bv =>
@@ -79,7 +78,7 @@ theorem param_domains_closure_ok {G : Ghost} {Δ : Ctx} {np : Usize} {params : S
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at h
           unwind h
-          all_goals cases Result.ok_injective h
+          cases Result.ok_injective h
         | true =>
           simp only [↓reduceIte] at h
           have h' := Result.ok_injective h
@@ -89,9 +88,7 @@ theorem param_domains_closure_ok {G : Ghost} {Δ : Ctx} {np : Usize} {params : S
           exact ⟨rfl, ((congrArg check.Checker.gadgets hckD).trans rfl).trans hgB, G3, hq0.trans (QuotePost.of_engine hq0.outer hp3), fun heq => absurd heq hne,
             fun _ => ⟨p, Layered.Nbe.slice_index_usize_eq hp, rfl⟩⟩
 
-#print axioms param_domains_closure_ok
 
-include hF in
 /-- `Checker::telescope` with the closure of `check_ctor_param_domains`: an accepted walk over a
 constructor type keeps the checker invariant. -/
 theorem param_domains_tele_loop_ok (np : Usize) (params : Slice U32) (c0 : inductive.Ctor) :
@@ -132,10 +129,10 @@ theorem param_domains_tele_loop_ok (np : Usize) (params : Slice U32) (c0 : induc
     subst n
     obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
     obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
-    obtain ⟨hqS, -⟩ := subst_many_post nativeAuthorizedFrame hinv ho hloc hra hargs hsm
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
+    obtain ⟨hqS, -⟩ := subst_many_post hinv ho hloc hra hargs hsm
     obtain ⟨⟨⟨r, self1⟩, next1⟩, hcm, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨⟨r3, ck3, s3⟩, ho3c, hcm⟩ := bind_eq_ok hcm
     have hcm' := Result.ok_injective hcm
     simp only [Prod.mk.injEq] at hcm'
@@ -143,17 +140,17 @@ theorem param_domains_tele_loop_ok (np : Usize) (params : Slice U32) (c0 : induc
     cases r3 with
     | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
     | Ok o =>
-      obtain ⟨rfl, hg3, G1, hq1, hnone, hsome⟩ := param_domains_closure_ok nativeAuthorizedFrame ho3c hqS.inv hqS.outer
+      obtain ⟨rfl, hg3, G1, hq1, hnone, hsome⟩ := param_domains_closure_ok ho3c hqS.inv hqS.outer
       cases o with
       | none =>
         simp only at h
         obtain ⟨⟨rest0, t1⟩, hsm2, h⟩ := bind_eq_ok h
-        try simp only [Aeneas.Std.uncurry_apply_pair] at h
+        simp only [Aeneas.Std.uncurry_apply_pair] at h
         have h' := Result.ok_injective h
         simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h'
         obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h'
         have hq01 := hqS.trans hq1
-        obtain ⟨hqS2, -⟩ := subst_many_post nativeAuthorizedFrame hq1.inv hq1.outer
+        obtain ⟨hqS2, -⟩ := subst_many_post hq1.inv hq1.outer
           (fun hne => by obtain ⟨ad, had⟩ := hq01.locals; rw [had]; simp [hloc hne])
           (hrb.mono hq01.xN.cells) (hargs.imp fun _ _ h => h.mono hq01.xN.cells) hsm2
         exact ⟨hg3, G1, hq01.trans hqS2⟩
@@ -173,14 +170,13 @@ theorem param_domains_tele_loop_ok (np : Usize) (params : Slice U32) (c0 : induc
           (by rw [hv1v, hvals, List.take_add_one, List.getElem?_eq_getElem hlt, hpe]; rfl)
         exact ⟨hg'.trans hg3, G', hq01.trans hq'⟩
   | _ =>
-    all_goals
-      obtain ⟨⟨rest0, t⟩, hsm, h⟩ := bind_eq_ok h
-      try simp only [Aeneas.Std.uncurry_apply_pair] at h
-      have h' := Result.ok_injective h
-      simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h'
-      obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h'
-      obtain ⟨hqS, -⟩ := subst_many_post nativeAuthorizedFrame hinv ho hloc hrb hargs hsm
-      exact ⟨rfl, G, hqS⟩
+    obtain ⟨⟨rest0, t⟩, hsm, h⟩ := bind_eq_ok h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
+    have h' := Result.ok_injective h
+    simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h'
+    obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h'
+    obtain ⟨hqS, -⟩ := subst_many_post hinv ho hloc hrb hargs hsm
+    exact ⟨rfl, G, hqS⟩
 
 /-- `inductive::check_ctor_param_domains` loop (`inductive.rs:1131-1150`): every constructor's walk
 keeps the checker invariant. -/
@@ -198,7 +194,7 @@ theorem check_ctor_param_domains_loop_ok (params : Slice U32) (np : Usize) :
   subst hout
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨ho1, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none =>
     simp only at h
@@ -207,7 +203,7 @@ theorem check_ctor_param_domains_loop_ok (params : Slice U32) (np : Usize) :
   | some c =>
     simp only at h
     obtain ⟨⟨r, ck1⟩, htel, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases r with
     | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
     | Ok val =>
@@ -218,8 +214,8 @@ theorem check_ctor_param_domains_loop_ok (params : Slice U32) (np : Usize) :
         | nil => rw [hr] at ho1; simp at ho1
         | cons x xs => rw [hr] at ho1; simp at ho1; rw [ho1]; exact List.mem_cons_self
       obtain ⟨rc, hrc⟩ := ho.decodes (htys c hc)
-      unfold check.Checker.telescope at htel
-      obtain ⟨hg1, G1, hq1⟩ := param_domains_tele_loop_ok nativeAuthorizedFrame np params c ck _ _ _ _ htel rfl vs rest ck1 rfl G Δ hinv ho
+      erw [check.Checker.telescope.eq_def] at htel
+      obtain ⟨hg1, G1, hq1⟩ := param_domains_tele_loop_ok np params c ck _ _ _ _ htel rfl vs rest ck1 rfl G Δ hinv ho
         rc hrc pqs hps 0 (Nat.zero_le _) (by simp [alloc.vec.Vec.new])
       obtain ⟨hg', G', hq'⟩ := ih iter1 ck1 _ h ck' rfl G1 Δ hq1.inv hq1.outer
         (fun c' hc' => lt_of_lt_of_le (htys c' (by rw [hrest] at hc'; exact List.mem_of_mem_tail hc'))
@@ -242,10 +238,7 @@ theorem check_ctor_param_domains_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Check
   exact check_ctor_param_domains_loop_ok params np _ ck _ h ck' rfl G Δ hinv ho
     (by simpa [sliceRest] using htys) pqs hps
 
-#print axioms param_domains_tele_loop_ok
-#print axioms check_ctor_param_domains_ok
 
-include hF in
 /-- `inductive::check_formers_and_domains` (`inductive.rs:979-989`): the type formers are certified
 as `check_type_formers_ok` states, read after the constructors' parameter domains are checked. -/
 theorem check_formers_and_domains_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker} {inds : Slice inductive.Ind}
@@ -271,10 +264,8 @@ theorem check_formers_and_domains_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker}
           (inds.val ≠ [] → ValueFree out.2.1.en.locals pqs)) ∧
         GadgetsInv out.2.1.en.t rows out.2.1.gadgets ∧ (∀ g, ck.gadgets = some g → out.2.1.gadgets = some g) ∧
         (inds.val ≠ [] → out.2.2.val.length = np.val) ∧ ils.val.length = inds.val.length ∧
-        ∀ S, NamesFresh (engineWorld ck.en) S → (∀ ind ∈ inds.val, RawNamed ck.en.t.scope ind.d.ty S) →
-          ∀ s (hs : s < inds.val.length), ∃ xs, xs.length = np.val + (inds.val[s]'hs).indices.val ∧
-            FormerCertClean (engineWorld out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets out.2.2
-              (fun c => S c = false) (inds.val[s]'hs).d.ty np.val xs ul ∧
+        ∀ s (hs : s < inds.val.length), ∃ xs, xs.length = np.val + (inds.val[s]'hs).indices.val ∧
+            ∃ l, (s = 0 → l = res) ∧ FormerCertCleanAt (engineWorld out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets out.2.2 (inds.val[s]'hs).d.ty np.val xs ul l ∧
             (∀ k (hk : k < xs.length) xi, termCell out.2.1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
               ∀ ty val, out.2.1.en.locals.val[xi.val]? = some (ty, val) → val = none) ∧
             ∀ k (hk : k < xs.length), BinderPolarity (engineWorld out.2.1.en) G'.locals Δ out.2.1.en out.2.1.gadgets
@@ -283,19 +274,19 @@ theorem check_formers_and_domains_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker}
   intro res ils hout
   unfold inductive.check_formers_and_domains at h
   obtain ⟨⟨r, ck1, params1⟩, htf, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases r with
   | Err _ => cases Result.ok_injective h; cases hout
   | Ok v =>
     simp only at h
     obtain ⟨⟨r1, ck2⟩, hpd, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases r1 with
     | Err _ => cases Result.ok_injective h; cases hout
     | Ok _ =>
       cases Result.ok_injective h
       obtain ⟨G1, ul, hq1, hres, hall, ⟨pqs, hrun, hTP, hlitP, hvfP⟩, hgI1, hmono1, hlen, hils, hallC⟩ :=
-        check_type_formers_ok nativeAuthorizedFrame hinv ho htys hcls hparams hgI htf res ils hout
+        check_type_formers_ok hinv ho htys hcls hparams hgI htf res ils hout
       have hq01 := hq1
       obtain ⟨hg2, G2, hq2⟩ := check_ctor_param_domains_ok hpd hq1.inv hq1.outer
         (fun c hc => lt_of_lt_of_le (hctys c hc)
@@ -306,15 +297,13 @@ theorem check_formers_and_domains_ok {G : Ghost} {Δ : Ctx} {ck : check.Checker}
         ⟨pqs, hrun.grow hq2.xN hq2.locals, hTP, hlitP, fun hne => (hvfP hne).grow hq2.locals fun q hq => by
           obtain ⟨v, hv⟩ := forall₂_mem_right hrun.1 hq
           exact hv.lt_len⟩, by rw [hg2]; exact hgI1.mono hq2.xN hq2.xL,
-        fun g0 h0 => hg2.trans (hmono1 g0 h0), hlen, hils, fun S hfr hN s hs => ?_⟩
-      obtain ⟨xs, hl, hc, hvf, hpol⟩ := hallC S hfr hN s hs
-      exact ⟨xs, hl, hc.mono hq2.wx hq2.ghost.locals hq2.xN hq2.xL hq2.locals (List.prefix_refl _)
-        (fun g0 h0 => hg2.trans h0) hq1.outer.store, binders_valueFree_grow hvf hc.binder_cells hq2.xN hq2.locals,
+        fun g0 h0 => hg2.trans (hmono1 g0 h0), hlen, hils, fun s hs => ?_⟩
+      obtain ⟨xs, hl, l, hlvl, hc, hvf, hpol⟩ := hallC s hs
+      exact ⟨xs, hl, l, hlvl, hc.mono hq2.wx hq2.ghost.locals hq2.xN hq2.xL hq2.locals (List.prefix_refl _)
+        (fun g0 h0 => hg2.trans h0), binders_valueFree_grow hvf hc.binder_cells hq2.xN hq2.locals,
         fun k hk => (hpol k hk).mono hq2.wx hq2.ghost.locals hq2.xN hq2.locals (fun g0 h0 => hg2.trans h0)⟩
 
-#print axioms check_formers_and_domains_ok
 
-#print axioms check_formers_and_domains_ok
 
 /-! ### `has_recursive_ctor` -/
 
@@ -433,13 +422,12 @@ theorem has_recursive_ctor_false {t : term.Terms} {ev : env.Environment}
     obtain ⟨seen, hs, h⟩ := bind_eq_ok h
     obtain ⟨⟨b, todo', seen'⟩, hwalk, h⟩ := bind_eq_ok h
     have hb : b = false := Result.ok_injective h
-    exact has_occ_walk_false hw hs hwalk hb den he hre
+    exact has_occ_walk_false hs hwalk hb den he hre
   · have hn : todo.val = [] := by
       unfold alloc.vec.Vec.is_empty at hempty
       simpa using Result.ok_injective hempty
     simp [hn] at he
 
-#print axioms has_recursive_ctor_false
 
 /-! ### Declaring the formers and the constructors -/
 
@@ -489,7 +477,7 @@ theorem declare_constructors_loop_ok (np : Usize) {t : term.Terms} {ctx : synthe
   intro loop ih iter inp res h hok rows hE hcs
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨ho1, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none =>
     simp only at h
@@ -506,7 +494,7 @@ theorem declare_constructors_loop_ok (np : Usize) {t : term.Terms} {ctx : synthe
     have := decl_clone_eq hd
     subst this
     obtain ⟨⟨r, input1⟩, hins, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases r with
     | Err _ => cases Result.ok_injective h; cases hok
     | Ok _ =>
@@ -556,7 +544,6 @@ theorem declare_constructors_ok {t : term.Terms} {ctx : synthetic.Context} {inp 
   cases Result.ok_injective hiter
   simpa [sliceRest] using declare_constructors_loop_ok np _ inp _ h rfl rows hE (by simpa [sliceRest] using hcs)
 
-#print axioms declare_constructors_ok
 
 theorem try_get_cell {α : Type} [Leap.EndStatement.ArenaRecord α] {a : verified_arena.Arena α} {i : Usize} {x : α}
     (h : verified_arena.Arena.try_get Leap.EndStatement.ArenaRecord.record a i = Result.ok (some x)) : arenaCell a i.val = some x := by
@@ -593,7 +580,7 @@ theorem ctors_of_loop_val (induct : U32) :
   intro loop ih iter names out h
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨ho1, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none =>
     simp only at h
@@ -701,7 +688,7 @@ theorem declare_checked_inductives_loop_ok (inds : Slice inductive.Ind) (ctors :
   intro loop ih iter inp out h inp' hout rows hE hres hfs
   subst hout
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   rcases zip_slice_next hnext with ⟨rfl, hemp⟩ | ⟨i1, index, rfl, hfst, hsnd⟩
   · simp only at h
     cases Result.ok_injective h
@@ -756,7 +743,7 @@ theorem declare_checked_inductives_loop_ok (inds : Slice inductive.Ind) (ctors :
         rw [hv3, WP.spec_ok] at hsp
         exact (congrArg Slice.val hsp).symm
       obtain ⟨⟨r, input1⟩, hins, hs⟩ := bind_eq_ok hs
-      try simp only [Aeneas.Std.uncurry_apply_pair] at hs
+      simp only [Aeneas.Std.uncurry_apply_pair] at hs
       cases r with
       | Err _ =>
         cases Result.ok_injective hs
@@ -794,7 +781,6 @@ theorem declare_checked_inductives_loop_ok (inds : Slice inductive.Ind) (ctors :
         · exact hctors
         · exact hcs i hi
 
-#print axioms declare_checked_inductives_loop_ok
 
 /-- `declare_checked_inductives`' loop stops early only with an error. -/
 theorem declare_checked_inductives_loop_err (inds : Slice inductive.Ind) (ctors : Slice inductive.Ctor)
@@ -807,7 +793,7 @@ theorem declare_checked_inductives_loop_err (inds : Slice inductive.Ind) (ctors 
   partial_induct inductive.declare_checked_inductives_loop
   intro loop ih iter inp recursive result out h0 r inp' hout
   obtain ⟨⟨o, iter1⟩, hnext, hA⟩ := bind_eq_ok h0
-  try simp only [Aeneas.Std.uncurry_apply_pair] at hA
+  simp only [Aeneas.Std.uncurry_apply_pair] at hA
   cases o with
   | none => cases Result.ok_injective hA; cases hout
   | some p =>
@@ -823,9 +809,8 @@ theorem declare_checked_inductives_loop_err (inds : Slice inductive.Ind) (ctors 
       cases Result.ok_injective hA
       cases hout
       unwind hs
-      all_goals
-        cases Result.ok_injective hs
-        try exact ⟨_, rfl⟩
+      all_goals cases Result.ok_injective hs
+      all_goals exact ⟨_, rfl⟩
     | inr t =>
       obtain ⟨i2, b1, i3, z⟩ := t
       simp only at hA
@@ -892,7 +877,6 @@ theorem declare_checked_inductives_ok {ctx : synthetic.Context} {inp inp' : pars
     exact ⟨hinp, hprog, hn, hm, hk, hi, hres, by simpa [sliceRest] using hcs, ds,
       by simpa [sliceRest] using hds, hsub, hE2, hcontinue⟩
 
-#print axioms declare_checked_inductives_ok
 
 /-! ### `eliminates_only_into_prop` -/
 
@@ -955,7 +939,7 @@ theorem checker_is_prop_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e : 
       have hp12 := hp1.trans hp2
       cases v2 with
       | «Sort» l =>
-        try simp only at hz4
+        simp only at hz4
         obtain ⟨⟨bb, en3⟩, hleq, hz5⟩ := bind_eq_ok hz4
         obtain ⟨u, rfl, hl⟩ := readsVal_sort_inv hsv hbR
         have hzero : (EngineRd en2).LvlReads 0#u32 Lvl.zero := LvlEval.zero_of_wf hp2.inv.levels
@@ -974,9 +958,8 @@ theorem checker_is_prop_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e : 
           cases Result.ok_injective hz5
           exact ⟨G2, hq, rfl, fun h => by cases h⟩
       | _ =>
-        all_goals
-          cases Result.ok_injective hz4
-          exact ⟨G2, QuotePost.of_engine ho hp12, rfl, fun h => by cases h⟩
+        cases Result.ok_injective hz4
+        exact ⟨G2, QuotePost.of_engine ho hp12, rfl, fun h => by cases h⟩
 
 /-- A field handle whose local's type is a proposition: it infers to a type whose weak head is
 `Prop`. -/
@@ -1023,7 +1006,7 @@ theorem has_unfixed_data_field_loop_ok (ra : small_args.Arguments) (hra : ArgsOK
   intro loop ih iter ck found out h ck' found' hout G Δ hinv ho
   subst hout
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   rcases intoIter_next_cases hnext with ⟨rfl, hnil⟩ | ⟨f, rfl, hcons⟩
   · simp only at h
     have h' := Result.ok_injective h
@@ -1033,8 +1016,8 @@ theorem has_unfixed_data_field_loop_ok (ra : small_args.Arguments) (hra : ArgsOK
   · simp only at h
     obtain ⟨ft, hft, h⟩ := bind_eq_ok h
     obtain ⟨⟨r, ck1⟩, hip, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
-    obtain ⟨i, lo, hcf, hlf⟩ := annotation_ok ho.store.terms.store hft
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
+    obtain ⟨i, lo, hcf, hlf⟩ := annotation_ok hft
     cases r with
     | Err _ => cases Result.ok_injective h
     | Ok val =>
@@ -1096,14 +1079,14 @@ theorem has_unfixed_data_field_loop_err (ra : small_args.Arguments) :
   partial_induct inductive.has_unfixed_data_field_loop
   intro loop ih iter ck found out h r ck' hout
   obtain ⟨⟨o, iter1⟩, -, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none => cases Result.ok_injective h; cases hout
   | some f =>
     simp only at h
     obtain ⟨ft, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨r0, ck1⟩, -, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases r0 with
     | Err e =>
       cases Result.ok_injective h
@@ -1122,12 +1105,12 @@ theorem has_unfixed_data_field_loop_err (ra : small_args.Arguments) :
         | true => simp only [↓reduceIte] at h; exact ih _ _ _ _ h r ck' hout
         | false => simp only [Bool.false_eq_true, ↓reduceIte] at h; exact ih _ _ _ _ h r ck' hout
 
-/-- The fields of a constructor with type reading `rc`, opened after its `np` parameters `pqs` as fresher
-locals, up to a return type that is not a Π: each is an argument of the return type or a proposition. -/
-def FieldsFixedOrProp (W : World) (T : LocalTable) (Δ : Ctx) (en : nbe.Engine) (rc : RawTerm) (np : Nat)
-    (pqs : List (U32 × RawTerm)) : Prop :=
-  ∃ (fields : alloc.vec.Vec U32) (ret : U32) (rbP rbF : RawTerm) (fqs : List (U32 × RawTerm))
-    (gs : Option inductive.Gadgets),
+/-- The field walk at a particular parameter-stripped body, gadget cache and opened fields. These indices
+link the opening and the field tests to the same constructor telescope. -/
+def FieldsFixedOrPropAt (W : World) (T : LocalTable) (Δ : Ctx) (en : nbe.Engine) (rc : RawTerm) (np : Nat)
+    (pqs : List (U32 × RawTerm)) (rbP : RawTerm) (gs : Option inductive.Gadgets)
+    (fqs : List (U32 × RawTerm)) : Prop :=
+  ∃ (fields : alloc.vec.Vec U32) (ret : U32) (rbF : RawTerm),
     PeelRaw rc np rbP ∧ OpenedRun en.t.scope en.locals fields.val fqs ∧
     FieldPeel gs (rbP.substBlock (pqs.map fun q => RawTerm.free q.1) 0) ([] : List _) fqs rbF ∧ (∀ a b, rbF ≠ .pi a b) ∧
     (∀ p ∈ pqs, ∀ q ∈ fqs, p.1.val < q.1.val) ∧
@@ -1137,7 +1120,12 @@ def FieldsFixedOrProp (W : World) (T : LocalTable) (Δ : Ctx) (en : nbe.Engine) 
           (RawTerm.spine (rbF.substBlock (fqs.map fun q => RawTerm.free q.1) 0)).2 ∧ f ∈ argsVal args) ∨
       PropField W T Δ en f
 
-include hF in
+/-- The fields of a constructor with type reading `rc`, opened after its `np` parameters `pqs` as fresher
+locals, up to a return type that is not a Π: each is an argument of the return type or a proposition. -/
+def FieldsFixedOrProp (W : World) (T : LocalTable) (Δ : Ctx) (en : nbe.Engine) (rc : RawTerm) (np : Nat)
+    (pqs : List (U32 × RawTerm)) : Prop :=
+  ∃ rbP gs fqs, FieldsFixedOrPropAt W T Δ en rc np pqs rbP gs fqs
+
 /-- `inductive::has_unfixed_data_field` (`inductive.rs:1379-1390`): when the constructor has no unfixed
 data field, each of its fields is an argument of its return type or a proposition. -/
 theorem has_unfixed_data_field_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {c : inductive.Ctor}
@@ -1147,23 +1135,25 @@ theorem has_unfixed_data_field_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker
     {rc : RawTerm} (hrc : RawTermDenotes (termCell ck.en.t.scope) c.d.ty rc)
     {pqs : List (U32 × RawTerm)} (hps : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) params.val pqs) :
     ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧
-      (b = false → FieldsFixedOrProp (engineWorld ck'.en) G'.locals Δ ck'.en rc params.val.length pqs) := by
+      (b = false → ∃ rbP gs fqs,
+        FieldsFixedOrPropAt (engineWorld ck'.en) G'.locals Δ ck'.en rc params.val.length pqs rbP gs fqs ∧ ValueFree ck'.en.locals fqs ∧
+        (GadgetsInv ck.en.t rows ck.gadgets → GadgetsInv ck'.en.t rows gs)) := by
   unfold inductive.has_unfixed_data_field at h
   obtain ⟨⟨r, ck1⟩, hcf, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases r with
   | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
   | Ok val =>
     obtain ⟨fields, ret⟩ := val
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨⟨hd, ra⟩, hsp, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨iter, hiter, h⟩ := bind_eq_ok h
     unfold alloc.vec.IntoIteratorVec.into_iter at hiter
     cases Result.ok_injective hiter
     obtain ⟨sres, hs, h⟩ := bind_eq_ok h
-    obtain ⟨G1, rbP, fqs, rbF, hq1, -, -, hpeel, -, hrun, hfresh, hfp, hnpi, hret⟩ :=
-      ctor_fields_ok hF hcf hinv ho hrc hps
+    obtain ⟨G1, rbP, fqs, rbF, hq1, hg, -, hpeel, -, hrun, free, hfresh, hfp, hnpi, hret, -⟩ :=
+      ctor_fields_ok hcf hinv ho hrc hps
     obtain ⟨hraOK, -, hraR⟩ := terms_spine_spec hret hsp
     cases sres with
     | inr p =>
@@ -1178,7 +1168,9 @@ theorem has_unfixed_data_field_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker
         hq1.inv hq1.outer
       refine ⟨G', hq1.trans hq', fun hb => ?_⟩
       obtain ⟨-, hall⟩ := hres hb
-      refine ⟨fields, ret, rbP, rbF, fqs, _, hpeel, hrun.grow hq'.xN hq'.locals, hfp, hnpi, fun p hp q hq => ?_,
+      refine ⟨rbP, ck1.gadgets, fqs, ?_, free.grow' hrun hq'.locals,
+        fun h => (hg h).mono hq'.xN hq'.xL⟩
+      refine ⟨fields, ret, rbF, hpeel, hrun.grow hq'.xN hq'.locals, hfp, hnpi, fun p hp q hq => ?_,
         hret.mono hq'.xN.cells, fun f hf =>
         (hall f hf).imp (fun hm => ⟨ra, hraOK, hraR.imp fun _ _ h => h.mono hq'.xN.cells, hm⟩) id⟩
       obtain ⟨v, hv⟩ := forall₂_mem_right hps hp
@@ -1197,43 +1189,44 @@ theorem eliminates_only_into_prop_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Chec
     ∃ G', QuotePost rows G Δ ck.en ck'.en G' ∧
       (b = false → term.Terms.positive ck.en.t result = Result.ok true ∨ (inds.val.length = 1 ∧ ctors.val = []) ∨
         (inds.val.length = 1 ∧ ∃ c0 rc, ctors.val = [c0] ∧ RawTermDenotes (termCell ck.en.t.scope) c0.d.ty rc ∧
-          FieldsFixedOrProp (engineWorld ck'.en) G'.locals Δ ck'.en rc params.val.length pqs)) := by
+          ∃ rbP gs fqs,
+            FieldsFixedOrPropAt (engineWorld ck'.en) G'.locals Δ ck'.en rc params.val.length pqs rbP gs fqs ∧ ValueFree ck'.en.locals fqs ∧
+            (GadgetsInv ck.en.t rows ck.gadgets → GadgetsInv ck'.en.t rows gs))) := by
   unfold inductive.eliminates_only_into_prop at h
   obtain ⟨bp, hbp, h⟩ := bind_eq_ok h
   cases bp with
   | true =>
-    simp only [not_true_eq_false, ↓reduceIte] at h
+    change Result.ok (core.result.Result.Ok false, ck) = Result.ok (core.result.Result.Ok b, ck') at h
     have h' := Result.ok_injective h
     simp only [Prod.mk.injEq] at h'
     obtain ⟨-, rfl⟩ := h'
     exact ⟨G, QuotePost.refl hinv ho, fun _ => .inl hbp⟩
   | false =>
-    simp only [Bool.false_eq_true, not_false_eq_true, ↓reduceIte] at h
+    change (if Slice.len inds = 1#usize then _ else _) = _ at h
     split at h
     · rename_i hi1
-      have hil : inds.val.length = 1 := by
-        have := congrArg UScalar.val hi1
-        simpa [Slice.len] using this
+      have hil : inds.val.length = 1 := congrArg UScalar.val hi1
+      dsimp only at h
       split at h
       · rename_i hc1
-        have hcl : ctors.val.length = 1 := by
-          have := congrArg UScalar.val hc1
-          simpa [Slice.len] using this
+        have hcl : ctors.val.length = 1 := congrArg UScalar.val hc1
         obtain ⟨c0, hc0, h⟩ := bind_eq_ok h
         have hc0v := Layered.Nbe.slice_index_usize_eq hc0
-        have hctors : ctors.val = [c0] := by
-          match hcs : ctors.val, hcl, hc0v with
-          | [x], _, hx => simp at hx; rw [hx]
+        obtain ⟨ctor, hctors⟩ := List.length_eq_one_iff.mp hcl
+        have hctor : ctor = c0 := by
+          simpa [hctors] using hc0v
+        have hctors : ctors.val = [c0] := hctors.trans (congrArg List.singleton hctor)
         obtain ⟨rc, hrc⟩ := ho.decodes (hctys c0 (by rw [hctors]; simp))
-        obtain ⟨G', hq', hfix⟩ := has_unfixed_data_field_ok nativeAuthorizedFrame h hinv ho hrc hps
+        obtain ⟨G', hq', hfix⟩ := has_unfixed_data_field_ok h hinv ho hrc hps
         exact ⟨G', hq', fun hb => .inr (.inr ⟨hil, c0, rc, hctors, hrc, hfix hb⟩)⟩
       · rename_i hc1
         have h' := Result.ok_injective h
         simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h'
         obtain ⟨rfl, rfl⟩ := h'
         refine ⟨G, QuotePost.refl hinv ho, fun hb => .inr (.inl ⟨hil, ?_⟩)⟩
-        have hle : ctors.val.length ≤ 1 := by simpa using hb
-        have hne : ctors.val.length ≠ 1 := fun heq => hc1 (UScalar.eq_of_val_eq (by simpa [Slice.len] using heq))
+        have hgt : ¬ Slice.len ctors > 1#usize := of_decide_eq_false hb
+        have hle : ctors.val.length ≤ 1 := Nat.le_of_not_gt hgt
+        have hne : ctors.val.length ≠ 1 := fun heq => hc1 (UScalar.eq_of_val_eq heq)
         have : ctors.val.length = 0 := by omega
         exact List.eq_nil_of_length_eq_zero this
     · have h' := Result.ok_injective h
@@ -1241,10 +1234,7 @@ theorem eliminates_only_into_prop_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Chec
       obtain ⟨rfl, rfl⟩ := h'
       exact ⟨G, QuotePost.refl hinv ho, fun hb => by simp at hb⟩
 
-#print axioms has_unfixed_data_field_ok
-#print axioms eliminates_only_into_prop_ok
 
-#print axioms checker_is_prop_ok
 
 /-! ### Declaring the recursors and installing their rules -/
 
@@ -1284,8 +1274,8 @@ theorem without_rules_loop_val (orig : List env.Decl) :
   split at h
   · rename_i hlt
     have hlt' : iter.i < orig.length := by rw [← hsl]; simpa [Slice.len] using hlt
-    try simp only [bind_ok] at h
-    try dsimp! (config := {zeta := true, iota := true, proj := true}) only at h
+    simp only [bind_ok] at h
+    dsimp! (config := {zeta := true, iota := true, proj := true}) only at h
     have hx : iter.slice[iter.i] = orig[iter.i]'hlt' := List.getElem_of_eq hsl _
     have hstep : ∀ final : core.slice.iter.IterMut env.Decl, final.slice.val.length = orig.length →
         (∀ j (hj : j < orig.length), iter.i + 1 ≤ j → final.slice.val[j]? = some (clearRules (orig[j]'hj))) →
@@ -1302,19 +1292,18 @@ theorem without_rules_loop_val (orig : List env.Decl) :
     cases hk' : iter.slice[iter.i].kind with
     | Recursor i i1 i2 i3 rules b i4 =>
       intro h
-      try simp only [alloc.vec.Vec.clear, bind_ok] at h
+      simp only [alloc.vec.Vec.clear, bind_ok] at h
       refine ih _ _ out h hsl expected fun final hlen hfin => hstep final hlen hfin _ ?_
       rw [← hx]
       simp [clearRules, hk']
     | _ =>
-      all_goals
-        intro h
+      intro h
 
-        refine ih _ _ out h hsl expected fun final hlen hfin => hstep final hlen hfin _ ?_
-        rw [← hx]
-        simp [clearRules, hk']
+      refine ih _ _ out h hsl expected fun final hlen hfin => hstep final hlen hfin _ ?_
+      rw [← hx]
+      simp [clearRules, hk']
   · rename_i hge
-    try simp only [bind_ok] at h
+    simp only [bind_ok] at h
     cases Result.ok_injective h
     apply hk iter (by rw [hsl])
     intro j hj hij
@@ -1334,7 +1323,7 @@ theorem without_rules_val {recs : Slice env.Decl} {out : alloc.vec.Vec env.Decl}
   cases Result.ok_injective hcopy
   simp only [MutAVec.Insts.CoreIterTraitsCollectIntoIteratorMutATIterMut.into_iter,
     core.slice.Slice.iter_mut, bind_ok] at h
-  try dsimp! (config := {zeta := true, iota := true, proj := true}) only at h
+  dsimp! (config := {zeta := true, iota := true, proj := true}) only at h
   simp only [bind_ok] at h
   obtain ⟨res, hloop, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
@@ -1369,6 +1358,12 @@ theorem EnvOK.replace {t : term.Terms} {ctx : synthetic.Context} {rows : U32 →
     EnvOK t inp'.env ctx (Function.update rows d.name (some d)) ∧ inp' = { inp with env := inp'.env } := by
   obtain ⟨hty, hval, hrhs, hres, hfields, hsafe, hnamed, hquot⟩ := hrow
   obtain ⟨htab, hnames, hmap, -, -, -⟩ := replace_rows hE.table h
+  have hflatD : inp'.env.decls.flat = inp.env.decls.flat := by
+    unfold inductive.replace at h
+    simp only [lift, alloc.sync.Arc.new, bind_ok] at h
+    obtain ⟨e1, hpu, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    exact env_put_decls_flat_ok hpu
   have hinp : inp' = { inp with env := inp'.env } := by
     unfold inductive.replace at h
     simp only [lift, alloc.sync.Arc.new, bind_ok] at h
@@ -1389,6 +1384,7 @@ theorem EnvOK.replace {t : term.Terms} {ctx : synthetic.Context} {rows : U32 →
     fun n d' np ni nm nmin rules k' ind r hn hk' hm => ?_,
     fun n d' np ni ctors rec refl nst all res idx hn hk' => ?_, fun n d' parent cparams fields hn hk' => ?_,
     fun n d' text hn hc ht => ?_, fun text n ht hr => ?_, fun n d' hn => ?_, hnames ▸ hE.namesWF,
+    fun fm hfm => hE.declsFlat fm (hflatD ▸ hfm), hmap ▸ hE.nameMapFlat,
     fun n d' q hn hk' => ?_⟩, hinp⟩
   · rcases row n d' hn with ⟨-, rfl⟩ | e
     · exact hty
@@ -1432,7 +1428,7 @@ theorem install_rules_loop_ok {t : term.Terms} {ctx : synthetic.Context} :
   intro loop ih iter inp res h rows hE hrows
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨ho1, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none =>
     simp only at h
@@ -1502,7 +1498,7 @@ theorem declare_loop_frame :
   intro loop ih iter inp res h hok rows hrows
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨hnx, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none =>
     cases Result.ok_injective h
@@ -1516,7 +1512,7 @@ theorem declare_loop_frame :
     simp only at h
     obtain ⟨d1, hd1, hA⟩ := bind_eq_ok h
     obtain ⟨⟨r, input1⟩, hins, hB⟩ := bind_eq_ok hA
-    try simp only [Aeneas.Std.uncurry_apply_pair] at hB
+    simp only [Aeneas.Std.uncurry_apply_pair] at hB
     have := decl_clone_eq hd1
     subst d1
     cases r with
@@ -1559,7 +1555,7 @@ theorem declare_loop_envOK_context {t : term.Terms} :
     (fun r d => Function.update r d.name (some d)) rows)
   obtain ⟨⟨item, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨head, tail⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases item with
   | none =>
     cases Result.ok_injective h
@@ -1576,12 +1572,12 @@ theorem declare_loop_envOK_context {t : term.Terms} :
       | cons x xs =>
         simp only [hrest, List.head?_cons, Option.some.injEq, List.tail_cons] at head tail
         rw [head, tail]
-    try dsimp only at h
+    dsimp only at h
     obtain ⟨d1, hclone, h⟩ := bind_eq_ok h
     have hd := decl_clone_eq hclone
     subst d1
     obtain ⟨⟨r, input1⟩, hins, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases r with
     | Err _ =>
       cases Result.ok_injective h
@@ -1620,10 +1616,6 @@ theorem declare_ok {t : term.Terms} {ctx : synthetic.Context} {inp inp' : parse.
     declare_loop_envOK _ inp _ h rfl rows hE (by simpa using hrows),
     fun hc hl => declare_loop_envOK_context _ inp _ h rfl rows hc hl (by simpa using hrows)⟩
 
-#print axioms declare_ok
 
-#print axioms without_rules_val
-#print axioms install_rules_ok
-#print axioms EnvOK.replace
 
 end Layered.Check

@@ -48,7 +48,8 @@ variable {t : term.Terms} {ev ev' : env.Environment} {ctx : synthetic.Context} {
 /-- Interning names, which keeps the rows, only adds names and cells, and maps each new answer to
 its own cell, keeps the environment invariant. -/
 theorem EnvOK.intern (hE : EnvOK t ev ctx rows) (hk : DeclsKept ev ev') (hg : NamesGrow ev ev')
-    (hkeep : NamesKeep ev ev') (hc : NewCells ev ev') : EnvOK t ev' ctx rows where
+    (hkeep : NamesKeep ev ev') (hc : NewCells ev ev')
+    (hmf : ev'.name_map.flat = ev.name_map.flat) : EnvOK t ev' ctx rows where
   table := hE.table.kept hk
   tyClosed := hE.tyClosed
   valueClosed := hE.valueClosed
@@ -75,12 +76,14 @@ theorem EnvOK.intern (hE : EnvOK t ev ctx rows) (hk : DeclsKept ev ev') (hg : Na
         exact hc hE.namesWF text m ho hold
   rowsNamed m d hd := Nat.lt_of_lt_of_le (hE.rowsNamed m d hd) hg.1
   namesWF := (hkeep hE.namesWF).1
+  declsFlat := by rw [hk.1]; exact hE.declsFlat
+  nameMapFlat := fun fm hfm => hE.nameMapFlat fm (hmf ▸ hfm)
   quotKind := hE.quotKind
 
 /-- Interning a name keeps the environment invariant. -/
 theorem EnvOK.name (hE : EnvOK t ev ctx rows) {s : Str} {n : U32}
     (h : env.Environment.name ev s = Result.ok (n, ev')) : EnvOK t ev' ctx rows :=
-  hE.intern (name_kept h) (name_grow h) (name_keep h) (name_cells h)
+  hE.intern (name_kept h) (name_grow h) (name_keep h) (name_cells h) (name_map_flat h)
 
 /-- A larger term store keeps the environment invariant. -/
 theorem EnvOK.grow {t' : term.Terms} (hE : EnvOK t ev ctx rows)
@@ -91,9 +94,7 @@ theorem EnvOK.grow {t' : term.Terms} (hE : EnvOK t ev ctx rows)
   tyClosed n d hd := by
     obtain ⟨raw, hr, h0⟩ := hE.tyClosed n d hd
     exact ⟨raw, hr.mono hn.cells, h0⟩
-  valueClosed n d val hints hd hk := by
-    obtain ⟨raw, hr, h0⟩ := hE.valueClosed n d val hints hd hk
-    exact ⟨raw, hr.mono hn.cells, h0⟩
+  valueClosed n d val hints hd hk := (hE.valueClosed n d val hints hd hk).mono hn.cells
   rhsClosed n d np ni nm nmin rules k ind r hd hk hm := by
     obtain ⟨raw, hr, h0⟩ := hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hm
     exact ⟨raw, hr.mono hn.cells, h0⟩
@@ -105,6 +106,8 @@ theorem EnvOK.grow {t' : term.Terms} (hE : EnvOK t ev ctx rows)
   reservedNamed := hE.reservedNamed
   rowsNamed := hE.rowsNamed
   namesWF := hE.namesWF
+  declsFlat := hE.declsFlat
+  nameMapFlat := hE.nameMapFlat
   quotKind := hE.quotKind
 
 /-- The per-row content of the environment invariant for a row `d` about to be installed in `ev`:
@@ -112,7 +115,7 @@ its terms are closed, its result level and field count are in range, it is safe 
 reserved, and its name is in the arena. -/
 def RowOK (t : term.Terms) (ev : env.Environment) (d : env.Decl) : Prop :=
   TermClosed t d.ty ∧
-  (∀ val hints, d.kind = .Definition val hints → TermClosed t val) ∧
+  (∀ val hints, d.kind = .Definition val hints → ValueClosed t val) ∧
   (∀ np ni nm nmin rules k ind r, d.kind = .Recursor np ni nm nmin rules k ind →
     r ∈ rules.val → TermClosed t r.rhs) ∧
   (∀ np ni ctors rec refl nst all res idx,
@@ -143,6 +146,7 @@ theorem EnvOK.insert (hE : EnvOK t ev ctx rows) {d : env.Decl}
     fun n d' np ni nm nmin rules k' ind r hn hk' hm => ?_,
     fun n d' np ni ctors rec refl nst all res idx hn hk' => ?_, fun n d' parent cparams fields hn hk' => ?_,
     fun n d' text hn hc ht => ?_, fun text n ht hr => ?_, fun n d' hn => ?_, hnames ▸ hE.namesWF,
+    fun fm hfm => hE.declsFlat fm (env_insert_decls_flat_ok h ▸ hfm), hmap ▸ hE.nameMapFlat,
     fun n d' q hn hk' => ?_⟩
   · rcases row n d' hn with ⟨-, rfl⟩ | e
     · exact hty

@@ -426,7 +426,7 @@ def sortType (I : Inductive ζ₁ ι) (η : Head ζ₁ (.inductive ι))
   cases s with
   | inl s₀ => rfl
   | inr a =>
-    simp only [sortType_inr, Expr.map, auxLevels_map]
+    simp only [sortType_inr, Expr.map.ind, auxLevels_map]
     congr 1
     · funext q
       exact I.auxParams_map pre ls ps η a q

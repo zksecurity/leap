@@ -239,4 +239,152 @@ theorem nbe.string_schema.ground_loop_src {t : term.Terms} {budget : U32}
       exact (MBody.evalWith_lift_ok hrun).1
   exact key.2 hw hq
 
+/-- Replay the groundness test through both subterms of an application and the levels of a constant. -/
+theorem nbe.string_schema.ground_src {t : term.Terms} {e budget : U32}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × U32}
+    (hw : ArenaWF t.scope.packed) (hwe : ArenaWF t.scope.extra) (hwa : ArenaWF t.scope.level_args)
+    (hwl : ArenaWF t.u.levels)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.string_schema.ground t e budget).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.string_schema.ground t e budget).entry q = ok (r, rest)) :
+    nbe.string_schema.ground t e budget = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.string_schema.ground.eq_body] at h
+  have replay : (∃ used, q = used ++ rest) ∧
+      (ArenaWF t.scope.packed → ArenaWF t.scope.extra → ArenaWF t.scope.level_args → ArenaWF t.u.levels →
+        AllReplies (LegalReply pureClosures own) q → nbe.string_schema.ground t e budget = ok r) := by
+    refine Body.mutual_spec
+      (spec := fun (_ : Unit) (p : term.Terms × U32 × U32) (start : Cursor pureSignature)
+        (out : Bool × U32) (finish : Cursor pureSignature) =>
+        (∃ used, start = used ++ finish) ∧
+          (ArenaWF p.1.scope.packed → ArenaWF p.1.scope.extra → ArenaWF p.1.scope.level_args →
+            ArenaWF p.1.u.levels → AllReplies (LegalReply pureClosures own) start →
+              nbe.string_schema.ground p.1 p.2.1 p.2.2 = ok out)) _ ?_ () (t, e, budget) q r rest h
+    intro _ ⟨src, node, fuel⟩ callCore ih start out finish run
+    refine ⟨member_prefix (fun j x q w mid hs => (ih j x q w mid hs).1) _ _ run, ?_⟩
+    intro packed extra args levels legal
+    rw [Kernel.nbe.string_schema.ground.eq_def]
+    dsimp only at run
+    by_cases exhausted : fuel = 0#u32
+    · rw [dite_eq_left exhausted] at run
+      rw [ite_eq_left exhausted]
+      exact (MBody.evalWith_lift_ok run).1
+    · rw [dite_eq_right exhausted] at run
+      rw [ite_eq_right exhausted]
+      obtain ⟨remaining, remainingEq, remainingRun⟩ := bind_lift_ok run
+      obtain ⟨storage, storageEq, storageRun⟩ := bind_lift_ok remainingRun
+      unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at storageEq ⊢
+      cases Result.ok_injective storageEq
+      obtain ⟨view, afterView, viewRun, viewRest⟩ := bind_body_ok storageRun
+      have viewEq := Leap.Host.Transfer.scope_backend.Storage.view_node_src packed extra legal viewRun
+      obtain ⟨_, viewPrefix⟩ := body_prefix _ _ viewRun
+      have legalView := allReplies_suffix (viewPrefix ▸ legal)
+      simp only [remainingEq, viewEq, bind_ok]
+      cases view with
+      | Const _ empty =>
+        dsimp only at viewRest
+        change (if empty = true then ok (true, remaining) else _) = ok out
+        by_cases noArgs : empty = true
+        · rw [dite_eq_left noArgs] at viewRest
+          rw [ite_eq_left noArgs]
+          exact (MBody.evalWith_lift_ok viewRest).1
+        · rw [dite_eq_right noArgs] at viewRest
+          rw [ite_eq_right noArgs]
+          obtain ⟨storage, storageEq, storageRun⟩ := bind_lift_ok viewRest
+          unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at storageEq
+          cases Result.ok_injective storageEq
+          obtain ⟨universeArgs, afterArgs, argsRun, argsRest⟩ := bind_body_ok storageRun
+          have argsEq := Leap.Host.Transfer.scope_backend.Storage.const_universe_args_src packed args legalView argsRun
+          obtain ⟨_, argsPrefix⟩ := body_prefix _ _ argsRun
+          have legalArgs := allReplies_suffix (argsPrefix ▸ legalView)
+          obtain ⟨_, _, loopRun, loopRest⟩ := bind_body_ok argsRest
+          have loopEq := nbe.string_schema.ground_loop_src levels legalArgs loopRun
+          rw [argsEq, bind_ok, loopEq, bind_ok]
+          exact (MBody.evalWith_lift_ok loopRest).1
+      | App f a =>
+        obtain ⟨fResult, afterF, fRun, fRest⟩ := bind_call_ok viewRest
+        obtain ⟨⟨_, fPrefix⟩, fSpec⟩ := ih () (src, f, remaining) afterView fResult afterF fRun
+        have legalF := allReplies_suffix (fPrefix ▸ legalView)
+        have fEq : Kernel.nbe.string_schema.ground src f remaining = ok fResult :=
+          fSpec packed extra args levels legalView
+        change Std.bind (Kernel.nbe.string_schema.ground src f remaining) _ = ok out
+        rw [fEq, bind_ok]
+        change (if fResult.1 = true then _ else ok (false, fResult.2)) = ok out
+        by_cases fGround : fResult.1 = true
+        · rw [dite_eq_left fGround] at fRest
+          rw [ite_eq_left fGround]
+          exact (ih () (src, a, fResult.2) afterF out finish
+            (MBody.evalWith_call_ok fRest)).2 packed extra args levels legalF
+        · rw [dite_eq_right fGround] at fRest
+          rw [ite_eq_right fGround]
+          exact (MBody.evalWith_lift_ok fRest).1
+      | Bound _ | Free _ | «Sort» _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat | Str =>
+        exact (MBody.evalWith_lift_ok viewRest).1
+  exact replay.2 hw hwe hwa hwl hq
+
+/-- Replay the declaration lookup and groundness test for the list constructor shape. -/
+theorem nbe.string_schema.of_list_shape_src {t : term.Terms} {env1 : env.Environment} {decl : env.Decl}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool}
+    (hw : ArenaWF t.scope.packed) (hwe : ArenaWF t.scope.extra) (hwa : ArenaWF t.scope.level_args)
+    (hwl : ArenaWF t.u.levels)
+    (hfm : ∀ fm, env1.decls.deref.flat = some fm →
+      FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.string_schema.of_list_shape t env1 decl).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.string_schema.of_list_shape t env1 decl).entry q = ok (r, rest)) :
+    nbe.string_schema.of_list_shape t env1 decl = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.string_schema.of_list_shape.eq_body] at h
+  unfold nbe.string_schema.of_list_shape
+  generalize decl.kind = kind at h ⊢
+  cases kind <;> try exact (body_lift_ok h).1
+  case Definition value _ =>
+    obtain ⟨storage, storageEq, storageRun⟩ := body_bind_lift_ok h
+    unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at storageEq ⊢
+    cases Result.ok_injective storageEq
+    obtain ⟨view, afterView, viewRun, viewRest⟩ := body_bind_ok storageRun
+    have viewEq := Leap.Host.Transfer.scope_backend.Storage.view_node_src hw hwe hq viewRun
+    obtain ⟨_, viewPrefix⟩ := body_prefix _ _ viewRun
+    have legalView := allReplies_suffix (viewPrefix ▸ hq)
+    simp only [viewEq, bind_ok]
+    cases view <;> try exact (body_lift_ok viewRest).1
+    case Lam _ body =>
+      obtain ⟨head, afterHead, headRun, headRest⟩ := body_bind_ok viewRest
+      have headEq := nbe.string_schema.of_list_shape_loop_src hw hwe legalView headRun
+      obtain ⟨_, headPrefix⟩ := body_prefix _ _ headRun
+      have legalHead := allReplies_suffix (headPrefix ▸ legalView)
+      obtain ⟨storage, storageEq, storageRun⟩ := body_bind_lift_ok headRest
+      unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at storageEq
+      cases Result.ok_injective storageEq
+      obtain ⟨headView, afterHeadView, headViewRun, headViewRest⟩ := body_bind_ok storageRun
+      have headViewEq := Leap.Host.Transfer.scope_backend.Storage.view_node_src hw hwe legalHead headViewRun
+      obtain ⟨_, headViewPrefix⟩ := body_prefix _ _ headViewRun
+      have legalHeadView := allReplies_suffix (headViewPrefix ▸ legalHead)
+      simp only [headEq, headViewEq, bind_ok]
+      cases headView <;> try exact (body_lift_ok headViewRest).1
+      case Const constant _ =>
+        obtain ⟨decls, declsEq, declsRun⟩ := body_bind_lift_ok headViewRest
+        unfold env.Environment.impl.decls at declsEq ⊢
+        cases Result.ok_injective declsEq
+        obtain ⟨constructor, afterMap, mapRun, mapRest⟩ := body_bind_ok declsRun
+        have mapEq := mapGet_U32_Arc_Decl_EqU32_Blanket_PairU32ArcDecl hfm legalHeadView mapRun
+        obtain ⟨_, mapPrefix⟩ := body_prefix _ _ mapRun
+        have legalMap := allReplies_suffix (mapPrefix ▸ legalHeadView)
+        simp only [mapEq, bind_ok]
+        cases constructor with
+        | none => exact (body_lift_ok mapRest).1
+        | some constructor =>
+          obtain ⟨row, rowEq, rowRun⟩ := body_bind_lift_ok mapRest
+          obtain ⟨isCtor, isCtorEq, isCtorRun⟩ := body_bind_lift_ok rowRun
+          dsimp only
+          rw [rowEq, bind_ok, isCtorEq, bind_ok]
+          by_cases constructorKind : isCtor = true
+          · rw [dite_eq_left constructorKind] at isCtorRun
+            rw [ite_eq_left constructorKind]
+            obtain ⟨result, _, groundRun, groundRest⟩ := body_bind_ok isCtorRun
+            have groundEq := nbe.string_schema.ground_src hw hwe hwa hwl legalMap groundRun
+            rw [groundEq, bind_ok]
+            exact (body_lift_ok groundRest).1
+          · rw [dite_eq_right constructorKind] at isCtorRun
+            rw [ite_eq_right constructorKind]
+            exact (body_lift_ok isCtorRun).1
+
 end Leap.Host.Transfer

@@ -182,7 +182,7 @@ private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
       · exact .inr h1
     · exact .inl hx
   dsimp only at h
-  simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, lift, bind_ok] at h
+  simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
   obtain ⟨m, hm, h⟩ := bind_eq_ok h
   have finish : ∀ (todo2 : alloc.vec.Vec U32)
       (seen1 : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global),
@@ -238,7 +238,7 @@ private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
   have hsub1 : ∀ x, SetMem seen x → SetMem seen1 x := fun x hx => (hmem x).mpr (.inr hx)
   simp only [Aeneas.Std.uncurry_apply_pair] at h
   by_cases hb : b = true
-  · simp only [hb, ↓reduceIte, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
+  · simp only [hb, ↓reduceIte] at h
     peel h as ⟨nv, hview⟩
     have hbnd : e1.val < termLen t.scope := by
       unfold scope_backend.Storage.free_at at hm
@@ -261,34 +261,51 @@ private theorem independent_loop_ok {L : verified_arena.Arena level_ast.Univ} :
     cases nv with
     | App a b | Lam a b | Pi a b =>
       subst n
-      unwind h using [Layered.Nbe.vec_push]
-      exact visit _ h (by clear_steps; simp_all [nodeChildren]) trivial
+      peel h as ⟨todo2, hpA⟩
+      peel h as ⟨todo3, hpB⟩
+      unwind h
+      exact visit todo3 h (by
+        rw [Layered.Nbe.vec_push hpB, Layered.Nbe.vec_push hpA, List.append_assoc]
+        rfl) trivial
     | Let a b c =>
       subst n
-      unwind h using [Layered.Nbe.vec_push]
-      exact visit _ h (by clear_steps; simp_all [nodeChildren]) trivial
+      peel h as ⟨todo2, hpA⟩
+      peel h as ⟨todo3, hpB⟩
+      peel h as ⟨todo4, hpC⟩
+      unwind h
+      exact visit todo4 h (by
+        rw [Layered.Nbe.vec_push hpC, Layered.Nbe.vec_push hpB, Layered.Nbe.vec_push hpA]
+        simp only [List.append_assoc, nodeChildren, List.singleton_append]
+        rfl) trivial
     | Proj owner i a =>
       subst n
-      unwind h using [Layered.Nbe.vec_push]
-      exact visit _ h (by clear_steps; simp_all [nodeChildren]) trivial
+      peel h as ⟨todo2, hpA⟩
+      unwind h
+      exact visit todo2 h (Layered.Nbe.vec_push hpA) trivial
     | Free i =>
       subst n
-      unwind h using [contains_val]
-      all_goals first
-        | (cases Result.ok_injective h; cases hr)
-        | exact visit _ h (by simp [nodeChildren]) (by clear_steps; simp_all [FreeClean, alloc.vec.Vec.deref])
+      peel h as ⟨found, hfound⟩
+      by_cases hf : found = true
+      · rw [ite_eq_left hf] at h
+        unwind h
+        cases Result.ok_injective h
+        cases hr
+      · rw [ite_eq_right hf] at h
+        unwind h
+        have hclean : i ∉ indices.deref.val := fun hi => hf ((contains_val hfound).trans (decide_eq_true hi))
+        exact visit todo1 h (List.append_nil _).symm (by simpa [FreeClean, alloc.vec.Vec.deref] using hclean)
     | Const owner empty =>
       obtain ⟨_, _, us, _, _, _, rfl, _⟩ := hnode
       unwind h
-      exact visit _ h (by simp [nodeChildren]) trivial
+      exact visit todo1 h (List.append_nil _).symm trivial
     | Nat | Str =>
       obtain ⟨_, rfl⟩ := hnode
       unwind h
-      exact visit _ h (by simp [nodeChildren]) trivial
+      exact visit todo1 h (List.append_nil _).symm trivial
     | Bound _ | «Sort» _ =>
       subst n
       unwind h
-      exact visit _ h (by simp [nodeChildren]) trivial
+      exact visit todo1 h (List.append_nil _).symm trivial
   · have hb0 : b = false := by simpa using hb
     have hin := hbf hb0
     simp only [hb0, Bool.false_eq_true, ↓reduceIte] at h
@@ -348,13 +365,13 @@ theorem independent_sound {L : verified_arena.Arena level_ast.Univ} {t : term.Te
       (f := inductive.independent.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32U32) slice_pops
       (g := fieldIndex) (fun c x y c' hc => by
         simp only [inductive.independent.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32U32.call_mut,
-          term.Terms.Insts.CoreOpsDerefDerefStorage.deref, lift, bind_ok] at hc
+          term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at hc
         obtain ⟨n, hn, hc⟩ := bind_eq_ok hc
         cases n with
         | Free i1 =>
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hc)
           exact ⟨(fieldIndex_of (independent_free_view hn)).symm, rfl⟩
-        | _ => all_goals simp at hc)) _ _ _ hl
+        | _ => simp at hc)) _ _ _ hl
     split at hind
     · cases Result.ok_injective hind
       rw [alloc.vec.Vec.from_val, hl']
@@ -399,7 +416,7 @@ theorem independent_sound {L : verified_arena.Arena level_ast.Univ} {t : term.Te
       simp only [std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default,
         std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default] at hs
       unwind hs
-      all_goals (cases Result.ok_injective hs; simp [SetMem, KernelModel.FiniteMap.empty])
+      cases Result.ok_injective hs; simp [SetMem, KernelModel.FiniteMap.empty]
     obtain ⟨s1, hloop, h⟩ := bind_eq_ok h
     cases s1 with
     | inr e1 => simp at h

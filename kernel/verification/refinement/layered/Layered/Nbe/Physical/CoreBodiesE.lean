@@ -17,7 +17,6 @@ Invokes `core_component_body` once for each of the 35 Batch E conversion compone
   `conv_loop0`, `conv`, `conv_types`
 -/
 
-set_option maxRecDepth 20000
 
 core_component_body Proof.Core.under01Boolcongruent_stepclosure
 core_component_body Proof.Core.congruent

@@ -459,7 +459,7 @@ def auxCtorTerm (a : Fin ι.nnested) (c : Fin (ι.auxNctors a))
     (I.auxCtorTerm η ls ps a c fds recFds).map pre =
       (I.map pre).auxCtorTerm (η.map pre) ls (fun p => (ps p).map pre) a c
         (fun i => (fds i).map pre) (fun i => (recFds i).map pre) := by
-  simp only [auxCtorTerm, Expr.map, auxLevels_map]
+  simp only [auxCtorTerm, Expr.map.ctor, auxLevels_map]
   congr 1
   funext q
   exact I.auxParams_map pre ls ps η a q

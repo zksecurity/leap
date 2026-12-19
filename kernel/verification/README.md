@@ -1,39 +1,178 @@
 # Kernel correctness proof
 
-The goal is a machine-checked theorem about the Rust code of leap-kernel as leap calls it: every safe declaration it accepts through its entry points is derivable in Lean's typing rules, relative to explicitly stated premises for what the process did not check itself (imports, snapshots). Separately, those rules are consistent. The kernel is written to fit the proof, not the other way round: the proof says what a kernel must check, and checks it shows to be unnecessary are removed from the kernel.
+`leap-kernel` has a machine-checked Lean 4.36.0 proof of soundness and consistency for its typed checking engine, with zero admitted proof steps (`sorryAx`) in either end theorem or anywhere in the proof library.
 
-[PROOF-STATUS.md](PROOF-STATUS.md) describes an earlier attempt on the `kernel-proof` branch, which simulated the existing kernel against a set model and is paused. Nothing here builds on its Lean code.
+The proof establishes a three-step chain:
+
+- **Soundness:** Under documented host and caller assumptions, every safe declaration the Rust checking engine accepts (and does not roll back) is derivable in [metalean](https://github.com/intgrah/metalean)'s typing rules.
+- **Set-theoretic model:** Under the same documented assumptions plus inaccessible cardinals (Metalean's inaccessible-cardinal axiom), when every accepted safe axiom is one of Lean's three standard axioms, [`Leap.Statement.kernel_consistent`](refinement/layered/Layered/Theorem.lean) exports a set-theoretic model (`HasSetModel`) of the accepted environment in which every derivable closed typing and equality judgment holds, so every proposition proved in that environment is true there, not just consistent.
+- **Consistency:** Under those same conditions, the accepted environment is consistent and cannot prove `False` ($\forall P : \mathrm{Prop},\, P$). Even when other declarations use `sorryAx`, every dependency-closed part using only the standard axioms remains consistent (`Leap.Statement.kernel_sound`).
+
+As a deliberate prioritization, the standalone `lean4export` NDJSON reader and export checking path sit outside the proof because we verified the typed kernel interface used by the Leap toolchain first.
+
+Leap's elaborator, error recovery (which can install a named axiom in place of a rejected proof), unsafe and partial definitions, completeness, performance, termination, and release-binary matching also sit outside scope. See [Assumptions and evidence](ASSUMPTIONS.md) for the full trust boundary and how to inspect a build.
+
+## Headline theorems
+
+The single-session theorems in [Theorem.lean](refinement/layered/Layered/Theorem.lean) cover one process running the extracted Rust checking engine:
+
+```lean
+theorem kernel_sound (b : BuildIdentity) (host : StdLibAndImagePremises b) :
+    AdmitsAcceptingAndRejectingRuns (Runs b) ∧
+    ∀ (tr : Transcript), Runs b tr → SoundTranscript tr
+
+theorem kernel_consistent (b : BuildIdentity) :
+    ∀ (tr : Transcript), Runs b tr → ConsistentTranscript tr
+```
+
+Both theorems assume the host and caller rules inside `Runs b`, and `kernel_sound` additionally takes `StdLibAndImagePremises b` (pinning the build to the extracted Rust image and modeled library laws, used for the non-vacuity witness):
+
+- **Non-vacuity:** the engine admits both an accepting run and a rejecting run.
+- **Sound transcripts (`SoundTranscript`):** at every prefix of a run, all settled safe declarations are realized by a well-formed metalean environment that justifies inspections and positive query answers, and every dependency-closed part using only the three standard axioms is realized by a well-formed, consistent environment even if other declarations use `sorryAx`.
+- **Whole-environment consistency and set-theoretic model (`ConsistentTranscript`):** at every prefix and on every input, if every accepted safe axiom is one of Lean's three standard axioms (`propext`, `Quot.sound`, `Classical.choice` at their standard types), the accepted declarations are realized by a well-formed environment with no closed term of type `∀ P : Prop, P` (`Consistent`) and a Metalean set-theoretic model (`HasSetModel`, relative to Metalean's inaccessible-cardinal axiom):
+
+```lean
+def HasSetModel {ζ : Sigs} (E : Env ζ) : Prop :=
+  ∃ m : Env.Model.{0} E,
+    ∀ {ℓ : Nat} {e₁ e₂ T : Expr ζ ℓ 0}, E[.nil] ⊢ e₁ ≡ e₂ : T →
+      ∀ ls : Fin ℓ → Level 0,
+        m.atoms[![]]⟦e₁{ls}⟧ = m.atoms[![]]⟦e₂{ls}⟧ ∧
+        m.atoms[![]]⟦e₁{ls}⟧ ∈ m.atoms[![]]⟦T{ls}⟧
+```
+
+The multi-process companions in [MultiProcessTheorem.lean](refinement/layered/Layered/MultiProcessTheorem.lean) lift both results to a family of processes sharing committed module sections and bootstrap snapshots:
+
+```lean
+theorem kernel_sound (b : BuildIdentity) (host : StdLibAndImagePremises b) :
+    KernelSoundConclusion b
+
+theorem kernel_consistent (b : BuildIdentity) (host : StdLibAndImagePremises b) :
+    ∀ (F : List Transcript) (W : ArtifactProvenance F),
+      (∀ (k : Nat) tr, F[k]? = some tr → Runs b (UsedSnapshotWrite W k) tr) →
+      ConsistentFamily F W
+```
+
+Whenever every imported module section and loaded snapshot matches the bytes of an earlier commit or write by the same build, every process transcript is sound and consistent under the same rules, with the sole explicit alternative of a BLAKE3 collision between two distinct committed kernel sections anywhere in the family.
 
 ## Layers
 
-| Layer | What it is | Where |
+$$\text{Rust source} \xrightarrow{\text{Charon + Aeneas}} \text{Extracted Lean} \xrightarrow{\text{Refinement}} \text{metalean rules} \xrightarrow{\text{Set model}} \text{Truth \& Consistency}$$
+
+| Layer | Role | Location |
 | --- | --- | --- |
-| Rules | Lean's idealised typing rules, as formalised by metalean, with nested inductive blocks | [`metalean/Metalean/{Syntax,Typing}`](metalean/Metalean) |
-| Metatheory | definitional inversion, unique typing and subject reduction for the rules, proved for all of them; consistency and relative model soundness through a set model, proved for extensions of a modeled classical base (`propext`, `Quot.sound`, `Classical.choice` recognized up to definitional equality, plus `Nat ≃ ℕ` transfer) whose inductive blocks satisfy `SetSupported`, covering non-nested blocks and nested blocks at both positive universe levels and `Prop`/level 0 (`NestedSupported₀`); connecting real environments that contain `sorryAx` via a theorem's dependency closure awaits the Rust refinement and footprint theorem | [`metalean/Metalean/{Metatheory,Semantics,SetSemantics}`](metalean/Metalean) |
-| Lean kernel | a value-based kernel written in Lean against the contract the metatheory gives, each check carrying its obligation, and proved sound; it uses the Rust kernel's algorithms (evaluation by values, closures, reuse of results) without its memory representation, and shows that the contract suffices | [`metalean/Metalean/Checker/Value`](metalean/Metalean/Checker/Value) |
-| Refinement | the Aeneas extraction of the Rust kernel, at leap's entry points: each extracted function of the evaluator and checker gets a postcondition stated in the rules (a successful check constructs a typing of the submitted syntax), operations with a total reference function are proved equal to it, and the call shell is simulated on a journal of its events | [blueprint](../../ideas/kernel-soundness/kernel-refinement.md) |
+| **Rules** | Lean's idealized typing rules in metalean, extended with nested inductive blocks and generalized structure eta | [metalean](metalean/Metalean) |
+| **Metatheory** | Diagonal definitional inversion, unique typing, weak-head subject reduction, and set-theoretic model soundness and consistency | [metalean](metalean/Metalean) |
+| **Lean value kernel** | Value-based specification kernel in Lean, proved sound against the metatheory's contract | [Checker/Value](metalean/Metalean/Checker/Value) |
+| **Refinement** | Aeneas translation of the Rust crate into Lean and end-to-end proofs at Leap's typed kernel interface | [refinement](refinement) |
 
-The Lean kernel is a proof device, not a checker to run: it needs no speed and no input format of its own. It follows the Rust kernel's evaluation strategy, so its contract and its lemmas about values have the shape the postconditions of the Rust functions need. The Rust kernel is not proved to simulate it: the two may choose different reductions, and the Rust kernel's caches have no counterpart in it. Its reader for lean4export files (`Raw.lean`, `RawSound.lean`, `Admission.lean`) served to test the admission rules against real declarations and is not part of the goal.
+The Lean value kernel is a proof device, not a checker to run: it needs no speed and no input format of its own. It mirrors the Rust kernel's evaluation strategy (values, closures, and result reuse) without its memory representation, so its lemmas match the shape the Rust postconditions need. The Rust kernel is not proved to simulate it (the two may choose different reductions, and the Rust kernel's caches have no counterpart in it), and its prototype `lean4export` reader sits outside the soundness theorems.
 
-## Designs
+The kernel is written to fit the proof, not the other way round: the proof defines what a sound kernel must check, and checks shown unnecessary are removed from the engine.
 
-Paper proofs and designs are idea pages in [`ideas/kernel-soundness/`](../../ideas/kernel-soundness):
+## Theory
 
-- [Metatheory of nested inductives](../../ideas/kernel-soundness/nested-inductive-metatheory.md): the extension of metalean's rules and domain model to nested inductive blocks, and what a kernel must establish about a nested declaration.
-- [The calculus boundary](../../ideas/kernel-soundness/calculus-boundary.md): which Lean features are rules of the calculus and which the kernel translates away, with the core syntax changes that follow.
-- [The kernel contract](../../ideas/kernel-soundness/kernel-contract.md): what each kernel operation must establish for a derivation to exist, the invariant on stored values and caches, the disciplines a kernel must enforce, and which checks they make removable.
-- [A set model for nested inductive blocks](../../ideas/kernel-soundness/nested-inductive-consistency.md): consistency for nested blocks, the positivity and universe conditions it needs, and what a kernel's declaration checks establish towards them.
-- [The entry-point contract](../../ideas/kernel-soundness/kernel-entry-points.md): the kernel's incremental interface as a state machine, the invariant and theorem over arbitrary call sequences, what each parallel check may read, the premises for results of other processes, and the changes to the Rust entry points the proof depends on.
-- [Admission of inductive blocks and quotients](../../ideas/kernel-soundness/inductive-admission.md): the specification both kernels implement, step by step on the submitted terms, with the term each rule examines, what it supplies to the soundness argument, the real input that prevents a stricter rule, and what each kernel must change.
-- [The end statement](../../ideas/kernel-soundness/kernel-end-statement-leap.md): the theorem to be proved about the Rust kernel at leap's entry points, `kernel_sound`: which runs count, what a sound transcript is, and the premises it assumes of the build and the library.
-- [The refinement blueprint](../../ideas/kernel-soundness/kernel-refinement.md): the route from the extracted Rust entry points to the end statement: exact decoding of storage, typed postconditions for single executions of the evaluator and checker, certificates for the installed inductive and native operations, settlement of worker certificates in predecessor order; with the cache obligations, six evaluator lemmas, the extraction trust boundary, the size estimate by work package, the two steps of the first slice and the observations that trigger a change of route.
+Mario Carneiro's [Lean4Lean](https://arxiv.org/abs/2403.14064) ([digama0/lean4lean](https://github.com/digama0/lean4lean)) poses three numbered conjectures for its typing judgment (unique typing, definitional inversion, and strengthening) and notes that nested inductive types and structure eta made Carneiro's 2019 Lean 3 soundness proof no longer directly applicable.
 
-## Checking the refinement exports
+Upstream [metalean](https://github.com/intgrah/metalean) (copied at `8b370d94`) scaled the domain-theoretic method of *Definitional Inversion, Without Normalisation* ([arXiv:2607.13662](https://arxiv.org/abs/2607.13662)) to an idealized Lean calculus with universe polymorphism, proof irrelevance, quotients, single-sort large-elimination structure eta, and non-nested mutual inductives. It proved diagonal definitional inversion, unique typing, weak-head subject reduction, and set-model consistency (assuming inaccessible cardinals), all with zero `sorry`s.
 
-Run `lake build LeapRefinement Layered ReleaseAudit` from `kernel/verification/refinement` on a Boat proof VM. The `Layered` root imports the [release claims](refinement/audit/ReleaseAudit/Claims.lean) and checks every imported theorem in `Kernel`, `KernelModel`, `LeapRefinement` and `Layered` against the [library axiom boundary](refinement/audit/ReleaseAudit/Boundary.lean). A new axiom in a handwritten proof module also fails the build. Register each public claim with `#audit_export`. Use `#audit_conditional` for the two session compositions from open producer obligations. Their types and fields are checked on each build and appear as `conditional` rows in the manifest.
+Building on upstream metalean with zero `sorry`s, Leap adds a substantial extension of the domain-model soundness proof and set-theoretic consistency model to cover nested inductive types across `Type u`, `Prop`, and polymorphic `Sort u`.
 
-Each claim prints its elaborated type, named inputs, axiom dependencies and host call sites. `export premise` marks a proposition supplied by the caller and `export input` marks a data argument. Paths such as `export.left` and `export.witness` locate binders inside the conditional conclusion. `constructor` lines identify inputs to particular constructors of a trace or evidence package, including semantic premises such as `FlushBatchAdmit.snocDef.hNatStep`. Which constructor applies depends on the trace. Compare these inputs with §5 of the [signed statement](../../ideas/kernel-soundness/kernel-end-statement.md) when describing a release.
+Leap also generalizes structure eta (across `Sort u` and non-recursive mutual blocks) and adds relative model soundness for standard-axiom fragments. Upstream's inversion and unique-typing proofs carried over almost unchanged, while weak-head subject reduction was extended to the new reduction rules.
 
-The [reviewed manifest](refinement/audit/contracts/expected.tsv) pins the elaborated types, predicate bodies and constructor fields reachable from those claims. The walk follows arguments inside quantifiers, containers and higher-order inputs. The build writes the computed manifest to `.lake/build/release-audit/expected.tsv`. Inspect its diff against the reviewed file before updating an expectation. Both standing reviewers must approve any added or widened obligation. If the per-SHA report is unavailable, obtain both reviewers’ sign-off on the full manifest diff before updating the baseline. The [Boat lane](audit/run.sh) runs the build and the negative fixtures on each pushed tip of `kernel-metatheory`, and retains the premise and field changes against its predecessor. The library boundary includes foreign operations used by conditional results. For production coverage, [inventoryModeled_iff](refinement/audit/ReleaseAudit/Coverage.lean) checks both complete consumer inventories against the image of `Call.entry`. A concrete production build needs a proof of `InventoryModeled` for its compiler manifests and the matching executable identities.
+Within metalean's calculus, this gives proved counterparts of Lean4Lean's unique-typing conjecture and of the two diagonal parts of its definitional-inversion conjecture, plus a mechanized set-theoretic consistency proof covering supported nested inductives and generalized structure eta.
 
-The [release consumer inventories](consumer-inventory/README.md) pair the elaborator and CLI manifests with their published executable digests, compiler call sites and native descriptor tables. The release record identifies the kernel source tree for comparison with the extraction pin.
+### Set-theoretic model
+
+In [`Metalean.model_sound`](metalean/Metalean/SetSemantics/Consistency/RelativeSoundness.lean), every closed typing derivable in a well-formed environment with a set model holds at every ground universe instantiation, and `Expr.falseTy` is uninhabited:
+
+```lean
+theorem model_sound {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) (m : Env.Model.{u} E) :
+    E.Con ∧ (¬ ∃ e : Expr ζ 0 0, E[.nil] ⊢ e : Expr.falseTy) ∧
+    ∀ {ℓ : Nat} {e T : Expr ζ ℓ 0}, E[.nil] ⊢ e : T →
+      ∀ ls : Fin ℓ → Level 0, m.atoms[![]]⟦e{ls}⟧ ∈ m.atoms[![]]⟦T{ls}⟧
+```
+
+The general form [`Metalean.soundness`](metalean/Metalean/SetSemantics/Soundness.lean) proves the same for open typings and typed equalities under every valuation satisfying the context. Because `Sort 0` denotes the two-element set of truth values, an inhabited proposition literally denotes true in the model.
+
+Assuming a strictly increasing infinite sequence of inaccessible cardinals (`Cardinal.exists_inaccessibles`), `Metalean.classical_model_exists_setSupported` extends any model along a well-formed sequence of declarations whose inductive blocks are supported and whose axioms are limited to `propext`, `Quot.sound`, and `Classical.choice` (or already provable). `Leap.Statement.kernel_consistent` (and `Leap.Statement.MultiProcess.kernel_consistent`, with its BLAKE3-collision alternative) export such a model directly via `HasSetModel`, while `kernel_sound`'s consistency proof constructs such a model for each accepted dependency-closed part using only those axioms.
+
+### Inductive coverage and open questions
+
+Neither end theorem carries a support premise on inductive declarations: the refinement bridge proves that every safe inductive block accepted by Leap's Rust engine satisfies metalean's support predicate, so every accepted safe inductive block is covered by the consistency theorem.
+
+The known cases where Leap's inductive admission checks decline or reject a safe declaration that stock Lean 4.36 accepts are narrow corner cases, none of which occur in Init, Mathlib, Aeneas, CompPoly, or CompStark:
+
+- Constructor fields whose positivity relies on a head recursor, projection, or quotient reduction rather than beta, zeta, or delta alone (listed in [deviations.tsv](../tests/deviations.tsv)).
+- Nested blocks triggering Leap's ordinary-group cycle or own-prefix guards, its auxiliary index-level check, or (only for `Prop`/`Sort u` blocks nesting through an already-nested container) its zero-rank check.
+- Raw declarations relying on stock's late checking of constructor parameter domains or dropped nested parameters in an environment that already contains the new constructors and recursors.
+
+Outside the proof: strengthening has no counterpart in upstream metalean or this fork, off-diagonal no-confusion (such as `Sort` vs `forallE`) is not stated as a separate lemma, and neutral/spine inversion, Church-Rosser (bypassed by domain semantics), termination, normalisation, and completeness are not proved. See [REFERENCE.md](REFERENCE.md) for exact metatheory theorem names, source files, and inductive guards.
+
+### Relation to other verified checkers
+
+Formally verified Lean 4 kernels follow two main proof strategies (see also [kernel/README.md](../README.md#relation-to-other-verified-checkers)). One line of work, [con-leche](https://github.com/leanprover/con-leche) and its ports ([con-ron](https://github.com/leanprover/con-ron), [con-agua](https://github.com/leanprover/con-agua), and [con-panqueque](https://github.com/flamingoponderado/con-panqueque)), proves directly that accepted declarations have a set-theoretic model, bypassing an abstract typing judgment.
+
+Those checkers also verify their `lean4export` parser over the input bytes (with file reading and worker scheduling assumed or left to a small trusted driver or harness), and `con-agua` verifies its emitted x86-64 assembly under Kraken semantics to remove `rustc`/LLVM and the Lean runtime from its trusted base.
+
+The second approach, pioneered by [Lean4Lean](https://github.com/digama0/lean4lean) and [metalean](https://github.com/intgrah/metalean), verifies a checker against a formal typing judgment and its metatheory. `leap-kernel` builds directly on metalean, extends its metatheory and set model to nested inductives and generalized structure eta, and puts that proof on a fast production kernel in safe Rust that checks real projects such as Mathlib.
+
+## Extraction and trusted code base
+
+The refinement proof translates the `leap-kernel` Rust crate into Lean 4.36.0 using zkSecurity's forks of Charon and Aeneas. Charon extracts `rustc` MIR into LLBC for Aeneas and for Leap's opaque-source checks, plus a second drop-elaborated MIR pass for guard-drop and staging-lock checks. Aeneas translates that LLBC into Lean definitions against `Aeneas.Std`.
+
+| Component | Pin |
+| --- | --- |
+| Rust (for Charon) | `nightly-2026-09-17` (`rustc 1.100.0-nightly`, with `rustc-dev`, `llvm-tools`, `rust-src`, `miri`) |
+| Charon | [zksecurity/charon-pp](https://github.com/zksecurity/charon-pp) at `90d3f8dc4cce1bfc0be93af508ead6afee833492` (`charon 0.1.308`, 5 commits over upstream) |
+| Aeneas | [zksecurity/aeneas-pp](https://github.com/zksecurity/aeneas-pp) at `9197b3f6554f9e376013ce15a65cf3917d6ff401` (134 non-merge commits over upstream) |
+| Lean + Mathlib | `v4.36.0` (root manifest overrides `aeneas-pp`'s standalone `v4.36.0-rc2` pin) |
+
+**`rustc`, `charon-pp`, `aeneas-pp`, and `Aeneas.Std` remain in the trusted code base.** Neither Charon nor Aeneas is formally verified, so an extraction bug or an unsound `Aeneas.Std` model could break correspondence between the compiled binary and the proved Lean image. Five controls narrow this surface without removing the tools from the trusted base:
+
+- **Opaque call preservation:** `aeneas-pp` removes the duplicate-call merging pass, and every extraction runs a two-read control test confirming repeated identical opaque calls stay distinct monadic binds.
+- **Micro-pass audit:** [REPRODUCE.md](aeneas/REPRODUCE.md) §5 documents a static audit of all 62 pass-list entries and post-list stages in `aeneas-pp` under Leap's extraction flags.
+- **Drop, lock, and opaque-source checks:** the translation script checks drop-elaborated MIR for guard drops, staged drops, and staging locks, and checks LLBC against opaque-source rules with control tests.
+- **Release codegen parity:** both Charon passes run with `-Cdebug-assertions=no` and `-Coverflow-checks=no`, matching release builds.
+- **Verbatim output and digests:** generated Lean files are copied with no post-extraction rewrites, checked against external templates, and stamped in `Generated.stamp` with sources, `translate.sh`, and generated-file digests. `audit/check-image.py` recomputes those three digests and separately checks the linked ABI fingerprint against `FunsExternal.lean` (see [REFERENCE.md](REFERENCE.md) for the script and file list).
+
+To reproduce the extraction after installing the pinned toolchain and building `charon-pp` and `aeneas-pp`:
+
+```bash
+(cd kernel/verification/refinement && lake env true)
+CHARON=/path/to/charon AENEAS=/path/to/aeneas kernel/verification/aeneas/extract-refinement.sh
+git diff --exit-code HEAD -- kernel/verification/refinement/generated/Kernel/
+python3 -I kernel/verification/audit/check-image.py HEAD
+(cd kernel/verification/refinement && lake build)
+```
+
+See [REPRODUCE.md](aeneas/REPRODUCE.md) for the full extraction instructions and micro-pass audit.
+
+## Checking the proof and audit
+
+From `kernel/verification/refinement/`:
+
+```bash
+lake build LeapRefinement Layered ReleaseAudit
+lake env lean -DmaxHeartbeats=20000 scripts/end_walk.lean
+bash ../audit/run.sh OUT ""
+```
+
+- **Axiom and sorry audit:** `ReleaseAudit` and `scripts/end_walk.lean` check every theorem across the proof libraries against the permitted library boundary and confirm zero `sorryAx` dependencies.
+- **Pinned statement manifest:** the build compares elaborated types, predicate bodies, and constructor fields reachable from exported claims against the reviewed manifest (`audit/contracts/expected.tsv`), catching unintended statement drift.
+- **Independent replay and negative fixtures:** `audit/run.sh` runs prebuild integrity checks (`check-image.py`, import checks, statement-file checks), `lake build`, negative audit fixtures, and `leanchecker --fresh` replay.
+- **Release coverage:** production coverage helpers verify supplied call lists against the modeled session and multi-process alphabets, while [release consumer inventories](consumer-inventory/README.md) pair compiler captures with executable digests. See [REFERENCE.md](REFERENCE.md) for registered audit claims and library boundaries, and [Assumptions and evidence](ASSUMPTIONS.md) for applying the theorems to a shipped build.
+
+## Design notes
+
+Paper proofs and architecture notes live under [lab/ideas/kernel-soundness/](../../lab/ideas/kernel-soundness):
+
+| Document | Topic |
+| --- | --- |
+| [Metatheory of nested inductives](../../lab/ideas/kernel-soundness/nested-inductive-metatheory.md) | Extending metalean's rules and domain model to nested inductive blocks |
+| [The calculus boundary](../../lab/ideas/kernel-soundness/calculus-boundary.md) | Which Lean features live in the calculus vs what the kernel translates away |
+| [The kernel contract](../../lab/ideas/kernel-soundness/kernel-contract.md) | Operation obligations, cache invariants, and checks proven removable |
+| [A set model for nested inductive blocks](../../lab/ideas/kernel-soundness/nested-inductive-consistency.md) | Positivity and universe conditions for nested inductive consistency |
+| [Admission of inductive blocks and quotients](../../lab/ideas/kernel-soundness/inductive-admission.md) | Step-by-step specification of inductive and quotient admission checks |
+| [The end statement](../../lab/ideas/kernel-soundness/kernel-end-statement-leap.md) | Full specification of `kernel_sound`, `kernel_consistent`, and their multi-process companions |
+| [Production applicability](../../lab/ideas/kernel-soundness/production-applicability.md) | Call-boundary and release-coverage conditions for shipped Leap builds |
+| [Trusted base and assumptions](../../lab/ideas/kernel-soundness/stateful-layer-premises.md) | Detailed inventory of modeled libraries, host rules, and axioms |

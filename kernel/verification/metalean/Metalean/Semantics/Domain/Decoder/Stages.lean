@@ -309,7 +309,7 @@ theorem piStepValue_eq_of_rank {F G : CodeAssignment E ℓ} {n : Nat}
 theorem piStage_value_stable (n : Nat) {Γ₁ : CtxCat E ℓ} : ∀ (a : CoherentShape Γ₁) {k l : Nat},
     a.1.rank ≤ n → n < k → n < l → (piStage E ℓ k).app _ a = (piStage E ℓ l).app _ a := by
   induction n using Nat.strong_induction_on generalizing Γ₁ with
-  | h n ih =>
+  | ind n ih =>
     rintro ⟨a, hcoh⟩ (_ | k) (_ | l) ha hk hl <;> simp_all only [Nat.not_lt_zero]
     exact piStepValue_eq_of_rank
       (fun ⟨b, hcoh⟩ hb => ih b.rank hb ⟨b, hcoh⟩ le_rfl
@@ -333,11 +333,17 @@ noncomputable def piLimit (E : Env ζ) (ℓ : Nat) : CodeAssignment E ℓ where
 @[simp] theorem piLimit_app (a : CoherentShape Γ₁) :
     (piLimit E ℓ).app _ a = (piStage E ℓ (a.1.rank + 1)).app _ a := rfl
 
-theorem piLimit_isIdempotent : (piLimit E ℓ).IsIdempotent :=
-  fun _ ⟨a, ha⟩ => piStage_isIdempotent (a.rank + 1) ⟨a, ha⟩
+theorem piLimit_isIdempotent : (piLimit E ℓ).IsIdempotent := by
+  intro _ ⟨a, ha⟩
+  change IdealAction.IsIdempotent ((piLimit E ℓ).app _ ⟨a, ha⟩)
+  rw [piLimit_app]
+  exact piStage_isIdempotent (a.rank + 1) ⟨a, ha⟩
 
-theorem piLimit_isPayloadStrict : (piLimit E ℓ).IsPayloadStrict :=
-  fun _ ⟨a, ha⟩ => piStage_isPayloadStrict (a.rank + 1) ⟨a, ha⟩
+theorem piLimit_isPayloadStrict : (piLimit E ℓ).IsPayloadStrict := by
+  intro _ ⟨a, ha⟩
+  change IdealAction.IsStrict ((piLimit E ℓ).app _ ⟨a, ha⟩)
+  rw [piLimit_app]
+  exact piStage_isPayloadStrict (a.rank + 1) ⟨a, ha⟩
 
 theorem piLimit_value_bottom : (piLimit E ℓ).app _ (⊥ : CoherentShape Γ₁) = IdealAction.bottom := rfl
 

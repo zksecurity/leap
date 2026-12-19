@@ -66,19 +66,8 @@ structure TermsSameFork (t t' : term.Terms) : Prop where
   wide_masks : SameFork t.scope.wide_masks t'.scope.wide_masks
   nats : SameFork t.scope.nats t'.scope.nats
   strs : SameFork t.scope.strs t'.scope.strs
-  free_bounds : SameFork t.scope.free_bounds t'.scope.free_bounds
+  freeBounds : t'.scope.free_bounds = t.scope.free_bounds
   levels : SameFork t.u.levels t'.u.levels
-
-/-- The structural obligation for a returning native authorization, including a private fork. -/
-def VerifierFrame : Prop :=
-  ∀ (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context) (rows : U32 → Option env.Decl)
-      (kn : nbe.Known) (vs : NativeVerdicts) (n : U32) (b : Bool) (t' : term.Terms) (vs' : NativeVerdicts),
-    StoreOK t.u.levels t.scope → LevelArenaWF t.u.levels → InstOK t → EnvOK t ev ctx rows →
-    nbe.Known.new ev ctx = Result.ok kn → KnownResolutions ev ctx kn → DeclsClosed t ev → VerdictsOK t ev ctx vs →
-    native.authorized t ev ctx vs n = Result.ok (b, t', vs') →
-    StoreOK t'.u.levels t'.scope ∧ LevelArenaWF t'.u.levels ∧ InstOK t' ∧
-    TermArenasEq t'.scope t.scope ∧ arenaVals t'.u.levels = arenaVals t.u.levels ∧
-    TermsSameFork t t' ∧ PackingKeep t t'
 
 /-- The world read off an engine. -/
 noncomputable def engineWorld (en : nbe.Engine) : World := by

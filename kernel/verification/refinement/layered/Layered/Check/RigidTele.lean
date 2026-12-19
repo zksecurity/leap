@@ -13,9 +13,10 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
-open Leap.EndStatement (LocalTele ExprDenotes arenaCell liftFree)
+open Leap.EndStatement (LocalContext ExprDenotes arenaCell liftFree)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv SubstEquiv ctxEquiv_toLeft substEquiv_lift)
 
 namespace Layered.Check
 
@@ -32,7 +33,7 @@ theorem rigidBinder_step {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {d
     (hLE : WorldAgreesC W g (Form.inputNames W Δ (.eval σ dom d)) L)
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
     (sub : Subst L.ζ L.ps.length len n)
     (hΓ : L.E[Γ] ⊢ ok) (hctx : CtxEquiv L.E Ξ.toCtx Γ) (hsubEq : SubstEquiv L.E Γ sub Ξ.letSubst)
     (hρ : RigidDomBelow ρ.rigid k) (hloc : LocalsOK W L Γ ρ Δ.locals) (hσB : σ.Below k)
@@ -90,13 +91,12 @@ theorem rigidBinder_step {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {d
       ⟨D'.wk, by simpa [Metalean.Ctx.get_last] using hΓD'.var (Fin.last n)⟩
     rwa [subst_wk_extend_last] at h1
 
-#print axioms rigidBinder_step
 
 /-- A binder whose rigid variable the rest of the telescope never reads: the frame takes it as a let-bound
 variable with a placeholder value, leaving the context unchanged. -/
 theorem rigidBinder_skip {W : World} {L : LogicalWorld} {σ : CEnv} {n len : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
     (sub : Subst L.ζ L.ps.length len n) (A : Expr L.ζ L.ps.length len) (a : CVal)
     (hctx : CtxEquiv L.E Ξ.toCtx Γ) (hsubEq : SubstEquiv L.E Γ sub Ξ.letSubst)
     (hfm : FreeMapAgrees ρ.loc φ sub) :
@@ -109,12 +109,13 @@ theorem rigidBinder_skip {W : World} {L : LogicalWorld} {σ : CEnv} {n len : Nat
   refine ⟨hctx, fun i => ?_, hfm.extend _, fun sup h0 hσ =>
     hσ.push_unused h0 ⟨.sort (.succ .zero), .sortDF⟩⟩
   cases i using Fin.lastCases with
-  | last => exact .inl (by simp [LocalTele.letSubst, Subst.extend_last, Expr.subst])
+  | last =>
+    exact .inl ((Subst.extend_last sub (.sort .zero)).trans
+      (Subst.extend_last Ξ.letSubst (.sort .zero)).symm)
   | cast w =>
-    simp only [LocalTele.letSubst, Subst.extend_castSucc]
+    simp only [LocalContext.letSubst, Subst.extend_castSucc]
     exact hsubEq w
 
-#print axioms rigidBinder_skip
 
 /-- The names of a masked environment avoid the mask. -/
 theorem cEnvNames_maskEnv_clean {W : World} {S : U32 → Bool} {F : Nat → Prop} {c : U32} :
@@ -159,7 +160,7 @@ theorem rigidPi_keep {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g :
     (hInf : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Pi dom body))
     (hdomC : CleanTerm W₀ S F dom) (hσC : CleanEnvFor W₀ S F dom σ)
     {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
     (sub : Subst L.ζ L.ps.length len n)
     (hΓ : L.E[Γ] ⊢ ok) (hctx : CtxEquiv L.E Ξ.toCtx Γ) (hsubEq : SubstEquiv L.E Γ sub Ξ.letSubst)
     (hloc : LocalsOK W₀ L Γ ρ Δ₀.locals) (hσid : σ.noSubst = true) (hfm : FreeMapAgrees ρ.loc φ sub)
@@ -216,7 +217,6 @@ theorem rigidPi_keep {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g :
   exact hpush _ (cEnvRepOn_frame (ρ₁ := ρ) (ρ₂ := ρr) ((mask_below).2.2 hσ'B) rfl (restrictRigid_agree ρ.rigid k)
     (hσ'Rep.mono (fun _ hi hav => hi (avoids_pi_body' hnd₀ hav))))
 
-#print axioms rigidPi_keep
 
 /-- A frame represents an environment extended at the front by a cell that its support never reads. -/
 theorem cEnvRepOn_cons_unused {W : World} {L : LogicalWorld} {n : Nat}
@@ -259,7 +259,7 @@ theorem rigidPi_skip {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {Δ 
     (hInf : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Pi dom body))
     (hav0 : Avoids W body 0)
     {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
     (sub : Subst L.ζ L.ps.length len n)
     (hctx : CtxEquiv L.E Ξ.toCtx Γ) (hsubEq : SubstEquiv L.E Γ sub Ξ.letSubst)
     (hfm : FreeMapAgrees ρ.loc φ sub)
@@ -291,7 +291,6 @@ theorem rigidPi_skip {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {Δ 
   exact cEnvRepOn_cons_unused o (fun h => h hav0₀)
     (hσ'Rep.mono (fun _ hi hav => hi (avoids_pi_body' hnd₀ hav))) ⟨.sort (.succ .zero), .sortDF⟩
 
-#print axioms rigidPi_skip
 
 /-- The application spine of a node: the head `h` applied to `args`, outermost argument last. -/
 inductive NodeSpine (node : U32 → Option expr_ast.Node) (h : U32) : U32 → List U32 → Prop
@@ -369,7 +368,7 @@ theorem rigidSpine_read {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {
     (hL : WorldAgreesC W₀ g (fun c => S c = false) L) (hLps : L.ps = Δ₀.params) (hLu : L.unsafe_ = false)
     (hCtx : ∀ c, CCtxNames W₀.node Δ₀ c → S c = false)
     {n len kd : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
     (sub : Subst L.ζ L.ps.length len n)
     (hΓ : L.E[Γ] ⊢ ok) (hctx : CtxEquiv L.E Ξ.toCtx Γ) (hsubEq : SubstEquiv L.E Γ sub Ξ.letSubst)
     (hρ : RigidDomBelow ρ.rigid kd) (hloc : LocalsOK W₀ L Γ ρ Δ₀.locals) (hfm : FreeMapAgrees ρ.loc φ sub)
@@ -501,7 +500,6 @@ theorem rigidSpine_read {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {
     simp only [List.map_append, List.map_cons, List.map_nil]
     exact hPA.snoc (TypeEq.ofDefEq hRP') haD₀ (TypeEq.ofDefEq hBR)
 
-#print axioms rigidSpine_read
 
 theorem PiApps.nil_inv {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Metalean.Ctx ζ ℓ 0 n} {H R : Expr ζ ℓ n}
     (h : PiApps E Γ H List.nil R) : R = H := by
@@ -804,13 +802,13 @@ theorem rigidPis_walk {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g 
     (hCtx : ∀ c, CCtxNames W₀.node Δ₀ c → S c = false)
     {nodes : Nat → Option expr_ast.Node} (hnd : ∀ u : U32, W.node u = nodes u.val)
     (Q : Nat → U32 → CVal → (n len : Nat) → Metalean.Ctx L.ζ L.ps.length 0 n →
-      LocalTele L.ζ L.ps.length len n → (U32 → Option (Var len)) → Subst L.ζ L.ps.length len n → Prop)
+      Leap.EndStatement.LocalContext L.ζ L.ps.length len n → (U32 → Option (Var len)) → Subst L.ζ L.ps.length len n → Prop)
     (hClean : ∀ (j : Nat) (e a b : U32) (τ : CVal) {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
-      (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
+      (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
       nodes e.val = some (.Pi a b) → Q j e τ n len Γ Ξ φ sub → CtxEquiv L.E Ξ.toCtx Γ →
       SubstEquiv L.E Γ sub Ξ.letSubst → CleanTerm W₀ S F a)
     (hKeep : ∀ (j : Nat) (e a b : U32) (τ bt : CVal) (u₁ u₂ : Lvl) {n len : Nat}
-      (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (Ξ : LocalTele L.ζ L.ps.length len n)
+      (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n)
       (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n)
       (d' : Expr L.ζ L.ps.length len) (D' : Expr L.ζ L.ps.length n) (lv : Level L.ps.length),
       nodes e.val = some (.Pi a b) → Q j e τ n len Γ Ξ φ sub → CtxEquiv L.E Ξ.toCtx Γ →
@@ -823,14 +821,14 @@ theorem rigidPis_walk {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g 
       Q (j + 1) b bt (n + 1) (len + 1) (Γ.snoc D') (Ξ.snocVar d') (liftFree φ) sub.lift) :
     ∀ (k : Nat) (e : U32) (r rb : RawTerm), RawTermDenotes nodes e r → rawPiPeel r k = some rb →
     ∀ (j : Nat) (σ : CEnv) (τ : CVal) {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
-      (ρ : VarMap L.ζ L.ps.length n) (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
+      (ρ : VarMap L.ζ L.ps.length n) (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
       (sub : Subst L.ζ L.ps.length len n),
       Q j e τ n len Γ Ξ φ sub → Derives W Δ (.infer .full σ e τ) → (∃ kd, σ.Below kd) → CleanEnvFor W₀ S F e σ →
       (L.E[Γ] ⊢ ok) → CtxEquiv L.E Ξ.toCtx Γ → SubstEquiv L.E Γ sub Ξ.letSubst →
       LocalsOK W₀ L Γ ρ Δ₀.locals → σ.noSubst = true → FreeMapAgrees ρ.loc φ sub →
       CEnvRepOn W₀ L Γ ρ (maskEnv W₀ S F σ) L.ps L.hnodup len Level.param sub (fun i => ¬ Avoids W₀ e i) →
       ∃ (eF : U32) (σF : CEnv) (τF : CVal) (nF lenF : Nat) (ΓF : Metalean.Ctx L.ζ L.ps.length 0 nF)
-        (ρF : VarMap L.ζ L.ps.length nF) (ΞF : LocalTele L.ζ L.ps.length lenF nF)
+        (ρF : VarMap L.ζ L.ps.length nF) (ΞF : Leap.EndStatement.LocalContext L.ζ L.ps.length lenF nF)
         (φF : U32 → Option (Var lenF)) (subF : Subst L.ζ L.ps.length lenF nF),
         RawTermDenotes nodes eF rb ∧ Q (j + k) eF τF nF lenF ΓF ΞF φF subF ∧
         Derives W Δ (.infer .full σF eF τF) ∧ (∃ kd, σF.Below kd) ∧ CleanEnvFor W₀ S F eF σF ∧
@@ -871,6 +869,5 @@ theorem rigidPis_walk {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g 
     exact ⟨eF, σF, τF, nF, lenF, ΓF, ρF, ΞF, φF, subF, hrF, by rw [show j + (k + 1) = j + 1 + k by omega]; exact hQF,
       hrest⟩
 
-#print axioms rigidPis_walk
 
 end Layered.Check

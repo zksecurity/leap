@@ -9,16 +9,13 @@ noncomputable section
 open Aeneas Aeneas.Std Result Kernel Leap.Host.Generated Leap.Host.Occurrence
 namespace Leap.Host.Generated.Rule
 
-def claim_parse_Shared_Insts_Leap_kernelParseRanges_next_range  : ∀ a0 a1, BodyImplementation Leap.Host.Generated.sourceCall (parse.claim_range a0 a1) :=
-  fun a0 a1 => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.claim_parse_Shared_Insts_Leap_kernelParseRanges_next_range (a0, a1)
-
-def catchWorker_parse_worker_entry_0  : ∀ s o f, BodyImplementation Leap.Host.Generated.sourceCall (parse.catch_worker (parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize parse.Cursor.Insts.Leap_kernelParseRanges) s o f) :=
+def catchWorker_parse_worker_entry_0 : ∀ s o f, BodyImplementation Leap.Host.Generated.sourceCall (parse.catch_worker (parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize parse.Cursor.Insts.Leap_kernelParseRanges) s o f) :=
   fun s o f => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.catchWorker_parse_worker_entry_0 (s, o, f)
 
-def catchWorker_parse_worker_entry_1  : ∀ s o f, BodyImplementation Leap.Host.Generated.sourceCall (parse.catch_worker (parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize parse.Shared.Insts.Leap_kernelParseRanges) s o f) :=
+def catchWorker_parse_worker_entry_1 : ∀ s o f, BodyImplementation Leap.Host.Generated.sourceCall (parse.catch_worker (parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize parse.Shared.Insts.Leap_kernelParseRanges) s o f) :=
   fun s o f => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.catchWorker_parse_worker_entry_1 (s, o, f)
 
-def catchWorker_parse_Input_recheck_0  : ∀ s o f, BodyImplementation Leap.Host.Generated.sourceCall (parse.catch_worker parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore s o f) :=
+def catchWorker_parse_Input_recheck_0 : ∀ s o f, BodyImplementation Leap.Host.Generated.sourceCall (parse.catch_worker parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore s o f) :=
   fun s o f => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.catchWorker_parse_Input_recheck_0 (s, o, f)
 
 def exclusive (k : OpeningArc) (arc : Arg (Site.exclusive k)) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.sync.Arc.get_mut alloc.alloc.Global arc) :=
@@ -27,13 +24,13 @@ def exclusive (k : OpeningArc) (arc : Arg (Site.exclusive k)) : BodyImplementati
 def vecCapacity (k : ArenaVector) (v : Arg (Site.vecCapacity k)) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.vec.Vec.capacity alloc.alloc.Global v) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) (Site.vecCapacity k) v
 
-def hintTailCapacity  (m : Arg Site.hintTailCapacity) : BodyImplementation Leap.Host.Generated.sourceCall (std.collections.hash.map.HashMap.capacity m) :=
+def hintTailCapacity (m : Arg Site.hintTailCapacity) : BodyImplementation Leap.Host.Generated.sourceCall (std.collections.hash.map.HashMap.capacity m) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.hintTailCapacity m
 
-def cacheCapacity  (m : Arg Site.cacheCapacity) : BodyImplementation Leap.Host.Generated.sourceCall (std.collections.hash.map.HashMap.capacity m) :=
+def cacheCapacity (m : Arg Site.cacheCapacity) : BodyImplementation Leap.Host.Generated.sourceCall (std.collections.hash.map.HashMap.capacity m) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.cacheCapacity m
 
-def storeSize  (s : Arg Site.storeSize) : BodyImplementation Leap.Host.Generated.sourceCall (nbe.Store.size s) :=
+def storeSize (s : Arg Site.storeSize) : BodyImplementation Leap.Host.Generated.sourceCall (nbe.Store.size s) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.storeSize s
 
 def decodedBytes (k : PageRecordKind) (page : Arg (Site.decodedBytes k)) : BodyImplementation Leap.Host.Generated.sourceCall (k.record.decoded_bytes page) :=
@@ -64,40 +61,40 @@ def mutexLock (m : MutexKind) (x : Arg (Site.mutexLock m)) : BodyImplementation 
 def mutexUnlock (m : MutexKind) (g : Arg (Site.mutexUnlock m)) : BodyImplementation Leap.Host.Generated.sourceCall (storage.page_cache.unlock g) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) (Site.mutexUnlock m) g
 
-def processId  : BodyImplementation Leap.Host.Generated.sourceCall (std.process.id) :=
+def processId : BodyImplementation Leap.Host.Generated.sourceCall (std.process.id) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.processId ()
 
-def fileOpen  : ∀ p o, BodyImplementation Leap.Host.Generated.sourceCall (std.fs.OpenOptions.open (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) o p) :=
+def fileOpen : ∀ p o, BodyImplementation Leap.Host.Generated.sourceCall (std.fs.OpenOptions.open (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) o p) :=
   fun p o => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.fileOpen (p, o)
 
-def fileSyncAll  (f : Arg Site.fileSyncAll) : BodyImplementation Leap.Host.Generated.sourceCall (std.fs.File.sync_all f) :=
+def fileSyncAll (f : Arg Site.fileSyncAll) : BodyImplementation Leap.Host.Generated.sourceCall (std.fs.File.sync_all f) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.fileSyncAll f
 
-def fsRename  : ∀ a b, BodyImplementation Leap.Host.Generated.sourceCall (std.fs.rename (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) (Shared0T.Insts.CoreConvertAsRef std.path.Path.Insts.CoreConvertAsRefPath) a b) :=
+def fsRename : ∀ a b, BodyImplementation Leap.Host.Generated.sourceCall (std.fs.rename (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) (Shared0T.Insts.CoreConvertAsRef std.path.Path.Insts.CoreConvertAsRefPath) a b) :=
   fun a b => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.fsRename (a, b)
 
-def bufNew  : ∀ n f, BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.with_capacity std.fs.File.Insts.CoreIoWriteWrite n f) :=
+def bufNew : ∀ n f, BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.with_capacity std.fs.File.Insts.CoreIoWriteWrite n f) :=
   fun n f => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.bufNew (n, f)
 
-def bufWriteAll  : ∀ w b, BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write_all std.fs.File.Insts.CoreIoWriteWrite w b) :=
+def bufWriteAll : ∀ w b, BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.write_all std.fs.File.Insts.CoreIoWriteWrite w b) :=
   fun w b => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.bufWriteAll (w, b)
 
-def bufFlush  (w : Arg Site.bufFlush) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.flush std.fs.File.Insts.CoreIoWriteWrite w) :=
+def bufFlush (w : Arg Site.bufFlush) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoWriteWrite.flush std.fs.File.Insts.CoreIoWriteWrite w) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.bufFlush w
 
-def bufSeek  : ∀ w s, BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.seek std.fs.File.Insts.CoreIoWriteWrite std.fs.File.Insts.CoreIoSeekSeek w s) :=
+def bufSeek : ∀ w s, BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.seek std.fs.File.Insts.CoreIoWriteWrite std.fs.File.Insts.CoreIoSeekSeek w s) :=
   fun w s => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.bufSeek (w, s)
 
-def bufStreamPosition  (w : Arg Site.bufStreamPosition) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.stream_position std.fs.File.Insts.CoreIoWriteWrite std.fs.File.Insts.CoreIoSeekSeek w) :=
+def bufStreamPosition (w : Arg Site.bufStreamPosition) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.Insts.CoreIoSeekSeek.stream_position std.fs.File.Insts.CoreIoWriteWrite std.fs.File.Insts.CoreIoSeekSeek w) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.bufStreamPosition w
 
-def bufIntoInner  (w : Arg Site.bufIntoInner) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.into_inner std.fs.File.Insts.CoreIoWriteWrite w) :=
+def bufIntoInner (w : Arg Site.bufIntoInner) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.io.buffered.bufwriter.BufWriter.into_inner std.fs.File.Insts.CoreIoWriteWrite w) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.bufIntoInner w
 
-def removeFile  (p : Arg Site.removeFile) : BodyImplementation Leap.Host.Generated.sourceCall (std.fs.remove_file (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) p) :=
+def removeFile (p : Arg Site.removeFile) : BodyImplementation Leap.Host.Generated.sourceCall (std.fs.remove_file (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) p) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.removeFile p
 
-def mappedAligned  (s : Arg Site.mappedAligned) : BodyImplementation Leap.Host.Generated.sourceCall (flat.mapped.aligned s) :=
+def mappedAligned (s : Arg Site.mappedAligned) : BodyImplementation Leap.Host.Generated.sourceCall (flat.mapped.aligned s) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.mappedAligned s
 
 def channelNew (k : MessageKind) : BodyImplementation Leap.Host.Generated.sourceCall (std.sync.mpsc.channel k.Msg) :=
@@ -112,20 +109,26 @@ def recv (k : MessageKind) (r : Arg (Site.recv k)) : BodyImplementation Leap.Hos
 def senderClone (k : MessageKind) (s : Arg (Site.senderClone k)) : BodyImplementation Leap.Host.Generated.sourceCall (std.sync.mpsc.Sender.Insts.CoreCloneClone.clone s) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) (Site.senderClone k) s
 
-def mutexIntoInner  (m : Arg Site.mutexIntoInner) : BodyImplementation Leap.Host.Generated.sourceCall (std.sync.poison.mutex.Mutex.into_inner m) :=
+def mutexIntoInner (m : Arg Site.mutexIntoInner) : BodyImplementation Leap.Host.Generated.sourceCall (std.sync.poison.mutex.Mutex.into_inner m) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.mutexIntoInner m
 
-def spawn  : ∀ b f, BodyImplementation Leap.Host.Generated.sourceCall (std.thread.builder.Builder.spawn (parse.checkers.spawn.closure_1.Insts.CoreOpsFunctionFnOnceTupleTuple parse.checkers.Checkers.start.closure.Insts.CoreOpsFunctionFnOnceTupleCheckersTuple) b f) :=
+def spawn : ∀ b f, BodyImplementation Leap.Host.Generated.sourceCall (std.thread.builder.Builder.spawn (parse.checkers.spawn.closure_1.Insts.CoreOpsFunctionFnOnceTupleTuple parse.checkers.Checkers.start.closure.Insts.CoreOpsFunctionFnOnceTupleCheckersTuple) b f) :=
   fun b f => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.spawn (b, f)
 
-def atomicUpdate  : ∀ a set fetch f, BodyImplementation Leap.Host.Generated.sourceCall (core.sync.atomic.AtomicU64Align8U64.fetch_update parse.transaction.next_checkpoint.closure.Insts.CoreOpsFunctionFnMutTupleU64OptionU64 a set fetch f) :=
+def atomicUpdate : ∀ a set fetch f, BodyImplementation Leap.Host.Generated.sourceCall (core.sync.atomic.AtomicU64Align8U64.fetch_update parse.transaction.next_checkpoint.closure.Insts.CoreOpsFunctionFnMutTupleU64OptionU64 a set fetch f) :=
   fun a set fetch f => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.atomicUpdate (a, set, fetch, f)
 
-def atomicBoolLoad  : ∀ a o, BodyImplementation Leap.Host.Generated.sourceCall (core.sync.atomic.AtomicBoolAlign1U8.load a o) :=
+def atomicBoolLoad : ∀ a o, BodyImplementation Leap.Host.Generated.sourceCall (core.sync.atomic.AtomicBoolAlign1U8.load a o) :=
   fun a o => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.atomicBoolLoad (a, o)
 
-def localKeyGet  (k : Arg Site.localKeyGet) : BodyImplementation Leap.Host.Generated.sourceCall (std.thread.local.LocalKeyCell.get limits.DECLARING.limitsCopy k) :=
+def localKeyGet (k : Arg Site.localKeyGet) : BodyImplementation Leap.Host.Generated.sourceCall (std.thread.local.LocalKeyCell.get limits.DECLARING.limitsCopy k) :=
   BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.localKeyGet k
+
+def arcStrongCount (k : ArcStrongCountKind) (a : Arg (Site.arcStrongCount k)) : BodyImplementation Leap.Host.Generated.sourceCall (alloc.sync.Arc.strong_count alloc.alloc.Global a) :=
+  BodyImplementation.read (source := Leap.Host.Generated.sourceCall) (Site.arcStrongCount k) a
+
+def arcPtrEqImage : ∀ a b, BodyImplementation Leap.Host.Generated.sourceCall (alloc.sync.Arc.ptr_eq (T := flat.Image) alloc.alloc.Global a b) :=
+  fun a b => BodyImplementation.read (source := Leap.Host.Generated.sourceCall) Site.arcPtrEqImage (a, b)
 
 end Leap.Host.Generated.Rule
 

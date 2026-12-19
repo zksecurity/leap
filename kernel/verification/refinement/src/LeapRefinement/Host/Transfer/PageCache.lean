@@ -5,7 +5,7 @@ public import LeapRefinement.Models.Host
 public import LeapRefinement.Host.PageLayout
 
 /-!
-# Page-cache source-device pinning (`host-interface.md`, `arenaCell` pinning lemma)
+# Page-cache source-device pinning (`arenaCell` pinning lemma)
 
 On the source side, `OnceLock.{new, get_or_init, get_mut, take}` and `Mutex.{new, lock}` in
 `generated/Kernel/FunsExternal.lean` are untrusted proof devices banned from every generated body
@@ -657,9 +657,9 @@ theorem pages_get_of_decode {T : Type} (inst : storage.PageRecord T)
   have h0 : (0#usize : Usize).val = 0 := by decide
   have hnew0 : (alloc.vec.Vec.new (std.sync.once_lock.OnceLock (Slice T))).val.length = 0 := rfl
   obtain ⟨sub_vec, hsub_vec, hsub_len⟩ := extendLoop_map_range_len
-    (storage.page_cache.Cache.get.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeOnceLockBoxSlice inst)
+    (storage.page_cache.Cache.get.closure.closure'.Insts.CoreOpsFunctionFnMutTupleUsizeOnceLockBoxSlice inst)
     (fun _ _ => ⟨⟨0⟩, (), by
-      simp [storage.page_cache.Cache.get.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeOnceLockBoxSlice.call_mut,
+      simp [storage.page_cache.Cache.get.closure.closure'.Insts.CoreOpsFunctionFnMutTupleUsizeOnceLockBoxSlice.call_mut,
         std.sync.once_lock.OnceLock.new.eq_source, std.sync.once_lock.OnceLock.new.source]⟩)
     { start := 0#usize, «end» := count }
     () (.new _)
@@ -710,7 +710,7 @@ theorem pages_get_of_decode {T : Type} (inst : storage.PageRecord T)
       let v ← StdModel.extendLoop
         (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
           (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
-          (storage.page_cache.Cache.get.closure.closure.Insts.CoreOpsFunctionFnMutTupleUsizeOnceLockBoxSlice inst))
+          (storage.page_cache.Cache.get.closure.closure'.Insts.CoreOpsFunctionFnMutTupleUsizeOnceLockBoxSlice inst))
         ⟨{ start := 0#usize, «end» := count }, ()⟩ (.new _)
       ok v.slice)
     let ol1 ← Slice.index_usize sub sub_idx
@@ -819,7 +819,7 @@ theorem arenaCell_packed_eq_of_some {α : Type} [ArenaRecord α]
   subst htv
   exact pages_get_eq_decode ArenaRecord.record hparked hget
 
-/-- Pinning lemma for `arenaCell` on a packed `verified_arena.Arena` prefix (`host-interface.md`):
+/-- Pinning lemma for `arenaCell` on a packed `verified_arena.Arena` prefix:
 when `p.cache` satisfies `CacheLayoutOK` (in particular, empty initial `parked` map as produced by
 `Cache.new`), `i` lies in the packed prefix with `page_start + 64 ≤ Usize.max`, every entry on
 `i`'s page decodes via `f`, and `ArenaRecord.record.decoded_bytes` returns on slices of decoded elements, `arenaCell a i`

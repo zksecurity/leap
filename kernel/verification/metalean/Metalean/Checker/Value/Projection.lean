@@ -126,7 +126,10 @@ private theorem applyBound_eq_apps {ζ : Sigs} {ℓ n k : Nat} (e : Expr ζ ℓ 
     refine congrArg (fun f => Expr.app f (.var (Fin.last (n + m)))) ?_
     apply congrArg₂ Expr.apps
     · rw [Expr.wkN_eq_subst, Expr.wkN_eq_subst, Expr.subst_subst]; rfl
-    · funext p; simp [Expr.boundVars, Subst.wk, Expr.subst]
+    · funext p
+      change (Expr.var (Fin.natAdd n p)).subst Subst.wk = _
+      change Subst.wk (Fin.natAdd n p) = _
+      rfl
 
 theorem Ctx.eta_congr {ζ : Sigs} {E : Env ζ} {ℓ n k : Nat}
     {Γ : Ctx ζ ℓ 0 n} {Δ : Ctx ζ ℓ n (n + k)}
@@ -180,11 +183,13 @@ theorem Ctx.lam_congr_of_piEq {ζ : Sigs} {E : Env ζ} {ℓ n m : Nat}
     funext v
     cases v using Fin.addCases with
     | left w =>
-      simp only [Subst.comp, Subst.liftN_castAdd, Expr.wkN_eq_subst, Expr.subst, Ren.wkN,
-        Fin.append_left, Subst.id]
+      rw [Subst.comp, Subst.liftN_castAdd, Expr.wkN_eq_subst]
+      dsimp only [Expr.subst, Ren.wkN]
+      rw [Fin.append_left]
     | right j =>
-      simp only [Subst.comp, Subst.liftN_var, Expr.subst, Fin.append_right, Expr.boundVars, Subst.id]
-      rfl
+      rw [Subst.comp, Subst.liftN_var]
+      dsimp only [Expr.subst]
+      rw [Fin.append_right]; rfl
   have hbeta₁ : E[Γ ++ Δ₁] ⊢ (Δ₁.lam b₁).applyBound k ≡ b₁ : T₁ := by
     rw [applyBound_eq_apps] at happ₁ ⊢
     rw [Expr.wkN_eq_subst, Ctx.lam_subst] at happ₁ ⊢
@@ -269,37 +274,37 @@ def unit {ζ : Sigs} {ℓ n : Nat} (ηU : Head ζ (.inductive sig)) (v : Level �
 @[simp] theorem type_map {ζ₁ ζ₂ : Sigs} {ℓ n : Nat} (pre : ζ₁ ⟶ ζ₂)
     (ηU : Head ζ₁ (.inductive sig)) (v : Level ℓ) :
     (type (n := n) ηU v).map pre = type (ηU.map pre) v := by
-  simp only [type, Expr.map]
+  dsimp only [type, Expr.map]
   congr 1 <;> exact funext fun i => Fin.elim0 i
 
 @[simp] theorem unit_map {ζ₁ ζ₂ : Sigs} {ℓ n : Nat} (pre : ζ₁ ⟶ ζ₂)
     (ηU : Head ζ₁ (.inductive sig)) (v : Level ℓ) :
     (unit (n := n) ηU v).map pre = unit (ηU.map pre) v := by
-  simp only [unit, Expr.map]
+  dsimp only [unit, Expr.map]
   congr 1 <;> exact funext fun i => Fin.elim0 i
 
 @[simp] theorem type_instL {ζ : Sigs} {ℓ ℓ' n : Nat} (ηU : Head ζ (.inductive sig))
     (v : Level ℓ) (ls : Param ℓ → Level ℓ') :
     (type (n := n) ηU v){ls} = type ηU v{ls} := by
-  simp only [type, InstLevel.inst, Expr.instL]
+  dsimp only [type, InstLevel.inst, Expr.instL]
   congr 1 <;> exact funext fun i => Fin.elim0 i
 
 @[simp] theorem unit_instL {ζ : Sigs} {ℓ ℓ' n : Nat} (ηU : Head ζ (.inductive sig))
     (v : Level ℓ) (ls : Param ℓ → Level ℓ') :
     (unit (n := n) ηU v){ls} = unit ηU v{ls} := by
-  simp only [unit, InstLevel.inst, Expr.instL]
+  dsimp only [unit, InstLevel.inst, Expr.instL]
   congr 1 <;> exact funext fun i => Fin.elim0 i
 
 @[simp] theorem type_subst {ζ : Sigs} {ℓ m n : Nat} (ηU : Head ζ (.inductive sig))
     (v : Level ℓ) (σ : Subst ζ ℓ m n) :
     (type (n := m) ηU v).subst σ = type ηU v := by
-  simp only [type, Expr.subst]
+  dsimp only [type, Expr.subst]
   congr 1 <;> exact funext fun i => Fin.elim0 i
 
 @[simp] theorem unit_subst {ζ : Sigs} {ℓ m n : Nat} (ηU : Head ζ (.inductive sig))
     (v : Level ℓ) (σ : Subst ζ ℓ m n) :
     (unit (n := m) ηU v).subst σ = unit ηU v := by
-  simp only [unit, Expr.subst]
+  dsimp only [unit, Expr.subst]
   congr 1 <;> exact funext fun i => Fin.elim0 i
 
 @[simp] theorem type_wkN {ζ : Sigs} {ℓ n : Nat} (ηU : Head ζ (.inductive sig))
@@ -544,7 +549,9 @@ private theorem motiveResult_punit_beta {m k : Nat} {Γ : Ctx ζ ℓ 0 m}
       .app ((Expr.lam T (PUnit.type ηU v)).subst (Fin.append Subst.id is)) maj : .sort v :=
     (Frame.app maj).plug_defeq hE hΓ (fun h' => Defeq.retype hE hΓ h1 h') h
   have hbeta := WHRed.beta_defeq hE hΓ hstep1.right
-  simpa [Expr.subst, Expr.inst, PUnit.type_subst] using hstep1.trans hbeta
+  have h12 := hstep1.trans hbeta
+  dsimp only [Expr.subst, Expr.inst] at h12
+  rwa [PUnit.type_subst, PUnit.type_subst] at h12
 
 /-- Helper: typing `PUnit.unit ηU v` at `E.allCaseType` for any non-target sort `t ≠ .inl s`. -/
 private theorem punit_unit_other_case {Γ : Ctx ζ ℓ 0 n}
@@ -816,10 +823,14 @@ theorem derivedProjTerm_iota {Γ : Ctx ζ ℓ 0 n}
         simp only [Subst.comp, Subst.liftN_castAdd, Fin.append_left, Expr.wkN_eq_subst, Expr.subst_subst]
         have hid : Subst.comp (fun z : Var n => (Expr.var (Ren.wkN (ι.ctors s c).nrecFields z) : Expr ζ ℓ (n + (ι.ctors s c).nrecFields)))
             (Fin.append Subst.id recFds) = Subst.id := by
-          funext z; simp only [Subst.comp, Ren.wkN, Expr.subst, Fin.append_left, Subst.id]
+          funext z
+          change Fin.append Subst.id recFds (Fin.castAdd (ι.ctors s c).nrecFields z) = _
+          rw [Fin.append_left]
         rw [hid, Expr.subst_id]
       | right r =>
-        simp only [Subst.comp, Subst.liftN_var, Expr.subst, Fin.append_right]
+        rw [Subst.comp, Subst.liftN_var]
+        change Fin.append Subst.id recFds (Fin.natAdd n r) = _
+        rw [Fin.append_right, Fin.append_right]
     have hsub2 : ((Ctx.lam vbody Δih).subst (Subst.liftN (Fin.append Subst.id fds) (ι.ctors s c).nrecFields)).subst
           (Fin.append Subst.id recFds) =
         Ctx.lam (vbody.subst (Subst.liftN (Fin.append (Fin.append Subst.id fds) recFds) (ι.ctors s c).nrecFields))
@@ -834,24 +845,32 @@ theorem derivedProjTerm_iota {Γ : Ctx ζ ℓ 0 n}
         fieldIdx.elim fds recFds := by
       have hid : Subst.comp (fun z : Var n => (Expr.var (Ren.wkN (ι.ctors s c).nrecFields z) : Expr ζ ℓ (n + (ι.ctors s c).nrecFields)))
           (Fin.append Subst.id ihs) = Subst.id := by
-        funext z; simp only [Subst.comp, Ren.wkN, Expr.subst, Fin.append_left, Subst.id]
+        funext z
+        change Fin.append Subst.id ihs (Fin.castAdd (ι.ctors s c).nrecFields z) = _
+        rw [Fin.append_left]
       cases fieldIdx with
       | inl f =>
         have hv : (ι.ctors s c).caseOrdinary (ζ₁ := ζ) (ℓ := ℓ) (n := n) f =
             .var (Fin.castAdd (ι.ctors s c).nrecFields (Fin.castAdd (ι.ctors s c).nrecFields (Fin.natAdd n f))) := by
           unfold CtorSig.caseOrdinary CtorSig.fieldOrdinary
           rw [Expr.wkN_eq_subst, Expr.wkN_eq_subst, Expr.subst_subst]
-          dsimp only [Subst.comp, Expr.subst, Ren.wkN]
+          rfl
         dsimp only [vbody, projCaseVar, Sum.elim]
-        rw [hv, Expr.subst, Subst.comp, Subst.liftN_castAdd, Fin.append_left, Fin.append_right,
+        rw [hv]
+        change Subst.comp (Subst.liftN (Fin.append (Fin.append Subst.id fds) recFds) (ι.ctors s c).nrecFields)
+          (Fin.append Subst.id ihs) _ = _
+        rw [Subst.comp, Subst.liftN_castAdd, Fin.append_left, Fin.append_right,
           Expr.wkN_eq_subst, Expr.subst_subst, hid, Expr.subst_id]
       | inr r =>
         have hv : (ι.ctors s c).caseRecursive (ζ₁ := ζ) (ℓ := ℓ) (n := n) r =
             .var (Fin.castAdd (ι.ctors s c).nrecFields (Fin.natAdd (n + (ι.ctors s c).nfields) r)) := by
           unfold CtorSig.caseRecursive CtorSig.fieldRecursive
-          rw [Expr.wkN_eq_subst]; dsimp only [Expr.subst, Ren.wkN]
+          rw [Expr.wkN_eq_subst]; rfl
         dsimp only [vbody, projCaseVar, Sum.elim]
-        rw [hv, Expr.subst, Subst.comp, Subst.liftN_castAdd, Fin.append_right,
+        rw [hv]
+        change Subst.comp (Subst.liftN (Fin.append (Fin.append Subst.id fds) recFds) (ι.ctors s c).nrecFields)
+          (Fin.append Subst.id ihs) _ = _
+        rw [Subst.comp, Subst.liftN_castAdd, Fin.append_right,
           Expr.wkN_eq_subst, Expr.subst_subst, hid, Expr.subst_id]
     rw [hval] at hstep3
     exact hstep1.trans (hstep2.trans hstep3)
@@ -1057,7 +1076,7 @@ theorem derivedProjMotives_map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : E
   by_cases ht : t = .inl s
   · subst ht
     rw [derivedProjMotives_self, derivedProjMotives_self]
-    simp only [Expr.map]
+    dsimp only [Expr.map]
     congr 1; congr 1; exact funext fun i => hi.elim i
   · rw [derivedProjMotives_other _ _ _ _ _ _ _ _ _ ht,
       derivedProjMotives_other _ _ _ _ _ _ _ _ _ ht,
@@ -1106,7 +1125,7 @@ theorem derivedProjTerm_map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env 
     (derivedProjTerm E₁ η ηU s c hi ls v ps mb fieldIdx maj).map pre.sigs =
       derivedProjTerm E₂ (η.map pre.sigs) (ηU.map pre.sigs) s c hi ls v
         (fun p => (ps p).map pre.sigs) (mb.map pre.sigs) fieldIdx (maj.map pre.sigs) := by
-  simp only [derivedProjTerm, Expr.map]
+  dsimp only [derivedProjTerm, Expr.map]
   congr 1
   · exact funext fun t => derivedProjMotives_map pre η ηU s hi ls v ps mb t
   · exact funext fun t => funext fun d => derivedProjMinors_map pre η ηU s c hi ls v ps mb fieldIdx t d
@@ -1122,7 +1141,7 @@ theorem derivedProjMotives_instL {ℓ' : Nat} (σL : Param ℓ → Level ℓ')
   by_cases ht : t = .inl s
   · subst ht
     rw [derivedProjMotives_self, derivedProjMotives_self]
-    simp only [InstLevel.inst, Expr.instL]
+    dsimp only [InstLevel.inst, Expr.instL]
     congr 1; congr 1; exact funext fun i => hi.elim i
   · rw [derivedProjMotives_other _ _ _ _ _ _ _ _ _ ht,
       derivedProjMotives_other _ _ _ _ _ _ _ _ _ ht]
@@ -1166,7 +1185,7 @@ theorem derivedProjTerm_instL {ℓ' : Nat} (σL : Param ℓ → Level ℓ')
     (derivedProjTerm E η ηU s c hi ls v ps mb fieldIdx maj){σL} =
       derivedProjTerm E η ηU s c hi (fun j => (ls j){σL}) v{σL}
         (fun p => (ps p){σL}) mb{σL} fieldIdx maj{σL} := by
-  simp only [derivedProjTerm, InstLevel.inst, Expr.instL]
+  dsimp only [derivedProjTerm, InstLevel.inst, Expr.instL]
   congr 1
   · exact funext fun t => derivedProjMotives_instL E η ηU s σL hi ls v ps mb t
   · exact funext fun t => funext fun d => derivedProjMinors_instL E η ηU s c σL hi ls v ps mb fieldIdx t d
@@ -1181,7 +1200,7 @@ theorem derivedProjMotives_subst {m : Nat} (σ : Subst ζ ℓ n m)
   by_cases ht : t = .inl s
   · subst ht
     rw [derivedProjMotives_self, derivedProjMotives_self]
-    simp only [Expr.subst]
+    dsimp only [Expr.subst]
     congr 1; congr 1; exact funext fun i => hi.elim i
   · rw [derivedProjMotives_other _ _ _ _ _ _ _ _ _ ht,
       derivedProjMotives_other _ _ _ _ _ _ _ _ _ ht]
@@ -1224,7 +1243,7 @@ theorem derivedProjTerm_subst {m : Nat} (σ : Subst ζ ℓ n m)
     (derivedProjTerm E η ηU s c hi ls v ps mb fieldIdx maj).subst σ =
       derivedProjTerm E η ηU s c hi ls v (fun p => (ps p).subst σ)
         (mb.subst (Subst.lift σ)) fieldIdx (maj.subst σ) := by
-  simp only [derivedProjTerm, Expr.subst]
+  dsimp only [derivedProjTerm, Expr.subst]
   congr 1
   · exact funext fun t => derivedProjMotives_subst E η ηU s σ hi ls v ps mb t
   · exact funext fun t => funext fun d => derivedProjMinors_subst E η ηU s c σ hi ls v ps mb fieldIdx t d
@@ -1299,21 +1318,21 @@ theorem _root_.Metalean.Expr.mentions_map {ζ₁ ζ₂ : Sigs} (pre : ζ₁ ⟶ 
   induction e with
   | var _ | sort _ | const _ _ => rfl
   | ind _ _ _ _ _ ihp ihi =>
-    simp [Expr.map, Expr.mentions, ihp, ihi]
+    dsimp only [Expr.map, Expr.mentions]; simp only [ihp, ihi]
   | ctor _ _ _ _ _ _ _ ihp ihf ihr =>
-    simp [Expr.map, Expr.mentions, ihp, ihf, ihr]
+    dsimp only [Expr.map, Expr.mentions]; simp only [ihp, ihf, ihr]
   | recr _ _ _ _ _ _ _ _ _ ihp ihm ihmin ihi ihM =>
-    simp [Expr.map, Expr.mentions, ihp, ihm, ihmin, ihi, ihM]
-  | quot _ _ _ _ ihα ihr => simp [Expr.map, Expr.mentions, ihα, ihr]
-  | quotMk _ _ _ _ _ ihα ihr iha => simp [Expr.map, Expr.mentions, ihα, ihr, iha]
+    dsimp only [Expr.map, Expr.mentions]; simp only [ihp, ihm, ihmin, ihi, ihM]
+  | quot _ _ _ _ ihα ihr => dsimp only [Expr.map, Expr.mentions]; rw [ihα, ihr]
+  | quotMk _ _ _ _ _ ihα ihr iha => dsimp only [Expr.map, Expr.mentions]; rw [ihα, ihr, iha]
   | quotLift _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
-    simp [Expr.map, Expr.mentions, ihα, ihr, ihβ, ihf, ihh, iha]
+    dsimp only [Expr.map, Expr.mentions]; rw [ihα, ihr, ihβ, ihf, ihh, iha]
   | quotInd _ _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
-    simp [Expr.map, Expr.mentions, ihα, ihr, ihβ, ihf, iha]
-  | app _ _ ihf iha => simp [Expr.map, Expr.mentions, ihf, iha]
-  | lam _ _ iht ihb => simp [Expr.map, Expr.mentions, iht, ihb]
-  | forallE _ _ iht ihb => simp [Expr.map, Expr.mentions, iht, ihb]
-  | letE _ _ _ iht ihv ihb => simp [Expr.map, Expr.mentions, iht, ihv, ihb]
+    dsimp only [Expr.map, Expr.mentions]; rw [ihα, ihr, ihβ, ihf, iha]
+  | app _ _ ihf iha => dsimp only [Expr.map, Expr.mentions]; rw [ihf, iha]
+  | lam _ _ iht ihb => dsimp only [Expr.map, Expr.mentions]; rw [iht, ihb]
+  | forallE _ _ iht ihb => dsimp only [Expr.map, Expr.mentions]; rw [iht, ihb]
+  | letE _ _ _ iht ihv ihb => dsimp only [Expr.map, Expr.mentions]; rw [iht, ihv, ihb]
 
 theorem _root_.Metalean.Expr.mentions_instL {ζ : Sigs} {ℓ ℓ' m : Nat} (σL : Param ℓ → Level ℓ')
     (v : Var m) (e : Expr ζ ℓ m) :
@@ -1322,21 +1341,21 @@ theorem _root_.Metalean.Expr.mentions_instL {ζ : Sigs} {ℓ ℓ' m : Nat} (σL 
   induction e with
   | var _ | sort _ | const _ _ => rfl
   | ind _ _ _ _ _ ihp ihi =>
-    simp [Expr.instL, Expr.mentions, ihp, ihi]
+    dsimp only [Expr.instL, Expr.mentions]; simp only [ihp, ihi]
   | ctor _ _ _ _ _ _ _ ihp ihf ihr =>
-    simp [Expr.instL, Expr.mentions, ihp, ihf, ihr]
+    dsimp only [Expr.instL, Expr.mentions]; simp only [ihp, ihf, ihr]
   | recr _ _ _ _ _ _ _ _ _ ihp ihm ihmin ihi ihM =>
-    simp [Expr.instL, Expr.mentions, ihp, ihm, ihmin, ihi, ihM]
-  | quot _ _ _ _ ihα ihr => simp [Expr.instL, Expr.mentions, ihα, ihr]
-  | quotMk _ _ _ _ _ ihα ihr iha => simp [Expr.instL, Expr.mentions, ihα, ihr, iha]
+    dsimp only [Expr.instL, Expr.mentions]; simp only [ihp, ihm, ihmin, ihi, ihM]
+  | quot _ _ _ _ ihα ihr => dsimp only [Expr.instL, Expr.mentions]; rw [ihα, ihr]
+  | quotMk _ _ _ _ _ ihα ihr iha => dsimp only [Expr.instL, Expr.mentions]; rw [ihα, ihr, iha]
   | quotLift _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
-    simp [Expr.instL, Expr.mentions, ihα, ihr, ihβ, ihf, ihh, iha]
+    dsimp only [Expr.instL, Expr.mentions]; rw [ihα, ihr, ihβ, ihf, ihh, iha]
   | quotInd _ _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
-    simp [Expr.instL, Expr.mentions, ihα, ihr, ihβ, ihf, iha]
-  | app _ _ ihf iha => simp [Expr.instL, Expr.mentions, ihf, iha]
-  | lam _ _ iht ihb => simp [Expr.instL, Expr.mentions, iht, ihb]
-  | forallE _ _ iht ihb => simp [Expr.instL, Expr.mentions, iht, ihb]
-  | letE _ _ _ iht ihv ihb => simp [Expr.instL, Expr.mentions, iht, ihv, ihb]
+    dsimp only [Expr.instL, Expr.mentions]; rw [ihα, ihr, ihβ, ihf, iha]
+  | app _ _ ihf iha => dsimp only [Expr.instL, Expr.mentions]; rw [ihf, iha]
+  | lam _ _ iht ihb => dsimp only [Expr.instL, Expr.mentions]; rw [iht, ihb]
+  | forallE _ _ iht ihb => dsimp only [Expr.instL, Expr.mentions]; rw [iht, ihb]
+  | letE _ _ _ iht ihv ihb => dsimp only [Expr.instL, Expr.mentions]; rw [iht, ihv, ihb]
 
 theorem _root_.Metalean.Expr.subst_eq_of_agrees_on_mentions {ζ : Sigs} {ℓ m n : Nat} (e : Expr ζ ℓ m)
     {σ₁ σ₂ : Subst ζ ℓ m n}
@@ -1355,16 +1374,16 @@ theorem _root_.Metalean.Expr.subst_eq_of_agrees_on_mentions {ζ : Sigs} {ℓ m n
   | var w => exact h w (by simp [Expr.mentions])
   | sort _ | const _ _ => rfl
   | ind _ _ _ _ _ ihp ihi =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · funext p; exact ihp p fun v hv => h v (by simp [Expr.mentions]; left; exact ⟨p, hv⟩)
     · funext i; exact ihi i fun v hv => h v (by simp [Expr.mentions]; right; exact ⟨i, hv⟩)
   | ctor _ _ _ _ _ _ _ ihp ihf ihr =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · funext p; exact ihp p fun v hv => h v (by simp [Expr.mentions]; left; left; exact ⟨p, hv⟩)
     · funext f; exact ihf f fun v hv => h v (by simp [Expr.mentions]; left; right; exact ⟨f, hv⟩)
     · funext r; exact ihr r fun v hv => h v (by simp [Expr.mentions]; right; exact ⟨r, hv⟩)
   | recr _ _ _ _ _ _ _ _ _ ihp ihm ihmin ihi ihM =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · funext p; exact ihp p fun v hv => h v (by simp [Expr.mentions]; left; left; left; left; left; left; exact ⟨p, hv⟩)
     · funext t; cases t with
       | inl s => exact ihm (.inl s) fun v hv => h v (by simp [Expr.mentions]; left; left; left; left; left; right; exact ⟨s, hv⟩)
@@ -1375,16 +1394,16 @@ theorem _root_.Metalean.Expr.subst_eq_of_agrees_on_mentions {ζ : Sigs} {ℓ m n
     · funext i; exact ihi i fun v hv => h v (by simp [Expr.mentions]; left; right; exact ⟨i, hv⟩)
     · exact ihM fun v hv => h v (by simp [Expr.mentions]; right; exact hv)
   | quot _ _ _ _ ihα ihr =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · exact ihα fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihr fun v hv => h v (by simp [Expr.mentions, hv])
   | quotMk _ _ _ _ _ ihα ihr iha =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · exact ihα fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihr fun v hv => h v (by simp [Expr.mentions, hv])
     · exact iha fun v hv => h v (by simp [Expr.mentions, hv])
   | quotLift _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · exact ihα fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihr fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihβ fun v hv => h v (by simp [Expr.mentions, hv])
@@ -1392,26 +1411,26 @@ theorem _root_.Metalean.Expr.subst_eq_of_agrees_on_mentions {ζ : Sigs} {ℓ m n
     · exact ihh fun v hv => h v (by simp [Expr.mentions, hv])
     · exact iha fun v hv => h v (by simp [Expr.mentions, hv])
   | quotInd _ _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · exact ihα fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihr fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihβ fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihf fun v hv => h v (by simp [Expr.mentions, hv])
     · exact iha fun v hv => h v (by simp [Expr.mentions, hv])
   | app _ _ ihf iha =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · exact ihf fun v hv => h v (by simp [Expr.mentions, hv])
     · exact iha fun v hv => h v (by simp [Expr.mentions, hv])
   | lam _ _ iht ihb =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · exact iht fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihb (hlift fun v hv => h v (by simp [Expr.mentions, hv]))
   | forallE _ _ iht ihb =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · exact iht fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihb (hlift fun v hv => h v (by simp [Expr.mentions, hv]))
   | letE _ _ _ iht ihv ihb =>
-    simp only [Expr.subst]; congr 1
+    dsimp only [Expr.subst]; congr 1
     · exact iht fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihv fun v hv => h v (by simp [Expr.mentions, hv])
     · exact ihb (hlift fun v hv => h v (by simp [Expr.mentions, hv]))
@@ -1469,7 +1488,7 @@ theorem recFieldBaseType_instL_subst {ζ : Sigs} (E : Env ζ) {ℓ n : Nat} {ι 
   unfold recFieldBaseType
   rw [RecField.instantiatedType_instL, RecField.instantiatedType_subst]
   congr 1
-  · funext p; simp [Expr.subst, Fin.append_left]
+  · funext p; change Fin.append ps fds (p.castAdd _) = ps p; rw [Fin.append_left]
 
 /-- Canonical motive body for recursive field `r` of unindexed single-constructor `(η, s, c)`. -/
 def canonicalRecProjMotive {ζ : Sigs} (E : Env ζ) {ℓ n : Nat} {ι : IndSig}
@@ -1680,8 +1699,8 @@ theorem canonicalOrdProjMotive_subst {ζ : Sigs} (E : Env ζ) {ℓ n m : Nat} {�
       have hpw : (fun p => (ps p).wk.subst (Subst.lift σ)) = fun p => ((ps p).subst σ).wk :=
         funext fun p => Expr.wk_subst_lift σ (ps p)
       rw [derivedProjTerm_subst, ih, hpw]
-      simp only [Expr.subst, Subst.lift_last]
-    · simp only [Expr.subst, Subst.lift_last]
+      dsimp only [Expr.subst]; rw [Subst.lift_last]
+    · dsimp only [Expr.subst]; rw [Subst.lift_last]
 termination_by f.val
 
 theorem canonicalProjMotive_subst {ζ : Sigs} (E : Env ζ) {ℓ n m : Nat} {ι : IndSig}
@@ -1707,8 +1726,8 @@ theorem canonicalProjMotive_subst {ζ : Sigs} (E : Env ζ) {ℓ n m : Nat} {ι :
       · have hpw : (fun p => (ps p).wk.subst (Subst.lift σ)) = fun p => ((ps p).subst σ).wk :=
           funext fun p => Expr.wk_subst_lift σ (ps p)
         rw [derivedProjTerm_subst, canonicalOrdProjMotive_subst, hpw]
-        simp only [Expr.subst, Subst.lift_last]
-      · simp only [Expr.subst, Subst.lift_last]
+        dsimp only [Expr.subst]; rw [Subst.lift_last]
+      · dsimp only [Expr.subst]; rw [Subst.lift_last]
 
 theorem canonicalProjTerm_subst {ζ : Sigs} (E : Env ζ) {ℓ n m : Nat} {ι : IndSig}
     (η : Head ζ (.inductive ι)) (ηU : Head ζ (.inductive PUnit.sig))
@@ -1959,7 +1978,7 @@ theorem map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂} (pre : E�
       change (((E₁.get η).block.params{ls}).map pre.sigs).snoc ((Expr.ind η s ls Subst.id hi.elim).map pre.sigs) = _
       rw [Ctx.map_instL]
       refine congrArg₂ Tele.snoc rfl ?_
-      simp only [Expr.map, hpsId]
+      dsimp only [Expr.map]; rw [hpsId]
       congr 1; exact funext fun i => hi.elim i
     rw [hctx, hpsId] at hm
     exact hm
@@ -1992,8 +2011,8 @@ theorem map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂} (pre : E�
         funext w; cases w using Fin.lastCases with
         | last => simp [Subst.map, Subst.lift_last]
         | cast u => simp [Subst.map, Subst.lift_castSucc]
-      · simp only [projCaseMajor, Expr.map, CtorSig.caseParams_map, CtorSig.caseOrdinary_map,
-          CtorSig.caseRecursive_map, hpsId]
+      · dsimp only [projCaseMajor, Expr.map]
+        simp only [CtorSig.caseParams_map, CtorSig.caseOrdinary_map, CtorSig.caseRecursive_map, hpsId]
     have hrhs : (projCaseFieldType E₁ η s c ls Subst.id fieldIdx).map pre.sigs =
         projCaseFieldType E₂ (η.map pre.sigs) s c ls Subst.id fieldIdx := by
       cases fieldIdx with
@@ -2062,7 +2081,7 @@ theorem instL {ζ : Sigs} {E : Env ζ} {ℓ ℓ' : Nat} {ι : IndSig}
       change (((E.get η).block.params{ls}){σL}).snoc ((Expr.ind η s ls Subst.id hi.elim){σL}) = _
       rw [Ctx.instL_instL]
       refine congrArg₂ Tele.snoc rfl ?_
-      simp only [InstLevel.inst, Expr.instL]
+      dsimp only [InstLevel.inst, Expr.instL]
       congr 1; exact funext fun i => hi.elim i
     rw [hctx] at hm
     exact hm
@@ -2113,7 +2132,7 @@ theorem instL {ζ : Sigs} {E : Env ζ} {ℓ ℓ' : Nat} {ι : IndSig}
         | last => simp [InstLevel.inst, Subst.lift_last]
         | cast u => simp [InstLevel.inst, Subst.lift_castSucc, Expr.wk]
       · unfold projCaseMajor
-        simp only [InstLevel.inst, Expr.instL]
+        dsimp only [InstLevel.inst, Expr.instL]
         exact congr (congr (congrArg (Expr.ctor η s c (fun a => Level.inst σL (ls a))) hcp) hco) hcr
     have hrhs : (projCaseFieldType E η s c ls Subst.id fieldIdx){σL} =
         projCaseFieldType E η s c (fun j => (ls j){σL}) Subst.id fieldIdx := by
@@ -2162,7 +2181,7 @@ private theorem subst_motiveTyped {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : C
       have hv := hΓ'.var (Fin.last n)
       simp only [Subst.lift_last, Ctx.get_last, Expr.wk_subst_lift] at hv ⊢
       have heq : (Expr.ind η s ls Subst.id hi.elim).subst ps = .ind η s ls ps hi.elim := by
-        simp only [Expr.subst]; congr 1; exact funext fun i => hi.elim i
+        dsimp only [Expr.subst]; congr 1; exact funext fun i => hi.elim i
       rwa [heq]
     | cast p =>
       have hp := (Inductive.paramSubstEq hps p).wk (.ind η s ls ps hi.elim)
@@ -2292,7 +2311,7 @@ private theorem subst_caseEq {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Ctx ζ
           rw [Expr.wkN_eq_subst, Expr.wkN_eq_subst, Expr.wkN_eq_subst, Expr.subst_subst, Expr.subst_subst]
           rfl
         rw [hwk]
-    · simp only [projCaseMajor, Expr.subst]
+    · dsimp only [projCaseMajor, Expr.subst]
       rw [hcp, hco, hcr]
   have hrhs : (projCaseFieldType E η s c ls Subst.id fieldIdx).subst σ3 =
       projCaseFieldType E η s c ls ps fieldIdx := by
@@ -2341,7 +2360,7 @@ theorem generic_hasType {ζ : Sigs} {E : Env ζ} {ℓ : Nat} {ι : IndSig}
     have hv := hΓ₁.var (Fin.last ι.nparams)
     simp only [Ctx.get_last] at hv
     have heq : (Expr.ind η s ls Subst.id hi.elim).wk = .ind η s ls (fun p => (Subst.id p).wk) hi.elim := by
-      simp only [Expr.wk, Expr.wkFrom, Expr.rename]; congr 1; exact funext fun i => hi.elim i
+      dsimp only [Expr.wk, Expr.wkFrom, Expr.rename]; congr 1; exact funext fun i => hi.elim i
     rwa [heq] at hv
   have hmb₁ := h.subst_motiveTyped hΓ₁ hps₁
   have hcase₁ := h.subst_caseEq hE hΓ₁ hps₁
@@ -2381,7 +2400,7 @@ theorem congr {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Ctx ζ ℓ 0 n} {ι :
     .snoc hparams ⟨_, trivial, by simpa using hind⟩
   have hmajSub : E[Γ] ⊢ maj₁ ≡ maj₂ : (Expr.ind η s ls Subst.id hi.elim).subst ps₁ := by
     have heq : (Expr.ind η s ls Subst.id hi.elim).subst ps₁ = .ind η s ls ps₁ hi.elim := by
-      simp only [Expr.subst]; congr 1; exact funext fun i => hi.elim i
+      dsimp only [Expr.subst]; congr 1; exact funext fun i => hi.elim i
     rwa [heq]
   have hσ : E[Γ] ⊢ Subst.extend ps₁ maj₁ ≡ Subst.extend ps₂ maj₂ ⊣
       (E.get η).block.params{ls}.snoc (.ind η s ls Subst.id hi.elim) :=
@@ -2391,13 +2410,13 @@ theorem congr {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Ctx ζ ℓ 0 n} {ι :
       (.var (Fin.last ι.nparams))).subst (Subst.extend ps₁ maj₁) =
       canonicalProjTerm E η ηU s c hi ls v ps₁ fieldIdx maj₁ := by
     rw [canonicalProjTerm_subst]
-    simp only [Expr.subst, Subst.extend_last]
+    dsimp only [Expr.subst]; rw [Subst.extend_last]
     congr 1; funext p; simp [Subst.id]
   have heq₂ : (canonicalProjTerm E η ηU s c hi ls v (fun p => (Subst.id p).wk) fieldIdx
       (.var (Fin.last ι.nparams))).subst (Subst.extend ps₂ maj₂) =
       canonicalProjTerm E η ηU s c hi ls v ps₂ fieldIdx maj₂ := by
     rw [canonicalProjTerm_subst]
-    simp only [Expr.subst, Subst.extend_last]
+    dsimp only [Expr.subst]; rw [Subst.extend_last]
     congr 1; funext p; simp [Subst.id]
   have hty : (canonicalProjMotive E η ηU s c hi ls Subst.id fieldIdx).subst (Subst.extend ps₁ maj₁) =
       (canonicalProjMotive E η ηU s c hi ls ps₁ fieldIdx).inst maj₁ := by
@@ -2547,7 +2566,7 @@ theorem mk_of_earlier {ζ : Sigs} {E : Env ζ} {ℓ : Nat} {ι : IndSig}
           (Expr.ind η s ls Subst.id hi.elim).subst ((ι.ctors s c).caseParams Subst.id) := by
         have heq : (Expr.ind η s ls Subst.id hi.elim).subst ((ι.ctors s c).caseParams Subst.id) =
             .ind η s ls ((ι.ctors s c).caseParams Subst.id) hi.elim := by
-          simp only [Expr.subst]; congr 1; exact funext fun i => hi.elim i
+          dsimp only [Expr.subst]; congr 1; exact funext fun i => hi.elim i
         rwa [heq]
       exact SubstEq.extend hmajSub (Inductive.paramSubstEq hps_case)
     have h1 := hmotive.substitution hσ
@@ -2625,7 +2644,7 @@ theorem mk_of_earlier {ζ : Sigs} {E : Env ζ} {ℓ : Nat} {ι : IndSig}
             (.inl ⟨j.val, by omega⟩)
             (.var (Fin.last _))).subst (Subst.id.extend (projCaseMajor η s c ls Subst.id)) = _
         rw [canonicalProjTerm_subst]
-        simp only [Expr.subst, Subst.extend_last]
+        dsimp only [Expr.subst]; rw [Subst.extend_last]
         congr 1; funext p; exact Expr.inst_wk _ _
     rw [← hlhs] at hmain
     have hvEq : (((E.get η).block.ctors s c).ordinary f).level{ls} = v :=
@@ -2697,7 +2716,7 @@ theorem mk_of_earlier {ζ : Sigs} {E : Env ζ} {ℓ : Nat} {ι : IndSig}
             (.inl j)
             (.var (Fin.last _))).subst (Subst.id.extend (projCaseMajor η s c ls Subst.id)) = _
         rw [canonicalProjTerm_subst]
-        simp only [Expr.subst, Subst.extend_last]
+        dsimp only [Expr.subst]; rw [Subst.extend_last]
         congr 1; funext p; exact Expr.inst_wk _ _
     rw [← hlhs] at hmain
     have hvEq : u = v := TypeEq.sort_inj hE hΓcase (Defeq.uniqTy hE hΓcase hmain.left hmb_ty)

@@ -2,9 +2,10 @@ module
 
 public import Model.Inductive.FieldExchange
 public import Model.Inductive.Hosts
+public import SessionTheory.ListLemmas
 
 /-!
-# Exported facts about a block's rows (milestone 1c §1.2)
+# Exported facts about a block's rows
 
 `BlockShape` is the common shape of the rows of either layout (`BlockLayoutPos`,
 `BlockUnsafeLayout`): the formers at the first positions, the constructors in `Forall₂` with the
@@ -18,24 +19,6 @@ exported `BlockRows` lemmas (`fresh`, `reservedOK`, `kinds`, `not_quotient`, `pr
 namespace Model
 
 /-! ### List helpers -/
-
-theorem forall₂_mem_right {α β : Type _} {R : α → β → Prop} :
-    ∀ {l₁ : List α} {l₂ : List β}, List.Forall₂ R l₁ l₂ → ∀ {y : β}, y ∈ l₂ → ∃ x ∈ l₁, R x y
-  | _, _, .nil, _, hy => by cases hy
-  | _, _, .cons hxy hrest, _, hy => by
-    rcases List.mem_cons.mp hy with rfl | hy
-    · exact ⟨_, by simp, hxy⟩
-    · obtain ⟨x, hx, h⟩ := forall₂_mem_right hrest hy
-      exact ⟨x, List.mem_cons_of_mem _ hx, h⟩
-
-theorem forall₂_mem_left {α β : Type _} {R : α → β → Prop} :
-    ∀ {l₁ : List α} {l₂ : List β}, List.Forall₂ R l₁ l₂ → ∀ {x : α}, x ∈ l₁ → ∃ y ∈ l₂, R x y
-  | _, _, .nil, _, hx => by cases hx
-  | _, _, .cons hxy hrest, _, hx => by
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact ⟨_, by simp, hxy⟩
-    · obtain ⟨y, hy, h⟩ := forall₂_mem_left hrest hx
-      exact ⟨y, List.mem_cons_of_mem _ hy, h⟩
 
 theorem mem_take_drop_split {α : Type _} {l : List α} (n m : Nat) {x : α} (hx : x ∈ l) :
     x ∈ l.take n ∨ x ∈ (l.drop n).take m ∨ x ∈ l.drop (n + m) := by
@@ -104,7 +87,7 @@ theorem cases (h : BlockShape b rs nst) {r : Row} (hr : r ∈ rs) :
       ∃ p i m mi rules kk T, r.kind = .recursor p i m mi rules kk T) := by
   rcases mem_take_drop_split b.types.length (totalCtorsT b) hr with h1 | h2 | h3
   · exact Or.inl (h.mem_take h1)
-  · obtain ⟨⟨t, c⟩, hic, hsig, hk⟩ := forall₂_mem_right h.ctors h2
+  · obtain ⟨⟨t, c⟩, hic, hsig, hk⟩ := List.Forall₂.mem_right h.ctors _ h2
     simp only [List.mem_flatMap, List.mem_map, Prod.mk.injEq] at hic
     obtain ⟨t', ht', c', hc', rfl, rfl⟩ := hic
     exact Or.inr (Or.inl ⟨t', ht', c', hc', hsig, hk⟩)
@@ -133,7 +116,7 @@ theorem primary_mem (h : BlockShape b rs nst) :
   · have hic : (t, c) ∈ b.types.flatMap fun i => i.ctors.map (i, ·) := by
       simp only [List.mem_flatMap, List.mem_map]
       exact ⟨t, ht, c, hc, rfl⟩
-    obtain ⟨r, hr, hsig, _⟩ := forall₂_mem_left h.ctors hic
+    obtain ⟨r, hr, hsig, _⟩ := List.Forall₂.mem_left h.ctors hic
     rw [List.mem_map]
     exact ⟨r, List.mem_of_mem_drop (List.mem_of_mem_take hr), hsig.1.symm⟩
 
@@ -257,7 +240,7 @@ theorem blockLayoutPos_shape {rows₀ : List Row} {b : BlockDecl} {syn : BlockSy
 theorem blockUnsafeLayout_shape {b : BlockDecl} {rs : List Row} (hu : BlockUnsafeLayout b rs) :
     ∃ nst, BlockShape b rs nst := by
   obtain ⟨ps, nst, rec, refl, res, idxLs, hne, _, _, _, _, _, hlen, hform, hctor, hprimRec,
-    hauxRec⟩ := hu
+    hauxRec, -⟩ := hu
   have hbtPos : 0 < b.types.length := List.length_pos_of_ne_nil hne
   have hhead : b.types.head? = some (b.types[0]'hbtPos) := by
     rw [List.head?_eq_getElem?, List.getElem?_eq_getElem]
@@ -419,7 +402,18 @@ variable (ν : Renaming)
 
 private theorem fix (n : Name) (h : n ∈ fixedNames) : ν.f n = n := ν.fixed n h
 
-private theorem expectedType_rename (n : Name) (ps : List Name) :
+private theorem list_map_fixed : ∀ {l : List Name},
+    (∀ x ∈ l, x ∈ fixedNames) → l.map ν.f = l
+  | List.nil, _ => rfl
+  | x :: xs, h => by
+    simp only [List.map_cons, ν.fixed x (h x List.mem_cons_self),
+      list_map_fixed (fun y hy => h y (List.mem_cons_of_mem x hy))]
+
+private theorem expectedType_rename_of_eq {n : Name} {ps : List Name}
+    (h : n = `False ∨ n = `True ∨ n = `True.intro ∨ n = `Eq ∨ n = `Eq.refl ∨
+         n = `Nat ∨ n = `Nat.zero ∨ n = `Nat.succ ∨
+         n = `Bool ∨ n = `Bool.false ∨ n = `Bool.true ∨
+         n = `Nonempty ∨ n = `Nonempty.intro ∨ n = `Iff ∨ n = `Iff.intro) :
     (expectedType n ps).rename ν = expectedType n ps := by
   have hTrue := fix ν `True (by simp [fixedNames])
   have hEq := fix ν `Eq (by simp [fixedNames])
@@ -427,10 +421,54 @@ private theorem expectedType_rename (n : Name) (ps : List Name) :
   have hBool := fix ν `Bool (by simp [fixedNames])
   have hNonempty := fix ν `Nonempty (by simp [fixedNames])
   have hIff := fix ν `Iff (by simp [fixedNames])
-  have hQuot := fix ν `Quot (by simp [fixedNames])
-  have hQuotMk := fix ν `Quot.mk (by simp [fixedNames])
-  unfold expectedType
-  split <;> simp [Term.rename, hTrue, hEq, hNat, hBool, hNonempty, hIff, hQuot, hQuotMk]
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · cases ps <;> rfl
+  · cases ps <;> rfl
+  · cases ps with
+    | nil => change Term.const (ν.f `True) List.nil = Term.const `True List.nil; rw [hTrue]
+    | cons _ _ => rfl
+  · cases ps with
+    | nil => rfl
+    | cons u rest => cases rest <;> rfl
+  · cases ps with
+    | nil => rfl
+    | cons u rest =>
+      cases rest with
+      | nil =>
+        change Term.pi _ (Term.pi _ (Term.app (Term.app (Term.app (Term.const (ν.f `Eq) _) _) _) _)) = _
+        rw [hEq]; rfl
+      | cons _ _ => rfl
+  · cases ps <;> rfl
+  · cases ps with
+    | nil => change Term.const (ν.f `Nat) List.nil = Term.const `Nat List.nil; rw [hNat]
+    | cons _ _ => rfl
+  · cases ps with
+    | nil => change Term.pi (Term.const (ν.f `Nat) List.nil) (Term.const (ν.f `Nat) List.nil) = _; rw [hNat]; rfl
+    | cons _ _ => rfl
+  · cases ps <;> rfl
+  · cases ps with
+    | nil => change Term.const (ν.f `Bool) List.nil = Term.const `Bool List.nil; rw [hBool]
+    | cons _ _ => rfl
+  · cases ps with
+    | nil => change Term.const (ν.f `Bool) List.nil = Term.const `Bool List.nil; rw [hBool]
+    | cons _ _ => rfl
+  · cases ps with
+    | nil => rfl
+    | cons u rest => cases rest <;> rfl
+  · cases ps with
+    | nil => rfl
+    | cons u rest =>
+      cases rest with
+      | nil =>
+        change Term.pi _ (Term.pi _ (Term.app (Term.const (ν.f `Nonempty) _) _)) = _
+        rw [hNonempty]; rfl
+      | cons _ _ => rfl
+  · cases ps <;> rfl
+  · cases ps with
+    | nil =>
+      change Term.pi _ (Term.pi _ (Term.pi _ (Term.pi _ (Term.app (Term.app (Term.const (ν.f `Iff) List.nil) _) _)))) = _
+      rw [hIff]; rfl
+    | cons _ _ => rfl
 
 theorem isReservedName_cases {n : Name} (h : isReservedName n = true) :
     n = `Quot ∨ n = `Quot.mk ∨ n = `Quot.lift ∨ n = `Quot.ind ∨ n = `False ∨ n = `True ∨
@@ -454,8 +492,101 @@ theorem reservedOK_of_not_reserved {rows : List Row} {r : Row}
   rw [ite_eq_right (ne `Quot (by simp [isReservedName])), ite_eq_right (ne `Quot.mk (by simp [isReservedName])), ite_eq_right (ne `Quot.lift (by simp [isReservedName])), ite_eq_right (ne `Quot.ind (by simp [isReservedName])), ite_eq_right (ne `False (by simp [isReservedName])), ite_eq_right (ne `True (by simp [isReservedName])), ite_eq_right (ne `True.intro (by simp [isReservedName])), ite_eq_right (ne `Eq (by simp [isReservedName])), ite_eq_right (ne `Eq.refl (by simp [isReservedName])), ite_eq_right (ne `Nat (by simp [isReservedName])), ite_eq_right (ne `Nat.zero (by simp [isReservedName])), ite_eq_right (ne `Nat.succ (by simp [isReservedName])), ite_eq_right (ne `Bool (by simp [isReservedName])), ite_eq_right (ne `Bool.false (by simp [isReservedName])), ite_eq_right (ne `Bool.true (by simp [isReservedName])), ite_eq_right (ne `Nonempty (by simp [isReservedName])), ite_eq_right (ne `Nonempty.intro (by simp [isReservedName])), ite_eq_right (ne `Iff (by simp [isReservedName])), ite_eq_right (ne `Iff.intro (by simp [isReservedName])), ite_eq_right (ne `propext (by simp [isReservedName])), ite_eq_right (ne `Classical.choice (by simp [isReservedName])), ite_eq_right (ne `Quot.sound (by simp [isReservedName])), ite_eq_right (ne `Lean.trustCompiler (by simp [isReservedName]))]
   trivial
 
--- One closing tactic serves all 23 reserved names, each using a different subset of the facts.
-set_option linter.unusedSimpArgs false in
+private theorem reservedOK_rename_former_step {r : Row} {k np ni : Nat} {cs all : List Name}
+    (hcs : ∀ x ∈ cs, x ∈ fixedNames) (hall : ∀ x ∈ all, x ∈ fixedNames)
+    (htr : (expectedType r.name r.params).rename ν = expectedType r.name r.params)
+    (hok : r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = k ∧
+      (∃ rec refl res idx, r.kind = .former np ni cs rec refl 0 all res idx) ∧
+      r.type = expectedType r.name r.params) :
+    (r.rename ν).unsafeFlag = false ∧ (r.rename ν).partialFlag = false ∧
+      (r.rename ν).params.length = k ∧
+      (∃ rec refl res idx, (r.rename ν).kind = .former np ni cs rec refl 0 all res idx) ∧
+      (r.rename ν).type = expectedType r.name (r.rename ν).params := by
+  obtain ⟨h1, h2, h3, ⟨rec, refl, res, idx, hk'⟩, ht⟩ := hok
+  refine ⟨h1, h2, h3, ⟨rec, refl, res, idx, ?_⟩, ?_⟩
+  · change r.kind.rename ν = _
+    rw [hk']
+    simp only [Kind.rename]
+    congr 1
+    · exact list_map_fixed ν hcs
+    · exact list_map_fixed ν hall
+  · change r.type.rename ν = _
+    rw [ht, htr]
+    rfl
+
+private theorem reservedOK_rename_ctor_step {r : Row} {k : Nat} {ind : Name} {np nf : Nat}
+    (hind : ind ∈ fixedNames)
+    (htr : (expectedType r.name r.params).rename ν = expectedType r.name r.params)
+    (hok : r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = k ∧
+      r.kind = .ctor ind np nf ∧ r.type = expectedType r.name r.params) :
+    (r.rename ν).unsafeFlag = false ∧ (r.rename ν).partialFlag = false ∧
+      (r.rename ν).params.length = k ∧
+      (r.rename ν).kind = .ctor ind np nf ∧
+      (r.rename ν).type = expectedType r.name (r.rename ν).params := by
+  obtain ⟨h1, h2, h3, hk', ht⟩ := hok
+  refine ⟨h1, h2, h3, ?_, ?_⟩
+  · change r.kind.rename ν = _
+    rw [hk']
+    simp only [Kind.rename, ν.fixed ind hind]
+  · change r.type.rename ν = _
+    rw [ht, htr]
+    rfl
+
+private theorem reservedOK_rename_head {rows₁ rows₂ : List Row} {r : Row}
+    (hres : r.name = `Quot ∨ r.name = `Quot.mk ∨ r.name = `Quot.lift ∨ r.name = `Quot.ind ∨
+      r.name = `False ∨ r.name = `True ∨ r.name = `True.intro ∨
+      r.name = `Eq ∨ r.name = `Eq.refl ∨
+      r.name = `Nat ∨ r.name = `Nat.zero ∨ r.name = `Nat.succ)
+    (hfix : ν.f r.name = r.name)
+    (hkne : r.kind ≠ .axiom ∧ ∀ qk fam eqName, r.kind ≠ .quotient qk fam eqName)
+    (hok : ReservedOK rows₁ r) : ReservedOK rows₂ (r.rename ν) := by
+  have hn : (r.rename ν).name = r.name := hfix
+  rcases hres with h | h | h | h | h | h | h | h | h | h | h | h <;>
+  · unfold ReservedOK at hok ⊢
+    rw [h] at hok
+    rw [hn, h]
+    simp only [Lean.Name.str.injEq, String.reduceEq, and_false, reduceCtorEq, ↓reduceIte] at hok ⊢
+    first
+    | (obtain ⟨_, _, ⟨_, _, _, hq⟩⟩ := hok; exact absurd hq (hkne.2 _ _ _))
+    | (obtain ⟨h1, h2, h3, h4, h5⟩ := hok
+       have htr := expectedType_rename_of_eq ν (n := r.name) (ps := r.params) (by simp [h])
+       have hs := reservedOK_rename_former_step ν (by simp [fixedNames]) (by simp [fixedNames])
+         htr ⟨h1, h2, h3, h4, h ▸ h5⟩
+       exact ⟨hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, h ▸ hs.2.2.2.2⟩)
+    | (obtain ⟨h1, h2, h3, h4, h5⟩ := hok
+       have htr := expectedType_rename_of_eq ν (n := r.name) (ps := r.params) (by simp [h])
+       have hs := reservedOK_rename_ctor_step ν (by simp [fixedNames])
+         htr ⟨h1, h2, h3, h4, h ▸ h5⟩
+       exact ⟨hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, h ▸ hs.2.2.2.2⟩)
+
+private theorem reservedOK_rename_tail {rows₁ rows₂ : List Row} {r : Row}
+    (hres : r.name = `Bool ∨ r.name = `Bool.false ∨ r.name = `Bool.true ∨
+      r.name = `Nonempty ∨ r.name = `Nonempty.intro ∨
+      r.name = `Iff ∨ r.name = `Iff.intro ∨
+      r.name = `propext ∨ r.name = `Classical.choice ∨ r.name = `Quot.sound ∨
+      r.name = `Lean.trustCompiler)
+    (hfix : ν.f r.name = r.name)
+    (hkne : r.kind ≠ .axiom ∧ ∀ qk fam eqName, r.kind ≠ .quotient qk fam eqName)
+    (hok : ReservedOK rows₁ r) : ReservedOK rows₂ (r.rename ν) := by
+  have hn : (r.rename ν).name = r.name := hfix
+  rcases hres with h | h | h | h | h | h | h | h | h | h | h <;>
+  · unfold ReservedOK at hok ⊢
+    rw [h] at hok
+    rw [hn, h]
+    simp only [Lean.Name.str.injEq, String.reduceEq, and_false, reduceCtorEq, ↓reduceIte] at hok ⊢
+    first
+    | (obtain ⟨_, _, _, hq, _⟩ := hok; exact absurd hq hkne.1)
+    | (obtain ⟨h1, h2, h3, h4, h5⟩ := hok
+       have htr := expectedType_rename_of_eq ν (n := r.name) (ps := r.params) (by simp [h])
+       have hs := reservedOK_rename_former_step ν (by simp [fixedNames]) (by simp [fixedNames])
+         htr ⟨h1, h2, h3, h4, h ▸ h5⟩
+       exact ⟨hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, h ▸ hs.2.2.2.2⟩)
+    | (obtain ⟨h1, h2, h3, h4, h5⟩ := hok
+       have htr := expectedType_rename_of_eq ν (n := r.name) (ps := r.params) (by simp [h])
+       have hs := reservedOK_rename_ctor_step ν (by simp [fixedNames])
+         htr ⟨h1, h2, h3, h4, h ▸ h5⟩
+       exact ⟨hs.1, hs.2.1, hs.2.2.1, hs.2.2.2.1, h ▸ hs.2.2.2.2⟩)
+
 /-- A former, constructor or recursor row keeps `ReservedOK` under a renaming, against any rows. -/
 private theorem reservedOK_rename {rows₁ rows₂ : List Row} {r : Row}
     (hk : (∃ np ni cs rec refl nst all res idx, r.kind = .former np ni cs rec refl nst all res idx) ∨
@@ -474,30 +605,6 @@ private theorem reservedOK_rename {rows₁ rows₂ : List Row} {r : Row}
       cases hres'
   | true =>
     have hfix : ν.f r.name = r.name := ν.fixed _ (isReservedName_mem_fixedNames hres)
-    have hn : (r.rename ν).name = r.name := hfix
-    have f0 : ν.f `Quot = `Quot := ν.fixed _ (by simp [fixedNames])
-    have f1 : ν.f `Quot.mk = `Quot.mk := ν.fixed _ (by simp [fixedNames])
-    have f2 : ν.f `Quot.lift = `Quot.lift := ν.fixed _ (by simp [fixedNames])
-    have f3 : ν.f `Quot.ind = `Quot.ind := ν.fixed _ (by simp [fixedNames])
-    have f4 : ν.f `False = `False := ν.fixed _ (by simp [fixedNames])
-    have f5 : ν.f `True = `True := ν.fixed _ (by simp [fixedNames])
-    have f6 : ν.f `True.intro = `True.intro := ν.fixed _ (by simp [fixedNames])
-    have f7 : ν.f `Eq = `Eq := ν.fixed _ (by simp [fixedNames])
-    have f8 : ν.f `Eq.refl = `Eq.refl := ν.fixed _ (by simp [fixedNames])
-    have f9 : ν.f `Nat = `Nat := ν.fixed _ (by simp [fixedNames])
-    have f10 : ν.f `Nat.zero = `Nat.zero := ν.fixed _ (by simp [fixedNames])
-    have f11 : ν.f `Nat.succ = `Nat.succ := ν.fixed _ (by simp [fixedNames])
-    have f12 : ν.f `Bool = `Bool := ν.fixed _ (by simp [fixedNames])
-    have f13 : ν.f `Bool.false = `Bool.false := ν.fixed _ (by simp [fixedNames])
-    have f14 : ν.f `Bool.true = `Bool.true := ν.fixed _ (by simp [fixedNames])
-    have f15 : ν.f `Nonempty = `Nonempty := ν.fixed _ (by simp [fixedNames])
-    have f16 : ν.f `Nonempty.intro = `Nonempty.intro := ν.fixed _ (by simp [fixedNames])
-    have f17 : ν.f `Iff = `Iff := ν.fixed _ (by simp [fixedNames])
-    have f18 : ν.f `Iff.intro = `Iff.intro := ν.fixed _ (by simp [fixedNames])
-    have f19 : ν.f `propext = `propext := ν.fixed _ (by simp [fixedNames])
-    have f20 : ν.f `Classical.choice = `Classical.choice := ν.fixed _ (by simp [fixedNames])
-    have f21 : ν.f `Quot.sound = `Quot.sound := ν.fixed _ (by simp [fixedNames])
-    have f22 : ν.f `Lean.trustCompiler = `Lean.trustCompiler := ν.fixed _ (by simp [fixedNames])
     have hkne : r.kind ≠ .axiom ∧ ∀ qk fam eqName, r.kind ≠ .quotient qk fam eqName := by
       constructor
       · rcases hk with ⟨_, _, _, _, _, _, _, _, _, h⟩ | ⟨_, _, _, h⟩ | ⟨_, _, _, _, _, _, _, h⟩ <;>
@@ -505,31 +612,31 @@ private theorem reservedOK_rename {rows₁ rows₂ : List Row} {r : Row}
       · intro qk fam eqName
         rcases hk with ⟨_, _, _, _, _, _, _, _, _, h⟩ | ⟨_, _, _, h⟩ | ⟨_, _, _, _, _, _, _, h⟩ <;>
           rw [h] <;> nofun
-    have hty : ∀ n ps, r.type = expectedType n ps → (r.rename ν).type = expectedType n ps := by
-      intro n ps ht
-      change r.type.rename ν = _
-      rw [ht, expectedType_rename]
-    have hu : (r.rename ν).unsafeFlag = r.unsafeFlag := rfl
-    have hp : (r.rename ν).partialFlag = r.partialFlag := rfl
-    have hps : (r.rename ν).params = r.params := rfl
-    have hkr : (r.rename ν).kind = r.kind.rename ν := rfl
-    rcases isReservedName_cases hres with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h |
-      h | h | h | h | h | h | h | h <;>
-    · unfold ReservedOK at hok ⊢
-      rw [h] at hok
-      rw [hn, h]
-      simp only [Lean.Name.str.injEq, String.reduceEq, and_false, reduceCtorEq, ↓reduceIte] at hok ⊢
-      first
-      | (obtain ⟨_, _, ⟨_, _, _, hq⟩⟩ := hok; exact absurd hq (hkne.2 _ _ _))
-      | (obtain ⟨_, _, _, hq, _⟩ := hok; exact absurd hq hkne.1)
-      | (obtain ⟨h1, h2, h3, ⟨rec, refl, res, idx, hk'⟩, ht⟩ := hok
-         refine ⟨hu ▸ h1, hp ▸ h2, hps ▸ h3, ⟨rec, refl, res, idx, ?_⟩, hty _ _ (hps ▸ ht)⟩
-         rw [hkr, hk']
-         simp [Kind.rename, f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22])
-      | (obtain ⟨h1, h2, h3, hk', ht⟩ := hok
-         refine ⟨hu ▸ h1, hp ▸ h2, hps ▸ h3, ?_, hty _ _ (hps ▸ ht)⟩
-         rw [hkr, hk']
-         simp [Kind.rename, f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22])
+    rcases isReservedName_cases hres with h | h | h | h | h | h | h | h | h | h | h | h |
+      h | h | h | h | h | h | h | h | h | h | h
+    · exact reservedOK_rename_head ν (Or.inl h) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inl h)) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inl h))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inl h)))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))))) hfix hkne hok
+    · exact reservedOK_rename_head ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))))))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inl h) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inl h)) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inl h))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inr (Or.inl h)))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))))))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h)))))))))) hfix hkne hok
+    · exact reservedOK_rename_tail ν (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h)))))))))) hfix hkne hok
 
 end ReservedRename
 

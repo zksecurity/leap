@@ -1,7 +1,7 @@
 import Layered.Nbe.Sound.MetaleanHelpers
 
 /-!
-# Item 4 Per-Rule Preservation Proofs: Rescoped Checks & Bidirectional Checker
+# Per-Rule Preservation Proofs: Rescoped Checks & Bidirectional Checker
 
 Per-rule preservation proofs against the frozen `Judgments.lean` and `Motives.lean` at
 `db1a7b6e21`:
@@ -17,7 +17,7 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Kernel Metalean CategoryTheory
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele denoteCoord litC litN litL litS
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
    StageOwnerOK splitFields ExprDenotes UnivDenotes fixedSpellings)
 
 namespace Layered.Nbe.Sound
@@ -201,8 +201,8 @@ private theorem sound_convEta_core {W : World} {g : GenContextC} {Δ : Ctx}
     (ihDomP : SoundnessMotive W g Δ (.dom P dt))
     (ihCD1 : dirD = true → SoundnessMotive W g Δ (.conv dl dt))
     (ihCD2 : dirD = false → SoundnessMotive W g Δ (.conv dt dl))
-    (hσk : σ.Below k) (hneutk : (CVal.neutral h args).Below k) (_hPk : P.Below k)
-    (hdlk : dl.Below k) (_hdtk : dt.Below k)
+    (hσk : σ.Below k) (hneutk : (CVal.neutral h args).Below k)
+    (hdlk : dl.Below k)
     (ihAppL : SoundnessMotive W g Δ (.apply (.lam d σ b) (.rigidVar k dl) bl))
     (ihAppO : SoundnessMotive W g Δ (.apply (.neutral h args) (.rigidVar k dl) bo))
     (ihTL : SoundnessMotive W g (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl))
@@ -476,8 +476,8 @@ theorem sound_convEta {W : World} {g : GenContextC} {Δ : Ctx}
     (ihDomP : SoundnessMotive W g Δ (.dom P dt))
     (ihCD1 : dirD = true → SoundnessMotive W g Δ (.conv dl dt))
     (ihCD2 : dirD = false → SoundnessMotive W g Δ (.conv dt dl))
-    (hσk : σ.Below k) (hneutk : (CVal.neutral h args).Below k) (hPk : P.Below k)
-    (hdlk : dl.Below k) (hdtk : dt.Below k)
+    (hσk : σ.Below k) (hneutk : (CVal.neutral h args).Below k)
+    (hdlk : dl.Below k)
     (ihAppL : SoundnessMotive W g Δ (.apply (.lam d σ b) (.rigidVar k dl) bl))
     (ihAppO : SoundnessMotive W g Δ (.apply (.neutral h args) (.rigidVar k dl) bo))
     (ihTL : SoundnessMotive W g (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl))
@@ -489,7 +489,7 @@ theorem sound_convEta {W : World} {g : GenContextC} {Δ : Ctx}
     SoundnessMotive W g Δ (.conv (.lam d σ b) (.neutral h args)) := by
   intro L hL dep n Γ ρ e₁ e₂ T₁ T₂ hΓ hρ hloc hlamB hneutB hlamRep hneutRep he₁ he₂
   exact sound_convEta_core ihVT ihW hpi ihDomL ihDomP ihCD1 ihCD2
-    hσk hneutk hPk hdlk hdtk ihAppL ihAppO ihTL ihTB ihCT1 ihCT2 ihCB1 ihCB2
+    hσk hneutk hdlk ihAppL ihAppO ihTL ihTB ihCT1 ihCT2 ihCB1 ihCB2
     (fun _ hc => .inl hc) (fun _ hc => .inr (.inl hc)) (fun _ hc => .inr (.inr hc))
     hL dep Γ ρ e₁ e₂ T₁ T₂ hΓ hρ hloc hlamB hneutB hlamRep hneutRep he₁ he₂
 
@@ -504,8 +504,8 @@ theorem sound_convEtaR {W : World} {g : GenContextC} {Δ : Ctx}
     (ihDomP : SoundnessMotive W g Δ (.dom P dt))
     (ihCD1 : dirD = true → SoundnessMotive W g Δ (.conv dl dt))
     (ihCD2 : dirD = false → SoundnessMotive W g Δ (.conv dt dl))
-    (hσk : σ.Below k) (hneutk : (CVal.neutral h args).Below k) (hPk : P.Below k)
-    (hdlk : dl.Below k) (hdtk : dt.Below k)
+    (hσk : σ.Below k) (hneutk : (CVal.neutral h args).Below k)
+    (hdlk : dl.Below k)
     (ihAppL : SoundnessMotive W g Δ (.apply (.lam d σ b) (.rigidVar k dl) bl))
     (ihAppO : SoundnessMotive W g Δ (.apply (.neutral h args) (.rigidVar k dl) bo))
     (ihTL : SoundnessMotive W g (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl))
@@ -517,7 +517,7 @@ theorem sound_convEtaR {W : World} {g : GenContextC} {Δ : Ctx}
     SoundnessMotive W g Δ (.conv (.neutral h args) (.lam d σ b)) := by
   intro L hL dep n Γ ρ e₁ e₂ T₁ T₂ hΓ hρ hloc hneutB hlamB hneutRep hlamRep he₁ he₂
   have heq := sound_convEta_core ihVT ihW hpi ihDomL ihDomP ihCD1 ihCD2
-    hσk hneutk hPk hdlk hdtk ihAppL ihAppO ihTL ihTB ihCT1 ihCT2 ihCB1 ihCB2
+    hσk hneutk hdlk ihAppL ihAppO ihTL ihTB ihCT1 ihCT2 ihCB1 ihCB2
     (fun _ hc => .inl hc) (fun _ hc => .inr (.inr hc)) (fun _ hc => .inr (.inl hc))
     hL dep Γ ρ e₂ e₁ T₂ T₁ hΓ hρ hloc hlamB hneutB hlamRep hneutRep he₂ he₁
   exact Defeq.retype L.hE hΓ heq.symm he₁

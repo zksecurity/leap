@@ -15,7 +15,7 @@ theorem verifier_term_step {en : nbe.Engine} {t : term.Terms} {rows : U32 → Op
     (inv : Inv (natFree (engineWorld en)) G Δ en)
     (store : StoreOK en.t.u.levels en.t.scope) (levels : LevelArenaWF en.t.u.levels)
     (envOK : EnvOK en.t en.env en.context rows) (known : KnownOK en.env en.context en.known)
-    (nodes : NodeOverlayOK en) (declMeta : DeclMetaClassAgrees en.decl_meta en.env)
+    (nodes : NodeOverlayOK en) (declMeta : DeclMetaAgrees en.decl_meta en.env)
     (store' : StoreOK t.u.levels t.scope) (levels' : LevelArenaWF t.u.levels)
     (growN : TermArenasExtend en.t.scope t.scope)
     (growL : ArenaExtends en.t.u.levels t.u.levels) (inst : InstOK en.t) (inst' : InstOK t) :

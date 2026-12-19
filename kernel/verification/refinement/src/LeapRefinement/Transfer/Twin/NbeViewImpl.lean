@@ -244,7 +244,6 @@ theorem nbe.Engine.constant_src {self : nbe.Engine} {n : U32} {levels : nbe.List
     {q rest : Cursor pureSignature} {r : nbe.V × nbe.Engine}
     (hfm : ∀ fm, (alloc.sync.Arc.deref self.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
-    (hnames : ArenaWF self.env.names)
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.constant self n levels).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.constant self n levels).entry q = ok (r, rest)) :
@@ -253,10 +252,10 @@ theorem nbe.Engine.constant_src {self : nbe.Engine} {n : U32} {levels : nbe.List
   unfold nbe.Engine.constant
   obtain ⟨a, h1, h⟩ := body_bind_lift_ok h
   rw [h1]
-  first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+  rw [bind_ok]
   obtain ⟨a1, h2, h⟩ := body_bind_lift_ok h
   rw [h2]
-  first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+  rw [bind_ok]
   cases a1 with
   | none =>
     dsimp only at h ⊢
@@ -266,10 +265,10 @@ theorem nbe.Engine.constant_src {self : nbe.Engine} {n : U32} {levels : nbe.List
     obtain ⟨u0, hu0⟩ := body_prefix _ _ hcd
     have hqm : AllReplies (LegalReply pureClosures own) mid2 := allReplies_suffix (hu0 ▸ hq)
     rw [hcd']
-    first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+    rw [bind_ok]
     obtain ⟨a3, h3, h⟩ := body_bind_lift_ok h
     rw [h3]
-    first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+    rw [bind_ok]
     obtain ⟨a4, mid4, hcl, h⟩ := body_bind_ok h
     have henv : a3.env = self.env := by
       unfold nbe.Engine.view at h3
@@ -287,11 +286,214 @@ theorem nbe.Engine.constant_src {self : nbe.Engine} {n : U32} {levels : nbe.List
       exact hfm'
     have hcl' : nbe.View.class a3 n = ok a4 := nbe.View.class_src hfm'' hqm hcl
     rw [hcl']
-    first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+    rw [bind_ok]
     exact (body_lift_ok h).1
   | some val =>
     dsimp only at h ⊢
     exact (body_lift_ok h).1
+
+/-- Replay the application spine once its arguments spill out of the inline buffer. -/
+theorem nbe.View.peel_apps_from_loop0_loop0_src {self : nbe.View} {t : term.Terms}
+    {s : nbe.Store} {e : env.Environment} {k : nbe.Known} {head : U32} {spill : alloc.vec.Vec U32}
+    (wf : ArenaWF t.scope.packed)
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : U32 × alloc.vec.Vec U32 × scope_backend.PackedNode}
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from_loop0_loop0 self t s e k head spill).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from_loop0_loop0 self t s e k head spill).entry q =
+        ok (r, rest)) :
+    nbe.View.peel_apps_from_loop0_loop0 self t s e k head spill = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from_loop0_loop0.eq_body] at h
+  refine Body.mutual_spec
+    (spec := fun (_ : Unit) (p : nbe.View × term.Terms × nbe.Store × env.Environment × nbe.Known ×
+        U32 × alloc.vec.Vec U32) (start : Cursor pureSignature)
+        (out : U32 × alloc.vec.Vec U32 × scope_backend.PackedNode) (_ : Cursor pureSignature) =>
+      ArenaWF p.2.1.scope.packed → AllReplies (LegalReply pureClosures own) start →
+        nbe.View.peel_apps_from_loop0_loop0 p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2.1
+          p.2.2.2.2.2.2 = ok out)
+    _ ?_ () (self, t, s, e, k, head, spill) q r rest h wf hq
+  intro _ ⟨view, terms, store, ev, known, id, buf⟩ callCore ih start out finish run wf legal
+  dsimp only at run wf ⊢
+  rw [Kernel.nbe.View.peel_apps_from_loop0_loop0.eq_def]
+  obtain ⟨node, afterRead, readRun, tailRun⟩ := bind_body_ok run
+  have nodeEq : nbe.View.impl.packed { view with t := terms, s := store, env := ev, known } id = ok node :=
+    nbe.View.impl.packed_src wf legal readRun
+  obtain ⟨kind, kindEq, tailRun⟩ := bind_lift_ok tailRun
+  obtain ⟨done, doneEq, tailRun⟩ := bind_lift_ok tailRun
+  rw [nodeEq, bind_ok, kindEq, bind_ok, doneEq, bind_ok]
+  by_cases notApp : done = true
+  · rw [ite_eq_left notApp]
+    exact (MBody.evalWith_lift_ok ((evalWith_dite_pos notApp).symm.trans tailRun)).1
+  · rw [ite_eq_right notApp]
+    replace tailRun := (evalWith_dite_neg notApp).symm.trans tailRun
+    obtain ⟨⟨fn, arg⟩, binaryEq, tailRun⟩ := bind_lift_ok tailRun
+    obtain ⟨spillNext, spillEq, tailRun⟩ := bind_lift_ok tailRun
+    rw [binaryEq, bind_ok]
+    dsimp! (config := {zeta := true, iota := true, proj := true}) only
+    rw [spillEq, bind_ok]
+    obtain ⟨_, readPrefix⟩ := body_prefix _ _ readRun
+    exact ih () (view, terms, store, ev, known, fn, spillNext) afterRead out finish
+      (MBody.evalWith_call_ok tailRun) wf (allReplies_suffix (readPrefix ▸ legal))
+
+private abbrev PeelOutput :=
+  U32 × scope_backend.PackedNode × Slice U32 × Array U32 16#usize × alloc.vec.Vec U32
+
+/-- Replay the inline application spine and the transfer to the spill buffer. -/
+theorem nbe.View.peel_apps_from_loop0_src {self : nbe.View} {t : term.Terms}
+    {s : nbe.Store} {e : env.Environment} {k : nbe.Known} {head : U32}
+    {n : Usize} {buf : Array U32 16#usize} {spill : alloc.vec.Vec U32}
+    (wf : ArenaWF t.scope.packed)
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : U32 × scope_backend.PackedNode × Slice U32 × Array U32 16#usize × alloc.vec.Vec U32}
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from_loop0 self t s e k head n buf spill).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from_loop0 self t s e k head n buf spill).entry q =
+        ok (r, rest)) :
+    nbe.View.peel_apps_from_loop0 self t s e k head n buf spill = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from_loop0.eq_body] at h
+  refine Body.mutual_spec
+    (spec := fun (_ : Unit) (p : nbe.View × term.Terms × nbe.Store × env.Environment × nbe.Known ×
+        U32 × Usize × Array U32 16#usize × alloc.vec.Vec U32) (start : Cursor pureSignature)
+        (out : PeelOutput) (_ : Cursor pureSignature) =>
+      ArenaWF p.2.1.scope.packed → AllReplies (LegalReply pureClosures own) start →
+        nbe.View.peel_apps_from_loop0 p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2.1
+          p.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.2 = ok out)
+    _ ?_ () (self, t, s, e, k, head, n, buf, spill) q r rest h wf hq
+  intro _ ⟨view, terms, store, ev, known, id, offset, inlineBuf, spillBuf⟩ callCore ih start out finish run wf legal
+  dsimp only at run wf ⊢
+  rw [Kernel.nbe.View.peel_apps_from_loop0.eq_def]
+  obtain ⟨node, afterRead, readRun, tailRun⟩ := bind_body_ok run
+  have nodeEq : nbe.View.impl.packed { view with t := terms, s := store, env := ev, known } id = ok node :=
+    nbe.View.impl.packed_src wf legal readRun
+  obtain ⟨kind, kindEq, tailRun⟩ := bind_lift_ok tailRun
+  obtain ⟨done, doneEq, tailRun⟩ := bind_lift_ok tailRun
+  rw [nodeEq, bind_ok, kindEq, bind_ok, doneEq, bind_ok]
+  by_cases notApp : done = true
+  · rw [ite_eq_left notApp]
+    exact (MBody.evalWith_lift_ok ((evalWith_dite_pos notApp).symm.trans tailRun)).1
+  · rw [ite_eq_right notApp]
+    replace tailRun := (evalWith_dite_neg notApp).symm.trans tailRun
+    obtain ⟨⟨fn, arg⟩, binaryEq, tailRun⟩ := bind_lift_ok tailRun
+    rw [binaryEq, bind_ok]
+    dsimp! (config := {zeta := true, iota := true, proj := true}) only
+    obtain ⟨_, readPrefix⟩ := body_prefix _ _ readRun
+    have legalRead := allReplies_suffix (readPrefix ▸ legal)
+    by_cases full : offset = nbe.SPINE
+    · rw [ite_eq_left full]
+      replace tailRun := (evalWith_dite_pos full).symm.trans tailRun
+      obtain ⟨slice, sliceEq, tailRun⟩ := bind_lift_ok tailRun
+      obtain ⟨spilled, spilledEq, tailRun⟩ := bind_lift_ok tailRun
+      obtain ⟨out, _, spillRun, doneRun⟩ := bind_body_ok tailRun
+      have spillEq : nbe.View.peel_apps_from_loop0_loop0 view terms store ev known id spilled = ok out :=
+        nbe.View.peel_apps_from_loop0_loop0_src wf legalRead spillRun
+      rw [sliceEq, bind_ok, spilledEq, bind_ok, spillEq, bind_ok]
+      exact (MBody.evalWith_lift_ok doneRun).1
+    · rw [ite_eq_right full]
+      replace tailRun := (evalWith_dite_neg full).symm.trans tailRun
+      obtain ⟨inlineNext, inlineEq, tailRun⟩ := bind_lift_ok tailRun
+      obtain ⟨offsetNext, offsetEq, tailRun⟩ := bind_lift_ok tailRun
+      rw [inlineEq, bind_ok, offsetEq, bind_ok]
+      exact ih () (view, terms, store, ev, known, fn, offsetNext, inlineNext, spillBuf) afterRead out finish
+        (MBody.evalWith_call_ok tailRun) wf legalRead
+
+/-- Replay the application spine traversal, preserving both the inline and spill writebacks. -/
+theorem nbe.View.peel_apps_from_src {self : nbe.View} {e : U32}
+    {n : Usize} {buf : Array U32 16#usize} {spill : alloc.vec.Vec U32}
+    (wf : ArenaWF self.t.scope.packed)
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {r : (U32 × scope_backend.PackedNode × Slice U32) × (Array U32 16#usize × alloc.vec.Vec U32)}
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from self e n buf spill).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from self e n buf spill).entry q = ok (r, rest)) :
+    nbe.View.peel_apps_from self e n buf spill = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.View.peel_apps_from.eq_body] at h
+  unfold nbe.View.peel_apps_from
+  obtain ⟨out, _, loopRun, tailRun⟩ := body_bind_ok h
+  have loopEq : nbe.View.peel_apps_from_loop0 self self.t self.s self.env self.known e n buf spill = ok out :=
+    nbe.View.peel_apps_from_loop0_src wf hq loopRun
+  rw [loopEq, bind_ok]
+  exact (body_lift_ok tailRun).1
+
+private abbrev AbsentArgumentsLoopState :=
+  nbe.Engine × term.Terms × env.Environment × synthetic.Context × nbe.Store × alloc.vec.Vec U32 ×
+  alloc.vec.Vec (U32 × Option U32) × alloc.vec.Vec (U32 × U32) × table.Table nbe.V × table.Table nbe.V ×
+  alloc.vec.Vec (Option nbe.V) × U32 × Bool × nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Option U32 ×
+  U32 × U32 × U32 × limits.Budget × nbe.reduction.Admission × Bool × U32 ×
+  alloc.vec.Vec nbe.reduction.Evaluation × Option U32 × Bool × Option nbe.Failure × U32 × I32
+
+private noncomputable def absentArgumentsLoop : AbsentArgumentsLoopState → Result (U32 × I32)
+  | (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3, b2, a, b3, i4, v4, o2,
+      b4, o3, body, arity) =>
+    nbe.Engine.absent_arguments_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4
+      o2 b4 o3 body arity
+
+
+/-- A returning pure run of `Engine::absent_arguments`'s first loop on a cursor of legal replies gives the source
+equation: it walks the packed-node spine from `body` while each node is an application, one `impl::packed` read per
+step, and returns the last head with its arity. -/
+theorem nbe.Engine.absent_arguments_loop0_src {self : nbe.Engine} {t : term.Terms} {e : env.Environment}
+    {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32} {v1 : alloc.vec.Vec (U32 × Option U32)}
+    {v2 : alloc.vec.Vec (U32 × U32)} {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)}
+    {i : U32} {b : Bool} {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native}
+    {o1 : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool}
+    {i4 : U32} {v4 : alloc.vec.Vec nbe.reduction.Evaluation} {o2 : Option U32} {b4 : Bool}
+    {o3 : Option nbe.Failure} {body : U32} {arity : I32}
+    (wf : ArenaWF t.scope.packed)
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : U32 × I32}
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_arguments_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1
+        n o1 i1 i2 i3 b2 a b3 i4 v4 o2 b4 o3 body arity).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_arguments_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1
+        n o1 i1 i2 i3 b2 a b3 i4 v4 o2 b4 o3 body arity).entry q = ok (r, rest)) :
+    nbe.Engine.absent_arguments_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4
+      o2 b4 o3 body arity = ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_arguments_loop0.eq_body] at h
+  refine Body.mutual_spec
+    (spec := fun (_ : Unit) (p : AbsentArgumentsLoopState) (start : Cursor pureSignature) (out : U32 × I32)
+        (_ : Cursor pureSignature) =>
+      ArenaWF p.2.1.scope.packed → AllReplies (LegalReply pureClosures own) start →
+        absentArgumentsLoop p = ok out)
+    _ ?_ () (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3, b2, a, b3, i4, v4,
+      o2, b4, o3, body, arity) q r rest h wf hq
+  intro _ ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3, b2, a, b3, i4, v4, o2,
+    b4, o3, body, arity⟩ callCore ih start out finish run wf legal
+  dsimp only at run wf ⊢
+  rw [absentArgumentsLoop]
+  rw [Kernel.nbe.Engine.absent_arguments_loop0.eq_def]
+  by_cases small : arity < 64#i32
+  · simp only [small, ↓reduceIte]
+    replace run := (evalWith_dite_pos small).symm.trans run
+    obtain ⟨view, hview, run⟩ := bind_lift_ok run
+    have viewTerms : view.t = t := by
+      have ht := hview
+      unfold nbe.Engine.view at ht
+      cases Result.ok_injective ht
+      rfl
+    rw [hview, bind_ok]
+    obtain ⟨node, afterRead, readRun, run⟩ := bind_body_ok run
+    have nodeEq : nbe.View.impl.packed view body = ok node :=
+      nbe.View.impl.packed_src (viewTerms ▸ wf) legal readRun
+    obtain ⟨kind, hkind, run⟩ := bind_lift_ok run
+    obtain ⟨ne, hne, run⟩ := bind_lift_ok run
+    rw [nodeEq, bind_ok, hkind, bind_ok, hne, bind_ok]
+    by_cases notLam : ne = true
+    · rw [ite_eq_left notLam]
+      exact (MBody.evalWith_lift_ok ((evalWith_dite_pos notLam).symm.trans run)).1
+    · rw [ite_eq_right notLam]
+      replace run := (evalWith_dite_neg notLam).symm.trans run
+      obtain ⟨⟨_, body1⟩, hbinary, run⟩ := bind_lift_ok run
+      obtain ⟨arity1, harity, run⟩ := bind_lift_ok run
+      rw [hbinary, bind_ok, harity]
+      change Std.bind (Result.ok arity1) (fun i5 =>
+          nbe.Engine.absent_arguments_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4
+            v4 o2 b4 o3 body1 i5) = Result.ok out
+      rw [bind_ok]
+      obtain ⟨_, readPrefix⟩ := body_prefix _ _ readRun
+      exact ih () (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3, b2, a, b3, i4,
+        v4, o2, b4, o3, body1, arity1) afterRead out finish (MBody.evalWith_call_ok run) wf
+        (allReplies_suffix (readPrefix ▸ legal))
+  · simp only [small, ↓reduceIte]
+    exact (MBody.evalWith_lift_ok ((evalWith_dite_neg small).symm.trans run)).1
 
 end Leap.Host.Transfer
 

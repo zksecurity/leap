@@ -129,17 +129,83 @@ theorem Compatible.of_isBottom_right {a b : Shape Γ₁} (σ : Γ₂ ⟶ Γ₁)
     (h : Basis.IsBottom b) : Compatible σ a b :=
   (Compatible.of_isBottom_left σ h).symm
 
+private theorem Compatible.reindexHom_tm {σ₁ : Γ₂ ⟶ Γ₁} {σ₂ : Γ₃ ⟶ Γ₂} (x : Tm_ Γ₁) :
+    (Tm E ℓ).map σ₂.op ((Tm E ℓ).map σ₁.op x) = (Tm E ℓ).map (σ₂ ≫ σ₁).op x :=
+  (Functor.map_comp_apply (Tm E ℓ) σ₁.op σ₂.op x).symm
+
+private theorem Compatible.reindexHom_pair {σ₁ : Γ₂ ⟶ Γ₁} {σ₂ : Γ₃ ⟶ Γ₂} (x : Ty.Pair Γ₁) :
+    (Ty.pairPresheaf E ℓ).map σ₂.op ((Ty.pairPresheaf E ℓ).map σ₁.op x) =
+      (Ty.pairPresheaf E ℓ).map (σ₂ ≫ σ₁).op x :=
+  (Functor.map_comp_apply (Ty.pairPresheaf E ℓ) σ₁.op σ₂.op x).symm
+
+private theorem Compatible.isBottom_reindexHom_of (σ₁ : Γ₂ ⟶ Γ₁) (x : Shape Γ₁) {y : Shape Γ₂}
+    (h : x.reindexHom σ₁ = y) : Basis.IsBottom y ↔ Basis.IsBottom x :=
+  h ▸ Basis.IsBottom.map_iff _ _
+
 theorem Compatible.reindexHom_iff (σ₁ : Γ₂ ⟶ Γ₁) (a b : Shape Γ₁) (σ₂ : Γ₃ ⟶ Γ₂) :
     Compatible σ₂ (a.reindexHom σ₁) (b.reindexHom σ₁) ↔ Compatible (σ₂ ≫ σ₁) a b := by
   induction a generalizing b Γ₃ with
-  | ind _ _ ih =>
+  | bot => cases b <;> exact Iff.rfl
+  | sort r =>
     cases b with
-    | ind _ _ =>
+    | bot => exact Iff.rfl
+    | sort r' => exact Iff.rfl
+    | _ => exact or_congr (isBottom_reindexHom_of σ₁ _ rfl) (isBottom_reindexHom_of σ₁ _ rfl)
+  | forallE label a k names ins outs ih ihi iho =>
+    cases b with
+    | bot => exact Iff.rfl
+    | forallE label' a' k' names' ins' outs' =>
+      refine and_congr ?_ (and_congr (ih a' σ₂) ?_)
+      · simp only [reindexHom_pair]
+      · refine forall_congr' fun i => forall_congr' fun j =>
+          forall_congr' fun Γ₄ => forall_congr' fun σ₃ => ?_
+        have hcomp : (σ₃ ≫ σ₂) ≫ σ₁ = σ₃ ≫ (σ₂ ≫ σ₁) := Category.assoc _ _ _
+        refine imp_congr ?_ (imp_congr ?_ ?_)
+        · simp only [reindexHom_tm, hcomp]
+        · simpa only [hcomp] using ihi i (ins' j) (σ₃ ≫ σ₂)
+        · simpa only [hcomp] using iho i (outs' j) (σ₃ ≫ σ₂)
+    | _ => exact or_congr (isBottom_reindexHom_of σ₁ _ rfl) (isBottom_reindexHom_of σ₁ _ rfl)
+  | lam k names ins outs ihi iho =>
+    cases b with
+    | bot => exact Iff.rfl
+    | lam k' names' ins' outs' =>
+      refine forall_congr' fun i => forall_congr' fun j =>
+        forall_congr' fun Γ₄ => forall_congr' fun σ₃ => ?_
+      have hcomp : (σ₃ ≫ σ₂) ≫ σ₁ = σ₃ ≫ (σ₂ ≫ σ₁) := Category.assoc _ _ _
+      refine imp_congr ?_ (imp_congr ?_ ?_)
+      · simp only [reindexHom_tm, hcomp]
+      · simpa only [hcomp] using ihi i (ins' j) (σ₃ ≫ σ₂)
+      · simpa only [hcomp] using iho i (outs' j) (σ₃ ≫ σ₂)
+    | _ => exact or_congr (isBottom_reindexHom_of σ₁ _ rfl) (isBottom_reindexHom_of σ₁ _ rfl)
+  | ind code ctorTypes ih =>
+    cases b with
+    | bot => exact Iff.rfl
+    | ind code' ctorTypes' =>
       refine and_congr ?_
-        (forall_congr' fun c => forall_congr' fun c' => imp_congr Iff.rfl (ih c _ _))
-      simp! [reindexHom, IndCode.map]
-    | _ => simp! [reindexHom, map, IndCode.map, QuotCode.map]
-  | _ => cases b <;> simp! [reindexHom, map, IndCode.map, QuotCode.map, *]
+        (forall_congr' fun c => forall_congr' fun c' => imp_congr Iff.rfl (ih c (ctorTypes' c') σ₂))
+      simp only [IndCode.map, reindexHom_tm]
+    | _ => exact or_congr (isBottom_reindexHom_of σ₁ _ rfl) (isBottom_reindexHom_of σ₁ _ rfl)
+  | ctor head names fields ih =>
+    cases b with
+    | bot => exact Iff.rfl
+    | ctor head' names' fields' =>
+      refine or_congr (isBottom_reindexHom_of σ₁ _ rfl) (or_congr (isBottom_reindexHom_of σ₁ _ rfl) ?_)
+      refine and_congr Iff.rfl (forall_congr' fun i => forall_congr' fun j => imp_congr Iff.rfl ?_)
+      refine and_congr ?_ (ih i (fields' j) σ₂)
+      simp only [reindexHom_tm]
+    | _ => exact or_congr (isBottom_reindexHom_of σ₁ _ rfl) (isBottom_reindexHom_of σ₁ _ rfl)
+  | quot code =>
+    cases b with
+    | bot => exact Iff.rfl
+    | quot code' => simp only [reindexHom, map, Compatible, QuotCode.map, reindexHom_tm]
+    | _ => exact or_congr (isBottom_reindexHom_of σ₁ _ rfl) (isBottom_reindexHom_of σ₁ _ rfl)
+  | quotMk η name value ih =>
+    cases b with
+    | bot => exact Iff.rfl
+    | quotMk η' name' value' =>
+      refine and_congr Iff.rfl (and_congr ?_ (ih value' σ₂))
+      simp only [reindexHom_tm]
+    | _ => exact or_congr (isBottom_reindexHom_of σ₁ _ rfl) (isBottom_reindexHom_of σ₁ _ rfl)
 
 mutual
 

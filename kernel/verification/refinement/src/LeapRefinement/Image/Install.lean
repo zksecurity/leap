@@ -1,6 +1,7 @@
 module
 
 public import LeapRefinement.Image.FreezeThaw
+public import LeapRefinement.Terms.MapBacking
 
 /-!
 # The declaration map's shape across local changes
@@ -87,38 +88,6 @@ elab "flat_leaves" : tactic => leafRun (do
     | exact absurd (Result.ok_injective h) (by simp))))
 
 end
-
-theorem map_insert_flat {K V : Type} {hh : core.hash.Hash K} {he : core.cmp.Eq K}
-    {hs : Kernel.storage.StableHash K} {hc : core.clone.Clone K} {pr : Kernel.storage.PageRecord (K × V)}
-    {m m' : Kernel.storage.Map K V} {k : K} {v : V}
-    (h : Kernel.storage.Map.insert hh he hs hc pr m k v = Result.ok m') : m'.flat = m.flat := by
-  unfold Kernel.storage.Map.insert at h
-  obtain ⟨s, hsv, h⟩ := bind_eq_ok h
-  cases s with
-  | inl u => dsimp only at h; flat_leaves
-  | inr m0 =>
-    have e := Result.ok_injective h
-    subst e
-    clear h
-    have h := hsv
-    clear hsv
-    flat_leaves
-
-theorem map_remove_flat {K V : Type} {hh : core.hash.Hash K} {he : core.cmp.Eq K}
-    {hs : Kernel.storage.StableHash K} {hc : core.clone.Clone K} {pr : Kernel.storage.PageRecord (K × V)}
-    {m m' : Kernel.storage.Map K V} {k : K} {b : Bool}
-    (h : Kernel.storage.Map.remove hh he hs hc pr m k = Result.ok (b, m')) : m'.flat = m.flat := by
-  unfold Kernel.storage.Map.remove at h
-  obtain ⟨s, hsv, h⟩ := bind_eq_ok h
-  cases s with
-  | inl u => dsimp only at h; flat_leaves
-  | inr p =>
-    have e := Result.ok_injective h
-    subst e
-    clear h
-    have h := hsv
-    clear hsv
-    flat_leaves
 
 theorem map_rollback_flat {K V : Type} {hh : core.hash.Hash K} {he : core.cmp.Eq K}
     {hs : Kernel.storage.StableHash K} {hc : core.clone.Clone K} {m m' : Kernel.storage.Map K V}

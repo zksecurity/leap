@@ -7,7 +7,7 @@ public import Metalean.Checker.Value.PartialHead
 /-!
 # Closed checks to open rules, Peano typing, and substitution instantiation helpers
 
-Milestone 1b §§2 & 3.2: `pi_wkClosed_apps_congr`, `rule_of_closed`, `inst_of_closed`,
+`pi_wkClosed_apps_congr`, `rule_of_closed`, `inst_of_closed`,
 `peano_of_typing`, `ReservedNatBool.peano`/`bools`, `opEq_lift_nat`/`bool`, and `inst0`..`inst6`.
 -/
 
@@ -45,7 +45,7 @@ private theorem pi_wkClosed_apps_congr_aux {ζ : Sigs} {E : Env ζ} {ℓ n k : N
       rw [hget, Expr.wk_subst] at hw
       exact hw
     have hfn := ih (.forallE t ret) (fun p : Fin m => xs p.castSucc) hΔ₀ hPiRet hf hxs0
-    simp only [Expr.subst] at hfn
+    rw [Expr.subst_forallE] at hfn
     have hlast : E[Γ] ⊢ xs (Fin.last m) :
         t.subst (fun w : Var (0 + m) => xs (⟨w.val, by omega⟩ : Fin m).castSucc) := by
       have hw := hxs (Fin.last (0 + m))

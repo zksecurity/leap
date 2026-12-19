@@ -224,7 +224,7 @@ def SafeBlockRefs (s : parse.Input) (rows : U32 → Option env.Decl) : Prop :=
 structure SavedMark where
   inpC : parse.Input
   cp : parse.transaction.Checkpoint
-  tokenId : TokenId
+  tokenId : Leap.Statement.TokenId
   e0 : env.Environment
   rowsC : U32 → Option env.Decl
 
@@ -245,6 +245,8 @@ structure RepRows (s : parse.Input) (k : K) (g : RepGhost) : Prop where
   sound : ∀ h raw, g.rows h = some raw → ∃ r ∈ allRows k.entries, DenotesRow s raw r
   identityOK : DeclIdentityOK s k.entries g.rows
   safeBlockRefs : SafeBlockRefs s g.rows
+  strLitSafe : ∀ r ∈ logical k.entries, Model.RowHasStrTree r →
+    ∀ nm ∈ Model.strLitNames, nm ∈ (logical k.entries).map (·.name)
 
 /-- `g.marks` and `k.marks` have the same length, each saved cut is bounded by `k.entries.length`,
 cuts are non-increasing (`k.marks.Pairwise (· ≥ ·)`), the `i`-th saved checkpoint carries `RepRows`
@@ -281,8 +283,10 @@ def JobBodyMatches (s : parse.Input) (job : parse.Job) : Decl → Prop
 
 /-- `s.jobs`, in order, are the unchecked deferred entries of `k`; each job's row, value, and
 theorem flag match its entry's declaration; every constant mentioned by its declaration is
-installed in `k.entries.take idx`; and `job.context` resolves each kernel spelling to the row of
-that name among `k.entries.take idx` (or none), covering `e.spelled`. -/
+installed in `k.entries.take idx`; every captured spelling in `job.context` denotes an installed
+prior row at its exact spelling text; `e.spelled` agrees with `job.context` on `Model.fixedNames`;
+and demanded fixed literal/constructor support for `Nat`/`Bool` parents and cone or declaration
+literals is present in `e.spelled` and `logical (k.entries.take idx)`. -/
 structure RepJobsModel (s : parse.Input) (k : K) (g : RepGhost) : Prop where
   lenEq : s.jobs.val.length = (deferredIndices k.entries).length
   entries : ∀ (j : Nat) (hj : j < s.jobs.val.length),
@@ -294,13 +298,22 @@ structure RepJobsModel (s : parse.Input) (k : K) (g : RepGhost) : Prop where
       JobBodyMatches s job e.decl ∧
       (∀ n ∈ e.decl.mentions, n ∈ (allRows (k.entries.take idx)).map (·.name)) ∧
       (∀ text, SpellingText text → ∀ h,
-        synthetic.resolve s.env job.context text = Result.ok (some h) ↔
+        synthetic.resolve s.env job.context text = Result.ok (some h) →
           ∃ nm, DenotesName s h nm ∧ arenaCell s.env.names h.val = some text ∧
             nm ∈ (allRows (k.entries.take idx)).map (·.name)) ∧
-      (∀ nm, nm ∈ e.spelled ↔
+      (∀ nm, nm ∈ Model.fixedNames → (nm ∈ e.spelled ↔
         ∃ text h, SpellingText text ∧
           synthetic.resolve s.env job.context text = Result.ok (some h) ∧
-          DenotesName s h nm)
+          DenotesName s h nm)) ∧
+      let before := k.entries.take idx
+      let C := Model.cone e.spelled before e.decl e.rows
+      let Ready (sp : Name) : Prop := sp ∈ e.spelled ∧ ∃ r ∈ logical before, r.name = sp
+      (Ready `Nat → Ready `Nat.zero ∧ Ready `Nat.succ) ∧
+      (Ready `Bool → Ready `Bool.true ∧ Ready `Bool.false) ∧
+      (((∃ r ∈ C, Model.RowHasNatTree r) ∨ Model.DeclHasNatTree e.decl) →
+        ∀ sp ∈ Model.natLitNames, Ready sp) ∧
+      (((∃ r ∈ C, Model.RowHasStrTree r) ∨ Model.DeclHasStrTree e.decl) →
+        ∀ sp ∈ Model.strLitNames, Ready sp)
 
 /-! ### Core denotation and model-coupling lemmas -/
 
@@ -512,6 +525,20 @@ theorem DenotesName.inj {s : parse.Input} (hnk : NameKeysOK s.env)
     cases num_bigint.biguint.BigUint.ext hkv
     exact hsame _ _ _ hk hk'
 
+/-- `DenotesName` carries `List.Nodup` from interned name handles to model names under
+`NameKeysOK s.env`. -/
+theorem DenotesName.nodup {s : parse.Input} (hnk : NameKeysOK s.env)
+    {xs : List U32} {ys : List Name}
+    (h : List.Forall₂ (DenotesName s) xs ys) (hnd : xs.Nodup) : ys.Nodup := by
+  induction h with
+  | nil => exact List.nodup_nil
+  | @cons a nm as_ ns ha tail ih =>
+    obtain ⟨hnot, hrest⟩ := List.nodup_cons.mp hnd
+    refine List.nodup_cons.mpr ⟨?_, ih hrest⟩
+    intro hmem
+    obtain ⟨w, hw, hnm⟩ := List.Forall₂.mem_right tail nm hmem
+    exact hnot (DenotesName.inj hnk ha hnm ▸ hw)
+
 /-- Proof idea: structural induction on `h`, using `NamesPrefix` cell preservation. -/
 theorem DenotesName.mono {s₀ s : parse.Input} (hext : ArenasExtend s₀ s)
     {n : U32} {nm : Name} (h : DenotesName s₀ n nm) : DenotesName s n nm := by
@@ -687,7 +714,7 @@ theorem RepRows.of_arenasExtend {s₀ s : parse.Input} {k : K} {g : RepGhost}
     (hext : ArenasExtend s₀ s) (hEnv : EnvRows s.env g.rows) (h : RepRows s₀ k g) :
     RepRows s k g := by
   refine ⟨hEnv, ?_, ?_, h.identityOK.of_arenasExtend hext,
-    h.safeBlockRefs.of_arenasExtend hext ?_⟩
+    h.safeBlockRefs.of_arenasExtend hext ?_, h.strLitSafe⟩
   · intro r hr
     obtain ⟨n, raw, hn, hd⟩ := h.complete r hr
     exact ⟨n, raw, hn, DenotesRow.mono hext hd⟩
@@ -707,7 +734,9 @@ theorem RepRows.of_flushed {s : parse.Input} {k : K} {g : RepGhost}
     simp only [K.flushed, allRows, List.flatMap_map]
   have hmem : ∀ e ∈ k.entries, ∃ e' ∈ k.flushed.entries, e'.decl = e.decl :=
     fun e he => ⟨{ e with checked := true }, List.mem_map_of_mem he, rfl⟩
-  refine ⟨h.envRows, hall ▸ h.complete, hall ▸ h.sound, ?_, h.safeBlockRefs⟩
+  have hlog : logical k.flushed.entries = logical k.entries := by
+    simp only [logical, K.flushed, List.flatMap_map]
+  refine ⟨h.envRows, hall ▸ h.complete, hall ▸ h.sound, ?_, h.safeBlockRefs, hlog ▸ h.strLitSafe⟩
   intro n d hd
   have hid := h.identityOK n d hd
   revert hid
@@ -765,9 +794,9 @@ theorem RepMarksModel.cons {k : K} {g : RepGhost} {m : SavedMark}
   · intro i hi
     cases i with
     | zero =>
-      obtain ⟨a, b, c, d, e⟩ := hrows
+      obtain ⟨a, b, c, d, e, f⟩ := hrows
       simp only [List.getElem_cons_zero, List.take_length]
-      exact ⟨a, b, c, d, e⟩
+      exact ⟨a, b, c, d, e, f⟩
     | succ i => exact hmarks.markRows i (by simpa using hi)
   · intro i hi
     cases i with
@@ -845,8 +874,8 @@ theorem RepMarksModel.rollback_rows {s' : parse.Input} {k : K} {m : SavedMark}
   subst hmk hk
   have h0 : RepRows m.inpC ⟨es.take cut, [], false⟩ ⟨m.rowsC, []⟩ :=
     hmarks.markRows 0 (by simp)
-  obtain ⟨a, b, c, d, e⟩ := RepRows.of_arenasExtend hext hEnv h0
-  exact ⟨a, b, c, d, e⟩
+  obtain ⟨a, b, c, d, e, f⟩ := RepRows.of_arenasExtend hext hEnv h0
+  exact ⟨a, b, c, d, e, f⟩
 
 /-- `RepMarksModel` is restored for all outer marks `ms`/`cuts` on rollback to the top saved
 mark `m`, because `markDesc` gives `c ≤ cut` for every `c ∈ cuts` so

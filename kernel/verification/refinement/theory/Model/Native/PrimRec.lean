@@ -5,7 +5,7 @@ public import Model.Native.ClosedRule
 /-!
 # Primitive-recursive native `Nat` operations
 
-Milestone 1b §§5.1–5.3: `AddSch`, `SubSch`, `BeqSch`, `BleSch`, `PowerSch`, `ShlSch`, `ShrSch`
+`AddSch`, `SubSch`, `BeqSch`, `BleSch`, `PowerSch`, `ShlSch`, `ShrSch`
 (and their `ClosedCheck` counterparts) and evaluation lemmas `add_eval`, `pred_eval`, `sub_eval`,
 `beq_eval`, `ble_eval`, `power_eval`, `mul_eval`, `pow_eval`, `shl_eval`, `shr_eval`.
 -/
@@ -178,10 +178,10 @@ theorem add_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {add : Expr ζ 0 0}
   | succ b ih =>
     have hstep : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ add (P.lit a) (P.lit (b + 1)) ≡
         .app P.succ (ap₂ add (P.lit a) (P.lit b)) : P.nat := by
-      simpa [Peano.lit, numeral, Expr.subst] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_var] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
     have hsucc : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app P.succ (ap₂ add (P.lit a) (P.lit b)) ≡
         .app P.succ (P.lit (a + b)) : P.nat := by
-      simpa [Expr.subst] using inst1 h.succCongr ih
+      simpa [Expr.subst_app, Expr.subst_var] using inst1 h.succCongr ih
     exact hstep.trans hsucc
 
 theorem pred_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {sub pred : Expr ζ 0 0}
@@ -189,12 +189,12 @@ theorem pred_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {sub pred : Expr ζ 0 0
     (hx : E[(.nil : Ctx ζ 0 0 0)] ⊢ x ≡ P.lit a : P.nat) :
     E[(.nil : Ctx ζ 0 0 0)] ⊢ .app pred x ≡ P.lit (Nat.pred a) : P.nat := by
   have hcongr : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app pred x ≡ .app pred (P.lit a) : P.nat := by
-    simpa [Expr.subst] using inst1 h.predCongr hx
+    simpa [Expr.subst_app, Expr.subst_var] using inst1 h.predCongr hx
   cases a with
   | zero =>
     exact hcongr.trans (by simpa [Peano.lit, numeral] using inst0 h.predBase)
   | succ a =>
-    exact hcongr.trans (by simpa [Peano.lit, numeral, Expr.subst] using inst1 h.predStep (P.lit_ty a))
+    exact hcongr.trans (by simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_var] using inst1 h.predStep (P.lit_ty a))
 
 theorem sub_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {sub pred : Expr ζ 0 0}
     (h : SubSch P sub pred) : NatEq P sub Nat.sub := by
@@ -205,7 +205,7 @@ theorem sub_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {sub pred : Expr ζ 0 0}
   | succ b ih =>
     have hstep : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ sub (P.lit a) (P.lit (b + 1)) ≡
         .app pred (ap₂ sub (P.lit a) (P.lit b)) : P.nat := by
-      simpa [Peano.lit, numeral, Expr.subst] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_var] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
     exact hstep.trans (pred_eval h ih)
 
 theorem beq_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {beq : Expr ζ 0 0}
@@ -218,16 +218,16 @@ theorem beq_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {beq : Ex
     | zero =>
       simpa [Peano.lit, numeral, Bools.lit] using inst0 h.zeroZero
     | succ b =>
-      simpa [Peano.lit, numeral, Bools.lit, Expr.subst] using inst1 h.zeroSucc (P.lit_ty b)
+      simpa [Peano.lit, numeral, Bools.lit, Expr.subst_app, Expr.subst_var] using inst1 h.zeroSucc (P.lit_ty b)
   | succ a ih =>
     intro b
     cases b with
     | zero =>
-      simpa [Peano.lit, numeral, Bools.lit, Expr.subst] using inst1 h.succZero (P.lit_ty a)
+      simpa [Peano.lit, numeral, Bools.lit, Expr.subst_app, Expr.subst_var] using inst1 h.succZero (P.lit_ty a)
     | succ b =>
       have hstep : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ beq (P.lit (a + 1)) (P.lit (b + 1)) ≡
           ap₂ beq (P.lit a) (P.lit b) : Bl.bool := by
-        simpa [Peano.lit, numeral, Expr.subst] using inst2 h.succSucc (P.lit_ty a) (P.lit_ty b)
+        simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_var] using inst2 h.succSucc (P.lit_ty a) (P.lit_ty b)
       have heq : ((a + 1) == (b + 1)) = (a == b) := by simp
       dsimp only
       rw [heq]
@@ -244,11 +244,11 @@ theorem ble_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {ble : Ex
     intro b
     cases b with
     | zero =>
-      simpa [Peano.lit, numeral, Bools.lit, Expr.subst] using inst1 h.succZero (P.lit_ty a)
+      simpa [Peano.lit, numeral, Bools.lit, Expr.subst_app, Expr.subst_var] using inst1 h.succZero (P.lit_ty a)
     | succ b =>
       have hstep : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ ble (P.lit (a + 1)) (P.lit (b + 1)) ≡
           ap₂ ble (P.lit a) (P.lit b) : Bl.bool := by
-        simpa [Peano.lit, numeral, Expr.subst] using inst2 h.succSucc (P.lit_ty a) (P.lit_ty b)
+        simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_var] using inst2 h.succSucc (P.lit_ty a) (P.lit_ty b)
       have hle : decide (a + 1 ≤ b + 1) = decide (a ≤ b) := by simp
       dsimp only
       rw [hle]
@@ -268,7 +268,7 @@ theorem power_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {op stepOp : Expr ζ 0
     rw [hSucc]
     have h1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ op (P.lit a) (P.lit (b + 1)) ≡
         ap₂ stepOp (ap₂ op (P.lit a) (P.lit b)) (P.lit a) : P.nat := by
-      simpa [Peano.lit, numeral, Expr.subst] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_var] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
     have h2 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ stepOp (ap₂ op (P.lit a) (P.lit b)) (P.lit a) ≡
         ap₂ stepOp (P.lit (f a b)) (P.lit a) : P.nat := by
       simpa using inst2 h.stepCongr ih (P.litTy a)
@@ -291,7 +291,7 @@ theorem shl_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {shl mul : Expr ζ 0 0}
   | succ b ih =>
     have h1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ shl (P.lit a) (P.lit (b + 1)) ≡
         ap₂ shl (ap₂ mul (P.lit 2) (P.lit a)) (P.lit b) : P.nat := by
-      simpa [Peano.lit, numeral, Expr.subst] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_var] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
     have h2 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ shl (ap₂ mul (P.lit 2) (P.lit a)) (P.lit b) ≡
         ap₂ shl (P.lit (2 * a)) (P.lit b) : P.nat := by
       simpa using inst2 h.opCongr (hmul 2 a) (P.litTy b)
@@ -306,7 +306,7 @@ theorem shr_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {shr div : Expr ζ 0 0}
   | succ b ih =>
     have h1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ shr (P.lit a) (P.lit (b + 1)) ≡
         ap₂ div (ap₂ shr (P.lit a) (P.lit b)) (P.lit 2) : P.nat := by
-      simpa [Peano.lit, numeral, Expr.subst] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_var] using inst2 h.step (P.lit_ty a) (P.lit_ty b)
     have h2 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ div (ap₂ shr (P.lit a) (P.lit b)) (P.lit 2) ≡
         ap₂ div (P.lit (Nat.shiftRight a b)) (P.lit 2) : P.nat := by
       simpa using inst2 h.divCongr ih (P.litTy 2)

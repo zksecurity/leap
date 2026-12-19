@@ -71,5 +71,5 @@ pub fn observations() {
     println!("writer\t{POSITION}\texample : {POSITION} writerSeekProbe 0 = ok (.Ok {pos}#u64, {}) := by rfl", sink.0);
     let error = sink.stream_position().unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
-    println!("writer\t{POSITION}\texample : {POSITION} writerSeekProbe 1 = ok (.Err flat.unexpectedEofError, {}) := by rfl", sink.0);
+    println!("writer\t{POSITION}\texample : {POSITION} writerSeekProbe 1 = ok (.Err alloc.io.read.readExactEof, {}) := by rfl", sink.0);
 }

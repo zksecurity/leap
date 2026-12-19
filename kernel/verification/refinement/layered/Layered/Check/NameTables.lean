@@ -1,3 +1,4 @@
+import Layered.Check.EnvBacking
 import Layered.Check.EnvInvariant
 import SessionTheory.Heads
 
@@ -10,10 +11,6 @@ open Aeneas Aeneas.Std Result Kernel Leap.EndStatement Leap.Refinement.Terms
 namespace Layered.Check
 
 deriving instance DecidableEq for env.NameKey
-
-theorem nameKey_clone (k : env.NameKey) : env.NameKey.Insts.CoreCloneClone.clone k = Result.ok k := by
-  cases k <;> simp [env.NameKey.Insts.CoreCloneClone.clone, lift, alloc.sync.Arc.clone,
-    core.clone.impls.CloneU32.clone]
 
 /-- The interned name of a structural key. -/
 noncomputable def internGet (ev : env.Environment) (k : env.NameKey) : Result (Option U32) :=

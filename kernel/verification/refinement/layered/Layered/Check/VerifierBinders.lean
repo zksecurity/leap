@@ -85,7 +85,7 @@ structure VerifierState (rows : U32 → Option env.Decl) (G : Ghost) (Δ : Ctx) 
   inst : InstOK en.t
   envOK : EnvOK en.t en.env en.context rows
   known : KnownOK en.env en.context en.known
-  declMeta : DeclMetaClassAgrees en.decl_meta en.env
+  declMeta : DeclMetaAgrees en.decl_meta en.env
   noNodes : en.packed.val = [] ∧ en.extra.val = []
   noLocals : en.locals.val = []
 
@@ -100,22 +100,23 @@ theorem verifier_state_new {t : term.Terms} {ev : env.Environment} {ctx : synthe
     verifier_engine_inv store levels inst envOK known resolutions call
   unfold nbe.Engine.without_native at call
   obtain ⟨s, -, call⟩ := bind_eq_ok call
+  obtain ⟨_, -, call⟩ := bind_eq_ok call
   obtain ⟨en1, hnew, call⟩ := bind_eq_ok call
   obtain ⟨b, -, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
   obtain ⟨het, heenv, hectx, hkn, hpk, hex, hloc, -⟩ := engine_new_fields hnew
   have hkn' : en1.known = kn := Result.ok_injective (hkn.symm.trans known)
   refine ⟨G, Δ, ⟨inv, ?_, ?_, ?_, ?_, ?_,
-    (engine_new_declMetaClass envOK.table envOK.quotKind hnew : DeclMetaClassAgrees en1.decl_meta en1.env), ⟨hpk, hex⟩, hloc⟩, hp, hu, hpa, hdep, hctx0, het, heenv, hectx, hkn'⟩
-  · show StoreOK en1.t.u.levels en1.t.scope
+    (engine_new_declMetaAgrees envOK.table envOK.quotKind hnew : DeclMetaAgrees en1.decl_meta en1.env), ⟨hpk, hex⟩, hloc⟩, hp, hu, hpa, hdep, hctx0, het, heenv, hectx, hkn'⟩
+  · change StoreOK en1.t.u.levels en1.t.scope
     rw [het]; exact store
-  · show LevelArenaWF en1.t.u.levels
+  · change LevelArenaWF en1.t.u.levels
     rw [het]; exact levels
-  · show InstOK en1.t
+  · change InstOK en1.t
     rw [het]; exact inst
-  · show EnvOK en1.t en1.env en1.context rows
+  · change EnvOK en1.t en1.env en1.context rows
     rw [het, heenv, hectx]; exact envOK
-  · show KnownOK en1.env en1.context en1.known
+  · change KnownOK en1.env en1.context en1.known
     rw [heenv, hectx, hkn']; exact resolutions.knownOK
 
 theorem VerifierState.empty_table {rows G Δ en} (state : VerifierState rows G Δ en) :

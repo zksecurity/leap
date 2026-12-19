@@ -19,7 +19,7 @@ namespace Layered.Check
 theorem Unannotates.lit {unary binary : List (Option U32)} {r r' : RawTerm} (h : Unannotates unary binary r r')
     {g : LitGate} : (RawHasLit g r' → RawHasLit g r) ∧ ∀ i, RawFree r' i → RawFree r i := by
   induction h with
-  | refl => exact ⟨id, fun _ h => h⟩
+  | done _ _ => exact ⟨id, fun _ h => h⟩
   | unary _ _ ih => exact ⟨fun h => .inr (ih.1 h), fun i h => .inr (ih.2 i h)⟩
   | binary _ _ ih => exact ⟨fun h => .inl (.inr (ih.1 h)), fun i h => .inl (.inr (ih.2 i h))⟩
 
@@ -148,7 +148,7 @@ theorem litWorld_of_rows {en : nbe.Engine} {ctx : synthetic.Context} {rows : U32
   refine ⟨hclosed n d d.ty hd (List.mem_cons_self ..) (hE.tyClosed n d hd), fun v hints hk => ?_,
     fun np ni nm nmin rules k ind hk r hr => ?_⟩
   · change d.kind = _ at hk
-    exact hclosed n d v hd (by simp [declRoots, hk]) (hE.valueClosed n d v hints hd hk)
+    exact hclosed n d v hd (by simp [declRoots, hk]) (hE.valueClosed n d v hints hd hk).toTermClosed
   · change d.kind = _ at hk
     exact hclosed n d r.rhs hd (by simp [declRoots, hk]; exact .inr ⟨r, hr, rfl⟩)
       (hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hr)

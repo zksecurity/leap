@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # kernel-arena/elab-ab.sh OUT [ROUNDS] [BASE]: leap-side elaboration + kernel-worker A/B gate for
 # kernel changes that touch memory, stores, caches, the evaluator, the term store, or the ingest path.
-# Run on a pool VM from a checkout outside ~/kp-wt/:
-#   bench/remote/remote-run submit -- bash bench/kernel-arena/elab-ab.sh OUT [ROUNDS] [BASE]
+# Run on a pool VM from a checkout outside ~/code/leap-kernel-worktrees/:
+#   bash bench/kernel-arena/elab-ab.sh OUT [ROUNDS] [BASE]   (on a VM)
 #
 # Fixed workload (two suites, both built over the published CompPoly dependency set with cold page cache
 # into per-side isolated LEAP_BUILD_CACHE and HOME/.cache/leap directories):
@@ -29,6 +29,7 @@
 # grow by up to 10%). The cold line also reports the sum of `dependency snapshot prepared:` and
 # `dependencies loaded:` instructions per side.
 set -euo pipefail
+"$(dirname "$(readlink -f "$0")")/../vm-only.sh" kernel-arena/elab-ab.sh || exit 2
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 rounds=${2:-3}
@@ -36,7 +37,7 @@ tree=$(git rev-parse --show-toplevel)
 base=$(git -C "$tree" rev-parse "${3:-$(git -C "$tree" merge-base HEAD origin/main)}")
 cand=$(git -C "$tree" rev-parse HEAD)
 s=${SCRATCH:-$HOME/code/leap-scratch}
-image=$tree/elab/lean-meta/.lake/build/lib/lean
+image=$tree/leap/lean-meta/.lake/build/lib/lean
 
 source "$tree/bench/lean-version.sh"
 LEAN="$HOME/.elan/toolchains/$LEAN_ELAN/bin/lean"
@@ -71,18 +72,19 @@ rm -rf "$work"
 mkdir -p "$work/bin" "$work/base-src" "$work/base-target"
 
 # Build candidate (ensure up-to-date)
-(cd "$tree/elab" && cargo build --release -q) > "$out/build-cand.log" 2>&1
-cp "$tree/elab/target/release/leap-elab" "$work/bin/cand"
+(cd "$tree/leap" && cargo build --release -q) > "$out/build-cand.log" 2>&1
+cp "$tree/leap/target/release/leap-elab" "$work/bin/cand"
 
 # Build base from scratch with identical release profile in /var/tmp
 git -C "$tree" archive "$base" | tar -x -C "$work/base-src"
-(cd "$work/base-src/elab" && CARGO_TARGET_DIR="$work/base-target" cargo build --release -q) > "$out/build-base.log" 2>&1
+base_crate=$([ -f "$work/base-src/leap/Cargo.toml" ] && echo leap || echo elab)
+(cd "$work/base-src/$base_crate" && CARGO_TARGET_DIR="$work/base-target" cargo build --release -q) > "$out/build-base.log" 2>&1
 cp "$work/base-target/release/leap-elab" "$work/bin/base"
 rm -rf "$work/base-src" "$work/base-target"
 sha256sum "$work/bin/base" "$work/bin/cand" > "$out/binaries.sha256"
 
 # Resolve published CompPoly toolchain + dependency set (identical to bench/validate-builds.sh)
-tc_name=$(python3 -B "$tree/bench/remote/leapmeta-key.py" dir "$cand")
+tc_name=$(python3 -B "$tree/bench/leapmeta-key.py" dir "$cand")
 [ -s "$s/deps/leap/$tc_name/format" ] || { echo "elab-ab: missing toolchain deps/leap/$tc_name" >&2; exit 1; }
 deps=$(SCRATCH=$s "$tree/bench/project-set.sh" "$tree" comppoly)
 stock_lean_path=$(cat "$s/verif-elab/comppoly-env/lean-path.txt")
@@ -189,7 +191,7 @@ run_one() {
 for side in base cand; do
   mkdir -p "$work/cache-$side" "$work/home-$side/.cache"
   [ -d "$HOME/.elan" ] && ln -sfn "$HOME/.elan" "$work/home-$side/.elan"
-  LEAP_TOOLCHAIN="$s/deps/leap/$tc_name" "$tree/elab/native.sh" "$work/bin/$side" > "$out/native-$side.log" 2>&1
+  LEAP_TOOLCHAIN="$s/deps/leap/$tc_name" "$tree/leap/native.sh" "$work/bin/$side" > "$out/native-$side.log" 2>&1
 done
 mkdir -p "$work/home-prep/.cache"
 [ -d "$HOME/.elan" ] && ln -sfn "$HOME/.elan" "$work/home-prep/.elan"

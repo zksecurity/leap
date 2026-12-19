@@ -45,12 +45,12 @@ theorem register_artifact_keeps_view_fields {before after : parse.Input} {key di
   rw [hv]
   exact (register_view_fields registered).1
 
-private theorem replayed_quotient_publication_frame {input after : parse.Input} {row : env.Decl} {display : U32}
-    (call : quotient.check_replayed input row display = Result.ok (.Ok (), after)) :
-    Layered.Check.DeclsKept input.env after.env ∧ after.views = input.views ∧ queuedWork after = queuedWork input := by
-  unfold quotient.check_replayed at call
+private theorem replayed_quotient_publication_frame {cfg : limits.Config} {input after : parse.Input} {row : env.Decl} {display : U32}
+    (call : quotientReplayedAt cfg input row display = Result.ok (.Ok (), after)) :
+    Layered.Check.DeclsKept input.env after.env ∧ after.views = input.views ∧ replayControlFields after = replayControlFields input := by
+  unfold quotientReplayedAt at call
   cases kind : row.kind <;> simp only [kind] at call
-  all_goals try (simp at call)
+  all_goals simp at call
   case Quot k =>
     simp only [lift, bind_ok] at call
     iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
@@ -164,12 +164,12 @@ private theorem partial_registration_outputs {block : BlockReader} {number : U32
         Result.ok (result, tail) → tail = reader ∧ result.env = input.env ∧
         moduleViewFields result.views = moduleViewFields input.views ∧
         OwnerRegistrations iter.iter.val input.views result.views ∧
-        result.t = input.t ∧ queuedWork result = queuedWork input := by
+        result.t = input.t ∧ replayControlFields result = replayControlFields input := by
   partial_induct parse.artifact.decls.BlockReader.read_block_loop0_loop0
   intro loop ih iter input result tail call
   dsimp only at call
   obtain ⟨⟨entry, remaining⟩, step, call⟩ := bind_eq_ok call
-  rcases Layered.Check.enumIntoIter_next step with ⟨rfl, empty⟩ | ⟨_, key, rfl, order⟩
+  rcases Layered.Check.enumIntoIter_next_count step with ⟨rfl, empty⟩ | ⟨key, rfl, order, -⟩
   · cases Result.ok_injective call
     exact ⟨rfl, rfl, rfl, empty.symm ▸ .nil, rfl, rfl⟩
   · open_publication call
@@ -195,7 +195,7 @@ private theorem insert_registration_outputs {directory : Directory} {reader : Re
         Result.ok result → insertCursor result = reader ∧
         (∀ out tail, result ≠ .inr (.Ok (), out, tail)) ∧
         (∀ out tail, result = .inl (out, tail) →
-          OwnerRegistrations (declarations.val.reverse.map env.Decl.name) input.views out.views ∧ out.t = input.t ∧ queuedWork out = queuedWork input) := by
+          OwnerRegistrations (declarations.val.reverse.map env.Decl.name) input.views out.views ∧ out.t = input.t ∧ replayControlFields out = replayControlFields input) := by
   partial_induct parse.artifact.decls.BlockReader.read_block_loop0_loop1
   intro loop ih declarations input index result call
   dsimp only at call
@@ -229,15 +229,11 @@ private theorem insert_registration_outputs {directory : Directory} {reader : Re
       have returned := register_artifact_keeps_input registered
       have views : inserted.views = input.views := by rw [insertFrame]
       have insertedT : inserted.t = input.t := by rw [insertFrame]
-      have insertedJobs : queuedWork inserted = queuedWork input := by
-        change inserted.jobs = input.jobs
-        rw [insertFrame]
+      have insertedControl : replayControlFields inserted = replayControlFields input := by rw [insertFrame]
       have nextT : registeredInput.t = inserted.t := by rw [returned]
-      have nextJobs : queuedWork registeredInput = queuedWork inserted := by
-        change _ = inserted.jobs
-        rw [returned]
+      have nextControl : replayControlFields registeredInput = replayControlFields inserted := by rw [returned]
       exact ⟨views ▸ OwnerRegistrations.artifact_cons (before := inserted) registered registrations,
-        terms.trans (nextT.trans insertedT), work.trans (nextJobs.trans insertedJobs)⟩
+        terms.trans (nextT.trans insertedT), work.trans (nextControl.trans insertedControl)⟩
 
 private abbrev PartialNameMap :=
   core.iter.adapters.map.Map (core.slice.iter.Iter env.Decl)
@@ -325,7 +321,7 @@ private theorem partial_definition_list :
       exact ⟨(row, decodedValue) :: remaining, by simpa [List.append_assoc] using content,
         pending.symm ▸ .cons ⟨rfl, hints, kind⟩ restPaired⟩
 
-private theorem partial_definitions_in_order {declarations : alloc.vec.Vec env.Decl}
+theorem partial_definitions_in_order {declarations : alloc.vec.Vec env.Decl}
     {m : PartialDefinitionMap} {defs : alloc.vec.Vec (env.Decl × U32)}
     (sourceAt : m.iter = declarations)
     (collected : core.iter.traits.iterator.Iterator.collect.default partialDefinitionIterator
@@ -354,31 +350,179 @@ inductive BlockPublication (input output : parse.Input) (group : Group)
       (saved : moduleViewFields output.views = moduleViewFields checked.views)
       (owners : OwnerRegistrations (declarations.val.map env.Decl.name) checked.views output.views)
       (terms : output.t = checked.t)
-      (work : queuedWork output = queuedWork checked) :
+      (work : replayControlFields output = replayControlFields checked) :
       BlockPublication input output group declarations reader tail start
   | inserted {directory : Directory} {checked : parse.Input} {count : Usize}
       {reversed : alloc.vec.Vec env.Decl}
       (order : reversed.val = declarations.val.reverse)
       (kept : Layered.Check.DeclsKept input.env checked.env)
       (saved : checked.views = input.views)
-      (checking : checked = input ∨ ∃ row display, declarations.val[0]? = some row ∧
-        quotient.check_replayed input row display = Result.ok (.Ok (), checked))
+      (checking : checked = input ∨ ∃ cfg row display, declarations.val[0]? = some row ∧
+        quotientReplayedAt cfg input row display = Result.ok (.Ok (), checked))
       (terms : output.t = checked.t)
-      (work : queuedWork output = queuedWork input)
+      (work : replayControlFields output = replayControlFields input)
       (owners : OwnerRegistrations (declarations.val.map env.Decl.name) checked.views output.views)
       (publish : parse.artifact.decls.BlockReader.read_block_loop0_loop1 directory reversed
         { checked with count } reader start 0#usize = Result.ok (.inl (output, tail))) :
       BlockPublication input output group declarations reader tail start
 
-set_option maxHeartbeats 600000 in
+/-- The registration writes in payload order, recording each directory display read. -/
+inductive ArtifactRegistrationTrace (dir : parse.artifact.decls.Directory) :
+    List (Usize × U32 × U32) → parse.views.ModuleViews → parse.views.ModuleViews → Prop where
+  | nil {views} : ArtifactRegistrationTrace dir ([] : List _) views views
+  | cons {idx key display rest before middle after env changed}
+      (displayAt : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) dir.display idx =
+        .ok display)
+      (write : before.register key display env = .ok (changed, middle))
+      (tail : ArtifactRegistrationTrace dir rest middle after) :
+      ArtifactRegistrationTrace dir ((idx, key, display) :: rest) before after
+
+private theorem ArtifactRegistrationTrace.artifact_cons {dir : parse.artifact.decls.Directory}
+    {before middle : parse.Input} {after : parse.views.ModuleViews}
+    {idx : Usize} {key display : U32} {rest : List (Usize × U32 × U32)}
+    (displayAt : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) dir.display idx =
+      .ok display)
+    (write : parse.views.Input.register_artifact_declaration before key display = .ok middle)
+    (remaining : ArtifactRegistrationTrace dir rest middle.views after) :
+    ArtifactRegistrationTrace dir ((idx, key, display) :: rest) before.views after := by
+  unfold parse.views.Input.register_artifact_declaration at write
+  obtain ⟨⟨flag, views⟩, registered, write⟩ := bind_eq_ok write
+  simp only [Aeneas.Std.uncurry_apply_pair] at write
+  have viewsAt : middle.views = views := by
+    split at write
+    · rw [(refresh_context_progress write).1]
+    · cases Result.ok_injective write
+      rfl
+  rw [viewsAt] at remaining
+  exact .cons displayAt registered remaining
+
+theorem ArtifactRegistrationTrace.append {dir : parse.artifact.decls.Directory}
+    {first second : List (Usize × U32 × U32)} {before mid after : parse.views.ModuleViews}
+    (initial : ArtifactRegistrationTrace dir first before mid)
+    (remaining : ArtifactRegistrationTrace dir second mid after) :
+    ArtifactRegistrationTrace dir (first ++ second) before after := by
+  induction initial with
+  | nil => exact remaining
+  | cons display write _ ih => exact .cons display write (ih remaining)
+
+private theorem partial_registration_directory_indices
+    {block : parse.artifact.decls.BlockReader} {number : U32}
+    {reader : parse.artifact.wire.Reader} {group partialGroup : parse.artifact.decls.Group}
+    {size start index : Usize} :
+    ∀ iter input result tail,
+      start.val + iter.count.val + iter.iter.val.length ≤ Usize.max →
+      block.read_block_loop0_loop0 iter number input reader group size start index partialGroup =
+        .ok (result, tail) →
+      ∃ writes, writes.map (fun (_, key, _) => key) = iter.iter.val ∧
+        ArtifactRegistrationTrace block.directory writes input.views result.views ∧
+        ∀ (j : Nat) (i : Usize) (key display : U32), writes[j]? = some (i, key, display) →
+          i.val = start.val + iter.count.val + j := by
+  partial_induct parse.artifact.decls.BlockReader.read_block_loop0_loop0
+  intro loop ih iter input result tail fits call
+  dsimp only at call
+  obtain ⟨⟨entry, remaining⟩, step, call⟩ := bind_eq_ok call
+  rcases Layered.Check.enumIntoIter_next_count step with ⟨rfl, empty⟩ | ⟨key, rfl, order, nextCount⟩
+  · cases Result.ok_injective call
+    exact ⟨[], empty.symm, .nil, by simp⟩
+  · dsimp! only at call
+    simp only [lift, bind_ok] at call
+    obtain ⟨display, displayAt, call⟩ := bind_eq_ok call
+    obtain ⟨next, registered, call⟩ := bind_eq_ok call
+    have total := congrArg List.length order
+    simp only [List.length_cons] at total
+    have startIndex := Leap.Refinement.Models.usize_wrapping_add_val start iter.count (by omega)
+    have nextFits : start.val + remaining.count.val + remaining.iter.val.length ≤ Usize.max := by omega
+    obtain ⟨writes, keys, rest, offsets⟩ := ih _ _ _ _ nextFits call
+    refine ⟨(start.wrapping_add iter.count, key, display) :: writes, by rw [order, List.map_cons, keys],
+      ArtifactRegistrationTrace.artifact_cons displayAt registered rest, ?_⟩
+    intro j i k d located
+    cases j with
+    | zero =>
+      have equality := congrArg Prod.fst (Option.some.inj located)
+      change start.wrapping_add iter.count = i at equality
+      rw [← equality, startIndex, Nat.add_zero]
+    | succ j =>
+      have atTail : writes[j]? = some (i, k, d) := located
+      have indexAt := offsets j i k d atTail
+      omega
+
+private theorem insert_registration_directory_indices
+    {dir : parse.artifact.decls.Directory} {reader : parse.artifact.wire.Reader} {start : Usize} :
+    ∀ declarations input index out tail,
+      start.val + index.val + declarations.val.length ≤ Usize.max →
+      parse.artifact.decls.BlockReader.read_block_loop0_loop1 dir declarations input reader start index =
+        .ok (.inl (out, tail)) →
+      ∃ writes, writes.map (fun (_, key, _) => key) = declarations.val.reverse.map env.Decl.name ∧
+        ArtifactRegistrationTrace dir writes input.views out.views ∧
+        ∀ (j : Nat) (i : Usize) (key display : U32), writes[j]? = some (i, key, display) →
+          i.val = start.val + index.val + j := by
+  partial_induct parse.artifact.decls.BlockReader.read_block_loop0_loop1
+  intro loop ih declarations input index out tail fits call
+  dsimp only at call
+  obtain ⟨⟨item, rest⟩, popped, call⟩ := bind_eq_ok call
+  obtain ⟨remaining, last⟩ := Layered.Check.vec_pop_last popped
+  cases item with
+  | none =>
+    cases Result.ok_injective call
+    have empty := List.getLast?_eq_none_iff.mp last.symm
+    exact ⟨[], by simp [empty], .nil, by simp⟩
+  | some row =>
+    obtain ⟨rows, contents⟩ := List.getLast?_eq_some_iff.mp last.symm
+    have restOrder : rest.val = rows := by simp [remaining, contents]
+    obtain ⟨⟨status, inserted⟩, insertedAt, call⟩ := bind_eq_ok call
+    have frame := (insert_decl_frame insertedAt).1
+    cases status with
+    | Err _ =>
+      cases Result.ok_injective call
+    | Ok admitted =>
+      cases admitted
+      simp only [lift, bind_ok] at call
+      obtain ⟨display, displayAt, call⟩ := bind_eq_ok call
+      obtain ⟨next, registered, call⟩ := bind_eq_ok call
+      have total := congrArg List.length contents
+      simp only [List.length_append, List.length_singleton] at total
+      have stepIndex := Leap.Refinement.Models.usize_wrapping_add_val index 1#usize (by
+        change index.val + 1 ≤ Usize.max
+        omega)
+      have startIndex := Leap.Refinement.Models.usize_wrapping_add_val start index (by omega)
+      have nextFits : start.val + (index.wrapping_add 1#usize).val + rest.val.length ≤ Usize.max := by
+        rw [restOrder]
+        change (index.wrapping_add 1#usize).val = index.val + 1 at stepIndex
+        omega
+      obtain ⟨writes, keys, trace, offsets⟩ := ih _ _ _ _ _ nextFits call
+      have views : inserted.views = input.views := by rw [frame]
+      refine ⟨(start.wrapping_add index, row.name, display) :: writes, ?_, ?_, ?_⟩
+      · simp only [List.map_cons, contents, List.reverse_append, List.reverse_singleton, List.singleton_append]
+        rw [keys, restOrder]
+      · rw [← views]
+        exact ArtifactRegistrationTrace.artifact_cons displayAt registered trace
+      · intro j i k d located
+        cases j with
+        | zero =>
+          cases Option.some.inj located
+          omega
+        | succ j =>
+          have atTail : writes[j]? = some (i, k, d) := located
+          have indexAt := offsets j i k d atTail
+          change (index.wrapping_add 1#usize).val = index.val + 1 at stepIndex
+          omega
+
 -- Invert the nested results for partial groups, inductives and singleton quotient checks.
-theorem block_publication_calls {block : BlockReader} {number : U32}
+private theorem block_publication_calls_with_registration {cfg : limits.Config} {block : BlockReader} {number : U32}
     {input output : parse.Input} {group : Group} {size start : Usize} {declarations : alloc.vec.Vec env.Decl}
     {reader tail : Reader}
-    (call : block.read_block_loop0 number input reader group size start declarations size =
+    (call : readBlockLoop0At cfg block number input reader group size start declarations size =
       Result.ok (.Ok (), output, tail)) :
-    tail = reader ∧ BlockPublication input output group declarations reader tail start := by
-  rw [parse.artifact.decls.BlockReader.read_block_loop0.eq_def] at call
+    tail = reader ∧ BlockPublication input output group declarations reader tail start ∧
+      (start.val + declarations.val.length ≤ Usize.max →
+        (∀ {defs checked}, List.Forall₂ RecheckedDefinition declarations.val defs.val →
+          parse.Input.mutual_definitions input defs = .ok (.Ok (), checked) →
+          output.env = checked.env → checked.views = input.views) →
+        ∃ writes, writes.map (fun (_, key, _) => key) = declarations.val.map env.Decl.name ∧
+          ArtifactRegistrationTrace block.directory writes input.views output.views ∧
+          ∀ (j : Nat) (i : Usize) (key display : U32), writes[j]? = some (i, key, display) →
+            i.val = start.val + j) := by
+  rw [readBlockLoop0At.eq_def] at call
   simp only [lt_irrefl, ↓reduceIte] at call
   obtain ⟨isPartial, groupAt, call⟩ := bind_eq_ok call
   obtain ⟨checked, partialAt, call⟩ := bind_eq_ok call
@@ -426,7 +570,20 @@ theorem block_publication_calls {block : BlockReader} {number : U32}
             cases group <;>
               simp [parse.artifact.decls.Group.Insts.CoreCmpPartialEqGroup.eq,
                 parse.artifact.decls.Group.read_discriminant] at groupAt ⊢
-          exact ⟨sameReader, .rechecked selectedGroup (enabled ▸ mask) operands checked envEq maskEq owners terms work⟩
+          refine ⟨sameReader,
+            .rechecked selectedGroup (enabled ▸ mask) operands checked envEq maskEq owners terms work, ?_⟩
+          intro bounds checkedViews
+          have initial : enumerated.count.val = 0 := by
+            cases Result.ok_injective enumeratedAt
+            rfl
+          have fits : start.val + enumerated.count.val + enumerated.iter.val.length ≤ Usize.max := by
+            simpa only [initial, Nat.add_zero, iterKeys, List.length_map] using bounds
+          obtain ⟨writes, keys, trace, offsets⟩ := partial_registration_directory_indices
+            (block := block) (number := number) (reader := reader) (group := group)
+            (partialGroup := .Partial) (size := size) (start := start) (index := size)
+            enumerated input' output tail fits lease
+          refine ⟨writes, keys.trans iterKeys, ?_, by simpa only [initial, Nat.add_zero] using offsets⟩
+          rwa [← checkedViews operands checked envEq]
       · cases Result.ok_injective partialAt
     · cases Result.ok_injective partialAt
   | inl proceed =>
@@ -472,9 +629,10 @@ theorem block_publication_calls {block : BlockReader} {number : U32}
         | inl pair =>
           rcases pair with ⟨directory, checked⟩
           have checkedFrame : Layered.Check.DeclsKept input.env checked.env ∧
-              checked.views = input.views ∧ queuedWork checked = queuedWork input ∧
-              (checked = input ∨ ∃ row display, declarations.val[0]? = some row ∧
-                quotient.check_replayed input row display = Result.ok (.Ok (), checked)) := by
+              checked.views = input.views ∧ replayControlFields checked = replayControlFields input ∧
+              (checked = input ∨ ∃ cfg row display, declarations.val[0]? = some row ∧
+                quotientReplayedAt cfg input row display = Result.ok (.Ok (), checked)) ∧
+              directory = block.directory := by
             split at quotientAt
             · obtain ⟨row, first, quotientAt⟩ := bind_eq_ok quotientAt
               obtain ⟨_, _, quotientAt⟩ := bind_eq_ok quotientAt
@@ -490,16 +648,16 @@ theorem block_publication_calls {block : BlockReader} {number : U32}
                 | Err _ => exact nomatch Result.ok_injective selectedAt
                 | Ok accepted =>
                   cases accepted
-                  obtain ⟨_, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective selectedAt))
+                  obtain ⟨atDirectory, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective selectedAt))
                   obtain ⟨kept, views, work⟩ := replayed_quotient_publication_frame replayed
                   obtain ⟨bound, atRow⟩ := vec_index_val first
                   have selected : declarations.val[0]? = some row :=
                     List.getElem?_eq_some_iff.mpr ⟨bound, atRow.symm⟩
-                  exact ⟨kept, views, work, .inr ⟨row, _, selected, replayed⟩⟩
-              · obtain ⟨_, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective selectedAt))
-                exact ⟨Layered.Check.DeclsKept.refl _, rfl, rfl, .inl rfl⟩
-            · obtain ⟨_, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective quotientAt))
-              exact ⟨Layered.Check.DeclsKept.refl _, rfl, rfl, .inl rfl⟩
+                  exact ⟨kept, views, work, .inr ⟨_, row, _, selected, replayed⟩, atDirectory.symm⟩
+              · obtain ⟨atDirectory, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective selectedAt))
+                exact ⟨Layered.Check.DeclsKept.refl _, rfl, rfl, .inl rfl, atDirectory.symm⟩
+            · obtain ⟨atDirectory, rfl⟩ := Prod.mk.inj (Sum.inl.inj (Result.ok_injective quotientAt))
+              exact ⟨Layered.Check.DeclsKept.refl _, rfl, rfl, .inl rfl, atDirectory.symm⟩
           open_publication call
           obtain ⟨_, _, call⟩ := bind_eq_ok call
           obtain ⟨_, _, call⟩ := bind_eq_ok call
@@ -524,14 +682,51 @@ theorem block_publication_calls {block : BlockReader} {number : U32}
                   Slice.from_val]
               obtain ⟨owners, terms, work⟩ := registrations returned endReader rfl
               rw [reversed, List.reverse_reverse] at owners
-              exact ⟨frame, .inserted reversed checkedFrame.1 checkedFrame.2.1 checkedFrame.2.2.2 terms (work.trans checkedFrame.2.2.1) owners registered⟩
+              refine ⟨frame, .inserted reversed checkedFrame.1 checkedFrame.2.1 checkedFrame.2.2.2.1
+                terms (work.trans checkedFrame.2.2.1) owners registered, ?_⟩
+              intro bounds _
+              have fits : start.val + (0#usize : Usize).val +
+                  ((alloc.vec.Vec.deref_mut declarations).2
+                    (core.slice.Slice.reverse (alloc.vec.Vec.deref_mut declarations).1)).val.length ≤ Usize.max := by
+                simpa only [reversed, List.length_reverse, show (0#usize : Usize).val = 0 from rfl,
+                  Nat.add_zero] using bounds
+              obtain ⟨writes, keys, trace, offsets⟩ := insert_registration_directory_indices _ _ _ _ _ fits registered
+              rw [checkedFrame.2.2.2.2] at trace
+              exact ⟨writes, by simpa only [reversed, List.reverse_reverse] using keys,
+                checkedFrame.2.1 ▸ trace,
+                by simpa only [show (0#usize : Usize).val = 0 from rfl, Nat.add_zero] using offsets⟩
             | inr record =>
               exact (rejects output tail (congrArg Sum.inr (Result.ok_injective call))).elim
 
-theorem block_publication_cursor {block : BlockReader} {number : U32}
+/-- The selected publication path at the checker and insertion calls. -/
+theorem block_publication_calls {cfg : limits.Config} {block : BlockReader} {number : U32}
     {input output : parse.Input} {group : Group} {size start : Usize} {declarations : alloc.vec.Vec env.Decl}
     {reader tail : Reader}
-    (call : block.read_block_loop0 number input reader group size start declarations size =
+    (call : readBlockLoop0At cfg block number input reader group size start declarations size =
+      Result.ok (.Ok (), output, tail)) :
+    tail = reader ∧ BlockPublication input output group declarations reader tail start := by
+  obtain ⟨same, publication, _⟩ := block_publication_calls_with_registration call
+  exact ⟨same, publication⟩
+
+/-- Successful publication registers each row using the display from its wire slot. -/
+theorem block_publication_registration_trace {cfg : limits.Config} {block : BlockReader} {number : U32}
+    {input output : parse.Input} {group : Group} {size start : Usize} {declarations : alloc.vec.Vec env.Decl}
+    {reader tail : Reader} (bounds : start.val + declarations.val.length ≤ Usize.max)
+    (call : readBlockLoop0At cfg block number input reader group size start declarations size =
+      Result.ok (.Ok (), output, tail))
+    (checkedViews : ∀ {defs checked}, List.Forall₂ RecheckedDefinition declarations.val defs.val →
+      parse.Input.mutual_definitions input defs = .ok (.Ok (), checked) →
+      output.env = checked.env → checked.views = input.views) :
+    ∃ writes, writes.map (fun (_, key, _) => key) = declarations.val.map env.Decl.name ∧
+      ArtifactRegistrationTrace block.directory writes input.views output.views ∧
+      ∀ (j : Nat) (i : Usize) (key display : U32), writes[j]? = some (i, key, display) →
+        i.val = start.val + j :=
+  (block_publication_calls_with_registration call).2.2 bounds checkedViews
+
+theorem block_publication_cursor {cfg : limits.Config} {block : BlockReader} {number : U32}
+    {input output : parse.Input} {group : Group} {size start : Usize} {declarations : alloc.vec.Vec env.Decl}
+    {reader tail : Reader}
+    (call : readBlockLoop0At cfg block number input reader group size start declarations size =
       Result.ok (.Ok (), output, tail)) : tail = reader :=
   (block_publication_calls call).1
 

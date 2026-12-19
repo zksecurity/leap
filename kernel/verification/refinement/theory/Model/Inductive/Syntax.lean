@@ -4,7 +4,7 @@ public import Model.Host
 public import SessionTheory.DiscoverRun
 
 /-!
-# Inductive block syntax, open trees, and renamings (milestone 1c §1.1)
+# Inductive block syntax, open trees, and renamings
 
 `BlockDecl`, `ULevel.toRaw`/`ofRaw`/`subst`, `OpenTermH`, `OpenTerm`, `GenHead`, `GenTerm`,
 `UnannotatesT`, `FieldExitT`, `Registry`, `GenSortT`, `GeneratedMemberT`, `GeneratedMemberG`,
@@ -276,8 +276,8 @@ def OpenTerm.mentions (active : List SessionHead) : OpenTerm → Bool
 /-- One-step outer annotation gadget strip parameterized by the active unary/binary gadget names. -/
 def OpenTerm.gadgetArg (unary binary : List Name) (e : OpenTerm) : Option OpenTerm :=
   match e.spine with
-  | (.const (.name n) (_ :: []), a :: []) => if unary.contains n then some a else none
-  | (.const (.name n) (_ :: []), a :: _ :: []) => if binary.contains n then some a else none
+  | (.const (.name n) _, a :: []) => if unary.contains n then some a else none
+  | (.const (.name n) _, a :: _ :: []) => if binary.contains n then some a else none
   | _ => none
 
 inductive UnannotatesT (unary binary : List Name) : OpenTerm → OpenTerm → Prop where

@@ -276,6 +276,30 @@ structure Sem {ζ : Sigs} (ε : Atom ζ 0 → ZFSet.{u}) (η : Head ζ (.inducti
 
 namespace Sem
 
+private theorem inl_witness {ζ : Sigs} {E : Env ζ}
+    (m : Env.Model.{u} E) {a b x : ZFSet.{u}}
+    (ha : a ∈ truth) (hb : b ∈ truth) (hx : x ∈ a) :
+    m.atoms[![]] ⊨ Fin.append ![a, b] ![x] :
+      ((Or.block (ζ := ζ)).params ++ ((Or.block (ζ := ζ)).ctors 0 0).ordinaryTele){(![] : Fin 0 → Level 0)} := by
+  have happ : Fin.append ![a, b] ![x] = Fin.snoc (Fin.snoc (Fin.snoc ![] a) b) x := by
+    funext i; fin_cases i <;> rfl
+  rw [happ]
+  simpa [Ctor.ordinaryTele, Ctor.ordinaryTeleAux, Ctx.instL] using
+    (((.nil : m.atoms[![]] ⊨ ![] : #t[]).snoc ha).snoc hb).snoc
+      (by simpa [Expr.denote] using hx)
+
+private theorem inr_witness {ζ : Sigs} {E : Env ζ}
+    (m : Env.Model.{u} E) {a b y : ZFSet.{u}}
+    (ha : a ∈ truth) (hb : b ∈ truth) (hy : y ∈ b) :
+    m.atoms[![]] ⊨ Fin.append ![a, b] ![y] :
+      ((Or.block (ζ := ζ)).params ++ ((Or.block (ζ := ζ)).ctors 0 1).ordinaryTele){(![] : Fin 0 → Level 0)} := by
+  have happ : Fin.append ![a, b] ![y] = Fin.snoc (Fin.snoc (Fin.snoc ![] a) b) y := by
+    funext i; fin_cases i <;> rfl
+  rw [happ]
+  simpa [Ctor.ordinaryTele, Ctor.ordinaryTeleAux, Ctx.instL] using
+    (((.nil : m.atoms[![]] ⊨ ![] : #t[]).snoc ha).snoc hb).snoc
+      (by simpa [Expr.denote] using hy)
+
 theorem of_model {ζ : Sigs} {E : Env ζ} {η : Head ζ (.inductive Or.sig)}
     (m : Env.Model.{u} E) (hblock : (E.get η).block = Or.block) :
     Sem m.atoms η where
@@ -305,22 +329,8 @@ theorem of_model {ζ : Sigs} {E : Env ζ} {η : Head ζ (.inductive Or.sig)}
           simpa [Ctor.ordinaryTele, Ctor.ordinaryTeleAux, Ctx.instL, Ctx.get,
             Expr.denote, Expr.wk, heq1, heq2] using h0⟩
     · rintro (⟨x, hx⟩ | ⟨y, hy⟩)
-      · refine ⟨0, ![x], ?_, nofun⟩
-        rw [hblock]
-        have happ : Fin.append ![a, b] ![x] = Fin.snoc (Fin.snoc (Fin.snoc ![] a) b) x := by
-          funext i; fin_cases i <;> rfl
-        rw [happ]
-        simpa [Ctor.ordinaryTele, Ctor.ordinaryTeleAux, Ctx.instL] using
-          (((.nil : m.atoms[![]] ⊨ ![] : #t[]).snoc ha).snoc hb).snoc
-            (by simpa [Expr.denote] using hx)
-      · refine ⟨1, ![y], ?_, nofun⟩
-        rw [hblock]
-        have happ : Fin.append ![a, b] ![y] = Fin.snoc (Fin.snoc (Fin.snoc ![] a) b) y := by
-          funext i; fin_cases i <;> rfl
-        rw [happ]
-        simpa [Ctor.ordinaryTele, Ctor.ordinaryTeleAux, Ctx.instL] using
-          (((.nil : m.atoms[![]] ⊨ ![] : #t[]).snoc ha).snoc hb).snoc
-            (by simpa [Expr.denote] using hy)
+      · exact ⟨0, ![x], by rw [hblock]; exact inl_witness m ha hb hx, nofun⟩
+      · exact ⟨1, ![y], by rw [hblock]; exact inr_witness m ha hb hy, nofun⟩
 
 end Sem
 

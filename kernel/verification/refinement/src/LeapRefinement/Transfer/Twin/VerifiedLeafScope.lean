@@ -16,7 +16,6 @@ open Leap.Host.Generated (PageRecordKind)
 
 namespace Leap.Host.Transfer
 
-set_option maxHeartbeats 2000000 in
 /-- A returning pure run of `verified_leaf_scope::parameters_loop` on a cursor of legal replies gives the source
 equation. The loop carries its whole state in the tuple and recurses in tail position, so the plain
 `Body.mutual_spec` spec closes without a consumed-prefix conjunct. -/
@@ -31,12 +30,12 @@ theorem verified_leaf_scope.parameters_loop_src {source : verified_arena.Arena l
     verified_leaf_scope.parameters_loop source params levels index = ok w := by
   rw [Leap.Host.Twin.Body.Kernel.verified_leaf_scope.parameters_loop.eq_body] at h
   refine Body.mutual_spec
-    (spec := fun (_ : Unit) (x : verified_arena.Arena level_ast.Univ × Slice U32 × Slice U32 × Usize)
+    (spec := Function.const Unit fun (x : verified_arena.Arena level_ast.Univ × Slice U32 × Slice U32 × Usize)
       (q : Cursor pureSignature) (w : Sum Unit Unit) _ => ArenaWF x.1 →
       AllReplies (LegalReply pureClosures own) q →
       verified_leaf_scope.parameters_loop x.1 x.2.1 x.2.2.1 x.2.2.2 = ok w)
     _ ?_ () (source, params, levels, index) q w rest h hw hq
-  intro _ ⟨src', ps, ls, ix⟩ callCore hcall q' w' mid' hrun hw' hq'
+  rintro ⟨⟩ ⟨src', ps, ls, ix⟩ callCore hcall q' w' mid' hrun hw' hq'
   dsimp only at hrun hw' ⊢
   rw [verified_leaf_scope.parameters_loop]
   by_cases hi : ix < Slice.len ls
@@ -60,7 +59,7 @@ theorem verified_leaf_scope.parameters_loop_src {source : verified_arena.Arena l
       simp only [hb, Bool.false_eq_true, ↓reduceIte]
       exact (MBody.evalWith_lift_ok hrun).1
   · replace hrun := (evalWith_dite_neg hi).symm.trans hrun
-    simp only [hi, Bool.false_eq_true, ↓reduceIte]
+    simp only [hi, ↓reduceIte]
     exact (MBody.evalWith_lift_ok hrun).1
 
 /-- A returning twin run of `verified_leaf_scope::parameters` is the source's parameter check: a `Sort` consults

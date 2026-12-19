@@ -31,70 +31,32 @@ theorem rawUnivEval_of_lvlEval {levels : Nat → Option level_ast.Univ} {l : U32
   | max h _ _ iha ihb => exact .max h iha ihb
   | imax h _ _ iha ihb => exact .imax h iha ihb
 
-/-- Substituting the parameters `ps₁` by the parameters `ps₂`, position by position. -/
-theorem substOf_paramLevels_get :
-    ∀ (ps₁ ps₂ : List U32), ps₁.Nodup → ps₁.length = ps₂.length → ∀ (φ : Assign) (i : Nat)
-      (h₁ : i < ps₁.length) (h₂ : i < ps₂.length),
-      substOf ps₁ (paramLevels ps₂) φ (ps₁[i]'h₁) = φ (ps₂[i]'h₂) := by
-  intro ps₁
-  induction ps₁ with
-  | nil => intro ps₂ _ _ φ i h₁; exact absurd h₁ (by simp)
-  | cons a xs ih =>
-    intro ps₂ hnd hlen φ i h₁ h₂
-    cases ps₂ with
-    | nil => simp at h₂
-    | cons b bs =>
-      cases i with
-      | zero => simp [substOf, paramLevels, Lvl.param]
-      | succ k =>
-        have hk : k < xs.length := by simpa using h₁
-        have hne : xs[k] ≠ a := fun he => (List.nodup_cons.mp hnd).1 (he ▸ List.getElem_mem hk)
-        have := ih bs (List.nodup_cons.mp hnd).2 (by simpa using hlen) φ k hk (by simpa using h₂)
-        simpa [substOf, paramLevels, List.find?_cons, Ne.symm hne] using this
 
-/-- A level and its instantiation at the parameters `ps₂` read alike under the positional renaming. -/
-theorem univDenotes_rename {levels : Nat → Option level_ast.Univ} {ps₁ ps₂ : List U32} {hnd₁ : ps₁.Nodup}
-    {hnd₂ : ps₂.Nodup} (hlen : ps₂.length = ps₁.length) {l₁ l₂ : U32} {u₁ : Level ps₁.length}
-    {u₂ : Level ps₂.length} (h₁ : UnivDenotes levels ps₁ hnd₁ l₁ u₁) (h₂ : UnivDenotes levels ps₂ hnd₂ l₂ u₂)
-    (hR : LevelSubst levels ps₁ (paramLevels ps₂) l₁ l₂) :
-    u₁ = u₂{fun j => Level.param (Fin.cast hlen j)} := by
-  obtain ⟨lv, he₁, he₂⟩ := hR
-  have hd₁ := UnivDenotes_lvlDenotes h₁ (rawUnivEval_of_lvlEval he₁)
-  have hd₂ := UnivDenotes_lvlDenotes h₂ (rawUnivEval_of_lvlEval he₂)
-  ext ν
-  obtain ⟨φ₂, hφ₂⟩ := AssignMatches.exists_assign hnd₂ (fun j => ν (Fin.cast hlen j))
-  have hm : AssignMatches ps₁ (substOf ps₁ (paramLevels ps₂) φ₂) ν := fun i => by
-    rw [Fin.getElem_fin, substOf_paramLevels_get ps₁ ps₂ hnd₁ hlen.symm φ₂ i.val i.isLt (by omega)]
-    simpa using hφ₂ (Fin.cast hlen.symm i)
-  have h2 := hd₂ _ φ₂ hφ₂
-  dsimp only at h2
-  rw [← hd₁ ν _ hm, h2, Level.eval_inst]
-  rfl
 
 /-! ### Local telescopes -/
 
 /-- Instantiate the universe parameters of every entry of a local telescope. -/
-def _root_.Leap.EndStatement.LocalTele.instL {ζ : Sigs} {ℓ ℓ' : Nat} (ls : Param ℓ → Level ℓ') :
-    {n m : Nat} → LocalTele ζ ℓ n m → LocalTele ζ ℓ' n m
+def _root_.Leap.EndStatement.LocalContext.instL {ζ : Sigs} {ℓ ℓ' : Nat} (ls : Param ℓ → Level ℓ') :
+    {n m : Nat} → Leap.EndStatement.LocalContext ζ ℓ n m → Leap.EndStatement.LocalContext ζ ℓ' n m
   | _, _, .nil => .nil
   | _, _, .snocVar Ξ A => .snocVar (Ξ.instL ls) A{ls}
   | _, _, .snocLet Ξ A v => .snocLet (Ξ.instL ls) A{ls} v{ls}
 
-theorem _root_.Leap.EndStatement.LocalTele.letSubst_instL {ζ : Sigs} {ℓ ℓ' : Nat} (ls : Param ℓ → Level ℓ')
-    {n m : Nat} (Ξ : LocalTele ζ ℓ n m) : (Ξ.instL ls).letSubst = Ξ.letSubst{ls} := by
+theorem _root_.Leap.EndStatement.LocalContext.letSubst_instL {ζ : Sigs} {ℓ ℓ' : Nat} (ls : Param ℓ → Level ℓ')
+    {n m : Nat} (Ξ : Leap.EndStatement.LocalContext ζ ℓ n m) : (Ξ.instL ls).letSubst = Ξ.letSubst{ls} := by
   induction Ξ with
   | nil => exact funext fun v => v.elim0
-  | snocVar Ξ A ih => simp only [LocalTele.instL, LocalTele.letSubst, Subst.instL_lift, ih]
+  | snocVar Ξ A ih => simp only [LocalContext.instL, LocalContext.letSubst, Subst.instL_lift, ih]
   | snocLet Ξ A v ih =>
-    simp only [LocalTele.instL, LocalTele.letSubst, Subst.instL_extend, Expr.instL_subst, ih]
+    simp only [LocalContext.instL, LocalContext.letSubst, Subst.instL_extend, Expr.instL_subst, ih]
 
-theorem _root_.Leap.EndStatement.LocalTele.toCtx_instL {ζ : Sigs} {ℓ ℓ' : Nat} (ls : Param ℓ → Level ℓ')
-    {n m : Nat} (Ξ : LocalTele ζ ℓ n m) : (Ξ.instL ls).toCtx = Ξ.toCtx{ls} := by
+theorem _root_.Leap.EndStatement.LocalContext.toCtx_instL {ζ : Sigs} {ℓ ℓ' : Nat} (ls : Param ℓ → Level ℓ')
+    {n m : Nat} (Ξ : Leap.EndStatement.LocalContext ζ ℓ n m) : (Ξ.instL ls).toCtx = Ξ.toCtx{ls} := by
   induction Ξ with
   | nil => rfl
   | snocVar Ξ A ih =>
-    simp only [LocalTele.instL, LocalTele.toCtx, Ctx.inst_snoc, Expr.instL_subst, LocalTele.letSubst_instL, ih]
-  | snocLet Ξ A v ih => simp only [LocalTele.instL, LocalTele.toCtx, ih]
+    simp only [LocalContext.instL, LocalContext.toCtx, Ctx.inst_snoc, Expr.instL_subst, LocalContext.letSubst_instL, ih]
+  | snocLet Ξ A v ih => simp only [LocalContext.instL, LocalContext.toCtx, ih]
 
 /-! ### Readings -/
 
@@ -131,7 +93,7 @@ theorem exprDenotes_rename {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     {R : U32 → U32 → Prop}
     (hR : ∀ l₁ l₂ u₂, R l₁ l₂ → UnivDenotes levels ps₂ hnd₂ l₂ u₂ → (∃ u, UnivDenotes levels ps₁ hnd₁ l₁ u) →
       UnivDenotes levels ps₁ hnd₁ l₁ (u₂{ls}))
-    {n m : Nat} {Ξ : LocalTele ζ ps₂.length n m} {φ : U32 → Option (Var n)} {h₂ : U32}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext ζ ps₂.length n m} {φ : U32 → Option (Var n)} {h₂ : U32}
     {e₂ : Expr ζ ps₂.length n} (hd : ExprDenotes E K B nodes levels ps₂ hnd₂ Ξ φ h₂ e₂) :
     ∀ (h₁ : U32) (raw₁ raw₂ : RawTerm), RawTermDenotes nodes h₁ raw₁ → RawTermDenotes nodes h₂ raw₂ →
       RawLvlMap R raw₁ raw₂ → raw₁.LevelsOK (fun l => ∃ u, UnivDenotes levels ps₁ hnd₁ l u) →
@@ -232,7 +194,7 @@ theorem exprDenotes_rename {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
         rw [canonicalProjTerm_instL]
         refine .proj hc₁ hres hco hdec huniq hlt hfi (ihs _ _ _ hs₁ hs hms hL) ?_ hK (hgp.instL ls)
         have := DefeqR.instLevel ls hty
-        rw [LocalTele.toCtx_instL, LocalTele.letSubst_instL]
+        rw [LocalContext.toCtx_instL, LocalContext.letSubst_instL]
         simp only [Expr.instL_subst] at this
         convert this using 1
         congr 1
@@ -241,7 +203,5 @@ theorem exprDenotes_rename {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
           | exact isEmptyElim a
           | exact (Expr.instL_subst ls _ _).symm
 
-#print axioms univDenotes_rename
-#print axioms exprDenotes_rename
 
 end Layered.Check

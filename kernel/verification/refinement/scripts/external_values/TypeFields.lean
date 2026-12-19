@@ -92,4 +92,10 @@ theorem biguint_val (a b : num_bigint.biguint.BigUint) :
       (a.val = b.val → a = b) :=
   ⟨rfl, num_bigint.biguint.BigUint.ext⟩
 
+
+theorem cancel_token_flag (t : limits.CancelToken) :
+    limits.CancelToken.poll t =
+      (do let b ← core.sync.atomic.AtomicBoolAlign1U8.load t.flag core.sync.atomic.Ordering.Relaxed
+          ok (b, t)) := rfl
+
 end TypeFields

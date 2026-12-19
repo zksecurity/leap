@@ -1,6 +1,6 @@
 import ReleaseAudit.Dependencies
 import Kernel
-import Lean.Elab.PreDefinition.PartialFixpoint.Eqns
+import LeapRefinement.Fixpoint
 
 open Lean Elab ReleaseAudit
 
@@ -81,7 +81,7 @@ def dumpClosure (env : Environment) (closureIdx : Std.HashMap String (Array Name
   if followCallbacks then
     if let .error message := checkNativeReferenceExclusion label parent then
       throw (IO.userError message)
-    let some info := PartialFixpoint.eqnInfoExt.find? env `Kernel.native.verify
+    let some info ← IO.ofExcept <| Leap.Refinement.Fixpoint.lookupFixInfo env `Kernel.native.verify
       | throw (IO.userError "missing native verifier fixpoint")
     unless info.declNames.contains `Kernel.native.authorized &&
         parent.contains info.declNameNonRec &&

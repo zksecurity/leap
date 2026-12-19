@@ -10,6 +10,7 @@ A former row's completed field exchange and a constructor row's written telescop
 set_option autoImplicit false
 
 open Metalean Metalean.Checker.Value Leap.EndStatement Leap.SessionTheory
+open Leap.SessionTheory (CtxEquiv)
 
 namespace Layered.Check
 

@@ -4,7 +4,7 @@ import Layered.Nbe.Physical.Inv
 # Initial-Engine `Inv` Inhabitants (`Store::default`, `Store::for_context`, `Engine::new`)
 
 Proves that `Inv W G Δ en` is genuinely inhabited on freshly constructed and reused
-`nbe.Engine` instances (Fable P2 / Neon N2):
+`nbe.Engine` instances:
 - `universes_default_wf`: `term.Universes.default` produces a `LevelArenaWF` arena.
 - `StoreInv W G s env`: store-only slice of `Inv` plus scope-table freshness & `last_scope`
   agreement.
@@ -920,17 +920,114 @@ private theorem storeInv_insert_scope {W : World} {G : Ghost} {s : nbe.Store} {e
     (fun _ => ⟨hnextNeAny, by simp [G', s']⟩),
     by simp [G']⟩
 
+private theorem storeInv_scope_entry {W G} {s : nbe.Store} {env : env.Environment}
+    {params v3 : alloc.vec.Vec U32} {unsafe_ partial_ : Bool} {next scope2 : U32}
+    {ent entry_back or_ins_back} (hinv : StoreInv W G s env)
+    (hv3Val : v3.val = params.val)
+    (hnextVal : next.val = s.scopes.contents.entries.length + 1)
+    (hnextNe0 : next ≠ 0#u32) (hnextNeAny : next ≠ nbe.ANY_SCOPE)
+    (hent : std.collections.hash.map.HashMap.entry (TupleVUT.Insts.CoreCmpEq
+      (alloc.vec.Vec.Insts.CoreCmpEq alloc.alloc.Global core.cmp.EqU32)
+      Bool.Insts.CoreCmpEq Bool.Insts.CoreCmpEq)
+      (TupleTBC.Insts.CoreHashHash (alloc.vec.Vec.Insts.CoreHashHash
+      alloc.alloc.Global U32.Insts.CoreHashHash) Bool.Insts.CoreHashHash Bool.Insts.CoreHashHash)
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      s.scopes (params, unsafe_, partial_) = ok (ent, entry_back))
+    (hor : std.collections.hash.map.Entry.or_insert ent next = ok (scope2, or_ins_back)) :
+    ∃ G', StoreInv W G' { s with scopes := entry_back (or_ins_back scope2), last_scope := (v3, unsafe_, partial_, scope2) } env ∧
+      G'.locals = G.locals ∧ scope2 ≠ 0#u32 ∧ scope2 ≠ nbe.ANY_SCOPE ∧
+      G'.scopes scope2.val = some ⟨params.val, unsafe_, partial_⟩ := by
+  unfold std.collections.hash.map.HashMap.entry at hent
+  rw [KernelModel.search_identity _ eq_spec_scope_key s.scopes.contents (params, unsafe_, partial_)] at hent
+  simp only [bind_ok] at hent
+  split at hent
+  · rename_i stored sc hfind
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hent)
+    unfold std.collections.hash.map.Entry.or_insert at hor
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hor)
+    have hpMem : (stored, sc) ∈ s.scopes.contents.entries := List.mem_of_find?_eq_some hfind
+    have hpKey : stored = (params, unsafe_, partial_) := by
+      have := List.find?_some hfind
+      simpa using this
+    have hscG := hinv.cache.scopes stored sc hpMem
+    rw [hpKey] at hscG
+    obtain ⟨hne0, hneAny⟩ := hinv.scopesValid stored sc hpMem
+    let hm' : std.collections.hash.map.HashMap (alloc.vec.Vec U32 × Bool × Bool) U32
+        rustc_hash.FxBuildHasher alloc.alloc.Global :=
+      ⟨KernelModel.updateValue s.scopes.contents stored sc,
+        by simpa [KernelModel.updateValue] using s.scopes.sizeBound⟩
+    have hhmSub : ∀ key sc', (key, sc') ∈ hm'.contents.entries →
+        (key, sc') ∈ s.scopes.contents.entries ∨
+        (key = stored ∧ sc' = sc) := by
+      intro key sc' hmem
+      simp only [hm', KernelModel.updateValue, List.mem_map] at hmem
+      obtain ⟨q, hq, hqEq⟩ := hmem
+      by_cases hqk : q.1 = stored
+      · simp only [hqk, ↓reduceIte] at hqEq
+        cases hqEq
+        exact .inr ⟨rfl, rfl⟩
+      · simp only [hqk, ↓reduceIte] at hqEq
+        cases hqEq
+        exact .inl hq
+    have hhmLen : hm'.contents.entries.length = s.scopes.contents.entries.length := by
+      simp [hm', KernelModel.updateValue]
+    have hsinv' : StoreInv W G { s with scopes := hm', last_scope := (v3, unsafe_, partial_, sc) } env :=
+      hinv.transport (by cases hinv.clearable; constructor <;> assumption) (fun _ _ h => h) rfl rfl (fun _ _ h => h)
+        (fun key sc' hmem => by
+          rcases hhmSub key sc' hmem with hold | ⟨rfl, rfl⟩
+          · exact hinv.cache.scopes key sc' hold
+          · exact hinv.cache.scopes key sc' hpMem)
+        (fun key sc' hmem => by
+          rcases hhmSub key sc' hmem with hold | ⟨rfl, rfl⟩
+          · exact hinv.scopesValid key sc' hold
+          · exact ⟨hne0, hneAny⟩)
+        (fun sc' info hsc => by
+          change sc' ≤ hm'.contents.entries.length
+          rw [hhmLen]; exact hinv.scopesBound sc' info hsc)
+        (fun _ => ⟨hneAny, by simpa [hv3Val] using hscG⟩)
+    exact ⟨G, hsinv', rfl, hne0, hneAny, hscG⟩
+  · rename_i hfind
+    split at hent
+    · rename_i hsz
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hent)
+      unfold std.collections.hash.map.Entry.or_insert at hor
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hor)
+      let hm' : std.collections.hash.map.HashMap (alloc.vec.Vec U32 × Bool × Bool) U32
+          rustc_hash.FxBuildHasher alloc.alloc.Global :=
+        ⟨s.scopes.contents.put (params, unsafe_, partial_) next,
+          Nat.le_trans (KernelModel.FiniteMap.put_length_le _ _ _) hsz⟩
+      have hhmMem : ∀ k sc, (k, sc) ∈ hm'.contents.entries →
+          (k, sc) ∈ s.scopes.contents.entries ∨
+          (k.1.val = v3.val ∧ k.2.1 = unsafe_ ∧ k.2.2 = partial_ ∧ sc = next) := by
+        intro k sc hmem
+        simp only [hm', KernelModel.FiniteMap.put, KernelModel.FiniteMap.erase,
+          List.mem_cons, Prod.mk.injEq, List.mem_filter] at hmem
+        rcases hmem with ⟨rfl, rfl⟩ | ⟨hq, _⟩
+        · exact .inr ⟨hv3Val.symm, rfl, rfl, rfl⟩
+        · exact .inl hq
+      have hnotMem : ∀ q ∈ s.scopes.contents.entries, q.1 ≠ (params, unsafe_, partial_) := by
+        intro q hq heq
+        have hsome := List.find?_eq_none.mp hfind q hq
+        exact hsome (by simp [heq])
+      have hhmLen : s.scopes.contents.entries.length + 1 ≤ hm'.contents.entries.length := by
+        simp only [hm', KernelModel.FiniteMap.put, KernelModel.FiniteMap.erase, List.length_cons]
+        rw [List.filter_eq_self.mpr (fun q hq => by simp [hnotMem q hq])]
+      obtain ⟨hsinv', hsc'⟩ := storeInv_insert_scope hinv hnextVal hnextNe0 hnextNeAny hhmMem hhmLen
+      refine ⟨_, hsinv', rfl, hnextNe0, hnextNeAny, ?_⟩
+      simp [hv3Val]
+    · simp at hent
+
 /-- Constructing an `nbe.Engine` via `Engine::new` over any valid `StoreInv W G s env` yields
 `Inv W G' Δ` for the engine and for every engine that replaces its terms and its local context,
 given the static `WorldMatches` of that engine and that the store's context has no materialized
 locals (and preserves `StoreInv W G' en.s env`). -/
-theorem engine_new_of_store_inv_grown {W : World} {G : Ghost}
+theorem engine_new_of_store_inv_grown {cfg : limits.Config} {W : World} {G : Ghost}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ partial_ : Bool}
     {en : nbe.Engine}
     (hinv : StoreInv W G s env)
-    (hnew : nbe.Engine.new t frozen env context s params unsafe_ partial_ = ok en) :
+    (hnew : nbe.Engine.new cfg t frozen env context s params unsafe_ partial_ = ok en) :
     ∃ G',
       let Δ : Ctx :=
         { depth := 0
@@ -1079,86 +1176,9 @@ theorem engine_new_of_store_inv_grown {W : World} {G : Ghost}
         have h1 : next.val = nbe.ANY_SCOPE.val := congrArg (fun x => x.val) hc
         have h2 : nbe.ANY_SCOPE.val = 4294967295 := by unfold nbe.ANY_SCOPE; decide
         omega
-      -- Analyze `HashMap.entry` + `Entry.or_insert`
-      unfold std.collections.hash.map.HashMap.entry at hent
-      rw [KernelModel.search_identity _ eq_spec_scope_key s.scopes.contents (params, unsafe_, partial_)] at hent
-      simp only [bind_ok] at hent
-      split at hent
-      · rename_i stored sc hfind
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hent)
-        unfold std.collections.hash.map.Entry.or_insert at hor
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hor)
-        have hpMem : (stored, sc) ∈ s.scopes.contents.entries := List.mem_of_find?_eq_some hfind
-        have hpKey : stored = (params, unsafe_, partial_) := by
-          have := List.find?_some hfind
-          simpa using this
-        have hscG := hinv.cache.scopes stored sc hpMem
-        rw [hpKey] at hscG
-        obtain ⟨hne0, hneAny⟩ := hinv.scopesValid stored sc hpMem
-        let hm' : std.collections.hash.map.HashMap (alloc.vec.Vec U32 × Bool × Bool) U32
-            rustc_hash.FxBuildHasher alloc.alloc.Global :=
-          ⟨KernelModel.updateValue s.scopes.contents stored sc,
-            by simpa [KernelModel.updateValue] using s.scopes.sizeBound⟩
-        have hhmSub : ∀ key sc', (key, sc') ∈ hm'.contents.entries →
-            (key, sc') ∈ s.scopes.contents.entries ∨
-            (key = stored ∧ sc' = sc) := by
-          intro key sc' hmem
-          simp only [hm', KernelModel.updateValue, List.mem_map] at hmem
-          obtain ⟨q, hq, hqEq⟩ := hmem
-          by_cases hqk : q.1 = stored
-          · simp only [hqk, ↓reduceIte] at hqEq
-            cases hqEq
-            exact .inr ⟨rfl, rfl⟩
-          · simp only [hqk, ↓reduceIte] at hqEq
-            cases hqEq
-            exact .inl hq
-        have hhmLen : hm'.contents.entries.length = s.scopes.contents.entries.length := by
-          simp [hm', KernelModel.updateValue]
-        have hsinv' : StoreInv W G { s with scopes := hm', last_scope := (v3, unsafe_, partial_, sc) } env :=
-          hinv.transport (by cases hinv.clearable; constructor <;> assumption) (fun _ _ h => h) rfl rfl (fun _ _ h => h)
-            (fun key sc' hmem => by
-              rcases hhmSub key sc' hmem with hold | ⟨rfl, rfl⟩
-              · exact hinv.cache.scopes key sc' hold
-              · exact hinv.cache.scopes key sc' hpMem)
-            (fun key sc' hmem => by
-              rcases hhmSub key sc' hmem with hold | ⟨rfl, rfl⟩
-              · exact hinv.scopesValid key sc' hold
-              · exact ⟨hne0, hneAny⟩)
-            (fun sc' info hsc => by
-              change sc' ≤ hm'.contents.entries.length
-              rw [hhmLen]; exact hinv.scopesBound sc' info hsc)
-            (fun _ => ⟨hneAny, by simpa [hv3Val] using hscG⟩)
-        exact ⟨G, rfl, rfl, hsinv', rfl, hne0, hneAny, hscG⟩
-      · rename_i hfind
-        split at hent
-        · rename_i hsz
-          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hent)
-          unfold std.collections.hash.map.Entry.or_insert at hor
-          obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hor)
-          let hm' : std.collections.hash.map.HashMap (alloc.vec.Vec U32 × Bool × Bool) U32
-              rustc_hash.FxBuildHasher alloc.alloc.Global :=
-            ⟨s.scopes.contents.put (params, unsafe_, partial_) next,
-              Nat.le_trans (KernelModel.FiniteMap.put_length_le _ _ _) hsz⟩
-          have hhmMem : ∀ k sc, (k, sc) ∈ hm'.contents.entries →
-              (k, sc) ∈ s.scopes.contents.entries ∨
-              (k.1.val = v3.val ∧ k.2.1 = unsafe_ ∧ k.2.2 = partial_ ∧ sc = next) := by
-            intro k sc hmem
-            simp only [hm', KernelModel.FiniteMap.put, KernelModel.FiniteMap.erase,
-              List.mem_cons, Prod.mk.injEq, List.mem_filter] at hmem
-            rcases hmem with ⟨rfl, rfl⟩ | ⟨hq, _⟩
-            · exact .inr ⟨hv3Val.symm, rfl, rfl, rfl⟩
-            · exact .inl hq
-          have hnotMem : ∀ q ∈ s.scopes.contents.entries, q.1 ≠ (params, unsafe_, partial_) := by
-            intro q hq heq
-            have hsome := List.find?_eq_none.mp hfind q hq
-            exact hsome (by simp [heq])
-          have hhmLen : s.scopes.contents.entries.length + 1 ≤ hm'.contents.entries.length := by
-            simp only [hm', KernelModel.FiniteMap.put, KernelModel.FiniteMap.erase, List.length_cons]
-            rw [List.filter_eq_self.mpr (fun q hq => by simp [hnotMem q hq])]
-          obtain ⟨hsinv', hsc'⟩ := storeInv_insert_scope hinv hnextVal hnextNe0 hnextNeAny hhmMem hhmLen
-          refine ⟨_, rfl, rfl, hsinv', rfl, hnextNe0, hnextNeAny, ?_⟩
-          simp [hv3Val]
-        · simp at hent
+      obtain ⟨G', hstore, hrest⟩ :=
+        storeInv_scope_entry hinv hv3Val hnextVal hnextNe0 hnextNeAny hent hor
+      exact ⟨G', rfl, rfl, hstore, hrest⟩
   obtain ⟨G', rfl, hctxEq, hsinv2, hGloc, hscNe0, hscNeAny, hscEntry⟩ := hStore
   have hnative : NativeOK W ⟨{ s2 with native := vs, verdict_known := known }, env2⟩ := by
     rcases hvs with rfl | empty
@@ -1249,15 +1269,14 @@ theorem Inv.toStoreInv {W : World} {G : Ghost} {Δ : Ctx} {en : nbe.Engine} (h :
   lastScopeValid := h.extra.scopeStore.lastScopeValid
   localsContextBound := h.extra.scopeStore.localsContextBound
 
-#print axioms Inv.toStoreInv
 
 /-- `nbe.Engine.new` preserves the underlying store's `generation` tag verbatim. -/
-theorem engine_new_same_generation
+theorem engine_new_same_generation {cfg : limits.Config}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ partial_ : Bool}
     {en : nbe.Engine}
-    (hnew : nbe.Engine.new t frozen env context s params unsafe_ partial_ = ok en) :
+    (hnew : nbe.Engine.new cfg t frozen env context s params unsafe_ partial_ = ok en) :
     en.s.generation = s.generation := by
   unfold nbe.Engine.new at hnew
   rcases hls : s.last_scope with ⟨v, b, b1, scope⟩
@@ -1300,13 +1319,13 @@ theorem engine_new_same_generation
     rfl
 
 /-- `engine_new_of_store_inv_grown` for the constructed engine itself. -/
-theorem engine_new_of_store_inv {W : World} {G : Ghost}
+theorem engine_new_of_store_inv {cfg : limits.Config} {W : World} {G : Ghost}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ partial_ : Bool}
     {en : nbe.Engine}
     (hinv : StoreInv W G s env) (hfresh : ∀ lid, G.locals s.context.val lid = none)
-    (hnew : nbe.Engine.new t frozen env context s params unsafe_ partial_ = ok en)
+    (hnew : nbe.Engine.new cfg t frozen env context s params unsafe_ partial_ = ok en)
     (hw : WorldMatches W en) :
     ∃ G',
       let Δ : Ctx :=
@@ -1331,13 +1350,13 @@ theorem engine_new_of_store_inv {W : World} {G : Ghost}
 
 /-- Fresh `Engine::new` over `Store::default` inhabits `Inv W G Δ en` with `Δ.context = 0`,
 empty `Δ.locals`, `FrameCurrent Δ G.locals`, and `en.d = 0`. -/
-theorem engine_new_default_inv {W : World}
+theorem engine_new_default_inv {cfg : limits.Config} {W : World}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ partial_ : Bool}
     {en : nbe.Engine}
     (hdef : nbe.Store.Insts.CoreDefaultDefault.default = ok s)
-    (hnew : nbe.Engine.new t frozen env context s params unsafe_ partial_ = ok en)
+    (hnew : nbe.Engine.new cfg t frozen env context s params unsafe_ partial_ = ok en)
     (hw : WorldMatches W en) :
     ∃ G Δ,
       Inv W G Δ en ∧
@@ -1360,7 +1379,7 @@ theorem engine_new_default_inv {W : World}
 (matching `parse.rs` + `Checker::with_safety`) inhabits `Inv W G' Δ en` with
 `FrameCurrent Δ G'.locals`, preserving `StoreInv W G' en.s env` on retention and resetting
 cleanly on generation mismatch without requiring `StoreInv W G s0 env`. -/
-theorem engine_new_for_context_inv {W : World} {G : Ghost}
+theorem engine_new_for_context_inv {cfg : limits.Config} {W : World} {G : Ghost}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s0 s1 s2 : nbe.Store}
@@ -1371,7 +1390,7 @@ theorem engine_new_for_context_inv {W : World} {G : Ghost}
     (hnat : synthetic.Context.impl.known context = ok s0.verdict_known → NativeOK W ⟨s0, env⟩)
     (hfc : nbe.Store.for_context s0 context = ok s1)
     (hnlc : nbe.Store.new_local_context s1 = ok s2)
-    (hnew : nbe.Engine.new t frozen env context s2 params unsafe_ partial_ = ok en)
+    (hnew : nbe.Engine.new cfg t frozen env context s2 params unsafe_ partial_ = ok en)
     (hw : WorldMatches W en) :
     ∃ G' Δ,
       Inv W G' Δ en ∧
@@ -1403,13 +1422,5 @@ theorem engine_new_for_context_inv {W : World} {G : Ghost}
     (engine_new_same_generation hnew).trans hgen2
   exact ⟨G', _, hinv, hsinv', hcur, hgenEn, rfl, rfl, rfl, rfl, rfl, hlocNone, hd0⟩
 
-#print axioms universes_default_wf
-#print axioms store_default_inv
-#print axioms store_for_context_inv
-#print axioms store_new_local_context_inv
-#print axioms engine_new_same_generation
-#print axioms engine_new_of_store_inv
-#print axioms engine_new_default_inv
-#print axioms engine_new_for_context_inv
 
 end Layered.Nbe.Physical

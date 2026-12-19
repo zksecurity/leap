@@ -229,7 +229,7 @@ private theorem level_loop_steps (root : U32) :
             normalize_level_write call
             cases congrArg Prod.fst (Result.ok_injective call)
           | Ok id =>
-            try dsimp! only at call
+            dsimp! only at call
             obtain ⟨branch, hBranch, call⟩ := bind_eq_ok call
             obtain ⟨flag, hFlag, call⟩ := bind_eq_ok call
             have hParameter : levelFlag written node = Result.ok flag := by

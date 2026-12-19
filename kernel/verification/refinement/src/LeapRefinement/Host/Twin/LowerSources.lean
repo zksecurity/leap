@@ -4,7 +4,7 @@ module
 public import LeapRefinement.Statement.PureHost
 
 /-! Monomorphic wrappers of each cut key's source call, one per key and kind, so that each has a `Generated`
-derivation: the key's fine interpretation (stateful-layer-plan §4.1). -/
+derivation: the key's fine interpretation. -/
 
 @[expose] public section
 noncomputable section
@@ -101,6 +101,15 @@ def fsRename (a : std.path.PathBuf) (b : std.path.Path) :=
 def fsRemoveFile (p : PureSite.Arg PureSite.fsRemoveFile) :=
   std.fs.remove_file (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) p
 
+def stagingLockNew :=
+  std.sync.poison.mutex.Mutex.new ()
+
+def stagingLock (m : PureSite.Arg PureSite.stagingLock) :=
+  std.sync.poison.mutex.Mutex.lock m
+
+def stagingUnlock (g : PureSite.Arg PureSite.stagingUnlock) :=
+  storage.page_cache.unlock g
+
 def mappedAligned (s : PureSite.Arg PureSite.mappedAligned) :=
   flat.mapped.aligned s
 
@@ -167,41 +176,35 @@ def arcGetMut_flatArtifact (a : PureSite.Arg (PureSite.arcGetMut (.flatArtifact 
 def arcGetMut_flatCopies (a : PureSite.Arg (PureSite.arcGetMut (.flatCopies : PureArcKind))) :=
   alloc.sync.Arc.get_mut alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcStrongCount_flatLevel (a : PureSite.Arg (PureSite.arcStrongCount (.flatLevel : PureFlatMapKind))) :=
   alloc.sync.Arc.strong_count alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcStrongCount_flatDecl (a : PureSite.Arg (PureSite.arcStrongCount (.flatDecl : PureFlatMapKind))) :=
   alloc.sync.Arc.strong_count alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcStrongCount_flatName (a : PureSite.Arg (PureSite.arcStrongCount (.flatName : PureFlatMapKind))) :=
   alloc.sync.Arc.strong_count alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcStrongCount_flatU32 (a : PureSite.Arg (PureSite.arcStrongCount (.flatU32 : PureFlatMapKind))) :=
   alloc.sync.Arc.strong_count alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcStrongCount_flatNameKey (a : PureSite.Arg (PureSite.arcStrongCount (.flatNameKey : PureFlatMapKind))) :=
   alloc.sync.Arc.strong_count alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcStrongCount_flatNativeModule (a : PureSite.Arg (PureSite.arcStrongCount (.flatNativeModule : PureFlatMapKind))) :=
   alloc.sync.Arc.strong_count alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcStrongCount_flatArtifact (a : PureSite.Arg (PureSite.arcStrongCount (.flatArtifact : PureFlatMapKind))) :=
   alloc.sync.Arc.strong_count alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcStrongCount_flatCopies (a : PureSite.Arg (PureSite.arcStrongCount (.flatCopies : PureFlatMapKind))) :=
   alloc.sync.Arc.strong_count alloc.alloc.Global a
 
--- The lifted source call: no fine row constrains this reply, so host refinement is not provable at this key.
 def arcPtrEqImage (a : alloc.sync.Arc flat.Image) (b : alloc.sync.Arc flat.Image) :=
   alloc.sync.Arc.ptr_eq alloc.alloc.Global a b
+
+def idleMutexNew (v : PureSite.Arg PureSite.idleMutexNew) :=
+  std.sync.poison.mutex.Mutex.new v
 
 def pagesNew_ArrayU322 (img : alloc.sync.Arc flat.Image) (len : Usize) :=
   storage.page_cache.Pages.new (.ArrayU322 : PageRecordKind).record img len

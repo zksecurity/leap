@@ -161,6 +161,5 @@ theorem check_eq_sound {ck ck' : check.Checker} {eq eu : U32} {eqi eqc : env.Dec
   obtain ⟨hTI, hmap⟩ := hsem rfl
   exact ⟨hTI, hmap, hg, hxN, hxL, hok', hw', hi'⟩
 
-#print axioms check_eq_sound
 
 end Layered.Check

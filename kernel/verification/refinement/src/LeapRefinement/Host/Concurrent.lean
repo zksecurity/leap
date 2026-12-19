@@ -5,7 +5,7 @@ public import LeapRefinement.Host.ProcessStart
 public import LeapRefinement.Statement.Host
 
 /-!
-# Concurrent host layer over `Leap.Host.Occurrence` (milestone 5.0b, `host-interface.md`)
+# Concurrent host layer over `Leap.Host.Occurrence`
 
 Extends the serial session host graph to overlapping public spans on distinct receivers under
 the caller's discipline (`Leap.Statement.WellBehavedCaller sessionDiscipline`), instantiating
@@ -22,63 +22,74 @@ open Aeneas Aeneas.Std Kernel Leap.Host Leap.Host.Generated Leap.Host.Occurrence
 
 attribute [local instance] Classical.propDecidable
 
-/-! ### Receiver aliasing classification (`host-interface.md:117-152`) -/
+/-! ### Receiver aliasing classification -/
 
 /-- Rust aliasing access mode of a public kernel call on its receiver `InputId`. -/
 inductive ReceiverAccess where
   | none
-  | shared (id : InputId)
-  | exclusive (id : InputId)
+  | shared (id : Leap.Statement.InputId)
+  | exclusive (id : Leap.Statement.InputId)
   deriving DecidableEq
 
 /-- Access mode determined by the Rust parameter signature of `c` (`&Input` for all read-only
 inspections, `&mut Input` for mutating calls, `.none` for `newInput`). -/
-def receiverAccess : Call → ReceiverAccess
+def receiverAccess : Leap.Statement.Call → ReceiverAccess
   | .newInput _ => .none
   | .inspect iid _ => .shared iid
-  | .strName iid _ _ | .numName iid _ _ | .level iid _ | .node iid _
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
   | .declare iid _ | .flush iid
-  | .checkpoint iid | .commitCp iid _ | .rollbackCp iid _
+  | .checkpoint iid | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
   | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _
-  | .viewOp iid _ | .releaseMem iid | .takeRelease iid => .exclusive iid
+  | .viewOp iid _ | .releaseCheckingMemory iid | .takeRelease iid => .exclusive iid
 
 /-! ### The session caller's handles -/
 
 /-- The handles a session call uses: its receiver input (`&Input` for inspections, `&mut Input` otherwise), and the
 checkpoint token that `commit_checkpoint` borrows (`&Checkpoint`) and `rollback` consumes. -/
-def sessionUses : Call → List (SessionDrop × Leap.Statement.Use)
+def sessionUses : Leap.Statement.Call → List (SessionDrop × Leap.Statement.Use)
   | .newInput _ => []
   | .inspect iid _ => [(.input iid, .shared)]
-  | .commitCp iid tid => [(.input iid, .exclusive), (.token tid, .shared)]
-  | .rollbackCp iid tid => [(.input iid, .exclusive), (.token tid, .moved)]
-  | .strName iid _ _ | .numName iid _ _ | .level iid _ | .node iid _
+  | .commitCheckpoint iid tid => [(.input iid, .exclusive), (.token tid, .shared)]
+  | .rollbackCheckpoint iid tid => [(.input iid, .exclusive), (.token tid, .moved)]
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
   | .declare iid _ | .flush iid | .checkpoint iid
   | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _
-  | .viewOp iid _ | .releaseMem iid | .takeRelease iid => [(.input iid, .exclusive)]
+  | .viewOp iid _ | .releaseCheckingMemory iid | .takeRelease iid => [(.input iid, .exclusive)]
 
 /-- The handles a session return makes live: `newInput`'s input and an `Ok` checkpoint's token. -/
-def sessionReturned : (c : Call) → CallReturn c → List SessionDrop
+def sessionReturned : (c : Leap.Statement.Call) → Leap.Statement.CallReturn c → List SessionDrop
   | .newInput _, iid => [.input iid]
   | .checkpoint _, .Ok tid => [.token tid]
   | _, _ => []
 
-def sessionDiscipline : Leap.Statement.HandleDiscipline sessionABI := ⟨sessionUses, sessionReturned⟩
+/-- The receiver handle invalidated for later public calls if a session call leaves unwound:
+the call's receiver `Input` (never a borrowed `Checkpoint` token, and empty for `newInput`). -/
+def sessionRetiredOnUnwind : Leap.Statement.Call → List SessionDrop
+  | .newInput _ => []
+  | .inspect iid _ | .commitCheckpoint iid _ | .rollbackCheckpoint iid _
+  | .mkStrName iid _ _ | .mkNumName iid _ _ | .level iid _ | .node iid _
+  | .declare iid _ | .flush iid | .checkpoint iid
+  | .whnfUnder iid _ _ _ | .inferUnder iid _ _ _ | .defEqUnder iid _ _ _ _
+  | .viewOp iid _ | .releaseCheckingMemory iid | .takeRelease iid => [.input iid]
+
+def sessionDiscipline : Leap.Statement.HandleDiscipline sessionABI :=
+  ⟨sessionUses, sessionReturned, sessionRetiredOnUnwind⟩
 
 /-- Update the list of open public activations on one log label. -/
 def openPublicStep {p : Nat} (openActs : List (Activation p × ReceiverAccess))
     (l : Label sessionABI p) : List (Activation p × ReceiverAccess) :=
   match l.observation with
   | .enterABI c _ => (l.activation, receiverAccess c) :: openActs
-  | .leaveABI _ _ _ _ => openActs.filter fun x => decide (x.1 ≠ l.activation)
+  | .leaveABI _ _ _ _ | .leaveUnwoundABI _ _ => openActs.filter fun x => decide (x.1 ≠ l.activation)
   | _ => openActs
 
 /-- Unmatched `(activation, receiverAccess)` pairs whose `enterABI` has no subsequent matching
-`leaveABI` in `log` (`host-interface.md:131-133`). -/
+`leaveABI` in `log`. -/
 def OpenPublic {p : Nat} (log : List (Label sessionABI p)) :
     List (Activation p × ReceiverAccess) :=
   log.foldl openPublicStep []
 
-/-- The input part of the caller's discipline (`host-interface.md:135-144`), which the replay proofs use:
+/-- The input part of the caller's discipline, which the replay proofs use:
 - at most one live public activation per caller lane;
 - on each `InputId`, either at most one exclusive activation or any number of shared activations,
   never both;
@@ -97,7 +108,7 @@ def DisjointLivePublic {p : Nat} (log : List (Label sessionABI p)) : Prop :=
     ∀ id, l.observation = .dropPublic (.input id) →
       ∀ act', (act', .exclusive id) ∉ OpenPublic pre ∧ (act', .shared id) ∉ OpenPublic pre)
 
-/-- Bracketed entry/leave pairing and per-invocation lane affinity (`host-interface.md:146-152`). -/
+/-- Bracketed entry/leave pairing and per-invocation lane affinity. -/
 def PublicWellBracketed {p : Nat} (log : List (Label sessionABI p)) : Prop :=
   (∀ pre l, pre ++ [l] <+: log →
     ∀ c args ret out, l.observation = .leaveABI c args ret out →
@@ -106,7 +117,12 @@ def PublicWellBracketed {p : Nat} (log : List (Label sessionABI p)) : Prop :=
         ∀ l' ∈ inner, l'.activation = l.activation → l'.isABI = false) ∧
   (∀ pre l, pre ++ [l] <+: log → l.isABI = true →
     ∀ pre' l', pre' ++ [l'] <+: pre → l'.activation.ticket = l.activation.ticket →
-      l'.activation.lane = l.activation.lane)
+      l'.activation.lane = l.activation.lane) ∧
+  (∀ pre l, pre ++ [l] <+: log →
+    ∀ c args, l.observation = .leaveUnwoundABI c args →
+      (l.activation, receiverAccess c) ∈ OpenPublic pre ∧
+      ∃ prior inner, pre = prior ++ ⟨l.activation, .enterABI c args⟩ :: inner ∧
+        ∀ l' ∈ inner, l'.activation = l.activation → l'.isABI = false)
 
 /-! ### Public handle-table operations (`sessionPublicOps`) -/
 
@@ -116,8 +132,8 @@ def setKey {α β : Type} [DecidableEq α] (f : α → β) (k : α) (v : β) : �
 
 /-- Post-state update of `HostState` on a returning `leaveABI` (matching `RetainedFrame` in
 `Host/Boundary.lean`). -/
-noncomputable def sessionLeaveState (st : HostState) (c : Call) (args : SessionArgs c)
-    (ret : CallReturn c) (out : SessionWriteback c args ret) : Option HostState :=
+noncomputable def sessionLeaveState (st : Leap.Statement.HostState) (c : Leap.Statement.Call) (args : SessionArgs c)
+    (ret : Leap.Statement.CallReturn c) (out : SessionWriteback c args ret) : Option Leap.Statement.HostState :=
   match c, args, ret, out with
   | .newInput _, _, retId, inp' =>
       if retId = st.nextInputId then
@@ -140,7 +156,7 @@ noncomputable def sessionLeaveState (st : HostState) (c : Call) (args : SessionA
         some { st with inputs := setKey st.inputs iid (some inp') }
       else none
   | .checkpoint _, _, _, _ => none
-  | .commitCp iid tid, _, .Ok (), inp' =>
+  | .commitCheckpoint iid tid, _, .Ok (), inp' =>
       match st.activeOwnerIds iid, st.tokenOwnerIds tid with
       | top :: rest, some owner =>
           if top = owner then
@@ -149,9 +165,9 @@ noncomputable def sessionLeaveState (st : HostState) (c : Call) (args : SessionA
               activeOwnerIds := setKey st.activeOwnerIds iid rest }
           else none
       | _, _ => none
-  | .commitCp iid _, _, .Err _, inp' =>
+  | .commitCheckpoint iid _, _, .Err _, inp' =>
       some { st with inputs := setKey st.inputs iid (some inp') }
-  | .rollbackCp iid tid, _, .Ok (), inp' =>
+  | .rollbackCheckpoint iid tid, _, .Ok (), inp' =>
       match st.activeOwnerIds iid, st.tokenOwnerIds tid with
       | top :: rest, some owner =>
           if top = owner then
@@ -162,13 +178,13 @@ noncomputable def sessionLeaveState (st : HostState) (c : Call) (args : SessionA
               tokenOwnerIds := setKey st.tokenOwnerIds tid none }
           else none
       | _, _ => none
-  | .rollbackCp iid tid, _, .Err _, inp' =>
+  | .rollbackCheckpoint iid tid, _, .Err _, inp' =>
       some { st with
         inputs := setKey st.inputs iid (some inp')
         tokens := setKey st.tokens tid none
         tokenOwnerIds := setKey st.tokenOwnerIds tid none }
-  | .strName iid _ _, _, _, inp'
-  | .numName iid _ _, _, _, inp'
+  | .mkStrName iid _ _, _, _, inp'
+  | .mkNumName iid _ _, _, _, inp'
   | .level iid _, _, _, inp'
   | .node iid _, _, _, inp'
   | .declare iid _, _, _, inp'
@@ -177,12 +193,12 @@ noncomputable def sessionLeaveState (st : HostState) (c : Call) (args : SessionA
   | .inferUnder iid _ _ _, _, _, inp'
   | .defEqUnder iid _ _ _ _, _, _, inp'
   | .viewOp iid _, _, _, inp'
-  | .releaseMem iid, _, _, inp'
+  | .releaseCheckingMemory iid, _, _, inp'
   | .takeRelease iid, _, _, inp' =>
       some { st with inputs := setKey st.inputs iid (some inp') }
 
 /-- Update `HostState` on a caller drop of an input or checkpoint token. -/
-def sessionDropState (st : HostState) : SessionDrop → Option HostState
+def sessionDropState (st : Leap.Statement.HostState) : SessionDrop → Option Leap.Statement.HostState
   | .input iid =>
       some { st with
         inputs := setKey st.inputs iid none
@@ -213,35 +229,36 @@ structure ConcurrentRuntime where
   now : Resources code p
   log : List (Label sessionABI p)
   replay : BoundaryReplay (sessionPublicOps p) atom [] base log now
-  start : ProcessStart base HostState.empty
+  start : ProcessStart base Leap.Statement.HostState.empty
   pinned : CodePinned code sessionEntryCode
   caller : Leap.Statement.WellBehavedCaller sessionDiscipline log
 
-/-- One step of `Leap.Statement.OpenCalls`, through its own compiled matcher so that the fold below
-is `rfl`-equal to `OpenCalls`. -/
-private def ocStep {p : Nat} (acc : List (Activation p × Call)) (l : Label sessionABI p) :
-    List (Activation p × Call) :=
-  Leap.Statement.OpenCalls.match_1 (p := p) (motive := fun _ => List (Activation p × Call))
-    l.observation
-    (fun c args => (l.activation, c) :: acc)
-    (fun call args ret outputs => acc.filter fun x => decide (x.1 ≠ l.activation))
-    (fun x => acc)
+/-- One step of `Leap.Statement.OpenCalls`, matching its `foldl` body. -/
+private def ocStep {p : Nat} (acc : List (Activation p × Leap.Statement.Call)) (l : Label sessionABI p) :
+    List (Activation p × Leap.Statement.Call) :=
+  match l.observation with
+  | .enterABI c _ => (l.activation, c) :: acc
+  | .leaveABI .. | .leaveUnwoundABI .. => acc.filter fun x => decide (x.1 ≠ l.activation)
+  | _ => acc
 
 private theorem openCalls_eq {p : Nat} (l : List (Label sessionABI p)) :
-    Leap.Statement.OpenCalls l = l.foldl ocStep [] := rfl
+    Leap.Statement.OpenCalls l = l.foldl ocStep [] := by
+  unfold Leap.Statement.OpenCalls
+  congr 1
+  funext acc lbl
+  cases lbl with | mk _ obs => cases obs <;> rfl
 
-private theorem openPublicStep_map {p : Nat} (acc : List (Activation p × Call))
+private theorem openPublicStep_map {p : Nat} (acc : List (Activation p × Leap.Statement.Call))
     (l : Label sessionABI p) :
     openPublicStep (acc.map (fun x => (x.1, receiverAccess x.2))) l
       = (ocStep acc l).map (fun x => (x.1, receiverAccess x.2)) := by
   cases l with
   | mk act obs =>
     cases obs <;> simp only [openPublicStep, ocStep] <;> try rfl
-    simp only [List.filter_map]
-    congr 2
+    all_goals (simp only [List.filter_map]; congr 2)
 
 private theorem foldl_openPublic_map {p : Nat} (l : List (Label sessionABI p))
-    (acc : List (Activation p × Call)) :
+    (acc : List (Activation p × Leap.Statement.Call)) :
     l.foldl (fun a l => openPublicStep a l) (acc.map (fun x => (x.1, receiverAccess x.2)))
       = (l.foldl ocStep acc).map (fun x => (x.1, receiverAccess x.2)) := by
   induction l generalizing acc with
@@ -267,12 +284,12 @@ theorem mem_openPublic {p : Nat} {log : List (Label sessionABI p)} {a : Activati
   · rintro ⟨c, hc, hr⟩
     exact ⟨(a, c), hc, by simp [hr]⟩
 
-theorem uses_input_exclusive_of {c : Call} {i : InputId}
+theorem uses_input_exclusive_of {c : Leap.Statement.Call} {i : Leap.Statement.InputId}
     (h : receiverAccess c = .exclusive i) :
     (SessionDrop.input i, Leap.Statement.Use.exclusive) ∈ sessionUses c := by
   cases c <;> simp_all [sessionUses, receiverAccess]
 
-theorem uses_input_shared_of {c : Call} {i : InputId}
+theorem uses_input_shared_of {c : Leap.Statement.Call} {i : Leap.Statement.InputId}
     (h : receiverAccess c = .shared i) :
     (SessionDrop.input i, Leap.Statement.Use.shared) ∈ sessionUses c := by
   cases c <;> simp_all [sessionUses, receiverAccess]
@@ -287,8 +304,8 @@ Route: by induction on `log` (`List.foldl`), `OpenPublic pre = (OpenCalls pre).m
 theorem wellBehavedCaller_session {p : Nat} {log : List (Label sessionABI p)}
     (h : Leap.Statement.WellBehavedCaller sessionDiscipline log) :
     DisjointLivePublic log ∧ PublicWellBracketed log := by
-  obtain ⟨⟨hbor1, hbor2⟩, hret1, hret2⟩ := h
-  refine ⟨⟨?_, ?_⟩, ?_, hret2⟩
+  obtain ⟨⟨hbor1, hbor2⟩, ⟨hret1, hret2, hretUnw⟩, _⟩ := h
+  refine ⟨⟨?_, ?_⟩, ?_, hret2, ?_⟩
   · intro pre l hpre c args hobs
     obtain ⟨hlane, huses⟩ := hbor1 pre l hpre c args hobs
     refine ⟨?_, ?_⟩
@@ -298,7 +315,7 @@ theorem wellBehavedCaller_session {p : Nat} {log : List (Label sessionABI p)}
     · cases hra : receiverAccess c with
       | none => trivial
       | shared id =>
-        show ∀ act', (act', ReceiverAccess.exclusive id) ∉ OpenPublic pre
+        change ∀ act', (act', ReceiverAccess.exclusive id) ∉ OpenPublic pre
         intro act' hmem
         obtain ⟨c', hc', hr⟩ := mem_openPublic.1 hmem
         obtain ⟨-, hall⟩ := huses (SessionDrop.input id) Leap.Statement.Use.shared
@@ -306,7 +323,7 @@ theorem wellBehavedCaller_session {p : Nat} {log : List (Label sessionABI p)}
         exact absurd (hall act' c' hc' Leap.Statement.Use.exclusive
           (uses_input_exclusive_of hr)).2 (by simp)
       | exclusive id =>
-        show ∀ act', (act', ReceiverAccess.exclusive id) ∉ OpenPublic pre ∧
+        change ∀ act', (act', ReceiverAccess.exclusive id) ∉ OpenPublic pre ∧
           (act', ReceiverAccess.shared id) ∉ OpenPublic pre
         intro act'
         constructor
@@ -334,6 +351,9 @@ theorem wellBehavedCaller_session {p : Nat} {log : List (Label sessionABI p)}
   · intro pre l hpre c args ret out hobs
     obtain ⟨hmem, hpair⟩ := hret1 pre l hpre c args ret out hobs
     exact ⟨mem_openPublic.2 ⟨c, hmem, rfl⟩, hpair⟩
+  · intro pre l hpre c args hobs
+    obtain ⟨hmem, hpair⟩ := hretUnw pre l hpre c args hobs
+    exact ⟨mem_openPublic.2 ⟨c, hmem, rfl⟩, hpair⟩
 
 
 
@@ -348,7 +368,7 @@ theorem ConcurrentRuntime.bracketed (σ : ConcurrentRuntime) : PublicWellBracket
 private theorem prefix_singleton {p : Nat} {pre : List (Label sessionABI p)} {l x : Label sessionABI p}
     (h : pre ++ [l] <+: [x]) : pre = [] ∧ l = x := by
   have hlen : (pre ++ [l]).length ≤ ([x] : List (Label sessionABI p)).length := List.IsPrefix.length_le h
-  simp only [List.length_append, List.length_singleton, List.length_cons, List.length_nil] at hlen
+  simp only [List.length_append, List.length_cons, List.length_nil] at hlen
   have h2 : pre.length = 0 := by omega
   have h3 : pre = [] := List.eq_nil_of_length_eq_zero h2
   subst h3
@@ -357,7 +377,7 @@ private theorem prefix_singleton {p : Nat} {pre : List (Label sessionABI p)} {l 
 
 /-- Returned `(call, ret)` pairs extracted from `log` in chronological `leaveABI` order. -/
 def projectLeaveReturns {p : Nat} (log : List (Label sessionABI p)) :
-    List ((c : Call) × CallReturn c) :=
+    List ((c : Leap.Statement.Call) × Leap.Statement.CallReturn c) :=
   log.filterMap fun l =>
     match l.observation with
     | .leaveABI c _ ret _ => some ⟨c, ret⟩
@@ -365,10 +385,10 @@ def projectLeaveReturns {p : Nat} (log : List (Label sessionABI p)) :
 
 /-- A `RustPrefix` `pref` corresponds to the chronological `leaveABI` returns of `σ.log` when
 each entry `pref[k]` records the call, return, pre/post host states, and boundary frame of the
-`k`-th `leaveABI` in `σ.log` (`host-interface.md:320-328`). -/
-def ExecToConcurrent (b : BuildIdentity) (pref : RustPrefix) (σ : ConcurrentRuntime) : Prop :=
-  b.kernel = extractedImage ∧
-  pref.map (fun ev => (⟨ev.call, ev.ret⟩ : (c : Call) × CallReturn c)) =
+`k`-th `leaveABI` in `σ.log`. -/
+def ExecToConcurrent (b : Leap.Statement.BuildIdentity) (pref : RustPrefix) (σ : ConcurrentRuntime) : Prop :=
+  b.kernel = Leap.Statement.extractedImage ∧
+  pref.map (fun ev => (⟨ev.call, ev.ret⟩ : (c : Leap.Statement.Call) × Leap.Statement.CallReturn c)) =
     projectLeaveReturns σ.log ∧
   ∀ (k : Nat) (hk : k < pref.length),
     let ev := pref[k]'hk
@@ -380,8 +400,8 @@ def ExecToConcurrent (b : BuildIdentity) (pref : RustPrefix) (σ : ConcurrentRun
       (projectLeaveReturns (prior ++ ⟨owner, .enterABI ev.call args⟩ :: inner)).length = k ∧
       RetainedFrame ev (sessionArmWitness ev.call args ev.ret out)
 
-/-- Concurrent pinned execution predicate (`host-interface.md:327-328`). -/
-def ExecPinnedConcurrent (b : BuildIdentity) (pref : RustPrefix) : Prop :=
+/-- Concurrent pinned execution predicate. -/
+def ExecPinnedConcurrent (b : Leap.Statement.BuildIdentity) (pref : RustPrefix) : Prop :=
   ∃ σ : ConcurrentRuntime, ExecToConcurrent b pref σ
 
 /-! ### Concurrent host lemmas and adequacy bridges (ready for wave 2b) -/
@@ -394,8 +414,8 @@ private theorem setKey_ne {α β : Type} [DecidableEq α] {f : α → β} {k x :
     (h : x ≠ k) : setKey f k v x = f x := by
   simp [setKey, h]
 
-private theorem sessionLeaveState_nextInputId_le {st st' : HostState} {c : Call}
-    {args : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c args ret}
+private theorem sessionLeaveState_nextInputId_le {st st' : Leap.Statement.HostState} {c : Leap.Statement.Call}
+    {args : SessionArgs c} {ret : Leap.Statement.CallReturn c} {out : SessionWriteback c args ret}
     (h : sessionLeaveState st c args ret out = some st') :
     st.nextInputId ≤ st'.nextInputId := by
   cases c with
@@ -413,25 +433,25 @@ private theorem sessionLeaveState_nextInputId_le {st st' : HostState} {c : Call}
     · cases h
     · cases h
     · split at h <;> cases h; exact Nat.le_refl _
-  | commitCp iid tid =>
+  | commitCheckpoint iid tid =>
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
       · split at h <;> cases h; exact Nat.le_refl _
       · cases h
     · cases h; exact Nat.le_refl _
-  | rollbackCp iid tid =>
+  | rollbackCheckpoint iid tid =>
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
       · split at h <;> cases h; exact Nat.le_refl _
       · cases h
     · cases h; exact Nat.le_refl _
-  | strName _ _ _ | numName _ _ _ | level _ _ | node _ _ | declare _ _ | flush _
+  | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | declare _ _ | flush _
   | whnfUnder _ _ _ _ | inferUnder _ _ _ _ | defEqUnder _ _ _ _ _ | viewOp _ _
-  | releaseMem _ | takeRelease _ =>
+  | releaseCheckingMemory _ | takeRelease _ =>
     cases h; exact Nat.le_refl _
 
-private theorem sessionLeaveState_none_ge {st st' : HostState} {c : Call}
-    {args : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c args ret}
+private theorem sessionLeaveState_none_ge {st st' : Leap.Statement.HostState} {c : Leap.Statement.Call}
+    {args : SessionArgs c} {ret : Leap.Statement.CallReturn c} {out : SessionWriteback c args ret}
     (h : sessionLeaveState st c args ret out = some st')
     (hge : ∀ id, st.nextInputId ≤ id → st.inputs id = none)
     (hacc : ∀ iid, receiverAccess c = .exclusive iid → iid < st.nextInputId) :
@@ -462,7 +482,7 @@ private theorem sessionLeaveState_none_ge {st st' : HostState} {c : Call}
       · cases h; intro id hid; dsimp only at hid ⊢
         rw [setKey_ne (Nat.ne_of_gt (Nat.lt_of_lt_of_le hlt hid))]; exact hge id hid
       · cases h
-  | commitCp iid tid =>
+  | commitCheckpoint iid tid =>
     have hlt : iid < st.nextInputId := hacc iid rfl
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
@@ -473,7 +493,7 @@ private theorem sessionLeaveState_none_ge {st st' : HostState} {c : Call}
       · cases h
     · cases h; intro id hid; dsimp only at hid ⊢
       rw [setKey_ne (Nat.ne_of_gt (Nat.lt_of_lt_of_le hlt hid))]; exact hge id hid
-  | rollbackCp iid tid =>
+  | rollbackCheckpoint iid tid =>
     have hlt : iid < st.nextInputId := hacc iid rfl
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
@@ -484,20 +504,20 @@ private theorem sessionLeaveState_none_ge {st st' : HostState} {c : Call}
       · cases h
     · cases h; intro id hid; dsimp only at hid ⊢
       rw [setKey_ne (Nat.ne_of_gt (Nat.lt_of_lt_of_le hlt hid))]; exact hge id hid
-  | strName iid _ _ | numName iid _ _ | level iid _ | node iid _ | declare iid _ | flush iid
+  | mkStrName iid _ _ | mkNumName iid _ _ | level iid _ | node iid _ | declare iid _ | flush iid
   | whnfUnder iid _ _ _ | inferUnder iid _ _ _ | defEqUnder iid _ _ _ _ | viewOp iid _
-  | releaseMem iid | takeRelease iid =>
+  | releaseCheckingMemory iid | takeRelease iid =>
     have hlt : iid < st.nextInputId := hacc iid rfl
     cases h; intro id hid; dsimp only at hid ⊢
     rw [setKey_ne (Nat.ne_of_gt (Nat.lt_of_lt_of_le hlt hid))]; exact hge id hid
 
-private theorem sessionArgsAt_input_some {st : HostState} {c : Call} {args : SessionArgs c}
-    {iid : InputId}
+private theorem sessionArgsAt_input_some {st : Leap.Statement.HostState} {c : Leap.Statement.Call} {args : SessionArgs c}
+    {iid : Leap.Statement.InputId}
     (hargs : sessionArgsAt st c = some args)
     (hacc : receiverAccess c = .exclusive iid ∨ receiverAccess c = .shared iid) :
     (st.inputs iid).isSome := by
   cases c <;> simp only [receiverAccess, reduceCtorEq, or_self] at hacc
-  all_goals rcases hacc with h | h <;> try cases h
+  all_goals rcases hacc with h | h <;> cases h
   all_goals simp only [sessionArgsAt] at hargs
   all_goals try (rw [hargs]; rfl)
   all_goals
@@ -505,9 +525,9 @@ private theorem sessionArgsAt_input_some {st : HostState} {c : Call} {args : Ses
     | none => simp [hget] at hargs
     | some _ => rfl
 
-private theorem sessionLeaveState_preserves_input {st st' : HostState} {c : Call}
-    {args : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c args ret}
-    {iid : InputId}
+private theorem sessionLeaveState_preserves_input {st st' : Leap.Statement.HostState} {c : Leap.Statement.Call}
+    {args : SessionArgs c} {ret : Leap.Statement.CallReturn c} {out : SessionWriteback c args ret}
+    {iid : Leap.Statement.InputId}
     (h : sessionLeaveState st c args ret out = some st')
     (hne : receiverAccess c ≠ .exclusive iid)
     (hlt : iid < st.nextInputId) :
@@ -528,28 +548,28 @@ private theorem sessionLeaveState_preserves_input {st st' : HostState} {c : Call
     · cases h
     · cases h
     · split at h <;> cases h; dsimp only; exact setKey_ne hji
-  | commitCp j tid =>
+  | commitCheckpoint j tid =>
     have hji : iid ≠ j := fun heq => hne (by simp [receiverAccess, heq])
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
       · split at h <;> cases h; dsimp only; exact setKey_ne hji
       · cases h
     · cases h; dsimp only; exact setKey_ne hji
-  | rollbackCp j tid =>
+  | rollbackCheckpoint j tid =>
     have hji : iid ≠ j := fun heq => hne (by simp [receiverAccess, heq])
     cases ret <;> simp only [sessionLeaveState] at h
     · split at h
       · split at h <;> cases h; dsimp only; exact setKey_ne hji
       · cases h
     · cases h; dsimp only; exact setKey_ne hji
-  | strName j _ _ | numName j _ _ | level j _ | node j _ | declare j _ | flush j
+  | mkStrName j _ _ | mkNumName j _ _ | level j _ | node j _ | declare j _ | flush j
   | whnfUnder j _ _ _ | inferUnder j _ _ _ | defEqUnder j _ _ _ _ | viewOp j _
-  | releaseMem j | takeRelease j =>
+  | releaseCheckingMemory j | takeRelease j =>
     have hji : iid ≠ j := fun heq => hne (by simp [receiverAccess, heq])
     cases h; dsimp only; exact setKey_ne hji
 
-private theorem sessionDropState_preserves_input {st st' : HostState} {d : SessionDrop}
-    {iid : InputId} (h : sessionDropState st d = some st') (hne : d ≠ .input iid) :
+private theorem sessionDropState_preserves_input {st st' : Leap.Statement.HostState} {d : SessionDrop}
+    {iid : Leap.Statement.InputId} (h : sessionDropState st d = some st') (hne : d ≠ .input iid) :
     st'.inputs iid = st.inputs iid := by
   cases d with
   | input j =>
@@ -559,7 +579,7 @@ private theorem sessionDropState_preserves_input {st st' : HostState} {d : Sessi
     cases h; rfl
 
 theorem openPublic_mem_of_enter {p : Nat} {pre : List (Label sessionABI p)}
-    {owner : Activation p} {c : Call} {args : SessionArgs c} :
+    {owner : Activation p} {c : Leap.Statement.Call} {args : SessionArgs c} :
     (owner, receiverAccess c) ∈ OpenPublic (pre ++ [⟨owner, .enterABI c args⟩]) := by
   rw [OpenPublic_append]
   simp [openPublicStep]
@@ -579,6 +599,11 @@ theorem openPublic_mem_preserved {p : Nat} {xs : List (Label sessionABI p)}
       simp only [openPublicStep, hobs]
       exact List.mem_cons_of_mem _ hmem
     | leaveABI c args ret out =>
+      simp only [openPublicStep, hobs, List.mem_filter, decide_eq_true_eq]
+      refine ⟨hmem, fun heq => ?_⟩
+      have hfalse := hl heq.symm
+      simp [Label.isABI, hobs] at hfalse
+    | leaveUnwoundABI c args =>
       simp only [openPublicStep, hobs, List.mem_filter, decide_eq_true_eq]
       refine ⟨hmem, fun heq => ?_⟩
       have hfalse := hl heq.symm
@@ -643,7 +668,7 @@ theorem no_enter_same_owner_after {A p} {code : CodeTable A}
 theorem inner_no_owner_abi {p : Nat} {code : CodeTable sessionABI} {s u : Activations code p}
     {log : List (Label sessionABI p)} (hbr : PublicWellBracketed log) (hreplay : ActivationReplay s log u)
     {owner : Activation p} {prior inner later : List (Label sessionABI p)}
-    {c : Call} {args : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c args ret}
+    {c : Leap.Statement.Call} {args : SessionArgs c} {ret : Leap.Statement.CallReturn c} {out : SessionWriteback c args ret}
     (hlog : log = prior ++ ⟨owner, .enterABI c args⟩ ::
       (inner ++ ⟨owner, .leaveABI c args ret out⟩ :: later)) :
     ∀ l' ∈ inner, l'.activation = owner → l'.isABI = false := by
@@ -697,8 +722,8 @@ theorem openPublic_no_exclusive_while_held {p : Nat} {code : CodeTable sessionAB
     {log : List (Label sessionABI p)} (hbr : PublicWellBracketed log) (hdisj : DisjointLivePublic log)
     (hreplay : ActivationReplay s log u)
     {owner : Activation p} {prior inner later : List (Label sessionABI p)}
-    {c : Call} {args : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c args ret}
-    {iid : InputId}
+    {c : Leap.Statement.Call} {args : SessionArgs c} {ret : Leap.Statement.CallReturn c} {out : SessionWriteback c args ret}
+    {iid : Leap.Statement.InputId}
     (hlog : log = prior ++ ⟨owner, .enterABI c args⟩ ::
       (inner ++ ⟨owner, .leaveABI c args ret out⟩ :: later))
     (hacc : receiverAccess c = .exclusive iid ∨ receiverAccess c = .shared iid) :
@@ -759,6 +784,9 @@ theorem openPublic_no_exclusive_while_held {p : Nat} {code : CodeTable sessionAB
           exact False.elim ((hd.2 owner).2 hOwnerIn)
       · exact ih hxsPref act' hprev
     | leaveABI c' args' ret' out' =>
+      simp only [openPublicStep, hobs, List.mem_filter] at hmem
+      exact ih hxsPref act' hmem.1
+    | leaveUnwoundABI c' args' =>
       simp only [openPublicStep, hobs, List.mem_filter] at hmem
       exact ih hxsPref act' hmem.1
     | _ =>
@@ -871,6 +899,14 @@ private theorem boundaryReplay_open_input_lt {σ : ConcurrentRuntime}
           rw [OpenPublic_append] at hmem
           simp only [List.foldl_cons, List.foldl_nil, openPublicStep, hobs] at hmem
           exact hopen act iid hmem
+      | leaveUnwoundABI _ _ =>
+        simp only [PublicStep, hobs] at hpub
+        rw [hpub]
+        refine ⟨hge, ?_⟩
+        intro act iid hmem
+        rw [OpenPublic_append] at hmem
+        simp only [List.foldl_cons, List.foldl_nil, openPublicStep, hobs, List.mem_filter] at hmem
+        exact hopen act iid hmem.1
       | _ =>
         simp only [PublicStep, hobs] at hpub
         rw [hpub]
@@ -920,8 +956,8 @@ private theorem boundaryReplay_public_det {p : Nat} {code : CodeTable sessionABI
 
 private theorem input_preserved_during_span {σ : ConcurrentRuntime}
     {owner : Activation σ.p} {prior inner later : List (Label sessionABI σ.p)}
-    {c : Call} {args : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c args ret}
-    {iid : InputId}
+    {c : Leap.Statement.Call} {args : SessionArgs c} {ret : Leap.Statement.CallReturn c} {out : SessionWriteback c args ret}
+    {iid : Leap.Statement.InputId}
     (hlog : σ.log = prior ++ ⟨owner, .enterABI c args⟩ ::
       (inner ++ ⟨owner, .leaveABI c args ret out⟩ :: later))
     (hacc : receiverAccess c = .exclusive iid ∨ receiverAccess c = .shared iid) :
@@ -1021,8 +1057,8 @@ private theorem input_preserved_during_span {σ : ConcurrentRuntime}
 
 theorem DisjointLivePublic.exclusive_input_preserved {σ : ConcurrentRuntime}
     {owner : Activation σ.p} {prior inner later : List (Label sessionABI σ.p)}
-    {c : Call} {args : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c args ret}
-    {iid : InputId}
+    {c : Leap.Statement.Call} {args : SessionArgs c} {ret : Leap.Statement.CallReturn c} {out : SessionWriteback c args ret}
+    {iid : Leap.Statement.InputId}
     (hlog : σ.log = prior ++ ⟨owner, .enterABI c args⟩ ::
       (inner ++ ⟨owner, .leaveABI c args ret out⟩ :: later))
     (hacc : receiverAccess c = .exclusive iid) :
@@ -1035,8 +1071,8 @@ theorem DisjointLivePublic.exclusive_input_preserved {σ : ConcurrentRuntime}
 
 theorem DisjointLivePublic.shared_input_preserved {σ : ConcurrentRuntime}
     {owner : Activation σ.p} {prior inner later : List (Label sessionABI σ.p)}
-    {c : Call} {args : SessionArgs c} {ret : CallReturn c} {out : SessionWriteback c args ret}
-    {iid : InputId}
+    {c : Leap.Statement.Call} {args : SessionArgs c} {ret : Leap.Statement.CallReturn c} {out : SessionWriteback c args ret}
+    {iid : Leap.Statement.InputId}
     (hlog : σ.log = prior ++ ⟨owner, .enterABI c args⟩ ::
       (inner ++ ⟨owner, .leaveABI c args ret out⟩ :: later))
     (hacc : receiverAccess c = .shared iid) :
@@ -1048,9 +1084,8 @@ theorem DisjointLivePublic.shared_input_preserved {σ : ConcurrentRuntime}
   input_preserved_during_span hlog (Or.inr hacc)
 
 /-- Every returning call at index `k < pref.length` of an `ExecToConcurrent` runtime satisfies
-its pre-state host frame, `RetainedFrame`, and `BodyEq` on the cursor replayed in `σ.log`
-(`host-interface.md:320-340`). -/
-theorem ExecToConcurrent.to_bodyEq {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentRuntime}
+its pre-state host frame, `RetainedFrame`, and `BodyEq` on the cursor replayed in `σ.log`. -/
+theorem ExecToConcurrent.to_bodyEq {b : Leap.Statement.BuildIdentity} {pref : RustPrefix} {σ : ConcurrentRuntime}
     (h : ExecToConcurrent b pref σ) {k : Nat} (hk : k < pref.length) :
     ∃ (w : ArmWitness (pref[k]'hk).call) (q : Cursor signature),
       HostFrameBetween (endState (pref.take k)) (pref[k]'hk).hostObs (pref[k]'hk).pre ∧
@@ -1062,20 +1097,20 @@ theorem ExecToConcurrent.to_bodyEq {b : BuildIdentity} {pref : RustPrefix} {σ :
     sessionEntry_replay_bodyEq (pref[k]'hk) args out (σ.pinned.abi _ _) (hlog ▸ σ.replay)
       σ.start.act⟩
 
-/-! ### Serial execution embedding (`host-interface.md:274,330`) and `NonVacuous` replay helpers -/
+/-! ### Serial execution embedding and `NonVacuous` replay helpers -/
 
 /-- A process log is serial when no other public invocation is open at any `enterABI`. -/
 def SerialLog {p : Nat} (log : List (Label sessionABI p)) : Prop :=
   ∀ pre l, pre ++ [l] <+: log →
     ∀ c args, l.observation = .enterABI c args → OpenPublic pre = []
 
-/-- Serial pinned runtime execution (`host-interface.md:274,330`): a `ConcurrentRuntime` whose
+/-- Serial pinned runtime execution: a `ConcurrentRuntime` whose
 process log has no overlapping public spans. -/
-def ExecToSerial (b : BuildIdentity) (pref : RustPrefix) (σ : ConcurrentRuntime) : Prop :=
+def ExecToSerial (b : Leap.Statement.BuildIdentity) (pref : RustPrefix) (σ : ConcurrentRuntime) : Prop :=
   ExecToConcurrent b pref σ ∧ SerialLog σ.log
 
-/-- Serial `ExecToSerial` embeds directly into `ExecToConcurrent` (`host-interface.md:330`). -/
-theorem ExecToSerial.toConcurrent {b : BuildIdentity} {pref : RustPrefix} {σ : ConcurrentRuntime}
+/-- Serial `ExecToSerial` embeds directly into `ExecToConcurrent`. -/
+theorem ExecToSerial.toConcurrent {b : Leap.Statement.BuildIdentity} {pref : RustPrefix} {σ : ConcurrentRuntime}
     (h : ExecToSerial b pref σ) : ExecToConcurrent b pref σ :=
   h.1
 
@@ -1083,19 +1118,20 @@ theorem ExecToSerial.toConcurrent {b : BuildIdentity} {pref : RustPrefix} {σ : 
 initial `Resources` with empty log, empty `OpenPublic`, and `HostState.empty`.
 Proof idea: construct `σ` with `log = []`, `now = base`, `BoundaryReplay.nil`, `initPub = rfl`;
 `DisjointLivePublic`, `PublicWellBracketed`, and `SerialLog` hold vacuously. -/
-theorem ExecToSerial.nil {b : BuildIdentity} (hb : b.kernel = extractedImage) :
+theorem ExecToSerial.nil {b : Leap.Statement.BuildIdentity} (hb : b.kernel = Leap.Statement.extractedImage) :
     ∃ σ : ConcurrentRuntime,
-      ExecToSerial b [] σ ∧ OpenPublic σ.log = [] ∧ σ.now.public = HostState.empty := by
+      ExecToSerial b [] σ ∧ OpenPublic σ.log = [] ∧ σ.now.public = Leap.Statement.HostState.empty := by
   let code : CodeTable sessionABI := fun e =>
     match e with
     | .abi c args => sessionEntryCode c args
     | .site k a => siteEntryCode k a
     | .thread start => threadEntryCode start
+    | .stagedDrop path => stagedDropEntryCode path
   let atom : AtomicExecution 0 :=
     { event := fun _ => none, initial := fun _ => none, source := fun _ => .initial,
       modificationBefore := fun _ _ _ => False }
   let r : Resources code 0 :=
-    { «public» := HostState.empty, cells := CellState.empty 0,
+    { «public» := Leap.Statement.HostState.empty, cells := CellState.empty 0,
       stack := fun _ => [], nextTicket := 0 }
   have hnil : ∀ {α : Type} (pre : List α) (l : α), ¬ (pre ++ [l] <+: []) := by
     intro α pre l h
@@ -1105,9 +1141,11 @@ theorem ExecToSerial.nil {b : BuildIdentity} (hb : b.kernel = extractedImage) :
     { p := 0, code := code, atom := atom, base := r, now := r, log := [],
       replay := .nil _ _,
       start := ⟨rfl, rfl, HeapAtStart.empty, rfl, rfl, rfl, rfl, FileState.empty_fresh⟩,
-      pinned := ⟨fun _ _ => rfl, fun _ => rfl, fun _ _ => rfl⟩,
+      pinned := ⟨fun _ _ => rfl, fun _ => rfl, fun _ _ => rfl, fun _ => rfl⟩,
       caller := ⟨⟨fun pre l h => absurd h (hnil pre l), fun pre l h => absurd h (hnil pre l)⟩,
-        ⟨fun pre l h => absurd h (hnil pre l), fun pre l h => absurd h (hnil pre l)⟩⟩ }
+        ⟨fun pre l h => absurd h (hnil pre l), fun pre l h => absurd h (hnil pre l),
+          fun pre l h => absurd h (hnil pre l)⟩,
+        fun pre l post h => by simp at h⟩ }
   exact ⟨σ, ⟨⟨hb, rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩,
     fun pre l h => absurd h (hnil pre l)⟩, rfl, rfl⟩
 

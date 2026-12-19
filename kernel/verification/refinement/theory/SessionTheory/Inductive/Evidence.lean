@@ -58,6 +58,20 @@ def famAxConst (ζ₀ : Sigs) (ℓ₀ k : Nat) (j : Fin k) {n : Nat} : Expr (fam
 
 variable {E₀ : Env ζ₀} {ℓ₀ p r : Nat}
 
+/-- Restrict former evidence on `p + r` formers to the `p` primary formers. -/
+abbrev FormerEv.pub (fe : FormerEv E₀ ℓ₀ (p + r)) : FormerEv E₀ ℓ₀ p where
+  np := fe.np
+  params := fe.params
+  nidx s := fe.nidx (Fin.castAdd r s)
+  indices s := fe.indices (Fin.castAdd r s)
+  level := fe.level
+  A s := fe.A (Fin.castAdd r s)
+  uA s := fe.uA (Fin.castAdd r s)
+  params_wf := fe.params_wf
+  indices_wf s := fe.indices_wf (Fin.castAdd r s)
+  A_typed s := fe.A_typed (Fin.castAdd r s)
+  A_conv s := fe.A_conv (Fin.castAdd r s)
+
 /-- The public family-axiom world: the predecessor with the `p` primary formers. -/
 abbrev FormerEv.pubEnv (fe : FormerEv E₀ ℓ₀ (p + r)) : Env (famAxSigs ζ₀ ℓ₀ p) :=
   axEnv E₀ (fun s : Fin p => fe.A (Fin.castAdd r s))

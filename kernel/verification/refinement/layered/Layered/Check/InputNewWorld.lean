@@ -78,8 +78,8 @@ private theorem synthetic_context_new_call_none {s : Str} {res : Option U32}
     exact (Result.ok_injective h).symm
   | some idx =>
     unfold core.option.Option.and_then
-      synthetic.Context.new.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionU32
-      synthetic.Context.new.closure.closure.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionU32.call_once at h
+      synthetic.Context.new.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionU32
+      synthetic.Context.new.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleUsizeOptionU32.call_once at h
     exact array_repeat_index_usize h
 
 /-- **Concrete `parse.Input.new` base-world theorem:** for any freshly constructed `parse.Input`

@@ -363,7 +363,7 @@ theorem projection_spec {n : Nat} {Γ : Ctx ζ ℓ 0 n} {ps : Fin ι.nparams →
                   .ind η target ls ((ι.ctors target targetCtor).caseParams ps)
                     (((E.get η).block.ctors target targetCtor).targetIndex ls
                       ((ι.ctors target targetCtor).caseParams ps) (ι.ctors target targetCtor).caseOrdinary) := by
-                simp only [Expr.subst]
+                simp only [Expr.subst_ind, Expr.subst_var]
                 congr 1
                 · funext q
                   rw [Expr.wkN_eq_rename, Expr.rename_subst]
@@ -416,7 +416,7 @@ theorem projection_spec {n : Nat} {Γ : Ctx ζ ℓ 0 n} {ps : Fin ι.nparams →
                     funext w; simp [Subst.precomp, Ren.wkN, Fin.append_left]
                   rw [hc, Expr.subst_id]
                 | right prev =>
-                  simp only [Subst.comp, Fin.append_right, Expr.boundVars, Expr.subst,
+                  simp only [Subst.comp, Fin.append_right, Expr.boundVars, Expr.subst_var,
                     Fin.castAdd_zero, Fin.cast_refl, id_eq]
                   rw [Fin.append_right]
                   change xsT (prev.castLE i.isLt.le).castSucc = _
@@ -544,7 +544,7 @@ theorem projTerm_substCongr {m : Nat} {Δ : Ctx ζ ℓ 0 m}
   have hξ : E[Δ] ⊢ β₁.extend maj₁ ≡ β₂.extend maj₂ ⊣
       Γ.snoc (.ind η s ls ps h.indices) := by
     refine hβ.extend ?_
-    rw [Expr.subst, h.indices_eq fun i => Expr.subst β₁ (h.indices i)]
+    rw [Expr.subst_ind, h.indices_eq fun i => Expr.subst β₁ (h.indices i)]
     exact hmaj
   simpa [Expr.wk_subst_extend] using
     Defeq.substitution_congr hΓ' hξ (h.projTerm_generic hB f hΓ hps)

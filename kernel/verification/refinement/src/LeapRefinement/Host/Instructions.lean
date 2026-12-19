@@ -4,6 +4,7 @@ module
 public import Kernel
 public import LeapRefinement.Host.Recorded
 public import LeapRefinement.Host.WorkerResources
+public import LeapRefinement.Statement.PureHost
 
 @[expose] public section
 noncomputable section
@@ -28,22 +29,33 @@ def OnceLockLevel.init (k : PageRecordKind) :
   | .super => storage.page_cache.Cache.get.closure.Insts.CoreOpsFunctionFnOnceTupleBoxSliceOnceLockBoxSlice k.record
   | .page => storage.page_cache.Cache.get.closure_1.Insts.CoreOpsFunctionFnOnceTupleBoxSlice k.record
 
-/-- The mutexes the kernel creates: a page cache's residents, a claim queue, the pool's idle list (the `CHECKERS`
-static's, which Aeneas evaluates at every use), and a work's result handle. -/
+/-- The mutexes the kernel creates: a page cache's residents, a claim queue, a checking pool's idle list
+(the `CHECKERS` static's or a private pool's), a work's result handle, and the process-wide `STAGING_LOCK`
+static (uniqueness checked by `check-staging-lock.py`). -/
 inductive MutexKind where
   | residents (k : PageRecordKind)
   | claimQueue
   | idle
   | handle
+  | staging
 
 abbrev MutexKind.Value : MutexKind → Type
   | .residents k => storage.page_cache.Residents k.Elem
   | .claimQueue => Std.Usize × Std.Usize
   | .idle => alloc.vec.Vec parse.checkers.Thread
   | .handle => std.sync.mpsc.Receiver (MessageKind.result.Msg)
+  | .staging => Unit
+
+/-- The flat tables and page caches whose shared allocation is queried. -/
+inductive ArcStrongCountKind where
+  | flat (k : Leap.Statement.PureFlatMapKind)
+  | cache (k : PageRecordKind)
+
+abbrev ArcStrongCountKind.Value : ArcStrongCountKind → Type
+  | .flat k => k.Val
+  | .cache k => storage.page_cache.Cache k.Elem
 
 inductive Site where
-  | claim_parse_Shared_Insts_Leap_kernelParseRanges_next_range
   | catchWorker_parse_worker_entry_0
   | catchWorker_parse_worker_entry_1
   | catchWorker_parse_Input_recheck_0
@@ -82,9 +94,10 @@ inductive Site where
   | atomicUpdate
   | atomicBoolLoad
   | localKeyGet
+  | arcStrongCount (k : ArcStrongCountKind)
+  | arcPtrEqImage
 
 def Arg : Site → Type
-  | .claim_parse_Shared_Insts_Leap_kernelParseRanges_next_range => Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize)) × Std.Usize
   | .catchWorker_parse_worker_entry_0 => (parse.WorkerState parse.Cursor) × parse.Progress × Unit
   | .catchWorker_parse_worker_entry_1 => (parse.WorkerState parse.Shared) × parse.Progress × Unit
   | .catchWorker_parse_Input_recheck_0 => parse.RecheckState × parse.Progress × Unit
@@ -94,7 +107,7 @@ def Arg : Site → Type
   | .cacheCapacity => std.collections.hash.map.HashMap Std.U128 Std.U32 rustc_hash.FxBuildHasher alloc.alloc.Global
   | .storeSize => nbe.Store
   | .decodedBytes k => Slice k.Elem
-  | .onceLockNew k l => Unit
+  | .onceLockNew _ _ => Unit
   | .onceLockGetOrInit k l => std.sync.once_lock.OnceLock (l.Value k) × l.Closure k
   | .onceLockGetMut k => std.sync.once_lock.OnceLock (OnceLockLevel.super.Value k)
   | .onceLockGetMutBack k => (Option (OnceLockLevel.super.Value k) → std.sync.once_lock.OnceLock (OnceLockLevel.super.Value k)) × Option (OnceLockLevel.super.Value k)
@@ -123,9 +136,10 @@ def Arg : Site → Type
   | .atomicUpdate => core.sync.atomic.Atomic Std.U64 (core.sync.atomic.private.Align8 Std.U64) × core.sync.atomic.Ordering × core.sync.atomic.Ordering × parse.transaction.next_checkpoint.closure
   | .atomicBoolLoad => core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1 Std.U8) × core.sync.atomic.Ordering
   | .localKeyGet => std.thread.local.LocalKey (core.cell.Cell limits.Limits)
+  | .arcStrongCount k => alloc.sync.Arc k.Value
+  | .arcPtrEqImage => alloc.sync.Arc flat.Image × alloc.sync.Arc flat.Image
 
 def Reply : Site → Type
-  | .claim_parse_Shared_Insts_Leap_kernelParseRanges_next_range => (Option (Std.Usize × Std.Usize))
   | .catchWorker_parse_worker_entry_0 => core.result.Result ((core.result.Result Unit (Std.Usize × (error_ast.Error error.Diagnostic))) × nbe.Store × (alloc.vec.Vec (Std.Usize × Std.Usize))) Unit × parse.Progress
   | .catchWorker_parse_worker_entry_1 => core.result.Result ((core.result.Result Unit (Std.Usize × (error_ast.Error error.Diagnostic))) × nbe.Store × (alloc.vec.Vec (Std.Usize × Std.Usize))) Unit × parse.Progress
   | .catchWorker_parse_Input_recheck_0 => core.result.Result ((Option (Std.Usize × (error_ast.Error error.Diagnostic))) × nbe.Store) Unit × parse.Progress
@@ -164,11 +178,12 @@ def Reply : Site → Type
   | .atomicUpdate => core.result.Result Std.U64 Std.U64
   | .atomicBoolLoad => Bool
   | .localKeyGet => limits.Limits
+  | .arcStrongCount _ => Std.Usize
+  | .arcPtrEqImage => Bool
 
 abbrev signature : Signature := ⟨Site, Arg, Reply⟩
 
 def sourceCall : (k : signature.Site) → signature.Arg k → Result (signature.Reply k)
-  | .claim_parse_Shared_Insts_Leap_kernelParseRanges_next_range, (a0, a1) => parse.claim_range a0 a1
   | .catchWorker_parse_worker_entry_0, (s, o, f) => parse.catch_worker (parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize parse.Cursor.Insts.Leap_kernelParseRanges) s o f
   | .catchWorker_parse_worker_entry_1, (s, o, f) => parse.catch_worker (parse.worker_run.Insts.CoreOpsFunctionFnOncePairWorkerStateMut1ProgressTupleResultTuplePairUsizeErrorDiagnosticStoreVecPairUsizeUsize parse.Shared.Insts.Leap_kernelParseRanges) s o f
   | .catchWorker_parse_Input_recheck_0, (s, o, f) => parse.catch_worker parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore s o f
@@ -207,5 +222,7 @@ def sourceCall : (k : signature.Site) → signature.Arg k → Result (signature.
   | .atomicUpdate, (a, set, fetch, f) => core.sync.atomic.AtomicU64Align8U64.fetch_update parse.transaction.next_checkpoint.closure.Insts.CoreOpsFunctionFnMutTupleU64OptionU64 a set fetch f
   | .atomicBoolLoad, (a, o) => core.sync.atomic.AtomicBoolAlign1U8.load a o
   | .localKeyGet, k => std.thread.local.LocalKeyCell.get limits.DECLARING.limitsCopy k
+  | .arcStrongCount _, a => alloc.sync.Arc.strong_count alloc.alloc.Global a
+  | .arcPtrEqImage, (a, b) => alloc.sync.Arc.ptr_eq (T := flat.Image) alloc.alloc.Global a b
 
 end Leap.Host.Generated

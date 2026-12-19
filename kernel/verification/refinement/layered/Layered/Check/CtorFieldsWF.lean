@@ -18,10 +18,11 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele ExprDenotes liftFree
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext ExprDenotes liftFree
     denoteCoord litC litN litL litS fixedSpellings arenaCell UnivDenotes termCell)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv SubstEquiv ctxEquiv_refl ctxEquiv_toRight)
 
 namespace Layered.Check
 
@@ -191,7 +192,7 @@ theorem fieldCert_sound {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx
     rw [varTele_letSubst]; exact fun _ => .inl rfl
   obtain ⟨lv, a', hlv, hD, hP, hTy, huniq⟩ :=
     replays_infer_sort_sound (GenKnownMatch.maskWorld S hkm) hInf' hWh' huns L hLTy hLps hLu d Γ ρ (varTele Γ) φ Subst.id hΓ
-      (by rw [varTele_toCtx]; exact CtxEquiv.refl hΓ) hSubEq (envTyped_id hΓ) hβ (LocalsOK.node_congr (W₁ := W) (W₂ := maskWorld W S) rfl hLocOK)
+      (by rw [varTele_toCtx]; exact ctxEquiv_refl hΓ) hSubEq (envTyped_id hΓ) hβ (LocalsOK.node_congr (W₁ := W) (W₂ := maskWorld W S) rfl hLocOK)
       hFree (fun i _ => (avoids_world_eq (W₁ := W) (W₂ := maskWorld W S) rfl).mp (hav i))
   exact ⟨lv, a', hlv, hD, hP, by simpa [Expr.subst_id] using hTy,
     fun a₂ h₂ => by simpa [Expr.subst_id] using huniq a₂ h₂⟩
@@ -315,7 +316,7 @@ theorem ordinaryField_step {W : World} {g : GenContextC} {T : LocalTable} {Δ : 
     have hmbQ : q2.maxBound ≤ 0 := Nat.le_trans (unannotates_maxBound_le hUn) hmbRa
     have havTy : ∀ i, Avoids W tyExpr i := fun i => avoids_of_maxBound hnd htyRaw hmbQ (Nat.zero_le i)
     obtain ⟨hCleanTy, T_slot, hRepSlot, hEqT⟩ :=
-      binderLocal_of_open_eval S hSubW hKn hStr hkm L (fun u => by rw [hnd, hLnd]) hΓ hβ hPart hFree hCleanT
+      binderLocal_of_open_eval S hSubW hKn (fun _ => hStr) hkm L (fun u => by rw [hnd, hLnd]) hΓ hβ hPart hFree hCleanT
         hEval hL hRes havTy hDenSlot hPtSlot hEqSlot'.right (TypeEq.ofDefEq hEqSlot')
     exact ⟨hb0, hvalNone, hCleanTy, T_slot, hRepSlot, hEqT⟩
   exact ⟨lv, A, hlv, hD, hP, hTy, huniq,
@@ -377,7 +378,7 @@ theorem ctorStep_shapes_append {rows : U32 → Option env.Decl} {W : World} {T :
   · obtain ⟨-, -, hsh, -⟩ := harg.1 hlt
     exact ⟨[], by rw [hsh]; simp⟩
   · obtain ⟨-, -, -, -, -, hpos⟩ := harg.2 (Nat.le_of_not_lt hlt)
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hcase⟩ := hpos rfl
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hcase⟩ := hpos rfl
     rcases hcase with ⟨-, hsh, -⟩ | ⟨_, _, _, _, _, -, hsh, -, -, -, -⟩
     · exact ⟨_, hsh⟩
     · exact ⟨_, hsh⟩
@@ -583,8 +584,8 @@ theorem ctorFields_walk {rows : U32 → Option env.Decl} {W : World} {g : GenCon
         hParam s s' q f Γ ρ φ x d _ hlt hf (by rw [hf]; exact hpx) hcx hs' hsh hrf hpre1 hpre2 hφfresh hP hΓ hβ hPart hFree
           hCleanT hDom hd hpc
       exact hNext lv A hTy hBind hP1 (fun _ => by rw [hlen']; omega) hrf
-    obtain ⟨hfc, hlenq, ⟨a1, hloc1⟩, ⟨g', hgOK, hUn⟩, _, hpos⟩ := harg.2 hnp
-    obtain ⟨cA, cB, nm, po, hnm, _, _, _, _, _, _, _, _, _, _, _, _, hcase⟩ := hpos rfl
+    obtain ⟨hfc, hlenq, ⟨a1, hloc1⟩, ⟨g', -, hgOK, hUn⟩, _, hpos⟩ := harg.2 hnp
+    obtain ⟨cA, cB, nm, po, hnm, _, _, _, _, _, _, _, _, _, _, _, _, _, hcase⟩ := hpos rfl
     rcases hcase with ⟨_, hshO, hrfEq⟩ | ⟨_, _, _, _, _, _, hshR, hrfEq, _, _, _⟩
     · -- an ordinary field
       let rr := ra0.substBlock (s.1.map fun q => RawTerm.free q.1) 0
@@ -645,7 +646,7 @@ theorem ctorFields_walk {rows : U32 → Option env.Decl} {W : World} {g : GenCon
           have hmbQ : q.2.maxBound ≤ 0 := Nat.le_trans (unannotates_maxBound_le hUn) hmb0
           have havTy : ∀ i, Avoids W tyExpr i := fun i => avoids_of_maxBound hnd htyRaw hmbQ (Nat.zero_le i)
           obtain ⟨hCleanTy, T_slot, hRepSlot, hEqT⟩ :=
-            binderLocal_of_open_eval S hSubW hKn hStr hkm L (fun u => by rw [hnd, hLnd]) hΓ hβ hPart hFree hCleanT
+            binderLocal_of_open_eval S hSubW hKn (fun _ => hStr) hkm L (fun u => by rw [hnd, hLnd]) hΓ hβ hPart hFree hCleanT
               hEval hL hRes havTy hDenSlot hPtSlot hEqSlot'.right (TypeEq.ofDefEq hEqSlot')
           exact ⟨hb0, hvalNone, hCleanTy, T_slot, hRepSlot, hEqT⟩
         exact hNext lv A hTy hBind
@@ -1277,11 +1278,11 @@ theorem ctorRigid_walk {rows : U32 → Option env.Decl} {W W₀ : World} {g : Ge
     (hCtx : ∀ c, CCtxNames W₀.node Δ₀ c → S c = false)
     (hnd : ∀ u : U32, W.node u = termCell ckF.en.t.scope u.val)
     {s sF : CtorWalkState} {e ef : U32} {xs : List U32}
-    (Q : CtorWalkState → U32 → (n len : Nat) → Metalean.Ctx L.ζ L.ps.length 0 n → LocalTele L.ζ L.ps.length len n →
+    (Q : CtorWalkState → U32 → (n len : Nat) → Metalean.Ctx L.ζ L.ps.length 0 n → Leap.EndStatement.LocalContext L.ζ L.ps.length len n →
       (U32 → Option (Var len)) → Subst L.ζ L.ps.length len n → Prop)
     (hKeepClean : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
-      (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
+      (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
       termCell ckF.en.t.scope e'.val = some (.Pi a b) →
       CtorStep rows W T Δc ckF np ps ul .Positive inds lvls st a x st' →
       CtorTele (termCell ckF.en.t.scope) (CtorStep rows W T Δc ckF np ps ul .Positive inds lvls) st' b xs' sF ef →
@@ -1289,7 +1290,7 @@ theorem ctorRigid_walk {rows : U32 → Option env.Decl} {W W₀ : World} {g : Ge
       CtxEquiv L.E Ξ.toCtx Γ → SubstEquiv L.E Γ sub Ξ.letSubst → CleanTerm W₀ S F a)
     (hKeep : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
-      (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n)
+      (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n)
       (d' : Expr L.ζ L.ps.length len) (D' : Expr L.ζ L.ps.length n) (lv : Level L.ps.length),
       termCell ckF.en.t.scope e'.val = some (.Pi a b) →
       CtorStep rows W T Δc ckF np ps ul .Positive inds lvls st a x st' →
@@ -1303,14 +1304,14 @@ theorem ctorRigid_walk {rows : U32 → Option env.Decl} {W W₀ : World} {g : Ge
       Q st' b (n + 1) (len + 1) (Γ.snoc D') (Ξ.snocVar d') (liftFree φ) sub.lift)
     (hSkipAv : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
-      (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
+      (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
       termCell ckF.en.t.scope e'.val = some (.Pi a b) →
       CtorStep rows W T Δc ckF np ps ul .Positive inds lvls st a x st' →
       CtorTele (termCell ckF.en.t.scope) (CtorStep rows W T Δc ckF np ps ul .Positive inds lvls) st' b xs' sF ef →
       np.val ≤ st.1.length → st'.2.2.val ≠ st.2.2.val ++ [none] → Q st e' n len Γ Ξ φ sub → Avoids W b 0)
     (hSkip : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
-      (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
+      (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
       termCell ckF.en.t.scope e'.val = some (.Pi a b) →
       CtorStep rows W T Δc ckF np ps ul .Positive inds lvls st a x st' →
       CtorTele (termCell ckF.en.t.scope) (CtorStep rows W T Δc ckF np ps ul .Positive inds lvls) st' b xs' sF ef →
@@ -1320,13 +1321,13 @@ theorem ctorRigid_walk {rows : U32 → Option env.Decl} {W W₀ : World} {g : Ge
     (hct : CtorTele (termCell ckF.en.t.scope)
       (CtorStep rows W T Δc ckF np ps ul .Positive inds lvls) s e xs sF ef) :
     ∀ (σ : CEnv) (τ : CVal) {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-      (Ξ : LocalTele L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
+      (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
       Q s e n len Γ Ξ φ sub → Derives W Δ (.infer .full σ e τ) → (∃ k, σ.Below k) → CleanEnvFor W₀ S F e σ →
       (L.E[Γ] ⊢ ok) → CtxEquiv L.E Ξ.toCtx Γ → SubstEquiv L.E Γ sub Ξ.letSubst →
       LocalsOK W₀ L Γ ρ Δ₀.locals → σ.noSubst = true → FreeMapAgrees ρ.loc φ sub →
       CEnvRepOn W₀ L Γ ρ (maskEnv W₀ S F σ) L.ps L.hnodup len Level.param sub (fun i => ¬ Avoids W₀ e i) →
       ∃ (σF : CEnv) (τF : CVal) (nF lenF : Nat) (ΓF : Metalean.Ctx L.ζ L.ps.length 0 nF)
-        (ρF : VarMap L.ζ L.ps.length nF) (ΞF : LocalTele L.ζ L.ps.length lenF nF)
+        (ρF : VarMap L.ζ L.ps.length nF) (ΞF : Leap.EndStatement.LocalContext L.ζ L.ps.length lenF nF)
         (φF : U32 → Option (Var lenF)) (subF : Subst L.ζ L.ps.length lenF nF),
         Q sF ef nF lenF ΓF ΞF φF subF ∧ Derives W Δ (.infer .full σF ef τF) ∧ (∃ k, σF.Below k) ∧
         CleanEnvFor W₀ S F ef σF ∧
@@ -1398,13 +1399,7 @@ theorem idxWF_of_piApps {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {ι : IndSig} (I
   simp only [Inductive.indexType, Metalean.Ctx.proj_eq_entry, Expr.instL_param]
   exact h
 
-#print axioms idxWF_of_piApps
 
-#print axioms ctorRigid_walk
 
-#print axioms ordinaryField_step
-#print axioms ctorFields_walk
-#print axioms fieldCert_sound
-#print axioms ctorOrdinary_wf
 
 end Layered.Check

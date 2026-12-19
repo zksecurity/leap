@@ -22,9 +22,10 @@ Composes the outer physical refinement (`Layered.Check.CheckTyped`, `Layered.Che
 set_option autoImplicit false
 
 open Aeneas Aeneas.Std Result Kernel Metalean
-open Leap.EndStatement (LocalTele ExprDenotes arenaCell arenaLen termCell)
+open Leap.EndStatement (LocalContext ExprDenotes arenaCell arenaLen termCell)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv)
 
 namespace Layered.Check
 
@@ -362,8 +363,5 @@ theorem check_typed_metalean_sound {W : World} {g : GenContextC} {G : Ghost} {Δ
     EnvWF.snoc L.hE (.«def» ⟨lv, htySort⟩ hvTy),
     EnvWF.snoc L.hE (.«opaque» hvTy ⟨lv, htySort⟩), huniqV⟩
 
-#print axioms declCertificate_metalean_sound
-#print axioms declCertificate_envWF
-#print axioms check_typed_metalean_sound
 
 end Layered.Check

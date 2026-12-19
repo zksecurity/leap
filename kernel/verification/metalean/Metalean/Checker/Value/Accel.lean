@@ -146,9 +146,10 @@ private theorem kExpr_denotes_map {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ 
   | natLit hlu =>
     simpa only [Expr.natLit_map] using KExpr.Denotes.natLit (Env.lookup_map pre hlu)
   | strLit hN hL hC hON hOL =>
-    simpa only [Expr.strLit, Expr.stringOfList, Expr.map, Expr.charList_map, Fin.fun_vecEmpty] using
-      KExpr.Denotes.strLit (Env.lookup_map pre hN) (Env.lookup_map pre hL) (Env.lookup_map pre hC)
-        (Env.lookup_map pre hON) (Env.lookup_map pre hOL)
+    dsimp only [Expr.strLit, Expr.stringOfList, Expr.map]
+    rw [Expr.charList_map]
+    exact KExpr.Denotes.strLit (Env.lookup_map pre hN) (Env.lookup_map pre hL) (Env.lookup_map pre hC)
+      (Env.lookup_map pre hON) (Env.lookup_map pre hOL)
   | proj hs hi hluU hlu hfi hOK _ ihe =>
     rw [canonicalProjTerm_map pre]
     exact .proj hs hi (Env.lookup_map pre hluU) (Env.lookup_map pre hlu) hfi (hOK.map pre) ihe

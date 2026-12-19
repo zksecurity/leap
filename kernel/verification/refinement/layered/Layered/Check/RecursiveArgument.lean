@@ -130,7 +130,7 @@ theorem ind_app_checker {ck ck' : check.Checker} {e : U32} {inds : Slice inducti
   all_goals (cases Result.ok_injective h; rfl)
 
 /-- `inductive::recursive_argument`'s loop (`inductive.rs:498-512`). -/
-theorem recursive_argument_loop_ok (hF : NativeAuthorizedFrame) (rows : U32 → Option env.Decl)
+theorem recursive_argument_loop_ok (rows : U32 → Option env.Decl)
     (inds : Slice inductive.Ind) (params levels : Slice U32) :
     ∀ (c : check.Checker) (e : U32) (xs : alloc.vec.Vec U32) (e1 : env.Environment) (c1 : synthetic.Context)
       (r : core.result.Result (Option (U32 × alloc.vec.Vec U32)) (error_ast.Error error.Diagnostic))
@@ -140,14 +140,14 @@ theorem recursive_argument_loop_ok (hF : NativeAuthorizedFrame) (rows : U32 → 
       ∀ (G : Ghost) (Δ : Ctx), Inv (engineWorld c.en) G Δ c.en → OuterOK rows c.en → e.val < termLen c.en.t.scope →
         (∃ G', QuotePost rows G Δ c.en ck'.en G') ∧
         (GadgetsInv c.en.t rows c.gadgets → GadgetsInv ck'.en.t rows ck'.gadgets) ∧
-        RecOutcome c ck' xs o := by
+        GadgetsStep c ck' ∧ RecOutcome c ck' xs o := by
   partial_induct inductive.recursive_argument_loop
   intro loop ih c e xs e1 c1 r ck' h o hro G Δ hinv ho he
   obtain ⟨⟨r0, ck⟩, hwh, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases r0 with
   | Err _ =>
-    try simp only [bind_ok] at h
+    simp only [bind_ok] at h
     cases Result.ok_injective h
     cases hro
   | Ok val =>
@@ -179,7 +179,7 @@ theorem recursive_argument_loop_ok (hF : NativeAuthorizedFrame) (rows : U32 → 
         cases hro
       | Ok val1 =>
         obtain ⟨x, hxlen, hloc2, hok2, hx2, hsc2, hcellv, henv2, hctx2, hkn2, hgad2, G2, hq2, -⟩ :=
-          checked_local_ok hF (ck := { ck with gadgets := some g }) hq1.inv hq1.outer hcl
+          checked_local_ok (ck := { ck with gadgets := some g }) hq1.inv hq1.outer hcl
         obtain ⟨xs1, hpush, hs⟩ := bind_eq_ok hs
         have hxs1 := Layered.Nbe.vec_push hpush
         obtain ⟨⟨e2, t3⟩, hsub, hs⟩ := bind_eq_ok hs
@@ -197,14 +197,14 @@ theorem recursive_argument_loop_ok (hF : NativeAuthorizedFrame) (rows : U32 → 
               ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en ∧
             OuterOK rows ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en ∧
             QuotePost rows G2 Δ ck2.en { ck2.en with t := t3 } G2 := by
-          obtain ⟨hi, hoo, hX⟩ := hq2.inv.term_step hF hq2.outer (t' := t3) (lv := ck2.en.locals)
+          obtain ⟨hi, hoo, hX⟩ := hq2.inv.term_step hq2.outer (t' := t3) (lv := ck2.en.locals)
             (lb := ck2.en.local_binders) (xs := []) (by simp) hok3 hlw3 hinst3 hx3
             (by rw [hso]; exact ArenaExtends.refl _)
           exact ⟨hi, hoo, QuotePost.of_terms hi hoo hx3 (by rw [hso]; exact ArenaExtends.refl _) hX⟩
         have hlt3 : e2.val < termLen t3.scope := by
           obtain ⟨_, hc⟩ := rawTermDenotes_cell hsubraw
           exact termCell_some_lt hok3.terms.store.packed hc
-        obtain ⟨⟨GR, hqR⟩, hgR, ps, hpwR, hgeR, hsome⟩ :=
+        obtain ⟨⟨GR, hqR⟩, hgR, cache, ps, hpwR, hgeR, hsome⟩ :=
           ih _ _ _ _ _ _ _ h o hro G2 Δ hinv3.1 hinv3.2.1 hlt3
         have hle : c.en.locals.val.length ≤ ck.en.locals.val.length := by
           obtain ⟨added, hadded⟩ := hq1.locals
@@ -219,8 +219,12 @@ theorem recursive_argument_loop_ok (hF : NativeAuthorizedFrame) (rows : U32 → 
           change ck2.en.locals.val.length = _; rw [hloc2]; simp
         have hxf : TermArenasExtend ck2.en.t.scope ck'.en.t.scope := hx3.trans hqR.xN
         refine ⟨⟨GR, hq1.trans (hq2.trans (hinv3.2.2.trans hqR))⟩, fun hg => hgR ?_,
+          GadgetsStep.trans (.inl hgad1)
+            (GadgetsStep.of_call hsomeg hnoneg (cache.keep hgad2) (hx13.trans hqR.xN) (hl13.trans hqR.xL)
+              (hqR.env.trans henv2) (hqR.context.trans hctx2))
+            (hx13.trans hqR.xN) (hl13.trans hqR.xL) (hqR.env.trans henv2) (hqR.context.trans hctx2),
           (x, A1) :: ps, ?_, fun p hp => ?_, fun e' xs' hs' => ?_⟩
-        · exact (gadgets_after hq1.outer.env.table hwf1 hq1.outer.levels.mem
+        · exact (gadgets_after hq1.outer.env.table
             (hg.of_eq hgad1 hq1.xN hq1.xL) hsomeg hnoneg).of_eq hgad2 hx13 hl13
         · simp only [List.map_cons]
           refine List.pairwise_cons.mpr ⟨fun b hb => ?_, hpwR⟩
@@ -257,7 +261,7 @@ theorem recursive_argument_loop_ok (hF : NativeAuthorizedFrame) (rows : U32 → 
       cases hro
       have hck3 : ck3 = ck := ind_app_checker hia
       subst hck3
-      refine ⟨⟨G1, hq1⟩, fun hg => hg.of_eq hgad1 hq1.xN hq1.xL, [], List.Pairwise.nil,
+      refine ⟨⟨G1, hq1⟩, fun hg => hg.of_eq hgad1 hq1.xN hq1.xL, .inl hgad1, [], List.Pairwise.nil,
         fun p hp => absurd hp List.not_mem_nil, fun e' xs' hs' => ?_⟩
       cases o2 with
       | none => cases Result.ok_injective hmap; cases hs'
@@ -273,7 +277,7 @@ theorem recursive_argument_loop_ok (hF : NativeAuthorizedFrame) (rows : U32 → 
 
 /-- `inductive::recursive_argument` (`inductive.rs:495-513`) on a field type `e` in an invariant checker: the walk
 keeps the invariant and the gadgets, and its result is a `RecOutcome` from no handles. -/
-theorem recursive_argument_ok (hF : NativeAuthorizedFrame) {rows : U32 → Option env.Decl}
+theorem recursive_argument_ok {rows : U32 → Option env.Decl}
     {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.Ind} {params levels : Slice U32}
     {r : core.result.Result (Option (U32 × alloc.vec.Vec U32)) (error_ast.Error error.Diagnostic)}
     {o : Option (U32 × alloc.vec.Vec U32)}
@@ -281,9 +285,9 @@ theorem recursive_argument_ok (hF : NativeAuthorizedFrame) {rows : U32 → Optio
     {G : Ghost} {Δ : Ctx} (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en) (he : e.val < termLen ck.en.t.scope) :
     (∃ G', QuotePost rows G Δ ck.en ck'.en G') ∧
       (GadgetsInv ck.en.t rows ck.gadgets → GadgetsInv ck'.en.t rows ck'.gadgets) ∧
-      RecOutcome ck ck' (alloc.vec.Vec.new U32) o := by
+      GadgetsStep ck ck' ∧ RecOutcome ck ck' (alloc.vec.Vec.new U32) o := by
   unfold inductive.recursive_argument at h
-  exact recursive_argument_loop_ok hF rows inds params levels _ _ _ _ _ _ _ h o hro G Δ hinv ho he
+  exact recursive_argument_loop_ok rows inds params levels _ _ _ _ _ _ _ h o hro G Δ hinv ho he
 /-- A recursive field's residual, when its type has its frees among the opened locals `qs`, has its frees among `qs`
 and the peeled locals: what closes the field's recorded shape. -/
 def ShapeScope (cB : check.Checker) (qs : List (U32 × RawTerm)) (ra : RawTerm)
@@ -330,7 +334,7 @@ theorem localsScoped_of_opened {nodes : scope_backend.Storage} {locals : alloc.v
     cases he
 
 /-- `recursive_argument`'s loop keeps its residual among the scoped locals and its peels. -/
-theorem recursive_argument_loop_scope (hF : NativeAuthorizedFrame) (rows : U32 → Option env.Decl)
+theorem recursive_argument_loop_scope (rows : U32 → Option env.Decl)
     (inds : Slice inductive.Ind) (params levels : Slice U32) :
     ∀ (c : check.Checker) (e : U32) (xs : alloc.vec.Vec U32) (e1 : env.Environment) (c1 : synthetic.Context)
       (r : core.result.Result (Option (U32 × alloc.vec.Vec U32)) (error_ast.Error error.Diagnostic))
@@ -349,14 +353,14 @@ theorem recursive_argument_loop_scope (hF : NativeAuthorizedFrame) (rows : U32 �
   partial_induct inductive.recursive_argument_loop
   intro loop ih c e xs e1 c1 r ck' h o hro G Δ hinv ho he F hFlt hLS hRS
   obtain ⟨⟨r0, ck⟩, hwh, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases r0 with
   | Err _ =>
-    try simp only [bind_ok] at h
+    simp only [bind_ok] at h
     cases Result.ok_injective h
     cases hro
   | Ok val =>
-    obtain ⟨G1, hq1, hck, hlt, -, hclean, -⟩ := checker_whnf_ok hinv ho he hwh
+    obtain ⟨G1, hq1, hck, hlt, -, hclean, -, -⟩ := checker_whnf_ok hinv ho he hwh
     have hwf1 := hq1.outer.store.terms.store
     have hle : c.en.locals.val.length ≤ ck.en.locals.val.length := by
       obtain ⟨added, hadded⟩ := hq1.locals
@@ -386,7 +390,7 @@ theorem recursive_argument_loop_scope (hF : NativeAuthorizedFrame) (rows : U32 �
         cases hro
       | Ok val1 =>
         obtain ⟨x, hxlen, hloc2, hok2, hx2, hsc2, hcellv, -, -, -, -, G2, hq2, -⟩ :=
-          checked_local_ok hF (ck := { ck with gadgets := some g }) hq1.inv hq1.outer hcl
+          checked_local_ok (ck := { ck with gadgets := some g }) hq1.inv hq1.outer hcl
         obtain ⟨xs1, hpush, hs⟩ := bind_eq_ok hs
         have hxs1 := Layered.Nbe.vec_push hpush
         obtain ⟨⟨e2, t3⟩, hsub, hs⟩ := bind_eq_ok hs
@@ -402,7 +406,7 @@ theorem recursive_argument_loop_scope (hF : NativeAuthorizedFrame) (rows : U32 �
         have hinv3 : Inv (engineWorld ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en) G2 Δ
               ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en ∧
             OuterOK rows ({ ck2 with en := { ck2.en with t := t3 } } : check.Checker).en := by
-          obtain ⟨hi, hoo, -⟩ := hq2.inv.term_step hF hq2.outer (t' := t3) (lv := ck2.en.locals)
+          obtain ⟨hi, hoo, -⟩ := hq2.inv.term_step hq2.outer (t' := t3) (lv := ck2.en.locals)
             (lb := ck2.en.local_binders) (xs := []) (by simp) hok3 hlw3 hinst3 hx3
             (by rw [hso3]; exact ArenaExtends.refl _)
           exact ⟨hi, hoo⟩
@@ -495,7 +499,7 @@ theorem recursive_argument_loop_scope (hF : NativeAuthorizedFrame) (rows : U32 �
 /-- `recursive_argument`'s residual stays among the opened locals and its peels: `Checker::whnf` keeps a term's
 frees (`checker_whnf_ok`'s clean conclusion, `QuotePost.scoped`) and each peel binds the next local, scoped by its
 domain. The scope is read in `ck'`'s store, whose node cells later steps only extend. -/
-theorem recursive_argument_scope (hF : NativeAuthorizedFrame) {rows : U32 → Option env.Decl}
+theorem recursive_argument_scope {rows : U32 → Option env.Decl}
     {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.Ind} {params levels : Slice U32}
     {r : core.result.Result (Option (U32 × alloc.vec.Vec U32)) (error_ast.Error error.Diagnostic)}
     {o : Option (U32 × alloc.vec.Vec U32)}
@@ -510,7 +514,7 @@ theorem recursive_argument_scope (hF : NativeAuthorizedFrame) {rows : U32 → Op
     · exact hi.elim
     · obtain ⟨v, hv⟩ := forall₂_mem_right hopen.1 hq
       exact hv.lt_len
-  obtain ⟨ps', raw', -, hvar, hden, hT', hR⟩ := (recursive_argument_loop_scope hF rows inds params levels _ _ _ _ _ _ _
+  obtain ⟨ps', raw', -, hvar, hden, hT', hR⟩ := (recursive_argument_loop_scope rows inds params levels _ _ _ _ _ _ _
     h o hro G Δ hinv ho he _ hFlt (localsScoped_of_opened hopen hvf hT) ⟨raw, hr, hra⟩).2.2 fam xs' hpo
   exact ⟨ps', raw', by simpa using hvar, hden, hT', hR⟩
 end Layered.Check

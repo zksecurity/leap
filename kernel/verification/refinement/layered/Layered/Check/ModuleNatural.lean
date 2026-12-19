@@ -174,7 +174,7 @@ private theorem write_nat_words (words : alloc.vec.Vec U32) :
   intro before after index
   generalize measure : words.val.length - index.val = remaining
   induction remaining using Nat.strong_induction_on generalizing before after index with
-  | h remaining ih =>
+  | ind remaining ih =>
     intro call
     rw [parse.artifact.arena.write_nat_loop] at call
     split at call
@@ -220,7 +220,7 @@ private theorem write_nat_words (words : alloc.vec.Vec U32) :
 private theorem digits_high_word (n : Nat) :
     ∀ word, (num_bigint.biguint.BigUint.digits n).getLast? = some word → word ≠ 0#u32 := by
   induction n using Nat.strong_induction_on with
-  | h n ih =>
+  | ind n ih =>
     intro word entry
     by_cases zero : n = 0
     · subst n

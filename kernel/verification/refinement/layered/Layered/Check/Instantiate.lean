@@ -3,6 +3,7 @@ import Layered.Check.WorldMeta
 import Layered.Terms.AbstractRange
 import Layered.Nbe.LevelPrimitiveBE
 import Layered.Terms.ConstLevels
+import SessionTheory.ListLemmas
 
 /-!
 # Level Instantiation (`term.rs`: `instantiate_levels`)
@@ -208,15 +209,6 @@ theorem _root_.Leap.Refinement.Terms.RawTerm.LevelsOK.and {P Q : U32 → Prop} :
   | .natLit _, h, _ => h
   | .strLit _, h, _ => h
 
-theorem forall₂_mem_right_mem {α β : Type} {R : α → β → Prop} :
-    ∀ {xs : List α} {ys : List β}, List.Forall₂ R xs ys → ∀ y ∈ ys, ∃ x ∈ xs, R x y
-  | _, _, .nil, _, hy => by cases hy
-  | _, _, .cons hr h, y, hy => by
-    rcases List.mem_cons.mp hy with rfl | hy
-    · exact ⟨_, .head _, hr⟩
-    · obtain ⟨x, hx, hxy⟩ := forall₂_mem_right_mem h y hy
-      exact ⟨x, .tail _ hx, hxy⟩
-
 /-- Levels substituted from levels that denote over `qs` when the substituted levels
 do. -/
 theorem RawLvlMap.levelsOK_inst {levels : Nat → Option level_ast.Univ} {R : U32 → U32 → Prop}
@@ -233,7 +225,7 @@ theorem RawLvlMap.levelsOK_inst {levels : Nat → Option level_ast.Univ} {R : U3
   | sort hr => exact one _ _ hr
   | const hf =>
     intro ha l' hl'
-    obtain ⟨l, hl, hr⟩ := forall₂_mem_right_mem hf l' hl'
+    obtain ⟨l, hl, hr⟩ := List.Forall₂.mem_right hf l' hl'
     exact one _ _ hr (ha l hl)
   | app _ _ ih1 ih2 | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => exact fun ha => ⟨ih1 ha.1, ih2 ha.2⟩
   | letE _ _ _ ih1 ih2 ih3 => exact fun ha => ⟨ih1 ha.1, ih2 ha.2.1, ih3 ha.2.2⟩
@@ -389,6 +381,7 @@ theorem _root_.Layered.Terms.StoreOK.mono_levels {L L' : verified_arena.Arena le
   substs := h.substs
   blocks := h.blocks
   values := h.values
+  hints := h.hints
 
 /-! ### `subst_levels` -/
 
@@ -1502,6 +1495,5 @@ theorem LevelSteps.ok {t t' : term.Terms} (h : LevelSteps t t') (hok : StoreOK t
     obtain ⟨ht2, hok2, hw2, hi2, hx2, -⟩ := terms_level_ok hok1 hw1 hi1 hl
     exact ⟨by rw [ht2]; exact hs, hok2, hw2, hi2, hx1.trans hx2⟩
 
-#print axioms instantiate_levels_ok
 
 end Layered.Check

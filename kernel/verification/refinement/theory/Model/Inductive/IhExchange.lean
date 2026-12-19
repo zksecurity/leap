@@ -19,6 +19,7 @@ successor's metatheory, and both readings carry a typing at `K`.
 namespace Model
 
 open Metalean Metalean.Checker.Value CategoryTheory Leap.SessionTheory Leap.EndStatement
+open Leap.SessionTheory (subst_lift_inst)
 
 /-- An inductive head of `ζ.snoc (.inductive ι)` is either the new head or an older one. -/
 theorem head_snoc_inductive_cases {ζ : Sigs} {ι ι' : IndSig}
@@ -28,6 +29,98 @@ theorem head_snoc_inductive_cases {ζ : Sigs} {ι ι' : IndSig}
   cases η with
   | here => exact .inl ⟨rfl, HEq.rfl⟩
   | there η₀ => exact .inr ⟨η₀, rfl⟩
+
+private theorem reads_subst_lift_agree
+    {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
+    {K : HeadRuleSet (ζ₀.snoc (.inductive ι))}
+    {n_l d n₁ n₂ n : Nat}
+    {Γ : Ctx (ζ₀.snoc (.inductive ι)) n_l 0 n}
+    {σ₁ : Subst (ζ₀.snoc (.inductive ι)) n_l n₁ n}
+    {σ₂ : Subst (ζ₀.snoc (.inductive ι)) n_l n₂ n}
+    {φ₁ : Nat → Option (Var n₁)} {φ₂ : Nat → Option (Var n₂)}
+    (A : Expr (ζ₀.snoc (.inductive ι)) n_l n)
+    (hbd : ∀ i (_ : i < d) (h1 : i < n₁) (h2 : i < n₂),
+      σ₁ ⟨n₁ - 1 - i, by omega⟩ = σ₂ ⟨n₂ - 1 - i, by omega⟩ ∨
+      ∃ Tv, (E₀.snoc (.inductive I))[Γ] ⊢[K] σ₁ ⟨n₁ - 1 - i, by omega⟩ ≡
+        σ₂ ⟨n₂ - 1 - i, by omega⟩ : Tv)
+    (hφ : ∀ x v₁ v₂, φ₁ x = some v₁ → φ₂ x = some v₂ →
+      σ₁ v₁ = σ₂ v₂ ∨ ∃ Tv, (E₀.snoc (.inductive I))[Γ] ⊢[K] σ₁ v₁ ≡ σ₂ v₂ : Tv) :
+    (∀ i (_ : i < d + 1) (hl1 : i < n₁ + 1) (hl2 : i < n₂ + 1),
+      σ₁.lift ⟨n₁ + 1 - 1 - i, by omega⟩ = σ₂.lift ⟨n₂ + 1 - 1 - i, by omega⟩ ∨
+      ∃ Tv, (E₀.snoc (.inductive I))[Γ.snoc A] ⊢[K]
+        σ₁.lift ⟨n₁ + 1 - 1 - i, by omega⟩ ≡ σ₂.lift ⟨n₂ + 1 - 1 - i, by omega⟩ : Tv) ∧
+    (∀ x v₁ v₂, liftFree φ₁ x = some v₁ → liftFree φ₂ x = some v₂ →
+      σ₁.lift v₁ = σ₂.lift v₂ ∨
+      ∃ Tv, (E₀.snoc (.inductive I))[Γ.snoc A] ⊢[K] σ₁.lift v₁ ≡ σ₂.lift v₂ : Tv) := by
+  refine ⟨?_, ?_⟩
+  · intro i hi hl1 hl2
+    cases i with
+    | zero =>
+      have h1 : (⟨n₁ + 1 - 1 - 0, by omega⟩ : Var (n₁ + 1)) = Fin.last n₁ := Fin.ext (by simp)
+      have h2 : (⟨n₂ + 1 - 1 - 0, by omega⟩ : Var (n₂ + 1)) = Fin.last n₂ := Fin.ext (by simp)
+      rw [h1, h2, Subst.lift_last, Subst.lift_last]; exact .inl rfl
+    | succ i =>
+      have h1 : (⟨n₁ + 1 - 1 - (i + 1), by omega⟩ : Var (n₁ + 1)) =
+          (⟨n₁ - 1 - i, by omega⟩ : Var n₁).castSucc := Fin.ext (by simp; omega)
+      have h2 : (⟨n₂ + 1 - 1 - (i + 1), by omega⟩ : Var (n₂ + 1)) =
+          (⟨n₂ - 1 - i, by omega⟩ : Var n₂).castSucc := Fin.ext (by simp; omega)
+      rw [h1, h2, Subst.lift_castSucc, Subst.lift_castSucc]
+      rcases hbd i (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hl1)
+          (Nat.lt_of_succ_lt_succ hl2) with heq | ⟨Tv, hdv⟩
+      · exact .inl (congrArg Expr.wk heq)
+      · exact .inr ⟨Tv.wk, DefeqR.wk _ hdv⟩
+  · intro x v₁ v₂ hf1 hf2
+    simp only [liftFree, Option.map_eq_some_iff] at hf1 hf2
+    obtain ⟨w₁, hw₁, rfl⟩ := hf1; obtain ⟨w₂, hw₂, rfl⟩ := hf2
+    simp only [Subst.lift_castSucc]
+    rcases hφ x w₁ w₂ hw₁ hw₂ with heq | ⟨Tv, hdv⟩
+    · exact .inl (congrArg Expr.wk heq)
+    · exact .inr ⟨Tv.wk, DefeqR.wk _ hdv⟩
+
+private theorem reads_subst_extend_agree
+    {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
+    {K : HeadRuleSet (ζ₀.snoc (.inductive ι))}
+    {n_l d n₁ n₂ n : Nat}
+    {Γ : Ctx (ζ₀.snoc (.inductive ι)) n_l 0 n}
+    {σ₁ : Subst (ζ₀.snoc (.inductive ι)) n_l n₁ n}
+    {σ₂ : Subst (ζ₀.snoc (.inductive ι)) n_l n₂ n}
+    {φ₁ : Nat → Option (Var n₁)} {φ₂ : Nat → Option (Var n₂)}
+    {v₁ v₂ T : Expr (ζ₀.snoc (.inductive ι)) n_l n}
+    (hvEq : (E₀.snoc (.inductive I))[Γ] ⊢[K] v₁ ≡ v₂ : T)
+    (hbd : ∀ i (_ : i < d) (h1 : i < n₁) (h2 : i < n₂),
+      σ₁ ⟨n₁ - 1 - i, by omega⟩ = σ₂ ⟨n₂ - 1 - i, by omega⟩ ∨
+      ∃ Tv, (E₀.snoc (.inductive I))[Γ] ⊢[K] σ₁ ⟨n₁ - 1 - i, by omega⟩ ≡
+        σ₂ ⟨n₂ - 1 - i, by omega⟩ : Tv)
+    (hφ : ∀ x v₁ v₂, φ₁ x = some v₁ → φ₂ x = some v₂ →
+      σ₁ v₁ = σ₂ v₂ ∨ ∃ Tv, (E₀.snoc (.inductive I))[Γ] ⊢[K] σ₁ v₁ ≡ σ₂ v₂ : Tv) :
+    (∀ i (_ : i < d + 1) (hl1 : i < n₁ + 1) (hl2 : i < n₂ + 1),
+      (σ₁.extend v₁) ⟨n₁ + 1 - 1 - i, by omega⟩ = (σ₂.extend v₂) ⟨n₂ + 1 - 1 - i, by omega⟩ ∨
+      ∃ Tv, (E₀.snoc (.inductive I))[Γ] ⊢[K] (σ₁.extend v₁) ⟨n₁ + 1 - 1 - i, by omega⟩ ≡
+        (σ₂.extend v₂) ⟨n₂ + 1 - 1 - i, by omega⟩ : Tv) ∧
+    (∀ x w₁ w₂, liftFree φ₁ x = some w₁ → liftFree φ₂ x = some w₂ →
+      (σ₁.extend v₁) w₁ = (σ₂.extend v₂) w₂ ∨
+      ∃ Tv, (E₀.snoc (.inductive I))[Γ] ⊢[K] (σ₁.extend v₁) w₁ ≡
+        (σ₂.extend v₂) w₂ : Tv) := by
+  refine ⟨?_, ?_⟩
+  · intro i hi hl1 hl2
+    cases i with
+    | zero =>
+      have h1 : (⟨n₁ + 1 - 1 - 0, by omega⟩ : Var (n₁ + 1)) = Fin.last n₁ := Fin.ext (by simp)
+      have h2 : (⟨n₂ + 1 - 1 - 0, by omega⟩ : Var (n₂ + 1)) = Fin.last n₂ := Fin.ext (by simp)
+      rw [h1, h2, Subst.extend_last, Subst.extend_last]
+      exact .inr ⟨T, hvEq⟩
+    | succ i =>
+      have h1 : (⟨n₁ + 1 - 1 - (i + 1), by omega⟩ : Var (n₁ + 1)) =
+          (⟨n₁ - 1 - i, by omega⟩ : Var n₁).castSucc := Fin.ext (by simp; omega)
+      have h2 : (⟨n₂ + 1 - 1 - (i + 1), by omega⟩ : Var (n₂ + 1)) =
+          (⟨n₂ - 1 - i, by omega⟩ : Var n₂).castSucc := Fin.ext (by simp; omega)
+      rw [h1, h2, Subst.extend_castSucc, Subst.extend_castSucc]
+      exact hbd i (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hl1) (Nat.lt_of_succ_lt_succ hl2)
+  · intro x w₁ w₂ hf1 hf2
+    simp only [liftFree, Option.map_eq_some_iff] at hf1 hf2
+    obtain ⟨u₁, hu₁, rfl⟩ := hf1; obtain ⟨u₂, hu₂, rfl⟩ := hf2
+    simp only [Subst.extend_castSucc]
+    exact hφ x u₁ u₂ hu₁ hu₂
 
 section Stage
 
@@ -45,8 +138,8 @@ theorem reads_unique_defeq_subst_at
     {ps : List Name} {hnd : ps.Nodup} :
     ∀ {t : Term} {d n₁ m₁ n₂ m₂ n : Nat}
       {Γ : Ctx (ζ₀.snoc (.inductive ι)) ps.length 0 n}
-      {Ξ₁ : LocalTele (ζ₀.snoc (.inductive ι)) ps.length n₁ m₁}
-      {Ξ₂ : LocalTele (ζ₀.snoc (.inductive ι)) ps.length n₂ m₂}
+      {Ξ₁ : LocalContext (ζ₀.snoc (.inductive ι)) ps.length n₁ m₁}
+      {Ξ₂ : LocalContext (ζ₀.snoc (.inductive ι)) ps.length n₂ m₂}
       {σ₁ : Subst (ζ₀.snoc (.inductive ι)) ps.length n₁ n}
       {σ₂ : Subst (ζ₀.snoc (.inductive ι)) ps.length n₂ n}
       {φ₁ : Nat → Option (Var n₁)} {φ₂ : Nat → Option (Var n₂)}
@@ -75,14 +168,14 @@ theorem reads_unique_defeq_subst_at
     cases h1 with | bound hl1 =>
     cases h2 with | bound hl2 =>
       rcases hbd i hcl hl1 hl2 with heq | ⟨Tv, hdv⟩
-      · simp only [Expr.subst] at hty ⊢; rw [← heq]; exact hty
+      · rw [Expr.subst_var] at hty; rw [Expr.subst_var, Expr.subst_var]; rw [← heq]; exact hty
       · exact retype_at hE₀ hI hK hΓ hdv hty
   | free x =>
     intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T T₂ hΓ _ _ hφ _ h1 h2 hty _
     cases h1 with | free hf1 =>
     cases h2 with | free hf2 =>
       rcases hφ x _ _ hf1 hf2 with heq | ⟨Tv, hdv⟩
-      · simp only [Expr.subst] at hty ⊢; rw [← heq]; exact hty
+      · rw [Expr.subst_var] at hty; rw [Expr.subst_var, Expr.subst_var]; rw [← heq]; exact hty
       · exact retype_at hE₀ hI hK hΓ hdv hty
   | sort l =>
     intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T T₂ _ _ _ _ _ h1 h2 hty _
@@ -131,36 +224,7 @@ theorem reads_unique_defeq_subst_at
       have htEq := iht hΓ hcl.1 hbd hφ hav.1 ht1 ht2 htSort htSort₂
       have hΓ' : (E₀.snoc (.inductive I))[Γ.snoc (t₁.subst σ₁)] ⊢[K] ok := hΓ.snoc ⟨uD, htSort⟩
       have hbTy₂' := DefeqR.snocConv htEq.symm hbTy₂
-      have hbd' : ∀ i (_ : i < d + 1) (hl1 : i < n₁ + 1) (hl2 : i < n₂ + 1),
-          σ₁.lift ⟨n₁ + 1 - 1 - i, by omega⟩ = σ₂.lift ⟨n₂ + 1 - 1 - i, by omega⟩ ∨
-          ∃ Tv, (E₀.snoc (.inductive I))[Γ.snoc (t₁.subst σ₁)] ⊢[K]
-            σ₁.lift ⟨n₁ + 1 - 1 - i, by omega⟩ ≡ σ₂.lift ⟨n₂ + 1 - 1 - i, by omega⟩ : Tv := by
-        intro i hi hl1 hl2
-        cases i with
-        | zero =>
-          have h1 : (⟨n₁ + 1 - 1 - 0, by omega⟩ : Var (n₁ + 1)) = Fin.last n₁ := Fin.ext (by simp)
-          have h2 : (⟨n₂ + 1 - 1 - 0, by omega⟩ : Var (n₂ + 1)) = Fin.last n₂ := Fin.ext (by simp)
-          rw [h1, h2, Subst.lift_last, Subst.lift_last]; exact .inl rfl
-        | succ i =>
-          have h1 : (⟨n₁ + 1 - 1 - (i + 1), by omega⟩ : Var (n₁ + 1)) =
-              (⟨n₁ - 1 - i, by omega⟩ : Var n₁).castSucc := Fin.ext (by simp; omega)
-          have h2 : (⟨n₂ + 1 - 1 - (i + 1), by omega⟩ : Var (n₂ + 1)) =
-              (⟨n₂ - 1 - i, by omega⟩ : Var n₂).castSucc := Fin.ext (by simp; omega)
-          rw [h1, h2, Subst.lift_castSucc, Subst.lift_castSucc]
-          rcases hbd i (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hl1)
-              (Nat.lt_of_succ_lt_succ hl2) with heq | ⟨Tv, hdv⟩
-          · exact .inl (congrArg Expr.wk heq)
-          · exact .inr ⟨Tv.wk, DefeqR.wk _ hdv⟩
-      have hφ' : ∀ x v₁ v₂, liftFree φ₁ x = some v₁ → liftFree φ₂ x = some v₂ →
-          σ₁.lift v₁ = σ₂.lift v₂ ∨
-          ∃ Tv, (E₀.snoc (.inductive I))[Γ.snoc (t₁.subst σ₁)] ⊢[K] σ₁.lift v₁ ≡ σ₂.lift v₂ : Tv := by
-        intro x v₁ v₂ hf1 hf2
-        simp only [liftFree, Option.map_eq_some_iff] at hf1 hf2
-        obtain ⟨w₁, hw₁, rfl⟩ := hf1; obtain ⟨w₂, hw₂, rfl⟩ := hf2
-        simp only [Subst.lift_castSucc]
-        rcases hφ x w₁ w₂ hw₁ hw₂ with heq | ⟨Tv, hdv⟩
-        · exact .inl (congrArg Expr.wk heq)
-        · exact .inr ⟨Tv.wk, DefeqR.wk _ hdv⟩
+      have ⟨hbd', hφ'⟩ := reads_subst_lift_agree (t₁.subst σ₁) hbd hφ
       have hbEq := ihb hΓ' hcl.2 hbd' hφ' hav.2 hb1 hb2 hbTy hbTy₂'
       have hlamEq : (E₀.snoc (.inductive I))[Γ] ⊢[K] (Expr.lam t₁ b₁).subst σ₁ ≡
           (Expr.lam t₂ b₂).subst σ₂ : .forallE (t₁.subst σ₁) B₀ :=
@@ -176,36 +240,7 @@ theorem reads_unique_defeq_subst_at
       have htEq := iht hΓ hcl.1 hbd hφ hav.1 ht1 ht2 htSort htSort₂
       have hΓ' : (E₀.snoc (.inductive I))[Γ.snoc (t₁.subst σ₁)] ⊢[K] ok := hΓ.snoc ⟨uD, htSort⟩
       have hbSort₂' := DefeqR.snocConv htEq.symm hbSort₂
-      have hbd' : ∀ i (_ : i < d + 1) (hl1 : i < n₁ + 1) (hl2 : i < n₂ + 1),
-          σ₁.lift ⟨n₁ + 1 - 1 - i, by omega⟩ = σ₂.lift ⟨n₂ + 1 - 1 - i, by omega⟩ ∨
-          ∃ Tv, (E₀.snoc (.inductive I))[Γ.snoc (t₁.subst σ₁)] ⊢[K]
-            σ₁.lift ⟨n₁ + 1 - 1 - i, by omega⟩ ≡ σ₂.lift ⟨n₂ + 1 - 1 - i, by omega⟩ : Tv := by
-        intro i hi hl1 hl2
-        cases i with
-        | zero =>
-          have h1 : (⟨n₁ + 1 - 1 - 0, by omega⟩ : Var (n₁ + 1)) = Fin.last n₁ := Fin.ext (by simp)
-          have h2 : (⟨n₂ + 1 - 1 - 0, by omega⟩ : Var (n₂ + 1)) = Fin.last n₂ := Fin.ext (by simp)
-          rw [h1, h2, Subst.lift_last, Subst.lift_last]; exact .inl rfl
-        | succ i =>
-          have h1 : (⟨n₁ + 1 - 1 - (i + 1), by omega⟩ : Var (n₁ + 1)) =
-              (⟨n₁ - 1 - i, by omega⟩ : Var n₁).castSucc := Fin.ext (by simp; omega)
-          have h2 : (⟨n₂ + 1 - 1 - (i + 1), by omega⟩ : Var (n₂ + 1)) =
-              (⟨n₂ - 1 - i, by omega⟩ : Var n₂).castSucc := Fin.ext (by simp; omega)
-          rw [h1, h2, Subst.lift_castSucc, Subst.lift_castSucc]
-          rcases hbd i (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hl1)
-              (Nat.lt_of_succ_lt_succ hl2) with heq | ⟨Tv, hdv⟩
-          · exact .inl (congrArg Expr.wk heq)
-          · exact .inr ⟨Tv.wk, DefeqR.wk _ hdv⟩
-      have hφ' : ∀ x v₁ v₂, liftFree φ₁ x = some v₁ → liftFree φ₂ x = some v₂ →
-          σ₁.lift v₁ = σ₂.lift v₂ ∨
-          ∃ Tv, (E₀.snoc (.inductive I))[Γ.snoc (t₁.subst σ₁)] ⊢[K] σ₁.lift v₁ ≡ σ₂.lift v₂ : Tv := by
-        intro x v₁ v₂ hf1 hf2
-        simp only [liftFree, Option.map_eq_some_iff] at hf1 hf2
-        obtain ⟨w₁, hw₁, rfl⟩ := hf1; obtain ⟨w₂, hw₂, rfl⟩ := hf2
-        simp only [Subst.lift_castSucc]
-        rcases hφ x w₁ w₂ hw₁ hw₂ with heq | ⟨Tv, hdv⟩
-        · exact .inl (congrArg Expr.wk heq)
-        · exact .inr ⟨Tv.wk, DefeqR.wk _ hdv⟩
+      have ⟨hbd', hφ'⟩ := reads_subst_lift_agree (t₁.subst σ₁) hbd hφ
       have hbEq := ihb hΓ' hcl.2 hbd' hφ' hav.2 hb1 hb2 hbSort hbSort₂'
       have hpiEq : (E₀.snoc (.inductive I))[Γ] ⊢[K] (Expr.forallE t₁ b₁).subst σ₁ ≡
           (Expr.forallE t₂ b₂).subst σ₂ : .sort (uD.imax uB) :=
@@ -224,34 +259,7 @@ theorem reads_unique_defeq_subst_at
         simpa [subst_lift_inst] using hbInst
       have hbSub₂ : (E₀.snoc (.inductive I))[Γ] ⊢[K] b₂.subst (σ₂.extend (v₂.subst σ₂)) : r₂ := by
         simpa [subst_lift_inst] using hbInst₂
-      have hbd' : ∀ i (_ : i < d + 1) (hl1 : i < n₁ + 1) (hl2 : i < n₂ + 1),
-          (σ₁.extend (v₁.subst σ₁)) ⟨n₁ + 1 - 1 - i, by omega⟩ =
-            (σ₂.extend (v₂.subst σ₂)) ⟨n₂ + 1 - 1 - i, by omega⟩ ∨
-          ∃ Tv, (E₀.snoc (.inductive I))[Γ] ⊢[K] (σ₁.extend (v₁.subst σ₁)) ⟨n₁ + 1 - 1 - i, by omega⟩ ≡
-            (σ₂.extend (v₂.subst σ₂)) ⟨n₂ + 1 - 1 - i, by omega⟩ : Tv := by
-        intro i hi hl1 hl2
-        cases i with
-        | zero =>
-          have h1 : (⟨n₁ + 1 - 1 - 0, by omega⟩ : Var (n₁ + 1)) = Fin.last n₁ := Fin.ext (by simp)
-          have h2 : (⟨n₂ + 1 - 1 - 0, by omega⟩ : Var (n₂ + 1)) = Fin.last n₂ := Fin.ext (by simp)
-          rw [h1, h2, Subst.extend_last, Subst.extend_last]
-          exact .inr ⟨t₁.subst σ₁, hvEq⟩
-        | succ i =>
-          have h1 : (⟨n₁ + 1 - 1 - (i + 1), by omega⟩ : Var (n₁ + 1)) =
-              (⟨n₁ - 1 - i, by omega⟩ : Var n₁).castSucc := Fin.ext (by simp; omega)
-          have h2 : (⟨n₂ + 1 - 1 - (i + 1), by omega⟩ : Var (n₂ + 1)) =
-              (⟨n₂ - 1 - i, by omega⟩ : Var n₂).castSucc := Fin.ext (by simp; omega)
-          rw [h1, h2, Subst.extend_castSucc, Subst.extend_castSucc]
-          exact hbd i (Nat.lt_of_succ_lt_succ hi) (Nat.lt_of_succ_lt_succ hl1) (Nat.lt_of_succ_lt_succ hl2)
-      have hφ' : ∀ x w₁ w₂, liftFree φ₁ x = some w₁ → liftFree φ₂ x = some w₂ →
-          (σ₁.extend (v₁.subst σ₁)) w₁ = (σ₂.extend (v₂.subst σ₂)) w₂ ∨
-          ∃ Tv, (E₀.snoc (.inductive I))[Γ] ⊢[K] (σ₁.extend (v₁.subst σ₁)) w₁ ≡
-            (σ₂.extend (v₂.subst σ₂)) w₂ : Tv := by
-        intro x w₁ w₂ hf1 hf2
-        simp only [liftFree, Option.map_eq_some_iff] at hf1 hf2
-        obtain ⟨u₁, hu₁, rfl⟩ := hf1; obtain ⟨u₂, hu₂, rfl⟩ := hf2
-        simp only [Subst.extend_castSucc]
-        exact hφ x u₁ u₂ hu₁ hu₂
+      have ⟨hbd', hφ'⟩ := reads_subst_extend_agree hvEq hbd hφ
       have hbEq := ihb hΓ hcl.2.2 hbd' hφ' hav.2.2 hb1 hb2 hbSub₁ hbSub₂
       have ⟨ur, hrSort⟩ := hbEq.regular hQ
       have hz1 : (E₀.snoc (.inductive I))[Γ] ⊢[K] (Expr.letE t₁ v₁ b₁).subst σ₁ ≡
@@ -371,7 +379,7 @@ theorem clean_extMap_eq_collapse_at (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     (hrd : Reads bev.fe.expEnv .all
       (expAxRoles P bev.fe bev.primNames_nodup bev.priv bev.priv_inj bev.priv_fresh bev.names_fresh)
       syn.universes bev.universes_nodup
-      (LocalTele.ofCtx (bev.fe.paramsUp (b.types.length + syn.registry.length) ++
+      (LocalContext.ofCtx (bev.fe.paramsUp (b.types.length + syn.registry.length) ++
         teleTake (bev.ctor j c).Φ m hm ++ Δ))
       φ₁ t e)
     (hty : bev.fe.expEnv[bev.fe.paramsUp (b.types.length + syn.registry.length) ++
@@ -403,7 +411,7 @@ theorem clean_extMap_eq_collapse_at (P : Pred) (b : BlockDecl) (syn : BlockSyn b
       | strLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
     exact hmono (fun nm ⟨a, ha⟩ => ⟨Fin.natAdd b.types.length a, by simpa [expNamesFn, Fin.append_right] using ha⟩) hav
   have hrd₁ : Reads E₁ .all (blockRoles P b syn bev) syn.universes bev.universes_nodup
-      (LocalTele.ofCtx (extMapCtx P b syn bev Γ₁)) φ₁ t (extMap P b syn bev e) := by
+      (LocalContext.ofCtx (extMapCtx P b syn bev Γ₁)) φ₁ t (extMap P b syn bev e) := by
     have h1 := reads_extMap P b syn bev hlay havPriv hrd
     rwa [localTeleAxMap_ofCtx] at h1
   -- 2. `Reads` of `((axMap collapseTerm e).subst (collapseSubst.liftN k)).map stepSig` in `E₁` at `Γ₂.map stepSig`:
@@ -422,7 +430,7 @@ theorem clean_extMap_eq_collapse_at (P : Pred) (b : BlockDecl) (syn : BlockSyn b
       exact axInst_teleWF (formerCollapseInst P bev.fe) (bev.fe.exp_to_tele_teleWF hΔ_wf)
     have h1 := SubstEqR.liftN hΔ_ax hsub_m
     rwa [axMapCtx_append]
-  have hrd_pre : Reads P.E .all P.ρ syn.universes bev.universes_nodup (LocalTele.ofCtx Γ₂) φ₂ t
+  have hrd_pre : Reads P.E .all P.ρ syn.universes bev.universes_nodup (LocalContext.ofCtx Γ₂) φ₂ t
       ((axMap Sigs.Prefix.refl (collapseTerm P bev.fe) e).subst ((collapseSubst P ev m hm).liftN k)) := by
     have h1 := reads_collapse_gen P (fe := bev.fe) (names := expNamesFn b syn bev.priv)
       (hinj := expNamesFn_inj bev.primNames_nodup bev.priv_inj (fun a => (bev.priv_fresh a).2))
@@ -432,7 +440,7 @@ theorem clean_extMap_eq_collapse_at (P : Pred) (b : BlockDecl) (syn : BlockSyn b
                     exact coord_none_of_not_mem_rows P (bev.names_fresh _ (primNamesFn_mem_blockRowNames b syn s))
         | right a => simp only [expNamesFn, Fin.append_right]
                      exact coord_none_of_not_mem_rows P (bev.priv_fresh a.val).1)
-      (Ξ₁ := LocalTele.ofCtx Γ₁) (Ξ₂ := LocalTele.ofCtx Γ₂)
+      (Ξ₁ := LocalContext.ofCtx Γ₁) (Ξ₂ := LocalContext.ofCtx Γ₂)
       (σ := (collapseSubst P ev m hm).liftN k) (τ := (collapseSubst P ev m hm).liftN k)
       (φ₁ := φ₁) (φ₂ := φ₂) (e := e) (T := T)
       (by rw [localTele_ofCtx_toCtx]; exact hΓ₁_wf)
@@ -441,7 +449,7 @@ theorem clean_extMap_eq_collapse_at (P : Pred) (b : BlockDecl) (syn : BlockSyn b
       hcol_bd hcl hfr_col hav hrd (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty)
     exact h1
   have hrd₂ : Reads E₁ .all (blockRoles P b syn bev) syn.universes bev.universes_nodup
-      (LocalTele.ofCtx (Γ₂.map (.step .refl))) φ₂ t
+      (LocalContext.ofCtx (Γ₂.map (.step .refl))) φ₂ t
       (((axMap Sigs.Prefix.refl (collapseTerm P bev.fe) e).subst ((collapseSubst P ev m hm).liftN k)).map (.step .refl)) := by
     have h1 := Reads.map (blockRoles_extends P b syn bev) hrd_pre
     rwa [localTeleMap_ofCtx] at h1

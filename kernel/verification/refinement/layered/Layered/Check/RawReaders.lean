@@ -19,53 +19,6 @@ open Layered.Nbe Layered.Nbe.Physical
 open Leap.Refinement.Terms Layered.Session
 namespace Layered.Check
 
-/-- The empty input starts with keyed verdicts, a resolved context and closed dependencies. -/
-theorem raw_new_readers {threads inp} (call : parse.Input.new threads = Result.ok inp) :
-    inp.context.live = false ∧ inp.recording_deps = false ∧
-    HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2 ∧
-    KnownResolutions inp.env inp.context inp.context.known ∧ DeclsClosed inp.t inp.env ∧
-    Layered.Session.LiteralAdmission inp ∧ DepClosed inp := by
-  unfold parse.Input.new at call
-  obtain ⟨t, ht, call⟩ := bind_eq_ok call
-  obtain ⟨ev, he, call⟩ := bind_eq_ok call
-  iterate 5 obtain ⟨_, _, call⟩ := bind_eq_ok call
-  obtain ⟨hm, defaultMap, call⟩ := bind_eq_ok call
-  obtain ⟨ctx, capture, call⟩ := bind_eq_ok call
-  simp only [lift, alloc.sync.Arc.new, node_memo.NodeMemo.Insts.CoreDefaultDefault.default, bind_ok] at call
-  iterate 4 obtain ⟨_, _, call⟩ := bind_eq_ok call
-  cases Result.ok_injective call
-  have empty := (env_new_invariants (t := t) he).1.table
-  have missing {n d} (row : lookupDeclInMap ev.decls n = Result.ok (some d)) : False := by
-    cases Result.ok_injective ((empty.map n).symm.trans row)
-  have noNodes := (terms_new_invariants ht).2.2.2.1
-  obtain ⟨_, actual, entries, _⟩ := Leap.Refinement.Models.hashMap_default_spec (K := U32) (V := Bool)
-    Kernel.rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault (s0 := ()) rfl
-  have emptyBase := Result.ok_injective (actual.symm.trans defaultMap)
-  refine ⟨(knownOK_of_context_new (ev := ev) capture).1, rfl, ?_, knownResolutions_of_context_new capture, ?_, ?_, ?_⟩
-  · intro _ _ n hit
-    change (n, true) ∈ hm.contents.entries at hit
-    rw [← emptyBase, entries] at hit
-    cases hit
-  · exact ⟨fun _ _ h => (missing h).elim, fun _ _ h => (missing h).elim, fun _ _ h => (missing h).elim,
-      fun _ _ h => (missing h).elim, fun _ _ h => (missing h).elim⟩
-  · constructor
-    · intro h; cases h
-    · rintro _ _ _ ⟨e, _, ⟨⟨k, hit⟩, _⟩ | ⟨⟨x, hit⟩, _⟩⟩ <;> rw [noNodes] at hit <;> cases hit
-  · refine ⟨fun _ _ h => ?_, fun _ h => ?_, fun _ _ => ?_⟩ <;> simp [MarkedB, memoFlag] at *
-
-theorem knownResolutions_of_slots {ev ctx k} (slots : KnownOK ev ctx k)
-    (eager : synthetic.resolve ev ctx nbe.EAGER_REDUCE_NAME = Result.ok k.eager_reduce)
-    (and_ : synthetic.resolve ev ctx (toStr "And") = Result.ok k.and) : KnownResolutions ev ctx k := by
-  intro i text v ht hv
-  unfold nbe.EAGER_REDUCE_NAME at eager
-  have hi : i < 14 := by
-    have := (List.getElem?_eq_some_iff.mp ht).1
-    simpa [knownTexts] using this
-  have cases_ : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 ∨ i = 8 ∨ i = 9 ∨ i = 10 ∨ i = 11 ∨ i = 12 ∨ i = 13 := by omega
-  rcases cases_ with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp only [knownTexts, knownOptions, List.map_cons, List.map_nil,
-    List.getElem?_cons_zero, List.getElem?_cons_succ, Option.some.injEq] at ht hv <;>
-    subst_vars <;> first | exact eager | exact and_ | exact slots _ _ (by simp [knownSlots])
-
 theorem Spelled.intern {ev ev' : env.Environment} {nm}
     (tables : NameTablesOK ev) (tables' : NameTablesOK ev') (rows : ev'.decls = ev.decls)
     (names : ArenaExtends ev.names ev'.names) (keys : ArenaExtends ev.name_keys ev'.name_keys)
@@ -83,7 +36,7 @@ theorem Spelled.intern {ev ev' : env.Environment} {nm}
   · have eq := Layered.Session.spelling_of_mapped tables' fixed_ den' (names _ _ (tables.2.2.2.2.2.1 _ _ get)) hm
     exact eq ▸ hm
 
-private theorem spelling_row {input : parse.Input} {text n} (run : parse.views.Input.spelling input text = Result.ok (some n)) :
+theorem spelling_row {input : parse.Input} {text n} (run : parse.views.Input.spelling input text = Result.ok (some n)) :
     nameGet input.env text = Result.ok (some n) ∧ ∃ d, lookupDeclInMap input.env.decls n = Result.ok (some d) := by
   unfold parse.views.Input.spelling at run
   simp only [env.Environment.impl.name_map, bind_ok] at run
@@ -175,6 +128,12 @@ theorem nat_dependencies_spelled {input : parse.Input} (tables : NameTablesOK in
   intro nm member
   exact literal_dependencies_spelled tables (List.mem_append_right _ member) (nat_text member) run
 
+theorem string_dependencies_spelled {input : parse.Input} (tables : NameTablesOK input.env)
+    (run : parse.Input.literal_dependencies input (Array.to_slice term.STRING_LITERAL_NAMES) = Result.ok (.Ok ())) :
+    ∀ nm ∈ strLitNames, Spelled input.env nm := by
+  intro nm member
+  exact literal_dependencies_spelled tables member (str_text member) run
+
 theorem string_support_spelled {input out : parse.Input} (tables : NameTablesOK input.env)
     (cached : input.string_package = true → ∀ nm ∈ strLitNames, Spelled input.env nm)
     (run : parse.Input.string_literal_support input = Result.ok (.Ok (), out)) :
@@ -188,7 +147,7 @@ theorem string_support_spelled {input out : parse.Input} (tables : NameTablesOK 
     | Err e => cases Result.ok_injective run
     | Ok u =>
       cases u
-      exact fun nm mem => literal_dependencies_spelled tables mem (str_text mem) checked
+      exact string_dependencies_spelled tables checked
 
 private def LiteralNames (ev : env.Environment) : expr_ast.Node → Prop
   | .Nat _ => ∀ nm ∈ natLitNames, Spelled ev nm
@@ -214,12 +173,12 @@ private theorem walk_literal_names {a b nd} (tables : NameTablesOK a.env)
 
 private theorem walk_pending_literals {todo self out}
     (call : parse.Input.check_dependencies_loop_loop todo self = Result.ok out) (accepted : out.1 = .Ok ())
-    (wf : TermStoreWF self.t.scope) (tables : NameTablesOK self.env)
+    (wf : TermStoreWF self.t.scope) (cells : TermCellsDecode self.t.scope) (tables : NameTablesOK self.env)
     (ready : PendingLiterals self todo.val) {root} (marked : MarkedB self.dependencies root) :
     PendingLiterals out.2.1 List.nil ∧ MarkedB out.2.1.dependencies root := by
   let P := fun (a : parse.Input) (xs : List U32) => NameTablesOK a.env → PendingLiterals a xs →
     MarkedB a.dependencies root → PendingLiterals out.2.1 List.nil ∧ MarkedB out.2.1.dependencies root
-  refine depB_loop_induct P ?_ ?_ todo self call accepted wf tables ready marked
+  refine depB_loop_induct P ?_ ?_ todo self call accepted wf cells tables ready marked
   · intro a eq _ ok_ old
     exact eq ▸ ⟨ok_, old⟩
   · intro a b tail next e nd cell ht he _ _ _ lit marks _ _ _ ih tables ready old
@@ -277,11 +236,11 @@ private theorem mark_dependency_fields {a b e flag} (call : parse.Input.mark_dep
 /-- On a raw input the plain dependency walk checks newly reached literals and reuses the spelling receipts on the nodes it had already marked. -/
 theorem plain_dependencies_literals {a b : parse.Input} {root : U32}
     (plain : a.recording_deps = false) (tables : NameTablesOK a.env) (wf : TermStoreWF a.t.scope)
-    (closed : DepClosed a) (lit : LiteralAdmission a)
+    (cells : TermCellsDecode a.t.scope) (closed : DepClosed a) (lit : LiteralAdmission a)
     (call : parse.Input.check_dependencies a root = Result.ok (.Ok (), b)) :
     b.base_verdicts = a.base_verdicts ∧ LiteralAdmission b ∧ ∀ nm, LiteralAt (termCell a.t.scope) root nm → Spelled a.env nm := by
   have ready := pending_of_admission lit plain
-  obtain ⟨terms, envEq, _, recorded, closed', _⟩ := dep_ok wf closed call
+  obtain ⟨terms, envEq, _, recorded, closed', _⟩ := dep_ok wf cells closed call
   have endPlain := recorded.trans plain
   suffices post : b.base_verdicts = a.base_verdicts ∧ PendingLiterals b List.nil ∧ MarkedB b.dependencies root by
     have ok_ := literalAdmission_of_pending post.2.1 endPlain closed'
@@ -325,8 +284,8 @@ theorem plain_dependencies_literals {a b : parse.Input} {root : U32}
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
     have base := depB_loop_induct (out := (.Ok (), visited, rest)) (fun inp _ => visited.base_verdicts = inp.base_verdicts)
       (fun _ eq => congrArg parse.Input.base_verdicts eq)
-      (fun _ _ _ _ _ _ _ _ _ _ _ hb _ _ _ _ _ ih => ih.trans hb) todo _ walk rfl (ht ▸ wf)
-    exact ⟨base.trans sameBase, walk_pending_literals (self := { marked with dep_todo := v }) walk rfl (ht ▸ wf) (he ▸ tables)
+      (fun _ _ _ _ _ _ _ _ _ _ _ hb _ _ _ _ _ ih => ih.trans hb) todo _ walk rfl (ht ▸ wf) (ht ▸ cells)
+    exact ⟨base.trans sameBase, walk_pending_literals (self := { marked with dep_todo := v }) walk rfl (ht ▸ wf) (ht ▸ cells) (he ▸ tables)
       ⟨cache, fun u nd m c skip => oldCells (((markEq u).1 m).resolve_left (by simpa [one] using skip)) c⟩ atRoot⟩
 
 end Layered.Check

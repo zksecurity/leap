@@ -60,13 +60,13 @@ theorem supportConv_subst {t : H} {nl np k : Nat} {PW posCtx : Ctx ζ nl 0 (np +
   let σS : Subst ζ ℓ (np + m') m := fun v => σ (incl v)
   refine ⟨fun v => ((τ v){ls}).subst σS, ?_, ?_, ?_⟩
   · intro v hv
-    simp only [hτp v hv, Expr.inst_var, Expr.subst, σS]
+    simp only [hτp v hv, Expr.inst_var, Expr.subst_var, σS]
     congr 1
     exact Fin.ext (hpar _ hv)
   · intro q' hq' hqf hmen
     obtain ⟨hlt, -, huse, v, hv, hτ⟩ := hτm q' hq' hqf hmen
     refine ⟨hlt, huse, ?_⟩
-    simp only [hτ, Expr.inst_var, Expr.subst, σS]
+    simp only [hτ, Expr.inst_var, Expr.subst_var, σS]
     congr 1
     exact Fin.ext hv
   · have hge : ∀ v : Var (np + m'), np ≤ v.val → np ≤ (incl v).val := by

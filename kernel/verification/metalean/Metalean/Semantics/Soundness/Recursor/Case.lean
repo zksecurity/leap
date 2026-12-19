@@ -44,7 +44,7 @@ theorem RawSoundR.allCaseTypeProperties
     let inst := CtorInstance.generic h s₀ c
     have pi i := (hsoundF.fieldTeleProperties hE₀ hI₀ hη s₀ c h pps).2.typed
       (hsoundF.sourceIndexProperties hI₀ hη s₀ c h i)
-    simp only [Inductive.indexType_subst, Expr.subst, CtxCat.ctorFieldsHom, Fin.append_left] at pi
+    simp only [Inductive.indexType_subst, Expr.subst_var, CtxCat.ctorFieldsHom, Fin.append_left] at pi
     simp only [← Ctor.targetIndex.eq_def] at pi
     have hindex (i : Fin (ι.nindices s₀)) :
         E₂[(CtxCat.allCtorFields h (.inl s₀) c).as.ctx] ⊢
@@ -75,7 +75,7 @@ theorem RawSoundR.allCaseTypeProperties
         Env.allIhTele, Tele.append_assoc]
     symm
     rw [Expr.wkN_eq_subst, Inductive.motiveResult_subst]
-    simp only [Ctor.targetIndex_subst, Expr.subst, ← Expr.wkN_eq_subst]
+    simp only [Ctor.targetIndex_subst, Expr.subst_ctor, ← Expr.wkN_eq_subst]
     rfl
   | inr a =>
     let inst := AuxCtorInstance.generic h a c
@@ -165,7 +165,7 @@ theorem RawSoundR.allCaseTypeProperties
               (ι.auxCtors a c).fieldOrdinary) i) := by
       have q := hsrc.typed (hsoundF_a.sourceIndexProperties hI_a hhead_eq aux.sort c'
         (h.auxIndData a) (i.cast aux.nindices_eq.symm))
-      simp only [Inductive.indexType_subst, Expr.subst, σsrc] at q
+      simp only [Inductive.indexType_subst, Expr.subst_var, σsrc] at q
       dsimp only [aux, c', Env.allTargetIndex, Env.allIndexType, Ctor.targetIndex,
         IndSig.allCtorNfields, IndSig.allCtorNrecFields] at q ⊢
       have hfp : (fun p => ((ps p).wkN (ι.auxCtors a c).ctorNfields).wkN (ι.auxCtors a c).ctorNrecFields) =
@@ -206,7 +206,7 @@ theorem RawSoundR.allCaseTypeProperties
         Env.allIhTele, Tele.append_assoc]
     symm
     rw [Expr.wkN_eq_subst, Inductive.motiveResult_subst]
-    simp only [Env.allCaseType, Env.allTargetIndex_subst, Expr.subst, ← Expr.wkN_eq_subst]
+    simp only [Env.allCaseType, Env.allTargetIndex_subst, Expr.subst_ctor, ← Expr.wkN_eq_subst]
     congr 1
     · congr 1
       · funext q

@@ -53,13 +53,14 @@ def unstepExpr {ζ : Sigs} {sig₀ : Sig} {ℓ n : Nat} :
     let ps' ← Fin.mapM fun p => unstepExpr (ps p)
     let is' ← Fin.mapM fun i => unstepExpr (is i)
     some ⟨.ind η s ls (fun p => (ps' p).1) (fun i => (is' i).1), by
-      simp [Expr.map, Head.map, funext fun p => (ps' p).2, funext fun i => (is' i).2]⟩
+      rw [Expr.map.ind, funext fun p => (ps' p).2, funext fun i => (is' i).2]; rfl⟩
   | .ctor (.there η) s c ls ps fds recFds => do
     let ps' ← Fin.mapM fun p => unstepExpr (ps p)
     let fds' ← Fin.mapM fun f => unstepExpr (fds f)
     let recFds' ← Fin.mapM fun f => unstepExpr (recFds f)
     some ⟨.ctor η s c ls (fun p => (ps' p).1) (fun f => (fds' f).1) (fun f => (recFds' f).1), by
-      simp [Expr.map, Head.map, funext fun p => (ps' p).2, funext fun f => (fds' f).2, funext fun f => (recFds' f).2]⟩
+      rw [Expr.map.ctor, funext fun p => (ps' p).2, funext fun f => (fds' f).2,
+        funext fun f => (recFds' f).2]; rfl⟩
   | .recr (.there η) s ls l ps ms mins is maj => do
     let ps' ← Fin.mapM fun p => unstepExpr (ps p)
     let msL ← Fin.mapM fun t => unstepExpr (ms (.inl t))
@@ -72,7 +73,7 @@ def unstepExpr {ζ : Sigs} {sig₀ : Sig} {ℓ n : Nat} :
       (fun | .inl t => (msL t).1 | .inr a => (msR a).1)
       (fun | .inl t => fun c => (minsL t c).1 | .inr a => fun c => (minsR a c).1)
       (fun i => (is' i).1) maj'.1, by
-      simp only [Expr.map, Head.map, maj'.2]
+      rw [Expr.map.recr, maj'.2]
       congr 1
       · exact funext fun p => (ps' p).2
       · exact funext fun | .inl t => (msL t).2 | .inr a => (msR a).2
@@ -81,12 +82,12 @@ def unstepExpr {ζ : Sigs} {sig₀ : Sig} {ℓ n : Nat} :
   | .quot (.there η) l α r => do
     let α' ← unstepExpr α
     let r' ← unstepExpr r
-    some ⟨.quot η l α'.1 r'.1, by simp [Expr.map, Head.map, α'.2, r'.2]⟩
+    some ⟨.quot η l α'.1 r'.1, by rw [Expr.map.quot, α'.2, r'.2]; rfl⟩
   | .quotMk (.there η) l α r e => do
     let α' ← unstepExpr α
     let r' ← unstepExpr r
     let e' ← unstepExpr e
-    some ⟨.quotMk η l α'.1 r'.1 e'.1, by simp [Expr.map, Head.map, α'.2, r'.2, e'.2]⟩
+    some ⟨.quotMk η l α'.1 r'.1 e'.1, by rw [Expr.map.quotMk, α'.2, r'.2, e'.2]; rfl⟩
   | .quotLift (.there η) l₁ l₂ α r β f h e => do
     let α' ← unstepExpr α
     let r' ← unstepExpr r
@@ -95,7 +96,7 @@ def unstepExpr {ζ : Sigs} {sig₀ : Sig} {ℓ n : Nat} :
     let h' ← unstepExpr h
     let e' ← unstepExpr e
     some ⟨.quotLift η l₁ l₂ α'.1 r'.1 β'.1 f'.1 h'.1 e'.1, by
-      simp [Expr.map, Head.map, α'.2, r'.2, β'.2, f'.2, h'.2, e'.2]⟩
+      rw [Expr.map.quotLift, α'.2, r'.2, β'.2, f'.2, h'.2, e'.2]; rfl⟩
   | .quotInd (.there η) l α r β f e => do
     let α' ← unstepExpr α
     let r' ← unstepExpr r
@@ -103,24 +104,24 @@ def unstepExpr {ζ : Sigs} {sig₀ : Sig} {ℓ n : Nat} :
     let f' ← unstepExpr f
     let e' ← unstepExpr e
     some ⟨.quotInd η l α'.1 r'.1 β'.1 f'.1 e'.1, by
-      simp [Expr.map, Head.map, α'.2, r'.2, β'.2, f'.2, e'.2]⟩
+      rw [Expr.map.quotInd, α'.2, r'.2, β'.2, f'.2, e'.2]; rfl⟩
   | .app f a => do
     let f' ← unstepExpr f
     let a' ← unstepExpr a
-    some ⟨.app f'.1 a'.1, by simp [Expr.map, f'.2, a'.2]⟩
+    some ⟨.app f'.1 a'.1, by rw [Expr.map.app, f'.2, a'.2]⟩
   | .lam t b => do
     let t' ← unstepExpr t
     let b' ← unstepExpr b
-    some ⟨.lam t'.1 b'.1, by simp [Expr.map, t'.2, b'.2]⟩
+    some ⟨.lam t'.1 b'.1, by rw [Expr.map.lam, t'.2, b'.2]⟩
   | .forallE t b => do
     let t' ← unstepExpr t
     let b' ← unstepExpr b
-    some ⟨.forallE t'.1 b'.1, by simp [Expr.map, t'.2, b'.2]⟩
+    some ⟨.forallE t'.1 b'.1, by rw [Expr.map.forallE, t'.2, b'.2]⟩
   | .letE t v b => do
     let t' ← unstepExpr t
     let v' ← unstepExpr v
     let b' ← unstepExpr b
-    some ⟨.letE t'.1 v'.1 b'.1, by simp [Expr.map, t'.2, v'.2, b'.2]⟩
+    some ⟨.letE t'.1 v'.1 b'.1, by rw [Expr.map.letE, t'.2, v'.2, b'.2]⟩
   | _ => none
 
 def checkRecFieldAux (hE : EnvWF E) (I : Inductive ζ ι) (h0 : ι.nnested = 0)

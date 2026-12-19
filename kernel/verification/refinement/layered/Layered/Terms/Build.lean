@@ -296,7 +296,7 @@ theorem nodes_equal_true {sc : scope_backend.Storage} (hwf : TermStoreWF sc) {a 
         simp only at h01 hw1 hx h02 hw2 hy
         unfold constLevels
         simp only
-        rw [if_neg h01, if_pos hw1, if_neg h02, if_pos hw2, ← hx, ← hy, hxy]
+        rw [ite_eq_right h01, ite_eq_left hw1, ite_eq_right h02, ite_eq_left hw2, ← hx, ← hy, hxy]
       case Pooled.Pooled oa ob =>
         obtain ⟨i2, hi2, hF⟩ := bind_eq_ok hE
         obtain ⟨i3, hi3, hG⟩ := bind_eq_ok hF
@@ -323,7 +323,7 @@ theorem nodes_equal_true {sc : scope_backend.Storage} (hwf : TermStoreWF sc) {a 
         rw [cast_usize_val] at cells
         unfold constLevels
         simp only
-        rw [if_neg h01, if_neg (not_not.mpr hw1), if_neg h02, if_neg (not_not.mpr hw2)]
+        rw [ite_eq_right h01, ite_eq_right (not_not.mpr hw1), ite_eq_right h02, ite_eq_right (not_not.mpr hw2)]
         simp only [← hoa, ← hob, hca, hcb, Option.bind_eq_bind, Option.bind_some]
         apply list_mapM_congr
         intro j hj
@@ -417,7 +417,5 @@ theorem same_true (sc : scope_backend.Storage) (hwf : TermStoreWF sc) :
         obtain ⟨r, hlb⟩ := rawTermDenotes_cell hrb
         exact nodeSame_raw hla hlb (nodes_equal_true hwf hsame hla hlb) hra hrb
 
-#print axioms nodes_equal_true
-#print axioms same_true
 
 end Layered.Terms

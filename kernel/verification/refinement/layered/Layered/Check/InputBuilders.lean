@@ -4,6 +4,8 @@ import Layered.Check.EnvOps
 import Layered.Check.Unwind
 import Layered.Terms.Abstract
 import LeapRefinement.Models.Host
+import Layered.Check.EnvNewLive
+import Layered.Stateful.Phys
 
 /-! # Fresh inputs, arena builders and term storage -/
 
@@ -20,18 +22,6 @@ open Layered.Check
 
 namespace Layered.Check
 
-/-! ### 1. `parse.Input.new` Entry-Point Soundness -/
-
-theorem levelArenaWF_of_cells_eq {a a' : verified_arena.Arena level_ast.Univ}
-    (hlw : LevelArenaWF a) (hwf' : ArenaWF a')
-    (hcells : ∀ k, arenaCell a' k = arenaCell a k) :
-    LevelArenaWF a' :=
-  { mem := hwf'
-    earlier := fun i u hi => by
-      rw [hcells] at hi
-      exact hlw.earlier i u hi
-    zeroAt0 := by rw [hcells]; exact hlw.zeroAt0 }
-
 theorem envOK_change_ctx {t : term.Terms} {ev : env.Environment}
     {ctx ctx' : synthetic.Context} {rows : U32 → Option env.Decl}
     (hE : EnvOK t ev ctx rows)
@@ -39,27 +29,6 @@ theorem envOK_change_ctx {t : term.Terms} {ev : env.Environment}
       arenaCell ev.names n.val = some text) :
     EnvOK t ev ctx' rows :=
   { hE with reservedNamed := hRN }
-
-theorem envOK_live_of_nameTablesOK {t : term.Terms} {ev : env.Environment}
-    {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
-    (hE : EnvOK t ev ctx rows) (hnt : NameTablesOK ev) :
-    EnvOK t ev synthetic.Context.LIVE rows :=
-  envOK_change_ctx hE fun text n _ hr => by
-    rw [resolve_live_get _ _ _ (by simp [synthetic.Context.LIVE])] at hr
-    obtain ⟨o, ho, hr⟩ := bind_eq_ok hr
-    cases Result.ok_injective hr
-    exact hnt.2.2.2.2.2.1 text n ho
-
-theorem flushNameTablesOK_of_cells_eq {ev ev' : env.Environment}
-    (hnt : FlushNameTablesOK ev)
-    (hm : ev'.name_map = ev.name_map)
-    (hwn' : ArenaWF ev'.names) (hwk' : ArenaWF ev'.name_keys)
-    (hln' : arenaLen ev'.names = arenaLen ev.names)
-    (hlk' : arenaLen ev'.name_keys = arenaLen ev.name_keys)
-    (hcn' : ∀ k, arenaCell ev'.names k = arenaCell ev.names k)
-    (hck' : ∀ k, arenaCell ev'.name_keys k = arenaCell ev.name_keys k) :
-    FlushNameTablesOK ev' := by
-  sorry
 
 theorem envOK_of_cells_eq {t t' : term.Terms} {ev ev' : env.Environment}
     {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
@@ -90,8 +59,8 @@ theorem envOK_of_cells_eq {t t' : term.Terms} {ev ev' : env.Environment}
         obtain ⟨raw, hr, hb⟩ := hE.tyClosed n d hd
         exact ⟨raw, by rw [hfnN]; exact hr, hb⟩
       valueClosed := fun n d val hints hd hk => by
-        obtain ⟨raw, hr, hb⟩ := hE.valueClosed n d val hints hd hk
-        exact ⟨raw, by rw [hfnN]; exact hr, hb⟩
+        obtain ⟨raw, hr, hb, hm⟩ := hE.valueClosed n d val hints hd hk
+        exact ⟨raw, by rw [hfnN]; exact hr, hb, hm⟩
       rhsClosed := fun n d np ni nm nmin rules k ind r hd hk hr' => by
         obtain ⟨raw, hr, hb⟩ := hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hr'
         exact ⟨raw, by rw [hfnN]; exact hr, hb⟩
@@ -103,6 +72,8 @@ theorem envOK_of_cells_eq {t t' : term.Terms} {ev ev' : env.Environment}
         rw [hcnE']; exact hE.reservedNamed text n ht ((hResEq text).symm.trans hr)
       rowsNamed := fun n d hd => by rw [hln']; exact hE.rowsNamed n d hd
       namesWF := hwn'
+      declsFlat := by rw [hdecls]; exact hE.declsFlat
+      nameMapFlat := by rw [hnm]; exact hE.nameMapFlat
       quotKind := hE.quotKind }
 
 private theorem array_repeat_none_index {n idx : Usize} {res : Option U32}
@@ -206,24 +177,6 @@ private theorem cache_default_empty {c : verified_cache.Cache}
   cases Result.ok_injective hhm
   rfl
 
-theorem cache_release_empty {c c' : verified_cache.Cache}
-    (h : verified_cache.Cache.release c = Result.ok c') :
-    c'.data.contents.entries = [] := by
-  unfold verified_cache.Cache.release at h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  split at h
-  · obtain ⟨hm, hcl, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    unfold std.collections.hash.map.HashMap.clear at hcl
-    cases Result.ok_injective hcl
-    rfl
-  · obtain ⟨hm, hhm, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
-    obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
-    cases Result.ok_injective hhm
-    rfl
-
 theorem cache_has_of_empty {c : verified_cache.Cache} (he : c.data.contents.entries = [])
     {a b d r : U32} (hc : CacheHas c a b d r) : False := by
   obtain ⟨k, _, hl⟩ := hc
@@ -290,7 +243,7 @@ theorem storeOK_of_storage_default {L : verified_arena.Arena level_ast.Univ} {s 
   have hfree : ∀ k, arenaCell s.free_bounds k = none :=
     fun k => hwf.free_bounds.past k (by rw [hlfb]; exact Nat.zero_le _)
   have hftv : s.free_tail.val = [] := hft
-  refine ⟨⟨hL, hwf, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨hL, hwf, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_⟩
   · intro e he
     rw [hlen] at he
     exact absurd he (by omega)
@@ -332,6 +285,22 @@ theorem storeOK_of_storage_default {L : verified_arena.Arena level_ast.Univ} {s 
   · intro h hh
     rw [hval] at hh
     cases hh
+  · refine HintChainsOK.of_default hbl ?_
+    unfold scope_backend.Storage.Insts.CoreDefaultDefault.default at h
+    iterate 7 obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨th, hth, h⟩ := bind_eq_ok h
+    iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    have hpk : th.packed = none := by
+      unfold scope_backend.TermHints.Insts.CoreDefaultDefault.default at hth
+      obtain ⟨_, _, hth⟩ := bind_eq_ok hth
+      obtain ⟨_, _, hth⟩ := bind_eq_ok hth
+      cases Result.ok_injective hth
+      rfl
+    cases th
+    simp only at hpk
+    subst hpk
+    exact hth
 
 /-- Fresh terms instantiate nothing. Route: unfold `term.Terms.new` at `ht` and take it apart with `peel` (from
 `Layered.Check.Unwind`) before any `cases Result.ok_injective ht`, which would leave the components opaque. The hash map
@@ -347,11 +316,9 @@ theorem instOK_terms_new {t : term.Terms} (ht : term.Terms.new = Result.ok t) : 
   peel ht as ⟨v, hv⟩
   peel ht as ⟨v1, hv1⟩
   unfold alloc.vec.Vec.Insts.CoreDefaultDefault.default at hv1
-  try peel hv1 as ⟨w0, hw0⟩
   cases Result.ok_injective hv1
   unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
-  try peel hhm as ⟨h1, hh1⟩
-  try peel hhm as ⟨h2, hh2⟩
+  peel hhm as ⟨h1, hh1⟩
   cases Result.ok_injective hhm
   cases Result.ok_injective ht
   unfold InstOK
@@ -397,7 +364,6 @@ private theorem storage_map_default_empty {K V : Type}
   cases Result.ok_injective hhm
   exact ⟨rfl, rfl, rfl⟩
 
-/-- `Environment::new` builds consistent name tables whose map resolves only the root's empty text. -/
 private theorem map_default_get {K Q V : Type} [DecidableEq Q] {H : core.hash.Hash K} {E : core.cmp.Eq K}
     {S : storage.StableHash K} {H1 : core.hash.Hash Q} {E1 : core.cmp.Eq Q} {S1 : storage.StableHash Q}
     {B : core.borrow.Borrow K Q} {f : K → Q} {P : storage.PageRecord (K × V)}
@@ -415,6 +381,7 @@ private theorem map_default_get {K Q V : Type} [DecidableEq Q] {H : core.hash.Ha
   rw [hashmap_get _ _ _ hB _ hE1]
   simp [KernelModel.FiniteMap.empty, core.option.Option.is_none]
 
+/-- `Environment::new` builds consistent name tables whose map resolves only the root's empty text. -/
 theorem env_new_tables {e : env.Environment} (he : env.Environment.new = Result.ok e) :
     NameTablesOK e ∧ (∀ q n, nameGet e q = Result.ok (some n) → q = toStr "" ∧ n = 0#u32) := by
   unfold env.Environment.new at he
@@ -469,8 +436,8 @@ theorem env_new_tables {e : env.Environment} (he : env.Environment.new = Result.
     rw [hEint, map_get_insert _ _ _ _ _ _ _ env.NameKey.Insts.CoreCloneClone lawfulEq_nameKey (f := id)
       (fun _ => rfl) lawfulEq_nameKey hm k]
     by_cases hk : k = .Root
-    · rw [if_pos hk, if_pos (show k = id env.NameKey.Root from hk)]
-    · rw [if_neg hk, if_neg (show ¬ k = id env.NameKey.Root from hk)]
+    · rw [ite_eq_left hk, ite_eq_left (show k = id env.NameKey.Root from hk)]
+    · rw [ite_eq_right hk, ite_eq_right (show ¬ k = id env.NameKey.Root from hk)]
       refine map_default_get (f := id) ?_ lawfulEq_nameKey hnint k
       intro _
       rfl
@@ -482,8 +449,8 @@ theorem env_new_tables {e : env.Environment} (he : env.Environment.new = Result.
     rw [map_get_insert _ _ _ _ _ _ _ (core.clone.CloneArc Str) lawfulEq_arcStr (f := id) (fun _ => rfl)
       lawfulEq_str hm2 q]
     by_cases hq : q = toStr ""
-    · rw [if_pos hq, if_pos (show q = id (toStr "") from hq)]
-    · rw [if_neg hq, if_neg (show ¬ q = id (toStr "") from hq)]
+    · rw [ite_eq_left hq, ite_eq_left (show q = id (toStr "") from hq)]
+    · rw [ite_eq_right hq, ite_eq_right (show ¬ q = id (toStr "") from hq)]
       refine map_default_get (f := id) ?_ lawfulEq_str hnmap q
       intro _
       rfl
@@ -512,15 +479,14 @@ theorem env_new_tables {e : env.Environment} (he : env.Environment.new = Result.
     exact ⟨0#u32, rfl, hint .Root⟩
   · rw [hEkeys] at hk
     obtain ⟨rfl, -⟩ := hcK i k hk
-    omega
+    exact absurd hi (Nat.not_lt_zero 0)
 
 theorem env_new_invariants {e : env.Environment} {t : term.Terms}
     (he : env.Environment.new = Result.ok e) :
     EnvOK t e synthetic.Context.LIVE (fun _ => none) ∧ NameTablesOK e ∧
     (∀ q n, nameGet e q = Result.ok (some n) → q = toStr "" ∧ n = 0#u32) := by
   obtain ⟨hnt, hget⟩ := env_new_tables he
-  refine ⟨?_, hnt, hget⟩
-  sorry
+  exact ⟨initLiveEnv he hnt, hnt, hget⟩
 
 /-- **§1 Headline Theorem (`parse.Input.new` Entry-Point Soundness):**
 `parse.Input.new threads = Result.ok inp` produces a drained `parse.Input` with full physical
@@ -557,22 +523,94 @@ theorem input_new_entry_sound
     Env.Prefix.ForallEnv (Metalean.StepOK Entry.SetSupported)
       (Env.Prefix.refl : (initLogicalWorld inputNewSrcLevels).E.as ⟶
         (initLogicalWorld inputNewSrcLevels).E.as) := by
-  sorry
+  have hwa := input_new_worldAgreesC (K := K) hnew hkn
+  unfold parse.Input.new at hnew
+  obtain ⟨t, ht, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨e, he, hnew⟩ := bind_eq_ok hnew
+  iterate 6 obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨c, hc, hnew⟩ := bind_eq_ok hnew
+  simp only [lift, alloc.sync.Arc.new, node_memo.NodeMemo.Insts.CoreDefaultDefault.default, bind_ok] at hnew
+  obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨mv, hmv, hnew⟩ := bind_eq_ok hnew
+  obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
+  cases Result.ok_injective hnew
+  obtain ⟨hok, hlw, hinst, hnodes, hlevels⟩ := terms_new_invariants ht
+  obtain ⟨hELive, hnt, -⟩ := env_new_invariants (t := t) he
+  obtain ⟨hlive, hgen, hnames, hknC, -, -⟩ := knownOK_of_context_new (ev := e) hc
+  have hECtx : EnvOK t e c (fun _ => none) :=
+    envOK_change_ctx hELive fun text n _ hr => by
+      cases synthetic_resolve_repeat_none hlive hnames hr
+  have hMv : mv.current = none ∧
+      storage.Map.impl.len U32.Insts.CoreHashHash core.cmp.EqU32
+        U32.Insts.Leap_kernelStorageStableHash mv.«local» = Result.ok 0#usize := by
+    unfold parse.views.ModuleViews.Insts.CoreDefaultDefault.default at hmv
+    iterate 15 obtain ⟨_, -, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨o, ho, hmv⟩ := bind_eq_ok hmv
+    obtain ⟨mloc, hmloc, hmv⟩ := bind_eq_ok hmv
+    iterate 3 obtain ⟨_, -, hmv⟩ := bind_eq_ok hmv
+    cases Result.ok_injective hmv
+    have hoNone : o = none := by
+      unfold core.option.Option.Insts.CoreDefaultDefault.default at ho
+      exact (Result.ok_injective ho).symm
+    obtain ⟨hflat, hent, -⟩ := storage_map_default_empty hmloc
+    refine ⟨hoNone, ?_⟩
+    unfold storage.Map.impl.len
+    simp only [hflat, core.option.Option.is_none, Option.isNone_none, ↓reduceIte,
+      std.collections.hash.map.HashMap.len]
+    apply congrArg Result.ok
+    apply UScalar.eq_of_val_eq
+    simp [hent]
+  have hNodesEq : (initLogicalWorld inputNewSrcLevels).nodes = termCell t.scope := by
+    funext k
+    simp only [initLogicalWorld, hnodes]
+  have hLevelsEq : (initLogicalWorld inputNewSrcLevels).srcLevels = arenaCell t.u.levels := by
+    funext k
+    simp only [initLogicalWorld]
+    exact (hlevels k).symm
+  refine ⟨rfl, rfl, rfl, rfl, hMv.1, hMv.2, hlive, rfl, hgen,
+    hok, hlw, hinst, hECtx, hELive, hknC, hnt, hwa, hNodesEq, hLevelsEq, .refl⟩
 
 /-! ### 2. Term / Level / Name Builder Entry Points (`str_name`, `num_name`, `level`, `node`) -/
 
-private theorem storeInv_of_same_rows {W : World} {G : Ghost} {s : nbe.Store}
-    {t : term.Terms} {ev ev' : env.Environment} {ctx : synthetic.Context}
-    {rows : U32 → Option env.Decl}
-    (h : StoreInv W G s ev) (hE : EnvOK t ev ctx rows) (hE' : EnvOK t ev' ctx rows) :
-    StoreInv W G s ev' := by
-  sorry
+theorem str_name_env {inp inp' : parse.Input} {pre n : U32} {part : Str}
+    (h : parse.Input.str_name inp pre part = Result.ok (n, inp')) :
+    env.Environment.str_name inp.env pre part = Result.ok (n, inp'.env) ∧ inp' = { inp with env := inp'.env } := by
+  unfold parse.Input.str_name at h
+  obtain ⟨⟨i, e⟩, he, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  exact ⟨he, rfl⟩
 
-/-- `parse.Input.str_name` frames all non-environment fields, keeps `DeclsKept`, preserves
-`NameTablesOK`, `EnvOK`, `StoreInv`, and extends `env.names`. -/
+theorem num_name_env {inp inp' : parse.Input} {pre n : U32} {part : num_bigint.biguint.BigUint}
+    (h : parse.Input.num_name inp pre part = Result.ok (n, inp')) :
+    env.Environment.num_name inp.env pre part = Result.ok (n, inp'.env) ∧ inp' = { inp with env := inp'.env } := by
+  unfold parse.Input.num_name at h
+  obtain ⟨⟨i, e⟩, he, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  exact ⟨he, rfl⟩
+
+private theorem input_name_intern_sound {t : term.Terms} {ev ev' : env.Environment}
+    {key : env.NameKey} {n : U32} {buf buf' : String} {rows : U32 → Option env.Decl}
+    {ctx : synthetic.Context} (hnt : NameTablesOK ev) (hE : EnvOK t ev ctx rows)
+    (run : env.Environment.intern_name_in ev key buf true = Result.ok (n, ev', buf')) :
+    DeclsKept ev ev' ∧ NamesGrow ev ev' ∧ NamesKeep ev ev' ∧ NewCells ev ev' ∧
+    ArenaExtends ev.names ev'.names ∧ NameTablesOK ev' ∧ EnvOK t ev' ctx rows ∧
+    ArenaExtends ev.name_keys ev'.name_keys := by
+  have kept := intern_name_kept run
+  have grow := intern_name_grow run
+  have keep := intern_name_keep run
+  have cells := intern_name_cells run
+  obtain ⟨tables, _, _, keys⟩ := intern_name_tables hnt run
+  exact ⟨kept, grow, keep, cells, (keep hnt.1).2, tables,
+    hE.intern kept grow keep cells (intern_name_map_flat run), keys⟩
+
+/-- `parse.Input.str_name` with the compact interner disabled keeps declarations and
+non-environment fields, preserves the name-table and environment invariants, and extends
+both name arenas. -/
 theorem input_str_name_sound {inp inp' : parse.Input} {pre n : U32} {part : Str}
     {rows : U32 → Option env.Decl} {ctx : synthetic.Context}
-    (hnt : NameTablesOK inp.env) (hE : EnvOK inp.t inp.env ctx rows)
+    (hnt : NameTablesOK inp.env) (hc : inp.env.compact_name_intern = none)
+    (hE : EnvOK inp.t inp.env ctx rows)
     (h : parse.Input.str_name inp pre part = Result.ok (n, inp')) :
     inp' = { inp with env := inp'.env } ∧
     DeclsKept inp.env inp'.env ∧
@@ -583,13 +621,20 @@ theorem input_str_name_sound {inp inp' : parse.Input} {pre n : U32} {part : Str}
     NameTablesOK inp'.env ∧
     EnvOK inp'.t inp'.env ctx rows ∧
     ArenaExtends inp.env.name_keys inp'.env.name_keys := by
-  sorry
+  obtain ⟨call, frame⟩ := str_name_env h
+  obtain ⟨_, _, run⟩ := str_name_intern hc call
+  refine ⟨frame, ?_⟩
+  have terms : inp'.t = inp.t := by rw [frame]
+  rw [terms]
+  exact input_name_intern_sound hnt hE run
 
-/-- `parse.Input.num_name` frames all non-environment fields, keeps `DeclsKept`, preserves
-`NameTablesOK`, `EnvOK`, `StoreInv`, and extends `env.names`. -/
+/-- `parse.Input.num_name` with the compact interner disabled keeps declarations and
+non-environment fields, preserves the name-table and environment invariants, and extends
+both name arenas. -/
 theorem input_num_name_sound {inp inp' : parse.Input} {pre n : U32}
     {part : num_bigint.biguint.BigUint} {rows : U32 → Option env.Decl} {ctx : synthetic.Context}
-    (hnt : NameTablesOK inp.env) (hE : EnvOK inp.t inp.env ctx rows)
+    (hnt : NameTablesOK inp.env) (hc : inp.env.compact_name_intern = none)
+    (hE : EnvOK inp.t inp.env ctx rows)
     (h : parse.Input.num_name inp pre part = Result.ok (n, inp')) :
     inp' = { inp with env := inp'.env } ∧
     DeclsKept inp.env inp'.env ∧
@@ -600,7 +645,12 @@ theorem input_num_name_sound {inp inp' : parse.Input} {pre n : U32}
     NameTablesOK inp'.env ∧
     EnvOK inp'.t inp'.env ctx rows ∧
     ArenaExtends inp.env.name_keys inp'.env.name_keys := by
-  sorry
+  obtain ⟨call, frame⟩ := num_name_env h
+  obtain ⟨_, _, run⟩ := num_name_intern hc call
+  refine ⟨frame, ?_⟩
+  have terms : inp'.t = inp.t := by rw [frame]
+  rw [terms]
+  exact input_name_intern_sound hnt hE run
 
 /-- `parse.Input.level` frames all non-term fields, preserves `StoreOK`, `LevelArenaWF`,
 `InstOK`, `EnvOK`, extends `t.u.levels`, and installs `lv` at `idx`. -/
@@ -617,10 +667,49 @@ theorem input_level_sound {inp inp' : parse.Input} {lv : level_ast.Univ} {idx : 
     ArenaExtends inp.t.u.levels inp'.t.u.levels ∧
     arenaCell inp'.t.u.levels idx.val = some lv ∧
     EnvOK inp'.t inp'.env ctx rows := by
-  sorry
+  have htl : term.Terms.level inp.t lv = Result.ok (idx, inp'.t) ∧ inp' = { inp with t := inp'.t } := by
+    unfold parse.Input.level at h
+    cases lv with
+    | Param _ =>
+      simp only [lift, bind_ok] at h
+      obtain ⟨_, -, h⟩ := bind_eq_ok h
+      obtain ⟨_, -, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hl, h⟩ := bind_eq_ok h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hl, rfl⟩
+    | Zero | Succ _ | Max _ _ | IMax _ _ =>
+      obtain ⟨⟨i2, t1⟩, hl, h⟩ := bind_eq_ok h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hl, rfl⟩
+  obtain ⟨hl, hfr⟩ := htl
+  obtain ⟨htf, hok', hlw', hinst', hx, hcell⟩ := terms_level_ok hok hlw hinst hl
+  have hlenLe : arenaLen inp.t.u.levels ≤ arenaLen inp'.t.u.levels :=
+    arenaLen_le_of_extends_wf hlw.mem hlw'.mem hx
+  have hscEq : inp'.t.scope = inp.t.scope := by
+    have := congrArg term.Terms.scope htf; exact this
+  have hevEq : inp'.env = inp.env := by
+    have := congrArg parse.Input.env hfr; exact this
+  refine ⟨hfr, htf, hok', hlw', hinst', hx, hcell, ?_⟩
+  rw [hevEq]
+  exact
+    { table := hE.table
+      tyClosed := fun n d hd => by unfold TermClosed; rw [hscEq]; exact hE.tyClosed n d hd
+      valueClosed := fun n d v hints hd hk => by unfold ValueClosed; rw [hscEq]; exact hE.valueClosed n d v hints hd hk
+      rhsClosed := fun n d np ni nm nmin rules k ind r hd hk hr' => by
+        unfold TermClosed; rw [hscEq]; exact hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hr'
+      resLevel := fun n d np ni ctors rec refl nst all res i hd hk =>
+        Nat.lt_of_lt_of_le (hE.resLevel n d np ni ctors rec refl nst all res i hd hk) hlenLe
+      ctorFields := hE.ctorFields
+      reservedSafe := hE.reservedSafe
+      reservedNamed := hE.reservedNamed
+      rowsNamed := hE.rowsNamed
+      namesWF := hE.namesWF
+      declsFlat := hE.declsFlat
+      nameMapFlat := hE.nameMapFlat
+      quotKind := hE.quotKind }
 
 /-- `parse.Input.node` frames all non-term fields, preserves `StoreOK`, `LevelArenaWF`,
-`InstOK`, `EnvOK`, extends `t.scope` and `t.scope.meta`, and denotes `raw` at `idx`. -/
+`InstOK`, `EnvOK`, extends `t.scope`, and denotes `raw` at `idx`. -/
 theorem input_node_sound {inp inp' : parse.Input} {nd : expr_ast.Node} {idx : U32}
     {raw : RawTerm} {rows : U32 → Option env.Decl} {ctx : synthetic.Context}
     (hok : StoreOK inp.t.u.levels inp.t.scope) (hlw : LevelArenaWF inp.t.u.levels)
@@ -635,58 +724,99 @@ theorem input_node_sound {inp inp' : parse.Input} {nd : expr_ast.Node} {idx : U3
     TermArenasExtend inp.t.scope inp'.t.scope ∧
     RawTermDenotes (termCell inp'.t.scope) idx raw ∧
     EnvOK inp'.t inp'.env ctx rows := by
-  sorry
-
-/-! ### 3. Arena Freeze / Fork / Rewind, Snapshot Framing, and `submit_jobs` / `submit` / `flush` -/
-
-/-- `verified_arena.Arena.freeze` preserves `ArenaWF`, `arenaLen`, and every `arenaCell`,
-and leaves `tail.val = []` (delegates directly to `Leap.Refinement.Terms.arena_freeze_spec` under
-the standard `Arc.get_mut` contract). -/
-theorem arena_freeze_ok {α : Type} [Leap.EndStatement.ArenaRecord α] {a a' : verified_arena.Arena α}
-    (hwf : InMemoryArenaWF a)
-    (h : verified_arena.Arena.freeze a = Result.ok (true, a')) :
-    InMemoryArenaWF a' ∧ arenaLen a' = arenaLen a ∧
-    (∀ k, arenaCell a' k = arenaCell a k) ∧ a'.tail.val = [] := by
-  sorry
-
-/-- `verified_arena.Arena.fork_leased` preserves `InMemoryArenaWF`, `arenaLen`, and every
-`arenaCell` identically on BOTH the forked child and the updated parent, with `child.private = true`,
-`child.tail.val = []`, and `child.base = a.base`. -/
-theorem arena_fork_leased_ok {α : Type} [Leap.EndStatement.ArenaRecord α] {a child parent' : verified_arena.Arena α}
-    {lease : verified_arena.ArenaLease}
-    (hwf : InMemoryArenaWF a)
-    (h : verified_arena.Arena.fork_leased a = Result.ok ((child, lease), parent')) :
-    InMemoryArenaWF child ∧ InMemoryArenaWF parent' ∧
-    arenaLen child = arenaLen a ∧ arenaLen parent' = arenaLen a ∧
-    (∀ k, arenaCell child k = arenaCell a k) ∧
-    (∀ k, arenaCell parent' k = arenaCell a k) ∧
-    child.private = true ∧ child.tail.val = [] ∧ child.base = a.base ∧
-    parent'.base = a.base ∧ parent'.tail = a.tail := by
-  unfold verified_arena.Arena.fork_leased at h
-  obtain ⟨bEmp, hbEmp, h⟩ := bind_eq_ok h
-  unfold alloc.vec.Vec.is_empty at hbEmp
-  cases Result.ok_injective hbEmp
-  obtain ⟨uM1, hM1, h⟩ := bind_eq_ok h
-  cases uM1
-  have hTailNil : a.tail.val = [] :=
-    List.eq_nil_of_length_eq_zero (by simpa using massert_ok hM1)
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨le', _, h⟩ := bind_eq_ok h
-  simp only [lift, alloc.sync.Arc.clone, bind_ok] at h
-  have hinj := Result.ok_injective h
-  simp only [Prod.mk.injEq] at hinj
-  obtain ⟨⟨rfl, _⟩, rfl⟩ := hinj
-  have hlenC : arenaLen { base := a.base, tail := alloc.vec.Vec.new α, «private» := true, leases := 0#usize } = arenaLen a := by
-    simp [arenaLen, hTailNil, alloc.vec.Vec.new]
-  have hwfC : InMemoryArenaWF { base := a.base, tail := alloc.vec.Vec.new α, «private» := true, leases := 0#usize } :=
-    ⟨hwf.unpacked, hwf.baseLen, by rw [hlenC]; exact hwf.bounded⟩
-  have hwfP : InMemoryArenaWF { a with leases := le' } :=
-    ⟨hwf.unpacked, hwf.baseLen, hwf.bounded⟩
-  refine ⟨hwfC, hwfP, hlenC, rfl, ?_, fun _ => rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · intro k
-    rw [arenaCell_eq_append hwfC, arenaCell_eq_append hwf]
-    simp [hTailNil, alloc.vec.Vec.new]
+  have htn : term.Terms.node inp.t nd = Result.ok (idx, inp'.t) ∧ inp' = { inp with t := inp'.t } := by
+    unfold parse.Input.node at h
+    cases nd <;> simp only [bind_ok, lift] at h
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨_, -, h⟩ := bind_eq_ok h
+      obtain ⟨_, -, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, h⟩ := bind_eq_ok h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨_, -, h⟩ := bind_eq_ok h
+      obtain ⟨_, -, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, h⟩ := bind_eq_ok h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+    · obtain ⟨sv, hsv, h⟩ := bind_eq_ok h
+      obtain ⟨⟨i2, t1⟩, hn, hsv⟩ := bind_eq_ok hsv
+      cases Result.ok_injective hsv
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨hn, rfl⟩
+  obtain ⟨hn, hfr⟩ := htn
+  obtain ⟨hok', hx, hu, -⟩ := terms_node_store_ok hok hn
+  obtain ⟨-, -, -, hden⟩ := terms_node_ok hok.terms hraw hn
+  have hsc : ScopeOnly inp.t inp'.t := terms_node_scopeOnly hn
+  have hinst' : InstOK inp'.t := hinst.scope_grow hsc hx
+  have hlw' : LevelArenaWF inp'.t.u.levels := hu ▸ hlw
+  have htf : inp'.t = { inp.t with scope := inp'.t.scope } := by
+    unfold term.Terms.node at hn
+    obtain ⟨⟨_, _⟩, -, hn⟩ := bind_eq_ok hn
+    obtain ⟨_, -, hn⟩ := bind_eq_ok hn
+    obtain ⟨-, htEq⟩ := Prod.mk.inj (Result.ok_injective hn)
+    rw [← htEq]
+  have hevEq : inp'.env = inp.env := by
+    have := congrArg parse.Input.env hfr; exact this
+  refine ⟨hfr, htf, hok', hlw', hinst', hx, hden, ?_⟩
+  rw [hevEq]
+  exact
+    { table := hE.table
+      tyClosed := fun n d hd =>
+        let ⟨r, hr, hb⟩ := hE.tyClosed n d hd
+        ⟨r, hr.mono hx.cells, hb⟩
+      valueClosed := fun n d v hints hd hk =>
+        (hE.valueClosed n d v hints hd hk).mono hx.cells
+      rhsClosed := fun n d np ni nm nmin rules k ind r hd hk hr' =>
+        let ⟨raw', hraw', hb⟩ := hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hr'
+        ⟨raw', hraw'.mono hx.cells, hb⟩
+      resLevel := hu ▸ hE.resLevel
+      ctorFields := hE.ctorFields
+      reservedSafe := hE.reservedSafe
+      reservedNamed := hE.reservedNamed
+      rowsNamed := hE.rowsNamed
+      namesWF := hE.namesWF
+      declsFlat := hE.declsFlat
+      nameMapFlat := hE.nameMapFlat
+      quotKind := hE.quotKind }
 
 /-- `verified_arena.Arena.retire` preserves `base`, `tail`, `InMemoryArenaWF`, `arenaLen`, and
 every `arenaCell`. -/
@@ -701,107 +831,89 @@ theorem arena_retire_ok {α : Type} [Leap.EndStatement.ArenaRecord α] {a a' : v
   cases Result.ok_injective h
   exact ⟨rfl, rfl, rfl, fun _ => rfl⟩
 
-/-- `term.Terms.retire` preserves `StoreOK`, `LevelArenaWF`, `InstOK`, `arenaLen`, and every
-`arenaCell` of `nodes`, `meta`, and `levels` (only decrementing lease counters). -/
-theorem terms_retire_ok {t t' : term.Terms} {lease : term.TermsLease}
-    (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
-    (h : term.Terms.retire t lease = Result.ok t') :
-    StoreOK t'.u.levels t'.scope ∧ LevelArenaWF t'.u.levels ∧ InstOK t' ∧
-    termLen t'.scope = termLen t.scope ∧
-    arenaLen t'.u.levels = arenaLen t.u.levels ∧
-    (∀ k, termCell t'.scope k = termCell t.scope k) ∧
-    (∀ k, arenaCell t'.u.levels k = arenaCell t.u.levels k) := by
-  sorry
+/-- Length-only universal `U32` witness (`arenaLen allNamesArena ≥ 2^32`) used solely to discharge
+`TermNamesIn` when invoking `Layered.Stateful.Phys` frame lemmas. It never supplies a backing or
+readable cells. -/
+private def allNamesArena : verified_arena.Arena (alloc.sync.Arc Str) :=
+  { base := { values := alloc.vec.Vec.new _, len := UScalar.cast .Usize 4294967295#u32, flat := none }
+    tail := alloc.slice.Slice.into_vec
+      (Std.Array.to_slice (Array.make 1#usize (List.cons (toStr "") List.nil) : Array (alloc.sync.Arc Str) 1#usize))
+    «private» := false
+    leases := 0#usize }
 
-/-- Truncating a private arena (`a.private = true`) back to `n = base.len` resets `tail` to `[]`
-while keeping `base` and `private = true` unchanged. -/
-theorem arena_truncate_private_at_base {α : Type} {a a' : verified_arena.Arena α} {n : Usize}
-    (hpriv : a.private = true) (hn : n.val = (alloc.sync.Arc.deref a.base).len.val)
-    (h : verified_arena.Arena.truncate a n = Result.ok (true, a')) :
-    a'.base = a.base ∧ a'.tail.val = [] ∧ a'.private = true := by
-  unfold verified_arena.Arena.truncate at h
-  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
-  obtain ⟨i, hi, h⟩ := bind_eq_ok h
-  unfold storage.Base.impl.len at hi
-  cases Result.ok_injective hi
-  split at h
-  · obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-    unfold storage.Base.impl.len at hi1
-    cases Result.ok_injective hi1
-    have hi2Zero : (n.wrapping_sub a.base.len).val = 0 := by
-      change n.val = a.base.len.val at hn
-      exact (Leap.Refinement.Models.uscalar_wrapping_sub_val n a.base.len hn.ge).trans (by omega)
-    obtain ⟨v, hv, h⟩ := bind_eq_ok h
-    have hinj := Result.ok_injective h
-    simp only [Prod.mk.injEq] at hinj
-    obtain ⟨_, rfl⟩ := hinj
-    unfold alloc.vec.Vec.truncate at hv
-    cases Result.ok_injective hv
-    refine ⟨rfl, ?_, hpriv⟩
-    simp only [alloc.vec.Vec.from_val, hi2Zero, List.take_zero]
-  · rename_i hlt
-    simp only [alloc.sync.Arc.deref] at hn
-    exact (hlt (by simp only [GE.ge, UScalar.le_equiv]; omega)).elim
+private theorem arenaLen_allNamesArena : 2 ^ UScalarTy.U32.numBits ≤ arenaLen allNamesArena := by
+  unfold arenaLen allNamesArena
+  have hc : (UScalar.cast .Usize 4294967295#u32).val = 4294967295 := by scalar_tac
+  have ht : (alloc.slice.Slice.into_vec
+      (Std.Array.to_slice (Array.make 1#usize (List.cons (toStr "") List.nil) : Array (alloc.sync.Arc Str) 1#usize))).val.length = 1 := rfl
+  change 2 ^ UScalarTy.U32.numBits ≤ (UScalar.cast .Usize 4294967295#u32).val + _
+  rw [hc, ht]
+  decide
 
-/-- Draining a private arena (`a.private = true`) from `n = base.len` resets `tail` to `[]`
-while keeping `base` and `private = true` unchanged. -/
-theorem arena_drain_from_private_at_base {α : Type} {a a' : verified_arena.Arena α} {n : Usize}
-    {rem : alloc.vec.Vec α}
-    (hpriv : a.private = true) (hn : n.val = (alloc.sync.Arc.deref a.base).len.val)
-    (h : verified_arena.Arena.drain_from a n = Result.ok (some rem, a')) :
-    a'.base = a.base ∧ a'.tail.val = [] ∧ a'.private = true := by
-  unfold verified_arena.Arena.drain_from at h
-  simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
-  obtain ⟨i, hi, h⟩ := bind_eq_ok h
-  unfold storage.Base.impl.len at hi
-  cases Result.ok_injective hi
-  split at h
-  · obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-    unfold storage.Base.impl.len at hi1
-    cases Result.ok_injective hi1
-    have hi2Zero : (n.wrapping_sub a.base.len).val = 0 := by
-      change n.val = a.base.len.val at hn
-      exact (Leap.Refinement.Models.uscalar_wrapping_sub_val n a.base.len hn.ge).trans (by omega)
-    obtain ⟨⟨v, v1⟩, hsp, h⟩ := bind_eq_ok h
-    have hinj := Result.ok_injective h
-    simp only [Prod.mk.injEq] at hinj
-    obtain ⟨_, rfl⟩ := hinj
-    unfold alloc.vec.Vec.split_off at hsp
-    split at hsp
-    · have hinj2 := Result.ok_injective hsp
-      simp only [Prod.mk.injEq] at hinj2
-      obtain ⟨_, rfl⟩ := hinj2
-      refine ⟨rfl, ?_, hpriv⟩
-      simp only [alloc.vec.Vec.from_val, hi2Zero, List.take_zero]
-    · simp at hsp
-  · rename_i hlt
-    simp only [alloc.sync.Arc.deref] at hn
-    exact (hlt (by simp only [GE.ge, UScalar.le_equiv]; omega)).elim
+private theorem termNamesIn_all (t : term.Terms) : Layered.Stateful.TermNamesIn t allNamesArena := by
+  have hge := arenaLen_allNamesArena
+  refine ⟨fun _ u _ => ?_, fun _ nd _ => ?_⟩
+  · cases u with
+    | Param p => exact Nat.lt_of_lt_of_le p.hBounds hge
+    | Zero | Succ _ | Max _ _ | IMax _ _ => trivial
+  · cases nd with
+    | Const n _ => exact Nat.lt_of_lt_of_le n.hBounds hge
+    | Proj n _ _ => exact Nat.lt_of_lt_of_le n.hBounds hge
+    | _ => trivial
 
-private theorem cache_fork_lookup {c c' : verified_cache.Cache}
-    (h : verified_cache.Cache.fork c = Result.ok c') :
-    ∀ k, c'.data.contents.lookup k = c.data.contents.lookup k := by
-  unfold verified_cache.Cache.fork at h
-  obtain ⟨hm, hcl, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  obtain ⟨m', hm', _, hlu⟩ := hashMap_clone_spec
-    core.clone.CloneU128 core.clone.CloneU32
-    rustc_hash.FxBuildHasher.Insts.CoreCloneClone
-    core.clone.CloneGlobal
-    (fun _ => rfl) (fun _ => rfl) c.data
-  rw [hcl] at hm'
-  cases Result.ok_injective hm'
-  exact hlu
+private theorem arena_freeze_tail_nil {α : Type} {a a' : verified_arena.Arena α}
+    (h : verified_arena.Arena.freeze a = Result.ok (true, a')) : a'.tail.val = [] := by
+  unfold verified_arena.Arena.freeze at h
+  obtain ⟨isEmp, hisEmp, h1⟩ := bind_eq_ok h
+  have hisEmpEq : isEmp = a.tail.val.isEmpty := by
+    simp only [alloc.vec.Vec.is_empty] at hisEmp
+    exact (Result.ok_injective hisEmp).symm
+  subst hisEmpEq
+  by_cases he : a.tail.val.isEmpty = true
+  · simp only [he, ↓reduceIte] at h1
+    obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h1)
+    exact List.isEmpty_iff.mp he
+  · have hef : a.tail.val.isEmpty = false := Bool.eq_false_iff.mpr he
+    simp only [hef, Bool.false_eq_true, ↓reduceIte] at h1
+    split at h1
+    · cases (Prod.mk.inj (Result.ok_injective h1)).1
+    · split at h1
+      · cases (Prod.mk.inj (Result.ok_injective h1)).1
+      · obtain ⟨⟨base, _⟩, -, h1⟩ := bind_eq_ok h1
+        obtain ⟨⟨_, v⟩, happ, h1⟩ := bind_eq_ok h1
+        obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h1)
+        unfold storage.Base.append at happ
+        simp only [lift, bind_ok] at happ
+        obtain ⟨⟨vals, back⟩, -, happ⟩ := bind_eq_ok happ
+        obtain ⟨b, hb, happ⟩ := bind_eq_ok happ
+        have hbeq : b = vals.val.isEmpty := by
+          simp only [alloc.vec.Vec.is_empty] at hb
+          exact (Result.ok_injective hb).symm
+        subst hbeq
+        by_cases hve : vals.val.isEmpty = true
+        · simp only [hve, ↓reduceIte] at happ
+          obtain ⟨_, -, happ⟩ := bind_eq_ok happ
+          obtain ⟨_, -, happ⟩ := bind_eq_ok happ
+          split at happ
+          · obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective happ)
+            exact List.isEmpty_iff.mp hve
+          · obtain ⟨⟨_, v1⟩, hva, happ⟩ := bind_eq_ok happ
+            obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective happ)
+            unfold alloc.vec.Vec.append at hva
+            split at hva
+            · obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hva); rfl
+            · simp at hva
+        · have hvef : vals.val.isEmpty = false := Bool.eq_false_iff.mpr hve
+          simp only [hvef, Bool.false_eq_true, ↓reduceIte] at happ
+          obtain ⟨⟨_, v1⟩, hva, happ⟩ := bind_eq_ok happ
+          obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective happ)
+          unfold alloc.vec.Vec.append at hva
+          split at hva
+          · obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hva); rfl
+          · simp at hva
 
-private theorem cache_has_congr_lookup {c c' : verified_cache.Cache}
-    (hlu : ∀ k, c'.data.contents.lookup k = c.data.contents.lookup k)
-    {a b d r : U32} : CacheHas c' a b d r ↔ CacheHas c a b d r := by
-  constructor
-  · rintro ⟨k, hk, hl⟩; exact ⟨k, hk, by rw [← hlu k]; exact hl⟩
-  · rintro ⟨k, hk, hl⟩; exact ⟨k, hk, by rw [hlu k]; exact hl⟩
-
-/-- `term.Terms.freeze` preserves `StoreOK`, `LevelArenaWF`, `InstOK`, every node/meta/level cell,
-and leaves `nodes`/`meta`/`levels` with empty `tail`. -/
+/-- `term.Terms.freeze` preserves `StoreOK`, `LevelArenaWF`, `InstOK`, `termLen`, `termCell`,
+and the level arena length and cells, and leaves `packed`, `extra`, and `levels` with empty `tail`. -/
 theorem terms_freeze_ok {t t' : term.Terms}
     (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
     (h : term.Terms.freeze t = Result.ok t') :
@@ -811,28 +923,99 @@ theorem terms_freeze_ok {t t' : term.Terms}
     termLen t'.scope = termLen t.scope ∧
     arenaLen t'.u.levels = arenaLen t.u.levels ∧
     t'.scope.packed.tail.val = [] ∧ t'.scope.extra.tail.val = [] ∧ t'.u.levels.tail.val = [] := by
-  sorry
-
-/-- `term.Terms.fork_leased` produces a private worker `Terms` with identical `nodes`/`meta`/`levels`
-arenas, empty `tail`s, `StoreOK`, `LevelArenaWF`, and `InstOK`, while leaving the parent's
-`StoreOK`, `LevelArenaWF`, `InstOK`, and every cell unchanged. -/
-theorem terms_fork_leased_ok {t child parent' : term.Terms} {lease : term.TermsLease}
-    (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
-    (h : term.Terms.fork_leased t = Result.ok ((child, lease), parent')) :
-    StoreOK child.u.levels child.scope ∧ LevelArenaWF child.u.levels ∧ InstOK child ∧
-    StoreOK parent'.u.levels parent'.scope ∧ LevelArenaWF parent'.u.levels ∧ InstOK parent' ∧
-    (∀ k, termCell child.scope k = termCell t.scope k) ∧
-    (∀ k, arenaCell child.u.levels k = arenaCell t.u.levels k) ∧
-    (∀ k, termCell parent'.scope k = termCell t.scope k) ∧
-    (∀ k, arenaCell parent'.u.levels k = arenaCell t.u.levels k) ∧
-    child.scope.packed.private = true ∧ child.scope.extra.private = true ∧ child.u.levels.private = true ∧
-    child.scope.packed.tail.val = [] ∧ child.scope.extra.tail.val = [] ∧ child.u.levels.tail.val = [] ∧
-    termLen child.scope = termLen t.scope ∧
-    arenaLen child.u.levels = arenaLen t.u.levels ∧
-    child.scope.packed.base = t.scope.packed.base ∧ child.scope.extra.base = t.scope.extra.base ∧
-    child.u.levels.base = t.u.levels.base ∧
-    parent'.scope.packed.base = t.scope.packed.base ∧ parent'.scope.extra.base = t.scope.extra.base ∧
-    parent'.u.levels.base = t.u.levels.base := by
-  sorry
+  obtain ⟨⟨hok', hlw', hinst'⟩, -, haeq, hlvals, -⟩ :=
+    Layered.Stateful.terms_freeze_phys_frame ⟨hok, hlw, hinst⟩ (termNamesIn_all t) h
+  have hlenN : termLen t'.scope = termLen t.scope := by
+    change arenaLen t'.scope.packed = arenaLen t.scope.packed
+    rw [← arenaVals_length hok'.terms.store.packed, ← arenaVals_length hok.terms.store.packed, haeq.packed]
+  have hlenL : arenaLen t'.u.levels = arenaLen t.u.levels := by
+    rw [← arenaVals_length hlw'.mem, ← arenaVals_length hlw.mem, hlvals]
+  have hcellN := haeq.cells_eq hok'.terms.store hok.terms.store
+  have hcellL : ∀ k, arenaCell t'.u.levels k = arenaCell t.u.levels k := fun k => by
+    rw [arenaCell_eq_vals hlw'.mem, arenaCell_eq_vals hlw.mem, hlvals]
+  have htails : t'.scope.packed.tail.val = [] ∧ t'.scope.extra.tail.val = [] ∧ t'.u.levels.tail.val = [] := by
+    unfold term.Terms.freeze at h
+    obtain ⟨⟨b, sc⟩, hsc, hc1⟩ := bind_eq_ok h
+    obtain ⟨uMb, hm, hc2⟩ := bind_eq_ok hc1
+    cases uMb
+    have hbt : b = true := by cases b <;> [simp [massert] at hm; rfl]
+    subst hbt
+    obtain ⟨u, hu, hc3⟩ := bind_eq_ok hc2
+    cases Result.ok_injective hc3
+    unfold term.Universes.freeze at hu
+    obtain ⟨⟨bl, al⟩, hal, hu1⟩ := bind_eq_ok hu
+    obtain ⟨uMl, hml, hu2⟩ := bind_eq_ok hu1
+    cases uMl
+    have hblt : bl = true := by cases bl <;> [simp [massert] at hml; rfl]
+    subst hblt
+    obtain ⟨⟨_, _⟩, -, hu3⟩ := bind_eq_ok hu2
+    obtain ⟨_, -, hu4⟩ := bind_eq_ok hu3
+    cases Result.ok_injective hu4
+    have hlt := arena_freeze_tail_nil hal
+    unfold scope_backend.Storage.freeze at hsc
+    obtain ⟨lb0, -, hsc⟩ := bind_eq_ok hsc
+    cases lb0
+    case true => cases (Prod.mk.inj (Result.ok_injective hsc)).1
+    simp only [Bool.false_eq_true, ↓reduceIte] at hsc
+    obtain ⟨lb1, -, hsc⟩ := bind_eq_ok hsc
+    cases lb1
+    case true => cases (Prod.mk.inj (Result.ok_injective hsc)).1
+    simp only [Bool.false_eq_true, ↓reduceIte] at hsc
+    obtain ⟨lb2, -, hsc⟩ := bind_eq_ok hsc
+    cases lb2
+    case true => cases (Prod.mk.inj (Result.ok_injective hsc)).1
+    simp only [Bool.false_eq_true, ↓reduceIte] at hsc
+    obtain ⟨s1, -, hsc⟩ := bind_eq_ok hsc
+    obtain ⟨⟨b3, a⟩, ha, hsc⟩ := bind_eq_ok hsc
+    simp only [Aeneas.Std.uncurry_apply_pair] at hsc
+    obtain ⟨⟨a1, a2, a3, a4, a5, a6, th, ok1⟩, hif, hsc⟩ := bind_eq_ok hsc
+    simp only [Aeneas.Std.uncurry_apply_pair] at hsc
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hsc)
+    cases b3
+    case false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+    simp only [↓reduceIte] at hif
+    obtain ⟨⟨b4, a7⟩, ha7, hif⟩ := bind_eq_ok hif
+    simp only [Aeneas.Std.uncurry_apply_pair] at hif
+    cases b4
+    case false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+    simp only [↓reduceIte] at hif
+    have ha1Eq : a7 = a1 := by
+      obtain ⟨⟨b5, _⟩, -, hif⟩ := bind_eq_ok hif
+      simp only [Aeneas.Std.uncurry_apply_pair] at hif
+      cases b5
+      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+      simp only [↓reduceIte] at hif
+      obtain ⟨⟨b6, _⟩, -, hif⟩ := bind_eq_ok hif
+      simp only [Aeneas.Std.uncurry_apply_pair] at hif
+      cases b6
+      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+      simp only [↓reduceIte] at hif
+      obtain ⟨⟨b7, _⟩, -, hif⟩ := bind_eq_ok hif
+      simp only [Aeneas.Std.uncurry_apply_pair] at hif
+      cases b7
+      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+      simp only [↓reduceIte] at hif
+      obtain ⟨⟨b8, _⟩, -, hif⟩ := bind_eq_ok hif
+      simp only [Aeneas.Std.uncurry_apply_pair] at hif
+      cases b8
+      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+      simp only [↓reduceIte] at hif
+      obtain ⟨⟨b9, _⟩, -, hif⟩ := bind_eq_ok hif
+      simp only [Aeneas.Std.uncurry_apply_pair] at hif
+      cases b9
+      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+      simp only [↓reduceIte] at hif
+      obtain ⟨⟨b10, _⟩, -, hif⟩ := bind_eq_ok hif
+      simp only [Aeneas.Std.uncurry_apply_pair] at hif
+      cases b10
+      case false => simp only [Bool.false_eq_true, ↓reduceIte, Result.ok.injEq, Prod.mk.injEq, and_false] at hif
+      simp only [↓reduceIte] at hif
+      obtain ⟨⟨_, _⟩, -, hif⟩ := bind_eq_ok hif
+      exact (Prod.mk.inj (Result.ok_injective hif)).1
+    exact ⟨arena_freeze_tail_nil ha, ha1Eq ▸ arena_freeze_tail_nil ha7, hlt⟩
+  exact ⟨hok', hlw', hinst', fun k => congrFun hcellN k, hcellL, hlenN, hlenL,
+    htails.1, htails.2.1, htails.2.2⟩
 
 end Layered.Check

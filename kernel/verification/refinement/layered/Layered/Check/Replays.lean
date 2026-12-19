@@ -66,4 +66,41 @@ def WhnfCert (W : World) (T : LocalTable) (Δ : Ctx) (e w : U32) : Prop :=
     Replays W T Δ (.infer .full CEnv.empty w τw) ∧ Replays W T Δ (.whnf τw (.sort uw)) ∧
     Replays W T Δ (.eval CEnv.empty e a) ∧ Replays W T Δ (.eval CEnv.empty w b) ∧ ConvReplays W T Δ a b
 
+/-- The frame `{ Δ with locals := T Δ.context }` is always a current `OFrame` of `Δ` under `T`. -/
+theorem oframe_of_localTable (T : LocalTable) (Δ : Ctx) :
+    OFrame T Δ (.dependent Δ.context) { Δ with locals := T Δ.context } :=
+  ⟨fun _ => rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Any `Replays W T Δ f` yields a concrete `Derives` in the current-locals frame
+`{ Δ with locals := T Δ.context }`. -/
+theorem Replays.derives_current {W : World} {T : LocalTable} {Δ : Ctx} {f : Form}
+    (h : Replays W T Δ f) : Derives W { Δ with locals := T Δ.context } f :=
+  h _ (oframe_of_localTable T Δ)
+
+/-- Any `ConvReplays W T Δ a b` yields `Derives` in either direction in `{ Δ with locals := T Δ.context }`. -/
+theorem ConvReplays.derives_current {W : World} {T : LocalTable} {Δ : Ctx} {a b : CVal}
+    (h : ConvReplays W T Δ a b) :
+    Derives W { Δ with locals := T Δ.context } (.conv a b) ∨
+    Derives W { Δ with locals := T Δ.context } (.conv b a) :=
+  h _ (oframe_of_localTable T Δ)
+
+/-- Full inference of a bound variable reads its value and types it in the current environment. -/
+theorem infer_bound_readback {W : World} {Δ : Ctx} {σ : CEnv} {e idx : U32}
+    {τ : CVal} (node : W.node e = some (.Bound idx))
+    (infer : Derives W Δ (.infer .full σ e τ)) :
+    ∃ v, σ.cell idx.val = some v ∧ Derives W Δ (.vtype .io v τ) := by
+  generalize equation : Form.infer .full σ e τ = f at infer
+  induction infer generalizing σ e τ
+  case inferBound read cell ty _ =>
+    cases equation
+    rw [node] at read
+    cases expr_ast.Node.Bound.inj (Option.some.inj read)
+    exact ⟨_, cell, ty⟩
+  case inferAgree _ smaller _ ih =>
+    cases equation
+    obtain ⟨v, atCell, ty⟩ := ih node rfl
+    exact ⟨v, smaller.2 _ _ atCell, ty⟩
+  all_goals cases equation
+  all_goals simp_all
+
 end Layered.Check

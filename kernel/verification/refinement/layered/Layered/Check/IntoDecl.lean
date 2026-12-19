@@ -13,31 +13,26 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-theorem intoIter_next {T : Type} {it it' : alloc.vec.into_iter.IntoIter T} {o : Option T}
-    (h : alloc.vec.into_iter.IteratorIntoIter.next it = Result.ok (o, it')) :
-    (o = none ∧ it.val = []) ∨ ∃ x, o = some x ∧ it.val = x :: it'.val := by
-  unfold alloc.vec.into_iter.IteratorIntoIter.next at h
-  split at h
-  · rename_i he
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact .inl ⟨rfl, he⟩
-  · rename_i hd tl he
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact .inr ⟨hd, rfl, he.trans (by simp [alloc.vec.Vec.from, alloc.vec.Vec.val, Slice.from_val])⟩
-
-theorem enumIntoIter_next {T : Type}
+/-- A step of an enumerated vector iterator yields the current count with the next element and counts it. -/
+theorem enumIntoIter_next_count {T : Type}
     {e e' : core.iter.adapters.enumerate.Enumerate (alloc.vec.into_iter.IntoIter T)} {o : Option (Usize × T)}
     (h : core.iter.adapters.enumerate.IteratorEnumerate.next (core.iter.traits.iterator.IteratorVecIntoIter T) e =
       Result.ok (o, e')) :
-    (o = none ∧ e.iter.val = []) ∨ ∃ k x, o = some (k, x) ∧ e.iter.val = x :: e'.iter.val := by
+    (o = none ∧ e.iter.val = []) ∨
+      ∃ x, o = some (e.count, x) ∧ e.iter.val = x :: e'.iter.val ∧ e'.count.val = e.count.val + 1 := by
   unfold core.iter.adapters.enumerate.IteratorEnumerate.next at h
   obtain ⟨⟨o1, it1⟩, hn, h1⟩ := bind_eq_ok h
   rcases intoIter_next hn with ⟨rfl, he⟩ | ⟨x, rfl, he⟩
   · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h1)
     exact .inl ⟨rfl, he⟩
-  · obtain ⟨c, -, h2⟩ := bind_eq_ok h1
+  · obtain ⟨c, hc, h2⟩ := bind_eq_ok h1
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h2)
-    exact .inr ⟨_, x, rfl, he⟩
+    refine .inr ⟨x, rfl, he, ?_⟩
+    have h := UScalar.add_equiv e.count 1#usize
+    rw [hc] at h
+    simp at h
+    dsimp only
+    omega
 
 /-- The hashed loop of `parse::has_duplicates` (`parse.rs`), run to its end, saw no name twice and none it had
 seen before. -/
@@ -50,7 +45,7 @@ theorem has_duplicates_loop1_unique :
   intro loop ih iter seen h
   obtain ⟨⟨o, iter1⟩, hnext, h1⟩ := bind_eq_ok h
   obtain ⟨ho1, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h1
+  simp only [Aeneas.Std.uncurry_apply_pair] at h1
   cases o with
   | none =>
     have hnil : sliceRest iter = [] := by
@@ -65,7 +60,7 @@ theorem has_duplicates_loop1_unique :
       | nil => rw [hr] at ho1; simp at ho1
       | cons x xs => rw [hr] at ho1 hrest; simp at ho1; rw [ho1, hrest]; rfl
     obtain ⟨⟨b, seen1⟩, hins, h2⟩ := bind_eq_ok h1
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h2
+    simp only [Aeneas.Std.uncurry_apply_pair] at h2
     obtain ⟨hbt, -, hmem⟩ := hashset_insert_mem _ _ _ lawfulEq_u32 hins
     cases b with
     | false => cases Result.ok_injective h2
@@ -222,7 +217,7 @@ theorem into_decl_loop_ok (s : declaration.Signature) (inp : parse.Input) (u p :
   intro loop ih iter nm ty u' p' h
   obtain ⟨⟨o, iter1⟩, hnext, h1⟩ := bind_eq_ok h
   obtain ⟨ho1, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h1
+  simp only [Aeneas.Std.uncurry_apply_pair] at h1
   cases o with
   | none =>
     have hnil : sliceRest iter = [] := by

@@ -84,9 +84,12 @@ theorem receive_disconnected {c out : Channel p α} {rx : ResourceId p .endpoint
 
 end Channel
 
+/-- A `std::sync::Mutex` cell. `holder` records the owning activation `(lane, ticket)` and whether it was
+already unwinding on entry. Holder-by-activation is justified by `kernel/verification/aeneas/check-guard-drops.py:11-25`:
+no aggregate, closure or generic callee may own a `MutexGuard`, so a guard cannot cross a site boundary. -/
 structure Mutex (p : Nat) (α : Type) where
   value : α
-  holder : Option (ResourceId p .lane × Bool)
+  holder : Option ((ResourceId p .lane × ResourceId p .invocation) × Bool)
   poisoned : Bool
   lastRelease : Option Nat
 
@@ -94,15 +97,15 @@ namespace Mutex
 
 variable {p : Nat} {α : Type}
 
-def acquire (m : Mutex p α) (lane : ResourceId p .lane) (panicking : Bool) :
+def acquire (m : Mutex p α) (owner : ResourceId p .lane × ResourceId p .invocation) (panicking : Bool) :
     Option ((Bool × α) × Mutex p α) := do
   guard m.holder.isNone
-  return ((m.poisoned, m.value), { m with holder := some (lane, panicking) })
+  return ((m.poisoned, m.value), { m with holder := some (owner, panicking) })
 
-def release (m : Mutex p α) (lane : ResourceId p .lane) (atEvent : Nat) (panicking : Bool)
+def release (m : Mutex p α) (owner : ResourceId p .lane × ResourceId p .invocation) (atEvent : Nat) (panicking : Bool)
     (value : α) : Option (Mutex p α) := do
   let (holder, onEntry) ← m.holder
-  guard (holder = lane)
+  guard (holder = owner)
   return ⟨value, none, m.poisoned || (!onEntry && panicking), some atEvent⟩
 
 end Mutex

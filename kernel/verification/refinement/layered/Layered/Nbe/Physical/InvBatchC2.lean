@@ -578,17 +578,17 @@ theorem Inv.of_levels_eq {W G Δ} {en en' : nbe.Engine} {a b : nbe.List} {res : 
 
 /-! ### 5. Universe Positivity and `positive_instance_sound` -/
 
-theorem universes_positive_sound {W G Δ} {en : nbe.Engine} {l : U32} {u : Lvl}
-    (hinv : Inv W G Δ en) (hl : (EngineRd en).LvlReads l u)
+theorem universes_positive_sound {en : nbe.Engine} {l : U32} {u : Lvl}
+    (hl : (EngineRd en).LvlReads l u)
     (h : term.Universes.positive en.s.u l = ok true) : u.Positive := by
   unfold term.Universes.positive at h
-  exact definitely_positive_lvlEval hinv.levels.mem hl h
+  exact definitely_positive_lvlEval hl h
 
 theorem terms_positive_sound {W G Δ} {en : nbe.Engine} {l : U32} {u : Lvl}
     (hinv : Inv W G Δ en) (hlt : l.val < arenaLen en.t.u.levels) (hl : W.level l = some u)
     (h : term.Terms.positive en.t l = ok true) : u.Positive := by
   unfold term.Terms.positive term.Universes.positive at h
-  exact definitely_positive_lvlEval hinv.world.srcLevels.1 (hinv.world.srcLevels.2.2 l u hlt hl) h
+  exact definitely_positive_lvlEval (hinv.world.srcLevels.2.2 l u hlt hl) h
 
 private theorem lvl_positive_under {u : Lvl} {σ : CEnv} (h : u.Positive) :
     (u.under σ).Positive := fun φ => h (σ.subst φ)
@@ -621,9 +621,9 @@ private theorem substOf_find_eq (ps : List U32) (us : List Lvl) (p : U32)
           (fun j hj => by simpa using hprev (j + 1) (Nat.succ_lt_succ hj))
           (by simpa using hcur) φ
 
-private theorem positive_under_loop_sound {W G Δ} {en : nbe.Engine}
+private theorem positive_under_loop_sound {en : nbe.Engine}
     {params args : Slice U32} {us : List Lvl} {p : U32}
-    (hinv : Inv W G Δ en) (hlen : params.val.length = args.val.length)
+    (hlen : params.val.length = args.val.length)
     (hfor : List.Forall₂ (EngineRd en).LvlReads args.val us) :
     ∀ {i : Usize} {res : _root_.Sum Bool Unit},
       (∀ j < i.val, params.val[j]? ≠ some p) →
@@ -653,7 +653,7 @@ private theorem positive_under_loop_sound {W G Δ} {en : nbe.Engine}
         rw [hi3, WP.spec_ok] at hsp; exact hsp
       have hi3R : (EngineRd en).LvlReads i3 (us[i.val]'hltUs) := by
         rw [hi3Eq]; exact (List.forall₂_iff_get.mp hfor).2 i.val hltA hltUs
-      have hpos : (us[i.val]'hltUs).Positive := universes_positive_sound hinv hi3R hb
+      have hpos : (us[i.val]'hltUs).Positive := universes_positive_sound hi3R hb
       intro φ
       have hsub := substOf_find_eq params.val us p (hlen.trans hfor.length_eq) i.val hlt hprev
         (by rw [List.getElem?_eq_getElem hlt, ← hi2Eq, hp]) φ
@@ -710,7 +710,7 @@ private theorem positive_under_sound {W G Δ} {en : nbe.Engine}
     | inl b =>
       have hb : b = true := Result.ok_injective h
       subst hb
-      exact positive_under_loop_sound hinv hlen hfor (fun _ h0 => absurd h0 (Nat.not_lt_zero _)) hs rfl
+      exact positive_under_loop_sound hlen hfor (fun _ h0 => absurd h0 (Nat.not_lt_zero _)) hs rfl
   | succ _ _ _ =>
     intro _ φ; exact Nat.succ_pos _
   | @max l a b ua ub hi _ _ iha ihb =>

@@ -219,8 +219,8 @@ theorem infer_sort_nodes {stage checked : check.Checker} {ty l : U32}
   exact TermArenasExtend.refl _
 
 
-theorem check_primitive_grows {input output : parse.Input} {d : env.Decl} {kind : Str} {quot mk : U32}
-    {eq : Option U32} (run : quotient.check_primitive input d kind quot mk eq = Result.ok (.Ok (), output))
+theorem check_primitive_grows {cfg : limits.Config} {input output : parse.Input} {d : env.Decl} {kind : Str} {quot mk : U32}
+    {eq : Option U32} (run : quotient.check_primitive cfg input d kind quot mk eq = Result.ok (.Ok (), output))
     (store : StoreOK input.t.u.levels input.t.scope) (levels : LevelArenaWF input.t.u.levels)
     (inst : InstOK input.t)
     (rows : ∀ key row, env.Environment.get input.env key = Result.ok (.Ok row) →
@@ -288,66 +288,5 @@ theorem LiteralAdmission.grow_cells {a b : parse.Input} (hok : StoreOK a.t.u.lev
     · exact natLit_strLit _ mem
     · exact mem
   exact hsp nm hnm (hlit.memo u nm hma ⟨e, below', needs'⟩)
-
-/-! ### `quotient.declare` -/
-
-/-- `quotient::declare` (`quotient.rs:44-77`) keeps the declarations closed, the dependency marks closed and their
-literal support: the primitive's type is the canonical signature, which names only the declared prerequisites and has
-no literal; the interned prerequisite names keep every spelling; and the checks only grow the store. -/
-theorem quotient_declsClosed {inp out : parse.Input} {d : env.Decl} {kind : Str} {k : String}
-    {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
-    (hnt : NameTablesOK inp.env) (hok : StoreOK inp.t.u.levels inp.t.scope) (hlw : LevelArenaWF inp.t.u.levels)
-    (hinst : InstOK inp.t) (henv : EnvOK inp.t inp.env ctx rows)
-    (hdc : DeclsClosed inp.t inp.env) (hdep : DepClosed inp) (hlit : LiteralAdmission inp)
-    (hroot : inp.root = false) (hk : d.kind = .Quot k) (hks : ∃ x, StdModel.strOfString k = Result.ok x)
-    (h : quotient.declare inp d kind = Result.ok (.Ok (), out)) :
-    DeclsClosed out.t out.env ∧ DepClosed out ∧ LiteralAdmission out := by
-  sorry
-
-/-! ### The unpacked name map -/
-
-theorem env_str_name_flat {ev ev' : env.Environment} {pre n : U32} {part : Str} (hnt : NameTablesOK ev)
-    (h : env.Environment.str_name ev pre part = Result.ok (n, ev')) : ev'.name_map.flat = ev.name_map.flat := by
-  exact (str_name_flat hnt h).2
-
-theorem name_loop_flat (s : Str) (bytes : Slice U8) :
-    ∀ (ev : env.Environment) (n : U32) (start i : Usize) (out : U32 × env.Environment),
-      NameTablesOK ev → ev.compact_name_intern = none → env.Environment.name_loop s ev bytes n start i = Result.ok out →
-      out.2.name_map.flat = ev.name_map.flat := by
-  partial_induct env.Environment.name_loop
-  intro loop ih ev n start i out hnt hc h
-  unwind h
-  all_goals first
-    | (cases Result.ok_injective h; rfl)
-    | exact ih _ _ _ _ _ hnt hc h
-    | exact (ih _ _ _ _ _ (NameStep.of_str hnt hc ‹env.Environment.str_name _ _ _ = Result.ok _›).2.2.1
-          (str_name_compact hc ‹env.Environment.str_name _ _ _ = Result.ok _›) h).trans
-        (env_str_name_flat hnt ‹env.Environment.str_name _ _ _ = Result.ok _›)
-
-theorem env_name_flat {ev ev' : env.Environment} {s : Str} {n : U32} (hnt : NameTablesOK ev)
-    (hc : ev.compact_name_intern = none)
-    (h : env.Environment.name ev s = Result.ok (n, ev')) : ev'.name_map.flat = ev.name_map.flat := by
-  unfold env.Environment.name at h
-  unwind h
-  · exact name_loop_flat s _ ev 0#u32 0#usize 0#usize (n, ev') hnt hc h
-  · cases Result.ok_injective h; rfl
-
-/-- `quotient::declare` on a session input keeps the name map's flat table: the prerequisites' names are interned
-into the local table, and the checks and the insertion leave the map. -/
-theorem quotient_nameMapFlat {inp out : parse.Input} {d : env.Decl} {kind : Str} (hnt : NameTablesOK inp.env)
-    (hroot : inp.root = false) (h : quotient.declare inp d kind = Result.ok (.Ok (), out)) :
-    out.env.name_map.flat = inp.env.name_map.flat := by
-  obtain ⟨_, _, _, _, _, eA, eB, eC, checked, t, _, _, _, pick, foundMk, foundEq, _, _, _, _, _,
-    primitive, _, _, inserted⟩ := quotient_declare_nonroot_calls hroot h
-  have first : eA.name_map.flat = inp.env.name_map.flat := by
-    rcases pick with ⟨_, _, rfl⟩ | ⟨_, found⟩
-    · rfl
-    · exact env_name_flat_unconditional found
-  have envBefore : checked.env = eC := by rw [quotient_primitive_frame primitive]
-  have call : parse.Input.insert_decl {checked with t} d = Result.ok (.Ok (), out) := by
-    simpa only [parse.Input.insert_decl, lift, alloc.sync.Arc.new, bind_ok] using inserted
-  have put := insert_nameMap (insert_decl_env call)
-  change out.env.name_map = checked.env.name_map at put
-  rw [put, envBefore, env_name_flat_unconditional foundEq, env_name_flat_unconditional foundMk, first]
 
 end Layered.Check

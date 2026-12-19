@@ -144,13 +144,13 @@ private theorem bind_loop0_priv_ext {self : check.Checker}
     {e : env.Environment} {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
     {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
     {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32} {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets}
     {lambda : Bool} {first last first1 last1 lo : U32} {t₀ : term.Terms} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
-      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k o b1 nativeMode wanted i1 i2 i3 b2 a b3
+      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wanted i1 i2 i3 b2 a b3
         i4 v4 o1 b4 fl o2 body lambda first last first1 last1 lo = Result.ok res →
       TermsPrivExt t₀ t →
       body.val < termLen t.scope →
@@ -198,12 +198,12 @@ private theorem bind_loop1_priv_ext {self : check.Checker}
     {e : env.Environment} {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
     {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
     {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32} {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure} {lambda : Bool} {t₀ : term.Terms} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
-      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k o b1 nativeMode wanted i1 i2 i3 b2 a b3
+      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wanted i1 i2 i3 b2 a b3
         i4 v4 o1 b4 fl body lambda = Result.ok res →
       TermsPrivExt t₀ t →
       body.val < termLen t.scope →
@@ -308,6 +308,468 @@ private theorem lt_of_priv_ext {t₀ t₁ : term.Terms} (hExt : TermsPrivExt t�
     x.val < termLen t₁.scope :=
   Nat.lt_of_lt_of_le hx (arenaLen_le_of_extends hwf0.packed hExt.1.terms.store.packed hExt.2.2.2.2.2.1.packed)
 
+private theorem exp_mkLoc {t3 : term.Terms} {c1 c2 : check.Checker} {ty x : U32}
+    (hc1 : CheckerPrivExt t3 c1) (hty : ty.val < termLen c1.en.t.scope)
+    (hloc : check.Checker.local c1 ty none none = Result.ok (x, c2)) :
+    CheckerPrivExt t3 c2 ∧ TermsPrivExt c1.en.t c2.en.t ∧ x.val < termLen c2.en.t.scope := by
+  obtain ⟨hc2, hx⟩ := checker_local_priv_ext (t₀ := c1.en.t) ⟨TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1, hc1.2⟩ hty hloc
+  exact ⟨⟨hc1.1.trans hc2.1, hc2.2⟩, hc2.1, hx⟩
+
+private theorem exp_mkConst {t3 : term.Terms} {c1 c2 : check.Checker} {s0 : Str} {us : Slice U32} {x : U32}
+    (hc1 : CheckerPrivExt t3 c1)
+    (hnc : check.Checker.named_const c1 s0 us = Result.ok (.Ok x, c2)) :
+    CheckerPrivExt t3 c2 ∧ TermsPrivExt c1.en.t c2.en.t ∧ x.val < termLen c2.en.t.scope := by
+  obtain ⟨hc2, hx⟩ := checker_named_const_priv_ext (t₀ := c1.en.t) ⟨TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1, hc1.2⟩ hnc
+  exact ⟨⟨hc1.1.trans hc2.1, hc2.2⟩, hc2.1, hx⟩
+
+private theorem exp_mkConstAny {t3 : term.Terms} {c1 c2 : check.Checker} {s0 : Str} {us : Slice U32}
+    {r0 : core.result.Result U32 (error_ast.Error error.Diagnostic)}
+    (hc1 : CheckerPrivExt t3 c1) (hnc : check.Checker.named_const c1 s0 us = Result.ok (r0, c2)) :
+    CheckerPrivExt t3 c2 := by
+  have hc2 := checker_named_const_priv_ext_any (t₀ := c1.en.t)
+    ⟨TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1, hc1.2⟩ hnc
+  exact ⟨hc1.1.trans hc2.1, hc2.2⟩
+
+private theorem exp_mkBind {t3 : term.Terms} {c1 c2 : check.Checker} {vs : Slice U32} {bd x : U32}
+    (hc1 : CheckerPrivExt t3 c1) (hbd : bd.val < termLen c1.en.t.scope)
+    (hbn : check.Checker.bind c1 vs bd false = Result.ok (x, c2)) :
+    CheckerPrivExt t3 c2 ∧ TermsPrivExt c1.en.t c2.en.t ∧ x.val < termLen c2.en.t.scope := by
+  obtain ⟨hc2, hx⟩ := checker_bind_priv_ext (t₀ := c1.en.t) ⟨TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1, hc1.2⟩ hbd hbn
+  exact ⟨⟨hc1.1.trans hc2.1, hc2.2⟩, hc2.1, hx⟩
+
+private theorem exp_mkApps {t3 : term.Terms} {c1 : check.Checker} {t' : term.Terms} {f x : U32} {args : Slice U32}
+    (hc1 : CheckerPrivExt t3 c1) (hf : f.val < termLen c1.en.t.scope)
+    (ha : ∀ a ∈ args.val, a.val < termLen c1.en.t.scope)
+    (happ : term.Terms.apps c1.en.t f args = Result.ok (x, t')) :
+    CheckerPrivExt t3 { c1 with en := { c1.en with t := t' } } ∧ TermsPrivExt c1.en.t t' ∧ x.val < termLen t'.scope := by
+  obtain ⟨hE, hx⟩ := terms_apps_priv_ext (TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1) hf ha happ
+  exact ⟨checkerPrivExt_set_t hc1 hE, hE, hx⟩
+
+private theorem exp_mkApp {t3 : term.Terms} {c1 : check.Checker} {t' : term.Terms} {f a x : U32}
+    (hc1 : CheckerPrivExt t3 c1) (hf : f.val < termLen c1.en.t.scope)
+    (ha : a.val < termLen c1.en.t.scope)
+    (happ : term.Terms.app c1.en.t f a = Result.ok (x, t')) :
+    CheckerPrivExt t3 { c1 with en := { c1.en with t := t' } } ∧ TermsPrivExt c1.en.t t' ∧ x.val < termLen t'.scope := by
+  obtain ⟨hE, hx⟩ := terms_app_priv_ext (TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1) hf ha happ
+  exact ⟨checkerPrivExt_set_t hc1 hE, hE, hx⟩
+
+#decompose builtins.expected_type ExpC.split
+  afterLets (branch 1 (afterLets (branch 1 (afterLets (branch 1 (afterLets (branch 1 (afterLets (branch 1 (afterLets (branch 1 (afterLets (branch 1 (full)))))))))))))) => ExpC.b7Tail
+
+#decompose ExpC.b7Tail ExpC.b7Tail_split
+  letAt 1 (branch 1 (afterLets (branch 1 (letAt 1 (branch 1 (afterLets (branch 1 (letAt 1 (branch 1 (afterLets (branch 1 (afterLets (branch 1 (letAt 1 (full))))))))))))))) => ExpC.s3
+
+private theorem expected_type_s3_priv_ext {t₀ t3 : term.Terms} {ck : check.Checker}
+    {nm : Str} {u prop sort_u : U32} {b14 : Bool}
+    {s3 : term.Terms ⊕ core.result.Result U32 (error_ast.Error error.Diagnostic) × check.Checker}
+    (hCk3 : CheckerPrivExt t₀ { ck with en := { ck.en with t := t3 } })
+    (hpropLt3 : prop.val < termLen t3.scope)
+    (hsortLt3 : sort_u.val < termLen t3.scope)
+    (hs3 : ExpC.s3 ck nm u prop sort_u t3 b14 = Result.ok s3) :
+    (∀ t4, s3 = Sum.inl t4 → t4 = t3) ∧
+    (∀ r' ck', s3 = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
+  have hCk3_self : CheckerPrivExt t3 { ck with en := { ck.en with t := t3 } } :=
+    ⟨TermsPrivExt.of_base hCk3.1.1 hCk3.1.2.1 hCk3.1.2.2.1, hCk3.2⟩
+  have hFinish : ∀ {c : check.Checker}, CheckerPrivExt t3 c → CheckerPrivExt t₀ c :=
+    fun hc => ⟨hCk3.1.trans hc.1, hc.2⟩
+  let mkLoc := @exp_mkLoc t3
+  let mkConst := @exp_mkConst t3
+  let mkConstAny := @exp_mkConstAny t3
+  let mkBind := @exp_mkBind t3
+  let mkApps := @exp_mkApps t3
+  let mkApp := @exp_mkApp t3
+  have liftLt : ∀ {c1 c2 : check.Checker} {x : U32},
+      CheckerPrivExt t3 c1 → TermsPrivExt c1.en.t c2.en.t →
+      x.val < termLen c1.en.t.scope → x.val < termLen c2.en.t.scope :=
+    fun h1 h12 hx => lt_of_priv_ext h12 hx h1.1.1.terms.store
+  unfold ExpC.s3 at hs3
+  cases b14 with
+  | true => rw [ite_eq_left rfl] at hs3; cases Result.ok_injective hs3; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+  | false =>
+  rw [ite_eq_right Bool.false_ne_true] at hs3
+  obtain ⟨b15, _, hs3⟩ := bind_eq_ok hs3
+  cases b15 with
+  | true => rw [ite_eq_left rfl] at hs3; cases Result.ok_injective hs3; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+  | false =>
+  rw [ite_eq_right Bool.false_ne_true] at hs3
+  obtain ⟨b16, _, hs3⟩ := bind_eq_ok hs3
+  cases b16 with
+  | true => rw [ite_eq_left rfl] at hs3; cases Result.ok_injective hs3; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+  | false =>
+  rw [ite_eq_right Bool.false_ne_true] at hs3
+  obtain ⟨b17, _, hs3⟩ := bind_eq_ok hs3
+  cases b17 with
+  | true =>
+    rw [ite_eq_left rfl] at hs3
+    -- `Quot.sound` branch (single pass for both `Sum.inl` and `Sum.inr`)!
+    obtain ⟨⟨a, ck1⟩, h1, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hsortLt3 h1
+    obtain ⟨⟨x, ck2⟩, h2, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨hCk2, hE2, hx2⟩ := mkLoc hCk1 ha1 h2
+    obtain ⟨⟨y, ck3⟩, h3, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨hCk3', hE3, hy3⟩ := mkLoc hCk2 (liftLt hCk1 hE2 ha1) h3
+    obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨⟨relTy, ck4⟩, h4, hs3⟩ := bind_eq_ok hs3
+    have hprop3' : prop.val < termLen ck3.en.t.scope :=
+      liftLt hCk3_self hCk3'.1 hpropLt3
+    obtain ⟨hCk4, hE4, hrelTy4⟩ := mkBind hCk3' hprop3' h4
+    obtain ⟨⟨rel, ck5⟩, h5, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨hCk5, hE5, hrel5⟩ := mkLoc hCk4 hrelTy4 h5
+    obtain ⟨s5, hs5, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨⟨rxy, t4⟩, h6, hs3⟩ := bind_eq_ok hs3
+    have hxy5 : ∀ z ∈ s5.val, z.val < termLen ck5.en.t.scope := by
+      cases Result.ok_injective hs5; intro z hz; simp [Array.val_to_slice, Array.make] at hz; rcases hz with rfl | rfl
+      · exact liftLt hCk2 (hE3.trans (hE4.trans hE5)) hx2
+      · exact liftLt hCk3' (hE4.trans hE5) hy3
+    obtain ⟨hCk5', hE5', hrxy⟩ := mkApps hCk5 hrel5 hxy5 h6
+    obtain ⟨⟨hh, ck6⟩, h7, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨hCk6, hE6, _⟩ := mkLoc hCk5' hrxy h7
+    obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨⟨r, ck7⟩, h8, hs3⟩ := bind_eq_ok hs3
+    cases r with
+    | Err _ =>
+      cases Result.ok_injective hs3
+      exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk6 h8)⟩
+    | Ok val =>
+      obtain ⟨hCk7, hE7, hval7⟩ := mkConst hCk6 h8
+      obtain ⟨s7, hs7, hs3⟩ := bind_eq_ok hs3
+      obtain ⟨⟨q, t5⟩, h9, hs3⟩ := bind_eq_ok hs3
+      have har7 : ∀ z ∈ s7.val, z.val < termLen ck7.en.t.scope := by
+        cases Result.ok_injective hs7; intro z hz; simp [Array.val_to_slice, Array.make] at hz; rcases hz with rfl | rfl
+        · exact liftLt hCk1 (hE2.trans (hE3.trans (hE4.trans (hE5.trans (hE5'.trans (hE6.trans hE7)))))) ha1
+        · exact liftLt hCk5 (hE5'.trans (hE6.trans hE7)) hrel5
+      obtain ⟨hCk7', hE7', hq7'⟩ := mkApps hCk7 hval7 har7 h9
+      obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+      obtain ⟨⟨r1, ck8⟩, h10, hs3⟩ := bind_eq_ok hs3
+      cases r1 with
+      | Err _ =>
+        cases Result.ok_injective hs3
+        exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk7' h10)⟩
+      | Ok val1 =>
+        obtain ⟨hCk8, hE8, hval1_8⟩ := mkConst hCk7' h10
+        obtain ⟨s9, hs9, hs3⟩ := bind_eq_ok hs3
+        obtain ⟨⟨qx, t6⟩, h11, hs3⟩ := bind_eq_ok hs3
+        have hE1_8 : TermsPrivExt ck1.en.t ck8.en.t :=
+          hE2.trans (hE3.trans (hE4.trans (hE5.trans (hE5'.trans (hE6.trans (hE7.trans (hE7'.trans hE8)))))))
+        have hE2_8 : TermsPrivExt ck2.en.t ck8.en.t :=
+          hE3.trans (hE4.trans (hE5.trans (hE5'.trans (hE6.trans (hE7.trans (hE7'.trans hE8))))))
+        have hE3_8 : TermsPrivExt ck3.en.t ck8.en.t :=
+          hE4.trans (hE5.trans (hE5'.trans (hE6.trans (hE7.trans (hE7'.trans hE8)))))
+        have hE5_8 : TermsPrivExt ck5.en.t ck8.en.t := hE5'.trans (hE6.trans (hE7.trans (hE7'.trans hE8)))
+        have har9 : ∀ z ∈ s9.val, z.val < termLen ck8.en.t.scope := by
+          cases Result.ok_injective hs9; intro z hz; simp [Array.val_to_slice, Array.make] at hz; rcases hz with rfl | rfl | rfl
+          · exact liftLt hCk1 hE1_8 ha1
+          · exact liftLt hCk5 hE5_8 hrel5
+          · exact liftLt hCk2 hE2_8 hx2
+        obtain ⟨hCk8a, hE8a, hqx⟩ := mkApps hCk8 hval1_8 har9 h11
+        obtain ⟨s10, hs10, hs3⟩ := bind_eq_ok hs3
+        obtain ⟨⟨qy, t7⟩, h12, hs3⟩ := bind_eq_ok hs3
+        have har10 : ∀ z ∈ s10.val, z.val < termLen t6.scope := by
+          cases Result.ok_injective hs10; intro z hz; simp [Array.val_to_slice, Array.make] at hz; rcases hz with rfl | rfl | rfl
+          · exact lt_of_priv_ext (hE1_8.trans hE8a) ha1 hCk1.1.1.terms.store
+          · exact lt_of_priv_ext (hE5_8.trans hE8a) hrel5 hCk5.1.1.terms.store
+          · exact lt_of_priv_ext (hE3_8.trans hE8a) hy3 hCk3'.1.1.terms.store
+        obtain ⟨hCk8b, hE8b, hqy⟩ := mkApps hCk8a (liftLt hCk8 hE8a hval1_8) har10 h12
+        obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+        obtain ⟨⟨r2, ck9⟩, h13, hs3⟩ := bind_eq_ok hs3
+        cases r2 with
+        | Err _ =>
+          cases Result.ok_injective hs3
+          exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk8b h13)⟩
+        | Ok val2 =>
+          obtain ⟨hCk9, hE9, hval2_9⟩ := mkConst hCk8b h13
+          obtain ⟨s12, hs12, hs3⟩ := bind_eq_ok hs3
+          obtain ⟨⟨eq, t8⟩, h14, hs3⟩ := bind_eq_ok hs3
+          have har12 : ∀ z ∈ s12.val, z.val < termLen ck9.en.t.scope := by
+            cases Result.ok_injective hs12; intro z hz; simp [Array.val_to_slice, Array.make] at hz; rcases hz with rfl | rfl | rfl
+            · exact liftLt hCk7' (hE8.trans (hE8a.trans (hE8b.trans hE9))) hq7'
+            · exact liftLt hCk8a (hE8b.trans hE9) hqx
+            · exact liftLt hCk8b hE9 hqy
+          obtain ⟨hCk9', _, heq9⟩ := mkApps hCk9 hval2_9 har12 h14
+          obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+          obtain ⟨⟨_, ck10⟩, h15, hs3⟩ := bind_eq_ok hs3
+          cases Result.ok_injective hs3
+          exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkBind hCk9' heq9 h15).1⟩
+  | false =>
+    rw [ite_eq_right Bool.false_ne_true] at hs3
+    -- `Lean.trustCompiler` branch
+    obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
+    obtain ⟨⟨r, ck1⟩, hnc, hs3⟩ := bind_eq_ok hs3
+    cases Result.ok_injective hs3
+    refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+    cases Sum.inr.inj hq
+    exact checker_named_const_priv_ext_any hCk3 hnc
+
+private theorem expected_type_b7Tail_priv_ext {t₀ t3 : term.Terms} {ck ck' : check.Checker}
+    {nm : Str} {u one prop sort_u : U32}
+    {res : core.result.Result U32 (error_ast.Error error.Diagnostic)}
+    (hCk3 : CheckerPrivExt t₀ { ck with en := { ck.en with t := t3 } })
+    (hpropLt3 : prop.val < termLen t3.scope)
+    (hsortLt3 : sort_u.val < termLen t3.scope)
+    (h : ExpC.b7Tail ck nm u one prop sort_u t3 = Result.ok (res, ck')) :
+    CheckerPrivExt t₀ ck' := by
+  have hCk3_self : CheckerPrivExt t3 { ck with en := { ck.en with t := t3 } } :=
+    ⟨TermsPrivExt.of_base hCk3.1.1 hCk3.1.2.1 hCk3.1.2.2.1, hCk3.2⟩
+  have hFinish : ∀ {c : check.Checker}, CheckerPrivExt t3 c → CheckerPrivExt t₀ c :=
+    fun hc => ⟨hCk3.1.trans hc.1, hc.2⟩
+  let mkLoc := @exp_mkLoc t3
+  let mkConst := @exp_mkConst t3
+  let mkConstAny := @exp_mkConstAny t3
+  let mkBind := @exp_mkBind t3
+  let mkApps := @exp_mkApps t3
+  let mkApp := @exp_mkApp t3
+  have liftLt : ∀ {c1 c2 : check.Checker} {x : U32},
+      CheckerPrivExt t3 c1 → TermsPrivExt c1.en.t c2.en.t →
+      x.val < termLen c1.en.t.scope → x.val < termLen c2.en.t.scope :=
+    fun h1 h12 hx => lt_of_priv_ext h12 hx h1.1.1.terms.store
+  rw [ExpC.b7Tail_split] at h
+  obtain ⟨b7, _, h⟩ := bind_eq_ok h
+  obtain ⟨s, hs, hS⟩ := bind_eq_ok h
+  -- First handle the outer `match s` for `Bool.false` / `Bool.true` (`Sum.inl t4`) vs `Sum.inr p`:
+  have hsPost : (∀ t4, s = Sum.inl t4 → t4 = t3) ∧
+      (∀ r' ck', s = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
+    cases b7 with
+    | true => rw [ite_eq_left rfl] at hs; cases Result.ok_injective hs; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+    | false =>
+    rw [ite_eq_right Bool.false_ne_true] at hs
+    obtain ⟨b8, _, hs⟩ := bind_eq_ok hs
+    cases b8 with
+    | true => rw [ite_eq_left rfl] at hs; cases Result.ok_injective hs; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+    | false =>
+    rw [ite_eq_right Bool.false_ne_true] at hs
+    obtain ⟨b9, _, hs⟩ := bind_eq_ok hs
+    obtain ⟨s1, hs1, hsS1⟩ := bind_eq_ok hs
+    have hs1Post : (∀ t4, s1 = Sum.inl t4 → t4 = t3) ∧
+        (∀ r' ck', s1 = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
+      cases b9 with
+      | true => rw [ite_eq_left rfl] at hs1; cases Result.ok_injective hs1; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+      | false =>
+      rw [ite_eq_right Bool.false_ne_true] at hs1
+      obtain ⟨b10, _, hs1⟩ := bind_eq_ok hs1
+      cases b10 with
+      | true => rw [ite_eq_left rfl] at hs1; cases Result.ok_injective hs1; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+      | false =>
+      rw [ite_eq_right Bool.false_ne_true] at hs1
+      obtain ⟨b11, _, hs1⟩ := bind_eq_ok hs1
+      obtain ⟨s2, hs2, hs1S2⟩ := bind_eq_ok hs1
+      have hs2Post : (∀ t4, s2 = Sum.inl t4 → t4 = t3) ∧
+          (∀ r' ck', s2 = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
+        cases b11 with
+        | true => rw [ite_eq_left rfl] at hs2; cases Result.ok_injective hs2; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+        | false =>
+        rw [ite_eq_right Bool.false_ne_true] at hs2
+        obtain ⟨b12, _, hs2⟩ := bind_eq_ok hs2
+        cases b12 with
+        | true => rw [ite_eq_left rfl] at hs2; cases Result.ok_injective hs2; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+        | false =>
+        rw [ite_eq_right Bool.false_ne_true] at hs2
+        obtain ⟨b13, _, hs2⟩ := bind_eq_ok hs2
+        cases b13 with
+        | true => rw [ite_eq_left rfl] at hs2; cases Result.ok_injective hs2; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
+        | false =>
+        rw [ite_eq_right Bool.false_ne_true] at hs2
+        obtain ⟨b14, _, hs2⟩ := bind_eq_ok hs2
+        obtain ⟨s3, hs3, hs2S3⟩ := bind_eq_ok hs2
+        have hs3Post := expected_type_s3_priv_ext hCk3 hpropLt3 hsortLt3 hs3
+        cases s3 with
+        | inl t4 =>
+          have ht4 := hs3Post.1 t4 rfl; subst ht4
+          obtain ⟨⟨a, ck1⟩, h1, hs2⟩ := bind_eq_ok hs2S3
+          obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hpropLt3 h1
+          obtain ⟨⟨b15, ck2⟩, h2, hs2⟩ := bind_eq_ok hs2
+          obtain ⟨hCk2, hE2, hb15⟩ := mkLoc hCk1 (liftLt hCk3_self hE1 hpropLt3) h2
+          obtain ⟨compared, _, hs2⟩ := bind_eq_ok hs2
+          cases compared with
+          | true =>
+            rw [ite_eq_left rfl] at hs2
+            obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+            obtain ⟨⟨_, ck3⟩, h3, hs2⟩ := bind_eq_ok hs2
+            cases Result.ok_injective hs2
+            refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+            cases Sum.inr.inj hq
+            exact hFinish (mkBind hCk2 (liftLt hCk3_self (hE1.trans hE2) hpropLt3) h3).1
+          | false =>
+            rw [ite_eq_right Bool.false_ne_true] at hs2
+            obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+            obtain ⟨⟨r, ck3⟩, h3, hs2⟩ := bind_eq_ok hs2
+            cases r with
+            | Err _ =>
+              cases Result.ok_injective hs2
+              exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk2 h3)⟩
+            | Ok val =>
+              obtain ⟨hCk3', hE3, hval3⟩ := mkConst hCk2 h3
+              obtain ⟨s5, hs5, hs2⟩ := bind_eq_ok hs2
+              obtain ⟨⟨iff, t5⟩, h4, hs2⟩ := bind_eq_ok hs2
+              have har5 : ∀ z ∈ s5.val, z.val < termLen ck3.en.t.scope := by
+                cases Result.ok_injective hs5; intro z hz; simp [Array.val_to_slice, Array.make] at hz; rcases hz with rfl | rfl
+                · exact liftLt hCk1 (hE2.trans hE3) ha1
+                · exact liftLt hCk2 hE3 hb15
+              obtain ⟨hCk3a, hE3a, hiff⟩ := mkApps hCk3' hval3 har5 h4
+              obtain ⟨b16, _, hs2⟩ := bind_eq_ok hs2
+              cases b16 with
+              | true =>
+                rw [ite_eq_left rfl] at hs2
+                obtain ⟨⟨x, ck4⟩, h5, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨hCk4, hE4, _⟩ := mkLoc hCk3a (liftLt hCk1 (hE2.trans (hE3.trans hE3a)) ha1) h5
+                obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨⟨ab, ck5⟩, h6, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨hCk5, hE5, hab5⟩ := mkBind hCk4 (liftLt hCk2 (hE3.trans (hE3a.trans hE4)) hb15) h6
+                obtain ⟨⟨y, ck6⟩, h7, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨hCk6, hE6, _⟩ := mkLoc hCk5 (liftLt hCk2 (hE3.trans (hE3a.trans (hE4.trans hE5))) hb15) h7
+                obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨⟨ba, ck7⟩, h8, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨hCk7, hE7, hba7⟩ := mkBind hCk6
+                  (liftLt hCk1 (hE2.trans (hE3.trans (hE3a.trans (hE4.trans (hE5.trans hE6))))) ha1) h8
+                obtain ⟨⟨hh, ck8⟩, h9, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨hCk8, hE8, _⟩ := mkLoc hCk7 (liftLt hCk5 (hE6.trans hE7) hab5) h9
+                obtain ⟨⟨hk, ck9⟩, h10, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨hCk9, hE9, _⟩ := mkLoc hCk8 (liftLt hCk7 hE8 hba7) h10
+                obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨⟨_, ck10⟩, h11, hs2⟩ := bind_eq_ok hs2
+                cases Result.ok_injective hs2
+                refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+                cases Sum.inr.inj hq
+                exact hFinish (mkBind hCk9
+                  (liftLt hCk3a (hE4.trans (hE5.trans (hE6.trans (hE7.trans (hE8.trans hE9))))) hiff) h11).1
+              | false =>
+                rw [ite_eq_right Bool.false_ne_true] at hs2
+                obtain ⟨⟨hh, ck4⟩, h5, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨hCk4, hE4, _⟩ := mkLoc hCk3a hiff h5
+                obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                obtain ⟨⟨r1, ck5⟩, h6, hs2⟩ := bind_eq_ok hs2
+                cases r1 with
+                | Err _ =>
+                  cases Result.ok_injective hs2
+                  exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk4 h6)⟩
+                | Ok val1 =>
+                  obtain ⟨hCk5, hE5, hval1_5⟩ := mkConst hCk4 h6
+                  obtain ⟨s7, hs7, hs2⟩ := bind_eq_ok hs2
+                  obtain ⟨⟨eq, t6⟩, h7, hs2⟩ := bind_eq_ok hs2
+                  have har7 : ∀ z ∈ s7.val, z.val < termLen ck5.en.t.scope := by
+                    cases Result.ok_injective hs7; intro z hz; simp [Array.val_to_slice, Array.make] at hz; rcases hz with rfl | rfl | rfl
+                    · exact liftLt hCk3_self hCk5.1 hpropLt3
+                    · exact liftLt hCk1 (hE2.trans (hE3.trans (hE3a.trans (hE4.trans hE5)))) ha1
+                    · exact liftLt hCk2 (hE3.trans (hE3a.trans (hE4.trans hE5))) hb15
+                  obtain ⟨hCk5a, _, heq5a⟩ := mkApps hCk5 hval1_5 har7 h7
+                  obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
+                  obtain ⟨⟨_, ck6⟩, h8, hs2⟩ := bind_eq_ok hs2
+                  cases Result.ok_injective hs2
+                  refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+                  cases Sum.inr.inj hq
+                  exact hFinish (mkBind hCk5a heq5a h8).1
+        | inr p =>
+          cases Result.ok_injective hs2S3
+          exact ⟨fun _ hq => (by cases hq), fun r' ck' hq => hs3Post.2 r' ck' hq⟩
+      cases s2 with
+      | inl t4 =>
+        have ht4 := hs2Post.1 t4 rfl; subst ht4
+        obtain ⟨⟨a, ck1⟩, h1, hs1⟩ := bind_eq_ok hs1S2
+        obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hsortLt3 h1
+        obtain ⟨compared, _, hs1⟩ := bind_eq_ok hs1
+        cases compared with
+        | true =>
+          rw [ite_eq_left rfl] at hs1
+          obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          obtain ⟨⟨_, ck2⟩, h2, hs1⟩ := bind_eq_ok hs1
+          cases Result.ok_injective hs1
+          refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+          cases Sum.inr.inj hq
+          exact hFinish (mkBind hCk1 (liftLt hCk3_self hE1 hpropLt3) h2).1
+        | false =>
+          rw [ite_eq_right Bool.false_ne_true] at hs1
+          obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          obtain ⟨⟨r, ck2⟩, h2, hs1⟩ := bind_eq_ok hs1
+          cases r with
+          | Err _ =>
+            cases Result.ok_injective hs1
+            exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk1 h2)⟩
+          | Ok val =>
+            obtain ⟨hCk2, hE2, hval2⟩ := mkConst hCk1 h2
+            obtain ⟨⟨ne, t5⟩, h3, hs1⟩ := bind_eq_ok hs1
+            obtain ⟨hCk2a, hE2a, hne⟩ := mkApp hCk2 hval2 (liftLt hCk1 hE2 ha1) h3
+            obtain ⟨b12, _, hs1⟩ := bind_eq_ok hs1
+            cases b12 with
+            | true =>
+              rw [ite_eq_left rfl] at hs1
+              obtain ⟨⟨x, ck3⟩, h4, hs1⟩ := bind_eq_ok hs1
+              obtain ⟨hCk3', hE3, _⟩ := mkLoc hCk2a (liftLt hCk1 (hE2.trans hE2a) ha1) h4
+              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+              obtain ⟨⟨_, ck4⟩, h5, hs1⟩ := bind_eq_ok hs1
+              cases Result.ok_injective hs1
+              refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+              cases Sum.inr.inj hq
+              exact hFinish (mkBind hCk3' (liftLt hCk2a hE3 hne) h5).1
+            | false =>
+              rw [ite_eq_right Bool.false_ne_true] at hs1
+              obtain ⟨⟨hh, ck3⟩, h4, hs1⟩ := bind_eq_ok hs1
+              obtain ⟨hCk3', hE3, _⟩ := mkLoc hCk2a hne h4
+              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+              obtain ⟨⟨_, ck4⟩, h5, hs1⟩ := bind_eq_ok hs1
+              cases Result.ok_injective hs1
+              refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+              cases Sum.inr.inj hq
+              exact hFinish (mkBind hCk3' (liftLt hCk1 (hE2.trans (hE2a.trans hE3)) ha1) h5).1
+      | inr p =>
+        cases Result.ok_injective hs1S2
+        exact ⟨fun _ hq => (by cases hq), fun r' ck' hq => hs2Post.2 r' ck' hq⟩
+    cases s1 with
+    | inl t4 =>
+      have ht4 := hs1Post.1 t4 rfl; subst ht4
+      obtain ⟨⟨a, ck1⟩, h1, hs⟩ := bind_eq_ok hsS1
+      obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hsortLt3 h1
+      obtain ⟨⟨x, ck2⟩, h2, hs⟩ := bind_eq_ok hs
+      obtain ⟨hCk2, hE2, hx2⟩ := mkLoc hCk1 ha1 h2
+      obtain ⟨compared, _, hs⟩ := bind_eq_ok hs
+      cases compared with
+      | true =>
+        rw [ite_eq_left rfl] at hs
+        obtain ⟨⟨y, ck3⟩, h3, hs⟩ := bind_eq_ok hs
+        obtain ⟨hCk3', hE3, _⟩ := mkLoc hCk2 (liftLt hCk1 hE2 ha1) h3
+        obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+        obtain ⟨⟨_, ck4⟩, h4, hs⟩ := bind_eq_ok hs
+        cases Result.ok_injective hs
+        refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+        cases Sum.inr.inj hq
+        exact hFinish (mkBind hCk3' (liftLt hCk3_self (hE1.trans (hE2.trans hE3)) hpropLt3) h4).1
+      | false =>
+        rw [ite_eq_right Bool.false_ne_true] at hs
+        obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+        obtain ⟨⟨r, ck3⟩, h3, hs⟩ := bind_eq_ok hs
+        cases r with
+        | Err _ =>
+          cases Result.ok_injective hs
+          exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk2 h3)⟩
+        | Ok val =>
+          obtain ⟨hCk3', hE3, hval3⟩ := mkConst hCk2 h3
+          obtain ⟨s3, hs3, hs⟩ := bind_eq_ok hs
+          obtain ⟨⟨r1, t5⟩, h4, hs⟩ := bind_eq_ok hs
+          have har3 : ∀ z ∈ s3.val, z.val < termLen ck3.en.t.scope := by
+            cases Result.ok_injective hs3; intro z hz; simp [Array.val_to_slice, Array.make] at hz; rcases hz with rfl | rfl
+            · exact liftLt hCk1 (hE2.trans hE3) ha1
+            · exact liftLt hCk2 hE3 hx2
+          obtain ⟨hCk3a, _, hr1⟩ := mkApps hCk3' hval3 har3 h4
+          obtain ⟨_, _, hs⟩ := bind_eq_ok hs
+          obtain ⟨⟨_, ck4⟩, h5, hs⟩ := bind_eq_ok hs
+          cases Result.ok_injective hs
+          refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
+          cases Sum.inr.inj hq
+          exact hFinish (mkBind hCk3a hr1 h5).1
+    | inr p =>
+      cases Result.ok_injective hsS1
+      exact ⟨fun _ hq => (by cases hq), fun r' ck' hq => hs1Post.2 r' ck' hq⟩
+  cases s with
+  | inl t4 =>
+    have ht4 := hsPost.1 t4 rfl; subst ht4
+    obtain ⟨_, _, h⟩ := bind_eq_ok hS
+    exact checker_named_const_priv_ext_any hCk3 h
+  | inr p =>
+    have hPost := hsPost.2
+    cases Result.ok_injective hS
+    exact hPost res ck' rfl
+
+
 /-- `builtins.expected_type` preserves `CheckerPrivExt` on every return. A refusal comes from a failed `named_const`
 lookup, which returns its input checker. -/
 theorem builtins_expected_type_priv_ext {t₀ : term.Terms} {ck ck' : check.Checker}
@@ -315,7 +777,7 @@ theorem builtins_expected_type_priv_ext {t₀ : term.Terms} {ck ck' : check.Chec
     (hCk : CheckerPrivExt t₀ ck)
     (h : builtins.expected_type ck nm u = Result.ok (res, ck')) :
     CheckerPrivExt t₀ ck' := by
-  unfold builtins.expected_type at h
+  rw [ExpC.split] at h
   obtain ⟨⟨one, t⟩, hsucc, h⟩ := bind_eq_ok h
   obtain ⟨⟨prop, t1⟩, hprop, h⟩ := bind_eq_ok h
   obtain ⟨⟨type_, t2⟩, htype, h⟩ := bind_eq_ok h
@@ -342,51 +804,12 @@ theorem builtins_expected_type_priv_ext {t₀ : term.Terms} {ck ck' : check.Chec
     ⟨TermsPrivExt.of_base hEt3.1 hEt3.2.1 hEt3.2.2.1, hCk3.2⟩
   have hFinish : ∀ {c : check.Checker}, CheckerPrivExt t3 c → CheckerPrivExt t₀ c :=
     fun hc => ⟨hCk3.1.trans hc.1, hc.2⟩
-  -- Short helpers over `CheckerPrivExt cA.en.t` to avoid repeating `lt_of_priv_ext` chains:
-  have mkLoc : ∀ {c1 c2 : check.Checker} {ty x : U32},
-      CheckerPrivExt t3 c1 → ty.val < termLen c1.en.t.scope →
-      check.Checker.local c1 ty none none = Result.ok (x, c2) →
-      CheckerPrivExt t3 c2 ∧ TermsPrivExt c1.en.t c2.en.t ∧ x.val < termLen c2.en.t.scope := by
-    intro c1 c2 ty x hc1 hty hloc
-    obtain ⟨hc2, hx⟩ := checker_local_priv_ext (t₀ := c1.en.t) ⟨TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1, hc1.2⟩ hty hloc
-    exact ⟨⟨hc1.1.trans hc2.1, hc2.2⟩, hc2.1, hx⟩
-  have mkConst : ∀ {c1 c2 : check.Checker} {s0 : Str} {us : Slice U32} {x : U32},
-      CheckerPrivExt t3 c1 →
-      check.Checker.named_const c1 s0 us = Result.ok (.Ok x, c2) →
-      CheckerPrivExt t3 c2 ∧ TermsPrivExt c1.en.t c2.en.t ∧ x.val < termLen c2.en.t.scope := by
-    intro c1 c2 s0 us x hc1 hnc
-    obtain ⟨hc2, hx⟩ := checker_named_const_priv_ext (t₀ := c1.en.t) ⟨TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1, hc1.2⟩ hnc
-    exact ⟨⟨hc1.1.trans hc2.1, hc2.2⟩, hc2.1, hx⟩
-  have mkConstAny : ∀ {c1 c2 : check.Checker} {s0 : Str} {us : Slice U32}
-      {r0 : core.result.Result U32 (error_ast.Error error.Diagnostic)},
-      CheckerPrivExt t3 c1 → check.Checker.named_const c1 s0 us = Result.ok (r0, c2) → CheckerPrivExt t3 c2 := by
-    intro c1 c2 s0 us r0 hc1 hnc
-    have hc2 := checker_named_const_priv_ext_any (t₀ := c1.en.t)
-      ⟨TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1, hc1.2⟩ hnc
-    exact ⟨hc1.1.trans hc2.1, hc2.2⟩
-  have mkBind : ∀ {c1 c2 : check.Checker} {vs : Slice U32} {bd x : U32},
-      CheckerPrivExt t3 c1 → bd.val < termLen c1.en.t.scope →
-      check.Checker.bind c1 vs bd false = Result.ok (x, c2) →
-      CheckerPrivExt t3 c2 ∧ TermsPrivExt c1.en.t c2.en.t ∧ x.val < termLen c2.en.t.scope := by
-    intro c1 c2 vs bd x hc1 hbd hbn
-    obtain ⟨hc2, hx⟩ := checker_bind_priv_ext (t₀ := c1.en.t) ⟨TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1, hc1.2⟩ hbd hbn
-    exact ⟨⟨hc1.1.trans hc2.1, hc2.2⟩, hc2.1, hx⟩
-  have mkApps : ∀ {c1 : check.Checker} {t' : term.Terms} {f x : U32} {args : Slice U32},
-      CheckerPrivExt t3 c1 → f.val < termLen c1.en.t.scope →
-      (∀ a ∈ args.val, a.val < termLen c1.en.t.scope) →
-      term.Terms.apps c1.en.t f args = Result.ok (x, t') →
-      CheckerPrivExt t3 { c1 with en := { c1.en with t := t' } } ∧ TermsPrivExt c1.en.t t' ∧ x.val < termLen t'.scope := by
-    intro c1 t' f x args hc1 hf ha happ
-    obtain ⟨hE, hx⟩ := terms_apps_priv_ext (TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1) hf ha happ
-    exact ⟨checkerPrivExt_set_t hc1 hE, hE, hx⟩
-  have mkApp : ∀ {c1 : check.Checker} {t' : term.Terms} {f a x : U32},
-      CheckerPrivExt t3 c1 → f.val < termLen c1.en.t.scope →
-      a.val < termLen c1.en.t.scope →
-      term.Terms.app c1.en.t f a = Result.ok (x, t') →
-      CheckerPrivExt t3 { c1 with en := { c1.en with t := t' } } ∧ TermsPrivExt c1.en.t t' ∧ x.val < termLen t'.scope := by
-    intro c1 t' f a x hc1 hf ha happ
-    obtain ⟨hE, hx⟩ := terms_app_priv_ext (TermsPrivExt.of_base hc1.1.1 hc1.1.2.1 hc1.1.2.2.1) hf ha happ
-    exact ⟨checkerPrivExt_set_t hc1 hE, hE, hx⟩
+  let mkLoc := @exp_mkLoc t3
+  let mkConst := @exp_mkConst t3
+  let mkConstAny := @exp_mkConstAny t3
+  let mkBind := @exp_mkBind t3
+  let mkApps := @exp_mkApps t3
+  let mkApp := @exp_mkApp t3
   have liftLt : ∀ {c1 c2 : check.Checker} {x : U32},
       CheckerPrivExt t3 c1 → TermsPrivExt c1.en.t c2.en.t →
       x.val < termLen c1.en.t.scope → x.val < termLen c2.en.t.scope :=
@@ -394,44 +817,44 @@ theorem builtins_expected_type_priv_ext {t₀ : term.Terms} {ck ck' : check.Chec
   -- Now walk the branches of `builtins.expected_type`:
   obtain ⟨b, _, h⟩ := bind_eq_ok h
   cases b with
-  | true => simp only [↓reduceIte] at h; cases Result.ok_injective h; exact hCk3
+  | true => rw [ite_eq_left rfl] at h; cases Result.ok_injective h; exact hCk3
   | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  rw [ite_eq_right Bool.false_ne_true] at h
   obtain ⟨b1, _, h⟩ := bind_eq_ok h
   cases b1 with
-  | true => simp only [↓reduceIte] at h; cases Result.ok_injective h; exact hCk3
+  | true => rw [ite_eq_left rfl] at h; cases Result.ok_injective h; exact hCk3
   | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  rw [ite_eq_right Bool.false_ne_true] at h
   obtain ⟨b2, _, h⟩ := bind_eq_ok h
   cases b2 with
-  | true => simp only [↓reduceIte] at h; cases Result.ok_injective h; exact hCk3
+  | true => rw [ite_eq_left rfl] at h; cases Result.ok_injective h; exact hCk3
   | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  rw [ite_eq_right Bool.false_ne_true] at h
   obtain ⟨b3, _, h⟩ := bind_eq_ok h
   cases b3 with
-  | true => simp only [↓reduceIte] at h; cases Result.ok_injective h; exact hCk3
+  | true => rw [ite_eq_left rfl] at h; cases Result.ok_injective h; exact hCk3
   | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  rw [ite_eq_right Bool.false_ne_true] at h
   obtain ⟨b4, _, h⟩ := bind_eq_ok h
   cases b4 with
   | true =>
-    simp only [↓reduceIte] at h
+    rw [ite_eq_left rfl] at h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     exact checker_named_const_priv_ext_any hCk3 h
   | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  rw [ite_eq_right Bool.false_ne_true] at h
   obtain ⟨b5, _, h⟩ := bind_eq_ok h
   cases b5 with
   | true =>
-    simp only [↓reduceIte] at h
+    rw [ite_eq_left rfl] at h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     exact checker_named_const_priv_ext_any hCk3 h
   | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  rw [ite_eq_right Bool.false_ne_true] at h
   obtain ⟨b6, _, h⟩ := bind_eq_ok h
   cases b6 with
   | true =>
-    simp only [↓reduceIte] at h
+    rw [ite_eq_left rfl] at h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     obtain ⟨⟨r, ck1⟩, hnc, h⟩ := bind_eq_ok h
     cases r with
@@ -447,416 +870,132 @@ theorem builtins_expected_type_priv_ext {t₀ : term.Terms} {ck ck' : check.Chec
       cases Result.ok_injective h
       exact hFinish (mkBind hCk2 (liftLt hCk1 h12 hval1) hbn).1
   | false =>
-  simp only [Bool.false_eq_true, ↓reduceIte] at h
-  obtain ⟨b7, _, h⟩ := bind_eq_ok h
-  obtain ⟨s, hs, hS⟩ := bind_eq_ok h
-  -- First handle the outer `match s` for `Bool.false` / `Bool.true` (`Sum.inl t4`) vs `Sum.inr p`:
-  have hsPost : (∀ t4, s = Sum.inl t4 → t4 = t3) ∧
-      (∀ r' ck', s = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
-    cases b7 with
-    | true => simp only [↓reduceIte] at hs; cases Result.ok_injective hs; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-    | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte] at hs
-    obtain ⟨b8, _, hs⟩ := bind_eq_ok hs
-    cases b8 with
-    | true => simp only [↓reduceIte] at hs; cases Result.ok_injective hs; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-    | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte] at hs
-    obtain ⟨b9, _, hs⟩ := bind_eq_ok hs
-    obtain ⟨s1, hs1, hsS1⟩ := bind_eq_ok hs
-    have hs1Post : (∀ t4, s1 = Sum.inl t4 → t4 = t3) ∧
-        (∀ r' ck', s1 = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
-      cases b9 with
-      | true => simp only [↓reduceIte] at hs1; cases Result.ok_injective hs1; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-      | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte] at hs1
-      obtain ⟨b10, _, hs1⟩ := bind_eq_ok hs1
-      cases b10 with
-      | true => simp only [↓reduceIte] at hs1; cases Result.ok_injective hs1; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-      | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte] at hs1
-      obtain ⟨b11, _, hs1⟩ := bind_eq_ok hs1
-      obtain ⟨s2, hs2, hs1S2⟩ := bind_eq_ok hs1
-      have hs2Post : (∀ t4, s2 = Sum.inl t4 → t4 = t3) ∧
-          (∀ r' ck', s2 = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
-        cases b11 with
-        | true => simp only [↓reduceIte] at hs2; cases Result.ok_injective hs2; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-        | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte] at hs2
-        obtain ⟨b12, _, hs2⟩ := bind_eq_ok hs2
-        cases b12 with
-        | true => simp only [↓reduceIte] at hs2; cases Result.ok_injective hs2; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-        | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte] at hs2
-        obtain ⟨b13, _, hs2⟩ := bind_eq_ok hs2
-        cases b13 with
-        | true => simp only [↓reduceIte] at hs2; cases Result.ok_injective hs2; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-        | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte] at hs2
-        obtain ⟨b14, _, hs2⟩ := bind_eq_ok hs2
-        obtain ⟨s3, hs3, hs2S3⟩ := bind_eq_ok hs2
-        have hs3Post : (∀ t4, s3 = Sum.inl t4 → t4 = t3) ∧
-            (∀ r' ck', s3 = Sum.inr (r', ck') → CheckerPrivExt t₀ ck') := by
-          cases b14 with
-          | true => simp only [↓reduceIte] at hs3; cases Result.ok_injective hs3; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-          | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-          obtain ⟨b15, _, hs3⟩ := bind_eq_ok hs3
-          cases b15 with
-          | true => simp only [↓reduceIte] at hs3; cases Result.ok_injective hs3; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-          | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-          obtain ⟨b16, _, hs3⟩ := bind_eq_ok hs3
-          cases b16 with
-          | true => simp only [↓reduceIte] at hs3; cases Result.ok_injective hs3; exact ⟨fun _ h => Sum.inl.inj h.symm, fun _ _ h => by cases h⟩
-          | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-          obtain ⟨b17, _, hs3⟩ := bind_eq_ok hs3
-          cases b17 with
-          | true =>
-            simp only [↓reduceIte] at hs3
-            -- `Quot.sound` branch!
-            refine ⟨fun _ hq => ?_, fun r' ck' hq => ?_⟩
-            · -- Cannot be `Sum.inl`: every return in this branch is `Sum.inr`.
-              obtain ⟨⟨a, ck1⟩, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨x, ck2⟩, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨y, ck3⟩, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨_, ck4⟩, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨_, ck5⟩, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨_, _⟩, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨_, ck6⟩, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨r, ck7⟩, _, hs3⟩ := bind_eq_ok hs3
-              cases r with
-              | Err _ => rw [hq] at hs3; cases Result.ok_injective hs3
-              | Ok _ =>
-                obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                obtain ⟨⟨_, _⟩, _, hs3⟩ := bind_eq_ok hs3
-                obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                obtain ⟨⟨r1, ck8⟩, _, hs3⟩ := bind_eq_ok hs3
-                cases r1 with
-                | Err _ => rw [hq] at hs3; cases Result.ok_injective hs3
-                | Ok _ =>
-                  obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                  obtain ⟨⟨_, _⟩, _, hs3⟩ := bind_eq_ok hs3
-                  obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                  obtain ⟨⟨_, _⟩, _, hs3⟩ := bind_eq_ok hs3
-                  obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                  obtain ⟨⟨r2, ck9⟩, _, hs3⟩ := bind_eq_ok hs3
-                  cases r2 with
-                  | Err _ => rw [hq] at hs3; cases Result.ok_injective hs3
-                  | Ok _ =>
-                    obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                    obtain ⟨⟨_, _⟩, _, hs3⟩ := bind_eq_ok hs3
-                    obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                    obtain ⟨⟨_, _⟩, _, hs3⟩ := bind_eq_ok hs3
-                    rw [hq] at hs3; cases Result.ok_injective hs3
-            · obtain ⟨⟨a, ck1⟩, h1, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hsortLt3 h1
-              obtain ⟨⟨x, ck2⟩, h2, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨hCk2, hE2, hx2⟩ := mkLoc hCk1 ha1 h2
-              obtain ⟨⟨y, ck3⟩, h3, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨hCk3', hE3, hy3⟩ := mkLoc hCk2 (liftLt hCk1 hE2 ha1) h3
-              obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨relTy, ck4⟩, h4, hs3⟩ := bind_eq_ok hs3
-              have hprop3' : prop.val < termLen ck3.en.t.scope :=
-                liftLt hCk3_self hCk3'.1 hpropLt3
-              obtain ⟨hCk4, hE4, hrelTy4⟩ := mkBind hCk3' hprop3' h4
-              obtain ⟨⟨rel, ck5⟩, h5, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨hCk5, hE5, hrel5⟩ := mkLoc hCk4 hrelTy4 h5
-              obtain ⟨s5, hs5, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨rxy, t4⟩, h6, hs3⟩ := bind_eq_ok hs3
-              have hxy5 : ∀ z ∈ s5.val, z.val < termLen ck5.en.t.scope := by
-                cases Result.ok_injective hs5
-                intro z hz; simp [Array.val_to_slice, Array.make] at hz
-                rcases hz with rfl | rfl
-                · exact liftLt hCk2 (hE3.trans (hE4.trans hE5)) hx2
-                · exact liftLt hCk3' (hE4.trans hE5) hy3
-              obtain ⟨hCk5', hE5', hrxy⟩ := mkApps hCk5 hrel5 hxy5 h6
-              obtain ⟨⟨hh, ck6⟩, h7, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨hCk6, hE6, _⟩ := mkLoc hCk5' hrxy h7
-              obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-              obtain ⟨⟨r, ck7⟩, h8, hs3⟩ := bind_eq_ok hs3
-              cases r with
-              | Err _ => rw [hq] at hs3; cases Result.ok_injective hs3; exact hFinish (mkConstAny hCk6 h8)
-              | Ok val =>
-                obtain ⟨hCk7, hE7, hval7⟩ := mkConst hCk6 h8
-                obtain ⟨s7, hs7, hs3⟩ := bind_eq_ok hs3
-                obtain ⟨⟨q, t5⟩, h9, hs3⟩ := bind_eq_ok hs3
-                have har7 : ∀ z ∈ s7.val, z.val < termLen ck7.en.t.scope := by
-                  cases Result.ok_injective hs7
-                  intro z hz; simp [Array.val_to_slice, Array.make] at hz
-                  rcases hz with rfl | rfl
-                  · exact liftLt hCk1 (hE2.trans (hE3.trans (hE4.trans (hE5.trans (hE5'.trans (hE6.trans hE7)))))) ha1
-                  · exact liftLt hCk5 (hE5'.trans (hE6.trans hE7)) hrel5
-                obtain ⟨hCk7', hE7', hq7'⟩ := mkApps hCk7 hval7 har7 h9
-                obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                obtain ⟨⟨r1, ck8⟩, h10, hs3⟩ := bind_eq_ok hs3
-                cases r1 with
-                | Err _ => rw [hq] at hs3; cases Result.ok_injective hs3; exact hFinish (mkConstAny hCk7' h10)
-                | Ok val1 =>
-                  obtain ⟨hCk8, hE8, hval1_8⟩ := mkConst hCk7' h10
-                  obtain ⟨s9, hs9, hs3⟩ := bind_eq_ok hs3
-                  obtain ⟨⟨qx, t6⟩, h11, hs3⟩ := bind_eq_ok hs3
-                  have hE1_8 : TermsPrivExt ck1.en.t ck8.en.t :=
-                    hE2.trans (hE3.trans (hE4.trans (hE5.trans (hE5'.trans (hE6.trans (hE7.trans (hE7'.trans hE8)))))))
-                  have hE2_8 : TermsPrivExt ck2.en.t ck8.en.t :=
-                    hE3.trans (hE4.trans (hE5.trans (hE5'.trans (hE6.trans (hE7.trans (hE7'.trans hE8))))))
-                  have hE3_8 : TermsPrivExt ck3.en.t ck8.en.t :=
-                    hE4.trans (hE5.trans (hE5'.trans (hE6.trans (hE7.trans (hE7'.trans hE8)))))
-                  have hE5_8 : TermsPrivExt ck5.en.t ck8.en.t := hE5'.trans (hE6.trans (hE7.trans (hE7'.trans hE8)))
-                  have har9 : ∀ z ∈ s9.val, z.val < termLen ck8.en.t.scope := by
-                    cases Result.ok_injective hs9
-                    intro z hz; simp [Array.val_to_slice, Array.make] at hz
-                    rcases hz with rfl | rfl | rfl
-                    · exact liftLt hCk1 hE1_8 ha1
-                    · exact liftLt hCk5 hE5_8 hrel5
-                    · exact liftLt hCk2 hE2_8 hx2
-                  obtain ⟨hCk8a, hE8a, hqx⟩ := mkApps hCk8 hval1_8 har9 h11
-                  obtain ⟨s10, hs10, hs3⟩ := bind_eq_ok hs3
-                  obtain ⟨⟨qy, t7⟩, h12, hs3⟩ := bind_eq_ok hs3
-                  have har10 : ∀ z ∈ s10.val, z.val < termLen t6.scope := by
-                    cases Result.ok_injective hs10
-                    intro z hz; simp [Array.val_to_slice, Array.make] at hz
-                    rcases hz with rfl | rfl | rfl
-                    · exact lt_of_priv_ext (hE1_8.trans hE8a) ha1 hCk1.1.1.terms.store
-                    · exact lt_of_priv_ext (hE5_8.trans hE8a) hrel5 hCk5.1.1.terms.store
-                    · exact lt_of_priv_ext (hE3_8.trans hE8a) hy3 hCk3'.1.1.terms.store
-                  obtain ⟨hCk8b, hE8b, hqy⟩ := mkApps hCk8a (liftLt hCk8 hE8a hval1_8) har10 h12
-                  obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                  obtain ⟨⟨r2, ck9⟩, h13, hs3⟩ := bind_eq_ok hs3
-                  cases r2 with
-                  | Err _ => rw [hq] at hs3; cases Result.ok_injective hs3; exact hFinish (mkConstAny hCk8b h13)
-                  | Ok val2 =>
-                    obtain ⟨hCk9, hE9, hval2_9⟩ := mkConst hCk8b h13
-                    obtain ⟨s12, hs12, hs3⟩ := bind_eq_ok hs3
-                    obtain ⟨⟨eq, t8⟩, h14, hs3⟩ := bind_eq_ok hs3
-                    have har12 : ∀ z ∈ s12.val, z.val < termLen ck9.en.t.scope := by
-                      cases Result.ok_injective hs12
-                      intro z hz; simp [Array.val_to_slice, Array.make] at hz
-                      rcases hz with rfl | rfl | rfl
-                      · exact liftLt hCk7' (hE8.trans (hE8a.trans (hE8b.trans hE9))) hq7'
-                      · exact liftLt hCk8a (hE8b.trans hE9) hqx
-                      · exact liftLt hCk8b hE9 hqy
-                    obtain ⟨hCk9', _, heq9⟩ := mkApps hCk9 hval2_9 har12 h14
-                    obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-                    obtain ⟨⟨_, ck10⟩, h15, hs3⟩ := bind_eq_ok hs3
-                    rw [hq] at hs3; cases Result.ok_injective hs3
-                    exact hFinish (mkBind hCk9' heq9 h15).1
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-            -- `Lean.trustCompiler` branch
-            obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-            obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-            obtain ⟨_, _, hs3⟩ := bind_eq_ok hs3
-            obtain ⟨⟨r, ck1⟩, hnc, hs3⟩ := bind_eq_ok hs3
-            cases Result.ok_injective hs3
-            refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-            cases Sum.inr.inj hq
-            exact checker_named_const_priv_ext_any hCk3 hnc
-        cases s3 with
-        | inl t4 =>
-          have ht4 := hs3Post.1 t4 rfl; subst ht4
-          obtain ⟨⟨a, ck1⟩, h1, hs2⟩ := bind_eq_ok hs2S3
-          obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hpropLt3 h1
-          obtain ⟨⟨b15, ck2⟩, h2, hs2⟩ := bind_eq_ok hs2
-          obtain ⟨hCk2, hE2, hb15⟩ := mkLoc hCk1 (liftLt hCk3_self hE1 hpropLt3) h2
-          obtain ⟨compared, _, hs2⟩ := bind_eq_ok hs2
-          cases compared with
-          | true =>
-            simp only [↓reduceIte] at hs2
-            obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
-            obtain ⟨⟨_, ck3⟩, h3, hs2⟩ := bind_eq_ok hs2
-            cases Result.ok_injective hs2
-            refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-            cases Sum.inr.inj hq
-            exact hFinish (mkBind hCk2 (liftLt hCk3_self (hE1.trans hE2) hpropLt3) h3).1
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte] at hs2
-            obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
-            obtain ⟨⟨r, ck3⟩, h3, hs2⟩ := bind_eq_ok hs2
-            cases r with
-            | Err _ =>
-              cases Result.ok_injective hs2
-              exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk2 h3)⟩
-            | Ok val =>
-              obtain ⟨hCk3', hE3, hval3⟩ := mkConst hCk2 h3
-              obtain ⟨s5, hs5, hs2⟩ := bind_eq_ok hs2
-              obtain ⟨⟨iff, t5⟩, h4, hs2⟩ := bind_eq_ok hs2
-              have har5 : ∀ z ∈ s5.val, z.val < termLen ck3.en.t.scope := by
-                cases Result.ok_injective hs5
-                intro z hz; simp [Array.val_to_slice, Array.make] at hz
-                rcases hz with rfl | rfl
-                · exact liftLt hCk1 (hE2.trans hE3) ha1
-                · exact liftLt hCk2 hE3 hb15
-              obtain ⟨hCk3a, hE3a, hiff⟩ := mkApps hCk3' hval3 har5 h4
-              obtain ⟨b16, _, hs2⟩ := bind_eq_ok hs2
-              cases b16 with
-              | true =>
-                simp only [↓reduceIte] at hs2
-                obtain ⟨⟨x, ck4⟩, h5, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨hCk4, hE4, _⟩ := mkLoc hCk3a (liftLt hCk1 (hE2.trans (hE3.trans hE3a)) ha1) h5
-                obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨⟨ab, ck5⟩, h6, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨hCk5, hE5, hab5⟩ := mkBind hCk4 (liftLt hCk2 (hE3.trans (hE3a.trans hE4)) hb15) h6
-                obtain ⟨⟨y, ck6⟩, h7, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨hCk6, hE6, _⟩ := mkLoc hCk5 (liftLt hCk2 (hE3.trans (hE3a.trans (hE4.trans hE5))) hb15) h7
-                obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨⟨ba, ck7⟩, h8, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨hCk7, hE7, hba7⟩ := mkBind hCk6
-                  (liftLt hCk1 (hE2.trans (hE3.trans (hE3a.trans (hE4.trans (hE5.trans hE6))))) ha1) h8
-                obtain ⟨⟨hh, ck8⟩, h9, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨hCk8, hE8, _⟩ := mkLoc hCk7 (liftLt hCk5 (hE6.trans hE7) hab5) h9
-                obtain ⟨⟨hk, ck9⟩, h10, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨hCk9, hE9, _⟩ := mkLoc hCk8 (liftLt hCk7 hE8 hba7) h10
-                obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨⟨_, ck10⟩, h11, hs2⟩ := bind_eq_ok hs2
-                cases Result.ok_injective hs2
-                refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-                cases Sum.inr.inj hq
-                exact hFinish (mkBind hCk9
-                  (liftLt hCk3a (hE4.trans (hE5.trans (hE6.trans (hE7.trans (hE8.trans hE9))))) hiff) h11).1
-              | false =>
-                simp only [Bool.false_eq_true, ↓reduceIte] at hs2
-                obtain ⟨⟨hh, ck4⟩, h5, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨hCk4, hE4, _⟩ := mkLoc hCk3a hiff h5
-                obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
-                obtain ⟨⟨r1, ck5⟩, h6, hs2⟩ := bind_eq_ok hs2
-                cases r1 with
-                | Err _ =>
-                  cases Result.ok_injective hs2
-                  exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk4 h6)⟩
-                | Ok val1 =>
-                  obtain ⟨hCk5, hE5, hval1_5⟩ := mkConst hCk4 h6
-                  obtain ⟨s7, hs7, hs2⟩ := bind_eq_ok hs2
-                  obtain ⟨⟨eq, t6⟩, h7, hs2⟩ := bind_eq_ok hs2
-                  have har7 : ∀ z ∈ s7.val, z.val < termLen ck5.en.t.scope := by
-                    cases Result.ok_injective hs7
-                    intro z hz; simp [Array.val_to_slice, Array.make] at hz
-                    rcases hz with rfl | rfl | rfl
-                    · exact liftLt hCk3_self hCk5.1 hpropLt3
-                    · exact liftLt hCk1 (hE2.trans (hE3.trans (hE3a.trans (hE4.trans hE5)))) ha1
-                    · exact liftLt hCk2 (hE3.trans (hE3a.trans (hE4.trans hE5))) hb15
-                  obtain ⟨hCk5a, _, heq5a⟩ := mkApps hCk5 hval1_5 har7 h7
-                  obtain ⟨_, _, hs2⟩ := bind_eq_ok hs2
-                  obtain ⟨⟨_, ck6⟩, h8, hs2⟩ := bind_eq_ok hs2
-                  cases Result.ok_injective hs2
-                  refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-                  cases Sum.inr.inj hq
-                  exact hFinish (mkBind hCk5a heq5a h8).1
-        | inr p =>
-          cases Result.ok_injective hs2S3
-          exact ⟨fun _ hq => (by cases hq), fun r' ck' hq => hs3Post.2 r' ck' hq⟩
-      cases s2 with
-      | inl t4 =>
-        have ht4 := hs2Post.1 t4 rfl; subst ht4
-        obtain ⟨⟨a, ck1⟩, h1, hs1⟩ := bind_eq_ok hs1S2
-        obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hsortLt3 h1
-        obtain ⟨compared, _, hs1⟩ := bind_eq_ok hs1
-        cases compared with
-        | true =>
-          simp only [↓reduceIte] at hs1
+    rw [ite_eq_right Bool.false_ne_true] at h
+    exact expected_type_b7Tail_priv_ext hCk3 hpropLt3 hsortLt3 h
+
+#decompose builtins.validate ValC.split
+  afterLets (branch 0 (branch 1 (branch 1 (branch 1 (full))))) => ValC.someShape
+
+private theorem builtins_validate_someShape_priv_ext {t t' : term.Terms} {ev : env.Environment}
+    {ctx : synthetic.Context} {d : env.Decl} {nm : Str} {p : Usize × builtins.Shape}
+    (hok : StoreOK t.u.levels t.scope) (hlw : LevelArenaWF t.u.levels) (hinst : InstOK t)
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (h : ValC.someShape t ev ctx d nm p = Result.ok (r, t')) :
+    TermsPrivExt t t' := by
+  have hBase := TermsPrivExt.of_base hok hlw hinst
+  unfold ValC.someShape at h
+  rcases p with ⟨arity, shape2⟩
+  change (if (d.params.len != arity) = true then _ else _) = _ at h
+  split at h
+  · obtain ⟨_, _, h⟩ := bind_eq_ok h; obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h; obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h; obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact hBase
+  obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+  cases s1 with
+  | inr p1 =>
+    -- Every `Sum.inr` return from the `shape2` match refuses with the original terms:
+    have hErr : ∀ r1 t1', p1 = (r1, t1') → t1' = t := by
+      intro r1 t1' hEq
+      cases shape2 with
+      | Inductive np ni expected =>
+        dsimp only at hs1
+        split at hs1
+        · split at hs1
+          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+          split at hs1
+          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
           obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          obtain ⟨⟨_, ck2⟩, h2, hs1⟩ := bind_eq_ok hs1
-          cases Result.ok_injective hs1
-          refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-          cases Sum.inr.inj hq
-          exact hFinish (mkBind hCk1 (liftLt hCk3_self hE1 hpropLt3) h2).1
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte] at hs1
           obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          obtain ⟨⟨r, ck2⟩, h2, hs1⟩ := bind_eq_ok hs1
-          cases r with
-          | Err _ =>
-            cases Result.ok_injective hs1
-            exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk1 h2)⟩
-          | Ok val =>
-            obtain ⟨hCk2, hE2, hval2⟩ := mkConst hCk1 h2
-            obtain ⟨⟨ne, t5⟩, h3, hs1⟩ := bind_eq_ok hs1
-            obtain ⟨hCk2a, hE2a, hne⟩ := mkApp hCk2 hval2 (liftLt hCk1 hE2 ha1) h3
-            obtain ⟨b12, _, hs1⟩ := bind_eq_ok hs1
-            cases b12 with
-            | true =>
-              simp only [↓reduceIte] at hs1
-              obtain ⟨⟨x, ck3⟩, h4, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨hCk3', hE3, _⟩ := mkLoc hCk2a (liftLt hCk1 (hE2.trans hE2a) ha1) h4
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨⟨_, ck4⟩, h5, hs1⟩ := bind_eq_ok hs1
-              cases Result.ok_injective hs1
-              refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-              cases Sum.inr.inj hq
-              exact hFinish (mkBind hCk3' (liftLt hCk2a hE3 hne) h5).1
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte] at hs1
-              obtain ⟨⟨hh, ck3⟩, h4, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨hCk3', hE3, _⟩ := mkLoc hCk2a hne h4
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨⟨_, ck4⟩, h5, hs1⟩ := bind_eq_ok hs1
-              cases Result.ok_injective hs1
-              refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-              cases Sum.inr.inj hq
-              exact hFinish (mkBind hCk3' (liftLt hCk1 (hE2.trans (hE2a.trans hE3)) ha1) h5).1
-      | inr p =>
-        cases Result.ok_injective hs1S2
-        exact ⟨fun _ hq => (by cases hq), fun r' ck' hq => hs2Post.2 r' ck' hq⟩
-    cases s1 with
-    | inl t4 =>
-      have ht4 := hs1Post.1 t4 rfl; subst ht4
-      obtain ⟨⟨a, ck1⟩, h1, hs⟩ := bind_eq_ok hsS1
-      obtain ⟨hCk1, hE1, ha1⟩ := mkLoc hCk3_self hsortLt3 h1
-      obtain ⟨⟨x, ck2⟩, h2, hs⟩ := bind_eq_ok hs
-      obtain ⟨hCk2, hE2, hx2⟩ := mkLoc hCk1 ha1 h2
-      obtain ⟨compared, _, hs⟩ := bind_eq_ok hs
-      cases compared with
+          split at hs1
+          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+          obtain ⟨bAll, _, hs1⟩ := bind_eq_ok hs1
+          cases bAll with
+          | true => rw [ite_eq_left rfl] at hs1; rw [hEq] at hs1; cases Result.ok_injective hs1
+          | false =>
+            rw [ite_eq_right Bool.false_ne_true] at hs1
+            iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+        · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+      | Constructor parent np nf =>
+        dsimp only at hs1
+        split at hs1
+        · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          split at hs1
+          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+          split at hs1
+          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+          split at hs1
+          · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+            rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+          · rw [hEq] at hs1; cases Result.ok_injective hs1
+        · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+      | Axiom =>
+        dsimp only at hs1
+        split at hs1
+        · rw [hEq] at hs1; cases Result.ok_injective hs1
+        · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
+    have hp1 := hErr p1.1 p1.2 rfl
+    cases Result.ok_injective h
+    have hp1' : t' = t := hp1
+    rw [hp1']
+    exact hBase
+  | inl _ =>
+    obtain ⟨⟨t1, u⟩, ht1, h⟩ := bind_eq_ok h
+    have hEt1 : TermsPrivExt t t1 := by
+      split at ht1
+      · obtain ⟨_, _, ht1⟩ := bind_eq_ok ht1
+        obtain ⟨⟨_, t2⟩, hlv, ht1⟩ := bind_eq_ok ht1
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ht1)
+        exact terms_level_priv_ext hBase hlv
+      · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ht1)
+        exact hBase
+    obtain ⟨⟨t2, _⟩, htake, h⟩ := bind_eq_ok h
+    unfold core.mem.take at htake
+    obtain ⟨_, _, htake⟩ := bind_eq_ok htake
+    obtain ⟨rfl, _⟩ := Prod.mk.inj (Result.ok_injective htake)
+    obtain ⟨s2, _, h⟩ := bind_eq_ok h
+    obtain ⟨v, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, -, h⟩ := bind_eq_ok h
+    obtain ⟨ck, hck, h⟩ := bind_eq_ok h
+    obtain ⟨⟨r, ck1⟩, hsig, h⟩ := bind_eq_ok h
+    obtain ⟨⟨t3, _⟩, hparts, h⟩ := bind_eq_ok h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    unfold check.Checker.into_parts nbe.Engine.into_parts at hparts
+    obtain ⟨rfl, _⟩ := Prod.mk.inj (Result.ok_injective hparts)
+    unfold check.Checker.new check.Checker.with_safety at hck
+    obtain ⟨_, _, hck⟩ := bind_eq_ok hck
+    obtain ⟨en, hen, hck⟩ := bind_eq_ok hck
+    cases Result.ok_injective hck
+    have hf := engine_new_fields hen
+    have hCk0 : CheckerPrivExt t { en := en, gadgets := none } :=
+      ⟨by rw [hf.1]; exact hEt1, fun _ hp => by rw [hf.2.2.2.2.2.2.1] at hp; cases hp⟩
+    unfold builtins.check_signature at hsig
+    obtain ⟨⟨rExp, ckExp⟩, hexp, hsig⟩ := bind_eq_ok hsig
+    cases rExp with
+    | Err _ =>
+      obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hsig)
+      exact (builtins_expected_type_priv_ext hCk0 hexp).1
+    | Ok val =>
+      obtain ⟨b, _, hsig⟩ := bind_eq_ok hsig
+      cases b with
       | true =>
-        simp only [↓reduceIte] at hs
-        obtain ⟨⟨y, ck3⟩, h3, hs⟩ := bind_eq_ok hs
-        obtain ⟨hCk3', hE3, _⟩ := mkLoc hCk2 (liftLt hCk1 hE2 ha1) h3
-        obtain ⟨_, _, hs⟩ := bind_eq_ok hs
-        obtain ⟨⟨_, ck4⟩, h4, hs⟩ := bind_eq_ok hs
-        cases Result.ok_injective hs
-        refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-        cases Sum.inr.inj hq
-        exact hFinish (mkBind hCk3' (liftLt hCk3_self (hE1.trans (hE2.trans hE3)) hpropLt3) h4).1
+        rw [ite_eq_left rfl] at hsig
+        cases Result.ok_injective hsig
+        exact (builtins_expected_type_priv_ext hCk0 hexp).1
       | false =>
-        simp only [Bool.false_eq_true, ↓reduceIte] at hs
-        obtain ⟨_, _, hs⟩ := bind_eq_ok hs
-        obtain ⟨⟨r, ck3⟩, h3, hs⟩ := bind_eq_ok hs
-        cases r with
-        | Err _ =>
-          cases Result.ok_injective hs
-          exact ⟨fun _ hq => (by cases hq), fun _ _ hq => by cases Sum.inr.inj hq; exact hFinish (mkConstAny hCk2 h3)⟩
-        | Ok val =>
-          obtain ⟨hCk3', hE3, hval3⟩ := mkConst hCk2 h3
-          obtain ⟨s3, hs3, hs⟩ := bind_eq_ok hs
-          obtain ⟨⟨r1, t5⟩, h4, hs⟩ := bind_eq_ok hs
-          have har3 : ∀ z ∈ s3.val, z.val < termLen ck3.en.t.scope := by
-            cases Result.ok_injective hs3
-            intro z hz; simp [Array.val_to_slice, Array.make] at hz
-            rcases hz with rfl | rfl
-            · exact liftLt hCk1 (hE2.trans hE3) ha1
-            · exact liftLt hCk2 hE3 hx2
-          obtain ⟨hCk3a, _, hr1⟩ := mkApps hCk3' hval3 har3 h4
-          obtain ⟨_, _, hs⟩ := bind_eq_ok hs
-          obtain ⟨⟨_, ck4⟩, h5, hs⟩ := bind_eq_ok hs
-          cases Result.ok_injective hs
-          refine ⟨fun _ hq => (by cases hq), fun r' ck' hq => ?_⟩
-          cases Sum.inr.inj hq
-          exact hFinish (mkBind hCk3a hr1 h5).1
-    | inr p =>
-      cases Result.ok_injective hsS1
-      exact ⟨fun _ hq => (by cases hq), fun r' ck' hq => hs1Post.2 r' ck' hq⟩
-  cases s with
-  | inl t4 =>
-    have ht4 := hsPost.1 t4 rfl; subst ht4
-    obtain ⟨_, _, h⟩ := bind_eq_ok hS
-    exact checker_named_const_priv_ext_any hCk3 h
-  | inr p =>
-    have hPost := hsPost.2
-    cases Result.ok_injective hS
-    exact hPost res ck' rfl
+        rw [ite_eq_right Bool.false_ne_true] at hsig
+        iterate 5 obtain ⟨_, _, hsig⟩ := bind_eq_ok hsig
+        obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hsig)
+        exact (builtins_expected_type_priv_ext hCk0 hexp).1
+
 
 /-- `builtins.validate` preserves `TermsPrivExt t t'` on every return, for ALL
 declarations (including prelude reserved axioms `propext`, `Classical.choice`, `Quot.sound`,
@@ -868,7 +1007,7 @@ theorem builtins_validate_priv_ext {t t' : term.Terms} {ev : env.Environment}
     (h : builtins.validate t ev ctx d = Result.ok (r, t')) :
     TermsPrivExt t t' := by
   have hBase := TermsPrivExt.of_base hok hlw hinst
-  unfold builtins.validate at h
+  rw [ValC.split] at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -879,7 +1018,7 @@ theorem builtins_validate_priv_ext {t t' : term.Terms} {ev : env.Environment}
   have hsEq : ∀ p, s = Sum.inr p → p.2 = t := by
     intro p hp
     cases quotient1 with
-    | true => simp only [↓reduceIte] at hs; rw [hp] at hs; cases Result.ok_injective hs
+    | true => rw [ite_eq_left rfl] at hs; rw [hp] at hs; cases Result.ok_injective hs
     | false =>
       cases shape with
       | none =>
@@ -915,130 +1054,10 @@ theorem builtins_validate_priv_ext {t t' : term.Terms} {ev : env.Environment}
     | none =>
       obtain ⟨b, _, h⟩ := bind_eq_ok h
       cases b with
-      | true => simp only [↓reduceIte] at h; cases Result.ok_injective h; exact hBase
-      | false => simp only [Bool.false_eq_true, ↓reduceIte] at h; obtain ⟨_, _, h⟩ := bind_eq_ok h; obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact hBase
+      | true => rw [ite_eq_left rfl] at h; cases Result.ok_injective h; exact hBase
+      | false => rw [ite_eq_right Bool.false_ne_true] at h; obtain ⟨_, _, h⟩ := bind_eq_ok h; obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact hBase
     | some p =>
-      rcases p with ⟨arity, shape2⟩
-      change (if (d.params.len != arity) = true then _ else _) = _ at h
-      split at h
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h; obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨_, _, h⟩ := bind_eq_ok h; obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨_, _, h⟩ := bind_eq_ok h; obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact hBase
-      obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-      cases s1 with
-      | inr p1 =>
-        -- Every `Sum.inr` return from the `shape2` match refuses with the original terms:
-        have hErr : ∀ r1 t1', p1 = (r1, t1') → t1' = t := by
-          intro r1 t1' hEq
-          cases shape2 with
-          | Inductive np ni expected =>
-            cases hdk : d.kind with
-            | Inductive params indices ctors _ _ _ all _ _ =>
-              simp only [hdk] at hs1
-              split at hs1
-              · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-              split at hs1
-              · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              split at hs1
-              · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-              obtain ⟨bAll, _, hs1⟩ := bind_eq_ok hs1
-              cases bAll with
-              | true => simp only [↓reduceIte] at hs1; rw [hEq] at hs1; cases Result.ok_injective hs1
-              | false =>
-                simp only [Bool.false_eq_true, ↓reduceIte] at hs1
-                iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-            | _ =>
-              simp only [hdk] at hs1
-              iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          | Constructor parent np nf =>
-            cases hdk : d.kind with
-            | Constructor induct params fields =>
-              simp only [hdk] at hs1
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              split at hs1
-              · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-              split at hs1
-              · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-              split at hs1
-              · iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-                rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-              · rw [hEq] at hs1; cases Result.ok_injective hs1
-            | _ =>
-              simp only [hdk] at hs1
-              iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-          | Axiom =>
-            cases hdk : d.kind with
-            | Axiom => simp only [hdk] at hs1; rw [hEq] at hs1; cases Result.ok_injective hs1
-            | _ =>
-              simp only [hdk] at hs1
-              iterate 5 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-              rw [hEq] at hs1; cases Sum.inr.inj (Result.ok_injective hs1); rfl
-        have hp1 := hErr p1.1 p1.2 rfl
-        cases Result.ok_injective h
-        have hp1' : t' = t := hp1
-        rw [hp1']
-        exact hBase
-      | inl _ =>
-        obtain ⟨⟨t1, u⟩, ht1, h⟩ := bind_eq_ok h
-        have hEt1 : TermsPrivExt t t1 := by
-          split at ht1
-          · obtain ⟨_, _, ht1⟩ := bind_eq_ok ht1
-            obtain ⟨⟨_, t2⟩, hlv, ht1⟩ := bind_eq_ok ht1
-            obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ht1)
-            exact terms_level_priv_ext hBase hlv
-          · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ht1)
-            exact hBase
-        obtain ⟨⟨t2, _⟩, htake, h⟩ := bind_eq_ok h
-        unfold core.mem.take at htake
-        obtain ⟨_, _, htake⟩ := bind_eq_ok htake
-        obtain ⟨rfl, _⟩ := Prod.mk.inj (Result.ok_injective htake)
-        obtain ⟨s2, _, h⟩ := bind_eq_ok h
-        obtain ⟨v, _, h⟩ := bind_eq_ok h
-        obtain ⟨ck, hck, h⟩ := bind_eq_ok h
-        obtain ⟨⟨r, ck1⟩, hsig, h⟩ := bind_eq_ok h
-        obtain ⟨⟨t3, _⟩, hparts, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        unfold check.Checker.into_parts nbe.Engine.into_parts at hparts
-        obtain ⟨rfl, _⟩ := Prod.mk.inj (Result.ok_injective hparts)
-        unfold check.Checker.new check.Checker.with_safety at hck
-        obtain ⟨_, _, hck⟩ := bind_eq_ok hck
-        obtain ⟨en, hen, hck⟩ := bind_eq_ok hck
-        cases Result.ok_injective hck
-        have hf := engine_new_fields hen
-        have hCk0 : CheckerPrivExt t { en := en, gadgets := none } :=
-          ⟨by rw [hf.1]; exact hEt1, fun _ hp => by rw [hf.2.2.2.2.2.2.1] at hp; cases hp⟩
-        unfold builtins.check_signature at hsig
-        obtain ⟨⟨rExp, ckExp⟩, hexp, hsig⟩ := bind_eq_ok hsig
-        cases rExp with
-        | Err _ =>
-          obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hsig)
-          exact (builtins_expected_type_priv_ext hCk0 hexp).1
-        | Ok val =>
-          obtain ⟨b, _, hsig⟩ := bind_eq_ok hsig
-          cases b with
-          | true =>
-            simp only [↓reduceIte] at hsig
-            cases Result.ok_injective hsig
-            exact (builtins_expected_type_priv_ext hCk0 hexp).1
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte] at hsig
-            iterate 5 obtain ⟨_, _, hsig⟩ := bind_eq_ok hsig
-            obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hsig)
-            exact (builtins_expected_type_priv_ext hCk0 hexp).1
+      exact builtins_validate_someShape_priv_ext hok hlw hinst h
 
 /-! ### 3. `WorldExtends` and `Derives` Arena Restriction (`t₁ → t₀`) -/
 
@@ -1091,14 +1110,14 @@ theorem staticWorld_extends_of_priv_ext {t₀ t₁ : term.Terms}
     unfold staticWorld at h ⊢
     dsimp only at h ⊢
     by_cases hex0 : ∃ u', LvlEval (arenaCell t₀.u.levels) l u'
-    · rw [dif_pos hex0] at h
+    · rw [dite_eq_left hex0] at h
       have hu0 : LvlEval (arenaCell t₀.u.levels) l u := by
         rw [Option.some.injEq] at h; rw [← h]; exact hex0.choose_spec
       have hex1 : ∃ u', LvlEval (arenaCell t₁.u.levels) l u' := ⟨u, hu0.mono hxL⟩
-      rw [dif_pos hex1]
+      rw [dite_eq_left hex1]
       congr 1
       exact LvlEval.functional hex1.choose_spec (hu0.mono hxL)
-    · rw [dif_neg hex0] at h; exact absurd h (by simp)
+    · rw [dite_eq_right hex0] at h; exact absurd h (by simp)
 
 mutual
 def InBaseVal (N : Nat) : CVal → Prop
@@ -1373,7 +1392,8 @@ def FormOutInBase (N : Nat) : Form → Prop
   | .projFields _ _ _ _ _ _ R => InBaseVal N R
   | _ => True
 
-private theorem children_lt_of_storeOK {t : term.Terms} (hok : StoreOK t.u.levels t.scope)
+/-- Every child of a decoded node has a handle in the term store. -/
+theorem children_lt_of_storeOK {t : term.Terms} (hok : StoreOK t.u.levels t.scope)
     {e : U32} {nd : expr_ast.Node} (hc : termCell t.scope e.val = some nd) :
     match nd with
     | .App f a => f.val < termLen t.scope ∧ a.val < termLen t.scope
@@ -1447,35 +1467,33 @@ private theorem levelUsesOnly_down {t₀ t₁ : term.Terms} {ev : env.Environmen
     obtain ⟨ha, hb⟩ : _ ∧ _ := hlw0.earlier _ _ hc0
     exact .imax hc0 (iha (by omega)) (ihb (by omega))
 
+private theorem list_mapM_option_congr {α β : Type} {f g : α → Option β} :
+    ∀ {xs : List α} {ys : List β},
+      (∀ x ∈ xs, f x = g x) → xs.mapM f = some ys → xs.mapM g = some ys
+  | [], _, _, h => h
+  | x :: xs, ys, hfg, h => by
+    rw [List.mapM_cons, hfg x (.head _)] at h
+    rw [List.mapM_cons]
+    cases hx : g x with
+    | none => rw [hx] at h; cases h
+    | some u =>
+      rw [hx] at h
+      cases hr : xs.mapM f with
+      | none => rw [hr] at h; cases h
+      | some us' =>
+        rw [hr] at h
+        have hih := list_mapM_option_congr (fun l hl => hfg l (.tail _ hl)) hr
+        rw [hih]
+        exact h
+
 private theorem args_down {t₀ t₁ : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {kn : nbe.Known}
     (hlw0 : LevelArenaWF t₀.u.levels) (hxL : ArenaExtends t₀.u.levels t₁.u.levels)
     {us : expr_ast.universe_args.UniverseArgs} {ls : List Lvl}
     (hus : ∀ l ∈ UniverseArgs.toList us, l.val < arenaLen t₀.u.levels)
     (h : (staticWorld t₁ ev ctx kn).args us = some ls) :
-    (staticWorld t₀ ev ctx kn).args us = some ls := by
-  unfold World.args at h ⊢
-  have go : ∀ (xs : List U32) (ys : List Lvl),
-      (∀ l ∈ xs, l.val < arenaLen t₀.u.levels) →
-      xs.mapM (staticWorld t₁ ev ctx kn).level = some ys →
-      xs.mapM (staticWorld t₀ ev ctx kn).level = some ys := by
-    intro xs
-    induction xs with
-    | nil => intro ys _ h; exact h
-    | cons x xs ih =>
-      intro ys hxs h
-      rw [List.mapM_cons] at h ⊢
-      rw [staticWorld_level_eq_of_lt hlw0 hxL (hxs x (.head _))] at h
-      cases hx : (staticWorld t₀ ev ctx kn).level x with
-      | none => simp [hx] at h
-      | some u =>
-        cases hr : xs.mapM (staticWorld t₁ ev ctx kn).level with
-        | none => simp [hx, hr] at h
-        | some us' =>
-          simp only [hx, hr, Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.some.injEq] at h
-          subst h
-          rw [ih us' (fun l hl => hxs l (.tail _ hl)) hr]; rfl
-  exact go _ _ hus h
+    (staticWorld t₀ ev ctx kn).args us = some ls :=
+  list_mapM_option_congr (fun l hl => staticWorld_level_eq_of_lt hlw0 hxL (hus l hl)) h
 
 private theorem avoids_iff_of_lt {t₀ t₁ : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known}
@@ -1572,10 +1590,10 @@ private theorem decl_to_rows {t : term.Terms} {ev : env.Environment} {ctx : synt
   unfold staticWorld at hd
   dsimp only at hd
   by_cases hex : ∃ d : env.Decl, env.Environment.get_opt ev n = Result.ok (some d)
-  · rw [dif_pos hex] at hd
+  · rw [dite_eq_left hex] at hd
     have hc : rows n = some hex.choose := Result.ok_injective (hg.symm.trans hex.choose_spec)
     exact ⟨hex.choose, hc, (Option.some.inj hd).symm⟩
-  · rw [dif_neg hex] at hd
+  · rw [dite_eq_right hex] at hd
     cases hd
 
 /-- Downward arena restriction for `AbsentArg` when `t₁` extends `t₀` on `nodes`. -/
@@ -1601,6 +1619,148 @@ theorem absentArg_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment
   have hch := children_lt_of_storeOK hok0 hpi0
   exact ⟨d, val, hints, k, body, t, dom, rest, hd0, hdk, hsafe, hlams0, hik,
     (avoids_iff_of_lt hok0 hxN hbodLt).mpr havB, hpis0, hpi0, (avoids_iff_of_lt hok0 hxN hch.2).mpr havR⟩
+
+private theorem restrict_named {W₁ : Nbe.World}
+    {nd₀ : U32 → Option expr_ast.Node} {sl₀ : U32 → Option level_ast.Univ} {lv₀ : U32 → Option Lvl}
+    {N : Nat} {n : U32} {ls : List Lvl} {v : CVal}
+    (h : W₁.Named n ls v) :
+    ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }).Named n ls v ∧ InBaseVal N v := by
+  obtain ⟨c, hf, hv⟩ := h
+  exact ⟨⟨c, hf, hv⟩, by rw [hv]; exact ⟨trivial, trivial⟩⟩
+
+private theorem restrict_natCtor {W₁ : Nbe.World}
+    {nd₀ : U32 → Option expr_ast.Node} {sl₀ : U32 → Option level_ast.Univ} {lv₀ : U32 → Option Lvl}
+    {N : Nat} {k : Nat} {c : CVal}
+    (h : NatCtor W₁ k c) :
+    NatCtor ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) k c ∧ InBaseVal N c := by
+  cases k with
+  | zero =>
+    obtain ⟨z, hr, hn⟩ := h
+    obtain ⟨hn0, hb⟩ := restrict_named (nd₀ := nd₀) (sl₀ := sl₀) (lv₀ := lv₀) (N := N) hn
+    exact ⟨⟨z, hr, hn0⟩, hb⟩
+  | succ k' =>
+    obtain ⟨s, hr, cls, hf, hc⟩ := h
+    exact ⟨⟨s, hr, cls, hf, hc⟩, by rw [hc]; exact ⟨trivial, ⟨trivial, trivial⟩⟩⟩
+
+private theorem restrict_natRes {W₁ : Nbe.World}
+    {nd₀ : U32 → Option expr_ast.Node} {sl₀ : U32 → Option level_ast.Univ} {lv₀ : U32 → Option Lvl}
+    {N : Nat} {op : native.Op} {x y : Nat} {r : CVal}
+    (h : NativeResult W₁ op x y r) :
+    NativeResult ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) op x y r ∧ InBaseVal N r := by
+  cases op with
+  | Beq =>
+    unfold NativeResult at h ⊢
+    by_cases hcmp : (x == y) = true
+    · simp only [hcmp] at h ⊢
+      obtain ⟨b, hr, hn⟩ := h
+      obtain ⟨hn0, hb⟩ := restrict_named (nd₀ := nd₀) (sl₀ := sl₀) (lv₀ := lv₀) (N := N) hn
+      exact ⟨⟨b, hr, hn0⟩, hb⟩
+    · simp only [hcmp] at h ⊢
+      obtain ⟨b, hr, hn⟩ := h
+      obtain ⟨hn0, hb⟩ := restrict_named (nd₀ := nd₀) (sl₀ := sl₀) (lv₀ := lv₀) (N := N) hn
+      exact ⟨⟨b, hr, hn0⟩, hb⟩
+  | Ble =>
+    unfold NativeResult at h ⊢
+    by_cases hcmp : x ≤ y
+    · simp only [hcmp, ↓reduceIte] at h ⊢
+      obtain ⟨b, hr, hn⟩ := h
+      obtain ⟨hn0, hb⟩ := restrict_named (nd₀ := nd₀) (sl₀ := sl₀) (lv₀ := lv₀) (N := N) hn
+      exact ⟨⟨b, hr, hn0⟩, hb⟩
+    · simp only [hcmp, ↓reduceIte] at h ⊢
+      obtain ⟨b, hr, hn⟩ := h
+      obtain ⟨hn0, hb⟩ := restrict_named (nd₀ := nd₀) (sl₀ := sl₀) (lv₀ := lv₀) (N := N) hn
+      exact ⟨⟨b, hr, hn0⟩, hb⟩
+  | _ => exact ⟨h, by rw [h]; trivial⟩
+
+private theorem restrict_convEta_arm {W₀ : Nbe.World} {N : Nat}
+    {Δ : Ctx} {d : U32} {σ : CEnv} {b : U32} {h : CHead} {args : List CVal}
+    {t P dl dt bl bo tl tb : CVal} {k : Nat} {ps : List U32} {sc : Nat} {u pa : Bool}
+    {dirD dirT dirB : Bool}
+    (hLoc : LocalsInBase N Δ) (hl : InBaseVal N (.lam d σ b)) (hn : InBaseVal N (.neutral h args))
+    (ih1 : LocalsInBase N Δ → InBaseVal N (.neutral h args) → Derives W₀ Δ (.vtype .io (.neutral h args) t) ∧ InBaseVal N t)
+    (ih2 : LocalsInBase N Δ → InBaseVal N t → Derives W₀ Δ (.whnf t P) ∧ InBaseVal N P)
+    (h3 : IsPi P)
+    (ih3 : LocalsInBase N Δ → InBaseVal N (.lam d σ b) → Derives W₀ Δ (.dom (.lam d σ b) dl) ∧ InBaseVal N dl)
+    (ih4 : LocalsInBase N Δ → InBaseVal N P → Derives W₀ Δ (.dom P dt) ∧ InBaseVal N dt)
+    (ih5 : dirD = true → LocalsInBase N Δ → InBaseVal N dl ∧ InBaseVal N dt → Derives W₀ Δ (.conv dl dt) ∧ True)
+    (ih6 : dirD = false → LocalsInBase N Δ → InBaseVal N dt ∧ InBaseVal N dl → Derives W₀ Δ (.conv dt dl) ∧ True)
+    (h8 : σ.Below k) (h9 : (CVal.neutral h args).Below k) (h10 : P.Below k) (h11 : dl.Below k) (h12 : dt.Below k)
+    (ih7 : LocalsInBase N Δ → InBaseVal N (.lam d σ b) ∧ InBaseVal N (.rigidVar k dl) → Derives W₀ Δ (.apply (.lam d σ b) (.rigidVar k dl) bl) ∧ InBaseVal N bl)
+    (ih8 : LocalsInBase N Δ → InBaseVal N (.neutral h args) ∧ InBaseVal N (.rigidVar k dl) → Derives W₀ Δ (.apply (.neutral h args) (.rigidVar k dl) bo) ∧ InBaseVal N bo)
+    (ih9 : LocalsInBase N (Δ.rescope ps sc u pa) → InBaseEnv N (σ.push (.rigidVar k dl)) ∧ b.val < N → Derives W₀ (Δ.rescope ps sc u pa) (.infer .full (σ.push (.rigidVar k dl)) b tl) ∧ InBaseVal N tl)
+    (ih10 : LocalsInBase N (Δ.rescope ps sc u pa) → InBaseVal N bo → Derives W₀ (Δ.rescope ps sc u pa) (.vtype .full bo tb) ∧ InBaseVal N tb)
+    (ih11 : dirT = true → LocalsInBase N Δ → InBaseVal N tl ∧ InBaseVal N tb → Derives W₀ Δ (.conv tl tb) ∧ True)
+    (ih12 : dirT = false → LocalsInBase N Δ → InBaseVal N tb ∧ InBaseVal N tl → Derives W₀ Δ (.conv tb tl) ∧ True)
+    (ih13 : dirB = true → LocalsInBase N Δ → InBaseVal N bl ∧ InBaseVal N bo → Derives W₀ Δ (.conv bl bo) ∧ True)
+    (ih14 : dirB = false → LocalsInBase N Δ → InBaseVal N bo ∧ InBaseVal N bl → Derives W₀ Δ (.conv bo bl) ∧ True) :
+    Derives W₀ Δ (.conv (.lam d σ b) (.neutral h args)) ∧
+    Derives W₀ Δ (.conv (.neutral h args) (.lam d σ b)) := by
+  have p_d1 := ih1 hLoc hn
+  have p_d2 := ih2 hLoc p_d1.2
+  have p_d3 := ih3 hLoc hl
+  have p_d4 := ih4 hLoc p_d2.2
+  have p_d7 := ih7 hLoc ⟨hl, inBaseVal_rigidVar p_d3.2⟩
+  have p_d8 := ih8 hLoc ⟨hn, inBaseVal_rigidVar p_d3.2⟩
+  have p_d9 := ih9 (localsInBase_rescope hLoc) ⟨inBaseEnv_push hl.2.2 (inBaseVal_rigidVar p_d3.2), hl.2.1⟩
+  have p_d10 := ih10 (localsInBase_rescope hLoc) p_d8.2
+  exact ⟨.convEta p_d1.1 p_d2.1 h3 p_d3.1 p_d4.1
+      (fun ht => (ih5 ht hLoc ⟨p_d3.2, p_d4.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d4.2, p_d3.2⟩).1)
+      h8 h9 h10 h11 h12 p_d7.1 p_d8.1 p_d9.1 p_d10.1
+      (fun ht => (ih11 ht hLoc ⟨p_d9.2, p_d10.2⟩).1) (fun hf => (ih12 hf hLoc ⟨p_d10.2, p_d9.2⟩).1)
+      (fun ht => (ih13 ht hLoc ⟨p_d7.2, p_d8.2⟩).1) (fun hf => (ih14 hf hLoc ⟨p_d8.2, p_d7.2⟩).1),
+    .convEtaR p_d1.1 p_d2.1 h3 p_d3.1 p_d4.1
+      (fun ht => (ih5 ht hLoc ⟨p_d3.2, p_d4.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d4.2, p_d3.2⟩).1)
+      h8 h9 h10 h11 h12 p_d7.1 p_d8.1 p_d9.1 p_d10.1
+      (fun ht => (ih11 ht hLoc ⟨p_d9.2, p_d10.2⟩).1) (fun hf => (ih12 hf hLoc ⟨p_d10.2, p_d9.2⟩).1)
+      (fun ht => (ih13 ht hLoc ⟨p_d7.2, p_d8.2⟩).1) (fun hf => (ih14 hf hLoc ⟨p_d8.2, p_d7.2⟩).1)⟩
+
+private theorem restrict_appFullLamClosed_arm {W₀ : Nbe.World} {N : Nat}
+    {Δ : Ctx} {σ : CEnv} {e f dom body a : U32} {dt d bt ta : CVal} {u : Lvl} {k : Nat} {dir : Bool}
+    (hLoc : LocalsInBase N Δ) (hσ : InBaseEnv N σ)
+    (h10 : W₀.node e = some (.App f a)) (h20 : W₀.node f = some (.Lam dom body))
+    (haLt : a.val < N) (hdomLt : dom.val < N) (hbodyLt : body.val < N)
+    (ih1 : LocalsInBase N Δ → InBaseEnv N σ ∧ dom.val < N → Derives W₀ Δ (.infer .full σ dom dt) ∧ InBaseVal N dt)
+    (ih2 : LocalsInBase N Δ → InBaseVal N dt → Derives W₀ Δ (.whnf dt (.sort u)) ∧ True)
+    (ih3 : LocalsInBase N Δ → InBaseEnv N σ ∧ dom.val < N → Derives W₀ Δ (.eval σ dom d) ∧ InBaseVal N d)
+    (h6 : σ.Below k) (h7 : d.Below k)
+    (ih4 : LocalsInBase N Δ → InBaseEnv N (σ.push (.rigidVar k d)) ∧ body.val < N →
+      Derives W₀ Δ (.infer .full (σ.push (.rigidVar k d)) body bt) ∧ InBaseVal N bt)
+    (ih5 : LocalsInBase N Δ → InBaseEnv N σ ∧ a.val < N → Derives W₀ Δ (.infer .full σ a ta) ∧ InBaseVal N ta)
+    (ih6 : dir = true → LocalsInBase N Δ → InBaseVal N d ∧ InBaseVal N ta → Derives W₀ Δ (.conv d ta) ∧ True)
+    (ih7 : dir = false → LocalsInBase N Δ → InBaseVal N ta ∧ InBaseVal N d → Derives W₀ Δ (.conv ta d) ∧ True)
+    (h12 : bt.Below 0) :
+    Derives W₀ Δ (.infer .full σ e bt) ∧ InBaseVal N bt := by
+  have p_d1 := ih1 hLoc ⟨hσ, hdomLt⟩
+  have p_d2 := ih2 hLoc p_d1.2
+  have p_d3 := ih3 hLoc ⟨hσ, hdomLt⟩
+  have p_d4 := ih4 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar p_d3.2), hbodyLt⟩
+  have p_d5 := ih5 hLoc ⟨hσ, haLt⟩
+  exact ⟨.appFullLamClosed h10 h20 p_d1.1 p_d2.1 p_d3.1 h6 h7 p_d4.1 p_d5.1
+    (fun ht => (ih6 ht hLoc ⟨p_d3.2, p_d5.2⟩).1) (fun hf => (ih7 hf hLoc ⟨p_d5.2, p_d3.2⟩).1) h12, p_d4.2⟩
+
+private theorem restrict_checkValueLamDiff_arm {W₀ : Nbe.World} {N : Nat}
+    {Δ : Ctx} {allSame dir : Bool} {σ : CEnv} {v t a body b tb : U32} {dt dv bv : CVal} {u : Lvl} {k : Nat}
+    (hLoc : LocalsInBase N Δ) (hσ : InBaseEnv N σ)
+    (h10' : W₀.node v = some (.Lam a body)) (h20' : W₀.node t = some (.Pi b tb))
+    (haLt : a.val < N) (hbodyLt : body.val < N) (hbLt : b.val < N) (htbLt : tb.val < N)
+    (h3 : allSame = false ∨ a ≠ b)
+    (ih1 : LocalsInBase N Δ → InBaseEnv N σ ∧ a.val < N → Derives W₀ Δ (.infer .full σ a dt) ∧ InBaseVal N dt)
+    (ih2 : LocalsInBase N Δ → InBaseVal N dt → Derives W₀ Δ (.whnf dt (.sort u)) ∧ True)
+    (ih3 : LocalsInBase N Δ → InBaseEnv N σ ∧ a.val < N → Derives W₀ Δ (.eval σ a dv) ∧ InBaseVal N dv)
+    (ih4 : LocalsInBase N Δ → InBaseEnv N σ ∧ b.val < N → Derives W₀ Δ (.eval σ b bv) ∧ InBaseVal N bv)
+    (ih5 : dir = true → LocalsInBase N Δ → InBaseVal N dv ∧ InBaseVal N bv → Derives W₀ Δ (.conv dv bv) ∧ True)
+    (ih6 : dir = false → LocalsInBase N Δ → InBaseVal N bv ∧ InBaseVal N dv → Derives W₀ Δ (.conv bv dv) ∧ True)
+    (h10 : σ.Below k) (h11 : dv.Below k)
+    (ih7 : LocalsInBase N Δ → InBaseEnv N (σ.push (.rigidVar k dv)) ∧ body.val < N ∧ tb.val < N →
+      Derives W₀ Δ (.checkValue false (σ.push (.rigidVar k dv)) body tb) ∧ True) :
+    Derives W₀ Δ (.checkValue allSame σ v t) ∧ True := by
+  have p_d1 := ih1 hLoc ⟨hσ, haLt⟩
+  have p_d2 := ih2 hLoc p_d1.2
+  have p_d3 := ih3 hLoc ⟨hσ, haLt⟩
+  have p_d4 := ih4 hLoc ⟨hσ, hbLt⟩
+  exact ⟨.checkValueLamDiff h10' h20' h3 p_d1.1 p_d2.1 p_d3.1 p_d4.1
+    (fun h => (ih5 h hLoc ⟨p_d3.2, p_d4.2⟩).1) (fun h => (ih6 h hLoc ⟨p_d4.2, p_d3.2⟩).1)
+    h10 h11 (ih7 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar p_d3.2), hbodyLt, htbLt⟩).1, trivial⟩
 
 private theorem derives_restrict_core {W₁ : Nbe.World}
     {nd₀ : U32 → Option expr_ast.Node}
@@ -1648,45 +1808,12 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
       Derives W₁ Δ f → LocalsInBase N Δ → FormInBase N f →
       Derives ({ W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }) Δ f ∧ FormOutInBase N f := by
   let W₀ : Nbe.World := { W₁ with node := nd₀, srcLevel := sl₀, level := lv₀ }
-  have hAuthEq : W₁.authorized = W₀.authorized := rfl
-  have hClassIsEq : ∀ n c, W₁.ClassIs n c → W₀.ClassIs n c := fun _ _ h => h
-  have hClassFitsEq : ∀ n c, W₁.ClassFits n c → W₀.ClassFits n c := fun _ _ h => h
-  have hKnownP : ∀ k n, W₁.Known k n → W₀.Known k n := fun _ _ h => h
-  have hNamedP : ∀ n ls v, W₁.Named n ls v → W₀.Named n ls v ∧ InBaseVal N v := by
-    intro n ls v ⟨c, hf, hv⟩
-    exact ⟨⟨c, hf, hv⟩, by rw [hv]; exact ⟨trivial, trivial⟩⟩
-  have hResSafeP : ∀ k n, W₁.ReservedSafe k n → W₀.ReservedSafe k n := fun _ _ h => h
-  have hNatCtorP : ∀ k c, NatCtor W₁ k c → NatCtor W₀ k c ∧ InBaseVal N c := by
-    intro k c h
-    cases k with
-    | zero =>
-      obtain ⟨z, hr, hn⟩ := h
-      obtain ⟨hn0, hb⟩ := hNamedP _ _ _ hn
-      exact ⟨⟨z, hr, hn0⟩, hb⟩
-    | succ k' =>
-      obtain ⟨s, hr, cls, hf, hc⟩ := h
-      exact ⟨⟨s, hr, cls, hf, hc⟩, by rw [hc]; exact ⟨trivial, ⟨trivial, trivial⟩⟩⟩
-  have hNatResP : ∀ op x y r, NativeResult W₁ op x y r → NativeResult W₀ op x y r ∧ InBaseVal N r := by
-    intro op x y r h
-    cases op with
-    | Beq =>
-      unfold NativeResult at h ⊢
-      by_cases hcmp : (x == y) = true
-      · simp only [hcmp] at h ⊢
-        obtain ⟨b, hr, hn⟩ := h; obtain ⟨hn0, hb⟩ := hNamedP _ _ _ hn; exact ⟨⟨b, hr, hn0⟩, hb⟩
-      · simp only [hcmp] at h ⊢
-        obtain ⟨b, hr, hn⟩ := h; obtain ⟨hn0, hb⟩ := hNamedP _ _ _ hn; exact ⟨⟨b, hr, hn0⟩, hb⟩
-    | Ble =>
-      unfold NativeResult at h ⊢
-      by_cases hcmp : x ≤ y
-      · simp only [hcmp, ↓reduceIte] at h ⊢
-        obtain ⟨b, hr, hn⟩ := h; obtain ⟨hn0, hb⟩ := hNamedP _ _ _ hn; exact ⟨⟨b, hr, hn0⟩, hb⟩
-      · simp only [hcmp, ↓reduceIte] at h ⊢
-        obtain ⟨b, hr, hn⟩ := h; obtain ⟨hn0, hb⟩ := hNamedP _ _ _ hn; exact ⟨⟨b, hr, hn0⟩, hb⟩
-    | _ => exact ⟨h, by rw [h]; trivial⟩
-  have hSameHeadDown : ∀ hx hy, SameHead W₁ hx hy → SameHead W₀ hx hy := fun _ _ h => h
-  have hNeutralAppDown : ∀ h args a, NeutralApplication W₁ h args a → NeutralApplication W₀ h args a :=
-    fun _ _ _ h => h
+  have hNamedP : ∀ n ls v, W₁.Named n ls v → W₀.Named n ls v ∧ InBaseVal N v :=
+    fun _ _ _ h => restrict_named h
+  have hNatCtorP : ∀ k c, NatCtor W₁ k c → NatCtor W₀ k c ∧ InBaseVal N c :=
+    fun _ _ h => restrict_natCtor h
+  have hNatResP : ∀ op x y r, NativeResult W₁ op x y r → NativeResult W₀ op x y r ∧ InBaseVal N r :=
+    fun _ _ _ _ h => restrict_natRes h
   -- Main structural induction over `Derives W₁ Δ f`:
   intro Δ f hDer
   induction hDer with
@@ -1695,8 +1822,7 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     exact ⟨.bound (hNodeDown he h1) h2, inBaseEnv_cell hσ h2⟩
   | free h1 h2 h3 =>
     intro hLoc ⟨_, he⟩
-    obtain ⟨hty, hval⟩ := hLoc _ _ h2
-    exact ⟨.free (hNodeDown he h1) h2 h3, ⟨⟨hty, hval⟩, trivial⟩⟩
+    exact ⟨.free (hNodeDown he h1) h2 h3, ⟨hLoc _ _ h2, trivial⟩⟩
   | sort h1 h2 h3 =>
     intro _ ⟨_, he⟩
     have h10 := hNodeDown he h1
@@ -1705,7 +1831,7 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
   | const h1 h2 h3 h4 =>
     intro _ ⟨_, he⟩
     have h10 := hNodeDown he h1
-    exact ⟨.const h10 (hArgsDown (hConstLvls h10) h2) (hClassFitsEq _ _ h3) h4,
+    exact ⟨.const h10 (hArgsDown (hConstLvls h10) h2) h3 h4,
       by rw [h4]; exact ⟨trivial, trivial⟩⟩
   | nat h1 =>
     intro _ ⟨_, he⟩; exact ⟨.nat (hNodeDown he h1), trivial⟩
@@ -1725,251 +1851,250 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨hσ, hch.2⟩
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨o1, o2⟩
-    exact ⟨.app h10 d1 d2 d3, o3⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc ⟨hσ, hch.2⟩
+    have p_d3 := ih3 hLoc ⟨p_d1.2, p_d2.2⟩
+    exact ⟨.app h10 p_d1.1 p_d2.1 p_d3.1, p_d3.2⟩
   | letE h1 _ _ ih1 ih2 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.2.1⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨inBaseEnv_push hσ o1, hch.2.2⟩
-    exact ⟨.letE h10 d1 d2, o2⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.2.1⟩
+    have p_d2 := ih2 hLoc ⟨inBaseEnv_push hσ p_d1.2, hch.2.2⟩
+    exact ⟨.letE h10 p_d1.1 p_d2.1, p_d2.2⟩
   | proj h1 _ _ ih1 ih2 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.proj h10 d1 d2, o2⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.proj h10 p_d1.1 p_d2.1, p_d2.2⟩
   | beta _ ih =>
     intro hLoc ⟨hf, ha⟩
-    obtain ⟨d1, o1⟩ := ih hLoc ⟨inBaseEnv_push hf.2.2 ha, hf.2.1⟩
-    exact ⟨.beta d1, o1⟩
+    have p_d1 := ih hLoc ⟨inBaseEnv_push hf.2.2 ha, hf.2.1⟩
+    exact ⟨.beta p_d1.1, p_d1.2⟩
   | succLit h1 => intro _ _; exact ⟨.succLit h1, trivial⟩
   | neutralApp h1 =>
     intro _ ⟨hf, ha⟩
-    exact ⟨.neutralApp (hNeutralAppDown _ _ _ h1), ⟨hf.1, inBaseList_append hf.2 ⟨ha, trivial⟩⟩⟩
+    exact ⟨.neutralApp h1, ⟨hf.1, inBaseList_append hf.2 ⟨ha, trivial⟩⟩⟩
   | applySpineNil => intro _ ⟨hf, _⟩; exact ⟨.applySpineNil, hf⟩
   | applySpineCons _ _ ih1 ih2 =>
     intro hLoc ⟨hf, ha, hargs⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hf, ha⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨o1, hargs⟩
-    exact ⟨.applySpineCons d1 d2, o2⟩
+    have p_d1 := ih1 hLoc ⟨hf, ha⟩
+    have p_d2 := ih2 hLoc ⟨p_d1.2, hargs⟩
+    exact ⟨.applySpineCons p_d1.1 p_d2.1, p_d2.2⟩
   | ctorProjNever h1 h2 h3 h4 h5 =>
     intro _ hs
     exact ⟨.ctorProjNever h1 h2 h3 h4 (hNeverZeroDown _ h5),
       inBaseList_iff.mp hs.2 _ (List.mem_of_getElem? h4)⟩
   | ctorProjChecked h1 h2 h3 h4 _ _ ih1 ih2 =>
     intro hLoc hs
-    obtain ⟨d1, o1⟩ := ih1 (localsInBase_rescope hLoc) hs
-    obtain ⟨d2, _⟩ := ih2 (localsInBase_rescope hLoc) ⟨hs, o1⟩
-    exact ⟨.ctorProjChecked h1 h2 h3 h4 d1 d2, inBaseList_iff.mp hs.2 _ (List.mem_of_getElem? h4)⟩
+    have p_d1 := ih1 (localsInBase_rescope hLoc) hs
+    have p_d2 := ih2 (localsInBase_rescope hLoc) ⟨hs, p_d1.2⟩
+    exact ⟨.ctorProjChecked h1 h2 h3 h4 p_d1.1 p_d2.1, inBaseList_iff.mp hs.2 _ (List.mem_of_getElem? h4)⟩
   | neutralProj h1 => intro _ hs; exact ⟨.neutralProj h1, ⟨hs, trivial⟩⟩
   | strProj _ _ _ ih1 ih2 ih3 =>
     intro hLoc hs
-    obtain ⟨d1, o1⟩ := ih1 hLoc hs
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc o2
-    exact ⟨.strProj d1 d2 d3, o3⟩
+    have p_d1 := ih1 hLoc hs
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    exact ⟨.strProj p_d1.1 p_d2.1 p_d3.1, p_d3.2⟩
   | strNil h1 h2 h3 h4 h5 h6 h7 _ h9 ih1 ih2 =>
     intro hLoc _
-    obtain ⟨hn6, hb6⟩ := hNamedP _ _ _ h6
-    obtain ⟨hn7, hb7⟩ := hNamedP _ _ _ h7
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hb7, hb6⟩
-    exact ⟨.strNil (hKnownP _ _ h1) (hKnownP _ _ h2) h3 h4 (hKnownP _ _ h5) hn6 hn7 d1
-      (fun hc => (ih2 hc hLoc o1).1), o1⟩
+    have p6 := hNamedP _ _ _ h6
+    have p7 := hNamedP _ _ _ h7
+    have p_d1 := ih1 hLoc ⟨p7.2, p6.2⟩
+    exact ⟨.strNil h1 h2 h3 h4 h5 p6.1 p7.1 p_d1.1
+      (fun hc => (ih2 hc hLoc p_d1.2).1), p_d1.2⟩
   | strCons _ h2 h3 h4 h5 h6 h7 _ _ _ _ h12 ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro hLoc _
-    obtain ⟨d1, o1⟩ := ih1 hLoc trivial
-    obtain ⟨hn5, hb5⟩ := hNamedP _ _ _ h5
-    obtain ⟨hn6, hb6⟩ := hNamedP _ _ _ h6
-    obtain ⟨hn7, hb7⟩ := hNamedP _ _ _ h7
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨hb6, hb5⟩
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hb7, trivial⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨o2, o3⟩
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨o4, o1⟩
-    exact ⟨.strCons d1 (hKnownP _ _ h2) (hKnownP _ _ h3) (hKnownP _ _ h4) hn5 hn6 hn7 d2 d3 d4 d5
-      (fun hc => (ih6 hc hLoc o5).1), o5⟩
+    have p_d1 := ih1 hLoc trivial
+    have p5 := hNamedP _ _ _ h5
+    have p6 := hNamedP _ _ _ h6
+    have p7 := hNamedP _ _ _ h7
+    have p_d2 := ih2 hLoc ⟨p6.2, p5.2⟩
+    have p_d3 := ih3 hLoc ⟨p7.2, trivial⟩
+    have p_d4 := ih4 hLoc ⟨p_d2.2, p_d3.2⟩
+    have p_d5 := ih5 hLoc ⟨p_d4.2, p_d1.2⟩
+    exact ⟨.strCons p_d1.1 h2 h3 h4 p5.1 p6.1 p7.1 p_d2.1 p_d3.1 p_d4.1 p_d5.1
+      (fun hc => (ih6 hc hLoc p_d5.2).1), p_d5.2⟩
   | strCtor h1 _ h3 h4 _ ih1 ih2 =>
     intro hLoc he
-    obtain ⟨d1, o1⟩ := ih1 hLoc trivial
-    obtain ⟨hn4, hb4⟩ := hNamedP _ _ _ h4
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨hb4, o1⟩
-    exact ⟨.strCtor (hNodeDown he h1) d1 (hStrWrapDown _ h3) hn4 d2, o2⟩
+    have p_d1 := ih1 hLoc trivial
+    have p4 := hNamedP _ _ _ h4
+    have p_d2 := ih2 hLoc ⟨p4.2, p_d1.2⟩
+    exact ⟨.strCtor (hNodeDown he h1) p_d1.1 (hStrWrapDown _ h3) p4.1 p_d2.1, p_d2.2⟩
   | stringIO h1 h2 h3 =>
-    intro _ he; obtain ⟨hn2, hb2⟩ := hNamedP _ _ _ h2
-    exact ⟨.stringIO (hKnownP _ _ h1) hn2 (hStrSchemaDown _ he h3), hb2⟩
+    intro _ he; have p2 := hNamedP _ _ _ h2
+    exact ⟨.stringIO h1 p2.1 (hStrSchemaDown _ he h3), p2.2⟩
   | stringFullSchema h1 h2 h3 =>
-    intro _ he; obtain ⟨hn2, hb2⟩ := hNamedP _ _ _ h2
-    exact ⟨.stringFullSchema (hKnownP _ _ h1) hn2 (hStrSchemaDown _ he h3), hb2⟩
+    intro _ he; have p2 := hNamedP _ _ _ h2
+    exact ⟨.stringFullSchema h1 p2.1 (hStrSchemaDown _ he h3), p2.2⟩
   | asNatLit _ ih => intro hLoc hv; exact ⟨.asNatLit (ih hLoc hv).1, trivial⟩
-  | asNatZero _ h2 ih => intro hLoc hv; exact ⟨.asNatZero (ih hLoc hv).1 (hResSafeP _ _ h2), trivial⟩
+  | asNatZero _ h2 ih => intro hLoc hv; exact ⟨.asNatZero (ih hLoc hv).1 h2, trivial⟩
   | asNatSucc _ h2 _ ih1 ih2 =>
     intro hLoc hv
-    obtain ⟨d1, o1⟩ := ih1 hLoc hv
-    exact ⟨.asNatSucc d1 (hResSafeP _ _ h2) (ih2 hLoc o1.2.1).1, trivial⟩
+    have p_d1 := ih1 hLoc hv
+    exact ⟨.asNatSucc p_d1.1 h2 (ih2 hLoc p_d1.2.2.1).1, trivial⟩
   | whnfRefl => intro _ hv; exact ⟨.whnfRefl, hv⟩
   | whnfStep _ _ ih1 ih2 =>
     intro hLoc hv
-    obtain ⟨d1, o1⟩ := ih1 hLoc hv
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.whnfStep d1 d2, o2⟩
+    have p_d1 := ih1 hLoc hv
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.whnfStep p_d1.1 p_d2.1, p_d2.2⟩
   | stepLocal _ _ h3 ih1 ih2 =>
     intro hLoc hv
-    obtain ⟨_, hval⟩ := hLoc _ _ h3
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨trivial, hval _ rfl⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨o1, hv.2⟩
-    exact ⟨.stepLocal d1 d2 h3, o2⟩
+    have p_d1 := ih1 hLoc ⟨trivial, (hLoc _ _ h3).2 _ rfl⟩
+    have p_d2 := ih2 hLoc ⟨p_d1.2, hv.2⟩
+    exact ⟨.stepLocal p_d1.1 p_d2.1 h3, p_d2.2⟩
   | stepProj _ _ _ ih1 ih2 ih3 =>
     intro hLoc hv
-    obtain ⟨d1, o1⟩ := ih1 hLoc hv.1
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨o2, hv.2⟩
-    exact ⟨.stepProj d1 d2 d3, o3⟩
+    have p_d1 := ih1 hLoc hv.1
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨p_d2.2, hv.2⟩
+    exact ⟨.stepProj p_d1.1 p_d2.1 p_d3.1, p_d3.2⟩
   | stepNative h1 h2 h3 _ _ h6 ih1 ih2 =>
     intro hLoc hv
-    obtain ⟨d1, _⟩ := ih1 hLoc hv.2.1
-    obtain ⟨d2, _⟩ := ih2 hLoc hv.2.2.1
-    obtain ⟨h60, o6⟩ := hNatResP _ _ _ _ h6
-    exact ⟨.stepNative (hClassIsEq _ _ h1) h2 (by rw [← hAuthEq]; exact h3) d1 d2 h60, o6⟩
+    have p_d1 := ih1 hLoc hv.2.1
+    have p_d2 := ih2 hLoc hv.2.2.1
+    have p6 := hNatResP _ _ _ _ h6
+    exact ⟨.stepNative h1 h2 h3 p_d1.1 p_d2.1 p6.1, p6.2⟩
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
     intro hLoc hv
     have hvalLt := hDeclValLt _ _ _ _ h1 h2
     have hσ0 : InBaseEnv N _ := inBaseEnv_of_isRoot h5
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ0, hvalLt⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨o1, hv.2⟩
-    exact ⟨.stepDelta h1 h2 h3 h4 h5 d1 d2, o2⟩
+    have p_d1 := ih1 hLoc ⟨hσ0, hvalLt⟩
+    have p_d2 := ih2 hLoc ⟨p_d1.2, hv.2⟩
+    exact ⟨.stepDelta h1 h2 h3 h4 h5 p_d1.1 p_d2.1, p_d2.2⟩
   | stepIota h1 h2 h3 h4 _ _ _ _ h9 h10 h11 h12 h13 _ h15 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro hLoc hv
     have hm0 := inBaseList_iff.mp hv.2 _ (List.mem_of_getElem? h4)
-    obtain ⟨d1, o1⟩ := ih1 hLoc hm0
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc o2
-    obtain ⟨d4, o4⟩ := ih4 hLoc o3
-    obtain ⟨d5, _⟩ := ih5 hLoc ⟨inBaseList_take _ hv.2, o4⟩
+    have p_d1 := ih1 hLoc hm0
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc p_d3.2
+    have p_d5 := ih5 hLoc ⟨inBaseList_take _ hv.2, p_d4.2⟩
     have hσ0 : InBaseEnv N _ := inBaseEnv_of_isRoot h15
     have hrhsLt := hDeclRhsLt _ _ _ _ _ _ _ _ _ _ h1 h2 (List.mem_of_find?_eq_some h9)
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨hσ0, hrhsLt⟩
-    obtain ⟨d7, o7⟩ := ih7 hLoc ⟨o6, inBaseList_append (inBaseList_append (inBaseList_take _ hv.2)
-      (inBaseList_drop _ o4.2)) (inBaseList_drop _ hv.2)⟩
-    exact ⟨.stepIota h1 h2 h3 h4 d1 d2 d3 d4 h9 h10 h11 h12 h13 d5 h15 d6 d7, o7⟩
+    have p_d6 := ih6 hLoc ⟨hσ0, hrhsLt⟩
+    have p_d7 := ih7 hLoc ⟨p_d6.2, inBaseList_append (inBaseList_append (inBaseList_take _ hv.2)
+      (inBaseList_drop _ p_d4.2.2)) (inBaseList_drop _ hv.2)⟩
+    exact ⟨.stepIota h1 h2 h3 h4 p_d1.1 p_d2.1 p_d3.1 p_d4.1 h9 h10 h11 h12 h13 p_d5.1 h15 p_d6.1 p_d7.1, p_d7.2⟩
   | stepQuot h1 h2 h3 _ _ h6 _ _ h9 ih1 ih2 ih3 ih4 =>
     intro hLoc hv
     have hm0 := inBaseList_iff.mp hv.2 _ (List.mem_of_getElem? h3)
-    obtain ⟨d1, o1⟩ := ih1 hLoc hm0
-    obtain ⟨d2, _⟩ := ih2 hLoc ⟨inBaseList_take _ hv.2, o1⟩
+    have p_d1 := ih1 hLoc hm0
+    have p_d2 := ih2 hLoc ⟨inBaseList_take _ hv.2, p_d1.2⟩
     have hf := inBaseList_iff.mp hv.2 _ (List.mem_of_getElem? h6)
-    have hrep := o1.2.2.2.1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hf, hrep⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨o3, inBaseList_drop _ hv.2⟩
-    exact ⟨.stepQuot h1 (hClassIsEq _ _ h2) h3 d1 d2 h6 d3 d4 (hClassIsEq _ _ h9), o4⟩
+    have hrep := p_d1.2.2.2.2.1
+    have p_d3 := ih3 hLoc ⟨hf, hrep⟩
+    have p_d4 := ih4 hLoc ⟨p_d3.2, inBaseList_drop _ hv.2⟩
+    exact ⟨.stepQuot h1 h2 h3 p_d1.1 p_d2.1 h6 p_d3.1 p_d4.1 h9, p_d4.2⟩
   | iotaPlain => intro _ hm; exact ⟨.iotaPlain, hm⟩
-  | iotaKLike _ ih => intro hLoc hm; obtain ⟨d, o⟩ := ih hLoc hm; exact ⟨.iotaKLike d, o⟩
+  | iotaKLike _ ih => intro hLoc hm; have p := ih hLoc hm; exact ⟨.iotaKLike p.1, p.2⟩
   | etaSame => intro _ hm; exact ⟨.etaSame, hm⟩
-  | etaExpand h1 _ ih => intro hLoc hm; obtain ⟨d, o⟩ := ih hLoc hm; exact ⟨.etaExpand h1 d, o⟩
+  | etaExpand h1 _ ih => intro hLoc hm; have p := ih hLoc hm; exact ⟨.etaExpand h1 p.1, p.2⟩
   | litSame => intro _ hm; exact ⟨.litSame, hm⟩
-  | litNat h1 => intro _ _; obtain ⟨h10, o1⟩ := hNatCtorP _ _ h1; exact ⟨.litNat h10, o1⟩
+  | litNat h1 => intro _ _; have p := hNatCtorP _ _ h1; exact ⟨.litNat p.1, p.2⟩
   | litStr _ _ ih1 ih2 =>
     intro hLoc hm
-    obtain ⟨d1, o1⟩ := ih1 hLoc hm
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.litStr d1 d2, o2⟩
+    have p_d1 := ih1 hLoc hm
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.litStr p_d1.1 p_d2.1, p_d2.2⟩
   | checkK => intro _ _; exact ⟨.checkK, trivial⟩
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc ⟨hpre, hm⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hpre
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, _⟩ := ih3 hLoc o2
-    obtain ⟨d4, o4⟩ := ih4 hLoc o1
-    obtain ⟨d5, _⟩ := ih5 hLoc ⟨inBaseList_take _ hm.2, inBaseList_take _ o4.2⟩
-    exact ⟨.checkPositive d1 d2 d3 h4 h5 h6 h7 d4 h9 d5, trivial⟩
+    have p_d1 := ih1 hLoc hpre
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc p_d1.2
+    have p_d5 := ih5 hLoc ⟨inBaseList_take _ hm.2, inBaseList_take _ p_d4.2.2⟩
+    exact ⟨.checkPositive p_d1.1 p_d2.1 p_d3.1 h4 h5 h6 h7 p_d4.1 h9 p_d5.1, trivial⟩
   | checkFamily _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc ⟨hpre, hm⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hpre
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, _⟩ := ih3 hLoc o2
-    obtain ⟨d4, o4⟩ := ih4 (localsInBase_rescope hLoc) hm
-    obtain ⟨d5, _⟩ := ih5 hLoc ⟨o4, o1⟩
-    exact ⟨.checkFamily d1 d2 d3 d4 d5, trivial⟩
+    have p_d1 := ih1 hLoc hpre
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 (localsInBase_rescope hLoc) hm
+    have p_d5 := ih5 hLoc ⟨p_d4.2, p_d1.2⟩
+    exact ⟨.checkFamily p_d1.1 p_d2.1 p_d3.1 p_d4.1 p_d5.1, trivial⟩
   | quotPositive h1 h2 h3 _ ih =>
     intro hLoc ⟨hpre, hm⟩
     have ha := inBaseList_iff.mp hpre _ (List.mem_of_getElem? h2)
     have hrel := inBaseList_iff.mp hpre _ (List.mem_of_getElem? h3)
-    obtain ⟨d, _⟩ := ih hLoc ⟨⟨hm.2.1, hm.2.2.1, trivial⟩, ⟨ha, hrel, trivial⟩⟩
-    exact ⟨.quotPositive h1 h2 h3 d, trivial⟩
+    have p_d := ih hLoc ⟨⟨hm.2.1, hm.2.2.1, trivial⟩, ⟨ha, hrel, trivial⟩⟩
+    exact ⟨.quotPositive h1 h2 h3 p_d.1, trivial⟩
   | quotFamily _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hpre, hm⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hpre
-    obtain ⟨d2, o2⟩ := ih2 (localsInBase_rescope hLoc) hm
-    obtain ⟨d3, _⟩ := ih3 hLoc ⟨o2, o1⟩
-    exact ⟨.quotFamily d1 d2 d3, trivial⟩
+    have p_d1 := ih1 hLoc hpre
+    have p_d2 := ih2 (localsInBase_rescope hLoc) hm
+    have p_d3 := ih3 hLoc ⟨p_d2.2, p_d1.2⟩
+    exact ⟨.quotFamily p_d1.1 p_d2.1 p_d3.1, trivial⟩
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ h11 h12 ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro hLoc hm
-    obtain ⟨d1, o1⟩ := ih1 hLoc hm
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨hn8, hb8⟩ := hNamedP _ _ _ h8
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hb8, inBaseList_take _ o2.2⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc o3
-    exact ⟨.kCtor d1 d2 h3 h4 h5 h6 h7 hn8 d3 d4
-      (fun ht => (ih5 ht hLoc ⟨o4, o2⟩).1) (fun hf => (ih6 hf hLoc ⟨o2, o4⟩).1), o3⟩
+    have p_d1 := ih1 hLoc hm
+    have p_d2 := ih2 hLoc p_d1.2
+    have p8 := hNamedP _ _ _ h8
+    have p_d3 := ih3 hLoc ⟨p8.2, inBaseList_take _ p_d2.2.2⟩
+    have p_d4 := ih4 hLoc p_d3.2
+    exact ⟨.kCtor p_d1.1 p_d2.1 h3 h4 h5 h6 h7 p8.1 p_d3.1 p_d4.1
+      (fun ht => (ih5 ht hLoc ⟨p_d4.2, p_d2.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d2.2, p_d4.2⟩).1), p_d3.2⟩
   | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc hm
-    obtain ⟨d1, o1⟩ := ih1 (localsInBase_rescope hLoc) hm
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, _⟩ := ih3 hLoc ⟨o2, o2.2⟩
-    obtain ⟨hn13, hb13⟩ := hNamedP _ _ _ h13
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨hb13, inBaseList_take _ o2.2⟩
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hm, o4⟩
-    exact ⟨.structEta h1 h2 d1 d2 d3 h6 h7
+    have p_d1 := ih1 (localsInBase_rescope hLoc) hm
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨p_d2.2, p_d2.2.2⟩
+    have p13 := hNamedP _ _ _ h13
+    have p_d4 := ih4 hLoc ⟨p13.2, inBaseList_take _ p_d2.2.2⟩
+    have p_d5 := ih5 hLoc ⟨hm, p_d4.2⟩
+    exact ⟨.structEta h1 h2 p_d1.1 p_d2.1 p_d3.1 h6 h7
       (h8.imp id fun ⟨lv, hlv, hpos⟩ => ⟨lv, by change lv₀ _ = _; rw [← hLvlDown (hDeclResLt _ _ _ _ _ _ _ _ _ _ _ h6 h7)]; exact hlv, hpos⟩)
-      h9 h10 h11 h12 hn13 d4 d5, o5⟩
+      h9 h10 h11 h12 p13.1 p_d4.1 p_d5.1, p_d5.2⟩
   | etaNotProp _ ih => intro hLoc ⟨hty, _⟩; exact ⟨.etaNotProp (ih hLoc hty).1, trivial⟩
   | etaProofOnly _ _ ih1 ih2 =>
     intro hLoc ⟨hty, hta⟩; exact ⟨.etaProofOnly (ih1 hLoc hty).1 (ih2 hLoc hta).1, trivial⟩
   | etaFieldsDone => intro _ ⟨_, hacc⟩; exact ⟨.etaFieldsDone, hacc⟩
   | etaFieldsNext h1 _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hm, hacc⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hm
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨hacc, o1⟩
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hm, o2⟩
-    exact ⟨.etaFieldsNext h1 d1 d2 d3, o3⟩
+    have p_d1 := ih1 hLoc hm
+    have p_d2 := ih2 hLoc ⟨hacc, p_d1.2⟩
+    have p_d3 := ih3 hLoc ⟨hm, p_d2.2⟩
+    exact ⟨.etaFieldsNext h1 p_d1.1 p_d2.1 p_d3.1, p_d3.2⟩
   | proofOnly h1 h2 h3 h4 _ _ _ ih1 ih2 ih3 =>
     intro hLoc hta
-    obtain ⟨d1, o1⟩ := ih1 hLoc trivial
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨o1, inBaseList_take _ hta⟩
-    obtain ⟨d3, _⟩ := ih3 hLoc o2
-    exact ⟨.proofOnly h1 h2 h3 h4 d1 d2 d3, trivial⟩
+    have p_d1 := ih1 hLoc trivial
+    have p_d2 := ih2 hLoc ⟨p_d1.2, inBaseList_take _ hta⟩
+    have p_d3 := ih3 hLoc p_d2.2
+    exact ⟨.proofOnly h1 h2 h3 h4 p_d1.1 p_d2.1 p_d3.1, trivial⟩
   | fieldsEnd _ h2 ih => intro hLoc hT; exact ⟨.fieldsEnd (ih hLoc hT).1 h2, trivial⟩
   | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc hT
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, _⟩ := ih3 hLoc o2
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨o1, inBaseVal_rigidVar o2⟩
-    obtain ⟨d5, _⟩ := ih5 hLoc o4
-    exact ⟨.fieldsStep d1 h2 d2 d3 h5 h6 d4 d5, trivial⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d2.2⟩
+    have p_d5 := ih5 hLoc p_d4.2
+    exact ⟨.fieldsStep p_d1.1 h2 p_d2.1 p_d3.1 h5 h6 p_d4.1 p_d5.1, trivial⟩
   | instManyNil => intro _ ⟨hT, _⟩; exact ⟨.instManyNil, hT⟩
   | instManyCons _ h2 _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hT, ha, hargs⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨o1, ha⟩
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨o2, hargs⟩
-    exact ⟨.instManyCons d1 h2 d2 d3, o3⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc ⟨p_d1.2, ha⟩
+    have p_d3 := ih3 hLoc ⟨p_d2.2, hargs⟩
+    exact ⟨.instManyCons p_d1.1 h2 p_d2.1 p_d3.1, p_d3.2⟩
   | majorPremise _ _ _ h4 _ ih1 ih2 ih3 ih4 =>
     intro hLoc hpre
-    obtain ⟨d1, o1⟩ := ih1 hLoc trivial
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨o1, hpre⟩
-    obtain ⟨d3, o3⟩ := ih3 hLoc o2
-    obtain ⟨d4, o4⟩ := ih4 hLoc o3
-    exact ⟨.majorPremise d1 d2 d3 h4 d4, o4⟩
+    have p_d1 := ih1 hLoc trivial
+    have p_d2 := ih2 hLoc ⟨p_d1.2, hpre⟩
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc p_d3.2
+    exact ⟨.majorPremise p_d1.1 p_d2.1 p_d3.1 h4 p_d4.1, p_d4.2⟩
   | sameFamily _ _ h3 _ ih1 ih2 ih3 =>
     intro hLoc ⟨ha, he⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc ha
-    obtain ⟨d2, o2⟩ := ih2 hLoc he
-    obtain ⟨d3, _⟩ := ih3 hLoc ⟨o1.2, o2.2⟩
-    exact ⟨.sameFamily d1 d2 h3 d3, trivial⟩
+    have p_d1 := ih1 hLoc ha
+    have p_d2 := ih2 hLoc he
+    have p_d3 := ih3 hLoc ⟨p_d1.2.2, p_d2.2.2⟩
+    exact ⟨.sameFamily p_d1.1 p_d2.1 h3 p_d3.1, trivial⟩
   | convArgsNil => intro _ _; exact ⟨.convArgsNil, trivial⟩
   | convArgsCons _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨⟨hx, hxs⟩, ⟨hy, hys⟩⟩
@@ -1979,62 +2104,62 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
   | convCong _ ih => intro hLoc hxy; exact ⟨.convCong (ih hLoc hxy).1, trivial⟩
   | convStepL _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    exact ⟨.convStepL d1 (fun ht => (ih2 ht hLoc ⟨o1, hy⟩).1) (fun hf => (ih3 hf hLoc ⟨hy, o1⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    exact ⟨.convStepL p_d1.1 (fun ht => (ih2 ht hLoc ⟨p_d1.2, hy⟩).1) (fun hf => (ih3 hf hLoc ⟨hy, p_d1.2⟩).1), trivial⟩
   | convStepR _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hy
-    exact ⟨.convStepR d1 (fun ht => (ih2 ht hLoc ⟨hx, o1⟩).1) (fun hf => (ih3 hf hLoc ⟨o1, hx⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hy
+    exact ⟨.convStepR p_d1.1 (fun ht => (ih2 ht hLoc ⟨hx, p_d1.2⟩).1) (fun hf => (ih3 hf hLoc ⟨p_d1.2, hx⟩).1), trivial⟩
   | convWhnfL _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    exact ⟨.convWhnfL d1 (fun ht => (ih2 ht hLoc ⟨o1, hy⟩).1) (fun hf => (ih3 hf hLoc ⟨hy, o1⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    exact ⟨.convWhnfL p_d1.1 (fun ht => (ih2 ht hLoc ⟨p_d1.2, hy⟩).1) (fun hf => (ih3 hf hLoc ⟨hy, p_d1.2⟩).1), trivial⟩
   | convWhnfR _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hy
-    exact ⟨.convWhnfR d1 (fun ht => (ih2 ht hLoc ⟨hx, o1⟩).1) (fun hf => (ih3 hf hLoc ⟨o1, hx⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hy
+    exact ⟨.convWhnfR p_d1.1 (fun ht => (ih2 ht hLoc ⟨hx, p_d1.2⟩).1) (fun hf => (ih3 hf hLoc ⟨p_d1.2, hx⟩).1), trivial⟩
   | convLam _ _ _ _ h5 h6 h7 h8 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, o2⟩ := ih2 hLoc hy
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hx, inBaseVal_rigidVar o1⟩
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨hy, inBaseVal_rigidVar o1⟩
-    obtain ⟨d7, _⟩ := ih7 hLoc ⟨hx.1, hx.2.2, hx.2.1, hy.1, hy.2.2, hy.2.1, o1⟩
-    exact ⟨.convLam d1 d2 (fun ht => (ih3 ht hLoc ⟨o1, o2⟩).1) (fun hf => (ih4 hf hLoc ⟨o2, o1⟩).1)
-      h5 h6 h7 h8 d5 d6 d7 (fun ht => (ih8 ht hLoc ⟨o5, o6⟩).1) (fun hf => (ih9 hf hLoc ⟨o6, o5⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc hy
+    have p_d5 := ih5 hLoc ⟨hx, inBaseVal_rigidVar p_d1.2⟩
+    have p_d6 := ih6 hLoc ⟨hy, inBaseVal_rigidVar p_d1.2⟩
+    have p_d7 := ih7 hLoc ⟨hx.1, hx.2.2, hx.2.1, hy.1, hy.2.2, hy.2.1, p_d1.2⟩
+    exact ⟨.convLam p_d1.1 p_d2.1 (fun ht => (ih3 ht hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun hf => (ih4 hf hLoc ⟨p_d2.2, p_d1.2⟩).1)
+      h5 h6 h7 h8 p_d5.1 p_d6.1 p_d7.1 (fun ht => (ih8 ht hLoc ⟨p_d5.2, p_d6.2⟩).1) (fun hf => (ih9 hf hLoc ⟨p_d6.2, p_d5.2⟩).1), trivial⟩
   | convLamNested _ _ _ _ h5 h6 h7 h8 _ _ h11 h12 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, o2⟩ := ih2 hLoc hy
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hx, inBaseVal_rigidVar o1⟩
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨hy, inBaseVal_rigidVar o1⟩
-    exact ⟨.convLamNested d1 d2 (fun ht => (ih3 ht hLoc ⟨o1, o2⟩).1) (fun hf => (ih4 hf hLoc ⟨o2, o1⟩).1)
-      h5 h6 h7 h8 d5 d6 h11 h12 (fun ht => (ih7 ht hLoc ⟨o5, o6⟩).1) (fun hf => (ih8 hf hLoc ⟨o6, o5⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc hy
+    have p_d5 := ih5 hLoc ⟨hx, inBaseVal_rigidVar p_d1.2⟩
+    have p_d6 := ih6 hLoc ⟨hy, inBaseVal_rigidVar p_d1.2⟩
+    exact ⟨.convLamNested p_d1.1 p_d2.1 (fun ht => (ih3 ht hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun hf => (ih4 hf hLoc ⟨p_d2.2, p_d1.2⟩).1)
+      h5 h6 h7 h8 p_d5.1 p_d6.1 h11 h12 (fun ht => (ih7 ht hLoc ⟨p_d5.2, p_d6.2⟩).1) (fun hf => (ih8 hf hLoc ⟨p_d6.2, p_d5.2⟩).1), trivial⟩
   | bodiesTyped _ _ _ _ ih1 ih2 ih3 ih4 =>
     intro hLoc ⟨_, hσ1, hb1, _, hσ2, hb2, hdx⟩
-    obtain ⟨d1, o1⟩ := ih1 (localsInBase_rescope hLoc) ⟨inBaseEnv_push hσ1 (inBaseVal_rigidVar hdx), hb1⟩
-    obtain ⟨d2, o2⟩ := ih2 (localsInBase_rescope hLoc) ⟨inBaseEnv_push hσ2 (inBaseVal_rigidVar hdx), hb2⟩
-    exact ⟨.bodiesTyped d1 d2 (fun ht => (ih3 ht hLoc ⟨o1, o2⟩).1) (fun hf => (ih4 hf hLoc ⟨o2, o1⟩).1), trivial⟩
+    have p_d1 := ih1 (localsInBase_rescope hLoc) ⟨inBaseEnv_push hσ1 (inBaseVal_rigidVar hdx), hb1⟩
+    have p_d2 := ih2 (localsInBase_rescope hLoc) ⟨inBaseEnv_push hσ2 (inBaseVal_rigidVar hdx), hb2⟩
+    exact ⟨.bodiesTyped p_d1.1 p_d2.1 (fun ht => (ih3 ht hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun hf => (ih4 hf hLoc ⟨p_d2.2, p_d1.2⟩).1), trivial⟩
   | convPi h1 h2 _ _ _ _ h7 h8 h9 h10 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, o2⟩ := ih2 hLoc hy
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hx, inBaseVal_rigidVar o1⟩
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨hy, inBaseVal_rigidVar o1⟩
-    exact ⟨.convPi h1 h2 d1 d2 (fun ht => (ih3 ht hLoc ⟨o1, o2⟩).1) (fun hf => (ih4 hf hLoc ⟨o2, o1⟩).1)
-      h7 h8 h9 h10 d5 d6 (fun ht => (ih7 ht hLoc ⟨o5, o6⟩).1) (fun hf => (ih8 hf hLoc ⟨o6, o5⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc hy
+    have p_d5 := ih5 hLoc ⟨hx, inBaseVal_rigidVar p_d1.2⟩
+    have p_d6 := ih6 hLoc ⟨hy, inBaseVal_rigidVar p_d1.2⟩
+    exact ⟨.convPi h1 h2 p_d1.1 p_d2.1 (fun ht => (ih3 ht hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun hf => (ih4 hf hLoc ⟨p_d2.2, p_d1.2⟩).1)
+      h7 h8 h9 h10 p_d5.1 p_d6.1 (fun ht => (ih7 ht hLoc ⟨p_d5.2, p_d6.2⟩).1) (fun hf => (ih8 hf hLoc ⟨p_d6.2, p_d5.2⟩).1), trivial⟩
   | convPiUnused h1 h2 h3 h4 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, o2⟩ := ih2 hLoc hy
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hx, trivial⟩
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨hy, trivial⟩
-    exact ⟨.convPiUnused h1 h2 (hPiAvoidsDown _ hx h3) (hPiAvoidsDown _ hy h4) d1 d2
-      (fun ht => (ih3 ht hLoc ⟨o1, o2⟩).1) (fun hf => (ih4 hf hLoc ⟨o2, o1⟩).1)
-      d5 d6 (fun ht => (ih7 ht hLoc ⟨o5, o6⟩).1) (fun hf => (ih8 hf hLoc ⟨o6, o5⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc hy
+    have p_d5 := ih5 hLoc ⟨hx, trivial⟩
+    have p_d6 := ih6 hLoc ⟨hy, trivial⟩
+    exact ⟨.convPiUnused h1 h2 (hPiAvoidsDown _ hx h3) (hPiAvoidsDown _ hy h4) p_d1.1 p_d2.1
+      (fun ht => (ih3 ht hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun hf => (ih4 hf hLoc ⟨p_d2.2, p_d1.2⟩).1)
+      p_d5.1 p_d6.1 (fun ht => (ih7 ht hLoc ⟨p_d5.2, p_d6.2⟩).1) (fun hf => (ih8 hf hLoc ⟨p_d6.2, p_d5.2⟩).1), trivial⟩
   | convNeutral h1 _ ih =>
     intro hLoc ⟨hx, hy⟩
-    exact ⟨.convNeutral (hSameHeadDown _ _ h1) (ih hLoc ⟨hx.1, hx.2, hy.2⟩).1, trivial⟩
+    exact ⟨.convNeutral h1 (ih hLoc ⟨hx.1, hx.2, hy.2⟩).1, trivial⟩
   | convProj _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hx, hy⟩
     exact ⟨.convProj (fun ht => (ih1 ht hLoc ⟨hx.1, hy.1⟩).1) (fun hf => (ih2 hf hLoc ⟨hy.1, hx.1⟩).1)
@@ -2050,78 +2175,54 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     exact ⟨.convNatPred h1 h2 (fun ht => (ih1 ht hLoc ⟨hpx, hpy⟩).1) (fun hf => (ih2 hf hLoc ⟨hpy, hpx⟩).1), trivial⟩
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc hy
-    exact ⟨.convProof h1 h2 d1 d2 d3 (fun ht => (ih4 ht hLoc ⟨o1, o3⟩).1) (fun hf => (ih5 hf hLoc ⟨o3, o1⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc hy
+    exact ⟨.convProof h1 h2 p_d1.1 p_d2.1 p_d3.1 (fun ht => (ih4 ht hLoc ⟨p_d1.2, p_d3.2⟩).1) (fun hf => (ih5 hf hLoc ⟨p_d3.2, p_d1.2⟩).1), trivial⟩
   | convEta _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
     intro hLoc ⟨hl, hn⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hn
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc hl
-    obtain ⟨d4, o4⟩ := ih4 hLoc o2
-    obtain ⟨d7, o7⟩ := ih7 hLoc ⟨hl, inBaseVal_rigidVar o3⟩
-    obtain ⟨d8, o8⟩ := ih8 hLoc ⟨hn, inBaseVal_rigidVar o3⟩
-    obtain ⟨d9, o9⟩ := ih9 (localsInBase_rescope hLoc) ⟨inBaseEnv_push hl.2.2 (inBaseVal_rigidVar o3), hl.2.1⟩
-    obtain ⟨d10, o10⟩ := ih10 (localsInBase_rescope hLoc) o8
-    exact ⟨.convEta d1 d2 h3 d3 d4
-      (fun ht => (ih5 ht hLoc ⟨o3, o4⟩).1) (fun hf => (ih6 hf hLoc ⟨o4, o3⟩).1)
-      h8 h9 h10 h11 h12 d7 d8 d9 d10
-      (fun ht => (ih11 ht hLoc ⟨o9, o10⟩).1) (fun hf => (ih12 hf hLoc ⟨o10, o9⟩).1)
-      (fun ht => (ih13 ht hLoc ⟨o7, o8⟩).1) (fun hf => (ih14 hf hLoc ⟨o8, o7⟩).1), trivial⟩
+    exact ⟨(restrict_convEta_arm hLoc hl hn ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14).1, trivial⟩
   | convEtaR _ _ h3 _ _ _ _ h8 h9 h10 h11 h12 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14 =>
     intro hLoc ⟨hn, hl⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hn
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc hl
-    obtain ⟨d4, o4⟩ := ih4 hLoc o2
-    obtain ⟨d7, o7⟩ := ih7 hLoc ⟨hl, inBaseVal_rigidVar o3⟩
-    obtain ⟨d8, o8⟩ := ih8 hLoc ⟨hn, inBaseVal_rigidVar o3⟩
-    obtain ⟨d9, o9⟩ := ih9 (localsInBase_rescope hLoc) ⟨inBaseEnv_push hl.2.2 (inBaseVal_rigidVar o3), hl.2.1⟩
-    obtain ⟨d10, o10⟩ := ih10 (localsInBase_rescope hLoc) o8
-    exact ⟨.convEtaR d1 d2 h3 d3 d4
-      (fun ht => (ih5 ht hLoc ⟨o3, o4⟩).1) (fun hf => (ih6 hf hLoc ⟨o4, o3⟩).1)
-      h8 h9 h10 h11 h12 d7 d8 d9 d10
-      (fun ht => (ih11 ht hLoc ⟨o9, o10⟩).1) (fun hf => (ih12 hf hLoc ⟨o10, o9⟩).1)
-      (fun ht => (ih13 ht hLoc ⟨o7, o8⟩).1) (fun hf => (ih14 hf hLoc ⟨o8, o7⟩).1), trivial⟩
+    exact ⟨(restrict_convEta_arm hLoc hl hn ih1 ih2 h3 ih3 ih4 ih5 ih6 h8 h9 h10 h11 h12 ih7 ih8 ih9 ih10 ih11 ih12 ih13 ih14).2, trivial⟩
   | convNatL h1 _ ih =>
     intro hLoc ⟨_, hn⟩
-    obtain ⟨h10, o1⟩ := hNatCtorP _ _ h1
-    exact ⟨.convNatL h10 (ih hLoc ⟨o1, hn⟩).1, trivial⟩
+    have p := hNatCtorP _ _ h1
+    exact ⟨.convNatL p.1 (ih hLoc ⟨p.2, hn⟩).1, trivial⟩
   | convNatR h1 _ ih =>
     intro hLoc ⟨hn, _⟩
-    obtain ⟨h10, o1⟩ := hNatCtorP _ _ h1
-    exact ⟨.convNatR h10 (ih hLoc ⟨hn, o1⟩).1, trivial⟩
+    have p := hNatCtorP _ _ h1
+    exact ⟨.convNatR p.1 (ih hLoc ⟨hn, p.2⟩).1, trivial⟩
   | convStrL _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hs, hn⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hs
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.convStrL d1 d2 (ih3 hLoc ⟨o2, hn⟩).1, trivial⟩
+    have p_d1 := ih1 hLoc hs
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.convStrL p_d1.1 p_d2.1 (ih3 hLoc ⟨p_d2.2, hn⟩).1, trivial⟩
   | convStrR _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hn, hs⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hs
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.convStrR d1 d2 (ih3 hLoc ⟨hn, o2⟩).1, trivial⟩
+    have p_d1 := ih1 hLoc hs
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.convStrR p_d1.1 p_d2.1 (ih3 hLoc ⟨hn, p_d2.2⟩).1, trivial⟩
   | convStructEta _ ih => intro hLoc hxy; exact ⟨.convStructEta (ih hLoc hxy).1, trivial⟩
   | convStructEtaR _ ih => intro hLoc ⟨hx, hy⟩; exact ⟨.convStructEtaR (ih hLoc ⟨hy, hx⟩).1, trivial⟩
   | convUnit h1 h2 _ _ h5 h6 h7 h8 h9 h10 h11 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc hy
-    exact ⟨.convUnit h1 h2 d1 d2 h5 h6 h7 h8 h9 h10 h11 d3
-      (fun ht => (ih4 ht hLoc ⟨o2, o3⟩).1) (fun hf => (ih5 hf hLoc ⟨o3, o2⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc hy
+    exact ⟨.convUnit h1 h2 p_d1.1 p_d2.1 h5 h6 h7 h8 h9 h10 h11 p_d3.1
+      (fun ht => (ih4 ht hLoc ⟨p_d2.2, p_d3.2⟩).1) (fun hf => (ih5 hf hLoc ⟨p_d3.2, p_d2.2⟩).1), trivial⟩
   | etaConv h1 h2 h3 h4 h5 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, o2⟩ := ih2 hLoc hy
-    exact ⟨.etaConv h1 h2 h3 h4 h5 d1 d2 (fun ht => (ih3 ht hLoc ⟨o1, o2⟩).1) (fun hf => (ih4 hf hLoc ⟨o2, o1⟩).1)
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc hy
+    exact ⟨.etaConv h1 h2 h3 h4 h5 p_d1.1 p_d2.1 (fun ht => (ih3 ht hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun hf => (ih4 hf hLoc ⟨p_d2.2, p_d1.2⟩).1)
       (ih5 hLoc ⟨hx, inBaseList_drop _ hy.2⟩).1, trivial⟩
   | etaConvFieldsNil => intro _ _; exact ⟨.etaConvFieldsNil, trivial⟩
   | etaConvFieldsCons _ _ _ _ ih1 ih2 ih3 ih4 =>
     intro hLoc ⟨hx, ha, hrest⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    exact ⟨.etaConvFieldsCons d1 (fun ht => (ih2 ht hLoc ⟨o1, ha⟩).1) (fun hf => (ih3 hf hLoc ⟨ha, o1⟩).1)
+    have p_d1 := ih1 hLoc hx
+    exact ⟨.etaConvFieldsCons p_d1.1 (fun ht => (ih2 ht hLoc ⟨p_d1.2, ha⟩).1) (fun hf => (ih3 hf hLoc ⟨ha, p_d1.2⟩).1)
       (ih4 hLoc ⟨hx, hrest⟩).1, trivial⟩
   | spinesNil => intro _ _; exact ⟨.spinesNil, trivial⟩
   | spinesApp _ _ _ ih1 ih2 ih3 =>
@@ -2144,19 +2245,19 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     exact ⟨.spinesAbsent (ih1 hLoc ⟨hh, hxs', hys'⟩).1 h2 (hAbsentDown _ _ h3), trivial⟩
   | sigArg h1 _ _ ih1 ih2 =>
     intro hLoc _
-    obtain ⟨d1, o1⟩ := ih1 hLoc trivial
-    exact ⟨.sigArg h1 d1 (ih2 hLoc o1).1, trivial⟩
+    have p_d1 := ih1 hLoc trivial
+    exact ⟨.sigArg h1 p_d1.1 (ih2 hLoc p_d1.2).1, trivial⟩
   | teleHere _ h2 _ _ h5 ih1 ih2 ih3 =>
     intro hLoc hT
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.teleHere d1 h2 d2 (ih3 hLoc o2).1 h5, trivial⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.teleHere p_d1.1 h2 p_d2.1 (ih3 hLoc p_d2.2).1 h5, trivial⟩
   | teleNext h1 _ h3 _ h5 h6 _ _ ih1 ih2 ih3 ih4 =>
     intro hLoc hT
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨o1, inBaseVal_rigidVar o2⟩
-    exact ⟨.teleNext h1 d1 h3 d2 h5 h6 d3 (ih4 hLoc o3).1, trivial⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d2.2⟩
+    exact ⟨.teleNext h1 p_d1.1 h3 p_d2.1 h5 h6 p_d3.1 (ih4 hLoc p_d3.2).1, trivial⟩
   | congRefl => intro _ _; exact ⟨.congRefl, trivial⟩
   | congClosure h1 => intro _ ⟨hx, hy⟩; exact ⟨.congClosure (hSameClosureDown _ _ hx hy h1), trivial⟩
   | congConv _ _ ih1 ih2 =>
@@ -2164,15 +2265,15 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     exact ⟨.congConv (fun ht => (ih1 ht hLoc ⟨hx, hy⟩).1) (fun hf => (ih2 hf hLoc ⟨hy, hx⟩).1), trivial⟩
   | congOfBody _ ih => intro hLoc hxy; exact ⟨.congOfBody (ih hLoc hxy).1, trivial⟩
   | congNeutral h1 _ ih =>
-    intro hLoc ⟨hx, hy⟩; exact ⟨.congNeutral (hSameHeadDown _ _ h1) (ih hLoc ⟨hx.2, hy.2⟩).1, trivial⟩
+    intro hLoc ⟨hx, hy⟩; exact ⟨.congNeutral h1 (ih hLoc ⟨hx.2, hy.2⟩).1, trivial⟩
   | congPi _ _ _ _ h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, o2⟩ := ih2 hLoc hy
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hx, inBaseVal_rigidVar o1⟩
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨hy, inBaseVal_rigidVar o1⟩
-    exact ⟨.congPi d1 d2 (fun ht => (ih3 ht hLoc ⟨o1, o2⟩).1) (fun hf => (ih4 hf hLoc ⟨o2, o1⟩).1)
-      h5 h6 h7 h8 d5 d6 (fun ht => (ih7 ht hLoc ⟨o5, o6⟩).1) (fun hf => (ih8 hf hLoc ⟨o6, o5⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc hy
+    have p_d5 := ih5 hLoc ⟨hx, inBaseVal_rigidVar p_d1.2⟩
+    have p_d6 := ih6 hLoc ⟨hy, inBaseVal_rigidVar p_d1.2⟩
+    exact ⟨.congPi p_d1.1 p_d2.1 (fun ht => (ih3 ht hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun hf => (ih4 hf hLoc ⟨p_d2.2, p_d1.2⟩).1)
+      h5 h6 h7 h8 p_d5.1 p_d6.1 (fun ht => (ih7 ht hLoc ⟨p_d5.2, p_d6.2⟩).1) (fun hf => (ih8 hf hLoc ⟨p_d6.2, p_d5.2⟩).1), trivial⟩
   | congArgsNil => intro _ _; exact ⟨.congArgsNil, trivial⟩
   | congArgsCons _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨⟨hx, hxs⟩, ⟨hy, hys⟩⟩
@@ -2181,43 +2282,43 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
   | congBodyRefl => intro _ _; exact ⟨.congBodyRefl, trivial⟩
   | congBodyClosure h1 => intro _ ⟨hx, hy⟩; exact ⟨.congBodyClosure (hSameClosureDown _ _ hx hy h1), trivial⟩
   | congBodyNeutral h1 _ ih =>
-    intro hLoc ⟨hx, hy⟩; exact ⟨.congBodyNeutral (hSameHeadDown _ _ h1) (ih hLoc ⟨hx.2, hy.2⟩).1, trivial⟩
+    intro hLoc ⟨hx, hy⟩; exact ⟨.congBodyNeutral h1 (ih hLoc ⟨hx.2, hy.2⟩).1, trivial⟩
   | congBodyProj _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hx, hy⟩
     exact ⟨.congBodyProj (fun ht => (ih1 ht hLoc ⟨hx.1, hy.1⟩).1) (fun hf => (ih2 hf hLoc ⟨hy.1, hx.1⟩).1)
       (ih3 hLoc ⟨hx.2, hy.2⟩).1, trivial⟩
   | congBodyLam _ _ _ _ h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro hLoc ⟨hx, hy⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hx
-    obtain ⟨d2, o2⟩ := ih2 hLoc hy
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hx, inBaseVal_rigidVar o1⟩
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨hy, inBaseVal_rigidVar o1⟩
-    exact ⟨.congBodyLam d1 d2 (fun ht => (ih3 ht hLoc ⟨o1, o2⟩).1) (fun hf => (ih4 hf hLoc ⟨o2, o1⟩).1)
-      h5 h6 h7 h8 d5 d6 (fun ht => (ih7 ht hLoc ⟨o5, o6⟩).1) (fun hf => (ih8 hf hLoc ⟨o6, o5⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc hx
+    have p_d2 := ih2 hLoc hy
+    have p_d5 := ih5 hLoc ⟨hx, inBaseVal_rigidVar p_d1.2⟩
+    have p_d6 := ih6 hLoc ⟨hy, inBaseVal_rigidVar p_d1.2⟩
+    exact ⟨.congBodyLam p_d1.1 p_d2.1 (fun ht => (ih3 ht hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun hf => (ih4 hf hLoc ⟨p_d2.2, p_d1.2⟩).1)
+      h5 h6 h7 h8 p_d5.1 p_d6.1 (fun ht => (ih7 ht hLoc ⟨p_d5.2, p_d6.2⟩).1) (fun hf => (ih8 hf hLoc ⟨p_d6.2, p_d5.2⟩).1), trivial⟩
   | congBodyPi _ ih => intro hLoc hxy; exact ⟨.congBodyPi (ih hLoc hxy).1, trivial⟩
   | domLam _ ih =>
-    intro hLoc hv; obtain ⟨d, o⟩ := ih hLoc ⟨hv.2.2, hv.1⟩; exact ⟨.domLam d, o⟩
+    intro hLoc hv; have p := ih hLoc ⟨hv.2.2, hv.1⟩; exact ⟨.domLam p.1, p.2⟩
   | domPi _ ih =>
-    intro hLoc hv; obtain ⟨d, o⟩ := ih hLoc ⟨hv.2.2, hv.1⟩; exact ⟨.domPi d, o⟩
+    intro hLoc hv; have p := ih hLoc ⟨hv.2.2, hv.1⟩; exact ⟨.domPi p.1, p.2⟩
   | domLamType => intro _ hv; exact ⟨.domLamType, hv.1⟩
   | constType h1 h2 h3 _ ih =>
     intro hLoc _
     have hσ0 : InBaseEnv N _ := inBaseEnv_of_isRoot h3
-    obtain ⟨d, o⟩ := ih hLoc ⟨hσ0, hDeclTyLt _ _ h1⟩
-    exact ⟨.constType h1 h2 h3 d, o⟩
+    have p_d := ih hLoc ⟨hσ0, hDeclTyLt _ _ h1⟩
+    exact ⟨.constType h1 h2 h3 p_d.1, p_d.2⟩
   | headRigid => intro _ hh; exact ⟨.headRigid, hh⟩
   | headLoc => intro _ hh; exact ⟨.headLoc, hh.1⟩
   | headConst h1 h2 h3 _ ih =>
-    intro hLoc _; obtain ⟨d, o⟩ := ih hLoc trivial; exact ⟨.headConst h1 h2 h3 d, o⟩
+    intro hLoc _; have p := ih hLoc trivial; exact ⟨.headConst h1 h2 h3 p.1, p.2⟩
   | headProj _ _ ih1 ih2 =>
     intro hLoc hh
-    obtain ⟨d1, o1⟩ := ih1 hLoc hh
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨hh, o1⟩
-    exact ⟨.headProj d1 d2, o2⟩
+    have p_d1 := ih1 hLoc hh
+    have p_d2 := ih2 hLoc ⟨hh, p_d1.2⟩
+    exact ⟨.headProj p_d1.1 p_d2.1, p_d2.2⟩
   | inferBound h1 h2 _ ih =>
     intro hLoc ⟨hσ, he⟩
-    obtain ⟨d, o⟩ := ih hLoc (inBaseEnv_cell hσ h2)
-    exact ⟨.inferBound (hNodeDown he h1) h2 d, o⟩
+    have p_d := ih hLoc (inBaseEnv_cell hσ h2)
+    exact ⟨.inferBound (hNodeDown he h1) h2 p_d.1, p_d.2⟩
   | inferFree h1 h2 h3 =>
     intro hLoc ⟨_, he⟩
     exact ⟨.inferFree (hNodeDown he h1) h2 h3, (hLoc _ _ h2).1⟩
@@ -2231,228 +2332,221 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     intro hLoc ⟨_, he⟩
     have h10 := hNodeDown he h1
     have husLt := hConstLvls h10
-    obtain ⟨d, o⟩ := ih hLoc trivial
+    have p_d := ih hLoc trivial
     exact ⟨.inferConst h10 (hArgsDown husLt h2) h3 h4
       (fun hg => ⟨(h5 hg).1, (h5 hg).2.1, fun hns j hj => hLvlUsesDown ((h5 hg).2.2 hns j hj) (husLt j hj)⟩)
-      d, o⟩
+      p_d.1, p_d.2⟩
   | inferNat h1 h2 h3 =>
     intro _ ⟨_, he⟩
-    obtain ⟨hn3, hb3⟩ := hNamedP _ _ _ h3
-    exact ⟨.inferNat (hNodeDown he h1) (hResSafeP _ _ h2) hn3, hb3⟩
+    have p3 := hNamedP _ _ _ h3
+    exact ⟨.inferNat (hNodeDown he h1) h2 p3.1, p3.2⟩
   | inferStr h1 _ ih =>
     intro hLoc ⟨_, he⟩
-    obtain ⟨d, o⟩ := ih hLoc he
-    exact ⟨.inferStr (hNodeDown he h1) d, o⟩
+    have p_d := ih hLoc he
+    exact ⟨.inferStr (hNodeDown he h1) p_d.1, p_d.2⟩
   | appIOUses h1 _ _ h4 _ _ ih1 ih2 ih3 ih4 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hσ, hch.2⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨o2, o3⟩
-    exact ⟨.appIOUses h10 d1 d2 h4 d3 d4, o4⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨hσ, hch.2⟩
+    have p_d4 := ih4 hLoc ⟨p_d2.2, p_d3.2⟩
+    exact ⟨.appIOUses h10 p_d1.1 p_d2.1 h4 p_d3.1 p_d4.1, p_d4.2⟩
   | appIOAvoids h1 _ _ h4 h5 _ ih1 ih2 ih3 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨o2, trivial⟩
-    exact ⟨.appIOAvoids h10 d1 d2 h4 (hPiAvoidsDown _ o2 h5) d3, o3⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨p_d2.2, trivial⟩
+    exact ⟨.appIOAvoids h10 p_d1.1 p_d2.1 h4 (hPiAvoidsDown _ p_d2.2 h5) p_d3.1, p_d3.2⟩
   | appFullUses h1 _ _ h4 _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc o2
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨hσ, hch.2⟩
-    obtain ⟨d7, o7⟩ := ih7 hLoc ⟨hσ, hch.2⟩
-    obtain ⟨d8, o8⟩ := ih8 hLoc ⟨o2, o7⟩
-    exact ⟨.appFullUses h10 d1 d2 h4 d3 d4
-      (fun ht => (ih5 ht hLoc ⟨o3, o4⟩).1) (fun hf => (ih6 hf hLoc ⟨o4, o3⟩).1) d7 d8, o8⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc ⟨hσ, hch.2⟩
+    have p_d7 := ih7 hLoc ⟨hσ, hch.2⟩
+    have p_d8 := ih8 hLoc ⟨p_d2.2, p_d7.2⟩
+    exact ⟨.appFullUses h10 p_d1.1 p_d2.1 h4 p_d3.1 p_d4.1
+      (fun ht => (ih5 ht hLoc ⟨p_d3.2, p_d4.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d4.2, p_d3.2⟩).1) p_d7.1 p_d8.1, p_d8.2⟩
   | appFullAvoids h1 _ _ h4 _ _ _ _ h9 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc o2
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨hσ, hch.2⟩
-    obtain ⟨d7, o7⟩ := ih7 hLoc ⟨o2, trivial⟩
-    exact ⟨.appFullAvoids h10 d1 d2 h4 d3 d4
-      (fun ht => (ih5 ht hLoc ⟨o3, o4⟩).1) (fun hf => (ih6 hf hLoc ⟨o4, o3⟩).1)
-      (hPiAvoidsDown _ o2 h9) d7, o7⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc ⟨hσ, hch.2⟩
+    have p_d7 := ih7 hLoc ⟨p_d2.2, trivial⟩
+    exact ⟨.appFullAvoids h10 p_d1.1 p_d2.1 h4 p_d3.1 p_d4.1
+      (fun ht => (ih5 ht hLoc ⟨p_d3.2, p_d4.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d4.2, p_d3.2⟩).1)
+      (hPiAvoidsDown _ p_d2.2 h9) p_d7.1, p_d7.2⟩
   | appFullLamClosed h1 h2 _ _ _ h6 h7 _ _ _ _ h12 ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
     have h20 := hNodeDown hch.1 h2
     have hch2 := hChildren h20
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch2.1⟩
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hσ, hch2.1⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar o3), hch2.2⟩
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hσ, hch.2⟩
-    exact ⟨.appFullLamClosed h10 h20 d1 d2 d3 h6 h7 d4 d5
-      (fun ht => (ih6 ht hLoc ⟨o3, o5⟩).1) (fun hf => (ih7 hf hLoc ⟨o5, o3⟩).1) h12, o4⟩
+    exact restrict_appFullLamClosed_arm hLoc hσ h10 h20 hch.2 hch2.1 hch2.2 ih1 ih2 ih3 h6 h7 ih4 ih5 ih6 ih7 h12
   | inferAgree h1 h2 _ ih =>
     intro hLoc ⟨hσ, he⟩
-    obtain ⟨d, o⟩ := ih hLoc ⟨inBaseEnv_restricts hσ h2, he⟩
-    exact ⟨.inferAgree (hAgreeDown _ _ _ he h1) h2 d, o⟩
+    have p_d := ih hLoc ⟨inBaseEnv_restricts hσ h2, he⟩
+    exact ⟨.inferAgree (hAgreeDown _ _ _ he h1) h2 p_d.1, p_d.2⟩
   | lamIO h1 _ h3 h4 ih =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d, o⟩ := ih hLoc ⟨hσ, hch.1⟩
-    exact ⟨.lamIO h10 d (hAgreeDown _ _ _ he h3) h4, ⟨o, hch.2, inBaseEnv_restricts hσ h4⟩⟩
+    have p_d := ih hLoc ⟨hσ, hch.1⟩
+    exact ⟨.lamIO h10 p_d.1 (hAgreeDown _ _ _ he h3) h4, ⟨p_d.2, hch.2, inBaseEnv_restricts hσ h4⟩⟩
   | lamFull h1 _ _ _ h5 h6 _ h8 h9 ih1 ih2 ih3 ih4 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d4, _⟩ := ih4 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar o3), hch.2⟩
-    exact ⟨.lamFull h10 d1 d2 d3 h5 h6 d4 (hAgreeDown _ _ _ he h8) h9,
-      ⟨o3, hch.2, inBaseEnv_restricts hσ h9⟩⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨hσ, hch.1⟩
+    have p_d4 := ih4 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar p_d3.2), hch.2⟩
+    exact ⟨.lamFull h10 p_d1.1 p_d2.1 p_d3.1 h5 h6 p_d4.1 (hAgreeDown _ _ _ he h8) h9,
+      ⟨p_d3.2, hch.2, inBaseEnv_restricts hσ h9⟩⟩
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar o3), hch.2⟩
-    obtain ⟨d5, _⟩ := ih5 hLoc o4
-    exact ⟨.inferPi h10 d1 d2 d3 h5 h6 d4 d5, trivial⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨hσ, hch.1⟩
+    have p_d4 := ih4 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar p_d3.2), hch.2⟩
+    have p_d5 := ih5 hLoc p_d4.2
+    exact ⟨.inferPi h10 p_d1.1 p_d2.1 p_d3.1 h5 h6 p_d4.1 p_d5.1, trivial⟩
   | letIO h1 _ _ ih1 ih2 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.2.1⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨inBaseEnv_push hσ o1, hch.2.2⟩
-    exact ⟨.letIO h10 d1 d2, o2⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.2.1⟩
+    have p_d2 := ih2 hLoc ⟨inBaseEnv_push hσ p_d1.2, hch.2.2⟩
+    exact ⟨.letIO h10 p_d1.1 p_d2.1, p_d2.2⟩
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hσ, hch.2.1⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨hσ, hch.1⟩
-    obtain ⟨d7, o7⟩ := ih7 hLoc ⟨hσ, hch.2.1⟩
-    obtain ⟨d8, o8⟩ := ih8 hLoc ⟨inBaseEnv_push hσ o7, hch.2.2⟩
-    exact ⟨.letFull h10 d1 d2 d3 d4
-      (fun ht => (ih5 ht hLoc ⟨o4, o3⟩).1) (fun hf => (ih6 hf hLoc ⟨o3, o4⟩).1) d7 d8, o8⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨hσ, hch.2.1⟩
+    have p_d4 := ih4 hLoc ⟨hσ, hch.1⟩
+    have p_d7 := ih7 hLoc ⟨hσ, hch.2.1⟩
+    have p_d8 := ih8 hLoc ⟨inBaseEnv_push hσ p_d7.2, hch.2.2⟩
+    exact ⟨.letFull h10 p_d1.1 p_d2.1 p_d3.1 p_d4.1
+      (fun ht => (ih5 ht hLoc ⟨p_d4.2, p_d3.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d3.2, p_d4.2⟩).1) p_d7.1 p_d8.1, p_d8.2⟩
   | inferProj h1 _ _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
     have hch := hChildren h10
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨hσ, hch⟩
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨o2, o1⟩
-    exact ⟨.inferProj h10 d1 d2 d3, o3⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch⟩
+    have p_d2 := ih2 hLoc ⟨hσ, hch⟩
+    have p_d3 := ih3 hLoc ⟨p_d2.2, p_d1.2⟩
+    exact ⟨.inferProj h10 p_d1.1 p_d2.1 p_d3.1, p_d3.2⟩
   | ioOfFull _ ih =>
-    intro hLoc h; obtain ⟨d, o⟩ := ih (localsInBase_rescope hLoc) h; exact ⟨.ioOfFull d, o⟩
+    intro hLoc h; have p := ih (localsInBase_rescope hLoc) h; exact ⟨.ioOfFull p.1, p.2⟩
   | vSortIO => intro _ _; exact ⟨.vSortIO, trivial⟩
   | vSortFull h1 => intro _ _; exact ⟨.vSortFull h1, trivial⟩
   | vNat h1 h2 =>
-    intro _ _; obtain ⟨hn2, hb2⟩ := hNamedP _ _ _ h2; exact ⟨.vNat (hResSafeP _ _ h1) hn2, hb2⟩
-  | vStr _ ih => intro hLoc h; obtain ⟨d, o⟩ := ih hLoc h; exact ⟨.vStr d, o⟩
+    intro _ _; have p2 := hNamedP _ _ _ h2; exact ⟨.vNat h1 p2.1, p2.2⟩
+  | vStr _ ih => intro hLoc h; have p := ih hLoc h; exact ⟨.vStr p.1, p.2⟩
   | vLamIO _ ih =>
-    intro hLoc hv; obtain ⟨d, o⟩ := ih hLoc hv; exact ⟨.vLamIO d, ⟨o, hv.2.1, hv.2.2⟩⟩
+    intro hLoc hv; have p := ih hLoc hv; exact ⟨.vLamIO p.1, ⟨p.2, hv.2.1, hv.2.2⟩⟩
   | vLamFull _ _ _ h4 h5 _ ih1 ih2 ih3 ih4 =>
     intro hLoc hv
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hv.2.2, hv.1⟩
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc hv
-    obtain ⟨d4, _⟩ := ih4 hLoc ⟨inBaseEnv_push hv.2.2 (inBaseVal_rigidVar o3), hv.2.1⟩
-    exact ⟨.vLamFull d1 d2 d3 h4 h5 d4, ⟨o3, hv.2.1, hv.2.2⟩⟩
+    have p_d1 := ih1 hLoc ⟨hv.2.2, hv.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc hv
+    have p_d4 := ih4 hLoc ⟨inBaseEnv_push hv.2.2 (inBaseVal_rigidVar p_d3.2), hv.2.1⟩
+    exact ⟨.vLamFull p_d1.1 p_d2.1 p_d3.1 h4 h5 p_d4.1, ⟨p_d3.2, hv.2.1, hv.2.2⟩⟩
   | vPiIO h1 _ ih => intro hLoc hv; exact ⟨.vPiIO h1 (ih hLoc hv).1, trivial⟩
   | vPiFull _ _ _ h4 h5 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc hv
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hv.2.2, hv.1⟩
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc hv
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨inBaseEnv_push hv.2.2 (inBaseVal_rigidVar o3), hv.2.1⟩
-    obtain ⟨d5, _⟩ := ih5 hLoc o4
-    exact ⟨.vPiFull d1 d2 d3 h4 h5 d4 d5, trivial⟩
+    have p_d1 := ih1 hLoc ⟨hv.2.2, hv.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc hv
+    have p_d4 := ih4 hLoc ⟨inBaseEnv_push hv.2.2 (inBaseVal_rigidVar p_d3.2), hv.2.1⟩
+    have p_d5 := ih5 hLoc p_d4.2
+    exact ⟨.vPiFull p_d1.1 p_d2.1 p_d3.1 h4 h5 p_d4.1 p_d5.1, trivial⟩
   | vLamTypeFull _ _ h3 h4 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc hv
-    obtain ⟨d1, o1⟩ := ih1 hLoc hv.1
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hv, inBaseVal_rigidVar hv.1⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc o3
-    obtain ⟨d5, _⟩ := ih5 hLoc o4
-    exact ⟨.vLamTypeFull d1 d2 h3 h4 d3 d4 d5, trivial⟩
+    have p_d1 := ih1 hLoc hv.1
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨hv, inBaseVal_rigidVar hv.1⟩
+    have p_d4 := ih4 hLoc p_d3.2
+    have p_d5 := ih5 hLoc p_d4.2
+    exact ⟨.vLamTypeFull p_d1.1 p_d2.1 h3 h4 p_d3.1 p_d4.1 p_d5.1, trivial⟩
   | vNeutral _ _ ih1 ih2 =>
     intro hLoc hv
-    obtain ⟨d1, o1⟩ := ih1 hLoc hv.1
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨inBaseVal_bare hv.1, o1, hv.2⟩
-    exact ⟨.vNeutral d1 d2, o2⟩
+    have p_d1 := ih1 hLoc hv.1
+    have p_d2 := ih2 hLoc ⟨inBaseVal_bare hv.1, p_d1.2, hv.2⟩
+    exact ⟨.vNeutral p_d1.1 p_d2.1, p_d2.2⟩
   | vtypeVariant h1 _ ih =>
     intro hLoc hv
-    have h10 : TagVariant W₀.ClassFits _ _ := tagRel_imp hClassFitsEq h1
-    obtain ⟨d, o⟩ := ih hLoc (inBaseVal_tagVariant h1 hv)
-    exact ⟨.vtypeVariant h10 d, o⟩
+    have p_d := ih hLoc (inBaseVal_tagVariant h1 hv)
+    exact ⟨.vtypeVariant h1 p_d.1, p_d.2⟩
   | vtypeIOOfFull _ ih =>
-    intro hLoc hv; obtain ⟨d, o⟩ := ih (localsInBase_rescope hLoc) hv; exact ⟨.vtypeIOOfFull d, o⟩
+    intro hLoc hv; have p := ih (localsInBase_rescope hLoc) hv; exact ⟨.vtypeIOOfFull p.1, p.2⟩
   | spineNil => intro _ ⟨_, hT, _⟩; exact ⟨.spineNil, hT⟩
   | spineAppIO _ h2 _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hc, hT, ha, hargs⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨o1, ha⟩
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨inBaseVal_snocApp hc ha, o2, hargs⟩
-    exact ⟨.spineAppIO d1 h2 d2 d3, o3⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc ⟨p_d1.2, ha⟩
+    have p_d3 := ih3 hLoc ⟨inBaseVal_snocApp hc ha, p_d2.2, hargs⟩
+    exact ⟨.spineAppIO p_d1.1 h2 p_d2.1 p_d3.1, p_d3.2⟩
   | spineAppFull _ h2 _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro hLoc ⟨hc, hT, ha, hargs⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ha
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨o1, ha⟩
-    obtain ⟨d7, o7⟩ := ih7 hLoc ⟨inBaseVal_snocApp hc ha, o6, hargs⟩
-    exact ⟨.spineAppFull d1 h2 d2 d3
-      (fun ht => (ih4 ht hLoc ⟨o2, o3⟩).1) (fun hf => (ih5 hf hLoc ⟨o3, o2⟩).1) d6 d7, o7⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ha
+    have p_d6 := ih6 hLoc ⟨p_d1.2, ha⟩
+    have p_d7 := ih7 hLoc ⟨inBaseVal_snocApp hc ha, p_d6.2, hargs⟩
+    exact ⟨.spineAppFull p_d1.1 h2 p_d2.1 p_d3.1
+      (fun ht => (ih4 ht hLoc ⟨p_d2.2, p_d3.2⟩).1) (fun hf => (ih5 hf hLoc ⟨p_d3.2, p_d2.2⟩).1) p_d6.1 p_d7.1, p_d7.2⟩
   | instPi _ ih =>
     intro hLoc ⟨hp, ha⟩
-    obtain ⟨d, o⟩ := ih hLoc ⟨inBaseEnv_push hp.2.2 ha, hp.2.1⟩
-    exact ⟨.instPi d, o⟩
+    have p_d := ih hLoc ⟨inBaseEnv_push hp.2.2 ha, hp.2.1⟩
+    exact ⟨.instPi p_d.1, p_d.2⟩
   | instLamType _ ih =>
     intro hLoc ⟨hp, ha⟩
-    obtain ⟨d, o⟩ := ih hLoc ⟨inBaseEnv_push hp.2.2 ha, hp.2.1⟩
-    exact ⟨.instLamType d, o⟩
+    have p_d := ih hLoc ⟨inBaseEnv_push hp.2.2 ha, hp.2.1⟩
+    exact ⟨.instLamType p_d.1, p_d.2⟩
   | levelSort _ ih => intro hLoc hT; exact ⟨.levelSort (ih hLoc hT).1, trivial⟩
   | levelPi _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro hLoc hT
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, _⟩ := ih3 hLoc o2
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨o1, inBaseVal_rigidVar o2⟩
-    exact ⟨.levelPi d1 h2 d2 d3 h5 h6 d4 (ih5 hLoc o4).1, trivial⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc p_d2.2
+    have p_d4 := ih4 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d2.2⟩
+    exact ⟨.levelPi p_d1.1 h2 p_d2.1 p_d3.1 h5 h6 p_d4.1 (ih5 hLoc p_d4.2).1, trivial⟩
   | levelNeutral _ _ _ ih1 ih2 ih3 =>
     intro hLoc hT
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.levelNeutral d1 d2 (ih3 hLoc o2).1, trivial⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.levelNeutral p_d1.1 p_d2.1 (ih3 hLoc p_d2.2).1, trivial⟩
   | propSort _ ih => intro hLoc hT; exact ⟨.propSort (ih hLoc hT).1, trivial⟩
   | propPi _ h2 _ h4 h5 _ _ ih1 ih2 ih3 ih4 =>
     intro hLoc hT
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨o1, inBaseVal_rigidVar o2⟩
-    exact ⟨.propPi d1 h2 d2 h4 h5 d3 (ih4 hLoc o3).1, trivial⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨p_d1.2, inBaseVal_rigidVar p_d2.2⟩
+    exact ⟨.propPi p_d1.1 h2 p_d2.1 h4 h5 p_d3.1 (ih4 hLoc p_d3.2).1, trivial⟩
   | propYes _ _ _ h4 ih1 ih2 ih3 =>
     intro hLoc hT
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.propYes d1 d2 (ih3 hLoc o2).1 h4, trivial⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.propYes p_d1.1 p_d2.1 (ih3 hLoc p_d2.2).1 h4, trivial⟩
   | propNo _ _ _ h4 ih1 ih2 ih3 =>
     intro hLoc hT
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc o1
-    exact ⟨.propNo d1 d2 (ih3 hLoc o2).1 h4, trivial⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc p_d1.2
+    exact ⟨.propNo p_d1.1 p_d2.1 (ih3 hLoc p_d2.2).1 h4, trivial⟩
   | propGuardSkip => intro _ _; exact ⟨.propGuardSkip, trivial⟩
   | propGuardCheck _ ih => intro hLoc hD; exact ⟨.propGuardCheck (ih hLoc hD).1, trivial⟩
   | projPropIO => intro _ _; exact ⟨.projPropIO, trivial⟩
@@ -2460,56 +2554,50 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
   | projPropCheck h1 _ ih => intro hLoc hst; exact ⟨.projPropCheck (hProjOwnerDown _ _ h1) (ih hLoc hst).1, trivial⟩
   | projType _ h2 h3 h4 h5 h6 _ _ _ _ _ h12 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro hLoc ⟨hs, hst⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hst
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc trivial
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨o3, inBaseList_take _ o1.2⟩
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨hs, o4⟩
-    obtain ⟨d6, o6⟩ := ih6 hLoc o5
-    obtain ⟨d7, o7⟩ := ih7 hLoc o6
-    exact ⟨.projType d1 h2 h3 h4 h5 h6 d2 d3 d4 d5 d6 h12 d7 (ih8 hLoc o7).1, o7⟩
+    have p_d1 := ih1 hLoc hst
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc trivial
+    have p_d4 := ih4 hLoc ⟨p_d3.2, inBaseList_take _ p_d1.2.2⟩
+    have p_d5 := ih5 hLoc ⟨hs, p_d4.2⟩
+    have p_d6 := ih6 hLoc p_d5.2
+    have p_d7 := ih7 hLoc p_d6.2
+    exact ⟨.projType p_d1.1 h2 h3 h4 h5 h6 p_d2.1 p_d3.1 p_d4.1 p_d5.1 p_d6.1 h12 p_d7.1 (ih8 hLoc p_d7.2).1, p_d7.2⟩
   | projFieldsDone => intro _ ⟨_, hT⟩; exact ⟨.projFieldsDone, hT⟩
   | projFieldsUses h1 _ h3 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro hLoc ⟨hs, hT⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d4, o4⟩ := ih4 hLoc hs
-    obtain ⟨d5, o5⟩ := ih5 hLoc ⟨o1, o4⟩
-    obtain ⟨d6, o6⟩ := ih6 hLoc ⟨hs, o5⟩
-    exact ⟨.projFieldsUses h1 d1 h3
-      (fun hp => (ih2 hp hLoc o1).1)
-      (fun hp => (ih3 hp hLoc (ih2 hp hLoc o1).2).1) d4 d5 d6, o6⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d4 := ih4 hLoc hs
+    have p_d5 := ih5 hLoc ⟨p_d1.2, p_d4.2⟩
+    have p_d6 := ih6 hLoc ⟨hs, p_d5.2⟩
+    exact ⟨.projFieldsUses h1 p_d1.1 h3
+      (fun hp => (ih2 hp hLoc p_d1.2).1)
+      (fun hp => (ih3 hp hLoc (ih2 hp hLoc p_d1.2).2).1) p_d4.1 p_d5.1 p_d6.1, p_d6.2⟩
   | projFieldsAvoids h1 _ h3 h4 _ _ ih1 ih2 ih3 =>
     intro hLoc ⟨hs, hT⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc hT
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨o1, trivial⟩
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hs, o2⟩
-    exact ⟨.projFieldsAvoids h1 d1 h3 (hPiAvoidsDown _ o1 h4) d2 d3, o3⟩
+    have p_d1 := ih1 hLoc hT
+    have p_d2 := ih2 hLoc ⟨p_d1.2, trivial⟩
+    have p_d3 := ih3 hLoc ⟨hs, p_d2.2⟩
+    exact ⟨.projFieldsAvoids h1 p_d1.1 h3 (hPiAvoidsDown _ p_d1.2 h4) p_d2.1 p_d3.1, p_d3.2⟩
   | checkValueBase _ _ _ _ ih1 ih2 ih3 ih4 =>
     intro hLoc ⟨hσ, hv, ht⟩
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hv⟩
-    obtain ⟨d2, o2⟩ := ih2 hLoc ⟨hσ, ht⟩
-    exact ⟨.checkValueBase d1 d2 (fun h => (ih3 h hLoc ⟨o1, o2⟩).1) (fun h => (ih4 h hLoc ⟨o2, o1⟩).1), trivial⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hv⟩
+    have p_d2 := ih2 hLoc ⟨hσ, ht⟩
+    exact ⟨.checkValueBase p_d1.1 p_d2.1 (fun h => (ih3 h hLoc ⟨p_d1.2, p_d2.2⟩).1) (fun h => (ih4 h hLoc ⟨p_d2.2, p_d1.2⟩).1), trivial⟩
   | checkValueLamSame h1 h2 _ h4 h5 _ ih1 ih2 =>
     intro hLoc ⟨hσ, hv, ht⟩
     have h10 := hNodeDown hv h1
     have h20 := hNodeDown ht h2
     have hch1 := hChildren h10
     have hch2 := hChildren h20
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch1.1⟩
-    exact ⟨.checkValueLamSame h10 h20 d1 h4 h5 (ih2 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar o1), hch1.2, hch2.2⟩).1, trivial⟩
+    have p_d1 := ih1 hLoc ⟨hσ, hch1.1⟩
+    exact ⟨.checkValueLamSame h10 h20 p_d1.1 h4 h5 (ih2 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar p_d1.2), hch1.2, hch2.2⟩).1, trivial⟩
   | checkValueLamDiff h1 h2 h3 _ _ _ _ _ _ h10 h11 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     intro hLoc ⟨hσ, hv, ht⟩
     have h10' := hNodeDown hv h1
     have h20' := hNodeDown ht h2
     have hch1 := hChildren h10'
     have hch2 := hChildren h20'
-    obtain ⟨d1, o1⟩ := ih1 hLoc ⟨hσ, hch1.1⟩
-    obtain ⟨d2, _⟩ := ih2 hLoc o1
-    obtain ⟨d3, o3⟩ := ih3 hLoc ⟨hσ, hch1.1⟩
-    obtain ⟨d4, o4⟩ := ih4 hLoc ⟨hσ, hch2.1⟩
-    exact ⟨.checkValueLamDiff h10' h20' h3 d1 d2 d3 d4
-      (fun h => (ih5 h hLoc ⟨o3, o4⟩).1) (fun h => (ih6 h hLoc ⟨o4, o3⟩).1)
-      h10 h11 (ih7 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar o3), hch1.2, hch2.2⟩).1, trivial⟩
+    exact restrict_checkValueLamDiff_arm hLoc hσ h10' h20' hch1.1 hch1.2 hch2.1 hch2.2 h3 ih1 ih2 ih3 ih4 ih5 ih6 h10 h11 ih7
 
 private theorem stringTypeSchema_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
@@ -2777,10 +2865,5 @@ theorem store_release_values_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.
       (signaturesOK_init_restrict_arenas hok0 hlw0 hE0 hxN hxL hinv1.signatures),
     hctx, hsig, hnat, hgen⟩
 
-#print axioms builtins_validate_priv_ext
-#print axioms staticWorld_extends_of_priv_ext
-#print axioms derives_restrict_arenas
-#print axioms store_clear_restrict_arenas
-#print axioms store_release_values_restrict_arenas
 
 end Layered.Check

@@ -207,12 +207,12 @@ theorem index_mut_back_len {α : Type} {s : Slice α} {i : Usize} {x : α} {back
 theorem gdite_pos {σ : Signature} {I : Type} {In Out : I → Type} {β : Type} {cc : ∀ i, In i → Core σ (Out i)}
     {q : Cursor σ} {p : Prop} [Decidable p] {t : p → MBody σ I In Out β} {e : ¬p → MBody σ I In Out β} (hp : p) :
     (dite p t e).evalWith cc (dite p t e).entry q = (t hp).evalWith cc (t hp).entry q := by
-  rw [dif_pos hp]
+  rw [dite_eq_left hp]
 
 theorem gdite_neg {σ : Signature} {I : Type} {In Out : I → Type} {β : Type} {cc : ∀ i, In i → Core σ (Out i)}
     {q : Cursor σ} {p : Prop} [Decidable p] {t : p → MBody σ I In Out β} {e : ¬p → MBody σ I In Out β} (hp : ¬p) :
     (dite p t e).evalWith cc (dite p t e).entry q = (e hp).evalWith cc (e hp).entry q := by
-  rw [dif_neg hp]
+  rw [dite_eq_right hp]
 
 /-- A fine `Arc::get_mut` reply obeys the fine row: a unique borrow is the payload with the identity writeback, and a
 shared one writes the payload back. -/
@@ -323,7 +323,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -691,7 +691,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -1059,7 +1059,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -1427,7 +1427,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -1795,7 +1795,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -2163,7 +2163,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -2531,7 +2531,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -2899,7 +2899,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -3267,7 +3267,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -3635,7 +3635,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -4003,7 +4003,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -4371,7 +4371,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -4739,7 +4739,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -5107,7 +5107,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -5475,7 +5475,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -5843,7 +5843,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -6211,7 +6211,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -6579,7 +6579,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -6947,7 +6947,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 
@@ -7315,7 +7315,7 @@ theorem cacheNew_layout {image len} {q rest : Cursor Generated.signature} {c}
   refine ⟨⟨hm_parked, hnp_val, ?_⟩, rfl, rfl⟩
   change v.val.length = _
   rw [hv_len, hnew]
-  show 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
+  change 0 + (num_super.val - (0#usize : Usize).val) = (num_pages.val + 63) / 64
   rw [h0, hns_val]
   omega
 

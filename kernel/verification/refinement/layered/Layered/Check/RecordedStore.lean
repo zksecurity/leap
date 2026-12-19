@@ -3,7 +3,7 @@ import Layered.Check.GenerateInnerOk
 /-!
 # The recorded store
 
-`take_package_store` (`parse.rs`) reads the context, moves the package verdicts into a fresh store selected for it and records the receipts of the visible operations. From an entry whose receipts hold, the store it takes satisfies the store invariant in the static world of the recorded terms at the input's context.
+Store invariants for the static world of a captured context, including transport through environment growth.
 -/
 
 set_option autoImplicit false
@@ -35,24 +35,10 @@ theorem storeInv_of_guard {s : nbe.Store} {ev : env.Environment}
   have h0 := guard (worldWithoutNative W) ev (fun _ _ _ _ _ hop => by cases hop)
   exact ⟨vs0, h0.mono_world_with_native (worldWithoutNative_extends W) (fun _ _ hm => by simp [hent] at hm)⟩
 
-/-- The store `take_package_store` returns satisfies the store invariant at the input's context. -/
-theorem take_package_store_inv (vf : VerifierFrame) {inp out : parse.Input} {store : nbe.Store}
-    {rows : U32 → Option env.Decl}
-    (hs : StoreOK inp.t.u.levels inp.t.scope) (hl : LevelArenaWF inp.t.u.levels) (hi : InstOK inp.t)
-    (live : EnvOK inp.t inp.env inp.context rows) (cached : CachedContextOK inp)
-    (closed : DeclsClosed inp.t inp.env) (names : NameMapTotal inp.env) (route : SpellingRouteTotal inp)
-    (checks : HolderOK inp.t inp.env inp.package_verdicts.1 inp.package_verdicts.2)
-    (base : HolderOK inp.t inp.env inp.base_verdicts.1 inp.base_verdicts.2)
-    (h : parse.Input.take_package_store inp = Result.ok (store, out)) :
-    inp.context.live = false ∧ EnvOK out.t inp.env inp.context rows ∧
-      VerdictsOK out.t inp.env inp.context store.native ∧
-      ∃ G, StoreInv (staticWorld out.t inp.env inp.context inp.context.known) G store inp.env := by
-  sorry
-
 /-- The declarations of a static world are its rows. -/
 theorem staticWorld_decl_rows {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {rows : U32 → Option env.Decl}
-    (hE : EnvOK t ev ctx rows) (n : U32) :
+    (hrows : EnvRows ev rows) (n : U32) :
     (staticWorld t ev ctx kn).decl n = (rows n).map declInfo := by
   unfold staticWorld; dsimp only
   cases hr : rows n with
@@ -60,19 +46,19 @@ theorem staticWorld_decl_rows {t : term.Terms} {ev : env.Environment}
     split
     · rename_i hex
       obtain ⟨d, hd⟩ := hex
-      rw [env_get_opt_rows hE.table n, hr] at hd
+      rw [env_get_opt_rows hrows n, hr] at hd
       cases Result.ok_injective hd
     · rfl
   | some d =>
     simp only [Option.map_some]
     split
     · rename_i hex
-      have hd : ev.get_opt n = Result.ok (some d) := by rw [env_get_opt_rows hE.table n, hr]
+      have hd : ev.get_opt n = Result.ok (some d) := by rw [env_get_opt_rows hrows n, hr]
       have hch : hex.choose = d :=
         Option.some.inj (Result.ok_injective (hex.choose_spec.symm.trans hd))
       rw [hch]
     · rename_i hex
-      exact (hex ⟨d, by rw [env_get_opt_rows hE.table n, hr]⟩).elim
+      exact (hex ⟨d, by rw [env_get_opt_rows hrows n, hr]⟩).elim
 
 /-- The static world at a captured context grows with the terms, the name tables and the rows. -/
 theorem staticWorld_extends_grow {t0 t1 : term.Terms} {ev0 ev1 : env.Environment}
@@ -132,8 +118,8 @@ theorem staticWorld_extends_grow {t0 t1 : term.Terms} {ev0 ev1 : env.Environment
         simp only [hex, ↓reduceDIte]
         congr 1; exact LvlEval.functional hex.choose_spec hev1
       decl := fun n d hd => by
-        rw [staticWorld_decl_rows hE0] at hd
-        rw [staticWorld_decl_rows hE1]
+        rw [staticWorld_decl_rows hE0.table] at hd
+        rw [staticWorld_decl_rows hE1.table]
         cases hr : rows0 n with
         | none => rw [hr] at hd; cases hd
         | some r =>

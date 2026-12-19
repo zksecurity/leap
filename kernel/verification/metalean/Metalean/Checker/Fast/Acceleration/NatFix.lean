@@ -410,6 +410,25 @@ theorem Spec.ifTrueEval (hdb : Decide.DecEqBool F C) {t x y : FExpr} {v : Bool} 
   · exact c₁.trans (c₂.trans hx)
 
 include h hF hE hn in
+private theorem Spec.goSucc_rec {G x q : FExpr} (hg : FEq E G G (funTy C)) (hx : FEq E x x (sig C))
+    (k : Nat) (hq' : FEq E q q (lt C (μ C x) (succ C.Nat_ (.natLit C.Nat_ k)))) :
+    ∀ ⦃y₁ y₂ r : FExpr⦄, FEq E y₁ y₂ (sig C) →
+      FEq E r r (lt C (μ C y₁) (μ C x)) →
+      ∃ s : FExpr, FEq E s s (lt C (μ C y₂) (.natLit C.Nat_ k)) ∧
+        FEq E (.appList (recursion C G (.natLit C.Nat_ k) x q) [y₁, r])
+          (go C G (.natLit C.Nat_ k) y₂ s) (nat C.Nat_) := by
+  intro y₁ y₂ r hy hr
+  have hk := FEq.natLit hF hn k
+  schema_have hs := h.recProofType NatFix.recProofType #[.natLit C.Nat_ k, x, q, y₁, r]
+    #[.natLit C.Nat_ k, x, q, y₁, r] using hk, hx, hq', hy.left, hr
+  schema_have hlt' := h.ltCongr NatFix.ltCongr #[y₁, .natLit C.Nat_ k] #[y₂, .natLit C.Nat_ k] using hy, hk
+  schema_have c₂ := h.recursionBeta NatFix.recursionBeta #[G, .natLit C.Nat_ k, x, q, y₁, r]
+    #[G, .natLit C.Nat_ k, x, q, y₁, r] using hg, hk, hx, hq', hy.left, hr
+  schema_have c₃ := h.goCongr NatFix.goCongr #[G, .natLit C.Nat_ k, y₁, recProof C (.natLit C.Nat_ k) x q y₁ r]
+    #[G, .natLit C.Nat_ k, y₂, recProof C (.natLit C.Nat_ k) x q y₁ r] using hg, hk, hy, hs
+  exact ⟨_, hs.conv hlt', c₂.trans c₃⟩
+
+include h hF hE hn in
 theorem Spec.goSucc {G x q : FExpr} (hg : FEq E G G (funTy C)) (hx : FEq E x x (sig C))
     (k : Nat) (hq : FEq E q q (lt C (μ C x) (.natLit C.Nat_ (k + 1)))) :
     ∃ R : FExpr, FEq E R R (recTy C x) ∧
@@ -429,15 +448,7 @@ theorem Spec.goSucc {G x q : FExpr} (hg : FEq E G G (funTy C)) (hx : FEq E x x (
     using hg, hk, hx, hq'
   schema_have hr := h.recursionType NatFix.recursionType #[G, .natLit C.Nat_ k, x, q]
     #[G, .natLit C.Nat_ k, x, q] using hg, hk, hx, hq'
-  refine ⟨_, hr, c₀.trans c₁, fun y₁ y₂ r hy hr => ?_⟩
-  schema_have hs := h.recProofType NatFix.recProofType #[.natLit C.Nat_ k, x, q, y₁, r]
-    #[.natLit C.Nat_ k, x, q, y₁, r] using hk, hx, hq', hy.left, hr
-  schema_have hlt' := h.ltCongr NatFix.ltCongr #[y₁, .natLit C.Nat_ k] #[y₂, .natLit C.Nat_ k] using hy, hk
-  schema_have c₂ := h.recursionBeta NatFix.recursionBeta #[G, .natLit C.Nat_ k, x, q, y₁, r]
-    #[G, .natLit C.Nat_ k, x, q, y₁, r] using hg, hk, hx, hq', hy.left, hr
-  schema_have c₃ := h.goCongr NatFix.goCongr #[G, .natLit C.Nat_ k, y₁, recProof C (.natLit C.Nat_ k) x q y₁ r]
-    #[G, .natLit C.Nat_ k, y₂, recProof C (.natLit C.Nat_ k) x q y₁ r] using hg, hk, hy, hs
-  exact ⟨_, hs.conv hlt', c₂.trans c₃⟩
+  exact ⟨_, hr, c₀.trans c₁, h.goSucc_rec hF hE hn hg hx k hq'⟩
 
 include h hF hE hn in
 theorem Spec.goEval {G B : FExpr} {f : Nat → Nat → Nat} (hg : FEq E G G (funTy C))
@@ -476,12 +487,11 @@ theorem Spec.eagerLit (k : Nat) :
   exact c.trans (h.ifTrueEval hF hE hdb hβ hk hk)
 
 include h hf hF hE hn hdb hbeq in
-theorem Spec.fixEval {pos : Nat} {G B : FExpr} {f : Nat → Nat → Nat}
-    (hfix : FixSpec F C pos G B) (hbody : BodyEval C E B f) (a b : Nat) :
-    FEq E (op₂ pos (.natLit C.Nat_ a) (.natLit C.Nat_ b)) (.natLit C.Nat_ (f a b)) (nat C.Nat_) := by
+private theorem Spec.fixEval_init (a : Nat) :
+    FEq E (FExpr.WellFounded.Nat.eager C (succ C.Nat_ (.natLit C.Nat_ a))) (.natLit C.Nat_ (a + 1)) (nat C.Nat_) ∧
+    FEq E (FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)) (FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a))
+      (lt C (.natLit C.Nat_ a) (FExpr.WellFounded.Nat.eager C (succ C.Nat_ (.natLit C.Nat_ a)))) := by
   have ha := FEq.natLit hF hn a
-  have hb := FEq.natLit hF hn b
-  have hg := Schema.Spec.closed hfix.funType hF hE
   have hsa := FEq.succLit hF hn a
   schema_have hs := h.eagerCongr NatFix.eagerCongr #[succ C.Nat_ (.natLit C.Nat_ a)] #[.natLit C.Nat_ (a + 1)]
     using hsa
@@ -490,9 +500,20 @@ theorem Spec.fixEval {pos : Nat} {G B : FExpr} {f : Nat → Nat → Nat}
   schema_have hlt₁ := hf.ltCongr Fuel.ltCongr #[.natLit C.Nat_ a, succ C.Nat_ (.natLit C.Nat_ a)]
     #[.natLit C.Nat_ a, FExpr.WellFounded.Nat.eager C (succ C.Nat_ (.natLit C.Nat_ a))]
     using ha, hsa.trans hs.symm
-  have hπ := hπ₀.conv hlt₁
-  schema_have hp := h.pairCongr NatFix.pairCongr #[.natLit C.Nat_ a, .natLit C.Nat_ b] #[.natLit C.Nat_ a, .natLit C.Nat_ b]
-    using ha, hb
+  exact ⟨hs, hπ₀.conv hlt₁⟩
+
+include h hF hE hn in
+private theorem Spec.fixEval_op {pos : Nat} {G B : FExpr}
+    (hfix : FixSpec F C pos G B) (a b : Nat)
+    (hπ : FEq E (FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)) (FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a))
+      (lt C (.natLit C.Nat_ a) (FExpr.WellFounded.Nat.eager C (succ C.Nat_ (.natLit C.Nat_ a))))) :
+    FEq E (op₂ pos (.natLit C.Nat_ a) (.natLit C.Nat_ b))
+      (go C G (FExpr.WellFounded.Nat.eager C (succ C.Nat_ (.natLit C.Nat_ a)))
+        (pair C (.natLit C.Nat_ a) (.natLit C.Nat_ b)) (FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)))
+      (nat C.Nat_) := by
+  have ha := FEq.natLit hF hn a
+  have hb := FEq.natLit hF hn b
+  have hg := Schema.Spec.closed hfix.funType hF hE
   schema_have c₁ := hfix.opLamBeta NatFix.opLamBeta
     #[.natLit C.Nat_ a, .natLit C.Nat_ b, FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)]
     #[.natLit C.Nat_ a, .natLit C.Nat_ b, FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)] using ha, hb, hπ
@@ -503,6 +524,19 @@ theorem Spec.fixEval {pos : Nat} {G B : FExpr} {f : Nat → Nat → Nat}
   schema_have c₃ := h.goLamBeta NatFix.goLamBeta
     #[G, .natLit C.Nat_ a, .natLit C.Nat_ b, FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)]
     #[G, .natLit C.Nat_ a, .natLit C.Nat_ b, FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)] using hg, ha, hb, hπ
+  exact c₁.symm.trans (c₂.trans c₃)
+
+include h hf hF hE hn hdb hbeq in
+theorem Spec.fixEval {pos : Nat} {G B : FExpr} {f : Nat → Nat → Nat}
+    (hfix : FixSpec F C pos G B) (hbody : BodyEval C E B f) (a b : Nat) :
+    FEq E (op₂ pos (.natLit C.Nat_ a) (.natLit C.Nat_ b)) (.natLit C.Nat_ (f a b)) (nat C.Nat_) := by
+  have ha := FEq.natLit hF hn a
+  have hb := FEq.natLit hF hn b
+  have hg := Schema.Spec.closed hfix.funType hF hE
+  have ⟨hs, hπ⟩ := h.fixEval_init hF hE hn hf hdb hbeq a
+  have c₁₂₃ := h.fixEval_op hF hE hn hfix a b hπ
+  schema_have hp := h.pairCongr NatFix.pairCongr #[.natLit C.Nat_ a, .natLit C.Nat_ b] #[.natLit C.Nat_ a, .natLit C.Nat_ b]
+    using ha, hb
   schema_have hm := h.ltMeasure NatFix.ltMeasure
     #[.natLit C.Nat_ a, .natLit C.Nat_ b, FExpr.WellFounded.Nat.eager C (succ C.Nat_ (.natLit C.Nat_ a))]
     #[.natLit C.Nat_ a, .natLit C.Nat_ b, FExpr.WellFounded.Nat.eager C (succ C.Nat_ (.natLit C.Nat_ a))]
@@ -518,7 +552,7 @@ theorem Spec.fixEval {pos : Nat} {G B : FExpr} {f : Nat → Nat → Nat}
     #[pair C (.natLit C.Nat_ a) (.natLit C.Nat_ b), .natLit C.Nat_ (a + 1)] using hp, hs
   have c₅ := h.goEval hF hE hn hg (Schema.Spec.closed hfix.step hF hE) hbody (a + 1) a b _
     (Nat.lt_succ_self a) (hπ'.conv hlt₂)
-  exact c₁.symm.trans (c₂.trans (c₃.trans (c₄.trans c₅)))
+  exact c₁₂₃.trans (c₄.trans c₅)
 
 end
 

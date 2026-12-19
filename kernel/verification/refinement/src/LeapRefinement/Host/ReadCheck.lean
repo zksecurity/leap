@@ -2,6 +2,7 @@ module
 
 public import LeapRefinement.Host.BodyComposition
 public meta import Lean
+public meta import LeapRefinement.Fixpoint
 
 /-!
 # One read per site occurrence
@@ -17,7 +18,7 @@ rules `Leap.Host.I.Rule.*` from the module `LeapRefinement.Host.I.Rules`, and it
 * `check_host_reads I` walks every recovery the current module declares. A recovery must be a tree of the
   combinators `lift`, `bind`, `dite`, `fix`, `ofBody`, `call`, the instance's rules (a core reads a site only through
   its rule), the recoveries of the instance's other cores, and
-  `casesOn` with such trees as cases; `of_eq` may rewrite only with `if_pos`, `if_neg`, `dif_pos`, `dif_neg`,
+  `casesOn` with such trees as cases; `of_eq` may rewrite only with `ite_eq_left`, `ite_eq_right`, `dite_eq_left`, `dite_eq_right`, `if_pos`, `if_neg`, `dif_pos`, `dif_neg`,
   `eqRec_const`, `eqRec_const_apply` (dropping a cast whose motive ignores its index), `(bind_ok v k).symm` and the
   unfolding equation of the recovery's own source function. Any other term where a
   combinator is expected is an error.
@@ -103,7 +104,7 @@ partial def enter (hyps : FVarIdSet) (e : Expr) (hyp : Bool) : MetaM (FVarIdSet 
 /-- An equation `of_eq` may rewrite with. A conditional's equation takes the hypothesis of the branch it sits in: a
 proof built from anything else (a stand-in's equation) could carry an equation between source terms into the
 rewrite. -/
-def checkEquation (ownEqn : Option Name) (hyps : FVarIdSet) (h : Expr) : MetaM Unit := do
+def checkEquation (getOwnEqn : MetaM (Option Name)) (hyps : FVarIdSet) (h : Expr) : MetaM Unit := do
   let h := h.headBeta
   let some c := h.getAppFn.constName? | throwError "of_eq with a non-constant equation {h}"
   for (cond, hyp) in [(``if_pos, `hc), (``if_neg, `hnc), (``dif_pos, `hc), (``dif_neg, `hnc)] do
@@ -112,9 +113,15 @@ def checkEquation (ownEqn : Option Name) (hyps : FVarIdSet) (h : Expr) : MetaM U
       | .fvar x => if hyps.contains x then return
       | _ => pure ()
       throwError "of_eq with {c} at a hypothesis that is not the branch's: {h}"
-  if [``Leap.Host.Occurrence.eqRec_const, ``Leap.Host.Occurrence.eqRec_const_apply].contains c || ownEqn == some c then
+  if [``ite_eq_left, ``ite_eq_right, ``dite_eq_left, ``dite_eq_right].contains c && h.getAppNumArgs == 6 then
+    match h.getArg! 2 with
+    | .fvar x => if hyps.contains x then return
+    | _ => pure ()
+    throwError "of_eq with {c} at a hypothesis that is not the branch's: {h}"
+  if [``Leap.Host.Occurrence.eqRec_const, ``Leap.Host.Occurrence.eqRec_const_apply].contains c then
     return
   if c == ``Eq.symm && h.appArg!.headBeta.isAppOf ``Aeneas.Std.bind_ok then return
+  if (← getOwnEqn) == some c then return
   throwError "of_eq with the equation {c}, which is not a conditional's, `bind_ok`'s or the source's unfolding"
 
 /-- A case split a recovery may take: the `casesOn` of an inductive type with no indices that is never a
@@ -131,7 +138,7 @@ def checkCaseSplit (c : Name) : MetaM InductiveVal := do
 mutual
 
 /-- Walk a term where a `BodyImplementation` or `MBodyImpl` (possibly under binders) is expected. -/
-partial def walk (inst : Name) (ownEqn : Option Name) (hyps : FVarIdSet) (e : Expr) : MetaM Unit := do
+partial def walk (inst : Name) (getOwnEqn : MetaM (Option Name)) (hyps : FVarIdSet) (e : Expr) : MetaM Unit := do
   let (hyps, e) ← enter hyps e false
   let some c := e.getAppFn.constName? | throwError "expected a host combinator, got {e}"
   if (ruleNs inst).isPrefixOf c then
@@ -143,32 +150,40 @@ partial def walk (inst : Name) (ownEqn : Option Name) (hyps : FVarIdSet) (e : Ex
   if [``BodyImplementation.lift, ``MBodyImpl.lift, ``MBodyImpl.call].contains c then
     let _ ← argNamed e (if c == ``MBodyImpl.call then `arg else `original)
     return
-  if c == ``BodyImplementation.bind || c == ``MBodyImpl.bind then
-    walk inst ownEqn hyps (← argNamed e `f)
-    walk inst ownEqn hyps (← argNamed e `g)
+  if c == ``BodyImplementation.bind || c == ``MBodyImpl.bind || c == ``BodyImplementation.bindBody || c == ``MBodyImpl.bindBody then
+    if c == ``BodyImplementation.bindBody || c == ``MBodyImpl.bindBody then
+      let left ← argNamed e `left
+      let right ← argNamed e `right
+      let hl ← argNamed e `hl
+      let hr ← argNamed e `hr
+      unless hl.isAppOfArity ``Eq.refl 2 && hl.appArg! == left && hr.isLambda && right.isLambda &&
+          hr.bindingBody!.isAppOfArity ``Eq.refl 2 && hr.bindingBody!.appArg! == right.bindingBody! do
+        throwError "expected pointwise reflexivity on both bodies"
+    walk inst getOwnEqn hyps (← argNamed e `f)
+    walk inst getOwnEqn hyps (← argNamed e `g)
   else if c == ``BodyImplementation.of_eq then
-    checkEquation ownEqn hyps (← argNamed e `h)
-    walk inst ownEqn hyps (← argNamed e `b)
+    checkEquation getOwnEqn hyps (← argNamed e `h)
+    walk inst getOwnEqn hyps (← argNamed e `b)
   else if c == ``MBodyImpl.of_eq then
-    checkEquation ownEqn hyps (← argNamed e `h)
-    walk inst ownEqn hyps (← argNamed e `m)
+    checkEquation getOwnEqn hyps (← argNamed e `h)
+    walk inst getOwnEqn hyps (← argNamed e `m)
   else if c == ``BodyImplementation.dite || c == ``MBodyImpl.dite then
     for branch in [← argNamed e `t, ← argNamed e `e] do
       let (inner, body) ← enter hyps branch true
-      walk inst ownEqn inner body
+      walk inst getOwnEqn inner body
   else if c == ``BodyImplementation.fix then
-    walk inst ownEqn hyps (← argNamed e `member)
+    walk inst getOwnEqn hyps (← argNamed e `member)
   else if c == ``MBodyImpl.ofBody then
-    walk inst ownEqn hyps (← argNamed e `b)
+    walk inst getOwnEqn hyps (← argNamed e `b)
   else if c == ``BodyImplementation.mk || c == ``MBodyImpl.mk then
-    walkProof inst ownEqn hyps (← argNamed e `body) (← argNamed e `recovers)
+    walkProof inst getOwnEqn hyps (← argNamed e `body) (← argNamed e `recovers)
   else
     throwError "{c} is not a host combinator, in {e}"
 
 /-- Walk the recovery field of a structure instance against its body: another core's recovery, or a case split whose
 cases are the recoveries of walked trees, on the same discriminant as the body's own case split. The body is part of
 the core, so the discriminant passes the core's refusal gate. -/
-partial def walkProof (inst : Name) (ownEqn : Option Name) (hyps : FVarIdSet) (body p : Expr) : MetaM Unit := do
+partial def walkProof (inst : Name) (getOwnEqn : MetaM (Option Name)) (hyps : FVarIdSet) (body p : Expr) : MetaM Unit := do
   let (hyps, p) ← enter hyps p false
   let some c := p.getAppFn.constName? | throwError "expected a recovery, got {p}"
   if ← isRecovery inst c then return
@@ -182,22 +197,143 @@ partial def walkProof (inst : Name) (ownEqn : Option Name) (hyps : FVarIdSet) (b
     unless minors.size == ind.ctors.length do throwError "{c} is not fully applied in {p}"
     for m in minors do
       let (inner, m) ← enter hyps m false
-      unless m.isAppOf ``BodyImplementation.recovers || m.isAppOf ``MBodyImpl.recovers do
+      if m.isAppOfArity ``BodyImplementation.recoversBody 7 || m.isAppOfArity ``MBodyImpl.recoversBody 11 then
+        let b ← argNamed m `b
+        let h ← argNamed m `h
+        unless h.isAppOfArity ``Eq.refl 2 && h.appArg! == b do
+          throwError "expected reflexivity on the case body"
+      else unless m.isAppOf ``BodyImplementation.recovers || m.isAppOf ``MBodyImpl.recovers do
         throwError "a case of {c} is not a combinator tree's recovery: {m}"
-      walk inst ownEqn inner (← argNamed m `self)
+      walk inst getOwnEqn inner (← argNamed m `self)
     return
   throwError "the recovery {p} is neither another core's recovery nor a casesOn of combinator trees"
 
 end
 
 /-- The unfolding equation of the source function a recovery's statement names. -/
-def ownEquation (type : Expr) : MetaM (Option Name) :=
-  forallTelescope type fun _ stmt => do
-    let original ← if stmt.isAppOf ``Leap.Host.Recovers then argNamed stmt `original
-      else if stmt.isAppOf ``Leap.Host.Occurrence.MBodyRecovers then argNamed stmt `original
-      else throwError "a recovery states {stmt}"
-    let some f := original.headBeta.getAppFn.constName? | return none
-    try getUnfoldEqnFor? f (nonRec := true) catch _ => return none
+def stripForalls : Expr → Expr
+  | .forallE _ _ b _ => stripForalls b
+  | e => e
+
+/-- Extract the head constant of a recovery's `original` statement, verifying it states `Recovers` or `MBodyRecovers`. -/
+def recoveryTargetHead (type : Expr) : MetaM (Option Name) := do
+  let stmt := stripForalls type
+  let original ← if stmt.isAppOf ``Leap.Host.Recovers then argNamed stmt `original
+    else if stmt.isAppOf ``Leap.Host.Occurrence.MBodyRecovers then argNamed stmt `original
+    else throwError "a recovery states {stmt}"
+  return original.headBeta.getAppFn.constName?
+
+/-- Structural equality of expressions ignoring metadata and binder names/infos (no `isDefEq`, no unfolding). -/
+partial def exprStructEq (a b : Expr) : Bool :=
+  match a.consumeMData, b.consumeMData with
+  | .bvar i, .bvar j => i == j
+  | .fvar i, .fvar j => i == j
+  | .mvar i, .mvar j => i == j
+  | .sort u, .sort v => u == v
+  | .const c₁ us₁, .const c₂ us₂ => c₁ == c₂ && us₁ == us₂
+  | .app f₁ a₁, .app f₂ a₂ => exprStructEq f₁ f₂ && exprStructEq a₁ a₂
+  | .lam _ d₁ b₁ _, .lam _ d₂ b₂ _ => exprStructEq d₁ d₂ && exprStructEq b₁ b₂
+  | .forallE _ d₁ b₁ _, .forallE _ d₂ b₂ _ => exprStructEq d₁ d₂ && exprStructEq b₁ b₂
+  | .letE _ t₁ v₁ b₁ _, .letE _ t₂ v₂ b₂ _ =>
+    exprStructEq t₁ t₂ && exprStructEq v₁ v₂ && exprStructEq b₁ b₂
+  | .lit l₁, .lit l₂ => l₁ == l₂
+  | .proj s₁ i₁ e₁, .proj s₂ i₂ e₂ => s₁ == s₂ && i₁ == i₂ && exprStructEq e₁ e₂
+  | _, _ => false
+
+def stripHeadForalls (e : Expr) (n : Nat := 0) : Nat × Expr :=
+  match e with
+  | .forallE _ _ b _ => stripHeadForalls b (n + 1)
+  | _ => (n, e)
+
+def countHeadForalls (e : Expr) : Nat := (stripHeadForalls e).1
+
+/-- Cached validated explicit-fixpoint group data for a single `check_host_reads` invocation: the validated `FixInfo`,
+its O(n) right-nested `PProd` slot-to-getter map, and member index map. -/
+structure ExplicitGroupCacheEntry where
+  info : Leap.Refinement.Fixpoint.FixInfo
+  projToGetter : Std.HashMap Expr Name
+  idxOf : Std.HashMap Name Nat
+
+def buildExplicitGroupCacheEntry (info : Leap.Refinement.Fixpoint.FixInfo) : ExplicitGroupCacheEntry := Id.run do
+  let n := info.declNames.size
+  let mut projToGetter : Std.HashMap Expr Name := {}
+  let mut idxOf : Std.HashMap Name Nat := {}
+  let mut cur := mkBVar 0
+  for j in [:n] do
+    let nm := info.declNames[j]!
+    idxOf := idxOf.insert nm j
+    let slot := if j + 1 < n then Expr.proj ``PProd 0 cur else cur
+    projToGetter := projToGetter.insert slot nm
+    if j + 1 < n then cur := Expr.proj ``PProd 1 cur
+  return ⟨info, projToGetter, idxOf⟩
+
+/-- Structurally verify a declared `f.eq_def` theorem for an explicit `Lean.Order.fix` group member directly against
+the validated packed functional `info.components` (independent of the equation's proof or supplied callee list; no
+`isDefEq`, no `simp`, no `whnf`, no unfolding of the open helper). -/
+def checkExplicitUnfoldEqn (env : Environment) (f : Name) (entry : ExplicitGroupCacheEntry)
+    (eqNm : Name) : MetaM Unit := do
+  let info := entry.info
+  let some eqInfo := env.find? eqNm
+    | throwError "missing unfolding theorem {eqNm} for {f}"
+  if env.getModuleIdxFor? eqNm != env.getModuleIdxFor? f then
+    throwError "unfolding theorem {eqNm} must be declared in the same module as {f}"
+  -- In Lean 4's module system, theorems imported from a `module` without `import all` are exposed as
+  -- `axiomInfo` in the public `.olean`; local declarations in the current module must still be `thmInfo`.
+  match eqInfo with
+  | .thmInfo _ => pure ()
+  | .axiomInfo ai =>
+    if (env.getModuleIdxFor? eqNm).isNone || ai.isUnsafe || !Lean.wasOriginallyTheorem env eqNm then
+      throwError "missing unfolding theorem {eqNm} for {f}"
+    if (← Lean.collectAxioms eqNm).contains eqNm then
+      throwError "missing unfolding theorem {eqNm} for {f}"
+  | _ => throwError "missing unfolding theorem {eqNm} for {f}"
+  unless eqInfo.levelParams.isEmpty do throwError "unexpected universe parameters on {eqNm}"
+  let some idx := entry.idxOf[f]? | throwError "{f} not in fixpoint group {info.declNameNonRec}"
+  unless info.declNames.size == info.components.size && idx < info.components.size do
+    throwError "missing component {idx} for {f} in {info.declNameNonRec}"
+  let part := info.components[idx]!
+  let calleeConsts ← part.getAppArgs.mapM fun slot => do
+    let some g := entry.projToGetter[slot]?
+      | throwError "unvalidated callee slot {slot} in {info.declNameNonRec} at {idx}"
+    pure (mkConst g)
+  let expectedApp := mkAppN part.getAppFn calleeConsts
+  let expectedArity := countHeadForalls (← getConstInfo f).type
+  let (arity, eqTy) := stripHeadForalls eqInfo.type
+  unless arity == expectedArity do
+    throwError "{eqNm}: expected {expectedArity} arguments for {f}, got {arity}"
+  let some (_, lhs, rhs) := eqTy.eq? | throwError "{eqNm} is not an equality: {eqTy}"
+  let bvars := (Array.range arity).map fun i => mkBVar (arity - 1 - i)
+  let expectedLhs := mkAppN (mkConst f) bvars
+  let expectedRhs := mkAppN expectedApp bvars
+  unless exprStructEq lhs expectedLhs do
+    throwError "{eqNm}: LHS {lhs} does not match {expectedLhs}"
+  unless exprStructEq rhs expectedRhs do
+    throwError "{eqNm}: RHS {rhs} does not match expected fixpoint unfolding {expectedRhs}"
+
+def ownEquationForWithCache (groupCache? : Option (IO.Ref (Std.HashMap Name ExplicitGroupCacheEntry)))
+    (f? : Option Name) : MetaM (Option Name) := do
+  let some f := f? | return none
+  let env ← getEnv
+  if let some ref := groupCache? then
+    if let some entry := (← ref.get)[f]? then
+      let eqNm := f ++ `eq_def
+      checkExplicitUnfoldEqn env f entry eqNm
+      return some eqNm
+  if let some info ← Leap.Refinement.Fixpoint.fixInfo? env f then
+    if info.components.isEmpty then
+      if env.contains (f ++ `eq_def) then return some (f ++ `eq_def)
+      return ← getUnfoldEqnFor? f (nonRec := true)
+    else
+      let entry := buildExplicitGroupCacheEntry info
+      if let some ref := groupCache? then
+        ref.modify fun m => info.declNames.foldl (fun acc nm => acc.insert nm entry) m
+      let eqNm := f ++ `eq_def
+      checkExplicitUnfoldEqn env f entry eqNm
+      return some eqNm
+  try getUnfoldEqnFor? f (nonRec := true) catch _ => return none
+
+def ownEquationFor (f? : Option Name) : MetaM (Option Name) :=
+  ownEquationForWithCache none f?
 
 /-- The members of a mutual block's recovery family: recoveries of local members, indexed by nested `Fin.cases`. -/
 partial def checkFamily (inst : Name) (e : Expr) : MetaM Unit := do
@@ -208,6 +344,10 @@ partial def checkFamily (inst : Name) (e : Expr) : MetaM Unit := do
     checkFamily inst e.getAppArgs[2]!
     checkFamily inst e.getAppArgs[3]!
   else if e.isAppOf ``Fin.elim0 then return
+  else if let .const c [] := e then
+    if (← isRecovery inst c) && c.getPrefix.getString! == "members" then return
+    unless (← isRecovery inst c) && c.getPrefix.getString! == "member" do
+      throwError "{c} is not a member's recovery"
   else
     let some c := e.getAppFn.constName? | throwError "expected a member's recovery, got {e}"
     unless (← isRecovery inst c) && (c.getPrefix.getString! == "member") do throwError "{c} is not a member's recovery"
@@ -273,13 +413,29 @@ def checkConfined (recovery : Name) : MetaM Unit := do
   catch e => throwError "{recovery.getPrefix}: {e.toMessageData}"
 
 /-- Walk one recovery of the host instance `inst`. -/
-def checkRecovery (inst n : Name) : MetaM Unit := do
+def checkRecovery (inst n : Name)
+    (groupCache? : Option (IO.Ref (Std.HashMap Name ExplicitGroupCacheEntry)) := none) : MetaM Unit := do
   checkConfined n
   let .thmInfo t ← getConstInfo n | throwError "{n} is not a theorem"
-  let ownEqn ← ownEquation t.type
   let v := (stripLams t.value).headBeta
-  if v.isAppOf ``BodyImplementation.recovers || v.isAppOf ``MBodyImpl.recovers then
-    walk inst ownEqn {} (← argNamed v `self)
+  if n.getPrefix.getString! == "members" then
+    checkFamily inst v
+    return
+  let targetHead? ← recoveryTargetHead t.type
+  if v.isAppOf ``BodyImplementation.recovers || v.isAppOf ``MBodyImpl.recovers ||
+      v.isAppOfArity ``BodyImplementation.recoversBody 7 || v.isAppOfArity ``MBodyImpl.recoversBody 11 then
+    if v.isAppOfArity ``BodyImplementation.recoversBody 7 || v.isAppOfArity ``MBodyImpl.recoversBody 11 then
+      let b ← argNamed v `b
+      let h ← argNamed v `h
+      unless h.isAppOfArity ``Eq.refl 2 && h.appArg! == b && b.getAppFn.isConstOf n.getPrefix do
+        throwError "{n} needs a reflexive comparison with its own body"
+    let cache ← IO.mkRef (none : Option (Option Name))
+    let getOwnEqn : MetaM (Option Name) := do
+      if let some res := ← cache.get then return res
+      let res ← ownEquationForWithCache groupCache? targetHead?
+      cache.set (some res)
+      return res
+    walk inst getOwnEqn {} (← argNamed v `self)
   else if v.isAppOf ``Body.mutual_recovers then
     checkFamily inst (← argNamed v `hrec)
   else
@@ -289,11 +445,12 @@ def checkRecovery (inst n : Name) : MetaM Unit := do
 elab "check_host_reads " inst:ident : command => liftTermElabM do
   let inst := inst.getId
   requireModule inst `Recovers
+  let groupCache ← IO.mkRef ({} : Std.HashMap Name ExplicitGroupCacheEntry)
   let mut count : Nat := 0
   for (n, info) in (← getEnv).constants.map₂ do
     if (bodyNs inst).isPrefixOf n && !n.isInternal && n.getString! == "recovers" then
       unless info matches .thmInfo _ do throwError "{n} is not a theorem"
-      checkRecovery inst n
+      checkRecovery inst n (some groupCache)
       count := count + 1
   if count == 0 then throwError "this module declares no recovery of {inst}"
   logInfo m!"{count} recoveries of {inst} are combinator trees"
@@ -395,7 +552,7 @@ def coveredFamilies (inst : Name) (emb : Expr) : MetaM NameSet := do
 /-- Every rule of the host instance `I` is one `read` of the site it is named for, a site whose whole family the
 instance's embedding `emb` covers: each read of a core of `I`, which the walk confines to `I`'s rules, is of a site of
 `I`. -/
-elab "check_host_rules " inst:ident " within " emb:term : command => liftTermElabM do
+elab "check_host_rules " inst:ident &"within" emb:term : command => liftTermElabM do
   let inst := inst.getId
   requireModule inst `Rules
   let covered ← coveredFamilies inst (← instantiateMVars (← Term.elabTermAndSynthesize emb none))
@@ -477,7 +634,7 @@ def collidingSites (inst : Name) : MetaM (Option (Expr × Expr)) := do
 
 /-- Every site a rule of the host instance `I` reads has a `sourceCall` that reduces to an axiom, an opaque constant or
 a sealed stand-in, except the listed sites, whose functions are confined. A site no rule reads is read by no core. -/
-elab "check_site_heads " inst:ident " except " "[" confined:ident,* "]" : command => liftTermElabM do
+elab "check_site_heads " inst:ident &"except" "[" confined:ident,* "]" : command => liftTermElabM do
   let inst := inst.getId
   requireModule inst `Rules
   if (← ruleSites inst).isEmpty then throwError "the module declares no rule of {inst}"
@@ -494,7 +651,7 @@ elab "check_site_heads " inst:ident " except " "[" confined:ident,* "]" : comman
 /-- Walk an elaborated combinator tree of the host instance `I` (the controls). -/
 elab "check_host_tree " inst:ident t:term : command => liftTermElabM do
   let e ← instantiateMVars (← Term.elabTermAndSynthesize t none)
-  walk inst.getId none {} e
+  walk inst.getId (pure none) {} e
   logInfo m!"a combinator tree"
 
 /-- Check an elaborated core term's confinement (the controls). -/

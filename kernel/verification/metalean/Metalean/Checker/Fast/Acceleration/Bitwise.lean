@@ -266,6 +266,106 @@ theorem Spec.addEval {x y : FExpr} {m n : Nat} (hx : FEq E x (.natLit C.Nat_ m) 
   schema_have c := h.addCongr Bitwise.addCongr #[x, y] #[.natLit C.Nat_ m, .natLit C.Nat_ n] using hx, hy
   exact c.trans (FEq.natOp hF hE hn hadd m n)
 
+include h hfix hF hE hn hdb hde hmod hdiv hadd in
+private theorem Spec.bodyEval_bits {a b : Nat} (ha₀ : a ≠ 0) {R p : FExpr}
+    (hp : FEq E p p (FExpr.Not C (FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ a) (.natLit C.Nat_ 0))))
+    (hrec : ∀ ⦃y r : FExpr⦄ {a' b' : Nat}, a' < a →
+      FEq E y (pair C (.natLit C.Nat_ a') (.natLit C.Nat_ b')) (sig C) →
+      FEq E r r (lt C (μ C y) (μ C (pair C (.natLit C.Nat_ a) (.natLit C.Nat_ b)))) →
+      FEq E (.appList R [y, r]) (.natLit C.Nat_ (Nat.bitwise fl a' b')) (nat C.Nat_)) :
+    FEq E (bitsBody C mod div add f (fun _ => .natLit C.Nat_ a) (fun _ => .natLit C.Nat_ b)
+        (fun _ => R) (fun _ => p))
+      (.natLit C.Nat_ (cond (fl (a % 2 == 1) (b % 2 == 1))
+        (Nat.bitwise fl (a / 2) (b / 2) + Nat.bitwise fl (a / 2) (b / 2) + 1)
+        (Nat.bitwise fl (a / 2) (b / 2) + Nat.bitwise fl (a / 2) (b / 2))))
+      (nat C.Nat_) := by
+  have ha := FEq.natLit hF hn a
+  have hb := FEq.natLit hF hn b
+  have hf := Schema.Spec.closed h.fType hF hE
+  have hfl (β γ : Bool) := Schema.Spec.closed (h.fEval β γ) hF hE
+  schema_have hy := hfix.pairCongr NatFix.pairCongr
+    #[op₂ div (.natLit C.Nat_ a) (.natLit C.Nat_ 2), op₂ div (.natLit C.Nat_ b) (.natLit C.Nat_ 2)]
+    #[.natLit C.Nat_ (a / 2), .natLit C.Nat_ (b / 2)]
+    using FEq.natOp hF hE hn hdiv a 2, FEq.natOp hF hE hn hdiv b 2
+  schema_have hq := h.recLemmaType Bitwise.recLemmaType #[.natLit C.Nat_ a, .natLit C.Nat_ b, p]
+    #[.natLit C.Nat_ a, .natLit C.Nat_ b, p] using ha, hb, hp
+  have hcall := hrec (Nat.div_lt_self (Nat.pos_of_ne_zero ha₀) (by decide)) hy hq
+  have hdbl := h.addEval hF hE hn hadd hcall hcall
+  have hdbl₁ := h.addEval hF hE hn hadd hdbl (FEq.natLit hF hn 1)
+  schema_have hbits := h.fApp Bitwise.fApp
+    #[f, decideOdd C mod (.natLit C.Nat_ a), decideOdd C mod (.natLit C.Nat_ b)]
+    #[f, boolLit C.Bool_ (a % 2 == 1), boolLit C.Bool_ (b % 2 == 1)]
+    using hf, h.decideOddEval hF hE hn hde hmod a, h.decideOddEval hF hE hn hde hmod b
+  exact hfix.ifTrueEval hF hE hdb (hbits.trans (hfl _ _)) hdbl₁ hdbl
+
+include h hfix hF hE hn hd hdb hde hmod hdiv hadd in
+private theorem Spec.bodyEval_ne_zero {a b : Nat} (ha₀ : a ≠ 0) {R p : FExpr}
+    (hr : FEq E R R (recTy C (pair C (.natLit C.Nat_ a) (.natLit C.Nat_ b))))
+    (hp : FEq E p p (FExpr.Not C (FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ a) (.natLit C.Nat_ 0))))
+    (hrec : ∀ ⦃y r : FExpr⦄ {a' b' : Nat}, a' < a →
+      FEq E y (pair C (.natLit C.Nat_ a') (.natLit C.Nat_ b')) (sig C) →
+      FEq E r r (lt C (μ C y) (μ C (pair C (.natLit C.Nat_ a) (.natLit C.Nat_ b)))) →
+      FEq E (.appList R [y, r]) (.natLit C.Nat_ (Nat.bitwise fl a' b')) (nat C.Nat_)) :
+    FEq E (.app (onFalse C mod div add f (fun _ => .natLit C.Nat_ a) (fun _ => .natLit C.Nat_ b) (fun _ => R)) p)
+      (.natLit C.Nat_ (Nat.bitwise fl a b)) (nat C.Nat_) := by
+  have ha := FEq.natLit hF hn a
+  have hb := FEq.natLit hF hn b
+  have hz := FEq.natLit hF hn 0
+  have hf := Schema.Spec.closed h.fType hF hE
+  have hfl (β γ : Bool) := Schema.Spec.closed (h.fEval β γ) hF hE
+  schema_have c₃ := h.onFalseBeta Bitwise.onFalseBeta #[f, .natLit C.Nat_ a, .natLit C.Nat_ b, R, p]
+    #[f, .natLit C.Nat_ a, .natLit C.Nat_ b, R, p] using hf, ha, hb, hr, hp
+  have hl := h.bodyEval_bits hfix hF hE hn hdb hde hmod hdiv hadd ha₀ hp hrec
+  have hy₀ := hfix.ifTrueEval hF hE hdb (hfl true false) ha hz
+  schema_have heq' := hfix.eqNatType NatFix.eqNatType #[.natLit C.Nat_ b, .natLit C.Nat_ 0]
+    #[.natLit C.Nat_ b, .natLit C.Nat_ 0] using hb, hz
+  have c₄ := hfix.cditeReduce hF hE (hd b 0) heq' hy₀.left hl.left
+  by_cases hb₀ : b = 0
+  · subst hb₀
+    simp only [beq_self_eq_true, Bool.cond_true] at c₄
+    have e : Nat.bitwise fl a 0 = cond (fl true false) a 0 := by
+      rw [Nat.bitwise.eq_def]
+      cases fl true false <;> simp [ha₀]
+    rw [e]
+    exact c₃.trans (c₄.trans hy₀)
+  · rw [beq_eq_false_iff_ne.mpr hb₀, Bool.cond_false] at c₄
+    have e : Nat.bitwise fl a b = cond (fl (a % 2 == 1) (b % 2 == 1))
+        (Nat.bitwise fl (a / 2) (b / 2) + Nat.bitwise fl (a / 2) (b / 2) + 1)
+        (Nat.bitwise fl (a / 2) (b / 2) + Nat.bitwise fl (a / 2) (b / 2)) := by
+      rw [Nat.bitwise.eq_def]
+      simp only [ha₀, hb₀, ↓reduceIte]
+      change (if fl (a % 2 == 1) (b % 2 == 1) = true then _ else _) = _
+      cases fl (a % 2 == 1) (b % 2 == 1) <;> rfl
+    rw [e]
+    exact c₃.trans (c₄.trans hl)
+
+include h hfix hF hE hn hdb in
+private theorem Spec.bodyEval_zero {b : Nat} {p : FExpr}
+    (hp : FEq E p p (FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ 0) (.natLit C.Nat_ 0))) :
+    FEq E (.app (.lam (FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ 0) (.natLit C.Nat_ 0))
+        (ifTrue C (.appList f [boolLit C.Bool_ false, boolLit C.Bool_ true]) (.natLit C.Nat_ b)
+          (.natLit C.Nat_ 0))) p)
+      (.natLit C.Nat_ (Nat.bitwise fl 0 b)) (nat C.Nat_) := by
+  have hb := FEq.natLit hF hn b
+  have hz := FEq.natLit hF hn 0
+  have hfl (β γ : Bool) := Schema.Spec.closed (h.fEval β γ) hF hE
+  schema_have heq := hfix.eqNatType NatFix.eqNatType #[.natLit C.Nat_ 0, .natLit C.Nat_ 0]
+    #[.natLit C.Nat_ 0, .natLit C.Nat_ 0] using hz, hz
+  have hx := hfix.ifTrueEval hF hE hdb (hfl false true) hb hz
+  schema_have c₃ := hfix.constBeta NatFix.constBeta
+    #[FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ 0) (.natLit C.Nat_ 0),
+      ifTrue C (.appList f [boolLit C.Bool_ false, boolLit C.Bool_ true]) (.natLit C.Nat_ b)
+        (.natLit C.Nat_ 0), p]
+    #[FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ 0) (.natLit C.Nat_ 0),
+      ifTrue C (.appList f [boolLit C.Bool_ false, boolLit C.Bool_ true]) (.natLit C.Nat_ b)
+        (.natLit C.Nat_ 0), p]
+    using heq, hx.left, hp
+  have e : Nat.bitwise fl 0 b = cond (fl false true) b 0 := by
+    rw [Nat.bitwise.eq_def]
+    cases fl false true <;> simp
+  rw [e]
+  exact c₃.trans hx
+
 include h hfix hF hE hn hd hdb hde hmod hdiv hadd in
 theorem Spec.bodyEval : NatFix.BodyEval C E (bodyLam C mod div add f) (Nat.bitwise fl) := by
   intro a b R hr hrec
@@ -293,58 +393,9 @@ theorem Spec.bodyEval : NatFix.BodyEval C E (bodyLam C mod div add f) (Nat.bitwi
   by_cases ha₀ : a = 0
   · subst ha₀
     simp only [beq_self_eq_true, Bool.cond_true] at hp c₂
-    schema_have c₃ := hfix.constBeta NatFix.constBeta
-      #[FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ 0) (.natLit C.Nat_ 0),
-        ifTrue C (.appList f [boolLit C.Bool_ false, boolLit C.Bool_ true]) (.natLit C.Nat_ b)
-          (.natLit C.Nat_ 0), p]
-      #[FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ 0) (.natLit C.Nat_ 0),
-        ifTrue C (.appList f [boolLit C.Bool_ false, boolLit C.Bool_ true]) (.natLit C.Nat_ b)
-          (.natLit C.Nat_ 0), p]
-      using heq, hx.left, hp
-    have e : Nat.bitwise fl 0 b = cond (fl false true) b 0 := by
-      rw [Nat.bitwise.eq_def]
-      cases fl false true <;> simp
-    rw [e]
-    exact c₁.trans (c₂.trans (c₃.trans hx))
+    exact c₁.trans (c₂.trans (h.bodyEval_zero hfix hF hE hn hdb hp))
   · rw [beq_eq_false_iff_ne.mpr ha₀, Bool.cond_false] at hp c₂
-    schema_have c₃ := h.onFalseBeta Bitwise.onFalseBeta #[f, .natLit C.Nat_ a, .natLit C.Nat_ b, R, p]
-      #[f, .natLit C.Nat_ a, .natLit C.Nat_ b, R, p] using hf, ha, hb, hr, hp
-    schema_have hy := hfix.pairCongr NatFix.pairCongr
-      #[op₂ div (.natLit C.Nat_ a) (.natLit C.Nat_ 2), op₂ div (.natLit C.Nat_ b) (.natLit C.Nat_ 2)]
-      #[.natLit C.Nat_ (a / 2), .natLit C.Nat_ (b / 2)]
-      using FEq.natOp hF hE hn hdiv a 2, FEq.natOp hF hE hn hdiv b 2
-    schema_have hq := h.recLemmaType Bitwise.recLemmaType #[.natLit C.Nat_ a, .natLit C.Nat_ b, p]
-      #[.natLit C.Nat_ a, .natLit C.Nat_ b, p] using ha, hb, hp
-    have hcall := hrec (Nat.div_lt_self (Nat.pos_of_ne_zero ha₀) (by decide)) hy hq
-    have hdbl := h.addEval hF hE hn hadd hcall hcall
-    have hdbl₁ := h.addEval hF hE hn hadd hdbl (FEq.natLit hF hn 1)
-    schema_have hbits := h.fApp Bitwise.fApp
-      #[f, decideOdd C mod (.natLit C.Nat_ a), decideOdd C mod (.natLit C.Nat_ b)]
-      #[f, boolLit C.Bool_ (a % 2 == 1), boolLit C.Bool_ (b % 2 == 1)]
-      using hf, h.decideOddEval hF hE hn hde hmod a, h.decideOddEval hF hE hn hde hmod b
-    have hl := hfix.ifTrueEval hF hE hdb (hbits.trans (hfl _ _)) hdbl₁ hdbl
-    have hy₀ := hfix.ifTrueEval hF hE hdb (hfl true false) ha hz
-    schema_have heq' := hfix.eqNatType NatFix.eqNatType #[.natLit C.Nat_ b, .natLit C.Nat_ 0]
-      #[.natLit C.Nat_ b, .natLit C.Nat_ 0] using hb, hz
-    have c₄ := hfix.cditeReduce hF hE (hd b 0) heq' hy₀.left hl.left
-    by_cases hb₀ : b = 0
-    · subst hb₀
-      simp only [beq_self_eq_true, Bool.cond_true] at c₄
-      have e : Nat.bitwise fl a 0 = cond (fl true false) a 0 := by
-        rw [Nat.bitwise.eq_def]
-        cases fl true false <;> simp [ha₀]
-      rw [e]
-      exact c₁.trans (c₂.trans (c₃.trans (c₄.trans hy₀)))
-    · rw [beq_eq_false_iff_ne.mpr hb₀, Bool.cond_false] at c₄
-      have e : Nat.bitwise fl a b = cond (fl (a % 2 == 1) (b % 2 == 1))
-          (Nat.bitwise fl (a / 2) (b / 2) + Nat.bitwise fl (a / 2) (b / 2) + 1)
-          (Nat.bitwise fl (a / 2) (b / 2) + Nat.bitwise fl (a / 2) (b / 2)) := by
-        rw [Nat.bitwise.eq_def]
-        simp only [ha₀, hb₀, ↓reduceIte]
-        change (if fl (a % 2 == 1) (b % 2 == 1) = true then _ else _) = _
-        cases fl (a % 2 == 1) (b % 2 == 1) <;> rfl
-      rw [e]
-      exact c₁.trans (c₂.trans (c₃.trans (c₄.trans hl)))
+    exact c₁.trans (c₂.trans (h.bodyEval_ne_zero hfix hF hE hn hd hdb hde hmod hdiv hadd ha₀ hr hp hrec))
 
 end
 

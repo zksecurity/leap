@@ -31,8 +31,9 @@ soundness for the extracted Rust NBE evaluator (`Kernel.nbe.Engine`):
 set_option autoImplicit false
 
 open Aeneas Aeneas.Std Result Kernel Metalean
-open Leap.EndStatement (LocalTele ExprDenotes)
+open Leap.EndStatement (LocalContext ExprDenotes)
 open Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv SubstEquiv)
 
 namespace Layered.Nbe
 
@@ -182,7 +183,7 @@ theorem nbe_eval_sound {W : World} {g : GenContextC} {G : Ghost} {Δ : Ctx}
             WorldAgreesC W g (fun c => CEnvNames W.node σ c ∨ CTermNames W.node e c) L →
             ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
               (ps₀ : List U32) (hnd₀ : ps₀.Nodup) (k : Nat) {m : Nat}
-              (Ξ : LocalTele L.ζ ps₀.length k m)
+              (Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m)
               (ls : Param ps₀.length → Level L.ps.length) (sub : Subst L.ζ L.ps.length k n)
               (e' : Expr L.ζ ps₀.length k),
               (L.E[Γ] ⊢ ok) →
@@ -310,7 +311,7 @@ theorem nbe_infer_full_sound {W : World} {g : GenContextC} {G : Ghost} {Δ : Ctx
             WorldAgreesC W g (fun c => CEnvNames W.node σ c ∨ CTermNames W.node e c) L →
             L.ps = Δ.params → L.unsafe_ = false →
             ∀ {n k : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-              (Ξ : LocalTele L.ζ L.ps.length k n) (sub : Subst L.ζ L.ps.length k n),
+              (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (sub : Subst L.ζ L.ps.length k n),
               (L.E[Γ] ⊢ ok) →
               CtxEquiv L.E Ξ.toCtx Γ →
               SubstEquiv L.E Γ sub Ξ.letSubst →
@@ -382,7 +383,7 @@ theorem nbe_infer_io_sound {W : World} {g : GenContextC} {G : Ghost} {Δ : Ctx}
             WorldAgreesC W g (fun c => CEnvNames W.node σ c ∨ CTermNames W.node e c) L →
             ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
               (ps₀ : List U32) (hnd₀ : ps₀.Nodup) (k : Nat) {m : Nat}
-              (Ξ : LocalTele L.ζ ps₀.length k m)
+              (Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m)
               (ls : Param ps₀.length → Level L.ps.length) (sub : Subst L.ζ L.ps.length k n)
               (e' : Expr L.ζ ps₀.length k),
               (L.E[Γ] ⊢ ok) →
@@ -649,14 +650,14 @@ connecting `Store::default` / `Store::for_context` + `Engine::new` + `Engine::in
 on a freshly initialized safe engine, `Engine::infer en true nbe.ROOT e = Result.ok (.Ok t, en')` on any
 free-variable-free term `e` implies that `e` denotes a closed Metalean term `e'` well-typed at `T'`
 in the empty context `L.E[.nil] ⊢ e' : T'`. -/
-theorem engine_new_infer_full_sound {W : World} {g : GenContextC}
+theorem engine_new_infer_full_sound {cfg : limits.Config} {W : World} {g : GenContextC}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {partial_ : Bool}
     {en en' : nbe.Engine} {e : U32} {r : core.result.Result nbe.V nbe.Fail}
     (hkm : GenKnownMatch W g)
     (hdef : nbe.Store.Insts.CoreDefaultDefault.default = Result.ok s)
-    (hnew : nbe.Engine.new t frozen env context s params false partial_ = Result.ok en)
+    (hnew : nbe.Engine.new cfg t frozen env context s params false partial_ = Result.ok en)
     (hw : WorldMatches W en)
     (hnf : ¬ HasFree W e)
     (hinfer : nbe.Engine.infer en true nbe.ROOT e = Result.ok (r, en')) :
@@ -698,14 +699,14 @@ theorem engine_new_infer_full_sound {W : World} {g : GenContextC}
 on a freshly initialized safe engine, `Engine::check_telescope en ty = Result.ok (.Ok l, en')` on any
 free-variable-free telescope `ty` implies `L.E[.nil] ⊢ e' : .sort lv` at the universe level `lv`
 denoted by `l`. -/
-theorem engine_new_check_telescope_sound {W : World} {g : GenContextC}
+theorem engine_new_check_telescope_sound {cfg : limits.Config} {W : World} {g : GenContextC}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {partial_ : Bool}
     {en en' : nbe.Engine} {ty : U32} {r : core.result.Result U32 nbe.Fail}
     (hkm : GenKnownMatch W g)
     (hdef : nbe.Store.Insts.CoreDefaultDefault.default = Result.ok s)
-    (hnew : nbe.Engine.new t frozen env context s params false partial_ = Result.ok en)
+    (hnew : nbe.Engine.new cfg t frozen env context s params false partial_ = Result.ok en)
     (hw : WorldMatches W en)
     (hnf : ¬ HasFree W ty)
     (hct : nbe.Engine.check_telescope en ty = Result.ok (r, en')) :
@@ -737,7 +738,7 @@ theorem engine_new_check_telescope_sound {W : World} {g : GenContextC}
 /-- **Reused-store headline theorem (`Store::for_context` → `Store::new_local_context` → `Engine::new`
 → `Engine::infer`):** matches the real `Checker::with_safety` declaration-checking pipeline,
 using the generation for value storage and the recorded head key for native verdicts. -/
-theorem engine_new_for_context_infer_full_sound {W : World} {g : GenContextC} {G0 : Ghost}
+theorem engine_new_for_context_infer_full_sound {cfg : limits.Config} {W : World} {g : GenContextC} {G0 : Ghost}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s0 s1 s2 : nbe.Store}
@@ -749,7 +750,7 @@ theorem engine_new_for_context_infer_full_sound {W : World} {g : GenContextC} {G
     (hnat : synthetic.Context.impl.known context = Result.ok s0.verdict_known → NativeOK W ⟨s0, env⟩)
     (hfc : nbe.Store.for_context s0 context = Result.ok s1)
     (hnlc : nbe.Store.new_local_context s1 = Result.ok s2)
-    (hnew : nbe.Engine.new t frozen env context s2 params false partial_ = Result.ok en)
+    (hnew : nbe.Engine.new cfg t frozen env context s2 params false partial_ = Result.ok en)
     (hw : WorldMatches W en)
     (hnf : ¬ HasFree W e)
     (hinfer : nbe.Engine.infer en true nbe.ROOT e = Result.ok (r, en')) :
@@ -790,7 +791,7 @@ theorem engine_new_for_context_infer_full_sound {W : World} {g : GenContextC} {G
 
 /-- **Reused-store headline theorem (`Store::for_context` → `Store::new_local_context` → `Engine::new`
 → `Engine::check_telescope`):** matches `Checker::with_safety` on declaration types. -/
-theorem engine_new_for_context_check_telescope_sound {W : World} {g : GenContextC} {G0 : Ghost}
+theorem engine_new_for_context_check_telescope_sound {cfg : limits.Config} {W : World} {g : GenContextC} {G0 : Ghost}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s0 s1 s2 : nbe.Store}
@@ -802,7 +803,7 @@ theorem engine_new_for_context_check_telescope_sound {W : World} {g : GenContext
     (hnat : synthetic.Context.impl.known context = Result.ok s0.verdict_known → NativeOK W ⟨s0, env⟩)
     (hfc : nbe.Store.for_context s0 context = Result.ok s1)
     (hnlc : nbe.Store.new_local_context s1 = Result.ok s2)
-    (hnew : nbe.Engine.new t frozen env context s2 params false partial_ = Result.ok en)
+    (hnew : nbe.Engine.new cfg t frozen env context s2 params false partial_ = Result.ok en)
     (hw : WorldMatches W en)
     (hnf : ¬ HasFree W ty)
     (hct : nbe.Engine.check_telescope en ty = Result.ok (r, en')) :
@@ -883,7 +884,7 @@ theorem nbe_eval_locals_sound {W : World} {g : GenContextC} {G : Ghost} {Δ : Ct
             WorldAgreesC W g (Form.inputNames W Δ' (.eval σ e a)) L →
             ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
               (ps₀ : List U32) (hnd₀ : ps₀.Nodup) (k : Nat) {m : Nat}
-              (Ξ : LocalTele L.ζ ps₀.length k m) (φ : U32 → Option (Var k))
+              (Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m) (φ : U32 → Option (Var k))
               (ls : Param ps₀.length → Level L.ps.length) (sub : Subst L.ζ L.ps.length k n)
               (e' : Expr L.ζ ps₀.length k),
               (L.E[Γ] ⊢ ok) →
@@ -988,7 +989,7 @@ theorem nbe_infer_full_locals_sound {W : World} {g : GenContextC} {G : Ghost} {�
             WorldAgreesC W g (Form.inputNames W Δ' (.infer .full σ e τ)) L →
             L.ps = Δ.params → L.unsafe_ = false →
             ∀ {n k : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-              (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+              (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
               (sub : Subst L.ζ L.ps.length k n),
               (L.E[Γ] ⊢ ok) →
               CtxEquiv L.E Ξ.toCtx Γ →
@@ -1048,7 +1049,7 @@ theorem nbe_infer_io_locals_sound {W : World} {g : GenContextC} {G : Ghost} {Δ 
             WorldAgreesC W g (Form.inputNames W Δ' (.infer .io σ e τ)) L →
             ∀ {n : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
               (ps₀ : List U32) (hnd₀ : ps₀.Nodup) (k : Nat) {m : Nat}
-              (Ξ : LocalTele L.ζ ps₀.length k m) (φ : U32 → Option (Var k))
+              (Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m) (φ : U32 → Option (Var k))
               (ls : Param ps₀.length → Level L.ps.length) (sub : Subst L.ζ L.ps.length k n)
               (e' : Expr L.ζ ps₀.length k),
               (L.E[Γ] ⊢ ok) →
@@ -1187,160 +1188,6 @@ theorem nbe_conv_types_locals_sound {W : World} {g : GenContextC} {G : Ghost} {�
             L.E[Γ] ⊢ e₁ ≡ e₂ : T₁) :=
   convSpec_locals_metalean_sound (engine_conv_types_sound W) hkm hinv hx hy haxB hayB hxA hyA hconv
 
-/-- **Bridge from `OpenLocalsOK` (`hp.inv.extra.openLocals`) to `LocalsOK`:**
-for any engine state `Inv W G' Δ en` whose ambient `en.locals` list forms a dependent binder/let
-telescope of length `p := en.locals.val.length` (each entry `i < p` having source type `tyExpr`
-and optional value `valOpt` mentioning only earlier locals `< i`, denoting `A_i` and `v_i` under
-a prefix free-variable map `φ_i`, with `ρ.loc i = some e_i` typed at `A_i.subst sub_i` and equal
-to `v_i.subst sub_i` when `valOpt = some _`), strong induction on `i = 0 .. p` using
-`derives_sound` + `repC_mono_loc` discharges `LocalsOK W L Γ ρ (G'.locals Δ.context)` — even
-when source types are non-normal, multiple store slots `lid` share the same `l.index` with
-defeq-but-distinct evaluated types, or locals are let-bound (`l.value = some _`). -/
-theorem localsOK_of_openLocals {W : World} {g : GenContextC} {G' : Ghost} {Δ : Ctx}
-    {en : nbe.Engine} {L : LogicalWorld} {n : Nat}
-    {Γ : Metalean.Ctx L.ζ L.ps.length 0 n} {ρ : VarMap L.ζ L.ps.length n}
-    (hkm : GenKnownMatch W g)
-    (hinv : Inv W G' Δ en)
-    (hΓ : L.E[Γ] ⊢ ok)
-    (hL : WorldAgreesC W g
-      (fun c =>
-        CCtxNames W.node { Δ with locals := G'.locals Δ.context } c ∨
-        ∃ (i : Nat) (tyExpr : U32) (valOpt : Option U32),
-          en.locals.val[i]? = some (tyExpr, valOpt) ∧ CTermNames W.node tyExpr c)
-      L)
-    (htele : ∀ (i : Nat) (tyExpr : U32) (valOpt : Option U32),
-      en.locals.val[i]? = some (tyExpr, valOpt) →
-      ∃ e_i : Expr L.ζ L.ps.length n,
-        ρ.loc i = some e_i ∧
-        (∀ j, Avoids W tyExpr j) ∧
-        (∃ (k m : Nat) (Ξ : LocalTele L.ζ L.ps.length k m)
-           (φ : U32 → Option (Var k)) (sub : Subst L.ζ L.ps.length k n)
-           (A_i : Expr L.ζ L.ps.length k) (u_i : Level L.ps.length),
-          Metalean.Checker.Value.EnvTyped L.E Γ sub ∧
-          FreeMapSound (ρ.restrictLoc i).loc φ sub ∧
-          ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ tyExpr A_i ∧
-          ExprProjTeleOK L.E L.B L.nodes tyExpr A_i ∧
-          (L.E[Γ] ⊢ A_i.subst sub : .sort u_i) ∧
-          (L.E[Γ] ⊢ e_i : A_i.subst sub)) ∧
-        (∀ eVal, valOpt = some eVal →
-          (∀ j, Avoids W eVal j) ∧
-          ∃ (k m : Nat) (Ξ : LocalTele L.ζ L.ps.length k m)
-            (φ : U32 → Option (Var k)) (sub : Subst L.ζ L.ps.length k n)
-            (v_i : Expr L.ζ L.ps.length k) (T_i : Expr L.ζ L.ps.length n),
-            Metalean.Checker.Value.EnvTyped L.E Γ sub ∧
-            FreeMapSound (ρ.restrictLoc i).loc φ sub ∧
-            ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ eVal v_i ∧
-            ExprProjTeleOK L.E L.B L.nodes eVal v_i ∧
-            (L.E[Γ] ⊢ e_i ≡ v_i.subst sub : T_i))) :
-    LocalsOK W L Γ ρ (G'.locals Δ.context) := by
-  let Δ' : Ctx := { Δ with locals := G'.locals Δ.context }
-  have hpart : ∀ (m : Nat), LocalsPartialOK W L Γ (ρ.restrictLoc m) (G'.locals Δ.context) := by
-    intro m
-    induction m with
-    | zero =>
-      intro _ _ _ _ h
-      simp [VarMap.restrictLoc] at h
-    | succ m ih =>
-      have hmono : ∀ idx e, (ρ.restrictLoc m).loc idx = some e →
-          (ρ.restrictLoc (m + 1)).loc idx = some e := by
-        intro idx e h
-        simp only [VarMap.restrictLoc] at h ⊢
-        split at h
-        · rename_i hlt
-          simp [Nat.lt_succ_of_lt hlt, h]
-        · cases h
-      intro lid l e hgl he
-      simp only [VarMap.restrictLoc] at he
-      split at he
-      · rename_i hlt
-        by_cases hltm : l.index < m
-        · have hem : (ρ.restrictLoc m).loc l.index = some e := by
-            simp [VarMap.restrictLoc, hltm, he]
-          obtain ⟨hb0, ⟨T, hrep, heT⟩, hval⟩ := ih lid l e hgl hem
-          refine ⟨hb0, ⟨T, repC_mono_loc (ρ₁ := ρ.restrictLoc m) (ρ₂ := ρ.restrictLoc (m + 1)) rfl hmono hrep, heT⟩, fun eVal hlv => ?_⟩
-          obtain ⟨hav, k, mv, Ξ, φ, sub, v', Tv, het, hfm, hden, hpt, hxeq⟩ := hval eVal hlv
-          exact ⟨hav, k, mv, Ξ, φ, sub, v', Tv, het, hfm.mono_loc hmono, hden, hpt, hxeq⟩
-        · have hidxEq : l.index = m := by omega
-          obtain ⟨tyExpr, hget, hev⟩ := hinv.extra.openLocals lid l hgl
-          rw [hidxEq] at hget
-          obtain ⟨e_m, hρm, hAvTy, ⟨k, mv, Ξ, φ, sub, A_m, u_m, het, hfm, hden, hpt, hAsort, heA⟩, hvalSpec⟩ :=
-            htele m tyExpr l.value hget
-          rw [hidxEq, hρm] at he; cases he
-          have hd : Derives W Δ' (.eval CEnv.empty tyExpr l.ty) :=
-            hev Δ' (fun _ => rfl) rfl
-          have hM := derives_sound hkm hd
-          have hLev : WorldAgreesC W g (Form.inputNames W Δ' (.eval CEnv.empty tyExpr l.ty)) L :=
-            hL.of_sub (fun c hc => by
-              rcases hc with hctx | hce | hct
-              · exact .inl hctx
-              · exact (cenvNames_empty_false hce).elim
-              · exact .inr ⟨m, tyExpr, l.value, hget, hct⟩)
-          let ρ0 : VarMap L.ζ L.ps.length n := (ρ.restrictLoc m).restrictRigid 0
-          have hρ0 : RigidDomBelow ρ0.rigid 0 := fun _ hne => by
-            simp [ρ0, VarMap.restrictRigid, restrictRigid] at hne
-          have hloc0 : LocalsPartialOK W L Γ ρ0 Δ'.locals := ih.restrictRigid
-          have hσRep : CEnvRepOn W L Γ ρ0 CEnv.empty L.ps L.hnodup k Level.param sub
-              (fun j => ¬ Avoids W tyExpr j) :=
-            ⟨SubstDenotesC.id, het,
-              fun _ _ h => by simp [CEnv.empty, CEnv.cell, CEnv.cells] at h,
-              fun j _ hnav => (hnav (hAvTy j)).elim⟩
-          have hAsort' : L.E[Γ] ⊢ (A_m{Level.param (ℓ := L.ps.length)}).subst sub : .sort u_m := by
-            simpa [Expr.instL_param] using hAsort
-          obtain ⟨hb0, T, hTRep0, hTEq⟩ :=
-            hM.2 L hLev 0 Γ ρ0 L.ps L.hnodup k Ξ φ Level.param sub A_m
-              hΓ hρ0 hloc0 cenvBelow_empty hfm hσRep hden hpt ⟨.sort u_m, hAsort'⟩
-          have hTRep_m : RepC W L Γ (ρ.restrictLoc m) l.ty T :=
-            repC_frame L 0 Γ ρ0 (ρ.restrictLoc m) l.ty T hb0 rfl (fun _ hlt0 => by omega) hTRep0
-          have hTRep : RepC W L Γ (ρ.restrictLoc (m + 1)) l.ty T :=
-            repC_mono_loc (ρ₁ := ρ.restrictLoc m) (ρ₂ := ρ.restrictLoc (m + 1)) rfl hmono hTRep_m
-          have hAT : L.E[Γ] ⊢ A_m.subst sub ≡ T : .sort u_m := by
-            simpa [Expr.instL_param] using hTEq (.sort u_m) hAsort'
-          have heT : L.E[Γ] ⊢ e : T := Defeq.defeqDF hAT heA
-          refine ⟨hb0, ⟨T, hTRep, heT⟩, fun eVal hlv => ?_⟩
-          obtain ⟨hav, kv, mvv, Ξv, φv, subv, v_m, T_m, hetv, hfmv, hdenv, hptv, hxeq⟩ :=
-            hvalSpec eVal hlv
-          exact ⟨hav, kv, mvv, Ξv, φv, subv, v_m, T_m, hetv, hfmv.mono_loc hmono, hdenv, hptv, hxeq⟩
-      · cases he
-  have hmonoP : ∀ idx e, (ρ.restrictLoc en.locals.val.length).loc idx = some e → ρ.loc idx = some e := by
-    intro idx e h
-    simp only [VarMap.restrictLoc] at h
-    split at h
-    · exact h
-    · cases h
-  refine ⟨fun lid l hgl => ?_, fun lid l e hgl he => ?_⟩
-  · obtain ⟨tyExpr, hget, _⟩ := hinv.extra.openLocals lid l hgl
-    obtain ⟨e_i, hρi, _, _, _⟩ := htele l.index tyExpr l.value hget
-    exact ⟨e_i, hρi⟩
-  · obtain ⟨tyExpr, hget, _⟩ := hinv.extra.openLocals lid l hgl
-    have hlt : l.index < en.locals.val.length := by
-      by_contra hge
-      rw [List.getElem?_eq_none (Nat.le_of_not_lt hge)] at hget
-      cases hget
-    have heP : (ρ.restrictLoc en.locals.val.length).loc l.index = some e := by
-      simp [VarMap.restrictLoc, hlt, he]
-    obtain ⟨hb0, ⟨T, hrep, heT⟩, hval⟩ := hpart en.locals.val.length lid l e hgl heP
-    refine ⟨hb0, ⟨T, repC_mono_loc (ρ₁ := ρ.restrictLoc en.locals.val.length) (ρ₂ := ρ) rfl hmonoP hrep, heT⟩, fun eVal hlv => ?_⟩
-    obtain ⟨hav, kv, mvv, Ξv, φv, subv, v', Tv, hetv, hfmv, hdenv, hptv, hxeq⟩ := hval eVal hlv
-    exact ⟨hav, kv, mvv, Ξv, φv, subv, v', Tv, hetv, hfmv.mono_loc hmonoP, hdenv, hptv, hxeq⟩
 
-#print axioms nbe_eval_sound
-#print axioms nbe_whnf_sound
-#print axioms nbe_infer_full_sound
-#print axioms nbe_infer_io_sound
-#print axioms nbe_conv_sound
-#print axioms nbe_conv_types_sound
-#print axioms nbe_check_telescope_sound
-#print axioms nbe_check_value_sound
-#print axioms engine_new_infer_full_sound
-#print axioms engine_new_check_telescope_sound
-#print axioms engine_new_for_context_infer_full_sound
-#print axioms engine_new_for_context_check_telescope_sound
-#print axioms nbe_eval_locals_sound
-#print axioms nbe_whnf_locals_sound
-#print axioms nbe_infer_full_locals_sound
-#print axioms nbe_infer_io_locals_sound
-#print axioms nbe_conv_locals_sound
-#print axioms nbe_conv_types_locals_sound
-#print axioms localsOK_of_openLocals
 
 end Layered.Nbe

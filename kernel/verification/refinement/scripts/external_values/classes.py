@@ -54,8 +54,11 @@ DELEGATIONS = {
     "flat.mapped.Mapped.new": "mapped_new",
     "parse.catch_worker": "catch_worker",
     "std.path.Path.Insts.CoreConvertAsRefPath.as_ref": "path_as_ref",
+    "limits.CancelToken.poll": "cancel_token_poll",
+    "limits.DECLARING.limitsCopy": "declaring_limits_copy",
+    "alloc.io.buffered.IntoInnerError.into_error": "into_inner_error_into_error",
 }
-# Each key names its row in host-refinement.md. The loader gate checks the linked
+# Each key names its row in host-rows.tsv. The loader gate checks the linked
 # equation and the observable Rust delegation under the indicated interpretation.
 HOST_ROWS = {
     "flat.mapped.Mapped.Insts.CoreCloneClone.clone": "carrier identity; Stable backing across the original and its clones",
@@ -63,10 +66,23 @@ HOST_ROWS = {
     "flat.bad": "arbitrary message relative to invalidDataError; Rust InvalidData and display",
     "snapshot.thaw.refused": "arbitrary message relative to otherError; both generated literals and Rust kind/display",
     "parse.artifact.io.section_hash": "exact slice and 32-byte result of blake3Digest; Rust delegates to locked BLAKE3",
+    "limits.NEVER": "static NEVER AtomicBool cell 1 initialized false",
+    "limits.CancelToken.never": "CancelToken wrapping static NEVER cell 1",
+    "limits.DECLARING": "static DECLARING TLS key 0",
+    "limits.Limits.declaring": "TLS LocalKeyCell.get on DECLARING key 0",
+    "core.sync.atomic.AtomicU64Align8U64.new": "static CHECKPOINTS AtomicU64 cell 0 initialized to v",
+    "std.fs.OpenOptions.new": "default OpenOptions flags (all false) consumed by OpenOptions.open",
+    "std.fs.OpenOptions.write": "sets writeFlag on OpenOptions consumed by OpenOptions.open",
+    "std.fs.OpenOptions.create_new": "sets createNewFlag on OpenOptions consumed by OpenOptions.open",
+    "std.thread.builder.Builder.new": "default thread Builder (no name, default stack) consumed by Builder.spawn",
+    "std.thread.builder.Builder.name": "sets threadName on thread Builder consumed by Builder.spawn",
+    "std.thread.builder.Builder.stack_size": "sets stackSize on thread Builder consumed by Builder.spawn",
 }
 
 CONTRACTS = {
     "std.collections.hash.map.HashMap.capacity": "CapacitySites: every capacity value",
+    "std.collections.hash.map.HashMap.capacity.sealed": "CapacitySites: sealed carrier of HashMap.capacity",
+    "std.collections.hash.map.HashMap.capacity.source": "CapacitySites: source value of HashMap.capacity",
     "KernelModel.mapCapacity": "CapacitySites: every capacity value",
     "KernelModel.mapCapacityVal": "CapacitySites: every capacity value",
     "std.collections.hash.map.HashMap.iter": "OrderSites: every permutation",
@@ -82,12 +98,13 @@ CONTRACTS = {
     "SharedAHashSet.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter": "OrderSites: every permutation",
 }
 PROOF_DEVICES = {
-    "alloc.sync.Arc.get_mut", "alloc.vec.Vec.capacity",
+    "alloc.sync.Arc.get_mut", "alloc.vec.Vec.capacity", "core.sync.atomic.AtomicBoolAlign1U8.load",
     "std.sync.once_lock.OnceLock.new", "std.sync.once_lock.OnceLock.get_or_init",
     "std.sync.once_lock.OnceLock.get_mut", "std.sync.once_lock.OnceLock.take",
     "std.sync.poison.mutex.Mutex.new", "std.sync.poison.mutex.Mutex.lock", "alloc.string.String.capacity",
     "core.mem.size_of_val",
 }
+SEALED_PROOF_DEVICES = {f"{n}.{s}" for n in PROOF_DEVICES for s in ("sealed", "source")}
 # Rows proved equal to a direct row: the row, the direct row it rests on, and the equation.
 SPECIFIED = {
     "KernelModel.FiniteMap.lookup": ("std.collections.hash.map.HashMap.get",
@@ -116,6 +133,7 @@ OBSERVED = {
     "KernelModel.FiniteMap.entries": ("map_len_entries", "map_get_contents"),
     "std.collections.hash.map.HashMap.contents": ("map_len_entries", "map_get_contents"),
     "std.collections.hash.set.HashSet.map": ("set_map_observers",),
+    "limits.CancelToken.flag": ("cancel_token_flag",),
 }
 
 
@@ -125,13 +143,13 @@ def classes():
     for n, thm in DELEGATIONS.items():
         rows[n] = ("boundary delegation", f"BoundaryDelegations.{thm}")
     for n, why in HOST_ROWS.items():
-        rows[n] = ("signed host row", f"host-refinement.md: {n}; {why}")
+        rows[n] = ("signed host row", f"host-rows.tsv: {n}; {why}")
     for n, why in CONTRACTS.items():
         rows[n] = ("contract row", why)
     for n, (direct, why) in SPECIFIED.items():
         rows[n] = ("by specification", f"{why}; rests on the direct row {direct}")
-    for n in PROOF_DEVICES:
-        rows[n] = ("proof device", "gen-host-graph.py REFUSED: no generated core or arm equation calls it")
+    for n in PROOF_DEVICES | SEALED_PROOF_DEVICES:
+        rows[n] = ("proof device", "gen-host-graph.py REFUSED + Refused.refusedClosure: no generated core or arm equation calls it")
     for n in UNUSED:
         rows[n] = ("unused", "no generated body mentions it")
     for n in DERIVED:
@@ -183,7 +201,7 @@ def unused_walk(output, names):
     structs = sorted({n.rsplit(".", 1)[0] for n in FIXTURE_FIELDS})
     lean.write_text(UNUSED_CHECK.replace("@NAMES@", ",\n    ".join(f"``{n}" for n in sorted(names)))
                     .replace("@STRUCTS@", ", ".join(f"``{n}" for n in structs)).replace("@CONTROL@", CONTROL))
-    proc = subprocess.run(["lake", "env", "lean", str(lean)], cwd=ROOT, text=True,
+    proc = subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(lean)], cwd=ROOT, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (output / "classed-unused.log").write_text(proc.stdout)
     return [] if proc.returncode == 0 else [f"classed-unused walk failed: {output / 'classed-unused.log'}"]
@@ -298,50 +316,63 @@ REFUSAL_CONTROLS = {
                 "    Equation (σ := sig) (fun k => nomatch k) ((Option U32) × (Option U32 → alloc.sync.Arc U32)) :=\n"
                 "  ⟨alloc.sync.Arc.get_mut Unit a, fun q => ok ((none, fun _ => a), q), sorry⟩\n"
                 "noncomputable def readBack (a : alloc.sync.Arc U32) := (specified a).source\n",
+    "SealedCarrier": "noncomputable def viaSealed (a : alloc.sync.Arc U32) := (alloc.sync.Arc.get_mut.sealed Unit a).1\n",
+    "SealedSource": "def viaSource (a : alloc.sync.Arc U32) := alloc.sync.Arc.get_mut.source Unit a\n",
 }
 
 
 def refusal_premise(output):
-    """The proof-device premise: each generated host module (the site rules, the body modules and the arm equations)
-    ends with `refuse_in_cores` over every proof device, and the check rejects every control."""
+    """The proof-device premise: each generated body module ends with `refuse_in_cores` over every proof device,
+    `Host/Boundary.lean` ends with `refuse_in_arms` over every proof device, `Host/Generated/Rules.lean` checks its
+    site rules with `check_host_rules`, and the check rejects every control (including `.sealed` and `.source`)."""
     errors = []
     host = ROOT / "src/LeapRefinement/Host"
-    modules = [host / "Generated/Rules.lean", *sorted((host / "Generated/Bodies").glob("*.lean")), host / "Boundary.lean"]
-    if len(modules) < 3:
-        errors.append("no generated body modules under Host/Generated/Bodies")
-    for module in modules:
+    body_modules = sorted((host / "Generated/Bodies").glob("*.lean")) + sorted((host / "Twin/Bodies").glob("*.lean"))
+    if not body_modules:
+        errors.append("no generated body modules under Host/Generated/Bodies or Host/Twin/Bodies")
+    for module in body_modules:
         text = module.read_text()
         found = re.findall(r"^refuse_in_cores \[([^\]]*)\] with \[", text, re.M)
         listed = {n.strip() for n in found[0].split(",")} if len(found) == 1 else set()
         if missing := sorted(PROOF_DEVICES - listed):
             errors.append(f"{module.relative_to(ROOT)} does not refuse the proof devices {missing}")
+    boundary = host / "Boundary.lean"
+    found_arms = re.findall(r"^refuse_in_arms \[([^\]]*)\] at armEquation\b", boundary.read_text(), re.M)
+    listed_arms = {n.strip() for n in found_arms[0].split(",")} if len(found_arms) == 1 else set()
+    if missing := sorted(PROOF_DEVICES - listed_arms):
+        errors.append(f"{boundary.relative_to(ROOT)} does not refuse the proof devices {missing}")
+    rules = host / "Generated/Rules.lean"
+    if not re.search(r"^check_host_rules Generated within @id Leap\.Host\.Generated\.Site\b", rules.read_text(), re.M):
+        errors.append(f"{rules.relative_to(ROOT)} does not end with check_host_rules")
     for label, body in REFUSAL_CONTROLS.items():
         control = output / f"RefusalControl{label}.lean"
         control.write_text(REFUSAL_PRELUDE + body + "refuse_in_cores [alloc.sync.Arc.get_mut] with []\n")
-        proc = subprocess.run(["lake", "env", "lean", str(control)], cwd=ROOT, text=True,
+        proc = subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(control)], cwd=ROOT, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         expected = "alloc.sync.Arc.get_mut"
-        if proc.returncode != 1 or f"reaches the refused symbol {expected}" not in proc.stdout:
+        if proc.returncode != 1 or (f"reaches the refused symbol {expected}" not in proc.stdout):
             errors.append(f"refusal control {label} was accepted: {proc.stdout[-500:]}")
     return errors
 
-def missing_host_evidence(names, checked, plan_rows):
-    return set(names) - (checked & plan_rows)
+def missing_host_evidence(required, checked, host_rows):
+    return set(required) - {name for name, theorem in host_rows if (name, theorem) in checked}
 
 
-def check(output, inventory, direct, templates, fixtures, delegations, host, typefields, references, plan):
+def check(output, inventory, direct, templates, fixtures, delegations, host, typefields, references, host_rows):
     """The classes' premises on the stamped image: `fixtures` are the comparison fixtures, `delegations`,
     `host` and `typefields` the texts of `BoundaryDelegations.lean`, the host models and `TypeFields.lean`."""
     errors = []
     rows = classes()
-    plan_rows = set(re.findall(r"^\| `([^`]+)` \|", plan, re.M))
-    if missing := missing_host_evidence(HOST_ROWS, references, plan_rows):
-        errors.append(f"signed host rows missing a checked equation or stamped plan row: {sorted(missing)}")
+    required = set(HOST_ROWS)
+    if len(host_rows) != len(required) or {name for name, _ in host_rows} != required:
+        errors.append("host-rows.tsv must list each signed host symbol exactly once")
+    if missing := missing_host_evidence(required, references, host_rows):
+        errors.append(f"signed host rows missing a checked equation: {sorted(missing)}")
     # Removing either side of the relation must make a real row fail.
-    control = "flat.bad"
-    for checks, plan_names in ((references - {control}, plan_rows), (references, plan_rows - {control})):
-        if control not in missing_host_evidence(HOST_ROWS, checks, plan_names):
-            errors.append(f"host-row control accepted {control} without its equation or plan entry")
+    control = ("flat.bad", "LoaderHostRows.bad")
+    for checks, rows_in_table in ((references - {control}, host_rows), (references, set(host_rows) - {control})):
+        if control[0] not in missing_host_evidence(required, checks, rows_in_table):
+            errors.append("host-row control accepted flat.bad without its equation or table entry")
     if stale := sorted((set(rows) | FIXTURE_FIELDS | set(OBSERVED)) - set(inventory)):
         errors.append(f"classed rows that are not linked values: {stale}")
     if compared := sorted((set(rows) | FIXTURE_FIELDS | set(OBSERVED)) & direct):

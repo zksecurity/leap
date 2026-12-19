@@ -1,4 +1,6 @@
 import Layered.Nbe.Physical.CoreBodies
+import Layered.Nbe.EnvPrimitiveBE
+import LeapRefinement.Host.Twin.Bodies.L002_1
 import Layered.Nbe.Physical.Checkpoint
 import Layered.Nbe.Physical.InvBatchB
 import Layered.Nbe.Physical.InvBatchC2
@@ -6,7 +8,7 @@ import Layered.Nbe.Physical.InvBatchD
 import Layered.Nbe.Physical.FailureTac
 
 /-!
-# Route L Physical-Half Contracts on the 178-Component `Proof.Core` Block
+# Route L Physical-Half Contracts on the `Proof.Core` Block
 
 Defines:
 - `FastKeyEnvSpec W`: explicit contract for `nbe.Engine.fast_key_env` (outside `Proof.Core`),
@@ -97,6 +99,37 @@ theorem charge_probe_spec {W G Δ} {en en' : nbe.Engine}
       · obtain ⟨_, _, h⟩ := bind_eq_ok h
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         exact hp1.trans (hp1.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals)
+
+/-! ### Twin replay of `charge_probe_spec` over the pure core -/
+
+open Leap.Host Leap.Host.PureRun Leap.Host.Occurrence Leap.Statement Leap.EndStatement
+
+/-- `Inv.of_heartbeat` over the twin's pure core: `nbe.Engine.heartbeat` moves only `budget`
+and `failure`, so `Inv.of_control` transfers the invariant directly from `heartbeat_specP`. -/
+theorem Inv.of_heartbeatP {W G Δ} {en en' : nbe.Engine}
+    {r : core.result.Result Unit nbe.Fail} {q : Cursor pureSignature}
+    (hinv : Inv W G Δ en)
+    (h : bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.heartbeat en) q = ok (r, en')) :
+    EnginePost W G Δ en en' G := by
+  have he := (Layered.Nbe.heartbeat_specP h).1
+  exact hinv.of_control (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
+    (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
+    (by rw [he]) (by rw [he]; exact hinv.trialEvals)
+    (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
+
+/-- `charge_probe_spec` over the twin's pure core: `Layered.Nbe.charge_probe_specP` fixes every
+field outside `budget`, `probe`, `aborted`, and `failure`, so `Inv.of_control` transfers the
+invariant directly without replaying the probe split. -/
+theorem charge_probe_specP {W G Δ} {en en' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
+    {q : Cursor pureSignature}
+    (hinv : Inv W G Δ en)
+    (h : bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.charge_probe en) q = ok (r, en')) :
+    EnginePost W G Δ en en' G := by
+  have he := Layered.Nbe.charge_probe_specP h
+  exact hinv.of_control (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
+    (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
+    (by rw [he]) (by rw [he]; exact hinv.trialEvals)
+    (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
 
 theorem projection_error_spec {W G Δ} {en en' : nbe.Engine} {s : nbe.V} {n i : U32} {msg : Str}
     {f : nbe.Fail} (hinv : Inv W G Δ en)
@@ -684,6 +717,16 @@ def NeutralWhnfSpec (W : World)
     fn en v = ok (r, en') →
     WhnfResult W G Δ en en' v a r
 
+/-- `whnf_walk` in either mode: a successor scan stops at a successor and stamps nothing. -/
+def WhnfWalkSpec (W : World)
+    (fn : nbe.Engine → nbe.V → Bool → Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
+  ∀ {G Δ} {en en' : nbe.Engine} {v : nbe.V} {scanning : Bool} {slot : nbe.Slot} {hd : nbe.Head} {sp : U32}
+    {a : CVal} {r : core.result.Result nbe.V nbe.Fail},
+    Inv W G Δ en → en.s.vals.val[v.val]? = some slot → slot.val = .Neutral hd sp →
+    ReadsVal (EngineRd en) v a → a.Below en.d.val → (G.handles.val v).Allows Δ →
+    fn en v scanning = ok (r, en') →
+    WhnfResult W G Δ en en' v a r
+
 def ObserveWhnfSpec (W : World)
     (fn : nbe.Engine → nbe.V → U32 → Usize →
       Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
@@ -704,23 +747,27 @@ def TrailOK (W : World) (G : Ghost) (en : nbe.Engine) (cur : nbe.V) (aCur : CVal
       Evidence W G.locals (G.handles.val node) (.whnf a0 aCur)
 
 def WhnfWalkLoop0Spec (W : World)
-    (fn : nbe.Engine → nbe.V → nbe.V → smallvec.SmallVec (Array nbe.V 8#usize) nbe.V →
+    (fn : nbe.Engine → nbe.V → Bool → nbe.V → nbe.V → Usize → Usize →
+      smallvec.SmallVec (Array nbe.V 8#usize) nbe.V →
       env.Environment → synthetic.Context →
-      Result (_root_.Sum (nbe.Engine × nbe.V × smallvec.SmallVec (Array nbe.V 8#usize) nbe.V × U32)
+      Result (_root_.Sum (nbe.Engine × nbe.V × nbe.V × Usize × Usize ×
+        smallvec.SmallVec (Array nbe.V 8#usize) nbe.V × U32)
         ((core.result.Result nbe.V nbe.Fail) × nbe.Engine))) : Prop :=
-  ∀ {G Δ} {en : nbe.Engine} {v0 cur : nbe.V}
+  ∀ {G Δ} {en : nbe.Engine} {v0 cur tortoise : nbe.V} {scanning : Bool}
+    {power steps : Usize}
     {trail : smallvec.SmallVec (Array nbe.V 8#usize) nbe.V}
     {e1 : env.Environment} {c1 : synthetic.Context}
     {slot : nbe.Slot} {hd : nbe.Head} {sp : U32} {aCur : CVal}
-    {out : _root_.Sum (nbe.Engine × nbe.V × smallvec.SmallVec (Array nbe.V 8#usize) nbe.V × U32)
+    {out : _root_.Sum (nbe.Engine × nbe.V × nbe.V × Usize × Usize ×
+      smallvec.SmallVec (Array nbe.V 8#usize) nbe.V × U32)
       ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)},
     Inv W G Δ en → en.s.vals.val[cur.val]? = some slot → slot.val = .Neutral hd sp →
     ReadsVal (EngineRd en) cur aCur → aCur.Below en.d.val → (G.handles.val cur).Allows Δ →
     TrailOK W G en cur aCur trail.data.val →
-    fn en v0 cur trail e1 c1 = ok out →
+    fn en v0 scanning cur tortoise power steps trail e1 c1 = ok out →
     (∀ res en', out = _root_.Sum.inr (res, en') →
       ∃ G' err, res = core.result.Result.Err err ∧ EnginePost W G Δ en en' G' ∧ FailureIn W G' Δ en' err) ∧
-    (∀ en' res trail' u, out = _root_.Sum.inl (en', res, trail', u) →
+    (∀ en' res tort' pow' stp' trail' u, out = _root_.Sum.inl (en', res, tort', pow', stp', trail', u) →
       ∃ G' b, EnginePost W G Δ en en' G' ∧
         ReadsVal (EngineRd en') res b ∧ ScopedBy aCur.Below b ∧
         UsableBy (G.handles.val cur) (G'.handles.val res) ∧
@@ -912,7 +959,7 @@ def EvalAppNeutralPost (W : World) (G : Ghost) (Δ : Ctx) (en en' : nbe.Engine)
         Evidence W G'.locals (evalOrigin W Δ G.handles env1 e)
           (.applySpine (.neutral ch base) (preVals ++ argVals) vr)
 
-def EvalAppLoop0Spec (W : World)
+def EvalAppLoop1Spec (W : World)
     (fn : nbe.Engine → nbe.EnvId → U32 → U32 → scope_backend.PackedNode → U32 → U32 → U32 →
       scope_backend.PackedNode → Slice U32 → U32 → nbe.List → nbe.Class → U32 → nbe.Class →
       Usize → nbe.V → smallvec.SmallVec (Array nbe.V 16#usize) nbe.V → nbe.Class →
@@ -941,7 +988,7 @@ def EvalAppLoop0Spec (W : World)
       e1 c1 s0 s1 s2 e2 c2 s3 s4 s5 e3 c3 = ok (r, en') →
     EvalAppNeutralPost W G Δ en en' env1 e args i σ ch base preVals r
 
-def EvalAppLoop1Spec (W : World)
+def EvalAppLoop0Spec (W : World)
     (fn : nbe.Engine → nbe.EnvId → U32 → U32 → scope_backend.PackedNode → U32 → U32 → U32 →
       scope_backend.PackedNode → Slice U32 → U32 → nbe.List → nbe.Class → U32 → nbe.Class →
       Usize → nbe.V → nbe.V → nbe.Class →
@@ -1590,29 +1637,34 @@ def AsNatSpec (W : World)
       Result ((core.result.Result (Option num_bigint.biguint.BigUint) nbe.Fail) × nbe.Engine)) : Prop :=
   ∀ {G Δ} {en en' : nbe.Engine} {v : nbe.V} {a : CVal}
     {r : core.result.Result (Option num_bigint.biguint.BigUint) nbe.Fail},
-    Inv W G Δ en → NatReservedOK W →
+    Inv W G Δ en →
     ReadsVal (EngineRd en) v a → a.Below en.d.val → (G.handles.val v).Allows Δ →
     fn en v = ok (r, en') →
     ∃ G', EnginePost W G Δ en en' G' ∧
       match r with
       | .Err f => FailureIn W G' Δ en' f
       | .Ok none => True
-      | .Ok (some bu) => Evidence W G'.locals (G.handles.val v) (.asNat a bu.val)
+      | .Ok (some bu) => NatReservedOK W → Evidence W G'.locals (G.handles.val v) (.asNat a bu.val)
 
+/-- The successor scan of `nat_from_whnf`: an early exit is a failure, a break carries the
+numeral above the `succs` successors already crossed. -/
 def NatFromWhnfLoopSpec (W : World)
-    (fn : nbe.Engine → nbe.V → U64 →
-      Result ((core.result.Result (Option num_bigint.biguint.BigUint) nbe.Fail) × nbe.Engine)) : Prop :=
-  ∀ {G Δ} {en en' : nbe.Engine} {v : nbe.V} {succs : U64} {a : CVal}
-    {r : core.result.Result (Option num_bigint.biguint.BigUint) nbe.Fail},
-    Inv W G Δ en → NatReservedOK W →
+    (fn : nbe.Engine → nbe.V → U64 → alloc.vec.Vec nbe.V → env.Environment → synthetic.Context →
+      Result (_root_.Sum (nbe.Engine × nbe.V × U64 × alloc.vec.Vec nbe.V × Option num_bigint.biguint.BigUint)
+        ((core.result.Result (Option num_bigint.biguint.BigUint) nbe.Fail) × nbe.Engine))) : Prop :=
+  ∀ {G Δ} {en : nbe.Engine} {v : nbe.V} {succs : U64} {pending : alloc.vec.Vec nbe.V}
+    {e1 : env.Environment} {c1 : synthetic.Context} {a : CVal}
+    {out : _root_.Sum (nbe.Engine × nbe.V × U64 × alloc.vec.Vec nbe.V × Option num_bigint.biguint.BigUint)
+      ((core.result.Result (Option num_bigint.biguint.BigUint) nbe.Fail) × nbe.Engine)},
+    Inv W G Δ en →
     ReadsVal (EngineRd en) v a → a.Below en.d.val → (G.handles.val v).Allows Δ →
-    fn en v succs = ok (r, en') →
-    ∃ G', EnginePost W G Δ en en' G' ∧
-      match r with
-      | .Err f => FailureIn W G' Δ en' f
-      | .Ok none => True
-      | .Ok (some bu) =>
-        ∃ k, bu.val = k + succs.val ∧ Evidence W G'.locals (G.handles.val v) (.asNat a k)
+    fn en v succs pending e1 c1 = ok out →
+    (∀ res en', out = .inr (res, en') →
+      ∃ G' err, res = .Err err ∧ EnginePost W G Δ en en' G' ∧ FailureIn W G' Δ en' err) ∧
+    (∀ en' v' succs' pending' number, out = .inl (en', v', succs', pending', number) →
+      ∃ G', EnginePost W G Δ en en' G' ∧
+        ∀ bu, number = some bu → NatReservedOK W →
+          ∃ k, bu.val = k + succs.val ∧ Evidence W G'.locals (G.handles.val v) (.asNat a k))
 
 def DeltaStepSpec (W : World)
     (fn : nbe.Engine → nbe.V → Result ((core.result.Result (Option nbe.V) nbe.Fail) × nbe.Engine)) : Prop :=
@@ -1686,7 +1738,7 @@ def UnfoldBodySpec (W : World)
             (.step (.neutral (.const n us .Definition) args) b)
 
 /-- A successful native operand extraction converts both operands to natural numbers. The left
-operand may use evidence from the right operand on the addition-by-one path. -/
+operand may use evidence from the right operand on the deferred-addition path. -/
 def NativeOperandsSpec (W : World)
     (fn : nbe.Engine → native.Op → U32 → nbe.V → nbe.V → Bool →
       Result (core.result.Result (Option (num_bigint.biguint.BigUint ×
@@ -1739,7 +1791,6 @@ def IncrementOperandLoopSpec (W : World)
     Inv W G Δ en →
     W.ClassIs add .Definition → W.natOp add = some .Add → W.authorized add →
     ReadsVal (EngineRd en) one vOne → vOne.Below en.d.val → (G.handles.val one).Allows Δ →
-    Evidence W G.locals (G.handles.val one) (.asNat vOne 1) →
     ReadsVal (EngineRd en) origRoot aOrig → aOrig.Below en.d.val → (G.handles.val origRoot).Allows Δ →
     (∃ sl hd sp, en.s.vals.val[root.val]? = some sl ∧ sl.val = .Neutral hd sp) →
     ReadsVal (EngineRd en) root aRoot → aRoot.Below en.d.val → (G.handles.val root).Allows Δ →
@@ -1764,7 +1815,6 @@ def IncrementOperandSpec (W : World)
     Inv W G Δ en →
     W.ClassIs add .Definition → W.natOp add = some .Add → W.authorized add →
     ReadsVal (EngineRd en) one vOne → vOne.Below en.d.val → (G.handles.val one).Allows Δ →
-    Evidence W G.locals (G.handles.val one) (.asNat vOne 1) →
     (∃ sl hd sp, en.s.vals.val[root.val]? = some sl ∧ sl.val = .Neutral hd sp) →
     ReadsVal (EngineRd en) root aRoot → aRoot.Below en.d.val → (G.handles.val root).Allows Δ →
     fn en root add one = ok (r, en') →
@@ -2968,16 +3018,16 @@ abbrev ProbeSpinesErrRet :=
   (Slice (Array U32 2#usize)) × (Slice env.DeclMeta) × env.Environment × synthetic.Context × nbe.Store ×
   (alloc.vec.Vec U32) × (alloc.vec.Vec (U32 × (Option U32))) ×
   (alloc.vec.Vec (U32 × U32)) × (table.Table nbe.V) × (table.Table nbe.V) ×
-  (alloc.vec.Vec (Option nbe.V)) × U32 × Bool × nbe.Known × (Option Bool) × Bool ×
+  (alloc.vec.Vec (Option nbe.V)) × U32 × Bool × nbe.Known × limits.Config × (Option Bool) × Bool ×
   nbe.Native × Option U32 × U32 × U32 × U32 × limits.Budget × nbe.reduction.Admission × Bool × U32 ×
   (alloc.vec.Vec nbe.reduction.Evaluation) × Bool × (Option nbe.Failure) ×
   (core.ops.range.Range Usize) × (core.ops.range.Range Usize → core.ops.range.Range Usize)
 
 def probeSpinesErrEngine (t : ProbeSpinesErrRet) : nbe.Engine :=
-  let (_, t1, s4, s5, s5b, e, c, s6, v3, v4, v5, t2, t3, v6, i2, b1, k, o, b2, mode, wanted, i3, i4, i5, b3, a, b4, i6, v7, b5, fail0, _, _) := t
+  let (_, t1, s4, s5, s5b, e, c, s6, v3, v4, v5, t2, t3, v6, i2, b1, k, cf, o, b2, mode, wanted, i3, i4, i5, b3, a, b4, i6, v7, b5, fail0, _, _) := t
   { t := t1, packed := s4, extra := s5, decl_meta := s5b, env := e, context := c, s := s6,
     params := v3, locals := v4, local_binders := v5, local_infer := t2, local_eval := t3,
-    local_values := v6, scope := i2, unsafe_ := b1, known := k,
+    local_values := v6, scope := i2, unsafe_ := b1, known := k, config := cf,
     string_expansion_supported := o, eager := b2, native := mode, wanted := wanted, d := i3, depth := i4, depth_limit := i5,
     budget := b3, admission := a, in_whnf := b4, first_trial_env := i6, trial_evals := v7,
     probe := none, aborted := b5, failure := fail0 }
@@ -3338,8 +3388,8 @@ structure CoreContract (W : World) (fs : Proof.Core.Functions) : Prop where
   eval_lam_args_loop : EvalLamArgsLoopSpec W (Proof.Core.eval_lam_args_loop0 fs)
   eval_lam_args : EvalLamArgsSpec W (Proof.Core.eval_lam_args fs)
   eval_app : EvalAppSpec W (Proof.Core.eval_app fs)
-  eval_app_loop0 : EvalAppLoop0Spec W (Proof.Core.eval_app_loop0 fs)
   eval_app_loop1 : EvalAppLoop1Spec W (Proof.Core.eval_app_loop1 fs)
+  eval_app_loop0 : EvalAppLoop0Spec W (Proof.Core.eval_app_loop0 fs)
   eval_app_loop2 : EvalAppLoop2Spec W (Proof.Core.eval_app_loop2 fs)
   eval_app_loop3 : EvalAppLoop3Spec W (Proof.Core.eval_app_loop3 fs)
   eval_app_loop4 : EvalAppLoop4Spec W (Proof.Core.eval_app_loop4 fs)
@@ -3364,7 +3414,7 @@ structure CoreContract (W : World) (fs : Proof.Core.Functions) : Prop where
   quot : QuotSpec W (Proof.Core.quot fs)
   whnf : WhnfSpec W (Proof.Core.whnf fs)
   observe_whnf : ObserveWhnfSpec W (Proof.Core.observe_whnf fs)
-  whnf_walk : NeutralWhnfSpec W (Proof.Core.whnf_walk fs)
+  whnf_walk : WhnfWalkSpec W (Proof.Core.whnf_walk fs)
   whnf_walk_loop0 : WhnfWalkLoop0Spec W (Proof.Core.whnf_walk_loop0 fs)
   scoped_whnf : NeutralWhnfSpec W (Proof.Core.Kernel.nbe.reduction.Engine.scoped_whnf fs)
   lam_domain : LamDomainSpec W (Proof.Core.lam_domain fs)
@@ -3384,15 +3434,15 @@ structure CoreContract (W : World) (fs : Proof.Core.Functions) : Prop where
   sort_level : SortLevelSpec W (Proof.Core.sort_level fs)
   type_level : TypeLevelSpec W (Proof.Core.type_level fs)
   type_level_c : TypeLevelClosureSpec W (Proof.Core.type_level.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once fs)
-  type_level_cc : TypeLevelInnerClosureSpec W (Proof.Core.type_level.closure.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once fs)
+  type_level_cc : TypeLevelInnerClosureSpec W (Proof.Core.type_level.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once fs)
   is_prop_type : IsPropTypeSpec W (Proof.Core.is_prop_type fs)
   is_prop_type_c : IsPropTypeClosureSpec W (Proof.Core.is_prop_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once fs)
-  is_prop_type_cc : IsPropTypeInnerClosureSpec W (Proof.Core.is_prop_type.closure.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once fs)
+  is_prop_type_cc : IsPropTypeInnerClosureSpec W (Proof.Core.is_prop_type.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once fs)
   make_local : LocalSpec W (Proof.Core.make_local fs)
   string_list_loop : StringListLoopSpec W (Proof.Core.string_list_loop fs)
   string_list : StringListSpec W (Proof.Core.string_list fs)
   as_nat : AsNatSpec W (Proof.Core.as_nat fs)
-  nat_from_whnf_loop : NatFromWhnfLoopSpec W (Proof.Core.nat_from_whnf_loop fs)
+  nat_from_whnf_loop : NatFromWhnfLoopSpec W (Proof.Core.nat_from_whnf_loop0 fs)
   nat_from_whnf : AsNatSpec W (Proof.Core.nat_from_whnf fs)
   definition : DefinitionSpec W (Proof.Core.definition fs)
   unfold_body : UnfoldBodySpec W (Proof.Core.unfold_body fs)
@@ -3417,7 +3467,7 @@ structure CoreContract (W : World) (fs : Proof.Core.Functions) : Prop where
   spine_type_loop : SpineTypeLoopSpec W (Proof.Core.spine_type_loop fs)
   checked_head_type : CheckedHeadTypeSpec W (Proof.Core.checked_head_type fs)
   checked_type_c : CheckedTypeClosureSpec W (Proof.Core.checked_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultVFail.call_once fs)
-  checked_type_cc0 : UnderInferFullClosureSpec W (Proof.Core.checked_type.closure.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once fs)
+  checked_type_cc0 : UnderInferFullClosureSpec W (Proof.Core.checked_type.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once fs)
   checked_type_cc1 : CheckedTypeClosure1Spec W (Proof.Core.checked_type.closure.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once fs)
   checked_type_cc2 : CheckedTypeClosure2Spec W (Proof.Core.checked_type.closure.closure_2.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once fs)
   projection_type_loop0 : ProjTypeLoop0Spec W (Proof.Core.projection_type_loop0 fs)
@@ -3509,11 +3559,11 @@ private theorem EvalLamArgsSpec_adm (W : World) : @Lean.Order.admissible _ (by m
 private theorem EvalAppSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (EvalAppSpec W) := by
   unfold EvalAppSpec; admissible_call_eq_ok
 
-private theorem EvalAppLoop0Spec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (EvalAppLoop0Spec W) := by
-  unfold EvalAppLoop0Spec; admissible_call_eq_ok
-
 private theorem EvalAppLoop1Spec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (EvalAppLoop1Spec W) := by
   unfold EvalAppLoop1Spec; admissible_call_eq_ok
+
+private theorem EvalAppLoop0Spec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (EvalAppLoop0Spec W) := by
+  unfold EvalAppLoop0Spec; admissible_call_eq_ok
 
 private theorem EvalAppLoop2Spec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (EvalAppLoop2Spec W) := by
   unfold EvalAppLoop2Spec; admissible_call_eq_ok
@@ -3589,6 +3639,9 @@ private theorem ObserveWhnfSpec_adm (W : World) : @Lean.Order.admissible _ (by m
 
 private theorem NeutralWhnfSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (NeutralWhnfSpec W) := by
   unfold NeutralWhnfSpec; admissible_call_eq_ok
+
+private theorem WhnfWalkSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (WhnfWalkSpec W) := by
+  unfold WhnfWalkSpec; admissible_call_eq_ok
 
 private theorem WhnfWalkLoop0Spec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (WhnfWalkLoop0Spec W) := by
   unfold WhnfWalkLoop0Spec; admissible_call_eq_ok
@@ -3866,515 +3919,313 @@ private theorem ConvClosureSpec_adm (W : World) : @Lean.Order.admissible _ (by m
 private theorem ConvLoop0Spec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (ConvLoop0Spec W) := by
   unfold ConvLoop0Spec; admissible_call_eq_ok
 
-private structure CoreContractPart1 (W : World) (fs : Proof.Core.Functions) : Prop where
-  eval : EvalFnSpec W (Proof.Core.eval fs)
-  eval_leaf : EvalPackedSpec W (Proof.Core.eval_leaf fs)
-  eval_memo : EvalPackedSpec W (Proof.Core.eval_memo fs)
-  eval_memo_c0 : EvalClosurePackedSpec W (Proof.Core.eval_memo.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once fs)
-  eval_memo_c1 : EvalClosurePackedSpec W (Proof.Core.eval_memo.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once fs)
-  eval_memo_keyed : ScopedEvalSpec W (Proof.Core.eval_memo_keyed fs)
-  eval_memo_keyed_c : EvalClosurePackedSpec W (Proof.Core.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once fs)
-  eval_under_args_mut : EvalUnderArgsMutSpec W (Proof.Core.eval_under_args_mut fs)
-  eval_under_args : EvalUnderArgsSpec W (Proof.Core.eval_under_args fs)
-  eval_compound : EvalCompoundSpec W (Proof.Core.eval_compound fs)
-  scoped_eval : ScopedEvalSpec W (Proof.Core.Kernel.nbe.reduction.Engine.scoped_eval fs)
-  scoped_eval_c : EvalClosurePackedSpec W (Proof.Core.Kernel.nbe.reduction.Engine.scoped_eval.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once fs)
-  eval_let_loop : EvalLetLoopSpec W (Proof.Core.eval_let_loop fs)
-  eval_let : EvalLetSpec W (Proof.Core.eval_let fs)
-  eval_lam_args_loop : EvalLamArgsLoopSpec W (Proof.Core.eval_lam_args_loop0 fs)
-  eval_lam_args : EvalLamArgsSpec W (Proof.Core.eval_lam_args fs)
-  eval_app : EvalAppSpec W (Proof.Core.eval_app fs)
-  eval_app_loop0 : EvalAppLoop0Spec W (Proof.Core.eval_app_loop0 fs)
-  eval_app_loop1 : EvalAppLoop1Spec W (Proof.Core.eval_app_loop1 fs)
-  eval_app_loop2 : EvalAppLoop2Spec W (Proof.Core.eval_app_loop2 fs)
+local macro "contract_adm " field:ident fn:ident spec:ident : command =>
+  let declName := Lean.mkIdent (field.getId.appendAfter "_chain")
+  let project := Lean.mkIdent (fn.getId ++ `admissible)
+  let admissibleSpec := Lean.mkIdent (spec.getId.appendAfter "_adm")
+  `(private theorem $declName (W : World) {c : Proof.Core.Functions → Prop}
+      (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
+      $spec W ($fn (Lean.Order.CCPO.csup hch)) :=
+    $project _ ($admissibleSpec W) c hch (fun fs h => (hmem fs h).$field))
 
-private structure CoreContractPart2 (W : World) (fs : Proof.Core.Functions) : Prop where
-  eval_app_loop3 : EvalAppLoop3Spec W (Proof.Core.eval_app_loop3 fs)
-  eval_app_loop4 : EvalAppLoop4Spec W (Proof.Core.eval_app_loop4 fs)
-  eval_app_loop5 : EvalAppLoop5Spec W (Proof.Core.eval_app_loop5 fs)
-  eval_app_loop5_0 : EvalAppLoop5Inner0Spec W (Proof.Core.eval_app_loop5_loop0 fs)
-  eval_app_loop5_1 : EvalAppLoop5Inner1Spec W (Proof.Core.eval_app_loop5_loop1 fs)
-  eval_app_loop5_2 : EvalAppLoop5Inner2Spec W (Proof.Core.eval_app_loop5_loop2 fs)
-  eval_app_loop5_3 : EvalAppLoop5Inner3Spec W (Proof.Core.eval_app_loop5_loop3 fs)
-  local_ : LocalSpec W (Proof.Core.local fs)
-  apply : ApplySpec W (Proof.Core.apply fs)
-  apply_many_loop : ApplyManyLoopSpec W (Proof.Core.apply_many_loop0 fs)
-  apply_many : ApplyManySpec W (Proof.Core.apply_many fs)
-  apply_spine : ApplySpineSpec W (Proof.Core.apply_spine fs)
-  project : ProjectSpec W (Proof.Core.project fs)
-  string_constructor : StringCtorSpec W (Proof.Core.string_constructor fs)
-  checked_type : CheckedTypeSpec W (Proof.Core.checked_type fs)
-  projection_type : ProjTypeSpec W (Proof.Core.projection_type fs)
-  step : StepSpec W (Proof.Core.step fs)
-  step_c : StepClosureSpec W (Proof.Core.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once fs)
-  unfold : UnfoldSpec W (Proof.Core.unfold fs)
-  iota : IotaSpec W (Proof.Core.iota fs)
-
-private structure CoreContractPart3 (W : World) (fs : Proof.Core.Functions) : Prop where
-  quot : QuotSpec W (Proof.Core.quot fs)
-  whnf : WhnfSpec W (Proof.Core.whnf fs)
-  observe_whnf : ObserveWhnfSpec W (Proof.Core.observe_whnf fs)
-  whnf_walk : NeutralWhnfSpec W (Proof.Core.whnf_walk fs)
-  whnf_walk_loop0 : WhnfWalkLoop0Spec W (Proof.Core.whnf_walk_loop0 fs)
-  scoped_whnf : NeutralWhnfSpec W (Proof.Core.Kernel.nbe.reduction.Engine.scoped_whnf fs)
-  lam_domain : LamDomainSpec W (Proof.Core.lam_domain fs)
-  ty_value : TyValueSpec W (Proof.Core.ty_value fs)
-  ty_pi : TyPiSpec W (Proof.Core.ty_pi fs)
-  pi_domain : PiDomainSpec W (Proof.Core.pi_domain fs)
-  pi_apply : PiApplySpec W (Proof.Core.pi_apply fs)
-  instantiate : InstantiateSpec W (Proof.Core.instantiate fs)
-  const_type : ConstTypeSpec W (Proof.Core.const_type fs)
-  head_type : HeadTypeSpec W (Proof.Core.head_type fs)
-  value_type : ValueTypeSpec W (Proof.Core.value_type fs)
-  value_type_c : ValueTypeClosureSpec W (Proof.Core.value_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once fs)
-  spine_type : SpineTypeSpec W (Proof.Core.spine_type fs)
-  infer : InferSpec W (Proof.Core.infer fs)
-  value_sort_level : ValueSortLevelSpec W (Proof.Core.value_sort_level fs)
-  source_sort_level : SourceSortLevelSpec W (Proof.Core.source_sort_level fs)
-
-private structure CoreContractPart4 (W : World) (fs : Proof.Core.Functions) : Prop where
-  sort_level : SortLevelSpec W (Proof.Core.sort_level fs)
-  type_level : TypeLevelSpec W (Proof.Core.type_level fs)
-  type_level_c : TypeLevelClosureSpec W (Proof.Core.type_level.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once fs)
-  type_level_cc : TypeLevelInnerClosureSpec W (Proof.Core.type_level.closure.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once fs)
-  is_prop_type : IsPropTypeSpec W (Proof.Core.is_prop_type fs)
-  is_prop_type_c : IsPropTypeClosureSpec W (Proof.Core.is_prop_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once fs)
-  is_prop_type_cc : IsPropTypeInnerClosureSpec W (Proof.Core.is_prop_type.closure.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once fs)
-  make_local : LocalSpec W (Proof.Core.make_local fs)
-  string_list_loop : StringListLoopSpec W (Proof.Core.string_list_loop fs)
-  string_list : StringListSpec W (Proof.Core.string_list fs)
-  as_nat : AsNatSpec W (Proof.Core.as_nat fs)
-  nat_from_whnf_loop : NatFromWhnfLoopSpec W (Proof.Core.nat_from_whnf_loop fs)
-  nat_from_whnf : AsNatSpec W (Proof.Core.nat_from_whnf fs)
-  definition : DefinitionSpec W (Proof.Core.definition fs)
-  unfold_body : UnfoldBodySpec W (Proof.Core.unfold_body fs)
-  native_operands : NativeOperandsSpec W (Proof.Core.native_operands fs)
-  native_arithmetic : NativeArithmeticSpec W (Proof.Core.native_arithmetic fs)
-  increment_operand_loop : IncrementOperandLoopSpec W (Proof.Core.increment_operand_loop fs)
-  increment_operand : IncrementOperandSpec W (Proof.Core.increment_operand fs)
-
-private structure CoreContractPart5 (W : World) (fs : Proof.Core.Functions) : Prop where
-  conv_types : ConvTypesSpec W (Proof.Core.conv_types fs)
-  k_constructor : KConstructorSpec W (Proof.Core.k_constructor fs)
-  structure_eta_loop : StructureEtaLoopSpec W (Proof.Core.structure_eta_loop fs)
-  structure_eta : StructureEtaSpec W (Proof.Core.structure_eta fs)
-  proof_only_structure_loop : ProofOnlyLoopSpec W (Proof.Core.proof_only_structure_loop fs)
-  proof_only_structure : ProofOnlySpec W (Proof.Core.proof_only_structure fs)
-  fields_are_proofs : FieldsAreProofsSpec W (Proof.Core.fields_are_proofs fs)
-  fields_are_proofs_c : FieldsAreProofsClosureSpec W (Proof.Core.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once fs)
-  major_premise_loop : MajorPremiseLoopSpec W (Proof.Core.major_premise_loop fs)
-  major_premise : MajorPremiseSpec W (Proof.Core.major_premise fs)
-  constructor_of_family_loop : ConstructorOfFamilyLoopSpec W (Proof.Core.constructor_of_family_loop fs)
-  constructor_of_family : ConstructorOfFamilySpec W (Proof.Core.constructor_of_family fs)
-  same_family_instance_loop : SameFamilyLoopSpec W (Proof.Core.same_family_instance_loop fs)
-  same_family_instance : SameFamilySpec W (Proof.Core.same_family_instance fs)
-  spine_type_loop : SpineTypeLoopSpec W (Proof.Core.spine_type_loop fs)
-  checked_head_type : CheckedHeadTypeSpec W (Proof.Core.checked_head_type fs)
-  checked_type_c : CheckedTypeClosureSpec W (Proof.Core.checked_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultVFail.call_once fs)
-  checked_type_cc0 : UnderInferFullClosureSpec W (Proof.Core.checked_type.closure.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once fs)
-  checked_type_cc1 : CheckedTypeClosure1Spec W (Proof.Core.checked_type.closure.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once fs)
-  checked_type_cc2 : CheckedTypeClosure2Spec W (Proof.Core.checked_type.closure.closure_2.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once fs)
-
-private structure CoreContractPart6 (W : World) (fs : Proof.Core.Functions) : Prop where
-  projection_type_loop0 : ProjTypeLoop0Spec W (Proof.Core.projection_type_loop0 fs)
-  projection_type_loop0_0 : ProjTypeLoop0Loop0Spec W (Proof.Core.projection_type_loop0_loop0 fs)
-  infer_c : InferClosureSpec W (Proof.Core.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once fs)
-  infer_c1 : InferCompoundClosureFnSpec W (Proof.Core.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once fs)
-  infer_c2 : InferCompoundClosureFnSpec W (Proof.Core.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once fs)
-  infer_compound_loop0 : InferCompoundLoop0Spec W (Proof.Core.infer_compound_loop0 fs)
-  infer_compound_loop1 : InferCompoundLoop1Spec W (Proof.Core.infer_compound_loop1 fs)
-  infer_compound_loop1_1 : InferCompoundLoop1Loop1Spec W (Proof.Core.infer_compound_loop1_loop1 fs)
-  infer_compound_loop1_2 : InferCompoundLoop1Loop2Spec W (Proof.Core.infer_compound_loop1_loop2 fs)
-  infer_compound : InferCompoundSpec W (Proof.Core.infer_compound fs)
-  infer_compound_c : UnderInferFullClosureSpec W (Proof.Core.infer_compound.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once fs)
-  infer_compound_c1 : UnderInferFullClosureSpec W (Proof.Core.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once fs)
-  infer_compound_c2 : InferCompoundClosure4Spec W (Proof.Core.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once fs)
-  check_argument : CheckArgumentSpec W (Proof.Core.check_argument fs)
-  under_congruent_step : UnderCongruentStepSpec W (Proof.Core.under01Boolcongruent_stepclosure fs)
-  congruent : CongruentSpec W (Proof.Core.congruent fs)
-  congruent_body : CongruentBodySpec W (Proof.Core.congruent_body fs)
-  congruent_step_loop : CongruentStepLoopSpec W (Proof.Core.congruent_step_loop fs)
-  congruent_step : CongruentBodySpec W (Proof.Core.congruent_step fs)
-  congruent_step_c : CongruentStepClosureSpec W (Proof.Core.congruent_step.closure.Insts.CoreOpsFunctionFnOncePairMut6EngineVResultBoolFail.call_once fs)
-
-private structure CoreContractPart7 (W : World) (fs : Proof.Core.Functions) : Prop where
-  telescope_signature_c : TelescopeSignatureClosureSpec W (Proof.Core.telescope_signature.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultSignatureFail.call_once fs)
-  telescope_signature : TelescopeSignatureSpec W (Proof.Core.telescope_signature fs)
-  declared_signature : DeclaredSignatureSpec W (Proof.Core.declared_signature fs)
-  signature : SignatureSpec W (Proof.Core.signature fs)
-  static_proof : StaticProofSpec W (Proof.Core.static_proof fs)
-  proof_irrelevant : ProofIrrelevantSpec W (Proof.Core.proof_irrelevant fs)
-  conv_spines_loop : ConvSpinesLoopSpec W (Proof.Core.conv_spines_loop fs)
-  conv_spines : ConvSpinesSpec W (Proof.Core.conv_spines fs)
-  probe_spines_loop : ProbeSpinesLoopSpec W (Proof.Core.probe_spines_loop fs)
-  probe_spines : ConvSpinesSpec W (Proof.Core.probe_spines fs)
-  conv_pis_loop : ConvPisLoopSpec W (Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop fs)
-  conv_pis_c : ConvPisClosureSpec W (Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut fs)
-  conv_pis : ConvPisSpec W (Proof.Core.conv_pis fs)
-  body_type : BodyTypeSpec W (Proof.Core.body_type fs)
-  conv_lambdas_loop : ConvLambdasLoopSpec W (Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop fs)
-  conv_lambdas_c : ConvLambdasClosureSpec W (Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut fs)
-  conv_lambdas : ConvLambdasSpec W (Proof.Core.conv_lambdas fs)
-  conv_eta_c : ConvEtaClosureSpec W (Proof.Core.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultBoolFail.call_once fs)
-  conv_eta : ConvEtaSpec W (Proof.Core.conv_eta fs)
-  conv_structure_eta_loop : ConvStructureEtaLoopSpec W (Proof.Core.conv_structure_eta_loop fs)
-
-private structure CoreContractPart8 (W : World) (fs : Proof.Core.Functions) : Prop where
-  conv_structure_eta : ConvTypesSpec W (Proof.Core.conv_structure_eta fs)
-  conv_unit : ConvTypesSpec W (Proof.Core.conv_unit fs)
-  conv_cold : ConvStepSpec W (Proof.Core.conv_cold fs)
-  conv_delta : ConvStepSpec W (Proof.Core.conv_delta fs)
-  conv_step : ConvStepSpec W (Proof.Core.conv_step fs)
-  conv_c : ConvClosureSpec W (Proof.Core.conv.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultStepFail.call_once fs)
-  conv_loop0 : ConvLoop0Spec W (Proof.Core.conv_loop0 fs)
-  conv : ConvTypesSpec W (Proof.Core.conv fs)
-
-private theorem CoreContractPart1_adm (W : World) {c : Proof.Core.Functions → Prop}
-    (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
-    CoreContractPart1 W (Lean.Order.CCPO.csup hch) :=
-  {
-    eval := Proof.Core.eval.admissible _ (EvalFnSpec_adm W) c hch (fun _ h => (hmem _ h).eval),
-    eval_leaf := Proof.Core.eval_leaf.admissible _ (EvalPackedSpec_adm W) c hch (fun _ h => (hmem _ h).eval_leaf),
-    eval_memo := Proof.Core.eval_memo.admissible _ (EvalPackedSpec_adm W) c hch (fun _ h => (hmem _ h).eval_memo),
-    eval_memo_c0 := Proof.Core.eval_memo.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.admissible _ (EvalClosurePackedSpec_adm W) c hch (fun _ h => (hmem _ h).eval_memo_c0),
-    eval_memo_c1 := Proof.Core.eval_memo.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.admissible _ (EvalClosurePackedSpec_adm W) c hch (fun _ h => (hmem _ h).eval_memo_c1),
-    eval_memo_keyed := Proof.Core.eval_memo_keyed.admissible _ (ScopedEvalSpec_adm W) c hch (fun _ h => (hmem _ h).eval_memo_keyed),
-    eval_memo_keyed_c := Proof.Core.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.admissible _ (EvalClosurePackedSpec_adm W) c hch (fun _ h => (hmem _ h).eval_memo_keyed_c),
-    eval_under_args_mut := Proof.Core.eval_under_args_mut.admissible _ (EvalUnderArgsMutSpec_adm W) c hch (fun _ h => (hmem _ h).eval_under_args_mut),
-    eval_under_args := Proof.Core.eval_under_args.admissible _ (EvalUnderArgsSpec_adm W) c hch (fun _ h => (hmem _ h).eval_under_args),
-    eval_compound := Proof.Core.eval_compound.admissible _ (EvalCompoundSpec_adm W) c hch (fun _ h => (hmem _ h).eval_compound),
-    scoped_eval := Proof.Core.Kernel.nbe.reduction.Engine.scoped_eval.admissible _ (ScopedEvalSpec_adm W) c hch (fun _ h => (hmem _ h).scoped_eval),
-    scoped_eval_c := Proof.Core.Kernel.nbe.reduction.Engine.scoped_eval.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.admissible _ (EvalClosurePackedSpec_adm W) c hch (fun _ h => (hmem _ h).scoped_eval_c),
-    eval_let_loop := Proof.Core.eval_let_loop.admissible _ (EvalLetLoopSpec_adm W) c hch (fun _ h => (hmem _ h).eval_let_loop),
-    eval_let := Proof.Core.eval_let.admissible _ (EvalLetSpec_adm W) c hch (fun _ h => (hmem _ h).eval_let),
-    eval_lam_args_loop := Proof.Core.eval_lam_args_loop0.admissible _ (EvalLamArgsLoopSpec_adm W) c hch (fun _ h => (hmem _ h).eval_lam_args_loop),
-    eval_lam_args := Proof.Core.eval_lam_args.admissible _ (EvalLamArgsSpec_adm W) c hch (fun _ h => (hmem _ h).eval_lam_args),
-    eval_app := Proof.Core.eval_app.admissible _ (EvalAppSpec_adm W) c hch (fun _ h => (hmem _ h).eval_app),
-    eval_app_loop0 := Proof.Core.eval_app_loop0.admissible _ (EvalAppLoop0Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop0),
-    eval_app_loop1 := Proof.Core.eval_app_loop1.admissible _ (EvalAppLoop1Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop1),
-    eval_app_loop2 := Proof.Core.eval_app_loop2.admissible _ (EvalAppLoop2Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop2) }
-
-private theorem CoreContractPart2_adm (W : World) {c : Proof.Core.Functions → Prop}
-    (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
-    CoreContractPart2 W (Lean.Order.CCPO.csup hch) :=
-  {
-    eval_app_loop3 := Proof.Core.eval_app_loop3.admissible _ (EvalAppLoop3Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop3),
-    eval_app_loop4 := Proof.Core.eval_app_loop4.admissible _ (EvalAppLoop4Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop4),
-    eval_app_loop5 := Proof.Core.eval_app_loop5.admissible _ (EvalAppLoop5Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop5),
-    eval_app_loop5_0 := Proof.Core.eval_app_loop5_loop0.admissible _ (EvalAppLoop5Inner0Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop5_0),
-    eval_app_loop5_1 := Proof.Core.eval_app_loop5_loop1.admissible _ (EvalAppLoop5Inner1Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop5_1),
-    eval_app_loop5_2 := Proof.Core.eval_app_loop5_loop2.admissible _ (EvalAppLoop5Inner2Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop5_2),
-    eval_app_loop5_3 := Proof.Core.eval_app_loop5_loop3.admissible _ (EvalAppLoop5Inner3Spec_adm W) c hch (fun _ h => (hmem _ h).eval_app_loop5_3),
-    local_ := Proof.Core.local.admissible _ (LocalSpec_adm W) c hch (fun _ h => (hmem _ h).local_),
-    apply := Proof.Core.apply.admissible _ (ApplySpec_adm W) c hch (fun _ h => (hmem _ h).apply),
-    apply_many_loop := Proof.Core.apply_many_loop0.admissible _ (ApplyManyLoopSpec_adm W) c hch (fun _ h => (hmem _ h).apply_many_loop),
-    apply_many := Proof.Core.apply_many.admissible _ (ApplyManySpec_adm W) c hch (fun _ h => (hmem _ h).apply_many),
-    apply_spine := Proof.Core.apply_spine.admissible _ (ApplySpineSpec_adm W) c hch (fun _ h => (hmem _ h).apply_spine),
-    project := Proof.Core.project.admissible _ (ProjectSpec_adm W) c hch (fun _ h => (hmem _ h).project),
-    string_constructor := Proof.Core.string_constructor.admissible _ (StringCtorSpec_adm W) c hch (fun _ h => (hmem _ h).string_constructor),
-    checked_type := Proof.Core.checked_type.admissible _ (CheckedTypeSpec_adm W) c hch (fun _ h => (hmem _ h).checked_type),
-    projection_type := Proof.Core.projection_type.admissible _ (ProjTypeSpec_adm W) c hch (fun _ h => (hmem _ h).projection_type),
-    step := Proof.Core.step.admissible _ (StepSpec_adm W) c hch (fun _ h => (hmem _ h).step),
-    step_c := Proof.Core.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once.admissible _ (StepClosureSpec_adm W) c hch (fun _ h => (hmem _ h).step_c),
-    unfold := Proof.Core.unfold.admissible _ (UnfoldSpec_adm W) c hch (fun _ h => (hmem _ h).unfold),
-    iota := Proof.Core.iota.admissible _ (IotaSpec_adm W) c hch (fun _ h => (hmem _ h).iota) }
-
-private theorem CoreContractPart3_adm (W : World) {c : Proof.Core.Functions → Prop}
-    (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
-    CoreContractPart3 W (Lean.Order.CCPO.csup hch) :=
-  {
-    quot := Proof.Core.quot.admissible _ (QuotSpec_adm W) c hch (fun _ h => (hmem _ h).quot),
-    whnf := Proof.Core.whnf.admissible _ (WhnfSpec_adm W) c hch (fun _ h => (hmem _ h).whnf),
-    observe_whnf := Proof.Core.observe_whnf.admissible _ (ObserveWhnfSpec_adm W) c hch (fun _ h => (hmem _ h).observe_whnf),
-    whnf_walk := Proof.Core.whnf_walk.admissible _ (NeutralWhnfSpec_adm W) c hch (fun _ h => (hmem _ h).whnf_walk),
-    whnf_walk_loop0 := Proof.Core.whnf_walk_loop0.admissible _ (WhnfWalkLoop0Spec_adm W) c hch (fun _ h => (hmem _ h).whnf_walk_loop0),
-    scoped_whnf := Proof.Core.Kernel.nbe.reduction.Engine.scoped_whnf.admissible _ (NeutralWhnfSpec_adm W) c hch (fun _ h => (hmem _ h).scoped_whnf),
-    lam_domain := Proof.Core.lam_domain.admissible _ (LamDomainSpec_adm W) c hch (fun _ h => (hmem _ h).lam_domain),
-    ty_value := Proof.Core.ty_value.admissible _ (TyValueSpec_adm W) c hch (fun _ h => (hmem _ h).ty_value),
-    ty_pi := Proof.Core.ty_pi.admissible _ (TyPiSpec_adm W) c hch (fun _ h => (hmem _ h).ty_pi),
-    pi_domain := Proof.Core.pi_domain.admissible _ (PiDomainSpec_adm W) c hch (fun _ h => (hmem _ h).pi_domain),
-    pi_apply := Proof.Core.pi_apply.admissible _ (PiApplySpec_adm W) c hch (fun _ h => (hmem _ h).pi_apply),
-    instantiate := Proof.Core.instantiate.admissible _ (InstantiateSpec_adm W) c hch (fun _ h => (hmem _ h).instantiate),
-    const_type := Proof.Core.const_type.admissible _ (ConstTypeSpec_adm W) c hch (fun _ h => (hmem _ h).const_type),
-    head_type := Proof.Core.head_type.admissible _ (HeadTypeSpec_adm W) c hch (fun _ h => (hmem _ h).head_type),
-    value_type := Proof.Core.value_type.admissible _ (ValueTypeSpec_adm W) c hch (fun _ h => (hmem _ h).value_type),
-    value_type_c := Proof.Core.value_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.admissible _ (ValueTypeClosureSpec_adm W) c hch (fun _ h => (hmem _ h).value_type_c),
-    spine_type := Proof.Core.spine_type.admissible _ (SpineTypeSpec_adm W) c hch (fun _ h => (hmem _ h).spine_type),
-    infer := Proof.Core.infer.admissible _ (InferSpec_adm W) c hch (fun _ h => (hmem _ h).infer),
-    value_sort_level := Proof.Core.value_sort_level.admissible _ (ValueSortLevelSpec_adm W) c hch (fun _ h => (hmem _ h).value_sort_level),
-    source_sort_level := Proof.Core.source_sort_level.admissible _ (SourceSortLevelSpec_adm W) c hch (fun _ h => (hmem _ h).source_sort_level) }
-
-private theorem CoreContractPart4_adm (W : World) {c : Proof.Core.Functions → Prop}
-    (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
-    CoreContractPart4 W (Lean.Order.CCPO.csup hch) :=
-  {
-    sort_level := Proof.Core.sort_level.admissible _ (SortLevelSpec_adm W) c hch (fun _ h => (hmem _ h).sort_level),
-    type_level := Proof.Core.type_level.admissible _ (TypeLevelSpec_adm W) c hch (fun _ h => (hmem _ h).type_level),
-    type_level_c := Proof.Core.type_level.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once.admissible _ (TypeLevelClosureSpec_adm W) c hch (fun _ h => (hmem _ h).type_level_c),
-    type_level_cc := Proof.Core.type_level.closure.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once.admissible _ (TypeLevelInnerClosureSpec_adm W) c hch (fun _ h => (hmem _ h).type_level_cc),
-    is_prop_type := Proof.Core.is_prop_type.admissible _ (IsPropTypeSpec_adm W) c hch (fun _ h => (hmem _ h).is_prop_type),
-    is_prop_type_c := Proof.Core.is_prop_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once.admissible _ (IsPropTypeClosureSpec_adm W) c hch (fun _ h => (hmem _ h).is_prop_type_c),
-    is_prop_type_cc := Proof.Core.is_prop_type.closure.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.admissible _ (IsPropTypeInnerClosureSpec_adm W) c hch (fun _ h => (hmem _ h).is_prop_type_cc),
-    make_local := Proof.Core.make_local.admissible _ (LocalSpec_adm W) c hch (fun _ h => (hmem _ h).make_local),
-    string_list_loop := Proof.Core.string_list_loop.admissible _ (StringListLoopSpec_adm W) c hch (fun _ h => (hmem _ h).string_list_loop),
-    string_list := Proof.Core.string_list.admissible _ (StringListSpec_adm W) c hch (fun _ h => (hmem _ h).string_list),
-    as_nat := Proof.Core.as_nat.admissible _ (AsNatSpec_adm W) c hch (fun _ h => (hmem _ h).as_nat),
-    nat_from_whnf_loop := Proof.Core.nat_from_whnf_loop.admissible _ (NatFromWhnfLoopSpec_adm W) c hch (fun _ h => (hmem _ h).nat_from_whnf_loop),
-    nat_from_whnf := Proof.Core.nat_from_whnf.admissible _ (AsNatSpec_adm W) c hch (fun _ h => (hmem _ h).nat_from_whnf),
-    definition := Proof.Core.definition.admissible _ (DefinitionSpec_adm W) c hch (fun _ h => (hmem _ h).definition),
-    unfold_body := Proof.Core.unfold_body.admissible _ (UnfoldBodySpec_adm W) c hch (fun _ h => (hmem _ h).unfold_body),
-    native_operands := Proof.Core.native_operands.admissible _ (NativeOperandsSpec_adm W) c hch (fun _ h => (hmem _ h).native_operands),
-    native_arithmetic := Proof.Core.native_arithmetic.admissible _ (NativeArithmeticSpec_adm W) c hch (fun _ h => (hmem _ h).native_arithmetic),
-    increment_operand_loop := Proof.Core.increment_operand_loop.admissible _ (IncrementOperandLoopSpec_adm W) c hch (fun _ h => (hmem _ h).increment_operand_loop),
-    increment_operand := Proof.Core.increment_operand.admissible _ (IncrementOperandSpec_adm W) c hch (fun _ h => (hmem _ h).increment_operand) }
-
-private theorem CoreContractPart5_adm (W : World) {c : Proof.Core.Functions → Prop}
-    (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
-    CoreContractPart5 W (Lean.Order.CCPO.csup hch) :=
-  {
-    conv_types := Proof.Core.conv_types.admissible _ (ConvTypesSpec_adm W) c hch (fun _ h => (hmem _ h).conv_types),
-    k_constructor := Proof.Core.k_constructor.admissible _ (KConstructorSpec_adm W) c hch (fun _ h => (hmem _ h).k_constructor),
-    structure_eta_loop := Proof.Core.structure_eta_loop.admissible _ (StructureEtaLoopSpec_adm W) c hch (fun _ h => (hmem _ h).structure_eta_loop),
-    structure_eta := Proof.Core.structure_eta.admissible _ (StructureEtaSpec_adm W) c hch (fun _ h => (hmem _ h).structure_eta),
-    proof_only_structure_loop := Proof.Core.proof_only_structure_loop.admissible _ (ProofOnlyLoopSpec_adm W) c hch (fun _ h => (hmem _ h).proof_only_structure_loop),
-    proof_only_structure := Proof.Core.proof_only_structure.admissible _ (ProofOnlySpec_adm W) c hch (fun _ h => (hmem _ h).proof_only_structure),
-    fields_are_proofs := Proof.Core.fields_are_proofs.admissible _ (FieldsAreProofsSpec_adm W) c hch (fun _ h => (hmem _ h).fields_are_proofs),
-    fields_are_proofs_c := Proof.Core.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once.admissible _ (FieldsAreProofsClosureSpec_adm W) c hch (fun _ h => (hmem _ h).fields_are_proofs_c),
-    major_premise_loop := Proof.Core.major_premise_loop.admissible _ (MajorPremiseLoopSpec_adm W) c hch (fun _ h => (hmem _ h).major_premise_loop),
-    major_premise := Proof.Core.major_premise.admissible _ (MajorPremiseSpec_adm W) c hch (fun _ h => (hmem _ h).major_premise),
-    constructor_of_family_loop := Proof.Core.constructor_of_family_loop.admissible _ (ConstructorOfFamilyLoopSpec_adm W) c hch (fun _ h => (hmem _ h).constructor_of_family_loop),
-    constructor_of_family := Proof.Core.constructor_of_family.admissible _ (ConstructorOfFamilySpec_adm W) c hch (fun _ h => (hmem _ h).constructor_of_family),
-    same_family_instance_loop := Proof.Core.same_family_instance_loop.admissible _ (SameFamilyLoopSpec_adm W) c hch (fun _ h => (hmem _ h).same_family_instance_loop),
-    same_family_instance := Proof.Core.same_family_instance.admissible _ (SameFamilySpec_adm W) c hch (fun _ h => (hmem _ h).same_family_instance),
-    spine_type_loop := Proof.Core.spine_type_loop.admissible _ (SpineTypeLoopSpec_adm W) c hch (fun _ h => (hmem _ h).spine_type_loop),
-    checked_head_type := Proof.Core.checked_head_type.admissible _ (CheckedHeadTypeSpec_adm W) c hch (fun _ h => (hmem _ h).checked_head_type),
-    checked_type_c := Proof.Core.checked_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultVFail.call_once.admissible _ (CheckedTypeClosureSpec_adm W) c hch (fun _ h => (hmem _ h).checked_type_c),
-    checked_type_cc0 := Proof.Core.checked_type.closure.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once.admissible _ (UnderInferFullClosureSpec_adm W) c hch (fun _ h => (hmem _ h).checked_type_cc0),
-    checked_type_cc1 := Proof.Core.checked_type.closure.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once.admissible _ (CheckedTypeClosure1Spec_adm W) c hch (fun _ h => (hmem _ h).checked_type_cc1),
-    checked_type_cc2 := Proof.Core.checked_type.closure.closure_2.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once.admissible _ (CheckedTypeClosure2Spec_adm W) c hch (fun _ h => (hmem _ h).checked_type_cc2) }
-
-private theorem CoreContractPart6_adm (W : World) {c : Proof.Core.Functions → Prop}
-    (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
-    CoreContractPart6 W (Lean.Order.CCPO.csup hch) :=
-  {
-    projection_type_loop0 := Proof.Core.projection_type_loop0.admissible _ (ProjTypeLoop0Spec_adm W) c hch (fun _ h => (hmem _ h).projection_type_loop0),
-    projection_type_loop0_0 := Proof.Core.projection_type_loop0_loop0.admissible _ (ProjTypeLoop0Loop0Spec_adm W) c hch (fun _ h => (hmem _ h).projection_type_loop0_0),
-    infer_c := Proof.Core.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.admissible _ (InferClosureSpec_adm W) c hch (fun _ h => (hmem _ h).infer_c),
-    infer_c1 := Proof.Core.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.admissible _ (InferCompoundClosureFnSpec_adm W) c hch (fun _ h => (hmem _ h).infer_c1),
-    infer_c2 := Proof.Core.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.admissible _ (InferCompoundClosureFnSpec_adm W) c hch (fun _ h => (hmem _ h).infer_c2),
-    infer_compound_loop0 := Proof.Core.infer_compound_loop0.admissible _ (InferCompoundLoop0Spec_adm W) c hch (fun _ h => (hmem _ h).infer_compound_loop0),
-    infer_compound_loop1 := Proof.Core.infer_compound_loop1.admissible _ (InferCompoundLoop1Spec_adm W) c hch (fun _ h => (hmem _ h).infer_compound_loop1),
-    infer_compound_loop1_1 := Proof.Core.infer_compound_loop1_loop1.admissible _ (InferCompoundLoop1Loop1Spec_adm W) c hch (fun _ h => (hmem _ h).infer_compound_loop1_1),
-    infer_compound_loop1_2 := Proof.Core.infer_compound_loop1_loop2.admissible _ (InferCompoundLoop1Loop2Spec_adm W) c hch (fun _ h => (hmem _ h).infer_compound_loop1_2),
-    infer_compound := Proof.Core.infer_compound.admissible _ (InferCompoundSpec_adm W) c hch (fun _ h => (hmem _ h).infer_compound),
-    infer_compound_c := Proof.Core.infer_compound.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once.admissible _ (UnderInferFullClosureSpec_adm W) c hch (fun _ h => (hmem _ h).infer_compound_c),
-    infer_compound_c1 := Proof.Core.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once.admissible _ (UnderInferFullClosureSpec_adm W) c hch (fun _ h => (hmem _ h).infer_compound_c1),
-    infer_compound_c2 := Proof.Core.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once.admissible _ (InferCompoundClosure4Spec_adm W) c hch (fun _ h => (hmem _ h).infer_compound_c2),
-    check_argument := Proof.Core.check_argument.admissible _ (CheckArgumentSpec_adm W) c hch (fun _ h => (hmem _ h).check_argument),
-    under_congruent_step := Proof.Core.under01Boolcongruent_stepclosure.admissible _ (UnderCongruentStepSpec_adm W) c hch (fun _ h => (hmem _ h).under_congruent_step),
-    congruent := Proof.Core.congruent.admissible _ (CongruentSpec_adm W) c hch (fun _ h => (hmem _ h).congruent),
-    congruent_body := Proof.Core.congruent_body.admissible _ (CongruentBodySpec_adm W) c hch (fun _ h => (hmem _ h).congruent_body),
-    congruent_step_loop := Proof.Core.congruent_step_loop.admissible _ (CongruentStepLoopSpec_adm W) c hch (fun _ h => (hmem _ h).congruent_step_loop),
-    congruent_step := Proof.Core.congruent_step.admissible _ (CongruentBodySpec_adm W) c hch (fun _ h => (hmem _ h).congruent_step),
-    congruent_step_c := Proof.Core.congruent_step.closure.Insts.CoreOpsFunctionFnOncePairMut6EngineVResultBoolFail.call_once.admissible _ (CongruentStepClosureSpec_adm W) c hch (fun _ h => (hmem _ h).congruent_step_c) }
-
-private theorem CoreContractPart7_adm (W : World) {c : Proof.Core.Functions → Prop}
-    (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
-    CoreContractPart7 W (Lean.Order.CCPO.csup hch) :=
-  {
-    telescope_signature_c := Proof.Core.telescope_signature.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultSignatureFail.call_once.admissible _ (TelescopeSignatureClosureSpec_adm W) c hch (fun _ h => (hmem _ h).telescope_signature_c),
-    telescope_signature := Proof.Core.telescope_signature.admissible _ (TelescopeSignatureSpec_adm W) c hch (fun _ h => (hmem _ h).telescope_signature),
-    declared_signature := Proof.Core.declared_signature.admissible _ (DeclaredSignatureSpec_adm W) c hch (fun _ h => (hmem _ h).declared_signature),
-    signature := Proof.Core.signature.admissible _ (SignatureSpec_adm W) c hch (fun _ h => (hmem _ h).signature),
-    static_proof := Proof.Core.static_proof.admissible _ (StaticProofSpec_adm W) c hch (fun _ h => (hmem _ h).static_proof),
-    proof_irrelevant := Proof.Core.proof_irrelevant.admissible _ (ProofIrrelevantSpec_adm W) c hch (fun _ h => (hmem _ h).proof_irrelevant),
-    conv_spines_loop := Proof.Core.conv_spines_loop.admissible _ (ConvSpinesLoopSpec_adm W) c hch (fun _ h => (hmem _ h).conv_spines_loop),
-    conv_spines := Proof.Core.conv_spines.admissible _ (ConvSpinesSpec_adm W) c hch (fun _ h => (hmem _ h).conv_spines),
-    probe_spines_loop := Proof.Core.probe_spines_loop.admissible _ (ProbeSpinesLoopSpec_adm W) c hch (fun _ h => (hmem _ h).probe_spines_loop),
-    probe_spines := Proof.Core.probe_spines.admissible _ (ConvSpinesSpec_adm W) c hch (fun _ h => (hmem _ h).probe_spines),
-    conv_pis_loop := Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.admissible _ (ConvPisLoopSpec_adm W) c hch (fun _ h => (hmem _ h).conv_pis_loop),
-    conv_pis_c := Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut.admissible _ (ConvPisClosureSpec_adm W) c hch (fun _ h => (hmem _ h).conv_pis_c),
-    conv_pis := Proof.Core.conv_pis.admissible _ (ConvPisSpec_adm W) c hch (fun _ h => (hmem _ h).conv_pis),
-    body_type := Proof.Core.body_type.admissible _ (BodyTypeSpec_adm W) c hch (fun _ h => (hmem _ h).body_type),
-    conv_lambdas_loop := Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop.admissible _ (ConvLambdasLoopSpec_adm W) c hch (fun _ h => (hmem _ h).conv_lambdas_loop),
-    conv_lambdas_c := Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut.admissible _ (ConvLambdasClosureSpec_adm W) c hch (fun _ h => (hmem _ h).conv_lambdas_c),
-    conv_lambdas := Proof.Core.conv_lambdas.admissible _ (ConvLambdasSpec_adm W) c hch (fun _ h => (hmem _ h).conv_lambdas),
-    conv_eta_c := Proof.Core.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultBoolFail.call_once.admissible _ (ConvEtaClosureSpec_adm W) c hch (fun _ h => (hmem _ h).conv_eta_c),
-    conv_eta := Proof.Core.conv_eta.admissible _ (ConvEtaSpec_adm W) c hch (fun _ h => (hmem _ h).conv_eta),
-    conv_structure_eta_loop := Proof.Core.conv_structure_eta_loop.admissible _ (ConvStructureEtaLoopSpec_adm W) c hch (fun _ h => (hmem _ h).conv_structure_eta_loop) }
-
-private theorem CoreContractPart8_adm (W : World) {c : Proof.Core.Functions → Prop}
-    (hch : Lean.Order.chain c) (hmem : ∀ fs, c fs → CoreContract W fs) :
-    CoreContractPart8 W (Lean.Order.CCPO.csup hch) :=
-  {
-    conv_structure_eta := Proof.Core.conv_structure_eta.admissible _ (ConvTypesSpec_adm W) c hch (fun _ h => (hmem _ h).conv_structure_eta),
-    conv_unit := Proof.Core.conv_unit.admissible _ (ConvTypesSpec_adm W) c hch (fun _ h => (hmem _ h).conv_unit),
-    conv_cold := Proof.Core.conv_cold.admissible _ (ConvStepSpec_adm W) c hch (fun _ h => (hmem _ h).conv_cold),
-    conv_delta := Proof.Core.conv_delta.admissible _ (ConvStepSpec_adm W) c hch (fun _ h => (hmem _ h).conv_delta),
-    conv_step := Proof.Core.conv_step.admissible _ (ConvStepSpec_adm W) c hch (fun _ h => (hmem _ h).conv_step),
-    conv_c := Proof.Core.conv.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultStepFail.call_once.admissible _ (ConvClosureSpec_adm W) c hch (fun _ h => (hmem _ h).conv_c),
-    conv_loop0 := Proof.Core.conv_loop0.admissible _ (ConvLoop0Spec_adm W) c hch (fun _ h => (hmem _ h).conv_loop0),
-    conv := Proof.Core.conv.admissible _ (ConvTypesSpec_adm W) c hch (fun _ h => (hmem _ h).conv) }
+contract_adm eval Proof.Core.eval EvalFnSpec
+contract_adm eval_leaf Proof.Core.eval_leaf EvalPackedSpec
+contract_adm eval_memo Proof.Core.eval_memo EvalPackedSpec
+contract_adm eval_memo_c0 Proof.Core.eval_memo.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once EvalClosurePackedSpec
+contract_adm eval_memo_c1 Proof.Core.eval_memo.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once EvalClosurePackedSpec
+contract_adm eval_memo_keyed Proof.Core.eval_memo_keyed ScopedEvalSpec
+contract_adm eval_memo_keyed_c Proof.Core.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once EvalClosurePackedSpec
+contract_adm eval_under_args_mut Proof.Core.eval_under_args_mut EvalUnderArgsMutSpec
+contract_adm eval_under_args Proof.Core.eval_under_args EvalUnderArgsSpec
+contract_adm eval_compound Proof.Core.eval_compound EvalCompoundSpec
+contract_adm scoped_eval Proof.Core.Kernel.nbe.reduction.Engine.scoped_eval ScopedEvalSpec
+contract_adm scoped_eval_c Proof.Core.Kernel.nbe.reduction.Engine.scoped_eval.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once EvalClosurePackedSpec
+contract_adm eval_let_loop Proof.Core.eval_let_loop EvalLetLoopSpec
+contract_adm eval_let Proof.Core.eval_let EvalLetSpec
+contract_adm eval_lam_args_loop Proof.Core.eval_lam_args_loop0 EvalLamArgsLoopSpec
+contract_adm eval_lam_args Proof.Core.eval_lam_args EvalLamArgsSpec
+contract_adm eval_app Proof.Core.eval_app EvalAppSpec
+contract_adm eval_app_loop1 Proof.Core.eval_app_loop1 EvalAppLoop1Spec
+contract_adm eval_app_loop0 Proof.Core.eval_app_loop0 EvalAppLoop0Spec
+contract_adm eval_app_loop2 Proof.Core.eval_app_loop2 EvalAppLoop2Spec
+contract_adm eval_app_loop3 Proof.Core.eval_app_loop3 EvalAppLoop3Spec
+contract_adm eval_app_loop4 Proof.Core.eval_app_loop4 EvalAppLoop4Spec
+contract_adm eval_app_loop5 Proof.Core.eval_app_loop5 EvalAppLoop5Spec
+contract_adm eval_app_loop5_0 Proof.Core.eval_app_loop5_loop0 EvalAppLoop5Inner0Spec
+contract_adm eval_app_loop5_1 Proof.Core.eval_app_loop5_loop1 EvalAppLoop5Inner1Spec
+contract_adm eval_app_loop5_2 Proof.Core.eval_app_loop5_loop2 EvalAppLoop5Inner2Spec
+contract_adm eval_app_loop5_3 Proof.Core.eval_app_loop5_loop3 EvalAppLoop5Inner3Spec
+contract_adm local_ Proof.Core.local LocalSpec
+contract_adm apply Proof.Core.apply ApplySpec
+contract_adm apply_many_loop Proof.Core.apply_many_loop0 ApplyManyLoopSpec
+contract_adm apply_many Proof.Core.apply_many ApplyManySpec
+contract_adm apply_spine Proof.Core.apply_spine ApplySpineSpec
+contract_adm project Proof.Core.project ProjectSpec
+contract_adm string_constructor Proof.Core.string_constructor StringCtorSpec
+contract_adm checked_type Proof.Core.checked_type CheckedTypeSpec
+contract_adm projection_type Proof.Core.projection_type ProjTypeSpec
+contract_adm step Proof.Core.step StepSpec
+contract_adm step_c Proof.Core.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once StepClosureSpec
+contract_adm unfold Proof.Core.unfold UnfoldSpec
+contract_adm iota Proof.Core.iota IotaSpec
+contract_adm quot Proof.Core.quot QuotSpec
+contract_adm whnf Proof.Core.whnf WhnfSpec
+contract_adm observe_whnf Proof.Core.observe_whnf ObserveWhnfSpec
+contract_adm whnf_walk Proof.Core.whnf_walk WhnfWalkSpec
+contract_adm whnf_walk_loop0 Proof.Core.whnf_walk_loop0 WhnfWalkLoop0Spec
+contract_adm scoped_whnf Proof.Core.Kernel.nbe.reduction.Engine.scoped_whnf NeutralWhnfSpec
+contract_adm lam_domain Proof.Core.lam_domain LamDomainSpec
+contract_adm ty_value Proof.Core.ty_value TyValueSpec
+contract_adm ty_pi Proof.Core.ty_pi TyPiSpec
+contract_adm pi_domain Proof.Core.pi_domain PiDomainSpec
+contract_adm pi_apply Proof.Core.pi_apply PiApplySpec
+contract_adm instantiate Proof.Core.instantiate InstantiateSpec
+contract_adm const_type Proof.Core.const_type ConstTypeSpec
+contract_adm head_type Proof.Core.head_type HeadTypeSpec
+contract_adm value_type Proof.Core.value_type ValueTypeSpec
+contract_adm value_type_c Proof.Core.value_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once ValueTypeClosureSpec
+contract_adm spine_type Proof.Core.spine_type SpineTypeSpec
+contract_adm infer Proof.Core.infer InferSpec
+contract_adm value_sort_level Proof.Core.value_sort_level ValueSortLevelSpec
+contract_adm source_sort_level Proof.Core.source_sort_level SourceSortLevelSpec
+contract_adm sort_level Proof.Core.sort_level SortLevelSpec
+contract_adm type_level Proof.Core.type_level TypeLevelSpec
+contract_adm type_level_c Proof.Core.type_level.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once TypeLevelClosureSpec
+contract_adm type_level_cc Proof.Core.type_level.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once TypeLevelInnerClosureSpec
+contract_adm is_prop_type Proof.Core.is_prop_type IsPropTypeSpec
+contract_adm is_prop_type_c Proof.Core.is_prop_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultBoolFail.call_once IsPropTypeClosureSpec
+contract_adm is_prop_type_cc Proof.Core.is_prop_type.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once IsPropTypeInnerClosureSpec
+contract_adm make_local Proof.Core.make_local LocalSpec
+contract_adm string_list_loop Proof.Core.string_list_loop StringListLoopSpec
+contract_adm string_list Proof.Core.string_list StringListSpec
+contract_adm as_nat Proof.Core.as_nat AsNatSpec
+contract_adm nat_from_whnf_loop Proof.Core.nat_from_whnf_loop0 NatFromWhnfLoopSpec
+contract_adm nat_from_whnf Proof.Core.nat_from_whnf AsNatSpec
+contract_adm definition Proof.Core.definition DefinitionSpec
+contract_adm unfold_body Proof.Core.unfold_body UnfoldBodySpec
+contract_adm native_operands Proof.Core.native_operands NativeOperandsSpec
+contract_adm native_arithmetic Proof.Core.native_arithmetic NativeArithmeticSpec
+contract_adm increment_operand_loop Proof.Core.increment_operand_loop IncrementOperandLoopSpec
+contract_adm increment_operand Proof.Core.increment_operand IncrementOperandSpec
+contract_adm conv_types Proof.Core.conv_types ConvTypesSpec
+contract_adm k_constructor Proof.Core.k_constructor KConstructorSpec
+contract_adm structure_eta_loop Proof.Core.structure_eta_loop StructureEtaLoopSpec
+contract_adm structure_eta Proof.Core.structure_eta StructureEtaSpec
+contract_adm proof_only_structure_loop Proof.Core.proof_only_structure_loop ProofOnlyLoopSpec
+contract_adm proof_only_structure Proof.Core.proof_only_structure ProofOnlySpec
+contract_adm fields_are_proofs Proof.Core.fields_are_proofs FieldsAreProofsSpec
+contract_adm fields_are_proofs_c Proof.Core.fields_are_proofs.closure.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultBoolFail.call_once FieldsAreProofsClosureSpec
+contract_adm major_premise_loop Proof.Core.major_premise_loop MajorPremiseLoopSpec
+contract_adm major_premise Proof.Core.major_premise MajorPremiseSpec
+contract_adm constructor_of_family_loop Proof.Core.constructor_of_family_loop ConstructorOfFamilyLoopSpec
+contract_adm constructor_of_family Proof.Core.constructor_of_family ConstructorOfFamilySpec
+contract_adm same_family_instance_loop Proof.Core.same_family_instance_loop SameFamilyLoopSpec
+contract_adm same_family_instance Proof.Core.same_family_instance SameFamilySpec
+contract_adm spine_type_loop Proof.Core.spine_type_loop SpineTypeLoopSpec
+contract_adm checked_head_type Proof.Core.checked_head_type CheckedHeadTypeSpec
+contract_adm checked_type_c Proof.Core.checked_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultVFail.call_once CheckedTypeClosureSpec
+contract_adm checked_type_cc0 Proof.Core.checked_type.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once UnderInferFullClosureSpec
+contract_adm checked_type_cc1 Proof.Core.checked_type.closure.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once CheckedTypeClosure1Spec
+contract_adm checked_type_cc2 Proof.Core.checked_type.closure.closure_2.Insts.CoreOpsFunctionFnOncePairMut3EngineVResultU32Fail.call_once CheckedTypeClosure2Spec
+contract_adm projection_type_loop0 Proof.Core.projection_type_loop0 ProjTypeLoop0Spec
+contract_adm projection_type_loop0_0 Proof.Core.projection_type_loop0_loop0 ProjTypeLoop0Loop0Spec
+contract_adm infer_c Proof.Core.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once InferClosureSpec
+contract_adm infer_c1 Proof.Core.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once InferCompoundClosureFnSpec
+contract_adm infer_c2 Proof.Core.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once InferCompoundClosureFnSpec
+contract_adm infer_compound_loop0 Proof.Core.infer_compound_loop0 InferCompoundLoop0Spec
+contract_adm infer_compound_loop1 Proof.Core.infer_compound_loop1 InferCompoundLoop1Spec
+contract_adm infer_compound_loop1_1 Proof.Core.infer_compound_loop1_loop1 InferCompoundLoop1Loop1Spec
+contract_adm infer_compound_loop1_2 Proof.Core.infer_compound_loop1_loop2 InferCompoundLoop1Loop2Spec
+contract_adm infer_compound Proof.Core.infer_compound InferCompoundSpec
+contract_adm infer_compound_c Proof.Core.infer_compound.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once UnderInferFullClosureSpec
+contract_adm infer_compound_c1 Proof.Core.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once UnderInferFullClosureSpec
+contract_adm infer_compound_c2 Proof.Core.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once InferCompoundClosure4Spec
+contract_adm check_argument Proof.Core.check_argument CheckArgumentSpec
+contract_adm under_congruent_step Proof.Core.under01Boolcongruent_stepclosure UnderCongruentStepSpec
+contract_adm congruent Proof.Core.congruent CongruentSpec
+contract_adm congruent_body Proof.Core.congruent_body CongruentBodySpec
+contract_adm congruent_step_loop Proof.Core.congruent_step_loop CongruentStepLoopSpec
+contract_adm congruent_step Proof.Core.congruent_step CongruentBodySpec
+contract_adm congruent_step_c Proof.Core.congruent_step.closure.Insts.CoreOpsFunctionFnOncePairMut6EngineVResultBoolFail.call_once CongruentStepClosureSpec
+contract_adm telescope_signature_c Proof.Core.telescope_signature.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultSignatureFail.call_once TelescopeSignatureClosureSpec
+contract_adm telescope_signature Proof.Core.telescope_signature TelescopeSignatureSpec
+contract_adm declared_signature Proof.Core.declared_signature DeclaredSignatureSpec
+contract_adm signature Proof.Core.signature SignatureSpec
+contract_adm static_proof Proof.Core.static_proof StaticProofSpec
+contract_adm proof_irrelevant Proof.Core.proof_irrelevant ProofIrrelevantSpec
+contract_adm conv_spines_loop Proof.Core.conv_spines_loop ConvSpinesLoopSpec
+contract_adm conv_spines Proof.Core.conv_spines ConvSpinesSpec
+contract_adm probe_spines_loop Proof.Core.probe_spines_loop ProbeSpinesLoopSpec
+contract_adm probe_spines Proof.Core.probe_spines ConvSpinesSpec
+contract_adm conv_pis_loop Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop ConvPisLoopSpec
+contract_adm conv_pis_c Proof.Core.conv_pis.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut ConvPisClosureSpec
+contract_adm conv_pis Proof.Core.conv_pis ConvPisSpec
+contract_adm body_type Proof.Core.body_type BodyTypeSpec
+contract_adm conv_lambdas_loop Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut_loop ConvLambdasLoopSpec
+contract_adm conv_lambdas_c Proof.Core.conv_lambdas.closure.Insts.CoreOpsFunctionFnMutTupleResultBoolFail.call_mut ConvLambdasClosureSpec
+contract_adm conv_lambdas Proof.Core.conv_lambdas ConvLambdasSpec
+contract_adm conv_eta_c Proof.Core.conv_eta.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultBoolFail.call_once ConvEtaClosureSpec
+contract_adm conv_eta Proof.Core.conv_eta ConvEtaSpec
+contract_adm conv_structure_eta_loop Proof.Core.conv_structure_eta_loop ConvStructureEtaLoopSpec
+contract_adm conv_structure_eta Proof.Core.conv_structure_eta ConvTypesSpec
+contract_adm conv_unit Proof.Core.conv_unit ConvTypesSpec
+contract_adm conv_cold Proof.Core.conv_cold ConvStepSpec
+contract_adm conv_delta Proof.Core.conv_delta ConvStepSpec
+contract_adm conv_step Proof.Core.conv_step ConvStepSpec
+contract_adm conv_c Proof.Core.conv.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultStepFail.call_once ConvClosureSpec
+contract_adm conv_loop0 Proof.Core.conv_loop0 ConvLoop0Spec
+contract_adm conv Proof.Core.conv ConvTypesSpec
 
 theorem CoreContract_admissible (W : World) :
     Lean.Order.admissible (CoreContract W) := by
   intro c hch hmem
-  have p1 := CoreContractPart1_adm W hch hmem
-  have p2 := CoreContractPart2_adm W hch hmem
-  have p3 := CoreContractPart3_adm W hch hmem
-  have p4 := CoreContractPart4_adm W hch hmem
-  have p5 := CoreContractPart5_adm W hch hmem
-  have p6 := CoreContractPart6_adm W hch hmem
-  have p7 := CoreContractPart7_adm W hch hmem
-  have p8 := CoreContractPart8_adm W hch hmem
   exact
-    {
-      eval := p1.eval,
-      eval_leaf := p1.eval_leaf,
-      eval_memo := p1.eval_memo,
-      eval_memo_c0 := p1.eval_memo_c0,
-      eval_memo_c1 := p1.eval_memo_c1,
-      eval_memo_keyed := p1.eval_memo_keyed,
-      eval_memo_keyed_c := p1.eval_memo_keyed_c,
-      eval_under_args_mut := p1.eval_under_args_mut,
-      eval_under_args := p1.eval_under_args,
-      eval_compound := p1.eval_compound,
-      scoped_eval := p1.scoped_eval,
-      scoped_eval_c := p1.scoped_eval_c,
-      eval_let_loop := p1.eval_let_loop,
-      eval_let := p1.eval_let,
-      eval_lam_args_loop := p1.eval_lam_args_loop,
-      eval_lam_args := p1.eval_lam_args,
-      eval_app := p1.eval_app,
-      eval_app_loop0 := p1.eval_app_loop0,
-      eval_app_loop1 := p1.eval_app_loop1,
-      eval_app_loop2 := p1.eval_app_loop2,
-      eval_app_loop3 := p2.eval_app_loop3,
-      eval_app_loop4 := p2.eval_app_loop4,
-      eval_app_loop5 := p2.eval_app_loop5,
-      eval_app_loop5_0 := p2.eval_app_loop5_0,
-      eval_app_loop5_1 := p2.eval_app_loop5_1,
-      eval_app_loop5_2 := p2.eval_app_loop5_2,
-      eval_app_loop5_3 := p2.eval_app_loop5_3,
-      local_ := p2.local_,
-      apply := p2.apply,
-      apply_many_loop := p2.apply_many_loop,
-      apply_many := p2.apply_many,
-      apply_spine := p2.apply_spine,
-      project := p2.project,
-      string_constructor := p2.string_constructor,
-      checked_type := p2.checked_type,
-      projection_type := p2.projection_type,
-      step := p2.step,
-      step_c := p2.step_c,
-      unfold := p2.unfold,
-      iota := p2.iota,
-      quot := p3.quot,
-      whnf := p3.whnf,
-      observe_whnf := p3.observe_whnf,
-      whnf_walk := p3.whnf_walk,
-      whnf_walk_loop0 := p3.whnf_walk_loop0,
-      scoped_whnf := p3.scoped_whnf,
-      lam_domain := p3.lam_domain,
-      ty_value := p3.ty_value,
-      ty_pi := p3.ty_pi,
-      pi_domain := p3.pi_domain,
-      pi_apply := p3.pi_apply,
-      instantiate := p3.instantiate,
-      const_type := p3.const_type,
-      head_type := p3.head_type,
-      value_type := p3.value_type,
-      value_type_c := p3.value_type_c,
-      spine_type := p3.spine_type,
-      infer := p3.infer,
-      value_sort_level := p3.value_sort_level,
-      source_sort_level := p3.source_sort_level,
-      sort_level := p4.sort_level,
-      type_level := p4.type_level,
-      type_level_c := p4.type_level_c,
-      type_level_cc := p4.type_level_cc,
-      is_prop_type := p4.is_prop_type,
-      is_prop_type_c := p4.is_prop_type_c,
-      is_prop_type_cc := p4.is_prop_type_cc,
-      make_local := p4.make_local,
-      string_list_loop := p4.string_list_loop,
-      string_list := p4.string_list,
-      as_nat := p4.as_nat,
-      nat_from_whnf_loop := p4.nat_from_whnf_loop,
-      nat_from_whnf := p4.nat_from_whnf,
-      definition := p4.definition,
-      unfold_body := p4.unfold_body,
-      native_operands := p4.native_operands,
-      native_arithmetic := p4.native_arithmetic,
-      increment_operand_loop := p4.increment_operand_loop,
-      increment_operand := p4.increment_operand,
-      conv_types := p5.conv_types,
-      k_constructor := p5.k_constructor,
-      structure_eta_loop := p5.structure_eta_loop,
-      structure_eta := p5.structure_eta,
-      proof_only_structure_loop := p5.proof_only_structure_loop,
-      proof_only_structure := p5.proof_only_structure,
-      fields_are_proofs := p5.fields_are_proofs,
-      fields_are_proofs_c := p5.fields_are_proofs_c,
-      major_premise_loop := p5.major_premise_loop,
-      major_premise := p5.major_premise,
-      constructor_of_family_loop := p5.constructor_of_family_loop,
-      constructor_of_family := p5.constructor_of_family,
-      same_family_instance_loop := p5.same_family_instance_loop,
-      same_family_instance := p5.same_family_instance,
-      spine_type_loop := p5.spine_type_loop,
-      checked_head_type := p5.checked_head_type,
-      checked_type_c := p5.checked_type_c,
-      checked_type_cc0 := p5.checked_type_cc0,
-      checked_type_cc1 := p5.checked_type_cc1,
-      checked_type_cc2 := p5.checked_type_cc2,
-      projection_type_loop0 := p6.projection_type_loop0,
-      projection_type_loop0_0 := p6.projection_type_loop0_0,
-      infer_c := p6.infer_c,
-      infer_c1 := p6.infer_c1,
-      infer_c2 := p6.infer_c2,
-      infer_compound_loop0 := p6.infer_compound_loop0,
-      infer_compound_loop1 := p6.infer_compound_loop1,
-      infer_compound_loop1_1 := p6.infer_compound_loop1_1,
-      infer_compound_loop1_2 := p6.infer_compound_loop1_2,
-      infer_compound := p6.infer_compound,
-      infer_compound_c := p6.infer_compound_c,
-      infer_compound_c1 := p6.infer_compound_c1,
-      infer_compound_c2 := p6.infer_compound_c2,
-      check_argument := p6.check_argument,
-      under_congruent_step := p6.under_congruent_step,
-      congruent := p6.congruent,
-      congruent_body := p6.congruent_body,
-      congruent_step_loop := p6.congruent_step_loop,
-      congruent_step := p6.congruent_step,
-      congruent_step_c := p6.congruent_step_c,
-      telescope_signature_c := p7.telescope_signature_c,
-      telescope_signature := p7.telescope_signature,
-      declared_signature := p7.declared_signature,
-      signature := p7.signature,
-      static_proof := p7.static_proof,
-      proof_irrelevant := p7.proof_irrelevant,
-      conv_spines_loop := p7.conv_spines_loop,
-      conv_spines := p7.conv_spines,
-      probe_spines_loop := p7.probe_spines_loop,
-      probe_spines := p7.probe_spines,
-      conv_pis_loop := p7.conv_pis_loop,
-      conv_pis_c := p7.conv_pis_c,
-      conv_pis := p7.conv_pis,
-      body_type := p7.body_type,
-      conv_lambdas_loop := p7.conv_lambdas_loop,
-      conv_lambdas_c := p7.conv_lambdas_c,
-      conv_lambdas := p7.conv_lambdas,
-      conv_eta_c := p7.conv_eta_c,
-      conv_eta := p7.conv_eta,
-      conv_structure_eta_loop := p7.conv_structure_eta_loop,
-      conv_structure_eta := p8.conv_structure_eta,
-      conv_unit := p8.conv_unit,
-      conv_cold := p8.conv_cold,
-      conv_delta := p8.conv_delta,
-      conv_step := p8.conv_step,
-      conv_c := p8.conv_c,
-      conv_loop0 := p8.conv_loop0,
-      conv := p8.conv }
+    { eval := eval_chain W hch hmem,
+      eval_leaf := eval_leaf_chain W hch hmem,
+      eval_memo := eval_memo_chain W hch hmem,
+      eval_memo_c0 := eval_memo_c0_chain W hch hmem,
+      eval_memo_c1 := eval_memo_c1_chain W hch hmem,
+      eval_memo_keyed := eval_memo_keyed_chain W hch hmem,
+      eval_memo_keyed_c := eval_memo_keyed_c_chain W hch hmem,
+      eval_under_args_mut := eval_under_args_mut_chain W hch hmem,
+      eval_under_args := eval_under_args_chain W hch hmem,
+      eval_compound := eval_compound_chain W hch hmem,
+      scoped_eval := scoped_eval_chain W hch hmem,
+      scoped_eval_c := scoped_eval_c_chain W hch hmem,
+      eval_let_loop := eval_let_loop_chain W hch hmem,
+      eval_let := eval_let_chain W hch hmem,
+      eval_lam_args_loop := eval_lam_args_loop_chain W hch hmem,
+      eval_lam_args := eval_lam_args_chain W hch hmem,
+      eval_app := eval_app_chain W hch hmem,
+      eval_app_loop1 := eval_app_loop1_chain W hch hmem,
+      eval_app_loop0 := eval_app_loop0_chain W hch hmem,
+      eval_app_loop2 := eval_app_loop2_chain W hch hmem,
+      eval_app_loop3 := eval_app_loop3_chain W hch hmem,
+      eval_app_loop4 := eval_app_loop4_chain W hch hmem,
+      eval_app_loop5 := eval_app_loop5_chain W hch hmem,
+      eval_app_loop5_0 := eval_app_loop5_0_chain W hch hmem,
+      eval_app_loop5_1 := eval_app_loop5_1_chain W hch hmem,
+      eval_app_loop5_2 := eval_app_loop5_2_chain W hch hmem,
+      eval_app_loop5_3 := eval_app_loop5_3_chain W hch hmem,
+      local_ := local__chain W hch hmem,
+      apply := apply_chain W hch hmem,
+      apply_many_loop := apply_many_loop_chain W hch hmem,
+      apply_many := apply_many_chain W hch hmem,
+      apply_spine := apply_spine_chain W hch hmem,
+      project := project_chain W hch hmem,
+      string_constructor := string_constructor_chain W hch hmem,
+      checked_type := checked_type_chain W hch hmem,
+      projection_type := projection_type_chain W hch hmem,
+      step := step_chain W hch hmem,
+      step_c := step_c_chain W hch hmem,
+      unfold := unfold_chain W hch hmem,
+      iota := iota_chain W hch hmem,
+      quot := quot_chain W hch hmem,
+      whnf := whnf_chain W hch hmem,
+      observe_whnf := observe_whnf_chain W hch hmem,
+      whnf_walk := whnf_walk_chain W hch hmem,
+      whnf_walk_loop0 := whnf_walk_loop0_chain W hch hmem,
+      scoped_whnf := scoped_whnf_chain W hch hmem,
+      lam_domain := lam_domain_chain W hch hmem,
+      ty_value := ty_value_chain W hch hmem,
+      ty_pi := ty_pi_chain W hch hmem,
+      pi_domain := pi_domain_chain W hch hmem,
+      pi_apply := pi_apply_chain W hch hmem,
+      instantiate := instantiate_chain W hch hmem,
+      const_type := const_type_chain W hch hmem,
+      head_type := head_type_chain W hch hmem,
+      value_type := value_type_chain W hch hmem,
+      value_type_c := value_type_c_chain W hch hmem,
+      spine_type := spine_type_chain W hch hmem,
+      infer := infer_chain W hch hmem,
+      value_sort_level := value_sort_level_chain W hch hmem,
+      source_sort_level := source_sort_level_chain W hch hmem,
+      sort_level := sort_level_chain W hch hmem,
+      type_level := type_level_chain W hch hmem,
+      type_level_c := type_level_c_chain W hch hmem,
+      type_level_cc := type_level_cc_chain W hch hmem,
+      is_prop_type := is_prop_type_chain W hch hmem,
+      is_prop_type_c := is_prop_type_c_chain W hch hmem,
+      is_prop_type_cc := is_prop_type_cc_chain W hch hmem,
+      make_local := make_local_chain W hch hmem,
+      string_list_loop := string_list_loop_chain W hch hmem,
+      string_list := string_list_chain W hch hmem,
+      as_nat := as_nat_chain W hch hmem,
+      nat_from_whnf_loop := nat_from_whnf_loop_chain W hch hmem,
+      nat_from_whnf := nat_from_whnf_chain W hch hmem,
+      definition := definition_chain W hch hmem,
+      unfold_body := unfold_body_chain W hch hmem,
+      native_operands := native_operands_chain W hch hmem,
+      native_arithmetic := native_arithmetic_chain W hch hmem,
+      increment_operand_loop := increment_operand_loop_chain W hch hmem,
+      increment_operand := increment_operand_chain W hch hmem,
+      conv_types := conv_types_chain W hch hmem,
+      k_constructor := k_constructor_chain W hch hmem,
+      structure_eta_loop := structure_eta_loop_chain W hch hmem,
+      structure_eta := structure_eta_chain W hch hmem,
+      proof_only_structure_loop := proof_only_structure_loop_chain W hch hmem,
+      proof_only_structure := proof_only_structure_chain W hch hmem,
+      fields_are_proofs := fields_are_proofs_chain W hch hmem,
+      fields_are_proofs_c := fields_are_proofs_c_chain W hch hmem,
+      major_premise_loop := major_premise_loop_chain W hch hmem,
+      major_premise := major_premise_chain W hch hmem,
+      constructor_of_family_loop := constructor_of_family_loop_chain W hch hmem,
+      constructor_of_family := constructor_of_family_chain W hch hmem,
+      same_family_instance_loop := same_family_instance_loop_chain W hch hmem,
+      same_family_instance := same_family_instance_chain W hch hmem,
+      spine_type_loop := spine_type_loop_chain W hch hmem,
+      checked_head_type := checked_head_type_chain W hch hmem,
+      checked_type_c := checked_type_c_chain W hch hmem,
+      checked_type_cc0 := checked_type_cc0_chain W hch hmem,
+      checked_type_cc1 := checked_type_cc1_chain W hch hmem,
+      checked_type_cc2 := checked_type_cc2_chain W hch hmem,
+      projection_type_loop0 := projection_type_loop0_chain W hch hmem,
+      projection_type_loop0_0 := projection_type_loop0_0_chain W hch hmem,
+      infer_c := infer_c_chain W hch hmem,
+      infer_c1 := infer_c1_chain W hch hmem,
+      infer_c2 := infer_c2_chain W hch hmem,
+      infer_compound_loop0 := infer_compound_loop0_chain W hch hmem,
+      infer_compound_loop1 := infer_compound_loop1_chain W hch hmem,
+      infer_compound_loop1_1 := infer_compound_loop1_1_chain W hch hmem,
+      infer_compound_loop1_2 := infer_compound_loop1_2_chain W hch hmem,
+      infer_compound := infer_compound_chain W hch hmem,
+      infer_compound_c := infer_compound_c_chain W hch hmem,
+      infer_compound_c1 := infer_compound_c1_chain W hch hmem,
+      infer_compound_c2 := infer_compound_c2_chain W hch hmem,
+      check_argument := check_argument_chain W hch hmem,
+      under_congruent_step := under_congruent_step_chain W hch hmem,
+      congruent := congruent_chain W hch hmem,
+      congruent_body := congruent_body_chain W hch hmem,
+      congruent_step_loop := congruent_step_loop_chain W hch hmem,
+      congruent_step := congruent_step_chain W hch hmem,
+      congruent_step_c := congruent_step_c_chain W hch hmem,
+      telescope_signature_c := telescope_signature_c_chain W hch hmem,
+      telescope_signature := telescope_signature_chain W hch hmem,
+      declared_signature := declared_signature_chain W hch hmem,
+      signature := signature_chain W hch hmem,
+      static_proof := static_proof_chain W hch hmem,
+      proof_irrelevant := proof_irrelevant_chain W hch hmem,
+      conv_spines_loop := conv_spines_loop_chain W hch hmem,
+      conv_spines := conv_spines_chain W hch hmem,
+      probe_spines_loop := probe_spines_loop_chain W hch hmem,
+      probe_spines := probe_spines_chain W hch hmem,
+      conv_pis_loop := conv_pis_loop_chain W hch hmem,
+      conv_pis_c := conv_pis_c_chain W hch hmem,
+      conv_pis := conv_pis_chain W hch hmem,
+      body_type := body_type_chain W hch hmem,
+      conv_lambdas_loop := conv_lambdas_loop_chain W hch hmem,
+      conv_lambdas_c := conv_lambdas_c_chain W hch hmem,
+      conv_lambdas := conv_lambdas_chain W hch hmem,
+      conv_eta_c := conv_eta_c_chain W hch hmem,
+      conv_eta := conv_eta_chain W hch hmem,
+      conv_structure_eta_loop := conv_structure_eta_loop_chain W hch hmem,
+      conv_structure_eta := conv_structure_eta_chain W hch hmem,
+      conv_unit := conv_unit_chain W hch hmem,
+      conv_cold := conv_cold_chain W hch hmem,
+      conv_delta := conv_delta_chain W hch hmem,
+      conv_step := conv_step_chain W hch hmem,
+      conv_c := conv_c_chain W hch hmem,
+      conv_loop0 := conv_loop0_chain W hch hmem,
+      conv := conv_chain W hch hmem }
 
 end Layered.Nbe.Physical

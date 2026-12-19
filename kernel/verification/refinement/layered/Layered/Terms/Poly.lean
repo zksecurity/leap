@@ -71,7 +71,7 @@ private theorem contains_empty {s : Slice U32} {x : U32} {b : Bool} (hs : s.val 
 
 /-- `verified_level_scope::allowed` with no parameters accepts only closed levels. -/
 theorem allowed_closed (source : verified_arena.Arena level_ast.Univ) (params : Slice U32)
-    (hw : ArenaWF source) (hp : params.val = []) :
+    (hp : params.val = []) :
     ∀ {idx : U32}, verified_level_scope.allowed source idx params = ok true →
       LevelClosedA (arenaCell source) idx := by
   partial_induct verified_level_scope.allowed
@@ -153,7 +153,7 @@ private theorem slice_index_eq {α : Type} {s : Slice α} {i : Usize} {x : α}
     rfl
 
 theorem parameters_loop_closed (source : verified_arena.Arena level_ast.Univ) (params : Slice U32)
-    (levels : Slice U32) (hw : ArenaWF source) (hp : params.val = []) :
+    (levels : Slice U32) (hp : params.val = []) :
     ∀ (index : Usize), verified_leaf_scope.parameters_loop source params levels index = ok (.inr ()) →
       ∀ l ∈ levels.val.drop index.val, LevelClosedA (arenaCell source) l := by
   partial_induct verified_leaf_scope.parameters_loop
@@ -175,7 +175,7 @@ theorem parameters_loop_closed (source : verified_arena.Arena level_ast.Univ) (p
       rcases List.mem_cons.mp hl with rfl | hl
       · rw [List.getElem?_eq_getElem hlt'] at hget
         cases Option.some.inj hget
-        exact allowed_closed source params hw hp (by rw [← hbt]; exact hb)
+        exact allowed_closed source params hp (by rw [← hbt]; exact hb)
       · exact ih' l (by rw [hv1]; exact hl)
     · cases Result.ok_injective h
   · rename_i hge
@@ -191,7 +191,6 @@ private theorem empty_slice_val :
 /-- `verified_leaf_scope::parameters` (`verified_leaf_scope.rs:37-71`): a leaf it reports as not
 polymorphic mentions only closed levels. -/
 theorem parameters_false {node : expr_ast.Node} {source : verified_arena.Arena level_ast.Univ}
-    (hw : ArenaWF source)
     (h : verified_leaf_scope.parameters node source = ok false) :
     NodeLevelsOK (LevelClosedA (arenaCell source)) node := by
   unfold verified_leaf_scope.parameters at h
@@ -203,7 +202,7 @@ theorem parameters_false {node : expr_ast.Node} {source : verified_arena.Arena l
       have := Result.ok_injective h
       simpa using this
     subst hbT
-    exact allowed_closed source _ hw empty_slice_val hb
+    exact allowed_closed source _ empty_slice_val hb
   | Const n indices =>
     obtain ⟨levels, hl, h⟩ := bind_eq_ok h
     obtain ⟨sm, hsm, h⟩ := bind_eq_ok h
@@ -211,7 +210,7 @@ theorem parameters_false {node : expr_ast.Node} {source : verified_arena.Arena l
     | inl _ => cases Result.ok_injective h
     | inr u =>
       cases u
-      have hall := parameters_loop_closed source _ levels hw empty_slice_val 0#usize hsm
+      have hall := parameters_loop_closed source _ levels empty_slice_val 0#usize hsm
       have hlv : levels.val = UniverseArgs.toList indices := by
         unfold expr_ast.universe_args.UniverseArgs.as_slice at hl
         cases indices with

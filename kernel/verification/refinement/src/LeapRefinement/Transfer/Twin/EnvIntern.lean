@@ -14,13 +14,13 @@ noncomputable section
 open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.Host Leap.Host.Occurrence Leap.Host.PureRun
 open Leap.Statement Leap.EndStatement Leap.Refinement.Terms Leap.Host.Accessors
 open Leap.Host.Generated (PageRecordKind)
-open Classical
 open KernelModel
 
 namespace Leap.Host.Transfer
 
 private theorem updateValue_self {K V : Type} (c : FiniteMap K V) (stored : K) (v0 : V)
     (hmem : (stored, v0) ∈ c.entries) : updateValue c stored v0 = c := by
+  classical
   obtain ⟨es, hes⟩ := c
   simp only [updateValue, FiniteMap.mk.injEq]
   conv_rhs => rw [← List.map_id es]
@@ -32,8 +32,9 @@ private theorem updateValue_self {K V : Type} (c : FiniteMap K V) (stored : K) (
   · simp [hqs]
 
 private theorem put_length_of_absent {K V : Type} (c : FiniteMap K V) (k : K) (v : V)
-    (h : c.entries.find? (fun p : K × V => decide (p.1 = k)) = none) :
+    (h : c.entries.find? (fun p : K × V => @decide (p.1 = k) (Classical.propDecidable (p.1 = k))) = none) :
     (c.put k v).entries.length = c.entries.length + 1 := by
+  classical
   simp only [FiniteMap.put, FiniteMap.erase, List.length_cons]
   congr 1
   rw [List.filter_eq_self.2]
@@ -49,6 +50,7 @@ private theorem insert_if_absent_eq {K V : Type} (hash : core.hash.Hash K) (eq :
           if b then ok (false, m)
           else do let m' ← storage.Map.insert hash eq sh cl rec m k v
                   ok (true, m')) := by
+  classical
   unfold storage.Map.insert_if_absent
   cases hf : m.flat with
   | some fl => simp [core.option.Option.is_none]
@@ -62,7 +64,7 @@ private theorem insert_if_absent_eq {K V : Type} (hash : core.hash.Hash K) (eq :
       have hs1 := search_identity eq heq m.local.contents k
       have hs2 : FiniteMap.search (core.borrow.Borrow.Blanket K) eq k m.local.contents.entries =
           ok (m.local.contents.entries.find? (fun p : K × V => decide (p.1 = k))) :=
-        search_spec _ _ id ⟨fun _ => rfl, heq⟩ k _
+        search_spec _ _ id ⟨fun value => Eq.refl (ok value), heq⟩ k _
       simp only [hf, hu, core.option.Option.is_none, core.option.Option.is_some, Option.isNone_none,
         ↓reduceIte, hs1, hs2, bind_ok]
       generalize hfd : List.find? (fun p : K × V => decide (p.1 = k)) m.local.contents.entries = found
@@ -85,12 +87,11 @@ private theorem insert_if_absent_eq {K V : Type} (hash : core.hash.Hash K) (eq :
 
 private theorem eqSpec_arc_str : EqSpec (alloc.sync.Arc.Insts.CoreCmpEq alloc.alloc.Global Str.Insts.CoreCmpEq) := by
   intro a b
-  simp only [alloc.sync.Arc.Insts.CoreCmpEq, core.cmp.PartialEqArc]
+  simp only
   unfold alloc.sync.Arc.eq
   exact Leap.Refinement.Models.eqSpec_str a b
 
 
-set_option maxHeartbeats 4000000 in
 /-- A returning pure run of `Environment::record_new_name` on a cursor of legal replies gives the source equation. On a
 shared name map (a `none` reply to the raw `Arc::get_mut`), the twin's `contains_key` + `insert` arm agrees with the
 source's `insert_if_absent` (`insert_if_absent_eq`), and both bump the label once. -/
@@ -169,20 +170,20 @@ theorem env.Environment.record_new_name_src {self : env.Environment} {n : U32} {
             a7.1 display n = ok a8 :=
           Leap.Host.Accessors.mapInsert_Arc_Str_U32_Global_ArcStr_CloneArc_PairArcStrU32 hfm' hqv hins
         -- the pattern-let over `a7`, stated as the bind it is (definitional by structure eta)
-        show Std.bind (storage.Map.insert (alloc.sync.Arc.Insts.CoreHashHash alloc.alloc.Global Str.Insts.CoreHashHash)
+        change Std.bind (storage.Map.insert (alloc.sync.Arc.Insts.CoreHashHash alloc.alloc.Global Str.Insts.CoreHashHash)
             (alloc.sync.Arc.Insts.CoreCmpEq alloc.alloc.Global Str.Insts.CoreCmpEq)
             alloc.sync.ArcStr.Insts.Leap_kernelStorageStableHash (core.clone.CloneArc Str)
             PairArcStrU32.Insts.Leap_kernelStoragePageRecord
             a7.1 display n) (fun m2 => ok (n, a7.2 m2)) = ok r
         rw [hins']
-        first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok] | simp only [Aeneas.Std.bind_tc_ok, bind_ok]
+        rw [bind_ok]
         exact (body_lift_ok h).1
     · replace h := (body_dite_neg hb).symm.trans h
       simp only [hb, Bool.false_eq_true, ↓reduceIte]
       rw [alloc.sync.Arc.get_mut.eq_source]
       unfold alloc.sync.Arc.get_mut.source
       simp only [bind_ok]
-      show Std.bind (storage.Map.insert_if_absent
+      change Std.bind (storage.Map.insert_if_absent
           (alloc.sync.Arc.Insts.CoreHashHash alloc.alloc.Global Str.Insts.CoreHashHash)
           (alloc.sync.Arc.Insts.CoreCmpEq alloc.alloc.Global Str.Insts.CoreCmpEq)
           alloc.sync.ArcStr.Insts.Leap_kernelStorageStableHash (core.clone.CloneArc Str)
@@ -202,7 +203,7 @@ theorem env.Environment.record_new_name_src {self : env.Environment} {n : U32} {
             PairArcStrU32.Insts.Leap_kernelStoragePageRecord self.name_map display n = ok a6 :=
           storage.Map.insert_if_absent_src hfm hqr hia
         rw [hia']
-        first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+        rw [bind_ok]
         obtain ⟨hv, -⟩ := body_lift_ok h
         have hbk' : ∀ y, back (some y) = y := hbk
         obtain ⟨b1, map1⟩ := a6
@@ -228,13 +229,13 @@ theorem env.Environment.record_new_name_src {self : env.Environment} {n : U32} {
         obtain ⟨vb, hvb⟩ := body_prefix _ _ hckb
         have hqb : AllReplies (LegalReply pureClosures own) midb := allReplies_suffix (hvb ▸ hqr)
         rw [hck']
-        first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+        rw [bind_ok]
         by_cases hbt : b = true
         · replace h := (body_dite_pos hbt).symm.trans h
           obtain ⟨hv, -⟩ := body_lift_ok h
           obtain rfl := (Result.ok_injective hv)
           simp only [hbt, ↓reduceIte]
-          first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+          rw [bind_ok]
           simp only [hbn]
           rfl
         · replace h := (body_dite_neg hbt).symm.trans h
@@ -261,19 +262,17 @@ theorem env.Environment.record_new_name_src {self : env.Environment} {n : U32} {
             Leap.Host.Accessors.mapInsert_Arc_Str_U32_Global_ArcStr_CloneArc_PairArcStrU32 hfm' hqb hins
           simp only [ha7, alloc.sync.Arc.deref] at hins'
           rw [hins']
-          first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
-          first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+          rw [bind_ok]
+          rw [bind_ok]
           unfold env.Environment.name_map_mut at c7
           obtain ⟨⟨i, i1⟩, hfl, c7⟩ := Leap.Refinement.Fixpoint.bind_eq_ok c7
           obtain ⟨mm, hmm, c7⟩ := Leap.Refinement.Fixpoint.bind_eq_ok c7
           simp only [alloc.sync.Arc.make_mut] at hmm
           obtain rfl := (Result.ok_injective hmm).symm
           obtain rfl := Result.ok_injective c7
-          first
-            | show Std.bind (env.fresh_label self.last_label) _ = Result.ok _
-            | show Bind.bind (env.fresh_label self.last_label) _ = Result.ok _
+          change Std.bind (env.fresh_label self.last_label) _ = Result.ok _
           rw [hfl]
-          first | rw [bind_ok] | rw [Aeneas.Std.bind_tc_ok]
+          rw [bind_ok]
           rfl
 
 private abbrev vacantEntryFlat {K V : Type} (entry : storage.VacantEntry K V) :=

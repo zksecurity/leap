@@ -91,13 +91,30 @@ private theorem num_name_to_intern {ev ev' : env.Environment} {pre n : U32} {num
   rw [hev] at hin
   exact ⟨buf, buf', hin⟩
 
+/-- Existing spelling bindings survive decoder interning and publication. -/
+def NameBindingsKept (before after : env.Environment) : Prop :=
+  ∀ text key, nameGet before text = .ok (some key) → nameGet after text = .ok (some key)
+
+private theorem NameBindingsKept.trans {before middle after : env.Environment}
+    (first : NameBindingsKept before middle) (rest : NameBindingsKept middle after) :
+    NameBindingsKept before after :=
+  fun text key read => rest text key (first text key read)
+
+private theorem NameBindingsKept.of_fields {before after : env.Environment}
+    (fields : envNameFields after = envNameFields before) : NameBindingsKept before after := by
+  intro text key read
+  unfold nameGet at *
+  have same : after.name_map = before.name_map := congrArg (·.2.1) fields
+  rw [same]
+  exact read
+
 /-- A returned string interning call either finds a live key or reads the
 prefix while building its display. Only the text validity is inherited. -/
 private theorem name_keys_str {before after : env.Environment} {parent n : U32} {part : Str}
     (names : NameKeysOK before) (hcomp : before.compact_name_intern = none)
     (utf8 : ∃ text, strToUTF8? part = some text)
     (call : before.str_name parent part = Result.ok (n, after)) :
-    NameKeysOK after ∧ after.compact_name_intern = none := by
+    NameKeysOK after ∧ after.compact_name_intern = none ∧ NameBindingsKept before after := by
   obtain ⟨buf, buf', hin⟩ := str_name_to_intern hcomp call
   have hpre : parent.val < arenaLen before.name_keys := by
     rcases intern_name_old_or_display names.tables hin with old | ⟨_, read⟩
@@ -105,14 +122,15 @@ private theorem name_keys_str {before after : env.Environment} {parent n : U32} 
     · unfold keyDisplay at read
       obtain ⟨⟨_, _⟩, formatted, _⟩ := bind_eq_ok read
       exact format_str_parent_live names.tables formatted
-  exact Layered.Session.NameKeysOK.strName names hcomp hpre utf8 call
+  obtain ⟨keys, compact⟩ := Layered.Session.NameKeysOK.strName names hcomp hpre utf8 call
+  exact ⟨keys, compact, (intern_name_frame hin).bindings⟩
 
 /-- Numeric interning obtains prefix liveness from its returned call. -/
 private theorem name_keys_num {before after : env.Environment} {parent n : U32}
     {part : num_bigint.biguint.BigUint} (names : NameKeysOK before)
     (hcomp : before.compact_name_intern = none)
     (call : before.num_name parent part = Result.ok (n, after)) :
-    NameKeysOK after ∧ after.compact_name_intern = none := by
+    NameKeysOK after ∧ after.compact_name_intern = none ∧ NameBindingsKept before after := by
   obtain ⟨buf, buf', hin⟩ := num_name_to_intern hcomp call
   have hpre : parent.val < arenaLen before.name_keys := by
     rcases intern_name_old_or_display names.tables hin with old | ⟨_, read⟩
@@ -120,7 +138,8 @@ private theorem name_keys_num {before after : env.Environment} {parent n : U32}
     · unfold keyDisplay at read
       obtain ⟨⟨_, _⟩, formatted, _⟩ := bind_eq_ok read
       exact format_num_parent_live names.tables formatted
-  exact Layered.Session.NameKeysOK.numName names hcomp hpre call
+  obtain ⟨keys, compact⟩ := Layered.Session.NameKeysOK.numName names hcomp hpre call
+  exact ⟨keys, compact, (intern_name_frame hin).bindings⟩
 
 /-- A structural string suffix read from the receiver's keys is UTF-8. -/
 private theorem name_key_suffix_utf8 {environment : env.Environment} {n parent : U32}
@@ -210,7 +229,8 @@ private theorem ascii_name_loop {text : Str} {bytes : Slice U8}
         · obtain ⟨s2, hidx, hpart⟩ := bind_eq_ok hpart
           obtain ⟨⟨n3, self3⟩, hstr, hpart⟩ := bind_eq_ok hpart
           cases (Prod.mk.inj (Result.ok_injective hpart)).1
-          exact name_keys_str keys hcomp (ascii_component ascii hidx) hstr
+          obtain ⟨nextKeys, nextCompact, _⟩ := name_keys_str keys hcomp (ascii_component ascii hidx) hstr
+          exact ⟨nextKeys, nextCompact⟩
         · cases (Prod.mk.inj (Result.ok_injective hpart)).1
           exact ⟨keys, hcomp⟩
     exact ih _ _ _ _ _ call hnext.1 hnext.2
@@ -243,15 +263,16 @@ private theorem name_quot_ctor_keys {input output : env.Environment} {n : U32}
 
 /-- Only the optional constructor spelling can change the name keys
 before the primitive sort check. -/
-theorem quotient_replay_name_keys {input output : parse.Input} {row : env.Decl} {display : U32}
+theorem quotient_replay_name_keys {cfg : limits.Config} {input output : parse.Input} {row : env.Decl} {display : U32}
     (keys : NameKeysOK input.env) (hcomp : input.env.compact_name_intern = none)
-    (replayed : quotient.check_replayed input row display = Result.ok (.Ok (), output)) :
-    NameKeysOK output.env ∧ output.env.compact_name_intern = none := by
+    (replayed : quotientReplayedAt cfg input row display = Result.ok (.Ok (), output)) :
+    NameKeysOK output.env ∧ output.env.compact_name_intern = none ∧ NameBindingsKept input.env output.env := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, atCtor, _, primitive, _⟩ := quotient_replayed_calls replayed
   rw [quotient_primitive_frame primitive]
   rcases atCtor with ⟨_, _, named, _⟩ | ⟨_, _, rfl, _⟩
-  · exact name_quot_ctor_keys keys hcomp named
-  · exact ⟨keys, hcomp⟩
+  · obtain ⟨newKeys, compact⟩ := name_quot_ctor_keys keys hcomp named
+    exact ⟨newKeys, compact, (name_frame named).bindings⟩
+  · exact ⟨keys, hcomp, fun _ _ read => read⟩
 
 private theorem DecoderNameText.utf8 {entry : env.Environment} {part : Str}
     (read : DecoderNameText entry part) (keys : NameKeysOK entry) :
@@ -264,16 +285,18 @@ private theorem DecoderNameText.utf8 {entry : env.Environment} {part : Str}
 theorem DecoderNameSteps.name_keys {entry after : env.Environment}
     (steps : DecoderNameSteps entry after) (keys : NameKeysOK entry)
     (hcomp : entry.compact_name_intern = none) :
-    NameKeysOK after ∧ after.compact_name_intern = none := by
+    NameKeysOK after ∧ after.compact_name_intern = none ∧ NameBindingsKept entry after := by
   induction steps with
-  | refl => exact ⟨keys, hcomp⟩
+  | refl => exact ⟨keys, hcomp, fun _ _ read => read⟩
   | num call => exact name_keys_num keys hcomp call
   | trans _ _ first second =>
-    obtain ⟨k1, c1⟩ := first keys hcomp
-    exact second k1 c1
+    obtain ⟨k1, c1, names1⟩ := first keys hcomp
+    obtain ⟨k2, c2, names2⟩ := second k1 c1
+    exact ⟨k2, c2, names1.trans names2⟩
   | str _ read call ih =>
-    obtain ⟨k1, c1⟩ := ih keys hcomp
-    exact name_keys_str k1 c1 (read.utf8 keys) call
+    obtain ⟨k1, c1, names1⟩ := ih keys hcomp
+    obtain ⟨k2, c2, names2⟩ := name_keys_str k1 c1 (read.utf8 keys) call
+    exact ⟨k2, c2, names1.trans names2⟩
 
 private theorem name_keys_frame {entry after : env.Environment} (keys : NameKeysOK entry)
     (same : envNameFields after = envNameFields entry) : NameKeysOK after :=
@@ -298,9 +321,9 @@ private theorem register_artifact_decl_env_eq {a b : parse.Input} {n d : U32}
   unfold parse.views.Input.register_artifact_declaration at h
   obtain ⟨⟨flag, mv⟩, -, h⟩ := bind_eq_ok h
   by_cases hf : flag = true
-  · simp only [hf, ↓reduceIte] at h
+  · simp only [hf] at h
     exact refresh_context_env_eq (a := { a with views := mv }) h
-  · simp only [hf, ↓reduceIte] at h
+  · simp only [hf] at h
     cases Result.ok_injective h; rfl
 
 private theorem read_block_loop0_loop1_compact (d : parse.artifact.decls.Directory)
@@ -466,229 +489,52 @@ private theorem mutual_definitions_compact {a b : parse.Input} {defs : alloc.vec
       cases (Prod.mk.inj (Result.ok_injective h)).2
       exact hloop
 
-private theorem replace_view_decl_compact {e1 e2 : env.Environment} {d : alloc.sync.Arc env.Decl}
-    (h : env.Environment.replace_view_declaration e1 d = Result.ok e2) :
-    e2.compact_name_intern = e1.compact_name_intern := by
-  unfold env.Environment.replace_view_declaration at h
-  iterate 6 obtain ⟨_, -, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  rfl
-
-private theorem select_partial_axioms_loop0_compact (current : U32) (s : Str) :
-    ∀ iter mv env1 out,
-      parse.views.ModuleViews.select_partial_axioms_loop0 iter mv env1 current s = Result.ok out →
-      out.2.2.compact_name_intern = env1.compact_name_intern := by
-  partial_induct parse.views.ModuleViews.select_partial_axioms_loop0
-  intro loop ih iter mv env1 out h
-  obtain ⟨⟨o, iter1⟩, -, h⟩ := bind_eq_ok h
-  cases o with
-  | none => cases Result.ok_injective h; rfl
-  | some p =>
-    obtain ⟨o1, -, h⟩ := bind_eq_ok h
-    obtain ⟨r, -, h⟩ := bind_eq_ok h
-    cases r with
-    | Err e =>
-      obtain ⟨_, -, h⟩ := bind_eq_ok h
-      cases Result.ok_injective h; rfl
-    | Ok val =>
-      by_cases hcur : val = current
-      · simp only [hcur, ↓reduceIte] at h
-        obtain ⟨_, -, h⟩ := bind_eq_ok h
-        cases Result.ok_injective h; rfl
-      · simp only [hcur, ↓reduceIte] at h
-        obtain ⟨b, -, h⟩ := bind_eq_ok h
-        by_cases hb : b = true
-        · simp only [hb, ↓reduceIte] at h
-          iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
-          obtain ⟨r1, -, h⟩ := bind_eq_ok h
-          cases r1 with
-          | Err _ =>
-            obtain ⟨_, -, h⟩ := bind_eq_ok h
-            cases Result.ok_injective h; rfl
-          | Ok val1 =>
-            iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
-            obtain ⟨r2, -, h⟩ := bind_eq_ok h
-            cases r2 with
-            | Err _ =>
-              obtain ⟨_, -, h⟩ := bind_eq_ok h
-              cases Result.ok_injective h; rfl
-            | Ok val2 =>
-              obtain ⟨d, -, h⟩ := bind_eq_ok h
-              by_cases hp : d.partial = true
-              · simp only [hp, ↓reduceIte] at h
-                iterate 6 obtain ⟨_, -, h⟩ := bind_eq_ok h
-                obtain ⟨env2, hrep, h⟩ := bind_eq_ok h
-                exact (ih _ _ _ _ h).trans (replace_view_decl_compact hrep)
-              · simp only [hp] at h
-                obtain ⟨_, -, h⟩ := bind_eq_ok h
-                cases Result.ok_injective h; rfl
-        · simp only [hb] at h
-          obtain ⟨_, -, h⟩ := bind_eq_ok h
-          cases Result.ok_injective h; rfl
-
-theorem enter_module_view_compact {a b : parse.Input} {module : U32} {text : Str}
-    {imports : Slice U32} {axioms : Slice (U32 × U32)}
-    (h : parse.views.Input.enter_module_view a module text imports axioms = Result.ok (.Ok (), b)) :
-    b.env.compact_name_intern = a.env.compact_name_intern := by
-  unfold parse.views.Input.enter_module_view at h
-  dsimp only at h
-  split at h
-  · obtain ⟨_, -, h⟩ := bind_eq_ok h; cases (Prod.mk.inj (Result.ok_injective h)).1
-  split at h
-  · obtain ⟨_, -, h⟩ := bind_eq_ok h; cases (Prod.mk.inj (Result.ok_injective h)).1
-  obtain ⟨_, -, h⟩ := bind_eq_ok h
-  obtain ⟨s, hs, h⟩ := bind_eq_ok h
-  cases s with
-  | inr p =>
-    cases Result.ok_injective h
-    split at hs
-    · cases Result.ok_injective hs
-    · obtain ⟨b3, -, hs⟩ := bind_eq_ok hs
-      split at hs
-      · cases Result.ok_injective hs
-      · obtain ⟨_, -, hs⟩ := bind_eq_ok hs
-        cases Sum.inr.inj (Result.ok_injective hs)
-  | inl _ =>
-    iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
-    split at h
-    · obtain ⟨_, -, h⟩ := bind_eq_ok h; cases (Prod.mk.inj (Result.ok_injective h)).1
-    obtain ⟨⟨r, mv⟩, -, h⟩ := bind_eq_ok h
-    cases r with
-    | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
-    | Ok val =>
-      obtain ⟨⟨r1, mv1, e⟩, hsel, h⟩ := bind_eq_ok h
-      have hsc : e.compact_name_intern = a.env.compact_name_intern := by
-        unfold parse.views.ModuleViews.select_partial_axioms at hsel
-        iterate 2 obtain ⟨_, -, hsel⟩ := bind_eq_ok hsel
-        exact select_partial_axioms_loop0_compact _ _ _ _ _ _ hsel
-      obtain ⟨⟨selected, c⟩, -, h⟩ := bind_eq_ok h
-      cases selected with
-      | Err _ =>
-        iterate 2 obtain ⟨_, -, h⟩ := bind_eq_ok h
-        cases (Prod.mk.inj (Result.ok_injective h)).1
-      | Ok _ =>
-        iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
-        split at h
-        · obtain ⟨self1, hclear, h⟩ := bind_eq_ok h
-          obtain ⟨self2, hdep, h⟩ := bind_eq_ok h
-          cases (Prod.mk.inj (Result.ok_injective h)).2
-          unfold parse.Input.clear_dependencies at hdep
-          iterate 2 obtain ⟨_, -, hdep⟩ := bind_eq_ok hdep
-          cases Result.ok_injective hdep
-          unfold parse.transaction.Input.clear_checking_stores_for_mask at hclear
-          have hrc := refresh_context_env_eq hclear
-          simpa [hrc] using hsc
-        · obtain ⟨self1, href, h⟩ := bind_eq_ok h
-          obtain ⟨self2, hdep, h⟩ := bind_eq_ok h
-          cases (Prod.mk.inj (Result.ok_injective h)).2
-          unfold parse.Input.clear_dependencies at hdep
-          iterate 2 obtain ⟨_, -, hdep⟩ := bind_eq_ok hdep
-          cases Result.ok_injective hdep
-          have hrc := refresh_context_env_eq href
-          simpa [hrc] using hsc
-
-theorem begin_env_compact {e1 e2 : env.Environment} {n : Usize}
-    (h : env.Environment.begin_transaction e1 = Result.ok (.Ok n, e2)) :
-    e2.compact_name_intern = e1.compact_name_intern := by
-  unfold env.Environment.begin_transaction at h
-  obtain ⟨_, -, h⟩ := bind_eq_ok h
-  obtain ⟨b1, -, h⟩ := bind_eq_ok h
-  split at h
-  · obtain ⟨_, -, h⟩ := bind_eq_ok h; cases (Prod.mk.inj (Result.ok_injective h)).1
-  obtain ⟨b2, -, h⟩ := bind_eq_ok h
-  split at h
-  · obtain ⟨_, -, h⟩ := bind_eq_ok h; cases (Prod.mk.inj (Result.ok_injective h)).1
-  iterate 10 obtain ⟨_, -, h⟩ := bind_eq_ok h
-  cases (Prod.mk.inj (Result.ok_injective h)).2
-  rfl
-
-theorem checkpoint_compact {before after : parse.Input} {cp : parse.transaction.Checkpoint}
-    (call : parse.transaction.Input.checkpoint before = Result.ok (.Ok cp, after))
-    (arc : ArcGetMutLaw) (mapErr : MapErrOkLaw)
-    (mapErrOk : ∀ r t t', core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1 r t =
-      Result.ok (.Ok (), t') → r = .Ok ())
-    (store : StoreOK before.t.u.levels before.t.scope)
-    (levels : Leap.Refinement.Levels.LevelArenaWF before.t.u.levels)
-    (memo : InstOK before.t) (names : NameKeysOK before.env) :
-    after.env.compact_name_intern = before.env.compact_name_intern := by
-  obtain ⟨_, flush, _, began, _⟩ := Layered.Check.input_checkpoint_frame call
-  have frame := flush_success_frame arc mapErr mapErrOk store levels memo names.tables.flush flush
-  exact (begin_env_compact began).trans frame.compact
-
-private theorem BlockPublication.compact_eq {input output : parse.Input}
+/-- Both name-table frames refer to the same actual precheck state. -/
+private theorem BlockPublication.name_fields {input output : parse.Input}
     {group : parse.artifact.decls.Group} {declarations : alloc.vec.Vec env.Decl}
-    {reader tail : parse.artifact.wire.Reader} {start : Usize}
-    (publication : BlockPublication input output group declarations reader tail start) :
-    ∃ checked : parse.Input,
+    {reader tail : parse.artifact.wire.Reader} {start : Usize} {prior : U32 → Option env.Decl}
+    (publication : BlockPublication input output group declarations reader tail start)
+    (before : EnvRows input.env prior) :
+    ∃ checked : parse.Input, envNameFields output.env = envNameFields checked.env ∧
       output.env.compact_name_intern = checked.env.compact_name_intern ∧
-      (checked = input ∨ ∃ row display, quotient.check_replayed input row display = Result.ok (.Ok (), checked)) := by
+      (checked = input ∨ ∃ cfg row display, quotientReplayedAt cfg input row display = Result.ok (.Ok (), checked)) := by
   cases publication with
-  | rechecked _ _ _ check post _ _ _ _ =>
-    exact ⟨input, by rw [post]; exact mutual_definitions_compact check, .inl rfl⟩
-  | @inserted _ checked _ _ _ _ _ checking _ _ _ publish =>
-    refine ⟨checked, read_block_loop0_loop1_compact _ _ _ _ _ _ _ publish, ?_⟩
-    rcases checking with rfl | ⟨row, display, _, check⟩
-    · exact .inl rfl
-    · exact .inr ⟨row, display, check⟩
+  | @inserted directory checked count reversed order kept saved checking terms work owners publish =>
+    obtain ⟨_, _, _, names, _⟩ :=
+      insert_registration_rows (input := { checked with count }) (before.kept kept) publish
+    refine ⟨checked, names, read_block_loop0_loop1_compact _ _ _ _ _ _ _ publish, ?_⟩
+    rcases checking with same | ⟨cfg, row, display, _, check⟩
+    · exact .inl same
+    · exact .inr ⟨cfg, row, display, check⟩
+  | rechecked _ _ operands check post _ _ _ _ =>
+    exact ⟨input, (rechecked_registration_rows before operands check post).2.2.2.2.1,
+      by rw [post]; exact mutual_definitions_compact check, .inl rfl⟩
 
 /-- Publication retains the decoder's name interning, including the
 optional quotient constructor spelling. -/
-theorem PayloadBlocksRead.preserves_name_keys {imports needs rows directory index block input reader
-    declarations output tail} (trace : PayloadBlocksRead imports needs rows directory index block
+theorem PayloadBlocksRead.preserves_name_keys {cfgAt : Std.Usize → limits.Config} {imports needs rows directory index block input reader
+    declarations output tail} (trace : PayloadBlocksRead cfgAt imports needs rows directory index block
       input reader declarations output tail) {prior : U32 → Option env.Decl}
     (table : EnvRows input.env prior) (keys : NameKeysOK input.env)
     (hcomp : input.env.compact_name_intern = none)
     (distinct : (declarations.flatten.map env.Decl.name).Nodup) :
-    NameKeysOK output.env ∧ output.env.compact_name_intern = none := by
+    NameKeysOK output.env ∧ output.env.compact_name_intern = none ∧ NameBindingsKept input.env output.env := by
   induction trace generalizing prior with
-  | nil => exact ⟨keys, hcomp⟩
+  | nil => exact ⟨keys, hcomp, fun _ _ read => read⟩
   | @cons _ _ input _ _ _ _ decoded _ complete next _ rest _ _ _ _ _ _ _ decodedAt publication _ _ ih =>
     have parts : (decoded.map env.Decl.name ++ rest.flatten.map env.Decl.name).Nodup := by
       simpa only [List.flatten_cons, List.map_append] using distinct
     obtain ⟨headKeys, restKeys, _⟩ := List.nodup_append.mp parts
     have published := (block_publication_calls publication).2
     have nextRows := (published.rows_frame table (by simpa only [decodedAt] using headKeys)).1
-    obtain ⟨checked, fields, hbranch⟩ := published.name_fields table
-    obtain ⟨checked', hcompEq, hbranch'⟩ := published.compact_eq
-    have hcNext : next.env.compact_name_intern = none := by
-      rcases hbranch' with rfl | ⟨row, display, replayed⟩
-      · exact hcompEq.trans hcomp
-      · exact hcompEq.trans (quotient_replay_name_keys keys hcomp replayed).2
-    rcases hbranch with rfl | ⟨row, display, replayed⟩
-    · exact ih nextRows (name_keys_frame keys fields) hcNext restKeys
-    · exact ih nextRows (name_keys_frame (quotient_replay_name_keys keys hcomp replayed).1 fields) hcNext restKeys
-
-/-- The actual opening checkpoints, structural decoder, and block publication
-preserve the name-key invariant throughout a successful acquisition. -/
-theorem ReaderBinds.replayed_name_keys {H : Type} {inst : parse.artifact.SectionHasher H}
-    {hasher : H} {before after : parse.Input} {arg : parse.artifact.Module}
-    {bytes : Slice U8} {expected : Array U8 32#usize} {tag : parse.artifact.manifest.Provenance}
-    (call : ReaderBinds inst hasher before after arg bytes expected tag)
-    (arc : ArcGetMutLaw) (mapErr : MapErrOkLaw)
-    (mapErrOk : ∀ r t t', core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1 r t =
-      Result.ok (.Ok (), t') → r = .Ok ())
-    (ready : WriterEntryReady before) (unmasked : before.views.partial_definitions.val = [])
-    {prior : U32 → Option env.Decl} (table : EnvRows before.env prior) :
-    NameKeysOK call.replayed.env ∧ call.replayed.env.compact_name_intern = none := by
-  obtain ⟨entry⟩ := open_module_binds call.openModule
-  obtain ⟨store, levels, memo, names, _, _⟩ :=
-    checkpoint_physical entry.publication arc mapErr mapErrOk ready.store ready.levels ready.inst ready.names
-  have pubComp : entry.promoted.env.compact_name_intern = none :=
-    (checkpoint_compact entry.publication arc mapErr mapErrOk ready.store ready.levels ready.inst ready.names).trans ready.compact
-  obtain ⟨_, _, _, markedNames, _, _⟩ := checkpoint_physical entry.moduleMark arc mapErr mapErrOk store levels memo names
-  have markedComp : entry.marked.env.compact_name_intern = none :=
-    (checkpoint_compact entry.moduleMark arc mapErr mapErrOk store levels memo names).trans pubComp
-  obtain ⟨pubRows, pubMask, _, _, _⟩ := checkpoint_rows arc mapErrOk table entry.publication
-  obtain ⟨markedRows, markedMask, _, _, _⟩ := checkpoint_rows arc mapErrOk pubRows entry.moduleMark
-  have empty : entry.marked.views.partial_definitions.val = [] := by rw [markedMask, pubMask, unmasked]
-  obtain ⟨_, openedRows, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, fields, _⟩ :=
-    enter_module_mask_frame arc markedRows empty entry.enter
-  have openedComp : call.opened.env.compact_name_intern = none :=
-    (enter_module_view_compact entry.enter).trans markedComp
-  obtain ⟨prepared, distinct⟩ := call.replay.payload_prefix_fresh
-  obtain ⟨_, trace, order, _, _⟩ := call.replayed_rows openedRows
-  have openedNames := name_keys_frame markedNames fields
-  obtain ⟨preparedNames, preparedComp⟩ := prepared.1.2.2.2.2.name_keys openedNames openedComp
-  exact trace.preserves_name_keys (openedRows.kept prepared.1.1) preparedNames preparedComp (order.symm ▸ distinct)
+    obtain ⟨checked, fields, compact, hbranch⟩ := published.name_fields table
+    have ⟨midKeys, midCompact, midBindings⟩ :
+        NameKeysOK next.env ∧ next.env.compact_name_intern = none ∧ NameBindingsKept input.env next.env := by
+      rcases hbranch with rfl | ⟨_, row, display, replayed⟩
+      · exact ⟨name_keys_frame keys fields, compact.trans hcomp, .of_fields fields⟩
+      · obtain ⟨checkedKeys, checkedCompact, bindings⟩ := quotient_replay_name_keys keys hcomp replayed
+        exact ⟨name_keys_frame checkedKeys fields, compact.trans checkedCompact, bindings.trans (.of_fields fields)⟩
+    obtain ⟨finalKeys, finalCompact, finalBindings⟩ := ih nextRows midKeys midCompact restKeys
+    exact ⟨finalKeys, finalCompact, midBindings.trans finalBindings⟩
 
 end Layered.Check.ModuleCodec

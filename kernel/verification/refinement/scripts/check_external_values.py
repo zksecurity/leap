@@ -14,11 +14,16 @@ from external_values.stamped import build_stamp, stamped_kernel
 from check_external_templates import GEN, ROOT, linked_declarations, parse_template_decls, split_binders_and_type
 
 
+# Pinned Aeneas library methods the generated code calls in place of a linked model (external_values/LibraryModels.lean).
+# Their Rust comparisons are required and checked with the linked ones, outside linked-model coverage.
+LIBRARY_PROBES = {"alloc.vec.into_iter.DoubleEndedIteratorIntoIter.next_back"}
+
+
 def kernel_values(decls, linked):
     """Build Rust paths for crate constants implemented by a linked value."""
     result = []
     for name, signature in decls:
-        if linked[name][0] not in {"def", "abbrev", "opaque"} or not name.rsplit(".", 1)[-1].isupper():
+        if linked[name][0] not in {"def", "abbrev", "opaque"} or not name.rsplit(".", 1)[-1].isupper() or name in {"limits.NEVER", "limits.DECLARING"}:
             continue
         if not re.fullmatch(r"[a-zA-Z_]\w*(?:\.\w+)*", name):
             raise ValueError(f"unhandled Rust constant name {name}")
@@ -57,9 +62,10 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     stamp = build_stamp()
-    subprocess.run(["lake", "build", "Kernel.FunsExternal", "LeapRefinement.Models.Host"], cwd=ROOT, check=True)
-    for lemma in ("ReserveBounds.lean", "TakeWhileSite.lean", "CapacitySites.lean", "OrderSites.lean", "RecursorCountSite.lean", "HelperRelations.lean", "TypeFields.lean", "BoundaryDelegations.lean"):
-        subprocess.run(["lake", "env", "lean", str(Path(__file__).parent / "external_values" / lemma)],
+    subprocess.run(["lake", "build", "Kernel.FunsExternal", "LeapRefinement.Models.Host", "LeapRefinement.Host.Refused", "LeapRefinement.Host.Recorded"], cwd=ROOT, check=True)
+    for lemma in ("ReserveBounds.lean", "TakeWhileSite.lean", "CapacitySites.lean", "OrderSites.lean", "RecursorCountSite.lean", "HelperRelations.lean", "TypeFields.lean", "BoundaryDelegations.lean",
+                  "LibraryModels.lean"):
+        subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(Path(__file__).parent / "external_values" / lemma)],
                        cwd=ROOT, check=True)
     loader, host_cases, references = check_loader_values()
     inventory, sources, manual = coverage.get_inventory(output)
@@ -78,7 +84,10 @@ def main():
     records = [line.split("\t") for line in (output / "rust-values.tsv").read_text().splitlines()]
     if not records or any(len(row) != 2 for row in records):
         raise ValueError("invalid Rust comparison inventory")
-    names = {name for name, _ in records} | loader
+    library = {name for name, _ in records} & LIBRARY_PROBES
+    if library != LIBRARY_PROBES:
+        raise ValueError(f"missing library Rust probes: {sorted(LIBRARY_PROBES - library)}")
+    names = {name for name, _ in records} - library | loader
     if unknown := names - set(inventory):
         raise ValueError(f"unlinked Rust probes: {sorted(unknown)}")
     controls.verify(output, records, lean_comparison)
@@ -89,14 +98,14 @@ def main():
     asserted = {name for name, equation in records if equation.endswith(" /- asserted Rust property -/")}
     print(f"{len(asserted)} directly compared declarations have a literal expected value backed by a Rust property check.")
     errors = []
-    if missing or (required - names):
-        errors.append("missing Rust comparisons for values or literal bodies: " + ", ".join(sorted(set(missing) | (required - names))))
-    if stamp["commit"] != "fd7185ea7f627c08c4ea1aaaf748914cfb017492" or stamp["patches"] != "none":
-        errors.append("the signed map reserve row is scoped to the unpatched Rust fd7185ea7f image; see reserve-classes.tsv for its exact mismatches")
+    if missing or (required - names - host_cases):
+        errors.append("missing Rust comparisons for values or literal bodies: " + ", ".join(sorted(set(missing) | (required - names - host_cases))))
+    if stamp["sources"] != "1ecfcc1f949dfb832307f8a5b79cfb785f1cd25d75320315bcbb92306a1ad740":
+        errors.append("the signed map reserve row requires its reviewed source digest; see reserve-classes.tsv")
     lean = output / "ExternalValues.lean"
     prelude = probe.with_name("prelude.lean").read_text()
     lean.write_text(prelude + "\n" + "".join(lean_comparison(name, equation) + "\n" for name, equation in records))
-    result = subprocess.run(["lake", "env", "lean", str(lean)], cwd=ROOT, text=True,
+    result = subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(lean)], cwd=ROOT, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (output / "equations.log").write_text(result.stdout)
     diagnostics = {int(i) for i in re.findall(r"^.*\.lean:(\d+):\d+: error", result.stdout, re.M)}
@@ -117,20 +126,20 @@ def main():
         name for index, (name, _) in enumerate(records, first) if index not in diagnostics}
     verified.update(loader)
     helper_errors, helper_kinds, projected = helpers.check(output, inventory, verified, {name for name, _ in decls},
-                                                           stamp["commit"])
+                                                           stamp["sources"])
     errors += helper_errors
     fixtures = {dep for deps in coverage.FIXTURES.values() for dep in deps}
-    plan = subprocess.check_output(["git", "show", f"{stamp['commit']}:ideas/kernel-soundness/host-refinement.md"],
-                                   cwd=ROOT, text=True)
+    with probe.with_name("host-rows.tsv").open() as stream:
+        host_rows = [(name, theorem) for name, theorem in csv.reader(stream, delimiter="\t")]
     errors += classes.check(output, inventory, verified, {name for name, _ in decls}, fixtures,
                             (probe.parent / "BoundaryDelegations.lean").read_text(),
                             (ROOT / "src/LeapRefinement/Models/Host.lean").read_text(),
-                            (probe.parent / "TypeFields.lean").read_text(), references, plan)
+                            (probe.parent / "TypeFields.lean").read_text(), references, host_rows)
     errors += coverage.resolve(output, coverage_rows, helper_kinds, projected)
     print(f"Rust comparison elaboration exit={result.returncode} across {len(records)} equations", flush=True)
     if errors:
         sys.exit("\n".join(errors))
-    print(f"{stamp['commit']} passed {len(records)} generic equations and the loader replay for {len(loader)} direct "
+    print(f"{stamp['sources']} passed {len(records)} generic equations and the loader replay for {len(loader)} direct "
           f"declarations. {row} passed its separate normal-return inclusion test (reserve-classes.tsv).")
 
 

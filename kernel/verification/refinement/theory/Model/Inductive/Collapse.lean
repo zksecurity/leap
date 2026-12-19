@@ -7,13 +7,13 @@ public import Metalean.Metatheory.Injectivity
 public import Metalean.Metatheory.Unique
 
 /-!
-# Collapse, Per-Index Judgments, and Primary Stage Map (IT §§3–5)
+# Collapse, Per-Index Judgments, and Primary Stage Map
 
 - `punitHead_block`: the seed head of any `P : Pred` has `PUnit.block`.
-- Pure `PiApps`, `PiApps.teleFin`, `apps_typing_piApps`, `apps_substWF`, and `famAx_apps_inv` (IT §5.1).
+- Pure `PiApps`, `PiApps.teleFin`, `apps_typing_piApps`, `apps_substWF`, and `famAx_apps_inv`.
 - `FormerEv` telescope-form congruence (`exp_to_tele`, `tele_to_exp`) and `expEnv_envWF` / `pubEnv_envWF`.
 - `ordCtx`, **C1** (`collapseSubst_wf`), **C2** (`collapse_defeq`, `collapse_typeEq`, `collapse_teleWF`),
-  and IT §5.2 positional consequences (ordinary fields, recursive fields, target indices in `P.E`).
+  and positional consequences (ordinary fields, recursive fields, target indices in `P.E`).
 - **Instance 3 (primary)**: `primAxInst`, `primMap_defeq`, `primMap_typeEq`, `primMap_teleWF`.
 -/
 
@@ -88,7 +88,8 @@ private theorem teleSplit_castEnd_eq {T : Nat → Type} {a b : Nat} (h : a ≤ b
     (Tele.split h k₁ (Φ.castEnd h1)).1 = (Tele.split h k₂ (Φ.castEnd h2)).1 := by
   subst hk; rfl
 
-private theorem teleTake_snoc_lt {ζ : Sigs} {ℓ a n : Nat} (Φ : Ctx ζ ℓ a (a + n))
+/-- Appending a binder preserves every prefix of the original telescope. -/
+theorem teleTake_snoc_le {ζ : Sigs} {ℓ a n : Nat} (Φ : Ctx ζ ℓ a (a + n))
     (t : Expr ζ ℓ (a + n)) (g : Nat) (hg : g ≤ n) :
     teleTake (Φ.snoc t) g (Nat.le_succ_of_le hg) = teleTake Φ g hg := by
   unfold teleTake
@@ -130,7 +131,7 @@ theorem teleTake_succ {ζ : Sigs} {ℓ a n : Nat} (Φ : Ctx ζ ℓ a (a + n)) (g
     | last =>
       have hfull : teleTake (Φ₀.snoc t) (m + 1) (Nat.le_refl _) = Φ₀.snoc t := teleTake_full _
       have hprev : teleTake (Φ₀.snoc t) m (Nat.le_succ m) = Φ₀ := by
-        rw [teleTake_snoc_lt Φ₀ t m (Nat.le_refl m), teleTake_full]
+        rw [teleTake_snoc_le Φ₀ t m (Nat.le_refl m), teleTake_full]
       have hat : teleAt (Φ₀.snoc t) (Fin.last m) = t := by
         unfold teleAt
         have : teleTake (Φ₀.snoc t) ((Fin.last m).val + 1) (Fin.last m).isLt = Φ₀.snoc t := hfull
@@ -143,10 +144,10 @@ theorem teleTake_succ {ζ : Sigs} {ℓ a n : Nat} (Φ : Ctx ζ ℓ a (a + n)) (g
     | cast g =>
       have h1 : teleTake (Φ₀.snoc t) (g.val + 1) (Nat.le_succ_of_le g.isLt) =
           teleTake Φ₀ (g.val + 1) g.isLt :=
-        teleTake_snoc_lt Φ₀ t (g.val + 1) g.isLt
+        teleTake_snoc_le Φ₀ t (g.val + 1) g.isLt
       have h2 : teleTake (Φ₀.snoc t) g.val (Nat.le_succ_of_le g.isLt.le) =
           teleTake Φ₀ g.val g.isLt.le :=
-        teleTake_snoc_lt Φ₀ t g.val g.isLt.le
+        teleTake_snoc_le Φ₀ t g.val g.isLt.le
       have hat : teleAt (Φ₀.snoc t) g.castSucc = teleAt Φ₀ g :=
         teleAt_of_take_eq (g₁ := g.castSucc) (g₂ := g) rfl h1
       rw [hat]
@@ -173,14 +174,14 @@ theorem teleTake_entry {ζ : Sigs} {ℓ a n : Nat} (Φ : Ctx ζ ℓ a (a + n)) (
     | cast g =>
       have h1 : teleTake (Φ₀.snoc t) (g.val + 1) (Nat.le_succ_of_le g.isLt) =
           teleTake Φ₀ (g.val + 1) g.isLt :=
-        teleTake_snoc_lt Φ₀ t (g.val + 1) g.isLt
+        teleTake_snoc_le Φ₀ t (g.val + 1) g.isLt
       have hat : teleAt (Φ₀.snoc t) g.castSucc = teleAt Φ₀ g :=
         teleAt_of_take_eq (g₁ := g.castSucc) (g₂ := g) rfl h1
       rw [hat, ih g]
       have hne : g.val ≠ m := Nat.ne_of_lt g.isLt
       simp [Fin.val_castSucc, Ctx.entry, hne]
 
-/-! ### 3. Pure `PiApps`, `apps_typing_piApps`, `apps_substWF`, and `famAx_apps_inv` (IT §5.1) -/
+/-! ### 3. Pure `PiApps`, `apps_typing_piApps`, `apps_substWF`, and `famAx_apps_inv` -/
 
 /-- A type `H` applied step by step through Π types to the arguments `xs`, with result type `R`. -/
 inductive PiApps {ζ : Sigs} {ℓ n : Nat} (E : Env ζ) (Γ : Ctx ζ ℓ 0 n) (H : Expr ζ ℓ n) :
@@ -459,7 +460,7 @@ open Leap.SessionTheory (FormerEv EntryEv ExitEv CtorEv PubCtorEv
   famAxSigs famAxPrefix famAxHeadOf axEnv axEnvAux axEnvPrefix axEnvPrefix_sigs
   axEnv_envWF axEnvAux_get_base axEnvAux_get_fam sigsPrefix_eq)
 
-/-- **IT §5.1 (`famAx_apps_inv`):** A typed application of a family axiom `t` to `Fin.append ps is`
+/-- **(`famAx_apps_inv`):** A typed application of a family axiom `t` to `Fin.append ps is`
 in `fe.teleEnv` yields `SubstWF` against `(fe.params ++ fe.indices t).map (famAxPrefix ...)` and
 type equality of the result with `.sort fe.level`. -/
 theorem famAx_apps_inv {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ k n : Nat} (hE₀ : EnvWF E₀)
@@ -490,7 +491,7 @@ theorem famAx_apps_inv {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ k n : Nat} (hE�
     (.sort fe.level) (Fin.append ps is) hconstTy happ
   exact ⟨hσ, by simpa using hR⟩
 
-/-! ### 5. `ordCtx`, **C1** (`collapseSubst_wf`), **C2**, and IT §5.2 Consequences -/
+/-! ### 5. `ordCtx`, **C1** (`collapseSubst_wf`), **C2**, and Consequences -/
 
 /-- Positional ordinary prefix context `Γ° m` in `P.E`: `fe.params` followed by `(O g)°` for
 every ordinary field `g < m`, in written order. -/
@@ -594,8 +595,7 @@ theorem axMap_const_fam {ζ₀ ζ₁ : Sigs} {ℓ₀ k ℓ n : Nat} (pre : ζ₀
     (j : Fin k) (ls : Fin ℓ₀ → Level ℓ) :
     axMap pre target (.const (famAxHeadOf ζ₀ ℓ₀ k j) ls : Expr (famAxSigs ζ₀ ℓ₀ k) ℓ n) =
       (target j ls).wkClosed := by
-  unfold axMap
-  rw [classifyFamAxHead_fam]
+  rw [axMap_const, classifyFamAxHead_fam]
   rfl
 
 /-- Substitute a `TeleWFR` along a typed substitution `hσ`. -/
@@ -665,7 +665,7 @@ private theorem collapseSubst_succ_recursive (P : Pred) {ℓ₀ p r : Nat}
     cases h'
     rfl
 
-/-- **C1 (`collapseSubst_wf`, IT §5.2):** Simultaneously proves `P.E[ordCtx P ev m hm] ⊢ ok` and
+/-- **C1 (`collapseSubst_wf`):** Simultaneously proves `P.E[ordCtx P ev m hm] ⊢ ok` and
 `P.E[ordCtx P ev m hm] ⊢ collapseSubst P ev m hm ⊣ axMapCtx .refl (collapseTerm P fe) (fe.paramsUp (p + r) ++ teleTake ev.Φ m hm)`. -/
 theorem collapseSubst_wf (P : Pred) {ℓ₀ p r : Nat} {fe : FormerEv P.E ℓ₀ (p + r)} {j : Fin (p + r)}
     (ev : CtorEv fe j) :
@@ -907,7 +907,7 @@ theorem collapseSubst_wf (P : Pred) {ℓ₀ p r : Nat} {fe : FormerEv P.E ℓ₀
       rw [collapseSubst_succ_recursive P ev m hm arity Δ t κ hΔ hconv hExit hEq]
       exact hcast
 
-/-- **C2 (`collapse_defeq`, IT §5.2):** Every `fe.expEnv` derivation at `params↑ ++ Φ[0:m]`
+/-- **C2 (`collapse_defeq`):** Every `fe.expEnv` derivation at `params↑ ++ Φ[0:m]`
 collapses to a `P.E` derivation at `ordCtx P ev m hm`. -/
 theorem collapse_defeq (P : Pred) {ℓ₀ p r : Nat} {fe : FormerEv P.E ℓ₀ (p + r)} {j : Fin (p + r)}
     (ev : CtorEv fe j) (m : Nat) (hm : m ≤ ev.nf)
@@ -939,7 +939,7 @@ theorem collapse_teleWF (P : Pred) {ℓ₀ p r : Nat} {fe : FormerEv P.E ℓ₀ 
   have h1 := axInst_teleWF (formerCollapseInst P fe) (fe.exp_to_tele_teleWF h)
   exact teleWFR_substN (collapseSubst_wf P ev m hm).2 h1
 
-/-! ### 6. Connecting `ordCtx` to `(blockOf ...).ctors s c.ordinaryTele` and IT §5.2 Consequences -/
+/-! ### 6. Connecting `ordCtx` to `(blockOf ...).ctors s c.ordinaryTele` and Consequences -/
 
 private theorem collapseExpr_cast_eq (P : Pred) {ℓ₀ p r : Nat} {fe : FormerEv P.E ℓ₀ (p + r)}
     {j : Fin (p + r)} (ev : CtorEv fe j) {m₁ m₂ : Nat} (hm : m₁ = m₂)
@@ -1040,7 +1040,7 @@ theorem ordCtx_full_eq (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Bloc
   exact hcast (ev.ordBefore ev.nf).length ev.ordFields.length (congrArg List.length ev.ordBefore_full)
     (ev.ordBefore_le_ordFields ev.nf) (Nat.le_refl _)
 
-/-- **IT §5.2 consequence 1 (`primary_ordinary_fieldWF`):** Every ordinary field of every primary
+/-- **consequence 1 (`primary_ordinary_fieldWF`):** Every ordinary field of every primary
 constructor of `blockOf` satisfies `FieldWF` in `P.E`. -/
 theorem primary_ordinary_fieldWF (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     (s : Fin b.types.length) (c : Fin (b.types[s]).ctors.length)
@@ -1188,7 +1188,7 @@ theorem teleWF_wk_ordinaryTele (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
       rw [ih, Subst.liftN_vars, Expr.subst_vars]
   rwa [hCtxEq] at hsub
 
-/-- **IT §5.2 consequence 2a (`primary_recursive_teleWF`):** For any level predicate `Q` respected by
+/-- **consequence 2a (`primary_recursive_teleWF`):** For any level predicate `Q` respected by
 the recursive exit's argument telescope `Δ` in `fe.expEnv`, the collapsed recursive field telescope
 `((blockOf ...).ctors s c).recursive f.tele` satisfies `TeleWF P.E Q` over `I.params ++ ordinaryTele`. -/
 theorem primary_recursive_teleWF (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
@@ -1304,16 +1304,16 @@ theorem recExit_spec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ p r : Nat}
       intro ex heq; subst heq; exact ⟨hΔ, hconv⟩
     exact haux (ev.recExitAux g hg) (recExitAux_eq ev g hg hExit)
 
-private theorem ren_liftN_castAdd {m n : Nat} (ρ : Ren m n) :
+theorem ren_liftN_castAdd_apply {m n : Nat} (ρ : Ren m n) :
     ∀ (k : Nat) (v : Var m), ρ.liftN k (v.castAdd k) = (ρ v).castAdd k
   | 0, _ => rfl
   | k + 1, v => by
     change (ρ.liftN k).lift (v.castAdd k).castSucc = ((ρ v).castAdd k).castSucc
     have hlt : ((v.castAdd k).castSucc : Fin (m + k + 1)).val < m + k := by simp; omega
     simp only [Ren.lift, hlt, ↓reduceDIte]
-    exact congrArg Fin.castSucc (ren_liftN_castAdd ρ k v)
+    exact congrArg Fin.castSucc (ren_liftN_castAdd_apply ρ k v)
 
-/-- **IT §5.2 consequence 2b (`primary_recursive_indices_pre`):** The collapsed predecessor indices
+/-- **consequence 2b (`primary_recursive_indices_pre`):** The collapsed predecessor indices
 `primaryRecIdxPre` of recursive field `f` of primary constructor `(s, c)` form a `SubstWF` against
 `bev.fe.params ++ bev.fe.indices (ev.recTargetFin f)` in `P.E`. -/
 theorem primary_recursive_indices_pre (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
@@ -1427,7 +1427,8 @@ theorem primary_recursive_indices_pre (P : Pred) (b : BlockDecl) (syn : BlockSyn
     rw [Expr.subst_vars]
     cases u using Fin.addCases with
     | left p =>
-      simp only [Fin.append_left, paramVars, axMap]
+      rw [Fin.append_left]
+      dsimp only [paramVars]
       have hlift_p : ((collapseSubst P ev g.val g.isLt.le).liftN (ev.recArity f))
           (Fin.castLE (by omega) p) = .var ⟨p.val, by omega⟩ := by
         have h1 : (Fin.castLE (by omega) p : Var (bev.fe.np + g.val + ev.recArity f)) =
@@ -1441,7 +1442,7 @@ theorem primary_recursive_indices_pre (P : Pred) (b : BlockDecl) (syn : BlockSyn
       have hren : (ρ.liftN (ev.recArity f)) ⟨p.val, by omega⟩ = ⟨p.val, by omega⟩ := by
         have h1 : (⟨p.val, by omega⟩ : Var (bev.fe.np + (ev.ordBefore g.val).length + ev.recArity f)) =
             Fin.castAdd (ev.recArity f) ⟨p.val, by omega⟩ := Fin.ext rfl
-        rw [h1, ren_liftN_castAdd]
+        rw [h1, ren_liftN_castAdd_apply]
         rfl
       exact (congrArg Expr.var hren).trans
         (Fin.append_left (fun p : Fin bev.fe.np => Expr.var ⟨p.val, by dsimp [blockSig]; omega⟩)
@@ -1522,7 +1523,7 @@ theorem ctx_get_append_subst {ζ : Sigs} {ℓ a k n : Nat}
       rw [hcomp, ih (fun j => is j.castSucc)]
       rfl
 
-/-- **IT §5.2 consequence 3 (`primary_targetIndices_idxWF`):** Every primary constructor's
+/-- **consequence 3 (`primary_targetIndices_idxWF`):** Every primary constructor's
 `targetIndices` satisfy `Inductive.IdxWF` in `P.E[I.params ++ ordinaryTele]`. -/
 theorem primary_targetIndices_idxWF (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     (s : Fin b.types.length) (c : Fin (b.types[s]).ctors.length) :
@@ -1592,9 +1593,11 @@ theorem primary_targetIndices_idxWF (P : Pred) (b : BlockDecl) (syn : BlockSyn b
       funext w
       cases w using Fin.addCases with
       | left p =>
-        simp only [Fin.append_left, paramVars, collapseExpr, axMap]
-        change ((collapseSubst P ev ev.nf (Nat.le_refl _)) ⟨p.val, by omega⟩).rename (Fin.cast hfull_len) = _
-        rw [collapseSubst_param P ev ev.nf (Nat.le_refl _) p]
+        rw [Fin.append_left]
+        change ((collapseSubst P ev ev.nf (Nat.le_refl _)) ⟨p.val, by omega⟩).rename (Fin.cast hfull_len) =
+          Fin.append (fun p : Fin bev.fe.np => Expr.var ⟨p.val, by dsimp only [blockSig]; omega⟩)
+            (I.ctors s c).targetIndices (Fin.castAdd _ p)
+        rw [collapseSubst_param P ev ev.nf (Nat.le_refl _) p, Fin.append_left]
         rfl
       | right i =>
         simp only [Fin.append_right, I, blockOf]

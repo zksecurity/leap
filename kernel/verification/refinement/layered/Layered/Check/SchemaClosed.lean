@@ -9,6 +9,7 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Kernel Metalean
 open Leap.EndStatement (ExprDenotes)
 open Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv)
 
 namespace Layered.Check
 

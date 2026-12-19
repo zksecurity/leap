@@ -233,6 +233,60 @@ variable {F C} {R : Rec} (hd : Decide.DecLe F C) (hf : Spec F C) (h : RecSpec F 
   {ζ : Sigs} {E : Env ζ} (hF : FEnv.Denotes F E) (hE : EnvWF E) (hn : NatSpec F C.Nat_)
   (hsub : NatOpSpec F C.Nat_ C.Nat_sub Nat.sub) {f : Nat → Nat → Nat} (hc : R.Computes F C f)
 
+include hf h hF hE hn hsub hc in
+private theorem RecSpec.goEval_step_true {b k a : Nat} (hb : 0 < b) (hba : b ≤ a)
+    {hy hfuel p : FExpr}
+    (hb' : FEq E (.natLit C.Nat_ b) (.natLit C.Nat_ b) (nat C.Nat_))
+    (ha' : FEq E (.natLit C.Nat_ a) (.natLit C.Nat_ a) (nat C.Nat_))
+    (hk : FEq E (.natLit C.Nat_ k) (.natLit C.Nat_ k) (nat C.Nat_))
+    (hhy : FEq E hy hy (FExpr.Nat.le C (.natLit C.Nat_ 1) (.natLit C.Nat_ b)))
+    (hh' : FEq E hfuel hfuel (FExpr.Nat.le C (succ C.Nat_ (.natLit C.Nat_ a)) (succ C.Nat_ (.natLit C.Nat_ k))))
+    (hp : FEq E p p (FExpr.Nat.le C (.natLit C.Nat_ b) (.natLit C.Nat_ a)))
+    (ih : ∀ {hfuel'}, FEq E hfuel' hfuel' (FExpr.Nat.le C (succ C.Nat_ (.natLit C.Nat_ (a - b))) (.natLit C.Nat_ k)) →
+      FEq E (R.go (.natLit C.Nat_ b) hy (.natLit C.Nat_ k) (.natLit C.Nat_ (a - b)) hfuel')
+        (.natLit C.Nat_ (f (a - b) b)) (nat C.Nat_)) :
+    FEq E (.app (stepTrue C R (.natLit C.Nat_ b) hy (.natLit C.Nat_ k) (.natLit C.Nat_ a) hfuel) p)
+      (.natLit C.Nat_ (f a b)) (nat C.Nat_) := by
+  schema_have c₃ := h.stepTrueBeta Fuel.stepTrueBeta
+    #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ a, hfuel, p]
+    #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ a, hfuel, p]
+    using hb', hhy, hk, ha', hh', hp unfolding stepTrue, R.instFVars_step
+  schema_have hp' := hf.fuelLemmaType Fuel.fuelLemmaType
+    #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ a, hfuel, p]
+    #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ a, hfuel, p]
+    using hb', hhy, hk, ha', hh', hp
+  have hs := FEq.natOp hF hE hn hsub a b
+  schema_have hlt₂ := hf.ltCongr Fuel.ltCongr
+    #[op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b), .natLit C.Nat_ k] #[.natLit C.Nat_ (a - b), .natLit C.Nat_ k]
+    using hs, hk
+  have c₄ : ∀ q,
+      FEq E q q
+        (FExpr.Nat.le C (succ C.Nat_ (op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b))) (.natLit C.Nat_ k)) →
+      FEq E
+        (R.step (R.go (.natLit C.Nat_ b) hy (.natLit C.Nat_ k) (op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b)) q))
+        (.natLit C.Nat_ (f a b)) (nat C.Nat_) := by
+    intro q hq
+    schema_have c₅ := h.goCongr Fuel.goCongr
+      #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b), q]
+      #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ (a - b), q] using hb', hhy, hk, hs, hq
+    schema_have c₆ := h.stepCongr Fuel.stepCongr
+      #[R.go (.natLit C.Nat_ b) hy (.natLit C.Nat_ k) (op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b)) q]
+      #[.natLit C.Nat_ (f (a - b) b)] using c₅.trans (ih (hq.conv hlt₂))
+      unfolding R.instFVars_step
+    exact c₆.trans (hc.step hF hn a b hb hba)
+  exact c₃.trans (c₄ _ hp')
+
+include h hF hE hn hc in
+private theorem RecSpec.goEval_step_false {b a : Nat} (hba : ¬b ≤ a) {p : FExpr}
+    (hb' : FEq E (.natLit C.Nat_ b) (.natLit C.Nat_ b) (nat C.Nat_))
+    (ha' : FEq E (.natLit C.Nat_ a) (.natLit C.Nat_ a) (nat C.Nat_))
+    (hp : FEq E p p (FExpr.Not C (FExpr.Nat.le C (.natLit C.Nat_ b) (.natLit C.Nat_ a)))) :
+    FEq E (.app (stepFalse C R (.natLit C.Nat_ b) (.natLit C.Nat_ a)) p)
+      (.natLit C.Nat_ (f a b)) (nat C.Nat_) := by
+  schema_have c₃ := h.stepFalseBeta Fuel.stepFalseBeta #[.natLit C.Nat_ b, .natLit C.Nat_ a, p]
+    #[.natLit C.Nat_ b, .natLit C.Nat_ a, p] using hb', ha', hp unfolding stepFalse, R.instFVars_base
+  exact c₃.trans (hc.base hF hn a b (.inr (Nat.lt_of_not_le hba)))
+
 include hd hf h hF hE hn hsub hc in
 theorem RecSpec.goEval {b : Nat} (hb : 0 < b) {hy : FExpr}
     (hhy : FEq E hy hy (FExpr.Nat.le C (.natLit C.Nat_ 1) (.natLit C.Nat_ b))) {k a : Nat} (ha : a < k)
@@ -265,39 +319,30 @@ theorem RecSpec.goEval {b : Nat} (hb : 0 < b) {hy : FExpr}
     have ⟨p, hp, c₂⟩ := hd b a hF hE ht he
     by_cases hba : b ≤ a
     · simp only [hba, decide_true, Bool.cond_true] at hp c₂
-      schema_have c₃ := h.stepTrueBeta Fuel.stepTrueBeta
-        #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ a, hfuel, p]
-        #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ a, hfuel, p]
-        using hb', hhy, hk, ha', hh', hp unfolding stepTrue, R.instFVars_step
-      schema_have hp' := hf.fuelLemmaType Fuel.fuelLemmaType
-        #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ a, hfuel, p]
-        #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ a, hfuel, p]
-        using hb', hhy, hk, ha', hh', hp
-      have hs := FEq.natOp hF hE hn hsub a b
-      schema_have hlt₂ := hf.ltCongr Fuel.ltCongr
-        #[op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b), .natLit C.Nat_ k] #[.natLit C.Nat_ (a - b), .natLit C.Nat_ k]
-        using hs, hk
-      have c₄ : ∀ q,
-          FEq E q q
-            (FExpr.Nat.le C (succ C.Nat_ (op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b))) (.natLit C.Nat_ k)) →
-          FEq E
-            (R.step (R.go (.natLit C.Nat_ b) hy (.natLit C.Nat_ k) (op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b)) q))
-            (.natLit C.Nat_ (f a b)) (nat C.Nat_) := by
-        intro q hq
-        schema_have c₅ := h.goCongr Fuel.goCongr
-          #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b), q]
-          #[.natLit C.Nat_ b, hy, .natLit C.Nat_ k, .natLit C.Nat_ (a - b), q] using hb', hhy, hk, hs, hq
-        schema_have c₆ := h.stepCongr Fuel.stepCongr
-          #[R.go (.natLit C.Nat_ b) hy (.natLit C.Nat_ k) (op₂ C.Nat_sub (.natLit C.Nat_ a) (.natLit C.Nat_ b)) q]
-          #[.natLit C.Nat_ (f (a - b) b)] using c₅.trans (ih (by omega) (hq.conv hlt₂))
-          unfolding R.instFVars_step
-        exact c₆.trans (hc.step hF hn a b hb hba)
-      exact c₀.trans (c₁.trans (c₂.trans (c₃.trans (c₄ _ hp'))))
+      exact c₀.trans (c₁.trans (c₂.trans (h.goEval_step_true hf hF hE hn hsub hc hb hba hb' ha' hk hhy hh' hp
+        (fun hq => ih (by omega) hq))))
     · simp only [hba, decide_false, Bool.cond_false] at hp c₂
-      schema_have c₃ := h.stepFalseBeta Fuel.stepFalseBeta #[.natLit C.Nat_ b, .natLit C.Nat_ a, p]
-        #[.natLit C.Nat_ b, .natLit C.Nat_ a, p] using hb', ha', hp unfolding stepFalse, R.instFVars_base
-      exact c₀.trans (c₁.trans (c₂.trans (c₃.trans
-        (hc.base hF hn a b (.inr (Nat.lt_of_not_le hba))))))
+      exact c₀.trans (c₁.trans (c₂.trans (h.goEval_step_false hF hE hn hc hba hb' ha' hp)))
+
+include hd hf h hF hE hn hsub hc in
+private theorem RecSpec.eval_true {a b : Nat} (hb : 1 ≤ b) {p : FExpr}
+    (ha' : FEq E (.natLit C.Nat_ a) (.natLit C.Nat_ a) (nat C.Nat_))
+    (hb' : FEq E (.natLit C.Nat_ b) (.natLit C.Nat_ b) (nat C.Nat_))
+    (hp : FEq E p p (FExpr.Nat.le C (.natLit C.Nat_ 1) (.natLit C.Nat_ b))) :
+    FEq E (.app (onTrue C R (.natLit C.Nat_ a) (.natLit C.Nat_ b)) p)
+      (.natLit C.Nat_ (f a b)) (nat C.Nat_) := by
+  schema_have c₃ := h.onTrueBeta Fuel.onTrueBeta #[.natLit C.Nat_ a, .natLit C.Nat_ b, p]
+    #[.natLit C.Nat_ a, .natLit C.Nat_ b, p] using ha', hb', hp unfolding onTrue
+  have ha₁ := FEq.succLit hF hn a
+  schema_have hlt := hf.ltSuccSelfType Fuel.ltSuccSelfType #[.natLit C.Nat_ a] #[.natLit C.Nat_ a] using ha'
+  schema_have hlt₂ := hf.ltCongr Fuel.ltCongr #[.natLit C.Nat_ a, succ C.Nat_ (.natLit C.Nat_ a)]
+    #[.natLit C.Nat_ a, .natLit C.Nat_ (a + 1)] using ha', ha₁
+  schema_have c₄ := h.goCongr Fuel.goCongr
+    #[.natLit C.Nat_ b, p, succ C.Nat_ (.natLit C.Nat_ a), .natLit C.Nat_ a, FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)]
+    #[.natLit C.Nat_ b, p, .natLit C.Nat_ (a + 1), .natLit C.Nat_ a, FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)]
+    using hb', hp, ha₁, ha', hlt
+  have c₅ := h.goEval hd hf hF hE hn hsub hc hb hp (Nat.lt_succ_self a) (hlt.conv hlt₂)
+  exact c₃.trans (c₄.trans c₅)
 
 include hd hf h hF hE hn hsub hc in
 theorem RecSpec.eval (a b : Nat) :
@@ -313,18 +358,7 @@ theorem RecSpec.eval (a b : Nat) :
   have ⟨p, hp, c₂⟩ := hd 1 b hF hE ht he
   by_cases hb : 1 ≤ b
   · simp only [hb, decide_true, Bool.cond_true] at hp c₂
-    schema_have c₃ := h.onTrueBeta Fuel.onTrueBeta #[.natLit C.Nat_ a, .natLit C.Nat_ b, p]
-      #[.natLit C.Nat_ a, .natLit C.Nat_ b, p] using ha', hb', hp unfolding onTrue
-    have ha₁ := FEq.succLit hF hn a
-    schema_have hlt := hf.ltSuccSelfType Fuel.ltSuccSelfType #[.natLit C.Nat_ a] #[.natLit C.Nat_ a] using ha'
-    schema_have hlt₂ := hf.ltCongr Fuel.ltCongr #[.natLit C.Nat_ a, succ C.Nat_ (.natLit C.Nat_ a)]
-      #[.natLit C.Nat_ a, .natLit C.Nat_ (a + 1)] using ha', ha₁
-    schema_have c₄ := h.goCongr Fuel.goCongr
-      #[.natLit C.Nat_ b, p, succ C.Nat_ (.natLit C.Nat_ a), .natLit C.Nat_ a, FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)]
-      #[.natLit C.Nat_ b, p, .natLit C.Nat_ (a + 1), .natLit C.Nat_ a, FExpr.Nat.lt_succ_self C (.natLit C.Nat_ a)]
-      using hb', hp, ha₁, ha', hlt
-    have c₅ := h.goEval hd hf hF hE hn hsub hc hb hp (Nat.lt_succ_self a) (hlt.conv hlt₂)
-    exact c₁.trans (c₂.trans (c₃.trans (c₄.trans c₅)))
+    exact c₁.trans (c₂.trans (h.eval_true hd hf hF hE hn hsub hc hb ha' hb' hp))
   · simp only [hb, decide_false, Bool.cond_false] at hp c₂
     schema_have c₃ := h.onFalseBeta Fuel.onFalseBeta #[.natLit C.Nat_ a, .natLit C.Nat_ b, p]
       #[.natLit C.Nat_ a, .natLit C.Nat_ b, p] using ha', hb', hp unfolding onFalse, R.instFVars_base

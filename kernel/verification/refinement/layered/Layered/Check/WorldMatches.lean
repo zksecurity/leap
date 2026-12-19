@@ -19,7 +19,7 @@ namespace Layered.Check
 
 theorem engineWorld_matches_with_authorization {en : nbe.Engine} {rows : U32 → Option env.Decl}
     (hok : StoreOK en.t.u.levels en.t.scope) (hlw : LevelArenaWF en.t.u.levels)
-    (hnb : NodeOverlayOK en) (hdm : DeclMetaClassAgrees en.decl_meta en.env)
+    (hnb : NodeOverlayOK en) (hdm : DeclMetaAgrees en.decl_meta en.env)
     (hE : EnvOK en.t en.env en.context rows) (hK : KnownOK en.env en.context en.known)
     (authorization : U32 → Prop)
     (hNat : ∀ (n : U32), authorization n →
@@ -33,8 +33,8 @@ theorem engineWorld_matches_with_authorization {en : nbe.Engine} {rows : U32 →
   universeArgs := engineWorld_universeArgs hok.terms hnb
   nodeBound h := (termCell_some_lt hok.terms.store.packed h).trans_le hok.terms.store.packedBound
   decl := engineWorld_decl
-  cls := engineWorld_cls hE.table
-  declMetaClass := hdm
+  cls := engineWorld_cls hE.table hdm
+  declMetaClass := hdm.classEq
   known := rfl
   packedHasFreeFalse := world_packedHasFreeFalse (fun _ _ h => h) hok.terms hnb.1
   packedHasFreeTrue := world_packedHasFreeTrue (fun _ _ h => h) hok.terms hnb.1
@@ -58,7 +58,7 @@ theorem engineWorld_matches_with_authorization {en : nbe.Engine} {rows : U32 →
     intro n d hd
     obtain ⟨row, hr, rfl⟩ := engineWorld_decl_some hE.table hd
     exact ⟨closed (hE.tyClosed n row hr),
-      fun v hints hk => closed (hE.valueClosed n row v hints hr hk),
+      fun v hints hk => closed (hE.valueClosed n row v hints hr hk).toTermClosed,
       fun np ni nm nmin rules k ind r hk hm => closed (hE.rhsClosed n row np ni nm nmin rules k ind r hr hk hm)⟩
   knownReserved := engineWorld_knownReserved hE hK
   knownDecl := engineWorld_knownDecl hE.table hK
@@ -66,10 +66,10 @@ theorem engineWorld_matches_with_authorization {en : nbe.Engine} {rows : U32 →
   authorizedNatReserved := hNat
   stringSchemaSupported hs W₀ ext :=
     stringSchemaSupported_of_check (fun _ _ hx => ext.node _ _ hx)
-      (fun _ _ hu => ext.level _ _ (engineWorld_level.mpr hu)) hE.table hok.terms.store hlw
+      (fun _ _ hu => ext.level _ _ (engineWorld_level.mpr hu)) hE.table hok.terms.store
       (fun n d hr => ext.decl _ _ (by change (engineWorld en).decl n = _; rw [engineWorld_decl_rows hE.table, hr]; rfl))
       ext.known hs
-  nonrecStructure := engineWorld_nonrecStructure hE.table
+  nonrecStructure := engineWorld_nonrecStructure hE.table hdm
   ctorFieldsFitU32 := engineWorld_ctorFieldsFitU32 hE
   srcLevelCell := fun _ _ h => h
   srcLevelArenaWF := hlw
@@ -77,10 +77,14 @@ theorem engineWorld_matches_with_authorization {en : nbe.Engine} {rows : U32 →
     obtain ⟨raw, hraw⟩ := hok.terms.decodes e (termCell_some_lt hok.terms.store.packed hn)
     exact ⟨raw.looseBound, avoids_of_raw (fun _ _ h => h) hraw _
       (fun ho => Nat.lt_irrefl _ (RawTerm.occurs_lt raw _ ho))⟩
+  storeWF := hok.terms.store
+  namesWF := hE.namesWF
+  declsFlat := hE.declsFlat
+  nameMapFlat := hE.nameMapFlat
 
 theorem engineWorld_matches {en : nbe.Engine} {rows : U32 → Option env.Decl}
     (hok : StoreOK en.t.u.levels en.t.scope) (hlw : LevelArenaWF en.t.u.levels)
-    (hnb : NodeOverlayOK en) (hdm : DeclMetaClassAgrees en.decl_meta en.env)
+    (hnb : NodeOverlayOK en) (hdm : DeclMetaAgrees en.decl_meta en.env)
     (hE : EnvOK en.t en.env en.context rows) (hK : KnownOK en.env en.context en.known)
     (hNat : ∀ (n : U32), (engineWorld en).authorized n →
       (∀ z, (engineWorld en).known.nat_zero = some z →
@@ -90,15 +94,14 @@ theorem engineWorld_matches {en : nbe.Engine} {rows : U32 → Option env.Decl}
     WorldMatches (engineWorld en) en :=
   engineWorld_matches_with_authorization hok hlw hnb hdm hE hK _ hNat
 
-#print axioms engineWorld_matches
 
 /-- Engine construction reads its packed and extra overlays from the frozen store it is given and its
 declaration metadata from the environment's checking cache, and keeps native entries exactly on a
 matching verdict key. -/
-theorem engine_new_overlay_fields {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem engine_new_overlay_fields {cfg : limits.Config} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {frozen : Option term.Frozen} {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ partial_ : Bool}
     {en : nbe.Engine}
-    (h : nbe.Engine.new t frozen ev ctx s params unsafe_ partial_ = Result.ok en) :
+    (h : nbe.Engine.new cfg t frozen ev ctx s params unsafe_ partial_ = Result.ok en) :
     en.t = t ∧ en.env = ev ∧ en.context = ctx ∧ nbe.Known.new ev ctx = Result.ok en.known ∧
       en.packed.val = frozen.elim ([] : List _) (fun f => (alloc.sync.Arc.deref f.packed).values.val) ∧
       en.extra.val = frozen.elim ([] : List _) (fun f => (alloc.sync.Arc.deref f.extra).values.val) ∧
@@ -185,7 +188,7 @@ theorem engine_new_overlay_fields {t : term.Terms} {ev : env.Environment} {ctx :
         nbe.Engine.new.closure.Insts.CoreOpsFunctionFnOnceTupleShared1FrozenShared2SlicePackedNode.call_once,
         term.Frozen.impl.packed, storage.Base.contiguous, bind_ok] at hs5
       cases Result.ok_injective hs5
-      first | rfl | simp [alloc.vec.Vec.deref]
+      simp [alloc.vec.Vec.deref]
   · cases frozen1 with
     | none =>
       simp only [core.option.Option.map_or] at hs7
@@ -196,7 +199,7 @@ theorem engine_new_overlay_fields {t : term.Terms} {ev : env.Environment} {ctx :
         nbe.Engine.new.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared1FrozenShared2SliceArrayU322.call_once,
         term.Frozen.impl.extra, storage.Base.contiguous, bind_ok] at hs7
       cases Result.ok_injective hs7
-      first | rfl | simp [alloc.vec.Vec.deref]
+      simp [alloc.vec.Vec.deref]
   · unfold env.Environment.impl.checking_cache at ho
     cases hcc : env2.checking_cache with
     | none =>
@@ -222,98 +225,19 @@ theorem engine_new_overlay_fields {t : term.Terms} {ev : env.Environment} {ctx :
         cases Result.ok_injective ho1
         simp [hdm, alloc.sync.Arc.deref, core.option.Option.unwrap_or, alloc.vec.Vec.deref]
 
-private theorem quot_lift_fits : "lift".toByteArray.size ≤ U32.max := by
-  rw [String.size_toByteArray, show "lift" = (((("".push 'l').push 'i').push 'f').push 't') from rfl]
-  simp only [String.utf8ByteSize_push, String.utf8ByteSize_empty, U32.max, U32.numBits, UScalarTy.numBits]
-  have := Char.utf8Size_le_four 'l'
-  have := Char.utf8Size_le_four 'i'
-  have := Char.utf8Size_le_four 'f'
-  have := Char.utf8Size_le_four 't'
-  omega
-
-private theorem quot_ind_fits : "ind".toByteArray.size ≤ U32.max := by
-  rw [String.size_toByteArray, show "ind" = ((("".push 'i').push 'n').push 'd') from rfl]
-  simp only [String.utf8ByteSize_push, String.utf8ByteSize_empty, U32.max, U32.numBits, UScalarTy.numBits]
-  have := Char.utf8Size_le_four 'i'
-  have := Char.utf8Size_le_four 'n'
-  have := Char.utf8Size_le_four 'd'
-  omega
-
-private theorem quot_ctor_fits : "ctor".toByteArray.size ≤ U32.max := by
-  rw [String.size_toByteArray, show "ctor" = (((("".push 'c').push 't').push 'o').push 'r') from rfl]
-  simp only [String.utf8ByteSize_push, String.utf8ByteSize_empty, U32.max, U32.numBits, UScalarTy.numBits]
-  have := Char.utf8Size_le_four 'c'
-  have := Char.utf8Size_le_four 't'
-  have := Char.utf8Size_le_four 'o'
-  have := Char.utf8Size_le_four 'r'
-  omega
-
-private theorem view_class_with_rows {ev : env.Environment} {rows : U32 → Option env.Decl} {vw : nbe.View}
-    (table : EnvRows ev rows)
-    (quotients : ∀ n d q, rows n = some d → d.kind = .Quot q → ∃ x, StdModel.strOfString q = .ok x)
-    (envEq : vw.env = ev)
-    (metadata : vw.decl_meta.val = [] ∨ ∃ c v, ev.checking_cache = some c ∧
-      c.decl_meta = some v ∧ vw.decl_meta.val = v.val)
-    (n : U32) :
-    nbe.View.class vw n = .ok (classOf ((rows n).map declInfo)) := by
-  have lookup := table.map n
-  unfold lookupDeclInMap at lookup
-  unfold nbe.View.class
-  simp only [core.slice.Slice.is_empty, Slice.length, List.length_eq_zero_iff, bind_ok, decide_eq_true_eq]
-  by_cases empty : vw.decl_meta.val = []
-  · simp only [empty, ↓reduceIte, env.Environment.impl.decls, envEq, bind_ok, alloc.sync.Arc.deref, lookup]
-    cases row : rows n with
-    | none => simp [core.option.Option.map, classOf]
-    | some d =>
-      simp only [core.option.Option.map,
-        nbe.View.class.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2ArcDeclShared3Kind.call_once,
-        alloc.sync.Arc.deref, lift, bind_ok, bind_tc_ok]
-      cases tag : d.kind with
-      | Quot q =>
-        obtain ⟨text, rendered⟩ := quotients n d q row tag
-        have strEq : ∀ a b : Str, Str.Insts.CoreCmpPartialEqStr.eq a b = .ok (decide (a = b)) := by
-          intro a b
-          unfold Str.Insts.CoreCmpPartialEqStr.eq
-          rfl
-        simp only [alloc.string.String.as_str, rendered, bind_ok, strEq, decide_eq_true_eq,
-          Option.map_some, classOf, declInfo, tag,
-          strOfString_eq_toStr (b := "lift") rendered quot_lift_fits,
-          strOfString_eq_toStr (b := "ind") rendered quot_ind_fits,
-          strOfString_eq_toStr (b := "ctor") rendered quot_ctor_fits]
-        by_cases onLift : q = "lift" <;> by_cases onInd : q = "ind" <;>
-          by_cases onCtor : q = "ctor" <;> simp [onLift, onInd, onCtor]
-      | _ => simp [classOf, declInfo, tag]
-  · have ⟨cache, ms, cached, data, exactSlice⟩ := metadata.resolve_left empty
-    have notEmpty : ms.val ≠ [] := by simpa only [exactSlice] using empty
-    simp only [notEmpty, ↓reduceIte, lift, bind_ok,
-      core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, exactSlice, U32.cast_Usize_val_eq]
-    cases read : ms.val[n.val]? with
-    | none =>
-      rw [table.metaAbsent cache ms cached data n read]
-      simp [core.option.Option.map_or, classOf]
-      rfl
-    | some m =>
-      have classEq := table.metaClass cache ms cached data n m read
-      simp only [core.option.Option.map_or,
-        nbe.View.class.closure.Insts.CoreOpsFunctionFnOnceTupleShared2DeclMetaU8.call_once, bind_ok]
-      rw [← classEq]
-      unfold codeClass
-      generalize m.class = tag
-      split <;> split <;> simp_all
-
-/-- The declaration metadata read by `Engine::new` classifies each name as the environment's declaration map does. -/
-theorem engine_new_declMetaClass {t : term.Terms} {frozen : Option term.Frozen} {ev : env.Environment}
+/-- The declaration metadata read by `Engine::new` agrees with the environment's declaration map. -/
+theorem engine_new_declMetaAgrees {cfg : limits.Config} {t : term.Terms} {frozen : Option term.Frozen} {ev : env.Environment}
     {ctx : synthetic.Context} {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ partial_ : Bool}
     {en : nbe.Engine} {rows : U32 → Option env.Decl} (hrows : EnvRows ev rows)
     (hquot : ∀ n d q, rows n = some d → d.kind = .Quot q → ∃ x, StdModel.strOfString q = Result.ok x)
-    (hnew : nbe.Engine.new t frozen ev ctx s params unsafe_ partial_ = Result.ok en) :
-    DeclMetaClassAgrees en.decl_meta en.env := by
+    (hnew : nbe.Engine.new cfg t frozen ev ctx s params unsafe_ partial_ = Result.ok en) :
+    DeclMetaAgrees en.decl_meta en.env := by
   have fields := engine_new_overlay_fields hnew
   have envEq := fields.2.1
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, metadata⟩ := fields
-  intro vw1 vw2 n env1 read env2 empty
-  have agreement : vw1.decl_meta.val = [] ∨ ∃ c v, ev.checking_cache = some c ∧
+  have agrees : ∀ vw1 : nbe.View, vw1.decl_meta = en.decl_meta → vw1.decl_meta.val = [] ∨ ∃ c v, ev.checking_cache = some c ∧
       c.decl_meta = some v ∧ vw1.decl_meta.val = v.val := by
+    intro vw1 read
     rw [read, metadata]
     cases cache : ev.checking_cache with
     | none => exact .inl rfl
@@ -321,7 +245,12 @@ theorem engine_new_declMetaClass {t : term.Terms} {frozen : Option term.Frozen} 
       cases data : c.decl_meta with
       | none => exact .inl (by simp [data, alloc.sync.Arc.deref])
       | some v => exact .inr ⟨c, v, rfl, data, by simp [data, alloc.sync.Arc.deref]⟩
-  rw [view_class_with_rows hrows hquot (env1.trans envEq) agreement,
-    view_class_with_rows hrows hquot (env2.trans envEq) (.inl empty)]
+  constructor
+  · intro vw1 vw2 n env1 read env2 empty
+    rw [view_class_with_rows hrows n (hquot n) (env1.trans envEq) (agrees vw1 read),
+      view_class_with_rows hrows n (hquot n) (env2.trans envEq) (.inl empty)]
+  · intro vw1 vw2 n env1 read env2 empty
+    rw [view_nonrec_with_rows hrows (env1.trans envEq) (agrees vw1 read),
+      view_nonrec_with_rows hrows (env2.trans envEq) (.inl empty)]
 
 end Layered.Check

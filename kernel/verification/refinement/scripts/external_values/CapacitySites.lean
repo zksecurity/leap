@@ -34,7 +34,7 @@ def releaseAt (self : verified_cache.Cache) (c : Usize) : Result verified_cache.
 theorem release_eq (self : verified_cache.Cache) :
     verified_cache.Cache.release self =
       releaseAt self (KernelModel.mapCapacity self.data) := by
-  simp [verified_cache.Cache.release, releaseAt, std.collections.hash.map.HashMap.capacity]
+  simp [verified_cache.Cache.release, releaseAt, std.collections.hash.map.HashMap.capacity.eq_source, std.collections.hash.map.HashMap.capacity.source]
 
 /-- Whatever capacity Rust reports, `release` gives the same cache: an empty map. -/
 theorem release_any_capacity (self : verified_cache.Cache) (c : Usize) :
@@ -59,7 +59,7 @@ theorem clear_local_eq {K V : Type} (hashK : core.hash.Hash K) (eqK : core.cmp.E
     (stable : storage.StableHash K) (cloneK : core.clone.Clone K) (self : verified_interner.Interner K V) :
     verified_interner.Interner.clear_local hashK eqK stable cloneK self =
       clearLocalAt self (KernelModel.mapCapacity self.tail) := by
-  simp [verified_interner.Interner.clear_local, clearLocalAt, std.collections.hash.map.HashMap.capacity]
+  simp [verified_interner.Interner.clear_local, clearLocalAt, std.collections.hash.map.HashMap.capacity.eq_source, std.collections.hash.map.HashMap.capacity.source]
 
 /-- Whatever capacity Rust reports, `clear_local` gives the same interner: its tail emptied, the rest kept. -/
 theorem clear_local_any_capacity {K V : Type} (self : verified_interner.Interner K V) (c : Usize) :

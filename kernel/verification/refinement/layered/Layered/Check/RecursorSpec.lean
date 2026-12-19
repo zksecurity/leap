@@ -20,6 +20,10 @@ namespace Layered.Check
 
 variable {ζ : Sigs} {ℓ : Nat}
 
+private theorem rename_var {m n : Nat} (ρ : Ren m n) (v : Var m) :
+    (Expr.var v : Expr ζ ℓ m).rename ρ = .var (ρ v) := by
+  rw [← Expr.subst_vars, Expr.subst_var]
+
 /-! ### Substitutions under binders -/
 
 theorem subst_liftN_apply_lt {a n k : Nat} (σ : Subst ζ ℓ a n) (v : Fin (a + k)) (h : v.val < a) :
@@ -84,7 +88,7 @@ theorem teleMatch_substN {a n k : Nat} (p : Perm k) {Δ Δ' : Ctx ζ ℓ a (a + 
         Expr.wkN_eq_rename, Expr.wkN_eq_rename, Expr.rename_rename]
       rfl
     · rw [subst_liftN_apply_ge (k := k) σ _ (by simp; omega), subst_liftN_apply_ge (k := j.val) σ _ (by omega)]
-      simp only [Expr.rename]
+      simp only [rename_var]
   have hR : ((σ.liftN k).precomp p.toRen).precomp
         (fun v : Fin (a + (p.toMeta j).val) => (⟨v.val, by omega⟩ : Fin (a + k))) =
       Subst.rename p.toRen (Subst.rename
@@ -108,7 +112,7 @@ theorem teleMatch_substN {a n k : Nat} (p : Perm k) {Δ Δ' : Ctx ζ ℓ a (a + 
         simp [Perm.toRen, hv]
       rw [hr, subst_liftN_apply_ge (k := k) σ _ (by simp),
         subst_liftN_apply_ge (k := (p.toMeta j).val) σ _ (by omega)]
-      simp only [Expr.rename]
+      simp only [rename_var]
       congr 1
       apply Fin.ext
       simp [Perm.toRen]
@@ -137,7 +141,7 @@ theorem fieldPermSubst_comp {n m nf nr : Nat} (p : Perm (nf + nr)) (σ : Subst �
   · have h1 : fieldPermSubst (ζ := ζ) (ℓ := ℓ) (n := n) p v = .var ⟨v.val, by omega⟩ := by
       simp [fieldPermSubst, hv]
     rw [h1]
-    simp only [Expr.subst]
+    simp only [Expr.subst_var]
     rw [subst_liftN_apply_lt σ _ hv, subst_liftN_apply_lt _ _ (show v.val < n + nf by omega),
       subst_liftN_apply_lt σ _ (show (⟨v.val, by omega⟩ : Fin (n + nf)).val < n from hv)]
     rw [Expr.wkN_eq_rename, Expr.wkN_eq_rename, Expr.wkN_eq_rename, Expr.rename_rename, Expr.rename_subst,
@@ -151,12 +155,12 @@ theorem fieldPermSubst_comp {n m nf nr : Nat} (p : Perm (nf + nr)) (σ : Subst �
         .var ⟨n + (p.toLean ⟨v.val - n, by omega⟩).val, by have := (p.toLean ⟨v.val - n, by omega⟩).isLt; omega⟩ := by
       simp [fieldPermSubst, hv]
     rw [h1]
-    simp only [Expr.subst]
+    simp only [Expr.subst_var]
     rw [subst_liftN_apply_ge σ _ (by simp)]
     have h2 : (σ.liftN nf).liftN nr v = .var ⟨m + (v.val - n), by omega⟩ := by
       by_cases hv2 : v.val < n + nf
       · rw [subst_liftN_apply_lt _ _ hv2, subst_liftN_apply_ge σ _ (by simp; omega)]
-        simp only [Expr.wkN_eq_rename, Expr.rename]
+        simp only [Expr.wkN_eq_rename, rename_var]
         congr 1
       · rw [subst_liftN_apply_ge _ _ (by omega)]
         congr 1
@@ -164,7 +168,7 @@ theorem fieldPermSubst_comp {n m nf nr : Nat} (p : Perm (nf + nr)) (σ : Subst �
         simp
         omega
     rw [h2]
-    simp only [Expr.subst, fieldPermSubst, show ¬ (m + (v.val - n) < m) by omega, ↓reduceDIte]
+    simp only [Expr.subst_var, fieldPermSubst, show ¬ (m + (v.val - n) < m) by omega, ↓reduceDIte]
     congr 1
     apply Fin.ext
     simp only [Nat.add_sub_cancel_left]
@@ -206,11 +210,12 @@ theorem publicCaseType_subst_inl (E : Env ζ) {ι : IndSig} (η : Head ζ (.indu
         .var ⟨m + j.val, by omega⟩ := by
     intro j
     rw [subst_liftN_apply_lt _ _ (by simp), subst_liftN_apply_ge σ _ (by simp)]
-    simp only [Expr.wkN_eq_rename, Expr.rename]
+    simp only [Expr.wkN_eq_rename, rename_var]
     congr 1
     apply Fin.ext
     simp [Ren.wkN]
-  simp only [Expr.subst, Expr.subst_apps, Expr.wkN_subst, Env.allTargetIndex_subst, hvar]
+  simp only [Expr.subst_app, Expr.subst_ctor, Expr.subst_var, Expr.subst_apps, Expr.wkN_subst,
+    Env.allTargetIndex_subst, hvar]
 
 /-- A primary minor premise's slot of the public recursor telescope holds its public minor type at the
 telescope's parameter and motive variables, under any substitution. -/
@@ -231,7 +236,7 @@ theorem publicRecrTele_get_case_subst (E : Env ζ) {ι : IndSig} (η : Head ζ (
   simp only [Expr.wk_subst, Expr.wkN_eq_subst, Expr.subst_subst, publicCaseType_subst_inl]
   congr 1
   funext t
-  cases t <;> simp [Subst.comp, Expr.subst, Ren.wkN, Subst.wk]
+  cases t <;> simp [Subst.comp, Expr.subst_var, Ren.wkN, Subst.wk]
 
 /-! ### Reading source-order fields at their canonical positions -/
 
@@ -398,9 +403,9 @@ theorem fieldTele_ext_get_entry (E : Env ζ) {ι : IndSig} (η : Head ζ (.induc
       Expr.wkN_eq_rename, Expr.rename_rename]
     congr 1
   · by_cases hf : v.val < ι.nparams + (ι.ctors s₀ c).nfields
-    · simp only [hv, hf, ↓reduceDIte, Expr.wkN_eq_rename, Expr.rename]
+    · simp only [hv, hf, ↓reduceDIte, Expr.wkN_eq_rename, rename_var]
       rfl
-    · simp only [hv, hf, ↓reduceDIte, Expr.wkN_eq_rename, Expr.rename]
+    · simp only [hv, hf, ↓reduceDIte, Expr.wkN_eq_rename, rename_var]
       congr 1
       apply Fin.ext
       simp [Ren.wkN]
@@ -483,7 +488,7 @@ theorem fieldPermSubst_read {n N nf nr : Nat} (p : Perm (nf + nr)) (hN : n + (nf
       .var ⟨n + i.val, by omega⟩ := by
   unfold fieldPermSubst
   rw [dite_eq_right_of_eq_false (eq_false (show ¬ (N + i.val < N) by omega))]
-  simp only [Expr.subst]
+  simp only [Expr.subst_var]
   rw [fin_append_apply_ge _ _ _ (by simp)]
   congr 1
   apply Fin.ext
@@ -499,7 +504,7 @@ theorem publicField_read {n N a k : Nat} (p : Perm a) (hN : n + a ≤ N) (ys : F
           ⟨N + (p.toLean i).val, by omega⟩) =
       .var ⟨n + i.val, by omega⟩ := by
   rw [subst_liftN_apply_lt _ _ (by simp), fin_append_apply_ge _ _ _ (by simp)]
-  simp only [Expr.wkN_eq_rename, Expr.rename, Expr.subst]
+  simp only [Expr.wkN_eq_rename, rename_var, Expr.subst_var]
   rw [fin_append_apply_lt _ _ _ (by simp [Ren.wkN]; omega)]
   simp only [Subst.id]
   congr 1
@@ -636,18 +641,18 @@ theorem publicMinor_adapt_typed {E : Env ζ} {ι : IndSig} {η : Head ζ (.induc
         n + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + (ι.ctors s₀ c).nrecFields := by omega
     have hvlt : v.val < n + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields := v.isLt
     by_cases hv : v.val < n
-    · simp only [hv, show v.val < n + (ι.ctors s₀ c).nfields by omega, ↓reduceDIte, Expr.rename, Expr.subst,
+    · simp only [hv, show v.val < n + (ι.ctors s₀ c).nfields by omega, ↓reduceDIte, rename_var, Expr.subst_var,
         Subst.comp]
       rw [fieldPermSubst_lt _ _ (by simp; omega)]
-      simp only [Expr.subst]
+      simp only [Expr.subst_var]
       rw [fin_append_apply_lt _ _ _ (by simp; omega)]
       rfl
     · have hr := fieldPermSubst_read (ζ := ζ) (ℓ := ℓ) (nf := (ι.ctors s₀ c).nfields)
         (nr := (ι.ctors s₀ c).nrecFields) (d.ctorPerm (.inl s₀) c) hN ⟨v.val - n, by omega⟩
       by_cases hf : v.val < n + (ι.ctors s₀ c).nfields
-      · simp only [hv, hf, ↓reduceDIte, Expr.rename, Expr.subst]
+      · simp only [hv, hf, ↓reduceDIte, rename_var, Expr.subst_var]
         convert hr using 2; apply Fin.ext; simp [Ren.wkN]; omega
-      · simp only [hf, ↓reduceDIte, Expr.subst]
+      · simp only [hf, ↓reduceDIte, Expr.subst_var]
         convert hr using 2 <;> (apply Fin.ext; simp [Ren.wkN]; omega)
   simp only [hts] at hstep1
   have hys : ∀ k : Fin (ι.allCtorNIhs (.inl s₀) c),
@@ -677,7 +682,8 @@ theorem publicMinor_adapt_typed {E : Env ζ} {ι : IndSig} {η : Head ζ (.induc
     exact hG.var _
   have hstep2 := pi_apps_typed hG hstep1 hys
   convert hstep2 using 1
-  simp only [Env.allCaseType_inl, Inductive.caseType, Inductive.motiveResult, Expr.subst, Expr.subst_apps,
+  simp only [Env.allCaseType_inl, Inductive.caseType, Inductive.motiveResult, Expr.subst_app, Expr.subst_ctor,
+    Expr.subst_var, Expr.subst_apps,
     Env.allTargetIndex_subst, Expr.wkN_subst_append, Expr.subst_id, Expr.wkN_subst]
   have hN : n + ι.allCtorArity (.inl s₀) c ≤
       n + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + (ι.ctors s₀ c).nrecFields := by
@@ -697,13 +703,13 @@ theorem publicMinor_adapt_typed {E : Env ζ} {ι : IndSig} {η : Head ζ (.induc
       (n + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + (ι.ctors s₀ c).nrecFields)) =
       fun f => Expr.var ⟨n + f.val, by omega⟩ := by
     funext f
-    simp only [CtorSig.caseOrdinary, CtorSig.fieldOrdinary, Expr.wkN_eq_rename, Expr.rename]
+    simp only [CtorSig.caseOrdinary, CtorSig.fieldOrdinary, Expr.wkN_eq_rename, rename_var]
     rfl
   have hR : (CtorSig.caseRecursive (ι.ctors s₀ c) : Fin (ι.ctors s₀ c).nrecFields → Expr ζ ℓ
       (n + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields + (ι.ctors s₀ c).nrecFields)) =
       fun r => Expr.var ⟨n + ((ι.ctors s₀ c).nfields + r.val), by omega⟩ := by
     funext r
-    simp only [CtorSig.caseRecursive, CtorSig.fieldRecursive, Expr.wkN_eq_rename, Expr.rename]
+    simp only [CtorSig.caseRecursive, CtorSig.fieldRecursive, Expr.wkN_eq_rename, rename_var]
     congr 1
     apply Fin.ext
     simp only [Ren.wkN, Fin.val_castAdd, Fin.val_natAdd]
@@ -787,17 +793,17 @@ theorem wk_fieldPermSubst {n nf nr k : Nat} (p : Perm (nf + nr)) (e : Expr ζ �
   funext v
   simp only [Subst.precomp, Ren.comp]
   rw [fieldPermSubst_lt _ _ (by simp [Ren.wkN])]
-  simp only [Expr.wkN_eq_rename, Expr.rename]
+  simp only [Expr.wkN_eq_rename, rename_var]
   congr 1
 
 theorem var_fieldPermSubst {n nf nr k : Nat} (p : Perm (nf + nr)) (i : Fin (nf + nr)) :
     (Expr.var ⟨n + i.val, by omega⟩ : Expr ζ ℓ (n + nf + nr)).subst
         (fun v => (fieldPermSubst (n := n) p v).wkN k) =
       .var ⟨n + (p.toLean i).val, by have := (p.toLean i).isLt; omega⟩ := by
-  simp only [Expr.subst]
+  simp only [Expr.subst_var]
   unfold fieldPermSubst
   rw [dite_eq_right_of_eq_false (eq_false (show ¬ (n + i.val < n) by omega))]
-  simp only [Expr.wkN_eq_rename, Expr.rename]
+  simp only [Expr.wkN_eq_rename, rename_var]
   congr 1
   apply Fin.ext
   simp [Ren.wkN]
@@ -867,7 +873,7 @@ theorem publicCaseType_isType {E : Env ζ} {ι : IndSig} {η : Head ζ (.inducti
       (d.ctorPerm (.inl s₀) c) ⟨f.val, by omega⟩
     simp only [CtorSig.fieldOrdinary]
     convert h using 2
-    simp only [Expr.wkN_eq_rename, Expr.rename]
+    simp only [Expr.wkN_eq_rename, rename_var]
     congr 1
   have hR : ∀ r : Fin (ι.ctors s₀ c).nrecFields,
       ((ι.ctors s₀ c).fieldRecursive r : Expr ζ ℓ (n + (ι.ctors s₀ c).nfields + (ι.ctors s₀ c).nrecFields)).subst
@@ -893,7 +899,7 @@ theorem publicCaseType_isType {E : Env ζ} {ι : IndSig} {η : Head ζ (.inducti
   all_goals
     rw [Inductive.motiveResult_subst]
     simp only [Inductive.motiveResult, Ctor.targetIndex_subst, CtorSig.fieldParams, wk_fieldPermSubst, hO, hR,
-      Expr.subst]
+      Expr.subst_ctor]
     rfl
 
 /-- **The public recursor telescope is well formed** when every primary constructor's source-order field telescope is
@@ -1156,11 +1162,10 @@ theorem recrHeadSpecWithPerm_wf {E : Env ζ} {ι : IndSig} {η : Head ζ (.induc
   have hm : ∀ t, Inductive.recrSubst psV msV adapt isV majV (IndSig.RecrBinder.motive (s := s) t).resolve = msV t :=
     fun t => Inductive.recrSubst_motive psV msV adapt isV majV t
   convert hsub using 1
-  · simp only [recrHeadSpec, Expr.subst, hp, hi, hj, hm, Inductive.recrSubst_case]
-  · simp only [recrHeadSpec, Expr.subst, hp, hi, hj, hm, Inductive.recrSubst_case]
-  · simp only [recrHeadSpec, IndSig.recrBody, Inductive.motiveResult_subst, Expr.subst, hi, hj, hm]
+  · simp only [recrHeadSpec, Expr.subst_recr, Expr.subst_var, hp, hi, hj, hm, Inductive.recrSubst_case]
+  · simp only [recrHeadSpec, Expr.subst_recr, Expr.subst_var, hp, hi, hj, hm, Inductive.recrSubst_case]
+  · simp only [recrHeadSpec, IndSig.recrBody, Inductive.motiveResult_subst, Expr.subst_var, hi, hj, hm]
     rfl
 
-#print axioms recrHeadSpecWithPerm_wf
 
 end Layered.Check

@@ -35,7 +35,7 @@ def LevelRecordAt (rows : parse.artifact.arena.Rows) (imported : Slice parse.art
       LevelRowAt rows imported l u a ∧ LevelRowAt rows imported r v b
   | _, _ => False
 
-private theorem ReadNameFields.decoded {rows imported input tag start appended id tail}
+theorem ReadNameFields.decoded {rows imported input tag start appended id tail}
     {reader : parse.artifact.wire.Reader}
     (tagRead : reader.byte = Result.ok (.Ok tag, start))
     (fields : ReadNameFields rows imported input tag start appended id tail) :

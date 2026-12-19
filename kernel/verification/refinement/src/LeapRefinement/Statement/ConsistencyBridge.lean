@@ -6,7 +6,7 @@ public import LeapRefinement.Statement.TranscriptFacts
 public import Model.Consistency
 
 /-!
-# Standard-axioms bridge and per-part consistency (`stateful-layer-end.md` §2.5)
+# Standard-axioms bridge and per-part consistency
 
 Bridges `Leap.Statement.StandardAxioms` on submitted declarations to `Model.StandardAxioms` on a
 `Pred`, extracts a safe `Model.DepClosedSublist` from any `Leap.Statement.DepClosed` sublist of a
@@ -21,7 +21,7 @@ namespace Leap.Statement
 open Metalean Metalean.Checker.Value Leap.EndStatement
 open Model (Name ULevel Term Decl Entry Row Pred K Inv RowsOf BlockDecl BlockRows
   DepClosedSublist logical allRows flaggedNames cone coneStep coneIter indBlockSiblings
-  spelledNames inv_of_depClosedSublist K_consistent)
+  spelledNames inv_of_depClosedSublist K_consistent K_model)
 
 /-! ### Exact bridge lemmas for `StandardAxioms` -/
 
@@ -482,7 +482,7 @@ theorem takeWhile_eq_self_of_all {α : Type} {p : α → Bool} :
 
 /-- The owner of a row named by a mention of a safe declaration of `ds'` is in `ds'`. -/
 theorem owner_mem_of_mention {es : List Entry} {ds' : List Decl}
-    (h : Inv ⟨es, List.nil, false⟩) (hdep : DepClosed (es.map (·.decl)) ds')
+    (h : Inv ⟨es, List.nil, false⟩) (hdep : DependencyClosed (es.map (·.decl)) ds')
     (hsub : ∀ d ∈ ds', d ∈ es.map (·.decl))
     {d : Decl} (hd : d ∈ ds') (hsafe : Decl.safe d = true) {k : Nat} (hk : k < es.length)
     {row : Row} (hrow : row ∈ (es[k]).rows) (hn : row.name ∈ d.mentions) : (es[k]).decl ∈ ds' := by
@@ -507,7 +507,7 @@ theorem owner_mem_of_mention {es : List Entry} {ds' : List Decl}
 
 /-- The owner of a row with a spelled name is in `ds'`. -/
 theorem owner_mem_of_spelled {es : List Entry} {ds' : List Decl}
-    (h : Inv ⟨es, List.nil, false⟩) (hdep : DepClosed (es.map (·.decl)) ds')
+    (h : Inv ⟨es, List.nil, false⟩) (hdep : DependencyClosed (es.map (·.decl)) ds')
     {k : Nat} (hk : k < es.length) {row : Row} (hrow : row ∈ (es[k]).rows)
     (hsp : row.name ∈ spelledNames) : (es[k]).decl ∈ ds' := by
   rcases row_name_shape_of_rowsOf (h.rows k _ (List.getElem?_eq_getElem hk)) hrow with hs | hrec
@@ -537,24 +537,6 @@ theorem mem_logical_safe_of_owner {es esSafe : List Entry} {ds' : List Decl}
   refine List.mem_filter.mpr ⟨List.mem_flatMap.mpr ⟨_, Model.getElem_mem_take r'.isLt hlt, hrow'⟩, ?_⟩
   simp [hsafe.1, hsafe.2]
 
-/-- A cone grows with its seed. -/
-theorem cone_nil_subset {sp : List Name} {before : List Entry} {d : Decl} {rs : List Row} :
-    ∀ row ∈ cone sp before d List.nil, row ∈ cone sp before d rs := by
-  have key := Model.cone_ind (sp := sp) (before := before) (d := d) (rs := List.nil)
-    (P := fun n => ∀ x ∈ logical before, x.name = n → x ∈ cone sp before d rs)
-    (fun n hn x hx hxn => by
-      subst hxn
-      simp only [List.flatMap_nil, List.append_nil] at hn
-      exact Model.mem_cone_of_seed hx (List.mem_append_left _ hn))
-    (fun x hx hPx n hn y hy hyn => by
-      subst hyn
-      exact Model.cone_closed_refs (hPx x hx rfl) hn hy)
-    (fun x hx hPx n hn y hy hyn => by
-      subst hyn
-      exact Model.cone_closed_indBlockSiblings (hPx x hx rfl) hn hy)
-  intro row hrow
-  exact key row hrow row ((Model.cone_sublist _ _ _ _).subset hrow) rfl
-
 /-- One `coneStep` preserves membership in `logical (esSafe.take r)` when all earlier safe entries
 `r₀ < r` already have their `cone` inside `logical (esSafe.take r₀)`.
 Proof idea: if `r₀ ∈ logical (es.take (idx r))` has `r₀.name ∈ cur`, locate its owning entry
@@ -564,7 +546,7 @@ discharged by `rowsOf_safe_nonInd_refs` (non-inductive) or `blockRows_refs_close
 `declaresRec_unique_entry` + `entry_safe_of_safe_row` + `embed_mem_of_decl_mem`. -/
 theorem coneStep_closed_in_safe {es esSafe : List Entry} {ds' : List Decl}
     (h : Inv ⟨es, List.nil, false⟩) (hsq : StandardQuots es)
-    (hdep : DepClosed (es.map (·.decl)) ds') (hsub : ds'.Sublist (es.map (·.decl)))
+    (hdep : DependencyClosed (es.map (·.decl)) ds') (hsub : ds'.Sublist (es.map (·.decl)))
     (idx : Fin esSafe.length → Fin es.length) (hmono : StrictMono idx)
     (heq : ∀ r : Fin esSafe.length, esSafe[r] = es[idx r])
     (hmap : esSafe.map (·.decl) = ds'.filter Decl.safe)
@@ -628,7 +610,7 @@ theorem coneStep_closed_in_safe {es esSafe : List Entry} {ds' : List Decl}
       · exact finish (owner_mem_of_mention h hdep hsubm hds₀ hsafe₀ hk'.2 hrowE h2)
       · exact finish (owner_mem_of_spelled h hdep hk'.2 hrowE
           (h.spelled _ _ (List.getElem?_eq_getElem hi₀) h3))
-      · have hcone := hprev R₀ hR₀ row' (by rw [heq R₀]; exact cone_nil_subset row' hrow')
+      · have hcone := hprev R₀ hR₀ row' (by rw [heq R₀]; exact Model.cone_nil_subset row' hrow')
         have hrow'a : row' ∈ allRows es := by
           have := (Model.cone_sublist _ _ _ _).subset hrow'
           obtain ⟨hh, -⟩ := List.mem_filter.mp this
@@ -671,7 +653,7 @@ iterating `coneStep_closed_in_safe` over `coneIter`. -/
 theorem depClosedSublist_of_depClosed {es : List Entry}
     (h : Inv ⟨es, List.nil, false⟩) (hsq : StandardQuots es)
     {ds' : List Decl} (hsub : ds'.Sublist (es.map (·.decl)))
-    (hdep : DepClosed (es.map (·.decl)) ds') :
+    (hdep : DependencyClosed (es.map (·.decl)) ds') :
     ∃ (esSafe : List Entry),
       Nonempty (DepClosedSublist es esSafe) ∧
       esSafe.map (·.decl) = ds'.filter Decl.safe ∧
@@ -816,7 +798,7 @@ theorem flagged_disjoint_logical {es : List Entry} (h : Inv ⟨es, List.nil, fal
 
 /-! ### Per-part consistency (`kernel_sound` clause 4) -/
 
-/-- Per-part consistency (`stateful-layer-end.md` §2.5): given a checked invariant single-process
+/-- Per-part consistency: given a checked invariant single-process
 history `es` (`StandardQuots es`) and any dependency-closed sublist `ds'` of `es.map (·.decl)`
 satisfying `StandardAxioms ds'`, there exists a well-formed environment `(E', ρ')` realizing `ds'`
 that is consistent (`Consistent E'`).
@@ -830,7 +812,7 @@ theorem consistent_of_part {es : List Entry}
     (h : Inv ⟨es, List.nil, false⟩) (hsq : StandardQuots es)
     (hck : ∀ e ∈ es, e.checked = true)
     {ds' : List Decl} (hsub : ds'.Sublist (es.map (·.decl)))
-    (hdep : DepClosed (es.map (·.decl)) ds') (hax : StandardAxioms ds') :
+    (hdep : DependencyClosed (es.map (·.decl)) ds') (hax : StandardAxioms ds') :
     ∃ (ζ' : Sigs) (E' : Env ζ') (ρ' : Roles E'),
       EnvWF E' ∧ Realizes E' ρ' ds' ∧ Consistent E' := by
   obtain ⟨esSafe, ⟨hsub'⟩, hmap, hck'⟩ := depClosedSublist_of_depClosed h hsq hsub hdep
@@ -862,5 +844,30 @@ theorem consistent_of_part {es : List Entry}
       rw [hmap] at hs
       exact (List.mem_filter.mp hs).1
     exact K_consistent hinv' P (by rw [hcp]; exact hP) hstd
+
+/-- Whole-history consistency and set-model existence: a checked invariant history `es` whose safe axioms are all
+standard is realized by a well-formed, consistent environment that has a Metalean set-theoretic model.
+Proof idea: fold `realizes_fold_depClosedSublist` over the identity `DepClosedSublist es es`, obtain `m` via
+`standardAxioms_to_pred` and `Model.K_model`, and discharge `Consistent` via `model_sound` and `HasSetModel`
+via `Metalean.soundness`. -/
+theorem consistent_of_whole {es : List Entry}
+    (h : Inv ⟨es, List.nil, false⟩) (hck : ∀ e ∈ es, e.checked = true)
+    (hax : StandardAxioms (es.map (·.decl))) :
+    ∃ (ζ : Sigs) (E : Env ζ) (ρ : Roles E),
+      EnvWF E ∧ Realizes E ρ (es.map (·.decl)) ∧ Consistent E ∧ HasSetModel E := by
+  have hsub : DepClosedSublist es es :=
+    { idx := id
+      strictMono := strictMono_id
+      entryEq := fun _ => rfl
+      coneIn := fun _ _ hr => (Model.cone_sublist _ _ _ _).subset hr }
+  obtain ⟨P, hP, hR⟩ := realizes_fold_depClosedSublist h hsub hck
+  have hcp : Model.checkedPrefix es = es := by
+    unfold Model.checkedPrefix
+    exact takeWhile_eq_self_of_all hck
+  obtain ⟨m⟩ := K_model h P (by rw [hcp]; exact hP) (standardAxioms_to_pred h hP hax)
+  refine ⟨P.ζ, P.E, Roles.ofModel P.ρ, P.wf, hR, (model_sound P.wf m).2.1, m, ?_⟩
+  intro ℓ e₁ e₂ T hdef ls
+  have hs := Metalean.soundness m.semDecls m.semDeclRules P.wf (hdef.instLevel ls) ![] .nil
+  exact ⟨hs.eq, hs.mem⟩
 
 end Leap.Statement

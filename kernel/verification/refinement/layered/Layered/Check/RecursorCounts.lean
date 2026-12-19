@@ -1,4 +1,5 @@
 import Layered.Check.RecursorClosed
+import SessionTheory.ListLemmas
 import Layered.Check.NestedRestore
 
 /-!
@@ -18,7 +19,7 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl} (hF : NativeAuthorizedFrame)
+variable {rows : U32 → Option env.Decl}
 
 /-- A declaration whose recursor counts, if it is a recursor, are at most `2 ^ 32`. -/
 def CountsBelow (d : env.Decl) : Prop :=
@@ -47,7 +48,6 @@ theorem CountsBelow.physical {d : env.Decl} (h : CountsBelow d) {p i m n : Usize
   obtain ⟨hp, hi, hm, hn⟩ := h p i m n rules k ind hk
   omega
 
-include hF in
 /-- In an accepted `recursor_declarations` run, each generated recursor's parameter, index, motive and minor counts
 are at most `2 ^ 32`. -/
 theorem recursor_declarations_counts {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {inds : Slice inductive.Ind}
@@ -65,11 +65,11 @@ theorem recursor_declarations_counts {G : Ghost} {Δ : Ctx} {ck ck' : check.Chec
   obtain ⟨_, self, i0, pqs, infos, Is, qsM, _, ms, _, opens, Miv, _,
     -, -, -, -, -, -, -, -, hPvLen, -, -, -, hMC, hII, -, hqsM, hminEq, hMivVar, -, hMivLt, -, -, -,
     hpw, hDeclOut, -⟩ :=
-    recursor_declarations_ok hF h hinv ho htys hcr hlen hnames hcls hgI
+    recursor_declarations_ok h hinv ho htys hcr hlen hnames hcls hgI
   intro d hd
   unfold CountsBelow
   intro p i m n rules kk ind hk
-  obtain ⟨ik, hik, iq, -, -, -, -, -, -, rules', hkind, -⟩ := forall₂_mem_left' hDeclOut hd
+  obtain ⟨ik, hik, iq, -, -, -, -, -, -, rules', hkind, -⟩ := List.Forall₂.mem_left hDeclOut hd
   rw [hkind] at hk
   injection hk with hp hi hm hn
   subst hp hi hm hn
@@ -78,9 +78,9 @@ theorem recursor_declarations_counts {G : Ghost} {Δ : Ctx} {ck ck' : check.Chec
   have hQ : qsM.Pairwise (fun a b => a.1.val < b.1.val) :=
     hpw.sublist ((List.sublist_append_right pqs qsM).trans (List.sublist_append_left _ _))
   have hikm : ik.1 ∈ inds.val := List.fst_mem_of_mem_zipIdx hik
-  obtain ⟨info, hinfo, n', hmc⟩ := forall₂_mem_left' hMC hikm
+  obtain ⟨info, hinfo, n', hmc⟩ := List.Forall₂.mem_left hMC hikm
   obtain ⟨_, _, _, _, _, hilen, -⟩ := hmc
-  obtain ⟨iq', -, hin⟩ := forall₂_mem_left' hII hinfo
+  obtain ⟨iq', -, hin⟩ := List.Forall₂.mem_left hII hinfo
   refine ⟨?_, ?_, ?_, ?_⟩
   · have h1 := length_le_of_pairwise_handles hP
     rw [hPvLen] at h1

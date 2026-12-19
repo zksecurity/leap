@@ -106,129 +106,198 @@ private theorem ren_liftN_wkN (k d c : Nat) (v : Var (k + c)) :
       simp only [Ren.lift_castSucc, ih v]
       split <;> simp [*]
 
-theorem KExpr.lift_denotes {ζ : Sigs} {E : Env ζ} {ℓ k c d : Nat}
-    {e : KExpr} {e' : Expr ζ ℓ (k + c)}
-    (h : KExpr.Denotes E ℓ (k + c) e e') :
-    KExpr.Denotes E ℓ (k + d + c) (e.lift c d) (e'.rename (Ren.liftN (Ren.wkN d) c)) := by
-  match e, h with
-  | .bvar idx, .bvar hlt =>
-    unfold KExpr.lift
-    simp only [Expr.rename, ren_liftN_wkN]
-    by_cases hc : idx < c
-    · have hnot : ¬ (k + c - 1 - idx < k) := by omega
-      simp only [hc, ↓reduceIte, hnot]
-      have hfin : (⟨k + c - 1 - idx + d, by omega⟩ : Var (k + d + c)) =
-          ⟨k + d + c - 1 - idx, by omega⟩ := Fin.ext (by simp; omega)
-      rw [hfin]
-      exact .bvar (by omega)
-    · have hlt' : k + c - 1 - idx < k := by omega
-      simp only [hc, ↓reduceIte, hlt']
-      have hfin : (⟨k + c - 1 - idx, by omega⟩ : Var (k + d + c)) =
-          ⟨k + d + c - 1 - (idx + d), by omega⟩ := Fin.ext (by simp; omega)
-      rw [hfin]
-      exact .bvar (by omega)
-  | .sort _, .sort hl => unfold KExpr.lift; exact .sort hl
-  | .const _ _, .const hlu hsz hls => unfold KExpr.lift; exact .const hlu hsz hls
-  | .head _, .head hd =>
-    unfold KExpr.lift
-    rw [Expr.wkClosed_rename]
-    exact .head hd
-  | .ind _ _ _ ps is, .ind hs hlu hls hdls hps hdps his hdis =>
-    unfold KExpr.lift
+private theorem lift_denotes_ind {ζ : Sigs} {E : Env ζ} {ℓ k c d : Nat}
+    {pos s : Nat} {ls : Array FLevel} {ps is : Array KExpr} {e' : Expr ζ ℓ (k + c)}
+    (recCall : ∀ {c' : Nat} {e₁ : KExpr} {e₁' : Expr ζ ℓ (k + c')},
+      sizeOf e₁ < sizeOf (KExpr.ind pos s ls ps is) → KExpr.Denotes E ℓ (k + c') e₁ e₁' →
+      KExpr.Denotes E ℓ (k + d + c') (e₁.lift c' d) (e₁'.rename (Ren.liftN (Ren.wkN d) c')))
+    (h : KExpr.Denotes E ℓ (k + c) (.ind pos s ls ps is) e') :
+    KExpr.Denotes E ℓ (k + d + c) ((KExpr.ind pos s ls ps is).lift c d) (e'.rename (Ren.liftN (Ren.wkN d) c)) := by
+  cases h with
+  | ind hs hlu hls hdls hps hdps his hdis =>
+    rw [KExpr.lift]; dsimp only [Expr.rename]
     exact .ind hs hlu hls hdls (by simpa using hps)
       (fun p => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
+        have hlt : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdps p))
+        exact recCall (by simp only [KExpr.ind.sizeOf_spec]; omega) (hdps p))
       (by simpa using his)
       (fun i => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (is[i.val]'(his.symm ▸ i.isLt)) < sizeOf is :=
+        have hlt : sizeOf (is[i.val]'(his.symm ▸ i.isLt)) < sizeOf is :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdis i))
-  | .ctor _ _ _ _ ps fds recFds, .ctor hs hc hlu hls hdls hps hdps hfds hdfds hrec hdrec =>
-    unfold KExpr.lift
+        exact recCall (by simp only [KExpr.ind.sizeOf_spec]; omega) (hdis i))
+
+private theorem lift_denotes_ctor {ζ : Sigs} {E : Env ζ} {ℓ k c d : Nat}
+    {pos s ci : Nat} {ls : Array FLevel} {ps fds recFds : Array KExpr} {e' : Expr ζ ℓ (k + c)}
+    (recCall : ∀ {c' : Nat} {e₁ : KExpr} {e₁' : Expr ζ ℓ (k + c')},
+      sizeOf e₁ < sizeOf (KExpr.ctor pos s ci ls ps fds recFds) → KExpr.Denotes E ℓ (k + c') e₁ e₁' →
+      KExpr.Denotes E ℓ (k + d + c') (e₁.lift c' d) (e₁'.rename (Ren.liftN (Ren.wkN d) c')))
+    (h : KExpr.Denotes E ℓ (k + c) (.ctor pos s ci ls ps fds recFds) e') :
+    KExpr.Denotes E ℓ (k + d + c) ((KExpr.ctor pos s ci ls ps fds recFds).lift c d) (e'.rename (Ren.liftN (Ren.wkN d) c)) := by
+  cases h with
+  | ctor hs hc hlu hls hdls hps hdps hfds hdfds hrec hdrec =>
+    rw [KExpr.lift]; dsimp only [Expr.rename]
     exact .ctor hs hc hlu hls hdls (by simpa using hps)
       (fun p => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
+        have hlt : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdps p))
+        exact recCall (by simp only [KExpr.ctor.sizeOf_spec]; omega) (hdps p))
       (by simpa using hfds)
       (fun f => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (fds[f.val]'(hfds.symm ▸ f.isLt)) < sizeOf fds :=
+        have hlt : sizeOf (fds[f.val]'(hfds.symm ▸ f.isLt)) < sizeOf fds :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdfds f))
+        exact recCall (by simp only [KExpr.ctor.sizeOf_spec]; omega) (hdfds f))
       (by simpa using hrec)
       (fun f => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (recFds[f.val]'(hrec.symm ▸ f.isLt)) < sizeOf recFds :=
+        have hlt : sizeOf (recFds[f.val]'(hrec.symm ▸ f.isLt)) < sizeOf recFds :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdrec f))
-  | .recr _ _ _ _ ps ms mins is maj,
-      .recr (ι := ι) hlu hs hls hdls hdl hps hdps hms hdms hmins hdmins his hdis hdmaj =>
-    unfold KExpr.lift
+        exact recCall (by simp only [KExpr.ctor.sizeOf_spec]; omega) (hdrec f))
+
+private theorem lift_denotes_recr {ζ : Sigs} {E : Env ζ} {ℓ k c d : Nat}
+    {pos : Nat} {s : Nat ⊕ Nat} {ls : Array FLevel} {l : FLevel}
+    {ps ms mins is : Array KExpr} {maj : KExpr} {e' : Expr ζ ℓ (k + c)}
+    (recCall : ∀ {c' : Nat} {e₁ : KExpr} {e₁' : Expr ζ ℓ (k + c')},
+      sizeOf e₁ < sizeOf (KExpr.recr pos s ls l ps ms mins is maj) → KExpr.Denotes E ℓ (k + c') e₁ e₁' →
+      KExpr.Denotes E ℓ (k + d + c') (e₁.lift c' d) (e₁'.rename (Ren.liftN (Ren.wkN d) c')))
+    (h : KExpr.Denotes E ℓ (k + c) (.recr pos s ls l ps ms mins is maj) e') :
+    KExpr.Denotes E ℓ (k + d + c) ((KExpr.recr pos s ls l ps ms mins is maj).lift c d) (e'.rename (Ren.liftN (Ren.wkN d) c)) := by
+  match h with
+  | .recr (ι := ι) hlu hs hls hdls hdl hps hdps hms hdms hmins hdmins his hdis hdmaj =>
+    rw [KExpr.lift]; dsimp only [Expr.rename]
     exact .recr hlu hs hls hdls hdl (by simpa using hps)
       (fun p => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
+        have hlt : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdps p))
+        exact recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) (hdps p))
       (by simpa using hms)
       (fun t => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (ms[ι.motiveIdx t]'(hms.symm ▸ ι.motiveIdx_lt t)) < sizeOf ms :=
+        have hlt : sizeOf (ms[ι.motiveIdx t]'(hms.symm ▸ ι.motiveIdx_lt t)) < sizeOf ms :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdms t))
+        exact recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) (hdms t))
       (by simpa using hmins)
       (fun t c' => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (mins[ι.minorIdx t c']'(hmins.symm ▸ ι.minorIdx_lt t c')) < sizeOf mins :=
+        have hlt : sizeOf (mins[ι.minorIdx t c']'(hmins.symm ▸ ι.minorIdx_lt t c')) < sizeOf mins :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdmins t c'))
+        exact recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) (hdmins t c'))
       (by simpa using his)
       (fun i => by
         simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (is[i.val]'(his.symm ▸ i.isLt)) < sizeOf is :=
+        have hlt : sizeOf (is[i.val]'(his.symm ▸ i.isLt)) < sizeOf is :=
           Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.lift_denotes (hdis i))
-      (KExpr.lift_denotes hdmaj)
-  | .quot _ _ _ _, .quot hlu hl hα hr =>
-    unfold KExpr.lift; exact .quot hlu hl (KExpr.lift_denotes hα) (KExpr.lift_denotes hr)
-  | .quotMk _ _ _ _ _, .quotMk hlu hl hα hr ha =>
-    unfold KExpr.lift
-    exact .quotMk hlu hl (KExpr.lift_denotes hα) (KExpr.lift_denotes hr) (KExpr.lift_denotes ha)
-  | .quotLift _ _ _ _ _ _ _ _ _, .quotLift hlu hl₁ hl₂ hα hr hβ hf hh ha =>
-    unfold KExpr.lift
-    exact .quotLift hlu hl₁ hl₂ (KExpr.lift_denotes hα) (KExpr.lift_denotes hr)
-      (KExpr.lift_denotes hβ) (KExpr.lift_denotes hf) (KExpr.lift_denotes hh) (KExpr.lift_denotes ha)
-  | .quotInd _ _ _ _ _ _ _, .quotInd hlu hl hα hr hβ hf ha =>
-    unfold KExpr.lift
-    exact .quotInd hlu hl (KExpr.lift_denotes hα) (KExpr.lift_denotes hr)
-      (KExpr.lift_denotes hβ) (KExpr.lift_denotes hf) (KExpr.lift_denotes ha)
-  | .natLit _ _, .natLit hlu =>
-    unfold KExpr.lift; simpa only [Expr.natLit_rename] using KExpr.Denotes.natLit hlu
-  | .strLit _ _, .strLit hN hL hC hON hOL =>
-    unfold KExpr.lift
-    simpa only [Expr.strLit, Expr.stringOfList, Expr.rename, Expr.charList_rename, Fin.fun_vecEmpty] using
-      KExpr.Denotes.strLit hN hL hC hON hOL
-  | .proj _ _ _ _ _, .proj hs hi hluU hlu hfi hOK he =>
-    unfold KExpr.lift
-    rw [canonicalProjTerm_rename]
-    exact .proj hs hi hluU hlu hfi hOK (KExpr.lift_denotes he)
-  | .app _ _, .app hf ha =>
-    unfold KExpr.lift; exact .app (KExpr.lift_denotes hf) (KExpr.lift_denotes ha)
-  | .lam _ _, .lam ht hb =>
-    unfold KExpr.lift; exact .lam (KExpr.lift_denotes ht) (KExpr.lift_denotes (c := c + 1) hb)
-  | .forallE _ _, .forallE ht hb =>
-    unfold KExpr.lift; exact .forallE (KExpr.lift_denotes ht) (KExpr.lift_denotes (c := c + 1) hb)
-  | .letE _ _ _, .letE ht hv hb =>
-    unfold KExpr.lift
-    exact .letE (KExpr.lift_denotes ht) (KExpr.lift_denotes hv) (KExpr.lift_denotes (c := c + 1) hb)
-termination_by sizeOf e
-decreasing_by all_goals simp_wf; omega
+        exact recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) (hdis i))
+      (recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) hdmaj)
+
+private theorem lift_denotes_aux {ζ : Sigs} {E : Env ζ} {ℓ k d : Nat} :
+    ∀ n : Nat, ∀ {c : Nat} {e : KExpr} {e' : Expr ζ ℓ (k + c)}, sizeOf e = n →
+      KExpr.Denotes E ℓ (k + c) e e' →
+      KExpr.Denotes E ℓ (k + d + c) (e.lift c d) (e'.rename (Ren.liftN (Ren.wkN d) c)) := by
+  intro n
+  induction n using Nat.strong_induction_on with
+  | ind n ih =>
+    intro c e e' hsz h
+    have recCall : ∀ {c' : Nat} {e₁ : KExpr} {e₁' : Expr ζ ℓ (k + c')},
+        sizeOf e₁ < sizeOf e → KExpr.Denotes E ℓ (k + c') e₁ e₁' →
+        KExpr.Denotes E ℓ (k + d + c') (e₁.lift c' d) (e₁'.rename (Ren.liftN (Ren.wkN d) c')) :=
+      fun {c' e₁ e₁'} hlt h₁ => ih (sizeOf e₁) (hsz ▸ hlt) rfl h₁
+    match e, h with
+    | .bvar idx, .bvar hlt =>
+      rw [KExpr.lift]; dsimp only [Expr.rename]; rw [ren_liftN_wkN]
+      by_cases hc : idx < c
+      · have hnot : ¬ (k + c - 1 - idx < k) := by omega
+        rw [ite_eq_left hc, ite_eq_right hnot]
+        have hfin : (⟨k + c - 1 - idx + d, by omega⟩ : Var (k + d + c)) =
+            ⟨k + d + c - 1 - idx, by omega⟩ := Fin.ext (by simp; omega)
+        rw [hfin]
+        exact .bvar (by omega)
+      · have hlt' : k + c - 1 - idx < k := by omega
+        rw [ite_eq_right hc, ite_eq_left hlt']
+        have hfin : (⟨k + c - 1 - idx, by omega⟩ : Var (k + d + c)) =
+            ⟨k + d + c - 1 - (idx + d), by omega⟩ := Fin.ext (by simp; omega)
+        rw [hfin]
+        exact .bvar (by omega)
+    | .sort _, .sort hl => rw [KExpr.lift]; exact .sort hl
+    | .const _ _, .const hlu hszc hls => rw [KExpr.lift]; exact .const hlu hszc hls
+    | .head _, .head hd =>
+      rw [KExpr.lift]
+      rw [Expr.wkClosed_rename]
+      exact .head hd
+    | .ind .., h => exact lift_denotes_ind recCall h
+    | .ctor .., h => exact lift_denotes_ctor recCall h
+    | .recr .., h => exact lift_denotes_recr recCall h
+    | .quot _ _ _ _, .quot hlu hl hα hr =>
+      rw [KExpr.lift]
+      exact .quot hlu hl
+        (recCall (by simp only [KExpr.quot.sizeOf_spec]; omega) hα)
+        (recCall (by simp only [KExpr.quot.sizeOf_spec]; omega) hr)
+    | .quotMk _ _ _ _ _, .quotMk hlu hl hα hr ha =>
+      rw [KExpr.lift]
+      exact .quotMk hlu hl
+        (recCall (by simp only [KExpr.quotMk.sizeOf_spec]; omega) hα)
+        (recCall (by simp only [KExpr.quotMk.sizeOf_spec]; omega) hr)
+        (recCall (by simp only [KExpr.quotMk.sizeOf_spec]; omega) ha)
+    | .quotLift _ _ _ _ _ _ _ _ _, .quotLift hlu hl₁ hl₂ hα hr hβ hf hh ha =>
+      rw [KExpr.lift]
+      exact .quotLift hlu hl₁ hl₂
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hα)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hr)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hβ)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hf)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hh)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) ha)
+    | .quotInd _ _ _ _ _ _ _, .quotInd hlu hl hα hr hβ hf ha =>
+      rw [KExpr.lift]
+      exact .quotInd hlu hl
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) hα)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) hr)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) hβ)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) hf)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) ha)
+    | .natLit _ _, .natLit hlu =>
+      rw [KExpr.lift]; rw [Expr.natLit_rename]; exact KExpr.Denotes.natLit hlu
+    | .strLit _ _, .strLit hN hL hC hON hOL =>
+      rw [KExpr.lift]; dsimp only [Expr.strLit, Expr.stringOfList, Expr.rename]
+      rw [Expr.charList_rename]
+      exact KExpr.Denotes.strLit hN hL hC hON hOL
+    | .proj _ _ _ _ _, .proj hs hi hluU hlu hfi hOK he =>
+      rw [KExpr.lift]
+      rw [canonicalProjTerm_rename]
+      exact .proj hs hi hluU hlu hfi hOK
+        (recCall (by simp only [KExpr.proj.sizeOf_spec]; omega) he)
+    | .app _ _, .app hf ha =>
+      rw [KExpr.lift]
+      exact .app
+        (recCall (by simp only [KExpr.app.sizeOf_spec]; omega) hf)
+        (recCall (by simp only [KExpr.app.sizeOf_spec]; omega) ha)
+    | .lam _ _, .lam ht hb =>
+      rw [KExpr.lift]
+      exact .lam
+        (recCall (by simp only [KExpr.lam.sizeOf_spec]; omega) ht)
+        (recCall (c' := c + 1) (by simp only [KExpr.lam.sizeOf_spec]; omega) hb)
+    | .forallE _ _, .forallE ht hb =>
+      rw [KExpr.lift]
+      exact .forallE
+        (recCall (by simp only [KExpr.forallE.sizeOf_spec]; omega) ht)
+        (recCall (c' := c + 1) (by simp only [KExpr.forallE.sizeOf_spec]; omega) hb)
+    | .letE _ _ _, .letE ht hv hb =>
+      rw [KExpr.lift]
+      exact .letE
+        (recCall (by simp only [KExpr.letE.sizeOf_spec]; omega) ht)
+        (recCall (by simp only [KExpr.letE.sizeOf_spec]; omega) hv)
+        (recCall (c' := c + 1) (by simp only [KExpr.letE.sizeOf_spec]; omega) hb)
+
+theorem KExpr.lift_denotes {ζ : Sigs} {E : Env ζ} {ℓ k c d : Nat}
+    {e : KExpr} {e' : Expr ζ ℓ (k + c)}
+    (h : KExpr.Denotes E ℓ (k + c) e e') :
+    KExpr.Denotes E ℓ (k + d + c) (e.lift c d) (e'.rename (Ren.liftN (Ren.wkN d) c)) :=
+  lift_denotes_aux (sizeOf e) rfl h
 
 theorem KExpr.lift0_denotes {ζ : Sigs} {E : Env ζ} {ℓ k d : Nat}
     {e : KExpr} {e' : Expr ζ ℓ k}
@@ -310,8 +379,8 @@ private theorem subst_liftN_apply {ζ : Sigs} {ℓ m n : Nat} (σ : Subst ζ ℓ
       split
       · rfl
       · have hlt : n + (v.val - m) < n + c := by omega
-        simp only [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, hlt]
-        rfl
+        dsimp only [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+        rw [dite_eq_left hlt]; rfl
 
 private theorem level_inst_mk {ℓ₁ ℓ₂ : Nat} (rls : Fin ℓ₁ → RawLevel ℓ₂) (rl : RawLevel ℓ₁) :
     Level.inst (fun j => (⟦rls j⟧ : Level ℓ₂)) ⟦rl⟧ = ⟦rl{rls}⟧ :=
@@ -324,6 +393,272 @@ private theorem mk_inst_fn {ℓ₁ ℓ₂ k : Nat} {rls : Fin ℓ₁ → RawLeve
   funext j
   exact level_inst_mk rls (ls j)
 
+private theorem strLit_instL_subst {ζ : Sigs} {ℓ₁ ℓ₂ m n c : Nat}
+    {rls : Fin ℓ₁ → RawLevel ℓ₂} {σ : Subst ζ ℓ₂ m n}
+    (ηNat : Head ζ (.inductive Nat.sig)) (ηList : Head ζ (.inductive List.sig))
+    (ηChar : Head ζ (.inductive Char.sig)) (ηOfNat : Head ζ (.const .def 0))
+    (ηOfList : Head ζ (.const .def 0)) (str : String) :
+    Expr.subst (σ.liftN c) (Expr.instL (fun j => (⟦rls j⟧ : Level ℓ₂))
+      (Expr.strLit ηNat ηList ηChar ηOfNat ηOfList str : Expr ζ ℓ₁ (m + c))) =
+      Expr.strLit ηNat ηList ηChar ηOfNat ηOfList str := by
+  dsimp only [Expr.strLit, Expr.stringOfList]
+  have h1 : Expr.instL (fun j => (⟦rls j⟧ : Level ℓ₂))
+      (((Expr.const ηOfList ![]).app (Expr.charList ηNat ηList ηChar ηOfNat str.toList)) : Expr ζ ℓ₁ (m + c)) =
+      (Expr.const ηOfList ![]).app (Expr.charList ηNat ηList ηChar ηOfNat str.toList) := by
+    change (((Expr.const ηOfList ![]).app (Expr.charList ηNat ηList ηChar ηOfNat str.toList)) : Expr ζ ℓ₁ (m + c)){fun j => (⟦rls j⟧ : Level ℓ₂)} = _
+    rw [Expr.instL_app, Expr.charList_instL]
+    congr 1
+    dsimp only [InstLevel.inst, Expr.instL]
+    congr 1; funext j; exact j.elim0
+  rw [h1]
+  dsimp only [Expr.subst]
+  rw [Expr.charList_subst]
+
+private theorem instSubst_denotes_bvar {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ m n c idx : Nat}
+    {fls : Array FLevel} {rls : Fin ℓ₁ → RawLevel ℓ₂}
+    {sub : Array KExpr} {σ : Subst ζ ℓ₂ m n}
+    (hsub : sub.size = m)
+    (hdsub : ∀ i : Fin m, KExpr.Denotes E ℓ₂ n (sub[i.val]'(hsub.symm ▸ i.isLt)) (σ i))
+    (hlt : idx < m + c) :
+    KExpr.Denotes E ℓ₂ (n + c) ((KExpr.bvar idx).instSubst fls sub c)
+      (Expr.subst (σ.liftN c) ((Expr.var ⟨m + c - 1 - idx, by omega⟩ : Expr ζ ℓ₁ (m + c)).instL fun j => (⟦rls j⟧ : Level ℓ₂))) := by
+  rw [KExpr.instSubst]
+  dsimp only [Expr.instL, Expr.subst]
+  rw [subst_liftN_apply]
+  by_cases hc : idx < c
+  · have hnot : ¬ (m + c - 1 - idx < m) := by omega
+    rw [ite_eq_left hc, dite_eq_right hnot]
+    have hfin : (⟨n + (m + c - 1 - idx - m), by omega⟩ : Var (n + c)) =
+        ⟨n + c - 1 - idx, by omega⟩ := Fin.ext (by simp; omega)
+    rw [hfin]
+    exact .bvar (by omega)
+  · have hltm : m + c - 1 - idx < m := by omega
+    have hsublt : idx - c < sub.size := by omega
+    rw [ite_eq_right hc, dite_eq_left hsublt, dite_eq_left hltm]
+    have hsubget : sub[sub.size - 1 - (idx - c)]'(by omega) =
+        sub[(⟨m + c - 1 - idx, hltm⟩ : Fin m).val]'(hsub.symm ▸ hltm) := by
+      congr 1; simp; omega
+    rw [hsubget]
+    exact KExpr.lift0_denotes (hdsub ⟨m + c - 1 - idx, hltm⟩)
+
+private theorem instSubst_denotes_ind {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ m n c : Nat}
+    {fls : Array FLevel} {rls : Fin ℓ₁ → RawLevel ℓ₂}
+    {sub : Array KExpr} {σ : Subst ζ ℓ₂ m n}
+    (hfls : fls.size = ℓ₁)
+    (hdfls : ∀ j : Fin ℓ₁, FLevel.Denotes (fls[j.val]'(hfls.symm ▸ j.isLt)) (rls j))
+    {pos s : Nat} {ls : Array FLevel} {ps is : Array KExpr} {e' : Expr ζ ℓ₁ (m + c)}
+    (recCall : ∀ {c' : Nat} {d : KExpr} {d' : Expr ζ ℓ₁ (m + c')},
+      sizeOf d < sizeOf (KExpr.ind pos s ls ps is) → KExpr.Denotes E ℓ₁ (m + c') d d' →
+      KExpr.Denotes E ℓ₂ (n + c') (d.instSubst fls sub c')
+        (Expr.subst (σ.liftN c') (d'.instL fun j => (⟦rls j⟧ : Level ℓ₂))))
+    (h : KExpr.Denotes E ℓ₁ (m + c) (.ind pos s ls ps is) e') :
+    KExpr.Denotes E ℓ₂ (n + c) ((KExpr.ind pos s ls ps is).instSubst fls sub c)
+      (Expr.subst (σ.liftN c) (e'.instL fun j => (⟦rls j⟧ : Level ℓ₂))) := by
+  cases h with
+  | ind hs hlu hls hdls hps hdps his hdis =>
+    rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [mk_inst_fn]
+    exact .ind hs hlu (by simpa using hls)
+      (fun j => by simp only [Array.getElem_map]; exact (hdls j).inst hfls hdfls)
+      (by simpa using hps)
+      (fun p => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.ind.sizeOf_spec]; omega) (hdps p))
+      (by simpa using his)
+      (fun i => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (is[i.val]'(his.symm ▸ i.isLt)) < sizeOf is :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.ind.sizeOf_spec]; omega) (hdis i))
+
+private theorem instSubst_denotes_ctor {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ m n c : Nat}
+    {fls : Array FLevel} {rls : Fin ℓ₁ → RawLevel ℓ₂}
+    {sub : Array KExpr} {σ : Subst ζ ℓ₂ m n}
+    (hfls : fls.size = ℓ₁)
+    (hdfls : ∀ j : Fin ℓ₁, FLevel.Denotes (fls[j.val]'(hfls.symm ▸ j.isLt)) (rls j))
+    {pos s ci : Nat} {ls : Array FLevel} {ps fds recFds : Array KExpr} {e' : Expr ζ ℓ₁ (m + c)}
+    (recCall : ∀ {c' : Nat} {d : KExpr} {d' : Expr ζ ℓ₁ (m + c')},
+      sizeOf d < sizeOf (KExpr.ctor pos s ci ls ps fds recFds) → KExpr.Denotes E ℓ₁ (m + c') d d' →
+      KExpr.Denotes E ℓ₂ (n + c') (d.instSubst fls sub c')
+        (Expr.subst (σ.liftN c') (d'.instL fun j => (⟦rls j⟧ : Level ℓ₂))))
+    (h : KExpr.Denotes E ℓ₁ (m + c) (.ctor pos s ci ls ps fds recFds) e') :
+    KExpr.Denotes E ℓ₂ (n + c) ((KExpr.ctor pos s ci ls ps fds recFds).instSubst fls sub c)
+      (Expr.subst (σ.liftN c) (e'.instL fun j => (⟦rls j⟧ : Level ℓ₂))) := by
+  cases h with
+  | ctor hs hc hlu hls hdls hps hdps hfds hdfds hrec hdrec =>
+    rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [mk_inst_fn]
+    exact .ctor hs hc hlu (by simpa using hls)
+      (fun j => by simp only [Array.getElem_map]; exact (hdls j).inst hfls hdfls)
+      (by simpa using hps)
+      (fun p => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.ctor.sizeOf_spec]; omega) (hdps p))
+      (by simpa using hfds)
+      (fun f => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (fds[f.val]'(hfds.symm ▸ f.isLt)) < sizeOf fds :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.ctor.sizeOf_spec]; omega) (hdfds f))
+      (by simpa using hrec)
+      (fun f => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (recFds[f.val]'(hrec.symm ▸ f.isLt)) < sizeOf recFds :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.ctor.sizeOf_spec]; omega) (hdrec f))
+
+private theorem instSubst_denotes_recr {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ m n c : Nat}
+    {fls : Array FLevel} {rls : Fin ℓ₁ → RawLevel ℓ₂}
+    {sub : Array KExpr} {σ : Subst ζ ℓ₂ m n}
+    (hfls : fls.size = ℓ₁)
+    (hdfls : ∀ j : Fin ℓ₁, FLevel.Denotes (fls[j.val]'(hfls.symm ▸ j.isLt)) (rls j))
+    {pos : Nat} {s : Nat ⊕ Nat} {ls : Array FLevel} {l : FLevel}
+    {ps ms mins is : Array KExpr} {maj : KExpr} {e' : Expr ζ ℓ₁ (m + c)}
+    (recCall : ∀ {c' : Nat} {d : KExpr} {d' : Expr ζ ℓ₁ (m + c')},
+      sizeOf d < sizeOf (KExpr.recr pos s ls l ps ms mins is maj) → KExpr.Denotes E ℓ₁ (m + c') d d' →
+      KExpr.Denotes E ℓ₂ (n + c') (d.instSubst fls sub c')
+        (Expr.subst (σ.liftN c') (d'.instL fun j => (⟦rls j⟧ : Level ℓ₂))))
+    (h : KExpr.Denotes E ℓ₁ (m + c) (.recr pos s ls l ps ms mins is maj) e') :
+    KExpr.Denotes E ℓ₂ (n + c) ((KExpr.recr pos s ls l ps ms mins is maj).instSubst fls sub c)
+      (Expr.subst (σ.liftN c) (e'.instL fun j => (⟦rls j⟧ : Level ℓ₂))) := by
+  match h with
+  | .recr (ι := ι) hlu hs hls hdls hdl hps hdps hms hdms hmins hdmins his hdis hdmaj =>
+    rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [mk_inst_fn, level_inst_mk]
+    exact .recr hlu hs (by rw [Array.size_map]; exact hls)
+      (fun j => by simp only [Array.getElem_map]; exact (hdls j).inst hfls hdfls)
+      (hdl.inst hfls hdfls)
+      (by rw [Array.size_map, Array.size_attach]; exact hps)
+      (fun p => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) (hdps p))
+      (by rw [Array.size_map, Array.size_attach]; exact hms)
+      (fun t => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (ms[ι.motiveIdx t]'(hms.symm ▸ ι.motiveIdx_lt t)) < sizeOf ms :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) (hdms t))
+      (by rw [Array.size_map, Array.size_attach]; exact hmins)
+      (fun t c' => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (mins[ι.minorIdx t c']'(hmins.symm ▸ ι.minorIdx_lt t c')) < sizeOf mins :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) (hdmins t c'))
+      (by rw [Array.size_map, Array.size_attach]; exact his)
+      (fun i => by
+        simp only [Array.getElem_map, Array.getElem_attach]
+        have hlt : sizeOf (is[i.val]'(his.symm ▸ i.isLt)) < sizeOf is :=
+          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
+        exact recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) (hdis i))
+      (recCall (by simp only [KExpr.recr.sizeOf_spec]; omega) hdmaj)
+
+private theorem instSubst_denotes_aux {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ m n : Nat}
+    {fls : Array FLevel} {rls : Fin ℓ₁ → RawLevel ℓ₂}
+    {sub : Array KExpr} {σ : Subst ζ ℓ₂ m n}
+    (hfls : fls.size = ℓ₁)
+    (hdfls : ∀ j : Fin ℓ₁, FLevel.Denotes (fls[j.val]'(hfls.symm ▸ j.isLt)) (rls j))
+    (hsub : sub.size = m)
+    (hdsub : ∀ i : Fin m, KExpr.Denotes E ℓ₂ n (sub[i.val]'(hsub.symm ▸ i.isLt)) (σ i)) :
+    ∀ k : Nat, ∀ {c : Nat} {e : KExpr} {e' : Expr ζ ℓ₁ (m + c)}, sizeOf e = k →
+      KExpr.Denotes E ℓ₁ (m + c) e e' →
+      KExpr.Denotes E ℓ₂ (n + c) (e.instSubst fls sub c)
+        (Expr.subst (σ.liftN c) (e'.instL fun j => (⟦rls j⟧ : Level ℓ₂))) := by
+  intro k
+  induction k using Nat.strong_induction_on with
+  | ind k ih =>
+    intro c e e' hsz he
+    have recCall : ∀ {c' : Nat} {d : KExpr} {d' : Expr ζ ℓ₁ (m + c')},
+        sizeOf d < sizeOf e → KExpr.Denotes E ℓ₁ (m + c') d d' →
+        KExpr.Denotes E ℓ₂ (n + c') (d.instSubst fls sub c')
+          (Expr.subst (σ.liftN c') (d'.instL fun j => (⟦rls j⟧ : Level ℓ₂))) :=
+      fun {c' d d'} hlt hd => ih (sizeOf d) (hsz ▸ hlt) rfl hd
+    match e, he with
+    | .bvar idx, .bvar hlt => exact instSubst_denotes_bvar hsub hdsub hlt
+    | .sort fl, .sort hl =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [level_inst_mk]
+      exact .sort (hl.inst hfls hdfls)
+    | .const pos ls, .const hlu hszc hls =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [mk_inst_fn]
+      exact .const hlu (by simpa using hszc) (fun j => by
+        simp only [Array.getElem_map]
+        exact (hls j).inst hfls hdfls)
+    | .head _, .head hd =>
+      rw [KExpr.instSubst]
+      change KExpr.Denotes E ℓ₂ (n + c) _ (Expr.subst _ ((_ : Expr ζ ℓ₁ _){fun j => (⟦rls j⟧ : Level ℓ₂)}))
+      rw [Expr.wkClosed_instL, Expr.wkClosed_subst, ← HeadSpec.term_instL]
+      exact .head (hd.instL hfls hdfls)
+    | .ind .., he => exact instSubst_denotes_ind hfls hdfls recCall he
+    | .ctor .., he => exact instSubst_denotes_ctor hfls hdfls recCall he
+    | .recr .., he => exact instSubst_denotes_recr hfls hdfls recCall he
+    | .quot _ _ _ _, .quot hlu hl hα hr =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [level_inst_mk]
+      exact .quot hlu (hl.inst hfls hdfls)
+        (recCall (by simp only [KExpr.quot.sizeOf_spec]; omega) hα)
+        (recCall (by simp only [KExpr.quot.sizeOf_spec]; omega) hr)
+    | .quotMk _ _ _ _ _, .quotMk hlu hl hα hr ha =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [level_inst_mk]
+      exact .quotMk hlu (hl.inst hfls hdfls)
+        (recCall (by simp only [KExpr.quotMk.sizeOf_spec]; omega) hα)
+        (recCall (by simp only [KExpr.quotMk.sizeOf_spec]; omega) hr)
+        (recCall (by simp only [KExpr.quotMk.sizeOf_spec]; omega) ha)
+    | .quotLift _ _ _ _ _ _ _ _ _, .quotLift hlu hl₁ hl₂ hα hr hβ hf hh ha =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [level_inst_mk, level_inst_mk]
+      exact .quotLift hlu (hl₁.inst hfls hdfls) (hl₂.inst hfls hdfls)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hα)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hr)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hβ)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hf)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) hh)
+        (recCall (by simp only [KExpr.quotLift.sizeOf_spec]; omega) ha)
+    | .quotInd _ _ _ _ _ _ _, .quotInd hlu hl hα hr hβ hf ha =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]; rw [level_inst_mk]
+      exact .quotInd hlu (hl.inst hfls hdfls)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) hα)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) hr)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) hβ)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) hf)
+        (recCall (by simp only [KExpr.quotInd.sizeOf_spec]; omega) ha)
+    | .natLit _ num, @KExpr.Denotes.natLit _ _ _ _ _ _ ηNat hlu =>
+      rw [KExpr.instSubst]
+      rw [show Expr.instL (fun j => (⟦rls j⟧ : Level ℓ₂)) (Expr.natLit ηNat num) = Expr.natLit ηNat num from
+        Expr.natLit_instL _ ηNat num, Expr.natLit_subst]
+      exact KExpr.Denotes.natLit hlu
+    | .strLit _ str, @KExpr.Denotes.strLit _ _ _ _ _ _ ηNat ηList ηChar ηOfNat ηOfList hN hL hC hON hOL =>
+      rw [KExpr.instSubst]
+      rw [strLit_instL_subst ηNat ηList ηChar ηOfNat ηOfList str]
+      exact KExpr.Denotes.strLit hN hL hC hON hOL
+    | .proj _ _ _ _ _, @KExpr.Denotes.proj _ _ _ _ _ _ _ _ η ηU hs _ hi _ _ _ _ _ _ _ hluU hlu hfi hOK hd =>
+      rw [KExpr.instSubst]
+      rw [show Expr.instL (fun j => (⟦rls j⟧ : Level ℓ₂)) (canonicalProjTerm E η ηU ⟨_, hs⟩ _ hi _ _ _ _ _) =
+          canonicalProjTerm E η ηU ⟨_, hs⟩ _ hi _ _ _ _ _ from canonicalProjTerm_instL ..,
+        canonicalProjTerm_subst]
+      exact .proj hs hi hluU hlu hfi (hOK.instL _)
+        (recCall (by simp only [KExpr.proj.sizeOf_spec]; omega) hd)
+    | .app _ _, .app hf ha =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]
+      exact .app
+        (recCall (by simp only [KExpr.app.sizeOf_spec]; omega) hf)
+        (recCall (by simp only [KExpr.app.sizeOf_spec]; omega) ha)
+    | .lam _ _, .lam ht hb =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]
+      exact .lam
+        (recCall (by simp only [KExpr.lam.sizeOf_spec]; omega) ht)
+        (recCall (c' := c + 1) (by simp only [KExpr.lam.sizeOf_spec]; omega) hb)
+    | .forallE _ _, .forallE ht hb =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]
+      exact .forallE
+        (recCall (by simp only [KExpr.forallE.sizeOf_spec]; omega) ht)
+        (recCall (c' := c + 1) (by simp only [KExpr.forallE.sizeOf_spec]; omega) hb)
+    | .letE _ _ _, .letE ht hv hb =>
+      rw [KExpr.instSubst]; dsimp only [Expr.instL, Expr.subst]
+      exact .letE
+        (recCall (by simp only [KExpr.letE.sizeOf_spec]; omega) ht)
+        (recCall (by simp only [KExpr.letE.sizeOf_spec]; omega) hv)
+        (recCall (c' := c + 1) (by simp only [KExpr.letE.sizeOf_spec]; omega) hb)
+
 theorem KExpr.instSubst_denotes {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ m n c : Nat}
     {fls : Array FLevel} {rls : Fin ℓ₁ → RawLevel ℓ₂}
     {sub : Array KExpr} {σ : Subst ζ ℓ₂ m n}
@@ -334,196 +669,8 @@ theorem KExpr.instSubst_denotes {ζ : Sigs} {E : Env ζ} {ℓ₁ ℓ₂ m n c : 
     (hdsub : ∀ i : Fin m, KExpr.Denotes E ℓ₂ n (sub[i.val]'(hsub.symm ▸ i.isLt)) (σ i))
     (he : KExpr.Denotes E ℓ₁ (m + c) e e') :
     KExpr.Denotes E ℓ₂ (n + c) (e.instSubst fls sub c)
-      (Expr.subst (σ.liftN c) (e'.instL fun j => (⟦rls j⟧ : Level ℓ₂))) := by
-  match e, he with
-  | .bvar idx, .bvar hlt =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, subst_liftN_apply]
-    by_cases hc : idx < c
-    · have hnot : ¬ (m + c - 1 - idx < m) := by omega
-      simp only [hc, ↓reduceIte, hnot, ↓reduceDIte]
-      have hfin : (⟨n + (m + c - 1 - idx - m), by omega⟩ : Var (n + c)) =
-          ⟨n + c - 1 - idx, by omega⟩ := Fin.ext (by simp; omega)
-      rw [hfin]
-      exact .bvar (by omega)
-    · have hltm : m + c - 1 - idx < m := by omega
-      have hsublt : idx - c < sub.size := by omega
-      simp only [hc, ↓reduceIte, hsublt, ↓reduceDIte, hltm]
-      have hsubget : sub[sub.size - 1 - (idx - c)]'(by omega) =
-          sub[(⟨m + c - 1 - idx, hltm⟩ : Fin m).val]'(hsub.symm ▸ hltm) := by
-        congr 1; simp; omega
-      rw [hsubget]
-      exact KExpr.lift0_denotes (hdsub ⟨m + c - 1 - idx, hltm⟩)
-  | .sort fl, .sort hl =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, level_inst_mk]
-    exact .sort (hl.inst hfls hdfls)
-  | .const pos ls, .const hlu hsz hls =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, mk_inst_fn]
-    exact .const hlu (by simpa using hsz) (fun j => by
-      simp only [Array.getElem_map]
-      exact (hls j).inst hfls hdfls)
-  | .head _, .head hd =>
-    unfold KExpr.instSubst
-    change KExpr.Denotes E ℓ₂ (n + c) _ (Expr.subst _ ((_ : Expr ζ ℓ₁ _){fun j => (⟦rls j⟧ : Level ℓ₂)}))
-    rw [Expr.wkClosed_instL, Expr.wkClosed_subst, ← HeadSpec.term_instL]
-    exact .head (hd.instL hfls hdfls)
-  | .ind pos s ls ps is, .ind hs hlu hls hdls hps hdps his hdis =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, mk_inst_fn]
-    exact .ind hs hlu (by simpa using hls)
-      (fun j => by simp only [Array.getElem_map]; exact (hdls j).inst hfls hdfls)
-      (by simpa using hps)
-      (fun p => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdps p))
-      (by simpa using his)
-      (fun i => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (is[i.val]'(his.symm ▸ i.isLt)) < sizeOf is :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdis i))
-  | .ctor pos s ci ls ps fds recFds,
-      .ctor hs hc hlu hls hdls hps hdps hfds hdfds hrec hdrec =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, mk_inst_fn]
-    exact .ctor hs hc hlu (by simpa using hls)
-      (fun j => by simp only [Array.getElem_map]; exact (hdls j).inst hfls hdfls)
-      (by simpa using hps)
-      (fun p => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdps p))
-      (by simpa using hfds)
-      (fun f => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (fds[f.val]'(hfds.symm ▸ f.isLt)) < sizeOf fds :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdfds f))
-      (by simpa using hrec)
-      (fun f => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (recFds[f.val]'(hrec.symm ▸ f.isLt)) < sizeOf recFds :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdrec f))
-  | .recr pos s ls l ps ms mins is maj,
-      .recr (ι := ι) hlu hs hls hdls hdl hps hdps hms hdms hmins hdmins his hdis hdmaj =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, level_inst_mk]
-    exact .recr hlu hs (by simpa using hls)
-      (fun j => by simp only [Array.getElem_map]; exact (hdls j).inst hfls hdfls)
-      (hdl.inst hfls hdfls)
-      (by simpa using hps)
-      (fun p => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (ps[p.val]'(hps.symm ▸ p.isLt)) < sizeOf ps :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdps p))
-      (by simpa using hms)
-      (fun t => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (ms[ι.motiveIdx t]'(hms.symm ▸ ι.motiveIdx_lt t)) < sizeOf ms :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdms t))
-      (by simpa using hmins)
-      (fun t c' => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (mins[ι.minorIdx t c']'(hmins.symm ▸ ι.minorIdx_lt t c')) < sizeOf mins :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdmins t c'))
-      (by simpa using his)
-      (fun i => by
-        simp only [Array.getElem_map, Array.getElem_attach]
-        have _ : sizeOf (is[i.val]'(his.symm ▸ i.isLt)) < sizeOf is :=
-          Array.sizeOf_lt_of_mem (Array.getElem_mem _)
-        exact KExpr.instSubst_denotes hfls hdfls hsub hdsub (hdis i))
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hdmaj)
-  | .quot _ _ _ _, .quot hlu hl hα hr =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, level_inst_mk]
-    exact .quot hlu (hl.inst hfls hdfls)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hα)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hr)
-  | .quotMk _ _ _ _ _, .quotMk hlu hl hα hr ha =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, level_inst_mk]
-    exact .quotMk hlu (hl.inst hfls hdfls)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hα)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hr)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub ha)
-  | .quotLift _ _ _ _ _ _ _ _ _, .quotLift hlu hl₁ hl₂ hα hr hβ hf hh ha =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, level_inst_mk]
-    exact .quotLift hlu (hl₁.inst hfls hdfls) (hl₂.inst hfls hdfls)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hα)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hr)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hβ)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hf)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hh)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub ha)
-  | .quotInd _ _ _ _ _ _ _, .quotInd hlu hl hα hr hβ hf ha =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst, level_inst_mk]
-    exact .quotInd hlu (hl.inst hfls hdfls)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hα)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hr)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hβ)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hf)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub ha)
-  | .natLit _ num, @KExpr.Denotes.natLit _ _ _ _ _ _ ηNat hlu =>
-    unfold KExpr.instSubst
-    rw [show Expr.instL (fun j => (⟦rls j⟧ : Level ℓ₂)) (Expr.natLit ηNat num) = Expr.natLit ηNat num from
-      Expr.natLit_instL _ ηNat num, Expr.natLit_subst]
-    exact KExpr.Denotes.natLit hlu
-  | .strLit _ str, @KExpr.Denotes.strLit _ _ _ _ _ _ ηNat ηList ηChar ηOfNat ηOfList hN hL hC hON hOL =>
-    unfold KExpr.instSubst
-    have hcl : Expr.subst (σ.liftN c) (Expr.instL (fun j => (⟦rls j⟧ : Level ℓ₂))
-        (Expr.strLit ηNat ηList ηChar ηOfNat ηOfList str : Expr ζ ℓ₁ (m + c))) =
-        Expr.strLit ηNat ηList ηChar ηOfNat ηOfList str := by
-      unfold Expr.strLit Expr.stringOfList
-      rw [show Expr.instL (fun j => (⟦rls j⟧ : Level ℓ₂))
-          (((Expr.const ηOfList ![]).app (Expr.charList ηNat ηList ηChar ηOfNat str.toList)) : Expr ζ ℓ₁ (m + c)) =
-          (Expr.const ηOfList ![]).app (Expr.charList ηNat ηList ηChar ηOfNat str.toList) from by
-        change (((Expr.const ηOfList ![]).app (Expr.charList ηNat ηList ηChar ηOfNat str.toList)) : Expr ζ ℓ₁ (m + c)){fun j => (⟦rls j⟧ : Level ℓ₂)} = _
-        rw [Expr.instL_app, Expr.charList_instL]
-        simp [InstLevel.inst, Expr.instL, Fin.fun_vecEmpty]]
-      rw [Expr.subst, Expr.charList_subst]
-      simp [Expr.subst]
-    rw [hcl]
-    exact KExpr.Denotes.strLit hN hL hC hON hOL
-  | .proj _ _ _ _ _, @KExpr.Denotes.proj _ _ _ _ _ _ _ _ η ηU hs _ hi _ _ _ _ _ _ _ hluU hlu hfi hOK he =>
-    unfold KExpr.instSubst
-    rw [show Expr.instL (fun j => (⟦rls j⟧ : Level ℓ₂)) (canonicalProjTerm E η ηU ⟨_, hs⟩ _ hi _ _ _ _ _) =
-        canonicalProjTerm E η ηU ⟨_, hs⟩ _ hi _ _ _ _ _ from canonicalProjTerm_instL ..,
-      canonicalProjTerm_subst]
-    exact .proj hs hi hluU hlu hfi (hOK.instL _) (KExpr.instSubst_denotes hfls hdfls hsub hdsub he)
-  | .app _ _, .app hf ha =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst]
-    exact .app (KExpr.instSubst_denotes hfls hdfls hsub hdsub hf)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub ha)
-  | .lam _ _, .lam ht hb =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst]
-    exact .lam (KExpr.instSubst_denotes hfls hdfls hsub hdsub ht)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub (c := c + 1) hb)
-  | .forallE _ _, .forallE ht hb =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst]
-    exact .forallE (KExpr.instSubst_denotes hfls hdfls hsub hdsub ht)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub (c := c + 1) hb)
-  | .letE _ _ _, .letE ht hv hb =>
-    unfold KExpr.instSubst
-    simp only [Expr.instL, Expr.subst]
-    exact .letE (KExpr.instSubst_denotes hfls hdfls hsub hdsub ht)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub hv)
-      (KExpr.instSubst_denotes hfls hdfls hsub hdsub (c := c + 1) hb)
-termination_by sizeOf e
-decreasing_by all_goals simp_wf; omega
+      (Expr.subst (σ.liftN c) (e'.instL fun j => (⟦rls j⟧ : Level ℓ₂))) :=
+  instSubst_denotes_aux hfls hdfls hsub hdsub (sizeOf e) rfl he
 
 /-! ### Pure `KExpr` combinators (`kApps`, `kApplyBound`, `kBlockVars`, `kPiTele`, `kLamTele`) -/
 
@@ -1179,77 +1326,71 @@ private theorem charList_mentions_false {ζ : Sigs} {ℓ k : Nat}
       have hr0 : rv = 0 := by change rv < 1 at hrv; omega
       subst hr0; simpa using charList_mentions_false ηNat ηList ηChar ηOfNat v cs
 
+private theorem any_finRange_eq_false {m : Nat} {f : Fin m → Bool}
+    (h : ∀ i : Fin m, f i = false) : (List.finRange m).any f = false :=
+  List.any_eq_false.mpr fun i _ => by rw [h i]; decide
+
+private theorem ren_lift_ne {a b : Nat} {ρ : Ren a b} {w : Var b}
+    (hne : ∀ u : Var a, ρ u ≠ w) : ∀ u : Var (a + 1), ρ.lift u ≠ w.castSucc := by
+  intro u
+  cases u using Fin.lastCases with
+  | last => simp [Ren.lift_last, Fin.ext_iff]; omega
+  | cast u => simp [Ren.lift_castSucc, Fin.ext_iff]; exact fun h => hne u (Fin.ext h)
+
+private theorem rename_mentions_false {ζ : Sigs} {ℓ a b : Nat} (ρ : Ren a b) (e : Expr ζ ℓ a)
+    (w : Var b) (hne : ∀ u : Var a, ρ u ≠ w) : (e.rename ρ).mentions w = false := by
+  induction e generalizing b with
+  | var u =>
+    dsimp only [Expr.rename, Expr.mentions]
+    exact beq_eq_false_iff_ne.mpr (hne u)
+  | sort _ | const _ _ => rfl
+  | ind _ _ _ _ _ ihp ihi =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [any_finRange_eq_false (fun p => ihp p ρ w hne),
+      any_finRange_eq_false (fun i => ihi i ρ w hne)]; rfl
+  | ctor _ _ _ _ _ _ _ ihp ihf ihr =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [any_finRange_eq_false (fun p => ihp p ρ w hne),
+      any_finRange_eq_false (fun f => ihf f ρ w hne),
+      any_finRange_eq_false (fun r => ihr r ρ w hne)]; rfl
+  | recr _ _ _ _ _ _ _ _ _ ihp ihm ihmin ihi ihmaj =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [any_finRange_eq_false (fun p => ihp p ρ w hne),
+      any_finRange_eq_false (fun s => ihm (.inl s) ρ w hne),
+      any_finRange_eq_false (fun a => ihm (.inr a) ρ w hne),
+      any_finRange_eq_false (fun s => any_finRange_eq_false (fun c => ihmin (.inl s) c ρ w hne)),
+      any_finRange_eq_false (fun a => any_finRange_eq_false (fun c => ihmin (.inr a) c ρ w hne)),
+      any_finRange_eq_false (fun i => ihi i ρ w hne),
+      ihmaj ρ w hne]; rfl
+  | quot _ _ _ _ ihα ihr =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [ihα ρ w hne, ihr ρ w hne]; rfl
+  | quotMk _ _ _ _ _ ihα ihr iha =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [ihα ρ w hne, ihr ρ w hne, iha ρ w hne]; rfl
+  | quotLift _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [ihα ρ w hne, ihr ρ w hne, ihβ ρ w hne, ihf ρ w hne, ihh ρ w hne, iha ρ w hne]; rfl
+  | quotInd _ _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [ihα ρ w hne, ihr ρ w hne, ihβ ρ w hne, ihf ρ w hne, iha ρ w hne]; rfl
+  | app _ _ ihf iha =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [ihf ρ w hne, iha ρ w hne]; rfl
+  | lam _ _ iht ihb =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [iht ρ w hne, ihb ρ.lift w.castSucc (ren_lift_ne hne)]; rfl
+  | forallE _ _ iht ihb =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [iht ρ w hne, ihb ρ.lift w.castSucc (ren_lift_ne hne)]; rfl
+  | letE _ _ _ iht ihv ihb =>
+    dsimp only [Expr.rename, Expr.mentions]
+    rw [iht ρ w hne, ihv ρ w hne, ihb ρ.lift w.castSucc (ren_lift_ne hne)]; rfl
+
 private theorem wkClosed_mentions_false {ζ : Sigs} {ℓ n : Nat} (e : Expr ζ ℓ 0) (v : Var n) :
     (e.wkClosed (n := n)).mentions v = false := by
-  have h : ∀ {a b : Nat} (ρ : Ren a b) (e : Expr ζ ℓ a) (w : Var b),
-      (∀ u : Var a, ρ u ≠ w) → (e.rename ρ).mentions w = false := by
-    intro a b ρ e
-    induction e generalizing b with
-    | var u =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, beq_eq_false_iff_ne]
-      exact hne u
-    | sort _ | const _ _ => intro _ _; rfl
-    | ind _ _ _ ps is ihp ihi =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff, List.any_eq_false,
-        List.mem_finRange, true_implies, Bool.not_eq_true]
-      exact ⟨fun p => ihp p ρ w hne, fun i => ihi i ρ w hne⟩
-    | ctor _ _ _ _ ps fds rs ihp ihf ihr =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff, List.any_eq_false,
-        List.mem_finRange, true_implies, Bool.not_eq_true]
-      exact ⟨⟨fun p => ihp p ρ w hne, fun f => ihf f ρ w hne⟩, fun r => ihr r ρ w hne⟩
-    | recr _ _ _ _ ps ms mins is maj ihp ihm ihmin ihi ihmaj =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff, List.any_eq_false,
-        List.mem_finRange, true_implies, Bool.not_eq_true]
-      exact ⟨⟨⟨⟨⟨⟨fun p => ihp p ρ w hne, fun s => ihm (.inl s) ρ w hne⟩,
-        fun a => ihm (.inr a) ρ w hne⟩, fun s c => ihmin (.inl s) c ρ w hne⟩,
-        fun a c => ihmin (.inr a) c ρ w hne⟩, fun i => ihi i ρ w hne⟩, ihmaj ρ w hne⟩
-    | quot _ _ α r ihα ihr =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff]
-      exact ⟨ihα ρ w hne, ihr ρ w hne⟩
-    | quotMk _ _ α r a ihα ihr iha =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff]
-      exact ⟨⟨ihα ρ w hne, ihr ρ w hne⟩, iha ρ w hne⟩
-    | quotLift _ _ _ α r β f h' a ihα ihr ihβ ihf ihh iha =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff]
-      exact ⟨⟨⟨⟨⟨ihα ρ w hne, ihr ρ w hne⟩, ihβ ρ w hne⟩, ihf ρ w hne⟩, ihh ρ w hne⟩, iha ρ w hne⟩
-    | quotInd _ _ α r β f a ihα ihr ihβ ihf iha =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff]
-      exact ⟨⟨⟨⟨ihα ρ w hne, ihr ρ w hne⟩, ihβ ρ w hne⟩, ihf ρ w hne⟩, iha ρ w hne⟩
-    | app f a ihf iha =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff]
-      exact ⟨ihf ρ w hne, iha ρ w hne⟩
-    | lam t b iht ihb =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff]
-      refine ⟨iht ρ w hne, ihb ρ.lift w.castSucc fun u => ?_⟩
-      cases u using Fin.lastCases with
-      | last => simp [Ren.lift_last, Fin.ext_iff]; omega
-      | cast u => simp [Ren.lift_castSucc, Fin.ext_iff]; exact fun h => hne u (Fin.ext h)
-    | forallE t b iht ihb =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff]
-      refine ⟨iht ρ w hne, ihb ρ.lift w.castSucc fun u => ?_⟩
-      cases u using Fin.lastCases with
-      | last => simp [Ren.lift_last, Fin.ext_iff]; omega
-      | cast u => simp [Ren.lift_castSucc, Fin.ext_iff]; exact fun h => hne u (Fin.ext h)
-    | letE t v' b iht ihv ihb =>
-      intro w hne
-      simp only [Expr.rename, Expr.mentions, Bool.or_eq_false_iff]
-      refine ⟨⟨iht ρ w hne, ihv ρ w hne⟩, ihb ρ.lift w.castSucc fun u => ?_⟩
-      cases u using Fin.lastCases with
-      | last => simp [Ren.lift_last, Fin.ext_iff]; omega
-      | cast u => simp [Ren.lift_castSucc, Fin.ext_iff]; exact fun h => hne u (Fin.ext h)
   rw [Expr.wkClosed_eq_rename]
-  exact h Fin.elim0 e v fun u => u.elim0
+  exact rename_mentions_false Fin.elim0 e v fun u => u.elim0
 
 /-- For any projection-free `KExpr`, `KExpr.mentions` agrees exactly with `Expr.mentions`. -/
 theorem KExpr.mentions_denotes {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e : KExpr} {e' : Expr ζ ℓ k}

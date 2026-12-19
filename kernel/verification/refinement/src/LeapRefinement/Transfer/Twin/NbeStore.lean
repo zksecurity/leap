@@ -43,4 +43,29 @@ theorem nbe.Store.clear_src {own : Option InputId} {self : nbe.Store}
   rw [hu', bind_ok]
   exact (body_lift_ok h).1
 
+/-- A returning store selection agrees with the source under legal replies. -/
+theorem nbe.Store.for_context_src {o : Option InputId} {q rest : Cursor pureSignature}
+    {st selected : nbe.Store} {ctx : synthetic.Context}
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (run : let b := Twin.Body.Kernel.nbe.Store.for_context st ctx
+      b.eval b.entry q = .ok (selected, rest)) :
+    nbe.Store.for_context st ctx = .ok selected := by
+  dsimp only at run
+  rw [Twin.Body.Kernel.nbe.Store.for_context.eq_body] at run
+  obtain ⟨reset, check, run⟩ := body_bind_lift_ok run
+  unfold nbe.Store.for_context
+  rw [check, bind_ok]
+  cases reset with
+  | false =>
+    replace run := (body_dite_neg Bool.false_ne_true).symm.trans run
+    exact (Leap.Host.PureRun.body_lift_ok run).1
+  | true =>
+    replace run := (body_dite_pos rfl).symm.trans run
+    obtain ⟨⟨native, _⟩, take, run⟩ := body_bind_lift_ok run
+    obtain ⟨fresh, _, defaultRun, tailRun⟩ := body_bind_ok run
+    have defaultSrc := nbe.Store.Insts.CoreDefaultDefault.default_src legal defaultRun
+    obtain ⟨tail, _⟩ := Leap.Host.PureRun.body_lift_ok tailRun
+    simp only [↓reduceIte, take, defaultSrc, bind_ok]
+    exact tail
+
 end Leap.Host.Transfer

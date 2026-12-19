@@ -1,5 +1,4 @@
 import Layered.Check.NativeMatches
-import Layered.Check.LocalInv
 import Layered.Check.Checker
 import Layered.Check.EnvOKSteps
 import Layered.Check.WorldPrefix
@@ -32,7 +31,7 @@ structure OuterOK (rows : U32 → Option env.Decl) (en : nbe.Engine) : Prop wher
   levels : LevelArenaWF en.t.u.levels
   inst : InstOK en.t
   nodes : NodeOverlayOK en
-  declMeta : DeclMetaClassAgrees en.decl_meta en.env
+  declMeta : DeclMetaAgrees en.decl_meta en.env
   env : EnvOK en.t en.env en.context rows
   known : KnownOK en.env en.context en.known
   nat : ∀ n, (engineWorld en).authorized n → NatReservedOK (engineWorld en)
@@ -53,14 +52,14 @@ theorem engineWorld_congr {en en' : nbe.Engine} (ht : en'.t = en.t) (henv : en'.
 
 /-- An engine whose arenas extend `en`'s, over the same environment and context, has the same
 natively authorized names. -/
-theorem NativeAuthorizedFrame.authorized_iff (hF : NativeAuthorizedFrame) {rows : U32 → Option env.Decl}
+theorem NativeAuthorizedFrame.authorized_iff {rows : U32 → Option env.Decl}
     {en en' : nbe.Engine} (ho : OuterOK rows en) (hxN : TermArenasExtend en.t.scope en'.t.scope)
     (hxL : ArenaExtends en.t.u.levels en'.t.u.levels) (henv : en'.env = en.env)
     (hctx : en'.context = en.context) (n : U32) :
     (engineWorld en').authorized n ↔ (engineWorld en).authorized n := by
   have hname : nbe.View.name (engineView en') = nbe.View.name (engineView en) :=
     funext fun _ => view_name_env (show (engineView en').env = (engineView en).env from henv)
-  have hnm := hF en.t en'.t en.env en.context rows n ho.store ho.levels ho.env hxN hxL
+  have hnm := nativeAuthorizedFrame en.t en'.t en.env en.context rows n ho.store ho.levels ho.env hxN hxL
   unfold engineWorld
   dsimp only
   rw [hname, henv, hctx]

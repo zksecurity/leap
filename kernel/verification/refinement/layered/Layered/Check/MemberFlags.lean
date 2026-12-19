@@ -76,11 +76,11 @@ theorem declare_checked_inductives_loop_flags (inds : Slice inductive.Ind) (ctor
   partial_induct inductive.declare_checked_inductives_loop
   intro loop ih iter inp out h hU R hR
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   rcases zip_slice_next hnext with ⟨rfl, -⟩ | ⟨i1, index, rfl, hfst, -⟩
   · cases Result.ok_injective h
     exact ⟨fun i hi => by cases hi; exact ⟨⟨R, hR⟩, WritesU.refl _ _, rfl⟩, fun p hp => (by cases hp)⟩
-  · try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  · simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨v, -, h⟩ := bind_eq_ok h
     obtain ⟨b, -, h⟩ := bind_eq_ok h
     obtain ⟨sres, hs, h⟩ := bind_eq_ok h
@@ -151,7 +151,7 @@ theorem declare_constructors_loop_flags (np : Usize) (U : Bool) :
   intro loop ih iter inp res h hok hU R hR
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨hhd, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none => cases Result.ok_injective h; exact ⟨⟨R, hR⟩, WritesU.refl _ _, rfl⟩
   | some c =>
@@ -189,7 +189,7 @@ theorem declare_loop_flags (U : Bool) :
   intro loop ih iter inp res h hok hU R hR
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨hhd, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none => cases Result.ok_injective h; exact ⟨⟨R, hR⟩, WritesU.refl _ _, rfl⟩
   | some d =>
@@ -197,7 +197,7 @@ theorem declare_loop_flags (U : Bool) :
     obtain ⟨d1, hd1, h⟩ := bind_eq_ok h
     rw [decl_clone_eq hd1] at h
     obtain ⟨⟨r, input1⟩, hins, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases r with
     | Ok _ =>
       have hins' := insert_decl_env hins
@@ -226,7 +226,7 @@ theorem install_rules_loop_flags (U : Bool) :
   intro loop ih iter inp out h hU R hR
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
   obtain ⟨hhd, hrest⟩ := slice_next_rest hnext
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases o with
   | none => cases Result.ok_injective h; exact ⟨⟨R, hR⟩, WritesU.refl _ _, rfl⟩
   | some d =>
@@ -260,19 +260,19 @@ theorem declarations_loop_flags (self : inductive.Recursors) (inds : Slice induc
   partial_induct inductive.Recursors.declarations_loop
   intro loop ih iter ck generated minor_idx out h hsl hg
   obtain ⟨⟨o, iter1⟩, hnext, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
-  rcases enumerate_next_cases' hnext with ⟨-, rfl⟩ | ⟨hlt, rfl, hsl1, -, -⟩
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
+  rcases Layered.Nbe.Physical.enumerate_next_cases hnext with ⟨-, rfl⟩ | ⟨hlt, rfl, hsl1, -, -⟩
   · cases Result.ok_injective h
     exact hg
   · dsimp only at h
     have hmem : iter.iter.slice.val[iter.iter.i] ∈ inds.val := by rw [← hsl]; exact List.getElem_mem hlt
     obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨_, -, h⟩ := bind_eq_ok h
-    iterate 6 (obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h; try simp only [Aeneas.Std.uncurry_apply_pair] at h)
+    iterate 6 (obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h; simp only [Aeneas.Std.uncurry_apply_pair] at h)
     iterate 4 obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨gen1, hpush, h⟩ := bind_eq_ok h
     have hgen1 := Layered.Nbe.vec_push hpush
@@ -293,27 +293,27 @@ theorem recursor_declarations_flags {ck ck' : check.Checker} {inds : Slice induc
     ∀ d ∈ decls.val, d.unsafe_ = U := by
   unfold inductive.recursor_declarations at h
   obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨⟨r, _⟩, -, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases r with
   | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
   | Ok val =>
   obtain ⟨⟨r1, _⟩, -, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases r1 with
   | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
   | Ok val1 =>
   iterate 3 obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨⟨r2, _⟩, -, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   cases r2 with
   | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
   | Ok val2 =>
   rcases val2 with ⟨minors, cargs⟩
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨⟨v, _⟩, hdecl, h⟩ := bind_eq_ok h
   have hv := (Prod.mk.inj (Result.ok_injective h)).1
   simp only [core.result.Result.Ok.injEq] at hv
@@ -333,24 +333,24 @@ theorem clearRules_unsafe (d : env.Decl) : (clearRules d).unsafe_ = d.unsafe_ :=
 
 /-- `inductive::generate_inner` (`inductive.rs:1001-1080`) on acceptance, when the members share flag `U`, writes only
 rows with flag `U`, and keeps the name arena's cells. -/
-theorem generate_inner_flags {inp out : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
+theorem generate_inner_flags {cfg : limits.Config} {inp out : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {recnames : Slice U32} {decls : alloc.vec.Vec env.Decl} {recursive reflexive : Bool} {result : U32}
     {indexLevels : alloc.vec.Vec U32} {U : Bool} {R : U32 → Option env.Decl}
     (hU : ∀ i ∈ inds.val, i.d.unsafe_ = U) (hUc : ∀ c ∈ ctors.val, c.d.unsafe_ = U) (hR : EnvRows inp.env R)
     {checks checks' : nbe.Store}
-    (run : inductive.generate_inner inp checks inds ctors recnames =
+    (run : inductive.generate_inner inp cfg checks inds ctors recnames =
       Result.ok (.Ok (decls, recursive, reflexive, result, indexLevels), out, checks')) :
     WritesU U inp.env out.env ∧ NamesKeep inp.env out.env := by
   obtain ⟨t, i, ps, levels, formerParams, local1, binders1, local2, binders2, formCtorNames, shapes, onlyProp, k,
     recPs, elim, p1, ck1, end1, t2, checks1, before2, p2, ck2, end2, t4, checks2, before3, p3, ck3, end3, t6,
     checks3, t7, e7, p4, ck4, end4, t9, checks4, depCtx, known, without, declared, checked, rulesChecks, -, -, -,
-    -, -, -, -, -, -, -, -, -, hdci, -, -, -, hdc, -, -, -, -, hbr, -, hrd, -, -, -, hdep, hwr, hdcl, hcr, hir⟩ :=
+    -, -, -, -, -, -, -, -, -, hdci, -, -, -, -, -, -, -, hdc, hbr, -, hrd, -, -, -, hdep, hwr, hdcl, hcr, hir⟩ :=
     generate_inner_calls run
   have hR1 : EnvRows { inp with t := t2 }.env R := hR
   obtain ⟨⟨R2, hR2⟩, hw2, hn2⟩ :=
     declare_checked_inductives_flags hU (R := R) hR1 hdci
   obtain ⟨⟨R3, hR3⟩, hw3, hn3⟩ :=
-    declare_constructors_flags (inp := { before2 with t := t4 }) hUc (R := R2) hR2 hdc
+    declare_constructors_flags (inp := { before2 with t := t6 }) hUc (R := R2) hR2 hdc
   have hk4 : DeclsKept before3.env e7 ∧ NamesKeep before3.env e7 := by
     split at hbr
     · cases Result.ok_injective hbr
@@ -390,7 +390,7 @@ theorem install_inductive_metadata_loop_flags (recursive reflexive : Bool) (nest
   partial_induct inductive.install_inductive_metadata_loop
   intro loop ih iter inp res h hU R hR
   obtain ⟨⟨o, iter1⟩, hnext, h1⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h1
+  simp only [Aeneas.Std.uncurry_apply_pair] at h1
   rcases zip_slice_next hnext with ⟨rfl, -⟩ | ⟨i1, index, rfl, hfst, -⟩
   · simp only at h1
     cases Result.ok_injective h1

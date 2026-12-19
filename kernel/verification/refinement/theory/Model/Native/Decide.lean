@@ -5,7 +5,7 @@ public import Model.Native.ClosedRule
 /-!
 # Decidability schemas and `dite` reduction
 
-Milestone 1b §4.1: `LogicHeads`, `DiteSch`/`DiteSchC`, `DecSch`/`DecSchC`,
+`LogicHeads`, `DiteSch`/`DiteSchC`, `DecSch`/`DecSchC`,
 `DecBoolSch`/`DecBoolSchC`, `Reduces`, `dite_reduces`, `decLe_reduces`,
 `decEqNat_reduces`, `decEqBool_reduces`.
 -/
@@ -44,7 +44,7 @@ def reflDecApp {n : Nat} (p d : Expr ζ 0 n) : Expr ζ 0 n := ap₂ (w L.reflect
 
 @[simp] theorem dec_subst {k m : Nat} (p : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (L.dec p).subst σ = L.dec (p.subst σ) := by
-  simp [dec, Expr.subst]
+  simp [dec, Expr.subst_app]
 
 @[simp] theorem diteNat_subst {k m : Nat} (p d t e : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (L.diteNat P p d t e).subst σ = L.diteNat P (p.subst σ) (d.subst σ) (t.subst σ) (e.subst σ) := by

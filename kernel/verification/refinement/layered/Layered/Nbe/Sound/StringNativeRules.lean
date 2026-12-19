@@ -21,8 +21,9 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Kernel Metalean CategoryTheory
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele denoteCoord litC litN litL litS
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
    StageOwnerOK splitFields ExprDenotes UnivDenotes fixedSpellings)
+open Leap.SessionTheory (canonicalProjTerm_typing_inv)
 
 namespace Layered.Nbe.Sound
 
@@ -156,7 +157,6 @@ private theorem fixed_mem_char : `Char ∈ fixedSpellings := by decide
 private theorem fixed_mem_list_nil : `List.nil ∈ fixedSpellings := by decide
 private theorem fixed_mem_list_cons : `List.cons ∈ fixedSpellings := by decide
 private theorem fixed_mem_char_of_nat : `Char.ofNat ∈ fixedSpellings := by decide
-private theorem fixed_mem_string : `String ∈ fixedSpellings := by decide
 private theorem fixed_mem_string_of_list : `String.ofList ∈ fixedSpellings := by decide
 private theorem fixed_mem_nat_zero : `Nat.zero ∈ fixedSpellings := by decide
 private theorem fixed_mem_nat_succ : `Nat.succ ∈ fixedSpellings := by decide
@@ -492,13 +492,10 @@ private theorem strList_repC_unique {W : World} {L : LogicalWorld} {Δ : Ctx}
     | _ => cases hf
 
 theorem sound_strNil {W : World} {g : GenContextC} {Δ : Ctx}
-    {check : Bool} {ch ni co cn ol : Std.U32} {chC niC r T : CVal}
+    {check : Bool} {ch ni : Std.U32} {chC niC r T : CVal}
     (hkm : GenKnownMatch W g)
     (hchK : W.Known W.known.char_ ch)
     (hniK : W.Known W.known.list_nil ni)
-    (_hco : W.known.list_cons = some co)
-    (_hcn : W.known.char_of_nat = some cn)
-    (_holK : W.Known W.known.string_of_list ol)
     (hchN : W.Named ch List.nil chC)
     (hniN : W.Named ni (Lvl.zero :: List.nil) niC)
     (hdApp : Derives W Δ (.apply niC chC r))
@@ -616,6 +613,88 @@ theorem sound_strNil {W : World} {g : GenContextC} {Δ : Ctx}
                 simpa [Expr.wkClosed] using
                   repC_neutral_one (CHeadRep.const hresNi hcoNi (List.Forall₂.cons LvlDenotes.zero .nil) hniL)
                     (repC_neutral_nil (CHeadRep.const hresCh hcoCh .nil hchL))
+
+private theorem strCons_lit {W : World} {g : GenContextC} {K : Std.U32 → Prop}
+    {L : LogicalWorld} {m : Nat} {Γ : Metalean.Ctx L.ζ L.ps.length 0 m}
+    {ρ : VarMap L.ζ L.ps.length m} {c : Char} {cs : List Char} {ch co cn : Std.U32}
+    {clsCo clsCh clsCn : nbe.Class} {Ch Lval : CVal} (hL : WorldAgreesC W g K L)
+    (hchK : W.Known W.known.char_ ch)
+    (hcoK : W.Known W.known.list_cons co)
+    (hcnK : W.Known W.known.char_of_nat cn)
+    (hChOr : Ch = .neutral (.const cn List.nil clsCn) (.nat c.toNat :: List.nil) ∨
+      (W.known.nat_succ = some cn ∧ Ch = .nat (c.toNat + 1)))
+    (hTailLit : ∀ t : Expr L.ζ L.ps.length 0, litL L.E L.B cs = some t → RepC W L Γ ρ Lval t.wkClosed)
+    (t : Expr L.ζ L.ps.length 0) (ht : litL L.E L.B (c :: cs) = some t) :
+    RepC W L Γ ρ (.neutral (.const co (Lvl.zero :: List.nil) clsCo)
+      (.neutral (.const ch List.nil clsCh) List.nil :: Ch :: Lval :: List.nil)) t.wkClosed := by
+  unfold litL at ht
+  cases hcoL : litC L.E L.B (ℓ := L.ps.length) `List.cons (Level.zero :: List.nil) with
+  | none => simp [hcoL] at ht
+  | some cons_ =>
+    simp only [hcoL, Bind.bind, Option.bind] at ht
+    cases hchL : litC L.E L.B (ℓ := L.ps.length) `Char List.nil with
+    | none => simp [hchL] at ht
+    | some ch_ =>
+      simp only [hchL] at ht
+      cases hcnL : litC L.E L.B (ℓ := L.ps.length) `Char.ofNat List.nil with
+      | none => simp [hcnL] at ht
+      | some ofNat_ =>
+        simp only [hcnL] at ht
+        cases hnL : litN L.E L.B (ℓ := L.ps.length) c.toNat with
+        | none => simp [hnL] at ht
+        | some n_ =>
+          simp only [hnL] at ht
+          cases htlL : litL L.E L.B (ℓ := L.ps.length) cs with
+          | none => simp [htlL] at ht
+          | some tl_ =>
+            simp only [htlL, Pure.pure, Option.some.injEq] at ht
+            subst ht
+            have htlRep := hTailLit tl_ htlL
+            unfold litC at hcoL hchL hcnL
+            cases hsupCo : L.B.support `List.cons with
+            | none => simp [hsupCo] at hcoL
+            | some occCo =>
+              simp only [hsupCo, Bind.bind, Option.bind] at hcoL
+              cases hcoCo : L.B.coord occCo with
+              | none => simp [hcoCo] at hcoL
+              | some rcCo =>
+                simp only [hcoCo] at hcoL
+                cases hsupCh : L.B.support `Char with
+                | none => simp [hsupCh] at hchL
+                | some occCh =>
+                  simp only [hsupCh, Bind.bind, Option.bind] at hchL
+                  cases hcoCh : L.B.coord occCh with
+                  | none => simp [hcoCh] at hchL
+                  | some rcCh =>
+                    simp only [hcoCh] at hchL
+                    cases hsupCn : L.B.support `Char.ofNat with
+                    | none => simp [hsupCn] at hcnL
+                    | some occCn =>
+                      simp only [hsupCn, Bind.bind, Option.bind] at hcnL
+                      cases hcoCn : L.B.coord occCn with
+                      | none => simp [hcoCn] at hcnL
+                      | some rcCn =>
+                        simp only [hcoCn] at hcnL
+                        have hresCo := resolve_of_support hL fixed_mem_list_cons hL.knownMatch.list_cons hcoK.1 hsupCo
+                        have hresCh := resolve_of_support hL fixed_mem_char hL.knownMatch.char_ hchK.1 hsupCh
+                        have hresCn := resolve_of_support hL fixed_mem_char_of_nat hL.knownMatch.char_of_nat hcnK.1 hsupCn
+                        have hChRep : RepC W L Γ ρ Ch (Expr.app ofNat_ n_).wkClosed := by
+                          rcases hChOr with rfl | ⟨hsuccEq, rfl⟩
+                          · simpa [Expr.wkClosed] using
+                              repC_neutral_one (CHeadRep.const hresCn hcoCn .nil hcnL) (RepC.nat hnL)
+                          · have hsupSucc : L.B.support `Nat.succ = some occCn := by
+                              obtain ⟨dCn, hdCn, hdsCn⟩ := hL.resolveSafe cn occCn hresCn
+                              obtain ⟨occ', hres', hsup'⟩ :=
+                                resolve_known_safe hL fixed_mem_nat_succ hL.knownMatch.nat_succ hsuccEq hdCn hdsCn
+                              rw [hresCn] at hres'; cases hres'; exact hsup'
+                            have hlitSucc : litN L.E L.B (ℓ := L.ps.length) (c.toNat + 1) = some (.app ofNat_ n_) := by
+                              simp [litN, litC, hsupSucc, hcoCn, hcnL, hnL]
+                            exact RepC.nat hlitSucc
+                        simpa [Expr.wkClosed] using
+                          repC_neutral_three
+                            (CHeadRep.const hresCo hcoCo (List.Forall₂.cons LvlDenotes.zero .nil) hcoL)
+                            (repC_neutral_nil (CHeadRep.const hresCh hcoCh .nil hchL))
+                            hChRep htlRep
 
 theorem sound_strCons {W : World} {g : GenContextC} {Δ : Ctx}
     {check : Bool} {c : Char} {cs : List Char} {ch co cn : Std.U32}
@@ -849,75 +928,7 @@ theorem sound_strCons {W : World} {g : GenContextC} {Δ : Ctx}
                             (RepC.nat (k := c.toNat + 1) (t := .app s_ n_) (by simp [litN, hsL, hnL]))
                             htlRep
                       · simpa [applyArgs, Expr.wkClosed] using hr'Ty
-  · intro t ht
-    unfold litL at ht
-    cases hcoL : litC L.E L.B (ℓ := L.ps.length) `List.cons (Level.zero :: List.nil) with
-    | none => simp [hcoL] at ht
-    | some cons_ =>
-      simp only [hcoL, Bind.bind, Option.bind] at ht
-      cases hchL : litC L.E L.B (ℓ := L.ps.length) `Char List.nil with
-      | none => simp [hchL] at ht
-      | some ch_ =>
-        simp only [hchL] at ht
-        cases hcnL : litC L.E L.B (ℓ := L.ps.length) `Char.ofNat List.nil with
-        | none => simp [hcnL] at ht
-        | some ofNat_ =>
-          simp only [hcnL] at ht
-          cases hnL : litN L.E L.B (ℓ := L.ps.length) c.toNat with
-          | none => simp [hnL] at ht
-          | some n_ =>
-            simp only [hnL] at ht
-            cases htlL : litL L.E L.B (ℓ := L.ps.length) cs with
-            | none => simp [htlL] at ht
-            | some tl_ =>
-              simp only [htlL, Pure.pure, Option.some.injEq] at ht
-              subst ht
-              have htlRep := hTailLit tl_ htlL
-              unfold litC at hcoL hchL hcnL
-              cases hsupCo : L.B.support `List.cons with
-              | none => simp [hsupCo] at hcoL
-              | some occCo =>
-                simp only [hsupCo, Bind.bind, Option.bind] at hcoL
-                cases hcoCo : L.B.coord occCo with
-                | none => simp [hcoCo] at hcoL
-                | some rcCo =>
-                  simp only [hcoCo] at hcoL
-                  cases hsupCh : L.B.support `Char with
-                  | none => simp [hsupCh] at hchL
-                  | some occCh =>
-                    simp only [hsupCh, Bind.bind, Option.bind] at hchL
-                    cases hcoCh : L.B.coord occCh with
-                    | none => simp [hcoCh] at hchL
-                    | some rcCh =>
-                      simp only [hcoCh] at hchL
-                      cases hsupCn : L.B.support `Char.ofNat with
-                      | none => simp [hsupCn] at hcnL
-                      | some occCn =>
-                        simp only [hsupCn, Bind.bind, Option.bind] at hcnL
-                        cases hcoCn : L.B.coord occCn with
-                        | none => simp [hcoCn] at hcnL
-                        | some rcCn =>
-                          simp only [hcoCn] at hcnL
-                          have hresCo := resolve_of_support hL fixed_mem_list_cons hL.knownMatch.list_cons hcoK.1 hsupCo
-                          have hresCh := resolve_of_support hL fixed_mem_char hL.knownMatch.char_ hchK.1 hsupCh
-                          have hresCn := resolve_of_support hL fixed_mem_char_of_nat hL.knownMatch.char_of_nat hcnK.1 hsupCn
-                          have hChRep : RepC W L Γ ρ Ch (Expr.app ofNat_ n_).wkClosed := by
-                            rcases hChOr with rfl | ⟨hsuccEq, rfl⟩
-                            · simpa [Expr.wkClosed] using
-                                repC_neutral_one (CHeadRep.const hresCn hcoCn .nil hcnL) (RepC.nat hnL)
-                            · have hsupSucc : L.B.support `Nat.succ = some occCn := by
-                                obtain ⟨dCn, hdCn, hdsCn⟩ := hL.resolveSafe cn occCn hresCn
-                                obtain ⟨occ', hres', hsup'⟩ :=
-                                  resolve_known_safe hL fixed_mem_nat_succ hL.knownMatch.nat_succ hsuccEq hdCn hdsCn
-                                rw [hresCn] at hres'; cases hres'; exact hsup'
-                              have hlitSucc : litN L.E L.B (ℓ := L.ps.length) (c.toNat + 1) = some (.app ofNat_ n_) := by
-                                simp [litN, litC, hsupSucc, hcoCn, hcnL, hnL]
-                              exact RepC.nat hlitSucc
-                          simpa [Expr.wkClosed] using
-                            repC_neutral_three
-                              (CHeadRep.const hresCo hcoCo (List.Forall₂.cons LvlDenotes.zero .nil) hcoL)
-                              (repC_neutral_nil (CHeadRep.const hresCh hcoCh .nil hchL))
-                              hChRep htlRep
+  · exact strCons_lit hL hchK hcoK hcnK hChOr hTailLit
 
 /-! ### 4. `strCtor` -/
 

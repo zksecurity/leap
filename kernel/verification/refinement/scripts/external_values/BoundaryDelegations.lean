@@ -83,4 +83,16 @@ theorem catch_worker {S O R F : Type} (inst : core.ops.function.FnOnce F (S × O
 
 theorem path_as_ref (p : std.path.Path) : std.path.Path.Insts.CoreConvertAsRefPath.as_ref p = ok p := rfl
 
+
+theorem cancel_token_poll (t : limits.CancelToken) :
+    limits.CancelToken.poll t =
+      (do let b ← core.sync.atomic.AtomicBoolAlign1U8.load t.flag core.sync.atomic.Ordering.Relaxed
+          ok (b, t)) := rfl
+
+theorem declaring_limits_copy :
+    limits.DECLARING.limitsCopy = { cloneInst := { clone := fun l => ok l } } := rfl
+
+theorem into_inner_error_into_error {W : Type} (e : alloc.io.buffered.IntoInnerError W) :
+    alloc.io.buffered.IntoInnerError.into_error e = ok e.error := rfl
+
 end BoundaryDelegations

@@ -134,7 +134,10 @@ theorem uniqTy_at {n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) ℓ 0 n} (hΓ
   obtain ⟨l, hE⟩ := (Defeq.uniqTy hE₀ hΓ' h₁' h₂').sort_uniq hE₀ hΓ'
   have hback := back hΓ (oΓ.mono fun x hx => by simp [hx]) (o₁.mono fun x hx => by simp [hx])
     (o₂.mono fun x hx => by simp [hx]) (t := .sort l) trivial
-    (by simpa [slotInterp, Level.inst_id] using hE)
+    (by
+      rw [show slotInterp Level.param sl (.sort l : Expr (ζ₀.snoc (.inductive ι)) ℓ n) = .sort l from
+        congrArg Expr.sort (Level.inst_id l)]
+      exact hE)
   have r₁ := (slots_back hQ hHead hT₁).2
   have r₂ := (slots_back hQ hHead hT₂).1
   exact .tail (.tail (.single ⟨_, r₁⟩) ⟨_, hback⟩) ⟨_, r₂⟩

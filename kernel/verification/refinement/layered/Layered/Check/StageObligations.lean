@@ -144,11 +144,6 @@ theorem PackageCapture.knownOK {entry : parse.Input} {checks : nbe.Store} (p : P
     KnownOK entry.env p.ctx p.ctx.known :=
   (p.resolutions cache).knownOK
 
-/-- A capture whose context shares the generation of the entry's cached context returns that context. -/
-theorem PackageCapture.same_of_generation {entry : parse.Input} {checks : nbe.Store} (p : PackageCapture entry checks)
-    (cache : CachedContextOK entry) (hg : entry.context.generation = p.ctx.generation) : p.ctx = entry.context :=
-  p.ctx_eq
-
 /-- The verdict map of the previous checker is justified at a stage checker when the stage context's
 known constants are its key. -/
 theorem PackageCapture.nativeOld {entry : parse.Input} {checks : nbe.Store} (p : PackageCapture entry checks) {ck : check.Checker}
@@ -166,10 +161,10 @@ theorem PackageCapture.nativeOld {entry : parse.Input} {checks : nbe.Store} (p :
   exact valid.nativeOK_for
 
 /-- A continuing checker over a store whose key is the context's known constants keeps its verdict map. -/
-theorem checker_continuing_store {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
+theorem checker_continuing_store {cfg : limits.Config} {t : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ : Bool} {ck : check.Checker}
     {locals : alloc.vec.Vec (U32 × Option U32)} {lbs : alloc.vec.Vec (U32 × U32)}
-    (h : check.Checker.continuing t ev ctx s params unsafe_ locals lbs = Result.ok ck)
+    (h : check.Checker.continuing cfg t ev ctx s params unsafe_ locals lbs = Result.ok ck)
     (hk : nbe.Known.new ev ctx = Result.ok s.verdict_known) :
     ck.en.s.native = s.native ∧ ck.en.s.verdict_known = s.verdict_known := by
   unfold check.Checker.continuing at h

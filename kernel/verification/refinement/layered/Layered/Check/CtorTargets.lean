@@ -21,10 +21,11 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele ExprDenotes liftFree
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext ExprDenotes liftFree
     denoteCoord litC litN litL litS fixedSpellings arenaCell UnivDenotes termCell)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv SubstEquiv)
 
 namespace Layered.Check
 
@@ -73,7 +74,7 @@ theorem frameSub_len {ζ : Sigs} {ℓ : Nat} {bs : List Bool} {len n : Nat} {sub
   | keep _ ih => simp [ih]
   | skip _ ih => simp [ih]
 
-theorem localTele_exists {ζ : Sigs} {ℓ : Nat} : ∀ len : Nat, ∃ m, Nonempty (LocalTele ζ ℓ len m)
+theorem localTele_exists {ζ : Sigs} {ℓ : Nat} : ∀ len : Nat, ∃ m, Nonempty (Leap.EndStatement.LocalContext ζ ℓ len m)
   | 0 => ⟨0, ⟨.nil⟩⟩
   | len + 1 => by
     obtain ⟨m, ⟨Ξ⟩⟩ := localTele_exists (ζ := ζ) (ℓ := ℓ) len
@@ -92,7 +93,7 @@ def CtorRigidMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀
   ∀ (rc : RawTerm), RawTermDenotes nodes ct.d.ty rc →
   (∀ (p : Nat) (hp : p < np) (ra rb : RawTerm), rawPiPeel rc p = some (.pi ra rb) →
     ∀ (x : U32), RawTermDenotes nodes x ra →
-    ∀ {len n : Nat} (Ξ : LocalTele ζ₀ ps.length len n) (sub : Subst ζ₀ ps.length len n),
+    ∀ {len n : Nat} (Ξ : Leap.EndStatement.LocalContext ζ₀ ps.length len n) (sub : Subst ζ₀ ps.length len n),
       FrameSub (keepBits np sh p) sub → ∀ (hn : p = n) (Γ : Metalean.Ctx ζ₀ ps.length 0 n),
       CtxEquiv E₀ Ξ.toCtx Γ → SubstEquiv E₀ Γ sub Ξ.letSubst →
       CtxEquiv E₀ Γ (splitTele0 (p := n) (q := np - n) ((ctxRecast hnl hnp I.params).castEnd (by omega))).1 →
@@ -101,7 +102,7 @@ def CtorRigidMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀
   (∀ (p : Nat) (ra rb : RawTerm) (k : Fin (ι.ctors s c).nfields), rawPiPeel rc p = some (.pi ra rb) →
     np ≤ p → sh[p - np]? = some none → (sh.take (p - np)).countP (·.isNone) = k.val →
     ∀ (x : U32), RawTermDenotes nodes x ra →
-    ∀ {len n : Nat} (Ξ : LocalTele ζ₀ ps.length len n) (sub : Subst ζ₀ ps.length len n),
+    ∀ {len n : Nat} (Ξ : Leap.EndStatement.LocalContext ζ₀ ps.length len n) (sub : Subst ζ₀ ps.length len n),
       FrameSub (keepBits np sh p) sub → ∀ (hkf : ι.nparams + k.val = n) (Γ : Metalean.Ctx ζ₀ ps.length 0 n),
       CtxEquiv E₀ Ξ.toCtx Γ → SubstEquiv E₀ Γ sub Ξ.letSubst →
       CtxEquiv E₀ Γ (ctxRecast hnl hkf (I.params ++ (I.ctors s c).ordinaryTeleAux k.val k.isLt.le)) →
@@ -111,7 +112,7 @@ def CtorRigidMatch {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre : punitEnv.as ⟶ E₀
     (RawTerm.spine rbody).2.length = ι.nparams + ι.nindices s ∧
     ∀ (j : Nat) (hj : j < (RawTerm.spine rbody).2.length) (x : U32),
       RawTermDenotes nodes x ((RawTerm.spine rbody).2[j]) →
-    ∀ {len n : Nat} (Ξ : LocalTele ζ₀ ps.length len n) (sub : Subst ζ₀ ps.length len n),
+    ∀ {len n : Nat} (Ξ : Leap.EndStatement.LocalContext ζ₀ ps.length len n) (sub : Subst ζ₀ ps.length len n),
       FrameSub (keepBits np sh (np + sh.length)) sub → ∀ (hn : ι.nparams + (ι.ctors s c).nfields = n)
       (Γ : Metalean.Ctx ζ₀ ps.length 0 n),
       CtxEquiv E₀ Ξ.toCtx Γ → SubstEquiv E₀ Γ sub Ξ.letSubst →
@@ -195,7 +196,7 @@ theorem ctorStep_field_shape {rows : U32 → Option env.Decl} {W : World} {T : L
     ∃ o, s'.2.2.val = s.2.2.val ++ [o] := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, harg⟩ := h
   obtain ⟨-, -, -, -, -, hpos⟩ := harg.2 hnp
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hcase⟩ := hpos rfl
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hcase⟩ := hpos rfl
   rcases hcase with ⟨-, hsh, -⟩ | ⟨_, _, _, _, _, -, hsh, -, -, -, -⟩
   · exact ⟨_, hsh⟩
   · exact ⟨_, hsh⟩
@@ -216,14 +217,6 @@ theorem ctorStep_locals {rows : U32 → Option env.Decl} {W : World} {T : LocalT
     s'.1.length = s.1.length + 1 := by
   obtain ⟨_, q, _, _, h1, _⟩ := h
   rw [h1]; simp
-
-/-- A raw Π node's reading decomposes into its domain's and body's readings. -/
-theorem rawTermDenotes_pi_inv {nodes : Nat → Option expr_ast.Node} {e a b : U32} {r : RawTerm}
-    (hr : RawTermDenotes nodes e r) (hc : nodes e.val = some (.Pi a b)) :
-    ∃ ra rb, r = .pi ra rb ∧ RawTermDenotes nodes a ra ∧ RawTermDenotes nodes b rb := by
-  cases hr with
-  | pi hc' ha hb => rw [hc] at hc'; cases hc'; exact ⟨_, _, rfl, ha, hb⟩
-  | _ => rename_i hc'; rw [hc] at hc'; cases hc'
 
 /-- The parameters of a constructor walk end at the recast parameter telescope of `I`. -/
 theorem params_end_ctxEquiv {ζ : Sigs} {E : Env ζ} {ι : IndSig} {ℓ np m : Nat} (hnl : ι.nlevels = ℓ)
@@ -288,7 +281,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
   obtain ⟨hPar, hOrd, hTgt⟩ := hM rc hrcL
   let P' : Metalean.Ctx L.ζ L.ps.length 0 np.val := ctxRecast hnl hnp I.params
   let Q : CtorWalkState → U32 → (n len : Nat) → Metalean.Ctx L.ζ L.ps.length 0 n →
-      LocalTele L.ζ L.ps.length len n → (U32 → Option (Var len)) → Subst L.ζ L.ps.length len n → Prop :=
+      Leap.EndStatement.LocalContext L.ζ L.ps.length len n → (U32 → Option (Var len)) → Subst L.ζ L.ps.length len n → Prop :=
     fun st e n len Γ _ φ sub =>
       φ = (fun _ => none) ∧ st.2.2.val.length = st.1.length - np.val ∧
       FrameSub (keepBits np.val sF.2.2.val st.1.length) sub ∧
@@ -335,7 +328,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
             Γ hctx hsubEq hEqΓ
           exact ⟨e', he'⟩
       obtain ⟨e', he'⟩ := hden
-      exact cleanTerm_of_exprDenotes hnd₀ he' (fun _ _ h => by simp at h) hRes hStr)
+      exact cleanTerm_of_exprDenotes hnd₀ he' (fun _ _ h => by simp at h) hRes (fun _ => hStr))
     (hKeep := by
       intro st st' e' a b x xs' n len Γ Ξ φ sub d' D' lv hc hstep hrest hkeep hQ hctx hsubEq _ hdDen _ hDEq hdAlt
       obtain ⟨hφ, hlen, hfs, ⟨r, hr, hpeel⟩, hpre, hpost⟩ := hQ
@@ -466,7 +459,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ha
     have hj' : j < (RawTerm.spine rbody).2.length := by rw [← hargsR.length_eq]; exact hj
     obtain ⟨e₂, he₂, _⟩ := hTgtArgs j hj' _ (hargsR.get hj hj') ΞF subF hfsF hnF ΓF hctxF hsubEqF hΓI
-    exact cleanTerm_of_exprDenotes hnd₀ he₂ (fun _ _ h => by simp at h) hRes hStr
+    exact cleanTerm_of_exprDenotes hnd₀ he₂ (fun _ _ h => by simp at h) hRes (fun _ => hStr)
   -- the head's type reads as the former's type, the Π over `I`'s parameters and indices
   let Xs := ctxRecast hnl rfl (I.params ++ I.indices s)
   let Ph : Expr L.ζ L.ps.length nF → Prop := fun H =>
@@ -548,6 +541,5 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
     rw [← hti i (by omega)]
     exact hT
 
-#print axioms ctorTarget_idxWF
 
 end Layered.Check

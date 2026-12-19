@@ -1,7 +1,6 @@
 module
 
 public import LeapRefinement.Host.ArcCells
-public import LeapRefinement.Host.Claim
 
 /-! Typed cells for the pool task and worker result channels in checkers.rs. -/
 
@@ -70,7 +69,6 @@ abbrev ArenaVector.Element : ArenaVector → Type
 inductive WorkerCell : IdKind → Type where
   | fifo (type : MessageKind) : WorkerCell .channel
   | endpoint (type : MessageKind) (role : EndRole) : WorkerCell .endpoint
-  | interval : WorkerCell .mutex
   | progress : WorkerCell .slot
   | threadLocal : WorkerCell .lane
   | restoreLimits : WorkerCell .scope
@@ -81,7 +79,6 @@ inductive WorkerCell : IdKind → Type where
 def WorkerCell.Value (p : Nat) : {k : IdKind} → WorkerCell k → Type
   | _, .fifo kind => Channel p kind.Msg
   | _, .endpoint .. => ResourceId p .channel
-  | _, .interval => Mutex p WorkInterval
   | _, .progress => ResourceId p .invocation × parse.Progress
   | _, .threadLocal => ThreadLocal p
   | _, .restoreLimits => LimitsGuard p

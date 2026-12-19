@@ -20,17 +20,17 @@ pub(crate) fn check_rejection_values() {
 }
 
 pub(crate) fn loaded_probe_section(backing: Backing, range: std::ops::Range<usize>) -> Data {
-    Data::Loaded(Mapped(backing), range)
+    Data::Loaded(Mapped::new(backing), range)
 }
 
 pub(crate) fn check_stable_backing() {
     let source = vec![3u8, 0, 0xff, 9];
     let shared: Backing = Arc::new(source.clone());
     let backing = Mapped::new(shared.clone());
-    assert!(Arc::ptr_eq(&backing.0, &shared));
+    assert_eq!(backing.read().as_ptr(), (*shared).as_ref().as_ptr());
     let (observed, _) = observe(&backing);
     let cloned = backing.clone();
-    assert!(Arc::ptr_eq(&backing.0, &cloned.0));
+    assert_eq!(backing.read().as_ptr(), cloned.read().as_ptr());
     assert_eq!(observed, source.as_slice());
     for carrier in [&backing, &cloned] {
         assert_eq!(mapped_bytes(carrier), observed);

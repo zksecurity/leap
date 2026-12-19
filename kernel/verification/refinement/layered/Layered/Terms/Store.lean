@@ -1,5 +1,6 @@
 import Layered.Terms.Cache
 import Layered.Terms.Meta
+import Layered.Terms.Hints
 
 /-!
 # The Term Store Invariant (`scope_backend::Storage`)
@@ -94,6 +95,7 @@ structure StoreOK (L : verified_arena.Arena level_ast.Univ) (s : scope_backend.S
   substs : SubstOK s
   blocks : BlockOK s
   values : ValuesOK s
+  hints : HintChainsOK s
 
 theorem SubstOK.mono {s s' : scope_backend.Storage} (h : SubstOK s) (hx : TermArenasExtend s s')
     (hc : s'.subst_cache = s.subst_cache) : SubstOK s' := fun e v d r hh => by
@@ -241,6 +243,7 @@ theorem free_variable_store_ok {L : verified_arena.Arena level_ast.Univ}
     {s s' : scope_backend.Storage} {var i : U32} (hok : StoreOK L s)
     (h : scope_backend.Storage.free_variable s var = ok (some i, s')) :
     StoreOK L s' ∧ TermArenasExtend s s' := by
+  have hkh := free_variable_hints h
   obtain ⟨hterms, hx⟩ := free_variable_ok hok.terms h
   obtain ⟨-, -, ⟨old, hold, hsame⟩, hnew⟩ := free_variable_spec hok.terms.store h
   have hcellNew : termCell s' i.val = some (.Free var) := by
@@ -298,8 +301,11 @@ theorem free_variable_store_ok {L : verified_arena.Arena level_ast.Univ}
       cases Result.ok_injective hs1
       cases Result.ok_injective hsm
     obtain ⟨hc, hsub, habs, hblk, hval⟩ := free_variable_miss h
+    have hlenLe : termLen s ≤ termLen s' :=
+      arenaLen_le_of_extends_wf hok.terms.store.packed hterms.store.packed hx.packed
     refine ⟨⟨hterms, ⟨?_, ?_⟩, hok.abstracts.mono hx habs, hok.substs.mono hx hsub,
-      hok.blocks.mono hx hblk hval, hok.values.mono hx hval⟩, hx⟩
+      hok.blocks.mono hx hblk hval, hok.values.mono hx hval,
+      hok.hints.of_arenas_extend hx hlenLe hkh.1 hkh.2⟩, hx⟩
     · intro v idx hh
       rcases cache_insert_has hc hh with ⟨rfl, _, _, rfl⟩ | hold
       · exact hcellNew
@@ -337,7 +343,7 @@ theorem storage_node_store_ok {L : verified_arena.Arena level_ast.Univ}
   obtain ⟨-, -, ⟨old, hold, hsame⟩, hnew⟩ := storage_node_spec hok.terms.store h
   refine ⟨⟨hterms, ⟨fun v idx hh => ?_, fun e v he => ?_⟩, hok.abstracts.mono hx hk.2.2.1,
     hok.substs.mono hx hk.2.1, hok.blocks.mono hx hk.2.2.2.1 hk.2.2.2.2,
-    hok.values.mono hx hk.2.2.2.2⟩, hx⟩
+    hok.values.mono hx hk.2.2.2.2, storage_node_hints hok.terms.store hok.hints h⟩, hx⟩
   · rw [hk.1] at hh
     exact hx.cells _ _ (hok.freeNames.sound v idx hh)
   · rw [hk.1]
@@ -357,6 +363,5 @@ theorem storage_node_store_ok {L : verified_arena.Arena level_ast.Univ}
       | Free w => exact hnf w rfl
       | _ => simp [NodeSame] at hsame
 
-#print axioms storage_node_store_ok
 
 end Layered.Terms

@@ -61,143 +61,6 @@ partial def ensureForall {n : Nat} {Γ : Ctx ζ ℓ 0 n}
   let ⟨.forallE t₁ t', hred⟩ ← whnfType hE hΓ t hty.regular | throw (.reject .notForall)
   pure ⟨t₁, t', hred.conv hty⟩
 
-partial def infer (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[Γ] ⊢ ok) :
-    (e : Expr ζ ℓ n) → Except Failure {t : Expr ζ ℓ n // E[Γ] ⊢ e : t}
-  | .var v => pure ⟨Γ.get v, hΓ.var v⟩
-  | .sort l => pure ⟨.sort (.succ l), .sortDF⟩
-  | .const η ls =>
-    pure ⟨(E.get η).constType{ls}.wkClosed,
-      have ⟨_, htype⟩ := (hE.constEntryWF η).constType (Γ := Γ) ls
-      .constDF htype⟩
-  | .ind η s ls ps is => do
-    have hB := hE.inductiveWF η
-    let ⟨hps⟩ ← Fin.sequenceLtM fun p hlt =>
-      checkAgainst hE hΓ (ps p) ((E.get η).block.paramType ls ps p)
-        (hB.paramType_isType p hlt)
-    let ⟨his⟩ ← Fin.sequenceLtM fun i hlt =>
-      checkAgainst hE hΓ (is i) ((E.get η).block.indexType ls s ps is i)
-        (hB.indexType_isType i hΓ hps hlt)
-    pure ⟨.sort (E.get η).block.level{ls},
-      .indDF hps his⟩
-  | .ctor η s c ls ps fds recFds => do
-    have hB := hE.inductiveWF η
-    let ⟨hps⟩ ← Fin.sequenceLtM fun p hlt =>
-      checkAgainst hE hΓ (ps p) ((E.get η).block.paramType ls ps p)
-        (hB.paramType_isType p hlt)
-    let ⟨hfds⟩ ← Fin.sequenceLtM fun f hlt =>
-      checkAgainst hE hΓ (fds f)
-        (((E.get η).block.ctors s c).ordinaryFieldExpr ls ps fds f)
-        ⟨_, (hB.ordinaryFieldExpr_congr s c f hps hlt).left⟩
-    let ⟨hrecFds⟩ ← Fin.sequenceM fun f =>
-      checkAgainst hE hΓ (recFds f)
-        (((E.get η).block.ctors s c).recursiveFieldExpr (E.get η).block η ls ps fds f)
-        (hB.recursiveFieldExpr s c f hΓ hps hfds)
-    pure ⟨.ind η s ls ps fun index => ((E.get η).block.ctors s c).targetIndex ls ps fds index,
-      .ctorDF hps hfds hrecFds
-        (fun f => hB.ordinaryFieldExpr_congr s c f hps (fun g _ => hfds g))
-        (fun f => (hB.recursiveFieldExpr_congr s c f hps hfds).choose_spec)
-        (hB.ctorType s c hps hfds)⟩
-  | .recr η s ls l ps ms mins is maj => do
-    let ⟨hrec⟩ ← guardProofOr ((E.get η).block.RecAllowed ls l) (.reject .recursorLevel)
-    have hB := hE.inductiveWF η
-    let ⟨hps⟩ ← Fin.sequenceLtM fun p hlt =>
-      checkAgainst hE hΓ (ps p) ((E.get η).block.paramType ls ps p)
-        (hB.paramType_isType p hlt)
-    let ⟨hmsL⟩ ← Fin.sequenceM fun t =>
-      checkAgainst hE hΓ (ms (.inl t)) (E.allMotiveType η ls ps l (.inl t))
-        (hB.allMotiveType_congr (.inl t) hΓ hps).left
-    let ⟨hmsR⟩ ← Fin.sequenceM fun a =>
-      checkAgainst hE hΓ (ms (.inr a)) (E.allMotiveType η ls ps l (.inr a))
-        (hB.allMotiveType_congr (.inr a) hΓ hps).left
-    have hms : ∀ t, E[Γ] ⊢ ms t : E.allMotiveType η ls ps l t
-      | .inl t => hmsL t
-      | .inr a => hmsR a
-    let ⟨hminsL⟩ ← Fin.sequenceM fun t => Fin.sequenceM fun c =>
-      checkAgainst hE hΓ (mins (.inl t) c) (E.allCaseFnType η ls ps ms (.inl t) c)
-        (hB.allCaseFnType_congr (.inl t) c hΓ hps hms).left
-    let ⟨hminsR⟩ ← Fin.sequenceM fun a => Fin.sequenceM fun c =>
-      checkAgainst hE hΓ (mins (.inr a) c) (E.allCaseFnType η ls ps ms (.inr a) c)
-        (hB.allCaseFnType_congr (.inr a) c hΓ hps hms).left
-    have hmins : ∀ t c, E[Γ] ⊢ mins t c : E.allCaseFnType η ls ps ms t c
-      | .inl t, c => hminsL t c
-      | .inr a, c => hminsR a c
-    let ⟨his⟩ ← Fin.sequenceLtM fun i hlt =>
-      checkAgainst hE hΓ (is i) (E.allIndexType η ls s ps is i)
-        (hB.allIndexType_isType s i hΓ hps hlt)
-    let ⟨hmaj⟩ ← checkAgainst hE hΓ maj ((E.get η).block.sortType η s ls ps is)
-      ⟨_, (hB.sortType_congr s hps his).left⟩
-    pure ⟨Inductive.motiveResult (ms s) is maj,
-      .recrDF hrec hps hms hmins his hmaj
-        (hB.motiveResult_congr s hΓ hps (hms s) his hmaj)⟩
-  | .quot _ l α r => do
-    let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l) ⟨_, .sortDF⟩
-    let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
-    pure ⟨.sort l, .quotDF hα hr⟩
-  | .quotMk η l α r e => do
-    let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l) ⟨_, .sortDF⟩
-    let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
-    let ⟨he⟩ ← checkAgainst hE hΓ e α ⟨_, hα⟩
-    pure ⟨.quot η l α r, .quotMkDF hα hr he⟩
-  | .quotLift η l₁ l₂ α r β f h a => do
-    let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l₁) ⟨_, .sortDF⟩
-    let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
-    let ⟨hβ⟩ ← checkAgainst hE hΓ β (.sort l₂) ⟨_, .sortDF⟩
-    have hβwk : E[Γ.snoc α] ⊢ β.wk : .sort l₂ := hβ.wk α
-    let ⟨hf⟩ ← checkAgainst hE hΓ f (.forallE α β.wk) ⟨_, .forallEDF hα hβwk hβwk⟩
-    let ⟨hcompat⟩ ← checkAgainst hE hΓ h (Quot.compatType (E.get η).eqHead l₂ α r β f)
-      (Quot.compatType_isType (hE.eqBlock η) hα hr hβ hf)
-    let ⟨ha⟩ ← checkAgainst hE hΓ a (.quot η l₁ α r) ⟨_, .quotDF hα hr⟩
-    pure ⟨β, .quotLiftDF hα hr hβ hf hcompat ha⟩
-  | .quotInd η l α r β f e => do
-    let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l) ⟨_, .sortDF⟩
-    let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
-    let ⟨hβ⟩ ← checkAgainst hE hΓ β (Quot.motiveType η l α r) (Quot.motiveType_isType hα hr)
-    let ⟨hf⟩ ← checkAgainst hE hΓ f (Quot.minorType η l α r β)
-      (Quot.minorType_isType hα hr hβ)
-    let ⟨he⟩ ← checkAgainst hE hΓ e (.quot η l α r) ⟨_, .quotDF hα hr⟩
-    pure ⟨.app β e, .quotIndDF hα hr hβ hf he
-      (.appDF (.quotDF hα.left hr.left) .sortDF hβ he .sortDF)⟩
-  | .app e e₁ => do
-    let ⟨_, hfn⟩ ← infer hE hΓ e
-    let ⟨t, t', hpi⟩ ← ensureForall hE hΓ hfn
-    let ⟨t₁, harg⟩ ← infer hE hΓ e₁
-    have hinv : E[Γ] ⊢ t typ ∧ E[Γ.snoc t] ⊢ t' typ :=
-      have ⟨_, hty⟩ := hpi.regular
-      hty.forallE_inv
-    let ⟨hconv⟩ ← checkTypeEq hE hΓ t₁ t harg.regular hinv.1
-    pure ⟨t'.inst e₁, (by
-      have ⟨⟨_, ht⟩, ⟨_, ht'⟩⟩ := hinv
-      exact .appDF ht ht' hpi (hconv.conv harg) (ht'.inst_congr (hconv.conv harg)))⟩
-  | .lam t e' => do
-    let ⟨l, ht⟩ ← checkIsType hE hΓ t
-    let ⟨t', he'⟩ ← infer hE (hΓ.snoc ⟨l, ht⟩) e'
-    pure ⟨.forallE t t',
-      have ⟨_, ht'⟩ := he'.regular
-      .lamDF ht ht' ht' he' he'⟩
-  | .forallE t t' => do
-    let ⟨l, ht⟩ ← checkIsType hE hΓ t
-    let ⟨l₁, ht'⟩ ← checkIsType hE (hΓ.snoc ⟨l, ht⟩) t'
-    pure ⟨.sort (.imax l l₁), .forallEDF ht ht' ht'⟩
-  | .letE t v e' => do
-    let ⟨l, ht⟩ ← checkIsType hE hΓ t
-    let ⟨hv⟩ ← checkAgainst hE hΓ v t ⟨l, ht⟩
-    let ⟨r, hb⟩ ← infer hE hΓ (e'.inst v)
-    pure ⟨r,
-      have ⟨_, hr⟩ := hb.regular
-      (Defeq.zeta ht hv hr hb).left⟩
-
-partial def checkIsType (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n}
-    (hΓ : E[Γ] ⊢ ok) (t : Expr ζ ℓ n) :
-    Except Failure {l : Level ℓ // E[Γ] ⊢ t : .sort l} := do
-  let ⟨_, hts⟩ ← infer hE hΓ t
-  ensureSort hE hΓ hts
-
-partial def checkAgainst (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[Γ] ⊢ ok)
-    (e t₁ : Expr ζ ℓ n) (ht : E[Γ] ⊢ t₁ typ) : Except Failure (PLift (E[Γ] ⊢ e : t₁)) := do
-  let ⟨t₂, he⟩ ← infer hE hΓ e
-  let ⟨hconv⟩ ← checkTypeEq hE hΓ t₂ t₁ he.regular ht
-  pure ⟨hconv.conv he⟩
-
 partial def inferTyped (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[Γ] ⊢ ok) :
     (e : Expr ζ ℓ n) → (∃ t, E[Γ] ⊢ e : t) →
     Except Failure {t : Expr ζ ℓ n // E[Γ] ⊢ e : t}
@@ -652,6 +515,147 @@ partial def isDefEqCore (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[
       have ⟨⟨_, ht⟩, ⟨_, ht'⟩⟩ := hty.forallE_inv
       exact Defeq.retype hE hΓ (.appDF ht ht' hfeq haeq (ht'.inst_congr haeq)) he⟩
   | _, _ => fun _ _ => throw (.reject .notDefEq)
+
+end
+
+mutual
+
+partial def infer (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[Γ] ⊢ ok) :
+    (e : Expr ζ ℓ n) → Except Failure {t : Expr ζ ℓ n // E[Γ] ⊢ e : t}
+  | .var v => pure ⟨Γ.get v, hΓ.var v⟩
+  | .sort l => pure ⟨.sort (.succ l), .sortDF⟩
+  | .const η ls =>
+    pure ⟨(E.get η).constType{ls}.wkClosed,
+      have ⟨_, htype⟩ := (hE.constEntryWF η).constType (Γ := Γ) ls
+      .constDF htype⟩
+  | .ind η s ls ps is => do
+    have hB := hE.inductiveWF η
+    let ⟨hps⟩ ← Fin.sequenceLtM fun p hlt =>
+      checkAgainst hE hΓ (ps p) ((E.get η).block.paramType ls ps p)
+        (hB.paramType_isType p hlt)
+    let ⟨his⟩ ← Fin.sequenceLtM fun i hlt =>
+      checkAgainst hE hΓ (is i) ((E.get η).block.indexType ls s ps is i)
+        (hB.indexType_isType i hΓ hps hlt)
+    pure ⟨.sort (E.get η).block.level{ls},
+      .indDF hps his⟩
+  | .ctor η s c ls ps fds recFds => do
+    have hB := hE.inductiveWF η
+    let ⟨hps⟩ ← Fin.sequenceLtM fun p hlt =>
+      checkAgainst hE hΓ (ps p) ((E.get η).block.paramType ls ps p)
+        (hB.paramType_isType p hlt)
+    let ⟨hfds⟩ ← Fin.sequenceLtM fun f hlt =>
+      checkAgainst hE hΓ (fds f)
+        (((E.get η).block.ctors s c).ordinaryFieldExpr ls ps fds f)
+        ⟨_, (hB.ordinaryFieldExpr_congr s c f hps hlt).left⟩
+    let ⟨hrecFds⟩ ← Fin.sequenceM fun f =>
+      checkAgainst hE hΓ (recFds f)
+        (((E.get η).block.ctors s c).recursiveFieldExpr (E.get η).block η ls ps fds f)
+        (hB.recursiveFieldExpr s c f hΓ hps hfds)
+    pure ⟨.ind η s ls ps fun index => ((E.get η).block.ctors s c).targetIndex ls ps fds index,
+      .ctorDF hps hfds hrecFds
+        (fun f => hB.ordinaryFieldExpr_congr s c f hps (fun g _ => hfds g))
+        (fun f => (hB.recursiveFieldExpr_congr s c f hps hfds).choose_spec)
+        (hB.ctorType s c hps hfds)⟩
+  | .recr η s ls l ps ms mins is maj => do
+    let ⟨hrec⟩ ← guardProofOr ((E.get η).block.RecAllowed ls l) (.reject .recursorLevel)
+    have hB := hE.inductiveWF η
+    let ⟨hps⟩ ← Fin.sequenceLtM fun p hlt =>
+      checkAgainst hE hΓ (ps p) ((E.get η).block.paramType ls ps p)
+        (hB.paramType_isType p hlt)
+    let ⟨hmsL⟩ ← Fin.sequenceM fun t =>
+      checkAgainst hE hΓ (ms (.inl t)) (E.allMotiveType η ls ps l (.inl t))
+        (hB.allMotiveType_congr (.inl t) hΓ hps).left
+    let ⟨hmsR⟩ ← Fin.sequenceM fun a =>
+      checkAgainst hE hΓ (ms (.inr a)) (E.allMotiveType η ls ps l (.inr a))
+        (hB.allMotiveType_congr (.inr a) hΓ hps).left
+    have hms : ∀ t, E[Γ] ⊢ ms t : E.allMotiveType η ls ps l t
+      | .inl t => hmsL t
+      | .inr a => hmsR a
+    let ⟨hminsL⟩ ← Fin.sequenceM fun t => Fin.sequenceM fun c =>
+      checkAgainst hE hΓ (mins (.inl t) c) (E.allCaseFnType η ls ps ms (.inl t) c)
+        (hB.allCaseFnType_congr (.inl t) c hΓ hps hms).left
+    let ⟨hminsR⟩ ← Fin.sequenceM fun a => Fin.sequenceM fun c =>
+      checkAgainst hE hΓ (mins (.inr a) c) (E.allCaseFnType η ls ps ms (.inr a) c)
+        (hB.allCaseFnType_congr (.inr a) c hΓ hps hms).left
+    have hmins : ∀ t c, E[Γ] ⊢ mins t c : E.allCaseFnType η ls ps ms t c
+      | .inl t, c => hminsL t c
+      | .inr a, c => hminsR a c
+    let ⟨his⟩ ← Fin.sequenceLtM fun i hlt =>
+      checkAgainst hE hΓ (is i) (E.allIndexType η ls s ps is i)
+        (hB.allIndexType_isType s i hΓ hps hlt)
+    let ⟨hmaj⟩ ← checkAgainst hE hΓ maj ((E.get η).block.sortType η s ls ps is)
+      ⟨_, (hB.sortType_congr s hps his).left⟩
+    pure ⟨Inductive.motiveResult (ms s) is maj,
+      .recrDF hrec hps hms hmins his hmaj
+        (hB.motiveResult_congr s hΓ hps (hms s) his hmaj)⟩
+  | .quot _ l α r => do
+    let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l) ⟨_, .sortDF⟩
+    let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
+    pure ⟨.sort l, .quotDF hα hr⟩
+  | .quotMk η l α r e => do
+    let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l) ⟨_, .sortDF⟩
+    let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
+    let ⟨he⟩ ← checkAgainst hE hΓ e α ⟨_, hα⟩
+    pure ⟨.quot η l α r, .quotMkDF hα hr he⟩
+  | .quotLift η l₁ l₂ α r β f h a => do
+    let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l₁) ⟨_, .sortDF⟩
+    let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
+    let ⟨hβ⟩ ← checkAgainst hE hΓ β (.sort l₂) ⟨_, .sortDF⟩
+    have hβwk : E[Γ.snoc α] ⊢ β.wk : .sort l₂ := hβ.wk α
+    let ⟨hf⟩ ← checkAgainst hE hΓ f (.forallE α β.wk) ⟨_, .forallEDF hα hβwk hβwk⟩
+    let ⟨hcompat⟩ ← checkAgainst hE hΓ h (Quot.compatType (E.get η).eqHead l₂ α r β f)
+      (Quot.compatType_isType (hE.eqBlock η) hα hr hβ hf)
+    let ⟨ha⟩ ← checkAgainst hE hΓ a (.quot η l₁ α r) ⟨_, .quotDF hα hr⟩
+    pure ⟨β, .quotLiftDF hα hr hβ hf hcompat ha⟩
+  | .quotInd η l α r β f e => do
+    let ⟨hα⟩ ← checkAgainst hE hΓ α (.sort l) ⟨_, .sortDF⟩
+    let ⟨hr⟩ ← checkAgainst hE hΓ r (Quot.relType α) ⟨_, Quot.relType_congr hα⟩
+    let ⟨hβ⟩ ← checkAgainst hE hΓ β (Quot.motiveType η l α r) (Quot.motiveType_isType hα hr)
+    let ⟨hf⟩ ← checkAgainst hE hΓ f (Quot.minorType η l α r β)
+      (Quot.minorType_isType hα hr hβ)
+    let ⟨he⟩ ← checkAgainst hE hΓ e (.quot η l α r) ⟨_, .quotDF hα hr⟩
+    pure ⟨.app β e, .quotIndDF hα hr hβ hf he
+      (.appDF (.quotDF hα.left hr.left) .sortDF hβ he .sortDF)⟩
+  | .app e e₁ => do
+    let ⟨_, hfn⟩ ← infer hE hΓ e
+    let ⟨t, t', hpi⟩ ← ensureForall hE hΓ hfn
+    let ⟨t₁, harg⟩ ← infer hE hΓ e₁
+    have hinv : E[Γ] ⊢ t typ ∧ E[Γ.snoc t] ⊢ t' typ :=
+      have ⟨_, hty⟩ := hpi.regular
+      hty.forallE_inv
+    let ⟨hconv⟩ ← checkTypeEq hE hΓ t₁ t harg.regular hinv.1
+    pure ⟨t'.inst e₁, (by
+      have ⟨⟨_, ht⟩, ⟨_, ht'⟩⟩ := hinv
+      exact .appDF ht ht' hpi (hconv.conv harg) (ht'.inst_congr (hconv.conv harg)))⟩
+  | .lam t e' => do
+    let ⟨l, ht⟩ ← checkIsType hE hΓ t
+    let ⟨t', he'⟩ ← infer hE (hΓ.snoc ⟨l, ht⟩) e'
+    pure ⟨.forallE t t',
+      have ⟨_, ht'⟩ := he'.regular
+      .lamDF ht ht' ht' he' he'⟩
+  | .forallE t t' => do
+    let ⟨l, ht⟩ ← checkIsType hE hΓ t
+    let ⟨l₁, ht'⟩ ← checkIsType hE (hΓ.snoc ⟨l, ht⟩) t'
+    pure ⟨.sort (.imax l l₁), .forallEDF ht ht' ht'⟩
+  | .letE t v e' => do
+    let ⟨l, ht⟩ ← checkIsType hE hΓ t
+    let ⟨hv⟩ ← checkAgainst hE hΓ v t ⟨l, ht⟩
+    let ⟨r, hb⟩ ← infer hE hΓ (e'.inst v)
+    pure ⟨r,
+      have ⟨_, hr⟩ := hb.regular
+      (Defeq.zeta ht hv hr hb).left⟩
+
+partial def checkIsType (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n}
+    (hΓ : E[Γ] ⊢ ok) (t : Expr ζ ℓ n) :
+    Except Failure {l : Level ℓ // E[Γ] ⊢ t : .sort l} := do
+  let ⟨_, hts⟩ ← infer hE hΓ t
+  ensureSort hE hΓ hts
+
+partial def checkAgainst (hE : EnvWF E) {n : Nat} {Γ : Ctx ζ ℓ 0 n} (hΓ : E[Γ] ⊢ ok)
+    (e t₁ : Expr ζ ℓ n) (ht : E[Γ] ⊢ t₁ typ) : Except Failure (PLift (E[Γ] ⊢ e : t₁)) := do
+  let ⟨t₂, he⟩ ← infer hE hΓ e
+  let ⟨hconv⟩ ← checkTypeEq hE hΓ t₂ t₁ he.regular ht
+  pure ⟨hconv.conv he⟩
 
 end
 

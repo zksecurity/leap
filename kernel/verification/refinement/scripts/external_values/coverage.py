@@ -30,7 +30,7 @@ def get_inventory(output):
         raise ValueError(f"value inventory module lists differ: {sorted(imports ^ sources.keys())}")
     path = output / "model-inventory.jsonl"
     with path.open("w") as stream:
-        subprocess.run(["lake", "env", "lean", str(Path(__file__).with_name("Inventory.lean"))],
+        subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(Path(__file__).with_name("Inventory.lean"))],
                        cwd=ROOT, stdout=stream, check=True)
     records = [json.loads(line) for line in path.read_text().splitlines()]
     inventory = {row["name"]: row for row in records}
@@ -141,7 +141,7 @@ def resolve(output, rows, helper_kinds, projected):
     stripped = next(iter(OBSERVED))
     if stripped not in residue(rows, helper_kinds, projected - {stripped}, observed=set(OBSERVED) - {stripped})[1]:
         errors.append(f"the class rule did not reject {stripped} without its class")
-    for control, method in ((sorted(classes())[0], "no differential"), ("flat.Rejection.into_io", "no differential"),
+    for control, method in ((sorted(classes())[0], "no differential"), ("flat.bad", "no differential"),
                             (rows[0][0], "unnamed comparison")):
         changed = [(*row[:5], method if row[0] == control else row[5], row[6]) for row in rows]
         if control not in residue(changed, helper_kinds, projected)[1]:

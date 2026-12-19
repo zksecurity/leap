@@ -12,7 +12,7 @@ public import LeapRefinement.Terms.Unpack
 free bounds. `termCell` (`LeapRefinement.Decode`) reads the node at a handle. This file states
 the store's length, in-memory well-formedness and cell-wise extension:
 - `termLen`, `TermStoreWF` (in memory, with the bounds `Storage` keeps), `termCell_none_of_ge`,
-  `termCell_some_lt`;
+  `termCell_some_lt`, `TermCellsDecode` (every handle below `termLen` reads a node);
 - `TermCellsExtend` (every node read at a handle survives) and `TermArenasExtend` (every cell of
   each of its six arenas survives), with `TermArenasExtend.cells`.
 -/
@@ -56,6 +56,10 @@ theorem termCell_some_lt {sc : scope_backend.Storage} (hwf : ArenaWF sc.packed) 
   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
   obtain ⟨p, hp, -⟩ := h
   exact hwf.some_lt hp
+
+/-- Every term cell decodes: each handle below `termLen` reads a node. -/
+def TermCellsDecode (sc : scope_backend.Storage) : Prop :=
+  ∀ k, k < termLen sc → ∃ x, termCell sc k = some x
 
 /-- Every node `s` reads at a handle, `t` reads at the same handle. -/
 def TermCellsExtend (s t : scope_backend.Storage) : Prop :=

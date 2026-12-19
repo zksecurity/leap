@@ -1,0 +1,821 @@
+#[test]
+fn synchronous_auxiliary_declarations_see_their_checked_prefix() {
+    check_project(&[("CompPoly", include_str!("../fixtures/synchronous_auxiliary_declarations.lean"))]);
+}
+
+#[test]
+fn nested_term_elaborators_see_the_callers_extension_state() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/term_elab_caller_extensions_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/term_elab_caller_extensions_consumer.lean")),
+    ]);
+}
+
+#[test]
+fn scoped_reducibility_is_exported_and_ends_with_its_scope() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/scoped_reducibility_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/scoped_reducibility_consumer.lean")),
+    ]);
+}
+
+#[test]
+fn by_elab_runs_bracketed_and_indented_sequences() {
+    check_project(&[("Aeneas", include_str!("../fixtures/by_elab.lean"))]);
+}
+
+#[test]
+fn synthesis_scope_keeps_outer_pending_metavariables_out() {
+    check_project(&[("CompPoly", include_str!("../fixtures/synthesis_scope_pending.lean"))]);
+}
+
+/// A postponed term keeps its info hole for the tactics and variable uses recorded when it resumes.
+#[test]
+fn postponed_term_keeps_its_info_hole() {
+    check_project(&[("CompPoly", include_str!("../fixtures/postponed_term_info_hole.lean"))]);
+}
+
+/// AutoTry runs with the metavariable context kept by a native unsolved-goals message.
+#[test]
+fn auto_try_message_goal() {
+    check_project(&[("CompPoly", include_str!("../fixtures/auto_try_message_goal.lean"))]);
+}
+
+/// A double-quoted name in an exported declaration resolves outside the exporting scope, as stock's does: it may name
+/// a constant the module only meta-imports.
+#[test]
+fn quoted_names_resolve_outside_the_exporting_scope() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/quoted_name_meta_import_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/quoted_name_meta_import.lean")),
+    ]);
+}
+
+/// A pattern variable a match leaves inaccessible, in a later field's type inside a `let`, is erased of its annotation
+/// as Lean's `eraseInaccessibleAnnotations` erases every subterm's: Qq unquotes its occurrences as one term.
+#[test]
+fn inaccessible_annotations_are_erased_inside_lets() {
+    check_project(&[("CompPoly", include_str!("../fixtures/inaccessible_in_let.lean"))]);
+}
+
+/// `@(t)` elaborates `t`, a macro's expansion included, without implicit lambdas.
+#[test]
+fn explicit_terms_expand_macros_without_implicit_lambdas() {
+    check_project(&[("CompPoly", include_str!("../fixtures/explicit_macro_expansion.lean"))]);
+}
+
+/// Expected type propagation instantiates the function type before the next explicit argument: a function argument
+/// keeps the beta redex of an earlier argument substituted into its expected type's unfolding.
+#[test]
+fn fun_argument_keeps_beta_redex() {
+    check_project(&[("CompPoly", include_str!("../fixtures/fun_arg_beta_redex.lean"))]);
+}
+
+/// A failing structure command's handlers take up the records logged since it began, not its predecessors': the
+/// module fails with the command's own error.
+#[test]
+fn structure_handlers_take_their_command_records() {
+    // The module fails, so it is no reference of its own: it is compared with the pinned project's module of its name,
+    // one whose imports are in the project's dependency set.
+    let module = "CompPoly.Data.Classes.LawfulBEq";
+    let project = fixture_on_stock(&[(module, include_str!("../fixtures/structure_handler_records.lean"))], &[module]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, module, &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == module).unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    let reason = row["reason"].as_str().unwrap();
+    assert!(reason.starts_with("Type mismatch") && !reason.contains("meta layer"), "{reason}");
+}
+
+/// A message is formatted in the environment it was logged in, the scoped notation of an `open … in` in force, though
+/// it is reported after the scope ends; a message of a branch a backtracking point drops is not reported.
+#[test]
+fn messages_format_in_their_logged_scope() {
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/scoped_notation_messages.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/scoped_notation_messages.messages"));
+}
+
+/// An exception a Lean term elaborator throws keeps its message data and reference in the native elaborator: logged at
+/// the command for a reference with no position, at its reference otherwise, its terms printed by Lean's formatter. The
+/// fixture's `#guard_msgs` hold stock's messages and positions.
+#[test]
+fn thrown_term_errors_keep_message_and_reference() {
+    check_project(&[("CompPoly", include_str!("../fixtures/thrown_term_errors.lean"))]);
+}
+
+/// A parser function defined by a `partial def` that refers to itself through the parser it is the function of
+/// reads as a cyclic parser, which quotations of it parse with.
+#[test]
+fn self_referential_parser_fn_reads() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/recursive_parser_fn.lean"))]);
+}
+
+/// A nested occurrence whose container's parameter is a lambda has its auxiliary's minor premises, named and kinded as
+/// the container's constructors, and the next auxiliary keeps its own: `Star.refl`'s binder stays explicit.
+#[test]
+fn nested_lambda_parameter_minors() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_lambda_parameter_minors.lean"))]);
+}
+
+/// Compiled code that applies an erased proof gets the erased value back.
+#[test]
+fn erased_proof_application() {
+    check_project(&[("CompPoly", include_str!("../fixtures/erased_proof_application.lean"))]);
+}
+
+/// `suppress_compilation`'s local command elaborator of declarations, a dependency's, elaborates the module's
+/// declarations as stock does: a declaration named `A.b` inside namespace `A`, each `def` noncomputable, and the local
+/// attributes Lean's `elabDeclaration` gives in force.
+#[test]
+fn suppress_compilation_elaborates_declarations() {
+    check_project(&[("CompPoly", include_str!("../fixtures/suppress_compilation.lean"))]);
+}
+
+#[test]
+fn direct_declaration_uses_the_callers_command_state() {
+    check_project(&[("CompPoly", include_str!("../fixtures/forwarded_declaration.lean"))]);
+}
+
+/// A synchronous `addDecl` of a decidability instance applied to its arguments in the wrong order is refused, as
+/// stock refuses it, for a concrete instance and for an instance hypothesis over a relation; in order, it is accepted.
+/// Lean code's synchronous `addDecl` of `Nat.decLt` with its arguments swapped, at a `Π` type and at `DecidableRel`,
+/// throws the kernel's refusal at the call, as stock's does; in order it returns.
+#[test]
+fn swapped_decidability_probe_throws_at_the_call() {
+    check_project(&[("CompPoly", include_str!("../fixtures/decidable_swapped_probe.lean"))]);
+}
+
+#[test]
+fn swapped_decidability_arguments_are_refused() {
+    check_project(&[("CompPoly", include_str!("../fixtures/decidable_swapped_arguments.lean"))]);
+}
+
+/// A definition's inline proofs compare free, as a theorem's proof does: the fixture's build adopted as stock's, the
+/// same definition with another inline proof in its structural recursion's functional (`_f`) is compatible with it,
+/// though the proofs mention other definitions and so give the functional and the definition other heights. The other
+/// proof runs the same tactics, so the module's extra module uses stay stock's.
+#[test]
+fn inline_proofs_compare_free() {
+    let source = include_str!("../fixtures/inline_proof_free.lean");
+    let project = fixture(&[("CompPoly", source)]);
+    let variant = source.replace("by have := (inlineProofDown n).2; omega", "by have := (inlineProofDown n).2; have := Nat.zero_le n; omega");
+    assert_ne!(variant, source);
+    std::fs::write(project.0.join("CompPoly.lean"), variant).unwrap();
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "CompPoly", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["compatible"], true, "{row}\n{stderr}");
+}
+
+/// The instance check after a `CoeFun` answer compares beta-reduced argument types, as Lean's `checkApp` does.
+#[test]
+fn instance_check_compares_beta_reduced_argument_types() {
+    check_project(&[("CompPoly", include_str!("../fixtures/coe_fun_dependent_outer_mvar.lean"))]);
+}
+
+/// `isDefEq` fails with the error inferring a type raises in its proof irrelevance check, as Lean's `isProof` does:
+/// under an unfolding predicate that hides `DecidableLT`, `inst 1 2` has no type.
+#[test]
+fn defeq_fails_with_the_type_inference_error() {
+    check_project(&[("CompPoly", include_str!("../fixtures/defeq_infer_error.lean"))]);
+}
+
+/// The declaration ranges of the macros `macro_rules`, `macro`, `notation` and `infixl` declare: a `macro_rules`'s and
+/// a `macro`'s start at their keyword, past their documentation and modifiers; a notation's cover the whole command.
+#[test]
+fn macro_declaration_ranges() {
+    check_project(&[("CompPoly", include_str!("../fixtures/macro_rules_decl_ranges.lean"))]);
+}
+
+/// A mutual block's non-recursive first declaration is added before the cliques after it are, as `addNonRec` adds it.
+#[test]
+fn mutual_non_recursive_first_declaration_is_visible_to_later_cliques() {
+    check_project(&[("CompPoly", include_str!("../fixtures/mutual_nonrec_first.lean"))]);
+}
+
+/// `getFunInfo` of a constant whose realizations are enabled, at universe metavariables of the caller's context: its
+/// realization context sees them as Lean's does (an argument of type `α : Sort ?u` is no proof).
+#[test]
+fn fun_info_at_level_metavariables() {
+    check_project(&[("CompPoly", include_str!("../fixtures/fun_info_level_mvars.lean"))]);
+}
+
+/// A syntax command's declarations take the scope's options, not those an earlier `set_option … in` left.
+#[test]
+fn syntax_command_scope_options() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_notation_scope_options.lean"))]);
+}
+
+/// A scoped command keeps free-variable uses in the same info-tree conversion as their binders.
+#[test]
+fn scoped_variable_use_info() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_variable_use.lean"))]);
+}
+
+/// A namespaced instance's selection range is its whole `declId`, universe parameters included.
+#[test]
+fn namespaced_instance_selection_covers_universes() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_universe_selection.lean"))]);
+}
+
+#[test]
+fn dotted_declarations_use_their_namespace() {
+    check_project(&[("CompPoly", include_str!("../fixtures/dotted_declarations.lean"))]);
+}
+
+/// Lean code's `addDecl` exports a private declaration as is under `backward.privateInPublic`: a private definition's
+/// `simps` lemma is visible to public declarations.
+#[test]
+fn private_in_public_lean_add_decl() {
+    check_project(&[("CompPoly", include_str!("../fixtures/private_in_public_simps.lean"))]);
+}
+
+/// A term postpones when its expected type's reducible weak head normal form is a metavariable application.
+#[test]
+fn postpone_at_reducible_mvar_head() {
+    check_project(&[("CompPoly", include_str!("../fixtures/postpone_reducible_mvar_head.lean"))]);
+}
+
+/// A metavariable Lean's `elimMVarDeps` declared keeps its `numScopeArgs`, so the engine's constant approximation of
+/// an application of it to arguments that differ (`isDefEqMVarSelf`) applies after more abstractions.
+#[test]
+fn lean_mvar_decl_keeps_scope_args() {
+    check_project(&[("CompPoly", include_str!("../fixtures/qq_match_scope_args.lean"))]);
+}
+
+/// `Expr.containsFVar` on a term that shares its subterms, directly and as `fun_prop` calls it, agrees with stock's.
+#[test]
+fn contains_fvar_on_shared_terms() {
+    check_project(&[("CompPoly", include_str!("../fixtures/contains_fvar_shared.lean"))]);
+}
+
+/// A notation whose right-hand side has a choice node mentioning a variable in each alternative (`{x}`) gets its
+/// unexpander: the duplicate-antiquotation check visits a choice's first alternative only.
+#[test]
+fn notation_unexpander_counts_a_choice_once() {
+    check_project(&[("CompPoly", include_str!("../fixtures/notation_unexpander_choice_antiquot.lean"))]);
+}
+
+/// `isDefEq`'s offset check looks at the right side only when the left is an offset or a numeral: the instance check
+/// of an `Add.add` whose instance waits on the search's own instance problem would throw `isDefEqStuck` there, and
+/// type class resolution then report the problem stuck.
+#[test]
+fn offset_check_leaves_the_right_side_alone() {
+    check_project(&[("CompPoly", include_str!("../fixtures/offset_stuck_instance.lean"))]);
+}
+
+/// An exposed declaration's body is elaborated in the public scope, where a definition whose body is not exposed does
+/// not unfold.
+#[test]
+fn exposed_body_hides_definitions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/exposed_body_hides_definitions.lean"))]);
+}
+
+/// A type inferred at transparency `all` is not reused at `default`: the inference cache is keyed by the transparency
+/// `withInferTypeConfig` puts in force.
+#[test]
+fn infer_type_cache_keeps_transparency() {
+    check_project(&[("Aeneas", include_str!("../fixtures/infer_type_cache_transparency.lean"))]);
+}
+
+/// Unification's quick check compares terms as Lean's `Expr.eqv` does, up to binder names: one `Meta.isDefEq` node.
+#[test]
+fn defeq_quick_ignores_binder_names() {
+    check_project(&[("Aeneas", include_str!("../fixtures/defeq_quick_binder_names.lean"))]);
+}
+
+/// A declaration's body context strips its locals' type annotations under the same FVarIds, so instance answers the
+/// header found are cached for the body, with the header's binder names.
+#[test]
+fn synth_cache_spans_cleaned_locals() {
+    check_project(&[("Aeneas", include_str!("../fixtures/synth_cache_cleaned_locals.lean"))]);
+}
+
+/// Instance retrieval keeps a goal's candidates per reduction settings: a let-bound type a search under simp's
+/// `zetaDelta := false` left folded unfolds in a later search under `zetaDelta := true`.
+#[test]
+fn instance_candidates_follow_zeta_delta() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instance_candidates_zeta_delta.lean"))]);
+}
+
+/// `instantiateMVars` and `instantiateLevelMVars` rebuild a level Lean code made with the C++ `mk_max`, which keeps
+/// `max 1 (u+1)`.
+#[test]
+fn instantiate_level_mvars_keeps_cpp_max() {
+    check_project(&[("Aeneas", include_str!("../fixtures/instantiate_level_mvars_cpp_max.lean"))]);
+}
+
+/// An `Elab.step` trace prints a missing expected type as `<not-available>`.
+#[test]
+fn elab_step_trace_prints_missing_expected_type() {
+    check_project(&[("CompPoly", include_str!("../fixtures/elab_step_trace_no_expected_type.lean"))]);
+}
+
+/// `open _root_.A in` opens the root namespace `A`.
+#[test]
+fn open_root_namespace_in() {
+    check_project(&[("CompPoly", include_str!("../fixtures/open_root_namespace.lean"))]);
+}
+
+/// A scoped instance named `A.b` outside any namespace is declared in namespace `A`.
+#[test]
+fn scoped_instance_with_namespaced_name() {
+    check_project(&[("CompPoly", include_str!("../fixtures/scoped_instance_namespaced_name.lean"))]);
+}
+
+/// A macro's `Macro.trace` messages are traced after its expansion.
+#[test]
+fn macro_trace_messages_are_traced() {
+    check_project(&[("Aeneas", include_str!("../fixtures/macro_trace_messages.lean"))]);
+}
+
+/// A constructor's unassigned metavariables become fields (`extraCtorParams`), the constructor's own parameters
+/// excepted: a field whose type is such a parameter's metavariable keeps it, and the declaration reports what it could
+/// not synthesize.
+#[test]
+fn extra_ctor_params_except_ctor_params() {
+    check_project(&[("CompPoly", include_str!("../fixtures/ctor_param_mvar_field.lean"))]);
+}
+
+/// `match`'s `withToClear` keeps a generalized variable the alternative's type may depend on through a metavariable.
+#[test]
+fn match_keeps_variables_the_type_may_depend_on() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_keeps_generalized_var.lean"))]);
+}
+
+/// `deprecated_syntax`'s warning at each elaboration step of a deprecated kind, in terms, tactics and commands: at the
+/// syntax the user wrote, else at the macro that produced it.
+#[test]
+fn deprecated_syntax_warns_at_each_step() {
+    check_project(&[("Aeneas", include_str!("../fixtures/deprecated_syntax_steps.lean"))]);
+}
+
+/// The native elaborator's info trees name their universe metavariables `_uniq.n`, as Lean's name generator does.
+#[test]
+fn info_tree_variables_take_uniq_names() {
+    check_project(&[("CompPoly", include_str!("../fixtures/info_tree_uniq_names.lean"))]);
+}
+
+/// `isExprDefEqAuxImpl`'s `Meta.isDefEq` trace node for each unification, with a metavariable application's
+/// assignability.
+#[test]
+fn is_def_eq_traces() {
+    check_project(&[("Aeneas", include_str!("../fixtures/is_def_eq_traces.lean"))]);
+}
+
+/// A `let rec`'s parameters are the variables its value uses, for the unused variables linter.
+#[test]
+fn let_rec_parameter_info() {
+    check_project(&[("CompPoly", include_str!("../fixtures/let_rec_parameter_info.lean"))]);
+}
+
+/// Syntax commands (`elab`, `elab_rules`) wrap their bodies in `BodyInfo` like `def`, so `let rec` parameters
+/// inside `do` with tactics match stock's `unusedVariables` linter while genuine unused variables still warn.
+#[test]
+fn elab_let_rec_body_info() {
+    check_project(&[("CompPoly", include_str!("../fixtures/elab_let_rec_body_info.lean"))]);
+}
+
+/// A delayed let value records the uses of its binders when it is elaborated after the body.
+#[test]
+fn let_delayed_binder_info() {
+    check_project(&[("CompPoly", include_str!("../fixtures/let_delayed_binder_info.lean"))]);
+}
+
+/// An erased variable without a type ascription: `withErasedProj` instantiates its carried binding's type.
+#[test]
+fn erased_variable_without_ascription() {
+    check_project(&[("CompPoly", include_str!("../fixtures/erased_unannotated.lean"))]);
+}
+
+/// Lean code's `elabTerm` resolves names in its Core reader's `currNamespace`.
+#[test]
+fn lean_code_elaborates_in_its_namespace() {
+    check_project(&[("Aeneas", include_str!("../fixtures/caller_namespace.lean"))]);
+}
+
+/// A term macro's expansion is elaborated under a term node of the macro, and an elaborator that does not take the
+/// syntax leaves no node.
+#[test]
+fn macro_expansion_under_its_term_node() {
+    check_project(&[("CompPoly", include_str!("../fixtures/macro_term_info.lean"))]);
+}
+
+/// The delaborator's syntax, whose synthetic positions grow beyond 32 bits with a term's depth, elaborates.
+#[test]
+fn delaborated_syntax_with_large_positions() {
+    check_project(&[("Aeneas", include_str!("../fixtures/delab_large_positions.lean"))]);
+}
+
+/// The trees the native elaborator hands Lean code (`#check`'s `elabTerm`) show their terms' types under the
+/// assignments Lean code's later synthesis makes (the coercions' `Int`).
+#[test]
+fn handed_tree_types() {
+    check_project(&[("CompPoly", include_str!("../fixtures/handed_tree_types.lean"))]);
+}
+
+/// `method_specs` on a definition whose type is not a class names that type, as `getMethodSpecsInfo` does.
+#[test]
+fn method_specs_non_class() {
+    check_project(&[("CompPoly", include_str!("../fixtures/method_specs_non_class.lean"))]);
+}
+
+/// An example elaborates the section variables in the scope's universe names, a `universe` among them.
+#[test]
+fn example_section_variables_take_scope_universes() {
+    check_project(&[("CompPoly", include_str!("../fixtures/example_section_universe.lean"))]);
+}
+
+/// `instantiateMVars` of a metavariable Lean code assigned is the value it assigned, the same object wherever the
+/// metavariable occurs; a term's own subterms and the values the unifier assigned stay the objects Lean holds, in
+/// `instantiateMVars` and in the body `mkLambdaFVars` closes (grind's pointer-keyed tables rely on it).
+#[test]
+fn instantiate_mvars_sharing() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instantiate_mvars_sharing.lean"))]);
+}
+
+/// `inferType` of a free variable outside the local context throws: a variable that escaped its `withLetDecl` has no type.
+#[test]
+fn infer_fvar_scope() {
+    check_project(&[("Aeneas", include_str!("../fixtures/infer_fvar_scope.lean"))]);
+}
+
+/// `pp.macroStack` adds the macro stack an error was thrown under to its message.
+#[test]
+fn macro_stack() {
+    check_project(&[("CompPoly", include_str!("../fixtures/macro_stack.lean"))]);
+}
+
+/// A syntax-extending command traces the commands it expands to and their definitions' bodies.
+#[test]
+fn syntax_command_traces() {
+    check_project(&[("Aeneas", include_str!("../fixtures/syntax_command_traces.lean"))]);
+}
+
+/// An instance found through a local instance whose type leaves a universe open fixes that universe (`check` in
+/// `applyAbstractResult?`), also when the answer comes from another declaration's search.
+#[test]
+fn xcache_hit_fixes_local_instance_levels() {
+    check_project(&[("CompPoly", include_str!("../fixtures/xcache_hit_level_check.lean"))]);
+}
+
+/// A `let rec` whose body elaboration postponed records its value as a metavariable delayed-assigned over the
+/// parameters; the unused variables linter instantiates it through the info trees' metavariable context, so the
+/// variables the body uses are used, as in stock. Its inferred type mentions no `let` of the enclosing body.
+#[test]
+fn postponed_let_rec_bodies_use_their_variables() {
+    let project = check_project(&[("AeneasMeta", include_str!("../fixtures/let_rec_postponed_uses.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/AeneasMeta.messages")).unwrap_or_default();
+    assert!(!messages.contains("is not explicitly referenced"), "{messages}");
+}
+
+/// A Lean command elaborator of a module the build compiled elaborates a parser declaration it made
+/// (`elabCommand` of an `@[term_parser]` definition), as StrataDDM's `declare_tagged_region` does.
+#[test]
+fn lean_command_elaborates_parser_declaration() {
+    check_project(&[
+        ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/tagged_region_a.lean")),
+        ("CompPoly", include_str!("../fixtures/tagged_region_root.lean")),
+    ]);
+}
+
+/// Unifying a `let`-bound structure through a projection chain must reuse `defeq_local` across
+/// rolled-back speculative checkpoints instead of re-evaluating the chain exponentially.
+#[test]
+fn let_subalgebra_tc_stays_within_stock_budget() {
+    check_project(&[("CompPoly", include_str!("../fixtures/let_subalgebra_tc_budget.lean"))]);
+}
+
+/// `cmd₁ in cmd₂` and `mutual` preambles run their inner commands with nested deriving handlers so
+/// instances derived in `cmd₁` (e.g. `deriving instance Repr for ModuleDoc in inductive … deriving Repr`)
+/// are visible to `cmd₂` and its deriving handlers.
+#[test]
+fn deriving_instance_in_command_visible_to_body_deriving() {
+    check_project(&[("CompPoly", include_str!("../fixtures/deriving_in_cmd.lean"))]);
+}
+
+/// Rolling back speculative environment checkpoints (`mk_instance_name`, `with_discarded_environment`) must also
+/// roll back `marked_meta` so re-declaring an auto-param `_auto_N` on the real declaration still emits its
+/// `meta` record.
+#[test]
+fn section_auto_param_anon_instance_keeps_meta_record() {
+    check_project(&[("CompPoly", include_str!("../fixtures/section_auto_param_anon_instance.lean"))]);
+}
+
+/// `Nat` options beyond a machine word (`synthInstance.maxSize`, `maxHeartbeats`, `maxRecDepth`) are limits nothing
+/// reaches, as Lean's unbounded `Nat`s are.
+#[test]
+fn nat_options_beyond_u64() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nat_options_beyond_u64.lean"))]);
+}
+
+/// `sparseCasesOnCacheExt` keys on `isModule && !isExporting` rather than `isPrivateName`, so private
+/// declarations in non-`module` files share their `_sparseCasesOn` and matcher, while `module` files isolate
+/// non-exporting and exporting sparse `casesOn` combinators.
+#[test]
+fn private_sparse_cases_on_cache_privacy() {
+    check_project(&[("CompPoly", include_str!("../fixtures/private_sparse_cases_on_reuse.lean"))]);
+    check_project(&[("CompPoly", include_str!("../fixtures/private_sparse_cases_on_module.lean"))]);
+}
+
+/// `ident.` and `(term).` (`Term.completion`, `Term.pipeCompletion`): the missing field's error, as stock reports it.
+#[test]
+fn dangling_dot_completion() {
+    check_project(&[("CompPoly", include_str!("../fixtures/dangling_dot_completion.lean"))]);
+}
+
+/// `warn.classDefReducibility` is reported at the declaration's whole command, doc comment and modifiers included, or
+/// at the `mutual` block, as `elabMutualDef` logs it.
+#[test]
+fn class_def_warning_at_command() {
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/class_def_warning_ref.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out").join("CompPoly.messages")).unwrap();
+    let starts: Vec<&str> = messages.lines().filter(|l| l.contains("of class type is semireducible"))
+        .filter_map(|l| l.split('-').next()).collect();
+    assert_eq!(starts, ["4:0", "8:0", "11:0", "11:0"], "{messages}");
+}
+
+/// The parameters a mutual `partial def`'s `let rec` uses only in its `do` block are used: no unused-variable warning,
+/// as stock gives none (StrataDDM.Format's `formatArguments`).
+#[test]
+fn let_rec_do_block_uses_parameters() {
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/let_rec_do_uses.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out").join("CompPoly.messages")).unwrap_or_default();
+    assert!(!messages.contains("is not explicitly referenced"), "{messages}");
+}
+
+/// A mutual block declared under the kernel's copies of names another module also declares (`Tree`) refers to its
+/// members by their display names: its `_unsafe_rec` clique builds and kernel-checks.
+#[test]
+fn a_mutual_block_under_copied_names_refers_to_its_members_by_their_copies() {
+    check_project(&[("CompPoly", include_str!("../fixtures/nested_structural_unsafe_rec.lean"))]);
+}
+
+#[test]
+fn hygienic_structure_helpers_are_named_before_the_macro_scopes() {
+    check_project(&[("Aeneas", include_str!("../fixtures/hygienic_structure_names.lean"))]);
+}
+
+/// A term elaborator that declines after elaborating a subterm takes the subterm's pending instance problem and logged
+/// error with it.
+#[test]
+fn declining_term_elaborator_restores_pending_work() {
+    check_project(&[
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/term_elab_decline_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/term_elab_decline_consumer.lean")),
+    ]);
+}
+
+/// The syntax the `have`, `let` and `suffices` tactics elaborate has the positions of the quotations that make it: an
+/// error about a placeholder left in a `have`'s value is reported at the tactic.
+#[test]
+fn refine_lift_syntax_has_its_reference_positions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/tactic_refine_lift_positions.lean"))]);
+}
+
+/// A `·` function's expansion rebuilds the nodes it passes through as synthetic: a deprecated syntax inside one is
+/// reported at the macro.
+#[test]
+fn cdot_expansion_nodes_are_synthetic() {
+    check_project(&[("CompPoly", include_str!("../fixtures/cdot_deprecated_syntax.lean"))]);
+}
+
+/// A `Simp.mainCore` run on the state an earlier one returned finds what that one simplified in its cache.
+#[test]
+fn simp_state_carries_its_cache() {
+    check_project(&[("CompPoly", include_str!("../fixtures/simp_state_cache.lean"))]);
+}
+
+/// `instantiateMVars` visits a shared subterm once at whatever binder depths it occurs.
+#[test]
+fn instantiate_visits_shared_subterms_once() {
+    check_project(&[("CompPoly", include_str!("../fixtures/instantiate_shared_subterms.lean"))]);
+}
+
+/// The engine's `maxRecDepth` error reaches Lean code as Lean's runtime exception: a plain `catch` lets it through.
+#[test]
+fn engine_rec_depth_is_a_runtime_exception() {
+    check_project(&[("CompPoly", include_str!("../fixtures/runtime_limit_exceptions.lean"))]);
+}
+
+/// `constructorApp'?`'s `catch` of a failed `whnf` lets a runtime exception through to the caller.
+#[test]
+fn constructor_app_lets_runtime_exceptions_through() {
+    check_project(&[("CompPoly", include_str!("../fixtures/constructor_app_runtime.lean"))]);
+}
+
+/// Hygienic names are stock's exactly: derived instances' names (`mkInstName` elaborates their binders and type),
+/// an inductive type's constructions and default header, compilation in the declaration's quotation context (and
+/// under `Elab.async` in its task), an anonymous instance's name taking no scopes, `c₁ in c₂` as its expansion,
+/// `DecidableEq`'s field names, a `syntax` command's parser definition and section variables, rules commands'
+/// definitions in their own quotation contexts, an unnamed initializer, and the injectivity proof of a structure whose
+/// field depends on two earlier fields. The fixture prints its macro-scoped constants; stock's `lean` prints this line.
+#[test]
+fn hygienic_names_take_stocks_scopes() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/macro_scope_parity.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    let stock = "hygienic: #[Shape.sides._@.Aeneas.3548809076._hygCtx._hyg.9, \
+        Shape.sides.match_1._@.Aeneas.3548809076._hygCtx._hyg.9, \
+        _private.Aeneas.0.initFn._@.Aeneas.1612109336._hygCtx._hyg.47, \
+        _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.29, \
+        _private.Aeneas.0.initFn._@.Aeneas.2067713595._hygCtx._hyg.5, inst._@.Aeneas.1612109336._hygCtx._hyg.52, \
+        inst._@.Aeneas.2856133654._hygCtx._hyg.16, inst._@.Aeneas.3280892102._hygCtx._hyg.24, \
+        inst._@.Aeneas.3548809076._hygCtx._hyg.25, inst._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        inst._@.Aeneas.968124086._hygCtx._hyg.21, instImpl._@.Aeneas.1612109336._hygCtx._hyg.52, \
+        instImpl._@.Aeneas.2856133654._hygCtx._hyg.16, instImpl._@.Aeneas.3280892102._hygCtx._hyg.24, \
+        instImpl._@.Aeneas.3548809076._hygCtx._hyg.25, instImpl._@.Aeneas.3683263797._hygCtx._hyg.47, \
+        instImpl._@.Aeneas.968124086._hygCtx._hyg.21]";
+    assert!(messages.contains(stock), "{messages}");
+}
+
+/// The parts of a public declaration stock elaborates with exporting on (headers, constructor and field types,
+/// default values, axioms, opaques, theorem statements, class parameters, instance types) see a definition whose body
+/// is not exposed as an axiom.
+#[test]
+fn exporting_scopes_hide_definitions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/exporting_scopes_hide_definitions.lean"))]);
+}
+
+/// Native term elaboration that Lean code calls with exporting on sees a definition whose body is not exposed as an
+/// axiom, as stock does, also outside any declaration's header.
+#[test]
+fn exporting_lean_callback_hides_definitions() {
+    check_project(&[("CompPoly", include_str!("../fixtures/exporting_lean_callback.lean"))]);
+}
+
+/// Consecutive `let` and `have` declarations, which elaborate as one chain, elaborate as stock's: plain ones, with
+/// binders, anonymous, dependent, under a lambda, in a proof and an instance, and where a chain stops and resumes.
+#[test]
+fn let_have_chains() {
+    check_project(&[("CompPoly", include_str!("../fixtures/let_have_chains.lean"))]);
+}
+
+/// Errors and postponement in `let` and `have` chains a macro makes, which elaborate as one chain: the module fails with
+/// stock's messages, an error inside a value or a type and one outside its elaboration, which makes the rest of its
+/// chain `sorry`, each at its macro's call.
+#[test]
+fn let_have_chain_errors() {
+    // The module fails, so it is no reference of its own: it is compared with the pinned project's module of its name.
+    let module = "CompPoly.Data.Classes.LawfulBEq";
+    let project = fixture_on_stock(&[(module, include_str!("../fixtures/let_have_chain_errors.lean"))], &[module]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, module, &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == module).unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    let messages = std::fs::read_to_string(out.join(format!("{module}.messages"))).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/let_have_chain_errors.messages"));
+}
+
+/// Recursive definitions Lean code adds (a command elaborator's `addPreDefinitions` on a pre-definition it builds, as
+/// derive handlers do) have stock's equation lemmas: a structural one's one per constructor, which `simp` rewrites
+/// with, and a well-founded one's unfolding.
+#[test]
+fn lean_code_recursive_definition_equations() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/lean_code_recursive_eqns.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/lean_code_recursive_eqns.messages"));
+}
+
+/// A computed field of a nested inductive whose value folds the field over an `Array` of the inductive (Metalean's
+/// `FExpr.data`) is defined as stock defines it.
+#[test]
+fn computed_field_folds_over_a_nested_array() {
+    check_project(&[("CompPoly", include_str!("../fixtures/computed_field_nested_array.lean"))]);
+}
+
+/// Replaying the engine journal during a read of an earlier environment keeps uncommitted auxiliary registrations
+/// (matcher, sparse casesOn, reducibility) made after the journal base.
+#[test]
+fn read_select_preserves_uncommitted_aux_registrations() {
+    check_project(&[("Aeneas", include_str!("../fixtures/read_select_splitter.lean"))]);
+}
+
+/// Re-selecting a layer that modifies reducibility after a read of an earlier environment hid it rebuilds the
+/// instance cache from the outer answers instead of discarding them.
+#[test]
+fn read_select_rebuilds_synth_cache_from_outer() {
+    check_project(&[("Aeneas", include_str!("../fixtures/read_select_synth_cache.lean"))]);
+}
+
+#[test]
+fn nested_projections_reduce_before_assigning_the_structure() {
+    check_project(&[("Aeneas", include_str!("../fixtures/projection_dependent_width.lean"))]);
+}
+
+#[test]
+fn application_mismatches_keep_local_and_private_bindings() {
+    check_project(&[("Aeneas", include_str!("../fixtures/builder_mismatch.lean"))]);
+}
+
+#[test]
+fn forwarded_tactic_info_survives_the_next_declaration() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/forwarded_tactic_info.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    assert!(messages.contains("Variable name `unused` is not explicitly referenced"), "{messages}");
+    assert_eq!(messages.matches("is not explicitly referenced").count(), 1, "{messages}");
+}
+
+#[test]
+fn outer_tactic_info_resumes_after_nested_commands() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/resumed_tactic_info.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap_or_default();
+    assert!(!messages.contains("is not explicitly referenced"), "{messages}");
+}
+
+/// Lean starts each liftTermElabM with its own Core budget, including native Meta calls.
+#[test]
+fn lifted_term_uses_its_own_heartbeat_origin() {
+    check_project(&[("Aeneas", include_str!("../fixtures/lift_term_budget.lean"))]);
+}
+
+#[test]
+fn class_test_respects_reducibility_and_draws_the_telescope_names() {
+    check_project(&[("Aeneas", include_str!("../fixtures/class_telescope.lean"))]);
+}
+
+#[test]
+fn variable_binders_use_scoped_instances() {
+    check_project(&[("Aeneas", include_str!("../fixtures/variable_scoped_instance.lean"))]);
+}
+
+#[test]
+fn syntax_match_splices_keep_generated_references() {
+    check_project(&[("Aeneas", include_str!("../fixtures/quotation_splice_references.lean"))]);
+}
+
+#[test]
+fn kernel_check_closes_over_the_current_declaration_of_a_dependency() {
+    check_project(&[("Aeneas", include_str!("../fixtures/kernel_check_local_alias.lean"))]);
+}
+
+/// Lean linters read the terms of a declaration's info trees uninstantiated, as Lean records them: the index variable
+/// linter flags no variable that unification put in place after the term was recorded, as stock flags none.
+#[test]
+fn info_tree_terms_keep_their_metavariables() {
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/info_terms_uninstantiated.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out").join("CompPoly.messages")).unwrap_or_default();
+    assert!(!messages.contains("Forbidden variable"), "{messages}");
+}
+
+/// Forwarded commands (`elabCommand` inside `withNewMCtxDepth`, such as `ToJson`/`FromJson` deriving)
+/// must preserve the caller's metavariable context depth across `reset_settings`.
+#[test]
+fn nested_command_preserves_mctx_depth() {
+    check_project(&[("Aeneas", include_str!("../fixtures/nested_command_mctx_depth.lean"))]);
+}
+
+#[test]
+fn tactic_diagnostics_keep_enclosing_term_and_command_macros() {
+    check_project(&[("Aeneas", include_str!("../fixtures/term_macro_diagnostics.lean"))]);
+}
+
+#[test]
+fn commands_and_proof_tasks_capture_their_own_output() {
+    let project = check_project(&[("Aeneas", include_str!("../fixtures/isolated_output.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/Aeneas.messages")).unwrap();
+    assert_eq!(messages, concat!(
+        "20:21-20:32: info: logged\n20:0: info: first second\n\n",
+        " second\n23:21-23:32: info: logged\n23:0: info: first\n",
+    ));
+}
+
+#[test]
+fn custom_eqns_extension_and_reused_eqns_attribute_name_are_generic() {
+    check_project(&[
+        ("CompPoly.Bivariate.Kronecker", include_str!("../fixtures/custom_eqns_ext_def.lean")),
+        ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/custom_eqns_ext_producer.lean")),
+        ("CompPoly", include_str!("../fixtures/custom_eqns_ext_consumer.lean")),
+    ]);
+}
+
+/// Deprecated declarations preserve deprecation-warning suppression across deferred attributes (`@[simp]`)
+/// and nested commands preserve outer declaration compile work (`SavedCommandWork`).
+#[test]
+fn deprecated_decl_attrs_and_nested_commands() {
+    check_project(&[("Aeneas", include_str!("../fixtures/deprecated_simp_and_nested_cmd.lean"))]);
+}
+
+/// Forwarded `syntax` commands register parser entries once and Verso doc comments elaborate in
+/// the pre-`addDecl` section-variable local context.
+#[test]
+fn forwarded_syntax_and_verso_section_var_docs() {
+    check_project(&[("Aeneas", include_str!("../fixtures/forwarded_syntax_and_verso_doc.lean"))]);
+}
+
+/// Direct `maxRecDepth` reporting in `decide`, pointer-identity preservation in `instantiateMVars`,
+/// mutual-clique smart unfolding, and caller message scope in `mkAuxTheorem`.
+#[test]
+fn decide_rec_depth_and_meta_boundary_fixes() {
+    check_project(&[("Aeneas", include_str!("../fixtures/decide_rec_depth_and_meta_fixes.lean"))]);
+}
+
+/// Without `Elab.async`, the linters of a command whose theorem is elaborated under `set_option Elab.async true in`
+/// run in place (`runLintersAsync`), also `#guard_msgs`'s and in trees frozen early: they see the proof's info trees
+/// as the hole `elabAsync` leaves, and their messages come before the proof's, as stock's.
+#[test]
+fn in_place_linters_see_async_proofs_as_holes() {
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/async_option_linters.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/async_option_linters.messages"));
+}

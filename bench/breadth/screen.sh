@@ -15,6 +15,7 @@
 # baseline (~/code/leap-scratch/breadth/stock/PROJECT-PIN-wW.json). Runs through remote-run: REMOTE_TYPE=xlarge on the
 # pool, or REMOTE_VM=ID on one's own xlarge VM.
 set -euo pipefail
+"$(dirname "$(readlink -f "$0")")/../vm-only.sh" breadth/screen.sh || exit 2
 a=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
 width=${BENCH_WIDTH:-8}
 while [ $# -gt 0 ]; do
@@ -39,8 +40,8 @@ git -C "$a" worktree remove --force "$b" 2> /dev/null || rm -rf "$b"
 git -C "$a" worktree add -q --detach "$b" "$rev"
 echo "A $(git -C "$a" rev-parse HEAD) B $rev width $width cpus $cpus generation $REMOTE_SHARED_GENERATION" > "$out/arms.txt"
 for t in "$a" "$b"; do
-  "$a/bench/measure-build.sh" "$t" "$t/elab/target" > "$out/build-$( [ "$t" = "$a" ] && echo a || echo b).log" 2>&1
-  (cd "$t/elab" && mkdir -p target/release && cp -a target/measure/leap-elab target/measure/leap-launch target/release/)
+  "$a/bench/measure-build.sh" "$t" "$t/leap/target" > "$out/build-$( [ "$t" = "$a" ] && echo a || echo b).log" 2>&1
+  (cd "$t/leap" && mkdir -p target/release && cp -a target/measure/leap-elab target/measure/leap-launch target/release/)
 done
 
 # The projects, their workspaces, Mathlib pins (shard-mathlib.sh's) and targets.

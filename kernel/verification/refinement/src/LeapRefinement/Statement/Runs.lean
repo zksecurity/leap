@@ -1,15 +1,16 @@
 module
 
 public import LeapRefinement.Statement.KernelAPI
-public import LeapRefinement.Host.Concurrent
+public import LeapRefinement.Statement.BuildPremises
+public import LeapRefinement.Host.WellBehaved
 public import LeapRefinement.Statement.Host
 
 /-!
 # Runs of a build
 
-The transcripts a process running build `b` can show. This is the interim definition over the concurrent host
-runtime (`ExecPinnedConcurrent`, a `RustPrefix` of call events), whose caller is well behaved
-(`Leap.Statement.WellBehavedCaller`, `LeapRefinement.Statement.Host`); the layered host statement replaces it.
+The transcripts a process running build `b` can show: every run of the extracted kernel on a
+well-behaved host (`WellBehavedHost`) under a well-behaved caller (`Run.WellBehavedCaller`),
+projected to its normally returning public calls in return order.
 -/
 
 @[expose] public section
@@ -21,8 +22,7 @@ open Aeneas.Std Leap.EndStatement
 /-- `tr` is what some run of build `b` showed: the normally returning public calls (including
 concurrent overlapping spans on distinct receivers under Rust's aliasing rule), in return order. -/
 def Runs (b : BuildIdentity) (tr : Transcript) : Prop :=
-  ∃ pref : RustPrefix,
-    ExecPinnedConcurrent b pref ∧
-    pref.map (fun ev => (⟨ev.call, ev.ret⟩ : Event)) = tr
+  ∃ (H : Host sessionABI) (_ : WellBehavedHost H) (r : Run b H),
+    b.kernel = extractedImage ∧ r.WellBehavedCaller ∧ r.transcript = tr
 
 end Leap.Statement

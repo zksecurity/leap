@@ -28,6 +28,62 @@ def ConstIn (c : U32) : RawTerm → Prop
   | .letE t v b => ConstIn c t ∨ ConstIn c v ∨ ConstIn c b
   | _ => False
 
+/-- Closing a free variable does not change the constants occurring in a raw term. -/
+theorem constIn_close : ∀ {r : RawTerm} {x : U32} {d : Nat} {c : U32},
+    ConstIn c (r.close x d) ↔ ConstIn c r
+  | .bound _, _, _, _ => Iff.rfl
+  | .free v, x, d, c => by
+    unfold RawTerm.close
+    split <;> simp [ConstIn]
+  | .sort _, _, _, _ => Iff.rfl
+  | .const _ _, _, _, _ => Iff.rfl
+  | .app f a, x, d, c => by
+    simp only [RawTerm.close, ConstIn, constIn_close (r := f), constIn_close (r := a)]
+  | .lam t b, x, d, c => by
+    simp only [RawTerm.close, ConstIn, constIn_close (r := t), constIn_close (r := b)]
+  | .pi t b, x, d, c => by
+    simp only [RawTerm.close, ConstIn, constIn_close (r := t), constIn_close (r := b)]
+  | .letE t v b, x, d, c => by
+    simp only [RawTerm.close, ConstIn, constIn_close (r := t), constIn_close (r := v),
+      constIn_close (r := b)]
+  | .proj _ _ s, x, d, c => by
+    simp only [RawTerm.close, ConstIn, constIn_close (r := s)]
+  | .natLit _, _, _, _ => Iff.rfl
+  | .strLit _, _, _, _ => Iff.rfl
+
+/-- Constants of a left-folded application spine are those of the head or of an argument. -/
+theorem constIn_foldl_app {f : RawTerm} {args : List RawTerm} {c : U32} :
+    ConstIn c (args.foldl .app f) ↔ ConstIn c f ∨ ∃ a ∈ args, ConstIn c a := by
+  induction args generalizing f with
+  | nil => simp
+  | cons a rest ih =>
+    simp only [List.foldl_cons, ih, ConstIn, List.mem_cons, exists_eq_or_imp]
+    tauto
+
+/-- The constants of `bindRaw lam xs b` are exactly those of the binder types in `xs` and of `b`. -/
+theorem constIn_bindRaw {lam : Bool} {xs : List (U32 × RawTerm)} {b : RawTerm} {c : U32} :
+    ConstIn c (bindRaw lam xs b) ↔ (∃ q ∈ xs, ConstIn c q.2) ∨ ConstIn c b := by
+  induction xs with
+  | nil => simp [bindRaw]
+  | cons q rest ih =>
+    constructor
+    · intro hc
+      have hstep : ConstIn c q.2 ∨ ConstIn c ((bindRaw lam rest b).close q.1 0) := by
+        cases lam <;> exact hc
+      rcases hstep with hq | hb
+      · exact .inl ⟨q, List.mem_cons_self, hq⟩
+      · rcases ih.mp (constIn_close.mp hb) with ⟨p, hp, hcp⟩ | hcb
+        · exact .inl ⟨p, List.mem_cons_of_mem _ hp, hcp⟩
+        · exact .inr hcb
+    · intro hc
+      have hstep : ConstIn c q.2 ∨ ConstIn c ((bindRaw lam rest b).close q.1 0) := by
+        rcases hc with ⟨p, hp, hcp⟩ | hb
+        · rcases List.mem_cons.mp hp with rfl | hmem
+          · exact .inl hcp
+          · exact .inr (constIn_close.mpr (ih.mpr (.inl ⟨p, hmem, hcp⟩)))
+        · exact .inr (constIn_close.mpr (ih.mpr (.inr hb)))
+      cases lam <;> exact hstep
+
 theorem constIn_shift {c : U32} : ∀ {t : RawTerm} {k a : Nat}, ConstIn c (t.shift k a) → ConstIn c t
   | .bound _, _, _, h => by simp [RawTerm.shift, ConstIn] at h
   | .free _, _, _, h => h
@@ -70,14 +126,6 @@ theorem constIn_substBlock {c : U32} {args : List RawTerm} :
     · exact (constIn_substBlock h).imp .inr id
   | .sort _, _, h | .const _ _, _, h | .natLit _, _, h | .strLit _, _, h => by
     simp only [RawTerm.substBlock] at h; exact .inl h
-
-/-- A name of an annotation-stripped term is a name of the term. -/
-theorem constIn_unannotates {un bin : List (Option U32)} {r r' : RawTerm} (h : Unannotates un bin r r') {c : U32}
-    (hc : ConstIn c r') : ConstIn c r := by
-  induction h with
-  | refl => exact hc
-  | unary _ _ ih => exact .inr (ih hc)
-  | binary _ _ ih => exact .inl (.inr (ih hc))
 
 section
 variable {node : U32 → Option expr_ast.Node} {nodes : Nat → Option expr_ast.Node}
@@ -141,32 +189,28 @@ end
 
 /-! ### Terms and locals avoiding names -/
 
-/-- A term of the arena whose raw term avoids the names `S`. -/
-def RawNamed (nodes : scope_backend.Storage) (e : U32) (S : U32 → Bool) : Prop :=
-  ∃ raw, RawTermDenotes (termCell nodes) e raw ∧ ∀ c, ConstIn c raw → S c = false
+/-- A term of the arena whose raw term has every constant satisfying `P`. -/
+def RawConstIn (nodes : scope_backend.Storage) (e : U32) (P : U32 → Prop) : Prop :=
+  ∃ raw, RawTermDenotes (termCell nodes) e raw ∧ ∀ c, ConstIn c raw → P c
 
 /-- The engine locals at indices allowed by `F` have types and values avoiding the names `S`. -/
 def LocalsNamed (nodes : scope_backend.Storage) (locals : List (U32 × Option U32))
     (S : U32 → Bool) (F : Nat → Prop) : Prop :=
-  ∀ k ty val, locals[k]? = some (ty, val) → F k → RawNamed nodes ty S ∧ ∀ e, val = some e → RawNamed nodes e S
+  ∀ k ty val, locals[k]? = some (ty, val) → F k → RawConstIn nodes ty (fun c => S c = false) ∧ ∀ e, val = some e → RawConstIn nodes e (fun c => S c = false)
 
 /-- A world closed under its rows without the names `S`, whose builtins avoid `S`. -/
 def NamesFresh (W : World) (S : U32 → Bool) : Prop :=
   WorldSubClosed (maskWorld W S) W S ∧ KnownClean W S ∧ StringKnownClean W S
 
-theorem RawNamed.mono {nodes nodes' : scope_backend.Storage} {e : U32} {S : U32 → Bool}
-    (h : RawNamed nodes e S) (hx : TermArenasExtend nodes nodes') : RawNamed nodes' e S := by
+theorem RawConstIn.mono {nodes nodes' : scope_backend.Storage} {e : U32} {P : U32 → Prop}
+    (h : RawConstIn nodes e P) (hx : TermArenasExtend nodes nodes') : RawConstIn nodes' e P := by
   obtain ⟨raw, hr, hn⟩ := h
   exact ⟨raw, hr.mono hx.cells, hn⟩
-theorem RawNamed.of_raw {nodes : scope_backend.Storage} {e : U32} {raw : RawTerm} {S : U32 → Bool}
-    (h : RawNamed nodes e S) (hr : RawTermDenotes (termCell nodes) e raw) : ∀ c, ConstIn c raw → S c = false := by
+theorem RawConstIn.of_raw {nodes : scope_backend.Storage} {e : U32} {raw : RawTerm} {P : U32 → Prop}
+    (h : RawConstIn nodes e P) (hr : RawTermDenotes (termCell nodes) e raw) : ∀ c, ConstIn c raw → P c := by
   obtain ⟨raw', hr', hn⟩ := h
   rw [RawTermDenotes.functional hr hr']
   exact hn
-
-theorem RawNamed.none {nodes : scope_backend.Storage} {e : U32} {raw : RawTerm}
-    (hr : RawTermDenotes (termCell nodes) e raw) : RawNamed nodes e (fun _ => false) :=
-  ⟨raw, hr, fun _ _ => rfl⟩
 
 theorem LocalsNamed.grow {a b : scope_backend.Storage} {L L' : List (U32 × Option U32)}
     {S : U32 → Bool} {F : Nat → Prop} (h : LocalsNamed a L S F) (hx : TermArenasExtend a b)
@@ -179,7 +223,7 @@ theorem LocalsNamed.grow {a b : scope_backend.Storage} {L L' : List (U32 × Opti
 
 theorem LocalsNamed.push {a : scope_backend.Storage} {L : List (U32 × Option U32)}
     {S : U32 → Bool} {F : Nat → Prop} {ty : U32} (h : LocalsNamed a L S F)
-    (hty : RawNamed a ty S) : LocalsNamed a (L ++ [(ty, none)]) S (fun i => F i ∨ i = L.length) := by
+    (hty : RawConstIn a ty (fun c => S c = false)) : LocalsNamed a (L ++ [(ty, none)]) S (fun i => F i ∨ i = L.length) := by
   intro k ty' val hk hFk
   by_cases hkl : k < L.length
   · rw [List.getElem?_append_left hkl] at hk
@@ -196,7 +240,7 @@ theorem LocalsNamed.push {a : scope_backend.Storage} {L : List (U32 × Option U3
 
 theorem LocalsNamed.add {nodes : scope_backend.Storage} {L : List (U32 × Option U32)}
     {S : U32 → Bool} {F : Nat → Prop} {k : Nat} {ty : U32} {val : Option U32} (h : LocalsNamed nodes L S F)
-    (hk : L[k]? = some (ty, val)) (hty : RawNamed nodes ty S) (hval : ∀ e, val = some e → RawNamed nodes e S) :
+    (hk : L[k]? = some (ty, val)) (hty : RawConstIn nodes ty (fun c => S c = false)) (hval : ∀ e, val = some e → RawConstIn nodes e (fun c => S c = false)) :
     LocalsNamed nodes L S (fun i => F i ∨ i = k) := by
   intro k' ty' val' hk' hF'
   rcases hF' with hF' | rfl
@@ -362,18 +406,18 @@ theorem NamesFresh.back {en : nbe.Engine} {W' : World} {S : U32 → Bool} {ctx :
     simp only [maskWorld, hsn]; exact hX.decl n d0 h0) (fun e x h0 => hX.node e x h0))
 
 /-- A scoped term avoiding `S` is clean in an engine's world whose string builtins avoid `S`. -/
-theorem RawNamed.clean {en : nbe.Engine} {e : U32} {S : U32 → Bool} {F : Nat → Prop}
+theorem RawConstIn.clean {en : nbe.Engine} {e : U32} {S : U32 → Bool} {F : Nat → Prop}
     (hs : StringKnownClean (engineWorld en) S) (hR : RawScoped en.t.scope e F)
-    (hN : RawNamed en.t.scope e S) : CleanTerm (engineWorld en) S F e := by
+    (hN : RawConstIn en.t.scope e (fun c => S c = false)) : CleanTerm (engineWorld en) S F e := by
   obtain ⟨raw, hr, hf⟩ := hR
   refine ⟨fun c hc => hN.of_raw hr c (constIn_of_cTermNames (fun _ => rfl) hc hr), fun i hi => ?_, fun _ => hs⟩
   obtain ⟨v, rfl, hv⟩ := freeIn_of_cTermFrees (fun _ => rfl) hi hr
   exact hf v hv
 
 /-- A clean term of an engine's world that decodes avoids `S`. -/
-theorem RawNamed.of_clean {en : nbe.Engine} {e : U32} {raw : RawTerm} {S : U32 → Bool} {F : Nat → Prop}
+theorem RawConstIn.of_clean {en : nbe.Engine} {e : U32} {raw : RawTerm} {S : U32 → Bool} {F : Nat → Prop}
     (hr : RawTermDenotes (termCell en.t.scope) e raw) (h : CleanTerm (engineWorld en) S F e) :
-    RawNamed en.t.scope e S :=
+    RawConstIn en.t.scope e (fun c => S c = false) :=
   ⟨raw, hr, fun c hc => h.1 c (cTermNames_of_constIn (fun _ => rfl) hr hc)⟩
 
 /-- The world of an engine whose locals are scoped and avoid `S`, which does not declare `S` and whose
@@ -412,15 +456,13 @@ theorem QuotePost.named {G G' : Ghost} {Δ : Ctx} {en en' : nbe.Engine} (hq : Qu
     (hw : w.val < termLen en'.t.scope) {S : U32 → Bool} {F : Nat → Prop} (ho : OuterOK rows en)
     (hfr : NamesFresh (engineWorld en) S) (hFlt : ∀ i, F i → i < en.locals.val.length)
     (hLS : LocalsScoped en.t.scope en.locals.val F) (hLN : LocalsNamed en.t.scope en.locals.val S F)
-    (hRS : RawScoped en.t.scope e F) (hRN : RawNamed en.t.scope e S) :
-    RawNamed en'.t.scope w S := by
+    (hRS : RawScoped en.t.scope e F) (hRN : RawConstIn en.t.scope e (fun c => S c = false)) :
+    RawConstIn en'.t.scope w (fun c => S c = false) := by
   obtain ⟨raw, hr⟩ := hq.outer.decodes hw
   have hfr' := hfr.engine ho.env hq.env hq.known hq.xN
-  exact RawNamed.of_clean (F := F) hr (hcl _ _ _ F (WorldExtends.refl _) (fun _ _ _ h => h)
+  exact RawConstIn.of_clean (F := F) hr (hcl _ _ _ F (WorldExtends.refl _) (fun _ _ _ h => h)
     (cleanWorld_of_named hq.inv hfr' (hLS.grow hq.xN hq.locals hFlt) (hLN.grow hq.xN hq.locals hFlt))
-    (RawNamed.clean hfr'.2.2 (hRS.mono hq.xN fun _ h => h) (hRN.mono hq.xN)))
+    (RawConstIn.clean hfr'.2.2 (hRS.mono hq.xN fun _ h => h) (hRN.mono hq.xN)))
 
-#print axioms cleanWorld_of_named
-#print axioms QuotePost.named
 
 end Layered.Check

@@ -52,7 +52,7 @@ def verify(output, cases, comparison):
         file = output / f"Control{i}.lean"
         file.write_text(prefix + "\n" + eq.replace(name, tag) + "\n")
         expected_line = prefix.count("\n") + 2
-        proc = subprocess.run(["lake", "env", "lean", str(file)], cwd=ROOT, text=True,
+        proc = subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(file)], cwd=ROOT, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         (output / f"Control{i}.log").write_text(proc.stdout)
         errors = [int(x) for x in re.findall(r"^.*\.lean:(\d+):\d+: error", proc.stdout, re.M)]

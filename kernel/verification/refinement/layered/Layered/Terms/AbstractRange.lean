@@ -89,13 +89,13 @@ theorem RawTerm.absRange_close {lo m : Nat} {x : U32} (hx : x.val = m) (hlo : lo
     · subst hw
       simp only [RawTerm.close, ↓reduceIte, RawTerm.absRange,
         show lo ≤ w.val ∧ w.val < m + 1 from ⟨by omega, by omega⟩]
-      (try simp only [and_self, ↓reduceIte, RawTerm.bound.injEq])
+      simp only [and_self, ↓reduceIte, RawTerm.bound.injEq]
       omega
     · have hwv : w.val ≠ m := fun h => hw (UScalar.eq_of_val_eq (by omega))
       by_cases hc : lo ≤ w.val ∧ w.val < m
       · simp only [RawTerm.close, hw, ↓reduceIte, RawTerm.absRange, hc,
           show lo ≤ w.val ∧ w.val < m + 1 from ⟨hc.1, by omega⟩]
-        (try simp only [and_self, ↓reduceIte, RawTerm.bound.injEq])
+        simp only [and_self, ↓reduceIte, RawTerm.bound.injEq]
         omega
       · simp only [RawTerm.close, hw, ↓reduceIte, RawTerm.absRange, hc,
           show ¬(lo ≤ w.val ∧ w.val < m + 1) from by omega]
@@ -280,9 +280,6 @@ private theorem view_node_leaf {sc : scope_backend.Storage} {e : U32} {nv : scop
       | (simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hn
          obtain ⟨_, _, _, _, rfl⟩ := hn
          simp only [RawOfNode] at hr; subst hr; rfl)
-      | (simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hn
-         obtain ⟨_, _, rfl⟩ := hn
-         simp only [RawOfNode] at hr; subst hr; rfl)
 
 private theorem succ_val {d d' : U32} {msg : Str}
     (h : core.option.Option.expect (U32.checked_add d 1#u32) msg = ok d') :
@@ -356,7 +353,7 @@ theorem abstract_range_go_ok (p : U32 × U32) :
               ((RawTerm.free i2).absRange lo.val (hi.val + 1) depth.val) := by
             simp only [RawOfNode, RawTerm.absRange,
               show lo.val ≤ i2.val ∧ i2.val < hi.val + 1 from ⟨hlo, by omega⟩]
-            (try simp only [and_self, ↓reduceIte, RawTerm.bound.injEq])
+            simp only [and_self, ↓reduceIte, RawTerm.bound.injEq]
             omega
           obtain ⟨a1, a2, a3, a4, a5, a6⟩ := range_finish hok hc (TermArenasExtend.refl _) hraw0 hnr hnode hins
           exact ⟨a1, a2, a3, fun N h => a4 N h h, a5, a6⟩
@@ -474,6 +471,5 @@ theorem abstract_range_ok {t t' : term.Terms} {e lo hi r : U32} (hok : StoreOK t
   obtain ⟨hok', hx, hu, hn, _, hr⟩ := abstract_range_go_ok (lo, hi) t e 0#u32 hm _ hgo hok hc
   exact ⟨hok', hx, hu, hn, hr⟩
 
-#print axioms abstract_range_ok
 
 end Layered.Terms

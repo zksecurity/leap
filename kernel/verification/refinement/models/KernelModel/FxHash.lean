@@ -2,7 +2,6 @@ module
 public import Kernel.Types
 @[expose] public section
 open Aeneas Aeneas.Std
-set_option linter.dupNamespace false
 
 namespace KernelModel.Fx
 

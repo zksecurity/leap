@@ -196,6 +196,32 @@ opaque closeFVars (base k : Nat) (fe : FExpr) : FExpr :=
 
 variable {δ : Type*}
 
+section
+
+private theorem rw_lt_add_right {a b c : Nat} (h : a < b) : a < b + c :=
+  Nat.lt_of_lt_of_le h (Nat.le_add_right b c)
+
+private theorem rw_lt_add_self {a b : Nat} (h : 0 < a) : b < a + b :=
+  Nat.lt_add_of_pos_left h
+
+private theorem rw_lt_of_lt_add {a b c : Nat} (h : a < b) : a < c + b :=
+  Nat.lt_of_lt_of_le h (Nat.le_add_left b c)
+
+local macro_rules
+  | `(tactic| decreasing_trivial) =>
+    `(tactic| (
+      first
+      | exact Nat.zero_lt_one
+      | exact Or.inr ⟨rfl, Nat.zero_lt_one⟩
+      | (apply Prod.Lex.right; exact Nat.zero_lt_one)
+      | (try apply Prod.Lex.left
+         try apply Or.inl
+         try (apply Nat.lt_trans (Array.sizeOf_lt_of_mem (by assumption)))
+         repeat first
+           | exact rw_lt_add_self (by repeat (first | exact Nat.zero_lt_one | apply Nat.add_pos_left))
+           | exact rw_lt_of_lt_add (Nat.lt_succ_self _)
+           | apply rw_lt_add_right)))
+
 mutual
 
 def rewrite (under : δ → δ) (pre : δ → FExpr → Option FExpr) (level : FLevel → FLevel)
@@ -246,6 +272,8 @@ def rewriteCore (under : δ → δ) (pre : δ → FExpr → Option FExpr) (level
   | .natLit p num => .natLit p num
   | .strLit P str => .strLit P str
 termination_by fe => (sizeOf fe, 0)
+
+end
 
 end
 

@@ -11,6 +11,8 @@
 #                          Init and Std set (bench/file-build/dependencies.py); without ITEMs the CI's whole slice
 #   mathlib-K ITEM...      a Mathlib shard's modules so named with their closures, cold, compared with stock
 #                          (shard-mathlib.sh); without ITEMs the shard's whole selection
+#   mathlib-NAME ITEM...   a nightly project part's modules so named (mathlib-compstark, -aeneas, -clean, and each
+#                          project of nightly-lake.txt), in its workspace, as nightly.sh runs it; without ITEMs all of it
 #   unit, stock-olean, checkpoints, lsp, core-tests, checks: the part as the CI runs it
 # into gate-rerun/PART in the checkout, judged as the gate judges it (verdict.py --rerun); exit status 0 when it passes.
 set -uo pipefail
@@ -48,12 +50,26 @@ case $part in
     list=bench/gate/mathlib-$k.txt
     [ $# = 0 ] || { list=$out/modules.txt; printf '%s\n' "$@" > "$list"; }
     bash bench/gate/shard-mathlib.sh "$out/$part" "$list" $(cat "bench/gate/workspace-$k.txt") ;;
+  mathlib-*)
+    name=${part#mathlib-} targets=
+    case $name in
+      compstark) workspace=projects/CompStark ;;
+      aeneas) workspace=aeneas-lib/backends/lean ;;
+      clean) workspace=projects/Clean ;;
+      *) read -r _ workspace targets < <(awk -v n="$name" '$1 == n' bench/gate/nightly-lake.txt) ||
+           { echo "rerun: no part $part" >&2; exit 2; } ;;
+    esac
+    list=$out/modules.txt
+    if [ $# -gt 0 ]; then printf '%s\n' "$@" > "$list"
+    elif [ -n "$targets" ]; then printf '%s\n' $targets > "$list"
+    else cp "bench/gate/nightly-$name.txt" "$list"; fi
+    bash bench/gate/shard-mathlib.sh "$out/$part" "$list" "$workspace" ;;
   unit) bash bench/gate/unit-tests.sh "$out/unit" ;;
   stock-olean) bash bench/gate/stock-olean.sh "$out/stock-olean" ;;
   checkpoints) bash bench/gate/checkpoints.sh "$out/checkpoints" ;;
   lsp)
     bash bench/gate/checkpoints.sh "$out/checkpoints" > "$out/checkpoints.log" 2>&1
-    LEAP_TOOLCHAIN=$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/remote/leapmeta-key.py dir HEAD) \
+    LEAP_TOOLCHAIN=$HOME/code/leap-scratch/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD) \
       python3 -B bench/lsp/session.py "$out/lsp" ;;
   core-tests) bash bench/gate/shard-core-tests.sh "$out" ;;
   checks) bash bench/gate/shard-checks.sh "$out" ;;

@@ -310,7 +310,7 @@ private theorem RawTyped.structure_projection_sibling_motive
         (hs.projType η ls ps f maj).wkN (ι.nindices t + 1) := by
       rw [Expr.wkN_eq_subst]
       congr 1
-    simpa only [heq, Expr.subst] using h
+    simpa only [heq, Expr.subst_sort] using h
   have pt'' : RawTyped (Γ₁'.extension pt'.typed)
       ((hs.projType η ls ps f maj).wkN (ι.nindices t + 1)).wk (.sort u) := by
     simpa [CtxCat.projectionRaw, Expr.subst_wk] using (SemanticHom.projection pt'.typed).typed pt'
@@ -358,7 +358,7 @@ private theorem RawTyped.structure_projection_sibling_case
       rw [Expr.subst_vars, Expr.wkN_eq_rename, Expr.wkN_eq_rename, Expr.wkN_eq_rename,
         Expr.rename_rename, Expr.rename_rename]
       congr 1
-    simpa only [heq, Expr.subst] using h
+    simpa only [heq, Expr.subst_sort] using h
   have pvar : RawTyped (Γ₁'.extension ptc.typed) (.var (Fin.last Γ₁'.as.len)) Tc.wk := by
     simpa [Ctx.get_last] using
       (RawJudgment.var (Γ₁ := Γ₁'.extension ptc.typed)
@@ -400,7 +400,7 @@ private theorem RawTyped.structure_projection_sibling_case
       ((E₂.get η).block.indexType ls t ps' is' i) := by
     have pi₀ := (hsoundF.fieldTeleProperties hE₀ hI₀ hη t d hdata pps).2.typed
       (hsoundF.sourceIndexProperties hI₀ hη t d hdata i)
-    simp only [Inductive.indexType_subst, Expr.subst, CtxCat.ctorFieldsHom, Fin.append_left] at pi₀
+    simp only [Inductive.indexType_subst, Expr.subst_var, CtxCat.ctorFieldsHom, Fin.append_left] at pi₀
     simp only [← Ctor.targetIndex.eq_def] at pi₀
     have q := (SemanticHom.teleProjection
       (hB.allIhTele (.inl t) d Γ₁.as.wf hps hms)).typed pi₀
@@ -474,7 +474,7 @@ private theorem RawTyped.structure_projection_sibling_case
     | last =>
       dsimp only [Δ_m, Env.allMotiveTele, IndSig.allNindices, Inductive.sortType]
       simp only [Tele.append_snoc, Ctx.get_last, Expr.wk_subst_extend,
-        Expr.subst, Expr.wkN_subst_append, Expr.subst_id]
+        Expr.subst_ind, Expr.subst_var, Expr.wkN_subst_append, Expr.subst_id]
       change E₂[Γ₁'.as.ctx] ⊢
         Subst.extend (Fin.append (m := Γ₁'.as.len) (n := ι.nindices t) Subst.id is') ctor'
           (Fin.last (Γ₁'.as.len + ι.nindices t)) :
@@ -506,7 +506,7 @@ private theorem RawTyped.structure_projection_sibling_case
         rw [Ctx.get_last, show σ_m.subst = Subst.extend
           (Fin.append (m := Γ₁'.as.len) (n := ι.nindices t) Subst.id is') ctor' from hsub_eq.symm,
           Expr.wk_subst_extend]
-        simp [Expr.subst, Expr.wkN_subst_append, Fin.append_right]
+        simp [Expr.subst_ind, Expr.subst_var, Expr.wkN_subst_append, Fin.append_right]
       have harg : σ_m.subst (Fin.natAdd Γ₁'.as.len (Fin.last (ι.nindices t))) = ctor' := by
         change Fin.append Subst.id args (Fin.natAdd Γ₁'.as.len (Fin.last (ι.nindices t))) = ctor'
         rw [Fin.append_right]; exact Fin.snoc_last _ _
@@ -530,7 +530,7 @@ private theorem RawTyped.structure_projection_sibling_case
     have h := (SemanticHom.teleProjection hΔ_m).typed ptc
     have heq : Tc.subst (RawCtx.Hom.teleProjection hΔ_m).subst = Tc.wkN (ι.nindices t + 1) := by
       rw [Expr.wkN_eq_subst]; congr 1
-    simpa only [heq, Expr.subst] using h
+    simpa only [heq, Expr.subst_sort] using h
   have pt_m' : RawTyped (Γ_m.extension pt_m.typed) (Tc.wkN (ι.nindices t + 1)).wk (.sort u) := by
     simpa [CtxCat.projectionRaw, Expr.subst_wk] using (SemanticHom.projection pt_m.typed).typed pt_m
   have himax : Level.imax u u = u := Level.ext fun ν => by simp [Level.eval_imax]

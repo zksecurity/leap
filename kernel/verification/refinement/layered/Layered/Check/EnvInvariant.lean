@@ -80,6 +80,23 @@ structure EnvRows (ev : env.Environment) (rows : U32 → Option env.Decl) : Prop
 def TermClosed (t : term.Terms) (e : U32) : Prop :=
   ∃ raw, RawTermDenotes (termCell t.scope) e raw ∧ raw.freeBound = 0
 
+/-- Term `e` of the store is value-closed: it reads a raw term with no free variable and no loose de Bruijn index. -/
+def ValueClosed (t : term.Terms) (e : U32) : Prop :=
+  ∃ raw, RawTermDenotes (termCell t.scope) e raw ∧ raw.freeBound = 0 ∧ raw.maxBound = 0
+
+/-- A value-closed term is free-variable-closed. -/
+theorem ValueClosed.toTermClosed {t : term.Terms} {e : U32} (h : ValueClosed t e) :
+    TermClosed t e :=
+  let ⟨raw, hr, hf, _⟩ := h
+  ⟨raw, hr, hf⟩
+
+/-- Value-closedness is preserved when existing term cells are retained. -/
+theorem ValueClosed.mono {t t' : term.Terms} {e : U32} (h : ValueClosed t e)
+    (grows : ∀ slot value, termCell t.scope slot = some value → termCell t'.scope slot = some value) :
+    ValueClosed t' e :=
+  let ⟨raw, hr, hf, hm⟩ := h
+  ⟨raw, hr.mono grows, hf, hm⟩
+
 /-- The reserved names whose rows `builtins::validate` requires to be safe and which native
 results and numerals name (`builtins.rs:68-77`). -/
 def reservedTexts : List Str :=
@@ -90,7 +107,7 @@ structure EnvOK (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context
     (rows : U32 → Option env.Decl) : Prop where
   table : EnvRows ev rows
   tyClosed : ∀ n d, rows n = some d → TermClosed t d.ty
-  valueClosed : ∀ n d val hints, rows n = some d → d.kind = .Definition val hints → TermClosed t val
+  valueClosed : ∀ n d val hints, rows n = some d → d.kind = .Definition val hints → ValueClosed t val
   rhsClosed : ∀ n d np ni nm nmin rules k ind r, rows n = some d →
     d.kind = .Recursor np ni nm nmin rules k ind → r ∈ rules.val → TermClosed t r.rhs
   resLevel : ∀ n d np ni ctors rec refl nst all res idx, rows n = some d →
@@ -103,6 +120,10 @@ structure EnvOK (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context
     arenaCell ev.names n.val = some text
   rowsNamed : ∀ n d, rows n = some d → n.val < arenaLen ev.names
   namesWF : ArenaWF ev.names
+  declsFlat : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
+    FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries
+  nameMapFlat : ∀ fm, (alloc.sync.Arc.deref ev.name_map).flat = some fm →
+    FlatBaseOK PairArcStrU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries
   quotKind : ∀ n d q, rows n = some d → d.kind = .Quot q → ∃ x, StdModel.strOfString q = Result.ok x
 
 /-- The number of resolutions stored in a synthetic checking context. -/
@@ -215,15 +236,6 @@ structure DeclsClosed (t : term.Terms) (ev : env.Environment) : Prop where
   str : ∀ m d, lookupDeclInMap ev.decls m = Result.ok (some d) → ∀ root ∈ declRoots d, ∀ e x,
     NodeBelow (termCell t.scope) root e → termCell t.scope e.val = some (.Str x) →
     ∀ nm ∈ strLitNames, Spelled ev nm
-
-/-- The declarations have the same term and literal dependencies after a verifier restores the cells. -/
-theorem DeclsClosed.of_cells {t t' : term.Terms} {ev : env.Environment}
-    (h : DeclsClosed t ev) (hn : termCell t'.scope = termCell t.scope) : DeclsClosed t' ev where
-  partialShape := h.partialShape
-  consts := by simpa only [hn] using h.consts
-  blockMeta := h.blockMeta
-  nat := by simpa only [hn] using h.nat
-  str := by simpa only [hn] using h.str
 
 /-- The cached context is the earlier one or has a generation above the earlier counter, and the counter only
 grows. -/

@@ -276,11 +276,11 @@ private theorem term_loop_steps :
         obtain ⟨⟨status, written⟩, recorded, call⟩ := bind_eq_ok call
         cases status with
         | Err error =>
-          try dsimp! only at call
-          try simp only [bind_ok] at call
+          dsimp! only at call
+          simp only [bind_ok] at call
           cases congrArg Prod.fst (Result.ok_injective call)
         | Ok selected =>
-          try dsimp! only at call
+          dsimp! only at call
           simp only [Aeneas.Std.bind_assoc] at call
           obtain ⟨⟨previous, memo⟩, remember, call⟩ := bind_eq_ok call
           dsimp! only at call
@@ -294,8 +294,8 @@ private theorem term_loop_steps :
         obtain ⟨rest, _, call⟩ := bind_eq_ok call
         cases view
         all_goals
-          try dsimp! only at call
-          try simp only [bind_ok, Aeneas.Std.bind_assoc] at call
+          dsimp! only at call
+          simp only [bind_ok, Aeneas.Std.bind_assoc] at call
         all_goals try exact ih _ _ _ _ _ call
         case Free =>
           obtain ⟨_, _, rejected⟩ := bind_eq_ok call

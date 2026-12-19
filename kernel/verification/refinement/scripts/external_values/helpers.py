@@ -22,7 +22,7 @@ import subprocess
 
 from check_external_templates import ROOT
 from external_values.coverage import FIXTURES
-from external_values.classes import UNUSED
+from external_values.classes import PROOF_DEVICES, UNUSED
 
 # Helpers outside the class, by reason.
 EXCEPTIONS = {
@@ -33,6 +33,11 @@ EXCEPTIONS = {
     "KernelModel.mapOrderVal": ("contract row", "OrderSites: every permutation"),
     "KernelModel.setOrder": ("contract row", "OrderSites: every permutation"),
     "KernelModel.setOrderVal": ("contract row", "OrderSites: every permutation"),
+    "std.collections.hash.map.HashMap.capacity.sealed": ("contract row", "CapacitySites: sealed carrier of HashMap.capacity"),
+    "std.collections.hash.map.HashMap.capacity.source": ("contract row", "CapacitySites: source value of HashMap.capacity"),
+    "limits.DECLARING.limitsCopy": ("boundary delegation", "BoundaryDelegations.declaring_limits_copy: Copy dictionary for limits.Limits.declaring"),
+    "core.sync.atomic.AtomicBoolAlign1U8.load": ("proof device", "Refused.refusedClosure: sealed non-template proof device"),
+    **{f"{n}.{s}": ("proof device", "Refused.refusedClosure: sealed helper of proof device") for n in PROOF_DEVICES for s in ("sealed", "source")},
 }
 # Removing this direct case must leave this helper uncovered: the recursion through an intermediate is load-bearing.
 DROP_CONTROL = ("core.iter.adapters.take_while.TakeWhile.Insts.CoreIterTraitsIteratorIterator.sum", "StdModel.takeWhileNext")
@@ -141,7 +146,7 @@ def check(output, inventory, verified, templates, image):
         stream.writelines(f"{c}\t{n}\n" for c, n in edges)
     lean = output / "HelperEdges.lean"
     lean.write_text(CHECK.replace("{pairs}", ",\n    ".join(f"(`{c}, `{n})" for c, n in edges)))
-    proc = subprocess.run(["lake", "env", "lean", str(lean)], cwd=ROOT, text=True,
+    proc = subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(lean)], cwd=ROOT, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (output / "helper-edges.log").write_text(proc.stdout)
     if proc.returncode:

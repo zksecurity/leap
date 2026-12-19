@@ -9,13 +9,168 @@ public import Model.Query
 /-!
 # Model transition system, invariant, and soundness
 
-Milestone 1a §5: `RowsOf`, `CheckEv`, `Checks`, `Call`, `Outcome`, `K.FlushOK`, `Step`, `Inv`,
+`RowsOf`, `CheckEv`, `Checks`, `Call`, `Outcome`, `K.FlushOK`, `Step`, `Inv`,
 `Sound`, `inv_init`, `inv_step`, `sound_of_inv`, and `K_sound`.
 -/
 
 @[expose] public section
 
 namespace Model
+
+/-! ### Literal-support names and syntactic literal-occurrence predicates -/
+
+/-- The three names required to support a natural-number literal (`NAT_LITERAL_NAMES`, `term.rs:70`). -/
+def natLitNames : List Name := [`Nat, `Nat.zero, `Nat.succ]
+
+/-- The ten names required to support a string literal (`STRING_LITERAL_NAMES`, `term.rs:72`). -/
+def strLitNames : List Name :=
+  [`String, `String.ofList, `Char, `Char.ofNat, `List, `List.nil, `List.cons,
+   `Nat, `Nat.zero, `Nat.succ]
+
+/-- Whether `t : Term` contains a `.natLit` leaf. -/
+def TermHasNatTree : Term → Prop
+  | .natLit _ => True
+  | .app f a | .lam f a | .pi f a => TermHasNatTree f ∨ TermHasNatTree a
+  | .letE t v b => TermHasNatTree t ∨ TermHasNatTree v ∨ TermHasNatTree b
+  | .proj _ _ s => TermHasNatTree s
+  | _ => False
+
+/-- Whether `t : Term` contains a `.strLit` leaf. -/
+def TermHasStrTree : Term → Prop
+  | .strLit _ => True
+  | .app f a | .lam f a | .pi f a => TermHasStrTree f ∨ TermHasStrTree a
+  | .letE t v b => TermHasStrTree t ∨ TermHasStrTree v ∨ TermHasStrTree b
+  | .proj _ _ s => TermHasStrTree s
+  | _ => False
+
+/-- Whether a row's type, definition body, or recursor rule RHS contains a `.natLit` leaf. -/
+def RowHasNatTree (r : Row) : Prop :=
+  TermHasNatTree r.type ∨
+  match r.kind with
+  | .definition v _ => TermHasNatTree v
+  | .recursor _ _ _ _ rules _ _ => ∃ rl ∈ rules, TermHasNatTree rl.rhs
+  | _ => False
+
+/-- Whether a row's type, definition body, or recursor rule RHS contains a `.strLit` leaf. -/
+def RowHasStrTree (r : Row) : Prop :=
+  TermHasStrTree r.type ∨
+  match r.kind with
+  | .definition v _ => TermHasStrTree v
+  | .recursor _ _ _ _ rules _ _ => ∃ rl ∈ rules, TermHasStrTree rl.rhs
+  | _ => False
+
+/-- Whether a submitted declaration's types or values contain a `.natLit` leaf. -/
+def DeclHasNatTree : Decl → Prop
+  | .axiom s _ | .quotient s _ => TermHasNatTree s.type
+  | .definition s v _ _ | .theorem s v | .opaque s v _ => TermHasNatTree s.type ∨ TermHasNatTree v
+  | .inductive _ types =>
+      ∃ t ∈ types, TermHasNatTree t.sig.type ∨ ∃ c ∈ t.ctors, TermHasNatTree c.sig.type
+  | .mutualDefs defs _ => ∃ m ∈ defs, TermHasNatTree m.sig.type ∨ TermHasNatTree m.value
+
+/-- Whether a submitted declaration's types or values contain a `.strLit` leaf. -/
+def DeclHasStrTree : Decl → Prop
+  | .axiom s _ | .quotient s _ => TermHasStrTree s.type
+  | .definition s v _ _ | .theorem s v | .opaque s v _ => TermHasStrTree s.type ∨ TermHasStrTree v
+  | .inductive _ types =>
+      ∃ t ∈ types, TermHasStrTree t.sig.type ∨ ∃ c ∈ t.ctors, TermHasStrTree c.sig.type
+  | .mutualDefs defs _ => ∃ m ∈ defs, TermHasStrTree m.sig.type ∨ TermHasStrTree m.value
+
+theorem TermHasStrTree_rename (φ : Renaming) :
+    ∀ t : Term, TermHasStrTree (t.rename φ) ↔ TermHasStrTree t
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => Iff.rfl
+  | .app f a | .lam f a | .pi f a => by
+      simp [Term.rename, TermHasStrTree, TermHasStrTree_rename φ f, TermHasStrTree_rename φ a]
+  | .letE t v b => by
+      simp [Term.rename, TermHasStrTree, TermHasStrTree_rename φ t, TermHasStrTree_rename φ v,
+        TermHasStrTree_rename φ b]
+  | .proj _ _ s => by simp [Term.rename, TermHasStrTree, TermHasStrTree_rename φ s]
+
+theorem RowHasStrTree_rename (φ : Renaming) (r : Row) :
+    RowHasStrTree (r.rename φ) ↔ RowHasStrTree r := by
+  unfold RowHasStrTree
+  cases hk : r.kind with
+  | «axiom» | «opaque» | former _ _ _ _ _ _ _ _ _ | ctor _ _ _ | quotient _ _ _ =>
+      simp [Row.rename, Kind.rename, hk, TermHasStrTree_rename]
+  | definition v hs =>
+      simp [Row.rename, Kind.rename, hk, TermHasStrTree_rename]
+  | recursor np ni nm nmin rules k ind =>
+      simp only [Row.rename, Kind.rename, hk, TermHasStrTree_rename, List.mem_map]
+      constructor
+      · rintro (ht | ⟨_, ⟨rl₀, hrl₀, rfl⟩, hstr⟩)
+        · exact Or.inl ht
+        · exact Or.inr ⟨rl₀, hrl₀, (TermHasStrTree_rename φ rl₀.rhs).mp hstr⟩
+      · rintro (ht | ⟨rl₀, hrl₀, hstr⟩)
+        · exact Or.inl ht
+        · exact Or.inr ⟨rl₀.rename φ, ⟨rl₀, hrl₀, rfl⟩, (TermHasStrTree_rename φ rl₀.rhs).mpr hstr⟩
+
+theorem DeclHasStrTree_rename (φ : Renaming) (d : Decl) :
+    DeclHasStrTree (d.rename φ) ↔ DeclHasStrTree d := by
+  cases d with
+  | «axiom» s _ | quotient s _ =>
+      simp [Decl.rename, Signature.rename, DeclHasStrTree, TermHasStrTree_rename]
+  | definition s v _ _ | «theorem» s v | «opaque» s v _ =>
+      simp [Decl.rename, Signature.rename, DeclHasStrTree, TermHasStrTree_rename]
+  | «inductive» np types =>
+      simp only [Decl.rename, DeclHasStrTree, List.mem_map]
+      constructor
+      · rintro ⟨_, ⟨t, ht, rfl⟩, hst⟩
+        refine ⟨t, ht, ?_⟩
+        simp only [IndDecl.rename, CtorDecl.rename, Signature.rename, List.mem_map] at hst
+        rcases hst with h1 | ⟨_, ⟨c, hc, rfl⟩, h2⟩
+        · exact Or.inl ((TermHasStrTree_rename φ t.sig.type).mp h1)
+        · exact Or.inr ⟨c, hc, (TermHasStrTree_rename φ c.sig.type).mp h2⟩
+      · rintro ⟨t, ht, hst⟩
+        refine ⟨t.rename φ, ⟨t, ht, rfl⟩, ?_⟩
+        simp only [IndDecl.rename, CtorDecl.rename, Signature.rename, List.mem_map]
+        rcases hst with h1 | ⟨c, hc, h2⟩
+        · exact Or.inl ((TermHasStrTree_rename φ t.sig.type).mpr h1)
+        · exact Or.inr ⟨c.rename φ, ⟨c, hc, rfl⟩, (TermHasStrTree_rename φ c.sig.type).mpr h2⟩
+  | mutualDefs defs sf =>
+      simp only [Decl.rename, DeclHasStrTree, List.mem_map]
+      constructor
+      · rintro ⟨_, ⟨m, hm, rfl⟩, hst⟩
+        exact ⟨m, hm, by simpa [MutualDef.rename, Signature.rename, TermHasStrTree_rename] using hst⟩
+      · rintro ⟨m, hm, hst⟩
+        exact ⟨m.rename φ, ⟨m, hm, rfl⟩,
+          by simpa [MutualDef.rename, Signature.rename, TermHasStrTree_rename] using hst⟩
+
+theorem TermHasNatTree_rename (φ : Renaming) :
+    ∀ t : Term, TermHasNatTree (t.rename φ) ↔ TermHasNatTree t
+  | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ => Iff.rfl
+  | .app f a | .lam f a | .pi f a => by
+      simp [Term.rename, TermHasNatTree, TermHasNatTree_rename φ f, TermHasNatTree_rename φ a]
+  | .letE t v b => by
+      simp [Term.rename, TermHasNatTree, TermHasNatTree_rename φ t, TermHasNatTree_rename φ v,
+        TermHasNatTree_rename φ b]
+  | .proj _ _ s => by simp [Term.rename, TermHasNatTree, TermHasNatTree_rename φ s]
+
+theorem RowHasNatTree_rename (φ : Renaming) (r : Row) :
+    RowHasNatTree (r.rename φ) ↔ RowHasNatTree r := by
+  unfold RowHasNatTree
+  cases hk : r.kind with
+  | «axiom» | «opaque» | former _ _ _ _ _ _ _ _ _ | ctor _ _ _ | quotient _ _ _ =>
+      simp [Row.rename, Kind.rename, hk, TermHasNatTree_rename]
+  | definition v hs =>
+      simp [Row.rename, Kind.rename, hk, TermHasNatTree_rename]
+  | recursor np ni nm nmin rules k ind =>
+      simp only [Row.rename, Kind.rename, hk, TermHasNatTree_rename, List.mem_map]
+      constructor
+      · rintro (ht | ⟨_, ⟨rl₀, hrl₀, rfl⟩, hnat⟩)
+        · exact Or.inl ht
+        · exact Or.inr ⟨rl₀, hrl₀, (TermHasNatTree_rename φ rl₀.rhs).mp hnat⟩
+      · rintro (ht | ⟨rl₀, hrl₀, hnat⟩)
+        · exact Or.inl ht
+        · exact Or.inr ⟨rl₀.rename φ, ⟨rl₀, hrl₀, rfl⟩, (TermHasNatTree_rename φ rl₀.rhs).mpr hnat⟩
+
+theorem natLitNames_subset_fixedNames : ∀ nm ∈ natLitNames, nm ∈ fixedNames := by
+  intro nm h
+  simp only [natLitNames, List.mem_cons, List.not_mem_nil, or_false] at h
+  rcases h with rfl | rfl | rfl <;> simp [fixedNames]
+
+theorem strLitNames_subset_fixedNames : ∀ nm ∈ strLitNames, nm ∈ fixedNames := by
+  intro nm h
+  simp only [strLitNames, List.mem_cons, List.not_mem_nil, or_false] at h
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [fixedNames]
 
 /-! ### Row layouts, check evidence, and host-parametric `Checks` -/
 
@@ -160,6 +315,56 @@ structure Inv (k : K) : Prop where
 def Sound (k : K) : Prop :=
   ∃ P : Pred, P.rows = logical (checkedPrefix k.entries)
 
+/-- A recursor row produced by `RowsOf` belongs to an inductive declaration together with its
+layout alternative (`BlockUnsafeLayout` or `BlockLayoutPos`). -/
+theorem RowsOf.recursor_in_inductive {before : List Entry} {d : Decl} {rs : List Row}
+    (hro : RowsOf before d rs) {r : Row} (hr : r ∈ rs)
+    (hk : ∃ np ni nm nmin rules kf ind, r.kind = .recursor np ni nm nmin rules kf ind) :
+    ∃ (np0 : Nat) (types0 : List IndDecl),
+      d = .inductive np0 types0 ∧
+      (BlockUnsafeLayout ⟨np0, types0⟩ rs ∨
+        ∃ syn : BlockSyn ⟨np0, types0⟩, BlockLayoutPos (logical before) ⟨np0, types0⟩ syn rs) := by
+  obtain ⟨_, _, _, _, _, _, _, hkind⟩ := hk
+  cases d with
+  | «axiom» _ u =>
+    cases u with
+    | false => obtain ⟨_, _, _, hrs⟩ := hro; rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+    | true => obtain ⟨_, _, _, _, hrs⟩ := hro; rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+  | definition _ _ _ sf =>
+    cases sf with
+    | safe => obtain ⟨_, _, _, hrs⟩ := hro; rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+    | «unsafe» => obtain ⟨_, _, _, _, hrs⟩ := hro; rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+    | «partial» => obtain ⟨_, _, _, _, hrs⟩ := hro; rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+  | «theorem» _ _ =>
+    obtain ⟨_, _, _, hrs⟩ := hro; rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+  | «opaque» _ _ u =>
+    cases u with
+    | false => obtain ⟨_, _, _, hrs⟩ := hro; rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+    | true => obtain ⟨_, _, _, _, hrs⟩ := hro; rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+  | quotient _ _ =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hrs⟩ := hro
+    rw [hrs, List.mem_singleton] at hr; subst hr; cases hkind
+  | mutualDefs _ _ =>
+    obtain ⟨_, _, _, _, hrs⟩ := hro; rw [hrs] at hr
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hr; cases hkind
+  | «inductive» np0 types0 =>
+    obtain ⟨_, _, hlay⟩ := hro
+    refine ⟨np0, types0, rfl, ?_⟩
+    split at hlay
+    · exact .inl hlay
+    · exact .inr hlay
+
+/-- Every recursor row in a reachable model state has `partialFlag = false`. -/
+theorem Inv.recursor_not_partial {k : K} (h : Inv k) {r : Row} (hr : r ∈ allRows k.entries)
+    (hk : ∃ np ni nm nmin rules kf ind, r.kind = .recursor np ni nm nmin rules kf ind) :
+    r.partialFlag = false := by
+  obtain ⟨e, he, hre⟩ := List.mem_flatMap.mp hr
+  obtain ⟨i, hi, heq⟩ := List.getElem_of_mem he
+  have hro := h.rows i e (by rw [← heq]; exact List.getElem?_eq_getElem hi)
+  obtain ⟨_, _, -, hlay⟩ := hro.recursor_in_inductive hre hk
+  rcases hlay with hU | ⟨_, hpos⟩
+  · exact (hU.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.choose_spec.2.2.2.2.2.1 r hre).2
+  · exact (hpos.2.2.2.2.2.2.2.2.1 r hre).2
 theorem inv_init : Inv K.init where
   rows i _ h := by simp [K.init] at h
   checks i _ h := by simp [K.init] at h
@@ -812,7 +1017,7 @@ theorem reads_mentions_in_dom {ζ : Metalean.Sigs} {E : Metalean.Env ζ}
     {R : Metalean.HeadRuleSet ζ}
     {pre : Quiver.Hom Metalean.Checker.Value.punitEnv.as E.as}
     {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup}
-    {n m : Nat} {Ξ : Leap.EndStatement.LocalTele ζ ps.length n m}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext ζ ps.length n m}
     {φ : Nat → Option (Metalean.Var n)}
     {t : Term} {e : Metalean.Expr ζ ps.length n}
     (hr : Reads E R ρ ps hnd Ξ φ t e) :
@@ -908,6 +1113,166 @@ private theorem rowsOf_former_all_mem {before : List Entry} {d : Decl} {rs : Lis
     have hr' : r' ∈ rs := List.mem_of_getElem? hr'get
     obtain ⟨hu', hp'⟩ := hSafeAll r' hr'
     exact ⟨r', hr', hsig'.1.symm, hu', hp'⟩
+
+/-- Every constructor name listed in a safe former row installed by `RowsOf` is installed as a
+safe row in the same entry `rs`. -/
+theorem rowsOf_former_ctors_mem {before : List Entry} {d : Decl} {rs : List Row}
+    (h : RowsOf before d rs) {r : Row} (hr : r ∈ rs) (huns : r.unsafeFlag = false)
+    {np ni ctors rec refl nst all res idx}
+    (hk : r.kind = .former np ni ctors rec refl nst all res idx) :
+    ∀ n ∈ ctors, ∃ r' ∈ rs, r'.name = n ∧ r'.unsafeFlag = false ∧ r'.partialFlag = false := by
+  cases d with
+  | «axiom» sig u =>
+    cases u
+    · obtain ⟨_, _, _, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; cases hk
+    · obtain ⟨_, _, _, _, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; cases hk
+  | definition sig v hs sf =>
+    cases sf
+    · obtain ⟨_, _, _, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; cases hk
+    · obtain ⟨_, _, _, _, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; cases hk
+    · obtain ⟨_, _, _, _, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; cases hk
+  | «theorem» sig v =>
+    obtain ⟨_, _, _, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; cases hk
+  | «opaque» sig v u =>
+    cases u
+    · obtain ⟨_, _, _, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; cases hk
+    · obtain ⟨_, _, _, _, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; cases hk
+  | quotient sig qk =>
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := h
+    simp only [List.mem_singleton] at hr; subst hr; cases hk
+  | mutualDefs defs sf =>
+    obtain ⟨_, _, _, _, rfl⟩ := h
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hr
+    cases hk
+  | «inductive» np' types =>
+    obtain ⟨nst', hs⟩ := h.shape
+    have hSafeAll : ∀ x ∈ rs, x.unsafeFlag = false ∧ x.partialFlag = false := by
+      obtain ⟨_, _, hl⟩ := h
+      split at hl
+      · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hflags, _⟩ := hl
+        have := (hflags r hr).1
+        rw [huns] at this; cases this
+      · obtain ⟨_, hlay⟩ := hl
+        exact hlay.2.2.2.2.2.2.2.2.1
+    obtain ⟨t, ht, hctorsEq⟩ : ∃ t ∈ types, ctors = t.ctors.map (·.sig.name) := by
+      rcases hs.cases hr with ⟨s, _, _, _, _, _, hk'⟩ | ⟨_, _, _, _, _, hk'⟩ |
+          ⟨_, _, _, _, _, _, _, _, hk'⟩
+      · rw [hk] at hk'; injection hk' with _ _ hct
+        exact ⟨types[s], List.getElem_mem s.isLt, hct⟩
+      · rw [hk] at hk'; cases hk'
+      · rw [hk] at hk'; cases hk'
+    intro n hn
+    rw [hctorsEq] at hn
+    obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hn
+    have hmemFlat : (t, c) ∈ types.flatMap (fun i => i.ctors.map (i, ·)) :=
+      List.mem_flatMap.mpr ⟨t, ht, List.mem_map.mpr ⟨c, hc, rfl⟩⟩
+    have hexCtor : ∃ r' ∈ (rs.drop types.length).take (totalCtorsT ⟨np', types⟩),
+        SigEq c.sig r' ∧ r'.kind = .ctor t.sig.name np' c.fields := by
+      have aux : ∀ {α β : Type} {P : α → β → Prop} {xs : List α} {ys : List β},
+          List.Forall₂ P xs ys → ∀ a ∈ xs, ∃ b ∈ ys, P a b := by
+        intro α β P xs ys hf
+        induction hf with
+        | nil => intro _ ha; cases ha
+        | cons hxy _ ih =>
+          intro a ha
+          rcases List.mem_cons.mp ha with rfl | ha'
+          · exact ⟨_, List.mem_cons_self, hxy⟩
+          · obtain ⟨b, hb, hp⟩ := ih a ha'
+            exact ⟨b, List.mem_cons_of_mem _ hb, hp⟩
+      exact aux hs.ctors (t, c) hmemFlat
+    obtain ⟨r', hr'Sub, hsig', _⟩ := hexCtor
+    have hr' : r' ∈ rs := List.mem_of_mem_drop (List.mem_of_mem_take hr'Sub)
+    obtain ⟨hu', hp'⟩ := hSafeAll r' hr'
+    exact ⟨r', hr', hsig'.1.symm, hu', hp'⟩
+
+/-- Every row installed by `RowsOf` passes `ReservedOK` against some predecessor row list. -/
+theorem rowsOf_reservedOK_any {before : List Entry} {d : Decl} {rs : List Row}
+    (h : RowsOf before d rs) : ∀ r ∈ rs, ∃ rows, ReservedOK rows r := by
+  intro r hr
+  cases d with
+  | «axiom» sig u =>
+    cases u
+    · obtain ⟨_, _, hres, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+    · obtain ⟨_, _, _, hres, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+  | definition sig v hs sf =>
+    cases sf
+    · obtain ⟨_, _, hres, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+    · obtain ⟨_, _, _, hres, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+    · obtain ⟨_, _, _, hres, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+  | «theorem» sig v =>
+    obtain ⟨_, _, hres, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+  | «opaque» sig v u =>
+    cases u
+    · obtain ⟨_, _, hres, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+    · obtain ⟨_, _, _, hres, rfl⟩ := h; simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+  | quotient sig qk =>
+    obtain ⟨_, _, _, _, _, _, hres, _, _, _, _, _, _, rfl⟩ := h
+    simp only [List.mem_singleton] at hr; subst hr; exact ⟨_, hres⟩
+  | «inductive» np types => exact ⟨_, BlockRows.reservedOK h r hr⟩
+  | mutualDefs defs sf =>
+    obtain ⟨_, _, _, hall, rfl⟩ := h
+    obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hr
+    exact ⟨_, (hall m hm).2.2⟩
+
+private theorem step_mkStr1_eq_mkStr1 (a b : String) :
+    (Lean.Name.mkStr1 a = Lean.Name.mkStr1 b) = (a = b) := by simp [Lean.Name.mkStr1]
+private theorem step_mkStr1_eq_mkStr2 (a c d : String) :
+    (Lean.Name.mkStr1 a = Lean.Name.mkStr2 c d) = False := by simp [Lean.Name.mkStr1, Lean.Name.mkStr2]
+private theorem step_mkStr2_eq_mkStr1 (a c d : String) :
+    (Lean.Name.mkStr2 c d = Lean.Name.mkStr1 a) = False := by simp [Lean.Name.mkStr1, Lean.Name.mkStr2]
+private theorem step_mkStr2_eq_mkStr2 (a b c d : String) :
+    (Lean.Name.mkStr2 a b = Lean.Name.mkStr2 c d) = (a = c ∧ b = d) := by
+  simp [Lean.Name.mkStr2]
+
+/-- In any `Model.Inv k`, an installed row named in `natLitNames` or `Bool`/`Bool.false`/`Bool.true`
+is necessarily safe (`r.unsafeFlag = false ∧ r.partialFlag = false`). -/
+theorem Inv.safe_of_nat_bool {k : K} (hinv : Inv k) {r : Row} (hr : r ∈ allRows k.entries)
+    (hnm : r.name ∈ ([`Nat, `Nat.zero, `Nat.succ, `Bool, `Bool.false, `Bool.true] : List Name)) :
+    r.unsafeFlag = false ∧ r.partialFlag = false := by
+  obtain ⟨e, he, hre⟩ := List.mem_flatMap.mp hr
+  obtain ⟨i, hi, heq⟩ := List.mem_iff_getElem.mp he
+  obtain ⟨_, hres⟩ := rowsOf_reservedOK_any (hinv.rows i e (by rw [List.getElem?_eq_getElem hi, heq])) r hre
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hnm
+  unfold ReservedOK at hres
+  rcases hnm with h | h | h | h | h | h <;>
+    (rw [h] at hres
+     simp only [step_mkStr1_eq_mkStr1, step_mkStr1_eq_mkStr2, step_mkStr2_eq_mkStr1,
+       step_mkStr2_eq_mkStr2, String.reduceEq, and_false, and_self, ↓reduceIte] at hres
+     exact ⟨hres.1, hres.2.1⟩)
+
+/-- In any `Model.Inv k`, an entry containing `` `Nat `` also contains safe rows for
+`` `Nat.zero `` and `` `Nat.succ ``. -/
+theorem Inv.nat_ctors_same_entry {k : K} (hinv : Inv k) {i : Nat} {e : Entry}
+    (he : k.entries[i]? = some e) {r : Row} (hr : r ∈ e.rows) (hnm : r.name = `Nat) :
+    (∃ rz ∈ e.rows, rz.name = `Nat.zero ∧ rz.unsafeFlag = false ∧ rz.partialFlag = false) ∧
+    (∃ rs ∈ e.rows, rs.name = `Nat.succ ∧ rs.unsafeFlag = false ∧ rs.partialFlag = false) := by
+  have hrows := hinv.rows i e he
+  obtain ⟨_, hres⟩ := rowsOf_reservedOK_any hrows r hr
+  unfold ReservedOK at hres
+  rw [hnm] at hres
+  simp only [step_mkStr1_eq_mkStr1, step_mkStr1_eq_mkStr2, String.reduceEq, ↓reduceIte] at hres
+  obtain ⟨hu, _, _, ⟨rec, refl, res, idx, hk⟩, _⟩ := hres
+  have hct := rowsOf_former_ctors_mem hrows hr hu hk
+  obtain ⟨rz, hrz, hzn, hzu, hzp⟩ := hct `Nat.zero (by simp)
+  obtain ⟨rs, hrs, hsn, hsu, hsp⟩ := hct `Nat.succ (by simp)
+  exact ⟨⟨rz, hrz, hzn, hzu, hzp⟩, ⟨rs, hrs, hsn, hsu, hsp⟩⟩
+
+/-- In any `Model.Inv k`, an entry containing `` `Bool `` also contains safe rows for
+`` `Bool.true `` and `` `Bool.false ``. -/
+theorem Inv.bool_ctors_same_entry {k : K} (hinv : Inv k) {i : Nat} {e : Entry}
+    (he : k.entries[i]? = some e) {r : Row} (hr : r ∈ e.rows) (hnm : r.name = `Bool) :
+    (∃ rt ∈ e.rows, rt.name = `Bool.true ∧ rt.unsafeFlag = false ∧ rt.partialFlag = false) ∧
+    (∃ rf ∈ e.rows, rf.name = `Bool.false ∧ rf.unsafeFlag = false ∧ rf.partialFlag = false) := by
+  have hrows := hinv.rows i e he
+  obtain ⟨_, hres⟩ := rowsOf_reservedOK_any hrows r hr
+  unfold ReservedOK at hres
+  rw [hnm] at hres
+  simp only [step_mkStr1_eq_mkStr1, step_mkStr1_eq_mkStr2, String.reduceEq, ↓reduceIte] at hres
+  obtain ⟨hu, _, _, ⟨rec, refl, res, idx, hk⟩, _⟩ := hres
+  have hct := rowsOf_former_ctors_mem hrows hr hu hk
+  obtain ⟨rt, hrt, htn, htu, htp⟩ := hct `Bool.true (by simp)
+  obtain ⟨rf, hrf, hfn, hfu, hfp⟩ := hct `Bool.false (by simp)
+  exact ⟨⟨rt, hrt, htn, htu, htp⟩, ⟨rf, hrf, hfn, hfu, hfp⟩⟩
 
 private theorem rowsOf_quot_hasEq {before : List Entry} {d : Decl} {rs : List Row}
     (h : RowsOf before d rs) {r : Row} (hr : r ∈ rs) {qk fam eqName}

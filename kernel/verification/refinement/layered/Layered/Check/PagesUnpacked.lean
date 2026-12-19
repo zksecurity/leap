@@ -15,7 +15,7 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Leap.Refinement.Models
 namespace Layered.Check
 
 theorem arc_pages_mut_agree {C Record : Type}
-    (inst : storage.PageCache C Record) (hArc : ArcGetMutLaw)
+    (inst : storage.PageCache C Record)
     {x : alloc.sync.Arc C} {o : Option (storage.page_cache.Pages Record)}
     {back : Option (storage.page_cache.Pages Record) → alloc.sync.Arc C}
     (h : alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut inst x = Result.ok (o, back)) :
@@ -24,7 +24,7 @@ theorem arc_pages_mut_agree {C Record : Type}
       inst.pages_mut x = Result.ok (o, back0) ∧ ∀ o', back o' = back0 o') := by
   unfold alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut at h
   obtain ⟨⟨o0, gm⟩, hgm, h⟩ := bind_eq_ok h
-  rcases hArc x o0 gm hgm with ⟨rfl, hback⟩ | ⟨rfl, hback⟩
+  rcases arcGetMutLaw x o0 gm hgm with ⟨rfl, hback⟩ | ⟨rfl, hback⟩
   · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact .inl ⟨rfl, hback⟩
   · simp only [Aeneas.Std.uncurry_apply_pair] at h
@@ -99,9 +99,9 @@ theorem visit_of_pages_mut_agree {C Record : Type}
       have h2 := (Prod.mk.inj (Result.ok_injective h)).2
       exact h2 ▸ hc1
 
-/-- `parse.pages.trim_decoded_pages` is the literal identity on any unpacked (`flat = none`) input
-using ONLY `ArcGetMutLaw` (zero `PagesTrimLaw` needed). -/
-theorem trim_decoded_pages_unpacked (hArc : ArcGetMutLaw)
+/-- `parse.pages.trim_decoded_pages` is the literal identity on any unpacked (`flat = none`) input; the proof
+reads each page cache through the `Arc::get_mut` contract (`arc_pages_mut_agree`). -/
+theorem trim_decoded_pages_unpacked
     {inp inp' : parse.Input} (hu : InputUnpacked inp)
     (h : parse.pages.trim_decoded_pages inp = Result.ok inp') :
     inp' = inp := by
@@ -118,7 +118,7 @@ theorem trim_decoded_pages_unpacked (hArc : ArcGetMutLaw)
         (hpm0 : inst.pages_mut x = Result.ok (none, fun _ => x)) o pb,
         alloc.sync.Arc.Insts.Leap_kernelStoragePageCache.pages_mut inst x = Result.ok (o, pb) →
         o = none ∧ pb none = x := fun {C R} inst {x} hpm0 o pb hpm => by
-      rcases arc_pages_mut_agree inst hArc hpm with ⟨rfl, hb⟩ | ⟨b1, hpm1, hb⟩
+      rcases arc_pages_mut_agree inst hpm with ⟨rfl, hb⟩ | ⟨b1, hpm1, hb⟩
       · exact ⟨rfl, hb⟩
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (hpm0.symm.trans hpm1))
         exact ⟨rfl, hb none⟩

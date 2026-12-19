@@ -210,9 +210,9 @@ theorem write_block_header {input : parse.Input} {names : Slice U32}
   cases status with
   | Err err => cases Result.ok_injective call
   | Ok row =>
-    try dsimp! only at call
+    dsimp! only at call
     obtain ⟨⟨kind, flag⟩, kindAt, call⟩ := bind_eq_ok call
-    try dsimp! only at call
+    dsimp! only at call
     obtain ⟨selection, bootstrapAt, call⟩ := bind_eq_ok call
     obtain ⟨group, groupAt, call⟩ := bind_eq_ok call
     have kindEq : kind = row.kind := by
@@ -226,7 +226,7 @@ theorem write_block_header {input : parse.Input} {names : Slice U32}
         rw [flagEq] at bootstrapAt <;>
         first
         | simpa [pendingSelection, physical] using bootstrapAt
-        | simp only [Bool.true_eq, ↓reduceIte] at bootstrapAt
+        | simp only [↓reduceIte] at bootstrapAt
           obtain ⟨identity, selectedAt, returned⟩ := bind_eq_ok bootstrapAt
           unfold pendingSelection
           rw [physical, selectedAt, bind_ok]
@@ -445,7 +445,7 @@ private theorem encoded_directory_rows {H : Type} (inst : parse.artifact.Section
   generalize measured : blocks.val.length - index.val = remaining
   induction remaining using Nat.strong_induction_on generalizing input moduleIndex toolchain
       provenance imports hasher known names index encoder directory payload addresses writerInput out with
-  | h remaining ih =>
+  | ind remaining ih =>
     intro call
     rw [parse.artifact.encode_loop0_loop0] at call
     split at call

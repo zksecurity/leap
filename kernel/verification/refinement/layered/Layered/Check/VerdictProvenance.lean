@@ -1,5 +1,8 @@
 import Layered.Check.InstantiationInvariant
 import Layered.Check.KnownResolutions
+import LeapRefinement.Host.Twin.Bodies.L030_0
+import LeapRefinement.Host.Twin.Program
+import LeapRefinement.Host.PureRun
 
 /-! # Native verdicts at their verification and reuse contexts -/
 
@@ -8,19 +11,42 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Leap.EndStatement Leap.Refinement.Fixpoint
 open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe
 
+open Leap.Host Leap.Host.PureRun Leap.Statement
+
 namespace Layered.Check
 
 abbrev NativeVerdicts :=
   std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global
 
+/-- The replies consumed by a positive run of the generated native verifier. -/
+structure NativeVerifierRun (t : term.Terms) (ev : env.Environment) (ctx : synthetic.Context)
+    (vs : NativeVerdicts) (n : U32) (out : term.Terms) (after : NativeVerdicts)
+    (owner : Option InputId) (used : Cursor pureSignature) : Prop where
+  legal : AllReplies (LegalReply pureClosures owner) used
+  returns : let body := Twin.Body.Kernel.native.verify t ev ctx vs n
+    body.eval body.entry used = .ok ((true, out, after), [])
+
+theorem NativeVerifierRun.of_run {t out : term.Terms} {ev : env.Environment}
+    {ctx : synthetic.Context} {vs after : NativeVerdicts} {n : U32}
+    {owner : Option InputId} {q rest : Cursor pureSignature}
+    (legal : AllReplies (LegalReply pureClosures owner) q)
+    (run : let body := Twin.Body.Kernel.native.verify t ev ctx vs n
+      body.eval body.entry q = .ok ((true, out, after), rest)) :
+    ∃ used, q = used ++ rest ∧ NativeVerifierRun t ev ctx vs n out after owner used := by
+  dsimp only at run
+  obtain ⟨used, rfl⟩ := body_prefix _ _ run
+  exact ⟨used, rfl, ⟨fun reply hit => legal reply (List.mem_append_left _ hit), body_truncate _ run⟩⟩
+
 /-- A successful verifier run and the transports from its origin to the current state. -/
 inductive NativeMatch : term.Terms → env.Environment → synthetic.Context → U32 → Prop
   | run {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
-      {rows : U32 → Option env.Decl} {k : nbe.Known} {vs vs' : NativeVerdicts} {n : U32} :
+      {rows : U32 → Option env.Decl} {k : nbe.Known} {vs vs' : NativeVerdicts} {n : U32}
+      {owner : Option InputId} {used : Cursor pureSignature} :
       StoreOK t.u.levels t.scope → LevelArenaWF t.u.levels → InstOK t → EnvOK t ev ctx rows →
+      FlatBaseOK env.NameKey.Insts.Leap_kernelStoragePageRecord ev.name_keys.base →
       nbe.Known.new ev ctx = Result.ok k → KnownResolutions ev ctx k → DeclsClosed t ev →
       (∀ m, (m, true) ∈ vs.contents.entries → NativeMatch t ev ctx m) →
-      native.verify t ev ctx vs n = Result.ok (true, t', vs') → NativeMatch t ev ctx n
+      NativeVerifierRun t ev ctx vs n t' vs' owner used → NativeMatch t ev ctx n
   | grow {ts tt : term.Terms} {evs evt : env.Environment} {ctxs ctxt : synthetic.Context} {n : U32} :
       TermArenasExtend ts.scope tt.scope → ArenaExtends ts.u.levels tt.u.levels →
       IndexExtends evs.name_keys evt.name_keys → IndexExtends evs.names evt.names →
@@ -70,5 +96,4 @@ theorem VerdictsOK.holder {t ev ctx k vs} (h : VerdictsOK t ev ctx vs) (res : Kn
   fun _ target => h.grow (TermArenasExtend.refl _) (.refl _) (.refl _) (.refl _) (res.headsKept target)
     (fun _ d hd => ⟨d, hd, RowKept.refl d⟩)
 
-#print axioms VerdictsOK.holder
 end Layered.Check

@@ -264,7 +264,7 @@ theorem make_imax_spec {source source' : Kernel.verified_arena.Arena Kernel.leve
       · obtain ⟨bpos, hpos, h⟩ := bind_eq_ok h
         cases bpos with
         | true =>
-          have hvpos := definitely_positive_sound hw.mem hb hpos
+          have hvpos := definitely_positive_sound hb hpos
           obtain ⟨hw', hext, hd⟩ := make_max_spec hw ha hb h
           have heq : u.max v = u.imax v := by
             apply Level.ext; intro ν

@@ -104,7 +104,7 @@ theorem unpack_cellNames {N : Nat} {L : verified_arena.Arena level_ast.Univ}
     rw [h0] at hm
     dsimp only [Option.bind] at hm
     rw [h1] at hm
-    simp only [Option.bind_some] at hm
+    simp only at hm
     cases Option.some.inj hm
     exact hnm
   case Nat | Str =>
@@ -127,7 +127,7 @@ theorem importer_write_level_ok {names : verified_arena.Arena (alloc.sync.Arc St
   have hlev : term.Terms.level self.target nd = .ok (out, { self.target with u }) := by
     unfold term.Terms.level
     rw [h]
-    simp only [bind_ok, Prod.mk.injEq, true_and]
+    simp only [bind_ok]
     rfl
   obtain ⟨ht, hn, hpre, -⟩ := terms_level_phys_frame hi.target hi.targetNames hnd hlev
   exact ⟨hi.source, ht, hn, hi.grows.trans hpre⟩
@@ -179,7 +179,7 @@ theorem importer_level_loop_ok {names : verified_arena.Arena (alloc.sync.Arc Str
         have hlev : term.Terms.level i.target node1 = .ok (out, { i.target with u }) := by
           unfold term.Terms.level
           rw [hlev']
-          simp only [bind_ok, Prod.mk.injEq, true_and]
+          simp only [bind_ok]
           rfl
         obtain ⟨ht, hn, hpre, -⟩ := terms_level_phys_frame hi.target hi.targetNames hunc hlev
         exact ih ret1 _ i' h ⟨hi.source, ht, hn, hi.grows.trans hpre⟩
@@ -715,10 +715,8 @@ theorem kernelException_import_exprs_ok {names : verified_arena.Arena (alloc.syn
     exact exprSt ha hi
   all_goals
     unwind h using [exprSt, lctxSt]
-    first
-      | (cases Result.ok_injective h; solve_by_elim (config := { maxDepth := 12 }))
-      | (cases Result.ok_injective h; exact hi)
-      | simp at h
+    cases Result.ok_injective h
+    assumption
 
 /-- `Error::import`'s loop over the provisional constants keeps `ImporterOK`. Route:
 `partial_induct error.ErrorDiagnostic.import_loop` with `importer_expr_ok`. -/

@@ -27,18 +27,8 @@ theorem LvlEval.zero_of_wf {a : verified_arena.Arena level_ast.Univ} (hw : Level
     LvlEval (arenaCell a) 0#u32 Lvl.zero :=
   .zero hw.zeroAt0
 
-private theorem u32_lt_2_32 (x : U32) : x.val < 2 ^ 32 := by
-  have := x.hBounds; scalar_tac
-
-private theorem pack_inj_u32 {a1 b1 a2 b2 : U32}
-    (h : a1.val * 2 ^ 32 + b1.val = a2.val * 2 ^ 32 + b2.val) : a1 = a2 ∧ b1 = b2 := by
-  have hb1 := u32_lt_2_32 b1
-  have hb2 := u32_lt_2_32 b2
-  exact ⟨UScalar.eq_of_val_eq (by omega), UScalar.eq_of_val_eq (by omega)⟩
-
 theorem definitely_positive_lvlEval {source : verified_arena.Arena level_ast.Univ}
     {a : U32} {u : Lvl}
-    (hw : ArenaWF source)
     (hu : LvlEval (arenaCell source) a u)
     (h : verified_universe.definitely_positive source a = ok true) :
     u.Positive := by
@@ -70,7 +60,7 @@ theorem definitely_positive_lvlEval {source : verified_arena.Arena level_ast.Uni
     simp only [U32.cast_Usize_val_eq, hi] at hn
     rw [hn] at h
     dsimp only at h
-    split at h <;> try (simp at h)
+    split at h <;> (simp at h)
     split at h <;> try (simp at h)
     obtain ⟨left, hl, h⟩ := bind_eq_ok h
     cases left
@@ -92,7 +82,7 @@ theorem definitely_positive_lvlEval {source : verified_arena.Arena level_ast.Uni
     simp only [U32.cast_Usize_val_eq, hi] at hn
     rw [hn] at h
     dsimp only at h
-    split at h <;> try (simp at h)
+    split at h <;> (simp at h)
     split at h <;> try (simp at h)
     intro φ
     have hp := ihb h φ
@@ -191,7 +181,7 @@ theorem make_imax_lvlEval {source source' : verified_arena.Arena level_ast.Univ}
       · obtain ⟨bpos, hpos, h⟩ := bind_eq_ok h
         cases bpos with
         | true =>
-          have hvpos := definitely_positive_lvlEval hw.mem hb hpos
+          have hvpos := definitely_positive_lvlEval hb hpos
           obtain ⟨hw', hext, hd⟩ := make_max_lvlEval hw ha hb h
           have heq : u.max v = u.imax v := by
             funext φ
@@ -410,6 +400,225 @@ theorem universes_subst_level_lvlEval {u0 u1 : term.Universes}
   · obtain ⟨_, _, h⟩ := bind_eq_ok h
     simp at h
 
+
+private theorem make_max_levelWF {source source' : verified_arena.Arena level_ast.Univ}
+    {hints hints' : verified_interner.Interner level_ast.Univ U32}
+    {a b res : U32} (hw : LevelArenaWF source)
+    (h : verified_level_store.make_max source hints a b = ok (some res, source', hints')) :
+    LevelArenaWF source' ∧ ArenaExtends source source' := by
+  unfold verified_level_store.make_max at h
+  split at h
+  · cases Result.ok_injective h; exact ⟨hw, .refl _⟩
+  · split at h
+    · cases Result.ok_injective h; exact ⟨hw, .refl _⟩
+    · split at h
+      · cases Result.ok_injective h; exact ⟨hw, .refl _⟩
+      · obtain ⟨hw', hx, _⟩ := intern_spec hw h; exact ⟨hw', hx⟩
+
+private theorem make_imax_levelWF {source source' : verified_arena.Arena level_ast.Univ}
+    {hints hints' : verified_interner.Interner level_ast.Univ U32}
+    {a b res : U32} (hw : LevelArenaWF source)
+    (h : verified_level_store.make_imax source hints a b = ok (some res, source', hints')) :
+    LevelArenaWF source' ∧ ArenaExtends source source' := by
+  unfold verified_level_store.make_imax at h
+  split at h
+  · cases Result.ok_injective h; exact ⟨hw, .refl _⟩
+  · split at h
+    · cases Result.ok_injective h; exact ⟨hw, .refl _⟩
+    · split at h
+      · cases Result.ok_injective h; exact ⟨hw, .refl _⟩
+      · obtain ⟨_, _, h⟩ := bind_eq_ok h
+        split at h
+        · exact make_max_levelWF hw h
+        · obtain ⟨hw', hx, _⟩ := intern_spec hw h; exact ⟨hw', hx⟩
+
+theorem make_max_uFlat {source source' : verified_arena.Arena level_ast.Univ}
+    {hints hints' : verified_interner.Interner level_ast.Univ U32}
+    {a b : U32} {o : Option U32}
+    (hf : ∀ fm, (alloc.sync.Arc.deref hints.base).flat = some fm →
+      FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (h : verified_level_store.make_max source hints a b = ok (o, source', hints')) :
+    ∀ fm, (alloc.sync.Arc.deref hints'.base).flat = some fm →
+      FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries := by
+  unfold verified_level_store.make_max at h
+  split at h
+  · cases Result.ok_injective h; exact hf
+  · split at h
+    · cases Result.ok_injective h; exact hf
+    · split at h
+      · cases Result.ok_injective h; exact hf
+      · exact intern_uFlat hf h
+
+theorem make_imax_uFlat {source source' : verified_arena.Arena level_ast.Univ}
+    {hints hints' : verified_interner.Interner level_ast.Univ U32}
+    {a b : U32} {o : Option U32}
+    (hf : ∀ fm, (alloc.sync.Arc.deref hints.base).flat = some fm →
+      FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
+    (h : verified_level_store.make_imax source hints a b = ok (o, source', hints')) :
+    ∀ fm, (alloc.sync.Arc.deref hints'.base).flat = some fm →
+      FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries := by
+  unfold verified_level_store.make_imax at h
+  split at h
+  · cases Result.ok_injective h; exact hf
+  · split at h
+    · cases Result.ok_injective h; exact hf
+    · split at h
+      · cases Result.ok_injective h; exact hf
+      · obtain ⟨_, _, h⟩ := bind_eq_ok h
+        split at h
+        · exact make_max_uFlat hf h
+        · exact intern_uFlat hf h
+
+private theorem substitute_uFlat_aux {params args : Slice U32}
+    {cells : Nat → Option level_ast.Univ} {l : U32} {lv : Lvl}
+    (hl : LvlEval cells l lv) :
+    ∀ {source source' : verified_arena.Arena level_ast.Univ}
+      {hints hints' : verified_interner.Interner level_ast.Univ U32} {res : U32},
+      (∀ i x, cells i = some x → arenaCell source i = some x) →
+      LevelArenaWF source →
+      (∀ fm, (alloc.sync.Arc.deref hints.base).flat = some fm →
+        FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) →
+      verified_level_subst.substitute source hints l params args = ok (some res, source', hints') →
+      LevelArenaWF source' ∧ ArenaExtends source source' ∧
+      (∀ fm, (alloc.sync.Arc.deref hints'.base).flat = some fm →
+        FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) := by
+  induction hl with
+  | @zero l hi =>
+    intro source source' hints hints' res hsub hw hf h
+    have hi' := hsub _ _ hi
+    rw [verified_level_subst.substitute.eq_def] at h
+    simp only [lift, bind_ok] at h
+    obtain ⟨node, hget, h⟩ := bind_eq_ok h
+    have hcell := arenaCell_of_get hget
+    simp only [U32.cast_Usize_val_eq, hi'] at hcell
+    cases Option.some.inj hcell
+    simp only [bind_ok] at h
+    cases Result.ok_injective h
+    exact ⟨hw, .refl _, hf⟩
+  | @param l p hi =>
+    intro source source' hints hints' res hsub hw hf h
+    have hi' := hsub _ _ hi
+    rw [verified_level_subst.substitute.eq_def] at h
+    simp only [lift, bind_ok] at h
+    obtain ⟨node, hget, h⟩ := bind_eq_ok h
+    have hcell := arenaCell_of_get hget
+    simp only [U32.cast_Usize_val_eq, hi'] at hcell
+    cases Option.some.inj hcell
+    simp only [Aeneas.Std.bind_assoc] at h
+    obtain ⟨o, _, h⟩ := bind_eq_ok h
+    cases o <;> (simp only [bind_ok] at h; cases Result.ok_injective h; exact ⟨hw, .refl _, hf⟩)
+  | @succ l a ua hi ha ih =>
+    intro source source' hints hints' res hsub hw hf h
+    have hi' := hsub _ _ hi
+    rw [verified_level_subst.substitute.eq_def] at h
+    simp only [lift, bind_ok] at h
+    obtain ⟨node, hget, h⟩ := bind_eq_ok h
+    have hcell := arenaCell_of_get hget
+    simp only [U32.cast_Usize_val_eq, hi'] at hcell
+    cases Option.some.inj hcell
+    simp only [Aeneas.Std.bind_assoc] at h
+    obtain ⟨⟨o1, s1, m1⟩, hsub1, h⟩ := bind_eq_ok h
+    cases o1 with
+    | none => simp at h
+    | some a' =>
+      obtain ⟨hw1, hext1, hf1⟩ := ih hsub hw hf hsub1
+      obtain ⟨s, hs, h⟩ := bind_eq_ok h
+      obtain ⟨⟨o2, s2, m2⟩, hint, hs⟩ := bind_eq_ok hs
+      cases Result.ok_injective hs
+      cases Result.ok_injective h
+      obtain ⟨hw2, hext2, _⟩ := intern_spec hw1 hint
+      exact ⟨hw2, hext1.trans hext2, intern_uFlat hf1 hint⟩
+  | @max l a b ua ub hi ha hb iha ihb =>
+    intro source source' hints hints' res hsub hw hf h
+    have hi' := hsub _ _ hi
+    rw [verified_level_subst.substitute.eq_def] at h
+    simp only [lift, bind_ok] at h
+    obtain ⟨node, hget, h⟩ := bind_eq_ok h
+    have hcell := arenaCell_of_get hget
+    simp only [U32.cast_Usize_val_eq, hi'] at hcell
+    cases Option.some.inj hcell
+    simp only [bind_ok] at h
+    change (do
+      let (o1, s1, m1) ← verified_level_subst.substitute source hints a params args
+      match o1 with
+      | none => ok (none, s1, m1)
+      | some a' => do
+        let (o2, s2, m2) ← verified_level_subst.substitute s1 m1 b params args
+        match o2 with
+        | none => ok (none, s2, m2)
+        | some b' => verified_level_store.make_max s2 m2 a' b') = ok (some res, source', hints') at h
+    obtain ⟨⟨o1, s1, m1⟩, hsub1, h⟩ := bind_eq_ok h
+    cases o1 with
+    | none => simp at h
+    | some a' =>
+      obtain ⟨hw1, hext1, hf1⟩ := iha hsub hw hf hsub1
+      obtain ⟨⟨o2, s2, m2⟩, hsub2, h⟩ := bind_eq_ok h
+      cases o2 with
+      | none => simp at h
+      | some b' =>
+        have hsub1' : ∀ i x, cells i = some x → arenaCell s1 i = some x :=
+          fun i x hx => hext1 i x (hsub i x hx)
+        obtain ⟨hw2, hext2, hf2⟩ := ihb hsub1' hw1 hf1 hsub2
+        change verified_level_store.make_max s2 m2 a' b' = ok (some res, source', hints') at h
+        have hwf3 := make_max_levelWF hw2 h
+        exact ⟨hwf3.1, (hext1.trans hext2).trans hwf3.2, make_max_uFlat hf2 h⟩
+  | @imax l a b ua ub hi ha hb iha ihb =>
+    intro source source' hints hints' res hsub hw hf h
+    have hi' := hsub _ _ hi
+    rw [verified_level_subst.substitute.eq_def] at h
+    simp only [lift, bind_ok] at h
+    obtain ⟨node, hget, h⟩ := bind_eq_ok h
+    have hcell := arenaCell_of_get hget
+    simp only [U32.cast_Usize_val_eq, hi'] at hcell
+    cases Option.some.inj hcell
+    simp only [bind_ok] at h
+    change (do
+      let (o1, s1, m1) ← verified_level_subst.substitute source hints a params args
+      match o1 with
+      | none => ok (none, s1, m1)
+      | some a' => do
+        let (o2, s2, m2) ← verified_level_subst.substitute s1 m1 b params args
+        match o2 with
+        | none => ok (none, s2, m2)
+        | some b' => verified_level_store.make_imax s2 m2 a' b') = ok (some res, source', hints') at h
+    obtain ⟨⟨o1, s1, m1⟩, hsub1, h⟩ := bind_eq_ok h
+    cases o1 with
+    | none => simp at h
+    | some a' =>
+      obtain ⟨hw1, hext1, hf1⟩ := iha hsub hw hf hsub1
+      obtain ⟨⟨o2, s2, m2⟩, hsub2, h⟩ := bind_eq_ok h
+      cases o2 with
+      | none => simp at h
+      | some b' =>
+        have hsub1' : ∀ i x, cells i = some x → arenaCell s1 i = some x :=
+          fun i x hx => hext1 i x (hsub i x hx)
+        obtain ⟨hw2, hext2, hf2⟩ := ihb hsub1' hw1 hf1 hsub2
+        change verified_level_store.make_imax s2 m2 a' b' = ok (some res, source', hints') at h
+        have hwf3 := make_imax_levelWF hw2 h
+        exact ⟨hwf3.1, (hext1.trans hext2).trans hwf3.2, make_imax_uFlat hf2 h⟩
+
+theorem universes_subst_level_uFlat {u0 u1 : term.Universes}
+    {params args : Slice U32} {l res : U32} {lv : Lvl}
+    (hw : LevelArenaWF u0.levels) (hf : LevelMapFlatOK u0)
+    (hl : LvlEval (arenaCell u0.levels) l lv)
+    (h : term.Universes.subst_level u0 l params args = ok (res, u1)) :
+    LevelMapFlatOK u1 := by
+  unfold term.Universes.subst_level at h
+  dsimp only at h
+  split at h
+  · obtain ⟨⟨o, a', m'⟩, hsub, h⟩ := bind_eq_ok h
+    obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
+    cases o with
+    | none => simp [core.option.Option.expect, ofOption] at hi1
+    | some idx =>
+      simp only [core.option.Option.expect, ofOption] at hi1
+      have hidx : idx = i1 := Result.ok_injective hi1
+      subst hidx
+      cases Result.ok_injective h
+      exact (substitute_uFlat_aux hl (fun _ _ hx => hx) hw hf hsub).2.2
+  · obtain ⟨_, _, h⟩ := bind_eq_ok h
+    simp at h
+
 /-! ### 2. Table Invariants for Level Caches -/
 
 /-- Exact syntactic DAG correspondence between a store universe level `r` in arena `a` and a
@@ -554,7 +763,7 @@ private theorem import_level_finish {W : World} {e e1 e' : nbe.Engine} {l r : U3
     have heq : { e1 with s := { e1.s with u := u1, imported := t' } } =
         { e with s := { e.s with u := u1, imported := t' } } := by rw [he1Eq]
     refine ⟨hw2, hext1.trans hext2',
-      { hcl1 with imported := hcl1.imported.insert (table_key_u32_live l) hins },
+      { hcl1 with imported := hcl1.imported.insert (table_key_u32_live l) hins, uFlat := universes_level_uFlat hcl1.uFlat hlv },
       ?_, hread0, hmatch0, heq⟩
     intro k' r' hk'
     rcases table_insert_has hins hk' with ⟨rfl, rfl⟩ | hold
@@ -566,7 +775,7 @@ private theorem import_level_finish {W : World} {e e1 e' : nbe.Engine} {l r : U3
       (env := e1.env) hext2 rfl rfl rfl rfl rfl rfl rfl rfl rfl
     have heq : { e1 with s := { e1.s with u := u1 } } =
         { e with s := { e.s with u := u1, imported := e1.s.imported } } := by rw [he1Eq]
-    exact ⟨hw2, hext1.trans hext2', { hcl1 with }, himp1.mono hext2' rfl, hread0, hmatch0, heq⟩
+    exact ⟨hw2, hext1.trans hext2', { hcl1 with uFlat := universes_level_uFlat hcl1.uFlat hlv }, himp1.mono hext2' rfl, hread0, hmatch0, heq⟩
 
 private theorem import_level_spec_aux {W : World} {t : term.Terms}
     (hsrc : SourceLevelsMatch W t)
@@ -1044,7 +1253,7 @@ theorem subst_level_spec {e e' : nbe.Engine} {env1 : nbe.EnvId} {l r : U32} {σ 
       | some rv =>
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         obtain ⟨s0, l0, f0, u0, hk0, hsf0, hlu0, hru0⟩ := hsub key rv (table_get_has' hget)
-        obtain ⟨hsEq, hlEq⟩ := pack_inj_u32 (hk0.symm.trans hkeyVal)
+        obtain ⟨hsEq, hlEq⟩ := pack_inj (hk0.symm.trans hkeyVal)
         subst hsEq; subst hlEq
         have hfEq : f0 = σ.subst := hsf0.functional hsubR
         have huEq : u0 = u := hlu0.functional hl
@@ -1097,7 +1306,7 @@ theorem subst_level_spec {e e' : nbe.Engine} {env1 : nbe.EnvId} {l r : U32} {σ 
                   change LvlEval (arenaCell u1.levels) r1 (u.under σ)
                   rw [← hfun]
                   exact hread1
-                refine ⟨hw1, hext, { hcl with subst_levels := hcl.subst_levels.insert keyLive hins },
+                refine ⟨hw1, hext, { hcl with subst_levels := hcl.subst_levels.insert keyLive hins, uFlat := universes_subst_level_uFlat hw hcl.uFlat hl hsubCall },
                   ?_, hread1', rfl⟩
                 intro k' r' hk'
                 rcases table_insert_has hins hk' with ⟨rfl, rfl⟩ | hold
@@ -1314,7 +1523,7 @@ theorem subst_list_spec {e e' : nbe.Engine} {env1 : nbe.EnvId} {l r : nbe.List}
         | some rv =>
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           obtain ⟨s0, l0, f0, us0, hk0, hsf0, hlu0, hru0⟩ := hsubL key rv (table_get_has' hget)
-          obtain ⟨hsEq, hlEq⟩ := pack_inj_u32 (hk0.symm.trans hkeyVal)
+          obtain ⟨hsEq, hlEq⟩ := pack_inj (hk0.symm.trans hkeyVal)
           subst hsEq; subst hlEq
           have hfEq : f0 = σ.subst := hsf0.functional hsubR
           have huEq : us0 = us := hlu0.functional hl
@@ -1433,7 +1642,7 @@ theorem never_zero_spec {W : World} {e e' : nbe.Engine} {n : U32}
       have hev : LvlEval (arenaCell e.t.u.levels) resLvl u := hsrc.2.2 resLvl u hlt hu
       unfold term.Terms.positive term.Universes.positive at hb
       exact ⟨di, np, ni, ctors, rec, refl, nst, all, resLvl, idx, u, hdi, hdk, hu,
-        definitely_positive_lvlEval hsrc.1 hev hb⟩
+        definitely_positive_lvlEval hev hb⟩
     | _ =>
       simp [hk] at h
       obtain ⟨rfl, rfl⟩ := h

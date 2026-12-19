@@ -292,7 +292,7 @@ theorem u32_ofNatCore_val (k : Nat) (h : k < 2 ^ UScalarTy.U32.numBits) : (U32.o
 theorem natToWords_digits (n : Nat) :
     (specFpNatToWords n).map UInt64.toNat = pairWords (num_bigint.biguint.BigUint.digits n) := by
   induction n using Nat.strong_induction_on with
-  | h n ih =>
+  | ind n ih =>
     by_cases h0 : n = 0
     · subst h0; simp [specFpNatToWords, pairWords]
     · rw [specFpNatToWords, num_bigint.biguint.BigUint.digits]

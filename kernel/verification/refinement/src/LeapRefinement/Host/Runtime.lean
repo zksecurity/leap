@@ -27,11 +27,13 @@ inductive Entry (A : ABI) where
   | abi (call : A.Call) (args : A.Args call)
   | site (k : Generated.Site) (arg : Generated.Arg k)
   | thread (start : ThreadStart)
+  | stagedDrop (path : std.path.PathBuf)
 
 def Entry.Return {A} : Entry A → Type
   | .abi c args => (ret : A.Return c) × A.Writeback c args ret
   | .site k _ => Generated.Reply k
   | .thread _ => Unit
+  | .stagedDrop _ => Unit
 
 /-- Per-entry code is fixed by the extraction and the ABI specialization. An
 observed ABI return is packed with its writeback into the generated result. -/
@@ -43,13 +45,13 @@ structure EntryCode {A : ABI} (e : Entry A) where
 abbrev CodeTable (A : ABI) := (e : Entry A) → EntryCode e
 
 /-- Whether `k` is a `OnceLock::get_or_init` site, whose initializer closure runs as an
-optional derived callee (`host-interface.md:240`). -/
+optional derived callee. -/
 def isOnceLockGetOrInit : Generated.Site → Bool
   | .onceLockGetOrInit _ _ => true
   | _ => false
 
 /-- Whether `r` is the caught-panic `.Err ()` return of one of the three `catch_worker`
-sites (`host-interface.md:204`, Flag 2a-12 Q2). -/
+sites. -/
 def isCatchErr : ReplyAt Generated.signature → Bool
   | ⟨.catchWorker_parse_worker_entry_0, _, (.Err (), _), _⟩
   | ⟨.catchWorker_parse_worker_entry_1, _, (.Err (), _), _⟩
@@ -69,6 +71,14 @@ inductive Bracket (A : ABI) (p : Nat) where
   | onceLockInit (ticket : ResourceId p .invocation)
       (k : Generated.PageRecordKind) (l : Generated.OnceLockLevel)
       (cell : std.sync.once_lock.OnceLock (l.Value k)) (val : l.Value k)
+  | pushScope
+  | dropBuffer (buffer : Nat) (handle : Nat)
+  | beginStagedDrop (ticket : ResourceId p .invocation) (path : std.path.PathBuf)
+  | endStagedDrop (ticket : ResourceId p .invocation) (path : std.path.PathBuf)
+  | unwindMutex (m : Generated.MutexKind) (cellId : Nat)
+  | leaveUnwoundSite (ticket : ResourceId p .invocation) (site : Generated.Site) (arg : Generated.Arg site)
+  | leaveUnwoundABI (call : A.Call) (args : A.Args call)
+  | leaveUnwoundThread (start : ThreadStart)
 
 def Label.bracket {A p} (l : Label A p) : Option (Bracket A p) :=
   match l.observation with
@@ -81,8 +91,17 @@ def Label.bracket {A p} (l : Label A p) : Option (Bracket A p) :=
   | .enterThread start => some (.enterThread start)
   | .leaveThread start => some (.leaveThread start)
   | .onceLockInit t k lv cell val => some (.onceLockInit t k lv cell val)
-  | .worker .. | .pushScope .. | .popScope .. | .flagWrite .. | .poll ..
-  | .unwindMutex .. | .envFile _ => none
+  | .pushScope .. => some .pushScope
+  | .dropBuffer b h => some (.dropBuffer b h)
+  | .beginStagedDrop t path => some (.beginStagedDrop t path)
+  | .endStagedDrop t path => some (.endStagedDrop t path)
+  | .unwindMutex m cid _ => some (.unwindMutex m cid)
+  | .leaveUnwoundSite t k a => some (.leaveUnwoundSite t k a)
+  | .leaveUnwoundABI c a => some (.leaveUnwoundABI c a)
+  | .leaveUnwoundThread start => some (.leaveUnwoundThread start)
+  -- `worker` (`dropEnd`) and `popScope` (`Restore::drop`) are destructors allowed on both normal and unwinding
+  -- frames; `flagWrite`, `poll` and `envFile` are external/process-level observations.
+  | .worker .. | .popScope .. | .flagWrite .. | .poll .. | .envFile _ => none
 
 /-- The typed input consumed by the draw leaf at its atomic operation. These are the
 body interpreter's read and resume for one physical label. -/
@@ -122,11 +141,30 @@ def Entry.cursor {A p} (e : Entry A) (who : Activation p) (labels : List (Label 
     Cursor Generated.signature :=
   if e.resourceLeaf then (e.events who labels).filterMap BindEvent.reply else cursorFor who labels
 
+/-- Pending destructor tokens owned by a live activation frame: an acquired mutex guard, an unsettled
+staging file (`Staged`), or a live `BufWriter<File>` bound to `(buffer, handle)`. -/
+inductive DropItem where
+  | guard (m : Generated.MutexKind) (cellId : Nat)
+  | staged (path : std.path.PathBuf)
+  | bufWriter (buffer : Nat) (handle : Nat)
+
+def DropItem.isBufWriter : DropItem → Bool
+  | .bufWriter .. => true
+  | _ => false
+
+def DropItem.isStagedOrBuf : DropItem → Bool
+  | .staged .. | .bufWriter .. => true
+  | _ => false
+
 structure Saved {A : ABI} (code : CodeTable A) (p : Nat) where
   activation : Activation p
   parent : Option (Activation p)
   entry : Entry A
   frame : CursorState (code entry).body.Frame
+  /-- True once the frame has begun unwinding; normal execution is abandoned while destructors run. -/
+  unwinding : Bool := false
+  /-- Pending destructor tokens (guards, unsettled `Staged`, live `BufWriter`) that must clear before exit. -/
+  drops : List DropItem := []
 
 structure Resources {A : ABI} (code : CodeTable A) (p : Nat) where
   «public» : A.State

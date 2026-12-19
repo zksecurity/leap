@@ -1,39 +1,49 @@
 # Release consumer inventories
 
-The elaborator, kernel worker and CLI run in the same `leap-elab` executable. The release wrappers select `leap`, `lean` and `lake` by argv[0]. A packaged program starts in `leap-launch` and re-executes the payload's runtime in `run-program` mode. Each release directory contains two logical inventories, a build record and a digest of the underlying compiler data.
+The elaborator, kernel worker, and CLI all live in the same `leap-elab` executable. Release wrappers select `leap`, `lean`, and `lake` via `argv[0]`, while packaged programs start in `leap-launch` and re-execute the payload runtime in `run-program` mode.
 
-## Read the data
+Each release directory under `releases/<tag>/` records two logical inventories (`cli.json` and `elaborator-worker.json`), a build record (`release.json`), and a checksum for the archived compiler data.
 
-The compressed compiler data lives in `~/artifacts/kernel-consumers/TAG/`. On a Boat worker, unpack the matching published release into `dist` and its inventory archive into `data`. Check the archive and both deployed executables before using the manifests. For v0.1.5, with `tools` set to this directory and `archives` to the artifact directory for the tag, run
+## Reading and verifying the data
+
+Unpack the published release into `dist` and its compiler-inventory archive into `data`, then verify the archive digest and deployed executables using the `check-data.py` matching that release record's schema. With `tools`, `record`, and `archives` set to absolute paths for this directory, `releases/<tag>`, and the directory holding `$TAG-compiler-inventory.tar.zst`:
 
 ```bash
-(cd "$archives" && sha256sum -c "$tools/releases/v0.1.5/archive.sha256")
+(cd "$archives" && sha256sum -c "$record/archive.sha256")
 mkdir data
-tar -I zstd -xf "$archives/v0.1.5-compiler-inventory.tar.zst" -C data
-python3 "$tools/check-data.py" "$tools/releases/v0.1.5" data dist/bin
+tar -I zstd -xf "$archives/$TAG-compiler-inventory.tar.zst" -C data
+python3 "$tools/check-data.py" "$record" data dist/bin
 ```
 
-Each operation in a manifest names a rustc definition. Its site numbers index the typed source sites and monomorphic MIR boundary rows in `summary/leap-elab/sites.json`. These include inferred methods, value accessors, formatting and drop glue. Kernel callbacks retain the types and spans of their arguments. The dictionary also records dispatcher arms, process arguments, forks, signal sites and registrations from the meta host's extern table. `otherCompiledOperations` retains definitions for which that mode has no reference in the collected graph.
+| File | Contents |
+| --- | --- |
+| `summary/leap-elab/sites.json` | Typed source sites (site numbers are local to the archived capture), monomorphic MIR boundaries, kernel callbacks with argument types/spans, dispatchers, forks, signals, and extern registrations |
+| `indirect.jsonl` | Possible target candidates carrying compilation target and local instance ID across the captured crate set (matched by signature or vtable); empty lists mark sites with no captured Rust candidate |
+| `capture/*/mono.tsv` | Raw monomorphic instances, sources, and call edges |
+| `native/native.json` | Index of release native libraries (`leap_native_index`); per-library JSONL records module/function indices, offsets, arities, direct/adapter virtual addresses (verified against executable load segments), and optional name addresses |
 
-The mode walk follows MIR references, including inlined code, address-taking and matching vtable slots. It connects literal process arguments to the corresponding internal modes. A mode can consequently include code that a particular invocation never executes. Candidates in `indirect.jsonl` carry the compilation target and local instance ID. A signature or vtable match identifies possible targets. Empty lists record sites where the compiler data supplies none. Inter-crate matches are retained as candidates, while the mode walks use local MIR edges. Raw `capture/*/mono.tsv` contains the instance, source and edge data.
+How the mode walk summarizes reachability:
 
-`native/native.json` indexes the libraries supplied by the release. Each per-library JSONL groups its function records by descriptor. A function row gives the module and function indices, declaration offset, arity, direct and adapter virtual addresses and optional name address. The reader resolves the ELF relocations and checks every direct and adapter address against an executable load segment. Native libraries supplied by a workspace at runtime have their own descriptors.
+- **Per-mode reachability:** Follows same-address-space MIR references from each mode's root (including inlined code, local address-taking, and local vtables) without merging cross-process re-exec targets or whole-binary indirect candidates from other modes.
+- **Cross-process handoffs:** Re-exec targets identified by literal process arguments are recorded separately in `modeSummary[mode].processHandoffs` and `processHandoffModes`.
+- **Unresolved indirect sites:** `modeSummary` reports per-mode `reachedNodes`, `indirectSites`, and same-address-space `withoutCandidates`. Each manifest's `unresolvedByMode` records the `withoutCandidates` count per selected mode, and `otherCompiledOperations` lists operations with no reference from any of the manifest's selected roots.
+- **Runtime native libraries:** Native libraries supplied by a workspace at runtime carry their own descriptors outside `native/native.json`.
 
-## Reproduce the capture
+## Reproducing the capture
 
-Use the release checkout, its original build path, Cargo profile, toolchain and environment. Capture a clean, unwrapped normal Cargo build with `-v` and keep its target directory. The observer uses the compiler's private libraries from the matching `rustc-dev` component. Installing `rust-src` can alter embedded source locations. Setting `RUSTC_WRAPPER` also changes the build IDs embedded by the elaborator. The commands below run the observer after the normal link.
+Run from the release checkout using its original build path, Cargo profile, toolchain, and environment. Perform a clean, unwrapped Cargo build with `-v` and keep its target directory. Avoid installing extra `rust-src` (which can alter embedded source locations) or setting `RUSTC_WRAPPER` (which changes embedded build IDs).
+
+The observer links against private compiler libraries from the matching `rustc-dev` component. Run these commands after the normal link:
 
 ```bash
 bash "$tools/build-observer.sh" "$work/observe"
-python3 "$tools/replay.py" "$checkout/elab" "$work/cargo-build.log" "$dist/bin" "$work/capture" "$work/observe"
+python3 "$tools/replay.py" "$checkout/leap" "$work/cargo-build.log" "$dist/bin" "$work/capture" "$work/observe"
 python3 "$tools/summarize.py" "$work/capture" "$work/summary"
 python3 "$tools/native.py" "$dist/bin/native" "$dist/bin" "$work/native"
 ```
 
-The replay checks both executable digests and reads the compiler argv from Cargo's verbose output. It recovers build-script settings from the normal build, checks them against rustc's dependency files, captures the binary, client library, launcher, runtime and kernel compilations, and stops before code generation. Each target directory includes its argv, effective target configuration, typed bodies and calls, monomorphic instances and references. The site numbers are local to the archived capture.
+The replay verifies both executable digests, recovers compiler arguments and build-script settings from Cargo's verbose log and dependency files, and captures typed bodies, monomorphic instances, and references for the binary, client library, launcher, runtime, and kernel before codegen.
 
-For v0.1.5 the verbose log comes from a byte-identical reproduction. The build used the published source path and the mimalloc timestamp recorded in the release binary, with the epoch given in `release.json`. In this version a lane communicates with a forked kernel worker. Its child resumes the request loop, and SIGUSR1 sets the cancellation flag read by checks under `with_limits`.
+Reproducing a capture requires a byte-identical build of `leap-elab` and `leap-launch` matching `release.json`. Any indirect call site with an empty candidate list (such as a dynamically loaded native adapter or an uninstantiated callback) must be assessed separately, alongside the meta extern table and the exported `leap_call_export` runtime dispatch symbol.
 
-Two sites in the v0.1.5 binary have no Rust target candidate. The native adapter call reads the function and adapter pair installed from a module descriptor. The shipped table is in the archive. The other site calls a boxed task-completion callback in `lean-rt/src/tasks/blocking.rs`. Its queue starts empty, the source producer is `background_task`, and the matching producer has no monomorphic instance in the captured binary. Both sites stay in the data. The release's meta extern table registers kernel operations through the host. The exported runtime symbol `leap_call_export` dispatches by Lean name.
-
-`check-data.py` checks the identity and internal consistency of this data. A production soundness claim also requires the matching extracted kernel image and a reviewed interpretation covering every inventoried operation.
+`check-data.py` checks data identity and internal consistency only. A production soundness claim also requires a matching extracted kernel image and a reviewed interpretation covering every inventoried operation.

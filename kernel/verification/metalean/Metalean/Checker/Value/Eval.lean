@@ -468,12 +468,21 @@ theorem listAllOpt_eq_some_true {α : Type} {f : α → Option Bool} :
         · exact hfx
         · exact listAllOpt_eq_some_true h y hy'
 
-mutual
+/-- Fast same-head `.recr` congruence check run before `whnfM false` in `convM`, avoiding
+exponential unrolling of fuel-indexed recursors (e.g. `Nat.rec ... hugeFuel`) whose minor
+closures differ only in unused captured outer variables. -/
+def convRecrPreM (ℓ : Nat) (convFn : Val → Val → Store → Bool × Store)
+    (v₁ v₂ : Val) (st : Store) : Bool × Store :=
+  match v₁, v₂ with
+  | .neutral (.head kh₁@(.recr ..)) sp₁, .neutral (.head kh₂@(.recr ..)) sp₂ =>
+    if kh₁.levelEq (kLevelEq ℓ) kh₂ && sp₁.length == sp₂.length then
+      all2ListStore convFn sp₁ sp₂ st
+    else (false, st)
+  | _, _ => (false, st)
 
-/-- Memoised evaluation of a `KExpr` in a value environment `ρ` (twin of `nbe.rs::eval`). -/
-def evalM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → KExpr → VEnv → StoreM Val
-  | 0, _, _, _ => .error true
-  | fuel + 1, e, ρ, st =>
+
+def evalMStep (evalFn : KExpr → VEnv → StoreM Val) (applyFn : Val → Val → StoreM Val)
+    (e : KExpr) (ρ : VEnv) (st : Store) : Except Bool (Val × Store) :=
     withCache (shouldCacheEval e) (·.evalCache) (fun s m => { s with evalCache := m }) (e, ρ)
       (match e with
       | .bvar idx => StoreM.ofOption (ρ.get? idx)
@@ -483,37 +492,31 @@ def evalM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → KExpr → VEnv → Sto
       | .ind .. | .ctor .. | .recr .. | .quot .. | .quotMk .. | .quotLift .. | .quotInd .. =>
         match e.asHeadApp with
         | some (h, args) => do
-          let vargs ← mapMStore (evalM kE ka ℓ fuel · ρ) args
+          let vargs ← mapMStore (evalFn · ρ) args
           pure (.neutral (.head (h.instLevels ρ.levels)) vargs.toList.reverse)
         | none => StoreM.fail
       | .natLit np num => pure (.neutral (.natLit np num) [])
       | .strLit sp str => pure (.neutral (.strLit sp str) [])
       | .proj pu p s fi e => do
-        let ve ← evalM kE ka ℓ fuel e ρ
+        let ve ← evalFn e ρ
         pure (.neutral (.proj pu p s fi ve) [])
       | .app f a => do
-        let vf ← evalM kE ka ℓ fuel f ρ
-        let va ← evalM kE ka ℓ fuel a ρ
-        applyM kE ka ℓ fuel vf va
+        let vf ← evalFn f ρ
+        let va ← evalFn a ρ
+        applyFn vf va
       | .lam dom body => pure (.lam dom ρ body)
       | .forallE dom body => pure (.pi dom ρ body)
       | .letE _ val body => do
-        let vv ← evalM kE ka ℓ fuel val ρ
-        evalM kE ka ℓ fuel body (ρ.push vv)) st
+        let vv ← evalFn val ρ
+        evalFn body (ρ.push vv)) st
 
-/-- Apply a value `vf` to an argument value `va` (β-reducing `.lam` immediately), threading `Store`. -/
-def applyM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Val → Val → StoreM Val
-  | 0, _, _, _ => .error true
-  | fuel + 1, vf, va, st =>
-    match vf with
-    | .lam _ ρ body => evalM kE ka ℓ fuel body (ρ.push va) st
-    | .neutral h sp => .ok (.neutral h (va :: sp), st)
-    | _ => .error false
-
-/-- Memoised weak-head normal form on values. -/
-def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val → StoreM Val
-  | 0, _, _, _, _ => .error true
-  | fuel + 1, unfoldDelta, vctx, v, st =>
+def whnfMStep (kE : KEnv) (ka : KAccel) (ℓ : Nat)
+    (evalFn : KExpr → VEnv → StoreM Val)
+    (applyFn : Val → Val → StoreM Val)
+    (whnfFn : Bool → VCtx → Val → StoreM Val)
+    (whnfToNatFn : VCtx → Nat → Val → StoreM (Option Nat))
+    (convFn : VCtx → Val → Val → Store → Bool × Store)
+    (unfoldDelta : Bool) (vctx : VCtx) (v : Val) (st : Store) : Except Bool (Val × Store) :=
     withCache (shouldCacheWhnf ka unfoldDelta v) (·.whnfCache) (fun s m => { s with whnfCache := m })
       (unfoldDelta, vctx, v)
       (fun stIn =>
@@ -527,24 +530,24 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
               match kE[pos]? with
               | some (.def _ _ val _) =>
                 (do
-                  let vb ← evalM kE ka ℓ fuel val (VEnv.mk fls [])
-                  let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) vb sp
-                  whnfM kE ka ℓ fuel unfoldDelta vctx v') stF
+                  let vb ← evalFn val (VEnv.mk fls [])
+                  let v' ← foldrSpineMStore (applyFn) vb sp
+                  whnfFn unfoldDelta vctx v') stF
               | _ => .ok (v, stF)
             else .ok (v, stF)
           if ka.isBinOp pos && fls.isEmpty then
             match ka.natPos?, splitFirstTwoArgs sp with
             | some natPos, some (va, vb, rest) =>
               if unfoldDelta || (va.isClosed && vb.isClosed) then
-                match whnfToNatM kE ka ℓ fuel vctx natPos va st0 with
+                match whnfToNatFn vctx natPos va st0 with
                 | .ok (some a, st1) =>
-                  match whnfToNatM kE ka ℓ fuel vctx natPos vb st1 with
+                  match whnfToNatFn vctx natPos vb st1 with
                   | .ok (some b, st2) =>
                     match ka.evalBinOp pos a b with
                     | some out =>
                       (do
-                        let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) (evalAccelBinOpVal out) rest
-                        whnfM kE ka ℓ fuel unfoldDelta vctx v') st2
+                        let v' ← foldrSpineMStore (applyFn) (evalAccelBinOpVal out) rest
+                        whnfFn unfoldDelta vctx v') st2
                     | none => fallback st2
                   | .ok (none, st2) => fallback st2
                   | .error hf => fallback ({ st1 with hitFuel := st1.hitFuel || hf })
@@ -555,12 +558,12 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
           else fallback st0
         | .strLit spStr str =>
           if unfoldDelta then do
-            let ve ← evalM kE ka ℓ fuel (spStr.expand str) (VEnv.mk #[] [])
-            let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) ve sp
-            whnfM kE ka ℓ fuel unfoldDelta vctx v'
+            let ve ← evalFn (spStr.expand str) (VEnv.mk #[] [])
+            let v' ← foldrSpineMStore (applyFn) ve sp
+            whnfFn unfoldDelta vctx v'
           else pure v
         | .proj _ pos s fi vmaj => do
-          let maj' ← whnfM kE ka ℓ fuel true vctx vmaj
+          let maj' ← whnfFn true vctx vmaj
           match maj' with
           | .neutral (.head (.ctor pos' s' c' _)) spC =>
             if pos' == pos && s' == s && c' == 0 then
@@ -578,8 +581,8 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                       | .inr r => if r < nr then cargs[np + nf + r]? else none
                     match vf? with
                     | some vf => do
-                      let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) vf sp
-                      whnfM kE ka ℓ fuel unfoldDelta vctx v'
+                      let v' ← foldrSpineMStore (applyFn) vf sp
+                      whnfFn unfoldDelta vctx v'
                     | none => pure v
                   else pure v
                 | none => pure v
@@ -587,7 +590,7 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
             else pure v
           | _ => pure v
         | .structProj pos s f _ _ vmaj => do
-          let maj' ← whnfM kE ka ℓ fuel true vctx vmaj
+          let maj' ← whnfFn true vctx vmaj
           match maj' with
           | .neutral (.head (.ctor pos' s' c' _)) spC =>
             if pos' == pos && s' == s && c' == 0 then
@@ -601,8 +604,8 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                     let cargs := Array.mk spC.reverse
                     match cargs[np + f]? with
                     | some vf => do
-                      let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) vf sp
-                      whnfM kE ka ℓ fuel unfoldDelta vctx v'
+                      let v' ← foldrSpineMStore (applyFn) vf sp
+                      whnfFn unfoldDelta vctx v'
                     | none => pure v
                   else pure v
                 | none => pure v
@@ -614,15 +617,15 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
           | some (qargs, rest) => do
             let vf ← StoreM.ofOption qargs[3]?
             let va ← StoreM.ofOption qargs[5]?
-            let qa' ← whnfM kE ka ℓ fuel true vctx va
+            let qa' ← whnfFn true vctx va
             match qa' with
             | .neutral (.head (.quot pos' .mk _)) spMk =>
               if pos' == pos && spMk.length == 3 then
                 match spMk[0]? with
                 | some a => do
-                  let vr ← applyM kE ka ℓ fuel vf a
-                  let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) vr rest
-                  whnfM kE ka ℓ fuel unfoldDelta vctx v'
+                  let vr ← applyFn vf a
+                  let v' ← foldrSpineMStore (applyFn) vr rest
+                  whnfFn unfoldDelta vctx v'
                 | none => pure v
               else pure v
             | _ => pure v
@@ -632,15 +635,15 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
           | some (qargs, rest) => do
             let vf ← StoreM.ofOption qargs[3]?
             let va ← StoreM.ofOption qargs[4]?
-            let qa' ← whnfM kE ka ℓ fuel true vctx va
+            let qa' ← whnfFn true vctx va
             match qa' with
             | .neutral (.head (.quot pos' .mk _)) spMk =>
               if pos' == pos && spMk.length == 3 then
                 match spMk[0]? with
                 | some a => do
-                  let vr ← applyM kE ka ℓ fuel vf a
-                  let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) vr rest
-                  whnfM kE ka ℓ fuel unfoldDelta vctx v'
+                  let vr ← applyFn vf a
+                  let v' ← foldrSpineMStore (applyFn) vr rest
+                  whnfFn unfoldDelta vctx v'
                 | none => pure v
               else pure v
             | _ => pure v
@@ -671,16 +674,16 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                   if kI.isK && s₀ == 0 then
                     match kI.ctors[0]?.bind (·[0]?) with
                     | some kc =>
-                      match mapMStore (evalM kE ka ℓ fuel · (VEnv.mk fls vps.toList.reverse))
+                      match mapMStore (evalFn · (VEnv.mk fls vps.toList.reverse))
                           kc.targetIndices st0 with
                       | .ok (ctorIs, stA) =>
-                        let (eqOk, stB) := all2ArrStore (convM kE ka ℓ fuel vctx) vis ctorIs stA
+                        let (eqOk, stB) := all2ArrStore (convFn vctx) vis ctorIs stA
                         if eqOk then
                           match vmins[kI.minorIdx (.inl 0) 0]? with
                           | some vmin =>
                             (do
-                              let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) vmin rest
-                              whnfM kE ka ℓ fuel unfoldDelta vctx v') stB
+                              let v' ← foldrSpineMStore (applyFn) vmin rest
+                              whnfFn unfoldDelta vctx v') stB
                           | none => .ok (v, stB)
                         else if stB.hitFuel then .error true else .ok (v, stB)
                       | .error hf => .error hf
@@ -690,13 +693,13 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                     | some kc, some vmin => do
                       let projs := Array.ofFn fun f : Fin kc.ordinary.size =>
                         Val.neutral (.structProj pos 0 f.val fls vps vmaj) []
-                      let r1 ← foldlMStore (applyM kE ka ℓ fuel) vmin projs
-                      let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) r1 rest
-                      whnfM kE ka ℓ fuel unfoldDelta vctx v'
+                      let r1 ← foldlMStore (applyFn) vmin projs
+                      let v' ← foldrSpineMStore (applyFn) r1 rest
+                      whnfFn unfoldDelta vctx v'
                     | _, _ => pure v) st0
                   else
                     (do
-                      let majRaw ← whnfM kE ka ℓ fuel true vctx vmaj
+                      let majRaw ← whnfFn true vctx vmaj
                       let maj' := match majRaw with
                         | .neutral (.natLit npNat num) [] =>
                           if npNat == pos && s₀ == 0 then natLitExpand1 npNat num else majRaw
@@ -721,7 +724,7 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                                 let r := vrec[idx.val]!
                                 if krf.tele.isEmpty then
                                   let ihIs ← mapMStore
-                                    (evalM kE ka ℓ fuel · (VEnv.mk fls (fdsRev ++ psRev))) krf.indices
+                                    (evalFn · (VEnv.mk fls (fdsRev ++ psRev))) krf.indices
                                   pure (Val.neutral (.head (.recr pos krf.target fls fl))
                                     ((vps ++ vms ++ vmins ++ ihIs ++ #[r]).toList.reverse))
                                 else
@@ -729,13 +732,13 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                                     vms.size vmins.size vfds.size krf.target krf.tele krf.indices
                                   let ihEnv := VEnv.mk (fls.push fl)
                                     (fdsRev ++ psRev ++ [r] ++ minsRev ++ msRev)
-                                  evalM kE ka ℓ fuel ihExpr ihEnv)
+                                  evalFn ihExpr ihEnv)
                                 (Array.ofFn fun idx : Fin kc.recursive.size => idx)
-                              let r1 ← foldlMStore (applyM kE ka ℓ fuel) vmin vfds
-                              let r2 ← foldlMStore (applyM kE ka ℓ fuel) r1 vrec
-                              let r3 ← foldlMStore (applyM kE ka ℓ fuel) r2 ihs
-                              let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) r3 rest
-                              whnfM kE ka ℓ fuel unfoldDelta vctx v'
+                              let r1 ← foldlMStore (applyFn) vmin vfds
+                              let r2 ← foldlMStore (applyFn) r1 vrec
+                              let r3 ← foldlMStore (applyFn) r2 ihs
+                              let v' ← foldrSpineMStore (applyFn) r3 rest
+                              whnfFn unfoldDelta vctx v'
                             else pure v
                           | _, _ => pure v
                         else pure v
@@ -756,13 +759,13 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                               if kcA.ordinary.isEmpty && kcA.recursive.isEmpty &&
                                   kac.ihFieldPos.isEmpty &&
                                   kLevelEq ℓ (kIa.level.inst auxLs) .zero then
-                                match mapMStore (evalM kE ka ℓ fuel · (VEnv.mk fls vps.toList.reverse))
+                                match mapMStore (evalFn · (VEnv.mk fls vps.toList.reverse))
                                     kaux.params st0 with
                                 | .ok (vauxPs, stA) =>
-                                  match mapMStore (evalM kE ka ℓ fuel · (VEnv.mk auxLs vauxPs.toList.reverse))
+                                  match mapMStore (evalFn · (VEnv.mk auxLs vauxPs.toList.reverse))
                                       kcA.targetIndices stA with
                                   | .ok (ctorIs, stB) =>
-                                    let (eqOk, stC) := all2ArrStore (convM kE ka ℓ fuel vctx) vis ctorIs stB
+                                    let (eqOk, stC) := all2ArrStore (convFn vctx) vis ctorIs stB
                                     if eqOk then (vmins[kI.minorIdx (.inr a) 0]?, stC)
                                     else (none, stC)
                                   | .error hf => (none, { stA with hitFuel := stA.hitFuel || hf })
@@ -774,8 +777,8 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                       match kHit? with
                       | some vmin =>
                         (do
-                          let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) vmin rest
-                          whnfM kE ka ℓ fuel unfoldDelta vctx v') st1
+                          let v' ← foldrSpineMStore (applyFn) vmin rest
+                          whnfFn unfoldDelta vctx v') st1
                       | none =>
                         if kIa.isStructure && kaux.sort == 0 &&
                             !kLevelEq ℓ (kIa.level.inst (kaux.levels.map (fun l : FLevel => l.inst fls))) .zero &&
@@ -787,7 +790,7 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                             if kcA.ordinary.size == kac.ctorNfields && kac.ctorNrecFields == 0 then do
                               let auxLs := kaux.levels.map (fun l : FLevel => l.inst fls)
                               let vauxPs ← mapMStore
-                                (evalM kE ka ℓ fuel · (VEnv.mk fls vps.toList.reverse)) kaux.params
+                                (evalFn · (VEnv.mk fls vps.toList.reverse)) kaux.params
                               let projs := Array.ofFn fun f : Fin kcA.ordinary.size =>
                                 Val.neutral (.structProj kaux.containerPos 0 f.val auxLs vauxPs vmaj) []
                               let psRev := vps.toList.reverse
@@ -802,7 +805,7 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                                 let r ← StoreM.ofOption projs[fp]?
                                 if tele.isEmpty then
                                   let ihIs ← mapMStore
-                                    (evalM kE ka ℓ fuel · (VEnv.mk fls (fdsRev ++ psRev))) idxs
+                                    (evalFn · (VEnv.mk fls (fdsRev ++ psRev))) idxs
                                   pure (Val.neutral (.head (.recr pos target fls fl))
                                     ((vps ++ vms ++ vmins ++ ihIs ++ #[r]).toList.reverse))
                                 else
@@ -810,17 +813,17 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                                     vms.size vmins.size projs.size target tele idxs
                                   let ihEnv := VEnv.mk (fls.push fl)
                                     (fdsRev ++ psRev ++ [r] ++ minsRev ++ msRev)
-                                  evalM kE ka ℓ fuel ihExpr ihEnv)
+                                  evalFn ihExpr ihEnv)
                                 (Array.ofFn fun idx : Fin kac.ihFieldPos.size => idx)
-                              let r1 ← foldlMStore (applyM kE ka ℓ fuel) vmin projs
-                              let r2 ← foldlMStore (applyM kE ka ℓ fuel) r1 ihs
-                              let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) r2 rest
-                              whnfM kE ka ℓ fuel unfoldDelta vctx v'
+                              let r1 ← foldlMStore (applyFn) vmin projs
+                              let r2 ← foldlMStore (applyFn) r1 ihs
+                              let v' ← foldrSpineMStore (applyFn) r2 rest
+                              whnfFn unfoldDelta vctx v'
                             else pure v
                           | _, _, _ => pure v) st1
                         else
                           (do
-                            let maj' ← whnfM kE ka ℓ fuel true vctx vmaj
+                            let maj' ← whnfFn true vctx vmaj
                             match maj' with
                             | .neutral (.head (.ctor cPos cSort c _)) spC =>
                               if cPos == kaux.containerPos && cSort == kaux.sort then
@@ -846,7 +849,7 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                                       let r ← StoreM.ofOption (if fp < vfds.size then vfds[fp]? else vrec[fp - vfds.size]?)
                                       if tele.isEmpty then
                                         let ihIs ← mapMStore
-                                          (evalM kE ka ℓ fuel · (VEnv.mk fls (recRev ++ fdsRev ++ psRev))) idxs
+                                          (evalFn · (VEnv.mk fls (recRev ++ fdsRev ++ psRev))) idxs
                                         pure (Val.neutral (.head (.recr pos target fls fl))
                                           ((vps ++ vms ++ vmins ++ ihIs ++ #[r]).toList.reverse))
                                       else
@@ -854,13 +857,13 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
                                           vms.size vmins.size (vfds.size + vrec.size) target tele idxs
                                         let ihEnv := VEnv.mk (fls.push fl)
                                           (recRev ++ fdsRev ++ psRev ++ [r] ++ minsRev ++ msRev)
-                                        evalM kE ka ℓ fuel ihExpr ihEnv)
+                                        evalFn ihExpr ihEnv)
                                       (Array.ofFn fun idx : Fin kac.ihFieldPos.size => idx)
-                                    let r1 ← foldlMStore (applyM kE ka ℓ fuel) vmin vfds
-                                    let r2 ← foldlMStore (applyM kE ka ℓ fuel) r1 vrec
-                                    let r3 ← foldlMStore (applyM kE ka ℓ fuel) r2 ihs
-                                    let v' ← foldrSpineMStore (applyM kE ka ℓ fuel) r3 rest
-                                    whnfM kE ka ℓ fuel unfoldDelta vctx v'
+                                    let r1 ← foldlMStore (applyFn) vmin vfds
+                                    let r2 ← foldlMStore (applyFn) r1 vrec
+                                    let r3 ← foldlMStore (applyFn) r2 ihs
+                                    let v' ← foldrSpineMStore (applyFn) r3 rest
+                                    whnfFn unfoldDelta vctx v'
                                   else pure v
                                 | _, _ => pure v
                               else pure v
@@ -874,11 +877,10 @@ def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val 
         | none => .error true
         | some stCh => body stCh) st
 
-/-- Reduce a value to a concrete `Nat` through WHNF and nested `Nat.succ`/`Nat.zero`/`.natLit`. -/
-def whnfToNatM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Nat → Val → StoreM (Option Nat)
-  | 0, _, _, _, st => .ok (none, st)
-  | fuel + 1, vctx, natPos, v, st =>
-    match whnfM kE ka ℓ fuel true vctx v st with
+def whnfToNatMStep (whnfFn : Bool → VCtx → Val → StoreM Val)
+    (whnfToNatFn : VCtx → Nat → Val → StoreM (Option Nat))
+    (vctx : VCtx) (natPos : Nat) (v : Val) (st : Store) : Except Bool (Option Nat × Store) :=
+    match whnfFn true vctx v st with
     | .error hf => .error hf
     | .ok (w, st1) =>
       match w with
@@ -887,46 +889,48 @@ def whnfToNatM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Nat → 
         .ok (if pos == natPos && fls.isEmpty then some 0 else none, st1)
       | .neutral (.head (.ctor pos 0 1 fls)) [vr] =>
         if pos == natPos && fls.isEmpty then
-          match whnfToNatM kE ka ℓ fuel vctx natPos vr st1 with
+          match whnfToNatFn vctx natPos vr st1 with
           | .ok (some n, st2) => .ok (some (n + 1), st2)
           | .ok (none, st2) => .ok (none, st2)
           | .error hf => .error hf
         else .ok (none, st1)
       | _ => .ok (none, st1)
 
-/-- Memoised conditional infer-only on a runtime value `v`. -/
-def inferValM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → StoreM Val
-  | 0, _, _, _ => .error true
-  | fuel + 1, vctx, v, st =>
+def inferValMStep (kE : KEnv) (ka : KAccel) (ℓ : Nat)
+    (evalFn : KExpr → VEnv → StoreM Val)
+    (whnfFn : Bool → VCtx → Val → StoreM Val)
+    (inferValFn : VCtx → Val → StoreM Val)
+    (inferOnlyFn : VCtx → KExpr → VEnv → StoreM Val)
+    (vctx : VCtx) (v : Val) (st : Store) : Except Bool (Val × Store) :=
     withCache (shouldCacheInferVal v) (·.inferValCache) (fun s m => { s with inferValCache := m })
       (vctx, v)
       (match v with
       | .sort fl => pure (.sort fl.succ)
       | .lam dom ρ body => do
-        let vd ← evalM kE ka ℓ fuel dom ρ
+        let vd ← evalFn dom ρ
         pure (.lamType vd ρ body)
       | .pi dom ρ body => do
-        let td ← inferOnlyM kE ka ℓ fuel vctx dom ρ
-        let wtd ← whnfM kE ka ℓ fuel true vctx td
+        let td ← inferOnlyFn vctx dom ρ
+        let wtd ← whnfFn true vctx td
         match wtd with
         | .sort u => do
-          let vd ← evalM kE ka ℓ fuel dom ρ
+          let vd ← evalFn dom ρ
           let vctx' := vctx.push vd
-          let tb ← inferOnlyM kE ka ℓ fuel vctx' body (ρ.push (.neutral (.var vctx.size) []))
-          let wtb ← whnfM kE ka ℓ fuel true vctx' tb
+          let tb ← inferOnlyFn vctx' body (ρ.push (.neutral (.var vctx.size) []))
+          let wtb ← whnfFn true vctx' tb
           match wtb with
           | .sort w => pure (.sort (u.imax w))
           | _ => StoreM.fail
         | _ => StoreM.fail
       | .lamType vd ρ body => do
-        let td ← inferValM kE ka ℓ fuel vctx vd
-        let wtd ← whnfM kE ka ℓ fuel true vctx td
+        let td ← inferValFn vctx vd
+        let wtd ← whnfFn true vctx td
         match wtd with
         | .sort u => do
           let vctx' := vctx.push vd
-          let tbt ← inferOnlyM kE ka ℓ fuel vctx' body (ρ.push (.neutral (.var vctx.size) []))
-          let tB ← inferValM kE ka ℓ fuel vctx' tbt
-          let wtB ← whnfM kE ka ℓ fuel true vctx' tB
+          let tbt ← inferOnlyFn vctx' body (ρ.push (.neutral (.var vctx.size) []))
+          let tB ← inferValFn vctx' tbt
+          let wtB ← whnfFn true vctx' tB
           match wtB with
           | .sort w => pure (.sort (u.imax w))
           | _ => StoreM.fail
@@ -937,10 +941,10 @@ def inferValM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → S
           | .var lvl => StoreM.ofOption vctx.tys[lvl]?
           | .const pos fls => do
             let (_, ty) ← StoreM.ofOption (getConstType kE pos)
-            evalM kE ka ℓ fuel ty (VEnv.mk fls [])
+            evalFn ty (VEnv.mk fls [])
           | .head kh => do
             let (lsEnv, tyKExpr) ← StoreM.ofOption (headTypeKExpr kE kh)
-            evalM kE ka ℓ fuel tyKExpr (VEnv.mk lsEnv [])
+            evalFn tyKExpr (VEnv.mk lsEnv [])
           | .structProj pos s f fls vps vmaj =>
             match kE[pos]? with
             | some (.inductive kI) => do
@@ -948,18 +952,18 @@ def inferValM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → S
               let fd ← StoreM.ofOption kc.ordinary[f]?
               let prevProjs := Array.ofFn fun i : Fin f =>
                 Val.neutral (.structProj pos s i.val fls vps vmaj) []
-              evalM kE ka ℓ fuel fd.type (VEnv.mk fls (prevProjs.toList.reverse ++ vps.toList.reverse))
+              evalFn fd.type (VEnv.mk fls (prevProjs.toList.reverse ++ vps.toList.reverse))
             | _ => StoreM.fail
           | .natLit np _ => pure (.neutral (.head (.ind np 0 #[])) [])
           | .strLit spStr _ =>
             match ka.strPos? with
             | some sa =>
-              if sa.pos == spStr then evalM kE ka ℓ fuel sa.stringType (VEnv.mk #[] [])
+              if sa.pos == spStr then evalFn sa.stringType (VEnv.mk #[] [])
               else StoreM.fail
             | none => StoreM.fail
           | .proj pu p s fi vmaj => do
-            let tmaj ← inferValM kE ka ℓ fuel vctx vmaj
-            let wtmaj ← whnfM kE ka ℓ fuel true vctx tmaj
+            let tmaj ← inferValFn vctx vmaj
+            let wtmaj ← whnfFn true vctx tmaj
             match wtmaj with
             | .neutral (.head (.ind p' s' fls)) spI =>
               StoreM.guard (p' == p && s' == s)
@@ -970,90 +974,92 @@ def inferValM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → S
               let some cs := kI.ctors[s]? | StoreM.fail
               StoreM.guard (cs.size == 1)
               let some mb := kProjMotiveBody pu p s kI cs[0]! fls fi | StoreM.fail
-              evalM kE ka ℓ fuel mb (VEnv.mk (FLevel.params ℓ) (vmaj :: spI))
+              evalFn mb (VEnv.mk (FLevel.params ℓ) (vmaj :: spI))
             | _ => StoreM.fail
         let th ← thM
         foldrSpineMStore (fun tf va =>
           match tf with
-          | .lamType _ ρ' body' => inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+          | .lamType _ ρ' body' => inferOnlyFn vctx body' (ρ'.push va)
           | _ => do
-            let wtf ← whnfM kE ka ℓ fuel true vctx tf
+            let wtf ← whnfFn true vctx tf
             match wtf with
-            | .pi _ ρ' body' => evalM kE ka ℓ fuel body' (ρ'.push va)
-            | .lamType _ ρ' body' => inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+            | .pi _ ρ' body' => evalFn body' (ρ'.push va)
+            | .lamType _ ρ' body' => inferOnlyFn vctx body' (ρ'.push va)
             | _ => StoreM.fail) th sp) st
 
-/-- Memoised conditional infer-only on a `KExpr` in `ρ`. -/
-def inferOnlyM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → KExpr → VEnv → StoreM Val
-  | 0, _, _, _, _ => .error true
-  | fuel + 1, vctx, e, ρ, st =>
+def inferOnlyMStep (kE : KEnv) (ka : KAccel) (ℓ : Nat)
+    (evalFn : KExpr → VEnv → StoreM Val)
+    (whnfFn : Bool → VCtx → Val → StoreM Val)
+    (inferValFn : VCtx → Val → StoreM Val)
+    (inferOnlyFn : VCtx → KExpr → VEnv → StoreM Val)
+    (vctx : VCtx) (e : KExpr) (ρ : VEnv) (st : Store) : Except Bool (Val × Store) :=
     withCache (shouldCacheInfer e) (·.inferOnlyCache) (fun s m => { s with inferOnlyCache := m })
       (vctx, e, ρ)
       (match e with
       | .bvar idx => do
         let v ← StoreM.ofOption ρ.values[idx]?
-        inferValM kE ka ℓ fuel vctx v
+        inferValFn vctx v
       | .sort fl => pure (.sort (fl.inst ρ.levels).succ)
       | .lam dom body => do
-        let vd ← evalM kE ka ℓ fuel dom ρ
+        let vd ← evalFn dom ρ
         pure (.lamType vd ρ body)
       | .forallE dom body => do
-        let td ← inferOnlyM kE ka ℓ fuel vctx dom ρ
-        let wtd ← whnfM kE ka ℓ fuel true vctx td
+        let td ← inferOnlyFn vctx dom ρ
+        let wtd ← whnfFn true vctx td
         match wtd with
         | .sort u => do
-          let vd ← evalM kE ka ℓ fuel dom ρ
+          let vd ← evalFn dom ρ
           let vctx' := vctx.push vd
-          let tb ← inferOnlyM kE ka ℓ fuel vctx' body (ρ.push (.neutral (.var vctx.size) []))
-          let wtb ← whnfM kE ka ℓ fuel true vctx' tb
+          let tb ← inferOnlyFn vctx' body (ρ.push (.neutral (.var vctx.size) []))
+          let wtb ← whnfFn true vctx' tb
           match wtb with
           | .sort w => pure (.sort (u.imax w))
           | _ => StoreM.fail
         | _ => StoreM.fail
       | .letE _ val body => do
-        let vv ← evalM kE ka ℓ fuel val ρ
-        inferOnlyM kE ka ℓ fuel vctx body (ρ.push vv)
+        let vv ← evalFn val ρ
+        inferOnlyFn vctx body (ρ.push vv)
       | .app f a => do
-        let tf ← inferOnlyM kE ka ℓ fuel vctx f ρ
-        let va ← evalM kE ka ℓ fuel a ρ
+        let tf ← inferOnlyFn vctx f ρ
+        let va ← evalFn a ρ
         match tf with
-        | .lamType _ ρ' body' => inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+        | .lamType _ ρ' body' => inferOnlyFn vctx body' (ρ'.push va)
         | _ => do
-          let wtf ← whnfM kE ka ℓ fuel true vctx tf
+          let wtf ← whnfFn true vctx tf
           match wtf with
-          | .pi _ ρ' body' => evalM kE ka ℓ fuel body' (ρ'.push va)
-          | .lamType _ ρ' body' => inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+          | .pi _ ρ' body' => evalFn body' (ρ'.push va)
+          | .lamType _ ρ' body' => inferOnlyFn vctx body' (ρ'.push va)
           | _ => StoreM.fail
       | .const pos fls => do
         let (_, ty) ← StoreM.ofOption (getConstType kE pos)
-        evalM kE ka ℓ fuel ty (VEnv.mk (fls.map (·.inst ρ.levels)) [])
+        evalFn ty (VEnv.mk (fls.map (·.inst ρ.levels)) [])
       | .head _ | .ind .. | .ctor .. | .recr .. | .quot .. | .quotMk .. | .quotLift .. | .quotInd .. =>
         match e.asHeadApp with
         | some (kh, args) => do
           let kh' := kh.instLevels ρ.levels
           let (lsEnv, tyKExpr) ← StoreM.ofOption (headTypeKExpr kE kh')
-          let th ← evalM kE ka ℓ fuel tyKExpr (VEnv.mk lsEnv [])
+          let th ← evalFn tyKExpr (VEnv.mk lsEnv [])
           foldlMStore (fun tf arg => do
-            let va ← evalM kE ka ℓ fuel arg ρ
+            let va ← evalFn arg ρ
             match tf with
-            | .lamType _ ρ' body' => inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+            | .lamType _ ρ' body' => inferOnlyFn vctx body' (ρ'.push va)
             | _ => do
-              let wtf ← whnfM kE ka ℓ fuel true vctx tf
+              let wtf ← whnfFn true vctx tf
               match wtf with
-              | .pi _ ρ' body' => evalM kE ka ℓ fuel body' (ρ'.push va)
-              | .lamType _ ρ' body' => inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+              | .pi _ ρ' body' => evalFn body' (ρ'.push va)
+              | .lamType _ ρ' body' => inferOnlyFn vctx body' (ρ'.push va)
               | _ => StoreM.fail) th args
         | none => StoreM.fail
       | .natLit np _ => pure (.neutral (.head (.ind np 0 #[])) [])
       | .strLit spStr _ =>
         match ka.strPos? with
         | some sa =>
-          if sa.pos == spStr then evalM kE ka ℓ fuel sa.stringType (VEnv.mk #[] [])
+          if sa.pos == spStr then evalFn sa.stringType (VEnv.mk #[] [])
           else StoreM.fail
         | none => StoreM.fail
       | .proj pu p s fi e => do
-        let tmaj ← inferOnlyM kE ka ℓ fuel vctx e ρ
-        let wtmaj ← whnfM kE ka ℓ fuel true vctx tmaj
+        let tmaj ← inferOnlyFn vctx e ρ
+        let wtmaj ← whnfFn true vctx tmaj
         match wtmaj with
         | .neutral (.head (.ind p' s' fls)) spI =>
           StoreM.guard (p' == p && s' == s)
@@ -1064,38 +1070,28 @@ def inferOnlyM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → KExpr �
           let some cs := kI.ctors[s]? | StoreM.fail
           StoreM.guard (cs.size == 1)
           let some mb := kProjMotiveBody pu p s kI cs[0]! fls fi | StoreM.fail
-          let vmaj ← evalM kE ka ℓ fuel e ρ
-          evalM kE ka ℓ fuel mb (VEnv.mk (FLevel.params ℓ) (vmaj :: spI))
+          let vmaj ← evalFn e ρ
+          evalFn mb (VEnv.mk (FLevel.params ℓ) (vmaj :: spI))
         | _ => StoreM.fail) st
 
-/-- Fast same-head `.recr` congruence check run before `whnfM false` in `convM`, avoiding
-exponential unrolling of fuel-indexed recursors (e.g. `Nat.rec ... hugeFuel`) whose minor
-closures differ only in unused captured outer variables. -/
-def convRecrPreM (ℓ : Nat) (convFn : Val → Val → Store → Bool × Store)
-    (v₁ v₂ : Val) (st : Store) : Bool × Store :=
-  match v₁, v₂ with
-  | .neutral (.head kh₁@(.recr ..)) sp₁, .neutral (.head kh₂@(.recr ..)) sp₂ =>
-    if kh₁.levelEq (kLevelEq ℓ) kh₂ && sp₁.length == sp₂.length then
-      all2ListStore convFn sp₁ sp₂ st
-    else (false, st)
-  | _, _ => (false, st)
-
-/-- Memoised strong definitional equality (`DefEqSpec`) on runtime values `v₁, v₂`.
-Checks `equalCache` (symmetric lookup) before WHNF, including at opened lambda body roots
-(removable check #4), and caches every proved equality pair `(vctx, v₁, v₂)`. -/
-def convM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → Val → Store → Bool × Store
-  | 0, _, _, _, st => (false, { st with hitFuel := true })
-  | fuel + 1, vctx, v₁, v₂, st =>
+def convMStep (kE : KEnv) (ℓ : Nat)
+    (evalFn : KExpr → VEnv → StoreM Val)
+    (applyFn : Val → Val → StoreM Val)
+    (whnfFn : Bool → VCtx → Val → StoreM Val)
+    (inferValFn : VCtx → Val → StoreM Val)
+    (inferOnlyFn : VCtx → KExpr → VEnv → StoreM Val)
+    (convFn : VCtx → Val → Val → Store → Bool × Store)
+    (vctx : VCtx) (v₁ v₂ : Val) (st : Store) : Bool × Store :=
     withConvCache vctx v₁ v₂ (fun st =>
-      let (recrPreOk, st0) := convRecrPreM ℓ (convM kE ka ℓ fuel vctx) v₁ v₂ st
+      let (recrPreOk, st0) := convRecrPreM ℓ (convFn vctx) v₁ v₂ st
       if recrPreOk then (true, st0)
       else if probeAborted st0 then (false, { st0 with hitFuel := true })
       else
       let st0 := { st0 with hitFuel := false }
-      match whnfM kE ka ℓ fuel false vctx v₁ st0 with
+      match whnfFn false vctx v₁ st0 with
         | .error hf => (false, { st0 with hitFuel := st0.hitFuel || hf })
         | .ok (w₁, st1) =>
-          match whnfM kE ka ℓ fuel false vctx v₂ st1 with
+          match whnfFn false vctx v₂ st1 with
           | .error hf => (false, { st1 with hitFuel := st1.hitFuel || hf })
           | .ok (w₂, st2) =>
             if w₁ == w₂ then (true, st2)
@@ -1103,195 +1099,196 @@ def convM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → Val �
               match w₁, w₂ with
               | .sort l₁, .sort l₂ => (kLevelEq ℓ l₁ l₂, st2)
               | .pi d₁ ρ₁ b₁, .pi d₂ ρ₂ b₂ =>
-                match evalM kE ka ℓ fuel d₁ ρ₁ st2 with
+                match evalFn d₁ ρ₁ st2 with
                 | .error hf => (false, { st2 with hitFuel := st2.hitFuel || hf })
                 | .ok (vd₁, st3) =>
-                  match evalM kE ka ℓ fuel d₂ ρ₂ st3 with
+                  match evalFn d₂ ρ₂ st3 with
                   | .error hf => (false, { st3 with hitFuel := st3.hitFuel || hf })
                   | .ok (vd₂, st4) =>
-                    let (domOk, st5) := convM kE ka ℓ fuel vctx vd₁ vd₂ st4
+                    let (domOk, st5) := convFn vctx vd₁ vd₂ st4
                     if domOk then
                       let x := Val.neutral (.var vctx.size) []
                       let vctx' := vctx.push vd₁
-                      match evalM kE ka ℓ fuel b₁ (ρ₁.push x) st5 with
+                      match evalFn b₁ (ρ₁.push x) st5 with
                       | .error hf => (false, { st5 with hitFuel := st5.hitFuel || hf })
                       | .ok (vb₁, st6) =>
-                        match evalM kE ka ℓ fuel b₂ (ρ₂.push x) st6 with
+                        match evalFn b₂ (ρ₂.push x) st6 with
                         | .error hf => (false, { st6 with hitFuel := st6.hitFuel || hf })
-                        | .ok (vb₂, st7) => convM kE ka ℓ fuel vctx' vb₁ vb₂ st7
+                        | .ok (vb₂, st7) => convFn vctx' vb₁ vb₂ st7
                     else (false, st5)
               | .pi d₁ ρ₁ b₁, .lamType vd₂ ρ₂ b₂ =>
-                match evalM kE ka ℓ fuel d₁ ρ₁ st2 with
+                match evalFn d₁ ρ₁ st2 with
                 | .error hf => (false, { st2 with hitFuel := st2.hitFuel || hf })
                 | .ok (vd₁, st3) =>
-                  let (domOk, st4) := convM kE ka ℓ fuel vctx vd₁ vd₂ st3
+                  let (domOk, st4) := convFn vctx vd₁ vd₂ st3
                   if domOk then
                     let x := Val.neutral (.var vctx.size) []
                     let vctx' := vctx.push vd₁
-                    match evalM kE ka ℓ fuel b₁ (ρ₁.push x) st4 with
+                    match evalFn b₁ (ρ₁.push x) st4 with
                     | .error hf => (false, { st4 with hitFuel := st4.hitFuel || hf })
                     | .ok (vb₁, st5) =>
-                      match inferOnlyM kE ka ℓ fuel vctx' b₂ (ρ₂.push x) st5 with
+                      match inferOnlyFn vctx' b₂ (ρ₂.push x) st5 with
                       | .error hf => (false, { st5 with hitFuel := st5.hitFuel || hf })
-                      | .ok (vb₂, st6) => convM kE ka ℓ fuel vctx' vb₁ vb₂ st6
+                      | .ok (vb₂, st6) => convFn vctx' vb₁ vb₂ st6
                   else (false, st4)
               | .lamType vd₁ ρ₁ b₁, .pi d₂ ρ₂ b₂ =>
-                match evalM kE ka ℓ fuel d₂ ρ₂ st2 with
+                match evalFn d₂ ρ₂ st2 with
                 | .error hf => (false, { st2 with hitFuel := st2.hitFuel || hf })
                 | .ok (vd₂, st3) =>
-                  let (domOk, st4) := convM kE ka ℓ fuel vctx vd₁ vd₂ st3
+                  let (domOk, st4) := convFn vctx vd₁ vd₂ st3
                   if domOk then
                     let x := Val.neutral (.var vctx.size) []
                     let vctx' := vctx.push vd₁
-                    match inferOnlyM kE ka ℓ fuel vctx' b₁ (ρ₁.push x) st4 with
+                    match inferOnlyFn vctx' b₁ (ρ₁.push x) st4 with
                     | .error hf => (false, { st4 with hitFuel := st4.hitFuel || hf })
                     | .ok (vb₁, st5) =>
-                      match evalM kE ka ℓ fuel b₂ (ρ₂.push x) st5 with
+                      match evalFn b₂ (ρ₂.push x) st5 with
                       | .error hf => (false, { st5 with hitFuel := st5.hitFuel || hf })
-                      | .ok (vb₂, st6) => convM kE ka ℓ fuel vctx' vb₁ vb₂ st6
+                      | .ok (vb₂, st6) => convFn vctx' vb₁ vb₂ st6
                   else (false, st4)
               | .lamType vd₁ ρ₁ b₁, .lamType vd₂ ρ₂ b₂ =>
-                let (domOk, st3) := convM kE ka ℓ fuel vctx vd₁ vd₂ st2
+                let (domOk, st3) := convFn vctx vd₁ vd₂ st2
                 if domOk then
                   let x := Val.neutral (.var vctx.size) []
                   let vctx' := vctx.push vd₁
-                  match inferOnlyM kE ka ℓ fuel vctx' b₁ (ρ₁.push x) st3 with
+                  match inferOnlyFn vctx' b₁ (ρ₁.push x) st3 with
                   | .error hf => (false, { st3 with hitFuel := st3.hitFuel || hf })
                   | .ok (vb₁, st4) =>
-                    match inferOnlyM kE ka ℓ fuel vctx' b₂ (ρ₂.push x) st4 with
+                    match inferOnlyFn vctx' b₂ (ρ₂.push x) st4 with
                     | .error hf => (false, { st4 with hitFuel := st4.hitFuel || hf })
-                    | .ok (vb₂, st5) => convM kE ka ℓ fuel vctx' vb₁ vb₂ st5
+                    | .ok (vb₂, st5) => convFn vctx' vb₁ vb₂ st5
                 else (false, st3)
               | .lam d₁ ρ₁ b₁, .lam d₂ ρ₂ b₂ =>
                 -- Peel lambdas directly without calling `convProofIrrelM` at every binder
                 -- (matching `nbe.rs::conv_lambdas`): avoids O(depth^2) `inferValM` on nested
                 -- lambdas while preserving completeness (proof irrelevance still fires on the
                 -- innermost non-lambda body).
-                match evalM kE ka ℓ fuel d₁ ρ₁ st2 with
+                match evalFn d₁ ρ₁ st2 with
                 | .error hf => (false, { st2 with hitFuel := st2.hitFuel || hf })
                 | .ok (vd₁, st3) =>
-                  match evalM kE ka ℓ fuel d₂ ρ₂ st3 with
+                  match evalFn d₂ ρ₂ st3 with
                   | .error hf => (false, { st3 with hitFuel := st3.hitFuel || hf })
                   | .ok (vd₂, st4) =>
-                    let (domOk, st5) := convM kE ka ℓ fuel vctx vd₁ vd₂ st4
+                    let (domOk, st5) := convFn vctx vd₁ vd₂ st4
                     if domOk then
                       let x := Val.neutral (.var vctx.size) []
                       let vctx' := vctx.push vd₁
-                      match evalM kE ka ℓ fuel b₁ (ρ₁.push x) st5 with
+                      match evalFn b₁ (ρ₁.push x) st5 with
                       | .error hf => (false, { st5 with hitFuel := st5.hitFuel || hf })
                       | .ok (vb₁, st6) =>
-                        match evalM kE ka ℓ fuel b₂ (ρ₂.push x) st6 with
+                        match evalFn b₂ (ρ₂.push x) st6 with
                         | .error hf => (false, { st6 with hitFuel := st6.hitFuel || hf })
-                        | .ok (vb₂, st7) => convM kE ka ℓ fuel vctx' vb₁ vb₂ st7
+                        | .ok (vb₂, st7) => convFn vctx' vb₁ vb₂ st7
                     else (false, st5)
               | .lam d₁ ρ₁ b₁, w₂ =>
-                match convProofIrrelM kE ℓ (inferValM kE ka ℓ fuel vctx)
-                  (whnfM kE ka ℓ fuel true vctx) (convM kE ka ℓ fuel vctx) w₁ w₂ st2 with
+                match convProofIrrelM kE ℓ (inferValFn vctx)
+                  (whnfFn true vctx) (convFn vctx) w₁ w₂ st2 with
                 | (some b, st3) => (b, st3)
                 | (none, st3) =>
                   if probeAborted st3 then (false, { st3 with hitFuel := true })
                   else
                   match getDefInfo kE w₂ with
                   | some (_, fls₂, val₂, _, sp₂) =>
-                    match evalM kE ka ℓ fuel val₂ (VEnv.mk fls₂ []) st3 with
+                    match evalFn val₂ (VEnv.mk fls₂ []) st3 with
                     | .error hf => (false, { st3 with hitFuel := st3.hitFuel || hf })
                     | .ok (vb, st4) =>
-                      match foldrSpineMStore (applyM kE ka ℓ fuel) vb sp₂ st4 with
+                      match foldrSpineMStore (applyFn) vb sp₂ st4 with
                       | .error hf => (false, { st4 with hitFuel := st4.hitFuel || hf })
-                      | .ok (w₂', st5) => convM kE ka ℓ fuel vctx w₁ w₂' st5
+                      | .ok (w₂', st5) => convFn vctx w₁ w₂' st5
                   | none =>
-                    match evalM kE ka ℓ fuel d₁ ρ₁ st3 with
+                    match evalFn d₁ ρ₁ st3 with
                     | .error hf => (false, { st3 with hitFuel := st3.hitFuel || hf })
                     | .ok (vd₁, st4) =>
-                      match inferValM kE ka ℓ fuel vctx w₂ st4 with
+                      match inferValFn vctx w₂ st4 with
                       | .error hf => (false, { st4 with hitFuel := st4.hitFuel || hf })
                       | .ok (t₂, st5) =>
-                        match whnfM kE ka ℓ fuel true vctx t₂ st5 with
+                        match whnfFn true vctx t₂ st5 with
                         | .ok (.pi d₂ ρ₂ _, st6) =>
-                          match evalM kE ka ℓ fuel d₂ ρ₂ st6 with
+                          match evalFn d₂ ρ₂ st6 with
                           | .error hf => (false, { st6 with hitFuel := st6.hitFuel || hf })
                           | .ok (vd₂, st7) =>
-                            let (domOk, st8) := convM kE ka ℓ fuel vctx vd₁ vd₂ st7
+                            let (domOk, st8) := convFn vctx vd₁ vd₂ st7
                             if domOk then
                               let x := Val.neutral (.var vctx.size) []
                               let vctx' := vctx.push vd₁
-                              match evalM kE ka ℓ fuel b₁ (ρ₁.push x) st8 with
+                              match evalFn b₁ (ρ₁.push x) st8 with
                               | .error hf => (false, { st8 with hitFuel := st8.hitFuel || hf })
                               | .ok (vb₁, st9) =>
-                                match applyM kE ka ℓ fuel w₂ x st9 with
+                                match applyFn w₂ x st9 with
                                 | .error hf => (false, { st9 with hitFuel := st9.hitFuel || hf })
-                                | .ok (vb₂, st10) => convM kE ka ℓ fuel vctx' vb₁ vb₂ st10
+                                | .ok (vb₂, st10) => convFn vctx' vb₁ vb₂ st10
                             else (false, st8)
                         | .ok (.lamType vd₂ _ _, st6) =>
-                          let (domOk, st7) := convM kE ka ℓ fuel vctx vd₁ vd₂ st6
+                          let (domOk, st7) := convFn vctx vd₁ vd₂ st6
                           if domOk then
                             let x := Val.neutral (.var vctx.size) []
                             let vctx' := vctx.push vd₁
-                            match evalM kE ka ℓ fuel b₁ (ρ₁.push x) st7 with
+                            match evalFn b₁ (ρ₁.push x) st7 with
                             | .error hf => (false, { st7 with hitFuel := st7.hitFuel || hf })
                             | .ok (vb₁, st8) =>
-                              match applyM kE ka ℓ fuel w₂ x st8 with
+                              match applyFn w₂ x st8 with
                               | .error hf => (false, { st8 with hitFuel := st8.hitFuel || hf })
-                              | .ok (vb₂, st9) => convM kE ka ℓ fuel vctx' vb₁ vb₂ st9
+                              | .ok (vb₂, st9) => convFn vctx' vb₁ vb₂ st9
                           else (false, st7)
                         | .ok (_, st6) => (false, st6)
                         | .error hf => (false, { st5 with hitFuel := st5.hitFuel || hf })
               | w₁, .lam _ _ _ =>
-                match convProofIrrelM kE ℓ (inferValM kE ka ℓ fuel vctx)
-                  (whnfM kE ka ℓ fuel true vctx) (convM kE ka ℓ fuel vctx) w₁ w₂ st2 with
+                match convProofIrrelM kE ℓ (inferValFn vctx)
+                  (whnfFn true vctx) (convFn vctx) w₁ w₂ st2 with
                 | (some b, st3) => (b, st3)
                 | (none, st3) =>
                   if probeAborted st3 then (false, { st3 with hitFuel := true })
                   else
                   match getDefInfo kE w₁ with
                   | some (_, fls₁, val₁, _, sp₁) =>
-                    match evalM kE ka ℓ fuel val₁ (VEnv.mk fls₁ []) st3 with
+                    match evalFn val₁ (VEnv.mk fls₁ []) st3 with
                     | .error hf => (false, { st3 with hitFuel := st3.hitFuel || hf })
                     | .ok (vb, st4) =>
-                      match foldrSpineMStore (applyM kE ka ℓ fuel) vb sp₁ st4 with
+                      match foldrSpineMStore (applyFn) vb sp₁ st4 with
                       | .error hf => (false, { st4 with hitFuel := st4.hitFuel || hf })
-                      | .ok (w₁', st5) => convM kE ka ℓ fuel vctx w₁' w₂ st5
-                  | none => convM kE ka ℓ fuel vctx w₂ w₁ st3
+                      | .ok (w₁', st5) => convFn vctx w₁' w₂ st5
+                  | none => convFn vctx w₂ w₁ st3
               | _, _ =>
-                let (sameDef, st2b) := convSameHeadDefM kE ℓ vctx (convM kE ka ℓ fuel vctx) w₁ w₂ st2
+                let (sameDef, st2b) := convSameHeadDefM kE ℓ vctx (convFn vctx) w₁ w₂ st2
                 if sameDef then (true, st2b)
                 else if probeAborted st2b then (false, { st2b with hitFuel := true })
                 else
-                  match convProofIrrelM kE ℓ (inferValM kE ka ℓ fuel vctx)
-                    (whnfM kE ka ℓ fuel true vctx) (convM kE ka ℓ fuel vctx) w₁ w₂ st2b with
+                  match convProofIrrelM kE ℓ (inferValFn vctx)
+                    (whnfFn true vctx) (convFn vctx) w₁ w₂ st2b with
                   | (some b, st3) => (b, st3)
                   | (none, st3) =>
                     if probeAborted st3 then (false, { st3 with hitFuel := true })
                     else
-                      convWildcardM kE ℓ (evalM kE ka ℓ fuel) (applyM kE ka ℓ fuel)
-                        (whnfM kE ka ℓ fuel true vctx) (inferValM kE ka ℓ fuel vctx)
-                        (convM kE ka ℓ fuel vctx) w₁ w₂ st3) st
+                      convWildcardM kE ℓ (evalFn) (applyFn)
+                        (whnfFn true vctx) (inferValFn vctx)
+                        (convFn vctx) w₁ w₂ st3) st
 
-/-- Read back a runtime value `v` to a `KExpr` under local context `vctx`, threading `Store`. -/
-def quoteM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → StoreM KExpr
-  | 0, _, _, _ => .error true
-  | fuel + 1, vctx, v, st =>
+def quoteMStep (kE : KEnv)
+    (evalFn : KExpr → VEnv → StoreM Val)
+    (inferOnlyFn : VCtx → KExpr → VEnv → StoreM Val)
+    (quoteFn : VCtx → Val → StoreM KExpr)
+    (vctx : VCtx) (v : Val) (st : Store) : Except Bool (KExpr × Store) :=
     ((match v with
     | .sort fl => pure (.sort fl)
     | .lam dom ρ body => do
-      let vd ← evalM kE ka ℓ fuel dom ρ
-      let qd ← quoteM kE ka ℓ fuel vctx vd
+      let vd ← evalFn dom ρ
+      let qd ← quoteFn vctx vd
       let vctx' := vctx.push vd
-      let vb ← evalM kE ka ℓ fuel body (ρ.push (.neutral (.var vctx.size) []))
-      let qb ← quoteM kE ka ℓ fuel vctx' vb
+      let vb ← evalFn body (ρ.push (.neutral (.var vctx.size) []))
+      let qb ← quoteFn vctx' vb
       pure (.lam qd qb)
     | .pi dom ρ body => do
-      let vd ← evalM kE ka ℓ fuel dom ρ
-      let qd ← quoteM kE ka ℓ fuel vctx vd
+      let vd ← evalFn dom ρ
+      let qd ← quoteFn vctx vd
       let vctx' := vctx.push vd
-      let vb ← evalM kE ka ℓ fuel body (ρ.push (.neutral (.var vctx.size) []))
-      let qb ← quoteM kE ka ℓ fuel vctx' vb
+      let vb ← evalFn body (ρ.push (.neutral (.var vctx.size) []))
+      let qb ← quoteFn vctx' vb
       pure (.forallE qd qb)
     | .lamType vd ρ body => do
-      let qd ← quoteM kE ka ℓ fuel vctx vd
+      let qd ← quoteFn vctx vd
       let vctx' := vctx.push vd
-      let vb ← inferOnlyM kE ka ℓ fuel vctx' body (ρ.push (.neutral (.var vctx.size) []))
-      let qb ← quoteM kE ka ℓ fuel vctx' vb
+      let vb ← inferOnlyFn vctx' body (ρ.push (.neutral (.var vctx.size) []))
+      let qb ← quoteFn vctx' vb
       pure (.forallE qd qb)
     | .neutral h sp => do
       let qhM : StoreM KExpr :=
@@ -1303,30 +1300,35 @@ def quoteM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → Stor
         | .structProj pos _ f fls vps vmaj =>
           match kE[pos]? with
           | some (.inductive kI) => do
-            let qps ← mapMStore (quoteM kE ka ℓ fuel vctx) vps
-            let qmaj ← quoteM kE ka ℓ fuel vctx vmaj
+            let qps ← mapMStore (quoteFn vctx) vps
+            let qmaj ← quoteFn vctx vmaj
             pure (kQuoteStructProj pos kI fls qps f qmaj)
           | _ => StoreM.fail
         | .natLit np num => pure (.natLit np num)
         | .strLit spStr str => pure (.strLit spStr str)
         | .proj pu p s fi vmaj => do
-          let qmaj ← quoteM kE ka ℓ fuel vctx vmaj
+          let qmaj ← quoteFn vctx vmaj
           pure (.proj pu p s fi qmaj)
       let qh ← qhM
       foldrSpineMStore (fun acc a => do
-        let qa ← quoteM kE ka ℓ fuel vctx a
+        let qa ← quoteFn vctx a
         pure (KExpr.app acc qa)) qh sp) : StoreM KExpr) st
 
-/-- Memoised full type inference of a raw `KExpr` in a certified value environment `ρ`. -/
-def inferM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → KExpr → VEnv → StoreM Val
-  | 0, _, _, _, _ => .error true
-  | fuel + 1, vctx, e, ρ, st =>
+def inferMStep (kE : KEnv) (ka : KAccel) (ℓ : Nat)
+    (evalFn : KExpr → VEnv → StoreM Val)
+    (whnfFn : Bool → VCtx → Val → StoreM Val)
+    (inferValFn : VCtx → Val → StoreM Val)
+    (inferOnlyFn : VCtx → KExpr → VEnv → StoreM Val)
+    (convFn : VCtx → Val → Val → Store → Bool × Store)
+    (inferFn : VCtx → KExpr → VEnv → StoreM Val)
+    (checkGenericProjFn : Nat → Nat → Nat → KInductive → KCtor → Array FLevel → Sum Nat Nat → Option Bool)
+    (vctx : VCtx) (e : KExpr) (ρ : VEnv) (st : Store) : Except Bool (Val × Store) :=
     withCache (shouldCacheInfer e) (·.inferCache) (fun s m => { s with inferCache := m })
       (vctx, e, ρ)
       (match e with
       | .bvar idx => do
         let v ← StoreM.ofOption ρ.values[idx]?
-        inferValM kE ka ℓ fuel vctx v
+        inferValFn vctx v
       | .sort fl => do
         StoreM.guard (checkLevelValid ρ.levels.size fl)
         let fl' := fl.inst ρ.levels
@@ -1335,33 +1337,33 @@ def inferM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → KExpr → VE
         let (nlevels, ty) ← StoreM.ofOption (getConstType kE pos)
         StoreM.guard (fls.size == nlevels && checkLevelsValid ρ.levels.size fls)
         let ls' := fls.map (·.inst ρ.levels)
-        evalM kE ka ℓ fuel ty (VEnv.mk ls' [])
+        evalFn ty (VEnv.mk ls' [])
       | .head _ | .ind .. | .ctor .. | .recr .. | .quot .. | .quotMk .. | .quotLift .. | .quotInd .. =>
         match e.asHeadApp with
         | some (kh, args) => do
           StoreM.guard (checkHeadValid kE ℓ ρ.levels kh && e.headArgSizesOk kE)
           let kh' := kh.instLevels ρ.levels
           let (lsEnv, tyKExpr) ← StoreM.ofOption (headTypeKExpr kE kh')
-          let th ← evalM kE ka ℓ fuel tyKExpr (VEnv.mk lsEnv [])
+          let th ← evalFn tyKExpr (VEnv.mk lsEnv [])
           foldlMStore (fun tf arg => do
-            let ta ← inferM kE ka ℓ fuel vctx arg ρ
+            let ta ← inferFn vctx arg ρ
             match tf with
             | .lamType vd ρ' body' => do
-              StoreM.guardConv (convM kE ka ℓ fuel vctx ta vd)
-              let va ← evalM kE ka ℓ fuel arg ρ
-              inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+              StoreM.guardConv (convFn vctx ta vd)
+              let va ← evalFn arg ρ
+              inferOnlyFn vctx body' (ρ'.push va)
             | _ => do
-              let wtf ← whnfM kE ka ℓ fuel true vctx tf
+              let wtf ← whnfFn true vctx tf
               match wtf with
               | .pi dom ρ' body' => do
-                let vd ← evalM kE ka ℓ fuel dom ρ'
-                StoreM.guardConv (convM kE ka ℓ fuel vctx ta vd)
-                let va ← evalM kE ka ℓ fuel arg ρ
-                evalM kE ka ℓ fuel body' (ρ'.push va)
+                let vd ← evalFn dom ρ'
+                StoreM.guardConv (convFn vctx ta vd)
+                let va ← evalFn arg ρ
+                evalFn body' (ρ'.push va)
               | .lamType vd ρ' body' => do
-                StoreM.guardConv (convM kE ka ℓ fuel vctx ta vd)
-                let va ← evalM kE ka ℓ fuel arg ρ
-                inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+                StoreM.guardConv (convFn vctx ta vd)
+                let va ← evalFn arg ρ
+                inferOnlyFn vctx body' (ρ'.push va)
               | _ => StoreM.fail) th args
         | none => StoreM.fail
       | .natLit np _ => do
@@ -1371,12 +1373,12 @@ def inferM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → KExpr → VE
         match ka.strPos? with
         | some sa => do
           StoreM.guard (sa.pos == spStr)
-          evalM kE ka ℓ fuel sa.stringType (VEnv.mk #[] [])
+          evalFn sa.stringType (VEnv.mk #[] [])
         | none => StoreM.fail
       | .proj pu p s fi e => do
         StoreM.guard (ka.punitPos? == some pu)
-        let tmaj ← inferM kE ka ℓ fuel vctx e ρ
-        let wtmaj ← whnfM kE ka ℓ fuel true vctx tmaj
+        let tmaj ← inferFn vctx e ρ
+        let wtmaj ← whnfFn true vctx tmaj
         match wtmaj with
         | .neutral (.head (.ind p' s' fls)) spI =>
           StoreM.guard (p' == p && s' == s)
@@ -1388,75 +1390,72 @@ def inferM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → KExpr → VE
           StoreM.guard idxTele.isEmpty
           let kc := cs[0]!
           let some mb := kProjMotiveBody pu p s kI kc fls fi | StoreM.fail
-          StoreM.guardOpt (checkGenericProj kE ka ℓ fuel pu p s kI kc fls fi)
-          let vmaj ← evalM kE ka ℓ fuel e ρ
-          evalM kE ka ℓ fuel mb (VEnv.mk (FLevel.params ℓ) (vmaj :: spI))
+          StoreM.guardOpt (checkGenericProjFn pu p s kI kc fls fi)
+          let vmaj ← evalFn e ρ
+          evalFn mb (VEnv.mk (FLevel.params ℓ) (vmaj :: spI))
         | _ => StoreM.fail
       | .app f a => do
-        let tf ← inferM kE ka ℓ fuel vctx f ρ
-        let ta ← inferM kE ka ℓ fuel vctx a ρ
+        let tf ← inferFn vctx f ρ
+        let ta ← inferFn vctx a ρ
         match tf with
         | .lamType vd ρ' body' => do
-          StoreM.guardConv (convM kE ka ℓ fuel vctx ta vd)
-          let va ← evalM kE ka ℓ fuel a ρ
-          inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+          StoreM.guardConv (convFn vctx ta vd)
+          let va ← evalFn a ρ
+          inferOnlyFn vctx body' (ρ'.push va)
         | _ => do
-          let wtf ← whnfM kE ka ℓ fuel true vctx tf
+          let wtf ← whnfFn true vctx tf
           match wtf with
           | .pi dom ρ' body' => do
-            let vd ← evalM kE ka ℓ fuel dom ρ'
-            StoreM.guardConv (convM kE ka ℓ fuel vctx ta vd)
-            let va ← evalM kE ka ℓ fuel a ρ
-            evalM kE ka ℓ fuel body' (ρ'.push va)
+            let vd ← evalFn dom ρ'
+            StoreM.guardConv (convFn vctx ta vd)
+            let va ← evalFn a ρ
+            evalFn body' (ρ'.push va)
           | .lamType vd ρ' body' => do
-            StoreM.guardConv (convM kE ka ℓ fuel vctx ta vd)
-            let va ← evalM kE ka ℓ fuel a ρ
-            inferOnlyM kE ka ℓ fuel vctx body' (ρ'.push va)
+            StoreM.guardConv (convFn vctx ta vd)
+            let va ← evalFn a ρ
+            inferOnlyFn vctx body' (ρ'.push va)
           | _ => StoreM.fail
       | .lam dom body => do
-        let td ← inferM kE ka ℓ fuel vctx dom ρ
-        let wtd ← whnfM kE ka ℓ fuel true vctx td
+        let td ← inferFn vctx dom ρ
+        let wtd ← whnfFn true vctx td
         match wtd with
         | .sort _ => do
-          let vd ← evalM kE ka ℓ fuel dom ρ
+          let vd ← evalFn dom ρ
           let vctx' := vctx.push vd
-          let _ ← inferM kE ka ℓ fuel vctx' body (ρ.push (.neutral (.var vctx.size) []))
+          let _ ← inferFn vctx' body (ρ.push (.neutral (.var vctx.size) []))
           pure (.lamType vd ρ body)
         | _ => StoreM.fail
       | .forallE dom body => do
-        let td ← inferM kE ka ℓ fuel vctx dom ρ
-        let wtd ← whnfM kE ka ℓ fuel true vctx td
+        let td ← inferFn vctx dom ρ
+        let wtd ← whnfFn true vctx td
         match wtd with
         | .sort u => do
-          let vd ← evalM kE ka ℓ fuel dom ρ
+          let vd ← evalFn dom ρ
           let vctx' := vctx.push vd
-          let tb ← inferM kE ka ℓ fuel vctx' body (ρ.push (.neutral (.var vctx.size) []))
-          let wtb ← whnfM kE ka ℓ fuel true vctx' tb
+          let tb ← inferFn vctx' body (ρ.push (.neutral (.var vctx.size) []))
+          let wtb ← whnfFn true vctx' tb
           match wtb with
           | .sort w => pure (.sort (u.imax w))
           | _ => StoreM.fail
         | _ => StoreM.fail
       | .letE ty val body => do
-        let tty ← inferM kE ka ℓ fuel vctx ty ρ
-        let wtty ← whnfM kE ka ℓ fuel true vctx tty
+        let tty ← inferFn vctx ty ρ
+        let wtty ← whnfFn true vctx tty
         match wtty with
         | .sort _ => do
-          let vty ← evalM kE ka ℓ fuel ty ρ
-          let tval ← inferM kE ka ℓ fuel vctx val ρ
-          StoreM.guardConv (convM kE ka ℓ fuel vctx tval vty)
-          let vval ← evalM kE ka ℓ fuel val ρ
-          inferM kE ka ℓ fuel vctx body (ρ.push vval)
+          let vty ← evalFn ty ρ
+          let tval ← inferFn vctx val ρ
+          StoreM.guardConv (convFn vctx tval vty)
+          let vval ← evalFn val ρ
+          inferFn vctx body (ρ.push vval)
         | _ => StoreM.fail) st
 
-/-- Verify `GenericProjOK` for field `fi` of unindexed single-constructor `(p, s, 0)` at `fls`.
-Uses the O(f) `of_allRecAllowed` fast path whenever all ordinary fields `0..f` satisfy `recAllowed`,
-and otherwise checks mentioned earlier fields recursively and checks `kProjMotiveBody` in the
-generic parameter context `Γ₁`. Returns `some true` on success, `some false` on definite failure,
-and `none` on fuel exhaustion. -/
-def checkGenericProj (kE : KEnv) (ka : KAccel) (ℓ : Nat) :
-    Nat → Nat → Nat → Nat → KInductive → KCtor → Array FLevel → Sum Nat Nat → Option Bool
-  | 0, _, _, _, _, _, _, _ => none
-  | fuel + 1, pu, p, s, kI, kc, fls, fi =>
+def checkGenericProjStep (ℓ : Nat)
+    (evalFn : KExpr → VEnv → StoreM Val)
+    (whnfFn : Bool → VCtx → Val → StoreM Val)
+    (inferFn : VCtx → KExpr → VEnv → StoreM Val)
+    (checkGenericProjFn : Nat → Nat → Nat → KInductive → KCtor → Array FLevel → Sum Nat Nat → Option Bool)
+    (pu p s : Nat) (kI : KInductive) (kc : KCtor) (fls : Array FLevel) (fi : Sum Nat Nat) : Option Bool :=
     let fastOk :=
       match fi with
       | .inl f =>
@@ -1485,11 +1484,11 @@ def checkGenericProj (kE : KEnv) (ka : KAccel) (ℓ : Nat) :
             let earlierRes : Option Bool :=
               listAllOpt (fun j =>
                 if baseTy.mentions (nf - 1 - j) then
-                  checkGenericProj kE ka ℓ fuel pu p s kI kc fls (.inl j)
+                  checkGenericProjFn pu p s kI kc fls (.inl j)
                 else some true) (List.range nf)
             match earlierRes with
             | some true =>
-              match buildGenericParamsM (evalM kE ka ℓ fuel) fls kI.params Store.empty with
+              match buildGenericParamsM (evalFn) fls kI.params Store.empty with
               | .error hf => if hf then none else some false
               | .ok ((pAcc, pCtx), st1) =>
                 let np := kI.params.size
@@ -1497,10 +1496,10 @@ def checkGenericProj (kE : KEnv) (ka : KAccel) (ℓ : Nat) :
                   let vmajGen := Val.neutral (.var np) []
                   let vctxGen := pCtx.push (.neutral (.head (.ind p s fls)) pAcc)
                   let ρGen := VEnv.mk (FLevel.params ℓ) (vmajGen :: pAcc)
-                  match inferM kE ka ℓ fuel vctxGen mb ρGen st1 with
+                  match inferFn vctxGen mb ρGen st1 with
                   | .error hf => if hf then none else some false
                   | .ok (tmb, st2) =>
-                    match whnfM kE ka ℓ fuel true vctxGen tmb st2 with
+                    match whnfFn true vctxGen tmb st2 with
                     | .ok (.sort v, _) =>
                       some (kI.recAllowed ℓ fls v &&
                         (match flExp? with | some flExp => kLevelEq ℓ v flExp | none => true))
@@ -1508,6 +1507,85 @@ def checkGenericProj (kE : KEnv) (ka : KAccel) (ℓ : Nat) :
                     | .error hf => if hf then none else some false
                 else some false
             | other => other
+
+mutual
+
+/-- Memoised evaluation of a `KExpr` in a value environment `ρ` (twin of `nbe.rs::eval`). -/
+def evalM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → KExpr → VEnv → StoreM Val
+  | 0, _, _, _ => .error true
+  | fuel + 1, e, ρ, st =>
+    evalMStep (evalM kE ka ℓ fuel) (applyM kE ka ℓ fuel) e ρ st
+
+/-- Apply a value `vf` to an argument value `va` (β-reducing `.lam` immediately), threading `Store`. -/
+def applyM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Val → Val → StoreM Val
+  | 0, _, _, _ => .error true
+  | fuel + 1, vf, va, st =>
+    match vf with
+    | .lam _ ρ body => evalM kE ka ℓ fuel body (ρ.push va) st
+    | .neutral h sp => .ok (.neutral h (va :: sp), st)
+    | _ => .error false
+
+/-- Memoised weak-head normal form on values. -/
+def whnfM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → Bool → VCtx → Val → StoreM Val
+  | 0, _, _, _, _ => .error true
+  | fuel + 1, unfoldDelta, vctx, v, st =>
+    whnfMStep kE ka ℓ (evalM kE ka ℓ fuel) (applyM kE ka ℓ fuel) (whnfM kE ka ℓ fuel)
+      (whnfToNatM kE ka ℓ fuel) (convM kE ka ℓ fuel) unfoldDelta vctx v st
+
+/-- Reduce a value to a natural number literal (`Nat.zero` / `Nat.succ` / `.natLit`), threading `Store`. -/
+def whnfToNatM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Nat → Val → StoreM (Option Nat)
+  | 0, _, _, _, st => .ok (none, st)
+  | fuel + 1, vctx, natPos, v, st =>
+    whnfToNatMStep (whnfM kE ka ℓ fuel) (whnfToNatM kE ka ℓ fuel) vctx natPos v st
+
+/-- Memoised conditional type inference on already-evaluated values. -/
+def inferValM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → StoreM Val
+  | 0, _, _, _ => .error true
+  | fuel + 1, vctx, v, st =>
+    inferValMStep kE ka ℓ (evalM kE ka ℓ fuel) (whnfM kE ka ℓ fuel)
+      (inferValM kE ka ℓ fuel) (inferOnlyM kE ka ℓ fuel) vctx v st
+
+/-- Memoised conditional type inference on denoted expressions. -/
+def inferOnlyM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → KExpr → VEnv → StoreM Val
+  | 0, _, _, _, _ => .error true
+  | fuel + 1, vctx, e, ρ, st =>
+    inferOnlyMStep kE ka ℓ (evalM kE ka ℓ fuel) (whnfM kE ka ℓ fuel)
+      (inferValM kE ka ℓ fuel) (inferOnlyM kE ka ℓ fuel) vctx e ρ st
+
+/-- Memoised strong definitional equality (`DefEqSpec`) on runtime values `v₁, v₂`.
+Checks `equalCache` (symmetric lookup) before WHNF, including at opened lambda body roots
+(removable check #4), and caches every proved equality pair `(vctx, v₁, v₂)`. -/
+def convM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → Val → Store → Bool × Store
+  | 0, _, _, _, st => (false, { st with hitFuel := true })
+  | fuel + 1, vctx, v₁, v₂, st =>
+    convMStep kE ℓ (evalM kE ka ℓ fuel) (applyM kE ka ℓ fuel) (whnfM kE ka ℓ fuel)
+      (inferValM kE ka ℓ fuel) (inferOnlyM kE ka ℓ fuel) (convM kE ka ℓ fuel) vctx v₁ v₂ st
+
+/-- Quote a runtime value back to a `KExpr` (for `.proj` / diagnostics). -/
+def quoteM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → Val → StoreM KExpr
+  | 0, _, _, _ => .error true
+  | fuel + 1, vctx, v, st =>
+    quoteMStep kE (evalM kE ka ℓ fuel) (inferOnlyM kE ka ℓ fuel) (quoteM kE ka ℓ fuel) vctx v st
+
+/-- Memoised full type inference certifying denotation and typing of raw `KExpr`. -/
+def inferM (kE : KEnv) (ka : KAccel) (ℓ : Nat) : Nat → VCtx → KExpr → VEnv → StoreM Val
+  | 0, _, _, _, _ => .error true
+  | fuel + 1, vctx, e, ρ, st =>
+    inferMStep kE ka ℓ (evalM kE ka ℓ fuel) (whnfM kE ka ℓ fuel) (inferValM kE ka ℓ fuel)
+      (inferOnlyM kE ka ℓ fuel) (convM kE ka ℓ fuel) (inferM kE ka ℓ fuel)
+      (checkGenericProj kE ka ℓ fuel) vctx e ρ st
+
+/-- Verify `GenericProjOK` for field `fi` of unindexed single-constructor `(p, s, 0)` at `fls`.
+Uses the O(f) `of_allRecAllowed` fast path whenever all ordinary fields `0..f` satisfy `recAllowed`,
+and otherwise checks mentioned earlier fields recursively and checks `kProjMotiveBody` in the
+generic parameter context `Γ₁`. Returns `some true` on success, `some false` on definite failure,
+and `none` on fuel exhaustion. -/
+def checkGenericProj (kE : KEnv) (ka : KAccel) (ℓ : Nat) :
+    Nat → Nat → Nat → Nat → KInductive → KCtor → Array FLevel → Sum Nat Nat → Option Bool
+  | 0, _, _, _, _, _, _, _ => none
+  | fuel + 1, pu, p, s, kI, kc, fls, fi =>
+    checkGenericProjStep ℓ (evalM kE ka ℓ fuel) (whnfM kE ka ℓ fuel) (inferM kE ka ℓ fuel)
+      (checkGenericProj kE ka ℓ fuel) pu p s kI kc fls fi
 
 end
 

@@ -78,7 +78,7 @@ def StructWitness.map {code : IndCode Γ₁} {c : Fin code.toIndHead.nctors}
       (ls := code.ls) (ps := w.params) p σ.subst).symm)) _)
   · rw [Tm.type_map, w.guard]
     refine (Ty.map_ofTyping _ σ).trans congr(Ty.ofTyping _ (t := $(?_)) _)
-    rw [Expr.subst, hidx]
+    rw [Expr.subst_ind, hidx]
 
 theorem StructGuard.pullback {code : IndCode Γ₁} {c : Fin code.toIndHead.nctors}
     {n : Tm_ Γ₁} (hg : StructGuard code c n) (σ : Γ₂ ⟶ Γ₁) :
@@ -158,7 +158,7 @@ theorem map_projOfCode {code : IndCode Γ₁} {c : Fin code.toIndHead.nctors}
   have heσ : E[Γ₂.as.ctx] ⊢ R.val.subst σ.subst :
       .ind code.η code.s code.ls (fun q => (w.params q).subst σ.subst) w.struct.indices := by
     have h := he.substitution σ.typed
-    rwa [Expr.subst, hidx] at h
+    rwa [Expr.subst_ind, hidx] at h
   rw [projOfCode_eq_proj hg' (w.map σ) f, projOfCode_eq_proj hg w f]
   refine (map_label _ σ).trans (label_eq ?_ ?_)
   · rw [Inductive.IsStructure.projType_subst]

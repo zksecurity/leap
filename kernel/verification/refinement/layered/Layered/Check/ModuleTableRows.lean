@@ -2,6 +2,7 @@ import Layered.Check.ModuleReader
 import Layered.Terms.Poly
 import LeapRefinement.Levels.Store
 import Layered.Check.Instantiate
+import Layered.Check.Unwind
 
 /-! # Name and universe table reads in section order -/
 
@@ -84,21 +85,28 @@ private def LevelFieldResult (rows : parse.artifact.arena.Rows)
   | .inr (.Ok (), _) => False
   | .inr (.Err _, _) => True
 
-/-- A successful universe table read processes one typed row per count unit,
-preserving their order and the interner's actual results. -/
-theorem read_level_rows (imported : Slice parse.artifact.InstalledRows)
+private theorem intern_refused {a a' : verified_arena.Arena level_ast.Univ}
+    {map map' : verified_interner.Interner level_ast.Univ U32} {node : level_ast.Univ}
+    (call : verified_level_store.intern a map node = Result.ok (none, a', map')) :
+    a' = a ∧ map' = map := by
+  unfold verified_level_store.intern at call
+  unwind call
+  all_goals cases Result.ok_injective call
+  all_goals exact ⟨rfl, rfl⟩
+
+private theorem read_level_prefix (imported : Slice parse.artifact.InstalledRows)
     (namesCount levelsCount : Usize) (nameSuffix : Slice U8) :
-    ∀ input reader rows index returned final tail result,
+    ∀ input reader rows index returned status final tail result,
       parse.artifact.arena.read_tables_loop0_loop0 imported input reader rows namesCount
         index levelsCount nameSuffix = Result.ok returned →
-      tableCompletion returned = (.Ok (), final, tail, result) →
-      ∃ entries, entries.length = levelsCount.val - index.val ∧
-        LevelRowReads imported input reader rows entries final tail result := by
-  intro input reader rows index returned final tail result
+      tableCompletion returned = (status, final, tail, result) →
+      ∃ entries cursor, LevelRowReads imported input reader rows entries final cursor result ∧
+        (status = .Ok () → cursor = tail ∧ entries.length = levelsCount.val - index.val) := by
+  intro input reader rows index returned verdict final tail result
   generalize measured : levelsCount.val - index.val = remaining
   induction remaining using Nat.strong_induction_on generalizing input reader rows index
-      returned final tail result with
-  | h remaining ih =>
+      returned verdict final tail result with
+  | ind remaining ih =>
     intro call completed
     rw [parse.artifact.arena.read_tables_loop0_loop0] at call
     split at call
@@ -109,7 +117,8 @@ theorem read_level_rows (imported : Slice parse.artifact.InstalledRows)
         dsimp! only at call
         simp only [bind_ok] at call
         rw [← Result.ok_injective call] at completed
-        cases congrArg Prod.fst completed
+        cases completed
+        exact ⟨[], reader, .nil, by intro impossible; cases impossible⟩
       | Ok tag =>
         dsimp! only at call
         simp only [Aeneas.Std.bind_assoc] at call
@@ -122,22 +131,22 @@ theorem read_level_rows (imported : Slice parse.artifact.InstalledRows)
             cases reference with
             | Err error =>
               dsimp! only at decoded
-              try simp only [bind_ok] at decoded
+              simp only [bind_ok] at decoded
               cases Result.ok_injective decoded
               trivial
             | Ok row =>
               dsimp! only at decoded
-              try simp only [Aeneas.Std.bind_assoc] at decoded
+              simp only [Aeneas.Std.bind_assoc] at decoded
               obtain ⟨resolved, found, decoded⟩ := bind_eq_ok decoded
               cases resolved with
               | Err error =>
                 dsimp! only at decoded
-                try simp only [bind_ok] at decoded
+                simp only [bind_ok] at decoded
                 cases Result.ok_injective decoded
                 trivial
               | Ok nameId =>
                 dsimp! only at decoded
-                try simp only [bind_ok] at decoded
+                simp only [bind_ok] at decoded
                 cases Result.ok_injective decoded
                 exact .param read found
           · obtain ⟨⟨child, next⟩, read, decoded⟩ := bind_eq_ok decoded
@@ -198,20 +207,22 @@ theorem read_level_rows (imported : Slice parse.artifact.InstalledRows)
             trivial
         rcases candidate with ⟨after, node, flag⟩ | ⟨failure, stop⟩
         · dsimp! only at call
-          try simp only [Aeneas.Std.bind_assoc] at call
+          simp only [Aeneas.Std.bind_assoc] at call
           obtain ⟨⟨id, arena, map⟩, interned, call⟩ := bind_eq_ok call
           cases id with
           | none =>
             simp only [core.option.Option.ok_or] at call
-            try dsimp! only at call
-            try simp only [bind_ok, Aeneas.Std.bind_assoc] at call
+            dsimp! only at call
+            simp only [bind_ok, Aeneas.Std.bind_assoc] at call
             obtain ⟨_, _, failure⟩ := bind_eq_ok call
             rw [← Result.ok_injective failure] at completed
-            cases congrArg Prod.fst completed
+            obtain ⟨rfl, rfl⟩ := intern_refused interned
+            cases completed
+            exact ⟨[], reader, .nil, by intro impossible; cases impossible⟩
           | some level =>
             simp only [core.option.Option.ok_or] at call
-            try dsimp! only at call
-            try simp only [bind_ok, Aeneas.Std.bind_assoc] at call
+            dsimp! only at call
+            simp only [bind_ok, Aeneas.Std.bind_assoc] at call
             obtain ⟨levelRows, levelPushed, call⟩ := bind_eq_ok call
             obtain ⟨flagRows, flagPushed, call⟩ := bind_eq_ok call
             simp only [lift, bind_ok] at call
@@ -220,26 +231,45 @@ theorem read_level_rows (imported : Slice parse.artifact.InstalledRows)
             have farther : next.val = index.val + 1 :=
               usize_wrapping_succ_val index more (by scalar_tac)
             have shorter : levelsCount.val - next.val < remaining := by omega
-            obtain ⟨entries, length, readRest⟩ :=
-              ih _ shorter _ _ _ next returned final tail result rfl call completed
-            refine ⟨(level, flag) :: entries, ?_,
-              .cons readTag fields interned levelPushed flagPushed readRest⟩
+            obtain ⟨entries, cursor, readRest, accepted⟩ :=
+              ih _ shorter _ _ _ next returned verdict final tail result rfl call completed
+            refine ⟨(level, flag) :: entries, cursor,
+              .cons readTag fields interned levelPushed flagPushed readRest, fun ok => ?_⟩
+            obtain ⟨rfl, length⟩ := accepted ok
+            refine ⟨rfl, ?_⟩
             simp only [List.length_cons, length, farther]
             omega
         · cases failure with
           | Ok accepted => cases accepted; exact False.elim fields
           | Err error =>
-            try simp only [bind_ok] at call
+            simp only [bind_ok] at call
             rw [← Result.ok_injective call] at completed
-            cases congrArg Prod.fst completed
+            cases completed
+            exact ⟨[], reader, .nil, by intro impossible; cases impossible⟩
     · rename_i done
       rw [← Result.ok_injective call] at completed
       cases completed
       change ¬index.val < levelsCount.val at done
-      refine ⟨[], ?_, .nil⟩
-      simp only [List.length_nil]
-      omega
+      exact ⟨[], reader, .nil, fun _ => ⟨rfl, by simp only [List.length_nil]; omega⟩⟩
 
+
+
+/-- A successful universe table read processes one typed row per count unit,
+preserving their order and the interner's actual results. -/
+theorem read_level_rows (imported : Slice parse.artifact.InstalledRows)
+    (namesCount levelsCount : Usize) (nameSuffix : Slice U8) :
+    ∀ input reader rows index returned final tail result,
+      parse.artifact.arena.read_tables_loop0_loop0 imported input reader rows namesCount
+        index levelsCount nameSuffix = Result.ok returned →
+      tableCompletion returned = (.Ok (), final, tail, result) →
+      ∃ entries, entries.length = levelsCount.val - index.val ∧
+        LevelRowReads imported input reader rows entries final tail result := by
+  intro input reader rows index returned final tail result call completed
+  obtain ⟨entries, cursor, read, accepted⟩ :=
+    read_level_prefix imported namesCount levelsCount nameSuffix
+      input reader rows index returned (.Ok ()) final tail result call completed
+  obtain ⟨rfl, count⟩ := accepted rfl
+  exact ⟨entries, count, read⟩
 
 /-- A decoded name is the root or an interned structural component. -/
 inductive ReadNameFields (rows : parse.artifact.arena.Rows)
@@ -281,26 +311,24 @@ private def NameFieldResult (rows : parse.artifact.arena.Rows)
         parse.Input × parse.artifact.wire.Reader) → Prop
   | .inl (appended, after, id) => ReadNameFields rows imported input tag reader appended id after
   | .inr (.Ok (), _, _) => False
-  | .inr (.Err _, _, _) => True
+  | .inr (.Err _, output, _) => output = input
 
-/-- A successful name-table read retains the ordered name rows before the
-counted sequence of universe rows. -/
-theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCount : Usize) :
-    ∀ input reader rows index returned final tail result,
+private theorem read_name_prefix (imported : Slice parse.artifact.InstalledRows) (namesCount : Usize) :
+    ∀ input reader rows index returned status final tail result,
       parse.artifact.arena.read_tables_loop0 imported input reader rows namesCount index =
         Result.ok returned →
-      tableCompletion returned = (.Ok (), final, tail, result) →
-      ∃ names afterNames cursor named levelCount levelStart levels,
-        names.length = namesCount.val - index.val ∧
+      tableCompletion returned = (status, final, tail, result) →
+      ∃ names afterNames cursor named levelStart levels levelTail,
         NameRowReads imported input reader rows names afterNames cursor named ∧
-        cursor.count 1#usize = Result.ok (.Ok levelCount, levelStart) ∧
-        levels.length = levelCount.val ∧
-        LevelRowReads imported afterNames levelStart named levels final tail result := by
-  intro input reader rows index returned final tail result
+        LevelRowReads imported afterNames levelStart named levels final levelTail result ∧
+        (status = .Ok () → ∃ levelCount, names.length = namesCount.val - index.val ∧
+          cursor.count 1#usize = Result.ok (.Ok levelCount, levelStart) ∧
+          levelTail = tail ∧ levels.length = levelCount.val) := by
+  intro input reader rows index returned verdict final tail result
   generalize measured : namesCount.val - index.val = remaining
   induction remaining using Nat.strong_induction_on generalizing input reader rows index
-      returned final tail result with
-  | h remaining ih =>
+      returned verdict final tail result with
+  | ind remaining ih =>
     intro call completed
     rw [parse.artifact.arena.read_tables_loop0] at call
     split at call
@@ -309,12 +337,13 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
       cases status with
       | Err error =>
         dsimp! only at call
-        try simp only [bind_ok] at call
+        simp only [bind_ok] at call
         rw [← Result.ok_injective call] at completed
-        cases congrArg Prod.fst completed
+        cases completed
+        exact ⟨[], input, reader, rows, reader, [], reader, .nil, .nil, by intro impossible; cases impossible⟩
       | Ok tag =>
         dsimp! only at call
-        try simp only [Aeneas.Std.bind_assoc] at call
+        simp only [Aeneas.Std.bind_assoc] at call
         obtain ⟨candidate, decoded, call⟩ := bind_eq_ok call
         have fields : NameFieldResult rows imported input tag afterTag candidate := by
           split at decoded
@@ -326,7 +355,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
               dsimp! only at decoded
               simp only [bind_ok] at decoded
               cases Result.ok_injective decoded
-              trivial
+              rfl
             | Ok row =>
               dsimp! only at decoded
               simp only [Aeneas.Std.bind_assoc] at decoded
@@ -336,7 +365,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
                 dsimp! only at decoded
                 simp only [bind_ok] at decoded
                 cases Result.ok_injective decoded
-                trivial
+                rfl
               | Ok parent =>
                 dsimp! only at decoded
                 simp only [Aeneas.Std.bind_assoc] at decoded
@@ -348,7 +377,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
                   dsimp! only at decoded
                   simp only [bind_ok] at decoded
                   cases Result.ok_injective decoded
-                  trivial
+                  rfl
                 | Ok accepted =>
                   dsimp! only at decoded
                   have matchesTag : (1#8#uscalar : U8) = 1#u8 := by decide
@@ -360,7 +389,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
                     dsimp! only at decoded
                     simp only [bind_ok] at decoded
                     cases Result.ok_injective decoded
-                    trivial
+                    rfl
                   | Ok part =>
                     dsimp! only at decoded
                     simp only [Aeneas.Std.bind_assoc] at decoded
@@ -375,7 +404,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
               dsimp! only at decoded
               simp only [bind_ok] at decoded
               cases Result.ok_injective decoded
-              trivial
+              rfl
             | Ok row =>
               dsimp! only at decoded
               simp only [Aeneas.Std.bind_assoc] at decoded
@@ -385,7 +414,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
                 dsimp! only at decoded
                 simp only [bind_ok] at decoded
                 cases Result.ok_injective decoded
-                trivial
+                rfl
               | Ok parent =>
                 dsimp! only at decoded
                 simp only [Aeneas.Std.bind_assoc] at decoded
@@ -397,7 +426,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
                   dsimp! only at decoded
                   simp only [bind_ok] at decoded
                   cases Result.ok_injective decoded
-                  trivial
+                  rfl
                 | Ok accepted =>
                   have different : (2#8#uscalar : U8) ≠ 1#u8 := by decide
                   dsimp! only at decoded
@@ -409,7 +438,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
                     dsimp! only at decoded
                     simp only [bind_ok] at decoded
                     cases Result.ok_injective decoded
-                    trivial
+                    rfl
                   | Ok part =>
                     dsimp! only at decoded
                     simp only [Aeneas.Std.bind_assoc] at decoded
@@ -420,7 +449,7 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
                     exact .num read found number intern
           · obtain ⟨_, _, failure⟩ := bind_eq_ok decoded
             cases Result.ok_injective failure
-            trivial
+            rfl
         rcases candidate with ⟨appended, after, id⟩ | ⟨failure, stoppedInput, stop⟩
         · dsimp! only at call
           simp only [Aeneas.Std.bind_assoc] at call
@@ -431,11 +460,13 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
           have farther : next.val = index.val + 1 :=
             usize_wrapping_succ_val index more (by scalar_tac)
           have shorter : namesCount.val - next.val < remaining := by omega
-          obtain ⟨names, afterNames, cursor, named, levelCount, levelStart, levels, length, readRest,
-            counted, levelsLength, levelReads⟩ :=
-            ih _ shorter _ _ _ next returned final tail result rfl call completed
-          refine ⟨id :: names, afterNames, cursor, named, levelCount, levelStart, levels, ?_,
-            .cons readTag fields pushed readRest, counted, levelsLength, levelReads⟩
+          obtain ⟨names, afterNames, cursor, named, levelStart, levels, levelTail, readRest,
+            levelReads, accepted⟩ :=
+            ih _ shorter _ _ _ next returned verdict final tail result rfl call completed
+          refine ⟨id :: names, afterNames, cursor, named, levelStart, levels, levelTail,
+            .cons readTag fields pushed readRest, levelReads, fun ok => ?_⟩
+          obtain ⟨count, length, counted, tailEq, levelsLen⟩ := accepted ok
+          refine ⟨count, ?_, counted, tailEq, levelsLen⟩
           simp only [List.length_cons, length, farther]
           omega
         · cases failure with
@@ -443,7 +474,9 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
           | Err error =>
             simp only [bind_ok] at call
             rw [← Result.ok_injective call] at completed
-            cases congrArg Prod.fst completed
+            subst stoppedInput
+            cases completed
+            exact ⟨[], input, reader, rows, reader, [], reader, .nil, .nil, by intro impossible; cases impossible⟩
     · rename_i done
       obtain ⟨⟨status, levelStart⟩, counted, call⟩ := bind_eq_ok call
       cases status with
@@ -451,7 +484,8 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
         dsimp! only at call
         simp only [bind_ok] at call
         rw [← Result.ok_injective call] at completed
-        cases congrArg Prod.fst completed
+        cases completed
+        exact ⟨[], input, reader, rows, reader, [], reader, .nil, .nil, by intro impossible; cases impossible⟩
       | Ok levelCount =>
         dsimp! only at call
         simp only [Aeneas.Std.bind_assoc] at call
@@ -459,14 +493,62 @@ theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCou
         have same : levelResult = returned := by
           cases levelResult <;> simp only [bind_ok] at call <;> exact Result.ok_injective call
         subst returned
-        obtain ⟨levels, levelLength, levelReads⟩ :=
-          read_level_rows imported namesCount levelCount reader.remaining input levelStart rows
-            0#usize levelResult final tail result decodedLevels completed
-        refine ⟨[], input, reader, rows, levelCount, levelStart, levels, ?_, .nil, counted,
-          by simpa using levelLength, levelReads⟩
+        obtain ⟨levels, levelTail, levelReads, accepted⟩ :=
+          read_level_prefix imported namesCount levelCount reader.remaining input levelStart rows
+            0#usize levelResult verdict final tail result decodedLevels completed
+        refine ⟨[], input, reader, rows, levelStart, levels, levelTail, .nil, levelReads, fun ok => ?_⟩
+        obtain ⟨tailEq, levelLength⟩ := accepted ok
+        refine ⟨levelCount, ?_, counted, tailEq, by simpa using levelLength⟩
         change ¬index.val < namesCount.val at done
         simp only [List.length_nil]
         omega
+
+
+/-- A successful name-table read retains the ordered name rows before the
+counted sequence of universe rows. -/
+theorem read_name_rows (imported : Slice parse.artifact.InstalledRows) (namesCount : Usize) :
+    ∀ input reader rows index returned final tail result,
+      parse.artifact.arena.read_tables_loop0 imported input reader rows namesCount index =
+        Result.ok returned →
+      tableCompletion returned = (.Ok (), final, tail, result) →
+      ∃ names afterNames cursor named levelCount levelStart levels,
+        names.length = namesCount.val - index.val ∧
+        NameRowReads imported input reader rows names afterNames cursor named ∧
+        cursor.count 1#usize = Result.ok (.Ok levelCount, levelStart) ∧
+        levels.length = levelCount.val ∧
+        LevelRowReads imported afterNames levelStart named levels final tail result := by
+  intro input reader rows index returned final tail result call completed
+  obtain ⟨names, afterNames, cursor, named, levelStart, levels, levelTail, namesRead, levelsRead,
+    accepted⟩ := read_name_prefix imported namesCount input reader rows index returned (.Ok ())
+      final tail result call completed
+  obtain ⟨levelCount, count, counted, rfl, levelLength⟩ := accepted rfl
+  exact ⟨names, afterNames, cursor, named, levelCount, levelStart, levels, count,
+    namesRead, counted, levelLength, levelsRead⟩
+
+/-- Table decoding retains every executed interning step up to a returned success or rejection. -/
+theorem read_tables_prefix {input final : parse.Input} {reader tail : parse.artifact.wire.Reader}
+    {rows result : parse.artifact.arena.Rows} {imported : Slice parse.artifact.InstalledRows}
+    {status : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    (call : parse.artifact.arena.read_tables input reader imported rows =
+      Result.ok (status, final, tail, result)) :
+    ∃ start names afterNames cursor named levelStart levels levelTail,
+      NameRowReads imported input start rows names afterNames cursor named ∧
+      LevelRowReads imported afterNames levelStart named levels final levelTail result := by
+  unfold parse.artifact.arena.read_tables at call
+  obtain ⟨⟨count, start⟩, _, call⟩ := bind_eq_ok call
+  cases count with
+  | Err err =>
+    cases Result.ok_injective call
+    exact ⟨reader, [], input, reader, rows, reader, [], reader, .nil, .nil⟩
+  | Ok count =>
+    obtain ⟨returned, decoded, call⟩ := bind_eq_ok call
+    have completed : tableCompletion returned = (status, final, tail, result) := by
+      rcases returned with rejected | ⟨output, remaining, readRows⟩ <;>
+        exact Result.ok_injective call
+    obtain ⟨names, namedInput, cursor, named, levelStart, levels, levelTail, readNames, readLevels, _⟩ :=
+      read_name_prefix imported count input start rows 0#usize returned status final tail result
+        decoded completed
+    exact ⟨start, names, namedInput, cursor, named, levelStart, levels, levelTail, readNames, readLevels⟩
 
 /-- The two counted structural tables expose their executed rows at the
 cursor where the following declaration directory starts. -/

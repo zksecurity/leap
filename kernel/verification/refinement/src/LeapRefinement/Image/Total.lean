@@ -84,7 +84,7 @@ theorem cells_of_projection {f : ImageFormat} {b : ByteArray} {V : ImageProjecti
   cases hd'
   split at hrest
   · cases hrest
-  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at hrest
+  simp only [Option.bind_eq_some_iff] at hrest
   obtain ⟨nodes, hn, metadata, hm, decls, -, boot, -, hrest⟩ := hrest
   have hV : V.keys = keys ∧ V.display = display ∧ V.levels = levels ∧ V.nodes = nodes ∧
       V.metadata = metadata := by

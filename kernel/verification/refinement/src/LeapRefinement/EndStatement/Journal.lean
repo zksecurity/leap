@@ -3,11 +3,10 @@ module
 public import LeapRefinement.EndStatement.Calls
 
 /-!
-# End Statement §1.3: M1–M3 History Fold (`Journal`), `advance`, `scan`, and Compulsory Observations
+# End Statement: M1–M3 History Fold (`Journal`), `advance`, `scan`, and Compulsory Observations
 
-Lean 4.36.0-rc2 transcription of `ideas/kernel-end-statement.md` §1.3 for the M1–M3 alphabets.
-M4 acquisitions, module views, and published products remain specified on the page and are
-omitted from Lean until M4 enters the Lean statement.
+M1–M3 history fold (`Journal`), `advance`, `scan`, and compulsory observations for the M1–M3
+alphabets. M4 acquisitions, module views, and published products are outside this M1–M3 fold.
 -/
 
 @[expose] public section
@@ -16,16 +15,16 @@ open Aeneas Aeneas.Std
 
 namespace Leap.EndStatement
 
-/-! ### Occurrences, captured arenas, submissions, and M1–M3 history cuts (§1.3, §2.1, §3.3) -/
+/-! ### Occurrences, captured arenas, submissions, and M1–M3 history cuts -/
 
-/-- Unique identity of a live installed row occurrence across epochs and rollbacks (§2.1). -/
+/-- Unique identity of a live installed row occurrence across epochs and rollbacks. -/
 structure Occurrence where
-  epoch : InputId
+  epoch : Leap.Statement.InputId
   eventIdx : Nat
   rowInBlock : Nat
   deriving DecidableEq, Repr
 
-/-- Captured physical arena extents and cell accessors at a call boundary (§2). -/
+/-- Captured physical arena extents and cell accessors at a call boundary. -/
 structure CapturedArenas where
   nameCount : Nat
   levelCount : Nat
@@ -45,7 +44,7 @@ noncomputable def captureArenas (inp : Kernel.parse.Input) : CapturedArenas wher
 
 /-- Whether a submitted `Declaration` is a fresh safe declaration (as opposed to an unsafe/partial
 flagged declaration or a refused `MutualDefinitions _ .Safe`). Flags come from the submitted
-argument (`ideas/kernel-end-statement.md` §1.3 & §3.1). -/
+argument. -/
 def declSubmittedSafe : Kernel.declaration.Declaration → Bool
   | .Axiom _ unsafe_ => !unsafe_
   | .Definition _ _ _ .Safe => true
@@ -59,7 +58,7 @@ def declSubmittedSafe : Kernel.declaration.Declaration → Bool
   | .MutualDefinitions _ _ => false
 
 /-- Whether a submitted `Declaration` is the refused `MutualDefinitions _ .Safe` variant
-(`declaration.rs:304-307`, §3.1). -/
+(`declaration.rs:304-307`). -/
 def isRefusedSafeMutual : Kernel.declaration.Declaration → Bool
   | .MutualDefinitions _ .Safe => true
   | _ => false
@@ -80,7 +79,7 @@ def submittedPrimaryNames : Kernel.declaration.Declaration → List U32
     defs.val.map fun d => d.signature.«name»
 
 /-- Caller-supplied declaration payload captured at submission (before any erasure) together with
-its pre-call arenas and expected primary member names (§1.3 & §3.1). -/
+its pre-call arenas and expected primary member names. -/
 structure SubmittedBlock where
   eventIdx : Nat
   decl : Kernel.declaration.Declaration
@@ -88,22 +87,22 @@ structure SubmittedBlock where
   expectedNames : List U32
   submittedSafe : Bool
 
-/-- Actual post-call physical declaration-map delta recorded for a submission (§1.3). -/
+/-- Actual post-call physical declaration-map delta recorded for a submission. -/
 structure RowDelta where
   rows : List (U32 × Kernel.env.Decl)
   removed : List U32
   postArenas : CapturedArenas
 
-/-- Completed or queued submission event carried inside a `HistoryCut` (§1.3 & §3.3). -/
+/-- Completed or queued submission event carried inside a `HistoryCut`. -/
 structure SubmittedRecord where
-  epoch : InputId
+  epoch : Leap.Statement.InputId
   captured : SubmittedBlock
   rows : RowDelta
 
-/-- M1–M3 completed-history cut (`ideas/kernel-end-statement.md` §3.3):
+/-- M1–M3 completed-history cut:
 fresh seed (`Input::new`) or ordered extension by a submitted declaration block. -/
 inductive HistoryCut where
-  | fresh (epoch : InputId)
+  | fresh (epoch : Leap.Statement.InputId)
   | snoc (prev : HistoryCut) (ev : SubmittedRecord)
 
 /-- Append an ordered list of queued `SubmittedRecord`s onto a settled `HistoryCut`. -/
@@ -111,11 +110,11 @@ def HistoryCut.appendSubmitted (h : HistoryCut) (q : List SubmittedRecord) : His
   q.foldl HistoryCut.snoc h
 
 /-- Epoch (`InputId`) of a `HistoryCut`. -/
-def HistoryCut.epoch : HistoryCut → InputId
+def HistoryCut.epoch : HistoryCut → Leap.Statement.InputId
   | .fresh e => e
   | .snoc prev _ => prev.epoch
 
-/-- Query kind for M3 query observations (§1.3 & §4.1). -/
+/-- Query kind for M3 query observations. -/
 inductive QueryKind where
   | whnf
   | infer
@@ -130,28 +129,28 @@ inductive QueryResultVal where
 
 /-- Journalled entry for an installed key: `(key, occ, settled, decl)` where `settled = true`
 iff the occurrence belongs to settled history `H` and `false` iff it is still pending in `Q`,
-and `decl` is the exact installed `Kernel.env.Decl` row recorded at its creation delta (§1.3 & §4.1). -/
+and `decl` is the exact installed `Kernel.env.Decl` row recorded at its creation delta. -/
 structure InstalledEntry where
   key : U32
   occ : Occurrence
   settled : Bool
   decl : Kernel.env.Decl
 
-/-- Saved checkpoint frame recorded on a live input's transaction stack (§1.3).
+/-- Saved checkpoint frame recorded on a live input's transaction stack.
 Carries the exact event index of the `checkpoint` call, the saved cut `H`, the value owner ID,
 the captured arenas, and the exact saved `InstalledEntry` catalogue of `H`. -/
 structure FrameState where
   eventIdx : Nat
   cut : HistoryCut
-  tokenId : TokenId
+  tokenId : Leap.Statement.TokenId
   ownerId : Nat
   capturedArenas : CapturedArenas
   capturedEntries : List InstalledEntry
 
 /-- Per-input journal state tracking settled history `H`, pending queue `Q`, saved checkpoint
-frames, poison bit, captured arenas, and installed `InstalledEntry` rows (§1.3). -/
+frames, poison bit, captured arenas, and installed `InstalledEntry` rows. -/
 structure InputJournal where
-  iid : InputId
+  iid : Leap.Statement.InputId
   H : HistoryCut
   Q : List SubmittedRecord
   frames : List FrameState
@@ -163,11 +162,11 @@ structure InputJournal where
 def settleInstalledKeys (ks : List InstalledEntry) : List InstalledEntry :=
   ks.map fun e => { e with settled := true }
 
-/-- Global M1–M3 journal state across all live inputs (§1.3). -/
+/-- Global M1–M3 journal state across all live inputs. -/
 structure Journal where
   nextEvent : Nat
-  inputs : InputId → Option InputJournal
-  liveIds : List InputId
+  inputs : Leap.Statement.InputId → Option InputJournal
+  liveIds : List Leap.Statement.InputId
 
 /-- Initial empty journal before any calls (`scan [] = (Journal.empty, [])`). -/
 def Journal.empty : Journal where
@@ -175,27 +174,26 @@ def Journal.empty : Journal where
   inputs := fun _ => none
   liveIds := []
 
-/-- Compulsory observations emitted by `scan` at every M1–M3 call boundary
-(`ideas/kernel-end-statement.md` §1.3 table). Every observation carries the exact `eventIdx`
+/-- Compulsory observations emitted by `scan` at every M1–M3 call boundary. Every observation carries the exact `eventIdx`
 (`p[eventIdx]? = some ev`) at which it was emitted, never the end state of the prefix. -/
 inductive Obs where
   | boundary (eventIdx : Nat) (ev : CallEvent)
-  | currentState (eventIdx : Nat) (iid : InputId) (H : HistoryCut) (Q : List SubmittedRecord)
+  | currentState (eventIdx : Nat) (iid : Leap.Statement.InputId) (H : HistoryCut) (Q : List SubmittedRecord)
       (failed : Bool) (arenas : CapturedArenas) (installedKeys : List InstalledEntry)
-  | savedFrame (eventIdx : Nat) (iid : InputId) (frame : FrameState)
-  | settledState (eventIdx : Nat) (iid : InputId) (H : HistoryCut) (arenas : CapturedArenas)
-  | retainedPrefix (eventIdx : Nat) (iid : InputId) (H : HistoryCut) (arenas : CapturedArenas)
-  | freshReceipt (eventIdx : Nat) (iid : InputId) (settledBase : HistoryCut)
+  | savedFrame (eventIdx : Nat) (iid : Leap.Statement.InputId) (frame : FrameState)
+  | settledState (eventIdx : Nat) (iid : Leap.Statement.InputId) (H : HistoryCut) (arenas : CapturedArenas)
+  | retainedPrefix (eventIdx : Nat) (iid : Leap.Statement.InputId) (H : HistoryCut) (arenas : CapturedArenas)
+  | freshReceipt (eventIdx : Nat) (iid : Leap.Statement.InputId) (settledBase : HistoryCut)
       (predecessor : HistoryCut) (sub : SubmittedRecord)
-  | duplicateReceipt (eventIdx : Nat) (iid : InputId) (H : HistoryCut) (Q : List SubmittedRecord)
+  | duplicateReceipt (eventIdx : Nat) (iid : Leap.Statement.InputId) (H : HistoryCut) (Q : List SubmittedRecord)
       (decl : Kernel.declaration.Declaration) (preArenas : CapturedArenas)
       (existing : List InstalledEntry) (delta : RowDelta)
-  | queryObs (eventIdx : Nat) (iid : InputId) (H : HistoryCut)
+  | queryObs (eventIdx : Nat) (iid : Leap.Statement.InputId) (H : HistoryCut)
       (kind : QueryKind) (params : List U32) (arg1 : U32) (arg2 : Option U32) (n : Usize)
       (result : QueryResultVal) (preArenas postArenas : CapturedArenas)
   | discrepancy (eventIdx : Nat) (reason : String)
 
-/-- Current-state and saved-frame observations emitted at the end of event `eventIdx` (§1.3).
+/-- Current-state and saved-frame observations emitted at the end of event `eventIdx`.
 Tagged with `eventIdx` (NOT `eventIdx + 1`) so `PhysicalAt` checks each historical observation
 against its own event's post-state `p[eventIdx]?.post`. -/
 def current (eventIdx : Nat) (s : Journal) : List Obs :=
@@ -206,21 +204,21 @@ def current (eventIdx : Nat) (s : Journal) : List Obs :=
       Obs.currentState eventIdx iid ij.H ij.Q ij.failed ij.arenas ij.installedKeys ::
       (ij.frames.map (Obs.savedFrame eventIdx iid)) ++ acc) []
 
-/-- Erase caller-dropped input IDs from a `Journal` before advancing the next call (§1.3). -/
-def eraseDropped (s : Journal) (dropped : List InputId) : Journal where
+/-- Erase caller-dropped input IDs from a `Journal` before advancing the next call. -/
+def eraseDropped (s : Journal) (dropped : List Leap.Statement.InputId) : Journal where
   nextEvent := s.nextEvent
   inputs := fun iid => if iid ∈ dropped then none else s.inputs iid
   liveIds := s.liveIds.filter fun iid => !(dropped.contains iid)
 
 /-- Update one live `InputJournal` entry in `Journal`. -/
-def Journal.setInput (s : Journal) (iid : InputId) (ij : InputJournal) : Journal where
+def Journal.setInput (s : Journal) (iid : Leap.Statement.InputId) (ij : InputJournal) : Journal where
   nextEvent := s.nextEvent
   inputs := fun j => if j = iid then some ij else s.inputs j
   liveIds := if s.liveIds.contains iid then s.liveIds else s.liveIds ++ [iid]
 
 /-- Compute installed-key entries `{ key, occ, settled := false, decl }` introduced by a fresh
 submission from its canonically ordered installed rows `rows` (so generated recursors and all
-multi-row members enter `installedKeys` with the exact §3.2 `rowInBlock` ordinal). -/
+multi-row members enter `installedKeys` with the exact `rowInBlock` ordinal). -/
 def freshRowEntries (epoch eventIdx : Nat) (rows : List (U32 × Kernel.env.Decl)) :
     List InstalledEntry :=
   (rows.zipIdx).map fun ((k, d), pos) =>
@@ -235,7 +233,7 @@ def drainedBool (r : Kernel.parse.Input) : Bool :=
   !r.transaction_failed && r.jobs.val.isEmpty
 
 /-- M1–M3 journal transition of event `idx` on the journal `s` from which the caller's dropped
-inputs are already erased, implementing every M1–M3 row of the §1.3 table. Produces a
+inputs are already erased, implementing every M1–M3 row of the table. Produces a
 `discrepancy` observation on missing IDs or incompatible frame effects. -/
 noncomputable def advanceAt (s : Journal) (idx : Nat) (ev : CallEvent) : Journal × List Obs :=
   match ev with
@@ -253,13 +251,13 @@ noncomputable def advanceAt (s : Journal) (idx : Nat) (ev : CallEvent) : Journal
         installedKeys := []
       }
       (s.setInput iid ij, [])
-  | ⟨.strName iid _ _, _, _, post, _⟩
-  | ⟨.numName iid _ _, _, _, post, _⟩
+  | ⟨.mkStrName iid _ _, _, _, post, _⟩
+  | ⟨.mkNumName iid _ _, _, _, post, _⟩
   | ⟨.level iid _, _, _, post, _⟩
   | ⟨.node iid _, _, _, post, _⟩
   | ⟨.inspect iid _, _, _, post, _⟩
   | ⟨.viewOp iid _, _, _, post, _⟩
-  | ⟨.releaseMem iid, _, _, post, _⟩
+  | ⟨.releaseCheckingMemory iid, _, _, post, _⟩
   | ⟨.takeRelease iid, _, _, post, _⟩ =>
     match s.inputs iid, post.inputs iid with
     | some ij, some inp =>
@@ -370,7 +368,7 @@ noncomputable def advanceAt (s : Journal) (idx : Nat) (ev : CallEvent) : Journal
         | none => (s, [.discrepancy idx "checkpoint returned Ok without recorded ownerId"])
       | .Err _ =>
         if drainedBool postInp then
-          -- Opening flush succeeded before a later checkpoint error (§1.2).
+          -- Opening flush succeeded before a later checkpoint error.
           let H' := ij.H.appendSubmitted ij.Q
           let ij' : InputJournal := {
             ij with
@@ -389,7 +387,7 @@ noncomputable def advanceAt (s : Journal) (idx : Nat) (ev : CallEvent) : Journal
           }
           (s.setInput iid ij', [.retainedPrefix idx iid ij.H postArenas])
     | _, _ => (s, [.discrepancy idx "checkpoint on missing InputId"])
-  | ⟨.commitCp iid tid, _, ret, post, _⟩ =>
+  | ⟨.commitCheckpoint iid tid, _, ret, post, _⟩ =>
     match s.inputs iid, post.inputs iid with
     | some ij, some postInp =>
       let postArenas := captureArenas postInp
@@ -420,7 +418,7 @@ noncomputable def advanceAt (s : Journal) (idx : Nat) (ev : CallEvent) : Journal
         }
         (s.setInput iid ij', [.retainedPrefix idx iid ij.H postArenas])
     | _, _ => (s, [.discrepancy idx "commitCp on missing InputId"])
-  | ⟨.rollbackCp iid tid, _, ret, post, _⟩ =>
+  | ⟨.rollbackCheckpoint iid tid, _, ret, post, _⟩ =>
     match s.inputs iid, post.inputs iid with
     | some ij, some postInp =>
       let postArenas := captureArenas postInp
@@ -568,13 +566,13 @@ noncomputable def advanceAt (s : Journal) (idx : Nat) (ev : CallEvent) : Journal
           (s.setInput iid ij', [.retainedPrefix idx iid ij.H postArenas])
     | _, _, _ => (s, [.discrepancy idx "defEqUnder on missing InputId"])
 
-/-- Total M1–M3 journal transition `advance(s, e)` (`ideas/kernel-end-statement.md` §1.3): erase
+/-- Total M1–M3 journal transition `advance(s, e)`: erase
 the inputs the caller dropped before the call, then apply `advanceAt` at event `s.nextEvent`. -/
 noncomputable def advance (s0 : Journal) (ev : CallEvent) : Journal × List Obs :=
   advanceAt { eraseDropped s0 ev.hostObs.droppedInputs with nextEvent := s0.nextEvent + 1 }
     s0.nextEvent ev
 
-/-- Left-to-right history fold `scan` (`ideas/kernel-end-statement.md` §1.3):
+/-- Left-to-right history fold `scan`:
 `scan [] = (Journal.empty, [])` and
 `scan (p ++ [e]) = (s', os ++ [boundary idx e] ++ extra ++ current idx s')`,
 where `idx = s.nextEvent = p.length`. -/

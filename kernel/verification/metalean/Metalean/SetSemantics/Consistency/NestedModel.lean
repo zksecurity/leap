@@ -431,6 +431,213 @@ theorem midAtoms_ind_eq_candAtoms {ls : Fin ι.nlevels → Level 0} (hpos : I.le
   rw [candAtoms_here_of_mem m ls vps (levelOf I ls) s vis
     (fixTable_fibre_mem_type m hE₀ hB S hvalid ls vps (levelOf I ls) _)]
 
+private theorem pi_substN_denote_congr {ζ : Sigs} {a b : Nat}
+    {ε : Atom ζ 0 → ZFSet.{u}} {γ : Slots.{u} b}
+    {σ₁ σ₂ : Subst ζ 0 a b}
+    (hσ : (fun x => ε[γ]⟦σ₁ x⟧) = (fun x => ε[γ]⟦σ₂ x⟧))
+    {k : Nat} (Δ : Ctx ζ 0 a (a + k))
+    (body₁ body₂ : Expr ζ 0 (b + k))
+    (hb : ∀ δ : Slots.{u} k, ε[Fin.append γ δ]⟦body₁⟧ = ε[Fin.append γ δ]⟦body₂⟧) :
+    ε[γ]⟦Ctx.pi body₁ (Ctx.substN σ₁ k Δ)⟧ = ε[γ]⟦Ctx.pi body₂ (Ctx.substN σ₂ k Δ)⟧ := by
+  induction Δ using Tele.addInduction with
+  | nil => simpa using hb ![]
+  | snoc k Δ' A ih =>
+    change ε[γ]⟦Ctx.pi (.forallE (A.subst (σ₁.liftN k)) body₁) (Ctx.substN σ₁ k Δ')⟧ =
+      ε[γ]⟦Ctx.pi (.forallE (A.subst (σ₂.liftN k)) body₂) (Ctx.substN σ₂ k Δ')⟧
+    refine ih _ _ fun δ => ?_
+    simp only [Expr.denote]
+    have hA : ε[Fin.append γ δ]⟦A.subst (σ₁.liftN k)⟧ = ε[Fin.append γ δ]⟦A.subst (σ₂.liftN k)⟧ := by
+      rw [Expr.denote_substLiftN_append, Expr.denote_substLiftN_append, hσ]
+    rw [hA]
+    exact Aczel.pi_congr fun x _ => by
+      have hsn : Fin.snoc (Fin.append γ δ) x = Fin.append γ (Fin.snoc δ x) := by
+        funext z; cases z using Fin.lastCases with
+        | last =>
+          rw [Fin.snoc_last]
+          change x = Fin.append γ (Fin.snoc δ x) (Fin.natAdd b (Fin.last k))
+          rw [Fin.append_right, Fin.snoc_last]
+        | cast w =>
+          rw [Fin.snoc_castSucc]
+          cases w using Fin.addCases with
+          | left l =>
+            rw [Fin.append_left]
+            change γ l = Fin.append γ (Fin.snoc δ x) (l.castAdd (k + 1))
+            rw [Fin.append_left]
+          | right j =>
+            rw [Fin.append_right]
+            change δ j = Fin.append γ (Fin.snoc δ x) (Fin.natAdd b j.castSucc)
+            rw [Fin.append_right, Fin.snoc_castSucc]
+      rw [hsn]
+      exact hb (Fin.snoc δ x)
+
+private theorem proj_there_iotaRhs_eq {ζ : Sigs} {E : Env ζ} {ι₀ : IndSig}
+    (η : Head ζ (.inductive ι₀)) (s₀ : Fin ι₀.nsorts) (c₀ : Fin (ι₀.nctors s₀))
+    {ls' : Fin ι₀.nlevels → Level 0} {v : Level 0} {n : Nat}
+    {ε : Atom ζ 0 → ZFSet.{u}} {γ : Slots.{u} n}
+    {ps : Fin ι₀.nparams → Expr ζ 0 n}
+    {ms : ι₀.SortIdx → Expr ζ 0 n}
+    {ps' : Fin ι₀.nparams → Expr ζ 0 (n + (ι₀.ctors s₀ c₀).nfields + (ι₀.ctors s₀ c₀).nrecFields)}
+    {ms' : ι₀.SortIdx → Expr ζ 0 (n + (ι₀.ctors s₀ c₀).nfields + (ι₀.ctors s₀ c₀).nrecFields)}
+    {mins' : (s : ι₀.SortIdx) → Fin (ι₀.allNctors s) → Expr ζ 0 (n + (ι₀.ctors s₀ c₀).nfields + (ι₀.ctors s₀ c₀).nrecFields)}
+    {fds' : Fin (ι₀.ctors s₀ c₀).nfields → Expr ζ 0 (n + (ι₀.ctors s₀ c₀).nfields + (ι₀.ctors s₀ c₀).nrecFields)}
+    {recFds' : Fin (ι₀.ctors s₀ c₀).nrecFields → Expr ζ 0 (n + (ι₀.ctors s₀ c₀).nfields + (ι₀.ctors s₀ c₀).nrecFields)}
+    {vfds : Slots.{u} (ι₀.ctors s₀ c₀).nfields}
+    {vrecFds : Slots.{u} (ι₀.ctors s₀ c₀).nrecFields}
+    (hfds_den : ∀ f, ε[Fin.append (Fin.append γ vfds) vrecFds]⟦fds' f⟧ = vfds f)
+    (hrec_den : ∀ r, ε[Fin.append (Fin.append γ vfds) vrecFds]⟦recFds' r⟧ = vrecFds r)
+    (hreach_case : Reachable (· = γ)
+      (Ctx.denote ε ![] ((E.get η).block.caseTele η ls' ps ms s₀ c₀))
+      (Fin.append (Fin.append (Fin.append γ vfds) vrecFds)
+        (fun r => ε[Fin.append (Fin.append γ vfds) vrecFds]⟦
+          (E.get η).block.iotaIHs η ls' v ps' ms' mins' s₀ c₀ fds' recFds' r⟧)))
+    (body : Expr ζ 0 (n + (ι₀.ctors s₀ c₀).nfields + (ι₀.ctors s₀ c₀).nrecFields + (ι₀.ctors s₀ c₀).nrecFields))
+    (hmin_b : ε[Fin.append (Fin.append γ vfds) vrecFds]⟦mins' (.inl s₀) c₀⟧ =
+      ε[γ]⟦Ctx.lam body ((E.get η).block.caseTele η ls' ps ms s₀ c₀)⟧) :
+    ε[Fin.append (Fin.append γ vfds) vrecFds]⟦
+        (E.get η).block.iotaRhs η ls' v ps' ms' mins' s₀ c₀ fds' recFds'⟧ =
+      ε[Fin.append (Fin.append (Fin.append γ vfds) vrecFds)
+        (fun r => ε[Fin.append (Fin.append γ vfds) vrecFds]⟦
+          (E.get η).block.iotaIHs η ls' v ps' ms' mins' s₀ c₀ fds' recFds' r⟧)]⟦body⟧ := by
+  let I₀' := (E.get η).block
+  let nf := (ι₀.ctors s₀ c₀).nfields
+  let nr := (ι₀.ctors s₀ c₀).nrecFields
+  let γ_ext : Slots.{u} (n + nf + nr) := Fin.append (Fin.append γ vfds) vrecFds
+  let ihs : Slots.{u} nr := fun r => ε[γ_ext]⟦I₀'.iotaIHs η ls' v ps' ms' mins' s₀ c₀ fds' recFds' r⟧
+  simp only [Inductive.iotaRhs, Expr.denote_apps, hmin_b]
+  rw [funext hfds_den, funext hrec_den]
+  change Aczel.apps (Aczel.apps (Aczel.apps _ vfds) vrecFds) ihs = _
+  rw [Realizes.denotes_lam rfl (fun _ _ => rfl) Realizes.denote]
+  have happ := Reachable.app_lam (leaf := fun δ => ε[δ]⟦body⟧) hreach_case
+  rw [Inductive.caseTele, NestedZero.ctx_denote_append, Ctor.fieldTele, NestedZero.ctx_denote_append,
+    SemTele.app_append, SemTele.app_append,
+    SemTele.app_eq_apps, SemTele.app_eq_apps, SemTele.app_eq_apps] at happ
+  dsimp only [Inductive.caseTele, Ctor.fieldTele]
+  rw [NestedZero.ctx_denote_append, NestedZero.ctx_denote_append]
+  refine Eq.trans ?_ happ
+  congr 1
+  · congr 1
+    · congr 1
+      funext f
+      change vfds f = Fin.append (Fin.append (Fin.append γ vfds) vrecFds) ihs (((Fin.natAdd n f).castAdd nr).castAdd nr)
+      rw [Fin.append_left, Fin.append_left, Fin.append_right]
+    · funext r
+      change vrecFds r = Fin.append (Fin.append (Fin.append γ vfds) vrecFds) ihs ((Fin.natAdd (n + nf) r).castAdd nr)
+      rw [Fin.append_left, Fin.append_right]
+  · funext r
+    change ihs r = Fin.append (Fin.append (Fin.append γ vfds) vrecFds) ihs (Fin.natAdd (n + nf + nr) r)
+    rw [Fin.append_right]
+
+private theorem proj_there_reach_field {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
+    {m : Env.Model.{u} E₀}
+    {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
+    (hm : AtomsMap (.step .refl) m.atoms ε)
+    {ι₀ : IndSig} (η₀ : Head ζ₀ (.inductive ι₀)) (s₀ : Fin ι₀.nsorts) (c₀ : Fin (ι₀.nctors s₀))
+    {ls' : Fin ι₀.nlevels → Level 0} {n : Nat} {γ : Slots.{u} n}
+    {ps : Fin ι₀.nparams → Expr (ζ₀.snoc (.inductive ι)) 0 n}
+    {vps : Slots.{u} ι₀.nparams}
+    (hvps_eq : ∀ p, ε[γ]⟦ps p⟧ = vps p)
+    {vfds : Slots.{u} (ι₀.ctors s₀ c₀).nfields}
+    {vrecFds : Slots.{u} (ι₀.ctors s₀ c₀).nrecFields}
+    (hord_mem : ∀ f : Fin (ι₀.ctors s₀ c₀).nfields,
+      vfds f ∈ m.atoms[Fin.append vps (fun prev : Fin f.val => vfds (prev.castLE f.isLt.le))]⟦
+        (((E₀.get η₀).block.ctors s₀ c₀).ordinary f).type{ls'}⟧)
+    (hvrecFds : ∀ r : Fin (ι₀.ctors s₀ c₀).nrecFields,
+      vrecFds r ∈ m.atoms[Fin.append vps vfds]⟦
+        (((E₀.get η₀).block.ctors s₀ c₀).recursive r).instantiatedType (E₀.get η₀).block η₀ ls'
+          (fun p => .var (p.castAdd _)) Subst.id⟧) :
+    let E' := E₀.snoc (.inductive I)
+    let I₀' := (E'.get (.there η₀)).block
+    Reachable (· = γ)
+      (Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).fieldTele I₀' (.there η₀) ls' ps))
+      (Fin.append (Fin.append γ vfds) vrecFds) := by
+  let E' := E₀.snoc (.inductive I)
+  let I₀ := (E₀.get η₀).block
+  let I₀' := (E'.get (.there η₀)).block
+  let nf := (ι₀.ctors s₀ c₀).nfields
+  let nr := (ι₀.ctors s₀ c₀).nrecFields
+  let γ_ext : Slots.{u} (n + nf + nr) := Fin.append (Fin.append γ vfds) vrecFds
+  have hblk : I₀' = I₀.map (.step .refl) := Entry.block_map (E₀.get η₀) (.step .refl)
+  have hft_eq : (I₀'.ctors s₀ c₀).fieldTele I₀' (.there η₀) ls' ps =
+      ((I₀'.ctors s₀ c₀).ordinaryFieldTele (.there η₀) ls' ps) ++
+        ((I₀'.ctors s₀ c₀).recursiveFieldTele I₀' (.there η₀) ls'
+          (fun p => ((ps p).wkN nf)) (Expr.boundVars n nf 0)) := rfl
+  dsimp only
+  rw [hft_eq, NestedZero.ctx_denote_append]
+  have hord_reach : ∀ (k : Nat) (hk : k ≤ nf),
+      Reachable (· = γ)
+        (Ctx.denote ε ![] (((I₀'.ctors s₀ c₀).ordinaryFieldTeleAux (.there η₀) ls' ps k hk)))
+        (Fin.append γ (fun prev : Fin k => vfds (prev.castLE hk))) := by
+    intro k hk
+    induction k with
+    | zero => exact .nil (by funext x; simp)
+    | succ k ih =>
+      rw [NestedZero.append_snoc_init]
+      change Reachable (· = γ)
+        ((Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).ordinaryFieldTeleAux (.there η₀) ls' ps k (Nat.le_of_succ_le hk))).snoc _) _
+      rw [NestedZero.reachable_snoc_iff]
+      refine ⟨ih (Nat.le_of_succ_le hk), ?_⟩
+      change vfds ⟨k, hk⟩ ∈ ε[Fin.append γ (fun prev : Fin k => vfds (prev.castLE (Nat.le_of_succ_le hk)))]⟦
+        (((I₀'.ctors s₀ c₀).ordinary ⟨k, hk⟩).type{ls'}).subst (Subst.liftN ps k)⟧
+      rw [Expr.denote_substLiftN_append, hblk, Inductive.map]
+      simp only [Ctor.map, Field.map, ← Expr.map_instL, Expr.denote_map (.step .refl) hm, funext hvps_eq]
+      exact hord_mem ⟨k, hk⟩
+  have hrec_reach : ∀ (k : Nat) (hk : k ≤ nr),
+      Reachable (· = Fin.append γ vfds)
+        (Ctx.denote ε ![] (((I₀'.ctors s₀ c₀).recursiveFieldTeleAux I₀' (.there η₀) ls'
+          (fun p => (ps p).wkN nf) (Expr.boundVars n nf 0) k hk)))
+        (Fin.append (Fin.append γ vfds) (fun prev : Fin k => vrecFds (prev.castLE hk))) := by
+    intro k hk
+    induction k with
+    | zero => exact .nil (by funext x; simp)
+    | succ k ih =>
+      rw [NestedZero.append_snoc_init]
+      change Reachable (· = Fin.append γ vfds)
+        ((Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).recursiveFieldTeleAux I₀' (.there η₀) ls'
+          (fun p => (ps p).wkN nf) (Expr.boundVars n nf 0) k (Nat.le_of_succ_le hk))).snoc _) _
+      rw [NestedZero.reachable_snoc_iff]
+      refine ⟨ih (Nat.le_of_succ_le hk), ?_⟩
+      have hmem := hvrecFds ⟨k, hk⟩
+      change vrecFds ⟨k, hk⟩ ∈ ε[Fin.append (Fin.append γ vfds) (fun prev : Fin k => vrecFds (prev.castLE (Nat.le_of_succ_le hk)))]⟦
+        ((((I₀'.ctors s₀ c₀).recursive ⟨k, hk⟩).instantiatedType I₀' (.there η₀) ls'
+          (fun p => (ps p).wkN nf) (Fin.append (fun p => (ps p).wkN nf) (Expr.boundVars n nf 0))).wkN k)⟧
+      rw [Expr.denote_wkN, hblk]
+      have hcast1 : (fun v : Fin (n + nf) =>
+          Fin.append (Fin.append γ vfds) (fun prev : Fin k => vrecFds (prev.castLE (Nat.le_of_succ_le hk))) (v.castAdd k)) =
+          Fin.append γ vfds := by
+        funext v; simp
+      rw [hcast1]
+      have hrt : (((I₀.map (.step .refl)).ctors s₀ c₀).recursive ⟨k, hk⟩).instantiatedType
+          (I₀.map (.step .refl)) (.there η₀) ls'
+          (fun p => (ps p).wkN nf) (Fin.append (fun p => (ps p).wkN nf) (Expr.boundVars n nf 0)) =
+          ((((I₀.ctors s₀ c₀).recursive ⟨k, hk⟩).instantiatedType I₀ η₀ ls'
+            (fun p => .var (p.castAdd nf)) Subst.id).map (.step .refl)).subst
+            (Fin.append (fun p => (ps p).wkN nf) (Expr.boundVars n nf 0)) := by
+        rw [RecField.instantiatedType_map, RecField.instantiatedType_subst]
+        refine congrArg₂ (fun ps σ => (((I₀.map (.step .refl)).ctors s₀ c₀).recursive ⟨k, hk⟩).instantiatedType
+          (I₀.map (.step .refl)) (.there η₀) ls' ps σ) ?_ ?_
+        · funext p; simp [Expr.map.var, Expr.subst_var, Fin.append_left]
+        · funext x; simp [Subst.comp, Subst.map, Subst.id]
+      rw [hrt, Expr.denote_subst, Expr.denote_map (.step .refl) hm]
+      have hsub : (fun x : Fin (ι₀.nparams + nf) =>
+          ε[Fin.append γ vfds]⟦Fin.append (fun p => (ps p).wkN nf) (Expr.boundVars n nf 0) x⟧) =
+          Fin.append vps vfds := by
+        funext x; cases x using Fin.addCases with
+        | left p =>
+          rw [Fin.append_left, Fin.append_left, Expr.denote_wkN]
+          have hcast2 : (fun v : Fin n => Fin.append γ vfds (v.castAdd nf)) = γ :=
+            funext fun v => Fin.append_left γ vfds v
+          rw [hcast2, hvps_eq p]
+        | right f => simp [Expr.boundVars, Expr.denote]
+      rwa [hsub]
+  have hord_f : Reachable (· = γ)
+      (Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).ordinaryFieldTele (.there η₀) ls' ps)) (Fin.append γ vfds) :=
+    hord_reach nf le_rfl
+  have hrec_f : Reachable (· = Fin.append γ vfds)
+      (Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).recursiveFieldTele I₀' (.there η₀) ls'
+        (fun p => ((ps p).wkN nf)) (Expr.boundVars n nf 0))) γ_ext := by
+    simpa [γ_ext] using hrec_reach nr le_rfl
+  exact Reachable.append (Reachable.mono hrec_f fun _ h => h ▸ hord_f)
+
 include hE₀ in
 private theorem proj_there_denote_eq_field
     {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
@@ -614,7 +821,7 @@ private theorem proj_there_denote_eq_field
       rw [RecField.instantiatedType_map, RecField.instantiatedType_subst]
       refine congrArg₂ (fun ps σ => (((I₀.map (.step .refl)).ctors s₀ c₀).recursive r).instantiatedType
         (I₀.map (.step .refl)) (.there η₀) ls' ps σ) ?_ ?_
-      · funext p; simp [Expr.map, Expr.subst]
+      · funext p; simp [Expr.map.var, Expr.subst_var, Fin.append_left]
       · funext x; simp [Subst.comp, Subst.map, Subst.id]
     rw [hrt, Expr.denote_subst, Expr.denote_map (.step .refl) hm, hsub_pf]
     simpa [recFds', γ_ext, Expr.denote] using hmem
@@ -836,86 +1043,8 @@ private theorem proj_there_denote_eq_field
     cases fieldIdx <;> simp [CtorSig.caseOrdinary, CtorSig.caseRecursive, CtorSig.fieldOrdinary, CtorSig.fieldRecursive, I₀', E', ls']
   -- Reachability of `γ_case := Fin.append γ_ext ihs` in `caseTele (.there η₀) ls' (ps{ls}) (ms{ls}) s₀ c₀`.
   have hreach_field : Reachable (· = γ)
-      (Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).fieldTele I₀' (.there η₀) ls' (ps{ls}))) γ_ext := by
-    have hft_eq : (I₀'.ctors s₀ c₀).fieldTele I₀' (.there η₀) ls' (ps{ls}) =
-        ((I₀'.ctors s₀ c₀).ordinaryFieldTele (.there η₀) ls' (ps{ls})) ++
-          ((I₀'.ctors s₀ c₀).recursiveFieldTele I₀' (.there η₀) ls'
-            (fun p => ((ps{ls} p).wkN nf)) (Expr.boundVars n nf 0)) := rfl
-    rw [hft_eq, NestedZero.ctx_denote_append]
-    have hord_reach : ∀ (k : Nat) (hk : k ≤ nf),
-        Reachable (· = γ)
-          (Ctx.denote ε ![] (((I₀'.ctors s₀ c₀).ordinaryFieldTeleAux (.there η₀) ls' (ps{ls}) k hk)))
-          (Fin.append γ (fun prev : Fin k => vfds (prev.castLE hk))) := by
-      intro k hk
-      induction k with
-      | zero => exact .nil (by funext x; simp)
-      | succ k ih =>
-        rw [NestedZero.append_snoc_init]
-        change Reachable (· = γ)
-          ((Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).ordinaryFieldTeleAux (.there η₀) ls' (ps{ls}) k (Nat.le_of_succ_le hk))).snoc _) _
-        rw [NestedZero.reachable_snoc_iff]
-        refine ⟨ih (Nat.le_of_succ_le hk), ?_⟩
-        change vfds ⟨k, hk⟩ ∈ ε[Fin.append γ (fun prev : Fin k => vfds (prev.castLE (Nat.le_of_succ_le hk)))]⟦
-          (((I₀'.ctors s₀ c₀).ordinary ⟨k, hk⟩).type{ls'}).subst (Subst.liftN (ps{ls}) k)⟧
-        rw [Expr.denote_substLiftN_append, hblk, Inductive.map]
-        simp only [Ctor.map, Field.map, ← Expr.map_instL, Expr.denote_map (.step .refl) hm, hvps_eq]
-        exact hord_mem ⟨k, hk⟩
-    have hrec_reach : ∀ (k : Nat) (hk : k ≤ nr),
-        Reachable (· = Fin.append γ vfds)
-          (Ctx.denote ε ![] (((I₀'.ctors s₀ c₀).recursiveFieldTeleAux I₀' (.there η₀) ls'
-            (fun p => (ps{ls} p).wkN nf) (Expr.boundVars n nf 0) k hk)))
-          (Fin.append (Fin.append γ vfds) (fun prev : Fin k => vrecFds (prev.castLE hk))) := by
-      intro k hk
-      induction k with
-      | zero => exact .nil (by funext x; simp)
-      | succ k ih =>
-        rw [NestedZero.append_snoc_init]
-        change Reachable (· = Fin.append γ vfds)
-          ((Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).recursiveFieldTeleAux I₀' (.there η₀) ls'
-            (fun p => (ps{ls} p).wkN nf) (Expr.boundVars n nf 0) k (Nat.le_of_succ_le hk))).snoc _) _
-        rw [NestedZero.reachable_snoc_iff]
-        refine ⟨ih (Nat.le_of_succ_le hk), ?_⟩
-        have hmem := hvrecFds ⟨k, hk⟩
-        change vrecFds ⟨k, hk⟩ ∈ ε[Fin.append (Fin.append γ vfds) (fun prev : Fin k => vrecFds (prev.castLE (Nat.le_of_succ_le hk)))]⟦
-          ((((I₀'.ctors s₀ c₀).recursive ⟨k, hk⟩).instantiatedType I₀' (.there η₀) ls'
-            (fun p => (ps{ls} p).wkN nf) (Fin.append (fun p => (ps{ls} p).wkN nf) (Expr.boundVars n nf 0))).wkN k)⟧
-        rw [Expr.denote_wkN, hblk]
-        have hcast1 : (fun v : Fin (n + nf) =>
-            Fin.append (Fin.append γ vfds) (fun prev : Fin k => vrecFds (prev.castLE (Nat.le_of_succ_le hk))) (v.castAdd k)) =
-            Fin.append γ vfds := by
-          funext v; simp
-        rw [hcast1]
-        have hrt : (((I₀.map (.step .refl)).ctors s₀ c₀).recursive ⟨k, hk⟩).instantiatedType
-            (I₀.map (.step .refl)) (.there η₀) ls'
-            (fun p => (ps{ls} p).wkN nf) (Fin.append (fun p => (ps{ls} p).wkN nf) (Expr.boundVars n nf 0)) =
-            ((((I₀.ctors s₀ c₀).recursive ⟨k, hk⟩).instantiatedType I₀ η₀ ls'
-              (fun p => .var (p.castAdd nf)) Subst.id).map (.step .refl)).subst
-              (Fin.append (fun p => (ps{ls} p).wkN nf) (Expr.boundVars n nf 0)) := by
-          rw [RecField.instantiatedType_map, RecField.instantiatedType_subst]
-          refine congrArg₂ (fun ps σ => (((I₀.map (.step .refl)).ctors s₀ c₀).recursive ⟨k, hk⟩).instantiatedType
-            (I₀.map (.step .refl)) (.there η₀) ls' ps σ) ?_ ?_
-          · funext p; simp [Expr.map, Expr.subst]
-          · funext x; simp [Subst.comp, Subst.map, Subst.id]
-        rw [hrt, Expr.denote_subst, Expr.denote_map (.step .refl) hm]
-        have hsub : (fun x : Fin (ι₀.nparams + nf) =>
-            ε[Fin.append γ vfds]⟦Fin.append (fun p => (ps{ls} p).wkN nf) (Expr.boundVars n nf 0) x⟧) =
-            Fin.append vps vfds := by
-          funext x; cases x using Fin.addCases with
-          | left p =>
-            rw [Fin.append_left, Fin.append_left, Expr.denote_wkN]
-            have hcast2 : (fun v : Fin n => Fin.append γ vfds (v.castAdd nf)) = γ :=
-              funext fun v => Fin.append_left γ vfds v
-            rw [hcast2, ← (hps_sem p).eq]
-          | right f => simp [Expr.boundVars, Expr.denote]
-        rwa [hsub]
-    have hord_f : Reachable (· = γ)
-        (Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).ordinaryFieldTele (.there η₀) ls' (ps{ls}))) (Fin.append γ vfds) :=
-      hord_reach nf le_rfl
-    have hrec_f : Reachable (· = Fin.append γ vfds)
-        (Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).recursiveFieldTele I₀' (.there η₀) ls'
-          (fun p => ((ps{ls} p).wkN nf)) (Expr.boundVars n nf 0))) γ_ext := by
-      simpa [γ_ext] using hrec_reach nr le_rfl
-    exact Reachable.append (Reachable.mono hrec_f fun _ h => h ▸ hord_f)
+      (Ctx.denote ε ![] ((I₀'.ctors s₀ c₀).fieldTele I₀' (.there η₀) ls' (ps{ls}))) γ_ext :=
+    proj_there_reach_field (I := I) (m := m) hm η₀ s₀ c₀ (fun p => (hps_sem p).eq.symm) hord_mem hvrecFds
   have hih_den_eq : ∀ r : Fin nr,
       ε[γ_ext]⟦((I₀'.ctors s₀ c₀).ihType (.there η₀) ls' (ps{ls}) (ms{ls}) r)⟧ =
       ε[γ_ext]⟦((I₀'.ctors s₀ c₀).recursive r).ihType (.there η₀) ls' ms' (Fin.append ps' fds') (recFds' r)⟧ := by
@@ -941,43 +1070,7 @@ private theorem proj_there_denote_eq_field
     have hm_eq : ∀ t, ε[γ_ext]⟦((ms{ls} t).wkN nf).wkN nr⟧ = ε[γ_ext]⟦ms' t⟧ := fun t => by
       simp only [ms', Expr.denote_wkN, hγ_sub]
       exact (hms_sem t).eq.symm
-    have hpi_congr : ∀ {k : Nat} (Δ : Ctx (ζ₀.snoc (.inductive ι)) 0 (ι₀.nparams + nf) (ι₀.nparams + nf + k))
-        (body₁ body₂ : Expr (ζ₀.snoc (.inductive ι)) 0 (n + nf + nr + k)),
-        (∀ δ : Slots.{u} k, ε[Fin.append γ_ext δ]⟦body₁⟧ = ε[Fin.append γ_ext δ]⟦body₂⟧) →
-        ε[γ_ext]⟦Ctx.pi body₁ (Ctx.substN σ₁ k Δ)⟧ = ε[γ_ext]⟦Ctx.pi body₂ (Ctx.substN σ₂ k Δ)⟧ := by
-      intro k Δ
-      induction Δ using Tele.addInduction with
-      | nil => intro b₁ b₂ hb; simpa using hb ![]
-      | snoc k Δ' A ih =>
-        intro b₁ b₂ hb
-        change ε[γ_ext]⟦Ctx.pi (.forallE (A.subst (σ₁.liftN k)) b₁) (Ctx.substN σ₁ k Δ')⟧ =
-          ε[γ_ext]⟦Ctx.pi (.forallE (A.subst (σ₂.liftN k)) b₂) (Ctx.substN σ₂ k Δ')⟧
-        refine ih _ _ fun δ => ?_
-        simp only [Expr.denote]
-        have hA : ε[Fin.append γ_ext δ]⟦A.subst (σ₁.liftN k)⟧ = ε[Fin.append γ_ext δ]⟦A.subst (σ₂.liftN k)⟧ := by
-          rw [Expr.denote_substLiftN_append, Expr.denote_substLiftN_append, hσ_eq]
-        rw [hA]
-        exact Aczel.pi_congr fun x _ => by
-          have hsn : Fin.snoc (Fin.append γ_ext δ) x = Fin.append γ_ext (Fin.snoc δ x) := by
-            funext z; cases z using Fin.lastCases with
-            | last =>
-              rw [Fin.snoc_last]
-              change x = Fin.append γ_ext (Fin.snoc δ x) (Fin.natAdd (n + nf + nr) (Fin.last k))
-              rw [Fin.append_right, Fin.snoc_last]
-            | cast w =>
-              rw [Fin.snoc_castSucc]
-              cases w using Fin.addCases with
-              | left a =>
-                rw [Fin.append_left]
-                change γ_ext a = Fin.append γ_ext (Fin.snoc δ x) (a.castAdd (k + 1))
-                rw [Fin.append_left]
-              | right j =>
-                rw [Fin.append_right]
-                change δ j = Fin.append γ_ext (Fin.snoc δ x) (Fin.natAdd (n + nf + nr) j.castSucc)
-                rw [Fin.append_right, Fin.snoc_castSucc]
-          rw [hsn]
-          exact hb (Fin.snoc δ x)
-    refine hpi_congr (rf.tele{ls'}) _ _ fun δ => ?_
+    refine pi_substN_denote_congr hσ_eq (rf.tele{ls'}) _ _ fun δ => ?_
     have hsub_ext : (fun v : Fin (n + nf + nr) => Fin.append γ_ext δ (v.castAdd ar)) = γ_ext :=
       funext fun v => Fin.append_left γ_ext δ v
     simp only [Inductive.motiveResult, Expr.denote_apps, Expr.denote, Expr.denote_wkN]
@@ -1020,40 +1113,10 @@ private theorem proj_there_denote_eq_field
       (Ctx.denote ε ![] (I₀'.caseTele (.there η₀) ls' (ps{ls}) (ms{ls}) s₀ c₀)) γ_case := by
     rw [Inductive.caseTele, NestedZero.ctx_denote_append]
     exact Reachable.append (Reachable.mono hreach_ih fun _ h => h ▸ hreach_field)
-  have hrhs_of : ∀ (body : Expr (ζ₀.snoc (.inductive ι)) 0 (n + nf + nr + nr)),
-      ε[γ_ext]⟦mins' (.inl s₀) c₀⟧ =
-        ε[γ]⟦Ctx.lam body (I₀'.caseTele (.there η₀) ls' (ps{ls}) (ms{ls}) s₀ c₀)⟧ →
-      ε[γ_ext]⟦I₀'.iotaRhs (.there η₀) ls' (v{ls}) ps' ms' mins' s₀ c₀ fds' recFds'⟧ =
-        ε[γ_case]⟦body⟧ := by
-    intro body hmin_b
-    simp only [Inductive.iotaRhs, Expr.denote_apps, hmin_b]
-    have hfds_den : (fun f : Fin nf => ε[γ_ext]⟦fds' f⟧) = vfds := by
-      funext f; simp [fds', γ_ext, Expr.denote]
-    have hrec_den : (fun r : Fin nr => ε[γ_ext]⟦recFds' r⟧) = vrecFds := by
-      funext r; simp [recFds', γ_ext, Expr.denote]
-    rw [hfds_den, hrec_den]
-    change Aczel.apps (Aczel.apps (Aczel.apps _ vfds) vrecFds) ihs = _
-    rw [Realizes.denotes_lam rfl (fun _ _ => rfl) Realizes.denote]
-    have happ := Reachable.app_lam (leaf := fun δ => ε[δ]⟦body⟧) hreach_case
-    rw [Inductive.caseTele, NestedZero.ctx_denote_append, Ctor.fieldTele, NestedZero.ctx_denote_append,
-      SemTele.app_append, SemTele.app_append,
-      SemTele.app_eq_apps, SemTele.app_eq_apps, SemTele.app_eq_apps] at happ
-    dsimp only [Inductive.caseTele, Ctor.fieldTele]
-    rw [NestedZero.ctx_denote_append, NestedZero.ctx_denote_append]
-    refine Eq.trans ?_ happ
-    congr 1
-    · congr 1
-      · congr 1
-        funext f
-        change vfds f = Fin.append (Fin.append (Fin.append γ vfds) vrecFds) ihs (((Fin.natAdd n f).castAdd nr).castAdd nr)
-        rw [Fin.append_left, Fin.append_left, Fin.append_right]
-      · funext r
-        change vrecFds r = Fin.append (Fin.append (Fin.append γ vfds) vrecFds) ihs ((Fin.natAdd (n + nf) r).castAdd nr)
-        rw [Fin.append_left, Fin.append_right]
-    · funext r
-      change ihs r = Fin.append (Fin.append (Fin.append γ vfds) vrecFds) ihs (Fin.natAdd (n + nf + nr) r)
-      rw [Fin.append_right]
-  rw [hrhs_of _ hmin_eq]
+  rw [proj_there_iotaRhs_eq (E := E₀.snoc (.inductive I)) (.there η₀) s₀ c₀
+    (fun f => by dsimp only [fds', Expr.denote]; exact (Fin.append_left (Fin.append γ vfds) vrecFds (Fin.natAdd n f)).trans (Fin.append_right γ vfds f))
+    (fun r => by dsimp only [recFds', Expr.denote]; exact Fin.append_right (Fin.append γ vfds) vrecFds r)
+    hreach_case _ hmin_eq]
   cases fieldIdx with
   | inl f =>
     unfold CtorSig.caseOrdinary CtorSig.fieldOrdinary
@@ -2089,6 +2152,276 @@ at any well-formed parameter tuple `vps`, any motives `vms`, and any minor premi
 inhabiting `allCaseFnType`, `nestedRecFn ... v t vis ∈ Aczel.app (Aczel.apps (vms t) vis) v`
 for every `v ∈ sortDenote ls vps t vis` (uniformly across primary `.inl s` and auxiliary `.inr a`
 sorts and across all motive universes `l`, including `l = 0`). -/
+private theorem semTele_app_append_append {n₁ k₁ k₂ : Nat} (Δ : SemTele.{u} n₁ (n₁ + k₁ + k₂))
+    (fn : ZFSet.{u}) (g : Slots.{u} n₁) (u₁ : Slots.{u} k₁) (u₂ : Slots.{u} k₂) :
+    SemTele.app Δ (Fin.append (Fin.append g u₁) u₂) fn = Aczel.apps (Aczel.apps fn u₁) u₂ := by
+  induction k₂ with
+  | zero =>
+    rw [SemTele.app_eq_apps]
+    change Aczel.apps fn _ = Aczel.apps fn u₁
+    congr 1; funext i
+    exact (Fin.append_left (Fin.append g u₁) u₂ (Fin.natAdd n₁ i)).trans (Fin.append_right g u₁ i)
+  | succ k ih₂ =>
+    cases Δ with
+    | snoc Δ₀ dom =>
+      let s := @Fin.append (n₁ + k₁) (k + 1) _ (Fin.append g u₁) u₂
+      have hstep : SemTele.app (Δ₀.snoc dom) s fn =
+          Aczel.app (SemTele.app Δ₀ (Fin.init s) fn) (s (Fin.last (n₁ + k₁ + k))) := rfl
+      change SemTele.app (Δ₀.snoc dom) s fn = _
+      rw [hstep]
+      have hinit : Fin.init s = Fin.append (Fin.append g u₁) (Fin.init u₂) := by
+        funext x; cases x using Fin.addCases with
+        | left l =>
+          change s (l.castAdd (k + 1)) = _
+          rw [show s (l.castAdd (k + 1)) = Fin.append g u₁ l from Fin.append_left _ _ l,
+            Fin.append_left]
+        | right r =>
+          change s (Fin.natAdd (n₁ + k₁) r.castSucc) = _
+          rw [show s (Fin.natAdd (n₁ + k₁) r.castSucc) = u₂ r.castSucc from Fin.append_right _ _ r.castSucc,
+            Fin.append_right]; rfl
+      rw [hinit, ih₂ Δ₀ (Fin.init u₂),
+        show s (Fin.last (n₁ + k₁ + k)) = u₂ (Fin.last k) from
+          (congrArg s (Fin.ext rfl : Fin.last (n₁ + k₁ + k) = Fin.natAdd (n₁ + k₁) (Fin.last k))).trans
+            (Fin.append_right _ _ (Fin.last k))]
+      exact (Fin.foldl_succ_last (fun f i => Aczel.app f (u₂ i)) (Aczel.apps fn u₁)).symm
+
+private theorem nestedRecFn_mem_aux_ih_leaf
+    (ls : Fin ι.nlevels → Level 0)
+    (vps : Slots.{u} ι.nparams)
+    (vms : ι.SortIdx → ZFSet.{u})
+    (vmins : (t : ι.SortIdx) → Fin (ι.allNctors t) → ZFSet.{u})
+    (v : ZFSet.{u})
+    (ih : ∀ y, ZFSet.rank y < ZFSet.rank v → ∀ t vis,
+      y ∈ sortDenote m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps t vis →
+      nestedRecFn m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps vms vmins y t vis ∈
+        Aczel.app (Aczel.apps (vms t) vis) y)
+    (a : Fin ι.nnested) (c : Fin (ι.auxNctors a))
+    (vfds : Slots.{u} (ι.auxCtors a c).ctorNfields)
+    (vrecFds : Slots.{u} (ι.auxCtors a c).ctorNrecFields)
+    (hpack : v = entryValue (tagOf (I.auxSorts a).sort (c.cast (I.auxSorts a).nctors_eq.symm))
+      (packFin vfds (tuple vrecFds)))
+    (hΓF : (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[![]] ⊨
+      Fin.append (Fin.append vps vfds) vrecFds :
+      (I.params.map (.step (sig := .inductive ι) .refl) ++
+        (E₀.snoc (.inductive I)).allFieldTele .here Level.param .var (.inr a) c){ls})
+    (f : Fin (ι.auxCtors a c).nIhs)
+    (d : Slots.{u} (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f))
+    (hd : Reachable (· = Fin.append (Fin.append vps vfds) vrecFds)
+      (Ctx.denote (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ![]
+        (((((I.map (.step (sig := .inductive ι) .refl)).auxSorts a).ctors c).ihTele f).instSelf .here){ls}) d) :
+    nestedRecFn m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps vms vmins
+      (Aczel.apps (Fin.append vfds vrecFds ((ι.auxCtors a c).ihFieldPos f))
+        (fun j => d (Fin.natAdd (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) j)))
+      ((ι.auxCtors a c).ihTarget f)
+      (fun i => (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[d]⟦
+        (((((I.map (.step (sig := .inductive ι) .refl)).auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧) ∈
+      Aczel.app
+        (Aczel.apps (vms ((ι.auxCtors a c).ihTarget f))
+          (fun i => (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[d]⟦
+            (((((I.map (.step (sig := .inductive ι) .refl)).auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧))
+        (Aczel.apps (Fin.append vfds vrecFds ((ι.auxCtors a c).ihFieldPos f))
+          (fun j => d (Fin.natAdd (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) j))) := by
+  let ε := midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)
+  let E₁ := E₀.snoc (.inductive I)
+  let I₁ := I.map (.step (sig := .inductive ι) .refl)
+  have hm := midAtoms_map m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)
+  let aux := I.auxSorts a
+  let c' := c.cast aux.nctors_eq.symm
+  let Γ_F := I.params.map (.step (sig := .inductive ι) .refl) ++
+    E₁.allFieldTele .here Level.param .var (.inr a) c
+  let γ_F := Fin.append (Fin.append vps vfds) vrecFds
+  have hconv := ((hB.auxSorts a).ctors c).ihConv f |>.instLevel ls
+  have hconvEq := typeEq_noRec_denote m hm (midAtoms_hself m hE₀ hB S hvalid) hconv γ_F hΓF
+  let jPos := (ι.auxCtors a c).ihFieldPos f
+  let idxJ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) :=
+    ⟨ι.nparams + jPos.val, by omega⟩
+  have hfldMem0 := hΓF idxJ
+  rw [← Ctx.get_instL] at hfldMem0
+  have hγF_idxJ : γ_F idxJ = Fin.append vfds vrecFds jPos := by
+    have hgen : ∀ (j : Fin ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)),
+        γ_F ⟨ι.nparams + j.val, by omega⟩ = Fin.append vfds vrecFds j := fun j => by
+      dsimp only [γ_F]
+      cases j using Fin.addCases with
+      | left f0 =>
+        simp only [Fin.val_castAdd]
+        have hlt : ι.nparams + f0.val < ι.nparams + (ι.auxCtors a c).ctorNfields := by omega
+        have h1 : Fin.append (Fin.append vps vfds) vrecFds
+            ⟨ι.nparams + f0.val, by omega⟩ =
+            Fin.append vps vfds ⟨ι.nparams + f0.val, hlt⟩ :=
+          Fin.append_left (Fin.append vps vfds) vrecFds ⟨ι.nparams + f0.val, hlt⟩
+        rw [h1]
+        rw [show (⟨ι.nparams + f0.val, hlt⟩ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields)) =
+            Fin.natAdd ι.nparams f0 from Fin.ext rfl, Fin.append_right, Fin.append_left]
+      | right r0 =>
+        simp only [Fin.val_natAdd]
+        have heq : (⟨ι.nparams + ((ι.auxCtors a c).ctorNfields + r0.val), by omega⟩ :
+            Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)) =
+            Fin.natAdd (ι.nparams + (ι.auxCtors a c).ctorNfields) r0 := by
+          ext; dsimp [Fin.natAdd]; omega
+        rw [heq, Fin.append_right, Fin.append_right]
+    exact hgen jPos
+  dsimp only [γ_F] at hγF_idxJ
+  rw [hγF_idxJ, hconvEq] at hfldMem0
+  have hteleEq : (((I₁.auxSorts a).ctors c).ihTele f).instSelf .here = ((I.auxSorts a).ctors c).ihTele f :=
+    ctx_instSelf_liftSelf_step _
+  have hidxEq' : ∀ i, (((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here =
+      ((I.auxSorts a).ctors c).ihIndices f i := fun i => Expr.instSelf_liftSelf_step _
+  rw [Ctx.pi_instL, Realizes.denotes_pi rfl (fun _ _ => rfl) Realizes.denote] at hfldMem0
+  rw [hteleEq] at hd
+  have hw_mem := Reachable.apps_mem_of_base hd (fun x => congrFun hd.base x) hfldMem0
+  rw [Inductive.sortType_instL] at hw_mem
+  have hd_ps : ∀ p : Fin ι.nparams,
+      ε[d]⟦(Expr.var (⟨p.val, by omega⟩ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f))){ls}⟧ = vps p := fun p => by
+    rw [Expr.denote_instL]; dsimp only [Expr.denote]
+    have h1 := congrFun hd.base ((p.castAdd (ι.auxCtors a c).ctorNfields).castAdd (ι.auxCtors a c).ctorNrecFields)
+    have heq : (⟨p.val, by omega⟩ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f)) =
+        (((p.castAdd (ι.auxCtors a c).ctorNfields).castAdd (ι.auxCtors a c).ctorNrecFields).castLE (by omega)) := by
+      ext; rfl
+    rw [heq]; simpa [γ_F, Fin.append_left] using h1
+  have hblk1_here : ((E₀.snoc (.inductive I)).get .here).block = I₁ := Entry.block_map (.inductive I) (.step .refl)
+  rw [hblk1_here, show InstLevel.inst ls Level.param = ls from funext fun p => (InstLevel.inst_apply ls Level.param p).trans (Level.inst_param ls p)] at hw_mem
+  have hd_st := denote_sortType_midAtoms m hE₀ hB S hvalid ls vps d
+    (fun p => (Expr.var (⟨p.val, by omega⟩ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f))){ls})
+    (t := (ι.auxCtors a c).ihTarget f)
+    (is := (((I.auxSorts a).ctors c).ihIndices f){ls}) hd_ps
+  rw [show (midAtoms m hE₀ hB S hvalid)[d]⟦I₁.sortType .here ((ι.auxCtors a c).ihTarget f) ls
+      (InstLevel.inst ls fun p : Fin ι.nparams => (Expr.var ⟨p.val, by omega⟩ :
+        Expr (ζ₀.snoc (.inductive ι)) ι.nlevels (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f)))
+      (InstLevel.inst ls (((I.auxSorts a).ctors c).ihIndices f))⟧ =
+      sortDenote m hE₀ hB S hvalid ls vps ((ι.auxCtors a c).ihTarget f)
+        (fun i => (midAtoms m hE₀ hB S hvalid)[d]⟦(((I.auxSorts a).ctors c).ihIndices f){ls} i⟧) from hd_st] at hw_mem
+  have hrank : ZFSet.rank (Aczel.apps (Fin.append vfds vrecFds jPos) (fun k => d (Fin.natAdd _ k))) < ZFSet.rank v := by
+    rw [hpack]
+    refine lt_of_le_of_lt (rank_aczel_apps_le (Fin.append vfds vrecFds jPos) _) ?_
+    cases jPos using Fin.addCases with
+    | left f0 =>
+      rw [Fin.append_left]
+      exact rank_lt_entryValue_ord (tagOf aux.sort c') vfds vrecFds f0
+    | right r0 =>
+      rw [Fin.append_right]
+      exact rank_lt_entryValue_rec (tagOf aux.sort c') vfds vrecFds r0
+  have hw_mem' : Aczel.apps (Fin.append vfds vrecFds jPos) (fun k => d (Fin.natAdd _ k)) ∈
+      sortDenote m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps ((ι.auxCtors a c).ihTarget f)
+        (fun i => ε[d]⟦((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧) := by
+    simp only [hidxEq']; exact hw_mem
+  exact ih _ hrank ((ι.auxCtors a c).ihTarget f) _ hw_mem'
+
+private theorem nestedRecFn_mem_aux_ih
+    (ls : Fin ι.nlevels → Level 0)
+    (vps : Slots.{u} ι.nparams)
+    (vms : ι.SortIdx → ZFSet.{u})
+    (vmins : (t : ι.SortIdx) → Fin (ι.allNctors t) → ZFSet.{u})
+    (v : ZFSet.{u})
+    (ih : ∀ y, ZFSet.rank y < ZFSet.rank v → ∀ t vis,
+      y ∈ sortDenote m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps t vis →
+      nestedRecFn m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps vms vmins y t vis ∈
+        Aczel.app (Aczel.apps (vms t) vis) y)
+    (a : Fin ι.nnested) (c : Fin (ι.auxNctors a))
+    (vfds : Slots.{u} (ι.auxCtors a c).ctorNfields)
+    (vrecFds : Slots.{u} (ι.auxCtors a c).ctorNrecFields)
+    (hpack : v = entryValue (tagOf (I.auxSorts a).sort (c.cast (I.auxSorts a).nctors_eq.symm))
+      (packFin vfds (tuple vrecFds)))
+    (hΓF : (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[![]] ⊨
+      Fin.append (Fin.append vps vfds) vrecFds :
+      (I.params.map (.step (sig := .inductive ι) .refl) ++
+        (E₀.snoc (.inductive I)).allFieldTele .here Level.param .var (.inr a) c){ls}) :
+    let ε := midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)
+    let I₁ := I.map (.step (sig := .inductive ι) .refl)
+    let γ₀ := pmSlots vps vms
+    let vihs : Slots.{u} (ι.auxCtors a c).nIhs := fun f =>
+      SemTele.lam
+        (fun d =>
+          nestedRecFn m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps vms vmins
+            (Aczel.apps (Fin.append vfds vrecFds ((ι.auxCtors a c).ihFieldPos f))
+              (fun j => d (Fin.natAdd (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) j)))
+            ((ι.auxCtors a c).ihTarget f)
+            (fun i => ε[d]⟦((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧))
+        (Ctx.denote ε ![] (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}))
+        (Fin.append (Fin.append vps vfds) vrecFds)
+    Reachable (· = Fin.append (Fin.append γ₀ vfds) vrecFds)
+      (Ctx.denote ε ![] (((I₁.auxSorts a).ctors c).ihTypesTele .here ls psVar msVar))
+      (Fin.append (Fin.append (Fin.append γ₀ vfds) vrecFds) vihs) := by
+  let ε := midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)
+  let E₁ := E₀.snoc (.inductive I)
+  let I₁ := I.map (.step (sig := .inductive ι) .refl)
+  have hm := midAtoms_map m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)
+  let γ₀ := pmSlots vps vms
+  let aux := I.auxSorts a
+  let c' := c.cast aux.nctors_eq.symm
+  let Γ_F := I.params.map (.step (sig := .inductive ι) .refl) ++
+    E₁.allFieldTele .here Level.param .var (.inr a) c
+  let γ_F := Fin.append (Fin.append vps vfds) vrecFds
+  let vihs : Slots.{u} (ι.auxCtors a c).nIhs := fun f =>
+    SemTele.lam
+      (fun d =>
+        nestedRecFn m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps vms vmins
+          (Aczel.apps (Fin.append vfds vrecFds ((ι.auxCtors a c).ihFieldPos f))
+            (fun j => d (Fin.natAdd (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) j)))
+          ((ι.auxCtors a c).ihTarget f)
+          (fun i => ε[d]⟦((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧))
+      (Ctx.denote ε ![] (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}))
+      γ_F
+  dsimp only
+  refine reachable_ofTypes fun f => ?_
+  let γ_f := Fin.append (Fin.append γ₀ vfds) vrecFds
+  change vihs f ∈ ε[γ_f]⟦((I₁.auxSorts a).ctors c).ihTypeWith .here ls
+    (AuxCtorSig.fieldParams (ι.auxCtors a c) psVar)
+    (fun t => ((msVar t).wkN _).wkN _)
+    (AuxCtorSig.fieldOrdinary (ι.auxCtors a c))
+    (AuxCtorSig.fieldRecursive (ι.auxCtors a c)) f⟧
+  unfold AuxCtor.ihTypeWith
+  have hσ_eq : (fun x => ε[γ_f]⟦Fin.append
+      (Fin.append (AuxCtorSig.fieldParams (ι.auxCtors a c) psVar)
+        (AuxCtorSig.fieldOrdinary (ι.auxCtors a c)))
+      (AuxCtorSig.fieldRecursive (ι.auxCtors a c)) x⟧) = γ_F := by
+    funext x
+    cases x using Fin.addCases with
+    | left x0 =>
+      cases x0 using Fin.addCases with
+      | left p =>
+        simp only [Fin.append_left, AuxCtorSig.fieldParams, Expr.denote_wkN]
+        have h1 : (fun i : Fin ι.motivesEnd => γ_f ((i.castAdd _).castAdd _)) = γ₀ :=
+          funext fun i => by simp [γ_f, Fin.append_left]
+        simpa [γ_F, h1] using pmSlots_ps vps vms ε p
+      | right f0 =>
+        simp [γ_F, γ_f, Fin.append_left, Fin.append_right, AuxCtorSig.fieldOrdinary, Expr.denote]
+    | right r0 =>
+      simp [γ_F, γ_f, Fin.append_right, AuxCtorSig.fieldRecursive, Expr.denote]
+  unfold Ctx.pi AuxCtor.instantiatedIhTele
+  rw [Realizes.denotes_fold_subst
+    (Δsem := Ctx.denote ε ![] (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}))
+    Realizes.denote Expr.forallE Aczel.pi (fun _ _ _ => rfl) (fun _ _ _ h => Aczel.pi_congr h)
+    _ γ_f γ_F rfl hσ_eq
+    (leaf := fun d => Aczel.app
+      (Aczel.apps (vms ((ι.auxCtors a c).ihTarget f))
+        (fun i => ε[d]⟦((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧))
+      (Aczel.apps (Fin.append vfds vrecFds ((ι.auxCtors a c).ihFieldPos f))
+        (fun j => d (Fin.natAdd _ j))))
+    (fun vals _ => by
+      simp only [Inductive.motiveResult, Expr.denote, Expr.denote_apps, Expr.denote_wkN,
+        Expr.denote_applyBound, AuxCtor.instantiatedIhIndices, Expr.denote_substLiftN_append, hσ_eq]
+      have hms : ε[fun v => Fin.append γ_f vals (((v.castAdd _).castAdd _).castAdd _)]⟦msVar ((ι.auxCtors a c).ihTarget f)⟧ =
+          vms ((ι.auxCtors a c).ihTarget f) := by
+        have h1 : (fun i : Fin ι.motivesEnd =>
+            Fin.append γ_f vals (((i.castAdd _).castAdd _).castAdd _)) = γ₀ :=
+          funext fun i => by simp [γ_f, Fin.append_left]
+        rw [h1]; exact pmSlots_ms vps vms ε ((ι.auxCtors a c).ihTarget f)
+      have hfld : ε[fun x => Fin.append γ_f vals (x.castAdd _)]⟦
+          Fin.append (AuxCtorSig.fieldOrdinary (ι.auxCtors a c))
+            (AuxCtorSig.fieldRecursive (ι.auxCtors a c)) ((ι.auxCtors a c).ihFieldPos f)⟧ =
+          Fin.append vfds vrecFds ((ι.auxCtors a c).ihFieldPos f) := by
+        cases (ι.auxCtors a c).ihFieldPos f using Fin.addCases with
+        | left f0 =>
+          simp [Fin.append_left, AuxCtorSig.fieldOrdinary, Expr.denote, γ_f, Fin.append_right]
+        | right r0 =>
+          simp [Fin.append_right, AuxCtorSig.fieldRecursive, Expr.denote, γ_f, Fin.append_left]
+      have hvals_eq : (fun j => Fin.append γ_f vals (Fin.natAdd _ j)) =
+          (fun j => Fin.append γ_F vals (Fin.natAdd _ j)) :=
+        funext fun j => by simp [Fin.append_right]
+      rw [hms, hfld, hvals_eq])]
+  refine Reachable.lam_mem_pi (reach := (· = γ_F)) (fun d hd => ?_) _ rfl
+  exact nestedRecFn_mem_aux_ih_leaf m hE₀ hB S hvalid ls vps vms vmins v ih a c vfds vrecFds hpack hΓF f d hd
+
 theorem nestedRecFn_mem
     (hsupp : I.NestedSupported₀ E₀)
     (ls : Fin ι.nlevels → Level 0) (hposI : I.level{ls}.eval ![] ≠ 0)
@@ -2334,224 +2667,19 @@ theorem nestedRecFn_mem
           rw [Ctx.instL_append, Env.allFieldTele_instL]
           rfl
         rw [hinstF]
-        have hgen' : ∀ {b : Nat} (Δ' : Ctx (ζ₀.snoc (.inductive ι)) 0 ι.nparams b) (γ' : Slots.{u} b),
-            Reachable (· = vps) (Ctx.denote ε ![] Δ') γ' →
-            ε[![]] ⊨ γ' : ((I.params.map (.step (sig := .inductive ι) .refl)){ls} ++ Δ') := by
-          intro b Δ'
-          induction Δ' with
-          | nil =>
-            intro γ' hR'
-            have hbase : γ' = vps := by
-              have h := Reachable.base hR'
-              simpa [Fin.castLE] using h
-            subst hbase; exact hps'
-          | snoc Δ₀ t₀ ih =>
-            intro γ' hR'
-            have hprev' := Reachable.init hR'
-            have hlast' := Reachable.last hR'
-            intro x
-            cases x using Fin.lastCases with
-            | last =>
-              change γ' (Fin.last _) ∈ ε[γ']⟦Ctx.get (Fin.last _) (((I.params.map (.step (sig := .inductive ι) .refl)){ls} ++ Δ₀).snoc t₀)⟧
-              rw [Ctx.get_last]
-              have hwk : ε[γ']⟦t₀.wk⟧ = ε[Fin.init γ']⟦t₀⟧ := by
-                conv_lhs => rw [← Fin.snoc_init_self γ']
-                exact Expr.denote_wk (Fin.init γ') (γ' (Fin.last _)) t₀
-              rw [hwk]
-              exact hlast'
-            | cast x =>
-              change γ' x.castSucc ∈ ε[γ']⟦Ctx.get x.castSucc (((I.params.map (.step (sig := .inductive ι) .refl)){ls} ++ Δ₀).snoc t₀)⟧
-              rw [Ctx.get_castSucc]
-              have hwk : ε[γ']⟦(Ctx.get x ((I.params.map (.step (sig := .inductive ι) .refl)){ls} ++ Δ₀)).wk⟧ =
-                  ε[Fin.init γ']⟦Ctx.get x ((I.params.map (.step (sig := .inductive ι) .refl)){ls} ++ Δ₀)⟧ := by
-                conv_lhs => rw [← Fin.snoc_init_self γ']
-                exact Expr.denote_wk (Fin.init γ') (γ' (Fin.last _)) _
-              rw [hwk]
-              exact ih _ hprev' x
-        exact hgen' _ _ hfldReach_vps
+        exact SemCtx.of_reachable_denote hps' hfldReach_vps
       -- Check `ihTypesTele` reachability using `AuxCtorWF.ihConv`
       have hihReach : Reachable (· = Fin.append (Fin.append γ₀ vfds) vrecFds)
           (Ctx.denote ε ![] (((I₁.auxSorts a).ctors c).ihTypesTele .here ls psVar msVar))
-          (Fin.append (Fin.append (Fin.append γ₀ vfds) vrecFds) vihs) := by
-        refine reachable_ofTypes fun f => ?_
-        let γ_f := Fin.append (Fin.append γ₀ vfds) vrecFds
-        change vihs f ∈ ε[γ_f]⟦((I₁.auxSorts a).ctors c).ihTypeWith .here ls
-          (AuxCtorSig.fieldParams (ι.auxCtors a c) psVar)
-          (fun t => ((msVar t).wkN _).wkN _)
-          (AuxCtorSig.fieldOrdinary (ι.auxCtors a c))
-          (AuxCtorSig.fieldRecursive (ι.auxCtors a c)) f⟧
-        unfold AuxCtor.ihTypeWith
-        have hσ_eq : (fun x => ε[γ_f]⟦Fin.append
-            (Fin.append (AuxCtorSig.fieldParams (ι.auxCtors a c) psVar)
-              (AuxCtorSig.fieldOrdinary (ι.auxCtors a c)))
-            (AuxCtorSig.fieldRecursive (ι.auxCtors a c)) x⟧) = γ_F := by
-          funext x
-          cases x using Fin.addCases with
-          | left x0 =>
-            cases x0 using Fin.addCases with
-            | left p =>
-              simp only [Fin.append_left, AuxCtorSig.fieldParams, Expr.denote_wkN]
-              have h1 : (fun i : Fin ι.motivesEnd => γ_f ((i.castAdd _).castAdd _)) = γ₀ :=
-                funext fun i => by simp [γ_f, Fin.append_left]
-              simpa [γ_F, h1] using pmSlots_ps vps vms ε p
-            | right f0 =>
-              simp [γ_F, γ_f, Fin.append_left, Fin.append_right, AuxCtorSig.fieldOrdinary, Expr.denote]
-          | right r0 =>
-            simp [γ_F, γ_f, Fin.append_right, AuxCtorSig.fieldRecursive, Expr.denote]
-        unfold Ctx.pi AuxCtor.instantiatedIhTele
-        rw [Realizes.denotes_fold_subst
-          (Δsem := Ctx.denote ε ![] (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}))
-          Realizes.denote Expr.forallE Aczel.pi (fun _ _ _ => rfl) (fun _ _ _ h => Aczel.pi_congr h)
-          _ γ_f γ_F rfl hσ_eq
-          (leaf := fun d => Aczel.app
-            (Aczel.apps (vms ((ι.auxCtors a c).ihTarget f))
-              (fun i => ε[d]⟦((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧))
-            (Aczel.apps (Fin.append vfds vrecFds ((ι.auxCtors a c).ihFieldPos f))
-              (fun j => d (Fin.natAdd _ j))))
-          (fun vals _ => by
-            simp only [Inductive.motiveResult, Expr.denote, Expr.denote_apps, Expr.denote_wkN,
-              Expr.denote_applyBound, AuxCtor.instantiatedIhIndices, Expr.denote_substLiftN_append, hσ_eq]
-            have hms : ε[fun v => Fin.append γ_f vals (((v.castAdd _).castAdd _).castAdd _)]⟦msVar ((ι.auxCtors a c).ihTarget f)⟧ =
-                vms ((ι.auxCtors a c).ihTarget f) := by
-              have h1 : (fun i : Fin ι.motivesEnd =>
-                  Fin.append γ_f vals (((i.castAdd _).castAdd _).castAdd _)) = γ₀ :=
-                funext fun i => by simp [γ_f, Fin.append_left]
-              rw [h1]; exact pmSlots_ms vps vms ε ((ι.auxCtors a c).ihTarget f)
-            have hfld : ε[fun x => Fin.append γ_f vals (x.castAdd _)]⟦
-                Fin.append (AuxCtorSig.fieldOrdinary (ι.auxCtors a c))
-                  (AuxCtorSig.fieldRecursive (ι.auxCtors a c)) ((ι.auxCtors a c).ihFieldPos f)⟧ =
-                Fin.append vfds vrecFds ((ι.auxCtors a c).ihFieldPos f) := by
-              cases (ι.auxCtors a c).ihFieldPos f using Fin.addCases with
-              | left f0 =>
-                simp [Fin.append_left, AuxCtorSig.fieldOrdinary, Expr.denote, γ_f, Fin.append_right]
-              | right r0 =>
-                simp [Fin.append_right, AuxCtorSig.fieldRecursive, Expr.denote, γ_f, Fin.append_left]
-            have hvals_eq : (fun j => Fin.append γ_f vals (Fin.natAdd _ j)) =
-                (fun j => Fin.append γ_F vals (Fin.natAdd _ j)) :=
-              funext fun j => by simp [Fin.append_right]
-            rw [hms, hfld, hvals_eq])]
-        refine Reachable.lam_mem_pi (reach := (· = γ_F)) (fun d hd => ?_) _ rfl
-        -- Use `AuxCtorWF.ihConv f` via `typeEq_noRec_denote` to show `w ∈ sortDenote (ihTarget f) ...`
-        have hconv := ((hB.auxSorts a).ctors c).ihConv f |>.instLevel ls
-        have hconvEq := typeEq_noRec_denote m hm (midAtoms_hself m hE₀ hB S hvalid) hconv γ_F hΓF
-        let jPos := (ι.auxCtors a c).ihFieldPos f
-        let idxJ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) :=
-          ⟨ι.nparams + jPos.val, by omega⟩
-        have hfldMem0 : γ_F idxJ ∈ ε[γ_F]⟦(Ctx.get idxJ Γ_F){ls}⟧ := by
-          rw [Ctx.get_instL]; exact hΓF idxJ
-        have hγF_idxJ : γ_F idxJ = Fin.append vfds vrecFds jPos := by
-          have hgen : ∀ (j : Fin ((ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)),
-              γ_F ⟨ι.nparams + j.val, by omega⟩ = Fin.append vfds vrecFds j := fun j => by
-            dsimp only [γ_F]
-            cases j using Fin.addCases with
-            | left f0 =>
-              simp only [Fin.val_castAdd]
-              have hlt : ι.nparams + f0.val < ι.nparams + (ι.auxCtors a c).ctorNfields := by omega
-              have h1 : Fin.append (Fin.append vps vfds) vrecFds
-                  ⟨ι.nparams + f0.val, by omega⟩ =
-                  Fin.append vps vfds ⟨ι.nparams + f0.val, hlt⟩ :=
-                Fin.append_left (Fin.append vps vfds) vrecFds ⟨ι.nparams + f0.val, hlt⟩
-              rw [h1]
-              rw [show (⟨ι.nparams + f0.val, hlt⟩ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields)) =
-                  Fin.natAdd ι.nparams f0 from Fin.ext rfl, Fin.append_right, Fin.append_left]
-            | right r0 =>
-              simp only [Fin.val_natAdd]
-              have heq : (⟨ι.nparams + ((ι.auxCtors a c).ctorNfields + r0.val), by omega⟩ :
-                  Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)) =
-                  Fin.natAdd (ι.nparams + (ι.auxCtors a c).ctorNfields) r0 := by
-                ext; dsimp [Fin.natAdd]; omega
-              rw [heq, Fin.append_right, Fin.append_right]
-          exact hgen jPos
-        rw [hγF_idxJ, hconvEq] at hfldMem0
-        have hteleEq : (((I₁.auxSorts a).ctors c).ihTele f).instSelf .here = ((I.auxSorts a).ctors c).ihTele f :=
-          ctx_instSelf_liftSelf_step _
-        have hidxEq' : ∀ i, (((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here =
-            ((I.auxSorts a).ctors c).ihIndices f i := fun i => Expr.instSelf_liftSelf_step _
-        rw [Ctx.pi_instL, Realizes.denotes_pi rfl (fun _ _ => rfl) Realizes.denote] at hfldMem0
-        rw [hteleEq] at hd
-        have hw_mem := Reachable.apps_mem_of_base hd (fun x => congrFun hd.base x) hfldMem0
-        rw [Inductive.sortType_instL] at hw_mem
-        have hd_ps : ∀ p : Fin ι.nparams,
-            ε[d]⟦(Expr.var (⟨p.val, by omega⟩ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f))){ls}⟧ = vps p := fun p => by
-          rw [Expr.denote_instL]; dsimp only [Expr.denote]
-          have h1 := congrFun hd.base ((p.castAdd (ι.auxCtors a c).ctorNfields).castAdd (ι.auxCtors a c).ctorNrecFields)
-          have heq : (⟨p.val, by omega⟩ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f)) =
-              (((p.castAdd (ι.auxCtors a c).ctorNfields).castAdd (ι.auxCtors a c).ctorNrecFields).castLE (by omega)) := by
-            ext; rfl
-          rw [heq]; simpa [γ_F, Fin.append_left] using h1
-        have hblk1_here : ((E₀.snoc (.inductive I)).get .here).block = I₁ := Entry.block_map (.inductive I) (.step .refl)
-        rw [hblk1_here, show InstLevel.inst ls Level.param = ls from funext fun _ => rfl] at hw_mem
-        have hd_st := denote_sortType_midAtoms m hE₀ hB S hvalid ls vps d
-          (fun p => (Expr.var (⟨p.val, by omega⟩ : Fin (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f))){ls})
-          (t := (ι.auxCtors a c).ihTarget f)
-          (is := (((I.auxSorts a).ctors c).ihIndices f){ls}) hd_ps
-        rw [show (midAtoms m hE₀ hB S hvalid)[d]⟦I₁.sortType .here ((ι.auxCtors a c).ihTarget f) ls
-            (InstLevel.inst ls fun p : Fin ι.nparams => (Expr.var ⟨p.val, by omega⟩ :
-              Expr (ζ₀.snoc (.inductive ι)) ι.nlevels (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f)))
-            (InstLevel.inst ls (((I.auxSorts a).ctors c).ihIndices f))⟧ =
-            sortDenote m hE₀ hB S hvalid ls vps ((ι.auxCtors a c).ihTarget f)
-              (fun i => (midAtoms m hE₀ hB S hvalid)[d]⟦(((I.auxSorts a).ctors c).ihIndices f){ls} i⟧) from hd_st] at hw_mem
-        have hrank : ZFSet.rank (Aczel.apps (Fin.append vfds vrecFds jPos) (fun k => d (Fin.natAdd _ k))) < ZFSet.rank v := by
-          rw [hpack]
-          refine lt_of_le_of_lt (rank_aczel_apps_le (Fin.append vfds vrecFds jPos) _) ?_
-          cases jPos using Fin.addCases with
-          | left f0 =>
-            rw [Fin.append_left]
-            exact rank_lt_entryValue_ord (tagOf aux.sort c') vfds vrecFds f0
-          | right r0 =>
-            rw [Fin.append_right]
-            exact rank_lt_entryValue_rec (tagOf aux.sort c') vfds vrecFds r0
-        have hw_mem' : Aczel.apps (Fin.append vfds vrecFds jPos) (fun k => d (Fin.natAdd _ k)) ∈
-            sortDenote m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls vps ((ι.auxCtors a c).ihTarget f)
-              (fun i => ε[d]⟦((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧) := by
-          simp only [hidxEq']; exact hw_mem
-        exact ih _ hrank ((ι.auxCtors a c).ihTarget f) _ hw_mem'
+          (Fin.append (Fin.append (Fin.append γ₀ vfds) vrecFds) vihs) :=
+        nestedRecFn_mem_aux_ih m hE₀ hB S hvalid ls vps vms vmins v ih a c vfds vrecFds hpack hΓF
       -- Apply the field block `(vfds, vrecFds)` and IH block `vihs` to `hmin`
       have h12 : Aczel.apps (Aczel.apps (vmins (.inr a) c) vfds) vrecFds ∈
           (Ctx.denote ε ![] (((I₁.auxSorts a).ctors c).ihTypesTele .here ls psVar msVar)).pi
             (fun δ => ε[δ]⟦E₁.allCaseType .here ls psVar msVar (.inr a) c⟧)
             (Fin.append (Fin.append γ₀ vfds) vrecFds) := by
         have h12' := Reachable.app_mem hfldReach_γ₀ hmin
-        have happs_eq : SemTele.app (Ctx.denote ε ![] (E₁.allFieldTele .here ls psVar (.inr a) c))
-            (Fin.append (Fin.append γ₀ vfds) vrecFds) (vmins (.inr a) c) =
-            Aczel.apps (Aczel.apps (vmins (.inr a) c) vfds) vrecFds := by
-          have happ : ∀ {n₁ k₁ k₂ : Nat} (Δ : SemTele.{u} n₁ (n₁ + k₁ + k₂))
-              (fn : ZFSet.{u}) (g : Slots.{u} n₁) (u₁ : Slots.{u} k₁) (u₂ : Slots.{u} k₂),
-              SemTele.app Δ (Fin.append (Fin.append g u₁) u₂) fn = Aczel.apps (Aczel.apps fn u₁) u₂ := by
-            intro n₁ k₁ k₂
-            induction k₂ with
-            | zero =>
-              intro Δ fn g u₁ u₂
-              rw [SemTele.app_eq_apps]
-              change Aczel.apps fn _ = Aczel.apps fn u₁
-              congr 1; funext i
-              exact (Fin.append_left (Fin.append g u₁) u₂ (Fin.natAdd n₁ i)).trans (Fin.append_right g u₁ i)
-            | succ k ih₂ =>
-              intro Δ fn g u₁ u₂
-              cases Δ with
-              | snoc Δ₀ dom =>
-                let s := @Fin.append (n₁ + k₁) (k + 1) _ (Fin.append g u₁) u₂
-                have hstep : SemTele.app (Δ₀.snoc dom) s fn =
-                    Aczel.app (SemTele.app Δ₀ (Fin.init s) fn) (s (Fin.last (n₁ + k₁ + k))) := rfl
-                change SemTele.app (Δ₀.snoc dom) s fn = _
-                rw [hstep]
-                have hinit : Fin.init s = Fin.append (Fin.append g u₁) (Fin.init u₂) := by
-                  funext x; cases x using Fin.addCases with
-                  | left l =>
-                    change s (l.castAdd (k + 1)) = _
-                    rw [show s (l.castAdd (k + 1)) = Fin.append g u₁ l from Fin.append_left _ _ l,
-                      Fin.append_left]
-                  | right r =>
-                    change s (Fin.natAdd (n₁ + k₁) r.castSucc) = _
-                    rw [show s (Fin.natAdd (n₁ + k₁) r.castSucc) = u₂ r.castSucc from Fin.append_right _ _ r.castSucc,
-                      Fin.append_right]; rfl
-                rw [hinit, ih₂ Δ₀ fn g u₁ (Fin.init u₂),
-                  show s (Fin.last (n₁ + k₁ + k)) = u₂ (Fin.last k) from
-                    (congrArg s (Fin.ext rfl : Fin.last (n₁ + k₁ + k) = Fin.natAdd (n₁ + k₁) (Fin.last k))).trans
-                      (Fin.append_right _ _ (Fin.last k))]
-                exact (Fin.foldl_succ_last (fun f i => Aczel.app f (u₂ i)) (Aczel.apps fn u₁)).symm
-          exact happ _ _ _ _ _
-        rwa [happs_eq] at h12'
+        rwa [semTele_app_append_append] at h12'
       have h3 := Reachable.apps_mem_of_base hihReach
         (fun j => Fin.append_left (Fin.append (Fin.append γ₀ vfds) vrecFds) vihs j) h12
       -- Evaluate `E₁.allCaseType .here ls psVar msVar (.inr a) c`
@@ -3017,6 +3145,334 @@ theorem noSelfRecr_allCaseFnType (ls : Fin ι.nlevels → Level 0)
 
 /-! ### `Inductive.RulesSound`, `Inductive.PublicSound`, and `Env.Model.addNestedInductive` -/
 
+private theorem nestedAtoms_rulesSound_pos_auxFields
+    {ls : Fin ι.nlevels → Level 0}
+    {ζ₂ : Sigs} {E₂ : Env ζ₂}
+    (pre : (E₀.snoc (.inductive I)).as ⟶ E₂.as)
+    {ε₂ : Atom ζ₂ 0 → ZFSet.{u}}
+    (hatoms : AtomsMap pre.sigs
+      (nestedAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ε₂)
+    {n : Nat} {γ : Slots.{u} n}
+    (a : Fin ι.nnested) (c : Fin (ι.auxNctors a))
+    {ps : Fin ι.nparams → Expr ζ₂ 0 n}
+    {fds : Fin (ι.auxCtors a c).ctorNfields → Expr ζ₂ 0 n}
+    {recFds : Fin (ι.auxCtors a c).ctorNrecFields → Expr ζ₂ 0 n}
+    (hvps : m.atoms[![]] ⊨ (fun p => ε₂[γ]⟦ps p⟧) : I.params{ls})
+    (hfds : ∀ f, ε₂[![]; γ] ⊨ fds f ≡ fds f :
+      (((E₂.get (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).head).block.ctors
+        (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).sort
+        (c.cast (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).nctors_eq.symm)).ordinary
+        (f.cast ((((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).ctorArity_eq c).1.symm)).type{
+          ((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxLevels a ls}.subst
+        (Fin.append (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxParams (Head.here.map pre.sigs) a ls ps)
+          fun prev : Fin f.val => fds (prev.castLE f.isLt.le)))
+    (hrecs : ∀ r, ε₂[![]; γ] ⊨ recFds r ≡ recFds r :
+      (((E₂.get (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).head).block.ctors
+        (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).sort
+        (c.cast (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).nctors_eq.symm)).recursive
+        (r.cast ((((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).ctorArity_eq c).2.symm)).instantiatedType
+        (E₂.get (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).head).block
+        (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).head
+        (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxLevels a ls)
+        (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxParams (Head.here.map pre.sigs) a ls ps)
+        (Fin.append (((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxParams (Head.here.map pre.sigs) a ls ps)
+          fun g => fds (g.cast ((((I.map (.step (sig := .inductive ι) .refl)).map pre.sigs).auxSorts a).ctorArity_eq c).1))) :
+    let I₁ := I.map (.step (sig := .inductive ι) .refl)
+    let η₂ : Head ζ₂ (.inductive ι) := Head.here.map pre.sigs
+    let aux := I.auxSorts a
+    let I_a := (E₀.get aux.head).block
+    let c' := c.cast aux.nctors_eq.symm
+    let hAr := aux.ctorArity_eq c
+    let vps_a : Slots.{u} aux.containerSig.nparams :=
+      fun q => (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(aux.params q){ls}⟧
+    (∀ q : Fin ((I₁.map pre.sigs).auxSorts a).containerSig.nparams,
+      ε₂[γ]⟦(I₁.map pre.sigs).auxParams η₂ a ls ps q⟧ = vps_a q) ∧
+    (E₂.get ((I₁.map pre.sigs).auxSorts a).head).block =
+      (I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs ∧
+    (m.atoms[![]] ⊨ Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧) :
+      (I_a.params ++ (I_a.ctors aux.sort c').ordinaryTele){I.auxLevels a ls}) ∧
+    (∀ r : Fin (aux.containerSig.ctors aux.sort c').nrecFields,
+      ε₂[γ]⟦recFds (r.cast hAr.2)⟧ ∈
+        m.atoms[Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧)]⟦
+          ((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
+            (fun p => .var (p.castAdd _)) Subst.id⟧) := by
+  let E₁ := E₀.snoc (.inductive I)
+  let I₁ := I.map (.step (sig := .inductive ι) .refl)
+  let η₂ : Head ζ₂ (.inductive ι) := Head.here.map pre.sigs
+  have hm_mid := midAtoms_map m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)
+  have hm_n := nestedAtoms_map m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)
+  let aux := I.auxSorts a
+  let I_a := (E₀.get aux.head).block
+  let c' := c.cast aux.nctors_eq.symm
+  let hAr := aux.ctorArity_eq c
+  let vps_a : Slots.{u} aux.containerSig.nparams :=
+    fun q => (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(aux.params q){ls}⟧
+  have hps_a_eq : ∀ q : Fin ((I₁.map pre.sigs).auxSorts a).containerSig.nparams,
+      ε₂[γ]⟦(I₁.map pre.sigs).auxParams η₂ a ls ps q⟧ = vps_a q := fun q => by
+    have h1 : (I₁.map pre.sigs).auxParams η₂ a ls ps q =
+        ((I₁.auxParams .here a ls Expr.var q).map pre.sigs).subst ps := by
+      symm
+      have hm1 := Inductive.auxParams_map (pre := pre.sigs) (I := I₁) .here a (ls := ls) (ps := Expr.var) q
+      have hs1 := Inductive.auxParams_subst (I := I₁.map pre.sigs) (η := η₂) (ls := ls) (ps := fun p => (Expr.var p).map pre.sigs) a q ps
+      simpa [Expr.map.var, Expr.subst_var] using (congrArg (Expr.subst ps) hm1).trans hs1
+    rw [h1, Expr.denote_subst, Expr.denote_map pre.sigs hatoms,
+      nestedAtoms_denote_eq_mid m hE₀ hB S hvalid (noSelfRecr_auxParams (I := I) ls (fun _ => .var _) a q)]
+    simp only [Inductive.auxParams, Inductive.map, AuxSort.map]
+    rw [Expr.instSelf_liftSelf_step]
+    change (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(((I.auxSorts a).params q){ls}).subst Subst.id⟧ = _
+    rw [Expr.subst_id]
+  have hblk_a : (E₂.get ((I₁.map pre.sigs).auxSorts a).head).block =
+      (I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs := by
+    have hhd : ((I₁.map pre.sigs).auxSorts a).head = (Head.there aux.head).map pre.sigs := rfl
+    rw [hhd]
+    exact (congrArg Entry.block (Env.get_map pre (.there aux.head))).trans
+      (by rw [Entry.block_map]; exact congrArg (Inductive.map pre.sigs) (Entry.block_map (E₀.get aux.head) (.step .refl)))
+  have hvps_a : m.atoms[![]] ⊨ vps_a : I_a.params{I.auxLevels a ls} := by
+    have hgen : ∀ (st : NestedState E₀ I) (hst : StateEqNoRec E₀ I st (NestedState.ofAux I a)),
+        m.atoms[![]] ⊨ vps_a : I_a.params{I.auxLevels a ls} := by
+      intro st hst
+      obtain ⟨ps', rfl, hps⟩ := hst
+      have hps' : (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[![]] ⊨ (fun p => ε₂[γ]⟦ps p⟧) : (I.params.map (.step .refl)){ls} := fun x => by
+        rw [← Ctx.get_instL, Ctx.get_map, ← Expr.map_instL, Expr.denote_map (.step .refl) hm_mid, Ctx.get_instL]
+        exact hvps x
+      intro q
+      have hdq := (hps q).instLevel ls
+      have hsr := soundness_noRec m hm_mid (midAtoms_hself m hE₀ hB S hvalid) hdq _ hps'
+      have hsem := hsr.mem
+      rw [hsr.eq] at hsem
+      dsimp only [NestedState.ofAux] at hsem
+      have hblk1 : (E₁.get (.there aux.head)).block = I_a.map (.step .refl) := Entry.block_map (E₀.get aux.head) (.step .refl)
+      change (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(aux.params q){ls}⟧ ∈
+        (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(((E₁.get (.there aux.head)).block.paramType aux.levels aux.params q)){ls}⟧ at hsem
+      rw [hblk1, Inductive.paramType_instL, ← Inductive.paramType_eq_get_subst, Expr.denote_subst] at hsem
+      dsimp only [Inductive.map] at hsem
+      rw [Ctx.get_map, ← Expr.map_instL, Expr.denote_map (.step .refl) hm_mid] at hsem
+      rw [← Ctx.get_instL]; exact hsem
+    exact hgen (S (auxIdx a)) (haux a)
+  have hctx_a : m.atoms[![]] ⊨ Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧) :
+      (I_a.params ++ (I_a.ctors aux.sort c').ordinaryTele){I.auxLevels a ls} := by
+    rw [Ctx.instL_append]
+    refine semCtx_append_of_reachable hvps_a ?_
+    have hordR : ∀ (k : Nat) (hk : k ≤ (aux.containerSig.ctors aux.sort c').nfields),
+        Reachable (· = vps_a)
+          (Ctx.denote m.atoms ![] (((I_a.ctors aux.sort c').ordinaryTeleAux k hk){I.auxLevels a ls}))
+          (Fin.append vps_a (fun f : Fin k => ε₂[γ]⟦fds ((f.castLE hk).cast hAr.1)⟧)) := by
+      intro k hk
+      induction k with
+      | zero => exact .nil (funext fun q => Fin.append_left _ _ q)
+      | succ k ihk =>
+        have hinit := fin_init_append vps_a (fun f : Fin (k + 1) => ε₂[γ]⟦fds ((f.castLE hk).cast hAr.1)⟧)
+        refine .snoc (hinit ▸ ihk (Nat.le_of_succ_le hk)) ?_
+        rw [hinit]
+        have hf := (hfds ⟨k, hAr.1 ▸ hk⟩).mem
+        dsimp only at hf
+        rw [hblk_a] at hf
+        have hty : (((((I_a.map (.step .refl)).map pre.sigs).ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}) =
+            (((((I_a.ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}).map (.step .refl)).map pre.sigs) := by
+          simp [Inductive.map, Ctor.map, Field.map, Expr.map_instL]
+        change ε₂[γ]⟦fds ⟨k, hAr.1 ▸ hk⟩⟧ ∈ ε₂[γ]⟦((((((I_a.map (.step .refl)).map pre.sigs).ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}).subst
+            (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
+              (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk))))))⟧ at hf
+        rw [hty] at hf
+        have hds := Expr.denote_subst (ε := ε₂) (ν := ![]) (γ := γ)
+          (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
+            (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk)))))
+          (((((I_a.ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}).map (.step (sig := .inductive ι) .refl)).map pre.sigs)
+        have hdm₁ := Expr.denote_map pre.sigs hatoms (ν := ![])
+          (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
+            (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk)))) x⟧)
+          ((((I_a.ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}).map (.step (sig := .inductive ι) .refl))
+        have hdm₂ := Expr.denote_map (.step (sig := .inductive ι) .refl) hm_n (ν := ![])
+          (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
+            (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk)))) x⟧)
+          (((I_a.ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls})
+        have hfull := hds.trans (hdm₁.trans hdm₂)
+        rw [hfull] at hf
+        have hlast_eq : Fin.append vps_a (fun f : Fin (k + 1) => ε₂[γ]⟦fds ((f.castLE hk).cast hAr.1)⟧)
+            (Fin.last (aux.containerSig.nparams + k)) = ε₂[γ]⟦fds ⟨k, hAr.1 ▸ hk⟩⟧ := by
+          rw [← Fin.natAdd_last, Fin.append_right, show (Fin.castLE hk (Fin.last k)).cast hAr.1 = ⟨k, hAr.1 ▸ hk⟩ from Fin.ext rfl]
+        rw [hlast_eq]
+        have hsub_eq : (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
+            (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk)))) x⟧) =
+            Fin.append vps_a (Fin.init (fun f : Fin (k + 1) => ε₂[γ]⟦fds ((f.castLE hk).cast hAr.1)⟧)) := by
+          funext x; cases x using Fin.addCases with
+          | left q =>
+            exact (congrArg (ε₂[γ]⟦·⟧) (Fin.append_left _ _ q)).trans
+              ((hps_a_eq q).trans (Fin.append_left vps_a _ q).symm)
+          | right f =>
+            exact (congrArg (ε₂[γ]⟦·⟧) (Fin.append_right _ _ f)).trans
+              (Fin.append_right vps_a (Fin.init (fun g : Fin (k + 1) => ε₂[γ]⟦fds ((g.castLE hk).cast hAr.1)⟧)) f).symm
+        rw [hsub_eq] at hf
+        exact hf
+    exact hordR _ le_rfl
+  have hrecs_a : ∀ r : Fin (aux.containerSig.ctors aux.sort c').nrecFields,
+      ε₂[γ]⟦recFds (r.cast hAr.2)⟧ ∈
+        m.atoms[Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧)]⟦
+          ((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
+            (fun p => .var (p.castAdd _)) Subst.id⟧ := by
+    intro r
+    have hr := (hrecs (r.cast hAr.2)).mem
+    rw [hblk_a] at hr
+    change ε₂[γ]⟦recFds (r.cast hAr.2)⟧ ∈ ε₂[γ]⟦((((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs).ctors aux.sort c').recursive r).instantiatedType
+        ((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs) ((aux.head.map (.step (sig := .inductive ι) .refl)).map pre.sigs)
+        (I.auxLevels a ls) ((I₁.map pre.sigs).auxParams η₂ a ls ps)
+        (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)))⟧ at hr
+    have hinst : ((((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs).ctors aux.sort c').recursive r).instantiatedType
+        ((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs) ((aux.head.map (.step (sig := .inductive ι) .refl)).map pre.sigs)
+        (I.auxLevels a ls) ((I₁.map pre.sigs).auxParams η₂ a ls ps)
+        (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1))) =
+        (((((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
+          (fun p => .var (p.castAdd _)) Subst.id).map (.step (sig := .inductive ι) .refl)).map pre.sigs).subst
+          (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1))) := by
+      symm
+      rw [RecField.instantiatedType_map, RecField.instantiatedType_map]
+      have hsub := RecField.instantiatedType_subst
+        ((((I_a.ctors aux.sort c').recursive r).map (.step (sig := .inductive ι) .refl)).map pre.sigs)
+        ((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs)
+        ((aux.head.map (.step (sig := .inductive ι) .refl)).map pre.sigs)
+        (I.auxLevels a ls)
+        (fun p => .var (p.castAdd _)) Subst.id
+        (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)))
+      exact (congrArg (Expr.subst _) (by congr 1)).trans (hsub.trans (by
+        congr 1
+        funext p; exact Fin.append_left _ _ p))
+    rw [hinst] at hr
+    have hds := Expr.denote_subst (ε := ε₂) (ν := ![]) (γ := γ)
+      (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)))
+      (((((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
+        (fun p => .var (p.castAdd _)) Subst.id).map (.step (sig := .inductive ι) .refl)).map pre.sigs)
+    have hdm₁ := Expr.denote_map pre.sigs hatoms (ν := ![])
+      (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)) x⟧)
+      ((((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
+        (fun p => .var (p.castAdd _)) Subst.id).map (.step (sig := .inductive ι) .refl))
+    have hdm₂ := Expr.denote_map (.step (sig := .inductive ι) .refl) hm_n (ν := ![])
+      (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)) x⟧)
+      (((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
+        (fun p => .var (p.castAdd _)) Subst.id)
+    have hfull := hds.trans (hdm₁.trans hdm₂)
+    rw [hfull] at hr
+    have hsub : (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
+        (fun g => fds (g.cast hAr.1)) x⟧) =
+        Fin.append vps_a (fun g => ε₂[γ]⟦fds (g.cast hAr.1)⟧) := by
+      funext x; cases x using Fin.addCases with
+      | left q =>
+        exact (congrArg (ε₂[γ]⟦·⟧) (Fin.append_left _ _ q)).trans
+          ((hps_a_eq q).trans (Fin.append_left vps_a _ q).symm)
+      | right g =>
+        exact (congrArg (ε₂[γ]⟦·⟧) (Fin.append_right _ _ g)).trans
+          (Fin.append_right vps_a (fun g => ε₂[γ]⟦fds (g.cast hAr.1)⟧) g).symm
+    rwa [hsub] at hr
+  exact ⟨hps_a_eq, hblk_a, hctx_a, hrecs_a⟩
+
+private theorem nestedAtoms_rulesSound_pos_auxIotaIH
+    {ls : Fin ι.nlevels → Level 0} (hposI : I.level{ls}.eval ![] ≠ 0)
+    {ζ₂ : Sigs} {E₂ : Env ζ₂}
+    (pre : (E₀.snoc (.inductive I)).as ⟶ E₂.as)
+    {ε₂ : Atom ζ₂ 0 → ZFSet.{u}}
+    (hatoms : AtomsMap pre.sigs
+      (nestedAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ε₂)
+    {n : Nat} {γ : Slots.{u} n} {l : Level 0}
+    (a : Fin ι.nnested) (c : Fin (ι.auxNctors a))
+    {ps : Fin ι.nparams → Expr ζ₂ 0 n}
+    {ms : ι.SortIdx → Expr ζ₂ 0 n}
+    {mins : (t : ι.SortIdx) → Fin (ι.allNctors t) → Expr ζ₂ 0 n}
+    {fds : Fin (ι.auxCtors a c).ctorNfields → Expr ζ₂ 0 n}
+    {recFds : Fin (ι.auxCtors a c).ctorNrecFields → Expr ζ₂ 0 n}
+    (f : Fin (ι.auxCtors a c).nIhs) :
+    let I₁ := I.map (.step (sig := .inductive ι) .refl)
+    let η₂ : Head ζ₂ (.inductive ι) := Head.here.map pre.sigs
+    SemTele.lam
+      (fun d =>
+        nestedRecFn m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) ls
+          (fun p => ε₂[γ]⟦ps p⟧) (fun t => ε₂[γ]⟦ms t⟧) (fun t c => ε₂[γ]⟦mins t c⟧)
+          (Aczel.apps
+            (Fin.append (fun f => ε₂[γ]⟦fds f⟧) (fun r => ε₂[γ]⟦recFds r⟧) ((ι.auxCtors a c).ihFieldPos f))
+            (fun j => d (Fin.natAdd (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields) j)))
+          ((ι.auxCtors a c).ihTarget f)
+          (fun i => (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[d]⟦
+            ((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}⟧))
+      (Ctx.denote (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ![]
+        (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}))
+      (Fin.append (Fin.append (fun p => ε₂[γ]⟦ps p⟧) (fun f => ε₂[γ]⟦fds f⟧)) (fun r => ε₂[γ]⟦recFds r⟧)) =
+    ε₂[γ]⟦Inductive.auxIotaIHs (E₂.get η₂).block η₂ ls l ps ms mins a c fds recFds f⟧ := by
+  let E₁ := E₀.snoc (.inductive I)
+  let I₁ := I.map (.step (sig := .inductive ι) .refl)
+  let η₂ : Head ζ₂ (.inductive ι) := Head.here.map pre.sigs
+  have hblk₂ : (E₂.get η₂).block = I₁.map pre.sigs := by
+    have h := Env.get_map pre (Head.here (sig := .inductive ι))
+    change (E₂.get η₂).block = (E₁.get .here).block.map pre.sigs
+    rw [h]; rfl
+  have hatoms_recr : ∀ {ι' : IndSig} (η : Head (ζ₀.snoc (.inductive ι)) (.inductive ι'))
+      (s : ι'.SortIdx) (ls' : Fin ι'.nlevels → Level 0) (l' : Level 0) (vps vms vmins vis vmaj),
+      ε₂ (.recr (η.map pre.sigs) s ls' l' vps vms vmins vis vmaj) =
+        nestedAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux) (.recr η s ls' l' vps vms vmins vis vmaj) :=
+    fun η s ls' l' vps vms vmins vis vmaj => congrFun hatoms (.recr η s ls' l' vps vms vmins vis vmaj)
+  dsimp only
+  simp only [Inductive.auxIotaIHs, AuxCtor.iotaIH]
+  let σF := Fin.append (Fin.append ps fds) recFds
+  have htele_eq : (((E₂.get η₂).block.auxSorts a).ctors c).instantiatedIhTele η₂ ls σF f =
+      Ctx.substN σF _ ((((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}).map pre.sigs) := by
+    rw [hblk₂]
+    simp only [AuxCtor.instantiatedIhTele, Inductive.map, AuxSort.map, AuxCtor.map]
+    rw [Ctx.map_instL, Ctx.map_instSelf]
+  rw [htele_eq]
+  have hσ_eq : (fun x => ε₂[γ]⟦σF x⟧) =
+      Fin.append (Fin.append (fun p => ε₂[γ]⟦ps p⟧) (fun f => ε₂[γ]⟦fds f⟧)) (fun r => ε₂[γ]⟦recFds r⟧) := by
+    funext x; cases x using Fin.addCases with
+    | left x0 => cases x0 using Fin.addCases <;> simp [σF, Fin.append_left, Fin.append_right]
+    | right r => simp [σF, Fin.append_right]
+  have hreal : Realizes ε₂ ![] (· = Fin.append (Fin.append (fun p => ε₂[γ]⟦ps p⟧) (fun f => ε₂[γ]⟦fds f⟧)) (fun r => ε₂[γ]⟦recFds r⟧))
+      ((((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}).map pre.sigs)
+      (Ctx.denote (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ![] (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls})) := by
+    have hden : Ctx.denote ε₂ ![] ((((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}).map pre.sigs) =
+        Ctx.denote (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ![] (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}) := by
+      have hns : (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}).Forall fun _ t => NoSelfRecr t := by
+        simp only [I₁, Inductive.map, AuxSort.map, AuxCtor.map]
+        rw [ctx_instSelf_liftSelf_step]
+        exact noSelfRecr_ctx_instL ls (noSelfRecr_ctx_of_noSelfCtorRecr (((I.auxSorts a).ctors c).ihTele_noSelf f))
+      have hgen : ∀ {a b : Nat} (Δ : Ctx (ζ₀.snoc (.inductive ι)) 0 a b),
+          (Δ.Forall fun _ t => NoSelfRecr t) →
+          Ctx.denote ε₂ ![] (Δ.map pre.sigs) = Ctx.denote (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ![] Δ := by
+        intro a b Δ hD; induction hD with
+        | nil => rfl
+        | snoc _ ht ih =>
+          exact congrArg₂ Tele.snoc ih (funext fun δ => by
+            dsimp only
+            rw [Expr.denote_map pre.sigs hatoms, nestedAtoms_denote_eq_mid m hE₀ hB S hvalid ht])
+      exact hgen _ hns
+    rw [← hden]
+    exact Realizes.denote
+  symm
+  unfold Ctx.lam
+  refine Realizes.denotes_fold_subst hreal Expr.lam Aczel.lam (fun _ _ _ => rfl)
+    (fun _ _ _ h => Aczel.lam_congr h) σF γ _ rfl hσ_eq (fun vals _ => ?_)
+  simp only [Expr.denote, Expr.denote_wkN, Expr.denote_applyBound]
+  rw [hatoms_recr .here ((ι.auxCtors a c).ihTarget f) ls l _ _ _ _ _,
+    nestedAtoms_recr_here m hE₀ hB S hvalid hposI]
+  have hbase' : (fun i : Fin n => Fin.append γ vals (i.castAdd _)) = γ :=
+    funext fun i => Fin.append_left γ vals i
+  have hfld_val : ε₂[γ]⟦Fin.append fds recFds ((ι.auxCtors a c).ihFieldPos f)⟧ =
+      Fin.append (fun f => ε₂[γ]⟦fds f⟧) (fun r => ε₂[γ]⟦recFds r⟧) ((ι.auxCtors a c).ihFieldPos f) := by
+    cases (ι.auxCtors a c).ihFieldPos f using Fin.addCases <;> simp [Fin.append_left, Fin.append_right]
+  simp only [hbase', hfld_val, Fin.append_right]
+  congr 1
+  funext i
+  rw [hblk₂]
+  simp only [AuxCtor.instantiatedIhIndices, Inductive.map, AuxSort.map, AuxCtor.map,
+    Expr.denote_substLiftN_append]
+  have hidxMap : Expr.instSelf η₂ (Expr.mapHead ((Env.Prefix.sigs pre).toHeadRen.liftSelf (.inductive ι))
+      (((I₁.auxSorts a).ctors c).ihIndices f i)) =
+      ((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here).map pre.sigs :=
+    (Expr.map_instSelf pre.sigs .here _).symm
+  have hns : NoSelfRecr (((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}) := by
+    simp only [I₁, Inductive.map, AuxSort.map, AuxCtor.map]
+    rw [Expr.instSelf_liftSelf_step]
+    exact noSelfRecr_instL ls (noSelfRecr_of_noSelfCtorRecr (((I.auxSorts a).ctors c).ihIndices_noSelf f i))
+  rw [hidxMap, ← Expr.map_instL, Expr.denote_map pre.sigs hatoms,
+    nestedAtoms_denote_eq_mid m hE₀ hB S hvalid hns]
+  dsimp only [σF] at hσ_eq
+  rw [hσ_eq]; rfl
+
 theorem nestedAtoms_rulesSound_pos
     (hne : ι.nnested ≠ 0) (hsupp : I.NestedSupported₀ E₀)
     (ls : Fin ι.nlevels → Level 0) (hposI : I.level{ls}.eval ![] ≠ 0) :
@@ -3112,7 +3568,7 @@ theorem nestedAtoms_rulesSound_pos
           symm
           have hm1 := Inductive.auxParams_map (pre := pre.sigs) (I := I₁) .here a (ls := ls) (ps := Expr.var) q
           have hs1 := Inductive.auxParams_subst (I := I₁.map pre.sigs) (η := η₂) (ls := ls) (ps := fun p => (Expr.var p).map pre.sigs) a q ps
-          simpa [Expr.map, Expr.subst] using (congrArg (Expr.subst ps) hm1).trans hs1
+          simpa [Expr.map.var, Expr.subst_var] using (congrArg (Expr.subst ps) hm1).trans hs1
         rw [h1, Expr.denote_subst, Expr.denote_map pre.sigs hatoms]
         have hns : NoSelfRecr (I₁.auxParams .here a ls Expr.var q) :=
           noSelfRecr_auxParams (I := I) ls (fun _ => .var _) a q
@@ -3347,163 +3803,8 @@ theorem nestedAtoms_rulesSound_pos
     rw [hblk₂] at hfds hrecs
     let vps_a : Slots.{u} aux.containerSig.nparams :=
       fun q => (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(aux.params q){ls}⟧
-    have hps_a_eq : ∀ q : Fin ((I₁.map pre.sigs).auxSorts a).containerSig.nparams,
-        ε₂[γ]⟦(I₁.map pre.sigs).auxParams η₂ a ls ps q⟧ = vps_a q := fun q => by
-      have h1 : (I₁.map pre.sigs).auxParams η₂ a ls ps q =
-          ((I₁.auxParams .here a ls Expr.var q).map pre.sigs).subst ps := by
-        symm
-        have hm1 := Inductive.auxParams_map (pre := pre.sigs) (I := I₁) .here a (ls := ls) (ps := Expr.var) q
-        have hs1 := Inductive.auxParams_subst (I := I₁.map pre.sigs) (η := η₂) (ls := ls) (ps := fun p => (Expr.var p).map pre.sigs) a q ps
-        simpa [Expr.map, Expr.subst] using (congrArg (Expr.subst ps) hm1).trans hs1
-      rw [h1, Expr.denote_subst, Expr.denote_map pre.sigs hatoms,
-        nestedAtoms_denote_eq_mid m hE₀ hB S hvalid (noSelfRecr_auxParams (I := I) ls (fun _ => .var _) a q)]
-      simp only [Inductive.auxParams, Inductive.map, AuxSort.map]
-      rw [Expr.instSelf_liftSelf_step]
-      change (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(((I.auxSorts a).params q){ls}).subst Subst.id⟧ = _
-      rw [Expr.subst_id]
-    have hblk_a : (E₂.get ((I₁.map pre.sigs).auxSorts a).head).block =
-        (I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs := by
-      have hhd : ((I₁.map pre.sigs).auxSorts a).head = (Head.there aux.head).map pre.sigs := rfl
-      rw [hhd]
-      exact (congrArg Entry.block (Env.get_map pre (.there aux.head))).trans
-        (by rw [Entry.block_map]; exact congrArg (Inductive.map pre.sigs) (Entry.block_map (E₀.get aux.head) (.step .refl)))
-    -- Extract container ordinary & recursive field typing in `m.atoms`
-    have hvps_a : m.atoms[![]] ⊨ vps_a : I_a.params{I.auxLevels a ls} := by
-      have hgen : ∀ (st : NestedState E₀ I) (hst : StateEqNoRec E₀ I st (NestedState.ofAux I a)),
-          m.atoms[![]] ⊨ vps_a : I_a.params{I.auxLevels a ls} := by
-        intro st hst
-        obtain ⟨ps', rfl, hps⟩ := hst
-        have hps' : (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[![]] ⊨ (fun p => ε₂[γ]⟦ps p⟧) : (I.params.map (.step .refl)){ls} := fun x => by
-          rw [← Ctx.get_instL, Ctx.get_map, ← Expr.map_instL, Expr.denote_map (.step .refl) hm_mid, Ctx.get_instL]
-          exact hvps x
-        intro q
-        have hdq := (hps q).instLevel ls
-        have hsr := soundness_noRec m hm_mid (midAtoms_hself m hE₀ hB S hvalid) hdq _ hps'
-        have hsem := hsr.mem
-        rw [hsr.eq] at hsem
-        dsimp only [NestedState.ofAux] at hsem
-        have hblk1 : (E₁.get (.there aux.head)).block = I_a.map (.step .refl) := Entry.block_map (E₀.get aux.head) (.step .refl)
-        change (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(aux.params q){ls}⟧ ∈
-          (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux))[fun p => ε₂[γ]⟦ps p⟧]⟦(((E₁.get (.there aux.head)).block.paramType aux.levels aux.params q)){ls}⟧ at hsem
-        rw [hblk1, Inductive.paramType_instL, ← Inductive.paramType_eq_get_subst, Expr.denote_subst] at hsem
-        dsimp only [Inductive.map] at hsem
-        rw [Ctx.get_map, ← Expr.map_instL, Expr.denote_map (.step .refl) hm_mid] at hsem
-        rw [← Ctx.get_instL]; exact hsem
-      exact hgen (S (auxIdx a)) (haux a)
-    have hctx_a : m.atoms[![]] ⊨ Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧) :
-        (I_a.params ++ (I_a.ctors aux.sort c').ordinaryTele){I.auxLevels a ls} := by
-      rw [Ctx.instL_append]
-      refine semCtx_append_of_reachable hvps_a ?_
-      have hordR : ∀ (k : Nat) (hk : k ≤ (aux.containerSig.ctors aux.sort c').nfields),
-          Reachable (· = vps_a)
-            (Ctx.denote m.atoms ![] (((I_a.ctors aux.sort c').ordinaryTeleAux k hk){I.auxLevels a ls}))
-            (Fin.append vps_a (fun f : Fin k => ε₂[γ]⟦fds ((f.castLE hk).cast hAr.1)⟧)) := by
-        intro k hk
-        induction k with
-        | zero => exact .nil (funext fun q => Fin.append_left _ _ q)
-        | succ k ihk =>
-          have hinit := fin_init_append vps_a (fun f : Fin (k + 1) => ε₂[γ]⟦fds ((f.castLE hk).cast hAr.1)⟧)
-          refine .snoc (hinit ▸ ihk (Nat.le_of_succ_le hk)) ?_
-          rw [hinit]
-          have hf := (hfds ⟨k, hAr.1 ▸ hk⟩).mem
-          dsimp only at hf
-          rw [hblk_a] at hf
-          have hty : (((((I_a.map (.step .refl)).map pre.sigs).ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}) =
-              (((((I_a.ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}).map (.step .refl)).map pre.sigs) := by
-            simp [Inductive.map, Ctor.map, Field.map, Expr.map_instL]
-          change ε₂[γ]⟦fds ⟨k, hAr.1 ▸ hk⟩⟧ ∈ ε₂[γ]⟦((((((I_a.map (.step .refl)).map pre.sigs).ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}).subst
-              (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
-                (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk))))))⟧ at hf
-          rw [hty] at hf
-          have hds := Expr.denote_subst (ε := ε₂) (ν := ![]) (γ := γ)
-            (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
-              (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk)))))
-            (((((I_a.ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}).map (.step (sig := .inductive ι) .refl)).map pre.sigs)
-          have hdm₁ := Expr.denote_map pre.sigs hatoms (ν := ![])
-            (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
-              (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk)))) x⟧)
-            ((((I_a.ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls}).map (.step (sig := .inductive ι) .refl))
-          have hdm₂ := Expr.denote_map (.step (sig := .inductive ι) .refl) hm_n (ν := ![])
-            (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
-              (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk)))) x⟧)
-            (((I_a.ctors aux.sort c').ordinary ⟨k, hk⟩).type{I.auxLevels a ls})
-          have hfull := hds.trans (hdm₁.trans hdm₂)
-          rw [hfull] at hf
-          have hlast_eq : Fin.append vps_a (fun f : Fin (k + 1) => ε₂[γ]⟦fds ((f.castLE hk).cast hAr.1)⟧)
-              (Fin.last (aux.containerSig.nparams + k)) = ε₂[γ]⟦fds ⟨k, hAr.1 ▸ hk⟩⟧ := by
-            rw [← Fin.natAdd_last, Fin.append_right, show (Fin.castLE hk (Fin.last k)).cast hAr.1 = ⟨k, hAr.1 ▸ hk⟩ from Fin.ext rfl]
-          rw [hlast_eq]
-          have hsub_eq : (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
-              (fun prev : Fin k => fds (prev.castLE (Nat.le_of_succ_le (hAr.1 ▸ hk)))) x⟧) =
-              Fin.append vps_a (Fin.init (fun f : Fin (k + 1) => ε₂[γ]⟦fds ((f.castLE hk).cast hAr.1)⟧)) := by
-            funext x; cases x using Fin.addCases with
-            | left q =>
-              exact (congrArg (ε₂[γ]⟦·⟧) (Fin.append_left _ _ q)).trans
-                ((hps_a_eq q).trans (Fin.append_left vps_a _ q).symm)
-            | right f =>
-              exact (congrArg (ε₂[γ]⟦·⟧) (Fin.append_right _ _ f)).trans
-                (Fin.append_right vps_a (Fin.init (fun g : Fin (k + 1) => ε₂[γ]⟦fds ((g.castLE hk).cast hAr.1)⟧)) f).symm
-          rw [hsub_eq] at hf
-          exact hf
-      exact hordR _ le_rfl
-    have hrecs_a : ∀ r : Fin (aux.containerSig.ctors aux.sort c').nrecFields,
-        ε₂[γ]⟦recFds (r.cast hAr.2)⟧ ∈
-          m.atoms[Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧)]⟦
-            ((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
-              (fun p => .var (p.castAdd _)) Subst.id⟧ := by
-      intro r
-      have hr := (hrecs (r.cast hAr.2)).mem
-      dsimp only at hr
-      rw [hblk_a] at hr
-      change ε₂[γ]⟦recFds (r.cast hAr.2)⟧ ∈ ε₂[γ]⟦((((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs).ctors aux.sort c').recursive r).instantiatedType
-          ((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs) ((aux.head.map (.step (sig := .inductive ι) .refl)).map pre.sigs)
-          (I.auxLevels a ls) ((I₁.map pre.sigs).auxParams η₂ a ls ps)
-          (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)))⟧ at hr
-      have hinst : ((((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs).ctors aux.sort c').recursive r).instantiatedType
-          ((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs) ((aux.head.map (.step (sig := .inductive ι) .refl)).map pre.sigs)
-          (I.auxLevels a ls) ((I₁.map pre.sigs).auxParams η₂ a ls ps)
-          (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1))) =
-          (((((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
-            (fun p => .var (p.castAdd _)) Subst.id).map (.step (sig := .inductive ι) .refl)).map pre.sigs).subst
-            (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1))) := by
-        symm
-        rw [RecField.instantiatedType_map, RecField.instantiatedType_map]
-        have hsub := RecField.instantiatedType_subst
-          ((((I_a.ctors aux.sort c').recursive r).map (.step (sig := .inductive ι) .refl)).map pre.sigs)
-          ((I_a.map (.step (sig := .inductive ι) .refl)).map pre.sigs)
-          ((aux.head.map (.step (sig := .inductive ι) .refl)).map pre.sigs)
-          (I.auxLevels a ls)
-          (fun p => .var (p.castAdd _)) Subst.id
-          (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)))
-        exact (congrArg (Expr.subst _) (by congr 1)).trans (hsub.trans (by
-          congr 1
-          funext p; exact Fin.append_left _ _ p))
-      rw [hinst] at hr
-      have hds := Expr.denote_subst (ε := ε₂) (ν := ![]) (γ := γ)
-        (Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)))
-        (((((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
-          (fun p => .var (p.castAdd _)) Subst.id).map (.step (sig := .inductive ι) .refl)).map pre.sigs)
-      have hdm₁ := Expr.denote_map pre.sigs hatoms (ν := ![])
-        (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)) x⟧)
-        ((((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
-          (fun p => .var (p.castAdd _)) Subst.id).map (.step (sig := .inductive ι) .refl))
-      have hdm₂ := Expr.denote_map (.step (sig := .inductive ι) .refl) hm_n (ν := ![])
-        (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps) (fun g => fds (g.cast hAr.1)) x⟧)
-        (((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
-          (fun p => .var (p.castAdd _)) Subst.id)
-      have hfull := hds.trans (hdm₁.trans hdm₂)
-      rw [hfull] at hr
-      have hsub : (fun x => ε₂[γ]⟦Fin.append ((I₁.map pre.sigs).auxParams η₂ a ls ps)
-          (fun g => fds (g.cast hAr.1)) x⟧) =
-          Fin.append vps_a (fun g => ε₂[γ]⟦fds (g.cast hAr.1)⟧) := by
-        funext x; cases x using Fin.addCases with
-        | left q =>
-          exact (congrArg (ε₂[γ]⟦·⟧) (Fin.append_left _ _ q)).trans
-            ((hps_a_eq q).trans (Fin.append_left vps_a _ q).symm)
-        | right g =>
-          exact (congrArg (ε₂[γ]⟦·⟧) (Fin.append_right _ _ g)).trans
-            (Fin.append_right vps_a (fun g => ε₂[γ]⟦fds (g.cast hAr.1)⟧) g).symm
-      rwa [hsub] at hr
+    obtain ⟨hps_a_eq, hblk_a, hctx_a, hrecs_a⟩ :=
+      nestedAtoms_rulesSound_pos_auxFields m hE₀ hB S hvalid pre hatoms a c hvps hfds hrecs
     have hpub := m.sound.inductivePublic aux.head (I.auxLevels a ls)
     have hpos : 0 < aux.containerSig.nctors aux.sort := Nat.lt_of_le_of_lt (Nat.zero_le _) c'.isLt
     have hnz : I_a.level{I.auxLevels a ls}.eval ![] ≠ 0 := by
@@ -3569,8 +3870,10 @@ theorem nestedAtoms_rulesSound_pos
             symm
             have hm1 := Inductive.auxParams_map (pre := pre.sigs) (I := I₁) .here a (ls := ls) (ps := Expr.var) q
             have hs1 := Inductive.auxParams_subst (I := I₁.map pre.sigs) (η := η₂) (ls := ls) (ps := fun p => (Expr.var p).map pre.sigs) a q ps
-            simpa [Expr.map, Expr.subst] using (congrArg (Expr.subst ps) hm1).trans hs1
+            simpa [Expr.map.var, Expr.subst_var] using (congrArg (Expr.subst ps) hm1).trans hs1
           rw [h1, Expr.denote_subst, Expr.denote_map pre.sigs hatoms] at hq
+          dsimp only [vps_a, aux]
+          dsimp only at hq
           rw [← hq]
           simp only [I₁, Inductive.auxParams, Inductive.map, AuxSort.map]
           rw [Expr.instSelf_liftSelf_step, Expr.denote_subst, Expr.denote_subst]
@@ -3589,169 +3892,15 @@ theorem nestedAtoms_rulesSound_pos
           (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧) (fun r => ε₂[γ]⟦recFds (r.cast hAr.2)⟧)).trans ?_
         exact hm_n_ctor aux.head aux.sort c' (I.auxLevels a ls) _ _ _
       rw [hctor_a]
-      -- Container constructor typing rule in `E₀` via `hpub.rules`!
-      have hhd_id : Head.map (@Env.Prefix.refl ζ₀ E₀).sigs aux.head = aux.head := by
-        change ((Head.functor _).map (𝟙 ζ₀)) aux.head = aux.head
-        exact (Head.functor _).map_id_apply (X := ζ₀) aux.head
-      let nf := (aux.containerSig.ctors aux.sort c').nfields
-      let nr := (aux.containerSig.ctors aux.sort c').nrecFields
-      let γ_a : Slots.{u} (aux.containerSig.nparams + nf + nr) :=
-        Fin.append (Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧))
-          (fun r => ε₂[γ]⟦recFds (r.cast hAr.2)⟧)
-      let ps_a : Fin aux.containerSig.nparams → Expr ζ₀ 0 (aux.containerSig.nparams + nf + nr) :=
-        fun q => .var ((q.castAdd nf).castAdd nr)
-      let fds_a : Fin nf → Expr ζ₀ 0 (aux.containerSig.nparams + nf + nr) :=
-        fun f => .var ((Fin.natAdd aux.containerSig.nparams f).castAdd nr)
-      let recs_a : Fin nr → Expr ζ₀ 0 (aux.containerSig.nparams + nf + nr) :=
-        fun r => .var (Fin.natAdd (aux.containerSig.nparams + nf) r)
-      have hps_v : (fun q => m.atoms[γ_a]⟦ps_a q⟧) = vps_a := by
-        funext q; simp [γ_a, ps_a, Expr.denote, Fin.append_left]
-      have hfds_v : (fun f => m.atoms[γ_a]⟦fds_a f⟧) = (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧) := by
-        funext f; simp [γ_a, fds_a, Expr.denote, Fin.append_left, Fin.append_right]
-      have hrecs_v : (fun r => m.atoms[γ_a]⟦recs_a r⟧) = (fun r => ε₂[γ]⟦recFds (r.cast hAr.2)⟧) := by
-        funext r; simp [γ_a, recs_a, Expr.denote, Fin.append_right]
-      have hsub_v : (fun x => m.atoms[γ_a]⟦Fin.append ps_a fds_a x⟧) =
-          Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧) := by
-        funext x; cases x using Fin.addCases with
-        | left q =>
-          exact (congrArg (m.atoms[γ_a]⟦·⟧) (Fin.append_left ps_a fds_a q)).trans
-            ((congrFun hps_v q).trans (Fin.append_left vps_a _ q).symm)
-        | right f =>
-          exact (congrArg (m.atoms[γ_a]⟦·⟧) (Fin.append_right ps_a fds_a f)).trans
-            ((congrFun hfds_v f).trans (Fin.append_right vps_a (fun g => ε₂[γ]⟦fds (g.cast hAr.1)⟧) f).symm)
-      have hctor_rule := (hpub.rules (@Env.Prefix.refl ζ₀ E₀)
-        (by funext x; exact congrArg m.atoms ((Atom.functor 0).map_id_apply (X := ζ₀) x))).ctor
-        (γ := γ_a) (s := aux.sort) (c := c')
-        (ps₁ := ps_a) (ps₂ := ps_a) (fds₁ := fds_a) (fds₂ := fds_a) (recFds₁ := recs_a) (recFds₂ := recs_a)
-        (fun q => ⟨rfl, by
-          rw [hhd_id, ← Inductive.paramType_eq_get_subst, Expr.denote_subst, hps_v, Ctx.get_instL]
-          have h1 := congrFun hps_v q
-          rw [h1]; exact hvps_a q⟩)
-        (fun f => ⟨rfl, by
-          rw [hhd_id, Expr.denote_subst]
-          have hsub : (fun x => m.atoms[γ_a]⟦Fin.append ps_a
-              (fun prev : Fin f.val => fds_a (prev.castLE f.isLt.le)) x⟧) =
-              Fin.append vps_a (fun prev : Fin f.val => ε₂[γ]⟦fds ((prev.castLE f.isLt.le).cast hAr.1)⟧) := by
-            funext x; cases x using Fin.addCases <;>
-              simp [γ_a, ps_a, fds_a, Expr.denote, Fin.append_left, Fin.append_right]
-          rw [hsub, congrFun hfds_v f]
-          have hordR : Reachable (· = vps_a)
-              (Ctx.denote m.atoms ![] ((I_a.ctors aux.sort c').ordinaryTele{I.auxLevels a ls}))
-              (Fin.append vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧)) := by
-            rw [Ctx.instL_append] at hctx_a
-            exact reachable_of_semCtx_append hctx_a
-          have hmem := ((Realizes.denote.reachable_iff _).mp hordR).2 (Fin.natAdd aux.containerSig.nparams f) (Nat.le_add_right _ _)
-          have hproj : ((I_a.ctors aux.sort c').ordinaryTele{I.auxLevels a ls}).entry
-              (Nat.le_add_right _ _) (Fin.natAdd aux.containerSig.nparams f).isLt =
-              ((I_a.ctors aux.sort c').ordinary f).type{I.auxLevels a ls} := by
-            rw [← Ctx.entry_instL]
-            exact congrArg (InstLevel.inst (I.auxLevels a ls))
-              (Ctor.ordinaryTeleAux_entry (I_a.ctors aux.sort c') _ le_rfl f)
-          rw [hproj, Fin.append_right] at hmem
-          have harg : (fun x : Fin (aux.containerSig.nparams + f.val) =>
-              Fin.append vps_a (fun g => ε₂[γ]⟦fds (g.cast hAr.1)⟧)
-                (x.castLE (Nat.le_of_lt (Fin.natAdd aux.containerSig.nparams f).isLt))) =
-              Fin.append vps_a (fun prev : Fin f.val => ε₂[γ]⟦fds ((prev.castLE f.isLt.le).cast hAr.1)⟧) := by
-            funext x; cases x using Fin.addCases with
-            | left q =>
-              rw [show (q.castAdd f.val).castLE (Nat.le_of_lt (Fin.natAdd aux.containerSig.nparams f).isLt) =
-                  q.castAdd _ from Fin.ext rfl, Fin.append_left, Fin.append_left]
-            | right g =>
-              rw [show (Fin.natAdd aux.containerSig.nparams g).castLE
-                  (Nat.le_of_lt (Fin.natAdd aux.containerSig.nparams f).isLt) =
-                  Fin.natAdd aux.containerSig.nparams (g.castLE f.isLt.le) from Fin.ext rfl,
-                Fin.append_right, Fin.append_right]
-          exact (congrArg (fun δ => ε₂[γ]⟦fds (f.cast hAr.1)⟧ ∈
-            m.atoms[δ]⟦((I_a.ctors aux.sort c').ordinary f).type{I.auxLevels a ls}⟧) harg).mp hmem⟩)
-        (fun r => ⟨rfl, by
-          rw [hhd_id, congrFun hrecs_v r]
-          have hinst : ((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
-              ps_a (Fin.append ps_a fds_a) =
-              (((I_a.ctors aux.sort c').recursive r).instantiatedType I_a aux.head (I.auxLevels a ls)
-                (fun p => .var (p.castAdd nf)) Subst.id).subst (Fin.append ps_a fds_a) := by
-            symm
-            rw [RecField.instantiatedType_subst]
-            congr 1
-            funext p; simp [Fin.append_left]
-          change ε₂[γ]⟦recFds (r.cast hAr.2)⟧ ∈ m.atoms[γ_a]⟦((I_a.ctors aux.sort c').recursive r).instantiatedType
-              I_a aux.head (I.auxLevels a ls) ps_a (Fin.append ps_a fds_a)⟧
-          rw [hinst, Expr.denote_subst, hsub_v]
-          exact hrecs_a r⟩)
-      have hmem := hctor_rule.mem
-      rw [hhd_id] at hmem
-      simp only [Expr.denote, Ctor.targetIndex, Expr.denote_subst] at hmem
-      rw [hps_v, hfds_v, hrecs_v, hsub_v] at hmem
-      exact hmem
+      exact hpub.ctor_mem aux.sort c' vps_a (fun f => ε₂[γ]⟦fds (f.cast hAr.1)⟧)
+        (fun r => ε₂[γ]⟦recFds (r.cast hAr.2)⟧) hctx_a hrecs_a
     refine ⟨?_, ?_⟩
     · -- LHS = RHS by `hauxCtor_eq` + `nestedRecFn_aux_eq` + `Realizes.denotes_fold_subst` on `AuxCtor.iotaIH`
       simp only [Env.auxIotaLhs, Inductive.auxIotaRhs, Expr.denote, Expr.denote_apps]
       rw [hatoms_recr .here (.inr a) ls l _ _ _ _ _,
         nestedAtoms_recr_here m hE₀ hB S hvalid hposI, hauxCtor_eq, nestedRecFn_aux_eq]
       congr 1; funext f
-      simp only [Inductive.auxIotaIHs, AuxCtor.iotaIH]
-      let σF := Fin.append (Fin.append ps fds) recFds
-      have htele_eq : (((E₂.get η₂).block.auxSorts a).ctors c).instantiatedIhTele η₂ ls σF f =
-          Ctx.substN σF _ ((((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}).map pre.sigs) := by
-        rw [hblk₂]
-        simp only [AuxCtor.instantiatedIhTele, Inductive.map, AuxSort.map, AuxCtor.map]
-        rw [Ctx.map_instL, Ctx.map_instSelf]
-      rw [htele_eq]
-      have hσ_eq : (fun x => ε₂[γ]⟦σF x⟧) =
-          Fin.append (Fin.append (fun p => ε₂[γ]⟦ps p⟧) (fun f => ε₂[γ]⟦fds f⟧)) (fun r => ε₂[γ]⟦recFds r⟧) := by
-        funext x; cases x using Fin.addCases with
-        | left x0 => cases x0 using Fin.addCases <;> simp [σF, Fin.append_left, Fin.append_right]
-        | right r => simp [σF, Fin.append_right]
-      have hreal : Realizes ε₂ ![] (· = Fin.append (Fin.append (fun p => ε₂[γ]⟦ps p⟧) (fun f => ε₂[γ]⟦fds f⟧)) (fun r => ε₂[γ]⟦recFds r⟧))
-          ((((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}).map pre.sigs)
-          (Ctx.denote (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ![] (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls})) := by
-        have hden : Ctx.denote ε₂ ![] ((((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}).map pre.sigs) =
-            Ctx.denote (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ![] (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}) := by
-          have hns : (((((I₁.auxSorts a).ctors c).ihTele f).instSelf .here){ls}).Forall fun _ t => NoSelfRecr t := by
-            simp only [I₁, Inductive.map, AuxSort.map, AuxCtor.map]
-            rw [ctx_instSelf_liftSelf_step]
-            exact noSelfRecr_ctx_instL ls (noSelfRecr_ctx_of_noSelfCtorRecr (((I.auxSorts a).ctors c).ihTele_noSelf f))
-          have hgen : ∀ {a b : Nat} (Δ : Ctx (ζ₀.snoc (.inductive ι)) 0 a b),
-              (Δ.Forall fun _ t => NoSelfRecr t) →
-              Ctx.denote ε₂ ![] (Δ.map pre.sigs) = Ctx.denote (midAtoms m hE₀ hB S hvalid (hrecIdxNoHere := hrecIdxNoHere) (auxIdx := auxIdx) (haux := haux)) ![] Δ := by
-            intro a b Δ hD; induction hD with
-            | nil => rfl
-            | snoc _ ht ih =>
-              exact congrArg₂ Tele.snoc ih (funext fun δ => by
-                dsimp only
-                rw [Expr.denote_map pre.sigs hatoms, nestedAtoms_denote_eq_mid m hE₀ hB S hvalid ht])
-          exact hgen _ hns
-        rw [← hden]
-        exact Realizes.denote
-      symm
-      unfold Ctx.lam
-      refine Realizes.denotes_fold_subst hreal Expr.lam Aczel.lam (fun _ _ _ => rfl)
-        (fun _ _ _ h => Aczel.lam_congr h) σF γ _ rfl hσ_eq (fun vals _ => ?_)
-      simp only [Expr.denote, Expr.denote_wkN, Expr.denote_applyBound]
-      rw [hatoms_recr .here ((ι.auxCtors a c).ihTarget f) ls l _ _ _ _ _,
-        nestedAtoms_recr_here m hE₀ hB S hvalid hposI]
-      have hbase' : (fun i : Fin n => Fin.append γ vals (i.castAdd _)) = γ :=
-        funext fun i => Fin.append_left γ vals i
-      have hfld_val : ε₂[γ]⟦Fin.append fds recFds ((ι.auxCtors a c).ihFieldPos f)⟧ =
-          Fin.append (fun f => ε₂[γ]⟦fds f⟧) (fun r => ε₂[γ]⟦recFds r⟧) ((ι.auxCtors a c).ihFieldPos f) := by
-        cases (ι.auxCtors a c).ihFieldPos f using Fin.addCases <;> simp [Fin.append_left, Fin.append_right]
-      simp only [hbase', hfld_val, Fin.append_right]
-      congr 1
-      funext i
-      rw [hblk₂]
-      simp only [AuxCtor.instantiatedIhIndices, Inductive.map, AuxSort.map, AuxCtor.map,
-        Expr.denote_substLiftN_append]
-      have hidxMap : Expr.instSelf η₂ (Expr.mapHead ((Env.Prefix.sigs pre).toHeadRen.liftSelf (.inductive ι))
-          (((I₁.auxSorts a).ctors c).ihIndices f i)) =
-          ((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here).map pre.sigs :=
-        (Expr.map_instSelf pre.sigs .here _).symm
-      have hns : NoSelfRecr (((((I₁.auxSorts a).ctors c).ihIndices f i).instSelf .here){ls}) := by
-        simp only [I₁, Inductive.map, AuxSort.map, AuxCtor.map]
-        rw [Expr.instSelf_liftSelf_step]
-        exact noSelfRecr_instL ls (noSelfRecr_of_noSelfCtorRecr (((I.auxSorts a).ctors c).ihIndices_noSelf f i))
-      rw [hidxMap, ← Expr.map_instL, Expr.denote_map pre.sigs hatoms,
-        nestedAtoms_denote_eq_mid m hE₀ hB S hvalid hns]
-      dsimp only [σF] at hσ_eq
-      rw [hσ_eq]; rfl
+      exact nestedAtoms_rulesSound_pos_auxIotaIH m hE₀ hB S hvalid hposI pre hatoms a c f
     · -- Membership directly from `nestedRecFn_mem`
       simp only [Env.auxIotaLhs, Env.auxIotaType, Inductive.motiveResult, Expr.denote, Expr.denote_apps]
       rw [hatoms_recr .here (.inr a) ls l _ _ _ _ _, nestedAtoms_recr_here m hE₀ hB S hvalid hposI]

@@ -1,4 +1,5 @@
 import Layered.Terms.Push
+import SessionTheory.ListLemmas
 
 /-!
 # Universe Arguments of a Packed `Const` Cell
@@ -22,14 +23,6 @@ theorem mapM_option_forall₂ {α β : Type} (g : α → Option β) :
       Option.some.injEq] at h
     obtain ⟨y, hy, ys', hys', rfl⟩ := h
     exact .cons hy (mapM_option_forall₂ g xs ys' hys')
-
-theorem forall₂_getElem' {α β : Type} {R : α → β → Prop} :
-    ∀ {l1 : List α} {l2 : List β}, List.Forall₂ R l1 l2 →
-      ∀ (i : Nat) (h1 : i < l1.length) (h2 : i < l2.length), R l1[i] l2[i]
-  | _, _, .nil, _, h1, _ => absurd h1 (by simp)
-  | _, _, .cons hab _, 0, _, _ => hab
-  | _, _, .cons _ hrest, i + 1, h1, h2 =>
-    forall₂_getElem' hrest i (by simpa using h1) (by simpa using h2)
 
 theorem vec_push_val {α : Type} {v w : alloc.vec.Vec α} {x : α} (h : alloc.vec.Vec.push v x = Result.ok w) :
     w.val = v.val ++ [x] := by
@@ -76,14 +69,14 @@ theorem level_args_loop_spec {s : scope_backend.Storage} {off len : Usize} {ls :
   | 0, out, res, i, hk, hi, h => by
     unfold scope_backend.Storage.level_args_at_loop at h
     have hn : ¬ i < len := fun hlt => by have : i.val < len.val := hlt; omega
-    rw [if_neg hn] at h
+    rw [ite_eq_right hn] at h
     cases Result.ok_injective h
     have : ls.drop i.val = [] := List.drop_eq_nil_of_le (by omega)
     simp [this]
   | k + 1, out, res, i, hk, hi, h => by
     unfold scope_backend.Storage.level_args_at_loop at h
-    have hlt : i < len := by show i.val < len.val; omega
-    rw [if_pos hlt] at h
+    have hlt : i < len := by change i.val < len.val; omega
+    rw [ite_eq_left hlt] at h
     simp only [lift, bind_ok] at h
     obtain ⟨x, hx, hB⟩ := bind_eq_ok h
     obtain ⟨out1, hout1, hC⟩ := bind_eq_ok hB
@@ -145,7 +138,7 @@ theorem const_universe_args_spec {s : scope_backend.Storage} {p : scope_backend.
       rw [← hf.length_eq, List.length_range, cast_usize_val]
     have hcell : ∀ j (hj : j < ls.length), arenaCell s.level_args (off.val + 1 + j) = some ls[j] := by
       intro j hj
-      have := forall₂_getElem' hf j (by rw [List.length_range]; rw [hlen, cast_usize_val] at hj; exact hj) hj
+      have := List.Forall₂.getElem hf j (by rw [List.length_range]; rw [hlen, cast_usize_val] at hj; exact hj) hj
       simpa [hoff] using this
     have hres := level_args_loop_spec hw hlb hlen hcell _ out sv 0#usize rfl (by simp) h
     rw [hres, smallvec_with_capacity_val hout]
@@ -228,7 +221,7 @@ private theorem level_args_loop_of_ok {s : scope_backend.Storage} {off len : Usi
     exact ⟨List.nil, by simp, by simp⟩
   | k + 1, i, out, res, rem, inRange, address, run => by
     unfold scope_backend.Storage.level_args_at_loop at run
-    have more : i < len := by show i.val < len.val; omega
+    have more : i < len := by change i.val < len.val; omega
     simp only [more, ite_true, lift, bind_ok] at run
     obtain ⟨x, read, run⟩ := bind_eq_ok run
     obtain ⟨out1, push, run⟩ := bind_eq_ok run

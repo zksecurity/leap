@@ -10,8 +10,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 source "$repo/bench/lean-version.sh"
 scratch=${SCRATCH:-$HOME/code/leap-scratch}
-leap=$repo/elab/target/release/leap-elab
-name=$(cd "$repo" && python3 -B bench/remote/leapmeta-key.py dir HEAD)
+leap=$repo/leap/target/release/leap-elab
+name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
 [[ $name =~ ^[0-9a-f]{64}$ ]] || { echo "leapmeta-key.py dir HEAD: not a set name: $name" >&2; exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -33,6 +33,12 @@ unset LEAN_PATH LEAP_LEAN_PATH
 python3 -c 'import json, sys; sys.exit(0 if [p["name"] for p in json.load(open("lake-manifest.json"))["packages"]] == ["dep"] else 1)' \
   || { cat lake-manifest.json "$work/update.log" >&2; echo "leap-build smoke: lake update wrote no manifest of dep" >&2; exit 1; }
 (exec -a leap "$leap" build Dep smoke) || { echo "leap-build smoke: leap build failed" >&2; exit 1; }
+# The first importer sees Dep in a build lane, the next in a packed image. Both
+# must use the same native code, including the specialization of SMap.find?.
+libs=$HOME/.cache/leap/native/precompiled
+find "$libs" -name '*.so' | sort > "$work/first-libs"
+grep -qv '\.exports\.so$' "$work/first-libs"
+grep -q '\.exports\.so$' "$work/first-libs"
 out=$( (exec -a leap "$leap" exe smoke) 2> "$work/exe.log" ) || { cat "$work/exe.log" >&2; echo "leap-build smoke: leap exe smoke failed" >&2; exit 1; }
 # The build before built every module the program takes, over the dependency set the program's build finds.
 ! grep -q "Built" "$work/exe.log" || { cat "$work/exe.log" >&2; echo "leap-build smoke: leap exe smoke rebuilt modules leap build had built" >&2; exit 1; }
@@ -57,4 +63,17 @@ built=$(grep -o "Built [A-Za-z.]*" "$work/top.log" | sort -u | tr '\n' ' ')
 ! (exec -a leap "$leap" check-test) || { echo "leap-build smoke: leap check-test found a test driver of top" >&2; exit 1; }
 err=$( (exec -a leap "$leap" test) 2>&1 ) && { echo "leap-build smoke: leap test passed without a test driver" >&2; exit 1; }
 [ "$err" = "error: top: no test driver configured" ] || { echo "leap-build smoke: leap test without a test driver said '$err'" >&2; exit 1; }
+cd "$work/root"
+printf '\n#guard Dep.lookup Lean.SMap.empty 1 == 0\n' >> Root.lean
+(exec -a leap "$leap" build Root) > "$work/packed.log" 2>&1 || { cat "$work/packed.log" >&2; exit 1; }
+grep -q 'Built Root ' "$work/packed.log" || { cat "$work/packed.log" >&2; exit 1; }
+find "$libs" -name '*.so' | sort > "$work/packed-libs"
+diff -u "$work/first-libs" "$work/packed-libs"
+# Changing the exported implementation must invalidate the module library.
+sed -i 's/getD 0/getD 3/' "$work/dep/Dep.lean"
+sed -i 's/empty 1 == 0/empty 1 == 3/' Root.lean
+(exec -a leap "$leap" build Root) > "$work/changed.log" 2>&1 || { cat "$work/changed.log" >&2; exit 1; }
+grep -q 'Built Dep ' "$work/changed.log" || { cat "$work/changed.log" >&2; exit 1; }
+find "$libs" -name '*.so' ! -name '*.exports.so' | sort > "$work/changed-libs"
+[ -n "$(comm -13 "$work/first-libs" "$work/changed-libs")" ] || { echo "leap-build smoke: reused stale native code" >&2; exit 1; }
 echo "leap-build smoke: pass"

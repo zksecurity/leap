@@ -107,62 +107,194 @@ theorem rename_apps {m n k : Nat} (ρ : Ren m n) (f : Expr ζ₀ ℓ m) (args : 
   rw [← Expr.subst_vars, Expr.subst_apps]
   simp only [Expr.subst_vars]
 
+private theorem recrSubst_rename {m n : Nat} {s : ι.SortIdx} (ρ : Ren m n)
+    (ps : Fin ι.nparams → Expr ζ₀ ℓ m) (ms : ι.SortIdx → Expr ζ₀ ℓ m)
+    (mins : (t : ι.SortIdx) → Fin (ι.allNctors t) → Expr ζ₀ ℓ m)
+    (is : Fin (ι.allNindices s) → Expr ζ₀ ℓ m) (maj : Expr ζ₀ ℓ m) :
+    Inductive.recrSubst (fun p => (ps p).rename ρ) (fun t => (ms t).rename ρ)
+        (fun t c => (mins t c).rename ρ) (fun i => (is i).rename ρ) (maj.rename ρ) =
+      fun j => (Inductive.recrSubst ps ms mins is maj j).rename ρ := by
+  have mapped := Inductive.recrSubst_comp
+    (ps₁ := ps) (ms₁ := ms) (mins₁ := mins) (is₁ := is) (maj₁ := maj) (fun v => Expr.var (ρ v))
+  simp only [Expr.subst_vars] at mapped
+  refine mapped.symm.trans ?_
+  funext j
+  exact Expr.subst_vars ρ (Inductive.recrSubst ps ms mins is maj j)
+
 theorem slotInterp_rename {m n : Nat} (ρ : Ren m n) (e : Expr (ζ₀.snoc (.inductive ι)) ℓ' m) :
-    slotInterp lv sl (e.rename ρ) = (slotInterp lv sl e).rename (slotRen N ρ) := by
-  induction e generalizing n with
-  | var v => simp [slotInterp, slotRen_natAdd]
-  | sort u => simp [slotInterp]
-  | const η us =>
-    cases η with
-    | there η => simp [slotInterp]
-  | ind η s us ps is ihps ihis =>
-    cases η with
-    | here =>
-      simp only [Expr.rename, slotInterp, rename_apps, wkN_rename_slotRen, ihps, ihis]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i <;> simp
-    | there η => simp [slotInterp, ihps, ihis]
-  | ctor η s c us ps fds recFds ihps ihf ihr =>
-    cases η with
-    | here =>
-      simp only [Expr.rename, slotInterp, rename_apps, wkN_rename_slotRen, ihps, ihf, ihr]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i
-      · simp
-      · refine Fin.addCases (fun f => ?_) (fun r => ?_) j <;> simp
-    | there η => simp [slotInterp, ihps, ihf, ihr]
-  | recr η s us l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    cases η with
-    | here =>
-      simp only [Expr.rename, slotInterp, rename_apps, wkN_rename_slotRen, ihps, ihms, ihmins, ihis, ihmaj]
-      congr 1
-      have h := Inductive.recrSubst_comp (ps₁ := fun p => slotInterp lv sl (ps p))
-        (ms₁ := fun t => slotInterp lv sl (ms t)) (mins₁ := fun t c => slotInterp lv sl (mins t c))
-        (is₁ := fun i => slotInterp lv sl (is i)) (maj₁ := slotInterp lv sl maj)
-        (fun v => Expr.var (slotRen N ρ v))
-      simp only [Expr.subst_vars] at h
-      refine h.symm.trans ?_
-      funext i
-      simp [Subst.comp]
-    | there η => simp [slotInterp, ihps, ihms, ihmins, ihis, ihmaj]
-  | quot η l α r ihα ihr =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr]
-  | quotMk η l α r a ihα ihr iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, iha]
-  | quotLift η l₁ l₂ α r β f h a ihα ihr ihβ ihf ihh iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, ihβ, ihf, ihh, iha]
-  | quotInd η l α r β f a ihα ihr ihβ ihf iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, ihβ, ihf, iha]
-  | app f a ihf iha => simp [slotInterp, ihf, iha]
-  | lam t b iht ihb => simp [slotInterp, iht, ihb, slotRen_lift]
-  | forallE t b iht ihb => simp [slotInterp, iht, ihb, slotRen_lift]
-  | letE t v b iht ihv ihb => simp [slotInterp, iht, ihv, ihb, slotRen_lift]
+    slotInterp lv sl (e.rename ρ) = (slotInterp lv sl e).rename (slotRen N ρ) :=
+  match e with
+  | .var v => by
+    change Expr.var (Fin.natAdd N (ρ v)) = Expr.var (slotRen N ρ (Fin.natAdd N v))
+    exact congrArg Expr.var (slotRen_natAdd ρ v).symm
+  | .sort u => rfl
+  | .const (.there η) us => rfl
+  | .ind (.there η) s us ps is => by
+    change Expr.ind η s us{lv}
+      (fun p => slotInterp lv sl ((ps p).rename ρ))
+      (fun i => slotInterp lv sl ((is i).rename ρ)) =
+      Expr.ind η s us{lv}
+      (fun p => (slotInterp lv sl (ps p)).rename (slotRen N ρ))
+      (fun i => (slotInterp lv sl (is i)).rename (slotRen N ρ))
+    have h_ps := funext fun p => slotInterp_rename ρ (ps p)
+    have h_is := funext fun i => slotInterp_rename ρ (is i)
+    rw [h_ps, h_is]
+  | .ind .here s us ps is => by
+    change slotInterp lv sl ((Expr.ind .here s us ps is).rename ρ) =
+      (((sl (.fam s us{lv})).wkN m).apps (Fin.append (fun p => slotInterp lv sl (ps p)) (fun i => slotInterp lv sl (is i)))).rename (slotRen N ρ)
+    rw [rename_apps, wkN_rename_slotRen]
+    change ((sl (.fam s us{lv})).wkN n).apps (Fin.append
+      (fun p => slotInterp lv sl ((ps p).rename ρ))
+      (fun i => slotInterp lv sl ((is i).rename ρ))) =
+      ((sl (.fam s us{lv})).wkN n).apps
+      (fun i => ((Fin.append
+      (fun p => slotInterp lv sl (ps p))
+      (fun i => slotInterp lv sl (is i))) i).rename (slotRen N ρ))
+    have h_ps := funext fun p => slotInterp_rename ρ (ps p)
+    have h_is := funext fun i => slotInterp_rename ρ (is i)
+    rw [h_ps, h_is]
+    congr 1
+    funext j
+    refine Fin.addCases (fun p => ?_) (fun i => ?_) j
+    · rw [Fin.append_left, Fin.append_left]
+    · rw [Fin.append_right, Fin.append_right]
+  | .ctor (.there η) s c us ps fds recFds => by
+    change Expr.ctor η s c us{lv}
+      (fun p => slotInterp lv sl ((ps p).rename ρ))
+      (fun f => slotInterp lv sl ((fds f).rename ρ))
+      (fun r => slotInterp lv sl ((recFds r).rename ρ)) =
+      Expr.ctor η s c us{lv}
+      (fun p => (slotInterp lv sl (ps p)).rename (slotRen N ρ))
+      (fun f => (slotInterp lv sl (fds f)).rename (slotRen N ρ))
+      (fun r => (slotInterp lv sl (recFds r)).rename (slotRen N ρ))
+    have h_ps := funext fun p => slotInterp_rename ρ (ps p)
+    have h_fds := funext fun f => slotInterp_rename ρ (fds f)
+    have h_recFds := funext fun r => slotInterp_rename ρ (recFds r)
+    rw [h_ps, h_fds, h_recFds]
+  | .ctor .here s c us ps fds recFds => by
+    change slotInterp lv sl ((Expr.ctor .here s c us ps fds recFds).rename ρ) =
+      (((sl (.ctor s c us{lv})).wkN m).apps (Fin.append (fun p => slotInterp lv sl (ps p))
+        (Fin.append (fun f => slotInterp lv sl (fds f)) (fun r => slotInterp lv sl (recFds r))))).rename (slotRen N ρ)
+    rw [rename_apps, wkN_rename_slotRen]
+    change ((sl (.ctor s c us{lv})).wkN n).apps (Fin.append
+      (fun p => slotInterp lv sl ((ps p).rename ρ)) (Fin.append
+      (fun f => slotInterp lv sl ((fds f).rename ρ))
+      (fun r => slotInterp lv sl ((recFds r).rename ρ)))) =
+      ((sl (.ctor s c us{lv})).wkN n).apps
+      (fun i => ((Fin.append
+      (fun p => slotInterp lv sl (ps p)) (Fin.append
+      (fun f => slotInterp lv sl (fds f))
+      (fun r => slotInterp lv sl (recFds r)))) i).rename (slotRen N ρ))
+    have h_ps := funext fun p => slotInterp_rename ρ (ps p)
+    have h_fds := funext fun f => slotInterp_rename ρ (fds f)
+    have h_recFds := funext fun r => slotInterp_rename ρ (recFds r)
+    rw [h_ps, h_fds, h_recFds]
+    congr 1
+    funext j
+    refine Fin.addCases (fun p => ?_) (fun i => ?_) j
+    · rw [Fin.append_left, Fin.append_left]
+    · rw [Fin.append_right, Fin.append_right]
+      refine Fin.addCases (fun f => ?_) (fun r => ?_) i
+      · rw [Fin.append_left, Fin.append_left]
+      · rw [Fin.append_right, Fin.append_right]
+  | .recr (.there η) s us l ps ms mins is maj => by
+    change Expr.recr η s us{lv} l{lv}
+      (fun p => slotInterp lv sl ((ps p).rename ρ))
+      (fun t => slotInterp lv sl ((ms t).rename ρ)) (fun t c => slotInterp lv sl ((mins t c).rename ρ))
+      (fun i => slotInterp lv sl ((is i).rename ρ)) (slotInterp lv sl (maj.rename ρ)) =
+      Expr.recr η s us{lv} l{lv}
+      (fun p => (slotInterp lv sl (ps p)).rename (slotRen N ρ))
+      (fun t => (slotInterp lv sl (ms t)).rename (slotRen N ρ)) (fun t c => (slotInterp lv sl (mins t c)).rename (slotRen N ρ))
+      (fun i => (slotInterp lv sl (is i)).rename (slotRen N ρ)) ((slotInterp lv sl maj).rename (slotRen N ρ))
+    have h_ps := funext fun p => slotInterp_rename ρ (ps p)
+    have h_ms := funext fun t => slotInterp_rename ρ (ms t)
+    have h_mins := funext fun t => funext fun c => slotInterp_rename ρ (mins t c)
+    have h_is := funext fun i => slotInterp_rename ρ (is i)
+    have h_maj := slotInterp_rename ρ maj
+    rw [h_ps, h_ms, h_mins, h_is, h_maj]
+  | .recr .here s us l ps ms mins is maj => by
+    change slotInterp lv sl ((Expr.recr .here s us l ps ms mins is maj).rename ρ) =
+      (((sl (.recr s us{lv} l{lv})).wkN m).apps (Inductive.recrSubst (fun p => slotInterp lv sl (ps p))
+        (fun t => slotInterp lv sl (ms t)) (fun t c => slotInterp lv sl (mins t c))
+        (fun i => slotInterp lv sl (is i)) (slotInterp lv sl maj))).rename (slotRen N ρ)
+    rw [rename_apps, wkN_rename_slotRen]
+    change ((sl (.recr s us{lv} l{lv})).wkN n).apps (Inductive.recrSubst
+      (fun p => slotInterp lv sl ((ps p).rename ρ))
+      (fun t => slotInterp lv sl ((ms t).rename ρ)) (fun t c => slotInterp lv sl ((mins t c).rename ρ))
+      (fun i => slotInterp lv sl ((is i).rename ρ)) (slotInterp lv sl (maj.rename ρ))) =
+      ((sl (.recr s us{lv} l{lv})).wkN n).apps
+      (fun i => ((Inductive.recrSubst
+      (fun p => slotInterp lv sl (ps p))
+      (fun t => slotInterp lv sl (ms t)) (fun t c => slotInterp lv sl (mins t c))
+      (fun i => slotInterp lv sl (is i)) (slotInterp lv sl maj)) i).rename (slotRen N ρ))
+    have h_ps := funext fun p => slotInterp_rename ρ (ps p)
+    have h_ms := funext fun t => slotInterp_rename ρ (ms t)
+    have h_mins := funext fun t => funext fun c => slotInterp_rename ρ (mins t c)
+    have h_is := funext fun i => slotInterp_rename ρ (is i)
+    have h_maj := slotInterp_rename ρ maj
+    rw [h_ps, h_ms, h_mins, h_is, h_maj]
+    congr 1
+    exact recrSubst_rename (slotRen N ρ) (fun p => slotInterp lv sl (ps p))
+      (fun t => slotInterp lv sl (ms t)) (fun t c => slotInterp lv sl (mins t c))
+      (fun i => slotInterp lv sl (is i)) (slotInterp lv sl maj)
+  | .quot (.there η) l α r => by
+    change Expr.quot η l{lv} (slotInterp lv sl (α.rename ρ)) (slotInterp lv sl (r.rename ρ)) =
+      Expr.quot η l{lv} ((slotInterp lv sl α).rename (slotRen N ρ)) ((slotInterp lv sl r).rename (slotRen N ρ))
+    have h_α := slotInterp_rename ρ α
+    have h_r := slotInterp_rename ρ r
+    rw [h_α, h_r]
+  | .quotMk (.there η) l α r a => by
+    change Expr.quotMk η l{lv} (slotInterp lv sl (α.rename ρ)) (slotInterp lv sl (r.rename ρ)) (slotInterp lv sl (a.rename ρ)) =
+      Expr.quotMk η l{lv} ((slotInterp lv sl α).rename (slotRen N ρ)) ((slotInterp lv sl r).rename (slotRen N ρ)) ((slotInterp lv sl a).rename (slotRen N ρ))
+    have h_α := slotInterp_rename ρ α
+    have h_r := slotInterp_rename ρ r
+    have h_a := slotInterp_rename ρ a
+    rw [h_α, h_r, h_a]
+  | .quotLift (.there η) l₁ l₂ α r β f h a => by
+    change Expr.quotLift η l₁{lv} l₂{lv} (slotInterp lv sl (α.rename ρ)) (slotInterp lv sl (r.rename ρ)) (slotInterp lv sl (β.rename ρ)) (slotInterp lv sl (f.rename ρ)) (slotInterp lv sl (h.rename ρ)) (slotInterp lv sl (a.rename ρ)) =
+      Expr.quotLift η l₁{lv} l₂{lv} ((slotInterp lv sl α).rename (slotRen N ρ)) ((slotInterp lv sl r).rename (slotRen N ρ)) ((slotInterp lv sl β).rename (slotRen N ρ)) ((slotInterp lv sl f).rename (slotRen N ρ)) ((slotInterp lv sl h).rename (slotRen N ρ)) ((slotInterp lv sl a).rename (slotRen N ρ))
+    have h_α := slotInterp_rename ρ α
+    have h_r := slotInterp_rename ρ r
+    have h_β := slotInterp_rename ρ β
+    have h_f := slotInterp_rename ρ f
+    have h_h := slotInterp_rename ρ h
+    have h_a := slotInterp_rename ρ a
+    rw [h_α, h_r, h_β, h_f, h_h, h_a]
+  | .quotInd (.there η) l α r β f a => by
+    change Expr.quotInd η l{lv} (slotInterp lv sl (α.rename ρ)) (slotInterp lv sl (r.rename ρ)) (slotInterp lv sl (β.rename ρ)) (slotInterp lv sl (f.rename ρ)) (slotInterp lv sl (a.rename ρ)) =
+      Expr.quotInd η l{lv} ((slotInterp lv sl α).rename (slotRen N ρ)) ((slotInterp lv sl r).rename (slotRen N ρ)) ((slotInterp lv sl β).rename (slotRen N ρ)) ((slotInterp lv sl f).rename (slotRen N ρ)) ((slotInterp lv sl a).rename (slotRen N ρ))
+    have h_α := slotInterp_rename ρ α
+    have h_r := slotInterp_rename ρ r
+    have h_β := slotInterp_rename ρ β
+    have h_f := slotInterp_rename ρ f
+    have h_a := slotInterp_rename ρ a
+    rw [h_α, h_r, h_β, h_f, h_a]
+  | .app f a => by
+    change Expr.app (slotInterp lv sl (f.rename ρ)) (slotInterp lv sl (a.rename ρ)) =
+      Expr.app ((slotInterp lv sl f).rename (slotRen N ρ)) ((slotInterp lv sl a).rename (slotRen N ρ))
+    have h_f := slotInterp_rename ρ f
+    have h_a := slotInterp_rename ρ a
+    rw [h_f, h_a]
+  | .lam t b => by
+    change Expr.lam (slotInterp lv sl (t.rename ρ)) (slotInterp lv sl (b.rename ρ.lift)) =
+      Expr.lam ((slotInterp lv sl t).rename (slotRen N ρ)) ((slotInterp lv sl b).rename ((slotRen N ρ).lift))
+    have h_t := slotInterp_rename ρ t
+    have h_b := (by simpa only [slotRen_lift ρ] using slotInterp_rename ρ.lift b)
+    rw [h_t, h_b]
+  | .forallE t b => by
+    change Expr.forallE (slotInterp lv sl (t.rename ρ)) (slotInterp lv sl (b.rename ρ.lift)) =
+      Expr.forallE ((slotInterp lv sl t).rename (slotRen N ρ)) ((slotInterp lv sl b).rename ((slotRen N ρ).lift))
+    have h_t := slotInterp_rename ρ t
+    have h_b := (by simpa only [slotRen_lift ρ] using slotInterp_rename ρ.lift b)
+    rw [h_t, h_b]
+  | .letE t v b => by
+    change Expr.letE (slotInterp lv sl (t.rename ρ)) (slotInterp lv sl (v.rename ρ)) (slotInterp lv sl (b.rename ρ.lift)) =
+      Expr.letE ((slotInterp lv sl t).rename (slotRen N ρ)) ((slotInterp lv sl v).rename (slotRen N ρ)) ((slotInterp lv sl b).rename ((slotRen N ρ).lift))
+    have h_t := slotInterp_rename ρ t
+    have h_v := slotInterp_rename ρ v
+    have h_b := (by simpa only [slotRen_lift ρ] using slotInterp_rename ρ.lift b)
+    rw [h_t, h_v, h_b]
+termination_by structural e
 
 theorem slotRen_wkFrom {n : Nat} (cut : Nat) :
     slotRen N (Ren.wkFrom (n := n) cut) = Ren.wkFrom (N + cut) := by
@@ -201,8 +333,9 @@ theorem slotSubst_lift {m n : Nat} (σ : Subst (ζ₀.snoc (.inductive ι)) ℓ'
   · simp [h₁, show v.val < N + m by omega, Expr.wk, Expr.wkFrom, Ren.wkFrom, show v.val < N + n by omega]
   · by_cases h₂ : v.val < N + m
     · simp only [h₁, h₂, show v.val - N < m by omega, dite_true, dite_false, slotInterp_wk]
-    · simp only [h₁, h₂, show ¬ v.val - N < m by omega, dite_false, slotInterp]
-      congr 1
+    · simp only [h₁, h₂, show ¬ v.val - N < m by omega, dite_false]
+      change Expr.var (Fin.natAdd N (Fin.last n)) = Expr.var (Fin.last (N + n))
+      exact congrArg Expr.var (Fin.ext rfl)
 
 theorem wkN_subst_slotSubst (e : Expr ζ₀ ℓ N) {m n : Nat} (σ : Subst (ζ₀.snoc (.inductive ι)) ℓ' m n) :
     (e.wkN m).subst (slotSubst lv sl σ) = e.wkN n := by
@@ -214,102 +347,179 @@ theorem wkN_subst_slotSubst (e : Expr ζ₀ ℓ N) {m n : Nat} (σ : Subst (ζ�
 
 theorem slotInterp_subst {m n : Nat} (σ : Subst (ζ₀.snoc (.inductive ι)) ℓ' m n)
     (e : Expr (ζ₀.snoc (.inductive ι)) ℓ' m) :
-    slotInterp lv sl (e.subst σ) = (slotInterp lv sl e).subst (slotSubst lv sl σ) := by
-  induction e generalizing n with
-  | var v => simp [slotInterp, slotSubst_natAdd]
-  | sort u => simp [slotInterp]
-  | const η us =>
-    cases η with
-    | there η => simp [slotInterp]
-  | ind η s us ps is ihps ihis =>
-    cases η with
-    | here =>
-      simp only [Expr.subst, slotInterp, Expr.subst_apps, wkN_subst_slotSubst, ihps, ihis]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i <;> simp
-    | there η => simp [slotInterp, ihps, ihis]
-  | ctor η s c us ps fds recFds ihps ihf ihr =>
-    cases η with
-    | here =>
-      simp only [Expr.subst, slotInterp, Expr.subst_apps, wkN_subst_slotSubst, ihps, ihf, ihr]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i
-      · simp
-      · refine Fin.addCases (fun f => ?_) (fun r => ?_) j <;> simp
-    | there η => simp [slotInterp, ihps, ihf, ihr]
-  | recr η s us l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    cases η with
-    | here =>
-      simp only [Expr.subst, slotInterp, Expr.subst_apps, wkN_subst_slotSubst, ihps, ihms, ihmins, ihis,
-        ihmaj]
-      congr 1
-      have h := Inductive.recrSubst_comp (ps₁ := fun p => slotInterp lv sl (ps p))
-        (ms₁ := fun t => slotInterp lv sl (ms t)) (mins₁ := fun t c => slotInterp lv sl (mins t c))
-        (is₁ := fun i => slotInterp lv sl (is i)) (maj₁ := slotInterp lv sl maj) (slotSubst lv sl σ)
-      refine h.symm.trans ?_
-      funext i
-      simp [Subst.comp]
-    | there η => simp [slotInterp, ihps, ihms, ihmins, ihis, ihmaj]
-  | quot η l α r ihα ihr =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr]
-  | quotMk η l α r a ihα ihr iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, iha]
-  | quotLift η l₁ l₂ α r β f h a ihα ihr ihβ ihf ihh iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, ihβ, ihf, ihh, iha]
-  | quotInd η l α r β f a ihα ihr ihβ ihf iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, ihβ, ihf, iha]
-  | app f a ihf iha => simp [slotInterp, ihf, iha]
-  | lam t b iht ihb => simp [slotInterp, iht, ihb, slotSubst_lift]
-  | forallE t b iht ihb => simp [slotInterp, iht, ihb, slotSubst_lift]
-  | letE t v b iht ihv ihb => simp [slotInterp, iht, ihv, ihb, slotSubst_lift]
-
-@[simp] theorem fun_instL_instL {ℓ'' k : Nat} (lv' : Param ℓ'' → Level ℓ') (us : Fin k → Level ℓ'') :
-    us{lv'}{lv} = us{fun p => (lv' p){lv}} :=
-  funext fun i => Level.inst_inst lv' lv (us i)
-
-theorem slotInterp_instL {ℓ'' : Nat} (lv' : Param ℓ'' → Level ℓ') {n : Nat}
-    (e : Expr (ζ₀.snoc (.inductive ι)) ℓ'' n) :
-    slotInterp lv sl (e{lv'}) = slotInterp (fun p => (lv' p){lv}) sl e := by
-  induction e with
-  | var v => rfl
-  | sort u => simp [slotInterp]
-  | const η us =>
-    cases η with
-    | there η => simp [slotInterp]
-  | ind η s us ps is ihps ihis =>
-    cases η with
-    | here => simp [slotInterp, ihps, ihis]
-    | there η => simp [slotInterp, ihps, ihis]
-  | ctor η s c us ps fds recFds ihps ihf ihr =>
-    cases η with
-    | here => simp [slotInterp, ihps, ihf, ihr]
-    | there η => simp [slotInterp, ihps, ihf, ihr]
-  | recr η s us l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    cases η with
-    | here => simp [slotInterp, ihps, ihms, ihmins, ihis, ihmaj]
-    | there η => simp [slotInterp, ihps, ihms, ihmins, ihis, ihmaj]
-  | quot η l α r ihα ihr =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr]
-  | quotMk η l α r a ihα ihr iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, iha]
-  | quotLift η l₁ l₂ α r β f h a ihα ihr ihβ ihf ihh iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, ihβ, ihf, ihh, iha]
-  | quotInd η l α r β f a ihα ihr ihβ ihf iha =>
-    cases η with
-    | there η => simp [slotInterp, ihα, ihr, ihβ, ihf, iha]
-  | app f a ihf iha => simp [slotInterp, ihf, iha]
-  | lam t b iht ihb => simp [slotInterp, iht, ihb]
-  | forallE t b iht ihb => simp [slotInterp, iht, ihb]
-  | letE t v b iht ihv ihb => simp [slotInterp, iht, ihv, ihb]
+    slotInterp lv sl (e.subst σ) = (slotInterp lv sl e).subst (slotSubst lv sl σ) :=
+  match e with
+  | .var v => (slotSubst_natAdd lv sl σ v).symm
+  | .sort u => rfl
+  | .const (.there η) us => rfl
+  | .ind (.there η) s us ps is => by
+    change Expr.ind η s us{lv}
+      (fun p => slotInterp lv sl ((ps p).subst σ))
+      (fun i => slotInterp lv sl ((is i).subst σ)) =
+      Expr.ind η s us{lv}
+      (fun p => (slotInterp lv sl (ps p)).subst (slotSubst lv sl σ))
+      (fun i => (slotInterp lv sl (is i)).subst (slotSubst lv sl σ))
+    have h_ps := funext fun p => slotInterp_subst σ (ps p)
+    have h_is := funext fun i => slotInterp_subst σ (is i)
+    rw [h_ps, h_is]
+  | .ind .here s us ps is => by
+    change slotInterp lv sl ((Expr.ind .here s us ps is).subst σ) =
+      (((sl (.fam s us{lv})).wkN m).apps (Fin.append (fun p => slotInterp lv sl (ps p)) (fun i => slotInterp lv sl (is i)))).subst (slotSubst lv sl σ)
+    rw [Expr.subst_apps, wkN_subst_slotSubst]
+    change ((sl (.fam s us{lv})).wkN n).apps (Fin.append
+      (fun p => slotInterp lv sl ((ps p).subst σ))
+      (fun i => slotInterp lv sl ((is i).subst σ))) =
+      ((sl (.fam s us{lv})).wkN n).apps
+      (fun i => ((Fin.append
+      (fun p => slotInterp lv sl (ps p))
+      (fun i => slotInterp lv sl (is i))) i).subst (slotSubst lv sl σ))
+    have h_ps := funext fun p => slotInterp_subst σ (ps p)
+    have h_is := funext fun i => slotInterp_subst σ (is i)
+    rw [h_ps, h_is]
+    congr 1
+    funext j
+    refine Fin.addCases (fun p => ?_) (fun i => ?_) j
+    · rw [Fin.append_left, Fin.append_left]
+    · rw [Fin.append_right, Fin.append_right]
+  | .ctor (.there η) s c us ps fds recFds => by
+    change Expr.ctor η s c us{lv}
+      (fun p => slotInterp lv sl ((ps p).subst σ))
+      (fun f => slotInterp lv sl ((fds f).subst σ))
+      (fun r => slotInterp lv sl ((recFds r).subst σ)) =
+      Expr.ctor η s c us{lv}
+      (fun p => (slotInterp lv sl (ps p)).subst (slotSubst lv sl σ))
+      (fun f => (slotInterp lv sl (fds f)).subst (slotSubst lv sl σ))
+      (fun r => (slotInterp lv sl (recFds r)).subst (slotSubst lv sl σ))
+    have h_ps := funext fun p => slotInterp_subst σ (ps p)
+    have h_fds := funext fun f => slotInterp_subst σ (fds f)
+    have h_recFds := funext fun r => slotInterp_subst σ (recFds r)
+    rw [h_ps, h_fds, h_recFds]
+  | .ctor .here s c us ps fds recFds => by
+    change slotInterp lv sl ((Expr.ctor .here s c us ps fds recFds).subst σ) =
+      (((sl (.ctor s c us{lv})).wkN m).apps (Fin.append (fun p => slotInterp lv sl (ps p))
+        (Fin.append (fun f => slotInterp lv sl (fds f)) (fun r => slotInterp lv sl (recFds r))))).subst (slotSubst lv sl σ)
+    rw [Expr.subst_apps, wkN_subst_slotSubst]
+    change ((sl (.ctor s c us{lv})).wkN n).apps (Fin.append
+      (fun p => slotInterp lv sl ((ps p).subst σ)) (Fin.append
+      (fun f => slotInterp lv sl ((fds f).subst σ))
+      (fun r => slotInterp lv sl ((recFds r).subst σ)))) =
+      ((sl (.ctor s c us{lv})).wkN n).apps
+      (fun i => ((Fin.append
+      (fun p => slotInterp lv sl (ps p)) (Fin.append
+      (fun f => slotInterp lv sl (fds f))
+      (fun r => slotInterp lv sl (recFds r)))) i).subst (slotSubst lv sl σ))
+    have h_ps := funext fun p => slotInterp_subst σ (ps p)
+    have h_fds := funext fun f => slotInterp_subst σ (fds f)
+    have h_recFds := funext fun r => slotInterp_subst σ (recFds r)
+    rw [h_ps, h_fds, h_recFds]
+    congr 1
+    funext j
+    refine Fin.addCases (fun p => ?_) (fun i => ?_) j
+    · rw [Fin.append_left, Fin.append_left]
+    · rw [Fin.append_right, Fin.append_right]
+      refine Fin.addCases (fun f => ?_) (fun r => ?_) i
+      · rw [Fin.append_left, Fin.append_left]
+      · rw [Fin.append_right, Fin.append_right]
+  | .recr (.there η) s us l ps ms mins is maj => by
+    change Expr.recr η s us{lv} l{lv}
+      (fun p => slotInterp lv sl ((ps p).subst σ))
+      (fun t => slotInterp lv sl ((ms t).subst σ)) (fun t c => slotInterp lv sl ((mins t c).subst σ))
+      (fun i => slotInterp lv sl ((is i).subst σ)) (slotInterp lv sl (maj.subst σ)) =
+      Expr.recr η s us{lv} l{lv}
+      (fun p => (slotInterp lv sl (ps p)).subst (slotSubst lv sl σ))
+      (fun t => (slotInterp lv sl (ms t)).subst (slotSubst lv sl σ)) (fun t c => (slotInterp lv sl (mins t c)).subst (slotSubst lv sl σ))
+      (fun i => (slotInterp lv sl (is i)).subst (slotSubst lv sl σ)) ((slotInterp lv sl maj).subst (slotSubst lv sl σ))
+    have h_ps := funext fun p => slotInterp_subst σ (ps p)
+    have h_ms := funext fun t => slotInterp_subst σ (ms t)
+    have h_mins := funext fun t => funext fun c => slotInterp_subst σ (mins t c)
+    have h_is := funext fun i => slotInterp_subst σ (is i)
+    have h_maj := slotInterp_subst σ maj
+    rw [h_ps, h_ms, h_mins, h_is, h_maj]
+  | .recr .here s us l ps ms mins is maj => by
+    change slotInterp lv sl ((Expr.recr .here s us l ps ms mins is maj).subst σ) =
+      (((sl (.recr s us{lv} l{lv})).wkN m).apps (Inductive.recrSubst (fun p => slotInterp lv sl (ps p))
+        (fun t => slotInterp lv sl (ms t)) (fun t c => slotInterp lv sl (mins t c))
+        (fun i => slotInterp lv sl (is i)) (slotInterp lv sl maj))).subst (slotSubst lv sl σ)
+    rw [Expr.subst_apps, wkN_subst_slotSubst]
+    change ((sl (.recr s us{lv} l{lv})).wkN n).apps (Inductive.recrSubst
+      (fun p => slotInterp lv sl ((ps p).subst σ))
+      (fun t => slotInterp lv sl ((ms t).subst σ)) (fun t c => slotInterp lv sl ((mins t c).subst σ))
+      (fun i => slotInterp lv sl ((is i).subst σ)) (slotInterp lv sl (maj.subst σ))) =
+      ((sl (.recr s us{lv} l{lv})).wkN n).apps
+      (fun i => ((Inductive.recrSubst
+      (fun p => slotInterp lv sl (ps p))
+      (fun t => slotInterp lv sl (ms t)) (fun t c => slotInterp lv sl (mins t c))
+      (fun i => slotInterp lv sl (is i)) (slotInterp lv sl maj)) i).subst (slotSubst lv sl σ))
+    have h_ps := funext fun p => slotInterp_subst σ (ps p)
+    have h_ms := funext fun t => slotInterp_subst σ (ms t)
+    have h_mins := funext fun t => funext fun c => slotInterp_subst σ (mins t c)
+    have h_is := funext fun i => slotInterp_subst σ (is i)
+    have h_maj := slotInterp_subst σ maj
+    rw [h_ps, h_ms, h_mins, h_is, h_maj]
+    congr 1
+    have mapped := Inductive.recrSubst_comp (ps₁ := fun p => slotInterp lv sl (ps p))
+      (ms₁ := fun t => slotInterp lv sl (ms t)) (mins₁ := fun t c => slotInterp lv sl (mins t c))
+      (is₁ := fun i => slotInterp lv sl (is i)) (maj₁ := slotInterp lv sl maj)
+      (slotSubst lv sl σ)
+    exact mapped.symm
+  | .quot (.there η) l α r => by
+    change Expr.quot η l{lv} (slotInterp lv sl (α.subst σ)) (slotInterp lv sl (r.subst σ)) =
+      Expr.quot η l{lv} ((slotInterp lv sl α).subst (slotSubst lv sl σ)) ((slotInterp lv sl r).subst (slotSubst lv sl σ))
+    have h_α := slotInterp_subst σ α
+    have h_r := slotInterp_subst σ r
+    rw [h_α, h_r]
+  | .quotMk (.there η) l α r a => by
+    change Expr.quotMk η l{lv} (slotInterp lv sl (α.subst σ)) (slotInterp lv sl (r.subst σ)) (slotInterp lv sl (a.subst σ)) =
+      Expr.quotMk η l{lv} ((slotInterp lv sl α).subst (slotSubst lv sl σ)) ((slotInterp lv sl r).subst (slotSubst lv sl σ)) ((slotInterp lv sl a).subst (slotSubst lv sl σ))
+    have h_α := slotInterp_subst σ α
+    have h_r := slotInterp_subst σ r
+    have h_a := slotInterp_subst σ a
+    rw [h_α, h_r, h_a]
+  | .quotLift (.there η) l₁ l₂ α r β f h a => by
+    change Expr.quotLift η l₁{lv} l₂{lv} (slotInterp lv sl (α.subst σ)) (slotInterp lv sl (r.subst σ)) (slotInterp lv sl (β.subst σ)) (slotInterp lv sl (f.subst σ)) (slotInterp lv sl (h.subst σ)) (slotInterp lv sl (a.subst σ)) =
+      Expr.quotLift η l₁{lv} l₂{lv} ((slotInterp lv sl α).subst (slotSubst lv sl σ)) ((slotInterp lv sl r).subst (slotSubst lv sl σ)) ((slotInterp lv sl β).subst (slotSubst lv sl σ)) ((slotInterp lv sl f).subst (slotSubst lv sl σ)) ((slotInterp lv sl h).subst (slotSubst lv sl σ)) ((slotInterp lv sl a).subst (slotSubst lv sl σ))
+    have h_α := slotInterp_subst σ α
+    have h_r := slotInterp_subst σ r
+    have h_β := slotInterp_subst σ β
+    have h_f := slotInterp_subst σ f
+    have h_h := slotInterp_subst σ h
+    have h_a := slotInterp_subst σ a
+    rw [h_α, h_r, h_β, h_f, h_h, h_a]
+  | .quotInd (.there η) l α r β f a => by
+    change Expr.quotInd η l{lv} (slotInterp lv sl (α.subst σ)) (slotInterp lv sl (r.subst σ)) (slotInterp lv sl (β.subst σ)) (slotInterp lv sl (f.subst σ)) (slotInterp lv sl (a.subst σ)) =
+      Expr.quotInd η l{lv} ((slotInterp lv sl α).subst (slotSubst lv sl σ)) ((slotInterp lv sl r).subst (slotSubst lv sl σ)) ((slotInterp lv sl β).subst (slotSubst lv sl σ)) ((slotInterp lv sl f).subst (slotSubst lv sl σ)) ((slotInterp lv sl a).subst (slotSubst lv sl σ))
+    have h_α := slotInterp_subst σ α
+    have h_r := slotInterp_subst σ r
+    have h_β := slotInterp_subst σ β
+    have h_f := slotInterp_subst σ f
+    have h_a := slotInterp_subst σ a
+    rw [h_α, h_r, h_β, h_f, h_a]
+  | .app f a => by
+    change Expr.app (slotInterp lv sl (f.subst σ)) (slotInterp lv sl (a.subst σ)) =
+      Expr.app ((slotInterp lv sl f).subst (slotSubst lv sl σ)) ((slotInterp lv sl a).subst (slotSubst lv sl σ))
+    have h_f := slotInterp_subst σ f
+    have h_a := slotInterp_subst σ a
+    rw [h_f, h_a]
+  | .lam t b => by
+    change Expr.lam (slotInterp lv sl (t.subst σ)) (slotInterp lv sl (b.subst σ.lift)) =
+      Expr.lam ((slotInterp lv sl t).subst (slotSubst lv sl σ)) ((slotInterp lv sl b).subst ((slotSubst lv sl σ).lift))
+    have h_t := slotInterp_subst σ t
+    have h_b := (by simpa only [slotSubst_lift lv sl σ] using slotInterp_subst σ.lift b)
+    rw [h_t, h_b]
+  | .forallE t b => by
+    change Expr.forallE (slotInterp lv sl (t.subst σ)) (slotInterp lv sl (b.subst σ.lift)) =
+      Expr.forallE ((slotInterp lv sl t).subst (slotSubst lv sl σ)) ((slotInterp lv sl b).subst ((slotSubst lv sl σ).lift))
+    have h_t := slotInterp_subst σ t
+    have h_b := (by simpa only [slotSubst_lift lv sl σ] using slotInterp_subst σ.lift b)
+    rw [h_t, h_b]
+  | .letE t v b => by
+    change Expr.letE (slotInterp lv sl (t.subst σ)) (slotInterp lv sl (v.subst σ)) (slotInterp lv sl (b.subst σ.lift)) =
+      Expr.letE ((slotInterp lv sl t).subst (slotSubst lv sl σ)) ((slotInterp lv sl v).subst (slotSubst lv sl σ)) ((slotInterp lv sl b).subst ((slotSubst lv sl σ).lift))
+    have h_t := slotInterp_subst σ t
+    have h_v := slotInterp_subst σ v
+    have h_b := (by simpa only [slotSubst_lift lv sl σ] using slotInterp_subst σ.lift b)
+    rw [h_t, h_v, h_b]
+termination_by structural e
 
 theorem natAddRen_lift {n : Nat} :
     Ren.lift (fun v : Var n => Fin.natAdd N v) = fun v : Var (n + 1) => Fin.natAdd N v := by
@@ -321,24 +531,107 @@ theorem natAddRen_lift {n : Nat} :
 /-- An older expression is read as itself, behind the slot context, at the instantiated levels. -/
 theorem slotInterp_map {n : Nat} (e : Expr ζ₀ ℓ' n) :
     slotInterp lv sl (e.map (.step .refl : ζ₀ ⟶ ζ₀.snoc (.inductive ι))) =
-      (e{lv}).rename (fun v => Fin.natAdd N v) := by
-  induction e with
-  | var v => rfl
-  | sort u => simp [slotInterp]
-  | const η us => simp [slotInterp, Head.map]
-  | ind η s us ps is ihps ihis => simp [slotInterp, Head.map, ihps, ihis]
-  | ctor η s c us ps fds recFds ihps ihf ihr => simp [slotInterp, Head.map, ihps, ihf, ihr]
-  | recr η s us l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    simp [slotInterp, Head.map, ihps, ihms, ihmins, ihis, ihmaj]
-  | quot η l α r ihα ihr => simp [slotInterp, Head.map, ihα, ihr]
-  | quotMk η l α r a ihα ihr iha => simp [slotInterp, Head.map, ihα, ihr, iha]
-  | quotLift η l₁ l₂ α r β f h a ihα ihr ihβ ihf ihh iha =>
-    simp [slotInterp, Head.map, ihα, ihr, ihβ, ihf, ihh, iha]
-  | quotInd η l α r β f a ihα ihr ihβ ihf iha => simp [slotInterp, Head.map, ihα, ihr, ihβ, ihf, iha]
-  | app f a ihf iha => simp [slotInterp, ihf, iha]
-  | lam t b iht ihb => simp [slotInterp, iht, ihb, natAddRen_lift]
-  | forallE t b iht ihb => simp [slotInterp, iht, ihb, natAddRen_lift]
-  | letE t v b iht ihv ihb => simp [slotInterp, iht, ihv, ihb, natAddRen_lift]
+      (e{lv}).rename (fun v => Fin.natAdd N v) :=
+  match e with
+  | .var v => rfl
+  | .sort u => rfl
+  | .const η us => rfl
+  | .ind η s us ps is => by
+    change Expr.ind η s us{lv}
+      (fun p => slotInterp lv sl ((ps p).map (.step .refl)))
+      (fun i => slotInterp lv sl ((is i).map (.step .refl))) =
+      Expr.ind η s us{lv}
+      (fun p => ((ps p){lv}).rename (fun v => Fin.natAdd N v))
+      (fun i => ((is i){lv}).rename (fun v => Fin.natAdd N v))
+    have h_ps := funext fun p => slotInterp_map (ps p)
+    have h_is := funext fun i => slotInterp_map (is i)
+    rw [h_ps, h_is]
+  | .ctor η s c us ps fds recFds => by
+    change Expr.ctor η s c us{lv}
+      (fun p => slotInterp lv sl ((ps p).map (.step .refl)))
+      (fun f => slotInterp lv sl ((fds f).map (.step .refl)))
+      (fun r => slotInterp lv sl ((recFds r).map (.step .refl))) =
+      Expr.ctor η s c us{lv}
+      (fun p => ((ps p){lv}).rename (fun v => Fin.natAdd N v))
+      (fun f => ((fds f){lv}).rename (fun v => Fin.natAdd N v))
+      (fun r => ((recFds r){lv}).rename (fun v => Fin.natAdd N v))
+    have h_ps := funext fun p => slotInterp_map (ps p)
+    have h_fds := funext fun f => slotInterp_map (fds f)
+    have h_recFds := funext fun r => slotInterp_map (recFds r)
+    rw [h_ps, h_fds, h_recFds]
+  | .recr η s us l ps ms mins is maj => by
+    change Expr.recr η s us{lv} l{lv}
+      (fun p => slotInterp lv sl ((ps p).map (.step .refl)))
+      (fun t => slotInterp lv sl ((ms t).map (.step .refl))) (fun t c => slotInterp lv sl ((mins t c).map (.step .refl)))
+      (fun i => slotInterp lv sl ((is i).map (.step .refl))) (slotInterp lv sl (maj.map (.step .refl))) =
+      Expr.recr η s us{lv} l{lv}
+      (fun p => ((ps p){lv}).rename (fun v => Fin.natAdd N v))
+      (fun t => ((ms t){lv}).rename (fun v => Fin.natAdd N v)) (fun t c => ((mins t c){lv}).rename (fun v => Fin.natAdd N v))
+      (fun i => ((is i){lv}).rename (fun v => Fin.natAdd N v)) ((maj{lv}).rename (fun v => Fin.natAdd N v))
+    have h_ps := funext fun p => slotInterp_map (ps p)
+    have h_ms := funext fun t => slotInterp_map (ms t)
+    have h_mins := funext fun t => funext fun c => slotInterp_map (mins t c)
+    have h_is := funext fun i => slotInterp_map (is i)
+    have h_maj := slotInterp_map maj
+    rw [h_ps, h_ms, h_mins, h_is, h_maj]
+  | .quot η l α r => by
+    change Expr.quot η l{lv} (slotInterp lv sl (α.map (.step .refl))) (slotInterp lv sl (r.map (.step .refl))) =
+      Expr.quot η l{lv} ((α{lv}).rename (fun v => Fin.natAdd N v)) ((r{lv}).rename (fun v => Fin.natAdd N v))
+    have h_α := slotInterp_map α
+    have h_r := slotInterp_map r
+    rw [h_α, h_r]
+  | .quotMk η l α r a => by
+    change Expr.quotMk η l{lv} (slotInterp lv sl (α.map (.step .refl))) (slotInterp lv sl (r.map (.step .refl))) (slotInterp lv sl (a.map (.step .refl))) =
+      Expr.quotMk η l{lv} ((α{lv}).rename (fun v => Fin.natAdd N v)) ((r{lv}).rename (fun v => Fin.natAdd N v)) ((a{lv}).rename (fun v => Fin.natAdd N v))
+    have h_α := slotInterp_map α
+    have h_r := slotInterp_map r
+    have h_a := slotInterp_map a
+    rw [h_α, h_r, h_a]
+  | .quotLift η l₁ l₂ α r β f h a => by
+    change Expr.quotLift η l₁{lv} l₂{lv} (slotInterp lv sl (α.map (.step .refl))) (slotInterp lv sl (r.map (.step .refl))) (slotInterp lv sl (β.map (.step .refl))) (slotInterp lv sl (f.map (.step .refl))) (slotInterp lv sl (h.map (.step .refl))) (slotInterp lv sl (a.map (.step .refl))) =
+      Expr.quotLift η l₁{lv} l₂{lv} ((α{lv}).rename (fun v => Fin.natAdd N v)) ((r{lv}).rename (fun v => Fin.natAdd N v)) ((β{lv}).rename (fun v => Fin.natAdd N v)) ((f{lv}).rename (fun v => Fin.natAdd N v)) ((h{lv}).rename (fun v => Fin.natAdd N v)) ((a{lv}).rename (fun v => Fin.natAdd N v))
+    have h_α := slotInterp_map α
+    have h_r := slotInterp_map r
+    have h_β := slotInterp_map β
+    have h_f := slotInterp_map f
+    have h_h := slotInterp_map h
+    have h_a := slotInterp_map a
+    rw [h_α, h_r, h_β, h_f, h_h, h_a]
+  | .quotInd η l α r β f a => by
+    change Expr.quotInd η l{lv} (slotInterp lv sl (α.map (.step .refl))) (slotInterp lv sl (r.map (.step .refl))) (slotInterp lv sl (β.map (.step .refl))) (slotInterp lv sl (f.map (.step .refl))) (slotInterp lv sl (a.map (.step .refl))) =
+      Expr.quotInd η l{lv} ((α{lv}).rename (fun v => Fin.natAdd N v)) ((r{lv}).rename (fun v => Fin.natAdd N v)) ((β{lv}).rename (fun v => Fin.natAdd N v)) ((f{lv}).rename (fun v => Fin.natAdd N v)) ((a{lv}).rename (fun v => Fin.natAdd N v))
+    have h_α := slotInterp_map α
+    have h_r := slotInterp_map r
+    have h_β := slotInterp_map β
+    have h_f := slotInterp_map f
+    have h_a := slotInterp_map a
+    rw [h_α, h_r, h_β, h_f, h_a]
+  | .app f a => by
+    change Expr.app (slotInterp lv sl (f.map (.step .refl))) (slotInterp lv sl (a.map (.step .refl))) =
+      Expr.app ((f{lv}).rename (fun v => Fin.natAdd N v)) ((a{lv}).rename (fun v => Fin.natAdd N v))
+    have h_f := slotInterp_map f
+    have h_a := slotInterp_map a
+    rw [h_f, h_a]
+  | .lam t b => by
+    change Expr.lam (slotInterp lv sl (t.map (.step .refl))) (slotInterp lv sl (b.map (.step .refl))) =
+      Expr.lam ((t{lv}).rename (fun v => Fin.natAdd N v)) ((b{lv}).rename (Ren.lift (fun v => Fin.natAdd N v)))
+    have h_t := slotInterp_map t
+    have h_b := (by simpa only [natAddRen_lift (N := N).symm] using slotInterp_map b)
+    rw [h_t, h_b]
+  | .forallE t b => by
+    change Expr.forallE (slotInterp lv sl (t.map (.step .refl))) (slotInterp lv sl (b.map (.step .refl))) =
+      Expr.forallE ((t{lv}).rename (fun v => Fin.natAdd N v)) ((b{lv}).rename (Ren.lift (fun v => Fin.natAdd N v)))
+    have h_t := slotInterp_map t
+    have h_b := (by simpa only [natAddRen_lift (N := N).symm] using slotInterp_map b)
+    rw [h_t, h_b]
+  | .letE t v b => by
+    change Expr.letE (slotInterp lv sl (t.map (.step .refl))) (slotInterp lv sl (v.map (.step .refl))) (slotInterp lv sl (b.map (.step .refl))) =
+      Expr.letE ((t{lv}).rename (fun v => Fin.natAdd N v)) ((v{lv}).rename (fun v => Fin.natAdd N v)) ((b{lv}).rename (Ren.lift (fun v => Fin.natAdd N v)))
+    have h_t := slotInterp_map t
+    have h_v := slotInterp_map v
+    have h_b := (by simpa only [natAddRen_lift (N := N).symm] using slotInterp_map b)
+    rw [h_t, h_v, h_b]
+termination_by structural e
 
 /-- A telescope of the extension, read behind the slot context. -/
 def slotInterpCtx : {a b : Nat} → Ctx (ζ₀.snoc (.inductive ι)) ℓ' a b → Ctx ζ₀ ℓ (N + a) (N + b)
@@ -348,13 +641,6 @@ def slotInterpCtx : {a b : Nat} → Ctx (ζ₀.snoc (.inductive ι)) ℓ' a b �
 theorem slotInterp_pi {a b : Nat} (Δ : Ctx (ζ₀.snoc (.inductive ι)) ℓ' a b)
     (B : Expr (ζ₀.snoc (.inductive ι)) ℓ' b) :
     slotInterp lv sl (Δ.pi B) = (slotInterpCtx lv sl Δ).pi (slotInterp lv sl B) := by
-  induction Δ with
-  | nil => simp [slotInterpCtx]
-  | snoc Δ t ih => exact (ih _).trans rfl
-
-theorem slotInterp_lam {a b : Nat} (Δ : Ctx (ζ₀.snoc (.inductive ι)) ℓ' a b)
-    (B : Expr (ζ₀.snoc (.inductive ι)) ℓ' b) :
-    slotInterp lv sl (Δ.lam B) = (slotInterpCtx lv sl Δ).lam (slotInterp lv sl B) := by
   induction Δ with
   | nil => simp [slotInterpCtx]
   | snoc Δ t ih => exact (ih _).trans rfl

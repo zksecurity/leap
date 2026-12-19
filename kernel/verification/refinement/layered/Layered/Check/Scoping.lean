@@ -136,13 +136,10 @@ theorem freeIn_substBlock {i : U32} {args : List RawTerm} :
 theorem freeIn_unannotates {un bin : List (Option U32)} {r r' : RawTerm} (h : Unannotates un bin r r') {i : U32}
     (hi : FreeIn i r') : FreeIn i r := by
   induction h with
-  | refl => exact hi
+  | done _ _ => exact hi
   | unary _ _ ih => exact .inr (ih hi)
   | binary _ _ ih => exact .inl (.inr (ih hi))
 
-#print axioms freeIn_bindRaw
-#print axioms freeIn_substBlock
-#print axioms freeBound_eq_zero_iff
 
 /-! ### Free locals of a term DAG and of its raw term -/
 
@@ -216,7 +213,6 @@ theorem freeBound_zero_iff_noFrees (hn : ∀ e, node e = nodes e.val) {e : U32} 
 
 end
 
-#print axioms freeBound_zero_iff_noFrees
 
 /-! ### Term DAG facts over a larger node arena -/
 
@@ -382,7 +378,6 @@ theorem CleanTerm.mono_nodes {W W' : World} {S_new : U32 → Bool} {F_ok : Nat �
 
 end
 
-#print axioms CleanTerm.mono_nodes
 
 /-! ### Cleanliness without new names -/
 
@@ -402,6 +397,33 @@ theorem noFrees_of_closed {en : nbe.Engine} {e : U32} (hc : TermClosed en.t e) :
   obtain ⟨raw, hr, h0⟩ := hc
   exact (freeBound_zero_iff_noFrees (fun _ => rfl) hr).mp h0
 
+private theorem noFree_of_raw {N : Nat → Option expr_ast.Node} {e : U32} {raw : RawTerm}
+    (den : RawTermDenotes N e raw) (closed : ∀ i, ¬ CTermFrees (fun u => N u.val) e i) :
+    Layered.Nbe.NoFree (fun u => N u.val) e := by
+  induction den with
+  | bound cell => exact .bound cell
+  | free cell => exact (closed _ (.free cell)).elim
+  | sort cell => exact .sort cell
+  | const cell => exact .const cell
+  | app cell _ _ ihF ihA =>
+    exact .app cell (ihF fun i h => closed i (.appL cell h)) (ihA fun i h => closed i (.appR cell h))
+  | lam cell _ _ ihD ihB =>
+    exact .lam cell (ihD fun i h => closed i (.lamDom cell h)) (ihB fun i h => closed i (.lamBody cell h))
+  | pi cell _ _ ihD ihB =>
+    exact .pi cell (ihD fun i h => closed i (.piDom cell h)) (ihB fun i h => closed i (.piBody cell h))
+  | letE cell _ _ _ ihT ihV ihB =>
+    exact .letE cell (ihT fun i h => closed i (.letTy cell h)) (ihV fun i h => closed i (.letVal cell h))
+      (ihB fun i h => closed i (.letBody cell h))
+  | proj cell _ ih => exact .proj cell (ih fun i h => closed i (.projRecv cell h))
+  | natLit cell => exact .nat cell
+  | strLit cell => exact .str cell
+
+/-- A closed term has no free locals in its physical expression tree. -/
+theorem TermClosed.noFree {t : term.Terms} {e : U32} (closed : TermClosed t e) :
+    Layered.Nbe.NoFree (fun u => termCell t.scope u.val) e := by
+  obtain ⟨raw, den, bound⟩ := closed
+  exact noFree_of_raw den ((freeBound_zero_iff_noFrees (fun _ => rfl) den).mp bound)
+
 /-- The world of an engine whose rows are closed is closed under its own rows without new names. -/
 theorem worldSubClosed_engine {en : nbe.Engine} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
     (hE : EnvOK en.t en.env ctx rows) : WorldSubClosed (engineWorld en) (engineWorld en) (fun _ => false) where
@@ -419,7 +441,7 @@ theorem worldSubClosed_engine {en : nbe.Engine} {ctx : synthetic.Context} {rows 
     exact cleanTerm_none_iff.mpr fun i hi => (noFrees_of_closed (hE.tyClosed n d' hr) i hi).elim
   decl_def_clean := fun n d val hints hd _ hk => by
     obtain ⟨d', hr, rfl⟩ := engineWorld_decl_some hE.table hd
-    exact cleanTerm_none_iff.mpr fun i hi => (noFrees_of_closed (hE.valueClosed n d' val hints hr hk) i hi).elim
+    exact cleanTerm_none_iff.mpr fun i hi => (noFrees_of_closed (hE.valueClosed n d' val hints hr hk).toTermClosed i hi).elim
   decl_rec_clean := fun n d np ni nm nmin rules k ind r hd hk hm => by
     obtain ⟨d', hr, rfl⟩ := engineWorld_decl_some hE.table hd
     exact cleanTerm_none_iff.mpr fun i hi =>
@@ -713,9 +735,5 @@ theorem cleanWorld_of_scoped {rows : U32 → Option env.Decl} {G : Ghost} {Δ : 
   obtain ⟨h1, h2⟩ := hk _ lid l hl rfl hF
   exact ⟨CleanVal.mono_free (fun i hi => hi.1) h1, fun e he => (h2 e he).mono_free (fun i hi => hi.1)⟩
 
-#print axioms worldSubClosed_engine
-#print axioms clean_out
-#print axioms cleanWorld_of_scoped
-#print axioms CleanTerm.of_same
 
 end Layered.Check

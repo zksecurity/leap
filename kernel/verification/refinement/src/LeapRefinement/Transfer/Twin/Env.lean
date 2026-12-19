@@ -239,7 +239,7 @@ theorem env.Environment.recursor_family_src {self : env.Environment} {n : U32} {
         simp only [d2, ↓reduceIte]
         exact (body_lift_ok h).1
       · replace h := (body_dite_neg d2).symm.trans h
-        simp only [d2, ↓reduceIte]
+        simp only [d2]
         obtain ⟨b1, c3, h⟩ := body_bind_lift_ok h
         rw [c3, bind_ok]
         by_cases d3 : (b1 != 101#u8) = true
@@ -247,7 +247,7 @@ theorem env.Environment.recursor_family_src {self : env.Environment} {n : U32} {
           simp only [d3, ↓reduceIte]
           exact (body_lift_ok h).1
         · replace h := (body_dite_neg d3).symm.trans h
-          simp only [d3, ↓reduceIte]
+          simp only [d3]
           obtain ⟨b2, c4, h⟩ := body_bind_lift_ok h
           rw [c4, bind_ok]
           by_cases d4 : (b2 != 99#u8) = true
@@ -255,7 +255,7 @@ theorem env.Environment.recursor_family_src {self : env.Environment} {n : U32} {
             simp only [d4, ↓reduceIte]
             exact (body_lift_ok h).1
           · replace h := (body_dite_neg d4).symm.trans h
-            simp only [d4, ↓reduceIte]
+            simp only [d4]
             obtain ⟨s1, c5, h⟩ := body_bind_lift_ok h
             rw [c5, bind_ok]
             cases s1 with
@@ -307,7 +307,7 @@ theorem env.Environment.taken_src {self : env.Environment} {n : U32} {own : Opti
     simp only [hb, ↓reduceIte]
     exact (body_lift_ok h).1
   · replace h := (body_dite_neg hb).symm.trans h
-    simp only [hb, ↓reduceIte]
+    simp only [hb]
     obtain ⟨o, mid2, hrf, h⟩ := body_bind_ok h
     have hrf' : env.Environment.recursor_family self n = ok o :=
       env.Environment.recursor_family_src hw hfm hq0 hrf
@@ -347,6 +347,21 @@ theorem env.Environment.contains_decl_src {self : env.Environment} {n : U32} {ow
   | some val =>
     dsimp only at h ⊢
     exact (body_lift_ok h).1
+
+/-- Taking the name arena exposes the input environment's name base. -/
+theorem env.Environment.impl.names_base {ev : env.Environment}
+    {names : verified_arena.Arena (alloc.sync.Arc Str)}
+    (h : env.Environment.impl.names ev = ok names) : names.base = ev.names.base := by
+  change ok ev.names = ok names at h
+  cases Result.ok_injective h
+  rfl
+
+/-- Reading the display-name map exposes the input environment's map. -/
+theorem env.Environment.impl.name_map_eq {ev : env.Environment}
+    {names : storage.Map (alloc.sync.Arc Str) U32}
+    (h : env.Environment.impl.name_map ev = ok names) : names = ev.name_map := by
+  change ok ev.name_map = ok names at h
+  exact (Result.ok_injective h).symm
 
 end Leap.Host.Transfer
 

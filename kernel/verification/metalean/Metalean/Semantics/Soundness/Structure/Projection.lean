@@ -143,14 +143,14 @@ theorem RawSoundR.recr_structural
       rw [Fin.append_left, sect.proj_name hs hvar hp f, op_comp, Functor.map_comp_apply, Tm.map_label]
       refine congrArg _ (Quotient.sound ⟨?_, ?_⟩) <;> dsimp only [Tm.Repr.ty, Tm.Repr.val]
       · rw [Inductive.IsStructure.projType_subst]
-        simp only [RecTyping.recrHom, Expr.subst]
+        simp only [RecTyping.recrHom, Expr.subst_var]
         rw [show (fun p => Inductive.recrSubst (s := .inl s) ps ms mins hs.indices maj
             (RecrBinder.param (s := .inl s) p).resolve) = ps from
             funext (Inductive.recrSubst_param (s := .inl s) ps ms mins hs.indices maj),
           Inductive.recrSubst_major]
         exact IsType.typeEq (hs.projTerm_hasType h.block f Γ₁.as.wf h.param h.major).regular
       · rw [Inductive.IsStructure.projType_subst, Inductive.IsStructure.projTerm_subst]
-        simp only [RecTyping.recrHom, Expr.subst]
+        simp only [RecTyping.recrHom, Expr.subst_var]
         rw [show (fun p => Inductive.recrSubst (s := .inl s) ps ms mins hs.indices maj
             (RecrBinder.param (s := .inl s) p).resolve) = ps from
             funext (Inductive.recrSubst_param (s := .inl s) ps ms mins hs.indices maj),

@@ -111,75 +111,8 @@ theorem exprProjTeleOK_rename {ζ : Sigs} {E : Env ζ} {pre : Metalean.Checker.V
       cases hr₁ with
       | proj hc₁ hs₁ => exact .proj hc₁ hres hco hdec huniq hlt hfi (ihs _ _ _ hs₁ hs hms) hpt
 
-#print axioms exprProjTeleOK_rename
 
-/-- The positional renaming between two parameter lists of the same length. -/
-def posRename {n m : Nat} (h : n = m) : Param n → Level m := fun j => Level.param (Fin.cast h j)
 
-/-- A generated recursor row transports to a supplied row of the same arity whose type and rule
-right-hand sides are the generated ones up to a level relation `R` that carries level readings along
-the positional renaming, provided the supplied terms' levels have readings under its parameters: the
-supplied row reads as the generated one with every level instantiated at the renaming. -/
-theorem rowReadsAsC_supplied {L : LogicalWorld} {d_g d_s : DeclInfo} {occ : Occurrence}
-    (hg : RowReadsAsC L d_g occ) (hlen : d_g.params.length = d_s.params.length) (hnd : d_s.params.Nodup)
-    {R : U32 → U32 → Prop}
-    (hR : ∀ (hndg : d_g.params.Nodup) l₁ l₂ u₂, R l₁ l₂ → UnivDenotes L.srcLevels d_g.params hndg l₂ u₂ →
-      (∃ u, UnivDenotes L.srcLevels d_s.params hnd l₁ u) →
-      UnivDenotes L.srcLevels d_s.params hnd l₁ (u₂{posRename hlen}))
-    (hty : ∃ raw₁ raw₂, RawTermDenotes L.nodes d_s.ty raw₁ ∧ RawTermDenotes L.nodes d_g.ty raw₂ ∧
-      RawLvlMap R raw₁ raw₂ ∧ raw₁.LevelsOK (fun l => ∃ u, UnivDenotes L.srcLevels d_s.params hnd l u))
-    (hkind : ∃ (np ni nm nmin : Usize) (rules_s rules_g : alloc.vec.Vec env.Rule) (k : Bool) (ind : U32),
-      d_s.kind = .Recursor np ni nm nmin rules_s k ind ∧ d_g.kind = .Recursor np ni nm nmin rules_g k ind ∧
-      List.Forall₂ (fun (r_s r_g : env.Rule) => r_s.ctor = r_g.ctor ∧ r_s.nfields = r_g.nfields ∧
-        ∃ raw₁ raw₂, RawTermDenotes L.nodes r_s.rhs raw₁ ∧ RawTermDenotes L.nodes r_g.rhs raw₂ ∧
-          RawLvlMap R raw₁ raw₂ ∧ raw₁.LevelsOK (fun l => ∃ u, UnivDenotes L.srcLevels d_s.params hnd l u))
-        rules_s.val rules_g.val) :
-    RowReadsAsC L d_s occ := by
-  obtain ⟨rc, hndg, ty₀, u, hco, hden, hpt, htyp, hcoord, -, -, -, hrec, -⟩ := hg
-  obtain ⟨rt₁, rt₂, hrt₁, hrt₂, hmt, hLt⟩ := hty
-  obtain ⟨np, ni, nm, nmin, rules_s, rules_g, k, ind, hks, hkg, hrules⟩ := hkind
-  have hR' := hR hndg
-  refine ⟨rc, hnd, ty₀{posRename hlen}, u{posRename hlen}, hco,
-    exprDenotes_rename (posRename hlen) hR' hden d_s.ty rt₁ rt₂ hrt₁ hrt₂ hmt hLt,
-    Layered.Nbe.Sound.ExprProjTeleOK.instL (posRename hlen) (exprProjTeleOK_rename hpt d_s.ty rt₁ rt₂ hrt₁ hrt₂ hmt),
-    (by simpa using htyp.instLevel (posRename hlen)), fun {ℓ} ls hls => ?_,
-    fun _ _ hk _ => (by rw [hks] at hk; cases hk),
-    fun _ _ _ _ _ _ _ _ _ hk => (by rw [hks] at hk; cases hk),
-    fun _ _ _ hk => (by rw [hks] at hk; cases hk), fun np' ni' nm' nmin' rules k' ind' hk => ?_,
-    fun _ hk => (by rw [hks] at hk; cases hk)⟩
-  · obtain ⟨t, hdc, ht⟩ := hcoord ls (hls.trans hlen.symm)
-    refine ⟨t, hdc, ?_⟩
-    convert ht using 2
-    rw [Expr.instL_instL]
-    congr 1
-  · rw [hks] at hk
-    cases hk
-    obtain ⟨ι, η, sSort, dec, occInd, hpsLen, hrc, hdec, hres, hcoI, hnp, hni, hnm, hnmin, hk, hrl⟩ :=
-      hrec _ _ _ _ _ _ _ hkg
-    refine ⟨ι, η, sSort, dec, occInd, hlen.symm.trans hpsLen, hrc, hdec, hres, hcoI, hnp, hni, hnm, hnmin, hk, ?_⟩
-    dsimp only at hrl ⊢
-    intro r hr
-    obtain ⟨r_g, hrg, hctor, hnf, raw₁, raw₂, hr1, hr2, hm, hL⟩ := forall₂_left_exists hrules r hr
-    obtain ⟨c, occC, rhs₀, hnfc, hresC, hcoC, hdenR, hptR, htyR, hdefR⟩ := hrl r_g hrg
-    refine ⟨c, occC, rhs₀{posRename hlen}, by rw [hnf]; exact hnfc, by rw [hctor]; exact hresC, hcoC,
-      exprDenotes_rename (posRename hlen) hR' hdenR r.rhs raw₁ raw₂ hr1 hr2 hm hL,
-      Layered.Nbe.Sound.ExprProjTeleOK.instL (posRename hlen) (exprProjTeleOK_rename hptR r.rhs raw₁ raw₂ hr1 hr2 hm),
-      ?_, ?_⟩
-    · have h1 := htyR.instLevel (posRename hlen)
-      rw [publicRuleRedexPiType_instL] at h1
-      convert h1 using 2
-      all_goals first
-        | rfl
-        | (funext i; split <;> simp [posRename])
-        | (split <;> simp [posRename])
-    · have h1 := hdefR.instLevel (posRename hlen)
-      rw [publicRuleRedexCtx_instL, publicRuleSaturatedRedex_instL, publicRuleRedexRet_instL] at h1
-      simp only [Expr.instL_apps, Expr.instL_wkClosed, InstLevel.inst_tuple, Expr.inst_var] at h1
-      convert h1 using 2
-      all_goals first
-        | (funext i; split <;> simp [posRename])
-        | (split <;> simp [posRename])
 
-#print axioms rowReadsAsC_supplied
 
 end Layered.Check

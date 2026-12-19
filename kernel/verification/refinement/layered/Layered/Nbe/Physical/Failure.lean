@@ -296,12 +296,12 @@ private theorem push_val {α : Type} {v v' : alloc.vec.Vec α} {x : α}
   · simp at h
 
 theorem diagnostic_engine_eq {en en' : nbe.Engine} {kind : nbe.diagnostic.DiagnosticKind}
-    {u : nbe.Fail} (h : nbe.diagnostic.Engine.diagnostic en kind = Result.ok (u, en')) :
+    {u : nbe.Fail} (h : nbe.diagnostic.Engine.diagnostic' en kind = Result.ok (u, en')) :
     ∃ state, nbe.diagnostic.Engine.diagnostic_state en = Result.ok state ∧
       en' = { en with failure := some (.Diagnostic {
         kind, state,
         binders := alloc.vec.Vec.new (nbe.diagnostic.DiagnosticState × nbe.V × Option U32) }) } := by
-  unfold nbe.diagnostic.Engine.diagnostic at h
+  unfold nbe.diagnostic.Engine.diagnostic' at h
   obtain ⟨state, hst, h⟩ := bind_eq_ok h
   obtain ⟨f, hf, rfl⟩ := fail_engine_eq h
   unfold core.convert.IntoFrom core.convert.IntoFrom.into core.convert.FromSame
@@ -311,7 +311,7 @@ theorem diagnostic_engine_eq {en en' : nbe.Engine} {kind : nbe.diagnostic.Diagno
 
 theorem EnginePost.of_diagnostic {W : World} {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
     {kind : nbe.diagnostic.DiagnosticKind} {u : nbe.Fail}
-    (hinv : Inv W G Δ en) (h : nbe.diagnostic.Engine.diagnostic en kind = Result.ok (u, en')) :
+    (hinv : Inv W G Δ en) (h : nbe.diagnostic.Engine.diagnostic' en kind = Result.ok (u, en')) :
     EnginePost W G Δ en en' G := by
   obtain ⟨_, -, rfl⟩ := diagnostic_engine_eq h
   exact EnginePost.of_failure hinv
@@ -320,7 +320,7 @@ theorem EnginePost.of_diagnostic {W : World} {G : Ghost} {Δ : Ctx} {en en' : nb
 theorem diagnostic_failureOK {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {Nd : U32 → Prop}
     {kind : nbe.diagnostic.DiagnosticKind} {u : nbe.Fail}
     (hk : KindAt G Δ (EngineRd en) Nd en.d kind)
-    (h : nbe.diagnostic.Engine.diagnostic en kind = Result.ok (u, en')) :
+    (h : nbe.diagnostic.Engine.diagnostic' en kind = Result.ok (u, en')) :
     ∀ f, en'.failure = some f → FailureOK G Δ (EngineRd en') Nd f := by
   obtain ⟨state, hst, rfl⟩ := diagnostic_engine_eq h
   unfold nbe.diagnostic.Engine.diagnostic_state at hst
@@ -332,7 +332,7 @@ theorem diagnostic_failureOK {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {Nd : 
 theorem diagnostic_failureIn {W : World} {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine}
     {kind : nbe.diagnostic.DiagnosticKind} {u : nbe.Fail}
     (hk : KindAt G Δ (EngineRd en) (fun e => (W.node e).isSome) en.d kind)
-    (h : nbe.diagnostic.Engine.diagnostic en kind = Result.ok (u, en')) :
+    (h : nbe.diagnostic.Engine.diagnostic' en kind = Result.ok (u, en')) :
     FailureIn W G Δ en' u :=
   diagnostic_failureOK hk h
 
@@ -605,7 +605,7 @@ theorem source_failureIn {W : World} {G G1 : Ghost} {Δ : Ctx} {en en1 en2 : nbe
     {u : nbe.Fail} (hinv : Inv W G Δ en) (hrep : EnvRep (EngineRd en) env1 σ) (hb : σ.Below en.d.val)
     (ha : (G.handles.env env1).Allows Δ) (hvw : nbe.Engine.view en = Result.ok vw)
     (hn : nbe.View.impl.packed vw e = Result.ok p) (hp : EnginePost W G Δ en en1 G1)
-    (h : nbe.diagnostic.Engine.diagnostic en1 (.InvalidProj (.Source env1 e) msg) = Result.ok (u, en2)) :
+    (h : nbe.diagnostic.Engine.diagnostic' en1 (.InvalidProj (.Source env1 e) msg) = Result.ok (u, en2)) :
     FailureIn W G1 Δ en2 u := by
   refine diagnostic_failureOK ?_ h
   simp only [KindAt, ExprAt]

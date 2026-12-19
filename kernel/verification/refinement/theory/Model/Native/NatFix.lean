@@ -5,7 +5,7 @@ public import Model.Native.FuelRec
 /-!
 # Well-founded recursion (`WellFounded.Nat.fix`)
 
-Milestone 1b §4.3: `FixHeads`, `FixSch`/`FixSchC`, `UnfoldSch`/`UnfoldSchC`, `BodyEval`,
+`FixHeads`, `FixSch`/`FixSchC`, `UnfoldSch`/`UnfoldSchC`, `BodyEval`,
 `fix_cdite_reduce`, `fix_ifTrue_eval`, `fix_go_succ`, `fix_go_eval`, `fix_eager_lit`, `fix_eval`.
 -/
 
@@ -107,19 +107,19 @@ abbrev stepCtx : Ctx ζ 0 0 3 :=
 
 @[simp] theorem measure_subst {k m : Nat} (σ : Subst ζ 0 k m) :
     (X.measure P).subst σ = X.measure P := by
-  simp [measure, Expr.subst]
+  simp [measure, Expr.subst_app, Expr.subst_lam, Expr.subst_var]
 
 @[simp] theorem mu_subst {k m : Nat} (s : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.mu P s).subst σ = X.mu P (s.subst σ) := by
-  simp [mu, Expr.subst]
+  simp [mu, Expr.subst_app]
 
 @[simp] theorem recTy_subst {k m : Nat} (s : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.recTy P F s).subst σ = X.recTy P F (s.subst σ) := by
-  simp [recTy, Expr.subst]
+  simp [recTy, Expr.subst_forallE, Expr.subst_var]
 
 @[simp] theorem funTy_subst {k m : Nat} (σ : Subst ζ 0 k m) :
     (X.funTy P F).subst σ = X.funTy P F := by
-  simp [funTy, Expr.subst]
+  simp [funTy, Expr.subst_forallE, Expr.subst_var]
 
 @[simp] theorem fixGo_subst {k m : Nat} (g fuel s h : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.fixGo P g fuel s h).subst σ =
@@ -134,11 +134,11 @@ abbrev stepCtx : Ctx ζ 0 0 3 :=
 @[simp] theorem recursion_subst {k m : Nat} (g kv s hs : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.recursion P F g kv s hs).subst σ =
       X.recursion P F (g.subst σ) (kv.subst σ) (s.subst σ) (hs.subst σ) := by
-  simp [recursion, Expr.subst]
+  simp [recursion, Expr.subst_lam, Expr.subst_var]
 
 @[simp] theorem eagerApp_subst {k m : Nat} (e : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.eagerApp e).subst σ = X.eagerApp (e.subst σ) := by
-  simp [eagerApp, Expr.subst]
+  simp [eagerApp, Expr.subst_app]
 
 @[simp] theorem eqApp_subst {k m : Nat} (α a b : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.eqApp α a b).subst σ = X.eqApp (α.subst σ) (a.subst σ) (b.subst σ) := by
@@ -155,27 +155,27 @@ abbrev stepCtx : Ctx ζ 0 0 3 :=
 
 @[simp] theorem start_subst {k m : Nat} (e : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.start P F e).subst σ = X.start P F (e.subst σ) := by
-  simp [start, Expr.subst]
+  simp [start, Expr.subst_app]
 
 @[simp] theorem stepLam_subst {k m : Nat} (g : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.stepLam P F g).subst σ = X.stepLam P F (g.subst σ) := by
-  simp [stepLam, Expr.subst]
+  simp [stepLam, Expr.subst_app, Expr.subst_lam, Expr.subst_var]
 
 @[simp] theorem stepTy_subst {k m : Nat} (σ : Subst ζ 0 k m) :
     (X.stepTy P F).subst σ = X.stepTy P F := by
-  simp [stepTy, Expr.subst]
+  simp [stepTy, Expr.subst_forallE, Expr.subst_var]
 
 @[simp] theorem fuelTy_subst {k m : Nat} (σ : Subst ζ 0 k m) :
     (X.fuelTy P F).subst σ = X.fuelTy P F := by
-  simp [fuelTy, Expr.subst]
+  simp [fuelTy, Expr.subst_forallE, Expr.subst_var]
 
 @[simp] theorem opLam_subst {k m : Nat} (op : Expr ζ 0 0) (σ : Subst ζ 0 k m) :
     (X.opLam P F op).subst σ = X.opLam P F op := by
-  simp [opLam, Expr.subst]
+  simp [opLam, Expr.subst_lam, Expr.subst_var]
 
 @[simp] theorem goLam_subst {k m : Nat} (g : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.goLam P F g).subst σ = X.goLam P F (g.subst σ) := by
-  simp [goLam, Expr.subst]
+  simp [goLam, Expr.subst_app, Expr.subst_lam, Expr.subst_var]
 
 end FixHeads
 
@@ -295,7 +295,7 @@ def BodyEval {ζ : Sigs} {E : Env ζ} (P : Peano E) (F : FuelHeads E) (X : FixHe
       E[(.nil : Ctx ζ 0 0 0)] ⊢ ap R ([y, hy]) ≡ P.lit (f a' b') : P.nat) →
     E[(.nil : Ctx ζ 0 0 0)] ⊢ ap body ([P.lit a, P.lit b, R]) ≡ P.lit (f a b) : P.nat
 
-/-! ### Evaluation lemmas of §4.3 -/
+/-! ### Evaluation lemmas -/
 
 theorem fix_cdite_reduce {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
     {F : FuelHeads E} {X : FixHeads E}
@@ -316,12 +316,12 @@ theorem fix_cdite_reduce {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {
   | true =>
     simp only [ite_true] at hw0 c1 ⊢
     have c2 : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (konst p x) w0 ≡ x : P.nat := by
-      simpa [Expr.subst] using inst3 hFix.constBeta hp hx (by simpa using hw0)
+      simpa [Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using inst3 hFix.constBeta hp hx (by simpa using hw0)
     exact c1.trans c2
   | false =>
     simp only [Bool.false_eq_true, ↓reduceIte] at hw0 c1 ⊢
     have c2 : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (konst (L.not p) y) w0 ≡ y : P.nat := by
-      simpa [Expr.subst] using inst3 hFix.constBeta hnotp hy (by simpa using hw0)
+      simpa [Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using inst3 hFix.constBeta hnotp hy (by simpa using hw0)
     exact c1.trans c2
 
 theorem fix_ifTrue_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
@@ -374,19 +374,19 @@ theorem fix_go_succ {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : L
           (E[(.nil : Ctx ζ 0 0 0)] ⊢ ap R ([y1, r]) ≡ X.fixGo P G (P.lit k) y2 q' : P.nat) := by
   have hq' : E[(.nil : Ctx ζ 0 0 0)] ⊢ q :
       (F.ltApp P (X.mu P (v (k := 3) 2)) (P.S (v 1))).subst (σ3 G (P.lit k) s) := by
-    simpa [Peano.lit, numeral, Expr.subst] using hq
+    simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using hq
   let R := X.recursion P F G (P.lit k) s q
   have hR : E[(.nil : Ctx ζ 0 0 0)] ⊢ R : X.recTy P F s := by
     simpa [R] using inst4 hFix.recursionType hG (P.litTy k) hs hq'
   have c1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ X.fixGo P G (P.lit (k + 1)) s q ≡ ap G ([s, R]) : P.nat := by
     have h := inst4 hFix.goStep hG (P.litTy k) hs hq'
-    simpa [R, Peano.lit, numeral, Expr.subst] using h
+    simpa [R, Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
   refine ⟨R, hR, c1, ?_⟩
   intro y1 y2 r hy hr
   have hd : E[(.nil : Ctx ζ 0 0 0)] ⊢ X.descentApp P (P.lit k) s q y1 r :
       F.ltApp P (X.mu P y1) (P.lit k) := by
     have h := inst5 hFix.recProofType (P.litTy k) hs
-      (by simpa [Peano.lit, numeral, Expr.subst] using hq) hy.left (by simpa using hr)
+      (by simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using hq) hy.left (by simpa using hr)
     simpa using h
   have hlt' : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltApp P (X.mu P y1) (P.lit k) ≡
       F.ltApp P (X.mu P y2) (P.lit k) : prop := by
@@ -463,11 +463,11 @@ theorem fix_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Logi
     fix_eager_lit hFix hdb hbeq (a + 1)
   have hπ0 : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltSuccApp (P.lit a) :
       F.ltApp P (P.lit a) (P.lit (a + 1)) := by
-    simpa [FuelHeads.ltApp, Peano.lit, numeral, Expr.subst] using
+    simpa [FuelHeads.ltApp, Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using
       inst1 hFuel.ltSuccSelfType (P.litTy a)
   have hlt1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltApp P (P.lit a) (P.lit (a + 1)) ≡
       X.start P F (P.lit a) : prop := by
-    simpa [FixHeads.start, Peano.lit, numeral, Expr.subst] using
+    simpa [FixHeads.start, Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using
       inst2 hFuel.ltCongr (P.litTy a) hs.symm
   have hπ : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltSuccApp (P.lit a) : X.start P F (P.lit a) :=
     Defeq.defeqDF hlt1 hπ0
@@ -484,12 +484,12 @@ theorem fix_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Logi
       X.fixGo P G (X.eagerApp (P.lit (a + 1))) (X.pair P (P.lit a) (P.lit b)) (F.ltSuccApp (P.lit a)) :
       P.nat := by
     have h := inst4 hFix.goLamBeta hG (P.litTy a) (P.litTy b) (by simpa using hπ)
-    simpa [Peano.lit, numeral, Expr.subst] using h
+    simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
   have hm : E[(.nil : Ctx ζ 0 0 0)] ⊢
       F.ltApp P (X.mu P (X.pair P (P.lit a) (P.lit b))) (X.eagerApp (P.lit (a + 1))) ≡
       X.start P F (P.lit a) : prop := by
     have h := inst3 hFix.ltMeasure (P.litTy a) (P.litTy b) hs.left
-    simpa [FixHeads.start, Peano.lit, numeral, Expr.subst] using h
+    simpa [FixHeads.start, Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
   have hπ' : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltSuccApp (P.lit a) :
       F.ltApp P (X.mu P (X.pair P (P.lit a) (P.lit b))) (X.eagerApp (P.lit (a + 1))) :=
     Defeq.defeqDF hm.symm hπ

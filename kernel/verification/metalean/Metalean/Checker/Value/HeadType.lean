@@ -39,6 +39,10 @@ namespace Metalean.Checker.Value
 
 open Metalean.Checker.Fast (FLevel)
 
+private theorem expr_wkN_var {ζ : Sigs} {ℓ n d : Nat} (v : Var n) :
+    (Expr.var v : Expr ζ ℓ n).wkN d = .var (v.castAdd d) := by
+  rw [Expr.wkN_eq_rename]; rfl
+
 /-! ### Helpers: `apps`/`applySpine`, `Ctx.pi` append, `Fin.encodeSigma` bridge, `HeadSpec` saturation -/
 
 private theorem allRecrTele_instL {ζ : Sigs} (E : Env ζ) {ℓ ℓ' : Nat} {ι : IndSig}
@@ -163,7 +167,8 @@ private theorem pi_wkClosed_apps_aux {ζ : Sigs} {E : Env ζ} {ℓ n k : Nat} {�
   | nil =>
     have hsub : (fun v : Var 0 => xs ⟨v.val, by omega⟩) = Fin.elim0 := funext fun v => v.elim0
     rw [hsub, Expr.subst_closed]
-    simpa [Ctx.pi, Tele.foldr, Expr.apps] using hf
+    dsimp only [Ctx.pi, Tele.foldr, Expr.apps]
+    exact hf
   | snoc m Δ₀ t ih =>
     rw [Expr.apps_last]
     have ⟨hΔ₀, ⟨u, ht⟩⟩ : E[Δ₀] ⊢ ok ∧ E[Δ₀] ⊢ t typ := by
@@ -173,19 +178,19 @@ private theorem pi_wkClosed_apps_aux {ζ : Sigs} {E : Env ζ} {ℓ n k : Nat} {�
     have hxs0 : E[Γ] ⊢ (fun w : Var (0 + m) => xs (⟨w.val, by omega⟩ : Fin m).castSucc) ⊣ Δ₀ := by
       intro w
       have hw := hxs w.castSucc
-      have hget : Ctx.get w.castSucc (Δ₀.snoc t) = (Ctx.get w Δ₀).wk := by
-        simp [Ctx.get]; omega
+      have hget : Ctx.get w.castSucc (Δ₀.snoc t) = (Ctx.get w Δ₀).wk :=
+        Ctx.get_castSucc Δ₀ t w
       rw [hget, Expr.wk_subst] at hw
       exact hw
     have hfn := ih (.forallE t ret) (fun p : Fin m => xs p.castSucc) hΔ₀ hPiRet hf hxs0
-    simp only [Expr.subst] at hfn
+    dsimp only [Expr.subst] at hfn
     have hlast : E[Γ] ⊢ xs (Fin.last m) :
         t.subst (fun w : Var (0 + m) => xs (⟨w.val, by omega⟩ : Fin m).castSucc) := by
       have hw := hxs (Fin.last (0 + m))
       rw [Ctx.get_last, Expr.wk_subst] at hw
       dsimp only at hw
       have h1 : xs ⟨(Fin.last (0 + m)).val, by omega⟩ = xs (Fin.last m) :=
-        congrArg xs (Fin.ext (by simp))
+        congrArg xs (Fin.ext (by dsimp only [Fin.last]; omega))
       rw [h1] at hw
       exact hw
     have ht_sub : E[Γ] ⊢ t.subst (fun w : Var (0 + m) => xs (⟨w.val, by omega⟩ : Fin m).castSucc) : .sort u :=
@@ -432,7 +437,8 @@ private theorem ctorHeadTeles_denotes {ζ : Sigs} {E : Env ζ} {pos s c : Nat}
     unfold Ctor.ordinaryFieldTele
     rw [Ctor.ordinaryFieldTeleAux_entry (f := ⟨j, hj'⟩), Expr.instL_param]
     have hsub : Subst.liftN (Expr.var : Subst ζ ι.nlevels ι.nparams ι.nparams) j = Subst.id := by
-      funext v; rw [subst_liftN_apply_bd]; split <;> (simp [Subst.id]; try (apply Fin.ext; dsimp; omega))
+      funext v; rw [subst_liftN_apply_bd]; split <;> simp [Subst.id]
+      apply Fin.ext; dsimp; omega
     rw [hsub, Expr.subst_id]
     exact (hcden.ordinary ⟨j, hj'⟩).type
   · refine ⟨by simp [hnr], fun r hr => ?_⟩
@@ -724,15 +730,14 @@ private theorem kRecrPrimaryCaseTys_denotes {ζ : Sigs} {E : Env ζ} {pos : Nat}
                   (.inl ⟨s, hs_lt⟩) ⟨c, hc_fin⟩).wkN cur.size := by
               rw [Env.allCaseFnType_wkN]
               congr 1
-              · funext p; simp only [Expr.wkN_eq_rename, Expr.rename, Ren.wkN]; congr 1
+              · funext p; rw [expr_wkN_var]; rfl
               · funext t
                 cases t with
                 | inl t =>
-                  simp only [IndSig.motiveIdx, Expr.wkN_eq_rename, Expr.rename, Ren.wkN]
-                  congr 1
+                  rw [expr_wkN_var]; rfl
                 | inr a =>
-                  simp only [IndSig.motiveIdx, Expr.wkN_eq_rename, Expr.rename, Ren.wkN]
-                  congr 1; apply Fin.ext; simp; omega
+                  rw [expr_wkN_var]; congr 1; apply Fin.ext
+                  simp only [IndSig.motiveIdx, Fin.val_castAdd, Fin.val_natAdd]; omega
             have hwk' : KExpr.Denotes E (ι.nlevels + 1) (ι.motivesEnd + cur.size)
                 ((kPrimaryCaseFnTypeExpr pos s c kI).instSubst (FLevel.params kI.nlevels)
                   (kBlockVars cur.size kI.motiveCount ++ kBlockVars (cur.size + kI.motiveCount) kI.params.size) 0)
@@ -933,15 +938,14 @@ private theorem kRecrAuxCaseTys_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} {po
                   (.inr ⟨a, ha_lt⟩) ⟨c, hc_fin⟩).wkN cur.size := by
               rw [Env.allCaseFnType_wkN]
               congr 1
-              · funext p; simp only [Expr.wkN_eq_rename, Expr.rename, Ren.wkN]; congr 1
+              · funext p; rw [expr_wkN_var]; rfl
               · funext t
                 cases t with
                 | inl t =>
-                  simp only [IndSig.motiveIdx, Expr.wkN_eq_rename, Expr.rename, Ren.wkN]
-                  congr 1
+                  rw [expr_wkN_var]; rfl
                 | inr b =>
-                  simp only [IndSig.motiveIdx, Expr.wkN_eq_rename, Expr.rename, Ren.wkN]
-                  congr 1; apply Fin.ext; simp; omega
+                  rw [expr_wkN_var]; congr 1; apply Fin.ext
+                  simp only [IndSig.motiveIdx, Fin.val_castAdd, Fin.val_natAdd]; omega
             have hwk' : KExpr.Denotes E (ι.nlevels + 1) (ι.motivesEnd + Fin.sum ι.nctors + cur.size)
                 ((kAuxCaseFnTypeExpr kE pos a c kI).instSubst (FLevel.params kI.nlevels)
                   (kBlockVars (kI.primaryMinorOffset kI.nsorts + cur.size) kI.motiveCount ++
@@ -976,6 +980,144 @@ private theorem kRecrAuxCaseTys_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} {po
   rw [hfoldEq]
   refine ⟨by rw [hsz, finPrefixSum_eq_sum]; dsimp [IndSig.casesEnd]; omega, fun j hj => ?_⟩
   exact hdenAll j (by rw [hsz, finPrefixSum_eq_sum]; dsimp [IndSig.casesEnd] at hj; omega) (by dsimp [IndSig.casesEnd] at hj; omega)
+
+private theorem recrHeadTeles_majDen {ζ : Sigs} {E : Env ζ} {pos : Nat}
+    {sNat : Sum Nat Nat} {ι : IndSig} {η : Head ζ (.inductive ι)} {s : ι.SortIdx}
+    {kI : KInductive} {idxTys : Array KExpr}
+    (hlu : ζ.lookup pos = some ⟨.inductive ι, η⟩)
+    (hden : KInductive.Denotes E η kI (E.get η).block)
+    (hs : sNat = Sum.map Fin.val Fin.val s)
+    (hnidx : idxTys.size = ι.allNindices s) :
+    let liftLvl : Fin ι.nlevels → Level (ι.nlevels + 1) := fun j => Level.param j.castSucc
+    let psCases : Fin ι.nparams → Expr ζ (ι.nlevels + 1) ι.casesEnd :=
+      fun p => .var (p.castLE (by dsimp [IndSig.casesEnd, IndSig.motivesEnd]; omega))
+    KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.allNindices s)
+      (kSortTypeExpr pos kI sNat (FLevel.params kI.nlevels)
+        (kBlockVars (kI.motiveCount + kI.minorCount + idxTys.size) kI.params.size)
+        (kBlockVars 0 idxTys.size))
+      ((E.get η).block.sortType η s liftLvl
+        (fun p => (psCases p).wkN (ι.allNindices s))
+        (fun i => .var ⟨ι.casesEnd + i.val, by omega⟩)) := by
+  intro liftLvl psCases
+  have hnp : kI.params.size = ι.nparams := by have := hden.params.size; omega
+  have hnm : kI.motiveCount = ι.motiveCount := hden.motiveCount_eq
+  have hnmin : kI.minorCount = ι.minorCount := hden.minorCount_eq
+  have hcasesEq : ι.casesEnd = ι.nparams + ι.motiveCount + ι.minorCount := by
+    have := minorCount_eq_finSum ι
+    dsimp [IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
+  cases s with
+  | inl s₀ =>
+    simp only [Sum.map_inl] at hs; subst hs
+    simp only [kSortTypeExpr, Inductive.sortType_inl]
+    refine .ind s₀.isLt hlu (by simp [hden.nlevelsEq])
+      (fun j => by simp only [FLevel.params, Array.getElem_ofFn]; exact .param (Nat.lt_succ_of_lt j.isLt))
+      (by simp [kBlockVars, hnp])
+      (fun p => by
+        have h := kBlockVars_denotes (E := E) (ℓ := ι.nlevels + 1) (k := ι.casesEnd + ι.nindices s₀)
+          (base := ι.motiveCount + ι.minorCount + ι.nindices s₀) (count := ι.nparams)
+          (by rw [hcasesEq]; omega) p
+        have hidx : ι.casesEnd + ι.nindices s₀ - (ι.motiveCount + ι.minorCount + ι.nindices s₀) - ι.nparams + p.val = p.val := by
+          rw [hcasesEq]; omega
+        have hfin : (⟨ι.casesEnd + ι.nindices s₀ - (ι.motiveCount + ι.minorCount + ι.nindices s₀) - ι.nparams + p.val, by omega⟩ : Fin (ι.casesEnd + ι.nindices s₀)) =
+            Fin.castAdd (ι.nindices s₀) (Fin.castLE (by dsimp [IndSig.casesEnd, IndSig.motivesEnd]; omega) p) :=
+          Fin.ext (by simp [hidx])
+        rw [hfin] at h
+        have hke : (kBlockVars (kI.motiveCount + kI.minorCount + idxTys.size) kI.params.size)[p.val]'(by simp [kBlockVars, hnp]) =
+            (kBlockVars (ι.motiveCount + ι.minorCount + ι.nindices s₀) ι.nparams)[p.val]'(by simp [kBlockVars]) := by
+          simp only [hnm, hnmin, hnidx, hnp]
+        rw [hke]; dsimp only [psCases]; rw [expr_wkN_var]
+        exact h)
+      (by simp [kBlockVars, hnidx])
+      (fun i => by
+        have h := kBlockVars_denotes (E := E) (ℓ := ι.nlevels + 1) (k := ι.casesEnd + ι.nindices s₀)
+          (base := 0) (count := ι.nindices s₀) (by omega) i
+        have hidx : ι.casesEnd + ι.nindices s₀ - 0 - ι.nindices s₀ + i.val = ι.casesEnd + i.val := by omega
+        simpa [hnidx, hidx] using h)
+  | inr a =>
+    simp only [Sum.map_inr] at hs; subst hs
+    have ha_lt : a.val < kI.auxSorts.size := by rw [hden.auxSize]; exact a.isLt
+    have hauxden := hden.auxSorts a
+    let aux := (E.get η).block.auxSorts a
+    choose rlsAux hrlsAux hrlAuxEq using hauxden.levels
+    simp only [kSortTypeExpr, ha_lt, ↓reduceDIte, Inductive.sortType_inr]
+    have hsort_lt : (kI.auxSorts[a.val]'ha_lt).sort < aux.containerSig.nsorts := by
+      rw [hauxden.sortEq]; exact aux.sort.isLt
+    have hsort_eq : (⟨(kI.auxSorts[a.val]'ha_lt).sort, hsort_lt⟩ : Fin aux.containerSig.nsorts) = aux.sort :=
+      Fin.ext hauxden.sortEq
+    have hauxLvls : (E.get η).block.auxLevels a liftLvl =
+        fun k => ⟦(rlsAux k).inst fun p => RawLevel.param p.castSucc⟧ := by
+      funext k; simp only [Inductive.auxLevels, ← hrlAuxEq k]
+      exact (Level.mk_inst (fun p => RawLevel.param p.castSucc) (rlsAux k)).symm
+    have hfl_id : ∀ {fl : FLevel} {rl : RawLevel ι.nlevels}, FLevel.Denotes fl rl →
+        fl.inst (FLevel.params ι.nlevels) = fl := by
+      intro fl rl hfl; induction hfl with
+      | zero => rfl | succ _ ih => simp [FLevel.inst, ih]
+      | max _ _ ih₁ ih₂ => simp [FLevel.inst, ih₁, ih₂]
+      | imax _ _ ih₁ ih₂ => simp [FLevel.inst, ih₁, ih₂]
+      | param hlt => simp [FLevel.inst, FLevel.params, hlt]
+    have hni_s' : aux.containerSig.nindices ⟨(kI.auxSorts[a.val]'ha_lt).sort, hsort_lt⟩ = ι.auxNindices a := by
+      rw [hsort_eq, aux.nindices_eq]
+    have hdenInd : KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.auxNindices a)
+        (.ind (kI.auxSorts[a.val]'ha_lt).containerPos (kI.auxSorts[a.val]'ha_lt).sort
+          ((kI.auxSorts[a.val]'ha_lt).levels.map (·.inst (FLevel.params kI.nlevels)))
+          ((kI.auxSorts[a.val]'ha_lt).params.map (·.instSubst (FLevel.params kI.nlevels)
+            (kBlockVars (kI.motiveCount + kI.minorCount + idxTys.size) kI.params.size) 0))
+          (kBlockVars 0 idxTys.size))
+        (.ind aux.head ⟨(kI.auxSorts[a.val]'ha_lt).sort, hsort_lt⟩
+          ((E.get η).block.auxLevels a liftLvl)
+          ((E.get η).block.auxParams η a liftLvl fun p => (psCases p).wkN (ι.auxNindices a))
+          (fun i => .var ⟨ι.casesEnd + (i.cast hni_s').val, by omega⟩)) := by
+      rw [hauxLvls]
+      refine .ind hsort_lt hauxden.containerLookup (by simp [hauxden.levelsSize, aux])
+        (fun k => by
+          simp only [Array.getElem_map, hden.nlevelsEq, hfl_id (hrlsAux k)]
+          exact flevel_denotes_wkLevel (hrlsAux k))
+        (by simp [hauxden.paramsSize, aux])
+        (fun q => by
+          simp only [Array.getElem_map]
+          have hpsDen : ∀ p : Fin ι.nparams,
+              KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.auxNindices a)
+                ((kBlockVars (kI.motiveCount + kI.minorCount + idxTys.size) kI.params.size)[p.val]'(by simp [kBlockVars, hnp]))
+                ((psCases p).wkN (ι.auxNindices a)) := fun p => by
+            have h := kBlockVars_denotes (E := E) (ℓ := ι.nlevels + 1) (k := ι.casesEnd + ι.auxNindices a)
+              (base := ι.motiveCount + ι.minorCount + ι.auxNindices a) (count := ι.nparams)
+              (by rw [hcasesEq]; omega) p
+            have hidx : ι.casesEnd + ι.auxNindices a - (ι.motiveCount + ι.minorCount + ι.auxNindices a) - ι.nparams + p.val = p.val := by
+              rw [hcasesEq]; omega
+            have hfin : (⟨ι.casesEnd + ι.auxNindices a - (ι.motiveCount + ι.minorCount + ι.auxNindices a) - ι.nparams + p.val, by omega⟩ : Fin (ι.casesEnd + ι.auxNindices a)) =
+                Fin.castAdd (ι.auxNindices a) (Fin.castLE (by dsimp [IndSig.casesEnd, IndSig.motivesEnd]; omega) p) :=
+              Fin.ext (by simp [hidx])
+            rw [hfin] at h
+            have hke : (kBlockVars (kI.motiveCount + kI.minorCount + idxTys.size) kI.params.size)[p.val]'(by simp [kBlockVars, hnp]) =
+                (kBlockVars (ι.motiveCount + ι.minorCount + ι.auxNindices a) ι.nparams)[p.val]'(by simp [kBlockVars]) := by
+              simp only [hnm, hnmin, hnidx, hnp]
+            rw [hke]; dsimp only [psCases]; rw [expr_wkN_var]
+            exact h
+          have hfls_sz : (FLevel.params kI.nlevels).size = ι.nlevels := by simp [FLevel.params, hden.nlevelsEq]
+          have hinst := KExpr.instSubst_denotes hfls_sz
+            (fun j => by simp only [FLevel.params, Array.getElem_ofFn]; exact .param (Nat.lt_succ_of_lt j.isLt))
+            (by simp [kBlockVars, hnp]) hpsDen (c := 0) (hauxden.params q)
+          have hlift0 : ∀ {a b : Nat} (σ : Subst ζ (ι.nlevels + 1) a b), Subst.liftN σ 0 = σ := fun _ => rfl
+          rw [hlift0] at hinst
+          exact hinst)
+        (by simp [kBlockVars, hnidx]; exact hni_s'.symm)
+        (fun i => by
+          have h := kBlockVars_denotes (E := E) (ℓ := ι.nlevels + 1) (k := ι.casesEnd + ι.auxNindices a)
+            (base := 0) (count := ι.auxNindices a) (by omega) (i.cast hni_s')
+          have hidx : ι.casesEnd + ι.auxNindices a - 0 - ι.auxNindices a + i.val = ι.casesEnd + i.val := by omega
+          simpa [hnidx, hidx] using h)
+    have hfinCast : ∀ (ke : KExpr) (s' : Fin aux.containerSig.nsorts) (heq : s' = aux.sort)
+        (hni : aux.containerSig.nindices s' = ι.auxNindices a),
+        KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.auxNindices a) ke
+          (.ind aux.head s' ((E.get η).block.auxLevels a liftLvl)
+            ((E.get η).block.auxParams η a liftLvl fun p => (psCases p).wkN (ι.auxNindices a))
+            (fun i => .var ⟨ι.casesEnd + (i.cast hni).val, by omega⟩)) →
+        KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.auxNindices a) ke
+          (.ind aux.head aux.sort ((E.get η).block.auxLevels a liftLvl)
+            ((E.get η).block.auxParams η a liftLvl fun p => (psCases p).wkN (ι.auxNindices a))
+            (fun i => .var ⟨ι.casesEnd + (i.cast aux.nindices_eq).val, by omega⟩)) := by
+      rintro _ _ rfl _ h; exact h
+    exact hfinCast _ _ hsort_eq hni_s' hdenInd
 
 private theorem recrHeadTeles_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} {pos : Nat}
     {sNat : Sum Nat Nat} {ι : IndSig} {η : Head ζ (.inductive ι)} {s : ι.SortIdx}
@@ -1264,119 +1406,7 @@ private theorem recrHeadTeles_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} {pos 
         congr 1
       rw [helemEq]; exact hinst
   have hnidx : idxTys.size = ι.allNindices s := by have := hidxDen.size; omega
-  have hmajDen : KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.allNindices s)
-      (kSortTypeExpr pos kI sNat (FLevel.params kI.nlevels)
-        (kBlockVars (kI.motiveCount + kI.minorCount + idxTys.size) kI.params.size)
-        (kBlockVars 0 idxTys.size))
-      ((E.get η).block.sortType η s liftLvl
-        (fun p => (psCases p).wkN (ι.allNindices s))
-        (fun i => .var ⟨ι.casesEnd + i.val, by omega⟩)) := by
-    cases s with
-    | inl s₀ =>
-      simp only [Sum.map_inl] at hs; subst hs
-      simp only [kSortTypeExpr, Inductive.sortType_inl]
-      refine .ind s₀.isLt hlu (by simp [hden.nlevelsEq])
-        (fun j => by simp only [FLevel.params, Array.getElem_ofFn]; exact .param (Nat.lt_succ_of_lt j.isLt))
-        (by simp [kBlockVars, hnp])
-        (fun p => by
-          have h := kBlockVars_denotes (E := E) (ℓ := ι.nlevels + 1) (k := ι.casesEnd + ι.nindices s₀)
-            (base := ι.motiveCount + ι.minorCount + ι.nindices s₀) (count := ι.nparams)
-            (by rw [hcasesEq]; omega) p
-          have hidx : ι.casesEnd + ι.nindices s₀ - (ι.motiveCount + ι.minorCount + ι.nindices s₀) - ι.nparams + p.val = p.val := by
-            rw [hcasesEq]; omega
-          have hfin : (⟨ι.casesEnd + ι.nindices s₀ - (ι.motiveCount + ι.minorCount + ι.nindices s₀) - ι.nparams + p.val, by omega⟩ : Fin (ι.casesEnd + ι.nindices s₀)) =
-              Fin.castAdd (ι.nindices s₀) (Fin.castLE (by dsimp [IndSig.casesEnd, IndSig.motivesEnd]; omega) p) :=
-            Fin.ext (by simp [hidx])
-          rw [hfin] at h
-          simpa [hnm, hnmin, hnidx, hnp, psCases, Expr.wkN_eq_rename, Expr.rename, Ren.wkN] using h)
-        (by simp [kBlockVars, hnidx])
-        (fun i => by
-          have h := kBlockVars_denotes (E := E) (ℓ := ι.nlevels + 1) (k := ι.casesEnd + ι.nindices s₀)
-            (base := 0) (count := ι.nindices s₀) (by omega) i
-          have hidx : ι.casesEnd + ι.nindices s₀ - 0 - ι.nindices s₀ + i.val = ι.casesEnd + i.val := by omega
-          simpa [hnidx, hidx] using h)
-    | inr a =>
-      simp only [Sum.map_inr] at hs; subst hs
-      have ha_lt : a.val < kI.auxSorts.size := by rw [hden.auxSize]; exact a.isLt
-      have hauxden := hden.auxSorts a
-      let aux := (E.get η).block.auxSorts a
-      choose rlsAux hrlsAux hrlAuxEq using hauxden.levels
-      simp only [kSortTypeExpr, ha_lt, ↓reduceDIte, Inductive.sortType_inr]
-      have hsort_lt : (kI.auxSorts[a.val]'ha_lt).sort < aux.containerSig.nsorts := by
-        rw [hauxden.sortEq]; exact aux.sort.isLt
-      have hsort_eq : (⟨(kI.auxSorts[a.val]'ha_lt).sort, hsort_lt⟩ : Fin aux.containerSig.nsorts) = aux.sort :=
-        Fin.ext hauxden.sortEq
-      have hauxLvls : (E.get η).block.auxLevels a liftLvl =
-          fun k => ⟦(rlsAux k).inst fun p => RawLevel.param p.castSucc⟧ := by
-        funext k; simp only [Inductive.auxLevels, ← hrlAuxEq k]
-        exact (Level.mk_inst (fun p => RawLevel.param p.castSucc) (rlsAux k)).symm
-      have hfl_id : ∀ {fl : FLevel} {rl : RawLevel ι.nlevels}, FLevel.Denotes fl rl →
-          fl.inst (FLevel.params ι.nlevels) = fl := by
-        intro fl rl hfl; induction hfl with
-        | zero => rfl | succ _ ih => simp [FLevel.inst, ih]
-        | max _ _ ih₁ ih₂ => simp [FLevel.inst, ih₁, ih₂]
-        | imax _ _ ih₁ ih₂ => simp [FLevel.inst, ih₁, ih₂]
-        | param hlt => simp [FLevel.inst, FLevel.params, hlt]
-      have hni_s' : aux.containerSig.nindices ⟨(kI.auxSorts[a.val]'ha_lt).sort, hsort_lt⟩ = ι.auxNindices a := by
-        rw [hsort_eq, aux.nindices_eq]
-      have hdenInd : KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.auxNindices a)
-          (.ind (kI.auxSorts[a.val]'ha_lt).containerPos (kI.auxSorts[a.val]'ha_lt).sort
-            ((kI.auxSorts[a.val]'ha_lt).levels.map (·.inst (FLevel.params kI.nlevels)))
-            ((kI.auxSorts[a.val]'ha_lt).params.map (·.instSubst (FLevel.params kI.nlevels)
-              (kBlockVars (kI.motiveCount + kI.minorCount + idxTys.size) kI.params.size) 0))
-            (kBlockVars 0 idxTys.size))
-          (.ind aux.head ⟨(kI.auxSorts[a.val]'ha_lt).sort, hsort_lt⟩
-            ((E.get η).block.auxLevels a liftLvl)
-            ((E.get η).block.auxParams η a liftLvl fun p => (psCases p).wkN (ι.auxNindices a))
-            (fun i => .var ⟨ι.casesEnd + (i.cast hni_s').val, by omega⟩)) := by
-        rw [hauxLvls]
-        refine .ind hsort_lt hauxden.containerLookup (by simp [hauxden.levelsSize, aux])
-          (fun k => by
-            simp only [Array.getElem_map, hden.nlevelsEq, hfl_id (hrlsAux k)]
-            exact flevel_denotes_wkLevel (hrlsAux k))
-          (by simp [hauxden.paramsSize, aux])
-          (fun q => by
-            simp only [Array.getElem_map]
-            have hpsDen : ∀ p : Fin ι.nparams,
-                KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.auxNindices a)
-                  ((kBlockVars (kI.motiveCount + kI.minorCount + idxTys.size) kI.params.size)[p.val]'(by simp [kBlockVars, hnp]))
-                  ((psCases p).wkN (ι.auxNindices a)) := fun p => by
-              have h := kBlockVars_denotes (E := E) (ℓ := ι.nlevels + 1) (k := ι.casesEnd + ι.auxNindices a)
-                (base := ι.motiveCount + ι.minorCount + ι.auxNindices a) (count := ι.nparams)
-                (by rw [hcasesEq]; omega) p
-              have hidx : ι.casesEnd + ι.auxNindices a - (ι.motiveCount + ι.minorCount + ι.auxNindices a) - ι.nparams + p.val = p.val := by
-                rw [hcasesEq]; omega
-              have hfin : (⟨ι.casesEnd + ι.auxNindices a - (ι.motiveCount + ι.minorCount + ι.auxNindices a) - ι.nparams + p.val, by omega⟩ : Fin (ι.casesEnd + ι.auxNindices a)) =
-                  Fin.castAdd (ι.auxNindices a) (Fin.castLE (by dsimp [IndSig.casesEnd, IndSig.motivesEnd]; omega) p) :=
-                Fin.ext (by simp [hidx])
-              rw [hfin] at h
-              simpa [hnm, hnmin, hnidx, hnp, psCases, Expr.wkN_eq_rename, Expr.rename, Ren.wkN] using h
-            have hfls_sz : (FLevel.params kI.nlevels).size = ι.nlevels := by simp [FLevel.params, hden.nlevelsEq]
-            have hinst := KExpr.instSubst_denotes hfls_sz
-              (fun j => by simp only [FLevel.params, Array.getElem_ofFn]; exact .param (Nat.lt_succ_of_lt j.isLt))
-              (by simp [kBlockVars, hnp]) hpsDen (c := 0) (hauxden.params q)
-            have hlift0 : ∀ {a b : Nat} (σ : Subst ζ (ι.nlevels + 1) a b), Subst.liftN σ 0 = σ := fun _ => rfl
-            rw [hlift0] at hinst
-            exact hinst)
-          (by simp [kBlockVars, hnidx]; exact hni_s'.symm)
-          (fun i => by
-            have h := kBlockVars_denotes (E := E) (ℓ := ι.nlevels + 1) (k := ι.casesEnd + ι.auxNindices a)
-              (base := 0) (count := ι.auxNindices a) (by omega) (i.cast hni_s')
-            have hidx : ι.casesEnd + ι.auxNindices a - 0 - ι.auxNindices a + i.val = ι.casesEnd + i.val := by omega
-            simpa [hnidx, hidx] using h)
-      have hfinCast : ∀ (ke : KExpr) (s' : Fin aux.containerSig.nsorts) (heq : s' = aux.sort)
-          (hni : aux.containerSig.nindices s' = ι.auxNindices a),
-          KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.auxNindices a) ke
-            (.ind aux.head s' ((E.get η).block.auxLevels a liftLvl)
-              ((E.get η).block.auxParams η a liftLvl fun p => (psCases p).wkN (ι.auxNindices a))
-              (fun i => .var ⟨ι.casesEnd + (i.cast hni).val, by omega⟩)) →
-          KExpr.Denotes E (ι.nlevels + 1) (ι.casesEnd + ι.auxNindices a) ke
-            (.ind aux.head aux.sort ((E.get η).block.auxLevels a liftLvl)
-              ((E.get η).block.auxParams η a liftLvl fun p => (psCases p).wkN (ι.auxNindices a))
-              (fun i => .var ⟨ι.casesEnd + (i.cast aux.nindices_eq).val, by omega⟩)) := by
-        rintro _ _ rfl _ h; exact h
-      exact hfinCast _ _ hsort_eq hni_s' hdenInd
-  exact ⟨hprimM, hauxM_den, hprimC, hauxC, hidxDen, hmajDen⟩
+  exact ⟨hprimM, hauxM_den, hprimC, hauxC, hidxDen, recrHeadTeles_majDen hlu hden hs hnidx⟩
 
 private theorem headTypeKExpr_recr_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos : Nat}
     {sNat : Sum Nat Nat} {ι : IndSig} {η : Head ζ (.inductive ι)} {s : ι.SortIdx}
@@ -1537,6 +1567,122 @@ private theorem headTypeKExpr_recr_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} 
         congr 1
         simp [IndSig.recrBody, Inductive.motiveResult_instL, Expr.inst_var]
 
+private theorem headTypeKExpr_quot_type {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos eqPos : Nat}
+    {η : Head ζ .quot} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
+    {lsEnv : Array FLevel} {tyKExpr : KExpr}
+    (hgetQ : kE[pos]? = some (.quot eqPos))
+    (hls : fls.size = 1)
+    (hdls : ∀ (j : Nat) (hj : j < 1), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) ([u][j]'hj))
+    (hH : quotHeadSpec E η .type [⟦u⟧] = some H)
+    (hty : headTypeKExpr kE (.quot pos .type fls) = some (lsEnv, tyKExpr)) :
+    ∃ (ℓ₀ : Nat) (rls₀ : Fin ℓ₀ → RawLevel ℓ) (ty' : Expr ζ ℓ₀ 0) (hlsEnv : lsEnv.size = ℓ₀),
+      (∀ j : Fin ℓ₀, FLevel.Denotes (lsEnv[j.val]'(hlsEnv.symm ▸ j.isLt)) (rls₀ j)) ∧
+      KExpr.Denotes E ℓ₀ 0 tyKExpr ty' ∧
+      ty'{fun j => (⟦rls₀ j⟧ : Level ℓ)} = H.type := by
+  simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
+  obtain ⟨rfl, rfl⟩ := hty
+  simp only [quotHeadSpec, Option.some.injEq] at hH; subst hH
+  refine ⟨1, ![u], .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort (.param 0))),
+    hls, fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp),
+      .forallE (.sort (.param (by omega))) (.forallE kQuotRelTypeExpr_denotes (.sort (.param (by omega)))), ?_⟩
+  dsimp only [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
+  simp only [Expr.inst_forallE, Expr.inst_sort, Expr.inst_var, Level.inst_param, Level.inst_zero, Matrix.cons_val_zero]
+
+private theorem headTypeKExpr_quot_mk {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos eqPos : Nat}
+    {η : Head ζ .quot} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
+    {lsEnv : Array FLevel} {tyKExpr : KExpr}
+    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hgetQ : kE[pos]? = some (.quot eqPos))
+    (hls : fls.size = 1)
+    (hdls : ∀ (j : Nat) (hj : j < 1), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) ([u][j]'hj))
+    (hH : quotHeadSpec E η .mk [⟦u⟧] = some H)
+    (hty : headTypeKExpr kE (.quot pos .mk fls) = some (lsEnv, tyKExpr)) :
+    ∃ (ℓ₀ : Nat) (rls₀ : Fin ℓ₀ → RawLevel ℓ) (ty' : Expr ζ ℓ₀ 0) (hlsEnv : lsEnv.size = ℓ₀),
+      (∀ j : Fin ℓ₀, FLevel.Denotes (lsEnv[j.val]'(hlsEnv.symm ▸ j.isLt)) (rls₀ j)) ∧
+      KExpr.Denotes E ℓ₀ 0 tyKExpr ty' ∧
+      ty'{fun j => (⟦rls₀ j⟧ : Level ℓ)} = H.type := by
+  simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
+  obtain ⟨rfl, rfl⟩ := hty
+  simp only [quotHeadSpec, Option.some.injEq] at hH; subst hH
+  refine ⟨1, ![u],
+    .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
+      (.forallE (.var ⟨0, by omega⟩) (.quot η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)))),
+    hls, fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp),
+    .forallE (.sort (.param (by omega))) (.forallE kQuotRelTypeExpr_denotes
+      (.forallE (.bvar (by omega)) (.quot hlu (.param (by omega)) (.bvar (by omega)) (.bvar (by omega))))), ?_⟩
+  dsimp only [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
+  simp only [Expr.inst_forallE, Expr.inst_sort, Expr.inst_var, Expr.inst_quot, Level.inst_param, Level.inst_zero, Matrix.cons_val_zero]
+
+private theorem headTypeKExpr_quot_lift {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos eqPos : Nat}
+    {η : Head ζ .quot} {fls : Array FLevel} {u v : RawLevel ℓ} {H : HeadSpec ζ ℓ}
+    {lsEnv : Array FLevel} {tyKExpr : KExpr}
+    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hgetQ : kE[pos]? = some (.quot eqPos))
+    (heqLu : ζ.lookup eqPos = some ⟨.inductive Eq.sig, (E.get η).eqHead⟩)
+    (hls : fls.size = 2)
+    (hdls : ∀ (j : Nat) (hj : j < 2), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) ([u, v][j]'hj))
+    (hH : quotHeadSpec E η .lift [⟦u⟧, ⟦v⟧] = some H)
+    (hty : headTypeKExpr kE (.quot pos .lift fls) = some (lsEnv, tyKExpr)) :
+    ∃ (ℓ₀ : Nat) (rls₀ : Fin ℓ₀ → RawLevel ℓ) (ty' : Expr ζ ℓ₀ 0) (hlsEnv : lsEnv.size = ℓ₀),
+      (∀ j : Fin ℓ₀, FLevel.Denotes (lsEnv[j.val]'(hlsEnv.symm ▸ j.isLt)) (rls₀ j)) ∧
+      KExpr.Denotes E ℓ₀ 0 tyKExpr ty' ∧
+      ty'{fun j => (⟦rls₀ j⟧ : Level ℓ)} = H.type := by
+  simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
+  obtain ⟨rfl, rfl⟩ := hty
+  simp only [quotHeadSpec, Option.some.injEq] at hH; subst hH
+  refine ⟨2, ![u, v],
+    .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
+      (.forallE (.sort (.param 1))
+        (.forallE (.forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩))
+          (.forallE (Quot.compatType (E.get η).eqHead (.param 1)
+            (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩) (.var ⟨3, by omega⟩))
+            (.forallE (.quot η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)) (.var ⟨2, by omega⟩)))))),
+    hls,
+    fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp) | ⟨1, _⟩ => exact hdls 1 (by simp),
+    .forallE (.sort (.param (by omega))) (.forallE (kQuotRelTypeExpr_denotes.wkLevel)
+      (.forallE (.sort (.param (by omega)))
+        (.forallE (.forallE (.bvar (by omega)) (.bvar (by omega)))
+          (.forallE (kQuotCompatTypeExpr_denotes heqLu)
+            (.forallE (.quot hlu (.param (by omega)) (.bvar (by omega)) (.bvar (by omega))) (.bvar (by omega))))))), ?_⟩
+  dsimp only [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Quot.compatType, Quot.eqApp,
+    Expr.appList, List.foldl, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
+  simp only [Expr.inst_forallE, Expr.inst_sort, Expr.inst_var, Expr.instL_app, Expr.inst_ind, Expr.inst_quot,
+    InstLevel.inst_tuple, Level.inst_param, Level.inst_zero, Matrix.cons_val_zero, Matrix.cons_val_one,
+    Fin.fun_vecCons, Fin.fun_vecEmpty]
+
+private theorem headTypeKExpr_quot_ind {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos eqPos : Nat}
+    {η : Head ζ .quot} {fls : Array FLevel} {u : RawLevel ℓ} {H : HeadSpec ζ ℓ}
+    {lsEnv : Array FLevel} {tyKExpr : KExpr}
+    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hgetQ : kE[pos]? = some (.quot eqPos))
+    (hls : fls.size = 1)
+    (hdls : ∀ (j : Nat) (hj : j < 1), FLevel.Denotes (fls[j]'(hls.symm ▸ hj)) ([u][j]'hj))
+    (hH : quotHeadSpec E η .ind [⟦u⟧] = some H)
+    (hty : headTypeKExpr kE (.quot pos .ind fls) = some (lsEnv, tyKExpr)) :
+    ∃ (ℓ₀ : Nat) (rls₀ : Fin ℓ₀ → RawLevel ℓ) (ty' : Expr ζ ℓ₀ 0) (hlsEnv : lsEnv.size = ℓ₀),
+      (∀ j : Fin ℓ₀, FLevel.Denotes (lsEnv[j.val]'(hlsEnv.symm ▸ j.isLt)) (rls₀ j)) ∧
+      KExpr.Denotes E ℓ₀ 0 tyKExpr ty' ∧
+      ty'{fun j => (⟦rls₀ j⟧ : Level ℓ)} = H.type := by
+  simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
+  obtain ⟨rfl, rfl⟩ := hty
+  simp only [quotHeadSpec, Option.some.injEq] at hH; subst hH
+  refine ⟨1, ![u],
+    .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
+      (.forallE (Quot.motiveType η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
+        (.forallE (Quot.minorType η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩))
+          (.forallE (.quot η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
+            (.app (.var ⟨2, by omega⟩) (.var ⟨4, by omega⟩)))))),
+    hls, fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp),
+    .forallE (.sort (.param (by omega))) (.forallE kQuotRelTypeExpr_denotes
+      (.forallE (kQuotMotiveTypeExpr_denotes hlu)
+        (.forallE (kQuotMinorTypeExpr_denotes hlu)
+          (.forallE (.quot hlu (.param (by omega)) (.bvar (by omega)) (.bvar (by omega)))
+            (.app (.bvar (by omega)) (.bvar (by omega))))))), ?_⟩
+  dsimp only [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Quot.motiveType, Quot.minorType,
+    Quot.minorQuotMk, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
+  simp only [Expr.inst_forallE, Expr.inst_sort, Expr.inst_var, Expr.instL_app, Expr.inst_quot, Expr.inst_quotMk,
+    Level.inst_param, Level.inst_zero, Matrix.cons_val_zero]
+
 private theorem headTypeKExpr_quot_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ pos : Nat}
     {η : Head ζ .quot} {kind : KQuotKind} {fls : Array FLevel}
     {rls : List (RawLevel ℓ)} {H : HeadSpec ζ ℓ} {lsEnv : Array FLevel} {tyKExpr : KExpr}
@@ -1575,90 +1721,26 @@ private theorem headTypeKExpr_quot_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} 
   obtain ⟨eqPos, hgetQ, heqLu⟩ := hget
   cases kind with
   | type =>
-    cases rls with
-    | nil => cases hH
-    | cons u rest =>
-      cases rest with
-      | cons _ _ => cases hH
-      | nil =>
-        simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
-        obtain ⟨rfl, rfl⟩ := hty
-        simp only [List.map, quotHeadSpec, Option.some.injEq] at hH; subst hH
-        refine ⟨1, ![u], .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort (.param 0))),
-          by simpa using hls, fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp),
-          .forallE (.sort (.param (by omega))) (.forallE kQuotRelTypeExpr_denotes (.sort (.param (by omega)))), ?_⟩
-        simp [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Level.inst_param, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Quotient.mk']
+    rcases rls with _ | ⟨u, _ | _⟩
+    · cases hH
+    · exact headTypeKExpr_quot_type hgetQ hls hdls hH hty
+    · cases hH
   | mk =>
-    cases rls with
-    | nil => cases hH
-    | cons u rest =>
-      cases rest with
-      | cons _ _ => cases hH
-      | nil =>
-        simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
-        obtain ⟨rfl, rfl⟩ := hty
-        simp only [List.map, quotHeadSpec, Option.some.injEq] at hH; subst hH
-        refine ⟨1, ![u],
-          .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
-            (.forallE (.var ⟨0, by omega⟩) (.quot η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)))),
-          by simpa using hls, fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp),
-          .forallE (.sort (.param (by omega))) (.forallE kQuotRelTypeExpr_denotes
-            (.forallE (.bvar (by omega)) (.quot hlu (.param (by omega)) (.bvar (by omega)) (.bvar (by omega))))), ?_⟩
-        simp [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Level.inst_param, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Quotient.mk']
+    rcases rls with _ | ⟨u, _ | _⟩
+    · cases hH
+    · exact headTypeKExpr_quot_mk hlu hgetQ hls hdls hH hty
+    · cases hH
   | lift =>
-    cases rls with
-    | nil => cases hH
-    | cons u rest =>
-      cases rest with
-      | nil => cases hH
-      | cons v rest2 =>
-        cases rest2 with
-        | cons _ _ => cases hH
-        | nil =>
-          simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
-          obtain ⟨rfl, rfl⟩ := hty
-          simp only [List.map, quotHeadSpec, Option.some.injEq] at hH; subst hH
-          refine ⟨2, ![u, v],
-            .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
-              (.forallE (.sort (.param 1))
-                (.forallE (.forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩))
-                  (.forallE (Quot.compatType (E.get η).eqHead (.param 1)
-                    (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩) (.var ⟨3, by omega⟩))
-                    (.forallE (.quot η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)) (.var ⟨2, by omega⟩)))))),
-            by simpa using hls,
-            fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp) | ⟨1, _⟩ => exact hdls 1 (by simp),
-            .forallE (.sort (.param (by omega))) (.forallE (kQuotRelTypeExpr_denotes.wkLevel)
-              (.forallE (.sort (.param (by omega)))
-                (.forallE (.forallE (.bvar (by omega)) (.bvar (by omega)))
-                  (.forallE (kQuotCompatTypeExpr_denotes heqLu)
-                    (.forallE (.quot hlu (.param (by omega)) (.bvar (by omega)) (.bvar (by omega))) (.bvar (by omega))))))), ?_⟩
-          simp [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Quot.compatType, Quot.eqApp,
-            Expr.appList, Level.inst_param, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename,
-            Fin.fun_vecCons, Quotient.mk']
+    rcases rls with _ | ⟨u, _ | ⟨v, _ | _⟩⟩
+    · cases hH
+    · cases hH
+    · exact headTypeKExpr_quot_lift hlu hgetQ heqLu hls hdls hH hty
+    · cases hH
   | ind =>
-    cases rls with
-    | nil => cases hH
-    | cons u rest =>
-      cases rest with
-      | cons _ _ => cases hH
-      | nil =>
-        simp only [headTypeKExpr, hgetQ, Option.some.injEq, Prod.mk.injEq] at hty
-        obtain ⟨rfl, rfl⟩ := hty
-        simp only [List.map, quotHeadSpec, Option.some.injEq] at hH; subst hH
-        refine ⟨1, ![u],
-          .forallE (.sort (.param 0)) (.forallE (Quot.relType (.var ⟨0, by omega⟩))
-            (.forallE (Quot.motiveType η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
-              (.forallE (Quot.minorType η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩))
-                (.forallE (.quot η (.param 0) (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
-                  (.app (.var ⟨2, by omega⟩) (.var ⟨4, by omega⟩)))))),
-          by simpa using hls, fun j => by match j with | ⟨0, _⟩ => exact hdls 0 (by simp),
-          .forallE (.sort (.param (by omega))) (.forallE kQuotRelTypeExpr_denotes
-            (.forallE (kQuotMotiveTypeExpr_denotes hlu)
-              (.forallE (kQuotMinorTypeExpr_denotes hlu)
-                (.forallE (.quot hlu (.param (by omega)) (.bvar (by omega)) (.bvar (by omega)))
-                  (.app (.bvar (by omega)) (.bvar (by omega))))))), ?_⟩
-        simp [HeadSpec.type, Ctx.pi, Tele.foldr, Quot.relType, Quot.motiveType, Quot.minorType,
-          Quot.minorQuotMk, Level.inst_param, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Quotient.mk']
+    rcases rls with _ | ⟨u, _ | _⟩
+    · cases hH
+    · exact headTypeKExpr_quot_ind hlu hgetQ hls hdls hH hty
+    · cases hH
 
 /-- Unified head-type denotation: `headTypeKExpr` denotes `H.type` for every `KHead`. -/
 theorem headTypeKExpr_denotes {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ : Nat}
@@ -2033,6 +2115,931 @@ private theorem sortIdxToSum_eq_map {ι : IndSig} (s : ι.SortIdx) :
     IndSig.sortIdxToSum s = Sum.map Fin.val Fin.val s := by
   cases s <;> rfl
 
+private theorem asHeadApp_forward_ind {ζ : Sigs} {E : Env ζ} {ℓ k pos s : Nat}
+    {ι : IndSig} {η : Head ζ (.inductive ι)} {flsL : Array FLevel} {ps is : Array KExpr}
+    {rls : Fin ι.nlevels → RawLevel ℓ}
+    {ps' : Fin ι.nparams → Expr ζ ℓ k} {hs : s < ι.nsorts}
+    {is' : Fin (ι.nindices ⟨s, hs⟩) → Expr ζ ℓ k}
+    (hE : EnvWF E)
+    (hlu : ζ.lookup pos = some ⟨.inductive ι, η⟩)
+    (hls : flsL.size = ι.nlevels)
+    (hdls : ∀ j : Fin ι.nlevels, FLevel.Denotes (flsL[j.val]'(hls.symm ▸ j.isLt)) (rls j))
+    (hps : ps.size = ι.nparams)
+    (hdps : ∀ p : Fin ι.nparams, KExpr.Denotes E ℓ k (ps[p.val]'(hps.symm ▸ p.isLt)) (ps' p))
+    (his : is.size = ι.nindices ⟨s, hs⟩)
+    (hdis : ∀ i : Fin (ι.nindices ⟨s, hs⟩), KExpr.Denotes E ℓ k (is[i.val]'(his.symm ▸ i.isLt)) (is' i)) :
+    ∃ (H : HeadSpec ζ ℓ) (args' : Fin (ps ++ is).size → Expr ζ ℓ k),
+      KHead.Denotes E ℓ (.ind pos s flsL) H ∧
+      (∀ i : Fin (ps ++ is).size, KExpr.Denotes E ℓ k (ps ++ is)[i.val] (args' i)) ∧
+      (∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((Expr.ind η ⟨s, hs⟩ (fun j => ⟦rls j⟧) ps' is'){ls}).subst σ : T →
+        E[Γ] ⊢ ((Expr.ind η ⟨s, hs⟩ (fun j => ⟦rls j⟧) ps' is'){ls}).subst σ ≡
+          applySpine ((H.instL ls).term.wkClosed)
+            (List.ofFn fun i : Fin (ps ++ is).size => (args' i){ls}.subst σ).reverse : T) := by
+  let H := indHeadSpec E η ⟨s, hs⟩ (fun j => ⟦rls j⟧)
+  have hsz : (ps ++ is).size = ι.nparams + ι.nindices ⟨s, hs⟩ := by simp [hps, his]
+  let args' : Fin (ps ++ is).size → Expr ζ ℓ k := fun i =>
+    Fin.append ps' is' (i.cast hsz)
+  refine ⟨H, args', .ind hs hlu hls hdls, fun i => ?_, fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  · by_cases hlt : i.val < ps.size
+    · rw [Array.getElem_append_left hlt]
+      have hfin : i.cast hsz = Fin.castAdd (ι.nindices ⟨s, hs⟩) ⟨i.val, by omega⟩ := Fin.ext rfl
+      dsimp only [args']; rw [hfin, Fin.append_left]
+      exact hdps ⟨i.val, by omega⟩
+    · rw [Array.getElem_append_right (by omega)]
+      have hi_lt : i.val - ps.size < ι.nindices ⟨s, hs⟩ := by have := i.isLt; simp [hps, his] at this; omega
+      have hfin : i.cast hsz = Fin.natAdd ι.nparams ⟨i.val - ps.size, hi_lt⟩ := Fin.ext (by simp; omega)
+      dsimp only [args']; rw [hfin, Fin.append_right]
+      exact hdis ⟨i.val - ps.size, hi_lt⟩
+  · rw [← apps_eq_applySpine_reverse]
+    have hHinst : H.instL ls = indHeadSpec E η ⟨s, hs⟩ (fun j => (⟦rls j⟧ : Level ℓ){ls}) := by
+      unfold H HeadSpec.instL indHeadSpec
+      simp [Ctx.instL_instL, Expr.inst_ind, Expr.inst_sort, Expr.inst_var, Level.inst_inst, InstLevel.inst_tuple]
+    have ⟨hTele, hBody⟩ := hHinst ▸ indHeadSpec_wf (η := η) (s := ⟨s, hs⟩) (ls := fun j => (⟦rls j⟧ : Level ℓ){ls}) hE
+    have hxs_eq : (fun i : Fin (ps ++ is).size => (args' i){ls}.subst σ) =
+        (fun i : Fin (ι.nparams + ι.nindices ⟨s, hs⟩) => (Fin.append (fun p => (ps' p){ls}.subst σ) (fun idx => (is' idx){ls}.subst σ) i)) ∘ Fin.cast hsz := by
+      funext i; simp only [Function.comp, args']
+      cases hi : i.cast hsz using Fin.addCases with
+      | left p => rw [Fin.append_left, Fin.append_left]
+      | right idx => rw [Fin.append_right, Fin.append_right]
+    have happs_cast : ∀ {m₁ m₂ : Nat} (hm : m₁ = m₂) (f : Expr ζ ℓ' n) (g : Fin m₂ → Expr ζ ℓ' n),
+        f.apps (g ∘ Fin.cast hm) = f.apps g := by rintro _ _ rfl _ _; rfl
+    rw [hxs_eq, happs_cast hsz]
+    obtain ⟨ps₁, is₁, hps', his', _⟩ := Defeq.ind_inv (by dsimp only [Expr.inst_ind, Expr.subst] at ht; exact ht)
+    have hB : InductiveWF E η := hE.inductiveWF η
+    have hse := hB.indexSubstEq (ls := fun j => (⟦rls j⟧ : Level ℓ){ls}) (s := ⟨s, hs⟩) hps' his'
+    have hxsWF : E[Γ] ⊢ Fin.append (fun p => (ps' p){ls}.subst σ) (fun idx => (is' idx){ls}.subst σ) ⊣
+        (H.instL ls).tele := by
+      intro v
+      have hTele' : E[((E.get η).block.params ++ (E.get η).block.indices ⟨s, hs⟩){fun j => (⟦rls j⟧ : Level ℓ){ls}}] ⊢ ok := by
+        simpa [H, HeadSpec.instL, indHeadSpec, Inductive.argTele, Ctx.instL_instL, Level.inst_inst, InstLevel.inst_tuple] using hTele
+      have ⟨u, hty⟩ := hTele'.get v
+      have hcongr := Defeq.substitution_congr hTele' hse hty
+      have hv := Defeq.defeqDF hcongr (hse v).right
+      simpa [H, HeadSpec.instL, indHeadSpec, Inductive.argTele, Ctx.instL_instL, Level.inst_inst, InstLevel.inst_tuple] using hv
+    have hbodyEq : ((H.instL ls).body).subst (Fin.append (fun p => (ps' p){ls}.subst σ) (fun idx => (is' idx){ls}.subst σ)) =
+        ((Expr.ind η ⟨s, hs⟩ (fun j => ⟦rls j⟧) ps' is'){ls}).subst σ := by
+      dsimp only [H, HeadSpec.instL, indHeadSpec, Expr.inst_ind, Expr.subst, Expr.inst_var, InstLevel.inst_tuple]
+      congr 1
+      · funext p; have : (⟨p.val, by omega⟩ : Fin (ι.nparams + ι.nindices ⟨s, hs⟩)) = Fin.castAdd _ p := rfl
+        rw [this, Fin.append_left]
+      · funext i; have : (⟨ι.nparams + i.val, by omega⟩ : Fin (ι.nparams + ι.nindices ⟨s, hs⟩)) = Fin.natAdd _ i := rfl
+        rw [this, Fin.append_right]
+    rw [← hbodyEq] at ht ⊢
+    exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+
+private theorem asHeadApp_forward_ctor {ζ : Sigs} {E : Env ζ} {ℓ k pos s c : Nat}
+    {ι : IndSig} {η : Head ζ (.inductive ι)} {flsL : Array FLevel} {ps fds recFds : Array KExpr}
+    {rls : Fin ι.nlevels → RawLevel ℓ}
+    {ps' : Fin ι.nparams → Expr ζ ℓ k} {hs : s < ι.nsorts} {hc : c < ι.nctors ⟨s, hs⟩}
+    {fds' : Fin (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields → Expr ζ ℓ k}
+    {recFds' : Fin (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields → Expr ζ ℓ k}
+    (hE : EnvWF E)
+    (hlu : ζ.lookup pos = some ⟨.inductive ι, η⟩)
+    (hls : flsL.size = ι.nlevels)
+    (hdls : ∀ j : Fin ι.nlevels, FLevel.Denotes (flsL[j.val]'(hls.symm ▸ j.isLt)) (rls j))
+    (hps : ps.size = ι.nparams)
+    (hdps : ∀ p : Fin ι.nparams, KExpr.Denotes E ℓ k (ps[p.val]'(hps.symm ▸ p.isLt)) (ps' p))
+    (hfds : fds.size = (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields)
+    (hdfds : ∀ f : Fin (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields, KExpr.Denotes E ℓ k (fds[f.val]'(hfds.symm ▸ f.isLt)) (fds' f))
+    (hrec : recFds.size = (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields)
+    (hdrec : ∀ r : Fin (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields, KExpr.Denotes E ℓ k (recFds[r.val]'(hrec.symm ▸ r.isLt)) (recFds' r)) :
+    ∃ (H : HeadSpec ζ ℓ) (args' : Fin (ps ++ fds ++ recFds).size → Expr ζ ℓ k),
+      KHead.Denotes E ℓ (.ctor pos s c flsL) H ∧
+      (∀ i : Fin (ps ++ fds ++ recFds).size, KExpr.Denotes E ℓ k (ps ++ fds ++ recFds)[i.val] (args' i)) ∧
+      (∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((Expr.ctor η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧) ps' fds' recFds'){ls}).subst σ : T →
+        E[Γ] ⊢ ((Expr.ctor η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧) ps' fds' recFds'){ls}).subst σ ≡
+          applySpine ((H.instL ls).term.wkClosed)
+            (List.ofFn fun i : Fin (ps ++ fds ++ recFds).size => (args' i){ls}.subst σ).reverse : T) := by
+  let H := canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧)
+  have hsz : (ps ++ fds ++ recFds).size = H.arity := by
+    simp [H, canonCtorHeadSpec, ctorHeadSpec, hps, hfds, hrec]
+  let mkArg : Fin H.arity → Expr ζ ℓ k := fun i =>
+    if h1 : i.val < ι.nparams then ps' ⟨i.val, h1⟩
+    else if h2 : i.val < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields then
+      fds' ⟨i.val - ι.nparams, by omega⟩
+    else recFds' ⟨i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields, by
+      have := i.isLt; dsimp [H, canonCtorHeadSpec, ctorHeadSpec] at this; omega⟩
+  let args' : Fin (ps ++ fds ++ recFds).size → Expr ζ ℓ k := fun i => mkArg (i.cast hsz)
+  refine ⟨H, args', .ctor hs hc hlu hls hdls, fun i => ?_, fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  · by_cases h1 : i.val < ps.size
+    · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_left h1]
+      have h1' : i.val < ι.nparams := by omega
+      simpa [args', mkArg, h1'] using hdps ⟨i.val, h1'⟩
+    · by_cases h2 : i.val < ps.size + fds.size
+      · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_right (by omega)]
+        have h1' : ¬ (i.val < ι.nparams) := by omega
+        have h2' : i.val < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields := by omega
+        simpa [args', mkArg, hps, h1', h2'] using hdfds ⟨i.val - ps.size, by omega⟩
+      · rw [Array.getElem_append_right (by simp; omega)]
+        have h1' : ¬ (i.val < ι.nparams) := by omega
+        have h2' : ¬ (i.val < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields) := by omega
+        have hr_lt : i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields < (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields := by
+          have := i.isLt; simp [hps, hfds, hrec] at this; omega
+        have hsub : i.val - (ps ++ fds).size = i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields := by
+          simp [hps, hfds]; omega
+        simp only [args', mkArg, Fin.val_cast, h1', h2', ↓reduceDIte]
+        have hget : recFds[i.val - (ps ++ fds).size]'(by simp [hps, hfds, hrec]; omega) =
+            recFds[i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields]'(by omega) := by
+          congr 1
+        rw [hget]
+        exact hdrec ⟨i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields, hr_lt⟩
+  · rw [← apps_eq_applySpine_reverse]
+    have hHinst : H.instL ls = canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => (⟦rls j⟧ : Level ℓ){ls}) := by
+      unfold H HeadSpec.instL canonCtorHeadSpec ctorHeadSpec
+      simp only [Ctx.instL_append, Ctx.instL_instL, Expr.inst_ctor, Expr.inst_ind, Expr.inst_var,
+        Ctor.targetIndex_instL, InstLevel.inst_tuple]
+      congr 1; congr 1
+      change Tele.map _ (Tele.castEnd _ _) = Tele.castEnd _ _
+      rw [Tele.map_castEnd]; congr 1
+      change (((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).fieldTele (E.get η).block η (fun j => ⟦rls j⟧) .var){ls} = _
+      rw [Ctor.fieldTele_instL]; simp [InstLevel.inst_tuple, Expr.inst_var]
+    have ⟨hTele, hBody⟩ := hHinst ▸ canonCtorHeadSpec_wf (η := η) (s := ⟨s, hs⟩) (c := ⟨c, hc⟩)
+      (ls := fun j => (⟦rls j⟧ : Level ℓ){ls}) hE
+    have hxs_eq : (fun i : Fin (ps ++ fds ++ recFds).size => (args' i){ls}.subst σ) =
+        (fun i : Fin H.arity => (mkArg i){ls}.subst σ) ∘ Fin.cast hsz := rfl
+    have happs_cast : ∀ {m₁ m₂ : Nat} (hm : m₁ = m₂) (f : Expr ζ ℓ' n) (g : Fin m₂ → Expr ζ ℓ' n),
+        f.apps (g ∘ Fin.cast hm) = f.apps g := by rintro _ _ rfl _ _; rfl
+    rw [hxs_eq, happs_cast hsz]
+    obtain ⟨ps₁, fds₁, rec₁, hps₁, hfds₁, hrec₁, _⟩ :=
+      Defeq.ctor_inv (by dsimp only [Expr.inst_ctor, Expr.subst] at ht; exact ht)
+    have hxsWF : E[Γ] ⊢ (fun i : Fin H.arity => (mkArg i){ls}.subst σ) ⊣ (H.instL ls).tele := by
+      let ls' : Fin ι.nlevels → Level ℓ' := fun j => (⟦rls j⟧ : Level ℓ){ls}
+      have hB : InductiveWF E η := hE.inductiveWF η
+      have hΓp : E[(E.get η).block.params{ls'}] ⊢ ok := by
+        simpa using TeleWF.appendCtxWF (hB.params.instLevel (Q := fun _ => True) ls' fun _ => trivial) .nil
+      have hvarp : ∀ p, E[(E.get η).block.params{ls'}] ⊢ (.var p : Expr ζ ℓ' ι.nparams) :
+          (E.get η).block.paramType ls' .var p := fun p => by
+        simpa using hΓp.var p
+      have htele_f := hB.fieldTele ⟨s, hs⟩ ⟨c, hc⟩ hΓp hvarp
+      have hord_tele := hB.ordinaryFieldTele ⟨s, hs⟩ ⟨c, hc⟩ hvarp
+      have hrec_tele := (TeleWF.of_append (by simpa [Ctor.fieldTele] using htele_f)).2
+      have h1 : E[Γ] ⊢ Fin.append ps₁ fds₁ ≡
+          Fin.append (fun p => (ps' p){ls}.subst σ) (fun f => (fds' f){ls}.subst σ) ⊣
+          (E.get η).block.params{ls'} ++
+            ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinaryFieldTele η ls' .var := by
+        refine SubstEq.extendFamily hord_tele (Inductive.paramSubstEq hps₁) fun f => ?_
+        rw [Ctor.ordinaryFieldTele, Ctor.ordinaryFieldTeleAux,
+          Ctx.entry_substN _ _ _ f.val (by omega) (by omega) (by omega) (by omega),
+          ← Ctx.entry_instL]
+        have hcomp_v : Subst.comp Expr.var ps₁ = ps₁ := rfl
+        simpa [ls', InstLevel.inst_tuple, hcomp_v, Ctor.ordinaryFieldExpr, Expr.subst_subst] using hfds₁ f
+      have hse := SubstEq.extendFamily hrec_tele h1 fun r => by
+        rw [Ctor.recursiveFieldTeleAux, Ctx.entry_ofTypes]
+        have hwk_app : ∀ (e : Expr ζ ℓ' (ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields)),
+            (e.wkN r.val).subst (Fin.append (Fin.append ps₁ fds₁) fun previous : Fin r.val => rec₁ (previous.castLE r.isLt.le)) =
+            e.subst (Fin.append ps₁ fds₁) := fun e => by
+          rw [Expr.wkN_eq_subst, Expr.subst_subst]
+          congr 1; funext v; simp [Subst.comp, Ren.wkN, Fin.append_left]
+        rw [hwk_app, RecField.instantiatedType_subst]
+        have hcomp_p : Subst.comp (fun i : Fin ι.nparams => (Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i) : Expr ζ ℓ' _))
+            (Fin.append ps₁ fds₁) = ps₁ := by
+          funext p; simp [Subst.comp, Fin.append_left]
+        have hcomp_b : Subst.comp (Fin.append (fun i : Fin ι.nparams => (Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i) : Expr ζ ℓ' _))
+            (Expr.boundVars ι.nparams (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields 0)) (Fin.append ps₁ fds₁) = Fin.append ps₁ fds₁ := by
+          funext v; cases v using Fin.addCases with
+          | left p => simp [Subst.comp, Fin.append_left]
+          | right f => simp [Subst.comp, Fin.append_right, Expr.boundVars]
+        simpa [ls', InstLevel.inst_tuple, hcomp_p, hcomp_b, Ctor.recursiveFieldExpr] using hrec₁ r
+      have hfullCtx := TeleWF.appendCtxWF hrec_tele (TeleWF.appendCtxWF hord_tele hΓp)
+      have hrecWF : E[Γ] ⊢ Fin.append (Fin.append (fun p => (ps' p){ls}.subst σ) (fun f => (fds' f){ls}.subst σ))
+          (fun r => (recFds' r){ls}.subst σ) ⊣
+          ((E.get η).block.params{ls'} ++
+            ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinaryFieldTele η ls' .var) ++
+            ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).recursiveFieldTeleAux (E.get η).block η ls'
+              (fun i => Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i))
+              (Expr.boundVars ι.nparams (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields 0)
+              (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields le_rfl := by
+        intro v
+        have ⟨u, hty⟩ := hfullCtx.get v
+        exact Defeq.defeqDF (Defeq.substitution_congr hfullCtx hse hty) (hse v).right
+      have hmk : ∀ v : Fin H.arity, (mkArg v){ls}.subst σ =
+          Fin.append (Fin.append (fun p => (ps' p){ls}.subst σ) (fun f => (fds' f){ls}.subst σ))
+            (fun r => (recFds' r){ls}.subst σ) (v.cast (Nat.add_assoc ..).symm) := fun v => by
+        have hv := v.isLt
+        dsimp only [H, canonCtorHeadSpec, ctorHeadSpec] at hv
+        dsimp [mkArg]
+        by_cases h1 : v.val < ι.nparams
+        · simp [h1]; have : v.cast (Nat.add_assoc ..).symm = Fin.castAdd _ (Fin.castAdd _ ⟨v.val, h1⟩) := Fin.ext rfl
+          rw [this, Fin.append_left, Fin.append_left]
+        · by_cases h2 : v.val < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields
+          · simp [h1, h2]
+            have : v.cast (Nat.add_assoc ..).symm = Fin.castAdd _ (Fin.natAdd _ ⟨v.val - ι.nparams, by omega⟩) :=
+              Fin.ext (by change v.val = _; simp; omega)
+            rw [this, Fin.append_left, Fin.append_right]
+          · simp [h1, h2]
+            have : v.cast (Nat.add_assoc ..).symm = Fin.natAdd _ ⟨v.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields, by omega⟩ :=
+              Fin.ext (by change v.val = _; simp; omega)
+            rw [this, Fin.append_right]
+      have hcastWF : ∀ {b b' : Nat} (hm : b = b') (Γ₁ : Ctx ζ ℓ' 0 b) (Γ₂ : Ctx ζ ℓ' 0 b')
+          (hΓeq : Γ₁ ≍ Γ₂) (τ₁ : Subst ζ ℓ' b n) (τ₂ : Subst ζ ℓ' b' n)
+          (hτ : ∀ w : Var b', τ₂ w = τ₁ (w.cast hm.symm)),
+          E[Γ] ⊢ τ₁ ⊣ Γ₁ → E[Γ] ⊢ τ₂ ⊣ Γ₂ := by
+        rintro b _ rfl Γ₁ Γ₂ hΓeq τ₁ τ₂ hτ hwf
+        cases eq_of_heq hΓeq
+        have : τ₂ = τ₁ := funext hτ
+        rwa [this]
+      refine hcastWF (Nat.add_assoc ..) _ _ ?_ _ _ hmk hrecWF
+      have h1cast : ∀ {a b b' : Nat} (hm : b = b') (Δ : Ctx ζ ℓ' a b), Δ ≍ Δ.castEnd hm := by
+        rintro _ _ _ rfl _; rfl
+      have hTeleHEq : ((E.get η).block.params{ls'} ++
+            ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinaryFieldTele η ls' .var) ++
+            ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).recursiveFieldTeleAux (E.get η).block η ls'
+              (fun i => Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i))
+              (Expr.boundVars ι.nparams (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields 0)
+              (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields le_rfl ≍
+          (canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ ls').tele := by
+        have hassoc : ((E.get η).block.params{ls'} ++
+                ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinaryFieldTele η ls' .var) ++
+              ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).recursiveFieldTeleAux (E.get η).block η ls'
+                (fun i => Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i))
+                (Expr.boundVars ι.nparams (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields 0)
+                (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields le_rfl =
+            (E.get η).block.params{ls'} ++
+              ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).fieldTele (E.get η).block η ls' .var := by
+          dsimp only [Ctor.fieldTele]
+          simp only [expr_wkN_var]
+          exact Tele.append_assoc ..
+        rw [hassoc]
+        exact congr(Tele.append (c := $(Nat.add_assoc ..)) $rfl $(h1cast (Nat.add_assoc ..) _))
+      have hEqTele : ∀ {A B : HeadSpec ζ ℓ'}, A = B → B.tele ≍ A.tele := by
+        rintro _ _ rfl; rfl
+      exact hTeleHEq.trans (hEqTele hHinst)
+    have hbodyEq : ((H.instL ls).body).subst (fun i : Fin H.arity => (mkArg i){ls}.subst σ) =
+        ((Expr.ctor η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧) ps' fds' recFds'){ls}).subst σ := by
+      dsimp only [H, HeadSpec.instL, canonCtorHeadSpec, ctorHeadSpec, Perm.id,
+        Expr.subst, Expr.inst_ctor, Expr.inst_var, InstLevel.inst_tuple]
+      congr 1
+      · funext p; simp [mkArg, p.isLt]
+      · funext f; simp [mkArg, show ¬ (ι.nparams + f.val < ι.nparams) by omega, f.isLt]
+      · funext r
+        simp only [mkArg, id, Fin.val_natAdd,
+          show ¬ (ι.nparams + ((ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields + r.val) < ι.nparams) by omega,
+          show ¬ (ι.nparams + ((ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields + r.val) < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields) by omega,
+          ↓reduceDIte]
+        congr 3; apply Fin.ext; simp
+    rw [← hbodyEq] at ht ⊢
+    exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+
+private theorem asHeadApp_forward_recr_args {ζ : Sigs} {E : Env ζ} {ℓ k : Nat}
+    {ι : IndSig} {s : ι.SortIdx}
+    {fps fms fmins fis : Array KExpr} {fmaj : KExpr}
+    {ps' : Fin ι.nparams → Expr ζ ℓ k}
+    {ms' : ι.SortIdx → Expr ζ ℓ k}
+    {mins' : (t : ι.SortIdx) → Fin (ι.allNctors t) → Expr ζ ℓ k}
+    {is' : Fin (ι.allNindices s) → Expr ζ ℓ k}
+    {maj' : Expr ζ ℓ k}
+    (hps : fps.size = ι.nparams)
+    (hdps : ∀ p : Fin ι.nparams, KExpr.Denotes E ℓ k (fps[p.val]'(hps.symm ▸ p.isLt)) (ps' p))
+    (hms : fms.size = ι.motiveCount)
+    (hdms : ∀ t : ι.SortIdx, KExpr.Denotes E ℓ k (fms[ι.motiveIdx t]'(hms.symm ▸ ι.motiveIdx_lt t)) (ms' t))
+    (hmins : fmins.size = ι.minorCount)
+    (hdmins : ∀ (t : ι.SortIdx) (c : Fin (ι.allNctors t)),
+      KExpr.Denotes E ℓ k (fmins[ι.minorIdx t c]'(hmins.symm ▸ ι.minorIdx_lt t c)) (mins' t c))
+    (his : fis.size = ι.allNindices s)
+    (hdis : ∀ i : Fin (ι.allNindices s), KExpr.Denotes E ℓ k (fis[i.val]'(his.symm ▸ i.isLt)) (is' i))
+    (hdmaj : KExpr.Denotes E ℓ k fmaj maj')
+    (hsz : (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size = ι.recrEnd s)
+    (i : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size) :
+    KExpr.Denotes E ℓ k (fps ++ fms ++ fmins ++ fis ++ #[fmaj])[i.val]
+      ((fun j : Fin (ι.recrEnd s) =>
+        if h1 : j.val < ι.nparams then ps' ⟨j.val, h1⟩
+        else if h2 : j.val < ι.nparams + ι.motiveCount then
+          flattenMotives ms' ⟨j.val - ι.nparams, by omega⟩
+        else if h3 : j.val < ι.nparams + ι.motiveCount + ι.minorCount then
+          flattenMinors mins' ⟨j.val - ι.nparams - ι.motiveCount, by omega⟩
+        else if h4 : j.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s then
+          is' ⟨j.val - ι.nparams - ι.motiveCount - ι.minorCount, by omega⟩
+        else maj') (i.cast hsz)) := by
+  dsimp only
+  by_cases h1 : i.val < fps.size
+  · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_left (by simp; omega),
+      Array.getElem_append_left (by simp; omega), Array.getElem_append_left h1]
+    have h1' : i.val < ι.nparams := by omega
+    simpa [h1'] using hdps ⟨i.val, h1'⟩
+  · by_cases h2 : i.val < fps.size + fms.size
+    · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_left (by simp; omega),
+        Array.getElem_append_left (by simp; omega), Array.getElem_append_right (by omega)]
+      have h1' : ¬ (i.val < ι.nparams) := by omega
+      have h2' : i.val < ι.nparams + ι.motiveCount := by omega
+      simp only [Fin.val_cast, h1', h2', ↓reduceDIte]
+      by_cases hms_s : i.val - ι.nparams < ι.nsorts
+      · have hd := hdms (.inl ⟨i.val - ι.nparams, hms_s⟩)
+        simpa [flattenMotives, hms_s, IndSig.motiveIdx, hps] using hd
+      · have ha_lt : i.val - ι.nparams - ι.nsorts < ι.nnested := by
+          dsimp [IndSig.motiveCount] at h2'; omega
+        have hd := hdms (.inr ⟨i.val - ι.nparams - ι.nsorts, ha_lt⟩)
+        have hidx : ι.motiveIdx (.inr ⟨i.val - ι.nparams - ι.nsorts, ha_lt⟩) = i.val - fps.size := by
+          simp [IndSig.motiveIdx, hps]; omega
+        simpa [flattenMotives, hms_s, hidx] using hd
+    · by_cases h3 : i.val < fps.size + fms.size + fmins.size
+      · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_left (by simp; omega),
+          Array.getElem_append_right (by simp; omega)]
+        have h1' : ¬ (i.val < ι.nparams) := by omega
+        have h2' : ¬ (i.val < ι.nparams + ι.motiveCount) := by omega
+        have h3' : i.val < ι.nparams + ι.motiveCount + ι.minorCount := by omega
+        simp only [Fin.val_cast, h1', h2', h3', ↓reduceDIte, flattenMinors]
+        set mIdx : Fin ι.minorCount := ⟨i.val - ι.nparams - ι.motiveCount, by omega⟩
+        have hd := hdmins (decodeMinorIdx ι mIdx).1 (decodeMinorIdx ι mIdx).2
+        have hidx : ι.minorIdx (decodeMinorIdx ι mIdx).1 (decodeMinorIdx ι mIdx).2 = i.val - (fps ++ fms).size := by
+          rw [minorIdx_decodeMinorIdx]; simp [mIdx, hps, hms]; omega
+        simpa [hidx] using hd
+      · by_cases h4 : i.val < fps.size + fms.size + fmins.size + fis.size
+        · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_right (by simp; omega)]
+          have h1' : ¬ (i.val < ι.nparams) := by omega
+          have h2' : ¬ (i.val < ι.nparams + ι.motiveCount) := by omega
+          have h3' : ¬ (i.val < ι.nparams + ι.motiveCount + ι.minorCount) := by omega
+          have h4' : i.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s := by omega
+          have hsub : i.val - (fps ++ fms ++ fmins).size = i.val - ι.nparams - ι.motiveCount - ι.minorCount := by
+            simp [hps, hms, hmins]; omega
+          simp only [Fin.val_cast, h1', h2', h3', h4', ↓reduceDIte]
+          have hgetI : fis[i.val - (fps ++ fms ++ fmins).size]'(by simp; omega) =
+              fis[i.val - ι.nparams - ι.motiveCount - ι.minorCount]'(by omega) := by
+            congr 1
+          rw [hgetI]
+          exact hdis ⟨i.val - ι.nparams - ι.motiveCount - ι.minorCount, by omega⟩
+        · rw [Array.getElem_append_right (by simp; omega)]
+          have h0 : i.val - (fps ++ fms ++ fmins ++ fis).size = 0 := by
+            have := i.isLt; simp at this; simp; omega
+          have h1' : ¬ (i.val < ι.nparams) := by omega
+          have h2' : ¬ (i.val < ι.nparams + ι.motiveCount) := by omega
+          have h3' : ¬ (i.val < ι.nparams + ι.motiveCount + ι.minorCount) := by omega
+          have h4' : ¬ (i.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s) := by omega
+          simpa [h1', h2', h3', h4', h0] using hdmaj
+
+private theorem asHeadApp_forward_recr_subEq {ζ : Sigs} {ℓ ℓ' k n : Nat}
+    {ι : IndSig} {s : ι.SortIdx}
+    {ps' : Fin ι.nparams → Expr ζ ℓ k}
+    {ms' : ι.SortIdx → Expr ζ ℓ k}
+    {mins' : (t : ι.SortIdx) → Fin (ι.allNctors t) → Expr ζ ℓ k}
+    {is' : Fin (ι.allNindices s) → Expr ζ ℓ k}
+    {maj' : Expr ζ ℓ k}
+    (ls : Fin ℓ → Level ℓ') (σ : Subst ζ ℓ' k n) :
+    (fun i : Fin (ι.recrEnd s) =>
+      (if h1 : i.val < ι.nparams then ps' ⟨i.val, h1⟩
+       else if h2 : i.val < ι.nparams + ι.motiveCount then
+         flattenMotives ms' ⟨i.val - ι.nparams, by omega⟩
+       else if h3 : i.val < ι.nparams + ι.motiveCount + ι.minorCount then
+         flattenMinors mins' ⟨i.val - ι.nparams - ι.motiveCount, by omega⟩
+       else if h4 : i.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s then
+         is' ⟨i.val - ι.nparams - ι.motiveCount - ι.minorCount, by omega⟩
+       else maj'){ls}.subst σ) =
+    Inductive.recrSubst (s := s)
+      (fun p => (ps' p){ls}.subst σ) (fun t => (ms' t){ls}.subst σ)
+      (fun t c => (mins' t c){ls}.subst σ) (fun i => (is' i){ls}.subst σ) (maj'{ls}.subst σ) := by
+  funext i
+  obtain ⟨b, hb⟩ := IndSig.RecrBinder.resolve_surjective i
+  rw [← hb]
+  cases b with
+  | param p =>
+    rw [Inductive.recrSubst_param]
+    simp [IndSig.RecrBinder.resolve, p.isLt]
+  | motive t =>
+    rw [Inductive.recrSubst_motive]
+    have ht1 : ¬ ((IndSig.RecrBinder.motive (s := s) t).resolve.val < ι.nparams) := by
+      cases t <;> simp [IndSig.RecrBinder.resolve]
+      omega
+    have ht2 : (IndSig.RecrBinder.motive (s := s) t).resolve.val < ι.nparams + ι.motiveCount := by
+      cases t <;> simp [IndSig.RecrBinder.resolve, IndSig.motiveCount] <;> omega
+    simp only [ht1, ht2, ↓reduceDIte]
+    cases t with
+    | inl s₀ => simp [IndSig.RecrBinder.resolve, flattenMotives, s₀.isLt]
+    | inr a =>
+      have hna : ¬ (ι.nparams + ι.nsorts + a.val - ι.nparams < ι.nsorts) := by omega
+      simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
+        flattenMotives, hna, ↓reduceDIte]
+      congr 4; apply Fin.ext; dsimp; omega
+  | case t c =>
+    rw [Inductive.recrSubst_case]
+    have hc1 : ¬ ((IndSig.RecrBinder.case (s := s) t c).resolve.val < ι.nparams) := by
+      cases t <;> simp [IndSig.RecrBinder.resolve, IndSig.motivesEnd] <;> omega
+    have hc2 : ¬ ((IndSig.RecrBinder.case (s := s) t c).resolve.val < ι.nparams + ι.motiveCount) := by
+      cases t <;> simp [IndSig.RecrBinder.resolve, IndSig.motivesEnd, IndSig.motiveCount] <;> omega
+    have hc3 : (IndSig.RecrBinder.case (s := s) t c).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount := by
+      have hmc' := minorCount_eq_finSum ι
+      cases t with
+      | inl s₀ =>
+        have hlt := (Fin.encodeSigma ι.nctors ⟨s₀, c⟩).isLt
+        simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
+          IndSig.motivesEnd, IndSig.motiveCount]
+        omega
+      | inr a =>
+        have hlt := (Fin.encodeSigma ι.auxNctors ⟨a, c⟩).isLt
+        simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
+          IndSig.motivesEnd, IndSig.motiveCount]
+        omega
+    simp only [hc1, hc2, hc3, ↓reduceDIte, flattenMinors]
+    have hmi : (⟨(IndSig.RecrBinder.case (s := s) t c).resolve.val - ι.nparams - ι.motiveCount, by omega⟩ : Fin ι.minorCount) =
+        ⟨ι.minorIdx t c, ι.minorIdx_lt t c⟩ := by
+      apply Fin.ext
+      cases t with
+      | inl s₀ =>
+        simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
+          IndSig.motivesEnd, IndSig.motiveCount, IndSig.minorIdx, encodeSigma_val,
+          primaryMinorOffset_eq_prefixSum]
+        omega
+      | inr a =>
+        simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
+          IndSig.motivesEnd, IndSig.motiveCount, IndSig.minorIdx, encodeSigma_val,
+          auxMinorOffset_eq_prefixSum]
+        omega
+    rw [hmi, decodeMinorIdx_minorIdx]
+  | index idx =>
+    rw [Inductive.recrSubst_index]
+    have hi1 := minorCount_eq_finSum ι
+    have h1' : ¬ ((IndSig.RecrBinder.index (s := s) idx).resolve.val < ι.nparams) := by
+      simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd]; omega
+    have h2' : ¬ ((IndSig.RecrBinder.index (s := s) idx).resolve.val < ι.nparams + ι.motiveCount) := by
+      simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
+    have h3' : ¬ ((IndSig.RecrBinder.index (s := s) idx).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount) := by
+      simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
+    have h4' : (IndSig.RecrBinder.index (s := s) idx).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s := by
+      simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
+    simp only [h1', h2', h3', h4', ↓reduceDIte]
+    congr 3; apply Fin.ext
+    simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]
+    omega
+  | major =>
+    rw [Inductive.recrSubst_major]
+    have hi1 := minorCount_eq_finSum ι
+    have h1' : ¬ ((IndSig.RecrBinder.major (s := s)).resolve.val < ι.nparams) := by
+      simp only [IndSig.RecrBinder.resolve, Fin.val_last, IndSig.casesEnd, IndSig.motivesEnd]; omega
+    have h2' : ¬ ((IndSig.RecrBinder.major (s := s)).resolve.val < ι.nparams + ι.motiveCount) := by
+      simp only [IndSig.RecrBinder.resolve, Fin.val_last, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
+    have h3' : ¬ ((IndSig.RecrBinder.major (s := s)).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount) := by
+      simp only [IndSig.RecrBinder.resolve, Fin.val_last, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
+    have h4' : ¬ ((IndSig.RecrBinder.major (s := s)).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s) := by
+      simp only [IndSig.RecrBinder.resolve, Fin.val_last, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
+    simp only [h1', h2', h3', h4', ↓reduceDIte]
+
+private theorem asHeadApp_forward_recr {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
+    {sNat : Sum Nat Nat} {ι : IndSig} {η : Head ζ (.inductive ι)} {s : ι.SortIdx}
+    {flsL : Array FLevel} {fl : FLevel}
+    {fps fms fmins fis : Array KExpr} {fmaj : KExpr}
+    {rls : Fin ι.nlevels → RawLevel ℓ} {rl : RawLevel ℓ}
+    {ps' : Fin ι.nparams → Expr ζ ℓ k}
+    {ms' : ι.SortIdx → Expr ζ ℓ k}
+    {mins' : (t : ι.SortIdx) → Fin (ι.allNctors t) → Expr ζ ℓ k}
+    {is' : Fin (ι.allNindices s) → Expr ζ ℓ k}
+    {maj' : Expr ζ ℓ k}
+    (hE : EnvWF E)
+    (hlu : ζ.lookup pos = some ⟨.inductive ι, η⟩)
+    (hs : sNat = IndSig.sortIdxToSum s)
+    (hls : flsL.size = ι.nlevels)
+    (hdls : ∀ j : Fin ι.nlevels, FLevel.Denotes (flsL[j.val]'(hls.symm ▸ j.isLt)) (rls j))
+    (hdl : FLevel.Denotes fl rl)
+    (hps : fps.size = ι.nparams)
+    (hdps : ∀ p : Fin ι.nparams, KExpr.Denotes E ℓ k (fps[p.val]'(hps.symm ▸ p.isLt)) (ps' p))
+    (hms : fms.size = ι.motiveCount)
+    (hdms : ∀ t : ι.SortIdx, KExpr.Denotes E ℓ k (fms[ι.motiveIdx t]'(hms.symm ▸ ι.motiveIdx_lt t)) (ms' t))
+    (hmins : fmins.size = ι.minorCount)
+    (hdmins : ∀ (t : ι.SortIdx) (c : Fin (ι.allNctors t)),
+      KExpr.Denotes E ℓ k (fmins[ι.minorIdx t c]'(hmins.symm ▸ ι.minorIdx_lt t c)) (mins' t c))
+    (his : fis.size = ι.allNindices s)
+    (hdis : ∀ i : Fin (ι.allNindices s), KExpr.Denotes E ℓ k (fis[i.val]'(his.symm ▸ i.isLt)) (is' i))
+    (hdmaj : KExpr.Denotes E ℓ k fmaj maj') :
+    ∃ (H : HeadSpec ζ ℓ) (args' : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size → Expr ζ ℓ k),
+      KHead.Denotes E ℓ (.recr pos sNat flsL fl) H ∧
+      (∀ i : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size,
+        KExpr.Denotes E ℓ k (fps ++ fms ++ fmins ++ fis ++ #[fmaj])[i.val] (args' i)) ∧
+      (∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((Expr.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj'){ls}).subst σ : T →
+        E[Γ] ⊢ ((Expr.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj'){ls}).subst σ ≡
+          applySpine ((H.instL ls).term.wkClosed)
+            (List.ofFn fun i : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size => (args' i){ls}.subst σ).reverse : T) := by
+  let H := recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧
+  have hmc := minorCount_eq_finSum ι
+  have hsz : (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size = H.arity := by
+    simp only [Array.size_append, Array.size_singleton, H, recrHeadSpec, hps, hms, hmins, his,
+      IndSig.recrEnd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]
+    omega
+  let mkArg : Fin H.arity → Expr ζ ℓ k := fun i =>
+    if h1 : i.val < ι.nparams then ps' ⟨i.val, h1⟩
+    else if h2 : i.val < ι.nparams + ι.motiveCount then
+      flattenMotives ms' ⟨i.val - ι.nparams, by omega⟩
+    else if h3 : i.val < ι.nparams + ι.motiveCount + ι.minorCount then
+      flattenMinors mins' ⟨i.val - ι.nparams - ι.motiveCount, by omega⟩
+    else if h4 : i.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s then
+      is' ⟨i.val - ι.nparams - ι.motiveCount - ι.minorCount, by omega⟩
+    else maj'
+  let args' : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size → Expr ζ ℓ k := fun i => mkArg (i.cast hsz)
+  rw [sortIdxToSum_eq_map] at hs
+  refine ⟨H, args', .recr hlu hs hls hdls hdl,
+    fun i => asHeadApp_forward_recr_args hps hdps hms hdms hmins hdmins his hdis hdmaj hsz i,
+    fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  rw [← apps_eq_applySpine_reverse]
+  have hHinst : H.instL ls = recrHeadSpec E η s (fun j => (⟦rls j⟧ : Level ℓ){ls}) ((⟦rl⟧ : Level ℓ){ls}) := by
+    unfold H HeadSpec.instL recrHeadSpec
+    rw [allRecrTele_instL]
+    simp only [IndSig.recrBody, Inductive.motiveResult_instL, Expr.inst_recr, Expr.inst_var, InstLevel.inst_tuple]
+    rfl
+  have hxs_eq : (fun i : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size => (args' i){ls}.subst σ) =
+      (fun i : Fin H.arity => (mkArg i){ls}.subst σ) ∘ Fin.cast hsz := rfl
+  have happs_cast : ∀ {m₁ m₂ : Nat} (hm : m₁ = m₂) (f : Expr ζ ℓ' n) (g : Fin m₂ → Expr ζ ℓ' n),
+      f.apps (g ∘ Fin.cast hm) = f.apps g := by rintro _ _ rfl _ _; rfl
+  rw [hxs_eq, happs_cast hsz]
+  obtain ⟨ps₁, ms₁, mins₁, is₁, maj₁, hallow, hps₁, hms₁, hmins₁, his₁, hmaj₁, _, _⟩ :=
+    Defeq.recr_inv (by dsimp only [Expr.inst_recr, Expr.subst] at ht; exact ht)
+  have ⟨hTele, hBody⟩ := hHinst ▸ recrHeadSpec_wf (η := η) (s := s) hE hallow
+  have hsubEq : (fun i : Fin H.arity => (mkArg i){ls}.subst σ) =
+      Inductive.recrSubst (s := s)
+        (fun p => (ps' p){ls}.subst σ) (fun t => (ms' t){ls}.subst σ)
+        (fun t c => (mins' t c){ls}.subst σ) (fun i => (is' i){ls}.subst σ) (maj'{ls}.subst σ) :=
+    asHeadApp_forward_recr_subEq ls σ
+  have hxsWF : E[Γ] ⊢ (fun i : Fin H.arity => (mkArg i){ls}.subst σ) ⊣ (H.instL ls).tele := by
+    rw [hsubEq]
+    have hTele' : E[E.allRecrTele η s (fun j => (⟦rls j⟧ : Level ℓ){ls}) ((⟦rl⟧ : Level ℓ){ls})] ⊢ ok := by
+      dsimp only [H, HeadSpec.instL, recrHeadSpec] at hTele
+      rwa [allRecrTele_instL] at hTele
+    have hse : E[Γ] ⊢ Inductive.recrSubst (s := s) ps₁ ms₁ mins₁ is₁ maj₁ ≡
+        Inductive.recrSubst (s := s)
+          (fun p => (ps' p){ls}.subst σ) (fun t => (ms' t){ls}.subst σ)
+          (fun t c => (mins' t c){ls}.subst σ) (fun i => (is' i){ls}.subst σ) (maj'{ls}.subst σ) ⊣
+        E.allRecrTele η s (fun j => (⟦rls j⟧ : Level ℓ){ls}) ((⟦rl⟧ : Level ℓ){ls}) := by
+      intro v
+      obtain ⟨b, rfl⟩ := IndSig.RecrBinder.resolve_surjective v
+      rw [E.allRecrTele_get_subst]
+      cases b with
+      | param p =>
+        rw [Inductive.recrSubst_param, Inductive.recrSubst_param]
+        simpa only [Env.recrBinderType, InstLevel.inst_tuple] using hps₁ p
+      | motive t =>
+        rw [Inductive.recrSubst_motive, Inductive.recrSubst_motive]
+        simpa only [Env.recrBinderType, InstLevel.inst_tuple, InstLevel.inst] using hms₁ t
+      | case t c =>
+        rw [Inductive.recrSubst_case, Inductive.recrSubst_case]
+        simpa only [Env.recrBinderType, InstLevel.inst_tuple, InstLevel.inst] using hmins₁ t c
+      | index i =>
+        rw [Inductive.recrSubst_index, Inductive.recrSubst_index]
+        simpa only [Env.recrBinderType, InstLevel.inst_tuple] using his₁ i
+      | major =>
+        rw [Inductive.recrSubst_major, Inductive.recrSubst_major]
+        simpa only [Env.recrBinderType, InstLevel.inst_tuple] using hmaj₁
+    intro v
+    dsimp only [H, HeadSpec.instL, recrHeadSpec]
+    rw [allRecrTele_instL]
+    have ⟨u, hty⟩ := hTele'.get v
+    exact Defeq.defeqDF (Defeq.substitution_congr hTele' hse hty) (hse v).right
+  have hbodyEq : ((H.instL ls).body).subst (fun i : Fin H.arity => (mkArg i){ls}.subst σ) =
+      ((Expr.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj'){ls}).subst σ := by
+    rw [hsubEq]
+    dsimp only [H, HeadSpec.instL, recrHeadSpec, Expr.subst, Expr.inst_recr, Expr.inst_var, InstLevel.inst_tuple]
+    congr 1
+    · funext p; exact Inductive.recrSubst_param _ _ _ _ _ p
+    · funext t; exact Inductive.recrSubst_motive _ _ _ _ _ t
+    · funext t c; exact Inductive.recrSubst_case _ _ _ _ _ t c
+    · funext i; exact Inductive.recrSubst_index _ _ _ _ _ i
+    · exact Inductive.recrSubst_major _ _ _ _ _
+  rw [← hbodyEq] at ht ⊢
+  exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+
+private theorem substWF_of_headSpec_eq {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
+    {Γ : Ctx ζ ℓ 0 n} {A B : HeadSpec ζ ℓ} (h : A = B)
+    {σ : Fin B.arity → Expr ζ ℓ n}
+    (hwf : E[Γ] ⊢ σ ⊣ B.tele) :
+    E[Γ] ⊢ (fun i : Fin A.arity => σ (i.cast (congrArg HeadSpec.arity h))) ⊣ A.tele := by
+  subst h; exact hwf
+
+private theorem substEq_of_headSpec_eq {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
+    {Γ : Ctx ζ ℓ 0 n} {A B : HeadSpec ζ ℓ} (h : A = B)
+    {σ₁ σ₂ : Fin B.arity → Expr ζ ℓ n}
+    (hse : E[Γ] ⊢ σ₁ ≡ σ₂ ⊣ B.tele) :
+    E[Γ] ⊢ (fun i : Fin A.arity => σ₁ (i.cast (congrArg HeadSpec.arity h))) ≡
+      (fun i : Fin A.arity => σ₂ (i.cast (congrArg HeadSpec.arity h))) ⊣ A.tele := by
+  subst h; exact hse
+
+private theorem asHeadApp_forward_quot {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
+    {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ} {fα fr : KExpr} {α' r' : Expr ζ ℓ k}
+    (hE : EnvWF E)
+    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hl : FLevel.Denotes fl rl)
+    (hα : KExpr.Denotes E ℓ k fα α')
+    (hr : KExpr.Denotes E ℓ k fr r') :
+    ∃ (H : HeadSpec ζ ℓ) (args' : Fin #[fα, fr].size → Expr ζ ℓ k),
+      KHead.Denotes E ℓ (.quot pos .type #[fl]) H ∧
+      (∀ i : Fin #[fα, fr].size, KExpr.Denotes E ℓ k #[fα, fr][i.val] (args' i)) ∧
+      (∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((Expr.quot η ⟦rl⟧ α' r'){ls}).subst σ : T →
+        E[Γ] ⊢ ((Expr.quot η ⟦rl⟧ α' r'){ls}).subst σ ≡
+          applySpine ((H.instL ls).term.wkClosed)
+            (List.ofFn fun i : Fin #[fα, fr].size => (args' i){ls}.subst σ).reverse : T) := by
+  let H := (quotHeadSpec E η .type [⟦rl⟧]).get rfl
+  refine ⟨H, ![α', r'], .quot hlu (rls := [rl]) rfl (fun j hj => by match j, hj with | 0, _ => exact hl) rfl,
+    fun i => by match i with | ⟨0, _⟩ => exact hα | ⟨1, _⟩ => exact hr, fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  rw [← apps_eq_applySpine_reverse]
+  have hHinst : H.instL ls = (quotHeadSpec E η .type [(⟦rl⟧ : Level ℓ){ls}]).get rfl := by
+    dsimp only [H, quotHeadSpec, Option.get, HeadSpec.instL, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
+    simp only [Ctx.inst_nil, Ctx.inst_snoc, Expr.inst_sort, Expr.inst_forallE, Expr.inst_var, Expr.inst_quot, Level.inst_zero]
+  have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .type) (ls := [(⟦rl⟧ : Level ℓ){ls}]) hE rfl
+  have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
+  have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
+  obtain ⟨hαt, hrt⟩ := Defeq.quot_formation_inv (by dsimp only [Expr.inst_quot, Expr.subst] at ht; exact ht)
+  have hxsWF : E[Γ] ⊢ (fun i : Fin 2 => (![α', r'] i){ls}.subst σ) ⊣ (H.instL ls).tele := by
+    refine substWF_of_headSpec_eq (σ := fun i : Fin 2 => (![α', r'] i){ls}.subst σ) hHinst (fun v => ?_)
+    dsimp only [quotHeadSpec, Option.get]
+    refine Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0) v
+    · rw [show (0 : Fin 2) = (Fin.last 0).castSucc from rfl, Ctx.get_castSucc, Ctx.get_last,
+        Expr.wk_subst, Expr.wk_subst]
+      exact hαt
+    · rw [show Fin.succ (0 : Fin 1) = Fin.last 1 from rfl, Ctx.get_last, Expr.wk_subst]
+      dsimp only [Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift]
+      exact hrt
+  have hbodyEq : (H.instL ls).body.subst (fun i : Fin 2 => (![α', r'] i){ls}.subst σ) =
+      ((Expr.quot η ⟦rl⟧ α' r'){ls}).subst σ := by
+    dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get, Expr.subst, Expr.inst_quot, Expr.inst_var]
+    rfl
+  rw [← hbodyEq] at ht ⊢
+  exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+
+private theorem asHeadApp_forward_quotMk {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
+    {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ} {fα fr fa : KExpr} {α' r' a' : Expr ζ ℓ k}
+    (hE : EnvWF E)
+    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hl : FLevel.Denotes fl rl)
+    (hα : KExpr.Denotes E ℓ k fα α')
+    (hr : KExpr.Denotes E ℓ k fr r')
+    (ha : KExpr.Denotes E ℓ k fa a') :
+    ∃ (H : HeadSpec ζ ℓ) (args' : Fin #[fα, fr, fa].size → Expr ζ ℓ k),
+      KHead.Denotes E ℓ (.quot pos .mk #[fl]) H ∧
+      (∀ i : Fin #[fα, fr, fa].size, KExpr.Denotes E ℓ k #[fα, fr, fa][i.val] (args' i)) ∧
+      (∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((Expr.quotMk η ⟦rl⟧ α' r' a'){ls}).subst σ : T →
+        E[Γ] ⊢ ((Expr.quotMk η ⟦rl⟧ α' r' a'){ls}).subst σ ≡
+          applySpine ((H.instL ls).term.wkClosed)
+            (List.ofFn fun i : Fin #[fα, fr, fa].size => (args' i){ls}.subst σ).reverse : T) := by
+  let H := (quotHeadSpec E η .mk [⟦rl⟧]).get rfl
+  refine ⟨H, ![α', r', a'], .quot hlu (rls := [rl]) rfl (fun j hj => by match j, hj with | 0, _ => exact hl) rfl,
+    fun i => by match i with | ⟨0, _⟩ => exact hα | ⟨1, _⟩ => exact hr | ⟨2, _⟩ => exact ha,
+    fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  rw [← apps_eq_applySpine_reverse]
+  have hHinst : H.instL ls = (quotHeadSpec E η .mk [(⟦rl⟧ : Level ℓ){ls}]).get rfl := by
+    dsimp only [H, quotHeadSpec, Option.get, HeadSpec.instL, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
+    simp only [Ctx.inst_nil, Ctx.inst_snoc, Expr.inst_sort, Expr.inst_forallE, Expr.inst_var, Expr.inst_quot, Expr.inst_quotMk, Level.inst_zero]
+  have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .mk) (ls := [(⟦rl⟧ : Level ℓ){ls}]) hE rfl
+  have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
+  have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
+  obtain ⟨α₁, r₁, a₁, hαt, hrt, hat, _⟩ := Defeq.quotMk_prem (by dsimp only [Expr.inst_quotMk, Expr.subst] at ht; exact ht)
+  have hse : E[Γ] ⊢ ![α₁, r₁, a₁] ≡ (fun i : Fin 3 => (![α', r', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := by
+    refine substEq_of_headSpec_eq (σ₁ := ![α₁, r₁, a₁]) (σ₂ := fun i : Fin 3 => (![α', r', a'] i){ls}.subst σ) hHinst (fun v => ?_)
+    dsimp only [quotHeadSpec, Option.get]
+    refine Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0)) v
+    · rw [show (0 : Fin 3) = (Fin.last 0).castSucc.castSucc from rfl, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_last,
+        Expr.wk_subst, Expr.wk_subst, Expr.wk_subst]
+      exact hαt
+    · rw [show Fin.succ (0 : Fin 2) = (Fin.last 1).castSucc from rfl, Ctx.get_castSucc, Ctx.get_last,
+        Expr.wk_subst, Expr.wk_subst]
+      dsimp only [Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift]
+      exact hrt
+    · rw [show Fin.succ (Fin.succ (0 : Fin 1)) = Fin.last 2 from rfl, Ctx.get_last, Expr.wk_subst]
+      exact hat
+  have hxsWF : E[Γ] ⊢ (fun i : Fin 3 => (![α', r', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := fun v => by
+    have ⟨u, hty⟩ := hTele.get v
+    exact Defeq.defeqDF (Defeq.substitution_congr hTele hse hty) (hse v).right
+  have hbodyEq : (H.instL ls).body.subst (fun i : Fin 3 => (![α', r', a'] i){ls}.subst σ) =
+      ((Expr.quotMk η ⟦rl⟧ α' r' a'){ls}).subst σ := by
+    dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get, Expr.subst, Expr.inst_quotMk, Expr.inst_var]
+    rfl
+  rw [← hbodyEq] at ht ⊢
+  exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+
+private theorem expr_wk_var_lt {ζ : Sigs} {ℓ n : Nat} (v : Var n) :
+    (Expr.var v : Expr ζ ℓ n).wk = .var v.castSucc := by
+  dsimp only [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+  rw [dite_eq_left v.isLt]
+
+private theorem subst_lift_last_eq {ζ : Sigs} {ℓ n m : Nat} (σ : Subst ζ ℓ n m) :
+    σ.lift (Fin.last n) = .var (Fin.last m) := by
+  dsimp only [Subst.lift]
+  rw [dite_eq_right (by dsimp only [Fin.last]; omega)]
+
+private theorem subst_lift_castSucc_eq {ζ : Sigs} {ℓ n m : Nat} (σ : Subst ζ ℓ n m) (v : Var n) :
+    σ.lift v.castSucc = (σ v).wk := by
+  dsimp only [Subst.lift]
+  rw [dite_eq_left (by dsimp only [Fin.castSucc]; exact v.isLt)]
+  rfl
+
+private theorem quotLift_compat_subst {ζ : Sigs} {ℓ' n : Nat}
+    (ηeq : Head ζ (.inductive Eq.sig)) (v : Level ℓ')
+    (α₁ r₁ β₁ f₁ h₁ a₁ : Expr ζ ℓ' n) :
+    (Quot.compatType ηeq v (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)
+        (.var ⟨2, by omega⟩) (.var ⟨3, by omega⟩)).subst
+          (Subst.wk.comp (Subst.wk.comp ![α₁, r₁, β₁, f₁, h₁, a₁])) =
+      Quot.compatType ηeq v α₁ r₁ β₁ f₁ := by
+  have hcomp : Subst.wk.comp (Subst.wk.comp ![α₁, r₁, β₁, f₁, h₁, a₁]) = ![α₁, r₁, β₁, f₁] := by
+    funext i
+    exact Fin.cases rfl (Fin.cases rfl (Fin.cases rfl (Fin.cases rfl fun j => j.elim0))) i
+  rw [hcomp]
+  dsimp only [Quot.compatType, Quot.eqApp, Expr.appList, List.foldl, Expr.prop, Expr.subst]
+  simp only [subst_lift_last_eq, subst_lift_castSucc_eq, expr_wk_var_lt]
+  congr 3; congr 2
+  · funext a
+    refine Fin.cases ?_ (Fin.cases ?_ fun j => j.elim0) a
+    · dsimp only [Matrix.cons_val_zero, Expr.subst]
+      rw [subst_lift_castSucc_eq, subst_lift_castSucc_eq, subst_lift_castSucc_eq]; rfl
+    · rw [Matrix.cons_val_succ, Matrix.cons_val_succ]
+      dsimp only [Matrix.cons_val_zero, Expr.subst]
+      rw [subst_lift_castSucc_eq, subst_lift_castSucc_eq, subst_lift_castSucc_eq,
+        subst_lift_castSucc_eq, subst_lift_castSucc_eq, subst_lift_last_eq,
+        expr_wk_var_lt, expr_wk_var_lt]; rfl
+  · funext a
+    refine Fin.cases ?_ (fun j => j.elim0) a
+    dsimp only [Matrix.cons_val_zero, Expr.subst]
+    rw [subst_lift_castSucc_eq, subst_lift_castSucc_eq, subst_lift_castSucc_eq,
+      subst_lift_castSucc_eq, subst_lift_last_eq, expr_wk_var_lt]; rfl
+
+private theorem asHeadApp_forward_quotLift_se {ζ : Sigs} {E : Env ζ} {ℓ' n : Nat}
+    {Γ : Ctx ζ ℓ' 0 n} {η : Head ζ .quot} {u v : Level ℓ'}
+    {α₁ r₁ β₁ f₁ h₁ a₁ α₂ r₂ β₂ f₂ h₂ a₂ : Expr ζ ℓ' n}
+    (hαt : E[Γ] ⊢ α₁ ≡ α₂ : .sort u)
+    (hrt : E[Γ] ⊢ r₁ ≡ r₂ : Quot.relType α₁)
+    (hβt : E[Γ] ⊢ β₁ ≡ β₂ : .sort v)
+    (hft : E[Γ] ⊢ f₁ ≡ f₂ : .forallE α₁ β₁.wk)
+    (hht : E[Γ] ⊢ h₁ ≡ h₂ : Quot.compatType (E.get η).eqHead v α₁ r₁ β₁ f₁)
+    (hat : E[Γ] ⊢ a₁ ≡ a₂ : .quot η u α₁ r₁) :
+    E[Γ] ⊢ ![α₁, r₁, β₁, f₁, h₁, a₁] ≡ ![α₂, r₂, β₂, f₂, h₂, a₂] ⊣
+      ((quotHeadSpec E η .lift [u, v]).get rfl).tele := by
+  intro w; dsimp only [quotHeadSpec, Option.get]
+  refine Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0))))) w
+  · rw [show (0 : Fin 6) = (Fin.last 0).castSucc.castSucc.castSucc.castSucc.castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_last,
+      Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst]
+    exact hαt
+  · rw [show Fin.succ (0 : Fin 5) = (Fin.last 1).castSucc.castSucc.castSucc.castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_last,
+      Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst]
+    dsimp only [Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift]
+    exact hrt
+  · rw [show Fin.succ (Fin.succ (0 : Fin 4)) = (Fin.last 2).castSucc.castSucc.castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_last,
+      Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst]
+    exact hβt
+  · rw [show Fin.succ (Fin.succ (Fin.succ (0 : Fin 3))) = (Fin.last 3).castSucc.castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_last,
+      Expr.wk_subst, Expr.wk_subst, Expr.wk_subst]
+    dsimp only [Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift]
+    exact hft
+  · rw [show Fin.succ (Fin.succ (Fin.succ (Fin.succ (0 : Fin 2)))) = (Fin.last 4).castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_last, Expr.wk_subst, Expr.wk_subst,
+      quotLift_compat_subst]
+    exact hht
+  · rw [show Fin.succ (Fin.succ (Fin.succ (Fin.succ (Fin.succ (0 : Fin 1))))) = Fin.last 5 from rfl,
+      Ctx.get_last, Expr.wk_subst]
+    exact hat
+
+private theorem asHeadApp_forward_quotLift {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
+    {η : Head ζ .quot} {fl₁ fl₂ : FLevel} {rl₁ rl₂ : RawLevel ℓ}
+    {fα fr fβ ff fh fa : KExpr} {α' r' β' f' h' a' : Expr ζ ℓ k}
+    (hE : EnvWF E)
+    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hl₁ : FLevel.Denotes fl₁ rl₁)
+    (hl₂ : FLevel.Denotes fl₂ rl₂)
+    (hα : KExpr.Denotes E ℓ k fα α')
+    (hr : KExpr.Denotes E ℓ k fr r')
+    (hβ : KExpr.Denotes E ℓ k fβ β')
+    (hf : KExpr.Denotes E ℓ k ff f')
+    (hh : KExpr.Denotes E ℓ k fh h')
+    (ha : KExpr.Denotes E ℓ k fa a') :
+    ∃ (H : HeadSpec ζ ℓ) (args' : Fin #[fα, fr, fβ, ff, fh, fa].size → Expr ζ ℓ k),
+      KHead.Denotes E ℓ (.quot pos .lift #[fl₁, fl₂]) H ∧
+      (∀ i : Fin #[fα, fr, fβ, ff, fh, fa].size, KExpr.Denotes E ℓ k #[fα, fr, fβ, ff, fh, fa][i.val] (args' i)) ∧
+      (∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((Expr.quotLift η ⟦rl₁⟧ ⟦rl₂⟧ α' r' β' f' h' a'){ls}).subst σ : T →
+        E[Γ] ⊢ ((Expr.quotLift η ⟦rl₁⟧ ⟦rl₂⟧ α' r' β' f' h' a'){ls}).subst σ ≡
+          applySpine ((H.instL ls).term.wkClosed)
+            (List.ofFn fun i : Fin #[fα, fr, fβ, ff, fh, fa].size => (args' i){ls}.subst σ).reverse : T) := by
+  let H := (quotHeadSpec E η .lift [⟦rl₁⟧, ⟦rl₂⟧]).get rfl
+  refine ⟨H, ![α', r', β', f', h', a'],
+    .quot hlu (rls := [rl₁, rl₂]) rfl (fun j hj => by match j, hj with | 0, _ => exact hl₁ | 1, _ => exact hl₂) rfl,
+    fun i => by match i with
+      | ⟨0, _⟩ => exact hα | ⟨1, _⟩ => exact hr | ⟨2, _⟩ => exact hβ
+      | ⟨3, _⟩ => exact hf | ⟨4, _⟩ => exact hh | ⟨5, _⟩ => exact ha,
+    fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  rw [← apps_eq_applySpine_reverse]
+  have hHinst : H.instL ls = (quotHeadSpec E η .lift [(⟦rl₁⟧ : Level ℓ){ls}, (⟦rl₂⟧ : Level ℓ){ls}]).get rfl := by
+    dsimp only [H, quotHeadSpec, Option.get, HeadSpec.instL, Quot.relType, Quot.compatType, Quot.eqApp,
+      Expr.appList, List.foldl, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
+    simp only [Ctx.inst_nil, Ctx.inst_snoc, Expr.inst_sort, Expr.inst_forallE, Expr.inst_var, Expr.instL_app,
+      Expr.inst_ind, Expr.inst_quot, Expr.inst_quotLift, InstLevel.inst_tuple, Level.inst_zero,
+      Fin.fun_vecCons, Fin.fun_vecEmpty]
+  have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .lift)
+    (ls := [(⟦rl₁⟧ : Level ℓ){ls}, (⟦rl₂⟧ : Level ℓ){ls}]) hE rfl
+  have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
+  have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
+  obtain ⟨α₁, r₁, β₁, f₁, h₁, a₁, hαt, hrt, hβt, hft, hht, hat, _⟩ :=
+    Defeq.quotLift_prem (by dsimp only [Expr.inst_quotLift, Expr.subst] at ht; exact ht)
+  have hse : E[Γ] ⊢ ![α₁, r₁, β₁, f₁, h₁, a₁] ≡ (fun i : Fin 6 => (![α', r', β', f', h', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := by
+    have hfun : (fun i : Fin 6 => (![α', r', β', f', h', a'] i){ls}.subst σ) =
+        ![(α'{ls}).subst σ, (r'{ls}).subst σ, (β'{ls}).subst σ, (f'{ls}).subst σ, (h'{ls}).subst σ, (a'{ls}).subst σ] := by
+      funext i
+      exact Fin.cases rfl (Fin.cases rfl (Fin.cases rfl (Fin.cases rfl (Fin.cases rfl (Fin.cases rfl fun j => j.elim0))))) i
+    rw [hfun]
+    exact substEq_of_headSpec_eq hHinst (asHeadApp_forward_quotLift_se hαt hrt hβt hft hht hat)
+  have hxsWF : E[Γ] ⊢ (fun i : Fin 6 => (![α', r', β', f', h', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := fun v => by
+    have ⟨u, hty⟩ := hTele.get v
+    exact Defeq.defeqDF (Defeq.substitution_congr hTele hse hty) (hse v).right
+  have hbodyEq : (H.instL ls).body.subst (fun i : Fin 6 => (![α', r', β', f', h', a'] i){ls}.subst σ) =
+      ((Expr.quotLift η ⟦rl₁⟧ ⟦rl₂⟧ α' r' β' f' h' a'){ls}).subst σ := by
+    dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get, Expr.subst, Expr.inst_quotLift, Expr.inst_var]
+    rfl
+  rw [← hbodyEq] at ht ⊢
+  exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+
+private theorem asHeadApp_forward_quotInd_se {ζ : Sigs} {E : Env ζ} {ℓ' n : Nat}
+    {Γ : Ctx ζ ℓ' 0 n} {η : Head ζ .quot} {u : Level ℓ'}
+    {α₁ r₁ β₁ f₁ a₁ α₂ r₂ β₂ f₂ a₂ : Expr ζ ℓ' n}
+    (hαt : E[Γ] ⊢ α₁ ≡ α₂ : .sort u)
+    (hrt : E[Γ] ⊢ r₁ ≡ r₂ : Quot.relType α₁)
+    (hβt : E[Γ] ⊢ β₁ ≡ β₂ : Quot.motiveType η u α₁ r₁)
+    (hft : E[Γ] ⊢ f₁ ≡ f₂ : Quot.minorType η u α₁ r₁ β₁)
+    (hat : E[Γ] ⊢ a₁ ≡ a₂ : .quot η u α₁ r₁) :
+    E[Γ] ⊢ ![α₁, r₁, β₁, f₁, a₁] ≡ ![α₂, r₂, β₂, f₂, a₂] ⊣
+      ((quotHeadSpec E η .ind [u]).get rfl).tele := by
+  intro w; dsimp only [quotHeadSpec, Option.get]
+  refine Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0)))) w
+  · rw [show (0 : Fin 5) = (Fin.last 0).castSucc.castSucc.castSucc.castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_last,
+      Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst]
+    exact hαt
+  · rw [show Fin.succ (0 : Fin 4) = (Fin.last 1).castSucc.castSucc.castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_last,
+      Expr.wk_subst, Expr.wk_subst, Expr.wk_subst, Expr.wk_subst]
+    dsimp only [Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift]
+    exact hrt
+  · rw [show Fin.succ (Fin.succ (0 : Fin 3)) = (Fin.last 2).castSucc.castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_castSucc, Ctx.get_last,
+      Expr.wk_subst, Expr.wk_subst, Expr.wk_subst]
+    dsimp only [Quot.motiveType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst]
+    exact hβt
+  · rw [show Fin.succ (Fin.succ (Fin.succ (0 : Fin 2))) = (Fin.last 3).castSucc from rfl,
+      Ctx.get_castSucc, Ctx.get_last, Expr.wk_subst, Expr.wk_subst]
+    dsimp only [Quot.minorType, Quot.minorQuotMk, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift]
+    exact hft
+  · rw [show Fin.succ (Fin.succ (Fin.succ (Fin.succ (0 : Fin 1)))) = Fin.last 4 from rfl,
+      Ctx.get_last, Expr.wk_subst]
+    exact hat
+
+private theorem asHeadApp_forward_quotInd {ζ : Sigs} {E : Env ζ} {ℓ k pos : Nat}
+    {η : Head ζ .quot} {fl : FLevel} {rl : RawLevel ℓ}
+    {fα fr fβ ff fa : KExpr} {α' r' β' f' a' : Expr ζ ℓ k}
+    (hE : EnvWF E)
+    (hlu : ζ.lookup pos = some ⟨.quot, η⟩)
+    (hl : FLevel.Denotes fl rl)
+    (hα : KExpr.Denotes E ℓ k fα α')
+    (hr : KExpr.Denotes E ℓ k fr r')
+    (hβ : KExpr.Denotes E ℓ k fβ β')
+    (hf : KExpr.Denotes E ℓ k ff f')
+    (ha : KExpr.Denotes E ℓ k fa a') :
+    ∃ (H : HeadSpec ζ ℓ) (args' : Fin #[fα, fr, fβ, ff, fa].size → Expr ζ ℓ k),
+      KHead.Denotes E ℓ (.quot pos .ind #[fl]) H ∧
+      (∀ i : Fin #[fα, fr, fβ, ff, fa].size, KExpr.Denotes E ℓ k #[fα, fr, fβ, ff, fa][i.val] (args' i)) ∧
+      (∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((Expr.quotInd η ⟦rl⟧ α' r' β' f' a'){ls}).subst σ : T →
+        E[Γ] ⊢ ((Expr.quotInd η ⟦rl⟧ α' r' β' f' a'){ls}).subst σ ≡
+          applySpine ((H.instL ls).term.wkClosed)
+            (List.ofFn fun i : Fin #[fα, fr, fβ, ff, fa].size => (args' i){ls}.subst σ).reverse : T) := by
+  let H := (quotHeadSpec E η .ind [⟦rl⟧]).get rfl
+  refine ⟨H, ![α', r', β', f', a'],
+    .quot hlu (rls := [rl]) rfl (fun j hj => by match j, hj with | 0, _ => exact hl) rfl,
+    fun i => by match i with
+      | ⟨0, _⟩ => exact hα | ⟨1, _⟩ => exact hr | ⟨2, _⟩ => exact hβ
+      | ⟨3, _⟩ => exact hf | ⟨4, _⟩ => exact ha,
+    fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  rw [← apps_eq_applySpine_reverse]
+  have hHinst : H.instL ls = (quotHeadSpec E η .ind [(⟦rl⟧ : Level ℓ){ls}]).get rfl := by
+    dsimp only [H, quotHeadSpec, Option.get, HeadSpec.instL, Quot.relType, Quot.motiveType,
+      Quot.minorType, Quot.minorQuotMk, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
+    simp only [Ctx.inst_nil, Ctx.inst_snoc, Expr.inst_sort, Expr.inst_forallE, Expr.inst_var, Expr.instL_app,
+      Expr.inst_quot, Expr.inst_quotMk, Expr.inst_quotInd, Level.inst_zero]
+  have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .ind) (ls := [(⟦rl⟧ : Level ℓ){ls}]) hE rfl
+  have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
+  have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
+  obtain ⟨α₁, r₁, β₁, f₁, a₁, hαt, hrt, hβt, hft, hat, _, _⟩ :=
+    Defeq.quotInd_prem (by dsimp only [Expr.inst_quotInd, Expr.subst] at ht; exact ht)
+  have hse : E[Γ] ⊢ ![α₁, r₁, β₁, f₁, a₁] ≡ (fun i : Fin 5 => (![α', r', β', f', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := by
+    have hfun : (fun i : Fin 5 => (![α', r', β', f', a'] i){ls}.subst σ) =
+        ![(α'{ls}).subst σ, (r'{ls}).subst σ, (β'{ls}).subst σ, (f'{ls}).subst σ, (a'{ls}).subst σ] := by
+      funext i
+      exact Fin.cases rfl (Fin.cases rfl (Fin.cases rfl (Fin.cases rfl (Fin.cases rfl fun j => j.elim0)))) i
+    rw [hfun]
+    exact substEq_of_headSpec_eq hHinst (asHeadApp_forward_quotInd_se hαt hrt hβt hft hat)
+  have hxsWF : E[Γ] ⊢ (fun i : Fin 5 => (![α', r', β', f', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := fun v => by
+    have ⟨u, hty⟩ := hTele.get v
+    exact Defeq.defeqDF (Defeq.substitution_congr hTele hse hty) (hse v).right
+  have hbodyEq : (H.instL ls).body.subst (fun i : Fin 5 => (![α', r', β', f', a'] i){ls}.subst σ) =
+      ((Expr.quotInd η ⟦rl⟧ α' r' β' f' a'){ls}).subst σ := by
+    dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get, Expr.subst, Expr.inst_quotInd, Expr.inst_var]
+    rfl
+  rw [← hbodyEq] at ht ⊢
+  exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+
 /-- Forward decomposition of any `.head` or saturated inductive/quotient `KExpr` into its
 `HeadSpec` `H`, argument array `args'`, and definitional equality with `H.term.wkClosed.apps`. -/
 theorem KExpr.asHeadApp_denotes_forward {ζ : Sigs} {E : Env ζ} {ℓ k : Nat}
@@ -2058,593 +3065,32 @@ theorem KExpr.asHeadApp_denotes_forward {ζ : Sigs} {E : Env ζ} {ℓ k : Nat}
   | @ind _ _ s ι η _ ps is rls ps' hs is' hlu hls hdls hps hdps his hdis =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    let H := indHeadSpec E η ⟨s, hs⟩ (fun j => ⟦rls j⟧)
-    have hsz : (ps ++ is).size = ι.nparams + ι.nindices ⟨s, hs⟩ := by simp [hps, his]
-    let args' : Fin (ps ++ is).size → Expr ζ ℓ k := fun i =>
-      Fin.append ps' is' (i.cast hsz)
-    refine ⟨H, args', .ind hs hlu hls hdls, fun i => ?_, fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    · by_cases hlt : i.val < ps.size
-      · rw [Array.getElem_append_left hlt]
-        have hfin : i.cast hsz = Fin.castAdd (ι.nindices ⟨s, hs⟩) ⟨i.val, by omega⟩ := Fin.ext rfl
-        dsimp only [args']; rw [hfin, Fin.append_left]
-        exact hdps ⟨i.val, by omega⟩
-      · rw [Array.getElem_append_right (by omega)]
-        have hi_lt : i.val - ps.size < ι.nindices ⟨s, hs⟩ := by have := i.isLt; simp [hps, his] at this; omega
-        have hfin : i.cast hsz = Fin.natAdd ι.nparams ⟨i.val - ps.size, hi_lt⟩ := Fin.ext (by simp; omega)
-        dsimp only [args']; rw [hfin, Fin.append_right]
-        exact hdis ⟨i.val - ps.size, hi_lt⟩
-    · rw [← apps_eq_applySpine_reverse]
-      have hHinst : H.instL ls = indHeadSpec E η ⟨s, hs⟩ (fun j => (⟦rls j⟧ : Level ℓ){ls}) := by
-        unfold H HeadSpec.instL indHeadSpec
-        simp [Ctx.instL_instL, Expr.inst_ind, Expr.inst_sort, Expr.inst_var, Level.inst_inst, InstLevel.inst_tuple]
-      have ⟨hTele, hBody⟩ := hHinst ▸ indHeadSpec_wf (η := η) (s := ⟨s, hs⟩) (ls := fun j => (⟦rls j⟧ : Level ℓ){ls}) hE
-      have hxs_eq : (fun i : Fin (ps ++ is).size => (args' i){ls}.subst σ) =
-          (fun i : Fin (ι.nparams + ι.nindices ⟨s, hs⟩) => (Fin.append (fun p => (ps' p){ls}.subst σ) (fun idx => (is' idx){ls}.subst σ) i)) ∘ Fin.cast hsz := by
-        funext i; simp only [Function.comp, args']
-        cases hi : i.cast hsz using Fin.addCases with
-        | left p => rw [Fin.append_left, Fin.append_left]
-        | right idx => rw [Fin.append_right, Fin.append_right]
-      have happs_cast : ∀ {m₁ m₂ : Nat} (hm : m₁ = m₂) (f : Expr ζ ℓ' n) (g : Fin m₂ → Expr ζ ℓ' n),
-          f.apps (g ∘ Fin.cast hm) = f.apps g := by rintro _ _ rfl _ _; rfl
-      rw [hxs_eq, happs_cast hsz]
-      obtain ⟨ps₁, is₁, hps', his', _⟩ := Defeq.ind_inv (by simpa only [Expr.inst_ind, Expr.subst] using ht)
-      have hB : InductiveWF E η := hE.inductiveWF η
-      have hse := hB.indexSubstEq (ls := fun j => (⟦rls j⟧ : Level ℓ){ls}) (s := ⟨s, hs⟩) hps' his'
-      have hxsWF : E[Γ] ⊢ Fin.append (fun p => (ps' p){ls}.subst σ) (fun idx => (is' idx){ls}.subst σ) ⊣
-          (H.instL ls).tele := by
-        intro v
-        have hTele' : E[((E.get η).block.params ++ (E.get η).block.indices ⟨s, hs⟩){fun j => (⟦rls j⟧ : Level ℓ){ls}}] ⊢ ok := by
-          simpa [H, HeadSpec.instL, indHeadSpec, Inductive.argTele, Ctx.instL_instL, Level.inst_inst, InstLevel.inst_tuple] using hTele
-        have ⟨u, hty⟩ := hTele'.get v
-        have hcongr := Defeq.substitution_congr hTele' hse hty
-        have hv := Defeq.defeqDF hcongr (hse v).right
-        simpa [H, HeadSpec.instL, indHeadSpec, Inductive.argTele, Ctx.instL_instL, Level.inst_inst, InstLevel.inst_tuple] using hv
-      have hbodyEq : ((H.instL ls).body).subst (Fin.append (fun p => (ps' p){ls}.subst σ) (fun idx => (is' idx){ls}.subst σ)) =
-          ((Expr.ind η ⟨s, hs⟩ (fun j => ⟦rls j⟧) ps' is'){ls}).subst σ := by
-        dsimp only [H, HeadSpec.instL, indHeadSpec]
-        simp only [Expr.subst, Expr.inst_ind, Expr.inst_var, InstLevel.inst_tuple]
-        congr 1
-        · funext p; have : (⟨p.val, by omega⟩ : Fin (ι.nparams + ι.nindices ⟨s, hs⟩)) = Fin.castAdd _ p := rfl
-          rw [this, Fin.append_left]
-        · funext i; have : (⟨ι.nparams + i.val, by omega⟩ : Fin (ι.nparams + ι.nindices ⟨s, hs⟩)) = Fin.natAdd _ i := rfl
-          rw [this, Fin.append_right]
-      rw [← hbodyEq] at ht ⊢
-      exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+    exact asHeadApp_forward_ind hE hlu hls hdls hps hdps his hdis
   | @ctor _ _ s c ι η _ ps fds recFds rls ps' hs hc fds' recFds' hlu hls hdls hps hdps hfds hdfds hrec hdrec =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    let H := canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧)
-    have hsz : (ps ++ fds ++ recFds).size = H.arity := by
-      simp [H, canonCtorHeadSpec, ctorHeadSpec, hps, hfds, hrec]
-    let mkArg : Fin H.arity → Expr ζ ℓ k := fun i =>
-      if h1 : i.val < ι.nparams then ps' ⟨i.val, h1⟩
-      else if h2 : i.val < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields then
-        fds' ⟨i.val - ι.nparams, by omega⟩
-      else recFds' ⟨i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields, by
-        have := i.isLt; dsimp [H, canonCtorHeadSpec, ctorHeadSpec] at this; omega⟩
-    let args' : Fin (ps ++ fds ++ recFds).size → Expr ζ ℓ k := fun i => mkArg (i.cast hsz)
-    refine ⟨H, args', .ctor hs hc hlu hls hdls, fun i => ?_, fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    · by_cases h1 : i.val < ps.size
-      · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_left h1]
-        have h1' : i.val < ι.nparams := by omega
-        simpa [args', mkArg, h1'] using hdps ⟨i.val, h1'⟩
-      · by_cases h2 : i.val < ps.size + fds.size
-        · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_right (by omega)]
-          have h1' : ¬ (i.val < ι.nparams) := by omega
-          have h2' : i.val < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields := by omega
-          simpa [args', mkArg, hps, h1', h2'] using hdfds ⟨i.val - ps.size, by omega⟩
-        · rw [Array.getElem_append_right (by simp; omega)]
-          have h1' : ¬ (i.val < ι.nparams) := by omega
-          have h2' : ¬ (i.val < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields) := by omega
-          have hr_lt : i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields < (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields := by
-            have := i.isLt; simp [hps, hfds, hrec] at this; omega
-          have hsub : i.val - (ps ++ fds).size = i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields := by
-            simp [hps, hfds]; omega
-          simp only [args', mkArg, Fin.val_cast, h1', h2', ↓reduceDIte]
-          have hget : recFds[i.val - (ps ++ fds).size]'(by simp [hps, hfds, hrec]; omega) =
-              recFds[i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields]'(by omega) := by
-            congr 1
-          rw [hget]
-          exact hdrec ⟨i.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields, hr_lt⟩
-    · rw [← apps_eq_applySpine_reverse]
-      have hHinst : H.instL ls = canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => (⟦rls j⟧ : Level ℓ){ls}) := by
-        unfold H HeadSpec.instL canonCtorHeadSpec ctorHeadSpec
-        simp only [Ctx.instL_append, Ctx.instL_instL, Expr.inst_ctor, Expr.inst_ind, Expr.inst_var,
-          Ctor.targetIndex_instL, InstLevel.inst_tuple]
-        congr 1; congr 1
-        change Tele.map _ (Tele.castEnd _ _) = Tele.castEnd _ _
-        rw [Tele.map_castEnd]; congr 1
-        change (((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).fieldTele (E.get η).block η (fun j => ⟦rls j⟧) .var){ls} = _
-        rw [Ctor.fieldTele_instL]; simp [InstLevel.inst_tuple, Expr.inst_var]
-      have ⟨hTele, hBody⟩ := hHinst ▸ canonCtorHeadSpec_wf (η := η) (s := ⟨s, hs⟩) (c := ⟨c, hc⟩)
-        (ls := fun j => (⟦rls j⟧ : Level ℓ){ls}) hE
-      have hxs_eq : (fun i : Fin (ps ++ fds ++ recFds).size => (args' i){ls}.subst σ) =
-          (fun i : Fin H.arity => (mkArg i){ls}.subst σ) ∘ Fin.cast hsz := rfl
-      have happs_cast : ∀ {m₁ m₂ : Nat} (hm : m₁ = m₂) (f : Expr ζ ℓ' n) (g : Fin m₂ → Expr ζ ℓ' n),
-          f.apps (g ∘ Fin.cast hm) = f.apps g := by rintro _ _ rfl _ _; rfl
-      rw [hxs_eq, happs_cast hsz]
-      obtain ⟨ps₁, fds₁, rec₁, hps₁, hfds₁, hrec₁, _⟩ :=
-        Defeq.ctor_inv (by simpa only [Expr.inst_ctor, Expr.subst] using ht)
-      have hxsWF : E[Γ] ⊢ (fun i : Fin H.arity => (mkArg i){ls}.subst σ) ⊣ (H.instL ls).tele := by
-        let ls' : Fin ι.nlevels → Level ℓ' := fun j => (⟦rls j⟧ : Level ℓ){ls}
-        have hB : InductiveWF E η := hE.inductiveWF η
-        have hΓp : E[(E.get η).block.params{ls'}] ⊢ ok := by
-          simpa using TeleWF.appendCtxWF (hB.params.instLevel (Q := fun _ => True) ls' fun _ => trivial) .nil
-        have hvarp : ∀ p, E[(E.get η).block.params{ls'}] ⊢ (.var p : Expr ζ ℓ' ι.nparams) :
-            (E.get η).block.paramType ls' .var p := fun p => by
-          simpa using hΓp.var p
-        have htele_f := hB.fieldTele ⟨s, hs⟩ ⟨c, hc⟩ hΓp hvarp
-        have hord_tele := hB.ordinaryFieldTele ⟨s, hs⟩ ⟨c, hc⟩ hvarp
-        have hrec_tele := (TeleWF.of_append (by simpa [Ctor.fieldTele] using htele_f)).2
-        have h1 : E[Γ] ⊢ Fin.append ps₁ fds₁ ≡
-            Fin.append (fun p => (ps' p){ls}.subst σ) (fun f => (fds' f){ls}.subst σ) ⊣
-            (E.get η).block.params{ls'} ++
-              ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinaryFieldTele η ls' .var := by
-          refine SubstEq.extendFamily hord_tele (Inductive.paramSubstEq hps₁) fun f => ?_
-          rw [Ctor.ordinaryFieldTele, Ctor.ordinaryFieldTeleAux,
-            Ctx.entry_substN _ _ _ f.val (by omega) (by omega) (by omega) (by omega),
-            ← Ctx.entry_instL]
-          have hcomp_v : Subst.comp Expr.var ps₁ = ps₁ := rfl
-          simpa [ls', InstLevel.inst_tuple, hcomp_v, Ctor.ordinaryFieldExpr, Expr.subst_subst] using hfds₁ f
-        have hse := SubstEq.extendFamily hrec_tele h1 fun r => by
-          rw [Ctor.recursiveFieldTeleAux, Ctx.entry_ofTypes]
-          have hwk_app : ∀ (e : Expr ζ ℓ' (ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields)),
-              (e.wkN r.val).subst (Fin.append (Fin.append ps₁ fds₁) fun previous : Fin r.val => rec₁ (previous.castLE r.isLt.le)) =
-              e.subst (Fin.append ps₁ fds₁) := fun e => by
-            rw [Expr.wkN_eq_subst, Expr.subst_subst]
-            congr 1; funext v; simp [Subst.comp, Ren.wkN, Fin.append_left]
-          rw [hwk_app, RecField.instantiatedType_subst]
-          have hcomp_p : Subst.comp (fun i : Fin ι.nparams => (Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i) : Expr ζ ℓ' _))
-              (Fin.append ps₁ fds₁) = ps₁ := by
-            funext p; simp [Subst.comp, Fin.append_left]
-          have hcomp_b : Subst.comp (Fin.append (fun i : Fin ι.nparams => (Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i) : Expr ζ ℓ' _))
-              (Expr.boundVars ι.nparams (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields 0)) (Fin.append ps₁ fds₁) = Fin.append ps₁ fds₁ := by
-            funext v; cases v using Fin.addCases with
-            | left p => simp [Subst.comp, Fin.append_left]
-            | right f => simp [Subst.comp, Fin.append_right, Expr.boundVars]
-          simpa [ls', InstLevel.inst_tuple, hcomp_p, hcomp_b, Ctor.recursiveFieldExpr] using hrec₁ r
-        have hfullCtx := TeleWF.appendCtxWF hrec_tele (TeleWF.appendCtxWF hord_tele hΓp)
-        have hrecWF : E[Γ] ⊢ Fin.append (Fin.append (fun p => (ps' p){ls}.subst σ) (fun f => (fds' f){ls}.subst σ))
-            (fun r => (recFds' r){ls}.subst σ) ⊣
-            ((E.get η).block.params{ls'} ++
-              ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinaryFieldTele η ls' .var) ++
-              ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).recursiveFieldTeleAux (E.get η).block η ls'
-                (fun i => Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i))
-                (Expr.boundVars ι.nparams (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields 0)
-                (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields le_rfl := by
-          intro v
-          have ⟨u, hty⟩ := hfullCtx.get v
-          exact Defeq.defeqDF (Defeq.substitution_congr hfullCtx hse hty) (hse v).right
-        have hmk : ∀ v : Fin H.arity, (mkArg v){ls}.subst σ =
-            Fin.append (Fin.append (fun p => (ps' p){ls}.subst σ) (fun f => (fds' f){ls}.subst σ))
-              (fun r => (recFds' r){ls}.subst σ) (v.cast (Nat.add_assoc ..).symm) := fun v => by
-          have hv := v.isLt
-          dsimp only [H, canonCtorHeadSpec, ctorHeadSpec] at hv
-          dsimp [mkArg]
-          by_cases h1 : v.val < ι.nparams
-          · simp [h1]; have : v.cast (Nat.add_assoc ..).symm = Fin.castAdd _ (Fin.castAdd _ ⟨v.val, h1⟩) := Fin.ext rfl
-            rw [this, Fin.append_left, Fin.append_left]
-          · by_cases h2 : v.val < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields
-            · simp [h1, h2]
-              have : v.cast (Nat.add_assoc ..).symm = Fin.castAdd _ (Fin.natAdd _ ⟨v.val - ι.nparams, by omega⟩) :=
-                Fin.ext (by change v.val = _; simp; omega)
-              rw [this, Fin.append_left, Fin.append_right]
-            · simp [h1, h2]
-              have : v.cast (Nat.add_assoc ..).symm = Fin.natAdd _ ⟨v.val - ι.nparams - (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields, by omega⟩ :=
-                Fin.ext (by change v.val = _; simp; omega)
-              rw [this, Fin.append_right]
-        have hcastWF : ∀ {b b' : Nat} (hm : b = b') (Γ₁ : Ctx ζ ℓ' 0 b) (Γ₂ : Ctx ζ ℓ' 0 b')
-            (hΓeq : Γ₁ ≍ Γ₂) (τ₁ : Subst ζ ℓ' b n) (τ₂ : Subst ζ ℓ' b' n)
-            (hτ : ∀ w : Var b', τ₂ w = τ₁ (w.cast hm.symm)),
-            E[Γ] ⊢ τ₁ ⊣ Γ₁ → E[Γ] ⊢ τ₂ ⊣ Γ₂ := by
-          rintro b _ rfl Γ₁ Γ₂ hΓeq τ₁ τ₂ hτ hwf
-          cases eq_of_heq hΓeq
-          have : τ₂ = τ₁ := funext hτ
-          rwa [this]
-        refine hcastWF (Nat.add_assoc ..) _ _ ?_ _ _ hmk hrecWF
-        have h1cast : ∀ {a b b' : Nat} (hm : b = b') (Δ : Ctx ζ ℓ' a b), Δ ≍ Δ.castEnd hm := by
-          rintro _ _ _ rfl _; rfl
-        have hTeleHEq : ((E.get η).block.params{ls'} ++
-              ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinaryFieldTele η ls' .var) ++
-              ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).recursiveFieldTeleAux (E.get η).block η ls'
-                (fun i => Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i))
-                (Expr.boundVars ι.nparams (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields 0)
-                (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields le_rfl ≍
-            (canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ ls').tele := by
-          have hassoc : ((E.get η).block.params{ls'} ++
-                  ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinaryFieldTele η ls' .var) ++
-                ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).recursiveFieldTeleAux (E.get η).block η ls'
-                  (fun i => Expr.var (Fin.castAdd (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields i))
-                  (Expr.boundVars ι.nparams (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields 0)
-                  (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields le_rfl =
-              (E.get η).block.params{ls'} ++
-                ((E.get η).block.ctors ⟨s, hs⟩ ⟨c, hc⟩).fieldTele (E.get η).block η ls' .var := by
-            simp only [Ctor.fieldTele, Expr.wkN_eq_rename, Expr.rename, Ren.wkN]
-            exact Tele.append_assoc ..
-          rw [hassoc]
-          exact congr(Tele.append (c := $(Nat.add_assoc ..)) $rfl $(h1cast (Nat.add_assoc ..) _))
-        have hEqTele : ∀ {A B : HeadSpec ζ ℓ'}, A = B → B.tele ≍ A.tele := by
-          rintro _ _ rfl; rfl
-        exact hTeleHEq.trans (hEqTele hHinst)
-      have hbodyEq : ((H.instL ls).body).subst (fun i : Fin H.arity => (mkArg i){ls}.subst σ) =
-          ((Expr.ctor η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧) ps' fds' recFds'){ls}).subst σ := by
-        dsimp only [H, HeadSpec.instL, canonCtorHeadSpec, ctorHeadSpec, Perm.id]
-        simp only [Expr.subst, Expr.inst_ctor, Expr.inst_var, InstLevel.inst_tuple]
-        congr 1
-        · funext p; simp [mkArg, p.isLt]
-        · funext f; simp [mkArg, show ¬ (ι.nparams + f.val < ι.nparams) by omega, f.isLt]
-        · funext r
-          simp only [mkArg, id, Fin.val_natAdd,
-            show ¬ (ι.nparams + ((ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields + r.val) < ι.nparams) by omega,
-            show ¬ (ι.nparams + ((ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields + r.val) < ι.nparams + (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields) by omega,
-            ↓reduceDIte]
-          congr 3; apply Fin.ext; simp
-      rw [← hbodyEq] at ht ⊢
-      exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+    exact asHeadApp_forward_ctor hE hlu hls hdls hps hdps hfds hdfds hrec hdrec
   | @recr _ _ _ ι η s _ _ fps fms fmins fis fmaj rls rl ps' ms' mins' is' maj'
       hlu hs hls hdls hdl hps hdps hms hdms hmins hdmins his hdis hdmaj =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    let H := recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧
-    have hmc := minorCount_eq_finSum ι
-    have hsz : (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size = H.arity := by
-      simp only [Array.size_append, Array.size_singleton, H, recrHeadSpec, hps, hms, hmins, his,
-        IndSig.recrEnd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]
-      omega
-    let mkArg : Fin H.arity → Expr ζ ℓ k := fun i =>
-      if h1 : i.val < ι.nparams then ps' ⟨i.val, h1⟩
-      else if h2 : i.val < ι.nparams + ι.motiveCount then
-        flattenMotives ms' ⟨i.val - ι.nparams, by omega⟩
-      else if h3 : i.val < ι.nparams + ι.motiveCount + ι.minorCount then
-        flattenMinors mins' ⟨i.val - ι.nparams - ι.motiveCount, by omega⟩
-      else if h4 : i.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s then
-        is' ⟨i.val - ι.nparams - ι.motiveCount - ι.minorCount, by omega⟩
-      else maj'
-    let args' : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size → Expr ζ ℓ k := fun i => mkArg (i.cast hsz)
-    rw [sortIdxToSum_eq_map] at hs
-    refine ⟨H, args', .recr hlu hs hls hdls hdl, fun i => ?_, fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    · by_cases h1 : i.val < fps.size
-      · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_left (by simp; omega),
-          Array.getElem_append_left (by simp; omega), Array.getElem_append_left h1]
-        have h1' : i.val < ι.nparams := by omega
-        simpa [args', mkArg, h1'] using hdps ⟨i.val, h1'⟩
-      · by_cases h2 : i.val < fps.size + fms.size
-        · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_left (by simp; omega),
-            Array.getElem_append_left (by simp; omega), Array.getElem_append_right (by omega)]
-          have h1' : ¬ (i.val < ι.nparams) := by omega
-          have h2' : i.val < ι.nparams + ι.motiveCount := by omega
-          simp only [args', mkArg, Fin.val_cast, h1', h2', ↓reduceDIte]
-          by_cases hms_s : i.val - ι.nparams < ι.nsorts
-          · have hd := hdms (.inl ⟨i.val - ι.nparams, hms_s⟩)
-            simpa [flattenMotives, hms_s, IndSig.motiveIdx, hps] using hd
-          · have ha_lt : i.val - ι.nparams - ι.nsorts < ι.nnested := by
-              dsimp [IndSig.motiveCount] at h2'; omega
-            have hd := hdms (.inr ⟨i.val - ι.nparams - ι.nsorts, ha_lt⟩)
-            have hidx : ι.motiveIdx (.inr ⟨i.val - ι.nparams - ι.nsorts, ha_lt⟩) = i.val - fps.size := by
-              simp [IndSig.motiveIdx, hps]; omega
-            simpa [flattenMotives, hms_s, hidx] using hd
-        · by_cases h3 : i.val < fps.size + fms.size + fmins.size
-          · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_left (by simp; omega),
-              Array.getElem_append_right (by simp; omega)]
-            have h1' : ¬ (i.val < ι.nparams) := by omega
-            have h2' : ¬ (i.val < ι.nparams + ι.motiveCount) := by omega
-            have h3' : i.val < ι.nparams + ι.motiveCount + ι.minorCount := by omega
-            simp only [args', mkArg, Fin.val_cast, h1', h2', h3', ↓reduceDIte, flattenMinors]
-            set mIdx : Fin ι.minorCount := ⟨i.val - ι.nparams - ι.motiveCount, by omega⟩
-            have hd := hdmins (decodeMinorIdx ι mIdx).1 (decodeMinorIdx ι mIdx).2
-            have hidx : ι.minorIdx (decodeMinorIdx ι mIdx).1 (decodeMinorIdx ι mIdx).2 = i.val - (fps ++ fms).size := by
-              rw [minorIdx_decodeMinorIdx]; simp [mIdx, hps, hms]; omega
-            simpa [hidx] using hd
-          · by_cases h4 : i.val < fps.size + fms.size + fmins.size + fis.size
-            · rw [Array.getElem_append_left (by simp; omega), Array.getElem_append_right (by simp; omega)]
-              have h1' : ¬ (i.val < ι.nparams) := by omega
-              have h2' : ¬ (i.val < ι.nparams + ι.motiveCount) := by omega
-              have h3' : ¬ (i.val < ι.nparams + ι.motiveCount + ι.minorCount) := by omega
-              have h4' : i.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s := by omega
-              have hsub : i.val - (fps ++ fms ++ fmins).size = i.val - ι.nparams - ι.motiveCount - ι.minorCount := by
-                simp [hps, hms, hmins]; omega
-              simp only [args', mkArg, Fin.val_cast, h1', h2', h3', h4', ↓reduceDIte]
-              have hgetI : fis[i.val - (fps ++ fms ++ fmins).size]'(by simp; omega) =
-                  fis[i.val - ι.nparams - ι.motiveCount - ι.minorCount]'(by omega) := by
-                congr 1
-              rw [hgetI]
-              exact hdis ⟨i.val - ι.nparams - ι.motiveCount - ι.minorCount, by omega⟩
-            · rw [Array.getElem_append_right (by simp; omega)]
-              have h0 : i.val - (fps ++ fms ++ fmins ++ fis).size = 0 := by
-                have := i.isLt; simp at this; simp; omega
-              have h1' : ¬ (i.val < ι.nparams) := by omega
-              have h2' : ¬ (i.val < ι.nparams + ι.motiveCount) := by omega
-              have h3' : ¬ (i.val < ι.nparams + ι.motiveCount + ι.minorCount) := by omega
-              have h4' : ¬ (i.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s) := by omega
-              simpa [args', mkArg, h1', h2', h3', h4', h0] using hdmaj
-    · rw [← apps_eq_applySpine_reverse]
-      have hHinst : H.instL ls = recrHeadSpec E η s (fun j => (⟦rls j⟧ : Level ℓ){ls}) ((⟦rl⟧ : Level ℓ){ls}) := by
-        unfold H HeadSpec.instL recrHeadSpec
-        rw [allRecrTele_instL]
-        simp only [IndSig.recrBody, Inductive.motiveResult_instL, Expr.inst_recr, Expr.inst_var, InstLevel.inst_tuple]
-        rfl
-      have hxs_eq : (fun i : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size => (args' i){ls}.subst σ) =
-          (fun i : Fin H.arity => (mkArg i){ls}.subst σ) ∘ Fin.cast hsz := rfl
-      have happs_cast : ∀ {m₁ m₂ : Nat} (hm : m₁ = m₂) (f : Expr ζ ℓ' n) (g : Fin m₂ → Expr ζ ℓ' n),
-          f.apps (g ∘ Fin.cast hm) = f.apps g := by rintro _ _ rfl _ _; rfl
-      rw [hxs_eq, happs_cast hsz]
-      obtain ⟨ps₁, ms₁, mins₁, is₁, maj₁, hallow, hps₁, hms₁, hmins₁, his₁, hmaj₁, _, _⟩ :=
-        Defeq.recr_inv (by simpa only [Expr.inst_recr, Expr.subst] using ht)
-      have ⟨hTele, hBody⟩ := hHinst ▸ recrHeadSpec_wf (η := η) (s := s) hE hallow
-      have hsubEq : (fun i : Fin H.arity => (mkArg i){ls}.subst σ) =
-          Inductive.recrSubst (s := s)
-            (fun p => (ps' p){ls}.subst σ) (fun t => (ms' t){ls}.subst σ)
-            (fun t c => (mins' t c){ls}.subst σ) (fun i => (is' i){ls}.subst σ) (maj'{ls}.subst σ) := by
-        funext i
-        obtain ⟨b, hb⟩ := IndSig.RecrBinder.resolve_surjective i
-        rw [← hb]
-        cases b with
-        | param p =>
-          rw [Inductive.recrSubst_param]
-          simp [mkArg, IndSig.RecrBinder.resolve, p.isLt]
-        | motive t =>
-          rw [Inductive.recrSubst_motive]
-          have ht1 : ¬ ((IndSig.RecrBinder.motive (s := s) t).resolve.val < ι.nparams) := by
-            cases t <;> (simp [IndSig.RecrBinder.resolve]; try omega)
-          have ht2 : (IndSig.RecrBinder.motive (s := s) t).resolve.val < ι.nparams + ι.motiveCount := by
-            cases t <;> simp [IndSig.RecrBinder.resolve, IndSig.motiveCount] <;> omega
-          simp only [mkArg, ht1, ht2, ↓reduceDIte]
-          cases t with
-          | inl s₀ => simp [IndSig.RecrBinder.resolve, flattenMotives, s₀.isLt]
-          | inr a =>
-            have hna : ¬ (ι.nparams + ι.nsorts + a.val - ι.nparams < ι.nsorts) := by omega
-            simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
-              flattenMotives, hna, ↓reduceDIte]
-            congr 4; apply Fin.ext; dsimp; omega
-        | case t c =>
-          rw [Inductive.recrSubst_case]
-          have hc1 : ¬ ((IndSig.RecrBinder.case (s := s) t c).resolve.val < ι.nparams) := by
-            cases t <;> simp [IndSig.RecrBinder.resolve, IndSig.motivesEnd] <;> omega
-          have hc2 : ¬ ((IndSig.RecrBinder.case (s := s) t c).resolve.val < ι.nparams + ι.motiveCount) := by
-            cases t <;> simp [IndSig.RecrBinder.resolve, IndSig.motivesEnd, IndSig.motiveCount] <;> omega
-          have hc3 : (IndSig.RecrBinder.case (s := s) t c).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount := by
-            have hmc' := minorCount_eq_finSum ι
-            cases t with
-            | inl s₀ =>
-              have hlt := (Fin.encodeSigma ι.nctors ⟨s₀, c⟩).isLt
-              simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
-                IndSig.motivesEnd, IndSig.motiveCount]
-              omega
-            | inr a =>
-              have hlt := (Fin.encodeSigma ι.auxNctors ⟨a, c⟩).isLt
-              simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
-                IndSig.motivesEnd, IndSig.motiveCount]
-              omega
-          simp only [mkArg, hc1, hc2, hc3, ↓reduceDIte, flattenMinors]
-          have hmi : (⟨(IndSig.RecrBinder.case (s := s) t c).resolve.val - ι.nparams - ι.motiveCount, by omega⟩ : Fin ι.minorCount) =
-              ⟨ι.minorIdx t c, ι.minorIdx_lt t c⟩ := by
-            apply Fin.ext
-            cases t with
-            | inl s₀ =>
-              simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
-                IndSig.motivesEnd, IndSig.motiveCount, IndSig.minorIdx, encodeSigma_val,
-                primaryMinorOffset_eq_prefixSum]
-              omega
-            | inr a =>
-              simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_castAdd, Fin.val_natAdd,
-                IndSig.motivesEnd, IndSig.motiveCount, IndSig.minorIdx, encodeSigma_val,
-                auxMinorOffset_eq_prefixSum]
-              omega
-          rw [hmi, decodeMinorIdx_minorIdx]
-        | index idx =>
-          rw [Inductive.recrSubst_index]
-          have hi1 := minorCount_eq_finSum ι
-          have h1' : ¬ ((IndSig.RecrBinder.index (s := s) idx).resolve.val < ι.nparams) := by
-            simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd]; omega
-          have h2' : ¬ ((IndSig.RecrBinder.index (s := s) idx).resolve.val < ι.nparams + ι.motiveCount) := by
-            simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
-          have h3' : ¬ ((IndSig.RecrBinder.index (s := s) idx).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount) := by
-            simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
-          have h4' : (IndSig.RecrBinder.index (s := s) idx).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s := by
-            simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
-          simp only [mkArg, h1', h2', h3', h4', ↓reduceDIte]
-          congr 3; apply Fin.ext
-          simp only [IndSig.RecrBinder.resolve, Fin.val_castSucc, Fin.val_natAdd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]
-          omega
-        | major =>
-          rw [Inductive.recrSubst_major]
-          have hi1 := minorCount_eq_finSum ι
-          have h1' : ¬ ((IndSig.RecrBinder.major (s := s)).resolve.val < ι.nparams) := by
-            simp only [IndSig.RecrBinder.resolve, Fin.val_last, IndSig.casesEnd, IndSig.motivesEnd]; omega
-          have h2' : ¬ ((IndSig.RecrBinder.major (s := s)).resolve.val < ι.nparams + ι.motiveCount) := by
-            simp only [IndSig.RecrBinder.resolve, Fin.val_last, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
-          have h3' : ¬ ((IndSig.RecrBinder.major (s := s)).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount) := by
-            simp only [IndSig.RecrBinder.resolve, Fin.val_last, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
-          have h4' : ¬ ((IndSig.RecrBinder.major (s := s)).resolve.val < ι.nparams + ι.motiveCount + ι.minorCount + ι.allNindices s) := by
-            simp only [IndSig.RecrBinder.resolve, Fin.val_last, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]; omega
-          simp only [mkArg, h1', h2', h3', h4', ↓reduceDIte]
-      have hxsWF : E[Γ] ⊢ (fun i : Fin H.arity => (mkArg i){ls}.subst σ) ⊣ (H.instL ls).tele := by
-        rw [hsubEq]
-        have hTele' : E[E.allRecrTele η s (fun j => (⟦rls j⟧ : Level ℓ){ls}) ((⟦rl⟧ : Level ℓ){ls})] ⊢ ok := by
-          dsimp only [H, HeadSpec.instL, recrHeadSpec] at hTele
-          rwa [allRecrTele_instL] at hTele
-        have hse : E[Γ] ⊢ Inductive.recrSubst (s := s) ps₁ ms₁ mins₁ is₁ maj₁ ≡
-            Inductive.recrSubst (s := s)
-              (fun p => (ps' p){ls}.subst σ) (fun t => (ms' t){ls}.subst σ)
-              (fun t c => (mins' t c){ls}.subst σ) (fun i => (is' i){ls}.subst σ) (maj'{ls}.subst σ) ⊣
-            E.allRecrTele η s (fun j => (⟦rls j⟧ : Level ℓ){ls}) ((⟦rl⟧ : Level ℓ){ls}) := by
-          intro v
-          obtain ⟨b, rfl⟩ := IndSig.RecrBinder.resolve_surjective v
-          rw [E.allRecrTele_get_subst]
-          cases b with
-          | param p =>
-            rw [Inductive.recrSubst_param, Inductive.recrSubst_param]
-            simpa only [Env.recrBinderType, InstLevel.inst_tuple] using hps₁ p
-          | motive t =>
-            rw [Inductive.recrSubst_motive, Inductive.recrSubst_motive]
-            simpa only [Env.recrBinderType, InstLevel.inst_tuple, InstLevel.inst] using hms₁ t
-          | case t c =>
-            rw [Inductive.recrSubst_case, Inductive.recrSubst_case]
-            simpa only [Env.recrBinderType, InstLevel.inst_tuple, InstLevel.inst] using hmins₁ t c
-          | index i =>
-            rw [Inductive.recrSubst_index, Inductive.recrSubst_index]
-            simpa only [Env.recrBinderType, InstLevel.inst_tuple] using his₁ i
-          | major =>
-            rw [Inductive.recrSubst_major, Inductive.recrSubst_major]
-            simpa only [Env.recrBinderType, InstLevel.inst_tuple] using hmaj₁
-        intro v
-        dsimp only [H, HeadSpec.instL, recrHeadSpec]
-        rw [allRecrTele_instL]
-        have ⟨u, hty⟩ := hTele'.get v
-        exact Defeq.defeqDF (Defeq.substitution_congr hTele' hse hty) (hse v).right
-      have hbodyEq : ((H.instL ls).body).subst (fun i : Fin H.arity => (mkArg i){ls}.subst σ) =
-          ((Expr.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj'){ls}).subst σ := by
-        rw [hsubEq]
-        dsimp only [H, HeadSpec.instL, recrHeadSpec]
-        simp only [Expr.subst, Expr.inst_recr, Expr.inst_var, InstLevel.inst_tuple]
-        congr 1
-        · funext p; exact Inductive.recrSubst_param _ _ _ _ _ p
-        · funext t; exact Inductive.recrSubst_motive _ _ _ _ _ t
-        · funext t c; exact Inductive.recrSubst_case _ _ _ _ _ t c
-        · funext i; exact Inductive.recrSubst_index _ _ _ _ _ i
-        · exact Inductive.recrSubst_major _ _ _ _ _
-      rw [← hbodyEq] at ht ⊢
-      exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+    exact asHeadApp_forward_recr hE hlu hs hls hdls hdl hps hdps hms hdms hmins hdmins his hdis hdmaj
   | @quot _ _ η fl rl fα fr α' r' hlu hl hα hr =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    let H := (quotHeadSpec E η .type [⟦rl⟧]).get rfl
-    refine ⟨H, ![α', r'], .quot hlu (rls := [rl]) rfl (fun j hj => by match j, hj with | 0, _ => exact hl) rfl,
-      fun i => by match i with | ⟨0, _⟩ => exact hα | ⟨1, _⟩ => exact hr, fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    rw [← apps_eq_applySpine_reverse]
-    have hHinst : H.instL ls = (quotHeadSpec E η .type [(⟦rl⟧ : Level ℓ){ls}]).get rfl := by
-      dsimp only [H, quotHeadSpec, Option.get]
-      simp [HeadSpec.instL, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
-    have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .type) (ls := [(⟦rl⟧ : Level ℓ){ls}]) hE rfl
-    have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
-    have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
-    obtain ⟨hαt, hrt⟩ := Defeq.quot_formation_inv (by simpa only [Expr.inst_quot, Expr.subst] using ht)
-    have hxsWF : E[Γ] ⊢ (fun i : Fin 2 => (![α', r'] i){ls}.subst σ) ⊣ (H.instL ls).tele := by
-      intro v; dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get]
-      refine Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0) v
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hαt
-      · simpa [Ctx.get, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift] using hrt
-    have hbodyEq : (H.instL ls).body.subst (fun i : Fin 2 => (![α', r'] i){ls}.subst σ) =
-        ((Expr.quot η ⟦rl⟧ α' r'){ls}).subst σ := by
-      dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get]
-      simp [Expr.subst, Expr.inst_quot]
-    rw [← hbodyEq] at ht ⊢
-    exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+    exact asHeadApp_forward_quot hE hlu hl hα hr
   | @quotMk _ _ η fl rl fα fr fa α' r' a' hlu hl hα hr ha =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    let H := (quotHeadSpec E η .mk [⟦rl⟧]).get rfl
-    refine ⟨H, ![α', r', a'], .quot hlu (rls := [rl]) rfl (fun j hj => by match j, hj with | 0, _ => exact hl) rfl,
-      fun i => by match i with | ⟨0, _⟩ => exact hα | ⟨1, _⟩ => exact hr | ⟨2, _⟩ => exact ha,
-      fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    rw [← apps_eq_applySpine_reverse]
-    have hHinst : H.instL ls = (quotHeadSpec E η .mk [(⟦rl⟧ : Level ℓ){ls}]).get rfl := by
-      dsimp only [H, quotHeadSpec, Option.get]
-      simp [HeadSpec.instL, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
-    have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .mk) (ls := [(⟦rl⟧ : Level ℓ){ls}]) hE rfl
-    have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
-    have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
-    obtain ⟨α₁, r₁, a₁, hαt, hrt, hat, _⟩ := Defeq.quotMk_prem (by simpa only [Expr.inst_quotMk, Expr.subst] using ht)
-    have hse : E[Γ] ⊢ ![α₁, r₁, a₁] ≡ (fun i : Fin 3 => (![α', r', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := by
-      intro v; dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get]
-      refine Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0)) v
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hαt
-      · simpa [Ctx.get, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift] using hrt
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hat
-    have hxsWF : E[Γ] ⊢ (fun i : Fin 3 => (![α', r', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := fun v => by
-      have ⟨u, hty⟩ := hTele.get v
-      exact Defeq.defeqDF (Defeq.substitution_congr hTele hse hty) (hse v).right
-    have hbodyEq : (H.instL ls).body.subst (fun i : Fin 3 => (![α', r', a'] i){ls}.subst σ) =
-        ((Expr.quotMk η ⟦rl⟧ α' r' a'){ls}).subst σ := by
-      dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get]
-      simp [Expr.subst, Expr.inst_quotMk]
-    rw [← hbodyEq] at ht ⊢
-    exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+    exact asHeadApp_forward_quotMk hE hlu hl hα hr ha
   | @quotLift _ _ η fl₁ fl₂ rl₁ rl₂ fα fr fβ ff fh fa α' r' β' f' h' a' hlu hl₁ hl₂ hα hr hβ hf hh ha =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    let H := (quotHeadSpec E η .lift [⟦rl₁⟧, ⟦rl₂⟧]).get rfl
-    refine ⟨H, ![α', r', β', f', h', a'],
-      .quot hlu (rls := [rl₁, rl₂]) rfl (fun j hj => by match j, hj with | 0, _ => exact hl₁ | 1, _ => exact hl₂) rfl,
-      fun i => by match i with
-        | ⟨0, _⟩ => exact hα | ⟨1, _⟩ => exact hr | ⟨2, _⟩ => exact hβ
-        | ⟨3, _⟩ => exact hf | ⟨4, _⟩ => exact hh | ⟨5, _⟩ => exact ha,
-      fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    rw [← apps_eq_applySpine_reverse]
-    have hHinst : H.instL ls = (quotHeadSpec E η .lift [(⟦rl₁⟧ : Level ℓ){ls}, (⟦rl₂⟧ : Level ℓ){ls}]).get rfl := by
-      dsimp only [H, quotHeadSpec, Option.get]
-      simp [HeadSpec.instL, Quot.relType, Quot.compatType, Quot.eqApp,
-        Expr.appList, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
-    have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .lift)
-      (ls := [(⟦rl₁⟧ : Level ℓ){ls}, (⟦rl₂⟧ : Level ℓ){ls}]) hE rfl
-    have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
-    have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
-    obtain ⟨α₁, r₁, β₁, f₁, h₁, a₁, hαt, hrt, hβt, hft, hht, hat, _⟩ :=
-      Defeq.quotLift_prem (by simpa only [Expr.inst_quotLift, Expr.subst] using ht)
-    have hse : E[Γ] ⊢ ![α₁, r₁, β₁, f₁, h₁, a₁] ≡ (fun i : Fin 6 => (![α', r', β', f', h', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := by
-      intro v; dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get]
-      refine Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0))))) v
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hαt
-      · simpa [Ctx.get, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift] using hrt
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hβt
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift] using hft
-      · have hvecEq : (fun a : Fin 2 =>
-            Expr.subst ((Subst.lift ![α₁, r₁, β₁, f₁, h₁, a₁]).lift.lift.precomp ((Ren.wkFrom 5).comp (Ren.wkFrom 4)))
-              (![(Expr.var 2 : Expr ζ ℓ' 7), (Expr.var 3).app (.var 4)] a)) =
-            ![β₁.wk.wk.wk, f₁.wk.wk.wk.app (.var (Fin.last n).castSucc.castSucc)] := by
-          funext a
-          refine Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0) a
-          · simp [Subst.precomp, Subst.lift, Ren.comp, Ren.wkFrom, Expr.wk, Expr.wkFrom, Expr.rename_rename]
-          · simp [Subst.precomp, Subst.lift, Ren.comp, Ren.wkFrom, Expr.wk, Expr.wkFrom, Expr.rename_rename]; omega
-        simpa [Ctx.get, Quot.compatType, Quot.eqApp, Expr.appList, Expr.prop, Expr.wk, Expr.wkFrom,
-          Expr.rename, Expr.subst, Subst.lift, Fin.fun_vecEmpty, Fin.const_fin_one, hvecEq] using hht
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hat
-    have hxsWF : E[Γ] ⊢ (fun i : Fin 6 => (![α', r', β', f', h', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := fun v => by
-      have ⟨u, hty⟩ := hTele.get v
-      exact Defeq.defeqDF (Defeq.substitution_congr hTele hse hty) (hse v).right
-    have hbodyEq : (H.instL ls).body.subst (fun i : Fin 6 => (![α', r', β', f', h', a'] i){ls}.subst σ) =
-        ((Expr.quotLift η ⟦rl₁⟧ ⟦rl₂⟧ α' r' β' f' h' a'){ls}).subst σ := by
-      dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get]
-      simp [Expr.subst, Expr.inst_quotLift]
-    rw [← hbodyEq] at ht ⊢
-    exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+    exact asHeadApp_forward_quotLift hE hlu hl₁ hl₂ hα hr hβ hf hh ha
   | @quotInd _ _ η fl rl fα fr fβ ff fa α' r' β' f' a' hlu hl hα hr hβ hf ha =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    let H := (quotHeadSpec E η .ind [⟦rl⟧]).get rfl
-    refine ⟨H, ![α', r', β', f', a'],
-      .quot hlu (rls := [rl]) rfl (fun j hj => by match j, hj with | 0, _ => exact hl) rfl,
-      fun i => by match i with
-        | ⟨0, _⟩ => exact hα | ⟨1, _⟩ => exact hr | ⟨2, _⟩ => exact hβ
-        | ⟨3, _⟩ => exact hf | ⟨4, _⟩ => exact ha,
-      fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    rw [← apps_eq_applySpine_reverse]
-    have hHinst : H.instL ls = (quotHeadSpec E η .ind [(⟦rl⟧ : Level ℓ){ls}]).get rfl := by
-      dsimp only [H, quotHeadSpec, Option.get]
-      simp [HeadSpec.instL, Quot.relType, Quot.motiveType,
-        Quot.minorType, Quot.minorQuotMk, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename]
-    have ⟨hTele0, hBody0⟩ := quotHeadSpec_wf (η := η) (kind := .ind) (ls := [(⟦rl⟧ : Level ℓ){ls}]) hE rfl
-    have hTele : E[(H.instL ls).tele] ⊢ ok := hHinst ▸ hTele0
-    have hBody : E[(H.instL ls).tele] ⊢ (H.instL ls).body : (H.instL ls).ret := hHinst ▸ hBody0
-    obtain ⟨α₁, r₁, β₁, f₁, a₁, hαt, hrt, hβt, hft, hat, _, _⟩ :=
-      Defeq.quotInd_prem (by simpa only [Expr.inst_quotInd, Expr.subst] using ht)
-    have hse : E[Γ] ⊢ ![α₁, r₁, β₁, f₁, a₁] ≡ (fun i : Fin 5 => (![α', r', β', f', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := by
-      intro v; dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get]
-      refine Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ (Fin.cases ?_ fun i => i.elim0)))) v
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hαt
-      · simpa [Ctx.get, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift] using hrt
-      · simpa [Ctx.get, Quot.motiveType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hβt
-      · simpa [Ctx.get, Quot.minorType, Quot.minorQuotMk, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst, Subst.lift] using hft
-      · simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Expr.subst] using hat
-    have hxsWF : E[Γ] ⊢ (fun i : Fin 5 => (![α', r', β', f', a'] i){ls}.subst σ) ⊣ (H.instL ls).tele := fun v => by
-      have ⟨u, hty⟩ := hTele.get v
-      exact Defeq.defeqDF (Defeq.substitution_congr hTele hse hty) (hse v).right
-    have hbodyEq : (H.instL ls).body.subst (fun i : Fin 5 => (![α', r', β', f', a'] i){ls}.subst σ) =
-        ((Expr.quotInd η ⟦rl⟧ α' r' β' f' a'){ls}).subst σ := by
-      dsimp only [H, HeadSpec.instL, quotHeadSpec, Option.get]
-      simp [Expr.subst, Expr.inst_quotInd]
-    rw [← hbodyEq] at ht ⊢
-    exact (H.instL ls).body_defeq_apps hE hΓ hTele hBody hxsWF ht
+    exact asHeadApp_forward_quotInd hE hlu hl hα hr hβ hf ha
   | bvar _ | sort _ | const _ _ _ | natLit _ | strLit _ _ _ _ _ | proj _ _ _ _ _ _ _
   | app _ _ | lam _ _ | forallE _ _ | letE _ _ _ => simp [KExpr.asHeadApp] at has
 
@@ -2652,6 +3098,237 @@ private theorem apps_cast_fn {ζ : Sigs} {ℓ n m₁ m₂ : Nat} (hm : m₁ = m�
     (f : Expr ζ ℓ n) (g : Fin m₁ → Expr ζ ℓ n) :
     f.apps g = f.apps (fun i : Fin m₂ => g (i.cast hm.symm)) := by
   subst hm; rfl
+
+private theorem asHeadApp_backward_ind {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ k pos s : Nat}
+    {fls : Array FLevel} {ps is : Array KExpr} {H : HeadSpec ζ ℓ}
+    {args' : Fin (ps ++ is).size → Expr ζ ℓ k}
+    (hE : EnvWF E) (hkE : KEnv.Denotes kE E)
+    (hsizes : (KExpr.ind pos s fls ps is).headArgSizesOk kE = true)
+    (hhd : KHead.Denotes E ℓ (.ind pos s fls) H)
+    (hargs : ∀ i : Fin (ps ++ is).size, KExpr.Denotes E ℓ k (ps ++ is)[i.val] (args' i)) :
+    ∃ e' : Expr ζ ℓ k,
+      KExpr.Denotes E ℓ k (.ind pos s fls ps is) e' ∧
+      ∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((H.instL ls).term.wkClosed).apps (fun i : Fin (ps ++ is).size => (args' i){ls}.subst σ) : T →
+        E[Γ] ⊢ (e'{ls}).subst σ : T := by
+  cases hhd with | @ind _ _ ι η _ rls hs hlu hls hdls =>
+  obtain ⟨kI, hget, hden⟩ := hkE.getInd_of_lookup hlu
+  have hs_lt : s < kI.indices.size := by rw [hden.indicesSize]; exact hs
+  simp only [KExpr.headArgSizesOk, hget, Array.getElem?_eq_getElem hs_lt,
+    Bool.and_eq_true, beq_iff_eq] at hsizes
+  have hps : ps.size = ι.nparams := by have := hden.params.size; rw [hsizes.1]; omega
+  have his : is.size = ι.nindices ⟨s, hs⟩ := by have := (hden.indices ⟨s, hs⟩).size; dsimp at this; rw [hsizes.2]; omega
+  let ps' : Fin ι.nparams → Expr ζ ℓ k := fun p => args' ⟨p.val, by simp [hps]; omega⟩
+  let is' : Fin (ι.nindices ⟨s, hs⟩) → Expr ζ ℓ k := fun i => args' ⟨ps.size + i.val, by simp [his]⟩
+  refine ⟨.ind η ⟨s, hs⟩ (fun j => ⟦rls j⟧) ps' is',
+    .ind hs hlu hls hdls hps
+      (fun p => by
+        have h := hargs ⟨p.val, by simp [hps]; omega⟩
+        rw [Array.getElem_append_left (show p.val < ps.size by omega)] at h
+        exact h)
+      his
+      (fun i => by
+        have h := hargs ⟨ps.size + i.val, by simp [his]⟩
+        rw [Array.getElem_append_right (Nat.le_add_right ps.size i.val)] at h
+        simpa [Nat.add_sub_cancel_left] using h),
+    fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  have hsz : (ps ++ is).size = ((indHeadSpec E η ⟨s, hs⟩ fun j => ⟦rls j⟧).instL ls).arity := by
+    simp [HeadSpec.instL, indHeadSpec, hps, his]
+  have ht' := apps_cast_fn hsz ((indHeadSpec E η ⟨s, hs⟩ fun j => ⟦rls j⟧).instL ls).term.wkClosed
+    (fun i => (args' i){ls}.subst σ) ▸ ht
+  have hbeta := ((indHeadSpec E η ⟨s, hs⟩ fun j => ⟦rls j⟧).instL ls).term_saturate_defeq hE hΓ ht'
+  have heq : ((indHeadSpec E η ⟨s, hs⟩ fun j => ⟦rls j⟧).instL ls).body.subst
+      (fun i => (args' (i.cast hsz.symm)){ls}.subst σ) =
+      ((Expr.ind η ⟨s, hs⟩ (fun j => ⟦rls j⟧) ps' is'){ls}).subst σ := by
+    dsimp only [HeadSpec.instL, indHeadSpec, Expr.inst_ind, Expr.subst, Expr.inst_var, InstLevel.inst_tuple]
+    congr 1
+    funext i
+    exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by simp [Fin.cast, hps]))
+  exact heq ▸ hbeta.right
+
+private theorem asHeadApp_backward_ctor {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ k pos s c : Nat}
+    {fls : Array FLevel} {ps fds recFds : Array KExpr} {H : HeadSpec ζ ℓ}
+    {args' : Fin (ps ++ fds ++ recFds).size → Expr ζ ℓ k}
+    (hE : EnvWF E) (hkE : KEnv.Denotes kE E)
+    (hsizes : (KExpr.ctor pos s c fls ps fds recFds).headArgSizesOk kE = true)
+    (hhd : KHead.Denotes E ℓ (.ctor pos s c fls) H)
+    (hargs : ∀ i : Fin (ps ++ fds ++ recFds).size, KExpr.Denotes E ℓ k (ps ++ fds ++ recFds)[i.val] (args' i)) :
+    ∃ e' : Expr ζ ℓ k,
+      KExpr.Denotes E ℓ k (.ctor pos s c fls ps fds recFds) e' ∧
+      ∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((H.instL ls).term.wkClosed).apps (fun i : Fin (ps ++ fds ++ recFds).size => (args' i){ls}.subst σ) : T →
+        E[Γ] ⊢ (e'{ls}).subst σ : T := by
+  cases hhd with | @ctor _ _ _ ι η _ rls hs hc hlu hls hdls =>
+  obtain ⟨kI, hget, hden⟩ := hkE.getInd_of_lookup hlu
+  have hs_lt : s < kI.ctors.size := by rw [hden.ctorsSize]; exact hs
+  have hc_lt : c < kI.ctors[s].size := by rw [hden.ctorsRow ⟨s, hs⟩]; exact hc
+  simp only [KExpr.headArgSizesOk, hget, Array.getElem?_eq_getElem hs_lt, Option.bind_some,
+    Array.getElem?_eq_getElem hc_lt, Bool.and_eq_true, beq_iff_eq] at hsizes
+  have hps : ps.size = ι.nparams := by have := hden.params.size; rw [hsizes.1.1]; omega
+  have hfds : fds.size = (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields := by rw [hsizes.1.2, (hden.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinarySize]
+  have hrec : recFds.size = (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields := by rw [hsizes.2, (hden.ctors ⟨s, hs⟩ ⟨c, hc⟩).recursiveSize]
+  let ps' : Fin ι.nparams → Expr ζ ℓ k := fun p => args' ⟨p.val, by simp [hps]; omega⟩
+  let fds' : Fin (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields → Expr ζ ℓ k := fun f => args' ⟨ps.size + f.val, by simp [hfds]; omega⟩
+  let recFds' : Fin (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields → Expr ζ ℓ k := fun r => args' ⟨ps.size + fds.size + r.val, by simp [hrec]; omega⟩
+  refine ⟨.ctor η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧) ps' fds' recFds',
+    .ctor hs hc hlu hls hdls hps
+      (fun p => by
+        have h := hargs ⟨p.val, by simp [hps]; omega⟩
+        rw [Array.getElem_append_left (by dsimp; simp [hps]; omega),
+          Array.getElem_append_left (by dsimp; omega)] at h
+        exact h)
+      hfds
+      (fun f => by
+        have h := hargs ⟨ps.size + f.val, by simp [hfds]; omega⟩
+        rw [Array.getElem_append_left (by simp [hfds]), Array.getElem_append_right (Nat.le_add_right ps.size f.val)] at h
+        simpa [Nat.add_sub_cancel_left] using h)
+      hrec
+      (fun r => by
+        have h := hargs ⟨ps.size + fds.size + r.val, by simp [hrec]; omega⟩
+        rw [Array.getElem_append_right (by simp)] at h
+        simpa [Nat.add_sub_cancel_left] using h),
+    fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  have hsz : (ps ++ fds ++ recFds).size = ((canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls j⟧).instL ls).arity := by
+    simp [HeadSpec.instL, canonCtorHeadSpec, ctorHeadSpec, hps, hfds, hrec]
+  have ht' := apps_cast_fn hsz ((canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls j⟧).instL ls).term.wkClosed
+    (fun i => (args' i){ls}.subst σ) ▸ ht
+  have hbeta := ((canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls j⟧).instL ls).term_saturate_defeq hE hΓ ht'
+  have heq : ((canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls j⟧).instL ls).body.subst
+      (fun i => (args' (i.cast hsz.symm)){ls}.subst σ) =
+      ((Expr.ctor η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧) ps' fds' recFds'){ls}).subst σ := by
+    dsimp only [HeadSpec.instL, canonCtorHeadSpec, ctorHeadSpec, Perm.id,
+      Expr.inst_ctor, Expr.subst, Expr.inst_var, InstLevel.inst_tuple]
+    congr 1
+    · funext f; exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by simp [Fin.cast, hps]))
+    · funext r; exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by simp [Fin.cast, hps, hfds]; omega))
+  exact heq ▸ hbeta.right
+
+private theorem asHeadApp_backward_recr {ζ : Sigs} {kE : KEnv} {E : Env ζ} {ℓ k pos : Nat}
+    {sNat : Sum Nat Nat} {fls : Array FLevel} {fl : FLevel}
+    {fps fms fmins fis : Array KExpr} {fmaj : KExpr} {H : HeadSpec ζ ℓ}
+    {args' : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size → Expr ζ ℓ k}
+    (hE : EnvWF E) (hkE : KEnv.Denotes kE E)
+    (hsizes : (KExpr.recr pos sNat fls fl fps fms fmins fis fmaj).headArgSizesOk kE = true)
+    (hhd : KHead.Denotes E ℓ (.recr pos sNat fls fl) H)
+    (hargs : ∀ i : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size,
+      KExpr.Denotes E ℓ k (fps ++ fms ++ fmins ++ fis ++ #[fmaj])[i.val] (args' i)) :
+    ∃ e' : Expr ζ ℓ k,
+      KExpr.Denotes E ℓ k (.recr pos sNat fls fl fps fms fmins fis fmaj) e' ∧
+      ∀ {ℓ' n : Nat} {Γ : Ctx ζ ℓ' 0 n} {ls : Fin ℓ → Level ℓ'} {σ : Subst ζ ℓ' k n} {T : Expr ζ ℓ' n},
+        E[Γ] ⊢ ok →
+        E[Γ] ⊢ ((H.instL ls).term.wkClosed).apps (fun i : Fin (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size => (args' i){ls}.subst σ) : T →
+        E[Γ] ⊢ (e'{ls}).subst σ : T := by
+  cases hhd with | @recr _ _ ι η s _ _ rls rl hlu hs hls hdls hdl =>
+  subst hs
+  obtain ⟨kI, hget, hden⟩ := hkE.getInd_of_lookup hlu
+  have hszAll : fps.size = kI.params.size ∧ fms.size = kI.motiveCount ∧
+      fmins.size = kI.minorCount ∧ fis.size = ι.allNindices s := by
+    dsimp only [KExpr.headArgSizesOk] at hsizes
+    rw [hget] at hsizes
+    cases s with
+    | inl s₀ =>
+      have hs_lt : s₀.val < kI.indices.size := by rw [hden.indicesSize]; exact s₀.isLt
+      have hni := (hden.indices s₀).size
+      simp only [Sum.map_inl, Array.getElem?_eq_getElem hs_lt, Option.map_some,
+        Bool.and_eq_true, beq_iff_eq] at hsizes
+      exact ⟨hsizes.1.1.1, hsizes.1.1.2, hsizes.1.2, by dsimp [IndSig.allNindices]; omega⟩
+    | inr a =>
+      have ha_lt : a.val < kI.auxSorts.size := by rw [hden.auxSize]; exact a.isLt
+      have hni := (hden.auxSorts a).nindicesEq
+      simp only [Sum.map_inr, Array.getElem?_eq_getElem ha_lt, Option.map_some,
+        Bool.and_eq_true, beq_iff_eq] at hsizes
+      exact ⟨hsizes.1.1.1, hsizes.1.1.2, hsizes.1.2, by dsimp [IndSig.allNindices]; omega⟩
+  have hps : fps.size = ι.nparams := by have := hden.params.size; rw [hszAll.1]; omega
+  have hms : fms.size = ι.motiveCount := by rw [hszAll.2.1, hden.motiveCount_eq]
+  have hmins : fmins.size = ι.minorCount := by rw [hszAll.2.2.1, hden.minorCount_eq]
+  have his : fis.size = ι.allNindices s := hszAll.2.2.2
+  let ps' : Fin ι.nparams → Expr ζ ℓ k := fun p => args' ⟨p.val, by simp [hps]; omega⟩
+  let ms' : ι.SortIdx → Expr ζ ℓ k := fun t => args' ⟨fps.size + ι.motiveIdx t, by have := ι.motiveIdx_lt t; simp [hms]; omega⟩
+  let mins' : (t : ι.SortIdx) → Fin (ι.allNctors t) → Expr ζ ℓ k := fun t c =>
+    args' ⟨fps.size + fms.size + ι.minorIdx t c, by have := ι.minorIdx_lt t c; simp [hmins]; omega⟩
+  let is' : Fin (ι.allNindices s) → Expr ζ ℓ k := fun i =>
+    args' ⟨fps.size + fms.size + fmins.size + i.val, by simp [his]; omega⟩
+  let maj' : Expr ζ ℓ k := args' ⟨fps.size + fms.size + fmins.size + fis.size, by simp; omega⟩
+  refine ⟨.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj',
+    .recr hlu (sortIdxToSum_eq_map s).symm hls hdls hdl hps
+      (fun p => by
+        have h := hargs ⟨p.val, by simp [hps]; omega⟩
+        rw [Array.getElem_append_left (by dsimp; simp [hps]; omega),
+          Array.getElem_append_left (by dsimp; simp [hps]; omega),
+          Array.getElem_append_left (by dsimp; simp [hps]; omega),
+          Array.getElem_append_left (by dsimp; omega)] at h
+        exact h)
+      hms
+      (fun t => by
+        have hlt := ι.motiveIdx_lt t
+        have h := hargs ⟨fps.size + ι.motiveIdx t, by simp [hms]; omega⟩
+        rw [Array.getElem_append_left (by dsimp; simp [hms]; omega),
+          Array.getElem_append_left (by dsimp; simp [hms]; omega),
+          Array.getElem_append_left (by dsimp; simp [hms]; omega),
+          Array.getElem_append_right (Nat.le_add_right _ _)] at h
+        simpa [ms', Nat.add_sub_cancel_left] using h)
+      hmins
+      (fun t c => by
+        have hlt := ι.minorIdx_lt t c
+        have h := hargs ⟨fps.size + fms.size + ι.minorIdx t c, by simp [hmins]; omega⟩
+        rw [Array.getElem_append_left (by dsimp; simp [hmins]; omega),
+          Array.getElem_append_left (by dsimp; simp [hmins]; omega),
+          Array.getElem_append_right (by dsimp; simp)] at h
+        simpa [mins', Nat.add_sub_cancel_left] using h)
+      his
+      (fun i => by
+        have h := hargs ⟨fps.size + fms.size + fmins.size + i.val, by simp [his]; omega⟩
+        rw [Array.getElem_append_left (by dsimp; simp [his]; omega),
+          Array.getElem_append_right (by dsimp; simp; omega)] at h
+        have hidx : fps.size + fms.size + fmins.size + i.val - (fps.size + (fms.size + fmins.size)) = i.val := by omega
+        simpa [is', hidx] using h)
+      (by
+        have h := hargs ⟨fps.size + fms.size + fmins.size + fis.size, by simp; omega⟩
+        rw [Array.getElem_append_right (by dsimp; simp; omega)] at h
+        simpa [maj', Nat.sub_self] using h),
+    fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
+  have hmc := minorCount_eq_finSum ι
+  have hsz : (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size =
+      ((recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧).instL ls).arity := by
+    simp only [Array.size_append, Array.size_singleton, HeadSpec.instL, recrHeadSpec,
+      hps, hms, hmins, his, IndSig.recrEnd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]
+    omega
+  have ht' := apps_cast_fn hsz ((recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧).instL ls).term.wkClosed
+    (fun i => (args' i){ls}.subst σ) ▸ ht
+  have hbeta := ((recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧).instL ls).term_saturate_defeq hE hΓ ht'
+  have heq : ((recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧).instL ls).body.subst
+      (fun i => (args' (i.cast hsz.symm)){ls}.subst σ) =
+      ((Expr.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj'){ls}).subst σ := by
+    dsimp only [HeadSpec.instL, recrHeadSpec, Expr.inst_recr, Expr.subst, Expr.inst_var, InstLevel.inst_tuple]
+    congr 1
+    · funext t
+      exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by
+        cases t <;> simp [Fin.cast, IndSig.RecrBinder.resolve, IndSig.motiveIdx, hps]
+        omega))
+    · funext t c
+      exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by
+        cases t with
+        | inl s₀ =>
+          simp [Fin.cast, IndSig.RecrBinder.resolve, IndSig.motivesEnd, IndSig.motiveCount,
+            IndSig.minorIdx, encodeSigma_val, primaryMinorOffset_eq_prefixSum, hps, hms]
+          omega
+        | inr a =>
+          simp [Fin.cast, IndSig.RecrBinder.resolve, IndSig.motivesEnd, IndSig.motiveCount,
+            IndSig.minorIdx, encodeSigma_val, auxMinorOffset_eq_prefixSum, hps, hms]
+          omega))
+    · funext i
+      exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by
+        simp only [Fin.cast, Fin.val_castSucc, Fin.val_natAdd,
+          IndSig.RecrBinder.resolve, IndSig.casesEnd, IndSig.motivesEnd,
+          IndSig.motiveCount, hps, hms, hmins]
+        omega))
+    · exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by
+        simp only [Fin.cast, Fin.val_last, IndSig.RecrBinder.resolve, IndSig.recrEnd,
+          IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount, hps, hms, hmins, his]
+        omega))
+  exact heq ▸ hbeta.right
 
 /-- Backward reconstruction for `infer_step`: given `e.asHeadApp = some (kh, args)`,
 `e.headArgSizesOk kE = true`, `KHead.Denotes E ℓ kh H`, and denotations of `args`, builds `e'`
@@ -2680,197 +3357,15 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
   | ind pos s fls ps is =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    cases hhd with | @ind _ _ ι η _ rls hs hlu hls hdls =>
-    obtain ⟨kI, hget, hden⟩ := hkE.getInd_of_lookup hlu
-    have hs_lt : s < kI.indices.size := by rw [hden.indicesSize]; exact hs
-    simp only [KExpr.headArgSizesOk, hget, Array.getElem?_eq_getElem hs_lt,
-      Bool.and_eq_true, beq_iff_eq] at hsizes
-    have hps : ps.size = ι.nparams := by have := hden.params.size; rw [hsizes.1]; omega
-    have his : is.size = ι.nindices ⟨s, hs⟩ := by have := (hden.indices ⟨s, hs⟩).size; dsimp at this; rw [hsizes.2]; omega
-    let ps' : Fin ι.nparams → Expr ζ ℓ k := fun p => args' ⟨p.val, by simp [hps]; omega⟩
-    let is' : Fin (ι.nindices ⟨s, hs⟩) → Expr ζ ℓ k := fun i => args' ⟨ps.size + i.val, by simp [his]⟩
-    refine ⟨.ind η ⟨s, hs⟩ (fun j => ⟦rls j⟧) ps' is',
-      .ind hs hlu hls hdls hps
-        (fun p => by
-          have h := hargs ⟨p.val, by simp [hps]; omega⟩
-          rw [Array.getElem_append_left (show p.val < ps.size by omega)] at h
-          exact h)
-        his
-        (fun i => by
-          have h := hargs ⟨ps.size + i.val, by simp [his]⟩
-          rw [Array.getElem_append_right (Nat.le_add_right ps.size i.val)] at h
-          simpa [Nat.add_sub_cancel_left] using h),
-      fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    have hsz : (ps ++ is).size = ((indHeadSpec E η ⟨s, hs⟩ fun j => ⟦rls j⟧).instL ls).arity := by
-      simp [HeadSpec.instL, indHeadSpec, hps, his]
-    have ht' := apps_cast_fn hsz ((indHeadSpec E η ⟨s, hs⟩ fun j => ⟦rls j⟧).instL ls).term.wkClosed
-      (fun i => (args' i){ls}.subst σ) ▸ ht
-    have hbeta := ((indHeadSpec E η ⟨s, hs⟩ fun j => ⟦rls j⟧).instL ls).term_saturate_defeq hE hΓ ht'
-    have heq : ((indHeadSpec E η ⟨s, hs⟩ fun j => ⟦rls j⟧).instL ls).body.subst
-        (fun i => (args' (i.cast hsz.symm)){ls}.subst σ) =
-        ((Expr.ind η ⟨s, hs⟩ (fun j => ⟦rls j⟧) ps' is'){ls}).subst σ := by
-      simp only [HeadSpec.instL, indHeadSpec, Expr.inst_ind, Expr.subst, InstLevel.inst_tuple]
-      congr 1
-      funext i
-      exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by simp [Fin.cast, hps]))
-    exact heq ▸ hbeta.right
+    exact asHeadApp_backward_ind hE hkE hsizes hhd hargs
   | ctor pos s c fls ps fds recFds =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    cases hhd with | @ctor _ _ _ ι η _ rls hs hc hlu hls hdls =>
-    obtain ⟨kI, hget, hden⟩ := hkE.getInd_of_lookup hlu
-    have hs_lt : s < kI.ctors.size := by rw [hden.ctorsSize]; exact hs
-    have hc_lt : c < kI.ctors[s].size := by rw [hden.ctorsRow ⟨s, hs⟩]; exact hc
-    simp only [KExpr.headArgSizesOk, hget, Array.getElem?_eq_getElem hs_lt, Option.bind_some,
-      Array.getElem?_eq_getElem hc_lt, Bool.and_eq_true, beq_iff_eq] at hsizes
-    have hps : ps.size = ι.nparams := by have := hden.params.size; rw [hsizes.1.1]; omega
-    have hfds : fds.size = (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields := by rw [hsizes.1.2, (hden.ctors ⟨s, hs⟩ ⟨c, hc⟩).ordinarySize]
-    have hrec : recFds.size = (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields := by rw [hsizes.2, (hden.ctors ⟨s, hs⟩ ⟨c, hc⟩).recursiveSize]
-    let ps' : Fin ι.nparams → Expr ζ ℓ k := fun p => args' ⟨p.val, by simp [hps]; omega⟩
-    let fds' : Fin (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nfields → Expr ζ ℓ k := fun f => args' ⟨ps.size + f.val, by simp [hfds]; omega⟩
-    let recFds' : Fin (ι.ctors ⟨s, hs⟩ ⟨c, hc⟩).nrecFields → Expr ζ ℓ k := fun r => args' ⟨ps.size + fds.size + r.val, by simp [hrec]; omega⟩
-    refine ⟨.ctor η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧) ps' fds' recFds',
-      .ctor hs hc hlu hls hdls hps
-        (fun p => by
-          have h := hargs ⟨p.val, by simp [hps]; omega⟩
-          rw [Array.getElem_append_left (by dsimp; simp [hps]; omega),
-            Array.getElem_append_left (by dsimp; omega)] at h
-          exact h)
-        hfds
-        (fun f => by
-          have h := hargs ⟨ps.size + f.val, by simp [hfds]; omega⟩
-          rw [Array.getElem_append_left (by simp [hfds]), Array.getElem_append_right (Nat.le_add_right ps.size f.val)] at h
-          simpa [Nat.add_sub_cancel_left] using h)
-        hrec
-        (fun r => by
-          have h := hargs ⟨ps.size + fds.size + r.val, by simp [hrec]; omega⟩
-          rw [Array.getElem_append_right (by simp)] at h
-          simpa [Nat.add_sub_cancel_left] using h),
-      fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    have hsz : (ps ++ fds ++ recFds).size = ((canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls j⟧).instL ls).arity := by
-      simp [HeadSpec.instL, canonCtorHeadSpec, ctorHeadSpec, hps, hfds, hrec]
-    have ht' := apps_cast_fn hsz ((canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls j⟧).instL ls).term.wkClosed
-      (fun i => (args' i){ls}.subst σ) ▸ ht
-    have hbeta := ((canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls j⟧).instL ls).term_saturate_defeq hE hΓ ht'
-    have heq : ((canonCtorHeadSpec E η ⟨s, hs⟩ ⟨c, hc⟩ fun j => ⟦rls j⟧).instL ls).body.subst
-        (fun i => (args' (i.cast hsz.symm)){ls}.subst σ) =
-        ((Expr.ctor η ⟨s, hs⟩ ⟨c, hc⟩ (fun j => ⟦rls j⟧) ps' fds' recFds'){ls}).subst σ := by
-      simp only [HeadSpec.instL, canonCtorHeadSpec, ctorHeadSpec, Perm.id, Expr.inst_ctor, Expr.subst, InstLevel.inst_tuple]
-      congr 1
-      · funext f; exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by simp [Fin.cast, hps]))
-      · funext r; exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by simp [Fin.cast, hps, hfds]; omega))
-    exact heq ▸ hbeta.right
+    exact asHeadApp_backward_ctor hE hkE hsizes hhd hargs
   | recr pos sNat fls fl fps fms fmins fis fmaj =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
-    cases hhd with | @recr _ _ ι η s _ _ rls rl hlu hs hls hdls hdl =>
-    subst hs
-    obtain ⟨kI, hget, hden⟩ := hkE.getInd_of_lookup hlu
-    have hszAll : fps.size = kI.params.size ∧ fms.size = kI.motiveCount ∧
-        fmins.size = kI.minorCount ∧ fis.size = ι.allNindices s := by
-      dsimp only [KExpr.headArgSizesOk] at hsizes
-      rw [hget] at hsizes
-      cases s with
-      | inl s₀ =>
-        have hs_lt : s₀.val < kI.indices.size := by rw [hden.indicesSize]; exact s₀.isLt
-        have hni := (hden.indices s₀).size
-        simp only [Sum.map_inl, Array.getElem?_eq_getElem hs_lt, Option.map_some,
-          Bool.and_eq_true, beq_iff_eq] at hsizes
-        exact ⟨hsizes.1.1.1, hsizes.1.1.2, hsizes.1.2, by dsimp [IndSig.allNindices]; omega⟩
-      | inr a =>
-        have ha_lt : a.val < kI.auxSorts.size := by rw [hden.auxSize]; exact a.isLt
-        have hni := (hden.auxSorts a).nindicesEq
-        simp only [Sum.map_inr, Array.getElem?_eq_getElem ha_lt, Option.map_some,
-          Bool.and_eq_true, beq_iff_eq] at hsizes
-        exact ⟨hsizes.1.1.1, hsizes.1.1.2, hsizes.1.2, by dsimp [IndSig.allNindices]; omega⟩
-    have hps : fps.size = ι.nparams := by have := hden.params.size; rw [hszAll.1]; omega
-    have hms : fms.size = ι.motiveCount := by rw [hszAll.2.1, hden.motiveCount_eq]
-    have hmins : fmins.size = ι.minorCount := by rw [hszAll.2.2.1, hden.minorCount_eq]
-    have his : fis.size = ι.allNindices s := hszAll.2.2.2
-    let ps' : Fin ι.nparams → Expr ζ ℓ k := fun p => args' ⟨p.val, by simp [hps]; omega⟩
-    let ms' : ι.SortIdx → Expr ζ ℓ k := fun t => args' ⟨fps.size + ι.motiveIdx t, by have := ι.motiveIdx_lt t; simp [hms]; omega⟩
-    let mins' : (t : ι.SortIdx) → Fin (ι.allNctors t) → Expr ζ ℓ k := fun t c =>
-      args' ⟨fps.size + fms.size + ι.minorIdx t c, by have := ι.minorIdx_lt t c; simp [hmins]; omega⟩
-    let is' : Fin (ι.allNindices s) → Expr ζ ℓ k := fun i =>
-      args' ⟨fps.size + fms.size + fmins.size + i.val, by simp [his]; omega⟩
-    let maj' : Expr ζ ℓ k := args' ⟨fps.size + fms.size + fmins.size + fis.size, by simp; omega⟩
-    refine ⟨.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj',
-      .recr hlu (sortIdxToSum_eq_map s).symm hls hdls hdl hps
-        (fun p => by
-          have h := hargs ⟨p.val, by simp [hps]; omega⟩
-          rw [Array.getElem_append_left (by dsimp; simp [hps]; omega),
-            Array.getElem_append_left (by dsimp; simp [hps]; omega),
-            Array.getElem_append_left (by dsimp; simp [hps]; omega),
-            Array.getElem_append_left (by dsimp; omega)] at h
-          exact h)
-        hms
-        (fun t => by
-          have hlt := ι.motiveIdx_lt t
-          have h := hargs ⟨fps.size + ι.motiveIdx t, by simp [hms]; omega⟩
-          rw [Array.getElem_append_left (by dsimp; simp [hms]; omega),
-            Array.getElem_append_left (by dsimp; simp [hms]; omega),
-            Array.getElem_append_left (by dsimp; simp [hms]; omega),
-            Array.getElem_append_right (Nat.le_add_right _ _)] at h
-          simpa [ms', Nat.add_sub_cancel_left] using h)
-        hmins
-        (fun t c => by
-          have hlt := ι.minorIdx_lt t c
-          have h := hargs ⟨fps.size + fms.size + ι.minorIdx t c, by simp [hmins]; omega⟩
-          rw [Array.getElem_append_left (by dsimp; simp [hmins]; omega),
-            Array.getElem_append_left (by dsimp; simp [hmins]; omega),
-            Array.getElem_append_right (by dsimp; simp)] at h
-          simpa [mins', Nat.add_sub_cancel_left] using h)
-        his
-        (fun i => by
-          have h := hargs ⟨fps.size + fms.size + fmins.size + i.val, by simp [his]; omega⟩
-          rw [Array.getElem_append_left (by dsimp; simp [his]; omega),
-            Array.getElem_append_right (by dsimp; simp; omega)] at h
-          have hidx : fps.size + fms.size + fmins.size + i.val - (fps.size + (fms.size + fmins.size)) = i.val := by omega
-          simpa [is', hidx] using h)
-        (by
-          have h := hargs ⟨fps.size + fms.size + fmins.size + fis.size, by simp; omega⟩
-          rw [Array.getElem_append_right (by dsimp; simp; omega)] at h
-          simpa [maj', Nat.sub_self] using h),
-      fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
-    have hmc := minorCount_eq_finSum ι
-    have hsz : (fps ++ fms ++ fmins ++ fis ++ #[fmaj]).size =
-        ((recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧).instL ls).arity := by
-      simp only [Array.size_append, Array.size_singleton, HeadSpec.instL, recrHeadSpec,
-        hps, hms, hmins, his, IndSig.recrEnd, IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount]
-      omega
-    have ht' := apps_cast_fn hsz ((recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧).instL ls).term.wkClosed
-      (fun i => (args' i){ls}.subst σ) ▸ ht
-    have hbeta := ((recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧).instL ls).term_saturate_defeq hE hΓ ht'
-    have heq : ((recrHeadSpec E η s (fun j => ⟦rls j⟧) ⟦rl⟧).instL ls).body.subst
-        (fun i => (args' (i.cast hsz.symm)){ls}.subst σ) =
-        ((Expr.recr η s (fun j => ⟦rls j⟧) ⟦rl⟧ ps' ms' mins' is' maj'){ls}).subst σ := by
-      simp only [HeadSpec.instL, recrHeadSpec, Expr.inst_recr, Expr.subst, InstLevel.inst_tuple]
-      congr 1
-      · funext t
-        exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by
-          cases t <;> (simp [Fin.cast, IndSig.RecrBinder.resolve, IndSig.motiveIdx, hps]; try omega)))
-      · funext t c
-        exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by
-          cases t with
-          | inl s₀ =>
-            simp [Fin.cast, IndSig.RecrBinder.resolve, IndSig.motivesEnd, IndSig.motiveCount,
-              IndSig.minorIdx, encodeSigma_val, primaryMinorOffset_eq_prefixSum, hps, hms]
-            omega
-          | inr a =>
-            simp [Fin.cast, IndSig.RecrBinder.resolve, IndSig.motivesEnd, IndSig.motiveCount,
-              IndSig.minorIdx, encodeSigma_val, auxMinorOffset_eq_prefixSum, hps, hms]
-            omega))
-      · funext i
-        exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by
-          simp only [Fin.cast, Fin.val_castSucc, Fin.val_natAdd,
-            IndSig.RecrBinder.resolve, IndSig.casesEnd, IndSig.motivesEnd,
-            IndSig.motiveCount, hps, hms, hmins]
-          omega))
-      · exact congrArg (fun x => (args' x){ls}.subst σ) (Fin.ext (by
-          simp only [Fin.cast, Fin.val_last, IndSig.RecrBinder.resolve, IndSig.recrEnd,
-            IndSig.casesEnd, IndSig.motivesEnd, IndSig.motiveCount, hps, hms, hmins, his]
-          omega))
-    exact heq ▸ hbeta.right
+    exact asHeadApp_backward_recr hE hkE hsizes hhd hargs
   | quot pos fl fα fr =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
@@ -2886,7 +3381,8 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
           .quot hlu (hdls 0 (by simp)) (hargs 0) (hargs 1),
           fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
         have hbeta := HeadSpec.term_saturate_defeq _ hE hΓ ht
-        simpa [HeadSpec.instL, Expr.inst_quot, Expr.subst, Quotient.mk'] using hbeta.right
+        dsimp only [HeadSpec.instL, Expr.inst_quot, Expr.inst_var, Expr.subst] at hbeta
+        exact hbeta.right
   | quotMk pos fl fα fr fa =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
@@ -2902,7 +3398,8 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
           .quotMk hlu (hdls 0 (by simp)) (hargs 0) (hargs 1) (hargs 2),
           fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
         have hbeta := HeadSpec.term_saturate_defeq _ hE hΓ ht
-        simpa [HeadSpec.instL, Expr.inst_quotMk, Expr.subst, Quotient.mk'] using hbeta.right
+        dsimp only [HeadSpec.instL, Expr.inst_quotMk, Expr.inst_var, Expr.subst] at hbeta
+        exact hbeta.right
   | quotLift pos fl₁ fl₂ fα fr fβ ff fh fa =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
@@ -2922,7 +3419,8 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
               (hargs 0) (hargs 1) (hargs 2) (hargs 3) (hargs 4) (hargs 5),
             fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
           have hbeta := HeadSpec.term_saturate_defeq _ hE hΓ ht
-          simpa [HeadSpec.instL, Expr.inst_quotLift, Expr.subst, Quotient.mk'] using hbeta.right
+          dsimp only [HeadSpec.instL, Expr.inst_quotLift, Expr.inst_var, Expr.subst] at hbeta
+          exact hbeta.right
   | quotInd pos fl fα fr fβ ff fa =>
     simp only [KExpr.asHeadApp, Option.some.injEq, Prod.mk.injEq] at has
     obtain ⟨rfl, rfl⟩ := has
@@ -2939,7 +3437,8 @@ theorem KExpr.asHeadApp_denotes_backward {ζ : Sigs} {kE : KEnv} {E : Env ζ} {�
             (hargs 0) (hargs 1) (hargs 2) (hargs 3) (hargs 4),
           fun {ℓ' n Γ ls σ T} hΓ ht => ?_⟩
         have hbeta := HeadSpec.term_saturate_defeq _ hE hΓ ht
-        simpa [HeadSpec.instL, Expr.inst_quotInd, Expr.subst, Quotient.mk'] using hbeta.right
+        dsimp only [HeadSpec.instL, Expr.inst_quotInd, Expr.inst_var, Expr.subst] at hbeta
+        exact hbeta.right
   | bvar _ | sort _ | const _ _ | natLit _ _ | strLit _ _ | proj _ _ _ _ _
   | app _ _ | lam _ _ | forallE _ _ | letE _ _ _ => simp [KExpr.asHeadApp] at has
 

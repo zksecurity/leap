@@ -6,7 +6,7 @@ public import LeapRefinement.Statement.PureHost
 /-!
 # The simple host's view of a host state
 
-`stateful-layer-end.md` §1.3: the public handles of a `HostState`, the state at which layer (A) (one simple-host step
+The public handles of a `HostState`, the state at which layer (A) (one simple-host step
 simulates one model step) meets layer (B) (a run of the kernel refines a run of the simple host).
 -/
 
@@ -17,9 +17,9 @@ namespace Leap.EndStatement
 open Leap.Statement
 
 /-- The simple host's view of a host state: its public handles, without the owner-ID and limit fields. -/
-def HostState.toSimple (st : HostState) : SimpleState :=
+def _root_.Leap.Statement.HostState.toSimple (st : HostState) : SimpleState :=
   ⟨st.inputs, st.nextInputId, st.tokens, st.nextTokenEvent⟩
 
-theorem HostState.empty_toSimple : HostState.empty.toSimple = SimpleState.empty := rfl
+theorem _root_.Leap.Statement.HostState.empty_toSimple : HostState.empty.toSimple = SimpleState.empty := rfl
 
 end Leap.EndStatement

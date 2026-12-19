@@ -91,7 +91,6 @@ theorem terms_subst_ok {t t' : term.Terms} {e v r : U32} {te tv : RawTerm}
   unfold term.Terms.subst at h
   exact terms_subst_at_ok hok he hv h
 
-#print axioms terms_subst_ok
 
 /-! ### Simultaneous substitution -/
 
@@ -214,10 +213,15 @@ theorem set_arguments_ok {s s' : scope_backend.Storage} {values : alloc.vec.Vec 
     simp only [Bool.false_eq_true, ↓reduceIte] at h
     obtain ⟨c, hc, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    exact ⟨⟨hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl,
+    have hterms : TermStoreOK L { s with values := values, block_cache := c } :=
+      hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    have hext : TermArenasExtend s { s with values := values, block_cache := c } :=
+      ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+    exact ⟨⟨hterms,
       ⟨hok.freeNames.sound, hok.freeNames.complete⟩, hok.abstracts, hok.substs,
-      fun _ _ _ hh => absurd hh (cache_clear_empty hc), hv⟩,
-      ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩, rfl⟩
+      fun _ _ _ hh => absurd hh (cache_clear_empty hc), hv,
+      hok.hints.of_arenas_extend hext le_rfl rfl rfl⟩,
+      hext, rfl⟩
 
 /-- `Storage::many` (`scope_backend.rs`): simultaneous substitution of `values` from depth `0`. -/
 theorem storage_many_ok {s s' : scope_backend.Storage} {e : U32} {values : alloc.vec.Vec U32}
@@ -341,7 +345,6 @@ theorem terms_subst_many_ok {t t' : term.Terms} {e r : U32} {values : Slice U32}
       cases Result.ok_injective hi
       exact ⟨rfl, hst, hx, hr _ rfl⟩
 
-#print axioms terms_subst_many_ok
 
 /-! ### Name handles through substitution -/
 

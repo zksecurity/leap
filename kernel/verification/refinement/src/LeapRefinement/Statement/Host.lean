@@ -6,8 +6,8 @@ public import LeapRefinement.Host.Occurrence
 # The caller's obligations
 
 What a program that embeds the kernel must respect at the kernel's public boundary, for any ABI: Rust's ownership
-discipline on the handles it passes (`Borrowing`) and the pairing of each call's entry with its return
-(`ReturnPairing`). Together they are `WellBehavedCaller`.
+discipline on the handles it passes (`CallerBorrowing`) and the pairing of each call's entry with its return
+(`CallReturnPairing`). Together they are `WellBehavedCaller`.
 -/
 
 @[expose] public section
@@ -28,6 +28,9 @@ inductive Use where
 structure HandleDiscipline (A : ABI) where
   uses : A.Call → List (A.Drop × Use)
   returned : (c : A.Call) → A.Return c → List A.Drop
+  /-- Handles whose state is invalidated for subsequent public calls if `c` exits by unwinding
+  (for Leap's session ABI: the call's receiver `Input`, never a borrowed `Checkpoint` token). -/
+  retiredOnUnwind : A.Call → List A.Drop
 
 variable {A : ABI} {p : Nat}
 
@@ -35,7 +38,7 @@ variable {A : ABI} {p : Nat}
 def OpenCalls (log : List (Label A p)) : List (Activation p × A.Call) :=
   log.foldl (fun acc l => match l.observation with
     | .enterABI c _ => (l.activation, c) :: acc
-    | .leaveABI .. => acc.filter fun x => decide (x.1 ≠ l.activation)
+    | .leaveABI .. | .leaveUnwoundABI .. => acc.filter fun x => decide (x.1 ≠ l.activation)
     | _ => acc) []
 
 /-- Handle `h` is live after `log`: a return in `log` made it live, and no later caller drop of `h` and no later entry
@@ -50,7 +53,7 @@ def Live (D : HandleDiscipline A) (log : List (Label A p)) (h : A.Drop) : Prop :
 - at most one open call per caller lane, counting calls that use no handle;
 - every handle an entering call uses is live, and if an open call also uses it, both uses are `shared`;
 - a caller drop finds its handle live and used by no open call. -/
-def Borrowing (D : HandleDiscipline A) (log : List (Label A p)) : Prop :=
+def CallerBorrowing (D : HandleDiscipline A) (log : List (Label A p)) : Prop :=
   (∀ pre l, pre ++ [l] <+: log → ∀ c args, l.observation = .enterABI c args →
     (∀ act c', (act, c') ∈ OpenCalls pre → act.lane ≠ l.activation.lane) ∧
     ∀ h u, (h, u) ∈ D.uses c → Live D pre h ∧
@@ -60,19 +63,38 @@ def Borrowing (D : HandleDiscipline A) (log : List (Label A p)) : Prop :=
 
 /-- Each return closes an open call of its own activation, entered with the same call and operands, with no public
 entry or return of that activation in between; and each invocation ticket stays on one lane. -/
-def ReturnPairing (log : List (Label A p)) : Prop :=
+def CallReturnPairing (log : List (Label A p)) : Prop :=
   (∀ pre l, pre ++ [l] <+: log → ∀ c args ret out, l.observation = .leaveABI c args ret out →
     (l.activation, c) ∈ OpenCalls pre ∧
     ∃ prior inner, pre = prior ++ ⟨l.activation, .enterABI c args⟩ :: inner ∧
       ∀ l' ∈ inner, l'.activation = l.activation → l'.isABI = false) ∧
   (∀ pre l, pre ++ [l] <+: log → l.isABI = true →
     ∀ pre' l', pre' ++ [l'] <+: pre → l'.activation.ticket = l.activation.ticket →
-      l'.activation.lane = l.activation.lane)
+      l'.activation.lane = l.activation.lane) ∧
+  (∀ pre l, pre ++ [l] <+: log → ∀ c args, l.observation = .leaveUnwoundABI c args →
+    (l.activation, c) ∈ OpenCalls pre ∧
+    ∃ prior inner, pre = prior ++ ⟨l.activation, .enterABI c args⟩ :: inner ∧
+      ∀ l' ∈ inner, l'.activation = l.activation → l'.isABI = false)
 
-/-- The caller respects Rust's ownership discipline on its handles and enters and leaves each call as a matched pair
-on one lane: every return has a matching entry. A call may still be open at the end of the log; it then keeps what it
-uses, so a call that never returns holds its `exclusive` and `moved` handles for good. -/
+/-- A receiver handle (`D.retiredOnUnwind c`, i.e. the affected `Input`) of a call that left
+unwound is not passed to any later public call (`kernel-end-statement-leap.md`).
+Other handles (such as a shared `Checkpoint` token
+on `commitCheckpoint`) keep their normal discipline, caller `dropPublic` of any live handle (including the
+retired `Input` or a live shared token) remains admitted, and moved handles remain non-`Live` under
+`CallerBorrowing` (so neither a later call nor `dropPublic` can use them). -/
+def NoReuseAfterUnwind (D : HandleDiscipline A) (log : List (Label A p)) : Prop :=
+  ∀ pre l post, log = pre ++ l :: post →
+    ∀ c args, l.observation = .leaveUnwoundABI c args →
+      ∀ h ∈ D.retiredOnUnwind c,
+        ∀ l' ∈ post,
+          ∀ c' args', l'.observation = .enterABI c' args' → ∀ u', (h, u') ∉ D.uses c'
+
+/-- The caller respects Rust's ownership discipline on its handles, enters and leaves each call as a matched pair
+on one lane (whether returning normally or leaving unwound), and never passes a retired receiver handle
+(`D.retiredOnUnwind c`) to a later public call after `c` left unwound. A call may still be open at the end of
+the log; it then keeps what it uses, so a call that never leaves holds its `exclusive` and `moved` handles for
+good. -/
 def WellBehavedCaller (D : HandleDiscipline A) (log : List (Label A p)) : Prop :=
-  Borrowing D log ∧ ReturnPairing log
+  CallerBorrowing D log ∧ CallReturnPairing log ∧ NoReuseAfterUnwind D log
 
 end Leap.Statement

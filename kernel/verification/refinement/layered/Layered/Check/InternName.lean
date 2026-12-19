@@ -52,10 +52,10 @@ private theorem format_str_display_extend {a b : verified_arena.Arena (alloc.syn
   unfold env.format_str_display at h ⊢
   split at h
   · rename_i h0
-    rw [if_pos h0]
+    rw [ite_eq_left h0]
     exact h
   · rename_i h0
-    rw [if_neg h0]
+    rw [ite_eq_right h0]
     obtain ⟨i, hi, h⟩ := bind_eq_ok h
     obtain ⟨pf, hpf, h⟩ := bind_eq_ok h
     rw [hi, bind_ok, names_index_extends hx hpf, bind_ok]
@@ -70,17 +70,17 @@ private theorem format_num_display_extend {a b : verified_arena.Arena (alloc.syn
   rw [hb1, bind_ok]
   split at h
   · rename_i h0
-    rw [if_pos h0]
+    rw [ite_eq_left h0]
     obtain ⟨j, hj, h⟩ := bind_eq_ok h
     obtain ⟨pf, hpf, h⟩ := bind_eq_ok h
     rw [hj, bind_ok, names_index_extends hx hpf, bind_ok]
     exact h
   · rename_i h0
-    rw [if_neg h0]
+    rw [ite_eq_right h0]
     exact h
 
-theorem keyDisplay_extend {ev ev' : env.Environment} (hw : ArenaWF ev.names)
-    (hw' : ArenaWF ev'.names) (hx : ArenaExtends ev.names ev'.names) {k : env.NameKey}
+theorem keyDisplay_extend {ev ev' : env.Environment}
+    (hx : ArenaExtends ev.names ev'.names) {k : env.NameKey}
     {d : alloc.sync.Arc Str} (h : keyDisplay ev k = Result.ok (some d)) : keyDisplay ev' k = Result.ok (some d) := by
   cases k with
   | Root => simp [keyDisplay] at h
@@ -143,19 +143,15 @@ theorem intern_fresh_tables {ev ev' : env.Environment} (hnt : NameTablesOK ev) {
     · subst hi
       rw [cK] at hc
       cases hc
-      refine ⟨display, keyDisplay_extend h1 (by rw [hn']; exact wN) (by rw [hn']; exact xN) hkd, ?_⟩
+      refine ⟨display, keyDisplay_extend (by rw [hn']; exact xN) hkd, ?_⟩
       rw [hn', ← h3, cN]
     · rw [oK i hi] at hc
       obtain ⟨d, hd, hcd⟩ := h9 i k hi0 hc
-      exact ⟨d, keyDisplay_extend h1 (by rw [hn']; exact wN) (by rw [hn']; exact xN) hd,
+      exact ⟨d, keyDisplay_extend (by rw [hn']; exact xN) hd,
         by rw [hn']; exact xN _ _ hcd⟩
   · exact (hng q).imp_right fun ⟨eq, hm⟩ => ⟨display, hkd, eq, hm⟩
 
-#print axioms intern_fresh_tables
 
-#print axioms nameKey_clone
-#print axioms lawfulEq_nameKey
-#print axioms keyDisplay_extend
 
 /-! ### Display texts and the known constants -/
 
@@ -226,7 +222,7 @@ theorem keyDisplay_lit {ev : env.Environment} {pre : U32} {p : String} {d : allo
       rfl
   simp only [keyDisplay] at h
   obtain ⟨⟨d', b'⟩, hd, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   obtain rfl : d' = d := Option.some.inj (Result.ok_injective h)
   unfold env.format_str_display at hd
   simp only [lift, alloc.sync.Arc.deref, alloc.sync.Arc.clone, alloc.string.String.clear,
@@ -278,8 +274,6 @@ theorem keyDisplay_lit {ev : env.Environment} {pre : U32} {p : String} {d : allo
       rw [String.empty_append] at hs3
       exact ⟨p, .inl rfl, .inr ⟨P0, hs3⟩⟩
 
-#print axioms keyDisplay_lit
-#print axioms known_new_of_texts
 
 theorem string_size_le (l : List Char) : (String.ofList l).toByteArray.size ≤ 4 * l.length := by
   induction l using List.reverseRecOn with
@@ -513,30 +507,10 @@ private theorem strNameFlat {ev ev' : env.Environment} {pre n : U32} {part : Str
     obtain ⟨_, -, run⟩ := bind_eq_ok run
     exact compactStrNameLoopTables _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ run
 
-/-- Looking up or interning a dotted name keeps the mapped name table. -/
-theorem env_name_flat_unconditional {ev ev' : env.Environment} {s : Str} {n : U32}
-    (h : env.Environment.name ev s = Result.ok (n, ev')) : ev'.name_map.flat = ev.name_map.flat := by
-  have nameLoop (bytes : Slice U8) :
-      ∀ (e : env.Environment) (key : U32) (start i : Usize) (res : U32 × env.Environment),
-      env.Environment.name_loop s e bytes key start i = Result.ok res → res.2.name_map.flat = e.name_map.flat := by
-    partial_induct env.Environment.name_loop
-    intro loop ih e key start i res call
-    unwind call
-    all_goals first
-      | (cases Result.ok_injective call; rfl)
-      | exact ih _ _ _ _ _ call
-      | exact (ih _ _ _ _ _ call).trans (strNameFlat ‹_›).2
-  unfold env.Environment.name at h
-  unwind h
-  · exact nameLoop _ ev 0#u32 0#usize 0#usize (n, ev') h
-  · cases Result.ok_injective h
-    rfl
-
 /-- Interning a string name preserves both flat tables in either interning mode. -/
-theorem str_name_flat {ev ev' : env.Environment} {pre n : U32} {part : Str} (hnt : NameTablesOK ev)
+theorem str_name_flat {ev ev' : env.Environment} {pre n : U32} {part : Str}
     (h : env.Environment.str_name ev pre part = Result.ok (n, ev')) :
     ev'.name_intern.flat = ev.name_intern.flat ∧ ev'.name_map.flat = ev.name_map.flat := by
-  clear hnt
   exact strNameFlat h
 
 /-- Interning a string name in the legacy table keeps the compact table disabled. -/
@@ -551,7 +525,8 @@ theorem str_name_compact {ev ev' : env.Environment} {pre n : U32} {part : Str} (
   obtain ⟨_, -, run⟩ := bind_eq_ok run
   exact (ordinaryNameTables (by intro h; cases h) run).2
 
-private theorem reservedRecursorNamesLoopFlat :
+/-- The recursor-name loop keeps the name map's flat table. -/
+theorem reserved_recursor_names_loop_fixed :
     ∀ (iter : core.slice.iter.Iter U32) (inp : parse.Input) (recnames : alloc.vec.Vec U32)
       (out : alloc.vec.Vec U32 × parse.Input),
       inductive.reserved_recursor_names_loop iter inp recnames = Result.ok out →
@@ -565,15 +540,6 @@ private theorem reservedRecursorNamesLoopFlat :
     obtain ⟨⟨_, ev⟩, hname, h⟩ := bind_eq_ok h
     obtain ⟨_, -, h⟩ := bind_eq_ok h
     exact (ih _ _ _ _ h).trans (strNameFlat hname).2
-
-/-- The recursor-name loop keeps the name map's flat table, on consistent name tables. -/
-theorem reserved_recursor_names_loop_fixed :
-    ∀ (iter : core.slice.iter.Iter U32) (inp : parse.Input) (recnames : alloc.vec.Vec U32)
-      (out : alloc.vec.Vec U32 × parse.Input),
-      inductive.reserved_recursor_names_loop iter inp recnames = Result.ok out → NameTablesOK inp.env →
-      out.2.env.name_map.flat = inp.env.name_map.flat := by
-  intro iter inp names out h _
-  exact reservedRecursorNamesLoopFlat iter inp names out h
 
 /-- `Environment::num_name` without a compact interning table leaves none. Route: as `str_name_compact`, through
 `num_name_in`'s `none` arm. -/
@@ -606,11 +572,6 @@ theorem rec_name_unreserved {ev : env.Environment} {pre n : U32} (hnt : NameTabl
   obtain ⟨K, hK, hKe⟩ := hr
   exact recDisplay_safe hd (List.mem_append_right _ hK) hKe.symm
 
-#print axioms str_name_flat
-#print axioms str_name_compact
-#print axioms num_name_compact
-#print axioms reserved_recursor_names_loop_fixed
-#print axioms rec_name_unreserved
 
 /-- The display `env::format_str_display` builds does not depend on the scratch buffer it is given. -/
 private theorem format_str_display_buf {names : verified_arena.Arena (alloc.sync.Arc Str)} {pre : U32}
@@ -620,24 +581,24 @@ private theorem format_str_display_buf {names : verified_arena.Arena (alloc.sync
   unfold env.format_str_display at h ⊢
   split at h
   · rename_i h0
-    rw [if_pos h0]
+    rw [ite_eq_left h0]
     obtain ⟨s, hs, h⟩ := bind_eq_ok h
     rw [hs, bind_ok]
     obtain ⟨b, hb, h⟩ := bind_eq_ok h
     rw [hb, bind_ok]
     split at h
     · rename_i hb1
-      rw [if_pos hb1]
+      rw [ite_eq_left hb1]
       simp only [alloc.string.String.clear, bind_ok, hs] at h ⊢
       exact ⟨_, h⟩
     · rename_i hb1
-      rw [if_neg hb1]
+      rw [ite_eq_right hb1]
       obtain ⟨a, ha, h⟩ := bind_eq_ok h
       rw [ha, bind_ok]
       cases Result.ok_injective h
       exact ⟨_, rfl⟩
   · rename_i h0
-    rw [if_neg h0]
+    rw [ite_eq_right h0]
     simp only [alloc.string.String.clear, bind_ok] at h ⊢
     exact ⟨_, h⟩
 
@@ -685,7 +646,7 @@ private theorem intern_name_in_peel {ev ev' : env.Environment} {key : env.NameKe
     obtain ⟨⟨⟨key1, entry1⟩, wkb⟩, hwk, h⟩ := bind_eq_ok h
     have hkk : key1 = key := map_entry_with_key (hC := nameKey_clone) (he := hent) (hwk := hwk)
     have hnone : internGet ev key = Result.ok none := map_get_entry_vacant_none (hE := lawfulEq_nameKey) (he := hent)
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     obtain ⟨(s : Sum (String × env.NameKey × alloc.sync.Arc Str) (U32 × env.Environment × String)), hs, h⟩ :=
       bind_eq_ok h
     cases s with
@@ -698,11 +659,11 @@ private theorem intern_name_in_peel {ev ev' : env.Environment} {key : env.NameKe
         simp at hm
       | Str pre part =>
         obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
-        try simp only [Aeneas.Std.uncurry_apply_pair] at hs
+        simp only [Aeneas.Std.uncurry_apply_pair] at hs
         cases Result.ok_injective hs
       | Num pre i1 =>
         obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
-        try simp only [Aeneas.Std.uncurry_apply_pair] at hs
+        simp only [Aeneas.Std.uncurry_apply_pair] at hs
         cases Result.ok_injective hs
     | inl t =>
       obtain ⟨buf1, key2, display⟩ := t
@@ -711,26 +672,25 @@ private theorem intern_name_in_peel {ev ev' : env.Environment} {key : env.NameKe
         | Root => cases Result.ok_injective hs
         | Str pre part =>
           obtain ⟨⟨d, b1⟩, hfmt, hs⟩ := bind_eq_ok hs
-          try simp only [Aeneas.Std.uncurry_apply_pair] at hs
+          simp only [Aeneas.Std.uncurry_apply_pair] at hs
           cases Result.ok_injective hs
           obtain ⟨b, hb⟩ := format_str_display_buf hfmt
           exact ⟨by simp [keyDisplay, hb], rfl⟩
         | Num pre i1 =>
           obtain ⟨⟨d, b1⟩, hfmt, hs⟩ := bind_eq_ok hs
-          try simp only [Aeneas.Std.uncurry_apply_pair] at hs
+          simp only [Aeneas.Std.uncurry_apply_pair] at hs
           cases Result.ok_injective hs
           rw [format_num_display_buf] at hfmt
           exact ⟨by simp [keyDisplay, hfmt], rfl⟩
       obtain ⟨hkd1, hkey⟩ := hkd
       rw [hkk] at hkd1
-      try simp only [Aeneas.Std.uncurry_apply_pair] at h
+      simp only [Aeneas.Std.uncurry_apply_pair] at h
       obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-      try simp only [lift] at hi1
+      simp only [lift] at hi1
       cases Result.ok_injective hi1
       obtain ⟨⟨⟩, hguard, h⟩ := bind_eq_ok h
       have hb : arenaLen ev.names < Usize.max := hfresh ▸ name_index_room (Layered.Terms.massert_ok hguard)
       obtain ⟨entry2, hins, h⟩ := bind_eq_ok h
-      try dsimp only at h
       obtain ⟨⟨found, self1⟩, hrec, h⟩ := bind_eq_ok h
       cases Result.ok_injective h
       obtain ⟨-, hgi⟩ := map_get_entry_vacant (H1 := env.NameKey.Insts.CoreHashHash)
@@ -778,7 +738,6 @@ theorem intern_name_old_or_display {ev ev' : env.Environment} {key : env.NameKey
     arenaCell ev.name_keys n.val = some key ∨ ∃ display, keyDisplay ev key = Result.ok (some display) :=
   (intern_name_spec tables run).2
 
-#print axioms intern_name_tables
 
 /-- After `Environment::intern_name_in` each key cell is an old cell or, on a fresh key, the interned key at the
 old length, which is the returned name, beside its display cell; with every display tracked the name map answers
@@ -817,7 +776,45 @@ theorem intern_name_facts {ev ev' : env.Environment} {key : env.NameKey} {n : U3
   rw [hmn] at hm
   exact ⟨hm, (intern_name_keep h hnt.1).2, intern_name_kept h⟩
 
-#print axioms intern_name_facts
+
+/-- `str_name` without a compact interning table is `intern_name_in` at the structural key. -/
+theorem str_name_intern {ev ev' : env.Environment} {pre n : U32} {part : Str}
+    (hc : ev.compact_name_intern = none) (h : env.Environment.str_name ev pre part = Result.ok (n, ev')) :
+    ∃ buf buf', env.Environment.intern_name_in ev (.Str pre part) buf true = Result.ok (n, ev', buf') := by
+  have hev : ({ ev with compact_name_intern := none } : env.Environment) = ev := by
+    cases ev
+    cases hc
+    rfl
+  unfold env.Environment.str_name at h
+  obtain ⟨buf, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨i, ev1, buf'⟩, hin, h⟩ := bind_eq_ok h
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+  unfold env.Environment.str_name_in at hin
+  rw [hc] at hin
+  simp only [core.option.Option.as_mut, bind_ok, Aeneas.Std.uncurry_apply_pair] at hin
+  obtain ⟨a, ha, hin⟩ := bind_eq_ok hin
+  simp only [core.convert.IntoFrom.into, alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from] at ha
+  cases Result.ok_injective ha
+  rw [hev] at hin
+  exact ⟨buf, buf', hin⟩
+
+/-- `num_name` without a compact interning table is `intern_name_in` at the structural key. -/
+theorem num_name_intern {ev ev' : env.Environment} {pre n : U32} {num : num_bigint.biguint.BigUint}
+    (hc : ev.compact_name_intern = none) (h : env.Environment.num_name ev pre num = Result.ok (n, ev')) :
+    ∃ buf buf', env.Environment.intern_name_in ev (.Num pre num) buf true = Result.ok (n, ev', buf') := by
+  have hev : ({ ev with compact_name_intern := none } : env.Environment) = ev := by
+    cases ev
+    cases hc
+    rfl
+  unfold env.Environment.num_name at h
+  obtain ⟨buf, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨i, ev1, buf'⟩, hin, h⟩ := bind_eq_ok h
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+  unfold env.Environment.num_name_in at hin
+  rw [hc] at hin
+  simp only [core.option.Option.as_mut, bind_ok, Aeneas.Std.uncurry_apply_pair] at hin
+  rw [hev] at hin
+  exact ⟨buf, buf', hin⟩
 
 /-- `Environment::str_name` (`env.rs:441-448`) interns the structural key of a prefix and a component. Without a compact interning table: with one, `str_name` probes only that table and can append a key `name_intern` already holds. -/
 theorem str_name_tables {ev ev' : env.Environment} {pre n : U32} {part : Str} (hnt : NameTablesOK ev)
@@ -826,23 +823,9 @@ theorem str_name_tables {ev ev' : env.Environment} {pre n : U32} {part : Str} (h
     NameTablesOK ev' ∧ (∀ q, nameGet ev' q = nameGet ev q ∨
       ∃ d, keyDisplay ev (.Str pre part) = Result.ok (some d) ∧ q = d ∧ nameGet ev' q = Result.ok (some n)) ∧
       arenaCell ev'.name_keys n.val = some (.Str pre part) ∧ ArenaExtends ev.name_keys ev'.name_keys := by
-  unfold env.Environment.str_name at h
-  obtain ⟨_, -, h⟩ := bind_eq_ok h
-  obtain ⟨⟨n1, ev1, b1⟩, run, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  unfold env.Environment.str_name_in core.option.Option.as_mut at run
-  simp only [hc, bind_ok] at run
-  obtain ⟨a, ha, run⟩ := bind_eq_ok run
-  simp only [core.convert.IntoFrom.into, alloc.sync.ArcStr.Insts.CoreConvertFromShared0Str.from,
-    Result.ok.injEq] at ha
-  subst ha
-  have hev : { ev with compact_name_intern := none } = ev := by
-    cases ev
-    simp_all
-  rw [hev] at run
+  obtain ⟨_, _, run⟩ := str_name_intern hc h
   exact intern_name_tables hnt run
 
-#print axioms str_name_tables
 
 theorem num_name_tables {ev ev' : env.Environment} {pre n : U32} {num : num_bigint.biguint.BigUint}
     (hnt : NameTablesOK ev) (hc : ev.compact_name_intern = none)
@@ -850,18 +833,7 @@ theorem num_name_tables {ev ev' : env.Environment} {pre n : U32} {num : num_bigi
     NameTablesOK ev' ∧ (∀ q, nameGet ev' q = nameGet ev q ∨
       ∃ d, keyDisplay ev (.Num pre num) = Result.ok (some d) ∧ q = d ∧ nameGet ev' q = Result.ok (some n)) ∧
       arenaCell ev'.name_keys n.val = some (.Num pre num) ∧ ArenaExtends ev.name_keys ev'.name_keys := by
-  unfold env.Environment.num_name at h
-  obtain ⟨_, -, h⟩ := bind_eq_ok h
-  obtain ⟨⟨n1, ev1, b1⟩, run, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-  unfold env.Environment.num_name_in core.option.Option.as_mut at run
-  simp only [hc, bind_ok] at run
-  change env.Environment.intern_name_in { ev with compact_name_intern := none } (.Num pre num) _ true =
-    Result.ok (n, ev', b1) at run
-  have hev : { ev with compact_name_intern := none } = ev := by
-    cases ev
-    simp_all
-  rw [hev] at run
+  obtain ⟨_, _, run⟩ := num_name_intern hc h
   exact intern_name_tables hnt run
 
 end Layered.Check

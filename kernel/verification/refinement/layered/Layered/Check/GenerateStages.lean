@@ -18,13 +18,12 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-variable {rows : U32 → Option env.Decl} (hF : NativeAuthorizedFrame)
+variable {rows : U32 → Option env.Decl}
 
-include hF in
 /-- The first phase of `generate_inner` (`inductive.rs:997-1020`): over the input with its universe
 parameters interned, a checker at the captured context `ctx` and the selected store `s` checks the type
 formers and the constructors' parameter domains, and the formers are declared. -/
-theorem generate_phase1 {inp : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
+theorem generate_phase1 {cfg : limits.Config} {inp : parse.Input} {inds : Slice inductive.Ind} {ctors : Slice inductive.Ctor}
     {ctx : synthetic.Context} {s : nbe.Store} {kn : nbe.Known} {W : World} {G : Ghost}
     (hokI : StoreOK inp.t.u.levels inp.t.scope) (hlwI : LevelArenaWF inp.t.u.levels) (hinstI : InstOK inp.t)
     (hEI : EnvOK inp.t inp.env synthetic.Context.LIVE rows)
@@ -39,7 +38,7 @@ theorem generate_phase1 {inp : parse.Input} {inds : Slice inductive.Ind} {ctors 
     {levels : alloc.vec.Vec U32} {t : term.Terms}
     (hpl : term.Terms.param_levels inp.t (alloc.vec.Vec.deref i0.d.params) = Result.ok (levels, t))
     {ck : check.Checker}
-    (hws : check.Checker.with_safety t inp.env ctx s i0.d.params i0.d.unsafe_ = Result.ok ck)
+    (hws : check.Checker.with_safety cfg t inp.env ctx s i0.d.params i0.d.unsafe_ = Result.ok ck)
     (native : NativeOK (engineWorld ck.en) ⟨s, inp.env⟩)
     {res : U32} {ils : alloc.vec.Vec U32} {ck1 : check.Checker} {params : alloc.vec.Vec U32}
     (hfd : inductive.check_formers_and_domains ck inds ctors i0.params (alloc.vec.Vec.new U32) =
@@ -62,9 +61,8 @@ theorem generate_phase1 {inp : parse.Input} {inds : Slice inductive.Ind} {ctors 
       List.Forall₂ (fun l p => arenaCell ck1.en.t.u.levels l.val = some (.Param p)) levels.val i0.d.params.val ∧
       (∀ ind ∈ inds.val, FormerCert (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params i0.params.val
         ind.d.ty (i0.params.val + ind.indices.val) ul) ∧
-      (∀ S, NamesFresh W S → (∀ ind ∈ inds.val, RawNamed inp.t.scope ind.d.ty S) →
-        ∀ s (hs : s < inds.val.length), ∃ xs, xs.length = i0.params.val + (inds.val[s]'hs).indices.val ∧
-          FormerCertClean (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params (fun c => S c = false)
+      (∀ s (hs : s < inds.val.length), ∃ xs, xs.length = i0.params.val + (inds.val[s]'hs).indices.val ∧
+          FormerCertClean (engineWorld ck1.en) G1.locals Δ1 ck1.en ck1.gadgets params
             (inds.val[s]'hs).d.ty i0.params.val xs ul ∧
           (∀ k (hk : k < xs.length) xi, termCell ck1.en.t.scope (xs[k]'hk).1.val = some (.Free xi) →
             ∀ lid l, G1.locals Δ1.context lid = some l → l.index = xi.val → l.ty.Below 0 ∧ l.value = none) ∧
@@ -105,24 +103,24 @@ theorem generate_phase1 {inp : parse.Input} {inds : Slice inductive.Ind} {ctors 
   obtain ⟨htc, hevc, hctxc, hknc, hnc, hmc, hlc, hgn⟩ := checker_with_safety_fields hws
   have hknc' : ck.en.known = kn := Result.ok_injective (hknc.symm.trans hKI)
   have hWM : engineWorld { ck.en with t := inp.t } = W := hWI _ rfl hevc hctxc hknc'
-  have hdm : DeclMetaClassAgrees ck.en.decl_meta inp.env := by
+  have hdm : DeclMetaAgrees ck.en.decl_meta inp.env := by
     have hws' := hws
     unfold check.Checker.with_safety at hws'
     obtain ⟨store1, -, hws'⟩ := bind_eq_ok hws'
     obtain ⟨en, hnew, hws'⟩ := bind_eq_ok hws'
     cases Result.ok_injective hws'
-    simpa [(engine_new_fields hnew).2.1] using (engine_new_declMetaClass hEI.table hEI.quotKind hnew)
+    simpa [(engine_new_fields hnew).2.1] using (engine_new_declMetaAgrees hEI.table hEI.quotKind hnew)
   obtain ⟨hoM, -⟩ := fresh_engine_outer (rows := rows) (en := { ck.en with t := inp.t }) rfl hevc hctxc hknc'
     hnc hmc hdm hokI hlwI hinstI hEI hKO hWI hNat
   have hauth0 : ∀ n, NativeMatch inp.t inp.env ctx n → NativeMatch t inp.env ctx n := fun n ha => by
-    rw [hF inp.t t inp.env ctx rows n hokI hlwI hEI hxNT hxLT]; exact ha
+    rw [nativeAuthorizedFrame inp.t t inp.env ctx rows n hokI hlwI hEI hxNT hxLT]; exact ha
   -- the checker's world authorizes what the input's does, so its `Nat` reservation is the input's
   have hXc : WorldExtends W (engineWorld ck.en) := by
     rw [← hWM]
     exact engineWorld_extends_grow (rows := rows) (rows' := rows) (by rw [htc]; exact hxNT) (by rw [htc]; exact hxLT)
       (by change EnvRows ck.en.env rows; rw [hevc]; exact hEI.table) (by rw [hevc]; exact hEI.table)
-      (fun _ _ h => h) (by change ArenaWF ck.en.env.names; rw [hevc]; exact hEI.namesWF)
-      (by rw [hevc]; exact hEI.namesWF) (ArenaExtends.refl _) rfl
+      (fun _ _ h => h)
+      (ArenaExtends.refl _) rfl
       (fun n ha => by rw [htc, hevc, hctxc]; exact hauth0 n (by simpa [hctxc, hevc] using ha))
   have hNat0 : ∀ n, (engineWorld ck.en).authorized n → NatReservedOK (engineWorld ck.en) := by
     intro n ⟨hop, hm⟩
@@ -133,7 +131,7 @@ theorem generate_phase1 {inp : parse.Input} {inds : Slice inductive.Ind} {ctors 
       exact ⟨op, sn, (view_name_env rfl).trans hn, ho⟩
     · rw [htc, hevc, hctxc] at hm
       change NativeMatch inp.t ck.en.env ck.en.context n
-      rw [hevc, hctxc, ← hF inp.t t inp.env ctx rows n hokI hlwI hEI hxNT hxLT]; exact hm
+      rw [hevc, hctxc, ← nativeAuthorizedFrame inp.t t inp.env ctx rows n hokI hlwI hEI hxNT hxLT]; exact hm
   obtain ⟨G0, Δ0, hinv0, ho0, hX0, -, -, hev0, hctx0, hkn0, -, hpar0, huns0, hpart0, -⟩ :=
     checker_with_safety_extends (rows := rows) (rows' := rows) (M := { ck.en with t := inp.t })
       (by rw [hWM]; change StoreInv W G s ck.en.env; rw [hevc]; exact hstI) hoM hws hokT hlwT hinstT hET (fun _ _ h => h)
@@ -143,7 +141,7 @@ theorem generate_phase1 {inp : parse.Input} {inds : Slice inductive.Ind} {ctors 
   rw [hWM] at hX0
   -- the type formers and the parameter domains
   obtain ⟨G1, ul, hq1, hres, hall, ⟨pqs, hrun, hTP, hlitP, hvfP⟩, hgI1, -, hlen, hils, hallC⟩ :=
-    check_formers_and_domains_ok hF hinv0 ho0
+    check_formers_and_domains_ok hinv0 ho0
       (fun i hi => lt_of_lt_of_le (htys i hi) (by rw [htc, hsc]))
       (fun c hc => lt_of_lt_of_le (hctys c hc) (by rw [htc, hsc]))
       (fun i hi => RawScoped.of_closed (hfs i hi).1 (by rw [htc, hsc]; exact TermArenasExtend.refl _))
@@ -178,28 +176,18 @@ theorem generate_phase1 {inp : parse.Input} {inds : Slice inductive.Ind} {ctors 
         exact ⟨⟨raw, hr.mono hxN1.cells, h0⟩, h2, h3⟩)
   simp only at hn1 hm1 hk1 hi1 hres1 hE2
   refine ⟨G1, _, ul, ds, hq1.inv, hq1.outer, hX1, hev1, hctx1, hkn1, hpar0, huns0,
-    hpart0, hxN1, hxL1, hres, hlv, hlvC, hall, fun S hfr hN => ?_, hgI1, ⟨pqs, hrun, hTP, fun hT hR => hlitP (by rw [htc, hsc]; exact hT) (by rw [htc, hsc]; exact hR), hvfP hnil⟩,
+    hpart0, hxN1, hxL1, hres, hlv, hlvC, hall, ?_, hgI1, ⟨pqs, hrun, hTP, fun hT hR => hlitP (by rw [htc, hsc]; exact hT) (by rw [htc, hsc]; exact hR), hvfP hnil⟩,
     hlen hnil, fun hrf => ?_, by rw [hinp1], hn1, hm1, hk1, hi1, hres1, hils,
     by simpa [alloc.vec.Vec.deref] using hcs, by simpa [alloc.vec.Vec.deref] using hds, hsub, hE2,
     hq1.generation.trans (checker_with_safety_generation hws), hq1.native, hq1.verdictKnown,
     by have := hq1.xL; rw [htc] at this; exact this⟩
-  · -- the input's world, read at the checker over the instantiated universe parameters
-    have hEM : EnvOK ({ ck.en with t := inp.t } : nbe.Engine).t ({ ck.en with t := inp.t } : nbe.Engine).env
-        ctx rows := by
-      change EnvOK inp.t ck.en.env _ rows
-      rw [hevc]; exact hEI
-    have hfr0 : NamesFresh (engineWorld ck.en) S :=
-      (show NamesFresh (engineWorld { ck.en with t := inp.t }) S by rw [hWM]; exact hfr).engine hEM rfl rfl
-        (by rw [htc]; exact hxNT)
-    intro s hs
-    obtain ⟨xs, hl, hc, hvf, hpol⟩ :=
-      hallC S hfr0 (fun i hi => (hN i hi).mono (by rw [htc, hsc]; exact TermArenasExtend.refl _)) s hs
-    exact ⟨xs, hl, hc, fun k hk xi hcx lid l hgl hidx => hq1.inv.ghost_local hgl fun ty val h =>
+  · intro s hs
+    obtain ⟨xs, hl, l, _, hc, hvf, hpol⟩ := hallC s hs
+    exact ⟨xs, hl, ⟨l, hc⟩, fun k hk xi hcx lid l hgl hidx => hq1.inv.ghost_local hgl fun ty val h =>
       hvf k hk xi hcx ty val (by rw [hidx] at h; exact h), hpol⟩
   · rw [hrf] at hrec
     exact has_recursive_ctor_false hq1.outer.store.terms.store
       (fun c hc => (hokI.terms.decodes c.d.ty (hctys c hc)).imp fun raw hr => hr.mono hxN1.cells) hrec
-#print axioms generate_phase1
 
 /-- Transport a store's invariant along a world extension while replacing its verdict map, given that
 map's authorization in the target world. The transport passes through the cleared map, which every
@@ -267,7 +255,7 @@ theorem stage_store_inv {W W' : World} {G : Ghost} {s s' : nbe.Store} {ev : env.
 /-- A stage's continuing checker over the store `stage_store` selected from the previous checker's
 store: its engine satisfies `Inv` and `OuterOK` in a world extending the previous checker's, with the
 previous ghost locals at a retained generation and none at a new one. -/
-theorem phase_selected {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Checker} {G : Ghost} {Δ : Ctx}
+theorem phase_selected {cfg : limits.Config} {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Checker} {G : Ghost} {Δ : Ctx}
     {ev' : env.Environment} {ctx' : synthetic.Context} {s' : nbe.Store} {inp : parse.Input} {rest : nbe.Store}
     {params : alloc.vec.Vec U32} {unsafe_ : Bool}
     (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
@@ -280,7 +268,7 @@ theorem phase_selected {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Ch
     (nativeOld : synthetic.Context.impl.known ctx' = Result.ok ck.en.s.verdict_known →
       NativeOK (engineWorld ck2.en) ⟨ck.en.s, ev'⟩)
     (hNat : ∀ n, (engineWorld ck2.en).authorized n → NatReservedOK (engineWorld ck2.en))
-    (h : check.Checker.continuing ck.en.t ev' ctx' s' params unsafe_ ck.en.locals ck.en.local_binders = Result.ok ck2) :
+    (h : check.Checker.continuing cfg ck.en.t ev' ctx' s' params unsafe_ ck.en.locals ck.en.local_binders = Result.ok ck2) :
     ∃ G' Δ', Inv (engineWorld ck2.en) G' Δ' ck2.en ∧ OuterOK rows' ck2.en ∧
       WorldExtends (engineWorld ck.en) (engineWorld ck2.en) ∧ (G'.locals = G.locals ∨ G'.locals = Ghost.init.locals) ∧
       ck2.en.locals = ck.en.locals ∧ ck2.en.local_binders = ck.en.local_binders ∧ ck2.en.t = ck.en.t ∧
@@ -303,7 +291,7 @@ theorem phase_selected {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Ch
   · exact .inr hGl
 /-- A stage's fresh checker over the store `stage_store` selected from the previous checker's store,
 at grown terms: its engine satisfies `Inv` and `OuterOK` in a world extending the previous checker's. -/
-theorem phase_selected_fresh {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Checker} {G : Ghost} {Δ : Ctx}
+theorem phase_selected_fresh {cfg : limits.Config} {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Checker} {G : Ghost} {Δ : Ctx}
     {t' : term.Terms} {ev' : env.Environment} {ctx' : synthetic.Context} {s' : nbe.Store} {inp : parse.Input} {rest : nbe.Store}
     {params : alloc.vec.Vec U32} {unsafe_ : Bool}
     (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
@@ -318,7 +306,7 @@ theorem phase_selected_fresh {rows rows' : U32 → Option env.Decl} {ck ck2 : ch
     (nativeOld : synthetic.Context.impl.known ctx' = Result.ok ck.en.s.verdict_known →
       NativeOK (engineWorld ck2.en) ⟨ck.en.s, ev'⟩)
     (hNat : ∀ n, (engineWorld ck2.en).authorized n → NatReservedOK (engineWorld ck2.en))
-    (h : check.Checker.with_safety t' ev' ctx' s' params unsafe_ = Result.ok ck2) :
+    (h : check.Checker.with_safety cfg t' ev' ctx' s' params unsafe_ = Result.ok ck2) :
     ∃ G' Δ', Inv (engineWorld ck2.en) G' Δ' ck2.en ∧ OuterOK rows' ck2.en ∧
       WorldExtends (engineWorld ck.en) (engineWorld ck2.en) ∧ StoreInv (engineWorld ck2.en) G' ck2.en.s ev' ∧
       ck2.en.t = t' ∧ ck2.en.env = ev' ∧ ck2.en.context = ctx' ∧ ck2.en.known = ck.en.known ∧
@@ -330,7 +318,7 @@ theorem phase_selected_fresh {rows rows' : U32 → Option env.Decl} {ck ck2 : ch
     engineWorld_congr (ht'.trans ht.symm) (hev'.trans hev.symm) (hc'.trans hctx.symm) (hk'.trans hkn'.symm)
   have hX : WorldExtends (engineWorld ck.en) (engineWorld ck2.en) :=
     engineWorld_extends_grow (by rw [ht]; exact hxN) (by rw [ht]; exact hxL) ho.env.table
-      (by rw [hev]; exact hE'.table) hsub ho.env.namesWF (by rw [hev]; exact hE'.namesWF) (by rw [hev]; exact hnames)
+      (by rw [hev]; exact hE'.table) hsub (by rw [hev]; exact hnames)
       hkn' (fun n ha => by rw [ht, hev, hctx]; exact hauth n ha)
   obtain ⟨G', hst, -⟩ :=
     stage_store_inv (ev := ev') hX (StoreInv.env_grow hinv.toStoreInv ho.env hE' hsub) hsel native nativeOld
@@ -365,7 +353,7 @@ its engine satisfies `Inv` and `OuterOK` in its own world, at the context's know
 ghost, with no relation to the previous checker's world. No reopened local is materialized at entry; the
 stage's run materializes a local on first use by evaluating its source type in the stage's own store and
 world, which is all the invariant asks of a local (`OpenLocalsOK`). -/
-theorem phase_selected_reset {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Checker}
+theorem phase_selected_reset {cfg : limits.Config} {rows rows' : U32 → Option env.Decl} {ck ck2 : check.Checker}
     {ev' : env.Environment} {ctx' : synthetic.Context} {s' : nbe.Store} {inp : parse.Input} {rest : nbe.Store}
     {params : alloc.vec.Vec U32} {unsafe_ : Bool} {kn' : nbe.Known} {g : U64}
     (ho : OuterOK rows ck.en) (hE' : EnvOK ck.en.t ev' ctx' rows')
@@ -376,7 +364,7 @@ theorem phase_selected_reset {rows rows' : U32 → Option env.Decl} {ck ck2 : ch
     (nativeOld : synthetic.Context.impl.known ctx' = Result.ok ck.en.s.verdict_known →
       NativeOK (engineWorld ck2.en) ⟨ck.en.s, ev'⟩)
     (hNat : ∀ n, (engineWorld ck2.en).authorized n → NatReservedOK (engineWorld ck2.en))
-    (h : check.Checker.continuing ck.en.t ev' ctx' s' params unsafe_ ck.en.locals ck.en.local_binders = Result.ok ck2) :
+    (h : check.Checker.continuing cfg ck.en.t ev' ctx' s' params unsafe_ ck.en.locals ck.en.local_binders = Result.ok ck2) :
     ∃ G' Δ', Inv (engineWorld ck2.en) G' Δ' ck2.en ∧ OuterOK rows' ck2.en ∧ G'.locals = Ghost.init.locals ∧
       ck2.en.locals = ck.en.locals ∧ ck2.en.local_binders = ck.en.local_binders ∧ ck2.en.t = ck.en.t ∧
       ck2.en.env = ev' ∧ ck2.en.context = ctx' ∧ ck2.en.known = kn' ∧ ck2.gadgets = none ∧
@@ -393,7 +381,7 @@ theorem phase_selected_reset {rows rows' : U32 → Option env.Decl} {ck ck2 : ch
 /-- A stage's fresh checker over the store `stage_store` selected at a context of a new generation: its
 engine satisfies `Inv` and `OuterOK` in its own world, at the context's known record, under the initial
 ghost. -/
-theorem phase_selected_fresh_reset {rows' : U32 → Option env.Decl} {ck ck2 : check.Checker}
+theorem phase_selected_fresh_reset {cfg : limits.Config} {rows' : U32 → Option env.Decl} {ck ck2 : check.Checker}
     {t' : term.Terms} {ev' : env.Environment} {ctx' : synthetic.Context} {s' : nbe.Store} {inp : parse.Input} {rest : nbe.Store}
     {params : alloc.vec.Vec U32} {unsafe_ : Bool} {kn' : nbe.Known} {g : U64}
     (hok : StoreOK t'.u.levels t'.scope) (hlw : LevelArenaWF t'.u.levels) (hinst : InstOK t')
@@ -404,7 +392,7 @@ theorem phase_selected_fresh_reset {rows' : U32 → Option env.Decl} {ck ck2 : c
     (nativeOld : synthetic.Context.impl.known ctx' = Result.ok ck.en.s.verdict_known →
       NativeOK (engineWorld ck2.en) ⟨ck.en.s, ev'⟩)
     (hNat : ∀ n, (engineWorld ck2.en).authorized n → NatReservedOK (engineWorld ck2.en))
-    (h : check.Checker.with_safety t' ev' ctx' s' params unsafe_ = Result.ok ck2) :
+    (h : check.Checker.with_safety cfg t' ev' ctx' s' params unsafe_ = Result.ok ck2) :
     ∃ G' Δ', Inv (engineWorld ck2.en) G' Δ' ck2.en ∧ OuterOK rows' ck2.en ∧
       StoreInv (engineWorld ck2.en) G' ck2.en.s ev' ∧
       ck2.en.t = t' ∧ ck2.en.env = ev' ∧ ck2.en.context = ctx' ∧ ck2.en.known = kn' ∧

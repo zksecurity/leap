@@ -23,7 +23,7 @@ private theorem EnvOK.closed_root {t ev ctx rows m d root} (env : EnvOK t ev ctx
   · cases kind : d.kind <;> simp only [kind] at body
     case Definition v hints =>
       obtain rfl := List.mem_singleton.mp body
-      exact env.valueClosed m d _ hints indexed kind
+      exact (env.valueClosed m d _ hints indexed kind).toTermClosed
     case Recursor np ni nm nmin rules k ind =>
       obtain ⟨r, hr, rfl⟩ := List.mem_map.mp body
       exact env.rhsClosed m d np ni nm nmin rules k ind r indexed kind hr

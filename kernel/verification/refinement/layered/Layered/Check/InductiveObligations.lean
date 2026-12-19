@@ -10,7 +10,6 @@ import Layered.Check.GenerateInnerOk
 import Layered.Check.MetaStore
 import Layered.Check.DeclareFrames
 import Layered.Check.VerifyRecsOk
-import Layered.Check.NdjsonInductive
 import Layered.Check.NdjsonDeps
 import Layered.Check.InstallFrame
 import Layered.Check.DropRecs
@@ -27,12 +26,13 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele ExprDenotes UnivDenotes liftFree
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext ExprDenotes UnivDenotes liftFree
     denoteCoord litC litN litL litS fixedSpellings arenaCell arenaLen
     publicRuleRedexCtx publicRuleRedexRet publicRuleRedexPiType publicRuleSaturatedRedex
     recrHeadSpecWithPerm termCell)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv)
 
 namespace Layered.Check
 

@@ -1,5 +1,7 @@
 import Layered.Nbe.Physical.Failure
 import Layered.Check.Unwind
+import LeapRefinement.Host.Twin.Aliases
+import LeapRefinement.Host.PureRun
 
 /-!
 # Closing refusal receipts
@@ -15,6 +17,8 @@ which carries no payload.
 namespace Layered.Nbe.Physical
 
 open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
+open Leap.Host Leap.Host.Occurrence Leap.Statement Leap.EndStatement
+open Leap.Host.PureRun
 
 /-! ### Plain errors -/
 
@@ -103,6 +107,22 @@ theorem fail_from_diag_plain {en en' : nbe.Engine} {d : error_ast.Error error.Di
   obtain ⟨f, hf, rfl⟩ := fail_engine_eq h
   exact EngineFailurePlain.of_some rfl (failure_of_diag hf)
 
+/-- The oversized-numeral refusal is a plain error. -/
+theorem oversized_nat_plain {en en' : nbe.Engine} {u : nbe.Fail}
+    (h : nbe.Engine.oversized_nat en = Result.ok (u, en')) : EngineFailurePlain en' := by
+  unfold nbe.Engine.oversized_nat at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  exact fail_from_diag_plain h
+
+/-- The oversized-numeral refusal changes the engine only by recording itself. -/
+theorem oversized_nat_post {W : World} {G : Ghost} {Δ : Ctx} {en en' : nbe.Engine} {u : nbe.Fail}
+    (hinv : Inv W G Δ en) (h : nbe.Engine.oversized_nat en = Result.ok (u, en')) :
+    EnginePost W G Δ en en' G ∧ FailureIn W G Δ en' u := by
+  refine ⟨?_, FailureIn.of_plain (oversized_nat_plain h)⟩
+  unfold nbe.Engine.oversized_nat at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  exact EnginePost.of_fail hinv h
+
 /-- `Engine::decl` refuses only with a plain error. -/
 theorem engine_decl_err {en en' : nbe.Engine} {n : U32} {u : nbe.Fail}
     (h : nbe.Engine.decl en n = Result.ok (.Err u, en')) : EngineFailurePlain en' := by
@@ -155,6 +175,21 @@ theorem engine_lookup_err {en en' : nbe.Engine} {env1 : nbe.EnvId} {i : U32} {u 
     exact fail_lookup_plain hf
 
 /-- A refusal of the step budget is a plain error. -/
+theorem heartbeat_errP {q : Cursor pureSignature}
+    {en en' : nbe.Engine} {u : nbe.Fail}
+    (h : bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.heartbeat en) q = ok (.Err u, en')) :
+    EngineFailurePlain en' := by
+  obtain ⟨rest, h⟩ := of_bodyAt h
+  unfold Leap.Host.Twin.Body.Kernel.nbe.Engine.heartbeat at h
+  obtain ⟨⟨rb, b⟩, q1, hbeatT, h⟩ := body_bind_ok h
+  obtain ⟨hv, -⟩ := body_lift_ok h
+  cases rb with
+  | Ok _ => cases Result.ok_injective hv
+  | Err err =>
+    obtain ⟨⟨u1, en1⟩, hf, hv⟩ := bind_eq_ok hv
+    obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective hv)
+    exact fail_from_diag_plain hf
+
 theorem heartbeat_err {en en' : nbe.Engine} {u : nbe.Fail}
     (h : nbe.Engine.heartbeat en = Result.ok (.Err u, en')) : EngineFailurePlain en' := by
   unfold nbe.Engine.heartbeat at h
@@ -165,6 +200,38 @@ theorem heartbeat_err {en en' : nbe.Engine} {u : nbe.Fail}
     obtain ⟨⟨u1, en1⟩, hf, h⟩ := bind_eq_ok h
     obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     exact fail_from_diag_plain hf
+
+/-- `charge_probe_err` over the twin's pure core: its heartbeat (a poll site) enters through
+`heartbeat_errP`. -/
+theorem charge_probe_errP {q : Cursor pureSignature}
+    {en en' : nbe.Engine} {u : nbe.Fail}
+    (h : bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.charge_probe en) q = ok (.Err u, en')) :
+    EngineFailurePlain en' := by
+  obtain ⟨rest, h⟩ := of_bodyAt h
+  unfold Leap.Host.Twin.Body.Kernel.nbe.Engine.charge_probe at h
+  obtain ⟨⟨r1, en1⟩, q1, hhbT, h⟩ := body_bind_ok h
+  obtain ⟨h, -⟩ := body_lift_ok h
+  cases r1 with
+  | Err e1 =>
+    obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+    exact heartbeat_errP (bodyAt_of hhbT)
+  | Ok _ =>
+    change (match en1.probe with
+      | none => ok (core.result.Result.Ok (), en1)
+      | some left => _) = ok (.Err u, en') at h
+    cases hp : en1.probe with
+    | none => rw [hp] at h; cases Result.ok_injective h
+    | some left =>
+      rw [hp] at h
+      by_cases h0 : left = 0#u32
+      · simp only [h0, ↓reduceIte] at h
+        obtain ⟨d, -, h⟩ := bind_eq_ok h
+        obtain ⟨⟨u1, en2⟩, hf, h⟩ := bind_eq_ok h
+        obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+        exact fail_from_diag_plain hf
+      · simp only [h0, ↓reduceIte] at h
+        obtain ⟨i, -, h⟩ := bind_eq_ok h
+        cases Result.ok_injective h
 
 /-- `charge_probe` refuses only with a plain error: an exhausted step budget or argument probe. -/
 theorem charge_probe_err {en en' : nbe.Engine} {u : nbe.Fail}
@@ -250,18 +317,18 @@ theorem never_zero_err {en en' : nbe.Engine} {n : U32} {u : nbe.Fail}
 theorem complete_env_walk_err (self : nbe.Engine) :
     ∀ (t : term.Terms) (e : env.Environment) (c : synthetic.Context) (s : nbe.Store) (v : alloc.vec.Vec U32)
       (v1 : alloc.vec.Vec (U32 × Option U32)) (v2 : alloc.vec.Vec (U32 × U32)) (t1 t2 : table.Table nbe.V)
-      (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known) (o : Option Bool) (b1 : Bool)
+      (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known) (cf : limits.Config) (o : Option Bool) (b1 : Bool)
       (n : nbe.Native) (o1 : Option U32) (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission)
       (b3 : Bool) (i4 : U32) (v4 : alloc.vec.Vec nbe.reduction.Evaluation) (o2 : Option U32) (b4 : Bool)
       (o3 : Option nbe.Failure) (env1 : nbe.EnvId) (todo : alloc.vec.Vec nbe.EnvId) out,
-      nbe.Engine.complete_env_loop0 self t e c s v v1 v2 t1 t2 v3 i b k o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 o2 b4 o3
+      nbe.Engine.complete_env_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 o2 b4 o3
         env1 todo = Result.ok out →
       ∀ u en', out = Sum.inr (u, en') → EngineFailurePlain en' := by
   partial_induct nbe.Engine.complete_env_loop0
-  intro loop ih t e c s v v1 v2 t1 t2 v3 i b k o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 o2 b4 o3 env1 todo out h u en' hout
+  intro loop ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 o2 b4 o3 env1 todo out h u en' hout
   unwind h
   all_goals first
-    | exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h u en' hout
+    | exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h u en' hout
     | (cases Result.ok_injective h; cases hout; done)
     | (cases Result.ok_injective h; simp at hout; done)
     | (cases Result.ok_injective h
@@ -278,7 +345,7 @@ theorem complete_env_err {en en' : nbe.Engine} {env1 : nbe.EnvId} {u : nbe.Fail}
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
     simp at h
   · obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact complete_env_walk_err en _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hs _ _ rfl
+    exact complete_env_walk_err en _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hs _ _ rfl
 
 /-! ### The node of an inferred term -/
 

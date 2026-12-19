@@ -3,7 +3,7 @@ module
 public import Model.Module.ImportSound
 
 /-!
-# Multi-process pure-model DAG soundness theorem (`stateful-layer-m6.md` §4.2)
+# Multi-process pure-model DAG soundness theorem
 
 Proves unconditional pure-model soundness for any acyclic multi-process family of `KM` runs
 connected by certified module artifacts (`commitModule` → `importModule`), snapshots
@@ -295,38 +295,49 @@ theorem ArtifactsCertified.of_append_entry {secOfHash : Digest → Option ASecti
     rw [ht]
     exact h8
 
-/-- `ArtifactsCertified` is preserved by truncating artifacts (`rollback`, `rollbackModule`,
-`commitModuleRefused`).
-Proof idea: `k.artifacts.filter _` is a sublist of `k.artifacts`, `hinv.artifactsClosed` keeps
-every retained artifact's direct/transitive dependencies retained, and earlier entries are unchanged. -/
+/-- `ArtifactsCertified` is preserved by truncating artifacts to a saved mark (`rollback`,
+`rollbackModule`, `commitModuleRefused`).
+Proof idea: `k.artifactsAt mk.artLen` is a suffix of `k.artifacts`, so `hinv.artifactsClosed.drop`
+and key uniqueness keep every retained artifact's direct and transitive dependencies in the suffix
+(without relying on entry timestamps), while `hinv.marksArtLen` supplies `ts ≤ mk.len`. -/
 theorem ArtifactsCertified.of_truncate {secOfHash : Digest → Option ASection} {k : KM}
     {mk : Mark} {ms : List Mark}
-    (hinv : KM.Inv k) (hcert : ArtifactsCertified secOfHash k) :
+    (hinv : KM.Inv k) (hmk : mk ∈ k.marks) (hcert : ArtifactsCertified secOfHash k) :
     ArtifactsCertified secOfHash { k with
       entries := k.entries.take mk.len
       marks := ms
-      artifacts := k.artifacts.filter (fun p => p.2.1 ≤ mk.len)
+      artifacts := k.artifactsAt mk.artLen
       view := mk.view
       masked := mk.masked
       failed := false } := by
-  set K' : KM := { k with entries := k.entries.take mk.len, marks := ms, artifacts := k.artifacts.filter (fun p => p.2.1 ≤ mk.len), view := mk.view, masked := mk.masked, failed := false } with hK'
+  set K' : KM := { k with entries := k.entries.take mk.len, marks := ms, artifacts := k.artifactsAt mk.artLen, view := mk.view, masked := mk.masked, failed := false } with hK'
   intro idx ts art hp
-  obtain ⟨hp', hts⟩ := List.mem_filter.mp hp
-  have htsL : ts ≤ mk.len := by simpa using hts
+  have hsub : ∀ q ∈ k.artifactsAt mk.artLen, q ∈ k.artifacts :=
+    fun q hq => (KM.artifactsAt_sublist k mk.artLen).subset hq
+  have hp' : (idx, ts, art) ∈ k.artifacts := hsub _ hp
+  have htsL : ts ≤ mk.len := (hinv.marksArtLen.2 mk hmk).2 _ hp
   obtain ⟨σ, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := hcert idx ts art hp'
-  have hnd' : ((k.artifacts.filter fun p => p.2.1 ≤ mk.len).map Prod.fst).Nodup :=
-    (List.filter_sublist.map _).nodup hinv.artifactsNodup.1
-  have hndn' : ((k.artifacts.filter fun p => p.2.1 ≤ mk.len).map fun p => p.2.2.name).Nodup :=
-    (List.filter_sublist.map _).nodup hinv.artifactsNodup.2.1
-  -- every artifact reachable from `art.direct` is retained
+  have hnd' : ((k.artifactsAt mk.artLen).map Prod.fst).Nodup :=
+    ((KM.artifactsAt_sublist k mk.artLen).map _).nodup hinv.artifactsNodup.1
+  have hndn' : ((k.artifactsAt mk.artLen).map fun p => p.2.2.name).Nodup :=
+    ((KM.artifactsAt_sublist k mk.artLen).map _).nodup hinv.artifactsNodup.2.1
+  have hcl' : ArtifactsClosed (k.artifactsAt mk.artLen) := hinv.artifactsClosed.drop _
+  -- every artifact reachable from `art.direct` is retained in the suffix
   have hkeep : ∀ m ∈ closureReach k.artifacts art.direct, ∀ ts' a', (m, ts', a') ∈ k.artifacts →
-      (m, ts', a') ∈ k.artifacts.filter (fun p => p.2.1 ≤ mk.len) := by
+      (m, ts', a') ∈ k.artifactsAt mk.artLen := by
     intro m hm ts' a' hma
-    refine List.mem_filter.mpr ⟨hma, ?_⟩
-    have := closureReach_ts_le hinv.artifactsClosed hinv.artifactsMono.1 hinv.artifactsNodup.1 hp'
-      m (closureReach_direct_sub hp' m hm) ts' a' hma
-    simp only [decide_eq_true_eq]
-    omega
+    have hdir : ∀ d ∈ art.direct, ∃ q ∈ k.artifactsAt mk.artLen, q.1 = d := fun d hd =>
+      hcl'.direct_mem hp hd
+    have hreach : ∃ q ∈ k.artifactsAt mk.artLen, q.1 = m :=
+      closureReach_ind (P := fun x => ∃ q ∈ k.artifactsAt mk.artLen, q.1 = x) hdir
+        (fun x tsx ax d hax ⟨q, hq, hq1⟩ hd => by
+          have hpeq : q = (x, tsx, ax) := eq_of_mem_of_key_nodup hinv.artifactsNodup.1 (hsub q hq) hax hq1
+          subst hpeq
+          exact hcl'.direct_mem hq hd)
+        m hm
+    obtain ⟨q, hq, hq1⟩ := hreach
+    have hpeq : q = (m, ts', a') := eq_of_mem_of_key_nodup hinv.artifactsNodup.1 (hsub q hq) hma hq1
+    rwa [← hpeq]
   have hOf : ∀ d a, k.artifactOf d = some a → d ∈ closureReach k.artifacts art.direct →
       KM.artifactOf K' d = some a := by
     intro d a hda hd
@@ -357,8 +368,8 @@ theorem ArtifactsCertified.of_truncate {secOfHash : Digest → Option ASection} 
   · intro p hpr
     obtain ⟨ridx, rart, hridx, hrart, hrn, hrh⟩ := h5 p hpr
     refine ⟨ridx, rart, ?_, hOf ridx rart hrart hridx, hrn, hrh⟩
-    exact (closureReach_sublist_closed (fun q hq => (List.mem_filter.mp hq).1)
-      (fun m hm ts' a' hma => hkeep m (closureReach_mono_arts (fun q hq => (List.mem_filter.mp hq).1)
+    exact (closureReach_sublist_closed hsub
+      (fun m hm ts' a' hma => hkeep m (closureReach_mono_arts hsub
         m hm) ts' a' hma) ridx).mp hridx
   · intro s i hdepS
     obtain ⟨refName, refHash, idx', art', hs, hby, hi⟩ := h6.2 s i hdepS
@@ -595,7 +606,7 @@ theorem ArtifactsCertified.of_localStep {blake3 : List UInt8 → Digest} {emitte
   | query _ _ _ => exact hcert.of_flushed
   | checkpoint _ _ => exact hcert.of_flushed
   | commit _ _ _ _ _ => exact hcert.of_flushed
-  | rollback _ _ => exact hcert.of_truncate hinv
+  | rollback hm _ => exact hcert.of_truncate hinv (by rw [hm]; exact List.mem_cons_self ..)
   | sessionRefusedBefore _ => exact hcert
   | sessionRefusedInFlush _ => exact hcert
   | sessionRefusedAfter _ _ _ => exact hcert.of_flushed
@@ -610,13 +621,13 @@ theorem ArtifactsCertified.of_localStep {blake3 : List UInt8 → Digest} {emitte
       rw [← hblake]
       exact secOfHashFrom_of_encodes hnc (hemit M prov bytes h rfl rfl) henc
     exact hcert.of_commitModule hinv hsec hreg
-  | commitModuleRefused _ _ _ => exact hcert.of_truncate hinv
+  | commitModuleRefused hm _ _ => exact hcert.of_truncate hinv (by rw [hm]; exact List.mem_cons_of_mem _ (List.mem_cons_self ..))
   | commitModuleUnowned => exact hcert
   | @importModule M bytes h _ _ _ _ _ _ _ _ _ _ _ _ _ => exact absurd rfl (hnoImp M bytes h rfl)
   | importModuleRefusedBefore => exact hcert
   | importModuleRefusedInFlush => exact hcert
   | importModuleRefusedAfter _ _ => exact hcert.of_flushed
-  | rollbackModule _ _ _ => exact hcert.of_truncate hinv
+  | rollbackModule hm _ _ => exact hcert.of_truncate hinv (by rw [hm]; exact List.mem_cons_of_mem _ (List.mem_cons_self ..))
   | rollbackModuleRefused => exact hcert
   | enterRootView _ _ _ _ _ _ => exact hcert
   | enterRootViewRefused => exact hcert
@@ -626,26 +637,26 @@ theorem ArtifactsCertified.of_localStep {blake3 : List UInt8 → Digest} {emitte
 /-! ### Acyclic multi-process DAG soundness theorem -/
 
 /-- A site `(run, step)` in a finite family of `KM` runs. -/
-structure DagSite where
+structure EventPos where
   run : Nat
   step : Nat
   deriving DecidableEq, Repr
 
 /-- Lexicographic order on `DagSite`: `(r₁, s₁) < (r₂, s₂)` iff `r₁ < r₂ ∨ (r₁ = r₂ ∧ s₁ < s₂)`. -/
-def DagSite.lt (a b : DagSite) : Prop :=
+def EventPos.lt (a b : EventPos) : Prop :=
   a.run < b.run ∨ (a.run = b.run ∧ a.step < b.step)
 
 /-- `DagSite.lt` is well-founded (enabling strong induction over acyclic families).
 Proof idea: inverse image of `Prod.Lex Nat.lt Nat.lt` under `fun s => (s.run, s.step)`. -/
-theorem DagSite.lt_wf : WellFounded DagSite.lt := by
+theorem EventPos.lt_wf : WellFounded EventPos.lt := by
   refine Subrelation.wf
-    (r := InvImage (Prod.Lex (· < ·) (· < ·)) (fun s : DagSite => (s.run, s.step))) ?_
+    (r := InvImage (Prod.Lex (· < ·) (· < ·)) (fun s : EventPos => (s.run, s.step))) ?_
     (InvImage.wf _ (WellFounded.prod_lex Nat.lt_wfRel.wf Nat.lt_wfRel.wf))
   intro a b hab
   exact Prod.lex_def.mpr hab
 
 /-- Each run's steps increase in `DagSite.lt`. -/
-theorem DagSite.lt_step (r s : Nat) : DagSite.lt ⟨r, s⟩ ⟨r, s + 1⟩ :=
+theorem EventPos.lt_step (r s : Nat) : EventPos.lt ⟨r, s⟩ ⟨r, s + 1⟩ :=
   Or.inr ⟨rfl, Nat.lt_succ_self s⟩
 
 /-- One transition in a multi-process `KM` DAG, with sites ordered by `lt`: either a local `KM.Step`
@@ -654,15 +665,15 @@ load referencing an earlier site's quiescent snapshot, or a thaw referencing an 
 frozen state. -/
 inductive DagTransition (blake3 : List UInt8 → Digest)
     (emitted : List (List UInt8))
-    (lt : DagSite → DagSite → Prop)
-    (stateAt : DagSite → KM)
-    (cur : DagSite) : KM → KM → Prop where
+    (lt : EventPos → EventPos → Prop)
+    (stateAt : EventPos → KM)
+    (cur : EventPos) : KM → KM → Prop where
   | localStep {k k' : KM} {c : MCall} {o : MOutcome} :
       KM.Step blake3 k c o k' →
       (∀ M bytes h, c = .importModule M bytes h → o ≠ .ok) →
       (∀ M prov bytes h, c = .commitModule M prov → o = .section bytes h → bytes ∈ emitted) →
       DagTransition blake3 emitted lt stateAt cur k k'
-  | importFrom {src : DagSite} {k k' : KM}
+  | importFrom {src : EventPos} {k k' : KM}
       {M_W M_R : ModuleArg} {bytes : List UInt8} {hhash : Digest}
       {σ : ASection} {ν_R : Nat → Name} {new_R : List MEntry} :
       lt src cur →
@@ -688,12 +699,12 @@ inductive DagTransition (blake3 : List UInt8 → Digest)
             ⟨M_R.name, hhash, M_R.toolchain, σ.provenance, M_R.imports.map Prod.fst,
               rowNamesOf new⟩) :: k.artifacts }) →
       DagTransition blake3 emitted lt stateAt cur k k'
-  | loadBootstrapFrom {src : DagSite} {k : KM} (isRoot : Bool) :
+  | loadBootstrapFrom {src : EventPos} {k : KM} (isRoot : Bool) :
       lt src cur →
       (stateAt src).Quiescent →
       NoUnowned (stateAt src) →
       DagTransition blake3 emitted lt stateAt cur k ((stateAt src).loadBootstrap isRoot)
-  | thawFrom {src : DagSite} {k : KM} :
+  | thawFrom {src : EventPos} {k : KM} :
       lt src cur →
       (stateAt src).Quiescent →
       DagTransition blake3 emitted lt stateAt cur k (stateAt src).thaw
@@ -707,9 +718,9 @@ Proof idea: case split on `htr`:
 - `loadBootstrapFrom`: `KM.inv_loadBootstrap` + `ArtifactsCertified.of_loadBootstrap`.
 - `thawFrom`: `KM.inv_thaw` + `ArtifactsCertified.of_thaw`. -/
 theorem dag_transition_preserves {blake3 : List UInt8 → Digest} {emitted : List (List UInt8)}
-    {lt : DagSite → DagSite → Prop} {stateAt : DagSite → KM} {cur : DagSite} {k k' : KM}
+    {lt : EventPos → EventPos → Prop} {stateAt : EventPos → KM} {cur : EventPos} {k k' : KM}
     (hnc : NoHashCollision blake3 emitted)
-    (hprev : ∀ s : DagSite, lt s cur →
+    (hprev : ∀ s : EventPos, lt s cur →
       KM.Inv (stateAt s) ∧ ArtifactsCertified (secOfHashFrom blake3 emitted) (stateAt s))
     (hk : KM.Inv k ∧ ArtifactsCertified (secOfHashFrom blake3 emitted) k)
     (htr : DagTransition blake3 emitted lt stateAt cur k k') :
@@ -747,7 +758,7 @@ theorem dag_transition_preserves {blake3 : List UInt8 → Digest} {emitted : Lis
   | thawFrom hlt hq =>
     exact ⟨KM.inv_thaw (hprev _ hlt).1 hq, (hprev _ hlt).2.of_thaw⟩
 
-/-- Unconditional pure-model multi-process DAG soundness (`stateful-layer-m6.md` §4.2):
+/-- Unconditional pure-model multi-process DAG soundness:
 for any family of `KM` traces starting from `KM.init` and evolving by `DagTransition` along a
 well-founded site order `lt` in which each run's steps increase (`DagSite.lt` is one), either
 `emitted` contains an explicit BLAKE3 collision, or every state at every site satisfies `KM.Inv`
@@ -756,13 +767,13 @@ Proof idea: excluded middle on `NoHashCollision blake3 emitted`; in the collisio
 well-founded induction on `hwf` calling `KM.inv_init` / `ArtifactsCertified.of_init` at
 `step = 0` and `dag_transition_preserves` at `step + 1`, then `sound_of_inv h.base`. -/
 theorem dag_model_sound {blake3 : List UInt8 → Digest} {emitted : List (List UInt8)}
-    {stateAt : DagSite → KM} (lt : DagSite → DagSite → Prop) (hwf : WellFounded lt)
+    {stateAt : EventPos → KM} (lt : EventPos → EventPos → Prop) (hwf : WellFounded lt)
     (hrunLt : ∀ r s, lt ⟨r, s⟩ ⟨r, s + 1⟩)
     (hinit : ∀ r, ∃ isRoot, stateAt ⟨r, 0⟩ = KM.init isRoot)
     (hstep : ∀ r s, DagTransition blake3 emitted lt stateAt ⟨r, s + 1⟩
       (stateAt ⟨r, s⟩) (stateAt ⟨r, s + 1⟩)) :
     (∃ s₁ ∈ emitted, ∃ s₂ ∈ emitted, s₁ ≠ s₂ ∧ blake3 s₁ = blake3 s₂) ∨
-    (∀ site : DagSite,
+    (∀ site : EventPos,
       KM.Inv (stateAt site) ∧
       ArtifactsCertified (secOfHashFrom blake3 emitted) (stateAt site) ∧
       Sound (stateAt site).toK) := by

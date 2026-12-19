@@ -20,8 +20,15 @@ private theorem singletonEvents {A p} (e : Entry A) (who : Activation p) (l : La
     e.events who [l] = bracketInputs e.resourceLeaf who l.activation l.bracket := by
   cases leaf : e.resourceLeaf
   · obtain ⟨emitter, obs⟩ := l
-    by_cases same : emitter = who <;> cases obs <;>
-      simp [Entry.events, leaf, bindEvents, Label.bracket, bracketInputs, same]
+    simp only [Entry.events, leaf, Bool.false_eq_true, ↓reduceIte, bindEvents, List.filterMap_cons,
+      List.filterMap_nil]
+    by_cases same : emitter = who
+    · simp only [same, ↓reduceIte]
+      cases obs <;> try rfl
+      all_goals simp [Label.bracket, bracketInputs]
+    · simp only [same, ↓reduceIte]
+      cases obs <;> try rfl
+      all_goals simp [Label.bracket, bracketInputs, same]
   · simp [Entry.events, leaf]
 
 private theorem skipLane {A p} (e : Entry A) (who : Activation p) (l : Label A p)
@@ -87,15 +94,15 @@ private theorem start_prefix {A p} (code : CodeTable A) (owner : Activation p) (
   simp only [SuspendedAt, Saved.start, empty]
   exact .stop _
 
-private theorem return_current_history {A p} {code : CodeTable A} {history n t k a v child}
+private theorem return_current_history {A p} {code : CodeTable A} {history n t k a v child cu drops drops'}
     {ancestor : Option (Activation p)} {e : Entry A} {f : (code e).body.Frame}
     {g : CursorState (code e).body.Frame} {stack : List (Saved code p)}
     (l : Label A p) (br : l.bracket = some (.returnSite ⟨k, a, v, t.serial⟩))
     (resume : BodyPrefix (code e).body (.waiting f t.serial) [.leave ⟨k, a, v, t.serial⟩] g)
     (frames : StackHistory history l.activation.lane n
-      (⟨⟨l.activation.lane, t⟩, some l.activation, .site k a, child⟩ ::
-        ⟨l.activation, ancestor, e, .waiting f t.serial⟩ :: stack)) :
-    StackHistory (history ++ [l]) l.activation.lane n (⟨l.activation, ancestor, e, g⟩ :: stack) := by
+      (⟨⟨l.activation.lane, t⟩, some l.activation, .site k a, child, cu, []⟩ ::
+        ⟨l.activation, ancestor, e, .waiting f t.serial, false, drops⟩ :: stack)) :
+    StackHistory (history ++ [l]) l.activation.lane n (⟨l.activation, ancestor, e, g, false, drops'⟩ :: stack) := by
   cases frames with
   | cons _ childIssued _ parents =>
     cases parents with
@@ -120,14 +127,50 @@ private theorem current_history {A p} {code : CodeTable A} {history n stack op n
     (fresh : ∀ (a : Activation p) (e : Entry A), n ≤ a.ticket.serial → e.events a history = []) :
     StackHistory (history ++ [l]) l.activation.lane next after := by
   cases step with
-  | other | onceLockInit =>
+  | other | pushScope | onceLockInit =>
     exact frames.skip fun a e _ _ => by rw [singletonEvents, br]; simp [bracketInputs]
-  | callerDrop | leave | leaveThread => exact .nil
+  | callerDrop | leave | leaveUnwoundABI | leaveThread | leaveUnwoundThread => exact .nil
+  | dropBuffer | unwindMutex =>
+    cases frames with
+    | cons on issued prev older =>
+      refine .cons on issued ?_ (older.skip fun a e _ _ => by rw [singletonEvents, br]; simp [bracketInputs])
+      unfold SuspendedAt at *
+      rw [Entry.events_append, singletonEvents, br]
+      simpa [bracketInputs] using prev
+  | @beginStagedDrop ancestor e f u t path drops stack _ ht =>
+    cases frames with
+    | cons _ issued previous older =>
+      change l.activation.ticket.serial < n at issued
+      let child : Activation p := ⟨l.activation.lane, t⟩
+      have different : l.activation ≠ child := fun eq => by
+        have := congrArg (fun (a : Activation p) => a.ticket.serial) eq
+        change l.activation.ticket.serial = t.serial at this
+        omega
+      have untouched := shadowed l older (fun a e _ => by
+        rw [singletonEvents, br]; simp [bracketInputs])
+      refine .cons rfl (by simp [Saved.start, ht]) (start_prefix _ _ _ _ ?_)
+        (.cons rfl (by simpa [Saved.start, ht] using issued) ?_ untouched)
+      · rw [Entry.events_append, fresh child _ (by simp [child, ht]), singletonEvents, br]
+        simp [bracketInputs]
+      · unfold SuspendedAt at *
+        rw [Entry.events_append, singletonEvents, br]
+        simpa [bracketInputs] using previous
+  | endStagedDrop _ | leaveUnwoundSite _ =>
+    cases frames with
+    | cons _ childIssued _ parents =>
+      cases parents with
+      | cons _ parentIssued previous older =>
+        have untouched := older.skip (fun who e _ _ => by
+          rw [singletonEvents, br]; simp [bracketInputs])
+        refine .cons rfl (Nat.lt_trans parentIssued childIssued) ?_ untouched
+        unfold SuspendedAt at *
+        rw [Entry.events_append, singletonEvents, br]
+        simpa [bracketInputs] using previous
   | enter h | enterThread h =>
     refine .cons rfl (by simp [Saved.start, h]) (start_prefix _ _ _ _ ?_) .nil
     rw [Entry.events_append, fresh _ _ (by omega), singletonEvents, br]
     simp [bracketInputs]
-  | @beginSite ancestor e f g t k arg stack _ ht call =>
+  | @beginSite ancestor e f g t k arg drops stack _ ht call =>
     cases frames with
     | cons _ issued previous older =>
       change l.activation.ticket.serial < n at issued
@@ -146,13 +189,13 @@ private theorem current_history {A p} {code : CodeTable A} {history n stack op n
       · unfold SuspendedAt at *
         rw [Entry.events_append, singletonEvents, br]
         simpa [bracketInputs] using previous.append call
-  | returnSite _ _ _ resume =>
+  | returnSite _ _ _ resume _ =>
     exact return_current_history l br resume frames
   | returnCatchErr _ resume =>
     exact return_current_history l br resume frames
   | returnOnceLockGetOrInit _ resume =>
     exact return_current_history l br resume frames
-  | @draw t arg answer f g rest consume =>
+  | @draw t arg answer f g drops rest consume =>
     cases frames with
     | cons on issued prev older =>
       refine .cons on issued ?_ (older.skip ?_)
@@ -168,13 +211,13 @@ private theorem current_history {A p} {code : CodeTable A} {history n stack op n
         rw [singletonEvents, br]
         simp [bracketInputs, different]
 
-private theorem return_future_silent {A p} {code : CodeTable A} {history n t k a v child}
+private theorem return_future_silent {A p} {code : CodeTable A} {history n t k a v child cu drops}
     {ancestor : Option (Activation p)} {e : Entry A} {f : (code e).body.Frame}
     {stack : List (Saved code p)}
     (l : Label A p) (_br : l.bracket = some (.returnSite ⟨k, a, v, t.serial⟩))
     (frames : StackHistory history l.activation.lane n
-      (⟨⟨l.activation.lane, t⟩, some l.activation, .site k a, child⟩ ::
-        ⟨l.activation, ancestor, e, .waiting f t.serial⟩ :: stack))
+      (⟨⟨l.activation.lane, t⟩, some l.activation, .site k a, child, cu, []⟩ ::
+        ⟨l.activation, ancestor, e, .waiting f t.serial, false, drops⟩ :: stack))
     (act : Activation p) (ent : Entry A) (future : n ≤ act.ticket.serial) :
     bracketInputs (A := A) ent.resourceLeaf act l.activation (some (.returnSite ⟨k, a, v, t.serial⟩)) = [] := by
   cases frames with
@@ -208,7 +251,7 @@ private theorem future_silent {A p} {code : CodeTable A} {history n stack op nex
     exact return_future_silent l br frames a e future
   case returnOnceLockGetOrInit =>
     exact return_future_silent l br frames a e future
-  case draw t arg answer f g rest consume =>
+  case draw t arg answer f g drops rest consume =>
     cases frames with
     | cons _ issued _ _ =>
       have ne : (⟨l.activation.lane, t⟩ : Activation p) ≠ a := by
@@ -241,8 +284,8 @@ theorem ActivationReplay.history {A p} {code : CodeTable A} {history labels : Li
   | cons step _ ih => simpa using ih (prev.step step)
 
 private theorem finish_saved {A p} {code : CodeTable A} {owner : Activation p}
-    {parent e f history} {r : e.Return}
-    (prev : SuspendedAt (Saved.mk (code := code) owner parent e f) history)
+    {parent e f u drops history} {r : e.Return}
+    (prev : SuspendedAt (Saved.mk (code := code) owner parent e f u drops) history)
     (done_ : FinishedFrom (code e).body f [] ((code e).pack r)) :
     FinishedAt code owner e r history := by
   obtain ⟨last, tail, result⟩ := done_
@@ -298,9 +341,9 @@ theorem ActivationStep.finished_onceLockInit {A p} {code : CodeTable A}
     | cons _ _ suspended _ => exact ⟨_, finish_saved suspended done_⟩
 
 private theorem finishReturnSite {A p} {code : CodeTable A} {history : List (Label A p)}
-    {owner : Activation p} {t : ResourceId p .invocation} {k args value child}
+    {owner : Activation p} {t : ResourceId p .invocation} {k args value child u drops}
     (ordered : owner.ticket.serial < t.serial)
-    (prev : SuspendedAt (Saved.mk (code := code) ⟨owner.lane, t⟩ (some owner) (.site k args) child) history)
+    (prev : SuspendedAt (Saved.mk (code := code) ⟨owner.lane, t⟩ (some owner) (.site k args) child u drops) history)
     (done_ : FinishedFrom (code (.site k args)).body child (returnInputs ⟨k, args, value, t.serial⟩)
       ((code (.site k args)).pack value)) :
     FinishedAt code ⟨owner.lane, t⟩ (.site k args) value
@@ -335,7 +378,7 @@ theorem ActivationStep.finished_site {A p} {code : CodeTable A}
   generalize t.nextTicket = next at one
   generalize t.stack owner.lane = after at one
   cases one with
-  | returnSite _ _ done_ _ =>
+  | returnSite _ _ done_ _ _ =>
     cases frames with
     | cons _ _ suspended parents =>
       cases parents with

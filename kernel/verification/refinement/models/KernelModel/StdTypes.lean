@@ -2,7 +2,6 @@ module
 public import Aeneas
 @[expose] public section
 open Aeneas Aeneas.Std
-set_option linter.dupNamespace false
 
 /-- The unconsumed elements of an owning array iterator. -/
 @[rust_type "core::array::iter::IntoIter"]
@@ -12,14 +11,14 @@ structure core.array.iter.IntoIter (T : Type _) (N : Std.Usize) where
 /-- A `TakeWhile` iterator retaining its underlying iterator, termination flag, and predicate. -/
 @[rust_type "core::iter::adapters::take_while::TakeWhile"]
 structure core.iter.adapters.take_while.TakeWhile (I : Type _) (P : Type _) where
-  iter : I
+  source : I
   flag : Bool
   predicate : P
 
 /-- An iterator and its stateful predicate. -/
 @[rust_type "core::iter::adapters::filter::Filter"]
 structure core.iter.adapters.filter.Filter (I : Type _) (P : Type _) where
-  iter : I
+  source : I
   predicate : P
 
 /-- A chain remembers when its first iterator has returned `None`. -/
@@ -68,7 +67,7 @@ structure core.str.error.Utf8Error where
 /-- A byte iterator uses the library's slice iterator representation. -/
 @[rust_type "core::str::iter::Bytes"]
 structure core.str.iter.Bytes where
-  iter : core.slice.iter.Iter Std.U8
+  source : core.slice.iter.Iter Std.U8
 
 /-- The owned input and first decoding error retained by Rust's UTF-8 conversion. -/
 @[rust_type "alloc::string::FromUtf8Error"]

@@ -2,6 +2,8 @@ import Layered.Nbe.TableClearable
 import Layered.Nbe.IdIndex
 import Layered.Nbe.LossyTable
 import Layered.Nbe.Reads
+import LeapRefinement.Terms.ArenaWF
+import LeapRefinement.Terms.MapBacking
 
 /-!
 # NBE Store Lifecycle: `StoreClearable`, `init`, `default`, `clear`, `for_context`, `new_local_context`
@@ -20,9 +22,15 @@ Route-independent lifecycle proofs for `nbe.Store` at pin `9f5a5d8b4d` (`src/nbe
 
 set_option autoImplicit false
 
-open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
+open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.Refinement.Terms
 
 namespace Layered.Nbe
+
+private theorem array2_zero_lt {α : Type _} (a : Array α 2#usize) : 0 < a.val.length := by
+  rw [a.property]; decide
+
+private theorem array2_one_lt {α : Type _} (a : Array α 2#usize) : 1 < a.val.length := by
+  rw [a.property]; decide
 
 /-- Every clearable table, open-addressing index, and epoch-cleared lossy table in `s`
 satisfies its physical clearability invariant. -/
@@ -49,17 +57,137 @@ structure StoreClearable (s : nbe.Store) : Prop where
   const_subst_lists : TableClearable s.const_subst_lists
   infer : TableClearable s.infer
   checked : TableClearable s.checked
-  equal0 : TableClearable s.equal.val[0]
-  equal1 : TableClearable s.equal.val[1]
-  unequal0 : TableClearable s.unequal.val[0]
-  unequal1 : TableClearable s.unequal.val[1]
-  incongruent0 : TableClearable s.incongruent.val[0]
-  incongruent1 : TableClearable s.incongruent.val[1]
+  equal0 : TableClearable (s.equal.val[0]'(array2_zero_lt s.equal))
+  equal1 : TableClearable (s.equal.val[1]'(array2_one_lt s.equal))
+  unequal0 : TableClearable (s.unequal.val[0]'(array2_zero_lt s.unequal))
+  unequal1 : TableClearable (s.unequal.val[1]'(array2_one_lt s.unequal))
+  incongruent0 : TableClearable (s.incongruent.val[0]'(array2_zero_lt s.incongruent))
+  incongruent1 : TableClearable (s.incongruent.val[1]'(array2_one_lt s.incongruent))
   valsBound : s.vals.val.length ≤ U32.max
   envsBound : s.envs.val.length ≤ U32.max
   listsBound : s.lists.val.length ≤ U32.max
   substsBound : s.substs.val.length ≤ U32.max
   initialized : s.spines.val ≠ [] → s.vals.val ≠ [] ∧ s.envs.val ≠ []
+  uFlat : ∀ fm, (alloc.sync.Arc.deref s.u.map.base).flat = some fm →
+    Leap.Refinement.Terms.FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord
+      (alloc.sync.Arc.deref fm).entries
+
+/-- Flat-base well-formedness of a `term.Universes` interner base map. -/
+abbrev LevelMapFlatOK (u : term.Universes) : Prop :=
+  ∀ fm, (alloc.sync.Arc.deref u.map.base).flat = some fm →
+    Leap.Refinement.Terms.FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord
+      (alloc.sync.Arc.deref fm).entries
+
+theorem intern_uFlat {source source' : verified_arena.Arena level_ast.Univ}
+    {hints hints' : verified_interner.Interner level_ast.Univ U32} {node : level_ast.Univ} {r : Option U32}
+    (hf : ∀ fm, (alloc.sync.Arc.deref hints.base).flat = some fm →
+      Leap.Refinement.Terms.FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord
+        (alloc.sync.Arc.deref fm).entries)
+    (h : verified_level_store.intern source hints node = ok (r, source', hints')) :
+    ∀ fm, (alloc.sync.Arc.deref hints'.base).flat = some fm →
+      Leap.Refinement.Terms.FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord
+        (alloc.sync.Arc.deref fm).entries := by
+  unfold verified_level_store.intern at h
+  obtain ⟨length, _, h⟩ := bind_eq_ok h
+  obtain ⟨b, _, h⟩ := bind_eq_ok h
+  by_cases hc : b = true
+  · simp only [hc, ↓reduceIte] at h
+    obtain ⟨o, _, h⟩ := bind_eq_ok h
+    have hpush : ∀ {s : Sum Unit (Option U32 × verified_arena.Arena level_ast.Univ ×
+          verified_interner.Interner level_ast.Univ U32)},
+        (match s with
+          | Sum.inl _ =>
+            if length = core.num.Usize.MAX then ok (none, source, hints)
+            else do
+              let i ← lift (UScalar.cast .Usize core.num.U32.MAX)
+              if length > i then ok (none, source, hints)
+              else do
+                let index ← lift (UScalar.cast .U32 length)
+                let source1 ← verified_arena.Arena.push source node
+                let hints1 ← verified_interner.Interner.insert level_ast.Univ.Insts.CoreHashHash
+                  level_ast.Univ.Insts.CoreCmpEq level_ast.Univ.Insts.Leap_kernelStorageStableHash
+                  level_ast.Univ.Insts.CoreCloneClone PairUnivU32.Insts.Leap_kernelStoragePageRecord hints node index
+                ok (some index, source1, hints1)
+          | Sum.inr v => ok v) = ok (r, source', hints') →
+        (s = Sum.inr (r, source', hints') → hints' = hints) →
+        ∀ fm, (alloc.sync.Arc.deref hints'.base).flat = some fm →
+          Leap.Refinement.Terms.FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord
+            (alloc.sync.Arc.deref fm).entries := by
+      intro s hbody hinr
+      cases s with
+      | inr v =>
+        cases Result.ok_injective hbody
+        rw [hinr rfl]; exact hf
+      | inl _ =>
+        dsimp only at hbody
+        by_cases hm : length = core.num.Usize.MAX
+        · rw [ite_eq_left hm] at hbody; cases Result.ok_injective hbody; exact hf
+        · rw [ite_eq_right hm] at hbody
+          obtain ⟨i, _, hbody⟩ := bind_eq_ok hbody
+          by_cases hg : length > i
+          · rw [ite_eq_left hg] at hbody; cases Result.ok_injective hbody; exact hf
+          · rw [ite_eq_right hg] at hbody
+            obtain ⟨_, _, hbody⟩ := bind_eq_ok hbody
+            obtain ⟨_, _, hbody⟩ := bind_eq_ok hbody
+            obtain ⟨hints1, hins, hbody⟩ := bind_eq_ok hbody
+            cases Result.ok_injective hbody
+            intro fm hfm; rw [interner_insert_flat hins] at hfm; exact hf fm hfm
+    cases o with
+    | none =>
+      dsimp only at h
+      obtain ⟨s, hs, h⟩ := bind_eq_ok h
+      exact hpush h (fun hsr => by rw [hsr] at hs; simp at hs)
+    | some index =>
+      dsimp only at h
+      obtain ⟨s, hs, h⟩ := bind_eq_ok h
+      refine hpush h (fun hsr => ?_)
+      rw [hsr] at hs
+      simp only [lift, bind_ok] at hs
+      obtain ⟨o1, -, hs⟩ := bind_eq_ok hs
+      cases o1 with
+      | none => simp at hs
+      | some old =>
+        simp only [Aeneas.Std.bind_assoc] at hs
+        obtain ⟨b1, -, hs⟩ := bind_eq_ok hs
+        by_cases hb1 : b1 = true
+        · simp only [hb1, ↓reduceIte, bind_ok] at hs
+          cases Result.ok_injective hs; rfl
+        · simp [hb1] at hs
+  · have hbf : b = false := Bool.eq_false_iff.mpr hc
+    simp only [hbf, Bool.false_eq_true, ↓reduceIte] at h
+    cases Result.ok_injective h; exact hf
+
+theorem universes_level_uFlat {u0 u1 : term.Universes} {node : level_ast.Univ} {r : U32}
+    (hf : LevelMapFlatOK u0)
+    (h : term.Universes.level u0 node = ok (r, u1)) : LevelMapFlatOK u1 := by
+  unfold term.Universes.level at h
+  obtain ⟨⟨o, a', m'⟩, hint, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+  exact intern_uFlat hf hint
+
+theorem universes_default_uFlat {u : term.Universes}
+    (h : term.Universes.Insts.CoreDefaultDefault.default = ok u) : LevelMapFlatOK u := by
+  unfold term.Universes.Insts.CoreDefaultDefault.default at h
+  obtain ⟨a, ha, h⟩ := bind_eq_ok h
+  obtain ⟨i, hi, h⟩ := bind_eq_ok h
+  obtain ⟨⟨_, u'⟩, hlv, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  have hfi : LevelMapFlatOK { levels := a, map := i } := by
+    unfold verified_interner.Interner.Insts.CoreDefaultDefault.default at hi
+    obtain ⟨m, hm, hi⟩ := bind_eq_ok hi
+    obtain ⟨arc, harc, hi⟩ := bind_eq_ok hi
+    obtain ⟨_, _, hi⟩ := bind_eq_ok hi
+    cases Result.ok_injective hi
+    unfold storage.Map.Insts.CoreDefaultDefault.default at hm
+    obtain ⟨_, _, hm⟩ := bind_eq_ok hm
+    obtain ⟨_, _, hm⟩ := bind_eq_ok hm
+    cases Result.ok_injective hm
+    simp only [lift, alloc.sync.Arc.new] at harc
+    cases Result.ok_injective harc
+    intro fm hfm
+    simp [alloc.sync.Arc.deref] at hfm
+  exact universes_level_uFlat hfi hlv
 
 theorem StoreClearable.set_val {s : nbe.Store} {i : Usize} {slot : nbe.Slot}
     (h : StoreClearable s) : StoreClearable { s with vals := s.vals.set i slot } :=
@@ -113,12 +241,12 @@ structure StoreCachesEmpty (s : nbe.Store) : Prop where
   checked : ∀ k v, ¬ TableHas s.checked k v
   props : s.props.contents.entries = []
   closed : s.closed.val = []
-  equal0 : ∀ k v, ¬ TableHas s.equal.val[0] k v
-  equal1 : ∀ k v, ¬ TableHas s.equal.val[1] k v
-  unequal0 : ∀ k v, ¬ TableHas s.unequal.val[0] k v
-  unequal1 : ∀ k v, ¬ TableHas s.unequal.val[1] k v
-  incongruent0 : ∀ k v, ¬ TableHas s.incongruent.val[0] k v
-  incongruent1 : ∀ k v, ¬ TableHas s.incongruent.val[1] k v
+  equal0 : ∀ k v, ¬ TableHas (s.equal.val[0]'(array2_zero_lt s.equal)) k v
+  equal1 : ∀ k v, ¬ TableHas (s.equal.val[1]'(array2_one_lt s.equal)) k v
+  unequal0 : ∀ k v, ¬ TableHas (s.unequal.val[0]'(array2_zero_lt s.unequal)) k v
+  unequal1 : ∀ k v, ¬ TableHas (s.unequal.val[1]'(array2_one_lt s.unequal)) k v
+  incongruent0 : ∀ k v, ¬ TableHas (s.incongruent.val[0]'(array2_zero_lt s.incongruent)) k v
+  incongruent1 : ∀ k v, ¬ TableHas (s.incongruent.val[1]'(array2_one_lt s.incongruent)) k v
   scopes : s.scopes.contents.entries = []
   last_scope_id : s.last_scope.2.2.2 = 0#u32
 
@@ -214,11 +342,23 @@ theorem store_init_spec {s s' : nbe.Store}
   constructor <;> first | assumption | simp [vec_push_nil hvals hv, vec_push_nil henvs hv2,
     vec_push_nil hlists hv3, U32.max, U32.numBits]
 
+private theorem list2_set_0_get_1 {α : Type _} {l l' : List α} {x0 : α}
+    (hl : l.length = 2) (h' : l'.length = 2) (heq : l' = l.set 0 x0) :
+    l'[1]'(by omega) = l[1]'(by omega) := by
+  match l, hl with
+  | [_, _], _ => subst heq; rfl
+
+private theorem list2_set_01 {α : Type _} {l l' : List α} {x0 x1 : α}
+    (hl : l.length = 2) (h' : l'.length = 2) (heq : l' = (l.set 0 x0).set 1 x1) :
+    l'[0]'(by omega) = x0 ∧ l'[1]'(by omega) = x1 := by
+  match l, hl with
+  | [_, _], _ => subst heq; exact ⟨rfl, rfl⟩
+
 private theorem array2_default_tables {a : Array (table.Table Unit) 2#usize}
     (h : core.default.DefaultArray.default 2#usize
       (table.Table.Insts.CoreDefaultDefault (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault) = ok a) :
-    (TableClearable a.val[0] ∧ ∀ k v, ¬ TableHas a.val[0] k v) ∧
-    (TableClearable a.val[1] ∧ ∀ k v, ¬ TableHas a.val[1] k v) := by
+    (TableClearable (a.val[0]'(array2_zero_lt a)) ∧ ∀ k v, ¬ TableHas (a.val[0]'(array2_zero_lt a)) k v) ∧
+    (TableClearable (a.val[1]'(array2_one_lt a)) ∧ ∀ k v, ¬ TableHas (a.val[1]'(array2_one_lt a)) k v) := by
   unfold core.default.DefaultArray.default at h
   obtain ⟨t, ht, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
@@ -229,28 +369,28 @@ private theorem array2_default_tables {a : Array (table.Table Unit) 2#usize}
 
 private theorem array2_clear_tables {a a' : Array (table.Table Unit) 2#usize}
     {t0 t0' t1 t1' : table.Table Unit} {b0 b1}
-    (h0 : TableClearable a.val[0]) (h1 : TableClearable a.val[1])
+    (h0 : TableClearable (a.val[0]'(array2_zero_lt a))) (h1 : TableClearable (a.val[1]'(array2_one_lt a)))
     (hm0 : Array.index_mut_usize a 0#usize = ok (t0, b0))
     (hc0 : table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault t0 = ok t0')
     (hm1 : Array.index_mut_usize (b0 t0') 1#usize = ok (t1, b1))
     (hc1 : table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault t1 = ok t1')
     (heq : b1 t1' = a') :
-    (TableClearable a'.val[0] ∧ ∀ k v, ¬ TableHas a'.val[0] k v) ∧
-    (TableClearable a'.val[1] ∧ ∀ k v, ¬ TableHas a'.val[1] k v) := by
+    (TableClearable (a'.val[0]'(array2_zero_lt a')) ∧ ∀ k v, ¬ TableHas (a'.val[0]'(array2_zero_lt a')) k v) ∧
+    (TableClearable (a'.val[1]'(array2_one_lt a')) ∧ ∀ k v, ¬ TableHas (a'.val[1]'(array2_one_lt a')) k v) := by
   subst heq
   have hlen : a.val.length = 2 := a.property
   have hsp0 := Array.index_mut_usize_spec a 0#usize (by simp [hlen])
   rw [hm0, WP.spec_ok] at hsp0
   obtain ⟨ht0, hb0⟩ := hsp0
-  have hsp1 := Array.index_mut_usize_spec (b0 t0') 1#usize (by simp [(b0 t0').property])
+  have hlenB0 : (b0 t0').val.length = 2 := (b0 t0').property
+  have hsp1 := Array.index_mut_usize_spec (b0 t0') 1#usize (by simp [hlenB0])
   rw [hm1, WP.spec_ok] at hsp1
   obtain ⟨ht1, hb1⟩ := hsp1
-  have ht0' : t0 = a.val[0] := ht0
+  have ht0' : t0 = a.val[0]'(array2_zero_lt a) := ht0
   have hb0' : (b0 t0').val = a.val.set 0 t0' := by rw [hb0]; simp
-  have ht1' : t1 = a.val[1] := by
+  have ht1' : t1 = a.val[1]'(array2_one_lt a) := by
     rw [ht1]
-    have : (b0 t0').val[1] = (a.val.set 0 t0')[1]'(by simp [hlen]) := by simp [hb0']
-    simpa [hlen] using this
+    exact list2_set_0_get_1 hlen hlenB0 hb0'
   subst ht0'; subst ht1'
   have hcl0 := h0.clear hc0
   have hemp0 := table_clear_empty h0 hc0
@@ -258,14 +398,443 @@ private theorem array2_clear_tables {a a' : Array (table.Table Unit) 2#usize}
   have hemp1 := table_clear_empty h1 hc1
   have hval' : (b1 t1').val = (a.val.set 0 t0').set 1 t1' := by
     rw [hb1]; simp [hb0']
-  have hget0 : (b1 t1').val[0] = t0' := by
-    have : (b1 t1').val[0] = ((a.val.set 0 t0').set 1 t1')[0]'(by simp [hlen]) := by simp [hval']
-    simpa [hlen] using this
-  have hget1 : (b1 t1').val[1] = t1' := by
-    have : (b1 t1').val[1] = ((a.val.set 0 t0').set 1 t1')[1]'(by simp [hlen]) := by simp [hval']
-    simpa [hlen] using this
+  obtain ⟨hget0, hget1⟩ := list2_set_01 hlen (b1 t1').property hval'
   rw [hget0, hget1]
   exact ⟨⟨hcl0, hemp0⟩, ⟨hcl1, hemp1⟩⟩
+
+private theorem vec_default_val {α : Type} {x : alloc.vec.Vec α}
+    (hx : alloc.vec.Vec.Insts.CoreDefaultDefault.default α = ok x) : x.val = [] := by
+  unfold alloc.vec.Vec.Insts.CoreDefaultDefault.default at hx
+  cases Result.ok_injective hx
+  simp [alloc.vec.Vec.new]
+
+private theorem hashmap_default_entries {K V : Type}
+    {x : std.collections.hash.map.HashMap K V rustc_hash.FxBuildHasher alloc.alloc.Global}
+    (hx : std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default K V
+      rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault = ok x) :
+    x.contents.entries = [] := by
+  unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hx
+  obtain ⟨_, _, hx⟩ := bind_eq_ok hx
+  cases Result.ok_injective hx
+  rfl
+
+private theorem vec_clear_val {α : Type} {x y : alloc.vec.Vec α}
+    (hxy : alloc.vec.Vec.clear alloc.alloc.Global x = ok y) : y.val = [] := by
+  unfold alloc.vec.Vec.clear at hxy
+  cases Result.ok_injective hxy
+  simp [alloc.vec.Vec.new]
+
+private theorem hashmap_clear_entries {K V S A : Type}
+    {x y : std.collections.hash.map.HashMap K V S A}
+    (hxy : std.collections.hash.map.HashMap.clear x = ok y) : y.contents.entries = [] := by
+  unfold std.collections.hash.map.HashMap.clear at hxy
+  cases Result.ok_injective hxy
+  rfl
+
+private structure StorePreInit1 where
+  u : term.Universes
+  level_eqs : std.collections.hash.map.HashMap (U32 × U32) Bool rustc_hash.FxBuildHasher alloc.alloc.Global
+  imported : table.Table U32
+  vals : alloc.vec.Vec nbe.Slot
+  spines : alloc.vec.Vec nbe.Spine
+  spine_args : alloc.vec.Vec nbe.V
+  envs : alloc.vec.Vec nbe.EnvNode
+  frame_values : alloc.vec.Vec nbe.V
+  frame_ids : nbe.env_index.IdIndex nbe.EnvId
+  pruned_cache : nbe.PrunedCache
+  exact_vars : std.collections.hash.map.HashMap U32 (alloc.vec.Vec U32) rustc_hash.FxBuildHasher alloc.alloc.Global
+  sparse_envs : std.collections.hash.map.HashMap (U32 × alloc.vec.Vec (U32 × nbe.V)) nbe.EnvId rustc_hash.FxBuildHasher alloc.alloc.Global
+  sparse_keys : table.Table nbe.EnvId
+  complete_envs : table.Table Unit
+  lists : alloc.vec.Vec (Slice U32)
+  list1 : table.Table nbe.List
+  list2 : table.Table nbe.List
+  list_ids : std.collections.hash.map.HashMap (Slice U32) nbe.List rustc_hash.FxBuildHasher alloc.alloc.Global
+  nats : alloc.vec.Vec (alloc.sync.Arc num_bigint.biguint.BigUint)
+  nat_ids : std.collections.hash.map.HashMap (alloc.sync.Arc num_bigint.biguint.BigUint) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global
+  substs : alloc.vec.Vec nbe.Subst
+  locals : alloc.vec.Vec nbe.LocalInfo
+  neus : nbe.env_index.IdIndex nbe.V
+  heads : table.Table nbe.V
+  vars : table.Table nbe.V
+  insts : table.Lossy 16#u32
+  sorts : table.Table nbe.V
+  uFlat : LevelMapFlatOK u
+  level_eqsE : level_eqs.contents.entries = []
+  importedR : TableClearable imported
+  importedE : ∀ k v, ¬ TableHas imported k v
+  valsE : vals.val = []
+  spinesE : spines.val = []
+  spine_argsE : spine_args.val = []
+  envsE : envs.val = []
+  frame_valuesE : frame_values.val = []
+  frame_idsR : IdIndexReady frame_ids
+  frame_idsE : ∀ h, ¬ EnvIndexHas frame_ids h
+  exact_varsE : exact_vars.contents.entries = []
+  sparse_envsE : sparse_envs.contents.entries = []
+  sparse_keysR : TableClearable sparse_keys
+  sparse_keysE : ∀ k v, ¬ TableHas sparse_keys k v
+  complete_envsR : TableClearable complete_envs
+  complete_envsE : ∀ k v, ¬ TableHas complete_envs k v
+  listsE : lists.val = []
+  list1R : TableClearable list1
+  list1E : ∀ k v, ¬ TableHas list1 k v
+  list2R : TableClearable list2
+  list2E : ∀ k v, ¬ TableHas list2 k v
+  list_idsE : list_ids.contents.entries = []
+  natsE : nats.val = []
+  nat_idsE : nat_ids.contents.entries = []
+  substsE : substs.val = []
+  localsE : locals.val = []
+  neusR : IdIndexReady neus
+  neusE : ∀ h, ¬ NeuIndexHas neus h
+  headsR : TableClearable heads
+  headsE : ∀ k v, ¬ TableHas heads k v
+  varsR : TableClearable vars
+  varsE : ∀ k v, ¬ TableHas vars k v
+  instsR : LossyReady insts
+  instsE : ∀ k v, ¬ LossyHas insts k v
+  sortsR : TableClearable sorts
+  sortsE : ∀ k v, ¬ TableHas sorts k v
+
+private structure StorePreInit2 where
+  extended : nbe.env_index.IdIndex nbe.EnvId
+  subst_ids : table.Table U32
+  local_ids : std.collections.hash.map.HashMap (U32 × U32 × U32 × Option U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global
+  literals : std.collections.hash.map.HashMap U32 nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global
+  subst_levels : table.Table U32
+  subst_lists : table.Table nbe.List
+  eval : table.Table nbe.V
+  consts : table.Table nbe.V
+  const_infer : table.Table (nbe.V × nbe.List × U32)
+  const_lists : table.Table nbe.List
+  const_subst_lists : table.Table nbe.List
+  const_types : std.collections.hash.map.HashMap (U32 × nbe.List) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global
+  unfolded : std.collections.hash.map.HashMap (U32 × nbe.List) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global
+  rules : std.collections.hash.map.HashMap (U32 × U32 × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global
+  infer : table.Table (nbe.V × U32)
+  types : std.collections.hash.map.HashMap nbe.V nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global
+  checked : table.Table nbe.V
+  props : std.collections.hash.map.HashMap nbe.V Bool rustc_hash.FxBuildHasher alloc.alloc.Global
+  closed : alloc.vec.Vec (Option Bool)
+  equal : Array (table.Table Unit) 2#usize
+  unequal : Array (table.Table Unit) 2#usize
+  incongruent : Array (table.Table Unit) 2#usize
+  scopes : std.collections.hash.map.HashMap (alloc.vec.Vec U32 × Bool × Bool) U32 rustc_hash.FxBuildHasher alloc.alloc.Global
+  extendedR : IdIndexReady extended
+  extendedE : ∀ h, ¬ EnvIndexHas extended h
+  subst_idsR : TableClearable subst_ids
+  subst_idsE : ∀ k v, ¬ TableHas subst_ids k v
+  local_idsE : local_ids.contents.entries = []
+  literalsE : literals.contents.entries = []
+  subst_levelsR : TableClearable subst_levels
+  subst_levelsE : ∀ k v, ¬ TableHas subst_levels k v
+  subst_listsR : TableClearable subst_lists
+  subst_listsE : ∀ k v, ¬ TableHas subst_lists k v
+  evalR : TableClearable eval
+  evalE : ∀ k v, ¬ TableHas eval k v
+  constsR : TableClearable consts
+  constsE : ∀ k v, ¬ TableHas consts k v
+  const_inferR : TableClearable const_infer
+  const_inferE : ∀ k v, ¬ TableHas const_infer k v
+  const_listsR : TableClearable const_lists
+  const_listsE : ∀ k v, ¬ TableHas const_lists k v
+  const_subst_listsR : TableClearable const_subst_lists
+  const_subst_listsE : ∀ k v, ¬ TableHas const_subst_lists k v
+  const_typesE : const_types.contents.entries = []
+  unfoldedE : unfolded.contents.entries = []
+  rulesE : rules.contents.entries = []
+  inferR : TableClearable infer
+  inferE : ∀ k v, ¬ TableHas infer k v
+  typesE : types.contents.entries = []
+  checkedR : TableClearable checked
+  checkedE : ∀ k v, ¬ TableHas checked k v
+  propsE : props.contents.entries = []
+  closedE : closed.val = []
+  equal0R : TableClearable (equal.val[0]'(array2_zero_lt equal))
+  equal0E : ∀ k v, ¬ TableHas (equal.val[0]'(array2_zero_lt equal)) k v
+  equal1R : TableClearable (equal.val[1]'(array2_one_lt equal))
+  equal1E : ∀ k v, ¬ TableHas (equal.val[1]'(array2_one_lt equal)) k v
+  unequal0R : TableClearable (unequal.val[0]'(array2_zero_lt unequal))
+  unequal0E : ∀ k v, ¬ TableHas (unequal.val[0]'(array2_zero_lt unequal)) k v
+  unequal1R : TableClearable (unequal.val[1]'(array2_one_lt unequal))
+  unequal1E : ∀ k v, ¬ TableHas (unequal.val[1]'(array2_one_lt unequal)) k v
+  incongruent0R : TableClearable (incongruent.val[0]'(array2_zero_lt incongruent))
+  incongruent0E : ∀ k v, ¬ TableHas (incongruent.val[0]'(array2_zero_lt incongruent)) k v
+  incongruent1R : TableClearable (incongruent.val[1]'(array2_one_lt incongruent))
+  incongruent1E : ∀ k v, ¬ TableHas (incongruent.val[1]'(array2_one_lt incongruent)) k v
+  scopesE : scopes.contents.entries = []
+
+private def mkPreInitStore (p1 : StorePreInit1) (p2 : StorePreInit2)
+    (lastScope : alloc.vec.Vec U32 × Bool × Bool × U32)
+    (native : std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global)
+    (signatures : std.collections.hash.map.HashMap U32 nbe.Signature rustc_hash.FxBuildHasher alloc.alloc.Global)
+    (generation : Option U64) (verdictKnown : nbe.Known) : nbe.Store :=
+  { u := p1.u, level_eqs := p1.level_eqs, imported := p1.imported, vals := p1.vals,
+    spines := p1.spines, spine_args := p1.spine_args, envs := p1.envs,
+    frame_values := p1.frame_values, frame_ids := p1.frame_ids, pruned_cache := p1.pruned_cache,
+    exact_vars := p1.exact_vars, sparse_envs := p1.sparse_envs, sparse_keys := p1.sparse_keys,
+    complete_envs := p1.complete_envs, sparse_bytes := 0#usize, lists := p1.lists,
+    lists_bytes := 0#usize, list1 := p1.list1, list2 := p1.list2, list_ids := p1.list_ids,
+    nats := p1.nats, nat_ids := p1.nat_ids, substs := p1.substs, locals := p1.locals,
+    neus := p1.neus, heads := p1.heads, vars := p1.vars, insts := p1.insts, sorts := p1.sorts,
+    prop_val := nbe.UNUSED, extended := p2.extended, subst_ids := p2.subst_ids,
+    local_ids := p2.local_ids, context := 0#u32, literals := p2.literals,
+    subst_levels := p2.subst_levels, subst_lists := p2.subst_lists, eval := p2.eval,
+    consts := p2.consts, const_infer := p2.const_infer, const_lists := p2.const_lists,
+    const_subst_lists := p2.const_subst_lists, const_types := p2.const_types,
+    unfolded := p2.unfolded, rules := p2.rules, infer := p2.infer, types := p2.types,
+    checked := p2.checked, props := p2.props, closed := p2.closed, equal := p2.equal,
+    unequal := p2.unequal, incongruent := p2.incongruent, scopes := p2.scopes,
+    last_scope := lastScope, native := native, signatures := signatures,
+    generation := generation, verdict_known := verdictKnown }
+
+private theorem store_preInit_clearable (p1 : StorePreInit1) (p2 : StorePreInit2)
+    (lastScope native signatures generation verdictKnown) :
+    StoreClearable (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown) :=
+  ⟨p1.importedR, p1.frame_idsR, p1.sparse_keysR, p1.complete_envsR, p1.list1R, p1.list2R, p1.neusR,
+   p1.headsR, p1.varsR, p1.instsR, p1.sortsR, p2.extendedR, p2.subst_idsR, p2.subst_levelsR,
+   p2.subst_listsR, p2.evalR, p2.constsR, p2.const_inferR, p2.const_listsR, p2.const_subst_listsR,
+   p2.inferR, p2.checkedR, p2.equal0R, p2.equal1R, p2.unequal0R, p2.unequal1R,
+   p2.incongruent0R, p2.incongruent1R,
+   by simp [mkPreInitStore, p1.valsE], by simp [mkPreInitStore, p1.envsE],
+   by simp [mkPreInitStore, p1.listsE], by simp [mkPreInitStore, p1.substsE],
+   fun hs => (hs p1.spinesE).elim, p1.uFlat⟩
+
+private theorem store_preInit_empty (p1 : StorePreInit1) (p2 : StorePreInit2)
+    (lastScope : alloc.vec.Vec U32 × Bool × Bool × U32) (hls : lastScope.2.2.2 = 0#u32)
+    (native signatures generation verdictKnown) :
+    StoreCachesEmpty (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown) :=
+  ⟨p1.level_eqsE, p1.importedE, p1.frame_idsE, p1.exact_varsE, p1.sparse_envsE, p1.sparse_keysE,
+   p1.complete_envsE, rfl, p1.list1E, p1.list2E, p1.nat_idsE, p1.neusE, p1.headsE, p1.varsE,
+   p1.instsE, p1.sortsE, rfl, p2.extendedE, p2.subst_idsE, p2.local_idsE, rfl, p2.literalsE,
+   p2.subst_levelsE, p2.subst_listsE, p2.evalE, p2.constsE, p2.const_inferE, p2.const_listsE,
+   p2.const_subst_listsE, p2.const_typesE, p2.unfoldedE, p2.rulesE, p2.inferE, p2.typesE,
+   p2.checkedE, p2.propsE, p2.closedE, p2.equal0E, p2.equal1E, p2.unequal0E, p2.unequal1E,
+   p2.incongruent0E, p2.incongruent1E, p2.scopesE, hls⟩
+
+private theorem store_preInit_init (p1 : StorePreInit1) (p2 : StorePreInit2)
+    {lastScope : alloc.vec.Vec U32 × Bool × Bool × U32} (hls : lastScope.2.2.2 = 0#u32)
+    {native signatures generation verdictKnown s'}
+    (h : nbe.Store.init (mkPreInitStore p1 p2 lastScope native signatures generation verdictKnown) = ok s') :
+    StorePostInit s' ∧ s'.signatures = signatures ∧ s'.native = native ∧ s'.generation = generation :=
+  store_init_spec
+    (store_preInit_clearable p1 p2 lastScope native signatures generation verdictKnown)
+    (store_preInit_empty p1 p2 lastScope hls native signatures generation verdictKnown)
+    p1.valsE p1.spinesE p1.spine_argsE p1.envsE p1.frame_valuesE
+    p1.listsE p1.natsE p1.substsE p1.localsE p1.list_idsE h
+
+private theorem store_default_part1
+    {k : term.Universes →
+      std.collections.hash.map.HashMap (U32 × U32) Bool rustc_hash.FxBuildHasher alloc.alloc.Global →
+      table.Table U32 → alloc.vec.Vec nbe.Slot → alloc.vec.Vec nbe.Spine → alloc.vec.Vec nbe.V →
+      alloc.vec.Vec nbe.EnvNode → alloc.vec.Vec nbe.V → nbe.env_index.IdIndex nbe.EnvId →
+      nbe.PrunedCache →
+      std.collections.hash.map.HashMap U32 (alloc.vec.Vec U32) rustc_hash.FxBuildHasher alloc.alloc.Global →
+      std.collections.hash.map.HashMap (U32 × alloc.vec.Vec (U32 × nbe.V)) nbe.EnvId rustc_hash.FxBuildHasher alloc.alloc.Global →
+      table.Table nbe.EnvId → table.Table Unit → alloc.vec.Vec (Slice U32) → table.Table nbe.List → table.Table nbe.List →
+      std.collections.hash.map.HashMap (Slice U32) nbe.List rustc_hash.FxBuildHasher alloc.alloc.Global →
+      alloc.vec.Vec (alloc.sync.Arc num_bigint.biguint.BigUint) →
+      std.collections.hash.map.HashMap (alloc.sync.Arc num_bigint.biguint.BigUint) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global →
+      alloc.vec.Vec nbe.Subst → alloc.vec.Vec nbe.LocalInfo → nbe.env_index.IdIndex nbe.V →
+      table.Table nbe.V → table.Table nbe.V → table.Lossy 16#u32 → table.Table nbe.V →
+      Result nbe.Store}
+    {s : nbe.Store}
+    (h : (do
+      let u ← term.Universes.Insts.CoreDefaultDefault.default
+      let level_eqs ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (U32 × U32) Bool rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let imported ← table.Table.Insts.CoreDefaultDefault.default core.marker.CopyU32 core.default.DefaultU32
+      let vals ← alloc.vec.Vec.Insts.CoreDefaultDefault.default nbe.Slot
+      let spines ← alloc.vec.Vec.Insts.CoreDefaultDefault.default nbe.Spine
+      let spine_args ← alloc.vec.Vec.Insts.CoreDefaultDefault.default nbe.V
+      let envs ← alloc.vec.Vec.Insts.CoreDefaultDefault.default nbe.EnvNode
+      let frame_values ← alloc.vec.Vec.Insts.CoreDefaultDefault.default nbe.V
+      let frame_ids ← nbe.env_index.IdIndex.Insts.CoreDefaultDefault.default nbe.EnvId.Insts.Leap_kernelNbeEnv_indexNonZeroId
+      let frame_scratch ← nbe.PrunedCache.Insts.CoreDefaultDefault.default
+      let exact_vars ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default U32 (alloc.vec.Vec U32) rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let sparse_envs ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (U32 × alloc.vec.Vec (U32 × nbe.V)) nbe.EnvId rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let sparse_keys ← table.Table.Insts.CoreDefaultDefault.default nbe.EnvId.Insts.CoreMarkerCopy nbe.EnvId.Insts.CoreDefaultDefault
+      let complete_envs ← table.Table.Insts.CoreDefaultDefault.default (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault
+      let lists ← alloc.vec.Vec.Insts.CoreDefaultDefault.default (Slice U32)
+      let list1 ← table.Table.Insts.CoreDefaultDefault.default nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault
+      let list2 ← table.Table.Insts.CoreDefaultDefault.default nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault
+      let list_ids ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (Slice U32) nbe.List rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let nats ← alloc.vec.Vec.Insts.CoreDefaultDefault.default (alloc.sync.Arc num_bigint.biguint.BigUint)
+      let nat_ids ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (alloc.sync.Arc num_bigint.biguint.BigUint) nbe.V rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let substs ← alloc.vec.Vec.Insts.CoreDefaultDefault.default nbe.Subst
+      let locals ← alloc.vec.Vec.Insts.CoreDefaultDefault.default nbe.LocalInfo
+      let neus ← nbe.env_index.IdIndex.Insts.CoreDefaultDefault.default nbe.V.Insts.Leap_kernelNbeEnv_indexNonZeroId
+      let heads ← table.Table.Insts.CoreDefaultDefault.default nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault
+      let vars ← table.Table.Insts.CoreDefaultDefault.default nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault
+      let insts ← table.Lossy.Insts.CoreDefaultDefault.default 16#u32
+      let sorts ← table.Table.Insts.CoreDefaultDefault.default nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault
+      k u level_eqs imported vals spines spine_args envs frame_values frame_ids frame_scratch
+        exact_vars sparse_envs sparse_keys complete_envs lists list1 list2 list_ids
+        nats nat_ids substs locals neus heads vars insts sorts) = ok s) :
+    ∃ p : StorePreInit1,
+      k p.u p.level_eqs p.imported p.vals p.spines p.spine_args p.envs p.frame_values p.frame_ids p.pruned_cache
+        p.exact_vars p.sparse_envs p.sparse_keys p.complete_envs p.lists p.list1 p.list2 p.list_ids
+        p.nats p.nat_ids p.substs p.locals p.neus p.heads p.vars p.insts p.sorts = ok s := by
+  obtain ⟨u, hU, h⟩ := bind_eq_ok h
+  obtain ⟨level_eqs, hLevelEqs, h⟩ := bind_eq_ok h
+  obtain ⟨imported, hImported, h⟩ := bind_eq_ok h
+  obtain ⟨vals, hVals, h⟩ := bind_eq_ok h
+  obtain ⟨spines, hSpines, h⟩ := bind_eq_ok h
+  obtain ⟨spine_args, hSpineArgs, h⟩ := bind_eq_ok h
+  obtain ⟨envs, hEnvs, h⟩ := bind_eq_ok h
+  obtain ⟨frame_values, hFrameValues, h⟩ := bind_eq_ok h
+  obtain ⟨frame_ids, hFrameIds, h⟩ := bind_eq_ok h
+  obtain ⟨frame_scratch, _, h⟩ := bind_eq_ok h
+  obtain ⟨exact_vars, hExactVars, h⟩ := bind_eq_ok h
+  obtain ⟨sparse_envs, hSparseEnvs, h⟩ := bind_eq_ok h
+  obtain ⟨sparse_keys, hSparseKeys, h⟩ := bind_eq_ok h
+  obtain ⟨complete_envs, hCompleteEnvs, h⟩ := bind_eq_ok h
+  obtain ⟨lists, hLists, h⟩ := bind_eq_ok h
+  obtain ⟨list1, hList1, h⟩ := bind_eq_ok h
+  obtain ⟨list2, hList2, h⟩ := bind_eq_ok h
+  obtain ⟨list_ids, hListIds, h⟩ := bind_eq_ok h
+  obtain ⟨nats, hNats, h⟩ := bind_eq_ok h
+  obtain ⟨nat_ids, hNatIds, h⟩ := bind_eq_ok h
+  obtain ⟨substs, hSubsts, h⟩ := bind_eq_ok h
+  obtain ⟨locals, hLocals, h⟩ := bind_eq_ok h
+  obtain ⟨neus, hNeus, h⟩ := bind_eq_ok h
+  obtain ⟨heads, hHeads, h⟩ := bind_eq_ok h
+  obtain ⟨vars, hVars, h⟩ := bind_eq_ok h
+  obtain ⟨insts, hInsts, h⟩ := bind_eq_ok h
+  obtain ⟨sorts, hSorts, h⟩ := bind_eq_ok h
+  obtain ⟨hFrameIdsReady, hFrameIdsEmpty⟩ := id_index_default_empty envIdCodec hFrameIds
+  obtain ⟨hNeusReady, hNeusEmpty⟩ := id_index_default_empty vCodec hNeus
+  obtain ⟨hInstsReady, hInstsEmpty⟩ := lossy_default_empty hInsts
+  exact ⟨⟨u, level_eqs, imported, vals, spines, spine_args, envs, frame_values, frame_ids, frame_scratch,
+    exact_vars, sparse_envs, sparse_keys, complete_envs, lists, list1, list2, list_ids,
+    nats, nat_ids, substs, locals, neus, heads, vars, insts, sorts,
+    universes_default_uFlat hU, hashmap_default_entries hLevelEqs,
+    TableClearable.default hImported, table_default_empty hImported,
+    vec_default_val hVals, vec_default_val hSpines, vec_default_val hSpineArgs,
+    vec_default_val hEnvs, vec_default_val hFrameValues,
+    hFrameIdsReady, hFrameIdsEmpty,
+    hashmap_default_entries hExactVars, hashmap_default_entries hSparseEnvs,
+    TableClearable.default hSparseKeys, table_default_empty hSparseKeys,
+    TableClearable.default hCompleteEnvs, table_default_empty hCompleteEnvs,
+    vec_default_val hLists,
+    TableClearable.default hList1, table_default_empty hList1,
+    TableClearable.default hList2, table_default_empty hList2,
+    hashmap_default_entries hListIds, vec_default_val hNats, hashmap_default_entries hNatIds,
+    vec_default_val hSubsts, vec_default_val hLocals,
+    hNeusReady, hNeusEmpty,
+    TableClearable.default hHeads, table_default_empty hHeads,
+    TableClearable.default hVars, table_default_empty hVars,
+    hInstsReady, hInstsEmpty,
+    TableClearable.default hSorts, table_default_empty hSorts⟩, h⟩
+
+private theorem store_default_part2
+    {k : nbe.env_index.IdIndex nbe.EnvId → table.Table U32 →
+      std.collections.hash.map.HashMap (U32 × U32 × U32 × Option U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global →
+      std.collections.hash.map.HashMap U32 nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global →
+      table.Table U32 → table.Table nbe.List → table.Table nbe.V → table.Table nbe.V →
+      table.Table (nbe.V × nbe.List × U32) → table.Table nbe.List → table.Table nbe.List →
+      std.collections.hash.map.HashMap (U32 × nbe.List) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global →
+      std.collections.hash.map.HashMap (U32 × nbe.List) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global →
+      std.collections.hash.map.HashMap (U32 × U32 × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global →
+      table.Table (nbe.V × U32) →
+      std.collections.hash.map.HashMap nbe.V nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global →
+      table.Table nbe.V →
+      std.collections.hash.map.HashMap nbe.V Bool rustc_hash.FxBuildHasher alloc.alloc.Global →
+      alloc.vec.Vec (Option Bool) →
+      Array (table.Table Unit) 2#usize → Array (table.Table Unit) 2#usize → Array (table.Table Unit) 2#usize →
+      std.collections.hash.map.HashMap (alloc.vec.Vec U32 × Bool × Bool) U32 rustc_hash.FxBuildHasher alloc.alloc.Global →
+      std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global →
+      std.collections.hash.map.HashMap U32 nbe.Signature rustc_hash.FxBuildHasher alloc.alloc.Global →
+      Result nbe.Store}
+    {s : nbe.Store}
+    (h : (do
+      let extended ← nbe.env_index.IdIndex.Insts.CoreDefaultDefault.default nbe.EnvId.Insts.Leap_kernelNbeEnv_indexNonZeroId
+      let subst_ids ← table.Table.Insts.CoreDefaultDefault.default core.marker.CopyU32 core.default.DefaultU32
+      let local_ids ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (U32 × U32 × U32 × Option U32) nbe.V rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let literals ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default U32 nbe.V rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let subst_levels ← table.Table.Insts.CoreDefaultDefault.default core.marker.CopyU32 core.default.DefaultU32
+      let subst_lists ← table.Table.Insts.CoreDefaultDefault.default nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault
+      let eval ← table.Table.Insts.CoreDefaultDefault.default nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault
+      let consts ← table.Table.Insts.CoreDefaultDefault.default nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault
+      let const_infer ← table.Table.Insts.CoreDefaultDefault.default (BuiltinCopy (nbe.V × nbe.List × U32))
+        (TupleVUT.Insts.CoreDefaultDefault nbe.V.Insts.CoreDefaultDefault nbe.List.Insts.CoreDefaultDefault core.default.DefaultU32)
+      let const_lists ← table.Table.Insts.CoreDefaultDefault.default nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault
+      let const_subst_lists ← table.Table.Insts.CoreDefaultDefault.default nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault
+      let const_types ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (U32 × nbe.List) nbe.V rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let unfolded ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (U32 × nbe.List) nbe.V rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let rules ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (U32 × U32 × U32) nbe.V rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let infer ← table.Table.Insts.CoreDefaultDefault.default (BuiltinCopy (nbe.V × U32))
+        (Pair.Insts.CoreDefaultDefault nbe.V.Insts.CoreDefaultDefault core.default.DefaultU32)
+      let types ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default nbe.V nbe.V rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let checked ← table.Table.Insts.CoreDefaultDefault.default nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault
+      let props ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default nbe.V Bool rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let closed ← alloc.vec.Vec.Insts.CoreDefaultDefault.default (Option Bool)
+      let equal ← core.default.DefaultArray.default 2#usize (table.Table.Insts.CoreDefaultDefault (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault)
+      let unequal ← core.default.DefaultArray.default 2#usize (table.Table.Insts.CoreDefaultDefault (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault)
+      let incongruent ← core.default.DefaultArray.default 2#usize (table.Table.Insts.CoreDefaultDefault (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault)
+      let scopes ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default (alloc.vec.Vec U32 × Bool × Bool) U32 rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let native ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default U32 Bool rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      let signatures ← std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default U32 nbe.Signature rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault
+      k extended subst_ids local_ids literals subst_levels subst_lists eval consts const_infer
+        const_lists const_subst_lists const_types unfolded rules infer types checked props
+        closed equal unequal incongruent scopes native signatures) = ok s) :
+    ∃ (p : StorePreInit2) (native : std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global)
+      (signatures : std.collections.hash.map.HashMap U32 nbe.Signature rustc_hash.FxBuildHasher alloc.alloc.Global),
+      native.contents.entries = [] ∧ signatures.contents.entries = [] ∧
+      k p.extended p.subst_ids p.local_ids p.literals p.subst_levels p.subst_lists p.eval p.consts p.const_infer
+        p.const_lists p.const_subst_lists p.const_types p.unfolded p.rules p.infer p.types p.checked p.props
+        p.closed p.equal p.unequal p.incongruent p.scopes native signatures = ok s := by
+  obtain ⟨extended, hExtended, h⟩ := bind_eq_ok h
+  obtain ⟨subst_ids, hSubstIds, h⟩ := bind_eq_ok h
+  obtain ⟨local_ids, hLocalIds, h⟩ := bind_eq_ok h
+  obtain ⟨literals, hLiterals, h⟩ := bind_eq_ok h
+  obtain ⟨subst_levels, hSubstLevels, h⟩ := bind_eq_ok h
+  obtain ⟨subst_lists, hSubstLists, h⟩ := bind_eq_ok h
+  obtain ⟨eval, hEval, h⟩ := bind_eq_ok h
+  obtain ⟨consts, hConsts, h⟩ := bind_eq_ok h
+  obtain ⟨const_infer, hConstInfer, h⟩ := bind_eq_ok h
+  obtain ⟨const_lists, hConstLists, h⟩ := bind_eq_ok h
+  obtain ⟨const_subst_lists, hConstSubstLists, h⟩ := bind_eq_ok h
+  obtain ⟨const_types, hConstTypes, h⟩ := bind_eq_ok h
+  obtain ⟨unfolded, hUnfolded, h⟩ := bind_eq_ok h
+  obtain ⟨rules, hRules, h⟩ := bind_eq_ok h
+  obtain ⟨infer, hInfer, h⟩ := bind_eq_ok h
+  obtain ⟨types, hTypes, h⟩ := bind_eq_ok h
+  obtain ⟨checked, hChecked, h⟩ := bind_eq_ok h
+  obtain ⟨props, hProps, h⟩ := bind_eq_ok h
+  obtain ⟨closed, hClosed, h⟩ := bind_eq_ok h
+  obtain ⟨equal, hEqual, h⟩ := bind_eq_ok h
+  obtain ⟨unequal, hUnequal, h⟩ := bind_eq_ok h
+  obtain ⟨incongruent, hIncongruent, h⟩ := bind_eq_ok h
+  obtain ⟨scopes, hScopes, h⟩ := bind_eq_ok h
+  obtain ⟨native, hNative, h⟩ := bind_eq_ok h
+  obtain ⟨signatures, hSignatures, h⟩ := bind_eq_ok h
+  obtain ⟨hExtendedReady, hExtendedEmpty⟩ := id_index_default_empty envIdCodec hExtended
+  obtain ⟨⟨hEqual0R, hEqual0E⟩, ⟨hEqual1R, hEqual1E⟩⟩ := array2_default_tables hEqual
+  obtain ⟨⟨hUnequal0R, hUnequal0E⟩, ⟨hUnequal1R, hUnequal1E⟩⟩ := array2_default_tables hUnequal
+  obtain ⟨⟨hIncongruent0R, hIncongruent0E⟩, ⟨hIncongruent1R, hIncongruent1E⟩⟩ := array2_default_tables hIncongruent
+  exact ⟨⟨extended, subst_ids, local_ids, literals, subst_levels, subst_lists, eval, consts, const_infer,
+    const_lists, const_subst_lists, const_types, unfolded, rules, infer, types, checked, props,
+    closed, equal, unequal, incongruent, scopes,
+    hExtendedReady, hExtendedEmpty,
+    TableClearable.default hSubstIds, table_default_empty hSubstIds,
+    hashmap_default_entries hLocalIds, hashmap_default_entries hLiterals,
+    TableClearable.default hSubstLevels, table_default_empty hSubstLevels,
+    TableClearable.default hSubstLists, table_default_empty hSubstLists,
+    TableClearable.default hEval, table_default_empty hEval,
+    TableClearable.default hConsts, table_default_empty hConsts,
+    TableClearable.default hConstInfer, table_default_empty hConstInfer,
+    TableClearable.default hConstLists, table_default_empty hConstLists,
+    TableClearable.default hConstSubstLists, table_default_empty hConstSubstLists,
+    hashmap_default_entries hConstTypes, hashmap_default_entries hUnfolded, hashmap_default_entries hRules,
+    TableClearable.default hInfer, table_default_empty hInfer,
+    hashmap_default_entries hTypes,
+    TableClearable.default hChecked, table_default_empty hChecked,
+    hashmap_default_entries hProps, vec_default_val hClosed,
+    hEqual0R, hEqual0E, hEqual1R, hEqual1E, hUnequal0R, hUnequal0E, hUnequal1R, hUnequal1E,
+    hIncongruent0R, hIncongruent0E, hIncongruent1R, hIncongruent1E,
+    hashmap_default_entries hScopes⟩, native, signatures,
+    hashmap_default_entries hNative, hashmap_default_entries hSignatures, h⟩
 
 /-- `nbe.Store.default` produces a `StorePostInit` store with empty `signatures`, empty `native`,
 and `generation = none`. -/
@@ -274,115 +843,62 @@ theorem store_default_spec {s : nbe.Store}
     StorePostInit s ∧
     s.signatures.contents.entries = [] ∧ s.native.contents.entries = [] ∧ s.generation = none := by
   unfold nbe.Store.Insts.CoreDefaultDefault.default at h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, hLevelEqs, h⟩ := bind_eq_ok h
-  obtain ⟨_, hImported, h⟩ := bind_eq_ok h
-  obtain ⟨_, hVals, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSpines, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSpineArgs, h⟩ := bind_eq_ok h
-  obtain ⟨_, hEnvs, h⟩ := bind_eq_ok h
-  obtain ⟨_, hFrameValues, h⟩ := bind_eq_ok h
-  obtain ⟨_, hFrameIds, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, hExactVars, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSparseEnvs, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSparseKeys, h⟩ := bind_eq_ok h
-  obtain ⟨_, hCompleteEnvs, h⟩ := bind_eq_ok h
-  obtain ⟨_, hLists, h⟩ := bind_eq_ok h
-  obtain ⟨_, hList1, h⟩ := bind_eq_ok h
-  obtain ⟨_, hList2, h⟩ := bind_eq_ok h
-  obtain ⟨_, hListIds, h⟩ := bind_eq_ok h
-  obtain ⟨_, hNats, h⟩ := bind_eq_ok h
-  obtain ⟨_, hNatIds, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSubsts, h⟩ := bind_eq_ok h
-  obtain ⟨_, hLocals, h⟩ := bind_eq_ok h
-  obtain ⟨_, hNeus, h⟩ := bind_eq_ok h
-  obtain ⟨_, hHeads, h⟩ := bind_eq_ok h
-  obtain ⟨_, hVars, h⟩ := bind_eq_ok h
-  obtain ⟨_, hInsts, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSorts, h⟩ := bind_eq_ok h
-  obtain ⟨_, hExtended, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSubstIds, h⟩ := bind_eq_ok h
-  obtain ⟨_, hLocalIds, h⟩ := bind_eq_ok h
-  obtain ⟨_, hLiterals, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSubstLevels, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSubstLists, h⟩ := bind_eq_ok h
-  obtain ⟨_, hEval, h⟩ := bind_eq_ok h
-  obtain ⟨_, hConsts, h⟩ := bind_eq_ok h
-  obtain ⟨_, hConstInfer, h⟩ := bind_eq_ok h
-  obtain ⟨_, hConstLists, h⟩ := bind_eq_ok h
-  obtain ⟨_, hConstSubstLists, h⟩ := bind_eq_ok h
-  obtain ⟨_, hConstTypes, h⟩ := bind_eq_ok h
-  obtain ⟨_, hUnfolded, h⟩ := bind_eq_ok h
-  obtain ⟨_, hRules, h⟩ := bind_eq_ok h
-  obtain ⟨_, hInfer, h⟩ := bind_eq_ok h
-  obtain ⟨_, hTypes, h⟩ := bind_eq_ok h
-  obtain ⟨_, hChecked, h⟩ := bind_eq_ok h
-  obtain ⟨_, hProps, h⟩ := bind_eq_ok h
-  obtain ⟨_, hClosed, h⟩ := bind_eq_ok h
-  obtain ⟨_, hEqual, h⟩ := bind_eq_ok h
-  obtain ⟨_, hUnequal, h⟩ := bind_eq_ok h
-  obtain ⟨_, hIncongruent, h⟩ := bind_eq_ok h
-  obtain ⟨_, hScopes, h⟩ := bind_eq_ok h
-  obtain ⟨_, hNative, h⟩ := bind_eq_ok h
-  obtain ⟨_, hSignatures, h⟩ := bind_eq_ok h
-  have hdefVec : ∀ {α : Type} {x : alloc.vec.Vec α},
-      alloc.vec.Vec.Insts.CoreDefaultDefault.default α = ok x → x.val = [] := by
-    intro α x hx
-    unfold alloc.vec.Vec.Insts.CoreDefaultDefault.default at hx
-    cases Result.ok_injective hx
-    simp [alloc.vec.Vec.new]
-  have hdefHm : ∀ {K V : Type} {x : std.collections.hash.map.HashMap K V rustc_hash.FxBuildHasher alloc.alloc.Global},
-      std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default K V
-        rustc_hash.FxBuildHasher.Insts.CoreDefaultDefault = ok x →
-      x.contents.entries = [] := by
-    intro K V x hx
-    unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hx
-    obtain ⟨_, _, hx⟩ := bind_eq_ok hx
-    cases Result.ok_injective hx
-    rfl
-  obtain ⟨hFrameIdsReady, hFrameIdsEmpty⟩ := id_index_default_empty envIdCodec hFrameIds
-  obtain ⟨hExtendedReady, hExtendedEmpty⟩ := id_index_default_empty envIdCodec hExtended
-  obtain ⟨hNeusReady, hNeusEmpty⟩ := id_index_default_empty vCodec hNeus
-  obtain ⟨hInstsReady, hInstsEmpty⟩ := lossy_default_empty hInsts
-  obtain ⟨⟨hEqual0Ready, hEqual0Empty⟩, ⟨hEqual1Ready, hEqual1Empty⟩⟩ := array2_default_tables hEqual
-  obtain ⟨⟨hUnequal0Ready, hUnequal0Empty⟩, ⟨hUnequal1Ready, hUnequal1Empty⟩⟩ := array2_default_tables hUnequal
-  obtain ⟨⟨hIncongruent0Ready, hIncongruent0Empty⟩, ⟨hIncongruent1Ready, hIncongruent1Empty⟩⟩ := array2_default_tables hIncongruent
-  have hinit := store_init_spec
-    ⟨TableClearable.default hImported, hFrameIdsReady, TableClearable.default hSparseKeys,
-     TableClearable.default hCompleteEnvs, TableClearable.default hList1, TableClearable.default hList2, hNeusReady,
-     TableClearable.default hHeads, TableClearable.default hVars, hInstsReady,
-     TableClearable.default hSorts, hExtendedReady, TableClearable.default hSubstIds,
-     TableClearable.default hSubstLevels, TableClearable.default hSubstLists, TableClearable.default hEval,
-     TableClearable.default hConsts, TableClearable.default hConstInfer,
-     TableClearable.default hConstLists, TableClearable.default hConstSubstLists,
-     TableClearable.default hInfer, TableClearable.default hChecked, hEqual0Ready, hEqual1Ready,
-     hUnequal0Ready, hUnequal1Ready, hIncongruent0Ready, hIncongruent1Ready, by simp [hdefVec hVals],
-     by simp [hdefVec hEnvs], by simp [hdefVec hLists], by simp [hdefVec hSubsts],
-     fun hs => (hs (hdefVec hSpines)).elim⟩
-    ⟨hdefHm hLevelEqs, table_default_empty hImported, hFrameIdsEmpty, hdefHm hExactVars,
-     hdefHm hSparseEnvs, table_default_empty hSparseKeys, table_default_empty hCompleteEnvs, rfl,
-     table_default_empty hList1, table_default_empty hList2, hdefHm hNatIds, hNeusEmpty, table_default_empty hHeads,
-     table_default_empty hVars, hInstsEmpty, table_default_empty hSorts, rfl, hExtendedEmpty,
-     table_default_empty hSubstIds, hdefHm hLocalIds, rfl, hdefHm hLiterals,
-     table_default_empty hSubstLevels, table_default_empty hSubstLists, table_default_empty hEval,
-     table_default_empty hConsts, table_default_empty hConstInfer, table_default_empty hConstLists,
-     table_default_empty hConstSubstLists, hdefHm hConstTypes, hdefHm hUnfolded, hdefHm hRules,
-     table_default_empty hInfer, hdefHm hTypes, table_default_empty hChecked, hdefHm hProps,
-     hdefVec hClosed, hEqual0Empty, hEqual1Empty, hUnequal0Empty, hUnequal1Empty, hIncongruent0Empty,
-     hIncongruent1Empty, hdefHm hScopes, rfl⟩
-    (hdefVec hVals) (hdefVec hSpines) (hdefVec hSpineArgs) (hdefVec hEnvs) (hdefVec hFrameValues)
-    (hdefVec hLists) (hdefVec hNats) (hdefVec hSubsts) (hdefVec hLocals) (hdefHm hListIds) h
-  exact ⟨hinit.1, hinit.2.1 ▸ hdefHm hSignatures, hinit.2.2.1 ▸ hdefHm hNative, hinit.2.2.2⟩
+  obtain ⟨p1, h⟩ := store_default_part1 h
+  obtain ⟨p2, native, signatures, hNativeE, hSignaturesE, h⟩ := store_default_part2 h
+  have hinit := store_preInit_init p1 p2 (lastScope := (alloc.vec.Vec.new _, false, false, 0#u32)) rfl h
+  exact ⟨hinit.1, hinit.2.1 ▸ hSignaturesE, hinit.2.2.1 ▸ hNativeE, hinit.2.2.2⟩
 
-/-- `nbe.Store.clear` on a clearable store re-establishes `StorePostInit` while preserving
-`signatures`, `native`, and `generation` verbatim (generation-scoped cache retention). -/
-theorem store_clear_spec {s s' : nbe.Store} (hcl : StoreClearable s)
-    (h : nbe.Store.clear s = ok s') :
-    StorePostInit s' ∧
-    s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
-  unfold nbe.Store.clear at h
-  obtain ⟨u, _, h⟩ := bind_eq_ok h
+private theorem store_clear_part1 {s s' : nbe.Store} (hcl : StoreClearable s)
+    {k : term.Universes →
+      std.collections.hash.map.HashMap (U32 × U32) Bool rustc_hash.FxBuildHasher alloc.alloc.Global →
+      table.Table U32 → alloc.vec.Vec nbe.Slot → alloc.vec.Vec nbe.Spine → alloc.vec.Vec nbe.V →
+      alloc.vec.Vec nbe.EnvNode → alloc.vec.Vec nbe.V → nbe.env_index.IdIndex nbe.EnvId →
+      nbe.PrunedCache →
+      std.collections.hash.map.HashMap U32 (alloc.vec.Vec U32) rustc_hash.FxBuildHasher alloc.alloc.Global →
+      std.collections.hash.map.HashMap (U32 × alloc.vec.Vec (U32 × nbe.V)) nbe.EnvId rustc_hash.FxBuildHasher alloc.alloc.Global →
+      table.Table nbe.EnvId → table.Table Unit → alloc.vec.Vec (Slice U32) → table.Table nbe.List → table.Table nbe.List →
+      std.collections.hash.map.HashMap (Slice U32) nbe.List rustc_hash.FxBuildHasher alloc.alloc.Global →
+      alloc.vec.Vec (alloc.sync.Arc num_bigint.biguint.BigUint) →
+      std.collections.hash.map.HashMap (alloc.sync.Arc num_bigint.biguint.BigUint) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global →
+      alloc.vec.Vec nbe.Subst → alloc.vec.Vec nbe.LocalInfo → nbe.env_index.IdIndex nbe.V →
+      table.Table nbe.V → table.Table nbe.V → table.Lossy 16#u32 → table.Table nbe.V →
+      Result nbe.Store}
+    (h : (do
+      let u ← term.Universes.Insts.CoreDefaultDefault.default
+      let level_eqs ← std.collections.hash.map.HashMap.clear s.level_eqs
+      let imported ← table.Table.clear core.marker.CopyU32 core.default.DefaultU32 s.imported
+      let vals ← alloc.vec.Vec.clear alloc.alloc.Global s.vals
+      let spines ← alloc.vec.Vec.clear alloc.alloc.Global s.spines
+      let spine_args ← alloc.vec.Vec.clear alloc.alloc.Global s.spine_args
+      let envs ← alloc.vec.Vec.clear alloc.alloc.Global s.envs
+      let frame_values ← alloc.vec.Vec.clear alloc.alloc.Global s.frame_values
+      let frame_ids ← nbe.env_index.IdIndex.clear nbe.EnvId.Insts.Leap_kernelNbeEnv_indexNonZeroId s.frame_ids
+      let pruned_cache ← nbe.PrunedCache.clear s.pruned_cache
+      let exact_vars ← std.collections.hash.map.HashMap.clear s.exact_vars
+      let sparse_envs ← std.collections.hash.map.HashMap.clear s.sparse_envs
+      let sparse_keys ← table.Table.clear nbe.EnvId.Insts.CoreMarkerCopy nbe.EnvId.Insts.CoreDefaultDefault s.sparse_keys
+      let complete_envs ← table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault s.complete_envs
+      let lists ← alloc.vec.Vec.clear alloc.alloc.Global s.lists
+      let list1 ← table.Table.clear nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault s.list1
+      let list2 ← table.Table.clear nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault s.list2
+      let list_ids ← std.collections.hash.map.HashMap.clear s.list_ids
+      let nats ← alloc.vec.Vec.clear alloc.alloc.Global s.nats
+      let nat_ids ← std.collections.hash.map.HashMap.clear s.nat_ids
+      let substs ← alloc.vec.Vec.clear alloc.alloc.Global s.substs
+      let locals ← alloc.vec.Vec.clear alloc.alloc.Global s.locals
+      let neus ← nbe.env_index.IdIndex.clear nbe.V.Insts.Leap_kernelNbeEnv_indexNonZeroId s.neus
+      let heads ← table.Table.clear nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault s.heads
+      let vars ← table.Table.clear nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault s.vars
+      let insts ← table.Lossy.clear s.insts
+      let sorts ← table.Table.clear nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault s.sorts
+      k u level_eqs imported vals spines spine_args envs frame_values frame_ids pruned_cache
+        exact_vars sparse_envs sparse_keys complete_envs lists list1 list2 list_ids
+        nats nat_ids substs locals neus heads vars insts sorts) = ok s') :
+    ∃ p : StorePreInit1,
+      k p.u p.level_eqs p.imported p.vals p.spines p.spine_args p.envs p.frame_values p.frame_ids p.pruned_cache
+        p.exact_vars p.sparse_envs p.sparse_keys p.complete_envs p.lists p.list1 p.list2 p.list_ids
+        p.nats p.nat_ids p.substs p.locals p.neus p.heads p.vars p.insts p.sorts = ok s' := by
+  obtain ⟨u, hU, h⟩ := bind_eq_ok h
   obtain ⟨level_eqs, hlevel_eqs, h⟩ := bind_eq_ok h
   obtain ⟨imported, himported, h⟩ := bind_eq_ok h
   obtain ⟨vals, hvals, h⟩ := bind_eq_ok h
@@ -391,7 +907,7 @@ theorem store_clear_spec {s s' : nbe.Store} (hcl : StoreClearable s)
   obtain ⟨envs, henvs, h⟩ := bind_eq_ok h
   obtain ⟨frame_values, hframe_values, h⟩ := bind_eq_ok h
   obtain ⟨frame_ids, hframe_ids, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨pruned_cache, _, h⟩ := bind_eq_ok h
   obtain ⟨exact_vars, hexact_vars, h⟩ := bind_eq_ok h
   obtain ⟨sparse_envs, hsparse_envs, h⟩ := bind_eq_ok h
   obtain ⟨sparse_keys, hsparse_keys, h⟩ := bind_eq_ok h
@@ -409,6 +925,91 @@ theorem store_clear_spec {s s' : nbe.Store} (hcl : StoreClearable s)
   obtain ⟨vars, hvars, h⟩ := bind_eq_ok h
   obtain ⟨insts, hinsts, h⟩ := bind_eq_ok h
   obtain ⟨sorts, hsorts, h⟩ := bind_eq_ok h
+  obtain ⟨hfiR, hfiE⟩ := id_index_clear_empty envIdCodec hcl.frame_ids hframe_ids
+  obtain ⟨hneuR, hneuE⟩ := id_index_clear_empty vCodec hcl.neus hneus
+  obtain ⟨hinstR, hinstE⟩ := lossy_clear_empty hcl.insts hinsts
+  exact ⟨⟨u, level_eqs, imported, vals, spines, spine_args, envs, frame_values, frame_ids, pruned_cache,
+    exact_vars, sparse_envs, sparse_keys, complete_envs, lists, list1, list2, list_ids,
+    nats, nat_ids, substs, locals, neus, heads, vars, insts, sorts,
+    universes_default_uFlat hU, hashmap_clear_entries hlevel_eqs,
+    hcl.imported.clear himported, table_clear_empty hcl.imported himported,
+    vec_clear_val hvals, vec_clear_val hspines, vec_clear_val hspine_args,
+    vec_clear_val henvs, vec_clear_val hframe_values,
+    hfiR, hfiE,
+    hashmap_clear_entries hexact_vars, hashmap_clear_entries hsparse_envs,
+    hcl.sparse_keys.clear hsparse_keys, table_clear_empty hcl.sparse_keys hsparse_keys,
+    hcl.complete_envs.clear hcomplete_envs, table_clear_empty hcl.complete_envs hcomplete_envs,
+    vec_clear_val hlists,
+    hcl.list1.clear hlist1, table_clear_empty hcl.list1 hlist1,
+    hcl.list2.clear hlist2, table_clear_empty hcl.list2 hlist2,
+    hashmap_clear_entries hlist_ids, vec_clear_val hnats, hashmap_clear_entries hnat_ids,
+    vec_clear_val hsubsts, vec_clear_val hlocals,
+    hneuR, hneuE,
+    hcl.heads.clear hheads, table_clear_empty hcl.heads hheads,
+    hcl.vars.clear hvars, table_clear_empty hcl.vars hvars,
+    hinstR, hinstE,
+    hcl.sorts.clear hsorts, table_clear_empty hcl.sorts hsorts⟩, h⟩
+
+private theorem store_clear_part2 {s s' : nbe.Store} (hcl : StoreClearable s) (p1 : StorePreInit1)
+    (h : (do
+      let extended ← nbe.env_index.IdIndex.clear nbe.EnvId.Insts.Leap_kernelNbeEnv_indexNonZeroId s.extended
+      let subst_ids ← table.Table.clear core.marker.CopyU32 core.default.DefaultU32 s.subst_ids
+      let local_ids ← std.collections.hash.map.HashMap.clear s.local_ids
+      let literals ← std.collections.hash.map.HashMap.clear s.literals
+      let subst_levels ← table.Table.clear core.marker.CopyU32 core.default.DefaultU32 s.subst_levels
+      let subst_lists ← table.Table.clear nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault s.subst_lists
+      let eval ← table.Table.clear nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault s.eval
+      let consts ← table.Table.clear nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault s.consts
+      let const_infer ← table.Table.clear (BuiltinCopy (nbe.V × nbe.List × U32))
+        (TupleVUT.Insts.CoreDefaultDefault nbe.V.Insts.CoreDefaultDefault nbe.List.Insts.CoreDefaultDefault core.default.DefaultU32)
+        s.const_infer
+      let const_lists ← table.Table.clear nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault s.const_lists
+      let const_subst_lists ← table.Table.clear nbe.List.Insts.CoreMarkerCopy nbe.List.Insts.CoreDefaultDefault s.const_subst_lists
+      let const_types ← std.collections.hash.map.HashMap.clear s.const_types
+      let unfolded ← std.collections.hash.map.HashMap.clear s.unfolded
+      let rules ← std.collections.hash.map.HashMap.clear s.rules
+      let infer ← table.Table.clear (BuiltinCopy (nbe.V × U32))
+        (Pair.Insts.CoreDefaultDefault nbe.V.Insts.CoreDefaultDefault core.default.DefaultU32) s.infer
+      let types ← std.collections.hash.map.HashMap.clear s.types
+      let checked ← table.Table.clear nbe.V.Insts.CoreMarkerCopy nbe.V.Insts.CoreDefaultDefault s.checked
+      let props ← std.collections.hash.map.HashMap.clear s.props
+      let closed ← alloc.vec.Vec.clear alloc.alloc.Global s.closed
+      let (t, index_mut_back) ← Array.index_mut_usize s.equal 0#usize
+      let t1 ← table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault t
+      let equal := index_mut_back t1
+      let (t2, index_mut_back1) ← Array.index_mut_usize equal 1#usize
+      let t3 ← table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault t2
+      let (t4, index_mut_back2) ← Array.index_mut_usize s.unequal 0#usize
+      let t5 ← table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault t4
+      let unequal := index_mut_back2 t5
+      let (t6, index_mut_back3) ← Array.index_mut_usize unequal 1#usize
+      let t7 ← table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault t6
+      let (t8, index_mut_back4) ← Array.index_mut_usize s.incongruent 0#usize
+      let t9 ← table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault t8
+      let incongruent := index_mut_back4 t9
+      let (t10, index_mut_back5) ← Array.index_mut_usize incongruent 1#usize
+      let t11 ← table.Table.clear (BuiltinCopy Unit) Tuple.Insts.CoreDefaultDefault t10
+      let scopes ← std.collections.hash.map.HashMap.clear s.scopes
+      let (v, b, b1, _) := s.last_scope
+      let equal1 := index_mut_back1 t3
+      let unequal1 := index_mut_back3 t7
+      let incongruent1 := index_mut_back5 t11
+      nbe.Store.init
+        { s with
+          u := p1.u, level_eqs := p1.level_eqs, imported := p1.imported, vals := p1.vals,
+          spines := p1.spines, spine_args := p1.spine_args, envs := p1.envs,
+          frame_values := p1.frame_values, frame_ids := p1.frame_ids, pruned_cache := p1.pruned_cache,
+          exact_vars := p1.exact_vars, sparse_envs := p1.sparse_envs, sparse_keys := p1.sparse_keys,
+          complete_envs := p1.complete_envs, sparse_bytes := 0#usize, lists := p1.lists,
+          lists_bytes := 0#usize, list1 := p1.list1, list2 := p1.list2, list_ids := p1.list_ids,
+          nats := p1.nats, nat_ids := p1.nat_ids, substs := p1.substs, locals := p1.locals,
+          neus := p1.neus, heads := p1.heads, vars := p1.vars, insts := p1.insts, sorts := p1.sorts,
+          prop_val := nbe.UNUSED, extended, subst_ids, local_ids, context := 0#u32, literals,
+          subst_levels, subst_lists, eval, consts, const_infer, const_lists, const_subst_lists,
+          const_types, unfolded, rules, infer, types, checked, props, closed, equal := equal1,
+          unequal := unequal1, incongruent := incongruent1, scopes, last_scope := (v, b, b1, 0#u32) }) = ok s') :
+    StorePostInit s' ∧
+    s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
   obtain ⟨extended, hextended, h⟩ := bind_eq_ok h
   obtain ⟨subst_ids, hsubst_ids, h⟩ := bind_eq_ok h
   obtain ⟨local_ids, hlocal_ids, h⟩ := bind_eq_ok h
@@ -444,61 +1045,44 @@ theorem store_clear_spec {s s' : nbe.Store} (hcl : StoreClearable s)
   rcases hls : s.last_scope with ⟨ls_v, ls_b, ls_b1, ls_id⟩
   rw [hls] at h
   dsimp only at h
-  have hclVec : ∀ {α : Type} {x y : alloc.vec.Vec α},
-      alloc.vec.Vec.clear alloc.alloc.Global x = ok y → y.val = [] := by
-    intro α x y hxy
-    unfold alloc.vec.Vec.clear at hxy
-    cases Result.ok_injective hxy
-    simp [alloc.vec.Vec.new]
-  have hclHm : ∀ {K V S A : Type} {x y : std.collections.hash.map.HashMap K V S A},
-      std.collections.hash.map.HashMap.clear x = ok y → y.contents.entries = [] := by
-    intro K V S A x y hxy
-    unfold std.collections.hash.map.HashMap.clear at hxy
-    cases Result.ok_injective hxy
-    rfl
-  obtain ⟨hfiR, hfiE⟩ := id_index_clear_empty envIdCodec hcl.frame_ids hframe_ids
   obtain ⟨hextR, hextE⟩ := id_index_clear_empty envIdCodec hcl.extended hextended
-  obtain ⟨hneuR, hneuE⟩ := id_index_clear_empty vCodec hcl.neus hneus
-  obtain ⟨hinstR, hinstE⟩ := lossy_clear_empty hcl.insts hinsts
-  obtain ⟨⟨he0R, he0E⟩, ⟨he1R, he1E⟩⟩ :=
-    array2_clear_tables hcl.equal0 hcl.equal1 hme0 hce0 hme1 hce1 rfl
-  obtain ⟨⟨hu0R, hu0E⟩, ⟨hu1R, hu1E⟩⟩ :=
-    array2_clear_tables hcl.unequal0 hcl.unequal1 hmu0 hcu0 hmu1 hcu1 rfl
-  obtain ⟨⟨hi0R, hi0E⟩, ⟨hi1R, hi1E⟩⟩ :=
-    array2_clear_tables hcl.incongruent0 hcl.incongruent1 hmi0 hci0 hmi1 hci1 rfl
-  have hres := store_init_spec
-    ⟨hcl.imported.clear himported, hfiR, hcl.sparse_keys.clear hsparse_keys,
-     hcl.complete_envs.clear hcomplete_envs, hcl.list1.clear hlist1, hcl.list2.clear hlist2,
-     hneuR, hcl.heads.clear hheads, hcl.vars.clear hvars, hinstR,
-     hcl.sorts.clear hsorts, hextR, hcl.subst_ids.clear hsubst_ids,
-     hcl.subst_levels.clear hsubst_levels, hcl.subst_lists.clear hsubst_lists,
-     hcl.eval.clear heval, hcl.consts.clear hconsts, hcl.const_infer.clear hconst_infer,
-     hcl.const_lists.clear hconst_lists, hcl.const_subst_lists.clear hconst_subst_lists,
-     hcl.infer.clear hinfer, hcl.checked.clear hchecked,
-     he0R, he1R, hu0R, hu1R, hi0R, hi1R,
-     by simp [hclVec hvals], by simp [hclVec henvs], by simp [hclVec hlists],
-     by simp [hclVec hsubsts], fun h => (h (hclVec hspines)).elim⟩
-    ⟨hclHm hlevel_eqs, table_clear_empty hcl.imported himported, hfiE,
-     hclHm hexact_vars, hclHm hsparse_envs,
-     table_clear_empty hcl.sparse_keys hsparse_keys,
-     table_clear_empty hcl.complete_envs hcomplete_envs, rfl,
-     table_clear_empty hcl.list1 hlist1, table_clear_empty hcl.list2 hlist2,
-     hclHm hnat_ids, hneuE, table_clear_empty hcl.heads hheads,
-     table_clear_empty hcl.vars hvars, hinstE, table_clear_empty hcl.sorts hsorts,
-     rfl, hextE, table_clear_empty hcl.subst_ids hsubst_ids, hclHm hlocal_ids, rfl,
-     hclHm hliterals, table_clear_empty hcl.subst_levels hsubst_levels,
-     table_clear_empty hcl.subst_lists hsubst_lists,
-     table_clear_empty hcl.eval heval, table_clear_empty hcl.consts hconsts,
-     table_clear_empty hcl.const_infer hconst_infer,
-     table_clear_empty hcl.const_lists hconst_lists,
-     table_clear_empty hcl.const_subst_lists hconst_subst_lists,
-     hclHm hconst_types, hclHm hunfolded, hclHm hrules,
-     table_clear_empty hcl.infer hinfer, hclHm htypes,
-     table_clear_empty hcl.checked hchecked, hclHm hprops,
-     hclVec hclosed, he0E, he1E, hu0E, hu1E, hi0E, hi1E, hclHm hscopes, rfl⟩
-    (hclVec hvals) (hclVec hspines) (hclVec hspine_args) (hclVec henvs) (hclVec hframe_values)
-    (hclVec hlists) (hclVec hnats) (hclVec hsubsts) (hclVec hlocals) (hclHm hlist_ids) h
-  exact hres
+  obtain ⟨⟨he0R, he0E⟩, ⟨he1R, he1E⟩⟩ := array2_clear_tables hcl.equal0 hcl.equal1 hme0 hce0 hme1 hce1 rfl
+  obtain ⟨⟨hu0R, hu0E⟩, ⟨hu1R, hu1E⟩⟩ := array2_clear_tables hcl.unequal0 hcl.unequal1 hmu0 hcu0 hmu1 hcu1 rfl
+  obtain ⟨⟨hi0R, hi0E⟩, ⟨hi1R, hi1E⟩⟩ := array2_clear_tables hcl.incongruent0 hcl.incongruent1 hmi0 hci0 hmi1 hci1 rfl
+  let p2 : StorePreInit2 :=
+    ⟨extended, subst_ids, local_ids, literals, subst_levels, subst_lists, eval, consts, const_infer,
+     const_lists, const_subst_lists, const_types, unfolded, rules, infer, types, checked, props,
+     closed, be1 te1', bu1 tu1', bi1 ti1', scopes,
+     hextR, hextE,
+     hcl.subst_ids.clear hsubst_ids, table_clear_empty hcl.subst_ids hsubst_ids,
+     hashmap_clear_entries hlocal_ids, hashmap_clear_entries hliterals,
+     hcl.subst_levels.clear hsubst_levels, table_clear_empty hcl.subst_levels hsubst_levels,
+     hcl.subst_lists.clear hsubst_lists, table_clear_empty hcl.subst_lists hsubst_lists,
+     hcl.eval.clear heval, table_clear_empty hcl.eval heval,
+     hcl.consts.clear hconsts, table_clear_empty hcl.consts hconsts,
+     hcl.const_infer.clear hconst_infer, table_clear_empty hcl.const_infer hconst_infer,
+     hcl.const_lists.clear hconst_lists, table_clear_empty hcl.const_lists hconst_lists,
+     hcl.const_subst_lists.clear hconst_subst_lists, table_clear_empty hcl.const_subst_lists hconst_subst_lists,
+     hashmap_clear_entries hconst_types, hashmap_clear_entries hunfolded, hashmap_clear_entries hrules,
+     hcl.infer.clear hinfer, table_clear_empty hcl.infer hinfer,
+     hashmap_clear_entries htypes,
+     hcl.checked.clear hchecked, table_clear_empty hcl.checked hchecked,
+     hashmap_clear_entries hprops, vec_clear_val hclosed,
+     he0R, he0E, he1R, he1E, hu0R, hu0E, hu1R, hu1E, hi0R, hi0E, hi1R, hi1E,
+     hashmap_clear_entries hscopes⟩
+  exact store_preInit_init p1 p2 (lastScope := (ls_v, ls_b, ls_b1, 0#u32)) rfl
+    (native := s.native) (signatures := s.signatures) (generation := s.generation)
+    (verdictKnown := s.verdict_known) h
+
+/-- `nbe.Store.clear` on a clearable store re-establishes `StorePostInit` while preserving
+`signatures`, `native`, and `generation` verbatim (generation-scoped cache retention). -/
+theorem store_clear_spec {s s' : nbe.Store} (hcl : StoreClearable s)
+    (h : nbe.Store.clear s = ok s') :
+    StorePostInit s' ∧
+    s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
+  unfold nbe.Store.clear at h
+  obtain ⟨p1, h⟩ := store_clear_part1 hcl h
+  exact store_clear_part2 hcl p1 h
 
 private theorem option_name_eq (x y : Option U32) :
     core.option.Option.Insts.CoreCmpPartialEqOption.eq core.cmp.PartialEqU32 x y =
@@ -622,6 +1206,5 @@ theorem store_new_local_context_spec {s s' : nbe.Store} (hcl : StoreClearable s)
     fun _ _ hx => hx, fun _ _ hx => hx, fun _ _ hx => hx, fun _ _ hx => hx,
     fun _ _ hx => hx, fun _ _ hx => hx⟩
 
-#print axioms store_new_local_context_spec
 
 end Layered.Nbe

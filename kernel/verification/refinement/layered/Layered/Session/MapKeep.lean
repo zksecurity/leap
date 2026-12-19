@@ -13,7 +13,7 @@ open Aeneas Aeneas.Std Result Kernel KernelModel Leap.Refinement.Fixpoint Layere
 
 namespace Layered.Session
 
-theorem make_max_flat (hArc : ArcGetMutLaw) {a a' : verified_arena.Arena level_ast.Univ}
+theorem make_max_flat {a a' : verified_arena.Arena level_ast.Univ}
     {m m' : verified_interner.Interner level_ast.Univ U32} {x y : U32} {o : Option U32}
     (h : verified_level_store.make_max a m x y = Result.ok (o, a', m')) : m'.base.flat = m.base.flat := by
   unfold verified_level_store.make_max at h
@@ -23,9 +23,9 @@ theorem make_max_flat (hArc : ArcGetMutLaw) {a a' : verified_arena.Arena level_a
   · cases Result.ok_injective h; rfl
   split at h
   · cases Result.ok_injective h; rfl
-  exact level_store_intern_flat hArc h
+  exact level_store_intern_flat h
 
-theorem make_imax_flat (hArc : ArcGetMutLaw) {a a' : verified_arena.Arena level_ast.Univ}
+theorem make_imax_flat {a a' : verified_arena.Arena level_ast.Univ}
     {m m' : verified_interner.Interner level_ast.Univ U32} {x y : U32} {o : Option U32}
     (h : verified_level_store.make_imax a m x y = Result.ok (o, a', m')) : m'.base.flat = m.base.flat := by
   unfold verified_level_store.make_imax at h
@@ -37,10 +37,10 @@ theorem make_imax_flat (hArc : ArcGetMutLaw) {a a' : verified_arena.Arena level_
   · cases Result.ok_injective h; rfl
   obtain ⟨b, _, h⟩ := bind_eq_ok h
   split at h
-  · exact make_max_flat hArc h
-  · exact level_store_intern_flat hArc h
+  · exact make_max_flat h
+  · exact level_store_intern_flat h
 
-theorem substitute_flat (hArc : ArcGetMutLaw) (params args : Slice U32) :
+theorem substitute_flat (params args : Slice U32) :
     ∀ (source : verified_arena.Arena level_ast.Univ) (hints : verified_interner.Interner level_ast.Univ U32)
       (index : U32) out, verified_level_subst.substitute source hints index params args = Result.ok out →
       out.2.2.base.flat = hints.base.flat := by
@@ -66,7 +66,7 @@ theorem substitute_flat (hArc : ArcGetMutLaw) (params args : Slice U32) :
       | some a =>
         obtain ⟨⟨res, s2, h2⟩, hint, hs⟩ := bind_eq_ok hs
         cases Result.ok_injective hs
-        exact (level_store_intern_flat hArc hint).trans (ih _ _ _ _ hsub)
+        exact (level_store_intern_flat hint).trans (ih _ _ _ _ hsub)
     | Max l r => cases Result.ok_injective hs
     | IMax l r => cases Result.ok_injective hs
   cases s with
@@ -86,10 +86,10 @@ theorem substitute_flat (hArc : ArcGetMutLaw) (params args : Slice U32) :
       | none => cases Result.ok_injective h; exact e
       | some b =>
         split at h
-        · exact (make_max_flat hArc h).trans e
-        · exact (make_imax_flat hArc h).trans e
+        · exact (make_max_flat h).trans e
+        · exact (make_imax_flat h).trans e
 
-theorem terms_subst_level_mapKeep (hArc : ArcGetMutLaw) {t t' : term.Terms} {l i : U32} {ps us : Slice U32}
+theorem terms_subst_level_mapKeep {t t' : term.Terms} {l i : U32} {ps us : Slice U32}
     (h : term.Terms.subst_level t l ps us = Result.ok (i, t')) : MapKeep t t' := by
   unfold term.Terms.subst_level at h
   obtain ⟨⟨i0, u⟩, hu, h⟩ := bind_eq_ok h
@@ -100,11 +100,11 @@ theorem terms_subst_level_mapKeep (hArc : ArcGetMutLaw) {t t' : term.Terms} {l i
   · obtain ⟨⟨o, a, m⟩, hsub, hu⟩ := bind_eq_ok hu
     obtain ⟨i1, -, hu⟩ := bind_eq_ok hu
     cases Result.ok_injective hu
-    exact substitute_flat hArc ps us _ _ _ _ hsub
+    exact substitute_flat ps us _ _ _ _ hsub
   · obtain ⟨_, _, hu⟩ := bind_eq_ok hu
     simp at hu
 
-theorem subst_levels_loop_mapKeep (hArc : ArcGetMutLaw) (ps us : Slice U32) :
+theorem subst_levels_loop_mapKeep (ps us : Slice U32) :
     ∀ (iter : core.slice.iter.Iter U32) (t : term.Terms) (out : alloc.vec.Vec U32) res,
       term.Terms.instantiate_levels.subst_levels_loop ps us iter t out = Result.ok res → MapKeep t res.1 := by
   partial_induct term.Terms.instantiate_levels.subst_levels_loop
@@ -115,9 +115,9 @@ theorem subst_levels_loop_mapKeep (hArc : ArcGetMutLaw) (ps us : Slice U32) :
   | some l =>
     obtain ⟨⟨i, t1⟩, hs, h⟩ := bind_eq_ok h
     obtain ⟨out1, -, h⟩ := bind_eq_ok h
-    exact (terms_subst_level_mapKeep hArc hs).trans (ih _ _ _ _ h)
+    exact (terms_subst_level_mapKeep hs).trans (ih _ _ _ _ h)
 
-theorem subst_levels_mapKeep (hArc : ArcGetMutLaw) {t t' : term.Terms} {ls ps us : Slice U32}
+theorem subst_levels_mapKeep {t t' : term.Terms} {ls ps us : Slice U32}
     {ua : expr_ast.universe_args.UniverseArgs}
     (h : term.Terms.instantiate_levels.subst_levels t ls ps us = Result.ok (ua, t')) : MapKeep t t' := by
   unfold term.Terms.instantiate_levels.subst_levels at h
@@ -125,9 +125,9 @@ theorem subst_levels_mapKeep (hArc : ArcGetMutLaw) {t t' : term.Terms} {ls ps us
   obtain ⟨⟨t1, out1⟩, hl, h⟩ := bind_eq_ok h
   obtain ⟨ua1, -, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  exact subst_levels_loop_mapKeep hArc ps us _ _ _ _ hl
+  exact subst_levels_loop_mapKeep ps us _ _ _ _ hl
 
-theorem instantiate_go_mapKeep (hArc : ArcGetMutLaw) (ps us : Slice U32) :
+theorem instantiate_go_mapKeep (ps us : Slice U32) :
     ∀ (t : term.Terms) (e : U32) (cache : std.collections.hash.map.HashMap U32 U32 rustc_hash.FxBuildHasher
       alloc.alloc.Global) out,
       term.Terms.instantiate_levels.go t e ps us cache = Result.ok out → MapKeep t out.2.1 := by
@@ -160,7 +160,7 @@ theorem instantiate_go_mapKeep (hArc : ArcGetMutLaw) (ps us : Slice U32) :
           | «Sort» l =>
             obtain ⟨⟨i, t1⟩, hsl, hstep⟩ := bind_eq_ok hstep
             cases Result.ok_injective hstep
-            exact terms_subst_level_mapKeep hArc hsl
+            exact terms_subst_level_mapKeep hsl
           | Const c empty =>
             obtain ⟨⟨t1, ls⟩, hsel, hstep⟩ := bind_eq_ok hstep
             cases Result.ok_injective hstep
@@ -173,7 +173,7 @@ theorem instantiate_go_mapKeep (hArc : ArcGetMutLaw) (ps us : Slice U32) :
               obtain ⟨s4, -, hsel⟩ := bind_eq_ok hsel
               obtain ⟨⟨ls1, t3⟩, hsls, hsel⟩ := bind_eq_ok hsel
               cases Result.ok_injective hsel
-              exact subst_levels_mapKeep hArc hsls
+              exact subst_levels_mapKeep hsls
           | App a b1 =>
             obtain ⟨⟨i, t1, c1⟩, h1, hstep⟩ := bind_eq_ok hstep
             obtain ⟨⟨i1, t3, c2⟩, h2, hstep⟩ := bind_eq_ok hstep
@@ -212,13 +212,13 @@ theorem instantiate_go_mapKeep (hArc : ArcGetMutLaw) (ps us : Slice U32) :
           exact hmid.trans (terms_node_mapKeep hnode)
   · cases Result.ok_injective h; exact .refl _
 
-theorem instantiate_levels_mapKeep (hArc : ArcGetMutLaw) {t t' : term.Terms} {e r : U32} {ps us : Slice U32}
+theorem instantiate_levels_mapKeep {t t' : term.Terms} {e r : U32} {ps us : Slice U32}
     (h : term.Terms.instantiate_levels t e ps us = Result.ok (r, t')) : MapKeep t t' := by
   unfold term.Terms.instantiate_levels at h
   unwind h
   all_goals first
     | (obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h); exact .refl _)
     | (obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-       exact instantiate_go_mapKeep hArc ps us _ _ _ _ ‹_›)
+       exact instantiate_go_mapKeep ps us _ _ _ _ ‹_›)
 
 end Layered.Session

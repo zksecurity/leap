@@ -1,10 +1,10 @@
 import Layered.Nbe.Sound.BinderAndFullRules
 
 /-!
-# Item 4 Batch 2 Group B: Flat Spines & Bidirectional `checkValue`
+# Group B: Flat Spines & Bidirectional `checkValue`
 
-Proves per-rule `SoundnessMotive` preservation theorems against the signed-off `Judgments.lean`
-and `Motives.lean` (D1, D2, M1–M3):
+Proves per-rule `SoundnessMotive` preservation theorems against `Judgments.lean`
+and `Motives.lean`:
 - `sound_neutralApp` (`Derives.neutralApp` → `MotiveApply`, flat spine via `applyArgs`)
 - `sound_spinesProof` (`Derives.spinesProof` → `MotiveSpines`, proof irrelevance on `applyArgs`)
 - `sound_spinesAbsent` (`Derives.spinesAbsent` → `MotiveSpines`, `LamsTo`/`PisTo`/`Avoids` + `Defeq.delta`)
@@ -16,8 +16,9 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Kernel Metalean
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele denoteCoord litC litN litL litS
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
    StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
+open Leap.SessionTheory (CtxEquiv SubstEquiv ctxEquiv_toRight ctxEquiv_toLeft substEquiv_symm substEquiv_lift substEquiv_extend canonicalProjTerm_typing_inv)
 
 namespace Layered.Nbe.Sound
 
@@ -112,55 +113,13 @@ theorem denoteCoord_length_unique {ζ : Sigs} {E : Env ζ}
     cases us₁ with | nil => cases h1 | cons _ r1 => cases r1 with | cons _ _ => cases h1 | nil =>
     cases us₂ with | nil => cases h2 | cons _ r2 => cases r2 with | cons _ _ => cases h2 | nil => rfl
 
-/-- Helper: extract parameter typing and major-premise typing from a typed `canonicalProjTerm`. -/
-theorem canonicalProjTerm_typing_inv {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
-    {Γ : Metalean.Ctx ζ ℓ 0 n} {ι : IndSig}
-    {η : Head ζ (.inductive ι)} {ηU : Head ζ (.inductive Metalean.Checker.Value.PUnit.sig)}
-    {s : Fin ι.nsorts} {c : Fin (ι.nctors s)} {hi : IsEmpty (Fin (ι.nindices s))}
-    {ls : Fin ι.nlevels → Level ℓ} {v : Level ℓ}
-    {ps : Fin ι.nparams → Expr ζ ℓ n}
-    {fieldIdx : Fin (ι.ctors s c).nfields ⊕ Fin (ι.ctors s c).nrecFields}
-    {maj T : Expr ζ ℓ n}
-    (hE : EnvWF E)
-    (ht : E[Γ] ⊢ Metalean.Checker.Value.canonicalProjTerm E η ηU s c hi ls v ps fieldIdx maj : T) :
-    (∀ p, E[Γ] ⊢ ps p : (E.get η).block.paramType ls ps p) ∧
-    (E[Γ] ⊢ maj : .ind η s ls ps hi.elim) := by
-  unfold Metalean.Checker.Value.canonicalProjTerm Metalean.Checker.Value.derivedProjTerm at ht
-  obtain ⟨ps₁, _, _, is₁, maj₁, _, hps, _, _, _, hmaj, _, _⟩ := Defeq.recr_inv ht
-  have hps_r : ∀ p, E[Γ] ⊢ ps p : (E.get η).block.paramType ls ps p := by
-    intro p
-    have hpe := (hps p).right
-    have hptEq := (hE.inductiveWF η).paramType_congr p hps
-    exact hptEq.conv hpe
-  have hindEq : E[Γ] ⊢ .ind η s ls ps₁ is₁ ≡ .ind η s ls ps hi.elim :
-      .sort (E.get η).block.level{ls} :=
-    Defeq.indDF hps (fun i => hi.elim i)
-  have hmaj_r : E[Γ] ⊢ maj : .ind η s ls ps hi.elim := by
-    have hsortEq : (E.get η).block.sortType η (.inl s) ls ps₁ is₁ = .ind η s ls ps₁ is₁ := rfl
-    rw [hsortEq] at hmaj
-    exact Defeq.defeqDF hindEq hmaj.right
-  exact ⟨hps_r, hmaj_r⟩
-
-/-- Helper: `SubstEquiv` extends across `let`-bindings `v₁ / v₂`. -/
-private theorem substEquiv_extend {ζ : Sigs} {E : Env ζ} {ℓ k n : Nat}
-    {Γ : Metalean.Ctx ζ ℓ 0 n} {σ₁ σ₂ : Subst ζ ℓ k n} {v₁ v₂ T : Expr ζ ℓ n}
-    (hσ : SubstEquiv E Γ σ₁ σ₂) (hv : E[Γ] ⊢ v₁ ≡ v₂ : T) :
-    SubstEquiv E Γ (σ₁.extend v₁) (σ₂.extend v₂) := fun i => by
-  cases i using Fin.lastCases with
-  | last =>
-    simp only [Subst.extend_last]
-    exact .inr ⟨T, hv⟩
-  | cast j =>
-    simp only [Subst.extend_castSucc]
-    exact hσ j
-
 /-- **Retargeting `ExprDenotes`:** if `e` denotes `e'` under ANY telescope `Ξ_t`, and `e'.subst sub`
 is well-typed in `Γ` where `(Ξ, Γ, sub)` are coupled by `CtxEquiv` and `SubstEquiv`, then `e`
 denotes the exact same `e'` under `Ξ`. -/
 theorem exprDenotes_retarget {L : LogicalWorld} {k n mt : Nat}
     {Γ : Metalean.Ctx L.ζ L.ps.length 0 n}
-    {Ξ : LocalTele L.ζ L.ps.length k n}
-    {Ξ_t : LocalTele L.ζ L.ps.length k mt}
+    {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n}
+    {Ξ_t : Leap.EndStatement.LocalContext L.ζ L.ps.length k mt}
     {sub : Subst L.ζ L.ps.length k n}
     {φ : Std.U32 → Option (Var k)} {e : Std.U32} {e' : Expr L.ζ L.ps.length k}
     {T : Expr L.ζ L.ps.length n}
@@ -240,7 +199,7 @@ and `e₂` (under `Ξ₂`) of the same AST node `e`, substituted along `SubstEqu
 `sub₁, sub₂` coupled to `Ξ₁, Ξ₂`, are definitionally equal in `Γ`. -/
 theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
     {Γ : Metalean.Ctx L.ζ L.ps.length 0 n}
-    {Ξ₁ Ξ₂ : LocalTele L.ζ L.ps.length k n}
+    {Ξ₁ Ξ₂ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n}
     {sub₁ sub₂ : Subst L.ζ L.ps.length k n}
     {φ : Std.U32 → Option (Var k)} {e : Std.U32} {e₁ e₂ : Expr L.ζ L.ps.length k}
     {T : Expr L.ζ L.ps.length n}
@@ -260,7 +219,7 @@ theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
     | bound _ h' =>
       rw [h] at h'; cases h'
       rcases hsub₁₂ _ with heq | ⟨Tv, hdv⟩
-      · simp only [Expr.subst] at hty ⊢; rw [← heq]; exact hty
+      · simp only [Expr.subst_var] at hty ⊢; rw [← heq]; exact hty
       · exact Defeq.retype L.hE hΓ hdv hty
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
   | free h hf =>
@@ -268,7 +227,7 @@ theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
     | free h' hf' =>
       rw [h] at h'; cases h'; rw [hf] at hf'; cases hf'
       rcases hsub₁₂ _ with heq | ⟨Tv, hdv⟩
-      · simp only [Expr.subst] at hty ⊢; rw [← heq]; exact hty
+      · simp only [Expr.subst_var] at hty ⊢; rw [← heq]; exact hty
       · exact Defeq.retype L.hE hΓ hdv hty
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
   | sort h hu =>
@@ -453,7 +412,7 @@ theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
 /-- Specialized `exprDenotes_unique_defeq` at a single `(Ξ, sub)`. -/
 theorem exprDenotes_unique_defeq {L : LogicalWorld} {k n : Nat}
     {Γ : Metalean.Ctx L.ζ L.ps.length 0 n}
-    {Ξ : LocalTele L.ζ L.ps.length k n}
+    {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n}
     {sub : Subst L.ζ L.ps.length k n}
     {φ : Std.U32 → Option (Var k)} {e : Std.U32} {e₁ e₂ : Expr L.ζ L.ps.length k}
     {T : Expr L.ζ L.ps.length n}
@@ -527,7 +486,7 @@ binder depth `k`, both `(e'{ls}).subst σ₁` and `(e'{ls}).subst σ₂` are wel
 theorem exprDenotes_avoids_defeq {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {ps₀ : List Std.U32} {hnd₀ : ps₀.Nodup} {k m n : Nat}
-    {Ξ : LocalTele L.ζ ps₀.length k m}
+    {Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m}
     {φ : Std.U32 → Option (Var k)}
     {e : Std.U32} {e' : Expr L.ζ ps₀.length k}
     {Γ : Metalean.Ctx L.ζ L.ps.length 0 n}
@@ -550,13 +509,13 @@ theorem exprDenotes_avoids_defeq {W : World} {g : GenContextC} {K : Std.U32 → 
     have hne := avoids_bound_ne hndW hav
     have hne' : k' - 1 - (k' - 1 - idx.val) ≠ j := by omega
     rcases hagree ⟨k' - 1 - idx.val, by omega⟩ hne' with heq | ⟨Tv, hdv⟩
-    · simpa [InstLevel.inst, Expr.subst, heq] using h1
+    · simpa [Expr.inst_var, Expr.subst_var, heq] using h1
     · exact Defeq.retype L.hE hΓ hdv h1
   | free _ hf =>
     rcases hfree _ _ hf with heq | ⟨Tv, hdv⟩
-    · simpa [InstLevel.inst, Expr.subst, heq] using h1
+    · simpa [Expr.inst_var, Expr.subst_var, heq] using h1
     · exact Defeq.retype L.hE hΓ hdv h1
-  | sort _ _ => simpa [InstLevel.inst, Expr.subst] using h1
+  | sort _ _ => exact h1
   | const _ _ _ _ _ => simpa [Expr.wkClosed_instL_subst] using h1
   | natLit _ _ => simpa [Expr.wkClosed_instL_subst] using h1
   | strLit _ _ => simpa [Expr.wkClosed_instL_subst] using h1
@@ -929,9 +888,9 @@ private theorem pisTo_exprDenotes {W : World} {g : GenContextC} {K : Std.U32 →
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {ps₀ : List Std.U32} {hnd₀ : ps₀.Nodup} {e t : Std.U32} {m : Nat}
     (hp : PisTo W e m t) :
-    ∀ {k m' : Nat} {Ξ : LocalTele L.ζ ps₀.length k m'} {e' : Expr L.ζ ps₀.length k},
+    ∀ {k m' : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m'} {e' : Expr L.ζ ps₀.length k},
       ExprDenotes L.E .all L.B L.nodes L.srcLevels ps₀ hnd₀ Ξ (fun _ => none) e e' →
-      ∃ (k₂ m₂ : Nat) (Ξ₂ : LocalTele L.ζ ps₀.length k₂ m₂) (t' : Expr L.ζ ps₀.length k₂),
+      ∃ (k₂ m₂ : Nat) (Ξ₂ : Leap.EndStatement.LocalContext L.ζ ps₀.length k₂ m₂) (t' : Expr L.ζ ps₀.length k₂),
         ExprPis m e' t' ∧
         ExprDenotes L.E .all L.B L.nodes L.srcLevels ps₀ hnd₀ Ξ₂ (fun _ => none) t t' := by
   induction hp with
@@ -956,9 +915,9 @@ private theorem lamsTo_exprDenotes {W : World} {g : GenContextC} {K : Std.U32 �
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
     {ps₀ : List Std.U32} {hnd₀ : ps₀.Nodup} {e body : Std.U32} {m : Nat}
     (hl : LamsTo W e m body) :
-    ∀ {k m' : Nat} {Ξ : LocalTele L.ζ ps₀.length k m'} {e' : Expr L.ζ ps₀.length k},
+    ∀ {k m' : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps₀.length k m'} {e' : Expr L.ζ ps₀.length k},
       ExprDenotes L.E .all L.B L.nodes L.srcLevels ps₀ hnd₀ Ξ (fun _ => none) e e' →
-      ∃ (k₂ m₂ : Nat) (Ξ₂ : LocalTele L.ζ ps₀.length k₂ m₂) (body' : Expr L.ζ ps₀.length k₂),
+      ∃ (k₂ m₂ : Nat) (Ξ₂ : Leap.EndStatement.LocalContext L.ζ ps₀.length k₂ m₂) (body' : Expr L.ζ ps₀.length k₂),
         ExprLams m e' body' ∧
         ExprDenotes L.E .all L.B L.nodes L.srcLevels ps₀ hnd₀ Ξ₂ (fun _ => none) body body' := by
   induction hl with
@@ -995,8 +954,7 @@ private theorem forall₂_snoc_inv {α β : Type _} {R : α → β → Prop}
 /-! ### 3. `neutralApp` (`Derives.neutralApp` → `MotiveApply`) -/
 
 theorem sound_neutralApp {W : World} {g : GenContextC} {Δ : Ctx}
-    {h : CHead} {args : List CVal} {a : CVal}
-    (_hneu : NeutralApplication W h args a) :
+    {h : CHead} {args : List CVal} {a : CVal} :
     SoundnessMotive W g Δ (.apply (.neutral h args) a (.neutral h (args ++ [a]))) := by
   have hfoot : ∀ c, CValNames W.node (.neutral h (args ++ [a])) c →
       CFootprint W g (Form.inputNames W Δ (.apply (.neutral h args) a (.neutral h (args ++ [a])))) c := by
@@ -1039,7 +997,6 @@ theorem sound_neutralApp {W : World} {g : GenContextC} {Δ : Ctx}
 theorem sound_spinesProof {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {c : nbe.Class} {xs ys : List CVal} {a b : CVal}
     (ihPre : SoundnessMotive W g Δ (.spines (.const n us c) xs ys))
-    (_hlt : xs.length < 64)
     (ihSig : SoundnessMotive W g Δ (.sigArg n xs.length)) :
     SoundnessMotive W g Δ (.spines (.const n us c) (xs ++ [a]) (ys ++ [b])) := by
   intro L hL dep m Γ ρ h' xs'a' ys'b' T₁ T₂ hΓ hρ hloc hhB hxsB hysB hhRep hxsRep hysRep h1 h2
@@ -1085,7 +1042,6 @@ theorem sound_spinesProof {W : World} {g : GenContextC} {Δ : Ctx}
 theorem sound_spinesAbsent {W : World} {g : GenContextC} {Δ : Ctx}
     {n : Std.U32} {us : List Lvl} {c : nbe.Class} {xs ys : List CVal} {a b : CVal}
     (ihPre : SoundnessMotive W g Δ (.spines (.const n us c) xs ys))
-    (_hlt : xs.length < 64)
     (habs : AbsentArg W n xs.length) :
     SoundnessMotive W g Δ (.spines (.const n us c) (xs ++ [a]) (ys ++ [b])) := by
   intro L hL dep m Γ ρ h' xs'a' ys'b' T₁ T₂ hΓ hρ hloc hhB hxsB hysB hhRep hxsRep hysRep h1 h2
@@ -1386,7 +1342,6 @@ theorem sound_checkValueLamDiff {W : World} {g : GenContextC} {Δ : Ctx}
     {dt : CVal} {uA : Lvl} {dv bv : CVal} {dir : Bool} {k : Nat}
     (hndV : W.node v = some (.Lam a body))
     (hndT : W.node t = some (.Pi b tb))
-    (_hdiff : allSame = false ∨ a ≠ b)
     (ihInfA : SoundnessMotive W g Δ (.infer .full σ a dt))
     (ihWhnfA : SoundnessMotive W g Δ (.whnf dt (.sort uA)))
     (ihEvA : SoundnessMotive W g Δ (.eval σ a dv))

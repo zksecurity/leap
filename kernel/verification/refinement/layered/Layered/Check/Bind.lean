@@ -73,12 +73,12 @@ private theorem free_index_lt {L : verified_arena.Arena level_ast.Univ}
 theorem bind_loop1_ok (self : check.Checker) (e : env.Environment) (c : synthetic.Context)
     (s : nbe.Store) (v : alloc.vec.Vec U32) (v1 : alloc.vec.Vec (U32 × Option U32))
     (v2 : alloc.vec.Vec (U32 × U32)) (t1 t2 : table.Table nbe.V)
-    (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known) (o : Option Bool)
+    (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known) (cf : limits.Config) (o : Option Bool)
     (b1 : Bool) (mode : nbe.Native) (wanted : Option U32) (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission) (b3 : Bool)
     (i4 : U32) (v4 : alloc.vec.Vec nbe.reduction.Evaluation) (o1 : Option U32) (b4 : Bool) (fl : Option nbe.Failure) (lambda : Bool) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),
-      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k o b1 mode wanted i1 i2 i3 b2 a b3 i4
+      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wanted i1 i2 i3 b2 a b3 i4
         v4 o1 b4 fl body lambda = Result.ok out →
       iter.iter.i = 0 → StoreOK t.u.levels t.scope →
       ∀ xs, List.Forall₂ (VarOK t.scope v1) iter.iter.slice.val xs →
@@ -193,13 +193,13 @@ abstracting each binder type over the locals before it. -/
 theorem bind_loop0_ok (self : check.Checker) (e : env.Environment) (c : synthetic.Context)
     (s : nbe.Store) (v : alloc.vec.Vec U32) (v1 : alloc.vec.Vec (U32 × Option U32))
     (v2 : alloc.vec.Vec (U32 × U32)) (t1 t2 : table.Table nbe.V)
-    (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known) (o : Option Bool)
+    (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known) (cf : limits.Config) (o : Option Bool)
     (b1 : Bool) (mode : nbe.Native) (wanted : Option U32) (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission) (b3 : Bool)
     (i4 : U32) (v4 : alloc.vec.Vec nbe.reduction.Evaluation) (o1 : Option U32) (b4 : Bool)
     (fl : Option nbe.Failure) (o2 : Option inductive.Gadgets) (lambda : Bool) (first last first1 last1 lo : U32) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),
-      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k o b1 mode wanted i1 i2 i3 b2 a b3 i4
+      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wanted i1 i2 i3 b2 a b3 i4
         v4 o1 b4 fl o2 body lambda first last first1 last1 lo = Result.ok out →
       iter.iter.start = lo → lo.val ≤ iter.iter.«end».val → StoreOK t.u.levels t.scope →
       ∀ xs, xs.length = iter.iter.«end».val - lo.val → RangeVarsOK t.scope v1 lo.val xs →
@@ -284,19 +284,45 @@ private theorem cast_usize_u32_val' {x : Usize} (h : x.val < 2 ^ 32) :
   rw [BitVec.toNat_setWidth]
   exact Nat.mod_eq_of_lt h
 
+/-- One pass of `consecutive`'s loop body: the free variables it compares are the ones at positions
+`i5` and `i5 - 1` of the bound variables. -/
+private theorem consecutive_step {ck : check.Checker} {vars : Slice U32} {xs : List (U32 × RawTerm)}
+    {i5 i9 : Usize} {i7 i8 i10 i11 i12 : U32}
+    (hok : StoreOK ck.en.t.u.levels ck.en.t.scope)
+    (hvar : ∀ (n : Usize) (h : U32) (hn : n.val < xs.length), Slice.index_usize vars n = Result.ok h →
+      termCell ck.en.t.scope h.val = some (.Free (xs[n.val]).1))
+    (hlt : i5.val < xs.length) (h1 : 1 ≤ i5.val)
+    (hi7 : Slice.index_usize vars i5 = Result.ok i7) (hi8 : check.Checker.free ck i7 = Result.ok i8)
+    (hi9 : lift (Std.Usize.wrapping_sub i5 1#usize) = Result.ok i9)
+    (hi10 : Slice.index_usize vars i9 = Result.ok i10) (hi11 : check.Checker.free ck i10 = Result.ok i11)
+    (hi12 : lift (Std.U32.wrapping_add i11 1#u32) = Result.ok i12) :
+    ∃ hv9 : i9.val = i5.val - 1, i8 = (xs[i5.val]).1 ∧ i11 = (xs[i9.val]'(by omega)).1 ∧
+      i12.val = i11.val + 1 := by
+  have hv9 : i9.val = i5.val - 1 := by
+    simp only [lift] at hi9
+    rw [← Result.ok_injective hi9]
+    exact usize_wrapping_pred_val i5 (by omega)
+  have e11 := checker_free_ok hok (hvar i9 i10 (by omega) hi10) hi11
+  refine ⟨hv9, checker_free_ok hok (hvar i5 i7 hlt hi7) hi8, e11, ?_⟩
+  have hroom := free_index_lt hok.terms (hvar i9 i10 (by omega) hi10)
+  rw [← e11] at hroom
+  simp only [lift] at hi12
+  rw [← Result.ok_injective hi12]
+  exact u32_wrapping_add_val _ _ (by change i11.val + 1 < 2 ^ 32; omega)
+
 /-- `consecutive`'s loop (`check.rs:258-265`): `true` means each variable from position `i5` on is
 one above its predecessor. -/
 theorem consecutive_loop_ok (self : check.Checker) (vars : Slice U32) (t : term.Terms) (s : nbe.Store)
     (v : alloc.vec.Vec U32) (v1 : alloc.vec.Vec (U32 × Option U32))
     (v2 : alloc.vec.Vec (U32 × U32)) (t1 t2 : table.Table nbe.V)
-    (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known) (o : Option Bool)
+    (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known) (cf : limits.Config) (o : Option Bool)
     (b1 : Bool) (mode : nbe.Native) (wanted : Option U32) (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission) (b3 : Bool)
     (i4 : U32) (v4 : alloc.vec.Vec nbe.reduction.Evaluation) (o1 : Option U32) (b4 : Bool)
     (fl : Option nbe.Failure) (o2 : Option inductive.Gadgets) (L : alloc.vec.Vec (U32 × Option U32))
     (xs : List (U32 × RawTerm)) (hok : StoreOK t.u.levels t.scope)
     (hfor : List.Forall₂ (VarOK t.scope L) vars.val xs) :
     ∀ (i5 : Usize),
-      check.Checker.consecutive_loop self vars t s v v1 v2 t1 t2 v3 i b k o b1 mode wanted i1 i2 i3 b2 a b3 i4
+      check.Checker.consecutive_loop self vars t s v v1 v2 t1 t2 v3 i b k cf o b1 mode wanted i1 i2 i3 b2 a b3 i4
         v4 o1 b4 fl o2 i5 = Result.ok true →
       1 ≤ i5.val → ∀ j (hj : j < xs.length), i5.val ≤ j →
         (xs[j]).1.val = (xs[j - 1]'(by omega)).1.val + 1 := by
@@ -323,18 +349,7 @@ theorem consecutive_loop_ok (self : check.Checker) (vars : Slice U32) (t : term.
     obtain ⟨i10, hi10, h⟩ := bind_eq_ok h
     obtain ⟨i11, hi11, h⟩ := bind_eq_ok h
     obtain ⟨i12, hi12, h⟩ := bind_eq_ok h
-    have hv9 : i9.val = i5.val - 1 := by
-      simp only [lift] at hi9
-      rw [← Result.ok_injective hi9]
-      exact usize_wrapping_pred_val i5 (by omega)
-    have e8 := checker_free_ok hok (hvar i5 i7 hlt' hi7) hi8
-    have e11 := checker_free_ok hok (hvar i9 i10 (by omega) hi10) hi11
-    have hv12 : i12.val = i11.val + 1 := by
-      have hroom := free_index_lt hok.terms (hvar i9 i10 (by omega) hi10)
-      rw [← e11] at hroom
-      simp only [lift] at hi12
-      rw [← Result.ok_injective hi12]
-      exact u32_wrapping_add_val _ _ (by change i11.val + 1 < 2 ^ 32; omega)
+    obtain ⟨hv9, e8, e11, hv12⟩ := consecutive_step hok hvar hlt' h1 hi7 hi8 hi9 hi10 hi11 hi12
     split at h
     · cases Result.ok_injective h
     · rename_i hne
@@ -400,7 +415,7 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
               cases hv : vars.val with
               | nil => rw [hv] at hfirst; simp at hfirst
               | cons _ _ => simp
-            have hcons1 := consecutive_loop_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ck.en.locals xs hok hfor 1#usize hbc (by decide)
+            have hcons1 := consecutive_loop_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ck.en.locals xs hok hfor 1#usize hbc (by decide)
             have hcons : ∀ j (hj : j < xs.length), (xs[j]).1.val = (xs[0]'hpos).1.val + j := by
               intro j
               induction j with
@@ -456,7 +471,7 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
               exact ⟨hcons j hj, ty, val, hloc, hty.mono hx1.cells⟩
             have hrb1 := hr1 rb hrb
             rw [hlast', show (xs[0]'hpos).1.val + (xs.length - 1) + 1 = i3.val by omega] at hrb1
-            obtain ⟨hok2, hx2, hu2, hr2⟩ := bind_loop0_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl0' rfl
+            obtain ⟨hok2, hx2, hu2, hr2⟩ := bind_loop0_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl0' rfl
               (show (xs[0]'hpos).1.val ≤ i3.val by omega) hok1 xs
               (show xs.length = i3.val - (xs[0]'hpos).1.val by omega) hrv rb hrb1
             exact ⟨t1, rfl, hok2, hx1.trans hx2, hu2.trans hu1, hr2⟩
@@ -475,7 +490,11 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
     cases Result.ok_injective hrv
     obtain ⟨⟨t, body1⟩, hl1, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    obtain ⟨hok1, hx1, hu1, hr1⟩ := bind_loop1_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl1 rfl hok xs hfor rb hrb
+    obtain ⟨hok1, hx1, hu1, hr1⟩ := bind_loop1_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl1 rfl hok xs hfor rb hrb
     exact ⟨t, rfl, hok1, hx1, hu1, hr1⟩
+
+/-- An error result is not an ok result. -/
+theorem err_ne_ok {α β : Type} {e : β} {x : α} : (core.result.Result.Err e : core.result.Result α β) ≠ .Ok x :=
+  fun h => by cases h
 
 end Layered.Check

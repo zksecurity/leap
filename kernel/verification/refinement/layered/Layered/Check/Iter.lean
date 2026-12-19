@@ -52,6 +52,35 @@ theorem slice_next_rest {α : Type} {it it' : core.slice.iter.Iter α} {o : Opti
 theorem slice_pops {α : Type} : NextPops (core.slice.iter.IteratorSliceIter.next (T := α)) sliceRest :=
   fun _ _ _ h => slice_next_rest h
 
+/-- `countLoop` adds the number of remaining items to its accumulator when the sum fits a `Usize`. -/
+theorem countLoop_remaining {I T : Type} {it : core.iter.traits.iterator.Iterator I T}
+    {rest : I → List T} (pops : NextPops it.next rest) :
+    ∀ x acc n, StdModel.countLoop it x acc = .ok n →
+      acc.val + (rest x).length ≤ Usize.max → n.val = acc.val + (rest x).length := by
+  partial_induct StdModel.countLoop
+  intro loop ih x acc n h bound
+  obtain ⟨⟨item, x'⟩, call, h⟩ := bind_eq_ok h
+  obtain ⟨head, tail⟩ := pops _ _ _ call
+  cases hs : rest x with
+  | nil =>
+    rw [hs] at head
+    cases head
+    cases Result.ok_injective h
+    simp
+  | cons y ys =>
+    rw [hs] at head tail bound
+    cases head
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
+    have noWrap : (acc.wrapping_add 1#usize).val = acc.val + 1 :=
+      Leap.Refinement.Models.usize_wrapping_add_val _ _ (by
+        have one : (1#usize).val = 1 := rfl
+        simp only [List.length_cons] at bound
+        omega)
+    have res := ih _ _ _ h (by rw [noWrap, tail]; simp only [List.tail_cons, List.length_cons] at *; omega)
+    rw [noWrap, tail] at res
+    simp only [List.tail_cons, List.length_cons] at res ⊢
+    omega
+
 theorem map_pops {I T U F : Type} {it : core.iter.traits.iterator.Iterator I T} {rest : I → List T}
     (hit : NextPops it.next rest) {f : core.ops.function.FnMut F T U} {g : F → T → U}
     (hg : ∀ (c : F) x y c', f.call_mut c x = Result.ok (y, c') → y = g c x ∧ c' = c) :

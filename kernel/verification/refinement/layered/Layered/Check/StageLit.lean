@@ -97,7 +97,7 @@ theorem litWorld_engine_of_rows {en : nbe.Engine} {ctx : synthetic.Context} {row
   refine ⟨hclosed n d d.ty hd (List.mem_cons_self ..) (hE.tyClosed n d hd), fun v hints hk => ?_,
     fun np ni nm nmin rules k ind hk r hr => ?_⟩
   · change d.kind = _ at hk
-    exact hclosed n d v hd (by simp [declRoots, hk]) (hE.valueClosed n d v hints hd hk)
+    exact hclosed n d v hd (by simp [declRoots, hk]) (hE.valueClosed n d v hints hd hk).toTermClosed
   · change d.kind = _ at hk
     exact hclosed n d r.rhs hd (by simp [declRoots, hk]; exact .inr ⟨r, hr, rfl⟩)
       (hE.rhsClosed n d np ni nm nmin rules k ind r hd hk hr)
@@ -114,7 +114,7 @@ schema for the string gate. -/
 theorem Replays.inferFull_noLit {W : World} {T : LocalTable} {Δ : Ctx} {e : U32} {τ : CVal} {g : LitGate}
     (h : Replays W T Δ (.infer .full CEnv.empty e τ)) (hnat : g.nat = true → W.known.nat = none)
     (hstr : g.str = true → ∀ e', ¬ W.StringTypeSchema e') : ¬ TermHasLit W.node g e := fun ht => by
-  have hd := h _ (oframe_current T Δ)
+  have hd := h _ (oframe_of_localTable T Δ)
   rcases Derives.inferFullLit (g := g) hd ht with ⟨hg, n, hn⟩ | ⟨hg, e', hs⟩
   · rw [hnat hg] at hn
     cases hn.1

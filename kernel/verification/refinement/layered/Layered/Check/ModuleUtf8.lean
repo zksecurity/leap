@@ -106,6 +106,88 @@ private theorem valid_utf8_cons_char {head tail : List UInt8}
   rw [List.toByteArray_append]
   exact Char.isValidUTF8_toByteArray_utf8EncodeChar.append valid
 
+private theorem accepted_utf8_prefix (a : U8) (rest : List U8) (offset : Nat)
+    (accepted : StdModel.utf8Error (a :: rest) offset = none) :
+    ∃ head tail : List U8, a :: rest = head ++ tail ∧ head ≠ [] ∧
+      (∃ c, String.utf8EncodeChar c = head.map (fun b => UInt8.ofNat b.val)) ∧
+      StdModel.utf8Error tail (offset + head.length) = none := by
+  rw [StdModel.utf8Error.eq_def] at accepted
+  dsimp only at accepted
+  split at accepted
+  · rename_i ha
+    exact ⟨[a], rest, rfl, by simp, utf8_one (by simpa only [lean_byte_toNat] using ha), accepted⟩
+  · split at accepted
+    · rename_i ha
+      cases rest with
+      | nil => cases accepted
+      | cons b tail =>
+        dsimp only at accepted
+        split at accepted
+        · rename_i hb
+          exact ⟨[a, b], tail, rfl, by simp, utf8_two (by simpa only [lean_byte_toNat] using ha)
+            (by simpa only [lean_byte_toNat] using hb), accepted⟩
+        · cases accepted
+    · split at accepted
+      · rename_i ha
+        cases rest with
+        | nil => cases accepted
+        | cons b tail =>
+          dsimp only at accepted
+          by_cases hb : (if a.val = 224 then 160 ≤ b.val ∧ b.val ≤ 191
+              else if a.val = 237 then 128 ≤ b.val ∧ b.val ≤ 159
+              else 128 ≤ b.val ∧ b.val ≤ 191)
+          · rw [ite_eq_left hb] at accepted
+            have bound : 128 ≤ b.val ∧ b.val ≤ 191 := by split at hb <;> (try split at hb) <;> omega
+            have lower : a.val = 224 → 160 ≤ b.val := by split at hb <;> (try split at hb) <;> omega
+            have surrogate : a.val = 237 → b.val ≤ 159 := by split at hb <;> (try split at hb) <;> omega
+            cases tail with
+            | nil => cases accepted
+            | cons c tail =>
+              dsimp only at accepted
+              split at accepted
+              · rename_i hc
+                exact ⟨[a, b, c], tail, rfl, by simp, utf8_three (by simpa only [lean_byte_toNat] using ha)
+                  (by simpa only [lean_byte_toNat] using bound) (by simpa only [lean_byte_toNat] using lower)
+                  (by simpa only [lean_byte_toNat] using surrogate) (by simpa only [lean_byte_toNat] using hc),
+                  accepted⟩
+              · cases accepted
+          · rw [ite_eq_right hb] at accepted
+            cases accepted
+      · split at accepted
+        · rename_i ha
+          cases rest with
+          | nil => cases accepted
+          | cons b tail =>
+            dsimp only at accepted
+            by_cases hb : (if a.val = 240 then 144 ≤ b.val ∧ b.val ≤ 191
+                else if a.val = 244 then 128 ≤ b.val ∧ b.val ≤ 143
+                else 128 ≤ b.val ∧ b.val ≤ 191)
+            · rw [ite_eq_left hb] at accepted
+              have bound : 128 ≤ b.val ∧ b.val ≤ 191 := by split at hb <;> (try split at hb) <;> omega
+              have lower : a.val = 240 → 144 ≤ b.val := by split at hb <;> (try split at hb) <;> omega
+              have upper : a.val = 244 → b.val ≤ 143 := by split at hb <;> (try split at hb) <;> omega
+              cases tail with
+              | nil => cases accepted
+              | cons c tail =>
+                dsimp only at accepted
+                split at accepted
+                · rename_i hc
+                  cases tail with
+                  | nil => cases accepted
+                  | cons d tail =>
+                    dsimp only at accepted
+                    split at accepted
+                    · rename_i hd
+                      exact ⟨[a, b, c, d], tail, rfl, by simp, utf8_four (by simpa only [lean_byte_toNat] using ha)
+                        (by simpa only [lean_byte_toNat] using bound) (by simpa only [lean_byte_toNat] using lower)
+                        (by simpa only [lean_byte_toNat] using upper) (by simpa only [lean_byte_toNat] using hc)
+                        (by simpa only [lean_byte_toNat] using hd), accepted⟩
+                    · cases accepted
+                · cases accepted
+            · rw [ite_eq_right hb] at accepted
+              cases accepted
+        · cases accepted
+
 /-- A byte slice that passes the extracted UTF-8 check has a lossless Lean string reading. -/
 theorem utf8Error_none_valid (bytes : List U8) (offset : Nat)
     (accepted : StdModel.utf8Error bytes offset = none) :
@@ -113,93 +195,13 @@ theorem utf8Error_none_valid (bytes : List U8) (offset : Nat)
   cases bytes with
   | nil => simp
   | cons a rest =>
-    rw [StdModel.utf8Error.eq_def] at accepted
-    dsimp only at accepted
-    split at accepted
-    · rename_i ha
-      simpa only [List.map_cons, List.singleton_append] using
-        valid_utf8_cons_char (utf8_one (by simpa only [lean_byte_toNat] using ha))
-          (utf8Error_none_valid rest (offset + 1) accepted)
-    · split at accepted
-      · rename_i ha
-        cases rest with
-        | nil => cases accepted
-        | cons b tail =>
-          dsimp only at accepted
-          split at accepted
-          · rename_i hb
-            simpa only [List.map_cons, List.cons_append, List.nil_append] using
-              valid_utf8_cons_char (utf8_two (by simpa only [lean_byte_toNat] using ha)
-                (by simpa only [lean_byte_toNat] using hb))
-                (utf8Error_none_valid tail (offset + 2) accepted)
-          · cases accepted
-      · split at accepted
-        · rename_i ha
-          cases rest with
-          | nil => cases accepted
-          | cons b tail =>
-            dsimp only at accepted
-            by_cases hb : (if a.val = 224 then 160 ≤ b.val ∧ b.val ≤ 191
-                else if a.val = 237 then 128 ≤ b.val ∧ b.val ≤ 159
-                else 128 ≤ b.val ∧ b.val ≤ 191)
-            · rw [ite_eq_left hb] at accepted
-              have bound : 128 ≤ b.val ∧ b.val ≤ 191 := by split at hb <;> (try split at hb) <;> omega
-              have lower : a.val = 224 → 160 ≤ b.val := by split at hb <;> (try split at hb) <;> omega
-              have surrogate : a.val = 237 → b.val ≤ 159 := by split at hb <;> (try split at hb) <;> omega
-              cases tail with
-              | nil => cases accepted
-              | cons c tail =>
-                dsimp only at accepted
-                split at accepted
-                · rename_i hc
-                  simpa only [List.map_cons, List.cons_append, List.nil_append] using
-                    valid_utf8_cons_char (utf8_three (by simpa only [lean_byte_toNat] using ha)
-                      (by simpa only [lean_byte_toNat] using bound)
-                      (by simpa only [lean_byte_toNat] using lower)
-                      (by simpa only [lean_byte_toNat] using surrogate)
-                      (by simpa only [lean_byte_toNat] using hc))
-                      (utf8Error_none_valid tail (offset + 3) accepted)
-                · cases accepted
-            · rw [ite_eq_right hb] at accepted
-              cases accepted
-        · split at accepted
-          · rename_i ha
-            cases rest with
-            | nil => cases accepted
-            | cons b tail =>
-              dsimp only at accepted
-              by_cases hb : (if a.val = 240 then 144 ≤ b.val ∧ b.val ≤ 191
-                  else if a.val = 244 then 128 ≤ b.val ∧ b.val ≤ 143
-                  else 128 ≤ b.val ∧ b.val ≤ 191)
-              · rw [ite_eq_left hb] at accepted
-                have bound : 128 ≤ b.val ∧ b.val ≤ 191 := by split at hb <;> (try split at hb) <;> omega
-                have lower : a.val = 240 → 144 ≤ b.val := by split at hb <;> (try split at hb) <;> omega
-                have upper : a.val = 244 → b.val ≤ 143 := by split at hb <;> (try split at hb) <;> omega
-                cases tail with
-                | nil => cases accepted
-                | cons c tail =>
-                  dsimp only at accepted
-                  split at accepted
-                  · rename_i hc
-                    cases tail with
-                    | nil => cases accepted
-                    | cons d tail =>
-                      dsimp only at accepted
-                      split at accepted
-                      · rename_i hd
-                        simpa only [List.map_cons, List.cons_append, List.nil_append] using
-                          valid_utf8_cons_char (utf8_four (by simpa only [lean_byte_toNat] using ha)
-                            (by simpa only [lean_byte_toNat] using bound)
-                            (by simpa only [lean_byte_toNat] using lower)
-                            (by simpa only [lean_byte_toNat] using upper)
-                            (by simpa only [lean_byte_toNat] using hc)
-                            (by simpa only [lean_byte_toNat] using hd))
-                            (utf8Error_none_valid tail (offset + 4) accepted)
-                      · cases accepted
-                  · cases accepted
-              · rw [ite_eq_right hb] at accepted
-                cases accepted
-          · cases accepted
+    obtain ⟨head, tail, split, nonempty, encoded, acceptedTail⟩ := accepted_utf8_prefix a rest offset accepted
+    have shorter : tail.length < (a :: rest).length := by
+      rw [split, List.length_append]
+      have positive := List.length_pos_iff.mpr nonempty
+      omega
+    rw [split, List.map_append]
+    exact valid_utf8_cons_char encoded (utf8Error_none_valid tail (offset + head.length) acceptedTail)
 termination_by bytes.length
 
 end Layered.Check.ModuleCodec

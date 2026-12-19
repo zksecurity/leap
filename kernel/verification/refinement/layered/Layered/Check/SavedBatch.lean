@@ -6,7 +6,7 @@ import Layered.Check.Transaction
 import Layered.Check.EnvOKSteps
 import Layered.Session.Reach
 import Layered.Check.GenerateInner
-import Layered.Check.FlushFrames
+import Layered.Check.QueryRetry
 
 /-! Store selection for the pending batch saved across the worker join loop. -/
 
@@ -138,22 +138,26 @@ private theorem init_verdict_known {s out : nbe.Store} (h : nbe.Store.init s = R
 
 private theorem clear_verdict_known {s out : nbe.Store} (h : nbe.Store.clear s = Result.ok out) :
     out.verdict_known = s.verdict_known := by
-  sorry
+  unfold nbe.Store.clear at h
+  iterate 59 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  generalize hs : s.last_scope = scope at h
+  obtain ⟨_, _, _, _⟩ := scope
+  have key := init_verdict_known h
+  exact key
 
 /-- The worker returns its tagged store to the batch's original reader. A trim clears
 the term-dependent caches. A retained store reads the same cells at the worker checkpoint. -/
 theorem worker_store_at_base {parent child : term.Terms} {reader : env.Environment}
     {tag : synthetic.Context} {G : Ghost} {rows} {s out : nbe.Store}
     (store : StoreOK parent.u.levels parent.scope) (levels : LevelArenaWF parent.u.levels)
-    (envOK : EnvOK parent reader tag rows) (dead : tag.live = false)
-    (childLevels : LevelArenaWF child.u.levels)
+    (envOK : EnvOK parent reader tag rows)
     (nodes : TermArenasExtend parent.scope child.scope) (univs : ArenaExtends parent.u.levels child.u.levels)
     (gen : s.generation = some tag.generation) (key : s.verdict_known = tag.known)
     (known : KnownResolutions reader tag tag.known) (receipts : HolderOK child reader s.verdict_known s.native)
     (inv : StoreInv (staticWorld child reader tag tag.known) G s reader)
     (empty : ∀ lid, G.locals s.context.val lid = none)
-    (finish : (out = s ∧ (∀ k, termCell child.scope k = termCell parent.scope k) ∧
-        ∀ k, arenaCell child.u.levels k = arenaCell parent.u.levels k) ∨
+    (finish : (out = s ∧ TermStoreWF child.scope ∧ TermArenasEq child.scope parent.scope ∧
+        arenaCell child.u.levels = arenaCell parent.u.levels) ∨
       nbe.Store.release_values s = Result.ok out ∨ nbe.Store.clear s = Result.ok out) :
     out.generation = some tag.generation ∧ out.verdict_known = tag.known ∧
     HolderOK parent reader out.verdict_known out.native ∧
@@ -162,9 +166,9 @@ theorem worker_store_at_base {parent child : term.Terms} {reader : env.Environme
   have valid := receipts tag (key ▸ known.headsAt)
   have old : VerdictsOK parent reader tag s.native := fun n hn =>
     .shrink store levels envOK nodes univs (valid n hn)
-  rcases finish with ⟨rfl, nc, lc⟩ | trim
-  · have eq := staticWorld_congr_env_cells (kn := tag.known) dead envOK
-      (envOK.grow nodes levels.mem childLevels.mem univs) nc lc (fun _ => rfl) (fun _ => rfl)
+  rcases finish with ⟨rfl, childWF, arenas, levelCells⟩ | trim
+  · have eq := staticWorld_of_cells (ev := reader) (ctx := tag) (kn := tag.known)
+      arenas store.terms.store childWF levelCells
     exact ⟨gen, key, key ▸ old.holder known, G, eq ▸ inv, empty⟩
   have post : StoreInv (staticWorld parent reader tag tag.known) Ghost.init out reader ∧
       out.native = s.native ∧ out.generation = s.generation ∧ out.verdict_known = s.verdict_known := by

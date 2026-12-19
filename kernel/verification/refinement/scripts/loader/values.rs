@@ -25,6 +25,52 @@ where
     }
 }
 
+
+fn check_host_constructors() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let mut tok = limits::CancelToken::never();
+    assert!(!tok.poll());
+    assert!(!tok.clone().poll());
+    println!("host-row\tlimits.NEVER");
+    println!("host-row\tlimits.CancelToken.never");
+
+    let lim = limits::Limits::declaring();
+    assert_eq!(lim.max_rec_depth(), 0);
+    let mut budget = limits::Budget::from(lim);
+    assert!(budget.beat().is_ok());
+    println!("host-row\tlimits.DECLARING");
+    println!("host-row\tlimits.Limits.declaring");
+
+    let a = AtomicU64::new(0);
+    assert_eq!(a.load(Ordering::Relaxed), 0);
+    let a2 = AtomicU64::new(42);
+    assert_eq!(a2.load(Ordering::Relaxed), 42);
+    println!("host-row\tcore.sync.atomic.AtomicU64Align8U64.new");
+
+    let tmp = std::env::temp_dir().join(format!("leap-host-row-probe-{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).expect("create_new fresh");
+    drop(f);
+    let err = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    let _ = std::fs::remove_file(&tmp);
+    println!("host-row\tstd.fs.OpenOptions.new");
+    println!("host-row\tstd.fs.OpenOptions.write");
+    println!("host-row\tstd.fs.OpenOptions.create_new");
+
+    let name = std::thread::Builder::new()
+        .name("leap-probe".to_string())
+        .stack_size(1 << 20)
+        .spawn(|| std::thread::current().name().unwrap().to_string())
+        .expect("spawn")
+        .join()
+        .expect("join");
+    assert_eq!(name, "leap-probe");
+    println!("host-row\tstd.thread.builder.Builder.new");
+    println!("host-row\tstd.thread.builder.Builder.name");
+    println!("host-row\tstd.thread.builder.Builder.stack_size");
+}
+
 fn main() {
     assert!(!cfg!(debug_assertions));
     assert_eq!(std::hint::black_box(usize::MAX) + std::hint::black_box(1), 0);
@@ -34,6 +80,7 @@ fn main() {
     flat::check_stable_backing();
     parse::artifact::check_section_hash();
     snapshot::compare_refusals();
+    check_host_constructors();
     library::compare();
     decoder::compare();
     writer::observations();

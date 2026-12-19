@@ -51,8 +51,10 @@ theorem backSubst_lift (L : List (Slot ι ℓ)) (n : Nat) :
     by_cases h : w.val < L.length
     · simp [h, Expr.wkClosed]
     · simp only [h, dite_false]
-      simp [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
-      omega
+      change Expr.var (Ren.wkFrom n ⟨w.val - L.length, by omega⟩) = _
+      congr 1
+      apply Fin.ext
+      simp [Ren.wkFrom, show w.val - L.length < n by omega]
 
 theorem backSubst_slotAt (L : List (Slot ι ℓ)) {x : Slot ι ℓ} (hx : x ∈ L) (n : Nat) :
     (((slotAt L L.length x).map (Sigs.Prefix.step (sig := .inductive ι) .refl)).wkN n).subst
@@ -65,77 +67,197 @@ theorem backSubst_slotAt (L : List (Slot ι ℓ)) {x : Slot ι ℓ} (hx : x ∈ 
 their head terms, unfolds every node at the new head to its head term. -/
 theorem bridge (L : List (Slot ι ℓ)) {n : Nat} {e : Expr (ζ₀.snoc (.inductive ι)) ℓ n} (he : e.SlotsIn (· ∈ L)) :
     ((slotInterp Level.param (slotAt L L.length) e).map (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst
-      (backSubst E₀ I L n) = unslot E₀ I e := by
-  induction e with
-  | var v =>
-    simp [slotInterp, backSubst, unslot]
-  | sort u => simp [slotInterp, unslot, Level.inst_id]
-  | const η us =>
-    cases η with
-    | there η => simp [slotInterp, unslot, Head.map, fun_instL_param]
-  | ind η s us ps is ihps ihis =>
-    cases η with
-    | here =>
-      simp only [slotInterp, unslot, fun_instL_param, Expr.map_apps, Expr.subst_apps, Expr.map_wkN]
-      rw [show ((slotAt L L.length (.fam s us)).map (Sigs.Prefix.step (sig := .inductive ι) .refl)).wkN _ =
-        ((slotAt L L.length (.fam s us)).map (Sigs.Prefix.step (sig := .inductive ι) .refl)).wkN _ from rfl,
-        backSubst_slotAt L he.1]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i
-      · simp [ihps p (he.2.1 p)]
-      · simp [ihis j (he.2.2 j)]
-    | there η =>
-      simp [slotInterp, unslot, Head.map, fun_instL_param, ihps _ (he.1 _), ihis _ (he.2 _)]
-  | ctor η s c us ps fds recFds ihps ihf ihr =>
-    cases η with
-    | here =>
-      simp only [slotInterp, unslot, fun_instL_param, Expr.map_apps, Expr.subst_apps, Expr.map_wkN]
-      rw [backSubst_slotAt L he.1]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i
-      · simp [ihps p (he.2.1 p)]
-      · refine Fin.addCases (fun f => ?_) (fun r => ?_) j
-        · simp [ihf f (he.2.2.1 f)]
-        · simp [ihr r (he.2.2.2 r)]
-    | there η =>
-      simp [slotInterp, unslot, Head.map, fun_instL_param, ihps _ (he.1 _), ihf _ (he.2.1 _), ihr _ (he.2.2 _)]
-  | recr η s us l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    cases η with
-    | here =>
-      simp only [slotInterp, unslot, fun_instL_param, Level.inst_id, Expr.map_apps, Expr.subst_apps, Expr.map_wkN]
-      rw [backSubst_slotAt L he.1]
-      congr 1
-      funext v
-      rw [recrSubst_pointwise (fun e => (e.map (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst
-        (backSubst E₀ I L _))]
-      simp only [ihps _ (he.2.1 _), ihms _ (he.2.2.1 _), ihmins _ _ (he.2.2.2.1 _ _), ihis _ (he.2.2.2.2.1 _),
-        ihmaj he.2.2.2.2.2]
-    | there η =>
-      simp [slotInterp, unslot, Head.map, fun_instL_param, Level.inst_id, ihps _ (he.1 _), ihms _ (he.2.1 _),
-        ihmins _ _ (he.2.2.1 _ _), ihis _ (he.2.2.2.1 _), ihmaj he.2.2.2.2]
-  | quot η l α r ihα ihr =>
-    cases η with
-    | there η => simp [slotInterp, unslot, Head.map, Level.inst_id, ihα he.1, ihr he.2]
-  | quotMk η l α r a ihα ihr iha =>
-    cases η with
-    | there η => simp [slotInterp, unslot, Head.map, Level.inst_id, ihα he.1, ihr he.2.1, iha he.2.2]
-  | quotLift η l₁ l₂ α r β f h a ihα ihr ihβ ihf ihh iha =>
-    cases η with
-    | there η =>
-      simp [slotInterp, unslot, Head.map, Level.inst_id, ihα he.1, ihr he.2.1, ihβ he.2.2.1, ihf he.2.2.2.1,
-        ihh he.2.2.2.2.1, iha he.2.2.2.2.2]
-  | quotInd η l α r β f a ihα ihr ihβ ihf iha =>
-    cases η with
-    | there η =>
-      simp [slotInterp, unslot, Head.map, Level.inst_id, ihα he.1, ihr he.2.1, ihβ he.2.2.1, ihf he.2.2.2.1,
-        iha he.2.2.2.2]
-  | app f a ihf iha => simp [slotInterp, unslot, ihf he.1, iha he.2]
-  | lam t b iht ihb => simp [slotInterp, unslot, iht he.1, ← ihb he.2, backSubst_lift]
-  | forallE t b iht ihb => simp [slotInterp, unslot, iht he.1, ← ihb he.2, backSubst_lift]
-  | letE t v b iht ihv ihb =>
-    simp [slotInterp, unslot, iht he.1, ihv he.2.1, ← ihb he.2.2, backSubst_lift]
+      (backSubst E₀ I L n) = unslot E₀ I e :=
+  match e with
+  | .var v => by
+    change backSubst E₀ I L n (Fin.natAdd L.length v) = .var v
+    simp [backSubst]
+  | .sort u => by
+    change Expr.sort (u.inst Level.param) = .sort u
+    exact congrArg Expr.sort (Level.inst_id u)
+  | .const (.there η) us => by
+    change Expr.const (.there η) (fun i => (us i).inst Level.param) = .const (.there η) us
+    exact congrArg (Expr.const (.there η)) (funext fun i => Level.inst_id (us i))
+  | .ind .here s us ps is => by
+    change ((((slotAt L L.length (.fam s (fun i => (us i).inst Level.param))).wkN n).apps
+        (Fin.append (fun p => slotInterp Level.param (slotAt L L.length) (ps p))
+          (fun i => slotInterp Level.param (slotAt L L.length) (is i)))).map
+        (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n) =
+      ((slotSpec E₀ I (.fam s us)).term.wkClosed (n := n)).apps
+        (Fin.append (fun p => unslot E₀ I (ps p)) (fun i => unslot E₀ I (is i)))
+    rw [show (fun i => (us i).inst Level.param) = us from funext fun i => Level.inst_id (us i),
+      Expr.map_apps, Expr.subst_apps, Expr.map_wkN, backSubst_slotAt L he.1]
+    congr 1
+    funext i
+    refine Fin.addCases (fun p => ?_) (fun j => ?_) i
+    · rw [Fin.append_left, Fin.append_left]; exact bridge L (he.2.1 p)
+    · rw [Fin.append_right, Fin.append_right]; exact bridge L (he.2.2 j)
+  | .ind (.there η) s us ps is => by
+    change Expr.ind (.there η) s (fun i => (us i).inst Level.param)
+        (fun p => ((slotInterp Level.param (slotAt L L.length) (ps p)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (fun i => ((slotInterp Level.param (slotAt L L.length) (is i)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n)) =
+      Expr.ind (.there η) s us (fun p => unslot E₀ I (ps p)) (fun i => unslot E₀ I (is i))
+    rw [show (fun i => (us i).inst Level.param) = us from funext fun i => Level.inst_id (us i),
+      funext fun p => bridge L (he.1 p), funext fun i => bridge L (he.2 i)]
+  | .ctor .here s c us ps fds recFds => by
+    change ((((slotAt L L.length (.ctor s c (fun i => (us i).inst Level.param))).wkN n).apps
+        (Fin.append (fun p => slotInterp Level.param (slotAt L L.length) (ps p))
+          (Fin.append (fun f => slotInterp Level.param (slotAt L L.length) (fds f))
+            (fun r => slotInterp Level.param (slotAt L L.length) (recFds r))))).map
+        (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n) =
+      ((slotSpec E₀ I (.ctor s c us)).term.wkClosed (n := n)).apps
+        (Fin.append (fun p => unslot E₀ I (ps p))
+          (Fin.append (fun f => unslot E₀ I (fds f)) (fun r => unslot E₀ I (recFds r))))
+    rw [show (fun i => (us i).inst Level.param) = us from funext fun i => Level.inst_id (us i),
+      Expr.map_apps, Expr.subst_apps, Expr.map_wkN, backSubst_slotAt L he.1]
+    congr 1
+    funext i
+    refine Fin.addCases (fun p => ?_) (fun j => ?_) i
+    · rw [Fin.append_left, Fin.append_left]; exact bridge L (he.2.1 p)
+    · rw [Fin.append_right, Fin.append_right]
+      refine Fin.addCases (fun f => ?_) (fun r => ?_) j
+      · rw [Fin.append_left, Fin.append_left]; exact bridge L (he.2.2.1 f)
+      · rw [Fin.append_right, Fin.append_right]; exact bridge L (he.2.2.2 r)
+  | .ctor (.there η) s c us ps fds recFds => by
+    change Expr.ctor (.there η) s c (fun i => (us i).inst Level.param)
+        (fun p => ((slotInterp Level.param (slotAt L L.length) (ps p)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (fun f => ((slotInterp Level.param (slotAt L L.length) (fds f)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (fun r => ((slotInterp Level.param (slotAt L L.length) (recFds r)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n)) =
+      Expr.ctor (.there η) s c us (fun p => unslot E₀ I (ps p)) (fun f => unslot E₀ I (fds f))
+        (fun r => unslot E₀ I (recFds r))
+    rw [show (fun i => (us i).inst Level.param) = us from funext fun i => Level.inst_id (us i),
+      funext fun p => bridge L (he.1 p), funext fun f => bridge L (he.2.1 f), funext fun r => bridge L (he.2.2 r)]
+  | .recr .here s us l ps ms mins is maj => by
+    change ((((slotAt L L.length (.recr s (fun i => (us i).inst Level.param) (l.inst Level.param))).wkN n).apps
+        (Inductive.recrSubst (fun p => slotInterp Level.param (slotAt L L.length) (ps p))
+          (fun t => slotInterp Level.param (slotAt L L.length) (ms t))
+          (fun t c => slotInterp Level.param (slotAt L L.length) (mins t c))
+          (fun i => slotInterp Level.param (slotAt L L.length) (is i))
+          (slotInterp Level.param (slotAt L L.length) maj))).map
+        (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n) =
+      ((slotSpec E₀ I (.recr s us l)).term.wkClosed (n := n)).apps
+        (Inductive.recrSubst (fun p => unslot E₀ I (ps p)) (fun t => unslot E₀ I (ms t))
+          (fun t c => unslot E₀ I (mins t c)) (fun i => unslot E₀ I (is i)) (unslot E₀ I maj))
+    rw [show (fun i => (us i).inst Level.param) = us from funext fun i => Level.inst_id (us i),
+      show l.inst Level.param = l from Level.inst_id l,
+      Expr.map_apps, Expr.subst_apps, Expr.map_wkN, backSubst_slotAt L he.1]
+    congr 1
+    funext v
+    rw [recrSubst_pointwise (fun e => (e.map (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst
+      (backSubst E₀ I L n))]
+    rw [funext fun p => bridge L (he.2.1 p), funext fun t => bridge L (he.2.2.1 t),
+      funext fun t => funext fun c => bridge L (he.2.2.2.1 t c),
+      funext fun i => bridge L (he.2.2.2.2.1 i), bridge L he.2.2.2.2.2]
+  | .recr (.there η) s us l ps ms mins is maj => by
+    change Expr.recr (.there η) s (fun i => (us i).inst Level.param) (l.inst Level.param)
+        (fun p => ((slotInterp Level.param (slotAt L L.length) (ps p)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (fun t => ((slotInterp Level.param (slotAt L L.length) (ms t)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (fun t c => ((slotInterp Level.param (slotAt L L.length) (mins t c)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (fun i => ((slotInterp Level.param (slotAt L L.length) (is i)).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) maj).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n)) =
+      Expr.recr (.there η) s us l (fun p => unslot E₀ I (ps p)) (fun t => unslot E₀ I (ms t))
+        (fun t c => unslot E₀ I (mins t c)) (fun i => unslot E₀ I (is i)) (unslot E₀ I maj)
+    rw [show (fun i => (us i).inst Level.param) = us from funext fun i => Level.inst_id (us i),
+      show l.inst Level.param = l from Level.inst_id l,
+      funext fun p => bridge L (he.1 p), funext fun t => bridge L (he.2.1 t),
+      funext fun t => funext fun c => bridge L (he.2.2.1 t c),
+      funext fun i => bridge L (he.2.2.2.1 i), bridge L he.2.2.2.2]
+  | .quot (.there η) l α r => by
+    change Expr.quot (.there η) (l.inst Level.param)
+        (((slotInterp Level.param (slotAt L L.length) α).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) r).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n)) =
+      Expr.quot (.there η) l (unslot E₀ I α) (unslot E₀ I r)
+    rw [show l.inst Level.param = l from Level.inst_id l, bridge L he.1, bridge L he.2]
+  | .quotMk (.there η) l α r a => by
+    change Expr.quotMk (.there η) (l.inst Level.param)
+        (((slotInterp Level.param (slotAt L L.length) α).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) r).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) a).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n)) =
+      Expr.quotMk (.there η) l (unslot E₀ I α) (unslot E₀ I r) (unslot E₀ I a)
+    rw [show l.inst Level.param = l from Level.inst_id l, bridge L he.1, bridge L he.2.1, bridge L he.2.2]
+  | .quotLift (.there η) l₁ l₂ α r β f h a => by
+    change Expr.quotLift (.there η) (l₁.inst Level.param) (l₂.inst Level.param)
+        (((slotInterp Level.param (slotAt L L.length) α).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) r).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) β).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) f).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) h).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) a).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n)) =
+      Expr.quotLift (.there η) l₁ l₂ (unslot E₀ I α) (unslot E₀ I r) (unslot E₀ I β)
+        (unslot E₀ I f) (unslot E₀ I h) (unslot E₀ I a)
+    rw [show l₁.inst Level.param = l₁ from Level.inst_id l₁,
+      show l₂.inst Level.param = l₂ from Level.inst_id l₂, bridge L he.1, bridge L he.2.1, bridge L he.2.2.1,
+      bridge L he.2.2.2.1, bridge L he.2.2.2.2.1, bridge L he.2.2.2.2.2]
+  | .quotInd (.there η) l α r β f a => by
+    change Expr.quotInd (.there η) (l.inst Level.param)
+        (((slotInterp Level.param (slotAt L L.length) α).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) r).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) β).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) f).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) a).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n)) =
+      Expr.quotInd (.there η) l (unslot E₀ I α) (unslot E₀ I r) (unslot E₀ I β) (unslot E₀ I f) (unslot E₀ I a)
+    rw [show l.inst Level.param = l from Level.inst_id l, bridge L he.1, bridge L he.2.1, bridge L he.2.2.1,
+      bridge L he.2.2.2.1, bridge L he.2.2.2.2]
+  | .app f a => by
+    change Expr.app
+        (((slotInterp Level.param (slotAt L L.length) f).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) a).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n)) =
+      Expr.app (unslot E₀ I f) (unslot E₀ I a)
+    rw [bridge L he.1, bridge L he.2]
+  | .lam t b => by
+    change Expr.lam
+        (((slotInterp Level.param (slotAt L L.length) t).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) b).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n).lift) =
+      Expr.lam (unslot E₀ I t) (unslot E₀ I b)
+    rw [backSubst_lift, bridge L he.1, bridge L he.2]
+  | .forallE t b => by
+    change Expr.forallE
+        (((slotInterp Level.param (slotAt L L.length) t).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) b).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n).lift) =
+      Expr.forallE (unslot E₀ I t) (unslot E₀ I b)
+    rw [backSubst_lift, bridge L he.1, bridge L he.2]
+  | .letE t v b => by
+    change Expr.letE
+        (((slotInterp Level.param (slotAt L L.length) t).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) v).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n))
+        (((slotInterp Level.param (slotAt L L.length) b).map
+          (Sigs.Prefix.step (sig := .inductive ι) .refl)).subst (backSubst E₀ I L n).lift) =
+      Expr.letE (unslot E₀ I t) (unslot E₀ I v) (unslot E₀ I b)
+    rw [backSubst_lift, bridge L he.1, bridge L he.2.1, bridge L he.2.2]
 
 theorem Ctx.SlotsIn.get {P : Slot ι ℓ → Prop} {n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) ℓ 0 n}
     (h : Γ.SlotsIn P) (v : Var n) : (Γ.get v).SlotsIn P := by

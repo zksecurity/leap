@@ -137,7 +137,7 @@ theorem targetIndexInterp (index : Fin (ι.nindices s)) :
       (Reachable.append (Reachable.mono hfieldsReach
         fun _ h => h ▸ hparamReach)) index).symm
   rw [← hvalue] at hmem
-  simp only [Inductive.indexType_map, InstLevel.inst_apply, Expr.map_instL, Expr.map] at hmem
+  simp only [Inductive.indexType_map, InstLevel.inst_apply, Expr.map_instL, Expr.map.var] at hmem
   dsimp only [fields] at hmem
   simp only [Fin.castAdd, Fin.castLE] at hsubst
   rw [← hsubst] at hmem

@@ -1,0 +1,17 @@
+[package]
+name = "leap-sys"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "The audited unsafe of leap's elaborator that is not about Lean objects; part of leap"
+
+[dependencies]
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }
+libc = "0.2"
+libmimalloc-sys = { version = "0.1", default-features = false }
+memmap2 = "0.9"
+rustix = { version = "1.1", default-features = false, features = ["std", "net", "process"] }
+
+[build-dependencies]
+cc = "1"

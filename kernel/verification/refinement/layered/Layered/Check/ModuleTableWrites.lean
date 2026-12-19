@@ -753,12 +753,6 @@ theorem EncoderTableGrowth.trans {before middle after : Encoder}
     first.2.2.2.1.trans rest.2.2.2.1 first.1, first.2.2.2.2.1.trans rest.2.2.2.2.1 first.1,
     first.2.2.2.2.2.trans rest.2.2.2.2.2 first.1⟩
 
-theorem EncoderTableGrowth.universe_store {before after : Encoder}
-    (growth : EncoderTableGrowth before after) (wf : LevelArenaWF before.input.t.u.levels)
-    (memo : LevelMemoSound before) (localOK : LocalUniversesOK before.input.t.u.levels before.rows) :
-    LevelMemoSound after ∧ LocalUniversesOK after.input.t.u.levels after.rows :=
-  growth.2.2.2.1.1 wf memo localOK
-
 def EncoderTextsDecode (encoder : Encoder) : Prop :=
   NameTextsDecode encoder.input.env ∧ TermTextsDecode encoder
 

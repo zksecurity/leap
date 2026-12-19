@@ -146,11 +146,9 @@ theorem Expr.denote_eq_of_selfUniform {ζ₀ : Sigs} {ι : IndSig}
         simp only [Expr.inst_const, Expr.denote]
         exact (congrFun hm₁ (.const η₀ _)).trans (congrFun hm₂ (.const η₀ _)).symm
   | ind η s ls' ps is ihp ihi =>
-      unfold SelfUniform at hsu
-      obtain ⟨hη, his⟩ := hsu
       cases η with
       | here =>
-        obtain ⟨rfl, hps⟩ := hη
+        obtain ⟨⟨rfl, hps⟩, his⟩ := hsu
         simp only [Expr.inst_ind, Expr.denote, InstLevel.inst_apply]
         have hls : InstLevel.inst ls (Level.param (ℓ := ι.nlevels)) = ls := funext fun _ => rfl
         have hvps : (fun p => ε₁[γ]⟦(ps p){ls}⟧) = vps := by
@@ -162,6 +160,7 @@ theorem Expr.denote_eq_of_selfUniform {ζ₀ : Sigs} {ι : IndSig}
         rw [hls, hvps, hvps₂, hvis]
         exact hself s _
       | there η₀ =>
+        obtain ⟨hη, his⟩ := hsu
         simp only [Expr.inst_ind, Expr.denote, InstLevel.inst_apply]
         have hvps : (fun p => ε₁[γ]⟦(ps p){ls}⟧) = fun p => ε₂[γ]⟦(ps p){ls}⟧ :=
           funext fun p => ihp p (hη p) hγ
@@ -254,6 +253,139 @@ theorem Expr.denote_eq_of_selfUniform {ζ₀ : Sigs} {ι : IndSig}
 
 /-! ## Soundness of `DefeqNoRec` for any family-only assignment extending `m : Env.Model E₀` -/
 
+private theorem soundness_noRec_constDF {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
+    (m : Env.Model.{u} E₀)
+    {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
+    (hatoms : AtomsMap (.step .refl) m.atoms ε)
+    {k : ConstKind} {l : Nat} (η₀ : Head ζ₀ (.const k l)) (ls : Fin l → Level 0)
+    {n : Nat} (γ : Slots.{u} n) :
+    ε[γ] ⊨ (.const (.there η₀) ls : Expr (ζ₀.snoc (.inductive ι)) 0 n) ≡
+      .const (.there η₀) ls :
+      (((E₀.snoc (.inductive I)).get (.there η₀)).constType{ls}).wkClosed := by
+  let step : E₀.as ⟶ (E₀.snoc (.inductive I)).as := .step .refl
+  refine ⟨rfl, ?_⟩
+  have hmem := m.sound.constMem η₀ ls
+  have hhat : ε (.const (.there η₀) ls) = m.atoms (.const η₀ ls) := congrFun hatoms (.const η₀ ls)
+  have hty : ((E₀.snoc (.inductive I)).get (.there η₀)).constType =
+      (E₀.get η₀).constType.map step.sigs :=
+    (Entry.constTypeNatTrans _ _).naturality_apply step.sigs (E₀.get η₀)
+  simp only [Expr.denote, Expr.denote_wkClosed, hty, ← Expr.map_instL,
+    Expr.denote_map step.sigs hatoms, hhat]
+  exact hmem
+
+private theorem soundness_noRec_delta {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
+    (m : Env.Model.{u} E₀)
+    {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
+    (hatoms : AtomsMap (.step .refl) m.atoms ε)
+    {l : Nat} (η₀ : Head ζ₀ (.const .def l)) (ls : Fin l → Level 0)
+    {n : Nat} (γ : Slots.{u} n) :
+    ε[γ] ⊨ (.const (.there η₀) ls : Expr (ζ₀.snoc (.inductive ι)) 0 n) ≡
+      (((E₀.snoc (.inductive I)).get (.there η₀)).defValue{ls}).wkClosed :
+      (((E₀.snoc (.inductive I)).get (.there η₀)).constType{ls}).wkClosed := by
+  let step : E₀.as ⟶ (E₀.snoc (.inductive I)).as := .step .refl
+  have hmem := m.sound.constMem η₀ ls
+  have hdef := m.sound.defEq η₀ ls
+  have hhat : ε (.const (.there η₀) ls) = m.atoms (.const η₀ ls) := congrFun hatoms (.const η₀ ls)
+  have hty : ((E₀.snoc (.inductive I)).get (.there η₀)).constType =
+      (E₀.get η₀).constType.map step.sigs :=
+    (Entry.constTypeNatTrans _ _).naturality_apply step.sigs (E₀.get η₀)
+  have hval : ((E₀.snoc (.inductive I)).get (.there η₀)).defValue =
+      (E₀.get η₀).defValue.map step.sigs :=
+    (Entry.defValueNatTrans _).naturality_apply step.sigs (E₀.get η₀)
+  refine ⟨?_, ?_⟩
+  · simp only [Expr.denote, Expr.denote_wkClosed, hval, ← Expr.map_instL,
+      Expr.denote_map step.sigs hatoms, hhat]
+    exact hdef
+  · simp only [Expr.denote, Expr.denote_wkClosed, hty, ← Expr.map_instL,
+      Expr.denote_map step.sigs hatoms, hhat]
+    exact hmem
+
+private theorem soundness_noRec_eta {ζ : Sigs} {ε : Atom ζ 0 → ZFSet.{u}}
+    {n : Nat} {γ : Slots.{u} n} {e t : Expr ζ 0 n} {bt : Expr ζ 0 (n + 1)}
+    (he : ε[γ] ⊨ e ≡ e : .forallE t bt) :
+    ε[γ] ⊨ Expr.lam t (.app e.wk (.var (Fin.last n))) ≡ e : .forallE t bt := by
+  have heq : ε[γ]⟦Expr.lam t (.app e.wk (.var (Fin.last n)))⟧ = ε[γ]⟦e⟧ := by
+    simp only [Expr.denote, Expr.denote_wk, Fin.snoc_last]
+    exact Aczel.lam_app he.mem
+  exact ⟨heq, heq ▸ he.mem⟩
+
+private theorem soundness_noRec_forallE {ζ : Sigs} {ε : Atom ζ 0 → ZFSet.{u}}
+    {n : Nat} {γ : Slots.{u} n} {t₁ t₂ : Expr ζ 0 n} {b₁ b₂ : Expr ζ 0 (n + 1)}
+    {l₁ l₂ : Level 0}
+    (ht : ε[γ] ⊨ t₁ ≡ t₂ : .sort l₁)
+    (hbody : ∀ x ∈ ε[γ]⟦t₁⟧, ε[γ.snoc x] ⊨ b₁ ≡ b₂ : .sort l₂) :
+    ε[γ] ⊨ .forallE t₁ b₁ ≡ .forallE t₂ b₂ : .sort (.imax l₁ l₂) := by
+  refine ⟨?_, ?_⟩
+  · change Aczel.pi _ _ = Aczel.pi _ _
+    rw [← ht.eq]
+    exact Aczel.pi_congr fun x hx => (hbody x hx).eq
+  · change Aczel.pi _ _ ∈ S_ _
+    rw [Level.eval_imax]
+    refine pi_mem_sort_imax ht.mem fun x hx => ?_
+    rw [app_map hx]
+    exact (hbody x hx).mem
+
+private theorem soundness_noRec_lam {ζ : Sigs} {ε : Atom ζ 0 → ZFSet.{u}}
+    {n : Nat} {γ : Slots.{u} n} {t₁ t₂ : Expr ζ 0 n} {b₁ b₂ bt : Expr ζ 0 (n + 1)}
+    {l : Level 0}
+    (ht : ε[γ] ⊨ t₁ ≡ t₂ : .sort l)
+    (hbody : ∀ x ∈ ε[γ]⟦t₁⟧, ε[γ.snoc x] ⊨ b₁ ≡ b₂ : bt) :
+    ε[γ] ⊨ .lam t₁ b₁ ≡ .lam t₂ b₂ : .forallE t₁ bt := by
+  refine ⟨?_, ?_⟩
+  · change Aczel.lam _ _ = Aczel.lam _ _
+    rw [← ht.eq]
+    exact Aczel.lam_congr fun x hx => (hbody x hx).eq
+  · refine Aczel.lam_mem_piMap fun x hx => ?_
+    rw [app_map hx]
+    exact (hbody x hx).mem
+
+private theorem soundness_noRec_app {ζ : Sigs} {ε : Atom ζ 0 → ZFSet.{u}}
+    {n : Nat} {γ : Slots.{u} n} {f₁ f₂ a₁ a₂ t : Expr ζ 0 n} {bt : Expr ζ 0 (n + 1)}
+    (hf : ε[γ] ⊨ f₁ ≡ f₂ : .forallE t bt)
+    (ha : ε[γ] ⊨ a₁ ≡ a₂ : t) :
+    ε[γ] ⊨ .app f₁ a₁ ≡ .app f₂ a₂ : bt.inst a₁ := by
+  refine ⟨congr(Aczel.app $hf.eq $ha.eq), ?_⟩
+  simp only [Expr.denote_inst]
+  have h := Aczel.app_mem hf.mem ha.mem
+  rwa [app_map ha.mem] at h
+
+private theorem soundness_noRec_beta {ζ : Sigs} {ε : Atom ζ 0 → ZFSet.{u}}
+    {n : Nat} {γ : Slots.{u} n} {e t : Expr ζ 0 n} {body bt : Expr ζ 0 (n + 1)}
+    (he : ε[γ] ⊨ e ≡ e : t)
+    (hbody : ε[γ.snoc ε[γ]⟦e⟧] ⊨ body ≡ body : bt) :
+    ε[γ] ⊨ Expr.app (.lam t body) e ≡ body.inst e : bt.inst e := by
+  have heq : ε[γ]⟦Expr.app (.lam t body) e⟧ = ε[γ]⟦body.inst e⟧ := by
+    simp only [Expr.denote, Expr.denote_inst]
+    exact Aczel.app_lam he.mem
+  exact ⟨heq, by rw [heq, Expr.denote_inst, Expr.denote_inst]; exact hbody.mem⟩
+
+private theorem inductiveRules_of_noRec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι ι₁ : IndSig}
+    {I : Inductive ζ₀ ι} (m : Env.Model.{u} E₀)
+    {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
+    (hatoms : AtomsMap (.step .refl) m.atoms ε)
+    {η : Head (ζ₀.snoc (.inductive ι)) (.inductive ι₁)}
+    {k : HeadRuleKind} (hk : k ≠ .indDF)
+    (hK : HeadRuleSet.noRec.allow η k)
+    (ls : Fin ι₁.nlevels → Level 0) :
+    Inductive.SemRules (E₀.snoc (.inductive I)) ε ![] η ls := by
+  cases η with
+  | here => exact (hk hK).elim
+  | there η₀ =>
+    let step : E₀.as ⟶ (E₀.snoc (.inductive I)).as := .step .refl
+    exact m.sound.inductiveRules η₀ ls step hatoms
+
+private theorem quotientRules_of_snoc {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig}
+    (I : Inductive ζ₀ ι) (m : Env.Model.{u} E₀)
+    {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
+    (hatoms : AtomsMap (.step .refl) m.atoms ε)
+    (η : Head (ζ₀.snoc (.inductive ι)) .quot) :
+    Quot.SemRules ε ![] η ((E₀.snoc (.inductive I)).get η).eqHead := by
+  cases η with
+  | there η₀ =>
+    let step : E₀.as ⟶ (E₀.snoc (.inductive I)).as := .step .refl
+    exact ((m.sound.quotientRules η₀).map step hatoms).rules .refl
+      (funext fun a => congrArg ε ((Atom.functor _).map_id_apply _ a))
+
 theorem soundness_noRec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
     (m : Env.Model.{u} E₀)
     {ε : Atom (ζ₀.snoc (.inductive ι)) 0 → ZFSet.{u}}
@@ -270,8 +402,7 @@ theorem soundness_noRec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Ind
   | symm _ ih => exact (ih γ hρ).symm
   | trans _ _ ih₁ ih₂ => exact (ih₁ γ hρ).trans (ih₂ γ hρ)
   | sortDF =>
-    refine ⟨rfl, ?_⟩
-    simpa! using sort_mem_succ _
+    exact ⟨rfl, by simp only [Expr.denote, Level.eval_succ]; exact sort_mem_succ _⟩
   | defeqDF _ _ iht ihe =>
     have ht := iht γ hρ
     have he := ihe γ hρ
@@ -282,60 +413,22 @@ theorem soundness_noRec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Ind
     have h₂ := ih₂ γ hρ
     exact ⟨eq_of_mem_truth hp.mem h₁.mem h₂.mem, h₁.mem⟩
   | forallEDF _ _ _ iht ihbody _ =>
-    have ht := iht γ hρ
-    have hbody := fun x hx => ihbody (γ.snoc x) (hρ.snoc hx)
-    refine ⟨?_, ?_⟩
-    · change Aczel.pi _ _ = Aczel.pi _ _
-      rw [← ht.eq]
-      exact Aczel.pi_congr fun x hx => (hbody x hx).eq
-    · change Aczel.pi _ _ ∈ S_ _
-      rw [Level.eval_imax]
-      refine pi_mem_sort_imax ht.mem fun x hx => ?_
-      rw [app_map hx]
-      exact (hbody x hx).mem
+    exact soundness_noRec_forallE (iht γ hρ) fun x hx => ihbody (γ.snoc x) (hρ.snoc hx)
   | lamDF _ _ _ _ _ iht _ _ ihbody _ =>
-    have ht := iht γ hρ
-    have hbody := fun x hx => ihbody (γ.snoc x) (hρ.snoc hx)
-    refine ⟨?_, ?_⟩
-    · change Aczel.lam _ _ = Aczel.lam _ _
-      rw [← ht.eq]
-      exact Aczel.lam_congr fun x hx => (hbody x hx).eq
-    · refine Aczel.lam_mem_piMap fun x hx => ?_
-      rw [app_map hx]
-      exact (hbody x hx).mem
+    exact soundness_noRec_lam (iht γ hρ) fun x hx => ihbody (γ.snoc x) (hρ.snoc hx)
   | appDF _ _ _ _ _ _ _ ihf iha _ =>
-    have hf := ihf γ hρ
-    have ha := iha γ hρ
-    refine ⟨congr(Aczel.app $hf.eq $ha.eq), ?_⟩
-    simp only [Expr.denote_inst]
-    have h := Aczel.app_mem hf.mem ha.mem
-    rwa [app_map ha.mem] at h
-  | @beta n Γ _ _ e t body bt _ _ _ _ _ _ _ _ ihbody ihe _ _ =>
+    exact soundness_noRec_app (ihf γ hρ) (iha γ hρ)
+  | @beta _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ihbody ihe _ _ =>
     have he := ihe γ hρ
-    have hbody := ihbody (γ.snoc ε[γ]⟦e⟧) (hρ.snoc he.mem)
-    have heq : ε[γ]⟦Expr.app (.lam t body) e⟧ = ε[γ]⟦body.inst e⟧ := by
-      simpa! using Aczel.app_lam he.mem
-    exact ⟨heq, by simpa [heq] using hbody.mem⟩
+    exact soundness_noRec_beta he (ihbody (γ.snoc _) (hρ.snoc he.mem))
   | zeta _ _ _ _ _ _ _ ihbody =>
     have hbody := ihbody γ hρ
-    exact ⟨by simp!, by simpa! using hbody.mem⟩
-  | @eta n Γ _ _ e t bt _ _ _ _ _ _ _ _ _ ihe =>
-    have he := ihe γ hρ
-    have heq : ε[γ]⟦Expr.lam t (.app e.wk (.var (Fin.last n)))⟧ = ε[γ]⟦e⟧ := by
-      simpa! using Aczel.lam_app he.mem
-    exact ⟨heq, heq ▸ he.mem⟩
+    exact ⟨(Expr.denote_inst γ _ _).symm, (Expr.denote_inst γ _ _) ▸ hbody.mem⟩
+  | eta _ _ _ _ _ _ _ _ _ ihe =>
+    exact soundness_noRec_eta (ihe γ hρ)
   | @constDF _ _ _ _ η ls _ _ hK _ =>
     cases η with
-    | there η₀ =>
-      refine ⟨rfl, ?_⟩
-      have hmem := m.sound.constMem η₀ ls
-      have hhat : ε (.const (.there η₀) ls) = m.atoms (.const η₀ ls) := congrFun hatoms (.const η₀ ls)
-      have hty : ((E₀.snoc (.inductive I)).get (.there η₀)).constType =
-          (E₀.get η₀).constType.map step.sigs :=
-        (Entry.constTypeNatTrans _ _).naturality_apply step.sigs (E₀.get η₀)
-      simp only [Expr.denote, Expr.denote_wkClosed, hty, ← Expr.map_instL,
-        Expr.denote_map step.sigs hatoms, hhat]
-      exact hmem
+    | there η₀ => exact soundness_noRec_constDF m hatoms η₀ ls γ
   | @indDF _ _ ι₁ η s ls ps₁ ps₂ is₁ is₂ _ _ hK ihps ihis =>
     cases η with
     | here =>
@@ -344,90 +437,42 @@ theorem soundness_noRec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Ind
         rw [funext fun p => (ihps p γ hρ).eq, funext fun i => (ihis i γ hρ).eq]
       · exact hself s ls _ _
     | there η₀ =>
-      exact (m.sound.inductiveRules η₀ ls step hatoms).ind
-        (fun p => ihps p γ hρ) (fun i => ihis i γ hρ)
-  | @ctorDF _ _ _ η _ _ ls _ _ _ _ _ _ _ _ _ _ _ _ _ _ hK ihps ihfields ihrecFields _ _ _ =>
-    cases η with
-    | here => cases hK
-    | there η₀ =>
-      exact (m.sound.inductiveRules η₀ ls step hatoms).ctor
-        (fun p => ihps p γ hρ) (fun f => ihfields f γ hρ) (fun f => ihrecFields f γ hρ)
-  | @recrDF _ _ _ η _ ls _ _ _ _ _ _ _ _ _ _ _ hallowed _ _ _ _ _ _ hK ihps ihms ihmins ihis ihmaj _ =>
-    cases η with
-    | here => cases hK
-    | there η₀ =>
-      exact (m.sound.inductiveRules η₀ ls step hatoms).recr hallowed
-        (fun p => ihps p γ hρ) (fun s => ihms s γ hρ) (fun s c => ihmins s c γ hρ)
-        (fun i => ihis i γ hρ) (ihmaj γ hρ)
-  | @iota _ _ _ η _ _ ls _ _ _ _ _ _ hallowed _ _ _ _ _ _ _ _ hK ihps ihms ihmins ihfields ihrecFields _ _ _ =>
-    cases η with
-    | here => cases hK
-    | there η₀ =>
-      exact (m.sound.inductiveRules η₀ ls step hatoms).iota hallowed
-        (fun p => ihps p γ hρ) (fun s => ihms s γ hρ) (fun s c => ihmins s c γ hρ)
-        (fun f => ihfields f γ hρ) (fun f => ihrecFields f γ hρ)
-  | @auxIota _ _ _ η _ _ ls _ _ _ _ _ _ hallowed _ _ _ _ _ _ _ _ hK ihps ihms ihmins ihfields ihrecFields _ _ _ =>
-    cases η with
-    | here => cases hK
-    | there η₀ =>
-      exact (m.sound.inductiveRules η₀ ls step hatoms).auxIota hallowed
-        (fun p => ihps p γ hρ) (fun s => ihms s γ hρ) (fun s c => ihmins s c γ hρ)
-        (fun f => ihfields f γ hρ) (fun f => ihrecFields f γ hρ)
-  | @etaStruct _ _ _ η _ _ ls _ _ _ hstruct _ _ _ hK ihps ihmaj _ =>
-    cases η with
-    | here => cases hK
-    | there η₀ =>
-      exact (m.sound.inductiveRules η₀ ls step hatoms).etaStruct hstruct
-        (fun p => ihps p γ hρ) (ihmaj γ hρ)
+      exact (m.sound.inductiveRules η₀ ls step hatoms).ind (fun p => ihps p γ hρ) (fun i => ihis i γ hρ)
+  | @ctorDF _ _ _ _ _ _ ls _ _ _ _ _ _ _ _ _ _ _ _ _ _ hK ihps ihfields ihrecFields _ _ _ =>
+    exact (inductiveRules_of_noRec m hatoms (by decide) hK ls).ctor
+      (fun p => ihps p γ hρ) (fun f => ihfields f γ hρ) (fun f => ihrecFields f γ hρ)
+  | @recrDF _ _ _ _ _ ls _ _ _ _ _ _ _ _ _ _ _ hallowed _ _ _ _ _ _ hK ihps ihms ihmins ihis ihmaj _ =>
+    exact (inductiveRules_of_noRec m hatoms (by decide) hK ls).recr hallowed
+      (fun p => ihps p γ hρ) (fun s => ihms s γ hρ) (fun s c => ihmins s c γ hρ)
+      (fun i => ihis i γ hρ) (ihmaj γ hρ)
+  | @iota _ _ _ _ _ _ ls _ _ _ _ _ _ hallowed _ _ _ _ _ _ _ _ hK ihps ihms ihmins ihfields ihrecFields _ _ _ =>
+    exact (inductiveRules_of_noRec m hatoms (by decide) hK ls).iota hallowed
+      (fun p => ihps p γ hρ) (fun s => ihms s γ hρ) (fun s c => ihmins s c γ hρ)
+      (fun f => ihfields f γ hρ) (fun f => ihrecFields f γ hρ)
+  | @auxIota _ _ _ _ _ _ ls _ _ _ _ _ _ hallowed _ _ _ _ _ _ _ _ hK ihps ihms ihmins ihfields ihrecFields _ _ _ =>
+    exact (inductiveRules_of_noRec m hatoms (by decide) hK ls).auxIota hallowed
+      (fun p => ihps p γ hρ) (fun s => ihms s γ hρ) (fun s c => ihmins s c γ hρ)
+      (fun f => ihfields f γ hρ) (fun f => ihrecFields f γ hρ)
+  | @etaStruct _ _ _ _ _ _ ls _ _ _ hstruct _ _ _ hK ihps ihmaj _ =>
+    exact (inductiveRules_of_noRec m hatoms (by decide) hK ls).etaStruct hstruct
+      (fun p => ihps p γ hρ) (ihmaj γ hρ)
   | @quotDF _ _ η _ _ _ _ _ _ _ _ ihα ihr =>
-    cases η with
-    | there η₀ =>
-      exact ((m.sound.quotientRules η₀).map step hatoms).rules .refl
-        (funext fun a => congrArg ε ((Atom.functor _).map_id_apply _ a)) |>.quot (ihα γ hρ) (ihr γ hρ)
+    exact (quotientRules_of_snoc I m hatoms η).quot (ihα γ hρ) (ihr γ hρ)
   | @quotMkDF _ _ η _ _ _ _ _ _ _ _ _ _ _ ihα ihr iha =>
-    cases η with
-    | there η₀ =>
-      exact ((m.sound.quotientRules η₀).map step hatoms).rules .refl
-        (funext fun a => congrArg ε ((Atom.functor _).map_id_apply _ a)) |>.quotMk
-          (ihα γ hρ) (ihr γ hρ) (iha γ hρ)
+    exact (quotientRules_of_snoc I m hatoms η).quotMk (ihα γ hρ) (ihr γ hρ) (iha γ hρ)
   | quotLiftDF _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
-    cases ‹Head _ .quot› with
-    | there η₀ =>
-      exact ((m.sound.quotientRules η₀).map step hatoms).rules .refl
-        (funext fun a => congrArg ε ((Atom.functor _).map_id_apply _ a)) |>.quotLift
-          (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (ihh γ hρ) (iha γ hρ)
+    exact (quotientRules_of_snoc I m hatoms ‹Head _ .quot›).quotLift
+      (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (ihh γ hρ) (iha γ hρ)
   | quotIndDF _ _ _ _ _ _ _ ihα ihr ihβ ihf iha _ =>
-    cases ‹Head _ .quot› with
-    | there η₀ =>
-      exact ((m.sound.quotientRules η₀).map step hatoms).rules .refl
-        (funext fun a => congrArg ε ((Atom.functor _).map_id_apply _ a)) |>.quotInd
-          (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (iha γ hρ)
+    exact (quotientRules_of_snoc I m hatoms ‹Head _ .quot›).quotInd
+      (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (iha γ hρ)
   | quotIota _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha ihlhs ihrhs =>
-    cases ‹Head _ .quot› with
-    | there η₀ =>
-      exact ((m.sound.quotientRules η₀).map step hatoms).rules .refl
-        (funext fun a => congrArg ε ((Atom.functor _).map_id_apply _ a)) |>.quotIota
-          (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (ihh γ hρ) (iha γ hρ)
-          (ihlhs γ hρ) (ihrhs γ hρ)
+    exact (quotientRules_of_snoc I m hatoms ‹Head _ .quot›).quotIota
+      (ihα γ hρ) (ihr γ hρ) (ihβ γ hρ) (ihf γ hρ) (ihh γ hρ) (iha γ hρ)
+      (ihlhs γ hρ) (ihrhs γ hρ)
   | @delta _ _ _ η ls _ _ _ hK _ _ =>
     cases η with
-    | there η₀ =>
-      have hmem := m.sound.constMem η₀ ls
-      have hdef := m.sound.defEq η₀ ls
-      have hhat : ε (.const (.there η₀) ls) = m.atoms (.const η₀ ls) := congrFun hatoms (.const η₀ ls)
-      have hty : ((E₀.snoc (.inductive I)).get (.there η₀)).constType =
-          (E₀.get η₀).constType.map step.sigs :=
-        (Entry.constTypeNatTrans _ _).naturality_apply step.sigs (E₀.get η₀)
-      have hval : ((E₀.snoc (.inductive I)).get (.there η₀)).defValue =
-          (E₀.get η₀).defValue.map step.sigs :=
-        (Entry.defValueNatTrans _).naturality_apply step.sigs (E₀.get η₀)
-      refine ⟨?_, ?_⟩
-      · simp only [Expr.denote, Expr.denote_wkClosed, hval, ← Expr.map_instL,
-          Expr.denote_map step.sigs hatoms, hhat]
-        exact hdef
-      · simp only [Expr.denote, Expr.denote_wkClosed, hty, ← Expr.map_instL,
-          Expr.denote_map step.sigs hatoms, hhat]
-        exact hmem
+    | there η₀ => exact soundness_noRec_delta m hatoms η₀ ls γ
 
 theorem typeEq_noRec_denote {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {I : Inductive ζ₀ ι}
     (m : Env.Model.{u} E₀)

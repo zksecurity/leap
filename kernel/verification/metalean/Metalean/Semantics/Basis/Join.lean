@@ -225,10 +225,11 @@ theorem map_cSup (arg : (Tm_ Γ₁) → Tm_ Γ₂)
       · simp! [dite_eq_right h, map_cSupBot]
     | _ => simp! [map_cSupBot]
   | quotMk _ _ _ ih => cases b <;> simp! [ih, map_cSupBot]
-  | _ =>
+  | forallE | lam =>
     cases b <;> simp_all only [cSup, map, map_cSupBot]
-    all_goals congr 1 <;> funext i <;> refine Fin.addCases (fun i => ?_) (fun i => ?_) i <;>
+    congr 1 <;> funext i <;> refine Fin.addCases (fun i => ?_) (fun i => ?_) i <;>
       simp [Graph.append]
+  | _ => cases b <;> simp_all only [cSup, map, map_cSupBot]
 
 theorem cSup_compatible {a b d : Shape Γ₁} (σ : Γ₂ ⟶ Γ₁)
     (ha : Compatible σ a d) (hb : Compatible σ b d) : Compatible σ (cSup a b) d := by

@@ -14,7 +14,7 @@ namespace Layered.Check
 private def KeepsBase {α : Type} (a b : verified_arena.Arena α) : Prop :=
   b.base = a.base ∧ b.private = a.private
 
-private theorem truncate_keeps_base {α : Type} {a b : verified_arena.Arena α} {n : Usize}
+theorem truncate_keeps_base {α : Type} {a b : verified_arena.Arena α} {n : Usize}
     (bound : a.base.len.val ≤ n.val) (call : verified_arena.Arena.truncate a n = Result.ok (true, b)) :
     KeepsBase a b := by
   unfold verified_arena.Arena.truncate at call
@@ -24,7 +24,7 @@ private theorem truncate_keeps_base {α : Type} {a b : verified_arena.Arena α} 
   cases Result.ok_injective call
   exact ⟨rfl, rfl⟩
 
-private theorem drain_keeps_base {α : Type} {a b : verified_arena.Arena α} {n : Usize} {rem}
+theorem drain_keeps_base {α : Type} {a b : verified_arena.Arena α} {n : Usize} {rem}
     (bound : a.base.len.val ≤ n.val) (call : verified_arena.Arena.drain_from a n = Result.ok (some rem, b)) :
     KeepsBase a b := by
   unfold verified_arena.Arena.drain_from at call
@@ -34,7 +34,7 @@ private theorem drain_keeps_base {α : Type} {a b : verified_arena.Arena α} {n 
   cases Result.ok_injective call
   exact ⟨rfl, rfl⟩
 
-private theorem verifier_checkpoint_coords {t : term.Terms} {cp : term.TermsCheckpoint}
+theorem verifier_checkpoint_coords {t : term.Terms} {cp : term.TermsCheckpoint}
     (store : TermStoreWF t.scope) (levels : ArenaWF t.u.levels)
     (call : term.Terms.checkpoint t = .ok cp) :
     cp.storage.packed.val = termLen t.scope ∧ cp.storage.extra.val = arenaLen t.scope.extra ∧
@@ -62,41 +62,31 @@ private theorem verifier_checkpoint_coords {t : term.Terms} {cp : term.TermsChec
     arena_len_of_bounded store.strs.bounded hs,
     arena_len_of_bounded levels.bounded level⟩
 
-private theorem arena_try_get_below_base {T : Type} [ArenaRecord T] {a : verified_arena.Arena T}
-    (wf : ArenaWF a) {i : Usize} (before : i.val < a.base.len.val) :
-    verified_arena.Arena.try_get ArenaRecord.record a i =
-      storage.Base.get ArenaRecord.record a.base i := by
-  have cap := wf.bounded
-  change a.base.len.val + a.tail.val.length ≤ Usize.max at cap
-  have scalarSize : UScalar.size .Usize = Usize.max + 1 := by
-    rw [UScalar.size_UScalarTyUsize, Usize.size, Usize.max]
-    have positive : 0 < 2 ^ Usize.numBits := by positivity
+private theorem arenaTruncatePast {T : Type} [ArenaRecord T] {a out : verified_arena.Arena T} {n : Usize}
+    (past : arenaLen a ≤ n.val) (call : verified_arena.Arena.truncate a n = .ok (true, out)) : out = a := by
+  change a.base.len.val + a.tail.val.length ≤ n.val at past
+  have above : a.base.len ≤ n := by
+    change a.base.len.val ≤ n.val
     omega
-  have scalarSize' : Usize.size = Usize.max + 1 := by
-    rwa [UScalar.size_UScalarTyUsize] at scalarSize
-  have absent : a.tail.val[(i.val + (Usize.size - a.base.len.val)) % Usize.size]? = none := by
-    rw [scalarSize', Nat.mod_eq_of_lt (by omega), List.getElem?_eq_none (by omega)]
-  unfold verified_arena.Arena.try_get storage.Base.get_with_tail storage.Base.get
-  simp only [alloc.sync.Arc.deref, lift, bind_ok, Leap.Refinement.Models.slice_get_usize_spec,
-    alloc.vec.Vec.deref, Slice.from_val]
-  cases a.base.values.val[i.val]? with
-  | some _ => rfl
-  | none =>
-    cases hflat : a.base.flat with
-    | none => simp [storage.Base.get_packed, hflat, core.option.Option.as_ref, core.option.Option.is_none, absent]
-    | some _ => simp [core.option.Option.is_none, absent]
-
-private theorem shared_base_cell {T : Type} [ArenaRecord T] {a b : verified_arena.Arena T}
-    (aOK : ArenaWF a) (bOK : ArenaWF b) (base : b.base = a.base) {i : Nat}
-    (below : i < a.base.len.val) :
-    arenaCell b i = arenaCell a i := by
-  refine arenaCell_congr fun j hj => ?_
-  rw [arena_try_get_below_base bOK (by rwa [base, hj]),
-    arena_try_get_below_base aOK (by rwa [hj]), base]
+  unfold verified_arena.Arena.truncate at call
+  simp only [lift, alloc.sync.Arc.deref, storage.Base.impl.len, bind_ok, ge_iff_le, above,
+    ↓reduceIte] at call
+  obtain ⟨tail, truncated, call⟩ := bind_eq_ok call
+  unfold alloc.vec.Vec.truncate at truncated
+  have cut : (Usize.wrapping_sub n a.base.len).val = n.val - a.base.len.val :=
+    Leap.Refinement.Models.uscalar_wrapping_sub_val n a.base.len above
+  have tailEq : tail = a.tail := by
+    have vals := congrArg alloc.vec.Vec.val (Result.ok_injective truncated)
+    apply alloc.vec.Vec.ext
+    rw [← vals]
+    rw [alloc.vec.Vec.from_val]
+    rw [cut, List.take_of_length_le (by omega)]
+  have outEq := (Prod.mk.inj (Result.ok_injective call)).2.symm
+  rw [outEq, tailEq]
 
 /-- Rewinding an extended verifier store to its entry checkpoint restores the entry's cells and keeps
 every fork field. -/
-theorem verifier_rewind_frame (arc : ArcBaseGetMutLaw) {entry built out : term.Terms} {cp : term.TermsCheckpoint}
+theorem verifier_rewind_frame {entry built out : term.Terms} {cp : term.TermsCheckpoint}
     (store : StoreOK entry.u.levels entry.scope) (levels : LevelArenaWF entry.u.levels)
     (inst : InstOK entry) (checkpoint : term.Terms.checkpoint entry = Result.ok cp) (ext : TermsPrivExt entry built)
     (call : term.Terms.rewind built cp = Result.ok out) :
@@ -137,15 +127,13 @@ theorem verifier_rewind_frame (arc : ArcBaseGetMutLaw) {entry built out : term.T
   have bound {T : Type} [ArenaRecord T] {a b : verified_arena.Arena T}
       (rel : ArenaForkKeep a b) {i : Usize} (size : i.val = arenaLen a) :
       b.base.len.val ≤ i.val := by rw [rel.1, size]; exact aBound _
-  have boundsCut : built.scope.free_bounds.base.len.val ≤ cut.val := by
+  have boundsCut : arenaLen built.scope.free_bounds ≤ cut.val := by
     by_contra tooSoon
-    have oldLt : cut.val < entry.scope.free_bounds.base.len.val := by
-      rw [← keeps.free_bounds.1]
+    have oldLt : cut.val < arenaLen entry.scope.free_bounds := by
+      rw [← keeps.freeBounds]
       omega
-    obtain ⟨item, cell⟩ := store.terms.store.free_bounds.cells _ (lt_of_lt_of_le oldLt (aBound _))
-    have same := shared_base_cell store.terms.store.free_bounds storeBuilt.terms.store.free_bounds
-      keeps.free_bounds.1 oldLt
-    have cutoff := after cut.val item (Nat.le_refl _) (same.symm ▸ cell)
+    obtain ⟨item, cell⟩ := store.terms.store.free_bounds.cells _ oldLt
+    have cutoff := after cut.val item (Nat.le_refl _) (keeps.freeBounds.symm ▸ cell)
     have old := store.terms.freeBounds.inStore cut.val item cell
     omega
   refine ⟨phys.store, phys.levels, phys.inst, nodes, levs, ?_, ?_⟩
@@ -159,7 +147,7 @@ theorem verifier_rewind_frame (arc : ArcBaseGetMutLaw) {entry built out : term.T
       done keeps.level_args (bound keeps.level_args ha) argsCall,
       done keeps.wide_masks (bound keeps.wide_masks hw) masksCall,
       done keeps.nats (bound keeps.nats hn) natsCall,
-      done keeps.strs (bound keeps.strs hs) strsCall, done keeps.free_bounds boundsCut fbCall⟩
+      done keeps.strs (bound keeps.strs hs) strsCall, (arenaTruncatePast boundsCut fbCall).trans keeps.freeBounds⟩
   · unfold term.Universes.rewind at universeCall
     obtain ⟨⟨b, a, im⟩, rewind, universeCall⟩ := bind_eq_ok universeCall
     obtain ⟨_, yes, universeCall⟩ := bind_eq_ok universeCall

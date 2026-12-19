@@ -42,7 +42,7 @@ variable {ζ : Sigs} {ℓ n m : Nat} {ι : IndSig}
     (IsStructure.siblingMotiveBody type k).subst (Fin.append Subst.id xs) =
       .forallE type type.wk := by
   unfold IsStructure.siblingMotiveBody
-  simp only [Expr.subst, Expr.wkN_eq_rename]
+  simp only [Expr.subst_forallE, Expr.wkN_eq_rename]
   have h1 : (type.rename (Ren.wkN k)).subst (Fin.append Subst.id xs) = type := by
     rw [Expr.rename_subst]
     have hcomp : Subst.precomp (Fin.append Subst.id xs) (Ren.wkN k) = Subst.id := by
@@ -110,7 +110,7 @@ theorem IsStructure.projection_subst :
     change (h.projTerm η ls ps f maj).subst σ =
       h.projTerm η ls (fun param => (ps param).subst σ) f (maj.subst σ)
     rw [projTerm_eq_recr, projTerm_eq_recr]
-    simp only [Expr.subst]
+    simp only [Expr.subst_recr]
     congr 1
     · funext other; exact hms other
     · funext other otherCtor
@@ -327,7 +327,7 @@ theorem IsStructure.motiveType_self (l : Level ℓ) :
     (h.rebuildTerm η ls ps maj).subst σ =
       h.rebuildTerm η ls (fun param => (ps param).subst σ)
         (maj.subst σ) := by
-  simp only [rebuildTerm, Expr.subst]
+  simp only [rebuildTerm, Expr.subst_ctor]
   congr 1
   · funext f
     exact h.projTerm_subst η ls ps f maj σ

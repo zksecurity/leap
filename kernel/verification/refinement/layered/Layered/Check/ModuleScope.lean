@@ -113,7 +113,7 @@ constant and projection-owner references inside the module's installed closure. 
 theorem check_dependencies_in_imports {inp out : parse.Input} {root current : U32}
     {rows : U32 → Option env.Decl}
     (hRows : EnvRows inp.env rows) (hArena : TermStoreWF inp.t.scope)
-    (hDeps : DepClosed inp) (hCurrent : inp.views.current = some current)
+    (hCells : TermCellsDecode inp.t.scope) (hDeps : DepClosed inp) (hCurrent : inp.views.current = some current)
     (hOwned : ∀ n d, rows n = some d → ∃ owner index,
       storage.packed.OwnerMap.lookup_entry inp.views.owners n = Result.ok (some (owner, index)))
     (h : parse.Input.check_dependencies inp root = Result.ok (.Ok (), out)) :
@@ -121,7 +121,7 @@ theorem check_dependencies_in_imports {inp out : parse.Input} {root current : U3
       ∃ d owner index, rows n = some d ∧
         storage.packed.OwnerMap.lookup_entry inp.views.owners n = Result.ok (some (owner, index)) ∧
         parse.views.ModuleViews.includes inp.views current owner = Result.ok true := by
-  obtain ⟨_, _, _, _, _, hUses, _⟩ := dep_ok hArena hDeps h
+  obtain ⟨_, _, _, _, _, hUses, _⟩ := dep_ok hArena hCells hDeps h
   intro n hn
   obtain ⟨d, hGet⟩ := hUses n hn
   obtain ⟨hVisible, hDecl⟩ := get_dependency_fields hGet

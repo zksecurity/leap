@@ -203,6 +203,5 @@ theorem check_typed_sound (W : World)
                     exfalso
                     dsimp only at h
                     mismatch_tail
-#print axioms check_typed_sound
 
 end Layered.Check

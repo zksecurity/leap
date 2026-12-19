@@ -20,9 +20,10 @@ def ArcBaseGetMutLaw : Prop :=
     alloc.sync.Arc.get_mut alloc.alloc.Global x = ok (o, back) →
       (o = none ∧ back none = x) ∨ (o = some x ∧ ∀ y, back (some y) = y)
 
-theorem ArcGetMutLaw.base (h : ArcGetMutLaw) : ArcBaseGetMutLaw := fun x o back hg => h x o back hg
-
 /-- The contract holds of the extracted model. -/
 theorem arcGetMutLaw : ArcGetMutLaw := fun x o back h => alloc.sync.Arc.get_mut.law _ x o back h
+
+/-- The contract holds of the extracted model at the arenas' bases. -/
+theorem arcBaseGetMutLaw : ArcBaseGetMutLaw := fun x o back hg => arcGetMutLaw x o back hg
 
 end Layered.Check

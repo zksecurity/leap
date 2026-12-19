@@ -1,16 +1,16 @@
 import Layered.Check.Transaction
 import Layered.Check.FootprintConsistent
 import Layered.Check.ParseSoundness
+import Layered.Stateful.DagNonVacuous
 import LeapRefinement
 import KernelModel
 import ReleaseAudit.Check
 
 /-! Exact contracts of the named refinement results used in the release description. -/
 
--- Preserve the published binder names in these contracts and in the premise report.
-set_option linter.unusedVariables false
-
 namespace Layered.Check
+
+open scoped ReleaseAudit
 
 section
 
@@ -18,15 +18,14 @@ open Aeneas Aeneas.Std Result Kernel KernelModel Leap.EndStatement Leap.Refineme
 open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms
 
 #audit_export nested_transaction_trace :
-    ∀ (hArc : ArcGetMutLaw) (hMapErr : MapErrOkLaw)
-    {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {i0 i1 i2 i3 i4 i5 i6 i7 : parse.Input} {cp cq : parse.transaction.Checkpoint} {kn0 kn : nbe.Known}
-    (hnew : parse.Input.new threads = Result.ok i0) (hkn0 : nbe.Known.new i0.env i0.context = Result.ok kn0)
-    (hc1 : parse.transaction.Input.checkpoint i0 = Result.ok (.Ok cp, i1)) (hb1 : BuilderRun i1 i2)
-    (hc2 : parse.transaction.Input.checkpoint i2 = Result.ok (.Ok cq, i3)) (hb2 : BuilderRun i3 i4)
-    (hcm : parse.transaction.Input.commit_checkpoint i4 cq = Result.ok (.Ok (), i5)) (hb3 : BuilderRun i5 i6)
-    (hrb : parse.transaction.Input.rollback i6 cp = Result.ok (.Ok (), i7))
-    (hkn : nbe.Known.new i1.env synthetic.Context.LIVE = Result.ok kn),
+    ∀ {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
+    {i0 i1 i2 i3 i4 i5 i6 i7 : parse.Input} {cp cq : parse.transaction.Checkpoint} {kn0 kn : nbe.Known},
+    auditArg% hnew (parse.Input.new threads = Result.ok i0) → auditArg% hkn0 (nbe.Known.new i0.env i0.context = Result.ok kn0) →
+    auditArg% hc1 (parse.transaction.Input.checkpoint i0 = Result.ok (.Ok cp, i1)) → auditArg% hb1 (BuilderRun i1 i2) →
+    auditArg% hc2 (parse.transaction.Input.checkpoint i2 = Result.ok (.Ok cq, i3)) → auditArg% hb2 (BuilderRun i3 i4) →
+    auditArg% hcm (parse.transaction.Input.commit_checkpoint i4 cq = Result.ok (.Ok (), i5)) → auditArg% hb3 (BuilderRun i5 i6) →
+    auditArg% hrb (parse.transaction.Input.rollback i6 cp = Result.ok (.Ok (), i7)) →
+    auditArg% hkn (nbe.Known.new i1.env synthetic.Context.LIVE = Result.ok kn) →
     staticWorld i7.t i7.env synthetic.Context.LIVE kn = staticWorld i1.t i1.env synthetic.Context.LIVE kn ∧
       nbe.Known.new i7.env synthetic.Context.LIVE = Result.ok kn ∧
       EnvOK i7.t i7.env synthetic.Context.LIVE (fun _ => none) ∧ NameTablesOK i7.env ∧
@@ -49,9 +48,9 @@ open Layered.Nbe
     (tr : RawOpTrace S₀ S₁)
     (Keep : Occurrence → Bool)
     (seed' : RestrictedSeed seed Keep)
-    (hClosed : PreErasureClosed tr Keep)
-    (m₀ : Env.Model.{0} seed'.E₀')
-    (hSupp : PreModeledOn (footprint_structural_restriction tr Keep seed' hClosed).pre'),
+    (hClosed : PreErasureClosed tr Keep),
+    auditArg% m₀ (Env.Model.{0} seed'.E₀') →
+    auditArg% hSupp (PreModeledOn (footprint_structural_restriction tr Keep seed' hClosed).pre') →
     let R := footprint_structural_restriction tr Keep seed' hClosed
     ∃ m' : Env.Model.{0} R.E',
       R.E'.Con ∧
@@ -70,13 +69,9 @@ end Layered.Check
 
 namespace Leap.EndStatement
 
+open scoped ReleaseAudit
+
 open Metalean CategoryTheory
-
-#audit_conditional kernel_sound_of_obligations :
-  ∀ {b : BuildIdentity} {A : Call → Prop} (obl : OpenObligations true b A), KernelSound b A
-
-#audit_conditional positional_sound_of_obligations :
-  ∀ {b : BuildIdentity} {A : Call → Prop} (obl : OpenObligations false b A), PositionalInductiveOnlySound b A
 
 #audit_export Layered.Check.kernel_consistent :
   ∀ {p : RustPrefix} {J : Selection p} {D : WorldFamily p J}
@@ -90,5 +85,16 @@ open Metalean CategoryTheory
       (D.diagram.world h (D.coversReq h hh)).E[.nil] ⊢ e : Expr.falseTy
 
 end Leap.EndStatement
+
+namespace Layered.Stateful
+
+open scoped ReleaseAudit
+open Leap.EndStatement
+
+#audit_export two_process_commit_import_witness :
+  ∀ (b : Leap.Statement.BuildIdentity), auditArg% host (Leap.Statement.StdLibAndImagePremises b) →
+    TwoProcessCommitImportWitness b
+
+end Layered.Stateful
 
 #audit_contracts "audit/contracts/expected.tsv"

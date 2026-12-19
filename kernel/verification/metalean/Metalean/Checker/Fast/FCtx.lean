@@ -78,7 +78,6 @@ def FCtx.Ancestors.push {G : FCtx} (a : FCtx.Ancestors G) (t : FExpr) (G' : FCtx
       have := a.size_le
       exact ⟨by omega, .refl⟩
 
-@[derive_functor E]
 judgement FCtx.Denotes {ℓ a : Nat} (E : Σ ζ, Env ζ) :
     FCtx → {b : Nat} → Ctx E.1 ℓ a b → Prop where
 
@@ -89,6 +88,13 @@ judgement FCtx.Denotes {ℓ a : Nat} (E : Σ ζ, Env ζ) :
   FExpr.Denotes E 0 ft t
   ──────────────────── snoc {G : FCtx} {b} {Γ : Ctx E.1 ℓ a b} {ft t}
   FCtx.Denotes E (G.push ft) (Γ.snoc t)
+
+@[transport] theorem FCtx.Denotes.map {ℓ a : Nat} {source target : Σ ζ, Env ζ}
+    (f : source ⟶ target) {G : FCtx} {b : Nat} {Γ : Ctx source.1 ℓ a b}
+    (h : FCtx.Denotes source G Γ) : FCtx.Denotes target G (Γ.map f.sigs) := by
+  induction h with
+  | nil => exact .nil
+  | snoc _ ht ih => exact .snoc ih (ht.map f)
 
 variable {E : Σ ζ, Env ζ} {ℓ : Nat}
 

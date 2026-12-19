@@ -13,11 +13,12 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele ExprDenotes liftFree
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext ExprDenotes liftFree
     denoteCoord litC litN litL litS fixedSpellings arenaCell UnivDenotes listToFinFun
     publicRecrTele publicPrimaryCaseBinders publicAuxCaseBinders recrHeadSpecWithPerm)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv)
 
 namespace Layered.Check
 
@@ -51,7 +52,6 @@ theorem params_build {L : LogicalWorld} {W : World} {T : LocalTable} {Δ₀ : Ct
   obtain ⟨hctx, -⟩ := ctx_pi_inj_cast L.hE hn.symm hok (hpi.trans hEq)
   exact ⟨Δ, hn, hbind, hok, hctx, hmbq⟩
 
-#print axioms params_build
 
 /-- **The motive binders.** The motive locals of the families, each read over the parameters by `familyMotive_read`,
 read stacked on the parameters as a telescope entrywise convertible to the public motive binders. -/
@@ -109,7 +109,6 @@ theorem motives_build {L : LogicalWorld} {gs : Option inductive.Gadgets}
   rw [hBs t]
   exact hAE
 
-#print axioms motives_build
 
 /-- The facts a family contributes to the recursor rows: its former's type reads as a type convertible to the public
 `Π params, Π indices, Sort`, a literal Π chain, and the `MotiveCert` walk opens its indices, major premise and motive
@@ -278,6 +277,5 @@ theorem recrRow_build {L : LogicalWorld} {gs : Option inductive.Gadgets}
       rw [← recrBody_eq_bodyC] at this
       exact this) hok5 (by rw [publicRecrTele_inl_eq]; exact hctx5) hret he
 
-#print axioms recrRow_build
 
 end Layered.Check

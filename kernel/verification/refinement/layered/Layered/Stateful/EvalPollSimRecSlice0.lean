@@ -1,0 +1,84 @@
+import Layered.Stateful.EvalPollSimRecL014
+
+set_option autoImplicit false
+
+namespace Layered.Stateful.EvalPollSim.RecL014
+
+derive_l014_rec reduction.Engine.scoped_whnf
+derive_l014_rec Engine.whnf_walk
+derive_l014_rec Engine.whnf_walk_loop0
+derive_l014_rec Engine.step
+derive_l014_rec Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once
+split_l014_rec Engine.quot 72
+split_l014_rec Engine.quot 72
+split_l014_rec Engine.quot 56
+derive_l014_rec Engine.quot
+derive_l014_rec Engine.apply_many
+split_l014_rec Engine.apply_many_loop0 32
+derive_l014_rec Engine.apply_many_loop0
+split_l014_rec Engine.apply 8
+derive_l014_rec Engine.apply
+derive_l014_rec Engine.eval_under_args
+derive_l014_rec Engine.eval_under_args_mut
+derive_l014_rec Engine.eval_memo
+split_l014_rec Engine.eval_memo_keyed 16
+derive_l014_rec Engine.eval_memo_keyed
+derive_l014_rec Engine.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once
+derive_l014_rec Engine.eval_compound
+split_l014_rec Engine.project 120
+split_l014_rec Engine.project 80
+split_l014_rec Engine.project 24
+derive_l014_rec Engine.project
+split_l014_rec Engine.projection_type 88
+split_l014_rec Engine.projection_type 80
+split_l014_rec Engine.projection_type 64
+derive_l014_rec Engine.projection_type
+derive_l014_rec Engine.projection_type_loop0
+derive_l014_rec Engine.pi_apply
+derive_l014_rec Engine.instantiate
+split_l014_rec Engine.infer 8
+split_l014_rec Engine.infer 80
+split_l014_rec Engine.infer 64
+split_l014_rec Engine.infer 88
+split_l014_rec Engine.infer 48
+split_l014_rec Engine.infer 88
+split_l014_rec Engine.infer 56
+split_l014_rec Engine.infer 80
+split_l014_rec Engine.infer 48
+split_l014_rec Engine.infer 80
+split_l014_rec Engine.infer 48
+split_l014_rec Engine.infer 72
+split_l014_rec Engine.infer 72
+derive_l014_rec Engine.infer
+derive_l014_rec Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once
+split_l014_rec Engine.infer_compound 8
+split_l014_rec Engine.infer_compound 56
+split_l014_rec Engine.infer_compound 40
+split_l014_rec Engine.infer_compound 48
+split_l014_rec Engine.infer_compound 88
+split_l014_rec Engine.infer_compound 64
+derive_l014_rec Engine.infer_compound
+derive_l014_rec Engine.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once
+derive_l014_rec Engine.source_sort_level
+derive_l014_rec Engine.sort_level
+split_l014_rec Engine.whnf 48
+split_l014_rec Engine.whnf 32
+derive_l014_rec Engine.whnf
+derive_l014_rec Engine.observe_whnf
+derive_l014_rec Engine.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once
+split_l014_rec Engine.infer_compound_loop1 62
+split_l014_rec Engine.infer_compound_loop1 98
+derive_l014_rec Engine.infer_compound_loop1
+derive_l014_rec Engine.ty_value
+derive_l014_rec Engine.eval
+split_l014_rec Engine.eval_leaf 40
+derive_l014_rec Engine.eval_leaf
+derive_l014_rec Engine.local
+derive_l014_rec Engine.make_local
+derive_l014_rec Engine.lam_domain
+split_l014_rec Engine.infer_compound_loop1_loop2 68
+split_l014_rec Engine.infer_compound_loop1_loop2 44
+split_l014_rec Engine.infer_compound_loop1_loop2 80
+derive_l014_rec Engine.infer_compound_loop1_loop2
+
+end Layered.Stateful.EvalPollSim.RecL014

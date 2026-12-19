@@ -1,3 +1,4 @@
+import LeapRefinement.Fixpoint
 import Layered.Stateful.EnginePhysCore
 
 /-! # The evaluator's fixed fields
@@ -12,17 +13,16 @@ open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
 open Layered.Check
 
 set_option autoImplicit false
-set_option maxRecDepth 20000
-set_option linter.dupNamespace false
 
 namespace Layered.Stateful
 
 universe u v
 
-private abbrev EngineKey := env.Environment × nbe.Known × synthetic.Context × alloc.vec.Vec U32
+private abbrev EngineKey :=
+  env.Environment × nbe.Known × synthetic.Context × alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Option U32)
 
 private def engineKey (en : nbe.Engine) : EngineKey :=
-  (en.env, en.known, en.context, en.params)
+  (en.env, en.known, en.context, en.params, en.locals)
 
 private class KeepsKey (α : Type u) where
   keeps : EngineKey → α → Prop
@@ -51,26 +51,12 @@ private instance : KeepsKey (nbe.Engine.conv_lambdas.closure → nbe.Engine.conv
 private instance : KeepsKey (nbe.Engine.conv_pis.closure → nbe.Engine.conv_pis.closure) :=
   ⟨fun k f => ∀ x, KeepsKey.keeps k x → KeepsKey.keeps k (f x)⟩
 
-private theorem uncurry_projections {α : Type u} {β : Type v} {γ : Sort _}
-    (f : α → β → γ) (p : α × β) :
-    Aeneas.Std.uncurry f p = f p.1 p.2 := by
-  cases p
-  rfl
-
 private def keyHeadBeta (e : Expr) : Expr :=
   let e := e.consumeMData
   match e.getAppFn.consumeMData with
   | .letE _ _ value body _ => (mkAppN (body.instantiate1 value) e.getAppArgs).headBeta.consumeMData
   | .lam .. => (mkAppN e.getAppFn.consumeMData e.getAppArgs).headBeta.consumeMData
   | _ => e
-
-private def keyUncurry (call : Ident) (lhs : Expr) : TacticM Unit := withMainContext do
-  let ld ← getLocalDeclFromUserName call.getId
-  let step ← mkAppM ``uncurry_projections #[lhs.getArg! 3, lhs.getArg! 4]
-  let proof ← mkAppM ``Eq.trans #[← mkAppM ``Eq.symm #[step], ld.toExpr]
-  let goal ← (← getMainGoal).assert call.getId (← inferType proof) proof
-  let (_, goal) ← goal.intro1P
-  replaceMainGoal [goal]
 
 -- Some loops receive an engine as separate fields and reconstruct it in failure branches.
 private def capturedKey (args : Array Expr) : MetaM (Option Expr) := do
@@ -80,11 +66,13 @@ private def capturedKey (args : Array Expr) : MetaM (Option Expr) := do
       continue
     unless (types[i+1]?.any (·.isConstOf ``synthetic.Context)) &&
         (types[i+2]?.any (·.isConstOf ``nbe.Store)) &&
-        (types[i+3]?.any (·.isAppOf ``alloc.vec.Vec)) do continue
+        (types[i+3]?.any (·.isAppOf ``alloc.vec.Vec)) &&
+        (types[i+4]?.any (·.isAppOf ``alloc.vec.Vec)) do continue
     let some j := types.idxOf? (mkConst ``nbe.Known) | continue
-    let contextParams ← mkAppM ``Prod.mk #[args[i+1]!, args[i+3]!]
-    let knownContextParams ← mkAppM ``Prod.mk #[args[j]!, contextParams]
-    return some (← mkAppM ``Prod.mk #[args[i]!, knownContextParams])
+    let paramsLocals ← mkAppM ``Prod.mk #[args[i+3]!, args[i+4]!]
+    let contextParamsLocals ← mkAppM ``Prod.mk #[args[i+1]!, paramsLocals]
+    let knownTail ← mkAppM ``Prod.mk #[args[j]!, contextParamsLocals]
+    return some (← mkAppM ``Prod.mk #[args[i]!, knownTail])
   return none
 
 -- A continuation tuple can carry an engine as separate fields.
@@ -98,35 +86,38 @@ private instance (priority := low) {α β : Type} [CapturedKnown β] : CapturedK
   known p := CapturedKnown.known p.2
 
 private instance (priority := high) {α : Type} [CapturedKnown α] :
-    KeepsKey (term.Terms × env.Environment × synthetic.Context × nbe.Store × alloc.vec.Vec U32 × α) :=
-  ⟨fun key p => (p.2.1, CapturedKnown.known p.2.2.2.2.2, p.2.2.1, p.2.2.2.2.1) = key⟩
+    KeepsKey (term.Terms × env.Environment × synthetic.Context × nbe.Store × alloc.vec.Vec U32 ×
+      alloc.vec.Vec (U32 × Option U32) × α) :=
+  ⟨fun key p => (p.2.1, CapturedKnown.known p.2.2.2.2.2.2, p.2.2.1, p.2.2.2.2.1, p.2.2.2.2.2.1) = key⟩
 
 -- The probe loop returns a flattened engine with an expanded view prefix.
 private instance (priority := high) {α : Type} [CapturedKnown α] :
     KeepsKey (core.result.Result Bool nbe.Fail × term.Terms × Slice scope_backend.PackedNode ×
       Slice (Array U32 2#usize) × Slice env.DeclMeta × env.Environment × synthetic.Context ×
-      nbe.Store × alloc.vec.Vec U32 × α) :=
-  ⟨fun key ⟨_, _, _, _, _, ev, ctx, _, params, tail⟩ =>
-    (ev, CapturedKnown.known tail, ctx, params) = key⟩
+      nbe.Store × alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Option U32) × α) :=
+  ⟨fun key ⟨_, _, _, _, _, ev, ctx, _, params, locals, tail⟩ =>
+    (ev, CapturedKnown.known tail, ctx, params, locals) = key⟩
 
 private instance : KeepsKey nbe.Known := ⟨fun k x => x = k.2.1⟩
 private instance : KeepsKey env.Environment := ⟨fun k x => x = k.1⟩
 private instance : KeepsKey synthetic.Context := ⟨fun k x => x = k.2.2.1⟩
 
 private theorem eq_key {k : EngineKey} {e : env.Environment} {kn : nbe.Known}
-    {c : synthetic.Context} {ps : alloc.vec.Vec U32}
-    (he : e = k.1) (hk : kn = k.2.1) (hc : c = k.2.2.1) (hp : ps = k.2.2.2) :
-    (e, kn, c, ps) = k := by
+    {c : synthetic.Context} {ps : alloc.vec.Vec U32} {ls : alloc.vec.Vec (U32 × Option U32)}
+    (he : e = k.1) (hk : kn = k.2.1) (hc : c = k.2.2.1) (hp : ps = k.2.2.2.1) (hl : ls = k.2.2.2.2) :
+    (e, kn, c, ps, ls) = k := by
   cases k
-  subst e kn c ps
+  subst e kn c ps ls
   rfl
 
 private theorem keyEnv {a b : EngineKey} (h : a = b) : a.1 = b.1 := congrArg Prod.fst h
 private theorem keyKnown {a b : EngineKey} (h : a = b) : a.2.1 = b.2.1 := congrArg (·.2.1) h
 private theorem keyContext {a b : EngineKey} (h : a = b) : a.2.2.1 = b.2.2.1 :=
   congrArg (·.2.2.1) h
-private theorem keyParams {a b : EngineKey} (h : a = b) : a.2.2.2 = b.2.2.2 :=
-  congrArg (·.2.2.2) h
+private theorem keyParams {a b : EngineKey} (h : a = b) : a.2.2.2.1 = b.2.2.2.1 :=
+  congrArg (·.2.2.2.1) h
+private theorem keyLocals {a b : EngineKey} (h : a = b) : a.2.2.2.2 = b.2.2.2.2 :=
+  congrArg (·.2.2.2.2) h
 
 private def keyFrameType (f : Expr) (parameters : Array Bool) : MetaM Expr := do
   withLocalDeclD `key (mkConst ``EngineKey) fun key => do
@@ -149,78 +140,47 @@ private def fixedKeyMotive (f : Expr) : MetaM Expr := do
   let arity ← forallTelescope (← inferType f) fun xs _ => pure xs.size
   keyFrameType f (Array.replicate arity false)
 
-private def keyAdmissible (getter : Name) : TermElabM Expr := do
-  let ty ← withLocalDeclD `fs (mkConst ``Proof.Core.Functions) fun fs =>
-    inferType (mkApp (mkConst getter) fs)
-  withLocalDeclD `f ty fun f => do
-    let pred ← mkLambdaFVars #[f] (← fixedKeyMotive f)
-    let admissible ← mkAppM (getter ++ `admissible) #[pred]
-    let proof ← Term.elabTermEnsuringType (← `(by admissible_call_eq_ok))
-      (← inferType admissible).bindingDomain!
-    Term.synthesizeSyntheticMVarsNoPostponing
-    pure (mkApp admissible (← instantiateMVars proof))
-
-set_option maxHeartbeats 6000000 in
 run_cmd do
+  let names ← liftCoreM Layered.Check.EvaluatorFrame.evaluatorComponents
   liftTermElabM do
-    let names ← physCoreComponents
-    let proofs ← names.toList.mapM keyAdmissible
-    let mut some proof := proofs.getLast? | throwError "empty evaluator block"
-    for next in proofs.dropLast.reverse do
-      let p ← inferType next
-      let q ← inferType proof
-      proof ← mkAppOptM ``Lean.Order.admissible_and
-        #[p.getArg! 0, p.getArg! 1, p.getArg! 2, q.getArg! 2, next, proof]
-    let type ← inferType proof
-    let predicate := type.getArg! 2
-    addDecl (.defnDecl {
-      «name» := `Layered.Stateful.CoreKeyFrames
-      levelParams := []
-      type := ← inferType predicate
-      value := predicate
-      hints := .regular 0
-      safety := .safe })
-    let lvls : List Level := [Level.one]
-    let checked := mkApp3 (mkConst ``Lean.Order.admissible lvls) (type.getArg! 0) (type.getArg! 1)
-      (mkConst `Layered.Stateful.CoreKeyFrames)
-    addDecl (.thmDecl {
-      «name» := `Layered.Stateful.CoreKeyFrames.admissible
-      levelParams := []
-      type := checked
-      value := proof })
+    EvaluatorFrame.declareFrames `Layered.Stateful.CoreKeyFrames names (fun _ => fixedKeyMotive) EvaluatorFrame.contextualAdm
 
 
 -- Project conjunctions and tuple equalities from each established frame.
 private partial def keyFacts (proof type : Expr) : MetaM (Array (Expr × Expr)) := do
+  let type ← if type.isAppOf ``KeepsKey.keeps then whnf type else pure type
   if type.isAppOfArity ``And 2 then
     let l ← keyFacts (mkProj ``And 0 proof) (type.getArg! 0)
     let r ← keyFacts (mkProj ``And 1 proof) (type.getArg! 1)
     return l ++ r
-  let mut facts := #[(proof, type)]
-  if let some (_, lhs, _) := type.eq? then
-    if lhs.isAppOf ``Prod.mk && (← isDefEq (← inferType lhs) (mkConst ``EngineKey)) then
-      for projection in [``keyEnv, ``keyKnown, ``keyContext, ``keyParams] do
-        let p ← mkAppM projection #[proof]
-        facts := facts.push (p, ← whnfR (← inferType p))
-  return facts
+  return #[(proof, type)]
 
 private partial def proveKey (facts : Array (Expr × Expr)) (goal : Expr) : MetaM (Option Expr) :=
   withReducible do
-    let goal ← whnf goal
+    let goal ← withDefault <| whnf goal
     if goal.isConstOf ``True then return some (mkConst ``True.intro)
     if goal.isAppOfArity ``And 2 then
       let some left ← proveKey facts (goal.getArg! 0) | return none
       let some right ← proveKey facts (goal.getArg! 1) | return none
       return some (← mkAppM ``And.intro #[left, right])
+    if let some (proof, _) := facts.find? (fun (_, ty) => ty == goal) then return some proof
     for (proof, type) in facts do
-      if (← isDefEq type goal) then return some proof
+      if (← withDefault <| isDefEq type goal) then return some proof
+    if let some (_, _, rhs) := goal.eq? then
+      if rhs.isAppOf ``Prod.fst || rhs.isAppOf ``Prod.snd then
+        for (proof, type) in facts do
+          let some (ty, _, _) := type.eq? | continue
+          unless ← withDefault <| isDefEq ty (mkConst ``EngineKey) do continue
+          for projection in [``keyEnv, ``keyKnown, ``keyContext, ``keyParams, ``keyLocals] do
+            let p ← mkAppM projection #[proof]
+            if ← withDefault <| isDefEq (← inferType p) goal then return some p
     if let some (_, lhs, rhs) := goal.eq? then
       if ← isDefEq lhs rhs then return some (← mkEqRefl lhs)
       if lhs.isAppOf ``Prod.mk && (← isDefEq (← inferType lhs) (mkConst ``EngineKey)) then
         let theoremExpr ← mkConstWithFreshMVarLevels ``eq_key
         let (args, _, concl) ← forallMetaTelescope (← inferType theoremExpr)
         if !(← isDefEq concl goal) then return none
-        for arg in args[5:].toArray do
+        for arg in args[6:].toArray do
           let some p ← proveKey facts (← instantiateMVars (← inferType arg)) | return none
           arg.mvarId!.assign p
         return some (← instantiateMVars (mkAppN theoremExpr args))
@@ -247,108 +207,77 @@ private def establishKeyFacts (proofs : Array Expr) : MetaM (Array (Expr × Expr
         next := next.push proof
       else
         established := established ++ (← keyFacts applied type)
-    if next.size == pending.size then break
+    if next.isEmpty || next.size == pending.size then break
     pending := next
   return established
 
-private def selectedKeyFrame (core : Array Name) (frames : Option Expr) (key : Expr)
+private def selectedKeyFrame (frames : Option Expr) (key : Expr)
     (fn : Expr) (args : Array Expr) (localFrames : Array (Expr × Expr)) :
     MetaM (Option (Expr × Array Expr)) := do
   if let some (_, frame) := localFrames.find? fun (loop, _) => loop == fn then
     return some (frame, args)
   let some head := fn.constName? | return none
-  if let some i := core.idxOf? head then
-    return frames.map (fun p => (physProjection i core.size p, #[key] ++ args.extract 1 args.size))
+  if let some h := frames.filter (fun _ => (`Proof.Core).isPrefixOf head) then
+    return some (← EvaluatorFrame.getterFrame head h, #[key] ++ args.extract 1 args.size)
   let n := head ++ `key_kept
   if (← getEnv).contains n then
     return some (mkConst n fn.constLevels!, #[key] ++ physFrameArgs args (← physFrameParameters head))
   return none
 
-mutual
+private theorem keyReturn {α : Type u} [KeepsKey α] {x y : α}
+    (k : EngineKey) (h : Result.ok x = Result.ok y) (hx : KeepsKey.keeps k x) :
+    KeepsKey.keeps k y := by
+  cases Result.ok_injective h
+  exact hx
 
-private partial def closeKeyCase (call key : Ident) (frames : Option Ident := none)
-    (localFrames : Array (Ident × Ident) := #[]) (skip : Array FVarId := #[]) :
-    TacticM Unit := do
-  try
-    evalTactic (← `(tactic| with_reducible first | exact True.intro | rfl | assumption))
-    return
-  catch _ => pure ()
-  let goals ← getGoals
-  if goals.isEmpty then return
-  let facts ← withMainContext do
-    let keyId := key
-    let key ← getLocalDeclFromUserName key.getId
-    let frameId := frames
-    let findLocal := fun id : Ident => do return (← getLocalDeclFromUserName id.getId).toExpr
-    let frames ← frames.mapM findLocal
-    let localFrames ← localFrames.mapM fun (loop, ih) => do
-      return (← findLocal loop, ← findLocal ih)
-    let core ← if frames.isSome then physCoreComponents else pure #[]
-    let mut facts := #[]
-    for ld in ← getLCtx do
-      let ty ← instantiateMVars ld.type
-      if ty.isAppOf ``KeepsKey.keeps || ld.userName.toString.startsWith "joinedKey" then
-        facts := facts.push (mkIdent ld.userName)
-        continue
-      let some (_, lhs, rhs) := ty.eq? | continue
-      if rhs == key.toExpr && lhs.isAppOf ``Prod.mk then
-        facts := facts.push (mkIdent ld.userName)
-        continue
-      if !(rhs.isAppOf ``Result.ok) then continue
-      let ident := mkIdent ld.userName
-      if lhs.isAppOf ``Result.fail then
-        evalTactic (← `(tactic| exact (vis_not_ok $ident:ident).elim))
-        return #[]
-      if lhs.isAppOf ``Result.div then
-        evalTactic (← `(tactic| exact (div_not_ok $ident:ident).elim))
-        return #[]
-      if skip.contains ld.fvarId then continue
-      let fn := lhs.consumeMData.getAppFn
-      if let some framesId := frameId then
-        if let some callee := fn.constName? then
-          if callee == ``nbe.Engine.guarded || callee == ``nbe.Engine.under then
-            let cb ← collectKeyCallback keyId ld framesId (callee == ``nbe.Engine.under)
-            facts := facts.push cb
-            continue
-      let some (frame, args) ← selectedKeyFrame core frames key.toExpr fn lhs.getAppArgs localFrames | continue
-      let proof := mkApp2 (mkAppN frame args) rhs.appArg! ld.toExpr
-      let hypName ← mkFreshUserName `keyFrame
-      let type ← inferType proof
-      let goal ← (← getMainGoal).assert hypName type proof
-      let (_, goal) ← goal.intro1P
-      replaceMainGoal [goal]
-      facts := facts.push (mkIdent hypName)
-    pure facts
-  unless (← getGoals).isEmpty do
-    let atValue ← withMainContext do
-      let ld ← getLocalDeclFromUserName call.getId
-      let some (_, lhs, rhs) := (← instantiateMVars ld.type).eq? | return false
-      let left := keyHeadBeta lhs
-      if !left.isAppOf ``Result.ok then return false
-      if lhs != left then
-        let g ← (← getMainGoal).changeLocalDecl ld.fvarId (← mkEq left rhs)
-        replaceMainGoal [g]
-      return true
-    if atValue then
-      let ret := mkIdent (← mkFreshUserName `returnedKey)
-      evalTactic (← `(tactic| have $ret:ident := Result.ok_injective $call:ident))
-      evalTactic (← `(tactic| try rw [← $ret:ident]))
+private def projectedKey (call : Ident) (facts : Array Ident) : TacticM Bool := withMainContext do
+  let goal ← getMainGoal
+  let tgt ← goal.getType
+  if !tgt.isAppOf ``KeepsKey.keeps then return false
+  let ld ← getLocalDeclFromUserName call.getId
+  let some (_, lhs, rhs) := ld.type.eq? | return false
+  let lhs := keyHeadBeta lhs
+  unless lhs.isAppOf ``Result.ok && tgt.appArg! == rhs.appArg! do return false
+  let proofs ← facts.mapM fun fact => do
+    let d ← getLocalDeclFromUserName fact.getId
+    if d.userName.toString.startsWith "joinedKey" then
+      return (← EvaluatorFrame.projectJoined ``KeepsKey.keeps d).1
+    return d.toExpr
+  let established ← establishKeyFacts proofs
+  let some proof ← proveKey established (mkApp tgt.appFn! lhs.appArg!) | return false
+  let pf := mkAppN (mkConst ``keyReturn lhs.getAppFn.constLevels!)
+    #[tgt.getArg! 0, tgt.getArg! 1, lhs.appArg!, rhs.appArg!, tgt.getArg! 2, ld.toExpr, proof]
+  goal.assign pf
+  replaceMainGoal []
+  return true
+
+private def dischargeKey (call : Ident) (facts : Array Ident) : TacticM Unit := do
   if (← getGoals).isEmpty then return
-  let shapes ← withMainContext do
-    let mut shapes := #[]
-    for ld in ← getLCtx do
-      let some (_, lhs, rhs) := ld.type.eq? | continue
-      let constructed := fun e : Expr => e.isAppOf ``Sum.inl || e.isAppOf ``Sum.inr || e.isAppOf ``Prod.mk
-      if constructed rhs && !constructed lhs then
-        shapes := shapes.push (mkIdent ld.userName)
-      else if constructed lhs && !constructed rhs then
-        let reversed ← mkAppM ``Eq.symm #[ld.toExpr]
-        let n ← mkFreshUserName `keyShape
-        let g ← (← getMainGoal).assert n (← inferType reversed) reversed
-        let (_, g) ← g.intro1P
-        replaceMainGoal [g]
-        shapes := shapes.push (mkIdent n)
-    pure shapes
+  if ← projectedKey call facts then return
+  let atValue ← withMainContext do
+    let ld ← getLocalDeclFromUserName call.getId
+    let some (_, lhs, rhs) := (← instantiateMVars ld.type).eq? | return false
+    let left := keyHeadBeta lhs
+    if !left.isAppOf ``Result.ok then return false
+    if lhs != left then
+      let g ← (← getMainGoal).changeLocalDecl ld.fvarId (← mkEq left rhs)
+      replaceMainGoal [g]
+    return true
+  if atValue then
+    let ret := mkIdent (← mkFreshUserName `returnedKey)
+    evalTactic (← `(tactic| have $ret:ident := Result.ok_injective $call:ident))
+    evalTactic (← `(tactic| try rw [← $ret:ident]))
+  if (← getGoals).isEmpty then return
+  if ← withMainContext do
+    let proofs ← facts.mapM fun fact => return (← getLocalDeclFromUserName fact.getId).toExpr
+    let established ← establishKeyFacts proofs
+    if let some proof ← proveKey established (← getMainTarget) then
+      (← getMainGoal).assign proof
+      replaceMainGoal []
+      return true
+    return false
+  then return
+  let shapes ← EvaluatorFrame.constructorFacts
   evalTactic (← `(tactic|
     try simp only [KeepsKey.keeps, CapturedKnown.known, engineKey, true_and, and_true, Sum.elim_inl,
       Sum.elim_inr, Prod.fst, Prod.snd, $[$shapes:ident],*] at $[$facts]* ⊢))
@@ -386,6 +315,58 @@ private partial def closeKeyCase (call key : Ident) (frames : Option Ident := no
         let head := lhs.getAppFn.constName?
         let detail : MessageData := if lhs.approxDepth.toNat < 80 then m!"{lhs}" else m!"large"
         throwError "[{decl}] unclosed key goal {← getMainTarget}, call {head} {detail}, facts {statements}, established {established}"
+
+mutual
+
+private partial def closeKeyCase (call key : Ident) (frames : Option Ident := none)
+    (localFrames : Array (Ident × Ident) := #[]) (skip : Array FVarId := #[]) :
+    TacticM Unit := do
+  let goals ← getGoals
+  if goals.isEmpty then return
+  let facts ← withMainContext do
+    let keyId := key
+    let key ← getLocalDeclFromUserName key.getId
+    let frameId := frames
+    let findLocal := fun id : Ident => do return (← getLocalDeclFromUserName id.getId).toExpr
+    let frames ← frames.mapM findLocal
+    let localFrames ← localFrames.mapM fun (loop, ih) => do
+      return (← findLocal loop, ← findLocal ih)
+    let mut facts := #[]
+    for ld in ← getLCtx do
+      let ty ← instantiateMVars ld.type
+      if ty.isAppOf ``KeepsKey.keeps || ld.userName.toString.startsWith "joinedKey" then
+        facts := facts.push (mkIdent ld.userName)
+        continue
+      let some (_, lhs, rhs) := ty.eq? | continue
+      if rhs == key.toExpr && lhs.isAppOf ``Prod.mk then
+        facts := facts.push (mkIdent ld.userName)
+        continue
+      if !(rhs.isAppOf ``Result.ok) then continue
+      let ident := mkIdent ld.userName
+      if lhs.isAppOf ``Result.fail then
+        evalTactic (← `(tactic| exact (vis_not_ok $ident:ident).elim))
+        return #[]
+      if lhs.isAppOf ``Result.div then
+        evalTactic (← `(tactic| exact (div_not_ok $ident:ident).elim))
+        return #[]
+      if skip.contains ld.fvarId then continue
+      let fn := lhs.consumeMData.getAppFn
+      if let some framesId := frameId then
+        if let some callee := fn.constName? then
+          if callee == ``nbe.Engine.guarded || callee == ``nbe.Engine.under then
+            let cb ← collectKeyCallback keyId ld framesId (callee == ``nbe.Engine.under)
+            facts := facts.push cb
+            continue
+      let some (frame, args) ← selectedKeyFrame frames key.toExpr fn lhs.getAppArgs localFrames | continue
+      let proof := mkApp2 (mkAppN frame args) rhs.appArg! ld.toExpr
+      let hypName ← mkFreshUserName `keyFrame
+      let type ← inferType proof
+      let goal ← (← getMainGoal).assert hypName type proof
+      let (_, goal) ← goal.intro1P
+      replaceMainGoal [goal]
+      facts := facts.push (mkIdent hypName)
+    pure facts
+  dischargeKey call facts
 
 private partial def collectKeyCallback (key : Ident) (call : LocalDecl) (frames : Ident) (under : Bool) :
     TacticM Ident := do
@@ -425,10 +406,6 @@ private theorem keyBind {α β : Type} [KeepsKey α] [KeepsKey β] (key : Engine
 private partial def walkKeyCase (call key : Ident) (frames : Option Ident) (fuel : Nat)
     (localFrames : Array (Ident × Ident) := #[]) : TacticM Unit := do
   if fuel == 0 then throwError "evaluator key frame did not terminate"
-  try
-    evalTactic (← `(tactic| with_reducible first | exact True.intro | rfl | assumption))
-    return
-  catch _ => pure ()
   if (← withMainContext do return (← getMainTarget).isAppOf ``And) then
     evalTactic (← `(tactic| constructor))
     let mut remaining := #[]
@@ -471,36 +448,7 @@ private partial def walkKeyCase (call key : Ident) (frames : Option Ident) (fuel
     walkKeyCase call key frames (fuel - 1) localFrames
     setGoals (remaining ++ (← getGoals))
   else
-    let saved ← saveState
-    let advanced ← try
-      withMainContext do
-        let ty := (← getLocalDeclFromUserName call.getId).type
-        let some (_, lhs, _) := ty.eq? | throwError "expected a returned-call equation"
-        if lhs.isAppOf ``ite || lhs.isAppOf ``dite then
-          let proposition ← Term.exprToSyntax (lhs.getArg! 1)
-          let test := mkIdent (← mkFreshUserName `branch)
-          evalTactic (← `(tactic| by_cases $test:ident : $proposition))
-          let [yes, no] ← getGoals | throwError "expected two branches"
-          setGoals [yes]
-          if lhs.isAppOf ``ite then
-            evalTactic (← `(tactic| rw [ite_eq_left $test:ident] at $call:ident))
-          else
-            evalTactic (← `(tactic| rw [dif_pos $test:ident] at $call:ident))
-          let positive ← getGoals
-          setGoals [no]
-          if lhs.isAppOf ``ite then
-            evalTactic (← `(tactic| rw [ite_eq_right $test:ident] at $call:ident))
-          else
-            evalTactic (← `(tactic| rw [dif_neg $test:ident] at $call:ident))
-          setGoals (positive ++ (← getGoals))
-        else if lhs.isAppOf ``Aeneas.Std.uncurry then
-          keyUncurry call lhs
-        else
-          evalTactic (← `(tactic| unwind_step $call:ident))
-      pure true
-    catch _ =>
-      saved.restore
-      pure false
+    let advanced ← EvaluatorFrame.advance call
     if advanced then
       let mut remaining := #[]
       for goal in ← getGoals do
@@ -564,9 +512,9 @@ elab "derive_key_frame " fn:ident : command => do
       value := pred
       hints := .regular 0
       safety := .safe })
-    pure (PartialFixpoint.eqnInfoExt.find? (← getEnv) g).isSome
+    Leap.Refinement.Fixpoint.singletonFixpoint (← getEnv) g
   if recursive then
-    elabWithHeartbeats 1000000 (← `(command|
+    elabCommand (← `(command|
       theorem $theoremName:ident : $frame := by
         unfold $frame
         intro key
@@ -576,17 +524,8 @@ elab "derive_key_frame " fn:ident : command => do
         intros
         name_key_call h
         core_opaque (expose_tuple_aliases; walk_loop_key h key loop ih)))
-  else if g == ``nbe.Engine.prune || g == ``nbe.Engine.prune_pushed then
-    elabWithHeartbeats 4000000 (← `(command|
-      theorem $theoremName:ident : $frame := by
-        unfold $frame
-        intro key
-        intros
-        name_key_call h
-        unfold $fn at h
-        core_opaque (expose_tuple_aliases; walk_external_key h key)))
   else
-    elabWithHeartbeats 1000000 (← `(command|
+    elabCommand (← `(command|
       theorem $theoremName:ident : $frame := by
         unfold $frame
         intro key
@@ -597,6 +536,7 @@ elab "derive_key_frame " fn:ident : command => do
 
 derive_key_frame Kernel.nbe.reduction.ReductionCheckpoint.restore
 derive_key_frame Kernel.nbe.Engine.whnf_walk_loop1
+derive_key_frame Kernel.nbe.Engine.nat_from_whnf_loop1
 derive_key_frame Kernel.nbe.Engine.fail
 derive_key_frame Kernel.nbe.Engine.heartbeat
 derive_key_frame Kernel.nbe.Engine.charge_probe
@@ -608,7 +548,7 @@ derive_key_frame Kernel.nbe.Engine.nat
 derive_key_frame Kernel.nbe.Engine.neutral_apply_head
 derive_key_frame Kernel.nbe.Engine.neutral_apply_slice
 derive_key_frame Kernel.nbe.Engine.apply_many_loop0_loop0
-derive_key_frame Kernel.nbe.diagnostic.Engine.diagnostic
+derive_key_frame Kernel.nbe.diagnostic.Engine.diagnostic'
 derive_key_frame Kernel.nbe.Engine.fail_lookup
 derive_key_frame Kernel.nbe.Engine.lookup
 derive_key_frame Kernel.nbe.Engine.intern_frame_one
@@ -681,6 +621,7 @@ derive_key_frame Kernel.nbe.Engine.eval_const_head
 derive_key_frame Kernel.nbe.Engine.eval_lam_args_loop0_loop0
 derive_key_frame Kernel.nbe.Engine.major_function_expected
 derive_key_frame Kernel.nbe.Engine.native_count
+derive_key_frame Kernel.nbe.Engine.oversized_nat
 derive_key_frame Kernel.nbe.Engine.finish_increment_pending_loop
 derive_key_frame Kernel.nbe.Engine.finish_increment_pending
 derive_key_frame Kernel.nbe.Engine.take_failure
@@ -748,7 +689,7 @@ elab "derive_core_key_step " getter:ident : command => do
   let body := mkIdent (root ++ `body)
   let eqBody := mkIdent (root ++ `eq_body)
   let step := mkIdent (`_root_ ++ root ++ `key_step)
-  elabWithHeartbeats 1500000 (← `(command|
+  elabCommand (← `(command|
     theorem $step:ident {fs : Proof.Core.Functions} (frames : CoreKeyFrames fs) :
         $frame (Proof.Core.body fs) := by
       unfold $frame
@@ -761,22 +702,14 @@ elab "derive_core_key_step " getter:ident : command => do
 
 
 run_cmd do
-  let components ← liftTermElabM physCoreComponents
+  let components ← liftTermElabM Layered.Check.EvaluatorFrame.evaluatorComponents
   for component in components do
     let getter := mkIdent component
     elabCommand (← `(command| derive_core_key_step $getter:ident))
 
 elab "assemble_key_frames " frames:ident : tactic => do
-  let components ← physCoreComponents
-  let steps ← components.mapM fun component =>
-    let step := mkIdent (component ++ `key_step)
-    `(term| $step:ident $frames:ident)
-  let some last := steps.back? | throwError "empty evaluator block"
-  let proof ← (steps.pop.toList.reverse).foldlM
-    (fun rest step => `(term| And.intro $step $rest)) last
-  evalTactic (← `(tactic| exact $proof))
+  Layered.Check.EvaluatorFrame.assemble (← Layered.Check.EvaluatorFrame.evaluatorComponents) `key_step frames
 
-set_option maxHeartbeats 8000000 in
 theorem evaluator_keeps_key : CoreKeyFrames Proof.Core.functions := by
   apply Proof.Core.induct CoreKeyFrames CoreKeyFrames.admissible
   intro fs frames
@@ -785,10 +718,10 @@ theorem evaluator_keeps_key : CoreKeyFrames Proof.Core.functions := by
 
 elab "key_from_core " getter:ident : tactic => withMainContext do
   let component ← realizeGlobalConstNoOverloadWithInfo getter
-  let components ← physCoreComponents
+  let components ← Layered.Check.EvaluatorFrame.evaluatorComponents
   let some index := components.idxOf? component | throwError "expected evaluator component"
   closeMainGoal `key_from_core
-    (physProjection index components.size (mkConst ``evaluator_keeps_key))
+    (Layered.Check.EvaluatorFrame.frameProjection index components.size (mkConst ``evaluator_keeps_key))
 
 elab "derive_core_key_frame " fn:ident : command => do
   let source := fn.getId

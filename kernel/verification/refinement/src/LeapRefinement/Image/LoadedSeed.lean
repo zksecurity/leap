@@ -73,9 +73,9 @@ theorem from_image_seed {img : alloc.sync.Arc Kernel.flat.Image}
 /-- An input `thaw` returns starts from `Input::new`: its pool of checking stores is empty. -/
 theorem thaw_seed {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {inp : Kernel.parse.Input} (h : Kernel.snapshot.thaw.thaw base threads = Result.ok inp) :
+    {inp : Kernel.parse.Input} (h : Kernel.snapshot.thaw.thaw' base threads = Result.ok inp) :
     inp.stores.val = [] := by
-  unfold Kernel.snapshot.thaw.thaw at h
+  unfold Kernel.snapshot.thaw.thaw' at h
   iterate 9 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨input0, hnew, h⟩ := bind_eq_ok h
   iterate 15 obtain ⟨_, _, h⟩ := bind_eq_ok h

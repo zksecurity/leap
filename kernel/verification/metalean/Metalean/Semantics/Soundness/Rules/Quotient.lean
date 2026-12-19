@@ -111,7 +111,7 @@ theorem quotInd (η : Head ζ .quot) (u : Level ℓ) (α r β f a : Expr ζ ℓ 
     rw [rawInterpret_quotInd]
     exact ΩLower.isDirected_bot
   subst _ _ _ _ _ _ _ _ := by
-    simp only [Expr.subst, rawInterpret_quotInd]
+    simp only [Expr.subst_quotInd, rawInterpret_quotInd]
     rfl
 
 end RawInterpretationProperties

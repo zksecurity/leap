@@ -116,8 +116,11 @@ def graph(target_name, path, library_addresses):
     edges = defaultdict(set)
     calls = defaultdict(set)
     boundary = defaultdict(set)
+    boundary_owners = defaultdict(set)
     addresses = defaultdict(set)
     tables = defaultdict(set)
+    owner_addresses = defaultdict(set)
+    owner_tables = defaultdict(set)
     indirect = set()
     unknown = set()
     edge_counts = Counter()
@@ -142,17 +145,23 @@ def graph(target_name, path, library_addresses):
             indirect.add((kind, owner, span, (slot, object_type)))
         elif kind in {"entry", "address"} or (kind in {"const-address", "static-address"} and any(extra)):
             signature, = extra
-            addresses[signature.split("|", 1)[0]].add(target)
+            fingerprint = signature.split("|", 1)[0]
+            addresses[fingerprint].add(target)
+            owner_addresses[owner].add(fingerprint)
         elif kind == "vtable":
             slot, _, object_type = extra
-            tables[slot, object_type.split("|", 1)[0]].add(target)
+            fingerprint = object_type.split("|", 1)[0]
+            tables[slot, fingerprint].add(target)
+            owner_tables[owner].add((slot, fingerprint))
         elif kind not in {"call", "const-call", "inline", "use", "drop", "static-address", "const-address"}:
             raise ValueError(f"unrecognised mono edge {kind}")
         if in_kernel(symbol) != in_kernel(callee):
             boundary[symbol, callee, span].add(kind)
+            boundary_owners[symbol, callee, span].add(owner)
         if paths[symbol] == "command":
             calls[span].add(target)
     potential = []
+    owner_indirect = defaultdict(list)
     for kind, owner, span, key in indirect:
         if kind == "indirect":
             fingerprint = key.split("|", 1)[0]
@@ -163,11 +172,12 @@ def graph(target_name, path, library_addresses):
             fingerprint = object_type.split("|", 1)[0]
             targets = tables[slot, fingerprint]
             lookup = (kind, slot, fingerprint)
-        edges[owner].update(targets)
+        owner_indirect[owner].append(lookup)
         candidates = {(target_name, t, nodes[t]) for t in targets}
         candidates.update(library_addresses.get(lookup, ()))
         potential.append((kind, nodes[owner], span, key, sorted(candidates)))
-    return nodes, paths, edges, calls, boundary, potential, sorted(unknown), edge_counts
+    return (nodes, paths, edges, calls, boundary, boundary_owners, potential, sorted(unknown), edge_counts,
+            owner_addresses, owner_tables, owner_indirect)
 
 
 def mode_seeds(dispatch, calls):
@@ -189,19 +199,18 @@ def mode_seeds(dispatch, calls):
     return seeds
 
 
-def summarize(target, local, source, output, library_addresses):
+def summarize(target, local, source, output, library_addresses, other_crate_addresses):
     dispatch, process, arguments = details(local / "details.tsv", source)
-    nodes, paths, edges, calls, boundary, indirect, unknown, counts = graph(target, local / "mono.tsv", library_addresses)
+    (nodes, paths, edges, calls, boundary, boundary_owners, indirect, unknown, counts,
+     owner_addresses, owner_tables, owner_indirect) = graph(target, local / "mono.tsv", library_addresses)
     roots = defaultdict(set)
     typed = []
     process_calls = []
     host_callbacks = []
     typed_counts = Counter()
     by_name = defaultdict(set)
-    by_symbol = defaultdict(set)
     for node, symbol in nodes.items():
         by_name[paths[symbol]].add(node)
-        by_symbol[symbol].add(node)
     for kind, owner, callee, span in rows(local / "typed.tsv"):
         typed_counts[kind] += 1
         if kind == "call" and callee.startswith("libc[") and callee.rsplit("::", 1)[-1] in {"fork", "sigaction", "kill"}:
@@ -227,22 +236,50 @@ def summarize(target, local, source, output, library_addresses):
             raise ValueError(f"dispatcher arms without MIR references: {missing}")
         for pattern, targets in seeds.items():
             roots[pattern] = targets
-        for proc in process:
-            next_mode = f'Some("{proc["mode"]}")'
-            if next_mode in roots:
-                for caller in by_symbol[proc["owner"]]:
-                    edges[caller].update(roots[next_mode])
     elif target == "leap-launch":
         roots["launcher"] = by_name["main"]
-    marks = defaultdict(set)
-    for mode, seeds in roots.items():
-        for node in closure(edges, seeds):
-            marks[nodes[node]].add(mode)
+    handoff_by_owner = defaultdict(set)
+    for proc in process:
+        next_mode = f'Some("{proc["mode"]}")'
+        if target != "leap-elab" or next_mode in roots:
+            handoff_by_owner[proc["owner"]].add(next_mode)
+    marks_symbol = defaultdict(set)
+    marks_node = defaultdict(set)
+    mode_summary = {}
+    for mode, seeds in sorted(roots.items()):
+        # Same-address-space walk: follow local MIR references without whole-binary CHA
+        # or cross-process re-exec edges.
+        reached = closure(edges, seeds)
+        reached_symbols = set()
+        mode_addrs = set()
+        mode_tables = set()
+        for node in reached:
+            sym = nodes[node]
+            marks_node[node].add(mode)
+            marks_symbol[sym].add(mode)
+            reached_symbols.add(sym)
+            mode_addrs.update(owner_addresses.get(node, ()))
+            mode_tables.update(owner_tables.get(node, ()))
+        mode_indirect = 0
+        mode_without = 0
+        for node in reached:
+            for lookup in owner_indirect.get(node, ()):
+                mode_indirect += 1
+                has_local = (lookup[1] in mode_addrs) if lookup[0] == "indirect" else ((lookup[1], lookup[2]) in mode_tables)
+                if not has_local and not other_crate_addresses.get(lookup):
+                    mode_without += 1
+        handoffs = sorted({h for sym in reached_symbols for h in handoff_by_owner.get(sym, ())})
+        mode_summary[mode] = {
+            "reachedNodes": len(reached),
+            "indirectSites": mode_indirect,
+            "withoutCandidates": mode_without,
+            "processHandoffs": handoffs,
+        }
     for item in typed:
-        item["referencedFrom"] = sorted(marks[item["caller"]])
+        item["referencedFrom"] = sorted(marks_symbol[item["caller"]])
     boundary_rows = [
         {"caller": owner, "callee": callee, "path": paths[callee], "site": span, "kinds": sorted(kinds),
-         "referencedFrom": sorted(marks[owner])}
+         "referencedFrom": sorted({m for nid in boundary_owners[owner, callee, span] for m in marks_node[nid]})}
         for (owner, callee, span), kinds in sorted(boundary.items())
     ]
     # Candidates from vtables and addressed functions are global sets, independent of flow.
@@ -256,7 +293,7 @@ def summarize(target, local, source, output, library_addresses):
             "processCalls": sorted(process_calls, key=lambda x: (x["caller"], x["site"])),
             "hostRegistrations": sorted(host_callbacks, key=lambda x: (x["caller"], x["site"])),
             "indirectSites": len(indirect), "withoutCandidates": sum(not r[4] for r in indirect),
-            "globalAsmSites": unknown, "rootModes": sorted(roots),
+            "globalAsmSites": unknown, "rootModes": sorted(roots), "modeSummary": mode_summary,
             "captureSha256": {file: checksum(local / file) for file in ("mono.tsv", "typed.tsv", "details.tsv", "argv.json")}}
     write_json(output / "sites.json", data)
     return data
@@ -268,9 +305,10 @@ def consumer_records(build, results, output):
     internal_modes = set(main["rootModes"]) - {"leap", "lake", "lean"}
     if not any(row["mode"] == "run-program" for row in launcher["processArguments"]):
         raise ValueError("the launcher does not identify its run-program handoff")
+    mode_summary = main["modeSummary"]
     for mode, roots in [("elaborator-worker", internal_modes), ("cli", {"leap", "lake", "lean"})]:
-        # Include the packaged program runtime reached through the launcher. MIR
-        # walks references to code, including closures whose values escape.
+        # Include the packaged program runtime reached through the launcher. Each mode
+        # walks same-address-space MIR references; cross-process re-execs stay separate.
         selected = roots | {'Some("run-program")'}
         inventory = defaultdict(lambda: {"typedSites": [], "compiledSites": []})
         for i, site in enumerate(main["typedKernelSites"]):
@@ -281,18 +319,30 @@ def consumer_records(build, results, output):
                 inventory[site["callee"]]["compiledSites"].append(i)
         all_operations = {s["callee"] for s in main["typedKernelSites"]}
         all_operations.update(s["callee"] for s in main["monoBoundary"] if in_kernel(s["callee"]))
-        # An operation with no path in this reference walk remains available for review.
+        handoffs = sorted({h for m in selected for h in mode_summary[m]["processHandoffs"]})
+        unresolved_by_mode = {m: mode_summary[m]["withoutCandidates"] for m in sorted(selected)}
+        # An operation with no path in this same-address-space reference walk remains available for review.
         record = {"consumer": mode, "binary": build["binaries"]["leap-elab"],
                   "launcher": build["binaries"]["leap-launch"], "sourceCommit": build["sourceCommit"],
-                  "roots": sorted(selected), "operationsWithReferences": dict(inventory),
+                  "roots": sorted(selected), "processHandoffModes": handoffs,
+                  "operationsWithReferences": dict(inventory),
                   "otherCompiledOperations": sorted(all_operations - inventory.keys()),
                   "siteIndex": {"path": "summary/leap-elab/sites.json",
                                 "sha256": checksum(output / "leap-elab/sites.json")},
                   "build": {"path": "capture/build.json", "kernelTree": build["kernelTree"],
                             "cargoLogSha256": build["cargoLogSha256"]},
                   "unresolved": {name: result["withoutCandidates"] for name, result in results.items()},
+                  "unresolvedByMode": unresolved_by_mode,
                   "coverage": "unestablished"}
         write_json(output / f"{mode}.json", record)
+
+
+def merge_address_indices(indices):
+    merged = defaultdict(set)
+    for idx in indices:
+        for key, vals in idx.items():
+            merged[key].update(vals)
+    return merged
 
 
 def main(capture, output):
@@ -301,12 +351,19 @@ def main(capture, output):
     build = json.loads((capture / "build.json").read_text())
     source = Source(Path(build["directory"]))
     output.mkdir()
-    library_addresses = address_index(capture, ["leap-elab", "leap-elab-lib", "lean-rt", "leap-kernel"])
+    all_crates = ["leap-elab", "leap-elab-lib", "lean-rt", "leap-kernel"]
+    per_crate = {crate: address_index(capture, [crate]) for crate in all_crates}
+    library_addresses = merge_address_indices(per_crate.values())
     results = {}
     for target in TARGETS:
         directory = output / target
         directory.mkdir()
-        data = summarize(target, capture / target, source, directory, {} if target == "leap-launch" else library_addresses)
+        if target == "leap-launch":
+            target_lib, other_lib = {}, {}
+        else:
+            target_lib = library_addresses
+            other_lib = merge_address_indices(idx for c, idx in per_crate.items() if c != target)
+        data = summarize(target, capture / target, source, directory, target_lib, other_lib)
         results[target] = data
         print(target, len(data["typedKernelSites"]), "typed kernel sites,",
               len(data["monoBoundary"]), "MIR boundary sites,", data["withoutCandidates"],

@@ -260,6 +260,37 @@ theorem nontrivial_of_mem_subs {G : Guard ℓ} {k : Nat} {l : RawLevel ℓ} {t :
   fun_induction subs G k l <;> intro ht <;>
     simp_all [Sub.atLeast, Sub.nontrivial] <;> grind
 
+private theorem evalMax_param_arm (s : Bool) (a k : Nat) :
+    Nat.max (if s = true then k else 0) (Nat.max (if ((a != 0) && s) = true then a + k else 0) 0) =
+      if s = true then a + k else 0 := by
+  cases s <;> by_cases ha : a = 0 <;> simp [ha]
+
+private theorem evalMax_imax_param_arm (s : Bool) (a b k : Nat) :
+    Nat.max (if s = true then k else 0)
+        (Nat.max (if ((a != 0) && s) = true then a + k else 0) (if ((a != 0) && s) = true then b + k else 0)) =
+      if s = true then Nat.imax b a + k else 0 := by
+  cases s <;> by_cases ha : a = 0 <;> simp [ha, Nat.imax, Nat.max_def]; split_ifs <;> omega
+
+private theorem evalMax_max_arm (s : Bool) (a b k : Nat) :
+    Nat.max (if s = true then a + k else 0) (if s = true then b + k else 0) =
+      if s = true then Nat.max a b + k else 0 := by
+  cases s <;> simp [Nat.max_def]; split_ifs <;> omega
+
+private theorem evalMax_imax_succ_arm (s : Bool) (a b k : Nat) :
+    Nat.max (if s = true then a + k else 0) (if s = true then b + (k + 1) else 0) =
+      if s = true then Nat.imax a (b + 1) + k else 0 := by
+  cases s <;> simp [Nat.max_def, Nat.imax]; split_ifs <;> omega
+
+private theorem evalMax_imax_max_arm (s : Bool) (a b c k : Nat) :
+    Nat.max (if s = true then Nat.imax a b + k else 0) (if s = true then Nat.imax a c + k else 0) =
+      if s = true then Nat.imax a (Nat.max b c) + k else 0 := by
+  cases s <;> simp [Nat.max_def, Nat.imax]; split_ifs <;> omega
+
+private theorem evalMax_imax_imax_arm (s : Bool) (a b c k : Nat) :
+    Nat.max (if s = true then Nat.imax a c + k else 0) (if s = true then Nat.imax b c + k else 0) =
+      if s = true then Nat.imax a (Nat.imax b c) + k else 0 := by
+  cases s <;> simp [Nat.max_def, Nat.imax]; split_ifs <;> omega
+
 theorem evalMax_subs (ν : Param ℓ → Nat) (G : Guard ℓ) (k : Nat) (l : RawLevel ℓ) :
     Sub.evalMax ν (subs G k l) = if Guard.sat G ν then l.eval ν + k else 0 := by
   fun_induction subs G k l with
@@ -268,27 +299,26 @@ theorem evalMax_subs (ν : Param ℓ → Nat) (G : Guard ℓ) (k : Nat) (l : Raw
     simp only [ih, eval_succ]
     split_ifs <;> omega
   | case3 G k l₁ l₂ ih₁ ih₂ =>
-    simp only [Sub.evalMax_append, ih₁, ih₂, eval_max, Nat.max_def]
-    split_ifs <;> omega
+    simp only [Sub.evalMax_append, ih₁, ih₂, eval_max]
+    exact evalMax_max_arm _ _ _ _
   | case4 G k p =>
     simp only [Sub.evalMax_append, Sub.evalMax_atLeast, Sub.evalMax_cons, Sub.evalMax_nil,
-      Sub.eval, Guard.sat_cons, eval_param, Nat.max_def]
-    by_cases hp : ν p = 0 <;> split_ifs <;> simp_all
+      Sub.eval, Guard.sat_cons, eval_param]
+    exact evalMax_param_arm _ _ _
   | case5 G k l => simp
   | case6 G k l₁ l₂ ih₁ ih₂ =>
-    simp only [Sub.evalMax_append, ih₁, ih₂, eval_imax, eval_succ, Nat.imax_succ_right,
-      Nat.max_def]
-    split_ifs <;> omega
+    simp only [Sub.evalMax_append, ih₁, ih₂, eval_imax, eval_succ]
+    exact evalMax_imax_succ_arm _ _ _ _
   | case7 G k l₁ l₂ l₃ ih₁ ih₂ =>
-    simp only [Sub.evalMax_append, ih₁, ih₂, eval_imax, eval_max, Nat.imax, Nat.max_def]
-    split_ifs <;> omega
+    simp only [Sub.evalMax_append, ih₁, ih₂, eval_imax, eval_max]
+    exact evalMax_imax_max_arm _ _ _ _ _
   | case8 G k l₁ l₂ l₃ ih₁ ih₂ =>
-    simp only [Sub.evalMax_append, ih₁, ih₂, eval_imax, Nat.imax, Nat.max_def]
-    split_ifs <;> omega
+    simp only [Sub.evalMax_append, ih₁, ih₂, eval_imax]
+    exact evalMax_imax_imax_arm _ _ _ _ _
   | case9 G k l₁ p ih =>
     simp only [Sub.evalMax_append, Sub.evalMax_atLeast, Sub.evalMax_cons, Sub.eval, ih,
-      Guard.sat_cons, eval_imax, eval_param, Nat.imax, Nat.max_def]
-    by_cases hp : ν p = 0 <;> split_ifs <;> simp_all <;> omega
+      Guard.sat_cons, eval_imax, eval_param]
+    exact evalMax_imax_param_arm _ _ _ _
 
 public def decLe (l₁ l₂ : RawLevel ℓ) : Bool :=
   Sub.subsLe (subs [] 0 l₁) (subs [] 0 l₂)

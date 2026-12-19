@@ -82,7 +82,7 @@ theorem subst_congr_or_eq_at {m n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) 
   induction e generalizing n Γ A with
   | var v =>
     rcases hσ v with heq | ⟨T, h⟩
-    · simp only [Expr.subst] at ht ⊢; rw [← heq]; exact ht
+    · change E₁[Γ] ⊢[K] σ₁ v ≡ σ₂ v : A; rw [← heq]; exact ht
     · exact retype_at hE₀ hI hK hΓ h ht
   | sort u => exact ht
   | const η ls => exact ht

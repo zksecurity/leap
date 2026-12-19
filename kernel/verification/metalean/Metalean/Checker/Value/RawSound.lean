@@ -188,7 +188,7 @@ def KBinding.Valid (kE : KEnv) : KBinding → Prop
   | .reserved => True
 
 /-- Every name bound in `table` resolves to a valid entry of the stated kind in `kE` and does
-not have the reserved `_nested` root (`ideas/kernel-soundness/inductive-admission.md` §1). -/
+not have the reserved `_nested` root (`lab/ideas/kernel-soundness/inductive-admission.md` §1). -/
 def TableOK (table : Std.HashMap Name KBinding) (kE : KEnv) : Prop :=
   ∀ nm b, table.get? nm = some b → b.Valid kE ∧ hasRootName "_nested" nm = false
 
@@ -415,10 +415,6 @@ theorem checkFreshNames_sound {t : Std.HashMap Name KBinding} {names : List Name
   rw [Std.HashMap.get?_eq_getElem?]
   exact Std.HashMap.getElem?_eq_none (by simpa [Std.HashMap.contains_iff_mem] using hfalse)
 
-private theorem hashMap_get?_insert_self (t : Std.HashMap Name KBinding) (nm : Name) (b : KBinding) :
-    (t.insert nm b).get? nm = some b := by
-  simp [Std.HashMap.get?_eq_getElem?]
-
 private theorem hashMap_get?_insert_ne (t : Std.HashMap Name KBinding) {nm₁ nm₂ : Name}
     (hne : nm₁ ≠ nm₂) (b : KBinding) :
     (t.insert nm₁ b).get? nm₂ = t.get? nm₂ := by
@@ -484,117 +480,6 @@ private theorem mem_collectIndNames (types : List Export.InductiveType)
           · exact .inl (.inl (.inl rfl))
           · exact .inl (.inr ⟨nm, h, rfl⟩)
         · exact .inr ⟨ty', hty'', hor⟩
-
-private theorem foldl_insert_const_get?_of_mem
-    (l : List Name) (b : KBinding) (t : Std.HashMap Name KBinding) (nm : Name)
-    (hmem : nm ∈ l) :
-    (l.foldl (fun m x => m.insert x b) t).get? nm = some b := by
-  induction l generalizing t with
-  | nil => cases hmem
-  | cons a rest ih =>
-    simp only [List.foldl_cons]
-    by_cases hrest : nm ∈ rest
-    · exact ih (t.insert a b) hrest
-    · rcases List.mem_cons.mp hmem with rfl | hr
-      · rw [foldl_insert_get?_of_not_mem (fun x => x) (fun _ => b) rest (t.insert nm b) nm
-          (fun x hx heq => hrest (heq ▸ hx))]
-        rw [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert_self]
-      · exact absurd hr hrest
-
-private theorem insertIndBindings_get?_of_omitted
-    (table : Std.HashMap Name KBinding)
-    (ctorOrders : Std.HashMap (Nat × Nat) (Array (Array Nat)))
-    (ctorNames : Std.HashMap (Nat × Nat) (Array Name))
-    (pos : Nat) (types : List Export.InductiveType)
-    (metaOrders : Array (Array (Array Nat)))
-    (boundRecs : List (Name × Sum Nat Nat))
-    (omittedRecs : List Name) (nm : Name)
-    (hmem : nm ∈ omittedRecs) :
-    (insertIndBindings table ctorOrders ctorNames pos types metaOrders boundRecs omittedRecs).1.get? nm =
-      some .reserved := by
-  unfold insertIndBindings
-  dsimp only
-  exact foldl_insert_const_get?_of_mem omittedRecs .reserved _ nm hmem
-
-private theorem insertIndBindings_get?_of_boundRec
-    (table : Std.HashMap Name KBinding)
-    (ctorOrders : Std.HashMap (Nat × Nat) (Array (Array Nat)))
-    (ctorNames : Std.HashMap (Nat × Nat) (Array Name))
-    (pos : Nat) (types : List Export.InductiveType)
-    (metaOrders : Array (Array (Array Nat)))
-    (boundRecs : List (Name × Sum Nat Nat))
-    (omittedRecs : List Name) (rn : Name) (sNat : Sum Nat Nat)
-    (hnd : (boundRecs.map Prod.fst).Nodup)
-    (hmem : (rn, sNat) ∈ boundRecs)
-    (hnotOm : rn ∉ omittedRecs) :
-    (insertIndBindings table ctorOrders ctorNames pos types metaOrders boundRecs omittedRecs).1.get? rn =
-      some (.recr pos sNat metaOrders) := by
-  unfold insertIndBindings
-  dsimp only
-  rw [foldl_insert_get?_of_not_mem (fun x => x) (fun _ => .reserved) omittedRecs _ rn
-    (fun x hx h => hnotOm (h ▸ hx))]
-  have hfold : ∀ (bs : List (Name × Sum Nat Nat)) (t0 : Std.HashMap Name KBinding),
-      (bs.map Prod.fst).Nodup → (rn, sNat) ∈ bs →
-      (bs.foldl (fun t (p : Name × Sum Nat Nat) => t.insert p.1 (.recr pos p.2 metaOrders)) t0).get? rn =
-        some (.recr pos sNat metaOrders) := by
-    intro bs
-    induction bs with
-    | nil => intro _ _ hm; cases hm
-    | cons p rest ih =>
-      intro t0 hndB hm
-      simp only [List.map_cons, List.nodup_cons] at hndB
-      simp only [List.foldl_cons]
-      rcases List.mem_cons.mp hm with rfl | hrest
-      · rw [foldl_insert_get?_of_not_mem Prod.fst (fun q => .recr pos q.2 metaOrders) rest _ rn
-          (fun x hx heq => hndB.1 (List.mem_map.mpr ⟨x, hx, heq⟩))]
-        exact hashMap_get?_insert_self _ _ _
-      · exact ih _ hndB.2 hrest
-  exact hfold boundRecs _ hnd hmem
-
-private theorem insertIndBindings_ctorOrders_get?
-    (table : Std.HashMap Name KBinding)
-    (ctorOrders : Std.HashMap (Nat × Nat) (Array (Array Nat)))
-    (ctorNames : Std.HashMap (Nat × Nat) (Array Name))
-    (pos : Nat) (types : List Export.InductiveType)
-    (metaOrders : Array (Array (Array Nat)))
-    (boundRecs : List (Name × Sum Nat Nat))
-    (omittedRecs : List Name) (s : Nat) (hs : s < types.length)
-    (hmoSz : metaOrders.size = types.length) :
-    (insertIndBindings table ctorOrders ctorNames pos types metaOrders boundRecs omittedRecs).2.1.get? (pos, s) =
-      metaOrders[s]? := by
-  unfold insertIndBindings
-  dsimp only
-  have hfold : ∀ (k : Nat) (ts : List Export.InductiveType)
-      (co : Std.HashMap (Nat × Nat) (Array (Array Nat)))
-      (cn : Std.HashMap (Nat × Nat) (Array Name)),
-      (∀ s' < k, (ts.zipIdx k).foldl (fun (co, cn) (ty, idx) =>
-        (co.insert (pos, idx) (metaOrders[idx]?.getD #[]), cn.insert (pos, idx) ty.ctors.toArray))
-        (co, cn) |>.1.get? (pos, s') = co.get? (pos, s')) ∧
-      (∀ s', k ≤ s' → s' < k + ts.length →
-        ((ts.zipIdx k).foldl (fun (co, cn) (ty, idx) =>
-          (co.insert (pos, idx) (metaOrders[idx]?.getD #[]), cn.insert (pos, idx) ty.ctors.toArray))
-          (co, cn)).1.get? (pos, s') = some (metaOrders[s']?.getD #[])) := by
-    intro k ts
-    induction ts generalizing k with
-    | nil => intro co cn; exact ⟨fun _ _ => rfl, fun _ h1 h2 => by simp at h2; omega⟩
-    | cons ty rest ih =>
-      intro co cn
-      simp only [List.zipIdx_cons, List.foldl_cons]
-      have ⟨hpres, hhit⟩ := ih (k + 1) (co.insert (pos, k) (metaOrders[k]?.getD #[]))
-        (cn.insert (pos, k) ty.ctors.toArray)
-      refine ⟨fun s' hs' => ?_, fun s' hlo hhi => ?_⟩
-      · rw [hpres s' (by omega)]
-        have hne : (pos, k) ≠ (pos, s') := fun heq => by cases heq; omega
-        rw [Std.HashMap.get?_eq_getElem?, Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert]
-        simp [hne]
-      · by_cases heq : s' = k
-        · subst heq
-          rw [hpres s' (Nat.lt_succ_self s')]
-          rw [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert_self]
-        · exact hhit s' (by omega) (by simp at hhi ⊢; omega)
-  rw [(hfold 0 types ctorOrders ctorNames).2 s (Nat.zero_le s) (by omega)]
-  have hs' : s < metaOrders.size := by omega
-  simp [Array.getElem?_eq_getElem hs']
 
 private theorem insertIndBindings_get?_of_not_mem
     (table : Std.HashMap Name KBinding)
@@ -818,6 +703,12 @@ theorem updateIndAccelMetaList_indSources_ctorNames (st : RawState) (pos s : Nat
     have ⟨h3, h4, h4b⟩ := hOne st ty.name pos s
     exact ⟨h1.trans h3, h2.trans h4, h2b.trans h4b⟩
 
+private theorem updateKa_fields (st : RawState) (cond : Bool) (ka' : KAccel) :
+    (if cond then { st with ka := ka' } else st).indSources = st.indSources ∧
+    (if cond then { st with ka := ka' } else st).ctorNames = st.ctorNames ∧
+    (if cond then { st with ka := ka' } else st).defBodies = st.defBodies := by
+  cases cond <;> exact ⟨rfl, rfl, rfl⟩
+
 theorem updateDefAccelMeta_indSources_ctorNames (st : RawState) (name : Name) (pos : Nat) :
     (updateDefAccelMeta st name pos).indSources = st.indSources ∧
     (updateDefAccelMeta st name pos).ctorNames = st.ctorNames ∧
@@ -834,8 +725,72 @@ theorem updateDefAccelMeta_indSources_ctorNames (st : RawState) (name : Name) (p
       · exact ⟨rfl, rfl, rfl⟩
   unfold updateDefAccelMeta; dsimp only
   rw [(hStr _).1, (hStr _).2.1, (hStr _).2.2]
-  split <;> try exact ⟨rfl, rfl, rfl⟩
-  all_goals (repeat' (split <;> try exact ⟨rfl, rfl, rfl⟩))
+  by_cases h1 : (name == ``Nat.add) = true
+  · rw [ite_eq_left h1]
+    cases st.ka.natPos? with
+    | none => exact ⟨rfl, rfl, rfl⟩
+    | some _ => exact updateKa_fields st _ _
+  · rw [ite_eq_right h1]
+    by_cases h2 : (name == ``Nat.sub) = true
+    · rw [ite_eq_left h2]
+      cases st.ka.natPos? with
+      | none => exact ⟨rfl, rfl, rfl⟩
+      | some _ =>
+        cases st.table.get? ``Nat.pred with
+        | none => exact ⟨rfl, rfl, rfl⟩
+        | some b =>
+          cases b with
+          | const _ nl =>
+            cases nl with
+            | zero => exact updateKa_fields st _ _
+            | succ _ => exact ⟨rfl, rfl, rfl⟩
+          | _ => exact ⟨rfl, rfl, rfl⟩
+    · rw [ite_eq_right h2]
+      by_cases h3 : (name == ``Nat.mul) = true
+      · rw [ite_eq_left h3]
+        cases st.ka.natPos? with
+        | none => exact ⟨rfl, rfl, rfl⟩
+        | some _ =>
+          cases st.ka.addPos? with
+          | none => exact ⟨rfl, rfl, rfl⟩
+          | some _ => exact updateKa_fields st _ _
+      · rw [ite_eq_right h3]
+        by_cases h4 : (name == ``Nat.pow) = true
+        · rw [ite_eq_left h4]
+          cases st.ka.natPos? with
+          | none => exact ⟨rfl, rfl, rfl⟩
+          | some _ =>
+            cases st.ka.mulPos? with
+            | none => exact ⟨rfl, rfl, rfl⟩
+            | some _ => exact updateKa_fields st _ _
+        · rw [ite_eq_right h4]
+          by_cases h5 : (name == ``Nat.beq) = true
+          · rw [ite_eq_left h5]
+            cases st.ka.natPos? with
+            | none => exact ⟨rfl, rfl, rfl⟩
+            | some _ =>
+              cases st.ka.boolPos? with
+              | none => exact ⟨rfl, rfl, rfl⟩
+              | some _ => exact updateKa_fields st _ _
+          · rw [ite_eq_right h5]
+            by_cases h6 : (name == ``Nat.ble) = true
+            · rw [ite_eq_left h6]
+              cases st.ka.natPos? with
+              | none => exact ⟨rfl, rfl, rfl⟩
+              | some _ =>
+                cases st.ka.boolPos? with
+                | none => exact ⟨rfl, rfl, rfl⟩
+                | some _ => exact updateKa_fields st _ _
+            · rw [ite_eq_right h6]
+              by_cases h7 : (name == ``Nat.shiftLeft) = true
+              · rw [ite_eq_left h7]
+                cases st.ka.natPos? with
+                | none => exact ⟨rfl, rfl, rfl⟩
+                | some _ =>
+                  cases st.ka.mulPos? with
+                  | none => exact ⟨rfl, rfl, rfl⟩
+                  | some _ => exact updateKa_fields st _ _
+              · rw [ite_eq_right h7]; exact ⟨rfl, rfl, rfl⟩
 
 theorem updateIndAccelMetaList_valid {ζ : Sigs} {E : Env ζ} {st : RawState}
     {pos s : Nat} {types : List Export.InductiveType}
@@ -868,6 +823,151 @@ private theorem updateNatSlot_valid {ζ : Sigs} {E : Env ζ} {st : RawState}
   · rw [ite_eq_left hc]; obtain ⟨hv1, hv2⟩ := hvalid hc; exact ⟨rfl, rfl, rfl, hv1, hv2⟩
   · rw [ite_eq_right hc]; exact ⟨rfl, rfl, rfl, hka, hacc⟩
 
+private theorem updateDefAccelMeta_add_ok {ζ : Sigs} {E : Env ζ} {st : RawState}
+    {pos nl p : Nat}
+    (hE : EnvWF E) (hkE : KEnv.Denotes st.kE E) (htok : TableOK st.table st.kE)
+    (hka : st.ka.Valid E) (hacc : AccelTableOK st.table st.ka)
+    (hnmTab : st.table.get? ``Nat.add = some (.const pos nl))
+    (hn : st.ka.natPos? = some p)
+    (hv : verifyNatAdd st.fuel st.kE st.ka p pos = true) :
+    { st.ka with addPos? := some pos }.Valid E ∧
+    AccelTableOK st.table { st.ka with addPos? := some pos } := by
+  obtain ⟨ηNat, hluN⟩ := hka.nat p hn
+  obtain ⟨ηOp, hluOp, heq⟩ := verifyNatAdd_sound hE hkE hka hluN hv
+  have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
+  obtain ⟨hnA, hbA, hstrA, _, hsubA, hmulA, hpowA, hbeqA, hbleA, hshlA, hunact⟩ := hacc
+  exact ⟨{ hka with add := (fun q hq => by
+      simp only [Option.some.injEq] at hq; subst hq
+      exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
+    ⟨hnA, hbA, hstrA,
+      fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
+      hsubA, hmulA, hpowA, hbeqA, hbleA, hshlA, hunact⟩⟩
+
+private theorem updateDefAccelMeta_sub_ok {ζ : Sigs} {E : Env ζ} {st : RawState}
+    {pos nl p predPos : Nat}
+    (hE : EnvWF E) (hkE : KEnv.Denotes st.kE E) (htok : TableOK st.table st.kE)
+    (hka : st.ka.Valid E) (hacc : AccelTableOK st.table st.ka)
+    (hnmTab : st.table.get? ``Nat.sub = some (.const pos nl))
+    (hn : st.ka.natPos? = some p)
+    (hv : verifyNatSub st.fuel st.kE st.ka p predPos pos = true) :
+    { st.ka with subPos? := some pos }.Valid E ∧
+    AccelTableOK st.table { st.ka with subPos? := some pos } := by
+  obtain ⟨ηNat, hluN⟩ := hka.nat p hn
+  obtain ⟨ηOp, hluOp, heq⟩ := verifyNatSub_sound hE hkE hka hluN hv
+  have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
+  obtain ⟨hnA, hbA, hstrA, haddA, _, hmulA, hpowA, hbeqA, hbleA, hshlA, hunact⟩ := hacc
+  exact ⟨{ hka with sub := (fun q hq => by
+      simp only [Option.some.injEq] at hq; subst hq
+      exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
+    ⟨hnA, hbA, hstrA, haddA,
+      fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
+      hmulA, hpowA, hbeqA, hbleA, hshlA, hunact⟩⟩
+
+private theorem updateDefAccelMeta_mul_ok {ζ : Sigs} {E : Env ζ} {st : RawState}
+    {pos nl p addPos : Nat}
+    (hE : EnvWF E) (hkE : KEnv.Denotes st.kE E) (htok : TableOK st.table st.kE)
+    (hka : st.ka.Valid E) (hacc : AccelTableOK st.table st.ka)
+    (hnmTab : st.table.get? ``Nat.mul = some (.const pos nl))
+    (hn : st.ka.natPos? = some p) (ha : st.ka.addPos? = some addPos)
+    (hv : verifyNatMul st.fuel st.kE st.ka p addPos pos = true) :
+    { st.ka with mulPos? := some pos }.Valid E ∧
+    AccelTableOK st.table { st.ka with mulPos? := some pos } := by
+  obtain ⟨p', ηNat, _, ηAdd, hn', hluN, hluAdd, hAdd⟩ := hka.add addPos ha
+  rw [hn] at hn'; cases Option.some.inj hn'
+  obtain ⟨ηOp, hluOp, heq⟩ := verifyNatMul_sound hE hkE hka hluN hluAdd hAdd hv
+  have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
+  obtain ⟨hnA, hbA, hstrA, haddA, hsubA, _, hpowA, hbeqA, hbleA, hshlA, hunact⟩ := hacc
+  exact ⟨{ hka with mul := (fun q hq => by
+      simp only [Option.some.injEq] at hq; subst hq
+      exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
+    ⟨hnA, hbA, hstrA, haddA, hsubA,
+      fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
+      hpowA, hbeqA, hbleA, hshlA, hunact⟩⟩
+
+private theorem updateDefAccelMeta_pow_ok {ζ : Sigs} {E : Env ζ} {st : RawState}
+    {pos nl p mulPos : Nat}
+    (hE : EnvWF E) (hkE : KEnv.Denotes st.kE E) (htok : TableOK st.table st.kE)
+    (hka : st.ka.Valid E) (hacc : AccelTableOK st.table st.ka)
+    (hnmTab : st.table.get? ``Nat.pow = some (.const pos nl))
+    (hn : st.ka.natPos? = some p) (hm : st.ka.mulPos? = some mulPos)
+    (hv : verifyNatPow st.fuel st.kE st.ka p mulPos pos = true) :
+    { st.ka with powPos? := some pos }.Valid E ∧
+    AccelTableOK st.table { st.ka with powPos? := some pos } := by
+  obtain ⟨p', ηNat, _, ηMul, hn', hluN, hluMul, hMul⟩ := hka.mul mulPos hm
+  rw [hn] at hn'; cases Option.some.inj hn'
+  obtain ⟨ηOp, hluOp, heq⟩ := verifyNatPow_sound hE hkE hka hluN hluMul hMul hv
+  have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
+  obtain ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, _, hbeqA, hbleA, hshlA, hunact⟩ := hacc
+  exact ⟨{ hka with pow := (fun q hq => by
+      simp only [Option.some.injEq] at hq; subst hq
+      exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
+    ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA,
+      fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
+      hbeqA, hbleA, hshlA, hunact⟩⟩
+
+private theorem updateDefAccelMeta_beq_ok {ζ : Sigs} {E : Env ζ} {st : RawState}
+    {pos nl p b : Nat}
+    (hE : EnvWF E) (hkE : KEnv.Denotes st.kE E) (htok : TableOK st.table st.kE)
+    (hka : st.ka.Valid E) (hacc : AccelTableOK st.table st.ka)
+    (hnmTab : st.table.get? ``Nat.beq = some (.const pos nl))
+    (hn : st.ka.natPos? = some p) (hb : st.ka.boolPos? = some b)
+    (hv : verifyNatBeq st.fuel st.kE st.ka p b pos = true) :
+    { st.ka with beqPos? := some pos }.Valid E ∧
+    AccelTableOK st.table { st.ka with beqPos? := some pos } := by
+  obtain ⟨ηNat, hluN⟩ := hka.nat p hn
+  obtain ⟨ηBool, hluB⟩ := hka.bool b hb
+  obtain ⟨ηOp, hluOp, heq⟩ := verifyNatBeq_sound hE hkE hka hluN hluB hv
+  have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
+  obtain ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, _, hbleA, hshlA, hunact⟩ := hacc
+  exact ⟨{ hka with beq := (fun q hq => by
+      simp only [Option.some.injEq] at hq; subst hq
+      exact ⟨p, b, ηNat, ηBool, .def, ηOp, hn, hb, hluN, hluB, hluOp, heq⟩) },
+    ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA,
+      fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
+      hbleA, hshlA, hunact⟩⟩
+
+private theorem updateDefAccelMeta_ble_ok {ζ : Sigs} {E : Env ζ} {st : RawState}
+    {pos nl p b : Nat}
+    (hE : EnvWF E) (hkE : KEnv.Denotes st.kE E) (htok : TableOK st.table st.kE)
+    (hka : st.ka.Valid E) (hacc : AccelTableOK st.table st.ka)
+    (hnmTab : st.table.get? ``Nat.ble = some (.const pos nl))
+    (hn : st.ka.natPos? = some p) (hb : st.ka.boolPos? = some b)
+    (hv : verifyNatBle st.fuel st.kE st.ka p b pos = true) :
+    { st.ka with blePos? := some pos }.Valid E ∧
+    AccelTableOK st.table { st.ka with blePos? := some pos } := by
+  obtain ⟨ηNat, hluN⟩ := hka.nat p hn
+  obtain ⟨ηBool, hluB⟩ := hka.bool b hb
+  obtain ⟨ηOp, hluOp, heq⟩ := verifyNatBle_sound hE hkE hka hluN hluB hv
+  have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
+  obtain ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, hbeqA, _, hshlA, hunact⟩ := hacc
+  exact ⟨{ hka with ble := (fun q hq => by
+      simp only [Option.some.injEq] at hq; subst hq
+      exact ⟨p, b, ηNat, ηBool, .def, ηOp, hn, hb, hluN, hluB, hluOp, heq⟩) },
+    ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, hbeqA,
+      fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
+      hshlA, hunact⟩⟩
+
+private theorem updateDefAccelMeta_shl_ok {ζ : Sigs} {E : Env ζ} {st : RawState}
+    {pos nl p mulPos : Nat}
+    (hE : EnvWF E) (hkE : KEnv.Denotes st.kE E) (htok : TableOK st.table st.kE)
+    (hka : st.ka.Valid E) (hacc : AccelTableOK st.table st.ka)
+    (hnmTab : st.table.get? ``Nat.shiftLeft = some (.const pos nl))
+    (hn : st.ka.natPos? = some p) (hm : st.ka.mulPos? = some mulPos)
+    (hv : verifyNatShiftLeft st.fuel st.kE st.ka p mulPos pos = true) :
+    { st.ka with shlPos? := some pos }.Valid E ∧
+    AccelTableOK st.table { st.ka with shlPos? := some pos } := by
+  obtain ⟨p', ηNat, _, ηMul, hn', hluN, hluMul, hMul⟩ := hka.mul mulPos hm
+  rw [hn] at hn'; cases Option.some.inj hn'
+  obtain ⟨ηOp, hluOp, heq⟩ := verifyNatShiftLeft_sound hE hkE hka hluN hluMul hMul hv
+  have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
+  obtain ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, hbeqA, hbleA, _, hunact⟩ := hacc
+  exact ⟨{ hka with shl := (fun q hq => by
+      simp only [Option.some.injEq] at hq; subst hq
+      exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
+    ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, hbeqA, hbleA,
+      fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
+      hunact⟩⟩
+
 theorem updateDefAccelMeta_valid {ζ : Sigs} {E : Env ζ} {st : RawState}
     {name : Name} {pos nl : Nat}
     (hE : EnvWF E) (hkE : KEnv.Denotes st.kE E) (htok : TableOK st.table st.kE)
@@ -880,148 +980,72 @@ theorem updateDefAccelMeta_valid {ζ : Sigs} {E : Env ζ} {st : RawState}
     AccelTableOK (updateDefAccelMeta st name pos).table (updateDefAccelMeta st name pos).ka := by
   unfold updateDefAccelMeta
   apply tryActivateStrAccel_lift hE hkE
-  split
-  · rename_i hnm; have hnm' : name = ``Nat.add := beq_iff_eq.mp hnm; subst hnm'
+  by_cases h1 : (name == ``Nat.add) = true
+  · rw [ite_eq_left h1]; have hnm' : name = ``Nat.add := beq_iff_eq.mp h1; subst hnm'
     cases hn : st.ka.natPos? with
     | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
-    | some p =>
-      exact updateNatSlot_valid hka hacc fun hv => by
-        obtain ⟨ηNat, hluN⟩ := hka.nat p hn
-        obtain ⟨ηOp, hluOp, heq⟩ := verifyNatAdd_sound hE hkE hka hluN hv
-        have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
-        obtain ⟨hnA, hbA, hstrA, _, hsubA, hmulA, hpowA, hbeqA, hbleA, hshlA, hunact⟩ := hacc
-        exact ⟨{ hka with add := (fun q hq => by
-            simp only [Option.some.injEq] at hq; subst hq
-            exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
-          ⟨hnA, hbA, hstrA,
-            fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
-            hsubA, hmulA, hpowA, hbeqA, hbleA, hshlA, hunact⟩⟩
-  · split
-    · rename_i hnm; have hnm' : name = ``Nat.sub := beq_iff_eq.mp hnm; subst hnm'
+    | some p => exact updateNatSlot_valid hka hacc (updateDefAccelMeta_add_ok hE hkE htok hka hacc hnmTab hn)
+  · rw [ite_eq_right h1]
+    by_cases h2 : (name == ``Nat.sub) = true
+    · rw [ite_eq_left h2]; have hnm' : name = ``Nat.sub := beq_iff_eq.mp h2; subst hnm'
       cases hn : st.ka.natPos? with
       | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
       | some p =>
-        cases hpr : st.table.get? ``Nat.pred with
+        cases st.table.get? ``Nat.pred with
         | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
         | some b =>
           cases b with
-          | const predPos nl =>
-            cases nl with
-            | zero =>
-              exact updateNatSlot_valid hka hacc fun hv => by
-                obtain ⟨ηNat, hluN⟩ := hka.nat p hn
-                obtain ⟨ηOp, hluOp, heq⟩ := verifyNatSub_sound hE hkE hka hluN hv
-                have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
-                obtain ⟨hnA, hbA, hstrA, haddA, _, hmulA, hpowA, hbeqA, hbleA, hshlA, hunact⟩ := hacc
-                exact ⟨{ hka with sub := (fun q hq => by
-                    simp only [Option.some.injEq] at hq; subst hq
-                    exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
-                  ⟨hnA, hbA, hstrA, haddA,
-                    fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
-                    hmulA, hpowA, hbeqA, hbleA, hshlA, hunact⟩⟩
+          | const predPos nl' =>
+            cases nl' with
+            | zero => exact updateNatSlot_valid hka hacc (updateDefAccelMeta_sub_ok hE hkE htok hka hacc hnmTab hn)
             | succ _ => exact ⟨rfl, rfl, rfl, hka, hacc⟩
           | _ => exact ⟨rfl, rfl, rfl, hka, hacc⟩
-    · split
-      · rename_i hnm; have hnm' : name = ``Nat.mul := beq_iff_eq.mp hnm; subst hnm'
+    · rw [ite_eq_right h2]
+      by_cases h3 : (name == ``Nat.mul) = true
+      · rw [ite_eq_left h3]; have hnm' : name = ``Nat.mul := beq_iff_eq.mp h3; subst hnm'
         cases hn : st.ka.natPos? with
         | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
         | some p =>
           cases ha : st.ka.addPos? with
           | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
-          | some addPos =>
-            exact updateNatSlot_valid hka hacc fun hv => by
-              obtain ⟨p', ηNat, _, ηAdd, hn', hluN, hluAdd, hAdd⟩ := hka.add addPos ha
-              rw [hn] at hn'; cases Option.some.inj hn'
-              obtain ⟨ηOp, hluOp, heq⟩ := verifyNatMul_sound hE hkE hka hluN hluAdd hAdd hv
-              have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
-              obtain ⟨hnA, hbA, hstrA, haddA, hsubA, _, hpowA, hbeqA, hbleA, hshlA, hunact⟩ := hacc
-              exact ⟨{ hka with mul := (fun q hq => by
-                  simp only [Option.some.injEq] at hq; subst hq
-                  exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
-                ⟨hnA, hbA, hstrA, haddA, hsubA,
-                  fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
-                  hpowA, hbeqA, hbleA, hshlA, hunact⟩⟩
-      · split
-        · rename_i hnm; have hnm' : name = ``Nat.pow := beq_iff_eq.mp hnm; subst hnm'
+          | some addPos => exact updateNatSlot_valid hka hacc (updateDefAccelMeta_mul_ok hE hkE htok hka hacc hnmTab hn ha)
+      · rw [ite_eq_right h3]
+        by_cases h4 : (name == ``Nat.pow) = true
+        · rw [ite_eq_left h4]; have hnm' : name = ``Nat.pow := beq_iff_eq.mp h4; subst hnm'
           cases hn : st.ka.natPos? with
           | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
           | some p =>
             cases hm : st.ka.mulPos? with
             | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
-            | some mulPos =>
-              exact updateNatSlot_valid hka hacc fun hv => by
-                obtain ⟨p', ηNat, _, ηMul, hn', hluN, hluMul, hMul⟩ := hka.mul mulPos hm
-                rw [hn] at hn'; cases Option.some.inj hn'
-                obtain ⟨ηOp, hluOp, heq⟩ := verifyNatPow_sound hE hkE hka hluN hluMul hMul hv
-                have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
-                obtain ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, _, hbeqA, hbleA, hshlA, hunact⟩ := hacc
-                exact ⟨{ hka with pow := (fun q hq => by
-                    simp only [Option.some.injEq] at hq; subst hq
-                    exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
-                  ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA,
-                    fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
-                    hbeqA, hbleA, hshlA, hunact⟩⟩
-        · split
-          · rename_i hnm; have hnm' : name = ``Nat.beq := beq_iff_eq.mp hnm; subst hnm'
+            | some mulPos => exact updateNatSlot_valid hka hacc (updateDefAccelMeta_pow_ok hE hkE htok hka hacc hnmTab hn hm)
+        · rw [ite_eq_right h4]
+          by_cases h5 : (name == ``Nat.beq) = true
+          · rw [ite_eq_left h5]; have hnm' : name = ``Nat.beq := beq_iff_eq.mp h5; subst hnm'
             cases hn : st.ka.natPos? with
             | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
             | some p =>
               cases hb : st.ka.boolPos? with
               | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
-              | some b =>
-                exact updateNatSlot_valid hka hacc fun hv => by
-                  obtain ⟨ηNat, hluN⟩ := hka.nat p hn
-                  obtain ⟨ηBool, hluB⟩ := hka.bool b hb
-                  obtain ⟨ηOp, hluOp, heq⟩ := verifyNatBeq_sound hE hkE hka hluN hluB hv
-                  have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
-                  obtain ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, _, hbleA, hshlA, hunact⟩ := hacc
-                  exact ⟨{ hka with beq := (fun q hq => by
-                      simp only [Option.some.injEq] at hq; subst hq
-                      exact ⟨p, b, ηNat, ηBool, .def, ηOp, hn, hb, hluN, hluB, hluOp, heq⟩) },
-                    ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA,
-                      fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
-                      hbleA, hshlA, hunact⟩⟩
-          · split
-            · rename_i hnm; have hnm' : name = ``Nat.ble := beq_iff_eq.mp hnm; subst hnm'
+              | some b => exact updateNatSlot_valid hka hacc (updateDefAccelMeta_beq_ok hE hkE htok hka hacc hnmTab hn hb)
+          · rw [ite_eq_right h5]
+            by_cases h6 : (name == ``Nat.ble) = true
+            · rw [ite_eq_left h6]; have hnm' : name = ``Nat.ble := beq_iff_eq.mp h6; subst hnm'
               cases hn : st.ka.natPos? with
               | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
               | some p =>
                 cases hb : st.ka.boolPos? with
                 | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
-                | some b =>
-                  exact updateNatSlot_valid hka hacc fun hv => by
-                    obtain ⟨ηNat, hluN⟩ := hka.nat p hn
-                    obtain ⟨ηBool, hluB⟩ := hka.bool b hb
-                    obtain ⟨ηOp, hluOp, heq⟩ := verifyNatBle_sound hE hkE hka hluN hluB hv
-                    have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
-                    obtain ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, hbeqA, _, hshlA, hunact⟩ := hacc
-                    exact ⟨{ hka with ble := (fun q hq => by
-                        simp only [Option.some.injEq] at hq; subst hq
-                        exact ⟨p, b, ηNat, ηBool, .def, ηOp, hn, hb, hluN, hluB, hluOp, heq⟩) },
-                      ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, hbeqA,
-                        fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
-                        hshlA, hunact⟩⟩
-            · split
-              · rename_i hnm; have hnm' : name = ``Nat.shiftLeft := beq_iff_eq.mp hnm; subst hnm'
+                | some b => exact updateNatSlot_valid hka hacc (updateDefAccelMeta_ble_ok hE hkE htok hka hacc hnmTab hn hb)
+            · rw [ite_eq_right h6]
+              by_cases h7 : (name == ``Nat.shiftLeft) = true
+              · rw [ite_eq_left h7]; have hnm' : name = ``Nat.shiftLeft := beq_iff_eq.mp h7; subst hnm'
                 cases hn : st.ka.natPos? with
                 | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
                 | some p =>
                   cases hm : st.ka.mulPos? with
                   | none => exact ⟨rfl, rfl, rfl, hka, hacc⟩
-                  | some mulPos =>
-                    exact updateNatSlot_valid hka hacc fun hv => by
-                      obtain ⟨p', ηNat, _, ηMul, hn', hluN, hluMul, hMul⟩ := hka.mul mulPos hm
-                      rw [hn] at hn'; cases Option.some.inj hn'
-                      obtain ⟨ηOp, hluOp, heq⟩ := verifyNatShiftLeft_sound hE hkE hka hluN hluMul hMul hv
-                      have htab0 := const_arity_zero_of_lookup hkE htok hnmTab hluOp
-                      obtain ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, hbeqA, hbleA, _, hunact⟩ := hacc
-                      exact ⟨{ hka with shl := (fun q hq => by
-                          simp only [Option.some.injEq] at hq; subst hq
-                          exact ⟨p, ηNat, .def, ηOp, hn, hluN, hluOp, heq⟩) },
-                        ⟨hnA, hbA, hstrA, haddA, hsubA, hmulA, hpowA, hbeqA, hbleA,
-                          fun q hq => by simp only [Option.some.injEq] at hq; subst hq; exact htab0,
-                          hunact⟩⟩
-              · exact ⟨rfl, rfl, rfl, hka, hacc⟩
+                  | some mulPos => exact updateNatSlot_valid hka hacc (updateDefAccelMeta_shl_ok hE hkE htok hka hacc hnmTab hn hm)
+              · rw [ite_eq_right h7]; exact ⟨rfl, rfl, rfl, hka, hacc⟩
 
 /-! ### Part 4: Post-Check Soundness for Inductive Shapes, Types, Constructors, and Recursors -/
 
@@ -1894,7 +1918,7 @@ private theorem discoverPrimaryCtors_inv {st : RawState} {lps sortNames : List N
     unfold discoverPrimaryCtors at h; injection h with hp; cases hp; exact hinv
   | cn :: rest, q, q', g, g', acc, acc', hinv, h => by
     unfold discoverPrimaryCtors at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind, throw_eq_error] at h
     cases hfind : ctors.find? (·.name == cn) with
     | none => rw [hfind] at h; cases h
     | some ctor =>
@@ -1920,7 +1944,7 @@ private theorem discoverPrimarySorts_inv {st : RawState} {lps sortNames : List N
     unfold discoverPrimarySorts at h; injection h with hp; cases hp; exact hinv
   | ty :: rest, q, q', g, g', acc, acc', hinv, h => by
     unfold discoverPrimarySorts at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     cases hc : discoverPrimaryCtors st lps sortNames nparams ctors ty.ctors q g #[] with
     | error _ => rw [hc] at h; cases h
     | «ok» r1 =>
@@ -1938,7 +1962,7 @@ private theorem discoverAuxCtors_inv {st : RawState} {lps sortNames : List Name}
     unfold discoverAuxCtors at h; injection h with hp; cases hp; exact hinv
   | (_, origTy) :: rest, q, q', g, g', acc, acc', hinv, h => by
     unfold discoverAuxCtors at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     cases hs : specializeContainerCtor lps src key.levels key.params origTy with
     | error _ => rw [hs] at h; cases h
     | «ok» bodySpec =>
@@ -1962,7 +1986,7 @@ private theorem drainAuxQueue_inv {st : RawState} {lps sortNames : List Name} {n
       cases fuel with
       | zero => cases h
       | succ fuel' =>
-        simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+        simp only [Bind.bind, Except.bind, throw_eq_error] at h
         cases hsrc : st.indSources.get? q[cursor].containerPos with
         | none => rw [hsrc] at h; cases h
         | some src =>
@@ -2014,7 +2038,7 @@ theorem runNestedDiscovery_sound {st : RawState} {lps sortNames : List Name} {np
       disc.groups[i]? = some gi → disc.groups[j]? = some gj →
       gi.base + gi.size ≤ gj.base) := by
   unfold runNestedDiscovery at h
-  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
   cases hp : discoverPrimarySorts st lps sortNames nparams ctors types #[] #[] #[] with
   | error _ => rw [hp] at h; cases h
   | «ok» r1 =>
@@ -2080,9 +2104,12 @@ private theorem envRep_snoc_fresh {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
     have hk : k < n := by omega
     have hprev := (hdvs k hk).wk t
     have hlt : n - 1 - k < n := by omega
-    have hpos : 0 < n := by omega
-    have hidxEq : n - 1 - k = n - (k + 1) := by omega
-    simpa [Subst.id, Expr.wk, Expr.wkFrom, Ren.wkFrom, Expr.rename, hlt, hpos, hidxEq] using hprev
+    have hwk : Expr.wk (Subst.id (ζ := ζ) (ℓ := ℓ) ⟨n - 1 - k, hlt⟩) =
+        Subst.id (ζ := ζ) (ℓ := ℓ) ⟨n + 1 - 1 - (k + 1), by omega⟩ := by
+      dsimp only [Subst.id, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+      simp only [hlt, ↓reduceDIte]
+      congr 1; exact Fin.ext (by simp; omega)
+    rwa [hwk] at hprev
 
 private theorem expr_instL_param_subst_id {ζ : Sigs} {ℓ n : Nat} (e : Expr ζ ℓ n) :
     (e.instL fun j => (⟦RawLevel.param j⟧ : Level ℓ)).subst Subst.id = e := by
@@ -2090,94 +2117,6 @@ private theorem expr_instL_param_subst_id {ζ : Sigs} {ℓ n : Nat} (e : Expr ζ
   rw [heq]
   change Expr.subst Subst.id (e{(Level.param : Param ℓ → Level ℓ)}) = e
   rw [Expr.instL_param, Expr.subst_id]
-
-private theorem translateExportLevel_denotes {lps : List Name} {u : Export.Level} {fl : FLevel}
-    (h : translateExportLevel lps u = .ok fl) :
-    ∃ rl : RawLevel lps.length, FLevel.Denotes fl rl := by
-  induction u generalizing fl with
-  | zero =>
-    unfold translateExportLevel at h; injection h with hf; subst hf
-    exact ⟨.zero, .zero⟩
-  | succ u ih =>
-    unfold translateExportLevel at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
-    cases h1 : translateExportLevel lps u with
-    | error _ => rw [h1] at h; cases h
-    | «ok» fl1 =>
-      rw [h1] at h; injection h with hf; subst hf
-      obtain ⟨rl1, hr1⟩ := ih h1
-      exact ⟨.succ rl1, .succ hr1⟩
-  | max u₁ u₂ ih₁ ih₂ =>
-    unfold translateExportLevel at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
-    cases h1 : translateExportLevel lps u₁ with
-    | error _ => rw [h1] at h; cases h
-    | «ok» fl1 =>
-      rw [h1] at h; dsimp only at h
-      cases h2 : translateExportLevel lps u₂ with
-      | error _ => rw [h2] at h; cases h
-      | «ok» fl2 =>
-        rw [h2] at h; injection h with hf; subst hf
-        obtain ⟨rl1, hr1⟩ := ih₁ h1
-        obtain ⟨rl2, hr2⟩ := ih₂ h2
-        exact ⟨.max rl1 rl2, .max hr1 hr2⟩
-  | imax u₁ u₂ ih₁ ih₂ =>
-    unfold translateExportLevel at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
-    cases h1 : translateExportLevel lps u₁ with
-    | error _ => rw [h1] at h; cases h
-    | «ok» fl1 =>
-      rw [h1] at h; dsimp only at h
-      cases h2 : translateExportLevel lps u₂ with
-      | error _ => rw [h2] at h; cases h
-      | «ok» fl2 =>
-        rw [h2] at h; injection h with hf; subst hf
-        obtain ⟨rl1, hr1⟩ := ih₁ h1
-        obtain ⟨rl2, hr2⟩ := ih₂ h2
-        exact ⟨.imax rl1 rl2, .imax hr1 hr2⟩
-  | param nm =>
-    unfold translateExportLevel at h
-    cases hi : lps.idxOf? nm with
-    | none => rw [hi] at h; cases h
-    | some p =>
-      rw [hi] at h; injection h with hf; subst hf
-      have hlt : p < lps.length := by
-        have := List.idxOf?_eq_some_iff.mp hi
-        exact this.1
-      exact ⟨.param ⟨p, hlt⟩, .param hlt⟩
-
-private theorem translateExportLevels_denotes {lps : List Name} {us : List Export.Level}
-    {fls : Array FLevel} (h : translateExportLevels lps us = .ok fls) :
-    ∀ (j : Nat) (hj : j < fls.size), ∃ rl : RawLevel lps.length, FLevel.Denotes fls[j] rl := by
-  unfold translateExportLevels at h
-  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
-  cases hm : us.mapM (translateExportLevel lps) with
-  | error _ => rw [hm] at h; cases h
-  | «ok» rs =>
-    rw [hm] at h; injection h with hf; subst hf
-    have hmem : ∀ {xs : List Export.Level} {ys : List FLevel},
-        xs.mapM (translateExportLevel lps) = .ok ys →
-        ∀ fl ∈ ys, ∃ rl : RawLevel lps.length, FLevel.Denotes fl rl := by
-      intro xs
-      induction xs with
-      | nil => intro ys h0; simp [List.mapM, List.mapM.loop, Pure.pure, Except.pure] at h0; subst h0; intro _ hm; cases hm
-      | cons x xs ih =>
-        intro ys h0
-        simp only [List.mapM_cons, Bind.bind, Except.bind, Pure.pure, Except.pure] at h0
-        cases h1 : translateExportLevel lps x with
-        | error _ => rw [h1] at h0; cases h0
-        | «ok» y =>
-          rw [h1] at h0; dsimp only at h0
-          cases h2 : xs.mapM (translateExportLevel lps) with
-          | error _ => rw [h2] at h0; cases h0
-          | «ok» ys' =>
-            rw [h2] at h0; injection h0 with hy; subst hy
-            intro fl hfl
-            rcases List.mem_cons.mp hfl with rfl | hfl'
-            · exact translateExportLevel_denotes h1
-            · exact ih h2 fl hfl'
-    intro j hj
-    exact hmem hm (rs.toArray[j]'hj) (by simpa using Array.getElem_mem_toList hj)
 
 private theorem tele_le {α : Nat → Type _} {a b : Nat} (T : Tele α a b) : a ≤ b := by
   induction T with
@@ -2189,82 +2128,6 @@ private theorem ctxWF_append_left {ζ : Sigs} {E : Env ζ} {ℓ a b : Nat}
   induction Δ with
   | nil => exact h
   | snoc _ _ ih => cases h with | snoc h' _ => exact ih h'
-
-private theorem kPiTele_eq_foldr (ts : Array KExpr) (body : KExpr) :
-    kPiTele ts body = ts.toList.foldr KExpr.forallE body := by
-  unfold kPiTele
-  rcases ts with ⟨l⟩
-  induction l with
-  | nil => rfl
-  | cons x xs ih =>
-    simp only [List.size_toArray, List.length_cons, Fin.foldr_succ, List.foldr_cons]
-    exact congrArg (KExpr.forallE x) ih
-
-/-- Extract a well-formed denoting context `ΔP` from a well-typed `kPiTele kParams (.sort .zero)`. -/
-private theorem kPiTele_sort_wf {ζ : Sigs} {E : Env ζ} {ℓ : Nat} (hE : EnvWF E)
-    {kParams : Array KExpr} {pTele' : Expr ζ ℓ 0} {uP : Level ℓ}
-    (hd : KExpr.Denotes E ℓ 0 (kPiTele kParams (.sort .zero)) pTele')
-    (ht : E[.nil] ⊢ pTele' : .sort uP) :
-    ∃ ΔP : Ctx ζ ℓ 0 kParams.size,
-      KTele.Denotes E ℓ 0 kParams.size kParams ΔP ∧ E[ΔP] ⊢ ok := by
-  have hgen : ∀ (m : Nat) (ks : List KExpr) (Γ : Ctx ζ ℓ 0 m) (e' : Expr ζ ℓ m) (u : Level ℓ),
-      E[Γ] ⊢ ok →
-      KExpr.Denotes E ℓ m (ks.foldr KExpr.forallE (.sort .zero)) e' →
-      E[Γ] ⊢ e' : .sort u →
-      ∃ Δ : Ctx ζ ℓ m (m + ks.length),
-        KTele.Denotes E ℓ m (m + ks.length) ks.toArray Δ ∧ E[Γ ++ Δ] ⊢ ok := by
-    intro m ks
-    induction ks generalizing m with
-    | nil =>
-      intro Γ e' u hΓ _ _
-      refine ⟨Tele.nil, ⟨by simp, fun _ hj => by simp at hj⟩, by simpa using hΓ⟩
-    | cons k rest ih =>
-      intro Γ e' u hΓ hd0 ht0
-      simp only [List.foldr_cons] at hd0
-      cases hd0 with | forallE hdK hdRest =>
-      rename_i A' B'
-      have ⟨⟨uA, hA⟩, ⟨uB, hB⟩⟩ := ht0.forallE_inv
-      have hΓ1 : E[Γ.snoc A'] ⊢ ok := .snoc hΓ ⟨uA, hA⟩
-      obtain ⟨Δrest, hΔden, hΓrest⟩ := ih (m + 1) (Γ.snoc A') B' uB hΓ1 hdRest hB
-      have hcast : ∀ {b b' : Nat} (hb : b = b') (Δ : Ctx ζ ℓ m b) (ksA : Array KExpr),
-          KTele.Denotes E ℓ m b ksA Δ → E[Γ ++ Δ] ⊢ ok →
-          ∃ Δ' : Ctx ζ ℓ m b', KTele.Denotes E ℓ m b' ksA Δ' ∧ E[Γ ++ Δ'] ⊢ ok := by
-        rintro b _ rfl Δ _ h1 h2; exact ⟨Δ, h1, h2⟩
-      have hlenEq : m + 1 + rest.length = m + (k :: rest).length := by simp; omega
-      let Δfull : Ctx ζ ℓ m (m + 1 + rest.length) := (Tele.nil.snoc A') ++ Δrest
-      have hΓfull : E[Γ ++ Δfull] ⊢ ok := by
-        change E[Γ ++ ((Tele.nil.snoc A') ++ Δrest)] ⊢ ok
-        rw [← Tele.append_assoc]; exact hΓrest
-      have hDenFull : KTele.Denotes E ℓ m (m + 1 + rest.length) (k :: rest).toArray Δfull := by
-        refine ⟨by simp; omega, fun j hj => ?_⟩
-        cases j with
-        | zero =>
-          have he : Δfull.entry (Nat.le_refl m) (by omega) = A' := by
-            dsimp [Δfull]
-            rw [Ctx.entry_append_left (Tele.nil.snoc A') Δrest (Nat.le_refl m) (Nat.lt_succ_self m) (by omega)]
-            simp [Ctx.entry]
-          simpa [he] using hdK
-        | succ j' =>
-          have hj' : j' < rest.length := by omega
-          have hdj := hΔden.entries j' (by omega)
-          have h1 := Ctx.entry_append_right (Tele.nil.snoc A') Δrest
-            (by omega : m ≤ m + (j' + 1)) (by omega : m + 1 ≤ m + (j' + 1)) (by omega)
-          have htr : ∀ {m₁ m₂ : Nat} (hm : m₁ = m₂) (h1' : m + 1 ≤ m₁) (h2' : m₁ < m + 1 + rest.length),
-              KExpr.Denotes E ℓ m₁ (rest[j']'hj') (Δrest.entry h1' h2') →
-              KExpr.Denotes E ℓ m₂ (rest[j']'hj') (Δrest.entry (hm ▸ h1') (hm ▸ h2')) := by
-            rintro _ _ rfl _ _ hx; exact hx
-          dsimp only [Δfull]
-          rw [h1]
-          exact htr (m₁ := (m + 1) + j') (m₂ := m + (j' + 1)) (by omega) (by omega) (by omega) (by simpa using hdj)
-      exact hcast hlenEq Δfull (k :: rest).toArray hDenFull hΓfull
-  rw [kPiTele_eq_foldr] at hd
-  obtain ⟨Δ, hden, hwf⟩ := hgen 0 kParams.toList .nil pTele' uP .nil hd ht
-  have hsz : 0 + kParams.toList.length = kParams.size := by simp
-  have hcast0 : ∀ {b b' : Nat} (hb : b = b') (Δ : Ctx ζ ℓ 0 b),
-      KTele.Denotes E ℓ 0 b kParams Δ → E[(.nil : Ctx ζ ℓ 0 0) ++ Δ] ⊢ ok →
-      ∃ Δ' : Ctx ζ ℓ 0 b', KTele.Denotes E ℓ 0 b' kParams Δ' ∧ E[Δ'] ⊢ ok := by
-    rintro _ _ rfl Δ h1 h2; exact ⟨Δ, h1, by simpa using h2⟩
-  exact hcast0 hsz Δ (by simpa using hden) hwf
 
 /-- Soundness of `evalParamTeleInEnv` on a well-formed denoting parameter telescope `kParams`. -/
 private theorem evalParamTeleInEnv_sound {ζ : Sigs} {E : Env ζ} {kE : KEnv} {ka : KAccel}
@@ -2300,7 +2163,7 @@ private theorem evalParamTeleInEnv_sound {ζ : Sigs} {E : Env ζ} {kE : KEnv} {k
   | p, k :: rest, Γ_syn, Γ_val, Δ, ctx, ctxOut, vs, vsOut, s, sOut,
       hs, hΓs, hΓv, hctx, hcv, hρ, hΔden, hΓΔ, h => by
     unfold evalParamTeleInEnv at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     obtain ⟨⟨vpty, s1⟩, hev, h⟩ := liftStore_bind_ok h
     -- Split `Δ : Ctx ζ ℓ p (p + (rest.length + 1))` into first entry `A` and tail `Δrest`
     have hsplit : ∀ {a b : Nat} (Δ₀ : Ctx ζ ℓ a b) (hlt : a < b),
@@ -2406,7 +2269,7 @@ private theorem checkDroppedArgsInF_sound {ζF : Sigs} {E_F : Env ζF} {kE : KEn
       hs, hlen, hΔden, hwfPrefRest, hσs, hσv, hσEq, hρDs, h => by
     simp only [List.zip_cons_cons] at h ⊢
     unfold checkDroppedArgsInF at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     obtain ⟨⟨vExpSort, s0⟩, hi0, h⟩ := liftStore_bind_ok h
     obtain ⟨_, s0b, hw0, h⟩ := liftWhnfSort_bind_ok h
     obtain ⟨⟨vExpTy, s1⟩, he1, h⟩ := liftStore_bind_ok h
@@ -2577,7 +2440,7 @@ private theorem translateAuxParams_sound {st stFPrimary : RawState} {lps : List 
     exact ⟨by simp, fun _ hj => by cases hj⟩
   | d :: rest, accF, accKI, paramsF, paramsKI, h => by
     unfold translateAuxParams at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     cases h1 : translateExportExpr stFPrimary lps List.nil false none nparams d with
     | error _ => rw [h1] at h; cases h
     | «ok» kdF =>
@@ -2600,7 +2463,7 @@ private theorem translateAuxParams_sound {st stFPrimary : RawState} {lps : List 
             | cons d' rs ih =>
               intro aF aKI pF pKI hp i x hx
               unfold translateAuxParams at hp
-              simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at hp
+              simp only [Bind.bind, Except.bind] at hp
               cases ht1 : translateExportExpr stFPrimary lps List.nil false none nparams d' with
               | error _ => rw [ht1] at hp; cases hp
               | «ok» _ =>
@@ -2635,7 +2498,7 @@ theorem checkCtorsInF_sound {ζF : Sigs} {E_F : Env ζF} {stFPrimary : RawState}
   | nil => intro _ hc; cases hc
   | cons ctor rest ih =>
     unfold checkCtorsInF at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     cases htr : translateExportExpr stFPrimary ctor.levelParams List.nil false none 0 ctor.type with
     | error _ => rw [htr] at h; cases h
     | «ok» kctyF =>
@@ -2678,7 +2541,7 @@ theorem checkRecsInC_sound {ζC : Sigs} {E_C : Env ζC} {stC : RawState} {kE' : 
   | cons pair rest ih =>
     rcases pair with ⟨recDecl, sNat⟩
     unfold checkRecsInC at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     cases htr : translateExportExpr stC recDecl.levelParams List.nil false none 0 recDecl.type with
     | error _ => rw [htr] at h; cases h
     | «ok» krtyC =>
@@ -2774,7 +2637,7 @@ private theorem checkStep8AuxLevels_sound {kE : KEnv} {ℓ : Nat} {blockLevel : 
   | List.nil, _, _, hmem => by cases hmem
   | kaux :: rest, h, k, hk => by
     unfold checkStep8AuxLevels at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind, throw_eq_error] at h
     cases hkIa : kE[kaux.containerPos]? with
     | none => rw [hkIa] at h; cases h
     | some ent =>
@@ -2814,7 +2677,7 @@ private theorem checkFieldSortsInFTemp_sound {ζFt : Sigs} {stFtemp : RawState} 
     exact ⟨hs, trivial⟩
   | idx, fExpr :: rest, Γ_syn, Γ_val, curCtx, curVs, s, s', hs, hΓs, hΓv, hctx, hcv, hρ, h => by
     unfold checkFieldSortsInFTemp at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind, throw_eq_error] at h
     cases htr : translateExportExpr stFtemp lps List.nil false none (nparams + idx) fExpr with
     | error _ => rw [htr] at h; cases h
     | «ok» kField =>
@@ -2837,9 +2700,9 @@ private theorem checkFieldSortsInFTemp_sound {ζFt : Sigs} {stFtemp : RawState} 
               simp only [hdisj, ↓reduceIte] at h
               cases hev : evalM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel kField
                   (VEnv.mk (FLevel.params lps.length) curVs) s2 with
-              | error _ => simp [liftStore, hev] at h
+              | error _ => simp [hev] at h
               | «ok» p3 =>
-                rcases p3 with ⟨vField, s3⟩; simp only [liftStore, hev] at h
+                rcases p3 with ⟨vField, s3⟩; simp only [hev] at h
                 obtain ⟨hs1, t', T', hdt', htyRep, ht'Ty⟩ :=
                   inferM_sound hE hkE hka hs hΓv hctx hρ (envTyped_id hΓv) hinf rfl (fun _ => rfl) ⟨id, fun _ => rfl⟩
                 rw [expr_instL_param_subst_id] at ht'Ty
@@ -2954,7 +2817,7 @@ private theorem checkStep8RecElimFlags_sound {kI : KInductive} :
   | List.nil, _, _, hm => by cases hm
   | r :: rest, h, r', hr' => by
     unfold checkStep8RecElimFlags at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind, throw_eq_error] at h
     cases hok : (r.levelParams.length == (if kI.largeElim then kI.nlevels + 1 else kI.nlevels) && r.k == kI.isK) with
     | false => simp [hok] at h
     | true =>
@@ -2989,7 +2852,7 @@ theorem checkStep8Universes_sound {ζFt : Sigs} {st stFtemp : RawState} {E_Ftemp
         r.levelParams.length = (if kI.largeElim then first.levelParams.length + 1 else first.levelParams.length) ∧
         r.k = kI.isK) := by
   unfold checkStep8Universes at h
-  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+  simp only [Bind.bind, Except.bind, throw_eq_error] at h
   cases hlv : checkLevelValid first.levelParams.length kI.level with
   | false => simp [hlv] at h
   | true =>
@@ -3249,21 +3112,21 @@ private theorem classifyFieldInFTemp_sound {ζFt : Sigs} {stFtemp : RawState} {E
                 simp only [Bool.and_eq_true, Bool.not_eq_true'] at hclK
                 cases hiC : inferM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel fieldCtx kClean
                     (VEnv.mk (FLevel.params lps.length) fieldVs) s2 with
-                | error _ => simp [liftStore, hiC] at h
+                | error _ => simp [hiC] at h
                 | «ok» pC0 =>
-                  rcases pC0 with ⟨vCleanSort, sC0⟩; simp only [liftStore, hiC] at h
+                  rcases pC0 with ⟨vCleanSort, sC0⟩; simp only [hiC] at h
                   cases hwC : whnfM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel true fieldCtx vCleanSort sC0 with
-                  | error _ => simp [liftWhnfSort, hwC] at h
+                  | error _ => simp [hwC] at h
                   | «ok» pC1 =>
-                    rcases pC1 with ⟨wCS, sC1⟩; simp only [liftWhnfSort, hwC] at h
+                    rcases pC1 with ⟨wCS, sC1⟩; simp only [hwC] at h
                     cases wCS with
                     | sort flC =>
                       dsimp only at h
                       cases hevC : evalM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel kClean
                           (VEnv.mk (FLevel.params lps.length) fieldVs) sC1 with
-                      | error _ => simp [liftStore, hevC] at h
+                      | error _ => simp [hevC] at h
                       | «ok» pC =>
-                        rcases pC with ⟨vClean, sC⟩; simp only [liftStore, hevC] at h
+                        rcases pC with ⟨vClean, sC⟩; simp only [hevC] at h
                         cases hcvC : convM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel fieldCtx
                             vFieldFtemp vClean { sC with hitFuel := false } with
                         | mk eqOk sD =>
@@ -3327,21 +3190,21 @@ private theorem classifyFieldInFTemp_sound {ζFt : Sigs} {stFtemp : RawState} {E
                     set kRec := kPiTele xs (kApps (.const targetPos (FLevel.params lps.length)) (pVars ++ qIdxs))
                     cases hiR : inferM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel fieldCtx kRec
                         (VEnv.mk (FLevel.params lps.length) fieldVs) s2 with
-                    | error _ => simp [liftStore, hiR] at h
+                    | error _ => simp [hiR] at h
                     | «ok» pD0 =>
-                      rcases pD0 with ⟨vRecSort, sD0⟩; simp only [liftStore, hiR] at h
+                      rcases pD0 with ⟨vRecSort, sD0⟩; simp only [hiR] at h
                       cases hwR : whnfM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel true fieldCtx vRecSort sD0 with
-                      | error _ => simp [liftWhnfSort, hwR] at h
+                      | error _ => simp [hwR] at h
                       | «ok» pD1 =>
-                        rcases pD1 with ⟨wRS, sD1⟩; simp only [liftWhnfSort, hwR] at h
+                        rcases pD1 with ⟨wRS, sD1⟩; simp only [hwR] at h
                         cases wRS with
                         | sort flR =>
                           dsimp only at h
                           cases hevR : evalM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel kRec
                               (VEnv.mk (FLevel.params lps.length) fieldVs) sD1 with
-                          | error _ => simp [liftStore, hevR] at h
+                          | error _ => simp [hevR] at h
                           | «ok» pD =>
-                            rcases pD with ⟨vRec, sD⟩; simp only [liftStore, hevR] at h
+                            rcases pD with ⟨vRec, sD⟩; simp only [hevR] at h
                             cases hcvR : convM stFtemp.kE stFtemp.ka lps.length stFtemp.fuel fieldCtx
                                 vFieldFtemp vRec { sD with hitFuel := false } with
                             | mk eqOk sE =>
@@ -3461,9 +3324,9 @@ private theorem checkPrimCtorFieldsInFTemp_sound {ζFt : Sigs} {st stFtemp : Raw
             | «ok» pO =>
               rcases pO with ⟨uO, st1⟩; rw [hinfO] at h; dsimp only at h
               cases hevO : evalM st.kE st.ka lps.length st.fuel kOrdTy (VEnv.mk (FLevel.params lps.length) ordVsE) st1 with
-              | error _ => simp [liftStore, hevO] at h
+              | error _ => simp [hevO] at h
               | «ok» pO2 =>
-                rcases pO2 with ⟨vOrdTy, st2⟩; simp only [liftStore, hevO] at h
+                rcases pO2 with ⟨vOrdTy, st2⟩; simp only [hevO] at h
                 obtain ⟨hfStOut, hrest⟩ := checkPrimCtorFieldsInFTemp_sound hE hkE hka
                   (leanPos := leanPos + 1) (Γ_syn := Γ_syn.snoc A) (Γ_val := Γ_val.snoc rA)
                   hfSt2 hΓs1 hΓv1 hctx1 hcv1 hρ1 hfsbRest h
@@ -3483,9 +3346,9 @@ private theorem checkPrimCtorFieldsInFTemp_sound {ζFt : Sigs} {st stFtemp : Raw
               | «ok» pO =>
                 rcases pO with ⟨uO, st1⟩; rw [hinfO] at h; dsimp only at h
                 cases hevO : evalM st.kE st.ka lps.length st.fuel kOrdTy (VEnv.mk (FLevel.params lps.length) ordVsE) st1 with
-                | error _ => simp [liftStore, hevO] at h
+                | error _ => simp [hevO] at h
                 | «ok» pO2 =>
-                  rcases pO2 with ⟨vOrdTy, st2⟩; simp only [liftStore, hevO] at h
+                  rcases pO2 with ⟨vOrdTy, st2⟩; simp only [hevO] at h
                   obtain ⟨hfStOut, hrest⟩ := checkPrimCtorFieldsInFTemp_sound hE hkE hka
                     (leanPos := leanPos + 1) (Γ_syn := Γ_syn.snoc A) (Γ_val := Γ_val.snoc rA)
                     hfSt2 hΓs1 hΓv1 hctx1 hcv1 hρ1 hfsbRest h
@@ -3561,7 +3424,7 @@ private theorem checkPrimSortCtorsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawS
   | c, cname :: rest, sCtors, sCtorsOut, sOrders, sOrdersOut, fSt, fStOut, inferSt, inferStOut,
       hfSt, hcsz, hosz, h => by
     unfold checkPrimSortCtorsInFTemp at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind, throw_eq_error] at h
     cases hfind : ctors.find? (·.name == cname) with
     | none => rw [hfind] at h; cases h
     | some ctor =>
@@ -3651,7 +3514,9 @@ private theorem checkPrimSortCtorsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawS
                     hcodOk.1.1, hcodOk.1.2, hcodOk.2, hixAll, hresTr⟩
                 | succ i =>
                   simp only [List.getElem?_cons_succ] at hi
-                  simpa [Nat.add_assoc, Nat.add_comm 1 i] using hrest i cn hi
+                  have hadd : c + (i + 1) = c + 1 + i := by omega
+                  rw [hadd]
+                  exact hrest i cn hi
 
 private theorem checkPrimSortsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawState}
     {E_Ftemp : Env ζFt} {kg : KGadgets} {lps sortNames : List Name}
@@ -3718,7 +3583,7 @@ private theorem checkPrimSortsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawState
   | s, ty :: rest, kCtors, kCtorsOut, metaOrders, metaOrdersOut, fSt, fStOut, inferSt, inferStOut,
       hfSt, hksz, hmsz, hniAll, h => by
     unfold checkPrimSortsInFTemp at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind, throw_eq_error] at h
     cases hsr : primReplaced[s]? with
     | none => rw [hsr] at h; cases h
     | some sRepl =>
@@ -3756,7 +3621,9 @@ private theorem checkPrimSortsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawState
             by simp [hmAt, h10], h11, h12, h13, h14, h15⟩
         | succ i =>
           simp only [List.getElem?_cons_succ] at hi
-          simpa [Nat.add_assoc, Nat.add_comm 1 i] using hrest i ty0 hi c cn hcn
+          have hadd : s + (i + 1) = s + 1 + i := by omega
+          rw [hadd]
+          exact hrest i ty0 hi c cn hcn
 
 private theorem checkAuxCtorFieldsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawState}
     {E_Ftemp : Env ζFt} {kg : KGadgets} {lps sortNames : List Name}
@@ -3907,7 +3774,7 @@ private theorem checkAuxCtorsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawState}
     exact ⟨hfSt, by simp [hsz], fun _ _ hx => hx, fun _ _ hi => by cases hi⟩
   | cA, kcA :: rest, auxCtors, auxCtorsOut, fSt, fStOut, hfSt, hsz, h => by
     unfold checkAuxCtorsInFTemp at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind, throw_eq_error] at h
     set nTot := kcA.ordinary.size + kcA.recursive.size
     cases hmo : sOrdersA[cA]? with
     | none => rw [hmo] at h; cases h
@@ -4001,7 +3868,7 @@ private theorem checkAuxSortsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawState}
       StoreInv E_Ftemp lps.length fStOut ∧
       auxSortsOut.size = a + keys.length ∧
       (∀ (i : Nat) (x : KAuxSort), auxSorts[i]? = some x → auxSortsOut[i]? = some x) ∧
-      (∀ (i : Nat) (hi : i < keys.length),
+      (∀ (i : Nat), i < keys.length →
         ∃ (kaux : KAuxSort) (spec : AuxKSpec) (kIa : KInductive) (ctorsA : Array KCtor)
           (sOrdersA : Array (Array Nat)) (aRepl : Array Export.Expr),
           auxSortsOut[a + i]? = some kaux ∧
@@ -4044,7 +3911,7 @@ private theorem checkAuxSortsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawState}
     exact ⟨hfSt, by simp [hsz], fun _ _ hx => hx, fun _ hi => by cases hi⟩
   | a, _ :: rest, auxSorts, auxSortsOut, fSt, fStOut, hfSt, hsz, h => by
     unfold checkAuxSortsInFTemp at h
-    simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind, throw_eq_error] at h
     cases hsp : auxKSpecs[a]? with
     | none => rw [hsp] at h; cases h
     | some spec =>
@@ -4101,7 +3968,9 @@ private theorem checkAuxSortsInFTemp_sound {ζFt : Sigs} {st stFtemp : RawState}
                     have hcA' : ctorsA.toList[cA]? = some kcA := by simpa using hcA
                     simpa [kaux0] using hctRows cA kcA hcA'
                   | succ i =>
-                    simpa [Nat.add_assoc, Nat.add_comm 1 i] using hrest i (Nat.lt_of_succ_lt_succ hi)
+                    have hadd : a + (i + 1) = a + 1 + i := by omega
+                    rw [hadd]
+                    exact hrest i (Nat.lt_of_succ_lt_succ hi)
           | _ => rw [hkIa] at h; cases h
 
 theorem checkStep5Positivity_sound {ζFt : Sigs} {st stFtemp : RawState} {E_Ftemp : Env ζFt}
@@ -4156,7 +4025,7 @@ theorem checkStep5Positivity_sound {ζFt : Sigs} {st stFtemp : RawState} {E_Ftem
           translateResIdxs st first.levelParams
             (mkOrdPosBVarMap ordLeanPos first.numParams fieldExprsRepl.size kc.ordinary.size)
             (codArgs.drop first.numParams) #[] = .ok kc.targetIndices) ∧
-    (∀ (a : Nat) (ha : a < disc.auxQueue.size),
+    (∀ (a : Nat), a < disc.auxQueue.size →
       ∃ (kaux : KAuxSort) (spec : AuxKSpec) (kIa : KInductive) (ctorsA : Array KCtor)
         (sOrdersA : Array (Array Nat)) (aRepl : Array Export.Expr),
         auxSorts[a]? = some kaux ∧
@@ -4196,7 +4065,7 @@ theorem checkStep5Positivity_sound {ζFt : Sigs} {st stFtemp : RawState} {E_Ftem
               hasOccActive (types.map (·.name)) ix = false ∧
               independentRec nTot earlierRec 0 ix = true) := by
   unfold checkStep5Positivity at h
-  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw_eq_error] at h
+  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure] at h
   cases hev : evalParamTeleInEnv stFtemp.kE stFtemp.ka first.levelParams.length stFtemp.fuel 0
       kParams.toList VCtx.empty List.nil Store.empty with
   | error _ => rw [hev] at h; cases h
@@ -4246,9 +4115,16 @@ theorem checkStep5Positivity_sound {ζFt : Sigs} {st stFtemp : RawState} {E_Ftem
           hΔPwf hΔPv hctxF hcvF hρPF hPrimB (s := 0) hfSt0 rfl rfl (by simpa using hniAll) hp
         obtain ⟨_, hauxSz, _, hAuxRows⟩ := checkAuxSortsInFTemp_sound hE hkE hka
           hΔPwf hΔPv hctxF hcvF hρPF hAuxB (a := 0) hfSt1 rfl ha
-        exact ⟨by simpa using hmoSz, by simpa using hauxSz,
-          fun s ty hs c cn hcn => by simpa using hPrimRows s ty hs c cn hcn,
-          fun a ha' => by simpa using hAuxRows a ha'⟩
+        exact ⟨by rw [Nat.zero_add] at hmoSz; exact hmoSz,
+          by rw [Nat.zero_add] at hauxSz; exact hauxSz,
+          fun s ty hs c cn hcn => by
+            have hr := hPrimRows s ty hs c cn hcn
+            rw [Nat.zero_add] at hr
+            exact hr,
+          fun a ha' => by
+            have hr := hAuxRows a ha'
+            rw [Nat.zero_add] at hr
+            exact hr⟩
 
 theorem checkIndShapePost_sound {st' : RawState} {pos : Nat} {kI : KInductive}
     {first : Export.InductiveType} {kParams : Array KExpr}
@@ -4348,9 +4224,9 @@ theorem checkIndTypesPost_sound {ζ₀ ζ : Sigs} {E₀ : Env ζ₀} {E : Env ζ
               cases uEq; simp only [liftStore, hteqRes] at h
               cases hckRes : checkKTermTypeRes st'.fuel st'.kE st'.ka kI.nlevels
                   (.head (.ind pos s₀ (FLevel.params kI.nlevels))) kty with
-              | error _ => simp [liftStore, hckRes] at h
+              | error _ => simp [hckRes] at h
               | «ok» uCk =>
-                cases uCk; simp only [liftStore, hckRes] at h
+                cases uCk; simp only [hckRes] at h
                 have hteq := checkKTypeEqRes_ok_iff.mp hteqRes
                 have hck := checkKTermTypeRes_ok_iff.mp hckRes
                 intro i ty₀ hi
@@ -4430,113 +4306,6 @@ theorem checkIndCtorsPost_sound {ζ : Sigs} {E : Env ζ} {stTypes st' : RawState
         | _ => rw [hget] at h; simp at h
 
 /-! ### Steps 10, 12, 13 Soundness Lemmas -/
-
-private def levelParamsIn (lps : List Name) : Export.Level → Prop
-  | .zero => True
-  | .param p => (lps.idxOf? p).isSome = true
-  | .succ a => levelParamsIn lps a
-  | .max a b | .imax a b => levelParamsIn lps a ∧ levelParamsIn lps b
-
-private theorem levelEqPositional_refl (lps : List Name) (l : Export.Level)
-    (hl : levelParamsIn lps l) : levelEqPositional lps lps l l = true := by
-  induction l with
-  | zero => rfl
-  | param p =>
-    obtain ⟨i, hi⟩ := Option.isSome_iff_exists.mp hl
-    simp [levelEqPositional, hi]
-  | succ a ih => exact ih hl
-  | max a b iha ihb =>
-    simp only [levelEqPositional, Bool.and_eq_true]
-    exact ⟨iha hl.1, ihb hl.2⟩
-  | imax a b iha ihb =>
-    simp only [levelEqPositional, Bool.and_eq_true]
-    exact ⟨iha hl.1, ihb hl.2⟩
-
-private def exprLevelParamsIn (lps : List Name) : Export.Expr → Prop
-  | .bvar _ | .natLit _ | .stringLit _ => True
-  | .sort l => levelParamsIn lps l
-  | .const _ us => ∀ u ∈ us, levelParamsIn lps u
-  | .app f a | .lam f a | .forallE f a => exprLevelParamsIn lps f ∧ exprLevelParamsIn lps a
-  | .letE t v b => exprLevelParamsIn lps t ∧ exprLevelParamsIn lps v ∧ exprLevelParamsIn lps b
-  | .proj _ _ s => exprLevelParamsIn lps s
-
-private theorem eqProjExpr_refl (lps : List Name) (e : Export.Expr)
-    (he : exprLevelParamsIn lps e) : eqProjExpr lps lps e e = true := by
-  induction e with
-  | bvar _ | natLit _ | stringLit _ => simp [eqProjExpr]
-  | sort l => exact levelEqPositional_refl lps l he
-  | const nm us =>
-    simp only [eqProjExpr, beq_self_eq_true, Bool.true_and]
-    rw [List.all_eq_true]
-    intro p hp
-    have ⟨i, hi, heq⟩ := List.getElem_of_mem hp
-    rw [List.length_zip, Nat.min_self] at hi
-    rw [List.getElem_zip] at heq
-    rw [← heq]
-    exact levelEqPositional_refl lps us[i] (he us[i] (List.getElem_mem hi))
-  | app f a ihf iha =>
-    simp only [eqProjExpr, Bool.and_eq_true]
-    exact ⟨ihf he.1, iha he.2⟩
-  | lam t b iht ihb | forallE t b iht ihb =>
-    simp only [eqProjExpr, Bool.and_eq_true]
-    exact ⟨iht he.1, ihb he.2⟩
-  | letE t v b iht ihv ihb =>
-    simp only [eqProjExpr, Bool.and_eq_true]
-    exact ⟨⟨iht he.1, ihv he.2.1⟩, ihb he.2.2⟩
-  | proj nm idx s ihs =>
-    simp only [eqProjExpr, beq_self_eq_true, Bool.true_and]
-    exact ihs he
-
-private theorem expectedQuotType_eqProjExpr_refl {kind : Export.QuotKind} {lps : List Name}
-    {expTy : Export.Expr} (h : expectedQuotType kind lps = .ok expTy) :
-    eqProjExpr lps lps expTy expTy = true := by
-  apply eqProjExpr_refl
-  cases kind with
-  | type =>
-    cases lps with
-    | cons u rest =>
-      cases rest with
-      | nil =>
-        simp only [expectedQuotType, Pure.pure, Except.pure] at h
-        injection h with heq; subst heq
-        simp [exprLevelParamsIn, levelParamsIn]
-      | cons _ _ => simp [expectedQuotType, throw_eq_error] at h
-    | nil => simp [expectedQuotType, throw_eq_error] at h
-  | ctor =>
-    cases lps with
-    | cons u rest =>
-      cases rest with
-      | nil =>
-        simp only [expectedQuotType, Pure.pure, Except.pure] at h
-        injection h with heq; subst heq
-        simp [exprLevelParamsIn, levelParamsIn]
-      | cons _ _ => simp [expectedQuotType, throw_eq_error] at h
-    | nil => simp [expectedQuotType, throw_eq_error] at h
-  | lift =>
-    cases lps with
-    | cons u rest =>
-      cases rest with
-      | cons v rest2 =>
-        cases rest2 with
-        | nil =>
-          simp only [expectedQuotType, Pure.pure, Except.pure] at h
-          injection h with heq; subst heq
-          have hv : ([u, v].idxOf? v).isSome = true := by
-            by_cases huv : u == v <;> simp [List.idxOf?, List.findIdx?, List.findIdx?.go, huv]
-          simp [exprLevelParamsIn, levelParamsIn, hv]
-        | cons _ _ => simp [expectedQuotType, throw_eq_error] at h
-      | nil => simp [expectedQuotType, throw_eq_error] at h
-    | nil => simp [expectedQuotType, throw_eq_error] at h
-  | ind =>
-    cases lps with
-    | cons u rest =>
-      cases rest with
-      | nil =>
-        simp only [expectedQuotType, Pure.pure, Except.pure] at h
-        injection h with heq; subst heq
-        simp [exprLevelParamsIn, levelParamsIn]
-      | cons _ _ => simp [expectedQuotType, throw_eq_error] at h
-    | nil => simp [expectedQuotType, throw_eq_error] at h
 
 theorem checkReservedRecNames_sound {names : List Name}
     (h : checkReservedRecNames names = .ok ()) :
@@ -4750,7 +4519,7 @@ theorem pushGenRecsInR0_sound {ζC ζCur : Sigs} {E_C : Env ζC} {E_Cur : Env ζ
     exact ⟨ζCur, E_Cur, hwfCur, hdenCur, hkaCur, by simp, fun _ hm => by cases hm⟩
   | cons gr rest ih =>
     unfold pushGenRecsInR0 at h
-    simp only [Bind.bind, Except.bind, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     cases htr : translateExportExpr stC elimLvls List.nil false none 0 gr.type with
     | error _ => rw [htr] at h; cases h
     | «ok» kGenTy =>
@@ -4761,9 +4530,9 @@ theorem pushGenRecsInR0_sound {ζC ζCur : Sigs} {E_C : Env ζC} {E_Cur : Env ζ
       cases uCl; simp only [liftStore, hclRes] at h
       have hcl := checkKClosedTypeRes_ok_iff.mp hclRes
       cases hckRes : checkDeclRes stC.fuel kECur (KDecl.axiom elimLvls.length kGenTy) stC.ka with
-      | error _ => simp [liftStore, hckRes] at h
+      | error _ => simp [hckRes] at h
       | «ok» kENext =>
-        simp only [liftStore, hckRes] at h
+        simp only [hckRes] at h
         have hck := checkDeclRes_ok_iff.mp hckRes
         obtain ⟨genTyC, uC, hdC, htsC⟩ := checkKClosedType_sound hwfC hdenC hkaC hcl
         obtain ⟨tNext, _, _, _, _, hwfNext, hdenNext, hpushNext⟩ :=
@@ -4795,7 +4564,7 @@ theorem checkGenRulesInR0_sound {ζR0 : Sigs} {E_R0 : Env ζR0}
   | nil => intro _ hm; cases hm
   | cons rule rest ih =>
     unfold checkGenRulesInR0 at h
-    simp only [Bind.bind, Except.bind, throw_eq_error] at h
+    simp only [Bind.bind, Except.bind] at h
     cases htr1 : translateExportExpr stR0 elimLvls List.nil false none 0 rule.symRedex with
     | error _ => rw [htr1] at h; cases h
     | «ok» kRedex =>
@@ -4812,10 +4581,10 @@ theorem checkGenRulesInR0_sound {ζR0 : Sigs} {E_R0 : Env ζR0}
           simp only [liftStore, hi1] at h
           cases hi2 : inferM stR0.kE stR0.ka elimLvls.length stR0.fuel VCtx.empty kRhs
               (VEnv.mk (FLevel.params elimLvls.length) List.nil) s1' with
-          | error _ => simp [liftStore, hi2] at h
+          | error _ => simp [hi2] at h
           | «ok» p2 =>
             rcases p2 with ⟨vRhsTy, s2'⟩
-            simp only [liftStore, hi2] at h
+            simp only [hi2] at h
             cases hcv : convM stR0.kE stR0.ka elimLvls.length stR0.fuel VCtx.empty vRhsTy vRedexTy
                 { s2' with hitFuel := false } with
             | mk eqOk s3' =>
@@ -5368,15 +5137,6 @@ theorem RawStreamCertified.mono {ζ₀ ζ₁ : Sigs} {E₀ : Env ζ₀} {E₁ : 
   | cons _ _ _ _ _ _ _ hcert _ ih =>
     have ⟨hk1, ht1⟩ := hcert.mono
     exact ⟨fun p e hp => ih.1 p e (hk1 p e hp), fun nm b hb => ih.2 nm b (ht1 nm b hb)⟩
-
-private theorem forallEnv_trans {p : ∀ {ζ sig}, Env ζ → Entry ζ sig → Prop}
-    {ζ₀ ζ₁ ζ₂ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁} {E₂ : Env ζ₂}
-    {p₁ : Env.Prefix E₀ E₁} {p₂ : Env.Prefix E₁ E₂}
-    (h₁ : Env.Prefix.ForallEnv p p₁) (h₂ : Env.Prefix.ForallEnv p p₂) :
-    Env.Prefix.ForallEnv p (p₁.trans p₂) := by
-  induction h₂ with
-  | refl => exact h₁
-  | step _ hx ih => exact .step (ih h₁) hx
 
 /-! ### Part 6: Polymorphic Streaming Runner (`checkRawStreamRun`) and CLI Driver (`checkRawStream`) -/
 

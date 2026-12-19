@@ -651,11 +651,6 @@ theorem map_get_snap (H1 : core.hash.Hash K) (E1 : core.cmp.Eq K) (S1 : storage.
 
 end
 
-#print axioms journaled_begin
-#print axioms journaled_insert
-#print axioms journaled_commit
-#print axioms journaled_rollback
-#print axioms map_get_snap
 
 section
 variable (H : core.hash.Hash K) (E : core.cmp.Eq K) (SH : storage.StableHash K) (C : core.clone.Clone K)
@@ -739,7 +734,6 @@ theorem map_entry_journaled (CV : core.clone.Clone V) (hK : LawfulKey E C) {m : 
 
 end
 
-#print axioms map_entry_journaled
 
 theorem replay_undo_restore (σ : OverlayState K V) (k : K) (v : Option V) (b : Bool) {o : Option V} {t : Bool}
     (ho : o = σ.1 k) (ht : t = σ.2 k) :
@@ -836,7 +830,6 @@ theorem journaled_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {
 
 end
 
-#print axioms journaled_remove
 
 section
 variable (H : core.hash.Hash K) (E : core.cmp.Eq K) (SH : storage.StableHash K) (C : core.clone.Clone K)
@@ -975,9 +968,20 @@ theorem map_get_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {b 
 
 end
 
-#print axioms map_get_remove
-
-#print axioms map_insert_undo_none
-#print axioms replay_undo_restore
+/-- Two finite maps with identical lookup functions have the same number of entries. -/
+theorem fmLook_keys_length {K V : Type} [DecidableEq K]
+    {a b : KernelModel.FiniteMap K V} (same : fmLook a = fmLook b) :
+    a.entries.length = b.entries.length := by
+  have membership (m : KernelModel.FiniteMap K V) (key : K) :
+      key ∈ m.entries.map Prod.fst ↔ (fmLook m key).isSome := by
+    simp only [fmLook, Option.isSome_map, List.find?_isSome, List.mem_map, decide_eq_true_eq]
+  have abr : a.entries.map Prod.fst ⊆ b.entries.map Prod.fst := by
+    intro k hk
+    exact (membership b k).mpr (same ▸ (membership a k).mp hk)
+  have bar : b.entries.map Prod.fst ⊆ a.entries.map Prod.fst := by
+    intro k hk
+    exact (membership a k).mpr (same.symm ▸ (membership b k).mp hk)
+  simpa only [List.length_map] using
+    Nat.le_antisymm (a.unique.length_le_of_subset abr) (b.unique.length_le_of_subset bar)
 
 end Layered.Check

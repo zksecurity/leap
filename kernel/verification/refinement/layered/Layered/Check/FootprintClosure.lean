@@ -6,7 +6,7 @@ import Layered.Nbe.Motives
 # Pre-Erasure Footprint Closure & Conditional Strengthening
 
 Provides the operational strengthening and closure foundation for Part II of the M4 / Footprint
-theorem (`ideas/m4-entry-points-and-footprint.md` §4.2):
+theorem:
 
 - `maskWorld W S_drop`, `maskKnown W S_drop`, `dropNatKnownWorld W S_drop`;
 - `preErasureClosed_worldSubClosed`: establishes all twelve fields of
@@ -89,8 +89,7 @@ theorem cRowEdge_maskWorld_imp {W : World} {S_drop : U32 → Bool} {n m : U32}
   | indCtor hd hk hc => exact .indCtor (hdecl hd) hk hc
   | indAll hd hk hm => exact .indAll (hdecl hd) hk hm
 
-/-- **Pre-erasure closure yields all twelve fields of `WorldSubClosed (maskWorld W S_drop) W S_drop`**
-(`ideas/m4-entry-points-and-footprint.md` §4.2). -/
+/-- **Pre-erasure closure yields all twelve fields of `WorldSubClosed (maskWorld W S_drop) W S_drop`**. -/
 theorem preErasureClosed_worldSubClosed {W : World} {S_drop : U32 → Bool}
     (hRow : ∀ n d m, W.decl n = some d → S_drop n = false → CRowEdge W n m → S_drop m = false)
     (hTy : ∀ n d, W.decl n = some d → S_drop n = false → CleanTerm W S_drop (fun _ => False) d.ty)
@@ -990,6 +989,20 @@ theorem noNatInputs_maskForm {W : World} {S_drop : U32 → Bool} {F_ok : Nat →
   | projFields s _ _ _ _ T _ => exact ⟨hv s h.1, h.2.1, hv T h.2.2⟩
   | checkValue _ σ v t => exact ⟨hce v σ h.1, h.2.1, hce t σ h.2.2.1, h.2.2.2⟩
 
+private theorem swap_known_pi_avoids {W₁ W₂ : World} (hNode : W₁.node = W₂.node) (v : CVal)
+    (h : PiAvoids W₁ v) : PiAvoids W₂ v := by
+  cases v <;> simp [PiAvoids] at h ⊢ <;> exact (avoids_world_eq hNode).mp h
+
+private theorem swap_known_same_head {W₁ W₂ : World} (hcf : W₁.ClassFits = W₂.ClassFits)
+    (x y : CHead) (h : SameHead W₁ x y) : SameHead W₂ x y := by
+  cases x <;> cases y <;> simp only [SameHead, hcf] at h ⊢ <;> exact h
+
+private theorem swap_known_same_closure {W₁ W₂ : World} (hNode : W₁.node = W₂.node)
+    (x y : CVal) (h : SameClosure W₁ x y) : SameClosure W₂ x y := by
+  cases x <;> cases y <;> simp only [SameClosure] at h ⊢
+  all_goals exact ⟨h.1, h.2.1, fun i hna => h.2.2.1 i (fun hv => hna ((avoids_world_eq hNode).mp hv)),
+    fun i hna => h.2.2.2.1 i (fun hv => hna ((avoids_world_eq hNode).mp hv)), h.2.2.2.2⟩
+
 /-- **Symmetric `Nat`/`Bool` known-slot transfer:**
 when two worlds `W₁` and `W₂` agree on everything except possibly the five `Nat`/`Bool` slots of
 `known` on dropped names (`S_drop n = true`), any `Derives W₁ Δ f` over a `CleanNoNatWorld` and
@@ -1013,14 +1026,9 @@ theorem derives_swap_nat_known
   have hav : ∀ e i, Avoids W₁ e i ↔ Avoids W₂ e i := fun _ _ => avoids_world_eq hNode
   have hagr : ∀ e σ₁ σ₂, Agree W₁ e σ₁ σ₂ → Agree W₂ e σ₁ σ₂ := fun e _ _ ha =>
     ⟨ha.1, fun i hna => ha.2 i (fun h' => hna ((hav e i).mp h'))⟩
-  have hpa : ∀ v, PiAvoids W₁ v → PiAvoids W₂ v := fun v hp => by
-    cases v <;> simp [PiAvoids] at hp ⊢ <;> exact (hav _ 0).mp hp
-  have hsh : ∀ hx hy, SameHead W₁ hx hy → SameHead W₂ hx hy := fun hx hy h => by
-    cases hx <;> cases hy <;> simp [SameHead, hcf] at h ⊢ <;> exact h
-  have hsc : ∀ x y, SameClosure W₁ x y → SameClosure W₂ x y := fun x y h => by
-    cases x <;> cases y <;> simp [SameClosure] at h ⊢
-    all_goals exact ⟨h.1, h.2.1, fun i hna => h.2.2.1 i (fun h' => hna ((hav _ i).mp h')),
-      fun i hna => h.2.2.2.1 i (fun h' => hna ((hav _ (i + 1)).mp h')), h.2.2.2.2⟩
+  have hpa := swap_known_pi_avoids hNode
+  have hsh := swap_known_same_head hcf
+  have hsc := swap_known_same_closure hNode
   have hnz : ∀ n, NeverZeroOwner W₁ n → NeverZeroOwner W₂ n := fun n h => by
     rcases h with ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, u, hd, hk, hl, hp⟩
     exact ⟨d, a1, a2, a3, a4, a5, a6, a7, a8, a9, u, hDecl ▸ hd, hk, hLvl ▸ hl, hp⟩
@@ -1089,9 +1097,8 @@ theorem derives_swap_nat_known
     exact ⟨cr, .beta dr⟩
   | succLit _ => exact False.elim hin.2
   | neutralApp h1 =>
-    refine ⟨⟨hin.1.1, noNatSpine_append hin.1.2 ⟨hin.2, trivial⟩⟩, .neutralApp ⟨?_, ?_⟩⟩
-    · rintro ⟨_, _, _, _, _, _, rfl⟩; exact hin.2
-    · intro _ _ _ _ _ ha; subst ha; exact False.elim hin.2
+    refine ⟨⟨hin.1.1, noNatSpine_append hin.1.2 ⟨hin.2, trivial⟩⟩, .neutralApp ?_⟩
+    intro _ _ _ _ _ ha; subst ha; exact False.elim hin.2
   | applySpineNil => exact ⟨hin.1, .applySpineNil⟩
   | applySpineCons _ _ ih1 ih2 =>
     obtain ⟨cf', df'⟩ := ih1 hLoc ⟨hin.1, hin.2.1⟩
@@ -1101,7 +1108,7 @@ theorem derives_swap_nat_known
     exact ⟨noNatSpine_getElem? hin.1.2 h4, .ctorProjNever (hDecl ▸ h1) h2 h3 h4 (hnz _ h5)⟩
   | ctorProjChecked h1 h2 h3 h4 _ _ ih1 ih2 =>
     obtain ⟨cA, dA⟩ := ih1 (noNatLocals_rescope hLoc _ _ _ _) hin.1
-    obtain ⟨_, dT⟩ := ih2 (noNatLocals_rescope hLoc _ _ _ _) ⟨hin.1, cA, hin.2⟩
+    have dT := (ih2 (noNatLocals_rescope hLoc _ _ _ _) ⟨hin.1, cA, hin.2⟩).2
     exact ⟨noNatSpine_getElem? hin.1.2 h4, .ctorProjChecked (hDecl ▸ h1) h2 h3 h4 dA dT⟩
   | @neutralProj _ s n i h1 =>
     refine ⟨⟨⟨hin.2, hin.1⟩, trivial⟩, .neutralProj ?_⟩
@@ -1159,7 +1166,7 @@ theorem derives_swap_nat_known
     have hruleMem := List.mem_of_find?_eq_some h9
     have hrhs : CleanNoNatTerm W₁ S_drop F_ok _ :=
       (hW.2.2.2.1 _ _ _ _ _ _ _ _ _ _ h1 hin.1.1 h2 hruleMem).mono_free (fun _ h => False.elim h)
-    obtain ⟨_, d5⟩ := ih5 hLoc ⟨hin.1.1, noNatSpine_take hin.2 _, cc⟩
+    have d5 := (ih5 hLoc ⟨hin.1.1, noNatSpine_take hin.2 _, cc⟩).2
     obtain ⟨crhs, d6⟩ := ih6 hLoc ⟨noNatEnvFor_of_isRoot h15, hrhs⟩
     obtain ⟨cr, d7⟩ := ih7 hLoc ⟨crhs, noNatSpine_append (noNatSpine_append (noNatSpine_take hin.2 _)
       (noNatSpine_drop cc.2 _)) (noNatSpine_drop hin.2 _)⟩
@@ -1167,7 +1174,7 @@ theorem derives_swap_nat_known
   | stepQuot h1 h2 h3 _ _ h6 _ _ h9 ih1 ih2 ih3 ih4 =>
     have cm0 := noNatSpine_getElem? hin.2 h3
     obtain ⟨cmk, d1⟩ := ih1 hLoc cm0
-    obtain ⟨_, d2⟩ := ih2 hLoc ⟨hin.1.1, noNatSpine_take hin.2 _, cmk⟩
+    have d2 := (ih2 hLoc ⟨hin.1.1, noNatSpine_take hin.2 _, cmk⟩).2
     have cf := noNatSpine_getElem? hin.2 h6
     have crep := cmk.2.2.2.1
     obtain ⟨cr1, d3⟩ := ih3 hLoc ⟨cf, crep⟩
@@ -1184,14 +1191,14 @@ theorem derives_swap_nat_known
   | checkPositive _ _ _ h4 h5 h6 h7 _ h9 _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cE, d1⟩ := ih1 hLoc ⟨hin.1, hin.2.1⟩
     obtain ⟨cS, d2⟩ := ih2 hLoc cE
-    obtain ⟨_, d3⟩ := ih3 hLoc cS
+    have d3 := (ih3 hLoc cS).2
     obtain ⟨cEw, d4⟩ := ih4 hLoc cE
     exact ⟨trivial, .checkPositive d1 d2 d3 h4 (hDecl ▸ h5) h6 h7 d4 h9
       (ih5 hLoc ⟨noNatSpine_take hin.2.2.2 _, noNatSpine_take cEw.2 _⟩).2⟩
   | checkFamily _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cE, d1⟩ := ih1 hLoc ⟨hin.1, hin.2.1⟩
     obtain ⟨cS, d2⟩ := ih2 hLoc cE
-    obtain ⟨_, d3⟩ := ih3 hLoc cS
+    have d3 := (ih3 hLoc cS).2
     obtain ⟨cA, d4⟩ := ih4 (noNatLocals_rescope hLoc _ _ _ _) hin.2.2
     exact ⟨trivial, .checkFamily d1 d2 d3 d4 (ih5 hLoc ⟨cA, cE⟩).2⟩
   | quotPositive h1 h2 h3 _ ih =>
@@ -1214,7 +1221,7 @@ theorem derives_swap_nat_known
   | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cty, d1⟩ := ih1 (noNatLocals_rescope hLoc _ _ _ _) hin.2
     obtain ⟨cw, d2⟩ := ih2 hLoc cty
-    obtain ⟨_, d3⟩ := ih3 hLoc ⟨cw, hin.1, cw.2⟩
+    have d3 := (ih3 hLoc ⟨cw, hin.1, cw.2⟩).2
     have hfc := hW.1 _ _ _ h6 hin.1 (.indCtor h6 h7 (List.mem_of_getElem? h9))
     obtain ⟨h13', ccc⟩ := hnm _ _ _ hfc h13
     obtain ⟨cr0, d4⟩ := ih4 hLoc ⟨ccc, noNatSpine_take cw.2 _⟩
@@ -1238,7 +1245,7 @@ theorem derives_swap_nat_known
   | fieldsStep _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cP, d1⟩ := ih1 hLoc hin
     obtain ⟨cD, d2⟩ := ih2 hLoc cP
-    obtain ⟨_, d3⟩ := ih3 hLoc cD
+    have d3 := (ih3 hLoc cD).2
     obtain ⟨cB, d4⟩ := ih4 hLoc ⟨cP, ⟨cD, trivial⟩⟩
     exact ⟨trivial, .fieldsStep d1 h2 d2 d3 h5 h6 d4 (ih5 hLoc cB).2⟩
   | instManyNil => exact ⟨hin.1, .instManyNil⟩
@@ -1371,7 +1378,7 @@ theorem derives_swap_nat_known
       (fun hd => (ih2 hd hLoc ⟨cpy, cpx⟩).2)⟩
   | convProof h1 h2 _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨ctx, d1⟩ := ih1 hLoc hin.1
-    obtain ⟨_, d2⟩ := ih2 hLoc ctx
+    have d2 := (ih2 hLoc ctx).2
     obtain ⟨cty, d3⟩ := ih3 hLoc hin.2
     exact ⟨trivial, .convProof h1 h2 d1 d2 d3 (fun hd => (ih4 hd hLoc ⟨ctx, cty⟩).2)
       (fun hd => (ih5 hd hLoc ⟨cty, ctx⟩).2)⟩
@@ -1557,7 +1564,7 @@ theorem derives_swap_nat_known
     have hσf := noNatEnvFor_appL h1 hin.1
     have hf := cleanNoNatTerm_appL h1 hin.2
     obtain ⟨cdt, d1⟩ := ih1 hLoc ⟨noNatEnvFor_lamDom h2 hσf, cleanNoNatTerm_lamDom h2 hf⟩
-    obtain ⟨_, d2⟩ := ih2 hLoc cdt
+    have d2 := (ih2 hLoc cdt).2
     obtain ⟨cd, d3⟩ := ih3 hLoc ⟨noNatEnvFor_lamDom h2 hσf, cleanNoNatTerm_lamDom h2 hf⟩
     obtain ⟨cbt, d4⟩ := ih4 hLoc ⟨noNatEnvFor_push (noNatEnvFor_lamBody h2 hσf) ⟨cd, trivial⟩,
       cleanNoNatTerm_lamBody h2 hf⟩
@@ -1574,7 +1581,7 @@ theorem derives_swap_nat_known
       .lamIO (hNode ▸ h1) d1 (hagr _ _ _ h3) h4⟩
   | lamFull h1 _ _ _ h5 h6 _ h8 h9 ih1 ih2 ih3 ih4 =>
     obtain ⟨cdt, d1⟩ := ih1 hLoc ⟨noNatEnvFor_lamDom h1 hin.1, cleanNoNatTerm_lamDom h1 hin.2⟩
-    obtain ⟨_, d2⟩ := ih2 hLoc cdt
+    have d2 := (ih2 hLoc cdt).2
     obtain ⟨cd, d3⟩ := ih3 hLoc ⟨noNatEnvFor_lamDom h1 hin.1, cleanNoNatTerm_lamDom h1 hin.2⟩
     obtain ⟨_, d4⟩ := ih4 hLoc ⟨noNatEnvFor_push (noNatEnvFor_lamBody h1 hin.1) ⟨cd, trivial⟩,
       cleanNoNatTerm_lamBody h1 hin.2⟩
@@ -1583,11 +1590,11 @@ theorem derives_swap_nat_known
       .lamFull (hNode ▸ h1) d1 d2 d3 h5 h6 d4 (hagr _ _ _ h8) h9⟩
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cdt, d1⟩ := ih1 hLoc ⟨noNatEnvFor_piDom h1 hin.1, cleanNoNatTerm_piDom h1 hin.2⟩
-    obtain ⟨_, d2⟩ := ih2 hLoc cdt
+    have d2 := (ih2 hLoc cdt).2
     obtain ⟨cd, d3⟩ := ih3 hLoc ⟨noNatEnvFor_piDom h1 hin.1, cleanNoNatTerm_piDom h1 hin.2⟩
     obtain ⟨cbt, d4⟩ := ih4 hLoc ⟨noNatEnvFor_push (noNatEnvFor_piBody h1 hin.1) ⟨cd, trivial⟩,
       cleanNoNatTerm_piBody h1 hin.2⟩
-    obtain ⟨_, d5⟩ := ih5 hLoc cbt
+    have d5 := (ih5 hLoc cbt).2
     exact ⟨trivial, .inferPi (hNode ▸ h1) d1 d2 d3 h5 h6 d4 d5⟩
   | letIO h1 _ _ ih1 ih2 =>
     obtain ⟨cx, d1⟩ := ih1 hLoc ⟨noNatEnvFor_letVal h1 hin.1, cleanNoNatTerm_letVal h1 hin.2⟩
@@ -1596,7 +1603,7 @@ theorem derives_swap_nat_known
     exact ⟨cτ, .letIO (hNode ▸ h1) d1 d2⟩
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     obtain ⟨ctt, d1⟩ := ih1 hLoc ⟨noNatEnvFor_letTy h1 hin.1, cleanNoNatTerm_letTy h1 hin.2⟩
-    obtain ⟨_, d2⟩ := ih2 hLoc ctt
+    have d2 := (ih2 hLoc ctt).2
     obtain ⟨cvt, d3⟩ := ih3 hLoc ⟨noNatEnvFor_letVal h1 hin.1, cleanNoNatTerm_letVal h1 hin.2⟩
     obtain ⟨ctv, d4⟩ := ih4 hLoc ⟨noNatEnvFor_letTy h1 hin.1, cleanNoNatTerm_letTy h1 hin.2⟩
     obtain ⟨cx, d7⟩ := ih7 hLoc ⟨noNatEnvFor_letVal h1 hin.1, cleanNoNatTerm_letVal h1 hin.2⟩
@@ -1622,24 +1629,24 @@ theorem derives_swap_nat_known
     exact ⟨⟨cD, hin.2.1, hin.2.2.2⟩, .vLamIO d1⟩
   | vLamFull _ _ _ h4 h5 _ ih1 ih2 ih3 ih4 =>
     obtain ⟨cdt, d1⟩ := ih1 hLoc ⟨hin.2.2.1, hin.1⟩
-    obtain ⟨_, d2⟩ := ih2 hLoc cdt
+    have d2 := (ih2 hLoc cdt).2
     obtain ⟨cD, d3⟩ := ih3 hLoc hin
-    obtain ⟨_, d4⟩ := ih4 hLoc ⟨noNatEnvFor_push hin.2.2.2 ⟨cD, trivial⟩, hin.2.1⟩
+    have d4 := (ih4 hLoc ⟨noNatEnvFor_push hin.2.2.2 ⟨cD, trivial⟩, hin.2.1⟩).2
     exact ⟨⟨cD, hin.2.1, hin.2.2.2⟩, .vLamFull d1 d2 d3 h4 h5 d4⟩
   | vPiIO h1 _ ih => exact ⟨trivial, .vPiIO h1 (ih hLoc hin).2⟩
   | vPiFull _ _ _ h4 h5 _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cdt, d1⟩ := ih1 hLoc ⟨hin.2.2.1, hin.1⟩
-    obtain ⟨_, d2⟩ := ih2 hLoc cdt
+    have d2 := (ih2 hLoc cdt).2
     obtain ⟨cD, d3⟩ := ih3 hLoc hin
     obtain ⟨cbt, d4⟩ := ih4 hLoc ⟨noNatEnvFor_push hin.2.2.2 ⟨cD, trivial⟩, hin.2.1⟩
-    obtain ⟨_, d5⟩ := ih5 hLoc cbt
+    have d5 := (ih5 hLoc cbt).2
     exact ⟨trivial, .vPiFull d1 d2 d3 h4 h5 d4 d5⟩
   | vLamTypeFull _ _ h3 h4 _ _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cdt, d1⟩ := ih1 hLoc hin.1
-    obtain ⟨_, d2⟩ := ih2 hLoc cdt
+    have d2 := (ih2 hLoc cdt).2
     obtain ⟨cB, d3⟩ := ih3 hLoc ⟨hin, ⟨hin.1, trivial⟩⟩
     obtain ⟨cbt, d4⟩ := ih4 hLoc cB
-    obtain ⟨_, d5⟩ := ih5 hLoc cbt
+    have d5 := (ih5 hLoc cbt).2
     exact ⟨trivial, .vLamTypeFull d1 d2 h3 h4 d3 d4 d5⟩
   | vNeutral _ _ ih1 ih2 =>
     obtain ⟨cT, d1⟩ := ih1 hLoc hin.1
@@ -1675,7 +1682,7 @@ theorem derives_swap_nat_known
   | levelPi _ h2 _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     obtain ⟨cP, d1⟩ := ih1 hLoc hin
     obtain ⟨cD, d2⟩ := ih2 hLoc cP
-    obtain ⟨_, d3⟩ := ih3 hLoc cD
+    have d3 := (ih3 hLoc cD).2
     obtain ⟨cB, d4⟩ := ih4 hLoc ⟨cP, ⟨cD, trivial⟩⟩
     exact ⟨trivial, .levelPi d1 h2 d2 d3 h5 h6 d4 (ih5 hLoc cB).2⟩
   | levelNeutral _ _ _ ih1 ih2 ih3 =>
@@ -1703,7 +1710,7 @@ theorem derives_swap_nat_known
   | projPropCheck h1 _ ih => exact ⟨trivial, .projPropCheck (hpos _ _ h1) (ih hLoc hin).2⟩
   | projType _ h2 hs h3 h4 h5 _ _ _ _ _ h11 _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     obtain ⟨cw, d1⟩ := ih1 hLoc hin.2.1
-    obtain ⟨_, d2⟩ := ih2 hLoc cw
+    have d2 := (ih2 hLoc cw).2
     have hfc := hW.1 _ _ _ h2 hin.2.2 (.indCtor h2 h3 (by rw [h4]; exact List.mem_singleton_self _))
     obtain ⟨cT0, d3⟩ := ih3 hLoc hfc
     obtain ⟨cT1, d4⟩ := ih4 hLoc ⟨cT0, noNatSpine_take cw.2 _⟩
@@ -1738,7 +1745,7 @@ theorem derives_swap_nat_known
         cleanNoNatTerm_piBody h2 hin.2.2.2⟩).2⟩
   | checkValueLamDiff h1 h2 h3 _ _ _ _ _ _ h10 h11 _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
     obtain ⟨cdt, d1⟩ := ih1 hLoc ⟨noNatEnvFor_lamDom h1 hin.1, cleanNoNatTerm_lamDom h1 hin.2.1⟩
-    obtain ⟨_, d2⟩ := ih2 hLoc cdt
+    have d2 := (ih2 hLoc cdt).2
     obtain ⟨cdv, d3⟩ := ih3 hLoc ⟨noNatEnvFor_lamDom h1 hin.1, cleanNoNatTerm_lamDom h1 hin.2.1⟩
     obtain ⟨cbv, d4⟩ := ih4 hLoc ⟨noNatEnvFor_piDom h2 hin.2.2.1, cleanNoNatTerm_piDom h2 hin.2.2.2⟩
     exact ⟨trivial, .checkValueLamDiff (hNode ▸ h1) (hNode ▸ h2) h3 d1 d2 d3 d4
@@ -2117,9 +2124,5 @@ theorem dropOfKeep_eq_true_iff {resOcc : U32 → Option Leap.EndStatement.Occurr
   | none => simp
   | some occ => simp
 
-#print axioms preErasureClosed_worldSubClosed
-#print axioms derives_swap_nat_known
-#print axioms derives_strengthen_cond
-#print axioms closedDeclDerives_strengthen_cond
 
 end Layered.Check

@@ -114,11 +114,43 @@ private theorem vecGet {T : Type} (v : alloc.vec.Vec T) (i : Usize) :
     alloc.vec.Vec.deref
   simp
 
+private theorem prefix_get_at {T : Type} {old new : List T} (extendsList : old <+: new)
+    {i : Nat} (within : i < old.length) : new[i]? = old[i]? := by
+  obtain ⟨suffix, rfl⟩ := extendsList
+  exact List.getElem?_append_left within
+
+/-- Appending to the owned vector or packed tail preserves reads in the old logical prefix. -/
+theorem BaseExtends.get_prefix {T : Type} {r : storage.PageRecord T} {before after : storage.Base T}
+    (growth : BaseExtends before after) {i : Usize} (within : i.val < before.len.val) :
+    storage.Base.get r after i = storage.Base.get r before i := by
+  obtain ⟨beforeWF, afterWF, _, extension⟩ := growth
+  unfold storage.Base.get
+  simp only [vecGet, bind_ok]
+  cases hb : before.flat <;> cases ha : after.flat <;> simp only [hb, ha] at extension
+  · have length : before.len.val = before.values.val.length := by simpa only [BaseLenWF, hb] using beforeWF
+    rw [prefix_get_at extension (show i.val < before.values.val.length by rwa [← length])]
+    simp [core.option.Option.is_none]
+  · rename_i old new
+    obtain ⟨sealed, prefixLen, pages, chunks, tail⟩ := extension
+    have oldLayout : before.values.val = [] ∧ before.len.val = old.sealed_len.val + old.tail.val.length := by
+      simpa only [BaseLenWF, hb] using beforeWF
+    have newNil := (show after.values.val = [] ∧ _ by simpa only [BaseLenWF, ha] using afterWF).1
+    simp only [oldLayout.1, newNil, List.getElem?_nil, core.option.Option.is_none, Option.isNone,
+      Bool.false_eq_true, ↓reduceIte]
+    unfold storage.Base.get_packed
+    simp only [ha, hb, core.option.Option.as_ref, bind_ok, sealed, prefixLen, pages, chunks]
+    split
+    · rename_i inTail
+      simp only [lift, bind_ok, vecGet]
+      have offset : (i.wrapping_sub old.sealed_len).val = i.val - old.sealed_len.val :=
+        uscalar_wrapping_sub_val i old.sealed_len inTail
+      change old.sealed_len.val ≤ i.val at inTail
+      exact congrArg Result.ok (prefix_get_at tail (by rw [offset]; omega))
+    · rfl
+
 private theorem prefix_get_some {T : Type} {xs ys : List T} {i : Nat} {x : T}
-    (hPrefix : xs <+: ys) (selected : xs[i]? = some x) : ys[i]? = some x := by
-  obtain ⟨suffix, rfl⟩ := hPrefix
-  rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp selected).1]
-  exact selected
+    (hPrefix : xs <+: ys) (selected : xs[i]? = some x) : ys[i]? = some x :=
+  (prefix_get_at hPrefix (List.getElem?_eq_some_iff.mp selected).1).trans selected
 
 /-- Extending an owned vector or packed tail keeps every existing successful lookup. -/
 theorem BaseExtends.get_some {T : Type} {r : storage.PageRecord T} {before after : storage.Base T}

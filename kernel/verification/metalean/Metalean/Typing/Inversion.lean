@@ -583,8 +583,9 @@ theorem lam_inv :
   intro n Γ e₁ e₂ t t₁ e' he h hΓ
   induction h with
   | var | sortDF | constDF | indDF | ctorDF | recrDF | appDF | forallEDF
-  | quotDF | quotMkDF | quotLiftDF | quotIndDF | quotIota | delta =>
-    simp_all
+  | quotDF | quotMkDF | quotLiftDF | quotIndDF =>
+    rcases he with h | h <;> cases h
+  | quotIota | delta => rigid he
   | etaStruct _ _ _ _ _ _ ih _ =>
     rcases he with he | he
     · simp [Inductive.IsStructure.rebuildTerm] at he
@@ -601,8 +602,7 @@ theorem lam_inv :
   | defeqDF ht _ _ ih =>
     have ⟨t', he', hinst⟩ := ih he hΓ
     exact ⟨t', he', (TypeEqR.ofDefEq ht).symm.trans hinst⟩
-  | beta => simp_all
-  | zeta => simp_all
+  | beta | zeta => rigid he
   | @eta n Γ u v e t₁ t' ht₁ ht' htw hew hee iht₁ iht' ihtw ihew ih =>
     rcases he with he | he
     · cases he

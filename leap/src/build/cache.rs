@@ -1,0 +1,1177 @@
+//! Build artifacts are keyed by the compiler build and immutable input-file identities.
+#![forbid(unsafe_code)]
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// The variable naming a run's own build cache.
+const RUN_CACHE: &str = "LEAP_BUILD_CACHE";
+
+/// A shared lease lasts for the entire file build, including accesses after the initial mapping.
+pub(crate) struct Lease {
+    pub path: PathBuf,
+    /// Lease lock file in writable user/project cache, or `None` for immutable bundled release snapshots.
+    file: Option<File>,
+    /// The set's writer lock (`KEY.build`), held from acquisition until the set is published: one process at a time
+    /// checks, makes or repairs a set, while sets of other keys are made at the same time.
+    writer: Option<File>,
+}
+
+/// Lock `file` as `flock`'s `operation` says: shared (`LOCK_SH`) or exclusive (`LOCK_EX`), failing at once on a
+/// conflict with `LOCK_NB` instead of waiting.
+fn lock(file: &File, operation: i32) -> std::io::Result<()> {
+    let shared = operation & libc::LOCK_SH != 0;
+    if operation & libc::LOCK_NB != 0 {
+        let taken = if shared { file.try_lock_shared() } else { file.try_lock() };
+        return taken.map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => std::io::ErrorKind::WouldBlock.into(),
+            std::fs::TryLockError::Error(e) => e,
+        });
+    }
+    loop {
+        match if shared { file.lock_shared() } else { file.lock() } {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            r => return r,
+        }
+    }
+}
+
+fn open_lock(path: &Path) -> std::io::Result<File> {
+    File::options().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+/// Open and lock the lock file at `path`, which prune may unlink: a lock taken on a file unlinked meanwhile is dropped
+/// and taken again on the file now at `path`.
+fn lock_path(path: &Path, operation: i32) -> std::io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+    loop {
+        let file = open_lock(path)?;
+        lock(&file, operation)?;
+        match std::fs::metadata(path) {
+            Ok(now) if now.ino() == file.metadata()?.ino() && now.dev() == file.metadata()?.dev() => return Ok(file),
+            Ok(_) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn same_inode(file: &File, path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let fm = file.metadata()?;
+    match std::fs::metadata(path) {
+        Ok(pm) => Ok(fm.ino() == pm.ino() && fm.dev() == pm.dev()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn process_gone(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// How many idle sets a cache keeps, the most recently used first, and how long an idle one lasts.
+#[derive(Clone, Copy)]
+struct Retention {
+    keep: usize,
+    idle: Option<Duration>,
+}
+
+/// A project's (`~/.cache/leap/projects`): two sets, idle ones lasting an hour.
+const PROJECT: Retention = Retention { keep: 2, idle: Some(Duration::from_secs(3600)) };
+/// The user's (`leap build`'s sets, `~/.cache/leap/snapshots`): the eight most recently used entries, four sets'
+/// snapshots and kernel images, however long ago.
+const USER: Retention = Retention { keep: 8, idle: None };
+/// Workspace-prefix kernel images (`~/.cache/leap/ws-kernels`): keep the four most recently used images without
+/// competing with dependency snapshot retention.
+const WS_KERNEL: Retention = Retention { keep: 4, idle: None };
+/// Workspace-prefix snapshots and kernel images (`~/.cache/leap/ws-snapshots`): keep sixteen entries (eight
+/// workspace-prefix snapshots + kernel images) without competing with external dependency snapshot retention.
+const WS_SNAPSHOT: Retention = Retention { keep: 16, idle: None };
+
+/// The cache of the project whose stock export or dependency set is `source`, and how long it keeps sets: for a set of
+/// the user's cache (`leap build`'s, content-addressed), the user's snapshot cache; a run's own cache,
+/// `LEAP_BUILD_CACHE`, for every project when it is set (a test run's, which the run removes).
+fn project_cache(source: &Path) -> (PathBuf, Retention) {
+    let is_ws_snap = source.file_name() == Some(std::ffi::OsStr::new("ws-snapshots"));
+    if let Some(run) = std::env::var_os(RUN_CACHE) {
+        if is_ws_snap {
+            return (PathBuf::from(run).join("ws-snapshots"), WS_SNAPSHOT);
+        }
+        return (PathBuf::from(run), PROJECT);
+    }
+    let user = crate::elab::lean_meta::cache_dir();
+    if is_ws_snap && source.starts_with(&user) {
+        return (user.join("ws-snapshots"), WS_SNAPSHOT);
+    }
+    if source.starts_with(&user) {
+        return (user.join("snapshots"), USER);
+    }
+    let source = std::fs::canonicalize(source).expect("export path");
+    let identity = blake3::hash(source.as_os_str().as_encoded_bytes());
+    let name = source.parent().and_then(Path::file_name).expect("export directory").to_string_lossy();
+    (user.join("projects").join(format!("{name}-{}", &identity.to_hex()[..16])), PROJECT)
+}
+
+/// Immutable read-only snapshot roots shipped beside the executable (`<root>/programs/snapshots`)
+/// or inside `LEAP_TOOLCHAIN` (`$LEAP_TOOLCHAIN/snapshots`), and a run's read-only home cache's
+/// (`lean_meta::cache_base_dir`).
+pub(crate) fn bundled_snapshot_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = crate::cli::exe_root() {
+        let p = root.join("programs/snapshots");
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+    if let Some(tc) = std::env::var_os("LEAP_TOOLCHAIN") {
+        let p = PathBuf::from(tc).join("snapshots");
+        if p.is_dir() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    // A run that caches in its workspace takes snapshots from the read-only home cache alone, as it would a bundled one.
+    if let Some(base) = crate::elab::lean_meta::cache_base_dir() {
+        for p in [base.join("snapshots"), base.join("ws-snapshots")] {
+            if p.is_dir() && !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+    }
+    roots
+}
+
+/// Immutable read-only startup cache roots shipped beside the executable (`<root>/programs/startup`)
+/// or inside `LEAP_TOOLCHAIN` (`$LEAP_TOOLCHAIN/startup`).
+pub(crate) fn bundled_startup_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = crate::cli::exe_root() {
+        let p = root.join("programs/startup");
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+    if let Some(tc) = std::env::var_os("LEAP_TOOLCHAIN") {
+        let p = PathBuf::from(tc).join("startup");
+        if p.is_dir() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    roots
+}
+
+impl Lease {
+    pub(super) fn reader(path: PathBuf, file: File) -> Self {
+        Self { path, file: Some(file), writer: None }
+    }
+
+    /// Acquire a read-only lease on a complete snapshot bundled in `<root>/programs/snapshots` or
+    /// `$LEAP_TOOLCHAIN/snapshots`, without writing into `~/.cache/leap/snapshots`.
+    /// Skipped when `LEAP_BUILD_CACHE` isolates a test run's cache.
+    pub fn try_acquire_bundled(key: &str) -> Option<Self> {
+        if std::env::var_os(RUN_CACHE).is_some() {
+            return None;
+        }
+        for root in bundled_snapshot_roots() {
+            let dir = root.join(key);
+            if SnapshotFiles::complete(&dir, key).unwrap_or(false) {
+                return Some(Self { path: dir, file: None, writer: None });
+            }
+        }
+        None
+    }
+
+    pub fn acquire(source: &Path, key: &str) -> Self {
+        let (root, retention) = project_cache(source);
+        Self::in_project(&root, key, retention)
+    }
+
+    /// Fallible variant of [`Self::acquire`] for optional cache publication paths that must not abort a build.
+    pub fn try_acquire(source: &Path, key: &str) -> io::Result<Self> {
+        let (root, retention) = project_cache(source);
+        Self::try_in_project(&root, key, retention)
+    }
+
+    /// Take a non-blocking shared lease on an already-published snapshot for `key` under `source`'s cache
+    /// without blocking on writers, touching its lease timestamp so LRU retention keeps it warm.
+    pub fn try_acquire_existing(source: &Path, key: &str) -> Option<Self> {
+        let (root, _) = project_cache(source);
+        let (path, file) = try_lease_existing(&root, key)?;
+        touch_lease(&root, key);
+        Some(Lease { path, file: Some(file), writer: None })
+    }
+
+    pub fn acquire_ws_kernel(source: &Path, key: &str) -> Self {
+        let root = ws_kernel_root(source);
+        Self::in_project(&root, key, WS_KERNEL)
+    }
+
+    fn in_project(root: &Path, key: &str, retention: Retention) -> Self {
+        Self::try_in_project(root, key, retention).expect("acquire project cache lease")
+    }
+
+    fn try_in_project(root: &Path, key: &str, retention: Retention) -> io::Result<Self> {
+        std::fs::create_dir_all(root)?;
+        // The set's writer lock first, then the project lock: no process waits for a set while holding the project
+        // lock, which covers only opening a lease and pruning (prune unlinks the lease files of the sets it removes).
+        let writer = lock_path(&root.join(format!("{key}.build")), libc::LOCK_EX)?;
+        let project = open_lock(&root.join(".lock"))?;
+        lock(&project, libc::LOCK_EX)?;
+        let file = open_lock(&root.join(format!("{key}.lease")))?;
+        lock(&file, libc::LOCK_SH)?;
+        file.set_modified(SystemTime::now())?;
+        // Reserve space for this set before constructing a potentially large snapshot. A run's own cache keeps every
+        // set until the run removes it.
+        if !root.join(key).exists() && std::env::var_os(RUN_CACHE).is_none() {
+            prune(root, key, SystemTime::now(), retention)?;
+        }
+        Ok(Self { path: root.join(key), file: Some(file), writer: Some(writer) })
+    }
+
+    /// The set's writer lock serializes its writers. An exclusive entry lease also drains readers
+    /// before an incomplete snapshot is replaced.
+    pub(super) fn prepare_snapshot(&self, build: impl FnOnce(&Path)) -> io::Result<()> {
+        self.try_prepare_snapshot(|staging| {
+            build(staging);
+            Ok(())
+        })
+    }
+
+    pub(super) fn try_prepare_snapshot(&self, build: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+        let key = self.path.file_name().unwrap().to_str().unwrap();
+        // A bundled snapshot is complete by construction; one in a run's own cache is made again (`try_lease_existing`).
+        let reusable = self.file.is_none() || crate::elab::lean_meta::cache_base_dir().is_none();
+        if reusable && SnapshotFiles::complete(&self.path, key)? { return Ok(()); }
+        let file = self.file.as_ref().expect("writable snapshot lease");
+        lock(file, libc::LOCK_EX)?;
+        if self.path.try_exists()? { fs::remove_dir_all(&self.path)?; }
+        let staging = staging(&self.path);
+        if staging.try_exists()? { fs::remove_dir_all(&staging)?; }
+        fs::create_dir(&staging)?;
+        let _slot = maker_slot(self.path.parent().unwrap())?;
+        let res = (|| -> io::Result<()> {
+            build(&staging)?;
+            SnapshotFiles::seal(&staging, key)?;
+            fs::rename(&staging, &self.path)?;
+            File::open(self.path.parent().unwrap())?.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = fs::remove_dir_all(&staging);
+            let _ = lock(file, libc::LOCK_SH);
+            return Err(e);
+        }
+        lock(file, libc::LOCK_SH)
+    }
+
+    pub fn published(&mut self) {
+        self.try_published().expect("touch cache lease");
+    }
+
+    pub fn try_published(&mut self) -> io::Result<()> {
+        if let Some(ref file) = self.file {
+            file.set_modified(SystemTime::now())?;
+        }
+        // The writer lock covers publication; subsequent runs can share the snapshot while this lease lives.
+        self.writer.take();
+        Ok(())
+    }
+}
+
+/// The cache directory holding snapshots and kernel images for `source`.
+pub(crate) fn cache_root(source: &Path) -> PathBuf {
+    project_cache(source).0
+}
+
+/// Separate cache directory holding workspace-prefix kernel images for `source`, so workspace images never evict
+/// dependency snapshots or dependency kernel images under `cache_root(source)`.
+pub(crate) fn ws_kernel_root(source: &Path) -> PathBuf {
+    if let Some(run) = std::env::var_os(RUN_CACHE) {
+        return PathBuf::from(run).join(".ws-kernels");
+    }
+    let user = crate::elab::lean_meta::cache_dir();
+    if source.starts_with(&user) {
+        return user.join("ws-kernels");
+    }
+    let source = std::fs::canonicalize(source).expect("export path");
+    let identity = blake3::hash(source.as_os_str().as_encoded_bytes());
+    let name = source.parent().and_then(Path::file_name).expect("export directory").to_string_lossy();
+    user.join("projects").join(format!("{name}-{}-ws-kernels", &identity.to_hex()[..16]))
+}
+
+/// Separate staging directory on the same filesystem as `cache_root(source)` for background
+/// dependency kernel image writes, outside the pruned snapshot directory.
+pub(crate) fn ws_dep_staging_root(source: &Path) -> PathBuf {
+    if let Some(run) = std::env::var_os(RUN_CACHE) {
+        return PathBuf::from(run).join(".ws-dep-staging");
+    }
+    let user = crate::elab::lean_meta::cache_dir();
+    if source.starts_with(&user) {
+        return user.join("ws-dep-staging");
+    }
+    let root = cache_root(source);
+    root.parent().unwrap_or(&root).join(".ws-dep-staging")
+}
+
+/// Exclusive lock-protected staging directory for detached dependency kernel image writes.
+/// Creating one sweeps abandoned directories left by killed/aborted builds while preserving
+/// directories whose lock file is held or whose files are still open by another process.
+pub(crate) struct WsDepStaging {
+    pub(crate) dir: PathBuf,
+    lock_path: PathBuf,
+    _lock: File,
+}
+
+impl WsDepStaging {
+    pub(crate) fn create(source: &Path) -> io::Result<Self> {
+        let parent = ws_dep_staging_root(source);
+        Self::create_in(&parent)
+    }
+
+    fn create_in(parent: &Path) -> io::Result<Self> {
+        fs::create_dir_all(parent)?;
+        prune_abandoned_ws_dep_staging(parent);
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!("dep-staging-{}-{seq}-{nanos}.d", std::process::id());
+        let lock_file_path = parent.join(format!("{name}.lock"));
+        let dir = parent.join(&name);
+        // Verify the locked fd matches the live path inode so a concurrent orphan sweep cannot
+        // leave us holding a lock on an unlinked inode before `create_dir`.
+        let lock_file = lock_path(&lock_file_path, libc::LOCK_EX | libc::LOCK_NB)?;
+        if let Err(e) = fs::create_dir(&dir) {
+            if matches!(same_inode(&lock_file, &lock_file_path), Ok(true)) {
+                let _ = fs::remove_file(&lock_file_path);
+            }
+            return Err(e);
+        }
+        Ok(Self { dir, lock_path: lock_file_path, _lock: lock_file })
+    }
+}
+
+impl Drop for WsDepStaging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+        if matches!(same_inode(&self._lock, &self.lock_path), Ok(true)) {
+            let _ = fs::remove_file(&self.lock_path);
+        }
+    }
+}
+
+fn prune_abandoned_ws_dep_staging(parent: &Path) {
+    // Serialize sweeps so two sweepers cannot race while unlinking abandoned lock files.
+    let Ok(sweep_lock) = open_lock(&parent.join(".sweep.lock")) else { return };
+    if lock(&sweep_lock, libc::LOCK_EX | libc::LOCK_NB).is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("dep-staging-") {
+            continue;
+        }
+        if ft.is_dir() {
+            let path = entry.path();
+            let lock_file_path = parent.join(format!("{name}.lock"));
+            let Ok(lock_file) = lock_path(&lock_file_path, libc::LOCK_EX | libc::LOCK_NB) else { continue };
+            if matches!(process_holds(&path), Ok(false)) {
+                let _ = fs::remove_dir_all(&path);
+                if matches!(same_inode(&lock_file, &lock_file_path), Ok(true)) {
+                    let _ = fs::remove_file(&lock_file_path);
+                }
+            }
+        } else if ft.is_file() && let Some(dir_name) = name.strip_suffix(".lock") {
+            let dir_path = parent.join(dir_name);
+            if dir_path.exists() {
+                continue;
+            }
+            let lock_file_path = entry.path();
+            if let Ok(lock_file) = File::options().read(true).write(true).open(&lock_file_path)
+                && lock(&lock_file, libc::LOCK_EX | libc::LOCK_NB).is_ok()
+                && matches!(same_inode(&lock_file, &lock_file_path), Ok(true))
+                && !dir_path.exists()
+            {
+                let _ = fs::remove_file(&lock_file_path);
+            }
+        }
+    }
+}
+
+/// Bump `key`'s lease timestamp so LRU retention keeps recently hit entries alive.
+pub(crate) fn touch_lease(root: &Path, key: &str) {
+    let lease_path = root.join(format!("{key}.lease"));
+    if let Ok(file) = File::options().write(true).open(&lease_path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+/// Whether `dir` holds a sealed, complete snapshot for `key`.
+pub(crate) fn snapshot_complete(dir: &Path, key: &str) -> bool {
+    SnapshotFiles::complete(dir, key).unwrap_or(false)
+}
+
+/// Take a non-blocking shared lease on an already-published snapshot `key` in `root`, without creating files or
+/// waiting on writers (deadlock-free when called while building another snapshot). Returns the directory and lease
+/// file so `prune` cannot delete the entry while the caller reads it.
+pub(crate) fn try_lease_existing(root: &Path, key: &str) -> Option<(PathBuf, File)> {
+    use std::os::unix::fs::MetadataExt;
+    // A run that caches in its workspace never takes a snapshot its own cache holds: the project could have put it
+    // there. It finds the home cache's as bundled ones, and makes any other itself.
+    if crate::elab::lean_meta::cache_base_dir().is_some() {
+        return None;
+    }
+    let lease_path = root.join(format!("{key}.lease"));
+    let file = File::open(&lease_path).ok()?;
+    lock(&file, libc::LOCK_SH | libc::LOCK_NB).ok()?;
+    let now = fs::metadata(&lease_path).ok()?;
+    let open = file.metadata().ok()?;
+    if now.ino() != open.ino() || now.dev() != open.dev() {
+        return None;
+    }
+    let dir = root.join(key);
+    if !SnapshotFiles::complete(&dir, key).ok()? {
+        return None;
+    }
+    Some((dir, file))
+}
+
+/// Lengths of the immutable payload files. Later parser and visibility caches share
+/// this directory and are independent of the snapshot transaction.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SnapshotFiles {
+    key: String,
+    files: std::collections::BTreeMap<String, u64>,
+}
+
+impl SnapshotFiles {
+    fn seal(dir: &Path, key: &str) -> io::Result<()> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let file = File::open(entry.path())?;
+            file.sync_all()?;
+            files.insert(entry.file_name().into_string().expect("snapshot file name"), file.metadata()?.len());
+        }
+        let manifest = Self { key: key.to_owned(), files };
+        let marker = File::create_new(dir.join("snapshot.json"))?;
+        serde_json::to_writer(&marker, &manifest)?;
+        marker.sync_all()?;
+        File::open(dir)?.sync_all()
+    }
+
+    fn complete(dir: &Path, key: &str) -> io::Result<bool> {
+        let bytes = match fs::read(dir.join("snapshot.json")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            result => result?,
+        };
+        let Ok(manifest) = serde_json::from_slice::<Self>(&bytes) else { return Ok(false); };
+        if manifest.key != key || manifest.files.is_empty() { return Ok(false); }
+        for (name, len) in manifest.files {
+            let metadata = match fs::symlink_metadata(dir.join(name)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                result => result?,
+            };
+            if !metadata.is_file() || metadata.len() != len { return Ok(false); }
+        }
+        Ok(true)
+    }
+}
+
+/// The memory a set's making takes at its peak: the dependency snapshot's ingest reads the whole export (about 6 GB for
+/// CompPoly's dependencies).
+const MAKER_MEMORY: u64 = 8 << 30;
+
+/// A slot for making a set (`.make-N`), of one per MAKER_MEMORY of the machine's memory: sets of different keys are made
+/// at the same time as far as memory allows, and one at a time on a machine of less than twice that.
+fn maker_slot(root: &Path) -> io::Result<File> {
+    let meminfo = fs::read_to_string("/proc/meminfo")?;
+    let total: u64 = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemTotal");
+    let slots = ((total << 10) / MAKER_MEMORY).max(1);
+    loop {
+        for slot in 0..slots {
+            let file = open_lock(&root.join(format!(".make-{slot}")))?;
+            if lock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() { return Ok(file); }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Where a set is made before it is renamed into place: `KEY.tmp`, whose key prune reads back.
+fn staging(path: &Path) -> PathBuf {
+    let mut name = path.file_name().expect("cache set").to_owned();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Retention is measured from the end of use, including runs longer than the idle timeout.
+        if let Some(ref file) = self.file {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    }
+}
+
+/// A proc maps pathname follows five whitespace-delimited fields and may itself contain spaces.
+fn mapped_below(mut line: &[u8], prefix: &[u8]) -> bool {
+    for _ in 0..5 {
+        line = line.trim_ascii_start();
+        let end = line.iter().position(u8::is_ascii_whitespace).unwrap_or(line.len());
+        line = &line[end..];
+    }
+    line.trim_ascii_start().strip_prefix(prefix).is_some_and(|suffix| suffix.starts_with(b"/"))
+}
+
+/// Mappings and open files also protect consumers that do not acquire a lease.
+fn process_holds(path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::ffi::OsStrExt;
+    let prefix = path.as_os_str().as_bytes();
+    // This process's effective user, `/proc/self`'s owner.
+    let euid = std::fs::metadata("/proc/self")?.uid();
+    for entry in std::fs::read_dir("/proc")? {
+        let entry = entry?;
+        if !entry.file_name().as_bytes().iter().all(u8::is_ascii_digit) { continue; }
+        let process = entry.path();
+        // The cache belongs to this user's compiler processes; other users' proc entries are not readable.
+        match process.metadata() {
+            Ok(metadata) if metadata.uid() != euid => continue,
+            Ok(_) => {},
+            Err(e) if process_gone(&e) => continue,
+            Err(e) => return Err(e),
+        }
+        match std::fs::read(process.join("maps")) {
+            Ok(maps) => {
+                if maps.split(|b| *b == b'\n').any(|line| mapped_below(line, prefix)) { return Ok(true); }
+            }
+            Err(e) if process_gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => continue,
+            // Leases protect compiler runs even when ptrace restrictions hide their proc entries.
+            Err(e) => return Err(e),
+        }
+        let fds = match std::fs::read_dir(process.join("fd")) {
+            Ok(fds) => fds,
+            Err(e) if process_gone(&e) || e.kind() == std::io::ErrorKind::PermissionDenied => continue,
+            Err(e) => return Err(e),
+        };
+        if open_files_below(fds, path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// An opened proc fd directory can outlive its process. Iterating it then reports that the process is gone.
+fn open_files_below(fds: fs::ReadDir, path: &Path) -> io::Result<bool> {
+    for fd in fds {
+        let fd = match fd {
+            Ok(fd) => fd,
+            Err(e) if process_gone(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        match fs::read_link(fd.path()) {
+            Ok(target) if target.starts_with(path) => return Ok(true),
+            Ok(_) => {},
+            Err(e) if process_gone(&e) || e.kind() == io::ErrorKind::PermissionDenied => {},
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
+/// Keep at most `retention.keep` sets per project, plus any held by running processes; idle sets expire after
+/// `retention.idle`.
+fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> std::io::Result<()> {
+    let mut sets = Vec::new();
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() { continue; }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') { continue; }
+        // A key may contain dots (a bootstrap set's names the kernel base file).
+        let key = name.strip_suffix(".tmp").unwrap_or(&name);
+        if key == current {
+            // The caller holds this set's writer lock, so another transaction cannot be writing here.
+            if name.ends_with(".tmp") && process_holds(&entry.path()).is_ok_and(|held| !held) {
+                std::fs::remove_dir_all(entry.path())?;
+            }
+            continue;
+        }
+        let lease_path = root.join(format!("{key}.lease"));
+        let lease = open_lock(&lease_path)?;
+        let used = lease.metadata()?.modified()?;
+        sets.push((used, name, lease_path, lease));
+    }
+    sets.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut idle = Vec::new();
+    // Count protected sets first, so an older active set takes precedence over a newer idle set.
+    let mut retained: usize = 1;
+    for (used, name, lease_path, lease) in sets {
+        let path = root.join(&name);
+        if lock(&lease, libc::LOCK_EX | libc::LOCK_NB).is_err() {
+            retained += 1;
+            continue;
+        }
+        match process_holds(&path) {
+            Ok(false) => idle.push((used, name, lease_path, lease)),
+            Ok(true) | Err(_) => retained += 1,
+        }
+    }
+    for (used, name, lease_path, _lease) in idle {
+        let expired = retention.idle.is_some_and(|idle| now.duration_since(used).unwrap_or_default() >= idle);
+        if expired || retained >= retention.keep || name.ends_with(".tmp") {
+            std::fs::remove_dir_all(root.join(&name))?;
+            // A transaction may share its key with the published set.
+            if !name.ends_with(".tmp") {
+                std::fs::remove_file(lease_path)?;
+                // The set's writer lock goes with it unless a process holds it (or waits for it: lock_path).
+                let writer = root.join(format!("{}.build", name));
+                if let Ok(file) = open_lock(&writer) && lock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
+                    std::fs::remove_file(&writer)?;
+                }
+            }
+            continue;
+        }
+        retained += 1;
+    }
+    Ok(())
+}
+
+struct Key(blake3::Hasher);
+
+impl Key {
+    fn new(kind: &[u8]) -> Self {
+        let mut key = Self(blake3::Hasher::new());
+        key.bytes(kind);
+        key.bytes(env!("LEAP_BUILD_ID").as_bytes());
+        key
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.update(&(bytes.len() as u64).to_le_bytes());
+        self.0.update(bytes);
+    }
+    fn file(&mut self, path: &Path, symlink: bool) {
+        if symlink {
+            let metadata = std::fs::metadata(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            self.bytes(&lean_rt::region::file_identity(&metadata));
+            return;
+        }
+        // Regular files are keyed by their content.
+        let mut file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut content = blake3::Hasher::new();
+        content.update_reader(&mut file).expect("hash build input");
+        self.bytes(content.finalize().as_bytes());
+    }
+    fn finish(self) -> String { self.0.finalize().to_hex().to_string() }
+}
+
+pub(super) fn dependencies(dirs: &[&Path]) -> String {
+    let mut key = Key::new(b"dependency snapshot");
+    for dir in dirs {
+        let mut files: Vec<_> = std::fs::read_dir(dir).expect("input directory")
+            .map(|entry| {
+                let entry = entry.expect("input entry");
+                (entry.file_name(), entry.file_type().expect("build input").is_symlink())
+            })
+            .collect();
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        key.bytes(&(files.len() as u64).to_le_bytes());
+        for (name, symlink) in files {
+            key.bytes(name.as_encoded_bytes());
+            key.file(&dir.join(name), symlink);
+        }
+    }
+    key.finish()
+}
+
+/// Install `staged`, a sealed snapshot that `leap cache get` downloaded (a set's dependency snapshot or kernel image), as
+/// the entry of its name in the user's snapshot cache `root` (`~/.cache/leap/snapshots`), unless the cache has that
+/// entry complete: false when `staged` is not a complete snapshot of its name. Its files are synced first, as those of a
+/// snapshot made here are, and it takes the cache's lease and writer lock as a build making it would.
+pub(crate) fn install(root: &Path, staged: &Path) -> io::Result<bool> {
+    let key = staged.file_name().and_then(|n| n.to_str()).expect("a snapshot's name");
+    if !SnapshotFiles::complete(staged, key)? { return Ok(false); }
+    let mut lease = Lease::in_project(root, key, USER);
+    if !SnapshotFiles::complete(&lease.path, key)? {
+        sync_tree(staged)?;
+        let file = lease.file.as_ref().expect("writable snapshot lease");
+        lock(file, libc::LOCK_EX)?;
+        if lease.path.try_exists()? { fs::remove_dir_all(&lease.path)?; }
+        fs::rename(staged, &lease.path)?;
+        File::open(root)?.sync_all()?;
+        lock(file, libc::LOCK_SH)?;
+    }
+    lease.published();
+    Ok(true)
+}
+
+/// Sync the files under `dir`, and the directories.
+fn sync_tree(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() { sync_tree(&entry.path())?; } else { File::open(entry.path())?.sync_all()?; }
+    }
+    File::open(dir)?.sync_all()
+}
+
+/// The snapshot of a dependency set: the set's key, its modules' artifact hashes in build order.
+pub(super) fn dependency_set(set: &crate::artifact::Hash) -> String {
+    let mut key = Key::new(b"dependency set snapshot with repeated declarations");
+    key.bytes(set);
+    key.finish()
+}
+
+/// Bootstrap images depend on both the kernel layout and the artifact toolchain. The empty
+/// dependency set has the same key across toolchains, but its bootstrap header is toolchain-specific.
+pub(super) struct KernelImageKeys {
+    prefix: &'static str,
+    suffix: String,
+}
+
+impl KernelImageKeys {
+    // Bind both inputs in one digest so the key plus its lock suffix fits a 143-byte filename.
+    fn version(base: &Path, toolchain: &crate::artifact::Hash) -> blake3::Hash {
+        let mut h = blake3::Hasher::new();
+        h.update(base.as_os_str().as_encoded_bytes());
+        h.update(toolchain);
+        h.finalize()
+    }
+
+    fn current_version() -> blake3::Hash {
+        Self::version(&leap_kernel::snapshot::path(Path::new("")), &crate::artifact::toolchain())
+    }
+
+    pub(super) fn dependencies() -> Self {
+        Self { prefix: "", suffix: format!("-image-{}", Self::current_version()) }
+    }
+
+    pub(super) fn workspace() -> Self {
+        Self { prefix: "ws-", suffix: format!("-k-{}", Self::current_version()) }
+    }
+
+    pub(super) fn key(&self, hash: &crate::artifact::Hash) -> String {
+        format!("{}{}{}", self.prefix, crate::artifact::hex(hash), self.suffix)
+    }
+
+    /// Prefix and superset searches must enforce the same image version as exact lookups.
+    pub(super) fn matches(&self, name: &str) -> bool {
+        name.starts_with(self.prefix) && name.ends_with(&self.suffix)
+    }
+}
+
+/// Parsed stock parser entries and their visible dependency prefixes, before project entries are replaced.
+pub(super) fn parser_plan(export: &Path, plan: &[u8]) -> String {
+    let mut key = Key::new(b"parser import plan flat v1");
+    let symlink = std::fs::symlink_metadata(export).expect("parser export").is_symlink();
+    key.file(export, symlink);
+    key.bytes(plan);
+    key.finish()
+}
+
+pub(super) fn parsers(export: &[u8], plan: &[u8], runtime: &[[u8; 32]]) -> String {
+    let mut key = Key::new(b"dependency parsers flat v1");
+    key.bytes(blake3::hash(export).as_bytes());
+    key.bytes(plan);
+    for fingerprint in runtime { key.bytes(fingerprint); }
+    key.finish()
+}
+
+/// Shared key for `parsers-base-<key>.bin` across `leap build` (`driver.rs`) and `lake serve` (`lsp_env.rs`).
+pub(super) fn base_parsers(export_key: &str, pexport: &crate::parse::state::Export) -> String {
+    parsers(export_key.as_bytes(), b"plan-base-v1", &[pexport.names_fingerprint()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kernel_image_keys_isolate_layout_and_toolchain_even_for_empty_dependencies() {
+        let empty = super::super::deps::DependencySet::key_of(std::iter::empty());
+        let hash = crate::artifact::hex(&empty);
+        let base = leap_kernel::snapshot::path(Path::new(""));
+        let mut toolchain = crate::artifact::toolchain();
+        let version = KernelImageKeys::version(&base, &toolchain);
+        let other_layout = KernelImageKeys::version(Path::new(".kernelbase-another"), &toolchain);
+        toolchain[0] ^= 1;
+        let other_toolchain = KernelImageKeys::version(&base, &toolchain);
+        let deps = KernelImageKeys::dependencies();
+        let workspace = KernelImageKeys::workspace();
+        for (keys, other, stem) in [
+            (&deps, &workspace, format!("{hash}-image")),
+            (&workspace, &deps, format!("ws-{hash}-k")),
+        ] {
+            let key = keys.key(&empty);
+            assert_eq!(key, format!("{stem}-{version}"));
+            assert!(format!("{key}.lease").len() <= 143);
+            assert!(keys.matches(&key));
+            assert!(!other.matches(&key));
+            assert!(!keys.matches(&format!("{key}.tmp")));
+            assert!(!keys.matches(&format!("{stem}-0123456789abcdef")));
+            assert!(!keys.matches(&format!("{stem}-{other_layout}")));
+            assert!(!keys.matches(&format!("{stem}-{other_toolchain}")));
+        }
+    }
+
+    #[test]
+    fn mapped_paths_preserve_spaces_deleted_files_and_directory_boundaries() {
+        let root = b"/cache/project one/set";
+        for line in [
+            b"1000-2000 r--p 00000000 09:02 123 /cache/project one/set/nodes.bin".as_slice(),
+            b"1000-2000  r--p\t00000000 09:02   123    /cache/project one/set/nodes.bin (deleted)".as_slice(),
+        ] { assert!(mapped_below(line, root)); }
+        for line in [
+            b"1000-2000 r--p 00000000 09:02 123 /cache/project one/set2/nodes.bin".as_slice(),
+            b"1000-2000 r--p 00000000 09:02 123 /other/cache/project one/set/nodes.bin".as_slice(),
+            b"1000-2000 rw-p 00000000 00:00 0 [anon:/cache/project one/set/nodes.bin]".as_slice(),
+            b"1000-2000 rw-p 00000000 00:00 0".as_slice(),
+        ] { assert!(!mapped_below(line, root)); }
+    }
+
+    struct Project(PathBuf);
+    impl Project {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!("leap-retention-{}-{}", std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn set(&self, key: &str, age: u64) {
+            std::fs::create_dir(self.0.join(key)).unwrap();
+            open_lock(&self.0.join(format!("{}.lease", key.strip_suffix(".tmp").unwrap_or(key)))).unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+        }
+        fn acquire(&self, key: &str) -> Lease {
+            let mut lease = Lease::in_project(&self.0, key, PROJECT);
+            std::fs::create_dir_all(&lease.path).unwrap();
+            lease.published();
+            lease
+        }
+    }
+    impl Drop for Project {
+        fn drop(&mut self) { std::fs::remove_dir_all(&self.0).unwrap(); }
+    }
+
+    #[test]
+    fn snapshot_repairs_incomplete_payloads_before_readers_use_them() {
+        let project = Project::new();
+        let key = "dependency";
+        let acquire = || Lease::in_project(&project.0, key, PROJECT);
+        let build = |dir: &Path| {
+            fs::write(dir.join("env.bin"), b"environment").unwrap();
+            fs::write(dir.join("dups.bin"), []).unwrap();
+        };
+        let prepare = || acquire().prepare_snapshot(build).unwrap();
+        let snapshot = project.0.join(key);
+        fs::create_dir(&snapshot).unwrap();
+        fs::write(snapshot.join("env.bin"), []).unwrap();
+        prepare();
+        fs::write(snapshot.join("parser.bin"), b"derived").unwrap();
+        acquire().prepare_snapshot(|_| panic!("complete snapshot rebuilt")).unwrap();
+        for (file, replacement) in [
+            ("env.bin", Some(&b""[..])),
+            ("env.bin", Some(&b"environ"[..])),
+            ("dups.bin", None),
+            ("snapshot.json", Some(&b"{"[..])),
+            ("snapshot.json", None),
+        ] {
+            match replacement {
+                Some(bytes) => fs::write(snapshot.join(file), bytes).unwrap(),
+                None => fs::remove_file(snapshot.join(file)).unwrap(),
+            }
+            prepare();
+            assert_eq!(fs::read(snapshot.join("env.bin")).unwrap(), b"environment");
+            assert!(SnapshotFiles::complete(&snapshot, key).unwrap());
+        }
+    }
+
+    #[test]
+    fn snapshot_repair_waits_for_readers_and_shares_the_rebuilt_entry() {
+        use std::sync::mpsc;
+        let project = Project::new();
+        let reader = project.acquire("dependency");
+        let root = &project.0;
+        std::thread::scope(|threads| {
+            let (started, ready) = mpsc::channel();
+            let (writing, wrote) = mpsc::channel();
+            threads.spawn(move || {
+                let mut writer = Lease::in_project(root, "dependency", PROJECT);
+                started.send(()).unwrap();
+                writer.prepare_snapshot(|dir| {
+                    fs::write(dir.join("env.bin"), b"environment").unwrap();
+                    writing.send(()).unwrap();
+                }).unwrap();
+                writer.published();
+                let next = Lease::in_project(root, "dependency", PROJECT);
+                next.prepare_snapshot(|_| panic!("second reader rebuilt")).unwrap();
+            });
+            ready.recv().unwrap();
+            assert!(wrote.recv_timeout(Duration::from_millis(50)).is_err());
+            drop(reader);
+            wrote.recv().unwrap();
+        });
+    }
+
+    #[test]
+    fn another_key_is_leased_while_a_set_is_made() {
+        use std::sync::mpsc;
+        let project = Project::new();
+        let root = &project.0;
+        let env = |dir: &Path| fs::write(dir.join("env.bin"), b"environment").unwrap();
+        std::thread::scope(|threads| {
+            let (making, made) = mpsc::channel();
+            let (finish, finishing) = mpsc::channel::<()>();
+            threads.spawn(move || {
+                let mut first = Lease::in_project(root, "first-bootstrap.kernelbase-1", PROJECT);
+                first.prepare_snapshot(|dir| {
+                    env(dir);
+                    making.send(()).unwrap();
+                    finishing.recv().unwrap();
+                }).unwrap();
+                first.published();
+            });
+            made.recv().unwrap();
+            // While the first set is being made, another key is leased (pruning on the way leaves the first set alone);
+            // its set is made once a maker slot is free.
+            let mut second = Lease::in_project(root, "second", PROJECT);
+            assert!(root.join("first-bootstrap.kernelbase-1.tmp").is_dir());
+            finish.send(()).unwrap();
+            second.prepare_snapshot(env).unwrap();
+            second.published();
+        });
+        assert!(SnapshotFiles::complete(&root.join("first-bootstrap.kernelbase-1"), "first-bootstrap.kernelbase-1").unwrap());
+        assert!(SnapshotFiles::complete(&root.join("second"), "second").unwrap());
+    }
+
+    #[test]
+    fn retention_expires_idle_sets_and_caps_recent_sets() {
+        let project = Project::new();
+        project.set("expired", 3601);
+        project.set("older", 20);
+        project.set("newer", 10);
+        let current = project.acquire("current");
+        assert!(!project.0.join("expired").exists());
+        assert!(!project.0.join("older").exists());
+        assert!(project.0.join("newer").is_dir());
+        assert!(current.path.is_dir());
+        drop(current);
+        // Hits renew last use, and dropping the lease records when the run actually finished.
+        let lease = project.acquire("current");
+        lease.file.as_ref().unwrap().set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        drop(lease);
+        assert!(project.0.join("current.lease").metadata().unwrap().modified().unwrap().elapsed().unwrap() < Duration::from_secs(5));
+    }
+
+    /// The user's cache keeps its most recent sets however long ago they were used, and drops older ones.
+    #[test]
+    fn user_retention_keeps_recent_sets_without_expiry() {
+        let project = Project::new();
+        // Days old, newest last: with the current one, `USER.keep` sets stay.
+        let keys: Vec<String> = (0..USER.keep + 1).map(|i| format!("set{i}")).collect();
+        for (i, key) in keys.iter().enumerate() {
+            project.set(key, (keys.len() - i) as u64 * 86400);
+        }
+        let mut current = Lease::in_project(&project.0, "current", USER);
+        std::fs::create_dir_all(&current.path).unwrap();
+        current.published();
+        let dropped = keys.len() + 1 - USER.keep;
+        for key in &keys[..dropped] { assert!(!project.0.join(key).exists(), "{key} dropped"); }
+        for key in &keys[dropped..] { assert!(project.0.join(key).is_dir(), "{key} kept"); }
+        drop(current);
+    }
+
+    #[test]
+    fn cache_hits_renew_without_scanning_other_sets() {
+        let project = Project::new();
+        project.set("current", 0);
+        project.set("expired", 7200);
+        let current = project.acquire("current");
+        assert!(project.0.join("expired").is_dir());
+        drop(current);
+        let next = project.acquire("next");
+        assert!(!project.0.join("expired").exists());
+        drop(next);
+    }
+
+    #[test]
+    fn retention_protects_active_leases_before_retaining_idle_sets() {
+        let project = Project::new();
+        let active = project.acquire("active");
+        active.file.as_ref().unwrap().set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        project.set("recent", 1);
+        let current = project.acquire("current");
+        assert!(active.path.is_dir());
+        assert!(!project.0.join("recent").exists());
+        drop(current);
+        drop(active);
+    }
+
+    /// Only the protection is checked here: once this process lets go, another test's forked child can still hold the
+    /// file or mapping it inherited until it execs, so whether the sets go then is not this test's to decide (pruning
+    /// of unheld idle sets is `retention_expires_idle_sets_and_caps_recent_sets`).
+    #[test]
+    fn retention_protects_open_files_and_mappings_without_leases() {
+        let project = Project::new();
+        project.set("open", 7200);
+        project.set("mapped", 7200);
+        let open = File::create(project.0.join("open/data")).unwrap();
+        let mapped_path = project.0.join("mapped/data");
+        std::fs::write(&mapped_path, b"snapshot").unwrap();
+        let file = File::open(&mapped_path).unwrap();
+        let map = crate::artifact::map_immutable(&file).unwrap();
+        drop(file);
+        assert!(process_holds(&project.0.join("open")).unwrap());
+        assert!(process_holds(&project.0.join("mapped")).unwrap());
+        let current = project.acquire("current");
+        assert!(project.0.join("open").exists());
+        assert!(project.0.join("mapped").exists());
+        drop(open);
+        drop(map);
+        drop(current);
+    }
+
+    #[test]
+    fn retention_cleans_abandoned_snapshot_transactions() {
+        let project = Project::new();
+        project.set("aborted.123.tmp", 0);
+        project.set("current.456.tmp", 0);
+        let current = project.acquire("current");
+        assert!(!project.0.join("aborted.123.tmp").exists());
+        assert!(!project.0.join("current.456.tmp").exists());
+        drop(current);
+    }
+
+    #[test]
+    fn input_identity_covers_rewrites_links_parser_plan_and_runtime_images() {
+        let dir = std::env::temp_dir().join(format!("leap-cache-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("inputs")).unwrap();
+        let source = dir.join("source");
+        std::fs::write(&source, b"first").unwrap();
+        std::os::unix::fs::symlink(&source, dir.join("inputs/0.bin")).unwrap();
+        let plan = dir.join("inputs/modules.txt");
+        std::fs::write(&plan, b"Dependency\n").unwrap();
+        let dirs = &[dir.join("inputs")];
+        let before = dependencies(&[&dirs[0]]);
+        std::fs::write(&plan, b"Dependency\n").unwrap();
+        assert_eq!(before, dependencies(&[&dirs[0]]), "regenerated import plans keep their identity");
+        let time = source.metadata().unwrap().modified().unwrap();
+        // The filesystem's change timestamp advances on clock ticks, even though it has nanosecond fields.
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(&source, b"other").unwrap();
+        std::fs::File::options().write(true).open(&source).unwrap().set_modified(time).unwrap();
+        assert_ne!(before, dependencies(&[&dirs[0]]));
+        let rewritten = dependencies(&[&dirs[0]]);
+        let replacement = dir.join("replacement");
+        std::fs::write(&replacement, b"third").unwrap();
+        std::fs::File::options().write(true).open(&replacement).unwrap().set_modified(time).unwrap();
+        std::fs::rename(replacement, &source).unwrap();
+        assert_ne!(rewritten, dependencies(&[&dirs[0]]), "replaced input inode");
+        let first = parsers(b"first", b"module A", &[[1; 32]]);
+        assert_ne!(first, parsers(b"other", b"module A", &[[1; 32]]));
+        assert_ne!(first, parsers(b"first", b"module B", &[[1; 32]]));
+        assert_ne!(first, parsers(b"first", b"module A", &[[2; 32]]));
+        let prepared = parser_plan(&source, b"module A");
+        assert_ne!(prepared, parser_plan(&source, b"module B"));
+        let copied = dir.join("source-copy");
+        std::fs::copy(&source, &copied).unwrap();
+        assert_eq!(prepared, parser_plan(&copied, b"module A"), "identical copied parser exports share their import plan");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(&source, b"four!").unwrap();
+        std::fs::File::options().write(true).open(&source).unwrap().set_modified(time).unwrap();
+        assert_ne!(prepared, parser_plan(&source, b"module A"), "rewritten parser exports invalidate their import plan");
+        if std::env::var_os(RUN_CACHE).is_none() {
+            let user = crate::elab::lean_meta::cache_dir();
+            assert_eq!(project_cache(&user).0, project_cache(&user.join("sets/example")).0);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn try_lease_existing_protects_complete_snapshots_without_blocking() {
+        let project = Project::new();
+        assert!(try_lease_existing(&project.0, "missing").is_none());
+        let mut writer = Lease::in_project(&project.0, "base", PROJECT);
+        writer.prepare_snapshot(|dir| {
+            fs::write(dir.join("kernel.image"), b"img").unwrap();
+        }).unwrap();
+        writer.published();
+        drop(writer);
+
+        let (dir, guard) = try_lease_existing(&project.0, "base").expect("sealed base snapshot");
+        assert_eq!(dir, project.0.join("base"));
+        // While `guard` is held, an exclusive prune check cannot remove `base` even if aged past retention.
+        project.0.join("base.lease").metadata().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(7200);
+        File::options().write(true).open(project.0.join("base.lease")).unwrap().set_modified(old).unwrap();
+        prune(&project.0, "other", SystemTime::now(), PROJECT).unwrap();
+        assert!(project.0.join("base/kernel.image").is_file());
+        drop(guard);
+
+        // A concurrent fork can still hold the lease until its child execs.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            prune(&project.0, "other", SystemTime::now(), PROJECT).unwrap();
+            if !dir.exists() { break; }
+            assert!(std::time::Instant::now() < deadline, "released snapshot was not pruned");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(try_lease_existing(&project.0, "base").is_none());
+    }
+
+    #[test]
+    fn prune_ignores_dot_staging_dirs() {
+        let project = Project::new();
+        let root = &project.0;
+        fs::create_dir_all(root.join(".ws-dep-staging/dep-staging-1")).unwrap();
+        fs::write(root.join(".ws-dep-staging/dep-staging-1/kernel.image"), b"img").unwrap();
+        for i in 0..4 {
+            let k = format!("snap-{i}");
+            let d = root.join(&k);
+            fs::create_dir_all(&d).unwrap();
+            SnapshotFiles::seal(&d, &k).unwrap();
+            let _ = open_lock(&root.join(format!("{k}.lease"))).unwrap();
+        }
+        prune(root, "snap-3", SystemTime::now(), PROJECT).unwrap();
+        assert!(root.join(".ws-dep-staging/dep-staging-1/kernel.image").is_file());
+        assert!(!root.join(".ws-dep-staging.lease").exists());
+    }
+
+    #[test]
+    fn ws_dep_staging_cleans_abandoned_and_protects_active() {
+        let project = Project::new();
+        let parent = project.0.join("ws-dep-staging");
+        let active = WsDepStaging::create_in(&parent).unwrap();
+        let active_img = active.dir.join("kernel.image");
+        fs::write(&active_img, b"active").unwrap();
+
+        let abandoned = parent.join("dep-staging-999999-0-0.d");
+        let abandoned_lock = parent.join("dep-staging-999999-0-0.d.lock");
+        fs::create_dir_all(&abandoned).unwrap();
+        fs::write(abandoned.join("kernel.image"), b"stale").unwrap();
+        fs::write(&abandoned_lock, b"").unwrap();
+
+        let second = WsDepStaging::create_in(&parent).unwrap();
+        assert!(!abandoned.exists(), "abandoned unlocked staging dir must be pruned");
+        assert!(!abandoned_lock.exists(), "abandoned lock file must be pruned");
+        assert!(active_img.is_file(), "active locked staging dir must be preserved");
+        drop(second);
+        drop(active);
+        assert!(!active_img.exists(), "dropped staging dir must be removed");
+    }
+
+    #[test]
+    fn exited_process_does_not_hold_open_files() {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let fds = fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert!(!open_files_below(fds, Path::new("/")).unwrap());
+    }
+}

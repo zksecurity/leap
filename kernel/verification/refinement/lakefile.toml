@@ -1,16 +1,15 @@
 name = "leap_refinement"
 version = "0.1.0"
-defaultTargets = ["KernelModel", "Kernel", "SessionTheory", "Model", "ImageTheory", "ModuleTheory", "LeapRefinement", "Layered", "ReleaseAudit"]
+defaultTargets = ["KernelModel", "Kernel", "SessionTheory", "Model", "ModuleTheory", "LeapRefinement", "TransferProofs", "Layered", "ReleaseAudit"]
 packagesDir = "../metalean/.lake/packages"
 
 [leanOptions]
 autoImplicit = false
-weak.linter.mathlibStandardSet = true
-weak.linter.style.header = false
-weak.linter.flexible = false
-weak.linter.style.longLine = false
-weak.linter.style.multiGoal = false
-weak.linter.style.emptyLine = false
+maxHeartbeats = 20000
+linter.extra.unreachableTactic = true
+weak.linter.style.show = true
+weak.linter.style.setOption = true
+weak.linter.style.openClassical = true
 
 [[require]]
 name = "metalean"
@@ -18,22 +17,24 @@ path = "../metalean"
 
 [[require]]
 name = "aeneas"
-path = ".lake/aeneas"
+git = "https://github.com/zksecurity/aeneas-pp"
+rev = "9197b3f6554f9e376013ce15a65cf3917d6ff401"
+subDir = "backends/lean"
 
 [[require]]
 name = "mathlib"
 git = "https://github.com/leanprover-community/mathlib4"
-rev = "v4.36.0-rc2"
+rev = "v4.36.0"
 
 [[lean_lib]]
 name = "KernelModel"
 srcDir = "models"
-leanOptions = { autoImplicit = false, weak.linter.mathlibStandardSet = false }
+leanOptions = { autoImplicit = false }
 
 [[lean_lib]]
 name = "Kernel"
 srcDir = "generated"
-leanOptions = { autoImplicit = true, weak.linter.mathlibStandardSet = false, weak.linter.style.nameCheck = false }
+leanOptions = { autoImplicit = true }
 
 [[lean_lib]]
 name = "SessionTheory"
@@ -48,16 +49,12 @@ name = "ModuleTheory"
 srcDir = "theory"
 
 [[lean_lib]]
-name = "ImageTheory"
-srcDir = "theory"
-
-[[lean_lib]]
 name = "LeapRefinement"
 srcDir = "src"
 
 [[lean_lib]]
-name = "Probe"
-srcDir = "probe"
+name = "TransferProofs"
+srcDir = "src"
 
 [[lean_lib]]
 name = "Layered"

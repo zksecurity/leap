@@ -9,8 +9,7 @@ public import LeapRefinement.Image.PageCache
 
 For an input `from_image` returned over a loaded image, `lookupDeclInMap` on its declarations is
 the reading's `mappedBase` at every key (`decls_lookup`), under the page cache's two premises for
-the declaration cache. With the load this is the catalogue equation of the returned input
-(`mapped_at_return`): its declarations are the image's base with no local updates.
+the declaration cache.
 -/
 
 @[expose] public section
@@ -83,13 +82,13 @@ theorem decls_lookup (w64 : System.Platform.numBits = 64) {all : Slice U8} {d : 
     observe (lookupDeclInMap input.env.decls k) = mappedBase (bytesOf all) d k := by
   obtain ⟨n, pages, b, di, hn, hp, hb, hdi, hm⟩ := from_image_decl_pages h
   have hL' := hL
-  obtain ⟨mapped, f, hobs, hd, himg⟩ := hL'
-  obtain ⟨n', hn', hnv⟩ := spec_eq_ok (records_spec mapped all hobs hd himg Kernel.flat.DECLS
+  obtain ⟨mapped, f, hread, hd, himg⟩ := hL'
+  obtain ⟨n', hn', hnv⟩ := spec_eq_ok (records_spec mapped all hread hd himg Kernel.flat.DECLS
     (by rw [DECLS_val]; decide) (by rw [DECLS_val]; decide))
   rw [hn] at hn'
   cases Result.ok_injective hn'
   rw [DECLS_val] at hnv
-  obtain ⟨di', hdi', hspec⟩ := spec_eq_ok (denseIndex_spec mapped all hobs hd himg)
+  obtain ⟨di', hdi', hspec⟩ := spec_eq_ok (denseIndex_spec mapped all hread hd himg)
   rw [hdi] at hdi'
   cases Result.ok_injective hdi'
   obtain ⟨ws, hws, hwsl, hwsv⟩ := spec_eq_ok hspec
@@ -221,43 +220,12 @@ theorem decls_lookup (w64 : System.Platform.numBits = 64) {all : Slice U8} {d : 
   simp only at hkey hdv
   subst hdv
   simp only [Std.bind_ok, core.option.Option.expect, ofOption, uncurry_apply_pair,
-    core.borrow.Borrow.Blanket.borrow, core.cmp.impls.PartialEqShared.eq]
+    core.borrow.Borrow.Blanket.borrow', core.cmp.impls.PartialEqShared.eq]
   by_cases hkk : k' = k.val
   · have hk : key = k := UScalar.eq_of_val_eq (by rw [hkey, hkk])
     rw [ite_eq_left hkk, ite_eq_left (by simp [core.cmp.impls.PartialEqU32.eq, hk]), observe_ok]
     simp only [hdk]
   · have hk : key ≠ k := fun h => hkk (by rw [← hkey, h])
     rw [ite_eq_right hkk, ite_eq_right (by simp [core.cmp.impls.PartialEqU32.eq, hk]), observe_ok]
-
-/-- An image `from_mapped` returned over an observed backing is loaded with the reading's
-directory of that backing. -/
-theorem loaded_of_from_mapped (w64 : System.Platform.numBits = 64) {mapped : _root_.flat.mapped.Mapped}
-    {source : U64 × U64} {all : Slice U8} (hobs : Kernel.flat.observe mapped = Result.ok (all, true))
-    {fp : U64} (hfp : _root_.flat.fingerprint = Result.ok fp) {img : alloc.sync.Arc Kernel.flat.Image}
-    (h : Kernel.flat.Image.from_mapped mapped source = Result.ok (.Ok img)) :
-    ∃ d, loadDirectory (formatOf source fp) (bytesOf all) = .ok d ∧ Loaded all d img := by
-  obtain ⟨r, hr, himg⟩ := spec_eq_ok (from_mapped_spec mapped source all hobs hfp w64)
-  rw [h] at hr
-  cases Result.ok_injective hr
-  rcases hl : loadDirectory (formatOf source fp) (bytesOf all) with e | d
-  · rw [hl] at himg; exact himg.elim
-  · rw [hl] at himg
-    exact ⟨d, rfl, mapped, formatOf source fp, hobs, hl, himg⟩
-
-/-- The catalogue of the input a load and thaw return: the loaded image's base with no local
-updates, under the page cache's premises for its declaration cache. -/
-theorem mapped_at_return (w64 : System.Platform.numBits = 64) {mapped : _root_.flat.mapped.Mapped}
-    {source : U64 × U64} {all : Slice U8} (hobs : Kernel.flat.observe mapped = Result.ok (all, true))
-    {fp : U64} (hfp : _root_.flat.fingerprint = Result.ok fp) {img : alloc.sync.Arc Kernel.flat.Image}
-    (hload : Kernel.flat.Image.from_mapped mapped source = Result.ok (.Ok img))
-    {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {input : Kernel.parse.Input}
-    (hthaw : Kernel.snapshot.thaw.from_image img threads = Result.ok (.Ok input))
-    (hpages : ∀ n pages, Kernel.flat.Image.records img Kernel.flat.DECLS = Result.ok n →
-      PagesReturn DeclInst img n pages ∧ PagesHostReads DeclInst img n pages) :
-    ∃ d, loadDirectory (formatOf source fp) (bytesOf all) = .ok d ∧
-      CatalogueEqAt input (.mapped (bytesOf all) d List.nil) := by
-  obtain ⟨d, hd, hL⟩ := loaded_of_from_mapped w64 hobs hfp hload
-  exact ⟨d, hd, trivial, fun k => decls_lookup w64 hL hthaw hpages k⟩
 
 end Leap.Image

@@ -42,31 +42,14 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
-open Leap.EndStatement (LocalTele ExprDenotes arenaCell)
+open Leap.EndStatement (LocalContext ExprDenotes arenaCell)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
 
 namespace Layered.Check
+open Leap.SessionTheory (CtxEquiv SubstEquiv)
 
 /-! ### 1. Open-Context `Replays` & `WhnfCert` → `Metalean` Soundness -/
-
-/-- The frame `{ Δ with locals := T Δ.context }` is always a current `OFrame` of `Δ` under `T`. -/
-theorem oframe_of_localTable (T : LocalTable) (Δ : Ctx) :
-    OFrame T Δ (.dependent Δ.context) { Δ with locals := T Δ.context } :=
-  ⟨fun _ => rfl, rfl, rfl, rfl, rfl, rfl⟩
-
-/-- Any `Replays W T Δ f` yields a concrete `Derives` in the current-locals frame
-`{ Δ with locals := T Δ.context }`. -/
-theorem Replays.derives_current {W : World} {T : LocalTable} {Δ : Ctx} {f : Form}
-    (h : Replays W T Δ f) : Derives W { Δ with locals := T Δ.context } f :=
-  h _ (oframe_of_localTable T Δ)
-
-/-- Any `ConvReplays W T Δ a b` yields `Derives` in either direction in `{ Δ with locals := T Δ.context }`. -/
-theorem ConvReplays.derives_current {W : World} {T : LocalTable} {Δ : Ctx} {a b : CVal}
-    (h : ConvReplays W T Δ a b) :
-    Derives W { Δ with locals := T Δ.context } (.conv a b) ∨
-    Derives W { Δ with locals := T Δ.context } (.conv b a) :=
-  h _ (oframe_of_localTable T Δ)
 
 /-- When `e` has no loose bound variables below `k`, `CEnv.empty` satisfies `CEnvRepOn` at any
 well-typed substitution `sub : Subst L.ζ L.ps.length k n`. -/
@@ -103,7 +86,7 @@ theorem replays_infer_sort_sound {W : World} {g : GenContextC} {T : LocalTable}
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L.ζ L.ps.length k n)
     (hΓ : L.E[Γ] ⊢ ok)
     (hCtxEq : CtxEquiv L.E Ξ.toCtx Γ)
@@ -160,7 +143,7 @@ theorem checker_defeq_sound {W : World} {g : GenContextC} {T : LocalTable}
     (hL : WorldAgreesC W g (OpenPairNames W { Δ with locals := T Δ.context } a b) L)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L.ζ L.ps.length k n)
     (a' b' : Expr L.ζ L.ps.length k) (Ta Tb : Expr L.ζ L.ps.length n)
     (hΓ : L.E[Γ] ⊢ ok)
@@ -254,7 +237,7 @@ theorem whnfCert_sound {W : World} {g : GenContextC} {T : LocalTable}
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L.ζ L.ps.length k n)
     (hΓ : L.E[Γ] ⊢ ok)
     (hCtxEq : CtxEquiv L.E Ξ.toCtx Γ)
@@ -300,7 +283,7 @@ theorem whnf_or_cert_sound {W : World} {g : GenContextC} {T : LocalTable}
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L.ζ L.ps.length k n)
     (lve : Level L.ps.length) (e' : Expr L.ζ L.ps.length k)
     (hΓ : L.E[Γ] ⊢ ok)
@@ -355,7 +338,7 @@ theorem stage1_rekind_infer_sort_sound {W : World} {S_new : U32 → Bool}
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L.ζ L.ps.length k n)
     (hΓ : L.E[Γ] ⊢ ok)
     (hCtxEq : CtxEquiv L.E Ξ.toCtx Γ)
@@ -379,224 +362,12 @@ theorem stage1_rekind_infer_sort_sound {W : World} {S_new : U32 → Bool}
     huns L hL hLps hLu d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hSubTy hβ hLoc hFree
     (fun i hi => avoids_rekind_iff.mpr (hav i hi))
 
-/-- **Stage-1 B2-2 `Checker::defeq` soundness:** lifts Stage-1 evaluation and conversion certificates
-through `rekindWorld S_new W` directly into `Metalean` definitional equality in `L`. -/
-theorem stage1_rekind_defeq_sound {W : World} {S_new : U32 → Bool}
-    (hS1 : Stage1World W S_new) {g : GenContextC} {T : LocalTable}
-    {Δ : Ctx} {a b : U32} {va vb : CVal}
-    (hkm : GenKnownMatch (rekindWorld S_new W) g)
-    (hEvA : Replays W T Δ (.eval CEnv.empty a va))
-    (hEvB : Replays W T Δ (.eval CEnv.empty b vb))
-    (hConv : ConvReplays W T Δ va vb)
-    (L : LogicalWorld)
-    (hL : WorldAgreesC (rekindWorld S_new W) g
-      (OpenPairNames (rekindWorld S_new W)
-        { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context } a b) L)
-    (d : Nat) {n k : Nat}
-    (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
-    (sub : Subst L.ζ L.ps.length k n)
-    (a' b' : Expr L.ζ L.ps.length k) (Ta Tb : Expr L.ζ L.ps.length n)
-    (hΓ : L.E[Γ] ⊢ ok)
-    (hSubTy : Metalean.Checker.Value.EnvTyped L.E Γ sub)
-    (hβ : RigidDomBelow ρ.rigid d)
-    (hLoc : LocalsPartialOK (rekindWorld S_new W) L Γ ρ (retagLocalTable S_new T Δ.context))
-    (hFree : FreeMapSound ρ.loc φ sub)
-    (havA : ∀ i, i < k → Avoids W a i)
-    (havB : ∀ i, i < k → Avoids W b i)
-    (hdenA : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ a a')
-    (hptA : ExprProjTeleOK L.E L.B L.nodes a a')
-    (hdenB : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ b b')
-    (hptB : ExprProjTeleOK L.E L.B L.nodes b b')
-    (htyA : L.E[Γ] ⊢ a'.subst sub : Ta)
-    (htyB : L.E[Γ] ⊢ b'.subst sub : Tb) :
-    (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Ta) ∧
-    (L.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Tb) :=
-  checker_defeq_sound hkm
-    (replays_eval_rekind_stage1 hS1 hEvA)
-    (replays_eval_rekind_stage1 hS1 hEvB)
-    (convReplays_rekind_stage1 hS1 hConv)
-    L hL d Γ ρ Ξ φ sub a' b' Ta Tb hΓ hSubTy hβ hLoc hFree
-    (fun i hi => avoids_rekind_iff.mpr (havA i hi))
-    (fun i hi => avoids_rekind_iff.mpr (havB i hi))
-    hdenA hptA hdenB hptB htyA htyB
 
-/-- **Stage-1 B2-2 `WhnfCert` soundness:** lifts a Stage-1 `WhnfCert` through `rekindWorld S_new W`
-into `Metalean` `TypeEq` in `L`. -/
-theorem stage1_rekind_whnfCert_sound {W : World} {S_new : U32 → Bool}
-    (hS1 : Stage1World W S_new) {g : GenContextC} {T : LocalTable}
-    {Δ : Ctx} {e w : U32}
-    (hkm : GenKnownMatch (rekindWorld S_new W) g)
-    (hcert : WhnfCert W T Δ e w)
-    (huns : Δ.unsafe_ = false)
-    (L : LogicalWorld)
-    (hL : WorldAgreesC (rekindWorld S_new W) g
-      (OpenPairNames (rekindWorld S_new W)
-        { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context } e w) L)
-    (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
-    (d : Nat) {n k : Nat}
-    (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
-    (sub : Subst L.ζ L.ps.length k n)
-    (hΓ : L.E[Γ] ⊢ ok)
-    (hCtxEq : CtxEquiv L.E Ξ.toCtx Γ)
-    (hSubEq : SubstEquiv L.E Γ sub Ξ.letSubst)
-    (hSubTy : Metalean.Checker.Value.EnvTyped L.E Γ sub)
-    (hβ : RigidDomBelow ρ.rigid d)
-    (hLoc : LocalsOK (rekindWorld S_new W) L Γ ρ (retagLocalTable S_new T Δ.context))
-    (hFree : FreeMapAgrees ρ.loc φ sub)
-    (havE : ∀ i, i < k → Avoids W e i)
-    (havW : ∀ i, i < k → Avoids W w i) :
-    ∃ (lve lvw : Level L.ps.length) (e' w' : Expr L.ζ L.ps.length k),
-      ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e' ∧
-      ExprProjTeleOK L.E L.B L.nodes e e' ∧
-      ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ w w' ∧
-      ExprProjTeleOK L.E L.B L.nodes w w' ∧
-      (L.E[Γ] ⊢ e'.subst sub : .sort lve) ∧
-      (L.E[Γ] ⊢ w'.subst sub : .sort lvw) ∧
-      (L.E[Γ] ⊢ e'.subst sub ≡ w'.subst sub typ) :=
-  whnfCert_sound hkm (whnfCert_rekind_stage1 hS1 hcert) huns L hL hLps hLu
-    d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hSubTy hβ hLoc hFree
-    (fun i hi => avoids_rekind_iff.mpr (havE i hi))
-    (fun i hi => avoids_rekind_iff.mpr (havW i hi))
 
-/-- `OpenTermNames` is invariant under Stage-1 B2-2 re-kinding (`rekindWorld`/`retagCtx`/`retagLocalTable`). -/
-theorem openTermNames_rekind_iff (W : World) (S_new : U32 → Bool) (T : LocalTable) (Δ : Ctx)
-    (e c : U32) :
-    OpenTermNames (rekindWorld S_new W)
-      { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context } e c ↔
-    OpenTermNames W { Δ with locals := T Δ.context } e c := by
-  have hctx : { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context } =
-      retagCtx S_new { Δ with locals := T Δ.context } := rfl
-  rw [OpenTermNames, OpenTermNames, hctx]
-  exact or_congr (retagCtx_names_iff W.node S_new { Δ with locals := T Δ.context } c) Iff.rfl
 
-/-- `OpenPairNames` is invariant under Stage-1 B2-2 re-kinding (`rekindWorld`/`retagCtx`/`retagLocalTable`). -/
-theorem openPairNames_rekind_iff (W : World) (S_new : U32 → Bool) (T : LocalTable) (Δ : Ctx)
-    (e w c : U32) :
-    OpenPairNames (rekindWorld S_new W)
-      { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context } e w c ↔
-    OpenPairNames W { Δ with locals := T Δ.context } e w c := by
-  have hctx : { retagCtx S_new Δ with locals := retagLocalTable S_new T Δ.context } =
-      retagCtx S_new { Δ with locals := T Δ.context } := rfl
-  rw [OpenPairNames, OpenPairNames, hctx]
-  exact or_congr (retagCtx_names_iff W.node S_new { Δ with locals := T Δ.context } c) Iff.rfl
 
-/-- **Stage-1 B3-Opt1 `infer_sort` soundness in `E₀`:** strengthens a clean Stage-1 `infer_sort`
-certificate from `(W, T)` to predecessor world `(W₀, T₀)` (dropping both `S_new` and earlier
-recursive fields) and evaluates directly in the predecessor logical world `L₀`. -/
-theorem stage1_strengthen_infer_sort_sound {W₀ W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
-    (hSub : WorldSubClosed W₀ W S_new) (hKnown : KnownClean W₀ S_new)
-    {g : GenContextC} {T₀ T : LocalTable} {Δ : Ctx} {e : U32} {τ : CVal} {u : Lvl}
-    (hT : LocalTableSubClosed W₀ S_new F_ok Δ.context T₀ T)
-    (he : CleanTerm W₀ S_new F_ok e)
-    (hkm : GenKnownMatch W₀ g)
-    (hInf : Replays W T Δ (.infer .full CEnv.empty e τ))
-    (hWh : Replays W T Δ (.whnf τ (.sort u)))
-    (huns : Δ.unsafe_ = false)
-    (L₀ : LogicalWorld)
-    (hL₀ : WorldAgreesC W₀ g (OpenTermNames W₀ { Δ with locals := T₀ Δ.context } e) L₀)
-    (hLps : L₀.ps = Δ.params) (hLu : L₀.unsafe_ = false)
-    (d : Nat) {n k : Nat}
-    (Γ : Metalean.Ctx L₀.ζ L₀.ps.length 0 n) (ρ : VarMap L₀.ζ L₀.ps.length n)
-    (Ξ : LocalTele L₀.ζ L₀.ps.length k n) (φ : U32 → Option (Var k))
-    (sub : Subst L₀.ζ L₀.ps.length k n)
-    (hΓ : L₀.E[Γ] ⊢ ok)
-    (hCtxEq : CtxEquiv L₀.E Ξ.toCtx Γ)
-    (hSubEq : SubstEquiv L₀.E Γ sub Ξ.letSubst)
-    (hSubTy : Metalean.Checker.Value.EnvTyped L₀.E Γ sub)
-    (hβ : RigidDomBelow ρ.rigid d)
-    (hLoc : LocalsOK W₀ L₀ Γ ρ (T₀ Δ.context))
-    (hFree : FreeMapAgrees ρ.loc φ sub)
-    (hav : ∀ i, i < k → Avoids W₀ e i) :
-    ∃ (lv : Level L₀.ps.length) (e' : Expr L₀.ζ L₀.ps.length k),
-      LvlDenotes L₀.ps u lv ∧
-      ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels L₀.ps L₀.hnodup Ξ φ e e' ∧
-      ExprProjTeleOK L₀.E L₀.B L₀.nodes e e' ∧
-      (L₀.E[Γ] ⊢ e'.subst sub : .sort lv) ∧
-      (∀ e₂ : Expr L₀.ζ L₀.ps.length k,
-        ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels L₀.ps L₀.hnodup Ξ φ e e₂ →
-        L₀.E[Γ] ⊢ e'.subst sub ≡ e₂.subst sub : .sort lv) := by
-  obtain ⟨cτ, hInf'⟩ := replays_strengthen_stage1 hSub hKnown hT hInf ⟨cleanEnvFor_empty _ _ _ _, he⟩
-  obtain ⟨_, hWh'⟩ := replays_strengthen_stage1 hSub hKnown hT hWh cτ
-  exact replays_infer_sort_sound hkm hInf' hWh' huns L₀ hL₀ hLps hLu
-    d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hSubTy hβ hLoc hFree hav
 
-/-- **Stage-1 B3-Opt1 `Checker::defeq` soundness in `E₀`:** strengthens clean Stage-1 evaluation
-and conversion certificates to `(W₀, T₀)` and evaluates directly in `L₀`. -/
-theorem stage1_strengthen_defeq_sound {W₀ W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
-    (hSub : WorldSubClosed W₀ W S_new) (hKnown : KnownClean W₀ S_new)
-    {g : GenContextC} {T₀ T : LocalTable} {Δ : Ctx} {a b : U32} {va vb : CVal}
-    (hT : LocalTableSubClosed W₀ S_new F_ok Δ.context T₀ T)
-    (ha : CleanTerm W₀ S_new F_ok a) (hb : CleanTerm W₀ S_new F_ok b)
-    (hkm : GenKnownMatch W₀ g)
-    (hEvA : Replays W T Δ (.eval CEnv.empty a va))
-    (hEvB : Replays W T Δ (.eval CEnv.empty b vb))
-    (hConv : ConvReplays W T Δ va vb)
-    (L₀ : LogicalWorld)
-    (hL₀ : WorldAgreesC W₀ g (OpenPairNames W₀ { Δ with locals := T₀ Δ.context } a b) L₀)
-    (d : Nat) {n k : Nat}
-    (Γ : Metalean.Ctx L₀.ζ L₀.ps.length 0 n) (ρ : VarMap L₀.ζ L₀.ps.length n)
-    (Ξ : LocalTele L₀.ζ L₀.ps.length k n) (φ : U32 → Option (Var k))
-    (sub : Subst L₀.ζ L₀.ps.length k n)
-    (a' b' : Expr L₀.ζ L₀.ps.length k) (Ta Tb : Expr L₀.ζ L₀.ps.length n)
-    (hΓ : L₀.E[Γ] ⊢ ok)
-    (hSubTy : Metalean.Checker.Value.EnvTyped L₀.E Γ sub)
-    (hβ : RigidDomBelow ρ.rigid d)
-    (hLoc : LocalsPartialOK W₀ L₀ Γ ρ (T₀ Δ.context))
-    (hFree : FreeMapSound ρ.loc φ sub)
-    (havA : ∀ i, i < k → Avoids W₀ a i)
-    (havB : ∀ i, i < k → Avoids W₀ b i)
-    (hdenA : ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels L₀.ps L₀.hnodup Ξ φ a a')
-    (hptA : ExprProjTeleOK L₀.E L₀.B L₀.nodes a a')
-    (hdenB : ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels L₀.ps L₀.hnodup Ξ φ b b')
-    (hptB : ExprProjTeleOK L₀.E L₀.B L₀.nodes b b')
-    (htyA : L₀.E[Γ] ⊢ a'.subst sub : Ta)
-    (htyB : L₀.E[Γ] ⊢ b'.subst sub : Tb) :
-    (L₀.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Ta) ∧
-    (L₀.E[Γ] ⊢ a'.subst sub ≡ b'.subst sub : Tb) := by
-  obtain ⟨ca, hEvA'⟩ := replays_strengthen_stage1 hSub hKnown hT hEvA ⟨cleanEnvFor_empty _ _ _ _, ha⟩
-  obtain ⟨cb, hEvB'⟩ := replays_strengthen_stage1 hSub hKnown hT hEvB ⟨cleanEnvFor_empty _ _ _ _, hb⟩
-  exact checker_defeq_sound hkm hEvA' hEvB'
-    (convReplays_strengthen_stage1 hSub hKnown hT hConv ca cb)
-    L₀ hL₀ d Γ ρ Ξ φ sub a' b' Ta Tb hΓ hSubTy hβ hLoc hFree havA havB hdenA hptA hdenB hptB htyA htyB
 
-/-- **Stage-1 B3-Opt1 `WhnfCert` soundness in `E₀`:** strengthens a clean Stage-1 `WhnfCert` to
-`(W₀, T₀)` and yields `L₀.E[Γ] ⊢ e'.subst sub ≡ w'.subst sub typ` directly in `E₀`. -/
-theorem stage1_strengthen_whnfCert_sound {W₀ W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
-    (hSub : WorldSubClosed W₀ W S_new) (hKnown : KnownClean W₀ S_new)
-    {g : GenContextC} {T₀ T : LocalTable} {Δ : Ctx} {e w : U32}
-    (hT : LocalTableSubClosed W₀ S_new F_ok Δ.context T₀ T)
-    (he : CleanTerm W₀ S_new F_ok e) (hw : CleanTerm W₀ S_new F_ok w)
-    (hkm : GenKnownMatch W₀ g)
-    (hcert : WhnfCert W T Δ e w)
-    (huns : Δ.unsafe_ = false)
-    (L₀ : LogicalWorld)
-    (hL₀ : WorldAgreesC W₀ g (OpenPairNames W₀ { Δ with locals := T₀ Δ.context } e w) L₀)
-    (hLps : L₀.ps = Δ.params) (hLu : L₀.unsafe_ = false)
-    (d : Nat) {n k : Nat}
-    (Γ : Metalean.Ctx L₀.ζ L₀.ps.length 0 n) (ρ : VarMap L₀.ζ L₀.ps.length n)
-    (Ξ : LocalTele L₀.ζ L₀.ps.length k n) (φ : U32 → Option (Var k))
-    (sub : Subst L₀.ζ L₀.ps.length k n)
-    (hΓ : L₀.E[Γ] ⊢ ok)
-    (hCtxEq : CtxEquiv L₀.E Ξ.toCtx Γ)
-    (hSubEq : SubstEquiv L₀.E Γ sub Ξ.letSubst)
-    (hSubTy : Metalean.Checker.Value.EnvTyped L₀.E Γ sub)
-    (hβ : RigidDomBelow ρ.rigid d)
-    (hLoc : LocalsOK W₀ L₀ Γ ρ (T₀ Δ.context))
-    (hFree : FreeMapAgrees ρ.loc φ sub)
-    (havE : ∀ i, i < k → Avoids W₀ e i)
-    (havW : ∀ i, i < k → Avoids W₀ w i) :
-    ∃ (lve lvw : Level L₀.ps.length) (e' w' : Expr L₀.ζ L₀.ps.length k),
-      ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels L₀.ps L₀.hnodup Ξ φ e e' ∧
-      ExprProjTeleOK L₀.E L₀.B L₀.nodes e e' ∧
-      ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels L₀.ps L₀.hnodup Ξ φ w w' ∧
-      ExprProjTeleOK L₀.E L₀.B L₀.nodes w w' ∧
-      (L₀.E[Γ] ⊢ e'.subst sub : .sort lve) ∧
-      (L₀.E[Γ] ⊢ w'.subst sub : .sort lvw) ∧
-      (L₀.E[Γ] ⊢ e'.subst sub ≡ w'.subst sub typ) :=
-  whnfCert_sound hkm (whnfCert_strengthen_stage1 hSub hKnown hT hcert he hw) huns L₀ hL₀ hLps hLu
-    d Γ ρ Ξ φ sub hΓ hCtxEq hSubEq hSubTy hβ hLoc hFree havE havW
 
 /-- **Stage-1 B3-Opt1 open-`σ` term inference soundness in `E₀` (`N1`):** strengthens a Stage-1
 open-`σ` inference derivation `Derives W Δ (.infer .full σ e τ)` (where `σ` may contain arbitrary
@@ -617,7 +388,7 @@ theorem stage1_strengthen_infer_full_sound {W₀ W : World} {S_new : U32 → Boo
     (hLps : L₀.ps = Δ₀.params) (hLu : L₀.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L₀.ζ L₀.ps.length 0 n) (ρ : VarMap L₀.ζ L₀.ps.length n)
-    (Ξ : LocalTele L₀.ζ L₀.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L₀.ζ L₀.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L₀.ζ L₀.ps.length k n)
     (hΓ : L₀.E[Γ] ⊢ ok)
     (hCtxEq : CtxEquiv L₀.E Ξ.toCtx Γ)
@@ -670,7 +441,7 @@ theorem stage1_strengthen_infer_term_sound {W₀ W : World} {S_new : U32 → Boo
     (hLps : L₀.ps = Δ₀.params) (hLu : L₀.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L₀.ζ L₀.ps.length 0 n) (ρ : VarMap L₀.ζ L₀.ps.length n)
-    (Ξ : LocalTele L₀.ζ L₀.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L₀.ζ L₀.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L₀.ζ L₀.ps.length k n)
     (D' : Expr L₀.ζ L₀.ps.length n) (uD : Level L₀.ps.length)
     (hΓ : L₀.E[Γ] ⊢ ok)
@@ -1017,7 +788,7 @@ theorem famAxTarget_whnfCert_to_typeEqNoRec {ζ₀ : Sigs} {ι : IndSig}
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L.ζ L.ps.length k n)
     (hΓ : L.E[Γ] ⊢ ok)
     (hCtxEq : CtxEquiv L.E Ξ.toCtx Γ)
@@ -1061,7 +832,7 @@ theorem famAx_whnfCert_to_typeEqNoRec {ζ₀ : Sigs} {ι : IndSig}
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L.ζ L.ps.length k n)
     (hΓ : L.E[Γ] ⊢ ok)
     (hCtxEq : CtxEquiv L.E Ξ.toCtx Γ)
@@ -1101,7 +872,7 @@ theorem stage1_rekind_whnfCert_to_typeEqNoRec {ζ₀ : Sigs} {ι : IndSig}
     (hLps : L.ps = Δ.params) (hLu : L.unsafe_ = false)
     (d : Nat) {n k : Nat}
     (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
-    (Ξ : LocalTele L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
+    (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n) (φ : U32 → Option (Var k))
     (sub : Subst L.ζ L.ps.length k n)
     (hΓ : L.E[Γ] ⊢ ok)
     (hCtxEq : CtxEquiv L.E Ξ.toCtx Γ)
@@ -1416,34 +1187,5 @@ theorem admitted_auxIota_sound {ζ₀ : Sigs} {ι : IndSig} {E₀ : Env ζ₀} {
     (hB.auxIotaLhs_hasType a c hallow hΓ hps hms hmins hfds hrecFds)
     (hB.auxIotaRhs_hasType a c hallow hΓ hps hms hmins hfds hrecFds)
 
-#print axioms replays_infer_sort_sound
-#print axioms checker_defeq_sound
-#print axioms whnfCert_sound
-#print axioms whnf_or_cert_sound
-#print axioms stage1_rekind_infer_sort_sound
-#print axioms stage1_rekind_defeq_sound
-#print axioms stage1_rekind_whnfCert_sound
-#print axioms openTermNames_rekind_iff
-#print axioms openPairNames_rekind_iff
-#print axioms stage1_strengthen_infer_sort_sound
-#print axioms stage1_strengthen_defeq_sound
-#print axioms stage1_strengthen_whnfCert_sound
-#print axioms stage1_strengthen_infer_full_sound
-#print axioms stage1_strengthen_infer_term_sound
-#print axioms inductiveBlockWF_of_famAx
-#print axioms inductiveBlockWF_ordinary
-#print axioms envWF_snoc_inductive_of_famAx
-#print axioms famAxTarget_whnfCert_to_typeEqNoRec
-#print axioms famAx_whnfCert_to_typeEqNoRec
-#print axioms stage1_rekind_whnfCert_to_typeEqNoRec
-#print axioms subsingleton_of_checks
-#print axioms isStructure_of_checks
-#print axioms model_extend_inductive
-#print axioms admitted_ind_hasType
-#print axioms admitted_canonCtor_hasType
-#print axioms admitted_ctor_hasType
-#print axioms admitted_recr_hasType
-#print axioms admitted_iota_sound
-#print axioms admitted_auxIota_sound
 
 end Layered.Check

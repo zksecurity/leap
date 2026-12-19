@@ -7,7 +7,7 @@ import Layered.Check.EnvInsert
 
 `inductive::reserve_names` (`inductive.rs:726-748`) walks the names of a block's types,
 constructors and supplied recursors, refusing any that the environment has taken or that occurs
-twice (ideas/inductive-admission.md §1). An accepted walk returns the set of exactly those names,
+twice (lab/ideas/kernel-soundness/inductive-admission.md §1). An accepted walk returns the set of exactly those names,
 each fresh and none repeated.
 -/
 
@@ -152,10 +152,10 @@ theorem reserve_names_sound {inp : parse.Input} {inds : Slice inductive.Ind} {ct
     simp only [std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default,
       std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default] at hu0
     unwind hu0
-    all_goals (cases Result.ok_injective hu0; simp [SetMem, KernelModel.FiniteMap.empty])
+    cases Result.ok_injective hu0; simp [SetMem, KernelModel.FiniteMap.empty]
   simp only [core.slice.Slice.iter, core.iter.traits.iterator.Iterator.map.default,
     core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.chain,
-    core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.chain,
+    core.iter.adapters.chain.Chain.Insts.CoreIterTraitsIteratorIterator.chain',
     core.iter.traits.collect.IntoIterator.Blanket.into_iter,
     bind_ok] at h
   obtain ⟨sres, hloop, h⟩ := bind_eq_ok h
@@ -275,21 +275,21 @@ theorem check_ind_metadata_sound {inds : Slice inductive.Ind} {np : Usize} {ps n
         dsimp only at h
         split at h
         · unwind h
-          all_goals (cases Result.ok_injective h; cases hr)
+          cases Result.ok_injective h; cases hr
         rename_i hun
         split at h
         · unwind h
-          all_goals (cases Result.ok_injective h; cases hr)
+          cases Result.ok_injective h; cases hr
         rename_i hnp
         obtain ⟨b, hb, h⟩ := bind_eq_ok h
         split at h
         · unwind h
-          all_goals (cases Result.ok_injective h; cases hr)
+          cases Result.ok_injective h; cases hr
         rename_i hbf
         obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
         split at h
         · unwind h
-          all_goals (cases Result.ok_injective h; cases hr)
+          cases Result.ok_injective h; cases hr
         rename_i hb1f
         rcases List.mem_cons.mp hi with rfl | hi
         · refine ⟨by simpa using hun, UScalar.eq_of_val_eq (by simpa using hnp), ?_, ?_⟩
@@ -302,8 +302,5 @@ theorem check_ind_metadata_sound {inds : Slice inductive.Ind} {np : Usize} {ps n
   intro i hi
   exact loop _ _ h rfl i (by simpa [sliceRest] using hi)
 
-#print axioms reserve_names_sound
-#print axioms check_recursor_names_sound
-#print axioms check_ind_metadata_sound
 
 end Layered.Check

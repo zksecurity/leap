@@ -5,19 +5,29 @@ frames of the methods it calls. -/
 
 set_option autoImplicit false
 set_option maxErrors 2000
-set_option linter.unusedVariables false
 
 open Aeneas Aeneas.Std Result Kernel Leap.EndStatement Leap.Refinement.Fixpoint
 open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Layered.Nbe.Physical
 
 namespace Layered.Check.VF
 
+begin_verifier_frame bits_function_schemas 12 :
+  ∀ {rows Δ} {self out : native.Verifier} {b : native.Bits} {function : Std.U32}
+    {values : Array Bool 4#usize} {res : Option Unit},
+    VS rows Δ self → native.Verifier.bits_function_schemas self b function values = Result.ok (res, out) →
+    HoldsRefusalFrame rows → Live self function → Step self out ∧ (res = some () → VS rows Δ out) =>
+  intro rows Δ self out b function values res hv call _ _
+  vstart native.Verifier.bits_function_schemas
+
+split_verifier_frame bits_function_schemas 8
+
+split_verifier_frame bits_function_schemas 12
+
 theorem bits_function_schemas {rows Δ} {self out : native.Verifier} {b : native.Bits} {function : Std.U32} {values : Array Bool 4#usize} {res : Option Unit}
     (hv : VS rows Δ self) (call : native.Verifier.bits_function_schemas self b function values = Result.ok (res, out))
     (hF : HoldsRefusalFrame rows := by assumption) (h_function : Live self function := by vlive) :
     Step self out ∧ (res = some () → VS rows Δ out) := by
-  vstart native.Verifier.bits_function_schemas
-  vrun
+  finish_verifier_frame bits_function_schemas
 
 theorem decides_bool {rows Δ} {self out : native.Verifier} {l : native.Logic} {eq : Std.U32} {dec_eq_bool : Std.U32} {res : Option Unit}
     (hv : VS rows Δ self) (call : native.Verifier.decides_bool self l eq dec_eq_bool = Result.ok (res, out))
@@ -26,12 +36,20 @@ theorem decides_bool {rows Δ} {self out : native.Verifier} {l : native.Logic} {
   vstart native.Verifier.decides_bool
   vrun
 
+begin_verifier_frame dite_schemas for native.Verifier.dite_schemas 12 :
+  ∀ {rows Δ} {self out : native.Verifier} {l : native.Logic} {res : Option Unit},
+    VS rows Δ self → native.Verifier.dite_schemas self l = Result.ok (res, out) →
+    HoldsRefusalFrame rows → Step self out ∧ (res = some () → VS rows Δ out)
+
+split_verifier_frame dite_schemas 8
+
+split_verifier_frame dite_schemas 12
+
 theorem dite_schemas {rows Δ} {self out : native.Verifier} {l : native.Logic} {res : Option Unit}
     (hv : VS rows Δ self) (call : native.Verifier.dite_schemas self l = Result.ok (res, out))
     (hF : HoldsRefusalFrame rows := by assumption) :
     Step self out ∧ (res = some () → VS rows Δ out) := by
-  vstart native.Verifier.dite_schemas
-  vrun
+  finish_verifier_frame dite_schemas
 
 theorem fix_common {rows Δ} {self out : native.Verifier} {c : native.Closure} {res : Option (native.Logic × native.Fuel × native.Fix)}
     (hv : VS rows Δ self) (call : native.Verifier.fix_common self c = Result.ok (res, out))

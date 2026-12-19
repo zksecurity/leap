@@ -6,7 +6,7 @@ public import Model.Inductive.FlatSupport
 public import Metalean.Builtin.Env
 
 /-!
-# Inductive block correspondence and `RowsDenote` (milestone 1c §3 / IT §11)
+# Inductive block correspondence and `RowsDenote`
 
 Assembles:
 1. Row-layout classification lemmas (`blockLayoutPos_rowNames`, `blockLayoutPos_ctorRow_at`,
@@ -30,6 +30,7 @@ open Leap.SessionTheory (SessionHead DExpr ContainerAt AuxKeyAt AuxEntryAt
   PropProjMotiveOKStable envMap_step decor_map_mapHead
   famAxSigs famAxPrefix famAxHeadOf axEnv axEnvAux axEnvPrefix axEnvPrefix_sigs
   teleTake teleAt closedTele sigsPrefix_eq)
+open Leap.SessionTheory (ctxEquiv_toRight ctxEquiv_symm)
 
 /-! ### 1. Row-layout classification helpers -/
 
@@ -54,6 +55,182 @@ private theorem list_map_flatMap_corresp {α β γ : Type _} (f : β → γ) (g 
   | [] => rfl
   | a :: l => by simp [List.flatMap_cons, list_map_flatMap_corresp f g l]
 
+/-- The first `b.types.length` rows of a layout carry the former names in declaration order. -/
+private theorem formerNames_rowNames {b : BlockDecl} {rs : List Row}
+    (hlen : b.types.length ≤ rs.length)
+    (hname : ∀ s : Fin b.types.length, ∃ r, rs[s.val]? = some r ∧ (b.types[s]).sig.name = r.name) :
+    (rs.take b.types.length).map (·.name) =
+      List.ofFn (fun s : Fin b.types.length => (b.types[s]).sig.name) := by
+  apply List.ext_getElem
+  · rw [List.length_map, List.length_take, List.length_ofFn]; omega
+  · intro i _ hi2
+    have hi : i < b.types.length := by rw [List.length_ofFn] at hi2; exact hi2
+    obtain ⟨r, hr, hn⟩ := hname ⟨i, hi⟩
+    rw [List.getElem?_eq_getElem (by omega)] at hr
+    rw [List.getElem_map, List.getElem_take, Option.some.inj hr, List.getElem_ofFn, hn]
+
+private theorem forall₂_names_rowNames : ∀ {l₁ : List (IndDecl × CtorDecl)} {l₂ : List Row},
+    List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) => ic.2.sig.name = r.name) l₁ l₂ →
+      l₂.map (·.name) = l₁.map (fun ic => ic.2.sig.name)
+  | _, _, .nil => rfl
+  | _, _, .cons h t => by rw [List.map_cons, List.map_cons, h, forall₂_names_rowNames t]
+
+private theorem ctorNamesOfFn_rowNames : ∀ (ts : List IndDecl),
+    ts.flatMap (fun i => i.ctors.map (·.sig.name)) =
+      (List.finRange ts.length).flatMap fun s =>
+        List.ofFn fun c : Fin (ts[s]).ctors.length => ((ts[s]).ctors[c]).sig.name
+  | [] => rfl
+  | t :: ts => by
+    rw [List.flatMap_cons]
+    change List.map (fun x => x.sig.name) t.ctors ++
+        List.flatMap (fun i => List.map (fun x => x.sig.name) i.ctors) ts =
+      List.flatMap (fun s : Fin (ts.length + 1) =>
+        List.ofFn fun c => ((t :: ts)[s]).ctors[c].sig.name) (List.finRange (ts.length + 1))
+    rw [List.finRange_succ, List.flatMap_cons]
+    congr 1
+    · apply List.ext_getElem
+      · simp; rfl
+      · intro i h1 h2; simp
+    · rw [List.flatMap_map]; exact ctorNamesOfFn_rowNames ts
+
+/-- The constructor rows of a layout carry the constructor names in family-major order. -/
+private theorem ctorNames_rowNames {ts : List IndDecl} {l : List Row}
+    (h : List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) => ic.2.sig.name = r.name)
+      (ts.flatMap fun i => i.ctors.map (i, ·)) l) :
+    l.map (·.name) = (List.finRange ts.length).flatMap fun s =>
+      List.ofFn fun c : Fin (ts[s]).ctors.length => ((ts[s]).ctors[c]).sig.name := by
+  rw [forall₂_names_rowNames h, ← ctorNamesOfFn_rowNames, list_map_flatMap_corresp]
+  congr 1; funext i; rw [List.map_map]; rfl
+
+private theorem generateViewsT_length_rowNames {k : Nat} (P : List (OpenBinderH GenHead))
+    (sorts : Fin k → GenSortT k) (bl rl : List ULevel) (rn : List Name) (elim : ULevel) (kf : Bool) :
+    (GenerateViewsT P sorts bl rl rn elim kf).length = k := by
+  simp only [GenerateViewsT, List.length_map, List.length_ofFn]
+
+private theorem generateViewsT_name_rowNames {k : Nat} (P : List (OpenBinderH GenHead))
+    (sorts : Fin k → GenSortT k) (bl rl : List ULevel) (rn : List Name) (elim : ULevel) (kf : Bool)
+    (i : Nat) (h : i < (GenerateViewsT P sorts bl rl rn elim kf).length) (hk : i < k) :
+    ((GenerateViewsT P sorts bl rl rn elim kf)[i]).name = (sorts ⟨i, hk⟩).recName := by
+  simp only [GenerateViewsT, List.getElem_map, List.getElem_ofFn]
+
+private theorem restoreViewsT_name_rowNames {e : Bool} {P : List (OpenBinderH GenHead)}
+    {template : GenHead → Option GenTerm} {recName ownerName ctorLabel : GenHead → Option GenHead}
+    {G pkg : List GeneratedMemberG}
+    (h : RestoreViewsT e P template recName ownerName ctorLabel G = some pkg)
+    (i : Nat) (hG : i < G.length) (hp : i < pkg.length) :
+    (pkg[i]).name = if e then (G[i]).name else (recName (G[i]).name).getD (G[i]).name := by
+  cases e
+  · simp only [RestoreViewsT, Bool.false_eq_true, ↓reduceIte] at h ⊢
+    have hmapI := (list_mapM_getElem h).2 i hG hp
+    simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hmapI
+    obtain ⟨_, _, _, _, hpmEq⟩ := hmapI
+    rw [← hpmEq]
+  · simp only [RestoreViewsT, ↓reduceIte, Option.some.injEq] at h
+    subst h
+    rfl
+
+private theorem toMemberT_name_rowNames {pm : GeneratedMemberG} {rm : GeneratedMemberT}
+    (h : pm.toMemberT? = some rm) : pm.name = GenHead.name rm.name := by
+  cases hpn : pm.name with
+  | name nm =>
+    cases hpo : pm.owner with
+    | name ow =>
+      simp only [GeneratedMemberG.toMemberT?, hpn, hpo, Bind.bind, Option.bind_eq_some_iff,
+        pure] at h
+      obtain ⟨_, _, _, _, hEqMem⟩ := h
+      rw [← Option.some.inj hEqMem]
+    | _ => simp [GeneratedMemberG.toMemberT?, hpn, hpo] at h
+  | _ => simp [GeneratedMemberG.toMemberT?, hpn] at h
+
+/-- The restored package member `i` carries the name of the `i`-th recursor row. -/
+private theorem pkgRecName_rowNames {b : BlockDecl} {syn : BlockSyn b}
+    {ctorNames : Fin syn.registry.length → List Name} {pkg : List GeneratedMemberG}
+    (h0lt : 0 < b.types.length)
+    (hrecHead : ∀ j : Fin (memberCountT b syn.registry),
+      some (syn.genSorts j).recName = recHead b syn j.val)
+    (hrestPkg : RestoreViewsT syn.registry.isEmpty syn.genP (restoreMaps b syn ctorNames).template
+      (restoreMaps b syn ctorNames).recName (restoreMaps b syn ctorNames).ownerName
+      (restoreMaps b syn ctorNames).ctorLabel
+      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg)
+    (i : Nat) (hi : i < memberCountT b syn.registry) (hp : i < pkg.length) :
+    (pkg[i]).name =
+      if hlt : i < b.types.length then .name (.str (b.types[i]).sig.name "rec")
+      else .name (.str (b.types[0]'h0lt).sig.name s!"rec_{i - b.types.length + 1}") := by
+  have hG : i < (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag).length := by
+    rw [generateViewsT_length_rowNames]; exact hi
+  rw [restoreViewsT_name_rowNames hrestPkg i hG hp, generateViewsT_name_rowNames _ _ _ _ _ _ _ i hG hi]
+  have hgsI := hrecHead ⟨i, hi⟩
+  by_cases hilt : i < b.types.length
+  · rw [recHead, dite_eq_left hilt, Option.some.injEq] at hgsI
+    rw [dite_eq_left hilt, hgsI]
+    split <;> rfl
+  · have haLt : i - b.types.length < syn.registry.length := by
+      dsimp only [memberCountT] at hi; omega
+    rw [recHead, dite_eq_right hilt, ite_eq_left haLt, Option.some.injEq] at hgsI
+    have hne : syn.registry.isEmpty = false := by
+      cases hreg : syn.registry with
+      | nil => rw [hreg] at haLt; exact absurd haLt (Nat.not_lt_zero _)
+      | cons _ _ => rfl
+    rw [dite_eq_right hilt, hgsI, hne, ite_eq_right Bool.false_ne_true]
+    change ((b.types[0]?).map fun t => GenHead.name (.str t.sig.name s!"rec_{i - b.types.length + 1}")).getD _ = _
+    rw [List.getElem?_eq_getElem h0lt]
+    rfl
+
+/-- The recursor rows of a layout carry the primary and auxiliary recursor names. -/
+private theorem recNames_rowNames {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    {ctorNames : Fin syn.registry.length → List Name} {pkg : List GeneratedMemberG}
+    (hlen : rs.length = b.types.length + totalCtorsT b + memberCountT b syn.registry)
+    (h0lt : 0 < b.types.length)
+    (hrecHead : ∀ j : Fin (memberCountT b syn.registry),
+      some (syn.genSorts j).recName = recHead b syn j.val)
+    (hrestPkg : RestoreViewsT syn.registry.isEmpty syn.genP (restoreMaps b syn ctorNames).template
+      (restoreMaps b syn ctorNames).recName (restoreMaps b syn ctorNames).ownerName
+      (restoreMaps b syn ctorNames).ctorLabel
+      (GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
+        (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag) = some pkg)
+    (htoMem : pkg.mapM GeneratedMemberG.toMemberT? = some syn.restored)
+    (hinst : ∀ j : Fin syn.restored.length, ∃ r,
+      rs[b.types.length + totalCtorsT b + j.val]? = some r ∧ r.name = (syn.restored[j]).name) :
+    (rs.drop (b.types.length + totalCtorsT b)).map (·.name) =
+      List.ofFn (fun s : Fin b.types.length => Lean.Name.str (b.types[s]).sig.name "rec") ++
+      List.ofFn fun a : Fin syn.registry.length =>
+        Lean.Name.str (b.types[0]'h0lt).sig.name s!"rec_{a.val + 1}" := by
+  have hrestLen : pkg.length = memberCountT b syn.registry := by
+    rw [← generateViewsT_length_rowNames syn.genP syn.genSorts (syn.universes.map ULevel.param)
+      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag]
+    cases hemp : syn.registry.isEmpty
+    · rw [hemp] at hrestPkg
+      simp only [RestoreViewsT, Bool.false_eq_true, ↓reduceIte] at hrestPkg
+      exact (list_mapM_getElem hrestPkg).1.symm
+    · rw [hemp] at hrestPkg
+      simp only [RestoreViewsT, ↓reduceIte, Option.some.injEq] at hrestPkg
+      rw [hrestPkg]
+  have htoMemLen : syn.restored.length = pkg.length := (list_mapM_getElem htoMem).1.symm
+  have hRlen : (rs.drop (b.types.length + totalCtorsT b)).length = memberCountT b syn.registry := by
+    rw [List.length_drop, hlen]; omega
+  apply List.ext_getElem
+  · rw [List.length_map, List.length_append, List.length_ofFn, List.length_ofFn, hRlen]
+  · intro i hi1 _
+    have hi : i < memberCountT b syn.registry := by
+      rw [List.length_map, hRlen] at hi1; exact hi1
+    have hiRest : i < syn.restored.length := by omega
+    obtain ⟨r, hr, hrName⟩ := hinst ⟨i, hiRest⟩
+    rw [List.getElem?_eq_getElem (by omega)] at hr
+    rw [List.getElem_map, List.getElem_drop, Option.some.inj hr, hrName]
+    have hnameEq := toMemberT_name_rowNames
+      ((list_mapM_getElem htoMem).2 i (by omega) hiRest)
+    rw [pkgRecName_rowNames h0lt hrecHead hrestPkg i hi (by omega)] at hnameEq
+    by_cases hilt : i < b.types.length
+    · rw [dite_eq_left hilt] at hnameEq
+      rw [List.getElem_append_left (by rw [List.length_ofFn]; exact hilt), List.getElem_ofFn]
+      exact (GenHead.name.inj hnameEq).symm
+    · rw [dite_eq_right hilt] at hnameEq
+      rw [List.getElem_append_right (by rw [List.length_ofFn]; omega), List.getElem_ofFn]
+      simp only [List.length_ofFn]
+      exact (GenHead.name.inj hnameEq).symm
+
 /-- `rs.map (·.name) = blockRowNames b syn` for any safe block satisfying `BlockLayoutPos`. -/
 theorem blockLayoutPos_rowNames {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
     (hlay : BlockLayoutPos rows₀ b syn rs) :
@@ -64,8 +241,8 @@ theorem blockLayoutPos_rowNames {rows₀ : List Row} {b : BlockDecl} {syn : Bloc
   have hctor := hlay.2.2.2.2.2.2.2.2.2.2.2.1
   have hgen : GenRestoreOK rows₀ b syn rs :=
     hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  obtain ⟨ctorNames, _, hgenSorts, _, pkg, hrestPkg, htoMem, hinst⟩ := hgen
-  -- Split `rs` into formers, ctors, recursors:
+  obtain ⟨_, _, hgenSorts, _, _, hrestPkg, htoMem, hinst⟩ := hgen
+  have h0lt : 0 < b.types.length := List.length_pos_of_ne_nil hlay.1
   have hrs_split : rs = rs.take b.types.length ++
       (rs.drop b.types.length).take (totalCtorsT b) ++
       rs.drop (b.types.length + totalCtorsT b) := by
@@ -73,154 +250,13 @@ theorem blockLayoutPos_rowNames {rows₀ : List Row} {b : BlockDecl} {syn : Bloc
     have h2 := (List.take_append_drop (totalCtorsT b) (rs.drop b.types.length)).symm
     rw [List.drop_drop] at h2
     rw [List.append_assoc, ← h2, ← h1]
-  -- 1. Formers names:
-  have hF_names : (rs.take b.types.length).map (·.name) =
-      List.ofFn (fun s : Fin b.types.length => (b.types[s]).sig.name) := by
-    apply List.ext_getElem
-    · simp only [List.length_map, List.length_take, List.length_ofFn, hlen]
-      omega
-    · intro i hi1 hi2
-      have hi : i < b.types.length := by simpa using hi2
-      obtain ⟨r, hr, hsig, _⟩ := hform ⟨i, hi⟩
-      have hget : rs[i]'(by omega) = r := by
-        rw [List.getElem?_eq_getElem (by omega)] at hr; exact Option.some.inj hr
-      simp only [List.getElem_map, List.getElem_take, List.getElem_ofFn, hget, hsig.1]
-  -- 2. Constructor names:
-  have hC_names : ((rs.drop b.types.length).take (totalCtorsT b)).map (·.name) =
-      (List.finRange b.types.length).flatMap fun s =>
-        List.ofFn fun c : Fin (b.types[s]).ctors.length => ((b.types[s]).ctors[c]).sig.name := by
-    have hmapF : ∀ {l₁ : List (IndDecl × CtorDecl)} {l₂ : List Row},
-        List.Forall₂ (fun (ic : IndDecl × CtorDecl) (r : Row) =>
-          SigEq ic.2.sig r ∧ r.kind = .ctor ic.1.sig.name b.params ic.2.fields) l₁ l₂ →
-        l₂.map (·.name) = l₁.map (fun ic => ic.2.sig.name) := by
-      intro l₁ l₂ h
-      induction h with
-      | nil => rfl
-      | cons hhd _ ih => simp [hhd.1.1, ih]
-    rw [hmapF hctor]
-    have hLHS : (b.types.flatMap fun i => i.ctors.map (i, ·)).map (fun ic => ic.2.sig.name) =
-        b.types.flatMap fun i => i.ctors.map (·.sig.name) := by
-      rw [list_map_flatMap_corresp]
-      congr 1; funext i; simp [List.map_map, Function.comp_def]
-    rw [hLHS]
-    have hofFn : ∀ (ts : List IndDecl),
-        ts.flatMap (fun i => i.ctors.map (·.sig.name)) =
-        (List.finRange ts.length).flatMap fun s =>
-          List.ofFn fun c : Fin (ts[s]).ctors.length => ((ts[s]).ctors[c]).sig.name := by
-      intro ts
-      induction ts with
-      | nil => rfl
-      | cons t ts ih =>
-        rw [List.flatMap_cons]
-        change List.map (fun x => x.sig.name) t.ctors ++
-            List.flatMap (fun i => List.map (fun x => x.sig.name) i.ctors) ts =
-          List.flatMap (fun s : Fin (ts.length + 1) =>
-            List.ofFn fun c => ((t :: ts)[s]).ctors[c].sig.name) (List.finRange (ts.length + 1))
-        rw [List.finRange_succ, List.flatMap_cons]
-        congr 1
-        · apply List.ext_getElem
-          · simp; rfl
-          · intro i h1 h2; simp
-        · rw [List.flatMap_map]; exact ih
-    exact hofFn b.types
-  -- 3. Recursor names:
-  have hR_names : (rs.drop (b.types.length + totalCtorsT b)).map (·.name) =
-      List.ofFn (fun s : Fin b.types.length => Lean.Name.str (b.types[s]).sig.name "rec") ++
-      match b.types[0]? with
-      | some t0 => List.ofFn fun a : Fin syn.registry.length =>
-          Lean.Name.str t0.sig.name s!"rec_{a.val + 1}"
-      | none => [] := by
-    have hne : b.types ≠ [] := hlay.1
-    have h0lt : 0 < b.types.length := List.length_pos_of_ne_nil hne
-    have h0some : b.types[0]? = some (b.types[0]'h0lt) := List.getElem?_eq_getElem h0lt
-    rw [h0some]
-    let G := GenerateViewsT syn.genP syn.genSorts (syn.universes.map ULevel.param)
-      (syn.recUniverses.map ULevel.param) syn.recUniverses syn.elim syn.kFlag
-    have hGlen : G.length = memberCountT b syn.registry := by simp [G, GenerateViewsT]
-    have hrestLen : pkg.length = G.length := by
-      simp only [RestoreViewsT] at hrestPkg
-      split at hrestPkg
-      · cases hrestPkg; rfl
-      · exact (list_mapM_getElem hrestPkg).1.symm
-    have htoMemLen : syn.restored.length = pkg.length := (list_mapM_getElem htoMem).1.symm
-    have hRlen : (rs.drop (b.types.length + totalCtorsT b)).length = memberCountT b syn.registry := by
-      simp only [List.length_drop, hlen]; omega
-    apply List.ext_getElem
-    · simp only [List.length_map, List.length_append, List.length_ofFn, hRlen, memberCountT]
-    · intro i hi1 hi2
-      have hi : i < memberCountT b syn.registry := by
-        simp only [List.length_map, hRlen] at hi1; exact hi1
-      have hiRest : i < syn.restored.length := by omega
-      obtain ⟨r, hr, hrName, _⟩ := hinst.2 ⟨i, hiRest⟩
-      have hrEq : (rs.drop (b.types.length + totalCtorsT b))[i]'(by omega) = r := by
-        rw [List.getElem_drop]
-        rw [List.getElem?_eq_getElem (by omega)] at hr
-        exact Option.some.inj hr
-      rw [List.getElem_map, hrEq, hrName]
-      have htoI : (pkg[i]'(by omega)).toMemberT? = some (syn.restored[i]'hiRest) :=
-        (list_mapM_getElem htoMem).2 i (by omega) hiRest
-      have hGlt : i < G.length := by rw [hGlen]; exact hi
-      have hnameEq : (pkg[i]'(by omega)).name = GenHead.name (syn.restored[i]'hiRest).name := by
-        have hpm : ∀ (pm : GeneratedMemberG) (rm : GeneratedMemberT),
-            pm.toMemberT? = some rm → pm.name = GenHead.name rm.name := by
-          intro pm rm h
-          cases hpn : pm.name with
-          | name nm =>
-            cases hpo : pm.owner with
-            | name ow =>
-              simp only [GeneratedMemberG.toMemberT?, hpn, hpo, Bind.bind, Option.bind_eq_some_iff,
-                pure] at h
-              obtain ⟨_, _, _, _, hEqMem⟩ := h
-              rw [← Option.some.inj hEqMem]
-            | _ => simp [GeneratedMemberG.toMemberT?, hpn, hpo] at h
-          | _ => simp [GeneratedMemberG.toMemberT?, hpn] at h
-        exact hpm _ _ htoI
-      have hgsI := (hgenSorts ⟨i, hi⟩).2.1
-      have hgmName : (G[i]'hGlt).name = (syn.genSorts ⟨i, hi⟩).recName := by
-        simp [G, GenerateViewsT]
-      have hrecNameEq : (pkg[i]'(by omega)).name =
-          if hlt : i < b.types.length then .name (.str (b.types[i]).sig.name "rec")
-          else .name (.str (b.types[0]'h0lt).sig.name s!"rec_{i - b.types.length + 1}") := by
-        simp only [RestoreViewsT] at hrestPkg
-        split at hrestPkg
-        · next hemp =>
-          have hpkgEq : G = pkg := Option.some.inj hrestPkg
-          have hreg0 : syn.registry.length = 0 := by
-            cases hreg : syn.registry with
-            | nil => rfl
-            | cons _ _ => simp [hreg] at hemp
-          have hilt : i < b.types.length := by
-            dsimp only [memberCountT] at hi; omega
-          simp only [hilt, ↓reduceDIte]
-          have hgetEq : (pkg[i]'(by omega)).name = (G[i]'hGlt).name := by
-            subst hpkgEq; rfl
-          rw [hgetEq, hgmName]
-          simp only [recHead, hilt, ↓reduceDIte, Option.some.injEq] at hgsI
-          exact hgsI
-        · next hne' =>
-          have hmapI := (list_mapM_getElem hrestPkg).2 i hGlt (by omega)
-          simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hmapI
-          obtain ⟨_, _, _, _, hpmEq⟩ := hmapI
-          rw [← hpmEq, hgmName]
-          by_cases hilt : i < b.types.length
-          · simp only [recHead, hilt, ↓reduceDIte, Option.some.injEq] at hgsI
-            simp only [hilt, ↓reduceDIte, hgsI, restoreMaps, Option.getD_none]
-          · have haLt : i - b.types.length < syn.registry.length := by
-              dsimp only [memberCountT] at hi; omega
-            simp only [recHead, hilt, ↓reduceDIte, haLt, ↓reduceIte, Option.some.injEq] at hgsI
-            simp only [hilt, ↓reduceDIte, hgsI, restoreMaps, h0some, Option.map_some, Option.getD_some]
-      rw [hrecNameEq] at hnameEq
-      by_cases hilt : i < b.types.length
-      · simp only [hilt, ↓reduceDIte] at hnameEq
-        rw [List.getElem_append_left (by simp [hilt]), List.getElem_ofFn]
-        exact (GenHead.name.inj hnameEq).symm
-      · simp only [hilt, ↓reduceDIte] at hnameEq
-        rw [List.getElem_append_right (by simp; omega)]
-        simp only [List.length_ofFn, List.getElem_ofFn]
-        exact (GenHead.name.inj hnameEq).symm
+  have hF := formerNames_rowNames (by omega) fun s => (hform s).imp fun _ h => ⟨h.1, h.2.1.1⟩
+  have hC := ctorNames_rowNames (hctor.imp fun _ _ h => h.1.1)
+  have hR := recNames_rowNames hlen h0lt (fun j => (hgenSorts j).2.1) hrestPkg htoMem
+    fun j => (hinst.2 j).imp fun _ h => ⟨h.1, h.2.1⟩
   conv_lhs => rw [hrs_split]
-  simp only [List.map_append, hF_names, hC_names, hR_names, blockRowNames, List.append_assoc]
-  rfl
+  rw [List.map_append, List.map_append, hF, hC, hR]
+  simp only [blockRowNames, List.getElem?_eq_getElem h0lt, List.append_assoc]
 
 /-- Extract `(s, c)` and row metadata for any constructor index `k < totalCtorsT b` in `rs`. -/
 theorem blockLayoutPos_ctorRow_at {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
@@ -504,6 +540,61 @@ theorem blockOf_recFieldBaseType_sort (P : Pred) (b : BlockDecl) (syn : BlockSyn
   rw [hInstTeleEq]
   exact tele_pi_sort_le_level fd.tele hTele1 hBody hViewLe
 
+/-- A non-recursive block installs constructors without recursive fields. -/
+private theorem blockOf_nrecFields_zero (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
+    (bev : BlockEv P b syn) (hexOrd : ∀ j c g, syn.exits j c g = .ordinary)
+    (s' : Fin (blockSig P b syn bev).nsorts) (c' : Fin ((blockSig P b syn bev).nctors s')) :
+    ((blockSig P b syn bev).ctors s' c').nrecFields = 0 := by
+  let j' := Fin.castAdd syn.registry.length s'
+  let cExp := c'.cast (bev.dims_prim_ctors s')
+  let ev := bev.ctor j' cExp
+  change ev.recFields.length = 0
+  have hallFalse : ∀ g : Fin ev.nf, ev.isRec g = false := by
+    have hBySyn : ∀ gSyn : Fin (syn.fields j' cExp).length,
+        ev.isRec ⟨gSyn.val, by rw [bev.dims_ctor]; exact gSyn.isLt⟩ = false := by
+      intro gSyn
+      have hge := bev.reads.2.2.1 j' cExp gSyn
+      have hord := hexOrd j' cExp gSyn
+      dsimp only at hge
+      have hord' : syn.exits j' cExp gSyn = .ordinary := hord
+      generalize hEx : ev.exit ⟨gSyn.val, by rw [bev.dims_ctor]; exact gSyn.isLt⟩ = ex at hge
+      rw [hord'] at hge
+      cases ex with
+      | ordinary _ _ => simp [CtorEv.isRec, hEx]
+      | recursive _ _ _ _ _ _ => exact False.elim hge
+    intro g
+    have h := hBySyn ⟨g.val, by rw [← bev.dims_ctor]; exact g.isLt⟩
+    exact h
+  have hfil : ev.recFields = [] := by
+    dsimp only [CtorEv.recFields]
+    rw [List.filter_eq_nil_iff]
+    intro g _
+    simp [hallFalse g]
+  simp [hfil]
+
+/-- Ordinary field levels of the installed block are bounded by the block level. -/
+private theorem blockOf_ordinaryLevel_le (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
+    (bev : BlockEv P b syn)
+    (hne0 : ((P.E.snoc (.inductive (blockOf P b syn bev))).get .here).block.level ≠ .zero)
+    (s' : Fin (blockSig P b syn bev).nsorts) (c' : Fin ((blockSig P b syn bev).nctors s'))
+    (f' : Fin ((blockSig P b syn bev).ctors s' c').nfields) :
+    ((((P.E.snoc (.inductive (blockOf P b syn bev))).get .here).block.ctors s' c').ordinary f').level ≤
+      ((P.E.snoc (.inductive (blockOf P b syn bev))).get .here).block.level := by
+  let I := blockOf P b syn bev
+  let E₁ := P.E.snoc (.inductive I)
+  let preStep : P.E.as ⟶ E₁.as := Env.Prefix.step .refl
+  have hblk : (E₁.get .here).block = I.map preStep.sigs := Entry.block_map (.inductive I) preStep.sigs
+  have hlvlEq : (E₁.get .here).block.level = bev.fe.level := by rw [hblk]; rfl
+  have hlvlNe : bev.fe.level ≠ .zero := hlvlEq ▸ hne0
+  let ev := bev.ctor (Fin.castAdd syn.registry.length s') (c'.cast (bev.dims_prim_ctors s'))
+  have hb := ev.bound (ev.ordFields[f'])
+  rcases hb with h0 | hle
+  · exact absurd h0 hlvlNe
+  · have hordEq : (((E₁.get .here).block.ctors s' c').ordinary f').level = ev.u (ev.ordFields[f']) := by
+      rw [hblk]; rfl
+    change (((E₁.get .here).block.ctors s' c').ordinary f').level ≤ (E₁.get .here).block.level
+    rw [hordEq, hlvlEq]; exact hle
+
 /-- Every installed former row `rs[s]` satisfies `RowReadsT` in `(E₁, blockRoles)`. -/
 theorem blockOf_former_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
@@ -529,7 +620,7 @@ theorem blockOf_former_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (
   let ty₀ : Expr (P.ζ.snoc (.inductive ι)) r.params.length 0 := hlenEq.symm ▸ ty₀_syn
   let u : Level r.params.length := hlenEq.symm ▸ bev.fe.uA j
   have hformSyn : syn.former j = (b.types[s]).sig.type.toOpen :=
-    (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s).2
+    (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s).2.1
   have hRd0 : Reads P.E .all P.ρ syn.universes bev.universes_nodup .nil (fun _ => none)
       r.type (bev.fe.A j) := by
     have h1 := (bev.reads.1.1 j).1
@@ -612,50 +703,30 @@ theorem blockOf_former_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (
       exact blockRoles_coord_ctor P b syn bev hlay s ⟨k, by simpa using hk⟩
     · intro hrecFalse
       have ⟨hreg0, hexOrd⟩ := hlay.2.2.2.2.2.1 hrecFalse
-      refine ⟨by dsimp only [ι, blockSig]; simp [hreg0], fun s' c' => ?_⟩
-      let j' := Fin.castAdd syn.registry.length s'
-      let cExp := c'.cast (bev.dims_prim_ctors s')
-      let ev := bev.ctor j' cExp
-      change ev.recFields.length = 0
-      have hallFalse : ∀ g : Fin ev.nf, ev.isRec g = false := by
-        have hBySyn : ∀ gSyn : Fin (syn.fields j' cExp).length,
-            ev.isRec ⟨gSyn.val, by rw [bev.dims_ctor]; exact gSyn.isLt⟩ = false := by
-          intro gSyn
-          have hge := bev.reads.2.2.1 j' cExp gSyn
-          have hord := hexOrd j' cExp gSyn
-          dsimp only at hge
-          have hord' : syn.exits j' cExp gSyn = .ordinary := hord
-          generalize hEx : ev.exit ⟨gSyn.val, by rw [bev.dims_ctor]; exact gSyn.isLt⟩ = ex at hge
-          rw [hord'] at hge
-          cases ex with
-          | ordinary _ _ => simp [CtorEv.isRec, hEx]
-          | recursive _ _ _ _ _ _ => exact False.elim hge
-        intro g
-        have h := hBySyn ⟨g.val, by rw [← bev.dims_ctor]; exact g.isLt⟩
-        exact h
-      have hfil : ev.recFields = [] := by
-        dsimp only [CtorEv.recFields]
-        rw [List.filter_eq_nil_iff]
-        intro g _
-        simp [hallFalse g]
-      simp [hfil]
+      exact ⟨by dsimp only [ι, blockSig]; simp [hreg0], blockOf_nrecFields_zero P b syn bev hexOrd⟩
     · intro c'
       exact blockOf_primary_rowFieldExchange P b syn bev hlay s c'
     · intro hne0
-      have hblk : (E₁.get .here).block = I.map preStep.sigs := Entry.block_map (.inductive I) preStep.sigs
-      have hlvlEq : (E₁.get .here).block.level = bev.fe.level := by rw [hblk]; rfl
-      have hlvlNe : bev.fe.level ≠ .zero := hlvlEq ▸ hne0
-      refine ⟨fun s' c' f' => ?_, fun s' c' r' => blockOf_recFieldBaseType_sort P b syn bev hlay s' c' r'⟩
-      let ev := bev.ctor (Fin.castAdd syn.registry.length s') (c'.cast (bev.dims_prim_ctors s'))
-      have hb := ev.bound (ev.ordFields[f'])
-      rcases hb with h0 | hle
-      · exact absurd h0 hlvlNe
-      · have hordEq : (((E₁.get .here).block.ctors s' c').ordinary f').level = ev.u (ev.ordFields[f']) := by
-          rw [hblk]; rfl
-        rw [hordEq, hlvlEq]; exact hle
+      exact ⟨blockOf_ordinaryLevel_le P b syn bev hne0,
+        fun s' c' r' => blockOf_recFieldBaseType_sort P b syn bev hlay s' c' r'⟩
   · intro _ _ _ hk; rw [hrKind] at hk; cases hk
   · intro _ _ _ _ _ _ _ hk; rw [hrKind] at hk; cases hk
   · intro _ _ _ hk; rw [hrKind] at hk; cases hk
+
+/-- The `fields` count of a primary constructor equals its arity in `blockSig`. -/
+private theorem blockOf_ctor_fields_eq (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
+    (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
+    (s : Fin b.types.length) (c : Fin (b.types[s]).ctors.length) :
+    ((b.types[s]).ctors[c]).fields = (blockSig P b syn bev).allCtorArity (.inl s) c := by
+  have hpubF := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s c).2.2.1
+  have hdp := bev.dims_pub s c
+  have hnf := bev.nf_eq s c
+  have har := (bev.ctor (Fin.castAdd syn.registry.length s)
+    (c.cast (bev.dims_prim_ctors s))).ordFields_add_recFields
+  change ((b.types[s]).ctors[c]).fields =
+    (bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))).ordFields.length +
+    (bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))).recFields.length
+  omega
 
 /-- Every installed constructor row `rs[b.types.length + k]` (`k < totalCtorsT b`) satisfies
 `RowReadsT` in `(E₁, blockRoles)`. -/
@@ -676,7 +747,6 @@ theorem blockOf_ctor_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
   have hnd : r.params.Nodup := hpsEq ▸ bev.universes_nodup
   have hlenEq : r.params.length = syn.universes.length := congrArg List.length hpsEq
   let pubEv := bev.pubCtor s c
-  let ev := bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))
   let ty₀_syn : Expr (P.ζ.snoc (.inductive ι)) syn.universes.length 0 :=
     primMap P b syn bev pubEv.ty
   let ty₀ : Expr (P.ζ.snoc (.inductive ι)) r.params.length 0 := hlenEq.symm ▸ ty₀_syn
@@ -774,16 +844,8 @@ theorem blockOf_ctor_rowReadsT (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
   · intro _ _ _ _ _ _ _ _ _ hk; rw [hrKind] at hk; cases hk
   · intro ind np nf hk
     rw [hrKind] at hk; cases hk
-    refine ⟨ι, .here, s, c, rfl, hcoordInd, bev.np_eq.symm, ?_, hMain.2.2.2.2⟩
-    have hpubF := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s c).2.2.1
-    have hdp := bev.dims_pub s c
-    have hnf := bev.nf_eq s c
-    have har := ev.ordFields_add_recFields
-    dsimp only [pubEv, ev] at hdp hnf har ⊢
-    change ((b.types[s]).ctors[c]).fields =
-      (bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))).ordFields.length +
-      (bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))).recFields.length
-    omega
+    exact ⟨ι, .here, s, c, rfl, hcoordInd, bev.np_eq.symm,
+      blockOf_ctor_fields_eq P b syn bev hlay s c, hMain.2.2.2.2⟩
   · intro _ _ _ _ _ _ _ hk; rw [hrKind] at hk; cases hk
   · intro _ _ _ hk; rw [hrKind] at hk; cases hk
 
@@ -1280,7 +1342,8 @@ private theorem ctxEquiv_closedTele_cast {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
     intro a b h Δ₁ Δ₂ heq; subst h; exact heq
   exact hcast (Nat.zero_add n).symm Γ₁ Γ₂ hEq
 
-private theorem ctxEquiv_teleTake_closed {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
+/-- Entrywise conversion of closed contexts restricts to any common prefix. -/
+theorem ctxEquiv_teleTake_closed {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
     {Γ₁ Γ₂ : Ctx ζ ℓ 0 n} (hEq : CtxEquiv E Γ₁ Γ₂) (k : Nat) (hk : k ≤ n) :
     CtxEquiv E (teleTake (closedTele Γ₁) k hk) (teleTake (closedTele Γ₂) k hk) := by
   have h := ctxEquiv_teleTake_append (ctxEquiv_closedTele_cast hEq) k hk
@@ -1304,10 +1367,10 @@ private def Term.ProjFree : Term → Prop
 /-- On a `.proj`-free tree, `Reads` does not depend on the local telescope `Ξ` at all. -/
 private theorem reads_projFree_ctx_indep {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup}
-    {n m₁ : Nat} {Ξ₁ : LocalTele ζ ps.length n m₁} {φ : Nat → Option (Var n)}
+    {n m₁ : Nat} {Ξ₁ : LocalContext ζ ps.length n m₁} {φ : Nat → Option (Var n)}
     {t : Term} {e : Expr ζ ps.length n}
     (hrd : Reads E R ρ ps hnd Ξ₁ φ t e) :
-    ∀ {m₂ : Nat} (Ξ₂ : LocalTele ζ ps.length n m₂),
+    ∀ {m₂ : Nat} (Ξ₂ : LocalContext ζ ps.length n m₂),
       t.ProjFree → Reads E R ρ ps hnd Ξ₂ φ t e := by
   induction hrd with
   | bound h => intro _ _ _; exact .bound h
@@ -1328,7 +1391,7 @@ private theorem reads_projFree_ctx_indep {ζ : Sigs} {E : Env ζ} {R : HeadRuleS
 
 private theorem certReads_projFree_ctx_indep {ζ : Sigs} {E : Env ζ}
     {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup}
-    {n m₁ m₂ : Nat} {Ξ₁ : LocalTele ζ ps.length n m₁} {Ξ₂ : LocalTele ζ ps.length n m₂}
+    {n m₁ m₂ : Nat} {Ξ₁ : LocalContext ζ ps.length n m₁} {Ξ₂ : LocalContext ζ ps.length n m₂}
     {φ : Nat → Option (Var n)} {t : Term} {e : Expr ζ ps.length n}
     (hpf : t.ProjFree) (hrd : CertReads E ρ ps hnd Ξ₁ φ t e) :
     CertReads E ρ ps hnd Ξ₂ φ t e :=
@@ -1394,6 +1457,47 @@ private theorem exitRenames_transportCtx {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ�
   cases fe₁; cases fe₂; dsimp only at hA hnp hnidx; subst hA; subst hnp; subst hnidx
   cases ex <;> cases ex' <;> exact hren
 
+/-- A former's type converts to its telescope form over any `CtxEquiv`-equivalent telescope. -/
+private theorem formerEv_A_conv_of_ctxEquiv {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ k : Nat}
+    (hE : EnvWF E₀) (fe : FormerEv E₀ ℓ₀ k) {params' : Ctx ζ₀ ℓ₀ 0 fe.np} {j : Fin k}
+    {indices' : Ctx ζ₀ ℓ₀ fe.np (fe.np + fe.nidx j)}
+    (hIEq : CtxEquiv E₀ (fe.params ++ fe.indices j) (params' ++ indices')) :
+    E₀[.nil] ⊢ fe.A j ≡ (params' ++ indices').pi (.sort fe.level) : .sort (fe.uA j) := by
+  have hPwf0 : E₀[fe.params] ⊢ ok := nil_append_ctx fe.params ▸ fe.params_wf.appendCtxWF .nil
+  have hconv := fe.A_conv j
+  have hwf : E₀[(Ctx.nil : Ctx ζ₀ ℓ₀ 0 0) ++ (fe.params ++ fe.indices j)] ⊢ ok := by
+    rw [nil_append_ctx]
+    exact (fe.indices_wf j).appendCtxWF hPwf0
+  have hpi : E₀[.nil] ⊢ (fe.params ++ fe.indices j).pi (.sort fe.level) ≡
+      (params' ++ indices').pi (.sort fe.level) typ :=
+    ctxEquiv_pi_congr (Γ₀ := (Ctx.nil : Ctx ζ₀ ℓ₀ 0 0))
+      (by rw [nil_append_ctx, nil_append_ctx]; exact hIEq) hwf
+      (.ofDefEq (Defeq.sortDF (E := E₀) (Γ := (Ctx.nil : Ctx ζ₀ ℓ₀ 0 0) ++
+        (fe.params ++ fe.indices j)) (l := fe.level)))
+  exact hconv.trans (typeEq_to_defeq_sort hE .nil hconv.right hpi)
+
+/-- A constructor's type converts to its telescope form over any `CtxEquiv`-equivalent parameter
+telescope. -/
+private theorem ctorEv_ty_conv_of_ctxEquiv {ζ₀ : Sigs} {E₀ : Env ζ₀} {ℓ₀ p r : Nat}
+    {fe : FormerEv E₀ ℓ₀ (p + r)} {j : Fin (p + r)} (ev : CtorEv fe j)
+    {params' : Ctx (famAxSigs ζ₀ ℓ₀ (p + r)) ℓ₀ 0 fe.np} (hEnvExp : EnvWF fe.expEnv)
+    (hPEqExp : CtxEquiv fe.expEnv (fe.paramsUp (p + r)) params')
+    (hwf : fe.expEnv[fe.paramsUp (p + r) ++ ev.Φ] ⊢ ok) :
+    fe.expEnv[.nil] ⊢ ev.ty ≡
+      (params' ++ ev.Φ).pi ((Leap.SessionTheory.famAxConst ζ₀ ℓ₀ (p + r) j).apps
+        (Fin.append (Leap.SessionTheory.paramVars fe.np (Nat.le_add_right _ _)) ev.is)) :
+      .sort ev.uTy := by
+  have hconv := ev.ty_conv
+  have hEqFull : CtxEquiv fe.expEnv (fe.paramsUp (p + r) ++ ev.Φ) (params' ++ ev.Φ) :=
+    ctxEquiv_append_same_right hPEqExp hwf
+  have hR := (Ctx.pi_isType_inv _ .nil hconv.right).2
+  have hpi : fe.expEnv[.nil] ⊢ (fe.paramsUp (p + r) ++ ev.Φ).pi _ ≡ (params' ++ ev.Φ).pi _ typ :=
+    ctxEquiv_pi_congr (Γ₀ := (Ctx.nil : Ctx _ ℓ₀ 0 0))
+      (by rw [nil_append_ctx, nil_append_ctx]; exact hEqFull)
+      (by rw [nil_append_ctx]; exact hwf)
+      hR.typeEq
+  exact hconv.trans (typeEq_to_defeq_sort hEnvExp .nil hconv.right hpi)
+
 /-- Replace `bev.fe.params` and `bev.fe.indices` with `CtxEquiv`-equivalent canonical telescopes
 on a flat, projection-free, empty-support block (such as `Eq`, `Iff`, `Nonempty`), keeping `A`,
 `level`, and all constructor payloads identical. -/
@@ -1424,18 +1528,7 @@ private noncomputable def BlockEv.withCanonFormers {P : Pred} {b : BlockDecl} {s
     params_wf := hP'_wf
     indices_wf := hI'_wf
     A_typed := fe.A_typed
-    A_conv := fun j => by
-      have hconv := fe.A_conv j
-      have hwf : P.E[(Ctx.nil : Ctx P.ζ syn.universes.length 0 0) ++ (fe.params ++ fe.indices j)] ⊢ ok := by
-        rw [nil_append_ctx]
-        exact (fe.indices_wf j).appendCtxWF hPwf0
-      have hpi : P.E[.nil] ⊢ (fe.params ++ fe.indices j).pi (.sort fe.level) ≡
-          (params' ++ indices' j).pi (.sort fe.level) typ :=
-        ctxEquiv_pi_congr (Γ₀ := (Ctx.nil : Ctx P.ζ syn.universes.length 0 0))
-          (by rw [nil_append_ctx, nil_append_ctx]; exact hIEq j) hwf
-          (.ofDefEq (Defeq.sortDF (E := P.E) (Γ := (Ctx.nil : Ctx P.ζ syn.universes.length 0 0) ++
-            (fe.params ++ fe.indices j)) (l := fe.level)))
-      exact hconv.trans (typeEq_to_defeq_sort P.wf .nil hconv.right hpi)
+    A_conv := fun j => formerEv_A_conv_of_ctxEquiv P.wf fe (hIEq j)
   }
   have hPEqPub : CtxEquiv fe.pubEnv (fe.paramsUp b.types.length) (fe'.paramsUp b.types.length) := by
     have hm := ctxEquiv_map (axEnvPrefix P.E (fun s : Fin b.types.length => fe.A (Fin.castAdd syn.registry.length s))
@@ -1470,22 +1563,7 @@ private noncomputable def BlockEv.withCanonFormers {P : Pred} {b : BlockDecl} {s
         ty := ev.ty
         uTy := ev.uTy
         ty_typed := ev.ty_typed
-        ty_conv := by
-          have hconv := ev.ty_conv
-          have hwf : fe.expEnv[fe.paramsUp (b.types.length + syn.registry.length) ++ ev.Φ] ⊢ ok :=
-            hCtorWF j c
-          have hEqFull : CtxEquiv fe.expEnv
-              (fe.paramsUp (b.types.length + syn.registry.length) ++ ev.Φ)
-              (fe'.paramsUp (b.types.length + syn.registry.length) ++ ev.Φ) :=
-            ctxEquiv_append_same_right hPEqExp hwf
-          have hR := (Ctx.pi_isType_inv _ .nil hconv.right).2
-          have hpi : fe.expEnv[.nil] ⊢ (fe.paramsUp (b.types.length + syn.registry.length) ++ ev.Φ).pi _ ≡
-              (fe'.paramsUp (b.types.length + syn.registry.length) ++ ev.Φ).pi _ typ :=
-            ctxEquiv_pi_congr (Γ₀ := (Ctx.nil : Ctx _ syn.universes.length 0 0))
-              (by rw [nil_append_ctx, nil_append_ctx]; exact hEqFull)
-              (by rw [nil_append_ctx]; exact hwf)
-              hR.typeEq
-          exact hconv.trans (typeEq_to_defeq_sort hEnvExp .nil hconv.right hpi)
+        ty_conv := ctorEv_ty_conv_of_ctxEquiv ev hEnvExp hPEqExp (hCtorWF j c)
         Φw := ev.Φw
         dom_typed := fun g =>
           ctxEquiv_toRight (ctxEquiv_append_same_right hPEqExp (ctxWF_teleTake (hCtorWF j c) g g.isLt.le))
@@ -1627,30 +1705,39 @@ private noncomputable def BlockEv.withCanonFormers {P : Pred} {b : BlockDecl} {s
       · -- EntryReadsT
         intro a; exact Fin.elim0 (a.cast (by rw [hreg]; rfl))
       · -- FormerReadsT
+        have ctxEquivInst : ∀ {ℓ₁ ℓ₂ n : Nat} (ls : Param ℓ₁ → Level ℓ₂)
+            {Γ Δ : Ctx P.ζ ℓ₁ 0 n}, CtxEquiv P.E Γ Δ → CtxEquiv P.E (Γ{ls}) (Δ{ls}) := by
+          intro ℓ₁ ℓ₂ n ls Γ Δ h; induction h with
+          | nil => exact .nil
+          | snoc _ hty ih => exact .snoc ih (hty.instLevel ls)
         refine ⟨?_, ?_⟩
         · obtain ⟨hP, hf⟩ := bev.reads.2.2.2.2.2.2.1
-          refine ⟨hP, fun i => ?_⟩
-          obtain ⟨D, u, hRd, hconv⟩ := hf i
-          have hEqTake := ctxEquiv_teleTake_closed hPEq i.val i.isLt.le
-          have hΓi : P.E[teleTake (closedTele fe.params) i.val i.isLt.le] ⊢ ok := by
+          refine ⟨hP, fun i hndRec rLs hrLs => ?_⟩
+          obtain ⟨D, u, hRd, hconv⟩ := hf i hndRec rLs hrLs
+          have hEqTake := ctxEquivInst rLs (ctxEquiv_teleTake_closed hPEq i.val i.isLt.le)
+          have hΓi : P.E[(teleTake (closedTele fe.params) i.val i.isLt.le){rLs}] ⊢ ok := by
             have h0 : P.E[(Ctx.nil : Ctx P.ζ syn.universes.length 0 0) ++ closedTele fe.params] ⊢ ok := by
               rw [nil_append_ctx]
               have hcast : ∀ {a b : Nat} (h : a = b) (Δ : Ctx P.ζ syn.universes.length 0 a),
                   P.E[Δ] ⊢ ok → P.E[Δ.castEnd h] ⊢ ok := by
                 intro a b h Δ hok; subst h; exact hok
               exact hcast (Nat.zero_add _).symm _ hPwf0
-            simpa only [nil_append_ctx] using ctxWF_teleTake h0 i.val i.isLt.le
-          have hEqAt := typeEq_to_defeq_sort P.wf hΓi hconv.right (ctxEquiv_teleAt_closed hPEq i)
+            have h1 : P.E[teleTake (closedTele fe.params) i.val i.isLt.le] ⊢ ok := by
+              simpa only [nil_append_ctx] using ctxWF_teleTake h0 i.val i.isLt.le
+            exact h1.instLevel rLs
+          have hEqAt := typeEq_to_defeq_sort P.wf hΓi hconv.right
+            ((ctxEquiv_teleAt_closed hPEq i).instLevel rLs)
           exact ⟨D, u, certReads_projFree_ctx_indep (hpf.genP i (by rw [hP]; exact i.isLt)) hRd,
             ctxEquiv_toRight hEqTake (hconv.trans hEqAt)⟩
         · intro j
           obtain ⟨hI, hf⟩ := bev.reads.2.2.2.2.2.2.2 j
-          refine ⟨hI, fun i => ?_⟩
-          obtain ⟨D, u, hRd, hconv⟩ := hf i
-          have hEqTake := ctxEquiv_teleTake_append (hIEq j) i.val i.isLt.le
-          have hΓi : P.E[fe.params ++ teleTake (fe.indices j) i.val i.isLt.le] ⊢ ok :=
-            ctxWF_teleTake ((fe.indices_wf j).appendCtxWF hPwf0) i.val i.isLt.le
-          have hEqAt := typeEq_to_defeq_sort P.wf hΓi hconv.right (ctxEquiv_teleAt_append (hIEq j) i)
+          refine ⟨hI, fun i hndRec rLs hrLs => ?_⟩
+          obtain ⟨D, u, hRd, hconv⟩ := hf i hndRec rLs hrLs
+          have hEqTake := ctxEquivInst rLs (ctxEquiv_teleTake_append (hIEq j) i.val i.isLt.le)
+          have hΓi : P.E[(fe.params ++ teleTake (fe.indices j) i.val i.isLt.le){rLs}] ⊢ ok :=
+            (ctxWF_teleTake ((fe.indices_wf j).appendCtxWF hPwf0) i.val i.isLt.le).instLevel rLs
+          have hEqAt := typeEq_to_defeq_sort P.wf hΓi hconv.right
+            ((ctxEquiv_teleAt_append (hIEq j) i).instLevel rLs)
           exact ⟨D, u, certReads_projFree_ctx_indep (hpf.genIdx j i (by rw [hI]; exact i.isLt)) hRd,
             ctxEquiv_toRight hEqTake (hconv.trans hEqAt)⟩
     restrictedReads := by
@@ -2089,6 +2176,364 @@ private theorem eq_former_canon_aux {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
   exact ⟨(Eq.wf E).params, (Eq.wf E).indices ⟨0, by decide⟩,
     ctxEquiv_symm hEqP, ctxEquiv_symm hEqPI, hLvl.symm⟩
 
+/-- Casting a parameter telescope along level-count and length equalities is `HEq` to the original. -/
+private theorem ctx_params_cast_heq {ζ : Sigs} {a₁ a₂ b₁ b₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂)
+    (Γ : Ctx ζ a₂ 0 b₂) : HEq (hb.symm ▸ (ha.symm ▸ Γ) : Ctx ζ a₁ 0 b₁) Γ := by
+  subst ha; subst hb; exact HEq.rfl
+
+/-- Casting an index telescope along level-count, parameter-count and index-count equalities is
+`HEq` to the original. -/
+private theorem ctx_indices_cast_heq {ζ : Sigs} {a₁ a₂ b₁ b₂ c₁ c₂ : Nat} (ha : a₁ = a₂)
+    (hb : b₁ = b₂) (hc : c₁ = c₂) (Γ : Ctx ζ a₂ b₂ (b₂ + c₂)) :
+    HEq (hc.symm ▸ (hb.symm ▸ (ha.symm ▸ Γ)) : Ctx ζ a₁ b₁ (b₁ + c₁)) Γ := by
+  subst ha; subst hb; subst hc; exact HEq.rfl
+
+/-- `Level.zero` at equal level counts. -/
+private theorem level_zero_heq {a₁ a₂ : Nat} (ha : a₁ = a₂) :
+    HEq (Level.zero : Level a₁) (Level.zero : Level a₂) := by
+  subst ha; exact HEq.rfl
+
+/-- A variable at equal level counts and context lengths. -/
+private theorem expr_var_heq {ζ : Sigs} {a₁ a₂ n₁ n₂ : Nat} (ha : a₁ = a₂) (hn : n₁ = n₂) (k : Nat)
+    (h1 : k < n₁) (h2 : k < n₂) :
+    HEq (Expr.var (ζ := ζ) (ℓ := a₁) (n := n₁) ⟨k, h1⟩) (Expr.var (ζ := ζ) (ℓ := a₂) (n := n₂) ⟨k, h2⟩) := by
+  subst ha; subst hn; exact HEq.rfl
+
+/-- `openPiDoms k` returns exactly `k` domains. -/
+private theorem openPiDoms_length : ∀ (k : Nat) (e : OpenTerm) (ds : List OpenTerm),
+    openPiDoms k e = some ds → ds.length = k := by
+  intro k; induction k with
+  | zero => intro _ _ h; cases h; rfl
+  | succ k ih =>
+    intro e ds h; cases e <;> simp [openPiDoms] at h
+    obtain ⟨ds', h', rfl⟩ := h; simp [ih _ _ h']
+
+/-- Reading `Eq`'s former type `Sort u → α → α → Prop` over the universe list `[u]`. -/
+private theorem eq_reads_former_inv {P : Pred} {u : Name} {ps : List Name} {hnd : ps.Nodup}
+    (hps : ps = [u]) (hlen : ps.length = 1) {e : Expr P.ζ ps.length 0}
+    (hRd : Reads P.E .all P.ρ ps hnd .nil (fun _ => none)
+      (.pi (.sort (.param u)) (.pi (.bound 0) (.pi (.bound 1) (.sort .zero)))) e) :
+    e = hlen.symm ▸ (.forallE (.sort (.param ⟨0, by decide⟩))
+      (.forallE (.var ⟨0, by decide⟩) (.forallE (.var ⟨0, by decide⟩) (.sort .zero))) :
+      Expr P.ζ 1 0) := by
+  subst hps
+  cases hRd with
+  | pi h1 h2 =>
+    cases h1 with
+    | sort hu1 =>
+      cases h2 with
+      | pi h3 h4 =>
+        cases h3 with
+        | bound =>
+          cases h4 with
+          | pi h5 h6 =>
+            cases h5 with
+            | bound =>
+              cases h6 with
+              | sort hu0 =>
+                have hlu0 := ulevel_denotes_zero hu0
+                have hlu1 := ulevel_denotes_param_singleton hu1
+                subst hlu0; subst hlu1; rfl
+
+/-- Invert a double `abstractAt` producing `Eq.refl`'s return type `C #1 #0 #0`. -/
+private theorem abstractAt_two_eq_refl_ret {Hd : Type} {y0 y1 : Nat} {t : OpenTermH Hd} {hd : Hd}
+    {us : List ULevel} (hretCl : t.ClosedAt 0)
+    (hretAbs : abstractAt y0 1 (abstractAt y1 0 t) =
+      .app (.app (.app (.const hd us) (.bound 1)) (.bound 0)) (.bound 0)) :
+    t = .app (.app (.app (.const hd us) (.free y0)) (.free y1)) (.free y1) := by
+  have hret1Cl : (abstractAt y1 0 t).ClosedAt 1 := abstractAt_closedAt y1 0 hretCl
+  obtain ⟨f2, a2, hret1_eq, hf2, ha2⟩ := abstractAt_eq_app hretAbs
+  obtain ⟨f1, a1, hf2_eq, hf1, ha1⟩ := abstractAt_eq_app hf2
+  obtain ⟨f0, a0, hf1_eq, hf0, ha0⟩ := abstractAt_eq_app hf1
+  have ha2_1 : a2 = .bound 0 := abstractAt_eq_bound_lt (by omega) ha2
+  have ha1_1 : a1 = .bound 0 := abstractAt_eq_bound_lt (by omega) ha1
+  have ha0_1 : a0 = .free y0 := abstractAt_eq_bound_eq
+    (by rw [hret1_eq, hf2_eq, hf1_eq] at hret1Cl; exact hret1Cl.1.1.2) ha0
+  have hf0_1 : f0 = .const hd us := abstractAt_eq_const hf0
+  have hret0_abs : abstractAt y1 0 t =
+      .app (.app (.app (.const hd us) (.free y0)) (.bound 0)) (.bound 0) := by
+    rw [hret1_eq, hf2_eq, hf1_eq, hf0_1, ha0_1, ha1_1, ha2_1]
+  obtain ⟨g2, b2, hret0_eq, hg2, hb2⟩ := abstractAt_eq_app hret0_abs
+  obtain ⟨g1, b1, hg2_eq, hg1, hb1⟩ := abstractAt_eq_app hg2
+  obtain ⟨g0, b0, hg1_eq, hg0, hb0⟩ := abstractAt_eq_app hg1
+  have hb2_0 : b2 = .free y1 := abstractAt_eq_bound_eq
+    (by rw [hret0_eq] at hretCl; exact hretCl.2) hb2
+  have hb1_0 : b1 = .free y1 := abstractAt_eq_bound_eq
+    (by rw [hret0_eq, hg2_eq] at hretCl; exact hretCl.1.2) hb1
+  have hb0_0 : b0 = .free y0 := abstractAt_eq_free hb0
+  have hg0_0 : g0 = .const hd us := abstractAt_eq_const hg0
+  rw [hret0_eq, hg2_eq, hg1_eq, hg0_0, hb0_0, hb1_0, hb2_0]
+
+/-- The return indices of the single constructor of an `Eq`-shaped block are the second parameter. -/
+private theorem eq_ret_spine {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) (hbLen : b.types.length = 1) (hreg : syn.registry = [])
+    (hmc : memberCountT b syn.registry = 1)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1) (hout0 : ctorsOfT syn.outss 0 = 1)
+    (hnp_eq : b.params = 2) {eqName u : Name}
+    (hReflType0 : ((b.types[0]'(by omega)).ctors[0]'(by omega)).sig.type =
+      .pi (.sort (.param u)) (.pi (.bound 0)
+        (.app (.app (.app (.const eqName ([.param u])) (.bound 1)) (.bound 0)) (.bound 0))))
+    (hfields0_nil : syn.fields ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩ = [])
+    {p0 p1 : OpenBinderT} (hPeq : syn.P = [p0, p1]) :
+    (syn.ret ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).spine.2.drop b.params =
+      [.free p1.1] := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  have hOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
+  have hexp := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩).1 hreg
+  have hexp0 : syn.expandedRoot ⟨0, by omega⟩ ⟨0, hc0_out⟩ =
+      ((b.types[0]'(by omega)).ctors[0]'(by omega)).sig.type.toOpen := by
+    simp [hbLen, hctLen] at hexp; exact hexp.symm
+  obtain ⟨hpmap, hrootEq, _, _, _, _, _, hretCl⟩ := hOp
+  rw [hexp0, hReflType0, hfields0_nil] at hrootEq
+  have hcpLen : (syn.ctorParams ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 2 := by
+    have := congrArg List.length hpmap
+    rwa [List.length_map, List.length_map, hPeq] at this
+  obtain ⟨⟨y0, B0⟩, ⟨y1, B1⟩, hcpEq⟩ := list_len_two_eq hcpLen
+  obtain ⟨x0, A0⟩ := p0
+  obtain ⟨x1, A1⟩ := p1
+  rw [hPeq, hcpEq] at hpmap
+  simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at hpmap
+  rcases hpmap with ⟨rfl, rfl⟩
+  rw [hcpEq] at hrootEq
+  simp only [OpenTermH.bindRaw, List.foldr_cons, List.foldr_nil, Bool.false_eq_true, ↓reduceIte,
+    Term.toOpen, OpenTermH.abstractOne, OpenTermH.mapVars, OpenTermH.pi.injEq] at hrootEq
+  rw [abstractAt_two_eq_refl_ret hretCl hrootEq.2.2.symm, hnp_eq]
+  rfl
+
+/-- Projection-freedom of the syntax of an `Eq`-shaped block: one sort with a simple former and
+one field-free constructor whose return indices are a single free variable. -/
+private theorem eq_synProjFree {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) (priv : Nat → Name)
+    (hbLen : b.types.length = 1) (hreg : syn.registry = []) (hmc : memberCountT b syn.registry = 1)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1) (hout0 : ctorsOfT syn.outss 0 = 1)
+    (hsimT : (b.types[0]'(by omega)).sig.type.toOpen.Simple)
+    (hfields0_nil : syn.fields ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩ = [])
+    (hpubFields0_nil : syn.pubFields ⟨0, by omega⟩
+      ⟨0, by change 0 < (b.types[0]'(by omega)).ctors.length; omega⟩ = [])
+    {x : Nat}
+    (hret_eq : (syn.ret ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).spine.2.drop
+      b.params = [.free x]) :
+    SynProjFree syn priv := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  have hc0_b : 0 < (b.types[0]'(by omega)).ctors.length := by omega
+  have hj0 : ∀ j : Fin (b.types.length + syn.registry.length), j = ⟨0, by omega⟩ :=
+    fun j => Fin.ext (by have := j.isLt; simp [hbLen, hreg] at this; omega)
+  have hfields0_len : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 0 := by
+    rw [hfields0_nil]; rfl
+  have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
+    have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2.1
+    have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
+        Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
+    rw [hcast, hf]
+    exact hsimT
+  exact {
+    fields := fun j c g => by
+      have := hj0 j; subst this
+      have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; change c.val = 0; omega)
+      subst hc0
+      exact absurd g.isLt (by omega)
+    unannotated := fun j c g hu => by
+      have := hj0 j; subst this
+      have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; change c.val = 0; omega)
+      subst hc0
+      have hunLen := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩).2.2.1
+      rw [hfields0_len] at hunLen; omega
+    exits := fun j c g => by
+      have := hj0 j; subst this
+      have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; change c.val = 0; omega)
+      subst hc0
+      exact absurd g.isLt (by omega)
+    ret := fun j c i hi => by
+      have := hj0 j; subst this
+      have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; change c.val = 0; omega)
+      subst hc0
+      generalize hl : List.drop b.params (OpenTermH.spine (syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩)).2 = l at hi ⊢
+      rw [hret_eq] at hl; subst hl
+      have hi0 : i = 0 := by simp at hi; omega
+      subst hi0; trivial
+    pubUnann := fun s c doms hdoms g hg u hu => by
+      have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
+      subst hs0
+      have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; change c.val = 0; omega)
+      subst hc0
+      have hlen := openPiDoms_length _ _ _ hdoms
+      rw [hpubFields0_nil] at hlen; simp only [List.length_nil] at hlen; omega
+    genP := fun i hi => by
+      obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
+      obtain ⟨P', idx', l', _, hP'eq, _, hto⟩ := hgs
+      have hP'eq := hP'eq rfl
+      have hmem : syn.genP[i] ∈ P'.map OpenBinderT.toGen := by rw [hP'eq]; exact List.getElem_mem hi
+      obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
+      rw [← hbe]
+      exact openTerm_simple_toGen_close_projFree priv
+        (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_left _ hb0))
+    genIdx := fun j i hi => by
+      have := hj0 j; subst this
+      obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
+      obtain ⟨P', idx', l', _, _, hI'eq, hto⟩ := hgs
+      have hmem : (syn.genSorts ⟨0, by omega⟩).indices[i] ∈ idx'.map OpenBinderT.toGen := by
+        rw [hI'eq]; exact List.getElem_mem hi
+      obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
+      rw [← hbe]
+      exact openTerm_simple_toGen_close_projFree priv
+        (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_right _ hb0))
+    pubFields := fun s c g x dom hget => by
+      have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
+      subst hs0
+      have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; change c.val = 0; omega)
+      subst hc0
+      rw [hpubFields0_nil] at hget; cases hget
+  }
+
+/-- The return index of the single constructor of an `Eq`-shaped block evidence is `#1`. -/
+private theorem eq_ctor_is_zero {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (bev : BlockEv P b syn) (hlay : BlockLayoutPos P.rows b syn rs)
+    (hbLen : b.types.length = 1) (hmc : memberCountT b syn.registry = 1)
+    (hout0 : ctorsOfT syn.outss 0 = 1) (hnp : bev.fe.np = 2) (hnidx0 : bev.fe.nidx ⟨0, by omega⟩ = 1)
+    (hfields0_nil : syn.fields ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩ = [])
+    {p0 p1 : OpenBinderT} (hPeq : syn.P = [p0, p1])
+    (hret_eq : (syn.ret ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).spine.2.drop
+      b.params = [.free p1.1]) :
+    (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).is
+        ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩ =
+      .var ⟨1, by omega⟩ := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  obtain ⟨hi, hRd⟩ := bev.reads.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
+    ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩
+  have hRd1 := hRd.1
+  generalize hl : List.drop b.params (OpenTermH.spine (syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩)).2 = l at hi hRd1
+  rw [hret_eq] at hl; subst hl
+  simp only [List.getElem_cons_zero, OpenTerm.close] at hRd1
+  generalize he : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).is ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩ = e at hRd1 ⊢
+  cases hRd1 with
+  | free hmap =>
+    have hPnd : (syn.P.map Prod.fst).Nodup := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    obtain ⟨x0, A0⟩ := p0
+    obtain ⟨x1, A1⟩ := p1
+    simp only [hPeq, hfields0_nil] at hmap hPnd
+    simp only [List.map_cons, List.map_nil, List.nodup_cons, List.mem_singleton,
+      List.nodup_nil, and_true] at hPnd
+    simp only [localMapT, List.map_cons, List.map_nil, List.append_nil, List.idxOf?,
+      List.findIdx?_cons, beq_iff_eq, hPnd.1, ↓reduceIte, beq_self_eq_true, Option.map_some] at hmap
+    rw [dite_eq_left (by change 1 < bev.fe.np + (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf; omega)] at hmap
+    cases hmap; rfl
+
+/-- `blockSig = Eq.sig` for an `Eq`-shaped block evidence: one sort with one index and one
+field-free constructor over two parameters. -/
+private theorem eq_blockSig {P : Pred} {b : BlockDecl} {syn : BlockSyn b} (bev : BlockEv P b syn)
+    (huLen : syn.universes.length = 1) (hbLen : b.types.length = 1) (hreg : syn.registry = [])
+    (hmc : memberCountT b syn.registry = 1)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1) (hout0 : ctorsOfT syn.outss 0 = 1)
+    (hnp : bev.fe.np = 2) (hnidx0 : bev.fe.nidx ⟨0, by omega⟩ = 1)
+    (hnf0 : (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).nf = 0) :
+    blockSig P b syn bev = Eq.sig := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  refine indSig_eq_of_flat' huLen hnp hbLen (by simp [hreg]) rfl
+    (fun s₁ s₂ _ => by
+      have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; change s₁.val = 0; omega)
+      rw [hs1]
+      change bev.fe.nidx (Fin.castAdd syn.registry.length ⟨0, by omega⟩) = 1
+      have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
+        Fin.ext rfl
+      rw [hcast]; exact hnidx0)
+    (fun s₁ s₂ _ => by
+      have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; change s₁.val = 0; omega)
+      rw [hs1]; exact hctLen)
+    (fun s₁ s₂ _ c₁ c₂ _ => by
+      have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; change s₁.val = 0; omega)
+      have hc1 : c₁.val = 0 := by
+        have := c₁.isLt; dsimp [blockSig] at this
+        have hEqB : b.types[s₁.val] = b.types[0] := by congr 1; exact congrArg Fin.val hs1
+        have : (b.types[s₁.val]).ctors.length = 1 := by rw [hEqB]; exact hctLen
+        omega
+      have hcast : Fin.castAdd syn.registry.length s₁ = ⟨0, by omega⟩ := Fin.ext (by simp [hs1])
+      have hord0 : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length = 0 := by
+        have := (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields_add_recFields; omega
+      have hrec0 : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).recFields.length = 0 := by
+        have := (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields_add_recFields; omega
+      change (bev.ctor (Fin.castAdd syn.registry.length s₁) (c₁.cast (bev.dims_prim_ctors s₁))).ordFields.length = 0 ∧
+        (bev.ctor (Fin.castAdd syn.registry.length s₁) (c₁.cast (bev.dims_prim_ctors s₁))).recFields.length = 0 ∧ 0 = 0
+      have hord_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
+          {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
+          (hc : c₁.val = c₂.val),
+          (bev.ctor j₁ c₁).ordFields.length = (bev.ctor j₂ c₂).ordFields.length ∧
+          (bev.ctor j₁ c₁).recFields.length = (bev.ctor j₂ c₂).recFields.length := by
+        intro j₁ j₂ hj c₁ c₂ hc; subst hj; have : c₁ = c₂ := Fin.ext hc; subst this; exact ⟨rfl, rfl⟩
+      have ⟨h1, h2⟩ := hord_c hcast (c₁ := c₁.cast (bev.dims_prim_ctors s₁)) (c₂ := ⟨0, hc0_out⟩) hc1
+      exact ⟨h1.trans hord0, h2.trans hrec0, rfl⟩)
+
+/-- Assemble `blockSig = Eq.sig` and `blockOf = Eq.block` for an `Eq`-shaped block evidence whose
+former telescopes, level and constructor return index match `Eq`. -/
+private theorem eq_blockOf_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b} (bev : BlockEv P b syn)
+    (huLen : syn.universes.length = 1) (hbLen : b.types.length = 1) (hreg : syn.registry = [])
+    (hmc : memberCountT b syn.registry = 1)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1) (hout0 : ctorsOfT syn.outss 0 = 1)
+    (hnp : bev.fe.np = 2) (hnidx0 : bev.fe.nidx ⟨0, by omega⟩ = 1)
+    (hnf0 : (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).nf = 0)
+    (hP : HEq bev.fe.params (@Eq.block P.ζ).params)
+    (hI : HEq (bev.fe.indices ⟨0, by omega⟩) ((@Eq.block P.ζ).indices ⟨0, by decide⟩))
+    (hL : bev.fe.level = .zero)
+    (his0 : (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).is
+        ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩ =
+      .var ⟨1, by omega⟩) :
+    ∃ hsig : blockSig P b syn bev = Eq.sig, hsig ▸ blockOf P b syn bev = @Eq.block P.ζ := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  have hc0_b : 0 < (b.types[0]'(by omega)).ctors.length := by omega
+  have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
+    Fin.ext rfl
+  have hsig := eq_blockSig bev huLen hbLen hreg hmc hctLen hout0 hnp hnidx0 hnf0
+  refine ⟨hsig, inductive_heq_of_flat_single hsig hbLen hctLen rfl rfl rfl rfl hP ?_ ?_ ?_ ?_⟩
+  · -- indices 0 HEq
+    change HEq (bev.fe.indices (Fin.castAdd syn.registry.length ⟨0, by omega⟩))
+      ((@Eq.block P.ζ).indices ⟨0, by decide⟩)
+    rw [hcast]
+    exact hI
+  · -- level HEq
+    change HEq bev.fe.level (Level.zero : Level 1)
+    rw [hL]
+    exact level_zero_heq huLen
+  · -- ordinary fields (empty: Fin 0)
+    intro _ f₂ _; exact Fin.elim0 f₂
+  · -- targetIndices 0 = #1
+    intro i₁ i₂ hival
+    have hi1 : i₁.val = 0 := by
+      have := i₂.isLt; change i₂.val < 1 at this; omega
+    have htarget : ((blockOf P b syn bev).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).targetIndices i₁ =
+        .var ⟨1, by dsimp [blockSig]; omega⟩ := by
+      dsimp only [blockOf]
+      have his' : (bev.ctor (Fin.castAdd syn.registry.length ⟨0, by omega⟩)
+          ((⟨0, hc0_b⟩ : Fin (b.types[0]'(by omega)).ctors.length).cast
+            (bev.dims_prim_ctors ⟨0, by omega⟩))).is i₁ =
+          .var ⟨1, by omega⟩ := by
+        have hpair : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
+            {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
+            (hc : c₁.val = c₂.val) {k₁ : Fin (bev.fe.nidx j₁)} {k₂ : Fin (bev.fe.nidx j₂)}
+            (hk : k₁.val = k₂.val),
+            HEq ((bev.ctor j₁ c₁).is k₁) ((bev.ctor j₂ c₂).is k₂) := by
+          intro j₁ j₂ hj c₁ c₂ hc k₁ k₂ hk; subst hj
+          have : c₁ = c₂ := Fin.ext hc; subst this
+          have : k₁ = k₂ := Fin.ext hk; subst this; exact HEq.rfl
+        have h1 := eq_of_heq (hpair hcast (c₂ := ⟨0, hc0_out⟩) (by rfl)
+          (k₂ := ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩) hi1)
+        exact h1.trans his0
+      rw [his', collapseExpr_var_param le_rfl _ (by change 1 < bev.fe.np; omega)]
+      rfl
+    rw [htarget]
+    have hnf_eq0 : ((blockSig P b syn bev).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).nfields = 0 := by
+      have hord_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
+          {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
+          (hc : c₁.val = c₂.val),
+          (bev.ctor j₁ c₁).ordFields.length = (bev.ctor j₂ c₂).ordFields.length := by
+        intro j₁ j₂ hj c₁ c₂ hc; subst hj; have : c₁ = c₂ := Fin.ext hc; subst this; rfl
+      have h1 := hord_c hcast (c₂ := ⟨0, hc0_out⟩) (by rfl : ((⟨0, hc0_b⟩ : Fin (b.types[0]'(by omega)).ctors.length).cast
+        (bev.dims_prim_ctors ⟨0, by omega⟩)).val = 0)
+      have h2 := (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields_add_recFields
+      change (bev.ctor (Fin.castAdd syn.registry.length ⟨0, by omega⟩) _).ordFields.length = 0
+      omega
+    exact expr_var_heq huLen (by change bev.fe.np + _ = 2 + 0; omega) 1 _ _
+
 /-- Canonicalization for any canonical `Eq`-shaped block installed in `rs`. -/
 theorem eq_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
@@ -2181,7 +2626,7 @@ theorem eq_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     -- Invert `bev.fe.A 0` from `RootReadsT` + `hEqType0`, then get `CtxEquiv` to `Eq.block.{params, indices}` and `fe.level = .zero`.
     have hformer0 : OpenTerm.close bev.priv (syn.former ⟨0, by omega⟩) =
         .pi (.sort (.param u)) (.pi (.bound 0) (.pi (.bound 1) (.sort .zero))) := by
-      have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
+      have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2.1
       have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
           Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
       rw [hcast, hf, OpenTerm.close_toOpen]
@@ -2191,34 +2636,8 @@ theorem eq_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     have hA0_eq : bev.fe.A ⟨0, by omega⟩ =
         (huLen.symm ▸ (.forallE (.sort (.param ⟨0, by decide⟩))
           (.forallE (.var ⟨0, by decide⟩) (.forallE (.var ⟨0, by decide⟩) (.sort .zero))) :
-          Expr P.ζ 1 0)) := by
-      have hRd_aux : ∀ {ps : List Name} {hnd : ps.Nodup} (hps : ps = [u]) (hlen : ps.length = 1)
-          {e : Expr P.ζ ps.length 0},
-          Reads P.E .all P.ρ ps hnd .nil (fun _ => none)
-            (.pi (.sort (.param u)) (.pi (.bound 0) (.pi (.bound 1) (.sort .zero)))) e →
-          e = hlen.symm ▸ (.forallE (.sort (.param ⟨0, by decide⟩))
-            (.forallE (.var ⟨0, by decide⟩) (.forallE (.var ⟨0, by decide⟩) (.sort .zero))) :
-            Expr P.ζ 1 0) := by
-        intro ps hnd hps hlen e hRd
-        subst hps
-        cases hRd with
-        | pi h1 h2 =>
-          cases h1 with
-          | sort hu1 =>
-            cases h2 with
-            | pi h3 h4 =>
-              cases h3 with
-              | bound =>
-                cases h4 with
-                | pi h5 h6 =>
-                  cases h5 with
-                  | bound =>
-                    cases h6 with
-                    | sort hu0 =>
-                      have hlu0 := ulevel_denotes_zero hu0
-                      have hlu1 := ulevel_denotes_param_singleton hu1
-                      subst hlu0; subst hlu1; rfl
-      exact hRd_aux huEq huLen hA0_rd
+          Expr P.ζ 1 0)) :=
+      eq_reads_former_inv huEq huLen hA0_rd
     -- Build canonical `params'` and `indices'` matching `Eq.block`.
     let params' : Ctx P.ζ syn.universes.length 0 bev.fe.np :=
       hnp.symm ▸ (huLen.symm ▸ (@Eq.block P.ζ).params)
@@ -2248,140 +2667,13 @@ theorem eq_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
       have h1' : (bev.pubCtor ⟨0, by omega⟩ ⟨0, hc0_b⟩).nf = (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf :=
         h1.trans (hnf_c hcast rfl)
       exact List.eq_nil_of_length_eq_zero (by omega)
-    have hret_eq : ((syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩).spine.2.drop b.params) =
-        [.free (syn.P[1]'(by rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, ← hnp_eq]; omega)).1] := by
-      have hOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-      have hexp := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩).1 hreg
-      have hexp0 : syn.expandedRoot ⟨0, by omega⟩ ⟨0, hc0_out⟩ =
-          ((b.types[0]'(by omega)).ctors[0]'(by omega)).sig.type.toOpen := by
-        simp [hbLen, hctLen] at hexp; exact hexp.symm
-      obtain ⟨hpmap, hrootEq, _, _, _, _, _, hretCl⟩ := hOp
-      rw [hexp0, hReflType0, hfields0_nil] at hrootEq
-      have hPlen : syn.P.length = 2 := by
-        rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, ← hnp_eq]
-      obtain ⟨⟨x0, A0⟩, ⟨x1, A1⟩, hPeq⟩ := list_len_two_eq hPlen
-      have hcpLen : (syn.ctorParams ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 2 := by
-        have := congrArg List.length hpmap; simpa [hPlen] using this
-      obtain ⟨⟨y0, B0⟩, ⟨y1, B1⟩, hcpEq⟩ := list_len_two_eq hcpLen
-      rw [hPeq, hcpEq] at hpmap
-      simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at hpmap
-      rcases hpmap with ⟨rfl, rfl⟩
-      rw [hcpEq] at hrootEq
-      simp only [OpenTermH.bindRaw, List.foldr_cons, List.foldr_nil, Bool.false_eq_true, ↓reduceIte,
-        Term.toOpen, OpenTermH.abstractOne, OpenTermH.mapVars, OpenTermH.pi.injEq] at hrootEq
-      have hretAbs : abstractAt y0 1 (abstractAt y1 0 (syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩)) =
-          .app (.app (.app (.const (.name eqName) ([.param u])) (.bound 1)) (.bound 0)) (.bound 0) :=
-        hrootEq.2.2.symm
-      have hret1Cl : (abstractAt y1 0 (syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩)).ClosedAt 1 :=
-        abstractAt_closedAt y1 0 hretCl
-      obtain ⟨f2, a2, hret1_eq, hf2, ha2⟩ := abstractAt_eq_app hretAbs
-      obtain ⟨f1, a1, hf2_eq, hf1, ha1⟩ := abstractAt_eq_app hf2
-      obtain ⟨f0, a0, hf1_eq, hf0, ha0⟩ := abstractAt_eq_app hf1
-      have ha2_1 : a2 = .bound 0 := abstractAt_eq_bound_lt (by omega) ha2
-      have ha1_1 : a1 = .bound 0 := abstractAt_eq_bound_lt (by omega) ha1
-      have ha0_1 : a0 = .free y0 := abstractAt_eq_bound_eq
-        (by rw [hret1_eq, hf2_eq, hf1_eq] at hret1Cl; exact hret1Cl.1.1.2) ha0
-      have hf0_1 : f0 = .const (.name eqName) ([.param u]) := abstractAt_eq_const hf0
-      have hret0_abs : abstractAt y1 0 (syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩) =
-          .app (.app (.app (.const (.name eqName) ([.param u])) (.free y0)) (.bound 0)) (.bound 0) := by
-        rw [hret1_eq, hf2_eq, hf1_eq, hf0_1, ha0_1, ha1_1, ha2_1]
-      obtain ⟨g2, b2, hret0_eq, hg2, hb2⟩ := abstractAt_eq_app hret0_abs
-      obtain ⟨g1, b1, hg2_eq, hg1, hb1⟩ := abstractAt_eq_app hg2
-      obtain ⟨g0, b0, hg1_eq, hg0, hb0⟩ := abstractAt_eq_app hg1
-      have hb2_0 : b2 = .free y1 := abstractAt_eq_bound_eq
-        (by rw [hret0_eq] at hretCl; exact hretCl.2) hb2
-      have hb1_0 : b1 = .free y1 := abstractAt_eq_bound_eq
-        (by rw [hret0_eq, hg2_eq] at hretCl; exact hretCl.1.2) hb1
-      have hb0_0 : b0 = .free y0 := abstractAt_eq_free hb0
-      have hg0_0 : g0 = .const (.name eqName) ([.param u]) := abstractAt_eq_const hg0
-      have hret_full : syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩ =
-          .app (.app (.app (.const (.name eqName) ([.param u])) (.free y0)) (.free y1)) (.free y1) := by
-        rw [hret0_eq, hg2_eq, hg1_eq, hg0_0, hb0_0, hb1_0, hb2_0]
-      simp only [hret_full, ← hnp_eq, hPeq]
-      rfl
-    have hfields0_len : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 0 := by
-      rw [hfields0_nil]; rfl
-    have hpf : SynProjFree syn bev.priv := {
-      fields := fun j c g => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        exact absurd g.isLt (by omega)
-      unannotated := fun j c g hu => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        have hunLen := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩).2.2.1
-        rw [hfields0_len] at hunLen; omega
-      exits := fun j c g => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        exact absurd g.isLt (by omega)
-      ret := fun j c i hi => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        generalize hl : List.drop b.params (OpenTermH.spine (syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩)).2 = l at hi ⊢
-        rw [hret_eq] at hl; subst hl
-        have hi0 : i = 0 := by simp at hi; omega
-        subst hi0; trivial
-      pubUnann := fun s c doms hdoms g hg u hu => by
-        have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
-        subst hs0
-        have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; omega)
-        subst hc0
-        have hlen : doms.length = b.params + (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length := by
-          have hgo : ∀ k e ds, openPiDoms k e = some ds → ds.length = k := by
-            intro k; induction k with
-            | zero => intro _ _ h; cases h; rfl
-            | succ k ih =>
-              intro e ds h; cases e <;> simp [openPiDoms] at h
-              obtain ⟨ds', h', rfl⟩ := h; simp [ih _ _ h']
-          exact hgo _ _ _ hdoms
-        rw [hpubFields0_nil] at hlen; simp only [List.length_nil] at hlen; omega
-      genP := fun i hi => by
-        obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-        have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
-        obtain ⟨P', idx', l', _, hP'eq, _, hto⟩ := hgs
-        have hP'eq := hP'eq rfl
-        have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
-          have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
-          have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
-              Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
-          rw [hcast, hf]
-          change (b.types[0]'(by omega)).sig.type.toOpen.Simple
-          rw [hEqType0]; exact ⟨trivial, trivial, trivial, trivial⟩
-        have hmem : syn.genP[i] ∈ P'.map OpenBinderT.toGen := by rw [hP'eq]; exact List.getElem_mem hi
-        obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
-        rw [← hbe]
-        exact openTerm_simple_toGen_close_projFree bev.priv
-          (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_left _ hb0))
-      genIdx := fun j i hi => by
-        have := hj0 j; subst this
-        obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-        have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
-        obtain ⟨P', idx', l', _, _, hI'eq, hto⟩ := hgs
-        have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
-          have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
-          have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
-              Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
-          rw [hcast, hf]
-          change (b.types[0]'(by omega)).sig.type.toOpen.Simple
-          rw [hEqType0]; exact ⟨trivial, trivial, trivial, trivial⟩
-        have hmem : (syn.genSorts ⟨0, by omega⟩).indices[i] ∈ idx'.map OpenBinderT.toGen := by
-          rw [hI'eq]; exact List.getElem_mem hi
-        obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
-        rw [← hbe]
-        exact openTerm_simple_toGen_close_projFree bev.priv
-          (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_right _ hb0))
-      pubFields := fun s c g x dom hget => by
-        have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
-        subst hs0
-        have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; omega)
-        subst hc0
-        rw [hpubFields0_nil] at hget; cases hget
-    }
+    have hPlen : syn.P.length = 2 := by
+      rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, ← hnp_eq]
+    obtain ⟨p0, p1, hPeq⟩ := list_len_two_eq hPlen
+    have hret_eq := eq_ret_spine hlay hbLen hreg hmc hctLen hout0 hnp_eq.symm hReflType0 hfields0_nil hPeq
+    have hpf : SynProjFree syn bev.priv :=
+      eq_synProjFree hlay bev.priv hbLen hreg hmc hctLen hout0
+        (by rw [hEqType0]; exact ⟨trivial, trivial, trivial, trivial⟩) hfields0_nil hpubFields0_nil hret_eq
     have hsuppNil : ∀ s c, Leap.SessionTheory.Qualifies bev.fe (fun s => (b.types[s]).ctors.length) s →
         ∀ g : Fin (bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))).nf,
           supportFinsT (syn.pubFields s c) g.val = [] := by
@@ -2392,136 +2684,13 @@ theorem eq_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
         Fin.ext rfl
       have := hq.2.2; rw [hcast, hnidx0] at this; omega
     let bev' := bev.withCanonFormers hreg hpf hsuppNil params' hP'_wf hPEq indices' hI'_wf hIEq
-    have hsig : blockSig P b syn bev' = Eq.sig := by
-      refine indSig_eq_of_flat' huLen hnp hbLen (by simp [hreg]) rfl
-        (fun s₁ s₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          rw [hs1]
-          change bev.fe.nidx (Fin.castAdd syn.registry.length ⟨0, by omega⟩) = 1
-          have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
-            Fin.ext rfl
-          rw [hcast]; exact hnidx0)
-        (fun s₁ s₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          rw [hs1]; exact hctLen)
-        (fun s₁ s₂ _ c₁ c₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          have hc1 : c₁.val = 0 := by
-            have := c₁.isLt; dsimp [blockSig] at this
-            have hEqB : b.types[s₁.val] = b.types[0] := by congr 1; exact congrArg Fin.val hs1
-            have : (b.types[s₁.val]).ctors.length = 1 := by rw [hEqB]; exact hctLen
-            omega
-          have hcast : Fin.castAdd syn.registry.length s₁ = ⟨0, by omega⟩ := Fin.ext (by simp [hs1])
-          have hnf' : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf = 0 := hnf0
-          have hord0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length = 0 := by
-            have := (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields_add_recFields; omega
-          have hrec0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).recFields.length = 0 := by
-            have := (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields_add_recFields; omega
-          change (bev'.ctor (Fin.castAdd syn.registry.length s₁) (c₁.cast (bev'.dims_prim_ctors s₁))).ordFields.length = 0 ∧
-            (bev'.ctor (Fin.castAdd syn.registry.length s₁) (c₁.cast (bev'.dims_prim_ctors s₁))).recFields.length = 0 ∧ 0 = 0
-          have hord_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
-              {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
-              (hc : c₁.val = c₂.val),
-              (bev'.ctor j₁ c₁).ordFields.length = (bev'.ctor j₂ c₂).ordFields.length ∧
-              (bev'.ctor j₁ c₁).recFields.length = (bev'.ctor j₂ c₂).recFields.length := by
-            intro j₁ j₂ hj c₁ c₂ hc; subst hj; have : c₁ = c₂ := Fin.ext hc; subst this; exact ⟨rfl, rfl⟩
-          have ⟨h1, h2⟩ := hord_c hcast (c₁ := c₁.cast (bev'.dims_prim_ctors s₁)) (c₂ := ⟨0, hc0_out⟩) hc1
-          exact ⟨h1.trans hord0, h2.trans hrec0, rfl⟩)
-    -- Show `targetIndices 0 = #1` from `ReturnReadsT`.
-    have his0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).is ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩ =
-        .var ⟨1, by change 1 < bev.fe.np + (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf; omega⟩ := by
-      obtain ⟨hi, hRd⟩ := bev'.reads.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-        ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩
-      have hRd1 := hRd.1
-      generalize hl : List.drop b.params (OpenTermH.spine (syn.ret ⟨0, by omega⟩ ⟨0, hc0_out⟩)).2 = l at hi hRd1
-      rw [hret_eq] at hl; subst hl
-      simp only [List.getElem_cons_zero, OpenTerm.close] at hRd1
-      generalize he : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).is ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩ = e at hRd1 ⊢
-      cases hRd1 with
-      | free hmap =>
-        have hPlen : syn.P.length = 2 := by
-          rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, ← hnp_eq]
-        have hPnd : (syn.P.map Prod.fst).Nodup := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-        obtain ⟨⟨x0, A0⟩, ⟨x1, A1⟩, hPeq⟩ := list_len_two_eq hPlen
-        simp only [hPeq, hfields0_nil, List.getElem_cons_succ, List.getElem_cons_zero] at hmap hPnd
-        simp only [List.map_cons, List.map_nil, List.nodup_cons, List.mem_singleton,
-          List.nodup_nil, and_true] at hPnd
-        simp only [localMapT, List.map_cons, List.map_nil, List.append_nil, List.idxOf?,
-          List.findIdx?_cons, beq_iff_eq, hPnd.1, ↓reduceIte, beq_self_eq_true, Option.map_some] at hmap
-        rw [dite_eq_left (by change 1 < bev.fe.np + (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf; omega)] at hmap
-        cases hmap; rfl
-    refine ⟨bev', hsig, ?_⟩
-    refine inductive_heq_of_flat_single hsig hbLen hctLen rfl rfl rfl rfl ?_ ?_ ?_ ?_ ?_
-    · -- params HEq
-      change HEq params' (@Eq.block P.ζ).params
-      dsimp only [params']
-      have hheq : ∀ {a₁ a₂ b₁ b₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (Γ : Ctx P.ζ a₂ 0 b₂),
-          HEq (hb.symm ▸ (ha.symm ▸ Γ) : Ctx P.ζ a₁ 0 b₁) Γ := by
-        intro a₁ a₂ b₁ b₂ ha hb Γ; subst ha; subst hb; exact HEq.rfl
-      exact hheq huLen hnp (@Eq.block P.ζ).params
-    · -- indices 0 HEq
-      have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
-        Fin.ext rfl
-      change HEq (indices' (Fin.castAdd syn.registry.length ⟨0, by omega⟩)) ((@Eq.block P.ζ).indices ⟨0, by decide⟩)
-      rw [hcast]
+    have hI : HEq (bev'.fe.indices ⟨0, by omega⟩) ((@Eq.block P.ζ).indices ⟨0, by decide⟩) := by
+      change HEq (indices' ⟨0, by omega⟩) ((@Eq.block P.ζ).indices ⟨0, by decide⟩)
       dsimp only [indices']
-      have hheq : ∀ {a₁ a₂ b₁ b₂ c₁ c₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (hc : c₁ = c₂)
-          (Γ : Ctx P.ζ a₂ b₂ (b₂ + c₂)),
-          HEq (hc.symm ▸ (hb.symm ▸ (ha.symm ▸ Γ)) : Ctx P.ζ a₁ b₁ (b₁ + c₁)) Γ := by
-        intro a₁ a₂ b₁ b₂ c₁ c₂ ha hb hc Γ; subst ha; subst hb; subst hc; exact HEq.rfl
-      exact hheq huLen hnp hnidx0 ((@Eq.block P.ζ).indices ⟨0, by decide⟩)
-    · -- level HEq
-      change HEq bev.fe.level (Level.zero : Level 1)
-      rw [hLvl0]
-      have hheq : ∀ {a₁ a₂ : Nat} (ha : a₁ = a₂), HEq (Level.zero : Level a₁) (Level.zero : Level a₂) := by
-        intro a₁ a₂ ha; subst ha; exact HEq.rfl
-      exact hheq huLen
-    · -- ordinary fields (empty: Fin 0)
-      intro _ f₂ _; exact Fin.elim0 f₂
-    · -- targetIndices 0 = #1
-      intro i₁ i₂ hival
-      have hi1 : i₁.val = 0 := by
-        have := i₂.isLt; change i₂.val < 1 at this; omega
-      have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
-        Fin.ext rfl
-      have htarget : ((blockOf P b syn bev').ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).targetIndices i₁ =
-          .var ⟨1, by dsimp [blockSig]; change 1 < bev.fe.np + _; omega⟩ := by
-        dsimp only [blockOf]
-        have his' : (bev'.ctor (Fin.castAdd syn.registry.length ⟨0, by omega⟩)
-            ((⟨0, hc0_b⟩ : Fin (b.types[0]'(by omega)).ctors.length).cast
-              (bev'.dims_prim_ctors ⟨0, by omega⟩))).is i₁ =
-            .var ⟨1, by change 1 < bev.fe.np + _; omega⟩ := by
-          have hpair : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
-              {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
-              (hc : c₁.val = c₂.val) {k₁ : Fin (bev'.fe.nidx j₁)} {k₂ : Fin (bev'.fe.nidx j₂)}
-              (hk : k₁.val = k₂.val),
-              HEq ((bev'.ctor j₁ c₁).is k₁) ((bev'.ctor j₂ c₂).is k₂) := by
-            intro j₁ j₂ hj c₁ c₂ hc k₁ k₂ hk; subst hj
-            have : c₁ = c₂ := Fin.ext hc; subst this
-            have : k₁ = k₂ := Fin.ext hk; subst this; exact HEq.rfl
-          have h1 := eq_of_heq (hpair hcast (c₂ := ⟨0, hc0_out⟩) (by rfl)
-            (k₂ := ⟨0, by change 0 < bev.fe.nidx ⟨0, by omega⟩; omega⟩) hi1)
-          exact h1.trans his0
-        rw [his', collapseExpr_var_param le_rfl _ (by change 1 < bev.fe.np; omega)]
-        rfl
-      rw [htarget]
-      have hnf_eq0 : ((blockSig P b syn bev').ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).nfields = 0 := by
-        have hnf' : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf = 0 := hnf0
-        have hord_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
-            {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
-            (hc : c₁.val = c₂.val),
-            (bev'.ctor j₁ c₁).ordFields.length = (bev'.ctor j₂ c₂).ordFields.length := by
-          intro j₁ j₂ hj c₁ c₂ hc; subst hj; have : c₁ = c₂ := Fin.ext hc; subst this; rfl
-        have h1 := hord_c hcast (c₂ := ⟨0, hc0_out⟩) (by rfl : ((⟨0, hc0_b⟩ : Fin (b.types[0]'(by omega)).ctors.length).cast
-          (bev'.dims_prim_ctors ⟨0, by omega⟩)).val = 0)
-        have h2 := (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields_add_recFields
-        change (bev'.ctor (Fin.castAdd syn.registry.length ⟨0, by omega⟩) _).ordFields.length = 0
-        omega
-      have hheq : ∀ {a₁ a₂ n₁ n₂ : Nat} (ha : a₁ = a₂) (hn : n₁ = n₂) (h1 : 1 < n₁) (h2 : 1 < n₂),
-          HEq (Expr.var (ζ := P.ζ) (ℓ := a₁) (n := n₁) ⟨1, h1⟩)
-              (Expr.var (ζ := P.ζ) (ℓ := a₂) (n := n₂) ⟨1, h2⟩) := by
-        intro a₁ a₂ n₁ n₂ ha hn _ _; subst ha; subst hn; exact HEq.rfl
-      exact hheq huLen (by change bev.fe.np + _ = 2 + 0; omega) _ _
+      exact ctx_indices_cast_heq huLen hnp hnidx0 ((@Eq.block P.ζ).indices ⟨0, by decide⟩)
+    exact ⟨bev', eq_blockOf_canon bev' huLen hbLen hreg hmc hctLen hout0 hnp hnidx0 hnf0
+      (ctx_params_cast_heq huLen hnp (@Eq.block P.ζ).params) hI hLvl0
+      (eq_ctor_is_zero bev' hlay hbLen hmc hout0 hnp hnidx0 hfields0_nil hPeq hret_eq)⟩
   · rw [hEqK] at hK; cases hK
   · rw [hEqK] at hK; cases hK
 
@@ -2643,7 +2812,7 @@ private theorem ctorEv_all_ordinary {P : Pred} {b : BlockDecl} {syn : BlockSyn b
       Reads bev'.fe.expEnv .all
         (expAxRoles P bev'.fe bev'.primNames_nodup bev'.priv bev'.priv_inj bev'.priv_fresh bev'.names_fresh)
         syn.universes bev'.universes_nodup
-        (LocalTele.ofCtx (bev'.fe.paramsUp (b.types.length + syn.registry.length) ++
+        (LocalContext.ofCtx (bev'.fe.paramsUp (b.types.length + syn.registry.length) ++
           teleTake (bev'.ctor j c).Φ ((bev'.ctor j c).ordFields[f]).val ((bev'.ctor j c).ordFields[f]).isLt.le))
         (localMapT (syn.P.map Prod.fst ++ ((syn.fields j c).take ((bev'.ctor j c).ordFields[f]).val).map Prod.fst)
           (bev'.fe.np + ((bev'.ctor j c).ordFields[f]).val))
@@ -2681,7 +2850,7 @@ private theorem ctorEv_all_ordinary {P : Pred} {b : BlockDecl} {syn : BlockSyn b
       Reads bev'.fe.expEnv .all
         (expAxRoles P bev'.fe bev'.primNames_nodup bev'.priv bev'.priv_inj bev'.priv_fresh bev'.names_fresh)
         syn.universes bev'.universes_nodup
-        (LocalTele.ofCtx (bev'.fe.paramsUp (b.types.length + syn.registry.length) ++
+        (LocalContext.ofCtx (bev'.fe.paramsUp (b.types.length + syn.registry.length) ++
           teleTake (bev'.ctor j c).Φ gc.val gc.isLt.le))
         (localMapT (syn.P.map Prod.fst ++ ((syn.fields j c).take gc.val).map Prod.fst)
           (bev'.fe.np + gc.val))
@@ -2853,17 +3022,24 @@ private theorem iff_block_ord_heq {P : Pred} {ι₁ : IndSig} {I₁ : Inductive 
   exact field_heq_of_typed P.wf hsig hfval
     hwfCtx2 htyHEq (htrans hsig hfval hctxHEq hOrdWF1) (hwfIff.ordinary f₂).1
 
-theorem iff_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
-    (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (hres : ∀ r ∈ rs, ReservedOK P.rows r)
+/-- Shape of a safe block whose layout contains the reserved `Iff` former row. -/
+private theorem iff_block_shape {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) (hres : ∀ r ∈ rs, ReservedOK rows₀ r)
     {rIff : Row} (hrIff : rIff ∈ rs) (hIffNm : rIff.name = `Iff) :
-    ∃ bev' : BlockEv P b syn,
-      ∃ hsig : blockSig P b syn bev' = Iff.sig,
-        hsig ▸ blockOf P b syn bev' = @Iff.block P.ζ := by
+    ∃ hbLen : b.types.length = 1, syn.registry = [] ∧ b.params = 2 ∧ syn.universes = [] ∧
+      (b.types[0]'(by omega)).indices = 0 ∧
+      ∃ hctLen : (b.types[0]'(by omega)).ctors.length = 1,
+        (b.types[0]'(by omega)).sig.type = .pi (.sort .zero) (.pi (.sort .zero) (.sort .zero)) ∧
+        ((b.types[0]'(by omega)).ctors[0]'(by omega)).sig.type =
+          .pi (.sort .zero) (.pi (.sort .zero)
+            (.pi (.pi (.bound 1) (.bound 1))
+              (.pi (.pi (.bound 1) (.bound 3))
+                (.app (.app (.const `Iff List.nil) (.bound 3)) (.bound 2))))) ∧
+        ((b.types[0]'(by omega)).ctors[0]'(by omega)).fields = 2 := by
   have hokIff := hres rIff hrIff
   simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hIffNm] at hokIff
-  obtain ⟨_, _, hIffPLen, ⟨recF, reflF, resF, idxF, hIffK⟩, hIffTy⟩ := hokIff
-  rcases blockLayoutPos_row_shape hlay hrIff with ⟨sIff, idxL, hIffSig, hIffK2⟩ | ⟨_, _, _, hK⟩ | ⟨_, _, _, _, _, _, _, hK⟩
+  obtain ⟨_, _, hIffPLen, ⟨_, _, _, _, hIffK⟩, hIffTy⟩ := hokIff
+  rcases blockLayoutPos_row_shape hlay hrIff with ⟨sIff, _, hIffSig, hIffK2⟩ | ⟨_, _, _, hK⟩ | ⟨_, _, _, _, _, _, _, hK⟩
   · rw [hIffK] at hIffK2
     injection hIffK2 with hnp_eq hni_eq hctors_eq _ _ hreg0 hall_eq _ _
     have hbLen : b.types.length = 1 := by
@@ -2884,9 +3060,8 @@ theorem iff_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
       have h2 : (b.types[0]'(by omega)).sig.params = rIff.params := hIffSig.2.1
       have h3 : (b.types[0]'(by omega)).sig.type = rIff.type := hIffSig.2.2
       rw [h3, hIffTy, ← h2, h1, huEq]; rfl
-    -- Extract `Iff.intro` row via `blockLayoutPos_ctorRow_of`.
     have hc0_b : 0 < (b.types[0]'(by omega)).ctors.length := hctLen ▸ Nat.zero_lt_one
-    obtain ⟨kIntro, _, rIntro, hrIntroGet, hIntroSig, hIntroK⟩ :=
+    obtain ⟨_, _, rIntro, hrIntroGet, hIntroSig, hIntroK⟩ :=
       blockLayoutPos_ctorRow_of hlay ⟨0, by omega⟩ ⟨0, hc0_b⟩
     have hrIntroMem : rIntro ∈ rs := List.mem_of_getElem? hrIntroGet
     have hIntroNm : rIntro.name = `Iff.intro := by
@@ -2909,482 +3084,509 @@ theorem iff_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
       have h2 : ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.params = rIntro.params := hIntroSig.2.1
       have h3 : ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type = rIntro.type := hIntroSig.2.2
       rw [h3, hIntroTy, ← h2, h1, huEq]; rfl
-    -- Dimensions.
-    have hnp : bev.fe.np = 2 := by rw [bev.np_eq, ← hnp_eq]
-    have hmc : memberCountT b syn.registry = 1 := by simp [memberCountT, hbLen, hreg]
-    have hj0 : ∀ j : Fin (b.types.length + syn.registry.length), j = ⟨0, by omega⟩ :=
-      fun j => Fin.ext (by have := j.isLt; simp [hbLen, hreg] at this; omega)
-    have hnidx0 : bev.fe.nidx ⟨0, by omega⟩ = 0 := by
-      rw [bev.dims_idx]
-      have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).1
-      change syn.arity 0 = (b.types[0]'(by omega)).indices at h1
-      rw [h1]; exact hni_eq.symm
-    have hout0 : ctorsOfT syn.outss 0 = 1 := by
-      rw [← bev.dims_prim_ctors ⟨0, by omega⟩]; exact hctLen
-    have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
-    have hnf_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
-        {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
-        (hc : c₁.val = c₂.val), (bev.ctor j₁ c₁).nf = (bev.ctor j₂ c₂).nf := by
-      intro j₁ j₂ hj c₁ c₂ hc; subst hj; cases Fin.ext hc; rfl
-    have hnf0 : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf = 2 := by
-      have h1 := bev.nf_eq ⟨0, by omega⟩ ⟨0, hc0_b⟩
-      have h2 := bev.dims_pub ⟨0, by omega⟩ ⟨0, hc0_b⟩
-      have h3 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩).2.2.1
-      have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
-        Fin.ext rfl
-      have h1' : (bev.pubCtor ⟨0, by omega⟩ ⟨0, hc0_b⟩).nf = (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf :=
-        h1.trans (hnf_c hcast rfl)
-      change ((b.types[0]'(by omega)).ctors[0]'hc0_b).fields = _ at h3
+    exact ⟨hbLen, hreg, hnp_eq.symm, huEq, hni_eq.symm, hctLen, hIffType0, hIntroType0, hIntroFields0⟩
+  · rw [hIffK] at hK; cases hK
+  · rw [hIffK] at hK; cases hK
+
+/-- Reading the canonical `Iff` former type `Prop → Prop → Prop` at empty universe parameters. -/
+private theorem iff_former_reads_inv {P : Pred} {ps : List Name} {hnd : ps.Nodup} (hps : ps = [])
+    (hlen : ps.length = 0) {e : Expr P.ζ ps.length 0}
+    (hRd : Reads P.E .all P.ρ ps hnd .nil (fun _ => none)
+      (.pi (.sort .zero) (.pi (.sort .zero) (.sort .zero))) e) :
+    e = hlen.symm ▸ (.forallE (.sort .zero) (.forallE (.sort .zero) (.sort .zero)) : Expr P.ζ 0 0) := by
+  subst hps
+  cases hRd with
+  | pi h1 h2 =>
+    cases h1 with
+    | sort hu1 =>
+      cases h2 with
+      | pi h3 h4 =>
+        cases h3 with
+        | sort hu2 =>
+          cases h4 with
+          | sort hu3 =>
+            rw [ulevel_denotes_zero hu1, ulevel_denotes_zero hu2, ulevel_denotes_zero hu3]
+
+/-- A written field `.pi (.free a) (.free x)` with `x` a block parameter walks to an ordinary exit
+whose bound body is the field domain itself. -/
+private theorem iff_field_bind {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) (j : Fin (memberCountT b syn.registry))
+    (c : Fin (ctorsOfT syn.outss j.val)) (g : Fin (syn.fields j c).length) {a x : Nat}
+    (hdom : ((syn.fields j c)[g]).2 = .pi (.free a) (.free x)) (hx : x ∈ syn.P.map Prod.fst) :
+    OpenTermH.bindRaw false (syn.args j c g) (syn.tails j c g) = .pi (.free a) (.free x) ∧
+      syn.exits j c g = .ordinary := by
+  obtain ⟨hw, hex, hnd, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 j c g
+  rw [hdom] at hw
+  have hne : ∀ p ∈ syn.args j c g, p.1 ≠ x := by
+    intro p hp heq
+    exact (List.nodup_append.mp hnd).2.2 x (List.mem_append_left _ hx) x
+      (heq ▸ List.mem_map_of_mem hp) rfl
+  obtain ⟨hbr, hz⟩ := fieldWalkT_pi_free_free_inv hw hne
+  refine ⟨hbr, ?_⟩
+  cases hEx : syn.exits j c g with
+  | ordinary => rfl
+  | recursive t idx =>
+    rw [hEx] at hex
+    obtain ⟨_, _, hsp, _, _⟩ := hex
+    rcases hz with hz | hz <;> rw [hz] at hsp <;> simp [OpenTermH.spine] at hsp
+
+/-- Both fields of an `Iff.intro`-shaped constructor walk to ordinary exits whose bound bodies are
+the field domains. -/
+private theorem iff_fields_bind {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) {j : Fin (memberCountT b syn.registry)}
+    {c : Fin (ctorsOfT syn.outss j.val)} {x0 x1 f0 f1 : Nat}
+    (hPmap : syn.P.map Prod.fst = [x0, x1])
+    (hfieldsEq : syn.fields j c = [(f0, .pi (.free x0) (.free x1)), (f1, .pi (.free x1) (.free x0))])
+    (g : Fin (syn.fields j c).length) :
+    OpenTermH.bindRaw false (syn.args j c g) (syn.tails j c g) = ((syn.fields j c)[g]).2 ∧
+      syn.exits j c g = .ordinary := by
+  have hmem : (syn.fields j c)[g] ∈ syn.fields j c := List.getElem_mem g.isLt
+  have hdom : ((syn.fields j c)[g]).2 = .pi (.free x0) (.free x1) ∧ x1 ∈ syn.P.map Prod.fst ∨
+      ((syn.fields j c)[g]).2 = .pi (.free x1) (.free x0) ∧ x0 ∈ syn.P.map Prod.fst := by
+    rw [hPmap]
+    generalize (syn.fields j c)[g] = p at hmem ⊢
+    rw [hfieldsEq] at hmem
+    rcases List.mem_cons.mp hmem with rfl | hmem
+    · exact Or.inl ⟨rfl, List.mem_cons_of_mem _ (List.mem_cons_self ..)⟩
+    rcases List.mem_cons.mp hmem with rfl | hmem
+    · exact Or.inr ⟨rfl, List.mem_cons_self ..⟩
+    nomatch hmem
+  rcases hdom with ⟨hd, hx⟩ | ⟨hd, hx⟩ <;> rw [hd] <;> exact iff_field_bind hlay j c g hd hx
+
+/-- Projection-freedom of an `Iff`-shaped block's syntax. -/
+private theorem iff_synProjFree {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) (priv : Nat → Name)
+    {j0 : Fin (memberCountT b syn.registry)} (hj0 : ∀ j, j = j0) (hj0val : j0.val = 0)
+    {c0 : Fin (ctorsOfT syn.outss j0.val)} (hc0 : ∀ c, c = c0)
+    {s0 : Fin b.types.length} (hs0 : ∀ s, s = s0)
+    {k0 : Fin (b.types[s0]).ctors.length} (hk0 : ∀ k, k = k0)
+    (hbp : b.params = 2) (har : syn.arity j0.val = 0) (hsimF : (syn.former j0).Simple)
+    (hIntroTy : ((b.types[s0]).ctors[k0]).sig.type =
+      .pi (.sort .zero) (.pi (.sort .zero)
+        (.pi (.pi (.bound 1) (.bound 1))
+          (.pi (.pi (.bound 1) (.bound 3))
+            (.app (.app (.const `Iff List.nil) (.bound 3)) (.bound 2))))))
+    {x0 x1 f0 f1 pf0 pf1 : Nat}
+    (hfieldsEq : syn.fields j0 c0 = [(f0, .pi (.free x0) (.free x1)), (f1, .pi (.free x1) (.free x0))])
+    (hpubFieldsEq : syn.pubFields s0 k0 =
+      [(pf0, .pi (.free x0) (.free x1)), (pf1, .pi (.free x1) (.free x0))])
+    (hbind : ∀ g, OpenTermH.bindRaw false (syn.args j0 c0 g) (syn.tails j0 c0 g) =
+      ((syn.fields j0 c0)[g]).2 ∧ syn.exits j0 c0 g = .ordinary) :
+    SynProjFree syn priv := by
+  have hdomPi : ∀ p ∈ syn.fields j0 c0, ∃ a a', p.2 = .pi (.free a) (.free a') := by
+    intro p hp
+    rw [hfieldsEq] at hp
+    rcases List.mem_cons.mp hp with rfl | hp
+    · exact ⟨_, _, rfl⟩
+    rcases List.mem_cons.mp hp with rfl | hp
+    · exact ⟨_, _, rfl⟩
+    nomatch hp
+  have hpd : ∀ p ∈ syn.fields j0 c0, (OpenTerm.close priv p.2).ProjFree := by
+    intro p hp
+    obtain ⟨_, _, h⟩ := hdomPi p hp
+    rw [h]; exact ⟨trivial, trivial⟩
+  have hOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 j0 c0
+  have hun0 : ∀ g (hu : g < (syn.unannotated j0 c0).length),
+      (OpenTerm.close priv ((syn.unannotated j0 c0)[g]'hu)).ProjFree := by
+    intro g hu
+    have hgF : g < (syn.fields j0 c0).length := hOp.2.2.1 ▸ hu
+    have hun := hOp.2.2.2.1 ⟨g, hgF⟩ hu
+    change UnannotatesT _ _ ((syn.fields j0 c0)[g]'hgF).2 _ at hun
+    obtain ⟨_, _, h⟩ := hdomPi _ (List.getElem_mem hgF)
+    rw [h] at hun
+    rw [unannotatesT_pi_inv hun]; exact ⟨trivial, trivial⟩
+  have hret : ((syn.ret j0 c0).spine.2.drop b.params).length = 0 := by
+    obtain ⟨_, idx, _, hsp, hlen, _⟩ :=
+      hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 j0 c0
+    rw [hsp]
+    dsimp only
+    rw [List.drop_left' (by simp [OpenTermH.vars, hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1])]
+    omega
+  have hpu : ∀ doms, openPiDoms (b.params + (syn.pubFields s0 k0).length) (syn.pubRoot s0 k0).toOpen =
+        some doms →
+      ∀ g (hg : b.params + g < doms.length) u,
+        UnannotatesT syn.unaryGadgets syn.binaryGadgets (doms[b.params + g]'hg) u →
+        (OpenTerm.close priv u).ProjFree := by
+    intro doms hdoms g hg u hu
+    rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s0 k0, hIntroTy] at hdoms
+    have hpl : (syn.pubFields s0 k0).length = 2 := congrArg List.length hpubFieldsEq
+    have hsum : b.params + (syn.pubFields s0 k0).length = 4 := by omega
+    rw [hsum] at hdoms
+    simp only [openPiDoms, Term.toOpen, Option.map_some] at hdoms
+    injection hdoms with hdeq
+    subst hdeq
+    simp only [List.length_cons, List.length_nil] at hg
+    rcases (by omega : g = 0 ∨ g = 1) with rfl | rfl
+    · simp only [hbp, List.getElem_cons_succ, List.getElem_cons_zero] at hu
+      rw [unannotatesT_pi_inv hu]; exact ⟨trivial, trivial⟩
+    · simp only [hbp, List.getElem_cons_succ, List.getElem_cons_zero] at hu
+      rw [unannotatesT_pi_inv hu]; exact ⟨trivial, trivial⟩
+  obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  obtain ⟨P', idx', _, _, hP'eq, hI'eq, hto⟩ := (hgsAll j0).2.2.1
+  have hP'eq := hP'eq (beq_iff_eq.mpr hj0val)
+  have hgi : ∀ i (hi : i < (syn.genSorts j0).indices.length),
+      (GenTerm.close priv ((syn.genSorts j0).indices[i]'hi).2).ProjFree := by
+    intro i hi
+    have hmem : (syn.genSorts j0).indices[i] ∈ idx'.map OpenBinderT.toGen := by
+      rw [hI'eq]; exact List.getElem_mem hi
+    obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
+    rw [← hbe]
+    exact openTerm_simple_toGen_close_projFree priv
+      (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_right _ hb0))
+  have hpfd : ∀ (g : Nat) x dom, (syn.pubFields s0 k0)[g]? = some (x, dom) →
+      (OpenTerm.close priv dom).ProjFree := by
+    intro g x dom hget
+    have hmem := List.mem_of_getElem? hget
+    rw [hpubFieldsEq] at hmem
+    rcases List.mem_cons.mp hmem with h | hmem
+    · cases h; exact ⟨trivial, trivial⟩
+    rcases List.mem_cons.mp hmem with h | hmem
+    · cases h; exact ⟨trivial, trivial⟩
+    nomatch hmem
+  exact {
+    fields := fun j c g => by
+      obtain rfl := hj0 j; obtain rfl := hc0 c
+      exact hpd _ (List.getElem_mem g.isLt)
+    unannotated := fun j c => by
+      obtain rfl := hj0 j; obtain rfl := hc0 c
+      exact hun0
+    exits := fun j c g => by
+      obtain rfl := hj0 j; obtain rfl := hc0 c
+      rw [(hbind g).2, (hbind g).1]
+      exact hpd _ (List.getElem_mem g.isLt)
+    ret := fun j c i hi => by
+      obtain rfl := hj0 j; obtain rfl := hc0 c
       omega
-    -- Invert former `bev.fe.A 0`.
-    have hformer0 : OpenTerm.close bev.priv (syn.former ⟨0, by omega⟩) =
-        .pi (.sort .zero) (.pi (.sort .zero) (.sort .zero)) := by
-      have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
-      have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
-          Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
-      rw [hcast, hf, OpenTerm.close_toOpen]; exact hIffType0
-    have hA0_rd := (bev.reads.1.1 ⟨0, by omega⟩).1
-    rw [hformer0] at hA0_rd
-    have hA0_eq : bev.fe.A ⟨0, by omega⟩ =
-        (huLen.symm ▸ (.forallE (.sort .zero) (.forallE (.sort .zero) (.sort .zero)) : Expr P.ζ 0 0)) := by
-      have hRd_aux : ∀ {ps : List Name} {hnd : ps.Nodup} (hps : ps = []) (hlen : ps.length = 0)
-          {e : Expr P.ζ ps.length 0},
-          Reads P.E .all P.ρ ps hnd .nil (fun _ => none)
-            (.pi (.sort .zero) (.pi (.sort .zero) (.sort .zero))) e →
-          e = hlen.symm ▸ (.forallE (.sort .zero) (.forallE (.sort .zero) (.sort .zero)) : Expr P.ζ 0 0) := by
-        intro ps hnd hps hlen e hRd
-        subst hps
-        cases hRd with
-        | pi h1 h2 =>
-          cases h1 with
-          | sort hu1 =>
-            cases h2 with
-            | pi h3 h4 =>
-              cases h3 with
-              | sort hu2 =>
-                cases h4 with
-                | sort hu3 =>
-                  rw [ulevel_denotes_zero hu1, ulevel_denotes_zero hu2, ulevel_denotes_zero hu3]
-      exact hRd_aux huEq huLen hA0_rd
-    let params' : Ctx P.ζ syn.universes.length 0 bev.fe.np :=
-      hnp.symm ▸ (huLen.symm ▸ (@Iff.block P.ζ).params)
-    let indices' : ∀ j : Fin (b.types.length + syn.registry.length),
-        Ctx P.ζ syn.universes.length bev.fe.np (bev.fe.np + bev.fe.nidx j) := fun j =>
-      have hj := hj0 j
-      have hni_j : bev.fe.nidx j = 0 := hj ▸ hnidx0
-      hni_j.symm ▸ (hnp.symm ▸ (huLen.symm ▸ (@Iff.block P.ζ).indices ⟨0, by decide⟩))
-    have hconv0 := bev.fe.A_conv ⟨0, by omega⟩
-    rw [hA0_eq] at hconv0
-    have ⟨hP'_wf, hI'_wf0, hPEq, hIEq0, hLvl0⟩ :=
-      iff_former_canon_aux P.wf huLen hnp hnidx0 hconv0
-    have hI'_wf : ∀ j, TeleWF P.E (fun _ => True) params' (indices' j) := by
-      intro j; rw [hj0 j]; exact hI'_wf0
-    have hIEq : ∀ j, CtxEquiv P.E (bev.fe.params ++ bev.fe.indices j) (params' ++ indices' j) := by
-      intro j; rw [hj0 j]; exact hIEq0
-    -- Invert fields of `syn.fields 0 0` and `syn.pubFields 0 0`.
-    have hPlen : syn.P.length = 2 := by
-      rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, ← hnp_eq]
-    have hflen : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 2 := by
-      rw [← bev.dims_ctor]; exact hnf0
-    have hOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-    have hexp := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩).1 hreg
-    have hexp0 : syn.expandedRoot ⟨0, by omega⟩ ⟨0, hc0_out⟩ =
-        ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen := by
-      simp [hbLen, hctLen] at hexp; exact hexp.symm
-    rw [hexp0, hIntroType0] at hOp
-    obtain ⟨x0, x1, f0, f1, hPmap, hfieldsEq⟩ :=
-      iff_open_fields_inv hPlen hflen hOp.1 hOp.2.1 hOp.2.2.2.2.2.2.1
-    have hpubflen : (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length = 2 := by
-      have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩).2.2.1
-      change ((b.types[0]'(by omega)).ctors[0]'hc0_b).fields = _ at h1; omega
-    have hPubOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
-    have hPubRoot := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
-    have hPubEq := hPubOp.2.1
-    rw [hPubRoot] at hPubEq
-    change ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen = _ at hPubEq
-    rw [hIntroType0] at hPubEq
-    obtain ⟨px0, px1, pf0, pf1, hPmap2, hpubFieldsEq⟩ :=
-      iff_open_fields_inv hPlen hpubflen hPubOp.1 hPubEq hPubOp.2.2.2.2.2.1
-    have hpxEq : x0 = px0 ∧ x1 = px1 := by
-      rw [hPmap] at hPmap2; injection hPmap2 with h1 h2; injection h2 with h3 _; exact ⟨h1, h3⟩
-    rcases hpxEq with ⟨rfl, rfl⟩
-    -- Prove both exits are `.ordinary` and their clean bodies are `.pi (.free x0) (.free x1)` / `.pi (.free x1) (.free x0)`.
-    have hWalk0 := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-      ⟨0, by omega⟩
-    have hWalk1 := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-      ⟨1, by omega⟩
-    have hbind0 : OpenTermH.bindRaw false (syn.args ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩)
-        (syn.tails ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩) = .pi (.free x0) (.free x1) ∧
-        syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩ = .ordinary := by
-      obtain ⟨hw, hex, hnd, _⟩ := hWalk0
-      have hdom : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'(by omega)).2 =
-          .pi (.free x0) (.free x1) := by
-        simp [hfieldsEq]
-      change FieldWalkT _ _ _ _ _ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'(by omega)).2 _ _ at hw
-      rw [hdom] at hw
-      have hne : ∀ p ∈ syn.args ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩, p.1 ≠ x1 := by
-        intro p hp heq
-        have hnd' := List.nodup_append.mp hnd
-        have h1 : x1 ∈ syn.P.map Prod.fst ++ List.map Prod.fst (List.take 0 (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)) := by
-          rw [hPmap]; simp
-        have h2 : x1 ∈ (syn.args ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩).map Prod.fst :=
-          heq ▸ List.mem_map_of_mem hp
-        exact hnd'.2.2 x1 h1 x1 h2 rfl
-      obtain ⟨hbr, hz⟩ := fieldWalkT_pi_free_free_inv hw hne
-      refine ⟨hbr, ?_⟩
-      cases hEx : syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩ with
-      | ordinary => rfl
-      | recursive t idx =>
-        rw [hEx] at hex
-        obtain ⟨hd, _, hsp, _, _⟩ := hex
-        rcases hz with hz | hz <;> rw [hz] at hsp <;> simp [OpenTermH.spine] at hsp
-    have hbind1 : OpenTermH.bindRaw false (syn.args ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨1, by omega⟩)
-        (syn.tails ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨1, by omega⟩) = .pi (.free x1) (.free x0) ∧
-        syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨1, by omega⟩ = .ordinary := by
-      obtain ⟨hw, hex, hnd, _⟩ := hWalk1
-      have hdom : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[1]'(by omega)).2 =
-          .pi (.free x1) (.free x0) := by
-        simp [hfieldsEq]
-      change FieldWalkT _ _ _ _ _ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[1]'(by omega)).2 _ _ at hw
-      rw [hdom] at hw
-      have hne : ∀ p ∈ syn.args ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨1, by omega⟩, p.1 ≠ x0 := by
-        intro p hp heq
-        have hnd' := List.nodup_append.mp hnd
-        have h1 : x0 ∈ syn.P.map Prod.fst ++ List.map Prod.fst (List.take 1 (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)) := by
-          rw [hPmap]; simp
-        have h2 : x0 ∈ (syn.args ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨1, by omega⟩).map Prod.fst :=
-          heq ▸ List.mem_map_of_mem hp
-        exact hnd'.2.2 x0 h1 x0 h2 rfl
-      obtain ⟨hbr, hz⟩ := fieldWalkT_pi_free_free_inv hw hne
-      refine ⟨hbr, ?_⟩
-      cases hEx : syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨1, by omega⟩ with
-      | ordinary => rfl
-      | recursive t idx =>
-        rw [hEx] at hex
-        obtain ⟨hd, _, hsp, _, _⟩ := hex
-        rcases hz with hz | hz <;> rw [hz] at hsp <;> simp [OpenTermH.spine] at hsp
-    -- `SynProjFree` and `hsuppNil` for `Iff`.
-    have hpf : SynProjFree syn bev.priv := {
-      fields := fun j c g => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        have hglt : g.val < 2 := by have := g.isLt; omega
-        rcases (by omega : g.val = 0 ∨ g.val = 1) with hg0 | hg1
-        · have : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g.val]'g.isLt).2 = .pi (.free x0) (.free x1) := by
-            simp [hfieldsEq, hg0]
-          change (OpenTerm.close bev.priv ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g.val]'g.isLt).2).ProjFree
-          rw [this]; exact ⟨trivial, trivial⟩
-        · have : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g.val]'g.isLt).2 = .pi (.free x1) (.free x0) := by
-            simp [hfieldsEq, hg1]
-          change (OpenTerm.close bev.priv ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g.val]'g.isLt).2).ProjFree
-          rw [this]; exact ⟨trivial, trivial⟩
-      unannotated := fun j c g hu => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        have hunLen : (syn.unannotated ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 2 := by
-          rw [hOp.2.2.1, hflen]
-        have hgLtF : g < (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length := by omega
-        have hun := hOp.2.2.2.1 ⟨g, hgLtF⟩ hu
-        rcases (by omega : g = 0 ∨ g = 1) with rfl | rfl
-        · have hfg : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'hgLtF).2 = .pi (.free x0) (.free x1) := by
-            simp [hfieldsEq]
-          change UnannotatesT _ _ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'hgLtF).2 _ at hun
-          rw [hfg] at hun
-          rw [unannotatesT_pi_inv hun]; exact ⟨trivial, trivial⟩
-        · have hfg : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[1]'hgLtF).2 = .pi (.free x1) (.free x0) := by
-            simp [hfieldsEq]
-          change UnannotatesT _ _ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[1]'hgLtF).2 _ at hun
-          rw [hfg] at hun
-          rw [unannotatesT_pi_inv hun]; exact ⟨trivial, trivial⟩
-      exits := fun j c g => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        have hglt : g.val < 2 := by have := g.isLt; omega
-        rcases (by omega : g.val = 0 ∨ g.val = 1) with hg0 | hg1
-        · have hge : g = ⟨0, by rw [hflen]; decide⟩ := Fin.ext hg0
-          rw [hge, hbind0.2, hbind0.1]; exact ⟨trivial, trivial⟩
-        · have hge : g = ⟨1, by rw [hflen]; decide⟩ := Fin.ext hg1
-          rw [hge, hbind1.2, hbind1.1]; exact ⟨trivial, trivial⟩
-      ret := fun j c i hi => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        obtain ⟨_, idx, _, hsp, hlen, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-        have har : syn.arity 0 = 0 := by
-          have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).1
-          change syn.arity 0 = (b.types[0]'(by omega)).indices at h1
-          rw [h1]; exact hni_eq.symm
-        rw [hsp] at hi
-        dsimp only at hi hlen
-        rw [List.drop_left' (by simp [OpenTermH.vars, hPlen, ← hnp_eq])] at hi
-        omega
-      pubUnann := fun s c doms hdoms g hg u hu => by
-        have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
-        subst hs0
-        have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; omega)
-        subst hc0
-        rw [hPubRoot] at hdoms
-        change openPiDoms _ ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen = _ at hdoms
-        rw [hIntroType0] at hdoms
-        have hbp2 : b.params = 2 := hnp_eq.symm
-        have hsum : b.params + (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length = 4 := by omega
-        rw [hsum] at hdoms
-        simp only [openPiDoms, Term.toOpen, Option.map_some] at hdoms
-        injection hdoms with hdeq
-        subst hdeq
-        simp only [List.length_cons, List.length_nil] at hg
-        have hglt : g < 2 := by omega
-        rcases (by omega : g = 0 ∨ g = 1) with rfl | rfl
-        · simp only [hbp2, List.getElem_cons_succ, List.getElem_cons_zero] at hu
-          have hun : u = .pi (.bound 1) (.bound 1) := by
-            cases hu with
-            | done => rfl
-            | strip hga _ => simp [OpenTerm.gadgetArg, OpenTermH.spine] at hga
-          rw [hun]; exact ⟨trivial, trivial⟩
-        · simp only [hbp2, List.getElem_cons_succ, List.getElem_cons_zero] at hu
-          have hun : u = .pi (.bound 1) (.bound 3) := by
-            cases hu with
-            | done => rfl
-            | strip hga _ => simp [OpenTerm.gadgetArg, OpenTermH.spine] at hga
-          rw [hun]; exact ⟨trivial, trivial⟩
-      genP := fun i hi => by
-        obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-        have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
-        obtain ⟨P', idx', l', _, hP'eq, _, hto⟩ := hgs
-        have hP'eq := hP'eq rfl
-        have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
-          have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
-          have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
-              Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
-          rw [hcast, hf]; change (b.types[0]'(by omega)).sig.type.toOpen.Simple
-          rw [hIffType0]; exact ⟨trivial, trivial, trivial⟩
-        have hmem : syn.genP[i] ∈ P'.map OpenBinderT.toGen := by rw [hP'eq]; exact List.getElem_mem hi
-        obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
-        rw [← hbe]
-        exact openTerm_simple_toGen_close_projFree bev.priv
-          (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_left _ hb0))
-      genIdx := fun j i hi => by
-        have := hj0 j; subst this
-        obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-        have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
-        obtain ⟨P', idx', l', _, _, hI'eq, hto⟩ := hgs
-        have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
-          have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
-          have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
-              Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
-          rw [hcast, hf]; change (b.types[0]'(by omega)).sig.type.toOpen.Simple
-          rw [hIffType0]; exact ⟨trivial, trivial, trivial⟩
-        have hmem : (syn.genSorts ⟨0, by omega⟩).indices[i] ∈ idx'.map OpenBinderT.toGen := by
-          rw [hI'eq]; exact List.getElem_mem hi
-        obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
-        rw [← hbe]
-        exact openTerm_simple_toGen_close_projFree bev.priv
-          (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_right _ hb0))
-      pubFields := fun s c g x dom hget => by
-        have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
-        subst hs0
-        have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; omega)
-        subst hc0
-        rw [hpubFieldsEq] at hget
-        rcases (by omega : g = 0 ∨ g = 1 ∨ g ≥ 2) with rfl | rfl | hg2
-        · simp at hget; rcases hget with ⟨_, rfl⟩; exact ⟨trivial, trivial⟩
-        · simp at hget; rcases hget with ⟨_, rfl⟩; exact ⟨trivial, trivial⟩
-        · have hnone : ([(pf0, OpenTermH.pi (.free x0) (.free x1)), (pf1, OpenTermH.pi (.free x1) (.free x0))] : List OpenBinderT)[g]? = none :=
-            List.getElem?_eq_none (by simp; omega)
-          rw [hnone] at hget; cases hget
-    }
-    have hsuppNil : ∀ s c, Leap.SessionTheory.Qualifies bev.fe (fun s => (b.types[s]).ctors.length) s →
-        ∀ g : Fin (bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))).nf,
-          supportFinsT (syn.pubFields s c) g.val = [] := by
-      intro s c _ g
-      have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
-      subst hs0
-      have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; omega)
-      subst hc0
-      have hndPub := hPubOp.2.2.2.1
-      rw [hPmap, hpubFieldsEq] at hndPub
-      simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append,
-        List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true] at hndPub
-      have hpf0_ne_x0 : pf0 ≠ x0 := Ne.symm hndPub.1.2.1
-      have hpf0_ne_x1 : pf0 ≠ x1 := Ne.symm hndPub.2.1.1
-      have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
-      have hnf_g : (bev.ctor (Fin.castAdd syn.registry.length ⟨0, by omega⟩)
-          ((⟨0, hc0_b⟩ : Fin (b.types[0]'(by omega)).ctors.length).cast (bev.dims_prim_ctors ⟨0, by omega⟩))).nf = 2 :=
-        (hnf_c hcast rfl).trans hnf0
-      have hglt : g.val < 2 := by omega
-      rw [hpubFieldsEq]
-      rcases (by omega : g.val = 0 ∨ g.val = 1) with hg0 | hg1
-      · rw [hg0]; unfold supportFinsT; rw [supportOfT]; simp
-      · rw [hg1]
-        have hds : directSupportT ([(pf0, OpenTermH.pi (.free x0) (.free x1)),
-            (pf1, OpenTermH.pi (.free x1) (.free x0))] : List OpenBinderT) 1 = [] := by
-          unfold directSupportT
-          have h0 : (x1 == pf0) = false := beq_false_of_ne (Ne.symm hpf0_ne_x1)
-          have h1 : (x0 == pf0) = false := beq_false_of_ne (Ne.symm hpf0_ne_x0)
-          simp [OpenTermH.freeIn, h0, h1]
-        have hnil : ∀ {fs : List OpenBinderT} {k : Nat}, directSupportT fs k = [] → supportFinsT fs k = [] := by
-          intro fs k h; unfold supportFinsT; rw [supportOfT]; simp [h]
-        exact hnil hds
-    let bev' := bev.withCanonFormers hreg hpf hsuppNil params' hP'_wf hPEq indices' hI'_wf hIEq
-    -- Show `bev'.ctor 0 0` has 2 ordinary fields (`ordFields = [0, 1]`) and 0 recursive fields.
-    have hallOrd : ∀ g : Fin (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length,
-        syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ g = .ordinary := by
-      intro g
-      have hglt : g.val < 2 := by have := g.isLt; omega
-      rcases (by omega : g.val = 0 ∨ g.val = 1) with hg0 | hg1
-      · have hge : g = ⟨0, by rw [hflen]; decide⟩ := Fin.ext hg0; rw [hge]; exact hbind0.2
-      · have hge : g = ⟨1, by rw [hflen]; decide⟩ := Fin.ext hg1; rw [hge]; exact hbind1.2
-    obtain ⟨hrec0, hord0, hordRd⟩ := ctorEv_all_ordinary bev' ⟨0, by omega⟩ ⟨0, hc0_out⟩ hallOrd
-    have hrecLen0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).recFields.length = 0 := by rw [hrec0]; rfl
-    have hordLen0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length = 2 := by
-      rw [hord0, List.length_finRange]; exact hnf0
-    have hsig : blockSig P b syn bev' = Iff.sig := by
-      refine indSig_eq_of_flat' huLen hnp hbLen (by simp [hreg]) rfl
-        (fun s₁ s₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          rw [hs1]; change bev.fe.nidx (Fin.castAdd syn.registry.length ⟨0, by omega⟩) = 0
-          have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
-          rw [hcast]; exact hnidx0)
-        (fun s₁ s₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          rw [hs1]; exact hctLen)
-        (fun s₁ s₂ _ c₁ c₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          have hc1 : c₁.val = 0 := by
-            have := c₁.isLt; dsimp [blockSig] at this
-            have hEqB : b.types[s₁.val] = b.types[0] := by congr 1; exact congrArg Fin.val hs1
-            have : (b.types[s₁.val]).ctors.length = 1 := by rw [hEqB]; exact hctLen
-            omega
-          have hcast : Fin.castAdd syn.registry.length s₁ = ⟨0, by omega⟩ := Fin.ext (by simp [hs1])
-          have hord_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
-              {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
-              (hc : c₁.val = c₂.val),
-              (bev'.ctor j₁ c₁).ordFields.length = (bev'.ctor j₂ c₂).ordFields.length ∧
-              (bev'.ctor j₁ c₁).recFields.length = (bev'.ctor j₂ c₂).recFields.length := by
-            intro j₁ j₂ hj c₁ c₂ hc; subst hj; have : c₁ = c₂ := Fin.ext hc; subst this; exact ⟨rfl, rfl⟩
-          have ⟨h1, h2⟩ := hord_c hcast (c₁ := c₁.cast (bev'.dims_prim_ctors s₁)) (c₂ := ⟨0, hc0_out⟩) hc1
-          exact ⟨h1.trans hordLen0, h2.trans hrecLen0, rfl⟩)
-    -- Invert `ordVal 0`, `ordVal 1` from `hordRd`.
-    have hPnd : x0 ≠ x1 := by
-      have hnd := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-      rw [hPmap] at hnd
-      simp only [List.nodup_cons, List.mem_singleton, List.nodup_nil, and_true] at hnd
-      exact hnd.1
-    have hordVal_eq : ∀ (f : Fin (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length),
-        (f.val = 0 → (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordVal f =
-          .forallE (.var ⟨0, by change 0 < bev.fe.np + _; omega⟩)
-                   (.var ⟨1, by change 1 < bev.fe.np + _ + 1; omega⟩)) ∧
-        (f.val = 1 → (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordVal f =
-          .forallE (.var ⟨1, by change 1 < bev.fe.np + _; omega⟩)
-                   (.var ⟨0, by change 0 < bev.fe.np + _ + 1; omega⟩)) := by
-      intro f
-      have hRd_pi : ∀ {k : Nat} (hk : k ≤ 2) {e : Expr _ syn.universes.length (bev'.fe.np + k)} {a b0 : Nat},
-          (a = x0 ∧ b0 = x1 ∨ a = x1 ∧ b0 = x0) →
-          Reads bev'.fe.expEnv .all (expAxRoles P bev'.fe bev'.primNames_nodup bev'.priv bev'.priv_inj bev'.priv_fresh bev'.names_fresh)
-            syn.universes bev'.universes_nodup
-            (LocalTele.ofCtx (bev'.fe.paramsUp (b.types.length + syn.registry.length) ++
-              teleTake (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).Φ k (by change k ≤ (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf; omega)))
-            (localMapT (syn.P.map Prod.fst ++ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).take k).map Prod.fst) (bev'.fe.np + k))
-            (OpenTerm.close bev'.priv (.pi (.free a) (.free b0))) e →
-          e = .forallE (.var ⟨if a = x0 then 0 else 1, by change _ < bev.fe.np + k; split <;> omega⟩)
-                       (.var ⟨if b0 = x0 then 0 else 1, by change _ < bev.fe.np + k + 1; split <;> omega⟩) := by
-        intro k hk e a b0 hab hRd
-        simp only [OpenTerm.close] at hRd
-        cases hRd with
-        | pi h1 h2 =>
-          cases h1 with
-          | free hm1 =>
-            cases h2 with
-            | free hm2 =>
-              have hlookup : ∀ (y : Nat), (y = x0 ∨ y = x1) →
-                  localMapT (syn.P.map Prod.fst ++ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).take k).map Prod.fst)
-                    (bev'.fe.np + k) y =
-                  some ⟨if y = x0 then 0 else 1, by change _ < bev.fe.np + k; split <;> omega⟩ := by
-                intro y hy
-                rw [hPmap]
-                rcases hy with rfl | rfl
-                · simp [localMapT, List.idxOf?, List.findIdx?_cons, show (0 : Nat) < bev'.fe.np + k by change 0 < bev.fe.np + k; omega]
-                · simp [localMapT, List.idxOf?, List.findIdx?_cons, hPnd, Ne.symm hPnd,
-                    show (1 : Nat) < bev'.fe.np + k by change 1 < bev.fe.np + k; omega]
-              have ha_mem : a = x0 ∨ a = x1 := by rcases hab with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp
-              have hb_mem : b0 = x0 ∨ b0 = x1 := by rcases hab with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp
-              rw [hlookup a ha_mem] at hm1
-              injection hm1 with hv1; subst hv1
-              simp only [liftFree, hlookup b0 hb_mem, Option.map_some] at hm2
-              injection hm2 with hv2; subst hv2
-              rfl
-      constructor
-      · intro hf0
-        obtain ⟨hval0, hRd⟩ := hordRd ⟨0, by omega⟩ f hf0
-        rw [hbind0.1] at hRd
-        have hres := hRd_pi (k := ((bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields[f]).val) (by omega) (Or.inl ⟨rfl, rfl⟩) hRd
-        simpa [Ne.symm hPnd] using hres
-      · intro hf1
-        obtain ⟨hval1, hRd⟩ := hordRd ⟨1, by omega⟩ f hf1
-        rw [hbind1.1] at hRd
-        have hres := hRd_pi (k := ((bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields[f]).val) (by omega) (Or.inr ⟨rfl, rfl⟩) hRd
-        simpa [Ne.symm hPnd] using hres
-    refine ⟨bev', hsig, ?_⟩
-    have hwfB := blockOf_wf P b syn bev' hlay
-    refine inductive_heq_of_flat_single hsig hbLen hctLen rfl rfl rfl rfl ?_ ?_ ?_ ?_ ?_
-    · change HEq params' (@Iff.block P.ζ).params
-      dsimp only [params']
-      have hheq : ∀ {a₁ a₂ b₁ b₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (Γ : Ctx P.ζ a₂ 0 b₂),
-          HEq (hb.symm ▸ (ha.symm ▸ Γ) : Ctx P.ζ a₁ 0 b₁) Γ := by
-        intro a₁ a₂ b₁ b₂ ha hb Γ; subst ha; subst hb; exact HEq.rfl
-      exact hheq huLen hnp (@Iff.block P.ζ).params
-    · have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
-      change HEq (indices' (Fin.castAdd syn.registry.length ⟨0, by omega⟩)) ((@Iff.block P.ζ).indices ⟨0, by decide⟩)
-      rw [hcast]; dsimp only [indices']
-      have hheq : ∀ {a₁ a₂ b₁ b₂ c₁ c₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (hc : c₁ = c₂)
-          (Γ : Ctx P.ζ a₂ b₂ (b₂ + c₂)),
-          HEq (hc.symm ▸ (hb.symm ▸ (ha.symm ▸ Γ)) : Ctx P.ζ a₁ b₁ (b₁ + c₁)) Γ := by
-        intro a₁ a₂ b₁ b₂ c₁ c₂ ha hb hc Γ; subst ha; subst hb; subst hc; exact HEq.rfl
-      exact hheq huLen hnp hnidx0 ((@Iff.block P.ζ).indices ⟨0, by decide⟩)
-    · change HEq bev.fe.level (Level.zero : Level 0)
-      rw [hLvl0]
-      have hheq : ∀ {a₁ a₂ : Nat} (ha : a₁ = a₂), HEq (Level.zero : Level a₁) (Level.zero : Level a₂) := by
-        intro a₁ a₂ ha; subst ha; exact HEq.rfl
-      exact hheq huLen
-    · -- Ordinary fields 0 and 1
-      intro f₁ f₂ hfval
-      have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
-      have hheqP : HEq (blockOf P b syn bev').params (@Iff.block P.ζ).params := by
-        change HEq params' (@Iff.block P.ζ).params; dsimp only [params']
-        have : ∀ {a₁ a₂ b₁ b₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (Γ : Ctx P.ζ a₂ 0 b₂),
-            HEq (hb.symm ▸ (ha.symm ▸ Γ) : Ctx P.ζ a₁ 0 b₁) Γ := by
-          intro _ _ _ _ ha hb _; subst ha; subst hb; exact HEq.rfl
-        exact this huLen hnp _
-      refine iff_block_ord_heq hwfB hsig (by dsimp [blockSig]; omega) hc0_b hheqP ?_ f₁ f₂ hfval
-      intro f
-      have hflt : f.val < (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length := by
-        have hpair : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
-            {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)} (hc : c₁.val = c₂.val),
-            (bev'.ctor j₁ c₁).ordFields.length = (bev'.ctor j₂ c₂).ordFields.length := by
-          intro j₁ j₂ hj c₁ c₂ hc; subst hj; cases Fin.ext hc; rfl
-        have h1 := hpair hcast
-          (c₁ := (⟨0, hc0_b⟩ : Fin (b.types[0]'(by omega)).ctors.length).cast (bev'.dims_prim_ctors ⟨0, by omega⟩))
-          (c₂ := ⟨0, hc0_out⟩) rfl
-        have h2 := f.isLt
-        dsimp only [blockSig] at h2
-        omega
-      rw [blockOf_ord_type_cast bev' hcast (c₂ := ⟨0, hc0_out⟩) rfl (f₂ := ⟨f.val, hflt⟩) rfl]
-      rcases (by omega : f.val = 0 ∨ f.val = 1) with hf0 | hf1
-      · rw [(hordVal_eq ⟨f.val, hflt⟩).1 hf0,
-            collapseExpr_forallE_var_var _ _ _ (by change 0 < bev.fe.np; omega) (by change 1 < bev.fe.np; omega),
-            rename_finCast_forallE_var_var _ (by change 0 < bev.fe.np + _; omega) (by change 1 < bev.fe.np + _; omega)]
-        simp only [hf0, ↓reduceIte]
-      · rw [(hordVal_eq ⟨f.val, hflt⟩).2 hf1,
-            collapseExpr_forallE_var_var _ _ _ (by change 1 < bev.fe.np; omega) (by change 0 < bev.fe.np; omega),
-            rename_finCast_forallE_var_var _ (by change 1 < bev.fe.np + _; omega) (by change 0 < bev.fe.np + _; omega)]
-        simp only [hf1, show (1 : Nat) ≠ 0 by decide, ↓reduceIte]
-    · -- targetIndices (empty: Fin 0)
-      intro _ i₂ _; exact Fin.elim0 i₂
-  · rw [hIffK] at hK; cases hK
-  · rw [hIffK] at hK; cases hK
+    pubUnann := fun s c => by
+      obtain rfl := hs0 s; obtain rfl := hk0 c
+      exact hpu
+    genP := fun i hi => by
+      have hmem : syn.genP[i] ∈ P'.map OpenBinderT.toGen := by rw [hP'eq]; exact List.getElem_mem hi
+      obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
+      rw [← hbe]
+      exact openTerm_simple_toGen_close_projFree priv
+        (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_left _ hb0))
+    genIdx := fun j => by
+      obtain rfl := hj0 j
+      exact hgi
+    pubFields := fun s c => by
+      obtain rfl := hs0 s; obtain rfl := hk0 c
+      exact hpfd
+  }
+
+/-- The public fields of `Iff.intro` have empty support. -/
+private theorem iff_suppNil {P : Pred} {b : BlockDecl} {syn : BlockSyn b} (bev : BlockEv P b syn)
+    {s0 : Fin b.types.length} (hs0 : ∀ s, s = s0)
+    {k0 : Fin (b.types[s0]).ctors.length} (hk0 : ∀ k, k = k0)
+    {x0 x1 pf0 pf1 : Nat}
+    (hpubFieldsEq : syn.pubFields s0 k0 =
+      [(pf0, .pi (.free x0) (.free x1)), (pf1, .pi (.free x1) (.free x0))])
+    (hndPub : (syn.P.map Prod.fst ++ (syn.pubFields s0 k0).map Prod.fst).Nodup)
+    (hPmap : syn.P.map Prod.fst = [x0, x1]) :
+    ∀ s c, Leap.SessionTheory.Qualifies bev.fe (fun s => (b.types[s]).ctors.length) s →
+      ∀ g : Fin (bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))).nf,
+        supportFinsT (syn.pubFields s c) g.val = [] := by
+  rw [hPmap, hpubFieldsEq] at hndPub
+  simp only [List.map_cons, List.map_nil, List.cons_append, List.nil_append,
+    List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true] at hndPub
+  have hpf0_ne_x0 : pf0 ≠ x0 := Ne.symm hndPub.1.2.1
+  have hpf0_ne_x1 : pf0 ≠ x1 := Ne.symm hndPub.2.1.1
+  intro s c _ g
+  have hg : g.val < (syn.pubFields s c).length := by
+    have h1 := g.isLt
+    have h2 := bev.nf_eq s c
+    have h3 := bev.dims_pub s c
+    omega
+  obtain rfl := hs0 s; obtain rfl := hk0 c
+  rw [hpubFieldsEq] at hg ⊢
+  simp only [List.length_cons, List.length_nil] at hg
+  rcases (by omega : g.val = 0 ∨ g.val = 1) with hg0 | hg1
+  · rw [hg0]; unfold supportFinsT; rw [supportOfT]; simp
+  · rw [hg1]
+    have hds : directSupportT ([(pf0, OpenTermH.pi (.free x0) (.free x1)),
+        (pf1, OpenTermH.pi (.free x1) (.free x0))] : List OpenBinderT) 1 = [] := by
+      unfold directSupportT
+      have h0 : (x1 == pf0) = false := beq_false_of_ne (Ne.symm hpf0_ne_x1)
+      have h1 : (x0 == pf0) = false := beq_false_of_ne (Ne.symm hpf0_ne_x0)
+      simp [OpenTermH.freeIn, h0, h1]
+    unfold supportFinsT; rw [supportOfT]; simp [hds]
+
+/-- Reading `.pi (.free a) (.free b0)` over the two `Iff` parameters `x0`, `x1`. -/
+private theorem iff_reads_pi_free {P : Pred} {b : BlockDecl} {syn : BlockSyn b} (bev' : BlockEv P b syn)
+    {j0 : Fin (memberCountT b syn.registry)} {c0 : Fin (ctorsOfT syn.outss j0.val)}
+    (hnp : bev'.fe.np = 2) (hnf : (bev'.ctor j0 c0).nf = 2) {x0 x1 : Nat} (hPnd : x0 ≠ x1)
+    (hPmap : syn.P.map Prod.fst = [x0, x1]) {k : Nat} (hk : k ≤ 2)
+    {e : Expr _ syn.universes.length (bev'.fe.np + k)} {a b0 : Nat}
+    (hab : a = x0 ∧ b0 = x1 ∨ a = x1 ∧ b0 = x0)
+    (hRd : Reads bev'.fe.expEnv .all
+      (expAxRoles P bev'.fe bev'.primNames_nodup bev'.priv bev'.priv_inj bev'.priv_fresh bev'.names_fresh)
+      syn.universes bev'.universes_nodup
+      (LocalContext.ofCtx (bev'.fe.paramsUp (b.types.length + syn.registry.length) ++
+        teleTake (bev'.ctor j0 c0).Φ k (by omega)))
+      (localMapT (syn.P.map Prod.fst ++ ((syn.fields j0 c0).take k).map Prod.fst) (bev'.fe.np + k))
+      (OpenTerm.close bev'.priv (.pi (.free a) (.free b0))) e) :
+    e = .forallE (.var ⟨if a = x0 then 0 else 1, by split <;> omega⟩)
+                 (.var ⟨if b0 = x0 then 0 else 1, by split <;> omega⟩) := by
+  simp only [OpenTerm.close] at hRd
+  cases hRd with
+  | pi h1 h2 =>
+    cases h1 with
+    | free hm1 =>
+      cases h2 with
+      | free hm2 =>
+        have hlookup : ∀ (y : Nat), (y = x0 ∨ y = x1) →
+            localMapT (syn.P.map Prod.fst ++ ((syn.fields j0 c0).take k).map Prod.fst)
+              (bev'.fe.np + k) y =
+            some ⟨if y = x0 then 0 else 1, by split <;> omega⟩ := by
+          intro y hy
+          rw [hPmap]
+          rcases hy with rfl | rfl
+          · simp [localMapT, List.idxOf?, List.findIdx?_cons, show (0 : Nat) < bev'.fe.np + k by omega]
+          · simp [localMapT, List.idxOf?, List.findIdx?_cons, hPnd, Ne.symm hPnd,
+              show (1 : Nat) < bev'.fe.np + k by omega]
+        have ha_mem : a = x0 ∨ a = x1 := by rcases hab with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp
+        have hb_mem : b0 = x0 ∨ b0 = x1 := by rcases hab with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> simp
+        rw [hlookup a ha_mem] at hm1
+        injection hm1 with hv1; subst hv1
+        simp only [liftFree, hlookup b0 hb_mem, Option.map_some] at hm2
+        injection hm2 with hv2; subst hv2
+        rfl
+
+/-- The ordinary field values of an `Iff.intro`-shaped constructor: `x0 → x1` and `x1 → x0`. -/
+private theorem iff_ordVal_eq {P : Pred} {b : BlockDecl} {syn : BlockSyn b} (bev' : BlockEv P b syn)
+    {j0 : Fin (memberCountT b syn.registry)} {c0 : Fin (ctorsOfT syn.outss j0.val)}
+    (hnp : bev'.fe.np = 2) {x0 x1 f0 f1 : Nat} (hPnd : x0 ≠ x1)
+    (hPmap : syn.P.map Prod.fst = [x0, x1])
+    (hfieldsEq : syn.fields j0 c0 = [(f0, .pi (.free x0) (.free x1)), (f1, .pi (.free x1) (.free x0))])
+    (hbind : ∀ g, OpenTermH.bindRaw false (syn.args j0 c0 g) (syn.tails j0 c0 g) =
+      ((syn.fields j0 c0)[g]).2 ∧ syn.exits j0 c0 g = .ordinary)
+    (f : Fin (bev'.ctor j0 c0).ordFields.length) :
+    (f.val = 0 → (bev'.ctor j0 c0).ordVal f =
+      .forallE (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)) ∧
+    (f.val = 1 → (bev'.ctor j0 c0).ordVal f =
+      .forallE (.var ⟨1, by omega⟩) (.var ⟨0, by omega⟩)) := by
+  have hflen : (syn.fields j0 c0).length = 2 := congrArg List.length hfieldsEq
+  have hnf : (bev'.ctor j0 c0).nf = 2 := (bev'.dims_ctor j0 c0).trans hflen
+  obtain ⟨_, _, hordRd⟩ := ctorEv_all_ordinary bev' j0 c0 (fun g => (hbind g).2)
+  constructor
+  · intro hf0
+    obtain ⟨hval0, hRd⟩ := hordRd ⟨0, by omega⟩ f hf0
+    have hdom : ((syn.fields j0 c0)[(⟨0, by omega⟩ : Fin (syn.fields j0 c0).length)]).2 =
+        .pi (.free x0) (.free x1) :=
+      congrArg Prod.snd (List.getElem_of_eq hfieldsEq (by omega : 0 < (syn.fields j0 c0).length))
+    rw [(hbind _).1, hdom] at hRd
+    have hres := iff_reads_pi_free bev' hnp hnf hPnd hPmap (k := ((bev'.ctor j0 c0).ordFields[f]).val) (by omega) (Or.inl ⟨rfl, rfl⟩) hRd
+    simpa [Ne.symm hPnd] using hres
+  · intro hf1
+    obtain ⟨hval1, hRd⟩ := hordRd ⟨1, by omega⟩ f hf1
+    have hdom : ((syn.fields j0 c0)[(⟨1, by omega⟩ : Fin (syn.fields j0 c0).length)]).2 =
+        .pi (.free x1) (.free x0) :=
+      congrArg Prod.snd (List.getElem_of_eq hfieldsEq (by omega : 1 < (syn.fields j0 c0).length))
+    rw [(hbind _).1, hdom] at hRd
+    have hres := iff_reads_pi_free bev' hnp hnf hPnd hPmap (k := ((bev'.ctor j0 c0).ordFields[f]).val) (by omega) (Or.inr ⟨rfl, rfl⟩) hRd
+    simpa [Ne.symm hPnd] using hres
+
+/-- The block of an `Iff`-shaped evidence whose former telescopes and level are canonical is
+`Iff.block`. -/
+private theorem iff_block_canon_of_ev {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos P.rows b syn rs) (bev' : BlockEv P b syn)
+    (hbLen : b.types.length = 1) (hreg : syn.registry = []) (hmc : memberCountT b syn.registry = 1)
+    (huLen : syn.universes.length = 0) (hnp : bev'.fe.np = 2) (hctLen : (b.types[0]'(by omega)).ctors.length = 1)
+    (hc0_out : 0 < ctorsOfT syn.outss 0) (hnidx0 : bev'.fe.nidx ⟨0, by omega⟩ = 0)
+    {x0 x1 f0 f1 : Nat} (hPnd : x0 ≠ x1) (hPmap : syn.P.map Prod.fst = [x0, x1])
+    (hfieldsEq : syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩ =
+      [(f0, .pi (.free x0) (.free x1)), (f1, .pi (.free x1) (.free x0))])
+    (hbind : ∀ g : Fin (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length,
+      OpenTermH.bindRaw false (syn.args ⟨0, by omega⟩ ⟨0, hc0_out⟩ g)
+        (syn.tails ⟨0, by omega⟩ ⟨0, hc0_out⟩ g) = ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g]).2 ∧
+      syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ g = .ordinary)
+    (hP : HEq (blockOf P b syn bev').params (@Iff.block P.ζ).params)
+    (hI : HEq ((blockOf P b syn bev').indices ⟨0, Nat.lt_of_lt_of_eq Nat.zero_lt_one hbLen.symm⟩)
+      ((@Iff.block P.ζ).indices ⟨0, by decide⟩))
+    (hL : HEq (blockOf P b syn bev').level (@Iff.block P.ζ).level) :
+    ∃ hsig : blockSig P b syn bev' = Iff.sig, hsig ▸ blockOf P b syn bev' = @Iff.block P.ζ := by
+  obtain ⟨hrec0, hord0, _⟩ := ctorEv_all_ordinary bev' ⟨0, by omega⟩ ⟨0, hc0_out⟩ (fun g => (hbind g).2)
+  have hflen : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 2 := congrArg List.length hfieldsEq
+  have hnf0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf = 2 := (bev'.dims_ctor _ _).trans hflen
+  have hrecLen0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).recFields.length = 0 := by rw [hrec0]; rfl
+  have hordLen0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length = 2 := by
+    rw [hord0, List.length_finRange]; exact hnf0
+  have hs0 : ∀ s : Fin b.types.length, s = ⟨0, by omega⟩ :=
+    fun s => Fin.ext (Nat.lt_one_iff.mp (Nat.lt_of_lt_of_eq s.isLt hbLen))
+  have hsig : blockSig P b syn bev' = Iff.sig := by
+    refine indSig_eq_of_flat' huLen hnp hbLen (by simp [hreg]) rfl
+      (fun s₁ _ _ => ?_) (fun s₁ _ _ => ?_) (fun s₁ _ _ c₁ _ _ => ?_)
+    · obtain rfl := hs0 s₁; exact hnidx0
+    · obtain rfl := hs0 s₁; exact hctLen
+    · obtain rfl := hs0 s₁
+      obtain rfl : c₁ = ⟨0, Nat.lt_of_lt_of_eq Nat.zero_lt_one hctLen.symm⟩ :=
+        Fin.ext (Nat.lt_one_iff.mp (Nat.lt_of_lt_of_eq c₁.isLt hctLen))
+      exact ⟨hordLen0, hrecLen0, rfl⟩
+  have hordVal_eq := iff_ordVal_eq bev' (j0 := ⟨0, by omega⟩) (c0 := ⟨0, hc0_out⟩) hnp hPnd hPmap
+    hfieldsEq hbind
+  refine ⟨hsig, ?_⟩
+  have hwfB := blockOf_wf P b syn bev' hlay
+  have hc0_b : 0 < (b.types[0]'(by omega)).ctors.length := by omega
+  refine inductive_heq_of_flat_single hsig hbLen hctLen rfl rfl rfl rfl hP hI hL ?_ ?_
+  · -- Ordinary fields 0 and 1
+    intro f₁ f₂ hfval
+    have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
+    refine iff_block_ord_heq hwfB hsig (Nat.lt_of_lt_of_eq Nat.zero_lt_one hbLen.symm) hc0_b hP ?_ f₁ f₂ hfval
+    intro f
+    have hflt : f.val < (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length := f.isLt
+    rw [blockOf_ord_type_cast bev' hcast (c₂ := ⟨0, hc0_out⟩) rfl (f₂ := ⟨f.val, hflt⟩) rfl]
+    rcases (by omega : f.val = 0 ∨ f.val = 1) with hf0 | hf1
+    · rw [(hordVal_eq ⟨f.val, hflt⟩).1 hf0,
+          collapseExpr_forallE_var_var _ _ _ (by change 0 < bev'.fe.np; omega) (by change 1 < bev'.fe.np; omega),
+          rename_finCast_forallE_var_var _ (by change 0 < bev'.fe.np + _; omega) (by change 1 < bev'.fe.np + _; omega)]
+      simp only [hf0, ↓reduceIte]
+    · rw [(hordVal_eq ⟨f.val, hflt⟩).2 hf1,
+          collapseExpr_forallE_var_var _ _ _ (by change 1 < bev'.fe.np; omega) (by change 0 < bev'.fe.np; omega),
+          rename_finCast_forallE_var_var _ (by change 1 < bev'.fe.np + _; omega) (by change 0 < bev'.fe.np + _; omega)]
+      simp only [hf1, show (1 : Nat) ≠ 0 by decide, ↓reduceIte]
+  · -- targetIndices (empty: Fin 0)
+    intro _ i₂ _; exact Fin.elim0 i₂
+
+theorem iff_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
+    (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
+    (hres : ∀ r ∈ rs, ReservedOK P.rows r)
+    {rIff : Row} (hrIff : rIff ∈ rs) (hIffNm : rIff.name = `Iff) :
+    ∃ bev' : BlockEv P b syn,
+      ∃ hsig : blockSig P b syn bev' = Iff.sig,
+        hsig ▸ blockOf P b syn bev' = @Iff.block P.ζ := by
+  obtain ⟨hbLen, hreg, hbp, huEq, hni0, hctLen, hIffType0, hIntroType0, hIntroFields0⟩ :=
+    iff_block_shape hlay hres hrIff hIffNm
+  have huLen : syn.universes.length = 0 := congrArg List.length huEq
+  have hc0_b : 0 < (b.types[0]'(by omega)).ctors.length := by omega
+  -- Dimensions.
+  have hnp : bev.fe.np = 2 := by rw [bev.np_eq, hbp]
+  have hmc : memberCountT b syn.registry = 1 := by simp [memberCountT, hbLen, hreg]
+  have hj0 : ∀ j : Fin (b.types.length + syn.registry.length), j = ⟨0, by omega⟩ :=
+    fun j => Fin.ext (by have := j.isLt; simp [hbLen, hreg] at this; omega)
+  have har : syn.arity 0 = 0 := by
+    have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).1
+    change syn.arity 0 = (b.types[0]'(by omega)).indices at h1
+    rw [h1]; exact hni0
+  have hnidx0 : bev.fe.nidx ⟨0, by omega⟩ = 0 := by
+    rw [bev.dims_idx]; exact har
+  have hout0 : ctorsOfT syn.outss 0 = 1 := by
+    rw [← bev.dims_prim_ctors ⟨0, by omega⟩]; exact hctLen
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  have hnf_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
+      {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
+      (hc : c₁.val = c₂.val), (bev.ctor j₁ c₁).nf = (bev.ctor j₂ c₂).nf := by
+    intro j₁ j₂ hj c₁ c₂ hc; subst hj; cases Fin.ext hc; rfl
+  have hnf0 : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf = 2 := by
+    have h1 := bev.nf_eq ⟨0, by omega⟩ ⟨0, hc0_b⟩
+    have h2 := bev.dims_pub ⟨0, by omega⟩ ⟨0, hc0_b⟩
+    have h3 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩).2.2.1
+    have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
+      Fin.ext rfl
+    have h1' : (bev.pubCtor ⟨0, by omega⟩ ⟨0, hc0_b⟩).nf = (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).nf :=
+      h1.trans (hnf_c hcast rfl)
+    change ((b.types[0]'(by omega)).ctors[0]'hc0_b).fields = _ at h3
+    omega
+  -- Invert former `bev.fe.A 0`.
+  have hformerEq : syn.former ⟨0, by omega⟩ = (b.types[0]'(by omega)).sig.type.toOpen := by
+    have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2.1
+    have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
+        Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
+    rw [hcast]; exact hf
+  have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
+    rw [hformerEq, hIffType0]; exact ⟨trivial, trivial, trivial⟩
+  have hformer0 : OpenTerm.close bev.priv (syn.former ⟨0, by omega⟩) =
+      .pi (.sort .zero) (.pi (.sort .zero) (.sort .zero)) := by
+    rw [hformerEq, OpenTerm.close_toOpen]; exact hIffType0
+  have hA0_rd := (bev.reads.1.1 ⟨0, by omega⟩).1
+  rw [hformer0] at hA0_rd
+  have hA0_eq : bev.fe.A ⟨0, by omega⟩ =
+      (huLen.symm ▸ (.forallE (.sort .zero) (.forallE (.sort .zero) (.sort .zero)) : Expr P.ζ 0 0)) :=
+    iff_former_reads_inv huEq huLen hA0_rd
+  let params' : Ctx P.ζ syn.universes.length 0 bev.fe.np :=
+    hnp.symm ▸ (huLen.symm ▸ (@Iff.block P.ζ).params)
+  let indices' : ∀ j : Fin (b.types.length + syn.registry.length),
+      Ctx P.ζ syn.universes.length bev.fe.np (bev.fe.np + bev.fe.nidx j) := fun j =>
+    have hj := hj0 j
+    have hni_j : bev.fe.nidx j = 0 := hj ▸ hnidx0
+    hni_j.symm ▸ (hnp.symm ▸ (huLen.symm ▸ (@Iff.block P.ζ).indices ⟨0, by decide⟩))
+  have hconv0 := bev.fe.A_conv ⟨0, by omega⟩
+  rw [hA0_eq] at hconv0
+  have ⟨hP'_wf, hI'_wf0, hPEq, hIEq0, hLvl0⟩ :=
+    iff_former_canon_aux P.wf huLen hnp hnidx0 hconv0
+  have hI'_wf : ∀ j, TeleWF P.E (fun _ => True) params' (indices' j) := by
+    intro j; rw [hj0 j]; exact hI'_wf0
+  have hIEq : ∀ j, CtxEquiv P.E (bev.fe.params ++ bev.fe.indices j) (params' ++ indices' j) := by
+    intro j; rw [hj0 j]; exact hIEq0
+  -- Invert fields of `syn.fields 0 0` and `syn.pubFields 0 0`.
+  have hPlen : syn.P.length = 2 := by
+    rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, hbp]
+  have hflen : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 2 := by
+    rw [← bev.dims_ctor]; exact hnf0
+  have hOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
+  have hexp := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩).1 hreg
+  have hexp0 : syn.expandedRoot ⟨0, by omega⟩ ⟨0, hc0_out⟩ =
+      ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen := by
+    simp [hbLen, hctLen] at hexp; exact hexp.symm
+  rw [hexp0, hIntroType0] at hOp
+  obtain ⟨x0, x1, f0, f1, hPmap, hfieldsEq⟩ :=
+    iff_open_fields_inv hPlen hflen hOp.1 hOp.2.1 hOp.2.2.2.2.2.2.1
+  have hpubflen : (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length = 2 := by
+    have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩).2.2.1
+    change ((b.types[0]'(by omega)).ctors[0]'hc0_b).fields = _ at h1; omega
+  have hPubOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
+  have hPubRoot := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
+  have hPubEq := hPubOp.2.1
+  rw [hPubRoot] at hPubEq
+  change ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen = _ at hPubEq
+  rw [hIntroType0] at hPubEq
+  obtain ⟨px0, px1, pf0, pf1, hPmap2, hpubFieldsEq⟩ :=
+    iff_open_fields_inv hPlen hpubflen hPubOp.1 hPubEq hPubOp.2.2.2.2.2.1
+  have hpxEq : x0 = px0 ∧ x1 = px1 := by
+    rw [hPmap] at hPmap2; injection hPmap2 with h1 h2; injection h2 with h3 _; exact ⟨h1, h3⟩
+  rcases hpxEq with ⟨rfl, rfl⟩
+  have hbind := iff_fields_bind hlay hPmap hfieldsEq
+  have hs0 : ∀ s : Fin b.types.length, s = ⟨0, by omega⟩ := fun s => Fin.ext (by have := s.isLt; omega)
+  have hk0 : ∀ k : Fin (b.types[(⟨0, by omega⟩ : Fin b.types.length)]).ctors.length, k = ⟨0, hc0_b⟩ :=
+    fun k => Fin.ext (Nat.lt_one_iff.mp (Nat.lt_of_lt_of_eq k.isLt hctLen))
+  have hc0 : ∀ c : Fin (ctorsOfT syn.outss (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)).val),
+      c = ⟨0, hc0_out⟩ :=
+    fun c => Fin.ext (Nat.lt_one_iff.mp (Nat.lt_of_lt_of_eq c.isLt hout0))
+  have hpf : SynProjFree syn bev.priv :=
+    iff_synProjFree hlay bev.priv hj0 rfl hc0 hs0 hk0 hbp har hsimF hIntroType0 hfieldsEq
+      hpubFieldsEq hbind
+  have hsuppNil := iff_suppNil bev hs0 hk0 hpubFieldsEq hPubOp.2.2.2.1 hPmap
+  let bev' := bev.withCanonFormers hreg hpf hsuppNil params' hP'_wf hPEq indices' hI'_wf hIEq
+  have hP : HEq (blockOf P b syn bev').params (@Iff.block P.ζ).params := by
+    change HEq params' (@Iff.block P.ζ).params
+    dsimp only [params']
+    have hheq : ∀ {a₁ a₂ b₁ b₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (Γ : Ctx P.ζ a₂ 0 b₂),
+        HEq (hb.symm ▸ (ha.symm ▸ Γ) : Ctx P.ζ a₁ 0 b₁) Γ := by
+      intro a₁ a₂ b₁ b₂ ha hb Γ; subst ha; subst hb; exact HEq.rfl
+    exact hheq huLen hnp (@Iff.block P.ζ).params
+  have hI : HEq ((blockOf P b syn bev').indices ⟨0, Nat.lt_of_lt_of_eq Nat.zero_lt_one hbLen.symm⟩)
+      ((@Iff.block P.ζ).indices ⟨0, by decide⟩) := by
+    have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
+      Fin.ext rfl
+    change HEq (indices' (Fin.castAdd syn.registry.length ⟨0, by omega⟩)) ((@Iff.block P.ζ).indices ⟨0, by decide⟩)
+    rw [hcast]; dsimp only [indices']
+    have hheq : ∀ {a₁ a₂ b₁ b₂ c₁ c₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (hc : c₁ = c₂)
+        (Γ : Ctx P.ζ a₂ b₂ (b₂ + c₂)),
+        HEq (hc.symm ▸ (hb.symm ▸ (ha.symm ▸ Γ)) : Ctx P.ζ a₁ b₁ (b₁ + c₁)) Γ := by
+      intro a₁ a₂ b₁ b₂ c₁ c₂ ha hb hc Γ; subst ha; subst hb; subst hc; exact HEq.rfl
+    exact hheq huLen hnp hnidx0 ((@Iff.block P.ζ).indices ⟨0, by decide⟩)
+  have hL : HEq (blockOf P b syn bev').level (@Iff.block P.ζ).level := by
+    change HEq bev.fe.level (Level.zero : Level 0)
+    rw [hLvl0]
+    have hheq : ∀ {a₁ a₂ : Nat} (ha : a₁ = a₂), HEq (Level.zero : Level a₁) (Level.zero : Level a₂) := by
+      intro a₁ a₂ ha; subst ha; exact HEq.rfl
+    exact hheq huLen
+  have hPnd : x0 ≠ x1 := by
+    have hnd := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    rw [hPmap] at hnd
+    simp only [List.nodup_cons, List.mem_singleton, List.nodup_nil, and_true] at hnd
+    exact hnd.1
+  exact ⟨bev', iff_block_canon_of_ev hlay bev' hbLen hreg hmc huLen hnp hctLen hc0_out hnidx0 hPnd hPmap
+    hfieldsEq hbind hP hI hL⟩
 
 /-- Canonical `Nonempty` former inversion over arbitrary `(nl, np, ni)`. -/
 private theorem nonempty_former_canon_aux {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
@@ -3439,6 +3641,397 @@ private theorem nonempty_open_fields_inv {uLvl : Name}
   have hD0_eq : D0 = .free y0 := abstractAt_eq_bound_eq hD0Cl hrootEq.2.1.symm
   exact ⟨y0, f0, by rw [hPeq]; rfl, by rw [hfeq, hD0_eq]⟩
 
+/-- Every field of a constructor whose fields are `[(f0, .free x0)]` walks to `.free x0` and exits ordinarily. -/
+private theorem nonempty_bind0 {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) {x0 f0 : Nat}
+    {j : Fin (memberCountT b syn.registry)} {c : Fin (ctorsOfT syn.outss j.val)}
+    (hfieldsEq : syn.fields j c = [(f0, .free x0)]) (g : Fin (syn.fields j c).length) :
+    OpenTermH.bindRaw false (syn.args j c g) (syn.tails j c g) = .free x0 ∧
+      syn.exits j c g = .ordinary := by
+  obtain ⟨hw, hex, _, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 j c g
+  have hdom : ((syn.fields j c)[g.val]'g.isLt).2 = .free x0 := by
+    have key : ∀ l : List OpenBinderT, l = [(f0, .free x0)] → ∀ (i : Nat) (hi : i < l.length),
+        (l[i]'hi).2 = .free x0 := by
+      intro l hl i hi; subst hl
+      cases i with
+      | zero => rfl
+      | succ i => simp at hi
+    exact key _ hfieldsEq _ _
+  change FieldWalkT _ _ _ _ _ ((syn.fields j c)[g.val]'g.isLt).2 _ _ at hw
+  rw [hdom] at hw
+  obtain ⟨hargs, hz⟩ := fieldWalkT_free_inv hw
+  refine ⟨by rw [hargs, hz]; rfl, ?_⟩
+  cases hEx : syn.exits j c g with
+  | ordinary => rfl
+  | recursive t idx =>
+    rw [hEx] at hex; obtain ⟨_, _, hsp, _, _⟩ := hex
+    rw [hz] at hsp; simp [OpenTermH.spine] at hsp
+
+/-- The canonical `Nonempty` former type reads as `Sort u → Prop`. -/
+private theorem nonempty_former_reads {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre}
+    {u : Name} {ps : List Name} {hnd : ps.Nodup} (hps : ps = [u]) (hlen : ps.length = 1)
+    {e : Expr ζ ps.length 0}
+    (hRd : Reads E .all ρ ps hnd .nil (fun _ => none) (.pi (.sort (.param u)) (.sort .zero)) e) :
+    e = hlen.symm ▸ (.forallE (.sort (.param ⟨0, by decide⟩)) (.sort .zero) : Expr ζ 1 0) := by
+  subst hps
+  cases hRd with
+  | pi h1 h2 =>
+    cases h1 with
+    | sort hu1 =>
+      cases h2 with
+      | sort hu0 =>
+        rw [ulevel_denotes_param_singleton hu1, ulevel_denotes_zero hu0]
+
+/-- `ReservedOK` at a row named `Nonempty`. -/
+private theorem nonempty_canon_reservedOK {rows : List Row} {r : Row}
+    (h : ReservedOK rows r) (hn : r.name = `Nonempty) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
+    (∃ rec refl res idx, r.kind = .former 1 0 ([`Nonempty.intro]) rec refl 0 ([`Nonempty]) res idx) ∧
+    r.type = expectedType `Nonempty r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `SynProjFree` for a block laid out as the reserved `Nonempty`. -/
+private theorem nonempty_synProjFree {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) (priv : Nat → Name) {u : Name} {x0 pf0 f0 : Nat}
+    (hbLen : b.types.length = 1) (hreg : syn.registry = []) (hmc : memberCountT b syn.registry = 1)
+    (hnp_eq : 1 = b.params) (hni_eq : 0 = (b.types[0]'(by omega)).indices)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1)
+    (hout0 : ctorsOfT syn.outss 0 = 1) (hc0_out : 0 < ctorsOfT syn.outss 0) (hc0_b : 0 < (b.types[0]'(by omega)).ctors.length)
+    (hNeType0 : (b.types[0]'(by omega)).sig.type = .pi (.sort (.param u)) (.sort .zero))
+    (hIntroType0 : ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type =
+      .pi (.sort (.param u)) (.pi (.bound 0) (.app (.const `Nonempty ([.param u])) (.bound 1))))
+    (hflen : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 1)
+    (hfieldsEq : syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩ = [(f0, .free x0)])
+    (hpubFieldsEq : syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩ = [(pf0, .free x0)]) :
+    SynProjFree syn priv := by
+  have hj0 : ∀ j : Fin (b.types.length + syn.registry.length), j = ⟨0, by omega⟩ :=
+    fun j => Fin.ext (by have := j.isLt; simp [hbLen, hreg] at this; omega)
+  have hPlen : syn.P.length = 1 := by
+    rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, ← hnp_eq]
+  have hOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
+  have hPubRoot := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
+  have hpubflen : (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length = 1 := by rw [hpubFieldsEq]; rfl
+  exact {
+    fields := fun j c g => by
+      have := hj0 j; subst this
+      have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; change c.val = 0; omega)
+      subst hc0
+      have hg0 : g.val = 0 := by have := g.isLt; omega
+      have : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g.val]'g.isLt).2 = .free x0 := by simp [hfieldsEq, hg0]
+      change (OpenTerm.close priv ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g.val]'g.isLt).2).ProjFree
+      rw [this]; trivial
+    unannotated := fun j c g hu => by
+      have := hj0 j; subst this
+      have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; change c.val = 0; omega)
+      subst hc0
+      have hunLen : (syn.unannotated ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 1 := by
+        rw [hOp.2.2.1, hflen]
+      have hg0 : g = 0 := by omega
+      subst hg0
+      have hgLtF : 0 < (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length := by omega
+      have hun := hOp.2.2.2.1 ⟨0, hgLtF⟩ hu
+      have hfg : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'hgLtF).2 = .free x0 := by simp [hfieldsEq]
+      change UnannotatesT _ _ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'hgLtF).2 _ at hun
+      rw [hfg] at hun; rw [unannotatesT_free_inv hun]; trivial
+    exits := fun j c g => by
+      have := hj0 j; subst this
+      have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; change c.val = 0; omega)
+      subst hc0
+      have hb := nonempty_bind0 hlay hfieldsEq g
+      rw [hb.2, hb.1]; trivial
+    ret := fun j c i hi => by
+      have := hj0 j; subst this
+      have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; change c.val = 0; omega)
+      subst hc0
+      obtain ⟨_, idx, _, hsp, hlen, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
+      have har : syn.arity 0 = 0 := by
+        have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).1
+        change syn.arity 0 = (b.types[0]'(by omega)).indices at h1
+        rw [h1]; exact hni_eq.symm
+      rw [hsp] at hi
+      dsimp only at hi hlen
+      rw [List.drop_left' (by simp [OpenTermH.vars, hPlen, ← hnp_eq])] at hi
+      omega
+    pubUnann := fun s c doms hdoms g hg u hu => by
+      have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
+      subst hs0
+      have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; change c.val = 0; omega)
+      subst hc0
+      rw [hPubRoot] at hdoms
+      change openPiDoms _ ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen = _ at hdoms
+      rw [hIntroType0] at hdoms
+      have hbp1 : b.params = 1 := hnp_eq.symm
+      have hsum : b.params + (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length = 2 := by omega
+      rw [hsum] at hdoms
+      simp only [openPiDoms, Term.toOpen, Option.map_some] at hdoms
+      injection hdoms with hdeq
+      subst hdeq
+      simp only [List.length_cons, List.length_nil] at hg
+      have hg0 : g = 0 := by omega
+      subst hg0
+      simp only [hbp1, List.getElem_cons_succ, List.getElem_cons_zero] at hu
+      have hun : u = .bound 0 := by
+        cases hu with
+        | done => rfl
+        | strip hga _ => simp [OpenTerm.gadgetArg, OpenTermH.spine] at hga
+      rw [hun]; trivial
+    genP := fun i hi => by
+      obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
+      obtain ⟨P', idx', l', _, hP'eq, _, hto⟩ := hgs
+      have hP'eq := hP'eq rfl
+      have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
+        have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2.1
+        have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
+            Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
+        rw [hcast, hf]; change (b.types[0]'(by omega)).sig.type.toOpen.Simple
+        rw [hNeType0]; exact ⟨trivial, trivial⟩
+      have hmem : syn.genP[i] ∈ P'.map OpenBinderT.toGen := by rw [hP'eq]; exact List.getElem_mem hi
+      obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
+      rw [← hbe]
+      exact openTerm_simple_toGen_close_projFree priv
+        (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_left _ hb0))
+    genIdx := fun j i hi => by
+      have := hj0 j; subst this
+      obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
+      obtain ⟨P', idx', l', _, _, hI'eq, hto⟩ := hgs
+      have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
+        have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2.1
+        have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
+            Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
+        rw [hcast, hf]; change (b.types[0]'(by omega)).sig.type.toOpen.Simple
+        rw [hNeType0]; exact ⟨trivial, trivial⟩
+      have hmem : (syn.genSorts ⟨0, by omega⟩).indices[i] ∈ idx'.map OpenBinderT.toGen := by
+        rw [hI'eq]; exact List.getElem_mem hi
+      obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
+      rw [← hbe]
+      exact openTerm_simple_toGen_close_projFree priv
+        (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_right _ hb0))
+    pubFields := fun s c g x dom hget => by
+      have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
+      subst hs0
+      have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; change c.val = 0; omega)
+      subst hc0
+      rw [hpubFieldsEq] at hget
+      rcases (by omega : g = 0 ∨ g ≥ 1) with rfl | hg1
+      · simp at hget; rcases hget with ⟨_, rfl⟩; trivial
+      · have hnone : ([(pf0, OpenTermH.free x0)] : List OpenBinderT)[g]? = none := List.getElem?_eq_none (by simp; omega)
+        rw [hnone] at hget; cases hget
+  }
+
+/-- Syntactic field facts for a block laid out as the reserved `Nonempty`. -/
+private theorem nonempty_syn_fields {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos rows₀ b syn rs) {u : Name}
+    (hbLen : b.types.length = 1) (hreg : syn.registry = []) (hmc : memberCountT b syn.registry = 1)
+    (hnp_eq : 1 = b.params) (hni_eq : 0 = (b.types[0]'(by omega)).indices)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1)
+    (hout0 : ctorsOfT syn.outss 0 = 1) (hc0_out : 0 < ctorsOfT syn.outss 0) (hc0_b : 0 < (b.types[0]'(by omega)).ctors.length)
+    (hNeType0 : (b.types[0]'(by omega)).sig.type = .pi (.sort (.param u)) (.sort .zero))
+    (hIntroType0 : ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type =
+      .pi (.sort (.param u)) (.pi (.bound 0) (.app (.const `Nonempty ([.param u])) (.bound 1))))
+    (hIntroFields0 : ((b.types[0]'(by omega)).ctors[0]'hc0_b).fields = 1)
+    (hflen : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 1) :
+    ∃ x0 f0 : Nat, syn.P.map Prod.fst = [x0] ∧ syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩ = [(f0, .free x0)] ∧
+      ∀ priv, SynProjFree syn priv := by
+  have hPlen : syn.P.length = 1 := by
+    rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, ← hnp_eq]
+  have hOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
+  have hexp := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩).1 hreg
+  have hexp0 : syn.expandedRoot ⟨0, by omega⟩ ⟨0, hc0_out⟩ =
+      ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen := by
+    simp [hbLen, hctLen] at hexp; exact hexp.symm
+  rw [hexp0, hIntroType0] at hOp
+  obtain ⟨x0, f0, hPmap, hfieldsEq⟩ :=
+    nonempty_open_fields_inv hPlen hflen hOp.1 hOp.2.1 hOp.2.2.2.2.2.2.1
+  have hpubflen : (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length = 1 := by
+    have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩).2.2.1
+    change ((b.types[0]'(by omega)).ctors[0]'hc0_b).fields = _ at h1; omega
+  have hPubOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
+  have hPubRoot := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
+  have hPubEq := hPubOp.2.1
+  rw [hPubRoot] at hPubEq
+  change ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen = _ at hPubEq
+  rw [hIntroType0] at hPubEq
+  obtain ⟨px0, pf0, hPmap2, hpubFieldsEq⟩ :=
+    nonempty_open_fields_inv hPlen hpubflen hPubOp.1 hPubEq hPubOp.2.2.2.2.2.1
+  have hpxEq : x0 = px0 := by rw [hPmap] at hPmap2; injection hPmap2
+  subst hpxEq
+  exact ⟨x0, f0, hPmap, hfieldsEq, fun priv => nonempty_synProjFree hlay priv hbLen hreg hmc hnp_eq hni_eq
+    hctLen hout0 hc0_out hc0_b hNeType0 hIntroType0 hflen hfieldsEq hpubFieldsEq⟩
+
+/-- `blockSig = Nonempty.sig` for a `Nonempty`-shaped block evidence: one sort without indices and one
+constructor with a single ordinary field over one parameter. -/
+private theorem nonempty_blockSig {P : Pred} {b : BlockDecl} {syn : BlockSyn b} (bev : BlockEv P b syn)
+    (huLen : syn.universes.length = 1) (hbLen : b.types.length = 1) (hreg : syn.registry = [])
+    (hmc : memberCountT b syn.registry = 1)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1) (hout0 : ctorsOfT syn.outss 0 = 1)
+    (hnp : bev.fe.np = 1) (hnidx0 : bev.fe.nidx ⟨0, by omega⟩ = 0)
+    (hordLen0 : (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).ordFields.length = 1)
+    (hrecLen0 : (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).recFields.length = 0) :
+    blockSig P b syn bev = Nonempty.sig := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  refine indSig_eq_of_flat' huLen hnp hbLen (by simp [hreg]) rfl
+    (fun s₁ s₂ _ => by
+      have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; change s₁.val = 0; omega)
+      rw [hs1]; change bev.fe.nidx (Fin.castAdd syn.registry.length ⟨0, by omega⟩) = 0
+      have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
+      rw [hcast]; exact hnidx0)
+    (fun s₁ s₂ _ => by
+      have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; change s₁.val = 0; omega)
+      rw [hs1]; exact hctLen)
+    (fun s₁ s₂ _ c₁ c₂ _ => by
+      have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; change s₁.val = 0; omega)
+      have hc1 : c₁.val = 0 := by
+        have := c₁.isLt; dsimp [blockSig] at this
+        have hEqB : b.types[s₁.val] = b.types[0] := by congr 1; exact congrArg Fin.val hs1
+        have : (b.types[s₁.val]).ctors.length = 1 := by rw [hEqB]; exact hctLen
+        omega
+      have hcast : Fin.castAdd syn.registry.length s₁ = ⟨0, by omega⟩ := Fin.ext (by simp [hs1])
+      have hord_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
+          {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
+          (hc : c₁.val = c₂.val),
+          (bev.ctor j₁ c₁).ordFields.length = (bev.ctor j₂ c₂).ordFields.length ∧
+          (bev.ctor j₁ c₁).recFields.length = (bev.ctor j₂ c₂).recFields.length := by
+        intro j₁ j₂ hj c₁ c₂ hc; subst hj; have : c₁ = c₂ := Fin.ext hc; subst this; exact ⟨rfl, rfl⟩
+      have ⟨h1, h2⟩ := hord_c hcast (c₁ := c₁.cast (bev.dims_prim_ctors s₁)) (c₂ := ⟨0, hc0_out⟩) hc1
+      exact ⟨h1.trans hordLen0, h2.trans hrecLen0, rfl⟩)
+
+/-- The ordinary field of a `Nonempty`-shaped block evidence is the parameter `#0`. -/
+private theorem nonempty_ordVal {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (bev : BlockEv P b syn) (hlay : BlockLayoutPos P.rows b syn rs)
+    (hmc : memberCountT b syn.registry = 1)
+    (hout0 : ctorsOfT syn.outss 0 = 1) (hnp : bev.fe.np = 1)
+    (hnf0 : (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).nf = 1)
+    {x0 f0 : Nat} (hPmap : syn.P.map Prod.fst = [x0])
+    (hfieldsEq : syn.fields ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩ = [(f0, .free x0)])
+    (f : Fin (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).ordFields.length) :
+    (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).ordVal f =
+      .var ⟨0, by omega⟩ := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  obtain ⟨_, hord0, hordRd⟩ := ctorEv_all_ordinary bev ⟨0, by omega⟩ ⟨0, hc0_out⟩
+    (fun g => (nonempty_bind0 hlay hfieldsEq g).2)
+  have hflen : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 1 := by rw [hfieldsEq]; rfl
+  have hf0 : f.val = 0 := by
+    have hlen : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length = 1 := by
+      rw [hord0, List.length_finRange]; exact hnf0
+    have := f.isLt; omega
+  obtain ⟨_, hRd⟩ := hordRd ⟨0, by omega⟩ f hf0
+  rw [(nonempty_bind0 hlay hfieldsEq ⟨0, by omega⟩).1] at hRd
+  simp only [OpenTerm.close] at hRd
+  generalize he : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordVal f = e at hRd ⊢
+  cases hRd with
+  | free hmap =>
+    rw [hPmap] at hmap
+    simp only [localMapT, List.cons_append, List.idxOf?, List.findIdx?_cons,
+      beq_self_eq_true, ↓reduceIte] at hmap
+    rw [dite_eq_left (by omega)] at hmap
+    cases hmap; rfl
+
+/-- The single ordinary field of a `Nonempty`-shaped block evidence matches `Nonempty.intro`'s. -/
+private theorem nonempty_ordinary_heq {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (bev : BlockEv P b syn) (hlay : BlockLayoutPos P.rows b syn rs)
+    (huLen : syn.universes.length = 1) (hbLen : b.types.length = 1) (hmc : memberCountT b syn.registry = 1)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1) (hout0 : ctorsOfT syn.outss 0 = 1)
+    (hnp : bev.fe.np = 1)
+    (hordLen0 : (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).ordFields.length = 1)
+    (hsig : blockSig P b syn bev = Nonempty.sig)
+    (hP : HEq bev.fe.params (@Nonempty.block P.ζ).params)
+    (hordVal0 : ∀ f : Fin (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).ordFields.length,
+      (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).ordVal f =
+        .var ⟨0, by omega⟩)
+    (f₁ : Fin ((blockSig P b syn bev).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, by
+      change 0 < (b.types[0]'(by omega)).ctors.length; omega⟩).nfields)
+    (f₂ : Fin ((@Nonempty.sig).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).nfields) (hfval : f₁.val = f₂.val) :
+    HEq (((blockOf P b syn bev).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, by
+        change 0 < (b.types[0]'(by omega)).ctors.length; omega⟩).ordinary f₁)
+      (((@Nonempty.block P.ζ).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).ordinary f₂) := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  have hc0_b : 0 < (b.types[0]'(by omega)).ctors.length := by omega
+  have hf20 : f₂.val = 0 := by have := f₂.isLt; change f₂.val < 1 at this; omega
+  have hf10 : f₁.val = 0 := hfval.trans hf20
+  have hf2e : f₂ = ⟨0, by change 0 < 1; decide⟩ := Fin.ext hf20
+  subst hf2e
+  have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
+  have hctWF := (blockOf_wf P b syn bev hlay).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩
+  have hty1 : (((blockOf P b syn bev).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).ordinary f₁).type =
+      .var ⟨0, by dsimp [blockSig]; change 0 < bev.fe.np + f₁.val; omega⟩ := by
+    have hflt : f₁.val < (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length := by omega
+    rw [blockOf_ord_type_cast bev hcast (c₂ := ⟨0, hc0_out⟩) rfl (f₂ := ⟨f₁.val, hflt⟩) rfl,
+        hordVal0 ⟨f₁.val, hflt⟩, collapseExpr_var_param _ _ (by change 0 < bev.fe.np; omega)]
+    rfl
+  have htyHEq : HEq (((blockOf P b syn bev).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).ordinary f₁).type
+      (((@Nonempty.block P.ζ).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).ordinary ⟨0, by decide⟩).type := by
+    rw [hty1]
+    have : ∀ {a₁ a₂ n₁ n₂ : Nat} (ha : a₁ = a₂) (hn : n₁ = n₂) (h1 : 0 < n₁) (h2 : 0 < n₂),
+        HEq (Expr.var (ζ := P.ζ) (ℓ := a₁) (n := n₁) ⟨0, h1⟩)
+            (Expr.var (ζ := P.ζ) (ℓ := a₂) (n := n₂) ⟨0, h2⟩) := by
+      intro _ _ _ _ ha hn _ _; subst ha; subst hn; exact HEq.rfl
+    exact this huLen (by change bev.fe.np + f₁.val = 1 + 0; omega) _ _
+  have hctxHEq : HEq ((blockOf P b syn bev).params ++
+      ((blockOf P b syn bev).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).ordinaryTeleAux f₁.val f₁.isLt.le)
+      (@Nonempty.block P.ζ).params := by
+    have h1 := ordinaryTeleAux_zero ((blockOf P b syn bev).ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩)
+      f₁.isLt.le hf10
+    have haux : ∀ {a₁ a₂ b₁ b₂ c₁ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (hc : c₁ = 0)
+        (Γ₁ : Ctx P.ζ a₁ 0 b₁) (Γ₂ : Ctx P.ζ a₂ 0 b₂)
+        (Δ₁ : Ctx P.ζ a₁ b₁ (b₁ + c₁)), HEq Γ₁ Γ₂ →
+        Δ₁ = (by omega : b₁ = b₁ + c₁) ▸ .nil → HEq (Γ₁ ++ Δ₁) Γ₂ := by
+      intro _ _ _ _ _ ha hb hc _ _ _ hG hD; subst ha; subst hb; subst hc; subst hD; exact hG
+    exact haux huLen hnp hf10 _ _ _ hP h1
+  have hwfCtx2 : P.E[(@Nonempty.block P.ζ).params] ⊢ ok := TeleWF.appendCtxWF (Nonempty.wf P.E).params .nil
+  have htrans : ∀ {ι₁ ι₂ : IndSig} {n₁ n₂ : Nat} (hι : ι₁ = ι₂) (hn : n₁ = n₂)
+      {Γ₁ : Ctx P.ζ ι₁.nlevels 0 (ι₁.nparams + n₁)} {Γ₂ : Ctx P.ζ ι₂.nlevels 0 (ι₂.nparams + n₂)}
+      {e₁ : Expr P.ζ ι₁.nlevels (ι₁.nparams + n₁)} {u₁ : Level ι₁.nlevels},
+      HEq Γ₁ Γ₂ → (P.E[Γ₁] ⊢ e₁ : .sort u₁) →
+      (P.E[Γ₂] ⊢ (hn ▸ (hι ▸ e₁) : Expr P.ζ ι₂.nlevels (ι₂.nparams + n₂)) : .sort (hι ▸ u₁)) := by
+    intro _ _ _ _ hι hn _ _ _ _ hG ht; subst hι; subst hn; cases eq_of_heq hG; exact ht
+  have hwfNe := (Nonempty.wf P.E).ctors ⟨0, by decide⟩ ⟨0, by decide⟩
+  have hwfNe0 : P.E[(@Nonempty.block P.ζ).params] ⊢
+      (((@Nonempty.block P.ζ).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).ordinary ⟨0, by decide⟩).type :
+      .sort (((@Nonempty.block P.ζ).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).ordinary ⟨0, by decide⟩).level := by
+    simpa [Ctor.ordinaryTeleAux] using
+      (hwfNe.ordinary (⟨0, by decide⟩ : Fin ((@Nonempty.sig).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).nfields)).1
+  exact field_heq_of_typed P.wf hsig hf10
+    hwfCtx2 htyHEq (htrans hsig hf10 hctxHEq (hctWF.ordinary f₁).1) hwfNe0
+
+/-- Assemble `blockSig = Nonempty.sig` and `blockOf = Nonempty.block` for a `Nonempty`-shaped block
+evidence whose former telescopes and level match `Nonempty`. -/
+private theorem nonempty_blockOf_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (bev : BlockEv P b syn) (hlay : BlockLayoutPos P.rows b syn rs)
+    (huLen : syn.universes.length = 1) (hbLen : b.types.length = 1) (hreg : syn.registry = [])
+    (hmc : memberCountT b syn.registry = 1)
+    (hctLen : (b.types[0]'(by omega)).ctors.length = 1) (hout0 : ctorsOfT syn.outss 0 = 1)
+    (hnp : bev.fe.np = 1) (hnidx0 : bev.fe.nidx ⟨0, by omega⟩ = 0)
+    (hnf0 : (bev.ctor ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩).nf = 1)
+    {x0 f0 : Nat} (hPmap : syn.P.map Prod.fst = [x0])
+    (hfieldsEq : syn.fields ⟨0, by omega⟩ ⟨0, by change 0 < ctorsOfT syn.outss 0; omega⟩ = [(f0, .free x0)])
+    (hP : HEq bev.fe.params (@Nonempty.block P.ζ).params)
+    (hI : HEq (bev.fe.indices ⟨0, by omega⟩) ((@Nonempty.block P.ζ).indices ⟨0, by decide⟩))
+    (hL : bev.fe.level = .zero) :
+    ∃ hsig : blockSig P b syn bev = Nonempty.sig, hsig ▸ blockOf P b syn bev = @Nonempty.block P.ζ := by
+  have hc0_out : 0 < ctorsOfT syn.outss 0 := by omega
+  obtain ⟨hrec0, hord0, _⟩ := ctorEv_all_ordinary bev ⟨0, by omega⟩ ⟨0, hc0_out⟩
+    (fun g => (nonempty_bind0 hlay hfieldsEq g).2)
+  have hrecLen0 : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).recFields.length = 0 := by rw [hrec0]; rfl
+  have hordLen0 : (bev.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length = 1 := by
+    rw [hord0, List.length_finRange]; exact hnf0
+  have hsig := nonempty_blockSig bev huLen hbLen hreg hmc hctLen hout0 hnp hnidx0 hordLen0 hrecLen0
+  have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ :=
+    Fin.ext rfl
+  refine ⟨hsig, inductive_heq_of_flat_single hsig hbLen hctLen rfl rfl rfl rfl hP ?_ ?_
+    (nonempty_ordinary_heq bev hlay huLen hbLen hmc hctLen hout0 hnp hordLen0 hsig hP
+      (nonempty_ordVal bev hlay hmc hout0 hnp hnf0 hPmap hfieldsEq)) ?_⟩
+  · change HEq (bev.fe.indices (Fin.castAdd syn.registry.length ⟨0, by omega⟩))
+      ((@Nonempty.block P.ζ).indices ⟨0, by decide⟩)
+    rw [hcast]; exact hI
+  · change HEq bev.fe.level (Level.zero : Level 1)
+    rw [hL]
+    have hheq : ∀ {a₁ a₂ : Nat} (ha : a₁ = a₂), HEq (Level.zero : Level a₁) (Level.zero : Level a₂) := by
+      intro _ _ ha; subst ha; exact HEq.rfl
+    exact hheq huLen
+  · intro _ i₂ _; exact Fin.elim0 i₂
+
 /-- Canonicalization for reserved `Nonempty` installed in `rs`. -/
 theorem nonempty_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     (bev : BlockEv P b syn) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
@@ -3447,9 +4040,8 @@ theorem nonempty_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     ∃ bev' : BlockEv P b syn,
       ∃ hsig : blockSig P b syn bev' = Nonempty.sig,
         hsig ▸ blockOf P b syn bev' = @Nonempty.block P.ζ := by
-  have hokNe := hres rNe hrNe
-  simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hNeNm] at hokNe
-  obtain ⟨_, _, hNePLen, ⟨recF, reflF, resF, idxF, hNeK⟩, hNeTy⟩ := hokNe
+  obtain ⟨_, _, hNePLen, ⟨recF, reflF, resF, idxF, hNeK⟩, hNeTy⟩ :=
+    nonempty_canon_reservedOK (hres rNe hrNe) hNeNm
   rcases blockLayoutPos_row_shape hlay hrNe with ⟨sNe, idxL, hNeSig, hNeK2⟩ | ⟨_, _, _, hK⟩ | ⟨_, _, _, _, _, _, _, hK⟩
   · rw [hNeK] at hNeK2
     injection hNeK2 with hnp_eq hni_eq hctors_eq _ _ hreg0 hall_eq _ _
@@ -3519,28 +4111,15 @@ theorem nonempty_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
       omega
     have hformer0 : OpenTerm.close bev.priv (syn.former ⟨0, by omega⟩) =
         .pi (.sort (.param u)) (.sort .zero) := by
-      have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
+      have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2.1
       have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
           Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
       rw [hcast, hf, OpenTerm.close_toOpen]; exact hNeType0
     have hA0_rd := (bev.reads.1.1 ⟨0, by omega⟩).1
     rw [hformer0] at hA0_rd
     have hA0_eq : bev.fe.A ⟨0, by omega⟩ =
-        (huLen.symm ▸ (.forallE (.sort (.param ⟨0, by decide⟩)) (.sort .zero) : Expr P.ζ 1 0)) := by
-      have hRd_aux : ∀ {ps : List Name} {hnd : ps.Nodup} (hps : ps = [u]) (hlen : ps.length = 1)
-          {e : Expr P.ζ ps.length 0},
-          Reads P.E .all P.ρ ps hnd .nil (fun _ => none) (.pi (.sort (.param u)) (.sort .zero)) e →
-          e = hlen.symm ▸ (.forallE (.sort (.param ⟨0, by decide⟩)) (.sort .zero) : Expr P.ζ 1 0) := by
-        intro ps hnd hps hlen e hRd
-        subst hps
-        cases hRd with
-        | pi h1 h2 =>
-          cases h1 with
-          | sort hu1 =>
-            cases h2 with
-            | sort hu0 =>
-              rw [ulevel_denotes_param_singleton hu1, ulevel_denotes_zero hu0]
-      exact hRd_aux huEq huLen hA0_rd
+        (huLen.symm ▸ (.forallE (.sort (.param ⟨0, by decide⟩)) (.sort .zero) : Expr P.ζ 1 0)) :=
+      nonempty_former_reads huEq huLen hA0_rd
     let params' : Ctx P.ζ syn.universes.length 0 bev.fe.np :=
       hnp.symm ▸ (huLen.symm ▸ (@Nonempty.block P.ζ).params)
     let indices' : ∀ j : Fin (b.types.length + syn.registry.length),
@@ -3556,156 +4135,11 @@ theorem nonempty_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
       intro j; rw [hj0 j]; exact hI'_wf0
     have hIEq : ∀ j, CtxEquiv P.E (bev.fe.params ++ bev.fe.indices j) (params' ++ indices' j) := by
       intro j; rw [hj0 j]; exact hIEq0
-    have hPlen : syn.P.length = 1 := by
-      rw [hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1, ← hnp_eq]
     have hflen : (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 1 := by
       rw [← bev.dims_ctor]; exact hnf0
-    have hOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-    have hexp := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩).1 hreg
-    have hexp0 : syn.expandedRoot ⟨0, by omega⟩ ⟨0, hc0_out⟩ =
-        ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen := by
-      simp [hbLen, hctLen] at hexp; exact hexp.symm
-    rw [hexp0, hIntroType0] at hOp
-    obtain ⟨x0, f0, hPmap, hfieldsEq⟩ :=
-      nonempty_open_fields_inv hPlen hflen hOp.1 hOp.2.1 hOp.2.2.2.2.2.2.1
-    have hpubflen : (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length = 1 := by
-      have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩).2.2.1
-      change ((b.types[0]'(by omega)).ctors[0]'hc0_b).fields = _ at h1; omega
-    have hPubOp := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
-    have hPubRoot := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_b⟩
-    have hPubEq := hPubOp.2.1
-    rw [hPubRoot] at hPubEq
-    change ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen = _ at hPubEq
-    rw [hIntroType0] at hPubEq
-    obtain ⟨px0, pf0, hPmap2, hpubFieldsEq⟩ :=
-      nonempty_open_fields_inv hPlen hpubflen hPubOp.1 hPubEq hPubOp.2.2.2.2.2.1
-    have hpxEq : x0 = px0 := by rw [hPmap] at hPmap2; injection hPmap2
-    subst hpxEq
-    have hWalk0 := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-      ⟨0, by omega⟩
-    have hbind0 : OpenTermH.bindRaw false (syn.args ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩)
-        (syn.tails ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩) = .free x0 ∧
-        syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩ = .ordinary := by
-      obtain ⟨hw, hex, _, _⟩ := hWalk0
-      have hdom : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'(by omega)).2 = .free x0 := by
-        simp [hfieldsEq]
-      change FieldWalkT _ _ _ _ _ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'(by omega)).2 _ _ at hw
-      rw [hdom] at hw
-      obtain ⟨hargs, hz⟩ := fieldWalkT_free_inv hw
-      refine ⟨by rw [hargs, hz]; rfl, ?_⟩
-      cases hEx : syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ ⟨0, by omega⟩ with
-      | ordinary => rfl
-      | recursive t idx =>
-        rw [hEx] at hex; obtain ⟨_, _, hsp, _, _⟩ := hex
-        rw [hz] at hsp; simp [OpenTermH.spine] at hsp
-    have hpf : SynProjFree syn bev.priv := {
-      fields := fun j c g => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        have hg0 : g.val = 0 := by have := g.isLt; omega
-        have : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g.val]'g.isLt).2 = .free x0 := by simp [hfieldsEq, hg0]
-        change (OpenTerm.close bev.priv ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[g.val]'g.isLt).2).ProjFree
-        rw [this]; trivial
-      unannotated := fun j c g hu => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        have hunLen : (syn.unannotated ⟨0, by omega⟩ ⟨0, hc0_out⟩).length = 1 := by
-          rw [hOp.2.2.1, hflen]
-        have hg0 : g = 0 := by omega
-        subst hg0
-        have hgLtF : 0 < (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length := by omega
-        have hun := hOp.2.2.2.1 ⟨0, hgLtF⟩ hu
-        have hfg : ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'hgLtF).2 = .free x0 := by simp [hfieldsEq]
-        change UnannotatesT _ _ ((syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩)[0]'hgLtF).2 _ at hun
-        rw [hfg] at hun; rw [unannotatesT_free_inv hun]; trivial
-      exits := fun j c g => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        have hge : g = ⟨0, by omega⟩ := Fin.ext (by have := g.isLt; omega)
-        subst hge; rw [hbind0.2, hbind0.1]; trivial
-      ret := fun j c i hi => by
-        have := hj0 j; subst this
-        have hc0 : c = ⟨0, hc0_out⟩ := Fin.ext (by have := c.isLt; change c.val < ctorsOfT syn.outss 0 at this; omega)
-        subst hc0
-        obtain ⟨_, idx, _, hsp, hlen, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩ ⟨0, hc0_out⟩
-        have har : syn.arity 0 = 0 := by
-          have h1 := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).1
-          change syn.arity 0 = (b.types[0]'(by omega)).indices at h1
-          rw [h1]; exact hni_eq.symm
-        rw [hsp] at hi
-        dsimp only at hi hlen
-        rw [List.drop_left' (by simp [OpenTermH.vars, hPlen, ← hnp_eq])] at hi
-        omega
-      pubUnann := fun s c doms hdoms g hg u hu => by
-        have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
-        subst hs0
-        have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; omega)
-        subst hc0
-        rw [hPubRoot] at hdoms
-        change openPiDoms _ ((b.types[0]'(by omega)).ctors[0]'hc0_b).sig.type.toOpen = _ at hdoms
-        rw [hIntroType0] at hdoms
-        have hbp1 : b.params = 1 := hnp_eq.symm
-        have hsum : b.params + (syn.pubFields ⟨0, by omega⟩ ⟨0, hc0_b⟩).length = 2 := by omega
-        rw [hsum] at hdoms
-        simp only [openPiDoms, Term.toOpen, Option.map_some] at hdoms
-        injection hdoms with hdeq
-        subst hdeq
-        simp only [List.length_cons, List.length_nil] at hg
-        have hg0 : g = 0 := by omega
-        subst hg0
-        simp only [hbp1, List.getElem_cons_succ, List.getElem_cons_zero] at hu
-        have hun : u = .bound 0 := by
-          cases hu with
-          | done => rfl
-          | strip hga _ => simp [OpenTerm.gadgetArg, OpenTermH.spine] at hga
-        rw [hun]; trivial
-      genP := fun i hi => by
-        obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-        have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
-        obtain ⟨P', idx', l', _, hP'eq, _, hto⟩ := hgs
-        have hP'eq := hP'eq rfl
-        have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
-          have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
-          have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
-              Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
-          rw [hcast, hf]; change (b.types[0]'(by omega)).sig.type.toOpen.Simple
-          rw [hNeType0]; exact ⟨trivial, trivial⟩
-        have hmem : syn.genP[i] ∈ P'.map OpenBinderT.toGen := by rw [hP'eq]; exact List.getElem_mem hi
-        obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
-        rw [← hbe]
-        exact openTerm_simple_toGen_close_projFree bev.priv
-          (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_left _ hb0))
-      genIdx := fun j i hi => by
-        have := hj0 j; subst this
-        obtain ⟨_, _, hgsAll, _⟩ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-        have hgs := (hgsAll ⟨0, by omega⟩).2.2.1
-        obtain ⟨P', idx', l', _, _, hI'eq, hto⟩ := hgs
-        have hsimF : (syn.former ⟨0, by omega⟩).Simple := by
-          have hf := (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨0, by omega⟩).2
-          have hcast : (⟨0, by omega⟩ : Fin (memberCountT b syn.registry)) =
-              Fin.castAdd syn.registry.length ⟨0, by omega⟩ := Fin.ext rfl
-          rw [hcast, hf]; change (b.types[0]'(by omega)).sig.type.toOpen.Simple
-          rw [hNeType0]; exact ⟨trivial, trivial⟩
-        have hmem : (syn.genSorts ⟨0, by omega⟩).indices[i] ∈ idx'.map OpenBinderT.toGen := by
-          rw [hI'eq]; exact List.getElem_mem hi
-        obtain ⟨b0, hb0, hbe⟩ := List.mem_map.mp hmem
-        rw [← hbe]
-        exact openTerm_simple_toGen_close_projFree bev.priv
-          (formerOpensT_simple_binders hto hsimF b0 (List.mem_append_right _ hb0))
-      pubFields := fun s c g x dom hget => by
-        have hs0 : s = ⟨0, by omega⟩ := Fin.ext (by have := s.isLt; omega)
-        subst hs0
-        have hc0 : c = ⟨0, hc0_b⟩ := Fin.ext (by have := c.isLt; change c.val < (b.types[0]'(by omega)).ctors.length at this; omega)
-        subst hc0
-        rw [hpubFieldsEq] at hget
-        rcases (by omega : g = 0 ∨ g ≥ 1) with rfl | hg1
-        · simp at hget; rcases hget with ⟨_, rfl⟩; trivial
-        · have hnone : ([(pf0, OpenTermH.free x0)] : List OpenBinderT)[g]? = none := List.getElem?_eq_none (by simp; omega)
-          rw [hnone] at hget; cases hget
-    }
+    obtain ⟨x0, f0, hPmap, hfieldsEq, hpfAll⟩ := nonempty_syn_fields hlay hbLen hreg hmc hnp_eq hni_eq
+      hctLen hout0 hc0_out hc0_b hNeType0 hIntroType0 hIntroFields0 hflen
+    have hpf := hpfAll bev.priv
     have hsuppNil : ∀ s c, Leap.SessionTheory.Qualifies bev.fe (fun s => (b.types[s]).ctors.length) s →
         ∀ g : Fin (bev.ctor (Fin.castAdd syn.registry.length s) (c.cast (bev.dims_prim_ctors s))).nf,
           supportFinsT (syn.pubFields s c) g.val = [] := by
@@ -3719,134 +4153,29 @@ theorem nonempty_block_canon {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
           ((⟨0, hc0_b⟩ : Fin (b.types[0]'(by omega)).ctors.length).cast (bev.dims_prim_ctors ⟨0, by omega⟩))).nf = 1 :=
         (hnf_c hcast rfl).trans hnf0
       have hg0 : g.val = 0 := by omega
-      rw [hpubFieldsEq, hg0]; unfold supportFinsT; rw [supportOfT]; simp
+      have key : ∀ (n : Nat) (l : List (Fin n)), n = 0 → l = [] := by
+        intro n l hn; subst hn
+        cases l with
+        | nil => rfl
+        | cons a _ => exact a.elim0
+      exact key _ _ hg0
     let bev' := bev.withCanonFormers hreg hpf hsuppNil params' hP'_wf hPEq indices' hI'_wf hIEq
-    have hallOrd : ∀ g : Fin (syn.fields ⟨0, by omega⟩ ⟨0, hc0_out⟩).length,
-        syn.exits ⟨0, by omega⟩ ⟨0, hc0_out⟩ g = .ordinary := by
-      intro g
-      have hge : g = ⟨0, by omega⟩ := Fin.ext (by have := g.isLt; omega)
-      subst hge; exact hbind0.2
-    obtain ⟨hrec0, hord0, hordRd⟩ := ctorEv_all_ordinary bev' ⟨0, by omega⟩ ⟨0, hc0_out⟩ hallOrd
-    have hrecLen0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).recFields.length = 0 := by rw [hrec0]; rfl
-    have hordLen0 : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length = 1 := by
-      rw [hord0, List.length_finRange]; exact hnf0
-    have hsig : blockSig P b syn bev' = Nonempty.sig := by
-      refine indSig_eq_of_flat' huLen hnp hbLen (by simp [hreg]) rfl
-        (fun s₁ s₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          rw [hs1]; change bev.fe.nidx (Fin.castAdd syn.registry.length ⟨0, by omega⟩) = 0
-          have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
-          rw [hcast]; exact hnidx0)
-        (fun s₁ s₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          rw [hs1]; exact hctLen)
-        (fun s₁ s₂ _ c₁ c₂ _ => by
-          have hs1 : s₁ = ⟨0, by omega⟩ := Fin.ext (by have := s₁.isLt; dsimp [blockSig] at this; omega)
-          have hc1 : c₁.val = 0 := by
-            have := c₁.isLt; dsimp [blockSig] at this
-            have hEqB : b.types[s₁.val] = b.types[0] := by congr 1; exact congrArg Fin.val hs1
-            have : (b.types[s₁.val]).ctors.length = 1 := by rw [hEqB]; exact hctLen
-            omega
-          have hcast : Fin.castAdd syn.registry.length s₁ = ⟨0, by omega⟩ := Fin.ext (by simp [hs1])
-          have hord_c : ∀ {j₁ j₂ : Fin (memberCountT b syn.registry)} (hj : j₁ = j₂)
-              {c₁ : Fin (ctorsOfT syn.outss j₁.val)} {c₂ : Fin (ctorsOfT syn.outss j₂.val)}
-              (hc : c₁.val = c₂.val),
-              (bev'.ctor j₁ c₁).ordFields.length = (bev'.ctor j₂ c₂).ordFields.length ∧
-              (bev'.ctor j₁ c₁).recFields.length = (bev'.ctor j₂ c₂).recFields.length := by
-            intro j₁ j₂ hj c₁ c₂ hc; subst hj; have : c₁ = c₂ := Fin.ext hc; subst this; exact ⟨rfl, rfl⟩
-          have ⟨h1, h2⟩ := hord_c hcast (c₁ := c₁.cast (bev'.dims_prim_ctors s₁)) (c₂ := ⟨0, hc0_out⟩) hc1
-          exact ⟨h1.trans hordLen0, h2.trans hrecLen0, rfl⟩)
-    have hordVal0 : ∀ (f : Fin (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length),
-        (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordVal f =
-          .var ⟨0, by change 0 < bev.fe.np + _; omega⟩ := by
-      intro f
-      have hf0 : f.val = 0 := by have := f.isLt; omega
-      obtain ⟨_, hRd⟩ := hordRd ⟨0, by omega⟩ f hf0
-      rw [hbind0.1] at hRd
-      simp only [OpenTerm.close] at hRd
-      generalize he : (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordVal f = e at hRd ⊢
-      cases hRd with
-      | free hmap =>
-        rw [hPmap] at hmap
-        simp only [localMapT, List.cons_append, List.idxOf?, List.findIdx?_cons,
-          beq_self_eq_true, ↓reduceIte] at hmap
-        rw [dite_eq_left (by change 0 < bev.fe.np + _; omega)] at hmap
-        cases hmap; rfl
-    refine ⟨bev', hsig, ?_⟩
-    have hwfB := blockOf_wf P b syn bev' hlay
-    refine inductive_heq_of_flat_single hsig hbLen hctLen rfl rfl rfl rfl ?_ ?_ ?_ ?_ ?_
-    · change HEq params' (@Nonempty.block P.ζ).params; dsimp only [params']
+    have hP : HEq bev'.fe.params (@Nonempty.block P.ζ).params := by
+      change HEq params' (@Nonempty.block P.ζ).params; dsimp only [params']
       have hheq : ∀ {a₁ a₂ b₁ b₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (Γ : Ctx P.ζ a₂ 0 b₂),
           HEq (hb.symm ▸ (ha.symm ▸ Γ) : Ctx P.ζ a₁ 0 b₁) Γ := by
         intro _ _ _ _ ha hb _; subst ha; subst hb; exact HEq.rfl
       exact hheq huLen hnp (@Nonempty.block P.ζ).params
-    · have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
-      change HEq (indices' (Fin.castAdd syn.registry.length ⟨0, by omega⟩)) ((@Nonempty.block P.ζ).indices ⟨0, by decide⟩)
-      rw [hcast]; dsimp only [indices']
+    have hI : HEq (bev'.fe.indices ⟨0, by omega⟩) ((@Nonempty.block P.ζ).indices ⟨0, by decide⟩) := by
+      change HEq (indices' ⟨0, by omega⟩) ((@Nonempty.block P.ζ).indices ⟨0, by decide⟩)
+      dsimp only [indices']
       have hheq : ∀ {a₁ a₂ b₁ b₂ c₁ c₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (hc : c₁ = c₂)
           (Γ : Ctx P.ζ a₂ b₂ (b₂ + c₂)),
           HEq (hc.symm ▸ (hb.symm ▸ (ha.symm ▸ Γ)) : Ctx P.ζ a₁ b₁ (b₁ + c₁)) Γ := by
         intro _ _ _ _ _ _ ha hb hc _; subst ha; subst hb; subst hc; exact HEq.rfl
       exact hheq huLen hnp hnidx0 ((@Nonempty.block P.ζ).indices ⟨0, by decide⟩)
-    · change HEq bev.fe.level (Level.zero : Level 1)
-      rw [hLvl0]
-      have hheq : ∀ {a₁ a₂ : Nat} (ha : a₁ = a₂), HEq (Level.zero : Level a₁) (Level.zero : Level a₂) := by
-        intro _ _ ha; subst ha; exact HEq.rfl
-      exact hheq huLen
-    · intro f₁ f₂ hfval
-      have hf20 : f₂.val = 0 := by have := f₂.isLt; change f₂.val < 1 at this; omega
-      have hf10 : f₁.val = 0 := hfval.trans hf20
-      have hf2e : f₂ = ⟨0, by change 0 < 1; decide⟩ := Fin.ext hf20
-      subst hf2e
-      have hcast : Fin.castAdd syn.registry.length (⟨0, by omega⟩ : Fin b.types.length) = ⟨0, by omega⟩ := Fin.ext rfl
-      have hctWF := hwfB.ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩
-      have hty1 : (((blockOf P b syn bev').ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).ordinary f₁).type =
-          .var ⟨0, by dsimp [blockSig]; change 0 < bev.fe.np + f₁.val; omega⟩ := by
-        have hflt : f₁.val < (bev'.ctor ⟨0, by omega⟩ ⟨0, hc0_out⟩).ordFields.length := by omega
-        rw [blockOf_ord_type_cast bev' hcast (c₂ := ⟨0, hc0_out⟩) rfl (f₂ := ⟨f₁.val, hflt⟩) rfl,
-            hordVal0 ⟨f₁.val, hflt⟩, collapseExpr_var_param _ _ (by change 0 < bev.fe.np; omega)]
-        rfl
-      have htyHEq : HEq (((blockOf P b syn bev').ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).ordinary f₁).type
-          (((@Nonempty.block P.ζ).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).ordinary ⟨0, by decide⟩).type := by
-        rw [hty1]
-        have : ∀ {a₁ a₂ n₁ n₂ : Nat} (ha : a₁ = a₂) (hn : n₁ = n₂) (h1 : 0 < n₁) (h2 : 0 < n₂),
-            HEq (Expr.var (ζ := P.ζ) (ℓ := a₁) (n := n₁) ⟨0, h1⟩)
-                (Expr.var (ζ := P.ζ) (ℓ := a₂) (n := n₂) ⟨0, h2⟩) := by
-          intro _ _ _ _ ha hn _ _; subst ha; subst hn; exact HEq.rfl
-        exact this huLen (by change bev.fe.np + f₁.val = 1 + 0; omega) _ _
-      have hctxHEq : HEq ((blockOf P b syn bev').params ++
-          ((blockOf P b syn bev').ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩).ordinaryTeleAux f₁.val f₁.isLt.le)
-          (@Nonempty.block P.ζ).params := by
-        have h1 := ordinaryTeleAux_zero ((blockOf P b syn bev').ctors ⟨0, by dsimp [blockSig]; omega⟩ ⟨0, hc0_b⟩)
-          f₁.isLt.le hf10
-        have hheqP : HEq (blockOf P b syn bev').params (@Nonempty.block P.ζ).params := by
-          change HEq params' (@Nonempty.block P.ζ).params; dsimp only [params']
-          have : ∀ {a₁ a₂ b₁ b₂ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (Γ : Ctx P.ζ a₂ 0 b₂),
-              HEq (hb.symm ▸ (ha.symm ▸ Γ) : Ctx P.ζ a₁ 0 b₁) Γ := by
-            intro _ _ _ _ ha hb _; subst ha; subst hb; exact HEq.rfl
-          exact this huLen hnp _
-        have haux : ∀ {a₁ a₂ b₁ b₂ c₁ : Nat} (ha : a₁ = a₂) (hb : b₁ = b₂) (hc : c₁ = 0)
-            (Γ₁ : Ctx P.ζ a₁ 0 b₁) (Γ₂ : Ctx P.ζ a₂ 0 b₂)
-            (Δ₁ : Ctx P.ζ a₁ b₁ (b₁ + c₁)), HEq Γ₁ Γ₂ →
-            Δ₁ = (by omega : b₁ = b₁ + c₁) ▸ .nil → HEq (Γ₁ ++ Δ₁) Γ₂ := by
-          intro _ _ _ _ _ ha hb hc _ _ _ hG hD; subst ha; subst hb; subst hc; subst hD; exact hG
-        exact haux huLen hnp hf10 _ _ _ hheqP h1
-      have hwfCtx2 : P.E[(@Nonempty.block P.ζ).params] ⊢ ok := TeleWF.appendCtxWF (Nonempty.wf P.E).params .nil
-      have htrans : ∀ {ι₁ ι₂ : IndSig} {n₁ n₂ : Nat} (hι : ι₁ = ι₂) (hn : n₁ = n₂)
-          {Γ₁ : Ctx P.ζ ι₁.nlevels 0 (ι₁.nparams + n₁)} {Γ₂ : Ctx P.ζ ι₂.nlevels 0 (ι₂.nparams + n₂)}
-          {e₁ : Expr P.ζ ι₁.nlevels (ι₁.nparams + n₁)} {u₁ : Level ι₁.nlevels},
-          HEq Γ₁ Γ₂ → (P.E[Γ₁] ⊢ e₁ : .sort u₁) →
-          (P.E[Γ₂] ⊢ (hn ▸ (hι ▸ e₁) : Expr P.ζ ι₂.nlevels (ι₂.nparams + n₂)) : .sort (hι ▸ u₁)) := by
-        intro _ _ _ _ hι hn _ _ _ _ hG ht; subst hι; subst hn; cases eq_of_heq hG; exact ht
-      have hwfNe := (Nonempty.wf P.E).ctors ⟨0, by decide⟩ ⟨0, by decide⟩
-      have hwfNe0 : P.E[(@Nonempty.block P.ζ).params] ⊢
-          (((@Nonempty.block P.ζ).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).ordinary ⟨0, by decide⟩).type :
-          .sort (((@Nonempty.block P.ζ).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).ordinary ⟨0, by decide⟩).level := by
-        simpa [Ctor.ordinaryTeleAux] using
-          (hwfNe.ordinary (⟨0, by decide⟩ : Fin ((@Nonempty.sig).ctors ⟨0, by decide⟩ ⟨0, by decide⟩).nfields)).1
-      exact field_heq_of_typed P.wf hsig hf10
-        hwfCtx2 htyHEq (htrans hsig hf10 hctxHEq (hctWF.ordinary f₁).1) hwfNe0
-    · intro _ i₂ _; exact Fin.elim0 i₂
+    exact ⟨bev', nonempty_blockOf_canon bev' hlay huLen hbLen hreg hmc hctLen hout0 hnp hnidx0 hnf0
+      hPmap hfieldsEq hP hI hLvl0⟩
   · rw [hNeK] at hK; cases hK
   · rw [hNeK] at hK; cases hK
 
@@ -4113,6 +4442,320 @@ private theorem rowReadsT_pi_const_nil_typed {ζ : Sigs} {E : Env ζ} {pre : pun
   rw [htyInst] at htTy
   exact ⟨t, hdT, by simp [Roles.head, hco, htDen], hhd1, htTy⟩
 
+/-- `ReservedOK` at a row named `Nat`. -/
+private theorem reservedRows_ok_nat {rows : List Row} {r : Row} (h : ReservedOK rows r) (hn : r.name = `Nat) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
+    (∃ rec refl res idx, r.kind = .former 0 0 ([`Nat.zero, `Nat.succ]) rec refl 0 ([`Nat]) res idx) ∧
+    r.type = expectedType `Nat r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Nat.zero`. -/
+private theorem reservedRows_ok_nat_zero {rows : List Row} {r : Row} (h : ReservedOK rows r)
+    (hn : r.name = `Nat.zero) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
+    r.kind = .ctor `Nat 0 0 ∧ r.type = expectedType `Nat.zero r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Nat.succ`. -/
+private theorem reservedRows_ok_nat_succ {rows : List Row} {r : Row} (h : ReservedOK rows r)
+    (hn : r.name = `Nat.succ) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
+    r.kind = .ctor `Nat 0 1 ∧ r.type = expectedType `Nat.succ r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Bool`. -/
+private theorem reservedRows_ok_bool {rows : List Row} {r : Row} (h : ReservedOK rows r) (hn : r.name = `Bool) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
+    (∃ rec refl res idx, r.kind = .former 0 0 ([`Bool.false, `Bool.true]) rec refl 0 ([`Bool]) res idx) ∧
+    r.type = expectedType `Bool r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Bool.false`. -/
+private theorem reservedRows_ok_bool_false {rows : List Row} {r : Row} (h : ReservedOK rows r)
+    (hn : r.name = `Bool.false) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
+    r.kind = .ctor `Bool 0 0 ∧ r.type = expectedType `Bool.false r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Bool.true`. -/
+private theorem reservedRows_ok_bool_true {rows : List Row} {r : Row} (h : ReservedOK rows r)
+    (hn : r.name = `Bool.true) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
+    r.kind = .ctor `Bool 0 0 ∧ r.type = expectedType `Bool.true r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Eq`. -/
+private theorem reservedRows_ok_eq {rows : List Row} {r : Row} (h : ReservedOK rows r) (hn : r.name = `Eq) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
+    (∃ rec refl res idx, r.kind = .former 2 1 ([`Eq.refl]) rec refl 0 ([`Eq]) res idx) ∧
+    r.type = expectedType `Eq r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Eq.refl`. -/
+private theorem reservedRows_ok_eq_refl {rows : List Row} {r : Row} (h : ReservedOK rows r)
+    (hn : r.name = `Eq.refl) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 1 ∧
+    r.kind = .ctor `Eq 2 0 ∧ r.type = expectedType `Eq.refl r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Iff`. -/
+private theorem reservedRows_ok_iff {rows : List Row} {r : Row} (h : ReservedOK rows r) (hn : r.name = `Iff) :
+    r.unsafeFlag = false ∧ r.partialFlag = false ∧ r.params.length = 0 ∧
+    (∃ rec refl res idx, r.kind = .former 2 0 ([`Iff.intro]) rec refl 0 ([`Iff]) res idx) ∧
+    r.type = expectedType `Iff r.params := by
+  unfold ReservedOK at h; rw [hn] at h; simpa [-List.length_eq_zero_iff] using h
+
+/-- `ReservedOK` at a row named `Quot` or `Quot.mk`. -/
+private theorem reservedRows_ok_quot {rows : List Row} {r : Row} (h : ReservedOK rows r)
+    (hn : r.name = `Quot ∨ r.name = `Quot.mk) :
+    ∃ qk fam eqName, r.kind = .quotient qk fam eqName := by
+  unfold ReservedOK at h
+  rcases hn with hn | hn <;> rw [hn] at h <;> simp at h <;> exact h.2.2
+
+/-- The two entries of a mapped list that equals a two-element literal. -/
+private theorem map_eq_pair_getElem {α β : Type} {f : α → β} {l : List α} {x y : β}
+    (h : [x, y] = l.map f) (h0 : 0 < l.length) (h1 : 1 < l.length) :
+    f (l[0]'h0) = x ∧ f (l[1]'h1) = y := by
+  match l, h with
+  | a :: b :: _, h =>
+    simp only [List.map_cons, List.cons.injEq] at h
+    exact ⟨h.1.symm, h.2.1.symm⟩
+
+/-- `ReservedRows.nat` for the block extension. -/
+private theorem blockOf_reservedRows_nat (P : Pred) (b : BlockDecl) (syn : BlockSyn b) {rs : List Row}
+    (hlay : BlockLayoutPos P.rows b syn rs) (hres : ∀ r ∈ rs, ReservedOK P.rows r) (bev : BlockEv P b syn)
+    (hmem : `Nat ∈ (P.rows ++ rs).map (·.name)) :
+    ∃ natT zeroT succT : Expr (P.ζ.snoc (.inductive (blockSig P b syn bev))) 0 0,
+      (blockRoles P b syn bev).head `Nat List.nil = some natT ∧
+      (blockRoles P b syn bev).head `Nat.zero List.nil = some zeroT ∧
+      (blockRoles P b syn bev).head `Nat.succ List.nil = some succT ∧
+      Defeq (P.E.snoc (.inductive (blockOf P b syn bev))) .nil zeroT zeroT natT ∧
+      Defeq (P.E.snoc (.inductive (blockOf P b syn bev))) .nil succT succT (.forallE natT natT.wk) := by
+  let preStep : P.E.as ⟶ (P.E.snoc (.inductive (blockOf P b syn bev))).as := Env.Prefix.step .refl
+  rw [List.map_append, List.mem_append] at hmem
+  rcases hmem with hOld | hNew
+  · obtain ⟨natT, zeroT, succT, hN, hZ, hS, hZt, hSt⟩ := P.denotes.reserved.nat hOld
+    exact ⟨natT.map preStep.sigs, zeroT.map preStep.sigs, succT.map preStep.sigs,
+      blockRoles_head_nil_mono P b syn bev `Nat hN,
+      blockRoles_head_nil_mono P b syn bev `Nat.zero hZ,
+      blockRoles_head_nil_mono P b syn bev `Nat.succ hS,
+      by simpa [Ctx.map] using Defeq.map preStep hZt,
+      by
+        have h := Defeq.map preStep hSt
+        rw [show (Expr.forallE natT natT.wk).map preStep.sigs =
+            Expr.forallE (natT.map preStep.sigs) (natT.map preStep.sigs).wk by rw [← Expr.map_wk]; rfl] at h
+        exact h⟩
+  · have hreadsAll := blockOf_reads_all P b syn bev hlay
+    obtain ⟨rNat, hrNat, hNatNm⟩ := List.mem_map.mp hNew
+    obtain ⟨_, _, _, ⟨_, _, _, _, hNatK⟩, _⟩ := reservedRows_ok_nat (hres rNat hrNat) hNatNm
+    rcases blockLayoutPos_row_shape hlay hrNat with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
+    · rw [hNatK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
+      have hctLen : (b.types[s]).ctors.length = 2 := by have := congrArg List.length hctors.symm; simpa using this
+      obtain ⟨_, _, rZ, hrZGet, hZSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
+      obtain ⟨_, _, rS, hrSGet, hSSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨1, by omega⟩
+      have hrZMem : rZ ∈ rs := List.mem_of_getElem? hrZGet
+      have hrSMem : rS ∈ rs := List.mem_of_getElem? hrSGet
+      have hZNm : rZ.name = `Nat.zero :=
+        hZSig.1.symm.trans (map_eq_pair_getElem hctors (by omega) (by omega)).1
+      have hSNm : rS.name = `Nat.succ :=
+        hSSig.1.symm.trans (map_eq_pair_getElem hctors (by omega) (by omega)).2
+      have hokZ := reservedRows_ok_nat_zero (hres rZ hrZMem) hZNm
+      have hokS := reservedRows_ok_nat_succ (hres rS hrSMem) hSNm
+      have hZps : rZ.params = [] := List.eq_nil_of_length_eq_zero hokZ.2.2.1
+      have hSps : rS.params = [] := List.eq_nil_of_length_eq_zero hokS.2.2.1
+      have hZty : rZ.type = .const `Nat List.nil := by rw [hokZ.2.2.2.2, hZps]; rfl
+      have hSty : rS.type = .pi (.const `Nat List.nil) (.const `Nat List.nil) := by rw [hokS.2.2.2.2, hSps]; rfl
+      obtain ⟨zeroT, natT, hZhd, hNhd, hZty'⟩ :=
+        rowReadsT_const_nil_typed (hreadsAll rZ (List.mem_append_right _ hrZMem)) hZps hZty
+      obtain ⟨succT, natT', hShd, hNhd', hSty'⟩ :=
+        rowReadsT_pi_const_nil_typed (hreadsAll rS (List.mem_append_right _ hrSMem)) hSps hSty
+      rw [hNhd] at hNhd'; injection hNhd' with hNeq; subst hNeq
+      rw [hZNm] at hZhd; rw [hSNm] at hShd
+      exact ⟨natT, zeroT, succT, hNhd, hZhd, hShd, hZty', hSty'⟩
+    · rw [hNatK] at hK2; cases hK2
+    · rw [hNatK] at hK2; cases hK2
+
+/-- `ReservedRows.bool` for the block extension. -/
+private theorem blockOf_reservedRows_bool (P : Pred) (b : BlockDecl) (syn : BlockSyn b) {rs : List Row}
+    (hlay : BlockLayoutPos P.rows b syn rs) (hres : ∀ r ∈ rs, ReservedOK P.rows r) (bev : BlockEv P b syn)
+    (hmem : `Bool ∈ (P.rows ++ rs).map (·.name)) :
+    ∃ boolT bt bf : Expr (P.ζ.snoc (.inductive (blockSig P b syn bev))) 0 0,
+      (blockRoles P b syn bev).head `Bool List.nil = some boolT ∧
+      (blockRoles P b syn bev).head `Bool.true List.nil = some bt ∧
+      (blockRoles P b syn bev).head `Bool.false List.nil = some bf ∧
+      Defeq (P.E.snoc (.inductive (blockOf P b syn bev))) .nil bt bt boolT ∧
+      Defeq (P.E.snoc (.inductive (blockOf P b syn bev))) .nil bf bf boolT := by
+  let preStep : P.E.as ⟶ (P.E.snoc (.inductive (blockOf P b syn bev))).as := Env.Prefix.step .refl
+  rw [List.map_append, List.mem_append] at hmem
+  rcases hmem with hOld | hNew
+  · obtain ⟨boolT, bt, bf, hB, hT, hF, hTt, hFt⟩ := P.denotes.reserved.bool hOld
+    exact ⟨boolT.map preStep.sigs, bt.map preStep.sigs, bf.map preStep.sigs,
+      blockRoles_head_nil_mono P b syn bev `Bool hB,
+      blockRoles_head_nil_mono P b syn bev `Bool.true hT,
+      blockRoles_head_nil_mono P b syn bev `Bool.false hF,
+      by simpa [Ctx.map] using Defeq.map preStep hTt,
+      by simpa [Ctx.map] using Defeq.map preStep hFt⟩
+  · have hreadsAll := blockOf_reads_all P b syn bev hlay
+    obtain ⟨rB, hrB, hBNm⟩ := List.mem_map.mp hNew
+    obtain ⟨_, _, _, ⟨_, _, _, _, hBK⟩, _⟩ := reservedRows_ok_bool (hres rB hrB) hBNm
+    rcases blockLayoutPos_row_shape hlay hrB with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
+    · rw [hBK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
+      have hctLen : (b.types[s]).ctors.length = 2 := by have := congrArg List.length hctors.symm; simpa using this
+      obtain ⟨_, _, rF, hrFGet, hFSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
+      obtain ⟨_, _, rT, hrTGet, hTSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨1, by omega⟩
+      have hrFMem : rF ∈ rs := List.mem_of_getElem? hrFGet
+      have hrTMem : rT ∈ rs := List.mem_of_getElem? hrTGet
+      have hFNm : rF.name = `Bool.false :=
+        hFSig.1.symm.trans (map_eq_pair_getElem hctors (by omega) (by omega)).1
+      have hTNm : rT.name = `Bool.true :=
+        hTSig.1.symm.trans (map_eq_pair_getElem hctors (by omega) (by omega)).2
+      have hokF := reservedRows_ok_bool_false (hres rF hrFMem) hFNm
+      have hokT := reservedRows_ok_bool_true (hres rT hrTMem) hTNm
+      have hFps : rF.params = [] := List.eq_nil_of_length_eq_zero hokF.2.2.1
+      have hTps : rT.params = [] := List.eq_nil_of_length_eq_zero hokT.2.2.1
+      have hFty : rF.type = .const `Bool List.nil := by rw [hokF.2.2.2.2, hFps]; rfl
+      have hTty : rT.type = .const `Bool List.nil := by rw [hokT.2.2.2.2, hTps]; rfl
+      obtain ⟨bf, boolT, hFhd, hBhd, hFty'⟩ :=
+        rowReadsT_const_nil_typed (hreadsAll rF (List.mem_append_right _ hrFMem)) hFps hFty
+      obtain ⟨bt, boolT', hThd, hBhd', hTty'⟩ :=
+        rowReadsT_const_nil_typed (hreadsAll rT (List.mem_append_right _ hrTMem)) hTps hTty
+      rw [hBhd] at hBhd'; injection hBhd' with hBeq; subst hBeq
+      rw [hFNm] at hFhd; rw [hTNm] at hThd
+      exact ⟨boolT, bt, bf, hBhd, hThd, hFhd, hTty', hFty'⟩
+    · rw [hBK] at hK2; cases hK2
+    · rw [hBK] at hK2; cases hK2
+
+/-- `ReservedRows.eq` for the canonicalized block extension. -/
+private theorem blockOf_reservedRows_eq (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
+    {flagged : List Name} {rs : List Row}
+    (hfresh : BlockFresh P.rows flagged rs) (hlay : BlockLayoutPos P.rows b syn rs)
+    (hres : ∀ r ∈ rs, ReservedOK P.rows r) (bev bev' : BlockEv P b syn)
+    (hbev' : bev' = canonBlockEv P b syn hlay hres bev)
+    (rc : RoleCoord (ζ := P.ζ.snoc (.inductive (blockSig P b syn bev'))))
+    (hco : (blockRoles P b syn bev').coord `Eq = some rc) :
+    ∃ ηEq : Head (P.ζ.snoc (.inductive (blockSig P b syn bev'))) (.inductive Eq.sig),
+      rc = .ind ηEq ⟨0, by decide⟩ ∧ ((P.E.snoc (.inductive (blockOf P b syn bev'))).get ηEq).block = Eq.block := by
+  have hmem := (blockOf_dom P b syn bev' hlay `Eq).mp ⟨rc, hco⟩
+  rw [List.map_append, List.mem_append] at hmem
+  rcases hmem with hOld | hNew
+  · obtain ⟨rc₀, hrc₀⟩ := (P.denotes.dom `Eq).mpr hOld
+    obtain ⟨ηEq, rfl, hblk⟩ := P.denotes.reserved.eq rc₀ hrc₀
+    have hco' := (blockRoles_extends P b syn bev').coord_mono `Eq _ hrc₀
+    rw [hco] at hco'; injection hco' with hrcEq
+    refine ⟨ηEq.there, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hrcEq, ?_⟩
+    simp only [Env.get]
+    cases hget : P.E.get ηEq with
+    | «inductive» I =>
+      simp only [hget, Metalean.Entry.block] at hblk
+      simp only [Metalean.Entry.map, Metalean.Entry.block, hblk, Eq.block_map]
+  · obtain ⟨rEq, hrEq, hEqNm⟩ := List.mem_map.mp hNew
+    obtain ⟨_, _, hEqPLen, ⟨recF, reflF, resF, idxF, hEqK⟩, hEqTy⟩ := reservedRows_ok_eq (hres rEq hrEq) hEqNm
+    rcases blockLayoutPos_row_shape hlay hrEq with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
+    · rw [hEqK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
+      have hctLen : (b.types[s]).ctors.length = 1 := by have := congrArg List.length hctors.symm; simpa using this
+      obtain ⟨_, _, rRefl, hrRGet, hRSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
+      have hrRMem : rRefl ∈ rs := List.mem_of_getElem? hrRGet
+      have hRNm : rRefl.name = `Eq.refl := by
+        have h1 : ((b.types[s]).ctors[0]'(by omega)).sig.name = rRefl.name := hRSig.1
+        have h2 := congrArg (fun l => l[0]?) hctors.symm
+        simp only [List.getElem?_map, List.getElem?_eq_getElem (by omega : 0 < (b.types[s]).ctors.length),
+          Option.map_some, List.getElem?_cons_zero, Option.some.injEq] at h2
+        exact h1.symm.trans h2
+      obtain ⟨_, _, hRPLen, hRK, hRTy⟩ := reservedRows_ok_eq_refl (hres rRefl hrRMem) hRNm
+      have heqAt : HasCanonicalEqAt `Eq (P.rows ++ rs) := by
+        refine ⟨rEq, rRefl, List.mem_append_right _ hrEq, List.mem_append_right _ hrRMem,
+          hEqNm, hEqPLen, ⟨recF, reflF, resF, idxF, hRNm ▸ hEqK⟩, hRPLen, hRK, ?_, ?_⟩
+        · obtain ⟨u, hu⟩ := list_len_one_eq hEqPLen; rw [hEqTy, hu]; rfl
+        · obtain ⟨u, hu⟩ := list_len_one_eq hRPLen; rw [hRTy, hu]; rfl
+      subst hbev'
+      obtain ⟨ηEq, hcoEq, hblk⟩ := blockOf_canonicalEq P b syn hfresh hlay hres bev `Eq heqAt
+      rw [hco] at hcoEq; injection hcoEq with hrcEq
+      exact ⟨ηEq, hrcEq, hblk⟩
+    · rw [hEqK] at hK2; cases hK2
+    · rw [hEqK] at hK2; cases hK2
+
+/-- `ReservedRows.iff` for the canonicalized block extension. -/
+private theorem blockOf_reservedRows_iff (P : Pred) (b : BlockDecl) (syn : BlockSyn b) {rs : List Row}
+    (hlay : BlockLayoutPos P.rows b syn rs)
+    (hres : ∀ r ∈ rs, ReservedOK P.rows r) (bev bev' : BlockEv P b syn)
+    (hbev' : bev' = canonBlockEv P b syn hlay hres bev)
+    (rc : RoleCoord (ζ := P.ζ.snoc (.inductive (blockSig P b syn bev'))))
+    (hco : (blockRoles P b syn bev').coord `Iff = some rc) :
+    ∃ ηIff : Head (P.ζ.snoc (.inductive (blockSig P b syn bev'))) (.inductive Iff.sig),
+      rc = .ind ηIff ⟨0, by decide⟩ ∧
+        ((P.E.snoc (.inductive (blockOf P b syn bev'))).get ηIff).block = Iff.block := by
+  have hmem := (blockOf_dom P b syn bev' hlay `Iff).mp ⟨rc, hco⟩
+  rw [List.map_append, List.mem_append] at hmem
+  rcases hmem with hOld | hNew
+  · obtain ⟨rc₀, hrc₀⟩ := (P.denotes.dom `Iff).mpr hOld
+    obtain ⟨ηIff, rfl, hblk⟩ := P.denotes.reserved.iff rc₀ hrc₀
+    have hco' := (blockRoles_extends P b syn bev').coord_mono `Iff _ hrc₀
+    rw [hco] at hco'; injection hco' with hrcEq
+    refine ⟨ηIff.there, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hrcEq, ?_⟩
+    simp only [Env.get]
+    cases hget : P.E.get ηIff with
+    | «inductive» I =>
+      simp only [hget, Metalean.Entry.block] at hblk
+      simp only [Metalean.Entry.map, Metalean.Entry.block, hblk, Iff.block_map]
+  · obtain ⟨rIff, hrIff, hIffNm⟩ := List.mem_map.mp hNew
+    subst hbev'
+    obtain ⟨hsig, hblk⟩ := canonBlockEv_iff_block P b syn hlay hres bev hrIff hIffNm
+    obtain ⟨_, _, _, ⟨_, _, _, _, hIffK⟩, _⟩ := reservedRows_ok_iff (hres rIff hrIff) hIffNm
+    rcases blockLayoutPos_row_shape hlay hrIff with ⟨sIff, _, hIffSig, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
+    · rw [hIffK] at hK2; injection hK2 with _ _ _ _ _ _ hall _ _
+      have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
+      have hs0 : sIff = ⟨0, by omega⟩ := Fin.ext (by have := sIff.isLt; omega)
+      have hcoIff : (blockRoles P b syn (canonBlockEv P b syn hlay hres bev)).coord `Iff = some (.ind .here sIff) := by
+        rw [← hIffNm, ← hIffSig.1]; exact blockRoles_coord_former P b syn _ hlay sIff
+      obtain ⟨ηIff, hco', hblk'⟩ :=
+        exists_here_of_block_eq _ (@Iff.block) (fun p => Iff.block_map p) hsig hblk
+          (congrArg Fin.val hs0) hcoIff
+      rw [hco] at hco'; injection hco' with hrcEq
+      exact ⟨ηIff, hrcEq, hblk'⟩
+    · rw [hIffK] at hK2; cases hK2
+    · rw [hIffK] at hK2; cases hK2
+
+/-- `ReservedRows.nonempty` for the canonicalized block extension. -/
+private theorem blockOf_reservedRows_nonempty (P : Pred) (b : BlockDecl) (syn : BlockSyn b) {rs : List Row}
+    (hlay : BlockLayoutPos P.rows b syn rs)
+    (hres : ∀ r ∈ rs, ReservedOK P.rows r) (bev bev' : BlockEv P b syn)
+    (hbev' : bev' = canonBlockEv P b syn hlay hres bev)
+    (rc : RoleCoord (ζ := P.ζ.snoc (.inductive (blockSig P b syn bev'))))
+    (hco : (blockRoles P b syn bev').coord `Nonempty = some rc) :
+    ∃ ηNe : Head (P.ζ.snoc (.inductive (blockSig P b syn bev'))) (.inductive Nonempty.sig),
+      rc = .ind ηNe ⟨0, by decide⟩ ∧
+        ((P.E.snoc (.inductive (blockOf P b syn bev'))).get ηNe).block = Nonempty.block := by
+  have hmem := (blockOf_dom P b syn bev' hlay `Nonempty).mp ⟨rc, hco⟩
+  rw [List.map_append, List.mem_append] at hmem
+  rcases hmem with hOld | hNew
+  · obtain ⟨rc₀, hrc₀⟩ := (P.denotes.dom `Nonempty).mpr hOld
+    obtain ⟨ηNe, rfl, hblk⟩ := P.denotes.reserved.nonempty rc₀ hrc₀
+    have hco' := (blockRoles_extends P b syn bev').coord_mono `Nonempty _ hrc₀
+    rw [hco] at hco'; injection hco' with hrcEq
+    refine ⟨ηNe.there, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hrcEq, ?_⟩
+    simp only [Env.get]
+    cases hget : P.E.get ηNe with
+    | «inductive» I =>
+      simp only [hget, Metalean.Entry.block] at hblk
+      simp only [Metalean.Entry.map, Metalean.Entry.block, hblk, Nonempty.block_map]
+  · obtain ⟨rNe, hrNe, hNeNm⟩ := List.mem_map.mp hNew
+    subst hbev'
+    obtain ⟨hsig, hblk⟩ := canonBlockEv_nonempty_block P b syn hlay hres bev hrNe hNeNm
+    obtain ⟨_, _, _, ⟨_, _, _, _, hNeK⟩, _⟩ := nonempty_canon_reservedOK (hres rNe hrNe) hNeNm
+    rcases blockLayoutPos_row_shape hlay hrNe with ⟨sNe, _, hNeSig, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
+    · rw [hNeK] at hK2; injection hK2 with _ _ _ _ _ _ hall _ _
+      have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
+      have hs0 : sNe = ⟨0, by omega⟩ := Fin.ext (by have := sNe.isLt; omega)
+      have hcoNe : (blockRoles P b syn (canonBlockEv P b syn hlay hres bev)).coord `Nonempty = some (.ind .here sNe) := by
+        rw [← hNeNm, ← hNeSig.1]; exact blockRoles_coord_former P b syn _ hlay sNe
+      obtain ⟨ηNe, hco', hblk'⟩ :=
+        exists_here_of_block_eq _ (@Nonempty.block) (fun p => Nonempty.block_map p) hsig hblk
+          (congrArg Fin.val hs0) hcoNe
+      rw [hco] at hco'; injection hco' with hrcEq
+      exact ⟨ηNe, hrcEq, hblk'⟩
+    · rw [hNeK] at hK2; cases hK2
+    · rw [hNeK] at hK2; cases hK2
+
 /-- `RowsDenote.reserved` for `canonBlockEv`. -/
 theorem blockOf_reservedRows (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
     {flagged : List Name} {rs : List Row}
@@ -4122,64 +4765,17 @@ theorem blockOf_reservedRows (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
     ReservedRows (P.E.snoc (.inductive (blockOf P b syn bev'))) (blockRoles P b syn bev') (P.rows ++ rs) := by
   intro bev'
   let E₁ := P.E.snoc (.inductive (blockOf P b syn bev'))
-  let ρ₁ := blockRoles P b syn bev'
   let preStep : P.E.as ⟶ E₁.as := Env.Prefix.step .refl
   have hreadsAll := blockOf_reads_all P b syn bev' hlay
   refine {
-    nat := fun hmem => by
-      rw [List.map_append, List.mem_append] at hmem
-      rcases hmem with hOld | hNew
-      · obtain ⟨natT, zeroT, succT, hN, hZ, hS, hZt, hSt⟩ := P.denotes.reserved.nat hOld
-        exact ⟨natT.map preStep.sigs, zeroT.map preStep.sigs, succT.map preStep.sigs,
-          blockRoles_head_nil_mono P b syn bev' `Nat hN,
-          blockRoles_head_nil_mono P b syn bev' `Nat.zero hZ,
-          blockRoles_head_nil_mono P b syn bev' `Nat.succ hS,
-          by simpa [Ctx.map] using Defeq.map preStep hZt,
-          by simpa [Ctx.map, Expr.map, Expr.map_wk] using Defeq.map preStep hSt⟩
-      · obtain ⟨rNat, hrNat, hNatNm⟩ := List.mem_map.mp hNew
-        have hokNat := hres rNat hrNat; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hNatNm] at hokNat
-        obtain ⟨_, _, hNatPLen, ⟨_, _, _, _, hNatK⟩, _⟩ := hokNat
-        rcases blockLayoutPos_row_shape hlay hrNat with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-        · rw [hNatK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
-          have hctLen : (b.types[s]).ctors.length = 2 := by have := congrArg List.length hctors.symm; simpa using this
-          obtain ⟨_, _, rZ, hrZGet, hZSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
-          obtain ⟨_, _, rS, hrSGet, hSSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨1, by omega⟩
-          have hrZMem : rZ ∈ rs := List.mem_of_getElem? hrZGet
-          have hrSMem : rS ∈ rs := List.mem_of_getElem? hrSGet
-          have hZNm : rZ.name = `Nat.zero := by
-            have h1 : ((b.types[s]).ctors[0]'(by omega)).sig.name = rZ.name := hZSig.1
-            have h2 := congrArg (fun l => l[0]?) hctors.symm
-            simp only [List.getElem?_map, List.getElem?_eq_getElem (by omega : 0 < (b.types[s]).ctors.length),
-              Option.map_some, List.getElem?_cons_zero, Option.some.injEq] at h2
-            exact h1.symm.trans h2
-          have hSNm : rS.name = `Nat.succ := by
-            have h1 : ((b.types[s]).ctors[1]'(by omega)).sig.name = rS.name := hSSig.1
-            have h2 := congrArg (fun l => l[1]?) hctors.symm
-            simp only [List.getElem?_map, List.getElem?_eq_getElem (by omega : 1 < (b.types[s]).ctors.length),
-              Option.map_some, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at h2
-            exact h1.symm.trans h2
-          have hokZ := hres rZ hrZMem; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hZNm] at hokZ
-          have hokS := hres rS hrSMem; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hSNm] at hokS
-          have hZps : rZ.params = [] := List.eq_nil_of_length_eq_zero hokZ.2.2.1
-          have hSps : rS.params = [] := List.eq_nil_of_length_eq_zero hokS.2.2.1
-          have hZty : rZ.type = .const `Nat List.nil := by rw [hokZ.2.2.2.2, hZps]; rfl
-          have hSty : rS.type = .pi (.const `Nat List.nil) (.const `Nat List.nil) := by rw [hokS.2.2.2.2, hSps]; rfl
-          obtain ⟨zeroT, natT, hZhd, hNhd, hZty'⟩ :=
-            rowReadsT_const_nil_typed (hreadsAll rZ (List.mem_append_right _ hrZMem)) hZps hZty
-          obtain ⟨succT, natT', hShd, hNhd', hSty'⟩ :=
-            rowReadsT_pi_const_nil_typed (hreadsAll rS (List.mem_append_right _ hrSMem)) hSps hSty
-          rw [hNhd] at hNhd'; injection hNhd' with hNeq; subst hNeq
-          rw [hZNm] at hZhd; rw [hSNm] at hShd
-          exact ⟨natT, zeroT, succT, hNhd, hZhd, hShd, hZty', hSty'⟩
-        · rw [hNatK] at hK2; cases hK2
-        · rw [hNatK] at hK2; cases hK2
+    nat := blockOf_reservedRows_nat P b syn hlay hres bev'
     zero := fun hmem => by
       rw [List.map_append, List.mem_append] at hmem
       rcases hmem with hOld | hNew
       · obtain ⟨t, ht⟩ := P.denotes.reserved.zero hOld
         exact ⟨t.map preStep.sigs, blockRoles_head_nil_mono P b syn bev' `Nat.zero ht⟩
       · obtain ⟨rZ, hrZ, hZNm⟩ := List.mem_map.mp hNew
-        have hokZ := hres rZ hrZ; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hZNm] at hokZ
+        have hokZ := reservedRows_ok_nat_zero (hres rZ hrZ) hZNm
         obtain ⟨rc, _, _, _, hco, _, _, _, hden, _, _, _, _, _⟩ := hreadsAll rZ (List.mem_append_right _ hrZ)
         obtain ⟨t, ht, _⟩ := hden List.nil hokZ.2.2.1.symm
         exact ⟨t, by simp [Roles.head, ← hZNm, hco, ht]⟩
@@ -4189,159 +4785,14 @@ theorem blockOf_reservedRows (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
       · obtain ⟨t, ht⟩ := P.denotes.reserved.succ hOld
         exact ⟨t.map preStep.sigs, blockRoles_head_nil_mono P b syn bev' `Nat.succ ht⟩
       · obtain ⟨rS, hrS, hSNm⟩ := List.mem_map.mp hNew
-        have hokS := hres rS hrS; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hSNm] at hokS
+        have hokS := reservedRows_ok_nat_succ (hres rS hrS) hSNm
         obtain ⟨rc, _, _, _, hco, _, _, _, hden, _, _, _, _, _⟩ := hreadsAll rS (List.mem_append_right _ hrS)
         obtain ⟨t, ht, _⟩ := hden List.nil hokS.2.2.1.symm
         exact ⟨t, by simp [Roles.head, ← hSNm, hco, ht]⟩
-    bool := fun hmem => by
-      rw [List.map_append, List.mem_append] at hmem
-      rcases hmem with hOld | hNew
-      · obtain ⟨boolT, bt, bf, hB, hT, hF, hTt, hFt⟩ := P.denotes.reserved.bool hOld
-        exact ⟨boolT.map preStep.sigs, bt.map preStep.sigs, bf.map preStep.sigs,
-          blockRoles_head_nil_mono P b syn bev' `Bool hB,
-          blockRoles_head_nil_mono P b syn bev' `Bool.true hT,
-          blockRoles_head_nil_mono P b syn bev' `Bool.false hF,
-          by simpa [Ctx.map] using Defeq.map preStep hTt,
-          by simpa [Ctx.map] using Defeq.map preStep hFt⟩
-      · obtain ⟨rB, hrB, hBNm⟩ := List.mem_map.mp hNew
-        have hokB := hres rB hrB; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hBNm] at hokB
-        obtain ⟨_, _, _, ⟨_, _, _, _, hBK⟩, _⟩ := hokB
-        rcases blockLayoutPos_row_shape hlay hrB with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-        · rw [hBK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
-          have hctLen : (b.types[s]).ctors.length = 2 := by have := congrArg List.length hctors.symm; simpa using this
-          obtain ⟨_, _, rF, hrFGet, hFSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
-          obtain ⟨_, _, rT, hrTGet, hTSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨1, by omega⟩
-          have hrFMem : rF ∈ rs := List.mem_of_getElem? hrFGet
-          have hrTMem : rT ∈ rs := List.mem_of_getElem? hrTGet
-          have hFNm : rF.name = `Bool.false := by
-            have h1 : ((b.types[s]).ctors[0]'(by omega)).sig.name = rF.name := hFSig.1
-            have h2 := congrArg (fun l => l[0]?) hctors.symm
-            simp only [List.getElem?_map, List.getElem?_eq_getElem (by omega : 0 < (b.types[s]).ctors.length),
-              Option.map_some, List.getElem?_cons_zero, Option.some.injEq] at h2
-            exact h1.symm.trans h2
-          have hTNm : rT.name = `Bool.true := by
-            have h1 : ((b.types[s]).ctors[1]'(by omega)).sig.name = rT.name := hTSig.1
-            have h2 := congrArg (fun l => l[1]?) hctors.symm
-            simp only [List.getElem?_map, List.getElem?_eq_getElem (by omega : 1 < (b.types[s]).ctors.length),
-              Option.map_some, List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at h2
-            exact h1.symm.trans h2
-          have hokF := hres rF hrFMem; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hFNm] at hokF
-          have hokT := hres rT hrTMem; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hTNm] at hokT
-          have hFps : rF.params = [] := List.eq_nil_of_length_eq_zero hokF.2.2.1
-          have hTps : rT.params = [] := List.eq_nil_of_length_eq_zero hokT.2.2.1
-          have hFty : rF.type = .const `Bool List.nil := by rw [hokF.2.2.2.2, hFps]; rfl
-          have hTty : rT.type = .const `Bool List.nil := by rw [hokT.2.2.2.2, hTps]; rfl
-          obtain ⟨bf, boolT, hFhd, hBhd, hFty'⟩ :=
-            rowReadsT_const_nil_typed (hreadsAll rF (List.mem_append_right _ hrFMem)) hFps hFty
-          obtain ⟨bt, boolT', hThd, hBhd', hTty'⟩ :=
-            rowReadsT_const_nil_typed (hreadsAll rT (List.mem_append_right _ hrTMem)) hTps hTty
-          rw [hBhd] at hBhd'; injection hBhd' with hBeq; subst hBeq
-          rw [hFNm] at hFhd; rw [hTNm] at hThd
-          exact ⟨boolT, bt, bf, hBhd, hThd, hFhd, hTty', hFty'⟩
-        · rw [hBK] at hK2; cases hK2
-        · rw [hBK] at hK2; cases hK2
-    eq := fun rc hco => by
-      have hmem := (blockOf_dom P b syn bev' hlay `Eq).mp ⟨rc, hco⟩
-      rw [List.map_append, List.mem_append] at hmem
-      rcases hmem with hOld | hNew
-      · obtain ⟨rc₀, hrc₀⟩ := (P.denotes.dom `Eq).mpr hOld
-        obtain ⟨ηEq, rfl, hblk⟩ := P.denotes.reserved.eq rc₀ hrc₀
-        have hco' := (blockRoles_extends P b syn bev').coord_mono `Eq _ hrc₀
-        rw [hco] at hco'; injection hco' with hrcEq
-        refine ⟨ηEq.there, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hrcEq, ?_⟩
-        simp only [Env.get]
-        cases hget : P.E.get ηEq with
-        | «inductive» I =>
-          simp only [hget, Metalean.Entry.block] at hblk
-          simp only [Metalean.Entry.map, Metalean.Entry.block, hblk, Eq.block_map]
-      · obtain ⟨rEq, hrEq, hEqNm⟩ := List.mem_map.mp hNew
-        have hokEq := hres rEq hrEq; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hEqNm] at hokEq
-        obtain ⟨_, _, hEqPLen, ⟨recF, reflF, resF, idxF, hEqK⟩, hEqTy⟩ := hokEq
-        rcases blockLayoutPos_row_shape hlay hrEq with ⟨s, _, _, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-        · rw [hEqK] at hK2; injection hK2 with _ _ hctors _ _ _ _ _ _
-          have hctLen : (b.types[s]).ctors.length = 1 := by have := congrArg List.length hctors.symm; simpa using this
-          obtain ⟨_, _, rRefl, hrRGet, hRSig, _⟩ := blockLayoutPos_ctorRow_of hlay s ⟨0, by omega⟩
-          have hrRMem : rRefl ∈ rs := List.mem_of_getElem? hrRGet
-          have hRNm : rRefl.name = `Eq.refl := by
-            have h1 : ((b.types[s]).ctors[0]'(by omega)).sig.name = rRefl.name := hRSig.1
-            have h2 := congrArg (fun l => l[0]?) hctors.symm
-            simp only [List.getElem?_map, List.getElem?_eq_getElem (by omega : 0 < (b.types[s]).ctors.length),
-              Option.map_some, List.getElem?_cons_zero, Option.some.injEq] at h2
-            exact h1.symm.trans h2
-          have hokR := hres rRefl hrRMem; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hRNm] at hokR
-          obtain ⟨_, _, hRPLen, hRK, hRTy⟩ := hokR
-          have heqAt : HasCanonicalEqAt `Eq (P.rows ++ rs) := by
-            refine ⟨rEq, rRefl, List.mem_append_right _ hrEq, List.mem_append_right _ hrRMem,
-              hEqNm, hEqPLen, ⟨recF, reflF, resF, idxF, hRNm ▸ hEqK⟩, hRPLen, hRK, ?_, ?_⟩
-            · obtain ⟨u, hu⟩ := list_len_one_eq hEqPLen; rw [hEqTy, hu]; rfl
-            · obtain ⟨u, hu⟩ := list_len_one_eq hRPLen; rw [hRTy, hu]; rfl
-          obtain ⟨ηEq, hcoEq, hblk⟩ := blockOf_canonicalEq P b syn hfresh hlay hres bev `Eq heqAt
-          rw [hco] at hcoEq; injection hcoEq with hrcEq
-          exact ⟨ηEq, hrcEq, hblk⟩
-        · rw [hEqK] at hK2; cases hK2
-        · rw [hEqK] at hK2; cases hK2
-    iff := fun rc hco => by
-      have hmem := (blockOf_dom P b syn bev' hlay `Iff).mp ⟨rc, hco⟩
-      rw [List.map_append, List.mem_append] at hmem
-      rcases hmem with hOld | hNew
-      · obtain ⟨rc₀, hrc₀⟩ := (P.denotes.dom `Iff).mpr hOld
-        obtain ⟨ηIff, rfl, hblk⟩ := P.denotes.reserved.iff rc₀ hrc₀
-        have hco' := (blockRoles_extends P b syn bev').coord_mono `Iff _ hrc₀
-        rw [hco] at hco'; injection hco' with hrcEq
-        refine ⟨ηIff.there, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hrcEq, ?_⟩
-        simp only [Env.get]
-        cases hget : P.E.get ηIff with
-        | «inductive» I =>
-          simp only [hget, Metalean.Entry.block] at hblk
-          simp only [Metalean.Entry.map, Metalean.Entry.block, hblk, Iff.block_map]
-      · obtain ⟨rIff, hrIff, hIffNm⟩ := List.mem_map.mp hNew
-        obtain ⟨hsig, hblk⟩ := canonBlockEv_iff_block P b syn hlay hres bev hrIff hIffNm
-        have hokIff := hres rIff hrIff; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hIffNm] at hokIff
-        obtain ⟨_, _, _, ⟨_, _, _, _, hIffK⟩, _⟩ := hokIff
-        rcases blockLayoutPos_row_shape hlay hrIff with ⟨sIff, _, hIffSig, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-        · rw [hIffK] at hK2; injection hK2 with _ _ _ _ _ _ hall _ _
-          have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
-          have hs0 : sIff = ⟨0, by omega⟩ := Fin.ext (by have := sIff.isLt; omega)
-          have hcoIff : ρ₁.coord `Iff = some (.ind .here sIff) := by
-            rw [← hIffNm, ← hIffSig.1]; exact blockRoles_coord_former P b syn bev' hlay sIff
-          obtain ⟨ηIff, hco', hblk'⟩ :=
-            exists_here_of_block_eq bev' (@Iff.block) (fun p => Iff.block_map p) hsig hblk
-              (congrArg Fin.val hs0) hcoIff
-          rw [hco] at hco'; injection hco' with hrcEq
-          exact ⟨ηIff, hrcEq, hblk'⟩
-        · rw [hIffK] at hK2; cases hK2
-        · rw [hIffK] at hK2; cases hK2
-    nonempty := fun rc hco => by
-      have hmem := (blockOf_dom P b syn bev' hlay `Nonempty).mp ⟨rc, hco⟩
-      rw [List.map_append, List.mem_append] at hmem
-      rcases hmem with hOld | hNew
-      · obtain ⟨rc₀, hrc₀⟩ := (P.denotes.dom `Nonempty).mpr hOld
-        obtain ⟨ηNe, rfl, hblk⟩ := P.denotes.reserved.nonempty rc₀ hrc₀
-        have hco' := (blockRoles_extends P b syn bev').coord_mono `Nonempty _ hrc₀
-        rw [hco] at hco'; injection hco' with hrcEq
-        refine ⟨ηNe.there, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hrcEq, ?_⟩
-        simp only [Env.get]
-        cases hget : P.E.get ηNe with
-        | «inductive» I =>
-          simp only [hget, Metalean.Entry.block] at hblk
-          simp only [Metalean.Entry.map, Metalean.Entry.block, hblk, Nonempty.block_map]
-      · obtain ⟨rNe, hrNe, hNeNm⟩ := List.mem_map.mp hNew
-        obtain ⟨hsig, hblk⟩ := canonBlockEv_nonempty_block P b syn hlay hres bev hrNe hNeNm
-        have hokNe := hres rNe hrNe; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hNeNm] at hokNe
-        obtain ⟨_, _, _, ⟨_, _, _, _, hNeK⟩, _⟩ := hokNe
-        rcases blockLayoutPos_row_shape hlay hrNe with ⟨sNe, _, hNeSig, hK2⟩ | ⟨_, _, _, hK2⟩ | ⟨_, _, _, _, _, _, _, hK2⟩
-        · rw [hNeK] at hK2; injection hK2 with _ _ _ _ _ _ hall _ _
-          have hbLen : b.types.length = 1 := by have := congrArg List.length hall.symm; simpa using this
-          have hs0 : sNe = ⟨0, by omega⟩ := Fin.ext (by have := sNe.isLt; omega)
-          have hcoNe : ρ₁.coord `Nonempty = some (.ind .here sNe) := by
-            rw [← hNeNm, ← hNeSig.1]; exact blockRoles_coord_former P b syn bev' hlay sNe
-          obtain ⟨ηNe, hco', hblk'⟩ :=
-            exists_here_of_block_eq bev' (@Nonempty.block) (fun p => Nonempty.block_map p) hsig hblk
-              (congrArg Fin.val hs0) hcoNe
-          rw [hco] at hco'; injection hco' with hrcEq
-          exact ⟨ηNe, hrcEq, hblk'⟩
-        · rw [hNeK] at hK2; cases hK2
-        · rw [hNeK] at hK2; cases hK2
+    bool := blockOf_reservedRows_bool P b syn hlay hres bev'
+    eq := blockOf_reservedRows_eq P b syn hfresh hlay hres bev bev' rfl
+    iff := blockOf_reservedRows_iff P b syn hlay hres bev bev' rfl
+    nonempty := blockOf_reservedRows_nonempty P b syn hlay hres bev bev' rfl
     quot := fun rc hco => by
       have hmem := (blockOf_dom P b syn bev' hlay `Quot).mp ⟨rc, hco⟩
       rw [List.map_append, List.mem_append] at hmem
@@ -4352,8 +4803,7 @@ theorem blockOf_reservedRows (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
         rw [hco] at hco'; injection hco' with hrcEq
         exact ⟨ηQ.there, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hrcEq⟩
       · obtain ⟨rQ, hrQ, hQNm⟩ := List.mem_map.mp hNew
-        have hokQ := hres rQ hrQ; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hQNm] at hokQ
-        obtain ⟨_, _, qk, fam, eqName, hk⟩ := hokQ
+        obtain ⟨qk, fam, eqName, hk⟩ := reservedRows_ok_quot (hres rQ hrQ) (.inl hQNm)
         exact absurd hk (blockLayoutPos_not_quot hlay hrQ qk fam eqName)
     quotMk := fun rc hco => by
       have hmem := (blockOf_dom P b syn bev' hlay `Quot.mk).mp ⟨rc, hco⟩
@@ -4367,8 +4817,7 @@ theorem blockOf_reservedRows (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
         exact ⟨ηQ.there, by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hrcEq,
           by simpa [RoleCoord.map, Env.Prefix.sigs, Head.map] using hcoQ'⟩
       · obtain ⟨rQ, hrQ, hQNm⟩ := List.mem_map.mp hNew
-        have hokQ := hres rQ hrQ; simp [-Bool.exists_bool, -List.length_eq_zero_iff, ReservedOK, hQNm] at hokQ
-        obtain ⟨_, _, qk, fam, eqName, hk⟩ := hokQ
+        obtain ⟨qk, fam, eqName, hk⟩ := reservedRows_ok_quot (hres rQ hrQ) (.inr hQNm)
         exact absurd hk (blockLayoutPos_not_quot hlay hrQ qk fam eqName)
   }
 

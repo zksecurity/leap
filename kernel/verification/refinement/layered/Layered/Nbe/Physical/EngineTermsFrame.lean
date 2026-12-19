@@ -1,3 +1,5 @@
+import Layered.Check.EvaluatorFrame
+import LeapRefinement.Fixpoint
 import Layered.Nbe.Physical.CoreBodies
 import Layered.Nbe.Physical.CoreBodiesA1
 import Layered.Nbe.Physical.CoreBodiesB
@@ -17,8 +19,6 @@ engine. Each component's proof follows the extracted binds.
 
 open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
 open Lean Elab Meta Command Tactic
-set_option maxRecDepth 20000
-set_option linter.unusedTactic false
 
 /-- Returned engines and bare term stores, including those inside a product
 or sum, retain the input terms. A returned closure preserves the same
@@ -53,7 +53,7 @@ private def frameParameters (fnName : Name) : MetaM (Array Bool) := do
   let fn ← mkConstWithFreshMVarLevels fnName
   let arity ← forallTelescope (← inferType fn) fun xs _ => pure xs.size
   let fiName := fnName ++ `fixpoint_induct
-  let some info := PartialFixpoint.eqnInfoExt.find? (← getEnv) fnName
+  let some info ← Leap.Refinement.Fixpoint.fixInfo? (← getEnv) fnName
     | return Array.replicate arity false
   if info.declNames.size != 1 then return Array.replicate arity false
   executeReservedNameAction fiName
@@ -134,70 +134,20 @@ elab "core_frame_type " n:ident : command => liftTermElabM do
 
 open Lean.Order
 
-private def mkFrameAdm (getter : Name) : TermElabM (Expr × Expr) := do
-  let fnType ← withLocalDeclD `fs (mkConst ``Proof.Core.Functions) fun fs =>
-    inferType (mkApp (mkConst getter) fs)
-  withLocalDeclD `f fnType fun f => do
-    let frame ← frameType f (Array.replicate (← forallTelescope (← inferType f) fun xs _ => pure xs.size) false)
-    let pred ← mkLambdaFVars #[f] frame
-    let lift := mkApp (mkConst (getter ++ `admissible)) pred
-    let admTy ← inferType lift
-    let proof ← Term.elabTermEnsuringType (← `(by admissible_call_eq_ok)) admTy.bindingDomain!
-    Term.synthesizeSyntheticMVarsNoPostponing
-    let proof ← instantiateMVars proof
-    pure (pred, mkApp lift proof)
+open Layered.Check.EvaluatorFrame
 
--- Assemble admissibility from every component of the generated tuple.
-set_option maxHeartbeats 6000000 in
--- one elaboration checks the admissibility of every component of the evaluator block
 run_cmd do
+  let names ← liftCoreM evaluatorComponents
   liftTermElabM do
-    let some info := PartialFixpoint.eqnInfoExt.find? (← getEnv) ``Kernel.nbe.reduction.Engine.scoped_whnf
-      | throwError "missing evaluator block"
-    let proofs ← info.declNames.toList.mapM fun decl => do
-      let getter := `Proof.Core ++ decl.replacePrefix `Kernel.nbe.Engine .anonymous
-      return (← mkFrameAdm getter).2
-    let mut some proof := proofs.getLast? | throwError "empty evaluator block"
-    for next in proofs.dropLast.reverse do
-      let p ← inferType next
-      let q ← inferType proof
-      proof ← mkAppOptM ``Lean.Order.admissible_and
-        #[p.getArg! 0, p.getArg! 1, p.getArg! 2, q.getArg! 2, next, proof]
-    let type ← inferType proof
-    let predicate := type.getArg! 2
-    let predicateType ← inferType predicate
-    addDecl (.defnDecl {
-      «name» := `CoreTermFrames
-      levelParams := []
-      type := predicateType
-      value := predicate
-      hints := .regular 0
-      safety := .safe })
-    let checked := mkApp3 (mkConst ``Lean.Order.admissible [1]) (type.getArg! 0) (type.getArg! 1)
-      (mkConst `CoreTermFrames)
-    addDecl (.thmDecl {
-      «name» := `CoreTermFrames.admissible
-      levelParams := []
-      type := checked
-      value := proof })
-    logInfo m!"Term frame admissibility covers {proofs.length} evaluator components."
+    declareFrames `CoreTermFrames names (fun _ f => do
+      let arity ← forallTelescope (← inferType f) fun xs _ => pure xs.size
+      frameType f (Array.replicate arity false)) pointAdm
 
-private def evaluatorComponents : CoreM (Array Name) := do
-  let some info := PartialFixpoint.eqnInfoExt.find? (← getEnv) ``Kernel.nbe.reduction.Engine.scoped_whnf
-    | throwError "missing evaluator block"
-  return info.declNames.map fun orig => `Proof.Core ++ orig.replacePrefix `Kernel.nbe.Engine .anonymous
-
-private def frameProjection (i count : Nat) (frames : Expr) : Expr :=
-  let tail := (List.range i).foldl (fun p _ => mkProj ``And 1 p) frames
-  if i + 1 = count then tail else mkProj ``And 0 tail
-
--- Select the frame by the exact function used by the extracted bind.
 elab "name_last_early " id:ident : tactic => withMainContext do
   let some last := (← getLCtx).getFVarIds.back? | throwError "empty local context"
   let g ← (← getMainGoal).rename last id.getId
   replaceMainGoal [g]
 
-syntax "finish_core_frame " ident ident : tactic
 syntax "finish_atomic_core_frame " ident ident : tactic
 
 private def collectCallbackFrame (h : LocalDecl) (head : Name) (args : Array Expr) (out : Expr)
@@ -220,11 +170,10 @@ private def collectCallbackFrame (h : LocalDecl) (head : Name) (args : Array Exp
       all_goals finish_atomic_core_frame callback $frames:ident))
   pure fresh
 
-private def helperFrames (loopName ihName : Ident) (recursive : Bool) (frames : Option Ident := none) (callbacks : Bool := true) : TacticM (Array Ident) := withMainContext do
-  let loop ← if recursive then pure (some (← getLocalDeclFromUserName loopName.getId).toExpr) else pure none
-  let ih ← if recursive then pure (some (← getLocalDeclFromUserName ihName.getId).toExpr) else pure none
+private def helperFrames (frames : Option Ident := none) (callbacks : Bool := true) (localFrames : Array (Ident × Ident) := #[]) : TacticM (Array Ident) := withMainContext do
+  let localFrames ← localFrames.mapM fun (f, ih) => do
+    pure ((← getLocalDeclFromUserName f.getId).toExpr, (← getLocalDeclFromUserName ih.getId).toExpr)
   let env ← getEnv
-  let core ← if frames.isSome then evaluatorComponents else pure #[]
   let frameHyp ← frames.mapM fun frameId => return (← getLocalDeclFromUserName frameId.getId).toExpr
   let hyps := (← getLCtx).getFVarIds
   let mut facts := #[]
@@ -240,13 +189,15 @@ private def helperFrames (loopName ihName : Ident) (recursive : Bool) (frames : 
           let discovered ← collectCallbackFrame (← h.getDecl) callee args rhs.appArg! frameId
           facts := facts.push discovered
           continue
-    let frame ← if loop == some fn then pure ih else
+    let frame ← if let some (_, frame) := localFrames.find? fun (f, _) => f == fn then
+        pure (some frame)
+      else
       match fn.constName? with
       | none => pure none
       | some n =>
-        if let some i := core.idxOf? n then
+        if let some h := frameHyp.filter (fun _ => (`Proof.Core).isPrefixOf n) then
           args := args.extract 1 args.size
-          pure (frameHyp.map (frameProjection i core.size))
+          pure (some (← getterFrame n h))
         else
           let frameName := n ++ `terms_kept
           if env.contains frameName then
@@ -263,53 +214,42 @@ private def helperFrames (loopName ihName : Ident) (recursive : Bool) (frames : 
     facts := facts.push (mkIdent localName)
   return facts
 
-private def finishTermFrames (call loop ih : Ident) (recursive : Bool) (frames : Option Ident := none) (callbacks : Bool := true) : TacticM Unit := do
-  let callHead ← withMainContext do
-    let ty := (← getLocalDeclFromUserName call.getId).type
-    pure (ty.eq?.bind fun (_, lhs, _) => lhs.getAppFn.constName?)
-  if callHead == some ``Result.fail then
-    evalTactic (← `(tactic| exact (vis_not_ok $call:ident).elim))
+private theorem keepOutput {α : Type} [KeepsTerms α] {x y : α}
+    (t : term.Terms) (h : ok x = ok y) (hx : KeepsTerms.keeps t x) :
+    KeepsTerms.keeps t y := by
+  cases Result.ok_injective h
+  exact hx
+
+private def exposeReturn (call : Ident) : TacticM Unit := withMainContext do
+  let g ← getMainGoal
+  let decl ← getLocalDeclFromUserName call.getId
+  let some (_, lhs, rhs) := decl.type.eq? | return
+  let lhs := lhs.headBeta.consumeMData
+  unless lhs.isAppOf ``Result.ok do
+    evalTactic (← `(tactic| try cases Result.ok_injective $call:ident))
     return
-  if callHead == some ``Result.div then
-    evalTactic (← `(tactic| exact (div_not_ok $call:ident).elim))
-    return
-  let impossible ← withMainContext do
-    for ld in ← getLCtx do
-      let some (_, lhs, rhs) := ld.type.eq? | continue
-      if rhs.isAppOf ``Result.ok then
-        if lhs.isAppOf ``Result.fail then
-          let h := mkIdent ld.userName
-          evalTactic (← `(tactic| exact (vis_not_ok $h:ident).elim))
-          return true
-        if lhs.isAppOf ``Result.div then
-          let h := mkIdent ld.userName
-          evalTactic (← `(tactic| exact (div_not_ok $h:ident).elim))
-          return true
-    return false
-  if impossible then return
-  let facts ← helperFrames loop ih recursive frames callbacks
+  let target ← g.getType
+  if target.isAppOf ``KeepsTerms.keeps && target.appArg! == rhs.appArg! then
+    let pf := mkAppN (mkConst ``keepOutput)
+      #[target.getArg! 0, target.getArg! 1, lhs.appArg!, rhs.appArg!, target.getArg! 2, decl.toExpr]
+    let m ← mkFreshExprSyntheticOpaqueMVar (mkApp target.appFn! lhs.appArg!)
+    g.assign (mkApp pf m)
+    replaceMainGoal [m.mvarId!]
+  else
+    evalTactic (← `(tactic| cases Result.ok_injective $call:ident))
+
+private def finishTermFrames (call : Ident) (frames : Option Ident := none) (callbacks : Bool := true) (localFrames : Array (Ident × Ident) := #[]) : TacticM Unit := do
+  if ← closeImpossible call then return
+  let facts ← helperFrames frames callbacks localFrames
   let facts ← withMainContext do
-    let mut result := facts
+    let mut result := #[]
     for ld in ← getLCtx do
       if ld.userName.toString.startsWith "joinedFrame" then
         result := result.push (mkIdent ld.userName)
-    return result
-  evalTactic (← `(tactic| try cases Result.ok_injective $call:ident))
-  let casesAt ← withMainContext do
-    let mut casesAt := #[]
-    for ld in ← getLCtx do
-      let some (_, lhs, rhs) := ld.type.eq? | continue
-      let constructed (e : Expr) := e.isAppOf ``Sum.inl || e.isAppOf ``Sum.inr || e.isAppOf ``Prod.mk
-      if constructed rhs && !constructed lhs then
-        casesAt := casesAt.push (mkIdent ld.userName)
-      else if constructed lhs && !constructed rhs then
-        let reversed ← mkAppM ``Eq.symm #[ld.toExpr]
-        let n ← mkFreshUserName `constructorAt
-        let g ← (← getMainGoal).assert n (← inferType reversed) reversed
-        let (_, g) ← g.intro1P
-        replaceMainGoal [g]
-        casesAt := casesAt.push (mkIdent n)
-    pure casesAt
+    return result ++ facts
+  exposeReturn call
+  if ← closeEdges ``KeepsTerms.keeps facts then return
+  let casesAt ← constructorFacts
   evalTactic (← `(tactic| simp only [KeepsTerms.keeps, true_and, and_true, Sum.elim_inl, Sum.elim_inr,
     Prod.fst, Prod.snd, $[$casesAt:ident],*] at $[$facts]* ⊢))
   unless (← getUnsolvedGoals).isEmpty do
@@ -359,10 +299,8 @@ private def finishTermFrames (call loop ih : Ident) (recursive : Bool) (frames :
         throwError "term-frame goal {target}; call head: {head}; bound head: {argHead}; frame facts: {detail}"
 
 elab_rules : tactic
-  | `(tactic| finish_core_frame $call:ident $frames:ident) =>
-    finishTermFrames call (mkIdent `_) (mkIdent `_) false (some frames)
   | `(tactic| finish_atomic_core_frame $call:ident $frames:ident) =>
-    finishTermFrames call (mkIdent `_) (mkIdent `_) false (some frames) false
+    finishTermFrames call (some frames) false
 
 elab "expose_tuple_aliases" : tactic => withMainContext do
   let locals := (← getLCtx).getFVarIds
@@ -384,86 +322,12 @@ private theorem kept_bind {α β} [KeepsTerms α] [KeepsTerms β]
   obtain ⟨v, h, h'⟩ := bind_eq_ok call
   exact then_ v (bound v h) h'
 
-open Layered.Check in
-partial def runCoreFrame (call frames : Ident) (fuel : Nat) : TacticM Unit := do
-  if fuel == 0 then throwError "frame proof did not terminate"
-  let next ← withMainContext do
-    let decl ← getLocalDeclFromUserName call.getId
-    let some (_, lhs, rhs) := (← instantiateMVars decl.type).eq? | return false
-    let lhs := lhs.consumeMData
-    let normalize := fun (e : Expr) =>
-      let head := e.getAppFn.consumeMData
-      match head with
-      | .letE _ _ value body _ => (mkAppN (body.instantiate1 value) e.getAppArgs).headBeta.consumeMData
-      | .lam .. => (mkAppN head e.getAppArgs).headBeta.consumeMData
-      | _ => e
-    let mut lhs' := normalize lhs
-    for _ in [:10] do
-      let step := normalize lhs'
-      if step == lhs' then break
-      lhs' := step
-    if lhs' != lhs then
-      let goal ← (← getMainGoal).changeLocalDecl decl.fvarId (← mkEq lhs' rhs)
-      replaceMainGoal [goal]
-    let lhs := lhs'
-    unless lhs.isAppOf ``Aeneas.Std.bind || lhs.isAppOf ``Bind.bind do return false
-    let x := (lhs.getArg! (lhs.getAppNumArgs - 2)).consumeMData
-    if x.isAppOf ``ite || x.isAppOf ``dite || (← isMatcherApp x) then
-      evalTactic (← `(tactic| refine kept_bind $call:ident ?_ ?_))
-      return true
-    return false
-  if next then
-    match ← getGoals with
-    | [left, right] =>
-      setGoals [left]
-      evalTactic (← `(tactic| clear $call:ident; intro boundValue $call:ident))
-      runCoreFrame call frames (fuel - 1)
-      let leftGoals ← getGoals
-      setGoals [right]
-      let frame := mkIdent (← mkFreshUserName `joinedFrame)
-      evalTactic (← `(tactic| clear $call:ident; intro boundValue $frame:ident $call:ident))
-      runCoreFrame call frames (fuel - 1)
-      setGoals (leftGoals ++ (← getGoals))
-    | _ => throwError "unexpected number of frame obligations"
-  else
-    let reduced ← try
-      withMainContext do
-        let ty := (← getLocalDeclFromUserName call.getId).type
-        let some (_, lhs, _) := ty.eq? | throwError "expected returned-call equation"
-        if lhs.isAppOf ``ite || lhs.isAppOf ``dite then
-          let proposition ← Term.exprToSyntax (lhs.getArg! 1)
-          let test := mkIdent (← mkFreshUserName `branch)
-          evalTactic (← `(tactic| by_cases $test:ident : $proposition))
-          let [yes, no] ← getGoals | throwError "expected two branches"
-          setGoals [yes]
-          if lhs.isAppOf ``ite then
-            evalTactic (← `(tactic| rw [ite_eq_left $test:ident] at $call:ident))
-          else
-            evalTactic (← `(tactic| rw [dif_pos $test:ident] at $call:ident))
-          let positive ← getGoals
-          setGoals [no]
-          if lhs.isAppOf ``ite then
-            evalTactic (← `(tactic| rw [ite_eq_right $test:ident] at $call:ident))
-          else
-            evalTactic (← `(tactic| rw [dif_neg $test:ident] at $call:ident))
-          setGoals (positive ++ (← getGoals))
-        else
-          evalTactic (← `(tactic| unwind_step $call:ident))
-      pure true
-    catch _ => pure false
-    if reduced then
-      let goals ← getGoals
-      let mut remaining := #[]
-      for goal in goals do
-        setGoals [goal]
-        runCoreFrame call frames (fuel - 1)
-        remaining := remaining ++ (← getGoals).toArray
-      setGoals remaining.toList
-    else
-      finishTermFrames call (mkIdent `_) (mkIdent `_) false (some frames)
+private def runCoreFrame (call : Ident) (frames : Option Ident) (localFrames : Array (Ident × Ident)) : TacticM Unit :=
+  walk call (do evalTactic (← `(tactic| refine kept_bind $call:ident ?_ ?_)))
+    (finishTermFrames call frames true localFrames) 500
 
 elab "joined_frame " call:ident " from " frames:ident : tactic =>
-  runCoreFrame call frames 500
+  runCoreFrame call (some frames) #[]
 
 macro "core_frame_close " call:ident " from " frames:ident : tactic =>
   `(tactic| (core_opaque (expose_tuple_aliases; joined_frame $call:ident from $frames:ident)))
@@ -473,11 +337,9 @@ elab "name_last " id:ident : tactic => withMainContext do
   let g ← (← getMainGoal).rename last id.getId
   replaceMainGoal [g]
 
-elab "finish_external_frame " call:ident : tactic =>
-  finishTermFrames call (mkIdent `_) (mkIdent `_) false
-
-elab "finish_loop_frame " call:ident loop:ident ih:ident : tactic =>
-  finishTermFrames call loop ih true
+elab "walk_terms_frame " call:ident : tactic => runCoreFrame call none #[]
+elab "walk_terms_loop " call:ident loop:ident ih:ident : tactic =>
+  runCoreFrame call none #[(loop, ih)]
 
 elab "helper_frame_type " n:ident : command => liftTermElabM do
   let getter ← realizeGlobalConstNoOverloadWithInfo n
@@ -501,23 +363,17 @@ open Layered.Check
 
 
 
-/-- Elaborate a generated command with a heartbeat budget of `n` thousand. -/
-def elabWithHeartbeats (n : Nat) (cmd : Syntax) : CommandElabM Unit :=
-  withScope (fun sc => { sc with opts := maxHeartbeats.set sc.opts n }) (elabCommand cmd)
-
-/-- Prove the term-field frame of a non-mutual evaluator helper. A recursive
-helper uses its generated partial fixpoint induction. Each frame unwinds one
-extracted body, beyond the default heartbeat budget. -/
+/-- Derive the term-field frame using partial induction for recursive helpers. -/
 elab "derive_terms_frame " fn:ident : command => do
   let declName ← liftTermElabM (realizeGlobalConstNoOverloadWithInfo fn)
   let frameType := mkIdent (declName ++ `TermsFrame)
   let theoremName := mkIdent (declName ++ `terms_kept)
   let recursive ← liftTermElabM do
     let env ← getEnv
-    pure (PartialFixpoint.eqnInfoExt.find? env declName).isSome
+    Leap.Refinement.Fixpoint.singletonFixpoint env declName
   elabCommand (← `(command| helper_frame_type $fn))
   if recursive then
-    elabWithHeartbeats 250000 (← `(command|
+    elabCommand (← `(command|
       theorem $theoremName:ident : $frameType := by
         unfold $frameType
         intro_fixed_frame $fn
@@ -525,20 +381,19 @@ elab "derive_terms_frame " fn:ident : command => do
         intro loop ih
         intros
         name_last call
-        unwind call
-        all_goals finish_loop_frame call loop ih))
+        walk_terms_loop call loop ih))
   else
-    elabWithHeartbeats 250000 (← `(command|
+    elabCommand (← `(command|
       theorem $theoremName:ident : $frameType := by
         unfold $frameType
         intros
         name_last call
         unfold $fn at call
-        unwind call
-        all_goals finish_external_frame call))
+        walk_terms_frame call))
 
 derive_terms_frame Kernel.nbe.reduction.ReductionCheckpoint.restore
 derive_terms_frame Kernel.nbe.Engine.whnf_walk_loop1
+derive_terms_frame Kernel.nbe.Engine.nat_from_whnf_loop1
 derive_terms_frame Kernel.nbe.Engine.fail
 derive_terms_frame Kernel.nbe.Engine.heartbeat
 derive_terms_frame Kernel.nbe.Engine.charge_probe
@@ -550,7 +405,7 @@ derive_terms_frame Kernel.nbe.Engine.nat
 derive_terms_frame Kernel.nbe.Engine.neutral_apply_head
 derive_terms_frame Kernel.nbe.Engine.neutral_apply_slice
 derive_terms_frame Kernel.nbe.Engine.apply_many_loop0_loop0
-derive_terms_frame Kernel.nbe.diagnostic.Engine.diagnostic
+derive_terms_frame Kernel.nbe.diagnostic.Engine.diagnostic'
 derive_terms_frame Kernel.nbe.Engine.fail_lookup
 derive_terms_frame Kernel.nbe.Engine.lookup
 derive_terms_frame Kernel.nbe.Engine.intern_frame_one
@@ -623,6 +478,7 @@ derive_terms_frame Kernel.nbe.Engine.eval_const_head
 derive_terms_frame Kernel.nbe.Engine.eval_lam_args_loop0_loop0
 derive_terms_frame Kernel.nbe.Engine.major_function_expected
 derive_terms_frame Kernel.nbe.Engine.native_count
+derive_terms_frame Kernel.nbe.Engine.oversized_nat
 derive_terms_frame Kernel.nbe.Engine.finish_increment_pending_loop
 derive_terms_frame Kernel.nbe.Engine.finish_increment_pending
 
@@ -669,9 +525,7 @@ end Layered.Check
 
 /- Read the flattened evaluator bodies from the same fixpoint metadata as
 the induction principle, keeping each recursive call opaque. Each step unwinds
-a whole component body, beyond the default heartbeat budget. -/
--- the generated names extend the extracted closures' names, which repeat `closure`
-set_option linter.dupNamespace false in
+a whole component body. -/
 run_cmd do
   let components ← liftTermElabM do return ← evaluatorComponents
   for component in components do
@@ -683,7 +537,7 @@ run_cmd do
     let eqBody := mkIdent (component ++ `eq_body)
     let frame := mkIdent (component ++ `terms_frame)
     let step := mkIdent (component ++ `terms_step)
-    elabWithHeartbeats 15000000 (← `(command|
+    elabCommand (← `(command|
       theorem $step:ident {fs : Proof.Core.Functions} (frames : CoreTermFrames fs) :
           $frame (Proof.Core.body fs) := by
         unfold $frame
@@ -694,19 +548,10 @@ run_cmd do
         core_frame_close call from frames))
 
 elab "assemble_term_frames " frames:ident : tactic => do
-  let names ← evaluatorComponents
-  let steps ← names.mapM fun component =>
-    `(term| $(mkIdent (component ++ `terms_step)) $frames:ident)
-  let some last := steps.back? | throwError "empty evaluator block"
-  let proof ← (steps.pop.toList.reverse).foldlM
-    (fun rest step => `(term| And.intro $step $rest)) last
-  evalTactic (← `(tactic| exact $proof))
+  assemble (← evaluatorComponents) `terms_step frames
 
 namespace Layered.Check
 
--- The induction hypothesis and conclusion are both the full component tuple.
-set_option maxHeartbeats 8000000 in
--- the induction carries the full component tuple through every component's step
 private theorem evaluator_keeps_terms : CoreTermFrames Proof.Core.functions := by
   apply Proof.Core.induct CoreTermFrames CoreTermFrames.admissible
   intro fs frames
@@ -741,5 +586,3 @@ theorem engine_whnf_terms_frame {input output : nbe.Engine} {value : nbe.V}
 
 end Layered.Check
 
-#print axioms Layered.Check.engine_infer_terms_frame
-#print axioms Layered.Check.engine_whnf_terms_frame

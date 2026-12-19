@@ -3,7 +3,7 @@ module
 public import Model.Step
 
 /-!
-# Module-layer model state, visibility, closures, and masking (milestone 6a §2.1)
+# Module-layer model state, visibility, closures, and masking
 
 Abstract module state `KM` extending `Model.K`, accessors (`toK`, `flushed`, `ownerOf`,
 `artifactOf`, `nativeNameOf`, `nativeIdxOf`, `artifactByName`), transitive import closures
@@ -29,7 +29,7 @@ abbrev Digest := Vector UInt8 32
 
 /-- Abstract module argument at the model level.
 `partialAxioms` carries `(ownerModIdx, actualRowName)` because display-name routing (`copies`,
-`local`) lives in `RepViews` (§5.1) rather than `KM`. -/
+`local`) lives in `RepViews` rather than `KM`. -/
 structure ModuleArg where
   index : ModIdx
   name : String
@@ -70,10 +70,11 @@ inductive MarkKind where
   | modInner
   deriving DecidableEq, Repr
 
-/-- An open checkpoint: entry length, kind, and the view and masks to restore on rollback
-(`parse/transaction.rs:520`). -/
+/-- An open checkpoint: entry length, artifact count, kind, and the view and masks to restore on
+rollback (`parse/transaction.rs:520`, `parse/views.rs:118-121`). -/
 structure Mark where
   len : Nat
+  artLen : Nat
   kind : MarkKind
   view : Option View
   masked : List MaskedDef
@@ -85,7 +86,7 @@ structure MEntry extends Entry where
   imported : Bool
   deriving DecidableEq
 
-/-- Minimal abstract module-layer kernel state (`stateful-layer-m6.md` §2.1). -/
+/-- Minimal abstract module-layer kernel state. -/
 structure KM where
   entries : List MEntry
   marks : List Mark
@@ -108,6 +109,50 @@ def KM.toK (k : KM) : K :=
 /-- Mark every entry checked, leaving all other module state unchanged. -/
 def KM.flushed (k : KM) : KM :=
   { k with entries := k.entries.map fun e => { e with checked := true } }
+
+/-- The oldest `artLen` installed artifacts of `k` (newest-first `k.artifacts` with newer entries
+dropped, matching `ModuleViews::artifacts` journal rollback in `parse/views.rs:118-160`). -/
+def KM.artifactsAt (k : KM) (artLen : Nat) : List (ModIdx × Nat × Installed) :=
+  k.artifacts.drop (k.artifacts.length - artLen)
+
+theorem KM.artifactsAt_self (k : KM) : k.artifactsAt k.artifacts.length = k.artifacts := by
+  simp [KM.artifactsAt]
+
+theorem KM.artifactsAt_cons_of_le {k : KM} {p : ModIdx × Nat × Installed} {n : Nat}
+    (h : n ≤ k.artifacts.length) :
+    ({ k with artifacts := p :: k.artifacts } : KM).artifactsAt n = k.artifactsAt n := by
+  unfold KM.artifactsAt
+  have hsub : (p :: k.artifacts).length - n = (k.artifacts.length - n) + 1 := by
+    simp only [List.length_cons]; omega
+  rw [hsub, List.drop_succ_cons]
+
+theorem KM.artifactsAt_drop_of_le {k : KM} {n m : Nat}
+    (hm : m ≤ k.artifacts.length) (hnm : n ≤ m) :
+    ({ k with artifacts := k.artifactsAt m } : KM).artifactsAt n = k.artifactsAt n := by
+  unfold KM.artifactsAt
+  rw [List.drop_drop, List.length_drop]
+  congr 1; omega
+
+theorem KM.artifactsAt_sublist (k : KM) (n : Nat) : (k.artifactsAt n).Sublist k.artifacts :=
+  List.drop_sublist _ _
+
+theorem KM.artifactsAt_length {k : KM} {n : Nat} (h : n ≤ k.artifacts.length) :
+    (k.artifactsAt n).length = n := by
+  unfold KM.artifactsAt; rw [List.length_drop]; omega
+
+/-- Every row with `isReservedName r.name = true` that satisfies `ReservedOK` is safe
+(`unsafeFlag = false ∧ partialFlag = false`). -/
+theorem ReservedOK.safe_of_isReservedName {rows : List Row} {r : Row}
+    (hok : ReservedOK rows r) (hres : isReservedName r.name = true) :
+    r.unsafeFlag = false ∧ r.partialFlag = false := by
+  unfold isReservedName at hres
+  simp only [Bool.or_eq_true, beq_iff_eq, or_assoc] at hres
+  unfold ReservedOK at hok
+  rcases hres with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
+    (rw [h] at hok;
+     simp only [↓reduceIte, Lean.Name.mkStr1, Lean.Name.mkStr2, Lean.Name.str.injEq, reduceCtorEq,
+       String.reduceEq, and_false, and_true, and_self] at hok;
+     exact ⟨hok.1, hok.2.1⟩)
 
 /-- Interleave `formers` with chunks of `rest` of sizes given by `counts`, appending any
 unconsumed elements of `formers` and `rest` at the end. -/
@@ -274,9 +319,18 @@ def maskRow (masked : List MaskedDef) (r : Row) : Row :=
     r
 
 /-- Rows as observed by `getDecl`: masked partial defs appear as unsafe axioms while `view` is
-open (`stateful-layer-m6.md` §2.1). -/
+open. -/
 def KM.effectiveRows (k : KM) : List Row :=
   (allRows k.toK.entries).map (maskRow k.masked)
+
+/-- Entries used by the duplicate check, retaining declaration identity witnesses and applying the
+active masks to their installed rows. -/
+def KM.effectiveEntries (k : KM) : List Entry :=
+  k.toK.entries.map fun e => { e with rows := e.rows.map (maskRow k.masked) }
+
+theorem KM.allRows_effectiveEntries (k : KM) :
+    allRows k.effectiveEntries = k.effectiveRows := by
+  simp [KM.effectiveEntries, KM.effectiveRows, allRows, List.flatMap_map, List.map_flatMap]
 
 /-! ### Basic projection and closure lemmas -/
 
@@ -338,7 +392,7 @@ theorem maskRow_eq_of_safe {masked : List MaskedDef} {r : Row}
     simp [Row.safe, hp] at hsafe
   · rfl
 
-/-- Partial-axiom masking leaves safe rows and `logical k.toK.entries` invariant (§2.2 item 2).
+/-- Partial-axiom masking leaves safe rows and `logical k.toK.entries` invariant.
 Proof idea: `List.filter_map` on `allRows k.toK.entries`, then `List.filter_congr` with
 `maskRow_safe_eq_of_partial` and `List.map_congr_left` with `maskRow_eq_of_safe`. -/
 theorem effectiveRows_safe_eq {k : KM}

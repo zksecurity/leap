@@ -26,9 +26,9 @@ open Aeneas Aeneas.Std Result Leap.EndStatement
 /-- A thaw's declaration map is its frozen product's. -/
 theorem thaw_decls {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {inp : Kernel.parse.Input} (h : Kernel.snapshot.thaw.thaw base threads = Result.ok inp) :
+    {inp : Kernel.parse.Input} (h : Kernel.snapshot.thaw.thaw' base threads = Result.ok inp) :
     inp.env.decls = base.decls := by
-  unfold Kernel.snapshot.thaw.thaw at h
+  unfold Kernel.snapshot.thaw.thaw' at h
   obtain ⟨terms, e_terms, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨f, e_f, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨s, e_s, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
@@ -134,6 +134,30 @@ theorem frozen_renew_decls {x y : Kernel.snapshot.thaw.Frozen}
   cases Result.ok_injective h7
   exact e3
 
+private theorem freeze_renew_result {frozen : Kernel.snapshot.thaw.Frozen}
+    {bytes budget : Usize} {fr : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
+    (h : (if bytes > budget then do
+          let renewed ← Kernel.snapshot.thaw.Frozen.renew_pages frozen
+          let result ← lift (alloc.sync.Arc.new renewed)
+          Result.ok (.Ok result)
+        else do
+          let result ← lift (alloc.sync.Arc.new frozen)
+          Result.ok (.Ok result)) =
+      Result.ok (.Ok fr : core.result.Result _ (core.io.error.Error × Kernel.parse.Input))) :
+    fr.decls = frozen.decls ∨ renewDecls frozen.decls = Result.ok fr.decls := by
+  split at h
+  · obtain ⟨renewed, hren, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+    obtain ⟨result, ha, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+    have resultEq := core.result.Result.Ok.inj (Result.ok_injective h)
+    subst fr
+    cases Result.ok_injective ha
+    exact .inr (frozen_renew_decls hren)
+  · obtain ⟨result, ha, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+    have resultEq := core.result.Result.Ok.inj (Result.ok_injective h)
+    subst fr
+    cases Result.ok_injective ha
+    exact .inl rfl
+
 /-- A returning freeze's declaration map is its input's, renewed when the freeze's shared page
 usage exceeds its budget. -/
 theorem freeze_decls {input : Kernel.parse.Input} {budget : Usize}
@@ -187,28 +211,12 @@ theorem freeze_decls {input : Kernel.parse.Input} {budget : Usize}
   rename_i t1
   obtain ⟨names, keys, nm, ni, decls⟩ := t1
   have hdecls : decls = input.env.decls := freeze_tables_decls hft
-  try simp only [uncurry_apply_pair] at h16
+  simp only [uncurry_apply_pair] at h16
   obtain ⟨⟨views, input1⟩, -, h17⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h16
   simp only [uncurry_apply_pair] at h17
   obtain ⟨_, -, h18⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h17
   obtain ⟨_, -, h19⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h18
-  split at h19
-  · obtain ⟨frozen, hren, h20⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h19
-    obtain ⟨a3, ha3, h21⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h20
-    have h22 := Result.ok_injective h21
-    simp only [core.result.Result.Ok.injEq] at h22
-    subst h22
-    cases Result.ok_injective ha3
-    right
-    rw [← hdecls]
-    exact frozen_renew_decls hren
-  · obtain ⟨a3, ha3, h20⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h19
-    have h21 := Result.ok_injective h20
-    simp only [core.result.Result.Ok.injEq] at h21
-    subst h21
-    cases Result.ok_injective ha3
-    left
-    exact hdecls
+  exact (freeze_renew_result h19).imp (fun heq => heq.trans hdecls) (fun hren => hdecls ▸ hren)
 
 /-- A packed base over `n` records reading through the cache `p`, as `Base::from_packed` builds one
 and `Base::share`/`Base::renew_pages` keep it. -/
@@ -444,7 +452,7 @@ theorem frozen_at_return {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize}
 /-- A thawed input's declarations are its frozen product's: the same lookups and shape. -/
 theorem thaw_at_return {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
     {threads : core.num.nonzero.NonZero Usize core.num.niche_types.NonZeroUsizeInner}
-    {inp : Kernel.parse.Input} (h : Kernel.snapshot.thaw.thaw base threads = Result.ok inp)
+    {inp : Kernel.parse.Input} (h : Kernel.snapshot.thaw.thaw' base threads = Result.ok inp)
     {img : alloc.sync.Arc Kernel.flat.Image} {n : Usize} (hshape : DeclsShape img n base.decls) :
     (∀ k, observe (lookupDeclInMap inp.env.decls k) = observe (lookupDeclInMap base.decls k)) ∧
       DeclsShape img n inp.env.decls := by

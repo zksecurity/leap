@@ -59,7 +59,7 @@ private theorem ticket_bound {A p} {code : CodeTable A} {history : List (Label A
     {s t : Activations code p} {owner : Activation p} {ticket arg reply}
     (step : ActivationStep s ⟨owner, .draw ticket arg reply⟩ t)
     (prev : ActivationHistory history s) : ticket.serial < s.nextTicket := by
-  obtain ⟨_, _, head⟩ := step.draw_is_live
+  obtain ⟨_, _, _, head⟩ := step.draw_is_live
   have frames := prev.frames owner.lane
   rw [head] at frames
   cases frames with

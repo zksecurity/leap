@@ -1000,23 +1000,8 @@ theorem natBitwise_eq
       rw [e]
       exact hunf.trans (hdite.trans (c₃.trans (c₄.trans hBitsRes)))
 
-/-- **Op 12 (`Nat.land`):** `Nat.land = Nat.bitwise and`. -/
-theorem natLand_eq_of_bitwise {E : Env ζ} {ηNat : Head ζ (.inductive Nat.sig)}
-    {kop : ConstKind} {ηLand : Head ζ (.const kop 0)}
-    (h : NatOpEq E ηNat ηLand (Nat.bitwise and)) :
-    NatOpEq E ηNat ηLand Nat.land := h
 
-/-- **Op 13 (`Nat.lor`):** `Nat.lor = Nat.bitwise or`. -/
-theorem natLor_eq_of_bitwise {E : Env ζ} {ηNat : Head ζ (.inductive Nat.sig)}
-    {kop : ConstKind} {ηLor : Head ζ (.const kop 0)}
-    (h : NatOpEq E ηNat ηLor (Nat.bitwise or)) :
-    NatOpEq E ηNat ηLor Nat.lor := h
 
-/-- **Op 14 (`Nat.xor`):** `Nat.xor = Nat.bitwise bne`. -/
-theorem natXor_eq_of_bitwise {E : Env ζ} {ηNat : Head ζ (.inductive Nat.sig)}
-    {kop : ConstKind} {ηXor : Head ζ (.const kop 0)}
-    (h : NatOpEq E ηNat ηXor (Nat.bitwise bne)) :
-    NatOpEq E ηNat ηXor Nat.xor := h
 
 end NatOps
 
@@ -1087,7 +1072,7 @@ private theorem op2_congr_litN {ζ : Sigs} {E : Env ζ}
     Defeq.forallEDF hNat1 hR2Ty hR2Ty
   have hPiSub : ∀ w : Expr ζ 0 0,
       (Expr.forallE (Expr.nat ηNat) R2).inst w = Expr.forallE (Expr.nat ηNat) R1 := by
-    intro w; unfold Expr.inst; simp only [Expr.subst]; congr 1
+    intro w; unfold Expr.inst; rw [Expr.subst_forallE]; congr 1
     · simpa [wk_nat0] using subst_wk_id0 (Expr.nat ηNat : Expr ζ 0 0) w
     · exact hR2sub w
   have h1 : E[nil0 ζ] ⊢ .app (.const ηOp ![]) a' ≡
@@ -1188,16 +1173,16 @@ theorem nativeSound_of_all_natOpEq {W : World} {L : LogicalWorld}
   have hLit := litN_defeq_natLit hZeroLit hSuccLit hZeroEq hSuccTy hSuccBeta
   have hNatSub2 : ∀ w : Expr L.ζ 0 0,
       (Expr.nat ηNat : Expr L.ζ 0 2).subst (Subst.lift (Subst.extend Subst.id w)) = Expr.nat ηNat := by
-    intro w; simp [Expr.nat, Expr.subst, Fin.fun_vecEmpty]
+    intro w; simp only [Expr.nat, Expr.subst_ind, Fin.fun_vecEmpty]
   have hNatSub1 : ∀ w : Expr L.ζ 0 0,
       (Expr.nat ηNat : Expr L.ζ 0 1).subst (Subst.extend Subst.id w) = Expr.nat ηNat := by
-    intro w; simp [Expr.nat, Expr.subst, Fin.fun_vecEmpty]
+    intro w; simp only [Expr.nat, Expr.subst_ind, Fin.fun_vecEmpty]
   have hBoolSub2 : ∀ w : Expr L.ζ 0 0,
       (Expr.bool ηBool : Expr L.ζ 0 2).subst (Subst.lift (Subst.extend Subst.id w)) = Expr.bool ηBool := by
-    intro w; simp [Expr.bool, Expr.subst, Fin.fun_vecEmpty]
+    intro w; simp only [Expr.bool, Expr.subst_ind, Fin.fun_vecEmpty]
   have hBoolSub1 : ∀ w : Expr L.ζ 0 0,
       (Expr.bool ηBool : Expr L.ζ 0 1).subst (Subst.extend Subst.id w) = Expr.bool ηBool := by
-    intro w; simp [Expr.bool, Expr.subst, Fin.fun_vecEmpty]
+    intro w; simp only [Expr.bool, Expr.subst_ind, Fin.fun_vecEmpty]
   have hDenConst : ∀ (kd : ConstKind) (ηOp : Head L.ζ (.const kd 0)),
       denoteCoord (ℓ := 0) L.E L.B (.const kd 0 ηOp) List.nil = some (.const ηOp ![]) := by
     intro kd ηOp
@@ -1291,14 +1276,5 @@ theorem nativeSound_of_all_natOpEq {W : World} {L : LogicalWorld}
       exact op2_congr_litN (bool_typed0 ηBool) (wk_bool0 ηBool) (wk_bool0 ηBool) hBoolSub2 hBoolSub1
         hOpSpec.1 haxEq hbyEq (heq ▸ hOpSpec.2 .nil x y)
 
-#print axioms natDiv_eq
-#print axioms natMod_eq
-#print axioms natShiftRight_eq
-#print axioms natGcd_eq
-#print axioms natBitwise_eq
-#print axioms natLand_eq_of_bitwise
-#print axioms natLor_eq_of_bitwise
-#print axioms natXor_eq_of_bitwise
-#print axioms nativeSound_of_all_natOpEq
 
 end Layered.Nbe.Sound

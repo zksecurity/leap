@@ -35,13 +35,13 @@ inductive LawGroup where
   | threads
   /-- `catch_unwind` (the three `catch_worker` sites) and mutex poisoning. -/
   | unwinding
-  /-- `OnceLock`, `Mutex`, `mpsc` channels, the checkpoint counter, range claims. -/
+  /-- `OnceLock`, `Mutex`, `mpsc` channels, the checkpoint counter. -/
   | sync
   /-- Scoped limits and cancellation. -/
   | limits
   /-- `File`, `BufWriter`, `fs::rename`/`remove_file`, `process::id`. -/
   | files
-  /-- `Arc::get_mut`. -/
+  /-- `Arc::get_mut`, `Arc::strong_count` and `Arc::ptr_eq`. -/
   | refcount
   /-- Public entries, returns, caller drops and site entries. -/
   | boundary
@@ -56,11 +56,11 @@ def _root_.Leap.Host.Generated.Site.group : Site → LawGroup
   | .onceLockNew _ _ | .onceLockGetOrInit _ _ | .onceLockGetMut _ | .onceLockGetMutBack _ | .onceLockTake _
   | .mutexNew _ | .mutexLock _ | .mutexUnlock _ | .mutexIntoInner
   | .channelNew _ | .send _ | .recv _ | .senderClone _
-  | .atomicUpdate | .claim_parse_Shared_Insts_Leap_kernelParseRanges_next_range => .sync
+  | .atomicUpdate => .sync
   | .localKeyGet | .atomicBoolLoad => .limits
   | .processId | .fileOpen | .fileSyncAll | .fsRename | .bufNew | .bufWriteAll | .bufFlush | .bufSeek
   | .bufStreamPosition | .bufIntoInner | .removeFile => .files
-  | .exclusive _ => .refcount
+  | .exclusive _ | .arcStrongCount _ | .arcPtrEqImage => .refcount
 
 /-- The law group of a label. -/
 def _root_.Leap.Host.Occurrence.Label.group {A : ABI} {p : Nat} (l : Label A p) : LawGroup :=
@@ -70,8 +70,9 @@ def _root_.Leap.Host.Occurrence.Label.group {A : ABI} {p : Nat} (l : Label A p) 
   | .draw .. | .worker .. | .onceLockInit .. => .sync
   | .pushScope .. | .popScope _ | .flagWrite .. | .poll .. => .limits
   | .enterThread _ | .leaveThread _ => .threads
-  | .unwindMutex .. => .unwinding
-  | .envFile _ => .files
+  | .unwindMutex .. | .beginStagedDrop .. | .endStagedDrop ..
+  | .leaveUnwoundSite .. | .leaveUnwoundABI .. | .leaveUnwoundThread .. => .unwinding
+  | .dropBuffer .. | .envFile _ => .files
 
 /-! ### The reference rows -/
 
@@ -242,7 +243,7 @@ theorem limitsFrame_of_cellEffect {A : ABI} {p : Nat} {pos : Nat} {s t : CellSta
     cases site <;> simp only [Label.group, Site.group, reduceCtorEq] at hg <;>
     · have hd : t.draws = s.draws := by simpa [DrawAt, Label.drawEvent] using hdraw
       have key : t = { s with draws := t.draws } ∧ preds = [] := by
-        first | exact heff | exact heff.2
+        exact heff.2
       obtain ⟨ht, rfl⟩ := key
       have hts : t = s := by rw [ht, hd]
       subst hts
@@ -275,7 +276,7 @@ structure HostStep {A : ABI} {p : Nat} {code : CodeTable A} (H : Host A) (ops : 
 
 /-- A run of build `b`'s session process on host `H`: its log, and the resources before each label
 (`states 0` at the start, `states log.length` at the end), with one host step between each adjacent pair. -/
-structure Run (b : BuildIdentity) (H : Host sessionABI) where
+structure Run (b : Leap.Statement.BuildIdentity) (H : Host sessionABI) where
   p : Nat
   code : CodeTable sessionABI
   atom : AtomicExecution p
@@ -283,19 +284,19 @@ structure Run (b : BuildIdentity) (H : Host sessionABI) where
   states : Nat → Resources code p
   step : ∀ (j : Nat) (hj : j < log.length),
     HostStep H (sessionPublicOps p) atom (log.take j) (states j) log[j] (states (j + 1))
-  start : ProcessStart (states 0) HostState.empty
+  start : ProcessStart (states 0) Leap.Statement.HostState.empty
   pinned : CodePinned code sessionEntryCode
 
 /-- The files of a run before its `j`-th label. -/
-def Run.filesAt {b : BuildIdentity} {H : Host sessionABI} (r : Run b H) (j : Nat) : FileState :=
+def Run.filesAt {b : Leap.Statement.BuildIdentity} {H : Host sessionABI} (r : Run b H) (j : Nat) : FileState :=
   (r.states j).cells.files
 
 /-- The returned public calls of a run, in return order. -/
-def Run.transcript {b : BuildIdentity} {H : Host sessionABI} (r : Run b H) : Leap.Statement.Transcript :=
+def Run.transcript {b : Leap.Statement.BuildIdentity} {H : Host sessionABI} (r : Run b H) : Leap.Statement.Transcript :=
   (projectLeaveReturns r.log).map fun x => (⟨x.1, x.2⟩ : Leap.Statement.Event)
 
 /-- The caller of a run respects Rust's ownership discipline at the public boundary. -/
-abbrev Run.WellBehavedCaller {b : BuildIdentity} {H : Host sessionABI} (r : Run b H) : Prop :=
+abbrev Run.WellBehavedCaller {b : Leap.Statement.BuildIdentity} {H : Host sessionABI} (r : Run b H) : Prop :=
   Leap.Statement.WellBehavedCaller sessionDiscipline r.log
 
 end Leap.EndStatement

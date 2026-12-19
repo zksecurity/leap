@@ -10,7 +10,7 @@ repo=$(cd "$here/../.." && pwd)
 source "$repo/bench/lean-version.sh"
 project=$(cd "${1:?usage: cold.sh PROJECT}" && pwd)
 scratch=${SCRATCH:-$HOME/code/leap-scratch}
-name=$(cd "$repo" && python3 -B bench/remote/leapmeta-key.py dir HEAD)
+name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
 [[ $name =~ ^[0-9a-f]{64}$ ]] || { echo "leapmeta-key.py dir HEAD: not a set name: $name" >&2; exit 2; }
 base=$HOME/.cache/leap/toolchains/$LEAN_ELAN
 mkdir -p "$(dirname "$base")"
@@ -23,7 +23,7 @@ rsync -a --exclude .lake/build --exclude .lake/config --exclude build/ "$project
 cd "$work"
 unset LEAN_PATH LEAP_LEAN_PATH
 start=$(date +%s)
-(exec -a leap "$repo/elab/target/release/leap-elab" build) > build.out 2>&1
+(exec -a leap "$repo/leap/target/release/leap-elab" build) > build.out 2>&1
 echo "leap build: exit $?, $(( $(date +%s) - start )) s"
 tail -5 build.out
 cat .lake/leap/dependencies/status.jsonl .lake/leap/build/status.jsonl 2>/dev/null | python3 -c '

@@ -10,7 +10,7 @@ Reads:
   - generated/Kernel/Monotonicity.lean
   - generated/Kernel/Generated.stamp
   - models/KernelModel/*.lean
-  - the output of `lake env lean scripts/dump_m1_deps.lean`
+  - the output of `lake env lean -DmaxHeartbeats=20000 scripts/dump_m1_deps.lean`
 
 Writes:
   - inventory/m1-closure.tsv      (per-symbol closure, dispositions, M1 & M1-M3 parents)
@@ -37,6 +37,29 @@ INV = ROOT / "inventory"
 
 def sha256(p: pathlib.Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def closure_digest_names(models: list[str]) -> list[str]:
+    """The files whose SHA-256 digests `inventory/m1-closure.stamp` records, relative to the refinement root: the
+    generated kernel and its stamp, both external templates, the reviewed declarations and host rows, the model root,
+    the two inventory tables, every model file in `models`, and the Lake manifest, whose pinned Aeneas library is the
+    backend the closure is elaborated against."""
+    return [
+        "generated/Kernel/Generated.stamp",
+        "generated/Kernel/Types.lean",
+        "generated/Kernel/Funs.lean",
+        "generated/Kernel/Monotonicity.lean",
+        "generated/Kernel/TypesExternal_Template.lean",
+        "generated/Kernel/FunsExternal_Template.lean",
+        "generated/Kernel/TypesExternal.lean",
+        "generated/Kernel/FunsExternal.lean",
+        "scripts/external_values/host-rows.tsv",
+        "models/KernelModel.lean",
+        "inventory/m1-closure.tsv",
+        "inventory/m1-callsites.tsv",
+        *models,
+        "lake-manifest.json",
+    ]
 
 
 def parse_dump(
@@ -131,7 +154,7 @@ def classify_axiom(kind: str, name: str, defined_in: str, reachable_m3: bool) ->
     if not reachable_m3:
         return ("U", "unreachable-from-roots")
 
-    # A sealed host-site stand-in (`aeneas/seal-stand-ins.py`): the opaque carries its definition's value, which the
+    # A sealed host-site stand-in (`seal` in `aeneas/selection.txt`): the opaque carries its definition's value, which the
     # theorem `<stand-in>.eq_source` states.
     if name.endswith(".sealed"):
         base = name.removesuffix(".sealed").removeprefix("Kernel.")
@@ -181,10 +204,6 @@ def classify_axiom(kind: str, name: str, defined_in: str, reachable_m3: bool) ->
     # M4 flat-image branches (behind `flat = some _`; open until proved dead).
     if name.startswith("flat."):
         return ("O", "unproved-flat-m4-only")
-
-    # The in-house opaque site: the work-queue claim (pinned by check-opaque-sources).
-    if name == "parse.claim_range":
-        return ("I", "in-house-claim")
 
     if name.startswith("core.result.Result.map_err"):
         return ("H", "host-monomorphized-map-err")
@@ -416,22 +435,10 @@ def main() -> int:
     stamp_lines.append("")
     stamp_lines.append("[sha256]")
     digest_files = sorted(
-        [
-            GEN / "Generated.stamp",
-            GEN / "Types.lean",
-            GEN / "Funs.lean",
-            GEN / "Monotonicity.lean",
-            GEN / "TypesExternal_Template.lean",
-            GEN / "FunsExternal_Template.lean",
-            GEN / "TypesExternal.lean",
-            GEN / "FunsExternal.lean",
-            ROOT / "models" / "KernelModel.lean",
-            tsv_path,
-            callsites_path,
-        ]
-        + list(MODELS.glob("*.lean"))
-        # The Aeneas patches shape the backend the closure is elaborated against.
-        + list((ROOT.parent / "aeneas" / "patches").glob("*-aeneas-pp-*.patch"))
+        pathlib.Path(os.path.normpath(ROOT / name))
+        for name in closure_digest_names(
+            [os.path.relpath(p, ROOT) for p in MODELS.glob("*.lean")],
+        )
     )
     for p in digest_files:
         stamp_lines.append(f"{sha256(p)}  {os.path.relpath(p, ROOT)}")

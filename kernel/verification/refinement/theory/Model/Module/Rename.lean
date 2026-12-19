@@ -3,7 +3,7 @@ module
 public import Model.Module.Cone
 
 /-!
-# Renaming algebra, Lemma M2 (`checks_rename`), and Lemma M3 (`rowsOf_rename`) (milestone 6a §2.4)
+# Renaming algebra, Lemma M2 (`checks_rename`), and Lemma M3 (`rowsOf_rename`)
 
 Composition of `Renaming`s (`Renaming.comp`, functoriality of `*.rename`, `RecStable.comp`,
 `Hosts.comp`), **Lemma M2 (`checks_rename`)**, `inv_safe_reserved_prereqs` (discharging `hSafeRes`
@@ -68,7 +68,7 @@ theorem Decl.rename_comp (ν φ : Renaming) (d : Decl) :
   cases d <;> simp [Decl.rename, Signature.rename_comp, Term.rename_comp, IndDecl.rename_comp,
     MutualDef.rename_comp, List.map_map, Function.comp_def]
 
-/-- `RecStable` composes along `Renaming.comp` (§2.4).
+/-- `RecStable` composes along `Renaming.comp`.
 Proof idea: a recursor row `r ∈ rs` with `r.name = .str base s` has `(r.rename φ).name = .str (φ.f base) s`
 by `hφ`, and `r.rename φ` is a recursor row in `rs.map (·.rename φ)`, so `hν` gives
 `ν.f (φ.f r.name) = .str (ν.f (φ.f base)) s`. -/
@@ -93,7 +93,7 @@ theorem Hosts.comp {P : Pred} {ν φ : Renaming} {C C' : List Row}
   have := hν _ (hsub r hr)
   rwa [Row.rename_comp] at this
 
-/-! ### Lemma M2 (`checks_rename`, §2.4) -/
+/-! ### Lemma M2 (`checks_rename`) -/
 
 /-- **Lemma M2 (`checks_rename`).** Host-parametric `Checks` is preserved under any recursor-stable
 `Renaming` `φ` sending the declaration's cone into the target cone and pulling referenced row names
@@ -289,12 +289,370 @@ theorem isReservedName_mem_fixedNames {n : Name} (h : isReservedName n = true) :
   simp only [isReservedName, Bool.or_eq_true, beq_iff_eq, or_assoc] at h
   rcases h with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> simp [fixedNames]
 
+private theorem expectedType_quotSound_eq (u : Name) :
+    expectedType `Quot.sound ([u]) =
+    .pi (.sort (.param u))
+      (.pi (.pi (.bound 0) (.pi (.bound 1) (.sort .zero)))
+        (.pi (.bound 1)
+          (.pi (.bound 2)
+            (.pi (.app (.app (.bound 2) (.bound 1)) (.bound 0))
+              (.app
+                (.app
+                  (.app (.const `Eq ([.param u]))
+                    (.app (.app (.const `Quot ([.param u])) (.bound 4)) (.bound 3)))
+                  (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 2)))
+                (.app (.app (.app (.const `Quot.mk ([.param u])) (.bound 4)) (.bound 3)) (.bound 1))))))) :=
+  rfl
+
+open Lean Meta Elab Tactic in
+local elab "unfold_et_lhs" : tactic => do
+  let g ← getMainGoal
+  g.withContext do
+    let ty := (← instantiateMVars (← g.getType)).consumeMData
+    let some (_, lhs, rhs) := ty.eq? | throwError "not eq"
+    let mut e := lhs
+    for _ in [:12] do
+      e ← whnfCore e
+      if e.isAppOf ``dite then break
+      let some e' ← delta? e | break
+      e := e'
+    let newTy ← mkEq e rhs
+    let g' ← g.replaceTargetDefEq newTy
+    replaceMainGoal [g']
+
+private theorem expectedType_str1_nil_other (s : String)
+    (h1 : s ≠ "False") (h2 : s ≠ "True") (h3 : s ≠ "Eq") (h4 : s ≠ "Nat")
+    (h5 : s ≠ "Bool") (h6 : s ≠ "Nonempty") (h7 : s ≠ "Iff") (h8 : s ≠ "propext") :
+    expectedType (.str .anonymous s) List.nil = .sort .zero := by
+  unfold_et_lhs
+  rw [dite_eq_right h1, dite_eq_right h2, dite_eq_right h3, dite_eq_right h4,
+      dite_eq_right h5, dite_eq_right h6, dite_eq_right h7, dite_eq_right h8]
+
+private theorem expectedType_rename_str1_nil (φ : Renaming) (s : String) :
+    (expectedType (.str .anonymous s) List.nil).rename φ = expectedType (.str .anonymous s) List.nil := by
+  by_cases h1 : s = "False"; · subst h1; rfl
+  by_cases h2 : s = "True"; · subst h2; rfl
+  by_cases h3 : s = "Eq"; · subst h3; rfl
+  by_cases h4 : s = "Nat"; · subst h4; rfl
+  by_cases h5 : s = "Bool"; · subst h5; rfl
+  by_cases h6 : s = "Nonempty"; · subst h6; rfl
+  by_cases h7 : s = "Iff"; · subst h7; rfl
+  by_cases h8 : s = "propext"
+  · subst h8
+    have hpe : expectedType `propext List.nil =
+      .pi (.sort .zero) (.pi (.sort .zero)
+        (.pi (.app (.app (.const `Iff List.nil) (.bound 1)) (.bound 0))
+          (.app (.app (.app (.const `Eq ([.succ .zero])) (.sort .zero)) (.bound 2)) (.bound 1)))) := rfl
+    change (expectedType `propext List.nil).rename φ = expectedType `propext List.nil
+    rw [hpe]; simp only [Term.rename, Renaming.fix_Iff, Renaming.fix_Eq]
+  rw [expectedType_str1_nil_other s h1 h2 h3 h4 h5 h6 h7 h8]; rfl
+
+private theorem expectedType_str1_one_other (s : String) (u : Name)
+    (h1 : s ≠ "False") (h2 : s ≠ "True") (h3 : s ≠ "Eq") (h4 : s ≠ "Nat")
+    (h5 : s ≠ "Bool") (h6 : s ≠ "Nonempty") (h7 : s ≠ "Iff") (h8 : s ≠ "propext") :
+    expectedType (.str .anonymous s) ([u]) = .sort .zero := by
+  unfold_et_lhs
+  rw [dite_eq_right h1, dite_eq_right h2, dite_eq_right h3, dite_eq_right h4,
+      dite_eq_right h5, dite_eq_right h6, dite_eq_right h7, dite_eq_right h8]
+
+private theorem expectedType_rename_str1_one (φ : Renaming) (s : String) (u : Name) :
+    (expectedType (.str .anonymous s) ([u])).rename φ = expectedType (.str .anonymous s) ([u]) := by
+  by_cases h1 : s = "False"; · subst h1; rfl
+  by_cases h2 : s = "True"; · subst h2; rfl
+  by_cases h3 : s = "Eq"; · subst h3; rfl
+  by_cases h4 : s = "Nat"; · subst h4; rfl
+  by_cases h5 : s = "Bool"; · subst h5; rfl
+  by_cases h6 : s = "Nonempty"; · subst h6; rfl
+  by_cases h7 : s = "Iff"; · subst h7; rfl
+  by_cases h8 : s = "propext"; · subst h8; rfl
+  rw [expectedType_str1_one_other s u h1 h2 h3 h4 h5 h6 h7 h8]; rfl
+
+private theorem expectedType_str2_other (p s : String) (ps : List Name)
+    (h1 : p ≠ "True") (h2 : p ≠ "Eq") (h3 : p ≠ "Nat") (h4 : p ≠ "Bool")
+    (h5 : p ≠ "Nonempty") (h6 : p ≠ "Iff") (h7 : p ≠ "Classical") (h8 : p ≠ "Quot") (h9 : p ≠ "Lean") :
+    expectedType (.str (.str .anonymous p) s) ps = .sort .zero := by
+  unfold_et_lhs
+  rw [dite_eq_right h1, dite_eq_right h2, dite_eq_right h3, dite_eq_right h4,
+      dite_eq_right h5, dite_eq_right h6, dite_eq_right h7, dite_eq_right h8, dite_eq_right h9]
+
+private theorem expectedType_rename_str2_nil (φ : Renaming) (p s : String) :
+    (expectedType (.str (.str .anonymous p) s) List.nil).rename φ =
+      expectedType (.str (.str .anonymous p) s) List.nil := by
+  by_cases h1 : p = "True"
+  · subst h1; by_cases hs : s = "intro"
+    · subst hs; change (Term.const `True List.nil).rename φ = Term.const `True List.nil
+      simp only [Term.rename, Renaming.fix_True]
+    · have : expectedType (.str (.str .anonymous "True") s) List.nil = .sort .zero := by
+        unfold_et_lhs; simp only [↓reduceDIte, hs]
+      rw [this]; rfl
+  by_cases h2 : p = "Eq"
+  · subst h2; by_cases hs : s = "refl"
+    · subst hs; rfl
+    · have : expectedType (.str (.str .anonymous "Eq") s) List.nil = .sort .zero := by
+        unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+      rw [this]; rfl
+  by_cases h3 : p = "Nat"
+  · subst h3; by_cases hs1 : s = "zero"
+    · subst hs1; change (Term.const `Nat List.nil).rename φ = Term.const `Nat List.nil
+      simp only [Term.rename, Renaming.fix_Nat]
+    by_cases hs2 : s = "succ"
+    · subst hs2
+      change (Term.pi (.const `Nat List.nil) (.const `Nat List.nil)).rename φ =
+        Term.pi (.const `Nat List.nil) (.const `Nat List.nil)
+      simp only [Term.rename, Renaming.fix_Nat]
+    have : expectedType (.str (.str .anonymous "Nat") s) List.nil = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs1, hs2]
+    rw [this]; rfl
+  by_cases h4 : p = "Bool"
+  · subst h4; by_cases hs1 : s = "false"
+    · subst hs1; change (Term.const `Bool List.nil).rename φ = Term.const `Bool List.nil
+      simp only [Term.rename, Renaming.fix_Bool]
+    by_cases hs2 : s = "true"
+    · subst hs2; change (Term.const `Bool List.nil).rename φ = Term.const `Bool List.nil
+      simp only [Term.rename, Renaming.fix_Bool]
+    have : expectedType (.str (.str .anonymous "Bool") s) List.nil = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs1, hs2]
+    rw [this]; rfl
+  by_cases h5 : p = "Nonempty"
+  · subst h5; by_cases hs : s = "intro"
+    · subst hs; rfl
+    · have : expectedType (.str (.str .anonymous "Nonempty") s) List.nil = .sort .zero := by
+        unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+      rw [this]; rfl
+  by_cases h6 : p = "Iff"
+  · subst h6; by_cases hs : s = "intro"
+    · subst hs
+      change (Term.pi (.sort .zero) (.pi (.sort .zero) (.pi (.pi (.bound 1) (.bound 1))
+        (.pi (.pi (.bound 1) (.bound 3)) (.app (.app (.const `Iff List.nil) (.bound 3)) (.bound 2)))))).rename φ =
+        Term.pi (.sort .zero) (.pi (.sort .zero) (.pi (.pi (.bound 1) (.bound 1))
+          (.pi (.pi (.bound 1) (.bound 3)) (.app (.app (.const `Iff List.nil) (.bound 3)) (.bound 2)))))
+      simp only [Term.rename, Renaming.fix_Iff]
+    have : expectedType (.str (.str .anonymous "Iff") s) List.nil = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+    rw [this]; rfl
+  by_cases h7 : p = "Classical"
+  · subst h7; by_cases hs : s = "choice"
+    · subst hs; rfl
+    · have : expectedType (.str (.str .anonymous "Classical") s) List.nil = .sort .zero := by
+        unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+      rw [this]; rfl
+  by_cases h8 : p = "Quot"
+  · subst h8; by_cases hs : s = "sound"
+    · subst hs; rfl
+    · have : expectedType (.str (.str .anonymous "Quot") s) List.nil = .sort .zero := by
+        unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+      rw [this]; rfl
+  by_cases h9 : p = "Lean"
+  · subst h9; by_cases hs : s = "trustCompiler"
+    · subst hs; change (Term.const `True List.nil).rename φ = Term.const `True List.nil
+      simp only [Term.rename, Renaming.fix_True]
+    have : expectedType (.str (.str .anonymous "Lean") s) List.nil = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+    rw [this]; rfl
+  rw [expectedType_str2_other p s List.nil h1 h2 h3 h4 h5 h6 h7 h8 h9]; rfl
+
+private theorem expectedType_rename_str2_one (φ : Renaming) (p s : String) (u : Name) :
+    (expectedType (.str (.str .anonymous p) s) ([u])).rename φ =
+      expectedType (.str (.str .anonymous p) s) ([u]) := by
+  by_cases h1 : p = "True"
+  · subst h1; by_cases hs : s = "intro"
+    · subst hs; rfl
+    · have : expectedType (.str (.str .anonymous "True") s) ([u]) = .sort .zero := by
+        unfold_et_lhs; simp only [↓reduceDIte, hs]
+      rw [this]; rfl
+  by_cases h2 : p = "Eq"
+  · subst h2; by_cases hs : s = "refl"
+    · subst hs
+      change (Term.pi (.sort (.param u)) (.pi (.bound 0)
+        (.app (.app (.app (.const `Eq ([.param u])) (.bound 1)) (.bound 0)) (.bound 0)))).rename φ =
+        Term.pi (.sort (.param u)) (.pi (.bound 0)
+          (.app (.app (.app (.const `Eq ([.param u])) (.bound 1)) (.bound 0)) (.bound 0)))
+      simp only [Term.rename, Renaming.fix_Eq]
+    have : expectedType (.str (.str .anonymous "Eq") s) ([u]) = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+    rw [this]; rfl
+  by_cases h3 : p = "Nat"
+  · subst h3; by_cases hs1 : s = "zero"
+    · subst hs1; rfl
+    by_cases hs2 : s = "succ"
+    · subst hs2; rfl
+    have : expectedType (.str (.str .anonymous "Nat") s) ([u]) = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs1, hs2]
+    rw [this]; rfl
+  by_cases h4 : p = "Bool"
+  · subst h4; by_cases hs1 : s = "false"
+    · subst hs1; rfl
+    by_cases hs2 : s = "true"
+    · subst hs2; rfl
+    have : expectedType (.str (.str .anonymous "Bool") s) ([u]) = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs1, hs2]
+    rw [this]; rfl
+  by_cases h5 : p = "Nonempty"
+  · subst h5; by_cases hs : s = "intro"
+    · subst hs
+      change (Term.pi (.sort (.param u)) (.pi (.bound 0)
+        (.app (.const `Nonempty ([.param u])) (.bound 1)))).rename φ =
+        Term.pi (.sort (.param u)) (.pi (.bound 0)
+          (.app (.const `Nonempty ([.param u])) (.bound 1)))
+      simp only [Term.rename, Renaming.fix_Nonempty]
+    have : expectedType (.str (.str .anonymous "Nonempty") s) ([u]) = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+    rw [this]; rfl
+  by_cases h6 : p = "Iff"
+  · subst h6; by_cases hs : s = "intro"
+    · subst hs; rfl
+    · have : expectedType (.str (.str .anonymous "Iff") s) ([u]) = .sort .zero := by
+        unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+      rw [this]; rfl
+  by_cases h7 : p = "Classical"
+  · subst h7; by_cases hs : s = "choice"
+    · subst hs
+      change (Term.pi (.sort (.param u))
+        (.pi (.app (.const `Nonempty ([.param u])) (.bound 0)) (.bound 1))).rename φ =
+        Term.pi (.sort (.param u))
+          (.pi (.app (.const `Nonempty ([.param u])) (.bound 0)) (.bound 1))
+      simp only [Term.rename, Renaming.fix_Nonempty]
+    have : expectedType (.str (.str .anonymous "Classical") s) ([u]) = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+    rw [this]; rfl
+  by_cases h8 : p = "Quot"
+  · subst h8; by_cases hs : s = "sound"
+    · subst hs
+      change (expectedType `Quot.sound ([u])).rename φ = expectedType `Quot.sound ([u])
+      rw [expectedType_quotSound_eq]
+      simp only [Term.rename, Renaming.fix_Eq, Renaming.fix_Quot, Renaming.fix_Quot_mk]
+    have : expectedType (.str (.str .anonymous "Quot") s) ([u]) = .sort .zero := by
+      unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+    rw [this]; rfl
+  by_cases h9 : p = "Lean"
+  · subst h9; by_cases hs : s = "trustCompiler"
+    · subst hs; rfl
+    · have : expectedType (.str (.str .anonymous "Lean") s) ([u]) = .sort .zero := by
+        unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+      rw [this]; rfl
+  rw [expectedType_str2_other p s ([u]) h1 h2 h3 h4 h5 h6 h7 h8 h9]; rfl
+
+private theorem expectedType_str1_cons2 (s : String) (u v : Name) (tl : List Name) :
+    expectedType (.str .anonymous s) (u :: v :: tl) = .sort .zero := by
+  by_cases h1 : s = "False"
+  · subst h1; rfl
+  by_cases h2 : s = "True"
+  · subst h2; rfl
+  by_cases h3 : s = "Eq"
+  · subst h3; rfl
+  by_cases h4 : s = "Nat"
+  · subst h4; rfl
+  by_cases h5 : s = "Bool"
+  · subst h5; rfl
+  by_cases h6 : s = "Nonempty"
+  · subst h6; rfl
+  by_cases h7 : s = "Iff"
+  · subst h7; rfl
+  by_cases h8 : s = "propext"
+  · subst h8; rfl
+  unfold_et_lhs
+  rw [dite_eq_right h1, dite_eq_right h2, dite_eq_right h3, dite_eq_right h4,
+      dite_eq_right h5, dite_eq_right h6, dite_eq_right h7, dite_eq_right h8]
+
+private theorem expectedType_str2_cons2 (p s : String) (u v : Name) (tl : List Name) :
+    expectedType (.str (.str .anonymous p) s) (u :: v :: tl) = .sort .zero := by
+  by_cases h1 : p = "True"
+  · subst h1
+    by_cases hs : s = "intro"
+    · subst hs; rfl
+    · unfold_et_lhs; simp only [↓reduceDIte, hs]
+  by_cases h2 : p = "Eq"
+  · subst h2
+    by_cases hs : s = "refl"
+    · subst hs; rfl
+    · unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+  by_cases h3 : p = "Nat"
+  · subst h3
+    by_cases hs1 : s = "zero"
+    · subst hs1; rfl
+    by_cases hs2 : s = "succ"
+    · subst hs2; rfl
+    unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs1, hs2]
+  by_cases h4 : p = "Bool"
+  · subst h4
+    by_cases hs1 : s = "false"
+    · subst hs1; rfl
+    by_cases hs2 : s = "true"
+    · subst hs2; rfl
+    unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs1, hs2]
+  by_cases h5 : p = "Nonempty"
+  · subst h5
+    by_cases hs : s = "intro"
+    · subst hs; rfl
+    · unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+  by_cases h6 : p = "Iff"
+  · subst h6
+    by_cases hs : s = "intro"
+    · subst hs; rfl
+    · unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+  by_cases h7 : p = "Classical"
+  · subst h7
+    by_cases hs : s = "choice"
+    · subst hs; rfl
+    · unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+  by_cases h8 : p = "Quot"
+  · subst h8
+    by_cases hs : s = "sound"
+    · subst hs; rfl
+    · unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+  by_cases h9 : p = "Lean"
+  · subst h9
+    by_cases hs : s = "trustCompiler"
+    · subst hs; rfl
+    · unfold_et_lhs; simp only [String.reduceEq, ↓reduceDIte, hs]
+  exact expectedType_str2_other p s (u :: v :: tl) h1 h2 h3 h4 h5 h6 h7 h8 h9
+
 /-- `expectedType n ps` is fixed by every `Renaming` (all constants in it lie in `fixedNames`).
 Proof idea: case split on `n` and `ps`, applying `φ.fixed` to each constant name. -/
 theorem expectedType_rename (φ : Renaming) (n : Name) (ps : List Name) :
     (expectedType n ps).rename φ = expectedType n ps := by
-  unfold expectedType
-  split <;> simp [Term.rename, Renaming.fix_True, Renaming.fix_Eq, Renaming.fix_Nat, Renaming.fix_Bool, Renaming.fix_Nonempty, Renaming.fix_Iff, Renaming.fix_Quot, Renaming.fix_Quot_mk]
+  cases ps with
+  | nil =>
+    cases n with
+    | anonymous => rfl
+    | num _ _ => rfl
+    | str p s =>
+      cases p with
+      | anonymous => exact expectedType_rename_str1_nil φ s
+      | num _ _ => rfl
+      | str p' s' =>
+        cases p' with
+        | anonymous => exact expectedType_rename_str2_nil φ s' s
+        | str _ _ => rfl
+        | num _ _ => rfl
+  | cons u tl =>
+    cases tl with
+    | nil =>
+      cases n with
+      | anonymous => rfl
+      | num _ _ => rfl
+      | str p s =>
+        cases p with
+        | anonymous => exact expectedType_rename_str1_one φ s u
+        | num _ _ => rfl
+        | str p' s' =>
+          cases p' with
+          | anonymous => exact expectedType_rename_str2_one φ s' s u
+          | str _ _ => rfl
+          | num _ _ => rfl
+    | cons v tl =>
+      cases n with
+      | anonymous => rfl
+      | num _ _ => rfl
+      | str p s =>
+        cases p with
+        | anonymous => rw [expectedType_str1_cons2]; rfl
+        | num _ _ => rfl
+        | str p' s' =>
+          cases p' with
+          | anonymous => rw [expectedType_str2_cons2]; rfl
+          | str _ _ => rfl
+          | num _ _ => rfl
 
 theorem reservedPrereqNames_fixed : ∀ n ∈ reservedPrereqNames, n ∈ fixedNames := by
   simp [reservedPrereqNames, fixedNames]
@@ -303,6 +661,46 @@ theorem ReservedOK.of_not_reserved {rows : List Row} {r : Row}
     (h : isReservedName r.name = false) : ReservedOK rows r := by
   simp only [isReservedName, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h
   simp [ReservedOK, h]
+
+private theorem expectedType_propext_eq :
+    expectedType `propext List.nil =
+    .pi (.sort .zero)
+      (.pi (.sort .zero)
+        (.pi (.app (.app (.const `Iff List.nil) (.bound 1)) (.bound 0))
+          (.app (.app (.app (.const `Eq ([.succ .zero])) (.sort .zero)) (.bound 2)) (.bound 1)))) :=
+  rfl
+
+private theorem expectedType_choice_eq (u : Name) :
+    expectedType `Classical.choice ([u]) =
+    .pi (.sort (.param u))
+      (.pi (.app (.const `Nonempty ([.param u])) (.bound 0)) (.bound 1)) :=
+  rfl
+
+private theorem expectedType_trustCompiler_eq :
+    expectedType `Lean.trustCompiler List.nil = .const `True List.nil :=
+  rfl
+
+private theorem expectedType_propext_mentions :
+    `Iff ∈ (expectedType `propext List.nil).mentions ∧ `Eq ∈ (expectedType `propext List.nil).mentions := by
+  rw [expectedType_propext_eq]
+  constructor <;> simp [Term.mentions]
+
+private theorem expectedType_choice_mentions (u : Name) :
+    `Nonempty ∈ (expectedType `Classical.choice ([u])).mentions := by
+  rw [expectedType_choice_eq]
+  simp [Term.mentions]
+
+private theorem expectedType_quotSound_mentions (u : Name) :
+    `Eq ∈ (expectedType `Quot.sound ([u])).mentions ∧
+    `Quot ∈ (expectedType `Quot.sound ([u])).mentions ∧
+    `Quot.mk ∈ (expectedType `Quot.sound ([u])).mentions := by
+  rw [expectedType_quotSound_eq]
+  refine ⟨?_, ?_, ?_⟩ <;> simp [Term.mentions]
+
+private theorem expectedType_trustCompiler_mentions :
+    `True ∈ (expectedType `Lean.trustCompiler List.nil).mentions := by
+  rw [expectedType_trustCompiler_eq]
+  simp [Term.mentions]
 
 /-- `ReservedOK` only reads `rows` through the presence of prerequisite names that the row's type
 mentions. -/
@@ -320,24 +718,26 @@ theorem ReservedOK.mono_rows {rows rows' : List Row} {r : Row} (hres : ReservedO
     try exact hres
   · obtain ⟨h1, h2, h3, h4, hI, hE, ht⟩ := hres
     have hps : r.params = [] := List.eq_nil_of_length_eq_zero h3
-    have hm : ∀ n, n = `Iff ∨ n = `Eq → n ∈ r.type.mentions := by
-      rintro n (rfl | rfl) <;> rw [ht, hps] <;> simp [expectedType, Term.mentions]
-    exact ⟨h1, h2, h3, h4, hpre _ (by simp [reservedPrereqNames]) (hm _ (Or.inl rfl)) hI,
-      hpre _ (by simp [reservedPrereqNames]) (hm _ (Or.inr rfl)) hE, ht⟩
+    have ⟨hMI, hME⟩ := expectedType_propext_mentions
+    rw [← hps, ← ht] at hMI hME
+    exact ⟨h1, h2, h3, h4, hpre _ (by simp [reservedPrereqNames]) hMI hI,
+      hpre _ (by simp [reservedPrereqNames]) hME hE, ht⟩
   · obtain ⟨h1, h2, h3, h4, hN, ht⟩ := hres
     obtain ⟨u, hu⟩ := List.length_eq_one_iff.mp h3
-    have hm : `Nonempty ∈ r.type.mentions := by rw [ht, hu]; simp [expectedType, Term.mentions]
+    have hm := expectedType_choice_mentions u
+    rw [← hu, ← ht] at hm
     exact ⟨h1, h2, h3, h4, hpre _ (by simp [reservedPrereqNames]) hm hN, ht⟩
   · obtain ⟨h1, h2, h3, h4, hE, hQ, hM, ht⟩ := hres
     obtain ⟨u, hu⟩ := List.length_eq_one_iff.mp h3
-    have hm : ∀ n, n = `Eq ∨ n = `Quot ∨ n = `Quot.mk → n ∈ r.type.mentions := by
-      rintro n (rfl | rfl | rfl) <;> rw [ht, hu] <;> simp [expectedType, Term.mentions]
-    exact ⟨h1, h2, h3, h4, hpre _ (by simp [reservedPrereqNames]) (hm _ (Or.inl rfl)) hE,
-      hpre _ (by simp [reservedPrereqNames]) (hm _ (Or.inr (Or.inl rfl))) hQ,
-      hpre _ (by simp [reservedPrereqNames]) (hm _ (Or.inr (Or.inr rfl))) hM, ht⟩
+    have ⟨hME, hMQ, hMM⟩ := expectedType_quotSound_mentions u
+    rw [← hu, ← ht] at hME hMQ hMM
+    exact ⟨h1, h2, h3, h4, hpre _ (by simp [reservedPrereqNames]) hME hE,
+      hpre _ (by simp [reservedPrereqNames]) hMQ hQ,
+      hpre _ (by simp [reservedPrereqNames]) hMM hM, ht⟩
   · obtain ⟨h1, h2, h3, h4, hT, ht⟩ := hres
     have hps : r.params = [] := List.eq_nil_of_length_eq_zero h3
-    have hm : `True ∈ r.type.mentions := by rw [ht, hps]; simp [expectedType, Term.mentions]
+    have hm := expectedType_trustCompiler_mentions
+    rw [← hps, ← ht] at hm
     exact ⟨h1, h2, h3, h4, hpre _ (by simp [reservedPrereqNames]) hm hT, ht⟩
 
 /-- `ReservedOK` against the same rows is invariant under renaming. -/
@@ -542,7 +942,7 @@ theorem blockRows_rename {sp : List Name} {before before' : List Entry}
     BlockRows (logical before') (flaggedNames before') (b.rename φ) (rs.map (·.rename φ)) := by
   exact BlockRows.rename hrows hcone hrec hfresh
 
-/-- **Lemma M3 (`rowsOf_rename`, §2.4).** `RowsOf` is preserved under a recursor-stable `Renaming`
+/-- **Lemma M3 (`rowsOf_rename`).** `RowsOf` is preserved under a recursor-stable `Renaming`
 `φ` sending the cone into `logical before'`, given freshness of renamed row names in `before'`,
 safety of reserved prerequisite rows in `before` (discharged from `Inv` via
 `inv_safe_reserved_prereqs`), and receiver per-family quotient uniqueness.

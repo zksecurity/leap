@@ -1,35 +1,51 @@
-import Layered.Stateful.DagSim
-import Layered.Stateful.KernelSound
+import KernelModel
+import Kernel
+import SessionTheory
+import Model
+import ModuleTheory
+import LeapRefinement
+import TransferProofs
+import Layered
+import ReleaseAudit
+import Metalean
 
 /-!
-The end theorems' dependency walk: every declaration `kernel_sound_assembled` and `kernel_sound_dag` reach through
-types and values (theorem proofs included), the axioms among them, and the sorried frontier: reached declarations whose
-own type or value contains `sorryAx`. Also counts the sorried declarations of the project's libraries that neither end
-theorem reaches.
+The end theorems' dependency walk: every declaration the single-session roots (`Layered.Stateful.kernel_sound_assembled`, `Leap.Statement.kernel_consistent`) and the multi-process roots (`Leap.Statement.MultiProcess.kernel_sound`, `Leap.Statement.MultiProcess.kernel_consistent`) reach through
+types, values (theorem proofs included), inductive constructors and recursor rules, the axioms among them, and the
+sorried frontier: reached declarations whose own type, value or recursor rules contain `sorryAx`. Also counts the
+sorried declarations across all project libraries (`defaultTargets` and `Metalean`) that no root reaches.
 
 Output (TSV on stdout): `ASSEMBLED_VISITED n SORRIES k`, `DAG_VISITED n SORRIES k`, then `AXIOM which module name`,
 `SORRY which module name` (`which` is `assembled`, `dag` or `both`), `FRONTIER module count` per module of the reached
 sorried declarations, and `UNREACHED_SORRIES n`.
 
-Run: `lake env lean scripts/end_walk.lean > walk.tsv`.
+Run: `lake env lean -DmaxHeartbeats=20000 scripts/end_walk.lean > walk.tsv`.
 -/
 
 open Lean
 
-def roots : List Name := [`Layered.Stateful.kernel_sound_assembled, `Layered.Stateful.kernel_sound_dag]
+def assembledRoots : Array Name := #[`Layered.Stateful.kernel_sound_assembled, `Leap.Statement.kernel_consistent]
 
-def projectRoots : List Name := [`Kernel, `KernelModel, `SessionTheory, `ImageTheory, `LeapRefinement, `Layered]
+def dagRoots : Array Name := #[`Leap.Statement.MultiProcess.kernel_sound, `Leap.Statement.MultiProcess.kernel_consistent]
+
+def projectRoots : List Name :=
+  [`KernelModel, `Kernel, `SessionTheory, `Model, `ModuleTheory,
+   `LeapRefinement, `TransferProofs, `Layered, `Metalean, `ReleaseAudit]
 
 def ownConstants (ci : ConstantInfo) : Array Name :=
   let v := (ci.value? (allowOpaque := true)).map Expr.getUsedConstants |>.getD #[]
-  ci.type.getUsedConstants ++ v
+  let extra := match ci with
+    | .inductInfo iv => (iv.all ++ iv.ctors).toArray
+    | .recInfo rv => rv.rules.foldl (fun acc r => acc ++ r.rhs.getUsedConstants) #[]
+    | _ => #[]
+  ci.type.getUsedConstants ++ v ++ extra
 
 def directSorry (ci : ConstantInfo) : Bool :=
   (ownConstants ci).contains ``sorryAx
 
-def walk (env : Environment) (root : Name) : NameSet := Id.run do
+def walk (env : Environment) (roots : Array Name) : NameSet := Id.run do
   let mut seen : NameSet := {}
-  let mut todo := #[root]
+  let mut todo := roots
   while h : todo.size > 0 do
     let n := todo[todo.size - 1]
     todo := todo.pop
@@ -47,8 +63,8 @@ def moduleOf (env : Environment) (n : Name) : Name :=
 
 #eval! show CoreM Unit from do
   let env ← getEnv
-  let a := walk env roots[0]!
-  let d := walk env roots[1]!
+  let a := walk env assembledRoots
+  let d := walk env dagRoots
   let sorried (s : NameSet) := s.toList.filter fun n => (env.find? n).any directSorry
   let sa := sorried a
   let sd := sorried d

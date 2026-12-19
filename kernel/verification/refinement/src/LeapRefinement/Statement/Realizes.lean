@@ -43,6 +43,7 @@ def Decl.value? : Decl → Option (Term × Bool)
   | .theorem _ v | .opaque _ v _ => some (v, false)
   | _ => none
 
+/-- Returns `true` when `d` is a theorem declaration. -/
 def Decl.isTheorem : Decl → Bool
   | .theorem .. => true
   | _ => false
@@ -60,6 +61,7 @@ def Declared {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (s : Signature) (val : Opti
     ∀ v unfolds, val = some (v, unfolds) →
       ∃ w, TypedReads E ρ s.params .nil v w A ∧ (unfolds = true → (E[.nil] ⊢ h ≡ w : A))
 
+/-- Maps a quotient member kind (`type`, `ctor`, `lift`, `ind`) to its role coordinate in quotient entry `η`. -/
 def quotRole {ζ : Sigs} (η : Head ζ .quot) : QuotKind → RoleCoord (ζ := ζ)
   | .type => .quotTy η
   | .ctor => .quotMk η
@@ -97,19 +99,20 @@ def KindOK {ζ : Sigs} (E : Env ζ) (ρ : Roles E) : Decl → Prop
   | .inductive np types => BlockOK E ρ np types
   | .mutualDefs .. => True
 
-/-- `E` is the environment of exactly the safe declarations of `ds`, in order (§1.8). -/
+/-- Environment `(E, ρ)` faithfully implements every safe declaration of `ds` in order and excludes unsafe or partial ones.
+`E` is the environment of exactly the safe declarations of `ds`, in order (§1.8). -/
 structure Realizes {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (ds : List Decl) : Prop where
   declared : ∀ d ∈ ds, Decl.safe d = true → ∀ s ∈ Decl.sigs d, Declared E ρ s (Decl.value? d) (Decl.isTheorem d)
   kinds : ∀ d ∈ ds, Decl.safe d = true → KindOK E ρ d
-  count : ζ.length = 1 + (ds.filter Decl.addsEntry).length
-  position : ∀ (i : Nat) (h : i < (ds.filter Decl.addsEntry).length),
+  entryCount : ζ.length = 1 + (ds.filter Decl.addsEntry).length
+  preservesOrder : ∀ (i : Nat) (h : i < (ds.filter Decl.addsEntry).length),
     ∀ s ∈ Decl.sigs ((ds.filter Decl.addsEntry)[i]'h),
       ∀ rc, ρ.coord s.name = some rc → rc.entryIndex = i + 1
-  named : ∀ n rc, ρ.coord n = some rc →
+  allNamesAccountedFor : ∀ n rc, ρ.coord n = some rc →
     (∃ d ∈ ds, Decl.safe d = true ∧ n ∈ (Decl.sigs d).map (·.name)) ∨
     (∃ ι, ∃ (η : Head ζ (.inductive ι)) (s : ι.SortIdx), rc = .recr η s)
   axioms : ∀ {nl} (η : Head ζ (.const .axiom nl)),
     ∃ s, Decl.axiom s false ∈ ds ∧ ρ.coord s.name = some (.const .axiom nl η)
-  outside : ∀ d ∈ ds, Decl.safe d = false → ∀ s ∈ Decl.sigs d, ρ.coord s.name = none
+  unsafeExcluded : ∀ d ∈ ds, Decl.safe d = false → ∀ s ∈ Decl.sigs d, ρ.coord s.name = none
 
 end Leap.Statement

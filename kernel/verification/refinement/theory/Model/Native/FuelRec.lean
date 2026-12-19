@@ -5,7 +5,7 @@ public import Model.Native.Decide
 /-!
 # Fuel recursion (`div`, `modCore`, `mod`)
 
-Milestone 1b §§4.2 & 5.2: `FuelHeads`, `RecHeads`, `FuelSch`/`FuelSchC`, `RecSch`/`RecSchC`,
+`FuelHeads`, `RecHeads`, `FuelSch`/`FuelSchC`, `RecSch`/`RecSchC`,
 `RecComputes`, `ModHeads`, `ModSch`/`ModSchC`, `fuel_go_eval`, `fuel_entry_eval`,
 `div_computes`, `div_eval`, `mod_computes`, `modCore_eval`, `mod_eval`.
 -/
@@ -47,7 +47,7 @@ def baseApp {n : Nat} (x : Expr ζ 0 n) : Expr ζ 0 n :=
 
 @[simp] theorem stepApp_subst {k m : Nat} (e : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (R.stepApp P e).subst σ = R.stepApp P (e.subst σ) := by
-  cases h : R.division <;> simp [stepApp, h, Expr.subst]
+  cases h : R.division <;> simp [stepApp, h, Expr.subst_app]
 
 @[simp] theorem baseApp_subst {k m : Nat} (x : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (R.baseApp P x).subst σ = R.baseApp P (x.subst σ) := by
@@ -94,11 +94,11 @@ abbrev stepTele : Ctx ζ 0 0 5 :=
 
 @[simp] theorem ltApp_subst {k m : Nat} (a b : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (F.ltApp P a b).subst σ = F.ltApp P (a.subst σ) (b.subst σ) := by
-  simp [ltApp, Expr.subst]
+  simp [ltApp, Expr.subst_app]
 
 @[simp] theorem ltSuccApp_subst {k m : Nat} (x : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (F.ltSuccApp x).subst σ = F.ltSuccApp (x.subst σ) := by
-  simp [ltSuccApp, Expr.subst]
+  simp [ltSuccApp, Expr.subst_app]
 
 @[simp] theorem lemmaApp_subst {k m : Nat} (x y fuel hy hle h : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (F.lemmaApp x y fuel hy hle h).subst σ =
@@ -107,7 +107,7 @@ abbrev stepTele : Ctx ζ 0 0 5 :=
 
 @[simp] theorem onPositive_subst {k m : Nat} (x y : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (F.onPositive P R x y).subst σ = F.onPositive P R (x.subst σ) (y.subst σ) := by
-  simp [onPositive, Expr.subst]
+  simp [onPositive, Expr.subst_app, Expr.subst_lam, Expr.subst_var]
 
 @[simp] theorem onZero_subst {k m : Nat} (x y : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (F.onZero P L R x y).subst σ = F.onZero P L R (x.subst σ) (y.subst σ) := by
@@ -116,7 +116,7 @@ abbrev stepTele : Ctx ζ 0 0 5 :=
 @[simp] theorem onFits_subst {k m : Nat} (y hy fuel x h : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (F.onFits P R y hy fuel x h).subst σ =
       F.onFits P R (y.subst σ) (hy.subst σ) (fuel.subst σ) (x.subst σ) (h.subst σ) := by
-  simp [onFits, Expr.subst]
+  simp [onFits, Expr.subst_lam, Expr.subst_var]
 
 @[simp] theorem onShort_subst {k m : Nat} (y x : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (F.onShort P L R y x).subst σ = F.onShort P L R (y.subst σ) (x.subst σ) := by
@@ -229,19 +229,19 @@ theorem fuel_go_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {L : LogicHeads E}
     intro a ha hfuel hhfuel
     have hfuel' : E[(.nil : Ctx ζ 0 0 0)] ⊢ hfuel :
         (F.ltApp P (v (k := 5) 3) (P.S (v 2))).subst (σ5 (P.lit b) hy (P.lit k) (P.lit a) hfuel) := by
-      simpa [Peano.lit, numeral, Expr.subst] using hhfuel
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using hhfuel
     have c1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ R.goApp (P.lit b) hy (P.lit (k + 1)) (P.lit a) hfuel ≡
         L.diteNat P (F.leApp (P.lit b) (P.lit a)) (ap₂ F.decLe (P.lit b) (P.lit a))
           (F.onFits P R (P.lit b) hy (P.lit k) (P.lit a) hfuel)
           (F.onShort P L R (P.lit b) (P.lit a)) : P.nat := by
       have h := inst5 hRec.step (P.litTy b) (by simpa using hhy)
-        (P.litTy k) (P.litTy a) (by simpa [Peano.lit, numeral, Expr.subst] using hhfuel)
-      simpa [Peano.lit, numeral, Expr.subst] using h
+        (P.litTy k) (P.litTy a) (by simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using hhfuel)
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
     have ht : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.onFits P R (P.lit b) hy (P.lit k) (P.lit a) hfuel :
         arrow (F.leApp (P.lit b) (P.lit a)) P.nat := by
       have h := inst5 hRec.stepTrueType (P.litTy b) (by simpa using hhy)
-        (P.litTy k) (P.litTy a) (by simpa [Peano.lit, numeral, Expr.subst] using hhfuel)
-      simpa [Peano.lit, numeral, Expr.subst] using h
+        (P.litTy k) (P.litTy a) (by simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using hhfuel)
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
     have he : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.onShort P L R (P.lit b) (P.lit a) :
         arrow (L.not (F.leApp (P.lit b) (P.lit a))) P.nat := by
       simpa using inst2 hRec.stepFalseType (P.litTy b) (P.litTy a)
@@ -255,16 +255,16 @@ theorem fuel_go_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {L : LogicHeads E}
           R.stepApp P (R.goApp (P.lit b) hy (P.lit k) (ap₂ F.sub (P.lit a) (P.lit b))
             (F.lemmaApp (P.lit a) (P.lit b) (P.lit k) hy p hfuel)) : P.nat := by
         have h := inst6 hRec.stepTrueBeta (P.litTy b) (by simpa using hhy)
-          (P.litTy k) (P.litTy a) (by simpa [Peano.lit, numeral, Expr.subst] using hhfuel)
+          (P.litTy k) (P.litTy a) (by simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using hhfuel)
           (by simpa using hp)
-        simpa [Peano.lit, numeral, Expr.subst] using h
+        simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
       have hp' : E[(.nil : Ctx ζ 0 0 0)] ⊢
           F.lemmaApp (P.lit a) (P.lit b) (P.lit k) hy p hfuel :
           F.ltApp P (ap₂ F.sub (P.lit a) (P.lit b)) (P.lit k) := by
         have h := inst6 hFuel.fuelLemmaType (P.litTy b) (by simpa using hhy)
-          (P.litTy k) (P.litTy a) (by simpa [Peano.lit, numeral, Expr.subst] using hhfuel)
+          (P.litTy k) (P.litTy a) (by simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using hhfuel)
           (by simpa using hp)
-        simpa [Peano.lit, numeral, Expr.subst] using h
+        simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
       have hs : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ F.sub (P.lit a) (P.lit b) ≡
           P.lit (a - b) : P.nat := hsub a b
       have hlt2 : E[(.nil : Ctx ζ 0 0 0)] ⊢
@@ -294,7 +294,7 @@ theorem fuel_go_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {L : LogicHeads E}
       simp only [Bool.false_eq_true, ↓reduceIte] at hp c2
       have c3 : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (F.onShort P L R (P.lit b) (P.lit a)) p ≡
           R.baseApp P (P.lit a) : P.nat := by
-        simpa [Expr.subst] using inst3 hRec.stepFalseBeta (P.litTy b) (P.litTy a) (by simpa using hp)
+        simpa [Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using inst3 hRec.stepFalseBeta (P.litTy b) (P.litTy a) (by simpa using hp)
       exact c1.trans (c2.trans (c3.trans (hComp.base a b (.inr (Nat.lt_of_not_le hba)))))
 
 theorem fuel_entry_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {L : LogicHeads E}
@@ -323,11 +323,11 @@ theorem fuel_entry_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {L : LogicHeads E
     have c3 : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (F.onPositive P R (P.lit a) (P.lit b)) p ≡
         R.goApp (P.lit b) p (P.lit (a + 1)) (P.lit a) (F.ltSuccApp (P.lit a)) : P.nat := by
       have h := inst3 hRec.onTrueBeta (P.litTy a) (P.litTy b) (by simpa using hp)
-      simpa [Peano.lit, numeral, Expr.subst] using h
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
     have hlt : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltSuccApp (P.lit a) :
         F.ltApp P (P.lit a) (P.lit (a + 1)) := by
       have h := inst1 hFuel.ltSuccSelfType (P.litTy a)
-      simpa [FuelHeads.ltApp, Peano.lit, numeral, Expr.subst] using h
+      simpa [FuelHeads.ltApp, Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
     have c4 := fuel_go_eval hDec hFuel hRec hsub hComp hb hp (Nat.lt_succ_self a) hlt
     exact c1.trans (c2.trans (c3.trans c4))
   · have hdec_false : decide (1 ≤ b) = false := decide_eq_false hb
@@ -335,10 +335,10 @@ theorem fuel_entry_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {L : LogicHeads E
     simp only [Bool.false_eq_true, ↓reduceIte] at hp c2
     have c3 : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (F.onZero P L R (P.lit a) (P.lit b)) p ≡
         R.baseApp P (P.lit a) : P.nat := by
-      simpa [Expr.subst] using inst3 hRec.onFalseBeta (P.litTy a) (P.litTy b) (by simpa using hp)
+      simpa [Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using inst3 hRec.onFalseBeta (P.litTy a) (P.litTy b) (by simpa using hp)
     exact c1.trans (c2.trans (c3.trans (hComp.base a b (.inl (by omega)))))
 
-/-! ### `div`, `modCore`, and `mod` (§5.2) -/
+/-! ### `div`, `modCore`, and `mod` -/
 
 theorem div_computes {ζ : Sigs} {E : Env ζ} (P : Peano E) (go div : Expr ζ 0 0) :
     RecComputes P ⟨go, div, true⟩ Nat.div where
@@ -465,7 +465,7 @@ theorem mod_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Logi
   | succ a =>
     have c1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ mod (P.lit (a + 1)) (P.lit b) ≡
         ModHeads.modBranch P L F core (P.lit (a + 1)) (P.lit b) : P.nat := by
-      simpa [Peano.lit, numeral, Expr.subst] using inst2 hMod.succUnfold (P.litTy a) (P.litTy b)
+      simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using inst2 hMod.succUnfold (P.litTy a) (P.litTy b)
     have ht : E[(.nil : Ctx ζ 0 0 0)] ⊢ ModHeads.modFits F core (P.lit (a + 1)) (P.lit b) :
         arrow (F.leApp (P.lit b) (P.lit (a + 1))) P.nat := by
       simpa using inst2 hMod.onTrueType (P.litTy (a + 1)) (P.litTy b)
@@ -480,7 +480,7 @@ theorem mod_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Logi
       have c3 : E[(.nil : Ctx ζ 0 0 0)] ⊢
           .app (ModHeads.modFits F core (P.lit (a + 1)) (P.lit b)) p ≡
           ap₂ core (P.lit (a + 1)) (P.lit b) : P.nat := by
-        simpa [Expr.subst] using inst3 hMod.onTrueBeta (P.litTy (a + 1)) (P.litTy b)
+        simpa [Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using inst3 hMod.onTrueBeta (P.litTy (a + 1)) (P.litTy b)
           (by simpa using hp)
       exact c1.trans (c2.trans (c3.trans (hCore (a + 1) b)))
     · have hdec_false : decide (b ≤ a + 1) = false := decide_eq_false hba
@@ -489,7 +489,7 @@ theorem mod_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Logi
       have c3 : E[(.nil : Ctx ζ 0 0 0)] ⊢
           .app (ModHeads.modShort L F (P.lit (a + 1)) (P.lit b)) p ≡
           P.lit (a + 1) : P.nat := by
-        simpa [Expr.subst] using inst3 hMod.onFalseBeta (P.litTy (a + 1)) (P.litTy b)
+        simpa [Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using inst3 hMod.onFalseBeta (P.litTy (a + 1)) (P.litTy b)
           (by simpa using hp)
       have hmod_lt : Nat.mod (a + 1) b = a + 1 := Nat.mod_eq_of_lt (Nat.lt_of_not_le hba)
       rw [hmod_lt]

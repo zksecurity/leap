@@ -1,7 +1,7 @@
 import Layered.Nbe.Sound.MetaleanHelpers
 
 /-!
-# Item 4 Part 2: Per-Rule Soundness Preservation (Basic, Pruned-Env, Absence, Safety-IO)
+# Per-Rule Soundness Preservation (Basic, Pruned-Env, Absence, Safety-IO)
 
 Proves per-rule `SoundnessMotive` preservation theorems against `Layered.Nbe.Judgments`
 and `Layered.Nbe.Motives`:
@@ -9,8 +9,8 @@ and `Layered.Nbe.Motives`:
 - `sound_beta` (`Derives.beta` → `MotiveApply`)
 - `sound_stepDelta` (`Derives.stepDelta` → `MotiveStep`)
 - `sound_whnfRefl`, `sound_whnfStep` (`Derives.whnfRefl` / `whnfStep` → `MotiveWhnf`)
-- `sound_const` (`Derives.const`, incl. `ClassFits .Opaque` → `MotiveEval`)
-- `sound_neutralProj` (`Derives.neutralProj`, `ProjStuck` → `MotiveProject`)
+- `sound_const` (`Derives.const` → `MotiveEval`)
+- `sound_neutralProj` (`Derives.neutralProj` → `MotiveProject`)
 - `sound_instLamType` (`Derives.instLamType` → `MotiveInst`)
 - `sound_appFullUses` (`Derives.appFullUses` → `MotiveInferFull`, both `.io` and `.full`)
 - `sound_ioOfFull` (`Derives.ioOfFull` → `MotiveInferIO`)
@@ -22,7 +22,7 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Kernel Metalean
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele denoteCoord litC litN litL litS
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
    StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
 
 namespace Layered.Nbe.Sound
@@ -98,7 +98,7 @@ theorem sound_app {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e f a : 
             · exact .inr (.inl hy)
             · exact .inr (.inr (.appR hnd hy)))
       obtain ⟨T₀, hT₀⟩ := hty
-      simp only [Expr.instL_app, Expr.subst] at hT₀
+      simp only [Expr.instL_app, Expr.subst_app] at hT₀
       obtain ⟨t₁, t', hfty, haty, _⟩ := Defeq.app_inv hT₀
       have hσF : CEnvRepOn W L Γ ρ σ ps₀ hnd₀ k ls sub (fun i => ¬ Avoids W f i) :=
         hσ.mono (fun _ hi hav => hi (Avoids.app_left hnd hav))
@@ -112,7 +112,7 @@ theorem sound_app {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e f a : 
         Defeq.app_typed_congr hFeq' hAeq'
       obtain ⟨hRB, R', hRrep, hReq⟩ := ihR.2 L hLR d Γ ρ F' A' hΓ hρ hloc hFB hAB hFrep hArep ⟨_, happEq.right⟩
       refine ⟨hRB, R', hRrep, fun T hT => ?_⟩
-      simp only [Expr.instL_app, Expr.subst] at hT ⊢
+      simp only [Expr.instL_app, Expr.subst_app] at hT ⊢
       have h1 := Defeq.retype L.hE hΓ happEq hT
       exact h1.trans (hReq T h1.right)
     | _ => simp_all
@@ -280,12 +280,15 @@ theorem sound_whnfStep {W : World} {g : GenContextC} {Δ : Ctx} {v v' r : CVal}
   have hs := hstepEq T hT
   exact hs.trans (hwhnfEq T hs.right)
 
-/-! ### 5. `const` (including `ClassFits .Opaque`) and `neutralProj` (`ProjStuck`) -/
+/-! ### 5. `const` and `neutralProj`
+
+`Derives.const` and `Derives.neutralProj` impose `ClassFits` and `ProjStuck`, respectively.
+The soundness proofs use only the declaration and representation evidence. -/
 
 theorem sound_const {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e n : Std.U32}
     {us : expr_ast.universe_args.UniverseArgs} {ls : List Lvl} {c : nbe.Class} {v : CVal}
     (hnd : W.node e = some (.Const n us)) (hargs : W.args us = some ls)
-    (_hfit : W.ClassFits n c) (hv : v = .neutral (.const n (ls.map (·.under σ)) c) List.nil) :
+    (hv : v = .neutral (.const n (ls.map (·.under σ)) c) List.nil) :
     SoundnessMotive W g Δ (.eval σ e v) := by
   subst hv
   have hfoot : ∀ x, CValNames W.node (.neutral (.const n (ls.map (·.under σ)) c) List.nil) x →
@@ -344,7 +347,7 @@ theorem sound_const {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e n : 
   | _ => simp_all
 
 theorem sound_neutralProj {W : World} {g : GenContextC} {Δ : Ctx} {s : CVal} {n : Std.U32}
-    {i : Nat} (_h : ProjStuck W s n i) :
+    {i : Nat} :
     SoundnessMotive W g Δ (.project s n i (.neutral (.proj n i s) List.nil)) := by
   refine ⟨fun c hc => ?_, fun L _ dep m Γ ρ _ _ _ hsB => ⟨fun _ _ _ => .neutral (.proj hsB) (fun _ ha => by cases ha), fun p' hpRep _ => ?_⟩⟩
   · cases hc with
@@ -410,7 +413,7 @@ theorem sound_appFullUses {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
     (hnd : W.node e = some (.App f a))
     (ihF : SoundnessMotive W g Δ (.infer .full σ f T))
     (ihW : SoundnessMotive W g Δ (.whnf T P))
-    (_hpi : IsPi P)
+    (hpi : IsPi P)
     (ihD : SoundnessMotive W g Δ (.dom P D))
     (ihA : SoundnessMotive W g Δ (.infer .full σ a ta))
     (ihC1 : dir = true → SoundnessMotive W g Δ (.conv D ta))
@@ -453,7 +456,7 @@ theorem sound_appFullUses {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
       | app hnd'' hfpt hapt =>
         rw [hLnd] at hnd''; cases hnd''
         obtain ⟨U₀, hU₀⟩ := hty
-        simp only [Expr.instL_app, Expr.subst] at hU₀
+        simp only [Expr.instL_app, Expr.subst_app] at hU₀
         obtain ⟨t₁, t', hfty, haty, _⟩ := Defeq.app_inv hU₀
         have hLF : WorldAgreesC W g (Form.inputNames W Δ (.infer .io σ f T)) L :=
           hL.of_sub (fun y hy => by
@@ -482,7 +485,7 @@ theorem sound_appFullUses {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
         have hfP' : L.E[Γ] ⊢ (f'{ls}).subst sub : P' := Defeq.defeqDF hTPEq' hfT'
         -- `IsPi P` forces `P' = .forallE D₀ B₀` by inversion on `hPRep`
         have hPform : ∃ D₀ B₀, P' = .forallE D₀ B₀ := by
-          cases P <;> simp [IsPi] at _hpi <;> cases hPRep <;> exact ⟨_, _, rfl⟩
+          cases P <;> simp [IsPi] at hpi <;> cases hPRep <;> exact ⟨_, _, rfl⟩
         obtain ⟨D₀, B₀, rfl⟩ := hPform
         have hteqPi := Defeq.uniqTy L.hE hΓ hfty hfP'
         have ⟨hDeq, _⟩ := hteqPi.forallE_inj L.hE hΓ
@@ -499,7 +502,7 @@ theorem sound_appFullUses {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
         have hinstEq : L.E[Γ] ⊢ B₀.inst ((a'{ls}).subst sub) ≡ B₀.inst A' : .sort _ :=
           hB₀u.inst_congr haAEq'
         refine ⟨hτB, R, hRRep, ?_⟩
-        simp only [Expr.instL_app, Expr.subst]
+        simp only [Expr.instL_app, Expr.subst_app]
         exact Defeq.defeqDF (hinstEq.trans hBR') happ1
       | _ => simp_all
     | _ => simp_all
@@ -532,7 +535,7 @@ theorem sound_appFullUses {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
   have hTPEq' := hTPEq (.sort uT) hTuT
   have hfP' : L.E[Γ] ⊢ f'.subst sub : P' := Defeq.defeqDF hTPEq' hfTy
   have hPform : ∃ D₀ B₀, P' = .forallE D₀ B₀ := by
-    cases P <;> simp [IsPi] at _hpi <;> cases hPRep <;> exact ⟨_, _, rfl⟩
+    cases P <;> simp [IsPi] at hpi <;> cases hPRep <;> exact ⟨_, _, rfl⟩
   obtain ⟨D₀, B₀, rfl⟩ := hPform
   have ⟨⟨uD₀, hD₀Ty⟩, ⟨uB₀, hB₀Ty⟩⟩ := Defeq.forallE_inv hTPEq'.right
   obtain ⟨hDB, D', hDRep, hDEq⟩ :=
@@ -578,7 +581,7 @@ theorem sound_appFullUses {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
     have haEq := Defeq.defeqDF hD₀taEq.symm (haAlt _ ha₂)
     have hcongr := Defeq.app_typed_congr hfEq haEq
     exact Defeq.defeqDF (hinstEq.trans hBR') hcongr
-  | _ => simp_all
+  | _ => simp only [hLnd, Option.some.injEq, reduceCtorEq] at *
 
 /-! ### 8. `ioOfFull` (`Derives.ioOfFull` → `MotiveInferIO`) -/
 
@@ -599,9 +602,8 @@ theorem sound_vtypeIOOfFull {W : World} {g : GenContextC} {Δ : Ctx} {v τ : CVa
 /-! ### 9. `inferConst` at `.io` (`Derives.inferConst` `.io` → `MotiveInferIO`) -/
 
 theorem sound_inferConst_io {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv} {e n : Std.U32}
-    {us : expr_ast.universe_args.UniverseArgs} {ls : List Lvl} {d : DeclInfo} {T : CVal}
+    {us : expr_ast.universe_args.UniverseArgs} {ls : List Lvl} {T : CVal}
     (hnd : W.node e = some (.Const n us)) (hargs : W.args us = some ls)
-    (_hdecl : W.decl n = some d) (_hlen : d.params.length = ls.length)
     (ihCT : SoundnessMotive W g Δ (.constType n (ls.map (·.under σ)) T)) :
     SoundnessMotive W g Δ (.infer .io σ e T) := by
   have hfoot : ∀ c, CValNames W.node T c →

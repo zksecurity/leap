@@ -213,3 +213,44 @@ fails_closed "but runs in"
 check_host_reads Pure
 
 end Leap.Host.ReadCheck.Controls
+
+open Aeneas Aeneas.Std Result Kernel Leap.Host.Generated Leap.Host.Occurrence
+noncomputable section
+namespace Leap.Host.ReadCheck.BindControls
+
+check_host_tree Generated fun (k : ArenaVector) (x : Arg (.vecCapacity k)) (f : Std.Usize → Result Unit) =>
+  BodyImplementation.bindBody (Rule.vecCapacity k x) (fun a => BodyImplementation.lift (f a))
+    (Rule.vecCapacity k x).body (fun a => Body.lift (f a)) (Eq.refl (Rule.vecCapacity k x).body) (fun a => Eq.refl (Body.lift (f a)))
+
+fails_closed "expected pointwise reflexivity"
+check_host_tree Generated fun (k : ArenaVector) (x : Arg (.vecCapacity k)) (f : Std.Usize → Result Unit) =>
+  BodyImplementation.bindBody (Rule.vecCapacity k x) (fun a => BodyImplementation.lift (f a))
+    (Rule.vecCapacity k x).body (fun a => Body.lift (f a)) (Eq.symm (Eq.refl (Rule.vecCapacity k x).body)) (fun a => Eq.refl (Body.lift (f a)))
+
+fails_closed "expected pointwise reflexivity"
+check_host_tree Generated fun (k : ArenaVector) (x : Arg (.vecCapacity k)) (f : Std.Usize → Result Unit) =>
+  BodyImplementation.bindBody (Rule.vecCapacity k x) (fun a => BodyImplementation.lift (f a))
+    (Rule.vecCapacity k x).body (fun a => Body.lift (f a)) (Eq.refl (Rule.vecCapacity k x).body) (fun a => Eq.symm (Eq.refl (Body.lift (f a))))
+
+
+-- Both children of an explicit bind are still checked for merged reads.
+fails_closed "of_eq with the equation"
+check_host_tree Generated fun (k : ArenaVector) (x : Arg (.vecCapacity k)) (f : Std.Usize → Std.Usize → Result Unit) =>
+  BodyImplementation.bindBody
+    (BodyImplementation.of_eq (Controls.merge x f)
+      (BodyImplementation.bind (Rule.vecCapacity k x) fun a => BodyImplementation.lift (f a a)))
+    (fun _ => BodyImplementation.lift (ok ()))
+    ((Rule.vecCapacity k x).body.bind fun a => Body.lift (f a a)) (fun _ => Body.lift (ok ()))
+    (Eq.refl ((Rule.vecCapacity k x).body.bind fun a => Body.lift (f a a))) (fun _ => Eq.refl (Body.lift (ok ())))
+
+fails_closed "of_eq with the equation"
+check_host_tree Generated fun (k : ArenaVector) (x : Arg (.vecCapacity k)) (f : Std.Usize → Std.Usize → Result Unit) =>
+  BodyImplementation.bindBody (Rule.vecCapacity k x)
+    (fun _ => BodyImplementation.of_eq (Controls.merge x f)
+      (BodyImplementation.bind (Rule.vecCapacity k x) fun a => BodyImplementation.lift (f a a)))
+    (Rule.vecCapacity k x).body (fun _ => (Rule.vecCapacity k x).body.bind fun a => Body.lift (f a a))
+    (Eq.refl (Rule.vecCapacity k x).body)
+    (fun _ => Eq.refl ((Rule.vecCapacity k x).body.bind fun a => Body.lift (f a a)))
+
+end Leap.Host.ReadCheck.BindControls
+end

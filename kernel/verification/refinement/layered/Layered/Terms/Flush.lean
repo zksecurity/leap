@@ -88,7 +88,8 @@ theorem flush_loop_spec (start stop : Usize) :
       ArenaExtends s.free_bounds s'.free_bounds ∧
       (∀ (i : Nat) a, arenaLen s.free_bounds ≤ i → arenaCell s'.free_bounds i = some a →
         j.val ≤ boundId a ∧ boundId a < stop.val ∧
-        s.free_tail.val[boundId a - start.val]? = some (a.val.getD 1 0#u32)) ∧
+        s.free_tail.val[boundId a - start.val]? = some (a.val.getD 1 0#u32) ∧
+        ∃ p, arenaCell s.packed (boundId a) = some p ∧ inlineFree p = scope_backend.FREE_SAT) ∧
       (∀ (i i' : Nat) a b, arenaLen s.free_bounds ≤ i → i < i' →
         arenaCell s'.free_bounds i = some a → arenaCell s'.free_bounds i' = some b → boundId a < boundId b) ∧
       (∀ (k : Nat) (p : scope_backend.PackedNode), j.val ≤ k → k < stop.val → arenaCell s.packed k = some p →
@@ -151,7 +152,7 @@ theorem flush_loop_spec (start stop : Usize) :
     · rcases hstep with ⟨rfl, -⟩ | ⟨-, -, hx, -⟩
       · exact hx2
       · exact hx.trans hx2
-    · rcases hstep with ⟨rfl, -⟩ | ⟨-, -, hx, hl, e0, he0, hid0, htail0⟩
+    · rcases hstep with ⟨rfl, -⟩ | ⟨sat, -, hx, hl, e0, he0, hid0, htail0⟩
       · obtain ⟨h1, h2, h3⟩ := hnew2 i e hi he
         exact ⟨by omega, h2, h3⟩
       · by_cases hia : i < arenaLen a
@@ -159,7 +160,7 @@ theorem flush_loop_spec (start stop : Usize) :
           subst hi0
           rw [hx2 _ _ he0] at he
           cases he
-          exact ⟨by omega, by omega, by rw [hid0]; exact htail0⟩
+          exact ⟨by omega, by omega, by rw [hid0]; exact htail0, pn, by rw [hid0]; exact hcellj, sat⟩
         · obtain ⟨h1, h2, h3⟩ := hnew2 i e (by omega) he
           exact ⟨by omega, h2, h3⟩
     · rcases hstep with ⟨rfl, -⟩ | ⟨-, -, hx, hl, e0, he0, hid0, -⟩
@@ -301,7 +302,7 @@ theorem flush_free_tail_spec {L : verified_arena.Arena level_ast.Univ} {s s1 : s
     ⟨hsorted', fun i a ha => ?_, fun h0 => (h0 rfl).elim, fun h0 => (h0 rfl).elim,
       fun h0 => (h0 rfl).elim, hfb.baseLen, fun h0 => (h0 rfl).elim⟩⟩⟩
   · have hm := hok.cells e p raw hc hraw
-    refine ⟨hm.freeInline, fun hs => ?_, hm.short, hm.wideBound, hm.mask, hm.poly, hm.unaryB⟩
+    refine ⟨hm.freeInline, fun hs => ?_, hm.short, hm.wideBound, hm.mask, hm.poly, hm.unaryB, hm.constEmpty⟩
     obtain ⟨f, hf, hf2, hf3⟩ := hm.freeSat hs
     refine ⟨f, ?_, hf2, hf3⟩
     rw [free_slow_eq] at hf ⊢
@@ -323,7 +324,7 @@ theorem flush_free_tail_spec {L : verified_arena.Arena level_ast.Univ} {s s1 : s
         by_contra hlt2
         have := hfb.belowTail hne k a (hold k a (by omega) hka)
         omega
-      obtain ⟨-, -, htail⟩ := hnew k a hkge hka
+      obtain ⟨-, -, htail, -⟩ := hnew k a hkge hka
       rw [hida, hget] at htail
       cases htail
       exact lookup_base_complete hfw hsorted' hka hida
@@ -342,7 +343,275 @@ theorem flush_free_tail_spec {L : verified_arena.Arena level_ast.Univ} {s s1 : s
   · by_cases hi : i < arenaLen s.free_bounds
     · exact hfb.inStore i a (hold i a hi ha)
     · have h1 := (hnew i a (by omega) ha).2.1
-      show boundId a < termLen s
+      change boundId a < termLen s
       omega
+
+/-- Flushing keeps materialized rows and only appends rows for saturated packed nodes. -/
+theorem flush_free_tail_columns {L : verified_arena.Arena level_ast.Univ}
+    {s out : scope_backend.Storage} (store : TermStoreOK L s)
+    (call : scope_backend.Storage.flush_free_tail s = .ok out) :
+    ArenaExtends s.free_bounds out.free_bounds ∧
+    ∀ i row, arenaLen s.free_bounds ≤ i → arenaCell out.free_bounds i = some row →
+      ∃ p, arenaCell s.packed (boundId row) = some p ∧ inlineFree p = scope_backend.FREE_SAT := by
+  unfold scope_backend.Storage.flush_free_tail at call
+  simp only [alloc.vec.Vec.is_empty, bind_ok] at call
+  split at call
+  · cases Result.ok_injective call
+    exact ⟨fun _ _ h => h, fun i row past h => (Nat.not_lt_of_ge past (store.store.free_bounds.some_lt h)).elim⟩
+  · rename_i nonempty
+    have nonempty : s.free_tail.val ≠ [] := by
+      intro nil
+      exact nonempty (by rw [nil]; rfl)
+    obtain ⟨len, measured, call⟩ := bind_eq_ok call
+    simp only [lift, bind_ok] at call
+    obtain ⟨flushed, loop, call⟩ := bind_eq_ok call
+    cases Result.ok_injective call
+    have size := arena_len_of_bounded store.store.packed.bounded measured
+    have within := bounds_len_le store.store.free_bounds store.freeBounds.sorted
+      (store.freeBounds.belowTail nonempty)
+    have cap : (core.cmp.impls.OrdUsize.min len
+        (Usize.wrapping_add s.free_tail_base (alloc.vec.Vec.len s.free_tail))).val ≤ U32.max := by
+      rw [usize_min_val_fl, size]
+      exact (Nat.min_le_left _ _).trans store.store.packedBound
+    obtain ⟨_, _, extends_, new, _, _⟩ :=
+      flush_loop_spec _ _ _ _ _ loop store.store.free_bounds (Nat.le_refl _) cap within
+    exact ⟨extends_, fun i row past read => (new i row past read).2.2.2⟩
+
+private theorem freeBoundsRowEq {a b : Array U32 2#usize} (key : boundId a = boundId b)
+    (value : a.val.getD 1 0#u32 = b.val.getD 1 0#u32) : a = b := by
+  apply Std.Array.ext
+  have al : a.val.length = 2 := a.property
+  have bl : b.val.length = 2 := b.property
+  apply List.ext_getElem (al.trans bl.symm)
+  intro i hi hj
+  have indices : i = 0 ∨ i = 1 := by omega
+  rcases indices with rfl | rfl
+  · unfold boundId at key
+    apply UScalar.eq_of_val_eq
+    simpa only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi,
+      List.getElem?_eq_getElem hj, Option.getD_some] using key
+  · simpa only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi,
+      List.getElem?_eq_getElem hj, Option.getD_some] using value
+
+private theorem freeBoundsRowOfSaturated {L : verified_arena.Arena level_ast.Univ}
+    {s : scope_backend.Storage} (store : TermStoreOK L s) (empty : s.free_tail.val = [])
+    {e : U32} {p : scope_backend.PackedNode} {raw : RawTerm}
+    (read : arenaCell s.packed e.val = some p) (sat : inlineFree p = scope_backend.FREE_SAT)
+    (denotes : RawTermDenotes (termCell s) e raw) :
+    ∃ i row, arenaCell s.free_bounds i = some row ∧ boundId row = e.val ∧
+      (row.val.getD 1 0#u32).val = raw.freeBound := by
+  obtain ⟨v, lookup, val, _⟩ := (store.cells e p raw read denotes).freeSat (inlineFree_sat.mpr sat)
+  rw [free_slow_eq] at lookup
+  have absent : tailBound s e.val = none := by simp [tailBound, empty]
+  rw [absent] at lookup
+  obtain ⟨o, base, lookup⟩ := bind_eq_ok lookup
+  cases o with
+  | none => simp [core.option.Option.expect] at lookup
+  | some value =>
+    obtain ⟨i, row, cell, id⟩ := lookup_base_found base
+    have known := lookup_base_complete store.store.free_bounds store.freeBounds.sorted cell id
+    rw [known] at base
+    cases Result.ok_injective base
+    simp only [core.option.Option.expect] at lookup
+    cases Result.ok_injective lookup
+    exact ⟨i, row, cell, id, val⟩
+
+private theorem eqOfStrictOrderAndMem {α : Type} (key : α → Nat) {a b : List α}
+    (ha : a.Pairwise (fun x y => key x < key y)) (hb : b.Pairwise (fun x y => key x < key y))
+    (hm : ∀ x, x ∈ a ↔ x ∈ b) : a = b := by
+  induction a generalizing b with
+  | nil =>
+    cases b with
+    | nil => rfl
+    | cons y ys => exact False.elim (List.not_mem_nil ((hm y).mpr (List.mem_cons_self ..)))
+  | cons x xs ih =>
+    cases b with
+    | nil => exact False.elim (List.not_mem_nil ((hm x).mp (List.mem_cons_self ..)))
+    | cons y ys =>
+      obtain ⟨firstX, tailX⟩ := List.pairwise_cons.mp ha
+      obtain ⟨firstY, tailY⟩ := List.pairwise_cons.mp hb
+      have head : x = y := by
+        by_contra diff
+        have hx := (List.mem_cons.mp ((hm x).mp (List.mem_cons_self ..))).resolve_left diff
+        have hy := (List.mem_cons.mp ((hm y).mpr (List.mem_cons_self ..))).resolve_left (Ne.symm diff)
+        exact (Nat.lt_asymm (firstX y hy) (firstY x hx))
+      subst y
+      congr 1
+      apply ih tailX tailY
+      intro z
+      constructor
+      · intro hz
+        exact (List.mem_cons.mp ((hm z).mp (List.mem_cons_of_mem _ hz))).resolve_left
+          (fun eq => (Nat.lt_irrefl _ (eq ▸ firstX z hz)))
+      · intro hz
+        exact (List.mem_cons.mp ((hm z).mpr (List.mem_cons_of_mem _ hz))).resolve_left
+          (fun eq => (Nat.lt_irrefl _ (eq ▸ firstY z hz)))
+
+/-- The order and contents of the materialized rows are determined by the old materialized
+rows and the metadata of the saturated nodes. -/
+theorem flush_free_tail_values_eq {L L' : verified_arena.Arena level_ast.Univ}
+    {s t out out' : scope_backend.Storage}
+    (hs : TermStoreOK L s) (ht : TermStoreOK L' t)
+    (packed : ∀ i, arenaCell t.packed i = arenaCell s.packed i)
+    (cells : termCell t = termCell s) (bounds : t.free_bounds = s.free_bounds)
+    (flushS : scope_backend.Storage.flush_free_tail s = .ok out)
+    (flushT : scope_backend.Storage.flush_free_tail t = .ok out') :
+    arenaVals out'.free_bounds = arenaVals out.free_bounds := by
+  have transfer {A B : verified_arena.Arena level_ast.Univ} {x y x' y' : scope_backend.Storage}
+      (hx : TermStoreOK A x) (hy : TermStoreOK B y)
+      (hp : ∀ i, arenaCell y.packed i = arenaCell x.packed i) (hc : termCell y = termCell x)
+      (hb : y.free_bounds = x.free_bounds)
+      (fx : scope_backend.Storage.flush_free_tail x = .ok x')
+      (fy : scope_backend.Storage.flush_free_tail y = .ok y') :
+      ∀ i row, arenaCell x'.free_bounds i = some row → ∃ j, arenaCell y'.free_bounds j = some row := by
+    obtain ⟨⟨_, _, _, shapeX⟩, emptyX, okX⟩ := flush_free_tail_spec hx fx
+    obtain ⟨⟨_, _, _, shapeY⟩, emptyY, okY⟩ := flush_free_tail_spec hy fy
+    obtain ⟨extendsX, newX⟩ := flush_free_tail_columns hx fx
+    have extendsY := (flush_free_tail_columns hy fy).1
+    intro i row read
+    by_cases old : i < arenaLen x.free_bounds
+    · obtain ⟨prior, found⟩ := hx.store.free_bounds.cells i old
+      have same := Option.some.inj ((extendsX _ _ found).symm.trans read)
+      subst row
+      exact ⟨i, extendsY _ _ (hb.symm ▸ found)⟩
+    · obtain ⟨node, p, sat⟩ := newX i row (Nat.le_of_not_gt old) read
+      have fits := okX.freeBounds.inStore _ _ read
+      have cap := okX.store.packedBound
+      have max : U32.max < 2 ^ UScalarTy.U32.numBits := by simp [U32.max, U32.numBits, UScalarTy.numBits]
+      let e := U32.ofNatCore (boundId row) ((Nat.lt_of_lt_of_le fits cap).trans max)
+      have ev : e.val = boundId row := UScalar.ofNatCore_val_eq _
+      obtain ⟨raw, denotes⟩ := okX.decodes e (ev.symm ▸ fits)
+      have readX : arenaCell x'.packed e.val = some node := by rw [ev, shapeX]; exact p
+      have readY : arenaCell y'.packed e.val = some node := by rw [ev, shapeY, hp]; exact p
+      have sameCells : termCell y' = termCell x' := by
+        rw [shapeY, shapeX]
+        exact hc
+      obtain ⟨j, other, readOther, idOther, valOther⟩ :=
+        freeBoundsRowOfSaturated okY emptyY readY sat (sameCells.symm ▸ denotes)
+      have id : boundId other = boundId row := idOther.trans ev
+      obtain ⟨v, lookup, val, _⟩ :=
+        (okX.cells e node raw readX denotes).freeSat (inlineFree_sat.mpr sat)
+      have absent : tailBound x' e.val = none := by simp [tailBound, emptyX]
+      rw [free_slow_eq, absent, lookup_base_complete okX.store.free_bounds okX.freeBounds.sorted read ev.symm,
+        bind_ok] at lookup
+      simp only [core.option.Option.expect] at lookup
+      cases Result.ok_injective lookup
+      have value : other.val.getD 1 0#u32 = row.val.getD 1 0#u32 :=
+        UScalar.eq_of_val_eq (valOther.trans val.symm)
+      exact ⟨j, (freeBoundsRowEq id value) ▸ readOther⟩
+  have okX := (flush_free_tail_spec hs flushS).2.2
+  have okY := (flush_free_tail_spec ht flushT).2.2
+  have sorted {A : verified_arena.Arena level_ast.Univ} {x : scope_backend.Storage}
+      (ok : TermStoreOK A x) : (arenaVals x.free_bounds).Pairwise (fun a b => boundId a < boundId b) := by
+    apply List.pairwise_iff_getElem.mpr
+    intro i j hi hj lt
+    exact ok.freeBounds.sorted i j _ _ lt
+      (by rw [arenaCell_eq_vals ok.store.free_bounds, List.getElem?_eq_getElem hi])
+      (by rw [arenaCell_eq_vals ok.store.free_bounds, List.getElem?_eq_getElem hj])
+  apply eqOfStrictOrderAndMem boundId (sorted okY) (sorted okX)
+  intro row
+  have reads {x : scope_backend.Storage} (wf : ArenaWF x.free_bounds) :
+      row ∈ arenaVals x.free_bounds ↔ ∃ i, arenaCell x.free_bounds i = some row := by
+    simp only [arenaCell_eq_vals wf, List.mem_iff_getElem?]
+  rw [reads okY.store.free_bounds, reads okX.store.free_bounds]
+  exact ⟨fun ⟨i, found⟩ => transfer ht hs (fun j => (packed j).symm) cells.symm bounds.symm flushT flushS i row found,
+    fun ⟨i, found⟩ => transfer hs ht packed cells bounds flushS flushT i row found⟩
+
+section
+
+open Leap.Refinement.Models
+
+private theorem arenaPushReturns {T : Type} [ArenaRecord T] {a : verified_arena.Arena T}
+    (room : arenaLen a < Usize.max) (x : T) : ∃ a', verified_arena.Arena.push a x = .ok a' := by
+  have roomTail : a.tail.val.length + 1 ≤ Usize.max := by change a.base.len.val + _ < _ at room; omega
+  unfold verified_arena.Arena.push alloc.vec.Vec.push
+  simp only [roomTail, decide_true, Bool.or_true, ↓reduceDIte, bind_ok]
+  exact ⟨_, rfl⟩
+
+private theorem freezeFlushLoopReturns (s : scope_backend.Storage) (first stop i : Usize)
+    (packed : ArenaWF s.packed) (bounds : ArenaWF s.free_bounds)
+    (lo : first.val ≤ i.val) (hiPacked : stop.val ≤ termLen s)
+    (hiTail : stop.val ≤ first.val + s.free_tail.val.length)
+    (hiWord : stop.val ≤ U32.max) (size : arenaLen s.free_bounds ≤ i.val) :
+    ∃ out, scope_backend.Storage.flush_free_tail_loop s first stop i = .ok out := by
+  by_cases before : i < stop
+  · have before' : i.val < stop.val := before
+    obtain ⟨p, found⟩ := packed.cells i.val (by change stop.val ≤ arenaLen s.packed at hiPacked; omega)
+    have read : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+        scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord s.packed i = .ok p :=
+      arena_index_of_cell found
+    rw [scope_backend.Storage.flush_free_tail_loop.eq_def, ite_eq_left before, read]
+    simp only [bind_ok, inline_free_eq]
+    let next := Usize.wrapping_add i 1#usize
+    have cap := u32_max_le_usize_max
+    have hv : next.val = i.val + 1 := by
+      exact usize_wrapping_add_val _ _ (by change i.val + 1 ≤ Usize.max; omega)
+    by_cases sat : inlineFree p = scope_backend.FREE_SAT
+    · let n := Usize.wrapping_sub i first
+      have nv : n.val = i.val - first.val := Leap.Refinement.Models.uscalar_wrapping_sub_val i first lo
+      have hn : n.val < s.free_tail.val.length := by omega
+      have idx : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) s.free_tail (Usize.wrapping_sub i first) =
+          .ok s.free_tail.val[n.val] := by
+        change s.free_tail.slice.index_usize n = _
+        unfold Slice.index_usize
+        rw [Slice.getElem?_Usize_eq]
+        rw [show (s.free_tail.slice.val)[n.val]? = some s.free_tail.val[n.val] from
+          List.getElem?_eq_getElem hn]
+      let pair := Array.make 2#usize [UScalar.cast .U32 i, s.free_tail.val[n.val]]
+      have room : arenaLen s.free_bounds < Usize.max := by omega
+      obtain ⟨a, pushed⟩ := arenaPushReturns room pair
+      obtain ⟨wf, _, len, _, _⟩ := arena_push_wf bounds room pushed
+      simp only [sat, ↓reduceIte, lift, bind_ok, idx]
+      have wrote : verified_arena.Arena.push s.free_bounds
+          (Array.make 2#usize [UScalar.cast .U32 i, s.free_tail.val[n.val]]) = .ok a := pushed
+      simp only [wrote, bind_ok]
+      exact freezeFlushLoopReturns {s with free_bounds := a} first stop next packed wf
+        (by omega) hiPacked hiTail hiWord (by change arenaLen a ≤ next.val; omega)
+    · simp only [sat, ↓reduceIte, lift, bind_ok]
+      exact freezeFlushLoopReturns s first stop next packed bounds (by omega) hiPacked hiTail hiWord (by omega)
+  · rw [scope_backend.Storage.flush_free_tail_loop.eq_def, ite_eq_right before]
+    exact ⟨s, rfl⟩
+termination_by stop.val - i.val
+decreasing_by
+  all_goals dsimp [next] at hv; omega
+
+theorem flush_free_tail_returns {L : verified_arena.Arena level_ast.Univ}
+    {s : scope_backend.Storage} (store : TermStoreOK L s) :
+    ∃ out, scope_backend.Storage.flush_free_tail s = .ok out := by
+  unfold scope_backend.Storage.flush_free_tail
+  simp only [alloc.vec.Vec.is_empty, bind_ok]
+  by_cases empty : s.free_tail.val.isEmpty = true
+  · simp only [empty, ↓reduceIte]
+    exact ⟨s, rfl⟩
+  · have notNil : s.free_tail.val ≠ [] := fun nil => empty (by rw [nil]; rfl)
+    rw [ite_eq_right empty]
+    let len := Usize.wrapping_add s.packed.base.len (alloc.vec.Vec.len s.packed.tail)
+    have packedBound : termLen s ≤ Usize.max := store.store.packed.bounded
+    have hlen : verified_arena.Arena.len s.packed = .ok len := by
+      simp [verified_arena.Arena.len, storage.Base.impl.len, alloc.sync.Arc.deref, lift, bind_ok, len]
+    have lenVal : len.val = termLen s := arena_len_of_bounded packedBound hlen
+    rw [hlen, bind_ok]
+    let edge := Usize.wrapping_add s.free_tail_base (alloc.vec.Vec.len s.free_tail)
+    let stop := core.cmp.impls.OrdUsize.min len edge
+    have edgeBound := store.freeBounds.tailEnd notNil
+    have edgeVal : edge.val = s.free_tail_base.val + s.free_tail.val.length := by
+      exact usize_wrapping_add_val _ _ (by change s.free_tail_base.val + s.free_tail.val.length ≤ _; omega)
+    have stopVal : stop.val = edge.val := by
+      simp only [stop, core.cmp.impls.OrdUsize.min]
+      split <;> first | rfl | rename_i hl; change ¬ edge.val < len.val at hl; omega
+    have boundsLen := bounds_len_le store.store.free_bounds store.freeBounds.sorted
+      (fun i a found => store.freeBounds.belowTail notNil i a found)
+    have word : termLen s ≤ U32.max := store.store.packedBound
+    obtain ⟨flushed, call⟩ := freezeFlushLoopReturns s s.free_tail_base stop s.free_tail_base
+      store.store.packed store.store.free_bounds (Nat.le_refl _) (by omega) (by omega) (by omega) boundsLen
+    simp only [lift, bind_ok]
+    change (∃ o, Std.bind
+      (scope_backend.Storage.flush_free_tail_loop s s.free_tail_base stop s.free_tail_base)
+      (fun f => Result.ok { f with free_tail := alloc.vec.Vec.new U32, free_tail_base := core.num.Usize.MAX }) =
+        Result.ok o)
+    rw [call, Std.bind_ok]
+    exact ⟨_, rfl⟩
+
+end
 
 end Layered.Terms

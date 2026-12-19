@@ -2,6 +2,7 @@ module
 
 public import Model.Inductive.CtorValid
 public import Model.Inductive.Exports
+public import SessionTheory.ListLemmas
 
 /-!
 # Replacement runs agree where their container catalogues agree
@@ -206,7 +207,7 @@ theorem siblingsAt_heads {ls : List RawUniv} {ci : ContainerAt Hd Pl} {absDs : L
   obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hent
   obtain ⟨_, hb⟩ := hper ⟨i, by omega⟩
   dsimp only at hb
-  obtain ⟨ct, hct, ⟨peeled, copied, hp, hc, rfl⟩⟩ := forall₂_mem_right hb hbd
+  obtain ⟨ct, hct, ⟨peeled, copied, hp, hc, rfl⟩⟩ := List.Forall₂.mem_right hb _ hbd
   exact DExprHeadsIn.instTerms hds 0
     (DExprHeadsIn.copyLevels hc (DExprHeadsIn.peelPis _ hp
       (hcs _ (List.getElem_mem _) ct hct)))

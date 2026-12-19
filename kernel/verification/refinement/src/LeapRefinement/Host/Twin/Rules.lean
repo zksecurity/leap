@@ -74,6 +74,15 @@ def fsRename : ∀ (a : std.path.PathBuf) (b : std.path.Path), BodyImplementatio
 def fsRemoveFile (p : Leap.Host.Twin.Arg PureSite.fsRemoveFile) : BodyImplementation Leap.Host.Twin.sourceCall (std.fs.remove_file (Shared0T.Insts.CoreConvertAsRef std.path.PathBuf.Insts.CoreConvertAsRefPath) p) :=
   BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.fsRemoveFile p
 
+def stagingLockNew : BodyImplementation Leap.Host.Twin.sourceCall (std.sync.poison.mutex.Mutex.new ()) :=
+  BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.stagingLockNew ()
+
+def stagingLock (m : Leap.Host.Twin.Arg PureSite.stagingLock) : BodyImplementation Leap.Host.Twin.sourceCall (std.sync.poison.mutex.Mutex.lock m) :=
+  BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.stagingLock m
+
+def stagingUnlock (g : Leap.Host.Twin.Arg PureSite.stagingUnlock) : BodyImplementation Leap.Host.Twin.sourceCall (storage.page_cache.unlock g) :=
+  BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.stagingUnlock g
+
 def mappedAligned (s : Leap.Host.Twin.Arg PureSite.mappedAligned) : BodyImplementation Leap.Host.Twin.sourceCall (flat.mapped.aligned s) :=
   BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.mappedAligned s
 
@@ -85,6 +94,9 @@ def arcStrongCount (k : PureFlatMapKind) (a : Leap.Host.Twin.Arg (PureSite.arcSt
 
 def arcPtrEqImage : ∀ (a : alloc.sync.Arc flat.Image) (b : alloc.sync.Arc flat.Image), BodyImplementation Leap.Host.Twin.sourceCall (alloc.sync.Arc.ptr_eq alloc.alloc.Global a b) :=
   fun a b => BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.arcPtrEqImage (a, b)
+
+def idleMutexNew (v : Leap.Host.Twin.Arg PureSite.idleMutexNew) : BodyImplementation Leap.Host.Twin.sourceCall (std.sync.poison.mutex.Mutex.new v) :=
+  BodyImplementation.read (source := Leap.Host.Twin.sourceCall) PureSite.idleMutexNew v
 
 def pagesNew (k : PageRecordKind) : ∀ (img : alloc.sync.Arc flat.Image) (len : Usize), BodyImplementation Leap.Host.Twin.sourceCall (storage.page_cache.Pages.new k.record img len) :=
   fun img len => BodyImplementation.read (source := Leap.Host.Twin.sourceCall) (PureSite.pagesNew k) (img, len)

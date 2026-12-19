@@ -1,4 +1,6 @@
+import LeapRefinement.Fixpoint
 import Layered.Stateful.EnginePhysFrame
+import Model.ProofParts
 
 /-!
 # Term handles across the evaluator's mutual fixpoint
@@ -10,8 +12,6 @@ range given that every component it calls does. Callbacks run through `Engine::g
 -/
 
 set_option autoImplicit false
-set_option maxRecDepth 20000
-set_option linter.unusedTactic false
 
 open Aeneas Aeneas.Std Result Kernel KernelModel Leap.Refinement.Fixpoint
 open Leap.EndStatement Leap.Refinement.Terms Layered.Terms Layered.Check Layered.Stateful
@@ -83,13 +83,7 @@ theorem under_keeps_phys {α β : Type} [KeepsPhys α] {t : term.Terms}
   · cases Result.ok_injective call
     exact ⟨h2.1, het2, hcore2⟩
 
-theorem phys_bind {α β : Type} [KeepsPhys α] [KeepsPhys β] {t : term.Terms} {a : Result α}
-    {k : α → Result β} {out : β} (call : Aeneas.Std.bind a k = .ok out)
-    (bound : ∀ v, a = .ok v → KeepsPhys.keeps t v)
-    (then_ : ∀ v, KeepsPhys.keeps t v → k v = .ok out → KeepsPhys.keeps t out) :
-    KeepsPhys.keeps t out := by
-  obtain ⟨v, h, h'⟩ := bind_eq_ok call
-  exact then_ v (bound v h) h'
+
 
 /-- `phys_bind` carrying a property `P` every branch of the bound value establishes. -/
 theorem phys_bind_inv {α β : Type} [KeepsPhys α] [KeepsPhys β] {t : term.Terms} {a : Result α}
@@ -145,15 +139,6 @@ def physJoinInvariant (x : Expr) : MetaM (Option Expr) := do
     let g ← withLocalDeclD `_r αw.appArg! fun rr => mkLambdaFVars #[rr] (mkConst ``True)
     mkLambdaFVars #[v] (← mkAppOptM ``Sum.elim #[none, none, some (mkSort .zero), some f, some g, some v])
 
-def physCoreComponents : CoreM (Array Name) := do
-  let some info := PartialFixpoint.eqnInfoExt.find? (← getEnv) ``Kernel.nbe.reduction.Engine.scoped_whnf
-    | throwError "missing evaluator block"
-  return info.declNames.map fun orig => `Proof.Core ++ orig.replacePrefix `Kernel.nbe.Engine .anonymous
-
-def physProjection (i count : Nat) (frames : Expr) : Expr :=
-  let tail := (List.range i).foldl (fun p _ => mkProj ``And 1 p) frames
-  if i + 1 = count then tail else mkProj ``And 0 tail
-
 /-- The frame for a component, instantiated at its getter or at the function in the
 admissibility motive. The getter selects the handle premises in both places. -/
 def corePhysFrameType (getter : Name) (fn : Expr) : MetaM Expr := do
@@ -174,65 +159,258 @@ elab "core_phys_type " n:ident : command => liftTermElabM do
       hints := .regular 0
       safety := .safe })
 
-open Lean.Order in
-def mkPhysAdm (getter : Name) : TermElabM Expr := do
-  let fnType ← withLocalDeclD `fs (mkConst ``Proof.Core.Functions) fun fs =>
-    inferType (mkApp (mkConst getter) fs)
-  withLocalDeclD `f fnType fun f => do
-    let frame ← corePhysFrameType getter f
-    let pred ← mkLambdaFVars #[f] frame
-    let lift := mkApp (mkConst (getter ++ `admissible)) pred
-    let admTy ← inferType lift
-    let proof ← Term.elabTermEnsuringType (← `(by admissible_call_eq_ok)) admTy.bindingDomain!
-    Term.synthesizeSyntheticMVarsNoPostponing
-    let proof ← instantiateMVars proof
-    pure (mkApp lift proof)
-
--- one elaboration checks the admissibility of every component of the evaluator block
-set_option maxHeartbeats 6000000 in
 run_cmd do
+  let names ← liftCoreM Layered.Check.EvaluatorFrame.evaluatorComponents
   liftTermElabM do
-    let names ← physCoreComponents
-    let proofs ← names.toList.mapM fun getter => mkPhysAdm getter
-    let mut some proof := proofs.getLast? | throwError "empty evaluator block"
-    for next in proofs.dropLast.reverse do
-      let p ← inferType next
-      let q ← inferType proof
-      proof ← mkAppOptM ``Lean.Order.admissible_and
-        #[p.getArg! 0, p.getArg! 1, p.getArg! 2, q.getArg! 2, next, proof]
-    let type ← inferType proof
-    let predicate := type.getArg! 2
-    addDecl (.defnDecl {
-      «name» := `CorePhysFrames
-      levelParams := []
-      type := ← inferType predicate
-      value := predicate
-      hints := .regular 0
-      safety := .safe })
-    let lvls : List Level := [Level.one]
-    let checked := mkApp3 (mkConst ``Lean.Order.admissible lvls) (type.getArg! 0) (type.getArg! 1)
-      (mkConst `CorePhysFrames)
-    addDecl (.thmDecl {
-      «name» := `CorePhysFrames.admissible
-      levelParams := []
-      type := checked
-      value := proof })
+    EvaluatorFrame.declareFrames `CorePhysFrames names corePhysFrameType EvaluatorFrame.contextualAdm
 
 /-- The phys frame of a call inside the evaluator block: the component's frame from `frames`, or a
 helper's proved frame. -/
-def physCoreFrameOf (core : Array Name) (frames : Expr) (fn : Expr) (args : Array Expr) (t : Expr) :
+def physCoreFrameOf (frames : Expr) (fn : Expr) (args : Array Expr) (t : Expr) :
     MetaM (Option (Expr × Array Expr)) := do
   if let some n := fn.constName? then
-    if let some i := core.idxOf? n then
-      return some (physProjection i core.size frames, #[t] ++ args.extract 1 args.size)
+    if (`Proof.Core).isPrefixOf n then
+      return some (← EvaluatorFrame.getterFrame n frames, #[t] ++ args.extract 1 args.size)
   physFrameOf none none fn args t
+
+/-- Where a goal deferred to a later part of a step theorem resumes. -/
+private inductive CorePhysStage where
+  /-- the walk of the body, with `fuel` steps left -/
+  | walk (fuel : Nat)
+  /-- recording the facts of a returned case from the `done`-th call of its recording order on; the
+  hypotheses at the positions `skip` are no calls of the case, and `callbacks` tells a case of the
+  body from one of a callback -/
+  | facts (callbacks : Bool) (skip : List Nat) (done : Nat)
+  /-- closing a carrier obligation from step `step` of `closePhysCore` on -/
+  | close (callbacks : Bool) (step : Nat)
+  /-- closing one piece of a carrier obligation from the alternative `alt` of `closePhysLeaf` on -/
+  | leaf (alt : Nat)
+
+/-- The goal `P` of a later part, marked with the stage it resumes at. -/
+private def CorePhysStaged (stage : CorePhysStage) (P : Prop) : Prop :=
+  Function.const CorePhysStage P stage
+
+/-- The marked goal of a stage. -/
+private def CorePhysStage.mark (stage : CorePhysStage) (P : Expr) : Expr :=
+  let s := match stage with
+    | .walk fuel => mkApp (mkConst ``CorePhysStage.walk) (toExpr fuel)
+    | .facts callbacks skip done =>
+      mkApp3 (mkConst ``CorePhysStage.facts) (toExpr callbacks) (toExpr skip) (toExpr done)
+    | .close callbacks step =>
+      mkApp2 (mkConst ``CorePhysStage.close) (toExpr callbacks) (toExpr step)
+    | .leaf alt => mkApp (mkConst ``CorePhysStage.leaf) (toExpr alt)
+  mkApp2 (mkConst ``CorePhysStaged) s P
+
+/-- The stage and goal of a marked goal. -/
+private def CorePhysStage.ofMarked (e : Expr) : MetaM (CorePhysStage × Expr) := do
+  let e := e.consumeMData
+  unless e.isAppOfArity ``CorePhysStaged 2 do throwError "expected a marked goal: {e}"
+  let s := e.appFn!.appArg!
+  let nat (e : Expr) : MetaM Nat := do
+    let some n := e.nat? | throwError "expected a number: {e}"
+    return n
+  let bool (e : Expr) : Bool := e.isConstOf ``Bool.true
+  let args := s.getAppArgs
+  let stage ← match s.getAppFn.constName? with
+    | some ``CorePhysStage.walk => pure (.walk (← nat args[0]!))
+    | some ``CorePhysStage.facts =>
+      let some (_, skip) := args[1]!.listLit? | throwError "expected positions: {args[1]!}"
+      pure (.facts (bool args[0]!) (← skip.mapM nat) (← nat args[2]!))
+    | some ``CorePhysStage.close => pure (.close (bool args[0]!) (← nat args[1]!))
+    | some ``CorePhysStage.leaf => pure (.leaf (← nat args[0]!))
+    | _ => throwError "expected a stage: {s}"
+  return (stage, e.appArg!)
+
+/-- Defer the main goal, generalized over its local context and marked with the stage it resumes
+at, to the next part. -/
+def deferCoreGoal (parts : Model.ProofParts.ProofParts) (stage : CorePhysStage) : TacticM Unit := do
+  let g ← getMainGoal
+  let g ← g.replaceTargetDefEq (stage.mark (← instantiateMVars (← g.getType)))
+  parts.defer #[] g
+  replaceMainGoal []
+
+/-- The hypothesis naming the returned call of a case: `call` in a case of the body, `callback` in
+one of a callback. -/
+def physCaseCall (callbacks : Bool) : Ident :=
+  mkIdent (if callbacks then `call else `callback)
+
+/-- The alternatives of `phys_close_leaf`, in its order; the last also closes the equations of a
+rebuilt closure's fixed fields by `rfl`. -/
+def physLeafAlternatives : TacticM (Array Syntax) := do
+  return #[
+    ← `(tactic| assumption),
+    ← `(tactic| exact True.intro),
+    ← `(tactic| rfl),
+    ← `(tactic| exact ⟨_, by assumption⟩),
+    ← `(tactic| with_reducible solve_by_elim (maxDepth := 3)),
+    ← `(tactic| with_reducible solve_by_elim (maxDepth := 5) [VecTermsIn.update,
+      StoreTermsIn.vecTermsIn, StoreTermsIn.localsIn]),
+    ← `(tactic| (split <;> simp only [implies_true, forall_const, true_and, and_true,
+      KeepsPhys.keeps] <;> done)),
+    ← `(tactic| (dsimp only; with_reducible solve_by_elim (maxDepth := 6)
+      [vecTermsIn_index_mut_update, locals_push_in, StoreTermsIn.vecTermsIn,
+        StoreTermsIn.localsIn])),
+    ← `(tactic| with_reducible solve_by_elim (maxDepth := 6) [And.left, And.right, Eq.symm,
+      SliceIn.mem]),
+    ← `(tactic| phys_bufIn),
+    ← `(tactic| phys_arith),
+    ← `(tactic| (intro c hc; rcases c with ⟨_, _, _, _⟩; dsimp only at hc ⊢; first | exact hc |
+      (casesm* _ ∧ _; repeat' first | assumption | rfl | apply And.intro)))]
+
+/-- A proof of `target` by a hypothesis that concludes it, possibly as a conjunct and after premises
+that are hypotheses themselves. -/
+partial def physLeafForward (target : Expr) : MetaM (Option Expr) := do
+  let hyps := (← getLCtx).foldl (init := #[]) fun hs ld =>
+    if ld.isImplementationDetail then hs else hs.push ld
+  let rec close (fuel : Nat) (ty pf : Expr) : MetaM (Option Expr) := do
+    if fuel == 0 then return none
+    let ty := ty.consumeMData
+    if ty.isAppOfArity ``And 2 then
+      if let some p ← close (fuel - 1) ty.appFn!.appArg! (mkProj ``And 0 pf) then return some p
+      return ← close (fuel - 1) ty.appArg! (mkProj ``And 1 pf)
+    if ty.isArrow then
+      let some h ← hyps.findM? (fun ld => withReducible (isDefEq ld.type ty.bindingDomain!))
+        | return none
+      return ← close (fuel - 1) ty.bindingBody! (mkApp pf h.toExpr)
+    if ← withReducible (isDefEq ty target) then return some pf
+    return none
+  for ld in hyps do
+    unless ← isProp ld.type do continue
+    if let some pf ← close 8 (← instantiateMVars ld.type) ld.toExpr then return some pf
+  return none
+
+/-- Close a goal by `physLeafForward`, also after rewriting it with one of the branch equations. -/
+def physLeafByFacts : TacticM Unit := withMainContext do
+  let g ← getMainGoal
+  let target ← instantiateMVars (← g.getType)
+  if let some pf ← physLeafForward target then
+    closeMainGoal `phys_leaf_facts pf
+    return
+  for ld in ← getLCtx do
+    if ld.isImplementationDetail then continue
+    let some (_, lhs, rhs) := (← instantiateMVars ld.type).eq? | continue
+    if rhs.isAppOf ``Result.ok || lhs.isFVar then continue
+    let saved ← saveState
+    try
+      let r ← g.rewrite target ld.toExpr
+      let g' ← g.replaceTargetEq r.eNew r.eqProof
+      if let some pf ← g'.withContext (physLeafForward r.eNew) then
+        g'.assign pf
+        replaceMainGoal []
+        return
+      saved.restore
+    catch _ => saved.restore
+  throwError "no hypothesis concludes the goal"
+
+/-- The order in which `closePhysLeaf` tries the alternatives of `phys_close_leaf` on `target`:
+a closure rebuilder or a slot vector update is closed by an alternative after long failing
+searches, so it is tried first. -/
+def physLeafOrder (target : Expr) : Array Nat :=
+  let target := target.consumeMData
+  let slots := target.isForall && target.bindingBody!.isForall &&
+    target.bindingBody!.bindingDomain!.isConstOf ``Kernel.nbe.Slot
+  let rebuilder := target.isForall && match target.bindingDomain!.constName? with
+    | some (.str _ s) => s.startsWith "closure"
+    | _ => false
+  let all := (List.range 12).toArray
+  if slots then #[7] ++ all.filter (· != 7)
+  else if rebuilder then #[11] ++ all.filter (· != 11)
+  else all
+
+/-- Close one piece of a carrier obligation by a hypothesis that concludes it, or by
+`phys_close_leaf`, from the `alt`-th alternative of `physLeafOrder` on, each alternative a step of
+the part. -/
+def closePhysLeaf (parts : Model.ProofParts.ProofParts) (alt : Nat) : TacticM Unit := do
+  if alt == 0 then
+    let saved ← saveState
+    try
+      physLeafByFacts
+      return
+    catch _ => saved.restore
+  let alts ← physLeafAlternatives
+  let order := physLeafOrder (← instantiateMVars (← getMainTarget))
+  for i in [alt:order.size] do
+    unless ← parts.takeStep do
+      deferCoreGoal parts (.leaf i)
+      return
+    let saved ← saveState
+    try
+      evalTactic alts[order[i]!]!
+      return
+    catch _ => saved.restore
+  let shown ← withMainContext do ppGoal (← getMainGoal)
+  let decl ← Term.getDeclName?
+  throwError "[{decl}] phys goal not closed:\n{shown}"
+
+/-- The steps of `phys_close` on a returned case: its alternatives before the last, then the steps
+of its last alternative, which leave the pieces of the obligation to `phys_close_leaf`. -/
+def physCloseSteps : TacticM (Array Syntax) := do
+  return #[
+    ← `(tactic| first
+      | (intro f hf
+         first
+         | exact failure_str_fact _ hf
+         | exact failure_string_fact _ hf
+         | (apply failure_error_fact _ hf; phys_close_core)
+         | (apply failure_same_fact _ hf; phys_close_core))
+      | phys_direct
+      | assumption
+      | phys_bool_absurd
+      | phys_arith
+      | phys_bufIn
+      | with_reducible rfl),
+    ← `(tactic| phys_clear_calls),
+    ← `(tactic| try phys_subst_small),
+    ← `(tactic| try phys_split_pairs),
+    ← `(tactic| phys_unfold_rel),
+    ← `(tactic| try casesm* _ ∧ _, ∃ _, _),
+    ← `(tactic| try phys_subst_small),
+    ← `(tactic| try phys_subst_fields),
+    ← `(tactic| try casesm* _ ∧ _, ∃ _, _),
+    ← `(tactic| repeat' first | assumption | rfl | apply And.intro)]
+
+/-- Close a carrier obligation from the facts recorded about the calls of its case, from step
+`step` on: step 0 exposes the returned value of a case (`callbacks` tells a case of the body from
+one of a callback), the step `i + 1` runs the `i`-th of `physCloseSteps`, each a step of the part,
+and the pieces they leave are closed one by one. An obligation that is no returned value starts at
+step 1. -/
+def closePhysCore (parts : Model.ProofParts.ProofParts) (callbacks : Bool) (step : Nat) :
+    TacticM Unit := do
+  let steps ← physCloseSteps
+  let start ← saveState
+  for i in [step:steps.size + 1] do
+    if (← getGoals).isEmpty then return
+    if i == 0 then
+      exposePhysReturn (physCaseCall callbacks)
+      physApplyBackFrames
+      continue
+    unless ← parts.takeStep do
+      deferCoreGoal parts (.close callbacks i)
+      return
+    let saved ← saveState
+    try evalTactic steps[i - 1]!
+    catch _ =>
+      -- the first step fails over to the others; a later one fails `phys_close`
+      saved.restore
+      if i != 1 then
+        start.restore
+        let residue ← physResidue (← getMainGoal)
+        let decl ← Term.getDeclName?
+        throwError "[{decl}] phys goal not closed:{residue}"
+      continue
+    if i == 1 then return
+  for g in ← getGoals do
+    setGoals [g]
+    closePhysLeaf parts 0
+  setGoals []
 
 mutual
 
-/-- Record what the frames of the body's returned calls conclude, including callbacks. -/
-partial def physCoreFacts (frames : Expr) (callbacks : Bool) (t ht : Expr) (skip : Array FVarId) :
-    TacticM Unit := do
-  let core ← physCoreComponents
+/-- Record what the frames of the body's returned calls conclude, including callbacks, from the
+`done`-th call of the recording order on, each call a step of the part; `false` when the goal is
+deferred. -/
+partial def physCoreFacts (parts : Model.ProofParts.ProofParts) (frames : Expr) (callbacks : Bool)
+    (t ht : Expr) (skip : Array FVarId) (done : Nat) : TacticM Bool := do
   let hyps ← withMainContext do return (← getLCtx).getFVarIds
   let step : FVarId → TacticM Unit := fun h => do
     let info ← withMainContext do
@@ -244,11 +422,13 @@ partial def physCoreFacts (frames : Expr) (callbacks : Bool) (t ht : Expr) (skip
     let some (lhs, rhs) := info | return
     let head := lhs.getAppFn.constName?.getD .anonymous
     if callbacks && (head == ``nbe.Engine.guarded || head == ``nbe.Engine.under) then
-      physCallback frames (head == ``nbe.Engine.under) h t ht skip
+      physCallback parts frames (head == ``nbe.Engine.under) h ht
       return
-    let frame ← withMainContext do physCoreFrameOf core frames lhs.getAppFn lhs.getAppArgs t
+    let frame ← withMainContext do physCoreFrameOf frames lhs.getAppFn lhs.getAppArgs t
     if let some (frame, args) := frame then
-      physAssertFact (mkApp3 (mkAppN frame args) rhs.appArg! (.fvar h) ht)
+      -- each premise of the frame is an obligation of its own
+      physRecordFact (mkApp3 (mkAppN frame args) rhs.appArg! (.fvar h) ht) fun _ =>
+        closePhysCore parts callbacks 1
     -- a fact lemma adds what the frame does not say: for a call without a frame, or one whose
     -- frame leaves out a handle range it returns
     if frame.isNone || physFactWithFrameHeads.contains head then
@@ -256,7 +436,11 @@ partial def physCoreFacts (frames : Expr) (callbacks : Bool) (t ht : Expr) (skip
   -- a call's frame may need what a call listed after it in the context concludes (a case split
   -- moves the facts it depends on to the end), so the calls are taken in dependency order: after
   -- each call whose returned variables occur in its arguments
-  let pending := hyps.filter (!skip.contains ·)
+  let pending ← withMainContext do
+    hyps.filterM fun h => do
+      if skip.contains h then return false
+      let some (_, lhs, rhs) := (← h.getDecl).type.eq? | return false
+      return rhs.isAppOf ``Result.ok && !lhs.isAppOf ``Result.ok && !lhs.isAppOf ``Aeneas.Std.bind
   let edges ← withMainContext do
     -- Tuple destructuring can introduce fresh names related to a call's result by an
     -- equation. A later call can depend on one of those names instead of the result itself.
@@ -277,25 +461,32 @@ partial def physCoreFacts (frames : Expr) (callbacks : Bool) (t ht : Expr) (skip
       let mut defs := (collectFVars {} rhs).fvarIds
       let mut i := 0
       while i < defs.size do
-        for (tuple, parts) in aliases do
+        for (tuple, fields) in aliases do
           if tuple == defs[i]! then
-            defs := defs ++ parts.filter (!defs.contains ·)
+            defs := defs ++ fields.filter (!defs.contains ·)
         i := i + 1
       return (h, (collectFVars {} lhs).fvarIds, defs)
-  let mut done : Array FVarId := #[]
+  let mut order : Array FVarId := #[]
   let mut rest := edges
   while !rest.isEmpty do
     let ready := rest.filter fun (h, uses, _) =>
       !(rest.any fun (h', _, defs) => h' != h && uses.any defs.contains)
     let next := if ready.isEmpty then #[rest[0]!] else ready
-    for (h, _, _) in next do
-      step h
-      done := done.push h
-    rest := rest.filter fun (h, _, _) => !done.contains h
+    order := order ++ next.map (·.1)
+    rest := rest.filter fun (h, _, _) => !order.contains h
+  for i in [done:order.size] do
+    unless ← parts.takeStep do
+      let positions ← withMainContext do
+        let ids := (← getLCtx).getFVarIds
+        return (List.range ids.size).filter fun j => skip.contains ids[j]!
+      deferCoreGoal parts (.facts callbacks positions i)
+      return false
+    step order[i]!
+  return true
 
 /-- A callback's result keeps the carriers: unwind its body and close it from its calls' frames. -/
-partial def physCallback (frames : Expr) (under : Bool) (h : FVarId) (t ht : Expr) (_skip : Array FVarId) :
-    TacticM Unit := do
+partial def physCallback (parts : Model.ProofParts.ProofParts) (frames : Expr) (under : Bool)
+    (h : FVarId) (ht : Expr) : TacticM Unit := do
   let lem := if under then ``under_keeps_phys else ``guarded_keeps_phys
   let proof ← withMainContext do mkAppM lem #[.fvar h, ht]
   let g ← getMainGoal
@@ -311,7 +502,7 @@ partial def physCallback (frames : Expr) (under : Bool) (h : FVarId) (t ht : Exp
   setGoals [keep]
   -- the callback's own steps are new; the enclosing body's steps are not its business
   let outer ← keep.withContext do return (← getLCtx).getFVarIds
-  let callback := mkIdent `callback
+  let callback := physCaseCall false
   if under then
     evalTactic (← `(tactic| intro input x output hin $callback:ident))
   else
@@ -321,26 +512,15 @@ partial def physCallback (frames : Expr) (under : Bool) (h : FVarId) (t ht : Exp
   let goals ← getGoals
   for goal in goals do
     setGoals [goal]
-    finishPhysCore callback frames false outer
+    finishPhysCore parts frames false outer 0
   setGoals [newGoal]
 
-/-- Close one returned case of a component body. -/
-partial def finishPhysCore (call : Ident) (frames : Expr) (callbacks : Bool) (skip : Array FVarId := #[]) :
-    TacticM Unit := do
-  let impossible ← withMainContext do
-    for ld in ← getLCtx do
-      let some (_, lhs, rhs) := ld.type.eq? | continue
-      if rhs.isAppOf ``Result.ok then
-        if lhs.isAppOf ``Result.fail then
-          let h := mkIdent ld.userName
-          evalTactic (← `(tactic| exact (vis_not_ok $h:ident).elim))
-          return true
-        if lhs.isAppOf ``Result.div then
-          let h := mkIdent ld.userName
-          evalTactic (← `(tactic| exact (div_not_ok $h:ident).elim))
-          return true
-    return false
-  if impossible then return
+/-- Close one returned case, from the `done`-th call of its recording order on. -/
+partial def finishPhysCore (parts : Model.ProofParts.ProofParts) (frames : Expr) (callbacks : Bool)
+    (skip : Array FVarId) (done : Nat) : TacticM Unit := do
+  let call := physCaseCall callbacks
+  if done == 0 then
+    if ← EvaluatorFrame.closeImpossible call then return
   let (t, ht) ← withMainContext do
     let mut found := none
     for ld in ← getLCtx do
@@ -348,24 +528,86 @@ partial def finishPhysCore (call : Ident) (frames : Expr) (callbacks : Bool) (sk
       if ty.isAppOf ``Layered.Stateful.TermsPhysOK then found := some (ty.appArg!, ld.toExpr)
     let some r := found | throwError "no TermsPhysOK hypothesis"
     pure r
-  evalTactic (← `(tactic| phys_split_pairs))
-  physCoreFacts frames callbacks t ht skip
-  evalTactic (← `(tactic| try cases Result.ok_injective $call:ident))
-  physApplyBackFrames
-  let saved ← saveState
-  try evalTactic (← `(tactic| phys_close))
-  catch _ =>
-    saved.restore
-    let residue ← physResidue (← getMainGoal)
-    let decl ← Term.getDeclName?
-    throwError "[{decl}] phys goal not closed:{residue}"
+  if ← physCoreFacts parts frames callbacks t ht skip done then
+    closePhysCore parts callbacks 0
 
 end
 
+/-- The private theorem holding part `i` of the generated theorem `thm`. -/
+def corePartName (env : Environment) (thm : Name) (i : Nat) : Name :=
+  mkPrivateName env (.num (thm ++ `corePart) i)
+
+/-- Add the next part of the generated theorem `thm`. The first part runs `start` on the statement,
+a later one runs `resume` on the first goal the previous part left pending. Goals left at the end of
+the part's step become `continuation` premises of the part; the part without any adds `thm`
+itself. -/
+def elabCorePart (thm : Name) (statement : TermElabM Term)
+    (start resume : Model.ProofParts.ProofParts → TacticM Unit) : TermElabM Unit :=
+  Term.withDeclName thm do
+    let env ← getEnv
+    let mut part := 0
+    while env.contains (corePartName env thm part) do part := part + 1
+    -- every part takes one step: the walk, recording a call's facts or a step of a close
+    let steps ← IO.mkRef 1
+    let parts : Model.ProofParts.ProofParts := ⟨some steps, ← IO.mkRef #[]⟩
+    let prove (tac : TacticM Unit) (target : Expr) : TermElabM Expr := do
+      let proof ← mkFreshExprSyntheticOpaqueMVar target
+      let open_ ← Tactic.run proof.mvarId! (Tactic.withoutRecover tac)
+      Term.synthesizeSyntheticMVarsNoPostponing
+      unless open_.isEmpty do throwError "{thm}: a proof part left {open_.length} goals open"
+      instantiateMVars proof
+    let (target, proof) ← if part == 0 then do
+        let target ← instantiateMVars (← Term.elabType (← statement))
+        Term.synthesizeSyntheticMVarsNoPostponing
+        let target ← instantiateMVars target
+        pure (target, ← prove (start parts) target)
+      else do
+        let prev := corePartName env thm (part - 1)
+        let mut ty := (← getConstInfo prev).type
+        let mut body := mkConst prev
+        while ty.isForall && ty.bindingName! == `continuation do
+          let premise := ty.bindingDomain!
+          let arg ← if (← steps.get) == 0 then do
+              let hole := mkFVar (← mkFreshFVarId)
+              parts.deferred.modify (·.push (hole, premise))
+              pure hole
+            else prove (do
+                let mut g ← getMainGoal
+                while (← g.getType).consumeMData.isForall || (← g.getType).consumeMData.isLet do
+                  g := (← g.intro1P).2
+                replaceMainGoal [g]
+                resume parts) premise
+          body := mkApp body arg
+          ty := ty.bindingBody!
+        pure (ty, body)
+    let deferred ← parts.deferred.get
+    let mut type := target
+    let mut value := proof.abstract (deferred.map Prod.fst)
+    for (_, ty) in deferred.reverse do
+      type := mkForall `continuation .implicit ty type
+      value := mkLambda `continuation .implicit ty value
+    if type.hasMVar || value.hasMVar then throwError "{thm}: open metavariables in a proof part"
+    addDecl (.thmDecl {
+      «name» := if deferred.isEmpty then thm else corePartName env thm part
+      levelParams := [], type, value })
+
+/-- Elaborate the parts of the generated theorem `thm`, each by its own command `part`, until the
+theorem exists. A part that fails reports its error and ends the sequence. -/
+def elabCoreParts (thm : Name) (part : Syntax) : CommandElabM Unit := do
+  let mut i := 0
+  while !(← getEnv).contains thm do
+    elabCommand part
+    if !(← getEnv).contains thm && !(← getEnv).contains (corePartName (← getEnv) thm i) then return
+    i := i + 1
+
 /-- Walk a component body: a bound branch first shows its value keeps the carriers, then the rest
-continues from that fact. -/
-partial def runCorePhys (call : Ident) (frames : Expr) (fuel : Nat) : TacticM Unit := do
+continues from that fact. Each walk step is a step of the part. -/
+partial def runCorePhys (parts : Model.ProofParts.ProofParts) (call : Ident) (frames : Expr)
+    (fuel : Nat) : TacticM Unit := do
   if fuel == 0 then throwError "phys frame proof did not terminate"
+  unless ← parts.takeStep do
+    deferCoreGoal parts (.walk fuel)
+    return
   let next ← withMainContext do
     let decl ← getLocalDeclFromUserName call.getId
     let some (_, lhs, rhs) := (← instantiateMVars decl.type).eq? | return false
@@ -416,7 +658,7 @@ partial def runCorePhys (call : Ident) (frames : Expr) (fuel : Nat) : TacticM Un
     | [left, right] =>
       setGoals [left]
       evalTactic (← `(tactic| clear $call:ident; intro boundValue $call:ident))
-      runCorePhys call frames (fuel - 1)
+      runCorePhys parts call frames (fuel - 1)
       let leftGoals ← getGoals
       setGoals [right]
       let frame := mkIdent (← mkFreshUserName `joinedFrame)
@@ -434,86 +676,84 @@ partial def runCorePhys (call : Ident) (frames : Expr) (fuel : Nat) : TacticM Un
         evalTactic (← `(tactic| clear $call:ident; intro boundValue $frame:ident $call:ident))
       evalTactic (← `(tactic| try simp only [keeps_pair, keeps_inl, keeps_inr] at $frame:ident))
       evalTactic (← `(tactic| try casesm* KeepsPhys.keeps _ _ ∧ _))
-      runCorePhys call frames (fuel - 1)
+      runCorePhys parts call frames (fuel - 1)
       setGoals (leftGoals ++ (← getGoals))
     | _ => throwError "unexpected number of phys obligations"
   else
-    let reduced ← try
-      withMainContext do
-        let ty := (← getLocalDeclFromUserName call.getId).type
-        let some (_, lhs, _) := ty.eq? | throwError "expected returned-call equation"
-        if lhs.isAppOf ``ite || lhs.isAppOf ``dite then
-          let proposition ← Term.exprToSyntax (lhs.getArg! 1)
-          let test := mkIdent (← mkFreshUserName `branch)
-          evalTactic (← `(tactic| by_cases $test:ident : $proposition))
-          let [yes, no] ← getGoals | throwError "expected two branches"
-          setGoals [yes]
-          if lhs.isAppOf ``ite then
-            evalTactic (← `(tactic| rw [ite_eq_left $test:ident] at $call:ident))
-          else
-            evalTactic (← `(tactic| rw [dif_pos $test:ident] at $call:ident))
-          let positive ← getGoals
-          setGoals [no]
-          if lhs.isAppOf ``ite then
-            evalTactic (← `(tactic| rw [ite_eq_right $test:ident] at $call:ident))
-          else
-            evalTactic (← `(tactic| rw [dif_neg $test:ident] at $call:ident))
-          setGoals (positive ++ (← getGoals))
-        else
-          evalTactic (← `(tactic| unwind_step $call:ident))
-      pure true
-    catch _ => pure false
+    let reduced ← advanceCarrier call
     if reduced then
       let goals ← getGoals
       let mut remaining := #[]
       for goal in goals do
         setGoals [goal]
-        runCorePhys call frames (fuel - 1)
+        runCorePhys parts call frames (fuel - 1)
         remaining := remaining ++ (← getGoals).toArray
       setGoals remaining.toList
-    else
-      finishPhysCore call frames true
+    else finishPhysCore parts frames true #[] 0
 
-elab "core_phys_close " call:ident " from " frames:ident : tactic => do
-  let framesE ← withMainContext do return (← getLocalDeclFromUserName frames.getId).toExpr
-  evalTactic (← `(tactic| core_opaque expose_tuple_aliases))
-  -- the walk itself runs with the core block's aliases kept opaque
-  -- and with the helpers that have a frame kept as calls, so that their frames apply
+/-- Run `x` with the core block's aliases kept opaque and with the helpers that have a frame kept
+as calls, so that their frames apply. -/
+def withCorePhysUnfold {α : Type} (x : TacticM α) : TacticM α :=
   withCanUnfoldPred (fun cfg info => do
     if (`Proof.Core).isPrefixOf info.name && info.name != ``Proof.Core.Functions then
       return false
     if (← getEnv).contains (info.name ++ `phys_kept) then return false
-    canUnfoldDefault cfg info) (runCorePhys call framesE 500)
+    canUnfoldDefault cfg info) x
 
--- the generated names extend the extracted closures' names, which repeat `closure`
-set_option linter.dupNamespace false in
+/-- Continue a goal deferred by an earlier part at the stage it is marked with. -/
+def corePhysResume (parts : Model.ProofParts.ProofParts) : TacticM Unit := do
+  let g ← getMainGoal
+  let (stage, target) ← CorePhysStage.ofMarked (← instantiateMVars (← g.getType))
+  let g ← g.replaceTargetDefEq target
+  replaceMainGoal [g]
+  let frames ← g.withContext do return (← getLocalDeclFromUserName `frames).toExpr
+  withCorePhysUnfold do
+    match stage with
+    | .walk fuel => runCorePhys parts (physCaseCall true) frames fuel
+    | .facts callbacks skip done =>
+      let ids ← g.withContext do return (← getLCtx).getFVarIds
+      finishPhysCore parts frames callbacks (skip.toArray.map (ids[·]!)) done
+    | .close callbacks step => closePhysCore parts callbacks step
+    | .leaf alt => closePhysLeaf parts alt
+
+/-- The next part of `C.phys_step`: the first part unfolds the body and starts the walk, a later
+one continues the first goal the previous part left pending. -/
+elab "phys_core_part " n:ident : command => liftTermElabM do
+  let component := n.getId
+  let frame := mkIdent (component ++ `phys_frame)
+  let body := mkIdent (component ++ `body)
+  let eqBody := mkIdent (component ++ `eq_body)
+  let fs := mkIdent `fs
+  let frames := mkIdent `frames
+  let call := mkIdent `call
+  elabCorePart (component ++ `phys_step)
+    (`(∀ {$fs : Proof.Core.Functions} ($frames : CorePhysFrames $fs), $frame (Proof.Core.body $fs)))
+    (fun parts => do
+      evalTactic (← `(tactic|
+        (intro $fs $frames
+         unfold $frame
+         intro t
+         intros
+         name_phys_call $call
+         rw [$eqBody:term] at $call:ident
+         core_opaque dsimp only [$body:term] at $call:ident
+         try simp only [scope_backend.PackedNode.binary, scope_backend.PackedNode.unary,
+           scope_backend.PackedNode.impl.kind, core.option.Option.as_mut, core.option.Option.as_ref,
+           core.option.Option.take] at $call:ident
+         core_opaque expose_tuple_aliases)))
+      let frames ← withMainContext do return (← getLocalDeclFromUserName `frames).toExpr
+      withCorePhysUnfold (runCorePhys parts call frames 500))
+    corePhysResume
+
 elab "phys_core_steps " ns:ident* : command => do
   for n in ns do
-    let component := n.getId
-    let getter := mkIdent component
+    let getter := mkIdent n.getId
     elabCommand (← `(command| core_phys_type $getter))
-    let body := mkIdent (component ++ `body)
-    let eqBody := mkIdent (component ++ `eq_body)
-    let frame := mkIdent (component ++ `phys_frame)
-    let step := mkIdent (component ++ `phys_step)
-    let cpf := mkIdent `CorePhysFrames
-    elabWithHeartbeats 15000000 (← `(command|
-      theorem $step:ident {fs : Proof.Core.Functions} (frames : $cpf:ident fs) :
-          $frame (Proof.Core.body fs) := by
-        unfold $frame
-        intro t
-        intros
-        name_phys_call call
-        rw [$eqBody:term] at call
-        core_opaque dsimp only [$body:term] at call
-        try simp only [scope_backend.PackedNode.binary, scope_backend.PackedNode.unary,
-          scope_backend.PackedNode.impl.kind, core.option.Option.as_mut, core.option.Option.as_ref,
-          core.option.Option.take] at call
-        core_phys_close call from frames))
+    elabCoreParts (n.getId ++ `phys_step) (← `(command| phys_core_part $getter))
 
 /-- Elaborate the step theorems of the `i`-th of `n` slices of the evaluator block. -/
 elab "phys_core_slice " i:num n:num : command => do
-  let comps ← liftCoreM physCoreComponents
+  let comps ← liftCoreM Layered.Check.EvaluatorFrame.evaluatorComponents
   let k := (comps.size + n.getNat - 1) / n.getNat
   for c in comps.extract (i.getNat * k) ((i.getNat + 1) * k) do
     let id := mkIdent c

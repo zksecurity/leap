@@ -1,4 +1,5 @@
 import Layered.Check.Query
+import Layered.Check.NativeMatches
 
 /-!
 # Reclosing Opened Queries (`check.rs:266-302`)
@@ -14,6 +15,7 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Result Kernel KernelModel Leap.EndStatement Leap.Refinement.Fixpoint
 open Leap.Refinement.Terms Layered.Terms
+open Leap.SessionTheory (ctxEquiv_refl)
 
 namespace Layered.Check
 
@@ -66,7 +68,6 @@ theorem bindRaw_reclosed (lam : Bool) {nodes : Nat → Option expr_ast.Node} {rb
       simp only [binderRaw] at h
       cases h with | pi hc hd hb => exact key (by simpa using hc) hd hb
 
-#print axioms bindRaw_reclosed
 
 /-- An opened local's type has a raw denotation. -/
 theorem OpenedBinder.raw {nodes : Nat → Option expr_ast.Node} {args : List RawTerm}
@@ -132,7 +133,6 @@ theorem u32_nodup_length_le {l : List U32} (h : l.Nodup) : l.length ≤ 2 ^ 32 :
   have := Finset.card_le_card hsub
   rwa [List.toFinset_card_of_nodup hm, Finset.card_range, List.length_map] at this
 
-#print axioms opened_varOK
 
 theorem ReclosedBinders.peelLams {nodes : Nat → Option expr_ast.Node} {e body : U32} {ds : List U32}
     (h : ReclosedBinders nodes true e ds body) : peelWrittenLams nodes ds.length e = some (ds, body) := by
@@ -198,118 +198,9 @@ theorem opened_vars_small {nodes : Nat → Option expr_ast.Node} {xs ids : List 
 section
 open Metalean Metalean.Checker.Value CategoryTheory Layered.Nbe Layered.Nbe.Sound
 
-/-- Safely scoped syntax decodes to a raw term without free variables whose loose bound variables lie
-below the scoping depth. -/
-theorem safeScoped_raw {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as} {B : BindingTable E pre}
-    {A : CapturedArenas} {ps : List U32} {d : Nat} {e : U32} (hs : SafeScopedExpr B A ps d e) :
-    ∀ {r : RawTerm}, RawTermDenotes A.nodes e r → (∀ i, ¬ FreeIn i r) ∧ r.maxBound ≤ d := by
-  induction hs with
-  | bound hc hlt =>
-    intro r hr
-    cases hr with
-    | bound hc' => rw [hc] at hc'; cases hc'; exact ⟨fun _ h => h, by simp only [RawTerm.maxBound]; omega⟩
-    | _ => simp_all
-  | sort hc _ =>
-    intro r hr
-    cases hr with
-    | sort _ => exact ⟨fun _ h => h, Nat.zero_le _⟩
-    | _ => simp_all
-  | const hc _ _ =>
-    intro r hr
-    cases hr with
-    | const _ => exact ⟨fun _ h => h, Nat.zero_le _⟩
-    | _ => simp_all
-  | app hc _ _ ihf iha =>
-    intro r hr
-    cases hr with
-    | app hc' hf ha =>
-      rw [hc] at hc'; cases hc'
-      obtain ⟨f1, f2⟩ := ihf hf
-      obtain ⟨a1, a2⟩ := iha ha
-      exact ⟨fun i h => h.elim (f1 i) (a1 i), by simp only [RawTerm.maxBound]; omega⟩
-    | _ => simp_all
-  | lam hc _ _ iht ihb =>
-    intro r hr
-    cases hr with
-    | lam hc' ht hb =>
-      rw [hc] at hc'; cases hc'
-      obtain ⟨t1, t2⟩ := iht ht
-      obtain ⟨b1, b2⟩ := ihb hb
-      exact ⟨fun i h => h.elim (t1 i) (b1 i), by simp only [RawTerm.maxBound]; omega⟩
-    | _ => simp_all
-  | pi hc _ _ iht ihb =>
-    intro r hr
-    cases hr with
-    | pi hc' ht hb =>
-      rw [hc] at hc'; cases hc'
-      obtain ⟨t1, t2⟩ := iht ht
-      obtain ⟨b1, b2⟩ := ihb hb
-      exact ⟨fun i h => h.elim (t1 i) (b1 i), by simp only [RawTerm.maxBound]; omega⟩
-    | _ => simp_all
-  | letE hc _ _ _ iht ihv ihb =>
-    intro r hr
-    cases hr with
-    | letE hc' ht hv hb =>
-      rw [hc] at hc'; cases hc'
-      obtain ⟨t1, t2⟩ := iht ht
-      obtain ⟨v1, v2⟩ := ihv hv
-      obtain ⟨b1, b2⟩ := ihb hb
-      exact ⟨fun i h => h.elim (t1 i) (fun h => h.elim (v1 i) (b1 i)), by simp only [RawTerm.maxBound]; omega⟩
-    | _ => simp_all
-  | proj hc _ _ ihs =>
-    intro r hr
-    cases hr with
-    | proj hc' hs =>
-      rw [hc] at hc'; cases hc'
-      obtain ⟨s1, s2⟩ := ihs hs
-      exact ⟨fun i h => s1 i h, by simpa only [RawTerm.maxBound] using s2⟩
-    | _ => simp_all
-  | natLit hc _ _ =>
-    intro r hr
-    cases hr with
-    | natLit _ => exact ⟨fun _ h => h, Nat.zero_le _⟩
-    | _ => simp_all
-  | strLit hc _ =>
-    intro r hr
-    cases hr with
-    | strLit _ => exact ⟨fun _ h => h, Nat.zero_le _⟩
-    | _ => simp_all
-
-/-- The body under peeled written binders of safely scoped syntax is safely scoped under them. -/
-theorem safeScoped_peel {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as} {B : BindingTable E pre}
-    {A : CapturedArenas} {ps : List U32} :
-    ∀ (n : Nat) {d : Nat} {e body : U32} {bs : List (U32 ⊕ (U32 × U32))},
-      SafeScopedExpr B A ps d e → peelWrittenBinders A.nodes n e = some (bs, body) →
-      SafeScopedExpr B A ps (d + n) body
-  | 0, d, e, body, bs, hs, h => by
-    simp only [peelWrittenBinders, Option.some.injEq, Prod.mk.injEq] at h
-    obtain ⟨-, rfl⟩ := h
-    simpa using hs
-  | n + 1, d, e, body, bs, hs, h => by
-    unfold peelWrittenBinders at h
-    cases hs with
-    | lam hc _ hb =>
-      rw [hc] at h
-      obtain ⟨q, hq, hq'⟩ := Option.map_eq_some_iff.mp h
-      obtain ⟨-, rfl⟩ : _ ∧ q.2 = body := by simpa using hq'
-      have := safeScoped_peel n hb (bs := q.1) (by simpa using hq)
-      rwa [show d + 1 + n = d + (n + 1) by omega] at this
-    | letE hc _ _ hb =>
-      rw [hc] at h
-      obtain ⟨q, hq, hq'⟩ := Option.map_eq_some_iff.mp h
-      obtain ⟨-, rfl⟩ : _ ∧ q.2 = body := by simpa using hq'
-      have := safeScoped_peel n hb (bs := q.1) (by simpa using hq)
-      rwa [show d + 1 + n = d + (n + 1) by omega] at this
-    | bound hc _ | sort hc _ | const hc _ _ | app hc _ _ | pi hc _ _ | proj hc _ _ | natLit hc _ _
-    | strLit hc _ =>
-      rw [hc] at h
-      cases h
-
-#print axioms safeScoped_peel
-
 /-- Closing the opened locals `ids` back over a term read under them gives the same reading in the
 source telescope with no free variables. -/
-theorem exprDenotes_reclose {L : LogicalWorld} {n m : Nat} {Ξ : LocalTele L.ζ L.ps.length n m}
+theorem exprDenotes_reclose {L : LogicalWorld} {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length n m}
     {ids : List U32} (hlen : ids.length = n) (hnd : ids.Nodup) {b eCl : U32}
     {b' : Expr L.ζ L.ps.length n} {rb : RawTerm}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ
@@ -334,54 +225,46 @@ theorem exprDenotes_reclose {L : LogicalWorld} {n m : Nat} {Ξ : LocalTele L.ζ 
     rfl
   rwa [hl] at h
 
-#print axioms exprDenotes_reclose
 
-/-- The opening direction of `exprDenotes_reclose`: a written body that denotes `b'` under the
-telescope, with no free variable, denotes the same expression once its binders are opened to the
-free variables `ids`, read through the stack that maps them back to the telescope's variables. The
-opened body has no loose bound variable (closing is not injective otherwise). -/
-theorem exprDenotes_open {L : LogicalWorld} {n m : Nat} {Ξ : LocalTele L.ζ L.ps.length n m}
-    {ids : List U32} (hlen : ids.length = n) (hnd : ids.Nodup) {b eCl : U32}
+/-- Depth-zero specialization of `exprDenotes_openFree_aux`: opening a written term's `n`
+outermost bound variables to distinct free variables `ids` preserves its reading and projection
+telescope validity under the stack mapping `ids` back to the telescope's variables. -/
+theorem exprDenotes_open {L : LogicalWorld} {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length n m}
+    {ids : List U32} (hlen : ids.length = n) (hnd : ids.Nodup) {body opened : U32}
     {b' : Expr L.ζ L.ps.length n} {rb : RawTerm}
-    (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) eCl b')
-    (hpt : ExprProjTeleOK L.E L.B L.nodes eCl b') (hrb : RawTermDenotes L.nodes b rb) (hcl : rb.maxBound = 0)
-    (heCl : RawTermDenotes L.nodes eCl (closeStack rb ids.reverse 0)) :
+    (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) body b')
+    (hpt : ExprProjTeleOK L.E L.B L.nodes body b')
+    (hrb : RawTermDenotes L.nodes body rb)
+    (hopen : RawTermDenotes L.nodes opened (rb.substBlock (ids.map .free) 0)) :
     ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ
       (fun fv => (extendFreeStack (fun _ => (none : Option (Var 0))) ids.reverse fv).map
-        (fun v => (⟨v.val, by have := v.isLt; have := revLen ids; omega⟩ : Var n))) b b' ∧
-      ExprProjTeleOK L.E L.B L.nodes b b' := by
-  sorry
-
-/-- A term denoted with no free variable in scope (`φ = fun _ => none`) reads as a raw term with no
-free variable. -/
-theorem exprDenotes_none_noFree {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
-    {pre : punitEnv.as ⟶ E.as} {B : BindingTable E pre}
-    {nodes : Nat → Option expr_ast.Node} {levels : Nat → Option level_ast.Univ}
-    {ps : List U32} {hnodup : ps.Nodup} {n m : Nat} {Ξ : LocalTele ζ ps.length n m}
-    {e : U32} {e' : Expr ζ ps.length n}
-    (h : ExprDenotes E K B nodes levels ps hnodup Ξ (fun _ => none) e e') :
-    ∀ {r : RawTerm}, RawTermDenotes nodes e r → ∀ i, ¬ FreeIn i r := by
-  sorry
-
-open Layered.Nbe in
-/-- A term whose raw reading has no loose bound variable avoids every de Bruijn index. -/
-theorem avoids_of_closed {W : Layered.Nbe.World} {nodes : Nat → Option expr_ast.Node}
-    (hnodes : ∀ k : U32, nodes k.val = W.node k) {e : U32} {r : RawTerm}
-    (hden : RawTermDenotes nodes e r) (hcl : r.maxBound = 0) : ∀ i, Avoids W e i := by
-  sorry
+        (fun v => (⟨v.val, by have := v.isLt; have := revLen ids; omega⟩ : Var n))) opened b' ∧
+      ExprProjTeleOK L.E L.B L.nodes opened b' := by
+  have hmb := exprDenotes_maxBound hden hrb
+  obtain ⟨hd, hp⟩ := exprDenotes_openFree_aux (k := 0) (fun _ => none) ids (fun _ _ => rfl) hnd hden hpt
+    0 (by omega) (fun fv => by simp [liftFreeN, liftFreeN_apply]) hrb (by omega) hopen
+  refine ⟨?_, hp⟩
+  have hφ : (fun fv => (liftFreeN 0 (extendFreeStack (fun _ => (none : Option (Var 0))) ids.reverse) fv).map
+      (fun v => (⟨v.val, by have := v.isLt; have := revLen ids; omega⟩ : Var n))) =
+      (fun fv => (extendFreeStack (fun _ => (none : Option (Var 0))) ids.reverse fv).map
+        (fun v => (⟨v.val, by have := v.isLt; have := revLen ids; omega⟩ : Var n))) := by
+    funext fv
+    simp only [liftFreeN_apply, Option.map_map]
+    cases extendFreeStack (fun _ => (none : Option (Var 0))) ids.reverse fv <;> rfl
+  rwa [hφ] at hd
 
 /-- The domains `ds` of reclosed binders read, each in the entries of `Ξ` before it, as the type of
 the corresponding entry of `Ξ`. -/
 inductive DomainsRead (L : LogicalWorld) :
-    List U32 → {k m : Nat} → LocalTele L.ζ L.ps.length k m → Prop
+    List U32 → {k m : Nat} → Leap.EndStatement.LocalContext L.ζ L.ps.length k m → Prop
   | nil : DomainsRead L List.nil .nil
-  | snocVar {ds : List U32} {k m : Nat} {Ξ : LocalTele L.ζ L.ps.length k m} {d : U32}
+  | snocVar {ds : List U32} {k m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k m} {d : U32}
       {A : Expr L.ζ L.ps.length k} :
       DomainsRead L ds Ξ →
       ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) d A →
       ExprProjTeleOK L.E L.B L.nodes d A →
       DomainsRead L (ds ++ [d]) (Ξ.snocVar A)
-  | snocLet {ds : List U32} {k m : Nat} {Ξ : LocalTele L.ζ L.ps.length k m} {d : U32}
+  | snocLet {ds : List U32} {k m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k m} {d : U32}
       {A V : Expr L.ζ L.ps.length k} :
       DomainsRead L ds Ξ →
       ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) d A →
@@ -390,7 +273,7 @@ inductive DomainsRead (L : LogicalWorld) :
 
 /-- An opened local's type, closed back over the locals opened before it, reads as the source binder's
 type in the telescope before it. -/
-theorem reclosedDomain_reads {L : LogicalWorld} {k m : Nat} {Ξ : LocalTele L.ζ L.ps.length k m}
+theorem reclosedDomain_reads {L : LogicalWorld} {k m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k m}
     {ids : List U32} (hlen : ids.length = k) (hnd : ids.Nodup) {t z d : U32} {rt rz : RawTerm}
     {A : Expr L.ζ L.ps.length k}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) t A)
@@ -405,11 +288,10 @@ theorem reclosedDomain_reads {L : LogicalWorld} {k m : Nat} {Ξ : LocalTele L.ζ
     0 (by omega) (fun fv => by simp [liftFreeN, liftFreeN_apply]) hrt (by omega) hz
   exact exprDenotes_reclose hlen hnd hdz hpz hz hd
 
-#print axioms reclosedDomain_reads
 
 /-- The reclosed domains of the locals opened from a read telescope read as its entries' types. -/
 theorem domainsRead_of_opened {L : LogicalWorld} {bs : List (U32 ⊕ (U32 × U32))} {k m : Nat}
-    {Ξ : LocalTele L.ζ L.ps.length k m} (hP : PeelTeleReads L bs Ξ) :
+    {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k m} (hP : PeelTeleReads L bs Ξ) :
     ∀ {ids : List U32} {zs : List (U32 × Option U32)} {ds : List U32},
       OpenedBinders L.nodes List.nil 0 bs ids zs → ds.length = bs.length →
       (∀ i (hd : i < ds.length) (hz : i < zs.length), ∃ rz, RawTermDenotes L.nodes zs[i].1 rz ∧
@@ -487,7 +369,6 @@ theorem domainsRead_of_opened {L : LogicalWorld} {bs : List (U32 ⊕ (U32 × U32
     · exact (reclosedDomain_reads hk hnd' hden hpt hrt hz1 h1 h2).1
     · exact (reclosedDomain_reads hk hnd' hden hpt hrt hz1 h1 h2).2
 
-#print axioms domainsRead_of_opened
 
 /-- The opened frame's free map agrees with the telescope's let substitution, and every opened local
 has a reading. -/
@@ -523,7 +404,7 @@ theorem freeMapAgrees_of_opened {L : LogicalWorld} {k m : Nat} {ρ : VarMap L.ζ
 /-- Domains reading as a well-formed telescope's entry types match them as `QueryPost` asks, in any
 captured arenas with the logical world's nodes and levels. -/
 theorem returnedDomainsMatch_of_domainsRead {L : LogicalWorld} {ds : List U32} {k m : Nat}
-    {Ξ : LocalTele L.ζ L.ps.length k m} (hD : DomainsRead L ds Ξ) (hwf : LocalTeleWF L.E Ξ) :
+    {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k m} (hD : DomainsRead L ds Ξ) (hwf : LocalContextWF L.E Ξ) :
     (L.E[Ξ.toCtx] ⊢ ok) ∧ ∀ A : CapturedArenas, A.nodes = L.nodes → A.levels = L.srcLevels →
       ReturnedDomainsMatch L.E L.B A L.ps L.hnodup Ξ ds := by
   induction hD with
@@ -532,24 +413,23 @@ theorem returnedDomainsMatch_of_domainsRead {L : LogicalWorld} {ds : List U32} {
     cases hwf with
     | snocVar hwf' hA =>
     obtain ⟨hΓ, hR⟩ := ih hwf'
-    refine ⟨by simp only [LocalTele.toCtx]; exact hΓ.snoc ⟨_, hA⟩, fun Ar hn hl => ?_⟩
+    refine ⟨by simp only [LocalContext.toCtx]; exact hΓ.snoc ⟨_, hA⟩, fun Ar hn hl => ?_⟩
     obtain ⟨nc, lc, ndc, ks, lv, nd⟩ := Ar
     simp only at hn hl
     subst hn hl
     exact .snocVar (hR _ rfl rfl) ⟨hd, hA, fun r' h' =>
-      exprDenotes_unique_defeq hΓ (CtxEquiv.refl hΓ) (fun _ => .inl rfl) hd h' hA⟩ hA
+      exprDenotes_unique_defeq hΓ (ctxEquiv_refl hΓ) (fun _ => .inl rfl) hd h' hA⟩ hA
   | @snocLet ds k m Ξ d A V hD' hd hp ih =>
     cases hwf with
     | snocLet hwf' hA hV =>
     obtain ⟨hΓ, hR⟩ := ih hwf'
-    refine ⟨by simpa only [LocalTele.toCtx] using hΓ, fun Ar hn hl => ?_⟩
+    refine ⟨by simpa only [LocalContext.toCtx] using hΓ, fun Ar hn hl => ?_⟩
     obtain ⟨nc, lc, ndc, ks, lv, nd⟩ := Ar
     simp only at hn hl
     subst hn hl
     exact .snocLet (hR _ rfl rfl) ⟨hd, hA, fun r' h' =>
-      exprDenotes_unique_defeq hΓ (CtxEquiv.refl hΓ) (fun _ => .inl rfl) hd h' hA⟩ hA
+      exprDenotes_unique_defeq hΓ (ctxEquiv_refl hΓ) (fun _ => .inl rfl) hd h' hA⟩ hA
 
-#print axioms returnedDomainsMatch_of_domainsRead
 
 end
 
@@ -575,50 +455,43 @@ theorem nodes_eq_of_agrees {W : Nbe.World} {g : GenContextC} {K : U32 → Prop} 
 
 open Metalean Metalean.Checker.Value CategoryTheory Layered.Nbe Layered.Nbe.Sound Layered.Nbe.Physical
   Leap.Refinement.Levels in
-/-- Soundness of the final defeq pass over the checker's input world. -/
-theorem defeq_pass_sound (hF : NativeAuthorizedFrame) {g : GenContextC} {rows : U32 → Option env.Decl}
-    {kn : nbe.Known} {ev : env.Environment} {params : alloc.vec.Vec U32}
-    {t : term.Terms} {s : nbe.Store} {ck ck' : check.Checker} {a b : U32} {n : Usize}
-    (pass : QueryPass ev params (.DefEq a b) n t s ck (.Ok (.DefEq true)) ck' none) :
-    ∃ (ck1 : check.Checker) (ls bs : alloc.vec.Vec U32) (ra rb : U32),
-      OpenRun n ck (alloc.vec.Vec.new U32) (alloc.vec.Vec.new U32) (a :: b :: List.nil) 0#usize ck1 ls bs ∧
-      bs.val = [ra, rb] ∧ check.Checker.defeq ck1 ra rb = Result.ok (.Ok true, ck') ∧
-      ∀ G, (StoreOK t.u.levels t.scope → LevelArenaWF t.u.levels → InstOK t →
-        EnvOK t ev synthetic.Context.LIVE rows →
-        nbe.Known.new ev synthetic.Context.LIVE = Result.ok kn →
-        (∀ m, (staticWorld t ev synthetic.Context.LIVE kn).authorized m →
-          NatReservedOK (staticWorld t ev synthetic.Context.LIVE kn)) →
-        StoreInv (staticWorld t ev synthetic.Context.LIVE kn) G s ev →
-        a.val < termLen t.scope → b.val < termLen t.scope →
-        ck1.en.env = ev ∧ ck1.en.context = synthetic.Context.LIVE ∧ ck1.en.known = kn ∧
-        TermArenasExtend t.scope ck1.en.t.scope ∧ ArenaExtends t.u.levels ck1.en.t.u.levels ∧
-        ck'.en.t = ck1.en.t ∧ StoreOK ck1.en.t.u.levels ck1.en.t.scope ∧
-        LevelArenaWF ck1.en.t.u.levels ∧ InstOK ck1.en.t ∧
-        ∃ Δfin : Ctx, ∀ (L : LogicalWorld),
-          WorldAgreesC (engineWorld ck1.en) g (fun c => OpenPairNames (engineWorld ck1.en) Δfin ra rb c ∨
-            ∃ z ∈ ck1.en.locals.val, CTermNames (engineWorld ck1.en).node z.1 c) L →
-          ∀ (bs₁ : List (U32 ⊕ (U32 × U32))) (body₁ : U32),
-            peelWrittenBinders L.nodes n.val a = some (bs₁, body₁) →
-          ∀ (m : Nat) (Ξ : LocalTele L.ζ L.ps.length n.val m), PeelTeleReads L bs₁ Ξ → LocalTeleWF L.E Ξ →
-          ∀ (bs₂ : List (U32 ⊕ (U32 × U32))) (body₂ : U32),
-            peelWrittenBinders L.nodes n.val b = some (bs₂, body₂) →
-          ∀ (e₁ e₂ : Expr L.ζ L.ps.length n.val) (T : Expr L.ζ L.ps.length m),
-            ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) body₁ e₁ →
-            ExprProjTeleOK L.E L.B L.nodes body₁ e₁ →
-            ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) body₂ e₂ →
-            ExprProjTeleOK L.E L.B L.nodes body₂ e₂ →
-            (L.E[Ξ.toCtx] ⊢ e₁.subst Ξ.letSubst : T) → (L.E[Ξ.toCtx] ⊢ e₂.subst Ξ.letSubst : T) →
-            L.E[Ξ.toCtx] ⊢ e₁.subst Ξ.letSubst ≡ e₂.subst Ξ.letSubst : T) := by
-  obtain ⟨hq, answer, _⟩ := pass
-  obtain ⟨ck1, ls, bs, ra, rb, hrun, hbs, hdef⟩ := answer_defeq answer
-  refine ⟨ck1, ls, bs, ra, rb, hrun, hbs, hdef, ?_⟩
-  intro G hok hlw hinst hE hK hNat hst hav hbv
-  obtain ⟨G', Δ, hinv, ho, -, -, ht, henv, hctx, hkn, hloc, -, -, -, -⟩ :=
-    query_checker_ok (rows := rows) hq hok hlw hinst hE hK hNat hst
-  obtain ⟨ta, hta⟩ := ho.decodes (by rw [ht]; exact hav)
-  obtain ⟨tb, htb⟩ := ho.decodes (by rw [ht]; exact hbv)
-  obtain ⟨hpost, -⟩ := openRun_post hF hrun hinv ho (.cons hta (.cons htb .nil)) .nil .nil (fun h => absurd rfl h)
-  obtain ⟨G'', va, vb, hep, -, hEvA, hEvB, hConv⟩ := checker_defeq_true _ hpost.inv hdef
+/-- Soundness of an opened defeq pass given a verified `EnginePost` and replay witnesses for `defeq`
+returning `true`. Used by both `defeq_pass_sound` (source body) and Twin-body query soundness. -/
+theorem defeq_of_true {g : GenContextC} {rows : U32 → Option env.Decl}
+    {kn : nbe.Known} {ev : env.Environment} {t : term.Terms} {ck ck1 ck' : check.Checker}
+    {ls bs : alloc.vec.Vec U32} {a b ra rb : U32} {n : Usize}
+    {G' G'' : Ghost} {Δ : Ctx} {ta tb : RawTerm} {va vb : CVal}
+    (hrun : OpenRun n ck (alloc.vec.Vec.new U32) (alloc.vec.Vec.new U32) (a :: b :: List.nil) 0#usize ck1 ls bs)
+    (hbs : bs.val = [ra, rb])
+    (hinv : Inv (engineWorld ck.en) G' Δ ck.en) (ho : OuterOK rows ck.en)
+    (ht : ck.en.t = t) (henv : ck.en.env = ev) (hctx : ck.en.context = synthetic.Context.LIVE)
+    (hkn : ck.en.known = kn) (hloc : ck.en.locals.val = [])
+    (hta : RawTermDenotes (termCell ck.en.t.scope) a ta)
+    (htb : RawTermDenotes (termCell ck.en.t.scope) b tb)
+    (hpost : QuotePost rows G' Δ ck.en ck1.en G')
+    (hep : EnginePost (engineWorld ck1.en) G' Δ ck1.en ck'.en G'')
+    (hEvA : Replays (engineWorld ck1.en) G''.locals Δ (.eval CEnv.empty ra va))
+    (hEvB : Replays (engineWorld ck1.en) G''.locals Δ (.eval CEnv.empty rb vb))
+    (hConv : ConvReplays (engineWorld ck1.en) G''.locals Δ va vb) :
+    ck1.en.env = ev ∧ ck1.en.context = synthetic.Context.LIVE ∧ ck1.en.known = kn ∧
+    TermArenasExtend t.scope ck1.en.t.scope ∧ ArenaExtends t.u.levels ck1.en.t.u.levels ∧
+    ck'.en.t = ck1.en.t ∧ StoreOK ck1.en.t.u.levels ck1.en.t.scope ∧
+    LevelArenaWF ck1.en.t.u.levels ∧ InstOK ck1.en.t ∧
+    ∃ Δfin : Ctx, ∀ (L : LogicalWorld),
+      WorldAgreesC (engineWorld ck1.en) g (fun c => OpenPairNames (engineWorld ck1.en) Δfin ra rb c ∨
+        ∃ z ∈ ck1.en.locals.val, CTermNames (engineWorld ck1.en).node z.1 c) L →
+      ∀ (bs₁ : List (U32 ⊕ (U32 × U32))) (body₁ : U32),
+        peelWrittenBinders L.nodes n.val a = some (bs₁, body₁) →
+      ∀ (m : Nat) (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length n.val m), PeelTeleReads L bs₁ Ξ → LocalContextWF L.E Ξ →
+      ∀ (bs₂ : List (U32 ⊕ (U32 × U32))) (body₂ : U32),
+        peelWrittenBinders L.nodes n.val b = some (bs₂, body₂) →
+      ∀ (e₁ e₂ : Expr L.ζ L.ps.length n.val) (T : Expr L.ζ L.ps.length m),
+        ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) body₁ e₁ →
+        ExprProjTeleOK L.E L.B L.nodes body₁ e₁ →
+        ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) body₂ e₂ →
+        ExprProjTeleOK L.E L.B L.nodes body₂ e₂ →
+        (L.E[Ξ.toCtx] ⊢ e₁.subst Ξ.letSubst : T) → (L.E[Ξ.toCtx] ⊢ e₂.subst Ξ.letSubst : T) →
+        L.E[Ξ.toCtx] ⊢ e₁.subst Ξ.letSubst ≡ e₂.subst Ξ.letSubst : T := by
   refine ⟨hpost.env.trans henv, hpost.context.trans hctx, hpost.known.trans hkn, ht ▸ hpost.xN, ht ▸ hpost.xL,
     hep.sameT, hpost.outer.store, hpost.outer.levels, hpost.outer.inst, { Δ with locals := G''.locals Δ.context }, ?_⟩
   intro L hL bs₁ body₁ hpeel1 m Ξ hP hWF bs₂ body₂ hpeel2 e₁ e₂ T hdenA hptA hdenB hptB htyA htyB
@@ -635,21 +508,21 @@ theorem defeq_pass_sound (hF : NativeAuthorizedFrame) {g : GenContextC} {rows : 
   obtain ⟨rfl, rfl⟩ : rA = ra ∧ rB = rb := by simpa using hbs
   -- first operand: opened binders
   obtain ⟨bsA, xs, ids, zs, hpeelA, hls1, hloc1, hxs, hob⟩ :=
-    openSteps_first hF hsA hinv ho hta .nil (fun h => absurd rfl h) rfl
+    openSteps_first hsA hinv ho hta .nil (fun h => absurd rfl h) rfl
   rw [hloc, List.nil_append] at hloc1
   rw [hnil, List.nil_append] at hls1
-  obtain ⟨hp1, -, hl1, tbA, fs1, hbA, hfs1⟩ := openSteps_post hF hsA hinv ho hta .nil (fun h => absurd rfl h)
+  obtain ⟨hp1, -, hl1, tbA, fs1, hbA, hfs1⟩ := openSteps_post hsA hinv ho hta .nil (fun h => absurd rfl h)
   have hfsE : fs1 = ids.map .free := freeArgs_eq hxs (by rw [hls1] at hfs1; exact hfs1)
   have hdv1 : (alloc.vec.Vec.deref ls1).val = ls1.val := by simp [alloc.vec.Vec.deref, Slice.from_val]
-  obtain ⟨hqA, hrawA⟩ := subst_many_post hF (values := alloc.vec.Vec.deref ls1) hp1.inv hp1.outer
+  obtain ⟨hqA, hrawA⟩ := subst_many_post (values := alloc.vec.Vec.deref ls1) hp1.inv hp1.outer
     (by rw [hdv1]; exact hl1) hbA (by rw [hdv1]; exact hfs1) hsubA
   -- second operand: no new binders, same locals
   have hq1 : q' ≠ 0#usize := fun h0 => by rw [h0] at hq'; simp at hq'
   obtain ⟨rfl, rfl, bsB, hpeelB⟩ := openSteps_later hsB hq1 hqA.outer.store.terms.store
   obtain ⟨hp2, -, hl2, tbB, fs2, hbB, hfs2⟩ :=
-    openSteps_post hF hsB hqA.inv hqA.outer (htb.mono (hp1.xN.trans hqA.xN).cells)
+    openSteps_post hsB hqA.inv hqA.outer (htb.mono (hp1.xN.trans hqA.xN).cells)
       (hfs1.imp fun _ _ h => h.mono hqA.xN.cells) hl1
-  obtain ⟨hqB, hrawB⟩ := subst_many_post hF (values := alloc.vec.Vec.deref ls) hp2.inv hp2.outer
+  obtain ⟨hqB, hrawB⟩ := subst_many_post (values := alloc.vec.Vec.deref ls) hp2.inv hp2.outer
     (by rw [hdv1]; exact hl2) hbB (by rw [hdv1]; exact hfs2) hsubB
   -- the final store and the logical world's nodes
   have hxA := hqA.xN.trans (hp2.xN.trans hqB.xN)
@@ -680,12 +553,8 @@ theorem defeq_pass_sound (hF : NativeAuthorizedFrame) {g : GenContextC} {rows : 
     Nat.le_zero.mp (maxBound_substBlock_free ids tbA 0 (by omega))
   have hclB : (tbB.substBlock (ids.map .free) 0).maxBound = 0 :=
     Nat.le_zero.mp (maxBound_substBlock_free ids tbB 0 (by omega))
-  have heClA : RawTermDenotes L.nodes bodyA (closeStack (tbA.substBlock (ids.map .free) 0) ids.reverse 0) := by
-    rw [closeStack_substBlock_free hnodup tbA 0 (exprDenotes_none_noFree hdenA hbAL) (by omega)]; exact hbAL
-  have heClB : RawTermDenotes L.nodes bodyB (closeStack (tbB.substBlock (ids.map .free) 0) ids.reverse 0) := by
-    rw [closeStack_substBlock_free hnodup tbB 0 (exprDenotes_none_noFree hdenB hbBL) (by omega)]; exact hbBL
-  obtain ⟨hdenA', hptA'⟩ := exprDenotes_open hlen hnodup hdenA hptA hrA hclA heClA
-  obtain ⟨hdenB', hptB'⟩ := exprDenotes_open hlen hnodup hdenB hptB hrB hclB heClB
+  obtain ⟨hdenA', hptA'⟩ := exprDenotes_open hlen hnodup hdenA hptA hbAL hrA
+  obtain ⟨hdenB', hptB'⟩ := exprDenotes_open hlen hnodup hdenB hptB hbBL hrB
   -- the telescope of the opened locals
   obtain ⟨ρ, hΓ, hEnvT, hrig, -, hfree, hlocOK⟩ := openedTele_sound (T := G''.locals) (Δ := Δ) hL.knownMatch hL hnd
     (zsF := ({ c1.en with t := t1 } : nbe.Engine).locals.val)
@@ -694,70 +563,11 @@ theorem defeq_pass_sound (hF : NativeAuthorizedFrame) {g : GenContextC} {rows : 
       rw [hep.sameLocalsVec] at hget
       exact ⟨tyE, hget, Evidence.replays hev rfl⟩)
     (fun c hc => .inl (.inl hc)) (fun z hz c hc => .inr ⟨z, hz, hc⟩) hP hWF hlen
-    ((hob.mono hxA).congr hnd'') (by show zs <+: c1.en.locals.val; rw [hloc1])
+    ((hob.mono hxA).congr hnd'') (by change zs <+: c1.en.locals.val; rw [hloc1])
   exact (checker_defeq_sound hL.knownMatch hEvA hEvB hConv L (hL.of_sub fun c hc => .inl hc) 0 Ξ.toCtx ρ Ξ _
     Ξ.letSubst e₁ e₂ T T hΓ hEnvT (fun lvl hne => absurd (hrig lvl) hne) hlocOK hfree
-    (fun i _ => avoids_of_closed (nodes := termCell t2.scope) (fun _ => rfl) (hrawA.mono hxB.cells) hclA i)
-    (fun i _ => avoids_of_closed (nodes := termCell t2.scope) (fun _ => rfl) hrawB hclB i)
+    (fun i _ => avoids_of_maxBound (nodes := termCell t2.scope) (fun _ => rfl) (hrawA.mono hxB.cells) hclA.le (Nat.zero_le i))
+    (fun i _ => avoids_of_maxBound (nodes := termCell t2.scope) (fun _ => rfl) hrawB hclB.le (Nat.zero_le i))
     hdenA' hptA' hdenB' hptB' htyA htyB).1
-
-open Metalean Metalean.Checker.Value CategoryTheory Layered.Nbe Layered.Nbe.Sound Layered.Nbe.Physical
-  Leap.Refinement.Levels in
-/-- `Input::is_def_eq_under` answering `true` (`parse/query.rs:46-51`): at the last pass of its query, over
-terms satisfying the term-store and environment invariants and any store invariant of the pass's store, for
-every well-formed telescope read from the first operand's peeled binders, any two readings of the peeled
-bodies typed at a common type are definitionally equal in the telescope's context, in every logical world
-agreeing with the opened checker's world on the opened bodies, the opened locals' types and the materialized
-local frame. The opened checker keeps the pass's environment, context and known constants and extends its
-terms, which the returned input keeps with their invariants. The store invariant's native field
-is the receipt for the store's verdict map; `VerdictsOK` of that map at the pass's terms gives it
-(`VerdictsOK.nativeOK_static`). -/
-theorem is_def_eq_under_sound (hF : NativeAuthorizedFrame) {g : GenContextC} {rows : U32 → Option env.Decl}
-    {kn : nbe.Known} {inp inp' : parse.Input} {params : alloc.vec.Vec U32} {a b : U32} {n : Usize}
-    (h : parse.query.Input.is_def_eq_under inp params a b n = Result.ok (.Ok true, inp')) :
-    ∃ (ready : parse.Input) (store s : nbe.Store) (t : term.Terms) (ck ck1 ck' : check.Checker)
-      (ls bs : alloc.vec.Vec U32) (ra rb : U32),
-      QueryStart inp (.DefEq a b) ready store ∧ QueryPasses ready.env params (.DefEq a b) n ready.t store (t, s) ∧
-      QueryChecker ready.env params t s ck ∧
-      OpenRun n ck (alloc.vec.Vec.new U32) (alloc.vec.Vec.new U32) (a :: b :: List.nil) 0#usize ck1 ls bs ∧
-      bs.val = [ra, rb] ∧ check.Checker.defeq ck1 ra rb = Result.ok (.Ok true, ck') ∧ ck'.en.wanted = none ∧
-      inp' = { ready with t := ck'.en.t } ∧
-      ∀ G, (StoreOK t.u.levels t.scope → LevelArenaWF t.u.levels → InstOK t →
-        EnvOK t ready.env synthetic.Context.LIVE rows →
-        nbe.Known.new ready.env synthetic.Context.LIVE = Result.ok kn →
-        (∀ m, (staticWorld t ready.env synthetic.Context.LIVE kn).authorized m →
-          NatReservedOK (staticWorld t ready.env synthetic.Context.LIVE kn)) →
-        StoreInv (staticWorld t ready.env synthetic.Context.LIVE kn) G s ready.env →
-        a.val < termLen t.scope → b.val < termLen t.scope →
-        ck1.en.env = ready.env ∧ ck1.en.context = synthetic.Context.LIVE ∧ ck1.en.known = kn ∧
-        TermArenasExtend t.scope ck1.en.t.scope ∧ ArenaExtends t.u.levels ck1.en.t.u.levels ∧
-        inp'.t = ck1.en.t ∧ StoreOK inp'.t.u.levels inp'.t.scope ∧ LevelArenaWF inp'.t.u.levels ∧ InstOK inp'.t ∧
-        ∃ Δfin : Ctx, ∀ (L : LogicalWorld),
-          WorldAgreesC (engineWorld ck1.en) g (fun c => OpenPairNames (engineWorld ck1.en) Δfin ra rb c ∨
-            ∃ z ∈ ck1.en.locals.val, CTermNames (engineWorld ck1.en).node z.1 c) L →
-          ∀ (bs₁ : List (U32 ⊕ (U32 × U32))) (body₁ : U32),
-            peelWrittenBinders L.nodes n.val a = some (bs₁, body₁) →
-          ∀ (m : Nat) (Ξ : LocalTele L.ζ L.ps.length n.val m), PeelTeleReads L bs₁ Ξ → LocalTeleWF L.E Ξ →
-          ∀ (bs₂ : List (U32 ⊕ (U32 × U32))) (body₂ : U32),
-            peelWrittenBinders L.nodes n.val b = some (bs₂, body₂) →
-          ∀ (e₁ e₂ : Expr L.ζ L.ps.length n.val) (T : Expr L.ζ L.ps.length m),
-            ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) body₁ e₁ →
-            ExprProjTeleOK L.E L.B L.nodes body₁ e₁ →
-            ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) body₂ e₂ →
-            ExprProjTeleOK L.E L.B L.nodes body₂ e₂ →
-            (L.E[Ξ.toCtx] ⊢ e₁.subst Ξ.letSubst : T) → (L.E[Ξ.toCtx] ⊢ e₂.subst Ξ.letSubst : T) →
-            L.E[Ξ.toCtx] ⊢ e₁.subst Ξ.letSubst ≡ e₂.subst Ξ.letSubst : T) := by
-  obtain ⟨ready, store, t, s, ck, ck', start, passes, pass, hout⟩ :=
-    query_last_pass (is_def_eq_under_query h)
-  obtain ⟨ck1, ls, bs, ra, rb, hrun, hbs, hdef, sound⟩ := defeq_pass_sound hF pass (g := g) (rows := rows) (kn := kn)
-  refine ⟨ready, store, s, t, ck, ck1, ck', ls, bs, ra, rb, start, passes, pass.1, hrun, hbs, hdef, pass.2.2, hout, ?_⟩
-  intro G hok hlw hinst hE hK hNat hst ha hb
-  obtain ⟨env, ctx, known, nodes, levels, terms, storeOK, levelWF, inst, semantics⟩ :=
-    sound G hok hlw hinst hE hK hNat hst ha hb
-  have outTerms : inp'.t = ck1.en.t := (congrArg parse.Input.t hout).trans terms
-  exact ⟨env, ctx, known, nodes, levels, outTerms, outTerms.symm ▸ storeOK, outTerms.symm ▸ levelWF,
-    outTerms.symm ▸ inst, semantics⟩
-
-#print axioms is_def_eq_under_sound
 
 end Layered.Check

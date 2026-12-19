@@ -119,7 +119,7 @@ private theorem RawSoundR.of_rules (hE : EnvWF E₂) (pre : E₁.as ⟶ E₂.as)
     have hft := fun f => (hfieldTypes f).map (K₂ := .all) pre (fun _ _ _ => trivial)
     have hrft := fun f => (hrecFieldTypes f).map (K₂ := .all) pre (fun _ _ _ => trivial)
     have pT := ihtype hΔ hR
-    simp only [Expr.map, Inductive.paramType_map, Ctor.ordinaryFieldExpr_map,
+    simp only [Expr.map.ctor, Expr.map.ind, Expr.map.sort, Inductive.paramType_map, Ctor.ordinaryFieldExpr_map,
       Ctor.recursiveFieldExpr_map, Ctor.targetIndex_map, ← hctors, ← hlookup η]
       at pps pf pr hft hrft pT ⊢
     rw [show (E₁.get η).block.level = (E₂.get (η.map pre.sigs)).block.level by
@@ -177,7 +177,7 @@ private theorem RawSoundR.of_rules (hE : EnvWF E₂) (pre : E₁.as ⟶ E₂.as)
     have hR' := hR.extension hΔ pt.left
     have pTW := ihtw (hΔ.snoc ⟨_, pt.syntactic⟩) hR'
     have pEW := ihew (hΔ.snoc ⟨_, pt.syntactic⟩) hR'
-    simp only [Expr.map, Expr.map_wk, Expr.map_wkFrom] at pTW pEW ⊢
+    simp only [Expr.map.forallE, Expr.map.lam, Expr.map.app, Expr.map.var, Expr.map_wk, Expr.map_wkFrom] at pTW pEW ⊢
     exact RawJudgment.eta pt (iht' _ hR') pTW pEW (ihe hΔ hR)
   | @etaStruct _ _ ι η s c ls ps is maj h _ _ _ hK ihps ihmaj ihrebuild =>
     have ⟨_, _, _, _, hη, hE₀, hI₀, hsoundF⟩ := hrec η .etaStruct (by decide) hK
@@ -187,7 +187,7 @@ private theorem RawSoundR.of_rules (hE : EnvWF E₂) (pre : E₁.as ⟶ E₂.as)
     have hs : (E₂.get (η.map pre.sigs)).block.IsStructure s c := hlookup η ▸ h.map pre.sigs
     have hidx : (fun i => (is i).map pre.sigs) = (hs.indices : Fin (ι.nindices s) → Expr ζ₂ ℓ _) :=
       funext h.no_indices.elim
-    simp only [Expr.map] at pmaj prebuild ⊢
+    simp only [Expr.map.ind] at pmaj prebuild ⊢
     rw [hidx] at pmaj prebuild ⊢
     simp only [Inductive.paramType_map, ← hlookup η] at pps
     have he := RawJudgment.etaStruct hsoundF hE₀ hI₀ hη hs (hE.inductiveWF _) hR
@@ -356,17 +356,18 @@ private theorem RawSoundR.of_rules (hE : EnvWF E₂) (pre : E₁.as ⟶ E₂.as)
         pf prf hAuxIota prhs.toRawTyped)
   | quotDF _ _ _ ihα ihr =>
     have pr := ihr hΔ hR
-    simp only [Expr.map, Expr.map_wk] at pr
+    simp only [Expr.map.forallE, Expr.map.sort, Expr.map_wk] at pr
     exact RawJudgment.quotDF (ihα hΔ hR) pr
   | quotMkDF _ _ _ _ ihα ihr iha =>
     have pr := ihr hΔ hR
-    simp only [Expr.map, Expr.map_wk] at pr
+    simp only [Expr.map.forallE, Expr.map.sort, Expr.map_wk] at pr
     exact RawJudgment.quotMkDF (ihα hΔ hR) pr (iha hΔ hR)
   | quotLiftDF _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
     have pr := ihr hΔ hR
     have pf := ihf hΔ hR
     have ph := ihh hΔ hR
-    simp only [Expr.map, Expr.map_wk, Expr.appList_cons, Expr.appList_nil, Fin.fun_vecCons,
+    simp only [Expr.map.forallE, Expr.map.sort, Expr.map.app, Expr.map.var, Expr.map.ind,
+      Expr.map_wk, Expr.appList_cons, Expr.appList_nil, Fin.fun_vecCons,
       Fin.fun_vecEmpty, ← dsimp% Entry.eqHeadNatTrans.naturality_apply,
       ← dsimp% (Env.lookup _).naturality_apply pre] at pr pf ph
     exact RawJudgment.quotLiftDF (ihα hΔ hR) pr (ihβ hΔ hR) pf ph (iha hΔ hR)
@@ -374,13 +375,15 @@ private theorem RawSoundR.of_rules (hE : EnvWF E₂) (pre : E₁.as ⟶ E₂.as)
     have pr := ihr hΔ hR
     have pβ := ihβ hΔ hR
     have pf := ihf hΔ hR
-    simp only [Expr.map, Expr.map_wk] at pr pβ pf
+    simp only [Expr.map.forallE, Expr.map.sort, Expr.map.app, Expr.map.var, Expr.map.quot,
+      Expr.map.quotMk, Expr.map_wk] at pr pβ pf
     exact RawJudgment.quotIndDF (ihα hΔ hR) pr pβ pf (iha hΔ hR) (ihresult hΔ hR)
   | quotIota _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha _ ihrhs =>
     have pr := ihr hΔ hR
     have pf := ihf hΔ hR
     have ph := ihh hΔ hR
-    simp only [Expr.map, Expr.map_wk, Expr.appList_cons, Expr.appList_nil, Fin.fun_vecCons,
+    simp only [Expr.map.forallE, Expr.map.sort, Expr.map.app, Expr.map.var, Expr.map.ind,
+      Expr.map_wk, Expr.appList_cons, Expr.appList_nil, Fin.fun_vecCons,
       Fin.fun_vecEmpty, ← dsimp% Entry.eqHeadNatTrans.naturality_apply,
       ← dsimp% (Env.lookup _).naturality_apply pre] at pr pf ph
     exact RawJudgment.quotIota (ihα hΔ hR) pr (ihβ hΔ hR) pf ph (iha hΔ hR)

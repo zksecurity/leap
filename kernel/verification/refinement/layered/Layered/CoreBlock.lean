@@ -1,14 +1,12 @@
 module
 
+public import LeapRefinement.Fixpoint
 public import Kernel.Funs
 public import Layered.MutualFixpoint
 public meta import Lean
 
 @[expose] public section
 
-set_option maxRecDepth 20000 in
-set_option maxHeartbeats 20000 in
--- Tight heartbeat ceiling for generating the 178-component mutual fixpoint harness.
 fixpoint_block Proof.Core for Kernel.nbe.reduction.Engine.scoped_whnf relative_to Kernel.nbe.Engine
 
 open Lean Elab Meta Command
@@ -20,7 +18,7 @@ elab "core_component_body " fn:ident : command => liftTermElabM do
   withLocalDeclD `fs (mkConst ``Proof.Core.Functions) fun fs => do
     let applied := mkApp getter (mkApp (mkConst ``Proof.Core.body) fs)
     let value ← withTransparency .all (whnf applied)
-    let some info := PartialFixpoint.eqnInfoExt.find? (← getEnv)
+    let some info ← Leap.Refinement.Fixpoint.fixInfo? (← getEnv)
         ``Kernel.nbe.reduction.Engine.scoped_whnf
       | throwError "missing evaluator block"
     let functionsType ← withTransparency .all (whnf (mkConst ``Proof.Core.Functions))

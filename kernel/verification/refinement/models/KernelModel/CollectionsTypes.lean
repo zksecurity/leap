@@ -2,9 +2,6 @@ module
 public import Aeneas
 @[expose] public section
 open Aeneas Aeneas.Std
-set_option linter.dupNamespace false
-set_option linter.unusedVariables false
-set_option linter.style.longLine false
 
 namespace KernelModel
 

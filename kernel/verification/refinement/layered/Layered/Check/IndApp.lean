@@ -6,7 +6,7 @@ import Layered.Check.Iter
 
 `inductive::ind_app` (`inductive.rs:206-232`) reads a written application as one of the block's
 types at the block's levels, applied to the given parameters and then to indices free of the block's
-types (ideas/inductive-admission.md §4).
+types (lab/ideas/kernel-soundness/inductive-admission.md §4).
 -/
 
 set_option autoImplicit false
@@ -96,7 +96,7 @@ theorem ind_app_some {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.
         have hlen : levels.val.length = 0 := by
           simpa [Slice.length] using Result.ok_injective hm
         exact (List.length_eq_zero_iff.mp hlen).symm
-      · simp only [he, ↓reduceIte, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at hm
+      · simp only [he] at hm
         obtain ⟨source, hsource, hcmp⟩ := with_const_universe_args_spec hw hp hls hm
         rw [← hsource]
         apply slice_u32_ne_false
@@ -196,9 +196,8 @@ theorem ind_app_some {ck ck' : check.Checker} {e : U32} {inds : Slice inductive.
     · have hd := List.forall₂_drop params.val.length hfargs
       obtain ⟨x, hx, hrx⟩ := forall2_mem_right hd hr'
       have hx' : x ∈ s4.val := by rw [hs4v, hs2v]; exact hx
-      exact has_occ_false hw hrx (hocc x hx')
-  | _ => all_goals (dsimp only at h; cases (Prod.mk.inj (Result.ok_injective h)).1)
+      exact has_occ_false hrx (hocc x hx')
+  | _ => dsimp only at h; cases (Prod.mk.inj (Result.ok_injective h)).1
 
-#print axioms ind_app_some
 
 end Layered.Check

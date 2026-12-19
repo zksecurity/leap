@@ -24,18 +24,13 @@ agree outside the gate, and the rows and the frame's locals in `F` hold no gated
 def LitFrame (W : World) (g : LitGate) (F : Nat → Prop) (k' : nbe.Known) (T : LocalTable) (Δ : Ctx) : Prop :=
   KnownAgrees W.known k' g ∧ LitWorld W g F ∧ LitTable W g F T Δ.context
 
-/-- The frame of `Δ`'s context with the table's locals is current. -/
-theorem oframe_current (T : LocalTable) (Δ : Ctx) :
-    OFrame T Δ (.dependent Δ.context) { Δ with locals := T Δ.context } :=
-  ⟨fun _ => rfl, rfl, rfl, rfl, rfl, rfl⟩
-
 section
 variable {rows : U32 → Option env.Decl} {W : World} {g : LitGate} {F : Nat → Prop} {k' : nbe.Known}
   {T : LocalTable} {Δ : Ctx}
 
 theorem Replays.lit_form (hL : LitFrame W g F k' T Δ) {f : Form} (h : Replays W T Δ f)
     (hin : LitInputs W g F f) : Replays { W with known := k' } T Δ f ∧ LitOutputs W g F f :=
-  ⟨Replays.lit_transport hL.1 hL.2.1 hL.2.2 h hin, Replays.lit_outputs hL.1 hL.2.1 hL.2.2 h hin (oframe_current T Δ)⟩
+  ⟨Replays.lit_transport hL.1 hL.2.1 hL.2.2 h hin, Replays.lit_outputs hL.1 hL.2.1 hL.2.2 h hin (oframe_of_localTable T Δ)⟩
 
 theorem ConvReplays.lit (hL : LitFrame W g F k' T Δ) {a b : CVal} (h : ConvReplays W T Δ a b)
     (ha : LitVal W g F a) (hb : LitVal W g F b) : ConvReplays { W with known := k' } T Δ a b := fun Δ' hf =>
@@ -189,8 +184,8 @@ theorem litTable_of_run {W : World} {g : LitGate} {k' : nbe.Known} {T : LocalTab
       have hlt : LitTerm W g (Fk k) ty := RawTermDenotes.litTerm hn hraw' (hraw k hk).1 fun i hi => by
         obtain ⟨j, hj, hji⟩ := (hraw k hk).2 i hi
         exact ⟨j, hj, by omega, hji⟩
-      have hout := (Derives.lit_transport_of hK (LitWorld.mono (fun _ h => h.elim) hW) (hev _ (oframe_current T Δ))
-        (hT.ctx (oframe_current T Δ))
+      have hout := (Derives.lit_transport_of hK (LitWorld.mono (fun _ h => h.elim) hW) (hev _ (oframe_of_localTable T Δ))
+        (hT.ctx (oframe_of_localTable T Δ))
         (show LitInputs W g (Fk k) (.eval CEnv.empty ty l.ty) from ⟨litEnvFor_empty _ _ _ _, hlt⟩)).1
       exact ⟨hout, hval.symm⟩
   intro lid l hl hF
@@ -235,7 +230,7 @@ theorem CtorTele.fieldRaws {rows : U32 → Option env.Decl} {W : World} {T : Loc
         simp only [ht, hs1, List.getElem_append_left (by simp : s0.1.length < (s0.1 ++ [q]).length)]
         simp
       rw [hkq]
-      obtain ⟨-, -, hloc1, ⟨g', -, hUn⟩, -⟩ := harg.2 hnp
+      obtain ⟨-, -, hloc1, ⟨g', -, -, hUn⟩, -⟩ := harg.2 hnp
       have hU := hUn.lit (g := g)
       have hargs : ∀ y ∈ s0.1.map (fun q => RawTerm.free q.1), ¬ RawHasLit g y := RawHasLit.not_free_map (·.1) s0.1
       refine ⟨fun h' => hl (.inl (RawHasLit.substBlock hargs (hU.1 h'))), fun i hi => ?_, hloc1⟩

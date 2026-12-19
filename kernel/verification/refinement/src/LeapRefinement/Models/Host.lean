@@ -17,11 +17,9 @@ and `BigUint`). Has no dependency on `EndStatement`.
 
 @[expose] public section
 
-set_option linter.style.openClassical false
 
 open Aeneas Aeneas.Std Result ControlFlow Error
 open Kernel KernelModel Leap.Refinement.Fixpoint
-open Classical
 
 namespace Leap.Refinement.Models
 
@@ -29,21 +27,24 @@ namespace Leap.Refinement.Models
 
 /-- Partial equality specification: Rust `PartialEq::eq` returns `ok (decide (x = y))`. -/
 def PartialEqSpec {T : Type _} (pe : core.cmp.PartialEq T T) : Prop :=
-  ∀ x y : T, pe.eq x y = ok (decide (x = y))
+  ∀ x y : T, pe.eq x y = ok (@decide (x = y) (Classical.propDecidable _))
 
 theorem eqSpec_of_partialEq {T : Type _} (eqT : core.cmp.Eq T)
     (h : PartialEqSpec eqT.partialEqInst) : EqSpec eqT :=
   h
 
 theorem u32_partialEq_spec : PartialEqSpec core.cmp.PartialEqU32 := by
+  classical
   intro x y
   simp [core.cmp.impls.PartialEqU32.eq]
 
 theorem u64_partialEq_spec : PartialEqSpec core.cmp.PartialEqU64 := by
+  classical
   intro x y
   simp [core.cmp.impls.PartialEqU64.eq]
 
 theorem usize_partialEq_spec : PartialEqSpec core.cmp.PartialEqUsize := by
+  classical
   intro x y
   simp [core.cmp.impls.PartialEqUsize.eq]
 
@@ -54,7 +55,8 @@ theorem str_partialEq_spec (x y : Str) :
 
 theorem option_eq_spec {T : Type _} (pe : core.cmp.PartialEq T T)
     (h : PartialEqSpec pe) (x y : Option T) :
-    core.option.Option.Insts.CoreCmpPartialEqOption.eq pe x y = ok (decide (x = y)) := by
+    core.option.Option.Insts.CoreCmpPartialEqOption.eq pe x y = ok (@decide (x = y) (Classical.propDecidable _)) := by
+  classical
   cases x with
   | none =>
     cases y <;> simp [core.option.Option.Insts.CoreCmpPartialEqOption.eq]
@@ -71,6 +73,7 @@ theorem option_eq_spec {T : Type _} (pe : core.cmp.PartialEq T T)
 theorem option_eq_u32_spec (x y : Option U32) :
     core.option.Option.Insts.CoreCmpPartialEqOption.eq core.cmp.PartialEqU32 x y =
       ok (decide (x = y)) := by
+  classical
   have h := option_eq_spec core.cmp.PartialEqU32 u32_partialEq_spec x y
   rw [h]
   by_cases hxy : x = y <;> simp [hxy]
@@ -196,7 +199,7 @@ theorem hashMap_get_borrow_spec {K V S A Q H : Type _}
     (view : K → Q) (hB : BorrowSpec borrow eqQ view)
     (m : std.collections.hash.map.HashMap K V S A) (q : Q) :
     std.collections.hash.map.HashMap.get eqK hashK build borrow hashQ eqQ m q =
-      ok ((m.contents.entries.find? (fun p => decide (view p.1 = q))).map Prod.snd) := by
+      ok ((m.contents.entries.find? (fun p => @decide (view p.1 = q) (Classical.propDecidable _))).map Prod.snd) := by
   simp only [std.collections.hash.map.HashMap.get, search_spec borrow eqQ view hB, bind_ok]
 
 /-- `HashMap.contains_key` agrees with `(m.contents.lookup k).isSome`. -/
@@ -231,6 +234,7 @@ theorem hashMap_insert_spec {K V S A H : Type _}
     prev = m.contents.lookup k ∧
     m'.contents.lookup k = some v ∧
     ∀ q, q ≠ k → m'.contents.lookup q = m.contents.lookup q := by
+  classical
   simp only [std.collections.hash.map.HashMap.insert, search_identity eqK hEq, bind_ok] at hins
   generalize hf : m.contents.entries.find? (fun p => decide (p.1 = k)) = found at hins
   cases found with
@@ -262,6 +266,7 @@ theorem hashMap_remove_spec {K V S A H : Type _}
         ok (m.contents.lookup k, m') ∧
       m'.contents.lookup k = none ∧
       ∀ q, q ≠ k → m'.contents.lookup q = m.contents.lookup q := by
+  classical
   simp only [std.collections.hash.map.HashMap.remove, search_identity eqK hEq, bind_ok]
   generalize hf : m.contents.entries.find? (fun p => decide (p.1 = k)) = found
   cases found with
@@ -435,6 +440,7 @@ theorem bigUint_rem_ok_iff (a b c : num_bigint.biguint.BigUint) :
 
 theorem bigUint_eq_spec :
     PartialEqSpec num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint := by
+  classical
   intro a b
   cases a; cases b
   simp [num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq]
@@ -623,6 +629,7 @@ theorem hashMap_insert_exists {K V S A H : Type _}
       prev = m.contents.lookup k ∧
       m'.contents.lookup k = some v ∧
       ∀ q, q ≠ k → m'.contents.lookup q = m.contents.lookup q := by
+  classical
   have hput_len : (m.contents.put k v).entries.length ≤ Usize.max :=
     Nat.le_trans (FiniteMap.put_length_le _ _ _) hSize
   simp only [std.collections.hash.map.HashMap.insert, search_identity eqK hEq, bind_ok]
@@ -902,9 +909,10 @@ theorem interner_freeze_loop_order_indep
       base'.flat = none ∧ base'.undo = none ∧
       ∀ k : K,
         base'.local.contents.lookup k =
-          match entries.find? (fun p => decide (p.1 = k)) with
+          match entries.find? (fun p => @decide (p.1 = k) (Classical.propDecidable _)) with
           | some p => some p.2
           | none => base.local.contents.lookup k := by
+  classical
   induction entries generalizing base remaining with
   | nil =>
     have hzero : remaining = 0#usize := by

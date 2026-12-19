@@ -54,8 +54,6 @@ def initLogicalWorld (srcLevels : Nat → Option level_ast.Univ) : LogicalWorld 
   unsafe_ := false
   partial_ := false
 
-/-- The all-`none` initial logical world (no pre-seeded source levels). -/
-abbrev emptyLogicalWorld : LogicalWorld := initLogicalWorld (fun _ => none)
 
 /-- The initial source-level arena created by `parse.Input.new` (`Universes::default()` seeds
 index `0` with `Univ::Zero`). -/
@@ -84,10 +82,6 @@ theorem propProjMotiveOK_init (srcLevels : Nat → Option level_ast.Univ) :
     simp at h1
   | there η' => cases η'
 
-/-- `PUnit` has universe level `Level.param 0 ≠ .zero`, so `PropProjMotiveOK emptyLogicalWorld`
-holds vacuously. -/
-theorem propProjMotiveOK_empty : PropProjMotiveOK emptyLogicalWorld :=
-  propProjMotiveOK_init _
 
 /-- **Generalized base case of declaration-stream soundness:** any initial physical world with no
 declarations, no term nodes, empty known builtins, and source levels matching `srcLevels`
@@ -120,18 +114,6 @@ theorem initWorld_worldAgreesC {W : World} {K : U32 → Prop}
   nativeSound := fun _ _ _ _ _ _ _ _ _ _ _ hres => by cases hres
   propProjMotiveOK := propProjMotiveOK_init srcLevels
 
-/-- Specialization of `initWorld_worldAgreesC` to an empty source-level arena. -/
-theorem emptyWorld_worldAgreesC {W : World} {K : U32 → Prop}
-    (hDecl : ∀ n, W.decl n = none)
-    (hNode : ∀ e, W.node e = none)
-    (hSrc : ∀ l, W.srcLevel l = none)
-    (hLvl : ∀ l, W.level l = none)
-    (hKnown : W.known = emptyKnown) :
-    WorldAgreesC W emptyGen K emptyLogicalWorld :=
-  initWorld_worldAgreesC (fun _ => none) hDecl hNode
-    (fun l _ h => by rw [hSrc l] at h; cases h)
-    (fun l _ h => by rw [hLvl l] at h; cases h)
-    hKnown
 
 /-- Standard set-theoretic model of the initial `PUnit` seed environment. -/
 noncomputable def punitModel : Env.Model.{0} Metalean.Checker.Value.punitEnv :=
@@ -139,13 +121,6 @@ noncomputable def punitModel : Env.Model.{0} Metalean.Checker.Value.punitEnv :=
     (Metalean.Checker.Value.PUnit.wf Env.nil)
     Metalean.Checker.Value.punit_setSmall
 
-/-- The initial `PUnit` seed environment is consistent and cannot inhabit `Expr.falseTy`. -/
-theorem punit_model_sound :
-    Metalean.Checker.Value.punitEnv.Con ∧
-    ¬ ∃ e : Expr Metalean.Checker.Value.punitSigs 0 0,
-      Metalean.Checker.Value.punitEnv[.nil] ⊢ e : Expr.falseTy :=
-  let h := Metalean.model_sound Metalean.Checker.Value.punitEnv_wf punitModel
-  ⟨h.1, h.2.1⟩
 
 /-! ### 3. Single-Step `WorldAgreesC` + `EnvWF` Preservation -/
 
@@ -796,101 +771,10 @@ def DeclStream.prefix {S₀ S₁ : CheckedWorld} : DeclStream S₀ S₁ → (S�
   | .nil _ => .refl
   | .snoc prev step => prev.prefix ≫ step.stepPre
 
-/-- Prefix coherence of `DeclStream.prefix` with `LogicalWorld.pre`. -/
-theorem DeclStream.prefix_eq {S₀ S₁ : CheckedWorld} (tr : DeclStream S₀ S₁) :
-    S₀.L.pre ≫ tr.prefix = S₁.L.pre := by
-  induction tr with
-  | nil => exact Category.comp_id _
-  | snoc _ step ih =>
-    change S₀.L.pre ≫ (_ ≫ step.stepPre) = _
-    rw [← Category.assoc, ih, step.preEq]
 
-/-- Per-step `Env.Prefix.ForallEnv` predicate lifted across a `DeclStream`. -/
-inductive DeclStream.AllStepOK (p : ∀ {ζ sig}, Env ζ → Entry ζ sig → Prop) :
-    {S₀ S₁ : CheckedWorld} → DeclStream S₀ S₁ → Prop where
-  | nil (S : CheckedWorld) : DeclStream.AllStepOK p (.nil S)
-  | snoc {S₀ S₁ S₂ : CheckedWorld} {prev : DeclStream S₀ S₁} {step : DeclStreamStep S₁ S₂} :
-      DeclStream.AllStepOK p prev →
-      Env.Prefix.ForallEnv p step.stepPre →
-      DeclStream.AllStepOK p (.snoc prev step)
 
-private theorem forallEnv_comp {p : ∀ {ζ sig}, Env ζ → Entry ζ sig → Prop}
-    {ζ₀ ζ₁ ζ₂ : Sigs} {E₀ : Env ζ₀} {E₁ : Env ζ₁} {E₂ : Env ζ₂}
-    {p₁ : E₀.as ⟶ E₁.as} {p₂ : E₁.as ⟶ E₂.as}
-    (h₁ : Env.Prefix.ForallEnv p p₁) (h₂ : Env.Prefix.ForallEnv p p₂) :
-    Env.Prefix.ForallEnv p (p₁ ≫ p₂) := by
-  induction h₂ with
-  | refl => exact h₁
-  | step _ hp ih => exact .step (ih h₁) hp
 
-/-- Fold per-step `ForallEnv` witnesses along a `DeclStream` to obtain `ForallEnv p S₁.L.pre`. -/
-theorem DeclStream.forallEnv_of_allStepOK {p : ∀ {ζ sig}, Env ζ → Entry ζ sig → Prop}
-    {S₀ S₁ : CheckedWorld} {tr : DeclStream S₀ S₁}
-    (hPre₀ : Env.Prefix.ForallEnv p S₀.L.pre)
-    (hSteps : tr.AllStepOK p) :
-    Env.Prefix.ForallEnv p S₁.L.pre := by
-  induction hSteps with
-  | nil => exact hPre₀
-  | @snoc _ _ _ step _ hstep ih =>
-    rw [← step.preEq]
-    exact forallEnv_comp ih hstep
 
-/-- **Multi-step declaration-stream soundness:** any verified declaration stream starting from a
-valid initial world (in particular `input_new_worldAgreesC`) preserves `EnvWF` and
-`WorldAgreesC` at the final state. -/
-theorem declStream_worldAgreesC {S₀ S₁ : CheckedWorld} (tr : DeclStream S₀ S₁)
-    (h₀ : WorldAgreesC S₀.W S₀.g S₀.K S₀.L) :
-    EnvWF S₁.L.E ∧ WorldAgreesC S₁.W S₁.g S₁.K S₁.L := by
-  induction tr with
-  | nil => exact ⟨S₀.L.hE, h₀⟩
-  | @snoc _ S₂ _ step ih =>
-    exact ⟨S₂.L.hE, step.preserves ih.2⟩
 
-/-- **Set-model existence folded over a verified declaration stream above `punitEnv`:**
-starting from an initial state whose prefix satisfies `ForallEnv (StepOK Entry.SetSupported)` (e.g.
-`initLogicalWorld`, where `pre = Env.Prefix.refl` and `ForallEnv.refl` holds trivially), folding
-per-step `StepOK Entry.SetSupported` witnesses across `tr : DeclStream S₀ S₁` yields both
-`WorldAgreesC` and a full `Metalean.Env.Model.{0}` of `S₁.L.E` extending `punitModel`. -/
-theorem declStream_classical_model_exists {S₀ S₁ : CheckedWorld} (tr : DeclStream S₀ S₁)
-    (h₀ : WorldAgreesC S₀.W S₀.g S₀.K S₀.L)
-    (hPre₀ : Env.Prefix.ForallEnv (Metalean.StepOK Entry.SetSupported) S₀.L.pre)
-    (hSteps : tr.AllStepOK (Metalean.StepOK Entry.SetSupported)) :
-    WorldAgreesC S₁.W S₁.g S₁.K S₁.L ∧
-    Nonempty (Σ m : Env.Model.{0} S₁.L.E,
-      Metalean.ModeledPrefix (@Entry.SetSupported) (@Extend.setSupported) punitModel S₁.L.pre m) :=
-  ⟨(declStream_worldAgreesC tr h₀).2,
-   Metalean.classical_model_exists_setSupported punitModel S₁.L.pre S₁.L.hE
-     (tr.forallEnv_of_allStepOK hPre₀ hSteps)⟩
-
-/-- **Consistency folded over a verified declaration stream above `punitEnv`:**
-any `DeclStream S₀ S₁` starting from a valid initial world with `SetSupported` steps preserves
-`WorldAgreesC` and proves that `S₁.L.E` is consistent (`S₁.L.E.Con`) and cannot inhabit
-`Expr.falseTy`. -/
-theorem declStream_consistent {S₀ S₁ : CheckedWorld} (tr : DeclStream S₀ S₁)
-    (h₀ : WorldAgreesC S₀.W S₀.g S₀.K S₀.L)
-    (hPre₀ : Env.Prefix.ForallEnv (Metalean.StepOK Entry.SetSupported) S₀.L.pre)
-    (hSteps : tr.AllStepOK (Metalean.StepOK Entry.SetSupported)) :
-    WorldAgreesC S₁.W S₁.g S₁.K S₁.L ∧
-    S₁.L.E.Con ∧ ¬ ∃ e : Expr S₁.L.ζ 0 0, S₁.L.E[.nil] ⊢ e : Expr.falseTy := by
-  obtain ⟨hW₁, ⟨⟨m, _⟩⟩⟩ := declStream_classical_model_exists tr h₀ hPre₀ hSteps
-  have hms := Metalean.model_sound S₁.L.hE m
-  exact ⟨hW₁, hms.1, hms.2.1⟩
-
-#print axioms propProjMotiveOK_init
-#print axioms propProjMotiveOK_empty
-#print axioms initWorld_worldAgreesC
-#print axioms emptyWorld_worldAgreesC
-#print axioms punit_model_sound
-#print axioms const_decl_step_axiom_sound
-#print axioms const_decl_step_opaque_sound
-#print axioms const_decl_step_def_sound
-#print axioms quot_decl_step_type_sound
-#print axioms quot_decl_step_member_sound
-#print axioms inductive_block_step_sound
-#print axioms DeclStream.prefix_eq
-#print axioms DeclStream.forallEnv_of_allStepOK
-#print axioms declStream_worldAgreesC
-#print axioms declStream_classical_model_exists
-#print axioms declStream_consistent
 
 end Layered.Check

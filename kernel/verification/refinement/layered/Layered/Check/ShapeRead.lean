@@ -14,9 +14,10 @@ set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Metalean CategoryTheory
 open Metalean.Checker.Value
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele ExprDenotes liftFree arenaCell UnivDenotes)
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext ExprDenotes liftFree arenaCell UnivDenotes)
 open Leap.Refinement.Fixpoint Leap.Refinement.Terms Leap.Refinement.Levels
 open Layered.Terms Layered.Nbe Layered.Nbe.Physical Layered.Nbe.Sound
+open Leap.SessionTheory (CtxEquiv ctxEquiv_refl ctxEquiv_toLeft ctxEquiv_wf_left ctxEquiv_symm typeEq_ctxEquiv_toLeft)
 
 namespace Layered.Check
 
@@ -81,7 +82,6 @@ theorem LocalsRead.bind {L : LogicalWorld} {k : Nat} {φ₀ : U32 → Option (Va
     · rw [hassoc]
       simpa [hassocP] using hctx
 
-#print axioms LocalsRead.bind
 
 
 /-- **The positivity walk's final free map is a stack map.** A map sending the walk's locals `qs` to the variables
@@ -117,7 +117,6 @@ theorem stack_map_of_walk {k₀ : Nat} (φ₀ : U32 → Option (Var k₀)) (clos
     rw [extendFreeStack_append_lift φ₀ _ clos hfvS, Option.map_map]
     rfl
 
-#print axioms stack_map_of_walk
 
 /-- **A recorded shape's body, read.** The body of a shape past the locals `q0` opened before its field, a binder
 list over the field's argument locals `qsP` closing the family `raw'`, reads over a frame `Γ` for `q0` as a type
@@ -144,7 +143,7 @@ theorem shape_tail_read {L : LogicalWorld} {q0 qsP : List (U32 × RawTerm)}
       ExprProjTeleOK L.E L.B L.nodes c' T ∧ L.E[Γ] ⊢ T ≡ Δ_rec.pi efR' typ := by
   obtain ⟨clos', hm, Δ, hclos', hbind, hok, hctx⟩ :=
     LocalsRead.bind (k := 0) (φ₀ := fun _ => none) qsP (clos := (q0.map (·.1)).reverse) hLR Γ hΓ
-      (CtxEquiv.refl hΓ) hΓ
+      (ctxEquiv_refl hΓ) hΓ
   subst hclos'
   have hcx : Γ ++ (hm ▸ Δ_rec) = ctxRecast rfl hm (Γ ++ Δ_rec) := by
     rw [ctxRecast_append rfl hm]; rfl
@@ -179,7 +178,6 @@ theorem shape_tail_read {L : LogicalWorld} {q0 qsP : List (U32 × RawTerm)}
   rw [pi_teleRecast] at h
   exact h
 
-#print axioms shape_tail_read
 
 /-- A peeled Π chain has a handle under any handle of the chain. -/
 theorem PeelRaw.handle {nodes : Nat → Option expr_ast.Node} {r r' : RawTerm} {n : Nat} (hp : PeelRaw r n r') :
@@ -233,8 +231,5 @@ theorem freeMapOfList_stack {qs : List (U32 × RawTerm)} {k : Nat} (hlen : qs.le
     | some v =>
       exact absurd ⟨v.val, by omega, freeMapOfList_spec hlen hf⟩ hm
 
-#print axioms PeelRaw.handle
-#print axioms shape_tail_handle
-#print axioms freeMapOfList_stack
 
 end Layered.Check

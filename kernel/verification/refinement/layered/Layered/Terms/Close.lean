@@ -87,7 +87,7 @@ theorem may_contain_false {s : scope_backend.Storage} {e target v : U32} (hok : 
   obtain ⟨b, hb, h⟩ := bind_eq_ok h
   rw [hkt] at hb
   cases packedKind_self hb
-  rw [if_pos rfl] at h
+  rw [ite_eq_left rfl] at h
   obtain ⟨pn, hpn, h⟩ := bind_eq_ok h
   have hcn := arenaCell_of_index (a := s.packed) hpn
   rw [cast_usize_val] at hcn
@@ -96,14 +96,14 @@ theorem may_contain_false {s : scope_backend.Storage} {e target v : U32} (hok : 
   apply RawTerm.close_of_freeBound_le
   rw [← hat]
   by_cases hf : inlineFree pn < scope_backend.FREE_SAT
-  · rw [if_pos hf] at h
+  · rw [ite_eq_left hf] at h
     have hle : ¬ (core.convert.num.FromU32U8.from (inlineFree pn) > pt.a) := by
       simpa using Result.ok_injective h
     simp only [gt_iff_lt, not_lt] at hle
     have hv : (core.convert.num.FromU32U8.from (inlineFree pn)).val ≤ pt.a.val := hle
     rw [core.convert.num.FromU32U8.from_val_eq, hm.freeInline hf] at hv
     exact hv
-  · rw [if_neg hf] at h
+  · rw [ite_eq_right hf] at h
     obtain ⟨f, hfs, hfv, -⟩ := hm.freeSat hf
     rcases ite_ok h with ⟨-, h⟩ | ⟨-, h⟩
     · cases Result.ok_injective h
@@ -137,7 +137,8 @@ theorem save_abstract_ok {s s' : scope_backend.Storage} {e target d r v : U32} {
   obtain ⟨c, hc, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   refine ⟨⟨hok.terms.congr rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl,
-    ⟨hok.freeNames.sound, hok.freeNames.complete⟩, ?_, hok.substs, hok.blocks, hok.values⟩, rfl,
+    ⟨hok.freeNames.sound, hok.freeNames.complete⟩, ?_, hok.substs, hok.blocks, hok.values,
+    hok.hints.of_arenas_extend ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ le_rfl rfl rfl⟩, rfl,
     ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩⟩
   intro e' t' d' r' hh
   rcases cache_insert_has hc hh with ⟨rfl, rfl, rfl, rfl⟩ | hold
@@ -443,6 +444,5 @@ theorem close_atom_ok (target v : U32) :
           rw [hc3, hraw'.functional hraw]
           exact hr2
 
-#print axioms close_atom_ok
 
 end Layered.Terms

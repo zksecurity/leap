@@ -155,11 +155,11 @@ theorem taken_env {ev ev' : env.Environment} {n : U32} {b : Bool} (hd : ev'.decl
 
 /-- A name step keeps the key of a name that has one. -/
 theorem NameStep.key_index {ev ev' : env.Environment} {n : U32} {k : env.NameKey} (hs : NameStep ev ev')
-    (hnt : NameTablesOK ev) (hk : arenaCell ev.name_keys n.val = some k) :
+    (hk : arenaCell ev.name_keys n.val = some k) :
     verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev'.name_keys (UScalar.cast .Usize n) =
       verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index Leap.EndStatement.ArenaRecord.record ev.name_keys (UScalar.cast .Usize n) := by
   have h1 : arenaCell ev.name_keys (UScalar.cast .Usize n).val = some k := by rw [cast_usize_val]; exact hk
   have h2 : arenaCell ev'.name_keys (UScalar.cast .Usize n).val = some k := hs.2.2.2.2 _ _ h1
-  rw [arena_index_of_cell hnt.2.1 h1, arena_index_of_cell hs.2.2.1.2.1 h2]
+  rw [arena_index_of_cell h1, arena_index_of_cell h2]
 
 end Layered.Check

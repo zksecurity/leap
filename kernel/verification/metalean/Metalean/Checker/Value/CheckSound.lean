@@ -54,9 +54,12 @@ private theorem envRep_snoc_fresh {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
     have hk : k < n := by omega
     have hprev := (hdvs k hk).wk t
     have hlt : n - 1 - k < n := by omega
-    have hpos : 0 < n := by omega
-    have hidxEq : n - 1 - k = n - (k + 1) := by omega
-    simpa [Subst.id, Expr.wk, Expr.wkFrom, Ren.wkFrom, Expr.rename, hlt, hpos, hidxEq] using hprev
+    have hwk : (Expr.var ⟨n - 1 - k, by omega⟩ : Expr ζ ℓ n).wk = .var ⟨n + 1 - 1 - (k + 1), by omega⟩ := by
+      dsimp only [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+      simp only [hlt, ↓reduceDIte]
+      congr 1; exact Fin.ext (by simp; omega)
+    dsimp only [Subst.id]
+    rwa [← hwk]
 
 private theorem envRep_wkN_params {ζ : Sigs} {E : Env ζ} {ℓ a b : Nat}
     {Γ : Ctx ζ ℓ 0 a} {Δ : Ctx ζ ℓ a b} {fls : Array FLevel} {psVs : List Val}
@@ -73,7 +76,11 @@ private theorem envRep_wkN_params {ζ : Sigs} {E : Env ζ} {ℓ a b : Nat}
     exact .mk h1 h2 h3 fun idx hidx => by
       have h := (h4 idx hidx).wk t
       have hlt : a - 1 - idx < c := by omega
-      simpa [Expr.wk, Expr.wkFrom, Ren.wkFrom, Expr.rename, hlt] using h
+      have hwk : (Expr.var ⟨a - 1 - idx, by omega⟩ : Expr ζ ℓ c).wk = .var ⟨a - 1 - idx, by omega⟩ := by
+        dsimp only [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+        simp only [hlt, ↓reduceDIte]
+        rfl
+      rwa [← hwk]
 
 private theorem level_param_inst_eq {ℓ : Nat} :
     (fun j : Fin ℓ => (⟦RawLevel.param j⟧ : Level ℓ)) = Level.param := by
@@ -95,7 +102,7 @@ private theorem TypeEq.wk' {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Ctx ζ �
   induction h using Relation.TransGen.trans_induction_on with
   | single d =>
     obtain ⟨u, d⟩ := d
-    exact .ofDefEq (by simpa [Expr.wk, Expr.wkFrom, Expr.rename] using d.wk t)
+    exact .ofDefEq (d.wk t)
   | trans _ _ ih₁ ih₂ => exact ih₁.trans ih₂
 
 private theorem TypeEq.map_ctx {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ₁ Γ₂ : Ctx ζ ℓ 0 n}
@@ -162,8 +169,7 @@ private theorem CtxConv.transport_and_symm {ζ : Sigs} {E : Env ζ} {ℓ n : Nat
         cases v using Fin.lastCases with
         | last =>
           have ⟨u, ht₂⟩ := ht_in_2.right
-          have htwk : E[Γ₂.snoc t₂] ⊢ t₂.wk : .sort u := by
-            simpa [Expr.wk, Expr.wkFrom, Expr.rename] using ht₂.wk t₂
+          have htwk : E[Γ₂.snoc t₂] ⊢ t₂.wk : .sort u := ht₂.wk t₂
           have hvar : E[Γ₂.snoc t₂] ⊢ .var (Fin.last n) : t₂.wk := by
             simpa [Ctx.get] using Defeq.var (Γ := Γ₂.snoc t₂) (v := Fin.last n) (by simpa [Ctx.get] using htwk)
           change E[Γ₂.snoc t₂] ⊢ .var (Fin.last n) : ((Γ₁.snoc t₂).get (Fin.last n)).subst Subst.id
@@ -174,8 +180,7 @@ private theorem CtxConv.transport_and_symm {ζ : Sigs} {E : Env ζ} {ℓ n : Nat
           have hget : E[Γ₁] ⊢ Γ₁.get w ≡ Γ₂.get w typ := hprev.get_eq w
           have hget2 : E[Γ₂] ⊢ Γ₁.get w ≡ Γ₂.get w typ := TypeEq.map_ctx h12 hget
           have ⟨u, hw2⟩ := hget2.right
-          have hw2wk : E[Γ₂.snoc t₂] ⊢ (Γ₂.get w).wk : .sort u := by
-            simpa [Expr.wk, Expr.wkFrom, Expr.rename] using hw2.wk t₂
+          have hw2wk : E[Γ₂.snoc t₂] ⊢ (Γ₂.get w).wk : .sort u := hw2.wk t₂
           have hvar : E[Γ₂.snoc t₂] ⊢ .var w.castSucc : (Γ₂.get w).wk := by
             have h0 := Defeq.var (Γ := Γ₂.snoc t₂) (v := w.castSucc) (by simpa [Ctx.get, hne] using hw2wk)
             simpa [Ctx.get, hne] using h0
@@ -192,8 +197,7 @@ private theorem CtxConv.transport_and_symm {ζ : Sigs} {E : Env ζ} {ℓ n : Nat
         cases v using Fin.lastCases with
         | last =>
           have ⟨u, ht₁⟩ := ht.left
-          have htwk : E[Γ₁.snoc t₁] ⊢ t₁.wk : .sort u := by
-            simpa [Expr.wk, Expr.wkFrom, Expr.rename] using ht₁.wk t₁
+          have htwk : E[Γ₁.snoc t₁] ⊢ t₁.wk : .sort u := ht₁.wk t₁
           have hvar : E[Γ₁.snoc t₁] ⊢ .var (Fin.last n) : t₁.wk := by
             simpa [Ctx.get] using Defeq.var (Γ := Γ₁.snoc t₁) (v := Fin.last n) (by simpa [Ctx.get] using htwk)
           change E[Γ₁.snoc t₁] ⊢ .var (Fin.last n) : ((Γ₂.snoc t₁).get (Fin.last n)).subst Subst.id
@@ -203,8 +207,7 @@ private theorem CtxConv.transport_and_symm {ζ : Sigs} {E : Env ζ} {ℓ n : Nat
           have hne : w.val ≠ n := Nat.ne_of_lt w.isLt
           have hget : E[Γ₁] ⊢ Γ₁.get w ≡ Γ₂.get w typ := hprev.get_eq w
           have ⟨u, hw1⟩ := hget.left
-          have hw1wk : E[Γ₁.snoc t₁] ⊢ (Γ₁.get w).wk : .sort u := by
-            simpa [Expr.wk, Expr.wkFrom, Expr.rename] using hw1.wk t₁
+          have hw1wk : E[Γ₁.snoc t₁] ⊢ (Γ₁.get w).wk : .sort u := hw1.wk t₁
           have hvar : E[Γ₁.snoc t₁] ⊢ .var w.castSucc : (Γ₁.get w).wk := by
             have h0 := Defeq.var (Γ := Γ₁.snoc t₁) (v := w.castSucc) (by simpa [Ctx.get, hne] using hw1wk)
             simpa [Ctx.get, hne] using h0
@@ -707,7 +710,7 @@ private theorem checkKOrdFieldsM_sound {ζ : Sigs} {kE : KEnv} {ka : KAccel} {E 
     {Γp_syn Γp_val : Ctx ζ ι.nlevels 0 ι.nparams}
     {psVs outVs : List Val} {psCtx outCtx : VCtx} {ords : Array KField} {rlI : RawLevel ι.nlevels} {st st' : Store}
     (hE : EnvWF E) (hkE : KEnv.Denotes kE E) (hka : ka.Valid E)
-    (hnl : kI.nlevels = ι.nlevels) (_hnp : kI.params.size = ι.nparams)
+    (hnl : kI.nlevels = ι.nlevels)
     (hst : StoreInv E ι.nlevels st)
     (hrlI : FLevel.Denotes kI.level rlI)
     (hΓs : E[Γp_syn] ⊢ ok) (hΓv : E[Γp_val] ⊢ ok)
@@ -1159,7 +1162,9 @@ private theorem ctx_get_append_left {ζ : Sigs} {ℓ a b : Nat}
     congr 1
     funext q
     have hqlt : q.val < c := by omega
-    simp [Subst.rename, Expr.rename, Ren.wkFrom, hqlt]
+    dsimp only [Subst.rename, Expr.rename, Ren.wkFrom]
+    simp only [hqlt, ↓reduceDIte]
+    rfl
 
 private theorem subst_params_wf {ζ : Sigs} {E : Env ζ} {ℓ a b : Nat}
     {Γ : Ctx ζ ℓ 0 a} {Δ : Ctx ζ ℓ a b} (hΓΔ : E[Γ ++ Δ] ⊢ ok) :
@@ -1282,6 +1287,49 @@ private theorem checkOrdinaryRecField_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {�
            indices_noSelf := fun _ => Expr.NoSelfCtorRecr.of_step },
     hrfTeleDen, hrfTeleWF, hrfIdxSz, idx₀, fun _ => rfl, hrfIdxDen, hrfIdxTy⟩
 
+private def OrdCtorSpec {ζ₀ : Sigs} (E₀ : Env ζ₀) (ι : IndSig) (rlI : RawLevel ι.nlevels)
+    (Γp_syn : Ctx ζ₀ ι.nlevels 0 ι.nparams)
+    (Δidx : (s : Fin ι.nsorts) → Ctx ζ₀ ι.nlevels ι.nparams (ι.nparams + ι.nindices s))
+    (s : Fin ι.nsorts) (kc : KCtor) (targetOf : Fin kc.recursive.size → Fin ι.nsorts)
+    (ctor : Ctor ζ₀ ι s {
+      nfields := kc.ordinary.size
+      nrecFields := kc.recursive.size
+      recursiveArity := fun r => kc.recursive[r.val].tele.size
+      recursiveTarget := fun r => .inl (targetOf r)
+    }) : Prop :=
+  (∀ f : Fin kc.ordinary.size, KField.Denotes E₀ kc.ordinary[f.val] (ctor.ordinary f)) ∧
+  (∀ f : Fin kc.ordinary.size, FieldWF E₀ (Γp_syn ++ ctor.ordinaryTeleAux f.val (Nat.le_of_lt f.isLt)) (ctor.ordinary f)) ∧
+  (∀ f : Fin kc.ordinary.size, Level.imax (ctor.ordinary f).level ⟦rlI⟧ ≤ ⟦rlI⟧) ∧
+  (∃ (htgtSz : kc.targetIndices.size = ι.nindices s),
+    ∀ i : Fin (ι.nindices s),
+      KExpr.Denotes E₀ ι.nlevels (ι.nparams + kc.ordinary.size)
+        (kc.targetIndices[i.val]'(htgtSz.symm ▸ i.isLt)) (ctor.targetIndices i)) ∧
+  (∀ i : Fin (ι.nindices s),
+    E₀[Γp_syn ++ ctor.ordinaryTele] ⊢ ctor.targetIndices i :
+      ((Δidx s).proj i).subst
+        (Fin.append (fun p : Fin ι.nparams => (.var ⟨p.val, by omega⟩ : Expr ζ₀ ι.nlevels (ι.nparams + kc.ordinary.size)))
+          fun prev : Fin i.val => ctor.targetIndices (prev.castLE i.isLt.le))) ∧
+  (∀ r : Fin kc.recursive.size,
+    let krf := kc.recursive[r.val]
+    let s₁ := targetOf r
+    krf.target = .inl s₁.val ∧
+    KTele.Denotes E₀ ι.nlevels (ι.nparams + kc.ordinary.size)
+      (ι.nparams + kc.ordinary.size + krf.tele.size)
+      krf.tele (ctor.recursive r).tele ∧
+    TeleWF E₀ (fun u => Level.imax u ⟦rlI⟧ ≤ ⟦rlI⟧)
+      (Γp_syn ++ ctor.ordinaryTele) (ctor.recursive r).tele ∧
+    ∃ (hsz : krf.indices.size = ι.nindices s₁)
+      (idx₀ : Fin (ι.nindices s₁) → Expr ζ₀ ι.nlevels (ι.nparams + kc.ordinary.size + krf.tele.size)),
+      (∀ i : Fin (ι.nindices s₁), (ctor.recursive r).indices i = (idx₀ i).map (.step .refl)) ∧
+      (∀ i : Fin (ι.nindices s₁),
+        KExpr.Denotes E₀ ι.nlevels (ι.nparams + kc.ordinary.size + krf.tele.size)
+          (krf.indices[i.val]'(hsz.symm ▸ i.isLt)) (idx₀ i)) ∧
+      (∀ i : Fin (ι.nindices s₁),
+        E₀[(Γp_syn ++ ctor.ordinaryTele) ++ (ctor.recursive r).tele] ⊢ idx₀ i :
+          ((Δidx s₁).proj i).subst
+            (Fin.append (fun p : Fin ι.nparams => (.var ⟨p.val, by omega⟩ : Expr ζ₀ ι.nlevels _))
+              fun prev : Fin i.val => idx₀ (prev.castLE i.isLt.le))))
+
 private theorem checkOrdinaryCtor_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig} {fuel : Nat}
     {kE₀ : KEnv} {ka : KAccel} {kI : KInductive} {rlI : RawLevel ι.nlevels}
     {Γp_syn Γp_val : Ctx ζ₀ ι.nlevels 0 ι.nparams} {psVs : List Val} {psCtx : VCtx}
@@ -1289,7 +1337,7 @@ private theorem checkOrdinaryCtor_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : 
     {s : Fin ι.nsorts} {kc : KCtor} {targetOf : Fin kc.recursive.size → Fin ι.nsorts}
     {ordVs : List Val} {ordCtx : VCtx} {visTgt : Array Val} {st₀ st₁ st₂ : Store}
     (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
-    (hnl : kI.nlevels = ι.nlevels) (hnp : kI.params.size = ι.nparams)
+    (hnl : kI.nlevels = ι.nlevels)
     (hns : kI.indices.size = ι.nsorts) (hrlI : FLevel.Denotes kI.level rlI)
     (hst₀ : StoreInv E₀ ι.nlevels st₀)
     (hΓpOk_s : E₀[Γp_syn] ⊢ ok) (hΓpOk_v : E₀[Γp_val] ⊢ ok)
@@ -1324,43 +1372,11 @@ private theorem checkOrdinaryCtor_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : 
       recursiveArity := fun r => kc.recursive[r.val].tele.size
       recursiveTarget := fun r => .inl (targetOf r)
     }
-    ∃ (ctor : Ctor ζ₀ ι s csig),
-      (∀ f : Fin csig.nfields, KField.Denotes E₀ kc.ordinary[f.val] (ctor.ordinary f)) ∧
-      (∀ f : Fin csig.nfields, FieldWF E₀ (Γp_syn ++ ctor.ordinaryTeleAux f.val (by omega)) (ctor.ordinary f)) ∧
-      (∀ f : Fin csig.nfields, Level.imax (ctor.ordinary f).level ⟦rlI⟧ ≤ ⟦rlI⟧) ∧
-      (∃ (htgtSz : kc.targetIndices.size = ι.nindices s),
-        ∀ i : Fin (ι.nindices s),
-          KExpr.Denotes E₀ ι.nlevels (ι.nparams + csig.nfields)
-            (kc.targetIndices[i.val]'(htgtSz.symm ▸ i.isLt)) (ctor.targetIndices i)) ∧
-      (∀ i : Fin (ι.nindices s),
-        E₀[Γp_syn ++ ctor.ordinaryTele] ⊢ ctor.targetIndices i :
-          ((Δidx s).proj i).subst
-            (Fin.append (fun p : Fin ι.nparams => (.var ⟨p.val, by omega⟩ : Expr ζ₀ ι.nlevels (ι.nparams + csig.nfields)))
-              fun prev : Fin i.val => ctor.targetIndices (prev.castLE i.isLt.le))) ∧
-      (∀ r : Fin csig.nrecFields,
-        let krf := kc.recursive[r.val]
-        let s₁ := targetOf r
-        krf.target = .inl s₁.val ∧
-        KTele.Denotes E₀ ι.nlevels (ι.nparams + csig.nfields)
-          (ι.nparams + csig.nfields + csig.recursiveArity r)
-          krf.tele (ctor.recursive r).tele ∧
-        TeleWF E₀ (fun u => Level.imax u ⟦rlI⟧ ≤ ⟦rlI⟧)
-          (Γp_syn ++ ctor.ordinaryTele) (ctor.recursive r).tele ∧
-        ∃ (hsz : krf.indices.size = ι.nindices s₁)
-          (idx₀ : Fin (ι.nindices s₁) → Expr ζ₀ ι.nlevels (ι.nparams + csig.nfields + csig.recursiveArity r)),
-          (∀ i : Fin (ι.nindices s₁), (ctor.recursive r).indices i = (idx₀ i).map (.step .refl)) ∧
-          (∀ i : Fin (ι.nindices s₁),
-            KExpr.Denotes E₀ ι.nlevels (ι.nparams + csig.nfields + csig.recursiveArity r)
-              (krf.indices[i.val]'(hsz.symm ▸ i.isLt)) (idx₀ i)) ∧
-          (∀ i : Fin (ι.nindices s₁),
-            E₀[(Γp_syn ++ ctor.ordinaryTele) ++ (ctor.recursive r).tele] ⊢ idx₀ i :
-              ((Δidx s₁).proj i).subst
-                (Fin.append (fun p : Fin ι.nparams => (.var ⟨p.val, by omega⟩ : Expr ζ₀ ι.nlevels _))
-                  fun prev : Fin i.val => idx₀ (prev.castLE i.isLt.le)))) := by
+    ∃ (ctor : Ctor ζ₀ ι s csig), OrdCtorSpec E₀ ι rlI Γp_syn Δidx s kc targetOf ctor := by
   intro csig
   obtain ⟨hst₁, fds0, Δord_syn0, Δord_val0, hfdDen0, hfdEnt0, hfdWF0, hfdSmall0,
     hΓordOk_s0, hΓordOk_v0, hctx_ord0, hcv_ord0, hρ_ord0⟩ :=
-    checkKOrdFieldsM_sound (ι := ι) hE₀ hkE₀ hka hnl hnp hst₀ hrlI hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hord
+    checkKOrdFieldsM_sound (ι := ι) hE₀ hkE₀ hka hnl hst₀ hrlI hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hord
   have hρp_ord := envRep_wkN_params (Δ := Δord_val0) hρ_p
   have hσp_ord := subst_params_wf (Γ := Γp_val) (Δ := Δord_val0) hΓordOk_v0
   have hidxWF_v := (teleWF_transport_ctxConv hcv_p (hΔidxWF s)).2
@@ -1405,7 +1421,7 @@ private theorem checkOrdinaryCtor_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : 
   refine ⟨ctor, hfdDen0, fun f => ?_, fun f => hfdSmall0 rfl f,
     ⟨htgtSz, htgtDen⟩, fun i => hΔord_eq ▸ htgtTy i, fun r => ?_⟩
   · obtain ⟨Δpre, hpreEnt, hpreWF⟩ := hfdWF0 f
-    have hΔpre_eq : Δpre = ctor.ordinaryTeleAux f.val (by omega) :=
+    have hΔpre_eq : Δpre = ctor.ordinaryTeleAux f.val (Nat.le_of_lt f.isLt) :=
       ctx_eq_of_entries_add fun g => by rw [hpreEnt g, Ctor.ordinaryTeleAux_entry]; rfl
     rwa [← hΔpre_eq]
   · have hr := hrecFds r
@@ -1418,59 +1434,12 @@ private theorem except_map_isOk_eq_true {ε α β : Type} {f : α → β} {e : E
   | error _ => cases h
   | «ok» a => exact ⟨a, rfl⟩
 
-theorem checkOrdinaryInductive_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : Nat}
-    {kE₀ : KEnv} {ka : KAccel} {kI : KInductive}
+private theorem ordinaryRecStep_inv {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : Nat}
+    {kE₀ : KEnv} {ka : KAccel} {kI : KInductive} {psVs : List Val}
     (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
-    (h : checkOrdinaryInductive fuel kE₀ kI ka = true) :
-    ∃ (ι : IndSig) (I : Inductive ζ₀ ι),
-      InductiveBlockWF E₀ I ∧
-      I.SetSmall E₀ ∧
-      EnvWF (E₀.snoc (.«inductive» I)) ∧
-      KEnv.Denotes (kE₀.push (.«inductive» kI)) (E₀.snoc (.«inductive» I)) := by
-  unfold checkOrdinaryInductive checkOrdinaryInductiveRes at h
-  obtain ⟨⟨⟨⟩, stEnd⟩, h⟩ := except_map_isOk_eq_true h
-  obtain ⟨hauxEmpty, h⟩ := storeM_guard_bind_eq_some h
-  have haux0 : kI.auxSorts.size = 0 := Array.isEmpty_iff_size_eq_zero.mp hauxEmpty
-  obtain ⟨hlv, h⟩ := storeM_guard_bind_eq_some h
-  obtain ⟨rlI, hrlI⟩ := checkLevelValid_sound hlv
-  obtain ⟨hszIC, h⟩ := storeM_guard_bind_eq_some h
-  have hszIC_eq : kI.indices.size = kI.ctors.size := beq_iff_eq.mp hszIC
-  obtain ⟨⟨psVs, psCtx⟩, st1, hps, h⟩ := storeM_bind_eq_some h
-  obtain ⟨⟨⟩, st2, hidxAll, h⟩ := storeM_bind_eq_some h
-  obtain ⟨hst1, Γp_syn, Γp_val, hΓpDen, hΓpWF0, hΓpOk_s, hΓpOk_v, hctx_p, hcv_p, hρ_p⟩ :=
-    checkKTeleTypesM_zero_sound hE₀ hkE₀ hka (StoreInv.empty (E := E₀) (ℓ := kI.nlevels)) hps
-  have hΓpWF : TeleWF E₀ (fun _ => True) .nil Γp_syn := hΓpWF0.mono fun _ => trivial
-  have hidxAllInv : ∀ i sA sB, i < kI.indices.size →
-      StoreInv E₀ kI.nlevels sA →
-      (do
-        let idxTele ← StoreM.ofOption kI.indices[i]?
-        let _ ← checkKTeleTypesM kE₀ ka kI.nlevels fuel none psVs psCtx idxTele
-        pure ()) sA = .ok ((), sB) →
-      StoreInv E₀ kI.nlevels sB := by
-    intro i sA sB _ hsA hstep
-    obtain ⟨idxTele, _, hstep⟩ := storeM_ofOption_bind_eq_some hstep
-    obtain ⟨⟨_, _⟩, sC, hkt, hstep⟩ := storeM_bind_eq_some hstep
-    obtain ⟨_, rfl⟩ := storeM_pure_eq_some hstep
-    exact checkKTeleTypesM_inv hE₀ hkE₀ hka hsA hkt
-  obtain ⟨hst2, hidxEach⟩ := allMStore_eq_some hst1 hidxAllInv hidxAll
-  have hidxSpec : ∀ s : Fin kI.indices.size,
-      ∃ Δidx : Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size),
-        KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size)
-          kI.indices[s.val] Δidx ∧
-        TeleWF E₀ (fun _ => True) Γp_syn Δidx := by
-    intro s
-    obtain ⟨sA, sB, hsA, _, hs⟩ := hidxEach s.val s.isLt
-    obtain ⟨idxTele, hidxEq, hs⟩ := storeM_ofOption_bind_eq_some hs
-    rw [Array.getElem?_eq_getElem s.isLt] at hidxEq
-    obtain rfl := Option.some.inj hidxEq
-    obtain ⟨⟨outVs, outCtx⟩, sC, hkt, _⟩ := storeM_bind_eq_some hs
-    obtain ⟨_, Δs, _, hΔsDen, hΔsWF, _, _, _, _, _⟩ :=
-      checkKTeleTypesM_sound hE₀ hkE₀ hka hsA hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hkt
-    exact ⟨Δs, hΔsDen, hΔsWF.mono fun _ => trivial⟩
-  have hrecStepInv : ∀ (ordVs : List Val) (ordCtx : VCtx) (krfArr : Array KRecField)
-      (r : Nat) (sA sB : Store),
-      r < krfArr.size → StoreInv E₀ kI.nlevels sA →
-      (do
+    (ordVs : List Val) (ordCtx : VCtx) (krfArr : Array KRecField)
+    (r : Nat) (sA sB : Store) (_ : r < krfArr.size) (hsA : StoreInv E₀ kI.nlevels sA)
+    (hr : (do
         let krf ← StoreM.ofOption krfArr[r]?
         match krf.target with
         | Sum.inl s₁ => do
@@ -1483,28 +1452,30 @@ theorem checkOrdinaryInductive_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : N
             (convM kE₀ ka kI.nlevels fuel rfCtx)
             (FLevel.params kI.nlevels) psVs idxTele1 krf.indices
           pure ()
-        | Sum.inr _ => StoreM.fail) sA = .ok ((), sB) →
-      StoreInv E₀ kI.nlevels sB := by
-    intro ordVs ordCtx krfArr r sA sB _ hsA hr
-    obtain ⟨krf, _, hr⟩ := storeM_ofOption_bind_eq_some hr
-    cases ht : krf.target with
-    | inr _ => rw [ht] at hr; exact (storeM_fail_ne_some hr).elim
-    | inl s₁ =>
-      rw [ht] at hr
-      obtain ⟨idxTele1, _, hr⟩ := storeM_ofOption_bind_eq_some hr
-      obtain ⟨⟨rfVs, rfCtx⟩, sC, hrfT, hr⟩ := storeM_bind_eq_some hr
-      have hsC := checkKTeleTypesM_inv hE₀ hkE₀ hka hsA hrfT
-      obtain ⟨_, sD, hrfI, hr⟩ := storeM_bind_eq_some hr
-      obtain ⟨_, rfl⟩ := storeM_pure_eq_some hr
-      exact (checkTeleStore_eq_some hsC
-        (fun _ _ _ _ h1 h2 => inferM_inv hE₀ hkE₀ hka h1 h2)
-        (fun _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
-        (fun _ _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
-        (fun _ _ _ _ _ h1 h2 => convM_inv hE₀ hkE₀ hka h1 h2) hrfI).1
-  have hctorStepInv : ∀ (cs : Array KCtor) (idxTeleS : Array KExpr)
-      (c : Nat) (sA sB : Store),
-      c < cs.size → StoreInv E₀ kI.nlevels sA →
-      (do
+        | Sum.inr _ => StoreM.fail) sA = .ok ((), sB)) :
+    StoreInv E₀ kI.nlevels sB := by
+  obtain ⟨krf, _, hr⟩ := storeM_ofOption_bind_eq_some hr
+  cases ht : krf.target with
+  | inr _ => rw [ht] at hr; exact (storeM_fail_ne_some hr).elim
+  | inl s₁ =>
+    rw [ht] at hr
+    obtain ⟨idxTele1, _, hr⟩ := storeM_ofOption_bind_eq_some hr
+    obtain ⟨⟨rfVs, rfCtx⟩, sC, hrfT, hr⟩ := storeM_bind_eq_some hr
+    have hsC := checkKTeleTypesM_inv hE₀ hkE₀ hka hsA hrfT
+    obtain ⟨_, sD, hrfI, hr⟩ := storeM_bind_eq_some hr
+    obtain ⟨_, rfl⟩ := storeM_pure_eq_some hr
+    exact (checkTeleStore_eq_some hsC
+      (fun _ _ _ _ h1 h2 => inferM_inv hE₀ hkE₀ hka h1 h2)
+      (fun _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
+      (fun _ _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
+      (fun _ _ _ _ _ h1 h2 => convM_inv hE₀ hkE₀ hka h1 h2) hrfI).1
+
+private theorem ordinaryCtorStep_inv {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : Nat}
+    {kE₀ : KEnv} {ka : KAccel} {kI : KInductive} {psVs : List Val} {psCtx : VCtx}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
+    (cs : Array KCtor) (idxTeleS : Array KExpr)
+    (c : Nat) (sA sB : Store) (_ : c < cs.size) (hsA : StoreInv E₀ kI.nlevels sA)
+    (hc : (do
         let kc ← StoreM.ofOption cs[c]?
         let (ordVs, ordCtx) ← checkKOrdFieldsM kE₀ ka kI fuel true psVs psCtx kc.ordinary
         let _ ← checkTeleStore
@@ -1526,21 +1497,200 @@ theorem checkOrdinaryInductive_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : N
               (convM kE₀ ka kI.nlevels fuel rfCtx)
               (FLevel.params kI.nlevels) psVs idxTele1 krf.indices
             pure ()
-          | Sum.inr _ => StoreM.fail) sA = .ok ((), sB) →
-      StoreInv E₀ kI.nlevels sB := by
-    intro cs idxTeleS c sA sB _ hsA hc
-    obtain ⟨kc, _, hc⟩ := storeM_ofOption_bind_eq_some hc
-    obtain ⟨⟨ordVs, ordCtx⟩, sC, hord, hc⟩ := storeM_bind_eq_some hc
-    have hsC := checkKOrdFieldsM_inv hE₀ hkE₀ hka hsA hord
-    obtain ⟨_, sD, htgt, hc⟩ := storeM_bind_eq_some hc
-    have hsD := (checkTeleStore_eq_some hsC
-      (fun _ _ _ _ h1 h2 => inferM_inv hE₀ hkE₀ hka h1 h2)
-      (fun _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
-      (fun _ _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
-      (fun _ _ _ _ _ h1 h2 => convM_inv hE₀ hkE₀ hka h1 h2) htgt).1
-    exact allMStore_inv hsD (hrecStepInv ordVs ordCtx kc.recursive) hc
-  have hsortStepInv : ∀ s sA sB, s < kI.ctors.size → StoreInv E₀ kI.nlevels sA →
-      (do
+          | Sum.inr _ => StoreM.fail) sA = .ok ((), sB)) :
+    StoreInv E₀ kI.nlevels sB := by
+  obtain ⟨kc, _, hc⟩ := storeM_ofOption_bind_eq_some hc
+  obtain ⟨⟨ordVs, ordCtx⟩, sC, hord, hc⟩ := storeM_bind_eq_some hc
+  have hsC := checkKOrdFieldsM_inv hE₀ hkE₀ hka hsA hord
+  obtain ⟨_, sD, htgt, hc⟩ := storeM_bind_eq_some hc
+  have hsD := (checkTeleStore_eq_some hsC
+    (fun _ _ _ _ h1 h2 => inferM_inv hE₀ hkE₀ hka h1 h2)
+    (fun _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
+    (fun _ _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
+    (fun _ _ _ _ _ h1 h2 => convM_inv hE₀ hkE₀ hka h1 h2) htgt).1
+  exact allMStore_inv hsD (ordinaryRecStep_inv hE₀ hkE₀ hka ordVs ordCtx kc.recursive) hc
+
+private theorem unpackIndIndices_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : Nat}
+    {kE₀ : KEnv} {ka : KAccel} {kI : KInductive}
+    {Γp_syn Γp_val : Ctx ζ₀ kI.nlevels 0 kI.params.size}
+    {psVs : List Val} {psCtx : VCtx} {st1 st2 : Store}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
+    (hst1 : StoreInv E₀ kI.nlevels st1)
+    (hΓpOk_s : E₀[Γp_syn] ⊢ ok) (hΓpOk_v : E₀[Γp_val] ⊢ ok)
+    (hctx_p : VCtxRep E₀ Γp_val psCtx) (hcv_p : CtxConv E₀ Γp_syn Γp_val)
+    (hρ_p : EnvRep E₀ Γp_val (VEnv.mk (FLevel.params kI.nlevels) psVs) RawLevel.param Subst.id)
+    (hidxAll : (allMStore kI.indices.size fun i => do
+        let idxTele ← StoreM.ofOption kI.indices[i]?
+        let _ ← checkKTeleTypesM kE₀ ka kI.nlevels fuel none psVs psCtx idxTele
+        pure ()) st1 = .ok ((), st2)) :
+    StoreInv E₀ kI.nlevels st2 ∧
+    ∃ Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size),
+      (∀ s : Fin kI.indices.size,
+        KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size)
+          kI.indices[s.val] (Δidx s)) ∧
+      (∀ s : Fin kI.indices.size, TeleWF E₀ (fun _ => True) Γp_syn (Δidx s)) := by
+  obtain ⟨hst2, hidxEach⟩ := allMStore_eq_some hst1 (fun i sA sB _ hsA hstep => by
+    obtain ⟨idxTele, _, hstep⟩ := storeM_ofOption_bind_eq_some hstep
+    obtain ⟨⟨_, _⟩, sC, hkt, hstep⟩ := storeM_bind_eq_some hstep
+    obtain ⟨_, rfl⟩ := storeM_pure_eq_some hstep
+    exact checkKTeleTypesM_inv hE₀ hkE₀ hka hsA hkt) hidxAll
+  have hidxSpec : ∀ s : Fin kI.indices.size,
+      ∃ Δidx : Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size),
+        KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size)
+          kI.indices[s.val] Δidx ∧
+        TeleWF E₀ (fun _ => True) Γp_syn Δidx := by
+    intro s
+    obtain ⟨sA, sB, hsA, _, hs⟩ := hidxEach s.val s.isLt
+    obtain ⟨idxTele, hidxEq, hs⟩ := storeM_ofOption_bind_eq_some hs
+    rw [Array.getElem?_eq_getElem s.isLt] at hidxEq
+    obtain rfl := Option.some.inj hidxEq
+    obtain ⟨⟨outVs, outCtx⟩, sC, hkt, _⟩ := storeM_bind_eq_some hs
+    obtain ⟨_, Δs, _, hΔsDen, hΔsWF, _, _, _, _, _⟩ :=
+      checkKTeleTypesM_sound hE₀ hkE₀ hka hsA hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hkt
+    exact ⟨Δs, hΔsDen, hΔsWF.mono fun _ => trivial⟩
+  obtain ⟨Δidx, hΔidxSpec⟩ := Classical.axiomOfChoice hidxSpec
+  exact ⟨hst2, Δidx, fun s => (hΔidxSpec s).1, fun s => (hΔidxSpec s).2⟩
+
+private theorem unpackOrdinaryRec_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : Nat}
+    {kE₀ : KEnv} {ka : KAccel} {kI : KInductive} {psVs ordVs : List Val} {ordCtx : VCtx}
+    {krfArr : Array KRecField} {sr₁ sr₂_end : Store}
+    (hsr₁ : StoreInv E₀ kI.nlevels sr₁) {r : Fin krfArr.size}
+    (hr : (do
+        let krf ← StoreM.ofOption krfArr[r.val]?
+        match krf.target with
+        | Sum.inl s₁ => do
+          let idxTele1 ← StoreM.ofOption kI.indices[s₁]?
+          let (rfVs, rfCtx) ← checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele
+          let _ ← checkTeleStore
+            (inferM kE₀ ka kI.nlevels fuel rfCtx · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+            (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+            (evalM kE₀ ka kI.nlevels fuel)
+            (convM kE₀ ka kI.nlevels fuel rfCtx)
+            (FLevel.params kI.nlevels) psVs idxTele1 krf.indices
+          pure ()
+        | Sum.inr _ => StoreM.fail) sr₁ = .ok ((), sr₂_end)) :
+    let krf := krfArr[r.val]
+    ∃ (s₁ : Fin kI.indices.size) (rfVs : List Val) (rfCtx : VCtx) (visRf : Array Val) (sr₁' sr₂ sr₃ : Store),
+      StoreInv E₀ kI.nlevels sr₁' ∧
+      krf.target = .inl s₁.val ∧
+      checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele sr₁' = .ok ((rfVs, rfCtx), sr₂) ∧
+      checkTeleStore
+        (inferM kE₀ ka kI.nlevels fuel rfCtx · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+        (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+        (evalM kE₀ ka kI.nlevels fuel)
+        (convM kE₀ ka kI.nlevels fuel rfCtx)
+        (FLevel.params kI.nlevels) psVs kI.indices[s₁.val] krf.indices sr₂ = .ok (visRf, sr₃) := by
+  obtain ⟨krf, hkrfEq, hr⟩ := storeM_ofOption_bind_eq_some hr
+  rw [Array.getElem?_eq_getElem r.isLt] at hkrfEq
+  obtain rfl := Option.some.inj hkrfEq
+  cases ht : (krfArr[r.val]).target with
+  | inr a => rw [ht] at hr; exact (storeM_fail_ne_some hr).elim
+  | inl s₁ =>
+    rw [ht] at hr
+    obtain ⟨idxTele1, hidx1, hr⟩ := storeM_ofOption_bind_eq_some hr
+    have hs₁lt : s₁ < kI.indices.size := by
+      by_contra hge
+      have hnone : kI.indices[s₁]? = none := Array.getElem?_eq_none (Nat.le_of_not_lt hge)
+      rw [hnone] at hidx1; cases hidx1
+    rw [Array.getElem?_eq_getElem hs₁lt] at hidx1
+    obtain rfl := Option.some.inj hidx1
+    obtain ⟨⟨rfVs, rfCtx⟩, sr₂, hrfT, hr⟩ := storeM_bind_eq_some hr
+    obtain ⟨visRf, sr₃, hrfI, _⟩ := storeM_bind_eq_some hr
+    exact ⟨⟨s₁, hs₁lt⟩, rfVs, rfCtx, visRf, sr₁, sr₂, sr₃, hsr₁, ht, hrfT, hrfI⟩
+
+private structure OrdCtorCheckData {ζ₀ : Sigs} (E₀ : Env ζ₀) (fuel : Nat)
+    (kE₀ : KEnv) (ka : KAccel) (kI : KInductive) (psVs : List Val) (psCtx : VCtx)
+    (idxTeleS : Array KExpr) (kc : KCtor) where
+  ordVs : List Val
+  ordCtx : VCtx
+  visTgt : Array Val
+  st₀ : Store
+  st₁ : Store
+  st₂ : Store
+  hst₀ : StoreInv E₀ kI.nlevels st₀
+  hord : checkKOrdFieldsM kE₀ ka kI fuel true psVs psCtx kc.ordinary st₀ = .ok ((ordVs, ordCtx), st₁)
+  htgt : checkTeleStore
+    (inferM kE₀ ka kI.nlevels fuel ordCtx · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
+    (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
+    (evalM kE₀ ka kI.nlevels fuel)
+    (convM kE₀ ka kI.nlevels fuel ordCtx)
+    (FLevel.params kI.nlevels) psVs idxTeleS kc.targetIndices st₁ = .ok (visTgt, st₂)
+  targetOf : Fin kc.recursive.size → Fin kI.indices.size
+  hrecs : ∀ r : Fin kc.recursive.size,
+    let krf := kc.recursive[r.val]
+    ∃ (rfVs : List Val) (rfCtx : VCtx) (visRf : Array Val) (sr₁ sr₂ sr₃ : Store),
+      StoreInv E₀ kI.nlevels sr₁ ∧
+      krf.target = .inl (targetOf r).val ∧
+      checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele sr₁ = .ok ((rfVs, rfCtx), sr₂) ∧
+      checkTeleStore
+        (inferM kE₀ ka kI.nlevels fuel rfCtx · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+        (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+        (evalM kE₀ ka kI.nlevels fuel)
+        (convM kE₀ ka kI.nlevels fuel rfCtx)
+        (FLevel.params kI.nlevels) psVs kI.indices[(targetOf r).val] krf.indices sr₂ = .ok (visRf, sr₃)
+
+private theorem unpackOrdinaryOneCtor_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : Nat}
+    {kE₀ : KEnv} {ka : KAccel} {kI : KInductive} {psVs : List Val} {psCtx : VCtx}
+    {idxTeleS : Array KExpr} {kc : KCtor} {st₀ stEnd : Store}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
+    (hst₀ : StoreInv E₀ kI.nlevels st₀)
+    (hc : (do
+        let (ordVs, ordCtx) ← checkKOrdFieldsM kE₀ ka kI fuel true psVs psCtx kc.ordinary
+        let _ ← checkTeleStore
+          (inferM kE₀ ka kI.nlevels fuel ordCtx · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
+          (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
+          (evalM kE₀ ka kI.nlevels fuel)
+          (convM kE₀ ka kI.nlevels fuel ordCtx)
+          (FLevel.params kI.nlevels) psVs idxTeleS kc.targetIndices
+        allMStore kc.recursive.size fun r => do
+          let krf ← StoreM.ofOption kc.recursive[r]?
+          match krf.target with
+          | Sum.inl s₁ => do
+            let idxTele1 ← StoreM.ofOption kI.indices[s₁]?
+            let (rfVs, rfCtx) ← checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele
+            let _ ← checkTeleStore
+              (inferM kE₀ ka kI.nlevels fuel rfCtx · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+              (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+              (evalM kE₀ ka kI.nlevels fuel)
+              (convM kE₀ ka kI.nlevels fuel rfCtx)
+              (FLevel.params kI.nlevels) psVs idxTele1 krf.indices
+            pure ()
+          | Sum.inr _ => StoreM.fail) st₀ = .ok ((), stEnd)) :
+    Nonempty (OrdCtorCheckData E₀ fuel kE₀ ka kI psVs psCtx idxTeleS kc) := by
+  obtain ⟨⟨ordVs, ordCtx⟩, st₁, hord, hc⟩ := storeM_bind_eq_some hc
+  have hst₁ := checkKOrdFieldsM_inv hE₀ hkE₀ hka hst₀ hord
+  obtain ⟨visTgt, st₂, htgt, hc⟩ := storeM_bind_eq_some hc
+  have hst₂ := (checkTeleStore_eq_some hst₁
+    (fun _ _ _ _ h1 h2 => inferM_inv hE₀ hkE₀ hka h1 h2)
+    (fun _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
+    (fun _ _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
+    (fun _ _ _ _ _ h1 h2 => convM_inv hE₀ hkE₀ hka h1 h2) htgt).1
+  obtain ⟨_, hrAll⟩ := allMStore_eq_some hst₂
+    (ordinaryRecStep_inv hE₀ hkE₀ hka ordVs ordCtx kc.recursive) hc
+  have hrecsEx : ∀ r : Fin kc.recursive.size,
+      let krf := kc.recursive[r.val]
+      ∃ (s₁ : Fin kI.indices.size) (rfVs : List Val) (rfCtx : VCtx) (visRf : Array Val) (sr₁ sr₂ sr₃ : Store),
+        StoreInv E₀ kI.nlevels sr₁ ∧
+        krf.target = .inl s₁.val ∧
+        checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele sr₁ = .ok ((rfVs, rfCtx), sr₂) ∧
+        checkTeleStore
+          (inferM kE₀ ka kI.nlevels fuel rfCtx · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+          (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
+          (evalM kE₀ ka kI.nlevels fuel)
+          (convM kE₀ ka kI.nlevels fuel rfCtx)
+          (FLevel.params kI.nlevels) psVs kI.indices[s₁.val] krf.indices sr₂ = .ok (visRf, sr₃) := fun r => by
+    obtain ⟨sr₁, _, hsr₁, _, hr⟩ := hrAll r.val r.isLt
+    exact unpackOrdinaryRec_check hsr₁ hr
+  obtain ⟨targetOf, hrecs⟩ := Classical.axiomOfChoice hrecsEx
+  exact ⟨⟨ordVs, ordCtx, visTgt, st₀, st₁, st₂, hst₀, hord, htgt, targetOf, hrecs⟩⟩
+
+private theorem unpackOrdinaryCtors_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : Nat}
+    {kE₀ : KEnv} {ka : KAccel} {kI : KInductive} {psVs : List Val} {psCtx : VCtx}
+    {st2 stEnd : Store}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (hst2 : StoreInv E₀ kI.nlevels st2)
+    (h : (allMStore kI.ctors.size fun s => do
         let cs ← StoreM.ofOption kI.ctors[s]?
         let idxTeleS ← StoreM.ofOption kI.indices[s]?
         allMStore cs.size fun c => do
@@ -1565,120 +1715,130 @@ theorem checkOrdinaryInductive_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : N
                 (convM kE₀ ka kI.nlevels fuel rfCtx)
                 (FLevel.params kI.nlevels) psVs idxTele1 krf.indices
               pure ()
-            | Sum.inr _ => StoreM.fail) sA = .ok ((), sB) →
-      StoreInv E₀ kI.nlevels sB := by
-    intro s sA sB _ hsA hs
+            | Sum.inr _ => StoreM.fail) st2 = .ok ((), stEnd)) :
+    ∀ (s : Fin kI.indices.size) (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size),
+      Nonempty (OrdCtorCheckData E₀ fuel kE₀ ka kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val])) := by
+  obtain ⟨_, hctorAll⟩ := allMStore_eq_some hst2 (fun s sA sB _ hsA hs => by
     obtain ⟨cs, _, hs⟩ := storeM_ofOption_bind_eq_some hs
     obtain ⟨idxTeleS, _, hs⟩ := storeM_ofOption_bind_eq_some hs
-    exact allMStore_inv hsA (hctorStepInv cs idxTeleS) hs
-  obtain ⟨_, hctorAll⟩ := allMStore_eq_some hst2 hsortStepInv h
-  have hctorSpec : ∀ (s : Fin kI.indices.size) (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size),
-      let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]
-      ∃ (ordVs : List Val) (ordCtx : VCtx) (visTgt : Array Val) (st₀ st₁ st₂ : Store),
-        StoreInv E₀ kI.nlevels st₀ ∧
-        checkKOrdFieldsM kE₀ ka kI fuel true psVs psCtx kc.ordinary st₀ = .ok ((ordVs, ordCtx), st₁) ∧
-        checkTeleStore
-          (inferM kE₀ ka kI.nlevels fuel ordCtx · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
-          (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
-          (evalM kE₀ ka kI.nlevels fuel)
-          (convM kE₀ ka kI.nlevels fuel ordCtx)
-          (FLevel.params kI.nlevels) psVs kI.indices[s.val] kc.targetIndices st₁ = .ok (visTgt, st₂) ∧
-        ∀ r : Fin kc.recursive.size,
-          let krf := kc.recursive[r.val]
-          ∃ (s₁ : Fin kI.indices.size) (rfVs : List Val) (rfCtx : VCtx) (visRf : Array Val) (sr₁ sr₂ sr₃ : Store),
-            StoreInv E₀ kI.nlevels sr₁ ∧
-            krf.target = .inl s₁.val ∧
-            checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele sr₁ = .ok ((rfVs, rfCtx), sr₂) ∧
-            checkTeleStore
-              (inferM kE₀ ka kI.nlevels fuel rfCtx · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
-              (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) rfVs))
-              (evalM kE₀ ka kI.nlevels fuel)
-              (convM kE₀ ka kI.nlevels fuel rfCtx)
-              (FLevel.params kI.nlevels) psVs kI.indices[s₁.val] krf.indices sr₂ = .ok (visRf, sr₃) := by
-    intro s c
-    have hs_ct : s.val < kI.ctors.size := hszIC_eq ▸ s.isLt
-    obtain ⟨sA, _, hsA, _, hs⟩ := hctorAll s.val hs_ct
-    obtain ⟨cs, hcsEq, hs⟩ := storeM_ofOption_bind_eq_some hs
-    rw [Array.getElem?_eq_getElem hs_ct] at hcsEq
-    obtain rfl := Option.some.inj hcsEq
-    obtain ⟨idxTeleS, hidxSEq, hs⟩ := storeM_ofOption_bind_eq_some hs
-    rw [Array.getElem?_eq_getElem s.isLt] at hidxSEq
-    obtain rfl := Option.some.inj hidxSEq
-    obtain ⟨_, hcAll⟩ := allMStore_eq_some hsA (hctorStepInv (kI.ctors[s.val]'hs_ct) kI.indices[s.val]) hs
-    obtain ⟨st₀, _, hst₀, _, hc⟩ := hcAll c.val c.isLt
-    obtain ⟨kc, hkcEq, hc⟩ := storeM_ofOption_bind_eq_some hc
-    rw [Array.getElem?_eq_getElem c.isLt] at hkcEq
-    obtain rfl := Option.some.inj hkcEq
-    obtain ⟨⟨ordVs, ordCtx⟩, st₁, hord, hc⟩ := storeM_bind_eq_some hc
-    have hst₁ := checkKOrdFieldsM_inv hE₀ hkE₀ hka hst₀ hord
-    obtain ⟨visTgt, st₂, htgt, hc⟩ := storeM_bind_eq_some hc
-    have hst₂ := (checkTeleStore_eq_some hst₁
-      (fun _ _ _ _ h1 h2 => inferM_inv hE₀ hkE₀ hka h1 h2)
-      (fun _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
-      (fun _ _ _ _ _ h1 h2 => evalM_inv hE₀ hkE₀ hka h1 h2)
-      (fun _ _ _ _ _ h1 h2 => convM_inv hE₀ hkE₀ hka h1 h2) htgt).1
-    obtain ⟨_, hrAll⟩ := allMStore_eq_some hst₂
-      (hrecStepInv ordVs ordCtx ((kI.ctors[s.val]'hs_ct)[c.val]).recursive) hc
-    refine ⟨ordVs, ordCtx, visTgt, st₀, st₁, st₂, hst₀, hord, htgt, fun r => ?_⟩
-    obtain ⟨sr₁, _, hsr₁, _, hr⟩ := hrAll r.val r.isLt
-    obtain ⟨krf, hkrfEq, hr⟩ := storeM_ofOption_bind_eq_some hr
-    rw [Array.getElem?_eq_getElem r.isLt] at hkrfEq
-    obtain rfl := Option.some.inj hkrfEq
-    cases ht : (((kI.ctors[s.val]'hs_ct)[c.val]).recursive[r.val]).target with
-    | inr a => rw [ht] at hr; exact (storeM_fail_ne_some hr).elim
-    | inl s₁ =>
-      rw [ht] at hr
-      obtain ⟨idxTele1, hidx1, hr⟩ := storeM_ofOption_bind_eq_some hr
-      have hs₁lt : s₁ < kI.indices.size := by
-        by_contra hge
-        have hnone : kI.indices[s₁]? = none := Array.getElem?_eq_none (Nat.le_of_not_lt hge)
-        rw [hnone] at hidx1; cases hidx1
-      rw [Array.getElem?_eq_getElem hs₁lt] at hidx1
-      obtain rfl := Option.some.inj hidx1
-      obtain ⟨⟨rfVs, rfCtx⟩, sr₂, hrfT, hr⟩ := storeM_bind_eq_some hr
-      obtain ⟨visRf, sr₃, hrfI, _⟩ := storeM_bind_eq_some hr
-      exact ⟨⟨s₁, hs₁lt⟩, rfVs, rfCtx, visRf, sr₁, sr₂, sr₃, hsr₁, ht, hrfT, hrfI⟩
-  obtain ⟨ordVsOf, hc1⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hctorSpec s)
-  obtain ⟨ordCtxOf, hc1b⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc1 s)
-  obtain ⟨visTgtOf, hc2⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc1b s)
-  obtain ⟨st0Of, hc3⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc2 s)
-  obtain ⟨st1Of, hc4⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc3 s)
-  obtain ⟨st2Of, hctorSpec'⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc4 s)
-  obtain ⟨targetOf, hrecSpec⟩ := Classical.axiomOfChoice fun s =>
-    Classical.axiomOfChoice fun c =>
-      Classical.axiomOfChoice fun r => (hctorSpec' s c).2.2.2 r
-  clear hctorSpec hc1 hc1b hc2 hc3 hc4
-  let ι : IndSig := {
-    nlevels := kI.nlevels
-    nparams := kI.params.size
-    nsorts := kI.indices.size
-    nnested := 0
-    nindices := fun s => kI.indices[s.val].size
-    nctors := fun s => (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size
-    ctors := fun s c =>
-      let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]
-      { nfields := kc.ordinary.size
-        nrecFields := kc.recursive.size
-        recursiveArity := fun r => kc.recursive[r.val].tele.size
-        recursiveTarget := fun r => .inl (targetOf s c r) }
-    auxNindices := fun a => a.elim0
-    auxNctors := fun a => a.elim0
-    auxCtors := fun a => a.elim0
-  }
-  have hΔidxEx : ∃ Δidx : (s : Fin ι.nsorts) → Ctx ζ₀ ι.nlevels ι.nparams (ι.nparams + ι.nindices s),
-      (∀ s : Fin ι.nsorts, KTele.Denotes E₀ ι.nlevels ι.nparams (ι.nparams + ι.nindices s) kI.indices[s.val] (Δidx s)) ∧
-      (∀ s : Fin ι.nsorts, TeleWF E₀ (fun _ => True) Γp_syn (Δidx s)) :=
-    ⟨fun s => Classical.choose (hidxSpec s),
-     fun s => (Classical.choose_spec (hidxSpec s)).1,
-     fun s => (Classical.choose_spec (hidxSpec s)).2⟩
-  obtain ⟨Δidx, hΔidxDen, hΔidxWF⟩ := hΔidxEx
-  have hctorBuild := fun (s : Fin ι.nsorts) (c : Fin (ι.nctors s)) =>
-    checkOrdinaryCtor_sound (ι := ι) (s := s)
-      (kc := (kI.ctors[s.val]'(by have := s.isLt; dsimp [ι] at this; omega))[c.val])
-      (targetOf := targetOf s c) hE₀ hkE₀ hka rfl rfl rfl hrlI (hctorSpec' s c).1
-      hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hΔidxDen hΔidxWF (hctorSpec' s c).2.1 (hctorSpec' s c).2.2.1 (hrecSpec s c)
-  obtain ⟨ctors, hctors⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hctorBuild s)
-  clear h hidxAll hctorAll hctorSpec' hrecSpec hctorBuild hidxSpec hps hΓpWF0 hrecStepInv hctorStepInv hsortStepInv
+    exact allMStore_inv hsA (ordinaryCtorStep_inv hE₀ hkE₀ hka cs idxTeleS) hs) h
+  intro s c
+  have hs_ct : s.val < kI.ctors.size := hszIC_eq ▸ s.isLt
+  obtain ⟨sA, _, hsA, _, hs⟩ := hctorAll s.val hs_ct
+  obtain ⟨cs, hcsEq, hs⟩ := storeM_ofOption_bind_eq_some hs
+  rw [Array.getElem?_eq_getElem hs_ct] at hcsEq
+  obtain rfl := Option.some.inj hcsEq
+  obtain ⟨idxTeleS, hidxSEq, hs⟩ := storeM_ofOption_bind_eq_some hs
+  rw [Array.getElem?_eq_getElem s.isLt] at hidxSEq
+  obtain rfl := Option.some.inj hidxSEq
+  obtain ⟨_, hcAll⟩ := allMStore_eq_some hsA (ordinaryCtorStep_inv hE₀ hkE₀ hka (kI.ctors[s.val]'hs_ct) kI.indices[s.val]) hs
+  obtain ⟨st₀, _, hst₀, _, hc⟩ := hcAll c.val c.isLt
+  obtain ⟨kc, hkcEq, hc⟩ := storeM_ofOption_bind_eq_some hc
+  rw [Array.getElem?_eq_getElem c.isLt] at hkcEq
+  obtain rfl := Option.some.inj hkcEq
+  exact unpackOrdinaryOneCtor_check hE₀ hkE₀ hka hst₀ hc
+
+private theorem ordinaryInductive_denotes {ζ₀ : Sigs} {E₀ : Env ζ₀}
+    {kE₀ : KEnv} {kI : KInductive} {rlI : RawLevel kI.nlevels}
+    (hkE₀ : KEnv.Denotes kE₀ E₀)
+    (haux0 : kI.auxSorts.size = 0) (hrlI : FLevel.Denotes kI.level rlI)
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (targetOf : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      Fin ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]).recursive.size → Fin kI.indices.size)
+    (Γp_syn : Ctx ζ₀ kI.nlevels 0 kI.params.size)
+    (Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size))
+    (hΓpDen : KTele.Denotes E₀ kI.nlevels 0 kI.params.size kI.params Γp_syn)
+    (hΔidxDen : ∀ s : Fin kI.indices.size,
+      KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size) kI.indices[s.val] (Δidx s)) :
+    let ι : IndSig := {
+      nlevels := kI.nlevels
+      nparams := kI.params.size
+      nsorts := kI.indices.size
+      nnested := 0
+      nindices := fun s => kI.indices[s.val].size
+      nctors := fun s => (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size
+      ctors := fun s c =>
+        let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]
+        { nfields := kc.ordinary.size
+          nrecFields := kc.recursive.size
+          recursiveArity := fun r => kc.recursive[r.val].tele.size
+          recursiveTarget := fun r => .inl (targetOf s c r) }
+      auxNindices := fun a => a.elim0
+      auxNctors := fun a => a.elim0
+      auxCtors := fun a => a.elim0
+    }
+    ∀ (ctors : (s : Fin ι.nsorts) → (c : Fin (ι.nctors s)) → Ctor ζ₀ ι s (ι.ctors s c)),
+      (∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)),
+        OrdCtorSpec E₀ ι rlI Γp_syn Δidx s ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]) (targetOf s c) (ctors s c)) →
+      let I : Inductive ζ₀ ι := {
+        params := Γp_syn
+        indices := Δidx
+        level := ⟦rlI⟧
+        ctors := ctors
+        auxSorts := fun a => a.elim0
+      }
+      KEnv.Denotes (kE₀.push (.«inductive» kI)) (E₀.snoc (.«inductive» I)) := by
+  intro ι ctors hctors I
+  have hlu : (ζ₀.snoc (.inductive ι)).lookup kE₀.size = some ⟨.inductive ι, .here⟩ := by
+    rw [hkE₀.size]; exact sigs_lookup_snoc_self ζ₀ _
+  refine hkE₀.snoc (.«inductive» hlu ?_)
+  have hblk : ((E₀.snoc (.«inductive» I)).get .here).block = I.map (.step .refl) := rfl
+  rw [hblk]
+  refine ⟨rfl, hΓpDen.map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), rfl,
+    fun s => (hΔidxDen s).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl),
+    ⟨rlI, hrlI, rfl⟩, hszIC_eq.symm, fun _ => rfl, fun s c => ?_, haux0, fun a => a.elim0⟩
+  have hcb := hctors s c
+  refine ⟨rfl, fun f => (hcb.1 f).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), rfl,
+    fun r => ?_, hcb.2.2.2.1.1, fun i => (hcb.2.2.2.1.2 i).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl)⟩
+  obtain ⟨hkrfTgt, hrfTeleDen, _, hsz, idx₀, hidxEq, hidxDen, _⟩ := hcb.2.2.2.2.2 r
+  refine ⟨hkrfTgt, hrfTeleDen.map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), hsz, fun i => ?_⟩
+  change KExpr.Denotes _ _ _ _
+    ((((I.ctors s c).recursive r).indices i).mapHead
+      ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι)) |>.instSelf .here)
+  rw [expr_instSelf_here_mapHead_step, hidxEq i]
+  exact (hidxDen i).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl)
+
+private theorem assembleOrdinaryInductive {ζ₀ : Sigs} {E₀ : Env ζ₀}
+    {kE₀ : KEnv} {kI : KInductive} {rlI : RawLevel kI.nlevels}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀)
+    (haux0 : kI.auxSorts.size = 0) (hrlI : FLevel.Denotes kI.level rlI)
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (targetOf : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      Fin ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]).recursive.size → Fin kI.indices.size)
+    (Γp_syn : Ctx ζ₀ kI.nlevels 0 kI.params.size)
+    (Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size))
+    (hΓpDen : KTele.Denotes E₀ kI.nlevels 0 kI.params.size kI.params Γp_syn)
+    (hΓpWF : TeleWF E₀ (fun _ => True) .nil Γp_syn)
+    (hΔidxDen : ∀ s : Fin kI.indices.size,
+      KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size) kI.indices[s.val] (Δidx s))
+    (hΔidxWF : ∀ s : Fin kI.indices.size, TeleWF E₀ (fun _ => True) Γp_syn (Δidx s)) :
+    let ι : IndSig := {
+      nlevels := kI.nlevels
+      nparams := kI.params.size
+      nsorts := kI.indices.size
+      nnested := 0
+      nindices := fun s => kI.indices[s.val].size
+      nctors := fun s => (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size
+      ctors := fun s c =>
+        let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]
+        { nfields := kc.ordinary.size
+          nrecFields := kc.recursive.size
+          recursiveArity := fun r => kc.recursive[r.val].tele.size
+          recursiveTarget := fun r => .inl (targetOf s c r) }
+      auxNindices := fun a => a.elim0
+      auxNctors := fun a => a.elim0
+      auxCtors := fun a => a.elim0
+    }
+    ∀ (ctors : (s : Fin ι.nsorts) → (c : Fin (ι.nctors s)) → Ctor ζ₀ ι s (ι.ctors s c)),
+      (∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)),
+        OrdCtorSpec E₀ ι rlI Γp_syn Δidx s ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]) (targetOf s c) (ctors s c)) →
+      ∃ (I : Inductive ζ₀ ι),
+        InductiveBlockWF E₀ I ∧
+        I.SetSmall E₀ ∧
+        EnvWF (E₀.snoc (.«inductive» I)) ∧
+        KEnv.Denotes (kE₀.push (.«inductive» kI)) (E₀.snoc (.«inductive» I)) := by
+  intro ι ctors hctors
   let I : Inductive ζ₀ ι := {
     params := Γp_syn
     indices := Δidx
@@ -1719,25 +1879,63 @@ theorem checkOrdinaryInductive_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : N
     rw [Expr.instL_param]
     exact hidxTy i
   have hent : EntryWF E₀ (.«inductive» I) := .«inductive» hIWF
-  refine ⟨ι, I, hIWF, hISmall, .snoc hE₀ hent, hkE₀.snoc ?_⟩
-  have hlu : (ζ₀.snoc (.inductive ι)).lookup kE₀.size = some ⟨.inductive ι, .here⟩ := by
-    rw [hkE₀.size]; exact sigs_lookup_snoc_self ζ₀ _
-  refine .«inductive» hlu ?_
-  have hblk : ((E₀.snoc (.«inductive» I)).get .here).block = I.map (.step .refl) := rfl
-  rw [hblk]
-  refine ⟨rfl, hΓpDen.map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), rfl,
-    fun s => (hΔidxDen s).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl),
-    ⟨rlI, hrlI, rfl⟩, hszIC_eq.symm, fun _ => rfl, fun s c => ?_, haux0, fun a => a.elim0⟩
-  have hcb := hctors s c
-  refine ⟨rfl, fun f => (hcb.1 f).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), rfl,
-    fun r => ?_, hcb.2.2.2.1.1, fun i => (hcb.2.2.2.1.2 i).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl)⟩
-  obtain ⟨hkrfTgt, hrfTeleDen, _, hsz, idx₀, hidxEq, hidxDen, _⟩ := hcb.2.2.2.2.2 r
-  refine ⟨hkrfTgt, hrfTeleDen.map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), hsz, fun i => ?_⟩
-  change KExpr.Denotes _ _ _ _
-    ((((I.ctors s c).recursive r).indices i).mapHead
-      ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι)) |>.instSelf .here)
-  rw [expr_instSelf_here_mapHead_step, hidxEq i]
-  exact (hidxDen i).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl)
+  exact ⟨I, hIWF, hISmall, .snoc hE₀ hent,
+    ordinaryInductive_denotes hkE₀ haux0 hrlI hszIC_eq targetOf Γp_syn Δidx hΓpDen hΔidxDen ctors hctors⟩
+
+theorem checkOrdinaryInductive_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {fuel : Nat}
+    {kE₀ : KEnv} {ka : KAccel} {kI : KInductive}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
+    (h : checkOrdinaryInductive fuel kE₀ kI ka = true) :
+    ∃ (ι : IndSig) (I : Inductive ζ₀ ι),
+      InductiveBlockWF E₀ I ∧
+      I.SetSmall E₀ ∧
+      EnvWF (E₀.snoc (.«inductive» I)) ∧
+      KEnv.Denotes (kE₀.push (.«inductive» kI)) (E₀.snoc (.«inductive» I)) := by
+  unfold checkOrdinaryInductive checkOrdinaryInductiveRes at h
+  obtain ⟨⟨⟨⟩, stEnd⟩, h⟩ := except_map_isOk_eq_true h
+  obtain ⟨hauxEmpty, h⟩ := storeM_guard_bind_eq_some h
+  have haux0 : kI.auxSorts.size = 0 := Array.isEmpty_iff_size_eq_zero.mp hauxEmpty
+  obtain ⟨hlv, h⟩ := storeM_guard_bind_eq_some h
+  obtain ⟨rlI, hrlI⟩ := checkLevelValid_sound hlv
+  obtain ⟨hszIC, h⟩ := storeM_guard_bind_eq_some h
+  have hszIC_eq : kI.indices.size = kI.ctors.size := beq_iff_eq.mp hszIC
+  obtain ⟨⟨psVs, psCtx⟩, st1, hps, h⟩ := storeM_bind_eq_some h
+  obtain ⟨⟨⟩, st2, hidxAll, h⟩ := storeM_bind_eq_some h
+  obtain ⟨hst1, Γp_syn, Γp_val, hΓpDen, hΓpWF0, hΓpOk_s, hΓpOk_v, hctx_p, hcv_p, hρ_p⟩ :=
+    checkKTeleTypesM_zero_sound hE₀ hkE₀ hka (StoreInv.empty (E := E₀) (ℓ := kI.nlevels)) hps
+  have hΓpWF : TeleWF E₀ (fun _ => True) .nil Γp_syn := hΓpWF0.mono fun _ => trivial
+  obtain ⟨hst2, Δidx, hΔidxDen, hΔidxWF⟩ :=
+    unpackIndIndices_check hE₀ hkE₀ hka hst1 hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hidxAll
+  have hctorData := unpackOrdinaryCtors_check hE₀ hkE₀ hka hszIC_eq hst2 h
+  let cd (s : Fin kI.indices.size) (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) :=
+    Classical.choice (hctorData s c)
+  let targetOf (s : Fin kI.indices.size) (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) :=
+    (cd s c).targetOf
+  let ι : IndSig := {
+    nlevels := kI.nlevels
+    nparams := kI.params.size
+    nsorts := kI.indices.size
+    nnested := 0
+    nindices := fun s => kI.indices[s.val].size
+    nctors := fun s => (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size
+    ctors := fun s c =>
+      let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]
+      { nfields := kc.ordinary.size
+        nrecFields := kc.recursive.size
+        recursiveArity := fun r => kc.recursive[r.val].tele.size
+        recursiveTarget := fun r => .inl (targetOf s c r) }
+    auxNindices := fun a => a.elim0
+    auxNctors := fun a => a.elim0
+    auxCtors := fun a => a.elim0
+  }
+  have hctorBuild := fun (s : Fin ι.nsorts) (c : Fin (ι.nctors s)) =>
+    checkOrdinaryCtor_sound (ι := ι) (s := s)
+      (kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val])
+      (targetOf := targetOf s c) hE₀ hkE₀ hka rfl rfl hrlI (cd s c).hst₀
+      hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hΔidxDen hΔidxWF (cd s c).hord (cd s c).htgt (cd s c).hrecs
+  obtain ⟨ctors, hctors⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hctorBuild s)
+  obtain ⟨I, hI⟩ := assembleOrdinaryInductive hE₀ hkE₀ haux0 hrlI hszIC_eq targetOf Γp_syn Δidx hΓpDen hΓpWF hΔidxDen hΔidxWF ctors hctors
+  exact ⟨ι, I, hI⟩
 
 /-! ### Helper lemmas for general (nested / self-indexed) inductive blocks -/
 
@@ -1783,8 +1981,7 @@ private theorem SubstWFR.lift {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {ℓ
   intro v
   cases v using Fin.lastCases with
   | last =>
-    have htwk : E[Γ₂.snoc (t.subst σ)] ⊢[K] (t.subst σ).wk : .sort u := by
-      simpa [Expr.wk, Expr.wkFrom, Expr.rename] using ht.wk (t.subst σ)
+    have htwk : E[Γ₂.snoc (t.subst σ)] ⊢[K] (t.subst σ).wk : .sort u := ht.wk (t.subst σ)
     have hv := DefeqR.var (E := E) (K := K) (Γ := Γ₂.snoc (t.subst σ)) (v := Fin.last n)
       (by simpa [Ctx.get] using htwk)
     simpa [Subst.lift, Ctx.get, expr_wk_subst_lift] using hv
@@ -1805,8 +2002,7 @@ private theorem SubstWFR.liftN_wf {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     cases hΔ with | snoc hΔ ht =>
     obtain ⟨u, hPu, hty⟩ := ht
     obtain ⟨hprev, hσlift⟩ := ih hΔ
-    have hty' : E[Γ ++ Ctx.substN σ k Δ] ⊢[K] t.subst (σ.liftN k) : .sort u := by
-      simpa [Expr.subst] using hty.substitution hσlift
+    have hty' : E[Γ ++ Ctx.substN σ k Δ] ⊢[K] t.subst (σ.liftN k) : .sort u := hty.substitution hσlift
     exact ⟨.snoc hprev ⟨u, hPu, hty'⟩, by simpa [Ctx.substN, Subst.liftN] using SubstWFR.lift hσlift hty'⟩
 
 private theorem TeleWFR.append_wf {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
@@ -1910,10 +2106,334 @@ private theorem auxFieldTele_wf_noRec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι ι_a
       Ctx.substN₂ auxParams (ι_a.ctors s_a c_a).nfields (ι_a.ctors s_a c_a).nrecFields
         ((((E₀.get η_a).block.ctors s_a c_a).fieldTele (E₀.get η_a).block η_a Level.param .var).map (.step .refl)){auxLevels} =
       (I_a.ctors s_a c_a).fieldTele I_a (.there η_a) auxLevels auxParams := by
-    rw [Ctor.fieldTele_map, Ctor.fieldTele_instL, Ctor.fieldTele_subst]
-    simp only [hblk, Inductive.map, Head.map, Expr.map]
+    rw [Ctor.fieldTele_map, Ctor.fieldTele_instL, Ctor.fieldTele_subst, hblk]
     rfl
   rwa [heq] at hFT3
+
+private theorem buildAuxFieldTele_denotes_ord {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι ι_a : IndSig}
+    {I : Inductive ζ₀ ι} {kaux : KAuxSort} {kIa : KInductive}
+    {η_a : Head ζ₀ (.inductive ι_a)} {s_a : Fin ι_a.nsorts} {c_a : Fin (ι_a.nctors s_a)}
+    {rls_a : Fin ι_a.nlevels → RawLevel ι.nlevels}
+    {auxParams : Fin ι_a.nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams}
+    {kcA : KCtor} {j : Nat}
+    (hls_sz : kaux.levels.size = ι_a.nlevels)
+    (hdls : ∀ k : Fin ι_a.nlevels, FLevel.Denotes (kaux.levels[k.val]'(hls_sz.symm ▸ k.isLt)) (rls_a k))
+    (hps_sz : kaux.params.size = ι_a.nparams)
+    (hdps : ∀ q : Fin ι_a.nparams,
+      KExpr.Denotes (E₀.snoc (.«inductive» I)) ι.nlevels ι.nparams
+        (kaux.params[q.val]'(hps_sz.symm ▸ q.isLt)) (auxParams q))
+    (hkcDen : KCtor.Denotes (E₀.snoc (.«inductive» I)) (.there η_a) kcA
+      (((E₀.snoc (.«inductive» I)).get (.there η_a)).block.ctors s_a c_a))
+    (hnf : kcA.ordinary.size = (ι_a.ctors s_a c_a).nfields)
+    (hnr : kcA.recursive.size = (ι_a.ctors s_a c_a).nrecFields)
+    (hjf : j < (ι_a.ctors s_a c_a).nfields) :
+    let E' := E₀.snoc (.«inductive» I)
+    let I_a := (E'.get (.there η_a)).block
+    KExpr.Denotes E' ι.nlevels (ι.nparams + j)
+      ((Array.ofFn (fun f : Fin kcA.ordinary.size =>
+          (kcA.ordinary[f]).type.instSubst kaux.levels
+            (kaux.params.map (·.lift 0 f.val) ++
+              Array.ofFn (fun q : Fin f.val => KExpr.bvar (f.val - 1 - q.val))) 0) ++
+        Array.ofFn (fun r : Fin kcA.recursive.size =>
+          (kRecFieldTypeExpr kaux.containerPos kIa kcA.ordinary.size kcA.recursive[r]).instSubst
+            kaux.levels
+            (kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
+              Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val))) 0))[j]'(by simp [hnf, hnr]; omega))
+      (((I_a.ctors s_a c_a).fieldTele I_a (.there η_a) (fun k => ⟦rls_a k⟧) auxParams).entry
+        (Nat.le_add_right ι.nparams j) (by omega)) := by
+  intro E' I_a
+  have hget : (Array.ofFn (fun f : Fin kcA.ordinary.size =>
+        (kcA.ordinary[f]).type.instSubst kaux.levels
+          (kaux.params.map (·.lift 0 f.val) ++
+            Array.ofFn (fun q : Fin f.val => KExpr.bvar (f.val - 1 - q.val))) 0) ++
+      Array.ofFn (fun r : Fin kcA.recursive.size =>
+        (kRecFieldTypeExpr kaux.containerPos kIa kcA.ordinary.size kcA.recursive[r]).instSubst
+          kaux.levels
+          (kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
+            Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val))) 0))[j]'(by simp [hnf, hnr]; omega) =
+      (kcA.ordinary[j]'(hnf.symm ▸ hjf)).type.instSubst kaux.levels
+        (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val))) 0 := by
+    rw [Array.getElem_append_left (by rw [Array.size_ofFn, hnf]; exact hjf)]
+    simp only [Array.getElem_ofFn]; rfl
+  rw [hget]
+  let f : Fin (ι_a.ctors s_a c_a).nfields := ⟨j, hjf⟩
+  have hfdDen : KExpr.Denotes E' ι_a.nlevels (ι_a.nparams + j)
+      (kcA.ordinary[j]'(hnf.symm ▸ hjf)).type ((I_a.ctors s_a c_a).ordinary f).type :=
+    (hkcDen.ordinary f).type
+  let σ_f : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels (ι_a.nparams + j) (ι.nparams + j) :=
+    Fin.append (fun p => (auxParams p).wkN j) (fun q : Fin j => .var ⟨ι.nparams + q.val, by omega⟩)
+  have hargsSz : (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val))).size = ι_a.nparams + j := by
+    simp [hps_sz]
+  have hargsDen : ∀ v : Fin (ι_a.nparams + j),
+      KExpr.Denotes E' ι.nlevels (ι.nparams + j)
+        ((kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val)))[v.val]'(hargsSz.symm ▸ v.isLt))
+        (σ_f v) := by
+    intro v
+    cases v using Fin.addCases with
+    | left p =>
+      dsimp only [σ_f]
+      rw [Fin.append_left]
+      have hg : (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val)))[p.val]'(by simp [hps_sz]; omega) =
+          (kaux.params[p.val]'(hps_sz.symm ▸ p.isLt)).lift 0 j := by
+        rw [Array.getElem_append_left (by simp [hps_sz]), Array.getElem_map]
+      simpa [hg] using KExpr.lift0_denotes (d := j) (hdps p)
+    | right q =>
+      dsimp only [σ_f]
+      rw [Fin.append_right]
+      have hg : (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val)))[ι_a.nparams + q.val]'(by simp [hps_sz]) =
+          KExpr.bvar (j - 1 - q.val) := by
+        rw [Array.getElem_append_right (by simp [hps_sz])]
+        simp [hps_sz]
+      rw [show (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val)))[(Fin.natAdd ι_a.nparams q).val]'_ =
+        KExpr.bvar (j - 1 - q.val) from hg]
+      have hb : KExpr.Denotes E' ι.nlevels (ι.nparams + j) (.bvar (j - 1 - q.val))
+          (.var ⟨ι.nparams + j - 1 - (j - 1 - q.val), by omega⟩) := .bvar (by omega)
+      have hv : (⟨ι.nparams + j - 1 - (j - 1 - q.val), by omega⟩ : Var (ι.nparams + j)) =
+          ⟨ι.nparams + q.val, by omega⟩ := Fin.ext (by simp; omega)
+      rwa [hv] at hb
+  have hinst := KExpr.instSubst0_denotes hls_sz hdls hargsSz hargsDen hfdDen
+  have hent : (((I_a.ctors s_a c_a).fieldTele I_a (.there η_a) (fun k => ⟦rls_a k⟧) auxParams).entry
+      (Nat.le_add_right ι.nparams j) (by omega)) =
+      Expr.subst σ_f (((I_a.ctors s_a c_a).ordinary f).type{fun k => (⟦rls_a k⟧ : Level ι.nlevels)}) := by
+    unfold Ctor.fieldTele
+    rw [Ctx.entry_append_left _ _ (Nat.le_add_right ι.nparams j)
+      (by omega : ι.nparams + j < ι.nparams + (ι_a.ctors s_a c_a).nfields)]
+    unfold Ctor.ordinaryFieldTele Ctor.ordinaryFieldTeleAux
+    rw [Ctx.entry_substN _ _ _ j (by omega) (by omega) (by omega) (by omega), ← Ctx.entry_instL]
+    have hentOrd : ∀ (h1 : ι_a.nparams ≤ ι_a.nparams + j)
+        (h2 : ι_a.nparams + j < ι_a.nparams + (ι_a.ctors s_a c_a).nfields),
+        (((I_a.ctors s_a c_a).ordinaryTeleAux (ι_a.ctors s_a c_a).nfields (Nat.le_refl _)).entry h1 h2) =
+        ((I_a.ctors s_a c_a).ordinary f).type := fun _ _ => Ctor.ordinaryTeleAux_entry _ _ _ f
+    rw [hentOrd]
+    congr 1
+    have hlift : ∀ k : Nat, Subst.liftN auxParams k =
+        Fin.append (fun p : Fin ι_a.nparams => (auxParams p).wkN k)
+          (fun q : Fin k => Expr.var ⟨ι.nparams + q.val, by omega⟩) := by
+      intro k
+      induction k with
+      | zero =>
+        funext v
+        cases v using Fin.addCases with
+        | left p => simp [Subst.liftN, Expr.wkN]
+        | right q => exact q.elim0
+      | succ k ih =>
+        rw [Subst.liftN, ih]
+        funext v
+        cases v using Fin.lastCases with
+        | last =>
+          rw [Subst.lift_last]
+          have hlast : Fin.last (ι_a.nparams + k) = Fin.natAdd ι_a.nparams (Fin.last k) := Fin.ext (by simp)
+          rw [hlast, Fin.append_right]
+          rfl
+        | cast v' =>
+          rw [Subst.lift_castSucc]
+          cases v' using Fin.addCases with
+          | left p =>
+            have h1 : (p.castAdd k).castSucc = p.castAdd (k + 1) := Fin.ext rfl
+            rw [h1, Fin.append_left, Fin.append_left]
+            rfl
+          | right q =>
+            have h1 : (Fin.natAdd ι_a.nparams q).castSucc = Fin.natAdd ι_a.nparams q.castSucc :=
+              Fin.ext (by simp)
+            rw [h1, Fin.append_right, Fin.append_right]
+            simp [Expr.wk]
+    exact hlift j
+  rw [hent]
+  exact hinst
+
+private theorem buildAuxFieldTele_rec_entry {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι ι_a : IndSig}
+    {I : Inductive ζ₀ ι} {η_a : Head ζ₀ (.inductive ι_a)}
+    {s_a : Fin ι_a.nsorts} {c_a : Fin (ι_a.nctors s_a)}
+    {rls_a : Fin ι_a.nlevels → RawLevel ι.nlevels}
+    {auxParams : Fin ι_a.nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams}
+    {j : Nat} (hj : j < (ι_a.ctors s_a c_a).nfields + (ι_a.ctors s_a c_a).nrecFields)
+    (hjr : (ι_a.ctors s_a c_a).nfields ≤ j) :
+    let E' := E₀.snoc (.«inductive» I)
+    let I_a := (E'.get (.there η_a)).block
+    let r : Fin (ι_a.ctors s_a c_a).nrecFields := ⟨j - (ι_a.ctors s_a c_a).nfields, by omega⟩
+    (((I_a.ctors s_a c_a).fieldTele I_a (.there η_a) (fun k => ⟦rls_a k⟧) auxParams).entry
+      (Nat.le_add_right ι.nparams j) (by dsimp only; omega)) =
+    (I_a.ctors s_a c_a).recursiveFieldExpr I_a (.there η_a) (fun k => ⟦rls_a k⟧)
+      (fun p => (auxParams p).wkN j) (fun q => .var ⟨ι.nparams + q.val, by omega⟩) r := by
+  intro E' I_a r
+  have hjeq : j = (ι_a.ctors s_a c_a).nfields + r.val := by simp [r]; omega
+  unfold Ctor.fieldTele
+  rw [Ctx.entry_append_right _ _ _ (by omega : ι.nparams + (ι_a.ctors s_a c_a).nfields ≤ ι.nparams + j) _]
+  unfold Ctor.recursiveFieldTeleAux
+  have hcast : ∀ (n : Nat) (hn : n = ι.nparams + (ι_a.ctors s_a c_a).nfields + r.val)
+      (ps₁ : Fin ι_a.nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n)
+      (fds₁ : Fin (ι_a.ctors s_a c_a).nfields → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n)
+      (h1 : ι.nparams + (ι_a.ctors s_a c_a).nfields ≤ n)
+      (h2 : n < ι.nparams + (ι_a.ctors s_a c_a).nfields + (ι_a.ctors s_a c_a).nrecFields),
+      (∀ p, HEq (ps₁ p) (((auxParams p).wkN (ι_a.ctors s_a c_a).nfields).wkN r.val)) →
+      (∀ q, HEq (fds₁ q) (Expr.var ⟨ι.nparams + q.val, by omega⟩ :
+        Expr (ζ₀.snoc (.inductive ι)) ι.nlevels (ι.nparams + (ι_a.ctors s_a c_a).nfields + r.val))) →
+      (Ctx.ofTypes (fun f : Fin (ι_a.ctors s_a c_a).nrecFields =>
+        ((I_a.ctors s_a c_a).recursive (f.castLE (Nat.le_refl _))).instantiatedType I_a (.there η_a) (fun k => ⟦rls_a k⟧)
+          (fun p => (auxParams p).wkN (ι_a.ctors s_a c_a).nfields)
+          (Fin.append (fun p => (auxParams p).wkN (ι_a.ctors s_a c_a).nfields)
+            (Expr.boundVars ι.nparams (ι_a.ctors s_a c_a).nfields 0)))).entry h1 h2 =
+      (I_a.ctors s_a c_a).recursiveFieldExpr I_a (.there η_a) (fun k => ⟦rls_a k⟧) ps₁ fds₁ r := by
+    intro n hn ps₁ fds₁ h1 h2 hpsEq hfdsEq
+    subst hn
+    rw [Ctx.entry_ofTypes]
+    simp only [Ctor.recursiveFieldExpr, RecField.instantiatedType_wkN]
+    congr 1
+    · funext p; exact (eq_of_heq (hpsEq p)).symm
+    · funext v
+      cases v using Fin.addCases with
+      | left p => simpa [Fin.append_left] using (eq_of_heq (hpsEq p)).symm
+      | right q =>
+        have hfv : Fin.castAdd r.val (Fin.castAdd 0 (Fin.natAdd ι.nparams q)) = ⟨ι.nparams + q.val, by omega⟩ :=
+          Fin.ext (by simp)
+        rw [Fin.append_right, Fin.append_right]
+        dsimp only [Expr.boundVars]
+        rw [Expr.wkN_eq_rename]
+        dsimp only [Expr.rename, Ren.wkN]
+        rw [hfv]
+        exact (eq_of_heq (hfdsEq q)).symm
+  refine hcast (ι.nparams + j) (by omega) _ _ _ _ (fun p => ?_) (fun q => ?_)
+  · have hwkCongr : ∀ {n₁ n₂ : Nat} (h : n₁ = n₂)
+        {e₁ : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n₁}
+        {e₂ : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n₂},
+        HEq e₁ e₂ → HEq e₁.wk e₂.wk := by
+      intro _ _ h _ _ he; subst h; cases eq_of_heq he; rfl
+    have hwkAdd : ∀ (a b : Nat) (e : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams),
+        HEq (e.wkN (a + b)) ((e.wkN a).wkN b) := by
+      intro a b e
+      induction b with
+      | zero => rfl
+      | succ b ih => exact hwkCongr (Nat.add_assoc _ _ _).symm ih
+    have hwkEq : ∀ (a b : Nat) (h : a = b) (e : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams),
+        HEq (e.wkN a) (e.wkN b) := by
+      intro _ _ h _; subst h; rfl
+    exact (hwkEq j _ hjeq (auxParams p)).trans (hwkAdd (ι_a.ctors s_a c_a).nfields r.val (auxParams p))
+  · have hvar : ∀ {n₁ n₂ : Nat} (h : n₁ = n₂) (k : Nat) (h1 : k < n₁) (h2 : k < n₂),
+        HEq (Expr.var ⟨k, h1⟩ : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n₁)
+            (Expr.var ⟨k, h2⟩ : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n₂) := by
+      intro _ _ h; subst h; intros; rfl
+    exact hvar (by omega) _ _ _
+
+private theorem buildAuxFieldTele_rec_argsDen {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι ι_a : IndSig}
+    {I : Inductive ζ₀ ι} {kaux : KAuxSort} {nOrd rVal j : Nat}
+    {auxParams : Fin ι_a.nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams}
+    {nfields : Nat}
+    (hps_sz : kaux.params.size = ι_a.nparams)
+    (hdps : ∀ q : Fin ι_a.nparams,
+      KExpr.Denotes (E₀.snoc (.«inductive» I)) ι.nlevels ι.nparams
+        (kaux.params[q.val]'(hps_sz.symm ▸ q.isLt)) (auxParams q))
+    (hnf : nOrd = nfields) (hjeq : j = nfields + rVal) :
+    let E' := E₀.snoc (.«inductive» I)
+    let recArgs : Array KExpr :=
+      kaux.params.map (·.lift 0 (nOrd + rVal)) ++
+        Array.ofFn (fun q : Fin nOrd => KExpr.bvar (nOrd + rVal - 1 - q.val))
+    let σ_r : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels (ι_a.nparams + nfields) (ι.nparams + j) :=
+      Fin.append (fun p => (auxParams p).wkN j)
+        (fun q : Fin nfields => .var ⟨ι.nparams + q.val, by omega⟩)
+    ∀ (hargsSz : recArgs.size = ι_a.nparams + nfields) (v : Fin (ι_a.nparams + nfields)),
+      KExpr.Denotes E' ι.nlevels (ι.nparams + j) (recArgs[v.val]'(hargsSz.symm ▸ v.isLt)) (σ_r v) := by
+  intro E' recArgs σ_r hargsSz v
+  cases v using Fin.addCases with
+  | left p =>
+    dsimp only [σ_r]
+    rw [Fin.append_left]
+    have hg : recArgs[p.val]'(by simp [recArgs, hps_sz, hnf]; omega) =
+        (kaux.params[p.val]'(hps_sz.symm ▸ p.isLt)).lift 0 j := by
+      dsimp only [recArgs]
+      rw [Array.getElem_append_left (by simp [hps_sz]), Array.getElem_map, hnf, ← hjeq]
+    simpa [hg] using KExpr.lift0_denotes (d := j) (hdps p)
+  | right q =>
+    dsimp only [σ_r]
+    rw [Fin.append_right]
+    have hg : recArgs[ι_a.nparams + q.val]'(by simp [recArgs, hps_sz, hnf]) =
+        KExpr.bvar (j - 1 - q.val) := by
+      dsimp only [recArgs]
+      rw [Array.getElem_append_right (by simp [hps_sz]), Array.getElem_ofFn]
+      congr 1; simp only [Array.size_map, hps_sz, hnf]; omega
+    rw [show recArgs[(Fin.natAdd ι_a.nparams q).val]'_ = KExpr.bvar (j - 1 - q.val) from hg]
+    have hb : KExpr.Denotes E' ι.nlevels (ι.nparams + j) (.bvar (j - 1 - q.val))
+        (.var ⟨ι.nparams + j - 1 - (j - 1 - q.val), by omega⟩) := .bvar (by omega)
+    have hv : (⟨ι.nparams + j - 1 - (j - 1 - q.val), by omega⟩ : Var (ι.nparams + j)) =
+        ⟨ι.nparams + q.val, by omega⟩ := Fin.ext (by simp; omega)
+    rwa [hv] at hb
+
+private theorem buildAuxFieldTele_denotes_rec {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι ι_a : IndSig}
+    {I : Inductive ζ₀ ι} {kaux : KAuxSort} {kIa : KInductive}
+    {η_a : Head ζ₀ (.inductive ι_a)} {s_a : Fin ι_a.nsorts} {c_a : Fin (ι_a.nctors s_a)}
+    {rls_a : Fin ι_a.nlevels → RawLevel ι.nlevels}
+    {auxParams : Fin ι_a.nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams}
+    {kcA : KCtor} {j : Nat}
+    (hlu_a' : (ζ₀.snoc (.inductive ι)).lookup kaux.containerPos = some ⟨.inductive ι_a, .there η_a⟩)
+    (hden_a' : KInductive.Denotes (E₀.snoc (.«inductive» I)) (.there η_a) kIa
+      ((E₀.snoc (.«inductive» I)).get (.there η_a)).block)
+    (hkcA_eq : kcA = (kIa.ctors[s_a.val]'(hden_a'.ctorsSize.symm ▸ s_a.isLt))[c_a.val]'((hden_a'.ctorsRow s_a).symm ▸ c_a.isLt))
+    (hls_sz : kaux.levels.size = ι_a.nlevels)
+    (hdls : ∀ k : Fin ι_a.nlevels, FLevel.Denotes (kaux.levels[k.val]'(hls_sz.symm ▸ k.isLt)) (rls_a k))
+    (hps_sz : kaux.params.size = ι_a.nparams)
+    (hdps : ∀ q : Fin ι_a.nparams,
+      KExpr.Denotes (E₀.snoc (.«inductive» I)) ι.nlevels ι.nparams
+        (kaux.params[q.val]'(hps_sz.symm ▸ q.isLt)) (auxParams q))
+    (hnf : kcA.ordinary.size = (ι_a.ctors s_a c_a).nfields)
+    (hnr : kcA.recursive.size = (ι_a.ctors s_a c_a).nrecFields)
+    (hj : j < (ι_a.ctors s_a c_a).nfields + (ι_a.ctors s_a c_a).nrecFields)
+    (hjr : (ι_a.ctors s_a c_a).nfields ≤ j) :
+    let E' := E₀.snoc (.«inductive» I)
+    let I_a := (E'.get (.there η_a)).block
+    KExpr.Denotes E' ι.nlevels (ι.nparams + j)
+      ((Array.ofFn (fun f : Fin kcA.ordinary.size =>
+          (kcA.ordinary[f]).type.instSubst kaux.levels
+            (kaux.params.map (·.lift 0 f.val) ++
+              Array.ofFn (fun q : Fin f.val => KExpr.bvar (f.val - 1 - q.val))) 0) ++
+        Array.ofFn (fun r : Fin kcA.recursive.size =>
+          (kRecFieldTypeExpr kaux.containerPos kIa kcA.ordinary.size kcA.recursive[r]).instSubst
+            kaux.levels
+            (kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
+              Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val))) 0))[j]'(by simp [hnf, hnr]; omega))
+      (((I_a.ctors s_a c_a).fieldTele I_a (.there η_a) (fun k => ⟦rls_a k⟧) auxParams).entry
+        (Nat.le_add_right ι.nparams j) (by dsimp only; omega)) := by
+  intro E' I_a
+  let r : Fin (ι_a.ctors s_a c_a).nrecFields := ⟨j - (ι_a.ctors s_a c_a).nfields, by omega⟩
+  have hjeq : j = (ι_a.ctors s_a c_a).nfields + r.val := by simp [r]; omega
+  let fRec : Fin kcA.recursive.size → KExpr := fun r' =>
+    (kRecFieldTypeExpr kaux.containerPos kIa kcA.ordinary.size kcA.recursive[r']).instSubst
+      kaux.levels
+      (kaux.params.map (·.lift 0 (kcA.ordinary.size + r'.val)) ++
+        Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r'.val - 1 - q.val))) 0
+  have hgetR : (Array.ofFn (fun f : Fin kcA.ordinary.size =>
+        (kcA.ordinary[f]).type.instSubst kaux.levels
+          (kaux.params.map (·.lift 0 f.val) ++
+            Array.ofFn (fun q : Fin f.val => KExpr.bvar (f.val - 1 - q.val))) 0) ++
+      Array.ofFn fRec)[j]'(by simp [hnf, hnr]; omega) = fRec ⟨r.val, hnr.symm ▸ r.isLt⟩ := by
+    rw [Array.getElem_append_right (by rw [Array.size_ofFn, hnf]; exact hjr), Array.getElem_ofFn]
+    exact congrArg fRec (Fin.ext (by simp [hnf, r]))
+  change KExpr.Denotes E' ι.nlevels (ι.nparams + j)
+    ((Array.ofFn (fun f : Fin kcA.ordinary.size =>
+        (kcA.ordinary[f]).type.instSubst kaux.levels
+          (kaux.params.map (·.lift 0 f.val) ++
+            Array.ofFn (fun q : Fin f.val => KExpr.bvar (f.val - 1 - q.val))) 0) ++
+      Array.ofFn fRec)[j]'(by simp [hnf, hnr]; omega)) _
+  rw [hgetR]
+  dsimp only [fRec]
+  let σ_r : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels (ι_a.nparams + (ι_a.ctors s_a c_a).nfields) (ι.nparams + j) :=
+    Fin.append (fun p => (auxParams p).wkN j)
+      (fun q : Fin (ι_a.ctors s_a c_a).nfields => .var ⟨ι.nparams + q.val, by omega⟩)
+  obtain ⟨rfE', hrfEDen, hrfEEq⟩ :=
+    kRecFieldTypeExpr_spec hlu_a' hden_a' (s := s_a) (c := c_a) r (fun k => ⟦rls_a k⟧)
+      (fun p => (auxParams p).wkN j) (fun q => .var ⟨ι.nparams + q.val, by omega⟩)
+  have hrfEDen' : KExpr.Denotes E' ι_a.nlevels (ι_a.nparams + (ι_a.ctors s_a c_a).nfields)
+      (kRecFieldTypeExpr kaux.containerPos kIa kcA.ordinary.size (kcA.recursive[r.val]'(hnr.symm ▸ r.isLt))) rfE' := by
+    rw [hnf]
+    simpa [hkcA_eq] using hrfEDen
+  let recArgs : Array KExpr :=
+    kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
+      Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val))
+  have hargsSz : recArgs.size = ι_a.nparams + (ι_a.ctors s_a c_a).nfields := by
+    simp [recArgs, hps_sz, hnf]
+  have hargsDen := buildAuxFieldTele_rec_argsDen hps_sz hdps hnf hjeq hargsSz
+  have hinst := KExpr.instSubst0_denotes hls_sz hdls hargsSz hargsDen hrfEDen'
+  rw [hrfEEq] at hinst
+  rw [buildAuxFieldTele_rec_entry (I := I) (η_a := η_a) (s_a := s_a) (c_a := c_a) (rls_a := rls_a) (auxParams := auxParams) hj hjr]
+  exact hinst
 
 /-- Denotation of `buildAuxFieldTele` into the container's instantiated `fieldTele`. -/
 private theorem buildAuxFieldTele_denotes {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι ι_a : IndSig}
@@ -1964,235 +2484,9 @@ private theorem buildAuxFieldTele_denotes {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι 
   have hnf : kcA.ordinary.size = (ι_a.ctors s_a c_a).nfields := hkcDen.ordinarySize
   have hnr : kcA.recursive.size = (ι_a.ctors s_a c_a).nrecFields := hkcDen.recursiveSize
   refine ⟨by simp [kcA, hnf, hnr]; omega, fun j hj => ?_⟩
-  have hnf_lt_or : j < (ι_a.ctors s_a c_a).nfields ∨ (ι_a.ctors s_a c_a).nfields ≤ j := Nat.lt_or_ge j _
-  rcases hnf_lt_or with hjf | hjr
-  · -- Ordinary field entry `j < nfields`
-    have hget : (Array.ofFn (fun f : Fin kcA.ordinary.size =>
-          (kcA.ordinary[f]).type.instSubst kaux.levels
-            (kaux.params.map (·.lift 0 f.val) ++
-              Array.ofFn (fun q : Fin f.val => KExpr.bvar (f.val - 1 - q.val))) 0) ++
-        Array.ofFn (fun r : Fin kcA.recursive.size =>
-          (kRecFieldTypeExpr kaux.containerPos kIa kcA.ordinary.size kcA.recursive[r]).instSubst
-            kaux.levels
-            (kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
-              Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val))) 0))[j]'(by simp [hnf, hnr]; omega) =
-        (kcA.ordinary[j]'(hnf.symm ▸ hjf)).type.instSubst kaux.levels
-          (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val))) 0 := by
-      rw [Array.getElem_append_left (by rw [Array.size_ofFn, hnf]; exact hjf)]
-      simp only [Array.getElem_ofFn]; rfl
-    rw [hget]
-    let f : Fin (ι_a.ctors s_a c_a).nfields := ⟨j, hjf⟩
-    have hfdDen : KExpr.Denotes E' ι_a.nlevels (ι_a.nparams + j)
-        (kcA.ordinary[j]'(hnf.symm ▸ hjf)).type ((I_a.ctors s_a c_a).ordinary f).type :=
-      (hkcDen.ordinary f).type
-    let σ_f : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels (ι_a.nparams + j) (ι.nparams + j) :=
-      Fin.append (fun p => (auxParams p).wkN j) (fun q : Fin j => .var ⟨ι.nparams + q.val, by omega⟩)
-    have hargsSz : (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val))).size = ι_a.nparams + j := by
-      simp [hps_sz]
-    have hargsDen : ∀ v : Fin (ι_a.nparams + j),
-        KExpr.Denotes E' ι.nlevels (ι.nparams + j)
-          ((kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val)))[v.val]'(hargsSz.symm ▸ v.isLt))
-          (σ_f v) := by
-      intro v
-      cases v using Fin.addCases with
-      | left p =>
-        dsimp only [σ_f]
-        rw [Fin.append_left]
-        have hg : (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val)))[p.val]'(by simp [hps_sz]; omega) =
-            (kaux.params[p.val]'(hps_sz.symm ▸ p.isLt)).lift 0 j := by
-          rw [Array.getElem_append_left (by simp [hps_sz]), Array.getElem_map]
-        simpa [hg] using KExpr.lift0_denotes (d := j) (hdps p)
-      | right q =>
-        dsimp only [σ_f]
-        rw [Fin.append_right]
-        have hg : (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val)))[ι_a.nparams + q.val]'(by simp [hps_sz]) =
-            KExpr.bvar (j - 1 - q.val) := by
-          rw [Array.getElem_append_right (by simp [hps_sz])]
-          simp [hps_sz]
-        rw [show (kaux.params.map (·.lift 0 j) ++ Array.ofFn (fun q : Fin j => KExpr.bvar (j - 1 - q.val)))[(Fin.natAdd ι_a.nparams q).val]'_ =
-          KExpr.bvar (j - 1 - q.val) from hg]
-        have hb : KExpr.Denotes E' ι.nlevels (ι.nparams + j) (.bvar (j - 1 - q.val))
-            (.var ⟨ι.nparams + j - 1 - (j - 1 - q.val), by omega⟩) := .bvar (by omega)
-        have hv : (⟨ι.nparams + j - 1 - (j - 1 - q.val), by omega⟩ : Var (ι.nparams + j)) =
-            ⟨ι.nparams + q.val, by omega⟩ := Fin.ext (by simp; omega)
-        rwa [hv] at hb
-    have hinst := KExpr.instSubst0_denotes hls_sz hdls hargsSz hargsDen hfdDen
-    have hent : (((I_a.ctors s_a c_a).fieldTele I_a (.there η_a) (fun k => ⟦rls_a k⟧) auxParams).entry
-        (Nat.le_add_right ι.nparams j) (by omega)) =
-        Expr.subst σ_f (((I_a.ctors s_a c_a).ordinary f).type{fun k => (⟦rls_a k⟧ : Level ι.nlevels)}) := by
-      unfold Ctor.fieldTele
-      rw [Ctx.entry_append_left _ _ (Nat.le_add_right ι.nparams j)
-        (by omega : ι.nparams + j < ι.nparams + (ι_a.ctors s_a c_a).nfields)]
-      unfold Ctor.ordinaryFieldTele Ctor.ordinaryFieldTeleAux
-      rw [Ctx.entry_substN _ _ _ j (by omega) (by omega) (by omega) (by omega), ← Ctx.entry_instL]
-      have hentOrd : ∀ (h1 : ι_a.nparams ≤ ι_a.nparams + j)
-          (h2 : ι_a.nparams + j < ι_a.nparams + (ι_a.ctors s_a c_a).nfields),
-          (((I_a.ctors s_a c_a).ordinaryTeleAux (ι_a.ctors s_a c_a).nfields (Nat.le_refl _)).entry h1 h2) =
-          ((I_a.ctors s_a c_a).ordinary f).type := fun _ _ => Ctor.ordinaryTeleAux_entry _ _ _ f
-      rw [hentOrd]
-      congr 1
-      have hlift : ∀ k : Nat, Subst.liftN auxParams k =
-          Fin.append (fun p : Fin ι_a.nparams => (auxParams p).wkN k)
-            (fun q : Fin k => Expr.var ⟨ι.nparams + q.val, by omega⟩) := by
-        intro k
-        induction k with
-        | zero =>
-          funext v
-          cases v using Fin.addCases with
-          | left p => simp [Subst.liftN, Expr.wkN]
-          | right q => exact q.elim0
-        | succ k ih =>
-          rw [Subst.liftN, ih]
-          funext v
-          cases v using Fin.lastCases with
-          | last =>
-            rw [Subst.lift_last]
-            have hlast : Fin.last (ι_a.nparams + k) = Fin.natAdd ι_a.nparams (Fin.last k) := Fin.ext (by simp)
-            rw [hlast, Fin.append_right]
-            rfl
-          | cast v' =>
-            rw [Subst.lift_castSucc]
-            cases v' using Fin.addCases with
-            | left p =>
-              have h1 : (p.castAdd k).castSucc = p.castAdd (k + 1) := Fin.ext rfl
-              rw [h1, Fin.append_left, Fin.append_left]
-              rfl
-            | right q =>
-              have h1 : (Fin.natAdd ι_a.nparams q).castSucc = Fin.natAdd ι_a.nparams q.castSucc :=
-                Fin.ext (by simp)
-              rw [h1, Fin.append_right, Fin.append_right]
-              simp [Expr.wk]
-      exact hlift j
-    rw [hent]
-    exact hinst
-  · -- Recursive field entry `j = nfields + r`
-    let r : Fin (ι_a.ctors s_a c_a).nrecFields := ⟨j - (ι_a.ctors s_a c_a).nfields, by omega⟩
-    have hjeq : j = (ι_a.ctors s_a c_a).nfields + r.val := by simp [r]; omega
-    let fRec : Fin kcA.recursive.size → KExpr := fun r' =>
-      (kRecFieldTypeExpr kaux.containerPos kIa kcA.ordinary.size kcA.recursive[r']).instSubst
-        kaux.levels
-        (kaux.params.map (·.lift 0 (kcA.ordinary.size + r'.val)) ++
-          Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r'.val - 1 - q.val))) 0
-    have hgetR : (Array.ofFn (fun f : Fin kcA.ordinary.size =>
-          (kcA.ordinary[f]).type.instSubst kaux.levels
-            (kaux.params.map (·.lift 0 f.val) ++
-              Array.ofFn (fun q : Fin f.val => KExpr.bvar (f.val - 1 - q.val))) 0) ++
-        Array.ofFn fRec)[j]'(by simp [hnf, hnr]; omega) = fRec ⟨r.val, hnr.symm ▸ r.isLt⟩ := by
-      rw [Array.getElem_append_right (by rw [Array.size_ofFn, hnf]; exact hjr), Array.getElem_ofFn]
-      exact congrArg fRec (Fin.ext (by simp [hnf, r]))
-    change KExpr.Denotes E' ι.nlevels (ι.nparams + j)
-      ((Array.ofFn (fun f : Fin kcA.ordinary.size =>
-          (kcA.ordinary[f]).type.instSubst kaux.levels
-            (kaux.params.map (·.lift 0 f.val) ++
-              Array.ofFn (fun q : Fin f.val => KExpr.bvar (f.val - 1 - q.val))) 0) ++
-        Array.ofFn fRec)[j]'(by simp [hnf, hnr]; omega)) _
-    rw [hgetR]
-    dsimp only [fRec]
-    let σ_r : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels (ι_a.nparams + (ι_a.ctors s_a c_a).nfields) (ι.nparams + j) :=
-      Fin.append (fun p => (auxParams p).wkN j)
-        (fun q : Fin (ι_a.ctors s_a c_a).nfields => .var ⟨ι.nparams + q.val, by omega⟩)
-    obtain ⟨rfE', hrfEDen, hrfEEq⟩ :=
-      kRecFieldTypeExpr_spec hlu_a' hden_a' (s := s_a) (c := c_a) r (fun k => ⟦rls_a k⟧)
-        (fun p => (auxParams p).wkN j) (fun q => .var ⟨ι.nparams + q.val, by omega⟩)
-    have hrfEDen' : KExpr.Denotes E' ι_a.nlevels (ι_a.nparams + (ι_a.ctors s_a c_a).nfields)
-        (kRecFieldTypeExpr kaux.containerPos kIa kcA.ordinary.size (kcA.recursive[r.val]'(hnr.symm ▸ r.isLt))) rfE' := by
-      rw [hnf]
-      simpa [hkcA_eq] using hrfEDen
-    have hargsSz : (kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
-        Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val))).size =
-        ι_a.nparams + (ι_a.ctors s_a c_a).nfields := by
-      simp [hps_sz, hnf]
-    have hargsDen : ∀ v : Fin (ι_a.nparams + (ι_a.ctors s_a c_a).nfields),
-        KExpr.Denotes E' ι.nlevels (ι.nparams + j)
-          ((kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
-            Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val)))[v.val]'(hargsSz.symm ▸ v.isLt))
-          (σ_r v) := by
-      intro v
-      cases v using Fin.addCases with
-      | left p =>
-        dsimp only [σ_r]
-        rw [Fin.append_left]
-        have hg : (kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
-            Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val)))[p.val]'(by simp [hps_sz, hnf]; omega) =
-            (kaux.params[p.val]'(hps_sz.symm ▸ p.isLt)).lift 0 j := by
-          rw [Array.getElem_append_left (by simp [hps_sz]), Array.getElem_map, hnf, ← hjeq]
-        simpa [hg] using KExpr.lift0_denotes (d := j) (hdps p)
-      | right q =>
-        dsimp only [σ_r]
-        rw [Fin.append_right]
-        have hg : (kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
-            Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val)))[ι_a.nparams + q.val]'(by simp [hps_sz, hnf]) =
-            KExpr.bvar (j - 1 - q.val) := by
-          rw [Array.getElem_append_right (by simp [hps_sz]), Array.getElem_ofFn]
-          simp [hps_sz, hnf, ← hjeq]
-        rw [show (kaux.params.map (·.lift 0 (kcA.ordinary.size + r.val)) ++
-            Array.ofFn (fun q : Fin kcA.ordinary.size => KExpr.bvar (kcA.ordinary.size + r.val - 1 - q.val)))[(Fin.natAdd ι_a.nparams q).val]'_ =
-          KExpr.bvar (j - 1 - q.val) from hg]
-        have hb : KExpr.Denotes E' ι.nlevels (ι.nparams + j) (.bvar (j - 1 - q.val))
-            (.var ⟨ι.nparams + j - 1 - (j - 1 - q.val), by omega⟩) := .bvar (by omega)
-        have hv : (⟨ι.nparams + j - 1 - (j - 1 - q.val), by omega⟩ : Var (ι.nparams + j)) =
-            ⟨ι.nparams + q.val, by omega⟩ := Fin.ext (by simp; omega)
-        rwa [hv] at hb
-    have hinst := KExpr.instSubst0_denotes hls_sz hdls hargsSz hargsDen hrfEDen'
-    rw [hrfEEq] at hinst
-    have hent : (((I_a.ctors s_a c_a).fieldTele I_a (.there η_a) (fun k => ⟦rls_a k⟧) auxParams).entry
-        (Nat.le_add_right ι.nparams j) (by dsimp only; omega)) =
-        (I_a.ctors s_a c_a).recursiveFieldExpr I_a (.there η_a) (fun k => ⟦rls_a k⟧)
-          (fun p => (auxParams p).wkN j) (fun q => .var ⟨ι.nparams + q.val, by omega⟩) r := by
-      unfold Ctor.fieldTele
-      rw [Ctx.entry_append_right _ _ _ (by omega : ι.nparams + (ι_a.ctors s_a c_a).nfields ≤ ι.nparams + j) _]
-      unfold Ctor.recursiveFieldTeleAux
-      have hcast : ∀ (n : Nat) (hn : n = ι.nparams + (ι_a.ctors s_a c_a).nfields + r.val)
-          (ps₁ : Fin ι_a.nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n)
-          (fds₁ : Fin (ι_a.ctors s_a c_a).nfields → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n)
-          (h1 : ι.nparams + (ι_a.ctors s_a c_a).nfields ≤ n)
-          (h2 : n < ι.nparams + (ι_a.ctors s_a c_a).nfields + (ι_a.ctors s_a c_a).nrecFields),
-          (∀ p, HEq (ps₁ p) (((auxParams p).wkN (ι_a.ctors s_a c_a).nfields).wkN r.val)) →
-          (∀ q, HEq (fds₁ q) (Expr.var ⟨ι.nparams + q.val, by omega⟩ :
-            Expr (ζ₀.snoc (.inductive ι)) ι.nlevels (ι.nparams + (ι_a.ctors s_a c_a).nfields + r.val))) →
-          (Ctx.ofTypes (fun f : Fin (ι_a.ctors s_a c_a).nrecFields =>
-            ((I_a.ctors s_a c_a).recursive (f.castLE (Nat.le_refl _))).instantiatedType I_a (.there η_a) (fun k => ⟦rls_a k⟧)
-              (fun p => (auxParams p).wkN (ι_a.ctors s_a c_a).nfields)
-              (Fin.append (fun p => (auxParams p).wkN (ι_a.ctors s_a c_a).nfields)
-                (Expr.boundVars ι.nparams (ι_a.ctors s_a c_a).nfields 0)))).entry h1 h2 =
-          (I_a.ctors s_a c_a).recursiveFieldExpr I_a (.there η_a) (fun k => ⟦rls_a k⟧) ps₁ fds₁ r := by
-        intro n hn ps₁ fds₁ h1 h2 hpsEq hfdsEq
-        subst hn
-        rw [Ctx.entry_ofTypes]
-        simp only [Ctor.recursiveFieldExpr, RecField.instantiatedType_wkN]
-        congr 1
-        · funext p; exact (eq_of_heq (hpsEq p)).symm
-        · funext v
-          cases v using Fin.addCases with
-          | left p => simpa [Fin.append_left] using (eq_of_heq (hpsEq p)).symm
-          | right q =>
-            have hfv : Fin.castAdd r.val (Fin.natAdd ι.nparams q) = ⟨ι.nparams + q.val, by omega⟩ :=
-              Fin.ext (by simp)
-            simpa [Fin.append_right, Expr.boundVars, Expr.wkN_eq_rename, Expr.rename, Ren.wkN, hfv] using
-              (eq_of_heq (hfdsEq q)).symm
-      refine hcast (ι.nparams + j) (by omega) _ _ _ _ (fun p => ?_) (fun q => ?_)
-      · have hwkCongr : ∀ {n₁ n₂ : Nat} (h : n₁ = n₂)
-            {e₁ : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n₁}
-            {e₂ : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n₂},
-            HEq e₁ e₂ → HEq e₁.wk e₂.wk := by
-          intro _ _ h _ _ he; subst h; cases eq_of_heq he; rfl
-        have hwkAdd : ∀ (a b : Nat) (e : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams),
-            HEq (e.wkN (a + b)) ((e.wkN a).wkN b) := by
-          intro a b e
-          induction b with
-          | zero => rfl
-          | succ b ih => exact hwkCongr (Nat.add_assoc _ _ _).symm ih
-        have hwkEq : ∀ (a b : Nat) (h : a = b) (e : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams),
-            HEq (e.wkN a) (e.wkN b) := by
-          intro _ _ h _; subst h; rfl
-        exact (hwkEq j _ hjeq (auxParams p)).trans (hwkAdd (ι_a.ctors s_a c_a).nfields r.val (auxParams p))
-      · have hvar : ∀ {n₁ n₂ : Nat} (h : n₁ = n₂) (k : Nat) (h1 : k < n₁) (h2 : k < n₂),
-            HEq (Expr.var ⟨k, h1⟩ : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n₁)
-                (Expr.var ⟨k, h2⟩ : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels n₂) := by
-          intro _ _ h; subst h; intros; rfl
-        exact hvar (by omega) _ _ _
-    rw [hent]
-    exact hinst
+  rcases Nat.lt_or_ge j (ι_a.ctors s_a c_a).nfields with hjf | hjr
+  · exact buildAuxFieldTele_denotes_ord (kIa := kIa) hls_sz hdls hps_sz hdps hkcDen hnf hnr hjf
+  · exact buildAuxFieldTele_denotes_rec hlu_a' hden_a' hkcA_eq hls_sz hdls hps_sz hdps hnf hnr (by omega) hjr
 
 /-- Helper: `buildSortTypeExpr` denotes `I.sortType .here target Level.param paramVars idxExprs`. -/
 private theorem buildSortTypeExpr_denotes {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig}
@@ -2636,12 +2930,6 @@ private theorem checkGeneralAuxCtor_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι 
     (hbuildFT : buildAuxFieldTele kE₀ (kI.auxSorts[a.val]'(hauxSz.symm ▸ a.isLt)) c.val = some auxFieldTele)
     (hnf : kac.ctorNfields = (ι.auxCtors a c).ctorNfields)
     (hnr : kac.ctorNrecFields = (ι.auxCtors a c).ctorNrecFields)
-    (hihPosSz : kac.ihFieldPos.size = (ι.auxCtors a c).nIhs)
-    (_hihPosEq : ∀ f : Fin (ι.auxCtors a c).nIhs,
-      kac.ihFieldPos[f.val]'(hihPosSz.symm ▸ f.isLt) = ((ι.auxCtors a c).ihFieldPos f).val)
-    (hihTgtSz : kac.ihTarget.size = (ι.auxCtors a c).nIhs)
-    (_hihTgtEq : ∀ f : Fin (ι.auxCtors a c).nIhs,
-      kac.ihTarget[f.val]'(hihTgtSz.symm ▸ f.isLt) = IndSig.sortIdxToSum ((ι.auxCtors a c).ihTarget f))
     (hihTeleSz : kac.ihTele.size = (ι.auxCtors a c).nIhs)
     (hihArityEq : ∀ f : Fin (ι.auxCtors a c).nIhs,
       (kac.ihTele[f.val]'(hihTeleSz.symm ▸ f.isLt)).size = (ι.auxCtors a c).ihArity f)
@@ -2941,7 +3229,7 @@ private theorem checkGeneralCtor_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : I
   have hnp : kI.params.size = ι.nparams := by have := hHdr.params.size; omega
   obtain ⟨rlI, hrlI, hrlIEq⟩ := hHdr.level
   obtain ⟨hst₁, fds0, Δord_s0, Δord_v0, hfdsDen0, hordEq0, hfdsWF0, _, hΔordOk_s0, hΔordOk_v0, hctx_ord0, hcv_ord0, hρ_ord0⟩ :=
-    checkKOrdFieldsM_sound (ι := ι) hE₀ hkE₀ hka hHdr.nlevelsEq hnp hst₀ hrlI hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hord
+    checkKOrdFieldsM_sound (ι := ι) hE₀ hkE₀ hka hHdr.nlevelsEq hst₀ hrlI hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hord
   let fds : (f : Fin (ι.ctors s c).nfields) → Field ζ₀ ι f.val := fun f => fds0 (f.cast hnf.symm)
   let Δord_s : Ctx ζ₀ ι.nlevels ι.nparams (ι.nparams + (ι.ctors s c).nfields) := Δord_s0.castEnd (by rw [hnf])
   have hordEq : ∀ f : Fin (ι.ctors s c).nfields,
@@ -3078,21 +3366,8 @@ private theorem checkGeneralCtor_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : I
   · rw [hordTeleEq]; exact htgtTy i
   · rw [hordTeleEq]; exact hrecsOut r
 
-private theorem option_guard_bind_true {α : Type} (b : Bool) (k : Unit → Option α)
-    (hb : b = true) : (guard (b = true) >>= k) = k () := by
-  subst hb; rfl
-
-private theorem option_guard_bind_false {α : Type} (b : Bool) (k : Unit → Option α)
-    (hb : b ≠ true) : (guard (b = true) >>= k) = none := by
-  cases b
-  · rfl
-  · exact absurd rfl hb
-
 private theorem option_bind_some_m {α β : Type} (a : α) (f : α → Option β) :
     (some a >>= f) = f a := rfl
-
-private theorem option_bind_none_m {α β : Type} (f : α → Option β) :
-    (none >>= f) = none := rfl
 
 private theorem option_bind_eq_some {α β : Type} {x : Option α} {f : α → Option β} {b : β}
     (h : (x >>= f) = some b) : ∃ a, x = some a ∧ f a = some b := by
@@ -3112,6 +3387,163 @@ private theorem option_guard_prop_bind_eq_some {α : Type} {p : Prop} [Decidable
   by_cases hp : p
   · exact ⟨hp, by simpa [guard, hp] using h⟩
   · exfalso; simp [guard, hp] at h
+
+private theorem option_if_guard_bind_eq_some {α : Type} {c : Prop} [Decidable c] {p : Bool}
+    {cont : Option α} {r : α}
+    (h : (if c then guard (p = true) >>= fun _ => cont else cont) = some r) :
+    (c → p = true) ∧ cont = some r := by
+  by_cases hc : c
+  · simp only [hc, ↓reduceIte] at h
+    obtain ⟨hp, hk⟩ := option_guard_bind_eq_some h
+    exact ⟨fun _ => hp, hk⟩
+  · simp only [hc, ↓reduceIte] at h
+    exact ⟨fun h' => absurd h' hc, h⟩
+
+private structure AuxIhCheckData (kE₀ : KEnv) (fuel : Nat) (kI : KInductive)
+    (kac : KAuxCtor) (auxFieldTele : Array KExpr)
+    (hszTgt : kac.ihTarget.size = kac.ihFieldPos.size)
+    (hszTele : kac.ihTele.size = kac.ihFieldPos.size)
+    (hszIdx : kac.ihIndices.size = kac.ihFieldPos.size)
+    (f : Fin kac.ihFieldPos.size) where
+  tgtFin : Sum (Fin kI.indices.size) (Fin kI.auxSorts.size)
+  hj : kac.ihFieldPos[f.val]'f.isLt < kac.ctorNfields + kac.ctorNrecFields
+  tLs : Array FLevel
+  tPs : Array KExpr
+  tIdxTele : Array KExpr
+  fieldTy : KExpr
+  sortExpr : KExpr
+  htgtFin : match tgtFin with
+    | .inl s => kac.ihTarget[f.val]'(hszTgt.symm ▸ f.isLt) = Sum.inl s.val
+    | .inr a' => kac.ihTarget[f.val]'(hszTgt.symm ▸ f.isLt) = Sum.inr a'.val
+  hnsT : (kac.ihTele[f.val]'(hszTele.symm ▸ f.isLt)).all (·.noSelfCtorRecr kE₀.size) = true
+  hchkT : noRecCheckTele kE₀ kI kI.nlevels fuel (kI.params ++ auxFieldTele)
+    (kac.ihTele[f.val]'(hszTele.symm ▸ f.isLt)) = true
+  hnsI : (kac.ihIndices[f.val]'(hszIdx.symm ▸ f.isLt)).all (·.noSelfCtorRecr kE₀.size) = true
+  hspecI : getTargetIndexSpec kE₀ kI (kac.ihTarget[f.val]'(hszTgt.symm ▸ f.isLt))
+    (kac.ctorNfields + kac.ctorNrecFields + (kac.ihTele[f.val]'(hszTele.symm ▸ f.isLt)).size) = some (tLs, tPs, tIdxTele)
+  hchkI : noRecCheckTeleArgs kE₀ kI kI.nlevels fuel
+    ((kI.params ++ auxFieldTele) ++ (kac.ihTele[f.val]'(hszTele.symm ▸ f.isLt)))
+    tLs tPs tIdxTele (kac.ihIndices[f.val]'(hszIdx.symm ▸ f.isLt)) = true
+  hluF : ctxLookupType (kI.params ++ auxFieldTele)
+    (kac.ctorNfields + kac.ctorNrecFields - 1 - kac.ihFieldPos[f.val]) = some fieldTy
+  hbuildS : buildSortTypeExpr kE₀ kI (kac.ihTarget[f.val]'(hszTgt.symm ▸ f.isLt))
+    (kac.ctorNfields + kac.ctorNrecFields + (kac.ihTele[f.val]'(hszTele.symm ▸ f.isLt)).size)
+    (kac.ihIndices[f.val]'(hszIdx.symm ▸ f.isLt)) = some sortExpr
+  hconv : noRecConvType kE₀ kI kI.nlevels fuel (kI.params ++ auxFieldTele) fieldTy
+    (mkPiFromTele (kac.ihTele[f.val]'(hszTele.symm ▸ f.isLt)) sortExpr) = true
+
+private structure AuxCtorCheckData (kE₀ : KEnv) (fuel : Nat) (kI : KInductive)
+    (kaux : KAuxSort) (ι_a : IndSig) (s_a : Fin ι_a.nsorts)
+    (hnc : kaux.ctors.size = ι_a.nctors s_a) (c : Fin kaux.ctors.size) where
+  auxFieldTele : Array KExpr
+  hszTgt : (kaux.ctors[c.val]).ihTarget.size = (kaux.ctors[c.val]).ihFieldPos.size
+  hszTele : (kaux.ctors[c.val]).ihTele.size = (kaux.ctors[c.val]).ihFieldPos.size
+  hszIdx : (kaux.ctors[c.val]).ihIndices.size = (kaux.ctors[c.val]).ihFieldPos.size
+  hnf : (kaux.ctors[c.val]).ctorNfields = (ι_a.ctors s_a (c.cast hnc)).nfields
+  hnr : (kaux.ctors[c.val]).ctorNrecFields = (ι_a.ctors s_a (c.cast hnc)).nrecFields
+  hFT : buildAuxFieldTele kE₀ kaux c.val = some auxFieldTele
+  ihs : (f : Fin (kaux.ctors[c.val]).ihFieldPos.size) →
+    AuxIhCheckData kE₀ fuel kI (kaux.ctors[c.val]) auxFieldTele hszTgt hszTele hszIdx f
+
+private structure AuxSortCheckData {ζ₀ : Sigs} (E₀ : Env ζ₀) (kE₀ : KEnv)
+    (fuel : Nat) (kI : KInductive) (rlI : RawLevel kI.nlevels) (kaux : KAuxSort) where
+  ι_a : IndSig
+  η_a : Head ζ₀ (.inductive ι_a)
+  kIa : KInductive
+  s_a : Fin ι_a.nsorts
+  rls_a : Fin ι_a.nlevels → RawLevel kI.nlevels
+  hnc : kaux.ctors.size = ι_a.nctors s_a
+  hls : kaux.levels.size = ι_a.nlevels
+  hpos : kE₀[kaux.containerPos]? = some (.«inductive» kIa)
+  hlu : ζ₀.lookup kaux.containerPos = some ⟨.inductive ι_a, η_a⟩
+  hden : KInductive.Denotes E₀ η_a kIa (E₀.get η_a).block
+  hsort : kaux.sort = s_a.val
+  hni : kaux.nindices = ι_a.nindices s_a
+  hdls : ∀ k : Fin ι_a.nlevels, FLevel.Denotes (kaux.levels[k.val]'(hls.symm ▸ k.isLt)) (rls_a k)
+  hps : kaux.params.size = ι_a.nparams
+  hrel : 0 < kaux.ctors.size →
+    (⟦rlI⟧ : Level kI.nlevels) ≤ Level.imax (⟦rlI⟧ : Level kI.nlevels) ((E₀.get η_a).block.level{fun k => (⟦rls_a k⟧ : Level kI.nlevels)})
+  hnsP : kaux.params.all (·.noSelfCtorRecr kE₀.size) = true
+  hchkP : noRecCheckTeleArgs kE₀ kI kI.nlevels fuel kI.params kaux.levels #[] kIa.params kaux.params = true
+  ctors : (c : Fin kaux.ctors.size) → AuxCtorCheckData kE₀ fuel kI kaux ι_a s_a hnc c
+
+private theorem unpackAuxSort_ctor_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv}
+    {fuel : Nat} {kI : KInductive} {kaux : KAuxSort}
+    {ι_a : IndSig} {η_a : Head ζ₀ (.inductive ι_a)} {kIa : KInductive}
+    {s_a : Fin ι_a.nsorts} {csA : Array KCtor}
+    (hden_a : KInductive.Denotes E₀ η_a kIa (E₀.get η_a).block)
+    (hcsA_eq : csA = kIa.ctors[s_a.val]'(hden_a.ctorsSize.symm ▸ s_a.isLt))
+    (hnc_eq : kaux.ctors.size = ι_a.nctors s_a)
+    (ha' : allM kaux.ctors.size (fun c => do
+        let kac ← kaux.ctors[c]?
+        let kcA ← csA[c]?
+        guard (kac.ctorNfields == kcA.ordinary.size)
+        guard (kac.ctorNrecFields == kcA.recursive.size)
+        let nIhs := kac.ihFieldPos.size
+        guard (kac.ihTarget.size == nIhs && kac.ihTele.size == nIhs && kac.ihIndices.size == nIhs)
+        let auxFieldTele ← buildAuxFieldTele kE₀ kaux c
+        let ctxF := kI.params ++ auxFieldTele
+        let nTotalFields := kac.ctorNfields + kac.ctorNrecFields
+        allM nIhs fun f => do
+          let j ← kac.ihFieldPos[f]?
+          guard (j < nTotalFields)
+          let tgt ← kac.ihTarget[f]?
+          let ihTele ← kac.ihTele[f]?
+          let ihIdx ← kac.ihIndices[f]?
+          guard (ihTele.all (·.noSelfCtorRecr kE₀.size))
+          guard (noRecCheckTele kE₀ kI kI.nlevels fuel ctxF ihTele)
+          guard (ihIdx.all (·.noSelfCtorRecr kE₀.size))
+          let (tLs, tPs, tIdxTele) ← getTargetIndexSpec kE₀ kI tgt (nTotalFields + ihTele.size)
+          guard (noRecCheckTeleArgs kE₀ kI kI.nlevels fuel (ctxF ++ ihTele) tLs tPs tIdxTele ihIdx)
+          let fieldTy ← ctxLookupType ctxF (nTotalFields - 1 - j)
+          let sortExpr ← buildSortTypeExpr kE₀ kI tgt (nTotalFields + ihTele.size) ihIdx
+          let rhsTy := mkPiFromTele ihTele sortExpr
+          guard (noRecConvType kE₀ kI kI.nlevels fuel ctxF fieldTy rhsTy)
+          pure ()) = some ())
+    (c : Fin kaux.ctors.size) :
+    Nonempty (AuxCtorCheckData kE₀ fuel kI kaux ι_a s_a hnc_eq c) := by
+  have hc := allM_eq_some ha' c.val c.isLt
+  let c_a : Fin (ι_a.nctors s_a) := c.cast hnc_eq
+  have hcltA : c.val < csA.size := by rw [hcsA_eq, hden_a.ctorsRow s_a]; exact c_a.isLt
+  rw [Array.getElem?_eq_getElem c.isLt, option_bind_some_m] at hc
+  rw [Array.getElem?_eq_getElem hcltA, option_bind_some_m] at hc
+  have hkcA_den : KCtor.Denotes E₀ η_a (csA[c.val]'hcltA) ((E₀.get η_a).block.ctors s_a c_a) := by
+    have h1 := hden_a.ctors s_a c_a
+    have h2 : csA[c.val]'hcltA = (kIa.ctors[s_a.val]'(hden_a.ctorsSize.symm ▸ s_a.isLt))[c_a.val]'((hden_a.ctorsRow s_a).symm ▸ c_a.isLt) := by
+      subst hcsA_eq; rfl
+    rwa [h2]
+  obtain ⟨hnf, hc⟩ := option_guard_bind_eq_some hc
+  have hnf_eq : (kaux.ctors[c.val]).ctorNfields = (ι_a.ctors s_a c_a).nfields :=
+    (beq_iff_eq.mp hnf).trans hkcA_den.ordinarySize
+  obtain ⟨hnr, hc⟩ := option_guard_bind_eq_some hc
+  have hnr_eq : (kaux.ctors[c.val]).ctorNrecFields = (ι_a.ctors s_a c_a).nrecFields :=
+    (beq_iff_eq.mp hnr).trans hkcA_den.recursiveSize
+  dsimp only at hc
+  obtain ⟨hihSz, hc⟩ := option_guard_bind_eq_some hc
+  simp only [Bool.and_eq_true, beq_iff_eq] at hihSz
+  obtain ⟨⟨hszTgt, hszTele⟩, hszIdx⟩ := hihSz
+  obtain ⟨auxFieldTele, hFT, hc⟩ := option_bind_eq_some hc
+  have hihEx : ∀ f : Fin (kaux.ctors[c.val]).ihFieldPos.size,
+      Nonempty (AuxIhCheckData kE₀ fuel kI (kaux.ctors[c.val]) auxFieldTele hszTgt hszTele hszIdx f) := by
+    intro f
+    have hf := allM_eq_some hc f.val f.isLt
+    rw [Array.getElem?_eq_getElem f.isLt, option_bind_some_m] at hf
+    obtain ⟨hj, hf⟩ := option_guard_prop_bind_eq_some hf
+    rw [Array.getElem?_eq_getElem (hszTgt.symm ▸ f.isLt), option_bind_some_m] at hf
+    rw [Array.getElem?_eq_getElem (hszTele.symm ▸ f.isLt), option_bind_some_m] at hf
+    rw [Array.getElem?_eq_getElem (hszIdx.symm ▸ f.isLt), option_bind_some_m] at hf
+    obtain ⟨hnsT, hf⟩ := option_guard_bind_eq_some hf
+    obtain ⟨hchkT, hf⟩ := option_guard_bind_eq_some hf
+    obtain ⟨hnsI, hf⟩ := option_guard_bind_eq_some hf
+    obtain ⟨⟨tLs, tPs, tIdxTele⟩, hspecI, hf⟩ := option_bind_eq_some hf
+    obtain ⟨tgtFin, htgtFin⟩ := getTargetIndexSpec_valid hspecI
+    obtain ⟨hchkI, hf⟩ := option_guard_bind_eq_some hf
+    obtain ⟨fieldTy, hluF, hf⟩ := option_bind_eq_some hf
+    obtain ⟨sortExpr, hbuildS, hf⟩ := option_bind_eq_some hf
+    obtain ⟨hconv, _⟩ := option_guard_bind_eq_some hf
+    exact ⟨⟨tgtFin, hj, tLs, tPs, tIdxTele, fieldTy, sortExpr,
+      htgtFin, hnsT, hchkT, hnsI, hspecI, hchkI, hluF, hbuildS, hconv⟩⟩
+  exact ⟨⟨auxFieldTele, hszTgt, hszTele, hszIdx, hnf_eq, hnr_eq, hFT, fun f => Classical.choice (hihEx f)⟩⟩
 
 /-- Unpack one auxiliary-sort entry from `checkGeneralInductive`. -/
 private theorem unpackAuxSort_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv}
@@ -3156,52 +3588,7 @@ private theorem unpackAuxSort_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : K
             let rhsTy := mkPiFromTele ihTele sortExpr
             guard (noRecConvType kE₀ kI kI.nlevels fuel ctxF fieldTy rhsTy)
             pure ()) = some ()) :
-    ∃ (ι_a : IndSig) (η_a : Head ζ₀ (.inductive ι_a)) (kIa : KInductive)
-      (s_a : Fin ι_a.nsorts) (rls_a : Fin ι_a.nlevels → RawLevel kI.nlevels)
-      (hnc : kaux.ctors.size = ι_a.nctors s_a) (hls : kaux.levels.size = ι_a.nlevels),
-      kE₀[kaux.containerPos]? = some (.«inductive» kIa) ∧
-      ζ₀.lookup kaux.containerPos = some ⟨.inductive ι_a, η_a⟩ ∧
-      KInductive.Denotes E₀ η_a kIa (E₀.get η_a).block ∧
-      kaux.sort = s_a.val ∧
-      kaux.nindices = ι_a.nindices s_a ∧
-      (∀ k : Fin ι_a.nlevels, FLevel.Denotes (kaux.levels[k.val]'(hls.symm ▸ k.isLt)) (rls_a k)) ∧
-      kaux.params.size = ι_a.nparams ∧
-      (0 < kaux.ctors.size →
-        (⟦rlI⟧ : Level kI.nlevels) ≤ Level.imax (⟦rlI⟧ : Level kI.nlevels) ((E₀.get η_a).block.level{fun k => (⟦rls_a k⟧ : Level kI.nlevels)})) ∧
-      kaux.params.all (·.noSelfCtorRecr kE₀.size) = true ∧
-      noRecCheckTeleArgs kE₀ kI kI.nlevels fuel kI.params kaux.levels #[] kIa.params kaux.params = true ∧
-      ∀ c : Fin kaux.ctors.size,
-        let kac := kaux.ctors[c.val]
-        let c_a : Fin (ι_a.nctors s_a) := c.cast hnc
-        ∃ (auxFieldTele : Array KExpr)
-          (hszTgt : kac.ihTarget.size = kac.ihFieldPos.size)
-          (hszTele : kac.ihTele.size = kac.ihFieldPos.size)
-          (hszIdx : kac.ihIndices.size = kac.ihFieldPos.size),
-          kac.ctorNfields = (ι_a.ctors s_a c_a).nfields ∧
-          kac.ctorNrecFields = (ι_a.ctors s_a c_a).nrecFields ∧
-          buildAuxFieldTele kE₀ kaux c.val = some auxFieldTele ∧
-          ∀ f : Fin kac.ihFieldPos.size,
-            ∃ (tgtFin : Sum (Fin kI.indices.size) (Fin kI.auxSorts.size))
-              (_hj : kac.ihFieldPos[f.val]'f.isLt < kac.ctorNfields + kac.ctorNrecFields)
-              (tLs : Array FLevel) (tPs tIdxTele : Array KExpr) (fieldTy sortExpr : KExpr),
-              (match tgtFin with
-                | .inl s => kac.ihTarget[f.val]'(by omega) = Sum.inl s.val
-                | .inr a' => kac.ihTarget[f.val]'(by omega) = Sum.inr a'.val) ∧
-              (kac.ihTele[f.val]'(by omega)).all (·.noSelfCtorRecr kE₀.size) = true ∧
-              noRecCheckTele kE₀ kI kI.nlevels fuel (kI.params ++ auxFieldTele) (kac.ihTele[f.val]'(by omega)) = true ∧
-              (kac.ihIndices[f.val]'(by omega)).all (·.noSelfCtorRecr kE₀.size) = true ∧
-              getTargetIndexSpec kE₀ kI (kac.ihTarget[f.val]'(by omega))
-                (kac.ctorNfields + kac.ctorNrecFields + (kac.ihTele[f.val]'(by omega)).size) = some (tLs, tPs, tIdxTele) ∧
-              noRecCheckTeleArgs kE₀ kI kI.nlevels fuel
-                ((kI.params ++ auxFieldTele) ++ (kac.ihTele[f.val]'(by omega)))
-                tLs tPs tIdxTele (kac.ihIndices[f.val]'(by omega)) = true ∧
-              ctxLookupType (kI.params ++ auxFieldTele)
-                (kac.ctorNfields + kac.ctorNrecFields - 1 - kac.ihFieldPos[f.val]) = some fieldTy ∧
-              buildSortTypeExpr kE₀ kI (kac.ihTarget[f.val]'(by omega))
-                (kac.ctorNfields + kac.ctorNrecFields + (kac.ihTele[f.val]'(by omega)).size)
-                (kac.ihIndices[f.val]'(by omega)) = some sortExpr ∧
-              noRecConvType kE₀ kI kI.nlevels fuel (kI.params ++ auxFieldTele) fieldTy
-                (mkPiFromTele (kac.ihTele[f.val]'(by omega)) sortExpr) = true := by
+    Nonempty (AuxSortCheckData E₀ kE₀ fuel kI rlI kaux) := by
   cases hpos : kE₀[kaux.containerPos]? with
   | none => rw [hpos] at ha; cases ha
   | some entry =>
@@ -3254,93 +3641,22 @@ private theorem unpackAuxSort_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : K
           have h1 := beq_iff_eq.mp hpsA
           have h2 := hden_a.params.size
           omega
-        have hrelAndCont :
-            (0 < kaux.ctors.size →
-              (⟦rlI⟧ : Level kI.nlevels) ≤ Level.imax (⟦rlI⟧ : Level kI.nlevels) ((E₀.get η_a).block.level{fun k => (⟦rls_a k⟧ : Level kI.nlevels)})) ∧
-            (do
-              guard (kaux.params.all (·.noSelfCtorRecr kE₀.size))
-              guard (noRecCheckTeleArgs kE₀ kI kI.nlevels fuel kI.params kaux.levels #[] kIa.params kaux.params)
-              allM kaux.ctors.size fun c => do
-                let kac ← kaux.ctors[c]?
-                let kcA ← csA[c]?
-                guard (kac.ctorNfields == kcA.ordinary.size)
-                guard (kac.ctorNrecFields == kcA.recursive.size)
-                let nIhs := kac.ihFieldPos.size
-                guard (kac.ihTarget.size == nIhs && kac.ihTele.size == nIhs && kac.ihIndices.size == nIhs)
-                let auxFieldTele ← buildAuxFieldTele kE₀ kaux c
-                let ctxF := kI.params ++ auxFieldTele
-                let nTotalFields := kac.ctorNfields + kac.ctorNrecFields
-                allM nIhs fun f => do
-                  let j ← kac.ihFieldPos[f]?
-                  guard (j < nTotalFields)
-                  let tgt ← kac.ihTarget[f]?
-                  let ihTele ← kac.ihTele[f]?
-                  let ihIdx ← kac.ihIndices[f]?
-                  guard (ihTele.all (·.noSelfCtorRecr kE₀.size))
-                  guard (noRecCheckTele kE₀ kI kI.nlevels fuel ctxF ihTele)
-                  guard (ihIdx.all (·.noSelfCtorRecr kE₀.size))
-                  let (tLs, tPs, tIdxTele) ← getTargetIndexSpec kE₀ kI tgt (nTotalFields + ihTele.size)
-                  guard (noRecCheckTeleArgs kE₀ kI kI.nlevels fuel (ctxF ++ ihTele) tLs tPs tIdxTele ihIdx)
-                  let fieldTy ← ctxLookupType ctxF (nTotalFields - 1 - j)
-                  let sortExpr ← buildSortTypeExpr kE₀ kI tgt (nTotalFields + ihTele.size) ihIdx
-                  let rhsTy := mkPiFromTele ihTele sortExpr
-                  guard (noRecConvType kE₀ kI kI.nlevels fuel ctxF fieldTy rhsTy)
-                  pure ()) = some () := by
-          split at ha
-          · obtain ⟨hle, hcont⟩ := option_guard_bind_eq_some ha
-            refine ⟨fun _ => ?_, hcont⟩
-            obtain ⟨rlIa, hrlIa, heqIa⟩ := hden_a.level
-            have hinst := hrlIa.inst hls_sz hrls_a
-            have hle' := kLevelLe_sound hle hrlI (.imax hrlI hinst)
-            rw [← heqIa]
-            change (⟦rlI⟧ : Level kI.nlevels) ≤ Level.imax ⟦rlI⟧ ⟦rlIa{rls_a}⟧ at hle'
-            rwa [Level.mk_inst] at hle'
-          · rename_i hle0
-            exact ⟨fun hposC => absurd hposC hle0, ha⟩
-        obtain ⟨hrel, ha'⟩ := hrelAndCont
+        obtain ⟨hle0, ha'⟩ := option_if_guard_bind_eq_some ha
+        have hrel : 0 < kaux.ctors.size →
+            (⟦rlI⟧ : Level kI.nlevels) ≤ Level.imax (⟦rlI⟧ : Level kI.nlevels) ((E₀.get η_a).block.level{fun k => (⟦rls_a k⟧ : Level kI.nlevels)}) := by
+          intro hposC
+          have hle := hle0 hposC
+          obtain ⟨rlIa, hrlIa, heqIa⟩ := hden_a.level
+          have hinst := hrlIa.inst hls_sz hrls_a
+          have hle' := kLevelLe_sound hle hrlI (.imax hrlI hinst)
+          rw [← heqIa]
+          change (⟦rlI⟧ : Level kI.nlevels) ≤ Level.imax ⟦rlI⟧ ⟦rlIa{rls_a}⟧ at hle'
+          rwa [Level.mk_inst] at hle'
         obtain ⟨hnsP, ha'⟩ := option_guard_bind_eq_some ha'
         obtain ⟨hchkP, ha'⟩ := option_guard_bind_eq_some ha'
-        refine ⟨ι_a, η_a, kIa, s_a, rls_a, hnc_eq, hls_sz, rfl, hlu_a, hden_a, rfl, hni_eq,
-          hrls_a, hps_sz, hrel, hnsP, hchkP, fun c => ?_⟩
-        have hc := allM_eq_some ha' c.val c.isLt
-        let c_a : Fin (ι_a.nctors s_a) := c.cast hnc_eq
-        have hcltA : c.val < csA.size := by rw [hcsA_eq, hden_a.ctorsRow s_a]; exact c_a.isLt
-        rw [Array.getElem?_eq_getElem c.isLt, option_bind_some_m] at hc
-        rw [Array.getElem?_eq_getElem hcltA, option_bind_some_m] at hc
-        have hkcA_den : KCtor.Denotes E₀ η_a (csA[c.val]'hcltA) ((E₀.get η_a).block.ctors s_a c_a) := by
-          have h1 := hden_a.ctors s_a c_a
-          have h2 : csA[c.val]'hcltA = (kIa.ctors[s_a.val]'(hden_a.ctorsSize.symm ▸ s_a.isLt))[c_a.val]'((hden_a.ctorsRow s_a).symm ▸ c_a.isLt) := by
-            subst hcsA_eq; rfl
-          rwa [h2]
-        obtain ⟨hnf, hc⟩ := option_guard_bind_eq_some hc
-        have hnf_eq : (kaux.ctors[c.val]).ctorNfields = (ι_a.ctors s_a c_a).nfields :=
-          (beq_iff_eq.mp hnf).trans hkcA_den.ordinarySize
-        obtain ⟨hnr, hc⟩ := option_guard_bind_eq_some hc
-        have hnr_eq : (kaux.ctors[c.val]).ctorNrecFields = (ι_a.ctors s_a c_a).nrecFields :=
-          (beq_iff_eq.mp hnr).trans hkcA_den.recursiveSize
-        dsimp only at hc
-        obtain ⟨hihSz, hc⟩ := option_guard_bind_eq_some hc
-        simp only [Bool.and_eq_true, beq_iff_eq] at hihSz
-        obtain ⟨⟨hszTgt, hszTele⟩, hszIdx⟩ := hihSz
-        obtain ⟨auxFieldTele, hFT, hc⟩ := option_bind_eq_some hc
-        refine ⟨auxFieldTele, hszTgt, hszTele, hszIdx, hnf_eq, hnr_eq, hFT, fun f => ?_⟩
-        have hf := allM_eq_some hc f.val f.isLt
-        rw [Array.getElem?_eq_getElem f.isLt, option_bind_some_m] at hf
-        obtain ⟨hj, hf⟩ := option_guard_prop_bind_eq_some hf
-        rw [Array.getElem?_eq_getElem (hszTgt.symm ▸ f.isLt), option_bind_some_m] at hf
-        rw [Array.getElem?_eq_getElem (hszTele.symm ▸ f.isLt), option_bind_some_m] at hf
-        rw [Array.getElem?_eq_getElem (hszIdx.symm ▸ f.isLt), option_bind_some_m] at hf
-        obtain ⟨hnsT, hf⟩ := option_guard_bind_eq_some hf
-        obtain ⟨hchkT, hf⟩ := option_guard_bind_eq_some hf
-        obtain ⟨hnsI, hf⟩ := option_guard_bind_eq_some hf
-        obtain ⟨⟨tLs, tPs, tIdxTele⟩, hspecI, hf⟩ := option_bind_eq_some hf
-        obtain ⟨tgtFin, htgtFin⟩ := getTargetIndexSpec_valid hspecI
-        obtain ⟨hchkI, hf⟩ := option_guard_bind_eq_some hf
-        obtain ⟨fieldTy, hluF, hf⟩ := option_bind_eq_some hf
-        obtain ⟨sortExpr, hbuildS, hf⟩ := option_bind_eq_some hf
-        obtain ⟨hconv, _⟩ := option_guard_bind_eq_some hf
-        exact ⟨tgtFin, hj, tLs, tPs, tIdxTele, fieldTy, sortExpr,
-          htgtFin, hnsT, hchkT, hnsI, hspecI, hchkI, hluF, hbuildS, hconv⟩
+        exact ⟨⟨ι_a, η_a, kIa, s_a, rls_a, hnc_eq, hls_sz, hpos, hlu_a, hden_a, rfl, hni_eq,
+          hrls_a, hps_sz, hrel, hnsP, hchkP,
+          fun c => Classical.choice (unpackAuxSort_ctor_check hden_a hcsA_eq hnc_eq ha' c)⟩⟩
 
 /-- Unpack one primary constructor entry from `checkGeneralInductive`. -/
 private theorem unpackGeneralCtor_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel} {fuel : Nat} {kI : KInductive}
@@ -3569,7 +3885,827 @@ def RecBindersSmall {ζ : Sigs} {ι : IndSig} (E : Env ζ) (I : Inductive ζ ι)
     TeleWF E (fun u => Level.imax u I.level ≤ I.level)
       (I.params ++ (I.ctors s c).ordinaryTele) ((I.ctors s c).recursive r).tele
 
-set_option maxHeartbeats 400000 in
+private structure GenCtorCheckData {ζ₀ : Sigs} (E₀ : Env ζ₀) (kE₀ : KEnv) (ka : KAccel)
+    (fuel : Nat) (kI : KInductive) (psVs : List Val) (psCtx : VCtx)
+    (idxTeleS : Array KExpr) (kc : KCtor) where
+  sc₀ : Store
+  hsc₀ : StoreInv E₀ kI.nlevels sc₀
+  ordVs : List Val
+  ordCtx : VCtx
+  visTgt : Array Val
+  sc₁ : Store
+  sc₂ : Store
+  hord : checkKOrdFieldsM kE₀ ka kI fuel true psVs psCtx kc.ordinary sc₀ = .ok ((ordVs, ordCtx), sc₁)
+  htgt : checkTeleStore
+    (inferM kE₀ ka kI.nlevels fuel ordCtx · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
+    (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
+    (evalM kE₀ ka kI.nlevels fuel)
+    (convM kE₀ ka kI.nlevels fuel ordCtx)
+    (FLevel.params kI.nlevels) psVs idxTeleS kc.targetIndices sc₁ = .ok (visTgt, sc₂)
+  recTargetOf : Fin kc.recursive.size → Sum (Fin kI.indices.size) (Fin kI.auxSorts.size)
+  hrecs : ∀ r : Fin kc.recursive.size,
+    let krf := kc.recursive[r.val]
+    (∃ rfVs rfCtx sr₁ sr₂, StoreInv E₀ kI.nlevels sr₁ ∧
+      checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele sr₁ = .ok ((rfVs, rfCtx), sr₂)) ∧
+    krf.indices.all (·.noSelfCtorRecr kE₀.size) = true ∧
+    (match recTargetOf r with | .inl s => krf.target = .inl s.val | .inr a => krf.target = .inr a.val) ∧
+    ∃ (tLs : Array FLevel) (tPs tIdxTele : Array KExpr),
+      getTargetIndexSpec kE₀ kI krf.target (kc.ordinary.size + krf.tele.size) = some (tLs, tPs, tIdxTele) ∧
+      noRecCheckTeleArgs kE₀ kI kI.nlevels fuel
+        (kI.params ++ kc.ordinary.map KField.type ++ krf.tele) tLs tPs tIdxTele krf.indices = true
+
+private theorem unpackGeneralCtors_check {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} {kI : KInductive} {psVs : List Val} {psCtx : VCtx} {st2 st_final : Store}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (hst2 : StoreInv E₀ kI.nlevels st2)
+    (h : (allMStore kI.ctors.size fun s => do
+        let cs ← StoreM.ofOption kI.ctors[s]?
+        let idxTeleS ← StoreM.ofOption kI.indices[s]?
+        allMStore cs.size fun c => do
+          let kc ← StoreM.ofOption cs[c]?
+          let (ordVs, ordCtx) ← checkKOrdFieldsM kE₀ ka kI fuel true psVs psCtx kc.ordinary
+          let nfields := kc.ordinary.size
+          let ordTele := kc.ordinary.map KField.type
+          let _ ← checkTeleStore
+            (inferM kE₀ ka kI.nlevels fuel ordCtx · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
+            (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
+            (evalM kE₀ ka kI.nlevels fuel)
+            (convM kE₀ ka kI.nlevels fuel ordCtx)
+            (FLevel.params kI.nlevels) psVs idxTeleS kc.targetIndices
+          allMStore kc.recursive.size fun r => do
+            let krf ← StoreM.ofOption kc.recursive[r]?
+            let _ ← checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele
+            StoreM.guard (krf.indices.all (·.noSelfCtorRecr kE₀.size))
+            let (tLs, tPs, tIdxTele) ← StoreM.ofOption (getTargetIndexSpec kE₀ kI krf.target (nfields + krf.tele.size))
+            StoreM.guard (noRecCheckTeleArgs kE₀ kI kI.nlevels fuel (kI.params ++ ordTele ++ krf.tele) tLs tPs tIdxTele krf.indices)
+            pure ()) st2 = .ok ((), st_final)) :
+    ∀ (s : Fin kI.indices.size) (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size),
+      Nonempty (GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val])) := by
+  obtain ⟨_, hctorAll⟩ := allMStore_eq_some hst2 (fun s sA sB _ hsA hs => by
+    obtain ⟨cs, _, hs⟩ := storeM_ofOption_bind_eq_some hs
+    obtain ⟨idxTeleS, _, hs⟩ := storeM_ofOption_bind_eq_some hs
+    exact allMStore_inv hsA (fun c sC sD _ hsC hc => by
+      obtain ⟨kc, _, hc⟩ := storeM_ofOption_bind_eq_some hc
+      exact (unpackGeneralCtor_check hE₀ hkE₀ hka hsC hc).1) hs) h
+  intro s c
+  have hs_ct : s.val < kI.ctors.size := hszIC_eq ▸ s.isLt
+  obtain ⟨sA, _, hsA, _, hs⟩ := hctorAll s.val hs_ct
+  obtain ⟨cs, hcs, hs⟩ := storeM_ofOption_bind_eq_some hs
+  rw [Array.getElem?_eq_getElem hs_ct, Option.some.injEq] at hcs; subst hcs
+  obtain ⟨idxTeleS, hidxS, hs⟩ := storeM_ofOption_bind_eq_some hs
+  rw [Array.getElem?_eq_getElem s.isLt, Option.some.injEq] at hidxS; subst hidxS
+  obtain ⟨_, hcsAll⟩ := allMStore_eq_some hsA (fun c' sC sD _ hsC hc' => by
+    obtain ⟨kc', _, hc'⟩ := storeM_ofOption_bind_eq_some hc'
+    exact (unpackGeneralCtor_check hE₀ hkE₀ hka hsC hc').1) hs
+  obtain ⟨sc₀, _, hsc₀, _, hc⟩ := hcsAll c.val c.isLt
+  obtain ⟨kc, hkc, hc⟩ := storeM_ofOption_bind_eq_some hc
+  rw [Array.getElem?_eq_getElem c.isLt, Option.some.injEq] at hkc; subst hkc
+  obtain ⟨ordVs, ordCtx, visTgt, sc₁, sc₂, _, hord, htgt, hrecEx⟩ :=
+    (unpackGeneralCtor_check hE₀ hkE₀ hka hsc₀ hc).2
+  obtain ⟨recTargetOf, hrecs⟩ := Classical.axiomOfChoice hrecEx
+  exact ⟨⟨sc₀, hsc₀, ordVs, ordCtx, visTgt, sc₁, sc₂, hord, htgt, recTargetOf, hrecs⟩⟩
+
+private theorem checkGeneralAuxParams_step {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι ι_a : IndSig}
+    {kE₀ : KEnv} {fuel : Nat} {kI : KInductive} {I_hdr : Inductive ζ₀ ι}
+    {kaux : KAuxSort} {kIa : KInductive} {η_a : Head ζ₀ (.inductive ι_a)}
+    {rls_a : Fin ι_a.nlevels → RawLevel ι.nlevels}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀)
+    (hHdr0 : KIndHeader.Denotes E₀ kI I_hdr)
+    (hΓp_noRec0 : CtxWFR (E₀.snoc (.«inductive» I_hdr)) .noRec (I_hdr.params.map (.step .refl)))
+    (hΓpDen : KTele.Denotes E₀ ι.nlevels 0 ι.nparams kI.params I_hdr.params)
+    (hden_a : KInductive.Denotes E₀ η_a kIa (E₀.get η_a).block)
+    (hls_sz : kaux.levels.size = ι_a.nlevels)
+    (hdls : ∀ k : Fin ι_a.nlevels, FLevel.Denotes (kaux.levels[k.val]'(hls_sz.symm ▸ k.isLt)) (rls_a k))
+    (hps_sz : kaux.params.size = ι_a.nparams)
+    (hnsP : kaux.params.all (·.noSelfCtorRecr kE₀.size) = true)
+    (hchkP : noRecCheckTeleArgs kE₀ kI ι.nlevels fuel kI.params kaux.levels #[] kIa.params kaux.params = true) :
+    ∃ (ps : Fin ι_a.nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams),
+      (∀ q, (ps q).NoSelfCtorRecr) ∧
+      (∀ q, KExpr.Denotes (E₀.snoc (.«inductive» I_hdr)) ι.nlevels ι.nparams
+        (kaux.params[q.val]'(hps_sz.symm ▸ q.isLt)) (ps q)) ∧
+      (∀ q, DefeqNoRec E₀ I_hdr (I_hdr.params.map (.step .refl)) (ps q) (ps q)
+        (((E₀.snoc (.«inductive» I_hdr)).get (.there η_a)).block.paramType
+          (fun k => ⟦rls_a k⟧) ps q)) := by
+  let Δp : Ctx (ζ₀.snoc (.inductive ι)) ι_a.nlevels 0 (0 + ι_a.nparams) :=
+    ((E₀.get η_a).block.params.map (.step .refl)).castEnd (Nat.zero_add _).symm
+  have hteleDen : KTele.Denotes (E₀.snoc (.«inductive» I_hdr)) ι_a.nlevels 0 (0 + ι_a.nparams)
+      kIa.params Δp :=
+    (hden_a.params.map (E₂ := E₀.snoc (.«inductive» I_hdr)) (.step .refl)).castEnd (Nat.zero_add _).symm
+  obtain ⟨hszP, ps', hdps', htyP⟩ := noRecCheckTeleArgs_sound
+    (I := I_hdr) (rls := rls_a) (σ₀ := Fin.elim0)
+    hE₀ hkE₀ hHdr0 hΓp_noRec0
+    (hΓpDen.map (E₂ := E₀.snoc (.«inductive» I_hdr)) (.step .refl))
+    hls_sz hdls rfl (fun v => v.elim0) hteleDen hchkP
+  refine ⟨ps', fun q => ?_, fun q => hdps' q, fun q => ?_⟩
+  · rw [Array.all_eq_true] at hnsP
+    exact KExpr.noSelfCtorRecr_sound (hdps' q) (hkE₀.size ▸ hnsP q.val (hszP.symm ▸ q.isLt))
+  · have h1 := htyP q
+    have hblk : ((E₀.snoc (.«inductive» I_hdr)).get (.there η_a)).block =
+        (E₀.get η_a).block.map (.step .refl) :=
+      Entry.block_map (E₀.get η_a) (.step .refl)
+    have htyEq :
+        ((E₀.snoc (.«inductive» I_hdr)).get (.there η_a)).block.paramType
+          (fun k => ⟦rls_a k⟧) ps' q =
+        ((Δp.proj q){fun k => (⟦rls_a k⟧ : Level ι.nlevels)}).subst
+          (Fin.append Fin.elim0 fun prev : Fin q.val => ps' (prev.castLE q.isLt.le)) := by
+      rw [hblk]
+      dsimp only [Inductive.paramType, Inductive.map]
+      rw [Ctx.proj_eq_entry]
+      have hcastSub : ∀ {m : Nat} (hm : 0 + q.val = m)
+          (e : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels m)
+          (σ₁ : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels (0 + q.val) ι.nparams)
+          (σ₂ : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels m ι.nparams),
+          (∀ i : Fin (0 + q.val), σ₁ i = σ₂ (i.cast hm)) →
+          (hm ▸ e : Expr _ _ (0 + q.val)).subst σ₁ = e.subst σ₂ := by
+        intro m hm; subst hm; intro e σ₁ σ₂ heq
+        congr 1; funext i; exact heq i
+      symm
+      have hsub := hcastSub (Nat.zero_add q.val)
+        ((((E₀.get η_a).block.params.map (.step .refl)).entry (Nat.zero_le q.val) q.isLt){fun k => (⟦rls_a k⟧ : Level ι.nlevels)})
+        (Fin.append Fin.elim0 fun prev : Fin q.val => ps' (prev.castLE q.isLt.le))
+        (fun prev : Fin q.val => ps' (prev.castLE (by omega)))
+        (fun i => by
+          cases i using Fin.addCases with
+          | left z => exact z.elim0
+          | right p =>
+            simp only [Fin.append_right]
+            exact congrArg ps' (Fin.ext (by simp)))
+      have hEqExpr : ∀ {m : Nat} (hm : 0 + q.val = m)
+          (a₁ : Expr (ζ₀.snoc (.inductive ι)) ι_a.nlevels (0 + q.val))
+          (a₂ : Expr (ζ₀.snoc (.inductive ι)) ι_a.nlevels m),
+          HEq a₁ a₂ →
+          a₁{fun k => (⟦rls_a k⟧ : Level ι.nlevels)} = (hm ▸ (a₂{fun k => (⟦rls_a k⟧ : Level ι.nlevels)})) := by
+        intro m hm; subst hm; intro a₁ a₂ hh; cases eq_of_heq hh; rfl
+      rw [hEqExpr (Nat.zero_add q.val) _
+        (((E₀.get η_a).block.params.map (.step .refl)).entry (Nat.zero_le q.val) q.isLt)
+        (ctx_entry_castEnd_heq (Nat.zero_add _).symm (Nat.zero_add q.val)
+          ((E₀.get η_a).block.params.map (.step .refl)) _ _ _ _)]
+      exact hsub
+    rw [htyEq]
+    exact h1
+
+private abbrev genIndSig {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} (kI : KInductive) {rlI : RawLevel kI.nlevels}
+    {psVs : List Val} {psCtx : VCtx}
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val])) : IndSig where
+  nlevels := kI.nlevels
+  nparams := kI.params.size
+  nsorts := kI.indices.size
+  nnested := kI.auxSorts.size
+  nindices := fun s => kI.indices[s.val].size
+  nctors := fun s => (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size
+  ctors := fun s c =>
+    let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]
+    { nfields := kc.ordinary.size
+      nrecFields := kc.recursive.size
+      recursiveArity := fun r => kc.recursive[r.val].tele.size
+      recursiveTarget := fun r => (cd s c).recTargetOf r }
+  auxNindices := fun a => (kI.auxSorts[a.val]).nindices
+  auxNctors := fun a => (kI.auxSorts[a.val]).ctors.size
+  auxCtors := fun a c =>
+    let kac := (kI.auxSorts[a.val]).ctors[c.val]
+    let acd := (auxD a).ctors c
+    { ctorNfields := kac.ctorNfields
+      ctorNrecFields := kac.ctorNrecFields
+      nIhs := kac.ihFieldPos.size
+      ihFieldPos := fun f => ⟨kac.ihFieldPos[f.val], (acd.ihs f).hj⟩
+      ihTarget := fun f => (acd.ihs f).tgtFin
+      ihArity := fun f => (kac.ihTele[f.val]'(acd.hszTele.symm ▸ f.isLt)).size }
+
+private abbrev genIndHdr1 {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} (kI : KInductive) (rlI : RawLevel kI.nlevels)
+    {psVs : List Val} {psCtx : VCtx}
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (Γp_syn : Ctx ζ₀ kI.nlevels 0 kI.params.size)
+    (Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size))
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]))
+    (auxParams : (a : Fin kI.auxSorts.size) →
+      Fin (auxD a).ι_a.nparams → Expr (ζ₀.snoc (.inductive (genIndSig kI hszIC_eq auxD cd))) kI.nlevels kI.params.size)
+    (hauxParamsNoSelf : ∀ a q, (auxParams a q).NoSelfCtorRecr) :
+    Inductive ζ₀ (genIndSig kI hszIC_eq auxD cd) where
+  params := Γp_syn
+  indices := Δidx
+  level := ⟦rlI⟧
+  ctors := fun _ _ => dummyCtor
+  auxSorts := fun a => {
+    containerSig := (auxD a).ι_a
+    head := (auxD a).η_a
+    sort := (auxD a).s_a
+    nindices_eq := (auxD a).hni.symm
+    nctors_eq := (auxD a).hnc.symm
+    ctorArity_eq := fun c => ⟨((auxD a).ctors c).hnf.symm, ((auxD a).ctors c).hnr.symm⟩
+    levels := fun k => ⟦(auxD a).rls_a k⟧
+    params := auxParams a
+    params_noSelf := hauxParamsNoSelf a
+    ctors := fun _ => dummyAuxCtor
+  }
+
+private def GenAuxCtorSpec {ζ₀ : Sigs} (E₀ : Env ζ₀) (kE₀ : KEnv) (ka : KAccel)
+    (fuel : Nat) (kI : KInductive) (rlI : RawLevel kI.nlevels)
+    (psVs : List Val) (psCtx : VCtx) (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]))
+    (I_hdr1 : Inductive ζ₀ (genIndSig kI hszIC_eq auxD cd))
+    (a : Fin (genIndSig kI hszIC_eq auxD cd).nnested)
+    (c : Fin ((genIndSig kI hszIC_eq auxD cd).auxNctors a))
+    (ac : AuxCtor ζ₀ (genIndSig kI hszIC_eq auxD cd) a ((genIndSig kI hszIC_eq auxD cd).auxCtors a c)) : Prop :=
+  let ι := genIndSig kI hszIC_eq auxD cd
+  let E' := E₀.snoc (.«inductive» I_hdr1)
+  let Γ_F := I_hdr1.params.map (Sigs.Prefix.step (sig := .inductive ι) .refl) ++
+    E'.allFieldTele .here Level.param .var (.inr a) c
+  let kac := (kI.auxSorts[a.val]).ctors[c.val]
+  let acd := (auxD a).ctors c
+  (∀ f : Fin (ι.auxCtors a c).nIhs,
+    KTele.Denotes E' ι.nlevels
+      (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)
+      (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f)
+      (kac.ihTele[f.val]'(acd.hszTele.symm ▸ f.isLt)) (ac.ihTele f)) ∧
+  (∀ f : Fin (ι.auxCtors a c).nIhs,
+    ∃ hrow : (kac.ihIndices[f.val]'(acd.hszIdx.symm ▸ f.isLt)).size = ι.allNindices ((ι.auxCtors a c).ihTarget f),
+      ∀ i : Fin (ι.allNindices ((ι.auxCtors a c).ihTarget f)),
+        KExpr.Denotes E' ι.nlevels
+          (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f)
+          ((kac.ihIndices[f.val]'(acd.hszIdx.symm ▸ f.isLt))[i.val]'(hrow.symm ▸ i.isLt)) (ac.ihIndices f i)) ∧
+  (∀ f : Fin (ι.auxCtors a c).nIhs,
+    TeleWFNoRec E₀ I_hdr1 (fun _ => True) Γ_F (ac.ihTele f)) ∧
+  (∀ (f : Fin (ι.auxCtors a c).nIhs) (i : Fin (ι.allNindices ((ι.auxCtors a c).ihTarget f))),
+    DefeqNoRec E₀ I_hdr1 (Γ_F ++ ac.ihTele f) (ac.ihIndices f i) (ac.ihIndices f i)
+      (E'.allIndexType .here Level.param ((ι.auxCtors a c).ihTarget f)
+        (fun p => .var ⟨p.val, by omega⟩) (ac.ihIndices f) i)) ∧
+  (∀ f : Fin (ι.auxCtors a c).nIhs,
+    TypeEqNoRec E₀ I_hdr1 Γ_F
+      (Γ_F.get ⟨ι.nparams + ((ι.auxCtors a c).ihFieldPos f).val, by
+        have := ((ι.auxCtors a c).ihFieldPos f).isLt
+        dsimp only [ι, genIndSig, IndSig.allCtorNfields, IndSig.allCtorNrecFields] at this ⊢; omega⟩)
+      (Ctx.pi ((E'.get .here).block.sortType .here ((ι.auxCtors a c).ihTarget f)
+        Level.param (fun p => .var ⟨p.val, by omega⟩) (ac.ihIndices f)) (ac.ihTele f)))
+
+private def GenCtorSpec {ζ₀ : Sigs} (E₀ : Env ζ₀) (kE₀ : KEnv) (ka : KAccel)
+    (fuel : Nat) (kI : KInductive) (rlI : RawLevel kI.nlevels)
+    (psVs : List Val) (psCtx : VCtx) (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]))
+    (Γp_syn : Ctx ζ₀ kI.nlevels 0 kI.params.size)
+    (Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size))
+    (I_hdr1 : Inductive ζ₀ (genIndSig kI hszIC_eq auxD cd))
+    (s : Fin (genIndSig kI hszIC_eq auxD cd).nsorts)
+    (c : Fin ((genIndSig kI hszIC_eq auxD cd).nctors s))
+    (ctor : Ctor ζ₀ (genIndSig kI hszIC_eq auxD cd) s ((genIndSig kI hszIC_eq auxD cd).ctors s c)) : Prop :=
+  let ι := genIndSig kI hszIC_eq auxD cd
+  let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]'c.isLt
+  let E' := E₀.snoc (.«inductive» I_hdr1)
+  (∀ f : Fin (ι.ctors s c).nfields, KField.Denotes E₀ (kc.ordinary[f.val]'f.isLt) (ctor.ordinary f)) ∧
+  (∀ f : Fin (ι.ctors s c).nfields,
+    FieldWF E₀ (Γp_syn ++ ctor.ordinaryTeleAux f.val (Nat.le_of_lt f.isLt)) (ctor.ordinary f)) ∧
+  (∃ hsz : kc.targetIndices.size = ι.nindices s,
+    ∀ i : Fin (ι.nindices s),
+      KExpr.Denotes E₀ ι.nlevels (ι.nparams + (ι.ctors s c).nfields)
+        (kc.targetIndices[i.val]'(hsz.symm ▸ i.isLt)) (ctor.targetIndices i)) ∧
+  (∀ i : Fin (ι.nindices s),
+    E₀[Γp_syn ++ ctor.ordinaryTele] ⊢ ctor.targetIndices i :
+      ((Δidx s).proj i).subst
+        (Fin.append (fun p : Fin ι.nparams => (.var ⟨p.val, by dsimp only [ι, genIndSig]; omega⟩ : Expr ζ₀ ι.nlevels _))
+          fun prev : Fin i.val => ctor.targetIndices (prev.castLE i.isLt.le))) ∧
+  (∀ r : Fin (ι.ctors s c).nrecFields,
+    let krf := kc.recursive[r.val]'r.isLt
+    let rf := ctor.recursive r
+    krf.target = IndSig.sortIdxToSum ((ι.ctors s c).recursiveTarget r) ∧
+    KTele.Denotes E₀ ι.nlevels (ι.nparams + (ι.ctors s c).nfields)
+      (ι.nparams + (ι.ctors s c).nfields + (ι.ctors s c).recursiveArity r) krf.tele rf.tele ∧
+    TeleWF E₀ (fun u => Level.imax u I_hdr1.level ≤ I_hdr1.level) (Γp_syn ++ ctor.ordinaryTele) rf.tele ∧
+    ∃ hsz : krf.indices.size = ι.allNindices ((ι.ctors s c).recursiveTarget r),
+      (∀ i : Fin (ι.allNindices ((ι.ctors s c).recursiveTarget r)),
+        KExpr.Denotes E' ι.nlevels (ι.nparams + (ι.ctors s c).nfields + (ι.ctors s c).recursiveArity r)
+          (krf.indices[i.val]'(hsz.symm ▸ i.isLt)) (rf.indices i)) ∧
+      (∀ i : Fin (ι.allNindices ((ι.ctors s c).recursiveTarget r)),
+        DefeqNoRec E₀ I_hdr1
+          (((Γp_syn ++ ctor.ordinaryTele) ++ rf.tele).map (.step .refl))
+          (rf.indices i) (rf.indices i)
+          (E'.allIndexType .here Level.param ((ι.ctors s c).recursiveTarget r)
+            (fun p => .var ⟨p.val, by omega⟩) rf.indices i)))
+
+private theorem assembleGeneralInductive_denotes {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} {kI : KInductive} {rlI : RawLevel kI.nlevels}
+    {psVs : List Val} {psCtx : VCtx}
+    (hkE₀ : KEnv.Denotes kE₀ E₀) (hrlI : FLevel.Denotes kI.level rlI)
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (Γp_syn : Ctx ζ₀ kI.nlevels 0 kI.params.size)
+    (Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size))
+    (hΓpDen : KTele.Denotes E₀ kI.nlevels 0 kI.params.size kI.params Γp_syn)
+    (hΔidxDen : ∀ s : Fin kI.indices.size,
+      KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size) kI.indices[s.val] (Δidx s))
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]))
+    (I_hdr I_hdr1 : Inductive ζ₀ (genIndSig kI hszIC_eq auxD cd))
+    (auxParams : (a : Fin kI.auxSorts.size) →
+      Fin (auxD a).ι_a.nparams → Expr (ζ₀.snoc (.inductive (genIndSig kI hszIC_eq auxD cd))) kI.nlevels kI.params.size)
+    (hauxParams : ∀ a : Fin kI.auxSorts.size,
+      (∀ q, (auxParams a q).NoSelfCtorRecr) ∧
+      (∀ q, KExpr.Denotes (E₀.snoc (.«inductive» I_hdr)) kI.nlevels kI.params.size
+        ((kI.auxSorts[a.val]'a.isLt).params[q.val]'((auxD a).hps.symm ▸ q.isLt)) (auxParams a q)) ∧
+      (∀ q, DefeqNoRec E₀ I_hdr (I_hdr.params.map (.step .refl)) (auxParams a q) (auxParams a q)
+        (((E₀.snoc (.«inductive» I_hdr)).get (.there (auxD a).η_a)).block.paramType
+          (fun k => ⟦(auxD a).rls_a k⟧) (auxParams a) q)))
+    (auxCtors : (a : Fin (genIndSig kI hszIC_eq auxD cd).nnested) →
+      (c : Fin ((genIndSig kI hszIC_eq auxD cd).auxNctors a)) →
+      AuxCtor ζ₀ (genIndSig kI hszIC_eq auxD cd) a ((genIndSig kI hszIC_eq auxD cd).auxCtors a c))
+    (hauxCtors : ∀ a c, GenAuxCtorSpec E₀ kE₀ ka fuel kI rlI psVs psCtx hszIC_eq auxD cd I_hdr1 a c (auxCtors a c))
+    (ctors : (s : Fin (genIndSig kI hszIC_eq auxD cd).nsorts) →
+      (c : Fin ((genIndSig kI hszIC_eq auxD cd).nctors s)) →
+      Ctor ζ₀ (genIndSig kI hszIC_eq auxD cd) s ((genIndSig kI hszIC_eq auxD cd).ctors s c))
+    (hctors : ∀ s c, GenCtorSpec E₀ kE₀ ka fuel kI rlI psVs psCtx hszIC_eq auxD cd Γp_syn Δidx I_hdr1 s c (ctors s c)) :
+    let ι := genIndSig kI hszIC_eq auxD cd
+    let I : Inductive ζ₀ ι := {
+      params := Γp_syn
+      indices := Δidx
+      level := ⟦rlI⟧
+      ctors := ctors
+      auxSorts := fun a => {
+        containerSig := (auxD a).ι_a
+        head := (auxD a).η_a
+        sort := (auxD a).s_a
+        nindices_eq := (auxD a).hni.symm
+        nctors_eq := (auxD a).hnc.symm
+        ctorArity_eq := fun c => ⟨((auxD a).ctors c).hnf.symm, ((auxD a).ctors c).hnr.symm⟩
+        levels := fun k => ⟦(auxD a).rls_a k⟧
+        params := auxParams a
+        params_noSelf := (hauxParams a).1
+        ctors := auxCtors a
+      }
+    }
+    KInductive.Denotes (E₀.snoc (.«inductive» I)) .here kI (I.map (.step .refl)) := by
+  intro ι I
+  have hrecNoProj : ∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)) (r : Fin (ι.ctors s c).nrecFields),
+      (((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]'c.isLt).recursive[r.val]'r.isLt).indices.all (KExpr.noSelfCtorRecr ζ₀.length) = true :=
+    fun s c r => hkE₀.size ▸ ((cd s c).hrecs r).2.1
+  refine ⟨rfl, hΓpDen.map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), rfl,
+    fun s => (hΔidxDen s).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl),
+    ⟨rlI, hrlI, rfl⟩, hszIC_eq.symm, fun _ => rfl, fun s c => ?_, rfl, fun a => ?_⟩
+  · have hcb := hctors s c
+    refine ⟨rfl, fun f => (hcb.1 f).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), rfl,
+      fun r => ?_, hcb.2.2.1.1, fun i => (hcb.2.2.1.2 i).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl)⟩
+    obtain ⟨hkrfTgt, hrfTeleDen, _, hsz, hidxDen, _⟩ := hcb.2.2.2.2 r
+    refine ⟨hkrfTgt, hrfTeleDen.map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), hsz, fun i => ?_⟩
+    change KExpr.Denotes _ _ _ _
+      ((((I.ctors s c).recursive r).indices i).mapHead
+        ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι)) |>.instSelf .here)
+    rw [expr_instSelf_here_mapHead_step]
+    exact kexpr_denotes_changeEnv (Array.all_eq_true.mp (hrecNoProj s c r) i.val (hsz.symm ▸ i.isLt)) (hidxDen i)
+  · refine ⟨Env.lookup_map (E₁ := E₀.as) (E₂ := (E₀.snoc (.«inductive» I)).as) (.step .refl) (auxD a).hlu,
+      (auxD a).hsort, rfl, (auxD a).hls, fun k => ⟨(auxD a).rls_a k, (auxD a).hdls k, rfl⟩,
+      (auxD a).hps, fun q => ?_, rfl, fun c => ?_⟩
+    · change KExpr.Denotes _ _ _ _
+        ((((I.auxSorts a).params q).mapHead
+          ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι))).instSelf .here)
+      rw [expr_instSelf_here_mapHead_step]
+      exact kexpr_denotes_changeEnv (Array.all_eq_true.mp (hkE₀.size ▸ (auxD a).hnsP) q.val ((auxD a).hps.symm ▸ q.isLt)) ((hauxParams a).2.1 q)
+    · let acd := (auxD a).ctors c
+      obtain ⟨hteleDen, hidxDen, _, _, _⟩ := hauxCtors a c
+      refine ⟨rfl, rfl, rfl, fun _ => rfl, acd.hszTgt, fun f => ?_, acd.hszTele, fun f => ?_, acd.hszIdx,
+        fun f => (hidxDen f).1, fun f i => ?_⟩
+      · have h1 := (acd.ihs f).htgtFin
+        cases htf : ((auxD a).ctors c |>.ihs f).tgtFin <;> simpa [acd, htf, ι, genIndSig, IndSig.sortIdxToSum] using h1
+      · change KTele.Denotes _ _ _ _ _
+          (((((I.auxSorts a).ctors c).ihTele f).mapHead
+            ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι))).instSelf .here)
+        rw [ctx_instSelf_here_mapHead_step]
+        exact ktele_denotes_changeEnv (hkE₀.size ▸ (acd.ihs f).hnsT) (hteleDen f)
+      · change KExpr.Denotes _ _ _ _
+          (((((I.auxSorts a).ctors c).ihIndices f i).mapHead
+            ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι))).instSelf .here)
+        rw [expr_instSelf_here_mapHead_step]
+        exact kexpr_denotes_changeEnv (Array.all_eq_true.mp (hkE₀.size ▸ (acd.ihs f).hnsI) i.val ((hidxDen f).1.symm ▸ i.isLt))
+          ((hidxDen f).2 i)
+
+private theorem auxCtorWF_of_header_eq {ζ₀ : Sigs} {E₀ : Env ζ₀} {ι : IndSig}
+    (Γp : Ctx ζ₀ ι.nlevels 0 ι.nparams)
+    (Δidx : (s : Fin ι.nsorts) → Ctx ζ₀ ι.nlevels ι.nparams (ι.nparams + ι.nindices s))
+    (lvl : Level ι.nlevels)
+    (ctors₁ ctors₂ : (s : Fin ι.nsorts) → (c : Fin (ι.nctors s)) → Ctor ζ₀ ι s (ι.ctors s c))
+    (containerSig : Fin ι.nnested → IndSig)
+    (head : ∀ a, Head ζ₀ (.inductive (containerSig a)))
+    (sort : ∀ a, Fin (containerSig a).nsorts)
+    (nindices_eq : ∀ a, (containerSig a).nindices (sort a) = ι.auxNindices a)
+    (nctors_eq : ∀ a, (containerSig a).nctors (sort a) = ι.auxNctors a)
+    (ctorArity_eq : ∀ a c,
+      ((containerSig a).ctors (sort a) (c.cast (nctors_eq a).symm)).nfields = (ι.auxCtors a c).ctorNfields ∧
+      ((containerSig a).ctors (sort a) (c.cast (nctors_eq a).symm)).nrecFields = (ι.auxCtors a c).ctorNrecFields)
+    (levels : ∀ a, Fin (containerSig a).nlevels → Level ι.nlevels)
+    (params : ∀ a, Fin (containerSig a).nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams)
+    (params_noSelf : ∀ a q, (params a q).NoSelfCtorRecr)
+    (auxCtors₁ auxCtors₂ : ∀ a c, AuxCtor ζ₀ ι a (ι.auxCtors a c))
+    (a : Fin ι.nnested) (c : Fin (ι.auxNctors a)) :
+    let mkI := fun cs acs => ({
+      params := Γp, indices := Δidx, level := lvl, ctors := cs,
+      auxSorts := fun a' => {
+        containerSig := containerSig a', head := head a', sort := sort a',
+        nindices_eq := nindices_eq a', nctors_eq := nctors_eq a', ctorArity_eq := ctorArity_eq a',
+        levels := levels a', params := params a', params_noSelf := params_noSelf a', ctors := acs a'
+      }
+    } : Inductive ζ₀ ι)
+    let I₁ := mkI ctors₁ auxCtors₁
+    let I₂ := mkI ctors₂ auxCtors₂
+    let E₁ := E₀.snoc (.«inductive» I₁)
+    let Γ₁ := I₁.params.map (Sigs.Prefix.step (sig := .inductive ι) .refl) ++ E₁.allFieldTele .here Level.param .var (.inr a) c
+    (∀ f, TeleWFNoRec E₀ I₁ (fun _ => True) Γ₁ ((auxCtors₂ a c).ihTele f)) →
+    (∀ f i, DefeqNoRec E₀ I₁ (Γ₁ ++ (auxCtors₂ a c).ihTele f)
+      ((auxCtors₂ a c).ihIndices f i) ((auxCtors₂ a c).ihIndices f i)
+      (E₁.allIndexType .here Level.param ((ι.auxCtors a c).ihTarget f)
+        (fun p => .var ⟨p.val, by omega⟩) ((auxCtors₂ a c).ihIndices f) i)) →
+    (∀ f, TypeEqNoRec E₀ I₁ Γ₁
+      (Γ₁.get ⟨ι.nparams + ((ι.auxCtors a c).ihFieldPos f).val, by
+        have := ((ι.auxCtors a c).ihFieldPos f).isLt
+        dsimp only [IndSig.allCtorNfields, IndSig.allCtorNrecFields]; omega⟩)
+      (Ctx.pi ((E₁.get .here).block.sortType .here ((ι.auxCtors a c).ihTarget f)
+        Level.param (fun p => .var ⟨p.val, by omega⟩) ((auxCtors₂ a c).ihIndices f))
+        ((auxCtors₂ a c).ihTele f))) →
+    AuxCtorWF E₀ I₂ a c := by
+  intro mkI I₁ I₂ E₁ Γ₁ hwfT hwfI htyE
+  exact ⟨fun f => TeleWFNoRec.of_header_eq (I₁ := I₁) (I₂ := I₂) rfl rfl rfl (hwfT f),
+    fun f i => DefeqNoRec.of_header_eq (I₁ := I₁) (I₂ := I₂) rfl rfl rfl (hwfI f i),
+    fun f => TypeEqNoRec.of_header_eq (I₁ := I₁) (I₂ := I₂) rfl rfl rfl (htyE f)⟩
+
+private theorem assembleGeneralInductive_wf {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} {kI : KInductive} {rlI : RawLevel kI.nlevels}
+    {psVs : List Val} {psCtx : VCtx}
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (Γp_syn : Ctx ζ₀ kI.nlevels 0 kI.params.size)
+    (Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size))
+    (hΓpWF : TeleWF E₀ (fun _ => True) .nil Γp_syn)
+    (hΔidxWF : ∀ s : Fin kI.indices.size, TeleWF E₀ (fun _ => True) Γp_syn (Δidx s))
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]))
+    (auxParams : (a : Fin kI.auxSorts.size) →
+      Fin (auxD a).ι_a.nparams → Expr (ζ₀.snoc (.inductive (genIndSig kI hszIC_eq auxD cd))) kI.nlevels kI.params.size)
+    (hauxParamsNoSelf : ∀ a q, (auxParams a q).NoSelfCtorRecr) :
+    let ι := genIndSig kI hszIC_eq auxD cd
+    let I_hdr1 := genIndHdr1 kI rlI hszIC_eq Γp_syn Δidx auxD cd auxParams hauxParamsNoSelf
+    (∀ (a : Fin ι.nnested) (q : Fin (auxD a).ι_a.nparams),
+      DefeqNoRec E₀ I_hdr1 (Γp_syn.map (.step .refl))
+        (auxParams a q) (auxParams a q)
+        (((E₀.snoc (.«inductive» I_hdr1)).get (.there (auxD a).η_a)).block.paramType
+          (fun k => ⟦(auxD a).rls_a k⟧) (auxParams a) q)) →
+    ∀ (auxCtors : (a : Fin ι.nnested) → (c : Fin (ι.auxNctors a)) → AuxCtor ζ₀ ι a (ι.auxCtors a c)),
+      (∀ a c, GenAuxCtorSpec E₀ kE₀ ka fuel kI rlI psVs psCtx hszIC_eq auxD cd I_hdr1 a c (auxCtors a c)) →
+    ∀ (ctors : (s : Fin ι.nsorts) → (c : Fin (ι.nctors s)) → Ctor ζ₀ ι s (ι.ctors s c)),
+      (∀ s c, GenCtorSpec E₀ kE₀ ka fuel kI rlI psVs psCtx hszIC_eq auxD cd Γp_syn Δidx I_hdr1 s c (ctors s c)) →
+    let I : Inductive ζ₀ ι := {
+      params := Γp_syn
+      indices := Δidx
+      level := ⟦rlI⟧
+      ctors := ctors
+      auxSorts := fun a => {
+        containerSig := (auxD a).ι_a
+        head := (auxD a).η_a
+        sort := (auxD a).s_a
+        nindices_eq := (auxD a).hni.symm
+        nctors_eq := (auxD a).hnc.symm
+        ctorArity_eq := fun c => ⟨((auxD a).ctors c).hnf.symm, ((auxD a).ctors c).hnr.symm⟩
+        levels := fun k => ⟦(auxD a).rls_a k⟧
+        params := auxParams a
+        params_noSelf := hauxParamsNoSelf a
+        ctors := auxCtors a
+      }
+    }
+    InductiveBlockWF E₀ I := by
+  intro ι I_hdr1 hauxP_noRec1 auxCtors hauxCtors ctors hctors I
+  refine ⟨hΓpWF, hΔidxWF, fun s c => ?_, fun a => ?_⟩
+  · have hcb := hctors s c
+    refine ⟨hcb.2.1, fun r => ?_, fun i => ?_⟩
+    · obtain ⟨_, _, hrfTeleWF, _, _, hidxTy⟩ := hcb.2.2.2.2 r
+      exact ⟨hrfTeleWF.mono fun _ => trivial,
+        fun i => DefeqNoRec.of_header_eq (I₁ := I_hdr1) (I₂ := I) rfl rfl rfl (hidxTy i)⟩
+    · have ht := hcb.2.2.2.1 i
+      dsimp only [Inductive.indexType, I]
+      rw [Expr.instL_param]
+      exact ht
+  · refine ⟨(auxD a).hrel,
+      fun q => DefeqNoRec.of_header_eq (I₁ := I_hdr1) (I₂ := I) rfl rfl rfl (hauxP_noRec1 a q),
+      fun c => ?_⟩
+    obtain ⟨_, _, hwfT, hwfI, htyE⟩ := hauxCtors a c
+    exact auxCtorWF_of_header_eq (ι := ι) Γp_syn Δidx ⟦rlI⟧ (fun _ _ => dummyCtor) ctors
+      (fun a' => (auxD a').ι_a) (fun a' => (auxD a').η_a) (fun a' => (auxD a').s_a)
+      (fun a' => (auxD a').hni.symm) (fun a' => (auxD a').hnc.symm)
+      (fun a' c' => ⟨((auxD a').ctors c').hnf.symm, ((auxD a').ctors c').hnr.symm⟩)
+      (fun a' k => ⟦(auxD a').rls_a k⟧) auxParams hauxParamsNoSelf
+      (fun _ _ => dummyAuxCtor) auxCtors a c hwfT hwfI htyE
+
+private theorem assembleGeneralInductive_final {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} {kI : KInductive} {rlI : RawLevel kI.nlevels}
+    {psVs : List Val} {psCtx : VCtx}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hrlI : FLevel.Denotes kI.level rlI)
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (Γp_syn : Ctx ζ₀ kI.nlevels 0 kI.params.size)
+    (Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size))
+    (hΓpDen : KTele.Denotes E₀ kI.nlevels 0 kI.params.size kI.params Γp_syn)
+    (hΓpWF : TeleWF E₀ (fun _ => True) .nil Γp_syn)
+    (hΓpOk_s : E₀[Γp_syn] ⊢ ok)
+    (hΔidxDen : ∀ s : Fin kI.indices.size,
+      KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size) kI.indices[s.val] (Δidx s))
+    (hΔidxWF : ∀ s : Fin kI.indices.size, TeleWF E₀ (fun _ => True) Γp_syn (Δidx s))
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]))
+    (I_hdr : Inductive ζ₀ (genIndSig kI hszIC_eq auxD cd))
+    (auxParams : (a : Fin kI.auxSorts.size) →
+      Fin (auxD a).ι_a.nparams → Expr (ζ₀.snoc (.inductive (genIndSig kI hszIC_eq auxD cd))) kI.nlevels kI.params.size)
+    (hauxParams : ∀ a : Fin kI.auxSorts.size,
+      (∀ q, (auxParams a q).NoSelfCtorRecr) ∧
+      (∀ q, KExpr.Denotes (E₀.snoc (.«inductive» I_hdr)) kI.nlevels kI.params.size
+        ((kI.auxSorts[a.val]'a.isLt).params[q.val]'((auxD a).hps.symm ▸ q.isLt)) (auxParams a q)) ∧
+      (∀ q, DefeqNoRec E₀ I_hdr (I_hdr.params.map (.step .refl)) (auxParams a q) (auxParams a q)
+        (((E₀.snoc (.«inductive» I_hdr)).get (.there (auxD a).η_a)).block.paramType
+          (fun k => ⟦(auxD a).rls_a k⟧) (auxParams a) q))) :
+    let I_hdr1 := genIndHdr1 kI rlI hszIC_eq Γp_syn Δidx auxD cd auxParams (fun a => (hauxParams a).1)
+    (∀ (a : Fin (genIndSig kI hszIC_eq auxD cd).nnested)
+        (q : Fin (auxD a).ι_a.nparams),
+      DefeqNoRec E₀ I_hdr1 (Γp_syn.map (.step .refl))
+        (auxParams a q) (auxParams a q)
+        (((E₀.snoc (.«inductive» I_hdr1)).get (.there (auxD a).η_a)).block.paramType
+          (fun k => ⟦(auxD a).rls_a k⟧) (auxParams a) q)) →
+    ∀ (auxCtors : (a : Fin (genIndSig kI hszIC_eq auxD cd).nnested) →
+        (c : Fin ((genIndSig kI hszIC_eq auxD cd).auxNctors a)) →
+        AuxCtor ζ₀ (genIndSig kI hszIC_eq auxD cd) a ((genIndSig kI hszIC_eq auxD cd).auxCtors a c)),
+      (∀ a c, GenAuxCtorSpec E₀ kE₀ ka fuel kI rlI psVs psCtx hszIC_eq auxD cd I_hdr1 a c (auxCtors a c)) →
+    ∀ (ctors : (s : Fin (genIndSig kI hszIC_eq auxD cd).nsorts) →
+        (c : Fin ((genIndSig kI hszIC_eq auxD cd).nctors s)) →
+        Ctor ζ₀ (genIndSig kI hszIC_eq auxD cd) s ((genIndSig kI hszIC_eq auxD cd).ctors s c)),
+      (∀ s c, GenCtorSpec E₀ kE₀ ka fuel kI rlI psVs psCtx hszIC_eq auxD cd Γp_syn Δidx I_hdr1 s c (ctors s c)) →
+    ∃ (I : Inductive ζ₀ (genIndSig kI hszIC_eq auxD cd)),
+      InductiveBlockWF E₀ I ∧
+      RecBindersSmall E₀ I ∧
+      KIndHeader.Denotes E₀ kI I ∧
+      CtxWFR (E₀.snoc (.«inductive» I)) .noRec (I.params.map (.step .refl)) ∧
+      KInductive.Denotes (E₀.snoc (.«inductive» I)) .here kI (I.map (.step .refl)) ∧
+      EnvWF (E₀.snoc (.«inductive» I)) ∧
+      KEnv.Denotes (kE₀.push (.«inductive» kI)) (E₀.snoc (.«inductive» I)) := by
+  intro I_hdr1 hauxP_noRec1 auxCtors hauxCtors ctors hctors
+  let ι := genIndSig kI hszIC_eq auxD cd
+  let I : Inductive ζ₀ ι := {
+    params := Γp_syn
+    indices := Δidx
+    level := ⟦rlI⟧
+    ctors := ctors
+    auxSorts := fun a => {
+      containerSig := (auxD a).ι_a
+      head := (auxD a).η_a
+      sort := (auxD a).s_a
+      nindices_eq := (auxD a).hni.symm
+      nctors_eq := (auxD a).hnc.symm
+      ctorArity_eq := fun c => ⟨((auxD a).ctors c).hnf.symm, ((auxD a).ctors c).hnr.symm⟩
+      levels := fun k => ⟦(auxD a).rls_a k⟧
+      params := auxParams a
+      params_noSelf := (hauxParams a).1
+      ctors := auxCtors a
+    }
+  }
+  have hIWF : InductiveBlockWF E₀ I :=
+    assembleGeneralInductive_wf hszIC_eq Γp_syn Δidx hΓpWF hΔidxWF auxD cd auxParams
+      (fun a => (hauxParams a).1) hauxP_noRec1 auxCtors hauxCtors ctors hctors
+  have hRecSmall : RecBindersSmall E₀ I := fun s c r =>
+    ((hctors s c).2.2.2.2 r).2.2.1
+  have hHdrI : KIndHeader.Denotes E₀ kI I :=
+    ⟨rfl, hΓpDen, rfl, hΔidxDen, ⟨rlI, hrlI, rfl⟩⟩
+  have hIParamsWF : CtxWFR (E₀.snoc (.«inductive» I)) .noRec (I.params.map (.step .refl)) :=
+    CtxWF.toNoRec (I := I) hΓpOk_s
+  have hent : EntryWF E₀ (.«inductive» I) := .«inductive» hIWF
+  have hlu : (ζ₀.snoc (.inductive ι)).lookup kE₀.size = some ⟨.inductive ι, .here⟩ := by
+    rw [hkE₀.size]; exact sigs_lookup_snoc_self ζ₀ _
+  have hdenI := assembleGeneralInductive_denotes hkE₀ hrlI hszIC_eq Γp_syn Δidx hΓpDen hΔidxDen
+    auxD cd I_hdr I_hdr1 auxParams hauxParams auxCtors hauxCtors ctors hctors
+  exact ⟨I, hIWF, hRecSmall, hHdrI, hIParamsWF, hdenI, .snoc hE₀ hent,
+    hkE₀.snoc (.«inductive» hlu hdenI)⟩
+
+private theorem assembleGeneralInductive_auxCtors {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} {kI : KInductive} {rlI : RawLevel kI.nlevels}
+    {psVs : List Val} {psCtx : VCtx}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀)
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (Γp_syn : Ctx ζ₀ kI.nlevels 0 kI.params.size)
+    (Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size))
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]))
+    (auxParams : (a : Fin kI.auxSorts.size) →
+      Fin (auxD a).ι_a.nparams → Expr (ζ₀.snoc (.inductive (genIndSig kI hszIC_eq auxD cd))) kI.nlevels kI.params.size)
+    (hauxParamsNoSelf : ∀ a q, (auxParams a q).NoSelfCtorRecr) :
+    let ι := genIndSig kI hszIC_eq auxD cd
+    let I_hdr1 := genIndHdr1 kI rlI hszIC_eq Γp_syn Δidx auxD cd auxParams hauxParamsNoSelf
+    KIndHeader.Denotes E₀ kI I_hdr1 →
+    (∀ a' : Fin ι.nnested,
+      let kaux := kI.auxSorts[a'.val]
+      let aux := I_hdr1.auxSorts a'
+      ∃ kIa : KInductive,
+        kE₀[kaux.containerPos]? = some (.«inductive» kIa) ∧
+        ζ₀.lookup kaux.containerPos = some ⟨.inductive aux.containerSig, aux.head⟩ ∧
+        KInductive.Denotes E₀ aux.head kIa (E₀.get aux.head).block ∧
+        kaux.sort = aux.sort.val ∧
+        (∃ hls : kaux.levels.size = aux.containerSig.nlevels,
+          ∀ k : Fin aux.containerSig.nlevels, ∃ rl : RawLevel ι.nlevels,
+            FLevel.Denotes (kaux.levels[k.val]'(hls.symm ▸ k.isLt)) rl ∧ ⟦rl⟧ = aux.levels k) ∧
+        (∃ hps : kaux.params.size = aux.containerSig.nparams,
+          ∀ q : Fin aux.containerSig.nparams,
+            KExpr.Denotes (E₀.snoc (.«inductive» I_hdr1)) ι.nlevels ι.nparams
+              (kaux.params[q.val]'(hps.symm ▸ q.isLt)) (aux.params q))) →
+    CtxWFR (E₀.snoc (.«inductive» I_hdr1)) .noRec (I_hdr1.params.map (.step .refl)) →
+    (∀ (a : Fin ι.nnested) (q : Fin (I_hdr1.auxSorts a).containerSig.nparams),
+      DefeqNoRec E₀ I_hdr1 (I_hdr1.params.map (.step .refl))
+        ((I_hdr1.auxSorts a).params q) ((I_hdr1.auxSorts a).params q)
+        (((E₀.snoc (.«inductive» I_hdr1)).get (.there (I_hdr1.auxSorts a).head)).block.paramType
+          (I_hdr1.auxSorts a).levels (I_hdr1.auxSorts a).params q)) →
+    ∀ (a : Fin ι.nnested) (c : Fin (ι.auxNctors a)),
+      ∃ ac : AuxCtor ζ₀ ι a (ι.auxCtors a c),
+        GenAuxCtorSpec E₀ kE₀ ka fuel kI rlI psVs psCtx hszIC_eq auxD cd I_hdr1 a c ac := by
+  intro ι I_hdr1 hHdr1 hauxMeta1 hΓp_noRec1 hauxP_noRec1 a c
+  let acd := (auxD a).ctors c
+  have htgtEq : ∀ f : Fin (ι.auxCtors a c).nIhs,
+      ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihTarget[f.val]'(acd.hszTgt.symm ▸ f.isLt) =
+      IndSig.sortIdxToSum ((ι.auxCtors a c).ihTarget f) := fun f => by
+    have h1 := (acd.ihs f).htgtFin
+    cases htf : ((auxD a).ctors c |>.ihs f).tgtFin <;> simpa [acd, htf, ι, genIndSig, IndSig.sortIdxToSum] using h1
+  exact checkGeneralAuxCtor_sound (I_hdr1 := I_hdr1) (a := a) (c := c)
+    hE₀ hkE₀ hHdr1 rfl hauxMeta1 hΓp_noRec1 (hauxP_noRec1 a) acd.hFT
+    rfl rfl acd.hszTele (fun _ => rfl) acd.hszIdx
+    (fun f => by
+      let ihd := acd.ihs f
+      refine ⟨ihd.hnsT, ihd.hchkT, ihd.hnsI, ihd.tLs, ihd.tPs, ihd.tIdxTele, ihd.fieldTy, ihd.sortExpr,
+        ?_, ihd.hchkI, ihd.hluF, ?_, ihd.hconv⟩
+      · simpa [htgtEq f] using ihd.hspecI
+      · simpa [htgtEq f] using ihd.hbuildS)
+
+private theorem assembleGeneralInductive_ctors {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} {kI : KInductive} {rlI : RawLevel kI.nlevels}
+    {psVs : List Val} {psCtx : VCtx}
+    {Γp_syn Γp_v : Ctx ζ₀ kI.nlevels 0 kI.params.size}
+    {Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size)}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
+    (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (hΓpOk_s : E₀[Γp_syn] ⊢ ok) (hΓpOk_v : E₀[Γp_v] ⊢ ok)
+    (hctx_p : VCtxRep E₀ Γp_v psCtx) (hcv_p : CtxConv E₀ Γp_syn Γp_v)
+    (hρ_p : EnvRep E₀ Γp_v (VEnv.mk (FLevel.params kI.nlevels) psVs) RawLevel.param Subst.id)
+    (hΔidxDen : ∀ s : Fin kI.indices.size,
+      KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size) kI.indices[s.val] (Δidx s))
+    (hΔidxWF : ∀ s : Fin kI.indices.size, TeleWF E₀ (fun _ => True) Γp_syn (Δidx s))
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]))
+    (auxParams : (a : Fin kI.auxSorts.size) →
+      Fin (auxD a).ι_a.nparams → Expr (ζ₀.snoc (.inductive (genIndSig kI hszIC_eq auxD cd))) kI.nlevels kI.params.size)
+    (hauxParamsNoSelf : ∀ a q, (auxParams a q).NoSelfCtorRecr) :
+    let ι := genIndSig kI hszIC_eq auxD cd
+    let I_hdr1 := genIndHdr1 kI rlI hszIC_eq Γp_syn Δidx auxD cd auxParams hauxParamsNoSelf
+    KIndHeader.Denotes E₀ kI I_hdr1 →
+    (∀ a' : Fin ι.nnested,
+      let kaux := kI.auxSorts[a'.val]
+      let aux := I_hdr1.auxSorts a'
+      ∃ kIa : KInductive,
+        kE₀[kaux.containerPos]? = some (.«inductive» kIa) ∧
+        ζ₀.lookup kaux.containerPos = some ⟨.inductive aux.containerSig, aux.head⟩ ∧
+        KInductive.Denotes E₀ aux.head kIa (E₀.get aux.head).block ∧
+        kaux.sort = aux.sort.val ∧
+        (∃ hls : kaux.levels.size = aux.containerSig.nlevels,
+          ∀ k : Fin aux.containerSig.nlevels, ∃ rl : RawLevel ι.nlevels,
+            FLevel.Denotes (kaux.levels[k.val]'(hls.symm ▸ k.isLt)) rl ∧ ⟦rl⟧ = aux.levels k) ∧
+        (∃ hps : kaux.params.size = aux.containerSig.nparams,
+          ∀ q : Fin aux.containerSig.nparams,
+            KExpr.Denotes (E₀.snoc (.«inductive» I_hdr1)) ι.nlevels ι.nparams
+              (kaux.params[q.val]'(hps.symm ▸ q.isLt)) (aux.params q))) →
+    ∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)),
+      ∃ ctor : Ctor ζ₀ ι s (ι.ctors s c),
+        GenCtorSpec E₀ kE₀ ka fuel kI rlI psVs psCtx hszIC_eq auxD cd Γp_syn Δidx I_hdr1 s c ctor := by
+  intro ι I_hdr1 hHdr1 hauxMeta1 s c
+  exact checkGeneralCtor_sound (I_hdr1 := I_hdr1) (s := s) (c := c)
+    hE₀ hkE₀ hka hHdr1 rfl hauxMeta1 hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hΔidxDen hΔidxWF rfl rfl
+    (cd s c).hsc₀ (cd s c).hord (cd s c).htgt
+    (fun r => by
+      obtain ⟨hrfT, hnsI, htgtFin, tLs, tPs, tIdxTele, hspecI, hchkI⟩ := (cd s c).hrecs r
+      have htgtEq : (((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]'c.isLt).recursive[r.val]'r.isLt).target =
+          IndSig.sortIdxToSum ((ι.ctors s c).recursiveTarget r) := by
+        cases htf : (cd s c).recTargetOf r <;> simpa [htf, ι, genIndSig, IndSig.sortIdxToSum] using htgtFin
+      refine ⟨rfl, htgtEq, hrfT, hnsI, tLs, tPs, tIdxTele, ?_, hchkI⟩
+      simpa [htgtEq] using hspecI)
+
+private theorem assembleGeneralInductive {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : KEnv} {ka : KAccel}
+    {fuel : Nat} {kI : KInductive} {rlI : RawLevel kI.nlevels}
+    {psVs : List Val} {psCtx : VCtx}
+    {Γp_syn Γp_v : Ctx ζ₀ kI.nlevels 0 kI.params.size}
+    {Δidx : (s : Fin kI.indices.size) → Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size)}
+    (hE₀ : EnvWF E₀) (hkE₀ : KEnv.Denotes kE₀ E₀) (hka : ka.Valid E₀)
+    (hrlI : FLevel.Denotes kI.level rlI) (hszIC_eq : kI.indices.size = kI.ctors.size)
+    (hΓpDen : KTele.Denotes E₀ kI.nlevels 0 kI.params.size kI.params Γp_syn)
+    (hΓpWF : TeleWF E₀ (fun _ => True) .nil Γp_syn)
+    (hΓpOk_s : E₀[Γp_syn] ⊢ ok) (hΓpOk_v : E₀[Γp_v] ⊢ ok)
+    (hctx_p : VCtxRep E₀ Γp_v psCtx) (hcv_p : CtxConv E₀ Γp_syn Γp_v)
+    (hρ_p : EnvRep E₀ Γp_v (VEnv.mk (FLevel.params kI.nlevels) psVs) RawLevel.param Subst.id)
+    (hΔidxDen : ∀ s : Fin kI.indices.size,
+      KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size) kI.indices[s.val] (Δidx s))
+    (hΔidxWF : ∀ s : Fin kI.indices.size, TeleWF E₀ (fun _ => True) Γp_syn (Δidx s))
+    (auxD : (a : Fin kI.auxSorts.size) → AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt))
+    (cd : (s : Fin kI.indices.size) → (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) →
+      GenCtorCheckData E₀ kE₀ ka fuel kI psVs psCtx kI.indices[s.val]
+        ((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val])) :
+    ∃ (I : Inductive ζ₀ (genIndSig kI hszIC_eq auxD cd)),
+      InductiveBlockWF E₀ I ∧
+      RecBindersSmall E₀ I ∧
+      KIndHeader.Denotes E₀ kI I ∧
+      CtxWFR (E₀.snoc (.«inductive» I)) .noRec (I.params.map (.step .refl)) ∧
+      KInductive.Denotes (E₀.snoc (.«inductive» I)) .here kI (I.map (.step .refl)) ∧
+      EnvWF (E₀.snoc (.«inductive» I)) ∧
+      KEnv.Denotes (kE₀.push (.«inductive» kI)) (E₀.snoc (.«inductive» I)) := by
+  let ι := genIndSig kI hszIC_eq auxD cd
+  let I_hdr : Inductive ζ₀ ι := {
+    params := Γp_syn
+    indices := Δidx
+    level := ⟦rlI⟧
+    ctors := fun _ _ => dummyCtor
+    auxSorts := fun a => {
+      containerSig := (auxD a).ι_a
+      head := (auxD a).η_a
+      sort := (auxD a).s_a
+      nindices_eq := (auxD a).hni.symm
+      nctors_eq := (auxD a).hnc.symm
+      ctorArity_eq := fun c => ⟨((auxD a).ctors c).hnf.symm, ((auxD a).ctors c).hnr.symm⟩
+      levels := fun k => ⟦(auxD a).rls_a k⟧
+      params := fun _ => .sort .zero
+      params_noSelf := fun _ => trivial
+      ctors := fun _ => dummyAuxCtor
+    }
+  }
+  have hHdr0 : KIndHeader.Denotes E₀ kI I_hdr :=
+    ⟨rfl, hΓpDen, rfl, hΔidxDen, ⟨rlI, hrlI, rfl⟩⟩
+  have hΓp_noRec0 : CtxWFR (E₀.snoc (.«inductive» I_hdr)) .noRec (I_hdr.params.map (.step .refl)) :=
+    CtxWF.toNoRec (I := I_hdr) hΓpOk_s
+  have hauxParamsBuild : ∀ a : Fin ι.nnested,
+      ∃ (ps : Fin (auxD a).ι_a.nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams),
+        (∀ q, (ps q).NoSelfCtorRecr) ∧
+        (∀ q, KExpr.Denotes (E₀.snoc (.«inductive» I_hdr)) ι.nlevels ι.nparams
+          ((kI.auxSorts[a.val]'a.isLt).params[q.val]'((auxD a).hps.symm ▸ q.isLt)) (ps q)) ∧
+        (∀ q, DefeqNoRec E₀ I_hdr (I_hdr.params.map (.step .refl)) (ps q) (ps q)
+          (((E₀.snoc (.«inductive» I_hdr)).get (.there (auxD a).η_a)).block.paramType
+            (fun k => ⟦(auxD a).rls_a k⟧) ps q)) := fun a =>
+    checkGeneralAuxParams_step hE₀ hkE₀ hHdr0 hΓp_noRec0 hΓpDen
+      (auxD a).hden (auxD a).hls (auxD a).hdls (auxD a).hps (auxD a).hnsP (auxD a).hchkP
+  obtain ⟨auxParams, hauxParams⟩ := Classical.axiomOfChoice hauxParamsBuild
+  let I_hdr1 := genIndHdr1 kI rlI hszIC_eq Γp_syn Δidx auxD cd auxParams (fun a => (hauxParams a).1)
+  have hHdr1 : KIndHeader.Denotes E₀ kI I_hdr1 :=
+    ⟨rfl, hΓpDen, rfl, hΔidxDen, ⟨rlI, hrlI, rfl⟩⟩
+  have hΓp_noRec1 : CtxWFR (E₀.snoc (.«inductive» I_hdr1)) .noRec (I_hdr1.params.map (.step .refl)) :=
+    CtxWF.toNoRec (I := I_hdr1) hΓpOk_s
+  have hauxP_noRec1 : ∀ (a : Fin ι.nnested) (q : Fin (I_hdr1.auxSorts a).containerSig.nparams),
+      DefeqNoRec E₀ I_hdr1 (I_hdr1.params.map (.step .refl))
+        ((I_hdr1.auxSorts a).params q) ((I_hdr1.auxSorts a).params q)
+        (((E₀.snoc (.«inductive» I_hdr1)).get (.there (I_hdr1.auxSorts a).head)).block.paramType
+          (I_hdr1.auxSorts a).levels (I_hdr1.auxSorts a).params q) := fun a q =>
+    DefeqNoRec.of_header_eq (I₁ := I_hdr) (I₂ := I_hdr1) rfl rfl rfl ((hauxParams a).2.2 q)
+  have hauxMeta1 : ∀ a' : Fin ι.nnested,
+      let kaux := kI.auxSorts[a'.val]
+      let aux := I_hdr1.auxSorts a'
+      ∃ kIa : KInductive,
+        kE₀[kaux.containerPos]? = some (.«inductive» kIa) ∧
+        ζ₀.lookup kaux.containerPos = some ⟨.inductive aux.containerSig, aux.head⟩ ∧
+        KInductive.Denotes E₀ aux.head kIa (E₀.get aux.head).block ∧
+        kaux.sort = aux.sort.val ∧
+        (∃ hls : kaux.levels.size = aux.containerSig.nlevels,
+          ∀ k : Fin aux.containerSig.nlevels, ∃ rl : RawLevel ι.nlevels,
+            FLevel.Denotes (kaux.levels[k.val]'(hls.symm ▸ k.isLt)) rl ∧ ⟦rl⟧ = aux.levels k) ∧
+        (∃ hps : kaux.params.size = aux.containerSig.nparams,
+          ∀ q : Fin aux.containerSig.nparams,
+            KExpr.Denotes (E₀.snoc (.«inductive» I_hdr1)) ι.nlevels ι.nparams
+              (kaux.params[q.val]'(hps.symm ▸ q.isLt)) (aux.params q)) := fun a' =>
+    ⟨(auxD a').kIa, (auxD a').hpos, (auxD a').hlu, (auxD a').hden, (auxD a').hsort,
+      ⟨(auxD a').hls, fun k => ⟨(auxD a').rls_a k, (auxD a').hdls k, rfl⟩⟩,
+      ⟨(auxD a').hps, fun q => kexpr_denotes_changeEnv
+        (hkE₀.size ▸ Array.all_eq_true.mp (auxD a').hnsP q.val ((auxD a').hps.symm ▸ q.isLt))
+        ((hauxParams a').2.1 q)⟩⟩
+  have hauxCtorsBuild := assembleGeneralInductive_auxCtors hE₀ hkE₀ hszIC_eq Γp_syn Δidx auxD cd
+    auxParams (fun a => (hauxParams a).1) hHdr1 hauxMeta1 hΓp_noRec1 hauxP_noRec1
+  obtain ⟨auxCtors, hauxCtors⟩ := Classical.axiomOfChoice fun a => Classical.axiomOfChoice (hauxCtorsBuild a)
+  have hctorBuild := assembleGeneralInductive_ctors hE₀ hkE₀ hka hszIC_eq hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p
+    hΔidxDen hΔidxWF auxD cd auxParams (fun a => (hauxParams a).1) hHdr1 hauxMeta1
+  obtain ⟨ctors, hctors⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hctorBuild s)
+  exact assembleGeneralInductive_final hE₀ hkE₀ hrlI hszIC_eq Γp_syn Δidx hΓpDen hΓpWF hΓpOk_s
+    hΔidxDen hΔidxWF auxD cd I_hdr auxParams hauxParams hauxP_noRec1 auxCtors hauxCtors ctors hctors
+
 -- Large dependent assembly of primary + auxiliary sorts with memoised store threading
 /-- Soundness of `checkGeneralInductive` (full `(M1)`–`(M8)` including nested inductives),
 also exporting `RecBindersSmall` for every primary recursive binder telescope. -/
@@ -3597,567 +4733,21 @@ theorem checkGeneralInductive_sound {ζ₀ : Sigs} {E₀ : Env ζ₀} {kE₀ : K
     checkKTeleTypesM_zero_sound hE₀ hkE₀ hka (StoreInv.empty E₀ kI.nlevels) hps
   have hΓpWF : TeleWF E₀ (fun _ => True) .nil Γp_syn := hΓpWF0.mono fun _ => trivial
   obtain ⟨_, st2, hidxAllM, h⟩ := storeM_bind_eq_some h
-  obtain ⟨hst2, hidxAll⟩ := allMStore_eq_some hst1 (fun s sA sB _ hsA hs => by
-    obtain ⟨idxTele, _, hs⟩ := storeM_ofOption_bind_eq_some hs
-    obtain ⟨⟨_, _⟩, sC, hkt, hs⟩ := storeM_bind_eq_some hs
-    obtain ⟨_, rfl⟩ := storeM_pure_eq_some hs
-    exact checkKTeleTypesM_inv hE₀ hkE₀ hka hsA hkt) hidxAllM
-  have hidxSpec : ∀ s : Fin kI.indices.size,
-      ∃ Δ : Ctx ζ₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size),
-        KTele.Denotes E₀ kI.nlevels kI.params.size (kI.params.size + kI.indices[s.val].size)
-          kI.indices[s.val] Δ ∧
-        TeleWF E₀ (fun _ => True) Γp_syn Δ := by
-    intro s
-    obtain ⟨sA, _, hsA, _, hs⟩ := hidxAll s.val s.isLt
-    obtain ⟨idxTele, hidxEq, hs⟩ := storeM_ofOption_bind_eq_some hs
-    rw [Array.getElem?_eq_getElem s.isLt, Option.some.injEq] at hidxEq; subst hidxEq
-    obtain ⟨⟨_, _⟩, _, hi, _⟩ := storeM_bind_eq_some hs
-    obtain ⟨_, Δ, _, hΔden, hΔwf, _, _, _, _, _⟩ :=
-      checkKTeleTypesM_sound hE₀ hkE₀ hka hsA hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hi
-    exact ⟨Δ, hΔden, hΔwf.mono fun _ => trivial⟩
-  obtain ⟨Δidx, hΔidxSpec⟩ := Classical.axiomOfChoice hidxSpec
-  have hΔidxDen := fun s => (hΔidxSpec s).1
-  have hΔidxWF := fun s => (hΔidxSpec s).2
+  obtain ⟨hst2, Δidx, hΔidxDen, hΔidxWF⟩ :=
+    unpackIndIndices_check hE₀ hkE₀ hka hst1 hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hidxAllM
   obtain ⟨_, hauxAllM, h⟩ := storeM_ofOption_bind_eq_some h
+  have hctorData := unpackGeneralCtors_check hE₀ hkE₀ hka hszIC_eq hst2 h
   have hauxAll := allM_eq_some hauxAllM
-  have hctorInv : ∀ (s : Nat) (sA sB : Store), s < kI.ctors.size → StoreInv E₀ kI.nlevels sA →
-      (do
-        let cs ← StoreM.ofOption kI.ctors[s]?
-        let idxTeleS ← StoreM.ofOption kI.indices[s]?
-        allMStore cs.size fun c => do
-          let kc ← StoreM.ofOption cs[c]?
-          let (ordVs, ordCtx) ← checkKOrdFieldsM kE₀ ka kI fuel true psVs psCtx kc.ordinary
-          let nfields := kc.ordinary.size
-          let ordTele := kc.ordinary.map KField.type
-          let _ ← checkTeleStore
-            (inferM kE₀ ka kI.nlevels fuel ordCtx · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
-            (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
-            (evalM kE₀ ka kI.nlevels fuel)
-            (convM kE₀ ka kI.nlevels fuel ordCtx)
-            (FLevel.params kI.nlevels) psVs idxTeleS kc.targetIndices
-          allMStore kc.recursive.size fun r => do
-            let krf ← StoreM.ofOption kc.recursive[r]?
-            let _ ← checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele
-            StoreM.guard (krf.indices.all (·.noSelfCtorRecr kE₀.size))
-            let (tLs, tPs, tIdxTele) ← StoreM.ofOption (getTargetIndexSpec kE₀ kI krf.target (nfields + krf.tele.size))
-            StoreM.guard (noRecCheckTeleArgs kE₀ kI kI.nlevels fuel (kI.params ++ ordTele ++ krf.tele) tLs tPs tIdxTele krf.indices)
-            pure ()) sA = .ok ((), sB) → StoreInv E₀ kI.nlevels sB := by
-    intro s sA sB _ hsA hs
-    obtain ⟨cs, _, hs⟩ := storeM_ofOption_bind_eq_some hs
-    obtain ⟨idxTeleS, _, hs⟩ := storeM_ofOption_bind_eq_some hs
-    exact allMStore_inv hsA (fun c sC sD _ hsC hc => by
-      obtain ⟨kc, _, hc⟩ := storeM_ofOption_bind_eq_some hc
-      exact (unpackGeneralCtor_check hE₀ hkE₀ hka hsC hc).1) hs
-  obtain ⟨_, hctorAll⟩ := allMStore_eq_some hst2 hctorInv h
-  clear h hidxAll hidxAllM hauxAllM hctorInv hidxSpec hΔidxSpec hps hΓpWF0
-  -- Unpack per-auxSort checks via `unpackAuxSort_check` + stepwise choice
-  have haux1 := fun a : Fin kI.auxSorts.size => by
-    have ha := hauxAll a.val a.isLt
-    rw [Array.getElem?_eq_getElem a.isLt, option_bind_some_m] at ha
-    exact unpackAuxSort_check hkE₀ hrlI ha
-  clear hauxAll
-  obtain ⟨auxSig, haux2⟩ := Classical.axiomOfChoice haux1
-  obtain ⟨auxHead, haux3⟩ := Classical.axiomOfChoice haux2
-  obtain ⟨auxKIa, haux4⟩ := Classical.axiomOfChoice haux3
-  obtain ⟨auxSort, haux5⟩ := Classical.axiomOfChoice haux4
-  obtain ⟨auxRls, haux6⟩ := Classical.axiomOfChoice haux5
-  clear haux1 haux2 haux3 haux4 haux5
-  have auxHnc : ∀ a : Fin kI.auxSorts.size, (kI.auxSorts[a.val]'a.isLt).ctors.size = (auxSig a).nctors (auxSort a) :=
-    fun a => by obtain ⟨h, _⟩ := haux6 a; exact h
-  have auxHls : ∀ a : Fin kI.auxSorts.size, (kI.auxSorts[a.val]'a.isLt).levels.size = (auxSig a).nlevels :=
-    fun a => by obtain ⟨_, h, _⟩ := haux6 a; exact h
-  have auxHni : ∀ a : Fin kI.auxSorts.size, (kI.auxSorts[a.val]'a.isLt).nindices = (auxSig a).nindices (auxSort a) :=
-    fun a => by obtain ⟨_, _, _, _, _, _, h, _⟩ := haux6 a; exact h
-  have auxHps : ∀ a : Fin kI.auxSorts.size, (kI.auxSorts[a.val]'a.isLt).params.size = (auxSig a).nparams :=
-    fun a => by obtain ⟨_, _, _, _, _, _, _, _, h, _⟩ := haux6 a; exact h
-  obtain ⟨auxFT, hauxCtor0⟩ := Classical.axiomOfChoice fun a : Fin kI.auxSorts.size =>
-    Classical.axiomOfChoice fun c : Fin (kI.auxSorts[a.val]'a.isLt).ctors.size => by
-      obtain ⟨hnc', _, h⟩ := haux6 a
-      rw [show hnc' = auxHnc a from rfl] at h
-      obtain ⟨ft, hft⟩ := h.2.2.2.2.2.2.2.2.2.2 c
-      exact ⟨ft, hft⟩
-  have auxSzTgt : ∀ (a : Fin kI.auxSorts.size) (c : Fin (kI.auxSorts[a.val]'a.isLt).ctors.size),
-      ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihTarget.size =
-        ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihFieldPos.size :=
-    fun a c => by obtain ⟨h, _⟩ := hauxCtor0 a c; exact h
-  have auxSzTele : ∀ (a : Fin kI.auxSorts.size) (c : Fin (kI.auxSorts[a.val]'a.isLt).ctors.size),
-      ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihTele.size =
-        ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihFieldPos.size :=
-    fun a c => by obtain ⟨_, h, _⟩ := hauxCtor0 a c; exact h
-  have auxSzIdx : ∀ (a : Fin kI.auxSorts.size) (c : Fin (kI.auxSorts[a.val]'a.isLt).ctors.size),
-      ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihIndices.size =
-        ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihFieldPos.size :=
-    fun a c => by obtain ⟨_, _, h, _⟩ := hauxCtor0 a c; exact h
-  have auxCtorNf : ∀ (a : Fin kI.auxSorts.size) (c : Fin (kI.auxSorts[a.val]'a.isLt).ctors.size),
-      ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ctorNfields =
-        ((auxSig a).ctors (auxSort a) (c.cast (auxHnc a))).nfields :=
-    fun a c => by obtain ⟨_, _, _, h, _⟩ := hauxCtor0 a c; exact h
-  have auxCtorNr : ∀ (a : Fin kI.auxSorts.size) (c : Fin (kI.auxSorts[a.val]'a.isLt).ctors.size),
-      ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ctorNrecFields =
-        ((auxSig a).ctors (auxSort a) (c.cast (auxHnc a))).nrecFields :=
-    fun a c => by obtain ⟨_, _, _, _, h, _⟩ := hauxCtor0 a c; exact h
-  obtain ⟨auxIhTargetOf, hauxIh0⟩ := Classical.axiomOfChoice fun a : Fin kI.auxSorts.size =>
-    Classical.axiomOfChoice fun c : Fin (kI.auxSorts[a.val]'a.isLt).ctors.size =>
-      Classical.axiomOfChoice fun f : Fin ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihFieldPos.size => by
-        obtain ⟨h1, h2, h3, _, _, _, hf⟩ := hauxCtor0 a c
-        rw [show h1 = auxSzTgt a c from rfl, show h2 = auxSzTele a c from rfl,
-            show h3 = auxSzIdx a c from rfl] at hf
-        obtain ⟨tgt, htgt⟩ := hf f
-        exact ⟨tgt, htgt⟩
-  have auxFieldPosLt : ∀ (a : Fin kI.auxSorts.size) (c : Fin (kI.auxSorts[a.val]'a.isLt).ctors.size)
-      (f : Fin ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihFieldPos.size),
-      ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihFieldPos[f.val]'f.isLt <
-        ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ctorNfields +
-          ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ctorNrecFields :=
-    fun a c f => by obtain ⟨h, _⟩ := hauxIh0 a c f; exact h
-  -- Unpack per-primary-ctor checks via `unpackGeneralCtor_check` + stepwise choice
-  have hctor1 : ∀ (s : Fin kI.indices.size) (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size),
-      let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]
-      ∃ (sc₀ : Store), StoreInv E₀ kI.nlevels sc₀ ∧
-      ∃ (ordVs : List Val) (ordCtx : VCtx) (visTgt : Array Val) (sc₁ sc₂ : Store),
-        StoreInv E₀ kI.nlevels sc₁ ∧
-        checkKOrdFieldsM kE₀ ka kI fuel true psVs psCtx kc.ordinary sc₀ = .ok ((ordVs, ordCtx), sc₁) ∧
-        checkTeleStore
-          (inferM kE₀ ka kI.nlevels fuel ordCtx · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
-          (evalM kE₀ ka kI.nlevels fuel · (VEnv.mk (FLevel.params kI.nlevels) ordVs))
-          (evalM kE₀ ka kI.nlevels fuel)
-          (convM kE₀ ka kI.nlevels fuel ordCtx)
-          (FLevel.params kI.nlevels) psVs kI.indices[s.val] kc.targetIndices sc₁ = .ok (visTgt, sc₂) ∧
-        ∀ r : Fin kc.recursive.size,
-          let krf := kc.recursive[r.val]
-          ∃ (tgtFin : Sum (Fin kI.indices.size) (Fin kI.auxSorts.size)),
-            (∃ rfVs rfCtx sr₁ sr₂, StoreInv E₀ kI.nlevels sr₁ ∧
-              checkKTeleTypesM kE₀ ka kI.nlevels fuel (some kI.level) ordVs ordCtx krf.tele sr₁ = .ok ((rfVs, rfCtx), sr₂)) ∧
-            krf.indices.all (·.noSelfCtorRecr kE₀.size) = true ∧
-            (match tgtFin with | .inl s => krf.target = .inl s.val | .inr a => krf.target = .inr a.val) ∧
-            ∃ (tLs : Array FLevel) (tPs tIdxTele : Array KExpr),
-              getTargetIndexSpec kE₀ kI krf.target (kc.ordinary.size + krf.tele.size) = some (tLs, tPs, tIdxTele) ∧
-              noRecCheckTeleArgs kE₀ kI kI.nlevels fuel
-                (kI.params ++ kc.ordinary.map KField.type ++ krf.tele) tLs tPs tIdxTele krf.indices = true := by
-    intro s c
-    have hs_ct : s.val < kI.ctors.size := hszIC_eq ▸ s.isLt
-    obtain ⟨sA, _, hsA, _, hs⟩ := hctorAll s.val hs_ct
-    obtain ⟨cs, hcs, hs⟩ := storeM_ofOption_bind_eq_some hs
-    rw [Array.getElem?_eq_getElem hs_ct, Option.some.injEq] at hcs; subst hcs
-    obtain ⟨idxTeleS, hidxS, hs⟩ := storeM_ofOption_bind_eq_some hs
-    rw [Array.getElem?_eq_getElem s.isLt, Option.some.injEq] at hidxS; subst hidxS
-    obtain ⟨_, hcsAll⟩ := allMStore_eq_some hsA (fun c' sC sD _ hsC hc' => by
-      obtain ⟨kc', _, hc'⟩ := storeM_ofOption_bind_eq_some hc'
-      exact (unpackGeneralCtor_check hE₀ hkE₀ hka hsC hc').1) hs
-    obtain ⟨sc₀, _, hsc₀, _, hc⟩ := hcsAll c.val c.isLt
-    obtain ⟨kc, hkc, hc⟩ := storeM_ofOption_bind_eq_some hc
-    rw [Array.getElem?_eq_getElem c.isLt, Option.some.injEq] at hkc; subst hkc
-    exact ⟨sc₀, hsc₀, (unpackGeneralCtor_check hE₀ hkE₀ hka hsc₀ hc).2⟩
-  clear hctorAll
-  obtain ⟨sc0Of, hc1⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hctor1 s)
-  obtain ⟨ordVsOf, hc2⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice fun c => (hc1 s c).2
-  obtain ⟨ordCtxOf, hc2b⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc2 s)
-  obtain ⟨visTgtOf, hc3⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc2b s)
-  obtain ⟨sc1Of, hc4⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc3 s)
-  obtain ⟨sc2Of, hctorSpec⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hc4 s)
-  have hsc0Inv : ∀ s c, StoreInv E₀ kI.nlevels (sc0Of s c) := fun s c => (hc1 s c).1
-  obtain ⟨recTargetOf, hrecSpec⟩ := Classical.axiomOfChoice fun s =>
-    Classical.axiomOfChoice fun c =>
-      Classical.axiomOfChoice fun r => (hctorSpec s c).2.2.2 r
-  clear hctor1 hc1 hc2 hc2b hc3 hc4
-  -- Assemble `ι : IndSig`
-  let ι : IndSig := {
-    nlevels := kI.nlevels
-    nparams := kI.params.size
-    nsorts := kI.indices.size
-    nnested := kI.auxSorts.size
-    nindices := fun s => kI.indices[s.val].size
-    nctors := fun s => (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size
-    ctors := fun s c =>
-      let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]
-      { nfields := kc.ordinary.size
-        nrecFields := kc.recursive.size
-        recursiveArity := fun r => kc.recursive[r.val].tele.size
-        recursiveTarget := fun r => recTargetOf s c r }
-    auxNindices := fun a => (kI.auxSorts[a.val]).nindices
-    auxNctors := fun a => (kI.auxSorts[a.val]).ctors.size
-    auxCtors := fun a c =>
-      let kac := (kI.auxSorts[a.val]).ctors[c.val]
-      { ctorNfields := kac.ctorNfields
-        ctorNrecFields := kac.ctorNrecFields
-        nIhs := kac.ihFieldPos.size
-        ihFieldPos := fun f => ⟨kac.ihFieldPos[f.val], auxFieldPosLt a c f⟩
-        ihTarget := fun f => auxIhTargetOf a c f
-        ihArity := fun f => (kac.ihTele[f.val]'((auxSzTele a c).symm ▸ f.isLt)).size }
-  }
-  -- Header block `I_hdr` (dummy ctors & dummy auxParams)
-  let I_hdr : Inductive ζ₀ ι := {
-    params := Γp_syn
-    indices := Δidx
-    level := ⟦rlI⟧
-    ctors := fun _ _ => dummyCtor
-    auxSorts := fun a => {
-      containerSig := auxSig a
-      head := auxHead a
-      sort := auxSort a
-      nindices_eq := (auxHni a).symm
-      nctors_eq := (auxHnc a).symm
-      ctorArity_eq := fun c => ⟨(auxCtorNf a c).symm, (auxCtorNr a c).symm⟩
-      levels := fun k => ⟦auxRls a k⟧
-      params := fun _ => .sort .zero
-      params_noSelf := fun _ => trivial
-      ctors := fun _ => dummyAuxCtor
-    }
-  }
-  have hHdr0 : KIndHeader.Denotes E₀ kI I_hdr :=
-    ⟨rfl, hΓpDen, rfl, hΔidxDen, ⟨rlI, hrlI, rfl⟩⟩
-  have hΓp_noRec0 : CtxWFR (E₀.snoc (.«inductive» I_hdr)) .noRec (I_hdr.params.map (.step .refl)) :=
-    CtxWF.toNoRec (I := I_hdr) hΓpOk_s
-  -- Step A (M7): check auxParams in `I_hdr`
-  have hauxParamsBuild : ∀ a : Fin ι.nnested,
-      ∃ (ps : Fin (auxSig a).nparams → Expr (ζ₀.snoc (.inductive ι)) ι.nlevels ι.nparams),
-        (∀ q, (ps q).NoSelfCtorRecr) ∧
-        (∀ q, KExpr.Denotes (E₀.snoc (.«inductive» I_hdr)) ι.nlevels ι.nparams
-          ((kI.auxSorts[a.val]'a.isLt).params[q.val]'(by have := auxHps a; omega)) (ps q)) ∧
-        (∀ q, DefeqNoRec E₀ I_hdr (I_hdr.params.map (.step .refl)) (ps q) (ps q)
-          (((E₀.snoc (.«inductive» I_hdr)).get (.there (auxHead a))).block.paramType
-            (fun k => ⟦auxRls a k⟧) ps q)) := by
-    intro a
-    obtain ⟨_, _, _, _, hden_a, _, _, hdls, hps_sz, _, hnsP, hchkP, _⟩ := haux6 a
-    let Δp : Ctx (ζ₀.snoc (.inductive ι)) (auxSig a).nlevels 0 (0 + (auxSig a).nparams) :=
-      ((E₀.get (auxHead a)).block.params.map (.step .refl)).castEnd (Nat.zero_add _).symm
-    have hteleDen : KTele.Denotes (E₀.snoc (.«inductive» I_hdr)) (auxSig a).nlevels 0 (0 + (auxSig a).nparams)
-        (auxKIa a).params Δp :=
-      (hden_a.params.map (E₂ := E₀.snoc (.«inductive» I_hdr)) (.step .refl)).castEnd (Nat.zero_add _).symm
-    obtain ⟨hszP, ps', hdps', htyP⟩ := noRecCheckTeleArgs_sound
-      (I := I_hdr) (rls := auxRls a) (σ₀ := Fin.elim0)
-      hE₀ hkE₀ hHdr0 hΓp_noRec0
-      (hΓpDen.map (E₂ := E₀.snoc (.«inductive» I_hdr)) (.step .refl))
-      (auxHls a) hdls rfl (fun v => v.elim0) hteleDen hchkP
-    refine ⟨ps', fun q => ?_, fun q => hdps' q, fun q => ?_⟩
-    · rw [Array.all_eq_true] at hnsP
-      exact KExpr.noSelfCtorRecr_sound (hdps' q) (hkE₀.size ▸ hnsP q.val (hszP.symm ▸ q.isLt))
-    · have h1 := htyP q
-      have hblk : ((E₀.snoc (.«inductive» I_hdr)).get (.there (auxHead a))).block =
-          (E₀.get (auxHead a)).block.map (.step .refl) :=
-        Entry.block_map (E₀.get (auxHead a)) (.step .refl)
-      have htyEq :
-          ((E₀.snoc (.«inductive» I_hdr)).get (.there (auxHead a))).block.paramType
-            (fun k => ⟦auxRls a k⟧) ps' q =
-          ((Δp.proj q){fun k => (⟦auxRls a k⟧ : Level ι.nlevels)}).subst
-            (Fin.append Fin.elim0 fun prev : Fin q.val => ps' (prev.castLE q.isLt.le)) := by
-        rw [hblk]
-        dsimp only [Inductive.paramType, Inductive.map]
-        rw [Ctx.proj_eq_entry]
-        have hcastSub : ∀ {m : Nat} (hm : 0 + q.val = m)
-            (e : Expr (ζ₀.snoc (.inductive ι)) ι.nlevels m)
-            (σ₁ : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels (0 + q.val) ι.nparams)
-            (σ₂ : Subst (ζ₀.snoc (.inductive ι)) ι.nlevels m ι.nparams),
-            (∀ i : Fin (0 + q.val), σ₁ i = σ₂ (i.cast hm)) →
-            (hm ▸ e : Expr _ _ (0 + q.val)).subst σ₁ = e.subst σ₂ := by
-          intro m hm; subst hm; intro e σ₁ σ₂ heq
-          congr 1; funext i; exact heq i
-        symm
-        have hsub := hcastSub (Nat.zero_add q.val)
-          ((((E₀.get (auxHead a)).block.params.map (.step .refl)).entry (Nat.zero_le q.val) q.isLt){fun k => (⟦auxRls a k⟧ : Level ι.nlevels)})
-          (Fin.append Fin.elim0 fun prev : Fin q.val => ps' (prev.castLE q.isLt.le))
-          (fun prev : Fin q.val => ps' (prev.castLE (by omega)))
-          (fun i => by
-            cases i using Fin.addCases with
-            | left z => exact z.elim0
-            | right p =>
-              simp only [Fin.append_right]
-              exact congrArg ps' (Fin.ext (by simp)))
-        have hEqExpr : ∀ {m : Nat} (hm : 0 + q.val = m)
-            (a₁ : Expr (ζ₀.snoc (.inductive ι)) (auxSig a).nlevels (0 + q.val))
-            (a₂ : Expr (ζ₀.snoc (.inductive ι)) (auxSig a).nlevels m),
-            HEq a₁ a₂ →
-            a₁{fun k => (⟦auxRls a k⟧ : Level ι.nlevels)} = (hm ▸ (a₂{fun k => (⟦auxRls a k⟧ : Level ι.nlevels)})) := by
-          intro m hm; subst hm; intro a₁ a₂ hh; cases eq_of_heq hh; rfl
-        rw [hEqExpr (Nat.zero_add q.val) _
-          (((E₀.get (auxHead a)).block.params.map (.step .refl)).entry (Nat.zero_le q.val) q.isLt)
-          (ctx_entry_castEnd_heq (Nat.zero_add _).symm (Nat.zero_add q.val)
-            ((E₀.get (auxHead a)).block.params.map (.step .refl)) _ _ _ _)]
-        exact hsub
-      rw [htyEq]
-      exact h1
-  obtain ⟨auxParams, hauxParams⟩ := Classical.axiomOfChoice hauxParamsBuild
-  -- Intermediate header block `I_hdr1` (real `auxParams`, dummy ctors & auxCtors)
-  let I_hdr1 : Inductive ζ₀ ι := {
-    params := Γp_syn
-    indices := Δidx
-    level := ⟦rlI⟧
-    ctors := fun _ _ => dummyCtor
-    auxSorts := fun a => {
-      containerSig := auxSig a
-      head := auxHead a
-      sort := auxSort a
-      nindices_eq := (auxHni a).symm
-      nctors_eq := (auxHnc a).symm
-      ctorArity_eq := fun c => ⟨(auxCtorNf a c).symm, (auxCtorNr a c).symm⟩
-      levels := fun k => ⟦auxRls a k⟧
-      params := auxParams a
-      params_noSelf := (hauxParams a).1
-      ctors := fun _ => dummyAuxCtor
-    }
-  }
-  have hHdr1 : KIndHeader.Denotes E₀ kI I_hdr1 :=
-    ⟨rfl, hΓpDen, rfl, hΔidxDen, ⟨rlI, hrlI, rfl⟩⟩
-  have hΓp_noRec1 : CtxWFR (E₀.snoc (.«inductive» I_hdr1)) .noRec (I_hdr1.params.map (.step .refl)) :=
-    CtxWF.toNoRec (I := I_hdr1) hΓpOk_s
-  have hauxP_noRec1 : ∀ (a : Fin ι.nnested) (q : Fin (I_hdr1.auxSorts a).containerSig.nparams),
-      DefeqNoRec E₀ I_hdr1 (I_hdr1.params.map (.step .refl))
-        ((I_hdr1.auxSorts a).params q) ((I_hdr1.auxSorts a).params q)
-        (((E₀.snoc (.«inductive» I_hdr1)).get (.there (I_hdr1.auxSorts a).head)).block.paramType
-          (I_hdr1.auxSorts a).levels (I_hdr1.auxSorts a).params q) := fun a q =>
-    DefeqNoRec.of_header_eq (I₁ := I_hdr) (I₂ := I_hdr1) rfl rfl rfl ((hauxParams a).2.2 q)
-  have hauxMeta1 : ∀ a' : Fin ι.nnested,
-      let kaux := kI.auxSorts[a'.val]
-      let aux := I_hdr1.auxSorts a'
-      ∃ kIa : KInductive,
-        kE₀[kaux.containerPos]? = some (.«inductive» kIa) ∧
-        ζ₀.lookup kaux.containerPos = some ⟨.inductive aux.containerSig, aux.head⟩ ∧
-        KInductive.Denotes E₀ aux.head kIa (E₀.get aux.head).block ∧
-        kaux.sort = aux.sort.val ∧
-        (∃ hls : kaux.levels.size = aux.containerSig.nlevels,
-          ∀ k : Fin aux.containerSig.nlevels, ∃ rl : RawLevel ι.nlevels,
-            FLevel.Denotes (kaux.levels[k.val]'(hls.symm ▸ k.isLt)) rl ∧ ⟦rl⟧ = aux.levels k) ∧
-        (∃ hps : kaux.params.size = aux.containerSig.nparams,
-          ∀ q : Fin aux.containerSig.nparams,
-            KExpr.Denotes (E₀.snoc (.«inductive» I_hdr1)) ι.nlevels ι.nparams
-              (kaux.params[q.val]'(hps.symm ▸ q.isLt)) (aux.params q)) := fun a' => by
-    obtain ⟨_, _, hpos, hlu, hden, hsort, _, hdls, hps, _, hnsP, _, _⟩ := haux6 a'
-    exact ⟨auxKIa a', hpos, hlu, hden, hsort, ⟨auxHls a', fun k => ⟨auxRls a' k, hdls k, rfl⟩⟩,
-      ⟨hps, fun q => kexpr_denotes_changeEnv
-        (hkE₀.size ▸ Array.all_eq_true.mp hnsP q.val (hps.symm ▸ q.isLt))
-        ((hauxParams a').2.1 q)⟩⟩
-  -- Step B (M8): check all auxiliary constructors in `I_hdr1`
-  have hauxCtorsBuild : ∀ (a : Fin ι.nnested) (c : Fin (ι.auxNctors a)),
-      let E' := E₀.snoc (.«inductive» I_hdr1)
-      let Γ_F := I_hdr1.params.map (Sigs.Prefix.step (sig := .inductive ι) .refl) ++
-        E'.allFieldTele .here Level.param .var (.inr a) c
-      let kac := (kI.auxSorts[a.val]).ctors[c.val]
-      ∃ ac : AuxCtor ζ₀ ι a (ι.auxCtors a c),
-        (∀ f : Fin (ι.auxCtors a c).nIhs,
-          KTele.Denotes E' ι.nlevels
-            (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields)
-            (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f)
-            (kac.ihTele[f.val]'((auxSzTele a c).symm ▸ f.isLt)) (ac.ihTele f)) ∧
-        (∀ f : Fin (ι.auxCtors a c).nIhs,
-          ∃ hrow : (kac.ihIndices[f.val]'((auxSzIdx a c).symm ▸ f.isLt)).size = ι.allNindices ((ι.auxCtors a c).ihTarget f),
-            ∀ i : Fin (ι.allNindices ((ι.auxCtors a c).ihTarget f)),
-              KExpr.Denotes E' ι.nlevels
-                (ι.nparams + (ι.auxCtors a c).ctorNfields + (ι.auxCtors a c).ctorNrecFields + (ι.auxCtors a c).ihArity f)
-                ((kac.ihIndices[f.val]'((auxSzIdx a c).symm ▸ f.isLt))[i.val]'(hrow.symm ▸ i.isLt)) (ac.ihIndices f i)) ∧
-        (∀ f : Fin (ι.auxCtors a c).nIhs,
-          TeleWFNoRec E₀ I_hdr1 (fun _ => True) Γ_F (ac.ihTele f)) ∧
-        (∀ (f : Fin (ι.auxCtors a c).nIhs) (i : Fin (ι.allNindices ((ι.auxCtors a c).ihTarget f))),
-          DefeqNoRec E₀ I_hdr1 (Γ_F ++ ac.ihTele f) (ac.ihIndices f i) (ac.ihIndices f i)
-            (E'.allIndexType .here Level.param ((ι.auxCtors a c).ihTarget f)
-              (fun p => .var ⟨p.val, by omega⟩) (ac.ihIndices f) i)) ∧
-        (∀ f : Fin (ι.auxCtors a c).nIhs,
-          TypeEqNoRec E₀ I_hdr1 Γ_F
-            (Γ_F.get ⟨ι.nparams + ((ι.auxCtors a c).ihFieldPos f).val, by
-              have := ((ι.auxCtors a c).ihFieldPos f).isLt
-              dsimp only [IndSig.allCtorNfields, IndSig.allCtorNrecFields]; omega⟩)
-            (Ctx.pi ((E'.get .here).block.sortType .here ((ι.auxCtors a c).ihTarget f)
-              Level.param (fun p => .var ⟨p.val, by omega⟩) (ac.ihIndices f)) (ac.ihTele f))) := by
-    intro a c
-    have htgtEq : ∀ f : Fin (ι.auxCtors a c).nIhs,
-        ((kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt).ihTarget[f.val]'(by have := auxSzTgt a c; have := f.isLt; dsimp only [ι] at this; omega) =
-        IndSig.sortIdxToSum ((ι.auxCtors a c).ihTarget f) := fun f => by
-      obtain ⟨_, _, _, _, _, _, h1, _⟩ := hauxIh0 a c f
-      cases htf : auxIhTargetOf a c f <;> simpa [htf, ι, IndSig.sortIdxToSum] using h1
-    have hFT : buildAuxFieldTele kE₀ (kI.auxSorts[a.val]'a.isLt) c.val = some (auxFT a c) := by
-      obtain ⟨_, _, _, _, _, h, _⟩ := hauxCtor0 a c; exact h
-    exact checkGeneralAuxCtor_sound (I_hdr1 := I_hdr1) (a := a) (c := c)
-      hE₀ hkE₀ hHdr1 rfl hauxMeta1 hΓp_noRec1 (hauxP_noRec1 a) hFT
-      rfl rfl rfl (fun _ => rfl) (auxSzTgt a c) htgtEq (auxSzTele a c) (fun _ => rfl) (auxSzIdx a c)
-      (fun f => by
-        obtain ⟨_, tLs, tPs, tIdxTele, fieldTy, sortExpr, _, hnsT, hchkT, hnsI, hspecI, hchkI, hluF, hbuildS, hconv⟩ :=
-          hauxIh0 a c f
-        refine ⟨hnsT, hchkT, hnsI, tLs, tPs, tIdxTele, fieldTy, sortExpr, ?_, hchkI, hluF, ?_, hconv⟩
-        · simpa [htgtEq f] using hspecI
-        · simpa [htgtEq f] using hbuildS)
-  obtain ⟨auxCtors, hauxCtors⟩ := Classical.axiomOfChoice fun a => Classical.axiomOfChoice (hauxCtorsBuild a)
-  clear hHdr0 hΓp_noRec0 hauxParamsBuild hauxCtorsBuild
-  -- Step C (M3–M5): check all primary constructors in `I_hdr1`
-  have hctorBuild : ∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)),
-      let kc := (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]'c.isLt
-      let E' := E₀.snoc (.«inductive» I_hdr1)
-      ∃ ctor : Ctor ζ₀ ι s (ι.ctors s c),
-        (∀ f : Fin (ι.ctors s c).nfields, KField.Denotes E₀ (kc.ordinary[f.val]'f.isLt) (ctor.ordinary f)) ∧
-        (∀ f : Fin (ι.ctors s c).nfields,
-          FieldWF E₀ (Γp_syn ++ ctor.ordinaryTeleAux f.val (by omega)) (ctor.ordinary f)) ∧
-        (∃ hsz : kc.targetIndices.size = ι.nindices s,
-          ∀ i : Fin (ι.nindices s),
-            KExpr.Denotes E₀ ι.nlevels (ι.nparams + (ι.ctors s c).nfields)
-              (kc.targetIndices[i.val]'(hsz.symm ▸ i.isLt)) (ctor.targetIndices i)) ∧
-        (∀ i : Fin (ι.nindices s),
-          E₀[Γp_syn ++ ctor.ordinaryTele] ⊢ ctor.targetIndices i :
-            ((Δidx s).proj i).subst
-              (Fin.append (fun p : Fin ι.nparams => (.var ⟨p.val, by omega⟩ : Expr ζ₀ ι.nlevels _))
-                fun prev : Fin i.val => ctor.targetIndices (prev.castLE i.isLt.le))) ∧
-        (∀ r : Fin (ι.ctors s c).nrecFields,
-          let krf := kc.recursive[r.val]'r.isLt
-          let rf := ctor.recursive r
-          krf.target = IndSig.sortIdxToSum ((ι.ctors s c).recursiveTarget r) ∧
-          KTele.Denotes E₀ ι.nlevels (ι.nparams + (ι.ctors s c).nfields)
-            (ι.nparams + (ι.ctors s c).nfields + (ι.ctors s c).recursiveArity r) krf.tele rf.tele ∧
-          TeleWF E₀ (fun u => Level.imax u I_hdr1.level ≤ I_hdr1.level) (Γp_syn ++ ctor.ordinaryTele) rf.tele ∧
-          ∃ hsz : krf.indices.size = ι.allNindices ((ι.ctors s c).recursiveTarget r),
-            (∀ i : Fin (ι.allNindices ((ι.ctors s c).recursiveTarget r)),
-              KExpr.Denotes E' ι.nlevels (ι.nparams + (ι.ctors s c).nfields + (ι.ctors s c).recursiveArity r)
-                (krf.indices[i.val]'(hsz.symm ▸ i.isLt)) (rf.indices i)) ∧
-            (∀ i : Fin (ι.allNindices ((ι.ctors s c).recursiveTarget r)),
-              DefeqNoRec E₀ I_hdr1
-                (((Γp_syn ++ ctor.ordinaryTele) ++ rf.tele).map (.step .refl))
-                (rf.indices i) (rf.indices i)
-                (E'.allIndexType .here Level.param ((ι.ctors s c).recursiveTarget r)
-                  (fun p => .var ⟨p.val, by omega⟩) rf.indices i))) := by
-    intro s c
-    exact checkGeneralCtor_sound (I_hdr1 := I_hdr1) (s := s) (c := c)
-      hE₀ hkE₀ hka hHdr1 rfl hauxMeta1 hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hΔidxDen hΔidxWF rfl rfl
-      (hsc0Inv s c) (hctorSpec s c).2.1 (hctorSpec s c).2.2.1
-      (fun r => by
-        obtain ⟨hrfT, hnsI, htgtFin, tLs, tPs, tIdxTele, hspecI, hchkI⟩ := hrecSpec s c r
-        have htgtEq : (((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]'c.isLt).recursive[r.val]'r.isLt).target =
-            IndSig.sortIdxToSum ((ι.ctors s c).recursiveTarget r) := by
-          cases htf : recTargetOf s c r <;> simpa [htf, ι, IndSig.sortIdxToSum] using htgtFin
-        refine ⟨rfl, htgtEq, hrfT, hnsI, tLs, tPs, tIdxTele, ?_, hchkI⟩
-        simpa [htgtEq] using hspecI)
-  obtain ⟨ctors, hctors⟩ := Classical.axiomOfChoice fun s => Classical.axiomOfChoice (hctorBuild s)
-  -- Save lightweight `noProj` and aux metadata needed for `I` and `KInductive.Denotes`, then clear heavy terms
-  have hrecNoProj : ∀ (s : Fin ι.nsorts) (c : Fin (ι.nctors s)) (r : Fin (ι.ctors s c).nrecFields),
-      (((kI.ctors[s.val]'(hszIC_eq ▸ s.isLt))[c.val]'c.isLt).recursive[r.val]'r.isLt).indices.all (KExpr.noSelfCtorRecr ζ₀.length) = true :=
-    fun s c r => hkE₀.size ▸ (hrecSpec s c r).2.1
-  have hauxLight : ∀ a : Fin ι.nnested,
-      ζ₀.lookup (kI.auxSorts[a.val]'a.isLt).containerPos = some ⟨.inductive (auxSig a), auxHead a⟩ ∧
-      (kI.auxSorts[a.val]'a.isLt).sort = (auxSort a).val ∧
-      (kI.auxSorts[a.val]'a.isLt).nindices = (auxSig a).nindices (auxSort a) ∧
-      (∀ k : Fin (auxSig a).nlevels, FLevel.Denotes ((kI.auxSorts[a.val]'a.isLt).levels[k.val]'((auxHls a).symm ▸ k.isLt)) (auxRls a k)) ∧
-      (kI.auxSorts[a.val]'a.isLt).params.size = (auxSig a).nparams ∧
-      (kI.auxSorts[a.val]'a.isLt).params.all (KExpr.noSelfCtorRecr ζ₀.length) = true ∧
-      (0 < (kI.auxSorts[a.val]'a.isLt).ctors.size →
-        (⟦rlI⟧ : Level ι.nlevels) ≤ Level.imax (⟦rlI⟧ : Level ι.nlevels) ((E₀.get (auxHead a)).block.level{fun k => ⟦auxRls a k⟧})) ∧
-      ∀ c : Fin (ι.auxNctors a),
-        let kac := (kI.auxSorts[a.val]'a.isLt).ctors[c.val]'c.isLt
-        let c_a : Fin ((auxSig a).nctors (auxSort a)) := c.cast (auxHnc a)
-        kac.ctorNfields = ((auxSig a).ctors (auxSort a) c_a).nfields ∧
-        kac.ctorNrecFields = ((auxSig a).ctors (auxSort a) c_a).nrecFields ∧
-        (∀ f : Fin (ι.auxCtors a c).nIhs,
-          kac.ihTarget[f.val]'(by have := auxSzTgt a c; have := f.isLt; dsimp only [kac, ι] at *; omega) =
-          IndSig.sortIdxToSum ((ι.auxCtors a c).ihTarget f)) ∧
-        (∀ f : Fin (ι.auxCtors a c).nIhs,
-          (kac.ihTele[f.val]'((auxSzTele a c).symm ▸ f.isLt)).all (KExpr.noSelfCtorRecr ζ₀.length) = true) ∧
-        (∀ f : Fin (ι.auxCtors a c).nIhs,
-          (kac.ihIndices[f.val]'((auxSzIdx a c).symm ▸ f.isLt)).all (KExpr.noSelfCtorRecr ζ₀.length) = true) := fun a => by
-    obtain ⟨_, _, _, hlu, _, hsort, hni, hdls, hps, hrel, hnsP, _, _⟩ := haux6 a
-    refine ⟨hlu, hsort, hni, hdls, hps, hkE₀.size ▸ hnsP, hrel, fun c =>
-      ⟨auxCtorNf a c, auxCtorNr a c, fun f => by
-        obtain ⟨_, _, _, _, _, _, h1, _⟩ := hauxIh0 a c f
-        cases htf : auxIhTargetOf a c f <;> simpa [htf, ι, IndSig.sortIdxToSum] using h1,
-       fun f => by
-        obtain ⟨_, _, _, _, _, _, _, hnsT, _⟩ := hauxIh0 a c f
-        exact hkE₀.size ▸ hnsT,
-       fun f => by
-        obtain ⟨_, _, _, _, _, _, _, _, _, hnsI, _⟩ := hauxIh0 a c f
-        exact hkE₀.size ▸ hnsI⟩⟩
-  clear haux6 hauxCtor0 hauxIh0
-    hctorSpec hrecSpec hauxMeta1 hctorBuild
-  -- Final inductive block `I`
-  let I : Inductive ζ₀ ι := {
-    params := Γp_syn
-    indices := Δidx
-    level := ⟦rlI⟧
-    ctors := ctors
-    auxSorts := fun a => {
-      containerSig := auxSig a
-      head := auxHead a
-      sort := auxSort a
-      nindices_eq := (hauxLight a).2.2.1.symm
-      nctors_eq := (auxHnc a).symm
-      ctorArity_eq := fun c =>
-        let hc := (hauxLight a).2.2.2.2.2.2.2 c
-        ⟨hc.1.symm, hc.2.1.symm⟩
-      levels := fun k => ⟦auxRls a k⟧
-      params := auxParams a
-      params_noSelf := (hauxParams a).1
-      ctors := auxCtors a
-    }
-  }
-  have hIWF : InductiveBlockWF E₀ I := by
-    refine ⟨hΓpWF, hΔidxWF, fun s c => ?_, fun a => ?_⟩
-    · have hcb := hctors s c
-      refine ⟨hcb.2.1, fun r => ?_, fun i => ?_⟩
-      · obtain ⟨_, _, hrfTeleWF, _, _, hidxTy⟩ := hcb.2.2.2.2 r
-        exact ⟨hrfTeleWF.mono fun _ => trivial, fun i => DefeqNoRec.of_header_eq (I₁ := I_hdr1) (I₂ := I) rfl rfl rfl (hidxTy i)⟩
-      · have ht := hcb.2.2.2.1 i
-        dsimp only [Inductive.indexType, I]
-        rw [Expr.instL_param]
-        exact ht
-    · refine ⟨(hauxLight a).2.2.2.2.2.2.1,
-        fun q => DefeqNoRec.of_header_eq (I₁ := I_hdr1) (I₂ := I) rfl rfl rfl (hauxP_noRec1 a q),
-        fun c => ?_⟩
-      have hac := hauxCtors a c
-      exact ⟨fun f => TeleWFNoRec.of_header_eq (I₁ := I_hdr1) (I₂ := I) rfl rfl rfl (hac.2.2.1 f),
-        fun f i => DefeqNoRec.of_header_eq (I₁ := I_hdr1) (I₂ := I) rfl rfl rfl (hac.2.2.2.1 f i),
-        fun f => TypeEqNoRec.of_header_eq (I₁ := I_hdr1) (I₂ := I) rfl rfl rfl (hac.2.2.2.2 f)⟩
-  have hRecSmall : RecBindersSmall E₀ I := fun s c r =>
-    ((hctors s c).2.2.2.2 r).2.2.1
-  have hHdrI : KIndHeader.Denotes E₀ kI I :=
-    ⟨rfl, hΓpDen, rfl, hΔidxDen, ⟨rlI, hrlI, rfl⟩⟩
-  have hIParamsWF : CtxWFR (E₀.snoc (.«inductive» I)) .noRec (I.params.map (.step .refl)) :=
-    CtxWF.toNoRec (I := I) hΓpOk_s
-  have hent : EntryWF E₀ (.«inductive» I) := .«inductive» hIWF
-  have hlu : (ζ₀.snoc (.inductive ι)).lookup kE₀.size = some ⟨.inductive ι, .here⟩ := by
-    rw [hkE₀.size]; exact sigs_lookup_snoc_self ζ₀ _
-  have hdenI : KInductive.Denotes (E₀.snoc (.«inductive» I)) .here kI (I.map (.step .refl)) := by
-    refine ⟨rfl, hΓpDen.map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), rfl,
-      fun s => (hΔidxDen s).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl),
-      ⟨rlI, hrlI, rfl⟩, hszIC_eq.symm, fun _ => rfl, fun s c => ?_, rfl, fun a => ?_⟩
-    · have hcb := hctors s c
-      refine ⟨rfl, fun f => (hcb.1 f).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), rfl,
-        fun r => ?_, hcb.2.2.1.1, fun i => (hcb.2.2.1.2 i).map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl)⟩
-      obtain ⟨hkrfTgt, hrfTeleDen, _, hsz, hidxDen, _⟩ := hcb.2.2.2.2 r
-      refine ⟨hkrfTgt, hrfTeleDen.map (E₂ := E₀.snoc (.«inductive» I)) (.step .refl), hsz, fun i => ?_⟩
-      change KExpr.Denotes _ _ _ _
-        ((((I.ctors s c).recursive r).indices i).mapHead
-          ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι)) |>.instSelf .here)
-      rw [expr_instSelf_here_mapHead_step]
-      exact kexpr_denotes_changeEnv (Array.all_eq_true.mp (hrecNoProj s c r) i.val (hsz.symm ▸ i.isLt)) (hidxDen i)
-    · obtain ⟨hlu_a, hsort_a, _, hdls, hps_sz, hps_np, _, hcs_a⟩ := hauxLight a
-      refine ⟨Env.lookup_map (E₁ := E₀.as) (E₂ := (E₀.snoc (.«inductive» I)).as) (.step .refl) hlu_a,
-        hsort_a, rfl, auxHls a, fun k => ⟨auxRls a k, hdls k, rfl⟩, hps_sz, fun q => ?_, rfl, fun c => ?_⟩
-      · change KExpr.Denotes _ _ _ _
-          ((((I.auxSorts a).params q).mapHead
-            ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι))).instSelf .here)
-        rw [expr_instSelf_here_mapHead_step]
-        exact kexpr_denotes_changeEnv (Array.all_eq_true.mp hps_np q.val (hps_sz.symm ▸ q.isLt)) ((hauxParams a).2.1 q)
-      · obtain ⟨_, _, htgtEq, htele_np, hidx_np⟩ := hcs_a c
-        obtain ⟨hteleDen, hidxDen, _, _, _⟩ := hauxCtors a c
-        refine ⟨rfl, rfl, rfl, fun _ => rfl, auxSzTgt a c, htgtEq, auxSzTele a c, fun f => ?_, auxSzIdx a c,
-          fun f => (hidxDen f).1, fun f i => ?_⟩
-        · change KTele.Denotes _ _ _ _ _
-            (((((I.auxSorts a).ctors c).ihTele f).mapHead
-              ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι))).instSelf .here)
-          rw [ctx_instSelf_here_mapHead_step]
-          exact ktele_denotes_changeEnv (htele_np f) (hteleDen f)
-        · change KExpr.Denotes _ _ _ _
-            (((((I.auxSorts a).ctors c).ihIndices f i).mapHead
-              ((Sigs.Prefix.step .refl).toHeadRen.liftSelf (.inductive ι))).instSelf .here)
-          rw [expr_instSelf_here_mapHead_step]
-          exact kexpr_denotes_changeEnv (Array.all_eq_true.mp (hidx_np f) i.val ((hidxDen f).1.symm ▸ i.isLt))
-            ((hidxDen f).2 i)
-  exact ⟨ι, I, hIWF, hRecSmall, hHdrI, hIParamsWF, hdenI, .snoc hE₀ hent,
-    hkE₀.snoc (.«inductive» hlu hdenI)⟩
-
-private theorem sigs_lookup_some_lt {ζ : Sigs} {pos : Nat} {x : (sig : Sig) × Head ζ sig}
-    (h : ζ.lookup pos = some x) : pos < ζ.length := by
-  induction ζ generalizing pos with
-  | nil => simp [Sigs.lookup] at h
-  | snoc ζ sig ih =>
-    simp only [Sigs.lookup, Sigs.length] at h ⊢
-    split at h
-    · omega
-    · cases hlu : ζ.lookup pos with
-      | none => rw [hlu] at h; cases h
-      | some y => exact Nat.lt_succ_of_lt (ih hlu)
+  let auxD (a : Fin kI.auxSorts.size) : AuxSortCheckData E₀ kE₀ fuel kI rlI (kI.auxSorts[a.val]'a.isLt) :=
+    Classical.choice (by
+      have ha := hauxAll a.val a.isLt
+      rw [Array.getElem?_eq_getElem a.isLt, option_bind_some_m] at ha
+      exact unpackAuxSort_check hkE₀ hrlI ha)
+  let cd (s : Fin kI.indices.size) (c : Fin (kI.ctors[s.val]'(hszIC_eq ▸ s.isLt)).size) :=
+    Classical.choice (hctorData s c)
+  obtain ⟨I, hI⟩ := assembleGeneralInductive hE₀ hkE₀ hka hrlI hszIC_eq
+    hΓpDen hΓpWF hΓpOk_s hΓpOk_v hctx_p hcv_p hρ_p hΔidxDen hΔidxWF auxD cd
+  exact ⟨genIndSig kI hszIC_eq auxD cd, I, hI⟩
 
 /-- Exact structural correspondence between a submitted `KDecl` and the `KEntry` appended
 to the kernel environment by `checkDecl`. -/
@@ -4176,23 +4766,5 @@ def KDecl.isAxiom : KDecl → Bool
   | _ => false
 
 /-! ### Stage 2/3/6 Headline Soundness and Consistency Theorems -/
-
-private theorem forallEnv_trans {p : ∀ {ζ sig}, Env ζ → Entry ζ sig → Prop}
-    {ζ₁ ζ₂ ζ₃ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂} {E₃ : Env ζ₃}
-    {p₁ : Env.Prefix E₁ E₂} {p₂ : Env.Prefix E₂ E₃}
-    (h₁ : Env.Prefix.ForallEnv p p₁) (h₂ : Env.Prefix.ForallEnv p p₂) :
-    Env.Prefix.ForallEnv p (p₁.trans p₂) := by
-  induction h₂ with
-  | refl => exact h₁
-  | step _ hx ih => exact .step (ih h₁) hx
-
-private theorem forallEnv_and {p q : ∀ {ζ sig}, Env ζ → Entry ζ sig → Prop}
-    {ζ₁ ζ₂ : Sigs} {E₁ : Env ζ₁} {E₂ : Env ζ₂} {pre : Env.Prefix E₁ E₂}
-    (hp : Env.Prefix.ForallEnv p pre) (hq : Env.Prefix.ForallEnv q pre) :
-    Env.Prefix.ForallEnv (fun E e => p E e ∧ q E e) pre := by
-  induction hp with
-  | refl => exact .refl
-  | step _ hx ih =>
-    cases hq with | step hq' hy => exact .step (ih hq') ⟨hx, hy⟩
 
 end Metalean.Checker.Value

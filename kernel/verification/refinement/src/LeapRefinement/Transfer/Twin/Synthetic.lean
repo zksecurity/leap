@@ -20,7 +20,7 @@ namespace Leap.Host.Transfer
 /-- A returning pure run of `synthetic::is_protected` on a cursor of legal replies gives the source equation. -/
 theorem synthetic.is_protected_src {env1 : env.Environment} {n : U32} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : Bool}
-    (hw : ArenaWF env1.names)
+    (hw : FlatBaseOK alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord env1.names.base)
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.synthetic.is_protected env1 n).eval
       (Leap.Host.Twin.Body.Kernel.synthetic.is_protected env1 n).entry q = ok (r, rest)) :
@@ -37,7 +37,7 @@ theorem synthetic.is_protected_src {env1 : env.Environment} {n : U32} {own : Opt
   rw [hi, bind_ok]
   obtain ⟨o, mid, ht, h⟩ := body_bind_ok h
   have ht' : verified_arena.Arena.try_get alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
-      env1.names i = ok o := arena_try_get_transfer .ArcStr hw.base hq ht
+      env1.names i = ok o := arena_try_get_transfer .ArcStr hw hq ht
   rw [ht', bind_ok]
   exact (body_lift_ok h).1
 
@@ -87,7 +87,7 @@ theorem synthetic.require.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosti
   obtain ⟨o, mid, hg, h⟩ := body_bind_ok h
   have hg' := Leap.Host.Accessors.mapGet_Arc_Str_U32_Global_ArcStr_BorrowArc_PairArcStrU32
     (hfm m hm) hq hg
-  show Std.bind (env.Environment.impl.name_map c.1) (fun m =>
+  change Std.bind (env.Environment.impl.name_map c.1) (fun m =>
         Std.bind (Kernel.storage.Map.get (Kernel.alloc.sync.Arc.Insts.CoreHashHash Aeneas.Std.alloc.alloc.Global Kernel.Str.Insts.CoreHashHash) (Kernel.alloc.sync.Arc.Insts.CoreCmpEq Aeneas.Std.alloc.alloc.Global Kernel.Str.Insts.CoreCmpEq) Kernel.alloc.sync.ArcStr.Insts.Leap_kernelStorageStableHash Kernel.Str.Insts.CoreHashHash Kernel.Str.Insts.CoreCmpEq Kernel.Str.Insts.Leap_kernelStorageStableHash (Aeneas.Std.core.borrow.BorrowArc Aeneas.Std.Str) PairArcStrU32.Insts.Leap_kernelStoragePageRecord m c.2) (fun o =>
           match o with
           | none => _

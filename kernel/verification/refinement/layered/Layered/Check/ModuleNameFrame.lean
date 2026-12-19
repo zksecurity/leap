@@ -6,7 +6,7 @@ import LeapRefinement.Decode
 
 set_option autoImplicit false
 
-open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.EndStatement
+open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint Leap.EndStatement Leap.Refinement.Terms
 
 
 namespace Layered.Check.ModuleCodec
@@ -43,9 +43,9 @@ abbrev decodeOwnerFields (views : parse.views.ModuleViews) :=
 abbrev envNameFields (environment : env.Environment) :=
   (environment.names, environment.name_map, environment.name_keys, environment.name_intern)
 
-/-- Work queued by the host, separate from the cells that replay installs. -/
-abbrev queuedWork (input : parse.Input) :=
-  input.jobs
+/-- Job queue, clique and transaction failure state, preserved by replay registration. -/
+abbrev replayControlFields (input : parse.Input) :=
+  (input.jobs, input.clique, input.transaction_failed)
 
 def DeclarationFrame (before after : parse.Input) : Prop :=
   DeclsKept before.env after.env ∧
@@ -53,7 +53,7 @@ def DeclarationFrame (before after : parse.Input) : Prop :=
     (moduleViewFields before.views, decodeOwnerFields before.views)) ∧
   (NameTablesOK before.env → before.env.compact_name_intern = none →
     NameTablesOK after.env ∧ after.env.compact_name_intern = none) ∧
-  queuedWork after = queuedWork before ∧
+  replayControlFields after = replayControlFields before ∧
   DecoderNameSteps before.env after.env
 
 theorem DeclarationFrame.refl (input : parse.Input) : DeclarationFrame input input :=
@@ -291,20 +291,20 @@ theorem DeclarationFrame.num {input : parse.Input} {after : env.Environment} {pr
 
 private theorem relocate_prefix_frame {input : parse.Input} :
     ∀ (key : U32) (out : Option U32 × parse.Input),
-      parse.views.Input.relocate_minted_prefix input key = Result.ok out → DeclarationFrame input out.2 ∧ out.2.t = input.t := by
+      parse.views.Input.relocate_minted_prefix input key = Result.ok out → DeclarationFrame input out.2 ∧ out.2.t = input.t ∧ out.2.views = input.views := by
   partial_induct parse.views.Input.relocate_minted_prefix
   intro loop ih key out call
   dsimp only at call
   obtain ⟨nameKey, keyAt, call⟩ := bind_eq_ok call
   rw [nameKey_clone nameKey, bind_ok] at call
   cases nameKey with
-  | Root => cases Result.ok_injective call; exact ⟨.refl _, rfl⟩
+  | Root => cases Result.ok_injective call; exact ⟨.refl _, rfl, rfl⟩
   | Str pre text | Num pre number =>
     obtain ⟨slot, _, call⟩ := bind_eq_ok call
     obtain ⟨branch, selected, call⟩ := bind_eq_ok call
     cases branch with
     | inr found =>
-      have frame : DeclarationFrame input found.2 ∧ found.2.t = input.t := by
+      have frame : DeclarationFrame input found.2 ∧ found.2.t = input.t ∧ found.2.views = input.views := by
         cases slot with
         | none => exact nomatch Result.ok_injective selected
         | some slot =>
@@ -315,7 +315,7 @@ private theorem relocate_prefix_frame {input : parse.Input} :
             simp only [↓reduceIte, lift, bind_ok] at selected
             obtain ⟨⟨_, _⟩, named, selected⟩ := bind_eq_ok selected
             cases Sum.inr.inj (Result.ok_injective selected)
-            exact ⟨by first | exact .str named (.suffix keyAt) | exact .num named, rfl⟩
+            exact ⟨by first | exact .str named (.suffix keyAt) | exact .num named, rfl, rfl⟩
       cases Result.ok_injective call
       exact frame
     | inl ignored =>
@@ -332,19 +332,19 @@ private theorem relocate_prefix_frame {input : parse.Input} :
         | exact frame.1.str_after named (.suffix keyAt)
         | exact frame.1.trans (.num named)
 
-private theorem minted_prefix_frame {input after : parse.Input} {key : U32} {result : Option U32}
+theorem minted_prefix_frame {input after : parse.Input} {key : U32} {result : Option U32}
     (call : parse.views.Input.minted_prefix input key = Result.ok (result, after)) :
-    DeclarationFrame input after ∧ after.t = input.t := by
+    DeclarationFrame input after ∧ after.t = input.t ∧ after.views = input.views := by
   unfold parse.views.Input.minted_prefix at call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   split at call
-  · cases Result.ok_injective call; exact ⟨.refl _, rfl⟩
+  · cases Result.ok_injective call; exact ⟨.refl _, rfl, rfl⟩
   · exact relocate_prefix_frame _ _ call
 
 private theorem mint_copy_frame {marker : U32} :
     ∀ (input : parse.Input) (ordinal : U32) (out : parse.Input × U32),
       parse.views.Input.view_declaration_name_loop input marker ordinal = Result.ok out →
-      DeclarationFrame input out.1 ∧ out.1.t = input.t := by
+      DeclarationFrame input out.1 ∧ out.1.t = input.t ∧ out.1.views = input.views := by
   partial_induct parse.views.Input.view_declaration_name_loop
   intro loop ih input ordinal out call
   dsimp only at call
@@ -364,9 +364,9 @@ private theorem mint_copy_frame {marker : U32} :
         | false => exact nomatch Result.ok_injective selected
     subst unchanged
     simp only [lift, bind_ok] at call
-    obtain ⟨frame, terms⟩ := ih _ _ _ call
+    obtain ⟨frame, terms, views⟩ := ih _ _ _ call
     exact ⟨(show DeclarationFrame input { input with env := named } from
-      DeclarationFrame.num nameAt).trans frame, terms⟩
+      DeclarationFrame.num nameAt).trans frame, terms, views⟩
   | inr found =>
     have same : found = ({ input with env := named }, copy) := by
       cases taken with
@@ -378,20 +378,32 @@ private theorem mint_copy_frame {marker : U32} :
         | false => exact (Sum.inr.inj (Result.ok_injective selected)).symm
     rw [same] at call
     cases Result.ok_injective call
-    exact ⟨DeclarationFrame.num nameAt, rfl⟩
+    exact ⟨DeclarationFrame.num nameAt, rfl, rfl⟩
 
-/-- Name relocation preserves the effective declaration map and the rows saved
-by the active partial-definition mask. -/
-theorem view_declaration_name_frame {input output : parse.Input} {requested key : U32} {protect : Bool}
+private def ViewNameMapFrame (before after : parse.views.ModuleViews) : Prop :=
+  after.«local».flat = before.«local».flat ∧
+  after.minted.flat = before.minted.flat ∧ after.copy_of = before.copy_of
+
+private theorem ViewNameMapFrame.of_eq {before after : parse.views.ModuleViews}
+    (same : after = before) : ViewNameMapFrame before after := by
+  subst after
+  exact ⟨rfl, rfl, rfl⟩
+
+private theorem ViewNameMapFrame.trans {a b c : parse.views.ModuleViews}
+    (first : ViewNameMapFrame a b) (last : ViewNameMapFrame b c) :
+    ViewNameMapFrame a c :=
+  ⟨last.1.trans first.1, last.2.1.trans first.2.1, last.2.2.trans first.2.2⟩
+
+private theorem view_declaration_name_frames {input output : parse.Input} {requested key : U32} {protect : Bool}
     (call : parse.views.Input.view_declaration_name input requested protect = Result.ok (key, output)) :
-    DeclarationFrame input output ∧ output.t = input.t := by
+    DeclarationFrame input output ∧ output.t = input.t ∧ ViewNameMapFrame input.views output.views := by
   unfold parse.views.Input.view_declaration_name at call
   dsimp only at call
   split at call
-  · cases Result.ok_injective call; exact ⟨.refl _, rfl⟩
+  · cases Result.ok_injective call; exact ⟨.refl _, rfl, .of_eq rfl⟩
   · obtain ⟨slot, _, call⟩ := bind_eq_ok call
     cases slot with
-    | some _ => cases Result.ok_injective call; exact ⟨.refl _, rfl⟩
+    | some _ => cases Result.ok_injective call; exact ⟨.refl _, rfl, .of_eq rfl⟩
     | none =>
       obtain ⟨taken, _, call⟩ := bind_eq_ok call
       obtain ⟨branch, selected, call⟩ := bind_eq_ok call
@@ -408,13 +420,13 @@ theorem view_declaration_name_frame {input output : parse.Input} {requested key 
         cases Result.ok_injective call
         change output = input at same
         subst output
-        exact ⟨.refl _, rfl⟩
+        exact ⟨.refl _, rfl, .of_eq rfl⟩
       | inl _ =>
         obtain ⟨hasCopy, _, call⟩ := bind_eq_ok call
         obtain ⟨⟨named, relocated⟩, relocatedAt, call⟩ := bind_eq_ok call
-        have prefixFrame : DeclarationFrame input named ∧ named.t = input.t := by
+        have prefixFrame : DeclarationFrame input named ∧ named.t = input.t ∧ named.views = input.views := by
           cases hasCopy with
-          | true => cases Result.ok_injective relocatedAt; exact ⟨.refl _, rfl⟩
+          | true => cases Result.ok_injective relocatedAt; exact ⟨.refl _, rfl, rfl⟩
           | false =>
             obtain ⟨⟨_, next⟩, moved, returned⟩ := bind_eq_ok relocatedAt
             cases Result.ok_injective returned
@@ -430,14 +442,16 @@ theorem view_declaration_name_frame {input output : parse.Input} {requested key 
           · exact (Prod.mk.inj (Result.ok_injective receiverAt)).1.symm
         subst receiver
         cases useExact with
-        | true => cases Result.ok_injective call; exact prefixFrame
+        | true =>
+          cases Result.ok_injective call
+          exact ⟨prefixFrame.1, prefixFrame.2.1, .of_eq prefixFrame.2.2⟩
         | false =>
           obtain ⟨branch, selected, call⟩ := bind_eq_ok call
           have selectedFrame : match branch with
-              | .inl (next, _) => DeclarationFrame named next ∧ next.t = named.t
-              | .inr (_, next) => DeclarationFrame named next ∧ next.t = named.t := by
+              | .inl (next, _) => DeclarationFrame named next ∧ next.t = named.t ∧ ViewNameMapFrame named.views next.views
+              | .inr (_, next) => DeclarationFrame named next ∧ next.t = named.t ∧ ViewNameMapFrame named.views next.views := by
             cases relocated with
-            | none => cases Result.ok_injective selected; exact ⟨.refl _, rfl⟩
+            | none => cases Result.ok_injective selected; exact ⟨.refl _, rfl, .of_eq rfl⟩
             | some _ =>
               obtain ⟨taken, _, selected⟩ := bind_eq_ok selected
               obtain ⟨candidate, candidateAt, selected⟩ := bind_eq_ok selected
@@ -454,9 +468,10 @@ theorem view_declaration_name_frame {input output : parse.Input} {requested key 
                       obtain ⟨_, _, candidateAt⟩ := bind_eq_ok candidateAt
                       exact nomatch Result.ok_injective candidateAt
                 cases Result.ok_injective selected
-                change DeclarationFrame named { named with views := views } ∧ named.t = named.t
+                change DeclarationFrame named { named with views := views } ∧ named.t = named.t ∧
+                  ViewNameMapFrame named.views views
                 subst views
-                exact ⟨.refl _, rfl⟩
+                exact ⟨.refl _, rfl, .of_eq rfl⟩
               | inr value =>
                 rcases value with ⟨val, self3'⟩
                 cases Result.ok_injective selected
@@ -466,37 +481,43 @@ theorem view_declaration_name_frame {input output : parse.Input} {requested key 
                   obtain ⟨_, _, candidateAt⟩ := bind_eq_ok candidateAt
                   split at candidateAt
                   · exact nomatch Result.ok_injective candidateAt
-                  · iterate 2 obtain ⟨_, _, candidateAt⟩ := bind_eq_ok candidateAt
-                    try simp only [lift, bind_ok] at candidateAt
+                  · obtain ⟨_, addedMinted, candidateAt⟩ := bind_eq_ok candidateAt
+                    obtain ⟨_, addedLocal, candidateAt⟩ := bind_eq_ok candidateAt
+                    simp only [lift, bind_ok] at candidateAt
                     obtain ⟨_, _, candidateAt⟩ := bind_eq_ok candidateAt
                     obtain ⟨self3, href, candidateAt⟩ := bind_eq_ok candidateAt
                     obtain ⟨hrec, -⟩ := refresh_context_progress href
                     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective candidateAt))
-                    refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, ?_⟩
+                    refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, ?_, ?_⟩
                     · rw [hrec]; exact DeclsKept.refl _
                     · rw [hrec]
                     · intro hnt hc; rw [hrec]; exact ⟨hnt, hc⟩
                     · rw [hrec]
                     · rw [hrec]; exact .refl _
                     · rw [hrec]
+                    · rw [hrec]
+                      exact ⟨map_insert_flat addedLocal,
+                        map_insert_flat addedMinted, rfl⟩
           cases branch with
           | inr found =>
             obtain ⟨_, _⟩ := found
             cases Result.ok_injective call
-            exact ⟨prefixFrame.1.trans selectedFrame.1, selectedFrame.2.trans prefixFrame.2⟩
+            exact ⟨prefixFrame.1.trans selectedFrame.1, selectedFrame.2.1.trans prefixFrame.2.1,
+              (ViewNameMapFrame.of_eq prefixFrame.2.2).trans selectedFrame.2.2⟩
           | inl found =>
             obtain ⟨next, _⟩ := found
             simp only [lift, bind_ok] at call
             obtain ⟨⟨_, interned⟩, nameAt, call⟩ := bind_eq_ok call
             obtain ⟨⟨minted, _⟩, mintAt, call⟩ := bind_eq_ok call
-            iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
+            obtain ⟨_, addedMinted, call⟩ := bind_eq_ok call
+            obtain ⟨_, addedLocal, call⟩ := bind_eq_ok call
             obtain ⟨_, _, call⟩ := bind_eq_ok call
             obtain ⟨self4, href, call⟩ := bind_eq_ok call
             obtain ⟨hrec, -⟩ := refresh_context_progress href
             cases Result.ok_injective call
             have internFrame : DeclarationFrame next { next with env := interned } :=
               DeclarationFrame.str nameAt .copyMarker
-            obtain ⟨mintFrame, mintTerms⟩ := mint_copy_frame _ _ _ mintAt
+            obtain ⟨mintFrame, mintTerms, mintViews⟩ := mint_copy_frame _ _ _ mintAt
             have refFrame : DeclarationFrame minted output ∧ output.t = minted.t := by
               refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, ?_⟩
               · rw [hrec]; exact DeclsKept.refl _
@@ -505,8 +526,30 @@ theorem view_declaration_name_frame {input output : parse.Input} {requested key 
               · rw [hrec]
               · rw [hrec]; exact .refl _
               · rw [hrec]
+            have refMaps : ViewNameMapFrame minted.views output.views := by
+              rw [hrec]
+              exact ⟨map_insert_flat addedLocal,
+                map_insert_flat addedMinted, rfl⟩
             exact ⟨prefixFrame.1.trans (selectedFrame.1.trans ((internFrame.trans mintFrame).trans refFrame.1)),
-              refFrame.2.trans (mintTerms.trans (selectedFrame.2.trans prefixFrame.2))⟩
+              refFrame.2.trans (mintTerms.trans (selectedFrame.2.1.trans prefixFrame.2.1)),
+              (ViewNameMapFrame.of_eq prefixFrame.2.2).trans
+                (selectedFrame.2.2.trans ((ViewNameMapFrame.of_eq mintViews).trans refMaps))⟩
+
+/-- Name relocation preserves the effective declaration map and the rows saved
+by the active partial-definition mask. -/
+theorem view_declaration_name_frame {input output : parse.Input} {requested key : U32} {protect : Bool}
+    (call : parse.views.Input.view_declaration_name input requested protect = Result.ok (key, output)) :
+    DeclarationFrame input output ∧ output.t = input.t := by
+  obtain ⟨frame, terms, _⟩ := view_declaration_name_frames call
+  exact ⟨frame, terms⟩
+
+/-- Name relocation updates the local and minted overlays while retaining their
+flat backings and the installed copy routes. -/
+theorem view_declaration_name_map_backing {input output : parse.Input} {requested key : U32} {protect : Bool}
+    (call : parse.views.Input.view_declaration_name input requested protect = Result.ok (key, output)) :
+    output.views.«local».flat = input.views.«local».flat ∧
+    output.views.minted.flat = input.views.minted.flat ∧ output.views.copy_of = input.views.copy_of :=
+  (view_declaration_name_frames call).2.2
 
 private theorem display_frame (input : parse.Input) :
     ∀ (key : U32) (out : U32 × parse.Input),

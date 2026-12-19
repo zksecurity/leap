@@ -4,10 +4,9 @@
 same fully qualified name AND exact Lean type in `KernelModel.*` or
 `Kernel.{TypesExternal,FunsExternal}.lean`, and print SHA-256 digests.
 
-With `--emit-lean-check <path>`, emits a Lean file containing one
-`example : <template type> := @<name>` per template declaration so Lean's
-typechecker verifies every signature (including unreachable definitions and
-universe levels), not just names.
+With `--emit-lean-check <path>`, emit a definition per template declaration that
+applies the linked constant to the template parameters and checks the result
+against the template type, including unreachable declarations and universe levels.
 """
 import argparse
 import hashlib
@@ -203,22 +202,25 @@ def emit_lean_signature_check(
         "import Kernel.FunsExternal",
         "open Aeneas Aeneas.Std Result ControlFlow Error",
         "open Kernel",
-        "set_option linter.unusedVariables false",
-        "set_option maxHeartbeats 1000000",
         "",
         "namespace TemplateSignatureCheck",
         "",
     ]
-    for idx, (name, sig) in enumerate(type_decls):
-        binders, ret = split_binders_and_type(sig)
-        ty_expr = f"∀ {binders}, {ret}" if binders else ret
-        lines.append(f"noncomputable def check_type_{idx} : {ty_expr} := @{name}")
-    lines.append("")
-    for idx, (name, sig) in enumerate(fun_decls):
-        binders, ret = split_binders_and_type(sig)
-        ty_expr = f"∀ {binders}, {ret}" if binders else ret
-        lines.append(f"noncomputable def check_fun_{idx} : {ty_expr} := @{name}")
-    lines.append("")
+    for kind, declarations in (("type", type_decls), ("fun", fun_decls)):
+        for idx, (name, sig) in enumerate(declarations):
+            binders, ret = split_binders_and_type(sig)
+            # Apply the linked declaration to every parameter in template order,
+            # including trait dictionaries that do not occur in the result.
+            args = re.findall(r"[({](\w+)\s*:", binders)
+            if len(args) != binders.count(":"):
+                raise ValueError(f"unrecognized template binders for {name}: {binders}")
+            params = f" {binders}" if binders else ""
+            rhs = " ".join([f"@{name}", *args])
+            check = f"check_{kind}_{idx}"
+            lines.append(f"noncomputable def {check}{params} : {ret} := {rhs}")
+            # Check the unapplied constants too, since an application may insert coercions.
+            lines.append(f"example : @{check} = @{name} := rfl")
+        lines.append("")
     for idx, name in enumerate(fun_monos):
         lines.append(
             f"noncomputable def check_mono_{idx} := @{name}.closure_mono"

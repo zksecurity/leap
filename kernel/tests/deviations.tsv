@@ -1,80 +1,88 @@
-# fixture	outcome (accept, reject, decline or accept-or-no-verdict)	reason we deliberately differ from con-leche
-tolerated_axiom_use.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
-custom_axiom_declined.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
-native_decide_axiom.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
-decide_native_axiom.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
-render_name_axiom.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
-trust_reduce_perturbed.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
-sorry_use.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
-nat_mod_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
-nat_gcd_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
-nat_land_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
-nat_lor_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
-nat_xor_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
-nat_shiftleft_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
-nat_shiftright_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
-indexed_one_ctor_proj.ndjson	reject	projection from an indexed family is refused even with a single constructor, a deliberate deviation from stock Lean aligned with lean4#14977
-level_fuel_const.ndjson	accept	universe levels are normalized without a fuel limit
-level_fuel_sort.ndjson	accept	universe levels are normalized without a fuel limit
-level_fuel_mutual.ndjson	accept	universe levels are normalized without a fuel limit
-empty_redefined.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
-corner_andpin_swapped_bad.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
-corner_andpin_type_bad.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
-corner_andpin_def_bad.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
-and_rec_opaque_noand.ndjson	reject	a stream must declare every constant it uses; there is no built-in prelude
-natop_booltrue_alias.ndjson	reject	a stream must declare every constant it uses; there is no built-in prelude
-natop_typepin_foreign.ndjson	reject	a stream must declare every constant it uses; there is no built-in prelude
-str_lit_declined.ndjson	reject	a string literal's type String is not declared
-str_proj_declined.ndjson	reject	con-leche declines literal inference because Char.ofNat has an extra universe parameter; we type the empty literal and reject utf8SizeEmpty because the projection stays stuck
-nat_ops_nonstandard.ndjson	reject	Nat.add with another definition: its theorem is false under the stored definition, which is what we evaluate
-nat_add_levelpoly.ndjson	reject	Nat.add is reserved for literal arithmetic and must have the standard shape, as in the official kernel
-budget_block.ndjson	reject	malformed: the metadata record carries no format version
-tower_thm.ndjson	reject	malformed: the metadata record carries no format version
-tower_struct.ndjson	reject	malformed: the metadata record carries no format version
-tower_proj.ndjson	reject	malformed: the metadata record carries no format version
-tower_axiom.ndjson	reject	malformed: the metadata record carries no format version
-tower_quot.ndjson	reject	malformed: the metadata record carries no format version
-tower_prelude.ndjson	reject	malformed: the metadata record carries no format version
-tower_axiom_pin.ndjson	reject	malformed: the metadata record carries no format version
-tower_axiom_nonstd.ndjson	reject	malformed: the metadata record carries no format version
-tower_usedlater.ndjson	reject	malformed: the metadata record carries no format version
-tower_beqpair.ndjson	reject	malformed: the metadata record carries no format version
-tower_recfield.ndjson	reject	malformed: the metadata record carries no format version
-tower_mutual.ndjson	reject	malformed: the metadata record carries no format version
-tower_nested.ndjson	reject	malformed: the metadata record carries no format version
-render_safety.ndjson	reject	malformed: a definition record without hints or with an unknown safety
-sorry_use_midstream.ndjson	reject	malformed: a definition record without hints or with an unknown safety
-sorry_use_before_invalid.ndjson	reject	malformed: a definition record without hints or with an unknown safety
-ind_rule_binder_bad.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-mutual_rec_wrong_member.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-mutual_rec_nonfield.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-mutual_rec_unguarded.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-mutual_rec_rules_swapped.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-mutual_rec_missing_rule.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_rec_call_const_bad.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_rec_closed_major.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_rec_alien_rule.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_rec_rule_missing.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_rec_rule_nfields.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_rec_rules_swapped.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-genrec_rules_garbage.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-genrec_rules_garbage_nested.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-mutual_rec_body_redex.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_rec_dom_recursor.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_tshadow_aux_nonfield_bad.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
-corner_rec_call_redex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
-corner_rec_wtype_redex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
-corner_rec_redex_nonindex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
-corner_rec_body_redex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
-ind_numparams_indices.ndjson	reject	an inductive record must carry the block's true metadata; its numIndices is false here, a field con-leche and the official kernel never read
-nested_pin_collide_nomodel.ndjson	reject	an inductive record must carry the block's true metadata; the spliced J._model._impl.tag claims isRec for constructors without fields
-nested_pin_collide2_nomodel.ndjson	reject	an inductive record must carry the block's true metadata; the spliced J._model._impl.tag claims isRec for constructors without fields
-corner_nestind_k53_callee_bad.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
-corner_checkdel_d_anc_bad.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
-corner_checkdel_d_anc_nocall_bad.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
-corner_recpos_perm_names.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
-corner_recpos_split_copy.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
-corner_recpos_merge_defeq.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
-nested_aux_clash.ndjson	reject	Lean 4.35 auxiliary names expose the forged preexisting _nested.List_2.cons declaration; the official kernel also rejects this constructor-name collision
-ind_unsafe.ndjson	accept	Lean accepts the unsafe inductive and its recursor; con-leche declines unsafe declarations
-stack_fuel_offset.ndjson	accept-or-no-verdict	official Lean accepts h 3000000 = 3000000 (con-leche overflows its 1 GiB stack, exit 134); sits near the 30 s timeout cap, so accepting or hitting a resource limit are both valid
+# fixture	outcome (accept, reject, decline or accept-or-no-verdict)	reason we deliberately differ from the upstream suite
+conleche/tolerated_axiom_use.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
+conleche/custom_axiom_declined.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
+conleche/native_decide_axiom.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
+conleche/decide_native_axiom.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
+conleche/render_name_axiom.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
+conleche/trust_reduce_perturbed.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
+conleche/sorry_use.ndjson	accept	custom axioms are ordinary declarations; con-leche declines any axiom outside its trust list
+conleche/nat_mod_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
+conleche/nat_gcd_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
+conleche/nat_land_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
+conleche/nat_lor_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
+conleche/nat_xor_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
+conleche/nat_shiftleft_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
+conleche/nat_shiftright_perturbed.ndjson	accept	the perturbed operation is checked by unfolding its stored definition; native arithmetic is authorized only for the pinned definitions
+conleche/indexed_one_ctor_proj.ndjson	reject	projection from an indexed family is refused even with a single constructor, a deliberate deviation from stock Lean aligned with lean4#14977
+conleche/level_fuel_const.ndjson	accept	universe levels are normalized without a fuel limit
+conleche/level_fuel_sort.ndjson	accept	universe levels are normalized without a fuel limit
+conleche/level_fuel_mutual.ndjson	accept	universe levels are normalized without a fuel limit
+conleche/empty_redefined.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
+conleche/corner_andpin_swapped_bad.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
+conleche/corner_andpin_type_bad.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
+conleche/corner_andpin_def_bad.ndjson	accept	Empty and And are ordinary declarations here: no reduction depends on their shape
+conleche/and_rec_opaque_noand.ndjson	reject	a stream must declare every constant it uses; there is no built-in prelude
+conleche/natop_booltrue_alias.ndjson	reject	a stream must declare every constant it uses; there is no built-in prelude
+conleche/natop_typepin_foreign.ndjson	reject	a stream must declare every constant it uses; there is no built-in prelude
+conleche/str_lit_declined.ndjson	reject	a string literal's type String is not declared
+conleche/str_proj_declined.ndjson	reject	con-leche declines literal inference because Char.ofNat has an extra universe parameter; we type the empty literal and reject utf8SizeEmpty because the projection stays stuck
+conleche/nat_ops_nonstandard.ndjson	reject	Nat.add with another definition: its theorem is false under the stored definition, which is what we evaluate
+conleche/nat_add_levelpoly.ndjson	reject	Nat.add is reserved for literal arithmetic and must have the standard shape, as in the official kernel
+conleche/budget_block.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_thm.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_struct.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_proj.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_axiom.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_quot.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_prelude.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_axiom_pin.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_axiom_nonstd.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_usedlater.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_beqpair.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_recfield.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_mutual.ndjson	reject	malformed: the metadata record carries no format version
+conleche/tower_nested.ndjson	reject	malformed: the metadata record carries no format version
+conleche/render_safety.ndjson	reject	malformed: a definition record without hints or with an unknown safety
+conleche/sorry_use_midstream.ndjson	reject	malformed: a definition record without hints or with an unknown safety
+conleche/sorry_use_before_invalid.ndjson	reject	malformed: a definition record without hints or with an unknown safety
+conleche/ind_rule_binder_bad.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/mutual_rec_wrong_member.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/mutual_rec_nonfield.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/mutual_rec_unguarded.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/mutual_rec_rules_swapped.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/mutual_rec_missing_rule.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_rec_call_const_bad.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_rec_closed_major.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_rec_alien_rule.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_rec_rule_missing.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_rec_rule_nfields.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_rec_rules_swapped.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/genrec_rules_garbage.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/genrec_rules_garbage_nested.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/mutual_rec_body_redex.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_rec_dom_recursor.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_tshadow_aux_nonfield_bad.ndjson	reject	a recursor record must be the recursor generated from its inductive, as in the official kernel; con-leche installs its generated recursor and ignores the stream's rules
+conleche/corner_rec_call_redex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
+conleche/corner_rec_wtype_redex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
+conleche/corner_rec_redex_nonindex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
+conleche/corner_rec_body_redex.ndjson	reject	malformed: a name index is used before its record; con-leche ignores these records' recursor rules entirely
+conleche/ind_numparams_indices.ndjson	reject	an inductive record must carry the block's true metadata; its numIndices is false here, a field con-leche and the official kernel never read
+conleche/nested_pin_collide_nomodel.ndjson	reject	an inductive record must carry the block's true metadata; the spliced J._model._impl.tag claims isRec for constructors without fields
+conleche/nested_pin_collide2_nomodel.ndjson	reject	an inductive record must carry the block's true metadata; the spliced J._model._impl.tag claims isRec for constructors without fields
+conleche/corner_nestind_k53_callee_bad.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
+conleche/corner_checkdel_d_anc_bad.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
+conleche/corner_checkdel_d_anc_nocall_bad.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
+conleche/corner_recpos_perm_names.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
+conleche/corner_recpos_split_copy.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
+conleche/corner_recpos_merge_defeq.ndjson	reject	auxiliary recursors are identified by name and nested occurrences structurally, as in the official kernel, which rejects this; con-leche identifies them up to definitional equality
+conleche/nested_aux_clash.ndjson	reject	Lean 4.35 auxiliary names expose the forged preexisting _nested.List_2.cons declaration; the official kernel also rejects this constructor-name collision
+conleche/ind_unsafe.ndjson	accept	Lean accepts the unsafe inductive and its recursor; con-leche declines unsafe declarations
+conleche/stack_fuel_offset.ndjson	accept-or-no-verdict	official Lean accepts h 3000000 = 3000000 (con-leche overflows its 1 GiB stack, exit 134); sits near the 30 s timeout cap, so accepting or hitting a resource limit are both valid
+conleche/corner_nestind_d_reduce.ndjson	decline	positivity is decided on source head beta/zeta/delta only, never on a recursor, projection or quotient reduct; a decline never accepts wrongly
+conleche/restrict_a33c_nest_proj_param_kernel.ndjson	decline	positivity is decided on source head beta/zeta/delta only, never on a recursor, projection or quotient reduct; a decline never accepts wrongly
+conleche/complete_m3_proj_param.ndjson	decline	positivity is decided on source head beta/zeta/delta only, never on a recursor, projection or quotient reduct; a decline never accepts wrongly
+arena/bugs/rec-missing-ih.ndjson	decline	positivity is decided on source head beta/zeta/delta only, never on a recursor, projection or quotient reduct; a decline never accepts wrongly
+lean-deviations/nat-alias-conversion.ndjson	accept	at LEAN_NAT_MAX_SIZE below 8 (such as 0 or 7), stock Lean 4.36.0 calls reduce_nat before delta-unfolding oneAlias and refuses t on the numeral-size limit; Leap unfolds oneAlias to structurally identical Nat.succ Nat.zero without numeral reduction and accepts at all limits, a sound resource-cutoff difference
+lean-deviations/nat-big-alias-conversion.ndjson	accept	at the default 128 MiB LEAN_NAT_MAX_SIZE, stock Lean 4.36.0 (lean and leanchecker) calls reduce_nat before delta-unfolding big and refuses t on the Nat.pow size estimate (8 * 16777217 > 128 MiB); Leap unfolds big to structurally identical 2 ^ 16777217 without numeral reduction and accepts at the default limit and down to 8 bytes, a sound resource-cutoff difference
+# The kernel enforces LEAN_NAT_MAX_SIZE (default 128 MiB, read once per process, while schema verification in Engine::without_native stays fixed at 128 MiB) by charging 8 bytes per 64-bit limb (minimum 8) for inferred literals, forced Nat.succ, Nat.add/Nat.sub/Nat.mul results, and Nat.pow/Nat.shiftLeft estimates. When reading a successor as a numeral, Leap stops if the predecessor's evaluated value contains a bound variable (Head::Var). A free local (Head::Local) alone does not stop the scan. Stock Lean always tries to reduce the predecessor. Delta-before-numeral conversion order, speculative evaluation, and unfolding without native arithmetic authorization can also change which numerals the kernel checks.
+# When the kernel detects a cycle in weak-head reduction during a speculative probe, it abandons the probe and checking can continue. Outside a probe, it reports a heartbeat timeout if the budget is finite (as stock Lean does on a non-terminating reduction), and with unlimited heartbeats it reports "non-terminating weak-head reduction" (where stock Lean can keep reducing indefinitely). If that error reaches the command-line checker, it declines the declaration (exit status 2).

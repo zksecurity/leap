@@ -150,12 +150,12 @@ private theorem levelExclusiveSource {q rest : Cursor pureSignature}
 private theorem localLevelInsert {m : storage.Map level_ast.Univ U32} {key : level_ast.Univ} {v : U32}
     {q rest : Cursor pureSignature} {out : storage.Map level_ast.Univ U32}
     (hf : m.flat = none) (hu : m.undo = none)
-    (h : runInputBody (Twin.Body.Kernel.storage.Map.insert.i3060476890.LeapRefinement.Host.Twin.Bodies.L000_11 m key v) q
+    (h : runInputBody (Twin.Body.Kernel.storage.Map.insert.i3060476890.LeapRefinement.Host.Twin.Bodies.L000_12 m key v) q
       = Result.ok (out, rest)) :
     storage.Map.insert level_ast.Univ.Insts.CoreHashHash level_ast.Univ.Insts.CoreCmpEq
       level_ast.Univ.Insts.Leap_kernelStorageStableHash level_ast.Univ.Insts.CoreCloneClone
       PairUnivU32.Insts.Leap_kernelStoragePageRecord m key v = Result.ok out ∧ rest = q := by
-  unfold Twin.Body.Kernel.storage.Map.insert.i3060476890.LeapRefinement.Host.Twin.Bodies.L000_11 at h
+  unfold Twin.Body.Kernel.storage.Map.insert.i3060476890.LeapRefinement.Host.Twin.Bodies.L000_12 at h
   obtain ⟨a, ha, h⟩ := body_bind_lift_ok h
   unfold storage.Map.insert
   simp only [hf, hu, core.option.Option.is_none, Option.isNone, ↓reduceIte] at ha
@@ -192,14 +192,14 @@ private theorem defaultLevelInternerFields {i : verified_interner.Interner level
 private theorem defaultLevelInternerGet {i : verified_interner.Interner level_ast.Univ U32}
     {key : level_ast.Univ} {q rest : Cursor pureSignature} {out : Option U32}
     (hi : verified_interner.Interner.Insts.CoreDefaultDefault.default level_ast.Univ U32 = Result.ok i)
-    (h : runInputBody (Twin.Body.Kernel.verified_interner.Interner.get.i3107731869.LeapRefinement.Host.Twin.Bodies.L000_11 i key) q
+    (h : runInputBody (Twin.Body.Kernel.verified_interner.Interner.get.i3107731869.LeapRefinement.Host.Twin.Bodies.L000_12 i key) q
       = Result.ok (out, rest)) :
     out = none ∧ rest = q ∧
       verified_interner.Interner.get level_ast.Univ.Insts.CoreHashHash level_ast.Univ.Insts.CoreCmpEq
         level_ast.Univ.Insts.Leap_kernelStorageStableHash level_ast.Univ.Insts.CoreCloneClone
         PairUnivU32.Insts.Leap_kernelStoragePageRecord i key = Result.ok none := by
   obtain ⟨_, _, ht, hf, _, hl⟩ := defaultLevelInternerFields hi
-  unfold Twin.Body.Kernel.verified_interner.Interner.get.i3107731869.LeapRefinement.Host.Twin.Bodies.L000_11 at h
+  unfold Twin.Body.Kernel.verified_interner.Interner.get.i3107731869.LeapRefinement.Host.Twin.Bodies.L000_12 at h
   obtain ⟨value, hv, afterTail⟩ := body_bind_lift_ok h
   simp [std.collections.hash.map.HashMap.get, ht, KernelModel.FiniteMap.search, bind_ok] at hv
   subst value
@@ -207,7 +207,7 @@ private theorem defaultLevelInternerGet {i : verified_interner.Interner level_as
   obtain ⟨m, hm, afterDeref⟩ := body_bind_lift_ok afterTail
   change Result.ok i.base = Result.ok m at hm
   cases Result.ok_injective hm
-  unfold Twin.Body.Kernel.storage.Map.get.i3831598900.LeapRefinement.Host.Twin.Bodies.L000_11 at afterDeref
+  unfold Twin.Body.Kernel.storage.Map.get.i3831598900.LeapRefinement.Host.Twin.Bodies.L000_12 at afterDeref
   obtain ⟨value, hv, afterLocal⟩ := body_bind_lift_ok afterDeref
   simp [std.collections.hash.map.HashMap.get, hl, KernelModel.FiniteMap.search, bind_ok] at hv
   subst value
@@ -223,13 +223,13 @@ private theorem defaultLevelInternerInsert {i out : verified_interner.Interner l
     {closures : PureClosures} {owner : Option InputId}
     (hi : verified_interner.Interner.Insts.CoreDefaultDefault.default level_ast.Univ U32 = Result.ok i)
     (hq : AllReplies (LegalReply closures owner) q)
-    (h : runInputBody (Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_11 i key v) q
+    (h : runInputBody (Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_12 i key v) q
       = Result.ok (out, rest)) :
     verified_interner.Interner.insert level_ast.Univ.Insts.CoreHashHash level_ast.Univ.Insts.CoreCmpEq
       level_ast.Univ.Insts.Leap_kernelStorageStableHash level_ast.Univ.Insts.CoreCloneClone
       PairUnivU32.Insts.Leap_kernelStoragePageRecord i key v = Result.ok out := by
   obtain ⟨hp, hl, ht, hflat, hundo, _⟩ := defaultLevelInternerFields hi
-  unfold Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_11 at h
+  unfold Twin.Body.Kernel.verified_interner.Interner.insert.i1971364621.LeapRefinement.Host.Twin.Bodies.L000_12 at h
   have notPrivate : ¬ i.private = true := by simp [hp]
   replace h := (body_dite_neg notPrivate).symm.trans h
   obtain ⟨empty, he, next⟩ := body_bind_lift_ok h
@@ -332,11 +332,14 @@ theorem universes_default_src {out : term.Universes} {q rest : Cursor pureSignat
   unfold term.Universes.Insts.CoreDefaultDefault.default
   simpa only [ha, hi, levelSource, bind_ok] using outResult
 
-private theorem termsNewSource {out : term.Terms} {q rest : Cursor pureSignature}
+/-- A legal run of the term initializer returns the extracted initial store. -/
+theorem terms_new_src {out : term.Terms} {q rest : Cursor pureSignature}
     {closures : PureClosures} {owner : Option InputId}
     (hq : AllReplies (LegalReply closures owner) q)
-    (h : runInputBody Twin.Body.Kernel.term.Terms.new q = Result.ok (out, rest)) :
+    (h : let b := Twin.Body.Kernel.term.Terms.new
+      b.eval b.entry q = Result.ok (out, rest)) :
     term.Terms.new = Result.ok out := by
+  dsimp only at h
   unfold Twin.Body.Kernel.term.Terms.new Twin.Body.Kernel.term.Terms.Insts.CoreDefaultDefault.default at h
   obtain ⟨scope, hscope, afterScope⟩ := body_bind_lift_ok h
   obtain ⟨u, mid, universeRun, tailRun⟩ := body_bind_ok afterScope
@@ -354,7 +357,7 @@ theorem input_new_src {out : parse.Input} {q rest : Cursor pureSignature}
   unfold Twin.Body.Kernel.parse.Input.new at h
   obtain ⟨terms, q1, termsRun, afterTerms⟩ := body_bind_ok h
   obtain ⟨environment, q2, environmentRun, tailRun⟩ := body_bind_ok afterTerms
-  have termsSource := termsNewSource hq termsRun
+  have termsSource := terms_new_src hq termsRun
   obtain ⟨environmentSource, _⟩ := environmentNewSource environmentRun
   obtain ⟨tailSource, _⟩ := Leap.Host.PureRun.body_lift_ok tailRun
   unfold parse.Input.new

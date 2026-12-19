@@ -63,7 +63,13 @@ theorem ind_inj_at {n : Nat} {Γ : Ctx (ζ₀.snoc (.inductive ι)) ℓ 0 n}
   obtain ⟨N, Ω, sl, hΩ, hsl, back⟩ := stage_reading hE₀ hI hK hS₀
   have hΓ' := rΓ Ω sl hΩ fun x hx => hsl x (by simp [hx])
   have h' := bh Ω sl hΓ' fun x hx => hsl x (by simp [hx])
-  simp only [slotInterp, fun_instL_param, Level.inst_id] at h'
+  have hsi : ∀ (ls : Fin ι'.nlevels → Level ℓ) (ps : Fin ι'.nparams → Expr (ζ₀.snoc (.inductive ι)) ℓ n)
+      (is : Fin (ι'.nindices s) → Expr (ζ₀.snoc (.inductive ι)) ℓ n),
+      slotInterp Level.param sl (.ind (.there η₀) s ls ps is) =
+        .ind η₀ s ls (fun p => slotInterp Level.param sl (ps p)) (fun i => slotInterp Level.param sl (is i)) :=
+    fun ls _ _ => congrArg (fun u => Expr.ind η₀ s u _ _) (funext fun i => Level.inst_id (ls i))
+  rw [hsi, hsi, show slotInterp Level.param sl (.sort ((E₀.get η₀).block.level{ls₁}) : Expr _ ℓ n) =
+      .sort ((E₀.get η₀).block.level{ls₁}) from congrArg Expr.sort (Level.inst_id _)] at h'
   obtain ⟨hls, hpsE₀, -⟩ := Defeq.ind_inj hE₀ hΓ' h'
   subst hls
   refine ⟨rfl, fun p => ?_⟩

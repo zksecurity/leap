@@ -2,6 +2,7 @@ import Layered.Check.MapSpec
 import Layered.Check.EnvName
 import Layered.Check.ArcLaw
 import Layered.Check.Unwind
+import LeapRefinement.Terms.MapBacking
 
 /-!
 # Installing a Declaration
@@ -13,7 +14,7 @@ earlier rows updated at that name, and the name tables are untouched.
 
 set_option autoImplicit false
 
-open Aeneas Aeneas.Std Result Kernel Leap.EndStatement Leap.Refinement.Fixpoint
+open Aeneas Aeneas.Std Result Kernel Leap.EndStatement Leap.Refinement.Fixpoint Leap.Refinement.Terms
 
 namespace Layered.Check
 
@@ -254,7 +255,109 @@ theorem env_insert_rows {ev ev' : env.Environment} {rows : U32 → Option env.De
     cases Result.ok_injective hi
     exact keep rfl
 
-/-- A refused insertion returns the environment unchanged. -/
+private theorem map_insert_if_absent_flat_decl {m m' : storage.Map U32 (alloc.sync.Arc env.Decl)}
+    {k : U32} {v : alloc.sync.Arc env.Decl} {inserted : Bool}
+    (h : storage.Map.insert_if_absent U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
+      core.clone.CloneU32 PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m k v = Result.ok (inserted, m')) :
+    m'.flat = m.flat := by
+  unfold storage.Map.insert_if_absent at h
+  unwind h
+  all_goals
+    cases Result.ok_injective h
+    first | rfl | exact map_insert_flat (by assumption)
+
+theorem env_put_decls_flat_ok {ev0 ev' : env.Environment} {d : alloc.sync.Arc env.Decl}
+    (h : env.Environment.put ev0 d = Result.ok ev') : ev'.decls.flat = ev0.decls.flat := by
+  unfold env.Environment.put at h
+  split at h
+  · obtain ⟨⟨m1, back⟩, hdm, h⟩ := bind_eq_ok h
+    simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+    obtain ⟨m2, hins, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    obtain ⟨hm1, hdecls, -⟩ := decls_mut_back hdm m2
+    rw [hdecls, map_insert_flat hins, hm1]
+  · obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    obtain ⟨⟨m1, back⟩, hdm, h⟩ := bind_eq_ok h
+    simp only [lift, alloc.sync.Arc.deref, bind_ok] at h
+    obtain ⟨m2, hins, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    obtain ⟨hm1, hdecls, -⟩ := decls_mut_back hdm m2
+    rw [hdecls, map_insert_flat hins, hm1]
+
+theorem env_insert_decls_flat_ok {ev ev' : env.Environment} {d : env.Decl}
+    (h : env.Environment.insert ev d = Result.ok (.Ok (), ev')) :
+    ev'.decls.flat = ev.decls.flat := by
+  unfold env.Environment.insert env.Environment.insert_arc at h
+  simp only [lift, alloc.sync.Arc.new, alloc.sync.Arc.deref, bind_ok] at h
+  by_cases anon : d.name = 0#u32
+  · simp only [anon, ↓reduceIte] at h
+    obtain ⟨_, _, h⟩ := bind_eq_ok h
+    cases (Prod.mk.inj (Result.ok_injective h)).1
+  simp only [anon, ↓reduceIte] at h
+  obtain ⟨held, _, h⟩ := bind_eq_ok h
+  obtain ⟨step, choose, h⟩ := bind_eq_ok h
+  have keep : match step with
+      | .inl out => out = ev
+      | .inr out => out.1 = .Ok () → out.2.decls.flat = ev.decls.flat := by
+    cases held with
+    | true =>
+      simp only [↓reduceIte] at choose
+      cases Result.ok_injective choose
+      rfl
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte] at choose
+      obtain ⟨path, select, choose⟩ := bind_eq_ok choose
+      have keepPath : match path with
+          | .inl m => m = ev.decls
+          | .inr out => out.1 = .Ok () → out.2.decls.flat = ev.decls.flat := by
+        by_cases noWrites : core.option.Option.is_none ev.written = true
+        · rw [ite_eq_left noWrites] at select
+          obtain ⟨⟨opened, back⟩, borrow, select⟩ := bind_eq_ok select
+          rcases arcGetMutLaw ev.decls opened back borrow with ⟨rfl, restore⟩ | ⟨rfl, restore⟩
+          · cases Result.ok_injective select
+            exact restore
+          · obtain ⟨⟨added, m⟩, insert, select⟩ := bind_eq_ok select
+            cases added with
+            | true =>
+              obtain ⟨⟨_, _⟩, _, select⟩ := bind_eq_ok select
+              have eq := Result.ok_injective select
+              subst path
+              intro _
+              change (back (some m)).flat = ev.decls.flat
+              rw [restore]
+              exact map_insert_if_absent_flat_decl insert
+            | false =>
+              iterate 6 obtain ⟨_, _, select⟩ := bind_eq_ok select
+              have eq := Result.ok_injective select
+              subst path
+              intro impossible
+              change core.result.Result.Err _ = core.result.Result.Ok () at impossible
+              cases impossible
+        · rw [ite_eq_right noWrites] at select
+          cases Result.ok_injective select
+          rfl
+      cases path with
+      | inl m => cases Result.ok_injective choose; cases keepPath; rfl
+      | inr out => cases Result.ok_injective choose; exact keepPath
+  cases step with
+  | inl out =>
+    rw [show out = ev from keep] at h
+    obtain ⟨present, _, h⟩ := bind_eq_ok h
+    cases present with
+    | true =>
+      simp only [↓reduceIte] at h
+      unwind h
+      cases (Prod.mk.inj (Result.ok_injective h)).1
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte] at h
+      obtain ⟨out, put, h⟩ := bind_eq_ok h
+      cases Result.ok_injective h
+      exact env_put_decls_flat_ok put
+  | inr out =>
+    cases Result.ok_injective h
+    exact keep rfl
+
 theorem env_insert_err {ev ev' : env.Environment} {d : env.Decl} {e : error_ast.Error error.Diagnostic}
     (h : env.Environment.insert ev d = Result.ok (.Err e, ev')) : ev' = ev := by
   unfold env.Environment.insert env.Environment.insert_arc at h
@@ -329,8 +432,5 @@ theorem env_insert_err {ev ev' : env.Environment} {d : env.Decl} {e : error_ast.
     cases Result.ok_injective h
     exact keep ⟨e, rfl⟩
 
-#print axioms env_insert_rows
-#print axioms env_insert_err
-#print axioms decls_mut_back
 
 end Layered.Check

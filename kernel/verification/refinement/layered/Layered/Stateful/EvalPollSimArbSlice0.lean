@@ -1,0 +1,136 @@
+import Layered.Stateful.EvalPollSimRecL014
+
+set_option autoImplicit false
+
+derive_l014_teuc reduction.Engine.scoped_whnf
+derive_l014_teuc Engine.whnf_walk
+derive_l014_teuc Engine.whnf_walk_loop0
+derive_l014_teuc Engine.step
+derive_l014_teuc Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+split_l014_teuc Engine.quot 12
+derive_l014_teuc Engine.quot
+derive_l014_teuc Engine.apply_many
+derive_l014_teuc Engine.apply_many_loop0
+derive_l014_teuc Engine.apply
+derive_l014_teuc Engine.eval_under_args
+derive_l014_teuc Engine.eval_under_args_mut
+derive_l014_teuc Engine.eval_memo
+derive_l014_teuc Engine.eval_memo_keyed
+derive_l014_teuc Engine.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once
+derive_l014_teuc Engine.eval_compound
+split_l014_teuc Engine.project 12
+split_l014_teuc Engine.project 12
+split_l014_teuc Engine.project 12
+split_l014_teuc Engine.project 12
+split_l014_teuc Engine.project 12
+split_l014_teuc Engine.project 12
+derive_l014_teuc Engine.project
+split_l014_teuc Engine.projection_type 12
+split_l014_teuc Engine.projection_type 12
+split_l014_teuc Engine.projection_type 12
+split_l014_teuc Engine.projection_type 12
+split_l014_teuc Engine.projection_type 12
+split_l014_teuc Engine.projection_type 12
+split_l014_teuc Engine.projection_type 12
+derive_l014_teuc Engine.projection_type
+split_l014_teuc Engine.projection_type_loop0 4
+split_l014_teuc Engine.projection_type_loop0 8
+split_l014_teuc Engine.projection_type_loop0 2
+split_l014_teuc Engine.projection_type_loop0 2
+derive_l014_teuc Engine.projection_type_loop0
+derive_l014_teuc Engine.pi_apply
+derive_l014_teuc Engine.instantiate
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+split_l014_teuc Engine.infer 12
+derive_l014_teuc Engine.infer
+derive_l014_teuc Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+split_l014_teuc Engine.infer_compound 12
+derive_l014_teuc Engine.infer_compound
+derive_l014_teuc Engine.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once
+derive_l014_teuc Engine.source_sort_level
+derive_l014_teuc Engine.sort_level
+derive_l014_teuc Engine.whnf
+derive_l014_teuc Engine.observe_whnf
+derive_l014_teuc Engine.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+split_l014_teuc Engine.infer_compound_loop1 12
+derive_l014_teuc Engine.infer_compound_loop1
+derive_l014_teuc Engine.ty_value
+derive_l014_teuc Engine.eval
+derive_l014_teuc Engine.eval_leaf
+derive_l014_teuc Engine.local
+derive_l014_teuc Engine.make_local
+derive_l014_teuc Engine.lam_domain
+split_l014_teuc Engine.infer_compound_loop1_loop2 12
+split_l014_teuc Engine.infer_compound_loop1_loop2 12
+split_l014_teuc Engine.infer_compound_loop1_loop2 12
+split_l014_teuc Engine.infer_compound_loop1_loop2 12
+split_l014_teuc Engine.infer_compound_loop1_loop2 12
+split_l014_teuc Engine.infer_compound_loop1_loop2 12
+split_l014_teuc Engine.infer_compound_loop1_loop2 12
+derive_l014_teuc Engine.infer_compound_loop1_loop2

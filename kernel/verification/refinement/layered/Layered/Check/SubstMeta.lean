@@ -12,11 +12,6 @@ namespace Layered.Check
 
 local notation "SI" => scope_backend.Storage.Insts.Leap_kernelScope_storeStore
 
-theorem StorageGrowth.trans {a b c : scope_backend.Storage} (h : StorageGrowth a b) (k : StorageGrowth b c) :
-    StorageGrowth a c :=
-  ⟨h.packed.trans k.packed, h.extra.trans k.extra, h.level_args.trans k.level_args,
-    h.wide_masks.trans k.wide_masks, h.nats.trans k.nats, h.strs.trans k.strs, h.free_bounds.trans k.free_bounds⟩
-
 private def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm) :
     ScopeStoreContract SI :=
   let C := storeContract L args
@@ -38,7 +33,7 @@ private def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args 
       unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_block at call
       obtain ⟨_, _, call⟩ := bind_eq_ok call
       cases Result.ok_injective call
-      exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+      exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
     saveSubst_spec := by
       intro a e v d r b te tv inv he hv hr call
       obtain ⟨inv', ext⟩ := C.saveSubst_spec inv he hv hr call
@@ -50,10 +45,10 @@ private def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args 
       · obtain ⟨_, _, call⟩ := bind_eq_ok call
         obtain ⟨_, _, call⟩ := bind_eq_ok call
         cases Result.ok_injective call
-        exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+        exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
       · obtain ⟨_, _, call⟩ := bind_eq_ok call
         cases Result.ok_injective call
-        exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ }
+        exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩ }
 
 private theorem single_growth {L : verified_arena.Arena level_ast.Univ} {a b : scope_backend.Storage}
     {e v depth : U32} {o : Option U32} {te tv : RawTerm}
@@ -77,7 +72,7 @@ private theorem set_arguments_growth {a b : scope_backend.Storage} {vs : alloc.v
     exact .refl _
   · obtain ⟨_, _, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩
+    exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
 
 private theorem many_growth {L : verified_arena.Arena level_ast.Univ} {a b : scope_backend.Storage}
     {e : U32} {vs : alloc.vec.Vec U32} {o : Option U32} {te : RawTerm} {args : List RawTerm}

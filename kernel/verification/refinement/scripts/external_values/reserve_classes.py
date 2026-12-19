@@ -23,7 +23,7 @@ PRELUDE = "import Kernel.FunsExternal\nopen Aeneas Aeneas.Std Result Kernel\n"
 RELEASE_ENV = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": "-Cdebug-assertions=no\x1f-Coverflow-checks=no"}
 
 def measure(output):
-    """Probe the real local tables in an isolated archive of the stamped source."""
+    """Probe the real local tables in an isolated copy of the stamped source."""
     from external_values.stamped import stamped_kernel
     here = Path(__file__).parent
     with stamped_kernel() as kernel:
@@ -88,7 +88,7 @@ def equation(fn, key, value, length, n, size, reply):
     {fn} eqK hashK build m (UScalar.mk (BitVec.ofNat _ {n})) = {REPLY[reply]} := by
   simp only [{fn}, abi, bind_ok, card, Usize.max, Usize.numBits, UScalarTy.numBits, UScalar.val,
     BitVec.toNat_ofNat, arch, show ({size}#usize).bv.toNat = {size} from rfl]
-  first | norm_num | rfl
+  norm_num
 """
 
 
@@ -96,7 +96,7 @@ def check_lean(output, stem, source):
     file = output / (stem + ".lean")
     file.write_text(source)
     with (output / (stem + ".log")).open("w") as log:
-        subprocess.run(["lake", "env", "lean", str(file)], cwd=ROOT, stdout=log,
+        subprocess.run(["lake", "env", "lean", "-DmaxHeartbeats=20000", str(file)], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
 
 

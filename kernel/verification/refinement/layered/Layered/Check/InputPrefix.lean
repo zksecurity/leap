@@ -61,8 +61,7 @@ def ContextBuilt (inp : parse.Input) : Prop :=
     inp.context.generation.val ≤ inp.generations.val
 
 /-- Predicate stating that an input's trimmed arenas and maps have no packed flat backing
-(`flat = none`), i.e., in-memory storage (where `trim_decoded_pages` is a literal no-op needing
-zero `PagesTrimLaw`). -/
+(`flat = none`), i.e., in-memory storage, where `trim_decoded_pages` is a literal no-op. -/
 def InputUnpacked (inp : parse.Input) : Prop :=
   inp.t.scope.packed.base.flat = none ∧ inp.t.scope.extra.base.flat = none ∧
   inp.t.scope.level_args.base.flat = none ∧ inp.t.scope.wide_masks.base.flat = none ∧

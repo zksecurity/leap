@@ -83,13 +83,15 @@ def BindEvent.reply : BindEvent → Option (ReplyAt Generated.signature)
 
 theorem bindEvents_replies {A p} (owner : Activation p) (ls : List (Label A p)) :
     (bindEvents owner ls).filterMap BindEvent.reply = cursorFor owner ls := by
-  induction ls with
-  | nil => rfl
-  | cons l ls ih =>
-    cases l with
-    | mk activation obs =>
-      cases obs <;> by_cases h : activation = owner <;>
-        simp_all [bindEvents, cursorFor, directReply, BindEvent.reply, List.filterMap_cons]
+  unfold bindEvents cursorFor directReply
+  rw [List.filterMap_filterMap]
+  congr 1
+  funext l
+  by_cases h : l.activation = owner
+  · simp only [h, ↓reduceIte]
+    cases l.observation <;> rfl
+  · simp only [h, ↓reduceIte, Option.bind_none]
+    cases l.observation <;> rfl
 
 def CursorState.frame {F} : CursorState F → F
   | .running f | .waiting f _ => f

@@ -76,11 +76,16 @@ abbrev FEnv := PArray FEntry
 
 variable {ℓ : Nat}
 
-@[derive_functor E]
 structure FField.Denotes (E : Σ ζ, Env ζ) {ι : IndSig} {nfields : Nat} (ffd : FField)
     (fd : Field E.1 ι nfields) : Prop where
   type : FExpr.Denotes E 0 ffd.type fd.type
   level : ∃ l, FLevel.Denotes ffd.level l ∧ ⟦l⟧ = fd.level
+
+@[transport] theorem FField.Denotes.map {source target : Σ ζ, Env ζ} (f : source ⟶ target)
+    {ι : IndSig} {nfields : Nat} {ffd : FField} {fd : Field source.1 ι nfields}
+    (h : FField.Denotes source ffd fd) : FField.Denotes target ffd (fd.map f.sigs) where
+  type := h.type.map f
+  level := h.level
 
 structure FRecField.Denotes (E : Σ ζ, Env ζ) {ι : IndSig} {nfields arity : Nat}
     {target : ι.SortIdx}
@@ -107,7 +112,6 @@ structure FRecField.Denotes (E : Σ ζ, Env ζ) {ι : IndSig} {nfields arity : N
       simp [Expr.map_eq_mapHead, Expr.mapHead_comp]
       rfl⟩
 
-@[derive_functor E]
 structure FCtor.Denotes (E : Σ ζ, Env ζ) {ι : IndSig} {s : Fin ι.nsorts}
     {csig : CtorSig ι.nsorts ι.nnested}
     (fctor : FCtor) (ctor : Ctor E.1 ι s csig) : Prop where
@@ -123,7 +127,17 @@ structure FCtor.Denotes (E : Σ ζ, Env ζ) {ι : IndSig} {s : Fin ι.nsorts}
     FExpr.Denotes E 0
       (fctor.targetIndices[i.val]'(targetSize.symm ▸ i.isLt)) (ctor.targetIndices i)
 
-@[derive_functor E]
+@[transport] theorem FCtor.Denotes.map {source target : Σ ζ, Env ζ} (f : source ⟶ target)
+    {ι : IndSig} {s : Fin ι.nsorts} {csig : CtorSig ι.nsorts ι.nnested}
+    {fctor : FCtor} {ctor : Ctor source.1 ι s csig}
+    (h : FCtor.Denotes source fctor ctor) : FCtor.Denotes target fctor (ctor.map f.sigs) where
+  ordinarySize := h.ordinarySize
+  ordinary i := (h.ordinary i).map f
+  recursiveSize := h.recursiveSize
+  recursive i := (h.recursive i).map f
+  targetSize := h.targetSize
+  targetIndices i := (h.targetIndices i).map f
+
 structure FInductive.Denotes (E : Σ ζ, Env ζ) {ι : IndSig} (fI : FInductive)
     (I : Inductive E.1 ι) :
     Prop where
@@ -140,7 +154,18 @@ structure FInductive.Denotes (E : Σ ζ, Env ζ) {ι : IndSig} (fI : FInductive)
       ((fI.ctors[s.val]'(ctorsSize.symm ▸ s.isLt))[c.val]'((ctorsRow s).symm ▸ c.isLt))
       (I.ctors s c)
 
-@[derive_functor E]
+@[transport] theorem FInductive.Denotes.map {source target : Σ ζ, Env ζ} (f : source ⟶ target)
+    {ι : IndSig} {fI : FInductive} {I : Inductive source.1 ι}
+    (h : FInductive.Denotes source fI I) : FInductive.Denotes target fI (I.map f.sigs) where
+  noNested := h.noNested
+  params := h.params.map f
+  indicesSize := h.indicesSize
+  indices s := (h.indices s).map f
+  level := h.level
+  ctorsSize := h.ctorsSize
+  ctorsRow := h.ctorsRow
+  ctors s c := (h.ctors s c).map f
+
 judgement FEntry.Denotes (E : Σ ζ, Env ζ) :
     (fentry : FEntry) → (entry : Entry E.1 fentry.sig) → Prop where
 
@@ -164,6 +189,17 @@ judgement FEntry.Denotes (E : Σ ζ, Env ζ) :
   E.1.lookup eqPos = some ⟨.inductive Eq.sig, η⟩
   ──────────────────── quot {eqPos} {η : Head E.1 (.inductive Eq.sig)}
   Denotes E (.quot eqPos) (.quot η)
+
+@[transport] theorem FEntry.Denotes.map {source target : Σ ζ, Env ζ} (f : source ⟶ target)
+    {fentry : FEntry} {entry : Entry source.1 fentry.sig}
+    (h : FEntry.Denotes source fentry entry) :
+    FEntry.Denotes target fentry (entry.map f.sigs) := by
+  cases h with
+  | «axiom» ht => exact .«axiom» (ht.map f)
+  | «opaque» ht => exact .«opaque» (ht.map f)
+  | «def» ht hv => exact .«def» (ht.map f) (hv.map f)
+  | «inductive» hI => exact .«inductive» (hI.map f)
+  | quot hη => exact .quot (Env.lookup_map f hη)
 
 judgement FEnv.Denotes : (F : FEnv) → {ζ : Sigs} → (E : Env ζ) → Prop where
 

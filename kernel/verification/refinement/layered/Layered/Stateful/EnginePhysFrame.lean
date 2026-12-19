@@ -1,3 +1,4 @@
+import LeapRefinement.Fixpoint
 import Layered.Stateful.Phys
 import Layered.Nbe.Physical.EngineTermsFrame
 import Layered.Nbe.LookupPeelBE
@@ -22,7 +23,7 @@ open Layered.Terms Layered.Check Leap.Refinement.Fixpoint
 
 namespace Layered.Stateful
 
-/-! ### Pure physical `Store`, `Engine`, `Error`, and `Failure` predicates (`stateful-layer-frame.md` §3.1) -/
+/-! ### Pure physical `Store`, `Engine`, `Error`, and `Failure` predicates -/
 
 /-- Every term handle a value holds (a string literal, a closure's domain and body, a typed
 lambda's body) is below `N`. -/
@@ -35,7 +36,7 @@ def ValTermsIn (N : Nat) : nbe.Val → Prop
 
 theorem ValTermsIn.mono {N N' : Nat} {v : nbe.Val} (h : ValTermsIn N v) (hle : N ≤ N') :
     ValTermsIn N' v := by
-  cases v <;> simp only [ValTermsIn] at h ⊢ <;> first | trivial | omega
+  cases v <;> simp only [ValTermsIn] at h ⊢ <;> omega
 
 /-- Name-blind term-handle bound on `nbe::Store`: every term handle held by a value slot or by a
 local's value is a valid handle into the term store `sc`. -/
@@ -174,6 +175,20 @@ private theorem raw_child_lt {s : scope_backend.Storage} (hw : ArenaWF s.packed)
   obtain ⟨x, hx⟩ := rawTermDenotes_cell h
   exact termCell_some_lt hw hx
 
+private def nodeChildrenIn (n : Nat) : expr_ast.Node → Prop
+  | .App a b | .Lam a b | .Pi a b => a.val < n ∧ b.val < n
+  | .Let a _ _ | .Proj _ _ a => a.val < n
+  | _ => True
+
+private theorem decodedChildren {s : scope_backend.Storage} (hw : ArenaWF s.packed) {e : U32}
+    {r : RawTerm} (h : RawTermDenotes (termCell s) e r) :
+    ∃ node, termCell s e.val = some node ∧ nodeChildrenIn (termLen s) node := by
+  cases h with
+  | app hn ha hb | lam hn ha hb | pi hn ha hb =>
+    exact ⟨_, hn, raw_child_lt hw ha, raw_child_lt hw hb⟩
+  | letE hn ha _ _ | proj hn ha => exact ⟨_, hn, raw_child_lt hw ha⟩
+  | _ => rename_i hn; exact ⟨_, hn, True.intro⟩
+
 theorem packedChildrenIn_of_cell {L : verified_arena.Arena level_ast.Univ} {s : scope_backend.Storage}
     (hok : TermStoreOK L s) {i : Nat} {p : scope_backend.PackedNode} (h : arenaCell s.packed i = some p) :
     PackedChildrenIn (termLen s) p := by
@@ -185,29 +200,15 @@ theorem packedChildrenIn_of_cell {L : verified_arena.Arena level_ast.Univ} {s : 
     omega
   have hval : (UScalar.ofNatCore i hk32 : U32).val = i := UScalar.ofNatCore_val_eq hk32
   obtain ⟨raw, hraw⟩ := hok.decodes (UScalar.ofNatCore i hk32) (by rw [hval]; exact hi)
-  generalize hE : (UScalar.ofNatCore i hk32 : U32) = e at hraw
-  have he : e.val = i := by rw [← hE]; exact hval
-  have hw := hok.store.packed
-  have hcell := h
+  obtain ⟨node, hn, children⟩ := decodedChildren hok.store.packed hraw
+  rw [hval] at hn
   refine ⟨fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_⟩
   all_goals
-    cases hraw with
-    | app hn hf ha =>
-      simp only [termCell, he, hcell, hk, Option.bind_eq_bind, Option.bind_some, Option.some.injEq, reduceCtorEq, expr_ast.Node.App.injEq, expr_ast.Node.Lam.injEq, expr_ast.Node.Pi.injEq, expr_ast.Node.Let.injEq, expr_ast.Node.Proj.injEq, Option.bind_eq_some_iff, and_false, false_and, exists_false, exists_const] at hn
-      all_goals (obtain ⟨rfl, rfl⟩ := hn; exact ⟨raw_child_lt hw hf, raw_child_lt hw ha⟩)
-    | lam hn hf ha =>
-      simp only [termCell, he, hcell, hk, Option.bind_eq_bind, Option.bind_some, Option.some.injEq, reduceCtorEq, expr_ast.Node.App.injEq, expr_ast.Node.Lam.injEq, expr_ast.Node.Pi.injEq, expr_ast.Node.Let.injEq, expr_ast.Node.Proj.injEq, Option.bind_eq_some_iff, and_false, false_and, exists_false, exists_const] at hn
-      all_goals (obtain ⟨rfl, rfl⟩ := hn; exact ⟨raw_child_lt hw hf, raw_child_lt hw ha⟩)
-    | pi hn hf ha =>
-      simp only [termCell, he, hcell, hk, Option.bind_eq_bind, Option.bind_some, Option.some.injEq, reduceCtorEq, expr_ast.Node.App.injEq, expr_ast.Node.Lam.injEq, expr_ast.Node.Pi.injEq, expr_ast.Node.Let.injEq, expr_ast.Node.Proj.injEq, Option.bind_eq_some_iff, and_false, false_and, exists_false, exists_const] at hn
-      all_goals (obtain ⟨rfl, rfl⟩ := hn; exact ⟨raw_child_lt hw hf, raw_child_lt hw ha⟩)
-    | letE hn ht _ _ =>
-      simp only [termCell, he, hcell, hk, Option.bind_eq_bind, Option.bind_some, Option.some.injEq, reduceCtorEq, expr_ast.Node.App.injEq, expr_ast.Node.Lam.injEq, expr_ast.Node.Pi.injEq, expr_ast.Node.Let.injEq, expr_ast.Node.Proj.injEq, Option.bind_eq_some_iff, and_false, false_and, exists_false, exists_const] at hn
-      all_goals (obtain ⟨_, _, _, _, _, _, rfl, _⟩ := hn; exact raw_child_lt hw ht)
-    | proj hn hs =>
-      simp only [termCell, he, hcell, hk, Option.bind_eq_bind, Option.bind_some, Option.some.injEq, reduceCtorEq, expr_ast.Node.App.injEq, expr_ast.Node.Lam.injEq, expr_ast.Node.Pi.injEq, expr_ast.Node.Let.injEq, expr_ast.Node.Proj.injEq, Option.bind_eq_some_iff, and_false, false_and, exists_false, exists_const] at hn
-      all_goals (obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := hn; exact raw_child_lt hw hs)
-    | _ => (rename_i hn; simp only [termCell, he, hcell, hk, Option.bind_eq_bind, Option.bind_some, Option.some.injEq, reduceCtorEq, expr_ast.Node.App.injEq, expr_ast.Node.Lam.injEq, expr_ast.Node.Pi.injEq, expr_ast.Node.Let.injEq, expr_ast.Node.Proj.injEq, Option.bind_eq_some_iff, and_false, false_and, exists_false, exists_const] at hn)
+    simp only [termCell, h, hk, Option.bind_eq_bind, Option.bind_some, Option.some.injEq,
+      Option.bind_eq_some_iff] at hn
+    first
+    | subst node; exact children
+    | obtain ⟨_, _, _, _, _, _, rfl⟩ := hn; exact children
 
 /-- The evaluator-state half of the name-blind engine invariant, relative to the term store `t`. -/
 def EngineCore (t : term.Terms) (en : nbe.Engine) : Prop :=
@@ -275,7 +276,7 @@ instance {α : Type} [KeepsPhys α] : KeepsPhys (Option α) :=
 private theorem diagnostic_from_string_storage {m : String} {d : error.Diagnostic}
     (h : (core.convert.IntoFrom error.Diagnostic.Insts.CoreConvertFromString).into m = .ok d) :
     d.storage = none := by
-  simp only [core.convert.IntoFrom, error.Diagnostic.Insts.CoreConvertFromString] at h
+  simp only [error.Diagnostic.Insts.CoreConvertFromString] at h
   unfold error.Diagnostic.Insts.CoreConvertFromString.from at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   unfold error.Diagnostic.new at h
@@ -285,7 +286,7 @@ private theorem diagnostic_from_string_storage {m : String} {d : error.Diagnosti
 private theorem diagnostic_from_str_storage {m : Str} {d : error.Diagnostic}
     (h : (core.convert.IntoFrom error.Diagnostic.Insts.CoreConvertFromShared0Str).into m = .ok d) :
     d.storage = none := by
-  simp only [core.convert.IntoFrom, error.Diagnostic.Insts.CoreConvertFromShared0Str] at h
+  simp only [error.Diagnostic.Insts.CoreConvertFromShared0Str] at h
   unfold error.Diagnostic.Insts.CoreConvertFromShared0Str.from at h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   exact diagnostic_from_string_storage h
@@ -303,62 +304,62 @@ theorem diagnostic_string_fact (t : term.Terms) {m : String} {d : error.Diagnost
 theorem error_str_fact (t : term.Terms) {m : Str} {e : error_ast.Error error.Diagnostic}
     (h : (core.convert.IntoFrom error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str).into m = .ok e) :
     KeepsPhys.keeps t e := by
-  simp only [core.convert.IntoFrom, error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str] at h
+  simp only [error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str] at h
   unfold error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.from at h
   obtain ⟨d, hd, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  show errorStorage (.Invalid d) = none
+  change errorStorage (.Invalid d) = none
   exact diagnostic_from_str_storage hd
 
 theorem error_string_fact (t : term.Terms) {m : String} {e : error_ast.Error error.Diagnostic}
     (h : (core.convert.IntoFrom error_ast.ErrorDiagnostic.Insts.CoreConvertFromString).into m = .ok e) :
     KeepsPhys.keeps t e := by
-  simp only [core.convert.IntoFrom, error_ast.ErrorDiagnostic.Insts.CoreConvertFromString] at h
+  simp only [error_ast.ErrorDiagnostic.Insts.CoreConvertFromString] at h
   unfold error_ast.ErrorDiagnostic.Insts.CoreConvertFromString.from at h
   obtain ⟨d, hd, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  show errorStorage (.Invalid d) = none
+  change errorStorage (.Invalid d) = none
   exact diagnostic_from_string_storage hd
 
 theorem failure_str_fact (t : term.Terms) {m : Str} {f : nbe.Failure}
     (h : (core.convert.IntoFrom nbe.Failure.Insts.CoreConvertFromShared0Str).into m = .ok f) :
     KeepsPhys.keeps t f := by
-  simp only [core.convert.IntoFrom, nbe.Failure.Insts.CoreConvertFromShared0Str] at h
+  simp only [nbe.Failure.Insts.CoreConvertFromShared0Str] at h
   unfold nbe.Failure.Insts.CoreConvertFromShared0Str.from at h
   obtain ⟨e, he, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  simp only [core.convert.IntoFrom, error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str] at he
+  simp only [error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str] at he
   unfold error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.from at he
   obtain ⟨d, hd, he⟩ := bind_eq_ok he
   cases Result.ok_injective he
-  show errorStorage (.Invalid d) = none
+  change errorStorage (.Invalid d) = none
   exact diagnostic_from_str_storage hd
 
 theorem failure_string_fact (t : term.Terms) {m : String} {f : nbe.Failure}
     (h : (core.convert.IntoFrom nbe.Failure.Insts.CoreConvertFromString).into m = .ok f) :
     KeepsPhys.keeps t f := by
-  simp only [core.convert.IntoFrom, nbe.Failure.Insts.CoreConvertFromString] at h
+  simp only [nbe.Failure.Insts.CoreConvertFromString] at h
   unfold nbe.Failure.Insts.CoreConvertFromString.from at h
   obtain ⟨e, he, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  simp only [core.convert.IntoFrom, error_ast.ErrorDiagnostic.Insts.CoreConvertFromString] at he
+  simp only [error_ast.ErrorDiagnostic.Insts.CoreConvertFromString] at he
   unfold error_ast.ErrorDiagnostic.Insts.CoreConvertFromString.from at he
   obtain ⟨d, hd, he⟩ := bind_eq_ok he
   cases Result.ok_injective he
-  show errorStorage (.Invalid d) = none
+  change errorStorage (.Invalid d) = none
   exact diagnostic_from_string_storage hd
 
 theorem failure_same_fact (t : term.Terms) {f f' : nbe.Failure}
     (h : (core.convert.IntoFrom (core.convert.FromSame nbe.Failure)).into f = .ok f')
     (hf : KeepsPhys.keeps t f) : KeepsPhys.keeps t f' := by
-  simp only [core.convert.IntoFrom, core.convert.FromSame] at h
+  simp only [core.convert.FromSame] at h
   cases Result.ok_injective h
   exact hf
 
 theorem failure_error_fact (t : term.Terms) {e : error_ast.Error error.Diagnostic} {f : nbe.Failure}
     (h : (core.convert.IntoFrom nbe.Failure.Insts.CoreConvertFromErrorDiagnostic).into e = .ok f)
     (he : KeepsPhys.keeps t e) : KeepsPhys.keeps t f := by
-  simp only [core.convert.IntoFrom, nbe.Failure.Insts.CoreConvertFromErrorDiagnostic] at h
+  simp only [nbe.Failure.Insts.CoreConvertFromErrorDiagnostic] at h
   unfold nbe.Failure.Insts.CoreConvertFromErrorDiagnostic.from at h
   cases Result.ok_injective h
   exact he
@@ -424,11 +425,11 @@ theorem VecTermsIn.update {v : alloc.vec.Vec nbe.Slot} {sc : scope_backend.Stora
   by_cases hji : i.val = j
   · subst hji
     have hlt := (List.getElem?_eq_some_iff.mp hr).1
-    simp only [List.getElem?_set, hlt, if_true, Option.some.injEq] at hj
+    simp only [List.getElem?_set, hlt, ite_true, Option.some.injEq] at hj
     subst hj
     rw [hy]
     exact hv _ x hr
-  · simp only [List.getElem?_set, hji, if_false] at hj
+  · simp only [List.getElem?_set, hji, ite_false] at hj
     exact hv j slot hj
 
 theorem mapM_with_length_id {α : Type} :
@@ -722,7 +723,7 @@ def physFrameParameters (fnName : Name) : MetaM (Array Bool) := do
   let fn ← mkConstWithFreshMVarLevels fnName
   let arity ← forallTelescope (← inferType fn) fun xs _ => pure xs.size
   let fiName := fnName ++ `fixpoint_induct
-  let some info := PartialFixpoint.eqnInfoExt.find? (← getEnv) fnName
+  let some info ← Leap.Refinement.Fixpoint.fixInfo? (← getEnv) fnName
     | return Array.replicate arity false
   if info.declNames.size != 1 then return Array.replicate arity false
   executeReservedNameAction fiName
@@ -983,11 +984,124 @@ elab "phys_bufIn" : tactic => do
 macro "phys_close_leaf" : tactic =>
   `(tactic| first | assumption | exact True.intro | rfl | exact ⟨_, by assumption⟩ | with_reducible solve_by_elim (maxDepth := 3) | with_reducible solve_by_elim (maxDepth := 5) [VecTermsIn.update, StoreTermsIn.vecTermsIn, StoreTermsIn.localsIn] | (split <;> simp only [implies_true, forall_const, true_and, and_true, KeepsPhys.keeps] <;> done) | (dsimp only; with_reducible solve_by_elim (maxDepth := 6) [vecTermsIn_index_mut_update, locals_push_in, StoreTermsIn.vecTermsIn, StoreTermsIn.localsIn]) | with_reducible solve_by_elim (maxDepth := 6) [And.left, And.right, Eq.symm, SliceIn.mem] | phys_bufIn | phys_arith | (intro c hc; rcases c with ⟨_, _, _, _⟩; dsimp only at hc ⊢; first | exact hc | (casesm* _ ∧ _; repeat' first | assumption | apply And.intro)))
 
+/-- Project the invariant of a returned engine without simplifying unrelated
+calls, cursor equations or arithmetic hypotheses. -/
+private partial def collectCarrier (heads : Array Name) (h ty : Expr) (facts : Array (Expr × Expr)) :
+    MetaM (Array (Expr × Expr)) := do
+  let facts := facts.push (ty,h)
+  unless ty.isAppOf ``And || heads.any ty.isAppOf do return facts
+  let ty ← whnf ty
+  unless ty.isAppOf ``And do return facts.push (ty,h)
+  let facts ← collectCarrier heads (mkProj ``And 0 h) ty.appFn!.appArg! facts
+  collectCarrier heads (mkProj ``And 1 h) ty.appArg! facts
+
+private theorem emptyCarrier {α : Type} (P : α → Prop) :
+    ∀ x, (none : Option α) = some x → P x := by
+  intro _ h
+  cases h
+
+private theorem presentCarrier {α : Type} (P : α → Prop) (x : α) (h : P x) :
+    ∀ y, some x = some y → P y := by
+  intro _ e
+  cases e
+  exact h
+
+private def optionCarrier? (w : Expr) : MetaM (Option (Expr × Expr)) := do
+  unless w.isForall && w.bindingBody!.isForall do return none
+  let body := w.bindingBody!
+  let some (_, lhs, rhs) := body.bindingDomain!.eq? | return none
+  unless rhs.isAppOf ``Option.some && rhs.appArg! == .bvar 0 && !lhs.hasLooseBVars &&
+      !body.bindingBody!.hasLooseBVar 0 do return none
+  return some (← whnf lhs, mkLambda w.bindingName! .default w.bindingDomain! (body.bindingBody!.lowerLooseBVars 1 1))
+
+private partial def directCarrier (facts : Array (Expr × Expr)) (ty : Expr) : MetaM (Option Expr) := do
+  if let some (_, h) := facts.find? (fun (t, _) => t == ty) then return some h
+  let w ← whnf ty
+  if w.isConstOf ``True then return some (mkConst ``True.intro)
+  if let some (_, a, b) := w.eq? then
+    if ← isDefEq a b then return some (← mkEqRefl a)
+  if let some (o, p) ← optionCarrier? w then
+    if o.isAppOf ``Option.none then return some (mkApp2 (mkConst ``emptyCarrier) w.bindingDomain! p)
+    if o.isAppOf ``Option.some then
+      if let some h ← directCarrier facts (p.beta #[o.appArg!]) then
+        return some (mkApp4 (mkConst ``presentCarrier) w.bindingDomain! p o.appArg! h)
+  for (t,h) in facts do
+    if ← isDefEq t ty then return some h
+  if w.isAppOf ``And then
+    let some l ← directCarrier facts w.appFn!.appArg! | return none
+    let some r ← directCarrier facts w.appArg! | return none
+    return some (mkApp4 (mkConst ``And.intro) w.appFn!.appArg! w.appArg! l r)
+  return none
+
+/-- Split returned pairs at the bind so that cases on the first field refine
+the call equation and the carrier hypothesis together. -/
+private theorem bindPairStep {α β γ : Type} {a : Result (α × β)} {k : α × β → Result γ} {out : γ}
+    (P : Prop) (h : Aeneas.Std.bind a k = .ok out)
+    (step : ∀ x y, a = .ok (x, y) → k (x, y) = .ok out → P) : P := by
+  obtain ⟨⟨x, y⟩, hx, hr⟩ := EvaluatorFrame.bindEqOk h
+  exact step x y hx hr
+
+def advanceCarrier (call : Ident) : TacticM Bool := withMainContext do
+  let decl ← getLocalDeclFromUserName call.getId
+  let some (_, lhs, _) := decl.type.eq? | return false
+  if lhs.isAppOf ``Aeneas.Std.bind || lhs.isAppOf ``Bind.bind then
+    let x := lhs.appFn!.appArg!.consumeMData
+    if x.getAppFn.isConst && !x.isAppOf ``ite && !x.isAppOf ``dite &&
+        !x.isAppOf ``Result.ok && !x.isAppOf ``Aeneas.Std.uncurry &&
+        !x.isAppOf ``Aeneas.Std.bind && !x.isAppOf ``Bind.bind && !(← isMatcherApp x) then
+      let t ← whnfR (← inferType x)
+      if t.isAppOf ``Result && t.appArg!.isAppOf ``Prod then
+        let g ← getMainGoal
+        let pf ← mkAppM ``bindPairStep #[← g.getType, decl.toExpr]
+        let sub ← mkFreshExprSyntheticOpaqueMVar (← inferType pf).bindingDomain!
+        g.assign (mkApp pf sub)
+        let (_, g) ← sub.mvarId!.introN 3
+        let g ← g.clear decl.fvarId
+        let (_, g) ← g.intro call.getId
+        replaceMainGoal [g]
+        return true
+  EvaluatorFrame.advance call
+
+def directFrame (heads : Array Name) : TacticM Unit := withMainContext do
+  let goal ← getMainGoal
+  let target ← instantiateMVars (← getMainTarget)
+  for ld in ← getLCtx do
+    if ld.type == target then
+      goal.assign ld.toExpr
+      replaceMainGoal []
+      return
+  let mut facts := #[]
+  for ld in ← getLCtx do
+    if ld.isImplementationDetail then continue
+    if let some (_, _, rhs) := ld.type.eq? then
+      if rhs.isAppOf ``Result.ok then continue
+    unless ld.type.isAppOf ``And || heads.any ld.type.isAppOf || ld.type.isAppOf ``Eq || (← isProp ld.type) do continue
+    let (pf, ty) ← if ld.userName.toString.startsWith "joinedFrame" then
+        EvaluatorFrame.projectJoined heads[0]! ld
+      else pure (ld.toExpr, ld.type)
+    facts ← collectCarrier heads pf ty facts
+  -- A writeback preserves a closure when applied to a preserved input.
+  for (ty, h) in facts do
+    unless ty.isAppOf heads[0]! && (ty.getArg! 0).isForall do continue
+    let fn := ty.appArg!
+    let some app := target.find? (fun e => e.isApp && e.appFn! == fn) | continue
+    let rule ← whnf ty
+    unless rule.isForall do continue
+    let step := rule.bindingBody!.instantiate1 app.appArg!
+    unless step.isForall do continue
+    let some arg ← directCarrier facts step.bindingDomain! | continue
+    facts ← collectCarrier heads (mkApp2 h app.appArg! arg) (step.bindingBody!.instantiate1 arg) facts
+  let some proof ← directCarrier facts target | throwError "expected a projected fact"
+  (← getMainGoal).assign proof
+  replaceMainGoal []
+
+elab "phys_direct" : tactic => directFrame #[``KeepsPhys.keeps, ``EngineCore]
+
 /-- Close a carrier obligation from the facts in context: unfold carriers, split conjunctions in the
 facts and in the goal, and close each part by a fact. -/
 macro "phys_close_core" : tactic =>
   `(tactic| first
-    | exact True.intro
+    | phys_direct
     | assumption
     | phys_bool_absurd
     | phys_arith
@@ -1033,13 +1147,13 @@ def physResidue (g : MVarId) : TacticM MessageData := do
 /-- `phys_close_core`, and a failure converted from a message or an error. -/
 macro "phys_close" : tactic =>
   `(tactic| first
-    | phys_close_core
     | (intro f hf
        first
        | exact failure_str_fact _ hf
        | exact failure_string_fact _ hf
        | (apply failure_error_fact _ hf; phys_close_core)
-       | (apply failure_same_fact _ hf; phys_close_core)))
+       | (apply failure_same_fact _ hf; phys_close_core))
+    | phys_close_core)
 
 /-- The heads of framed calls whose fact lemmas add to their frames. -/
 def physFactWithFrameHeads : Array Name := #[``nbe.View.peel_apps_from]
@@ -1098,14 +1212,6 @@ def physRecordFact (proof : Expr) (close : MVarId → TacticM Unit) : TacticM Un
     let g' ← g.assert factName concl full
     let (_, g'') ← g'.intro1P
     return (g'', mvars.map Expr.mvarId!)
-  -- a fact about a pair or a sum case is recorded as facts about its components
-  setGoals [newGoal]
-  let fact ← withMainContext do return (← getLCtx).lastDecl.map (·.toExpr)
-  if let some f := fact then
-    let fs ← withMainContext do Term.exprToSyntax f
-    evalTactic (← `(tactic| try simp only [keeps_pair, keeps_inl, keeps_inr] at $fs:term))
-    evalTactic (← `(tactic| try casesm* KeepsPhys.keeps _ _ ∧ _))
-  let newGoal ← getMainGoal
   for ob in obligations do
     setGoals [ob]
     close ob
@@ -1181,7 +1287,7 @@ def physApplyBackFrames : TacticM Unit := withMainContext do
 /-- Record, for each returned call of the body, what its frame concludes, discharging the carrier
 obligations of its arguments from the facts already recorded; a call without a frame contributes
 what the first applicable fact lemma concludes. -/
-def physHelperFacts (callName loopName ihName : Name) (recursive : Bool) (t ht : Expr) : TacticM Unit := do
+def physHelperFacts (loopName ihName : Name) (recursive : Bool) (t ht : Expr) : TacticM Unit := do
   let loop ← if recursive then withMainContext do pure (some (← getLocalDeclFromUserName loopName).toExpr) else pure none
   let ih ← if recursive then withMainContext do pure (some (← getLocalDeclFromUserName ihName).toExpr) else pure none
   let hyps ← withMainContext do return (← getLCtx).getFVarIds
@@ -1203,21 +1309,29 @@ def physHelperFacts (callName loopName ihName : Name) (recursive : Bool) (t ht :
     if frame.isNone || physFactWithFrameHeads.contains head then
       physAddCallFact lhs t h
 
+private theorem physReturn {α : Type} [KeepsPhys α] {x y : α}
+    (t : term.Terms) (h : Result.ok x = Result.ok y) (hx : KeepsPhys.keeps t x) :
+    KeepsPhys.keeps t y := by
+  cases Result.ok_injective h
+  exact hx
+
+def exposePhysReturn (call : Ident) : TacticM Unit := withMainContext do
+  let g ← getMainGoal
+  let decl ← getLocalDeclFromUserName call.getId
+  let some (_, lhs, rhs) := decl.type.eq? | return
+  let lhs := lhs.headBeta.consumeMData
+  let target ← g.getType
+  if lhs.isAppOf ``Result.ok && target.isAppOf ``KeepsPhys.keeps && target.appArg! == rhs.appArg! then
+    let pf := mkAppN (mkConst ``physReturn)
+      #[target.getArg! 0, target.getArg! 1, lhs.appArg!, rhs.appArg!, target.getArg! 2, decl.toExpr]
+    let m ← mkFreshExprSyntheticOpaqueMVar (mkApp target.appFn! lhs.appArg!)
+    g.assign (mkApp pf m)
+    replaceMainGoal [m.mvarId!]
+  else
+    evalTactic (← `(tactic| try cases Result.ok_injective $call:ident))
+
 def finishPhys (call : Ident) (loopName ihName : Name) (recursive : Bool) : TacticM Unit := do
-  let impossible ← withMainContext do
-    for ld in ← getLCtx do
-      let some (_, lhs, rhs) := ld.type.eq? | continue
-      if rhs.isAppOf ``Result.ok then
-        if lhs.isAppOf ``Result.fail then
-          let h := mkIdent ld.userName
-          evalTactic (← `(tactic| exact (vis_not_ok $h:ident).elim))
-          return true
-        if lhs.isAppOf ``Result.div then
-          let h := mkIdent ld.userName
-          evalTactic (← `(tactic| exact (div_not_ok $h:ident).elim))
-          return true
-    return false
-  if impossible then return
+  if ← EvaluatorFrame.closeImpossible call then return
   let (t, ht) ← withMainContext do
     let mut found := none
     for ld in ← getLCtx do
@@ -1225,8 +1339,8 @@ def finishPhys (call : Ident) (loopName ihName : Name) (recursive : Bool) : Tact
       if ty.isAppOf ``Layered.Stateful.TermsPhysOK then found := some (ty.appArg!, ld.toExpr)
     let some r := found | throwError "no TermsPhysOK hypothesis"
     pure r
-  physHelperFacts call.getId loopName ihName recursive t ht
-  evalTactic (← `(tactic| try cases Result.ok_injective $call:ident))
+  physHelperFacts loopName ihName recursive t ht
+  exposePhysReturn call
   let saved ← saveState
   try evalTactic (← `(tactic| phys_close))
   catch _ =>
@@ -1237,15 +1351,31 @@ def finishPhys (call : Ident) (loopName ihName : Name) (recursive : Bool) : Tact
 elab "finish_phys_external " call:ident : tactic => finishPhys call `_ `_ false
 elab "finish_phys_loop " call:ident loop:ident ih:ident : tactic => finishPhys call loop.getId ih.getId true
 
+theorem phys_bind {α β : Type} [KeepsPhys α] [KeepsPhys β] {t : term.Terms} {a : Result α}
+    {k : α → Result β} {out : β} (call : Aeneas.Std.bind a k = .ok out)
+    (bound : ∀ v, a = .ok v → KeepsPhys.keeps t v)
+    (then_ : ∀ v, KeepsPhys.keeps t v → k v = .ok out → KeepsPhys.keeps t out) :
+    KeepsPhys.keeps t out := by
+  obtain ⟨v, h, h'⟩ := bind_eq_ok call
+  exact then_ v (bound v h) h'
+
+elab "walk_phys_external " call:ident : tactic =>
+  EvaluatorFrame.walk call (do evalTactic (← `(tactic| refine phys_bind $call:ident ?_ ?_)))
+    (finishPhys call `_ `_ false) 500
+
+elab "walk_phys_loop " call:ident loop:ident ih:ident : tactic =>
+  EvaluatorFrame.walk call (do evalTactic (← `(tactic| refine phys_bind $call:ident ?_ ?_)))
+    (finishPhys call loop.getId ih.getId true) 500
+
 elab "derive_phys_frame " fn:ident : command => do
   let declName ← liftTermElabM (realizeGlobalConstNoOverloadWithInfo fn)
   let frameType := mkIdent (declName ++ `PhysFrame)
   let theoremName := mkIdent (declName ++ `phys_kept)
   let recursive ← liftTermElabM do
-    pure (PartialFixpoint.eqnInfoExt.find? (← getEnv) declName).isSome
+    Leap.Refinement.Fixpoint.singletonFixpoint (← getEnv) declName
   elabCommand (← `(command| helper_phys_type $fn))
   if recursive then
-    elabWithHeartbeats 4000000 (← `(command|
+    elabCommand (← `(command|
       theorem $theoremName:ident : $frameType := by
         unfold $frameType
         intro t
@@ -1255,10 +1385,9 @@ elab "derive_phys_frame " fn:ident : command => do
         intros
         name_phys_call call
         try simp only [scope_backend.PackedNode.binary, scope_backend.PackedNode.unary, scope_backend.PackedNode.impl.kind, core.option.Option.as_mut, core.option.Option.as_ref, core.option.Option.take] at call
-        unwind call
-        all_goals finish_phys_loop call loop ih))
+        walk_phys_loop call loop ih))
   else
-    elabWithHeartbeats 4000000 (← `(command|
+    elabCommand (← `(command|
       theorem $theoremName:ident : $frameType := by
         unfold $frameType
         intro t
@@ -1266,8 +1395,7 @@ elab "derive_phys_frame " fn:ident : command => do
         name_phys_call call
         unfold $fn at call
         try simp only [scope_backend.PackedNode.binary, scope_backend.PackedNode.unary, scope_backend.PackedNode.impl.kind, core.option.Option.as_mut, core.option.Option.as_ref, core.option.Option.take] at call
-        unwind call
-        all_goals finish_phys_external call))
+        walk_phys_external call))
 
 theorem vec_push_val_phys {α : Type} {v v' : alloc.vec.Vec α} {x : α}
     (h : alloc.vec.Vec.push v x = .ok v') : v'.val = v.val ++ [x] := by
@@ -1329,7 +1457,22 @@ derive_phys_frame Kernel.error.Diagnostic.resource
 derive_phys_frame Kernel.limits.exceeded
 derive_phys_frame Kernel.limits.Budget.beat
 derive_phys_frame Kernel.nbe.Engine.fail_str
-derive_phys_frame Kernel.nbe.Engine.heartbeat
+helper_phys_type Kernel.nbe.Engine.heartbeat
+theorem Kernel.nbe.Engine.heartbeat.phys_kept : Kernel.nbe.Engine.heartbeat.PhysFrame := by
+  intro t en out run ht held
+  unfold nbe.Engine.heartbeat at run
+  obtain ⟨⟨r, b⟩, beat, run⟩ := bind_eq_ok run
+  have kept : KeepsPhys.keeps t { en with budget := b } := held
+  have result := (limits.Budget.beat.phys_kept t en.budget (r, b) beat ht).1
+  cases r with
+  | Ok _ =>
+    cases Result.ok_injective run
+    exact ⟨trivial, kept⟩
+  | Err err =>
+    obtain ⟨⟨f, en'⟩, failed, run⟩ := bind_eq_ok run
+    cases Result.ok_injective run
+    exact ⟨trivial, (nbe.Engine.fail.phys_kept t _ _ _ _ failed ht kept
+      (fun _ h => failure_error_fact t h result)).2⟩
 derive_phys_frame Kernel.nbe.Engine.fail_depth_limit
 derive_phys_frame Kernel.nbe.Engine.charge_probe
 derive_phys_frame Kernel.nbe.Engine.level_eq
@@ -1369,17 +1512,18 @@ derive_phys_frame Kernel.nbe.Engine.absent_arguments
 derive_phys_frame Kernel.nbe.Engine.pi_uses_binder
 derive_phys_frame Kernel.nbe.Engine.eval_const_head
 derive_phys_frame Kernel.nbe.Engine.native_count
+derive_phys_frame Kernel.nbe.Engine.oversized_nat
 derive_phys_frame Kernel.error.ErrorDiagnostic.with_presentation
 derive_phys_frame Kernel.error.ErrorDiagnostic.structured
 derive_phys_frame Kernel.nbe.Engine.extend_loop
 derive_phys_frame Kernel.nbe.Engine.exact_vars_loop0
 derive_phys_frame Kernel.nbe.Engine.closed_loop_loop
 derive_phys_frame Kernel.nbe.LookupErr.into_failure
-helper_phys_type Kernel.nbe.diagnostic.Engine.diagnostic
-theorem Kernel.nbe.diagnostic.Engine.diagnostic.phys_kept :
-    Kernel.nbe.diagnostic.Engine.diagnostic.PhysFrame := by
+helper_phys_type Kernel.nbe.diagnostic.Engine.diagnostic'
+theorem Kernel.nbe.diagnostic.Engine.diagnostic'.phys_kept :
+    Kernel.nbe.diagnostic.Engine.diagnostic'.PhysFrame := by
   intro t self kind out h ht hself hkind
-  unfold nbe.diagnostic.Engine.diagnostic at h
+  unfold nbe.diagnostic.Engine.diagnostic' at h
   obtain ⟨state, -, h⟩ := bind_eq_ok h
   exact Kernel.nbe.Engine.fail.phys_kept t _ _ _ _ h ht hself
     (fun f hf => failure_same_fact t hf ⟨hkind, fun b hb => by
@@ -1460,16 +1604,15 @@ theorem Kernel.nbe.diagnostic.Engine.source_binder.phys_kept :
     exact ⟨trivial, het, hst, hloc, hp, hx, fun f hf' => by simp at hf'⟩
   · rw [hfo] at h
     simp only [bind_ok] at h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
-    try dsimp only at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases f with
     | Error a =>
-      try dsimp only at h
+      dsimp only at h
       cases Result.ok_injective h
       exact ⟨trivial, het, hst, hloc, hp, hx, fun f' hf' => by
         simp only [Option.getD_some, Option.some.injEq] at hf'; subst hf'; exact hf _ hfo⟩
     | Diagnostic d =>
-      try dsimp only at h
+      dsimp only at h
       split at h
       · simp only [lift, bind_ok] at h
         obtain ⟨⟨⟨ds, v, o⟩, back⟩, indexed, h⟩ := bind_eq_ok h
@@ -1527,22 +1670,20 @@ theorem Kernel.nbe.diagnostic.Engine.replace_invalid_proj.phys_kept :
   rcases hfo : self.failure with _ | f
   · rw [hfo] at h
     simp only [bind_ok] at h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
-    try dsimp only at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases Result.ok_injective h
     exact ⟨het, hst, hloc, hp, hx, fun f hf' => by simp at hf'⟩
   · rw [hfo] at h
     simp only [bind_ok] at h
-    try simp only [Aeneas.Std.uncurry_apply_pair] at h
-    try dsimp only at h
+    simp only [Aeneas.Std.uncurry_apply_pair] at h
     cases f with
     | Error a =>
-      try dsimp only at h
+      dsimp only at h
       cases Result.ok_injective h
       exact ⟨het, hst, hloc, hp, hx, fun f' hf' => by
         simp only [Option.getD_some, Option.some.injEq] at hf'; subst hf'; exact hf _ hfo⟩
     | Diagnostic d =>
-      try dsimp only at h
+      dsimp only at h
       split at h
       · rename_i x e1 heqk
         obtain ⟨v, cleared, h⟩ := bind_eq_ok h
@@ -1571,8 +1712,7 @@ theorem Kernel.synthetic.require.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDi
   unfold Kernel.synthetic.require.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once.PhysFrame
   intro t c u out h ht
   obtain ⟨e, args⟩ := c
-  unfold synthetic.require.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once at h
-  try dsimp only at h
+  erw [synthetic.require.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once.eq_def] at h
   obtain ⟨m, -, h⟩ := bind_eq_ok h
   obtain ⟨o, -, h⟩ := bind_eq_ok h
   cases o with
@@ -1618,7 +1758,7 @@ theorem Kernel.nbe.Engine.whnf_walk_loop1.phys_kept : Kernel.nbe.Engine.whnf_wal
   intro_fixed_phys Kernel.nbe.Engine.whnf_walk_loop1
   partial_induct Kernel.nbe.Engine.whnf_walk_loop1
   intro loop ih iter e out h ht he
-  try dsimp only at h
+  dsimp only at h
   obtain ⟨⟨o, iter1⟩, -, h⟩ := bind_eq_ok h
   cases o with
   | none => cases Result.ok_injective h; exact ⟨he, trivial⟩
@@ -1629,21 +1769,40 @@ theorem Kernel.nbe.Engine.whnf_walk_loop1.phys_kept : Kernel.nbe.Engine.whnf_wal
     obtain ⟨het, hst, hloc, hp, hx, hf⟩ := he
     exact ⟨het, ⟨VecTermsIn.update hst.1 hidx rfl, hst.2⟩, hloc, hp, hx, hf⟩
 
+helper_phys_type Kernel.nbe.Engine.nat_from_whnf_loop1
+theorem Kernel.nbe.Engine.nat_from_whnf_loop1.phys_kept : Kernel.nbe.Engine.nat_from_whnf_loop1.PhysFrame := by
+  unfold Kernel.nbe.Engine.nat_from_whnf_loop1.PhysFrame
+  intro t
+  partial_induct Kernel.nbe.Engine.nat_from_whnf_loop1
+  intro loop ih pending e out h ht he
+  dsimp only at h
+  obtain ⟨⟨o, pending1⟩, -, h⟩ := bind_eq_ok h
+  cases o with
+  | none => cases Result.ok_injective h; exact he
+  | some node =>
+    simp only [lift, bind_ok] at h
+    obtain ⟨s, -, h⟩ := bind_eq_ok h
+    split at h
+    · obtain ⟨⟨s1, back⟩, hidx, h⟩ := bind_eq_ok h
+      obtain ⟨_, -, h⟩ := bind_eq_ok h
+      refine ih _ _ _ h ht ?_
+      obtain ⟨het, hst, hloc, hp, hx, hf⟩ := he
+      exact ⟨het, ⟨VecTermsIn.update hst.1 hidx rfl, hst.2⟩, hloc, hp, hx, hf⟩
+    · exact ih _ _ _ h ht he
+
 helper_phys_type Kernel.nbe.Engine.finish_increment_pending_loop
 theorem Kernel.nbe.Engine.finish_increment_pending_loop.phys_kept :
     Kernel.nbe.Engine.finish_increment_pending_loop.PhysFrame := by
   unfold Kernel.nbe.Engine.finish_increment_pending_loop.PhysFrame
-  intro t
-  intro_fixed_phys Kernel.nbe.Engine.finish_increment_pending_loop
+  intro t byN isOne
   partial_induct Kernel.nbe.Engine.finish_increment_pending_loop
   intro loop ih pending e number out h ht he
-  try dsimp only at h
+  dsimp only at h
   obtain ⟨⟨o, pending1⟩, -, h⟩ := bind_eq_ok h
   cases o with
   | none => cases Result.ok_injective h; exact ⟨trivial, he, trivial⟩
   | some p =>
     obtain ⟨operand, application⟩ := p
-    try dsimp only at h
     obtain ⟨number1, -, h⟩ := bind_eq_ok h
     obtain ⟨bu, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨result, self⟩, hnat, h⟩ := bind_eq_ok h
@@ -1665,7 +1824,7 @@ theorem Kernel.nbe.reduction.ReductionCheckpoint.new.phys_kept :
   have hvv := slots_clone_val hv
   have hvals : VecTermsIn v t.scope := fun i s hs => by rw [hvv] at hs; exact hen.2.1.1 i s hs
   unwind h
-  all_goals (cases Result.ok_injective h; exact hvals)
+  cases Result.ok_injective h; exact hvals
 
 helper_phys_type Kernel.nbe.reduction.ReductionCheckpoint.restore
 theorem Kernel.nbe.reduction.ReductionCheckpoint.restore.phys_kept :

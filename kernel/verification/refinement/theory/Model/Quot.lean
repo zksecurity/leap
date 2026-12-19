@@ -7,7 +7,7 @@ public import SessionTheory.ArmQuot
 /-!
 # Quotient declarations and `extendQuot`
 
-Milestone 1a §6.4 (family form): `quotName`, `quotArity`, `canonicalQuotTypeAt`, `RowsOfQuot`,
+Family form: `quotName`, `quotArity`, `canonicalQuotTypeAt`, `RowsOfQuot`,
 canonical signature readings, and `extendQuot`.
 -/
 
@@ -71,7 +71,7 @@ def canonicalQuotTypeAt (qk : QuotKind) (fam mkName eqName : Name) (ps : List Na
                 (.app (.bound 2) (.bound 0))))))
   | _, _ => .sort .zero
 
-/-- Row layout for a quotient declaration (family form, §6.4). -/
+/-- Row layout for a quotient declaration (family form). -/
 def RowsOfQuot (before : List Entry) (sig : Signature) (qk : QuotKind) (rs : List Row) : Prop :=
   ∃ (fam mkName eqName : Name),
     let r : Row := ⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩
@@ -253,7 +253,7 @@ theorem Roles.addCoord_head {ζ : Sigs} {E : Env ζ} {pre : Env.Prefix punitEnv 
 
 private theorem read_bound {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
     {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup} {n m : Nat}
-    {Ξ : LocalTele ζ ps.length n m} {φ : Nat → Option (Var n)} {i : Nat} {v : Var n}
+    {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)} {i : Nat} {v : Var n}
     (hlt : i < n) (hv : v.val = n - 1 - i) :
     Reads E R ρ ps hnd Ξ φ (.bound i) (.var v) := by
   have : v = ⟨n - 1 - i, by omega⟩ := Fin.ext hv
@@ -538,7 +538,264 @@ theorem quotSeedPriv_ind (P : Pred) {before : List Entry} (hP : P.rows = logical
   P.ρ.seedPriv (quotFam hrows) (.quotTy (quotFamHead P hP hrows (by decide)))
     (quotFamHead_coord P hP hrows (by decide))
 
-/-- Structural predecessor extension for quotient declarations (family form, §6.4). -/
+private theorem extendQuot_ind_denotes (P : Pred) {before : List Entry}
+    (hP : P.rows = logical before) {sig : Signature} {rs : List Row}
+    (hrows : RowsOfQuot before sig .ind rs) :
+    RowsDenote P.E
+      (P.ρ.addCoord sig.name (.quotInd (quotFamHead P hP hrows (by decide)))
+        (quotFresh P hP hrows) (quotRoleFresh_ind P hP hrows) (quotSeedPriv_ind P hP hrows))
+      (P.rows ++ rs) := by
+  let fam := quotFam hrows
+  let mkName := quotMkName hrows
+  let eqName := quotEqName hrows
+  let ηQ := quotFamHead P hP hrows (by decide)
+  have hfresh : P.ρ.coord sig.name = none := quotFresh P hP hrows
+  have hroleFresh := quotRoleFresh_ind P hP hrows
+  have hseed := quotSeedPriv_ind P hP hrows
+  have hcoFam : P.ρ.coord fam = some (.quotTy ηQ) := quotFamHead_coord P hP hrows (by decide)
+  obtain ⟨hlen, hnd, hfreshName, hresOK, _, hfixed, _, hneTy, hmkPre, htyEq, hrs⟩ :=
+    quotRowsSpec hrows
+  obtain ⟨_, hnoPrior⟩ := hneTy (by decide)
+  obtain ⟨rMk, hrMk, hnmMk, hkMk⟩ := hmkPre rfl
+  have hrMkP : rMk ∈ P.rows := hP ▸ hrMk
+  obtain ⟨_, _, _, _, hcoMk, _, _, _, _, _, _, _, _, hqMk⟩ := P.denotes.reads rMk hrMkP
+  obtain ⟨ηMk, _, hmkRole, _, _⟩ := hqMk _ _ _ hkMk
+  have hcoMk0 : P.ρ.coord rMk.name = some (.quotMk ηMk) := hmkRole rfl ▸ hcoMk
+  obtain ⟨fm', _, hkMk', hfm'⟩ := (P.denotes.quotName rMk hrMkP ηMk).2.1 hcoMk0
+  rw [hkMk] at hkMk'; injection hkMk' with _ hfmEq _
+  subst hfmEq
+  rw [hcoFam] at hfm'; injection hfm' with hηEq; injection hηEq with hηEq
+  subst hηEq
+  have hcoMkName : P.ρ.coord mkName = some (.quotMk ηQ) := by
+    change P.ρ.coord (quotMkName hrows) = _
+    rw [← hnmMk]; exact hcoMk0
+  have hnotMem : sig.name ∉ P.rows.map (·.name) := by
+    rw [hP]; exact hfreshName.not_mem_logical
+  have hnotInd := ReservedOK.quot_not_reserved_ind hresOK ⟨.ind, fam, eqName, rfl⟩
+  let ρ' := P.ρ.addCoord sig.name (.quotInd ηQ) hfresh hroleFresh hseed
+  have hext : Roles.Extends P.ρ ρ' .refl :=
+    P.ρ.addCoord_extends sig.name (.quotInd ηQ) hfresh hroleFresh hseed
+  have hcoFam' : ρ'.coord fam = some (.quotTy ηQ) := by
+    simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono fam _ hcoFam
+  have hcoMk' : ρ'.coord mkName = some (.quotMk ηQ) := by
+    simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono mkName _ hcoMkName
+  let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .ind fam eqName, false, false⟩
+  have hnewRow : RowReadsT P.E ρ' r := by
+    cases hps : sig.params with
+    | nil => simp [hps, quotArity] at hlen
+    | cons u rest =>
+      cases rest with
+      | cons _ _ => simp [hps, quotArity] at hlen
+      | nil =>
+        have hrEq : r = ⟨sig.name, ([u]), canonicalQuotTypeAt .ind fam mkName eqName ([u]),
+            .quotient .ind fam eqName, false, false⟩ := by
+          dsimp only [r, fam, mkName, eqName]
+          rw [htyEq, hps]
+        rw [hrEq]
+        obtain ⟨Hs₀, hH₀, hConv₀⟩ := quotInd_converts P.wf ηQ (.param (0 : Param 1))
+        obtain ⟨uTy, hTy₀⟩ := hConv₀.left
+        refine rowReadsT_new_quot P.wf (qk := .ind) (fam := fam) (eqName := eqName)
+          (η := ηQ) (rc := .quotInd ηQ) (hnd := hps ▸ hnd) rfl
+          (by simp [ρ', Roles.addCoord])
+          ⟨fun h => (by cases h), fun h => (by cases h), fun h => (by cases h), fun _ => rfl⟩
+          ⟨.ind, .inr (.inr (.inr ⟨rfl, rfl⟩))⟩
+          (reads_quotInd eqName u (hps ▸ hnd) hcoFam' hcoMk') hTy₀ ?_
+        intro ℓ ls hls kq hkq
+        rcases hkq with ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ | ⟨_, rfl⟩
+        · cases h
+        · cases h
+        · cases h
+        · exact quotHeadTy hH₀ hConv₀ ls hls
+  change RowsDenote P.E ρ' (P.rows ++ rs)
+  refine hrs.symm ▸ (?_ : RowsDenote P.E ρ' (P.rows ++ ([r])))
+  exact {
+      nodup := by
+        rw [List.map_append, List.nodup_append]
+        refine ⟨P.denotes.nodup, List.nodup_singleton _, fun n hn m hm heq => ?_⟩
+        simp only [List.map_cons, List.map_nil, List.mem_singleton] at hm
+        rw [heq, hm] at hn; exact hnotMem hn
+      safe := by
+        intro r' hr'
+        rcases List.mem_append.mp hr' with h1 | h2
+        · exact P.denotes.safe r' h1
+        · simp only [List.mem_singleton] at h2; subst h2; exact ⟨rfl, rfl⟩
+      dom := by
+        intro n
+        rw [List.map_append, List.mem_append]
+        simp only [List.map_cons, List.map_nil, List.mem_singleton]
+        by_cases hn : n = sig.name
+        · subst hn
+          exact ⟨fun _ => .inr rfl, fun _ => ⟨.quotInd ηQ, by simp [ρ', Roles.addCoord]⟩⟩
+        · simp only [ρ', Roles.addCoord, hn, ↓reduceIte]
+          exact (P.denotes.dom n).trans ⟨.inl, fun h => h.resolve_right hn⟩
+      bound := by
+        intro sig' η
+        cases sig' with
+        | const ck' nl' =>
+          obtain ⟨n, hn⟩ := P.denotes.bound (.const ck' nl') η
+          exact ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
+        | «inductive» ι =>
+          have h0 := P.denotes.bound (.inductive ι) η
+          simp only [RolesBound] at h0 ⊢
+          split at h0 <;> rename_i hs
+          · simp only [hs, ↓reduceIte]; exact h0
+          · simp only [hs, ↓reduceIte]
+            obtain ⟨hd, hinds, hctors, hrecrs⟩ := h0
+            refine ⟨hd,
+              fun s => let ⟨n, hn⟩ := hinds s; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩,
+              fun s c => let ⟨n, hn⟩ := hctors s c; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩,
+              fun s => let ⟨n, hn⟩ := hrecrs s; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩⟩
+        | quot =>
+          obtain ⟨n, hn⟩ := P.denotes.bound .quot η
+          exact ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
+      reads := by
+        intro r' hr'
+        rcases List.mem_append.mp hr' with h1 | h2
+        · refine rowReadsT_lift hext ?_ (P.denotes.reads r' h1)
+          intro ι η dec₁ hdec₁
+          exact ⟨dec₁, hdec₁, (indBlockDecor_map_refl dec₁).symm⟩
+        · simp only [List.mem_singleton] at h2; subst h2; exact hnewRow
+      ctorKind := by
+        intro r' hr' ι η s c hco
+        rcases List.mem_append.mp hr' with h1 | h2
+        · have hne : r'.name ≠ sig.name := fun heq => hnotMem (heq ▸ List.mem_map_of_mem h1)
+          simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
+          exact P.denotes.ctorKind r' h1 η s c hco
+        · simp only [List.mem_singleton] at h2; subst h2
+          simp [ρ', Roles.addCoord, r] at hco
+      quotName := by
+        intro r' hr' η
+        rcases List.mem_append.mp hr' with h1 | h2
+        · have hne : r'.name ≠ sig.name := fun heq => hnotMem (heq ▸ List.mem_map_of_mem h1)
+          have hq := P.denotes.quotName r' h1 η
+          simp only [ρ', Roles.addCoord, hne, ↓reduceIte]
+          refine ⟨hq.1,
+            fun h => let ⟨fm, eq', hk', hfm⟩ := hq.2.1 h;
+              ⟨fm, eq', hk', P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hfm⟩,
+            fun h => let ⟨fm, eq', hk', hfm⟩ := hq.2.2.1 h;
+              ⟨fm, eq', hk', P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hfm⟩,
+            fun h => let ⟨fm, eq', hk', hfm⟩ := hq.2.2.2 h;
+              ⟨fm, eq', hk', P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hfm⟩⟩
+        · simp only [List.mem_singleton] at h2; subst h2
+          refine ⟨fun h => by simp [ρ', Roles.addCoord, r] at h,
+            fun h => by simp [ρ', Roles.addCoord, r] at h,
+            fun h => by simp [ρ', Roles.addCoord, r] at h,
+            fun h => by
+              simp only [ρ', Roles.addCoord, r, ↓reduceIte, Option.some.injEq,
+                RoleCoord.quotInd.injEq] at h
+              subst h
+              exact ⟨fam, eqName, rfl, hcoFam'⟩⟩
+      quotOne := by
+        intro r₁ hr₁ r₂ hr₂ qk' fm eq₁ eq₂ hk₁ hk₂
+        rcases List.mem_append.mp hr₁ with h1 | h1 <;>
+          rcases List.mem_append.mp hr₂ with h2 | h2
+        · exact P.denotes.quotOne r₁ h1 r₂ h2 qk' fm eq₁ eq₂ hk₁ hk₂
+        · simp only [List.mem_singleton] at h2; subst h2
+          simp only [r, Kind.quotient.injEq] at hk₂
+          obtain ⟨rfl, rfl, _⟩ := hk₂
+          exact absurd ⟨r₁, hP ▸ h1, eq₁, hk₁⟩ hnoPrior
+        · simp only [List.mem_singleton] at h1; subst h1
+          simp only [r, Kind.quotient.injEq] at hk₁
+          obtain ⟨rfl, rfl, _⟩ := hk₁
+          exact absurd ⟨r₂, hP ▸ h2, eq₂, hk₂⟩ hnoPrior
+        · simp only [List.mem_singleton] at h1 h2; subst h1; subst h2; rfl
+      quotEq := by
+        intro r' hr' fm eqN ηQ' hk' hcoQ'
+        rcases List.mem_append.mp hr' with h1 | h1
+        · have hneQ : r'.name ≠ sig.name := fun heq => hnotMem (heq ▸ List.mem_map_of_mem h1)
+          simp only [ρ', Roles.addCoord, hneQ, ↓reduceIte] at hcoQ'
+          have hcoEq₀ := P.denotes.quotEq r' h1 fm eqN ηQ' hk' hcoQ'
+          simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono eqN _ hcoEq₀
+        · simp only [List.mem_singleton] at h1; subst h1; simp [r] at hk'
+      canonicalEq := by
+        intro eqN hcan
+        obtain ⟨rEq, rRefl, hrEq, hrRefl, hnmEq, hlenEq, ⟨rec_, refl_, res_, idx_, hkEq⟩,
+          hlenRefl, hkRefl, htyEq, htyRefl⟩ := hcan
+        have hrEq₀ : rEq ∈ P.rows := by
+          rcases List.mem_append.mp hrEq with h | h
+          · exact h
+          · simp only [List.mem_singleton] at h; subst h; simp [r] at hkEq
+        have hrRefl₀ : rRefl ∈ P.rows := by
+          rcases List.mem_append.mp hrRefl with h | h
+          · exact h
+          · simp only [List.mem_singleton] at h; subst h; simp [r] at hkRefl
+        obtain ⟨ηE, hcoE, hblk⟩ := P.denotes.canonicalEq eqN
+          ⟨rEq, rRefl, hrEq₀, hrRefl₀, hnmEq, hlenEq, ⟨rec_, refl_, res_, idx_, hkEq⟩,
+            hlenRefl, hkRefl, htyEq, htyRefl⟩
+        exact ⟨ηE, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono eqN _ hcoE, hblk⟩
+      reserved := {
+        nat := fun hmem => by
+          rw [List.map_append, List.mem_append] at hmem
+          rcases hmem with h1 | h2
+          · obtain ⟨natT, zeroT, succT, hN, hZ, hS, hZt, hSt⟩ := P.denotes.reserved.nat h1
+            exact ⟨natT, zeroT, succT,
+              P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hN,
+              P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hZ,
+              P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hS, hZt, hSt⟩
+          · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
+            exact absurd h2.symm hnotInd.1
+        zero := fun hmem => by
+          rw [List.map_append, List.mem_append] at hmem
+          rcases hmem with h1 | h2
+          · obtain ⟨t, ht⟩ := P.denotes.reserved.zero h1
+            exact ⟨t, P.ρ.addCoord_head _ _ hfresh hroleFresh hseed ht⟩
+          · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
+            exact absurd h2.symm hnotInd.2.1
+        succ := fun hmem => by
+          rw [List.map_append, List.mem_append] at hmem
+          rcases hmem with h1 | h2
+          · obtain ⟨t, ht⟩ := P.denotes.reserved.succ h1
+            exact ⟨t, P.ρ.addCoord_head _ _ hfresh hroleFresh hseed ht⟩
+          · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
+            exact absurd h2.symm hnotInd.2.2.1
+        bool := fun hmem => by
+          rw [List.map_append, List.mem_append] at hmem
+          rcases hmem with h1 | h2
+          · obtain ⟨bT, bt, bf, hB, hT, hF, hTt, hFt⟩ := P.denotes.reserved.bool h1
+            exact ⟨bT, bt, bf,
+              P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hB,
+              P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hT,
+              P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hF, hTt, hFt⟩
+          · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
+            exact absurd h2.symm hnotInd.2.2.2.1
+        eq := fun rc hco => by
+          have hne : (`Eq : Name) ≠ sig.name := hnotInd.2.2.2.2.2.2.1.symm
+          simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
+          exact P.denotes.reserved.eq rc hco
+        iff := fun rc hco => by
+          have hne : (`Iff : Name) ≠ sig.name := hnotInd.2.2.2.2.2.2.2.1.symm
+          simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
+          exact P.denotes.reserved.iff rc hco
+        nonempty := fun rc hco => by
+          have hne : (`Nonempty : Name) ≠ sig.name := hnotInd.2.2.2.2.2.2.2.2.symm
+          simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
+          exact P.denotes.reserved.nonempty rc hco
+        quot := fun rc hco => by
+          have hne : (`Quot : Name) ≠ sig.name := fun heq => by
+            have h := hfixed (.inl heq.symm)
+            rw [← heq] at h; simp [quotName] at h
+          simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
+          exact P.denotes.reserved.quot rc hco
+        quotMk := fun rc hco => by
+          have hne : (`Quot.mk : Name) ≠ sig.name := fun heq => by
+            have h := hfixed (.inr (.inl heq.symm))
+            rw [← heq] at h; simp [quotName] at h
+          simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
+          obtain ⟨η', rfl, hq⟩ := P.denotes.reserved.quotMk rc hco
+          exact ⟨η', rfl, P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hq⟩
+      }
+      propProj := P.denotes.propProj
+      axioms := fun η =>
+        let ⟨r₀, hr₀, hk₀, hco₀, hnd₀, hlen₀, hread₀⟩ := P.denotes.axioms η
+        ⟨r₀, List.mem_append_left _ hr₀, hk₀,
+          P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hco₀, hnd₀, hlen₀,
+          by simpa [Env.Prefix.sigs, expr_map_refl, localTeleMap] using Reads.map hext hread₀⟩
+    }
+
+/-- Structural predecessor extension for quotient declarations (family form).
+`_ev` is kept intentionally as the uniform check-evidence precondition restricting `extendQuot`
+to checked quotient declarations (matching `extendAxiom`, `extendDef`, and `extendOpaque` in
+`extendPred`). -/
 noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = logical before)
     {sig : Signature} {qk : QuotKind} {rs : List Row}
     (hrows : RowsOfQuot before sig qk rs)
@@ -1374,253 +1631,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
       rows := P.rows ++ rs
       ρ := P.ρ.addCoord sig.name (.quotInd (quotFamHead P hP hrows (by decide)))
              (quotFresh P hP hrows) (quotRoleFresh_ind P hP hrows) (quotSeedPriv_ind P hP hrows)
-      denotes := by
-        let fam := quotFam hrows
-        let mkName := quotMkName hrows
-        let eqName := quotEqName hrows
-        let ηQ := quotFamHead P hP hrows (by decide)
-        have hfresh : P.ρ.coord sig.name = none := quotFresh P hP hrows
-        have hroleFresh := quotRoleFresh_ind P hP hrows
-        have hseed := quotSeedPriv_ind P hP hrows
-        have hcoFam : P.ρ.coord fam = some (.quotTy ηQ) := quotFamHead_coord P hP hrows (by decide)
-        obtain ⟨hlen, hnd, hfreshName, hresOK, _, hfixed, _, hneTy, hmkPre, htyEq, hrs⟩ :=
-          quotRowsSpec hrows
-        obtain ⟨_, hnoPrior⟩ := hneTy (by decide)
-        obtain ⟨rMk, hrMk, hnmMk, hkMk⟩ := hmkPre rfl
-        have hrMkP : rMk ∈ P.rows := hP ▸ hrMk
-        obtain ⟨_, _, _, _, hcoMk, _, _, _, _, _, _, _, _, hqMk⟩ := P.denotes.reads rMk hrMkP
-        obtain ⟨ηMk, _, hmkRole, _, _⟩ := hqMk _ _ _ hkMk
-        have hcoMk0 : P.ρ.coord rMk.name = some (.quotMk ηMk) := hmkRole rfl ▸ hcoMk
-        obtain ⟨fm', _, hkMk', hfm'⟩ := (P.denotes.quotName rMk hrMkP ηMk).2.1 hcoMk0
-        rw [hkMk] at hkMk'; injection hkMk' with _ hfmEq _
-        subst hfmEq
-        rw [hcoFam] at hfm'; injection hfm' with hηEq; injection hηEq with hηEq
-        subst hηEq
-        have hcoMkName : P.ρ.coord mkName = some (.quotMk ηQ) := by
-          change P.ρ.coord (quotMkName hrows) = _
-          rw [← hnmMk]; exact hcoMk0
-        have hnotMem : sig.name ∉ P.rows.map (·.name) := by
-          rw [hP]; exact hfreshName.not_mem_logical
-        have hnotInd := ReservedOK.quot_not_reserved_ind hresOK ⟨.ind, fam, eqName, rfl⟩
-        let ρ' := P.ρ.addCoord sig.name (.quotInd ηQ) hfresh hroleFresh hseed
-        have hext : Roles.Extends P.ρ ρ' .refl :=
-          P.ρ.addCoord_extends sig.name (.quotInd ηQ) hfresh hroleFresh hseed
-        have hcoFam' : ρ'.coord fam = some (.quotTy ηQ) := by
-          simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono fam _ hcoFam
-        have hcoMk' : ρ'.coord mkName = some (.quotMk ηQ) := by
-          simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono mkName _ hcoMkName
-        let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .ind fam eqName, false, false⟩
-        have hnewRow : RowReadsT P.E ρ' r := by
-          cases hps : sig.params with
-          | nil => simp [hps, quotArity] at hlen
-          | cons u rest =>
-            cases rest with
-            | cons _ _ => simp [hps, quotArity] at hlen
-            | nil =>
-              have hrEq : r = ⟨sig.name, ([u]), canonicalQuotTypeAt .ind fam mkName eqName ([u]),
-                  .quotient .ind fam eqName, false, false⟩ := by
-                dsimp only [r, fam, mkName, eqName]
-                rw [htyEq, hps]
-              rw [hrEq]
-              obtain ⟨Hs₀, hH₀, hConv₀⟩ := quotInd_converts P.wf ηQ (.param (0 : Param 1))
-              obtain ⟨uTy, hTy₀⟩ := hConv₀.left
-              refine rowReadsT_new_quot P.wf (qk := .ind) (fam := fam) (eqName := eqName)
-                (η := ηQ) (rc := .quotInd ηQ) (hnd := hps ▸ hnd) rfl
-                (by simp [ρ', Roles.addCoord])
-                ⟨fun h => (by cases h), fun h => (by cases h), fun h => (by cases h), fun _ => rfl⟩
-                ⟨.ind, .inr (.inr (.inr ⟨rfl, rfl⟩))⟩
-                (reads_quotInd eqName u (hps ▸ hnd) hcoFam' hcoMk') hTy₀ ?_
-              intro ℓ ls hls kq hkq
-              rcases hkq with ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ | ⟨_, rfl⟩
-              · cases h
-              · cases h
-              · cases h
-              · exact quotHeadTy hH₀ hConv₀ ls hls
-        change RowsDenote P.E ρ' (P.rows ++ rs)
-        refine hrs.symm ▸ (?_ : RowsDenote P.E ρ' (P.rows ++ ([r])))
-        exact {
-            nodup := by
-              rw [List.map_append, List.nodup_append]
-              refine ⟨P.denotes.nodup, List.nodup_singleton _, fun n hn m hm heq => ?_⟩
-              simp only [List.map_cons, List.map_nil, List.mem_singleton] at hm
-              rw [heq, hm] at hn; exact hnotMem hn
-            safe := by
-              intro r' hr'
-              rcases List.mem_append.mp hr' with h1 | h2
-              · exact P.denotes.safe r' h1
-              · simp only [List.mem_singleton] at h2; subst h2; exact ⟨rfl, rfl⟩
-            dom := by
-              intro n
-              rw [List.map_append, List.mem_append]
-              simp only [List.map_cons, List.map_nil, List.mem_singleton]
-              by_cases hn : n = sig.name
-              · subst hn
-                exact ⟨fun _ => .inr rfl, fun _ => ⟨.quotInd ηQ, by simp [ρ', Roles.addCoord]⟩⟩
-              · simp only [ρ', Roles.addCoord, hn, ↓reduceIte]
-                exact (P.denotes.dom n).trans ⟨.inl, fun h => h.resolve_right hn⟩
-            bound := by
-              intro sig' η
-              cases sig' with
-              | const ck' nl' =>
-                obtain ⟨n, hn⟩ := P.denotes.bound (.const ck' nl') η
-                exact ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
-              | «inductive» ι =>
-                have h0 := P.denotes.bound (.inductive ι) η
-                simp only [RolesBound] at h0 ⊢
-                split at h0 <;> rename_i hs
-                · simp only [hs, ↓reduceIte]; exact h0
-                · simp only [hs, ↓reduceIte]
-                  obtain ⟨hd, hinds, hctors, hrecrs⟩ := h0
-                  refine ⟨hd,
-                    fun s => let ⟨n, hn⟩ := hinds s; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩,
-                    fun s c => let ⟨n, hn⟩ := hctors s c; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩,
-                    fun s => let ⟨n, hn⟩ := hrecrs s; ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩⟩
-              | quot =>
-                obtain ⟨n, hn⟩ := P.denotes.bound .quot η
-                exact ⟨n, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono n _ hn⟩
-            reads := by
-              intro r' hr'
-              rcases List.mem_append.mp hr' with h1 | h2
-              · refine rowReadsT_lift hext ?_ (P.denotes.reads r' h1)
-                intro ι η dec₁ hdec₁
-                exact ⟨dec₁, hdec₁, (indBlockDecor_map_refl dec₁).symm⟩
-              · simp only [List.mem_singleton] at h2; subst h2; exact hnewRow
-            ctorKind := by
-              intro r' hr' ι η s c hco
-              rcases List.mem_append.mp hr' with h1 | h2
-              · have hne : r'.name ≠ sig.name := fun heq => hnotMem (heq ▸ List.mem_map_of_mem h1)
-                simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
-                exact P.denotes.ctorKind r' h1 η s c hco
-              · simp only [List.mem_singleton] at h2; subst h2
-                simp [ρ', Roles.addCoord, r] at hco
-            quotName := by
-              intro r' hr' η
-              rcases List.mem_append.mp hr' with h1 | h2
-              · have hne : r'.name ≠ sig.name := fun heq => hnotMem (heq ▸ List.mem_map_of_mem h1)
-                have hq := P.denotes.quotName r' h1 η
-                simp only [ρ', Roles.addCoord, hne, ↓reduceIte]
-                refine ⟨hq.1,
-                  fun h => let ⟨fm, eq', hk', hfm⟩ := hq.2.1 h;
-                    ⟨fm, eq', hk', P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hfm⟩,
-                  fun h => let ⟨fm, eq', hk', hfm⟩ := hq.2.2.1 h;
-                    ⟨fm, eq', hk', P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hfm⟩,
-                  fun h => let ⟨fm, eq', hk', hfm⟩ := hq.2.2.2 h;
-                    ⟨fm, eq', hk', P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hfm⟩⟩
-              · simp only [List.mem_singleton] at h2; subst h2
-                refine ⟨fun h => by simp [ρ', Roles.addCoord, r] at h,
-                  fun h => by simp [ρ', Roles.addCoord, r] at h,
-                  fun h => by simp [ρ', Roles.addCoord, r] at h,
-                  fun h => by
-                    simp only [ρ', Roles.addCoord, r, ↓reduceIte, Option.some.injEq,
-                      RoleCoord.quotInd.injEq] at h
-                    subst h
-                    exact ⟨fam, eqName, rfl, hcoFam'⟩⟩
-            quotOne := by
-              intro r₁ hr₁ r₂ hr₂ qk' fm eq₁ eq₂ hk₁ hk₂
-              rcases List.mem_append.mp hr₁ with h1 | h1 <;>
-                rcases List.mem_append.mp hr₂ with h2 | h2
-              · exact P.denotes.quotOne r₁ h1 r₂ h2 qk' fm eq₁ eq₂ hk₁ hk₂
-              · simp only [List.mem_singleton] at h2; subst h2
-                simp only [r, Kind.quotient.injEq] at hk₂
-                obtain ⟨rfl, rfl, _⟩ := hk₂
-                exact absurd ⟨r₁, hP ▸ h1, eq₁, hk₁⟩ hnoPrior
-              · simp only [List.mem_singleton] at h1; subst h1
-                simp only [r, Kind.quotient.injEq] at hk₁
-                obtain ⟨rfl, rfl, _⟩ := hk₁
-                exact absurd ⟨r₂, hP ▸ h2, eq₂, hk₂⟩ hnoPrior
-              · simp only [List.mem_singleton] at h1 h2; subst h1; subst h2; rfl
-            quotEq := by
-              intro r' hr' fm eqN ηQ' hk' hcoQ'
-              rcases List.mem_append.mp hr' with h1 | h1
-              · have hneQ : r'.name ≠ sig.name := fun heq => hnotMem (heq ▸ List.mem_map_of_mem h1)
-                simp only [ρ', Roles.addCoord, hneQ, ↓reduceIte] at hcoQ'
-                have hcoEq₀ := P.denotes.quotEq r' h1 fm eqN ηQ' hk' hcoQ'
-                simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono eqN _ hcoEq₀
-              · simp only [List.mem_singleton] at h1; subst h1; simp [r] at hk'
-            canonicalEq := by
-              intro eqN hcan
-              obtain ⟨rEq, rRefl, hrEq, hrRefl, hnmEq, hlenEq, ⟨rec_, refl_, res_, idx_, hkEq⟩,
-                hlenRefl, hkRefl, htyEq, htyRefl⟩ := hcan
-              have hrEq₀ : rEq ∈ P.rows := by
-                rcases List.mem_append.mp hrEq with h | h
-                · exact h
-                · simp only [List.mem_singleton] at h; subst h; simp [r] at hkEq
-              have hrRefl₀ : rRefl ∈ P.rows := by
-                rcases List.mem_append.mp hrRefl with h | h
-                · exact h
-                · simp only [List.mem_singleton] at h; subst h; simp [r] at hkRefl
-              obtain ⟨ηE, hcoE, hblk⟩ := P.denotes.canonicalEq eqN
-                ⟨rEq, rRefl, hrEq₀, hrRefl₀, hnmEq, hlenEq, ⟨rec_, refl_, res_, idx_, hkEq⟩,
-                  hlenRefl, hkRefl, htyEq, htyRefl⟩
-              exact ⟨ηE, by simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono eqN _ hcoE, hblk⟩
-            reserved := {
-              nat := fun hmem => by
-                rw [List.map_append, List.mem_append] at hmem
-                rcases hmem with h1 | h2
-                · obtain ⟨natT, zeroT, succT, hN, hZ, hS, hZt, hSt⟩ := P.denotes.reserved.nat h1
-                  exact ⟨natT, zeroT, succT,
-                    P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hN,
-                    P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hZ,
-                    P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hS, hZt, hSt⟩
-                · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
-                  exact absurd h2.symm hnotInd.1
-              zero := fun hmem => by
-                rw [List.map_append, List.mem_append] at hmem
-                rcases hmem with h1 | h2
-                · obtain ⟨t, ht⟩ := P.denotes.reserved.zero h1
-                  exact ⟨t, P.ρ.addCoord_head _ _ hfresh hroleFresh hseed ht⟩
-                · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
-                  exact absurd h2.symm hnotInd.2.1
-              succ := fun hmem => by
-                rw [List.map_append, List.mem_append] at hmem
-                rcases hmem with h1 | h2
-                · obtain ⟨t, ht⟩ := P.denotes.reserved.succ h1
-                  exact ⟨t, P.ρ.addCoord_head _ _ hfresh hroleFresh hseed ht⟩
-                · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
-                  exact absurd h2.symm hnotInd.2.2.1
-              bool := fun hmem => by
-                rw [List.map_append, List.mem_append] at hmem
-                rcases hmem with h1 | h2
-                · obtain ⟨bT, bt, bf, hB, hT, hF, hTt, hFt⟩ := P.denotes.reserved.bool h1
-                  exact ⟨bT, bt, bf,
-                    P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hB,
-                    P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hT,
-                    P.ρ.addCoord_head _ _ hfresh hroleFresh hseed hF, hTt, hFt⟩
-                · simp only [List.map_cons, List.map_nil, List.mem_singleton] at h2
-                  exact absurd h2.symm hnotInd.2.2.2.1
-              eq := fun rc hco => by
-                have hne : (`Eq : Name) ≠ sig.name := hnotInd.2.2.2.2.2.2.1.symm
-                simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
-                exact P.denotes.reserved.eq rc hco
-              iff := fun rc hco => by
-                have hne : (`Iff : Name) ≠ sig.name := hnotInd.2.2.2.2.2.2.2.1.symm
-                simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
-                exact P.denotes.reserved.iff rc hco
-              nonempty := fun rc hco => by
-                have hne : (`Nonempty : Name) ≠ sig.name := hnotInd.2.2.2.2.2.2.2.2.symm
-                simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
-                exact P.denotes.reserved.nonempty rc hco
-              quot := fun rc hco => by
-                have hne : (`Quot : Name) ≠ sig.name := fun heq => by
-                  have h := hfixed (.inl heq.symm)
-                  rw [← heq] at h; simp [quotName] at h
-                simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
-                exact P.denotes.reserved.quot rc hco
-              quotMk := fun rc hco => by
-                have hne : (`Quot.mk : Name) ≠ sig.name := fun heq => by
-                  have h := hfixed (.inr (.inl heq.symm))
-                  rw [← heq] at h; simp [quotName] at h
-                simp only [ρ', Roles.addCoord, hne, ↓reduceIte] at hco
-                obtain ⟨η', rfl, hq⟩ := P.denotes.reserved.quotMk rc hco
-                exact ⟨η', rfl, P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hq⟩
-            }
-            propProj := P.denotes.propProj
-            axioms := fun η =>
-              let ⟨r₀, hr₀, hk₀, hco₀, hnd₀, hlen₀, hread₀⟩ := P.denotes.axioms η
-              ⟨r₀, List.mem_append_left _ hr₀, hk₀,
-                P.ρ.addCoord_coord _ _ hfresh hroleFresh hseed hco₀, hnd₀, hlen₀,
-                by simpa [Env.Prefix.sigs, expr_map_refl, localTeleMap] using Reads.map hext hread₀⟩
-          }
+      denotes := by exact extendQuot_ind_denotes P hP hrows
       supported := P.supported }
 
 /-! #### Definitional (`rfl`) shape lemmas for `extendQuot` -/

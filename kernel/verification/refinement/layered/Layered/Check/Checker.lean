@@ -22,11 +22,11 @@ namespace Layered.Check
 checker engine's terms and local context satisfies `Inv`, given its world, in a root frame at
 depth `0` with the checker's parameters and safety and no opened locals; the store keeps
 `StoreInv`. -/
-theorem checker_with_safety_grown_inv {W : World} {G : Ghost} {t : term.Terms}
+theorem checker_with_safety_grown_inv {cfg : limits.Config} {W : World} {G : Ghost} {t : term.Terms}
     {env1 : env.Environment} {context : synthetic.Context} {store : nbe.Store}
     {params : alloc.vec.Vec U32} {unsafe_ : Bool} {ck : check.Checker}
     (hstore : StoreInv W G store env1)
-    (h : check.Checker.with_safety t env1 context store params unsafe_ = Result.ok ck) :
+    (h : check.Checker.with_safety cfg t env1 context store params unsafe_ = Result.ok ck) :
     ∃ G' Δ, (∀ (t' : term.Terms) (lv : alloc.vec.Vec (U32 × Option U32))
           (lb : alloc.vec.Vec (U32 × U32)),
         WorldMatches W { ck.en with t := t', locals := lv, local_binders := lb } →
@@ -49,11 +49,11 @@ theorem checker_with_safety_grown_inv {W : World} {G : Ghost} {t : term.Terms}
 /-- `Checker::with_safety` (`check.rs:160-177`): from `StoreInv`, the checker's engine satisfies
 `Inv` in a root frame at depth `0` with the checker's parameters and safety, no opened locals, and
 keeps `StoreInv`. -/
-theorem checker_with_safety_inv {W : World} {G : Ghost} {t : term.Terms}
+theorem checker_with_safety_inv {cfg : limits.Config} {W : World} {G : Ghost} {t : term.Terms}
     {env1 : env.Environment} {context : synthetic.Context} {store : nbe.Store}
     {params : alloc.vec.Vec U32} {unsafe_ : Bool} {ck : check.Checker}
     (hstore : StoreInv W G store env1)
-    (h : check.Checker.with_safety t env1 context store params unsafe_ = Result.ok ck)
+    (h : check.Checker.with_safety cfg t env1 context store params unsafe_ = Result.ok ck)
     (hw : WorldMatches W ck.en) :
     ∃ G' Δ, Inv W G' Δ ck.en ∧ StoreInv W G' ck.en.s env1 ∧ FrameCurrent Δ G'.locals ∧
       Δ.depth = 0 ∧ Δ.params = params.val ∧ Δ.unsafe_ = unsafe_ ∧ Δ.partial_ = false ∧
@@ -305,8 +305,5 @@ theorem infer_sort_closed_sound (W : World)
     ⟨fun i => (hc i).symm, rfl, rfl, rfl, rfl, by rw [hor]; trivial⟩
   exact ⟨G', en1, t', hp, hls, hck, τ, u, Δ0, fun _ => rfl, rfl, rfl, rfl, rfl, rfl, hd Δ0 hf⟩
 
-#print axioms checker_with_safety_inv
-#print axioms infer_sort_sound
-#print axioms infer_sort_closed_sound
 
 end Layered.Check

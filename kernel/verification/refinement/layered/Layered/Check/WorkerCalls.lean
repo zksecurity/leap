@@ -11,6 +11,18 @@ namespace Layered.Check
 
 abbrev WorkerVerdict := core.result.Result Unit (error_ast.Error error.Diagnostic)
 
+/-- A chain of field tests that stops at the first unequal field, negated, decides inequality. -/
+private theorem chain_ne {A B C D E F G : Prop} [Decidable A] [Decidable B] [Decidable C] [Decidable D]
+    [Decidable E] [Decidable F] [Decidable G] {r : Bool}
+    (h : (do
+        let lift ← do
+          let b ← (if A then (if B then (if C then (if D then (if E then ok (decide F) else ok false)
+            else ok false) else ok false) else ok false) else ok false : Result Bool)
+          if b = true then ok (decide G) else ok false
+        ok (decide ¬lift = true) : Result Bool) = ok r) :
+    r = true ↔ ¬(A ∧ B ∧ C ∧ D ∧ E ∧ F ∧ G) := by
+  split_ifs at h <;> simp only [bind_ok] at h <;> (split_ifs at h) <;> cases r <;> simp_all
+
 /-- The inequality test of two terms checkpoints decides their equality. -/
 theorem terms_checkpoint_ne {a b : term.TermsCheckpoint} {r : Bool}
     (h : core.cmp.PartialEq.ne.trait_default
@@ -21,9 +33,8 @@ theorem terms_checkpoint_ne {a b : term.TermsCheckpoint} {r : Bool}
   simp only [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
     term.TermsCheckpoint.Insts.CoreCmpPartialEqTermsCheckpoint.eq,
     scope_backend.StorageCheckpoint.Insts.CoreCmpPartialEqStorageCheckpoint.eq] at h
-  by_cases hp : p = p' <;> by_cases he : e = e' <;> by_cases hl : l = l' <;>
-    by_cases hw : w = w' <;> by_cases hn : n = n' <;> by_cases hs : s = s' <;>
-    by_cases hv : v = v' <;> simp_all [bind_ok]
+  rw [chain_ne h, ne_eq, term.TermsCheckpoint.mk.injEq, scope_backend.StorageCheckpoint.mk.injEq, and_assoc,
+    and_assoc, and_assoc, and_assoc, and_assoc]
 
 /-- Signature validation returns its verdict with the terms selected by the checkpoint test. -/
 theorem validate_signature_calls {t ev ctx decl r out}
@@ -59,12 +70,12 @@ theorem worker_job_calls {t ev store job out}
   exact ⟨selected, hs, run⟩
 
 /-- One complete pass of the checker, including its budget verdict and requested operation. -/
-def WorkerAttempt (ev : env.Environment) (ctx : synthetic.Context) (d : env.Decl)
+def WorkerAttempt {cfg : limits.Config} (ev : env.Environment) (ctx : synthetic.Context) (d : env.Decl)
     (value : Option U32) (thm : Bool) (lim : limits.Limits) (t : term.Terms) (s : nbe.Store)
     (nextTerms : term.Terms) (saved : nbe.Store) (r : WorkerVerdict) (wanted : Option U32) : Prop :=
   ∃ frozen ps en demand depth limited budget inner checked,
     term.Terms.frozen t = Result.ok frozen ∧ alloc.vec.CloneVec.clone core.clone.CloneU32 d.params = Result.ok ps ∧
-    nbe.Engine.new t (some frozen) ev ctx s ps d.unsafe_ d.partial = Result.ok en ∧
+    nbe.Engine.new cfg t (some frozen) ev ctx s ps d.unsafe_ d.partial = Result.ok en ∧
     nbe.Engine.native_on_demand en = Result.ok demand ∧ limits.Limits.impl.max_rec_depth lim = Result.ok depth ∧
     nbe.Engine.limit_recursion demand depth = Result.ok limited ∧ limits.Budget.from lim = Result.ok budget ∧
     check.check_typed {limited with budget} d value thm = Result.ok (inner, checked) ∧

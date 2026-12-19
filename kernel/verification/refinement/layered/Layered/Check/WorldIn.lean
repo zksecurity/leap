@@ -40,7 +40,7 @@ structure OuterOKIn (A : Bool) (rows : U32 → Option env.Decl) (en : nbe.Engine
   levels : LevelArenaWF en.t.u.levels
   inst : InstOK en.t
   nodes : NodeOverlayOK en
-  declMeta : DeclMetaClassAgrees en.decl_meta en.env
+  declMeta : DeclMetaAgrees en.decl_meta en.env
   env : EnvOK en.t en.env en.context rows
   known : KnownOK en.env en.context en.known
   nat : NatIn A en
@@ -76,7 +76,7 @@ theorem OuterOKIn.of_post {A : Bool} {rows : U32 → Option env.Decl} {W : World
     by rw [hp.sameEnv, hp.sameSynContext, hp.sameKnown]; exact ho.known, ?_⟩, worldIn_congr A hW⟩
   cases A
   · trivial
-  · show ∀ n, (engineWorld en').authorized n → NatReservedOK (engineWorld en')
+  · change ∀ n, (engineWorld en').authorized n → NatReservedOK (engineWorld en')
     rw [hW]; exact ho.nat
 
 theorem OuterOKIn.with_depths {A : Bool} {rows : U32 → Option env.Decl} {en : nbe.Engine}
@@ -139,7 +139,7 @@ theorem _root_.Layered.Nbe.Physical.Inv.with_terms_locals {W W' : World} {G : Gh
       by_contra hge
       rw [List.getElem?_eq_none (by omega)] at hget
       cases hget
-    show lv.val[l.index]? = _
+    change lv.val[l.index]? = _
     rw [hlv, List.getElem?_append_left hlt]
     exact hget
   exact { h with
@@ -162,7 +162,7 @@ theorem worldIn_natOp_step {A : Bool} {en : nbe.Engine} {t' : term.Terms}
       nbe.View.name (engineView en) :=
     funext fun _ => view_name_env (show (engineView _).env = (engineView en).env from rfl)
   cases A <;>
-    (show (engineWorld { en with t := t', locals := lv, local_binders := lb }).natOp = (engineWorld en).natOp
+    (change (engineWorld { en with t := t', locals := lv, local_binders := lb }).natOp = (engineWorld en).natOp
      unfold engineWorld
      rw [hname])
 
@@ -249,7 +249,7 @@ theorem _root_.Layered.Nbe.Physical.Inv.level_stepIn {A : Bool} (hF : A = true �
 /-- A term store write that extends the arenas, together with appending checker locals, keeps
 `OuterOK` and carries `Inv` to the world of the written engine, which extends the world of the
 original one. -/
-theorem _root_.Layered.Nbe.Physical.Inv.term_step (hF : NativeAuthorizedFrame) {rows : U32 → Option env.Decl}
+theorem _root_.Layered.Nbe.Physical.Inv.term_step {rows : U32 → Option env.Decl}
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {t' : term.Terms} {lv : alloc.vec.Vec (U32 × Option U32)}
     {lb : alloc.vec.Vec (U32 × U32)} {xs : List (U32 × Option U32)}
     (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en) (hlv : lv.val = en.locals.val ++ xs)
@@ -259,13 +259,12 @@ theorem _root_.Layered.Nbe.Physical.Inv.term_step (hF : NativeAuthorizedFrame) {
         { en with t := t', locals := lv, local_binders := lb } ∧
       OuterOK rows { en with t := t', locals := lv, local_binders := lb } ∧
       WorldExtends (engineWorld en) (engineWorld { en with t := t', locals := lv, local_binders := lb }) := by
-  obtain ⟨a, b, c⟩ := Inv.term_stepIn (A := true) (fun _ => hF) hinv (ho.toIn true) hlv hok hlw hinst hxN hxL
+  obtain ⟨a, b, c⟩ := Inv.term_stepIn (A := true) (fun _ => nativeAuthorizedFrame) hinv (ho.toIn true) hlv hok hlw hinst hxN hxL
   exact ⟨a, b.toOuter, c⟩
 
-#print axioms Layered.Nbe.Physical.Inv.term_step
 
 /-- `Terms::node` on an engine's terms. -/
-theorem _root_.Layered.Nbe.Physical.Inv.node_step (hF : NativeAuthorizedFrame) {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
+theorem _root_.Layered.Nbe.Physical.Inv.node_step {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {en : nbe.Engine} {n : expr_ast.Node} {i : U32} {t' : term.Terms} {r : RawTerm}
     (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en)
     (hr : RawOfNode (termCell en.t.scope) n r)
@@ -274,17 +273,17 @@ theorem _root_.Layered.Nbe.Physical.Inv.node_step (hF : NativeAuthorizedFrame) {
       WorldExtends (engineWorld en) (engineWorld { en with t := t' }) ∧
       TermArenasExtend en.t.scope t'.scope ∧ ArenaExtends en.t.u.levels t'.u.levels ∧
       RawTermDenotes (termCell t'.scope) i r := by
-  obtain ⟨a, b, c, d, e, f⟩ := Inv.node_stepIn (A := true) (fun _ => hF) hinv (ho.toIn true) hr h
+  obtain ⟨a, b, c, d, e, f⟩ := Inv.node_stepIn (A := true) (fun _ => nativeAuthorizedFrame) hinv (ho.toIn true) hr h
   exact ⟨a, b.toOuter, c, d, e, f⟩
 
 /-- Interning levels into an engine's terms. -/
-theorem _root_.Layered.Nbe.Physical.Inv.level_step (hF : NativeAuthorizedFrame) {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
+theorem _root_.Layered.Nbe.Physical.Inv.level_step {rows : U32 → Option env.Decl} {G : Ghost} {Δ : Ctx}
     {en : nbe.Engine} {t' : term.Terms} (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en)
     (h : LevelSteps en.t t') :
     Inv (engineWorld { en with t := t' }) G Δ { en with t := t' } ∧ OuterOK rows { en with t := t' } ∧
       WorldExtends (engineWorld en) (engineWorld { en with t := t' }) ∧
       t'.scope = en.t.scope ∧ ArenaExtends en.t.u.levels t'.u.levels := by
-  obtain ⟨a, b, c, d, e⟩ := Inv.level_stepIn (A := true) (fun _ => hF) hinv (ho.toIn true) h
+  obtain ⟨a, b, c, d, e⟩ := Inv.level_stepIn (A := true) (fun _ => nativeAuthorizedFrame) hinv (ho.toIn true) h
   exact ⟨a, b.toOuter, c, d, e⟩
 
 end Layered.Check

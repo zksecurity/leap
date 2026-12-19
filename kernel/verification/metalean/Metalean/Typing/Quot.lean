@@ -111,7 +111,7 @@ theorem Quot.compatType_isType {ηeq : Head ζ (.inductive Eq.sig)}
       .forallE α.wk.wk .prop := by
     have hty : (Expr.forallE α.wk.wk.wk .prop).inst (.var ⟨n, by omega⟩) =
         Expr.forallE α.wk.wk (.prop : Expr ζ ℓ (n + 2 + 1)) := by
-      rw [Expr.inst, Expr.subst, ← Expr.inst, Expr.inst_wk]
+      rw [Expr.inst, Expr.subst_forallE, ← Expr.inst, Expr.inst_wk]
       rfl
     rwa [hty] at h₁
   have hP : E[(Γ.snoc α).snoc α.wk] ⊢

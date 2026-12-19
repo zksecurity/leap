@@ -18,31 +18,6 @@ open Leap.Refinement.Terms Leap.Refinement.Levels Layered.Terms Layered.Nbe Laye
 
 namespace Layered.Check
 
-/-- The native-arithmetic authorization of a name persists when the terms grow and the environment
-gains rows and names: the names and keys only grow, every lookup is the earlier one or a new name, each
-new answer names its own cell, and every earlier answer is kept. -/
-def AuthorizedMono : Prop :=
-  ∀ (ctx : synthetic.Context),
-  ∀ (t t' : term.Terms) (ev ev' : env.Environment) (rs rs' : U32 → Option env.Decl) (n : U32),
-    StoreOK t.u.levels t.scope → LevelArenaWF t.u.levels → EnvOK t ev ctx rs →
-    EnvOK t' ev' ctx rs' →
-    TermArenasExtend t.scope t'.scope → ArenaExtends t.u.levels t'.u.levels →
-    (∀ m d, rs m = some d → rs' m = some d) →
-    NamesGrow ev ev' → NamesKeep ev ev' → NewCells ev ev' → ArenaExtends ev.name_keys ev'.name_keys →
-    (∀ q a, nameGet ev q = Result.ok (some a) → nameGet ev' q = Result.ok (some a)) →
-    NativeMatch t ev ctx n →
-    NativeMatch t' ev' ctx n
-
-/-- Equal name tables grow trivially. -/
-theorem names_eq_steps {ev ev' : env.Environment} (hn : ev'.names = ev.names) (hm : ev'.name_map = ev.name_map)
-    (hk : ev'.name_keys = ev.name_keys) :
-    NamesGrow ev ev' ∧ NamesKeep ev ev' ∧ NewCells ev ev' ∧ ArenaExtends ev.name_keys ev'.name_keys ∧
-      ∀ q a, nameGet ev q = Result.ok (some a) → nameGet ev' q = Result.ok (some a) := by
-  have hg : ∀ q, nameGet ev' q = nameGet ev q := fun q => by unfold nameGet; rw [hm]
-  exact ⟨⟨by rw [hn], fun _ q => .inl (hg q)⟩, fun hw => ⟨by rw [hn]; exact hw, by rw [hn]; exact ArenaExtends.refl _⟩,
-    fun _ q m hq hne => absurd ((hg q).symm.trans hq) hne, by rw [hk]; exact ArenaExtends.refl _,
-    fun q a h => (hg q).trans h⟩
-
 /-! ### ASCII texts as bytes -/
 
 private theorem byte_list_loop (bytes : ByteArray) (i : Nat) (acc : List UInt8) :
@@ -260,11 +235,21 @@ theorem digitText_append {D E : String} (hD : DigitText D) (hE : DigitText E) : 
 
 /-- The digit table `env::push_decimal` indexes (`env.rs:707-710`). -/
 theorem digit_table : (toStr "0123456789").val.map (·.val) = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57] := by
-  sorry
+  have hsz : "0123456789".toByteArray.size = 10 := rfl
+  have hfit : "0123456789".toByteArray.size ≤ U32.max := by rw [hsz, U32.max_eq]; omega
+  have hlist : "0123456789".toList = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] := rfl
+  have hascii : ∀ c ∈ "0123456789".toList, c.toNat < 128 := by
+    rw [hlist]
+    intro c hc
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+    rcases hc with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  rw [toStr_ascii hfit hascii, hlist]
+  rfl
 
-/-- The decimal digit writer (`env.rs:707-710`) appends one decimal digit. -/
-theorem push_digit_digit {text out : String} {digit : Usize} (bound : digit.val < 10)
-    (run : env.push_digit text digit = Result.ok out) : ∃ D, out = text ++ D ∧ DigitText D := by
+/-- The digit writer (`env.rs:707-710`) appends `Nat.digitChar digit.val`. -/
+private theorem push_digit_eq_char {text out : String} {digit : Usize} (bound : digit.val < 10)
+    (run : env.push_digit text digit = Result.ok out) :
+    out = text ++ String.singleton (Nat.digitChar digit.val) := by
   unfold env.push_digit at run
   obtain ⟨i, hi, run⟩ := bind_eq_ok run
   have hiv : i.val = digit.val + 1 := by
@@ -279,11 +264,10 @@ theorem push_digit_digit {text out : String} {digit : Usize} (bound : digit.val 
     unfold alloc.string.String.push_str at run
     obtain ⟨R, hR, run⟩ := bind_eq_ok run
     cases Result.ok_injective run
-    refine ⟨R, rfl, ?_⟩
     have hRs := strOfString_stringOfStr hR
-    -- the appended text is the digit's character
     have hdig : ∀ d, d < 10 → ∀ (L : List U8) (hL : L.map (·.val) = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57])
-        (x : Str), x.val = (L.take (d + 1)).drop d → ∀ R : String, StdModel.strOfString R = Result.ok x → DigitText R := by
+        (x : Str), x.val = (L.take (d + 1)).drop d → ∀ R : String, StdModel.strOfString R = Result.ok x →
+        R = String.singleton (Nat.digitChar d) := by
       intro d hd L hL x hx R hR
       have hcases : d = 0 ∨ d = 1 ∨ d = 2 ∨ d = 3 ∨ d = 4 ∨ d = 5 ∨ d = 6 ∨ d = 7 ∨ d = 8 ∨ d = 9 := by omega
       have hmap : x.val.map (·.val) = [48 + d] := by
@@ -295,20 +279,147 @@ theorem push_digit_digit {text out : String} {digit : Usize} (bound : digit.val 
         refine (strOfString_eq_toStr hR hS).mp (Slice.ext _ _ ?_)
         apply List.map_injective_iff.mpr (fun a b h => UScalar.eq_of_val_eq h)
         rw [hmap, toStr_ascii hS hSa, hSl]
-      have hS := hval (String.singleton (Char.ofNat (48 + d)))
+      have hS := hval (String.singleton (Nat.digitChar d))
       rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        (rw [hS (lit_fits _ (by change 1 ≤ 1000; omega)) (by simp) (by rfl)]
-         simp [DigitText])
-    exact hdig digit.val bound _ digit_table _
-      (by simp only [Slice.from_val]; rw [hiv]) R hRs
+        exact hS (lit_fits _ (by change 1 ≤ 1000; omega)) (by simp [Nat.digitChar]) (by decide)
+    rw [hdig digit.val bound _ digit_table _ (by simp only [Slice.from_val]; rw [hiv]) R hRs]
   · simp at hsd
+
+theorem push_digit_digit {text out : String} {digit : Usize} (bound : digit.val < 10)
+    (run : env.push_digit text digit = Result.ok out) : ∃ D, out = text ++ D ∧ DigitText D := by
+  refine ⟨String.singleton (Nat.digitChar digit.val), push_digit_eq_char bound run, ?_⟩
+  have hcases : digit.val = 0 ∨ digit.val = 1 ∨ digit.val = 2 ∨ digit.val = 3 ∨ digit.val = 4 ∨
+      digit.val = 5 ∨ digit.val = 6 ∨ digit.val = 7 ∨ digit.val = 8 ∨ digit.val = 9 := by omega
+  rcases hcases with h | h | h | h | h | h | h | h | h | h <;> rw [h] <;> simp [DigitText, Nat.digitChar]
+
+private theorem toDigitsCore_append (fuel n : Nat) (ds : List Char) :
+    Nat.toDigitsCore 10 fuel n ds = Nat.toDigitsCore 10 fuel n List.nil ++ ds := by
+  induction fuel generalizing n ds with
+  | zero => rfl
+  | succ f ih =>
+    rw [Nat.toDigitsCore, Nat.toDigitsCore]
+    by_cases h0 : n / 10 = 0
+    · simp [h0]
+    · simp only [h0, ↓reduceIte]
+      rw [ih (n / 10) (Nat.digitChar (n % 10) :: ds), ih (n / 10) ([Nat.digitChar (n % 10)] : List Char),
+        List.append_assoc, List.singleton_append]
+
+private theorem toString_nat_ge10 {n : Nat} (hge : 10 ≤ n) :
+    toString n = toString (n / 10) ++ String.singleton (Nat.digitChar (n % 10)) := by
+  have h1 : ∀ m, toString m = String.ofList (Nat.toDigits 10 m) := fun _ => rfl
+  rw [h1 n, h1 (n / 10)]
+  unfold Nat.toDigits
+  have hstep : Nat.toDigitsCore 10 (n + 1) n List.nil =
+      Nat.toDigitsCore 10 n (n / 10) ([Nat.digitChar (n % 10)] : List Char) := by
+    rw [Nat.toDigitsCore, ite_eq_right (by omega)]
+  rw [hstep, toDigitsCore_append]
+  have hfuel : Nat.toDigitsCore 10 n (n / 10) List.nil = Nat.toDigitsCore 10 (n / 10 + 1) (n / 10) List.nil := by
+    have hgen : ∀ (f₁ f₂ m : Nat), m < f₁ → m < f₂ →
+        Nat.toDigitsCore 10 f₁ m List.nil = Nat.toDigitsCore 10 f₂ m List.nil := by
+      intro f₁
+      induction f₁ with
+      | zero => intro _ m hm; omega
+      | succ f₁ ih =>
+        intro f₂ m hm₁ hm₂
+        cases f₂ with
+        | zero => omega
+        | succ f₂ =>
+          rw [Nat.toDigitsCore, Nat.toDigitsCore]
+          by_cases h0 : m / 10 = 0
+          · simp [h0]
+          · simp only [h0, ↓reduceIte]
+            rw [toDigitsCore_append f₁, toDigitsCore_append f₂, ih f₂ (m / 10) (by omega) (by omega)]
+    exact hgen n (n / 10 + 1) (n / 10) (by omega) (Nat.lt_succ_self _)
+  rw [hfuel, String.ofList_append]
+  rfl
+
+private theorem toString_nat_lt10 {n : Nat} (hlt : n < 10) :
+    toString n = String.singleton (Nat.digitChar n) := by
+  change String.ofList (Nat.toDigits 10 n) = String.singleton (Nat.digitChar n)
+  unfold Nat.toDigits Nat.toDigitsCore
+  rw [ite_eq_left (by omega), Nat.mod_eq_of_lt hlt]
+  rfl
+
+/-- `env.push_decimal` appends the exact Lean decimal representation `toString n.val`. -/
+theorem push_decimal_eq_toString :
+    ∀ (text : String) (n : U64) (out : String),
+      env.push_decimal text n = Result.ok out → out = text ++ toString n.val := by
+  intro text
+  partial_induct env.push_decimal
+  intro decimal ih n out run
+  dsimp! (config := {zeta := true, iota := true, proj := true}) only at run
+  have hcast : ∀ r : U64, r.val < 10 → (UScalar.cast .Usize r).val = r.val := fun r hr => by
+    rw [UScalar.cast_val_mod_pow_of_inBounds_eq]
+    cases System.Platform.numBits_eq <;> simp_all [UScalarTy.numBits] <;> omega
+  split at run
+  · rename_i hge
+    have hgeNat : 10 ≤ n.val := hge
+    obtain ⟨q, hq, run⟩ := bind_eq_ok run
+    obtain ⟨wp, hp, run⟩ := bind_eq_ok run
+    obtain ⟨r, hr, run⟩ := bind_eq_ok run
+    simp only [lift, bind_ok] at run
+    have hvq : q.val = n.val / 10 := by
+      obtain ⟨z, hz, hvz⟩ := UScalar.div_spec (x := n) (y := 10#u64) (by decide)
+      cases Result.ok_injective (hq.symm.trans hz); exact hvz
+    have hvr : r.val = n.val % 10 := by
+      have hsp := UScalar.rem_spec (x := n) (y := 10#u64) (by decide)
+      rw [hr, WP.spec_ok] at hsp; exact hsp
+    have hwp := ih q wp hp
+    have hrLt : r.val < 10 := by omega
+    have hcr := hcast r hrLt
+    have hout := push_digit_eq_char (by omega) run
+    rw [hout, hwp, hvq, hcr, hvr, String.append_assoc, ← toString_nat_ge10 hgeNat]
+  · rename_i hlt
+    have hltNat : n.val < 10 := by
+      have : ¬ 10 ≤ n.val := hlt
+      omega
+    obtain ⟨r, hr, run⟩ := bind_eq_ok run
+    simp only [lift, bind_ok] at run
+    have hvr : r.val = n.val % 10 := by
+      have hsp := UScalar.rem_spec (x := n) (y := 10#u64) (by decide)
+      rw [hr, WP.spec_ok] at hsp; exact hsp
+    have hrLt : r.val < 10 := by omega
+    have hcr := hcast r hrLt
+    have hout := push_digit_eq_char (by omega) run
+    rw [hout, hcr, hvr, Nat.mod_eq_of_lt hltNat, ← toString_nat_lt10 hltNat]
+
+/-- Formatting `"rec_"` with `push_decimal` at `k + 1` yields the UTF-8 string `s!"rec_{k + 1}"`. -/
+theorem aux_recursor_str_eq {k : Nat} {initial suffix : String} {text : Str} {digits : U64}
+    (seed : alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr "rec_") = Result.ok initial)
+    (num : digits.val = k + 1)
+    (decimal : env.push_decimal initial digits = Result.ok suffix)
+    (deref : alloc.string.String.Insts.CoreOpsDerefDerefStr.deref suffix = Result.ok text) :
+    strToUTF8? text = some s!"rec_{k + 1}" := by
+  have hinit : initial = "rec_" :=
+    stringOfStr_toStr (b := "rec_") (by rw [U32.max_eq]; decide) seed
+  have hsuf := push_decimal_eq_toString initial digits suffix decimal
+  rw [hinit, num] at hsuf
+  have hread : StdModel.strOfString suffix = Result.ok text := deref
+  unfold StdModel.strOfString at hread
+  dsimp only at hread
+  split at hread
+  · cases Result.ok_injective hread
+    unfold strToUTF8?
+    have bytes : ByteArray.mk ((Slice.from _ (by assumption) : Slice U8).val.toArray.map
+        (fun b => b.val.toUInt8)) = suffix.toByteArray := by
+      apply ByteArray.ext
+      apply Array.ext'
+      simp only [Slice.from_val, Array.toList_map, List.map_map]
+      rw [Leap.Refinement.Terms.byteArray_toList_eq_data_toList]
+      simp [Function.comp_def]
+    rw [bytes]
+    have hRound : String.fromUTF8? suffix.toByteArray = some suffix := by
+      simp [String.fromUTF8?, suffix.isValidUTF8]
+    rw [hRound, hsuf]
+    rfl
+  · simp at hread
 
 /-- The decimal writer (`env.rs:712-722`) appends decimal digits. -/
 theorem push_decimal_digits : ∀ text n out, env.push_decimal text n = Result.ok out → ∃ D, out = text ++ D ∧ DigitText D := by
   intro text
   partial_induct env.push_decimal
   intro decimal ih n out run
-  try dsimp! (config := {zeta := true, iota := true, proj := true}) only at run
+  dsimp! (config := {zeta := true, iota := true, proj := true}) only at run
   have hcast : ∀ r : U64, r.val < 10 → (UScalar.cast .Usize r).val < 10 := fun r hr => by
     rw [UScalar.cast_val_mod_pow_of_inBounds_eq]
     · exact hr
@@ -357,7 +468,7 @@ theorem universeText_chars {s : String} (h : UniverseText s) :
 
 /-- `fresh_universe`'s loop (`inductive.rs:1396-1400`) returns a tried text that is none of the
 parameters' names. -/
-theorem fresh_universe_loop_ok (ps : Slice U32) (ev : env.Environment) (hwf : ArenaWF ev.names) :
+theorem fresh_universe_loop_ok (ps : Slice U32) (ev : env.Environment) :
     ∀ (s : String) (idx : U64) (out : String), inductive.fresh_universe_loop ps ev s idx = Result.ok out →
       UniverseText s → UniverseText out ∧
         ∀ p ∈ ps.val, ∃ a, arenaCell ev.names p.val = some a ∧ ∀ enc, StdModel.strOfString out = Result.ok enc → a ≠ enc := by
@@ -409,27 +520,28 @@ theorem fresh_universe_loop_ok (ps : Slice U32) (ev : env.Environment) (hwf : Ar
 
 /-- No engine-known text starts with `u`, so none is a text `fresh_universe` tries. -/
 theorem knownTexts_head {K : String} (hK : K ∈ knownTexts) : ((toStr K).val.map (·.val)).head? ≠ some 117 := by
-  sorry
+  have step : ∀ s : String, s.toByteArray.size ≤ U32.max →
+      (s.toList.all fun c => decide (c.toNat < 128)) = true →
+      (s.toList.map Char.toNat).head? ≠ some 117 →
+      ((toStr s).val.map (·.val)).head? ≠ some 117 := fun s hfit ha hhd => by
+    rw [toStr_ascii hfit (fun c hc => of_decide_eq_true (List.all_eq_true.mp ha c hc))]
+    exact hhd
+  simp only [knownTexts, List.mem_cons, List.not_mem_nil, or_false] at hK
+  rcases hK with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    exact step _ (lit_fits _ (by decide)) (by decide) (by decide)
 
 /-- `inductive::fresh_universe` (`inductive.rs:1393-1402`) interns a name that is none of the parameters:
-the known constants are unchanged, the name tables stay well formed and native authorization persists. -/
-theorem fresh_universe_ok {ctx : synthetic.Context} (hauth : AuthorizedMono) {ev ev' : env.Environment} {ps : Slice U32} {n : U32}
+the known constants are unchanged and the name tables stay well formed. -/
+theorem fresh_universe_ok {ctx : synthetic.Context} {ev ev' : env.Environment} {ps : Slice U32} {n : U32}
     (hnt : NameTablesOK ev) (hc : ev.compact_name_intern = none)
     (h : inductive.fresh_universe ev ps = Result.ok (n, ev')) :
-    nbe.Known.new ev' ctx = nbe.Known.new ev ctx ∧ n ∉ ps.val ∧
-    NameTablesOK ev' ∧ ∀ (t t' : term.Terms) (rs rs' : U32 → Option env.Decl) (m : U32),
-      StoreOK t.u.levels t.scope → LevelArenaWF t.u.levels → EnvOK t ev ctx rs →
-      EnvOK t' ev' ctx rs' →
-      TermArenasExtend t.scope t'.scope → ArenaExtends t.u.levels t'.u.levels →
-      (∀ m d, rs m = some d → rs' m = some d) →
-      NativeMatch t ev ctx m →
-      NativeMatch t' ev' ctx m := by
+    nbe.Known.new ev' ctx = nbe.Known.new ev ctx ∧ n ∉ ps.val ∧ NameTablesOK ev' := by
   unfold inductive.fresh_universe at h
   obtain ⟨s0, hs0, h⟩ := bind_eq_ok h
   have hs0' : s0 = "u" := stringOfStr_toStr (lit_fits _ (by decide)) hs0
   subst hs0'
   obtain ⟨out, hout, h⟩ := bind_eq_ok h
-  obtain ⟨hU, hfree⟩ := fresh_universe_loop_ok ps ev hnt.1 _ _ _ hout (.inl rfl)
+  obtain ⟨hU, hfree⟩ := fresh_universe_loop_ok ps ev _ _ _ hout (.inl rfl)
   obtain ⟨enc, henc, h⟩ := bind_eq_ok h
   simp only [alloc.string.String.Insts.CoreOpsDerefDerefStr.deref] at henc
   obtain ⟨hhead, hchars⟩ := universeText_chars hU
@@ -458,13 +570,11 @@ theorem fresh_universe_ok {ctx : synthetic.Context} (hauth : AuthorizedMono) {ev
   cases o with
   | some n0 =>
     cases Result.ok_injective h
-    refine ⟨rfl, fun hn => ?_, hnt, fun t t' rs rs' m hok hlw hE hE' hxN hxL hrs ha => ?_⟩
-    · obtain ⟨a, ha, hae⟩ := hfree' n hn
-      have hc := hnt.2.2.2.2.2.1 enc n hget
-      rw [ha] at hc
-      exact hae (Option.some.inj hc)
-    · obtain ⟨h1, h2, h3, h4, h5⟩ := names_eq_steps (ev := ev) (ev' := ev) rfl rfl rfl
-      exact hauth ctx t t' ev ev rs rs' m hok hlw hE hE' hxN hxL hrs h1 h2 h3 h4 h5 ha
+    refine ⟨rfl, fun hn => ?_, hnt⟩
+    obtain ⟨a, ha, hae⟩ := hfree' n hn
+    have hc := hnt.2.2.2.2.2.1 enc n hget
+    rw [ha] at hc
+    exact hae (Option.some.inj hc)
   | none =>
     obtain ⟨bytes, hbytes, h⟩ := bind_eq_ok h
     simp only [core.str.Str.as_bytes] at hbytes
@@ -472,7 +582,7 @@ theorem fresh_universe_ok {ctx : synthetic.Context} (hauth : AuthorizedMono) {ev
     have hpos : 0 < enc.val.length := List.length_pos_iff.mpr hne
     have hstr := (name_loop_plain enc enc ev 0#u32 0#usize 0#usize (n, ev') h rfl (fun x hx => (hb x hx).1)
       hpos).2 (Nat.zero_le _) rfl rfl
-    obtain ⟨hnt', hgets, hkey, hxk⟩ := str_name_tables hnt hc hstr
+    obtain ⟨hnt', hgets, hkey, -⟩ := str_name_tables hnt hc hstr
     have same : ({ ev with compact_name_intern := none } : env.Environment) = ev := by
       cases ev
       cases hc
@@ -492,8 +602,7 @@ theorem fresh_universe_ok {ctx : synthetic.Context} (hauth : AuthorizedMono) {ev
     obtain ⟨-, hxN', -⟩ := intern_name_facts hnt hin
     have hdisp : ∀ ev0 d, keyDisplay ev0 (.Str 0#u32 enc) = Result.ok (some d) → d = enc :=
       fun _ _ hd => keyDisplay_root_plain hd hne h35 hb
-    refine ⟨known_new_of_texts (fun K hK => ?_) _, fun hn => ?_, hnt',
-      fun t t' rs rs' m hok hlw hE hE' hxN hxL hrs ha => ?_⟩
+    refine ⟨known_new_of_texts (fun K hK => ?_) _, fun hn => ?_, hnt'⟩
     · rcases hgets (toStr K) with h1 | ⟨d, hd, hq, -⟩
       · exact h1
       · rw [hdisp _ _ hd] at hq
@@ -506,15 +615,6 @@ theorem fresh_universe_ok {ctx : synthetic.Context} (hauth : AuthorizedMono) {ev
       obtain ⟨d, hd, hcd⟩ := hnt'.2.2.2.2.2.2.2.2 n.val _ hpos' hkey
       rw [hdisp _ _ hd, hxN' _ _ ha] at hcd
       exact hae (Option.some.inj hcd)
-    · exact hauth ctx t t' ev ev' rs rs' m hok hlw hE hE' hxN hxL hrs (intern_name_grow hin) (intern_name_keep hin)
-        (intern_name_cells hin) hxk (fun q a hq => by
-          rcases hgets q with h1 | ⟨d, hd, hqd, -⟩
-          · rw [h1]; exact hq
-          · rw [hdisp _ _ hd] at hqd
-            subst hqd
-            rw [hget] at hq
-            simp at hq) ha
 
-#print axioms fresh_universe_ok
 
 end Layered.Check

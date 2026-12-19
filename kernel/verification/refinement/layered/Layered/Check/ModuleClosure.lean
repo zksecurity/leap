@@ -211,8 +211,16 @@ theorem add_module_loop_parents (imports : Slice U32) (views : parse.views.Modul
         have hMerge := union_closure_has hUnion word mask
         simp only [ClosureHas, alloc.vec.Vec.deref, Slice.from_val, alloc.vec.Vec.val] at hMerge ⊢
         rw [hMerge]
-        simp only [List.mem_cons]
-        aesop
+        constructor
+        · rintro ((hc | hb) | ⟨p, hp, hc⟩)
+          · exact .inl hc
+          · exact .inr ⟨(ord, bits), List.mem_cons_self, hb⟩
+          · exact .inr ⟨p, List.mem_cons_of_mem _ hp, hc⟩
+        · rintro (hc | ⟨p, hp, hc⟩)
+          · exact .inl (.inl hc)
+          · rcases List.mem_cons.mp hp with rfl | hp
+            · exact .inl (.inr hc)
+            · exact .inr ⟨p, hp, hc⟩
   · simp only [more, ↓reduceIte] at h
     obtain ⟨rfl, rfl, rfl⟩ := by simpa only [Prod.mk.injEq] using Sum.inr.inj (Result.ok_injective h)
     have done : imports.val.length ≤ i.val := by
@@ -370,8 +378,9 @@ theorem add_module_registration {before after : parse.views.ModuleViews} {module
           obtain ⟨hOrdinal, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           cases core.result.Result.Ok.inj hOrdinal
           have clonedEq : cloned = nativeIdentity := by
-            cases nativeIdentity <;> simp_all [core.option.OptionShared0T.cloned, core.clone.CloneArc,
-              alloc.sync.Arc.clone]
+            cases nativeIdentity <;>
+              simpa [core.option.OptionShared0T.cloned, core.clone.CloneArc, alloc.sync.Arc.clone]
+                using hCloned.symm
           subst cloned
           have wordAt : word.val = ordinal.val / 64 := by
             obtain ⟨value, hValue, valueAt⟩ := UScalar.div_spec (UScalar.cast .Usize ordinal)
@@ -588,59 +597,6 @@ theorem ClosureOrder.of_closures_eq {prior after : parse.views.ModuleViews}
     rw [included]
     rw [included] at first rest
     exact order.transitive first rest
-
-/-- The newly opened importer sees each proper ancestor through one of
-the registered immediate parents. -/
-theorem ModuleRegistration.imports_iff {before after : parse.views.ModuleViews}
-    {moduleIndex ordinal dependency : U32} {moduleName : Str} {imports : Slice U32}
-    (registration : ModuleRegistration before after moduleIndex moduleName imports ordinal)
-    (prior : ClosureOrder before) {input : parse.Input}
-    (modules : input.views.modules = after.modules) (closures : input.views.closures = after.closures) :
-    parse.views.Input.artifact_imports input moduleIndex dependency = Result.ok true ↔
-      dependency ≠ moduleIndex ∧ ∃ owner,
-        moduleMapGet before.modules dependency = Result.ok (some owner) ∧
-        ∃ parent ∈ registration.parents.val, parse.views.ModuleViews.includes before parent owner = Result.ok true := by
-  have indexed (key : U32) : moduleMapGet input.views.modules key =
-      if key = moduleIndex then Result.ok (some ordinal) else moduleMapGet before.modules key := by
-    rw [modules]
-    exact map_get_insert _ _ _ _ _ _ _ core.clone.CloneU32 lawfulEq_u32
-      (f := id) (fun _ => rfl) lawfulEq_u32 registration.moduleIndexInsert key
-  have source : moduleMapGet input.views.modules moduleIndex = Result.ok (some ordinal) := by
-    rw [indexed, ite_eq_left rfl]
-  have included (owner : U32) : parse.views.ModuleViews.includes input.views ordinal owner = Result.ok true ↔
-      ordinal = owner ∨ ∃ parent ∈ registration.parents.val,
-        parse.views.ModuleViews.includes before parent owner = Result.ok true := by
-    simpa only [parse.views.ModuleViews.includes, closures] using registration.includes_parents prior.length
-  constructor
-  · intro imported
-    obtain ⟨src, dst, srcAt, dstAt, distinct, inClosure⟩ := artifact_imports_fields imported
-    rw [source] at srcAt
-    cases Option.some.inj (Result.ok_injective srcAt)
-    have other : dependency ≠ moduleIndex := by
-      intro same
-      rw [same, source] at dstAt
-      exact distinct (Option.some.inj (Result.ok_injective dstAt))
-    rw [indexed, ite_eq_right other] at dstAt
-    exact ⟨other, dst, dstAt, ((included dst).mp inClosure).resolve_left distinct⟩
-  · rintro ⟨other, owner, ownerAt, parent, parentAt, includedBefore⟩
-    have target : moduleMapGet input.views.modules dependency = Result.ok (some owner) := by
-      rw [indexed, ite_eq_right other, ownerAt]
-    have incl := (included owner).mpr (.inr ⟨parent, parentAt, includedBefore⟩)
-    have earlier : owner.val < ordinal.val := by
-      obtain ⟨_, stored⟩ := includes_lookup includedBefore
-      have bound := base_index_lt prior.length stored
-      have cast : (UScalar.cast .Usize parent).val = parent.val := by scalar_tac
-      rw [cast, ← registration.ordinalAtEnd] at bound
-      exact lt_of_le_of_lt (prior.earlier includedBefore) bound
-    have distinct : ordinal ≠ owner := fun same => (Nat.ne_of_gt earlier) (congrArg UScalar.val same)
-    unfold parse.views.Input.artifact_imports
-    have source' : storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
-        U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash (core.borrow.Borrow.Blanket U32)
-        PairU32U32.Insts.Leap_kernelStoragePageRecord input.views.modules moduleIndex = Result.ok (some ordinal) := source
-    have target' : storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
-        U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash (core.borrow.Borrow.Blanket U32)
-        PairU32U32.Insts.Leap_kernelStoragePageRecord input.views.modules dependency = Result.ok (some owner) := target
-    simpa only [source', target', bind_ok, bne_iff_ne, ite_eq_left distinct, ↓reduceIte] using incl
 
 /-- Each entered module has a distinct ordinal within the allocated closure prefix. -/
 def ModuleOrdinals (views : parse.views.ModuleViews) : Prop :=

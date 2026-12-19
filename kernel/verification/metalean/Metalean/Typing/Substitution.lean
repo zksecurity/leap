@@ -17,12 +17,12 @@ namespace Metalean
 variable {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ) {ℓ n m : Nat}
   (Γ₁ : Ctx ζ ℓ 0 n) (Γ₂ : Ctx ζ ℓ 0 m) (σ : Subst ζ ℓ n m)
 
-private inductive SubstImage (v : Var n) : Prop where
+inductive SubstImage (v : Var n) : Prop where
   | typed (h : E[Γ₂] ⊢[K] σ v : (Γ₁.get v).subst σ)
   | renamed (w : Var m) (hσ : σ v = .var w)
       (htype : Γ₂.get w = (Γ₁.get v).subst σ)
 
-private def SubstRen : Prop :=
+def SubstRen : Prop :=
   ∀ v : Var n, SubstImage E K Γ₁ Γ₂ σ v
 
 variable {E K Γ₁ Γ₂ σ} {σ₁ σ₂ : Subst ζ ℓ n m} {σ' σ₁' σ₂' : Subst ζ ℓ (n + 1) m}
@@ -42,8 +42,6 @@ private theorem substOf
     E[Γ₂] ⊢[K] e₁.subst σ ≡ e₂.subst σ : t.subst σ := by
   intro h
   induction h generalizing m Γ₂ with
-    try simp! [Expr.inst_subst, Fin.fun_vecCons, Fin.fun_vecEmpty,
-      Fin.const_fin_one, -Sum.forall] at *
   | var _ ih =>
     cases image hσ _ with
     | typed d => exact d
@@ -54,18 +52,28 @@ private theorem substOf
   | trans _ _ ih₁ ih₂ => exact .trans (ih₁ hσ) (ih₂ hσ)
   | sortDF => exact .sortDF
   | constDF _ hr ihtype =>
-    exact .constDF (ihtype hσ) hr
+    simpa [Expr.wkClosed_subst] using DefeqR.constDF (by simpa [Expr.wkClosed_subst] using ihtype hσ) hr
   | indDF _ _ hr ihps ihis =>
-    exact .indDF (ihps · hσ) (ihis · hσ) hr
+    exact .indDF (fun i => by simpa using ihps i hσ) (fun i => by simpa using ihis i hσ) hr
   | ctorDF _ _ _ _ _ _ hr ihps ihfields ihrecFields ihfieldTypes ihrecFieldTypes ihtype =>
-    exact .ctorDF (ihps · hσ) (ihfields · hσ) (ihrecFields · hσ)
-      (ihfieldTypes · hσ) (ihrecFieldTypes · hσ) (ihtype hσ) hr
+    simpa using DefeqR.ctorDF (fun i => by simpa using ihps i hσ)
+      (fun i => by simpa using ihfields i hσ)
+      (fun i => by simpa using ihrecFields i hσ)
+      (fun i => by simpa using ihfieldTypes i hσ)
+      (fun i => by simpa using ihrecFieldTypes i hσ)
+      (by simpa using ihtype hσ) hr
   | recrDF hallowed _ _ _ _ _ _ hr ihps ihms ihmins ihis ihmaj ihresult =>
-    exact .recrDF hallowed (ihps · hσ) (ihms · hσ)
-      (ihmins · · hσ) (ihis · hσ) (ihmaj hσ) (ihresult hσ) hr
+    simpa using DefeqR.recrDF hallowed
+      (fun i => by simpa using ihps i hσ)
+      (fun i => by simpa using ihms i hσ)
+      (fun s c => by simpa using ihmins s c hσ)
+      (fun i => by simpa using ihis i hσ)
+      (by simpa using ihmaj hσ)
+      (by simpa using ihresult hσ) hr
   | appDF _ _ _ _ _ iht iht' ihf ihe ihres =>
-    exact .appDF
-      (iht hσ) (iht' (lift hσ)) (ihf hσ) (ihe hσ) (ihres hσ)
+    simpa [Expr.inst_subst] using DefeqR.appDF
+      (iht hσ) (iht' (lift hσ)) (ihf hσ) (ihe hσ)
+      (by simpa [Expr.inst_subst] using ihres hσ)
   | lamDF _ _ _ _ _ iht iht' iht₂' ihbody ihbody' =>
     exact .lamDF (iht hσ) (iht' (lift hσ)) (iht₂' (lift hσ))
       (ihbody (lift hσ)) (ihbody' (lift hσ))
@@ -73,56 +81,85 @@ private theorem substOf
     exact .forallEDF (iht hσ) (ihbody (lift hσ)) (ihbody' (lift hσ))
   | defeqDF _ _ iht ihe => exact .defeqDF (iht hσ) (ihe hσ)
   | beta _ _ _ _ _ _ iht iht' ihbody ihe ihres ihresult =>
-    exact .beta (iht hσ) (iht' (lift hσ)) (ihbody (lift hσ))
-      (ihe hσ) (ihres hσ) (ihresult hσ)
+    simpa [Expr.inst_subst] using DefeqR.beta (iht hσ) (iht' (lift hσ)) (ihbody (lift hσ))
+      (ihe hσ) (by simpa [Expr.inst_subst] using ihres hσ)
+      (by simpa [Expr.inst_subst] using ihresult hσ)
   | zeta _ _ _ _ iht ihv ihr ihbody =>
-    exact .zeta (iht hσ) (ihv hσ) (ihr hσ) (ihbody hσ)
+    simpa [Expr.inst_subst] using DefeqR.zeta (iht hσ) (ihv hσ) (ihr hσ)
+      (by simpa [Expr.inst_subst] using ihbody hσ)
   | @eta n Γ₁ l₁ l₂ e t t' _ _ _ _ _ iht iht' ihtwk ihewk ihe =>
     have hlift : ((fun w => σ.lift.lift (Ren.wkFrom n w)) :
         Subst ζ ℓ (n + 1) (m + 2)) = fun v => (σ.lift v).wkFrom m := by
       funext w
       cases w using Fin.lastCases with
-      | last => simp
+      | last =>
+        simp [Ren.wkFrom, Subst.lift, Expr.wkFrom]
       | cast w =>
-        simp
-        rfl
-    exact .eta
+        simp only [Ren.wkFrom, Subst.lift, Expr.wk, Expr.wkFrom, Fin.val_castSucc,
+          show w.val < n from w.isLt, show w.val < n + 1 by omega, ↓reduceDIte, Expr.rename_rename]
+        congr 1
+        funext x
+        ext
+        simp [Ren.comp, Ren.wkFrom, show x.val < m from x.isLt, show x.val < m + 1 by omega]
+    simpa [Expr.wk_subst_lift] using DefeqR.eta
       (iht hσ) (iht' (lift hσ))
-      (by simpa using ihtwk (lift hσ))
+      (by simpa [Expr.wk_subst_lift] using ihtwk (lift hσ))
       (by
         have dewk := ihewk (lift hσ)
-        simp! [Expr.wkFrom_subst σ.lift.lift] at dewk
+        rw [Expr.subst_forallE, Expr.wk_subst_lift, Expr.wk_subst_lift,
+          Expr.wkFrom_subst σ.lift.lift] at dewk
         rwa [hlift, ← Expr.subst_wkFrom σ.lift] at dewk)
       (ihe hσ)
   | etaStruct h _ _ _ hr ihps ihmaj ihrebuild =>
-    exact .etaStruct h
-      (fun p => ihps p hσ)
-      (ihmaj hσ)
-      (ihrebuild hσ)
+    simpa using DefeqR.etaStruct h
+      (fun p => by simpa using ihps p hσ)
+      (by simpa using ihmaj hσ)
+      (by simpa using ihrebuild hσ)
       hr
   | proofIrrel _ _ _ ihp ihh ihh' =>
     exact .proofIrrel (ihp hσ) (ihh hσ) (ihh' hσ)
   | iota hallowed _ _ _ _ _ _ _ _ hr ihps ihms ihmins ihfields ihrecFields ihtype ihlhs ihrhs =>
-    exact .iota hallowed (ihps · hσ) (ihms · hσ) (ihmins · · hσ)
-      (ihfields · hσ) (ihrecFields · hσ) (ihtype hσ) (ihlhs hσ) (ihrhs hσ) hr
+    simpa using DefeqR.iota hallowed
+      (fun i => by simpa using ihps i hσ)
+      (fun i => by simpa using ihms i hσ)
+      (fun s c => by simpa using ihmins s c hσ)
+      (fun i => by simpa using ihfields i hσ)
+      (fun i => by simpa using ihrecFields i hσ)
+      (by simpa using ihtype hσ)
+      (by simpa using ihlhs hσ)
+      (by simpa using ihrhs hσ) hr
   | auxIota hallowed _ _ _ _ _ _ _ _ hr ihps ihms ihmins ihfields ihrecFields ihtype ihlhs ihrhs =>
-    exact .auxIota hallowed (ihps · hσ) (ihms · hσ) (ihmins · · hσ)
+    simpa using DefeqR.auxIota hallowed
+      (fun i => by simpa using ihps i hσ)
+      (fun i => by simpa using ihms i hσ)
+      (fun s c => by simpa using ihmins s c hσ)
       (fun f => by simpa [Inductive.auxParams_subst, Fin.append_comp] using ihfields f hσ)
       (fun f => by simpa [Inductive.auxParams_subst, Fin.append_comp] using ihrecFields f hσ)
-      (ihtype hσ) (ihlhs hσ) (ihrhs hσ) hr
+      (by simpa using ihtype hσ)
+      (by simpa using ihlhs hσ)
+      (by simpa using ihrhs hσ) hr
   | quotDF _ _ hr iht ihr =>
-    exact .quotDF (iht hσ) (ihr hσ) hr
+    exact .quotDF (iht hσ) (by simpa using ihr hσ) hr
   | quotMkDF _ _ _ hr ihα ihr iha =>
-    exact .quotMkDF (ihα hσ) (ihr hσ) (iha hσ) hr
+    exact .quotMkDF (ihα hσ) (by simpa using ihr hσ) (iha hσ) hr
   | quotLiftDF _ _ _ _ _ _ hr ihα ihr ihβ ihf ihh iha =>
-    exact .quotLiftDF (ihα hσ) (ihr hσ) (ihβ hσ) (ihf hσ) (ihh hσ) (iha hσ) hr
+    exact .quotLiftDF (ihα hσ) (by simpa using ihr hσ) (by simpa using ihβ hσ)
+      (by simpa using ihf hσ)
+      (by simpa [Quot.compatType, Fin.fun_vecCons, Fin.fun_vecEmpty, Fin.const_fin_one] using ihh hσ)
+      (by simpa using iha hσ) hr
   | quotIndDF _ _ _ _ _ _ hr ihα ihr ihβ ihf iha ihresult =>
-    exact .quotIndDF (ihα hσ) (ihr hσ) (ihβ hσ) (ihf hσ) (iha hσ) (ihresult hσ) hr
+    simpa using DefeqR.quotIndDF (ihα hσ) (by simpa using ihr hσ) (by simpa using ihβ hσ)
+      (by simpa using ihf hσ) (by simpa using iha hσ) (by simpa using ihresult hσ) hr
   | quotIota _ _ _ _ _ _ _ _ hr ihα ihr ihβ ihf ihh iha ihlhs ihrhs =>
-    exact .quotIota (ihα hσ) (ihr hσ) (ihβ hσ) (ihf hσ) (ihh hσ)
-      (iha hσ) (ihlhs hσ) (ihrhs hσ) hr
+    simpa using DefeqR.quotIota (ihα hσ) (by simpa using ihr hσ) (by simpa using ihβ hσ)
+      (by simpa using ihf hσ)
+      (by simpa [Quot.compatType, Fin.fun_vecCons, Fin.fun_vecEmpty, Fin.const_fin_one] using ihh hσ)
+      (by simpa using iha hσ)
+      (by simpa using ihlhs hσ) (by simpa using ihrhs hσ) hr
   | delta _ _ hr ihtype ihvalue =>
-    exact .delta (ihtype hσ) (ihvalue hσ) hr
+    simpa [Expr.wkClosed_subst] using DefeqR.delta
+      (by simpa [Expr.wkClosed_subst] using ihtype hσ)
+      (by simpa [Expr.wkClosed_subst] using ihvalue hσ) hr
 
 theorem wkFrom {cut n : Nat} {e₁ e₂ t : Expr ζ ℓ n}
     (Γ₀ : Ctx ζ ℓ 0 cut) (Δ : Ctx ζ ℓ cut n) (t₁ : Expr ζ ℓ cut) :
@@ -140,7 +177,7 @@ theorem wk {e₁ e₂ t : Expr ζ ℓ m} (t₁ : Expr ζ ℓ m) :
 
 end DefeqR
 
-private theorem SubstRen.lift {t : Expr ζ ℓ n} (h : SubstRen E K Γ₁ Γ₂ σ) :
+theorem SubstRen.lift {t : Expr ζ ℓ n} (h : SubstRen E K Γ₁ Γ₂ σ) :
     SubstRen E K (Γ₁.snoc t) (Γ₂.snoc (t.subst σ)) σ.lift := fun v => by
   cases v using Fin.lastCases with
   | last =>
@@ -164,7 +201,7 @@ private theorem SubstRen.liftN (h : SubstRen E K Γ₁ Γ₂ σ)
   | nil => exact h
   | snoc k Δ t ih => simpa! [Ctx.substN] using ih.lift
 
-private theorem SubstRen.inst
+theorem SubstRen.inst
     {t e : Expr ζ ℓ m} (he : E[Γ] ⊢[K] e : t) :
     SubstRen E K (Γ.snoc t) Γ (Subst.id.extend e) := fun v => by
   cases v using Fin.lastCases with
@@ -178,7 +215,7 @@ private theorem SubstRen.inst
 
 namespace DefeqR
 
-private theorem substRen {e₁ e₂ t : Expr ζ ℓ n} :
+theorem substRen {e₁ e₂ t : Expr ζ ℓ n} :
     SubstRen E K Γ₁ Γ₂ σ →
     E[Γ₁] ⊢[K] e₁ ≡ e₂ : t →
     E[Γ₂] ⊢[K] e₁.subst σ ≡ e₂.subst σ : t.subst σ :=

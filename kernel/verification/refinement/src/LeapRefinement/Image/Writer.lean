@@ -55,7 +55,7 @@ structure SinkFollows {W : Type} (wi : Kernel.core.io.write.Write W) (si : Kerne
     (abs : W → FileSink) : Prop where
   write_all : ∀ w s w', wi.write_all w s = Result.ok (.Ok (), w') → abs w' = (abs w).put s.val
   flush : ∀ w w', wi.flush w = Result.ok (.Ok (), w') → abs w' = abs w
-  seek : ∀ w p n w', si.seek w p = Result.ok (.Ok n, w') →
+  seek : ∀ w p n w', si.seek' w p = Result.ok (.Ok n, w') →
     (abs w).seekPos p = some n.val ∧ abs w' = { abs w with pos := n.val }
   stream_position : ∀ w n w', si.stream_position w = Result.ok (.Ok n, w') →
     n.val = (abs w).pos ∧ abs w' = abs w
@@ -63,12 +63,12 @@ structure SinkFollows {W : Type} (wi : Kernel.core.io.write.Write W) (si : Kerne
 /-- A positioned byte file as a sink: the writer's four calls act on it directly, and a seek to a
 position the file cannot have fails. -/
 def fileWrite : Kernel.core.io.write.Write FileSink where
-  write := fun f s => Result.ok (.Ok (Slice.len s), f.put s.val)
+  write' := fun f s => Result.ok (.Ok (Slice.len s), f.put s.val)
   flush := fun f => Result.ok (.Ok (), f)
   write_all := fun f s => Result.ok (.Ok (), f.put s.val)
 
 def fileSeek : Kernel.core.io.seek.Seek FileSink where
-  seek := fun f p => match f.seekPos p with
+  seek' := fun f p => match f.seekPos p with
     | some n => if n < 2 ^ 64 then Result.ok (.Ok ⟨BitVec.ofNat 64 n⟩, { f with pos := n }) else Result.fail .panic
     | none => Result.fail .panic
   stream_position := fun f =>
@@ -151,7 +151,7 @@ theorem put_end {f : FileSink} (h : f.pos = f.bytes.length) (s : List U8) :
   · subst_vars; simp
   · simp [h]
 
-theorem err_ne_ok {T E : Type} {e : E} {x : T} :
+theorem ok_err_ne_ok_ok {T E : Type} {e : E} {x : T} :
     (Result.ok (core.result.Result.Err e) : Result (core.result.Result T E)) ≠ Result.ok (.Ok x) :=
   fun h => nomatch Result.ok_injective h
 
@@ -161,7 +161,7 @@ theorem bad_ne_ok {T : Type} {m} {x : T} :
       Result (core.result.Result T core.io.error.Error)) ≠ Result.ok (.Ok x) := by
   intro h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
-  exact err_ne_ok h
+  exact ok_err_ne_ok_ok h
 
 theorem writer_new {W : Type} {wi : Kernel.core.io.write.Write W} {si : Kernel.core.io.seek.Seek W}
     {abs : W → FileSink} (hs : SinkFollows wi si abs) {w : W} {x : Kernel.flat.writer.Writer W}
@@ -169,14 +169,14 @@ theorem writer_new {W : Type} {wi : Kernel.core.io.write.Write W} {si : Kernel.c
   unfold Kernel.flat.writer.Writer.new at h
   obtain ⟨⟨r, w1⟩, c1, h⟩ := bind_eq_ok h
   rcases r with p | e <;> simp only [uncurry_apply_pair] at h
-  swap; · exact absurd h err_ne_ok
+  swap; · exact absurd h ok_err_ne_ok_ok
   obtain ⟨hp, hw1⟩ := hs.stream_position _ _ _ c1
   split at h
   · exact absurd h bad_ne_ok
   rename_i hp0
   obtain ⟨⟨r, w2⟩, c2, h⟩ := bind_eq_ok h
   rcases r with n | e <;> simp only [uncurry_apply_pair] at h
-  swap; · exact absurd h err_ne_ok
+  swap; · exact absurd h ok_err_ne_ok_ok
   obtain ⟨hn, hw2⟩ := hs.seek _ _ _ _ c2
   split at h
   · exact absurd h bad_ne_ok
@@ -184,7 +184,7 @@ theorem writer_new {W : Type} {wi : Kernel.core.io.write.Write W} {si : Kernel.c
   obtain ⟨s, hsl, h⟩ := bind_eq_ok h
   obtain ⟨⟨r, w3⟩, c3, h⟩ := bind_eq_ok h
   rcases r with u | e <;> simp only [uncurry_apply_pair] at h
-  swap; · exact absurd h err_ne_ok
+  swap; · exact absurd h ok_err_ne_ok_ok
   have hw3 := hs.write_all _ _ _ c3
   have hx := Result.ok_injective h
   simp only [core.result.Result.Ok.injEq] at hx
@@ -1017,7 +1017,7 @@ theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
   -- the measured end
   obtain ⟨⟨r0, t0⟩, c0, h⟩ := bind_eq_ok h
   rcases r0 with val | e0 <;> simp only [uncurry_apply_pair] at h
-  swap; · exact absurd h err_ne_ok
+  swap; · exact absurd h ok_err_ne_ok_ok
   obtain ⟨hpv, ht0⟩ := hs.stream_position _ _ _ c0
   rw [hx.file] at hpv
   simp only at hpv
@@ -1025,7 +1025,7 @@ theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
   simp only [lift, Std.bind_ok] at h
   split at h
   · obtain ⟨_, -, h⟩ := bind_eq_ok h
-    exact absurd h err_ne_ok
+    exact absurd h ok_err_ne_ok_ok
   rename_i hle
   have hmax : natOff secs 20 ≤ Isize.max.toNat := by
     rw [← hval]
@@ -1082,16 +1082,16 @@ theorem writer_finish_header {W : Type} {wi : Kernel.core.io.write.Write W}
     (by simp [secLens, h20])
   obtain ⟨⟨r, t⟩, c1, h⟩ := bind_eq_ok h
   rcases r with n0 | e0 <;> simp only [uncurry_apply_pair] at h
-  swap; · exact absurd h err_ne_ok
+  swap; · exact absurd h ok_err_ne_ok_ok
   obtain ⟨⟨r, t1⟩, c2, h⟩ := bind_eq_ok h
   rcases r with u1 | e1 <;> simp only [uncurry_apply_pair] at h
-  swap; · exact absurd h err_ne_ok
+  swap; · exact absurd h ok_err_ne_ok_ok
   obtain ⟨⟨r, t2⟩, c3, h⟩ := bind_eq_ok h
   rcases r with n2 | e2 <;> simp only [uncurry_apply_pair] at h
-  swap; · exact absurd h err_ne_ok
+  swap; · exact absurd h ok_err_ne_ok_ok
   obtain ⟨⟨r, t3⟩, c4, h⟩ := bind_eq_ok h
   rcases r with u3 | e3 <;> simp only [uncurry_apply_pair] at h
-  swap; · exact absurd h err_ne_ok
+  swap; · exact absurd h ok_err_ne_ok_ok
   have hw := Result.ok_injective h
   simp only [core.result.Result.Ok.injEq] at hw
   subst hw
@@ -1150,7 +1150,7 @@ theorem writer_finish {W : Type} {wi : Kernel.core.io.write.Write W}
     simp only [hle, ↓reduceIte] at h
     obtain ⟨⟨r, x1⟩, c1, h⟩ := bind_eq_ok h
     rcases r with u | e <;> simp only [uncurry_apply_pair] at h
-    swap; · exact absurd h err_ne_ok
+    swap; · exact absurd h ok_err_ne_ok_ok
     have hx1 := writer_end_section hs hx hlt c1
     have := ih x1 (done ++ [cur]) List.nil w (by rw [hx1.current]; simp; omega) hx1 h
     unfold closedSecs at this ⊢

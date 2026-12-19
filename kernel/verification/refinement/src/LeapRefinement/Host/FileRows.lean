@@ -155,6 +155,49 @@ def agreeExcept (fs fs' : FileState) (paths : List (List U8)) (inodes handles bu
 /-- The inode a handle names, if it is open. -/
 def inodeOf (fs : FileState) (h : Nat) : List Nat := (fs.handles h).toList.map FileHandle.inode
 
+/-- Preserves the inode bound to an open handle across a failing call (allowing cursor changes). -/
+def sameHandleInode (fs fs' : FileState) (h : Nat) : Prop :=
+  ∀ fh, fs.handles h = some fh → ∃ fh', fs'.handles h = some fh' ∧ fh'.inode = fh.inode
+
+/-- Preserves the `(buffer → handle)` and `(handle → inode)` bindings across a failing `BufWriter` call
+(allowing partial writes, cursor moves, and pending-byte changes). -/
+def sameBufferBinding (fs fs' : FileState) (b h : Nat) : Prop :=
+  (∀ h' p, fs.buffers b = some (h', p) → ∃ p', fs'.buffers b = some (h', p')) ∧
+  sameHandleInode fs fs' h
+
+/-- `BufWriter<File>::drop`: flushes pending bytes of buffer `b` (bound to handle `h`, whose inode is `fh.inode`)
+or fails/partially flushes leaving `(h → fh.inode)` intact and touching no other path, inode, handle or buffer,
+then removes buffer `b`. -/
+def dropBuffer (fs fs' : FileState) (b h : Nat) : Prop :=
+  ∃ pending fh mid,
+    fs.buffers b = some (h, pending) ∧
+    fs.handles h = some fh ∧
+    (flushAll fs mid b ∨
+      (agreeExcept fs mid [] [fh.inode] [h] [b] ∧ sameHandleInode fs mid h)) ∧
+    fs' = { mid with buffers := fun c => if c = b then none else mid.buffers c }
+
+theorem dropBuffer_preserves_paths {fs fs' : FileState} {b h : Nat} (hd : dropBuffer fs fs' b h) :
+    fs'.paths = fs.paths := by
+  obtain ⟨_, _, mid, _, _, hmid, rfl⟩ := hd
+  rcases hmid with ⟨_, _, _, ⟨_, _, _, _, _, hw, rfl⟩⟩ | ⟨hagr, _⟩
+  · obtain ⟨_, _, _, _, hw⟩ := hw
+    split at hw <;> subst hw <;> rfl
+  · funext p; exact hagr.1 p (by simp)
+
+theorem dropBuffer_preserves_other_inodes {fs fs' : FileState} {b h i : Nat} {fh : FileHandle}
+    (hh : fs.handles h = some fh) (hne : i ≠ fh.inode) (hd : dropBuffer fs fs' b h) :
+    fs'.inodes i = fs.inodes i := by
+  obtain ⟨pending, fh', mid, hbuf0, hh', hmid, rfl⟩ := hd
+  rw [hh] at hh'; cases hh'
+  rcases hmid with ⟨_, _, _, ⟨h2, _, _, hbuf, _, hw, rfl⟩⟩ | ⟨hagr, _⟩
+  · rw [hbuf0] at hbuf; cases hbuf
+    obtain ⟨fh2, content, hh2, _, heq⟩ := hw
+    rw [hh] at hh2; cases hh2
+    split at heq
+    · subst heq; rfl
+    · subst heq; dsimp only; rw [ite_eq_right hne]
+  · exact hagr.2.1 i (by simp [hne])
+
 /-- The position a seek moves a handle to, if it is a representable offset. -/
 def seekTo (fh : FileHandle) (len : Nat) : core.io.seek.SeekFrom → Option Nat
   | .Start n => some n.val
@@ -183,7 +226,7 @@ def FileEffect : (k : Site) → Arg k → Reply k → FileState → FileState �
           nextHandle := fs.nextHandle + 1 }
   | .fileOpen, _, .Err _, fs, fs' => fs' = fs
   | .fileSyncAll, _, .Ok (), fs, fs' => fs' = fs
-  | .fileSyncAll, f, .Err _, fs, fs' => agreeExcept fs fs' [] (fs.inodeOf f.handle) [f.handle] []
+  | .fileSyncAll, f, .Err _, fs, fs' => agreeExcept fs fs' [] (fs.inodeOf f.handle) [f.handle] [] ∧ sameHandleInode fs fs' f.handle
   | .fsRename, (a, b), .Ok (), fs, fs' =>
       -- POSIX `rename`: two names of one file (the same name, or two links to the same inode) is a successful no-op.
       ∃ i, fs.paths a.bytes = some i ∧
@@ -218,7 +261,8 @@ def FileEffect : (k : Site) → Arg k → Reply k → FileState → FileState �
   | .bufWriteAll, (w, _), (.Err _, _), fs, fs' | .bufFlush, w, (.Err _, _), fs, fs'
   | .bufSeek, (w, _), (.Err _, _), fs, fs' | .bufStreamPosition, w, (.Err _, _), fs, fs'
   | .bufIntoInner, w, .Err _, fs, fs' =>
-      agreeExcept fs fs' [] (fs.inodeOf w.inner.handle) [w.inner.handle] [w.buffer]
+      agreeExcept fs fs' [] (fs.inodeOf w.inner.handle) [w.inner.handle] [w.buffer] ∧
+      sameBufferBinding fs fs' w.buffer w.inner.handle
   | _, _, _, _, _ => False
 
 /-! An `Ok` effect from a fresh state ends in a fresh state, so on `Ok` replies the row's freshness conjunct excludes
@@ -241,14 +285,14 @@ theorem fileOpen_ok_fresh {fs fs' : FileState} {p : std.path.PathBuf} {o : std.f
         exact .inr ⟨hsel.2.1, by rw [hsel.1]; exact hP _ _ hi⟩
       · exact .inl ⟨hsel.2.2.1, hsel.2.1⟩
   have lt : inode < (if bound = true then fs.nextInode + 1 else fs.nextInode) := by
-    rcases key with ⟨rfl, rfl⟩ | ⟨rfl, h⟩ <;> simp <;> omega
+    rcases key with ⟨rfl, rfl⟩ | ⟨rfl, h⟩ <;> simp; exact h
   have le : fs.nextInode ≤ (if bound = true then fs.nextInode + 1 else fs.nextInode) := by
     split <;> omega
   refine ⟨fun i hi => ?_, fun j hj => ?_, hB, fun q i e => ?_, fun j fh e => ?_, fun b h pending e => ?_⟩
   · dsimp only at hi ⊢
-    rw [if_neg (by omega)]; exact hI i (by omega)
+    rw [ite_eq_right (by omega)]; exact hI i (by omega)
   · dsimp only at hj ⊢
-    rw [if_neg (by omega)]; exact hH j (by omega)
+    rw [ite_eq_right (by omega)]; exact hH j (by omega)
   · dsimp only at e ⊢
     split at e
     · cases e; exact lt
@@ -299,7 +343,7 @@ theorem bufNew_fresh {fs fs' : FileState} {n : Std.Usize} {f : std.fs.File}
   have hlt : f.handle < fs.nextHandle := Nat.lt_of_not_le fun le => hopen (hH _ le)
   refine ⟨hI, hH, fun c hc => ?_, hP, hHI, fun c h pending e => ?_⟩
   · dsimp only at hc ⊢
-    rw [if_neg (by omega)]; exact hB c (by omega)
+    rw [ite_eq_right (by omega)]; exact hB c (by omega)
   · dsimp only at e
     split at e
     · cases e; exact hlt
@@ -337,10 +381,10 @@ theorem bufSeek_ok_fresh {fs fs' : FileState} {w w' : alloc.io.buffered.bufwrite
   obtain ⟨hI, hH, hB, hP, hHI, hBH⟩ := hm
   refine ⟨hI, fun j hj => ?_, hB, hP, fun j fh' e => ?_, hBH⟩
   · dsimp only at hj ⊢
-    rw [if_neg (by omega)]; exact hH j hj
+    rw [ite_eq_right (by omega)]; exact hH j hj
   · dsimp only at e
     split at e
-    · cases e; show fh.inode < _; exact hHI _ _ hh
+    · cases e; change fh.inode < _; exact hHI _ _ hh
     · exact hHI j fh' e
 
 theorem bufStreamPosition_ok_fresh {fs fs' : FileState} {w w' : alloc.io.buffered.bufwriter.BufWriter std.fs.File}

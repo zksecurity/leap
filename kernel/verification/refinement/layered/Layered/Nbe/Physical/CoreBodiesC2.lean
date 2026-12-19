@@ -13,7 +13,6 @@ Invokes `core_component_body` once for each Batch C2 component not already in `C
 - `same_family_instance_loop`, `same_family_instance`
 -/
 
-set_option maxRecDepth 20000
 
 core_component_body Proof.Core.k_constructor
 core_component_body Proof.Core.structure_eta_loop

@@ -52,7 +52,7 @@ theorem level_allowed_usesOnly {en : nbe.Engine} {l : U32} {ps : alloc.vec.Vec U
     (h : term.Universes.level_allowed en.t.u l (alloc.vec.Vec.deref ps) = Result.ok true) :
     (engineWorld en).LevelUsesOnly l ps.val := by
   have hps : (alloc.vec.Vec.deref ps).val = ps.val := by simp only [alloc.vec.Vec.deref, Slice.from_val]
-  exact hps ▸ (verified_level_scope_allowed_sound (W := engineWorld en) hw.mem h).2 l (lvlMatchesSrc_self hw _ l rfl hl)
+  exact hps ▸ (verified_level_scope_allowed_sound (W := engineWorld en) h).2 l (lvlMatchesSrc_self hw _ l rfl hl)
 
 /-- A set of nodes closed under children whose levels use only `ps` holds terms whose levels use only `ps`. -/
 theorem closedClean_termLevelsIn {en : nbe.Engine} {ps : List U32} {F : U32 → Prop}
@@ -121,7 +121,7 @@ theorem TermLevelsIn.mono_world {W W' : Nbe.World} (hX : WorldExtends W W') {ps 
 and returns the terms unchanged. -/
 theorem check_levels_args_ok {ck : check.Checker} {t : term.Terms} {s : nbe.Store}
     {params : alloc.vec.Vec U32} {v : alloc.vec.Vec (U32 × Option U32)} {v1 : alloc.vec.Vec (U32 × U32)}
-    {t1 t2 : table.Table nbe.V} {v2 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known}
+    {t1 t2 : table.Table nbe.V} {v2 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known} {cf : limits.Config}
     {o : Option Bool} {b1 : Bool} {native : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission}
     {b3 : Bool} {i4 : U32} {v3 : alloc.vec.Vec nbe.reduction.Evaluation} {o1 : Option U32} {b4 : Bool}
     {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets} {root : U32} {t3 : term.Terms}
@@ -129,7 +129,7 @@ theorem check_levels_args_ok {ck : check.Checker} {t : term.Terms} {s : nbe.Stor
     {todo : alloc.vec.Vec U32} {expr expr1 i5 : U32} {empty empty1 : Bool}
     {s1 : scope_backend.Storage} {ls : smallvec.SmallVec (Array U32 4#usize) U32} :
     ∀ (i6 : Usize) (t4 : term.Terms),
-      parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k o b1 native wanted i1 i2 i3 b2 a b3 i4 v3 o1 b4
+      parse.query.check_levels_loop0_loop0 ck t s params v v1 t1 t2 v2 i b k cf o b1 native wanted i1 i2 i3 b2 a b3 i4 v3 o1 b4
         fl o2 root t3 seen todo expr expr1 i5 empty s1 empty1 ls i6 = Result.ok (Sum.inr t4) →
       t4 = t3 ∧ ∀ (j : Nat) (hj : j < ls.data.val.length), i6.val ≤ j →
         term.Universes.level_allowed t3.u ls.data.val[j] (alloc.vec.Vec.deref ck.en.params) = Result.ok true := by
@@ -168,14 +168,14 @@ abbrev LevelsAllowed (u : term.Universes) (ps : Slice U32) : expr_ast.Node → P
 
 private theorem check_levels_loop_ok {ck : check.Checker} {t : term.Terms} {s : nbe.Store}
     {params : alloc.vec.Vec U32} {v : alloc.vec.Vec (U32 × Option U32)} {v1 : alloc.vec.Vec (U32 × U32)}
-    {t1 t2 : table.Table nbe.V} {v2 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known}
+    {t1 t2 : table.Table nbe.V} {v2 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known} {cf : limits.Config}
     {o : Option Bool} {b1 : Bool} {native : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission}
     {b3 : Bool} {i4 : U32} {v3 : alloc.vec.Vec nbe.reduction.Evaluation} {o1 : Option U32} {b4 : Bool}
     {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets} {root : U32} :
     ∀ (todo : alloc.vec.Vec U32) (t3 : term.Terms)
       (seen : std.collections.hash.set.HashSet U32 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (r : core.result.Result Unit (error_ast.Error error.Diagnostic)),
-      parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k o b1 native wanted i1 i2 i3 b2 a b3 i4 v3 o1 b4
+      parse.query.check_levels_loop0 ck todo t s params v v1 t1 t2 v2 i b k cf o b1 native wanted i1 i2 i3 b2 a b3 i4 v3 o1 b4
         fl o2 root t3 seen = Result.ok r → r = .Ok () → TermStoreOK t3.u.levels t3.scope →
       WalkOK (termCell t3.scope) (LevelsAllowed t3.u (alloc.vec.Vec.deref ck.en.params)) seen todo.val →
       ∃ F : U32 → Prop, (∀ x, SetMem seen x → F x) ∧ (∀ x ∈ todo.val, F x) ∧
@@ -316,7 +316,8 @@ theorem check_levels_sound {ck : check.Checker} {root : U32}
     simp only [std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default,
       std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default] at hseen
     unwind hseen
-    all_goals (cases Result.ok_injective hseen; simp [SetMem, KernelModel.FiniteMap.empty])
+    cases Result.ok_injective hseen
+    simp [SetMem, KernelModel.FiniteMap.empty]
   obtain ⟨F, _, pending, closed⟩ := check_levels_loop_ok _ _ _ _ h rfl hok.terms
     (fun x hx => absurd hx (empty x))
   have hr := pending root (by change root ∈ [root]; simp)
@@ -333,6 +334,5 @@ theorem check_levels_sound {ck : check.Checker} {root : U32}
   obtain ⟨raw, hraw⟩ := hok.terms.decodes root (termCell_some_lt hok.terms.store.packed hc)
   exact closedClean_termLevelsIn close' hraw hr
 
-#print axioms check_levels_sound
 
 end Layered.Check

@@ -323,7 +323,7 @@ theorem projection_map :
     change (h.projTerm η ls ps f maj).map pre =
       (h.map pre).projTerm (η.map pre) ls (fun param => (ps param).map pre) f (maj.map pre)
     rw [projTerm_eq_recr, projTerm_eq_recr]
-    simp only [Expr.map]
+    simp only [Expr.map.recr]
     congr 1
     · funext other; exact hms other
     · funext other otherCtor
@@ -349,7 +349,7 @@ theorem projection_map :
       (h.map pre).rebuildTerm (η.map pre) ls
         (fun param => (ps param).map pre)
         (maj.map pre) := by
-  simp only [rebuildTerm, Expr.map]
+  simp only [rebuildTerm, Expr.map.ctor]
   congr 1
   · funext f
     exact h.projTerm_map pre η ls ps f maj

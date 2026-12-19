@@ -94,6 +94,25 @@ def check : EIO Failure (PLift (Spec F C)) := do
 
 variable {F C} {ζ : Sigs} {E : Env ζ}
 
+private theorem Spec.reduces_lit (h : Spec F C) (hF : FEnv.Denotes F E) (hE : EnvWF E)
+    {P d t e : FExpr} (v : Bool) (hP : FEq E P P prop)
+    (ht : FEq E t t (P ⟶ nat C.Nat_)) (he : FEq E e e (FExpr.Not C P ⟶ nat C.Nat_))
+    (hr' : FEq E (FExpr.Decidable.reflects_decide C P d)
+      (FExpr.Decidable.reflects_decide C P d) (FExpr.Bool.Reflects C (boolLit C.Bool_ v) P)) :
+    FEq E (FExpr.Decidable.reflects_decide C P d)
+        (FExpr.Decidable.reflects_decide C P d) (cond v P (FExpr.Not C P)) ∧
+      FEq E
+        (FExpr.dite C (nat C.Nat_) P
+          (FExpr.Decidable.intro C P (boolLit C.Bool_ v) (FExpr.Decidable.reflects_decide C P d)) t e)
+        (.app (cond v t e) (FExpr.Decidable.reflects_decide C P d)) (nat C.Nat_) := by
+  have hlit := h.lit v
+  have hreflects := h.reflectsLit v
+  cases v <;>
+  · schema_have hty' := hreflects Dite.reflectsLit #[P] #[P] using hP
+    schema_have c₃ := hlit Dite.lit #[P, FExpr.Decidable.reflects_decide C P d, t, e]
+      #[P, FExpr.Decidable.reflects_decide C P d, t, e] using hP, hr', ht, he
+    exact ⟨hr'.conv hty', c₃⟩
+
 theorem Spec.reduces (h : Spec F C) (hF : FEnv.Denotes F E) (hE : EnvWF E)
     {P d β t e : FExpr} {v : Bool} (hP : FEq E P P prop)
     (ht : FEq E t t (P ⟶ nat C.Nat_)) (he : FEq E e e (FExpr.Not C P ⟶ nat C.Nat_))
@@ -112,14 +131,8 @@ theorem Spec.reduces (h : Spec F C) (hF : FEnv.Denotes F E) (hE : EnvWF E)
     using hP, hβ, hr, ht, he
   schema_have hty := h.reflectsCongr Dite.reflectsCongr #[P, β] #[P, boolLit C.Bool_ v]
     using hP, hβ
-  have hr' := hr.conv hty
-  have hlit := h.lit v
-  have hreflects := h.reflectsLit v
-  cases v <;>
-  · schema_have hty' := hreflects Dite.reflectsLit #[P] #[P] using hP
-    schema_have c₃ := hlit Dite.lit #[P, FExpr.Decidable.reflects_decide C P d, t, e]
-      #[P, FExpr.Decidable.reflects_decide C P d, t, e] using hP, hr', ht, he
-    exact ⟨_, hr'.conv hty', c₁.trans (c₂.trans c₃)⟩
+  have ⟨hp, c₃⟩ := h.reduces_lit hF hE v hP ht he (hr.conv hty)
+  exact ⟨_, hp, c₁.trans (c₂.trans c₃)⟩
 
 end Dite
 

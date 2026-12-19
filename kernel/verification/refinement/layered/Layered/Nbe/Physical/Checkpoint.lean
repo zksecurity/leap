@@ -39,7 +39,8 @@ private theorem list_take_eq_of_prefix {α : Type} {xs ys : List α}
     rw [List.getElem?_eq_getElem (by omega)] at h1
     exact Option.some.inj h1
 
-private theorem vec_ext {α : Type} {v₁ v₂ : alloc.vec.Vec α} (h : v₁.val = v₂.val) : v₁ = v₂ := by
+/-- A vector is determined by the list of elements in its slice. -/
+theorem vec_ext {α : Type} {v₁ v₂ : alloc.vec.Vec α} (h : v₁.val = v₂.val) : v₁ = v₂ := by
   cases v₁; cases v₂; congr 1; exact Slice.ext _ _ h
 
 private theorem eq_ok_of_wp_eq {α : Type} {r : Result α} {a : α}
@@ -345,6 +346,78 @@ private theorem pruned_cache_clear_spec {pc pc' : nbe.PrunedCache}
 
 /-! ### 4. `ReductionCheckpoint.restore` Specification (`scoped_whnf` Rollback) -/
 
+private theorem checkpoint_restore_extra {W G G1 Δ} {en0 en1 en2 : nbe.Engine}
+    (hinv0 : Inv W G Δ en0) (hpost1 : EnginePost W G Δ en0 en1 G1)
+    (hx02 : StoreExtends (EngineRd en0) (EngineRd en2))
+    (hslotEq : ∀ u, (EngineRd en2).slotVal u = (EngineRd en0).slotVal u)
+    (hGloc : G1.locals = G.locals) (hlocs1 : en2.locals = en0.locals)
+    (hcpLocIds : en2.s.local_ids = en0.s.local_ids)
+    (hcpLocVals : en2.local_values = en0.local_values)
+    (hnative : en2.s.native = en1.s.native) (hcpRules : en2.s.rules = en0.s.rules)
+    (hstr1 : en2.string_expansion_supported = en1.string_expansion_supported)
+    (hcpLocInf : en2.local_infer = en0.local_infer)
+    (hcpConstInf : en2.s.const_infer = en0.s.const_infer)
+    (hcpClosed : en2.s.closed = en0.s.closed) (hsigs : en2.s.signatures = en1.s.signatures)
+    (hscopes : en2.s.scopes = en1.s.scopes) (hlast : en2.s.last_scope = en1.s.last_scope)
+    (hcontext : en2.s.context = en1.s.context) :
+    LocalsAndExtraOK W G1 Δ en2 :=
+  { localIds := fun ctx idx ty val v hmem => by
+      rw [hcpLocIds] at hmem
+      obtain ⟨lid, info, T, hinf, h1, h2, h3, hsv, hT, hcl, hgl, hGv⟩ :=
+        hinv0.extra.localIds ctx idx ty val v hmem
+      exact ⟨lid, info, T, hx02.locals _ _ hinf, h1, h2, h3, hx02.vals v _ hsv, hT.mono hx02,
+        hcl, hpost1.ghost.locals _ _ _ hgl, (hpost1.ghost.vals v _ hsv).trans hGv⟩
+    localsBacked := fun c i l hgl => by
+      rw [hGloc] at hgl
+      obtain ⟨lid, info, hlid, hinf, hidx, hty, hval, hsv, hhd⟩ :=
+        hinv0.extra.localsBacked c i l hgl
+      exact ⟨lid, info, hlid, hx02.locals _ _ hinf, hidx, hty.mono hx02, hval,
+        hx02.vals info.head _ hsv, (hpost1.ghost.vals info.head _ hsv).trans hhd⟩
+    localValues := fun i v hget => by
+      rw [hcpLocVals] at hget
+      obtain ⟨lid, l, hgl, hidx, hr, hcl, hGv⟩ := hinv0.extra.localValues i v hget
+      exact ⟨lid, l, hpost1.ghost.locals _ _ _ hgl, hidx, hr.mono hx02, hcl,
+        (hpost1.ghost.valOrigin hr).trans hGv⟩
+    openLocals := fun lid l hgl => by
+      have hL := hlocs1
+      rw [hL]
+      rw [hGloc] at hgl ⊢
+      exact hinv0.extra.openLocals lid l hgl
+    native := fun n yes hmem ht => hpost1.inv.extra.native n yes (by rw [hnative] at hmem; exact hmem) ht
+    rules := fun n rhs l v hmem => by
+      rw [hcpRules] at hmem
+      obtain ⟨d, us, σ₀, a0, hd, hl, hlen, hroot, ha0, hcl, hGv, hev0⟩ :=
+        hinv0.extra.rules n rhs l v hmem
+      exact ⟨d, us, σ₀, a0, hd, hx02.lvls hl, hlen, hroot, ha0.mono hx02, hcl,
+        (hpost1.ghost.valOrigin ha0).trans hGv, Evidence.mono_locals hpost1.ghost.locals hev0⟩
+    strSupported := fun hsup => hpost1.inv.extra.strSupported (hstr1 ▸ hsup)
+    valsStr := fun u e hsv => hinv0.extra.valsStr u e (hslotEq u ▸ hsv)
+    localInferClearable := by rw [hcpLocInf]; exact hinv0.extra.localInferClearable
+    localInfer := fun k v hk => by
+      rw [hcpLocInf] at hk
+      obtain ⟨root, e, σ, τ, hkVal, hrep, hτ, hsc, hu, hev0⟩ := hinv0.extra.localInfer k v hk
+      exact ⟨root, e, σ, τ, hkVal, hrep.mono hx02, hτ.mono hx02, hsc,
+        (hpost1.ghost.valOrigin hτ).symm ▸ hu,
+        hev0.mono hpost1.ghost.locals hpost1.ghost.scopes⟩
+    constInfer := fun k ent hk => by
+      rw [hcpConstInf] at hk
+      obtain ⟨sub, e, n, us, ls, f, d, τ, hkVal, hnd, hargs, hsub, hlvls, hsrc, hd, hlen,
+        hτ, hcl, hGv, hct, hchk⟩ := hinv0.extra.constInfer k ent hk
+      exact ⟨sub, e, n, us, ls, f, d, τ, hkVal, hnd, hargs, hx02.subst hsub, hx02.lvls hlvls,
+        fun h0 => (hsrc h0).mono hx02, hd, hlen, hτ.mono hx02, hcl,
+        (hpost1.ghost.valOrigin hτ).trans hGv, Evidence.mono_locals hpost1.ghost.locals hct,
+        fun hne => let ⟨info, hsc, hs, ha, hu⟩ := hchk hne
+          ⟨info, hpost1.ghost.scopes _ _ hsc, hs, ha, hu⟩⟩
+    closed := fun v hv => by
+      rw [hcpClosed] at hv
+      obtain ⟨a0, ha0, hcl⟩ := hinv0.extra.closed v hv
+      exact ⟨a0, ha0.mono hx02, hcl⟩
+    unused0 := ⟨hx02.vals _ _ hinv0.extra.unused0.1,
+      (hpost1.ghost.vals _ _ hinv0.extra.unused0.1).trans hinv0.extra.unused0.2⟩
+    signatures := fun n sig hmem => by
+      rw [hsigs] at hmem; exact hpost1.inv.extra.signatures n sig hmem
+    scopeStore := hpost1.inv.extra.scopeStore.of_eq hscopes hlast hcontext rfl rfl }
+
 /-- Rollback theorem for `scoped_whnf`: restoring a checkpoint `cp` taken at `en0` into
 an evolved engine `en1` (after `whnf_walk` returns `out < cp.vals.len` with unchanged
 `locals.len`) stamps `input.whnf_or_domain := out` and preserves `EnginePost W G Δ en0 en2 G1`
@@ -442,22 +515,17 @@ theorem checkpoint_restore_spec {W G G1 Δ} {en0 en1 en1' en2 : nbe.Engine}
   rw [hv8Eq] at hidxMut
   rw [hv10Eq]
   have hiVal : (UScalar.cast .Usize input).val = input.val := cast_u32_usize_val input
-  have hltIn : input.val < en0.s.vals.val.length := (List.getElem?_eq_some_iff.mp hgetIn).1
   have hgetInI : en0.s.vals.val[(UScalar.cast .Usize input).val]? = some slot := hiVal ▸ hgetIn
   obtain ⟨hs6, rfl⟩ := vec_index_mut_usize_spec hgetInI hidxMut
   rw [hs6]
-  -- `en2.s.vals = en0.s.vals.set (cast input) { slot with whnf_or_domain := out }`!
-  have hvalsSet : (en0.s.vals.set (UScalar.cast .Usize input) { slot with whnf_or_domain := out }).val =
-      en0.s.vals.val.set input.val { slot with whnf_or_domain := out } := by
-    rw [alloc.vec.Vec.set_val_eq, hiVal]
   -- Recover `ReadsVal (EngineRd en0) out b` via `ValsReadOK.of_prefix`!
   have hbOut0 : ReadsVal (EngineRd en0) out b :=
     hinv0.valsRead.of_prefix hpost1.ext (hcpVals ▸ houtLt) hbOut
-  -- Prove `StoreExtends (EngineRd en0) (EngineRd en2)`!
-  have hslotEq : ∀ u, (EngineRd
+  -- Restore the checkpoint before stamping the neutral slot.
+  let restored : nbe.Engine :=
       { en1' with
         s := { en1'.s with
-          vals := en0.s.vals.set (UScalar.cast .Usize input) { slot with whnf_or_domain := out },
+          vals := en0.s.vals,
           spines := vSpines, spine_args := vSpineArgs, envs := en0.s.envs,
           frame_values := vFv, frame_ids := eiFids, pruned_cache := pc, exact_vars := cp.exact_vars,
           sparse_envs := cp.sparse_envs, sparse_keys := cp.sparse_keys,
@@ -473,144 +541,72 @@ theorem checkpoint_restore_spec {W G G1 Δ} {en0 en1 en1' en2 : nbe.Engine}
           props := cp.props, closed := cp.closed,
           equal := cp.equal, unequal := cp.unequal, incongruent := cp.incongruent },
         local_infer := cp.local_infer, local_eval := cp.local_eval,
-        local_values := cp.local_values }).slotVal u = (EngineRd en0).slotVal u := by
-    intro u
-    simp only [Rd.slotVal, hvalsSet]
-    by_cases heq : u.val = input.val
-    · rw [heq, List.getElem?_set_self hltIn, hgetIn]; rfl
-    · rw [List.getElem?_set_ne (Ne.symm heq)]
-  have hx02 : StoreExtends (EngineRd en0) (EngineRd
-      { en1' with
-        s := { en1'.s with
-          vals := en0.s.vals.set (UScalar.cast .Usize input) { slot with whnf_or_domain := out },
-          spines := vSpines, spine_args := vSpineArgs, envs := en0.s.envs,
-          frame_values := vFv, frame_ids := eiFids, pruned_cache := pc, exact_vars := cp.exact_vars,
-          sparse_envs := cp.sparse_envs, sparse_keys := cp.sparse_keys,
-          complete_envs := cp.complete_envs, sparse_bytes := cp.sparse_bytes,
-          nats := vNats, nat_ids := cp.nat_ids, substs := vSubsts, locals := vLocals,
-          neus := ni, heads := cp.heads, vars := cp.vars, insts := lInsts, sorts := cp.sorts,
-          prop_val := nbe.UNUSED, extended := eiExt, subst_ids := cp.subst_ids,
-          local_ids := cp.local_ids, literals := cp.literals, subst_levels := cp.subst_levels,
-          subst_lists := cp.subst_lists, eval := tEval, consts := cp.consts,
-          const_infer := cp.const_infer, const_subst_lists := cp.const_subst_lists,
-          const_types := cp.const_types, unfolded := cp.unfolded, rules := cp.rules,
-          infer := cp.infer, types := cp.types, checked := cp.checked,
-          props := cp.props, closed := cp.closed,
-          equal := cp.equal, unequal := cp.unequal, incongruent := cp.incongruent },
-        local_infer := cp.local_infer, local_eval := cp.local_eval,
-        local_values := cp.local_values }) :=
-    { levels := fun j x hj => by rw [hs1]; exact hpost1.ext.levels j x hj
-      vals := fun u x hu => by rw [hslotEq u]; exact hu
-      envs := fun _ _ he => he
-      spines := fun i x hi => by rw [hspEq]; exact hi
-      spine_args := fun i x hi => by rw [hspaEq]; exact hi
-      frame_values := fun i x hi => by rw [hfvEq]; exact hi
-      lists := fun i x hi => by rw [hs1]; exact hpost1.ext.lists i x hi
-      nats := fun i x hi => by rw [hnatsEq]; exact hi
-      substs := fun i x hi => by rw [hsubsEq]; exact hi
-      locals := fun i x hi => by rw [hlocsEq]; exact hi }
+        local_values := cp.local_values }
+  have hx02 : StoreExtends (EngineRd en0) (EngineRd restored) := by
+    unfold restored
+    exact
+      { levels := fun j x hj => by rw [hs1]; exact hpost1.ext.levels j x hj
+        vals := fun _ _ hu => hu
+        envs := fun _ _ he => he
+        spines := fun i x hi => by rw [hspEq]; exact hi
+        spine_args := fun i x hi => by rw [hspaEq]; exact hi
+        frame_values := fun i x hi => by rw [hfvEq]; exact hi
+        lists := fun i x hi => by rw [hs1]; exact hpost1.ext.lists i x hi
+        nats := fun i x hi => by rw [hnatsEq]; exact hi
+        substs := fun i x hi => by rw [hsubsEq]; exact hi
+        locals := fun i x hi => by rw [hlocsEq]; exact hi }
   have hcl1 := hpost1.inv.clearable
   rw [← hs1] at hcl1
   obtain ⟨hinstReady, hinstEmpty⟩ :=
     lossy_clear_empty hcl1.insts hlInsts
-  -- Prove `StoreClearable` for `en2.s`!
-  have hcl2 : StoreClearable
-      { en1'.s with
-        vals := en0.s.vals.set (UScalar.cast .Usize input) { slot with whnf_or_domain := out },
-        spines := vSpines, spine_args := vSpineArgs, envs := en0.s.envs,
-        frame_values := vFv, frame_ids := eiFids, pruned_cache := pc, exact_vars := cp.exact_vars,
-        sparse_envs := cp.sparse_envs, sparse_keys := cp.sparse_keys,
-        complete_envs := cp.complete_envs, sparse_bytes := cp.sparse_bytes,
-        nats := vNats, nat_ids := cp.nat_ids, substs := vSubsts, locals := vLocals,
-        neus := ni, heads := cp.heads, vars := cp.vars, insts := lInsts, sorts := cp.sorts,
-        prop_val := nbe.UNUSED, extended := eiExt, subst_ids := cp.subst_ids,
-        local_ids := cp.local_ids, literals := cp.literals, subst_levels := cp.subst_levels,
-        subst_lists := cp.subst_lists, eval := tEval, consts := cp.consts,
-        const_infer := cp.const_infer, const_subst_lists := cp.const_subst_lists,
-        const_types := cp.const_types, unfolded := cp.unfolded, rules := cp.rules,
-        infer := cp.infer, types := cp.types, checked := cp.checked,
-        props := cp.props, closed := cp.closed,
-        equal := cp.equal, unequal := cp.unequal, incongruent := cp.incongruent } :=
-    { imported := hcl1.imported
-      frame_ids := heiFidsR
-      sparse_keys := hcpSpKeys ▸ hinv0.clearable.sparse_keys
-      complete_envs := hcpCompEnvs ▸ hinv0.clearable.complete_envs
-      list1 := hcl1.list1
-      list2 := hcl1.list2
-      neus := hniR
-      heads := hcpHeads ▸ hinv0.clearable.heads
-      vars := hcpVars ▸ hinv0.clearable.vars
-      insts := hinstReady
-      sorts := hcpSorts ▸ hinv0.clearable.sorts
-      extended := heiExtR
-      subst_ids := hcpSubIds ▸ hinv0.clearable.subst_ids
-      subst_levels := hcpSubLev ▸ hinv0.clearable.subst_levels
-      subst_lists := hcpSubList ▸ hinv0.clearable.subst_lists
-      eval := htEvalCl
-      consts := hcpConsts ▸ hinv0.clearable.consts
-      const_infer := hcpConstInf ▸ hinv0.clearable.const_infer
-      const_lists := hcl1.const_lists
-      const_subst_lists := hcpConstSubL ▸ hinv0.clearable.const_subst_lists
-      infer := hcpInf ▸ hinv0.clearable.infer
-      checked := hcpChecked ▸ hinv0.clearable.checked
-      equal0 := hcpEq ▸ hinv0.clearable.equal0
-      equal1 := hcpEq ▸ hinv0.clearable.equal1
-      unequal0 := hcpUneq ▸ hinv0.clearable.unequal0
-      unequal1 := hcpUneq ▸ hinv0.clearable.unequal1
-      incongruent0 := hcpIncong ▸ hinv0.clearable.incongruent0
-      incongruent1 := hcpIncong ▸ hinv0.clearable.incongruent1
-      valsBound := by simpa [alloc.vec.Vec.set_val_eq] using hinv0.clearable.valsBound
-      envsBound := hinv0.clearable.envsBound
-      listsBound := hcl1.listsBound
-      substsBound := hsubsEq.symm ▸ hinv0.clearable.substsBound
-      initialized := by
-        rw [hspEq]
-        intro hs
-        simpa [alloc.vec.Vec.set_val_eq] using hinv0.clearable.initialized hs }
-  -- Prove `CacheOK W G1 (EngineRd en2)`!
-  have hCache2 : CacheOK W G1 (EngineRd
-      { en1' with
-        s := { en1'.s with
-          vals := en0.s.vals.set (UScalar.cast .Usize input) { slot with whnf_or_domain := out },
-          spines := vSpines, spine_args := vSpineArgs, envs := en0.s.envs,
-          frame_values := vFv, frame_ids := eiFids, pruned_cache := pc, exact_vars := cp.exact_vars,
-          sparse_envs := cp.sparse_envs, sparse_keys := cp.sparse_keys,
-          complete_envs := cp.complete_envs, sparse_bytes := cp.sparse_bytes,
-          nats := vNats, nat_ids := cp.nat_ids, substs := vSubsts, locals := vLocals,
-          neus := ni, heads := cp.heads, vars := cp.vars, insts := lInsts, sorts := cp.sorts,
-          prop_val := nbe.UNUSED, extended := eiExt, subst_ids := cp.subst_ids,
-          local_ids := cp.local_ids, literals := cp.literals, subst_levels := cp.subst_levels,
-          subst_lists := cp.subst_lists, eval := tEval, consts := cp.consts,
-          const_infer := cp.const_infer, const_subst_lists := cp.const_subst_lists,
-          const_types := cp.const_types, unfolded := cp.unfolded, rules := cp.rules,
-          infer := cp.infer, types := cp.types, checked := cp.checked,
-          props := cp.props, closed := cp.closed,
-          equal := cp.equal, unequal := cp.unequal, incongruent := cp.incongruent },
-        local_infer := cp.local_infer, local_eval := cp.local_eval,
-        local_values := cp.local_values }) := by
+  have hcl2 : StoreClearable restored.s := by
+    unfold restored
+    exact
+      { imported := hcl1.imported
+        frame_ids := heiFidsR
+        sparse_keys := hcpSpKeys ▸ hinv0.clearable.sparse_keys
+        complete_envs := hcpCompEnvs ▸ hinv0.clearable.complete_envs
+        list1 := hcl1.list1
+        list2 := hcl1.list2
+        neus := hniR
+        heads := hcpHeads ▸ hinv0.clearable.heads
+        vars := hcpVars ▸ hinv0.clearable.vars
+        insts := hinstReady
+        sorts := hcpSorts ▸ hinv0.clearable.sorts
+        extended := heiExtR
+        subst_ids := hcpSubIds ▸ hinv0.clearable.subst_ids
+        subst_levels := hcpSubLev ▸ hinv0.clearable.subst_levels
+        subst_lists := hcpSubList ▸ hinv0.clearable.subst_lists
+        eval := htEvalCl
+        consts := hcpConsts ▸ hinv0.clearable.consts
+        const_infer := hcpConstInf ▸ hinv0.clearable.const_infer
+        const_lists := hcl1.const_lists
+        const_subst_lists := hcpConstSubL ▸ hinv0.clearable.const_subst_lists
+        infer := hcpInf ▸ hinv0.clearable.infer
+        checked := hcpChecked ▸ hinv0.clearable.checked
+        equal0 := hcpEq ▸ hinv0.clearable.equal0
+        equal1 := hcpEq ▸ hinv0.clearable.equal1
+        unequal0 := hcpUneq ▸ hinv0.clearable.unequal0
+        unequal1 := hcpUneq ▸ hinv0.clearable.unequal1
+        uFlat := hcl1.uFlat
+        incongruent0 := hcpIncong ▸ hinv0.clearable.incongruent0
+        incongruent1 := hcpIncong ▸ hinv0.clearable.incongruent1
+        valsBound := hinv0.clearable.valsBound
+        envsBound := hinv0.clearable.envsBound
+        listsBound := hcl1.listsBound
+        substsBound := hsubsEq.symm ▸ hinv0.clearable.substsBound
+        initialized := by
+          rw [hspEq]
+          intro hs
+          exact hinv0.clearable.initialized hs }
+  have hCache2 : CacheOK W G1 (EngineRd restored) := by
+    unfold restored
     -- Notice: `en1`'s `u.levels`, `lists`, `list1/2/ids`, `imported`, `const_lists`, `scopes` are kept!
     -- Every other cache/table comes from `en0` (transported along `hx02` and `hpost1.ghost`)!
     have hSameEnv : en1'.env = en0.env := henv1.trans hpost1.sameEnv
     have hListMono : ∀ l us, (EngineRd en1).LvlsReads l us →
-        (EngineRd { en1' with
-          s := { en1'.s with
-            vals := en0.s.vals.set (UScalar.cast .Usize input) { slot with whnf_or_domain := out },
-            spines := vSpines, spine_args := vSpineArgs, envs := en0.s.envs,
-            frame_values := vFv, frame_ids := eiFids, pruned_cache := pc, exact_vars := cp.exact_vars,
-            sparse_envs := cp.sparse_envs, sparse_keys := cp.sparse_keys,
-            complete_envs := cp.complete_envs, sparse_bytes := cp.sparse_bytes,
-            nats := vNats, nat_ids := cp.nat_ids, substs := vSubsts, locals := vLocals,
-            neus := ni, heads := cp.heads, vars := cp.vars, insts := lInsts, sorts := cp.sorts,
-            prop_val := nbe.UNUSED, extended := eiExt, subst_ids := cp.subst_ids,
-            local_ids := cp.local_ids, literals := cp.literals, subst_levels := cp.subst_levels,
-            subst_lists := cp.subst_lists, eval := tEval, consts := cp.consts,
-            const_infer := cp.const_infer, const_subst_lists := cp.const_subst_lists,
-            const_types := cp.const_types, unfolded := cp.unfolded, rules := cp.rules,
-            infer := cp.infer, types := cp.types, checked := cp.checked,
-            props := cp.props, closed := cp.closed,
-            equal := cp.equal, unequal := cp.unequal, incongruent := cp.incongruent },
-          local_infer := cp.local_infer, local_eval := cp.local_eval,
-          local_values := cp.local_values }).LvlsReads l us := by
+        (EngineRd restored).LvlsReads l us := by
+      unfold restored
       intro l us ⟨sl, hsl, hfor⟩
       exact ⟨sl, by rw [hs1]; exact hsl, by
         have : ∀ {xs us}, List.Forall₂ (EngineRd en1).LvlReads xs us →
@@ -621,47 +617,9 @@ theorem checkpoint_restore_spec {W G G1 Δ} {en0 en1 en1' en2 : nbe.Engine}
         exact this hfor⟩
     refine
       { propVal := fun hne => absurd rfl hne
-        whnf := fun u sl hgetU hne => by
-          rw [hvalsSet] at hgetU
-          by_cases heq : u.val = input.val
-          · have hui : u = input := UScalar.eq_of_val_eq heq
-            subst hui
-            rw [List.getElem?_set_self hltIn] at hgetU; cases hgetU
-            have hm : ({ slot with whnf_or_domain := out } : nbe.Slot).whnfMemo = out := by
-              simp [nbe.Slot.whnfMemo, hneuIn]
-            rw [hm]
-            exact ⟨a, b, haIn.mono hx02, hbOut0.mono hx02, hsc, hu, hev⟩
-          · rw [List.getElem?_set_ne (Ne.symm heq)] at hgetU
-            obtain ⟨a0, b0, ha0, hb0, h1, h2, h3⟩ := hinv0.cache.whnf u sl hgetU hne
-            exact ⟨a0, b0, ha0.mono hx02, hb0.mono hx02, h1,
-              by rw [hpost1.ghost.valOrigin ha0, hpost1.ghost.valOrigin hb0]; exact h2,
-              by rw [hpost1.ghost.valOrigin ha0]; exact Evidence.mono_locals hpost1.ghost.locals h3⟩
-        domain := fun u sl hgetU hne => by
-          rw [hvalsSet] at hgetU
-          by_cases heq : u.val = input.val
-          · rw [heq, List.getElem?_set_self hltIn] at hgetU; cases hgetU
-            have hm : ({ slot with whnf_or_domain := out } : nbe.Slot).domainMemo = nbe.NONE := by
-              simp [nbe.Slot.domainMemo, nbe.Val.usesDomainMemo, hneuIn]
-            exact absurd hm hne
-          · rw [List.getElem?_set_ne (Ne.symm heq)] at hgetU
-            obtain ⟨a0, D0, ha0, hD0, h1, h2, h3⟩ := hinv0.cache.domain u sl hgetU hne
-            exact ⟨a0, D0, ha0.mono hx02, hD0.mono hx02, h1,
-              by rw [hpost1.ghost.valOrigin ha0, hpost1.ghost.valOrigin hD0]; exact h2,
-              by rw [hpost1.ghost.valOrigin ha0]; exact Evidence.mono_locals hpost1.ghost.locals h3⟩
-        red := fun u sl hgetU hne hst => by
-          rw [hvalsSet] at hgetU
-          by_cases heq : u.val = input.val
-          · rw [heq, List.getElem?_set_self hltIn] at hgetU; cases hgetU
-            have hgetV : en0.s.vals.val[u.val]? = some slot := by rw [heq]; exact hgetIn
-            obtain ⟨a0, b0, ha0, hb0, h1, h2, h3⟩ := hinv0.cache.red u slot hgetV hne hst
-            exact ⟨a0, b0, ha0.mono hx02, hb0.mono hx02, h1,
-              by rw [hpost1.ghost.valOrigin ha0, hpost1.ghost.valOrigin hb0]; exact h2,
-              by rw [hpost1.ghost.valOrigin ha0]; exact Evidence.mono_locals hpost1.ghost.locals h3⟩
-          · rw [List.getElem?_set_ne (Ne.symm heq)] at hgetU
-            obtain ⟨a0, b0, ha0, hb0, h1, h2, h3⟩ := hinv0.cache.red u sl hgetU hne hst
-            exact ⟨a0, b0, ha0.mono hx02, hb0.mono hx02, h1,
-              by rw [hpost1.ghost.valOrigin ha0, hpost1.ghost.valOrigin hb0]; exact h2,
-              by rw [hpost1.ghost.valOrigin ha0]; exact Evidence.mono_locals hpost1.ghost.locals h3⟩
+        whnf := same_vals_whnf hinv0.cache hx02 hpost1.ghost rfl
+        domain := same_vals_dom hinv0.cache hx02 hpost1.ghost rfl
+        red := same_vals_red hinv0.cache hx02 hpost1.ghost rfl
         props := fun u b0 hlk => by
           rw [hcpProps] at hlk
           obtain ⟨a0, ha0, h3⟩ := hinv0.cache.props u b0 hlk
@@ -766,134 +724,52 @@ theorem checkpoint_restore_spec {W G G1 Δ} {en0 en1 en1' en2 : nbe.Engine}
         substIds := hinv0.cache.substIds.mono hx02 (fun _ _ h => hcpSubIds ▸ h)
         lists0 := by rw [hs1]; exact hpost1.inv.cache.lists0
         spines0 := by rw [hspEq]; exact hinv0.cache.spines0 }
-  refine ⟨⟨?_, hx02, hpost1.ghost,
-    henv1.trans hpost1.sameEnv, ht1.trans hpost1.sameT, hpacked1.trans hpost1.samePacked,
-    hextra1.trans hpost1.sameExtra, hdm1.trans hpost1.sameDeclMeta,
-    hknown1.trans hpost1.sameKnown, hlocs1.trans hpost1.sameLocalsVec,
-    by rw [hs1]; exact hpost1.sameContext, by rw [hs1]; exact hpost1.sameGeneration,
-    hpar1.trans hpost1.sameParams,
-    hsc1.trans hpost1.sameScope, huns1.trans hpost1.sameUnsafe,
-    hctx1.trans hpost1.sameSynContext, hd1.trans hpost1.sameD,
-    (congrArg nbe.Store.native hs1).trans hpost1.sameNative,
-    (congrArg nbe.Store.verdict_known hs1).trans hpost1.sameVerdictKnown⟩, hbOut0.mono hx02⟩
-  exact
-    { world := hinv0.world.of_same_static (ht1.trans hpost1.sameT) (hpacked1.trans hpost1.samePacked)
-        (hextra1.trans hpost1.sameExtra) (hdm1.trans hpost1.sameDeclMeta)
-        (henv1.trans hpost1.sameEnv) (hknown1.trans hpost1.sameKnown)
-        (hlocs1.trans hpost1.sameLocalsVec) (hctx1.trans hpost1.sameSynContext)
-      levels := by rw [hs1]; exact hpost1.inv.levels
-      clearable := hcl2
-      localEvalClearable := hcpLocEval ▸ hinv0.localEvalClearable
-      cache := hCache2
-      valsRead := fun u sl hgetU => by
-        rw [hvalsSet] at hgetU
-        by_cases heq : u.val = input.val
-        · have hui : u = input := UScalar.eq_of_val_eq heq
-          subst hui; exact ⟨a, haIn.mono hx02⟩
-        · rw [List.getElem?_set_ne (Ne.symm heq)] at hgetU
-          obtain ⟨a0, ha0⟩ := hinv0.valsRead u sl hgetU
-          exact ⟨a0, ha0.mono hx02⟩
-      envsRead := envsRead_same_envs hinv0.envsRead hx02 rfl
-      envOrigin := envOrigin_same_envs hinv0.envOrigin hinv0.envsRead hx02 hpost1.ghost rfl
-      valsClass := fun u h0 sp0 n ls c hsv hh =>
-        hinv0.valsClass u h0 sp0 n ls c (hslotEq u ▸ hsv) hh
-      closureOrigin := closureOrigin_same_slots hinv0.closureOrigin hinv0.valsRead hpost1.ghost hslotEq
-      neuOrigin := fun u h0 sp0 vs hsv hsp =>
-        -- Every neutral in `en2` has the exact same slot and spine as in `en0`!
-        have hsv0 : (EngineRd en0).slotVal u = some (.Neutral h0 sp0) := hslotEq u ▸ hsv
-        have hsp0 : SpineHandles (EngineRd en0) sp0 vs := by
-          obtain ⟨nd, hnd, hl, ha⟩ := hsp
-          exact ⟨nd, by rw [hspEq] at hnd; exact hnd, hl, fun k hk => by rw [hspaEq] at ha; exact ha k hk⟩
-        by
-          have ⟨sl, hget, _⟩ : ∃ sl, en0.s.vals.val[u.val]? = some sl ∧ sl.val = .Neutral h0 sp0 := by
-            unfold Rd.slotVal at hsv0
-            cases hg0 : en0.s.vals.val[u.val]? with
-            | none => simp [hg0] at hsv0
-            | some sl => simp [hg0] at hsv0; exact ⟨sl, rfl, hsv0⟩
-          obtain ⟨a0, ha0⟩ := hinv0.valsRead u sl hget
-          cases ha0 with
-          | neutral hv0 hh0 hspR0 =>
-            rw [hsv0] at hv0; cases hv0
-            obtain ⟨vs0, hsp0', hfor0⟩ := SpineHandles.of_reads hspR0
-            have hvsEq : vs = vs0 := hsp0.functional hsp0'
-            subst hvsEq
-            have ⟨heq0, hus0⟩ := hinv0.neuOrigin u h0 sp0 vs hsv0 hsp0
-            refine ⟨?_, fun w hw => ?_⟩
-            · rw [hpost1.ghost.vals u _ hsv0, headOrigin_mono hx02 hpost1.ghost hinv0.localHead.head_isSome hh0,
-                joinList_map_mono hpost1.ghost hfor0]
-              exact heq0
-            · rw [hpost1.ghost.vals u _ hsv0, forall₂_valOrigin_eq hpost1.ghost hfor0 w hw]
-              exact hus0 w hw
-          | sort h | nat h | str h | lam h _ | pi h _ | lamType h _ _ | unused h => rw [hsv0] at h; cases h
-      localHead := localHead_mono hinv0.localHead hx02 hpost1.ghost hlocsEq
-      frame := frame_mono hinv0.frame hpost1.ghost
-        (by rw [hs1]; exact hpost1.sameContext) (hpar1.trans hpost1.sameParams)
-        (hsc1.trans hpost1.sameScope) (huns1.trans hpost1.sameUnsafe)
-      localEval := localEval_mono hinv0.localEval hx02 hpost1.ghost hcpLocEval
-      trialEvals := fun entry hmem => by rw [htrial1] at hmem; cases hmem
-      spinesPos := fun idx nd hget hzero => hinv0.spinesPos idx nd (by rw [hspEq] at hget; exact hget) hzero
-      extra :=
-        have hlocLen0 : en1.s.locals.val.length = en0.s.locals.val.length := by
-          simpa [hcpLocals, alloc.vec.Vec.len] using hlocLen
-        have hGloc : G1.locals = G.locals :=
-          locals_eq_of_same_len hinv0.localHead hpost1.inv.extra.localsBacked
-            hpost1.ext hpost1.ghost hlocLen0
-        { localIds := fun ctx idx ty val v hmem => by
-            rw [hcpLocIds] at hmem
-            obtain ⟨lid, info, T, hinf, h1, h2, h3, hsv, hT, hcl, hgl, hGv⟩ :=
-              hinv0.extra.localIds ctx idx ty val v hmem
-            exact ⟨lid, info, T, hx02.locals _ _ hinf, h1, h2, h3, hx02.vals v _ hsv, hT.mono hx02,
-              hcl, hpost1.ghost.locals _ _ _ hgl, (hpost1.ghost.vals v _ hsv).trans hGv⟩
-          localsBacked := fun c i l hgl => by
-            rw [hGloc] at hgl
-            obtain ⟨lid, info, hlid, hinf, hidx, hty, hval, hsv, hhd⟩ :=
-              hinv0.extra.localsBacked c i l hgl
-            exact ⟨lid, info, hlid, hx02.locals _ _ hinf, hidx, hty.mono hx02, hval,
-              hx02.vals info.head _ hsv, (hpost1.ghost.vals info.head _ hsv).trans hhd⟩
-          localValues := fun i v hget => by
-            rw [hcpLocVals] at hget
-            obtain ⟨lid, l, hgl, hidx, hr, hcl, hGv⟩ := hinv0.extra.localValues i v hget
-            exact ⟨lid, l, hpost1.ghost.locals _ _ _ hgl, hidx, hr.mono hx02, hcl,
-              (hpost1.ghost.valOrigin hr).trans hGv⟩
-          openLocals := fun lid l hgl => by
-            have hL := hlocs1.trans hpost1.sameLocalsVec
-            rw [hL]
-            rw [hGloc] at hgl ⊢
-            exact hinv0.extra.openLocals lid l hgl
-          native := fun n yes hmem ht => hpost1.inv.extra.native n yes (by rw [hs1] at hmem; exact hmem) ht
-          rules := fun n rhs l v hmem => by
-            rw [hcpRules] at hmem
-            obtain ⟨d, us, σ₀, a0, hd, hl, hlen, hroot, ha0, hcl, hGv, hev0⟩ :=
-              hinv0.extra.rules n rhs l v hmem
-            exact ⟨d, us, σ₀, a0, hd, hx02.lvls hl, hlen, hroot, ha0.mono hx02, hcl,
-              (hpost1.ghost.valOrigin ha0).trans hGv, Evidence.mono_locals hpost1.ghost.locals hev0⟩
-          strSupported := fun hsup => hpost1.inv.extra.strSupported (hstr1 ▸ hsup)
-          valsStr := fun u e hsv => hinv0.extra.valsStr u e (hslotEq u ▸ hsv)
-          localInferClearable := by rw [hcpLocInf]; exact hinv0.extra.localInferClearable
-          localInfer := fun k v hk => by
-            rw [hcpLocInf] at hk
-            obtain ⟨root, e, σ, τ, hkVal, hrep, hτ, hsc, hu, hev0⟩ := hinv0.extra.localInfer k v hk
-            exact ⟨root, e, σ, τ, hkVal, hrep.mono hx02, hτ.mono hx02, hsc,
-              (hpost1.ghost.valOrigin hτ).symm ▸ hu,
-              hev0.mono hpost1.ghost.locals hpost1.ghost.scopes⟩
-          constInfer := fun k ent hk => by
-            rw [hcpConstInf] at hk
-            obtain ⟨sub, e, n, us, ls, f, d, τ, hkVal, hnd, hargs, hsub, hlvls, hsrc, hd, hlen,
-              hτ, hcl, hGv, hct, hchk⟩ := hinv0.extra.constInfer k ent hk
-            exact ⟨sub, e, n, us, ls, f, d, τ, hkVal, hnd, hargs, hx02.subst hsub, hx02.lvls hlvls,
-              fun h0 => (hsrc h0).mono hx02, hd, hlen, hτ.mono hx02, hcl,
-              (hpost1.ghost.valOrigin hτ).trans hGv, Evidence.mono_locals hpost1.ghost.locals hct,
-              fun hne => let ⟨info, hsc, hs, ha, hu⟩ := hchk hne
-                ⟨info, hpost1.ghost.scopes _ _ hsc, hs, ha, hu⟩⟩
-          closed := fun v hv => by
-            rw [hcpClosed] at hv
-            obtain ⟨a0, ha0, hcl⟩ := hinv0.extra.closed v hv
-            exact ⟨a0, ha0.mono hx02, hcl⟩
-          unused0 := ⟨hx02.vals _ _ hinv0.extra.unused0.1,
-            (hpost1.ghost.vals _ _ hinv0.extra.unused0.1).trans hinv0.extra.unused0.2⟩
-          signatures := fun n sig hmem => by
-            rw [hs1] at hmem; exact hpost1.inv.extra.signatures n sig hmem
-          scopeStore := hpost1.inv.extra.scopeStore.of_eq (by rw [hs1]) (by rw [hs1]) (by rw [hs1]) rfl rfl } }
+  have rollback : EnginePost W G Δ en0 restored G1 := by
+    unfold restored
+    refine ⟨?_, hx02, hpost1.ghost,
+      henv1.trans hpost1.sameEnv, ht1.trans hpost1.sameT, hpacked1.trans hpost1.samePacked,
+      hextra1.trans hpost1.sameExtra, hdm1.trans hpost1.sameDeclMeta,
+      hknown1.trans hpost1.sameKnown, hlocs1.trans hpost1.sameLocalsVec,
+      by rw [hs1]; exact hpost1.sameContext, by rw [hs1]; exact hpost1.sameGeneration,
+      hpar1.trans hpost1.sameParams,
+      hsc1.trans hpost1.sameScope, huns1.trans hpost1.sameUnsafe,
+      hctx1.trans hpost1.sameSynContext, hd1.trans hpost1.sameD,
+      (congrArg nbe.Store.native hs1).trans hpost1.sameNative,
+      (congrArg nbe.Store.verdict_known hs1).trans hpost1.sameVerdictKnown⟩
+    exact
+      { world := hinv0.world.of_same_static (ht1.trans hpost1.sameT) (hpacked1.trans hpost1.samePacked)
+          (hextra1.trans hpost1.sameExtra) (hdm1.trans hpost1.sameDeclMeta)
+          (henv1.trans hpost1.sameEnv) (hknown1.trans hpost1.sameKnown)
+          (hlocs1.trans hpost1.sameLocalsVec) (hctx1.trans hpost1.sameSynContext)
+        levels := by rw [hs1]; exact hpost1.inv.levels
+        clearable := hcl2
+        localEvalClearable := hcpLocEval ▸ hinv0.localEvalClearable
+        cache := hCache2
+        valsRead := valsRead_same_vals hinv0.valsRead hx02 rfl
+        envsRead := envsRead_same_envs hinv0.envsRead hx02 rfl
+        envOrigin := envOrigin_same_envs hinv0.envOrigin hinv0.envsRead hx02 hpost1.ghost rfl
+        valsClass := hinv0.valsClass
+        closureOrigin := closureOrigin_same_vals hinv0.closureOrigin hinv0.valsRead hpost1.ghost rfl
+        neuOrigin := neuOrigin_same_vals hinv0.neuOrigin hinv0.valsRead hinv0.localHead hx02 hpost1.ghost rfl
+        localHead := localHead_mono hinv0.localHead hx02 hpost1.ghost hlocsEq
+        frame := frame_mono hinv0.frame hpost1.ghost
+          (by rw [hs1]; exact hpost1.sameContext) (hpar1.trans hpost1.sameParams)
+          (hsc1.trans hpost1.sameScope) (huns1.trans hpost1.sameUnsafe)
+        localEval := localEval_mono hinv0.localEval hx02 hpost1.ghost hcpLocEval
+        trialEvals := fun entry hmem => by rw [htrial1] at hmem; cases hmem
+        spinesPos := fun idx nd hget hzero => hinv0.spinesPos idx nd (by rw [hspEq] at hget; exact hget) hzero
+        extra :=
+          have hlocLen0 : en1.s.locals.val.length = en0.s.locals.val.length := by
+            simpa [hcpLocals, alloc.vec.Vec.len] using hlocLen
+          have hGloc : G1.locals = G.locals :=
+            locals_eq_of_same_len hinv0.localHead hpost1.inv.extra.localsBacked
+              hpost1.ext hpost1.ghost hlocLen0
+          checkpoint_restore_extra hinv0 hpost1 hx02 (fun _ => rfl) hGloc (hlocs1.trans hpost1.sameLocalsVec)
+            hcpLocIds hcpLocVals (by rw [hs1]) hcpRules hstr1 hcpLocInf hcpConstInf
+            hcpClosed (by rw [hs1]) (by rw [hs1])
+            (by rw [hs1]) (by rw [hs1]) }
+  have stamp := rollback.inv.setWhnf hgetIn hneuIn (haIn.mono hx02) (hbOut0.mono hx02) hsc hu hev
+  exact ⟨rollback.trans stamp, hbOut0.mono (hx02.trans stamp.ext)⟩
 
 /-! ### 5. `scoped_whnf_loop` Specification (`trial_evals` Drain) -/
 

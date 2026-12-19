@@ -4,7 +4,7 @@ public import Model.Module.Syntax
 public import LeapRefinement.EndStatement.ModuleWire
 
 /-!
-# Abstract module sections, wire decoding, and realization (milestone 6a §3.1)
+# Abstract module sections, wire decoding, and realization
 
 Section syntax (`DRef`, `STerm`, `SRule`, `SKind`, `SIdentity`, `SRow`, `ASection`), deterministic
 decoding from `Leap.EndStatement.ModuleWire.SectionRecords` (`decodeASection`, `Encodes`,
@@ -18,7 +18,7 @@ namespace Model
 
 open Leap.EndStatement
 
-/-! ### Abstract section trees and rows (§3.1) -/
+/-! ### Abstract section trees and rows -/
 
 /-- A declaration reference inside an abstract section: either an own row of the section or a row
 of a sparse referenced dependency slot (`artifact/wire.rs`). -/
@@ -71,7 +71,7 @@ inductive SIdentity where
   | ctor (parent : DRef) (params fields : Nat) (unsafeFlag : Bool)
   deriving DecidableEq, Repr
 
-/-- One declaration row inside an abstract section (`stateful-layer-m6.md` §3.1). -/
+/-- One declaration row inside an abstract section. -/
 structure SRow where
   display : Name
   parent : Option Nat
@@ -275,7 +275,7 @@ def decodeASection (recs : ModuleWire.SectionRecords) : Option ASection := do
   }
 
 /-- `bytes` is a wire encoding of writer-shaped abstract section `σ` via the pure decoder
-`ModuleWire.decodeSection` composed with `decodeASection` (§3.1). -/
+`ModuleWire.decodeSection` composed with `decodeASection`. -/
 def Encodes (σ : ASection) (bytes : List UInt8) : Prop :=
   (ModuleWire.decodeSection bytes).bind decodeASection = some σ
 
@@ -323,7 +323,7 @@ def SKind.inst (own : Nat → Name) (deps : Nat → Nat → Name) : SKind → Ki
 def SRow.inst (own : Nat → Name) (deps : Nat → Nat → Name) (idx : Nat) (r : SRow) : Row :=
   ⟨own idx, r.params, r.type.inst own deps, r.kind.inst own deps, r.unsafeFlag, r.partialFlag⟩
 
-/-- Instantiate all rows of `σ` in flat section order (§3.1). -/
+/-- Instantiate all rows of `σ` in flat section order. -/
 def ASection.inst (σ : ASection) (own : Nat → Name) (deps : Nat → Nat → Name) : List Row :=
   (List.finRange σ.rowCount).map fun i => (σ.flatRows[i.val]).inst own deps i.val
 
@@ -344,8 +344,15 @@ def SKind.refs : SKind → List DRef
   | .ctor ind _ _ => [ind]
   | .recursor _ _ _ _ rules _ ind => ind :: rules.flatMap (fun rl => rl.ctor :: rl.rhs.refs)
 
+/-- Declaration references that appear only in the duplicate-check identity. -/
+def SIdentity.refs : SIdentity → List DRef
+  | .absent | .theoremFingerprint _ => []
+  | .opaqueBody value => value.refs
+  | .former _ _ ctors all _ _ _ _ => ctors ++ all
+  | .ctor parent _ _ _ => [parent]
+
 def SRow.refs (r : SRow) : List DRef :=
-  r.type.refs ++ r.kind.refs
+  (r.type.refs ++ r.kind.refs) ++ r.identity.refs
 
 def ASection.refs (σ : ASection) : List DRef :=
   σ.flatRows.flatMap SRow.refs
@@ -493,8 +500,10 @@ theorem ASection.inst_congr {σ : ASection} {own₁ own₂ : Nat → Name}
     List.mem_flatMap.mpr ⟨_, hmem, hr⟩
   simp only [SRow.inst]
   rw [hown i.val i.isLt,
-    STerm.inst_congr_aux hself hdep _ (fun r hr => hsub r (List.mem_append_left _ hr)),
-    SKind.inst_congr_aux hself hdep _ (fun r hr => hsub r (List.mem_append_right _ hr))]
+    STerm.inst_congr_aux hself hdep _ (fun r hr =>
+      hsub r (List.mem_append_left _ (List.mem_append_left _ hr))),
+    SKind.inst_congr_aux hself hdep _ (fun r hr =>
+      hsub r (List.mem_append_left _ (List.mem_append_right _ hr)))]
 
 theorem ASection.inst_length (σ : ASection) (own : Nat → Name) (deps : Nat → Nat → Name) :
     (σ.inst own deps).length = σ.rowCount := by
@@ -582,6 +591,125 @@ def RefsInstalled (k : KM) (M : ModuleArg) (σ : ASection) : Prop :=
       k.artifactOf idx = some art ∧
       art.name = p.1 ∧ art.hash = p.2 ∧ art.toolchain = M.toolchain
 
+private theorem flatten_getElem?_of_block {α : Type} {blocks : List (List α)} {b j : Nat}
+    {block : List α} {row : α} (atBlock : blocks[b]? = some block)
+    (atRow : block[j]? = some row) :
+    blocks.flatten[((blocks.take b).map List.length).sum + j]? = some row := by
+  induction blocks generalizing b with
+  | nil => simp at atBlock
+  | cons first blocks ih =>
+    cases b with
+    | zero =>
+      have same : first = block := Option.some.inj atBlock
+      subst block
+      have inside := (List.getElem?_eq_some_iff.mp atRow).1
+      simp only [List.take_zero, List.map_nil, List.sum_nil, Nat.zero_add, List.flatten_cons]
+      rw [List.getElem?_append_left inside]
+      exact atRow
+    | succ b =>
+      simp only [List.take_succ_cons, List.map_cons, List.sum_cons, Nat.add_assoc, List.flatten_cons]
+      rw [List.getElem?_append_right (Nat.le_add_right _ _), Nat.add_sub_cancel_left]
+      exact ih atBlock
+
+/-- Semantic agreement of a row's wire identity with its installed row and originating declaration.
+A theorem fingerprint retains the declaration class but carries no proof term. -/
+def SRow.IdentityAgrees (r : SRow) (own : Nat → Name) (deps : Nat → Nat → Name)
+    (idx : Nat) (d : Decl) : Prop :=
+  let row := r.inst own deps idx
+  let sig : Signature := ⟨row.name, row.params, row.type⟩
+  match r.identity with
+  | .absent => True
+  | .opaqueBody value => d = .opaque sig (value.inst own deps) row.unsafeFlag
+  | .theoremFingerprint _ => ∃ body, d = .theorem sig body
+  | .former np ni ctors all _ _ _ unsafeFlag =>
+      row.unsafeFlag = unsafeFlag ∧ ∃ rec refl nested res index,
+        row.kind = .former np ni (ctors.map (·.inst own deps)) rec refl nested
+          (all.map (·.inst own deps)) res index
+  | .ctor parent np nf unsafeFlag =>
+      row.unsafeFlag = unsafeFlag ∧ row.kind = .ctor (parent.inst own deps) np nf
+
+/-- Each block's identity payload agrees with the declaration that produced the block. -/
+def ASection.IdentitiesAgree (σ : ASection) (own : Nat → Name) (deps : Nat → Nat → Name)
+    (entries : List MEntry) : Prop :=
+  ∀ (b : Nat) (block : List SRow) (entry : MEntry), σ.blocks[b]? = some block →
+    entries[b]? = some entry → ∀ (j : Nat) (row : SRow), block[j]? = some row →
+      row.IdentityAgrees own deps (σ.blockOffset b + j) entry.decl
+
+theorem SRow.IdentityAgrees.rename {r : SRow} {own : Nat → Name} {deps : Nat → Nat → Name}
+    {idx : Nat} {d : Decl} (h : r.IdentityAgrees own deps idx d) (φ : Renaming) :
+    r.IdentityAgrees (φ.f ∘ own) (fun s i => φ.f (deps s i)) idx (d.rename φ) := by
+  have renamed := r.inst_rename φ own deps idx
+  unfold IdentityAgrees at h ⊢
+  rw [← renamed]
+  cases identity : r.identity <;> simp only [identity] at h ⊢
+  case opaqueBody body =>
+    rw [← STerm.inst_rename]
+    exact congrArg (Decl.rename φ) h
+  case theoremFingerprint =>
+    obtain ⟨body, shape⟩ := h
+    exact ⟨body.rename φ, congrArg (Decl.rename φ) shape⟩
+  case former =>
+    obtain ⟨safety, rec, refl, nested, res, index, shape⟩ := h
+    exact ⟨safety, rec, refl, nested, res, index, by
+      simp only [Row.rename, shape, Kind.rename, List.map_map, Function.comp_def,
+        DRef.inst_rename]⟩
+  case ctor =>
+    obtain ⟨safety, shape⟩ := h
+    exact ⟨safety, by simp only [Row.rename, shape, Kind.rename, DRef.inst_rename]⟩
+
+theorem SRow.IdentityAgrees.congr {r : SRow} {own₁ own₂ deps₁ deps₂} {idx : Nat} {d : Decl}
+    (h : r.IdentityAgrees own₁ deps₁ idx d)
+    (row : r.inst own₁ deps₁ idx = r.inst own₂ deps₂ idx)
+    (refs : ∀ ref ∈ r.identity.refs, ref.inst own₁ deps₁ = ref.inst own₂ deps₂) :
+    r.IdentityAgrees own₂ deps₂ idx d := by
+  unfold IdentityAgrees at h ⊢
+  rw [← row]
+  cases identity : r.identity <;> simp only [identity, SIdentity.refs] at h refs ⊢
+  case opaqueBody body =>
+    rw [← STerm.inst_congr (own₁ := own₁) (own₂ := own₂)
+      (deps₁ := deps₁) (deps₂ := deps₂) (t := body) (fun i hi => refs (.self i) hi)
+      (fun slot i hi => refs (.dep slot i) hi)]
+    exact h
+  case theoremFingerprint => exact h
+  case former _ _ ctors all _ _ _ _ =>
+    rw [← List.map_congr_left (l := ctors) (fun r hr => refs r (List.mem_append_left _ hr)),
+      ← List.map_congr_left (l := all) (fun r hr => refs r (List.mem_append_right _ hr))]
+    exact h
+  case ctor parent _ _ _ =>
+    rw [← refs parent (List.mem_singleton_self _)]
+    exact h
+
+theorem ASection.IdentitiesAgree.rename {σ : ASection} {own₁ own₂ deps₁ deps₂}
+    {entries : List MEntry} {mapEntry : MEntry → MEntry}
+    (h : σ.IdentitiesAgree own₁ deps₁ entries) (φ : Renaming)
+    (decl : ∀ e, (mapEntry e).decl = e.decl.rename φ)
+    (own : ∀ i, i < σ.rowCount → φ.f (own₁ i) = own₂ i)
+    (selfRef : ∀ i, DRef.self i ∈ σ.refs → φ.f (own₁ i) = own₂ i)
+    (depRef : ∀ slot i, DRef.dep slot i ∈ σ.refs → φ.f (deps₁ slot i) = deps₂ slot i) :
+    σ.IdentitiesAgree own₂ deps₂ (entries.map mapEntry) := by
+  intro b block entry atBlock atEntry j row atRow
+  rw [List.getElem?_map] at atEntry
+  obtain ⟨original, atOriginal, rfl⟩ := Option.map_eq_some_iff.mp atEntry
+  rw [decl]
+  have atFlat : σ.flatRows[σ.blockOffset b + j]? = some row :=
+    flatten_getElem?_of_block atBlock atRow
+  have inside : σ.blockOffset b + j < σ.rowCount := (List.getElem?_eq_some_iff.mp atFlat).1
+  have inSection : row ∈ σ.flatRows := List.mem_of_getElem? atFlat
+  have inRefs (ref : DRef) (mem : ref ∈ row.refs) : ref ∈ σ.refs :=
+    List.mem_flatMap.mpr ⟨_, inSection, mem⟩
+  have rowEq : row.inst (φ.f ∘ own₁) (fun slot i => φ.f (deps₁ slot i)) (σ.blockOffset b + j) =
+      row.inst own₂ deps₂ (σ.blockOffset b + j) := by
+    simp only [SRow.inst, Function.comp_apply]
+    rw [own _ inside,
+      STerm.inst_congr_aux (own₁ := φ.f ∘ own₁) selfRef depRef _ (fun r hr =>
+        inRefs r (List.mem_append_left _ (List.mem_append_left _ hr))),
+      SKind.inst_congr_aux (own₁ := φ.f ∘ own₁) selfRef depRef _ (fun r hr =>
+        inRefs r (List.mem_append_left _ (List.mem_append_right _ hr)))]
+  apply (h b block original atBlock atOriginal j row atRow).rename φ |>.congr rowEq
+  intro ref mem
+  apply DRef.inst_congr_aux (own₁ := φ.f ∘ own₁) selfRef depRef
+  exact inRefs ref (List.mem_append_right _ mem)
+
 /-- Writer-side section relation (`artifact/mod.rs:256-294, 353-450`): the flushed entries owned by
 `M.index` in `k` instantiate `σ` with their own names and `depRowOf k σ`. -/
 def SectionOf (k : KM) (M : ModuleArg) (σ : ASection) : Prop :=
@@ -595,7 +723,15 @@ def SectionOf (k : KM) (M : ModuleArg) (σ : ASection) : Prop :=
   (ownRows.map (·.name)).Nodup ∧
   FixedPreserving σ ownFn ∧
   RecSuffixPreserving σ ownFn ∧
-  RecParentsRecorded σ ownFn
+  RecParentsRecorded σ ownFn ∧
+  σ.IdentitiesAgree ownFn (depRowOf k σ) ownEntries
+
+theorem SectionOf.identities_agree {k : KM} {M : ModuleArg} {σ : ASection}
+    (h : SectionOf k M σ) :
+    let ownEntries := k.entries.filter (·.owner == some M.index)
+    let ownFn := fun i => ((ownEntries.flatMap (·.wireRows))[i]?.map (·.name)).getD .anonymous
+    σ.IdentitiesAgree ownFn (depRowOf k σ) ownEntries :=
+  h.2.2.2.2.2.2.2.2
 
 /-- Reader-side realization relation (`artifact/mod.rs:494-528`, `decls.rs:298-363, 687-745`):
 replaying `σ` in `k` installs `new` with fresh, injective, fixed-preserving, recursor-suffix-

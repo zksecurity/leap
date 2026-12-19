@@ -33,9 +33,9 @@ private theorem quotient_name_of {x : Str}
   rcases hx with rfl | rfl | rfl | rfl <;> simp
 
 /-- `Checker::new` over a term store and environment, without overlays. -/
-private theorem checker_new_fields {t : term.Terms} {ev : env.Environment} {s : nbe.Store}
+private theorem checker_new_fields {cfg : limits.Config} {t : term.Terms} {ev : env.Environment} {s : nbe.Store}
     {params : alloc.vec.Vec U32} {ck : check.Checker}
-    (h : check.Checker.new t ev synthetic.Context.LIVE s params = Result.ok ck) :
+    (h : check.Checker.new cfg t ev synthetic.Context.LIVE s params = Result.ok ck) :
     ck.en.t = t ∧ ck.en.env = ev ∧ ck.en.context = synthetic.Context.LIVE ∧
       KnownOK ev synthetic.Context.LIVE ck.en.known ∧
       nbe.Known.new ev synthetic.Context.LIVE = Result.ok ck.en.known ∧
@@ -54,10 +54,10 @@ private theorem checker_new_fields {t : term.Terms} {ev : env.Environment} {s : 
   exact ⟨ht, hev, hctx, knownOK_live hkn, hkn, hn, hm, hl, hKey, hKeep, hClear⟩
 
 /-- The private checker of a quotient primitive starts with no native verdicts. -/
-private theorem checker_new_default_native {t : term.Terms} {ev : env.Environment}
+private theorem checker_new_default_native {cfg : limits.Config} {t : term.Terms} {ev : env.Environment}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {ck : check.Checker}
     (hs : nbe.Store.Insts.CoreDefaultDefault.default = Result.ok s)
-    (h : check.Checker.new t ev synthetic.Context.LIVE s params = Result.ok ck) :
+    (h : check.Checker.new cfg t ev synthetic.Context.LIVE s params = Result.ok ck) :
     ck.en.s.native.contents.entries = [] := by
   obtain ⟨_, _, _, _, _, _, _, _, _, keep, clear⟩ := checker_new_fields h
   by_cases same : s.verdict_known = ck.en.known
@@ -217,7 +217,6 @@ private theorem primitive_universes {t t₀ t₁ : term.Terms} {u v first : U32}
     {count : Usize} {kind : Str}
     (storeOK : StoreOK t.u.levels t.scope) (wf : LevelArenaWF t.u.levels) (inst : InstOK t)
     (cnt : count = if kind = toStr "lift" then 2#usize else 1#usize)
-    (_len : ps.val.length = (if kind = toStr "lift" then 2 else 1))
     (idx : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) ps 0#usize = .ok first)
     (got : t.level (.Param first) = .ok (u, t₀))
     (rest : (if count = 2#usize then do
@@ -262,7 +261,7 @@ private theorem checked_type_no_free {ck : check.Checker} {W : Layered.Nbe.World
     have hp : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
         scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord ck.en.t.scope.packed
         (UScalar.cast .Usize e) = .ok p :=
-      arena_index_of_cell storeOK.terms.store.packed (by rwa [cast_usize_val])
+      arena_index_of_cell (by rwa [cast_usize_val])
     let vw : nbe.View := ⟨ck.en.t, ck.en.s, ck.en.packed, ck.en.extra, ck.en.decl_meta, ck.en.env, ck.en.known⟩
     have readPacked : nbe.View.impl.packed vw e = .ok p := by
       unfold nbe.View.impl.packed scope_backend.Storage.packed_ref
@@ -288,11 +287,15 @@ private theorem checked_type_no_free {ck : check.Checker} {W : Layered.Nbe.World
       rfl
     exact seen.packedHasFreeFalse vw e p rfl readPacked hf
 
+#decompose quotient.check_primitive QDecl.split
+  afterLets (branch 1 (afterLets (branch 0 (afterLets (branch 0 (afterLets (full))))))) => QDecl.final
+  afterLets (branch 1 (afterLets (branch 0 (afterLets (branch 0 (full)))))) => QDecl.rest
+
 /-- A successful primitive check sees safe prerequisite rows in the input table. -/
-theorem quotient_primitive_prerequisites {inp out : parse.Input} {d : env.Decl} {kind : Str}
+theorem quotient_primitive_prerequisites {cfg : limits.Config} {inp out : parse.Input} {d : env.Decl} {kind : Str}
     {quot mk : U32} {eq : Option U32} {rows : U32 → Option env.Decl}
     (table : EnvRows inp.env rows)
-    (run : quotient.check_primitive inp d kind quot mk eq = .ok (.Ok (), out)) :
+    (run : quotient.check_primitive cfg inp d kind quot mk eq = .ok (.Ok (), out)) :
     (kind ≠ toStr "type" → ∃ q, rows quot = some q ∧ q.kind = .Quot "type" ∧
       q.unsafe_ = false ∧ q.«partial» = false) ∧
     ((kind = toStr "lift" ∨ kind = toStr "ind") → ∃ q, rows mk = some q ∧ q.kind = .Quot "ctor" ∧
@@ -357,14 +360,99 @@ theorem quotient_primitive_prerequisites {inp out : parse.Input} {d : env.Decl} 
       exact primitive_prior_row (inp := inp) (msg := toStr "quotient eliminators require the primitive Quot.mk constructor") table (lit_fits "ctor" (by decide)) mkRun yes
   exact ⟨requiredQ, requiredMk⟩
 
-set_option maxHeartbeats 5500000 in
-theorem quotient_declare_sound {inp inp' : parse.Input} {d : env.Decl} {kind : Str} {k : String}
+private theorem quotient_declare_eq_finish {cfg : limits.Config}
+    {inp : parse.Input}
+    {inp' : parse.Input}
+    {d : env.Decl}
+    {kind : Str}
     {rows : U32 → Option env.Decl}
-    (hok : StoreOK inp.t.u.levels inp.t.scope) (hlw : LevelArenaWF inp.t.u.levels) (hinst : InstOK inp.t)
-    (hE : EnvOK inp.t inp.env synthetic.Context.LIVE rows) (hk : d.kind = .Quot k)
-    (hks : ∃ x, StdModel.strOfString k = Result.ok x)
-    (hroot : inp.root = false)
-    (h : quotient.declare inp d kind = Result.ok (.Ok (), inp')) :
+    (hlw : LevelArenaWF inp.t.u.levels)
+    {quot : U32}
+    {mk : U32}
+    {eq : U32}
+    {eA : env.Environment}
+    {eB : env.Environment}
+    {e3 : env.Environment}
+    {checked : parse.Input}
+    (family : kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env ∨ kind ≠ toStr "type" ∧ inp.env.name (toStr "Quot") = .ok (quot, eA))
+    (nameMk : eA.name (toStr "Quot.mk") = .ok (mk, eB))
+    (nameEq : eB.name (toStr "Eq") = .ok (eq, e3))
+    (qname : kind = toStr "type" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot") ∨
+      kind = toStr "ctor" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.mk") ∨
+        kind = toStr "lift" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.lift") ∨
+          kind = toStr "ind" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.ind"))
+    (startEnv : EnvOK inp.t eA synthetic.Context.LIVE rows ∧ DeclsKept inp.env eA ∧ NamesGrow inp.env eA ∧ NamesKeep inp.env eA)
+    (hE3 : EnvOK inp.t e3 synthetic.Context.LIVE rows)
+    (requiredQ : kind ≠ toStr "type" → ∃ q, rows quot = some q ∧ q.kind = env.Kind.Quot "type" ∧ q.unsafe_ = false ∧ q.«partial» = false)
+    (requiredMk : kind = toStr "lift" ∨ kind = toStr "ind" →
+      ∃ q, rows mk = some q ∧ q.kind = env.Kind.Quot "ctor" ∧ q.unsafe_ = false ∧ q.«partial» = false)
+    (keeps : NamesKeep inp.env e3)
+    (safe : d.unsafe_ = false ∧ d.«partial» = false)
+    (absent : rows d.name = none)
+    (namesOut : inp'.env.names = e3.names)
+    (mapOut : inp'.env.name_map = e3.name_map)
+    (keysOut : inp'.env.name_keys = e3.name_keys)
+    (package : inp'.package_verdicts = inp.package_verdicts)
+    (termsOut : inp'.t = checked.t)
+    (closed : TermClosed inp.t d.ty)
+    (hEOut : EnvOK inp.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d)))
+    (len : d.params.val.length = if kind = toStr "lift" then 2 else 1)
+    {p : U32}
+    (readP : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) d.params 0#usize = .ok p)
+    {u : U32}
+    {t₁ : term.Terms}
+    {v : UScalar UScalarTy.U32}
+    (scope₁ : t₁.scope = inp.t.scope)
+    (store₁ : StoreOK t₁.u.levels t₁.scope)
+    (wf₁ : LevelArenaWF t₁.u.levels)
+    (inst₁ : InstOK t₁)
+    (levels₁ : ArenaExtends inp.t.u.levels t₁.u.levels)
+    (levelU : arenaCell t₁.u.levels (u.val) = Option.map level_ast.Univ.Param d.params.val[0]?)
+    (levelV : kind = toStr "lift" → arenaCell t₁.u.levels v.val = Option.map level_ast.Univ.Param d.params.val[1]?)
+    {eqGate : term.Terms × Option U32 ⊕ core.result.Result Unit (error_ast.Error error.Diagnostic) × parse.Input}
+    (cont : QDecl.final cfg
+        { inp with env := e3 }
+        d kind quot mk u v eqGate =
+      .ok (core.result.Result.Ok (), checked))
+    (rejects : ∀ {err : error_ast.Error error.Diagnostic} {out : parse.Input},
+      eqGate = Sum.inr (core.result.Result.Err err, out) → False)
+    {info : env.Decl}
+    (eqGet : e3.get eq = .ok (core.result.Result.Ok info))
+    {np : Usize}
+    {ni : Usize}
+    {ctors : alloc.vec.Vec U32}
+    {recursive : Bool}
+    {reflexive : Bool}
+    {nst : Usize}
+    {all : alloc.vec.Vec U32}
+    {res : U32}
+    {idx : U32}
+    (infoKind : info.kind = env.Kind.Inductive np ni ctors recursive reflexive nst all res idx)
+    (nParams : np.val = 2)
+    (nIndices : ni.val = 1)
+    (badParams : ¬(info.params.len != 1#usize) = true)
+    (badCtors : ¬(ctors.len != 1#usize) = true)
+    {ctorKey : U32}
+    (ctorIndex : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) ctors 0#usize = .ok ctorKey)
+    {constructor : env.Decl}
+    (ctorGet : e3.get ctorKey = .ok (core.result.Result.Ok constructor))
+    (next : (do
+        let i7 ← alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) info.params 0#usize
+        let (eu, t2) ← t₁.level (level_ast.Univ.Param i7)
+        let (t3, _) ← core.mem.take term.Terms.Insts.CoreDefaultDefault t2
+        let s4 ← nbe.Store.Insts.CoreDefaultDefault.default
+        let v1 ← alloc.vec.CloneVec.clone core.clone.CloneU32 info.params
+        let eqcheck ← check.Checker.new cfg t3 e3 synthetic.Context.LIVE s4 v1
+        let (r2, eqcheck1) ← quotient.check_eq eqcheck eq eu info constructor
+        let (t4, _) ← eqcheck1.into_parts
+        match r2 with
+          | core.result.Result.Ok _ => .ok (Sum.inl (t4, some eq))
+          | core.result.Result.Err _ =>
+            «ok»
+              (Sum.inr
+                (r2,
+                  { inp with t := t4, env := e3 }))) =
+      .ok eqGate) :
     ∃ (quot mk eq u v : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
       inp'.package_verdicts = inp.package_verdicts ∧ ck6.en.s.native.contents.entries = [] ∧
       ((kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env) ∨
@@ -412,196 +500,6 @@ theorem quotient_declare_sound {inp inp' : parse.Input} {d : env.Decl} {kind : S
         ∃ τ u', ∃ Δ0 : Ctx, (∀ i, Δ0.locals i = none) ∧ Δ0.depth = 0 ∧ Δ0.params = d.params.val ∧
           Δ0.unsafe_ = false ∧ Δ0.partial_ = false ∧
           Derives W Δ0 (.infer .full CEnv.empty d.ty τ) ∧ Derives W Δ0 (.whnf τ (.sort u')) := by
-  obtain ⟨nm, quot, mk, eq, _, eA, eB, e3, checked, tv, closedRun, named, atName, family, nameMk,
-    nameEq, _, _, _, _, _, primitive, _, validated, installed⟩ := quotient_declare_nonroot_calls hroot h
-  have shapes := primitive_name_text named
-  have spelling : nm = toStr "Quot" ∨ nm = toStr "Quot.mk" ∨ nm = toStr "Quot.lift" ∨ nm = toStr "Quot.ind" := by
-    rcases shapes with ⟨_, same⟩ | ⟨_, same⟩ | ⟨_, same⟩ | ⟨_, same⟩ <;> simp [same]
-  have nameCell := arenaCell_of_index atName
-  rw [cast_usize_val] at nameCell
-  have qname : (kind = toStr "type" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot")) ∨
-      (kind = toStr "ctor" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.mk")) ∨
-      (kind = toStr "lift" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.lift")) ∨
-      (kind = toStr "ind" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.ind")) := by
-    rw [nameCell]
-    rcases shapes with a | b | c | d
-    · exact .inl ⟨a.1, congrArg some a.2⟩
-    · exact .inr (.inl ⟨b.1, congrArg some b.2⟩)
-    · exact .inr (.inr (.inl ⟨c.1, congrArg some c.2⟩))
-    · exact .inr (.inr (.inr ⟨d.1, congrArg some d.2⟩))
-  have startEnv : EnvOK inp.t eA synthetic.Context.LIVE rows ∧ DeclsKept inp.env eA ∧
-      NamesGrow inp.env eA ∧ NamesKeep inp.env eA := by
-    rcases family with ⟨_, _, rfl⟩ | ⟨_, call⟩
-    · exact ⟨hE, DeclsKept.refl _, NamesGrow.refl _, NamesKeep.refl _⟩
-    · exact ⟨hE.name call, name_kept call, name_grow call, name_keep call⟩
-  have hE3 := (startEnv.1.name nameMk).name nameEq
-  obtain ⟨requiredQ, requiredMk⟩ := quotient_primitive_prerequisites (inp := {inp with env := e3}) hE3.table primitive
-  have keeps := (startEnv.2.2.2.trans (name_keep nameMk)).trans (name_keep nameEq)
-  obtain ⟨_, kept⟩ := keeps hE.namesWF
-  have keepsFields := quotient_primitive_frame primitive
-  have checkedEnv : checked.env = e3 := by rw [keepsFields]
-  have envIndex : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-      alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord e3.names (UScalar.cast .Usize d.name) = .ok nm :=
-    arena_index_of_cell hE3.namesWF (by rw [cast_usize_val]; exact kept _ _ nameCell)
-  have safe : d.unsafe_ = false ∧ d.«partial» = false := by
-    unfold builtins.validate at validated
-    rw [checkedEnv] at validated
-    simp only [env.Environment.impl.names, lift, bind_ok, alloc.sync.Arc.as_ref, envIndex,
-      quotient_name_of spelling, reserved_shape_quot spelling, ↓reduceIte] at validated
-    cases u : d.unsafe_
-    case true =>
-      simp only [u, ↓reduceIte] at validated
-      unwind validated
-      cases (Prod.mk.inj (Result.ok_injective validated)).1
-    simp only [u, Bool.false_eq_true, ↓reduceIte] at validated
-    cases p : d.«partial»
-    case true =>
-      simp only [p, ↓reduceIte] at validated
-      unwind validated
-      cases (Prod.mk.inj (Result.ok_injective validated)).1
-    exact ⟨rfl, rfl⟩
-  have validTerms : tv = checked.t := by
-    unfold builtins.validate at validated
-    rw [checkedEnv] at validated
-    simp only [env.Environment.impl.names, lift, bind_ok, alloc.sync.Arc.as_ref, envIndex,
-      quotient_name_of spelling, reserved_shape_quot spelling, safe.1, safe.2, hk, Bool.false_eq_true,
-      ↓reduceIte] at validated
-    exact (Prod.mk.inj (Result.ok_injective validated)).2.symm
-  have installRun : parse.Input.insert_decl {checked with t := tv} d = .ok (.Ok (), inp') := by
-    unfold parse.Input.insert_decl
-    simp only [lift, bind_ok]
-    exact installed
-  have envInsert := insert_decl_env installRun
-  rw [checkedEnv] at envInsert
-  obtain ⟨absent, _, namesOut, mapOut, keysOut, _⟩ := env_insert_rows hE3.table envInsert
-  have outFields := (insert_decl_frame installRun).1
-  have package : inp'.package_verdicts = inp.package_verdicts := by rw [outFields, keepsFields]
-  have termsOut : inp'.t = checked.t := by rw [outFields]; exact validTerms
-  have closed := check_closed_ok hok closedRun
-  have hEOut := hE3.insert_quot envInsert hk closed safe (hE3.namesWF.some_lt (kept _ _ nameCell)) hks
-  clear validated installed outFields
-  unfold quotient.check_primitive at primitive
-  obtain ⟨isLift, liftTest, prim⟩ := bind_eq_ok primitive
-  obtain ⟨count, countTest, prim⟩ := bind_eq_ok prim
-  have liftCase := str_eq_ok liftTest
-  have arity : count = if kind = toStr "lift" then 2#usize else 1#usize := by
-    rw [liftCase] at countTest
-    by_cases atLift : kind = toStr "lift"
-    · simp only [atLift, decide_true, ↓reduceIte] at countTest ⊢
-      exact (Result.ok_injective countTest).symm
-    · simp only [atLift, decide_false, Bool.false_eq_true, ↓reduceIte] at countTest ⊢
-      exact (Result.ok_injective countTest).symm
-  by_cases wrong : (alloc.vec.Vec.len d.params != count) = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true wrong)] at prim
-    obtain ⟨_, _, prim⟩ := bind_eq_ok prim
-    cases (Prod.mk.inj (Result.ok_injective prim)).1
-  rw [ite_eq_right_of_eq_false _ _ (eq_false wrong)] at prim
-  have len : d.params.val.length = (if kind = toStr "lift" then 2 else 1) := by
-    have rawLen : d.params.val.length = count.val := by simpa using wrong
-    rw [rawLen, arity]
-    split <;> rfl
-  obtain ⟨p, readP, prim⟩ := bind_eq_ok prim
-  obtain ⟨⟨u, t₀⟩, levelP, prim⟩ := bind_eq_ok prim
-  obtain ⟨⟨t₁, v⟩, rest, prim⟩ := bind_eq_ok prim
-  obtain ⟨scope₁, store₁, wf₁, inst₁, levels₁, levelU, levelV⟩ :=
-    primitive_universes hok hlw hinst arity len readP levelP rest
-  obtain ⟨_, _, prim⟩ := bind_eq_ok prim
-  obtain ⟨familyGate, familyRun, prim⟩ := bind_eq_ok prim
-  cases familyGate with
-  | inr rejected =>
-    cases Result.ok_injective prim
-    unwind familyRun
-    all_goals cases Result.ok_injective familyRun
-  | inl _ =>
-  iterate 2 obtain ⟨_, _, prim⟩ := bind_eq_ok prim
-  obtain ⟨mkGate, mkRun, prim⟩ := bind_eq_ok prim
-  cases mkGate with
-  | inr rejected =>
-    cases Result.ok_injective prim
-    unwind mkRun
-    all_goals cases Result.ok_injective mkRun
-  | inl _ =>
-  obtain ⟨eqGate, eqRun, cont⟩ := bind_eq_ok prim
-  clear prim
-  have rejects {err : error_ast.Error error.Diagnostic} {out : parse.Input} (bad : eqGate = .inr (.Err err, out)) : False := by
-    rw [bad] at cont
-    cases (Prod.mk.inj (Result.ok_injective cont)).1
-  dsimp only at eqRun
-  obtain ⟨rEq, eqGet, eqRun⟩ := bind_eq_ok eqRun
-  cases rEq with
-  | Err err => exact (rejects (Result.ok_injective eqRun).symm).elim
-  | Ok info =>
-  cases infoKind : info.kind <;> simp only [infoKind] at eqRun
-  all_goals try (obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim)
-  rename_i np ni ctors recursive reflexive nst all res idx
-  split at eqRun
-  case h_2 => obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim
-  rename_i nParams
-  split at eqRun
-  case h_2 => obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim
-  rename_i nIndices
-  obtain ⟨_, _, eqRun⟩ := bind_eq_ok eqRun
-  obtain ⟨wrongFamily, _, eqRun⟩ := bind_eq_ok eqRun
-  by_cases badFamily : wrongFamily = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true badFamily)] at eqRun
-    obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun
-    exact (rejects (Result.ok_injective fail).symm).elim
-  rw [ite_eq_right_of_eq_false _ _ (eq_false badFamily)] at eqRun
-  by_cases badNest : (nst != 0#usize) = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true badNest)] at eqRun
-    obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun
-    exact (rejects (Result.ok_injective fail).symm).elim
-  rw [ite_eq_right_of_eq_false _ _ (eq_false badNest)] at eqRun
-  by_cases badParams : (alloc.vec.Vec.len info.params != 1#usize) = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true badParams)] at eqRun
-    obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun
-    exact (rejects (Result.ok_injective fail).symm).elim
-  rw [ite_eq_right_of_eq_false _ _ (eq_false badParams)] at eqRun
-  by_cases badCtors : (alloc.vec.Vec.len ctors != 1#usize) = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true badCtors)] at eqRun
-    obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun
-    exact (rejects (Result.ok_injective fail).symm).elim
-  rw [ite_eq_right_of_eq_false _ _ (eq_false badCtors)] at eqRun
-  obtain ⟨ctorKey, ctorIndex, eqRun⟩ := bind_eq_ok eqRun
-  obtain ⟨rCtor, ctorGet, eqRun⟩ := bind_eq_ok eqRun
-  cases rCtor with
-  | Err err => exact (rejects (Result.ok_injective eqRun).symm).elim
-  | Ok constructor =>
-  obtain ⟨⟨copy, good⟩, shape, next⟩ := bind_eq_ok eqRun
-  change (if good then (if info.unsafe_ then _ else _) else _) = _ at next
-  have copyEq : copy = constructor := by
-    cases constructor.kind <;> simp only at shape
-    all_goals try (cases Result.ok_injective shape; rfl)
-    unwind shape
-    all_goals cases Result.ok_injective shape <;> rfl
-  rw [copyEq] at next
-  cases good with
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte] at next
-    obtain ⟨_, _, fail⟩ := bind_eq_ok next
-    exact (rejects (Result.ok_injective fail).symm).elim
-  | true =>
-  simp only [↓reduceIte] at next
-  by_cases unsafeEq : info.unsafe_ = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true unsafeEq)] at next
-    obtain ⟨_, _, fail⟩ := bind_eq_ok next
-    exact (rejects (Result.ok_injective fail).symm).elim
-  rw [ite_eq_right_of_eq_false _ _ (eq_false unsafeEq)] at next
-  by_cases partialEq : info.«partial» = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true partialEq)] at next
-    obtain ⟨_, _, fail⟩ := bind_eq_ok next
-    exact (rejects (Result.ok_injective fail).symm).elim
-  rw [ite_eq_right_of_eq_false _ _ (eq_false partialEq)] at next
-  by_cases unsafeCtor : constructor.unsafe_ = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true unsafeCtor)] at next
-    obtain ⟨_, _, fail⟩ := bind_eq_ok next
-    exact (rejects (Result.ok_injective fail).symm).elim
-  rw [ite_eq_right_of_eq_false _ _ (eq_false unsafeCtor)] at next
-  by_cases partialCtor : constructor.«partial» = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true partialCtor)] at next
-    obtain ⟨_, _, fail⟩ := bind_eq_ok next
-    exact (rejects (Result.ok_injective fail).symm).elim
-  rw [ite_eq_right_of_eq_false _ _ (eq_false partialCtor)] at next
   obtain ⟨ep, paramIndex, next⟩ := bind_eq_ok next
   obtain ⟨⟨eu, t₂⟩, levelEq, next⟩ := bind_eq_ok next
   obtain ⟨⟨tArg, _⟩, takeEq, next⟩ := bind_eq_ok next
@@ -620,7 +518,7 @@ theorem quotient_declare_sound {inp inp' : parse.Input} {d : env.Decl} {kind : S
     let (t5, _) ← core.mem.take term.Terms.Insts.CoreDefaultDefault t₄
     let st ← nbe.Store.Insts.CoreDefaultDefault.default
     let ps ← alloc.vec.CloneVec.clone core.clone.CloneU32 d.params
-    let ck ← check.Checker.new t5 e3 synthetic.Context.LIVE st ps
+    let ck ← check.Checker.new cfg t5 e3 synthetic.Context.LIVE st ps
     let eqKey ← lift (core.option.Option.unwrap_or (some eq) 0#u32)
     let (verdict, checked) ← quotient.check_quotient_type ck d kind quot mk eqKey u v
     let (t6, _) ← check.Checker.into_parts checked
@@ -716,7 +614,7 @@ theorem quotient_declare_sound {inp inp' : parse.Input} {d : env.Decl} {kind : S
   intro W agrees
   have initialInv := (store_default_inv (W := W) (env := e3) defaulted).1
   obtain ⟨_, Δ, inv, _, _, depth, psEq, unsafety, partial_, _, _⟩ :=
-    checker_with_safety_grown_inv initialInv opened
+    checker_with_safety_grown_inv (cfg := cfg) initialInv opened
   have closed6 : TermClosed ck6.en.t d.ty := ⟨rawTy, read6, closedTy⟩
   have noFree := checked_type_no_free store6 pack6 agrees closed6
   have grownMatch : WorldMatches W { ck.en with t := t6Start, locals := locals6, local_binders := binders6 } := by
@@ -741,6 +639,451 @@ theorem quotient_declare_sound {inp inp' : parse.Input} {d : env.Decl} {kind : S
     τ, u', Δ0, locals0, depth0.trans depth, params0.trans (psEq.trans cloned), unsafe0.trans unsafety,
     partial0.trans partial_, dInfer, dWhnf⟩
 
-#print axioms quotient_declare_sound
+private theorem quotient_declare_eq_tail {cfg : limits.Config}
+    {inp : parse.Input}
+    {inp' : parse.Input}
+    {d : env.Decl}
+    {kind : Str}
+    {rows : U32 → Option env.Decl}
+    (hlw : LevelArenaWF inp.t.u.levels)
+    {quot : U32}
+    {mk : U32}
+    {eq : U32}
+    {eA : env.Environment}
+    {eB : env.Environment}
+    {e3 : env.Environment}
+    {checked : parse.Input}
+    (family : kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env ∨ kind ≠ toStr "type" ∧ inp.env.name (toStr "Quot") = .ok (quot, eA))
+    (nameMk : eA.name (toStr "Quot.mk") = .ok (mk, eB))
+    (nameEq : eB.name (toStr "Eq") = .ok (eq, e3))
+    (qname : kind = toStr "type" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot") ∨
+      kind = toStr "ctor" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.mk") ∨
+        kind = toStr "lift" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.lift") ∨
+          kind = toStr "ind" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.ind"))
+    (startEnv : EnvOK inp.t eA synthetic.Context.LIVE rows ∧ DeclsKept inp.env eA ∧ NamesGrow inp.env eA ∧ NamesKeep inp.env eA)
+    (hE3 : EnvOK inp.t e3 synthetic.Context.LIVE rows)
+    (requiredQ : kind ≠ toStr "type" → ∃ q, rows quot = some q ∧ q.kind = env.Kind.Quot "type" ∧ q.unsafe_ = false ∧ q.«partial» = false)
+    (requiredMk : kind = toStr "lift" ∨ kind = toStr "ind" →
+      ∃ q, rows mk = some q ∧ q.kind = env.Kind.Quot "ctor" ∧ q.unsafe_ = false ∧ q.«partial» = false)
+    (keeps : NamesKeep inp.env e3)
+    (safe : d.unsafe_ = false ∧ d.«partial» = false)
+    (absent : rows d.name = none)
+    (namesOut : inp'.env.names = e3.names)
+    (mapOut : inp'.env.name_map = e3.name_map)
+    (keysOut : inp'.env.name_keys = e3.name_keys)
+    (package : inp'.package_verdicts = inp.package_verdicts)
+    (termsOut : inp'.t = checked.t)
+    (closed : TermClosed inp.t d.ty)
+    (hEOut : EnvOK inp.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d)))
+    (len : d.params.val.length = if kind = toStr "lift" then 2 else 1)
+    {p : U32}
+    (readP : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice U32) d.params 0#usize = .ok p)
+    {u : U32}
+    {t₁ : term.Terms}
+    {v : UScalar UScalarTy.U32}
+    (scope₁ : t₁.scope = inp.t.scope)
+    (store₁ : StoreOK t₁.u.levels t₁.scope)
+    (wf₁ : LevelArenaWF t₁.u.levels)
+    (inst₁ : InstOK t₁)
+    (levels₁ : ArenaExtends inp.t.u.levels t₁.u.levels)
+    (levelU : arenaCell t₁.u.levels (u.val) = Option.map level_ast.Univ.Param d.params.val[0]?)
+    (levelV : kind = toStr "lift" → arenaCell t₁.u.levels v.val = Option.map level_ast.Univ.Param d.params.val[1]?)
+    (prim : QDecl.rest cfg
+        { inp with env := e3 }
+        d kind quot mk (some eq) u t₁ v =
+      .ok (core.result.Result.Ok (), checked)) :
+    ∃ (quot mk eq u v : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
+      inp'.package_verdicts = inp.package_verdicts ∧ ck6.en.s.native.contents.entries = [] ∧
+      ((kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env) ∨
+       (kind ≠ toStr "type" ∧ env.Environment.name inp.env (toStr "Quot") = Result.ok (quot, eA))) ∧
+      env.Environment.name eA (toStr "Quot.mk") = Result.ok (mk, eB) ∧
+      env.Environment.name eB (toStr "Eq") = Result.ok (eq, e3) ∧
+      ((kind = toStr "type" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot")) ∨
+       (kind = toStr "ctor" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.mk")) ∨
+       (kind = toStr "lift" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.lift")) ∨
+       (kind = toStr "ind" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.ind"))) ∧
+      d.params.val.length = (if kind = toStr "lift" then 2 else 1) ∧
+      arenaCell ck6.en.t.u.levels u.val = d.params.val[0]?.map level_ast.Univ.Param ∧
+      (kind = toStr "lift" → arenaCell ck6.en.t.u.levels v.val = d.params.val[1]?.map level_ast.Univ.Param) ∧
+      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v) ∧
+      (kind ≠ toStr "type" → ∃ dq, rows quot = some dq ∧ dq.kind = .Quot "type" ∧ dq.unsafe_ = false ∧
+        dq.«partial» = false) ∧
+      ((kind = toStr "lift" ∨ kind = toStr "ind") → ∃ dm, rows mk = some dm ∧ dm.kind = .Quot "ctor" ∧
+        dm.unsafe_ = false ∧ dm.«partial» = false) ∧
+      (∃ (eqi eqc : env.Decl) (c eu : U32) (TC : RawTerm),
+        rows eq = some eqi ∧
+        (∃ np ni ctors rc rf ns al rs ix, eqi.kind = .Inductive np ni ctors rc rf ns al rs ix ∧
+          np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [c]) ∧
+        eqi.params.val.length = 1 ∧ rows c = some eqc ∧
+        arenaCell ck6.en.t.u.levels eu.val = eqi.params.val[0]?.map level_ast.Univ.Param ∧
+        RawTermDenotes (termCell inp.t.scope) eqi.ty (eqTypeRaw eu) ∧
+        RawTermDenotes (termCell inp.t.scope) eqc.ty TC ∧
+        RawLvlMap (LevelSubst (arenaCell ck6.en.t.u.levels) eqc.params.val (eqi.params.val.map Lvl.param)) TC
+          (eqReflRaw eq eu)) ∧
+      d.unsafe_ = false ∧ d.«partial» = false ∧
+      EnvOK inp.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d)) ∧
+      rows d.name = none ∧ inp'.env.names = e3.names ∧ inp'.env.name_map = e3.name_map ∧
+        inp'.env.name_keys = e3.name_keys ∧
+        DeclsKept inp.env e3 ∧ NamesGrow inp.env e3 ∧ NamesKeep inp.env e3 ∧
+        EnvOK ck6.en.t e3 synthetic.Context.LIVE rows ∧ KnownOK e3 synthetic.Context.LIVE ck6.en.known ∧
+        nbe.Known.new e3 synthetic.Context.LIVE = Result.ok ck6.en.known ∧
+        ck6.en.env = e3 ∧ ck6.en.context = synthetic.Context.LIVE ∧
+        StoreOK ck6.en.t.u.levels ck6.en.t.scope ∧ LevelArenaWF ck6.en.t.u.levels ∧
+        NodeOverlayOK ck6.en ∧ ck6.en.locals.val ≠ [] ∧
+        TermArenasExtend inp.t.scope ck6.en.t.scope ∧ ArenaExtends inp.t.u.levels ck6.en.t.u.levels ∧
+        ∀ (W : World), WorldMatches W ck6.en →
+        (EnvOK inp'.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d)) ∧
+          StoreOK inp'.t.u.levels inp'.t.scope ∧ LevelArenaWF inp'.t.u.levels ∧ InstOK inp'.t ∧
+          TermArenasExtend inp.t.scope inp'.t.scope ∧ ArenaExtends inp.t.u.levels inp'.t.u.levels ∧
+          ArenaExtends ck6.en.t.u.levels inp'.t.u.levels) ∧
+        ∃ τ u', ∃ Δ0 : Ctx, (∀ i, Δ0.locals i = none) ∧ Δ0.depth = 0 ∧ Δ0.params = d.params.val ∧
+          Δ0.unsafe_ = false ∧ Δ0.partial_ = false ∧
+          Derives W Δ0 (.infer .full CEnv.empty d.ty τ) ∧ Derives W Δ0 (.whnf τ (.sort u')) := by
+  unfold QDecl.rest at prim
+  obtain ⟨eqGate, eqRun, cont⟩ := bind_eq_ok prim
+  clear prim
+  have rejects {err : error_ast.Error error.Diagnostic} {out : parse.Input} (bad : eqGate = .inr (.Err err, out)) : False := by
+    rw [bad] at cont
+    cases (Prod.mk.inj (Result.ok_injective cont)).1
+  dsimp only at eqRun
+  obtain ⟨rEq, eqGet, eqRun⟩ := bind_eq_ok eqRun
+  cases rEq with
+  | Err err => exact (rejects (Result.ok_injective eqRun).symm).elim
+  | Ok info =>
+  cases infoKind : info.kind <;> simp only [infoKind] at eqRun
+  all_goals try (obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim)
+  rename_i np ni ctors recursive reflexive nst all res idx
+  split at eqRun
+  case h_2 => obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim
+  rename_i nParams
+  split at eqRun
+  case h_2 => obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun; exact (rejects (Result.ok_injective fail).symm).elim
+  rename_i nIndices
+  obtain ⟨_, _, eqRun⟩ := bind_eq_ok eqRun
+  obtain ⟨wrongFamily, _, eqRun⟩ := bind_eq_ok eqRun
+  by_cases badFamily : wrongFamily = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true badFamily)] at eqRun
+    obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun
+    exact (rejects (Result.ok_injective fail).symm).elim
+  rw [ite_eq_right_of_eq_false _ _ (eq_false badFamily)] at eqRun
+  by_cases badNest : (nst != 0#usize) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true badNest)] at eqRun
+    obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun
+    exact (rejects (Result.ok_injective fail).symm).elim
+  rw [ite_eq_right_of_eq_false _ _ (eq_false badNest)] at eqRun
+  by_cases badParams : (alloc.vec.Vec.len info.params != 1#usize) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true badParams)] at eqRun
+    obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun
+    exact (rejects (Result.ok_injective fail).symm).elim
+  rw [ite_eq_right_of_eq_false _ _ (eq_false badParams)] at eqRun
+  by_cases badCtors : (alloc.vec.Vec.len ctors != 1#usize) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true badCtors)] at eqRun
+    obtain ⟨_, _, fail⟩ := bind_eq_ok eqRun
+    exact (rejects (Result.ok_injective fail).symm).elim
+  rw [ite_eq_right_of_eq_false _ _ (eq_false badCtors)] at eqRun
+  obtain ⟨ctorKey, ctorIndex, eqRun⟩ := bind_eq_ok eqRun
+  obtain ⟨rCtor, ctorGet, eqRun⟩ := bind_eq_ok eqRun
+  cases rCtor with
+  | Err err => exact (rejects (Result.ok_injective eqRun).symm).elim
+  | Ok constructor =>
+  obtain ⟨⟨copy, good⟩, shape, next⟩ := bind_eq_ok eqRun
+  change (if good then (if info.unsafe_ then _ else _) else _) = _ at next
+  have copyEq : copy = constructor := by
+    cases constructor.kind <;> simp only at shape
+    unwind shape
+    all_goals cases Result.ok_injective shape; rfl
+  rw [copyEq] at next
+  cases good with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte] at next
+    obtain ⟨_, _, fail⟩ := bind_eq_ok next
+    exact (rejects (Result.ok_injective fail).symm).elim
+  | true =>
+  simp only [↓reduceIte] at next
+  by_cases unsafeEq : info.unsafe_ = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true unsafeEq)] at next
+    obtain ⟨_, _, fail⟩ := bind_eq_ok next
+    exact (rejects (Result.ok_injective fail).symm).elim
+  rw [ite_eq_right_of_eq_false _ _ (eq_false unsafeEq)] at next
+  by_cases partialEq : info.«partial» = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true partialEq)] at next
+    obtain ⟨_, _, fail⟩ := bind_eq_ok next
+    exact (rejects (Result.ok_injective fail).symm).elim
+  rw [ite_eq_right_of_eq_false _ _ (eq_false partialEq)] at next
+  by_cases unsafeCtor : constructor.unsafe_ = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true unsafeCtor)] at next
+    obtain ⟨_, _, fail⟩ := bind_eq_ok next
+    exact (rejects (Result.ok_injective fail).symm).elim
+  rw [ite_eq_right_of_eq_false _ _ (eq_false unsafeCtor)] at next
+  by_cases partialCtor : constructor.«partial» = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true partialCtor)] at next
+    obtain ⟨_, _, fail⟩ := bind_eq_ok next
+    exact (rejects (Result.ok_injective fail).symm).elim
+  rw [ite_eq_right_of_eq_false _ _ (eq_false partialCtor)] at next
+  exact quotient_declare_eq_finish hlw family nameMk nameEq qname startEnv hE3 requiredQ requiredMk
+    keeps safe absent namesOut mapOut keysOut package termsOut closed hEOut len readP scope₁ store₁
+    wf₁ inst₁ levels₁ levelU levelV cont rejects eqGet infoKind nParams nIndices badParams badCtors
+    ctorIndex ctorGet next
+
+private theorem quotient_declare_primitive_tail {cfg : limits.Config}
+    {inp : parse.Input}
+    {inp' : parse.Input}
+    {d : env.Decl}
+    {kind : Str}
+    {rows : U32 → Option env.Decl}
+    (hok : StoreOK inp.t.u.levels inp.t.scope)
+    (hlw : LevelArenaWF inp.t.u.levels)
+    (hinst : InstOK inp.t)
+    {quot : U32}
+    {mk : U32}
+    {eq : U32}
+    {eA : env.Environment}
+    {eB : env.Environment}
+    {e3 : env.Environment}
+    {checked : parse.Input}
+    (family : kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env ∨ kind ≠ toStr "type" ∧ inp.env.name (toStr "Quot") = .ok (quot, eA))
+    (nameMk : eA.name (toStr "Quot.mk") = .ok (mk, eB))
+    (nameEq : eB.name (toStr "Eq") = .ok (eq, e3))
+    (primitive : quotient.check_primitive cfg
+        { inp with env := e3 }
+        d kind quot mk (some eq) =
+      .ok (core.result.Result.Ok (), checked))
+    (qname : kind = toStr "type" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot") ∨
+      kind = toStr "ctor" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.mk") ∨
+        kind = toStr "lift" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.lift") ∨
+          kind = toStr "ind" ∧ arenaCell inp.env.names (d.name.val) = some (toStr "Quot.ind"))
+    (startEnv : EnvOK inp.t eA synthetic.Context.LIVE rows ∧ DeclsKept inp.env eA ∧ NamesGrow inp.env eA ∧ NamesKeep inp.env eA)
+    (hE3 : EnvOK inp.t e3 synthetic.Context.LIVE rows)
+    (requiredQ : kind ≠ toStr "type" → ∃ q, rows quot = some q ∧ q.kind = env.Kind.Quot "type" ∧ q.unsafe_ = false ∧ q.«partial» = false)
+    (requiredMk : kind = toStr "lift" ∨ kind = toStr "ind" →
+      ∃ q, rows mk = some q ∧ q.kind = env.Kind.Quot "ctor" ∧ q.unsafe_ = false ∧ q.«partial» = false)
+    (keeps : NamesKeep inp.env e3)
+    (safe : d.unsafe_ = false ∧ d.«partial» = false)
+    (absent : rows d.name = none)
+    (namesOut : inp'.env.names = e3.names)
+    (mapOut : inp'.env.name_map = e3.name_map)
+    (keysOut : inp'.env.name_keys = e3.name_keys)
+    (package : inp'.package_verdicts = inp.package_verdicts)
+    (termsOut : inp'.t = checked.t)
+    (closed : TermClosed inp.t d.ty)
+    (hEOut : EnvOK inp.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d))) :
+    ∃ (quot mk eq u v : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
+      inp'.package_verdicts = inp.package_verdicts ∧ ck6.en.s.native.contents.entries = [] ∧
+      ((kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env) ∨
+       (kind ≠ toStr "type" ∧ env.Environment.name inp.env (toStr "Quot") = Result.ok (quot, eA))) ∧
+      env.Environment.name eA (toStr "Quot.mk") = Result.ok (mk, eB) ∧
+      env.Environment.name eB (toStr "Eq") = Result.ok (eq, e3) ∧
+      ((kind = toStr "type" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot")) ∨
+       (kind = toStr "ctor" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.mk")) ∨
+       (kind = toStr "lift" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.lift")) ∨
+       (kind = toStr "ind" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.ind"))) ∧
+      d.params.val.length = (if kind = toStr "lift" then 2 else 1) ∧
+      arenaCell ck6.en.t.u.levels u.val = d.params.val[0]?.map level_ast.Univ.Param ∧
+      (kind = toStr "lift" → arenaCell ck6.en.t.u.levels v.val = d.params.val[1]?.map level_ast.Univ.Param) ∧
+      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v) ∧
+      (kind ≠ toStr "type" → ∃ dq, rows quot = some dq ∧ dq.kind = .Quot "type" ∧ dq.unsafe_ = false ∧
+        dq.«partial» = false) ∧
+      ((kind = toStr "lift" ∨ kind = toStr "ind") → ∃ dm, rows mk = some dm ∧ dm.kind = .Quot "ctor" ∧
+        dm.unsafe_ = false ∧ dm.«partial» = false) ∧
+      (∃ (eqi eqc : env.Decl) (c eu : U32) (TC : RawTerm),
+        rows eq = some eqi ∧
+        (∃ np ni ctors rc rf ns al rs ix, eqi.kind = .Inductive np ni ctors rc rf ns al rs ix ∧
+          np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [c]) ∧
+        eqi.params.val.length = 1 ∧ rows c = some eqc ∧
+        arenaCell ck6.en.t.u.levels eu.val = eqi.params.val[0]?.map level_ast.Univ.Param ∧
+        RawTermDenotes (termCell inp.t.scope) eqi.ty (eqTypeRaw eu) ∧
+        RawTermDenotes (termCell inp.t.scope) eqc.ty TC ∧
+        RawLvlMap (LevelSubst (arenaCell ck6.en.t.u.levels) eqc.params.val (eqi.params.val.map Lvl.param)) TC
+          (eqReflRaw eq eu)) ∧
+      d.unsafe_ = false ∧ d.«partial» = false ∧
+      EnvOK inp.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d)) ∧
+      rows d.name = none ∧ inp'.env.names = e3.names ∧ inp'.env.name_map = e3.name_map ∧
+        inp'.env.name_keys = e3.name_keys ∧
+        DeclsKept inp.env e3 ∧ NamesGrow inp.env e3 ∧ NamesKeep inp.env e3 ∧
+        EnvOK ck6.en.t e3 synthetic.Context.LIVE rows ∧ KnownOK e3 synthetic.Context.LIVE ck6.en.known ∧
+        nbe.Known.new e3 synthetic.Context.LIVE = Result.ok ck6.en.known ∧
+        ck6.en.env = e3 ∧ ck6.en.context = synthetic.Context.LIVE ∧
+        StoreOK ck6.en.t.u.levels ck6.en.t.scope ∧ LevelArenaWF ck6.en.t.u.levels ∧
+        NodeOverlayOK ck6.en ∧ ck6.en.locals.val ≠ [] ∧
+        TermArenasExtend inp.t.scope ck6.en.t.scope ∧ ArenaExtends inp.t.u.levels ck6.en.t.u.levels ∧
+        ∀ (W : World), WorldMatches W ck6.en →
+        (EnvOK inp'.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d)) ∧
+          StoreOK inp'.t.u.levels inp'.t.scope ∧ LevelArenaWF inp'.t.u.levels ∧ InstOK inp'.t ∧
+          TermArenasExtend inp.t.scope inp'.t.scope ∧ ArenaExtends inp.t.u.levels inp'.t.u.levels ∧
+          ArenaExtends ck6.en.t.u.levels inp'.t.u.levels) ∧
+        ∃ τ u', ∃ Δ0 : Ctx, (∀ i, Δ0.locals i = none) ∧ Δ0.depth = 0 ∧ Δ0.params = d.params.val ∧
+          Δ0.unsafe_ = false ∧ Δ0.partial_ = false ∧
+          Derives W Δ0 (.infer .full CEnv.empty d.ty τ) ∧ Derives W Δ0 (.whnf τ (.sort u')) := by
+  rw [QDecl.split] at primitive
+  obtain ⟨isLift, liftTest, prim⟩ := bind_eq_ok primitive
+  obtain ⟨count, countTest, prim⟩ := bind_eq_ok prim
+  have liftCase := str_eq_ok liftTest
+  have arity : count = if kind = toStr "lift" then 2#usize else 1#usize := by
+    rw [liftCase] at countTest
+    by_cases atLift : kind = toStr "lift"
+    · simp only [atLift, decide_true, ↓reduceIte] at countTest ⊢
+      exact (Result.ok_injective countTest).symm
+    · simp only [atLift, decide_false, Bool.false_eq_true, ↓reduceIte] at countTest ⊢
+      exact (Result.ok_injective countTest).symm
+  by_cases wrong : (alloc.vec.Vec.len d.params != count) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true wrong)] at prim
+    obtain ⟨_, _, prim⟩ := bind_eq_ok prim
+    cases (Prod.mk.inj (Result.ok_injective prim)).1
+  rw [ite_eq_right_of_eq_false _ _ (eq_false wrong)] at prim
+  have len : d.params.val.length = (if kind = toStr "lift" then 2 else 1) := by
+    have rawLen : d.params.val.length = count.val := by simpa using wrong
+    rw [rawLen, arity]
+    split <;> rfl
+  obtain ⟨p, readP, prim⟩ := bind_eq_ok prim
+  obtain ⟨⟨u, t₀⟩, levelP, prim⟩ := bind_eq_ok prim
+  obtain ⟨⟨t₁, v⟩, rest, prim⟩ := bind_eq_ok prim
+  obtain ⟨scope₁, store₁, wf₁, inst₁, levels₁, levelU, levelV⟩ :=
+    primitive_universes hok hlw hinst arity readP levelP rest
+  obtain ⟨_, _, prim⟩ := bind_eq_ok prim
+  obtain ⟨familyGate, familyRun, prim⟩ := bind_eq_ok prim
+  cases familyGate with
+  | inr rejected =>
+    cases Result.ok_injective prim
+    unwind familyRun
+    all_goals cases Result.ok_injective familyRun
+  | inl _ =>
+  iterate 2 obtain ⟨_, _, prim⟩ := bind_eq_ok prim
+  obtain ⟨mkGate, mkRun, prim⟩ := bind_eq_ok prim
+  cases mkGate with
+  | inr rejected =>
+    cases Result.ok_injective prim
+    unwind mkRun
+    all_goals cases Result.ok_injective mkRun
+  | inl _ =>
+  dsimp only at prim
+  exact quotient_declare_eq_tail hlw family nameMk nameEq qname startEnv hE3 requiredQ requiredMk
+    keeps safe absent namesOut mapOut keysOut package termsOut closed hEOut len readP scope₁
+    store₁ wf₁ inst₁ levels₁ levelU levelV prim
+
+theorem quotient_declare_sound {cfg : limits.Config} {inp inp' : parse.Input} {d : env.Decl} {kind : Str} {k : String}
+    {rows : U32 → Option env.Decl}
+    (hok : StoreOK inp.t.u.levels inp.t.scope) (hlw : LevelArenaWF inp.t.u.levels) (hinst : InstOK inp.t)
+    (hE : EnvOK inp.t inp.env synthetic.Context.LIVE rows) (hk : d.kind = .Quot k)
+    (hks : ∃ x, StdModel.strOfString k = Result.ok x)
+    (hroot : inp.root = false)
+    (h : quotientDeclareAt cfg inp d kind = Result.ok (.Ok (), inp')) :
+    ∃ (quot mk eq u v : U32) (eA eB e3 : env.Environment) (ck6 : check.Checker),
+      inp'.package_verdicts = inp.package_verdicts ∧ ck6.en.s.native.contents.entries = [] ∧
+      ((kind = toStr "type" ∧ quot = d.name ∧ eA = inp.env) ∨
+       (kind ≠ toStr "type" ∧ env.Environment.name inp.env (toStr "Quot") = Result.ok (quot, eA))) ∧
+      env.Environment.name eA (toStr "Quot.mk") = Result.ok (mk, eB) ∧
+      env.Environment.name eB (toStr "Eq") = Result.ok (eq, e3) ∧
+      ((kind = toStr "type" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot")) ∨
+       (kind = toStr "ctor" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.mk")) ∨
+       (kind = toStr "lift" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.lift")) ∨
+       (kind = toStr "ind" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.ind"))) ∧
+      d.params.val.length = (if kind = toStr "lift" then 2 else 1) ∧
+      arenaCell ck6.en.t.u.levels u.val = d.params.val[0]?.map level_ast.Univ.Param ∧
+      (kind = toStr "lift" → arenaCell ck6.en.t.u.levels v.val = d.params.val[1]?.map level_ast.Univ.Param) ∧
+      RawTermDenotes (termCell inp.t.scope) d.ty (quotSigRaw kind quot mk eq u v) ∧
+      (kind ≠ toStr "type" → ∃ dq, rows quot = some dq ∧ dq.kind = .Quot "type" ∧ dq.unsafe_ = false ∧
+        dq.«partial» = false) ∧
+      ((kind = toStr "lift" ∨ kind = toStr "ind") → ∃ dm, rows mk = some dm ∧ dm.kind = .Quot "ctor" ∧
+        dm.unsafe_ = false ∧ dm.«partial» = false) ∧
+      (∃ (eqi eqc : env.Decl) (c eu : U32) (TC : RawTerm),
+        rows eq = some eqi ∧
+        (∃ np ni ctors rc rf ns al rs ix, eqi.kind = .Inductive np ni ctors rc rf ns al rs ix ∧
+          np.val = 2 ∧ ni.val = 1 ∧ ctors.val = [c]) ∧
+        eqi.params.val.length = 1 ∧ rows c = some eqc ∧
+        arenaCell ck6.en.t.u.levels eu.val = eqi.params.val[0]?.map level_ast.Univ.Param ∧
+        RawTermDenotes (termCell inp.t.scope) eqi.ty (eqTypeRaw eu) ∧
+        RawTermDenotes (termCell inp.t.scope) eqc.ty TC ∧
+        RawLvlMap (LevelSubst (arenaCell ck6.en.t.u.levels) eqc.params.val (eqi.params.val.map Lvl.param)) TC
+          (eqReflRaw eq eu)) ∧
+      d.unsafe_ = false ∧ d.«partial» = false ∧
+      EnvOK inp.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d)) ∧
+      rows d.name = none ∧ inp'.env.names = e3.names ∧ inp'.env.name_map = e3.name_map ∧
+        inp'.env.name_keys = e3.name_keys ∧
+        DeclsKept inp.env e3 ∧ NamesGrow inp.env e3 ∧ NamesKeep inp.env e3 ∧
+        EnvOK ck6.en.t e3 synthetic.Context.LIVE rows ∧ KnownOK e3 synthetic.Context.LIVE ck6.en.known ∧
+        nbe.Known.new e3 synthetic.Context.LIVE = Result.ok ck6.en.known ∧
+        ck6.en.env = e3 ∧ ck6.en.context = synthetic.Context.LIVE ∧
+        StoreOK ck6.en.t.u.levels ck6.en.t.scope ∧ LevelArenaWF ck6.en.t.u.levels ∧
+        NodeOverlayOK ck6.en ∧ ck6.en.locals.val ≠ [] ∧
+        TermArenasExtend inp.t.scope ck6.en.t.scope ∧ ArenaExtends inp.t.u.levels ck6.en.t.u.levels ∧
+        ∀ (W : World), WorldMatches W ck6.en →
+        (EnvOK inp'.t inp'.env synthetic.Context.LIVE (Function.update rows d.name (some d)) ∧
+          StoreOK inp'.t.u.levels inp'.t.scope ∧ LevelArenaWF inp'.t.u.levels ∧ InstOK inp'.t ∧
+          TermArenasExtend inp.t.scope inp'.t.scope ∧ ArenaExtends inp.t.u.levels inp'.t.u.levels ∧
+          ArenaExtends ck6.en.t.u.levels inp'.t.u.levels) ∧
+        ∃ τ u', ∃ Δ0 : Ctx, (∀ i, Δ0.locals i = none) ∧ Δ0.depth = 0 ∧ Δ0.params = d.params.val ∧
+          Δ0.unsafe_ = false ∧ Δ0.partial_ = false ∧
+          Derives W Δ0 (.infer .full CEnv.empty d.ty τ) ∧ Derives W Δ0 (.whnf τ (.sort u')) := by
+  obtain ⟨nm, quot, mk, eq, _, eA, eB, e3, checked, tv, closedRun, named, atName, family, nameMk,
+    nameEq, _, _, _, _, _, primitive, _, validated, installed⟩ := quotient_declare_nonroot_calls hroot h
+  have shapes := primitive_name_text named
+  have spelling : nm = toStr "Quot" ∨ nm = toStr "Quot.mk" ∨ nm = toStr "Quot.lift" ∨ nm = toStr "Quot.ind" := by
+    rcases shapes with ⟨_, same⟩ | ⟨_, same⟩ | ⟨_, same⟩ | ⟨_, same⟩ <;> simp [same]
+  have nameCell := arenaCell_of_index atName
+  rw [cast_usize_val] at nameCell
+  have qname : (kind = toStr "type" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot")) ∨
+      (kind = toStr "ctor" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.mk")) ∨
+      (kind = toStr "lift" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.lift")) ∨
+      (kind = toStr "ind" ∧ arenaCell inp.env.names d.name.val = some (toStr "Quot.ind")) := by
+    rw [nameCell]
+    rcases shapes with a | b | c | d
+    · exact .inl ⟨a.1, congrArg some a.2⟩
+    · exact .inr (.inl ⟨b.1, congrArg some b.2⟩)
+    · exact .inr (.inr (.inl ⟨c.1, congrArg some c.2⟩))
+    · exact .inr (.inr (.inr ⟨d.1, congrArg some d.2⟩))
+  have startEnv : EnvOK inp.t eA synthetic.Context.LIVE rows ∧ DeclsKept inp.env eA ∧
+      NamesGrow inp.env eA ∧ NamesKeep inp.env eA := by
+    rcases family with ⟨_, _, rfl⟩ | ⟨_, call⟩
+    · exact ⟨hE, DeclsKept.refl _, NamesGrow.refl _, NamesKeep.refl _⟩
+    · exact ⟨hE.name call, name_kept call, name_grow call, name_keep call⟩
+  have hE3 := (startEnv.1.name nameMk).name nameEq
+  obtain ⟨requiredQ, requiredMk⟩ := quotient_primitive_prerequisites (inp := {inp with env := e3}) hE3.table primitive
+  have keeps := (startEnv.2.2.2.trans (name_keep nameMk)).trans (name_keep nameEq)
+  obtain ⟨_, kept⟩ := keeps hE.namesWF
+  have keepsFields := quotient_primitive_frame primitive
+  have checkedEnv : checked.env = e3 := by rw [keepsFields]
+  have envIndex : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+      alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord e3.names (UScalar.cast .Usize d.name) = .ok nm :=
+    arena_index_of_cell (by rw [cast_usize_val]; exact kept _ _ nameCell)
+  have safe : d.unsafe_ = false ∧ d.«partial» = false := by
+    unfold builtins.validate at validated
+    rw [checkedEnv] at validated
+    simp only [env.Environment.impl.names, lift, bind_ok, alloc.sync.Arc.as_ref, envIndex,
+      quotient_name_of spelling, reserved_shape_quot spelling, ↓reduceIte] at validated
+    cases u : d.unsafe_
+    case true =>
+      simp only [u, ↓reduceIte] at validated
+      unwind validated
+      cases (Prod.mk.inj (Result.ok_injective validated)).1
+    simp only [u, Bool.false_eq_true, ↓reduceIte] at validated
+    cases p : d.«partial»
+    case true =>
+      simp only [p, ↓reduceIte] at validated
+      unwind validated
+      cases (Prod.mk.inj (Result.ok_injective validated)).1
+    exact ⟨rfl, rfl⟩
+  have validTerms : tv = checked.t := by
+    unfold builtins.validate at validated
+    rw [checkedEnv] at validated
+    simp only [env.Environment.impl.names, lift, bind_ok, alloc.sync.Arc.as_ref, envIndex,
+      quotient_name_of spelling, reserved_shape_quot spelling, safe.1, safe.2, hk, Bool.false_eq_true,
+      ↓reduceIte] at validated
+    exact (Prod.mk.inj (Result.ok_injective validated)).2.symm
+  have installRun : parse.Input.insert_decl {checked with t := tv} d = .ok (.Ok (), inp') := by
+    unfold parse.Input.insert_decl
+    simp only [lift, bind_ok]
+    exact installed
+  have envInsert := insert_decl_env installRun
+  rw [checkedEnv] at envInsert
+  obtain ⟨absent, _, namesOut, mapOut, keysOut, _⟩ := env_insert_rows hE3.table envInsert
+  have outFields := (insert_decl_frame installRun).1
+  have package : inp'.package_verdicts = inp.package_verdicts := by rw [outFields, keepsFields]
+  have termsOut : inp'.t = checked.t := by rw [outFields]; exact validTerms
+  have closed := (check_closed_ok hok closedRun).toTermClosed
+  have hEOut := hE3.insert_quot envInsert hk closed safe (hE3.namesWF.some_lt (kept _ _ nameCell)) hks
+  clear validated installed outFields
+  exact quotient_declare_primitive_tail hok hlw hinst family nameMk nameEq primitive qname startEnv
+    hE3 requiredQ requiredMk keeps safe absent namesOut mapOut keysOut package termsOut closed hEOut
+
 
 end Layered.Check

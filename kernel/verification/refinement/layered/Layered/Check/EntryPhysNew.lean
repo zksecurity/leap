@@ -25,9 +25,10 @@ theorem indexMap_default_ok {P : U32 → Prop} {m : parse.IndexMap}
     unfold std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default at hhm
     obtain ⟨_, -, hhm⟩ := bind_eq_ok hhm
     rw [← Result.ok_injective hhm]
-  refine ⟨fun x hx => ?_, fun k x hk => ?_⟩
+  refine ⟨fun x hx => ?_, fun k x hk => ?_, fun i hi => ?_⟩
   · rw [hv'] at hx; simp [alloc.vec.Vec.new] at hx
   · rw [hc] at hk; simp [fmLook, KernelModel.FiniteMap.empty] at hk
+  · exact absurd hi (fun h => Nat.not_lt_zero i.val h)
 
 /-- `Input::new` (`parse.rs:378-430`) starts with the tables of an entry point: the index maps hold the root name
 and level, nothing is recorded, and no mutual block is open. -/
@@ -75,6 +76,5 @@ theorem input_new_entryPhys {threads : core.num.nonzero.NonZero Usize core.num.n
   exact ⟨fun u x hm => by simp [MarkedB, memoFlag, alloc.vec.Vec.new] at hm,
     fun u hm => by simp [MarkedB, memoFlag, alloc.vec.Vec.new] at hm, fun _ _ => rfl⟩
 
-#print axioms input_new_entryPhys
 
 end Layered.Check

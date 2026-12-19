@@ -2,9 +2,6 @@ import Kernel.FunsExternal
 import LeapRefinement.Models.Host
 open Aeneas Aeneas.Std Result Kernel
 
-set_option maxRecDepth 8192
-set_option maxHeartbeats 2000000
-
 #guard System.Platform.numBits == 64
 
 private def returns (r : Result α) (test : α → Bool) : Bool :=
@@ -257,3 +254,10 @@ private def strToOwned : alloc.borrow.ToOwned Str String :=
 /-- An index out of bounds: the extraction's encoding of Rust's bounds-check panic. -/
 private def boundsPanic (r : Result α) : Bool :=
   match r.match with | .vis (.fail .arrayOutOfBounds) _ => true | _ => false
+
+-- Small finite-map fixtures use these bounds when checking capacity.
+private theorem usize_four : 4 ≤ Usize.max := by scalar_tac
+private theorem usize_three : 3 ≤ Usize.max := by scalar_tac
+private theorem usize_two_lt : 2 < Usize.max := by scalar_tac
+private theorem usize_three_lt : 3 < Usize.max := by scalar_tac
+attribute [local simp] usize_four usize_three usize_two_lt usize_three_lt borrowSelf eqById List.lookup

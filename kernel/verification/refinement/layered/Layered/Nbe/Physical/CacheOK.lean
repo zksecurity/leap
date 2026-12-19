@@ -7,7 +7,7 @@ import Layered.Nbe.LossyTable
 Route L physical-half cache invariant over pin `9f5a5d8b4d`'s `nbe.Store` layout:
 - Zero `ConLeche` dependency (handles and levels read directly).
 - Zero `StuckSlot`/`Terminal`/`redWriter`/`whnfWriter` machinery (deleted with
-  `WhnfEnd`, `DefinitionDeclines`, `EtaDeclines` in Item 1).
+  `WhnfEnd`, `DefinitionDeclines`, `EtaDeclines`).
 - `props` tracks BOTH polarities (`b = true` and `b = false`) via
   `Derives W Δ (.isProp a b)`.
 - `whnf_or_domain` dual use (`Slot.whnfMemo` / `Slot.domainMemo`) cleanly separated.
@@ -1584,25 +1584,7 @@ theorem CacheOK.setProps {W G} {s : nbe.Store} {env : env.Environment}
     (fun k' u hk' => let ⟨sub0, e0, f0, a0, h0, hsub0, ha0, h1, h2, h3⟩ := hc.consts k' u hk'
       ⟨sub0, e0, f0, a0, h0, hx.subst hsub0, ha0.mono hx, h1, h2, h3⟩)
 
-/-- Both-polarity `props` cache check: inserting `true` and inserting `false` both
-satisfy `CacheOK.setProps` directly. -/
-theorem CacheOK.setProps_true {W G s env m' v a}
-    (hc : CacheOK W G ⟨s, env⟩)
-    (hins : ∀ v' b', (v', b') ∈ m'.contents.entries →
-      (v' = v ∧ b' = true) ∨ (v', b') ∈ s.props.contents.entries)
-    (ha : ReadsVal ⟨s, env⟩ v a)
-    (hev : Evidence W G.locals (G.handles.val v) (.isProp a true)) :
-    CacheOK W G ⟨{ s with props := m' }, env⟩ :=
-  hc.setProps hins ha hev
 
-theorem CacheOK.setProps_false {W G s env m' v a}
-    (hc : CacheOK W G ⟨s, env⟩)
-    (hins : ∀ v' b', (v', b') ∈ m'.contents.entries →
-      (v' = v ∧ b' = false) ∨ (v', b') ∈ s.props.contents.entries)
-    (ha : ReadsVal ⟨s, env⟩ v a)
-    (hev : Evidence W G.locals (G.handles.val v) (.isProp a false)) :
-    CacheOK W G ⟨{ s with props := m' }, env⟩ :=
-  hc.setProps hins ha hev
 
 /-- Inserting a proven substituted constant level list into `s.const_subst_lists`. -/
 theorem CacheOK.setConstSubstLists {W G} {s : nbe.Store} {env : env.Environment}

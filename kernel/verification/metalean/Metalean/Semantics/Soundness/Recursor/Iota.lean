@@ -227,7 +227,7 @@ theorem RawSoundR.recursiveField_prop (h : IndData Γ₁ η ls ps)
           (fun q => (ps q).wkN ((ι.ctors s c).recursiveArity f))
           ((((E₂.get η).block.ctors s c).recursive f).instantiatedIndices η ls (Fin.append ps fds)) i := by
     have hi := (sourceIndexTyping h s c f i).substitution (σ.liftTele hΔsrc).typed
-    simp only [Env.allIndexType_subst, RawCtx.Hom.liftTele, Expr.wkN_subst, Expr.subst, σ, Fin.append_left] at hi
+    simp only [Env.allIndexType_subst, RawCtx.Hom.liftTele, Expr.wkN_subst, Expr.subst_var, σ, Fin.append_left] at hi
     exact hi
   have htarget : ∀ (t : ι.SortIdx) (idxs : Fin (ι.allNindices t) → Expr ζ₂ ℓ T.as.len),
       (∀ i, E₂[T.as.ctx] ⊢ idxs i :
@@ -285,7 +285,7 @@ theorem recoveredField_eq_instance (h : RecData Γ₁ η ls l ps ms mins) (hrel 
         τ (fun v => (pσ v).term) (fun v => (pσ v).fixed)).typed
         (RawSound.ordinaryTypeJudgment η hsoundF.pred hI₀ hblock s c ls f (hctx _ _)).toRawTyped
       have hz : (((E₂.get η).block.ctors s c).ordinary f).level{ls} = .zero := by simpa using hf
-      rw [Expr.subst, hz] at hp
+      rw [Expr.subst_sort, hz] at hp
       have hsrt := hp.fixed hp.typed σ ρ hρ
       rw [rawInterpret_sort] at hsrt
       exact (((pf f).fixed (pf f).typed σ ρ hρ).symm.trans
@@ -405,7 +405,7 @@ theorem RawSoundR.iota (h : RecData Γ₁ η ls l ps ms mins)
     (RawSound.ordinaryPrefixProperties η hsoundF.pred hI₀ hblock s c ls _ le_rfl) σsrc
     (fun v => (pσ v).term) (fun v => (pσ v).fixed)
   have pis i := hsrc.typed (hsoundF.sourceIndexProperties hI₀ hη s c h.toIndData i)
-  simp only [Inductive.indexType_subst, Expr.subst, σsrc, Fin.append_left] at pis
+  simp only [Inductive.indexType_subst, Expr.subst_var, σsrc, Fin.append_left] at pis
   have pmaj := RawTyped.ctor hsoundF.pred hI₀ hblock h.block pps pf prf
   have pargs := Inductive.forall_recrSubst_image (s := .inl s)
     (motive := fun e => RawInterpretationProperties Γ₁ e)
@@ -552,13 +552,13 @@ theorem RawSoundR.iota (h : RecData Γ₁ η ls l ps ms mins)
             congr 1
             · funext p; exact hps p
             · change (Expr.var (RecrBinder.major (s := .inl s)).resolve).subst hr.recrHom.subst = _
-              dsimp only [Expr.subst, RecTyping.recrHom]
+              rw [Expr.subst_var]; dsimp only [RecTyping.recrHom]
               rw [Inductive.recrSubst_major, hrec]
           · rw [Inductive.IsStructure.projTerm_subst]
             congr 1
             · funext p; exact hps p
             · change (Expr.var (RecrBinder.major (s := .inl s)).resolve).subst hr.recrHom.subst = _
-              dsimp only [Expr.subst, RecTyping.recrHom]
+              rw [Expr.subst_var]; dsimp only [RecTyping.recrHom]
               rw [Inductive.recrSubst_major, hrec]
         · simpa [CtorTyping.names] using
             Tm.proj_ctor_label hs h.block ls ps h.param inst.fds hmaj inst.typed.ordinary f
@@ -677,7 +677,7 @@ theorem CoherentShape.AuxCtorInstance.fields_admissible
   have hproj : inst.fieldsHom h σ₁ hps ≫ RawCtx.Hom.teleProjection hΔ = σ₁ := by
     apply RawCtx.Hom.ext; funext v
     change (Expr.var ((v.castAdd _).castAdd _)).subst (inst.fieldsHom h σ₁ hps).subst = σ₁.subst v
-    rw [Expr.subst, inst.fieldsHom_subst, AuxCtorInstance.fieldsSubst, Fin.append_left, Fin.append_left]
+    rw [Expr.subst_var, inst.fieldsHom_subst, AuxCtorInstance.fieldsSubst, Fin.append_left, Fin.append_left]
   have hk : Γ₁.as.len + (allCtorHead E₂ η (.inr a) ca).arity =
       (CtxCat.allCtorFields h (.inr a) ca).as.len := by
     rw [allCtorHead_arity]; dsimp [CtxCat.allCtorFields, CtxCat.extendTele]; omega
@@ -750,7 +750,7 @@ theorem CoherentShape.AuxCtorInstance.fields_admissible
           (aux.containerSig.ctors aux.sort c').nrecFields).subst τ) = fds := by
         funext g
         dsimp only [τ]
-        rw [Expr.wkN_subst_append, Expr.subst, Fin.append_right]
+        rw [Expr.wkN_subst_append, Expr.subst_var, Fin.append_right]
       cases i using Fin.addCases with
       | left f =>
         rw [Fin.append_left]
@@ -1124,6 +1124,101 @@ private theorem CoherentShape.CtorSection.proj_name_aux
     rw [hpo, Inductive.IsStructure.projTerm_subst]
     simp [Expr.wk_subst_extend]
 
+omit hsoundF hE₀ hI₀ hη in
+private theorem auxIota_projectsFrom
+    {a : Fin ι.nnested} {ca : Fin (ι.auxNctors a)}
+    {Γ₁ Γ₂ : CtxCat E₂ ℓ}
+    {ps : Fin ι.nparams → Expr ζ₂ ℓ Γ₁.as.len}
+    {ms : ι.SortIdx → Expr ζ₂ ℓ Γ₁.as.len}
+    {mins : (t : ι.SortIdx) → Fin (ι.allNctors t) → Expr ζ₂ ℓ Γ₁.as.len}
+    (h : RecData Γ₁ η ls l ps ms mins)
+    (inst : AuxCtorInstance Γ₁ η a ca ls ps)
+    (hr : RecTyping Γ₁ η (.inr a) ls l ps ms mins
+      (E₂.allTargetIndex η ls ps (.inr a) ca inst.fds)
+      ((E₂.get η).block.auxCtorTerm η ls ps a ca inst.fds inst.recFds))
+    (σ₁ : Γ₂ ⟶ Γ₁)
+    (hps : ∀ p : Fin ι.nparams,
+      (Expr.var (RecrBinder.param (s := .inr a) p).resolve).subst hr.recrHom.subst = ps p)
+    (hstruct : AllIsStructure E₂ η (.inr a) ca) :
+    ((inst.section (RecTyping.generic hr.toRecDecl (.inr a)).toRecData hr.recrHom hps).pullback σ₁).ProjectsFrom hstruct
+      ((Tm E₂ ℓ).map (σ₁ ≫ RawCtx.toCtx.map hr.recrHom).op
+        (Tm.varLabel (CtxCat.recr hr.toRecDecl (.inr a)) (RecrBinder.major (s := .inr a)).resolve)) := by
+  let I := (E₂.get η).block
+  let aux := I.auxSorts a
+  let c' := ca.cast aux.nctors_eq.symm
+  let hd := hr.toRecDecl
+  let gen := RecTyping.generic hd (.inr a)
+  let σ' := σ₁ ≫ RawCtx.toCtx.map hr.recrHom
+  have hs : (E₂.get aux.head).block.IsStructure aux.sort c' := hstruct
+  have hA := hs.indType (gen.toIndData.auxIndData a).param
+  have hi : (fun i => (Expr.var (RecrBinder.index (s := .inr a)
+      (i.cast aux.nindices_eq)).resolve :
+      Expr ζ₂ ℓ (CtxCat.recr hd (.inr a)).as.len)) = hs.indices :=
+    funext hs.no_indices.elim
+  have hvar : E₂[(CtxCat.recr hd (.inr a)).as.ctx] ⊢
+      .var (RecrBinder.major (s := .inr a)).resolve :
+      .ind aux.head aux.sort (I.auxLevels a ls)
+        (I.auxParams η a ls (fun p => .var (RecrBinder.param p).resolve)) hs.indices := by
+    have hm := gen.major
+    dsimp only [Inductive.sortType, I, aux] at hm ⊢
+    rwa [hi] at hm
+  rw [← Tm.label_eq_var hvar rfl]
+  have hrec : inst.toCtorInstance.recFds = hs.recursive := funext (hs.no_recursive _ _).elim
+  have hmaj : E₂[Γ₁.as.ctx] ⊢
+      .ctor aux.head aux.sort c' (I.auxLevels a ls) (I.auxParams η a ls ps)
+        inst.toCtorInstance.fds hs.recursive :
+      .ind aux.head aux.sort (I.auxLevels a ls) (I.auxParams η a ls ps) hs.indices := by
+    have hm := hr.major
+    dsimp only [Inductive.auxCtorTerm, Inductive.sortType, I, aux, c',
+      AuxCtorInstance.toCtorInstance] at hm hrec ⊢
+    have his_eq : (fun i => E₂.allTargetIndex η ls ps (.inr a) ca inst.fds
+        (i.cast aux.nindices_eq)) = hs.indices :=
+      funext hs.no_indices.elim
+    rw [hrec, his_eq] at hm
+    exact hm
+  let msect := (Raw.ContextSection.ofTerm hA hvar).pullbackId σ'
+  let sect := CtorSection.ofMajor (h := gen.toRecData) (s := .inr a) (c := ca) hs msect
+  have heq : sect = (inst.section gen.toRecData hr.recrHom hps).pullback σ₁ := by
+    apply CtorSection.eq_of_names_eq
+    funext i
+    dsimp only [allCtorHead, CtorHead.arity, CtorHead.sig] at i
+    cases i using Fin.addCases with
+    | right f => exact (hs.no_recursive _ _).elim f
+    | left f =>
+      change sect.names (Fin.castAdd (allCtorHead E₂ η (.inr a) ca).sig.nrecFields f) = _
+      rw [CoherentShape.CtorSection.proj_name_aux sect hs hvar ⟨msect, rfl⟩ f,
+        CtorSection.names_pullback, AuxCtorInstance.names_section]
+      change (Tm E₂ ℓ).map (σ₁ ≫ RawCtx.toCtx.map hr.recrHom).op _ = _
+      rw [op_comp, Functor.map_comp_apply, Tm.map_label]
+      apply congrArg ((Tm E₂ ℓ).map σ₁.op)
+      trans Tm.proj hs (h.block.auxInductiveWF a) (I.auxLevels a ls)
+        (I.auxParams η a ls ps) (h.toIndData.auxIndData a).param f (Tm.label Γ₁.as hmaj) rfl
+      · congr 1
+        · rw [Inductive.IsStructure.projType_subst]
+          congr 1
+          · funext q; rw [Inductive.auxParams_subst]; congr 1; funext p; exact hps p
+          · change (Expr.var (RecrBinder.major (s := .inr a)).resolve).subst hr.recrHom.subst = _
+            rw [Expr.subst_var]; dsimp only [RecTyping.recrHom]
+            rw [Inductive.recrSubst_major]
+            dsimp only [Inductive.auxCtorTerm, I, aux, c', AuxCtorInstance.toCtorInstance] at hrec ⊢
+            rw [hrec]
+        · rw [Inductive.IsStructure.projTerm_subst]
+          congr 1
+          · funext q; rw [Inductive.auxParams_subst]; congr 1; funext p; exact hps p
+          · change (Expr.var (RecrBinder.major (s := .inr a)).resolve).subst hr.recrHom.subst = _
+            rw [Expr.subst_var]; dsimp only [RecTyping.recrHom]
+            rw [Inductive.recrSubst_major]
+            dsimp only [Inductive.auxCtorTerm, I, aux, c', AuxCtorInstance.toCtorInstance] at hrec ⊢
+            rw [hrec]
+      · refine (Tm.proj_ctor_label hs (h.block.auxInductiveWF a) (I.auxLevels a ls)
+          (I.auxParams η a ls ps) (h.toIndData.auxIndData a).param
+          inst.toCtorInstance.fds hmaj inst.typed.ordinary f).trans ?_
+        change Tm.label Γ₁.as (inst.typed.ordinary f) =
+          Fin.append (fun g => Tm.label Γ₁.as (inst.typed.ordinary g))
+            (fun g => Tm.label Γ₁.as (inst.typed.recursive g)) (Fin.castAdd _ f)
+        rw [Fin.append_left]
+  exact heq ▸ (show sect.ProjectsFrom hs _ from ⟨msect, rfl⟩)
+
 theorem RawSoundR.auxIota
     {a : Fin ι.nnested} {ca : Fin (ι.auxNctors a)}
     (h : RecData Γ₁ η ls l ps ms mins)
@@ -1214,7 +1309,7 @@ theorem RawSoundR.auxIota
           (E₂.allTargetIndex η ls ps (.inr a) ca inst.fds) i) := by
     have q := hsrc.typed (hsoundF_a.sourceIndexProperties hI_a hhead_eq aux.sort c'
       (h.toIndData.auxIndData a) (i.cast aux.nindices_eq.symm))
-    simp only [Inductive.indexType_subst, Expr.subst, σsrc] at q
+    simp only [Inductive.indexType_subst, Expr.subst_var, σsrc] at q
     dsimp only [Env.allTargetIndex, Env.allIndexType, Ctor.targetIndex, I, aux, c',
       AuxCtorInstance.toCtorInstance] at q ⊢
     simpa only [Fin.append_left, Fin.cast_cast, Fin.cast_eq_self, InstLevel.inst_tuple] using q
@@ -1309,7 +1404,7 @@ theorem RawSoundR.auxIota
           hr.recrHom := by
       apply RawCtx.Hom.ext; funext v
       change (Expr.var ((v.castAdd _).castAdd _)).subst (inst.fieldsHom gen.toIndData hr.recrHom hps).subst = _
-      rw [Expr.subst, inst.fieldsHom_subst, AuxCtorInstance.fieldsSubst, Fin.append_left, Fin.append_left]
+      rw [Expr.subst_var, inst.fieldsHom_subst, AuxCtorInstance.fieldsSubst, Fin.append_left, Fin.append_left]
     have pe := (hsoundF.genericIHProperties hE₀ hI₀ hη gen.toRecData hRG ppsG pmsG pminsG (.inr a) ca f).term
     rw [recursorHyp_eq (piLimit E₂ ℓ) hd hrel (.inr a) ca f]
     have hβ := RawFamily.ctxLam_openBeta (Γ₁ := CtxCat.recr hd (.inr a)) (E₂.allFieldTele η ls
@@ -1338,76 +1433,8 @@ theorem RawSoundR.auxIota
   have hname (hstruct : AllIsStructure E₂ η (.inr a) ca) :
       ((inst.section gen.toRecData hr.recrHom hps).pullback σ₁).ProjectsFrom hstruct
         ((Tm E₂ ℓ).map σ'.op
-          (Tm.varLabel (CtxCat.recr hd (.inr a)) (RecrBinder.major (s := .inr a)).resolve)) := by
-    have hs : (E₂.get aux.head).block.IsStructure aux.sort c' := hstruct
-    have hA := hs.indType (gen.toIndData.auxIndData a).param
-    have hi : (fun i => (Expr.var (RecrBinder.index (s := .inr a)
-        (i.cast aux.nindices_eq)).resolve :
-        Expr ζ₂ ℓ (CtxCat.recr hd (.inr a)).as.len)) = hs.indices :=
-      funext hs.no_indices.elim
-    have hvar : E₂[(CtxCat.recr hd (.inr a)).as.ctx] ⊢
-        .var (RecrBinder.major (s := .inr a)).resolve :
-        .ind aux.head aux.sort (I.auxLevels a ls)
-          (I.auxParams η a ls (fun p => .var (RecrBinder.param p).resolve)) hs.indices := by
-      have hm := gen.major
-      dsimp only [Inductive.sortType, I, aux] at hm ⊢
-      rwa [hi] at hm
-    rw [← Tm.label_eq_var hvar rfl]
-    have hrec : inst.toCtorInstance.recFds = hs.recursive := funext (hs.no_recursive _ _).elim
-    have hmaj : E₂[Γ₁.as.ctx] ⊢
-        .ctor aux.head aux.sort c' (I.auxLevels a ls) (I.auxParams η a ls ps)
-          inst.toCtorInstance.fds hs.recursive :
-        .ind aux.head aux.sort (I.auxLevels a ls) (I.auxParams η a ls ps) hs.indices := by
-      have hm := hr.major
-      dsimp only [Inductive.auxCtorTerm, Inductive.sortType, I, aux, c',
-        AuxCtorInstance.toCtorInstance] at hm hrec ⊢
-      have his_eq : (fun i => E₂.allTargetIndex η ls ps (.inr a) ca inst.fds
-          (i.cast aux.nindices_eq)) = hs.indices :=
-        funext hs.no_indices.elim
-      rw [hrec, his_eq] at hm
-      exact hm
-    let msect := (Raw.ContextSection.ofTerm hA hvar).pullbackId σ'
-    let sect := CtorSection.ofMajor (h := gen.toRecData) (s := .inr a) (c := ca) hs msect
-    have heq : sect = (inst.section gen.toRecData hr.recrHom hps).pullback σ₁ := by
-      apply CtorSection.eq_of_names_eq
-      funext i
-      dsimp only [allCtorHead, CtorHead.arity, CtorHead.sig] at i
-      cases i using Fin.addCases with
-      | right f => exact (hs.no_recursive _ _).elim f
-      | left f =>
-        change sect.names (Fin.castAdd (allCtorHead E₂ η (.inr a) ca).sig.nrecFields f) = _
-        rw [CoherentShape.CtorSection.proj_name_aux sect hs hvar ⟨msect, rfl⟩ f,
-          CtorSection.names_pullback, AuxCtorInstance.names_section]
-        change (Tm E₂ ℓ).map (σ₁ ≫ RawCtx.toCtx.map hr.recrHom).op _ = _
-        rw [op_comp, Functor.map_comp_apply, Tm.map_label]
-        apply congrArg ((Tm E₂ ℓ).map σ₁.op)
-        trans Tm.proj hs (h.block.auxInductiveWF a) (I.auxLevels a ls)
-          (I.auxParams η a ls ps) (h.toIndData.auxIndData a).param f (Tm.label Γ₁.as hmaj) rfl
-        · congr 1
-          · rw [Inductive.IsStructure.projType_subst]
-            congr 1
-            · funext q; rw [Inductive.auxParams_subst]; congr 1; funext p; exact hps p
-            · change (Expr.var (RecrBinder.major (s := .inr a)).resolve).subst hr.recrHom.subst = _
-              dsimp only [Expr.subst, RecTyping.recrHom]
-              rw [Inductive.recrSubst_major]
-              dsimp only [Inductive.auxCtorTerm, I, aux, c', AuxCtorInstance.toCtorInstance] at hrec ⊢
-              rw [hrec]
-          · rw [Inductive.IsStructure.projTerm_subst]
-            congr 1
-            · funext q; rw [Inductive.auxParams_subst]; congr 1; funext p; exact hps p
-            · change (Expr.var (RecrBinder.major (s := .inr a)).resolve).subst hr.recrHom.subst = _
-              dsimp only [Expr.subst, RecTyping.recrHom]
-              rw [Inductive.recrSubst_major]
-              dsimp only [Inductive.auxCtorTerm, I, aux, c', AuxCtorInstance.toCtorInstance] at hrec ⊢
-              rw [hrec]
-        · refine (Tm.proj_ctor_label hs (h.block.auxInductiveWF a) (I.auxLevels a ls)
-            (I.auxParams η a ls ps) (h.toIndData.auxIndData a).param
-            inst.toCtorInstance.fds hmaj inst.typed.ordinary f).trans ?_
-          change Tm.label Γ₁.as (inst.typed.ordinary f) =
-            Fin.append (fun g => Tm.label Γ₁.as (inst.typed.ordinary g))
-              (fun g => Tm.label Γ₁.as (inst.typed.recursive g)) (Fin.castAdd _ f)
-          rw [Fin.append_left]
-    exact heq ▸ (show sect.ProjectsFrom hs _ from ⟨msect, rfl⟩)
+          (Tm.varLabel (CtxCat.recr hd (.inr a)) (RecrBinder.major (s := .inr a)).resolve)) :=
+    auxIota_projectsFrom h inst hr σ₁ hps hstruct
   have hX : (recoverMajor gen.toRecData (.inr a) (𝟙 (CtxCat.recr hd (.inr a)))
       (fun i => Tm.varLabel (CtxCat.recr hd (.inr a)) (RecrBinder.index i).resolve)
       (fun i => RawFamily.lookup (Var.db (RecrBinder.index i).resolve))

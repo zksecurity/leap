@@ -2,10 +2,10 @@ import Layered.Nbe.Sound.MetaleanHelpers
 import Layered.Nbe.Sound.BuiltinAndConvRules
 
 /-!
-# Item 4 Batch 2 Group A: Binders (`lam`, `pi`, `lamFull`), Full `inferSort`/`inferConst`
+# Group A: Binders (`lam`, `pi`, `lamFull`), Full `inferSort`/`inferConst`
 
-Proves per-rule `SoundnessMotive` preservation theorems against the signed-off `Judgments.lean`
-and `Motives.lean` (D1, D2, M1–M3):
+Proves per-rule `SoundnessMotive` preservation theorems against `Judgments.lean`
+and `Motives.lean`:
 - `sound_lam` (`Derives.lam` → `MotiveEval`, pruned env under actual `Ξ`)
 - `sound_pi` (`Derives.pi` → `MotiveEval`, pruned env under actual `Ξ`)
 - `sound_lamFull` (`Derives.lamFull` → `MotiveInferFull`, both `.io` and `.full`, preserving
@@ -20,8 +20,9 @@ set_option autoImplicit false
 
 open Aeneas Aeneas.Std Kernel Metalean
 open Leap.EndStatement
-  (Occurrence RoleCoord IndBlockDecor BindingTable LocalTele denoteCoord litC litN litL litS
+  (Occurrence RoleCoord IndBlockDecor BindingTable LocalContext denoteCoord litC litN litL litS
    StageOwnerOK splitFields ExprDenotes UnivDenotes RawUnivDenotes fixedSpellings)
+open Leap.SessionTheory (CtxEquiv SubstEquiv ctxEquiv_toLeft substEquiv_lift)
 
 namespace Layered.Nbe.Sound
 
@@ -267,9 +268,9 @@ theorem sound_lamFull {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
         have hlamTy : L.E[Γ] ⊢ .lam ((d'{ls}).subst sub) ((b'{ls}).subst sub.lift) : .forallE D' B₀ :=
           Defeq.defeqDF hPiEq (hT₀Eq.conv hT₀)
         refine ⟨.lamType hdB (cEnvBelow_of_restricts hres hσB), .forallE D' B₀, hlamTyRep, ?_⟩
-        simpa [InstLevel.inst, Expr.subst] using hlamTy
-      | _ => simp_all
-    | _ => simp_all
+        exact hlamTy
+      | _ => simp only [hLnd, Option.some.injEq, reduceCtorEq] at *
+    | _ => simp only [hLnd, Option.some.injEq, reduceCtorEq] at *
   refine ⟨hIO, fun hu L hL hps hLu dep n len Γ ρ Ξ φ sub hΓ hctx hsubEq hρ hloc hσB hσid hfm hσ => ?_⟩
   have hLDomInf : WorldAgreesC W g (Form.inputNames W Δ (.infer .full σ dom dt)) L :=
     hL.of_sub (fun y hy => by
@@ -420,7 +421,7 @@ theorem sound_lamFull {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
           .forallE (d'.subst sub) B₀ :=
         Defeq.lamDF hd₁₂ hB₀Sort_d' (Defeq.snocConv hd₁₂ hB₀Sort_d') hb₁₂_d' (Defeq.snocConv hd₁₂ hb₁₂_d')
       exact Defeq.defeqDF hPiEq hlamEq_d'
-    | _ => simp_all
+    | _ => simp only [hLnd, Option.some.injEq, reduceCtorEq] at *
 
 /-! ### 4. `inferSort .full` (`Derives.inferSort` `.full` → `MotiveInferFull`, D1) -/
 

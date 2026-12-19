@@ -288,10 +288,10 @@ theorem check_block_closed_ok {input : parse.Input} {inds : Slice inductive.Ind}
     {ctors : Slice inductive.Ctor} {recs : inductive.BlockRecords}
     (hok : StoreOK input.t.u.levels input.t.scope)
     (h : inductive.check_block_closed input inds ctors recs = Result.ok (.Ok ())) :
-    (∀ ind ∈ inds.val, TermClosed input.t ind.d.ty) ∧ (∀ c ∈ ctors.val, TermClosed input.t c.d.ty) ∧
-      ∀ rs, recs = .Export rs → ∀ rc ∈ rs.val, TermClosed input.t rc.d.ty ∧
+    (∀ ind ∈ inds.val, ValueClosed input.t ind.d.ty) ∧ (∀ c ∈ ctors.val, ValueClosed input.t c.d.ty) ∧
+      ∀ rs, recs = .Export rs → ∀ rc ∈ rs.val, ValueClosed input.t rc.d.ty ∧
         ∀ np ni nm nmin rules k ind, rc.d.kind = .Recursor np ni nm nmin rules k ind →
-          ∀ rule ∈ rules.val, TermClosed input.t rule.rhs := by
+          ∀ rule ∈ rules.val, ValueClosed input.t rule.rhs := by
   unfold inductive.check_block_closed at h
   simp only [core.slice.Slice.iter, core.iter.traits.iterator.Iterator.map.default,
     core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator.chain, bind_ok] at h

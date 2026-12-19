@@ -183,7 +183,7 @@ theorem record_new_name_spec {ev ev' : env.Environment} {n n' : U32} {key : env.
           unfold nameGet
           simp only [alloc.sync.Arc.deref]
           rw [map_get_insert _ _ _ _ _ _ _ (core.clone.CloneArc Str) lawfulEq_arcStr (f := id) (fun _ => rfl)
-            lawfulEq_str hm2 q, if_neg (show ¬ q = id display from hq)]
+            lawfulEq_str hm2 q, ite_eq_right (show ¬ q = id display from hq)]
         · unfold nameGet
           simp only [alloc.sync.Arc.deref]
           rw [map_get_insert _ _ _ _ _ _ _ (core.clone.CloneArc Str) lawfulEq_arcStr (f := id) (fun _ => rfl)
@@ -193,7 +193,7 @@ theorem record_new_name_spec {ev ev' : env.Environment} {n n' : U32} {key : env.
       rw [alloc.sync.Arc.get_mut.eq_source] at hgm
       simp only [alloc.sync.Arc.get_mut.source] at hgm
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hgm)
-      try simp only at h
+      simp only at h
       obtain ⟨⟨b1, map1⟩, hia, h⟩ := bind_eq_ok h
       have hspec := map_get_insert_if_absent _ _ _ Str.Insts.CoreHashHash Str.Insts.CoreCmpEq
         Str.Insts.Leap_kernelStorageStableHash _ (core.clone.CloneArc Str) lawfulEq_arcStr
@@ -233,7 +233,7 @@ theorem record_new_name_spec {ev ev' : env.Environment} {n n' : U32} {key : env.
         · refine .inl ?_
           unfold nameGet
           simp only [alloc.sync.Arc.deref, Option.getD]
-          rw [heq q, if_neg (show ¬ q = id display from hq)]
+          rw [heq q, ite_eq_right (show ¬ q = id display from hq)]
         · unfold nameGet
           simp only [alloc.sync.Arc.deref, Option.getD]
           rw [heq display]
@@ -299,21 +299,20 @@ private theorem intern_name_in_cases {ev ev' : env.Environment} {key : env.NameK
         exact .inl ⟨_, rfl⟩
       | Str pre part =>
         obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
-        try simp only [Aeneas.Std.uncurry_apply_pair] at hs
+        simp only [Aeneas.Std.uncurry_apply_pair] at hs
         cases Result.ok_injective hs
       | Num pre i1 =>
         obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
-        try simp only [Aeneas.Std.uncurry_apply_pair] at hs
+        simp only [Aeneas.Std.uncurry_apply_pair] at hs
         cases Result.ok_injective hs
     | inl t =>
       obtain ⟨buf1, key2, display⟩ := t
-      try simp only [Aeneas.Std.uncurry_apply_pair] at h
+      simp only [Aeneas.Std.uncurry_apply_pair] at h
       obtain ⟨i1, hi1, h⟩ := bind_eq_ok h
-      try simp only [lift] at hi1
+      simp only [lift] at hi1
       cases Result.ok_injective hi1
       obtain ⟨⟨⟩, hguard, h⟩ := bind_eq_ok h
       obtain ⟨entry2, -, h⟩ := bind_eq_ok h
-      try dsimp only at h
       obtain ⟨⟨found, self1⟩, hrec, h⟩ := bind_eq_ok h
       cases Result.ok_injective h
       obtain ⟨rfl, hkeys, hnames, hget, -⟩ := record_new_name_spec hrec
@@ -459,7 +458,7 @@ private theorem u32_lt_usize_max {n : U32} (h : n < core.num.U32.MAX) : n.val < 
   have h1 : n.val < core.num.U32.MAX.val := h
   have h2 : core.num.U32.MAX.val ≤ Usize.max := by
     rcases System.Platform.numBits_eq with hb | hb <;>
-      simp [core.num.U32.MAX, U32.rMax, U32.max, Usize.max, U32.numBits, Usize.numBits, UScalarTy.numBits, hb]
+      simp [core.num.U32.MAX, U32.rMax, Usize.max, Usize.numBits, UScalarTy.numBits, hb]
   omega
 
 /-- `str_name_in`'s probe of the compact interning table either finds the text's name, leaving the name tables,
@@ -507,6 +506,13 @@ private theorem str_name_all {ev ev' : env.Environment} {pre n : U32} {part : St
     obtain ⟨_, -, run⟩ := bind_eq_ok run
     obtain ⟨_, -, run⟩ := bind_eq_ok run
     exact compactStrNameLoopAll _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ run ev rfl rfl rfl
+
+/-- `Environment::str_name` interns a structural name. -/
+theorem str_name_interns {ev ev' : env.Environment} {pre n : U32} {part : Str}
+    (h : env.Environment.str_name ev pre part = Result.ok (n, ev')) :
+    DeclsKept ev ev' ∧ NamesGrow ev ev' ∧ NamesKeep ev ev' ∧ NewCells ev ev' := by
+  obtain ⟨frame, keep, cells⟩ := str_name_all h
+  exact ⟨str_name_kept h, frame.grow, keep, cells⟩
 
 private theorem name_loop_all (s : Str) (bytes : Slice U8) :
     ∀ (ev : env.Environment) (n : U32) (start i : Usize) (res : U32 × env.Environment),

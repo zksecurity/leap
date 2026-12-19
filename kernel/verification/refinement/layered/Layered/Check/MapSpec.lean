@@ -1,3 +1,4 @@
+import Layered.Check.EnvBacking
 import Layered.Check.EnvOK
 import LeapRefinement.Models.Host
 
@@ -133,7 +134,7 @@ theorem get_base_loop_irrel {K V Q : Type} (H : core.hash.Hash K) (E : core.cmp.
       storage.Map.get_base_loop H E B P m2 key val slots hash s remaining bb sl := by
   intro n
   induction n using Nat.strong_induction_on with
-  | h n ih =>
+  | ind n ih =>
     intro s remaining hn m1 m2
     rw [storage.Map.get_base_loop.eq_1, storage.Map.get_base_loop.eq_1]
     by_cases positive : remaining > 0#usize
@@ -479,64 +480,6 @@ theorem map_get_entry_vacant_none [DecidableEq K] (C : core.clone.Clone K) (CV :
           simp [core.option.Option.is_none, hfl]
     · exact hover he
   · exact hover he
-/-- `VacantEntry::with_key` on the entry `Map::entry` returns at a key reports that key. -/
-theorem map_entry_with_key (C : core.clone.Clone K) (CV : core.clone.Clone V)
-    (hC : ∀ x, C.clone x = Result.ok x)
-    {m : storage.Map K V} {k kk : K} {ve ve1 : storage.VacantEntry K V}
-    {back : storage.Entry K V → storage.Map K V} {wkb : storage.VacantEntry K V → storage.VacantEntry K V}
-    (he : storage.Map.entry H E S C CV P m k = Result.ok (.Vacant ve, back))
-    (hwk : storage.VacantEntry.with_key H E S C ve = Result.ok ((kk, ve1), wkb)) : kk = k := by
-  have hover : storage.Map.overlay_entry H E S C CV P m k = Result.ok (.Vacant ve, back) → kk = k := by
-    intro hov
-    unfold storage.Map.overlay_entry at hov
-    obtain ⟨o, -, hov⟩ := bind_eq_ok hov
-    cases o with
-    | some x =>
-      obtain ⟨_, _, hov⟩ := bind_eq_ok hov
-      cases (Prod.mk.inj (Result.ok_injective hov)).1
-    | none =>
-      obtain ⟨hv, -⟩ := Prod.mk.inj (Result.ok_injective hov)
-      cases hv
-      unfold storage.VacantEntry.with_key at hwk
-      obtain ⟨t, ht, hwk⟩ := bind_eq_ok hwk
-      rw [hC] at ht
-      cases Result.ok_injective ht
-      exact (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hwk)).1).1.symm
-  unfold storage.Map.entry at he
-  dsimp only at he
-  split at he
-  · split at he
-    · unfold storage.Map.local_entry at he
-      obtain ⟨⟨en, eb⟩, hent, he⟩ := bind_eq_ok he
-      cases en with
-      | Occupied o =>
-        obtain ⟨_, _, he⟩ := bind_eq_ok he
-        obtain ⟨_, _, he⟩ := bind_eq_ok he
-        cases (Prod.mk.inj (Result.ok_injective he)).1
-      | Vacant ent =>
-        obtain ⟨hv, -⟩ := Prod.mk.inj (Result.ok_injective he)
-        cases hv
-        unfold std.collections.hash.map.HashMap.entry at hent
-        obtain ⟨found, hf, hent⟩ := bind_eq_ok hent
-        cases found with
-        | some p => cases (Prod.mk.inj (Result.ok_injective hent)).1
-        | none =>
-          by_cases hsz : m.«local».contents.entries.length + 1 ≤ Usize.max
-          · simp only [hsz, ↓reduceDIte] at hent
-            obtain ⟨he1, -⟩ := Prod.mk.inj (Result.ok_injective hent)
-            cases he1
-            unfold storage.VacantEntry.with_key at hwk
-            obtain ⟨t, ht, hwk⟩ := bind_eq_ok hwk
-            simp only [std.collections.hash.map.VacantEntry.key] at ht
-            cases Result.ok_injective ht
-            obtain ⟨c, hc, hwk⟩ := bind_eq_ok hwk
-            rw [hC] at hc
-            cases Result.ok_injective hc
-            exact (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hwk)).1).1.symm
-          · simp only [hsz, ↓reduceDIte] at hent
-            simp at hent
-    · exact hover he
-  · exact hover he
 private theorem updateValue_found_eq {K V : Type} {m : KernelModel.FiniteMap K V} {p : K × V}
     (hmem : p ∈ m.entries) : KernelModel.updateValue m p.1 p.2 = m := by
   have hsame : (KernelModel.updateValue m p.1 p.2).entries = m.entries := by
@@ -739,13 +682,6 @@ theorem map_get_entry_occupied_val [DecidableEq K] (C : core.clone.Clone K) (CV 
   · exact hover he
 end
 
-#print axioms map_get_insert
-#print axioms map_get_insert_if_absent
-#print axioms map_get_entry_occupied_val
-#print axioms map_entry_with_key
-#print axioms map_get_entry_vacant_none
-#print axioms map_get_entry_occupied
-#print axioms map_get_entry_vacant
 
 /-- Membership in a hash set. -/
 def SetMem {K S A : Type} (st : std.collections.hash.set.HashSet K S A) (k : K) : Prop :=

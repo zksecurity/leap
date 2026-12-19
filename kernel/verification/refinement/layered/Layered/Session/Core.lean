@@ -23,6 +23,20 @@ namespace Layered.Session
 noncomputable abbrev mapLen {V : Type} (m : storage.Map U32 V) : Result Usize :=
   storage.Map.impl.len U32.Insts.CoreHashHash core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash m
 
+/-- Two `U32`-keyed storage maps with the same snapshot and flat base report the same length. -/
+theorem mapLen_snap {V : Type} {a b : storage.Map U32 V}
+    (snapshot : mapSnap a = mapSnap b) (base : a.flat = b.flat) :
+    mapLen a = mapLen b := by
+  have overlaySame := congrArg Prod.fst snapshot
+  have sizes := fmLook_keys_length (congrArg Prod.fst overlaySame)
+  have len := congrArg Prod.snd snapshot
+  unfold mapLen storage.Map.impl.len
+  rw [base]
+  cases b.flat <;> simp only [core.option.Option.is_none, Option.isNone, ↓reduceIte]
+  · unfold std.collections.hash.map.HashMap.len
+    exact congrArg Result.ok (UScalar.eq_of_val_eq sizes)
+  · exact congrArg Result.ok len
+
 /-- A map with no flat table and no local entries. -/
 def MapEmpty {K V : Type} (m : storage.Map K V) : Prop :=
   m.flat = none ∧ m.«local».contents.entries = []
@@ -76,13 +90,43 @@ structure ViewsIdle (inp : parse.Input) (k : Nat) : Prop where
   ownerUndo : match inp.views.owners.undo with
     | none => k = 0
     | some u => 0 < k ∧ u.entries.val = [] ∧ u.checkpoints.val = List.replicate k (0#usize, 0#usize)
+  /-- The closure table is unpacked, with as many values as its length. -/
+  closuresUnpacked : inp.views.closures.flat = none ∧
+    inp.views.closures.values.val.length = inp.views.closures.len.val
 
 theorem ViewsIdle.congr {inp inp' : parse.Input} {k : Nat} (h : ViewsIdle inp k) (hv : inp'.views = inp.views)
     (hr : inp'.root = inp.root) : ViewsIdle inp' k := by
-  obtain ⟨v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13⟩ := h
+  obtain ⟨v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, closuresUp⟩ := h
   exact ⟨by rw [hr]; exact v1, by rw [hv]; exact v2, by rw [hv]; exact v3, by rw [hv]; exact v4,
     by rw [hv]; exact v5, by rw [hv]; exact v6, by rw [hv]; exact v7, by rw [hv]; exact v8, by rw [hv]; exact v9,
-    by rw [hv]; exact v10, by rw [hv]; exact v11, by rw [hv]; exact v12, by rw [hv]; exact v13⟩
+    by rw [hv]; exact v10, by rw [hv]; exact v11, by rw [hv]; exact v12, by rw [hv]; exact v13,
+    by rw [hv]; exact closuresUp⟩
+
+/-- The default views have no closure table and no materialized closures. -/
+theorem views_default_closures {mv : parse.views.ModuleViews}
+    (h : parse.views.ModuleViews.Insts.CoreDefaultDefault.default = Result.ok mv) :
+    mv.closures.flat = none ∧ mv.closures.values.val.length = mv.closures.len.val := by
+  unfold parse.views.ModuleViews.Insts.CoreDefaultDefault.default at h
+  iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨b2, hb2, h⟩ := bind_eq_ok h
+  iterate 15 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  unfold storage.Base.Insts.CoreDefaultDefault.default storage.Base.new at hb2
+  cases Result.ok_injective hb2
+  exact ⟨rfl, rfl⟩
+
+/-- Truncating an unpacked base keeps it unpacked, with as many values as its length. -/
+theorem base_truncate_unpacked {T : Type} {b b' : storage.Base T} {n : Usize}
+    (h : storage.Base.truncate b n = Result.ok b')
+    (hu : b.flat = none) (hlen : b.values.val.length = b.len.val) :
+    b'.flat = none ∧ b'.values.val.length = b'.len.val := by
+  simp only [storage.Base.truncate, hu, alloc.vec.Vec.truncate, bind_ok, lift,
+    core.cmp.impls.OrdUsize.min] at h
+  cases Result.ok_injective h
+  refine ⟨rfl, ?_⟩
+  simp only [alloc.vec.Vec.from_val, List.length_take, hlen]
+  split <;> simp_all [UScalar.lt_equiv]
+  omega
 
 /-- Every occupied cell of `a` is occupied by the same value in `b`. -/
 def CellsKept {α : Type} (a b : Nat → Option α) : Prop := ∀ i x, a i = some x → b i = some x
@@ -93,9 +137,6 @@ structure InputCellsLe (a b : parse.Input) : Prop where
   levels : CellsKept (arenaCell a.t.u.levels) (arenaCell b.t.u.levels)
   keys : CellsKept (arenaCell a.env.name_keys) (arenaCell b.env.name_keys)
   decls : ∀ n d, lookupDeclInMap a.env.decls n = Result.ok (some d) → ∃ d', lookupDeclInMap b.env.decls n = Result.ok (some d')
-
-theorem InputCellsLe.refl (a : parse.Input) : InputCellsLe a a :=
-  ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ d h => ⟨d, h⟩⟩
 
 /-- Under idle views a name's declaration identity is `Local 0` at its own row exactly when the row is present. -/
 theorem declaration_identity_idle {inp : parse.Input} {k : Nat} (hv : ViewsIdle inp k) (n : U32)
@@ -138,7 +179,7 @@ theorem declaration_identity_idle {inp : parse.Input} {k : Nat} (hv : ViewsIdle 
     simp [bind_ok, core.option.Option.is_some]
 
 /-- A name key read answers the arena's cell. -/
-theorem name_key_cell_of {ev : env.Environment} (hw : ArenaWF ev.name_keys) {n : U32} {k : env.NameKey}
+theorem name_key_cell_of {ev : env.Environment} {n : U32} {k : env.NameKey}
     (h : env.Environment.name_key ev n = Result.ok k) : arenaCell ev.name_keys n.val = some k := by
   unfold env.Environment.name_key at h
   obtain ⟨i, hi, h⟩ := bind_eq_ok h
@@ -148,29 +189,27 @@ theorem name_key_cell_of {ev : env.Environment} (hw : ArenaWF ev.name_keys) {n :
   exact arenaCell_of_index h
 
 /-- A name key at an occupied cell reads back. -/
-theorem name_key_of_cell {ev : env.Environment} (hw : ArenaWF ev.name_keys) {n : U32} {k : env.NameKey}
+theorem name_key_of_cell {ev : env.Environment} {n : U32} {k : env.NameKey}
     (h : arenaCell ev.name_keys n.val = some k) : env.Environment.name_key ev n = Result.ok k := by
   unfold env.Environment.name_key
   simp only [lift, bind_ok]
   have h' : arenaCell ev.name_keys (UScalar.cast .Usize n).val = some k := by
     rw [Layered.Terms.cast_usize_val]; exact h
-  exact Layered.Terms.arena_index_of_cell hw h'
+  exact Layered.Terms.arena_index_of_cell h'
 
 /-- Cell extension between two inputs with idle views carries the fingerprint lookups. -/
 theorem fingerprintsAgree_of_cells {a b : parse.Input} {ka kb : Nat} (hcl : InputCellsLe a b)
-    (hva : ViewsIdle a ka) (hvb : ViewsIdle b kb)
-    (hNa : TermStoreWF a.t.scope) (hNb : TermStoreWF b.t.scope)
-    (hLa : ArenaWF a.t.u.levels) (hLb : ArenaWF b.t.u.levels)
-    (hKa : ArenaWF a.env.name_keys) (hKb : ArenaWF b.env.name_keys) : FingerprintsAgree a b := by
+    (hva : ViewsIdle a ka) (hvb : ViewsIdle b kb) : FingerprintsAgree a b := by
   refine ⟨fun e nd h => hcl.nodes e.val nd h, fun l u hi => ?_, fun n k hk => ?_, fun n d hd => ?_⟩
-  · exact Layered.Terms.arena_index_of_cell hLb (hcl.levels _ _ (arenaCell_of_index hi))
-  · exact name_key_of_cell hKb (hcl.keys _ _ (name_key_cell_of hKa hk))
+  · exact Layered.Terms.arena_index_of_cell (hcl.levels _ _ (arenaCell_of_index hi))
+  · exact name_key_of_cell (hcl.keys _ _ (name_key_cell_of hk))
   · obtain ⟨rfl, x, hx⟩ := (declaration_identity_idle hva n).mp hd
     obtain ⟨x', hx'⟩ := hcl.decls n x hx
     exact (declaration_identity_idle hvb n).mpr ⟨rfl, x', hx'⟩
 
-/-- Every term, metadata, level and level-map arena keeps its backing (`base.flat`) across a terms rewrite. -/
-def TermsBackingKept (a b : term.Terms) : Prop :=
+/-- The nine exact flat parts of a term store: every term, metadata, level and level-map arena keeps its backing
+(`base.flat`) across a terms rewrite. -/
+def TermsFlatBasesKept (a b : term.Terms) : Prop :=
   b.scope.packed.base.flat = a.scope.packed.base.flat ∧
   b.scope.extra.base.flat = a.scope.extra.base.flat ∧
   b.scope.level_args.base.flat = a.scope.level_args.base.flat ∧
@@ -181,11 +220,11 @@ def TermsBackingKept (a b : term.Terms) : Prop :=
   b.u.levels.base.flat = a.u.levels.base.flat ∧
   b.u.map.base.flat = a.u.map.base.flat
 
-theorem TermsBackingKept.refl (a : term.Terms) : TermsBackingKept a a :=
+theorem TermsFlatBasesKept.refl (a : term.Terms) : TermsFlatBasesKept a a :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-theorem TermsBackingKept.trans {a b c : term.Terms}
-    (h1 : TermsBackingKept a b) (h2 : TermsBackingKept b c) : TermsBackingKept a c :=
+theorem TermsFlatBasesKept.trans {a b c : term.Terms}
+    (h1 : TermsFlatBasesKept a b) (h2 : TermsFlatBasesKept b c) : TermsFlatBasesKept a c :=
   ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1,
    h2.2.2.2.1.trans h1.2.2.2.1, h2.2.2.2.2.1.trans h1.2.2.2.2.1,
    h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.1.trans h1.2.2.2.2.2.2.1,
@@ -203,32 +242,11 @@ structure InputCore (inp : parse.Input) (rows : U32 → Option env.Decl) (k : Na
   views : ViewsIdle inp k
   fingerprints : FingerprintsValidFor inp inp.fingerprints
 
-/-- The fingerprint caches of the core stay valid at an input with idle views and well-formed arenas that keeps every cell and row and the same caches. -/
+/-- The fingerprint caches of the core stay valid at an input with idle views that keeps every cell and row and the same caches. -/
 theorem InputCore.fingerprintsTo {a b : parse.Input} {rows : U32 → Option env.Decl} {k k' : Nat}
     (hc : InputCore a rows k) (hcl : InputCellsLe a b) (hfp : b.fingerprints = a.fingerprints)
-    (hvb : ViewsIdle b k') (hsb : StoreOK b.t.u.levels b.t.scope) (hlb : LevelArenaWF b.t.u.levels)
-    (hkb : ArenaWF b.env.name_keys) : FingerprintsValidFor b b.fingerprints := by
+    (hvb : ViewsIdle b k') : FingerprintsValidFor b b.fingerprints := by
   rw [hfp]
-  exact hc.fingerprints.mono (fingerprintsAgree_of_cells hcl hc.views hvb hc.store.terms.store hsb.terms.store
-    hc.store.terms.levelsWF hlb.mem hc.keys.tables.2.1 hkb)
-
-/-- A call that leaves the environment, terms, views, root flag and fingerprint caches alone keeps the core. -/
-theorem InputCore.congr {inp inp' : parse.Input} {rows : U32 → Option env.Decl} {k : Nat}
-    (h : InputCore inp rows k) (he : inp'.env = inp.env) (ht : inp'.t = inp.t) (hv : inp'.views = inp.views)
-    (hr : inp'.root = inp.root) (hf : inp'.fingerprints = inp.fingerprints) : InputCore inp' rows k := by
-  have hc : InputCellsLe inp inp' :=
-    ⟨fun _ _ h => by rw [ht]; exact h, fun _ _ h => by rw [ht]; exact h, fun _ _ h => by rw [he]; exact h,
-      fun _ d h => ⟨d, by rw [he]; exact h⟩⟩
-  have hvi := h.views.congr hv hr
-  have hfp := h.fingerprintsTo hc hf hvi (by rw [ht]; exact h.store) (by rw [ht]; exact h.levels)
-    (by rw [he]; exact h.keys.tables.2.1)
-  have hu : InputUnpacked inp' := by
-    have h7 := h.unpacked
-    unfold InputUnpacked at h7 ⊢
-    rw [he, ht]
-    exact h7
-  obtain ⟨h1, h2, h3, h3c, h4, h5, h6, -, -, -⟩ := h
-  exact ⟨by rw [he]; exact h1, by rw [he]; exact h2, by rw [he]; exact h3, by rw [he]; exact h3c,
-    by rw [ht]; exact h4, by rw [ht]; exact h5, by rw [ht]; exact h6, hu, hvi, hfp⟩
+  exact hc.fingerprints.mono (fingerprintsAgree_of_cells hcl hc.views hvb)
 
 end Layered.Session

@@ -649,7 +649,7 @@ def fieldsHom : Γ₂.as ⟶ (CtxCat.allCtorFields h (.inr a) ca).as :=
 theorem fieldsHom_subst : (inst.fieldsHom h σ hps).subst = inst.fieldsSubst σ := by
   funext v
   change (Expr.var (v.cast _)).subst (inst.toCtorInstance.fieldsSubst σ) = inst.fieldsSubst σ v
-  simp only [Expr.subst, CtorInstance.fieldsSubst, fieldsSubst, toCtorInstance]
+  simp only [Expr.subst_var, CtorInstance.fieldsSubst, fieldsSubst, toCtorInstance]
   have hEq := ((E.get η).block.auxSorts a).ctorArity_eq ca
   have hcore : ∀ {no nr : Nat}
       (ho : (((E.get η).block.auxSorts a).containerSig.ctors

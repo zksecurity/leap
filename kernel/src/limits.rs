@@ -8,11 +8,90 @@ use crate::error::{Diagnostic, Error, KernelException};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) const DEFAULT_NAT_MAX_SIZE: u64 = 128 * 1024 * 1024;
+
+/// Per-process kernel rules supplied by the host before checking begins.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Rules {}
+
+/// Per-process kernel configuration, carried through [`Limits`] into each checking entry point.
+#[derive(Clone, Copy)]
+pub(crate) struct Config {
+    pub(crate) nat_max_size: u64,
+    pub(crate) rules: Rules,
+}
+
+impl Config {
+    pub(crate) const DEFAULT: Self = Config { nat_max_size: DEFAULT_NAT_MAX_SIZE, rules: Rules {} };
+}
+
+/// Lean uses strtoull in base 10, checks the end pointer and ignores errno.
+/// A representable negative magnitude wraps, but either sign of overflow saturates.
+fn parse_nat_max_size(text: &[u8]) -> u64 {
+    let mut i = 0;
+    while i < text.len() && (text[i] == b' ' || (text[i] >= b'\t' && text[i] <= b'\r')) {
+        i += 1;
+    }
+    let negative = i < text.len() && text[i] == b'-';
+    if negative || (i < text.len() && text[i] == b'+') {
+        i += 1;
+    }
+    if i == text.len() {
+        return DEFAULT_NAT_MAX_SIZE;
+    }
+    let mut j = i;
+    while j < text.len() {
+        if text[j] < b'0' || text[j] > b'9' {
+            return DEFAULT_NAT_MAX_SIZE;
+        }
+        j += 1;
+    }
+    let mut value = 0u64;
+    while i < text.len() {
+        let digit = (text[i] - b'0') as u64;
+        if value > (u64::MAX - digit) / 10 {
+            return u64::MAX;
+        }
+        value = value * 10 + digit;
+        i += 1;
+    }
+    if negative && value != 0 {
+        (u64::MAX - value) + 1
+    } else {
+        value
+    }
+}
+
+static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
+
+/// Set the process-wide kernel rules once before checking begins, combining them
+/// with `LEAN_NAT_MAX_SIZE` from the process environment. A repeat call with
+/// identical rules succeeds; a call with different rules is an error.
+pub fn configure(rules: Rules) -> Result<(), &'static str> {
+    let stored = CONFIG.get_or_init(|| {
+        let nat_max_size = match std::env::var_os("LEAN_NAT_MAX_SIZE") {
+            Some(text) => parse_nat_max_size(text.as_encoded_bytes()),
+            None => DEFAULT_NAT_MAX_SIZE,
+        };
+        Config { nat_max_size, rules }
+    });
+    if stored.rules == rules {
+        Ok(())
+    } else {
+        Err("kernel rules are already configured with a different value")
+    }
+}
+
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// The limits of the declarations this thread declares.
-    static DECLARING: Cell<Limits> = const { Cell::new(Limits::none()) };
+    static DECLARING: Cell<Limits> = {
+        // While `Rules` is empty, `configure` initializes from the environment on first access.
+        let _ = configure(Rules {});
+        let config = *CONFIG.get().expect("kernel rules are not configured");
+        Cell::new(Limits { config, ..Limits::none() })
+    };
 }
 
 #[derive(Clone, Copy)]
@@ -26,7 +105,12 @@ pub fn with_limits<T>(heartbeats: u64, max_rec_depth: u32, cancel: &'static Atom
     impl Drop for Restore {
         fn drop(&mut self) { DECLARING.set(self.0) }
     }
-    let limits = Limits { heartbeats: if heartbeats == 0 { u64::MAX } else { heartbeats }, max_rec_depth, cancel: CancelToken(cancel) };
+    let limits = Limits {
+        heartbeats: if heartbeats == 0 { u64::MAX } else { heartbeats },
+        max_rec_depth,
+        cancel: CancelToken(cancel),
+        config: DECLARING.get().config,
+    };
     let _restore = Restore(DECLARING.replace(limits));
     f()
 }
@@ -52,13 +136,14 @@ impl CancelToken {
 pub(crate) struct Limits {
     heartbeats: u64,
     max_rec_depth: u32,
+    pub(crate) config: Config,
     cancel: CancelToken,
 }
 
 impl Limits {
     /// No limit and no cancellation.
     pub(crate) const fn none() -> Self {
-        Limits { heartbeats: u64::MAX, max_rec_depth: 0, cancel: CancelToken::never() }
+        Limits { heartbeats: u64::MAX, max_rec_depth: 0, config: Config::DEFAULT, cancel: CancelToken::never() }
     }
 
     /// Those of the declarations this thread declares now.
@@ -70,11 +155,6 @@ impl Limits {
         self.max_rec_depth
     }
 
-    /// None left, for tests of a check that reaches its limit.
-    #[cfg(test)]
-    pub(crate) const fn spent() -> Self {
-        Limits { heartbeats: 0, max_rec_depth: 0, cancel: CancelToken::never() }
-    }
 }
 
 /// What is left of a check's limits: the heartbeats left, its cancellation flag, and the limit it reached.
@@ -98,6 +178,11 @@ impl Budget {
     /// Spend what is left: every later heartbeat fails.
     pub(crate) fn stop(&mut self) {
         self.left = 0;
+    }
+
+    /// Whether this budget enforces a finite heartbeat limit.
+    pub(crate) fn is_limited(&self) -> bool {
+        self.left != u64::MAX
     }
 
     /// Whether every heartbeat fails from now on: the budget is spent, stopped or cancelled.
@@ -153,113 +238,4 @@ fn exceeded(limit: Exceeded) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature};
-    use crate::env::Hints;
-    use crate::term::Node;
-
-    /// A cancellation flag no test sets.
-    static UNSET: AtomicBool = AtomicBool::new(false);
-
-    /// `q : P (Nat.succ (Nat.succ Nat.zero)) := p` for `p : P two`, `two := Nat.succ (Nat.succ Nat.zero)`: a check that
-    /// unfolds `two`, within `heartbeats`, cancelled with `cancel` set.
-    fn declare_unfolding(heartbeats: u64, cancel: &'static AtomicBool) -> Result<(), crate::error::Error> {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
-        let one = input.t.succ(0);
-        let ty = input.t.node(Node::Sort(one));
-        let [nat, zero, succ, two, pn, p, q] = ["Nat", "Nat.zero", "Nat.succ", "two", "P", "p", "q"].map(|n| input.env.name(n));
-        let nt = input.t.constant(nat, &[]);
-        let st = input.t.node(Node::Pi(nt, nt));
-        let signature = |name, ty| Signature { name, params: vec![], ty };
-        input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
-            signature: signature(nat, ty), indices: 0, unsafe_: false,
-            constructors: vec![Constructor { signature: signature(zero, nt), fields: 0, unsafe_: false },
-                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }],
-        }] })).unwrap();
-        let (z, s) = (input.t.constant(zero, &[]), input.t.constant(succ, &[]));
-        let literal = input.t.app(s, z);
-        let literal = input.t.app(s, literal);
-        input.declare(Declaration::Definition { signature: signature(two, nt), value: literal, hints: Hints::Regular(1), safety: Safety::Safe }).unwrap();
-        let family = input.t.node(Node::Pi(nt, ty));
-        input.declare(Declaration::Axiom { signature: signature(pn, family), unsafe_: false }).unwrap();
-        let (pf, tf) = (input.t.constant(pn, &[]), input.t.constant(two, &[]));
-        let pt = input.t.app(pf, tf);
-        input.declare(Declaration::Axiom { signature: signature(p, pt), unsafe_: false }).unwrap();
-        let qt = input.t.app(pf, literal);
-        let value = input.t.constant(p, &[]);
-        input.flush().unwrap();
-        with_limits(heartbeats, 0, cancel, || input.declare(Declaration::Definition {
-            signature: signature(q, qt), value, hints: Hints::Abbrev, safety: Safety::Safe,
-        }))?;
-        input.flush()
-    }
-
-    /// The limit decides a check's verdict even when the check continues past the failed heartbeat.
-    #[test]
-    fn a_reached_limit_overrides_the_verdict() {
-        let mut budget = Budget::from(Limits::spent());
-        assert!(budget.beat().is_err());
-        let ignored = budget.finish(Ok(()));
-        assert!(matches!(ignored.unwrap_err().exception(), KernelException::DeterministicTimeout));
-        let mut budget = Budget::from(Limits::none());
-        let r = budget.beat();
-        assert!(budget.finish(r).is_ok());
-    }
-
-    #[test]
-    fn a_check_stops_at_its_limits() {
-        static CANCELLED: AtomicBool = AtomicBool::new(true);
-        assert!(declare_unfolding(0, &UNSET).is_ok());
-        assert!(declare_unfolding(1000, &UNSET).is_ok());
-        let timeout = declare_unfolding(1, &UNSET).unwrap_err();
-        assert!(matches!(timeout.exception(), KernelException::DeterministicTimeout), "{timeout:?}");
-        let interrupted = declare_unfolding(0, &CANCELLED).unwrap_err();
-        assert!(matches!(interrupted.exception(), KernelException::Interrupted), "{interrupted:?}");
-    }
-
-    /// A declaration check uses the recursion limit captured when it was submitted, including
-    /// when the check runs on a different thread from the declaration call.
-    fn declare_deep_value(max_rec_depth: u32, wide_spine: bool) -> Result<(), crate::error::Error> {
-        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
-        let one = input.t.succ(0);
-        let ty = input.t.node(Node::Sort(one));
-        let [nat, zero, succ, f, result] = ["Nat", "Nat.zero", "Nat.succ", "f", "result"].map(|n| input.env.name(n));
-        let nt = input.t.constant(nat, &[]);
-        let st = input.t.node(Node::Pi(nt, nt));
-        let signature = |name, ty| Signature { name, params: vec![], ty };
-        input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
-            signature: signature(nat, ty), indices: 0, unsafe_: false,
-            constructors: vec![Constructor { signature: signature(zero, nt), fields: 0, unsafe_: false },
-                Constructor { signature: signature(succ, st), fields: 1, unsafe_: false }],
-        }] }))?;
-        let z = input.t.constant(zero, &[]);
-        let value = if wide_spine {
-            let mut ft = nt;
-            for _ in 0..32 { ft = input.t.node(Node::Pi(nt, ft)); }
-            input.declare(Declaration::Axiom { signature: signature(f, ft), unsafe_: false })?;
-            let mut value = input.t.constant(f, &[]);
-            for _ in 0..32 { value = input.t.app(value, z); }
-            value
-        } else {
-            let s = input.t.constant(succ, &[]);
-            let mut value = z;
-            for _ in 0..32 { value = input.t.app(s, value); }
-            value
-        };
-        input.flush()?;
-        with_limits(0, max_rec_depth, &UNSET, || input.declare(Declaration::Definition {
-            signature: signature(result, nt), value, hints: Hints::Opaque, safety: Safety::Safe,
-        }))?;
-        input.flush()
-    }
-
-    #[test]
-    fn recursion_limit_bounds_nested_arguments_and_application_spines() {
-        for wide_spine in [false, true] {
-            assert!(declare_deep_value(0, wide_spine).is_ok());
-            let error = declare_deep_value(1, wide_spine).unwrap_err();
-            assert!(matches!(error.exception(), KernelException::DeepRecursion), "{error:?}");
-        }
-    }
-}
+include!("../tests/unit/limits.rs");

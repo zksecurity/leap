@@ -99,6 +99,17 @@ theorem strToUTF8_of_bytes {s : Str} {str : String} (h : bv s = sbv str) : strTo
   rw [hb, String.fromUTF8?]
   simp [str.isValidUTF8]
 
+theorem rec_ascii : ∀ c ∈ "rec".toList, c.toNat < 128 := by
+  intro c hc
+  have h : ("rec".toList.all fun c => decide (c.toNat < 128)) = true := by decide
+  simp only [List.all_eq_true, decide_eq_true_eq] at h
+  exact h c hc
+
+theorem rec_utf8 : strToUTF8? (toStr "rec") = some "rec" := by
+  apply strToUTF8_of_bytes
+  unfold bv
+  rw [toStr_ascii (s := "rec") (lit_fits _ (by decide)) rec_ascii, sbv_ascii rec_ascii]
+
 /-! ### The escape scan -/
 
 /-- A scan that finds nothing has seen no dot from its start on. -/
@@ -254,7 +265,7 @@ theorem str_display_root_plain {names : verified_arena.Arena (alloc.sync.Arc Str
 /-- Under a nonroot prefix the display text of a component that needs no escape is the prefix's text, a dot and
 the component. -/
 theorem str_display_bytes {names : verified_arena.Arena (alloc.sync.Arc Str)} {pre : U32}
-    {part d : alloc.sync.Arc Str} {buf buf' : String} (hwf : ArenaWF names) (hpre : pre ≠ 0#u32)
+    {part d : alloc.sync.Arc Str} {buf buf' : String} (hpre : pre ≠ 0#u32)
     (hesc : env.needs_escape part = Result.ok false)
     (h : env.format_str_display names pre part buf = Result.ok (d, buf')) :
     ∃ p, arenaCell names pre.val = some p ∧ bv d = bv p ++ 46 :: bv part := by
@@ -370,7 +381,7 @@ theorem push_big_decimal_prefix {text out : String} {n : num_bigint.biguint.BigU
 
 /-- A numeral's display text is its prefix's text and a dot, or nothing at the root, followed by a number sign. -/
 theorem num_display_bytes {names : verified_arena.Arena (alloc.sync.Arc Str)} {pre : U32}
-    {i : num_bigint.biguint.BigUint} {d : alloc.sync.Arc Str} {buf buf' : String} (hwf : ArenaWF names)
+    {i : num_bigint.biguint.BigUint} {d : alloc.sync.Arc Str} {buf buf' : String}
     (h : env.format_num_display names pre i buf = Result.ok (d, buf')) :
     ∃ D, (pre = 0#u32 → bv d = 35 :: D) ∧
       (pre ≠ 0#u32 → ∃ p, arenaCell names pre.val = some p ∧ bv d = bv p ++ 46 :: 35 :: D) := by
@@ -672,7 +683,7 @@ theorem denotes_display {ev : env.Environment} (hnt : NameTablesOK ev) {n : U32}
     · have hma : m ≠ .anonymous := fun hm => by
         subst hm
         exact hp0 (UScalar.eq_of_val_eq (by simpa using denotes_anonymous hnt hpd))
-      obtain ⟨pp, hpp, hb⟩ := str_display_bytes hnt.1 hp0 he hd'
+      obtain ⟨pp, hpp, hb⟩ := str_display_bytes hp0 he hd'
       obtain ⟨q', hq', hbq'⟩ := ih hpm hma
       rw [hpp] at hq'
       cases Option.some.inj hq'
@@ -710,7 +721,7 @@ theorem display_denotes {ev : env.Environment} (hnt : NameTablesOK ev) :
       simp only [keyDisplay] at hkd
       obtain ⟨⟨d', buf⟩, hd', hkd⟩ := bind_eq_ok hkd
       cases Option.some.inj (Result.ok_injective hkd)
-      obtain ⟨D, atRoot, aboveRoot⟩ := num_display_bytes hnt.1 hd'
+      obtain ⟨D, atRoot, aboveRoot⟩ := num_display_bytes hd'
       by_cases hp0 : p' = 0#u32
       · exact absurd (show (joinBytes (.str p c)).head? = some 35 by rw [← hb, atRoot hp0]; rfl) hh1
       · obtain ⟨pp, _, hbd⟩ := aboveRoot hp0
@@ -736,14 +747,14 @@ theorem display_denotes {ev : env.Environment} (hnt : NameTablesOK ev) :
           · subst hp0
             rw [str_display_root_plain he hd'] at hb
             refine .str hk (strToUTF8_of_bytes (hb.trans (cb_eq_sbv hc).symm)) (.root hnt.2.2.2.1)
-          · obtain ⟨pp, _, hbd⟩ := str_display_bytes hnt.1 hp0 he hd'
+          · obtain ⟨pp, _, hbd⟩ := str_display_bytes hp0 he hd'
             exact absurd (hb ▸ hbd ▸ List.mem_append_right _ List.mem_cons_self) (cb_ne_dot hc)
         · rw [joinBytes_str hpa] at hb
           by_cases hp0 : p' = 0#u32
           · subst hp0
             rw [str_display_root_plain he hd'] at hb
             exact absurd (hb ▸ List.mem_append_right _ List.mem_cons_self) hsdot
-          · obtain ⟨pp, hpp', hbd⟩ := str_display_bytes hnt.1 hp0 he hd'
+          · obtain ⟨pp, hpp', hbd⟩ := str_display_bytes hp0 he hd'
             obtain ⟨hX, hA⟩ := split_last_dot _ _ _ _ hsdot (cb_ne_dot hc) (hbd.symm.trans hb)
             exact .str hk (strToUTF8_of_bytes (hA.trans (cb_eq_sbv hc).symm))
               (display_denotes hnt hpp hpa hpp' hX)

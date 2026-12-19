@@ -111,7 +111,7 @@ theorem ViewsIdle.rollback {inp : parse.Input} {k : Nat} {t : term.Terms} {ev : 
   obtain ⟨om, hom, hb⟩ := bind_eq_ok hb
   obtain ⟨m3, hm3, hb⟩ := bind_eq_ok hb
   obtain ⟨m4, hm4, hb⟩ := bind_eq_ok hb
-  obtain ⟨_, _, hb⟩ := bind_eq_ok hb
+  obtain ⟨closures, hclosures, hb⟩ := bind_eq_ok hb
   obtain ⟨_, _, hb⟩ := bind_eq_ok hb
   obtain ⟨_, _, hb⟩ := bind_eq_ok hb
   obtain ⟨_, _, hb⟩ := bind_eq_ok hb
@@ -152,5 +152,6 @@ theorem ViewsIdle.rollback {inp : parse.Input} {k : Nat} {t : term.Terms} {ev : 
     exact ⟨h.root, rfl, ⟨hmdE.len, hmdE.get⟩, ⟨mintedEmpty.len, mintedEmpty.get⟩, h.copies.rollback hm3, h.copyOf.rollback hm4,
       by rw [hob]; exact h.ownerBase, by rw [hol]; exact h.ownerEntries, holen,
       owner_idle_len (by rw [hob]; exact h.ownerBase) (by rw [hol]; exact h.ownerEntries),
-      owner_idle_get (by rw [hob]; exact h.ownerBase) (by rw [hol]; exact h.ownerEntries), hpd, hundo⟩
+      owner_idle_get (by rw [hob]; exact h.ownerBase) (by rw [hol]; exact h.ownerEntries), hpd, hundo,
+      base_truncate_unpacked hclosures h.closuresUnpacked.1 h.closuresUnpacked.2⟩
 end Layered.Session

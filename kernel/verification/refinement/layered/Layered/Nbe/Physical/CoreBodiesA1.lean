@@ -10,7 +10,6 @@ Invokes `core_component_body` once for each Batch A1 component:
 - `eval_app` + `eval_app_loop0..5` + inner loops (`loop5_loop{0..3}`).
 -/
 
-set_option maxRecDepth 20000
 
 core_component_body Proof.Core.Kernel.nbe.reduction.Engine.scoped_eval
 core_component_body Proof.Core.Kernel.nbe.reduction.Engine.scoped_eval.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once
@@ -30,6 +29,6 @@ core_component_body Proof.Core.eval_app_loop5_loop0
 core_component_body Proof.Core.eval_app_loop5_loop1
 core_component_body Proof.Core.eval_app_loop5_loop2
 core_component_body Proof.Core.eval_app_loop5_loop3
-core_component_body Proof.Core.eval_app_loop0
 core_component_body Proof.Core.eval_app_loop1
+core_component_body Proof.Core.eval_app_loop0
 core_component_body Proof.Core.eval_app_loop2

@@ -9,7 +9,6 @@ comprising the physical-gate functions (`eval_leaf`, `eval_memo` + 2 closures,
 `whnf_walk_loop0` + `scoped_whnf`).
 -/
 
-set_option maxRecDepth 20000
 
 core_component_body Proof.Core.eval_leaf
 core_component_body Proof.Core.eval_memo

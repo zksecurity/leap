@@ -37,7 +37,7 @@ private meta def componentOrders (n : Nat) (inst : Expr) : MetaM (Array Expr) :=
 /-- Expose a generated block with no fixed parameters as `N.Functions`, `N.body` and `N.functions`. Each function has a projection, an `eq_functions` theorem identifying its actual generated definition, and an `admissible` theorem lifting its contract to the whole block. `N.induct` proves any admissible simultaneous specification by one fixed-point induction; separate body lemmas may assume the whole specification. -/
 elab "fixpoint_block " harness:ident " for " fn:ident " relative_to " owner:ident : command => liftTermElabM do
   let fnName ← realizeGlobalConstNoOverloadWithInfo fn
-  let some info := PartialFixpoint.eqnInfoExt.find? (← getEnv) fnName
+  let some info ← Leap.Refinement.Fixpoint.fixInfo? (← getEnv) fnName
     | throwError "{fnName} is not a partial fixed point"
   let ci ← getConstInfo info.declNameNonRec
   let value := ci.value!

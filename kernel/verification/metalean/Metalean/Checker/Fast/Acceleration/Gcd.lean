@@ -132,6 +132,28 @@ variable {F C} {pos mod beq : Nat} {G : FExpr} (h : Spec F C pos mod G)
   (hE : EnvWF E) (hn : NatSpec F C.Nat_) (hd : Decide.DecEqNat F C)
   (hmod : NatOpSpec F C.Nat_ mod Nat.mod)
 
+include h hfix hF hE hn hmod in
+private theorem Spec.bodyEval_ne_zero {a b : Nat} (ha₀ : a ≠ 0) {R p : FExpr}
+    (hr : FEq E R R (recTy C (pair C (.natLit C.Nat_ a) (.natLit C.Nat_ b))))
+    (hp : FEq E p p (FExpr.Not C (FExpr.Eq C (nat C.Nat_) (.natLit C.Nat_ a) (.natLit C.Nat_ 0))))
+    (hrec : ∀ ⦃y r : FExpr⦄ {a' b' : Nat}, a' < a →
+      FEq E y (pair C (.natLit C.Nat_ a') (.natLit C.Nat_ b')) (sig C) →
+      FEq E r r (lt C (μ C y) (μ C (pair C (.natLit C.Nat_ a) (.natLit C.Nat_ b)))) →
+      FEq E (.appList R [y, r]) (.natLit C.Nat_ (Nat.gcd a' b')) (nat C.Nat_)) :
+    FEq E (.app (onFalse C mod (fun _ => .natLit C.Nat_ a) (fun _ => .natLit C.Nat_ b) (fun _ => R)) p)
+      (.natLit C.Nat_ (Nat.gcd a b)) (nat C.Nat_) := by
+  have ha := FEq.natLit hF hn a
+  have hb := FEq.natLit hF hn b
+  schema_have c₃ := h.onFalseBeta Gcd.onFalseBeta #[.natLit C.Nat_ a, .natLit C.Nat_ b, R, p]
+    #[.natLit C.Nat_ a, .natLit C.Nat_ b, R, p] using ha, hb, hr, hp
+  schema_have hy := hfix.pairCongr NatFix.pairCongr
+    #[op₂ mod (.natLit C.Nat_ b) (.natLit C.Nat_ a), .natLit C.Nat_ a] #[.natLit C.Nat_ (b % a), .natLit C.Nat_ a]
+    using FEq.natOp hF hE hn hmod b a, ha
+  schema_have hq := h.recLemmaType Gcd.recLemmaType #[.natLit C.Nat_ a, .natLit C.Nat_ b, p]
+    #[.natLit C.Nat_ a, .natLit C.Nat_ b, p] using ha, hb, hp
+  rw [Nat.gcd_rec]
+  exact c₃.trans (hrec (Nat.mod_lt b (Nat.pos_of_ne_zero ha₀)) hy hq)
+
 include h hfix hF hE hn hd hmod in
 theorem Spec.bodyEval : NatFix.BodyEval C E (bodyLam C mod) Nat.gcd := by
   intro a b R hr hrec
@@ -157,15 +179,7 @@ theorem Spec.bodyEval : NatFix.BodyEval C E (bodyLam C mod) Nat.gcd := by
     rw [Nat.gcd_zero_left]
     exact c₁.trans (c₂.trans c₃)
   · rw [beq_eq_false_iff_ne.mpr ha₀, Bool.cond_false] at hp c₂
-    schema_have c₃ := h.onFalseBeta Gcd.onFalseBeta #[.natLit C.Nat_ a, .natLit C.Nat_ b, R, p]
-      #[.natLit C.Nat_ a, .natLit C.Nat_ b, R, p] using ha, hb, hr, hp
-    schema_have hy := hfix.pairCongr NatFix.pairCongr
-      #[op₂ mod (.natLit C.Nat_ b) (.natLit C.Nat_ a), .natLit C.Nat_ a] #[.natLit C.Nat_ (b % a), .natLit C.Nat_ a]
-      using FEq.natOp hF hE hn hmod b a, ha
-    schema_have hq := h.recLemmaType Gcd.recLemmaType #[.natLit C.Nat_ a, .natLit C.Nat_ b, p]
-      #[.natLit C.Nat_ a, .natLit C.Nat_ b, p] using ha, hb, hp
-    rw [Nat.gcd_rec]
-    exact c₁.trans (c₂.trans (c₃.trans (hrec (Nat.mod_lt b (Nat.pos_of_ne_zero ha₀)) hy hq)))
+    exact c₁.trans (c₂.trans (h.bodyEval_ne_zero hfix hF hE hn hmod ha₀ hr hp hrec))
 
 end
 

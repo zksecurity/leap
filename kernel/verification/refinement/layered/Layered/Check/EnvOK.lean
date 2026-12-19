@@ -44,11 +44,6 @@ private theorem slice_get_val {α : Type} {s : Slice α} {i : Usize} {o : Option
   unfold core.slice.index.Usize.get at h
   exact (Result.ok_injective h).symm
 
-private theorem err_ne_ok {α : Type} {x : Result α} {d : env.Decl}
-    (h : (do let e ← x; Result.ok (core.result.Result.Err (T := env.Decl) e)) = Result.ok (.Ok d)) : False := by
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  cases Result.ok_injective h
-
 theorem env_get_opt_rows (h : EnvRows ev rows) (n : U32) :
     env.Environment.get_opt ev n = Result.ok (rows n) := by
   have hm := h.map n
@@ -216,80 +211,124 @@ theorem strOfString_stringOfStr {x : Str} {text : String} (h : StdModel.stringOf
     · cases htx
   · simp at h
 
-/-- `View::class` on a view of an environment reads the class of the row. -/
-theorem view_class_rows_env (h : EnvRows ev rows) {vw : nbe.View} {n : U32} {c : nbe.Class}
-    (hvw : vw.env = ev) (hc : nbe.View.class vw n = Result.ok c) :
-    c = classOf ((rows n).map declInfo) := by
-  sorry
+private theorem quot_lift_fits : "lift".toByteArray.size ≤ U32.max := by
+  rw [String.size_toByteArray, show "lift" = (((("".push 'l').push 'i').push 'f').push 't') from rfl]
+  simp only [String.utf8ByteSize_push, String.utf8ByteSize_empty, U32.max, U32.numBits, UScalarTy.numBits]
+  have := Char.utf8Size_le_four 'l'
+  have := Char.utf8Size_le_four 'i'
+  have := Char.utf8Size_le_four 'f'
+  have := Char.utf8Size_le_four 't'
+  omega
 
-/-- `View::class` reads the class of the row. -/
-theorem view_class_rows (h : EnvRows en.env rows) {vw : nbe.View} {n : U32} {c : nbe.Class}
-    (hvw : nbe.Engine.view en = Result.ok vw) (hc : nbe.View.class vw n = Result.ok c) :
-    c = classOf ((rows n).map declInfo) :=
-  view_class_rows_env h (by rw [view_eq hvw]; rfl) hc
+private theorem quot_ind_fits : "ind".toByteArray.size ≤ U32.max := by
+  rw [String.size_toByteArray, show "ind" = ((("".push 'i').push 'n').push 'd') from rfl]
+  simp only [String.utf8ByteSize_push, String.utf8ByteSize_empty, U32.max, U32.numBits, UScalarTy.numBits]
+  have := Char.utf8Size_le_four 'i'
+  have := Char.utf8Size_le_four 'n'
+  have := Char.utf8Size_le_four 'd'
+  omega
 
-private theorem str_eq_val {a b : Str} :
-    Str.Insts.CoreCmpPartialEqStr.eq a b = Result.ok (decide (a = b)) := by
-  unfold Str.Insts.CoreCmpPartialEqStr.eq; rfl
+private theorem quot_ctor_fits : "ctor".toByteArray.size ≤ U32.max := by
+  rw [String.size_toByteArray, show "ctor" = (((("".push 'c').push 't').push 'o').push 'r') from rfl]
+  simp only [String.utf8ByteSize_push, String.utf8ByteSize_empty, U32.max, U32.numBits, UScalarTy.numBits]
+  have := Char.utf8Size_le_four 'c'
+  have := Char.utf8Size_le_four 't'
+  have := Char.utf8Size_le_four 'o'
+  have := Char.utf8Size_le_four 'r'
+  omega
 
-private theorem kind_class_total (k : env.Kind)
-    (hq : ∀ q, k = .Quot q → ∃ x, StdModel.strOfString q = Result.ok x) :
-    ∃ c, (match k with
-      | env.Kind.Definition _ _ => Result.ok nbe.Class.Definition
-      | env.Kind.Inductive _ _ _ _ _ _ _ _ _ => Result.ok nbe.Class.Inductive
-      | env.Kind.Constructor _ _ _ => Result.ok nbe.Class.Constructor
-      | env.Kind.Recursor _ _ _ _ _ _ _ => Result.ok nbe.Class.Recursor
-      | env.Kind.Quot kind => do
-        let s ← alloc.string.String.as_str kind
-        let b ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "lift")
-        if b then Result.ok nbe.Class.QuotLift
-        else
-          let b1 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ind")
-          if b1 then Result.ok nbe.Class.QuotInd
-          else
-            let b2 ← Str.Insts.CoreCmpPartialEqStr.eq s (toStr "ctor")
-            if b2 then Result.ok nbe.Class.QuotMk else Result.ok nbe.Class.Opaque
-      | _ => Result.ok nbe.Class.Opaque : Result nbe.Class) = Result.ok c := by
-  cases k with
-  | Quot q =>
-    obtain ⟨x, hx⟩ := hq q rfl
-    simp only [alloc.string.String.as_str, hx, bind_ok, str_eq_val]
-    split
-    · exact ⟨_, rfl⟩
-    · split
-      · exact ⟨_, rfl⟩
-      · split <;> exact ⟨_, rfl⟩
-  | _ => exact ⟨_, rfl⟩
-
-/-- `View::class` answers on every name of an environment with the invariant. -/
-theorem view_class_total {t : term.Terms} {ctx : synthetic.Context} (h : EnvOK t ev ctx rows) {vw : nbe.View}
-    (hvw : vw.env = ev) (n : U32) : ∃ c, nbe.View.class vw n = Result.ok c := by
-  have lookup := h.table.map n
+/-- A view reads the row class when its metadata comes from the environment, or when it reads
+the declaration map directly. -/
+theorem view_class_with_rows {ev : env.Environment} {rows : U32 → Option env.Decl} {vw : nbe.View}
+    (table : EnvRows ev rows) (n : U32)
+    (quotients : ∀ d q, rows n = some d → d.kind = .Quot q → ∃ x, StdModel.strOfString q = .ok x)
+    (envEq : vw.env = ev)
+    (metadata : vw.decl_meta.val = [] ∨ ∃ c v, ev.checking_cache = some c ∧
+      c.decl_meta = some v ∧ vw.decl_meta.val = v.val) :
+    nbe.View.class vw n = .ok (classOf ((rows n).map declInfo)) := by
+  have lookup := table.map n
   unfold lookupDeclInMap at lookup
   unfold nbe.View.class
   simp only [core.slice.Slice.is_empty, Slice.length, List.length_eq_zero_iff, bind_ok, decide_eq_true_eq]
   by_cases empty : vw.decl_meta.val = []
-  · simp only [empty, ↓reduceIte, env.Environment.impl.decls, hvw, bind_ok, alloc.sync.Arc.deref, lookup]
+  · simp only [empty, ↓reduceIte, env.Environment.impl.decls, envEq, bind_ok, alloc.sync.Arc.deref, lookup]
     cases row : rows n with
-    | none =>
-      simp only [core.option.Option.map, bind_ok]
-      exact ⟨.Opaque, rfl⟩
+    | none => simp [core.option.Option.map, classOf]
     | some d =>
       simp only [core.option.Option.map,
         nbe.View.class.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2ArcDeclShared3Kind.call_once,
-        alloc.sync.Arc.deref, lift, bind_ok]
-      simp only [bind_ok, bind_tc_ok]
-      exact kind_class_total d.kind (fun q hkind => h.quotKind n d q row hkind)
-  · simp only [empty, ↓reduceIte, lift, bind_ok,
-      core.slice.Slice.get, core.slice.index.Usize.get]
-    cases read : vw.decl_meta.val[(UScalar.cast .Usize n).val]? with
+        alloc.sync.Arc.deref, lift, bind_ok, bind_tc_ok]
+      cases tag : d.kind with
+      | Quot q =>
+        obtain ⟨text, rendered⟩ := quotients d q row tag
+        have strEq : ∀ a b : Str, Str.Insts.CoreCmpPartialEqStr.eq a b = .ok (decide (a = b)) := by
+          intro a b
+          unfold Str.Insts.CoreCmpPartialEqStr.eq
+          rfl
+        simp only [alloc.string.String.as_str, rendered, bind_ok, strEq, decide_eq_true_eq,
+          Option.map_some, classOf, declInfo, tag,
+          strOfString_eq_toStr (b := "lift") rendered quot_lift_fits,
+          strOfString_eq_toStr (b := "ind") rendered quot_ind_fits,
+          strOfString_eq_toStr (b := "ctor") rendered quot_ctor_fits]
+        by_cases onLift : q = "lift" <;> by_cases onInd : q = "ind" <;>
+          by_cases onCtor : q = "ctor" <;> simp [onLift, onInd, onCtor]
+      | _ => simp [classOf, declInfo, tag]
+  · have ⟨cache, ms, cached, data, exactSlice⟩ := metadata.resolve_left empty
+    have notEmpty : ms.val ≠ [] := by simpa only [exactSlice] using empty
+    simp only [notEmpty, ↓reduceIte, lift, bind_ok,
+      core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, exactSlice, U32.cast_Usize_val_eq]
+    cases read : ms.val[n.val]? with
     | none =>
-      simp only [core.option.Option.map_or, bind_ok]
-      exact ⟨.Opaque, rfl⟩
+      rw [table.metaAbsent cache ms cached data n read]
+      simp [core.option.Option.map_or, classOf]
+      rfl
     | some m =>
+      have classEq := table.metaClass cache ms cached data n m read
       simp only [core.option.Option.map_or,
         nbe.View.class.closure.Insts.CoreOpsFunctionFnOnceTupleShared2DeclMetaU8.call_once, bind_ok]
-      split <;> exact ⟨_, rfl⟩
+      rw [← classEq]
+      unfold codeClass
+      generalize m.class = tag
+      split <;> split <;> first | rfl | contradiction
+
+/-- A view with empty metadata reads the class directly from the declaration map. -/
+theorem view_class_rows_env (h : EnvRows ev rows) {vw : nbe.View} {n : U32} {c : nbe.Class}
+    (hvw : vw.env = ev) (empty : vw.decl_meta.val = [])
+    (hc : nbe.View.class vw n = .ok c) :
+    c = classOf ((rows n).map declInfo) := by
+  have quotients : ∀ d q, rows n = some d → d.kind = .Quot q → ∃ x, StdModel.strOfString q = .ok x := by
+    intro d q row tag
+    have lookup := h.map n
+    unfold lookupDeclInMap at lookup
+    unfold nbe.View.class at hc
+    simp only [core.slice.Slice.is_empty, Slice.length, empty, List.length_nil, decide_true, ↓reduceIte,
+      env.Environment.impl.decls, hvw, bind_ok, alloc.sync.Arc.deref, lookup, row, core.option.Option.map,
+      nbe.View.class.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2ArcDeclShared3Kind.call_once,
+      lift, bind_tc_ok, tag, alloc.string.String.as_str] at hc
+    obtain ⟨text, rendered, _⟩ := bind_eq_ok hc
+    exact ⟨text, rendered⟩
+  exact Result.ok_injective (hc.symm.trans (view_class_with_rows h n quotients hvw (.inl empty)))
+
+/-- The engine's declaration metadata gives the same class and nonrecursive-structure answers as
+reading the environment's declaration map directly. -/
+structure DeclMetaAgrees (dm : Slice env.DeclMeta) (ev : env.Environment) : Prop where
+  classEq : DeclMetaClassAgrees dm ev
+  nonrecEq : ∀ vw₁ vw₂ n, vw₁.env = ev → vw₁.decl_meta = dm →
+    vw₂.env = ev → vw₂.decl_meta.val = [] →
+    nbe.View.nonrec_structure vw₁ n = nbe.View.nonrec_structure vw₂ n
+
+/-- An engine's view reads the class of the row. -/
+theorem view_class_rows (h : EnvRows en.env rows)
+    (agreement : DeclMetaAgrees en.decl_meta en.env) {vw : nbe.View} {n : U32} {c : nbe.Class}
+    (hvw : nbe.Engine.view en = .ok vw) (hc : nbe.View.class vw n = .ok c) :
+    c = classOf ((rows n).map declInfo) := by
+  rw [view_eq hvw] at hc
+  let direct := { engineView en with decl_meta := alloc.vec.Vec.deref (alloc.vec.Vec.new _) }
+  rw [agreement.classEq (engineView en) direct n rfl rfl rfl rfl] at hc
+  exact view_class_rows_env h rfl rfl hc
+
+
+
 
 private theorem containsDeclExact {ev : env.Environment} (h : EnvRows ev rows) (n : U32) :
     env.Environment.contains_decl ev n = Result.ok (rows n).isSome := by
@@ -377,7 +416,7 @@ private theorem contains_decl_agrees_rows {ev : env.Environment} {rows : U32 →
         all_goals have good := table.metaPresent c slots hc hm n item hit
                   simp [b, existsRow] at good
 
-private theorem class_emptyMeta_agrees {ev ev' : env.Environment} {rows rows' : U32 → Option env.Decl}
+theorem class_emptyMeta_agrees {ev ev' : env.Environment} {rows rows' : U32 → Option env.Decl}
     {vw vw' : nbe.View} {n : U32}
     (table : EnvRows ev rows) (table' : EnvRows ev' rows') (atEv : vw.env = ev) (atEv' : vw'.env = ev')
     (empty : vw.decl_meta.val = List.nil) (empty' : vw'.decl_meta.val = List.nil) (same : rows n = rows' n) :
@@ -408,26 +447,93 @@ theorem HeadsTableOK.env_grow {s : nbe.Store} {ev ev' : env.Environment} {t t' :
   · rw [contains_decl_agrees_rows hE'.table, hd']
     rfl
 
-/-- `View::nonrec_structure` answers for the row. -/
-theorem view_nonrec_rows (h : EnvRows en.env rows) {vw : nbe.View} {n : U32}
-    (hvw : nbe.Engine.view en = Result.ok vw) (hc : nbe.View.nonrec_structure vw n = Result.ok true) :
+open scoped Classical in
+/-- A view reads the nonrecursive-structure flag of the row when its metadata comes from the
+environment, or when it reads the declaration map directly. -/
+theorem view_nonrec_with_rows {vw : nbe.View} (table : EnvRows ev rows)
+    (envEq : vw.env = ev)
+    (metadata : vw.decl_meta.val = [] ∨ ∃ c v, ev.checking_cache = some c ∧
+      c.decl_meta = some v ∧ vw.decl_meta.val = v.val)
+    (n : U32) :
+    nbe.View.nonrec_structure vw n = .ok (decide (NonrecRow (rows n))) := by
+  have lookup := table.map n
+  unfold lookupDeclInMap at lookup
+  unfold nbe.View.nonrec_structure
+  simp only [core.slice.Slice.is_empty, Slice.length, List.length_eq_zero_iff, bind_ok, decide_eq_true_eq]
+  by_cases empty : vw.decl_meta.val = []
+  · simp only [empty, ↓reduceIte, env.Environment.impl.decls, envEq, bind_ok, alloc.sync.Arc.deref, lookup]
+    cases row : rows n with
+    | none =>
+      simp only [core.option.Option.map, bind_ok, NonrecRow, Result.ok.injEq]
+      exact (decide_eq_false_iff_not.mpr id).symm
+    | some d =>
+      simp only [core.option.Option.map,
+        nbe.View.nonrec_structure.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared2ArcDeclShared3Kind.call_once,
+        alloc.sync.Arc.deref, lift, bind_ok, bind_tc_ok]
+      cases tag : d.kind with
+      | Inductive np ni ctors rec refl nst all res idx =>
+        have length : (alloc.vec.Vec.len ctors).val = ctors.val.length := by simp [alloc.vec.Vec.len]
+        have zero : ni.val = 0 ↔ ni = 0#usize :=
+          ⟨fun h => UScalar.eq_of_val_eq h, fun h => h ▸ rfl⟩
+        have one : alloc.vec.Vec.len ctors = 1#usize ↔ ctors.val.length = 1 := by
+          rw [← length]
+          exact ⟨fun h => h ▸ rfl, fun h => UScalar.eq_of_val_eq h⟩
+        by_cases noIndices : ni.val = 0
+        · simp only [noIndices]
+          cases rec
+          · simp [NonrecRow, tag, zero.mp noIndices, one]
+            by_cases single : ctors.val.length = 1
+            · rw [ite_eq_left single, decide_eq_true single]
+            · rw [ite_eq_right single, decide_eq_false_iff_not.mpr single]
+          · simp [NonrecRow, tag]
+        · cases indices : ni.val with
+          | zero => exact (noIndices indices).elim
+          | succ m =>
+            have notZero : ni ≠ 0#usize := fun h => noIndices (zero.mpr h)
+            simp [indices, NonrecRow, tag, notZero]
+      | _ => simp [NonrecRow, tag]
+  · have ⟨cache, ms, cached, data, exactSlice⟩ := metadata.resolve_left empty
+    have nonempty : ms.val ≠ [] := by simpa only [exactSlice] using empty
+    simp only [nonempty, ↓reduceIte, lift, bind_ok,
+      core.slice.Slice.get, core.slice.index.Usize.get, Slice.getElem?_Usize_eq, exactSlice, U32.cast_Usize_val_eq]
+    cases read : ms.val[n.val]? with
+    | none =>
+      rw [table.metaAbsent cache ms cached data n read]
+      simp only [core.option.Option.is_some_and, NonrecRow, Result.ok.injEq]
+      exact (decide_eq_false_iff_not.mpr id).symm
+    | some m =>
+      simp only [core.option.Option.is_some_and,
+        nbe.View.nonrec_structure.closure.Insts.CoreOpsFunctionFnOnceTupleShared2DeclMetaBool.call_once,
+        lift, bind_ok]
+      exact congrArg Result.ok (Bool.eq_iff_iff.mpr (by simp [table.metaNonrec cache ms cached data n m read]))
+
+/-- An engine's view can identify a nonrecursive structure only when its row has that shape. -/
+theorem view_nonrec_rows (h : EnvRows en.env rows)
+    (agreement : DeclMetaAgrees en.decl_meta en.env) {vw : nbe.View} {n : U32}
+    (hvw : nbe.Engine.view en = .ok vw) (hc : nbe.View.nonrec_structure vw n = .ok true) :
     NonrecRow (rows n) := by
-  sorry
+  classical
+  rw [view_eq hvw] at hc
+  let direct := { engineView en with decl_meta := alloc.vec.Vec.deref (alloc.vec.Vec.new _) }
+  rw [agreement.nonrecEq (engineView en) direct n rfl rfl rfl rfl,
+    view_nonrec_with_rows h rfl (.inl rfl)] at hc
+  exact of_decide_eq_true (Result.ok_injective hc)
 
 /-! ### `WorldMatches` fields of the environment -/
 
-theorem engineWorld_cls (h : EnvRows en.env rows) :
+theorem engineWorld_cls (h : EnvRows en.env rows) (agreement : DeclMetaAgrees en.decl_meta en.env) :
     ∀ (vw : nbe.View) (n : U32) (c : nbe.Class),
       nbe.Engine.view en = Result.ok vw → nbe.View.class vw n = Result.ok c → c = (engineWorld en).cls n := by
   intro vw n c hvw hc
   rw [World.cls, engineWorld_decl_rows h]
-  exact view_class_rows h hvw hc
+  exact view_class_rows h agreement hvw hc
 
-theorem engineWorld_nonrecStructure (h : EnvRows en.env rows) :
+theorem engineWorld_nonrecStructure (h : EnvRows en.env rows)
+    (agreement : DeclMetaAgrees en.decl_meta en.env) :
     ∀ (vw : nbe.View) (n : U32), nbe.Engine.view en = Result.ok vw →
       nbe.View.nonrec_structure vw n = Result.ok true → NonrecStructure (engineWorld en) n := by
   intro vw n hvw hc
-  have hn := view_nonrec_rows h hvw hc
+  have hn := view_nonrec_rows h agreement hvw hc
   rcases hr : rows n with _ | d
   · rw [hr] at hn; exact hn.elim
   · rw [hr] at hn
@@ -463,7 +569,7 @@ theorem engineWorld_declNoFree (h : EnvOK en.t en.env ctx rows) :
   intro n d hd
   obtain ⟨d', hr, rfl⟩ := engineWorld_decl_some h.table hd
   exact ⟨not_hasFree_of_closed (h.tyClosed n d' hr),
-    fun val hints hk => not_hasFree_of_closed (h.valueClosed n d' val hints hr hk),
+    fun val hints hk => not_hasFree_of_closed (h.valueClosed n d' val hints hr hk).toTermClosed,
     fun np ni nm nmin rules k ind r hk hm =>
       not_hasFree_of_closed (h.rhsClosed n d' np ni nm nmin rules k ind r hr hk hm)⟩
 
@@ -487,7 +593,7 @@ theorem engine_known_rows (h : EnvRows en.env rows) {k : Option U32} {what : Str
     unfold nbe.Engine.impl.known at hkn
     simp only [synthetic.require, hres, bind_ok, core.option.Option.ok_or_else] at hkn
     unwind hkn
-    all_goals cases (Prod.mk.inj (Result.ok_injective hkn)).1
+    cases (Prod.mk.inj (Result.ok_injective hkn)).1
   | some m =>
     unfold nbe.Engine.impl.known nbe.Engine.decl at hkn
     simp only [env_get_opt_rows h m, bind_ok] at hkn
@@ -495,7 +601,7 @@ theorem engine_known_rows (h : EnvRows en.env rows) {k : Option U32} {what : Str
     | none =>
       rw [row] at hkn
       unwind hkn
-      all_goals cases (Prod.mk.inj (Result.ok_injective hkn)).1
+      cases (Prod.mk.inj (Result.ok_injective hkn)).1
     | some d =>
       simp only [row, bind_ok] at hkn
       cases Result.ok_injective hkn

@@ -146,7 +146,7 @@ theorem Env.allRecrTele_get_subst (b : IndSig.RecrBinder ι s) :
     simp only [Env.allIndexType_subst]
     congr 2
     · funext p
-      simp only [Expr.wkN_eq_rename, Expr.rename, Expr.subst]
+      simp only [Expr.wkN_eq_rename, Expr.rename.var, Expr.subst_var]
       exact Inductive.recrSubst_param ps ms mins is maj p
     · exact funext (Inductive.recrSubst_index ps ms mins is maj)
   | major =>
@@ -155,7 +155,7 @@ theorem Env.allRecrTele_get_subst (b : IndSig.RecrBinder ι s) :
     rw [Ctx.get_last, Expr.wk_subst, Inductive.sortType_subst]
     congr 2
     · funext p
-      simp only [Expr.wkN_eq_rename, Expr.rename, Expr.subst]
+      simp only [Expr.wkN_eq_rename, Expr.rename.var, Expr.subst_var]
       exact Inductive.recrSubst_param ps ms mins is maj p
     · exact funext (Inductive.recrSubst_index ps ms mins is maj)
 
@@ -163,7 +163,7 @@ theorem Env.allRecrTele_get_subst (b : IndSig.RecrBinder ι s) :
     (ι.recrBody s).subst
         (Inductive.recrSubst ps ms mins is maj) =
       Inductive.motiveResult (ms s) is maj := by
-  simp only [recrBody, Inductive.motiveResult_subst, Expr.subst]
+  simp only [recrBody, Inductive.motiveResult_subst, Expr.subst_var]
   exact congr(Inductive.motiveResult $(Inductive.recrSubst_motive ps ms mins is maj s)
     $(funext (Inductive.recrSubst_index ps ms mins is maj)) $(Inductive.recrSubst_major ps ms mins is maj))
 

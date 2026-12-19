@@ -145,11 +145,11 @@ theorem body_bind_lift_ok {v : Result α}
 /-- A run of a body conditional is the run of its taken branch. -/
 theorem body_dite_pos {p : Prop} [Decidable p] {t : p → Body pureSignature β} {e : ¬p → Body pureSignature β}
     (hp : p) : (dite p t e).eval (dite p t e).entry q = (t hp).eval (t hp).entry q := by
-  rw [dif_pos hp]
+  rw [dite_eq_left hp]
 
 theorem body_dite_neg {p : Prop} [Decidable p] {t : p → Body pureSignature β} {e : ¬p → Body pureSignature β}
     (hp : ¬p) : (dite p t e).eval (dite p t e).entry q = (e hp).eval (e hp).entry q := by
-  rw [dif_neg hp]
+  rw [dite_eq_right hp]
 
 end Plain
 
@@ -203,12 +203,12 @@ theorem bind_call_ok {j : I} {x : In j} {g : Out j → MBody pureSignature I In 
 theorem evalWith_dite_pos {p : Prop} [Decidable p] {t : p → MBody pureSignature I In Out β}
     {e : ¬p → MBody pureSignature I In Out β} (hp : p) :
     (dite p t e).evalWith cc (dite p t e).entry q = (t hp).evalWith cc (t hp).entry q := by
-  rw [dif_pos hp]
+  rw [dite_eq_left hp]
 
 theorem evalWith_dite_neg {p : Prop} [Decidable p] {t : p → MBody pureSignature I In Out β}
     {e : ¬p → MBody pureSignature I In Out β} (hp : ¬p) :
     (dite p t e).evalWith cc (dite p t e).entry q = (e hp).evalWith cc (e hp).entry q := by
-  rw [dif_neg hp]
+  rw [dite_eq_right hp]
 
 end Local
 

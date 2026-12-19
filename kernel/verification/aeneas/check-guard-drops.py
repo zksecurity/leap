@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Refuse a kernel whose returning paths drop a MutexGuard outside storage::page_cache::unlock.
 
-Usage: check-guard-drops.py ELABORATED.llbc MAIN.llbc
+Usage: check-guard-drops.py ELABORATED.llbc
 
 ELABORATED.llbc is Charon's image of the kernel at the drop-elaborated MIR stage (`--mir elaborated`): a guard moved into
-a call leaves no drop behind, and every remaining drop is one rustc executes. MAIN.llbc is the image Aeneas translates.
-A Mutex's host cell learns its protected value when the guard drops (host-interface.md, the `unlock` row), and the
+a call leaves no drop behind, and every remaining drop is one rustc executes.
+A Mutex's host cell learns its protected value when the guard drops, and the
 generator wires calls to `page_cache::unlock` to that row. So on every returning path a guard reaches `unlock`.
 
 A type owns a guard when it is a `MutexGuard`, or an array or slice of a type that owns one, or a type whose type
@@ -24,11 +24,6 @@ own one. The check holds a guard to the shapes the kernel's audited transfers us
 Outside an unwind block (which runs only on a panic, which returns nothing), a drop of a place whose type owns a guard
 and a call of `core::mem::drop` at such a type are refused.
 
-The one exception is `parse::claim_range`, a host site whose row answers any range. Its returning-path drops pass when
-its declaration in MAIN.llbc has no body (the translation uses its row, not its code) and no other function calls a
-`Mutex` method other than `new` at a type that may equal one `claim_range` calls a `Mutex` method at (a type variable
-may equal any type): no other code observes the queues it claims from.
-
 Charon shares repeated terms: `{"Value": [id, term]}` defines `id` and `{"Deduplicated": id}` refers to it, with one id
 space per kind of term (types, trait references, spans, ...). A type position is resolved in the types' table only: the
 terms whose head is a type constructor. Two types under one id are an error.
@@ -37,11 +32,8 @@ import json
 import sys
 
 UNLOCK = "leap_kernel::storage::page_cache::unlock"
-CONFINED = "leap_kernel::parse::claim_range"
 GUARD = "std::sync::poison::mutex::MutexGuard"
 DROP = "core::mem::drop"
-MUTEX_METHODS = "std::sync::poison::mutex::{impl}::"
-MUTEX_NEW = "std::sync::poison::mutex::{impl}::new"
 # The functions a guard may be passed to: they move it out of a `LockResult` or return it.
 UNWRAP = "core::result::{impl}::unwrap"
 UNWRAP_OR_ELSE = "core::result::{impl}::unwrap_or_else"
@@ -115,7 +107,7 @@ def operand_type(operand):
     return None
 
 
-def main(elaborated, main_llbc):
+def main(elaborated):
     translated = json.load(open(elaborated))["translated"]
     shared = {}
 
@@ -223,25 +215,7 @@ def main(elaborated, main_llbc):
     if owning != guards:
         raise SystemExit(f"declared types own a MutexGuard: {sorted(path(type_decls[i]['item_meta']) for i in owning - guards)}")
 
-    def may_equal(a, b):
-        """Whether two types may be equal, a type variable equalling any type."""
-        a, b = resolve(a), resolve(b)
-        if type_head(a) == "TypeVar" or type_head(b) == "TypeVar":
-            return True
-        if type_head(a) != type_head(b):
-            return False
-        if type_head(a) == "Adt":
-            x, y = a["Adt"], b["Adt"]
-            return x["id"] == y["id"] and len(x["generics"]["types"]) == len(y["generics"]["types"]) and all(
-                may_equal(s, t) for s, t in zip(x["generics"]["types"], y["generics"]["types"]))
-        if type_head(a) == "Ref":
-            return may_equal(a["Ref"][1], b["Ref"][1])
-        if type_head(a) in ("Array", "Slice"):
-            return may_equal(element(a), element(b))
-        return a == b
-
     violations = []
-    mutex_uses = {}
     checked = 0
     for decl in fun_decls:
         # A declaration without MIR: the translation's opaque marker, or a compiler intrinsic.
@@ -252,11 +226,9 @@ def main(elaborated, main_llbc):
         owner = path(decl["item_meta"])
 
         def visit(kind, unwind):
-            call = called(kind)
-            if call and names.get(call[0], "").startswith(MUTEX_METHODS) and names[call[0]] != MUTEX_NEW:
-                mutex_uses.setdefault(owner, []).append(call[1][0])
             if owner == UNLOCK:
                 return
+            call = called(kind)
             if call:
                 target, types, args = call
                 operands = [operand_type(arg) for arg in args]
@@ -283,28 +255,14 @@ def main(elaborated, main_llbc):
                 violations.append((owner, f"a MutexGuard held in a {describe(local['ty'])}"))
         walk_terms(decl["body"], visit)
 
-    main_decls = [d for d in json.load(open(main_llbc))["translated"]["fun_decls"]
-                  if d and path(d["item_meta"]) == CONFINED]
-    if len(main_decls) != 1 or main_decls[0].get("body") != "Opaque":
-        raise SystemExit(f"{CONFINED} is not one declaration without a body in {main_llbc}")
-    if CONFINED not in mutex_uses:
-        raise SystemExit(f"{CONFINED} calls no Mutex method")
-    sharing = sorted(o for o, tys in mutex_uses.items() if o != CONFINED and any(
-        may_equal(t, c) for t in tys for c in mutex_uses[CONFINED]))
-    if sharing:
-        raise SystemExit(f"{CONFINED} calls a Mutex method at a type that {sharing} may also call one at")
-    confined = sum(1 for owner, _ in violations if owner == CONFINED)
-    violations = [(owner, what) for owner, what in violations if owner != CONFINED]
     if violations:
         for owner, what in violations:
             print(f"{owner}: {what}", file=sys.stderr)
         raise SystemExit(f"{len(violations)} MutexGuard drops on returning paths outside {UNLOCK}")
-    print(f"check-guard-drops: {checked} function bodies drop no MutexGuard on a returning path outside {UNLOCK}, "
-          f"but for {confined} in {CONFINED}, which has no body in the translation and whose Mutex types no other "
-          f"function may use")
+    print(f"check-guard-drops: {checked} function bodies drop no MutexGuard on a returning path outside {UNLOCK}")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: check-guard-drops.py ELABORATED.llbc MAIN.llbc")
-    main(sys.argv[1], sys.argv[2])
+    if len(sys.argv) != 2:
+        sys.exit("usage: check-guard-drops.py ELABORATED.llbc")
+    main(sys.argv[1])

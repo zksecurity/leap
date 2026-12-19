@@ -8,8 +8,8 @@ import Metalean.Builtin.Blocks
 /-!
 # Footprint Relative Soundness, Consistency, Arithmetic Transfer, and `sorryAx` Witness (M4 Part II)
 
-Implements Theorem II.B (`footprint_relative_soundness_and_consistency`) from
-`ideas/m4-entry-points-and-footprint.md` §5 over the concrete restricted environment
+Proves Theorem II.B (`footprint_relative_soundness_and_consistency`) over the
+concrete restricted environment
 `R := footprint_structural_restriction tr Keep seed' hClosed` produced by Theorem II.A,
 together with a concrete, non-vacuous end-to-end `sorryAx` witness (`sorryAx_footprint_witness`)
 demonstrating:
@@ -32,6 +32,7 @@ open Aeneas Aeneas.Std Kernel
 open Metalean Metalean.Checker.Value
 open Leap.EndStatement hiding World
 open Layered.Nbe
+open Leap.SessionTheory (CtxEquiv SubstEquiv)
 
 namespace Layered.Check
 
@@ -133,35 +134,6 @@ theorem footprint_relative_soundness_and_consistency
   · intro H hH φ hφ ⟨e', he'⟩
     exact Metalean.arithmetic_transfer R.hE' m' hH φ (hφ m') he'
 
-/-- Specialization of Theorem II.B to a fresh empty run starting from `punitEnv` (`punitModel`). -/
-theorem footprint_relative_soundness_from_empty
-    {srcLevels : Nat → Option level_ast.Univ} {W₀ : World}
-    (hDecl : ∀ n, W₀.decl n = none) (hNode : ∀ e, W₀.node e = none)
-    (hSrc : ∀ l u, W₀.srcLevel l = some u → srcLevels l.val = some u)
-    (hLvl : ∀ l u, W₀.level l = some u → RawUnivEval srcLevels l u)
-    (hKnown : W₀.known = emptyKnown)
-    {S₁ : RawState} (tr : RawOpTrace (RawState.empty srcLevels W₀) S₁)
-    (Keep : Occurrence → Bool) (hClosed : PreErasureClosed tr Keep)
-    (hSupp : PreModeledOn
-      (footprint_structural_restriction
-        (seed := SeedData.ofEmpty hDecl hNode hSrc hLvl hKnown)
-        tr Keep (RestrictedSeed.ofEmpty hDecl hNode hSrc hLvl hKnown Keep) hClosed).pre') :
-    let seed := SeedData.ofEmpty hDecl hNode hSrc hLvl hKnown
-    let R := footprint_structural_restriction (seed := seed) tr Keep
-      (RestrictedSeed.ofEmpty hDecl hNode hSrc hLvl hKnown Keep) hClosed
-    ∃ m' : Env.Model.{0} R.E',
-      R.E'.Con ∧
-      (¬ ∃ e : Expr R.ζ' 0 0, R.E'[.nil] ⊢ e : Expr.falseTy) ∧
-      (∀ ηF : Head R.ζ' (.inductive False.sig),
-        ¬ ∃ e : Expr R.ζ' 0 0, R.E'[.nil] ⊢ e : Expr.false ηF) ∧
-      (∀ {ℓ : Nat} {e' T' : Expr R.ζ' ℓ 0}, R.E'[.nil] ⊢ e' : T' →
-        ∀ ls : Fin ℓ → Level 0, m'.atoms[![]]⟦e'{ls}⟧ ∈ m'.atoms[![]]⟦T'{ls}⟧) ∧
-      (∀ (H : ArithHeads R.ζ'), H.Valid R.E' →
-        ∀ (φ : ArithFormula H 0), (∀ m : Env.Model.{0} R.E', φ.Sound m.atoms) →
-        (∃ e' : Expr R.ζ' 0 0, R.E'[.nil] ⊢ e' : φ.toExpr) → φ.holds ![]) :=
-  footprint_relative_soundness_and_consistency tr Keep
-    (RestrictedSeed.ofEmpty hDecl hNode hSrc hLvl hKnown Keep) hClosed
-    punitModel hSupp
 
 private theorem head_position_inj {ζ : Sigs} {s₁ s₂ : Sig} {η₁ : Head ζ s₁} {η₂ : Head ζ s₂}
     (h : η₁.position = η₂.position) : s₁ = s₂ ∧ HEq η₁ η₂ := by
@@ -857,7 +829,101 @@ private theorem lookupNewOcc_boolTrue : lookupNewOcc boolRows nBoolTrue = some o
 private theorem lookupNewRole_bool : lookupNewRole boolRows occBool = some (.ind ⟨0, by decide⟩) := rfl
 private theorem lookupNewRole_boolFalse : lookupNewRole boolRows occBoolFalse = some (.ctor ⟨0, by decide⟩ ⟨0, by decide⟩) := rfl
 private theorem lookupNewRole_boolTrue : lookupNewRole boolRows occBoolTrue = some (.ctor ⟨0, by decide⟩ ⟨1, by decide⟩) := rfl
-private theorem lookupNewRole_false : lookupNewRole falseRows occFalse = some (.ind ⟨0, by decide⟩) := rfl
+
+private theorem boolIndDenotes {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
+    (B : BindingTable (E.snoc (.inductive Metalean.Bool.block)) pre.step) {ℓ : Nat} :
+    let E₁ := E.snoc (.inductive Metalean.Bool.block)
+    denoteCoord E₁ B (.ind .here ⟨0, by decide⟩) (List.nil : List (Level ℓ)) =
+      some (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0) := by
+    intro E₁
+    dsimp only [denoteCoord]
+    have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
+      unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
+      congr 1; funext i; exact Fin.elim0 i
+    rw [hlf, Option.map_some]
+    congr 1
+    dsimp [indHeadSpec, HeadSpec.term]
+    rw [ctx_lam_zero]
+    congr 1 <;> (funext i; exact Fin.elim0 i)
+
+private theorem boolCtorRowOfDenotation (W₂_cur : World) (L₀ : LogicalWorld)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole boolRows o₁ = some role → lookupNewRole boolRows o₂ = some role → o₁ = o₂)
+    (hBlock : InductiveBlockWF L₀.E Metalean.Bool.block) :
+    let B₁ := extendBindingSnocInd L₀.B Metalean.Bool.block decBool emptyGen W₂_cur boolRows hRoleInj
+    let L₁ := LogicalWorld.mk _ (L₀.E.snoc (.inductive Metalean.Bool.block))
+      (.snoc L₀.hE (.inductive hBlock)) L₀.pre.step B₁ S1.nodes S1.srcLevels List.nil .nil false false
+    let E₁ := L₀.E.snoc (.inductive Metalean.Bool.block)
+    ∀ (dC : DeclInfo) (occC : Occurrence) (c' : Fin 2),
+      B₁.coord occC = some (.ctor .here ⟨0, by decide⟩ c') →
+      (dC.params = List.nil ∧ dC.ty = eBool ∧ dC.kind = .Constructor nBool 0#usize 0#usize) →
+      (∀ {ℓ : Nat}, denoteCoord E₁ B₁ (.ctor .here ⟨0, by decide⟩ c') (List.nil : List (Level ℓ)) =
+        some (.ctor .here ⟨0, by decide⟩ c' Fin.elim0 Fin.elim0 (fun f => Fin.elim0 (Fin.cast (by fin_cases c' <;> rfl) f))
+          (fun r => Fin.elim0 (Fin.cast (by fin_cases c' <;> rfl) r)))) →
+      RowReadsAsC L₁ dC occC := by
+  intro B₁ L₁ E₁ dC occC c' hCoC hDecl hDenC
+  have hBoolTy : ∀ {ℓ : Nat}, E₁[.nil] ⊢
+      (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 : Expr _ ℓ 0) : .sort (.succ .zero) :=
+    fun {ℓ} => ind_sort0_ty (E := E₁) (ℓ := ℓ) (η := .here) ⟨0, by decide⟩ rfl rfl rfl
+  have hDenBool {ℓ : Nat} := boolIndDenotes B₁ (ℓ := ℓ)
+  have hResB : B₁.resolve nBool = some occBool := by
+    dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewOcc_bool]
+  have hCoB : B₁.coord occBool = some (.ind .here ⟨0, by decide⟩) := by
+    dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewRole_bool]; rfl
+  obtain ⟨hPs, hTy, hK⟩ := hDecl
+  refine ⟨.ctor .here ⟨0, by decide⟩ c', hPs ▸ List.nodup_nil,
+    hPs ▸ (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 : Expr _ 0 0),
+    hPs ▸ (.succ .zero : Level 0),
+    hCoC, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hTy]; cases dC; dsimp only at hPs; subst hPs
+    exact .const (occ := occBool) (rc := .ind .here ⟨0, by decide⟩) (ls := List.nil)
+      rfl hResB hCoB (by simp [UniverseArgs.toList]) hDenBool
+  · rw [hTy]; cases dC; dsimp only at hPs; subst hPs; exact .const rfl
+  · cases dC; dsimp only at hPs; subst hPs; exact hBoolTy
+  · intro ℓ ls hlen
+    cases dC; dsimp only at hPs; subst hPs
+    cases ls with
+    | nil =>
+      have hC := ctor_nullary_ty (E := E₁) (ℓ := ℓ) (η := .here) ⟨0, by decide⟩ c'
+        rfl rfl rfl (by fin_cases c' <;> rfl) (by fin_cases c' <;> rfl)
+      refine ⟨_, hDenC, ?_⟩
+      have hEq : (Expr.ind (ι := Bool.sig) .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 :
+          Expr (L₀.ζ.snoc (.inductive Bool.sig)) 0 0){fun i : Fin 0 => (List.nil : List (Level ℓ))[i.val]} =
+          (Expr.ind (ι := Bool.sig) .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 :
+          Expr (L₀.ζ.snoc (.inductive Bool.sig)) ℓ 0) :=
+        expr_instL_bool _
+      exact hEq.symm ▸ hC
+    | cons _ _ => cases hlen
+  · intro _ _ hk; rw [hK] at hk; cases hk
+  · intro _ _ _ _ _ _ _ _ _ hk; rw [hK] at hk; cases hk
+  · intro ind np nf hk
+    rw [hK] at hk; cases hk
+    refine ⟨Bool.sig, .here, ⟨0, by decide⟩, c', occBool, rfl, hResB, hCoB, rfl,
+      (by fin_cases c' <;> rfl), fun h0 _ _ _ _ => by
+        change Level.zero.succ = Level.zero at h0
+        have h10 : (1 : Nat) = 0 := congrArg (fun l : Level 0 => l.eval Fin.elim0) h0
+        cases h10⟩
+  · intro _ _ _ _ _ _ _ hk; rw [hK] at hk; cases hk
+  · intro _ hk; rw [hK] at hk; cases hk
+
+private theorem boolCtorDenotes (W₂_cur : World) (L₀ : LogicalWorld)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole boolRows o₁ = some role → lookupNewRole boolRows o₂ = some role → o₁ = o₂)
+    (c : Fin 2) {ℓ : Nat} :
+    let B₁ := extendBindingSnocInd L₀.B Metalean.Bool.block decBool emptyGen W₂_cur boolRows hRoleInj
+    let E₁ := L₀.E.snoc (.inductive Metalean.Bool.block)
+    denoteCoord E₁ B₁ (.ctor .here ⟨0, by decide⟩ c) (List.nil : List (Level ℓ)) =
+      some (.ctor .here ⟨0, by decide⟩ c Fin.elim0 Fin.elim0
+        (fun f => Fin.elim0 (Fin.cast (by fin_cases c <;> rfl) f))
+        (fun r => Fin.elim0 (Fin.cast (by fin_cases c <;> rfl) r))) := by
+  intro B₁ E₁
+  fin_cases c <;> (
+    dsimp only [denoteCoord]
+    have hdec : B₁.indDecor .here = some decBool := rfl
+    have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
+      unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
+      congr 1; funext i; exact Fin.elim0 i
+    simp only [hdec, hlf, Option.bind_eq_bind, Option.bind_some, pure]
+    congr 1; dsimp [ctorHeadSpec, HeadSpec.term, decBool, Perm.id]
+    rw [ctx_lam_zero]; congr 1 <;> (funext i; exact Fin.elim0 i))
 
 private theorem tr1_row_boolCtor (W₂_cur : World) (L₀ : LogicalWorld)
     (hRoleInj : ∀ o₁ o₂ role, lookupNewRole boolRows o₁ = some role → lookupNewRole boolRows o₂ = some role → o₁ = o₂)
@@ -870,90 +936,13 @@ private theorem tr1_row_boolCtor (W₂_cur : World) (L₀ : LogicalWorld)
       (.snoc L₀.hE (.inductive hBlock)) L₀.pre.step B₁ S1.nodes S1.srcLevels List.nil .nil false false
     RowReadsAsC L₁ dC occC := by
   intro B₁ L₁
-  let E₁ := L₀.E.snoc (.inductive Metalean.Bool.block)
-  have hBoolTy : ∀ {ℓ : Nat}, E₁[.nil] ⊢
-      (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 : Expr _ ℓ 0) : .sort (.succ .zero) :=
-    fun {ℓ} => ind_sort0_ty (E := E₁) (ℓ := ℓ) (η := .here) ⟨0, by decide⟩ rfl rfl rfl
-  have hDenBool : ∀ {ℓ : Nat}, denoteCoord E₁ B₁ (.ind .here ⟨0, by decide⟩) (List.nil : List (Level ℓ)) =
-      some (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0) := by
-    intro ℓ
-    dsimp only [denoteCoord]
-    have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
-      unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
-      congr 1; funext i; exact Fin.elim0 i
-    rw [hlf, Option.map_some]
-    congr 1
-    dsimp [indHeadSpec, HeadSpec.term]
-    rw [ctx_lam_zero]
-    congr 1 <;> (funext i; exact Fin.elim0 i)
-  have hResB : B₁.resolve nBool = some occBool := by
-    dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewOcc_bool]
-  have hCoB : B₁.coord occBool = some (.ind .here ⟨0, by decide⟩) := by
-    dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewRole_bool]; rfl
-  have hGo : ∀ (c' : Fin 2) (hCoC : B₁.coord occC = some (.ctor .here ⟨0, by decide⟩ c'))
-      (hDC : dC.params = List.nil ∧ dC.ty = eBool ∧ dC.kind = .Constructor nBool 0#usize 0#usize)
-      (hDenC : ∀ {ℓ : Nat}, denoteCoord E₁ B₁ (.ctor .here ⟨0, by decide⟩ c') (List.nil : List (Level ℓ)) =
-        some (.ctor .here ⟨0, by decide⟩ c' Fin.elim0 Fin.elim0 (fun f => Fin.elim0 (Fin.cast (by fin_cases c' <;> rfl) f))
-          (fun r => Fin.elim0 (Fin.cast (by fin_cases c' <;> rfl) r)))),
-      RowReadsAsC L₁ dC occC := by
-    intro c' hCoC ⟨hPs, hTy, hK⟩ hDenC
-    refine ⟨.ctor .here ⟨0, by decide⟩ c', hPs ▸ List.nodup_nil,
-      hPs ▸ (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 : Expr _ 0 0),
-      hPs ▸ (.succ .zero : Level 0),
-      hCoC, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · rw [hTy]; cases dC; dsimp only at hPs; subst hPs
-      exact .const (occ := occBool) (rc := .ind .here ⟨0, by decide⟩) (ls := List.nil)
-        rfl hResB hCoB (by simp [UniverseArgs.toList]) hDenBool
-    · rw [hTy]; cases dC; dsimp only at hPs; subst hPs; exact .const rfl
-    · cases dC; dsimp only at hPs; subst hPs; exact hBoolTy
-    · intro ℓ ls hlen
-      cases dC; dsimp only at hPs; subst hPs
-      cases ls with
-      | nil =>
-        have hC := ctor_nullary_ty (E := E₁) (ℓ := ℓ) (η := .here) ⟨0, by decide⟩ c'
-          rfl rfl rfl (by fin_cases c' <;> rfl) (by fin_cases c' <;> rfl)
-        refine ⟨_, hDenC, ?_⟩
-        have hEq : (Expr.ind (ι := Bool.sig) .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 :
-            Expr (L₀.ζ.snoc (.inductive Bool.sig)) 0 0){fun i : Fin 0 => (List.nil : List (Level ℓ))[i.val]} =
-            (Expr.ind (ι := Bool.sig) .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 :
-            Expr (L₀.ζ.snoc (.inductive Bool.sig)) ℓ 0) :=
-          expr_instL_bool _
-        exact hEq.symm ▸ hC
-      | cons _ _ => cases hlen
-    · intro _ _ hk; rw [hK] at hk; cases hk
-    · intro _ _ _ _ _ _ _ _ _ hk; rw [hK] at hk; cases hk
-    · intro ind np nf hk
-      rw [hK] at hk; cases hk
-      refine ⟨Bool.sig, .here, ⟨0, by decide⟩, c', occBool, rfl, hResB, hCoB, rfl,
-        (by fin_cases c' <;> rfl), fun h0 _ _ _ _ => by
-          change Level.zero.succ = Level.zero at h0
-          have h10 : (1 : Nat) = 0 := congrArg (fun l : Level 0 => l.eval Fin.elim0) h0
-          cases h10⟩
-    · intro _ _ _ _ _ _ _ hk; rw [hK] at hk; cases hk
-    · intro _ hk; rw [hK] at hk; cases hk
   rcases hRow with ⟨rfl, rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩
-  · refine hGo ⟨0, by decide⟩
+  · exact boolCtorRowOfDenotation W₂_cur L₀ hRoleInj hBlock dBoolFalse occBoolFalse ⟨0, by decide⟩
       (by dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewRole_boolFalse]; rfl)
-      ⟨rfl, rfl, rfl⟩ (fun {ℓ} => by
-        dsimp only [denoteCoord]
-        have hdec : B₁.indDecor .here = some decBool := rfl
-        have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
-          unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
-          congr 1; funext i; exact Fin.elim0 i
-        simp only [hdec, hlf, Option.bind_eq_bind, Option.bind_some, pure]
-        congr 1; dsimp [ctorHeadSpec, HeadSpec.term, decBool, Perm.id]
-        rw [ctx_lam_zero]; congr 1 <;> (funext i; exact Fin.elim0 i))
-  · refine hGo ⟨1, by decide⟩
+      ⟨rfl, rfl, rfl⟩ (boolCtorDenotes W₂_cur L₀ hRoleInj ⟨0, by decide⟩)
+  · exact boolCtorRowOfDenotation W₂_cur L₀ hRoleInj hBlock dBoolTrue occBoolTrue ⟨1, by decide⟩
       (by dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewRole_boolTrue]; rfl)
-      ⟨rfl, rfl, rfl⟩ (fun {ℓ} => by
-        dsimp only [denoteCoord]
-        have hdec : B₁.indDecor .here = some decBool := rfl
-        have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
-          unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
-          congr 1; funext i; exact Fin.elim0 i
-        simp only [hdec, hlf, Option.bind_eq_bind, Option.bind_some, pure]
-        congr 1; dsimp [ctorHeadSpec, HeadSpec.term, decBool, Perm.id]
-        rw [ctx_lam_zero]; congr 1 <;> (funext i; exact Fin.elim0 i))
+      ⟨rfl, rfl, rfl⟩ (boolCtorDenotes W₂_cur L₀ hRoleInj ⟨1, by decide⟩)
 
 private def emptyCtx (ps : List U32) : Ctx where
   depth := 0
@@ -1060,17 +1049,82 @@ private theorem inv_denotes_sort1 {L : LogicalWorld} {hps : (List.nil : List U32
   | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
+private theorem boolRowsSafe : ∀ r ∈ boolRows, r.2.1.Safe ∧ r.2.1.params.Nodup ∧
+    S1.W.decl r.1 = some r.2.1 ∧ S1.resOcc r.1 = some r.2.2.1 := by
+  intro r hr
+  simp only [boolRows, List.mem_cons, List.not_mem_nil, or_false] at hr
+  rcases hr with rfl | rfl | rfl <;>
+    exact ⟨⟨rfl, rfl⟩, List.nodup_nil, by simp [S1, mkWorld, decl1, nBool, nBoolFalse, nBoolTrue],
+      by simp [S1, resOcc1, nBool, nBoolFalse, nBoolTrue]⟩
+
+private theorem boolRowsMono : RawStepMono S0n S1 (fun n => ∃ r ∈ boolRows, r.1 = n) := by
+  have hPred : (fun n => ∃ r ∈ boolRows, r.1 = n) = (fun n => n = nBool ∨ n = nBoolFalse ∨ n = nBoolTrue) := by
+    funext n
+    apply propext
+    rw [← List.mem_map]
+    change n ∈ [nBool, nBoolFalse, nBoolTrue] ↔ _
+    simp only [List.mem_cons, List.not_mem_nil, or_false]
+  exact hPred.symm ▸ mono01
+
+private theorem boolFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
+    (hndL : L₀.nodes = S0n.nodes) (hslL : L₀.srcLevels = S0n.srcLevels)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole boolRows o₁ = some role →
+      lookupNewRole boolRows o₂ = some role → o₁ = o₂)
+    (hBlock : InductiveBlockWF L₀.E Metalean.Bool.block) :
+    IndFormerRowPost (S₂ := S1) W₂_cur L₀ boolRows boolRowsSafe Metalean.Bool.block decBool hRoleInj hBlock := by
+  intro r hr s hrl lv ty₀ hden₀ hTyped
+  simp only [boolRows, List.mem_cons, List.not_mem_nil, or_false] at hr
+  rcases hr with rfl | rfl | rfl
+  · have hs : s = ⟨0, by decide⟩ := by cases hrl; rfl
+    subst hs
+    have htyEq : ty₀ = .sort (.succ .zero) :=
+      inv_denotes_sort1 (by rw [hndL]; rfl) (by rw [hslL]; rfl) (by rw [hslL]; rfl) hden₀
+    subst htyEq
+    let B₁ := extendBindingSnocInd L₀.B Metalean.Bool.block decBool S1.g W₂_cur boolRows hRoleInj
+    let E₁ := L₀.E.snoc (.inductive Metalean.Bool.block)
+    have hBoolTy : ∀ {ℓ : Nat}, E₁[.nil] ⊢
+        (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 : Expr _ ℓ 0) : .sort (.succ .zero) :=
+      fun {ℓ} => ind_sort0_ty (E := E₁) (ℓ := ℓ) (η := .here) ⟨0, by decide⟩ rfl rfl rfl
+    have hDenBool {ℓ : Nat} := boolIndDenotes B₁ (ℓ := ℓ)
+    have hResBF : B₁.resolve nBoolFalse = some occBoolFalse := by
+      dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewOcc_boolFalse]
+    have hResBT : B₁.resolve nBoolTrue = some occBoolTrue := by
+      dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewOcc_boolTrue]
+    have hCoBF : B₁.coord occBoolFalse = some (.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩) := by
+      dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewRole_boolFalse]; rfl
+    have hCoBT : B₁.coord occBoolTrue = some (.ctor .here ⟨0, by decide⟩ ⟨1, by decide⟩) := by
+      dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewRole_boolTrue]; rfl
+    refine ⟨(fun {ℓ} ls hlen => by
+        cases ls with
+        | nil => exact ⟨_, hDenBool, by simpa [Expr.instL_param] using hBoolTy (ℓ := ℓ)⟩
+        | cons _ _ => cases hlen),
+      (fun np ni ctors rec refl nst all res idx hk => by
+        cases hk
+        refine ⟨rfl, rfl, rfl,
+          ⟨rfl, fun j hj => by
+            have hj2 : j = 0 ∨ j = 1 := by simp [vec2] at hj; omega
+            rcases hj2 with rfl | rfl
+            · exact ⟨occBoolFalse, hResBF, hCoBF⟩
+            · exact ⟨occBoolTrue, hResBT, hCoBT⟩⟩,
+          (fun _ => ⟨rfl, fun s c => by fin_cases s; fin_cases c <;> rfl⟩),
+          (fun c => Layered.Nbe.rowFieldExchange_arity_zero (.snoc L₀.hE (.inductive hBlock)) _
+            (by fin_cases c <;> rfl)),
+          (fun _ => ⟨fun s c f => by fin_cases s; fin_cases c <;> exact Fin.elim0 f,
+            fun s c r => by fin_cases s; fin_cases c <;> exact Fin.elim0 r⟩),
+          ⟨Lvl.zero.succ, rfl, .succ rfl (.zero rfl), .succ .zero⟩⟩),
+      (fun _ _ _ hk => by cases hk),
+      (fun _ _ _ _ _ _ _ hk => by cases hk),
+      (fun _ hk => by cases hk)⟩
+  · cases hrl
+  · cases hrl
+
 private def tr1 : RawOpTrace S0 S1 :=
-  RawOpTrace.snocInductive tr0 Bool.sig boolRows
+  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 Bool.sig boolRows
     (by decide)
     (by simp [boolRows, nBool, nBoolFalse, nBoolTrue])
     (by simp [boolRows, occBool, occBoolFalse, occBoolTrue])
     (by simp [boolRows])
-    (fun r hr => by
-      simp only [boolRows, List.mem_cons, List.not_mem_nil, or_false] at hr
-      rcases hr with rfl | rfl | rfl <;>
-        exact ⟨⟨rfl, rfl⟩, List.nodup_nil, by simp [S1, mkWorld, decl1, nBool, nBoolFalse, nBoolTrue],
-          by simp [S1, resOcc1, nBool, nBoolFalse, nBoolTrue]⟩)
+    boolRowsSafe
     (fun r hr s c hrc => by
       simp only [boolRows, List.mem_cons, List.not_mem_nil, or_false] at hr
       rcases hr with rfl | rfl | rfl
@@ -1082,10 +1136,7 @@ private def tr1 : RawOpTrace S0 S1 :=
       rcases hr with rfl | rfl | rfl <;> cases hk)
     (fun _ _ => nofun)
     (fun _ _ _ _ hauth => hauth.elim)
-    (by
-      have hPred : (fun n => ∃ r ∈ boolRows, r.1 = n) = (fun n => n = nBool ∨ n = nBoolFalse ∨ n = nBoolTrue) := by
-        funext n; simp [boolRows, eq_comm]
-      rw [hPred]; exact mono01)
+    boolRowsMono
     none
     ⟨rfl, rfl, fun _ _ => by simp [S1, S0n]⟩
     (fun r hr hEx => by
@@ -1105,62 +1156,7 @@ private def tr1 : RawOpTrace S0 S1 :=
          (fun h => by have := congrArg (fun l : Level 0 => l.eval Fin.elim0) h; simp at this),
        (fun _ _ h => by cases h),
        fun hRoleInj hBlock =>
-         ⟨(fun r hr s hrl lv ty₀ hden₀ _ => by
-            simp only [boolRows, List.mem_cons, List.not_mem_nil, or_false] at hr
-            rcases hr with rfl | rfl | rfl
-            · have hs : s = ⟨0, by decide⟩ := by cases hrl; rfl
-              subst hs
-              have htyEq : ty₀ = .sort (.succ .zero) :=
-                inv_denotes_sort1 (by rw [hndL]; rfl) (by rw [hslL]; rfl) (by rw [hslL]; rfl) hden₀
-              subst htyEq
-              let B₁ := extendBindingSnocInd L₀.B Metalean.Bool.block decBool S1.g W₂_cur boolRows hRoleInj
-              let E₁ := L₀.E.snoc (.inductive Metalean.Bool.block)
-              have hBoolTy : ∀ {ℓ : Nat}, E₁[.nil] ⊢
-                  (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 : Expr _ ℓ 0) : .sort (.succ .zero) :=
-                fun {ℓ} => ind_sort0_ty (E := E₁) (ℓ := ℓ) (η := .here) ⟨0, by decide⟩ rfl rfl rfl
-              have hDenBool : ∀ {ℓ : Nat}, denoteCoord E₁ B₁ (.ind .here ⟨0, by decide⟩) (List.nil : List (Level ℓ)) =
-                  some (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0) := by
-                intro ℓ
-                dsimp only [denoteCoord]
-                have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
-                  unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
-                  congr 1; funext i; exact Fin.elim0 i
-                rw [hlf, Option.map_some]
-                congr 1
-                dsimp [indHeadSpec, HeadSpec.term]
-                rw [ctx_lam_zero]
-                congr 1 <;> (funext i; exact Fin.elim0 i)
-              have hResBF : B₁.resolve nBoolFalse = some occBoolFalse := by
-                dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewOcc_boolFalse]
-              have hResBT : B₁.resolve nBoolTrue = some occBoolTrue := by
-                dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewOcc_boolTrue]
-              have hCoBF : B₁.coord occBoolFalse = some (.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩) := by
-                dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewRole_boolFalse]; rfl
-              have hCoBT : B₁.coord occBoolTrue = some (.ctor .here ⟨0, by decide⟩ ⟨1, by decide⟩) := by
-                dsimp only [B₁, extendBindingSnocInd]; rw [lookupNewRole_boolTrue]; rfl
-              refine ⟨(fun {ℓ} ls hlen => by
-                  cases ls with
-                  | nil => exact ⟨_, hDenBool, by simpa [Expr.instL_param] using hBoolTy (ℓ := ℓ)⟩
-                  | cons _ _ => cases hlen),
-                (fun np ni ctors rec refl nst all res idx hk => by
-                  cases hk
-                  refine ⟨rfl, rfl, rfl,
-                    ⟨rfl, fun j hj => by
-                      have hj2 : j = 0 ∨ j = 1 := by simp [vec2] at hj; omega
-                      rcases hj2 with rfl | rfl
-                      · exact ⟨occBoolFalse, hResBF, hCoBF⟩
-                      · exact ⟨occBoolTrue, hResBT, hCoBT⟩⟩,
-                    (fun _ => ⟨rfl, fun s c => by fin_cases s; fin_cases c <;> rfl⟩),
-                    (fun c => Layered.Nbe.rowFieldExchange_arity_zero (.snoc L₀.hE (.inductive hBlock)) _
-                      (by fin_cases c <;> rfl)),
-                    (fun _ => ⟨fun s c f => by fin_cases s; fin_cases c <;> exact Fin.elim0 f,
-                      fun s c r => by fin_cases s; fin_cases c <;> exact Fin.elim0 r⟩),
-                    ⟨Lvl.zero.succ, rfl, .succ rfl (.zero rfl), .succ .zero⟩⟩),
-                (fun _ _ _ hk => by cases hk),
-                (fun _ _ _ _ _ _ _ hk => by cases hk),
-                (fun _ hk => by cases hk)⟩
-            · cases hrl
-            · cases hrl),
+         ⟨boolFormerRowPost W₂_cur L₀ hndL hslL hRoleInj hBlock,
           (fun r hr hnot => by
             simp only [boolRows, List.mem_cons, List.not_mem_nil, or_false] at hr
             rcases hr with rfl | rfl | rfl
@@ -1169,25 +1165,77 @@ private def tr1 : RawOpTrace S0 S1 :=
             · exact tr1_row_boolCtor W₂_cur L₀ hRoleInj hBlock ⟨1, by decide⟩ dBoolTrue occBoolTrue (.inr ⟨rfl, rfl, rfl⟩)),
           empty_reserved_post⟩⟩)
 
+private theorem falseRowsSafe : ∀ r ∈ falseRows, r.2.1.Safe ∧ r.2.1.params.Nodup ∧
+    S2.W.decl r.1 = some r.2.1 ∧ S2.resOcc r.1 = some r.2.2.1 := by
+  intro r hr
+  simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
+  exact ⟨⟨rfl, rfl⟩, List.nodup_nil, by simp [S2, mkWorld, decl2], by simp [S2, resOcc2]⟩
+
+private theorem falseRowsMono : RawStepMono S1 S2 (fun n => ∃ r ∈ falseRows, r.1 = n) := by
+  have hPred : (fun n => ∃ r ∈ falseRows, r.1 = n) = (fun n => n = nFalse) := by
+    funext n; simp [falseRows, eq_comm]
+  rw [hPred]; exact mono12
+
+private theorem falseFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
+    (hndL : L₀.nodes = S1.nodes) (hslL : L₀.srcLevels = S1.srcLevels)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole falseRows o₁ = some role →
+      lookupNewRole falseRows o₂ = some role → o₁ = o₂)
+    (hBlock : InductiveBlockWF L₀.E Metalean.False.block) :
+    IndFormerRowPost (S₂ := S2) W₂_cur L₀ falseRows falseRowsSafe Metalean.False.block decFalse hRoleInj hBlock := by
+  intro r hr s hrl lv ty₀ hden₀ hTyped
+  simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
+  have hs : s = ⟨0, by decide⟩ := by cases hrl; rfl
+  subst hs
+  have htyEq : ty₀ = .sort .zero :=
+    inv_denotes_sort0 (by rw [hndL]; rfl) (by rw [hslL]; rfl) hden₀
+  subst htyEq
+  let B₁ := extendBindingSnocInd L₀.B Metalean.False.block decFalse emptyGen W₂_cur falseRows hRoleInj
+  let E₁ := L₀.E.snoc (.inductive Metalean.False.block)
+  let eFalseM : ∀ {ℓ : Nat}, Expr (L₀.ζ.snoc (.inductive False.sig)) ℓ 0 :=
+    .ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0
+  have hFalseTy : ∀ {ℓ : Nat}, E₁[.nil] ⊢ (eFalseM (ℓ := ℓ)) : .sort .zero := by
+    intro ℓ
+    exact ind_sort0_ty (E := E₁) (ℓ := ℓ) (η := .here) ⟨0, by decide⟩ rfl rfl rfl
+  have hDenFalse : ∀ {ℓ : Nat}, denoteCoord E₁ B₁ (.ind .here ⟨0, by decide⟩) (List.nil : List (Level ℓ)) =
+      some (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0) := by
+    intro ℓ
+    dsimp only [denoteCoord]
+    have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
+      unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
+      congr 1; funext i; exact Fin.elim0 i
+    rw [hlf, Option.map_some]
+    congr 1
+    dsimp [indHeadSpec, HeadSpec.term]
+    rw [ctx_lam_zero]
+    congr 1 <;> (funext i; exact Fin.elim0 i)
+  refine ⟨(fun ls hlen => by
+      cases ls with
+      | nil => exact ⟨_, hDenFalse, hFalseTy⟩
+      | cons _ _ => cases hlen),
+    (fun np ni ctors rec refl nst all res idx hk => by
+      cases hk
+      exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
+        (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
+        (fun c => Fin.elim0 c), (fun hne => (hne rfl).elim),
+        ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
+    (fun _ _ _ hk => by cases hk),
+    (fun _ _ _ _ _ _ _ hk => by cases hk),
+    (fun _ hk => by cases hk)⟩
+
 private def tr2 : RawOpTrace S0 S2 :=
-  RawOpTrace.snocInductive tr1 False.sig falseRows
+  RawOpTrace.snocInductive (S₁ := S1) (S₂ := S2) tr1 False.sig falseRows
     (by decide)
     (by simp [falseRows])
     (by simp [falseRows])
     (by simp [falseRows])
-    (fun r hr => by
-      simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
-      exact ⟨⟨rfl, rfl⟩, List.nodup_nil, by simp [S2, mkWorld, decl2], by simp [S2, resOcc2]⟩)
+    falseRowsSafe
     (fun r hr _ _ hrc => by
       simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr; cases hrc)
     (fun r hr _ _ hk => by
       simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr; cases hk)
     (fun _ _ => nofun)
     (fun _ _ _ _ hauth => hauth.elim)
-    (by
-      have hPred : (fun n => ∃ r ∈ falseRows, r.1 = n) = (fun n => n = nFalse) := by
-        funext n; simp [falseRows, eq_comm]
-      rw [hPred]; exact mono12)
+    falseRowsMono
     none
     ⟨rfl, rfl, fun _ _ => by simp [S2, S1]⟩
     (fun r hr _ => by
@@ -1203,47 +1251,9 @@ private def tr2 : RawOpTrace S0 S2 :=
        propProjMotiveOKMapStable_of_not_single_unindexed Metalean.False.block (fun _ c _ _ => Fin.elim0 c),
        (fun _ _ h => by cases h),
        fun hRoleInj hBlock => by
-         refine ⟨fun r hr s hrl lv ty₀ hden₀ _ => ?_, fun r hr hnot => ?_, empty_reserved_post⟩
-         · simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
-           have hs : s = ⟨0, by decide⟩ := by cases hrl; rfl
-           subst hs
-           have htyEq : ty₀ = .sort .zero :=
-             inv_denotes_sort0 (by rw [hndL]; rfl) (by rw [hslL]; rfl) hden₀
-           subst htyEq
-           let B₁ := extendBindingSnocInd L₀.B Metalean.False.block decFalse emptyGen W₂_cur falseRows hRoleInj
-           let E₁ := L₀.E.snoc (.inductive Metalean.False.block)
-           let eFalseM : ∀ {ℓ : Nat}, Expr (L₀.ζ.snoc (.inductive False.sig)) ℓ 0 :=
-             .ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0
-           have hFalseTy : ∀ {ℓ : Nat}, E₁[.nil] ⊢ (eFalseM (ℓ := ℓ)) : .sort .zero := by
-             intro ℓ
-             exact ind_sort0_ty (E := E₁) (ℓ := ℓ) (η := .here) ⟨0, by decide⟩ rfl rfl rfl
-           have hDenFalse : ∀ {ℓ : Nat}, denoteCoord E₁ B₁ (.ind .here ⟨0, by decide⟩) (List.nil : List (Level ℓ)) =
-               some (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0) := by
-             intro ℓ
-             dsimp only [denoteCoord]
-             have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
-               unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
-               congr 1; funext i; exact Fin.elim0 i
-             rw [hlf, Option.map_some]
-             congr 1
-             dsimp [indHeadSpec, HeadSpec.term]
-             rw [ctx_lam_zero]
-             congr 1 <;> (funext i; exact Fin.elim0 i)
-           refine ⟨(fun ls hlen => by
-               cases ls with
-               | nil => exact ⟨_, hDenFalse, by simpa [eFalseM, Expr.map, Expr.instL_param] using hFalseTy (ℓ := _)⟩
-               | cons _ _ => cases hlen),
-             (fun np ni ctors rec refl nst all res idx hk => by
-               cases hk
-               exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
-                 (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
-                 (fun c => Fin.elim0 c), (fun hne => (hne rfl).elim),
-                 ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
-             (fun _ _ _ hk => by cases hk),
-             (fun _ _ _ _ _ _ _ hk => by cases hk),
-             (fun _ hk => by cases hk)⟩
-         · simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
-           exact (hnot ⟨0, by decide⟩ rfl).elim⟩)
+         refine ⟨falseFormerRowPost W₂_cur L₀ hndL hslL hRoleInj hBlock, fun r hr hnot => ?_, empty_reserved_post⟩
+         simp only [falseRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
+         exact (hnot ⟨0, by decide⟩ rfl).elim⟩)
 
 /-! #### 2.4 Concrete `Derives` Certificates for `sorryAx`, `bad`, and `good` (`tr3`, `tr4`, `tr5`) -/
 
@@ -2035,11 +2045,7 @@ private theorem wLevel_eval (l : U32) (u : Lvl) (h : wLevel l = some u) :
     · next h1 => subst h1; cases h; exact .param rfl
     · cases h
 
-def strSeed : SeedData S0 :=
-  SeedData.ofEmpty (fun _ => rfl) (fun _ => rfl) (fun _ _ h => h) wLevel_eval rfl
 
-def strSeed' : RestrictedSeed strSeed strKeep :=
-  RestrictedSeed.ofEmpty (fun _ => rfl) (fun _ => rfl) (fun _ _ h => h) wLevel_eval rfl strKeep
 
 private def emptyCtx (ps : List U32) : Ctx where
   depth := 0; params := ps; scope := 0; unsafe_ := false; partial_ := false
@@ -2232,18 +2238,70 @@ private theorem inv_denotes_sort0_str {L : LogicalWorld} {hps : (List.nil : List
   | bound _ h1 | free h1 _ | const h1 _ _ _ _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
+private theorem strRowsSafe : ∀ r ∈ strRows, r.2.1.Safe ∧ r.2.1.params.Nodup ∧
+    S1.W.decl r.1 = some r.2.1 ∧ S1.resOcc r.1 = some r.2.2.1 := by
+  intro r hr
+  simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
+  exact ⟨⟨rfl, rfl⟩, List.nodup_nil, by simp [S1, mkWorld, decl1], by simp [S1, resOcc1]⟩
+
+private theorem strRowsMono : RawStepMono S0n S1 (fun n => ∃ r ∈ strRows, r.1 = n) := by
+  have hP : (fun n => ∃ r ∈ strRows, r.1 = n) = (fun n => n = nString) := by funext n; simp [strRows, eq_comm]
+  exact hP.symm ▸ mono01
+
+private theorem strFormerRowPost (W₂_cur : World) (L₀ : LogicalWorld)
+    (hndL : L₀.nodes = S0n.nodes) (hslL : L₀.srcLevels = S0n.srcLevels)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole strRows o₁ = some role →
+      lookupNewRole strRows o₂ = some role → o₁ = o₂)
+    (hBlock : InductiveBlockWF L₀.E Metalean.False.block) :
+    IndFormerRowPost (S₂ := S1) W₂_cur L₀ strRows strRowsSafe Metalean.False.block decStr hRoleInj hBlock := by
+  intro r hr s hrl lv ty₀ hden₀ hTyped
+  simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
+  have hs : s = ⟨0, by decide⟩ := by cases hrl; rfl
+  subst hs
+  have htyEq : ty₀ = .sort .zero :=
+    inv_denotes_sort0_str (by rw [hndL]; rfl) (by rw [hslL]; rfl) hden₀
+  subst htyEq
+  let B₁ := extendBindingSnocInd L₀.B Metalean.False.block decStr gen1 W₂_cur strRows hRoleInj
+  let E₁ := L₀.E.snoc (.inductive Metalean.False.block)
+  have hDen : ∀ {ℓ : Nat}, denoteCoord E₁ B₁ (.ind .here ⟨0, by decide⟩) (List.nil : List (Level ℓ)) =
+      some (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0) := by
+    intro ℓ; dsimp only [denoteCoord]
+    have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
+      unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
+      congr 1; funext i; exact Fin.elim0 i
+    rw [hlf, Option.map_some]; congr 1
+    dsimp [indHeadSpec, HeadSpec.term]
+    have hcz : ∀ {Δ : Metalean.Ctx _ ℓ 0 0} (e : Expr (L₀.ζ.snoc (.inductive False.sig)) ℓ 0),
+        Ctx.lam e Δ = e := fun {Δ} _ => by cases Δ; rfl
+    rw [hcz]; congr 1 <;> (funext i; exact Fin.elim0 i)
+  have hTy : ∀ {ℓ : Nat}, E₁[.nil] ⊢
+      (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 : Expr _ ℓ 0) : .sort .zero :=
+    fun {ℓ} => DefeqR.indDF (K := .all) (hK := trivial) (E := E₁) (Γ := .nil) (η := .here)
+      (s := ⟨0, by decide⟩) (ls := Fin.elim0) (ps₁ := Fin.elim0) (ps₂ := Fin.elim0)
+      (is₁ := Fin.elim0) (is₂ := Fin.elim0) (fun p => p.elim0) (fun i => i.elim0)
+  refine ⟨(fun ls hlen => by
+      cases ls with
+      | nil => exact ⟨_, hDen, hTy⟩
+      | cons _ _ => cases hlen),
+    (fun _ _ _ _ _ _ _ _ _ hk => by
+      cases hk
+      exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
+        (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
+        (fun c => Fin.elim0 c), (fun hne => (hne rfl).elim),
+        ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
+    (fun _ _ _ hk => by cases hk),
+    (fun _ _ _ _ _ _ _ hk => by cases hk),
+    (fun _ hk => by cases hk)⟩
+
 private def tr1 : RawOpTrace S0 S1 :=
-  RawOpTrace.snocInductive tr0 False.sig strRows
+  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 False.sig strRows
     (by decide) (by simp [strRows]) (by simp [strRows]) (by simp [strRows])
-    (fun r hr => by
-      simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
-      exact ⟨⟨rfl, rfl⟩, List.nodup_nil, by simp [S1, mkWorld, decl1], by simp [S1, resOcc1]⟩)
+    strRowsSafe
     (fun r hr _ _ hrc => by simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr; cases hrc)
     (fun r hr _ _ hk => by simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr; cases hk)
     (fun r hr => by simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr; simp [S1, gen1])
     (fun _ _ _ _ hauth => hauth.elim)
-    (by have hP : (fun n => ∃ r ∈ strRows, r.1 = n) = (fun n => n = nString) := by funext n; simp [strRows, eq_comm]
-        rw [hP]; exact mono01)
+    strRowsMono
     none ⟨rfl, rfl, fun _ _ => by simp [S1, S0n]⟩
     (fun r hr _ => by
       simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
@@ -2257,50 +2315,13 @@ private def tr1 : RawOpTrace S0 S1 :=
        propProjMotiveOKMapStable_of_not_single_unindexed Metalean.False.block (fun _ c _ _ => Fin.elim0 c),
        (fun _ _ h => by cases h),
        fun hRoleInj hBlock => by
-         refine ⟨fun r hr s hrl lv ty₀ hden₀ _ => ?_, fun r hr hnot => ?_,
+         refine ⟨strFormerRowPost W₂_cur L₀ hndL hslL hRoleInj hBlock, fun r hr hnot => ?_,
            (fun _ _ h => by simp [S1, gen1] at h),
            (fun _ _ h => by simp [S1, gen1] at h),
            (fun _ _ h => by simp [S1, gen1] at h),
            (fun _ _ h => by simp [S1, gen1] at h)⟩
-         · simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
-           have hs : s = ⟨0, by decide⟩ := by cases hrl; rfl
-           subst hs
-           have htyEq : ty₀ = .sort .zero :=
-             inv_denotes_sort0_str (by rw [hndL]; rfl) (by rw [hslL]; rfl) hden₀
-           subst htyEq
-           let B₁ := extendBindingSnocInd L₀.B Metalean.False.block decStr gen1 W₂_cur strRows hRoleInj
-           let E₁ := L₀.E.snoc (.inductive Metalean.False.block)
-           have hDen : ∀ {ℓ : Nat}, denoteCoord E₁ B₁ (.ind .here ⟨0, by decide⟩) (List.nil : List (Level ℓ)) =
-               some (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0) := by
-             intro ℓ; dsimp only [denoteCoord]
-             have hlf : listToFinFun (List.nil : List (Level ℓ)) 0 = some Fin.elim0 := by
-               unfold listToFinFun; simp only [List.length_nil, ↓reduceDIte]
-               congr 1; funext i; exact Fin.elim0 i
-             rw [hlf, Option.map_some]; congr 1
-             dsimp [indHeadSpec, HeadSpec.term]
-             have hcz : ∀ {Δ : Metalean.Ctx _ ℓ 0 0} (e : Expr (L₀.ζ.snoc (.inductive False.sig)) ℓ 0),
-                 Ctx.lam e Δ = e := fun {Δ} _ => by cases Δ; rfl
-             rw [hcz]; congr 1 <;> (funext i; exact Fin.elim0 i)
-           have hTy : ∀ {ℓ : Nat}, E₁[.nil] ⊢
-               (.ind .here ⟨0, by decide⟩ Fin.elim0 Fin.elim0 Fin.elim0 : Expr _ ℓ 0) : .sort .zero :=
-             fun {ℓ} => DefeqR.indDF (K := .all) (hK := trivial) (E := E₁) (Γ := .nil) (η := .here)
-               (s := ⟨0, by decide⟩) (ls := Fin.elim0) (ps₁ := Fin.elim0) (ps₂ := Fin.elim0)
-               (is₁ := Fin.elim0) (is₂ := Fin.elim0) (fun p => p.elim0) (fun i => i.elim0)
-           refine ⟨(fun ls hlen => by
-               cases ls with
-               | nil => exact ⟨_, hDen, by simpa [Expr.map] using hTy (ℓ := _)⟩
-               | cons _ _ => cases hlen),
-             (fun _ _ _ _ _ _ _ _ _ hk => by
-               cases hk
-               exact ⟨rfl, rfl, rfl, ⟨rfl, fun j hj => by simp [vec0] at hj⟩,
-                 (fun _ => ⟨rfl, fun _ c => Fin.elim0 c⟩),
-                 (fun c => Fin.elim0 c), (fun hne => (hne rfl).elim),
-                 ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
-             (fun _ _ _ hk => by cases hk),
-             (fun _ _ _ _ _ _ _ hk => by cases hk),
-             (fun _ hk => by cases hk)⟩
-         · simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
-           exact (hnot ⟨0, by decide⟩ rfl).elim⟩)
+         simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
+         exact (hnot ⟨0, by decide⟩ rfl).elim⟩)
 
 private def tr2 : RawOpTrace S0 S2 :=
   RawOpTrace.snocDef tr1 nStrOfList dStrOfList occStrOfList eStrOfListVal (.Regular 0#u32)
@@ -2347,24 +2368,6 @@ private def tr2 : RawOpTrace S0 S2 :=
       rfl, rfl, by simp [UniverseArgs.toList]⟩)
     (fun hauth => hauth.elim)
 
-def strTrace : RawOpTrace S0 S3 :=
-  RawOpTrace.snocAxiom tr2 nSorry dSorry occSorry (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
-    (by simp [S3, mkWorld, decl3]) (by simp [S3, resOcc3])
-    mono23 ⟨rfl, rfl, rfl⟩
-    ⟨by simp [S3, gen2], by simp [S3, gen2], by simp [S3, gen2],
-     by simp [S3, gen2], by simp [S3, gen2], by simp [S3, gen2],
-     by simp [S3, gen2, nStrOfList, nSorry]⟩
-    (emptyCtx [pU]) (fun _ => rfl) rfl rfl
-    (.sort ((Lvl.param pU).succ.imax (Lvl.param pU)))
-    ((Lvl.param pU).succ.imax (Lvl.param pU))
-    (.inferPi (W := S2.W) (k := 0) rfl
-      (.inferSort rfl rfl (fun _ => ⟨fun _ _ h => h pU (List.mem_singleton.mpr rfl),
-        fun _ => .param rfl (by simp [emptyCtx])⟩))
-      .whnfRefl
-      (.sort rfl rfl rfl)
-      (CEnv.Below.mk (k := 0) fun _ h => nomatch h) (CVal.Below.sort (k := 0))
-      (.inferBound rfl (by rfl) (.vNeutral .headRigid .spineNil)) .whnfRefl)
-    .whnfRefl
 
 private theorem cleanTerm_eProp (W : World) (S_drop : U32 → Bool) (hNode : W.node eProp = some (.«Sort» lZero)) :
     CleanTerm W S_drop (fun _ => False) eProp :=
@@ -2477,166 +2480,7 @@ private theorem stateClosed_S2 : StatePreErasureClosed S2 strKeep := by
         rw [hdS2] at h1; cases h1; cases h2
     · simp [hs] at hd
 
-theorem str_preErasureClosed : PreErasureClosed strTrace strKeep := by
-  refine ⟨⟨⟨stateClosed_S0, stateClosed_S0n, stateClosed_S1,
-    (fun r₁ hr₁ r₂ hr₂ => by
-      simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr₁ hr₂
-      subst hr₁; subst hr₂; rfl),
-    (fun r₀ hr₀ _ =>
-      ⟨(fun r hr _ => by
-        simp only [strRows, List.mem_cons, List.not_mem_nil, or_false] at hr; subst hr
-        exact ⟨cleanTerm_eProp _ _ rfl,
-          .inl ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h),
-                (fun _ h => by cases h), (fun _ h => by cases h)⟩⟩),
-       (fun _ hc => by cases hc)⟩)⟩,
-    stateClosed_S1, stateClosed_S2,
-    (fun _ => by
-      have hKeepS1 : dropOfKeep S1.resOcc strKeep nString = false := by
-        simp [dropOfKeep, KeepName, S1, resOcc1, strKeep]
-      exact ⟨cleanTerm_eStrOfListTy _ _ rfl rfl hKeepS1,
-       cleanTerm_eStrOfListVal _ _ rfl rfl rfl hKeepS1,
-       (fun hauth => hauth.elim),
-       .inl ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h),
-             (fun _ h => by cases h), (fun _ h => by cases h)⟩⟩)⟩,
-    stateClosed_S2,
-    (fun hk => by simp [strKeep, occSorry, occString, occStrOfList] at hk)⟩
 
-/-- The fixture's declared `String → String` type denotes the type of its `String.ofList`
-entry in the restricted environment and transports to the full environment. -/
-theorem stringOfList_footprint_witness :
-    let R := footprint_structural_restriction strTrace strKeep strSeed' str_preErasureClosed
-    strKeep occSorry = false ∧
-    R.B'.resolve nSorry = none ∧
-    R.B'.resolve nStrOfList = some occStrOfList ∧
-    (∃ (ofL' strT' A' : Expr R.ζ' 0 0),
-      litC R.E' R.B' `String.ofList List.nil = some ofL' ∧
-      litC R.E' R.B' `String List.nil = some strT' ∧
-      (R.E'[.nil] ⊢ ofL' : .forallE A' strT'.wk)) ∧
-    (∃ (ofL strT A : Expr R.ζ 0 0),
-      litC R.E R.B `String.ofList List.nil = some ofL ∧
-      litC R.E R.B `String List.nil = some strT ∧
-      (R.E[.nil] ⊢ ofL : .forallE A strT.wk)) ∧
-    (∃ (_m' : Env.Model.{0} R.E'),
-      R.E'.Con ∧ ¬ ∃ e : Expr R.ζ' 0 0, R.E'[.nil] ⊢ e : Expr.falseTy) := by
-  intro R
-  have hDropSorry : strKeep occSorry = false := by decide
-  have hKeepStr : strKeep occString = true := by decide
-  have hKeepOfL : strKeep occStrOfList = true := by decide
-  have hResSorryNone : R.B'.resolve nSorry = none := by
-    cases h : R.B'.resolve nSorry with
-    | none => rfl
-    | some o =>
-      have ⟨hF, hK⟩ := (R.hResKeep nSorry o).mp h
-      have hro := ((R.hResOcc nSorry o).mp hF).1
-      simp [S3, resOcc3] at hro; subst hro; rw [hDropSorry] at hK; cases hK
-  have hResStrFull : R.B.resolve nString = some occString :=
-    (R.hResOcc nString occString).mpr
-      ⟨by simp [S3, resOcc3, resOcc2, resOcc1, nString, nStrOfList, nSorry],
-       dString, by simp [S3, mkWorld, decl3, decl2, decl1, nString, nStrOfList, nSorry], ⟨rfl, rfl⟩⟩
-  have hResStr' : R.B'.resolve nString = some occString := (R.hResKeep nString occString).mpr ⟨hResStrFull, hKeepStr⟩
-  have hResOfLFull : R.B.resolve nStrOfList = some occStrOfList :=
-    (R.hResOcc nStrOfList occStrOfList).mpr
-      ⟨by simp [S3, resOcc3, resOcc2, nStrOfList, nSorry],
-       dStrOfList, by simp [S3, mkWorld, decl3, decl2, nStrOfList, nSorry], ⟨rfl, rfl⟩⟩
-  have hResOfL' : R.B'.resolve nStrOfList = some occStrOfList :=
-    (R.hResKeep nStrOfList occStrOfList).mpr ⟨hResOfLFull, hKeepOfL⟩
-  have hDeclOfL' : (maskWorld S3.W (dropOfKeep S3.resOcc strKeep)).decl nStrOfList = some dStrOfList := by
-    simp [maskWorld, dropOfKeep, KeepName, S3, resOcc3, resOcc2, strKeep, mkWorld, decl3, decl2, nStrOfList, nSorry]
-  have hDeclStr' : (maskWorld S3.W (dropOfKeep S3.resOcc strKeep)).decl nString = some dString := by
-    simp [maskWorld, dropOfKeep, KeepName, S3, resOcc3, resOcc2, resOcc1, strKeep, mkWorld, decl3, decl2, decl1, nString, nStrOfList, nSorry]
-  obtain ⟨rcO', _, tyO', _, hcoO', hReadTy, _, _, hdenO', _⟩ := R.hAgrees'.declSound nStrOfList dStrOfList occStrOfList hDeclOfL' hResOfL'
-  have hcoO'1 : R.B'.coord occStrOfList = some rcO' := hcoO'
-  obtain ⟨ofL', hdenOfL', hTyInst⟩ := hdenO' (ℓ := 0) List.nil rfl
-  have hSupOfL' : R.B'.support `String.ofList = some occStrOfList := by
-    rw [R.hSupportEq']
-    change supportOf gen2 (maskWorld S3.W (dropOfKeep S3.resOcc strKeep)) R.B'.resolve `String.ofList = some occStrOfList
-    have hneq : (`String.ofList == `String) = false := by decide
-    simp only [supportOf, gen2, hneq, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
-      hDeclOfL', dStrOfList, and_self, hResOfL']
-  have hLitOfL' : litC R.E' R.B' `String.ofList List.nil = some ofL' := by
-    simp only [litC, Bind.bind, hSupOfL', hcoO'1, Option.bind_some]
-    exact hdenOfL'
-  have hPi := R.hAgrees'.nodesAgree eStrOfListTy (.Pi eString eString) rfl
-  have hConst := R.hAgrees'.nodesAgree eString (.Const nString none) rfl
-  obtain ⟨A', cod, rfl, _, hCod⟩ := exprDenotes_pi_inv hPi hReadTy
-  obtain ⟨occ, rc, strT', hRes, hCo, hDen, rfl⟩ := exprDenotes_const_nil_inv hConst rfl hCod
-  rw [hResStr'] at hRes
-  cases hRes
-  have hSupStr' : R.B'.support `String = some occString := by
-    rw [R.hSupportEq']
-    change supportOf gen2 (maskWorld S3.W (dropOfKeep S3.resOcc strKeep)) R.B'.resolve `String = some occString
-    simp [supportOf, gen2, hDeclStr', dString, hResStr']
-  have hLitStr' : litC R.E' R.B' `String List.nil = some strT' := by
-    change R.B'.coord occString = some rc at hCo
-    simpa only [litC, Bind.bind, hSupStr', hCo, Option.bind_some] using hDen
-  have hTyOfL' : R.E'[.nil] ⊢ ofL' : .forallE A' strT'.wk := by
-    have hId : (fun i : Param 0 => (List.nil : List (Level 0))[i.val]'(by exact i.elim0)) = Level.param :=
-      funext fun i => i.elim0
-    change R.E'[.nil] ⊢ ofL' : Expr.instL (fun i : Param 0 => (List.nil : List (Level 0))[i.val]'(by exact i.elim0)) (.forallE A' strT'.wk) at hTyInst
-    rw [hId] at hTyInst
-    exact (Expr.instL_param (ℓ := 0) (.forallE A' strT'.wk)) ▸ hTyInst
-  have hLitOfLFull := litC_mapHead R.hSub.toEnvMap R.hBMap hLitOfL'
-  have hLitStrFull := litC_mapHead R.hSub.toEnvMap R.hBMap hLitStr'
-  have hTyOfLFull := defeq_mapHead R.hSub.toEnvMap hTyOfL'
-  change R.E[.nil] ⊢ ofL'.mapHead R.ι.toHeadRen :
-    .forallE (A'.mapHead R.ι.toHeadRen) (strT'.wk.mapHead R.ι.toHeadRen) at hTyOfLFull
-  rw [Expr.mapHead_wk] at hTyOfLFull
-  -- Discharge `PreModeledOn R.pre'` cleanly via `preModeledOn_of_entriesCovered`:
-  obtain ⟨rcS', _, _, _, hcoS', _, _, _, _, _, hIndS', _, _, _⟩ := R.hAgrees'.declSound nString dString occString hDeclStr' hResStr'
-  obtain ⟨ιS, ηS', sS', _, hrcS', _, hnpS, hniS, hnsS, ⟨hctS, _⟩, hrecS, _, _, ⟨_, hnlS, _, _⟩⟩ :=
-    hIndS' 0#usize 0#usize vec0 false false 0#usize (vec1 nString) lZero 0#u32 rfl
-  subst hrcS'
-  have hιS : ιS = False.sig := by
-    cases ιS with
-    | mk nl np ns nn ni nc cts ani anc acts =>
-      dsimp only at hnlS hnpS hnsS hrecS hniS hctS
-      have hns1 : ns = 1 := by simpa [vec1] using hnsS.symm
-      have hnn0 : nn = 0 := (hrecS rfl).1
-      subst hnlS; cases hnpS; subst hns1; subst hnn0
-      have hni' : ni = fun _ => 0 := funext fun s => by
-        have hs : s = sS' := Fin.ext (by have h1 := s.isLt; have h2 := sS'.isLt; dsimp only at h1 h2; omega)
-        subst hs; exact hniS.symm
-      have hnc' : nc = fun _ => 0 := funext fun s => by
-        have hs : s = sS' := Fin.ext (by have h1 := s.isLt; have h2 := sS'.isLt; dsimp only at h1 h2; omega)
-        subst hs; simpa [vec0] using hctS.symm
-      have h1 : ani = Fin.elim0 := funext fun a => Fin.elim0 a
-      have h2 : anc = Fin.elim0 := funext fun a => Fin.elim0 a
-      subst hni'; subst hnc'; subst h1; subst h2
-      dsimp [False.sig]; congr 1
-      · funext s c; exact Fin.elim0 c
-      · funext a; exact Fin.elim0 a
-  subst hιS
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hInstO, _⟩ :=
-    R.hPreBody nStrOfList dStrOfList eStrOfListVal (.inl ⟨rfl, rfl, rfl⟩) occStrOfList hResOfLFull hKeepOfL
-  have hSupp' : PreModeledOn R.pre' :=
-    preModeledOn_of_entriesCovered R fun {sig} η' n occ rc' hres hk hco hidx {ζ₁} {E₁} e q _ => by
-      have hro := ((R.hResOcc n occ).mp ((R.hResKeep n occ).mp hres).1).1
-      simp only [S3, resOcc3, resOcc2, resOcc1] at hro
-      by_cases hS : n = nSorry
-      · subst hS; simp at hro; subst hro; rw [hDropSorry] at hk; cases hk
-      · simp only [ite_eq_right hS] at hro
-        by_cases hO : n = nStrOfList
-        · subst hO; simp at hro; subst hro
-          rcases hInstO with ⟨_, ηO', hcoO'2, _⟩ | ⟨_, ηO', hcoO'2, _⟩
-          · rw [hcoO'2] at hco; cases hco
-            have hsig : sig = .const .opaque 0 := (head_position_inj hidx).1.symm
-            subst hsig; cases e; trivial
-          · rw [hcoO'2] at hco; cases hco
-            have hsig : sig = .const .def 0 := (head_position_inj hidx).1.symm
-            subst hsig; cases e; trivial
-        · simp only [ite_eq_right hO] at hro
-          by_cases hSt : n = nString
-          · subst hSt; simp at hro; subst hro
-            rw [hcoS'] at hco; cases hco
-            have hsig : sig = .inductive False.sig := (head_position_inj hidx).1.symm
-            subst hsig
-            cases e with
-            | «inductive» I => exact Or.inl ⟨rfl, fun _ c => Fin.elim0 c, fun _ c => Fin.elim0 c⟩
-          · simp [hSt] at hro
-  obtain ⟨m', hCon', hNoFalse', _, _, _⟩ :=
-    footprint_relative_soundness_and_consistency strTrace strKeep strSeed' str_preErasureClosed punitModel hSupp'
-  exact ⟨hDropSorry, hResSorryNone, hResOfL', ⟨ofL', strT', A', hLitOfL', hLitStr', hTyOfL'⟩,
-    ⟨_, _, _, hLitOfLFull, hLitStrFull, hTyOfLFull⟩, ⟨m', hCon', hNoFalse'⟩⟩
 
 end StringOfListWitness
 
@@ -2895,11 +2739,7 @@ private theorem wLevel_eval (l : U32) (u : Lvl) (h : wLevel l = some u) :
       · next h2 => subst h2; cases h; exact .param rfl
       · cases h
 
-def qSeed : SeedData S0 :=
-  SeedData.ofEmpty (fun _ => rfl) (fun _ => rfl) (fun _ _ h => h) wLevel_eval rfl
 
-def qSeed' : RestrictedSeed qSeed quotKeep :=
-  RestrictedSeed.ofEmpty (fun _ => rfl) (fun _ => rfl) (fun _ _ h => h) wLevel_eval rfl quotKeep
 
 private def emptyCtx (ps : List U32) : Ctx where
   depth := 0; params := ps; scope := 0; unsafe_ := false; partial_ := false
@@ -3194,14 +3034,13 @@ private theorem empty_isRoot_pU :
   · subst h; simp [Lvl.param]
   · simp [Ne.symm h]
 
-private theorem infer_relPi_ctx (W : World) (ps : List U32) (hU : pU ∈ ps)
+private theorem infer_relPi_ctx (W : World) (ps : List U32)
     (hNode : ∀ e, W.node e = wNodes e.val)
     (hSrcLvl : ∀ l, W.srcLevel l = wSrcLevels l.val) (hLvl : ∀ l, W.level l = wLevel l)
     (ePi : U32) (hePi : wNodes ePi.val = some (.Pi eB0 eEqPi2)) :
     let Δ := emptyCtx ps
     let σ₁ := CEnv.empty.push (.rigidVar 0 (.sort (Lvl.param pU)))
     Derives W Δ (.infer .full σ₁ ePi (.sort ((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)))) := by
-  let _ := hU
   intro Δ σ₁
   have hEvB0 : Derives W Δ (.eval σ₁ eB0 (.rigidVar 0 (.sort (Lvl.param pU)))) :=
     .bound (hNode eB0) rfl
@@ -3235,7 +3074,7 @@ private theorem infer_relPi (W : World) (hNode : ∀ e, W.node e = wNodes e.val)
     let Δ := emptyCtx [pU]
     let σ₁ := CEnv.empty.push (.rigidVar 0 (.sort (Lvl.param pU)))
     Derives W Δ (.infer .full σ₁ ePi (.sort ((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)))) :=
-  infer_relPi_ctx W (List.cons pU List.nil) (List.mem_singleton.mpr rfl) hNode hSrcLvl hLvl ePi hePi
+  infer_relPi_ctx W (List.cons pU List.nil) hNode hSrcLvl hLvl ePi hePi
 
 private theorem infer_eqTy :
     Derives S0n.W (emptyCtx [pU])
@@ -3245,57 +3084,6 @@ private theorem infer_eqTy :
     (.inferSort rfl rfl (fun _ => ⟨allows_param pU, fun _ => .param rfl (by simp [emptyCtx])⟩))
     .whnfRefl (.sort rfl rfl rfl) (cenv_empty_below 0) .sort
     (infer_relPi S0n.W (fun _ => rfl) (fun _ => rfl) (fun _ => rfl) eEqPi1 rfl) .whnfRefl
-
-private theorem infer_eqReflTy :
-    Derives S1.W (emptyCtx [pU])
-      (.infer .full CEnv.empty eEqReflTy
-        (.sort ((Lvl.param pU).succ.imax ((Lvl.param pU).imax Lvl.zero)))) := by
-  let Δ := emptyCtx [pU]
-  have hNode : ∀ e, S1.W.node e = wNodes e.val := fun _ => rfl
-  have hLvl : ∀ l, S1.W.level l = wLevel l := fun _ => rfl
-  have hDeclEq : S1.W.decl nEq = some dEq := by simp [S1, mkWorld, decl1]
-  let σ₁ := CEnv.empty.push (.rigidVar 0 (.sort (Lvl.param pU)))
-  let vα : CVal := .rigidVar 0 (.sort (Lvl.param pU))
-  let σ₂ := σ₁.push (.rigidVar 1 vα)
-  let va : CVal := .rigidVar 1 vα
-  have hEqConstTy : Derives S1.W Δ (.infer .full σ₂ eEqConst (.pi eSortU CEnv.empty eEqPi1)) :=
-    .inferConst (ls := List.singleton (Lvl.param pU)) (hNode eEqConst)
-      (by simp [World.args, UniverseArgs.toList, vec1, hLvl, wLevel, lParamU, lZero, List.singleton])
-      hDeclEq rfl
-      (fun _ => ⟨(fun _ => ⟨rfl, rfl⟩),
-        (fun u hu => by simp [List.singleton] at hu; subst hu; exact allows_param pU),
-        (fun _ j hj => by simp [UniverseArgs.toList, vec1] at hj; subst hj; exact .param rfl (by simp [Δ, emptyCtx]))⟩)
-      (.constType hDeclEq rfl empty_isRoot_pU
-        (.pi (hNode eEqTy) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
-  have hEvα : Derives S1.W Δ (.eval σ₂ eB1 vα) := .bound (hNode eB1) rfl
-  have hInfα : Derives S1.W Δ (.infer .full σ₂ eB1 (.sort (Lvl.param pU))) :=
-    .inferBound (hNode eB1) rfl (.vNeutral .headRigid .spineNil)
-  have hEva : Derives S1.W Δ (.eval σ₂ eB0 va) := .bound (hNode eB0) rfl
-  have hInfa : Derives S1.W Δ (.infer .full σ₂ eB0 vα) :=
-    .inferBound (hNode eB0) rfl (.vNeutral .headRigid .spineNil)
-  have hInfEqA : Derives S1.W Δ (.infer .full σ₂ eEqA (.pi eB0 σ₁ eEqPi2)) :=
-    .appFullUses (dir := true) (hNode eEqA) hEqConstTy .whnfRefl trivial
-      (.domPi (.sort (hNode eSortU) (hLvl lParamU) rfl))
-      hInfα (fun _ => .convRefl) (fun h => by cases h) hEvα
-      (.instPi (.pi (hNode eEqPi1) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
-  have hInfEqAA : Derives S1.W Δ (.infer .full σ₂ eEqAA (.pi eB1 σ₂ eProp)) :=
-    .appFullUses (dir := true) (hNode eEqAA) hInfEqA .whnfRefl trivial
-      (.domPi (.bound (hNode eB0) rfl)) hInfa (fun _ => .convRefl) (fun h => by cases h) hEva
-      (.instPi (.pi (hNode eEqPi2) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩))
-  have hInfEqAAA : Derives S1.W Δ (.infer .full σ₂ eEqAAA (.sort Lvl.zero)) :=
-    .appFullUses (dir := true) (hNode eEqAAA) hInfEqAA .whnfRefl trivial
-      (.domPi (.bound (hNode eB1) rfl)) hInfa (fun _ => .convRefl) (fun h => by cases h) hEva
-      (.instPi (.sort (hNode eProp) (hLvl lZero) rfl))
-  have hB1 : CEnv.Below 1 σ₁ :=
-    cenv_push_below (cenv_empty_below 1) (.neutral (.rigid (by omega) .sort) fun _ h => nomatch h)
-  have hV0_1 : CVal.Below 1 vα := .neutral (.rigid (by omega) .sort) fun _ h => nomatch h
-  have hPi1 : Derives S1.W Δ (.infer .full σ₁ eEqReflPi1 (.sort ((Lvl.param pU).imax Lvl.zero))) :=
-    .inferPi (hNode eEqReflPi1)
-      (.inferBound (hNode eB0) rfl (.vNeutral .headRigid .spineNil)) .whnfRefl (.bound (hNode eB0) rfl)
-      hB1 hV0_1 hInfEqAAA .whnfRefl
-  exact .inferPi (hNode eEqReflTy)
-    (.inferSort (hNode eSortU) (hLvl lParamU) (fun _ => ⟨allows_param pU, fun _ => .param rfl (by simp [emptyCtx])⟩))
-    .whnfRefl (.sort (hNode eSortU) (hLvl lParamU) rfl) (cenv_empty_below 0) .sort hPi1 .whnfRefl
 
 private theorem infer_quotTy :
     Derives S1.W (emptyCtx [pU])
@@ -3470,9 +3258,9 @@ private theorem infer_quotLiftTy :
   have hEvRAB : Derives S3.W Δ (.eval σ₄ab eRAB vRAB) :=
     .app (hNode eRAB)
       (.app (hNode eRA) (.bound (hNode eB4) rfl) (.bound (hNode eB1) rfl)
-        (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩))
+        (.neutralApp (fun _ _ _ h _ _ => by cases h)))
       (.bound (hNode eB0) rfl)
-      (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩)
+      (.neutralApp (fun _ _ _ h _ _ => by cases h))
   have hInfEqV : Derives S3.W Δ (.infer .full σ₄abh eEqVβFAFB (.sort Lvl.zero)) := by
     let σv : CEnv := CEnv.mk (some (substOf (List.cons pU List.nil) (List.cons (Lvl.param pV) List.nil))) List.nil
     have hRootV : σv.IsRoot (List.cons pU List.nil) (List.cons (Lvl.param pV) List.nil) := ⟨rfl, rfl⟩
@@ -3508,10 +3296,10 @@ private theorem infer_quotLiftTy :
         (.instPi (.bound (hNode eB1) rfl))
     have hEvFA : Derives S3.W Δ (.eval σ₄abh eFA (.neutral (.rigid 3 vF) (List.cons va List.nil))) :=
       .app (hNode eFA) (.bound (hNode eB3) rfl) (.bound (hNode eB2) rfl)
-        (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩)
+        (.neutralApp (fun _ _ _ h _ _ => by cases h))
     have hEvFB : Derives S3.W Δ (.eval σ₄abh eFB (.neutral (.rigid 3 vF) (List.cons vb List.nil))) :=
       .app (hNode eFB) (.bound (hNode eB3) rfl) (.bound (hNode eB1) rfl)
-        (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩)
+        (.neutralApp (fun _ _ _ h _ _ => by cases h))
     have hInfEqVβFA : Derives S3.W Δ (.infer .full σ₄abh eEqVβFA
         (.pi eB1 ((σv.push vβ).push (.neutral (.rigid 3 vF) (List.cons va List.nil))) eProp)) :=
       .appFullUses (dir := true) (hNode eEqVβFA) hInfEqVβ .whnfRefl trivial
@@ -3584,9 +3372,9 @@ private theorem infer_quotLiftTy :
           (by simp [World.args, UniverseArgs.toList, vec1, hLvl, wLevel, lParamU, lZero])
           (.inl (by simp [World.cls, hDeclQ, classOf, dQuot])) rfl)
         (.bound (hNode eB4) rfl)
-        (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩))
+        (.neutralApp (fun _ _ _ h _ _ => by cases h)))
       (.bound (hNode eB3) rfl)
-      (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩)
+      (.neutralApp (fun _ _ _ h _ _ => by cases h))
   have hVQ5 : CVal.Below 5 vQ := .neutral .const (fun a ha => by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
     rcases ha with rfl | rfl
@@ -3608,7 +3396,7 @@ private theorem infer_quotLiftTy :
       (.inferSort (hNode eSortV) (hLvl lParamV) (fun _ => ⟨allows_mem hMemV, fun _ => .param rfl hMemV⟩))
       .whnfRefl (.sort (hNode eSortV) (hLvl lParamV) rfl) hB2 .sort hPi3 .whnfRefl
   have hPi1 : Derives S3.W Δ (.infer .full σ₁ eLiftPi1 _) :=
-    .inferPi (hNode eLiftPi1) (infer_relPi_ctx S3.W (List.cons pU (List.cons pV List.nil)) hMemU hNode hSrcLvl hLvl eRelPi rfl)
+    .inferPi (hNode eLiftPi1) (infer_relPi_ctx S3.W (List.cons pU (List.cons pV List.nil)) hNode hSrcLvl hLvl eRelPi rfl)
       .whnfRefl (.pi (hNode eRelPi) ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩) hB1 (.pi hB1) hPi2 .whnfRefl
   exact .inferPi (hNode eQuotLiftTy)
     (.inferSort (hNode eSortU) (hLvl lParamU) (fun _ => ⟨allows_mem hMemU, fun _ => .param rfl hMemU⟩))
@@ -3692,9 +3480,9 @@ private theorem infer_quotIndTy :
           (by simp [World.args, UniverseArgs.toList, vec1, hLvl, wLevel, lParamU, lZero])
           (.inl (by simp [World.cls, hDeclQ, classOf, dQuot])) rfl)
         (.bound (hNode eB1) rfl)
-        (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩))
+        (.neutralApp (fun _ _ _ h _ _ => by cases h)))
       (.bound (hNode eB0) rfl)
-      (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩)
+      (.neutralApp (fun _ _ _ h _ _ => by cases h))
   have hVQ2 : CVal.Below 2 vQ := .neutral .const (fun a ha => by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
     rcases ha with rfl | rfl
@@ -3735,9 +3523,9 @@ private theorem infer_quotIndTy :
             (by simp [World.args, UniverseArgs.toList, vec1, hLvl, wLevel, lParamU, lZero])
             (.inl (by simp [World.cls, hDeclQ, classOf, dQuot])) rfl)
           (.bound (hNode eB2) rfl)
-          (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩))
+          (.neutralApp (fun _ _ _ h _ _ => by cases h)))
         (.bound (hNode eB1) rfl)
-        (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩)
+        (.neutralApp (fun _ _ _ h _ _ => by cases h))
     exact .appFullUses (dir := true) (hNode eMkARA) hInfMkAR .whnfRefl trivial
       (.domPi (.bound (hNode eB1) rfl))
       (.inferBound (hNode eB0) rfl (.vNeutral .headRigid .spineNil))
@@ -3751,11 +3539,11 @@ private theorem infer_quotIndTy :
             (by simp [World.args, UniverseArgs.toList, vec1, hLvl, wLevel, lParamU, lZero])
             (.inl (by simp [World.cls, hDeclMk, classOf, dQuotMk])) rfl)
           (.bound (hNode eB3) rfl)
-          (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩))
+          (.neutralApp (fun _ _ _ h _ _ => by cases h)))
         (.bound (hNode eB2) rfl)
-        (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩))
+        (.neutralApp (fun _ _ _ h _ _ => by cases h)))
       (.bound (hNode eB0) rfl)
-      (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩)
+      (.neutralApp (fun _ _ _ h _ _ => by cases h))
   have hInfBetaMk : Derives S4.W Δ (.infer .full σ₃a eBetaMk (.sort Lvl.zero)) :=
     .appFullUses (dir := true) (hNode eBetaMk)
       (.inferBound (hNode eB1) rfl (.vNeutral .headRigid .spineNil)) .whnfRefl trivial
@@ -3784,9 +3572,9 @@ private theorem infer_quotIndTy :
           (by simp [World.args, UniverseArgs.toList, vec1, hLvl, wLevel, lParamU, lZero])
           (.inl (by simp [World.cls, hDeclQ, classOf, dQuot])) rfl)
         (.bound (hNode eB3) rfl)
-        (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩))
+        (.neutralApp (fun _ _ _ h _ _ => by cases h)))
       (.bound (hNode eB2) rfl)
-      (.neutralApp ⟨(fun ⟨_, _, _, _, h, _, _⟩ => by cases h), (fun _ _ _ h _ _ => by cases h)⟩)
+      (.neutralApp (fun _ _ _ h _ _ => by cases h))
   have hVQ4 : CVal.Below 4 vQ := .neutral .const (fun a ha => by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
     rcases ha with rfl | rfl
@@ -3843,7 +3631,7 @@ private theorem eq_block_map {ζ₁ ζ₂ : Sigs} (f : ζ₁ ⟶ ζ₂) :
   · funext a; exact Fin.elim0 a
 
 private theorem inv_denotes_pi {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ ps.length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
     {e d b : U32} {t : Expr L.ζ ps.length n}
     (hnd : L.nodes e.val = some (.Pi d b))
     (h : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hps Ξ φ e t) :
@@ -3857,7 +3645,7 @@ private theorem inv_denotes_pi {L : LogicalWorld} {ps : List U32} {hps : ps.Nodu
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_app {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ ps.length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
     {e f a : U32} {t : Expr L.ζ ps.length n}
     (hnd : L.nodes e.val = some (.App f a))
     (h : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hps Ξ φ e t) :
@@ -3871,7 +3659,7 @@ private theorem inv_denotes_app {L : LogicalWorld} {ps : List U32} {hps : ps.Nod
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_bound {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ ps.length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
     {e idx : U32} {t : Expr L.ζ ps.length n}
     (hnd : L.nodes e.val = some (.Bound idx))
     (h : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hps Ξ φ e t) :
@@ -3882,7 +3670,7 @@ private theorem inv_denotes_bound {L : LogicalWorld} {ps : List U32} {hps : ps.N
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_sortParam {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ ps.length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
     {e l p : U32} {j₀ : Fin ps.length} {t : Expr L.ζ ps.length n}
     (hnd : L.nodes e.val = some (.«Sort» l))
     (hsl : L.srcLevels l.val = some (.Param p))
@@ -3903,7 +3691,7 @@ private theorem inv_denotes_sortParam {L : LogicalWorld} {ps : List U32} {hps : 
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_sortU {L : LogicalWorld} {hps : (List.cons pU List.nil).Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
     {t : Expr L.ζ (List.cons pU List.nil).length n}
     (hnd : L.nodes eSortU.val = some (.«Sort» lParamU))
     (hsl : L.srcLevels lParamU.val = some (.Param pU))
@@ -3913,7 +3701,7 @@ private theorem inv_denotes_sortU {L : LogicalWorld} {hps : (List.cons pU List.n
     (fun j _ => Fin.ext (by have := j.isLt; simp at this; dsimp; omega)) h
 
 private theorem inv_denotes_prop {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ ps.length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
     {t : Expr L.ζ ps.length n}
     (hnd : L.nodes eProp.val = some (.«Sort» lZero))
     (hsl : L.srcLevels lZero.val = some .Zero)
@@ -3930,7 +3718,7 @@ private theorem inv_denotes_prop {L : LogicalWorld} {ps : List U32} {hps : ps.No
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_quotConst {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ ps.length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
     {ηq : Head L.ζ .quot} {j₀ : Fin ps.length} {t : Expr L.ζ ps.length n}
     (hnd : L.nodes eQuotConst.val = some (.Const nQuot (some (vec1 lParamU))))
     (hsl : L.srcLevels lParamU.val = some (.Param pU))
@@ -3964,7 +3752,7 @@ private theorem inv_denotes_quotConst {L : LogicalWorld} {ps : List U32} {hps : 
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_eqConstV {L : LogicalWorld} {hps : (List.cons pU (List.cons pV List.nil)).Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ (List.cons pU (List.cons pV List.nil)).length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU (List.cons pV List.nil)).length n m} {φ : U32 → Option (Var n)}
     {ηeq : Head L.ζ (.inductive Eq.sig)} {t : Expr L.ζ (List.cons pU (List.cons pV List.nil)).length n}
     (hnd : L.nodes eEqV.val = some (.Const nEq (some (vec1 lParamV))))
     (hsl : L.srcLevels lParamV.val = some (.Param pV))
@@ -3999,7 +3787,7 @@ private theorem inv_denotes_eqConstV {L : LogicalWorld} {hps : (List.cons pU (Li
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
 private theorem inv_denotes_quotMkConst {L : LogicalWorld} {hps : (List.cons pU List.nil).Nodup}
-    {n m : Nat} {Ξ : LocalTele L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
+    {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ (List.cons pU List.nil).length n m} {φ : U32 → Option (Var n)}
     {ηq : Head L.ζ .quot} {t : Expr L.ζ (List.cons pU List.nil).length n}
     (hnd : L.nodes eQuotMkConst.val = some (.Const nQuotMk (some (vec1 lParamU))))
     (hsl : L.srcLevels lParamU.val = some (.Param pU))
@@ -4033,14 +3821,375 @@ private theorem inv_denotes_quotMkConst {L : LogicalWorld} {hps : (List.cons pU 
   | bound _ h1 | free h1 _ | sort h1 _ | app h1 _ _ | pi h1 _ _ | lam h1 _ _
   | letE h1 _ _ _ | natLit h1 _ | strLit h1 _ | proj h1 _ _ _ _ _ _ _ _ => rw [hnd] at h1; cases h1
 
-private def tr1 : RawOpTrace S0 S1 :=
-  RawOpTrace.snocInductive tr0 Eq.sig eqRows
-    (by decide) (by simp [eqRows, nEq, nEqRefl]) (by simp [eqRows, occEq, occEqRefl]) (by simp [eqRows])
-    (fun r hr => by
+private theorem eqOpenCert_maskCell (W₁_cur : World) (drop : U32 → Bool) :
+    (maskEnv W₁_cur drop (fun _ => True) eqOpenCert.σ).cell 0 = some (.rigidVar 0 (.sort (Lvl.param pU))) := by
+  simp [eqOpenCert, maskEnv, maskCells, CEnv.push, CEnv.empty, CEnv.cell, CEnv.cells]
+  exact ⟨⟨trivial, trivial⟩, rfl⟩
+
+private theorem eqBlockWF_of_open (W₁_cur : World) (L₀ : LogicalWorld)
+    (hNodes : L₀.nodes = S0n.nodes) (hSrc : L₀.srcLevels = S0n.srcLevels)
+    (hOpenEx : ∃ S_d : U32 → Bool, ∀ c ∈ [eqOpenCert], IndOpenCertSound W₁_cur S_d L₀ c) :
+    InductiveBlockWF L₀.E (Metalean.Eq.block (ζ := L₀.ζ)) := by
+  obtain ⟨S_d, hOpen⟩ := hOpenEx
+  let L_ps : LogicalWorld :=
+    LogicalWorld.mk L₀.ζ L₀.E L₀.hE L₀.pre L₀.B L₀.nodes L₀.srcLevels (List.cons pU List.nil) (List.nodup_singleton pU) false false
+  let Γ₁ : Metalean.Ctx L₀.ζ 1 0 1 := #t[.sort (.param 0)]
+  let ρ₁ : VarMap L₀.ζ 1 1 := ⟨fun i => if i = 0 then some ⟨0, by decide⟩ else none, fun _ => none⟩
+  let Ξ₁ : Leap.EndStatement.LocalContext L₀.ζ 1 1 1 := LocalContext.nil.snocVar (.sort (.param 0))
+  have hΓ₁ : L₀.E[Γ₁] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
+  have hCtxEq : CtxEquiv L₀.E Ξ₁.toCtx Γ₁ := .snoc .nil (Relation.TransGen.single ⟨_, .sortDF⟩)
+  have hSubEq : SubstEquiv L₀.E Γ₁ Subst.id Ξ₁.letSubst := fun v => Or.inl (by fin_cases v; rfl)
+  have hRigidB : RigidDomBelow ρ₁.rigid 1 := fun lvl h => by
+    simp only [ρ₁] at h; split at h <;> simp_all
+  have hLocOK : LocalsOK W₁_cur L_ps Γ₁ ρ₁ (maskCtx W₁_cur S_d (fun _ => True) (emptyCtx (List.cons pU List.nil))).locals :=
+    ⟨fun _ _ h => by simp [maskCtx, emptyCtx] at h, fun _ _ _ h => by simp [maskCtx, emptyCtx] at h⟩
+  have hFreeA : FreeMapAgrees ρ₁.loc (fun _ => none) Subst.id :=
+    ⟨(fun _ _ h => by cases h), (fun _ _ h => by simp [ρ₁] at h)⟩
+  have hCEnv : CEnvRepOn W₁_cur L_ps Γ₁ ρ₁ (maskEnv W₁_cur S_d (fun _ => True) eqOpenCert.σ)
+      (List.cons pU List.nil) (List.nodup_singleton pU) 1 Level.param Subst.id (fun i => ¬ Avoids W₁_cur eEqPi1 i) := by
+    refine ⟨(fun ν φ hmatch i => by fin_cases i; exact hmatch ⟨0, Nat.zero_lt_one⟩),
+      (fun v => ⟨.sort (.param 0), by
+        fin_cases v
+        exact hΓ₁.var ⟨0, by decide⟩⟩),
+      (fun j v hv => by
+        cases j with
+        | zero => decide
+        | succ j' =>
+          simp only [eqOpenCert, maskEnv, maskCells, CEnv.push, CEnv.empty, CEnv.cell, CEnv.cells,
+            List.getElem?_cons_succ, List.getElem?_nil, Option.join] at hv
+          cases hv),
+      (fun i hi _ => by
+        have hi0 : i = 0 := by omega
+        subst hi0
+        refine ⟨.rigidVar 0 (.sort (Lvl.param pU)),
+          eqOpenCert_maskCell W₁_cur S_d, ?_⟩
+        exact .neutral (args' := List.nil) (.rigid (by simp [ρ₁]) (by exact (RepC.sort (W := W₁_cur) (L := L_ps) (Γ := Γ₁) (ρ := ρ₁) (fun ν φ hmatch => hmatch ⟨0, Nat.zero_lt_one⟩)))) rfl (fun _ hi => by cases hi))⟩
+  obtain ⟨_, _, e', T', hDenE', _, _, hTyE', _⟩ :=
+    hOpen eqOpenCert List.mem_cons_self Γ₁ ρ₁ Ξ₁ (fun _ => none) Subst.id
+      hΓ₁ hCtxEq hSubEq hRigidB hLocOK hFreeA hCEnv
+  have he'Eq : e' = .forallE (.var ⟨0, by decide⟩) (.forallE (.var ⟨0, by decide⟩) (.sort .zero)) := by
+    obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eB0) (b := eEqPi2) (by rw [hNodes]; rfl) hDenE'
+    obtain ⟨d3, b3, rfl, hd3, hb3⟩ := inv_denotes_pi (d := eB1) (b := eProp) (by rw [hNodes]; rfl) hb2
+    obtain ⟨_, hB2⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hNodes]; rfl) hd2
+    obtain ⟨_, hB3⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hNodes]; rfl) hd3
+    have hP := inv_denotes_prop (by rw [hNodes]; rfl) (by rw [hSrc]; rfl) hb3
+    rw [hB2, hB3, hP]; rfl
+  have hId : Expr.subst Subst.id e' = e' := Expr.subst_id e'
+  have hTyE'' : L₀.E[Γ₁] ⊢ e' : T' := by
+    dsimp only [L_ps, eqOpenCert, emptyCtx] at hTyE'
+    exact hId ▸ hTyE'
+  have hTyPi : L₀.E[Γ₁] ⊢ .forallE (.var ⟨0, by decide⟩) (.forallE (.var ⟨0, by decide⟩) (.sort .zero)) : T' :=
+    he'Eq ▸ hTyE''
+  have ⟨⟨u₁, hDom1⟩, ⟨_, hBody1⟩⟩ := hTyPi.forallE_inv
+  have ⟨⟨u₂, hDom2⟩, _⟩ := hBody1.forallE_inv
+  refine ⟨.snoc (.snoc .nil ⟨.succ (.param 0), trivial, .sortDF⟩) ⟨u₁, trivial, hDom1⟩,
+    fun ⟨s, hs⟩ => match s, hs with | 0, _ => .snoc .nil ⟨u₂, trivial, hDom2⟩,
+    fun ⟨s, hs⟩ ⟨c, hc⟩ => match s, hs, c, hc with
+      | 0, _, 0, _ => ⟨fun f => Fin.elim0 f, fun f => Fin.elim0 f,
+          fun ⟨i, hi⟩ => match i, hi with
+            | 0, _ => .var (v := ⟨1, by dsimp [Eq.sig, Eq.ctorSig]; omega⟩) (.var (v := (0 : Var 2)) .sortDF)⟩,
+    fun a => Fin.elim0 a⟩
+
+private theorem eqRowsSafe : ∀ r ∈ eqRows, r.2.1.Safe ∧ r.2.1.params.Nodup ∧
+    S1.W.decl r.1 = some r.2.1 ∧ S1.resOcc r.1 = some r.2.2.1 := by
+  intro r hr
+  simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
+  rcases hr with rfl | rfl <;>
+    exact ⟨⟨rfl, rfl⟩, List.nodup_singleton pU, by simp [S1, mkWorld, decl1, nEq, nEqRefl],
+      by simp [S1, resOcc1, nEq, nEqRefl]⟩
+
+private abbrev eqEnv (L₀ : LogicalWorld) := L₀.E.snoc (.inductive Metalean.Eq.block)
+
+private abbrev eqBindings (W₂_cur : World) (L₀ : LogicalWorld)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole eqRows o₁ = some role →
+      lookupNewRole eqRows o₂ = some role → o₁ = o₂) :=
+  extendBindingSnocInd L₀.B Metalean.Eq.block decEq emptyGen W₂_cur eqRows hRoleInj
+
+private def eqFormerType {ζ : Sigs} {ℓ : Nat} (l : Level ℓ) : Expr ζ ℓ 0 :=
+  .forallE (.sort l) (.forallE (.var ⟨0, by decide⟩) (.forallE (.var ⟨0, by decide⟩) (.sort .zero)))
+
+private theorem eqIndDenotes (W₂_cur : World) (L₀ : LogicalWorld)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole eqRows o₁ = some role →
+      lookupNewRole eqRows o₂ = some role → o₁ = o₂)
+    {ℓ : Nat} (l : Level ℓ) :
+    let E₁ := eqEnv L₀
+    let B₁ := eqBindings W₂_cur L₀ hRoleInj
+    denoteCoord E₁ B₁ (.ind .here ⟨0, by decide⟩) (List.cons l List.nil) =
+      some (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)).term := by
+  intro E₁ B₁
+  dsimp only [denoteCoord, listToFinFun]
+  simp only [List.length_cons, List.length_nil, ↓reduceDIte, Option.map_some]
+  congr 1; congr 1; congr 1; funext i; fin_cases i; rfl
+
+private theorem eqFormerRowPost
+    (W₂_cur : World) (L₀ : LogicalWorld)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole eqRows o₁ = some role →
+      lookupNewRole eqRows o₂ = some role → o₁ = o₂)
+    (hBlock : InductiveBlockWF L₀.E Metalean.Eq.block)
+    (hNodes : L₀.nodes = S0n.nodes) (hSrc : L₀.srcLevels = S0n.srcLevels) :
+    IndFormerRowPost (S₂ := S1) W₂_cur L₀ eqRows eqRowsSafe Metalean.Eq.block decEq hRoleInj hBlock := by
+  let B₁ := eqBindings W₂_cur L₀ hRoleInj
+  let E₁ := eqEnv L₀
+  have hE₁ : EnvWF E₁ := .snoc L₀.hE (.inductive hBlock)
+  have hResRefl : B₁.resolve nEqRefl = some occEqRefl := by
+    dsimp only [B₁, eqBindings, extendBindingSnocInd, lookupNewOcc, eqRows]; simp [nEq, nEqRefl]
+  have hCoRefl : B₁.coord occEqRefl = some (.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩) := by
+    dsimp only [B₁, eqBindings, extendBindingSnocInd, lookupNewRole, eqRows]; simp [occEq, occEqRefl]; rfl
+  have hDenEq {ℓ : Nat} (l : Level ℓ) := eqIndDenotes W₂_cur L₀ hRoleInj l
+  intro r hr s hrs lv ty₀ hDenTy₀ _
+  simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
+  rcases hr with rfl | rfl
+  · cases hrs
+    have hTyEq : ty₀ = (eqFormerType (.param ⟨0, by decide⟩) : Expr L₀.ζ 1 0) := by
+      obtain ⟨d1, b1, rfl, hd1, hb1⟩ := inv_denotes_pi (d := eSortU) (b := eEqPi1) (by rw [hNodes]; rfl) hDenTy₀
+      obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eB0) (b := eEqPi2) (by rw [hNodes]; rfl) hb1
+      obtain ⟨d3, b3, rfl, hd3, hb3⟩ := inv_denotes_pi (d := eB1) (b := eProp) (by rw [hNodes]; rfl) hb2
+      have hS := inv_denotes_sortU (by rw [hNodes]; rfl) (by rw [hSrc]; rfl) hd1
+      obtain ⟨_, hB2⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hNodes]; rfl) hd2
+      obtain ⟨_, hB3⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hNodes]; rfl) hd3
+      have hP := inv_denotes_prop (by rw [hNodes]; rfl) (by rw [hSrc]; rfl) hb3
+      rw [hS, hB2, hB3, hP]; rfl
+    subst hTyEq
+    refine ⟨(fun {ℓ} ls hlen => by
+      cases ls with
+      | nil => cases hlen
+      | cons l rest =>
+        cases rest with
+        | cons _ _ => cases hlen
+        | nil =>
+          have ⟨hTele, hBody⟩ := indHeadSpec_wf (E := E₁) (η := .here) (s := ⟨0, by decide⟩) (ls := fun _ => l) hE₁
+          have ht := HeadSpec.term_hasType (Γ := .nil) (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)) hTele hBody
+          refine ⟨_, hDenEq l, ?_⟩
+          exact ht),
+      (fun _ _ _ _ _ _ _ _ _ hk => by
+        cases hk
+        refine ⟨rfl, rfl, rfl,
+          ⟨rfl, fun j hj => by
+            have hj0 : j = 0 := by simp [vec1] at hj; omega
+            subst hj0; exact ⟨occEqRefl, hResRefl, hCoRefl⟩⟩,
+          (fun _ => ⟨rfl, fun s c => by fin_cases s; fin_cases c; rfl⟩),
+          (fun c => Layered.Nbe.rowFieldExchange_arity_zero hE₁ _ (by fin_cases c; rfl)),
+          (fun hne => (hne rfl).elim),
+          ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
+      (fun _ _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk), (fun _ hk => by cases hk)⟩
+  · cases hrs
+
+private theorem eqHeadSaturated (L₀ : LogicalWorld) (hBlock : InductiveBlockWF L₀.E Metalean.Eq.block)
+    {ℓ : Nat} (l : Level ℓ) :
+    let E₁ := eqEnv L₀
+    let eqTerm := (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)).term
+        let Γ₂ : Metalean.Ctx _ ℓ 0 2 := #t[.sort l, .var ⟨0, by decide⟩]
+        E₁[Γ₂] ⊢ .app (.app (.app eqTerm.wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨1, by decide⟩) ≡
+          .ind .here ⟨0, by decide⟩ (fun _ => l) ![.var ⟨0, by decide⟩, .var ⟨1, by decide⟩] ![.var ⟨1, by decide⟩] : .sort .zero := by
+      intro E₁ eqTerm Γ₂
+      have hE₁ : EnvWF E₁ := .snoc L₀.hE (.inductive hBlock)
+      have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
+      have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+        exact h0.var ⟨0, by decide⟩
+      have hΓ₂ : E₁[Γ₂] ⊢ ok := h0.snoc ⟨_, hv0⟩
+      have hvα : E₁[Γ₂] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+        exact hΓ₂.var ⟨0, by decide⟩
+      have hva : E₁[Γ₂] ⊢ .var ⟨1, by decide⟩ : .var ⟨0, by decide⟩ := by
+        exact hΓ₂.var ⟨1, by decide⟩
+      let H := indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)
+      have ⟨hTele, hBody⟩ := indHeadSpec_wf (E := E₁) (η := .here) (s := ⟨0, by decide⟩) (ls := fun _ => l) hE₁
+      have hHT0 := HeadSpec.term_hasType (Γ := Γ₂) H hTele hBody
+      have hHT : E₁[Γ₂] ⊢ H.term.wkClosed :
+          .forallE (.sort l) (.forallE (.var ⟨2, by decide⟩) (.forallE (.var ⟨2, by decide⟩) (.sort .zero))) := by
+        have hT : (H.type.wkClosed : Expr _ ℓ 2) =
+            .forallE (.sort l) (.forallE (.var ⟨2, by decide⟩) (.forallE (.var ⟨2, by decide⟩) (.sort .zero))) := by
+          simp only [H, indHeadSpec, HeadSpec.type, E₁, Env.get, Entry.map, eq_block_map, Entry.block]
+          rfl
+        rwa [hT] at hHT0
+      have hApp1 : E₁[Γ₂] ⊢ .app H.term.wkClosed (.var ⟨0, by decide⟩) :
+          .forallE (.var ⟨0, by decide⟩) (.forallE (.var ⟨0, by decide⟩) (.sort .zero)) := by
+        have ⟨_, hF⟩ := hHT.regular
+        have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
+        have h1 := DefeqR.appDF hd hc hHT hvα (hc.inst_congr hvα)
+        exact h1
+      have hApp2 : E₁[Γ₂] ⊢ .app (.app H.term.wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩) :
+          .forallE (.var ⟨0, by decide⟩) (.sort .zero) := by
+        have ⟨_, hF⟩ := hApp1.regular
+        have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
+        have h2 := DefeqR.appDF hd hc hApp1 hva (hc.inst_congr hva)
+        exact h2
+      have hApp3 : E₁[Γ₂] ⊢ .app (.app (.app H.term.wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨1, by decide⟩) :
+          .sort .zero := by
+        have ⟨_, hF⟩ := hApp2.regular
+        have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
+        have h3 := DefeqR.appDF hd hc hApp2 hva (hc.inst_congr hva)
+        exact h3
+      let xs3 : Fin 3 → Expr (L₀.ζ.snoc (.inductive Eq.sig)) ℓ 2 :=
+        fun i => match i with
+          | ⟨0, _⟩ => .var ⟨0, by decide⟩
+          | ⟨1, _⟩ => .var ⟨1, by decide⟩
+          | ⟨2, _⟩ => .var ⟨1, by decide⟩
+      have hSat := HeadSpec.term_saturate_defeq H (xs := xs3) hE₁ hΓ₂ (by exact hApp3)
+      have hBod : H.body.subst xs3 =
+          .ind .here ⟨0, by decide⟩ (fun _ => l) ![.var ⟨0, by decide⟩, .var ⟨1, by decide⟩] ![.var ⟨1, by decide⟩] := by
+        simp only [H, indHeadSpec, Expr.subst_ind, Expr.subst_var]
+        congr 1
+        · funext p; fin_cases p <;> rfl
+        · funext i; fin_cases i; rfl
+      have hSat' : E₁[Γ₂] ⊢
+          .app (.app (.app eqTerm.wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨1, by decide⟩) ≡
+          H.body.subst xs3 : .sort .zero := hSat
+      rwa [hBod] at hSat'
+
+private abbrev eqTerm (L₀ : LogicalWorld) {ℓ : Nat} (l : Level ℓ) :=
+  (indHeadSpec (eqEnv L₀) .here ⟨0, by decide⟩ (fun _ => l)).term
+
+private def eqReflType (L₀ : LogicalWorld) {ℓ : Nat} (l : Level ℓ) : Expr (L₀.ζ.snoc (.inductive Eq.sig)) ℓ 0 :=
+  .forallE (.sort l) (.forallE (.var ⟨0, by decide⟩)
+    (.app (.app (.app (eqTerm L₀ l).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨1, by decide⟩)))
+
+private theorem eqReflHead_type (L₀ : LogicalWorld) {ℓ : Nat} (l : Level ℓ) :
+    let E₁ := eqEnv L₀
+    (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ (fun _ => l) (Perm.id 0) .nil).type =
+      .forallE (.sort l) (.forallE (.var ⟨0, by decide⟩)
+        (.ind .here ⟨0, by decide⟩ (fun _ => l) ![.var ⟨0, by decide⟩, .var ⟨1, by decide⟩] ![.var ⟨1, by decide⟩])) := by
+  intro E₁
+  simp only [ctorHeadSpec, HeadSpec.type, E₁, eqEnv, Env.get, Entry.map, eq_block_map, Entry.block]
+  change Expr.forallE (.sort l) (.forallE (.var ⟨0, by decide⟩) (.ind .here ⟨0, by decide⟩ (fun _ => l) _ _)) = _
+  congr 1; congr 1; congr 1
+  · funext p; fin_cases p <;> rfl
+  · funext i; fin_cases i; rfl
+
+private theorem eqReflType_inst (L₀ : LogicalWorld) {ℓ : Nat} (l : Level ℓ) :
+    (eqReflType L₀ (.param (0 : Fin 1))).instL (fun i : Fin 1 => [l][i.val]'(i.isLt)) =
+      .forallE (.sort l) (.forallE (.var ⟨0, by decide⟩)
+        (.app (.app (.app (eqTerm L₀ l).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨1, by decide⟩))) := by
+  let ls : Fin 1 → Level ℓ := fun i => [l][i.val]'(i.isLt)
+  change (eqReflType L₀ (.param (0 : Fin 1))){ls} = _
+  simp only [eqReflType, Expr.inst_forallE, Expr.inst_sort, Expr.inst_var, Expr.instL_app, Expr.instL_wkClosed]
+  congr 1
+
+private theorem eqReflType_eq (L₀ : LogicalWorld) (hBlock : InductiveBlockWF L₀.E Metalean.Eq.block)
+    {ℓ : Nat} (l : Level ℓ) :
+    let E₁ := eqEnv L₀
+    E₁[.nil] ⊢ (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ (fun _ => l) (Perm.id 0) .nil).type ≡
+      (eqReflType L₀ (.param (0 : Fin 1))).instL (fun i : Fin 1 => [l][i.val]'(i.isLt)) :
+      .sort (.imax (.succ l) (.imax l .zero)) := by
+  intro E₁
+  have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
+  have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+    exact h0.var ⟨0, by decide⟩
+  have hBodyEq : E₁[(#t[.sort l, .var ⟨0, by decide⟩] : Metalean.Ctx _ ℓ 0 2)] ⊢
+      .ind .here ⟨0, by decide⟩ (fun _ => l) ![.var ⟨0, by decide⟩, .var ⟨1, by decide⟩] ![.var ⟨1, by decide⟩] ≡
+      .app (.app (.app (eqTerm L₀ l).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨1, by decide⟩) : .sort .zero :=
+    (eqHeadSaturated L₀ hBlock l).symm
+  have hForall := DefeqR.forallEDF .sortDF (.forallEDF hv0 hBodyEq hBodyEq) (.forallEDF hv0 hBodyEq hBodyEq)
+  rw [eqReflHead_type, eqReflType_inst]
+  exact hForall
+
+private theorem eqCtorRowPost
+    (W₂_cur : World) (L₀ : LogicalWorld)
+    (hRoleInj : ∀ o₁ o₂ role, lookupNewRole eqRows o₁ = some role →
+      lookupNewRole eqRows o₂ = some role → o₁ = o₂)
+    (hBlock : InductiveBlockWF L₀.E Metalean.Eq.block)
+    : let L₁ := LogicalWorld.mk _ (eqEnv L₀) (.snoc L₀.hE (.inductive hBlock))
+        L₀.pre.step (eqBindings W₂_cur L₀ hRoleInj) S1.nodes S1.srcLevels List.nil List.nodup_nil false false
+      ∀ r ∈ eqRows, (∀ s, r.2.2.2 ≠ .ind s) → RowReadsAsC L₁ r.2.1 r.2.2.1 := by
+  dsimp only
+  let B₁ := eqBindings W₂_cur L₀ hRoleInj
+  let E₁ := eqEnv L₀
+  have hE₁ : EnvWF E₁ := .snoc L₀.hE (.inductive hBlock)
+  have hResEq : B₁.resolve nEq = some occEq := by
+    dsimp only [B₁, eqBindings, extendBindingSnocInd, lookupNewOcc, eqRows]; simp
+  have hCoEq : B₁.coord occEq = some (.ind .here ⟨0, by decide⟩) := by
+    dsimp only [B₁, eqBindings, extendBindingSnocInd, lookupNewRole, eqRows]; simp; rfl
+  have hCoRefl : B₁.coord occEqRefl = some (.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩) := by
+    dsimp only [B₁, eqBindings, extendBindingSnocInd, lookupNewRole, eqRows]; simp [occEq, occEqRefl]; rfl
+  have hDenEq {ℓ : Nat} (l : Level ℓ) := eqIndDenotes W₂_cur L₀ hRoleInj l
+  have hDenRefl : ∀ {ℓ : Nat} (l : Level ℓ),
+      denoteCoord E₁ B₁ (.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩) (List.cons l List.nil) =
+        some (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ (fun _ => l) (Perm.id 0) .nil).term := by
+    intro ℓ l; dsimp only [denoteCoord]
+    have hdec : B₁.indDecor .here = some decEq := rfl
+    have hlf : listToFinFun (List.cons l List.nil) 1 = some (fun _ => l) := by
+      unfold listToFinFun; simp only [List.length_cons, List.length_nil, ↓reduceDIte]
+      congr 1; funext i; fin_cases i; rfl
+    simp only [hdec, hlf, Option.bind_eq_bind, Option.bind_some, pure, decEq]
+    rfl
+  intro r hr hnot
+  simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
+  rcases hr with rfl | rfl
+  · exact (hnot ⟨0, by decide⟩ rfl).elim
+  · let uP : Level 1 := .param 0
+    let tyRefl := eqReflType L₀ uP
+    have hDenTy : ExprDenotes E₁ .all B₁ S1.nodes S1.srcLevels (List.cons pU List.nil) (List.nodup_singleton pU)
+        .nil (fun _ => none) eEqReflTy tyRefl :=
+      .pi rfl (.sort rfl ⟨.param 0, .param rfl (by simp), rfl⟩)
+        (.pi rfl (.bound (idx := 0#u32) (by decide) rfl)
+          (.app rfl (.app rfl (.app rfl
+            (.const rfl hResEq hCoEq (by
+              simp only [UniverseArgs.toList, vec1]
+              exact .cons ⟨.param 0, .param rfl (by simp), rfl⟩ .nil) (hDenEq uP))
+            (.bound (idx := 1#u32) (by decide) rfl)) (.bound (idx := 0#u32) (by decide) rfl)) (.bound (idx := 0#u32) (by decide) rfl)))
+    have hPTy : ExprProjTeleOK E₁ B₁ S1.nodes eEqReflTy tyRefl :=
+      .pi rfl (.sort rfl) (.pi rfl (.bound rfl)
+        (.app rfl (.app rfl (.app rfl (.const rfl) (.bound rfl)) (.bound rfl)) (.bound rfl)))
+    have hTyReflWf : E₁[.nil] ⊢ tyRefl : .sort (.imax (.succ uP) (.imax uP .zero)) := by
+      have h := (eqReflType_eq L₀ hBlock uP).right
+      have hId : (fun i : Fin 1 => [uP][i.val]'(i.isLt)) = Level.param := by
+        funext i
+        fin_cases i
+        rfl
+      change E₁[.nil] ⊢ tyRefl.instL (fun i : Fin 1 => [uP][i.val]'(i.isLt)) : _ at h
+      rw [hId] at h
+      exact (Expr.instL_param tyRefl) ▸ h
+    refine ⟨.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩, List.nodup_singleton pU, tyRefl, _, hCoRefl, hDenTy, hPTy, hTyReflWf,
+      (fun {ℓ} ls hlen => by
+        cases ls with
+        | nil => cases hlen
+        | cons l rest =>
+          cases rest with
+          | cons _ _ => cases hlen
+          | nil =>
+            have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
+            have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+              exact h0.var ⟨0, by decide⟩
+            let fls : Fin Eq.sig.nlevels → Level ℓ := fun _ => l
+            let fNil : Ctx (L₀.ζ.snoc (.inductive Eq.sig)) ℓ 2 2 := Tele.nil
+            have hΓp : E₁[(E₁.get .here).block.params{fls} ++ fNil] ⊢ ok := by
+              have hpEq : (E₁.get .here).block.params{fls} ++ fNil =
+                  (#t[.sort l, .var ⟨0, by decide⟩] : Metalean.Ctx _ ℓ 0 2) := by
+                simp only [E₁, Env.get, Entry.map, eq_block_map, Entry.block, fls, fNil, Metalean.Eq.block]
+                rfl
+              rw [hpEq]
+              exact h0.snoc ⟨_, hv0⟩
+            have ⟨hTele, hBody⟩ := ctorHeadSpec_wf (E := E₁) (η := .here) (s := ⟨0, by decide⟩) (c := ⟨0, by decide⟩)
+              (ls := fls) (p := Perm.id 0) (fields' := fNil) hE₁ hΓp (fun i => Fin.elim0 i)
+            have ht := HeadSpec.term_hasType (Γ := .nil)
+              (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ fls (Perm.id 0) fNil) hTele hBody
+            exact ⟨_, hDenRefl l, .defeqDF (eqReflType_eq L₀ hBlock l) (by simpa [Expr.wkClosed, fls, fNil] using ht)⟩),
+      (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ _ _ hk => by cases hk),
+      (fun _ _ _ hk => by
+        cases hk
+        exact ⟨Eq.sig, .here, ⟨0, by decide⟩, ⟨0, by decide⟩, occEq, rfl, hResEq, hCoEq, rfl, rfl,
+          fun _ _ hi _ _ => False.elim (hi.elim ⟨0, by decide⟩)⟩),
+      (fun _ _ _ _ _ _ _ hk => by cases hk), (fun _ hk => by cases hk)⟩
+
+private theorem eqRowsMono : RawStepMono S0n S1 (fun n => ∃ r ∈ eqRows, r.1 = n) := by
+  have hNames : (fun n => ∃ r ∈ eqRows, r.1 = n) = (fun n => n = nEq ∨ n = nEqRefl) := by
+    funext n
+    apply propext
+    constructor
+    · rintro ⟨r, hr, rfl⟩
       simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
-      rcases hr with rfl | rfl <;>
-        exact ⟨⟨rfl, rfl⟩, List.nodup_singleton pU, by simp [S1, mkWorld, decl1, nEq, nEqRefl],
-          by simp [S1, resOcc1, nEq, nEqRefl]⟩)
+      rcases hr with rfl | rfl
+      · exact Or.inl rfl
+      · exact Or.inr rfl
+    · rintro (rfl | rfl)
+      · exact ⟨(nEq, dEq, occEq, .ind ⟨0, by decide⟩), List.mem_cons_self, rfl⟩
+      · exact ⟨(nEqRefl, dEqRefl, occEqRefl, .ctor ⟨0, by decide⟩ ⟨0, by decide⟩),
+          List.mem_cons_of_mem _ List.mem_cons_self, rfl⟩
+  exact hNames.symm ▸ mono01
+
+private def tr1 : RawOpTrace S0 S1 :=
+  RawOpTrace.snocInductive (S₁ := S0n) (S₂ := S1) tr0 Eq.sig eqRows
+    (by decide) (by simp [eqRows, nEq, nEqRefl]) (by simp [eqRows, occEq, occEqRefl]) (by simp [eqRows])
+    eqRowsSafe
     (fun r hr s c hrc => by
       simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
       rcases hr with rfl | rfl
@@ -4050,8 +4199,7 @@ private def tr1 : RawOpTrace S0 S1 :=
       simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
       rcases hr with rfl | rfl <;> cases hk)
     (fun _ _ => nofun) (fun _ _ _ _ hauth => hauth.elim)
-    (by have hP : (fun n => ∃ r ∈ eqRows, r.1 = n) = (fun n => n = nEq ∨ n = nEqRefl) := by funext n; simp [eqRows, eq_comm]
-        rw [hP]; exact mono01)
+    eqRowsMono
     (some (nEq, occEq))
     ⟨rfl, rfl, fun nE oE => by simp [S1, S0n, eqAt1, eq_comm]⟩
     (fun r hr hEx => by
@@ -4061,296 +4209,191 @@ private def tr1 : RawOpTrace S0 S1 :=
       · rcases hEx with ⟨_, h⟩; cases h)
     (List.cons eqOpenCert List.nil)
     (fun W₁_cur W₂_cur L₀ _ _ hNodes hSrc _ _ _ _ hOpenEx =>
-      -- Actively consume the universe-polymorphic `IndOpenCertSound` on `eqOpenCert` (`Δ.params = [pU]`, `d = 1`)
-      -- to construct the `InductiveBlockWF` parameter and index typing directly from the open certificate:
-      have hEqBlockWF : InductiveBlockWF L₀.E (Metalean.Eq.block (ζ := L₀.ζ)) := by
-        obtain ⟨S_d, hOpen⟩ := hOpenEx
-        let L_ps : LogicalWorld :=
-          LogicalWorld.mk L₀.ζ L₀.E L₀.hE L₀.pre L₀.B L₀.nodes L₀.srcLevels (List.cons pU List.nil) (List.nodup_singleton pU) false false
-        let Γ₁ : Metalean.Ctx L₀.ζ 1 0 1 := #t[.sort (.param 0)]
-        let ρ₁ : VarMap L₀.ζ 1 1 := ⟨fun i => if i = 0 then some ⟨0, by decide⟩ else none, fun _ => none⟩
-        let Ξ₁ : LocalTele L₀.ζ 1 1 1 := LocalTele.nil.snocVar (.sort (.param 0))
-        have hΓ₁ : L₀.E[Γ₁] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
-        have hCtxEq : CtxEquiv L₀.E Ξ₁.toCtx Γ₁ := .snoc .nil (Relation.TransGen.single ⟨_, .sortDF⟩)
-        have hSubEq : SubstEquiv L₀.E Γ₁ Subst.id Ξ₁.letSubst := fun v => Or.inl (by fin_cases v; rfl)
-        have hRigidB : RigidDomBelow ρ₁.rigid 1 := fun lvl h => by
-          simp only [ρ₁] at h; split at h <;> simp_all
-        have hLocOK : LocalsOK W₁_cur L_ps Γ₁ ρ₁ (maskCtx W₁_cur S_d (fun _ => True) (emptyCtx (List.cons pU List.nil))).locals :=
-          ⟨fun _ _ h => by simp [maskCtx, emptyCtx] at h, fun _ _ _ h => by simp [maskCtx, emptyCtx] at h⟩
-        have hFreeA : FreeMapAgrees ρ₁.loc (fun _ => none) Subst.id :=
-          ⟨(fun _ _ h => by cases h), (fun _ _ h => by simp [ρ₁] at h)⟩
-        have hCEnv : CEnvRepOn W₁_cur L_ps Γ₁ ρ₁ (maskEnv W₁_cur S_d (fun _ => True) eqOpenCert.σ)
-            (List.cons pU List.nil) (List.nodup_singleton pU) 1 Level.param Subst.id (fun i => ¬ Avoids W₁_cur eEqPi1 i) := by
-          refine ⟨(fun ν φ hmatch i => by fin_cases i; exact hmatch ⟨0, Nat.zero_lt_one⟩),
-            (fun v => ⟨.sort (.param 0), by
-              fin_cases v
-              simpa [L_ps, Γ₁, Subst.id, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₁.var ⟨0, by decide⟩⟩),
-            (fun j v hv => by
-              cases j with
-              | zero => decide
-              | succ j' =>
-                simp only [eqOpenCert, maskEnv, maskCells, CEnv.push, CEnv.empty, CEnv.cell, CEnv.cells,
-                  List.getElem?_cons_succ, List.getElem?_nil, Option.join] at hv
-                cases hv),
-            (fun i hi _ => by
-              have hi0 : i = 0 := by omega
-              subst hi0
-              refine ⟨.rigidVar 0 (.sort (Lvl.param pU)),
-                by simp [eqOpenCert, maskEnv, maskCells, CEnv.push, CEnv.empty, CEnv.cell, CEnv.cells]; exact ⟨⟨trivial, trivial⟩, rfl⟩, ?_⟩
-              exact .neutral (args' := List.nil) (.rigid (by simp [ρ₁]) (by simpa [L_ps, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using
-                (RepC.sort (W := W₁_cur) (L := L_ps) (Γ := Γ₁) (ρ := ρ₁) (fun ν φ hmatch => hmatch ⟨0, Nat.zero_lt_one⟩)))) rfl (fun _ hi => by cases hi))⟩
-        obtain ⟨_, _, e', T', hDenE', _, _, hTyE', _⟩ :=
-          hOpen eqOpenCert List.mem_cons_self Γ₁ ρ₁ Ξ₁ (fun _ => none) Subst.id
-            hΓ₁ hCtxEq hSubEq hRigidB hLocOK hFreeA hCEnv
-        have he'Eq : e' = .forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩) (.sort .zero)) := by
-          obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eB0) (b := eEqPi2) (by rw [hNodes]; rfl) hDenE'
-          obtain ⟨d3, b3, rfl, hd3, hb3⟩ := inv_denotes_pi (d := eB1) (b := eProp) (by rw [hNodes]; rfl) hb2
-          obtain ⟨_, hB2⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hNodes]; rfl) hd2
-          obtain ⟨_, hB3⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hNodes]; rfl) hd3
-          have hP := inv_denotes_prop (by rw [hNodes]; rfl) (by rw [hSrc]; rfl) hb3
-          rw [hB2, hB3, hP]; rfl
-        have hId : Expr.subst Subst.id e' = e' := Expr.subst_id e'
-        have hTyE'' : L₀.E[Γ₁] ⊢ e' : T' := by
-          dsimp only [L_ps, eqOpenCert, emptyCtx] at hTyE'
-          exact hId ▸ hTyE'
-        have hTyPi : L₀.E[Γ₁] ⊢ .forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩) (.sort .zero)) : T' :=
-          he'Eq ▸ hTyE''
-        have ⟨⟨u₁, hDom1⟩, ⟨_, hBody1⟩⟩ := hTyPi.forallE_inv
-        have ⟨⟨u₂, hDom2⟩, _⟩ := hBody1.forallE_inv
-        refine ⟨.snoc (.snoc .nil ⟨.succ (.param 0), trivial, .sortDF⟩) ⟨u₁, trivial, hDom1⟩,
-          fun ⟨s, hs⟩ => match s, hs with | 0, _ => .snoc .nil ⟨u₂, trivial, hDom2⟩,
-          fun ⟨s, hs⟩ ⟨c, hc⟩ => match s, hs, c, hc with
-            | 0, _, 0, _ => ⟨fun f => Fin.elim0 f, fun f => Fin.elim0 f,
-                fun ⟨i, hi⟩ => match i, hi with
-                  | 0, _ => .var (v := ⟨1, by dsimp [Eq.sig, Eq.ctorSig]; omega⟩) (.var (v := (0 : Var 2)) .sortDF)⟩,
-          fun a => Fin.elim0 a⟩
-      ⟨Metalean.Eq.block, decEq, hEqBlockWF,
+      ⟨Metalean.Eq.block, decEq, eqBlockWF_of_open W₁_cur L₀ hNodes hSrc hOpenEx,
        propProjMotiveOKMapStable_of_not_single_unindexed Metalean.Eq.block
          (fun s _ hEmpty _ => by fin_cases s; exact hEmpty.elim ⟨0, by decide⟩),
-       (fun nE oE h => by
-         cases h; exact ⟨rfl, dEq, List.mem_cons_self, rfl⟩),
-       fun hRoleInj hBlock => by
-         let B₁ := extendBindingSnocInd L₀.B Metalean.Eq.block decEq emptyGen W₂_cur eqRows hRoleInj
-         let E₁ := L₀.E.snoc (.inductive Metalean.Eq.block)
-         have hE₁ : EnvWF E₁ := .snoc L₀.hE (.inductive hBlock)
-         have hResEq : B₁.resolve nEq = some occEq := by
-           dsimp only [B₁, extendBindingSnocInd, lookupNewOcc, eqRows]; simp
-         have hResRefl : B₁.resolve nEqRefl = some occEqRefl := by
-           dsimp only [B₁, extendBindingSnocInd, lookupNewOcc, eqRows]; simp [nEq, nEqRefl]
-         have hCoEq : B₁.coord occEq = some (.ind .here ⟨0, by decide⟩) := by
-           dsimp only [B₁, extendBindingSnocInd, lookupNewRole, eqRows]; simp; rfl
-         have hCoRefl : B₁.coord occEqRefl = some (.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩) := by
-           dsimp only [B₁, extendBindingSnocInd, lookupNewRole, eqRows]; simp [occEq, occEqRefl]; rfl
-         have hDenEq : ∀ {ℓ : Nat} (l : Level ℓ),
-             denoteCoord E₁ B₁ (.ind .here ⟨0, by decide⟩) (List.cons l List.nil) =
-               some (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)).term := by
-           intro ℓ l; dsimp only [denoteCoord, listToFinFun]
-           simp only [List.length_cons, List.length_nil, ↓reduceDIte, Option.map_some]
-           congr 1; congr 1; congr 1; funext i; fin_cases i; rfl
-         have hDenRefl : ∀ {ℓ : Nat} (l : Level ℓ),
-             denoteCoord E₁ B₁ (.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩) (List.cons l List.nil) =
-               some (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ (fun _ => l) (Perm.id 0) .nil).term := by
-           intro ℓ l; dsimp only [denoteCoord]
-           have hdec : B₁.indDecor .here = some decEq := rfl
-           have hlf : listToFinFun (List.cons l List.nil) 1 = some (fun _ => l) := by
-             unfold listToFinFun; simp only [List.length_cons, List.length_nil, ↓reduceDIte]
-             congr 1; funext i; fin_cases i; rfl
-           simp only [hdec, hlf, Option.bind_eq_bind, Option.bind_some, pure, decEq]
-           rfl
-         refine ⟨?_, ?_, (fun _ _ h => by cases h), (fun _ _ h => by cases h),
-           (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
-         · -- `IndFormerRowPost` for `Eq`
-           intro r hr s hrs lv ty₀ hDenTy₀ _
-           simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
-           rcases hr with rfl | rfl
-           · cases hrs
-             let uP : Level 1 := .param 0
-             let tyEq : Expr L₀.ζ 1 0 :=
-               .forallE (.sort uP) (.forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩) (.sort .zero)))
-             have hTyEq : ty₀ = tyEq := by
-               obtain ⟨d1, b1, rfl, hd1, hb1⟩ := inv_denotes_pi (d := eSortU) (b := eEqPi1) (by rw [hNodes]; rfl) hDenTy₀
-               obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eB0) (b := eEqPi2) (by rw [hNodes]; rfl) hb1
-               obtain ⟨d3, b3, rfl, hd3, hb3⟩ := inv_denotes_pi (d := eB1) (b := eProp) (by rw [hNodes]; rfl) hb2
-               have hS := inv_denotes_sortU (by rw [hNodes]; rfl) (by rw [hSrc]; rfl) hd1
-               obtain ⟨_, hB2⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hNodes]; rfl) hd2
-               obtain ⟨_, hB3⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hNodes]; rfl) hd3
-               have hP := inv_denotes_prop (by rw [hNodes]; rfl) (by rw [hSrc]; rfl) hb3
-               rw [hS, hB2, hB3, hP]; rfl
-             subst hTyEq
-             refine ⟨(fun {ℓ} ls hlen => by
-               cases ls with
-               | nil => cases hlen
-               | cons l rest =>
-                 cases rest with
-                 | cons _ _ => cases hlen
-                 | nil =>
-                   have ⟨hTele, hBody⟩ := indHeadSpec_wf (E := E₁) (η := .here) (s := ⟨0, by decide⟩) (ls := fun _ => l) hE₁
-                   have ht := HeadSpec.term_hasType (Γ := .nil) (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)) hTele hBody
-                   refine ⟨_, hDenEq l, ?_⟩
-                   have hEqT : (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)).type =
-                       (tyEq.map (.step .refl)){fun i : Param 1 => (List.cons l List.nil : List (Level ℓ))[i.val]'(by have := i.isLt; omega)} := by
-                     simp only [indHeadSpec, HeadSpec.type, E₁, Env.get, Entry.map, eq_block_map, Entry.block,
-                       Metalean.Eq.block, Inductive.argTele, Ctx.pi, tyEq, uP, Expr.map]
-                     rfl
-                   rw [Expr.wkClosed, Expr.wkClosed, hEqT] at ht
-                   exact ht),
-               (fun _ _ _ _ _ _ _ _ _ hk => by
-                 cases hk
-                 refine ⟨rfl, rfl, rfl,
-                   ⟨rfl, fun j hj => by
-                     have hj0 : j = 0 := by simp [vec1] at hj; omega
-                     subst hj0; exact ⟨occEqRefl, hResRefl, hCoRefl⟩⟩,
-                   (fun _ => ⟨rfl, fun s c => by fin_cases s; fin_cases c; rfl⟩),
-                   (fun c => Layered.Nbe.rowFieldExchange_arity_zero hE₁ _ (by fin_cases c; rfl)),
-                   (fun hne => (hne rfl).elim),
-                   ⟨Lvl.zero, rfl, .zero rfl, .zero⟩⟩),
-               (fun _ _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk), (fun _ hk => by cases hk)⟩
-           · cases hrs
-         · -- Non-former rows (`Eq.refl`)
-           intro r hr hnot
-           simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
-           rcases hr with rfl | rfl
-           · exact (hnot ⟨0, by decide⟩ rfl).elim
-           · let uP : Level 1 := .param 0
-             let eqTerm (ℓ : Nat) (l : Level ℓ) := (indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)).term
-             let tyRefl : Expr (L₀.ζ.snoc (.inductive Eq.sig)) 1 0 :=
-               .forallE (.sort uP) (.forallE (.var ⟨0, by omega⟩)
-                 (.app (.app (.app (eqTerm 1 uP).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.var ⟨1, by omega⟩)))
-             have hDenTy : ExprDenotes E₁ .all B₁ S1.nodes S1.srcLevels (List.cons pU List.nil) (List.nodup_singleton pU)
-                 .nil (fun _ => none) eEqReflTy tyRefl :=
-               .pi rfl (.sort rfl ⟨.param 0, .param rfl (by simp), rfl⟩)
-                 (.pi rfl (.bound (idx := 0#u32) (by decide) rfl)
-                   (.app rfl (.app rfl (.app rfl
-                     (.const rfl hResEq hCoEq (by
-                       simp only [UniverseArgs.toList, vec1]
-                       exact .cons ⟨.param 0, .param rfl (by simp), rfl⟩ .nil) (hDenEq uP))
-                     (.bound (idx := 1#u32) (by decide) rfl)) (.bound (idx := 0#u32) (by decide) rfl)) (.bound (idx := 0#u32) (by decide) rfl)))
-             have hPTy : ExprProjTeleOK E₁ B₁ S1.nodes eEqReflTy tyRefl :=
-               .pi rfl (.sort rfl) (.pi rfl (.bound rfl)
-                 (.app rfl (.app rfl (.app rfl (.const rfl) (.bound rfl)) (.bound rfl)) (.bound rfl)))
-             have hSatEq : ∀ {ℓ : Nat} (l : Level ℓ),
-                 let Γ₂ : Metalean.Ctx _ ℓ 0 2 := #t[.sort l, .var ⟨0, by omega⟩]
-                 E₁[Γ₂] ⊢ .app (.app (.app (eqTerm ℓ l).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.var ⟨1, by omega⟩) ≡
-                   .ind .here ⟨0, by decide⟩ (fun _ => l) ![.var ⟨0, by omega⟩, .var ⟨1, by omega⟩] ![.var ⟨1, by omega⟩] : .sort .zero := by
-               intro ℓ l Γ₂
-               have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
-               have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-                 simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h0.var ⟨0, by omega⟩
-               have hΓ₂ : E₁[Γ₂] ⊢ ok := h0.snoc ⟨_, hv0⟩
-               have hvα : E₁[Γ₂] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-                 simpa [Γ₂, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₂.var ⟨0, by omega⟩
-               have hva : E₁[Γ₂] ⊢ .var ⟨1, by omega⟩ : .var ⟨0, by omega⟩ := by
-                 simpa [Γ₂, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₂.var ⟨1, by omega⟩
-               let H := indHeadSpec E₁ .here ⟨0, by decide⟩ (fun _ => l)
-               have ⟨hTele, hBody⟩ := indHeadSpec_wf (E := E₁) (η := .here) (s := ⟨0, by decide⟩) (ls := fun _ => l) hE₁
-               have hHT0 := HeadSpec.term_hasType (Γ := Γ₂) H hTele hBody
-               have hHT : E₁[Γ₂] ⊢ H.term.wkClosed :
-                   .forallE (.sort l) (.forallE (.var ⟨2, by omega⟩) (.forallE (.var ⟨2, by omega⟩) (.sort .zero))) := by
-                 have hT : (H.type.wkClosed : Expr _ ℓ 2) =
-                     .forallE (.sort l) (.forallE (.var ⟨2, by omega⟩) (.forallE (.var ⟨2, by omega⟩) (.sort .zero))) := by
-                   simp only [H, indHeadSpec, HeadSpec.type, E₁, Env.get, Entry.map, eq_block_map, Entry.block]
-                   rfl
-                 rwa [hT] at hHT0
-               have hApp1 : E₁[Γ₂] ⊢ .app H.term.wkClosed (.var ⟨0, by omega⟩) :
-                   .forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩) (.sort .zero)) := by
-                 have ⟨_, hF⟩ := hHT.regular
-                 have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-                 have h1 := DefeqR.appDF hd hc hHT hvα (hc.inst_congr hvα)
-                 simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Fin.snoc] using h1
-               have hApp2 : E₁[Γ₂] ⊢ .app (.app H.term.wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩) :
-                   .forallE (.var ⟨0, by omega⟩) (.sort .zero) := by
-                 have ⟨_, hF⟩ := hApp1.regular
-                 have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-                 have h2 := DefeqR.appDF hd hc hApp1 hva (hc.inst_congr hva)
-                 simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h2
-               have hApp3 : E₁[Γ₂] ⊢ .app (.app (.app H.term.wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.var ⟨1, by omega⟩) :
-                   .sort .zero := by
-                 have ⟨_, hF⟩ := hApp2.regular
-                 have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-                 have h3 := DefeqR.appDF hd hc hApp2 hva (hc.inst_congr hva)
-                 simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift] using h3
-               let xs3 : Fin 3 → Expr (L₀.ζ.snoc (.inductive Eq.sig)) ℓ 2 :=
-                 fun i => match i with
-                   | ⟨0, _⟩ => .var ⟨0, by omega⟩
-                   | ⟨1, _⟩ => .var ⟨1, by omega⟩
-                   | ⟨2, _⟩ => .var ⟨1, by omega⟩
-               have hSat := HeadSpec.term_saturate_defeq H (xs := xs3) hE₁ hΓ₂ (by exact hApp3)
-               have hBod : H.body.subst xs3 =
-                   .ind .here ⟨0, by decide⟩ (fun _ => l) ![.var ⟨0, by omega⟩, .var ⟨1, by omega⟩] ![.var ⟨1, by omega⟩] := by
-                 simp only [H, indHeadSpec, Expr.subst]
-                 congr 1
-                 · funext p; fin_cases p <;> rfl
-                 · funext i; fin_cases i; rfl
-               have hSat' : E₁[Γ₂] ⊢
-                   .app (.app (.app (eqTerm ℓ l).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.var ⟨1, by omega⟩) ≡
-                   H.body.subst xs3 : .sort .zero := hSat
-               rwa [hBod] at hSat'
-             have hTyReflEq : ∀ {ℓ : Nat} (l : Level ℓ),
-                 E₁[.nil] ⊢ (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ (fun _ => l) (Perm.id 0) .nil).type ≡
-                   tyRefl{fun i : Param 1 => (List.cons l List.nil : List (Level ℓ))[i.val]'(by have := i.isLt; omega)} :
-                   .sort (.imax (.succ l) (.imax l .zero)) := fun {ℓ} l => by
-               have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
-               have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-                 simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h0.var ⟨0, by omega⟩
-               have hBodyEq : E₁[(#t[.sort l, .var ⟨0, by omega⟩] : Metalean.Ctx _ ℓ 0 2)] ⊢
-                   .ind .here ⟨0, by decide⟩ (fun _ => l) ![.var ⟨0, by omega⟩, .var ⟨1, by omega⟩] ![.var ⟨1, by omega⟩] ≡
-                   .app (.app (.app (eqTerm ℓ l).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.var ⟨1, by omega⟩) : .sort .zero :=
-                 (hSatEq l).symm
-               have hForall := DefeqR.forallEDF .sortDF (.forallEDF hv0 hBodyEq hBodyEq) (.forallEDF hv0 hBodyEq hBodyEq)
-               have hL : (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ (fun _ => l) (Perm.id 0) .nil).type =
-                   .forallE (.sort l) (.forallE (.var ⟨0, by omega⟩)
-                     (.ind .here ⟨0, by decide⟩ (fun _ => l) ![.var ⟨0, by omega⟩, .var ⟨1, by omega⟩] ![.var ⟨1, by omega⟩])) := by
-                 simp only [ctorHeadSpec, HeadSpec.type, E₁, Env.get, Entry.map, eq_block_map, Entry.block]
-                 change Expr.forallE (.sort l) (.forallE (.var ⟨0, by omega⟩) (.ind .here ⟨0, by decide⟩ (fun _ => l) _ _)) = _
-                 congr 1; congr 1; congr 1
-                 · funext p; fin_cases p <;> rfl
-                 · funext i; fin_cases i; rfl
-               have hR : tyRefl{fun i : Param 1 => (List.cons l List.nil : List (Level ℓ))[i.val]'(by have := i.isLt; omega)} =
-                   .forallE (.sort l) (.forallE (.var ⟨0, by omega⟩)
-                     (.app (.app (.app (eqTerm ℓ l).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.var ⟨1, by omega⟩))) := by
-                 simp only [tyRefl, eqTerm, uP, indHeadSpec, HeadSpec.term, E₁, Env.get, Entry.map, eq_block_map,
-                   Entry.block]
-                 rfl
-               rw [hL, hR]
-               exact hForall
-             have hTyReflWf : E₁[.nil] ⊢ tyRefl : .sort (.imax (.succ uP) (.imax uP .zero)) := by
-               have h := (hTyReflEq uP).right
-               have hId : tyRefl{fun i : Param 1 => (List.cons uP List.nil : List (Level 1))[i.val]'(by have := i.isLt; omega)} = tyRefl := by
-                 have hf : (fun i : Param 1 => (List.cons uP List.nil : List (Level 1))[i.val]'(by have := i.isLt; omega)) = Level.param := by
-                   funext i; fin_cases i; rfl
-                 rw [hf, Expr.instL_param]
-               rwa [hId] at h
-             refine ⟨.ctor .here ⟨0, by decide⟩ ⟨0, by decide⟩, List.nodup_singleton pU, tyRefl, _, hCoRefl, hDenTy, hPTy, hTyReflWf,
-               (fun {ℓ} ls hlen => by
-                 cases ls with
-                 | nil => cases hlen
-                 | cons l rest =>
-                   cases rest with
-                   | cons _ _ => cases hlen
-                   | nil =>
-                     have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
-                     have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-                       simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h0.var ⟨0, by omega⟩
-                     let fls : Fin Eq.sig.nlevels → Level ℓ := fun _ => l
-                     let fNil : Ctx (L₀.ζ.snoc (.inductive Eq.sig)) ℓ 2 2 := Tele.nil
-                     have hΓp : E₁[(E₁.get .here).block.params{fls} ++ fNil] ⊢ ok := by
-                       have hpEq : (E₁.get .here).block.params{fls} ++ fNil =
-                           (#t[.sort l, .var ⟨0, by omega⟩] : Metalean.Ctx _ ℓ 0 2) := by
-                         simp only [E₁, Env.get, Entry.map, eq_block_map, Entry.block, fls, fNil, Metalean.Eq.block]
-                         rfl
-                       rw [hpEq]
-                       exact h0.snoc ⟨_, hv0⟩
-                     have ⟨hTele, hBody⟩ := ctorHeadSpec_wf (E := E₁) (η := .here) (s := ⟨0, by decide⟩) (c := ⟨0, by decide⟩)
-                       (ls := fls) (p := Perm.id 0) (fields' := fNil) hE₁ hΓp (fun i => Fin.elim0 i)
-                     have ht := HeadSpec.term_hasType (Γ := .nil)
-                       (ctorHeadSpec E₁ .here ⟨0, by decide⟩ ⟨0, by decide⟩ fls (Perm.id 0) fNil) hTele hBody
-                     exact ⟨_, hDenRefl l, .defeqDF (hTyReflEq l) (by simpa [Expr.wkClosed, fls, fNil] using ht)⟩),
-               (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ _ _ hk => by cases hk),
-               (fun _ _ _ hk => by
-                 cases hk
-                 exact ⟨Eq.sig, .here, ⟨0, by decide⟩, ⟨0, by decide⟩, occEq, rfl, hResEq, hCoEq, rfl, rfl,
-                   fun _ _ hi _ _ => False.elim (hi.elim ⟨0, by decide⟩)⟩),
-               (fun _ _ _ _ _ _ _ hk => by cases hk), (fun _ hk => by cases hk)⟩⟩)
+       (fun nE oE h => by cases h; exact ⟨rfl, dEq, List.mem_cons_self, rfl⟩),
+       fun hRoleInj hBlock =>
+         ⟨eqFormerRowPost W₂_cur L₀ hRoleInj hBlock hNodes hSrc,
+           eqCtorRowPost W₂_cur L₀ hRoleInj hBlock,
+           (fun _ _ h => by cases h), (fun _ _ h => by cases h),
+           (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩⟩)
+
+private theorem eq_inst {ζ : Sigs} {ℓ n : Nat} (β : Expr ζ ℓ n) :
+    (Expr.forallE (.var (Fin.last n)) (.forallE (.var (Fin.last n).castSucc) (.sort .zero))).inst β =
+      .forallE β (.forallE β.wk (.sort .zero)) := by
+  simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_sort, Subst.lift_castSucc, Subst.extend_last]
+
+private theorem quot_inst {ζ : Sigs} {ℓ n : Nat} (l : Level ℓ) (α : Expr ζ ℓ n) :
+    (Expr.forallE (Quot.relType (.var (Fin.last n))) (.sort l)).inst α =
+      .forallE (Quot.relType α) (.sort l) := by
+  simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_sort, Expr.wk_subst_lift, Subst.extend_last, Quot.relType, Expr.prop]
+
+private theorem mk_inst {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ .quot) (l : Level ℓ) (α : Expr ζ ℓ n) :
+    (Expr.forallE (Quot.relType (.var (Fin.last n)))
+      (.forallE (.var (Fin.last n).castSucc) (.quot ηq l (.var (Fin.last n).castSucc.castSucc) (.var (Fin.last (n + 1)).castSucc)))).inst α =
+    .forallE (Quot.relType α) (.forallE α.wk (.quot ηq l α.wk.wk (.var (Fin.last n).castSucc))) := by
+  simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_sort, Expr.subst_quot, Expr.wk_subst_lift, Quot.relType, Expr.prop, Subst.lift_castSucc, Subst.lift_last, Subst.extend_last]
+  rw [Expr.var_wk]
+
+private theorem mk_inst_rel {ζ : Sigs} {ℓ n : Nat} (ηq : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ n) :
+    (Expr.forallE α.wk (.quot ηq l α.wk.wk (.var (Fin.last n).castSucc))).inst r =
+    .forallE α (.quot ηq l α.wk r.wk) := by
+  simp only [Expr.inst, Expr.subst_forallE, Expr.subst_var, Expr.subst_quot, Expr.wk_subst_lift, Expr.wk_subst_extend,
+    Expr.subst_id, Subst.lift_castSucc, Subst.extend_last]
+
+private theorem applied {ζ : Sigs} {E : Env ζ} {ℓ n : Nat} {Γ : Metalean.Ctx ζ ℓ 0 n}
+    {f x d : Expr ζ ℓ n} {b : Expr ζ ℓ (n+1)}
+    (hf : E[Γ] ⊢ f : .forallE d b) (hx : E[Γ] ⊢ x : d) : E[Γ] ⊢ .app f x : b.inst x := by
+  obtain ⟨_, hF⟩ := hf.regular
+  obtain ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
+  exact DefeqR.appDF hd hc hf hx (hc.inst_congr hx)
+
+private theorem wkClosed_eq_rename {ζ : Sigs} {ℓ : Nat} (e : Expr ζ ℓ 0) :
+    ∀ {n : Nat}, e.wkClosed (n := n) = e.rename Fin.elim0
+  | 0 => by
+    have h : (Fin.elim0 : Ren 0 0) = Ren.id := funext fun x => Fin.elim0 x
+    rw [h, Expr.rename_id]; rfl
+  | n + 1 => by
+    simp only [Expr.wkClosed, wkClosed_eq_rename e (n := n), Expr.wk, Expr.wkFrom, Expr.rename_rename]
+    congr 1; funext x; exact Fin.elim0 x
+
+private theorem sat_quot {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
+    {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
+    {α r : Expr L₀.ζ ℓ n}
+    (hα : L₀.E[Γ] ⊢ α : .sort l) (hr : L₀.E[Γ] ⊢ r : Quot.relType α) :
+    let Hq : HeadSpec L₀.ζ ℓ := {
+      arity := 2, tele := #t[.sort l, Quot.relType (.var ⟨0, by decide⟩)],
+      body := .quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩), ret := .sort l }
+    L₀.E[Γ] ⊢ .quot ηq l α r ≡ .app (.app Hq.term.wkClosed α) r : .sort l := by
+  intro Hq
+  have ⟨hQTele, hQBody⟩ := quotHeadSpec_wf (E := L₀.E) (η := ηq) (kind := .type) (ls := [l]) L₀.hE rfl
+  have hHT0 := HeadSpec.term_hasType (Γ := Γ) Hq hQTele hQBody
+  have hHT : L₀.E[Γ] ⊢ Hq.term.wkClosed :
+      .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n))) (.sort l)) := by
+    have hT : Hq.type.wkClosed (n := n) =
+        .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n))) (.sort l)) := by
+      rw [wkClosed_eq_rename, ← Expr.subst_vars]
+      rfl
+    rwa [hT] at hHT0
+  have hApp1 : L₀.E[Γ] ⊢ .app Hq.term.wkClosed α : .forallE (Quot.relType α) (.sort l) := by
+    have h := applied hHT hα
+    rwa [quot_inst] at h
+  have hApp2 : L₀.E[Γ] ⊢ .app (.app Hq.term.wkClosed α) r : .sort l := by
+    exact applied hApp1 hr
+  have hApps : Hq.term.wkClosed.apps ![α, r] = .app (.app Hq.term.wkClosed α) r := by
+    rw [Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
+  have hSat := (HeadSpec.term_saturate_defeq Hq (xs := ![α, r]) L₀.hE hΓ (by rwa [hApps])).symm
+  rw [hApps] at hSat
+  exact hSat
+
+private theorem sat_eq {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
+    {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
+    {β a b : Expr L₀.ζ ℓ n}
+    (hβ : L₀.E[Γ] ⊢ β : .sort l) (ha : L₀.E[Γ] ⊢ a : β) (hb : L₀.E[Γ] ⊢ b : β) :
+    let He : HeadSpec L₀.ζ ℓ := indHeadSpec L₀.E (L₀.E.get ηq).eqHead ⟨0, by decide⟩ (fun _ => l)
+    L₀.E[Γ] ⊢ Quot.eqApp (L₀.E.get ηq).eqHead l β a b ≡ .app (.app (.app He.term.wkClosed β) a) b : .sort .zero := by
+  intro He
+  have hEqB : (L₀.E.get (L₀.E.get ηq).eqHead).block = Eq.block := L₀.hE.eqBlock ηq
+  have ⟨hTele, hBody⟩ := indHeadSpec_wf (E := L₀.E) (η := (L₀.E.get ηq).eqHead) (s := ⟨0, by decide⟩) (ls := fun _ => l) L₀.hE
+  have hHT0 := HeadSpec.term_hasType (Γ := Γ) He hTele hBody
+  have hHT : L₀.E[Γ] ⊢ He.term.wkClosed :
+      .forallE (.sort l) (.forallE (.var (Fin.last n)) (.forallE (.var (Fin.last n).castSucc) (.sort .zero))) := by
+    have hT0 : He.type = .forallE (.sort l) (.forallE (.var ⟨0, by decide⟩) (.forallE (.var ⟨0, by decide⟩) (.sort .zero))) := by
+      simp only [He, indHeadSpec, HeadSpec.type, hEqB, Metalean.Eq.block, Inductive.argTele, Ctx.pi]; rfl
+    have hT : He.type.wkClosed (n := n) =
+        .forallE (.sort l) (.forallE (.var (Fin.last n)) (.forallE (.var (Fin.last n).castSucc) (.sort .zero))) := by
+      rw [hT0, wkClosed_eq_rename]
+      rfl
+    rwa [hT] at hHT0
+  have hApp1 : L₀.E[Γ] ⊢ .app He.term.wkClosed β : .forallE β (.forallE β.wk (.sort .zero)) := by
+    have h := applied hHT hβ
+    rwa [eq_inst] at h
+  have hApp2 : L₀.E[Γ] ⊢ .app (.app He.term.wkClosed β) a : .forallE β (.sort .zero) := by
+    have h := applied hApp1 ha
+    change L₀.E[Γ] ⊢ _ ≡ _ : Expr.forallE (β.wk.inst a) (.sort .zero) at h
+    rwa [Expr.inst_wk] at h
+  have hApp3 : L₀.E[Γ] ⊢ .app (.app (.app He.term.wkClosed β) a) b : .sort .zero := by
+    exact applied hApp2 hb
+  let xs3 : Fin 3 → Expr L₀.ζ ℓ n := fun i => match i with | ⟨0, _⟩ => β | ⟨1, _⟩ => a | ⟨2, _⟩ => b
+  have hApps : He.term.wkClosed.apps xs3 = .app (.app (.app He.term.wkClosed β) a) b := by
+    rw [Expr.apps_last, Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
+  have hApp3' : L₀.E[Γ] ⊢ He.term.wkClosed.apps xs3 : .sort .zero := by
+    rw [hApps]; exact hApp3
+  have hSat0 := (HeadSpec.term_saturate_defeq He (xs := xs3) L₀.hE hΓ hApp3').symm
+  have hSat : L₀.E[Γ] ⊢ He.body.subst xs3 ≡ .app (.app (.app He.term.wkClosed β) a) b : .sort .zero := by
+    rw [← hApps]; exact hSat0
+  have hBod : He.body.subst xs3 = Quot.eqApp (L₀.E.get ηq).eqHead l β a b := by
+    simp only [He, indHeadSpec, Expr.subst_ind, Quot.eqApp]
+    congr 1
+    · funext i; fin_cases i; rfl
+    · funext p; fin_cases p <;> rfl
+    · funext i; fin_cases i; rfl
+  rw [hBod] at hSat
+  exact hSat
+
+private theorem sat_quotMk {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
+    {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
+    {α r a : Expr L₀.ζ ℓ n}
+    (hα : L₀.E[Γ] ⊢ α : .sort l) (hr : L₀.E[Γ] ⊢ r : Quot.relType α) (ha : L₀.E[Γ] ⊢ a : α) :
+    let Hmk : HeadSpec L₀.ζ ℓ := {
+      arity := 3, tele := #t[.sort l, Quot.relType (.var ⟨0, by decide⟩), .var ⟨0, by decide⟩],
+      body := .quotMk ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) (.var ⟨2, by decide⟩),
+      ret := .quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) }
+    L₀.E[Γ] ⊢ .quotMk ηq l α r a ≡ .app (.app (.app Hmk.term.wkClosed α) r) a : .quot ηq l α r := by
+  intro Hmk
+  have ⟨hTele, hBody⟩ := quotHeadSpec_wf (E := L₀.E) (η := ηq) (kind := .mk) (ls := [l]) L₀.hE rfl
+  have hHT0 := HeadSpec.term_hasType (Γ := Γ) Hmk hTele hBody
+  have hHT : L₀.E[Γ] ⊢ Hmk.term.wkClosed :
+      .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n)))
+        (.forallE (.var (Fin.last n).castSucc) (.quot ηq l (.var (Fin.last n).castSucc.castSucc) (.var (Fin.last (n + 1)).castSucc)))) := by
+    have hT : Hmk.type.wkClosed (n := n) =
+        .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n)))
+          (.forallE (.var (Fin.last n).castSucc) (.quot ηq l (.var (Fin.last n).castSucc.castSucc) (.var (Fin.last (n + 1)).castSucc)))) := by
+      rw [wkClosed_eq_rename, ← Expr.subst_vars]
+      change Expr.subst (fun v => .var (Fin.elim0 v))
+        (.forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last 0)))
+          (.forallE (.var (Fin.last 0).castSucc)
+            (.quot ηq l (.var (Fin.last 0).castSucc.castSucc) (.var (Fin.last 1).castSucc))))) = _
+      simp only [Expr.subst_forallE, Expr.subst_var, Expr.subst_sort, Expr.subst_quot,
+        Quot.relType, Expr.prop, Subst.lift_castSucc, Subst.lift_last, Expr.var_wk]
+    rwa [hT] at hHT0
+  have hApp1 : L₀.E[Γ] ⊢ .app Hmk.term.wkClosed α :
+      .forallE (Quot.relType α) (.forallE α.wk (.quot ηq l α.wk.wk (.var (Fin.last n).castSucc))) := by
+    have h := applied hHT hα
+    rwa [mk_inst] at h
+  have hApp2 : L₀.E[Γ] ⊢ .app (.app Hmk.term.wkClosed α) r :
+      .forallE α (.quot ηq l α.wk r.wk) := by
+    have h := applied hApp1 hr
+    rwa [mk_inst_rel] at h
+  have hApp3 : L₀.E[Γ] ⊢ .app (.app (.app Hmk.term.wkClosed α) r) a : .quot ηq l α r := by
+    have h := applied hApp2 ha
+    change L₀.E[Γ] ⊢ _ ≡ _ : Expr.quot ηq l (α.wk.inst a) (r.wk.inst a) at h
+    rwa [Expr.inst_wk, Expr.inst_wk] at h
+  let xs3 : Fin 3 → Expr L₀.ζ ℓ n := fun i => match i with | ⟨0, _⟩ => α | ⟨1, _⟩ => r | ⟨2, _⟩ => a
+  have hApps : Hmk.term.wkClosed.apps xs3 = .app (.app (.app Hmk.term.wkClosed α) r) a := by
+    rw [Expr.apps_last, Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
+  have hApp3' : L₀.E[Γ] ⊢ Hmk.term.wkClosed.apps xs3 : .quot ηq l α r := by
+    rw [hApps]; exact hApp3
+  have hSat := (HeadSpec.term_saturate_defeq Hmk (xs := xs3) L₀.hE hΓ hApp3').symm
+  rw [hApps] at hSat
+  have hBod : Hmk.body.subst xs3 = .quotMk ηq l α r a := rfl
+  rw [hBod] at hSat
+  exact hSat
+
+private def tr4_qTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') :
+    Expr L₀.ζ ℓ' 0 :=
+  HeadSpec.term {
+    arity := 2,
+    tele := #t[.sort l', Quot.relType (.var ⟨0, by decide⟩)],
+    body := .quot ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩),
+    ret := .sort l' }
+
+private theorem quotTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+    {ℓ : Nat} (l : Level ℓ) (n : Nat) :
+    ((tr4_qTerm L₀ ηq 1 (.param ⟨0, by decide⟩)).wkClosed (n := n)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} = (tr4_qTerm L₀ ηq ℓ l).wkClosed (n := n) := by
+  rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
+  congr 1
 
 private def tr2 : RawOpTrace S0 S2 :=
   RawOpTrace.snocQuotTy tr1 nQuot nEq dQuot occQuot occEq
@@ -4369,7 +4412,7 @@ private def tr2 : RawOpTrace S0 S2 :=
         | nil =>
           refine ⟨_, rfl, ?_⟩
           let uP : Level dQuot.params.length := .param ⟨0, by decide⟩
-          let tyQ : Expr L₀.ζ dQuot.params.length 0 := .forallE (.sort uP) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort uP))
+          let tyQ : Expr L₀.ζ dQuot.params.length 0 := .forallE (.sort uP) (.forallE (Quot.relType (.var ⟨0, by decide⟩)) (.sort uP))
           have hTyQEq : ty₀ = tyQ := by
             obtain ⟨d1, b1, rfl, hd1, hb1⟩ := inv_denotes_pi (d := eSortU) (b := eQuotPi1) (by rw [hnd]; rfl) htyD
             obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eRelPi) (b := eSortU) (by rw [hnd]; rfl) hb1
@@ -4381,31 +4424,16 @@ private def tr2 : RawOpTrace S0 S2 :=
             obtain ⟨_, hB4⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) hd4
             have hP := inv_denotes_prop (by rw [hnd]; rfl) (by rw [hsl]; rfl) hb4
             rw [hS1, hS2, hB3, hB4, hP]
-            simp [tyQ, uP, Quot.relType, Expr.prop]; rfl
+            rfl
           subst hTyQEq
           let E₁ := L₀.E.snoc (.quot ηeq)
           have h0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
-          have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-            simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h0.var ⟨0, by omega⟩
+          have hv0 : E₁[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+            exact h0.var ⟨0, by decide⟩
           have hrel := Quot.relType_congr hv0
-          have hT : E₁[.nil] ⊢ .forallE (.sort l) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort l)) :
+          have hT : E₁[.nil] ⊢ .forallE (.sort l) (.forallE (Quot.relType (.var ⟨0, by decide⟩)) (.sort l)) :
               .sort (.imax (.succ l) (.imax (.imax l (.imax l .one)) (.succ l))) :=
             .forallEDF .sortDF (.forallEDF hrel .sortDF .sortDF) (.forallEDF hrel .sortDF .sortDF)
-          have hEqT : (HeadSpec.type {
-              arity := 2,
-              tele := #t[.sort l, Quot.relType (.var ⟨0, by omega⟩)],
-              body := .quot (Head.here : Head (L₀.ζ.snoc .quot) .quot) l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩),
-              ret := .sort l }) =
-              (tyQ.map (.step .refl)){fun i : Param dQuot.params.length => (List.cons l List.nil : List (Level ℓ))[i.val]'(by have := i.isLt; omega)} := by
-            simp [HeadSpec.type, tyQ, uP, Quot.relType, Expr.map, Ctx.pi]
-          have hEqL : (HeadSpec.type {
-              arity := 2,
-              tele := #t[.sort l, Quot.relType (.var ⟨0, by omega⟩)],
-              body := .quot (Head.here : Head (L₀.ζ.snoc .quot) .quot) l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩),
-              ret := .sort l }) =
-              .forallE (.sort l) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort l)) := by
-            simp [HeadSpec.type, Ctx.pi]
-          rw [← hEqT, hEqL]
           exact Relation.TransGen.single ⟨_, hT⟩)
 
 private def tr3 : RawOpTrace S0 S3 :=
@@ -4437,14 +4465,9 @@ private def tr3 : RawOpTrace S0 S3 :=
         | nil =>
           refine ⟨_, rfl, ?_⟩
           let uP : Level dQuotMk.params.length := .param ⟨0, by decide⟩
-          let qTerm (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
-            arity := 2,
-            tele := #t[.sort l', Quot.relType (.var ⟨0, by omega⟩)],
-            body := .quot ηq l' (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩),
-            ret := .sort l' })
           let tyMk : Expr L₀.ζ dQuotMk.params.length 0 :=
-            .forallE (.sort uP) (.forallE (Quot.relType (.var ⟨0, by omega⟩)) (.forallE (.var ⟨0, by omega⟩)
-              (.app (.app (qTerm 1 uP).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩))))
+            .forallE (.sort uP) (.forallE (Quot.relType (.var ⟨0, by decide⟩)) (.forallE (.var ⟨0, by decide⟩)
+              (.app (.app (tr4_qTerm L₀ ηq 1 uP).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))))
           have hTyMkEq : ty₀ = tyMk := by
             obtain ⟨d1, b1, rfl, hd1, hb1⟩ := inv_denotes_pi (d := eSortU) (b := eQuotMkPi1) (by rw [hnd]; rfl) htyD
             obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eRelPi) (b := eQuotMkPi2) (by rw [hnd]; rfl) hb1
@@ -4460,219 +4483,36 @@ private def tr3 : RawOpTrace S0 S3 :=
             obtain ⟨_, hB5⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) hd5
             obtain ⟨_, hA1⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) ha1
             obtain ⟨_, hA2⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) ha2
-            have hQ := inv_denotes_quotConst (j₀ := ⟨0, by decide⟩) (by rw [hnd]; rfl) (by rw [hsl]; rfl)
-              (fun j _ => Fin.ext (by have := j.isLt; simp [dQuotMk] at this; dsimp; omega)) hQRes hQCo hf2
+            have hQ := inv_denotes_quotConst (ps := List.cons pU List.nil) (j₀ := ⟨0, by decide⟩) (by rw [hnd]; rfl) (by rw [hsl]; rfl)
+              (fun j _ => Subsingleton.elim (α := Fin 1) j _) hQRes hQCo hf2
             rw [hS1, hB3, hB4, hP, hB5, hA1, hA2, hQ]
-            simp [tyMk, uP, Quot.relType, Expr.prop, qTerm]; rfl
+            rfl
           subst hTyMkEq
-          let Γ₃ : Metalean.Ctx L₀.ζ ℓ 0 3 := #t[.sort l, Quot.relType (.var ⟨0, by omega⟩), .var ⟨0, by omega⟩]
+          let Γ₃ : Metalean.Ctx L₀.ζ ℓ 0 3 := #t[.sort l, Quot.relType (.var ⟨0, by decide⟩), .var ⟨0, by decide⟩]
           have h0 : L₀.E[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
-          have hv0 : L₀.E[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-            simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h0.var ⟨0, by omega⟩
+          have hv0 : L₀.E[(#t[.sort l] : Metalean.Ctx _ ℓ 0 1)] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+            exact h0.var ⟨0, by decide⟩
           have hrel := Quot.relType_congr hv0
-          have h1 : L₀.E[(#t[.sort l, Quot.relType (.var ⟨0, by omega⟩)] : Metalean.Ctx _ ℓ 0 2)] ⊢ ok := h0.snoc ⟨_, hrel⟩
-          have hvα2 : L₀.E[(#t[.sort l, Quot.relType (.var ⟨0, by omega⟩)] : Metalean.Ctx _ ℓ 0 2)] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-            simpa [Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h1.var ⟨0, by omega⟩
+          have h1 : L₀.E[(#t[.sort l, Quot.relType (.var ⟨0, by decide⟩)] : Metalean.Ctx _ ℓ 0 2)] ⊢ ok := h0.snoc ⟨_, hrel⟩
+          have hvα2 : L₀.E[(#t[.sort l, Quot.relType (.var ⟨0, by decide⟩)] : Metalean.Ctx _ ℓ 0 2)] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+            exact h1.var ⟨0, by decide⟩
           have hΓ₃ : L₀.E[Γ₃] ⊢ ok := h1.snoc ⟨_, hvα2⟩
-          have hvα3 : L₀.E[Γ₃] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-            simpa [Γ₃, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃.var ⟨0, by omega⟩
-          have hvr3 : L₀.E[Γ₃] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-            simpa [Γ₃, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃.var ⟨1, by omega⟩
-          let Hq : HeadSpec L₀.ζ ℓ := {
-            arity := 2, tele := #t[.sort l, Quot.relType (.var ⟨0, by omega⟩)],
-            body := .quot ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩), ret := .sort l }
-          have ⟨hQTele, hQBody⟩ := quotHeadSpec_wf (E := L₀.E) (η := ηq) (kind := .type) (ls := List.cons l List.nil) L₀.hE rfl
-          have hHT0 := HeadSpec.term_hasType (Γ := Γ₃) Hq hQTele hQBody
-          have hHT : L₀.E[Γ₃] ⊢ Hq.term.wkClosed :
-              .forallE (.sort l) (.forallE (Quot.relType (.var ⟨3, by omega⟩)) (.sort l)) := hHT0
-          have hApp1 : L₀.E[Γ₃] ⊢ .app Hq.term.wkClosed (.var ⟨0, by omega⟩) :
-              .forallE (Quot.relType (.var ⟨0, by omega⟩)) (.sort l) := by
-            have ⟨_, hF⟩ := hHT.regular
-            have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-            have h := DefeqR.appDF hd hc hHT hvα3 (hc.inst_congr hvα3)
-            simpa [Quot.relType, Expr.prop, Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Fin.snoc] using h
-          have hApp2 : L₀.E[Γ₃] ⊢ .app (.app Hq.term.wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩) : .sort l := by
-            have ⟨_, hF⟩ := hApp1.regular
-            have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-            have h := DefeqR.appDF hd hc hApp1 hvr3 (hc.inst_congr hvr3)
-            simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift] using h
-          have hSat := (HeadSpec.term_saturate_defeq Hq (xs := ![.var ⟨0, by omega⟩, .var ⟨1, by omega⟩]) L₀.hE hΓ₃
-            (by exact hApp2)).symm
-          have hBodyEq : L₀.E[Γ₃] ⊢ .quot ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) ≡
-              .app (.app (qTerm ℓ l).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩) : .sort l :=
-            hSat
+          have hvα3 : L₀.E[Γ₃] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+            exact hΓ₃.var ⟨0, by decide⟩
+          have hvr3 : L₀.E[Γ₃] ⊢ .var ⟨1, by decide⟩ : Quot.relType (.var ⟨0, by decide⟩) := by
+            exact hΓ₃.var ⟨1, by decide⟩
+          have hBodyEq := sat_quot (L₀ := L₀) (ηq := ηq) hΓ₃ hvα3 hvr3
           have hForall := DefeqR.forallEDF .sortDF
             (.forallEDF hrel (.forallEDF hvα2 hBodyEq hBodyEq) (.forallEDF hvα2 hBodyEq hBodyEq))
             (.forallEDF hrel (.forallEDF hvα2 hBodyEq hBodyEq) (.forallEDF hvα2 hBodyEq hBodyEq))
           refine Relation.TransGen.single ⟨l.succ.imax ((l.imax (l.imax Level.one)).imax (l.imax l)), ?_⟩
           convert hForall using 1
-          · simp [HeadSpec.type, Ctx.pi]
-          · simp [tyMk, qTerm, uP, HeadSpec.term, Quot.relType, Ctx.lam]; rfl)
-
-private theorem wkClosed_eq_rename {ζ : Sigs} {ℓ : Nat} (e : Expr ζ ℓ 0) :
-    ∀ {n : Nat}, e.wkClosed (n := n) = e.rename Fin.elim0
-  | 0 => by
-    have h : (Fin.elim0 : Ren 0 0) = Ren.id := funext fun x => Fin.elim0 x
-    rw [h, Expr.rename_id]; rfl
-  | n + 1 => by
-    simp only [Expr.wkClosed, wkClosed_eq_rename e (n := n), Expr.wk, Expr.wkFrom, Expr.rename_rename]
-    congr 1; funext x; exact Fin.elim0 x
-
-private theorem sat_quot {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
-    {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
-    {α r : Expr L₀.ζ ℓ n}
-    (hα : L₀.E[Γ] ⊢ α : .sort l) (hr : L₀.E[Γ] ⊢ r : Quot.relType α) :
-    let Hq : HeadSpec L₀.ζ ℓ := {
-      arity := 2, tele := #t[.sort l, Quot.relType (.var ⟨0, by omega⟩)],
-      body := .quot ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩), ret := .sort l }
-    L₀.E[Γ] ⊢ .quot ηq l α r ≡ .app (.app Hq.term.wkClosed α) r : .sort l := by
-  intro Hq
-  have ⟨hQTele, hQBody⟩ := quotHeadSpec_wf (E := L₀.E) (η := ηq) (kind := .type) (ls := [l]) L₀.hE rfl
-  have hHT0 := HeadSpec.term_hasType (Γ := Γ) Hq hQTele hQBody
-  have hHT : L₀.E[Γ] ⊢ Hq.term.wkClosed :
-      .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n))) (.sort l)) := by
-    have hT : Hq.type.wkClosed (n := n) =
-        .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n))) (.sort l)) := by
-      simp only [Hq, HeadSpec.type, Ctx.pi, Quot.relType, Expr.prop, wkClosed_eq_rename, Expr.rename, Expr.wk, Expr.wkFrom, Ren.wkFrom, Fin.val_last, Nat.lt_succ_self, ↓reduceDIte]
-      rfl
-    rwa [hT] at hHT0
-  have hApp1 : L₀.E[Γ] ⊢ .app Hq.term.wkClosed α : .forallE (Quot.relType α) (.sort l) := by
-    have ⟨_, hF⟩ := hHT.regular
-    have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-    have h := DefeqR.appDF hd hc hHT hα (hc.inst_congr hα)
-    simpa [Quot.relType, Expr.prop, Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Fin.snoc] using h
-  have hApp2 : L₀.E[Γ] ⊢ .app (.app Hq.term.wkClosed α) r : .sort l := by
-    have ⟨_, hF⟩ := hApp1.regular
-    have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-    have h := DefeqR.appDF hd hc hApp1 hr (hc.inst_congr hr)
-    simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift] using h
-  have hApps : Hq.term.wkClosed.apps ![α, r] = .app (.app Hq.term.wkClosed α) r := by
-    rw [Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
-  have hSat := (HeadSpec.term_saturate_defeq Hq (xs := ![α, r]) L₀.hE hΓ (by rwa [hApps])).symm
-  rw [hApps] at hSat
-  simpa [Hq, Expr.subst] using hSat
-
-private theorem sat_eq {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
-    {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
-    {β a b : Expr L₀.ζ ℓ n}
-    (hβ : L₀.E[Γ] ⊢ β : .sort l) (ha : L₀.E[Γ] ⊢ a : β) (hb : L₀.E[Γ] ⊢ b : β) :
-    let He : HeadSpec L₀.ζ ℓ := indHeadSpec L₀.E (L₀.E.get ηq).eqHead ⟨0, by decide⟩ (fun _ => l)
-    L₀.E[Γ] ⊢ Quot.eqApp (L₀.E.get ηq).eqHead l β a b ≡ .app (.app (.app He.term.wkClosed β) a) b : .sort .zero := by
-  intro He
-  have hEqB : (L₀.E.get (L₀.E.get ηq).eqHead).block = Eq.block := L₀.hE.eqBlock ηq
-  have ⟨hTele, hBody⟩ := indHeadSpec_wf (E := L₀.E) (η := (L₀.E.get ηq).eqHead) (s := ⟨0, by decide⟩) (ls := fun _ => l) L₀.hE
-  have hHT0 := HeadSpec.term_hasType (Γ := Γ) He hTele hBody
-  have hHT : L₀.E[Γ] ⊢ He.term.wkClosed :
-      .forallE (.sort l) (.forallE (.var (Fin.last n)) (.forallE (.var (Fin.last n).castSucc) (.sort .zero))) := by
-    have hT0 : He.type = .forallE (.sort l) (.forallE (.var ⟨0, by omega⟩) (.forallE (.var ⟨0, by omega⟩) (.sort .zero))) := by
-      simp only [He, indHeadSpec, HeadSpec.type, hEqB, Metalean.Eq.block, Inductive.argTele, Ctx.pi]; rfl
-    have hT : He.type.wkClosed (n := n) =
-        .forallE (.sort l) (.forallE (.var (Fin.last n)) (.forallE (.var (Fin.last n).castSucc) (.sort .zero))) := by
-      rw [hT0, wkClosed_eq_rename]
-      simp only [Expr.rename, Ren.lift]
-      rfl
-    rwa [hT] at hHT0
-  have hApp1 : L₀.E[Γ] ⊢ .app He.term.wkClosed β : .forallE β (.forallE β.wk (.sort .zero)) := by
-    have ⟨_, hF⟩ := hHT.regular
-    have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-    have h := DefeqR.appDF hd hc hHT hβ (hc.inst_congr hβ)
-    simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Fin.snoc] using h
-  have hApp2 : L₀.E[Γ] ⊢ .app (.app He.term.wkClosed β) a : .forallE β (.sort .zero) := by
-    have ⟨_, hF⟩ := hApp1.regular
-    have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-    have h := DefeqR.appDF hd hc hApp1 ha (hc.inst_congr ha)
-    have hwk : Expr.subst (Subst.precomp (Fin.snoc Expr.var a) (Ren.wkFrom n)) β = β := by
-      have : Subst.precomp (Fin.snoc Expr.var a) (Ren.wkFrom n) = Subst.id := by
-        funext i; simp [Subst.precomp, Ren.wkFrom, Fin.snoc, Subst.id]
-      rw [this, Expr.subst_id]
-    simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, hwk] using h
-  have hApp3 : L₀.E[Γ] ⊢ .app (.app (.app He.term.wkClosed β) a) b : .sort .zero := by
-    have ⟨_, hF⟩ := hApp2.regular
-    have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-    have h := DefeqR.appDF hd hc hApp2 hb (hc.inst_congr hb)
-    simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift] using h
-  let xs3 : Fin 3 → Expr L₀.ζ ℓ n := fun i => match i with | ⟨0, _⟩ => β | ⟨1, _⟩ => a | ⟨2, _⟩ => b
-  have hApps : He.term.wkClosed.apps xs3 = .app (.app (.app He.term.wkClosed β) a) b := by
-    rw [Expr.apps_last, Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
-  have hApp3' : L₀.E[Γ] ⊢ He.term.wkClosed.apps xs3 : .sort .zero := by
-    rw [hApps]; exact hApp3
-  have hSat0 := (HeadSpec.term_saturate_defeq He (xs := xs3) L₀.hE hΓ hApp3').symm
-  have hSat : L₀.E[Γ] ⊢ He.body.subst xs3 ≡ .app (.app (.app He.term.wkClosed β) a) b : .sort .zero := by
-    rw [← hApps]; exact hSat0
-  have hBod : He.body.subst xs3 = Quot.eqApp (L₀.E.get ηq).eqHead l β a b := by
-    simp only [He, indHeadSpec, Expr.subst, Quot.eqApp]
-    congr 1
-    · funext i; fin_cases i; rfl
-    · funext p; fin_cases p <;> rfl
-    · funext i; fin_cases i; rfl
-  rw [hBod] at hSat
-  exact hSat
-
-private theorem sat_quotMk {L₀ : LogicalWorld} {ηq : Head L₀.ζ .quot} {ℓ n : Nat}
-    {Γ : Metalean.Ctx L₀.ζ ℓ 0 n} (hΓ : L₀.E[Γ] ⊢ ok) {l : Level ℓ}
-    {α r a : Expr L₀.ζ ℓ n}
-    (hα : L₀.E[Γ] ⊢ α : .sort l) (hr : L₀.E[Γ] ⊢ r : Quot.relType α) (ha : L₀.E[Γ] ⊢ a : α) :
-    let Hmk : HeadSpec L₀.ζ ℓ := {
-      arity := 3, tele := #t[.sort l, Quot.relType (.var ⟨0, by omega⟩), .var ⟨0, by omega⟩],
-      body := .quotMk ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩),
-      ret := .quot ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) }
-    L₀.E[Γ] ⊢ .quotMk ηq l α r a ≡ .app (.app (.app Hmk.term.wkClosed α) r) a : .quot ηq l α r := by
-  intro Hmk
-  have ⟨hTele, hBody⟩ := quotHeadSpec_wf (E := L₀.E) (η := ηq) (kind := .mk) (ls := [l]) L₀.hE rfl
-  have hHT0 := HeadSpec.term_hasType (Γ := Γ) Hmk hTele hBody
-  have hHT : L₀.E[Γ] ⊢ Hmk.term.wkClosed :
-      .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n)))
-        (.forallE (.var (Fin.last n).castSucc) (.quot ηq l (.var (Fin.last n).castSucc.castSucc) (.var (Fin.last (n + 1)).castSucc)))) := by
-    have hT : Hmk.type.wkClosed (n := n) =
-        .forallE (.sort l) (.forallE (Quot.relType (.var (Fin.last n)))
-          (.forallE (.var (Fin.last n).castSucc) (.quot ηq l (.var (Fin.last n).castSucc.castSucc) (.var (Fin.last (n + 1)).castSucc)))) := by
-      simp only [Hmk, HeadSpec.type, Ctx.pi, Quot.relType, Expr.prop, wkClosed_eq_rename, Expr.rename, Expr.wk, Expr.wkFrom, Ren.wkFrom, Fin.val_last, Nat.lt_succ_self, ↓reduceDIte]
-      rfl
-    rwa [hT] at hHT0
-  have hApp1 : L₀.E[Γ] ⊢ .app Hmk.term.wkClosed α :
-      .forallE (Quot.relType α) (.forallE α.wk (.quot ηq l α.wk.wk (.var (Fin.last n).castSucc))) := by
-    have ⟨_, hF⟩ := hHT.regular
-    have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-    have h := DefeqR.appDF hd hc hHT hα (hc.inst_congr hα)
-    simpa [Quot.relType, Expr.prop, Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, Fin.snoc] using h
-  have hApp2 : L₀.E[Γ] ⊢ .app (.app Hmk.term.wkClosed α) r :
-      .forallE α (.quot ηq l α.wk r.wk) := by
-    have ⟨_, hF⟩ := hApp1.regular
-    have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-    have h := DefeqR.appDF hd hc hApp1 hr (hc.inst_congr hr)
-    have hwk1 : Subst.precomp (Fin.snoc Expr.var r) (Ren.wkFrom n) = Subst.id := by
-      funext i; simp [Subst.precomp, Ren.wkFrom, Fin.snoc, Subst.id]
-    have hwk2 : (Subst.lift (Fin.snoc Expr.var r)).precomp ((Ren.wkFrom (n + 1)).comp (Ren.wkFrom n)) =
-        Subst.precomp Subst.id (Ren.wkFrom n) := by
-      funext i; simp [Subst.precomp, Subst.lift, Subst.id, Ren.comp, Ren.wkFrom, Fin.snoc, Expr.wk, Expr.wkFrom, i.isLt]
-    have hsub1 : Expr.subst (Subst.precomp (Fin.snoc Expr.var r) (Ren.wkFrom n)) α = α := by
-      rw [hwk1, Expr.subst_id]
-    have hsub2 : Expr.subst ((Subst.lift (Fin.snoc Expr.var r)).precomp ((Ren.wkFrom (n + 1)).comp (Ren.wkFrom n))) α = α.wk := by
-      rw [hwk2]
-      change Expr.subst (fun v => (Subst.id v).wkFrom n) α = α.wk
-      rw [← Expr.subst_wkFrom, Expr.subst_id]; rfl
-    simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, hsub1, hsub2, Fin.snoc] using h
-  have hApp3 : L₀.E[Γ] ⊢ .app (.app (.app Hmk.term.wkClosed α) r) a : .quot ηq l α r := by
-    have ⟨_, hF⟩ := hApp2.regular
-    have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-    have h := DefeqR.appDF hd hc hApp2 ha (hc.inst_congr ha)
-    have hwk1 : Subst.precomp (Fin.snoc Expr.var a) (Ren.wkFrom n) = Subst.id := by
-      funext i; simp [Subst.precomp, Ren.wkFrom, Fin.snoc, Subst.id]
-    have hsubA : Expr.subst (Subst.precomp (Fin.snoc Expr.var a) (Ren.wkFrom n)) α = α := by
-      rw [hwk1, Expr.subst_id]
-    have hsubR : Expr.subst (Subst.precomp (Fin.snoc Expr.var a) (Ren.wkFrom n)) r = r := by
-      rw [hwk1, Expr.subst_id]
-    simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, hsubA, hsubR] using h
-  let xs3 : Fin 3 → Expr L₀.ζ ℓ n := fun i => match i with | ⟨0, _⟩ => α | ⟨1, _⟩ => r | ⟨2, _⟩ => a
-  have hApps : Hmk.term.wkClosed.apps xs3 = .app (.app (.app Hmk.term.wkClosed α) r) a := by
-    rw [Expr.apps_last, Expr.apps_last, Expr.apps_last, Expr.apps_zero]; rfl
-  have hApp3' : L₀.E[Γ] ⊢ Hmk.term.wkClosed.apps xs3 : .quot ηq l α r := by
-    rw [hApps]; exact hApp3
-  have hSat := (HeadSpec.term_saturate_defeq Hmk (xs := xs3) L₀.hE hΓ hApp3').symm
-  rw [hApps] at hSat
-  have hBod : Hmk.body.subst xs3 = .quotMk ηq l α r a := rfl
-  rw [hBod] at hSat
-  exact hSat
+          · rfl
+          · refine congrArg₂ Expr.forallE rfl ?_
+            refine congrArg₂ Expr.forallE rfl ?_
+            refine congrArg₂ Expr.forallE rfl ?_
+            refine congrArg₂ Expr.app ?_ rfl
+            exact congrArg₂ Expr.app (quotTerm_instL_one L₀ ηq l 3) rfl)
 
 private theorem tr4_eqTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
     {ℓ : Nat} (lu lv : Level ℓ) (n : Nat) :
@@ -4692,21 +4532,13 @@ private theorem tr4_qTerm_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
     let lsF : Param 2 → Level ℓ := fun i => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]
     let qTerm (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
       arity := 2,
-      tele := #t[.sort l', Quot.relType (.var ⟨0, by omega⟩)],
-      body := .quot ηq l' (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩),
+      tele := #t[.sort l', Quot.relType (.var ⟨0, by decide⟩)],
+      body := .quot ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩),
       ret := .sort l' })
     ((qTerm 2 (.param ⟨0, by decide⟩)).wkClosed (n := n)){lsF} = (qTerm ℓ lu).wkClosed (n := n) := by
   intro lsF qTerm
   rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
   congr 1
-
-private def tr4_qTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') :
-    Expr L₀.ζ ℓ' 0 :=
-  HeadSpec.term {
-    arity := 2,
-    tele := #t[.sort l', Quot.relType (.var ⟨0, by omega⟩)],
-    body := .quot ηq l' (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩),
-    ret := .sort l' }
 
 private def tr4_eqTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') :
     Expr L₀.ζ ℓ' 0 :=
@@ -4714,21 +4546,21 @@ private def tr4_eqTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : 
 
 private def tr4_tyCompat (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') :
     Expr L₀.ζ ℓ' 4 :=
-  .forallE (.var ⟨0, by omega⟩)
-    (.forallE (.var ⟨0, by omega⟩)
-      (.forallE (.app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩))
-        (.app (.app (.app (tr4_eqTerm L₀ ηq ℓ' l').wkClosed (.var ⟨2, by omega⟩))
-          (.app (.var ⟨3, by omega⟩) (.var ⟨4, by omega⟩)))
-          (.app (.var ⟨3, by omega⟩) (.var ⟨5, by omega⟩)))))
+  .forallE (.var ⟨0, by decide⟩)
+    (.forallE (.var ⟨0, by decide⟩)
+      (.forallE (.app (.app (.var ⟨1, by decide⟩) (.var ⟨4, by decide⟩)) (.var ⟨5, by decide⟩))
+        (.app (.app (.app (tr4_eqTerm L₀ ηq ℓ' l').wkClosed (.var ⟨2, by decide⟩))
+          (.app (.var ⟨3, by decide⟩) (.var ⟨4, by decide⟩)))
+          (.app (.var ⟨3, by decide⟩) (.var ⟨5, by decide⟩)))))
 
 private def tr4_tyLift (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) : Expr L₀.ζ 2 0 :=
   .forallE (.sort (.param ⟨0, by decide⟩))
-    (.forallE (Quot.relType (.var ⟨0, by omega⟩))
+    (.forallE (Quot.relType (.var ⟨0, by decide⟩))
       (.forallE (.sort (.param ⟨1, by decide⟩))
-        (.forallE (.forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩))
+        (.forallE (.forallE (.var ⟨0, by decide⟩) (.var ⟨2, by decide⟩))
           (.forallE (tr4_tyCompat L₀ ηq 2 (.param ⟨1, by decide⟩))
-            (.forallE (.app (.app (tr4_qTerm L₀ ηq 2 (.param ⟨0, by decide⟩)).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩))
-              (.var ⟨2, by omega⟩))))))
+            (.forallE (.app (.app (tr4_qTerm L₀ ηq 2 (.param ⟨0, by decide⟩)).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
+              (.var ⟨2, by decide⟩))))))
 
 private theorem tr4_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
     (hnd : L₀.nodes = S3.nodes) (hsl : L₀.srcLevels = S3.srcLevels)
@@ -4738,7 +4570,7 @@ private theorem tr4_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quo
     (hECo : L₀.B.coord occEq = some (.ind (L₀.E.get ηq).eqHead ⟨0, by decide⟩))
     (ty₀ : Expr L₀.ζ 2 0)
     (htyD : ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels (List.cons pU (List.cons pV List.nil))
-      (by decide) LocalTele.nil (fun _ => none) eQuotLiftTy ty₀) :
+      (by decide) LocalContext.nil (fun _ => none) eQuotLiftTy ty₀) :
     ty₀ = tr4_tyLift L₀ ηq := by
   have hUniqU : ∀ j : Fin ([pU, pV] : List U32).length, ([pU, pV] : List U32)[j.val] = pU → j = ⟨0, by decide⟩ := fun j hj => by
     fin_cases j
@@ -4799,22 +4631,26 @@ private theorem tr4_headTy_rhs (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
     {ℓ : Nat} (lu lv : Level ℓ) :
     (tr4_tyLift L₀ ηq){fun i : Fin 2 => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]} =
     Expr.forallE (.sort lu)
-      (.forallE (Quot.relType (.var ⟨0, by omega⟩))
+      (.forallE (Quot.relType (.var ⟨0, by decide⟩))
         (.forallE (.sort lv)
-          (.forallE (.forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩))
+          (.forallE (.forallE (.var ⟨0, by decide⟩) (.var ⟨2, by decide⟩))
             (.forallE (tr4_tyCompat L₀ ηq ℓ lv)
-              (.forallE (.app (.app (tr4_qTerm L₀ ηq ℓ lu).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩))
-                (.var ⟨2, by omega⟩)))))) := by
-  let lsF : Param 2 → Level ℓ := fun i => (List.cons lu (List.cons lv List.nil) : List (Level ℓ))[i.val]
-  have hqInst : Expr.instL lsF (tr4_qTerm L₀ ηq 2 (.param ⟨0, by decide⟩)).wkClosed =
-      (tr4_qTerm L₀ ηq ℓ lu).wkClosed (n := 5) := tr4_qTerm_instL L₀ ηq lu lv 5
-  have heqInst : Expr.instL lsF (tr4_eqTerm L₀ ηq 2 (.param ⟨1, by decide⟩)).wkClosed =
-      (tr4_eqTerm L₀ ηq ℓ lv).wkClosed (n := 7) := tr4_eqTerm_instL L₀ ηq lu lv 7
-  change Expr.instL lsF (tr4_tyLift L₀ ηq) = _
-  simp only [tr4_tyLift, tr4_tyCompat, Quot.relType, Expr.prop, Expr.wk, Expr.wkFrom, Expr.rename,
-    Ren.wkFrom, Expr.instL, lsF]
-  rw [hqInst, heqInst]
-  rfl
+              (.forallE (.app (.app (tr4_qTerm L₀ ηq ℓ lu).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
+                (.var ⟨2, by decide⟩)))))) := by
+  refine congrArg₂ Expr.forallE rfl ?_
+  refine congrArg₂ Expr.forallE rfl ?_
+  refine congrArg₂ Expr.forallE rfl ?_
+  refine congrArg₂ Expr.forallE rfl ?_
+  refine congrArg₂ Expr.forallE ?_ ?_
+  · refine congrArg₂ Expr.forallE rfl ?_
+    refine congrArg₂ Expr.forallE rfl ?_
+    refine congrArg₂ Expr.forallE rfl ?_
+    refine congrArg₂ Expr.app ?_ rfl
+    refine congrArg₂ Expr.app ?_ rfl
+    exact congrArg₂ Expr.app (tr4_eqTerm_instL L₀ ηq lu lv 7) rfl
+  refine congrArg₂ Expr.forallE ?_ rfl
+  refine congrArg₂ Expr.app ?_ rfl
+  exact congrArg₂ Expr.app (tr4_qTerm_instL L₀ ηq lu lv 5) rfl
 
 private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
     (hnd : L₀.nodes = S3.nodes) (hsl : L₀.srcLevels = S3.srcLevels)
@@ -4824,7 +4660,7 @@ private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
     (hECo : L₀.B.coord occEq = some (.ind (L₀.E.get ηq).eqHead ⟨0, by decide⟩))
     (ty₀ : Expr L₀.ζ 2 0)
     (htyD : ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels (List.cons pU (List.cons pV List.nil))
-      (by decide) LocalTele.nil (fun _ => none) eQuotLiftTy ty₀)
+      (by decide) LocalContext.nil (fun _ => none) eQuotLiftTy ty₀)
     {ℓ : Nat} (lu lv : Level ℓ) :
     ∃ H : HeadSpec L₀.ζ ℓ,
       quotHeadSpec L₀.E ηq .lift (List.cons lu (List.cons lv List.nil)) = some H ∧
@@ -4833,93 +4669,74 @@ private theorem tr4_headTy (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
   have hTyLiftEq := tr4_headTy_denote L₀ ηq hnd hsl hQRes hQCo hERes hECo ty₀ htyD
   subst hTyLiftEq
   let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort lu]
-  let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by omega⟩))
+  let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by decide⟩))
   let Γ₃ : Metalean.Ctx L₀.ζ ℓ 0 3 := Γ₂.snoc (.sort lv)
-  let Γ₄ : Metalean.Ctx L₀.ζ ℓ 0 4 := Γ₃.snoc (.forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩))
-  let cL : Expr L₀.ζ ℓ 4 := Quot.compatType (L₀.E.get ηq).eqHead lv (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)
-    (.var ⟨2, by omega⟩) (.var ⟨3, by omega⟩)
+  let Γ₄ : Metalean.Ctx L₀.ζ ℓ 0 4 := Γ₃.snoc (.forallE (.var ⟨0, by decide⟩) (.var ⟨2, by decide⟩))
+  let cL : Expr L₀.ζ ℓ 4 := Quot.compatType (L₀.E.get ηq).eqHead lv (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)
+    (.var ⟨2, by decide⟩) (.var ⟨3, by decide⟩)
   let cR : Expr L₀.ζ ℓ 4 := tr4_tyCompat L₀ ηq ℓ lv
   let Γ₅ : Metalean.Ctx L₀.ζ ℓ 0 5 := Γ₄.snoc cL
   have hΓ₁ : L₀.E[Γ₁] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
-  have hα1 : L₀.E[Γ₁] ⊢ .var ⟨0, by omega⟩ : .sort lu := by
-    simpa [Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₁.var ⟨0, by omega⟩
+  have hα1 : L₀.E[Γ₁] ⊢ .var ⟨0, by decide⟩ : .sort lu := by
+    exact hΓ₁.var ⟨0, by decide⟩
   have hrel1 := Quot.relType_congr hα1
   have hΓ₂ : L₀.E[Γ₂] ⊢ ok := hΓ₁.snoc ⟨_, hrel1⟩
   have hΓ₃ : L₀.E[Γ₃] ⊢ ok := hΓ₂.snoc ⟨_, .sortDF⟩
-  have hα3 : L₀.E[Γ₃] ⊢ .var ⟨0, by omega⟩ : .sort lu := by
-    simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃.var ⟨0, by omega⟩
-  have hβ3 : L₀.E[Γ₃] ⊢ .var ⟨2, by omega⟩ : .sort lv := by
-    simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃.var ⟨2, by omega⟩
-  have hF3 : L₀.E[Γ₃] ⊢ .forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩) : .sort (lu.imax lv) :=
-    .forallEDF hα3 (by simpa [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hβ3.wk _)
-      (by simpa [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hβ3.wk _)
+  have hα3 : L₀.E[Γ₃] ⊢ .var ⟨0, by decide⟩ : .sort lu := by
+    exact hΓ₃.var ⟨0, by decide⟩
+  have hβ3 : L₀.E[Γ₃] ⊢ .var ⟨2, by decide⟩ : .sort lv := by
+    exact hΓ₃.var ⟨2, by decide⟩
+  have hF3 : L₀.E[Γ₃] ⊢ .forallE (.var ⟨0, by decide⟩) (.var ⟨2, by decide⟩) : .sort (lu.imax lv) :=
+    .forallEDF hα3 (hβ3.wk _) (hβ3.wk _)
   have hΓ₄ : L₀.E[Γ₄] ⊢ ok := hΓ₃.snoc ⟨_, hF3⟩
-  have hα4 : L₀.E[Γ₄] ⊢ .var ⟨0, by omega⟩ : .sort lu := by
-    simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄.var ⟨0, by omega⟩
+  have hα4 : L₀.E[Γ₄] ⊢ .var ⟨0, by decide⟩ : .sort lu := by
+    exact hΓ₄.var ⟨0, by decide⟩
   have hCompatEq : L₀.E[Γ₄] ⊢ cL ≡ cR : .sort (lu.imax (lu.imax (Level.zero.imax Level.zero))) := by
-    let Γ₄a := Γ₄.snoc (.var ⟨0, by omega⟩)
+    let Γ₄a := Γ₄.snoc (.var ⟨0, by decide⟩)
     have hΓ₄a : L₀.E[Γ₄a] ⊢ ok := hΓ₄.snoc ⟨_, hα4⟩
-    have hα4a : L₀.E[Γ₄a] ⊢ .var ⟨0, by omega⟩ : .sort lu := by
-      simpa [Γ₄a, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄a.var ⟨0, by omega⟩
-    let Γ₄ab := Γ₄a.snoc (.var ⟨0, by omega⟩)
+    have hα4a : L₀.E[Γ₄a] ⊢ .var ⟨0, by decide⟩ : .sort lu := by
+      exact hΓ₄a.var ⟨0, by decide⟩
+    let Γ₄ab := Γ₄a.snoc (.var ⟨0, by decide⟩)
     have hΓ₄ab : L₀.E[Γ₄ab] ⊢ ok := hΓ₄a.snoc ⟨_, hα4a⟩
-    have hr4ab : L₀.E[Γ₄ab] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-      simpa [Γ₄ab, Γ₄a, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄ab.var ⟨1, by omega⟩
-    have ha4ab : L₀.E[Γ₄ab] ⊢ .var ⟨4, by omega⟩ : .var ⟨0, by omega⟩ := by
-      simpa [Γ₄ab, Γ₄a, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄ab.var ⟨4, by omega⟩
-    have hb4ab : L₀.E[Γ₄ab] ⊢ .var ⟨5, by omega⟩ : .var ⟨0, by omega⟩ := by
-      simpa [Γ₄ab, Γ₄a, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄ab.var ⟨5, by omega⟩
-    have hRA : L₀.E[Γ₄ab] ⊢ .app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩) : .forallE (.var ⟨0, by omega⟩) .prop := by
-      have ⟨_, hF⟩ := hr4ab.regular
-      have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-      have h := DefeqR.appDF hd hc hr4ab ha4ab (hc.inst_congr ha4ab)
-      simpa [Expr.prop, Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using h
-    have hRAB : L₀.E[Γ₄ab] ⊢ .app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩) : .sort .zero := by
-      have ⟨_, hF⟩ := hRA.regular
-      have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-      have h := DefeqR.appDF hd hc hRA hb4ab (hc.inst_congr hb4ab)
-      simpa [Expr.prop, Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift] using h
-    let Γ₄abh := Γ₄ab.snoc (.app (.app (.var ⟨1, by omega⟩) (.var ⟨4, by omega⟩)) (.var ⟨5, by omega⟩))
+    have hr4ab : L₀.E[Γ₄ab] ⊢ .var ⟨1, by decide⟩ : Quot.relType (.var ⟨0, by decide⟩) := by
+      exact hΓ₄ab.var ⟨1, by decide⟩
+    have ha4ab : L₀.E[Γ₄ab] ⊢ .var ⟨4, by decide⟩ : .var ⟨0, by decide⟩ := by
+      exact hΓ₄ab.var ⟨4, by decide⟩
+    have hb4ab : L₀.E[Γ₄ab] ⊢ .var ⟨5, by decide⟩ : .var ⟨0, by decide⟩ := by
+      exact hΓ₄ab.var ⟨5, by decide⟩
+    have hRA : L₀.E[Γ₄ab] ⊢ .app (.var ⟨1, by decide⟩) (.var ⟨4, by decide⟩) : .forallE (.var ⟨0, by decide⟩) .prop := by
+      exact applied hr4ab ha4ab
+    have hRAB : L₀.E[Γ₄ab] ⊢ .app (.app (.var ⟨1, by decide⟩) (.var ⟨4, by decide⟩)) (.var ⟨5, by decide⟩) : .sort .zero := by
+      exact applied hRA hb4ab
+    let Γ₄abh := Γ₄ab.snoc (.app (.app (.var ⟨1, by decide⟩) (.var ⟨4, by decide⟩)) (.var ⟨5, by decide⟩))
     have hΓ₄abh : L₀.E[Γ₄abh] ⊢ ok := hΓ₄ab.snoc ⟨_, hRAB⟩
-    have hβ7 : L₀.E[Γ₄abh] ⊢ .var ⟨2, by omega⟩ : .sort lv := by
-      simpa [Γ₄abh, Γ₄ab, Γ₄a, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄abh.var ⟨2, by omega⟩
-    have hf7 : L₀.E[Γ₄abh] ⊢ .var ⟨3, by omega⟩ : .forallE (.var ⟨0, by omega⟩) (.var ⟨2, by omega⟩) := by
-      simpa [Γ₄abh, Γ₄ab, Γ₄a, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄abh.var ⟨3, by omega⟩
-    have ha7 : L₀.E[Γ₄abh] ⊢ .var ⟨4, by omega⟩ : .var ⟨0, by omega⟩ := by
-      simpa [Γ₄abh, Γ₄ab, Γ₄a, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄abh.var ⟨4, by omega⟩
-    have hb7 : L₀.E[Γ₄abh] ⊢ .var ⟨5, by omega⟩ : .var ⟨0, by omega⟩ := by
-      simpa [Γ₄abh, Γ₄ab, Γ₄a, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄abh.var ⟨5, by omega⟩
-    have hFA7 : L₀.E[Γ₄abh] ⊢ .app (.var ⟨3, by omega⟩) (.var ⟨4, by omega⟩) : .var ⟨2, by omega⟩ := by
-      have ⟨_, hF⟩ := hf7.regular
-      have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-      have h := DefeqR.appDF hd hc hf7 ha7 (hc.inst_congr ha7)
-      have h2 : ∀ x : Expr L₀.ζ ℓ 7,
-          Fin.snoc (α := fun _ => Expr L₀.ζ ℓ 7) Expr.var x (2 : Fin 8) = Expr.var (2 : Fin 7) :=
-        fun _ => by simp [Fin.snoc]; rfl
-      simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, h2] using h
-    have hFB7 : L₀.E[Γ₄abh] ⊢ .app (.var ⟨3, by omega⟩) (.var ⟨5, by omega⟩) : .var ⟨2, by omega⟩ := by
-      have ⟨_, hF⟩ := hf7.regular
-      have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-      have h := DefeqR.appDF hd hc hf7 hb7 (hc.inst_congr hb7)
-      have h2 : ∀ x : Expr L₀.ζ ℓ 7,
-          Fin.snoc (α := fun _ => Expr L₀.ζ ℓ 7) Expr.var x (2 : Fin 8) = Expr.var (2 : Fin 7) :=
-        fun _ => by simp [Fin.snoc]; rfl
-      simpa [Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift, h2] using h
+    have hβ7 : L₀.E[Γ₄abh] ⊢ .var ⟨2, by decide⟩ : .sort lv := by
+      exact hΓ₄abh.var ⟨2, by decide⟩
+    have hf7 : L₀.E[Γ₄abh] ⊢ .var ⟨3, by decide⟩ : .forallE (.var ⟨0, by decide⟩) (.var ⟨2, by decide⟩) := by
+      exact hΓ₄abh.var ⟨3, by decide⟩
+    have ha7 : L₀.E[Γ₄abh] ⊢ .var ⟨4, by decide⟩ : .var ⟨0, by decide⟩ := by
+      exact hΓ₄abh.var ⟨4, by decide⟩
+    have hb7 : L₀.E[Γ₄abh] ⊢ .var ⟨5, by decide⟩ : .var ⟨0, by decide⟩ := by
+      exact hΓ₄abh.var ⟨5, by decide⟩
+    have hFA7 : L₀.E[Γ₄abh] ⊢ .app (.var ⟨3, by decide⟩) (.var ⟨4, by decide⟩) : .var ⟨2, by decide⟩ := by
+      exact applied hf7 ha7
+    have hFB7 : L₀.E[Γ₄abh] ⊢ .app (.var ⟨3, by decide⟩) (.var ⟨5, by decide⟩) : .var ⟨2, by decide⟩ := by
+      exact applied hf7 hb7
     have hEqSat := sat_eq (L₀ := L₀) (ηq := ηq) hΓ₄abh hβ7 hFA7 hFB7
     have hP3 := DefeqR.forallEDF hRAB hEqSat hEqSat
     have hP2 := DefeqR.forallEDF hα4a hP3 hP3
     have hP1 := DefeqR.forallEDF hα4 hP2 hP2
     exact hP1
   have hΓ₅ : L₀.E[Γ₅] ⊢ ok := hΓ₄.snoc ⟨_, hCompatEq.left⟩
-  have hα5 : L₀.E[Γ₅] ⊢ .var ⟨0, by omega⟩ : .sort lu := by
-    simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₅.var ⟨0, by omega⟩
-  have hr5 : L₀.E[Γ₅] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-    simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₅.var ⟨1, by omega⟩
+  have hα5 : L₀.E[Γ₅] ⊢ .var ⟨0, by decide⟩ : .sort lu := by
+    exact hΓ₅.var ⟨0, by decide⟩
+  have hr5 : L₀.E[Γ₅] ⊢ .var ⟨1, by decide⟩ : Quot.relType (.var ⟨0, by decide⟩) := by
+    exact hΓ₅.var ⟨1, by decide⟩
   have hQSat := sat_quot (L₀ := L₀) (ηq := ηq) hΓ₅ hα5 hr5
-  have hβ5 : L₀.E[Γ₅] ⊢ .var ⟨2, by omega⟩ : .sort lv := by
-    simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₅.var ⟨2, by omega⟩
-  have hβ6L : L₀.E[Γ₅.snoc (.quot ηq lu (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))] ⊢ .var ⟨2, by omega⟩ : .sort lv := by
-    simpa [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hβ5.wk _
+  have hβ5 : L₀.E[Γ₅] ⊢ .var ⟨2, by decide⟩ : .sort lv := by
+    exact hΓ₅.var ⟨2, by decide⟩
+  have hβ6L : L₀.E[Γ₅.snoc (.quot ηq lu (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))] ⊢ .var ⟨2, by decide⟩ : .sort lv := by
+    exact hβ5.wk _
   have hPi5 := DefeqR.forallEDF hQSat hβ6L (hQSat.snocConv hβ6L)
   have hPi4 := DefeqR.forallEDF hCompatEq hPi5 (hCompatEq.snocConv hPi5)
   have hPi3 := DefeqR.forallEDF hF3 hPi4 hPi4
@@ -4968,6 +4785,200 @@ private def tr4 : RawOpTrace S0 S4 :=
           | cons _ _ => cases hlen
           | nil => exact tr4_headTy L₀ ηq hnd hsl hQRes hQCo hERes hECo ty₀ htyD lu lv)
 
+private def tr5_qMkTerm (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
+  arity := 3,
+  tele := #t[.sort l', Quot.relType (.var ⟨0, by decide⟩), .var ⟨0, by decide⟩],
+  body := .quotMk ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) (.var ⟨2, by decide⟩),
+  ret := .quot ηq l' (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) })
+
+private def tr5_tyMotR (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 2 :=
+  .forallE (.app (.app (tr4_qTerm L₀ ηq ℓ' l').wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.sort .zero)
+
+private def tr5_tyMinR (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 3 :=
+  .forallE (.var ⟨0, by decide⟩)
+    (.app (.var ⟨2, by decide⟩)
+      (.app (.app (.app (tr5_qMkTerm L₀ ηq ℓ' l').wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩)) (.var ⟨3, by decide⟩)))
+
+private def tr5_tyInd (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ : Nat} (l : Level ℓ) : Expr L₀.ζ ℓ 0 :=
+  .forallE (.sort l)
+    (.forallE (Quot.relType (.var ⟨0, by decide⟩))
+      (.forallE (tr5_tyMotR L₀ ηq ℓ l)
+        (.forallE (tr5_tyMinR L₀ ηq ℓ l)
+          (.forallE (.app (.app (tr4_qTerm L₀ ηq ℓ l).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
+            (.app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩))))))
+
+private theorem tr5_headTy_denote (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+    (hnd : L₀.nodes = S4.nodes) (hsl : L₀.srcLevels = S4.srcLevels)
+    (hQRes : L₀.B.resolve nQuot = some occQuot)
+    (hQCo : L₀.B.coord occQuot = some (.quotTy ηq))
+    (hMkRes : L₀.B.resolve nQuotMk = some occQuotMk)
+    (hMkCo : L₀.B.coord occQuotMk = some (.quotMk ηq))
+    (ty₀ : Expr L₀.ζ 1 0)
+    (htyD : ExprDenotes L₀.E .all L₀.B L₀.nodes L₀.srcLevels (List.cons pU List.nil)
+      (by decide) LocalContext.nil (fun _ => none) eQuotIndTy ty₀) :
+    ty₀ = tr5_tyInd (ℓ := 1) L₀ ηq (.param ⟨0, by decide⟩) := by
+  obtain ⟨d1, b1, rfl, hd1, hb1⟩ := inv_denotes_pi (d := eSortU) (b := eIndPi1) (by rw [hnd]; rfl) htyD
+  obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eRelPi) (b := eIndPi2) (by rw [hnd]; rfl) hb1
+  obtain ⟨d2a, b2a, rfl, hd2a, hb2a⟩ := inv_denotes_pi (d := eB0) (b := eEqPi2) (by rw [hnd]; rfl) hd2
+  obtain ⟨d2b, b2b, rfl, hd2b, hb2b⟩ := inv_denotes_pi (d := eB1) (b := eProp) (by rw [hnd]; rfl) hb2a
+  obtain ⟨d3, b3, rfl, hd3, hb3⟩ := inv_denotes_pi (d := eIndMotive) (b := eIndPi3) (by rw [hnd]; rfl) hb2
+  obtain ⟨d3a, b3a, rfl, hd3a, hb3a⟩ := inv_denotes_pi (d := eIndQuotAR2) (b := eProp) (by rw [hnd]; rfl) hd3
+  obtain ⟨fQ21, aQ21, rfl, hfQ21, haQ21⟩ := inv_denotes_app (f := eIndQuotA2) (a := eB0) (by rw [hnd]; rfl) hd3a
+  obtain ⟨fQ22, aQ22, rfl, hfQ22, haQ22⟩ := inv_denotes_app (f := eQuotConst) (a := eB1) (by rw [hnd]; rfl) hfQ21
+  obtain ⟨d4, b4, rfl, hd4, hb4⟩ := inv_denotes_pi (d := eIndMinor) (b := eIndPi4) (by rw [hnd]; rfl) hb3
+  obtain ⟨d4a, b4a, rfl, hd4a, hb4a⟩ := inv_denotes_pi (d := eB2) (b := eBetaMk) (by rw [hnd]; rfl) hd4
+  obtain ⟨fBM, aBM, rfl, hfBM, haBM⟩ := inv_denotes_app (f := eB1) (a := eMkARA) (by rw [hnd]; rfl) hb4a
+  obtain ⟨fMk1, aMk1, rfl, hfMk1, haMk1⟩ := inv_denotes_app (f := eMkAR) (a := eB0) (by rw [hnd]; rfl) haBM
+  obtain ⟨fMk2, aMk2, rfl, hfMk2, haMk2⟩ := inv_denotes_app (f := eMkA) (a := eB2) (by rw [hnd]; rfl) hfMk1
+  obtain ⟨fMk3, aMk3, rfl, hfMk3, haMk3⟩ := inv_denotes_app (f := eQuotMkConst) (a := eB3) (by rw [hnd]; rfl) hfMk2
+  obtain ⟨d5, b5, rfl, hd5, hb5⟩ := inv_denotes_pi (d := eIndQuotAR4) (b := eBetaQ) (by rw [hnd]; rfl) hb4
+  obtain ⟨fQ41, aQ41, rfl, hfQ41, haQ41⟩ := inv_denotes_app (f := eIndQuotA4) (a := eB2) (by rw [hnd]; rfl) hd5
+  obtain ⟨fQ42, aQ42, rfl, hfQ42, haQ42⟩ := inv_denotes_app (f := eQuotConst) (a := eB3) (by rw [hnd]; rfl) hfQ41
+  obtain ⟨fBQ, aBQ, rfl, hfBQ, haBQ⟩ := inv_denotes_app (f := eB2) (a := eB0) (by rw [hnd]; rfl) hb5
+  have hU : ∀ j : Fin ([pU] : List U32).length, ([pU] : List U32)[j.val] = pU → j = ⟨0, by decide⟩ :=
+    fun j _ => Subsingleton.elim (α := Fin 1) j _
+  have hS1 := inv_denotes_sortU (by rw [hnd]; rfl) (by rw [hsl]; rfl) hd1
+  obtain ⟨_, h2a⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) hd2a
+  obtain ⟨_, h2b⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) hd2b
+  have hP2 := inv_denotes_prop (by rw [hnd]; rfl) (by rw [hsl]; rfl) hb2b
+  have hQC2 := inv_denotes_quotConst (by rw [hnd]; rfl) (by rw [hsl]; rfl) hU hQRes hQCo hfQ22
+  obtain ⟨_, hQ22a⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) haQ22
+  obtain ⟨_, hQ21a⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) haQ21
+  have hP3 := inv_denotes_prop (by rw [hnd]; rfl) (by rw [hsl]; rfl) hb3a
+  obtain ⟨_, h4a⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) hd4a
+  obtain ⟨_, hBMf⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) hfBM
+  have hMkC := inv_denotes_quotMkConst (by rw [hnd]; rfl) (by rw [hsl]; rfl) hMkRes hMkCo hfMk3
+  obtain ⟨_, hMk3a⟩ := inv_denotes_bound (idx := 3#u32) (by rw [hnd]; rfl) haMk3
+  obtain ⟨_, hMk2a⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) haMk2
+  obtain ⟨_, hMk1a⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) haMk1
+  have hQC4 := inv_denotes_quotConst (by rw [hnd]; rfl) (by rw [hsl]; rfl) hU hQRes hQCo hfQ42
+  obtain ⟨_, hQ42a⟩ := inv_denotes_bound (idx := 3#u32) (by rw [hnd]; rfl) haQ42
+  obtain ⟨_, hQ41a⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) haQ41
+  obtain ⟨_, hBQf⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) hfBQ
+  obtain ⟨_, hBQa⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) haBQ
+  rw [hS1, h2a, h2b, hP2, hQC2, hQ22a, hQ21a, hP3, h4a, hBMf, hMkC, hMk3a, hMk2a, hMk1a,
+    hQC4, hQ42a, hQ41a, hBQf, hBQa]
+  rfl
+
+private theorem tr5_minor (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ : Nat} (l : Level ℓ) :
+  let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort l]
+  let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by decide⟩))
+  let mL : Expr L₀.ζ ℓ 2 := Quot.motiveType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)
+  let Γ₃ : Metalean.Ctx L₀.ζ ℓ 0 3 := Γ₂.snoc mL
+  let minL : Expr L₀.ζ ℓ 3 := Quot.minorType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) (.var ⟨2, by decide⟩)
+  let minR : Expr L₀.ζ ℓ 3 := tr5_tyMinR L₀ ηq ℓ l
+  L₀.E[Γ₃] ⊢ ok → L₀.E[Γ₃] ⊢ minL ≡ minR : .sort (l.imax .zero) := by
+  intro Γ₁ Γ₂ mL Γ₃ minL minR hΓ₃
+  have hα3 : L₀.E[Γ₃] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+    exact hΓ₃.var ⟨0, by decide⟩
+  let Γ₃a := Γ₃.snoc (.var ⟨0, by decide⟩)
+  have hΓ₃a : L₀.E[Γ₃a] ⊢ ok := hΓ₃.snoc ⟨_, hα3⟩
+  have hα3a : L₀.E[Γ₃a] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+    exact hΓ₃a.var ⟨0, by decide⟩
+  have hr3a : L₀.E[Γ₃a] ⊢ .var ⟨1, by decide⟩ : Quot.relType (.var ⟨0, by decide⟩) := by
+    exact hΓ₃a.var ⟨1, by decide⟩
+  have hβ3a : L₀.E[Γ₃a] ⊢ .var ⟨2, by decide⟩ : .forallE (.quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)) .prop := by
+    exact hΓ₃a.var ⟨2, by decide⟩
+  have ha3a : L₀.E[Γ₃a] ⊢ .var ⟨3, by decide⟩ : .var ⟨0, by decide⟩ := by
+    exact hΓ₃a.var ⟨3, by decide⟩
+  have hMkSat := sat_quotMk (L₀ := L₀) (ηq := ηq) hΓ₃a hα3a hr3a ha3a
+  have ⟨_, hF⟩ := hβ3a.regular
+  have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
+  have hBody := DefeqR.appDF hd hc hβ3a hMkSat (hc.inst_congr hMkSat)
+  exact DefeqR.forallEDF hα3 hBody hBody
+
+private theorem tr5_result (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot) {ℓ : Nat} (l : Level ℓ) :
+  let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort l]
+  let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by decide⟩))
+  let mL : Expr L₀.ζ ℓ 2 := Quot.motiveType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)
+  let Γ₃ : Metalean.Ctx L₀.ζ ℓ 0 3 := Γ₂.snoc mL
+  let minL : Expr L₀.ζ ℓ 3 := Quot.minorType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) (.var ⟨2, by decide⟩)
+  let Γ₄ : Metalean.Ctx L₀.ζ ℓ 0 4 := Γ₃.snoc minL
+  L₀.E[Γ₄] ⊢ ok →
+  L₀.E[Γ₄] ⊢
+    .forallE (.quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))
+      (.app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩)) ≡
+    .forallE (.app (.app (tr4_qTerm L₀ ηq ℓ l).wkClosed (.var ⟨0, by decide⟩)) (.var ⟨1, by decide⟩))
+      (.app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩)) : .sort (l.imax .zero) := by
+  intro Γ₁ Γ₂ mL Γ₃ minL Γ₄ hΓ₄
+  have hα4 : L₀.E[Γ₄] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+    exact hΓ₄.var ⟨0, by decide⟩
+  have hr4 : L₀.E[Γ₄] ⊢ .var ⟨1, by decide⟩ : Quot.relType (.var ⟨0, by decide⟩) := by
+    exact hΓ₄.var ⟨1, by decide⟩
+  have hQSat4 := sat_quot (L₀ := L₀) (ηq := ηq) hΓ₄ hα4 hr4
+  let Γ₅ := Γ₄.snoc (.quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩))
+  have hΓ₅ : L₀.E[Γ₅] ⊢ ok := hΓ₄.snoc ⟨_, hQSat4.left⟩
+  have hβ5 : L₀.E[Γ₅] ⊢ .var ⟨2, by decide⟩ : .forallE (.quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)) .prop := by
+    exact hΓ₅.var ⟨2, by decide⟩
+  have hq5 : L₀.E[Γ₅] ⊢ .var ⟨4, by decide⟩ : .quot ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) := by
+    exact hΓ₅.var ⟨4, by decide⟩
+  have hRet5 : L₀.E[Γ₅] ⊢ .app (.var ⟨2, by decide⟩) (.var ⟨4, by decide⟩) : .sort .zero := by
+    exact applied hβ5 hq5
+  exact DefeqR.forallEDF hQSat4 hRet5 (hQSat4.snocConv hRet5)
+
+private theorem quotMkTerm_instL_one (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+    {ℓ : Nat} (l : Level ℓ) (n : Nat) :
+    ((tr5_qMkTerm L₀ ηq 1 (.param ⟨0, by decide⟩)).wkClosed (n := n)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} = (tr5_qMkTerm L₀ ηq ℓ l).wkClosed (n := n) := by
+  rw [wkClosed_eq_rename, wkClosed_eq_rename, Expr.instL_rename]
+  congr 1
+
+private theorem tr5_instL (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+    {ℓ : Nat} (l : Level ℓ) :
+    (tr5_tyInd (ℓ := 1) L₀ ηq (.param ⟨0, by decide⟩)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} =
+      tr5_tyInd L₀ ηq l := by
+  refine congrArg₂ Expr.forallE rfl ?_
+  refine congrArg₂ Expr.forallE rfl ?_
+  refine congrArg₂ Expr.forallE ?_ ?_
+  · refine congrArg₂ Expr.forallE ?_ rfl
+    refine congrArg₂ Expr.app ?_ rfl
+    exact congrArg₂ Expr.app (quotTerm_instL_one L₀ ηq l 2) rfl
+  refine congrArg₂ Expr.forallE ?_ ?_
+  · refine congrArg₂ Expr.forallE rfl ?_
+    refine congrArg₂ Expr.app rfl ?_
+    refine congrArg₂ Expr.app ?_ rfl
+    refine congrArg₂ Expr.app ?_ rfl
+    exact congrArg₂ Expr.app (quotMkTerm_instL_one L₀ ηq l 4) rfl
+  refine congrArg₂ Expr.forallE ?_ rfl
+  refine congrArg₂ Expr.app ?_ rfl
+  exact congrArg₂ Expr.app (quotTerm_instL_one L₀ ηq l 4) rfl
+
+private theorem tr5_headTy_at (L₀ : LogicalWorld) (ηq : Head L₀.ζ .quot)
+    {ℓ : Nat} (l : Level ℓ) :
+    ∃ H : HeadSpec L₀.ζ ℓ,
+      quotHeadSpec L₀.E ηq .ind (List.cons l List.nil) = some H ∧
+      (L₀.E[.nil] ⊢ H.type ≡ (tr5_tyInd (ℓ := 1) L₀ ηq (.param ⟨0, by decide⟩)){fun i : Fin 1 => (List.cons l List.nil : List (Level ℓ))[i.val]} typ) := by
+  refine ⟨_, rfl, ?_⟩
+  rw [tr5_instL]
+  let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort l]
+  let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by decide⟩))
+  let mL : Expr L₀.ζ ℓ 2 := Quot.motiveType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩)
+  let mR : Expr L₀.ζ ℓ 2 := tr5_tyMotR L₀ ηq ℓ l
+  let Γ₃ : Metalean.Ctx L₀.ζ ℓ 0 3 := Γ₂.snoc mL
+  let minL : Expr L₀.ζ ℓ 3 := Quot.minorType ηq l (.var ⟨0, by decide⟩) (.var ⟨1, by decide⟩) (.var ⟨2, by decide⟩)
+  let Γ₄ : Metalean.Ctx L₀.ζ ℓ 0 4 := Γ₃.snoc minL
+  have hΓ₁ : L₀.E[Γ₁] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
+  have hα1 : L₀.E[Γ₁] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+    exact hΓ₁.var ⟨0, by decide⟩
+  have hrel1 := Quot.relType_congr hα1
+  have hΓ₂ : L₀.E[Γ₂] ⊢ ok := hΓ₁.snoc ⟨_, hrel1⟩
+  have hα2 : L₀.E[Γ₂] ⊢ .var ⟨0, by decide⟩ : .sort l := by
+    exact hΓ₂.var ⟨0, by decide⟩
+  have hr2 : L₀.E[Γ₂] ⊢ .var ⟨1, by decide⟩ : Quot.relType (.var ⟨0, by decide⟩) := by
+    exact hΓ₂.var ⟨1, by decide⟩
+  have hQSat2 := sat_quot (L₀ := L₀) (ηq := ηq) hΓ₂ hα2 hr2
+  have hMotEq : L₀.E[Γ₂] ⊢ mL ≡ mR : .sort (l.imax .one) :=
+    DefeqR.forallEDF hQSat2 .sortDF .sortDF
+  have hΓ₃ : L₀.E[Γ₃] ⊢ ok := hΓ₂.snoc ⟨_, hMotEq.left⟩
+  have hMinEq := tr5_minor L₀ ηq l hΓ₃
+  have hΓ₄ : L₀.E[Γ₄] ⊢ ok := hΓ₃.snoc ⟨_, hMinEq.left⟩
+  have hPi4 := tr5_result L₀ ηq l hΓ₄
+  have hPi3 := DefeqR.forallEDF hMinEq hPi4 (hMinEq.snocConv hPi4)
+  have hPi2 := DefeqR.forallEDF hMotEq hPi3 (hMotEq.snocConv hPi3)
+  have hPi1 := DefeqR.forallEDF hrel1 hPi2 hPi2
+  have hPi0 := DefeqR.forallEDF .sortDF hPi1 hPi1
+  refine Relation.TransGen.single ⟨l.succ.imax ((l.imax (l.imax Level.one)).imax ((l.imax Level.one).imax ((l.imax Level.zero).imax (l.imax Level.zero)))), ?_⟩
+  exact hPi0
+
 private def tr5 : RawOpTrace S0 S5 :=
   RawOpTrace.snocQuotRole tr4 nQuotInd nQuot nEq dQuotInd occQuotInd occQuot occEq "ind" .ind (.inr (.inr ⟨rfl, rfl⟩))
     (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
@@ -5003,146 +5014,10 @@ private def tr5 : RawOpTrace S0 S5 :=
         cases rest with
         | cons _ _ => cases hlen
         | nil =>
-          refine ⟨_, rfl, ?_⟩
           have ⟨hMkRes, hMkCo⟩ := hMkFull (.inr rfl) nQuotMk occQuotMk ⟨rfl, rfl, rfl, rfl⟩
-          let uP : Level 1 := .param ⟨0, by decide⟩
-          let qTerm (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
-            arity := 2,
-            tele := #t[.sort l', Quot.relType (.var ⟨0, by omega⟩)],
-            body := .quot ηq l' (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩),
-            ret := .sort l' })
-          let qMkTerm (ℓ' : Nat) (l' : Level ℓ') := (HeadSpec.term {
-            arity := 3,
-            tele := #t[.sort l', Quot.relType (.var ⟨0, by omega⟩), .var ⟨0, by omega⟩],
-            body := .quotMk ηq l' (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩),
-            ret := .quot ηq l' (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) })
-          let tyMotR (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 2 :=
-            .forallE (.app (.app (qTerm ℓ' l').wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.sort .zero)
-          let tyMinR (ℓ' : Nat) (l' : Level ℓ') : Expr L₀.ζ ℓ' 3 :=
-            .forallE (.var ⟨0, by omega⟩)
-              (.app (.var ⟨2, by omega⟩)
-                (.app (.app (.app (qMkTerm ℓ' l').wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.var ⟨3, by omega⟩)))
-          let tyInd : Expr L₀.ζ 1 0 :=
-            .forallE (.sort uP)
-              (.forallE (Quot.relType (.var ⟨0, by omega⟩))
-                (.forallE (tyMotR 1 uP)
-                  (.forallE (tyMinR 1 uP)
-                    (.forallE (.app (.app (qTerm 1 uP).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩))
-                      (.app (.var ⟨2, by omega⟩) (.var ⟨4, by omega⟩))))))
-          have hTyIndEq : ty₀ = tyInd := by
-            obtain ⟨d1, b1, rfl, hd1, hb1⟩ := inv_denotes_pi (d := eSortU) (b := eIndPi1) (by rw [hnd]; rfl) htyD
-            obtain ⟨d2, b2, rfl, hd2, hb2⟩ := inv_denotes_pi (d := eRelPi) (b := eIndPi2) (by rw [hnd]; rfl) hb1
-            obtain ⟨d2a, b2a, rfl, hd2a, hb2a⟩ := inv_denotes_pi (d := eB0) (b := eEqPi2) (by rw [hnd]; rfl) hd2
-            obtain ⟨d2b, b2b, rfl, hd2b, hb2b⟩ := inv_denotes_pi (d := eB1) (b := eProp) (by rw [hnd]; rfl) hb2a
-            obtain ⟨d3, b3, rfl, hd3, hb3⟩ := inv_denotes_pi (d := eIndMotive) (b := eIndPi3) (by rw [hnd]; rfl) hb2
-            obtain ⟨d3a, b3a, rfl, hd3a, hb3a⟩ := inv_denotes_pi (d := eIndQuotAR2) (b := eProp) (by rw [hnd]; rfl) hd3
-            obtain ⟨fQ21, aQ21, rfl, hfQ21, haQ21⟩ := inv_denotes_app (f := eIndQuotA2) (a := eB0) (by rw [hnd]; rfl) hd3a
-            obtain ⟨fQ22, aQ22, rfl, hfQ22, haQ22⟩ := inv_denotes_app (f := eQuotConst) (a := eB1) (by rw [hnd]; rfl) hfQ21
-            obtain ⟨d4, b4, rfl, hd4, hb4⟩ := inv_denotes_pi (d := eIndMinor) (b := eIndPi4) (by rw [hnd]; rfl) hb3
-            obtain ⟨d4a, b4a, rfl, hd4a, hb4a⟩ := inv_denotes_pi (d := eB2) (b := eBetaMk) (by rw [hnd]; rfl) hd4
-            obtain ⟨fBM, aBM, rfl, hfBM, haBM⟩ := inv_denotes_app (f := eB1) (a := eMkARA) (by rw [hnd]; rfl) hb4a
-            obtain ⟨fMk1, aMk1, rfl, hfMk1, haMk1⟩ := inv_denotes_app (f := eMkAR) (a := eB0) (by rw [hnd]; rfl) haBM
-            obtain ⟨fMk2, aMk2, rfl, hfMk2, haMk2⟩ := inv_denotes_app (f := eMkA) (a := eB2) (by rw [hnd]; rfl) hfMk1
-            obtain ⟨fMk3, aMk3, rfl, hfMk3, haMk3⟩ := inv_denotes_app (f := eQuotMkConst) (a := eB3) (by rw [hnd]; rfl) hfMk2
-            obtain ⟨d5, b5, rfl, hd5, hb5⟩ := inv_denotes_pi (d := eIndQuotAR4) (b := eBetaQ) (by rw [hnd]; rfl) hb4
-            obtain ⟨fQ41, aQ41, rfl, hfQ41, haQ41⟩ := inv_denotes_app (f := eIndQuotA4) (a := eB2) (by rw [hnd]; rfl) hd5
-            obtain ⟨fQ42, aQ42, rfl, hfQ42, haQ42⟩ := inv_denotes_app (f := eQuotConst) (a := eB3) (by rw [hnd]; rfl) hfQ41
-            obtain ⟨fBQ, aBQ, rfl, hfBQ, haBQ⟩ := inv_denotes_app (f := eB2) (a := eB0) (by rw [hnd]; rfl) hb5
-            have hU : ∀ j : Fin ([pU] : List U32).length, ([pU] : List U32)[j.val] = pU → j = ⟨0, by decide⟩ :=
-              fun j _ => Fin.ext (by have := j.isLt; simp at this; dsimp; omega)
-            have hS1 := inv_denotes_sortU (by rw [hnd]; rfl) (by rw [hsl]; rfl) hd1
-            obtain ⟨_, h2a⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) hd2a
-            obtain ⟨_, h2b⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) hd2b
-            have hP2 := inv_denotes_prop (by rw [hnd]; rfl) (by rw [hsl]; rfl) hb2b
-            have hQC2 := inv_denotes_quotConst (by rw [hnd]; rfl) (by rw [hsl]; rfl) hU hQRes hQCo hfQ22
-            obtain ⟨_, hQ22a⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) haQ22
-            obtain ⟨_, hQ21a⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) haQ21
-            have hP3 := inv_denotes_prop (by rw [hnd]; rfl) (by rw [hsl]; rfl) hb3a
-            obtain ⟨_, h4a⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) hd4a
-            obtain ⟨_, hBMf⟩ := inv_denotes_bound (idx := 1#u32) (by rw [hnd]; rfl) hfBM
-            have hMkC := inv_denotes_quotMkConst (by rw [hnd]; rfl) (by rw [hsl]; rfl) hMkRes hMkCo hfMk3
-            obtain ⟨_, hMk3a⟩ := inv_denotes_bound (idx := 3#u32) (by rw [hnd]; rfl) haMk3
-            obtain ⟨_, hMk2a⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) haMk2
-            obtain ⟨_, hMk1a⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) haMk1
-            have hQC4 := inv_denotes_quotConst (by rw [hnd]; rfl) (by rw [hsl]; rfl) hU hQRes hQCo hfQ42
-            obtain ⟨_, hQ42a⟩ := inv_denotes_bound (idx := 3#u32) (by rw [hnd]; rfl) haQ42
-            obtain ⟨_, hQ41a⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) haQ41
-            obtain ⟨_, hBQf⟩ := inv_denotes_bound (idx := 2#u32) (by rw [hnd]; rfl) hfBQ
-            obtain ⟨_, hBQa⟩ := inv_denotes_bound (idx := 0#u32) (by rw [hnd]; rfl) haBQ
-            rw [hS1, h2a, h2b, hP2, hQC2, hQ22a, hQ21a, hP3, h4a, hBMf, hMkC, hMk3a, hMk2a, hMk1a,
-              hQC4, hQ42a, hQ41a, hBQf, hBQa]
-            rfl
-          subst hTyIndEq
-          let Γ₁ : Metalean.Ctx L₀.ζ ℓ 0 1 := #t[.sort l]
-          let Γ₂ : Metalean.Ctx L₀.ζ ℓ 0 2 := Γ₁.snoc (Quot.relType (.var ⟨0, by omega⟩))
-          let mL : Expr L₀.ζ ℓ 2 := Quot.motiveType ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)
-          let mR : Expr L₀.ζ ℓ 2 := tyMotR ℓ l
-          let Γ₃ : Metalean.Ctx L₀.ζ ℓ 0 3 := Γ₂.snoc mL
-          let minL : Expr L₀.ζ ℓ 3 := Quot.minorType ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨2, by omega⟩)
-          let minR : Expr L₀.ζ ℓ 3 := tyMinR ℓ l
-          let Γ₄ : Metalean.Ctx L₀.ζ ℓ 0 4 := Γ₃.snoc minL
-          have hΓ₁ : L₀.E[Γ₁] ⊢ ok := Tele.Forall.snoc .nil ⟨_, .sortDF⟩
-          have hα1 : L₀.E[Γ₁] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-            simpa [Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₁.var ⟨0, by omega⟩
-          have hrel1 := Quot.relType_congr hα1
-          have hΓ₂ : L₀.E[Γ₂] ⊢ ok := hΓ₁.snoc ⟨_, hrel1⟩
-          have hα2 : L₀.E[Γ₂] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-            simpa [Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₂.var ⟨0, by omega⟩
-          have hr2 : L₀.E[Γ₂] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-            simpa [Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₂.var ⟨1, by omega⟩
-          have hQSat2 := sat_quot (L₀ := L₀) (ηq := ηq) hΓ₂ hα2 hr2
-          have hMotEq : L₀.E[Γ₂] ⊢ mL ≡ mR : .sort (l.imax .one) :=
-            DefeqR.forallEDF hQSat2 .sortDF .sortDF
-          have hΓ₃ : L₀.E[Γ₃] ⊢ ok := hΓ₂.snoc ⟨_, hMotEq.left⟩
-          have hα3 : L₀.E[Γ₃] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-            simpa [Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃.var ⟨0, by omega⟩
-          have hMinEq : L₀.E[Γ₃] ⊢ minL ≡ minR : .sort (l.imax .zero) := by
-            let Γ₃a := Γ₃.snoc (.var ⟨0, by omega⟩)
-            have hΓ₃a : L₀.E[Γ₃a] ⊢ ok := hΓ₃.snoc ⟨_, hα3⟩
-            have hα3a : L₀.E[Γ₃a] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-              simpa [Γ₃a, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃a.var ⟨0, by omega⟩
-            have hr3a : L₀.E[Γ₃a] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-              simpa [Γ₃a, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃a.var ⟨1, by omega⟩
-            have hβ3a : L₀.E[Γ₃a] ⊢ .var ⟨2, by omega⟩ : .forallE (.quot ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)) .prop := by
-              simpa [Γ₃a, Γ₃, Γ₂, Γ₁, mL, Quot.motiveType, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃a.var ⟨2, by omega⟩
-            have ha3a : L₀.E[Γ₃a] ⊢ .var ⟨3, by omega⟩ : .var ⟨0, by omega⟩ := by
-              simpa [Γ₃a, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₃a.var ⟨3, by omega⟩
-            have hMkSat := sat_quotMk (L₀ := L₀) (ηq := ηq) hΓ₃a hα3a hr3a ha3a
-            have ⟨_, hF⟩ := hβ3a.regular
-            have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-            have hBody := DefeqR.appDF hd hc hβ3a hMkSat (hc.inst_congr hMkSat)
-            have hBody' : L₀.E[Γ₃a] ⊢ .app (.var ⟨2, by omega⟩) (.quotMk ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) (.var ⟨3, by omega⟩)) ≡
-                .app (.var ⟨2, by omega⟩) (.app (.app (.app (qMkTerm ℓ l).wkClosed (.var ⟨0, by omega⟩)) (.var ⟨1, by omega⟩)) (.var ⟨3, by omega⟩)) : .sort .zero := by
-              simpa [qMkTerm, Expr.prop, Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift] using hBody
-            exact DefeqR.forallEDF hα3 hBody' hBody'
-          have hΓ₄ : L₀.E[Γ₄] ⊢ ok := hΓ₃.snoc ⟨_, hMinEq.left⟩
-          have hα4 : L₀.E[Γ₄] ⊢ .var ⟨0, by omega⟩ : .sort l := by
-            simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄.var ⟨0, by omega⟩
-          have hr4 : L₀.E[Γ₄] ⊢ .var ⟨1, by omega⟩ : Quot.relType (.var ⟨0, by omega⟩) := by
-            simpa [Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Quot.relType, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₄.var ⟨1, by omega⟩
-          have hQSat4 := sat_quot (L₀ := L₀) (ηq := ηq) hΓ₄ hα4 hr4
-          let Γ₅ := Γ₄.snoc (.quot ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩))
-          have hΓ₅ : L₀.E[Γ₅] ⊢ ok := hΓ₄.snoc ⟨_, hQSat4.left⟩
-          have hβ5 : L₀.E[Γ₅] ⊢ .var ⟨2, by omega⟩ : .forallE (.quot ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩)) .prop := by
-            simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, mL, Quot.motiveType, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₅.var ⟨2, by omega⟩
-          have hq5 : L₀.E[Γ₅] ⊢ .var ⟨4, by omega⟩ : .quot ηq l (.var ⟨0, by omega⟩) (.var ⟨1, by omega⟩) := by
-            simpa [Γ₅, Γ₄, Γ₃, Γ₂, Γ₁, Ctx.get, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom] using hΓ₅.var ⟨4, by omega⟩
-          have hRet5 : L₀.E[Γ₅] ⊢ .app (.var ⟨2, by omega⟩) (.var ⟨4, by omega⟩) : .sort .zero := by
-            have ⟨_, hF⟩ := hβ5.regular
-            have ⟨⟨_, hd⟩, ⟨_, hc⟩⟩ := hF.forallE_inv
-            have h := DefeqR.appDF hd hc hβ5 hq5 (hc.inst_congr hq5)
-            simpa [Expr.prop, Expr.inst, Expr.subst, Subst.extend, Subst.id, Subst.lift] using h
-          have hPi4 := DefeqR.forallEDF hQSat4 hRet5 (hQSat4.snocConv hRet5)
-          have hPi3 := DefeqR.forallEDF hMinEq hPi4 (hMinEq.snocConv hPi4)
-          have hPi2 := DefeqR.forallEDF hMotEq hPi3 (hMotEq.snocConv hPi3)
-          have hPi1 := DefeqR.forallEDF hrel1 hPi2 hPi2
-          have hPi0 := DefeqR.forallEDF .sortDF hPi1 hPi1
-          refine Relation.TransGen.single ⟨l.succ.imax ((l.imax (l.imax Level.one)).imax ((l.imax Level.one).imax ((l.imax Level.zero).imax (l.imax Level.zero)))), ?_⟩
-          convert hPi0 using 1
-          · simp [HeadSpec.type, Ctx.pi, mL, minL]
-          · simp only [tyInd, tyMotR, tyMinR, qTerm, qMkTerm, uP, HeadSpec.term, Quot.relType, Expr.prop,
-              Ctx.lam]
-            rfl)
+          have he := tr5_headTy_denote L₀ ηq hnd hsl hQRes hQCo hMkRes hMkCo ty₀ htyD
+          subst he
+          exact tr5_headTy_at L₀ ηq l)
 
 def quotTrace : RawOpTrace S0 S6 :=
   RawOpTrace.snocAxiom tr5 nSorry dSorry occSorry (List.nodup_singleton pU) ⟨rfl, rfl⟩ rfl
@@ -5157,93 +5032,33 @@ def quotTrace : RawOpTrace S0 S6 :=
       (.inferBound rfl (by rfl) (.vNeutral .headRigid .spineNil)) .whnfRefl)
     .whnfRefl
 
-private theorem wNodes_const {k : Nat} (hk : k ≤ 63) {c us} (h : wNodes k = some (.Const c us)) :
-    c = nEq ∨ c = nQuot ∨ c = nQuotMk := by
-  have hall : ∀ i : Fin 64, wNodes i.val = some (.Const c us) → c = nEq ∨ c = nQuot ∨ c = nQuotMk := by
-    intro i; fin_cases i <;> simp [wNodes]
-    · intro hc _; exact .inl hc.symm
-    · intro hc _; exact .inr (.inl hc.symm)
-    · intro hc _; exact .inl hc.symm
-    · intro hc _; exact .inr (.inr hc.symm)
-  exact hall ⟨k, by omega⟩ h
+/-- For the quotient witness only sorts, bound variables, retained constants,
+applications and products are needed. Exhausting the depth bound rejects the term. -/
+private def cleanNode (drop : U32 → Bool) : Nat → U32 → Bool
+  | 0, _ => false
+  | fuel + 1, e =>
+    match wNodes e.val with
+    | some (.«Sort» _) | some (.Bound _) => true
+    | some (.Const c _) => !drop c
+    | some (.App a b) | some (.Pi a b) => cleanNode drop fuel a && cleanNode drop fuel b
+    | _ => false
 
-private theorem wNodes_app {k : Nat} (hk : k ≤ 63) {f a} (h : wNodes k = some (.App f a)) :
-    f.val ≤ 63 ∧ a.val ≤ 63 := by
-  have hall : ∀ i : Fin 64, wNodes i.val = some (.App f a) → f.val ≤ 63 ∧ a.val ≤ 63 := by
-    intro i; fin_cases i <;> simp [wNodes] <;> (rintro rfl rfl; decide)
-  exact hall ⟨k, by omega⟩ h
-
-private theorem wNodes_pi {k : Nat} (hk : k ≤ 63) {d b} (h : wNodes k = some (.Pi d b)) :
-    d.val ≤ 63 ∧ b.val ≤ 63 := by
-  have hall : ∀ i : Fin 64, wNodes i.val = some (.Pi d b) → d.val ≤ 63 ∧ b.val ≤ 63 := by
-    intro i; fin_cases i <;> simp [wNodes] <;> (rintro rfl rfl; decide)
-  exact hall ⟨k, by omega⟩ h
-
-private theorem wNodes_no_lam {k : Nat} (hk : k ≤ 63) {d b} (h : wNodes k = some (.Lam d b)) : False := by
-  have hall : ∀ i : Fin 64, wNodes i.val = some (.Lam d b) → False := by
-    intro i; fin_cases i <;> simp [wNodes]
-  exact hall ⟨k, by omega⟩ h
-
-private theorem wNodes_no_let {k : Nat} (hk : k ≤ 63) {t v b} (h : wNodes k = some (.Let t v b)) : False := by
-  have hall : ∀ i : Fin 64, wNodes i.val = some (.Let t v b) → False := by
-    intro i; fin_cases i <;> simp [wNodes]
-  exact hall ⟨k, by omega⟩ h
-
-private theorem wNodes_no_proj {k : Nat} (hk : k ≤ 63) {o f s} (h : wNodes k = some (.Proj o f s)) : False := by
-  have hall : ∀ i : Fin 64, wNodes i.val = some (.Proj o f s) → False := by
-    intro i; fin_cases i <;> simp [wNodes]
-  exact hall ⟨k, by omega⟩ h
-
-private theorem wNodes_no_free {k : Nat} (hk : k ≤ 63) {fv} (h : wNodes k = some (.Free fv)) : False := by
-  have hall : ∀ i : Fin 64, wNodes i.val = some (.Free fv) → False := by
-    intro i; fin_cases i <;> simp [wNodes]
-  exact hall ⟨k, by omega⟩ h
-
-private theorem wNodes_no_str {k : Nat} (hk : k ≤ 63) {s} (h : wNodes k = some (.Str s)) : False := by
-  have hall : ∀ i : Fin 64, wNodes i.val = some (.Str s) → False := by
-    intro i; fin_cases i <;> simp [wNodes]
-  exact hall ⟨k, by omega⟩ h
-
-private theorem clean_of_no_drop {W : World} {S_drop : U32 → Bool}
-    (hNode : ∀ e, W.node e = wNodes e.val)
-    (hNoDrop : S_drop nEq = false ∧ S_drop nQuot = false ∧ S_drop nQuotMk = false)
-    (e : U32) (he : e.val ≤ 63) : CleanTerm W S_drop (fun _ => False) e := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro m hct
-    induction hct with
-    | const hc =>
-      rw [hNode] at hc
-      rcases wNodes_const he hc with rfl | rfl | rfl
-      · exact hNoDrop.1
-      · exact hNoDrop.2.1
-      · exact hNoDrop.2.2
-    | appL hc _ ih => rw [hNode] at hc; exact ih (wNodes_app he hc).1
-    | appR hc _ ih => rw [hNode] at hc; exact ih (wNodes_app he hc).2
-    | piDom hc _ ih => rw [hNode] at hc; exact ih (wNodes_pi he hc).1
-    | piBody hc _ ih => rw [hNode] at hc; exact ih (wNodes_pi he hc).2
-    | lamDom hc _ _ | lamBody hc _ _ => rw [hNode] at hc; exact (wNodes_no_lam he hc).elim
-    | letTy hc _ _ | letVal hc _ _ | letBody hc _ _ => rw [hNode] at hc; exact (wNodes_no_let he hc).elim
-    | projRecv hc _ _ | projOwner hc => rw [hNode] at hc; exact (wNodes_no_proj he hc).elim
-  · intro k hcf
-    induction hcf with
-    | free hc => rw [hNode] at hc; exact wNodes_no_free he hc
-    | appL hc _ ih => rw [hNode] at hc; exact ih (wNodes_app he hc).1
-    | appR hc _ ih => rw [hNode] at hc; exact ih (wNodes_app he hc).2
-    | piDom hc _ ih => rw [hNode] at hc; exact ih (wNodes_pi he hc).1
-    | piBody hc _ ih => rw [hNode] at hc; exact ih (wNodes_pi he hc).2
-    | lamDom hc _ _ | lamBody hc _ _ => rw [hNode] at hc; exact wNodes_no_lam he hc
-    | letTy hc _ _ | letVal hc _ _ | letBody hc _ _ => rw [hNode] at hc; exact wNodes_no_let he hc
-    | projRecv hc _ _ => rw [hNode] at hc; exact wNodes_no_proj he hc
-  · intro hcs; exfalso
-    induction hcs with
-    | str hc => rw [hNode] at hc; exact wNodes_no_str he hc
-    | appL hc _ ih => rw [hNode] at hc; exact ih (wNodes_app he hc).1
-    | appR hc _ ih => rw [hNode] at hc; exact ih (wNodes_app he hc).2
-    | piDom hc _ ih => rw [hNode] at hc; exact ih (wNodes_pi he hc).1
-    | piBody hc _ ih => rw [hNode] at hc; exact ih (wNodes_pi he hc).2
-    | lamDom hc _ _ | lamBody hc _ _ => rw [hNode] at hc; exact wNodes_no_lam he hc
-    | letTy hc _ _ | letVal hc _ _ | letBody hc _ _ => rw [hNode] at hc; exact wNodes_no_let he hc
-    | projRecv hc _ _ => rw [hNode] at hc; exact wNodes_no_proj he hc
+private theorem cleanNode_sound {W : World} {drop : U32 → Bool} {F : Nat → Prop}
+    (hNode : ∀ e, W.node e = wNodes e.val) {fuel : Nat} {e : U32}
+    (good : cleanNode drop fuel e = true) : CleanTerm W drop F e := by
+  refine ⟨fun _ h => ?_, fun _ h => ?_, fun h => ?_⟩
+  all_goals induction h generalizing fuel
+  all_goals cases fuel
+  all_goals rw [cleanNode] at good
+  all_goals first
+    | contradiction
+    | rw [← hNode] at good
+      clear hNode
+      simp only [*, Bool.and_eq_true, Bool.not_eq_true', Bool.false_eq_true] at good
+  all_goals first
+    | exact good
+    | (apply_assumption; exact good.1)
+    | (apply_assumption; exact good.2)
 
 private theorem emptyKnown_clean (W : World) (S_drop : U32 → Bool) (hk : W.known = emptyKnown) :
     KnownClean W S_drop := by
@@ -5251,588 +5066,84 @@ private theorem emptyKnown_clean (W : World) (S_drop : U32 → Bool) (hk : W.kno
   exact ⟨(fun _ h => by cases h), (fun _ h => by cases h), (fun _ h => by cases h),
     (fun _ h => by cases h), (fun _ h => by cases h)⟩
 
-private theorem stateClosed_of_allKept {S : RawState}
-    (hNode : ∀ e, S.W.node e = wNodes e.val)
-    (hDropEq : dropOfKeep S.resOcc quotKeep nEq = false)
-    (hDropRefl : dropOfKeep S.resOcc quotKeep nEqRefl = false)
-    (hDropQ : dropOfKeep S.resOcc quotKeep nQuot = false)
-    (hDropMk : dropOfKeep S.resOcc quotKeep nQuotMk = false)
-    (hDecls : ∀ n d, S.W.decl n = some d →
-      (n = nEq ∧ d = dEq) ∨ (n = nEqRefl ∧ d = dEqRefl) ∨ (n = nQuot ∧ d = dQuot) ∨
-      (n = nQuotMk ∧ d = dQuotMk) ∨ (n = nQuotLift ∧ d = dQuotLift) ∨ (n = nQuotInd ∧ d = dQuotInd)) :
-    StatePreErasureClosed S quotKeep := by
-  intro n d hd _
-  have hClean : ∀ e : U32, e.val ≤ 63 → CleanTerm S.W (dropOfKeep S.resOcc quotKeep) (fun _ => False) e :=
-    clean_of_no_drop hNode ⟨hDropEq, hDropQ, hDropMk⟩
-  rcases hDecls n d hd with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-  · have hT := hClean eEqTy (by decide)
-    refine ⟨fun m he => ?_, hT.1, hT.2.1, hT.2.2, (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-    cases he with
-    | ty h1 h2 => rw [hd] at h1; cases h1; exact hT.1 m h2
-    | indCtor h1 h2 h3 => rw [hd] at h1; cases h1; cases h2; simp [vec1] at h3; subst h3; exact hDropRefl
-    | indAll h1 h2 h3 => rw [hd] at h1; cases h1; cases h2; simp [vec1] at h3; subst h3; exact hDropEq
-    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | ctorInduct h1 h2 | recInduct h1 h2 =>
-      rw [hd] at h1; cases h1; cases h2
-  · have hT := hClean eEqReflTy (by decide)
-    refine ⟨fun m he => ?_, hT.1, hT.2.1, hT.2.2, (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-    cases he with
-    | ty h1 h2 => rw [hd] at h1; cases h1; exact hT.1 m h2
-    | ctorInduct h1 h2 => rw [hd] at h1; cases h1; cases h2; exact hDropEq
-    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | recInduct h1 h2 | indCtor h1 h2 _ | indAll h1 h2 _ =>
-      rw [hd] at h1; cases h1; cases h2
-  · have hT := hClean eQuotTy (by decide)
-    refine ⟨fun m he => ?_, hT.1, hT.2.1, hT.2.2, (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-    cases he with
-    | ty h1 h2 => rw [hd] at h1; cases h1; exact hT.1 m h2
-    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | ctorInduct h1 h2 | recInduct h1 h2 | indCtor h1 h2 _ | indAll h1 h2 _ =>
-      rw [hd] at h1; cases h1; cases h2
-  · have hT := hClean eQuotMkTy (by decide)
-    refine ⟨fun m he => ?_, hT.1, hT.2.1, hT.2.2, (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-    cases he with
-    | ty h1 h2 => rw [hd] at h1; cases h1; exact hT.1 m h2
-    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | ctorInduct h1 h2 | recInduct h1 h2 | indCtor h1 h2 _ | indAll h1 h2 _ =>
-      rw [hd] at h1; cases h1; cases h2
-  · have hT := hClean eQuotLiftTy (by decide)
-    refine ⟨fun m he => ?_, hT.1, hT.2.1, hT.2.2, (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-    cases he with
-    | ty h1 h2 => rw [hd] at h1; cases h1; exact hT.1 m h2
-    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | ctorInduct h1 h2 | recInduct h1 h2 | indCtor h1 h2 _ | indAll h1 h2 _ =>
-      rw [hd] at h1; cases h1; cases h2
-  · have hT := hClean eQuotIndTy (by decide)
-    refine ⟨fun m he => ?_, hT.1, hT.2.1, hT.2.2, (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-    cases he with
-    | ty h1 h2 => rw [hd] at h1; cases h1; exact hT.1 m h2
-    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | ctorInduct h1 h2 | recInduct h1 h2 | indCtor h1 h2 _ | indAll h1 h2 _ =>
-      rw [hd] at h1; cases h1; cases h2
-
 private theorem stateClosed_S0 : StatePreErasureClosed S0 quotKeep := fun _ _ h => by cases h
 private theorem stateClosed_S0n : StatePreErasureClosed S0n quotKeep := fun _ _ h => by cases h
 
-private theorem no_const_eEqTy {W : World} (hNode : ∀ e, W.node e = wNodes e.val) :
-    ∀ m, ¬ CTermNames W.node eEqTy m := by
-  have hAux : ∀ e : U32, (e = eProp ∨ e = eSortU ∨ e = eB0 ∨ e = eB1 ∨ e = eEqPi2 ∨ e = eEqPi1 ∨ e = eEqTy) →
-      ∀ m, ¬ CTermNames W.node e m := by
-    intro e he m hct
-    induction hct with
-    | const hc =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eEqPi2, eEqPi1, eEqTy] at hc
-    | piDom hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eEqPi2, eEqPi1, eEqTy] at hc
-      · exact ih (.inr (.inr (.inr (.inl hc.1.symm))))
-      · exact ih (.inr (.inr (.inl hc.1.symm)))
-      · exact ih (.inr (.inl hc.1.symm))
-    | piBody hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eEqPi2, eEqPi1, eEqTy] at hc
-      · exact ih (.inl hc.2.symm)
-      · exact ih (.inr (.inr (.inr (.inr (.inl hc.2.symm)))))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inl hc.2.symm))))))
-    | appL hc _ _ | appR hc _ _ | lamDom hc _ _ | lamBody hc _ _
-    | letTy hc _ _ | letVal hc _ _ | letBody hc _ _ | projRecv hc _ _ | projOwner hc =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eEqPi2, eEqPi1, eEqTy] at hc
-  exact hAux eEqTy (.inr (.inr (.inr (.inr (.inr (.inr rfl))))))
-
-private theorem no_const_eEqPi1 {W : World} (hNode : ∀ e, W.node e = wNodes e.val) :
-    ∀ m, ¬ CTermNames W.node eEqPi1 m :=
-  fun m h => no_const_eEqTy hNode m (.piBody (by rw [hNode]; rfl) h)
-
-private theorem no_const_eQuotTy {W : World} (hNode : ∀ e, W.node e = wNodes e.val) :
-    ∀ m, ¬ CTermNames W.node eQuotTy m := by
-  have hAux : ∀ e : U32, (e = eProp ∨ e = eSortU ∨ e = eB0 ∨ e = eB1 ∨ e = eEqPi2 ∨ e = eRelPi ∨ e = eQuotPi1 ∨ e = eQuotTy) →
-      ∀ m, ¬ CTermNames W.node e m := by
-    intro e he m hct
-    induction hct with
-    | const hc =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eEqPi2, eRelPi, eQuotPi1, eQuotTy] at hc
-    | piDom hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eEqPi2, eRelPi, eQuotPi1, eQuotTy] at hc
-      · exact ih (.inr (.inr (.inr (.inl hc.1.symm))))
-      · exact ih (.inr (.inr (.inl hc.1.symm)))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inl hc.1.symm))))))
-      · exact ih (.inr (.inl hc.1.symm))
-    | piBody hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eEqPi2, eRelPi, eQuotPi1, eQuotTy] at hc
-      · exact ih (.inl hc.2.symm)
-      · exact ih (.inr (.inr (.inr (.inr (.inl hc.2.symm)))))
-      · exact ih (.inr (.inl hc.2.symm))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.2.symm)))))))
-    | appL hc _ _ | appR hc _ _ | lamDom hc _ _ | lamBody hc _ _
-    | letTy hc _ _ | letVal hc _ _ | letBody hc _ _ | projRecv hc _ _ | projOwner hc =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eEqPi2, eRelPi, eQuotPi1, eQuotTy] at hc
-  exact hAux eQuotTy (.inr (.inr (.inr (.inr (.inr (.inr (.inr rfl)))))))
-
-private theorem only_nEq_eEqReflTy {W : World} (hNode : ∀ e, W.node e = wNodes e.val) :
-    ∀ m, CTermNames W.node eEqReflTy m → m = nEq := by
-  have hAux : ∀ e : U32, (e = eSortU ∨ e = eB0 ∨ e = eB1 ∨ e = eEqConst ∨ e = eEqA ∨ e = eEqAA ∨ e = eEqAAA ∨ e = eEqReflPi1 ∨ e = eEqReflTy) →
-      ∀ m, CTermNames W.node e m → m = nEq := by
-    intro e he m hct
-    induction hct with
-    | const hc =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eSortU, eB0, eB1, eEqConst, eEqA, eEqAA, eEqAAA, eEqReflPi1, eEqReflTy] at hc
-      exact hc.1.symm
-    | appL hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eSortU, eB0, eB1, eEqConst, eEqA, eEqAA, eEqAAA, eEqReflPi1, eEqReflTy] at hc
-      · exact ih (.inr (.inr (.inr (.inl hc.1.symm))))
-      · exact ih (.inr (.inr (.inr (.inr (.inl hc.1.symm)))))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inl hc.1.symm))))))
-    | appR hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eSortU, eB0, eB1, eEqConst, eEqA, eEqAA, eEqAAA, eEqReflPi1, eEqReflTy] at hc
-      · exact ih (.inr (.inr (.inl hc.2.symm)))
-      · exact ih (.inr (.inl hc.2.symm))
-      · exact ih (.inr (.inl hc.2.symm))
-    | piDom hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eSortU, eB0, eB1, eEqConst, eEqA, eEqAA, eEqAAA, eEqReflPi1, eEqReflTy] at hc
-      · exact ih (.inr (.inl hc.1.symm))
-      · exact ih (.inl hc.1.symm)
-    | piBody hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eSortU, eB0, eB1, eEqConst, eEqA, eEqAA, eEqAAA, eEqReflPi1, eEqReflTy] at hc
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.2.symm)))))))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.2.symm))))))))
-    | lamDom hc _ _ | lamBody hc _ _ | letTy hc _ _ | letVal hc _ _ | letBody hc _ _ | projRecv hc _ _ | projOwner hc =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eSortU, eB0, eB1, eEqConst, eEqA, eEqAA, eEqAAA, eEqReflPi1, eEqReflTy] at hc
-  exact hAux eEqReflTy (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr rfl))))))))
-
-private theorem no_str_wNodes {W : World} (hNode : ∀ e, W.node e = wNodes e.val)
-    (e : U32) (he : e.val ≤ 63) : ¬ CTermHasStr W.node e := by
-  intro hcs
-  induction hcs with
-  | str hc => rw [hNode] at hc; exact wNodes_no_str he hc
-  | appL hc _ ih => rw [hNode] at hc; exact ih (wNodes_app he hc).1
-  | appR hc _ ih => rw [hNode] at hc; exact ih (wNodes_app he hc).2
-  | piDom hc _ ih => rw [hNode] at hc; exact ih (wNodes_pi he hc).1
-  | piBody hc _ ih => rw [hNode] at hc; exact ih (wNodes_pi he hc).2
-  | lamDom hc _ _ | lamBody hc _ _ => rw [hNode] at hc; exact wNodes_no_lam he hc
-  | letTy hc _ _ | letVal hc _ _ | letBody hc _ _ => rw [hNode] at hc; exact wNodes_no_let he hc
-  | projRecv hc _ _ => rw [hNode] at hc; exact wNodes_no_proj he hc
-
-private theorem only_nQuot_eQuotMkTy {W : World} (hNode : ∀ e, W.node e = wNodes e.val) :
-    ∀ m, CTermNames W.node eQuotMkTy m → m = nQuot := by
-  have hAux : ∀ e : U32,
-      (e = eProp ∨ e = eSortU ∨ e = eB0 ∨ e = eB1 ∨ e = eB2 ∨ e = eEqPi2 ∨ e = eRelPi ∨
-       e = eQuotConst ∨ e = eQuotA ∨ e = eQuotAR ∨ e = eQuotMkPi2 ∨ e = eQuotMkPi1 ∨ e = eQuotMkTy) →
-      ∀ m, CTermNames W.node e m → m = nQuot := by
-    intro e he m hct
-    induction hct with
-    | const hc =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eB2, eEqPi2, eRelPi, eQuotConst, eQuotA, eQuotAR, eQuotMkPi2, eQuotMkPi1, eQuotMkTy] at hc
-      exact hc.1.symm
-    | appL hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eB2, eEqPi2, eRelPi, eQuotConst, eQuotA, eQuotAR, eQuotMkPi2, eQuotMkPi1, eQuotMkTy] at hc
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.1.symm))))))))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.1.symm)))))))))
-    | appR hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eB2, eEqPi2, eRelPi, eQuotConst, eQuotA, eQuotAR, eQuotMkPi2, eQuotMkPi1, eQuotMkTy] at hc
-      · exact ih (.inr (.inr (.inr (.inr (.inl hc.2.symm)))))
-      · exact ih (.inr (.inr (.inr (.inl hc.2.symm))))
-    | piDom hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eB2, eEqPi2, eRelPi, eQuotConst, eQuotA, eQuotAR, eQuotMkPi2, eQuotMkPi1, eQuotMkTy] at hc
-      · exact ih (.inr (.inr (.inr (.inl hc.1.symm))))
-      · exact ih (.inr (.inr (.inl hc.1.symm)))
-      · exact ih (.inr (.inr (.inr (.inl hc.1.symm))))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.1.symm)))))))
-      · exact ih (.inr (.inl hc.1.symm))
-    | piBody hc _ ih =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eB2, eEqPi2, eRelPi, eQuotConst, eQuotA, eQuotAR, eQuotMkPi2, eQuotMkPi1, eQuotMkTy] at hc
-      · exact ih (.inl hc.2.symm)
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inl hc.2.symm))))))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.2.symm))))))))))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.2.symm)))))))))))
-      · exact ih (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl hc.2.symm))))))))))))
-    | lamDom hc _ _ | lamBody hc _ _ | letTy hc _ _ | letVal hc _ _ | letBody hc _ _ | projRecv hc _ _ | projOwner hc =>
-      rw [hNode] at hc
-      rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-        simp [wNodes, eProp, eSortU, eB0, eB1, eB2, eEqPi2, eRelPi, eQuotConst, eQuotA, eQuotAR, eQuotMkPi2, eQuotMkPi1, eQuotMkTy] at hc
-  exact hAux eQuotMkTy (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr rfl))))))))))))
+private theorem stateClosed {S : RawState}
+    (hNode : ∀ e, S.W.node e = wNodes e.val)
+    (hEq : dropOfKeep S.resOcc quotKeep nEq = false)
+    (hRefl : dropOfKeep S.resOcc quotKeep nEqRefl = false)
+    (rows : ∀ n d, S.W.decl n = some d →
+      (d = dEq ∨ d = dEqRefl ∨ ∃ kind, d.kind = .Quot kind) ∧
+      cleanNode (dropOfKeep S.resOcc quotKeep) 16 d.ty = true) :
+    StatePreErasureClosed S quotKeep := by
+  intro n d hd _
+  obtain ⟨kind, good⟩ := rows n d hd
+  have hT := cleanNode_sound (F := fun _ => False) hNode good
+  refine ⟨?_, hT.1, hT.2.1, hT.2.2, ?_, ?_⟩
+  · intro m edge
+    cases edge with
+    | ty h1 h2 => rw [hd] at h1; cases h1; exact hT.1 m h2
+    | indCtor h1 h2 h3 | indAll h1 h2 h3 =>
+      rw [hd] at h1
+      cases h1
+      rcases kind with rfl | rfl | ⟨_, hk⟩
+      · cases h2
+        simp [vec1] at h3
+        subst h3
+        assumption
+      · cases h2
+      · rw [hk] at h2; cases h2
+    | ctorInduct h1 h2 =>
+      rw [hd] at h1
+      cases h1
+      rcases kind with rfl | rfl | ⟨_, hk⟩
+      · cases h2
+      · cases h2; exact hEq
+      · rw [hk] at h2; cases h2
+    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | recInduct h1 h2 =>
+      rw [hd] at h1
+      cases h1
+      rcases kind with rfl | rfl | ⟨_, hk⟩
+      · cases h2
+      · cases h2
+      · rw [hk] at h2; cases h2
+  · intro _ _ he
+    rcases kind with rfl | rfl | ⟨_, hk⟩
+    · cases he
+    · cases he
+    · rw [hk] at he; cases he
+  · intro _ _ _ _ _ _ _ he
+    rcases kind with rfl | rfl | ⟨_, hk⟩
+    · cases he
+    · cases he
+    · rw [hk] at he; cases he
 
 private theorem stateClosed_S1 : StatePreErasureClosed S1 quotKeep := by
-  intro n d hd _
-  have hDropEq : dropOfKeep S1.resOcc quotKeep nEq = false := by simp [dropOfKeep, KeepName, S1, resOcc1, quotKeep]
-  have hDropRefl : dropOfKeep S1.resOcc quotKeep nEqRefl = false := by
-    simp [dropOfKeep, KeepName, S1, resOcc1, quotKeep, nEq, nEqRefl]
-  have hFreeStr := fun e (he : e.val ≤ 63) =>
-    clean_of_no_drop (W := S1.W) (S_drop := fun _ => false) (fun _ => rfl) ⟨rfl, rfl, rfl⟩ e he
-  have hCleanEq : CleanTerm S1.W (dropOfKeep S1.resOcc quotKeep) (fun _ => False) eEqTy :=
-    ⟨fun m h => (no_const_eEqTy (W := S1.W) (fun _ => rfl) m h).elim,
-     (hFreeStr eEqTy (by decide)).2.1, fun h => (no_str_wNodes (W := S1.W) (fun _ => rfl) eEqTy (by decide) h).elim⟩
-  have hCleanRefl : CleanTerm S1.W (dropOfKeep S1.resOcc quotKeep) (fun _ => False) eEqReflTy :=
-    ⟨fun m h => by rw [only_nEq_eEqReflTy (W := S1.W) (fun _ => rfl) m h]; exact hDropEq,
-     (hFreeStr eEqReflTy (by decide)).2.1, fun h => (no_str_wNodes (W := S1.W) (fun _ => rfl) eEqReflTy (by decide) h).elim⟩
+  apply stateClosed (fun _ => rfl) rfl rfl
+  intro n d hd
   simp only [S1, mkWorld, decl1] at hd
-  by_cases a : n = nEq
-  · subst a; simp at hd; subst hd
-    refine ⟨fun m he => ?_, hCleanEq.1, hCleanEq.2.1, hCleanEq.2.2,
-      (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-    have hd1 : S1.W.decl nEq = some dEq := by simp [S1, mkWorld, decl1]
-    cases he with
-    | ty h1 h2 => rw [hd1] at h1; cases h1; exact hCleanEq.1 m h2
-    | indCtor h1 h2 h3 => rw [hd1] at h1; cases h1; cases h2; simp [vec1] at h3; subst h3; exact hDropRefl
-    | indAll h1 h2 h3 => rw [hd1] at h1; cases h1; cases h2; simp [vec1] at h3; subst h3; exact hDropEq
-    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | ctorInduct h1 h2 | recInduct h1 h2 =>
-      rw [hd1] at h1; cases h1; cases h2
-  · simp only [ite_eq_right a] at hd
-    by_cases b : n = nEqRefl
-    · subst b; simp at hd; subst hd
-      refine ⟨fun m he => ?_, hCleanRefl.1, hCleanRefl.2.1, hCleanRefl.2.2,
-        (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-      have hd1 : S1.W.decl nEqRefl = some dEqRefl := by simp [S1, mkWorld, decl1, nEq, nEqRefl]
-      cases he with
-      | ty h1 h2 => rw [hd1] at h1; cases h1; exact hCleanRefl.1 m h2
-      | ctorInduct h1 h2 => rw [hd1] at h1; cases h1; cases h2; exact hDropEq
-      | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | recInduct h1 h2 | indCtor h1 h2 _ | indAll h1 h2 _ =>
-        rw [hd1] at h1; cases h1; cases h2
-    · simp [b] at hd
+  repeat' split at hd
+  all_goals cases hd
+  · exact ⟨.inl rfl, rfl⟩
+  · exact ⟨.inr (.inl rfl), rfl⟩
 
 private theorem stateClosed_S2 : StatePreErasureClosed S2 quotKeep := by
-  intro n d hd _
-  have hDropEq : dropOfKeep S2.resOcc quotKeep nEq = false := by
-    simp [dropOfKeep, KeepName, S2, resOcc2, resOcc1, quotKeep, nEq, nQuot]
-  have hDropRefl : dropOfKeep S2.resOcc quotKeep nEqRefl = false := by
-    simp [dropOfKeep, KeepName, S2, resOcc2, resOcc1, quotKeep, nEqRefl, nEq, nQuot]
-  have hFreeStr := fun e (he : e.val ≤ 63) =>
-    clean_of_no_drop (W := S2.W) (S_drop := fun _ => false) (fun _ => rfl) ⟨rfl, rfl, rfl⟩ e he
-  have hCleanEq : CleanTerm S2.W (dropOfKeep S2.resOcc quotKeep) (fun _ => False) eEqTy :=
-    ⟨fun m h => (no_const_eEqTy (W := S2.W) (fun _ => rfl) m h).elim,
-     (hFreeStr eEqTy (by decide)).2.1, fun h => (no_str_wNodes (W := S2.W) (fun _ => rfl) eEqTy (by decide) h).elim⟩
-  have hCleanRefl : CleanTerm S2.W (dropOfKeep S2.resOcc quotKeep) (fun _ => False) eEqReflTy :=
-    ⟨fun m h => by rw [only_nEq_eEqReflTy (W := S2.W) (fun _ => rfl) m h]; exact hDropEq,
-     (hFreeStr eEqReflTy (by decide)).2.1, fun h => (no_str_wNodes (W := S2.W) (fun _ => rfl) eEqReflTy (by decide) h).elim⟩
-  have hCleanQuot : CleanTerm S2.W (dropOfKeep S2.resOcc quotKeep) (fun _ => False) eQuotTy :=
-    ⟨fun m h => (no_const_eQuotTy (W := S2.W) (fun _ => rfl) m h).elim,
-     (hFreeStr eQuotTy (by decide)).2.1, fun h => (no_str_wNodes (W := S2.W) (fun _ => rfl) eQuotTy (by decide) h).elim⟩
+  apply stateClosed (fun _ => rfl) rfl rfl
+  intro n d hd
   simp only [S2, mkWorld, decl2, decl1] at hd
-  by_cases a : n = nQuot
-  · subst a; simp at hd; subst hd
-    refine ⟨fun m he => ?_, hCleanQuot.1, hCleanQuot.2.1, hCleanQuot.2.2,
-      (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-    have hd1 : S2.W.decl nQuot = some dQuot := by simp [S2, mkWorld, decl2]
-    cases he with
-    | ty h1 h2 => rw [hd1] at h1; cases h1; exact hCleanQuot.1 m h2
-    | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | ctorInduct h1 h2 | recInduct h1 h2 | indCtor h1 h2 _ | indAll h1 h2 _ =>
-      rw [hd1] at h1; cases h1; cases h2
-  · simp only [ite_eq_right a] at hd
-    by_cases b : n = nEq
-    · subst b; simp at hd; subst hd
-      refine ⟨fun m he => ?_, hCleanEq.1, hCleanEq.2.1, hCleanEq.2.2,
-        (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-      have hd1 : S2.W.decl nEq = some dEq := by simp [S2, mkWorld, decl2, decl1, nEq, nQuot]
-      cases he with
-      | ty h1 h2 => rw [hd1] at h1; cases h1; exact hCleanEq.1 m h2
-      | indCtor h1 h2 h3 => rw [hd1] at h1; cases h1; cases h2; simp [vec1] at h3; subst h3; exact hDropRefl
-      | indAll h1 h2 h3 => rw [hd1] at h1; cases h1; cases h2; simp [vec1] at h3; subst h3; exact hDropEq
-      | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | ctorInduct h1 h2 | recInduct h1 h2 =>
-        rw [hd1] at h1; cases h1; cases h2
-    · simp only [ite_eq_right b] at hd
-      by_cases c : n = nEqRefl
-      · subst c; simp at hd; subst hd
-        refine ⟨fun m he => ?_, hCleanRefl.1, hCleanRefl.2.1, hCleanRefl.2.2,
-          (fun _ _ hk => by cases hk), (fun _ _ _ _ _ _ _ hk => by cases hk)⟩
-        have hd1 : S2.W.decl nEqRefl = some dEqRefl := by simp [S2, mkWorld, decl2, decl1, nEqRefl, nEq, nQuot]
-        cases he with
-        | ty h1 h2 => rw [hd1] at h1; cases h1; exact hCleanRefl.1 m h2
-        | ctorInduct h1 h2 => rw [hd1] at h1; cases h1; cases h2; exact hDropEq
-        | defVal h1 _ h2 _ | recRuleCtor h1 h2 _ | recRuleRhs h1 h2 _ _ | recInduct h1 h2 | indCtor h1 h2 _ | indAll h1 h2 _ =>
-          rw [hd1] at h1; cases h1; cases h2
-      · simp [c] at hd
+  repeat' split at hd
+  all_goals cases hd
+  · exact ⟨.inr (.inr ⟨_, rfl⟩), rfl⟩
+  · exact ⟨.inl rfl, rfl⟩
+  · exact ⟨.inr (.inl rfl), rfl⟩
 
-private theorem stateClosed_S3 : StatePreErasureClosed S3 quotKeep :=
-  stateClosed_of_allKept (fun _ => rfl)
-    (by simp [dropOfKeep, KeepName, S3, resOcc3, resOcc2, resOcc1, quotKeep, nEq, nQuot, nQuotMk])
-    (by simp [dropOfKeep, KeepName, S3, resOcc3, resOcc2, resOcc1, quotKeep, nEqRefl, nEq, nQuot, nQuotMk])
-    (by simp [dropOfKeep, KeepName, S3, resOcc3, resOcc2, quotKeep, nQuot, nQuotMk])
-    (by simp [dropOfKeep, KeepName, S3, resOcc3, quotKeep])
-    (fun n d hd => by
-      simp only [S3, mkWorld, decl3, decl2, decl1] at hd
-      by_cases a : n = nQuotMk
-      · subst a; simp at hd; exact .inr (.inr (.inr (.inl ⟨rfl, hd.symm⟩)))
-      · simp only [ite_eq_right a] at hd
-        by_cases b : n = nQuot
-        · subst b; simp at hd; exact .inr (.inr (.inl ⟨rfl, hd.symm⟩))
-        · simp only [ite_eq_right b] at hd
-          by_cases c : n = nEq
-          · subst c; simp at hd; exact .inl ⟨rfl, hd.symm⟩
-          · simp only [ite_eq_right c] at hd
-            by_cases d1 : n = nEqRefl
-            · subst d1; simp at hd; exact .inr (.inl ⟨rfl, hd.symm⟩)
-            · simp [d1] at hd)
 
-private theorem stateClosed_S4 : StatePreErasureClosed S4 quotKeep :=
-  stateClosed_of_allKept (fun _ => rfl)
-    (by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, resOcc2, resOcc1, quotKeep, nEq, nQuot, nQuotMk, nQuotLift])
-    (by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, resOcc2, resOcc1, quotKeep, nEqRefl, nEq, nQuot, nQuotMk, nQuotLift])
-    (by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, resOcc2, quotKeep, nQuot, nQuotMk, nQuotLift])
-    (by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, quotKeep, nQuotMk, nQuotLift])
-    (fun n d hd => by
-      simp only [S4, mkWorld, decl4, decl3, decl2, decl1] at hd
-      by_cases a0 : n = nQuotLift
-      · subst a0; simp at hd; exact .inr (.inr (.inr (.inr (.inl ⟨rfl, hd.symm⟩))))
-      · simp only [ite_eq_right a0] at hd
-        by_cases a : n = nQuotMk
-        · subst a; simp at hd; exact .inr (.inr (.inr (.inl ⟨rfl, hd.symm⟩)))
-        · simp only [ite_eq_right a] at hd
-          by_cases b : n = nQuot
-          · subst b; simp at hd; exact .inr (.inr (.inl ⟨rfl, hd.symm⟩))
-          · simp only [ite_eq_right b] at hd
-            by_cases c : n = nEq
-            · subst c; simp at hd; exact .inl ⟨rfl, hd.symm⟩
-            · simp only [ite_eq_right c] at hd
-              by_cases d1 : n = nEqRefl
-              · subst d1; simp at hd; exact .inr (.inl ⟨rfl, hd.symm⟩)
-              · simp [d1] at hd)
 
-private theorem stateClosed_S5 : StatePreErasureClosed S5 quotKeep :=
-  stateClosed_of_allKept (fun _ => rfl)
-    (by simp [dropOfKeep, KeepName, S5, resOcc5, resOcc4, resOcc3, resOcc2, resOcc1, quotKeep, nEq, nQuot, nQuotMk, nQuotLift, nQuotInd])
-    (by simp [dropOfKeep, KeepName, S5, resOcc5, resOcc4, resOcc3, resOcc2, resOcc1, quotKeep, nEqRefl, nEq, nQuot, nQuotMk, nQuotLift, nQuotInd])
-    (by simp [dropOfKeep, KeepName, S5, resOcc5, resOcc4, resOcc3, resOcc2, quotKeep, nQuot, nQuotMk, nQuotLift, nQuotInd])
-    (by simp [dropOfKeep, KeepName, S5, resOcc5, resOcc4, resOcc3, quotKeep, nQuotMk, nQuotLift, nQuotInd])
-    (fun n d hd => by
-      simp only [S5, mkWorld, decl5, decl4, decl3, decl2, decl1] at hd
-      by_cases a1 : n = nQuotInd
-      · subst a1; simp at hd; exact .inr (.inr (.inr (.inr (.inr ⟨rfl, hd.symm⟩))))
-      · simp only [ite_eq_right a1] at hd
-        by_cases a0 : n = nQuotLift
-        · subst a0; simp at hd; exact .inr (.inr (.inr (.inr (.inl ⟨rfl, hd.symm⟩))))
-        · simp only [ite_eq_right a0] at hd
-          by_cases a : n = nQuotMk
-          · subst a; simp at hd; exact .inr (.inr (.inr (.inl ⟨rfl, hd.symm⟩)))
-          · simp only [ite_eq_right a] at hd
-            by_cases b : n = nQuot
-            · subst b; simp at hd; exact .inr (.inr (.inl ⟨rfl, hd.symm⟩))
-            · simp only [ite_eq_right b] at hd
-              by_cases c : n = nEq
-              · subst c; simp at hd; exact .inl ⟨rfl, hd.symm⟩
-              · simp only [ite_eq_right c] at hd
-                by_cases d1 : n = nEqRefl
-                · subst d1; simp at hd; exact .inr (.inl ⟨rfl, hd.symm⟩)
-                · simp [d1] at hd)
 
-theorem quot_preErasureClosed : PreErasureClosed quotTrace quotKeep := by
-  have hFreeStr := fun (W : World) (hNode : ∀ e, W.node e = wNodes e.val) (e : U32) (he : e.val ≤ 63) =>
-    clean_of_no_drop (W := W) (S_drop := fun _ => false) hNode ⟨rfl, rfl, rfl⟩ e he
-  have hCleanEq0 : CleanTerm (maskWorld S0n.W (dropOfKeep S0n.resOcc quotKeep))
-      (dropOfKeep S0n.resOcc quotKeep) (fun _ => False) eEqTy :=
-    ⟨fun m h => (no_const_eEqTy (fun _ => rfl) m h).elim,
-     (hFreeStr _ (fun _ => rfl) eEqTy (by decide)).2.1, fun h => (no_str_wNodes (fun _ => rfl) eEqTy (by decide) h).elim⟩
-  have hCleanEqPi1_0 : CleanTerm (maskWorld S0n.W (dropOfKeep S0n.resOcc quotKeep))
-      (dropOfKeep S0n.resOcc quotKeep) (fun _ => True) eEqPi1 :=
-    ⟨fun m h => (no_const_eEqPi1 (fun _ => rfl) m h).elim,
-     fun k h => ((hFreeStr _ (fun _ => rfl) eEqPi1 (by decide)).2.1 k h).elim,
-     fun h => (no_str_wNodes (fun _ => rfl) eEqPi1 (by decide) h).elim⟩
-  have hCleanQuot1 : CleanTerm (maskWorld S1.W (dropOfKeep S1.resOcc quotKeep))
-      (dropOfKeep S1.resOcc quotKeep) (fun _ => False) eQuotTy :=
-    ⟨fun m h => (no_const_eQuotTy (fun _ => rfl) m h).elim,
-     (hFreeStr _ (fun _ => rfl) eQuotTy (by decide)).2.1, fun h => (no_str_wNodes (fun _ => rfl) eQuotTy (by decide) h).elim⟩
-  have hCleanQuotMk2 : CleanTerm (maskWorld S2.W (dropOfKeep S2.resOcc quotKeep))
-      (dropOfKeep S2.resOcc quotKeep) (fun _ => False) eQuotMkTy :=
-    ⟨fun m h => by
-       rw [only_nQuot_eQuotMkTy (fun _ => rfl) m h]
-       simp [dropOfKeep, KeepName, S2, resOcc2, quotKeep],
-     (hFreeStr _ (fun _ => rfl) eQuotMkTy (by decide)).2.1, fun h => (no_str_wNodes (fun _ => rfl) eQuotMkTy (by decide) h).elim⟩
-  have hCleanQuotLift3 : CleanTerm (maskWorld S3.W (dropOfKeep S3.resOcc quotKeep))
-      (dropOfKeep S3.resOcc quotKeep) (fun _ => False) eQuotLiftTy :=
-    clean_of_no_drop (W := maskWorld S3.W (dropOfKeep S3.resOcc quotKeep)) (fun _ => rfl)
-      ⟨by simp [dropOfKeep, KeepName, S3, resOcc3, resOcc2, resOcc1, quotKeep, nEq, nQuot, nQuotMk],
-       by simp [dropOfKeep, KeepName, S3, resOcc3, resOcc2, quotKeep, nQuot, nQuotMk],
-       by simp [dropOfKeep, KeepName, S3, resOcc3, quotKeep]⟩ eQuotLiftTy (by decide)
-  have hCleanQuotInd4 : CleanTerm (maskWorld S4.W (dropOfKeep S4.resOcc quotKeep))
-      (dropOfKeep S4.resOcc quotKeep) (fun _ => False) eQuotIndTy :=
-    clean_of_no_drop (W := maskWorld S4.W (dropOfKeep S4.resOcc quotKeep)) (fun _ => rfl)
-      ⟨by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, resOcc2, resOcc1, quotKeep, nEq, nQuot, nQuotMk, nQuotLift],
-       by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, resOcc2, quotKeep, nQuot, nQuotMk, nQuotLift],
-       by simp [dropOfKeep, KeepName, S4, resOcc4, resOcc3, quotKeep, nQuotMk, nQuotLift]⟩ eQuotIndTy (by decide)
-  dsimp only [PreErasureClosed, quotTrace, tr5, tr4, tr3, tr2, tr1, tr0]
-  refine ⟨⟨⟨⟨⟨⟨stateClosed_S0, stateClosed_S0n, stateClosed_S1,
-    (fun r₁ hr₁ r₂ hr₂ => by
-      simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr₁ hr₂
-      rcases hr₁ with rfl | rfl <;> rcases hr₂ with rfl | rfl <;> rfl),
-    (fun _ _ _ =>
-      ⟨(fun r hr hEx => by
-        simp only [eqRows, List.mem_cons, List.not_mem_nil, or_false] at hr
-        rcases hr with rfl | rfl
-        · exact ⟨hCleanEq0, .inl (emptyKnown_clean _ _ rfl)⟩
-        · rcases hEx with ⟨_, h⟩; cases h),
-       (fun c hc => by
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hc; subst hc
-        exact ⟨⟨fun _ => ⟨trivial, trivial⟩, trivial⟩, hCleanEqPi1_0,
-          (fun _ _ h => by simp [eqOpenCert, emptyCtx] at h),
-          (fun _ _ _ h => by simp [eqOpenCert, emptyCtx] at h),
-          .inl (emptyKnown_clean _ _ rfl)⟩)⟩)⟩,
-    stateClosed_S1,
-    (fun _ => ⟨by decide, hCleanQuot1, .inl (emptyKnown_clean _ _ rfl)⟩)⟩,
-    stateClosed_S2, rfl,
-    (fun _ => ⟨by decide, (fun h => by rcases h with h | h <;> exact absurd h (by decide)), hCleanQuotMk2, .inl (emptyKnown_clean _ _ rfl)⟩)⟩,
-    stateClosed_S3, rfl,
-    (fun _ => ⟨by decide, (fun _ _ _ hmk => by rcases hmk with ⟨_, rfl, _, _⟩; decide), hCleanQuotLift3, .inl (emptyKnown_clean _ _ rfl)⟩)⟩,
-    stateClosed_S4, rfl,
-    (fun _ => ⟨by decide, (fun _ _ _ hmk => by rcases hmk with ⟨_, rfl, _, _⟩; decide), hCleanQuotInd4, .inl (emptyKnown_clean _ _ rfl)⟩)⟩,
-    stateClosed_S5,
-    (fun hk => by simp [quotKeep, occSorry, occEq, occEqRefl, occQuot, occQuotMk, occQuotLift, occQuotInd] at hk)⟩
 
-/-- **Non-vacuous full 4-role `Eq + Quot + Quot.mk + Quot.lift + Quot.ind` witness:** exercises
-universe-polymorphic `openCerts` (`eqOpenCert` with `Δ.params = [pU]`) on `snocInductive (eqRow := some (nEq, occEq))`,
-`snocQuotTy`, and all three `snocQuotRole` kinds (`ctor`/`mk`, `lift`, `ind` — with `hMkInstalled` checked for both
-`lift` and `ind`) while dropping `sorryAx`, proving all four quotient roles + `Eq` survive in `R.B'` and `R.E'` has
-a model and is consistent. -/
-theorem quot_footprint_witness :
-    let R := footprint_structural_restriction quotTrace quotKeep qSeed' quot_preErasureClosed
-    quotKeep occSorry = false ∧
-    R.B'.resolve nSorry = none ∧
-    R.B'.resolve nEq = some occEq ∧
-    R.B'.resolve nQuot = some occQuot ∧
-    R.B'.resolve nQuotMk = some occQuotMk ∧
-    R.B'.resolve nQuotLift = some occQuotLift ∧
-    R.B'.resolve nQuotInd = some occQuotInd ∧
-    (∃ ηq' : Head R.ζ' .quot,
-      R.B'.coord occQuot = some (.quotTy ηq') ∧
-      R.B'.coord occQuotMk = some (.quotMk ηq') ∧
-      R.B'.coord occQuotLift = some (.quotLift ηq') ∧
-      R.B'.coord occQuotInd = some (.quotInd ηq') ∧
-      R.B'.coord occEq = some (.ind (R.E'.get ηq').eqHead ⟨0, by decide⟩)) ∧
-    (∃ (_m' : Env.Model.{0} R.E'),
-      R.E'.Con ∧ ¬ ∃ e : Expr R.ζ' 0 0, R.E'[.nil] ⊢ e : Expr.falseTy) := by
-  intro R
-  have hDropSorry : quotKeep occSorry = false := by decide
-  have hKeepEq : quotKeep occEq = true := by decide
-  have hKeepRefl : quotKeep occEqRefl = true := by decide
-  have hKeepQuot : quotKeep occQuot = true := by decide
-  have hKeepMk : quotKeep occQuotMk = true := by decide
-  have hKeepLift : quotKeep occQuotLift = true := by decide
-  have hKeepInd : quotKeep occQuotInd = true := by decide
-  have hResSorryNone : R.B'.resolve nSorry = none := by
-    cases h : R.B'.resolve nSorry with
-    | none => rfl
-    | some o =>
-      have ⟨hF, hK⟩ := (R.hResKeep nSorry o).mp h
-      have hro := ((R.hResOcc nSorry o).mp hF).1
-      simp [S6, resOcc6] at hro; subst hro; rw [hDropSorry] at hK; cases hK
-  obtain ⟨ηq', hResQ', hCoQ', hResEq', hCoEq'⟩ := R.hQuotAt' nQuot occQuot nEq occEq ⟨rfl, rfl, rfl, rfl⟩ hKeepQuot
-  obtain ⟨ηq2', _, hCoQ2', hResMk', hCoMk'⟩ := R.hQuotMkAt' nQuotMk occQuotMk nQuot occQuot ⟨rfl, rfl, rfl, rfl⟩ hKeepMk
-  rw [hCoQ'] at hCoQ2'; cases hCoQ2'
-  obtain ⟨ηL', _, hCoQL', hResLift', hRoleL'⟩ :=
-    R.hQuotRoleAt' nQuotLift occQuotLift nQuot occQuot "lift" (.inr (.inl ⟨rfl, rfl, rfl, rfl, rfl⟩)) hKeepLift
-  rw [hCoQ'] at hCoQL'; cases hCoQL'
-  have hCoL' : R.B'.coord occQuotLift = some (.quotLift ηq') := by
-    rcases hRoleL' with ⟨h, _⟩ | ⟨_, hco⟩ | ⟨h, _⟩
-    · exact absurd h (by decide)
-    · exact hco
-    · exact absurd h (by decide)
-  obtain ⟨ηI', _, hCoQI', hResInd', hRoleI'⟩ :=
-    R.hQuotRoleAt' nQuotInd occQuotInd nQuot occQuot "ind" (.inl ⟨rfl, rfl, rfl, rfl, rfl⟩) hKeepInd
-  rw [hCoQ'] at hCoQI'; cases hCoQI'
-  have hCoI' : R.B'.coord occQuotInd = some (.quotInd ηq') := by
-    rcases hRoleI' with ⟨h, _⟩ | ⟨h, _⟩ | ⟨_, hco⟩
-    · exact absurd h (by decide)
-    · exact absurd h (by decide)
-    · exact hco
-  have hResReflFull : R.B.resolve nEqRefl = some occEqRefl :=
-    (R.hResOcc nEqRefl occEqRefl).mpr
-      ⟨by simp [S6, resOcc6, resOcc5, resOcc4, resOcc3, resOcc2, resOcc1, nEqRefl, nEq, nQuot, nQuotMk, nQuotLift, nQuotInd, nSorry],
-       dEqRefl, by simp [S6, mkWorld, decl6, decl5, decl4, decl3, decl2, decl1, nEqRefl, nEq, nQuot, nQuotMk, nQuotLift, nQuotInd, nSorry], ⟨rfl, rfl⟩⟩
-  have hResRefl' : R.B'.resolve nEqRefl = some occEqRefl := (R.hResKeep nEqRefl occEqRefl).mpr ⟨hResReflFull, hKeepRefl⟩
-  have hDeclRefl' : (maskWorld S6.W (dropOfKeep S6.resOcc quotKeep)).decl nEqRefl = some dEqRefl := by
-    simp [maskWorld, dropOfKeep, KeepName, S6, resOcc6, resOcc5, resOcc4, resOcc3, resOcc2, resOcc1, quotKeep,
-      mkWorld, decl6, decl5, decl4, decl3, decl2, decl1, nEqRefl, nEq, nQuot, nQuotMk, nQuotLift, nQuotInd, nSorry]
-  obtain ⟨rcR', _, _, _, hCoR', _, _, _, _, _, _, hCtorR', _, _⟩ := R.hAgrees'.declSound nEqRefl dEqRefl occEqRefl hDeclRefl' hResRefl'
-  obtain ⟨ιR, ηR', sR', cR', occInd, hrcR', hresInd, hcoInd, _, _, _⟩ := hCtorR' nEq 2#usize 0#usize rfl
-  subst hrcR'
-  have hCoR'1 : R.B'.coord occEqRefl = some (.ctor ηR' sR' cR') := hCoR'
-  have hResEq'1 : R.B'.resolve nEq = some occEq := hResEq'
-  rw [hResEq'1] at hresInd; cases hresInd
-  rw [hCoEq'] at hcoInd; cases hcoInd
-  have hSupp' : PreModeledOn R.pre' :=
-    preModeledOn_of_entriesCovered R fun {sig} η' n occ rc' hres hk hco hidx {ζ₁} {E₁} e q _ => by
-      have hro := ((R.hResOcc n occ).mp ((R.hResKeep n occ).mp hres).1).1
-      simp only [S6, resOcc6, resOcc5, resOcc4, resOcc3, resOcc2, resOcc1] at hro
-      by_cases a : n = nSorry
-      · subst a; simp at hro; subst hro; rw [hDropSorry] at hk; cases hk
-      · simp only [ite_eq_right a] at hro
-        by_cases a1 : n = nQuotInd
-        · subst a1; simp at hro; subst hro; rw [hCoI'] at hco; cases hco
-          have hsig : sig = .quot := (head_position_inj hidx).1.symm
-          subst hsig; cases e; trivial
-        · simp only [ite_eq_right a1] at hro
-          by_cases a2 : n = nQuotLift
-          · subst a2; simp at hro; subst hro; rw [hCoL'] at hco; cases hco
-            have hsig : sig = .quot := (head_position_inj hidx).1.symm
-            subst hsig; cases e; trivial
-          · simp only [ite_eq_right a2] at hro
-            by_cases b : n = nQuotMk
-            · subst b; simp at hro; subst hro; rw [hCoMk'] at hco; cases hco
-              have hsig : sig = .quot := (head_position_inj hidx).1.symm
-              subst hsig; cases e; trivial
-            · simp only [ite_eq_right b] at hro
-              by_cases c : n = nQuot
-              · subst c; simp at hro; subst hro; rw [hCoQ'] at hco; cases hco
-                have hsig : sig = .quot := (head_position_inj hidx).1.symm
-                subst hsig; cases e; trivial
-              · simp only [ite_eq_right c] at hro
-                by_cases d1 : n = nEq
-                · subst d1; simp at hro; subst hro; rw [hCoEq'] at hco; cases hco
-                  have hsig : sig = .inductive Eq.sig := (head_position_inj hidx).1.symm
-                  subst hsig
-                  cases e with
-                  | «inductive» I => exact Or.inl ⟨rfl, fun _ _ f => Fin.elim0 f, fun _ _ f => Fin.elim0 f⟩
-                · simp only [ite_eq_right d1] at hro
-                  by_cases d2 : n = nEqRefl
-                  · subst d2; simp at hro; subst hro; rw [hCoR'1] at hco; cases hco
-                    have hsig : sig = .inductive Eq.sig := (head_position_inj hidx).1.symm
-                    subst hsig
-                    cases e with
-                    | «inductive» I => exact Or.inl ⟨rfl, fun _ _ f => Fin.elim0 f, fun _ _ f => Fin.elim0 f⟩
-                  · simp [d2] at hro
-  obtain ⟨m', hCon', hNoFalse', _, _, _⟩ :=
-    footprint_relative_soundness_and_consistency quotTrace quotKeep qSeed' quot_preErasureClosed punitModel hSupp'
-  exact ⟨hDropSorry, hResSorryNone, hResEq', hResQ', hResMk', hResLift', hResInd',
-    ⟨ηq', hCoQ', hCoMk', hCoL', hCoI', hCoEq'⟩, ⟨m', hCon', hNoFalse'⟩⟩
 
 end QuotWitness
 
-#print axioms model_of_preModeledOn
-#print axioms preModeledOn_of_entriesCovered
-#print axioms footprint_relative_soundness_and_consistency
-#print axioms footprint_relative_soundness_from_empty
-#print axioms SorryAxWitness.witness_preErasureClosed
-#print axioms SorryAxWitness.sorryAx_footprint_witness
-#print axioms StringOfListWitness.str_preErasureClosed
-#print axioms StringOfListWitness.stringOfList_footprint_witness
-#print axioms QuotWitness.quot_preErasureClosed
-#print axioms QuotWitness.quot_footprint_witness
 
 end Layered.Check

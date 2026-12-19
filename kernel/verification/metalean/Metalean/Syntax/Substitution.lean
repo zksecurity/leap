@@ -355,7 +355,7 @@ theorem Expr.inst_subst_lift (σ : Subst ζ ℓ n p) (e' : Expr ζ ℓ (n + 1)) 
   cases s with
   | inl s₀ => rfl
   | inr a =>
-    simp only [Inductive.sortType_inr, Expr.subst]
+    simp only [Inductive.sortType_inr, Expr.subst_ind]
     congr 1
     funext q
     exact I.auxParams_subst η ls ps a q σ
@@ -366,7 +366,7 @@ theorem Expr.inst_subst_lift (σ : Subst ζ ℓ n p) (e' : Expr ζ ℓ (n + 1)) 
     (I.auxCtorTerm η ls ps a c fds recFds).subst σ =
       I.auxCtorTerm η ls (fun i => (ps i).subst σ) a c
         (fun i => (fds i).subst σ) (fun i => (recFds i).subst σ) := by
-  simp only [Inductive.auxCtorTerm, Expr.subst]
+  simp only [Inductive.auxCtorTerm, Expr.subst_ctor]
   congr 1
   funext q
   exact I.auxParams_subst η ls ps a q σ

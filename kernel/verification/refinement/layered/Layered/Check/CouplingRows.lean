@@ -1,4 +1,6 @@
-import Layered.Check.M1Coupling
+import Layered.Check.DeclStreamSoundness
+import Layered.Check.StorePool
+import Layered.Check.InternName
 
 set_option autoImplicit false
 
@@ -12,12 +14,12 @@ namespace Layered.Check
 
 /-- The native operation at an existing name index is preserved by name-arena growth. -/
 theorem staticWorld_natOp_back_of_lt {t t' : term.Terms} {ev ev' : env.Environment} {ctx ctx' : synthetic.Context}
-    {kn kn' : nbe.Known} {rows : U32 → Option env.Decl} (hE : EnvOK t ev ctx rows) (hE' : EnvOK t' ev' ctx' rows)
+    {kn kn' : nbe.Known} (namesWF : ArenaWF ev.names)
     (hxNm : ArenaExtends ev.names ev'.names) (m : U32) (op : native.Op)
     (hmLt : m.val < arenaLen ev.names)
     (hnop : (staticWorld t' ev' ctx' kn').natOp m = some op) :
     (staticWorld t ev ctx kn).natOp m = some op := by
-  obtain ⟨s0, hs0⟩ := arenaCell_of_lt hE.namesWF hmLt
+  obtain ⟨s0, hs0⟩ := arenaCell_of_lt namesWF hmLt
   have hc0 : arenaCell ev.names (UScalar.cast .Usize m).val = some s0 := by simpa using hs0
   have ha0 : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
       ev.names (UScalar.cast .Usize m) = Result.ok s0 := index_cell_iff.mpr hc0
@@ -51,26 +53,12 @@ theorem staticWorld_natOp_back_of_lt {t t' : term.Terms} {ev ev' : env.Environme
   · cases hnop
 
 
-/-- The native operation of a declared constant reads its name, which a grown name arena keeps. -/
-theorem staticWorld_natOp_back {t t' : term.Terms} {ev ev' : env.Environment} {ctx ctx' : synthetic.Context}
-    {kn kn' : nbe.Known} {rows : U32 → Option env.Decl} (hE : EnvOK t ev ctx rows) (hE' : EnvOK t' ev' ctx' rows)
-    (hxNm : ArenaExtends ev.names ev'.names) (m : U32) (op : native.Op)
-    (hdne : (staticWorld t' ev' ctx' kn').decl m ≠ none)
-    (hnop : (staticWorld t' ev' ctx' kn').natOp m = some op) :
-    (staticWorld t ev ctx kn).natOp m = some op := by
-  rw [staticWorld_decl_eq_rows hE'] at hdne
-  cases hr : rows m with
-  | none => rw [hr] at hdne; exact (hdne rfl).elim
-  | some d =>
-    have hmLt : m.val < arenaLen ev.names := hE.rowsNamed m d hr
-    exact staticWorld_natOp_back_of_lt hE hE' hxNm m op hmLt hnop
-
 theorem view_class_rows_congr {t t' : term.Terms} {ev ev' : env.Environment} {ctx ctx' : synthetic.Context}
     {rows : U32 → Option env.Decl} (hE : EnvOK t ev ctx rows) (hE' : EnvOK t' ev' ctx' rows) {vw : nbe.View}
     (hvw : vw.env = ev') (n : U32) : nbe.View.class vw n = nbe.View.class { vw with env := ev } n := by
-  obtain ⟨c, hc⟩ := view_class_total hE' hvw n
-  obtain ⟨c', hc'⟩ := view_class_total hE (vw := { vw with env := ev }) rfl n
-  rw [hc, hc', view_class_rows_env hE'.table hvw hc, view_class_rows_env hE.table rfl hc']
+  by_cases empty : vw.decl_meta.val = []
+  · exact class_emptyMeta_agrees hE'.table hE.table hvw rfl empty empty rfl
+  · simp [nbe.View.class, core.slice.Slice.is_empty, Slice.length, empty, bind_ok]
 
 theorem contains_decl_rows_congr {ev ev' : env.Environment} {rows : U32 → Option env.Decl} (hr : EnvRows ev rows)
     (hr' : EnvRows ev' rows) (n : U32) : ev'.contains_decl n = ev.contains_decl n := by
@@ -91,14 +79,5 @@ theorem StoreInv.env_congr_rows {W : World} {G : Ghost} {s : nbe.Store} {t t' : 
       refine ⟨c, hslot, fun vw hvw => ?_, by rw [contains_decl_rows_congr hE.table hE'.table]; exact hcont⟩
       rw [view_class_rows_congr hE hE' hvw]
       exact hcls { vw with env := ev } rfl)
-
-/-- A store valid in every world has no positive native verdict. -/
-theorem HolderOK.of_storeInv_all {s : nbe.Store} {G : Ghost} {t : term.Terms}
-    {ev : env.Environment} (valid : ∀ W reader, StoreInv W G s reader) :
-    HolderOK t ev s.verdict_known s.native := by
-  let W : World := ⟨fun _ => none, fun _ => none, fun _ => none, fun _ => none,
-    s.verdict_known, fun _ => some .Add, fun _ => False⟩
-  intro _ _ n member
-  exact False.elim ((valid W ev).native n true member rfl .Add rfl)
 
 end Layered.Check

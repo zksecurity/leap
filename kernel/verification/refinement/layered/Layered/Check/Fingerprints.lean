@@ -314,8 +314,9 @@ theorem ConstArgsFp.det {t : term.Terms} {ev : env.Environment} {us : List U32} 
 /-- Determinism of `ExprFp`. -/
 theorem ExprFp.det {inp : parse.Input} {e : U32} {h₁ h₂ : U128}
     (h1 : ExprFp inp e h₁) (h2 : ExprFp inp e h₂) : h₁ = h₂ := by
-  induction h1 generalizing h₂ <;> cases h2 <;>
-    grind [ConstantFp.det, LevelFp.det, ConstArgsFp.det, Result.ok_injective]
+  induction h1 generalizing h₂ <;> cases h2 <;> first
+    | (exfalso; simp_all only [reduceCtorEq, Option.some.injEq]; done)
+    | grind [ConstantFp.det, LevelFp.det, ConstArgsFp.det, Result.ok_injective]
 
 /-- Structural fingerprint agreement (works for both unpacked and mapped inputs): `inp₂` agrees
 with `inp₁` on every occupied node/level/name-key read and every defined `declaration_identity`. -/
@@ -343,20 +344,16 @@ theorem FingerprintsAgree.of_arenaExtends {inp₁ inp₂ : parse.Input}
     (hN : TermArenasExtend inp₁.t.scope inp₂.t.scope)
     (hL : ArenaExtends inp₁.t.u.levels inp₂.t.u.levels)
     (hK : ArenaExtends inp₁.env.name_keys inp₂.env.name_keys)
-    (hwN1 : TermStoreWF inp₁.t.scope) (hwN2 : TermStoreWF inp₂.t.scope)
-    (_hwL1 : ArenaWF inp₁.t.u.levels) (_hwL2 : ArenaWF inp₂.t.u.levels)
-    (_hwK1 : ArenaWF inp₁.env.name_keys) (_hwK2 : ArenaWF inp₂.env.name_keys)
     (hId : ∀ n d, parse.views.Input.declaration_identity inp₁ n = Result.ok (some d) →
       parse.views.Input.declaration_identity inp₂ n = Result.ok (some d)) :
     FingerprintsAgree inp₁ inp₂ := by
-  clear hwN1 hwN2
   refine ⟨fun _ _ h => hN.cells _ _ h, ?_, ?_, hId⟩
   · intro l u h
-    exact arena_index_of_cell _hwL2 (hL _ _ (Leap.EndStatement.arenaCell_of_index h))
+    exact arena_index_of_cell (hL _ _ (Leap.EndStatement.arenaCell_of_index h))
   · intro n k h
     unfold env.Environment.name_key at h ⊢
     simp only [lift, bind_ok] at h ⊢
-    exact arena_index_of_cell _hwK2 (hK _ _ (Leap.EndStatement.arenaCell_of_index h))
+    exact arena_index_of_cell (hK _ _ (Leap.EndStatement.arenaCell_of_index h))
 
 theorem ConstantFp.mono {inp₁ inp₂ : parse.Input} {n : U32} {h : U128}
     (ha : FingerprintsAgree inp₁ inp₂) (hc : ConstantFp inp₁ n h) : ConstantFp inp₂ n h := by
@@ -459,6 +456,31 @@ theorem declaration_identity_congr {a b : parse.Input} (n : U32)
     parse.views.Input.declaration_identity a n = parse.views.Input.declaration_identity b n := by
   unfold parse.views.Input.declaration_identity env.Environment.impl.decls
   rw [hd, how, hba, hid]
+
+/-- Successful declaration identities survive insertion and owner registration at vacant keys. -/
+theorem declaration_identity_of_fresh_keys {s out : parse.Input} {keys : List U32}
+    (base : out.views.base = s.views.base) (identities : out.views.identities = s.views.identities)
+    (absent : ∀ h ∈ keys, lookupDeclInMap s.env.decls h = .ok none)
+    (ownerAbsent : ∀ h ∈ keys, s.views.owners.lookup_entry h = .ok none)
+    (decls : ∀ h, h ∉ keys → lookupDeclInMap out.env.decls h = lookupDeclInMap s.env.decls h)
+    (owners : ∀ h, h ∉ keys → out.views.owners.lookup_entry h = s.views.owners.lookup_entry h)
+    (n : U32) (id : parse.DeclarationIdentity)
+    (read : parse.views.Input.declaration_identity s n = .ok (some id)) :
+    parse.views.Input.declaration_identity out n = .ok (some id) := by
+  by_cases atNew : n ∈ keys
+  · have atDecl := absent n atNew
+    unfold parse.views.Input.declaration_identity storage.packed.OwnerMap.declaration_row
+      storage.packed.OwnerMap.owner env.Environment.impl.decls storage.Map.contains_key at read
+    unfold lookupDeclInMap at atDecl
+    simp only [ownerAbsent n atNew, alloc.sync.Arc.deref, atDecl, lift, bind_ok, core.option.Option.and_then,
+      core.option.Option.map, core.option.Option.is_some, Option.isSome, Bool.false_eq_true, ↓reduceIte] at read
+    cases Result.ok_injective read
+  · unfold parse.views.Input.declaration_identity storage.packed.OwnerMap.declaration_row
+      storage.packed.OwnerMap.owner env.Environment.impl.decls storage.Map.contains_key at read ⊢
+    have atDecl := decls n atNew
+    unfold lookupDeclInMap at atDecl
+    simp only [alloc.sync.Arc.deref, lift, bind_ok, owners n atNew, atDecl, base, identities] at read ⊢
+    exact read
 
 /-! ### 5. Structural Fingerprint Soundness (`fingerprint_of` and `forget_fingerprints`) -/
 
@@ -804,7 +826,6 @@ private theorem fp_try_view {s : scope_backend.Storage} {e : U32} {nv : scope_ba
   | none => cases Result.ok_injective h
   | some p =>
     simp only [core.option.Option.map,
-      scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PackedNodeNodeView,
       scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PackedNodeNodeView.call_once] at h
     obtain ⟨view, hv, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
@@ -902,7 +923,9 @@ private theorem fp_args_slice {us : expr_ast.universe_args.UniverseArgs} {sl : S
     apply congrArg Result.ok
     exact Slice.ext _ _ vals.symm
 
-set_option maxHeartbeats 900000 in
+#decompose declaration.identical.Fingerprints.expr_loop FpC.split
+  afterLets (branch 1 (letAt 2 (branch 1 (afterLets (branch 1 (branch 0 (letAt 0 (full)))))))) => FpC.view
+
 -- `expr_loop` unwinds across all 12 node constructors with packed-storage decoding
 theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t.scope) :
     ∀ todo f i root t ev r f',
@@ -913,6 +936,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
   partial_induct declaration.identical.Fingerprints.expr_loop
   intro loop ih todo f i root t ev r f' hi ht he inv call
   subst i t ev
+  simp only [← FpC.view.eq_def] at call
   peel call as ⟨step, pop⟩
   obtain ⟨next, rest⟩ := step
   cases next with
@@ -958,6 +982,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
               ⟨valid.1, valid.2.1, valid.2.2.1, fx_insert_preserves valid.2.2.2 sound ins⟩ restRun
           cases view with
           | Bound idx =>
+            simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨value, hv⟩
             have sound : ExprFp inp e value :=
@@ -965,6 +990,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             unwind call
             exact finish inv sound (by assumption) call
           | Free idx =>
+            simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨value, hv⟩
             have sound : ExprFp inp e value :=
@@ -972,6 +998,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             unwind call
             exact finish inv sound (by assumption) call
           | «Sort» level =>
+            simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨leveled, hl⟩
             obtain ⟨lv, fm⟩ := leveled
@@ -982,9 +1009,10 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             unwind call
             exact finish okFm sound (by assumption) call
           | Const nm empty =>
+            simp only [FpC.view, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at call
             cases empty with
             | true =>
-              simp only [↓reduceIte, lift, bind_ok] at call
+              simp only [↓reduceIte] at call
               peel call as ⟨computed, hc⟩
               obtain ⟨verdict, fm⟩ := computed
               obtain ⟨okFm, soundC⟩ := fingerprints_constant_expr_sound inv hc
@@ -1022,6 +1050,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
                 unwind call
                 exact finish okFm sound (by assumption) call
           | App a b =>
+            simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨fa, ha⟩
             peel call as ⟨mid, hm⟩
@@ -1033,6 +1062,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             unwind call
             exact finish inv sound (by assumption) call
           | Lam a b =>
+            simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨fa, ha⟩
             peel call as ⟨mid, hm⟩
@@ -1044,6 +1074,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             unwind call
             exact finish inv sound (by assumption) call
           | Pi a b =>
+            simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨fa, ha⟩
             peel call as ⟨mid, hm⟩
@@ -1055,6 +1086,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             unwind call
             exact finish inv sound (by assumption) call
           | Let a b c =>
+            simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨fa, ha⟩
             peel call as ⟨mid, hm⟩
@@ -1068,6 +1100,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             unwind call
             exact finish inv sound (by assumption) call
           | Proj n idx a =>
+            simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨computed, hc⟩
             obtain ⟨verdict, fm⟩ := computed
@@ -1088,6 +1121,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
               unwind call
               exact finish okFm sound (by assumption) call
           | Nat =>
+            simp only [FpC.view, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨n, hn⟩
             peel call as ⟨value, hv⟩
@@ -1096,6 +1130,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
             unwind call
             exact finish inv sound (by assumption) call
           | Str =>
+            simp only [FpC.view, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨s, hstr⟩
             peel call as ⟨bytes, hb⟩
@@ -1149,9 +1184,5 @@ theorem forget_fingerprints_valid {inp inp' : parse.Input}
   cases Result.ok_injective h
   exact ⟨rfl, FingerprintsValidFor.empty hf⟩
 
-#print axioms ExprFp.det
-#print axioms FingerprintsAgree.of_arenaExtends
-#print axioms fingerprints_expr_loop_sound
-#print axioms fingerprint_of_valid
 
 end Layered.Check

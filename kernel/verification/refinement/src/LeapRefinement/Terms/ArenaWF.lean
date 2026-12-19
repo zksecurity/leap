@@ -54,11 +54,62 @@ theorem PagesReadOK.of_same {T : Type} {inst : storage.PageRecord T} {pg pg' : s
   pageEnd i hi := h.pageEnd i (by rw [← hl]; exact hi)
   bytes hpos := by rw [him]; exact h.bytes (by rw [← hl]; exact hpos)
 
+/-- Chunks that tile `[s, e)`: each starts where the previous one ends. -/
+def ChunksTile {T : Type} : Nat → List (storage.Chunk T) → Nat → Prop
+  | s, [], e => s = e
+  | s, c :: cs, e => c.start.val = s ∧ ChunksTile (s + c.values.val.length) cs e
+
+theorem ChunksTile.le {T : Type} : ∀ {s e : Nat} {cs : List (storage.Chunk T)}, ChunksTile s cs e → s ≤ e
+  | _, _, [], h => Nat.le_of_eq h
+  | _, _, _ :: _, ⟨_, h⟩ => Nat.le_trans (Nat.le_add_right _ _) (ChunksTile.le h)
+
+theorem ChunksTile.start_ge {T : Type} : ∀ {s e : Nat} {cs : List (storage.Chunk T)}, ChunksTile s cs e →
+    ∀ c ∈ cs, s ≤ c.start.val
+  | _, _, [], _, _, hc => absurd hc List.not_mem_nil
+  | _, _, d :: _, ⟨hd, h⟩, c, hc => by
+    rcases List.mem_cons.mp hc with rfl | hc
+    · exact Nat.le_of_eq hd.symm
+    · exact Nat.le_trans (Nat.le_add_right _ _) (ChunksTile.start_ge h c hc)
+
+theorem ChunksTile.append {T : Type} : ∀ {s m : Nat} {cs : List (storage.Chunk T)} (c : storage.Chunk T),
+    ChunksTile s cs m → c.start.val = m → ChunksTile s (cs ++ [c]) (m + c.values.val.length)
+  | _, _, [], c, h, hc => by
+    simp only [ChunksTile] at h; subst h
+    exact ⟨hc, rfl⟩
+  | _, _, _ :: _, c, ⟨hd, h⟩, hc => ⟨hd, ChunksTile.append c h hc⟩
+
+/-- In a tiling of `[s, e)`, every index in `[s, e)` has a cut `k` (`0 < k ≤ cs.length`):
+the chunks starting at or before `i` are the first `k`, and chunk `k - 1` covers `i`. -/
+theorem ChunksTile.cut_bounds {T : Type} : ∀ {s e : Nat} {cs : List (storage.Chunk T)} {i : Nat},
+    ChunksTile s cs e → s ≤ i → i < e →
+    ∃ k, ∃ _hk : 0 < k ∧ k ≤ cs.length,
+      (∀ (j : Nat) (hj : j < cs.length), (cs[j].start.val ≤ i ↔ j < k)) ∧
+      cs[k - 1].start.val ≤ i ∧ i < cs[k - 1].start.val + cs[k - 1].values.val.length
+  | _, _, [], _, h, hs, hi => by simp only [ChunksTile] at h; omega
+  | s, e, c :: cs, i, ⟨hc, h⟩, hs, hi => by
+    by_cases hin : i < s + c.values.val.length
+    · refine ⟨1, ⟨by omega, by simp⟩, fun j hj => ?_, by simp [hc, hs], by simp [hc, hin]⟩
+      cases j with
+      | zero => simp [hc, hs]
+      | succ j =>
+        have := ChunksTile.start_ge h _ (List.getElem_mem (l := cs) (n := j) (by simpa using hj))
+        simp only [List.getElem_cons_succ]
+        omega
+    · obtain ⟨k, ⟨hk0, hkl⟩, hcut, hle, hlt⟩ := ChunksTile.cut_bounds h (by omega) hi
+      obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+      refine ⟨k' + 2, ⟨by omega, by simp; omega⟩, fun j hj => ?_, by simpa using hle, by simpa using hlt⟩
+      cases j with
+      | zero => simp [hc, hs]
+      | succ j =>
+        simp only [List.getElem_cons_succ]
+        have := hcut j (by simpa using hj)
+        omega
+
 /-- Flat-backed `storage.Base T` well-formedness (`storage.rs`, `storage/page_cache.rs`):
 materialized values fit within `b.len` and fill it when the base is not flat; a flat base holds no materialized values, its prefix and
 sealed bounds are ordered, its tail holds exactly the records from `sealed_len` to `len`, a non-empty
 prefix has pages, whose length is the prefix length and whose reads return the image's records (`PagesReadOK`), and
-every index between the prefix and `sealed_len` reads from the chunks. -/
+its sealed chunks tile `[prefix_len, sealed_len)`. -/
 structure FlatBaseOK {T : Type} (inst : storage.PageRecord T) (b : storage.Base T) : Prop where
   valuesLe : b.values.val.length ≤ b.len.val
   memLen : b.flat = none → b.values.val.length = b.len.val
@@ -69,8 +120,7 @@ structure FlatBaseOK {T : Type} (inst : storage.PageRecord T) (b : storage.Base 
     b.values.val = [] ∧
     (0 < fl.prefix_len.val → fl.pages.isSome) ∧
     (∀ pg, fl.pages = some pg → pg.cache.len.val = fl.prefix_len.val ∧ PagesReadOK inst pg) ∧
-    ∀ i : Usize, fl.prefix_len.val ≤ i.val → i.val < fl.sealed_len.val →
-      ∃ v, storage.Base.get inst b i = .ok (some v)
+    ChunksTile fl.prefix_len.val fl.chunks.val fl.sealed_len.val
 
 /-- Below the prefix length a well-formed flat base reads the record its pages decode from the image. -/
 theorem FlatBaseOK.get_prefix {T : Type} {inst : storage.PageRecord T} {b : storage.Base T}
@@ -86,6 +136,84 @@ theorem FlatBaseOK.get_prefix {T : Type} {inst : storage.PageRecord T} {b : stor
     core.option.Option.as_ref, core.option.Option.is_none, hpv,
     show ¬ fl.sealed_len.val ≤ i.val by omega, hi]
 
+private theorem usize_wrapping_sub_val {a b : Usize} (hle : b.val ≤ a.val) :
+    (Std.Usize.wrapping_sub a b).val = a.val - b.val := by
+  have ha : a.val < UScalar.size .Usize := by rw [UScalar.size_def]; exact a.bv.isLt
+  have hb : b.val < UScalar.size .Usize := by rw [UScalar.size_def]; exact b.bv.isLt
+  change (UScalar.wrapping_sub a b).val = _
+  rw [UScalar.wrapping_sub_val_eq,
+    show a.val + (UScalar.size .Usize - b.val) = (a.val - b.val) + UScalar.size .Usize by omega,
+    Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+
+private theorem flat_partition_point_eq {T : Type} (inst : storage.PageRecord T)
+    (chunks : alloc.vec.Vec (storage.Chunk T)) (i : Usize) (k : Nat)
+    (hkl : k ≤ chunks.val.length)
+    (hcut : ∀ j (hj : j < chunks.val.length), chunks.val[j].start.val ≤ i.val ↔ j < k) :
+    ∃ r,
+      core.slice.Slice.partition_point
+        (storage.Base.get_packed.closure.Insts.CoreOpsFunctionFnMutTupleShared1ChunkBool inst)
+        (alloc.vec.Vec.deref chunks) i = .ok r ∧ r.val = k := by
+  have hderefVal : (alloc.vec.Vec.deref chunks).val = chunks.val := by
+    simp [alloc.vec.Vec.deref, Slice.from_val]
+  refine StdModel.partitionPoint_cut _ (alloc.vec.Vec.deref chunks) i
+    ⟨k, Nat.lt_succ_of_le (by rw [hderefVal]; exact hkl)⟩ (fun p => p = i) rfl (fun p hp j => ?_)
+  rw [hp]
+  refine ⟨i, ?_, rfl⟩
+  change storage.Base.get_packed.closure.Insts.CoreOpsFunctionFnMutTupleShared1ChunkBool.call_mut
+    inst i (alloc.vec.Vec.deref chunks).val[j.val] = .ok (decide (j.val < k), i)
+  unfold storage.Base.get_packed.closure.Insts.CoreOpsFunctionFnMutTupleShared1ChunkBool.call_mut
+  have hj : j.val < chunks.val.length := by rw [← hderefVal]; exact j.isLt
+  have hel : (alloc.vec.Vec.deref chunks).val[j.val] = chunks.val[j.val] := by simp [hderefVal]
+  have hiff : ((alloc.vec.Vec.deref chunks).val[j.val].start ≤ i) ↔ j.val < k := by
+    rw [hel]; simpa [UScalar.le_equiv] using hcut j.val hj
+  simp [hiff]
+
+/-- Between the prefix and sealed lengths, a well-formed flat base reads from its tiling chunks. -/
+theorem FlatBaseOK.get_chunk {T : Type} {inst : storage.PageRecord T} {b : storage.Base T}
+    (hb : FlatBaseOK inst b) {fl : storage.Flat T} (hf : b.flat = some fl)
+    (i : Usize) (hlo : fl.prefix_len.val ≤ i.val) (hhi : i.val < fl.sealed_len.val) :
+    ∃ v, storage.Base.get inst b i = .ok (some v) := by
+  obtain ⟨-, -, -, hv0, -, -, htile⟩ := hb.flatOK fl hf
+  obtain ⟨k, ⟨hk0, hkl⟩, hcut, hle, hlt⟩ := ChunksTile.cut_bounds htile hlo hhi
+  obtain ⟨r, hr, hrval⟩ := flat_partition_point_eq inst fl.chunks i k hkl hcut
+  have hsub : ∃ val1 : Usize, Usize.checked_sub r 1#usize = some val1 ∧ val1.val = k - 1 := by
+    have hcs := Usize.checked_sub_bv_spec r 1#usize
+    cases hco : Usize.checked_sub r 1#usize with
+    | none =>
+      simp only [hco] at hcs
+      have h1 : (1#usize).val = 1 := rfl
+      omega
+    | some val1 =>
+      simp only [hco] at hcs
+      have h1 : (1#usize).val = 1 := rfl
+      exact ⟨val1, rfl, by omega⟩
+  obtain ⟨val1, hval1, hval1Eq⟩ := hsub
+  have hidxLt : val1.val < fl.chunks.val.length := by omega
+  have hvecIdx : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice (storage.Chunk T))
+      fl.chunks val1 = .ok fl.chunks.val[val1.val] := by
+    simp only [alloc.vec.Vec.index, core.slice.index.Usize.index, Slice.index_usize,
+      Slice.getElem?_Usize_eq]
+    have hslice : fl.chunks.slice.val = fl.chunks.val := rfl
+    rw [hslice, List.getElem?_eq_getElem hidxLt]
+  have hchunkEq : fl.chunks.val[val1.val] = fl.chunks.val[k - 1] := by congr 1
+  have hwsub : (Std.Usize.wrapping_sub i fl.chunks.val[k - 1].start).val =
+      i.val - fl.chunks.val[k - 1].start.val := usize_wrapping_sub_val hle
+  refine ⟨fl.chunks.val[k - 1].values.val[i.val - fl.chunks.val[k - 1].start.val]'(by omega), ?_⟩
+  unfold storage.Base.get storage.Base.get_packed
+  dsimp only
+  have hvalsNone : core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice T)
+      (alloc.vec.Vec.deref b.values) i = .ok none := by
+    simp [alloc.vec.Vec.deref, Slice.from_val, slice_get_usize_spec, hv0]
+  rw [hvalsNone, bind_ok]
+  simp only [hf, core.option.Option.is_none, Option.isNone_some, Bool.false_eq_true, ↓reduceIte,
+    core.option.Option.as_ref, bind_ok, ge_iff_le,
+    show ¬ fl.sealed_len ≤ i by rw [UScalar.le_equiv]; omega,
+    show ¬ i < fl.prefix_len by rw [UScalar.lt_equiv]; omega]
+  rw [hr, bind_ok, lift, hval1, bind_ok]
+  simp only [hvecIdx, bind_ok, lift, alloc.sync.Arc.deref, alloc.vec.Vec.deref,
+    Slice.from_val, slice_get_usize_spec, hchunkEq, hwsub]
+  rw [List.getElem?_eq_getElem (by omega)]
+
 /-- `Base::from_packed` over pages whose length is the base's and whose reads return the image's records gives a
 well-formed flat base. -/
 theorem FlatBaseOK.of_from_packed {T : Type} {inst : storage.PageRecord T} {len : Usize}
@@ -97,7 +225,7 @@ theorem FlatBaseOK.of_from_packed {T : Type} {inst : storage.PageRecord T} {len 
   refine ⟨by simp [alloc.vec.Vec.new], (by intro h; cases h), fun fl hfl => ?_⟩
   cases hfl
   refine ⟨Nat.le_refl _, Nat.le_refl _, by simp [alloc.vec.Vec.new], rfl, fun _ => rfl,
-    fun pg hpg => ?_, fun i h1 h2 => by simp only at h1 h2; exact absurd h2 (by omega)⟩
+    fun pg hpg => ?_, rfl⟩
   cases hpg
   exact ⟨by rw [hl], hp⟩
 

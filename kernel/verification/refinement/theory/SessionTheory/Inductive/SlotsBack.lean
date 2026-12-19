@@ -58,117 +58,251 @@ theorem rename_apps' {ζ : Sigs} {m n k : Nat} (ρ : Ren m n) (f : Expr ζ ℓ m
   simp only [Expr.subst_vars]
 
 theorem unslot_rename {m n : Nat} (ρ : Ren m n) (e : Expr (ζ₀.snoc (.inductive ι)) ℓ m) :
-    unslot E₀ I (e.rename ρ) = (unslot E₀ I e).rename ρ := by
-  induction e generalizing n with
-  | var v => rfl
-  | sort u => rfl
-  | const η us => rfl
-  | ind η s us ps is ihps ihis =>
-    cases η with
-    | here =>
-      simp only [Expr.rename, unslot, rename_apps', Expr.wkClosed_rename, ihps, ihis]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i <;> simp
-    | there η => simp [unslot, ihps, ihis]
-  | ctor η s c us ps fds recFds ihps ihf ihr =>
-    cases η with
-    | here =>
-      simp only [Expr.rename, unslot, rename_apps', Expr.wkClosed_rename, ihps, ihf, ihr]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i
-      · simp
-      · refine Fin.addCases (fun f => ?_) (fun r => ?_) j <;> simp
-    | there η => simp [unslot, ihps, ihf, ihr]
-  | recr η s us l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    cases η with
-    | here =>
-      simp only [Expr.rename, unslot, rename_apps', Expr.wkClosed_rename, ihps, ihms, ihmins, ihis, ihmaj]
-      congr 1
-      have h := Inductive.recrSubst_comp (ps₁ := fun p => unslot E₀ I (ps p))
-        (ms₁ := fun t => unslot E₀ I (ms t)) (mins₁ := fun t c => unslot E₀ I (mins t c))
-        (is₁ := fun i => unslot E₀ I (is i)) (maj₁ := unslot E₀ I maj) (fun v => Expr.var (ρ v))
-      simp only [Expr.subst_vars] at h
-      refine h.symm.trans ?_
-      funext i
-      simp [Subst.comp]
-    | there η => simp [unslot, ihps, ihms, ihmins, ihis, ihmaj]
-  | quot η l α r ihα ihr => simp [unslot, ihα, ihr]
-  | quotMk η l α r a ihα ihr iha => simp [unslot, ihα, ihr, iha]
-  | quotLift η l₁ l₂ α r β f h a ihα ihr ihβ ihf ihh iha => simp [unslot, ihα, ihr, ihβ, ihf, ihh, iha]
-  | quotInd η l α r β f a ihα ihr ihβ ihf iha => simp [unslot, ihα, ihr, ihβ, ihf, iha]
-  | app f a ihf iha => simp [unslot, ihf, iha]
-  | lam t b iht ihb => simp [unslot, iht, ihb]
-  | forallE t b iht ihb => simp [unslot, iht, ihb]
-  | letE t v b iht ihv ihb => simp [unslot, iht, ihv, ihb]
+    unslot E₀ I (e.rename ρ) = (unslot E₀ I e).rename ρ :=
+  match e with
+  | .var _ => rfl
+  | .sort _ => rfl
+  | .const _ _ => rfl
+  | .ind .here s us ps is => by
+    change ((slotSpec E₀ I (.fam s us)).term.wkClosed (n := n)).apps
+        (Fin.append (fun p => unslot E₀ I ((ps p).rename ρ)) (fun i => unslot E₀ I ((is i).rename ρ))) =
+      (((slotSpec E₀ I (.fam s us)).term.wkClosed (n := m)).apps
+        (Fin.append (fun p => unslot E₀ I (ps p)) (fun i => unslot E₀ I (is i)))).rename ρ
+    rw [rename_apps', Expr.wkClosed_rename]
+    congr 1
+    funext i
+    refine Fin.addCases (fun p => ?_) (fun j => ?_) i
+    · rw [Fin.append_left, Fin.append_left]; exact unslot_rename ρ (ps p)
+    · rw [Fin.append_right, Fin.append_right]; exact unslot_rename ρ (is j)
+  | .ind (.there η) s us ps is => by
+    change Expr.ind (.there η) s us (fun p => unslot E₀ I ((ps p).rename ρ)) (fun i => unslot E₀ I ((is i).rename ρ)) =
+      Expr.ind (.there η) s us (fun p => (unslot E₀ I (ps p)).rename ρ) (fun i => (unslot E₀ I (is i)).rename ρ)
+    rw [funext fun p => unslot_rename ρ (ps p), funext fun i => unslot_rename ρ (is i)]
+  | .ctor .here s c us ps fds recFds => by
+    change ((slotSpec E₀ I (.ctor s c us)).term.wkClosed (n := n)).apps
+        (Fin.append (fun p => unslot E₀ I ((ps p).rename ρ))
+          (Fin.append (fun f => unslot E₀ I ((fds f).rename ρ)) (fun r => unslot E₀ I ((recFds r).rename ρ)))) =
+      (((slotSpec E₀ I (.ctor s c us)).term.wkClosed (n := m)).apps
+        (Fin.append (fun p => unslot E₀ I (ps p))
+          (Fin.append (fun f => unslot E₀ I (fds f)) (fun r => unslot E₀ I (recFds r))))).rename ρ
+    rw [rename_apps', Expr.wkClosed_rename]
+    congr 1
+    funext i
+    refine Fin.addCases (fun p => ?_) (fun j => ?_) i
+    · rw [Fin.append_left, Fin.append_left]; exact unslot_rename ρ (ps p)
+    · rw [Fin.append_right, Fin.append_right]
+      refine Fin.addCases (fun f => ?_) (fun r => ?_) j
+      · rw [Fin.append_left, Fin.append_left]; exact unslot_rename ρ (fds f)
+      · rw [Fin.append_right, Fin.append_right]; exact unslot_rename ρ (recFds r)
+  | .ctor (.there η) s c us ps fds recFds => by
+    change Expr.ctor (.there η) s c us (fun p => unslot E₀ I ((ps p).rename ρ))
+        (fun f => unslot E₀ I ((fds f).rename ρ)) (fun r => unslot E₀ I ((recFds r).rename ρ)) =
+      Expr.ctor (.there η) s c us (fun p => (unslot E₀ I (ps p)).rename ρ)
+        (fun f => (unslot E₀ I (fds f)).rename ρ) (fun r => (unslot E₀ I (recFds r)).rename ρ)
+    rw [funext fun p => unslot_rename ρ (ps p), funext fun f => unslot_rename ρ (fds f),
+      funext fun r => unslot_rename ρ (recFds r)]
+  | .recr .here s us l ps ms mins is maj => by
+    change ((slotSpec E₀ I (.recr s us l)).term.wkClosed (n := n)).apps
+        (Inductive.recrSubst (fun p => unslot E₀ I ((ps p).rename ρ)) (fun t => unslot E₀ I ((ms t).rename ρ))
+          (fun t c => unslot E₀ I ((mins t c).rename ρ)) (fun i => unslot E₀ I ((is i).rename ρ))
+          (unslot E₀ I (maj.rename ρ))) =
+      (((slotSpec E₀ I (.recr s us l)).term.wkClosed (n := m)).apps
+        (Inductive.recrSubst (fun p => unslot E₀ I (ps p)) (fun t => unslot E₀ I (ms t))
+          (fun t c => unslot E₀ I (mins t c)) (fun i => unslot E₀ I (is i))
+          (unslot E₀ I maj))).rename ρ
+    rw [rename_apps', Expr.wkClosed_rename]
+    congr 1
+    rw [funext fun p => unslot_rename ρ (ps p), funext fun t => unslot_rename ρ (ms t),
+      funext fun t => funext fun c => unslot_rename ρ (mins t c),
+      funext fun i => unslot_rename ρ (is i), unslot_rename ρ maj]
+    have h := Inductive.recrSubst_comp (ps₁ := fun p => unslot E₀ I (ps p))
+      (ms₁ := fun t => unslot E₀ I (ms t)) (mins₁ := fun t c => unslot E₀ I (mins t c))
+      (is₁ := fun i => unslot E₀ I (is i)) (maj₁ := unslot E₀ I maj) (fun v => Expr.var (ρ v))
+    simp only [Expr.subst_vars] at h
+    refine h.symm.trans ?_
+    funext i
+    exact Expr.subst_vars ρ _
+  | .recr (.there η) s us l ps ms mins is maj => by
+    change Expr.recr (.there η) s us l (fun p => unslot E₀ I ((ps p).rename ρ))
+        (fun t => unslot E₀ I ((ms t).rename ρ)) (fun t c => unslot E₀ I ((mins t c).rename ρ))
+        (fun i => unslot E₀ I ((is i).rename ρ)) (unslot E₀ I (maj.rename ρ)) =
+      Expr.recr (.there η) s us l (fun p => (unslot E₀ I (ps p)).rename ρ)
+        (fun t => (unslot E₀ I (ms t)).rename ρ) (fun t c => (unslot E₀ I (mins t c)).rename ρ)
+        (fun i => (unslot E₀ I (is i)).rename ρ) ((unslot E₀ I maj).rename ρ)
+    rw [funext fun p => unslot_rename ρ (ps p), funext fun t => unslot_rename ρ (ms t),
+      funext fun t => funext fun c => unslot_rename ρ (mins t c),
+      funext fun i => unslot_rename ρ (is i), unslot_rename ρ maj]
+  | .quot η l α r => by
+    change Expr.quot η l (unslot E₀ I (α.rename ρ)) (unslot E₀ I (r.rename ρ)) =
+      Expr.quot η l ((unslot E₀ I α).rename ρ) ((unslot E₀ I r).rename ρ)
+    rw [unslot_rename ρ α, unslot_rename ρ r]
+  | .quotMk η l α r a => by
+    change Expr.quotMk η l (unslot E₀ I (α.rename ρ)) (unslot E₀ I (r.rename ρ)) (unslot E₀ I (a.rename ρ)) =
+      Expr.quotMk η l ((unslot E₀ I α).rename ρ) ((unslot E₀ I r).rename ρ) ((unslot E₀ I a).rename ρ)
+    rw [unslot_rename ρ α, unslot_rename ρ r, unslot_rename ρ a]
+  | .quotLift η l₁ l₂ α r β f h a => by
+    change Expr.quotLift η l₁ l₂ (unslot E₀ I (α.rename ρ)) (unslot E₀ I (r.rename ρ)) (unslot E₀ I (β.rename ρ))
+        (unslot E₀ I (f.rename ρ)) (unslot E₀ I (h.rename ρ)) (unslot E₀ I (a.rename ρ)) =
+      Expr.quotLift η l₁ l₂ ((unslot E₀ I α).rename ρ) ((unslot E₀ I r).rename ρ) ((unslot E₀ I β).rename ρ)
+        ((unslot E₀ I f).rename ρ) ((unslot E₀ I h).rename ρ) ((unslot E₀ I a).rename ρ)
+    rw [unslot_rename ρ α, unslot_rename ρ r, unslot_rename ρ β, unslot_rename ρ f, unslot_rename ρ h,
+      unslot_rename ρ a]
+  | .quotInd η l α r β f a => by
+    change Expr.quotInd η l (unslot E₀ I (α.rename ρ)) (unslot E₀ I (r.rename ρ)) (unslot E₀ I (β.rename ρ))
+        (unslot E₀ I (f.rename ρ)) (unslot E₀ I (a.rename ρ)) =
+      Expr.quotInd η l ((unslot E₀ I α).rename ρ) ((unslot E₀ I r).rename ρ) ((unslot E₀ I β).rename ρ)
+        ((unslot E₀ I f).rename ρ) ((unslot E₀ I a).rename ρ)
+    rw [unslot_rename ρ α, unslot_rename ρ r, unslot_rename ρ β, unslot_rename ρ f, unslot_rename ρ a]
+  | .app f a => by
+    change Expr.app (unslot E₀ I (f.rename ρ)) (unslot E₀ I (a.rename ρ)) =
+      Expr.app ((unslot E₀ I f).rename ρ) ((unslot E₀ I a).rename ρ)
+    rw [unslot_rename ρ f, unslot_rename ρ a]
+  | .lam t b => by
+    change Expr.lam (unslot E₀ I (t.rename ρ)) (unslot E₀ I (b.rename ρ.lift)) =
+      Expr.lam ((unslot E₀ I t).rename ρ) ((unslot E₀ I b).rename ρ.lift)
+    rw [unslot_rename ρ t, unslot_rename ρ.lift b]
+  | .forallE t b => by
+    change Expr.forallE (unslot E₀ I (t.rename ρ)) (unslot E₀ I (b.rename ρ.lift)) =
+      Expr.forallE ((unslot E₀ I t).rename ρ) ((unslot E₀ I b).rename ρ.lift)
+    rw [unslot_rename ρ t, unslot_rename ρ.lift b]
+  | .letE t v b => by
+    change Expr.letE (unslot E₀ I (t.rename ρ)) (unslot E₀ I (v.rename ρ)) (unslot E₀ I (b.rename ρ.lift)) =
+      Expr.letE ((unslot E₀ I t).rename ρ) ((unslot E₀ I v).rename ρ) ((unslot E₀ I b).rename ρ.lift)
+    rw [unslot_rename ρ t, unslot_rename ρ v, unslot_rename ρ.lift b]
 
 theorem unslot_wk {n : Nat} (e : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     unslot E₀ I e.wk = (unslot E₀ I e).wk := by
   simp only [Expr.wk, Expr.wkFrom, unslot_rename]
 
+private theorem unslot_lift_eq {m n : Nat} (σ : Subst (ζ₀.snoc (.inductive ι)) ℓ m n) :
+    (fun v => unslot E₀ I (σ.lift v)) = Subst.lift (fun v => unslot E₀ I (σ v)) := by
+  funext v
+  refine Fin.lastCases ?_ (fun w => ?_) v
+  · rw [Subst.lift_last, Subst.lift_last]; rfl
+  · rw [Subst.lift_castSucc, Subst.lift_castSucc]; exact unslot_wk E₀ I (σ w)
+
 theorem unslot_subst {m n : Nat} (σ : Subst (ζ₀.snoc (.inductive ι)) ℓ m n) (e : Expr (ζ₀.snoc (.inductive ι)) ℓ m) :
-    unslot E₀ I (e.subst σ) = (unslot E₀ I e).subst fun v => unslot E₀ I (σ v) := by
-  induction e generalizing n with
-  | var v => rfl
-  | sort u => rfl
-  | const η us => rfl
-  | ind η s us ps is ihps ihis =>
-    cases η with
-    | here =>
-      simp only [Expr.subst, unslot, Expr.subst_apps, Expr.wkClosed_subst, ihps, ihis]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i <;> simp
-    | there η => simp [unslot, ihps, ihis]
-  | ctor η s c us ps fds recFds ihps ihf ihr =>
-    cases η with
-    | here =>
-      simp only [Expr.subst, unslot, Expr.subst_apps, Expr.wkClosed_subst, ihps, ihf, ihr]
-      congr 1
-      funext i
-      refine Fin.addCases (fun p => ?_) (fun j => ?_) i
-      · simp
-      · refine Fin.addCases (fun f => ?_) (fun r => ?_) j <;> simp
-    | there η => simp [unslot, ihps, ihf, ihr]
-  | recr η s us l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    cases η with
-    | here =>
-      simp only [Expr.subst, unslot, Expr.subst_apps, Expr.wkClosed_subst, ihps, ihms, ihmins, ihis, ihmaj]
-      congr 1
-      have h := Inductive.recrSubst_comp (ps₁ := fun p => unslot E₀ I (ps p))
-        (ms₁ := fun t => unslot E₀ I (ms t)) (mins₁ := fun t c => unslot E₀ I (mins t c))
-        (is₁ := fun i => unslot E₀ I (is i)) (maj₁ := unslot E₀ I maj) (fun v => unslot E₀ I (σ v))
-      refine h.symm.trans ?_
-      funext i
-      simp [Subst.comp]
-    | there η => simp [unslot, ihps, ihms, ihmins, ihis, ihmaj]
-  | quot η l α r ihα ihr => simp [unslot, ihα, ihr]
-  | quotMk η l α r a ihα ihr iha => simp [unslot, ihα, ihr, iha]
-  | quotLift η l₁ l₂ α r β f h a ihα ihr ihβ ihf ihh iha => simp [unslot, ihα, ihr, ihβ, ihf, ihh, iha]
-  | quotInd η l α r β f a ihα ihr ihβ ihf iha => simp [unslot, ihα, ihr, ihβ, ihf, iha]
-  | app f a ihf iha => simp [unslot, ihf, iha]
-  | lam t b iht ihb =>
-    simp only [Expr.subst, unslot, iht, ihb]
-    congr 2
-    funext v
-    refine Fin.lastCases ?_ (fun w => ?_) v
-    · simp [Subst.lift, unslot]
-    · simp [Subst.lift, unslot_wk]
-  | forallE t b iht ihb =>
-    simp only [Expr.subst, unslot, iht, ihb]
-    congr 2
-    funext v
-    refine Fin.lastCases ?_ (fun w => ?_) v
-    · simp [Subst.lift, unslot]
-    · simp [Subst.lift, unslot_wk]
-  | letE t v b iht ihv ihb =>
-    simp only [Expr.subst, unslot, iht, ihv, ihb]
-    congr 2
-    funext u
-    refine Fin.lastCases ?_ (fun w => ?_) u
-    · simp [Subst.lift, unslot]
-    · simp [Subst.lift, unslot_wk]
+    unslot E₀ I (e.subst σ) = (unslot E₀ I e).subst fun v => unslot E₀ I (σ v) :=
+  match e with
+  | .var _ => rfl
+  | .sort _ => rfl
+  | .const _ _ => rfl
+  | .ind .here s us ps is => by
+    change ((slotSpec E₀ I (.fam s us)).term.wkClosed (n := n)).apps
+        (Fin.append (fun p => unslot E₀ I ((ps p).subst σ)) (fun i => unslot E₀ I ((is i).subst σ))) =
+      (((slotSpec E₀ I (.fam s us)).term.wkClosed (n := m)).apps
+        (Fin.append (fun p => unslot E₀ I (ps p)) (fun i => unslot E₀ I (is i)))).subst (fun v => unslot E₀ I (σ v))
+    rw [Expr.subst_apps, Expr.wkClosed_subst]
+    congr 1
+    funext i
+    refine Fin.addCases (fun p => ?_) (fun j => ?_) i
+    · rw [Fin.append_left, Fin.append_left]; exact unslot_subst σ (ps p)
+    · rw [Fin.append_right, Fin.append_right]; exact unslot_subst σ (is j)
+  | .ind (.there η) s us ps is => by
+    change Expr.ind (.there η) s us (fun p => unslot E₀ I ((ps p).subst σ)) (fun i => unslot E₀ I ((is i).subst σ)) =
+      Expr.ind (.there η) s us (fun p => (unslot E₀ I (ps p)).subst (fun v => unslot E₀ I (σ v)))
+        (fun i => (unslot E₀ I (is i)).subst (fun v => unslot E₀ I (σ v)))
+    rw [funext fun p => unslot_subst σ (ps p), funext fun i => unslot_subst σ (is i)]
+  | .ctor .here s c us ps fds recFds => by
+    change ((slotSpec E₀ I (.ctor s c us)).term.wkClosed (n := n)).apps
+        (Fin.append (fun p => unslot E₀ I ((ps p).subst σ))
+          (Fin.append (fun f => unslot E₀ I ((fds f).subst σ)) (fun r => unslot E₀ I ((recFds r).subst σ)))) =
+      (((slotSpec E₀ I (.ctor s c us)).term.wkClosed (n := m)).apps
+        (Fin.append (fun p => unslot E₀ I (ps p))
+          (Fin.append (fun f => unslot E₀ I (fds f)) (fun r => unslot E₀ I (recFds r))))).subst
+            (fun v => unslot E₀ I (σ v))
+    rw [Expr.subst_apps, Expr.wkClosed_subst]
+    congr 1
+    funext i
+    refine Fin.addCases (fun p => ?_) (fun j => ?_) i
+    · rw [Fin.append_left, Fin.append_left]; exact unslot_subst σ (ps p)
+    · rw [Fin.append_right, Fin.append_right]
+      refine Fin.addCases (fun f => ?_) (fun r => ?_) j
+      · rw [Fin.append_left, Fin.append_left]; exact unslot_subst σ (fds f)
+      · rw [Fin.append_right, Fin.append_right]; exact unslot_subst σ (recFds r)
+  | .ctor (.there η) s c us ps fds recFds => by
+    change Expr.ctor (.there η) s c us (fun p => unslot E₀ I ((ps p).subst σ))
+        (fun f => unslot E₀ I ((fds f).subst σ)) (fun r => unslot E₀ I ((recFds r).subst σ)) =
+      Expr.ctor (.there η) s c us (fun p => (unslot E₀ I (ps p)).subst (fun v => unslot E₀ I (σ v)))
+        (fun f => (unslot E₀ I (fds f)).subst (fun v => unslot E₀ I (σ v)))
+        (fun r => (unslot E₀ I (recFds r)).subst (fun v => unslot E₀ I (σ v)))
+    rw [funext fun p => unslot_subst σ (ps p), funext fun f => unslot_subst σ (fds f),
+      funext fun r => unslot_subst σ (recFds r)]
+  | .recr .here s us l ps ms mins is maj => by
+    change ((slotSpec E₀ I (.recr s us l)).term.wkClosed (n := n)).apps
+        (Inductive.recrSubst (fun p => unslot E₀ I ((ps p).subst σ)) (fun t => unslot E₀ I ((ms t).subst σ))
+          (fun t c => unslot E₀ I ((mins t c).subst σ)) (fun i => unslot E₀ I ((is i).subst σ))
+          (unslot E₀ I (maj.subst σ))) =
+      (((slotSpec E₀ I (.recr s us l)).term.wkClosed (n := m)).apps
+        (Inductive.recrSubst (fun p => unslot E₀ I (ps p)) (fun t => unslot E₀ I (ms t))
+          (fun t c => unslot E₀ I (mins t c)) (fun i => unslot E₀ I (is i))
+          (unslot E₀ I maj))).subst (fun v => unslot E₀ I (σ v))
+    rw [Expr.subst_apps, Expr.wkClosed_subst]
+    congr 1
+    rw [funext fun p => unslot_subst σ (ps p), funext fun t => unslot_subst σ (ms t),
+      funext fun t => funext fun c => unslot_subst σ (mins t c),
+      funext fun i => unslot_subst σ (is i), unslot_subst σ maj]
+    exact (Inductive.recrSubst_comp (ps₁ := fun p => unslot E₀ I (ps p))
+      (ms₁ := fun t => unslot E₀ I (ms t)) (mins₁ := fun t c => unslot E₀ I (mins t c))
+      (is₁ := fun i => unslot E₀ I (is i)) (maj₁ := unslot E₀ I maj) (fun v => unslot E₀ I (σ v))).symm
+  | .recr (.there η) s us l ps ms mins is maj => by
+    change Expr.recr (.there η) s us l (fun p => unslot E₀ I ((ps p).subst σ))
+        (fun t => unslot E₀ I ((ms t).subst σ)) (fun t c => unslot E₀ I ((mins t c).subst σ))
+        (fun i => unslot E₀ I ((is i).subst σ)) (unslot E₀ I (maj.subst σ)) =
+      Expr.recr (.there η) s us l (fun p => (unslot E₀ I (ps p)).subst (fun v => unslot E₀ I (σ v)))
+        (fun t => (unslot E₀ I (ms t)).subst (fun v => unslot E₀ I (σ v)))
+        (fun t c => (unslot E₀ I (mins t c)).subst (fun v => unslot E₀ I (σ v)))
+        (fun i => (unslot E₀ I (is i)).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I maj).subst (fun v => unslot E₀ I (σ v)))
+    rw [funext fun p => unslot_subst σ (ps p), funext fun t => unslot_subst σ (ms t),
+      funext fun t => funext fun c => unslot_subst σ (mins t c),
+      funext fun i => unslot_subst σ (is i), unslot_subst σ maj]
+  | .quot η l α r => by
+    change Expr.quot η l (unslot E₀ I (α.subst σ)) (unslot E₀ I (r.subst σ)) =
+      Expr.quot η l ((unslot E₀ I α).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I r).subst (fun v => unslot E₀ I (σ v)))
+    rw [unslot_subst σ α, unslot_subst σ r]
+  | .quotMk η l α r a => by
+    change Expr.quotMk η l (unslot E₀ I (α.subst σ)) (unslot E₀ I (r.subst σ)) (unslot E₀ I (a.subst σ)) =
+      Expr.quotMk η l ((unslot E₀ I α).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I r).subst (fun v => unslot E₀ I (σ v))) ((unslot E₀ I a).subst (fun v => unslot E₀ I (σ v)))
+    rw [unslot_subst σ α, unslot_subst σ r, unslot_subst σ a]
+  | .quotLift η l₁ l₂ α r β f h a => by
+    change Expr.quotLift η l₁ l₂ (unslot E₀ I (α.subst σ)) (unslot E₀ I (r.subst σ)) (unslot E₀ I (β.subst σ))
+        (unslot E₀ I (f.subst σ)) (unslot E₀ I (h.subst σ)) (unslot E₀ I (a.subst σ)) =
+      Expr.quotLift η l₁ l₂ ((unslot E₀ I α).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I r).subst (fun v => unslot E₀ I (σ v))) ((unslot E₀ I β).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I f).subst (fun v => unslot E₀ I (σ v))) ((unslot E₀ I h).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I a).subst (fun v => unslot E₀ I (σ v)))
+    rw [unslot_subst σ α, unslot_subst σ r, unslot_subst σ β, unslot_subst σ f, unslot_subst σ h, unslot_subst σ a]
+  | .quotInd η l α r β f a => by
+    change Expr.quotInd η l (unslot E₀ I (α.subst σ)) (unslot E₀ I (r.subst σ)) (unslot E₀ I (β.subst σ))
+        (unslot E₀ I (f.subst σ)) (unslot E₀ I (a.subst σ)) =
+      Expr.quotInd η l ((unslot E₀ I α).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I r).subst (fun v => unslot E₀ I (σ v))) ((unslot E₀ I β).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I f).subst (fun v => unslot E₀ I (σ v))) ((unslot E₀ I a).subst (fun v => unslot E₀ I (σ v)))
+    rw [unslot_subst σ α, unslot_subst σ r, unslot_subst σ β, unslot_subst σ f, unslot_subst σ a]
+  | .app f a => by
+    change Expr.app (unslot E₀ I (f.subst σ)) (unslot E₀ I (a.subst σ)) =
+      Expr.app ((unslot E₀ I f).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I a).subst (fun v => unslot E₀ I (σ v)))
+    rw [unslot_subst σ f, unslot_subst σ a]
+  | .lam t b => by
+    change Expr.lam (unslot E₀ I (t.subst σ)) (unslot E₀ I (b.subst σ.lift)) =
+      Expr.lam ((unslot E₀ I t).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I b).subst (Subst.lift (fun v => unslot E₀ I (σ v))))
+    rw [unslot_subst σ t, unslot_subst σ.lift b, unslot_lift_eq E₀ I σ]
+  | .forallE t b => by
+    change Expr.forallE (unslot E₀ I (t.subst σ)) (unslot E₀ I (b.subst σ.lift)) =
+      Expr.forallE ((unslot E₀ I t).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I b).subst (Subst.lift (fun v => unslot E₀ I (σ v))))
+    rw [unslot_subst σ t, unslot_subst σ.lift b, unslot_lift_eq E₀ I σ]
+  | .letE t v b => by
+    change Expr.letE (unslot E₀ I (t.subst σ)) (unslot E₀ I (v.subst σ)) (unslot E₀ I (b.subst σ.lift)) =
+      Expr.letE ((unslot E₀ I t).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I v).subst (fun v => unslot E₀ I (σ v)))
+        ((unslot E₀ I b).subst (Subst.lift (fun v => unslot E₀ I (σ v))))
+    rw [unslot_subst σ t, unslot_subst σ v, unslot_subst σ.lift b, unslot_lift_eq E₀ I σ]
 
 theorem unslot_inst {n : Nat} (e : Expr (ζ₀.snoc (.inductive ι)) ℓ (n + 1)) (a : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     unslot E₀ I (e.inst a) = (unslot E₀ I e).inst (unslot E₀ I a) := by
@@ -176,28 +310,75 @@ theorem unslot_inst {n : Nat} (e : Expr (ζ₀.snoc (.inductive ι)) ℓ (n + 1)
   congr 1
   funext v
   refine Fin.lastCases ?_ (fun w => ?_) v
-  · simp [Subst.extend_last]
-  · simp [Subst.extend_castSucc, Subst.id, unslot]
+  · rw [Subst.extend_last, Subst.extend_last]
+  · rw [Subst.extend_castSucc, Subst.extend_castSucc]; rfl
 
 /-- An older expression has no node at the new head. -/
 theorem unslot_map {n : Nat} (Y : Expr ζ₀ ℓ n) :
-    unslot E₀ I (Y.map (.step .refl : ζ₀ ⟶ ζ₀.snoc (.inductive ι))) = Y.map (.step .refl) := by
-  induction Y with
-  | var v => rfl
-  | sort u => rfl
-  | const η us => rfl
-  | ind η s us ps is ihps ihis => simp [Expr.map, Head.map, unslot, ihps, ihis]
-  | ctor η s c us ps fds recFds ihps ihf ihr => simp [Expr.map, Head.map, unslot, ihps, ihf, ihr]
-  | recr η s us l ps ms mins is maj ihps ihms ihmins ihis ihmaj =>
-    simp [Expr.map, Head.map, unslot, ihps, ihms, ihmins, ihis, ihmaj]
-  | quot η l α r ihα ihr => simp [Expr.map, unslot, ihα, ihr]
-  | quotMk η l α r a ihα ihr iha => simp [Expr.map, unslot, ihα, ihr, iha]
-  | quotLift η l₁ l₂ α r β f h a ihα ihr ihβ ihf ihh iha => simp [Expr.map, unslot, ihα, ihr, ihβ, ihf, ihh, iha]
-  | quotInd η l α r β f a ihα ihr ihβ ihf iha => simp [Expr.map, unslot, ihα, ihr, ihβ, ihf, iha]
-  | app f a ihf iha => simp [Expr.map, unslot, ihf, iha]
-  | lam t b iht ihb => simp [Expr.map, unslot, iht, ihb]
-  | forallE t b iht ihb => simp [Expr.map, unslot, iht, ihb]
-  | letE t v b iht ihv ihb => simp [Expr.map, unslot, iht, ihv, ihb]
+    unslot E₀ I (Y.map (.step .refl : ζ₀ ⟶ ζ₀.snoc (.inductive ι))) = Y.map (.step .refl) :=
+  match Y with
+  | .var _ => rfl
+  | .sort _ => rfl
+  | .const _ _ => rfl
+  | .ind η s us ps is => by
+    change Expr.ind (.there η) s us (fun p => unslot E₀ I ((ps p).map (.step .refl)))
+        (fun i => unslot E₀ I ((is i).map (.step .refl))) =
+      Expr.ind (.there η) s us (fun p => (ps p).map (.step .refl)) (fun i => (is i).map (.step .refl))
+    rw [funext fun p => unslot_map (ps p), funext fun i => unslot_map (is i)]
+  | .ctor η s c us ps fds recFds => by
+    change Expr.ctor (.there η) s c us (fun p => unslot E₀ I ((ps p).map (.step .refl)))
+        (fun f => unslot E₀ I ((fds f).map (.step .refl))) (fun r => unslot E₀ I ((recFds r).map (.step .refl))) =
+      Expr.ctor (.there η) s c us (fun p => (ps p).map (.step .refl))
+        (fun f => (fds f).map (.step .refl)) (fun r => (recFds r).map (.step .refl))
+    rw [funext fun p => unslot_map (ps p), funext fun f => unslot_map (fds f), funext fun r => unslot_map (recFds r)]
+  | .recr η s us l ps ms mins is maj => by
+    change Expr.recr (.there η) s us l (fun p => unslot E₀ I ((ps p).map (.step .refl)))
+        (fun t => unslot E₀ I ((ms t).map (.step .refl))) (fun t c => unslot E₀ I ((mins t c).map (.step .refl)))
+        (fun i => unslot E₀ I ((is i).map (.step .refl))) (unslot E₀ I (maj.map (.step .refl))) =
+      Expr.recr (.there η) s us l (fun p => (ps p).map (.step .refl)) (fun t => (ms t).map (.step .refl))
+        (fun t c => (mins t c).map (.step .refl)) (fun i => (is i).map (.step .refl)) (maj.map (.step .refl))
+    rw [funext fun p => unslot_map (ps p), funext fun t => unslot_map (ms t),
+      funext fun t => funext fun c => unslot_map (mins t c), funext fun i => unslot_map (is i), unslot_map maj]
+  | .quot η l α r => by
+    change Expr.quot (.there η) l (unslot E₀ I (α.map (.step .refl))) (unslot E₀ I (r.map (.step .refl))) =
+      Expr.quot (.there η) l (α.map (.step .refl)) (r.map (.step .refl))
+    rw [unslot_map α, unslot_map r]
+  | .quotMk η l α r a => by
+    change Expr.quotMk (.there η) l (unslot E₀ I (α.map (.step .refl))) (unslot E₀ I (r.map (.step .refl)))
+        (unslot E₀ I (a.map (.step .refl))) =
+      Expr.quotMk (.there η) l (α.map (.step .refl)) (r.map (.step .refl)) (a.map (.step .refl))
+    rw [unslot_map α, unslot_map r, unslot_map a]
+  | .quotLift η l₁ l₂ α r β f h a => by
+    change Expr.quotLift (.there η) l₁ l₂ (unslot E₀ I (α.map (.step .refl))) (unslot E₀ I (r.map (.step .refl)))
+        (unslot E₀ I (β.map (.step .refl))) (unslot E₀ I (f.map (.step .refl)))
+        (unslot E₀ I (h.map (.step .refl))) (unslot E₀ I (a.map (.step .refl))) =
+      Expr.quotLift (.there η) l₁ l₂ (α.map (.step .refl)) (r.map (.step .refl)) (β.map (.step .refl))
+        (f.map (.step .refl)) (h.map (.step .refl)) (a.map (.step .refl))
+    rw [unslot_map α, unslot_map r, unslot_map β, unslot_map f, unslot_map h, unslot_map a]
+  | .quotInd η l α r β f a => by
+    change Expr.quotInd (.there η) l (unslot E₀ I (α.map (.step .refl))) (unslot E₀ I (r.map (.step .refl)))
+        (unslot E₀ I (β.map (.step .refl))) (unslot E₀ I (f.map (.step .refl)))
+        (unslot E₀ I (a.map (.step .refl))) =
+      Expr.quotInd (.there η) l (α.map (.step .refl)) (r.map (.step .refl)) (β.map (.step .refl))
+        (f.map (.step .refl)) (a.map (.step .refl))
+    rw [unslot_map α, unslot_map r, unslot_map β, unslot_map f, unslot_map a]
+  | .app f a => by
+    change Expr.app (unslot E₀ I (f.map (.step .refl))) (unslot E₀ I (a.map (.step .refl))) =
+      Expr.app (f.map (.step .refl)) (a.map (.step .refl))
+    rw [unslot_map f, unslot_map a]
+  | .lam t b => by
+    change Expr.lam (unslot E₀ I (t.map (.step .refl))) (unslot E₀ I (b.map (.step .refl))) =
+      Expr.lam (t.map (.step .refl)) (b.map (.step .refl))
+    rw [unslot_map t, unslot_map b]
+  | .forallE t b => by
+    change Expr.forallE (unslot E₀ I (t.map (.step .refl))) (unslot E₀ I (b.map (.step .refl))) =
+      Expr.forallE (t.map (.step .refl)) (b.map (.step .refl))
+    rw [unslot_map t, unslot_map b]
+  | .letE t v b => by
+    change Expr.letE (unslot E₀ I (t.map (.step .refl))) (unslot E₀ I (v.map (.step .refl)))
+        (unslot E₀ I (b.map (.step .refl))) =
+      Expr.letE (t.map (.step .refl)) (v.map (.step .refl)) (b.map (.step .refl))
+    rw [unslot_map t, unslot_map v, unslot_map b]
 
 /-- An older expression substituted by the extension's terms unfolds to the expression substituted by their
 unfoldings. -/
@@ -205,21 +386,27 @@ theorem unslot_map_subst {m n : Nat} (Y : Expr ζ₀ ℓ m) (σ : Subst (ζ₀.s
     unslot E₀ I ((Y.map (.step .refl)).subst σ) = (Y.map (.step .refl)).subst fun v => unslot E₀ I (σ v) := by
   rw [unslot_subst, unslot_map]
 
-theorem unslot_wkClosed {n : Nat} (e : Expr (ζ₀.snoc (.inductive ι)) ℓ 0) :
-    unslot E₀ I (e.wkClosed (n := n)) = (unslot E₀ I e).wkClosed := by
-  rw [Expr.wkClosed_eq_rename, Expr.wkClosed_eq_rename, unslot_rename]
+private theorem unslot_app {n : Nat} (f a : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
+    unslot E₀ I (.app f a) = .app (unslot E₀ I f) (unslot E₀ I a) := rfl
+
+private theorem unslot_ind_there {ι' : IndSig} {n : Nat} (η₀ : Head ζ₀ (.inductive ι'))
+    (s : Fin ι'.nsorts) (ls : Fin ι'.nlevels → Level ℓ)
+    (ps : Fin ι'.nparams → Expr (ζ₀.snoc (.inductive ι)) ℓ n)
+    (is : Fin (ι'.nindices s) → Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
+    unslot E₀ I (.ind (.there η₀) s ls ps is) =
+      .ind (.there η₀) s ls (fun p => unslot E₀ I (ps p)) (fun i => unslot E₀ I (is i)) := rfl
 
 theorem unslot_apps {n k : Nat} (f : Expr (ζ₀.snoc (.inductive ι)) ℓ n) (args : Fin k → Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     unslot E₀ I (f.apps args) = (unslot E₀ I f).apps fun i => unslot E₀ I (args i) := by
   induction k with
   | zero => simp
-  | succ k ih => rw [Expr.apps_last, Expr.apps_last]; simp only [unslot, ih]
+  | succ k ih => rw [Expr.apps_last, Expr.apps_last, unslot_app, ih]
 
 theorem unslot_motiveResult {n k : Nat} (m : Expr (ζ₀.snoc (.inductive ι)) ℓ n)
     (is : Fin k → Expr (ζ₀.snoc (.inductive ι)) ℓ n) (maj : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     unslot E₀ I (Inductive.motiveResult m is maj) =
       Inductive.motiveResult (unslot E₀ I m) (fun i => unslot E₀ I (is i)) (unslot E₀ I maj) := by
-  simp only [Inductive.motiveResult, unslot, unslot_apps]
+  rw [Inductive.motiveResult, Inductive.motiveResult, unslot_app, unslot_apps]
 
 section OlderBlock
 
@@ -298,21 +485,21 @@ theorem slotSpec_fam_body_subst (ps : Fin ι.nparams → Expr (ζ₀.snoc (.indu
     (is : Fin (ι.nindices s) → Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     Expr.subst (m := (slotSpec E₀ I (.fam s ls)).arity) (Fin.append ps is) (slotSpec E₀ I (.fam s ls)).body =
       .ind .here s ls ps is := by
-  simp only [slotSpec, indHeadSpec, Expr.subst]
+  simp only [slotSpec, indHeadSpec, Expr.subst_ind, Expr.subst_var]
   congr 1 <;> funext i
   · exact Fin.append_left ps is i
   · exact Fin.append_right ps is i
 
 theorem slotSpec_fam_ret_subst (σ : Subst (ζ₀.snoc (.inductive ι)) ℓ (slotSpec E₀ I (.fam s ls)).arity n) :
-    Expr.subst σ (slotSpec E₀ I (.fam s ls)).ret = .sort (((E₀.snoc (.inductive I)).get .here).block.level{ls}) := by
-  simp [slotSpec, indHeadSpec, Expr.subst]
+    Expr.subst σ (slotSpec E₀ I (.fam s ls)).ret = .sort (((E₀.snoc (.inductive I)).get .here).block.level{ls}) :=
+  rfl
 
 theorem slotSpec_ctor_body_subst (c : Fin (ι.nctors s)) (ps : Fin ι.nparams → Expr (ζ₀.snoc (.inductive ι)) ℓ n)
     (fds : Fin (ι.ctors s c).nfields → Expr (ζ₀.snoc (.inductive ι)) ℓ n)
     (recFds : Fin (ι.ctors s c).nrecFields → Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     Expr.subst (m := (slotSpec E₀ I (.ctor s c ls)).arity) (Fin.append ps (Fin.append fds recFds))
         (slotSpec E₀ I (.ctor s c ls)).body = .ctor .here s c ls ps fds recFds := by
-  simp only [slotSpec, canonCtorHeadSpec, ctorHeadSpec, Expr.subst]
+  simp only [slotSpec, canonCtorHeadSpec, ctorHeadSpec, Expr.subst_ctor, Expr.subst_var]
   congr 1
   · funext q
     exact Fin.append_left ps _ q
@@ -329,7 +516,7 @@ theorem slotSpec_recr_body_subst (t : ι.SortIdx) (l : Level ℓ) (ps : Fin ι.n
     (is : Fin (ι.allNindices t) → Expr (ζ₀.snoc (.inductive ι)) ℓ n) (maj : Expr (ζ₀.snoc (.inductive ι)) ℓ n) :
     Expr.subst (m := (slotSpec E₀ I (.recr t ls l)).arity) (Inductive.recrSubst ps ms mins is maj)
         (slotSpec E₀ I (.recr t ls l)).body = .recr .here t ls l ps ms mins is maj := by
-  simp only [slotSpec, recrHeadSpec, Expr.subst]
+  simp only [slotSpec, recrHeadSpec, Expr.subst_recr, Expr.subst_var]
   congr 1
   · funext p; exact Inductive.recrSubst_param ps ms mins is maj p
   · funext u; exact Inductive.recrSubst_motive ps ms mins is maj u
@@ -463,7 +650,7 @@ theorem slots_back (hQ : K.QuotRegular)
     have hbody := DefeqR.appDF htw hcod hew' hvar (DefeqR.inst_congr hcod hvar hQ)
     rw [Expr.inst_wkFrom_last] at hbody
     have hlam := DefeqR.lamDF hu ht' (.snocConv hu ht') hbody (.snocConv hu hbody)
-    exact RT.ofSides (.eta ht ht' htw hew he) (by simpa only [unslot, unslot_wk] using hlam) (RT.selfL he ihe)
+    exact RT.ofSides (.eta ht ht' htw hew he) (by rw [← unslot_wk] at hlam; exact hlam) (RT.selfL he ihe)
   | @indDF n Γ ι' η s ls ps₁ ps₂ is₁ is₂ hps his hr ihps ihis =>
     cases η with
     | here =>
@@ -536,7 +723,7 @@ theorem slots_back (hQ : K.QuotRegular)
         exact h
       have ht₁ := RT.selfL ht iht
       have ht₂ := iht.2
-      simp only [unslot, unslot_targetIndex] at ht₁ ht₂
+      simp only [unslot_ind_there, unslot_targetIndex] at ht₁ ht₂
       exact RT.ofCong (.ctorDF hps hf hrf hft hrt ht hr)
         (.ctorDF (fun p => RT.selfL (hps p) (ihps p)) (fun f => RT.selfL (hf f) (ihf f))
           (fun f => RT.selfL (hrf f) (ihrf f)) hft₁ hrt₁ ht₁ hr)

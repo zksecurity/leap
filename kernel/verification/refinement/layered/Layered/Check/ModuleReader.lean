@@ -382,7 +382,6 @@ def PayloadNameAt (block : parse.artifact.decls.BlockReader) (declarations : Boo
   if declarations then block.decl ref true = Result.ok (.Ok key)
   else parse.artifact.arena.resolve ref block.rows block.imported .Names = Result.ok (.Ok key)
 
-set_option maxHeartbeats 600000 in
 -- The extracted loop uses nested sums for rejected rows and recursive continuations.
 private theorem names_loop_fields (block : parse.artifact.decls.BlockReader)
     (declarations : Bool) (count : Usize) :
@@ -401,7 +400,7 @@ private theorem names_loop_fields (block : parse.artifact.decls.BlockReader)
   intro reader names i output
   generalize measured : count.val - i.val = remaining
   induction remaining using Nat.strong_induction_on generalizing reader names i output with
-  | h remaining ih =>
+  | ind remaining ih =>
     intro call
     rw [parse.artifact.decls.BlockReader.names_loop] at call
     split at call

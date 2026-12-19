@@ -1,4 +1,24 @@
-import Layered.Nbe.Physical.BatchDCheck
+import Layered.Nbe.Physical.Apply
+import Layered.Nbe.Physical.ApplySpine
+import Layered.Nbe.Physical.CheckedType
+import Layered.Nbe.Physical.DeltaArith
+import Layered.Nbe.Physical.Domains
+import Layered.Nbe.Physical.EvalApp
+import Layered.Nbe.Physical.EvalCore
+import Layered.Nbe.Physical.EvalLeaf
+import Layered.Nbe.Physical.EvalMemo
+import Layered.Nbe.Physical.IotaHelpers
+import Layered.Nbe.Physical.IotaQuot
+import Layered.Nbe.Physical.Infer
+import Layered.Nbe.Physical.Locals
+import Layered.Nbe.Physical.Project
+import Layered.Nbe.Physical.ProjectionType
+import Layered.Nbe.Physical.SortProp
+import Layered.Nbe.Physical.SpineType
+import Layered.Nbe.Physical.Step
+import Layered.Nbe.Physical.StringsNats
+import Layered.Nbe.Physical.ValueType
+import Layered.Nbe.Physical.Whnf
 import Layered.Nbe.Physical.Congruence
 import Layered.Nbe.Physical.Signatures
 import Layered.Nbe.Physical.BindersEtaUnit
@@ -42,8 +62,8 @@ theorem core_body_step (W : World)
   eval_lam_args_loop := eval_lam_args_loop_step hc
   eval_lam_args := eval_lam_args_step hc
   eval_app := eval_app_step hc
-  eval_app_loop0 := eval_app_loop0_step hc
   eval_app_loop1 := eval_app_loop1_step hc
+  eval_app_loop0 := eval_app_loop0_step hc
   eval_app_loop2 := eval_app_loop2_step hc
   eval_app_loop3 := eval_app_loop3_step hc
   eval_app_loop4 := eval_app_loop4_step hc
@@ -234,11 +254,5 @@ theorem engine_local_sound (W : World) :
     LocalSpec W nbe.Engine.local :=
   Proof.Core.local.eq_functions ▸ (core_fixpoint_contract W).local_
 
-#print axioms core_fixpoint_contract
-#print axioms engine_eval_sound
-#print axioms engine_whnf_sound
-#print axioms engine_infer_sound
-#print axioms engine_conv_sound
-#print axioms engine_conv_types_sound
 
 end Layered.Nbe.Physical

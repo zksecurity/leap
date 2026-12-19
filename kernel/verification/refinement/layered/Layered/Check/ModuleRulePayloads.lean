@@ -44,7 +44,6 @@ local macro "open_rule_bind " h:ident : tactic => `(tactic|
    try simp only [lift, bind_ok, Aeneas.Std.bind_assoc] at $h:ident
    try dsimp! only at $h:ident))
 
-set_option maxHeartbeats 600000 in
 -- The extracted rule reader represents early errors with nested sums.
 private theorem read_rule_loop (block : BlockReader) :
     ∀ number input reader group index unsafeFlag partialFlag params tyRef tag ty np ni nm nn k

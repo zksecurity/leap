@@ -125,6 +125,5 @@ theorem cache_insert_has {c c' : verified_cache.Cache} {a b d v a' b' d' v' : U3
   · rw [KernelModel.FiniteMap.lookup_put_other _ _ _ _ hkk] at hl
     exact .inr ⟨k', hk', hl⟩
 
-#print axioms cache_insert_has
 
 end Layered.Terms

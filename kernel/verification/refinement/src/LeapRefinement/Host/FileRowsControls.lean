@@ -27,7 +27,7 @@ def linked : FileState :=
 -- Two names of one file: success, nothing changed.
 example : FileEffect .fsRename (pa, pb) (core.result.Result.Ok ()) linked linked := by
   unfold FileEffect
-  exact ⟨0, by simp [linked, pa], by rw [if_pos (by simp [linked, pb])]⟩
+  exact ⟨0, by simp [linked, pa], by rw [ite_eq_left (by simp [linked, pb])]⟩
 
 /-- `linked` with the source name dropped. -/
 def dropped : FileState := { linked with paths := fun q => if q.length = 1 then none else linked.paths q }
@@ -38,7 +38,7 @@ example : ¬ FileEffect .fsRename (pa, pb) (core.result.Result.Ok ()) linked dro
   rintro ⟨i, hi, he⟩
   simp [linked, pa] at hi
   subst hi
-  rw [if_pos (by simp [linked, pb])] at he
+  rw [ite_eq_left (by simp [linked, pb])] at he
   have := congrArg (fun fs => fs.paths pa.bytes) he
   simp [dropped, linked, pa] at this
 
@@ -55,7 +55,7 @@ def replaced : FileState :=
 -- An ordinary replacement across two files.
 example : FileEffect .fsRename (pa, pb) (core.result.Result.Ok ()) apart replaced := by
   unfold FileEffect
-  exact ⟨0, by simp [apart, pa], by rw [if_neg (by simp [apart, pb])]; rfl⟩
+  exact ⟨0, by simp [apart, pa], by rw [ite_eq_right (by simp [apart, pb])]; rfl⟩
 
 -- The handle open on the replaced file stays open.
 example : replaced.handles 0 = some ⟨1, 0, false⟩ := rfl
@@ -90,7 +90,7 @@ example : FileState.write past past 0 [] := ⟨_, _, rfl, rfl, by simp⟩
 -- No bytes written past the end pads no zeros.
 example : ¬ FileState.write past { past with inodes := fun i => if i = 0 then some [0#u8, 0#u8, 0#u8] else none } 0 [] := by
   rintro ⟨fh, content, hh, hc, e⟩
-  rw [if_pos rfl] at e
+  rw [ite_eq_left rfl] at e
   have := congrArg (fun fs => fs.inodes 0) e
   simp [past] at this
 

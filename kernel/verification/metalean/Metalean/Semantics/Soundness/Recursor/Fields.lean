@@ -404,7 +404,7 @@ private theorem auxCtorSource_get_field_subst (h : IndData Γ η ls ps)
       rw [Expr.wkN_eq_subst, Expr.wkN_eq_subst, Expr.subst_subst, Expr.subst_subst,
         Inductive.auxParams_subst, hwk_aux]
       congr 1; funext p
-      simp only [Subst.comp, Expr.subst, Ren.wkN]
+      simp only [Subst.comp, Expr.subst_var, Ren.wkN]
       have hidx : (⟨p.val, by omega⟩ :
           Fin (ι.nparams + (aux.containerSig.ctors aux.sort c').nfields +
             (aux.containerSig.ctors aux.sort c').nrecFields)) =
@@ -420,7 +420,7 @@ private theorem auxCtorSource_get_field_subst (h : IndData Γ η ls ps)
         fun g => (Expr.var (Fin.natAdd Γ.as.len g)).wkN
           (aux.containerSig.ctors aux.sort c').nrecFields := by
       funext g
-      simp only [Expr.wkN_eq_subst, Expr.subst, Ren.wkN]
+      simp only [Expr.wkN_eq_subst, Expr.subst_var, Ren.wkN]
       have hidx : (⟨ι.nparams + g.val, by omega⟩ :
           Fin (ι.nparams + (aux.containerSig.ctors aux.sort c').nfields +
             (aux.containerSig.ctors aux.sort c').nrecFields)) =
@@ -660,7 +660,7 @@ theorem RawSoundR.allFieldIndexProperties
     have pi := hsoundF.recursiveIndexProperties hI₀ hη s₀ c h f i
     have hp := hg.typed pi.toRawTyped
     simp only [Env.allIndexType_subst, RawCtx.Hom.liftTele, Expr.wkN_subst,
-      Expr.subst, CtxCat.ctorFieldsHom, Fin.append_left] at hp
+      Expr.subst_var, CtxCat.ctorFieldsHom, Fin.append_left] at hp
     exact hp
   | inr a =>
     subst hη
@@ -787,7 +787,7 @@ theorem RawSoundR.allFieldIndexProperties
         Subst.liftN_castAdd]
       simp
     simp only [Env.allIndexType_subst, RawCtx.Hom.liftTele, CtxCat.auxCtorFieldsHom,
-      Expr.subst, hpsEq] at hp
+      Expr.subst_var, hpsEq] at hp
     exact hp
 
 include hsoundF hI₀ hη in

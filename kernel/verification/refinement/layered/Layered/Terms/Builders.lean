@@ -170,18 +170,6 @@ theorem universe_args_toList {us : Slice U32} {ua : expr_ast.universe_args.Unive
     rw [← hcv]
     rfl
 
-theorem constant_raw {t t' : term.Terms} {n i : U32} {us : Slice U32} (hwf : TermStoreWF t.scope)
-    (h : term.Terms.constant t n us = ok (i, t')) :
-    TermStoreWF t'.scope ∧ TermArenasExtend t.scope t'.scope ∧ t'.u = t.u ∧
-      RawTermDenotes (termCell t'.scope) i (.const n us.val) := by
-  unfold term.Terms.constant at h
-  obtain ⟨ua, hua, h⟩ := bind_eq_ok h
-  have := node_raw (n := .Const n ua) (r := .const n (UniverseArgs.toList ua)) hwf rfl h
-  rw [universe_args_toList hua] at this
-  exact this
 
-#print axioms node_raw
-#print axioms apps_raw
-#print axioms constant_raw
 
 end Layered.Terms

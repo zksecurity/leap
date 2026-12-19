@@ -5,7 +5,7 @@ public import Model.Inductive.RecRules
 public import Model.Inductive.ReplaceAgree
 
 /-!
-# The zero graph and the assembly of nested support (milestone 1c §5, `zero-graph.md`)
+# The zero graph and the assembly of nested support
 
 Facts about the registry and its groups (`group_of_entry`), the sibling map of a group
 (`sibEntry`), the rank of a group (`groupRank`), and the head the zero check treats as matched
@@ -18,6 +18,7 @@ namespace Model
 
 open Metalean CategoryTheory Leap.EndStatement
 open Leap.SessionTheory (SessionHead DExpr ContainerAt)
+open Leap.SessionTheory (ctxEquiv_refl)
 
 variable (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
 
@@ -695,20 +696,20 @@ theorem installed_template {ι : IndSig} {η : Head P.ζ (.inductive ι)} (i : I
   obtain ⟨-, -, hcs', -⟩ := hrfk'
   subst hcs'
   have hIS := List.forall₂_iff_get.mp hseedsF
-  have hIS' := forall₂_getElem hseedsF s (by omega) hs₂
+  have hIS' := List.Forall₂.getElem hseedsF s (by omega) hs₂
   apply List.ext_getElem (by rw [← hF.length_eq, ← hIS'.length_eq, hcs, List.length_map])
   intro k hk₁ hk₂
   have hkc : k < (i.b.types[s]'(by omega)).ctors.length := by rw [hIS'.length_eq]; exact hk₂
   obtain ⟨rc, hrc, hrcn, _, _, _, nf, _, hseed⟩ :=
-    forall₂_getElem hF k (by rw [hF.length_eq]; exact hk₁) hk₁
-  have hseedI := forall₂_getElem hIS' k hkc hk₂
+    List.Forall₂.getElem hF k (by rw [hF.length_eq]; exact hk₁) hk₁
+  have hseedI := List.Forall₂.getElem hIS' k hkc hk₂
   obtain ⟨⟨t, c⟩, hmem, hcsig, hck⟩ : ∃ ic ∈ i.b.types.flatMap (fun t => t.ctors.map (t, ·)),
       SigEq ic.2.sig rc ∧ ic.2 = (i.b.types[s]'(by omega)).ctors[k]'hkc := by
     have hcmem : ((i.b.types[s]'(by omega)), (i.b.types[s]'(by omega)).ctors[k]'hkc) ∈
         i.b.types.flatMap (fun t => t.ctors.map (t, ·)) := by
       simp only [List.mem_flatMap, List.mem_map]
       exact ⟨_, List.getElem_mem _, _, List.getElem_mem _, rfl⟩
-    obtain ⟨rc', hrc', hsig', _⟩ := forall₂_mem_left hctorRs hcmem
+    obtain ⟨rc', hrc', hsig', _⟩ := List.Forall₂.mem_left hctorRs hcmem
     have hrc'P : rc' ∈ P.rows := hsub rc' (List.mem_append_right _
       (List.mem_of_mem_drop (List.mem_of_mem_take hrc')))
     have hrcn' : rc.name = ((i.b.types[s]'(by omega)).ctors[k]'hkc).sig.name := by
@@ -1128,6 +1129,135 @@ theorem heq_head_map_prefix {ζ₁ ζ₂ : Sigs} {σ σ' : Sig} (p q : Sigs.Pref
     (η' : Head ζ₂ σ') (h : HEq η' (η.map p)) : HEq (η.map q) η' := by
   rw [Leap.SessionTheory.sigsPrefix_eq q p]; exact h.symm
 
+private theorem famAux_state_core_param
+    {P₀ : Pred} {b' : BlockDecl} {syn' : BlockSyn b'} {bev' : BlockEv P₀ b' syn'}
+    (ext : (P₀.E.snoc (.inductive (blockOf P₀ b' syn' bev'))).as ⟶ P.E.as)
+    {rs' : List Row} (lay' : BlockLayoutPos P₀.rows b' syn' rs')
+    (roles' : Roles.Extends (blockRoles P₀ b' syn' bev') P.ρ ext)
+    {us : Fin (blockSig P₀ b' syn' bev').nlevels → Level syn.universes.length}
+    {d : Fin (blockSig P₀ b' syn' bev').nparams → Expr (famAxSigs P.ζ syn.universes.length b.types.length)
+      syn.universes.length bev.fe.np}
+    {rawA : List RawUniv} (hrawLen : rawA.length = (blockSig P₀ b' syn' bev').nlevels)
+    (hus : ∀ k : Fin (blockSig P₀ b' syn' bev').nlevels,
+      ULevel.Denotes syn.universes (ULevel.ofRaw (rawA[k.val]'(by omega))) (us k))
+    {dsA : List (DExpr SessionHead)} (hdsLen : dsA.length = (blockSig P₀ b' syn' bev').nparams)
+    (hdsRd : ∀ q : Fin (blockSig P₀ b' syn' bev').nparams,
+      Reads bev.fe.pubEnv .all (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh)
+        syn.universes bev.universes_nodup (LocalContext.ofCtx (bev.fe.paramsUp b.types.length))
+        (fun _ => none) (dexprToTerm bev.priv (dsA[q.val]'(by omega))) (d q))
+    (hdTy : ∀ q : Fin (blockSig P₀ b' syn' bev').nparams,
+      ∃ Tq, bev.fe.pubEnv[bev.fe.paramsUp b.types.length] ⊢ d q : Tq)
+    (hdwf : bev.fe.pubEnv[bev.fe.paramsUp b.types.length] ⊢ d ⊣
+      ((bev.fe.pubEnv.get ((Head.here.map ext.sigs).map (famAxPrefix P.ζ syn.universes.length b.types.length))).block.params){us})
+    (a₁ : Fin syn'.registry.length) (e : Fin syn.registry.length)
+    (hpar : ∃ ps', (syn'.registry[a₁.val]).key.abstractedParams.mapM
+        (fun q => (DExpr.copyLevels syn'.universes rawA q).map (DExpr.instTerms dsA 0)) = some ps' ∧
+      (syn.registry[e]).key.abstractedParams = ps')
+    (q : Fin (bev.entry e).J.nparams) (h₁ : q.val < (bev'.entry a₁).J.nparams) :
+    DefeqNoRec P.E (blockOf P b syn bev) ((blockOf P b syn bev).params.map (.step .refl))
+      (((((auxParams P₀ b' syn' bev' a₁ ⟨q.val, h₁⟩).mapHead
+        (((Sigs.Prefix.step .refl).trans ext.sigs).toHeadRen.liftSelf
+          (.inductive (blockSig P₀ b' syn' bev')))).instSelf (Head.here.map ext.sigs)).map
+        (.step .refl)){us}.subst (fun q => primMap P b syn bev (d q)))
+      (primMap P b syn bev ((bev.entry e).d q))
+      ((((P.E.snoc (.inductive (blockOf P b syn bev))).get (.there (bev.entry e).η)).block.paramType
+        (bev.entry e).us (fun q => primMap P b syn bev ((bev.entry e).d q)) q)) := by
+  let I' := blockOf P₀ b' syn' bev'
+  let p := b.types.length
+  let prePub := famAxPrefix P.ζ syn.universes.length p
+  let prePubEnv := axEnvPrefix P.E (fun s : Fin p => bev.fe.A (Fin.castAdd syn.registry.length s)) p
+    (Nat.le_refl _)
+  have hprePubSigs : prePubEnv.sigs = prePub :=
+    axEnvPrefix_sigs P.E (fun s : Fin p => bev.fe.A (Fin.castAdd syn.registry.length s)) p (Nat.le_refl _)
+  have hpubExt : Roles.Extends P.ρ (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh) prePubEnv :=
+    axRoles_extends P.ρ (fun s : Fin p => bev.fe.A (Fin.castAdd syn.registry.length s))
+      (primNamesFn b) (primNamesFn_inj bev.primNames_nodup)
+      (fun s => coord_none_of_not_mem_rows P (bev.names_fresh _ (primNamesFn_mem_blockRowNames b syn s)))
+      p (Nat.le_refl _)
+  have hEnvPub : EnvWF bev.fe.pubEnv := bev.fe.pubEnv_envWF P.wf
+  have hPwfPub := pubEnv_paramsUp_ok P b syn bev
+  have hblk : (P.E.get (Head.here.map ext.sigs)).block = (I'.map (.step .refl)).map ext.sigs := by
+    rw [Leap.SessionTheory.block_map ext Head.here]; rfl
+  obtain ⟨_, _, hargs', hrd'⟩ := bev'.reads.2.2.2.2.2.1 a₁
+  obtain ⟨_, _, _, hrdE⟩ := bev.reads.2.2.2.2.2.1 e
+  let q' : Fin (bev'.entry a₁).J.nparams := ⟨q.val, h₁⟩
+  obtain ⟨ps', hmapP, hps'⟩ := hpar
+  have hqT : q.val < (syn'.registry[a₁.val]).key.abstractedParams.length := by
+    have := hargs'; simp only [List.length_map] at this; exact this ▸ h₁
+  obtain ⟨hqP, hcpP⟩ := mapM_some_getElem hmapP q.val hqT
+  obtain ⟨copied, hcopy, hinst⟩ := Option.map_eq_some_iff.mp hcpP
+  have r0 : Reads bev'.fe.pubEnv .all (pubAxRoles P₀ bev'.fe bev'.primNames_nodup bev'.names_fresh)
+      syn'.universes bev'.universes_nodup (LocalContext.ofCtx (bev'.fe.paramsUp b'.types.length))
+      (fun _ => none) (dexprToTerm bev'.priv ((syn'.registry[a₁.val]).key.abstractedParams[q.val]'hqT))
+      ((bev'.entry a₁).d q') := by
+    simpa [dexprToTerm, List.getElem_map] using (hrd' q').1
+  have hav := avoidsPriv_of_reads (pubAxRoles_coord_priv_none_nat P₀ b' syn' bev') r0
+  rw [dexprToTerm_priv_congr (p' := bev.priv) _ hav] at r0
+  have r1 := reads_primMap P₀ b' syn' bev' lay' r0
+  have hΓ' : axMapCtx (.step .refl) (primTerm P₀ b' syn' bev') (bev'.fe.paramsUp b'.types.length) =
+      I'.params.map (.step .refl) := by
+    simpa [Leap.SessionTheory.FormerEv.paramsUp, I', blockOf] using
+      axMapCtx_of_prefix (.step (sig := .inductive (blockSig P₀ b' syn' bev')) .refl)
+        (primTerm P₀ b' syn' bev') bev'.fe.params
+  rw [localTeleAxMap_ofCtx, hΓ'] at r1
+  have r2 := Reads.map roles' r1
+  rw [localTeleMap_ofCtx] at r2
+  have r3 := reads_copyLevels bev'.universes_nodup bev.universes_nodup bev.priv hrawLen hus hcopy r2
+  rw [localTeleInstL_ofCtx] at r3
+  have r4 := Reads.map hpubExt r3
+  rw [localTeleMap_ofCtx, hprePubSigs] at r4
+  have hty2 := (((auxSort_params_typed P₀ b' syn' bev' a₁ q').toDefeq.map ext).instLevel us).map prePubEnv
+  rw [hprePubSigs] at hty2
+  have hblkPub : (bev.fe.pubEnv.get ((Head.here.map ext.sigs).map prePub)).block =
+      ((I'.map (.step .refl)).map ext.sigs).map prePub := by
+    rw [← hprePubSigs, Leap.SessionTheory.block_map prePubEnv, hblk]
+  have hdwf' : bev.fe.pubEnv[bev.fe.paramsUp p] ⊢ d ⊣
+      ((((I'.params.map (.step .refl)).map ext.sigs){us}).map prePub) := by
+    rw [Ctx.map_instL]
+    rw [hblkPub] at hdwf
+    exact hdwf
+  have hΓ₁ : bev.fe.pubEnv[(((I'.params.map (.step .refl)).map ext.sigs){us}).map prePub] ⊢ ok := by
+    have hparWF : P.E[(P.E.get (Head.here.map ext.sigs)).block.params] ⊢ ok := by
+      simpa using (P.wf.inductiveWF (Head.here.map ext.sigs)).params.appendCtxWF .nil
+    rw [hblk] at hparWF
+    have h1 := (hparWF.instLevel us).map prePubEnv
+    rw [hprePubSigs] at h1
+    exact h1
+  have hsub : LocalTeleSubst bev.fe.pubEnv
+      (LocalContext.ofCtx ((((I'.params.map (.step .refl)).map ext.sigs){us}).map prePub))
+      (LocalContext.ofCtx (bev.fe.paramsUp p)) (Subst.liftN d 0) d := by
+    refine ⟨?_, ?_⟩
+    · rw [localTele_ofCtx_toCtx, localTele_ofCtx_toCtx]; exact hdwf'
+    · intro v; rw [localTele_ofCtx_letSubst, localTele_ofCtx_letSubst, Expr.subst_id]; rfl
+  have hbase : LocalTeleSubst bev.fe.pubEnv (LocalContext.ofCtx (bev.fe.paramsUp p))
+      (LocalContext.ofCtx (bev.fe.paramsUp p)) (fun v => .var (Fin.castAdd 0 v)) Subst.id := by
+    refine ⟨?_, ?_⟩
+    · rw [localTele_ofCtx_toCtx]; exact SubstWF.id hPwfPub
+    · intro v; rw [localTele_ofCtx_letSubst, Expr.subst_id]; rfl
+  have r5 := reads_instTerms hEnvPub bev.priv hPwfPub hdsLen hdsRd hdTy (depth := 0)
+    (by rw [localTele_ofCtx_toCtx]; exact hΓ₁) hsub hbase r4
+    (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty2)
+  have rE := (hrdE q).1
+  simp only [List.getElem_map] at rE
+  simp only [hps'] at rE
+  rw [← hinst] at rE
+  have hdef := reads_unique_defeq_ctx hEnvPub hPwfPub (ctxEquiv_refl hPwfPub) rE r5
+    (entryEv_d_typed P b syn bev e q)
+  have hlift := entry_defeq_lift P b syn bev e q hdef
+  have hX : primMap P b syn bev
+      ((((((primMap P₀ b' syn' bev' ((bev'.entry a₁).d q')).map ext.sigs){us}).map prePub).subst
+        (Subst.liftN d 0))) =
+      ((((auxParams P₀ b' syn' bev' a₁ q').mapHead
+        (((Sigs.Prefix.step .refl).trans ext.sigs).toHeadRen.liftSelf
+          (.inductive (blockSig P₀ b' syn' bev')))).instSelf (Head.here.map ext.sigs)).map
+        (.step .refl)){us}.subst (fun q => primMap P b syn bev (d q)) := by
+    rw [Expr.instSelf_prefix_liftSelf]
+    unfold primMap
+    rw [← axMap_subst, axMap_of_prefix, Expr.map_instL]
+    rfl
+  rw [hX] at hlift
+  exact .symm hlift
+
 /-- The state of an entry whose key is the installing step's auxiliary key, with levels copied and
 parameters instantiated, is the container family's state at that auxiliary sort. -/
 theorem famAux_state_core {J : IndSig} {η : Head P.ζ (.inductive J)} (i : InstalledBlock P η)
@@ -1140,7 +1270,7 @@ theorem famAux_state_core {J : IndSig} {η : Head P.ζ (.inductive J)} (i : Inst
     (dsA : List (DExpr SessionHead)) (hdsLen : dsA.length = J.nparams)
     (hdsRd : ∀ q : Fin J.nparams,
       Reads bev.fe.pubEnv .all (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh)
-        syn.universes bev.universes_nodup (LocalTele.ofCtx (bev.fe.paramsUp b.types.length))
+        syn.universes bev.universes_nodup (LocalContext.ofCtx (bev.fe.paramsUp b.types.length))
         (fun _ => none) (dexprToTerm bev.priv (dsA[q.val]'(by omega))) (d q))
     (hdTy : ∀ q : Fin J.nparams, ∃ Tq, bev.fe.pubEnv[bev.fe.paramsUp b.types.length] ⊢ d q : Tq)
     (hdwf : bev.fe.pubEnv[bev.fe.paramsUp b.types.length] ⊢ d ⊣
@@ -1160,26 +1290,13 @@ theorem famAux_state_core {J : IndSig} {η : Head P.ζ (.inductive J)} (i : Inst
   rcases i with ⟨P₀, b', syn', rs', bev', ext, rfl, lay', rows_sub', rfl, roles'⟩
   dsimp only at hocc hlev hpar
   let I' := blockOf P₀ b' syn' bev'
-  let p := b.types.length
-  let prePub := famAxPrefix P.ζ syn.universes.length p
-  let prePubEnv := axEnvPrefix P.E (fun s : Fin p => bev.fe.A (Fin.castAdd syn.registry.length s)) p
-    (Nat.le_refl _)
-  have hprePubSigs : prePubEnv.sigs = prePub :=
-    axEnvPrefix_sigs P.E (fun s : Fin p => bev.fe.A (Fin.castAdd syn.registry.length s)) p (Nat.le_refl _)
-  have hpubExt : Roles.Extends P.ρ (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh) prePubEnv :=
-    axRoles_extends P.ρ (fun s : Fin p => bev.fe.A (Fin.castAdd syn.registry.length s))
-      (primNamesFn b) (primNamesFn_inj bev.primNames_nodup)
-      (fun s => coord_none_of_not_mem_rows P (bev.names_fresh _ (primNamesFn_mem_blockRowNames b syn s)))
-      p (Nat.le_refl _)
-  have hEnvPub : EnvWF bev.fe.pubEnv := bev.fe.pubEnv_envWF P.wf
-  have hPwfPub := pubEnv_paramsUp_ok P b syn bev
   have hblk : (P.E.get (Head.here.map ext.sigs)).block = (I'.map (.step .refl)).map ext.sigs := by
     rw [Leap.SessionTheory.block_map ext Head.here]; rfl
   simp only [NestedState.fam]
   rw [hblk, Inductive.map_comp]
   apply StateEqNoRec.symm P.wf
-  obtain ⟨hco', hlv', hargs', hrd'⟩ := bev'.reads.2.2.2.2.2.1 a₁
-  obtain ⟨hcoE, hlvE, hargsE, hrdE⟩ := bev.reads.2.2.2.2.2.1 e
+  obtain ⟨hco', hlv', _, _⟩ := bev'.reads.2.2.2.2.2.1 a₁
+  obtain ⟨hcoE, hlvE, _, _⟩ := bev.reads.2.2.2.2.2.1 e
   have hc1 := ((blockRoles_extends P₀ b' syn' bev').trans roles').coord_mono _ _ hco'
   rw [hocc] at hcoE
   have hc2 := Option.some.inj (hcoE.symm.trans hc1)
@@ -1204,85 +1321,8 @@ theorem famAux_state_core {J : IndSig} {η : Head P.ζ (.inductive J)} (i : Inst
     rw [← hu'] at dE
     exact ULevel.Denotes.det bev.universes_nodup dC dE
   · intro q h₁
-    let q' : Fin (bev'.entry a₁).J.nparams := ⟨q.val, h₁⟩
-    obtain ⟨ps', hmapP, hps'⟩ := hpar
-    have hqT : q.val < (syn'.registry[a₁.val]).key.abstractedParams.length := by
-      have := hargs'; simp only [List.length_map] at this; exact this ▸ h₁
-    obtain ⟨hqP, hcpP⟩ := mapM_some_getElem hmapP q.val hqT
-    obtain ⟨copied, hcopy, hinst⟩ := Option.map_eq_some_iff.mp hcpP
-    -- the installing step's reading, moved into the block's public environment
-    have r0 : Reads bev'.fe.pubEnv .all (pubAxRoles P₀ bev'.fe bev'.primNames_nodup bev'.names_fresh)
-        syn'.universes bev'.universes_nodup (LocalTele.ofCtx (bev'.fe.paramsUp b'.types.length))
-        (fun _ => none) (dexprToTerm bev'.priv ((syn'.registry[a₁.val]).key.abstractedParams[q.val]'hqT))
-        ((bev'.entry a₁).d q') := by
-      simpa [dexprToTerm, List.getElem_map] using (hrd' q').1
-    have hav := avoidsPriv_of_reads (pubAxRoles_coord_priv_none_nat P₀ b' syn' bev') r0
-    rw [dexprToTerm_priv_congr (p' := bev.priv) _ hav] at r0
-    have r1 := reads_primMap P₀ b' syn' bev' lay' r0
-    have hΓ' : axMapCtx (.step .refl) (primTerm P₀ b' syn' bev') (bev'.fe.paramsUp b'.types.length) =
-        I'.params.map (.step .refl) := by
-      simpa [Leap.SessionTheory.FormerEv.paramsUp, I', blockOf] using
-        axMapCtx_of_prefix (.step (sig := .inductive (blockSig P₀ b' syn' bev')) .refl)
-          (primTerm P₀ b' syn' bev') bev'.fe.params
-    rw [localTeleAxMap_ofCtx, hΓ'] at r1
-    have r2 := Reads.map roles' r1
-    rw [localTeleMap_ofCtx] at r2
-    have r3 := reads_copyLevels bev'.universes_nodup bev.universes_nodup bev.priv hrawLen hus hcopy r2
-    rw [localTeleInstL_ofCtx] at r3
-    have r4 := Reads.map hpubExt r3
-    rw [localTeleMap_ofCtx, hprePubSigs] at r4
-    have hty2 := (((auxSort_params_typed P₀ b' syn' bev' a₁ q').toDefeq.map ext).instLevel us).map prePubEnv
-    rw [hprePubSigs] at hty2
-    have hblkPub : (bev.fe.pubEnv.get ((Head.here.map ext.sigs).map prePub)).block =
-        ((I'.map (.step .refl)).map ext.sigs).map prePub := by
-      rw [← hprePubSigs, Leap.SessionTheory.block_map prePubEnv, hblk]
-    have hdwf' : bev.fe.pubEnv[bev.fe.paramsUp p] ⊢ d ⊣
-        ((((I'.params.map (.step .refl)).map ext.sigs){us}).map prePub) := by
-      rw [Ctx.map_instL]
-      rw [hblkPub] at hdwf
-      exact hdwf
-    have hΓ₁ : bev.fe.pubEnv[(((I'.params.map (.step .refl)).map ext.sigs){us}).map prePub] ⊢ ok := by
-      have hparWF : P.E[(P.E.get (Head.here.map ext.sigs)).block.params] ⊢ ok := by
-        simpa using (P.wf.inductiveWF (Head.here.map ext.sigs)).params.appendCtxWF .nil
-      rw [hblk] at hparWF
-      have h1 := (hparWF.instLevel us).map prePubEnv
-      rw [hprePubSigs] at h1
-      exact h1
-    have hsub : LocalTeleSubst bev.fe.pubEnv
-        (LocalTele.ofCtx ((((I'.params.map (.step .refl)).map ext.sigs){us}).map prePub))
-        (LocalTele.ofCtx (bev.fe.paramsUp p)) (Subst.liftN d 0) d := by
-      refine ⟨?_, ?_⟩
-      · rw [localTele_ofCtx_toCtx, localTele_ofCtx_toCtx]; exact hdwf'
-      · intro v; rw [localTele_ofCtx_letSubst, localTele_ofCtx_letSubst, Expr.subst_id]; rfl
-    have hbase : LocalTeleSubst bev.fe.pubEnv (LocalTele.ofCtx (bev.fe.paramsUp p))
-        (LocalTele.ofCtx (bev.fe.paramsUp p)) (fun v => .var (Fin.castAdd 0 v)) Subst.id := by
-      refine ⟨?_, ?_⟩
-      · rw [localTele_ofCtx_toCtx]; exact SubstWF.id hPwfPub
-      · intro v; rw [localTele_ofCtx_letSubst, Expr.subst_id]; rfl
-    have r5 := reads_instTerms hEnvPub bev.priv hPwfPub hdsLen hdsRd hdTy (depth := 0)
-      (by rw [localTele_ofCtx_toCtx]; exact hΓ₁) hsub hbase r4
-      (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty2)
-    -- the entry's own reading of the same tree
-    have rE := (hrdE q).1
-    simp only [List.getElem_map] at rE
-    simp only [hps'] at rE
-    rw [← hinst] at rE
-    have hdef := reads_unique_defeq_ctx hEnvPub hPwfPub (ctxEquiv_refl hPwfPub) rE r5
-      (entryEv_d_typed P b syn bev e q)
-    have hlift := entry_defeq_lift P b syn bev e q hdef
-    have hX : primMap P b syn bev
-        ((((((primMap P₀ b' syn' bev' ((bev'.entry a₁).d q')).map ext.sigs){us}).map prePub).subst
-          (Subst.liftN d 0))) =
-        ((((auxParams P₀ b' syn' bev' a₁ q').mapHead
-          (((Sigs.Prefix.step .refl).trans ext.sigs).toHeadRen.liftSelf
-            (.inductive (blockSig P₀ b' syn' bev')))).instSelf (Head.here.map ext.sigs)).map
-          (.step .refl)){us}.subst (fun q => primMap P b syn bev (d q)) := by
-      rw [Expr.instSelf_prefix_liftSelf]
-      unfold primMap
-      rw [← axMap_subst, axMap_of_prefix, Expr.map_instL]
-      rfl
-    rw [hX] at hlift
-    exact .symm hlift
+    exact famAux_state_core_param P b syn bev ext lay' roles' hrawLen hus hdsLen hdsRd hdTy hdwf
+      a₁ e hpar q h₁
 
 /-- The state of an auxiliary sort of `a`'s container is that of its family image. -/
 theorem famAux_state (gp : GroupPartition P.rows syn.registry) (pos : Fin gp.ngroups → Nat)

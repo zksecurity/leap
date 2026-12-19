@@ -1,12 +1,14 @@
 module
 
 public import LeapRefinement.EndStatement.Realizes
+public import LeapRefinement.Statement.BuildPremises
 
 /-!
-# End Statement §§4–7: `WorldFamily`, `Coherent`, `QueryPost`, `PhysicalAt`, `ExactAt`, `KernelSound`, Premises, and `KernelConsistentStmt`
+# End Statement: `WorldFamily`, `Coherent`, `QueryPost`, `PhysicalAt`, `ExactAt`, Premises, and `KernelConsistentStmt`
 
-Lean 4.36.0-rc2 transcription of `ideas/kernel-end-statement.md` §§4–7 for the M1–M3 alphabets
-(`Allowed 1`, `Allowed 2`, `Allowed 3`). M4 constructs enter when M4 roots are extracted.
+World families, coherence, query postconditions, physical and semantic accounting, premises,
+and consistency for the M1–M3 alphabets (`Allowed 1`, `Allowed 2`, `Allowed 3`). M4 constructs
+are outside this M1–M3 statement.
 -/
 
 @[expose] public section
@@ -15,9 +17,9 @@ namespace Leap.EndStatement
 
 open Aeneas Aeneas.Std Metalean Metalean.Checker.Value CategoryTheory
 
-/-! ### §4.1 Support cuts, `CutPred`, `Selection`, `requiredCompletedCuts`, `WorldFamily`, `Coherent` -/
+/-! ### Support cuts, `CutPred`, `Selection`, `requiredCompletedCuts`, `WorldFamily`, `Coherent` -/
 
-/-- Support history cuts required by an M1–M3 compulsory observation `o` (§4.1). -/
+/-- Support history cuts required by an M1–M3 compulsory observation `o`. -/
 def obsSupportCuts : Obs → List HistoryCut
   | .boundary _ _ => []
   | .currentState _ _ H _ _ _ _ => [H]
@@ -35,24 +37,24 @@ inductive CutPred : HistoryCut → HistoryCut → Prop where
   | snoc {h₁ h₂ : HistoryCut} {ev : SubmittedRecord} :
       CutPred h₁ h₂ → CutPred h₁ (.snoc h₂ ev)
 
-/-- Finite selection of compulsory observations from `observations p` (§4.2). -/
+/-- Finite selection of compulsory observations from `observations p`. -/
 abbrev Selection (p : RustPrefix) := List (Fin (observations p).length)
 
-/-- `requiredCompletedCuts J` (`ideas/kernel-end-statement.md` §4.1) for M1–M3:
+/-- `requiredCompletedCuts J` for M1–M3:
 the predecessor closure of the selected observations' settled cuts. For a pending `freshReceipt`,
 includes its settled base `H`, not its provisional predecessors. -/
 def requiredCompletedCuts {p : RustPrefix} (J : Selection p) (h : HistoryCut) : Prop :=
   ∃ (j : Fin (observations p).length), j ∈ J ∧
     ∃ hRoot ∈ obsSupportCuts (observations p)[j], CutPred h hRoot
 
-/-- Logical world family `WorldFamily p J` (§4.1) for M1–M3:
+/-- Logical world family `WorldFamily p J` for M1–M3:
 assigns a `World` to every required completed cut and its predecessors via a `Diagram`, with
 no witness-chosen `baseWorld`/`replayRel` predicates. -/
 structure WorldFamily (p : RustPrefix) (J : Selection p) where
   diagram : Diagram
   coversReq : ∀ h, requiredCompletedCuts J h → diagram.inDom h
 
-/-- Coherent world family predicate `Coherent D` (§4.1) for M1–M3:
+/-- Coherent world family predicate `Coherent D` for M1–M3:
 every cut in `D.diagram` has scope-invariant `coord` AND `indDecor` maps across all `ReadScope`s,
 and agrees with `ScopeResolveEq` at every completed scope. -/
 def Coherent {p : RustPrefix} {J : Selection p} (D : WorldFamily p J) : Prop :=
@@ -63,7 +65,7 @@ def Coherent {p : RustPrefix} {J : Selection p} (D : WorldFamily p J) : Prop :=
       (W.atScope sc₁).indDecor η = (W.atScope sc₂).indDecor η) ∧
     ScopeResolveEq h W
 
-/-! ### §4.1 Query syntax peeling, safe scoping, and `QueryPost` (M3) -/
+/-! ### Query syntax peeling, safe scoping, and `QueryPost` (M3) -/
 
 /-- Peel the first `n` written `Lam`/`Let` binders of expression handle `e` in `nodes`. -/
 def peelWrittenBinders (nodes : Nat → Option Kernel.expr_ast.Node) :
@@ -97,7 +99,7 @@ def peelWrittenLams (nodes : Nat → Option Kernel.expr_ast.Node) :
       (peelWrittenLams nodes n b).map fun (doms, body) => (t :: doms, body)
     | _ => none
 
-/-- Safe scoped query universe test (§4.1). -/
+/-- Safe scoped query universe test. -/
 inductive SafeScopedUniv (levels : Nat → Option Kernel.level_ast.Univ) (ps : List U32) :
     U32 → Prop where
   | zero {l} : levels l.val = some .Zero → SafeScopedUniv levels ps l
@@ -108,7 +110,7 @@ inductive SafeScopedUniv (levels : Nat → Option Kernel.level_ast.Univ) (ps : L
   | imax {l a b} : levels l.val = some (.IMax a b) →
       SafeScopedUniv levels ps a → SafeScopedUniv levels ps b → SafeScopedUniv levels ps l
 
-/-- Safe scoped query expression test (§4.1): requires only actually-used implicit literal
+/-- Safe scoped query expression test: requires only actually-used implicit literal
 support names (`N(0)` needs `Nat.zero` only, not `Nat.succ`; `L([])` needs `List.nil` and
 `Char` only, not `List.cons`/`Char.ofNat`). -/
 inductive SafeScopedExpr {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
@@ -151,23 +153,23 @@ inductive SafeScopedExpr {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
           ∃ o rc, B.support `Nat.succ = some o ∧ B.coord o = some rc)) →
       SafeScopedExpr B arenas ps d e
 
-/-- Reading of a list of peeled written λ/let binders into a `LocalTele` (§4.1). -/
+/-- Reading of a list of peeled written λ/let binders into a `LocalTele`. -/
 inductive PeelTeleDenotes {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     (B : BindingTable E pre) (arenas : CapturedArenas) (ps : List U32) (hnodup : ps.Nodup) :
-    List (U32 ⊕ (U32 × U32)) → {n m : Nat} → LocalTele ζ ps.length n m → Prop where
+    List (U32 ⊕ (U32 × U32)) → {n m : Nat} → LocalContext ζ ps.length n m → Prop where
   | nil : PeelTeleDenotes E B arenas ps hnodup List.nil .nil
-  | snocVar {bs n m} {Ξ : LocalTele ζ ps.length n m} {t A} :
+  | snocVar {bs n m} {Ξ : LocalContext ζ ps.length n m} {t A} :
       PeelTeleDenotes E B arenas ps hnodup bs Ξ →
       ExprDenotes E .all B arenas.nodes arenas.levels ps hnodup Ξ (fun _ => none) t A →
       PeelTeleDenotes E B arenas ps hnodup (bs ++ [.inl t]) (Ξ.snocVar A)
-  | snocLet {bs n m} {Ξ : LocalTele ζ ps.length n m} {t v A V} :
+  | snocLet {bs n m} {Ξ : LocalContext ζ ps.length n m} {t v A V} :
       PeelTeleDenotes E B arenas ps hnodup bs Ξ →
       ExprDenotes E .all B arenas.nodes arenas.levels ps hnodup Ξ (fun _ => none) t A →
       ExprDenotes E .all B arenas.nodes arenas.levels ps hnodup Ξ (fun _ => none) v V →
       PeelTeleDenotes E B arenas ps hnodup (bs ++ [.inr (t, v)]) (Ξ.snocLet A V)
 
 /-- Exact domain-by-domain comparison of the `n` returned Π/λ binder domains `doms` (in
-`postArenas`) against the `n` peeled source binders of `Ξ` (`ideas/kernel-end-statement.md` §4.1).
+`postArenas`) against the `n` peeled source binders of `Ξ`.
 Each returned domain `d` is read in `postArenas`
 under its preceding source prefix telescope `Ξ'` and required to be `TypedRead`-coherent and
 definitionally equal (after prior let substitutions `Ξ'.letSubst`) to that binder's source domain
@@ -175,17 +177,17 @@ definitionally equal (after prior let substitutions `Ξ'.letSubst`) to that bind
 inductive ReturnedDomainsMatch {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
     (BPost : BindingTable E pre) (postArenas : CapturedArenas)
     (ps : List U32) (hnodup : ps.Nodup) :
-    {n m : Nat} → LocalTele ζ ps.length n m → List U32 → Prop where
+    {n m : Nat} → LocalContext ζ ps.length n m → List U32 → Prop where
   | nil :
       ReturnedDomainsMatch E BPost postArenas ps hnodup .nil List.nil
-  | snocVar {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {A : Expr ζ ps.length n}
+  | snocVar {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {A : Expr ζ ps.length n}
       {doms : List U32} {d : U32} {D : Expr ζ ps.length n} {u : Level ps.length} :
       ReturnedDomainsMatch E BPost postArenas ps hnodup Ξ doms →
       TypedRead E .all BPost postArenas.nodes postArenas.levels ps hnodup Ξ (fun _ => none)
         d D (.sort u) →
       E[Ξ.toCtx] ⊢ D.subst Ξ.letSubst ≡ A.subst Ξ.letSubst : .sort u →
       ReturnedDomainsMatch E BPost postArenas ps hnodup (Ξ.snocVar A) (doms ++ [d])
-  | snocLet {n m : Nat} {Ξ : LocalTele ζ ps.length n m} {A v : Expr ζ ps.length n}
+  | snocLet {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {A v : Expr ζ ps.length n}
       {doms : List U32} {d : U32} {D : Expr ζ ps.length n} {u : Level ps.length} :
       ReturnedDomainsMatch E BPost postArenas ps hnodup Ξ doms →
       TypedRead E .all BPost postArenas.nodes postArenas.levels ps hnodup Ξ (fun _ => none)
@@ -193,7 +195,7 @@ inductive ReturnedDomainsMatch {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E
       E[Ξ.toCtx] ⊢ D.subst Ξ.letSubst ≡ A.subst Ξ.letSubst : .sort u →
       ReturnedDomainsMatch E BPost postArenas ps hnodup (Ξ.snocLet A v) (doms ++ [d])
 
-/-- Query semantic postcondition `QueryPost` (`ideas/kernel-end-statement.md` §4.1):
+/-- Query semantic postcondition `QueryPost`:
 reads input handles in `preArenas` and returned result in `postArenas`, compares every
 returned Π/λ domain (including let-introduced locals) in its preceding source prefix telescope
 after `letSubst` via `ReturnedDomainsMatch`, and requires `TypedRead` on every returned body. -/
@@ -209,9 +211,9 @@ def QueryPost (W : World) (epoch eventIdx : Nat)
     (∀ b, arg2 = some b → SafeScopedExpr BPre preArenas params 0 b) →
     ∀ (bs₁ : List (U32 ⊕ (U32 × U32))) (body₁ : U32),
       peelWrittenBinders preArenas.nodes n.val arg1 = some (bs₁, body₁) →
-      ∀ (m : Nat) (Ξ : LocalTele W.ζ params.length n.val m),
+      ∀ (m : Nat) (Ξ : LocalContext W.ζ params.length n.val m),
         PeelTeleDenotes W.E BPre preArenas params hnodup bs₁ Ξ →
-        LocalTeleWF W.E Ξ →
+        LocalContextWF W.E Ξ →
         match kind, result with
         | .infer, .expr res =>
           ∃ (piDoms : List U32) (resBody : U32)
@@ -247,7 +249,7 @@ def QueryPost (W : World) (epoch eventIdx : Nat)
         | .defEq, .flag false => True
         | _, _ => False
 
-/-! ### Physical equations of the M4 inspections and view naming (§1.3) -/
+/-! ### Physical equations of the M4 inspections and view naming -/
 
 /-- Physical lookup of key `n` in a `U32`-keyed storage map through the extracted lookup. -/
 noncomputable def lookupU32Key {V : Type} [MapRecord (U32 × V)] (m : Kernel.storage.Map U32 V) (n : U32) :
@@ -291,7 +293,7 @@ inductive DisplayOf (inp : Kernel.parse.Input) (keys : Nat → Option Kernel.env
       p' ≠ p → keys r.val = some (.Num p' k) → DisplayOf inp keys n r
 
 /-- The value an inspection returns, read from the input's physical cells and maps. -/
-def InspectSpec (inp : Kernel.parse.Input) : (op : InspectOp) → op.Ret → Prop
+def InspectSpec (inp : Kernel.parse.Input) : (op : Leap.Statement.InspectOp) → op.Ret → Prop
   | .getDecl n, .Ok d => lookupDeclInMap inp.env.decls n = Result.ok (some d)
   | .getDecl n, .Err _ => lookupDeclInMap inp.env.decls n = Result.ok none
   | .nameKey n, k => arenaCell inp.env.name_keys n.val = some k
@@ -308,10 +310,10 @@ def InspectSpec (inp : Kernel.parse.Input) : (op : InspectOp) → op.Ret → Pro
       ∃ c, lookupU32Key inp.views.«local» n = Result.ok (some c)
   | .viewGeneration, g => g = inp.views.generation
 
-/-! ### §4.1 Unconditional physical accounting `PhysicalAt` and semantic `ExactAt` (Block 6) -/
+/-! ### Unconditional physical accounting `PhysicalAt` and semantic `ExactAt` (Block 6) -/
 
-/-- Exact bidirectional row-level equality `map(inp) ≐ entries` (`ideas/kernel-end-statement.md`
-line 466): `entries` has duplicate-free keys, every `(key, decl)` in `entries` equals
+/-- Exact bidirectional row-level equality `map(inp) ≐ entries`: `entries` has duplicate-free
+keys, every `(key, decl)` in `entries` equals
 `lookupDeclInMap inp.env.decls key`, and every entry in `inp.env.decls` appears in `entries` with
 the exact same `Decl` (catching missing rows, extra rows, AND replaced rows at the same key!). -/
 def PhysicalCatalogueEq (inp : Kernel.parse.Input) (entries : List InstalledEntry) : Prop :=
@@ -321,7 +323,7 @@ def PhysicalCatalogueEq (inp : Kernel.parse.Input) (entries : List InstalledEntr
     lookupDeclInMap inp.env.decls k = Result.ok (some d) →
     ∃ e ∈ entries, e.key = k ∧ e.decl = d)
 
-/-- Retained-prefix inclusion `entries ⊑ map(inp)` (`ideas/kernel-end-statement.md` line 466):
+/-- Retained-prefix inclusion `entries ⊑ map(inp)`:
 used on poisoned/failed inputs and `retainedPrefix`, where working debris may remain in `inp`. -/
 def PhysicalCatalogueSub (inp : Kernel.parse.Input) (entries : List InstalledEntry) : Prop :=
   (entries.map InstalledEntry.key).Nodup ∧
@@ -331,7 +333,7 @@ def PhysicalCatalogueSub (inp : Kernel.parse.Input) (entries : List InstalledEnt
 def cutInstalledEntries (h : HistoryCut) : List InstalledEntry :=
   (cutNamedRows h).map fun (k, o, d, _) => { key := k, occ := o, settled := true, decl := d }
 
-/-! ### Independent 128-bit structural fingerprint specification (`ideas/kernel-end-statement.md` §3.1) -/
+/-! ### Independent 128-bit structural fingerprint specification -/
 
 def specFpSeed : Nat := 0x243f6a8885a308d313198a2e03707344
 
@@ -434,7 +436,7 @@ def SpecFpConstId (preInp : Kernel.parse.Input) (n : U32) (h : Nat) : Prop :=
   h = specFpAbsorb (specFpAbsorb (specFpAbsorb specFpSeed 41) 0) (UInt64.ofNat n.val)
 
 /-- Independent 128-bit structural fingerprint of an expression `e` in `preInp`
-(`ideas/kernel-end-statement.md` line 373 & `declaration/identical.rs:273-331`).
+ (`declaration/identical.rs:273-331`).
 Stated directly as the specified structural fold rather than re-invoking the extracted
 `Fingerprints.expr` implementation. -/
 inductive SpecFpExpr (preInp : Kernel.parse.Input) : U32 → Nat → Prop where
@@ -493,13 +495,11 @@ inductive SpecFpExpr (preInp : Kernel.parse.Input) : U32 → Nat → Prop where
       termCell preInp.t.scope e.val = some (.Str s) →
       SpecFpExpr preInp e (specFpAbsorbBytes (specFpAbsorb specFpSeed 20) s.toUTF8.toList)
 
-/-- Independent 128-bit structural fingerprint relation `fingerprint(preInp, v) = some f`
-(`ideas/kernel-end-statement.md` line 361 & 373). -/
+/-- Independent 128-bit structural fingerprint relation `fingerprint(preInp, v) = some f`. -/
 def preInputFingerprint (preInp : Kernel.parse.Input) (v : U32) (f : U128) : Prop :=
   SpecFpExpr preInp v f.val
 
-/-- Unconditional physical/structural accounting `PhysicalAt p o`
-(`ideas/kernel-end-statement.md` §4.1):
+/-- Unconditional physical/structural accounting `PhysicalAt p o`:
 - Anchors **every** observation at its own event `p[idx]?` (never `endState p`), so historical
   observations survive later rollbacks and input drops, and buggy earlier rows are caught
   immediately even if the input is later rolled back or dropped.
@@ -514,11 +514,11 @@ def PhysicalAt (p : RustPrefix) : Obs → Prop
     | ⟨.newInput _, _, ret, post, _⟩ =>
       ∃ inp, post.inputs ret = some inp ∧ drained inp ∧
         ∀ k, lookupDeclInMap inp.env.decls k = Result.ok none
-    | ⟨.strName iid pfx s, _, ret, post, _⟩ =>
+    | ⟨.mkStrName iid pfx s, _, ret, post, _⟩ =>
       ∃ (inp : Kernel.parse.Input) (hs : s.toUTF8.size ≤ Usize.max),
         post.inputs iid = some inp ∧
-        arenaCell inp.env.name_keys ret.val = some (.Str pfx (stringToStr s hs))
-    | ⟨.numName iid pfx k, _, ret, post, _⟩ =>
+        arenaCell inp.env.name_keys ret.val = some (.Str pfx (Leap.Statement.stringToStr s hs))
+    | ⟨.mkNumName iid pfx k, _, ret, post, _⟩ =>
       ∃ inp, post.inputs iid = some inp ∧
         arenaCell inp.env.name_keys ret.val = some (.Num pfx k)
     | ⟨.level iid u, _, ret, post, _⟩ =>
@@ -544,13 +544,13 @@ def PhysicalAt (p : RustPrefix) : Obs → Prop
         (post.activeOwnerIds iid).head? = some oid
     | ⟨.checkpoint iid, _, .Err _, post, _⟩ =>
       ∃ inp, post.inputs iid = some inp ∧ (drained inp ∨ inp.transaction_failed = true)
-    | ⟨.commitCp iid _, _, .Ok (), post, _⟩ =>
+    | ⟨.commitCheckpoint iid _, _, .Ok (), post, _⟩ =>
       ∃ inp, post.inputs iid = some inp ∧ drained inp
-    | ⟨.commitCp iid _, _, .Err _, post, _⟩ =>
+    | ⟨.commitCheckpoint iid _, _, .Err _, post, _⟩ =>
       ∃ inp, post.inputs iid = some inp
-    | ⟨.rollbackCp iid tid, _, .Ok (), post, _⟩ =>
+    | ⟨.rollbackCheckpoint iid tid, _, .Ok (), post, _⟩ =>
       ∃ inp, post.inputs iid = some inp ∧ drained inp ∧ post.tokens tid = none
-    | ⟨.rollbackCp iid tid, _, .Err _, post, _⟩ =>
+    | ⟨.rollbackCheckpoint iid tid, _, .Err _, post, _⟩ =>
       ∃ inp, post.inputs iid = some inp ∧ post.tokens tid = none
     | ⟨.whnfUnder iid _ _ _, _, .Ok _, post, _⟩ =>
       ∃ inp, post.inputs iid = some inp ∧ drained inp
@@ -571,9 +571,9 @@ def PhysicalAt (p : RustPrefix) : Obs → Prop
     | ⟨.viewOp iid (.displayName n), pre, ret, post, _⟩ =>
       ∃ inp0 inp, pre.inputs iid = some inp0 ∧ post.inputs iid = some inp ∧
         DisplayOf inp0 (arenaCell inp.env.name_keys) n ret
-    | ⟨.releaseMem iid, _, .Ok (), post, _⟩ =>
+    | ⟨.releaseCheckingMemory iid, _, .Ok (), post, _⟩ =>
       ∃ inp, post.inputs iid = some inp ∧ drained inp
-    | ⟨.releaseMem iid, _, .Err _, post, _⟩ =>
+    | ⟨.releaseCheckingMemory iid, _, .Err _, post, _⟩ =>
       ∃ inp, post.inputs iid = some inp
     | ⟨.takeRelease iid, pre, ret, post, _⟩ =>
       ∃ inp0 inp, pre.inputs iid = some inp0 ∧ post.inputs iid = some inp ∧
@@ -616,7 +616,7 @@ def PhysicalAt (p : RustPrefix) : Obs → Prop
     ∃ ev preInp inp,
       p[idx]? = some ev ∧
       ev.call = .declare iid sub.captured.decl ∧
-      HEq ev.ret (core.result.Result.Ok () : core.result.Result Unit KernelError) ∧
+      HEq ev.ret (core.result.Result.Ok () : core.result.Result Unit Leap.Statement.KernelError) ∧
       ev.pre.inputs iid = some preInp ∧
       ev.post.inputs iid = some inp ∧
       (∀ nm ∈ submittedPrimaryNames sub.captured.decl,
@@ -627,7 +627,7 @@ def PhysicalAt (p : RustPrefix) : Obs → Prop
     ∃ ev preInp inp,
       p[idx]? = some ev ∧
       ev.call = .declare iid decl ∧
-      HEq ev.ret (core.result.Result.Ok () : core.result.Result Unit KernelError) ∧
+      HEq ev.ret (core.result.Result.Ok () : core.result.Result Unit Leap.Statement.KernelError) ∧
       ev.pre.inputs iid = some preInp ∧
       ev.post.inputs iid = some inp ∧
       preArenas = captureArenas preInp ∧
@@ -648,7 +648,7 @@ def PhysicalAt (p : RustPrefix) : Obs → Prop
       (∀ i u, preArenas.levels i = some u → postArenas.levels i = some u) ∧
       (∀ i k, preArenas.keys i = some k → postArenas.keys i = some k)
 
-/-- Per-observation semantic exactness `ExactAtCore fullInd D o` (§4.1). -/
+/-- Per-observation semantic exactness `ExactAtCore fullInd D o`. -/
 def ExactAtCore (fullInd : Bool) {p : RustPrefix} {J : Selection p}
     (D : WorldFamily p J) : Obs → Prop
   | .boundary _ _ => True
@@ -673,11 +673,11 @@ def ExactAtCore (fullInd : Bool) {p : RustPrefix} {J : Selection p}
       QueryPost (D.diagram.world H hh) iid eventIdx kind params arg1 arg2 n result preArenas postArenas
   | .discrepancy _ _ => False
 
-/-- Full per-observation exactness `ExactAt` (§4.1). -/
+/-- Full per-observation exactness `ExactAt`. -/
 def ExactAt {p : RustPrefix} {J : Selection p} (D : WorldFamily p J) (o : Obs) : Prop :=
   ExactAtCore true D o
 
-/-- Joint family satisfaction `FamilyOKCore` / `FamilyOK` (§4.2). -/
+/-- Joint family satisfaction `FamilyOKCore` / `FamilyOK`. -/
 def FamilyOKCore (fullInd : Bool) {p : RustPrefix} {J : Selection p}
     (D : WorldFamily p J) : Prop :=
   Coherent D ∧
@@ -687,38 +687,10 @@ def FamilyOKCore (fullInd : Bool) {p : RustPrefix} {J : Selection p}
 def FamilyOK {p : RustPrefix} {J : Selection p} (D : WorldFamily p J) : Prop :=
   FamilyOKCore true D
 
-/-! ### §6 Concrete M1 non-vacuity witnesses (`GoodTranscript`, `BadTranscript`, `M1Witnesses`) -/
+/-! ### Concrete M1 non-vacuity witness (`BadTranscript`) -/
 
-/-- Exact 7-call positive M1 transcript (`ideas/kernel-end-statement.md` §6 line 438):
-`new(1)`, `str_name(0, "D")`, `level(Succ(0)) = one`, `node(Sort(0)) = p`, `node(Sort(one)) = t`,
-`declare(Definition ⟨D, [], t⟩ p Abbrev Safe) = Ok ()`, `flush = Ok ()`, with uncancelled host
-limits, fresh receipt at `e5`, and one-step settled cut at `e6`. -/
-def GoodTranscript (p : RustPrefix) : Prop :=
-  ∃ (e0 e1 e2 e3 e4 e5 e6 : CallEvent)
-    (threads : NonZeroUsize) (iid : InputId)
-    (dName one pNode tNode : U32),
-    p = [e0, e1, e2, e3, e4, e5, e6] ∧
-    (∀ ev ∈ p, ev.hostObs.limitsBefore.cancel = false ∧ ev.hostObs.limitsBefore.maxRecDepth = none) ∧
-    _root_.core.num.nonzero.NonZeroUsizeNonZeroUsizeInner.MIN = Result.ok threads ∧
-    e0.call = .newInput threads ∧
-    HEq e0.ret iid ∧
-    e1.call = .strName iid 0#u32 "D" ∧
-    HEq e1.ret dName ∧
-    e2.call = .level iid (.Succ 0#u32) ∧
-    HEq e2.ret one ∧
-    e3.call = .node iid (.«Sort» 0#u32) ∧
-    HEq e3.ret pNode ∧
-    e4.call = .node iid (.«Sort» one) ∧
-    HEq e4.ret tNode ∧
-    e5.call = .declare iid (.Definition ⟨dName, alloc.vec.Vec.new U32, tNode⟩ pNode .Abbrev .Safe) ∧
-    HEq e5.ret (core.result.Result.Ok () : core.result.Result Unit KernelError) ∧
-    e6.call = .flush iid ∧
-    HEq e6.ret (core.result.Result.Ok () : core.result.Result Unit KernelError) ∧
-    (∃ sub, Obs.freshReceipt 5 iid (.fresh iid) (.fresh iid) sub ∈ observations p) ∧
-    (∃ sub arenas, Obs.settledState 6 iid (.snoc (.fresh iid) sub) arenas ∈ observations p)
-
-/-- Exact 7-call negative M1 transcript (`ideas/kernel-end-statement.md` §6 line 551):
-same builders, `declare(Definition ⟨D, [], p⟩ p Abbrev Safe) = Ok ()`, `flush = Err (.Invalid diag)`,
+/-- Exact 7-call negative M1 transcript:
+`declare(Definition ⟨D, [], p⟩ p Abbrev Safe) = Ok ()`, `flush = Err (.Invalid diag)`,
 with uncancelled host limits, retained empty seed cut at `e6`, and exact diagnostic
 `diag.exception = .DeclTypeMismatch rejected given` where `rejected` decodes in `e6.post`'s arenas
 to the submitted safe definition `D` (`params = []`, `ty = Sort 0`, `val = Sort 0`, `Abbrev`, `Safe`)
@@ -726,7 +698,7 @@ and `given` decodes to `Sort 1` (excluding resource limits, cancellation, worker
 unrelated diagnostics). -/
 def BadTranscript (p : RustPrefix) : Prop :=
   ∃ (e0 e1 e2 e3 e4 e5 e6 : CallEvent)
-    (threads : NonZeroUsize) (iid : InputId)
+    (threads : Leap.Statement.NonZeroUsize) (iid : Leap.Statement.InputId)
     (dName one pNode tNode : U32)
     (diag : Kernel.error.Diagnostic) (rejected : Kernel.declaration.Declaration) (given : U32)
     (postInp6 : Kernel.parse.Input) (rejSig : Kernel.declaration.Signature) (rejVal : U32),
@@ -735,7 +707,7 @@ def BadTranscript (p : RustPrefix) : Prop :=
     _root_.core.num.nonzero.NonZeroUsizeNonZeroUsizeInner.MIN = Result.ok threads ∧
     e0.call = .newInput threads ∧
     HEq e0.ret iid ∧
-    e1.call = .strName iid 0#u32 "D" ∧
+    e1.call = .mkStrName iid 0#u32 "D" ∧
     HEq e1.ret dName ∧
     e2.call = .level iid (.Succ 0#u32) ∧
     HEq e2.ret one ∧
@@ -744,9 +716,9 @@ def BadTranscript (p : RustPrefix) : Prop :=
     e4.call = .node iid (.«Sort» one) ∧
     HEq e4.ret tNode ∧
     e5.call = .declare iid (.Definition ⟨dName, alloc.vec.Vec.new U32, pNode⟩ pNode .Abbrev .Safe) ∧
-    HEq e5.ret (core.result.Result.Ok () : core.result.Result Unit KernelError) ∧
+    HEq e5.ret (core.result.Result.Ok () : core.result.Result Unit Leap.Statement.KernelError) ∧
     e6.call = .flush iid ∧
-    HEq e6.ret (core.result.Result.Err (.Invalid diag) : core.result.Result Unit KernelError) ∧
+    HEq e6.ret (core.result.Result.Err (.Invalid diag) : core.result.Result Unit Leap.Statement.KernelError) ∧
     diag.exception = .DeclTypeMismatch rejected given ∧
     e6.post.inputs iid = some postInp6 ∧
     let a6 := captureArenas postInp6
@@ -764,204 +736,12 @@ def BadTranscript (p : RustPrefix) : Prop :=
     ExprTreeEq a6 a6 given tNode ∧
     (∃ arenas, Obs.retainedPrefix 6 iid (.fresh iid) arenas ∈ observations p)
 
-/-- Closed non-vacuity conjunct included in every milestone (`ideas/kernel-end-statement.md` §6). -/
-def M1Witnesses (b : BuildIdentity) : Prop :=
-  (∃ p, ExecPinned b p ∧ Live p ∧ GoodTranscript p) ∧
-  (∃ p, ExecPinned b p ∧ Live p ∧ BadTranscript p)
+/-! ### Consistency corollary (`Support`, `Extend`, `ModeledPrefix`, `KernelConsistentStmt`) -/
 
-/-! ### §4.2 Headline theorem predicate (`KernelSound`) and named weaker variant (M1–M3) -/
-
-/-- Exact M1–M3 end-statement soundness proposition `KernelSound A` (§4.2, M4 deferred). -/
-def KernelSound (b : BuildIdentity) (A : Call → Prop) : Prop :=
-  M1Witnesses b ∧ ∀ p : RustPrefix, (∀ ev ∈ p, A ev.call) → ExecPinned b p → Live p →
-    (∀ o ∈ observations p, PhysicalAt p o) ∧
-    ∀ (J : Selection p), ∃ D : WorldFamily p J, FamilyOK D
-
-/-- Named weaker positional-only variant `PositionalInductiveOnlySound A` (§3.2 line 345). -/
-def PositionalInductiveOnlySound (b : BuildIdentity) (A : Call → Prop) : Prop :=
-  M1Witnesses b ∧ ∀ p : RustPrefix, (∀ ev ∈ p, A ev.call) → ExecPinned b p → Live p →
-    (∀ o ∈ observations p, PhysicalAt p o) ∧
-    ∀ (J : Selection p), ∃ D : WorldFamily p J, FamilyOKCore false D
-
-/-! ### §5 Premises: `ExtractionAndHostPremises` -/
-
-/-- Lawfulness of a Rust `PartialEq` instance against Lean's `DecidableEq`, scoping
-`hashMapLaws`, `hashSetLaws`, and `Option.eq` to structural comparators. -/
-def LawfulRustPartialEq {K : Type} [DecidableEq K] (peq : core.cmp.PartialEq K K) : Prop :=
-  ∀ a b : K, peq.eq a b = Result.ok (decide (a = b))
-
-/-- Lawfulness of a Rust `Eq` instance against Lean's `DecidableEq`. -/
-def LawfulRustEq {K : Type} [DecidableEq K] (eqI : core.cmp.Eq K) : Prop :=
-  LawfulRustPartialEq eqI.partialEqInst
-
-/-- Totality of a `(Hash, BuildHasher)` dictionary pair, scoping `hashMapLaws` and `hashSetLaws`
-to non-panicking hasher instances. -/
-def LawfulTotalHasher {K S H : Type} (hashI : core.hash.Hash K)
-    (bhI : Kernel.core.hash.BuildHasher S H) : Prop :=
-  (∀ s : S, ∃ h : H, bhI.build_hasher s = Result.ok h) ∧
-  (∀ (k : K) (h : H), ∃ h' : H, hashI.hash bhI.HasherInst k h = Result.ok h')
-
-/-- Total preorder predicate on an `Ordering`-valued comparator. -/
-def TotalPreorder {K : Type} (cmp : K → K → Ordering) : Prop :=
-  (∀ a, cmp a a = .eq) ∧
-  (∀ a b, cmp a b = .lt ↔ cmp b a = .gt) ∧
-  (∀ a b c, cmp a b ≠ .gt → cmp b c ≠ .gt → cmp a c ≠ .gt)
-
-/-- Lawfulness of a Rust `Ord` instance against a total preorder `cmp`: every comparison method
-on the `Ord` dictionary and its `PartialOrd` parent (`cmp`, `partial_cmp`, `lt`, `le`, `gt`, `ge`)
-returns the matching result of `cmp`. -/
-def LawfulRustOrd {K : Type} (ord : core.cmp.Ord K) (cmp : K → K → Ordering) : Prop :=
-  TotalPreorder cmp ∧
-  ∀ a b : K,
-    ord.cmp a b = Result.ok (cmp a b) ∧
-    ord.partialOrdInst.partial_cmp a b = Result.ok (some (cmp a b)) ∧
-    ord.partialOrdInst.lt a b = Result.ok (cmp a b == .lt) ∧
-    ord.partialOrdInst.le a b = Result.ok (cmp a b != .gt) ∧
-    ord.partialOrdInst.gt a b = Result.ok (cmp a b == .gt) ∧
-    ord.partialOrdInst.ge a b = Result.ok (cmp a b != .lt)
-
-/-- `core::slice::sort_unstable_by_key`: for any pure total key closure and lawful `Ord K` instance
-over a total preorder `cmp`, a returning sort produces a permutation of the input slice pairwise
-non-descending under `cmp ∘ key` (no stability assumed). -/
-def SortUnstableByKeyLaw : Prop :=
-  ∀ {T K F : Type} (fnInst : core.ops.function.FnMut F T K) (ordInst : core.cmp.Ord K)
-    (cmp : K → K → Ordering) (key : T → K) (f : F) (s out : Slice T),
-    LawfulRustOrd ordInst cmp →
-    (∀ x : T, fnInst.call_mut f x = Result.ok (key x, f)) →
-    _root_.core.slice.Slice.sort_unstable_by_key fnInst ordInst s f = Result.ok out →
-    out.val.Perm s.val ∧ out.val.Pairwise (fun a b => cmp (key a) (key b) ≠ .gt)
-
-/-- `core::slice::sort_unstable_by`: for any pure total-preorder comparator closure `f`, a returning
-sort produces a permutation of the input slice pairwise non-descending under `cmp`. -/
-def SortUnstableByLaw : Prop :=
-  ∀ {T F : Type} (fnInst : core.ops.function.FnMut F (T × T) Ordering)
-    (cmp : T → T → Ordering) (f : F) (s out : Slice T),
-    TotalPreorder cmp →
-    (∀ a b : T, fnInst.call_mut f (a, b) = Result.ok (cmp a b, f)) →
-    _root_.core.slice.Slice.sort_unstable_by fnInst s f = Result.ok out →
-    out.val.Perm s.val ∧ out.val.Pairwise (fun a b => cmp a b ≠ .gt)
-
-/-- Closed set of operational laws for the fixed Aeneas translation and Rust/host primitive
-implementations (`ideas/kernel-end-statement.md` §5).
-
-Every field is lawful against real Rust and contains **no** typing, `EnvWF`, or batch-validity
-premise. Pure deterministic stdlib externals are additionally linked as concrete Lean definitions
-in `KernelModel.*`. -/
-structure ExtractionAndHostPremises (b : BuildIdentity) : Prop where
-  /-- Assumes the kernel of build `b` is the image `Kernel.Funs` was extracted from. -/
-  kernelImage : b.kernel = extractedImage
-  /-- Assumes `NonZeroUsize::MIN` evaluates to a `NonZeroUsize` whose `get` returns `1#usize`
-  and `NonZeroUsize::get` returns a nonzero `Usize` for every `NonZeroUsize`. -/
-  nonZeroUsizeLaws :
-    (∃ nz, _root_.core.num.nonzero.NonZeroUsizeNonZeroUsizeInner.MIN = Result.ok nz ∧
-      _root_.core.num.nonzero.NonZero.get Kernel.Usize.Insts.CoreNumNonzeroZeroablePrimitiveNonZeroUsizeInner nz = Result.ok 1#usize) ∧
-    (∀ nz, ∃ v : Usize,
-      _root_.core.num.nonzero.NonZero.get Kernel.Usize.Insts.CoreNumNonzeroZeroablePrimitiveNonZeroUsizeInner nz = Result.ok v ∧
-      v.val > 0)
-  /-- Assumes `HashMap` (`default`, `insert`, `remove`, `clear`, `get`, `contains_key`) obeys
-  exact finite partial-map laws for every **lawful** Rust `Eq` comparator (`LawfulRustEq eqI`),
-  total hasher (`LawfulTotalHasher hashI bhI`), and successful `Default::default` for `S`. -/
-  hashMapLaws :
-    ∀ {K V S A H : Type} [DecidableEq K]
-      (eqI : core.cmp.Eq K) (hashI : core.hash.Hash K)
-      (bhI : Kernel.core.hash.BuildHasher S H),
-      LawfulRustEq eqI →
-      LawfulTotalHasher hashI bhI →
-      (∀ (dS : core.default.Default S) (s0 : S),
-        dS.default = Result.ok s0 →
-        ∃ empty,
-          _root_.std.collections.hash.map.HashMapKVSGlobal.Insts.CoreDefaultDefault.default K V dS =
-            Result.ok empty ∧
-          ∀ k, _root_.std.collections.hash.map.HashMap.get eqI hashI bhI
-            (Kernel.core.borrow.Borrow.Blanket K) hashI eqI empty k = Result.ok none) ∧
-      ∀ (m m' : _root_.std.collections.hash.map.HashMap K V S A) (k k' : K) (v : V) (old : Option V),
-        (_root_.std.collections.hash.map.HashMap.insert eqI hashI bhI m k v = Result.ok (old, m') →
-          _root_.std.collections.hash.map.HashMap.get eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m k =
-            Result.ok old ∧
-          _root_.std.collections.hash.map.HashMap.get eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m' k' =
-            if k' = k then Result.ok (some v)
-            else _root_.std.collections.hash.map.HashMap.get eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m k') ∧
-        (_root_.std.collections.hash.map.HashMap.remove eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m k = Result.ok (old, m') →
-          _root_.std.collections.hash.map.HashMap.get eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m k =
-            Result.ok old ∧
-          _root_.std.collections.hash.map.HashMap.get eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m' k' =
-            if k' = k then Result.ok none
-            else _root_.std.collections.hash.map.HashMap.get eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m k') ∧
-        (_root_.std.collections.hash.map.HashMap.clear m = Result.ok m' →
-          _root_.std.collections.hash.map.HashMap.get eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m' k' = Result.ok none) ∧
-        (∀ b, _root_.std.collections.hash.map.HashMap.contains_key eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m k = Result.ok b →
-          ∃ r, _root_.std.collections.hash.map.HashMap.get eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket K) hashI eqI m k = Result.ok r ∧ r.isSome = b)
-  /-- Assumes `HashSet` (`default`, `insert`, `remove`, `contains`) obeys exact finite set laws
-  for every **lawful** Rust `Eq` comparator (`LawfulRustEq eqI`), total hasher, and successful
-  `Default::default` for `S`. -/
-  hashSetLaws :
-    ∀ {T S A H : Type} [DecidableEq T]
-      (eqI : core.cmp.Eq T) (hashI : core.hash.Hash T)
-      (bhI : Kernel.core.hash.BuildHasher S H),
-      LawfulRustEq eqI →
-      LawfulTotalHasher hashI bhI →
-      (∀ (dS : core.default.Default S) (s0 : S),
-        dS.default = Result.ok s0 →
-        ∃ empty,
-          _root_.std.collections.hash.set.HashSetTSGlobal.Insts.CoreDefaultDefault.default T dS =
-            Result.ok empty ∧
-          ∀ x, _root_.std.collections.hash.set.HashSet.contains eqI hashI bhI
-            (Kernel.core.borrow.Borrow.Blanket T) hashI eqI empty x = Result.ok false) ∧
-      ∀ (s s' : _root_.std.collections.hash.set.HashSet T S A) (x y : T) (ch : Bool),
-        (_root_.std.collections.hash.set.HashSet.insert eqI hashI bhI s x = Result.ok (ch, s') →
-          _root_.std.collections.hash.set.HashSet.contains eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket T) hashI eqI s x =
-            Result.ok (!ch) ∧
-          _root_.std.collections.hash.set.HashSet.contains eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket T) hashI eqI s' y =
-            if y = x then Result.ok true
-            else _root_.std.collections.hash.set.HashSet.contains eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket T) hashI eqI s y) ∧
-        (_root_.std.collections.hash.set.HashSet.remove eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket T) hashI eqI s x = Result.ok (ch, s') →
-          _root_.std.collections.hash.set.HashSet.contains eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket T) hashI eqI s x =
-            Result.ok ch ∧
-          _root_.std.collections.hash.set.HashSet.contains eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket T) hashI eqI s' y =
-            if y = x then Result.ok false
-            else _root_.std.collections.hash.set.HashSet.contains eqI hashI bhI (Kernel.core.borrow.Borrow.Blanket T) hashI eqI s y)
-  /-- Assumes `core.mem.take`, `Result.is_err`, `Option.eq` (under `LawfulRustPartialEq`),
-  and `Str.eq` obey exact kernel-independent Rust stdlib semantics. -/
-  coreStdLaws :
-    (∀ {T : Type} (dI : core.default.Default T) (x d : T),
-      dI.default = Result.ok d → _root_.core.mem.take dI x = Result.ok (x, d)) ∧
-    (∀ {T E : Type} (r : core.result.Result T E),
-      _root_.core.result.Result.is_err r = Result.ok (match r with | .Ok _ => false | .Err _ => true)) ∧
-    (∀ {T : Type} [DecidableEq T] (peq : core.cmp.PartialEq T T),
-      LawfulRustPartialEq peq →
-      ∀ a b : Option T,
-        _root_.core.option.Option.Insts.CoreCmpPartialEqOption.eq peq a b =
-          Result.ok (decide (a = b))) ∧
-    (∀ a b : Str,
-      _root_.Str.Insts.CoreCmpPartialEqStr.eq a b = Result.ok (decide (a.val = b.val)))
-  /-- Assumes `Vec` external operations (`is_empty`, `clear`, `truncate`, `pop`) obey exact
-  sequence laws on the underlying Lean list `v.val`. -/
-  vecLaws :
-    ∀ {T : Type} (v : alloc.vec.Vec T) (n : Usize),
-      _root_.alloc.vec.Vec.is_empty alloc.alloc.Global v = Result.ok v.val.isEmpty ∧
-      (∀ v', _root_.alloc.vec.Vec.clear alloc.alloc.Global v = Result.ok v' → v'.val = []) ∧
-      (∀ v', _root_.alloc.vec.Vec.truncate alloc.alloc.Global v n = Result.ok v' → v'.val = v.val.take n.val) ∧
-      (∀ o v', _root_.alloc.vec.Vec.pop alloc.alloc.Global v = Result.ok (o, v') →
-        match v.val.reverse with
-        | [] => o = none ∧ v'.val = []
-        | last :: initRev => o = some last ∧ v'.val = initRev.reverse)
-  /-- Assumes the build targets a 64-bit platform. -/
-  platform64 : System.Platform.numBits = 64
-  /-- Assumes `core::mem::size_of::<T>()` returns, for every `T`: in Rust it is a compile-time constant. -/
-  sizeOfTotal : ∀ T : Type, ∃ n, _root_.core.mem.size_of T = Result.ok n
-  /-- Assumes `core::mem::size_of::<usize>()` is `8`, the 64-bit target. -/
-  sizeOfUsize : _root_.core.mem.size_of Usize = Result.ok 8#usize
-  /-- Assumes `slice::sort_unstable_by_key` sorts into a permutation, non-descending by key. -/
-  sortUnstableByKeyLaw : SortUnstableByKeyLaw
-  /-- Assumes `slice::sort_unstable_by` sorts into a permutation, non-descending by comparator. -/
-  sortUnstableByLaw : SortUnstableByLaw
-
-/-! ### §7 Consistency corollary (`Support`, `Extend`, `ModeledPrefix`, `KernelConsistentStmt`) -/
-
-/-- Entry-level model support predicate at declaring predecessor `E` (`ideas/kernel-end-statement.md` §7). -/
+/-- Entry-level model support predicate at declaring predecessor `E`. -/
 abbrev Support := ∀ {ζ sig}, Env ζ → Entry ζ sig → Prop
 
-/-- Single-step non-axiom model extension preserving old atoms (`ideas/kernel-end-statement.md` §7). -/
+/-- Single-step non-axiom model extension preserving old atoms. -/
 abbrev Extend (S : Support) :=
   ∀ {ζ sig} {E : Env ζ} {e : Entry ζ sig}, EnvWF E → EntryWF E e →
     ¬ IsAxiom e → S E e → (m : Env.Model.{0} E) →
@@ -969,7 +749,7 @@ abbrev Extend (S : Support) :=
       AtomsMap ((Env.Prefix.step Env.Prefix.refl : Env.Prefix E (E.snoc e)).sigs) m.atoms m'.atoms}
 
 /-- Model fold indexed by the exact realized prefix `Env.Prefix E₀ E` and its endpoint model,
-requiring a predecessor-model witness at every retained axiom (`ideas/kernel-end-statement.md` §7). -/
+requiring a predecessor-model witness at every retained axiom. -/
 inductive ModeledPrefix (S : Support) (ext : Extend S)
     {ζ₀ : Sigs} {E₀ : Env ζ₀} (m₀ : Env.Model.{0} E₀) :
     {ζ : Sigs} → {E : Env ζ} → Env.Prefix E₀ E → Env.Model.{0} E → Type 1 where
@@ -983,22 +763,11 @@ inductive ModeledPrefix (S : Support) (ext : Extend S)
       (hv : ∀ ls : Fin ℓ → Level 0, ∃ v, v ∈ m.atoms[![]]⟦ty{ls}⟧) :
       ModeledPrefix (@S) (@ext) m₀ pre.step (m.addAxiom hv)
 
-/-! ### Exact M1–M3 target theorem statements (types only — no proofs, no `sorry`) -/
-
-/-- Exact statement type of `kernel_entry_points_sound_interim` for an M1–M3 alphabet `A` (§5). -/
-def KernelEntryPointsSoundInterimStmt (b : BuildIdentity) (A : Call → Prop) : Prop :=
-  (host : ExtractionAndHostPremises b) → KernelSound b A
-
-/-- Exact statement type of `kernel_entry_points_sound` (§4.2) over the consumer alphabet of `b`:
-every entry the two inventories name is modeled by a call, and the build is sound on them. -/
-def KernelEntryPointsSoundStmt (b : BuildIdentity) : Prop :=
-  (host : ExtractionAndHostPremises b) → InventoryModeled b ∧ KernelSound b (LeapAlphabet b)
-
-/-- Exact statement type of `kernel_consistent` (`ideas/kernel-end-statement.md` §7 lines 489–495):
+/-- Exact statement type of `kernel_consistent`:
 applies to any selected required cut `h` of `D` whose retained axioms all carry a predecessor-model
 witness in `ModeledPrefix` (a cut containing an unmodeled axiom such as `sorryAx` does not
 satisfy the `ModeledPrefix` antecedent; restriction to an axiom-free sub-catalogue is a separate
-open target noted in §7). -/
+open target). -/
 def KernelConsistentStmt : Prop :=
   ∀ {p : RustPrefix} {J : Selection p} {D : WorldFamily p J}
     (_hD : FamilyOK D)

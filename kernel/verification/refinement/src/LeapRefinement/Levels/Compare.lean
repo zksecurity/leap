@@ -3,6 +3,7 @@ module
 public import LeapRefinement.Terms.ArenaWF
 public import LeapRefinement.Fixpoint
 public import LeapRefinement.Terms.Arena
+import SessionTheory.ListLemmas
 import all Aeneas.Std.Scalar.CheckedOps.Add
 
 /-!
@@ -525,16 +526,6 @@ private theorem shifted_poly {φ : U32 → Nat} {xs ys : List Mono}
       simp only [polyEval, hb, ht]
       omega
 
-private theorem forall₂_mem_right {α β : Type} {R : α → β → Prop} {xs : List α} {ys : List β}
-    (h : List.Forall₂ R xs ys) {b : β} (hb : b ∈ ys) : ∃ a ∈ xs, R a b := by
-  induction h with
-  | nil => simp at hb
-  | cons hab _ ih =>
-    rcases List.mem_cons.mp hb with rfl | hb
-    · exact ⟨_, List.mem_cons_self, hab⟩
-    · obtain ⟨a, ha, hr⟩ := ih hb
-      exact ⟨a, List.mem_cons_of_mem _ ha, hr⟩
-
 /-- The public increment operation preserves nonemptiness and shifts polynomial evaluation by one. -/
 theorem increment_spec {poly out : Slice Mono} (hne : poly.val ≠ [])
     (h : Kernel.verified_universe.increment poly = ok (some (), out)) :
@@ -555,7 +546,7 @@ theorem increment_spec {poly out : Slice Mono} (hne : poly.val ≠ [])
     simp [he] at this
     exact hne this
   · intro m hm
-    obtain ⟨a, _, ha⟩ := forall₂_mem_right hr hm
+    obtain ⟨a, _, ha⟩ := List.Forall₂.mem_right hr _ hm
     omega
 
 /-! ### Natural handle valuations and branch choices (`Valuation.lean`, `Choices.lean`) -/
@@ -794,7 +785,7 @@ private theorem merge_choices {cs lhs rhs out}
 
 /-- The generated normalizer is sound under every zero/positive branch assignment. -/
 theorem normalize_spec (source : Kernel.verified_arena.Arena Kernel.level_ast.Univ)
-    (cs : Slice (U32 × Bool)) (hw : ArenaWF source) :
+    (cs : Slice (U32 × Bool)) :
     ∀ id out, Kernel.verified_universe.normalize source id cs = ok out →
       NormalizePost source id cs.val out := by
   partial_induct Kernel.verified_universe.normalize

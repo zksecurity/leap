@@ -1,4 +1,6 @@
 import Layered.Check.BlockDecls
+import SessionTheory.ListLemmas
+import Layered.Check.Bind
 import Layered.Check.MetaStore
 
 /-!
@@ -24,13 +26,6 @@ def MemberRoots (inp : parse.Input) (scope : List (U32 × Usize)) (q : env.Decl 
   (∀ n, ConstReach (termCell inp.t.scope) q.2 n → Declared inp n ∨ ∃ p ∈ scope, p.1 = n) ∧
   (∀ nm, LiteralAt (termCell inp.t.scope) q.1.ty nm → Spelled inp.env nm) ∧
   (∀ nm, LiteralAt (termCell inp.t.scope) q.2 nm → Spelled inp.env nm)
-
-private theorem call_of_map_err {T E F O : Type} {inst : core.ops.function.FnOnce O E F}
-    {x : Result (core.result.Result T E × parse.Input)} {r : core.result.Result T E} {s : parse.Input} {f : O} {v : T}
-    (hc : x = Result.ok (r, s)) (hm : core.result.Result.map_err inst r f = Result.ok (.Ok v)) :
-    x = Result.ok (.Ok v, s) := by
-  rw [map_err_ok_inv hm] at hc
-  exact hc
 
 /-- The insertions of `mutual_definitions` keep the string-package flag. -/
 theorem mutual_insert_loop_flag (names : alloc.vec.Vec U32) (scope : alloc.vec.Vec (U32 × Usize)) :
@@ -74,7 +69,7 @@ theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf 
   partial_induct parse.Input.mutual_definitions_loop0
   intro loop ih self iter res h hsc hsp hsub inp' hres
   obtain ⟨⟨o, iter1⟩, hn, h⟩ := bind_eq_ok h
-  try simp only [Aeneas.Std.uncurry_apply_pair] at h
+  simp only [Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨ho, hrest⟩ := slice_next_rest hn
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   cases hsl : sliceRest iter with
@@ -150,8 +145,8 @@ theorem mutual_roots_loop {inp : parse.Input} (hnt : NameTablesOK inp.env) (hwf 
       have hvw : self.views = inp.views := by rw [hself]
       have hntS : NameTablesOK self.env := he ▸ hnt
       have hwfS : TermStoreWF self.t.scope := ht ▸ hwf
-      obtain ⟨⟨sp1, rfl⟩, hc1, hr1, hl1⟩ := uninterp_ok hntS hwfS (fun h' nm m => he ▸ hsp h' nm m) hu1
-      obtain ⟨⟨sp2, rfl⟩, hc2, hr2, hl2⟩ := uninterp_ok (self := { self with string_package := sp1 }) hntS hwfS hc1 hu2
+      obtain ⟨⟨sp1, rfl⟩, hc1, hr1, hl1⟩ := uninterp_ok hntS (fun h' nm m => he ▸ hsp h' nm m) hu1
+      obtain ⟨⟨sp2, rfl⟩, hc2, hr2, hl2⟩ := uninterp_ok (self := { self with string_package := sp1 }) hntS hc1 hu2
       have ht' := validate_flagged_terms (hfl _ hpd) hv
       subst ht'
       obtain ⟨hroots, selfE, hscE, hspE, iter2, hi2, hl2'⟩ := ih _ _ _ h
@@ -296,7 +291,7 @@ theorem mutual_definition_block_facts {inp out : parse.Input} {defs : alloc.vec.
     (h : declaration.Input.mutual_definition_block inp defs sf = Result.ok (.Ok (), out)) :
     DeclsClosed out.t out.env ∧ LiteralAdmission out := by
   obtain ⟨u, p, decls, hflags, hf, hmd⟩ := mutual_definition_block_calls h
-  have hmem : ∀ q ∈ decls.val, ∃ m ∈ defs.val, FromDef inp.env u p m q := fun q hq => forall₂_mem_in hf q hq
+  have hmem : ∀ q ∈ decls.val, ∃ m ∈ defs.val, FromDef inp.env u p m q := fun q hq => List.Forall₂.mem_right hf q hq
   have hfl : ∀ q ∈ decls.val, q.1.unsafe_ = true ∨ q.1.«partial» = true := by
     intro q hq
     obtain ⟨m, -, -, -, -, -, hu, hp, -⟩ := hmem q hq

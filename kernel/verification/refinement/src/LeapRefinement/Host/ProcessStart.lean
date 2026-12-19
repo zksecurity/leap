@@ -21,12 +21,14 @@ namespace Leap.Host.Occurrence
 /-- A lane's thread-local state when the lane starts: default limits, no scope guard. -/
 def ThreadLocal.initial (p : Nat) : ThreadLocal p := ⟨ScopedLimits.initial p, []⟩
 
-/-- A lane's initial limits are the kernel's `Limits::none()` (`limits.rs`): unbounded heartbeats and no
-recursion-depth limit (its cancel token is the flag that never fires, `.never`). -/
+/-- A lane's initial scoped limits are those of the kernel's `Limits::none()` (`limits.rs`): unbounded heartbeats and
+no recursion-depth limit (its cancel token is the flag that never fires, `.never`). The `config` field is not scoped:
+`DECLARING`'s initializer takes it from the process. -/
 theorem ScopedLimits.initial_none {p : Nat} {l : Kernel.limits.Limits}
     (h : Kernel.limits.Limits.none = Aeneas.Std.Result.ok l) :
     (ScopedLimits.initial p).heartbeats = l.heartbeats ∧ (ScopedLimits.initial p).depth = l.max_rec_depth := by
   unfold Kernel.limits.Limits.none at h
+  obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨_, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   cases Aeneas.Std.Result.ok_injective h
   exact ⟨rfl, rfl⟩
@@ -46,11 +48,11 @@ theorem HeapAtStart.empty {p : Nat} : HeapAtStart (Heap.empty : WorkerHeap p) :=
 theorem HeapAtStart.createLane {p : Nat} {h : WorkerHeap p} (hs : HeapAtStart h) :
     HeapAtStart h.createLane.2 := by
   refine ⟨fun k other hk => ?_, fun other => ?_, Heap.allocate_fresh hs.2.2 _ _ _⟩
-  · show (h.allocate .lane .threadLocal (ThreadLocal.initial p)).2.entry k other = none
+  · change (h.allocate .lane .threadLocal (ThreadLocal.initial p)).2.entry k other = none
     simp only [Heap.allocate]
     rw [Heap.setEntry_away _ _ _ _ _ _ (.inl (Ne.symm hk))]
     exact hs.1 k other hk
-  · show (h.allocate .lane .threadLocal (ThreadLocal.initial p)).2.entry .lane other = none ∨
+  · change (h.allocate .lane .threadLocal (ThreadLocal.initial p)).2.entry .lane other = none ∨
       (h.allocate .lane .threadLocal (ThreadLocal.initial p)).2.entry .lane other =
         some ⟨.threadLocal, ThreadLocal.initial p⟩
     simp only [Heap.allocate]
@@ -92,5 +94,6 @@ structure CodePinned {A : ABI} (code : CodeTable A)
   abi : ∀ c args, code (.abi c args) = entry c args
   thread : ∀ start, code (.thread start) = threadEntryCode start
   site : ∀ k a, code (.site k a) = siteEntryCode k a
+  stagedDrop : ∀ path, code (.stagedDrop path) = stagedDropEntryCode path
 
 end Leap.Host.Occurrence

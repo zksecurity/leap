@@ -429,6 +429,62 @@ private theorem level_wkLevel_mk {ℓ : Nat} (rl : RawLevel ℓ) :
       (⟦rl.inst fun j : Param ℓ => RawLevel.param j.castSucc⟧ : Level (ℓ + 1)) :=
   (Level.mk_inst (fun j : Param ℓ => RawLevel.param j.castSucc) rl).symm
 
+private theorem mk_wkLevel_fn {ℓ k : Nat} (ls : Fin k → RawLevel ℓ) :
+    (fun j => Level.inst (fun i : Param ℓ => (Level.param i.castSucc : Level (ℓ + 1))) (⟦ls j⟧ : Level ℓ)) =
+      (fun j => (⟦(ls j){fun i : Param ℓ => RawLevel.param i.castSucc}⟧ : Level (ℓ + 1))) := by
+  funext j
+  exact level_wkLevel_mk (ls j)
+
+private theorem khead_denotes_wkLevel {ζ : Sigs} {E : Env ζ} {ℓ : Nat} {kh : KHead} {H : HeadSpec ζ ℓ}
+    (hd : KHead.Denotes E ℓ kh H) :
+    KHead.Denotes E (ℓ + 1) kh (H.instL fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1))) := by
+  have hinst := hd.instL (fls := FLevel.params ℓ) (rls := fun j : Param ℓ => RawLevel.param j.castSucc)
+    (by simp [FLevel.params]) (fun j => by
+      simpa [FLevel.params, Fin.castSucc, Fin.castAdd, Fin.castLE] using
+        (FLevel.Denotes.param (ℓ := ℓ + 1) (p := j.val) (by omega)))
+  have hfl_id : ∀ {fl : FLevel} {rl : RawLevel ℓ}, FLevel.Denotes fl rl →
+      fl.inst (FLevel.params ℓ) = fl := by
+    intro fl rl hfl
+    induction hfl with
+    | zero => rfl
+    | succ _ ih => simp [FLevel.inst, ih]
+    | max _ _ ih₁ ih₂ => simp [FLevel.inst, ih₁, ih₂]
+    | imax _ _ ih₁ ih₂ => simp [FLevel.inst, ih₁, ih₂]
+    | param hlt => simp [FLevel.inst, FLevel.params, hlt]
+  have hkh : kh.instLevels (FLevel.params ℓ) = kh := by
+    cases hd with
+    | ind _ _ hls hdls =>
+      simp only [KHead.instLevels]; congr 1
+      apply Array.ext (by simp) fun i hi₁ hi₂ => by
+        simpa using hfl_id (hdls ⟨i, by omega⟩)
+    | ctor _ _ _ hls hdls =>
+      simp only [KHead.instLevels]; congr 1
+      apply Array.ext (by simp) fun i hi₁ hi₂ => by
+        simpa using hfl_id (hdls ⟨i, by omega⟩)
+    | recr _ _ hls hdls hdl =>
+      simp only [KHead.instLevels]; congr 1
+      · apply Array.ext (by simp) fun i hi₁ hi₂ => by
+          simpa using hfl_id (hdls ⟨i, by omega⟩)
+      · exact hfl_id hdl
+    | quot _ hls hdls _ =>
+      simp only [KHead.instLevels]; congr 1
+      apply Array.ext (by simp) fun i hi₁ hi₂ => by
+        simpa using hfl_id (hdls i (by omega))
+  rw [hkh] at hinst
+  exact hinst
+
+private theorem strLit_wkLevel {ζ : Sigs} {ℓ k' : Nat}
+    (ηNat : Head ζ (.inductive Nat.sig)) (ηList : Head ζ (.inductive List.sig))
+    (ηChar : Head ζ (.inductive Char.sig)) (ηOfNat : Head ζ (.const .def 0))
+    (ηOfList : Head ζ (.const .def 0)) (str : String) :
+    Expr.instL (fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1)))
+      (Expr.strLit ηNat ηList ηChar ηOfNat ηOfList str : Expr ζ ℓ k') =
+      Expr.strLit ηNat ηList ηChar ηOfNat ηOfList str := by
+  dsimp only [Expr.strLit, Expr.stringOfList]
+  change ((Expr.const ηOfList ![]).app (Expr.charList ηNat ηList ηChar ηOfNat str.toList) : Expr ζ ℓ k'){fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1))} = _
+  rw [Expr.instL_app, Expr.charList_instL]
+  congr 1; dsimp only [InstLevel.inst, Expr.instL]; congr 1; funext j; exact j.elim0
+
 theorem KExpr.Denotes.wkLevel {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e : KExpr} {e' : Expr ζ ℓ k}
     (h : KExpr.Denotes E ℓ k e e') :
     KExpr.Denotes E (ℓ + 1) k e
@@ -436,86 +492,44 @@ theorem KExpr.Denotes.wkLevel {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} {e : KExpr}
   induction h with
   | bvar hlt => exact .bvar hlt
   | sort hl =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [level_wkLevel_mk]
     exact .sort (flevel_denotes_wkLevel hl)
   | const hlu hsz hls =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [mk_wkLevel_fn]
     exact .const hlu hsz (fun j => flevel_denotes_wkLevel (hls j))
   | @head _ kh H hd =>
-    have hwk : KHead.Denotes E (ℓ + 1) kh (H.instL fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1))) := by
-      have hinst := hd.instL (fls := FLevel.params ℓ) (rls := fun j : Param ℓ => RawLevel.param j.castSucc)
-        (by simp [FLevel.params]) (fun j => by
-          simpa [FLevel.params, Fin.castSucc, Fin.castAdd, Fin.castLE] using
-            (FLevel.Denotes.param (ℓ := ℓ + 1) (p := j.val) (by omega)))
-      have hfl_id : ∀ {fl : FLevel} {rl : RawLevel ℓ}, FLevel.Denotes fl rl →
-          fl.inst (FLevel.params ℓ) = fl := by
-        intro fl rl hfl
-        induction hfl with
-        | zero => rfl
-        | succ _ ih => simp [FLevel.inst, ih]
-        | max _ _ ih₁ ih₂ => simp [FLevel.inst, ih₁, ih₂]
-        | imax _ _ ih₁ ih₂ => simp [FLevel.inst, ih₁, ih₂]
-        | param hlt => simp [FLevel.inst, FLevel.params, hlt]
-      have hkh : kh.instLevels (FLevel.params ℓ) = kh := by
-        cases hd with
-        | ind _ _ hls hdls =>
-          simp only [KHead.instLevels]; congr 1
-          apply Array.ext (by simp) fun i hi₁ hi₂ => by
-            simpa using hfl_id (hdls ⟨i, by omega⟩)
-        | ctor _ _ _ hls hdls =>
-          simp only [KHead.instLevels]; congr 1
-          apply Array.ext (by simp) fun i hi₁ hi₂ => by
-            simpa using hfl_id (hdls ⟨i, by omega⟩)
-        | recr _ _ hls hdls hdl =>
-          simp only [KHead.instLevels]; congr 1
-          · apply Array.ext (by simp) fun i hi₁ hi₂ => by
-              simpa using hfl_id (hdls ⟨i, by omega⟩)
-          · exact hfl_id hdl
-        | quot _ hls hdls _ =>
-          simp only [KHead.instLevels]; congr 1
-          apply Array.ext (by simp) fun i hi₁ hi₂ => by
-            simpa using hfl_id (hdls i (by omega))
-      rw [hkh] at hinst
-      exact hinst
     change KExpr.Denotes E (ℓ + 1) _ _ ((_ : Expr ζ ℓ _){fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1))})
     rw [Expr.wkClosed_instL, ← HeadSpec.term_instL]
-    exact .head hwk
+    exact .head (khead_denotes_wkLevel hd)
   | ind hs hlu hls hdls hps _ his _ ihps ihis =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [mk_wkLevel_fn]
     exact .ind hs hlu hls (fun j => flevel_denotes_wkLevel (hdls j)) hps ihps his ihis
   | ctor hs hc hlu hls hdls hps _ hfds _ hrec _ ihps ihfds ihrec =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [mk_wkLevel_fn]
     exact .ctor hs hc hlu hls (fun j => flevel_denotes_wkLevel (hdls j)) hps ihps hfds ihfds hrec ihrec
   | recr hlu hs hls hdls hdl hps _ hms _ hmins _ his _ _ ihps ihms ihmins ihis ihmaj =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [mk_wkLevel_fn, level_wkLevel_mk]
     exact .recr hlu hs hls (fun j => flevel_denotes_wkLevel (hdls j)) (flevel_denotes_wkLevel hdl)
       hps ihps hms ihms hmins ihmins his ihis ihmaj
   | quot hlu hl _ _ ihα ihr =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [level_wkLevel_mk]
     exact .quot hlu (flevel_denotes_wkLevel hl) ihα ihr
   | quotMk hlu hl _ _ _ ihα ihr iha =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [level_wkLevel_mk]
     exact .quotMk hlu (flevel_denotes_wkLevel hl) ihα ihr iha
   | quotLift hlu hl₁ hl₂ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [level_wkLevel_mk, level_wkLevel_mk]
     exact .quotLift hlu (flevel_denotes_wkLevel hl₁) (flevel_denotes_wkLevel hl₂)
       ihα ihr ihβ ihf ihh iha
   | quotInd hlu hl _ _ _ _ _ ihα ihr ihβ ihf iha =>
-    simp only [Expr.instL, level_wkLevel_mk]
+    dsimp only [Expr.instL]; rw [level_wkLevel_mk]
     exact .quotInd hlu (flevel_denotes_wkLevel hl) ihα ihr ihβ ihf iha
   | @natLit _ _ num ηNat hlu =>
     rw [show Expr.instL (fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1))) (Expr.natLit ηNat num) =
       Expr.natLit ηNat num from Expr.natLit_instL _ ηNat num]
     exact KExpr.Denotes.natLit hlu
-  | @strLit k' _ str ηNat ηList ηChar ηOfNat ηOfList hN hL hC hON hOL =>
-    have hcl : Expr.instL (fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1)))
-        (Expr.strLit ηNat ηList ηChar ηOfNat ηOfList str : Expr ζ ℓ k') =
-        Expr.strLit ηNat ηList ηChar ηOfNat ηOfList str := by
-      unfold Expr.strLit Expr.stringOfList
-      change ((Expr.const ηOfList ![]).app (Expr.charList ηNat ηList ηChar ηOfNat str.toList) : Expr ζ ℓ k'){fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1))} = _
-      rw [Expr.instL_app, Expr.charList_instL]
-      simp [InstLevel.inst, Expr.instL, Fin.fun_vecEmpty]
-    rw [hcl]
+  | @strLit _ _ str ηNat ηList ηChar ηOfNat ηOfList hN hL hC hON hOL =>
+    rw [strLit_wkLevel ηNat ηList ηChar ηOfNat ηOfList str]
     exact KExpr.Denotes.strLit hN hL hC hON hOL
   | @proj _ _ _ _ _ η ηU hs _ hi _ _ _ _ _ _ _ hluU hlu hfi hOK _ ihe =>
     rw [show Expr.instL (fun j : Param ℓ => (Level.param j.castSucc : Level (ℓ + 1)))
@@ -535,6 +549,10 @@ theorem KTele.Denotes.wkLevel {ζ : Sigs} {E : Env ζ} {ℓ a b : Nat} {kt : Arr
     rw [← Ctx.entry_instL]
     exact (h.entries j hj).wkLevel⟩
 
+private theorem ren_lift_natAdd (m k : Nat) :
+    Ren.lift (Fin.natAdd (m := k) m) = Fin.natAdd (m := k + 1) m := by
+  funext v; cases v using Fin.lastCases <;> (apply Fin.ext; simp)
+
 /-- Adding `m` outermost variables to the context leaves de Bruijn indices unchanged! -/
 theorem KExpr.Denotes.wkLeft {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} (m : Nat)
     {e : KExpr} {e' : Expr ζ ℓ k}
@@ -544,7 +562,7 @@ theorem KExpr.Denotes.wkLeft {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} (m : Nat)
   | @bvar k idx hlt =>
     have hfin : (Fin.natAdd m ⟨k - 1 - idx, by omega⟩ : Var (m + k)) =
         ⟨m + k - 1 - idx, by omega⟩ := Fin.ext (by simp; omega)
-    simp only [Expr.rename, hfin]
+    dsimp only [Expr.rename]; rw [hfin]
     exact .bvar (by omega)
   | sort hl => exact .sort hl
   | const hlu hsz hls => exact .const hlu hsz hls
@@ -564,26 +582,24 @@ theorem KExpr.Denotes.wkLeft {ζ : Sigs} {E : Env ζ} {ℓ k : Nat} (m : Nat)
   | quotInd hlu hl _ _ _ _ _ ihα ihr ihβ ihf iha =>
     exact .quotInd hlu hl ihα ihr ihβ ihf iha
   | natLit hlu =>
-    simpa only [Expr.natLit_rename] using KExpr.Denotes.natLit hlu
+    rw [Expr.natLit_rename]; exact KExpr.Denotes.natLit hlu
   | strLit hN hL hC hON hOL =>
-    simpa only [Expr.strLit, Expr.stringOfList, Expr.rename, Expr.charList_rename, Fin.fun_vecEmpty] using
-      KExpr.Denotes.strLit hN hL hC hON hOL
+    dsimp only [Expr.strLit, Expr.stringOfList, Expr.rename]
+    rw [Expr.charList_rename]
+    exact KExpr.Denotes.strLit hN hL hC hON hOL
   | proj hs hi hluU hlu hfi hOK _ ihe =>
     rw [canonicalProjTerm_rename]
     exact .proj hs hi hluU hlu hfi hOK ihe
   | app _ _ ihf iha => exact .app ihf iha
   | @lam k _ _ _ _ _ _ iht ihb =>
-    have hren : Ren.lift (Fin.natAdd (m := k) m) = Fin.natAdd (m := k + 1) m := by
-      funext v; cases v using Fin.lastCases <;> (apply Fin.ext; simp)
-    simpa [Expr.rename, hren] using KExpr.Denotes.lam iht ihb
+    dsimp only [Expr.rename]; rw [ren_lift_natAdd]
+    exact KExpr.Denotes.lam iht ihb
   | @forallE k _ _ _ _ _ _ iht ihb =>
-    have hren : Ren.lift (Fin.natAdd (m := k) m) = Fin.natAdd (m := k + 1) m := by
-      funext v; cases v using Fin.lastCases <;> (apply Fin.ext; simp)
-    simpa [Expr.rename, hren] using KExpr.Denotes.forallE iht ihb
+    dsimp only [Expr.rename]; rw [ren_lift_natAdd]
+    exact KExpr.Denotes.forallE iht ihb
   | @letE k _ _ _ _ _ _ _ _ _ iht ihv ihb =>
-    have hren : Ren.lift (Fin.natAdd (m := k) m) = Fin.natAdd (m := k + 1) m := by
-      funext v; cases v using Fin.lastCases <;> (apply Fin.ext; simp)
-    simpa [Expr.rename, hren] using KExpr.Denotes.letE iht ihv ihb
+    dsimp only [Expr.rename]; rw [ren_lift_natAdd]
+    exact KExpr.Denotes.letE iht ihv ihb
 
 /-! ### Denotation + instantiation specs for `kRecFieldTypeExpr` and `kMotiveTypeExpr` -/
 
@@ -607,8 +623,8 @@ theorem subst_liftN_apply_bd {ζ : Sigs} {ℓ m n : Nat} (σ : Subst ζ ℓ m n)
       split
       · rfl
       · have hlt : n + (v.val - m) < n + c := by omega
-        simp only [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom, hlt]
-        rfl
+        dsimp only [Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+        rw [dite_eq_left hlt]; rfl
 
 private theorem recField_ret_spec {ζ : Sigs} {E : Env ζ} {ℓ n pos nfields arity : Nat}
     {ι : IndSig} {η : Head ζ (.inductive ι)} {kI : KInductive} {I : Inductive ζ ι}
@@ -653,11 +669,13 @@ private theorem recField_ret_spec {ζ : Sigs} {E : Env ζ} {ℓ n pos nfields ar
             omega
           simpa [harity, hnp, hidx] using h)
         hrfden.indicesSize (fun i => hrfden.indices i)
-    · simp only [Expr.inst_ind, Expr.subst, Inductive.sortType_inl, InstLevel.inst_tuple]
+    · rw [Expr.inst_ind]
+      dsimp only [Expr.subst, Inductive.sortType_inl, InstLevel.inst_tuple]
       congr 1
       funext p
-      simp only [Expr.inst_var, Expr.subst, subst_liftN_apply_bd,
-        show p.val < ι.nparams + nfields by omega, ↓reduceDIte]
+      rw [Expr.inst_var]
+      dsimp only [Expr.subst]
+      rw [subst_liftN_apply_bd, dite_eq_left (show p.val < ι.nparams + nfields by omega)]
       have : (⟨p.val, by omega⟩ : Fin (ι.nparams + nfields)) = Fin.castAdd _ p := rfl
       rw [this, Fin.append_left]
   | inr a =>
@@ -722,18 +740,20 @@ private theorem recField_ret_spec {ζ : Sigs} {E : Env ζ} {ℓ n pos nfields ar
               (fun i => (rf.indices (i.cast aux.nindices_eq)).instSelf η)) := by
         rintro _ rfl h; exact h
       exact hfinal _ hsort_eq hret_ind
-    · simp only [Expr.inst_ind, Expr.subst, Inductive.sortType_inr, InstLevel.inst_tuple]
+    · rw [Expr.inst_ind]
+      dsimp only [Expr.subst, Inductive.sortType_inr, InstLevel.inst_tuple]
       congr 1
-      · funext j; simp only [Inductive.auxLevels, hrlEq j]
+      · funext j; dsimp only [Inductive.auxLevels]; exact congrArg (InstLevel.inst ls) (hrlEq j)
       · funext q
-        simp only [Inductive.auxParams, Expr.wkN_instL]
-        rw [Expr.wkN_eq_rename, Expr.wkN_eq_rename, Expr.rename_rename,
+        dsimp only [Inductive.auxParams]
+        rw [Expr.wkN_instL, Expr.wkN_instL, Expr.wkN_eq_rename, Expr.wkN_eq_rename, Expr.rename_rename,
           ← Expr.subst_vars, Expr.subst_subst]
         congr 1
         funext p
-        simp only [Subst.comp, Expr.subst, Ren.comp, Ren.wkN, subst_liftN_apply_bd,
-          Fin.val_castAdd, show p.val < ι.nparams + nfields by omega, ↓reduceDIte]
-        have : (⟨p.val, by omega⟩ : Fin (ι.nparams + nfields)) = Fin.castAdd _ p := rfl
+        dsimp only [Subst.comp, Expr.subst, Ren.comp, Ren.wkN]
+        rw [subst_liftN_apply_bd, dite_eq_left (by simp only [Fin.val_castAdd]; omega)]
+        have : (⟨(Fin.castAdd arity (Fin.castAdd nfields p)).val, by simp only [Fin.val_castAdd]; omega⟩ : Fin (ι.nparams + nfields)) =
+            Fin.castAdd _ p := Fin.ext rfl
         rw [this, Fin.append_left]
 
 /-- Specification of `kRecFieldTypeExpr` for a primary constructor's recursive field. -/
@@ -834,19 +854,23 @@ theorem kMotiveTypeExpr_spec {ζ : Sigs} {E : Env ζ} {ℓ n pos : Nat} {ι : In
   change ((I.indexTele ls s ps).pi _) = ((I.indexTele ls s ps).snoc _).pi (.sort l)
   simp only [Ctx.pi, Tele.foldr]
   congr 1
-  simp only [Expr.inst_forallE, Expr.inst_sort, Expr.subst, Level.inst_param, snocFn_last]
+  rw [Expr.inst_forallE, Expr.inst_sort]
+  dsimp only [Expr.subst]
+  rw [Level.inst_param, snocFn_last]
   congr 1
   dsimp only [majTy']
-  simp only [Expr.inst_ind, Expr.subst, InstLevel.inst_tuple]
+  rw [Expr.inst_ind]
+  dsimp only [Expr.subst, InstLevel.inst_tuple]
   congr 1
   · funext j
     change (Level.param j.castSucc){snocFn ls l} = ls j
     rw [Level.inst_param, snocFn_castSucc]
   · funext p
-    simp only [Expr.inst_var, Expr.subst, subst_liftN_apply_bd, p.isLt, ↓reduceDIte]
+    rw [Expr.inst_var]; dsimp only [Expr.subst]
+    rw [subst_liftN_apply_bd, dite_eq_left p.isLt]
   · funext i
-    simp only [Expr.inst_var, Expr.subst, subst_liftN_apply_bd,
-      show ¬ (ι.nparams + i.val < ι.nparams) by omega, ↓reduceDIte]
+    rw [Expr.inst_var]; dsimp only [Expr.subst]
+    rw [subst_liftN_apply_bd, dite_eq_right (show ¬ (ι.nparams + i.val < ι.nparams) by omega)]
     congr 1; apply Fin.ext; simp
 
 private theorem tele_castEnd_heq {α : Nat → Type _} {a b b' : Nat} (h : b = b')
@@ -998,7 +1022,8 @@ theorem kProjMotiveBody_denotes {ζ : Sigs} {E : Env ζ} {ℓ punitPos pos : Nat
     intro p
     have hwk : ((Subst.id : Subst ζ ℓ ι.nparams ι.nparams) p).wk =
         .var ⟨ι.nparams + 1 - 1 - (kI.params.size - p.val), by omega⟩ := by
-      simp only [Subst.id, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+      dsimp only [Subst.id, Expr.wk, Expr.wkFrom, Expr.rename, Ren.wkFrom]
+      rw [dite_eq_left (by omega)]
       congr 1; apply Fin.ext; simp; omega
     rw [hwk]; exact .bvar (by omega)
   cases fieldIdx with

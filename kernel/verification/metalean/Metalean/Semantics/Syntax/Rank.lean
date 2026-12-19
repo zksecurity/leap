@@ -72,21 +72,156 @@ def Expr.headRank {n : Nat} : Expr ζ ℓ n → Nat
 
 namespace Expr
 
+@[simp] theorem headRank_var (v : Var n) : (Expr.var v : Expr ζ ℓ n).headRank = 0 := rfl
+@[simp] theorem headRank_sort (u : Level ℓ) : (Expr.sort u : Expr ζ ℓ n).headRank = 0 := rfl
+@[simp] theorem headRank_const {kind : ConstKind} {nlevels : Nat}
+    (η : Head ζ (.const kind nlevels)) (ls : Fin nlevels → Level ℓ) :
+    (Expr.const η ls : Expr ζ ℓ n).headRank = η.rank := rfl
+@[simp] theorem headRank_ind {ι : IndSig} (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts)
+    (ls : Fin ι.nlevels → Level ℓ) (ps : Fin ι.nparams → Expr ζ ℓ n)
+    (is : Fin (ι.nindices s) → Expr ζ ℓ n) :
+    (Expr.ind η s ls ps is).headRank =
+      max (η.rank - 1) (max (Finset.univ.sup fun i => (ps i).headRank)
+        (Finset.univ.sup fun i => (is i).headRank)) := rfl
+@[simp] theorem headRank_ctor {ι : IndSig} (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts)
+    (c : Fin (ι.nctors s)) (ls : Fin ι.nlevels → Level ℓ) (ps : Fin ι.nparams → Expr ζ ℓ n)
+    (fds : Fin (ι.ctors s c).nfields → Expr ζ ℓ n) (recFds : Fin (ι.ctors s c).nrecFields → Expr ζ ℓ n) :
+    (Expr.ctor η s c ls ps fds recFds).headRank =
+      max (η.rank - 1) (max (Finset.univ.sup fun i => (ps i).headRank)
+        (max (Finset.univ.sup fun i => (fds i).headRank)
+          (Finset.univ.sup fun i => (recFds i).headRank))) := rfl
+@[simp] theorem headRank_recr {ι : IndSig} (η : Head ζ (.inductive ι)) (s : ι.SortIdx)
+    (ls : Fin ι.nlevels → Level ℓ) (u : Level ℓ) (ps : Fin ι.nparams → Expr ζ ℓ n)
+    (ms : ι.SortIdx → Expr ζ ℓ n) (mins : (s : ι.SortIdx) → Fin (ι.allNctors s) → Expr ζ ℓ n)
+    (is : Fin (ι.allNindices s) → Expr ζ ℓ n) (maj : Expr ζ ℓ n) :
+    (Expr.recr η s ls u ps ms mins is maj).headRank =
+      max η.rank (max (Finset.univ.sup fun i => (ps i).headRank)
+        (max (Finset.univ.sup fun i => (ms i).headRank)
+          (max (Finset.univ.sup fun s => Finset.univ.sup fun c => (mins s c).headRank)
+            (max (Finset.univ.sup fun i => (is i).headRank) maj.headRank)))) := rfl
+@[simp] theorem headRank_quot (η : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ n) :
+    (Expr.quot η l α r).headRank = max η.rank (max α.headRank r.headRank) := rfl
+@[simp] theorem headRank_quotMk (η : Head ζ .quot) (l : Level ℓ) (α r a : Expr ζ ℓ n) :
+    (Expr.quotMk η l α r a).headRank = max η.rank (max α.headRank (max r.headRank a.headRank)) := rfl
+@[simp] theorem headRank_quotLift (η : Head ζ .quot) (l₁ l₂ : Level ℓ) (α r β f h a : Expr ζ ℓ n) :
+    (Expr.quotLift η l₁ l₂ α r β f h a).headRank =
+      max η.rank (max α.headRank (max r.headRank (max β.headRank
+        (max f.headRank (max h.headRank a.headRank))))) := rfl
+@[simp] theorem headRank_quotInd (η : Head ζ .quot) (l : Level ℓ) (α r β f a : Expr ζ ℓ n) :
+    (Expr.quotInd η l α r β f a).headRank =
+      max η.rank (max α.headRank (max r.headRank (max β.headRank (max f.headRank a.headRank)))) := rfl
+@[simp] theorem headRank_app (f e : Expr ζ ℓ n) :
+    (Expr.app f e).headRank = max f.headRank e.headRank := rfl
+@[simp] theorem headRank_lam (t : Expr ζ ℓ n) (e' : Expr ζ ℓ (n + 1)) :
+    (Expr.lam t e').headRank = max t.headRank e'.headRank := rfl
+@[simp] theorem headRank_forallE (t : Expr ζ ℓ n) (t' : Expr ζ ℓ (n + 1)) :
+    (Expr.forallE t t').headRank = max t.headRank t'.headRank := rfl
+@[simp] theorem headRank_letE (t e : Expr ζ ℓ n) (e' : Expr ζ ℓ (n + 1)) :
+    (Expr.letE t e e').headRank = max t.headRank (max e.headRank e'.headRank) := rfl
+
 theorem headRank_le_length (e : Expr ζ ℓ n) : e.headRank ≤ 2 * ζ.length := by
-  induction e <;> simp! [Head.rank_le_length,
-    (Nat.sub_le _ _).trans (Head.rank_le_length _), *]
+  induction e with
+  | var | sort => exact Nat.zero_le _
+  | const η _ => exact η.rank_le_length
+  | ind η _ _ _ _ ihp ihi =>
+    exact max_le ((Nat.sub_le _ _).trans η.rank_le_length)
+      (max_le (Finset.sup_le fun i _ => ihp i) (Finset.sup_le fun i _ => ihi i))
+  | ctor η _ _ _ _ _ _ ihp ihf ihr =>
+    exact max_le ((Nat.sub_le _ _).trans η.rank_le_length)
+      (max_le (Finset.sup_le fun i _ => ihp i)
+        (max_le (Finset.sup_le fun i _ => ihf i) (Finset.sup_le fun i _ => ihr i)))
+  | recr η _ _ _ _ _ _ _ _ ihp ihm ihc ihi ihj =>
+    exact max_le η.rank_le_length
+      (max_le (Finset.sup_le fun i _ => ihp i)
+        (max_le (Finset.sup_le fun i _ => ihm i)
+          (max_le (Finset.sup_le fun s _ => Finset.sup_le fun c _ => ihc s c)
+            (max_le (Finset.sup_le fun i _ => ihi i) ihj))))
+  | quot η _ _ _ ihα ihr => exact max_le η.rank_le_length (max_le ihα ihr)
+  | quotMk η _ _ _ _ ihα ihr iha => exact max_le η.rank_le_length (max_le ihα (max_le ihr iha))
+  | quotLift η _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+    exact max_le η.rank_le_length (max_le ihα (max_le ihr (max_le ihβ (max_le ihf (max_le ihh iha)))))
+  | quotInd η _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
+    exact max_le η.rank_le_length (max_le ihα (max_le ihr (max_le ihβ (max_le ihf iha))))
+  | app _ _ ih₁ ih₂ | lam _ _ ih₁ ih₂ | forallE _ _ ih₁ ih₂ => exact max_le ih₁ ih₂
+  | letE _ _ _ ih₁ ih₂ ih₃ => exact max_le ih₁ (max_le ih₂ ih₃)
 
 @[simp] theorem headRank_map (pre : ζ₁ ⟶ ζ₂) (e : Expr ζ₁ ℓ n) :
     (e.map pre).headRank = e.headRank := by
-  induction e <;> simp! [*]
+  induction e with
+  | var | sort => rfl
+  | const η _ => exact Head.rank_map pre η
+  | ind η _ _ _ _ ihp ihi =>
+    simp only [map.ind, headRank_ind, Head.rank_map, ihp, ihi]
+  | ctor η _ _ _ _ _ _ ihp ihf ihr =>
+    simp only [map.ctor, headRank_ctor, Head.rank_map, ihp, ihf, ihr]
+  | recr η _ _ _ _ _ _ _ _ ihp ihm ihc ihi ihj =>
+    simp only [map.recr, headRank_recr, Head.rank_map, ihp, ihm, ihc, ihi, ihj]
+  | quot η _ _ _ ihα ihr => simp only [map.quot, headRank_quot, Head.rank_map, ihα, ihr]
+  | quotMk η _ _ _ _ ihα ihr iha => simp only [map.quotMk, headRank_quotMk, Head.rank_map, ihα, ihr, iha]
+  | quotLift η _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+    simp only [map.quotLift, headRank_quotLift, Head.rank_map, ihα, ihr, ihβ, ihf, ihh, iha]
+  | quotInd η _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
+    simp only [map.quotInd, headRank_quotInd, Head.rank_map, ihα, ihr, ihβ, ihf, iha]
+  | app _ _ ih₁ ih₂ => simp only [map.app, headRank_app, ih₁, ih₂]
+  | lam _ _ ih₁ ih₂ => simp only [map.lam, headRank_lam, ih₁, ih₂]
+  | forallE _ _ ih₁ ih₂ => simp only [map.forallE, headRank_forallE, ih₁, ih₂]
+  | letE _ _ _ ih₁ ih₂ ih₃ => simp only [map.letE, headRank_letE, ih₁, ih₂, ih₃]
 
 @[simp] theorem headRank_instL (ls : Param ℓ → Level ℓ₁) (e : Expr ζ ℓ n) :
     e{ls}.headRank = e.headRank := by
-  induction e <;> simp! [*]
+  induction e with
+  | var | sort | const => rfl
+  | ind _ _ _ _ _ ihp ihi =>
+    simp only [inst_ind, headRank_ind]
+    congr 1; congr 1
+    · exact Finset.sup_congr rfl fun i _ => ihp i
+    · exact Finset.sup_congr rfl fun i _ => ihi i
+  | ctor _ _ _ _ _ _ _ ihp ihf ihr =>
+    simp only [inst_ctor, headRank_ctor]
+    congr 1; congr 1
+    · exact Finset.sup_congr rfl fun i _ => ihp i
+    · congr 1
+      · exact Finset.sup_congr rfl fun i _ => ihf i
+      · exact Finset.sup_congr rfl fun i _ => ihr i
+  | recr _ _ _ _ _ _ _ _ _ ihp ihm ihc ihi ihj =>
+    simp only [inst_recr, headRank_recr, ihj]
+    congr 1; congr 1
+    · exact Finset.sup_congr rfl fun i _ => ihp i
+    · congr 1
+      · exact Finset.sup_congr rfl fun i _ => ihm i
+      · congr 1
+        · exact Finset.sup_congr rfl fun s _ => Finset.sup_congr rfl fun c _ => ihc s c
+        · congr 1
+          exact Finset.sup_congr rfl fun i _ => ihi i
+  | quot _ _ _ _ ihα ihr => simp only [inst_quot, headRank_quot, ihα, ihr]
+  | quotMk _ _ _ _ _ ihα ihr iha => simp only [inst_quotMk, headRank_quotMk, ihα, ihr, iha]
+  | quotLift _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+    simp only [inst_quotLift, headRank_quotLift, ihα, ihr, ihβ, ihf, ihh, iha]
+  | quotInd _ _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
+    simp only [inst_quotInd, headRank_quotInd, ihα, ihr, ihβ, ihf, iha]
+  | app _ _ ih₁ ih₂ => simp only [instL_app, headRank_app, ih₁, ih₂]
+  | lam _ _ ih₁ ih₂ => simp only [inst_lam, headRank_lam, ih₁, ih₂]
+  | forallE _ _ ih₁ ih₂ => simp only [inst_forallE, headRank_forallE, ih₁, ih₂]
+  | letE _ _ _ ih₁ ih₂ ih₃ => simp only [inst_letE, headRank_letE, ih₁, ih₂, ih₃]
 
 @[simp] theorem headRank_rename {m : Nat} (ρ : Ren m n) (e : Expr ζ ℓ m) :
     (e.rename ρ).headRank = e.headRank := by
-  induction e generalizing n <;> simp! [*]
+  induction e generalizing n with
+  | var | sort | const => rfl
+  | ind _ _ _ _ _ ihp ihi => simp only [rename.ind, headRank_ind, ihp, ihi]
+  | ctor _ _ _ _ _ _ _ ihp ihf ihr => simp only [rename.ctor, headRank_ctor, ihp, ihf, ihr]
+  | recr _ _ _ _ _ _ _ _ _ ihp ihm ihc ihi ihj =>
+    simp only [rename.recr, headRank_recr, ihp, ihm, ihc, ihi, ihj]
+  | quot _ _ _ _ ihα ihr => simp only [rename.quot, headRank_quot, ihα, ihr]
+  | quotMk _ _ _ _ _ ihα ihr iha => simp only [rename.quotMk, headRank_quotMk, ihα, ihr, iha]
+  | quotLift _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+    simp only [rename.quotLift, headRank_quotLift, ihα, ihr, ihβ, ihf, ihh, iha]
+  | quotInd _ _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
+    simp only [rename.quotInd, headRank_quotInd, ihα, ihr, ihβ, ihf, iha]
+  | app _ _ ih₁ ih₂ => simp only [rename.app, headRank_app, ih₁, ih₂]
+  | lam _ _ ih₁ ih₂ => simp only [rename.lam, headRank_lam, ih₁, ih₂]
+  | forallE _ _ ih₁ ih₂ => simp only [rename.forallE, headRank_forallE, ih₁, ih₂]
+  | letE _ _ _ ih₁ ih₂ ih₃ => simp only [rename.letE, headRank_letE, ih₁, ih₂, ih₃]
 
 @[simp] theorem headRank_wkN (e : Expr ζ ℓ n) (k : Nat) :
     (e.wkN k).headRank = e.headRank :=
@@ -101,12 +236,35 @@ theorem headRank_le_length (e : Expr ζ ℓ n) : e.headRank ≤ 2 * ζ.length :=
     (e.applyBound k).headRank = e.headRank := by
   induction k with
   | zero => rfl
-  | succ k ih => simpa! [wk, wkFrom] using ih
+  | succ k ih => simpa [applyBound, wk, wkFrom] using ih
 
 theorem headRank_mapHead_le (r : HeadRen ζ₁ ζ₂) (B : Nat)
     (hr : ∀ {sig} (x : Head ζ₁ sig), (r.apply x).rank ≤ B) (e : Expr ζ₁ ℓ n) :
     (e.mapHead r).headRank ≤ B := by
-  induction e <;> simp! [hr, (Nat.sub_le _ _).trans (hr _), *]
+  induction e with
+  | var | sort => exact Nat.zero_le _
+  | const η _ => exact hr η
+  | ind η _ _ _ _ ihp ihi =>
+    exact max_le ((Nat.sub_le _ _).trans (hr η))
+      (max_le (Finset.sup_le fun i _ => ihp i) (Finset.sup_le fun i _ => ihi i))
+  | ctor η _ _ _ _ _ _ ihp ihf ihr =>
+    exact max_le ((Nat.sub_le _ _).trans (hr η))
+      (max_le (Finset.sup_le fun i _ => ihp i)
+        (max_le (Finset.sup_le fun i _ => ihf i) (Finset.sup_le fun i _ => ihr i)))
+  | recr η _ _ _ _ _ _ _ _ ihp ihm ihc ihi ihj =>
+    exact max_le (hr η)
+      (max_le (Finset.sup_le fun i _ => ihp i)
+        (max_le (Finset.sup_le fun i _ => ihm i)
+          (max_le (Finset.sup_le fun s _ => Finset.sup_le fun c _ => ihc s c)
+            (max_le (Finset.sup_le fun i _ => ihi i) ihj))))
+  | quot η _ _ _ ihα ihr => exact max_le (hr η) (max_le ihα ihr)
+  | quotMk η _ _ _ _ ihα ihr iha => exact max_le (hr η) (max_le ihα (max_le ihr iha))
+  | quotLift η _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+    exact max_le (hr η) (max_le ihα (max_le ihr (max_le ihβ (max_le ihf (max_le ihh iha)))))
+  | quotInd η _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
+    exact max_le (hr η) (max_le ihα (max_le ihr (max_le ihβ (max_le ihf iha))))
+  | app _ _ ih₁ ih₂ | lam _ _ ih₁ ih₂ | forallE _ _ ih₁ ih₂ => exact max_le ih₁ ih₂
+  | letE _ _ _ ih₁ ih₂ ih₃ => exact max_le ih₁ (max_le ih₂ ih₃)
 
 theorem headRank_instSelf_liftSelf_le {ζ₀ : Sigs} {ι : IndSig}
     (pre : ζ₀ ⟶ ζ) (η : Head ζ (.inductive ι))
@@ -195,17 +353,78 @@ theorem headRank_subst_le {m : Nat} (e : Expr ζ ℓ n) (σ : Subst ζ ℓ n m)
   | lam t e' iht ihe' | forallE t e' iht ihe' =>
     have hlift : ∀ v, (σ.lift v).headRank ≤ k := by
       intro v
-      cases v using Fin.lastCases <;> simp! [wk, wkFrom, hσ]
+      cases v using Fin.lastCases <;> simp [wk, wkFrom, hσ]
     exact max_le (iht σ (le_trans (le_max_left _ _) he) hσ)
       (ihe' σ.lift (le_trans (le_max_right _ _) he) hlift)
   | letE t e e' iht ihe ihe' =>
     have hlift : ∀ v, (σ.lift v).headRank ≤ k := by
       intro v
-      cases v using Fin.lastCases <;> simp! [wk, wkFrom, hσ]
+      cases v using Fin.lastCases <;> simp [wk, wkFrom, hσ]
     exact max_le (iht σ (le_trans (le_max_left _ _) he) hσ)
       (max_le (ihe σ (le_trans (le_max_left _ _) (le_trans (le_max_right _ _) he)) hσ)
         (ihe' σ.lift (le_trans (le_max_right _ _) (le_trans (le_max_right _ _) he)) hlift))
-  | _ => simp_all!
+  | sort _ => exact Nat.zero_le _
+  | const _ _ => exact he
+  | ind _ _ _ _ _ ihp ihi =>
+    exact max_le (le_trans (le_max_left _ _) he)
+      (max_le (Finset.sup_le fun i _ => ihp i σ
+          ((Finset.le_sup (Finset.mem_univ i)).trans (le_trans (le_max_left _ _) (le_trans (le_max_right _ _) he))) hσ)
+        (Finset.sup_le fun i _ => ihi i σ
+          ((Finset.le_sup (Finset.mem_univ i)).trans (le_trans (le_max_right _ _) (le_trans (le_max_right _ _) he))) hσ))
+  | ctor _ _ _ _ _ _ _ ihp ihf ihr =>
+    exact max_le (le_trans (le_max_left _ _) he)
+      (max_le (Finset.sup_le fun i _ => ihp i σ
+          ((Finset.le_sup (Finset.mem_univ i)).trans (le_trans (le_max_left _ _) (le_trans (le_max_right _ _) he))) hσ)
+        (max_le (Finset.sup_le fun i _ => ihf i σ
+            ((Finset.le_sup (Finset.mem_univ i)).trans (le_trans (le_max_left _ _) (le_trans (le_max_right _ _) (le_trans (le_max_right _ _) he)))) hσ)
+          (Finset.sup_le fun i _ => ihr i σ
+            ((Finset.le_sup (Finset.mem_univ i)).trans (le_trans (le_max_right _ _) (le_trans (le_max_right _ _) (le_trans (le_max_right _ _) he)))) hσ)))
+  | recr _ _ _ _ _ _ mins _ _ ihp ihm ihc ihi ihj =>
+    have h1 := le_trans (le_max_right _ _) he
+    have h2 := le_trans (le_max_right _ _) h1
+    have h3 := le_trans (le_max_right _ _) h2
+    have h4 := le_trans (le_max_right _ _) h3
+    exact max_le (le_trans (le_max_left _ _) he)
+      (max_le (Finset.sup_le fun i _ => ihp i σ ((Finset.le_sup (Finset.mem_univ i)).trans (le_trans (le_max_left _ _) h1)) hσ)
+        (max_le (Finset.sup_le fun i _ => ihm i σ ((Finset.le_sup (Finset.mem_univ i)).trans (le_trans (le_max_left _ _) h2)) hσ)
+          (max_le (Finset.sup_le fun s _ => Finset.sup_le fun c _ => ihc s c σ
+              ((Finset.le_sup (Finset.mem_univ c)).trans ((Finset.le_sup (f := fun s => Finset.univ.sup fun c => (mins s c).headRank) (Finset.mem_univ s)).trans (le_trans (le_max_left _ _) h3))) hσ)
+            (max_le (Finset.sup_le fun i _ => ihi i σ ((Finset.le_sup (Finset.mem_univ i)).trans (le_trans (le_max_left _ _) h4)) hσ)
+              (ihj σ (le_trans (le_max_right _ _) h4) hσ)))))
+  | quot _ _ _ _ ihα ihr =>
+    exact max_le (le_trans (le_max_left _ _) he)
+      (max_le (ihα σ (le_trans (le_max_left _ _) (le_trans (le_max_right _ _) he)) hσ)
+        (ihr σ (le_trans (le_max_right _ _) (le_trans (le_max_right _ _) he)) hσ))
+  | quotMk _ _ _ _ _ ihα ihr iha =>
+    have h1 := le_trans (le_max_right _ _) he
+    have h2 := le_trans (le_max_right _ _) h1
+    exact max_le (le_trans (le_max_left _ _) he)
+      (max_le (ihα σ (le_trans (le_max_left _ _) h1) hσ)
+        (max_le (ihr σ (le_trans (le_max_left _ _) h2) hσ) (iha σ (le_trans (le_max_right _ _) h2) hσ)))
+  | quotLift _ _ _ _ _ _ _ _ _ ihα ihr ihβ ihf ihh iha =>
+    have h1 := le_trans (le_max_right _ _) he
+    have h2 := le_trans (le_max_right _ _) h1
+    have h3 := le_trans (le_max_right _ _) h2
+    have h4 := le_trans (le_max_right _ _) h3
+    have h5 := le_trans (le_max_right _ _) h4
+    exact max_le (le_trans (le_max_left _ _) he)
+      (max_le (ihα σ (le_trans (le_max_left _ _) h1) hσ)
+        (max_le (ihr σ (le_trans (le_max_left _ _) h2) hσ)
+          (max_le (ihβ σ (le_trans (le_max_left _ _) h3) hσ)
+            (max_le (ihf σ (le_trans (le_max_left _ _) h4) hσ)
+              (max_le (ihh σ (le_trans (le_max_left _ _) h5) hσ) (iha σ (le_trans (le_max_right _ _) h5) hσ))))))
+  | quotInd _ _ _ _ _ _ _ ihα ihr ihβ ihf iha =>
+    have h1 := le_trans (le_max_right _ _) he
+    have h2 := le_trans (le_max_right _ _) h1
+    have h3 := le_trans (le_max_right _ _) h2
+    have h4 := le_trans (le_max_right _ _) h3
+    exact max_le (le_trans (le_max_left _ _) he)
+      (max_le (ihα σ (le_trans (le_max_left _ _) h1) hσ)
+        (max_le (ihr σ (le_trans (le_max_left _ _) h2) hσ)
+          (max_le (ihβ σ (le_trans (le_max_left _ _) h3) hσ)
+            (max_le (ihf σ (le_trans (le_max_left _ _) h4) hσ) (iha σ (le_trans (le_max_right _ _) h4) hσ)))))
+  | app _ _ ih₁ ih₂ =>
+    exact max_le (ih₁ σ (le_trans (le_max_left _ _) he) hσ) (ih₂ σ (le_trans (le_max_right _ _) he) hσ)
 
 def sizeWith {n : Nat} (w : Var n → Nat) : Expr ζ ℓ n → Nat
   | .var v => w v
@@ -230,47 +449,109 @@ def sizeWith {n : Nat} (w : Var n → Nat) : Expr ζ ℓ n → Nat
   | .forallE t t' => t.sizeWith w + t'.sizeWith (Fin.snoc w 1) + 1
   | .letE t e e' => t.sizeWith w + e.sizeWith w + e'.sizeWith (Fin.snoc w (e.sizeWith w)) + 1
 
+@[simp] theorem sizeWith_var (w : Var n → Nat) (v : Var n) :
+    (Expr.var v : Expr ζ ℓ n).sizeWith w = w v := rfl
+@[simp] theorem sizeWith_sort (w : Var n → Nat) (u : Level ℓ) :
+    (Expr.sort u : Expr ζ ℓ n).sizeWith w = 1 := rfl
+@[simp] theorem sizeWith_const {kind : ConstKind} {nlevels : Nat} (w : Var n → Nat)
+    (η : Head ζ (.const kind nlevels)) (ls : Fin nlevels → Level ℓ) :
+    (Expr.const η ls : Expr ζ ℓ n).sizeWith w = 1 := rfl
+@[simp] theorem sizeWith_ind {ι : IndSig} (w : Var n → Nat) (η : Head ζ (.inductive ι))
+    (s : Fin ι.nsorts) (ls : Fin ι.nlevels → Level ℓ) (ps : Fin ι.nparams → Expr ζ ℓ n)
+    (is : Fin (ι.nindices s) → Expr ζ ℓ n) :
+    (Expr.ind η s ls ps is).sizeWith w =
+      (Finset.univ.sum fun i => (ps i).sizeWith w) + (Finset.univ.sum fun i => (is i).sizeWith w) + 1 := rfl
+@[simp] theorem sizeWith_ctor {ι : IndSig} (w : Var n → Nat) (η : Head ζ (.inductive ι))
+    (s : Fin ι.nsorts) (c : Fin (ι.nctors s)) (ls : Fin ι.nlevels → Level ℓ)
+    (ps : Fin ι.nparams → Expr ζ ℓ n) (fds : Fin (ι.ctors s c).nfields → Expr ζ ℓ n)
+    (recFds : Fin (ι.ctors s c).nrecFields → Expr ζ ℓ n) :
+    (Expr.ctor η s c ls ps fds recFds).sizeWith w =
+      (Finset.univ.sum fun i => (ps i).sizeWith w) + (Finset.univ.sum fun i => (fds i).sizeWith w) +
+        (Finset.univ.sum fun i => (recFds i).sizeWith w) + 1 := rfl
+@[simp] theorem sizeWith_recr {ι : IndSig} (w : Var n → Nat) (η : Head ζ (.inductive ι))
+    (s : ι.SortIdx) (ls : Fin ι.nlevels → Level ℓ) (u : Level ℓ) (ps : Fin ι.nparams → Expr ζ ℓ n)
+    (ms : ι.SortIdx → Expr ζ ℓ n) (mins : (s : ι.SortIdx) → Fin (ι.allNctors s) → Expr ζ ℓ n)
+    (is : Fin (ι.allNindices s) → Expr ζ ℓ n) (maj : Expr ζ ℓ n) :
+    (Expr.recr η s ls u ps ms mins is maj).sizeWith w =
+      (Finset.univ.sum fun i => (ps i).sizeWith w) + (Finset.univ.sum fun i => (ms i).sizeWith w) +
+        (Finset.univ.sum fun s => Finset.univ.sum fun c => (mins s c).sizeWith w) +
+        (Finset.univ.sum fun i => (is i).sizeWith w) + maj.sizeWith w + 1 := rfl
+@[simp] theorem sizeWith_quot (w : Var n → Nat) (η : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ n) :
+    (Expr.quot η l α r).sizeWith w = α.sizeWith w + r.sizeWith w + 1 := rfl
+@[simp] theorem sizeWith_quotMk (w : Var n → Nat) (η : Head ζ .quot) (l : Level ℓ) (α r a : Expr ζ ℓ n) :
+    (Expr.quotMk η l α r a).sizeWith w = α.sizeWith w + r.sizeWith w + a.sizeWith w + 1 := rfl
+@[simp] theorem sizeWith_quotLift (w : Var n → Nat) (η : Head ζ .quot) (l₁ l₂ : Level ℓ)
+    (α r β f h a : Expr ζ ℓ n) :
+    (Expr.quotLift η l₁ l₂ α r β f h a).sizeWith w =
+      α.sizeWith w + r.sizeWith w + β.sizeWith w + f.sizeWith w + h.sizeWith w + a.sizeWith w + 1 := rfl
+@[simp] theorem sizeWith_quotInd (w : Var n → Nat) (η : Head ζ .quot) (l : Level ℓ)
+    (α r β f a : Expr ζ ℓ n) :
+    (Expr.quotInd η l α r β f a).sizeWith w =
+      α.sizeWith w + r.sizeWith w + β.sizeWith w + f.sizeWith w + a.sizeWith w + 1 := rfl
+@[simp] theorem sizeWith_app (w : Var n → Nat) (f e : Expr ζ ℓ n) :
+    (Expr.app f e).sizeWith w = f.sizeWith w + e.sizeWith w + 1 := rfl
+@[simp] theorem sizeWith_lam (w : Var n → Nat) (t : Expr ζ ℓ n) (e' : Expr ζ ℓ (n + 1)) :
+    (Expr.lam t e').sizeWith w = t.sizeWith w + e'.sizeWith (Fin.snoc w 1) + 1 := rfl
+@[simp] theorem sizeWith_forallE (w : Var n → Nat) (t : Expr ζ ℓ n) (t' : Expr ζ ℓ (n + 1)) :
+    (Expr.forallE t t').sizeWith w = t.sizeWith w + t'.sizeWith (Fin.snoc w 1) + 1 := rfl
+@[simp] theorem sizeWith_letE (w : Var n → Nat) (t e : Expr ζ ℓ n) (e' : Expr ζ ℓ (n + 1)) :
+    (Expr.letE t e e').sizeWith w = t.sizeWith w + e.sizeWith w + e'.sizeWith (Fin.snoc w (e.sizeWith w)) + 1 := rfl
+
 def size (e : Expr ζ ℓ n) : Nat := e.sizeWith fun _ => 1
 
 @[simp] theorem sizeWith_rename {m : Nat} (e : Expr ζ ℓ n) (ρ : Ren n m)
     (w : Var m → Nat) :
     (e.rename ρ).sizeWith w = e.sizeWith (w ∘ ρ) := by
   induction e generalizing m with
-  | lam t e' iht ihe' | forallE t e' iht ihe' =>
-    simp only [rename, sizeWith, iht, ihe']
+  | lam t e' iht ihe' =>
+    simp only [rename.lam, sizeWith_lam, iht, ihe']
+    congr 1
+    congr 1
+    apply congrArg fun w => e'.sizeWith w
+    funext v
+    cases v using Fin.lastCases <;> simp
+  | forallE t e' iht ihe' =>
+    simp only [rename.forallE, sizeWith_forallE, iht, ihe']
     congr 1
     congr 1
     apply congrArg fun w => e'.sizeWith w
     funext v
     cases v using Fin.lastCases <;> simp
   | letE t e e' iht ihe ihe' =>
-    simp only [rename, sizeWith, iht, ihe, ihe']
+    simp only [rename.letE, sizeWith_letE, iht, ihe, ihe']
     congr 1
     congr 1
     apply congrArg fun w => e'.sizeWith w
     funext v
     cases v using Fin.lastCases <;> simp
-  | _ => simp! [*]
+  | _ => simp [*]
 
 @[simp] theorem sizeWith_subst {m : Nat} (e : Expr ζ ℓ n) (σ : Subst ζ ℓ n m)
     (w : Var m → Nat) :
     (e.subst σ).sizeWith w = e.sizeWith fun v => (σ v).sizeWith w := by
   induction e generalizing m with
-  | lam t e' iht ihe' | forallE t e' iht ihe' =>
-    simp only [subst, sizeWith, iht, ihe']
+  | lam t e' iht ihe' =>
+    simp only [subst_lam, sizeWith_lam, iht, ihe']
     congr 1
     congr 1
     apply congrArg fun w => e'.sizeWith w
     funext v
-    cases v using Fin.lastCases <;> simp! [wk, wkFrom, Function.comp_def]
+    cases v using Fin.lastCases <;> simp [wk, wkFrom, Function.comp_def]
+  | forallE t e' iht ihe' =>
+    simp only [subst_forallE, sizeWith_forallE, iht, ihe']
+    congr 1
+    congr 1
+    apply congrArg fun w => e'.sizeWith w
+    funext v
+    cases v using Fin.lastCases <;> simp [wk, wkFrom, Function.comp_def]
   | letE t e e' iht ihe ihe' =>
-    simp only [subst, sizeWith, iht, ihe, ihe']
+    simp only [subst_letE, sizeWith_letE, iht, ihe, ihe']
     congr 1
     congr 1
     apply congrArg fun w => e'.sizeWith w
     funext v
-    cases v using Fin.lastCases <;> simp! [wk, wkFrom, Function.comp_def]
-  | _ => simp! [*]
+    cases v using Fin.lastCases <;> simp [wk, wkFrom, Function.comp_def]
+  | _ => simp [*]
 
 def measure (e : Expr ζ ℓ n) : Nat × Nat := (e.headRank, e.size)
 
@@ -320,11 +601,11 @@ theorem measure_ctorField {ι : IndSig} (η : Head ζ (.inductive ι)) (s : Fin 
   | left f =>
     rw [Fin.append_left]
     exact measure_lt_of_mem fds f (le_max_of_le_right (le_max_of_le_right (le_max_left _ _)))
-      (by simp only [size, sizeWith]; omega)
+      (by simp only [size, sizeWith_ctor]; omega)
   | right f =>
     rw [Fin.append_right]
     exact measure_lt_of_mem recFds f (le_max_of_le_right (le_max_of_le_right (le_max_right _ _)))
-      (by simp only [size, sizeWith]; omega)
+      (by simp only [size, sizeWith_ctor]; omega)
 
 section
 
@@ -338,16 +619,16 @@ variable {ι : IndSig} (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts)
 
 theorem measure_ind_param (i : Fin ι.nparams) :
     Prod.Lex (· < ·) (· < ·) (ps i).measure (ind η s ls ps is).measure :=
-  measure_lt_of_mem ps i (le_max_of_le_right (le_max_left _ _)) (by simp only [size, sizeWith]; omega)
+  measure_lt_of_mem ps i (le_max_of_le_right (le_max_left _ _)) (by simp only [size, sizeWith_ind]; omega)
 
 theorem measure_recr_param (i : Fin ι.nparams) :
     Prod.Lex (· < ·) (· < ·) (ps i).measure (recr η sAll ls l ps ms mins isAll maj).measure :=
-  measure_lt_of_mem ps i (le_max_of_le_right (le_max_left _ _)) (by simp only [size, sizeWith]; omega)
+  measure_lt_of_mem ps i (le_max_of_le_right (le_max_left _ _)) (by simp only [size, sizeWith_recr]; omega)
 
 theorem measure_recr_motive (i : ι.SortIdx) :
     Prod.Lex (· < ·) (· < ·) (ms i).measure (recr η sAll ls l ps ms mins isAll maj).measure :=
   measure_lt_of_mem_fintype ms i (le_max_of_le_right (le_max_of_le_right (le_max_left _ _)))
-    (by simp only [size, sizeWith]; omega)
+    (by simp only [size, sizeWith_recr]; omega)
 
 theorem measure_recr_case (s₁ : ι.SortIdx) (c : Fin (ι.allNctors s₁)) :
     Prod.Lex (· < ·) (· < ·) (mins s₁ c).measure
@@ -357,18 +638,18 @@ theorem measure_recr_case (s₁ : ι.SortIdx) (c : Fin (ι.allNctors s₁)) :
       (Finset.mem_univ s₁)).trans (le_max_of_le_right (le_max_of_le_right (le_max_of_le_right
         (le_max_left _ _)))))
     ((Finset.single_le_sum (f := fun s₂ => Finset.univ.sum fun c => (mins s₂ c).size)
-      (fun _ _ => Nat.zero_le _) (Finset.mem_univ s₁)).trans_lt (by simp only [size, sizeWith]; omega))
+      (fun _ _ => Nat.zero_le _) (Finset.mem_univ s₁)).trans_lt (by simp only [size, sizeWith_recr]; omega))
 
 theorem measure_recr_index (i : Fin (ι.allNindices sAll)) :
     Prod.Lex (· < ·) (· < ·) (isAll i).measure (recr η sAll ls l ps ms mins isAll maj).measure :=
   measure_lt_of_mem isAll i (le_max_of_le_right (le_max_of_le_right (le_max_of_le_right
-    (le_max_of_le_right (le_max_left _ _))))) (by simp only [size, sizeWith]; omega)
+    (le_max_of_le_right (le_max_left _ _))))) (by simp only [size, sizeWith_recr]; omega)
 
 theorem measure_recr_major :
     Prod.Lex (· < ·) (· < ·) maj.measure (recr η sAll ls l ps ms mins isAll maj).measure := by
   refine measure_lt (le_max_of_le_right (le_max_of_le_right (le_max_of_le_right (le_max_of_le_right
     (le_max_right _ _))))) ?_
-  simp only [size, sizeWith]
+  simp only [size, sizeWith_recr]
   omega
 
 end

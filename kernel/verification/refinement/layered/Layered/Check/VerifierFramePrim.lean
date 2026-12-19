@@ -83,7 +83,7 @@ macro "vlive_arr" : tactic => `(tactic| first
      all_goals first | assumption | (dsimp only; assumption)))
 
 section
-open Lean Meta Elab Tactic
+open Lean Meta Elab Tactic Command
 
 /-- Lift every live handle of the step's source to its target. -/
 elab "vlift " g:ident : tactic => withMainContext do
@@ -316,8 +316,9 @@ elab "vsome" : tactic => withMainContext do
     goal ← g3.tryClear d.fvarId
   replaceMainGoal [← goal.casesAnd]
 
-partial def vrunCore : TacticM Unit := do
+partial def vrunCore (advance : TacticM Bool := pure true) : TacticM Unit := do
   if (← getGoals).isEmpty then return
+  unless ← advance do return
   let done ← withMainContext do
     let some hd := (← getLCtx).findFromUserName? `h | throwError "vrun: no h"
     let ty ← instantiateMVars hd.type
@@ -362,7 +363,7 @@ partial def vrunCore : TacticM Unit := do
     for gl in gs do
       setGoals [gl]
       evalTactic (← `(tactic| vsome))
-      vrunCore
+      vrunCore advance
       rest := rest ++ (← getGoals)
     setGoals rest
 
@@ -376,6 +377,137 @@ macro "vstart " f:ident : tactic => `(tactic| (
   have h := call
   clear call))
 
+private def verifierFramePartName (env : Environment) (decl : Name) (part : Nat) : Name :=
+  mkPrivateName env (.num (decl ++ `framePart) part)
+
+/-- Advance each pending verifier proof until its segment ends, then abstract the open goals. -/
+private def verifierFrameSegment (run : TacticM Bool → TacticM Unit) (goal : MVarId) (steps : Option (IO.Ref Nat))
+    (pending : IO.Ref (Array (Expr × Expr))) (setup : TacticM Unit := pure ()) : TermElabM Unit := do
+  let rest ← Tactic.run goal do withoutRecover do
+    setup
+    run do
+      let some steps := steps | return true
+      let remaining ← steps.get
+      if remaining == 0 then return false
+      steps.set (remaining - 1)
+      return true
+  for premise in rest do
+    premise.withContext do
+      let lctx ← getLCtx
+      let target ← instantiateMVars (← premise.getType)
+      let named := #[`h, `hv, `g0, `P, `ih, `rec].filterMap fun n => lctx.findFromUserName? n
+      let mut needed := named.foldl (fun deps d => collectFVars deps d.toExpr) (collectFVars {} target)
+      for id in lctx.getFVarIds.reverse do
+        let d := lctx.get! id
+        let ty := (← instantiateMVars d.type).consumeMData
+        if needed.fvarSet.contains id || (← isProp ty) then
+          needed := collectFVars (collectFVars needed d.toExpr) ty
+          if let some value := d.value? then needed := collectFVars needed value
+      let args := lctx.getFVarIds.filter (needed.fvarSet.contains ·)
+      let ty ← instantiateMVars (← mkForallFVars (args.map mkFVar) target)
+      let hole := mkFVar (← mkFreshFVarId)
+      pending.modify (·.push (hole, ty))
+      premise.assign (mkAppN hole (args.filterMap fun id =>
+        if (lctx.get! id).isLet then none else some (mkFVar id)))
+
+private def verifierFrameParts (decl : Name) : TermElabM ((Nat → Name) × Nat) := do
+  let env ← getEnv
+  let partName := verifierFramePartName env ((← getCurrNamespace) ++ decl)
+  let mut part := 0
+  while env.contains (partName part) do
+    part := part + 1
+  return (partName, part)
+
+private def proveVerifierFramePremise (run : TacticM Bool → TacticM Unit) (premise : Expr) (remaining : Option (IO.Ref Nat))
+    (pending : IO.Ref (Array (Expr × Expr))) : TermElabM Expr := do
+  let p ← mkFreshExprMVar premise
+  let (_, goal) ← p.mvarId!.introNP premise.getForallArity
+  verifierFrameSegment run goal remaining pending
+  return p
+
+private def resumeVerifierFrame (run : TacticM Bool → TacticM Unit) (prev : Name) (remaining : Option (IO.Ref Nat))
+    (pending : IO.Ref (Array (Expr × Expr))) : TermElabM (Expr × Expr) := do
+  let mut ty := (← getConstInfo prev).type
+  let mut proof := mkConst prev
+  while ty.isForall && ty.bindingName! == `continuation do
+    let premise := ty.bindingDomain!
+    let arg ← if let some remaining := remaining then
+      if (← remaining.get) == 0 then do
+        let hole := mkFVar (← mkFreshFVarId)
+        pending.modify (·.push (hole, premise))
+        pure hole
+      else
+        proveVerifierFramePremise run premise (some remaining) pending
+    else
+      proveVerifierFramePremise run premise none pending
+    proof := mkApp proof arg
+    ty := ty.bindingBody!
+  return (ty, ← instantiateMVars proof)
+
+/-- Check and save one segment of a verifier frame traversal. -/
+def addVerifierFramePart (run : TacticM Bool → TacticM Unit) (decl : Name) (steps : Nat)
+    (initial : Option (TSyntax `term × (MVarId → TacticM Unit))) : TermElabM Unit := do
+  if steps == 0 && initial.isNone then
+    throwError "verifier frame segments must advance at least one step"
+  let (partName, part) ← verifierFrameParts decl
+  let remaining ← some <$> IO.mkRef steps
+  let pending ← IO.mkRef #[]
+  let (target, proof) ← match initial with
+    | some (syntaxType, setup) =>
+      if part != 0 then throwError "verifier frame already started"
+      let ty ← Term.elabTermEnsuringType syntaxType (mkSort .zero)
+      Term.synthesizeSyntheticMVarsNoPostponing
+      let ty ← instantiateMVars ty
+      if ty.isForall && ty.bindingName! == `continuation then
+        throwError "verifier frame target cannot begin with a binder named continuation"
+      let p ← mkFreshExprMVar ty
+      verifierFrameSegment run p.mvarId! remaining pending do
+        setup p.mvarId!
+      pure (ty, p)
+    | none =>
+      if part == 0 then throwError "verifier frame has no initial segment"
+      let prev := partName (part - 1)
+      let ty := (← getConstInfo prev).type
+      unless ty.isForall && ty.bindingName! == `continuation do
+        throwError "verifier frame has no remaining proof goals"
+      resumeVerifierFrame run prev remaining pending
+  let premises ← pending.get
+  let mut ty := target
+  let mut value := (← instantiateMVars proof).abstract (premises.map Prod.fst)
+  for (_, p) in premises.reverse do
+    ty := mkForall `continuation .implicit p ty
+    value := mkLambda `continuation .implicit p value
+  addDecl (.thmDecl {
+    «name» := partName part
+    levelParams := [], type := ty, value })
+
+/-- Begin a verifier frame proof with a checked prefix of the normal `vrun` traversal. -/
+elab "begin_verifier_frame " decl:ident " for " fn:ident steps:num " : " ty:term : command =>
+  liftTermElabM <| addVerifierFramePart (fun advance => vrunCore advance) decl.getId steps.getNat (some (ty, fun goal => do
+    let (_, body) ← goal.introNP ((← goal.getType).getForallArity - 3)
+    setGoals [body]
+    evalTactic (← `(tactic| (intro hv call hF; vstart $fn)))))
+
+/-- Begin a verifier frame with explicit setup, such as a fixed-point induction step. -/
+elab "begin_verifier_frame " decl:ident steps:num " : " ty:term " => " setup:tacticSeq : command =>
+  liftTermElabM <| addVerifierFramePart (fun advance => vrunCore advance) decl.getId steps.getNat (some (ty, fun _ => evalTactic setup))
+
+/-- Check the next segment of a verifier frame, leaving the remaining run as premises. -/
+elab "split_verifier_frame " decl:ident steps:num : command =>
+  liftTermElabM <| addVerifierFramePart (fun advance => vrunCore advance) decl.getId steps.getNat none
+
+/-- Resume a saved frame traversal and apply its proof to the current goal. -/
+def finishVerifierFrame (run : TacticM Bool → TacticM Unit) (decl : Name) : TacticM Unit := withMainContext do
+  let (partName, part) ← verifierFrameParts decl
+  if part == 0 then throwError "verifier frame has no initial segment"
+  let pending ← IO.mkRef #[]
+  let (_, proof) ← resumeVerifierFrame run (partName (part - 1)) none pending
+  setGoals (← (← getMainGoal).apply proof)
+  evalTactic (← `(tactic| all_goals assumption))
+
+/-- Finish a verifier frame by proving its remaining premises. -/
+elab "finish_verifier_frame " decl:ident : tactic => finishVerifierFrame (fun advance => vrunCore advance) decl.getId
+
 end
 
 set_option hygiene true
@@ -383,10 +515,6 @@ set_option hygiene true
 /-! ### Primitive builders -/
 
 namespace VF
-
-private theorem en_of {v w : native.Verifier} {t : term.Terms}
-    (h : w = { v with en := { v.en with t := t } }) : w.en = { v.en with t := w.en.t } := by
-  subst h; rfl
 
 private theorem built_finish {rows Δ} {v w : native.Verifier} {t : term.Terms} {i : U32} (hv : VS rows Δ v)
     (hw : w.en = { v.en with t := t }) (ext : TermsPrivExt v.en.t t) (hi : i.val < termLen t.scope)
@@ -605,7 +733,7 @@ theorem fix_functional_live {rows Δ ev} {v : native.Verifier} {u : U32} {over :
   subst hx
   obtain ⟨dm, f⟩ := x
   obtain ⟨ctx, hE⟩ := he
-  obtain ⟨d, val, hints, left, right, -, -, hf, arm⟩ := fix_functional_terms hE hv.store.terms.store call
+  obtain ⟨d, val, hints, left, right, -, -, hf, arm⟩ := fix_functional_terms hE call
   refine ⟨rawTermDenotes_lt hv.store.terms.store hf, fun y hy => ?_⟩
   rcases arm with ⟨-, hn, -⟩ | ⟨-, dom, rd, hd, hrd, -⟩
   · rw [hn] at hy; cases hy

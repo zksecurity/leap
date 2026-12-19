@@ -3,10 +3,6 @@ public import KernelModel.Std
 @[expose] public section
 open Aeneas Aeneas.Std Result ControlFlow Error
 open Kernel
-set_option linter.dupNamespace false
-set_option linter.unusedVariables false
-set_option maxHeartbeats 1000000
-set_option maxRecDepth 2048
 
 /-!
 ## Primitive `Hash::hash` dispatch boundaries and composite `Hash::hash` delegations
@@ -105,7 +101,7 @@ def TupleTBCD.Insts.CoreHashHash.hash
 
 @[rust_fun "alloc::boxed::{core::hash::Hash<alloc::boxed::Box<@T, @A>>}::hash"]
 def Box.Insts.CoreHashHash.hash
-  {T : Type _} (A : Type _) {H : Type _}
+  {T : Type _} (_ : Type _) {H : Type _}
   (corehashHashInst : core.hash.Hash T) (corehashHasherInst : core.hash.Hasher H) :
   T → H → Result H :=
   fun value state => corehashHashInst.hash corehashHasherInst value state
@@ -120,7 +116,7 @@ noncomputable def alloc.string.String.Insts.CoreHashHash.hash
 
 @[rust_fun "alloc::vec::{core::hash::Hash<alloc::vec::Vec<@T, @A>>}::hash"]
 noncomputable def alloc.vec.Vec.Insts.CoreHashHash.hash
-  {T : Type _} (A : Type _) {H : Type _}
+  {T : Type _} (_ : Type _) {H : Type _}
   (corehashHashInst : core.hash.Hash T) (corehashHasherInst : core.hash.Hasher H) :
   alloc.vec.Vec T → H → Result H :=
   fun value state =>

@@ -6,7 +6,7 @@ public import LeapRefinement.Image.Catalogue
 /-!
 # The extracted record decoders agree with the reading
 
-Over an image `from_mapped` returned on an observed backing (`Loaded`), each decoder of
+Over an image backed by a `Mapped::read` slice (`Loaded`), each decoder of
 `snapshot/decode.rs` as extracted `Matches` its reading in `Records.lean`: it returns exactly when
 the reading is `some`, and then the two values correspond. The pool readers are `words_matches`,
 `bytes_matches` and `record_matches`; a declaration record is `decl_matches`: `decode_decl_entry`
@@ -114,10 +114,12 @@ theorem congr_o {α β : Type} {r : Result α} {o o' : Option β} {R : α → β
 
 end Matches
 
-/-- An image `from_mapped` returned on a backing observed as `all`, with the directory `d` the
-reading loads from it. -/
+/-- An image backed by a mapping whose `Mapped::read` returns `all`, with a format under which
+`loadDirectory` accepts those bytes as `d` and `ImageOf` matches the image's count and section
+ranges on the same mapping. -/
 def Loaded (all : Slice U8) (d : Directory) (img : alloc.sync.Arc Kernel.flat.Image) : Prop :=
-  ∃ (mapped : _root_.flat.mapped.Mapped) (f : ImageFormat), Kernel.flat.observe mapped = Result.ok (all, true) ∧
+  ∃ (mapped : _root_.flat.mapped.Mapped) (f : ImageFormat),
+    _root_.flat.mapped.Mapped.read mapped = Result.ok all ∧
     loadDirectory f (bytesOf all) = .ok d ∧ ImageOf mapped (.Ok img) (.ok d)
 
 theorem section_aligned (d : Directory) (id : Nat) (h : widths.getD (id - 1) 0 % 4 = 0) :
@@ -156,10 +158,10 @@ theorem words_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {d :
     {img : alloc.sync.Arc Kernel.flat.Image} (hL : Loaded all d img) (off len : U32) :
     Matches (Kernel.snapshot.decode.words img off len) (poolWords (bytesOf all) d off.val len.val)
       (fun s ws => s.val.map (·.val) = ws) := by
-  obtain ⟨mapped, f, hobs, hd, himg⟩ := hL
+  obtain ⟨mapped, f, hread, hd, himg⟩ := hL
   have hw : (d.hi Kernel.flat.WORDS.val - d.lo Kernel.flat.WORDS.val) % 4 = 0 := by
     rw [WORDS_val]; exact section_aligned d WORDS (by decide)
-  obtain ⟨ws, hws, hwl, hwv⟩ := spec_eq_ok (u32s_spec mapped all hobs hd himg
+  obtain ⟨ws, hws, hwl, hwv⟩ := spec_eq_ok (u32s_spec mapped all hread hd himg
     Kernel.flat.WORDS (by rw [WORDS_val]; decide) (by rw [WORDS_val]; decide) hw)
   rw [WORDS_val] at hwl hwv
   have hoff := u32_usize_cast_val w64 off
@@ -195,8 +197,8 @@ theorem record_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {d 
     (h17 : id.val ≤ sectionCount) (hw : (d.hi id.val - d.lo id.val) % 4 = 0) (width i : Usize) :
     Matches (Kernel.snapshot.decode.record img id width i)
       (record (bytesOf all) d id.val width.val i.val) (fun s l => s.val.map (·.val) = l) := by
-  obtain ⟨mapped, f, hobs, hd, himg⟩ := hL
-  obtain ⟨ws, hws, hwl, hwv⟩ := spec_eq_ok (u32s_spec mapped all hobs hd himg id h1 h17 hw)
+  obtain ⟨mapped, f, hread, hd, himg⟩ := hL
+  obtain ⟨ws, hws, hwl, hwv⟩ := spec_eq_ok (u32s_spec mapped all hread hd himg id h1 h17 hw)
   have hs := usize_size_64 w64
   have hmaxv : Usize.max = 2 ^ 64 - 1 := by
     have : UScalar.size .Usize = Usize.max + 1 := by
@@ -283,10 +285,10 @@ theorem bytes_matches (w64 : System.Platform.numBits = 64) {all : Slice U8} {d :
     Matches (Kernel.snapshot.decode.bytes img lo hi len)
       (poolBytes (bytesOf all) d lo.val hi.val len.val)
       (fun s l => s.val.map (fun x => UInt8.ofNat x.val) = l) := by
-  obtain ⟨mapped, f, hobs, hd, himg⟩ := hL
+  obtain ⟨mapped, f, hread, hd, himg⟩ := hL
   have h1 : 1 ≤ Kernel.flat.BYTES.val := by rw [BYTES_val]; decide
   have h17 : Kernel.flat.BYTES.val ≤ sectionCount := by rw [BYTES_val]; decide
-  obtain ⟨sb, hsb, hsbv⟩ := spec_eq_ok (section_bytes_spec mapped all hobs hd himg _ h1 h17)
+  obtain ⟨sb, hsb, hsbv⟩ := spec_eq_ok (section_bytes_spec mapped all hread hd himg _ h1 h17)
   have hle := rangeOf_le hd h1 h17
   rw [bytesOf_size] at hle
   rw [BYTES_val] at hle hsbv
@@ -556,7 +558,7 @@ theorem utf8Error_char (c : Char) (l1 l2 : List U8)
       simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true, reduceCtorEq, and_false] at h
     have ha := u8_ofNat_eq (by omega) h
     rw [List.cons_append, List.nil_append, StdModel.utf8Error.eq_def]
-    try simp only
+    simp only
     rw [ite_eq_left (by omega)]
     rfl
   split at h
@@ -566,7 +568,7 @@ theorem utf8Error_char (c : Char) (l1 l2 : List U8)
     have ha := u8_ofNat_eq (by omega) h1
     have hb := u8_ofNat_eq (by omega) h2
     rw [List.cons_append, List.cons_append, List.nil_append, StdModel.utf8Error.eq_def]
-    try simp only
+    simp only
     rw [ite_eq_right (by omega), ite_eq_left (by omega)]
     rw [ite_eq_left (by omega)]
     rfl
@@ -579,7 +581,7 @@ theorem utf8Error_char (c : Char) (l1 l2 : List U8)
     have he := u8_ofNat_eq (by omega) h3
     rw [List.cons_append, List.cons_append, List.cons_append, List.nil_append,
       StdModel.utf8Error.eq_def]
-    try simp only
+    simp only
     rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left (by omega)]
     rw [ite_eq_left (by split_ifs <;> omega)]
     rw [ite_eq_left (by omega)]
@@ -593,7 +595,7 @@ theorem utf8Error_char (c : Char) (l1 l2 : List U8)
     have hf := u8_ofNat_eq (by omega) h4
     rw [List.cons_append, List.cons_append, List.cons_append, List.cons_append, List.nil_append,
       StdModel.utf8Error.eq_def]
-    try simp only
+    simp only
     rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left (by omega)]
     rw [ite_eq_left (by split_ifs <;> omega)]
     rw [ite_eq_left (by omega)]

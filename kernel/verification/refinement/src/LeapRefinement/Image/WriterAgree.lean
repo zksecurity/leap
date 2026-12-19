@@ -126,7 +126,7 @@ theorem uncached_agrees : UncachedAgrees := by
           cases o2 with
           | none => simp at hg
           | some t =>
-            simp only [ofOption, Std.bind_ok] at hg
+            simp only [Std.bind_ok] at hg
             cases Result.ok_injective hg
             simp only [Kernel.storage.producer.EntryRef.as_ref] at ha
             cases Result.ok_injective ha
@@ -134,10 +134,10 @@ theorem uncached_agrees : UncachedAgrees := by
         · rename_i hp
           cases hpg : fl.pages with
           | none =>
-            simp only [hpg, core.option.Option.as_ref, ofOption, Std.bind_ok] at hg
+            simp only [hpg] at hg
             simp at hg
           | some p =>
-            simp only [hpg, core.option.Option.as_ref, ofOption, Std.bind_ok] at hg
+            simp only [hpg, Std.bind_ok] at hg
             obtain ⟨t, ht, hg⟩ := bind_eq_ok hg
             cases Result.ok_injective hg
             simp only [Kernel.storage.producer.EntryRef.as_ref] at ha

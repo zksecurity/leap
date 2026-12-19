@@ -91,6 +91,11 @@ theorem termCell_some_of_lt {L : verified_arena.Arena level_ast.Univ} {sc : scop
   have := rawTermDenotes_cell hraw
   rwa [hval] at this
 
+/-- In a store satisfying `StoreOK`, every term cell decodes. -/
+theorem StoreOK.cellsDecode {L : verified_arena.Arena level_ast.Univ} {sc : scope_backend.Storage}
+    (hok : StoreOK L sc) : TermCellsDecode sc :=
+  fun _ hk => termCell_some_of_lt hok hk
+
 /-- A write described by `NodeSpec` keeps every cell's names below `N` when the node's are. -/
 theorem AllCellNames.write {L : verified_arena.Arena level_ast.Univ} {N : Nat}
     {sc : scope_backend.Storage} {nd : expr_ast.Node} {r : Option U32 × scope_backend.Storage}

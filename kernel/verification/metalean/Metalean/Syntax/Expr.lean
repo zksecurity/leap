@@ -51,9 +51,6 @@ As a result, this subtly supporting function η in more cases.
 Projections (.1, .2, etc.) are not included, since they are definitionally
 equal to eliminators of structures.
 -/
-@[derive_functor ζ,
-  derive_functor ℓ instL levelFunctor via Level.category,
-  derive_functor n rename renFunctor via Ren.category]
 inductive Expr (ζ : Sigs) (ℓ : Nat) : (n : Nat) → Type
   /-- De Bruijn index -/
   | var {n : Nat} (x : Var n) : Expr ζ ℓ n
@@ -116,6 +113,24 @@ syntax:max "#" num : term
 
 macro_rules | `(#$i:num) => `(Expr.var ⟨$i, by decide⟩)
 
+attribute [derive_functor_map ζ] Expr
+attribute [derive_functor_simps ζ] Expr
+attribute [derive_functor_id ζ] Expr
+attribute [derive_functor_comp ζ] Expr
+attribute [derive_functor_inst ζ] Expr
+
+attribute [derive_functor_map ℓ instL levelFunctor via Level.category] Expr
+attribute [derive_functor_simps ℓ instL levelFunctor via Level.category] Expr
+attribute [derive_functor_id ℓ instL levelFunctor via Level.category] Expr
+attribute [derive_functor_comp ℓ instL levelFunctor via Level.category] Expr
+attribute [derive_functor_inst ℓ instL levelFunctor via Level.category] Expr
+
+attribute [derive_functor_map n rename renFunctor via Ren.category] Expr
+attribute [derive_functor_simps n rename renFunctor via Ren.category] Expr
+attribute [derive_functor_id n rename renFunctor via Ren.category] Expr
+attribute [derive_functor_comp n rename renFunctor via Ren.category] Expr
+attribute [derive_functor_inst n rename renFunctor via Ren.category] Expr
+
 namespace Expr
 
 @[match_pattern] def appList (η : Expr ζ ℓ n) (args : List (Expr ζ ℓ n)) : Expr ζ ℓ n :=
@@ -149,6 +164,8 @@ def wkFrom (cut : Nat) (e : Expr ζ ℓ n) : Expr ζ ℓ (n + 1) :=
   e.rename (Ren.wkFrom cut)
 
 def wk (e : Expr ζ ℓ n) : Expr ζ ℓ (n + 1) := e.wkFrom n
+
+theorem wk_sort (u : Level ℓ) : (Expr.sort u : Expr ζ ℓ n).wk = .sort u := rfl
 
 def wkN (e : Expr ζ ℓ n) : (k : Nat) → Expr ζ ℓ (n + k)
   | 0 => e
@@ -494,7 +511,7 @@ end AuxCtorSig
 
 namespace Expr
 
-@[simp] def subst {n m : Nat} (σ : Subst ζ ℓ m n) : Expr ζ ℓ m → Expr ζ ℓ n
+def subst {n m : Nat} (σ : Subst ζ ℓ m n) : Expr ζ ℓ m → Expr ζ ℓ n
   | .var v => σ v
   | .sort u => .sort u
   | .const η ls => .const η ls
@@ -524,6 +541,48 @@ namespace Expr
   | .forallE dom cod => .forallE (dom.subst σ) (cod.subst σ.lift)
   | .letE type value body =>
       .letE (type.subst σ) (value.subst σ) (body.subst σ.lift)
+
+@[simp] theorem subst_var (σ : Subst ζ ℓ m n) (v : Var m) : (Expr.var v).subst σ = σ v := rfl
+@[simp] theorem subst_sort (σ : Subst ζ ℓ m n) (u : Level ℓ) : (Expr.sort u).subst σ = .sort u := rfl
+@[simp] theorem subst_const {kind : ConstKind} {nlevels : Nat} (σ : Subst ζ ℓ m n)
+    (η : Head ζ (.const kind nlevels)) (ls : Fin nlevels → Level ℓ) :
+    (Expr.const η ls).subst σ = .const η ls := rfl
+@[simp] theorem subst_ind (σ : Subst ζ ℓ m n) (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts)
+    (ls : Fin ι.nlevels → Level ℓ) (ps : Fin ι.nparams → Expr ζ ℓ m)
+    (is : Fin (ι.nindices s) → Expr ζ ℓ m) :
+    (Expr.ind η s ls ps is).subst σ = .ind η s ls (fun i => (ps i).subst σ) (fun i => (is i).subst σ) := rfl
+@[simp] theorem subst_ctor (σ : Subst ζ ℓ m n) (η : Head ζ (.inductive ι)) (s : Fin ι.nsorts)
+    (c : Fin (ι.nctors s)) (ls : Fin ι.nlevels → Level ℓ) (ps : Fin ι.nparams → Expr ζ ℓ m)
+    (fds : Fin (ι.ctors s c).nfields → Expr ζ ℓ m) (recFds : Fin (ι.ctors s c).nrecFields → Expr ζ ℓ m) :
+    (Expr.ctor η s c ls ps fds recFds).subst σ =
+      .ctor η s c ls (fun i => (ps i).subst σ) (fun i => (fds i).subst σ) (fun i => (recFds i).subst σ) := rfl
+@[simp] theorem subst_recr (σ : Subst ζ ℓ m n) (η : Head ζ (.inductive ι)) (s : ι.SortIdx)
+    (ls : Fin ι.nlevels → Level ℓ) (u : Level ℓ) (ps : Fin ι.nparams → Expr ζ ℓ m)
+    (ms : ι.SortIdx → Expr ζ ℓ m) (mins : (s : ι.SortIdx) → Fin (ι.allNctors s) → Expr ζ ℓ m)
+    (is : Fin (ι.allNindices s) → Expr ζ ℓ m) (maj : Expr ζ ℓ m) :
+    (Expr.recr η s ls u ps ms mins is maj).subst σ =
+      .recr η s ls u (fun i => (ps i).subst σ) (fun s => (ms s).subst σ)
+        (fun s c => (mins s c).subst σ) (fun i => (is i).subst σ) (maj.subst σ) := rfl
+@[simp] theorem subst_quot (σ : Subst ζ ℓ m n) (η : Head ζ .quot) (l : Level ℓ) (α r : Expr ζ ℓ m) :
+    (Expr.quot η l α r).subst σ = .quot η l (α.subst σ) (r.subst σ) := rfl
+@[simp] theorem subst_quotMk (σ : Subst ζ ℓ m n) (η : Head ζ .quot) (l : Level ℓ) (α r a : Expr ζ ℓ m) :
+    (Expr.quotMk η l α r a).subst σ = .quotMk η l (α.subst σ) (r.subst σ) (a.subst σ) := rfl
+@[simp] theorem subst_quotLift (σ : Subst ζ ℓ m n) (η : Head ζ .quot) (l₁ l₂ : Level ℓ)
+    (α r β f h a : Expr ζ ℓ m) :
+    (Expr.quotLift η l₁ l₂ α r β f h a).subst σ =
+      .quotLift η l₁ l₂ (α.subst σ) (r.subst σ) (β.subst σ) (f.subst σ) (h.subst σ) (a.subst σ) := rfl
+@[simp] theorem subst_quotInd (σ : Subst ζ ℓ m n) (η : Head ζ .quot) (l : Level ℓ)
+    (α r β f a : Expr ζ ℓ m) :
+    (Expr.quotInd η l α r β f a).subst σ =
+      .quotInd η l (α.subst σ) (r.subst σ) (β.subst σ) (f.subst σ) (a.subst σ) := rfl
+@[simp] theorem subst_app (σ : Subst ζ ℓ m n) (e₁ e₂ : Expr ζ ℓ m) :
+    (Expr.app e₁ e₂).subst σ = .app (e₁.subst σ) (e₂.subst σ) := rfl
+@[simp] theorem subst_lam (σ : Subst ζ ℓ m n) (dom : Expr ζ ℓ m) (body : Expr ζ ℓ (m + 1)) :
+    (Expr.lam dom body).subst σ = .lam (dom.subst σ) (body.subst σ.lift) := rfl
+@[simp] theorem subst_forallE (σ : Subst ζ ℓ m n) (dom : Expr ζ ℓ m) (cod : Expr ζ ℓ (m + 1)) :
+    (Expr.forallE dom cod).subst σ = .forallE (dom.subst σ) (cod.subst σ.lift) := rfl
+@[simp] theorem subst_letE (σ : Subst ζ ℓ m n) (type value : Expr ζ ℓ m) (body : Expr ζ ℓ (m + 1)) :
+    (Expr.letE type value body).subst σ = .letE (type.subst σ) (value.subst σ) (body.subst σ.lift) := rfl
 
 @[simp] theorem subst_id (e : Expr ζ ℓ n) : e.subst Subst.id = e := by
   induction e with
@@ -583,7 +642,7 @@ def applyBound (η : Expr ζ ℓ n) : (k : Nat) → Expr ζ ℓ (n + k)
   induction k with
   | zero => rfl
   | succ k ih =>
-      rw [applyBound, map, map_wk, ih, applyBound]
+      rw [applyBound, map.app, map_wk, ih, applyBound]
       rfl
 
 def isVar : Expr ζ ℓ n → Option Nat
@@ -859,14 +918,20 @@ theorem map_eq_mapHead (pre : ζ₁ ⟶ ζ₂) (e : Expr ζ₁ ℓ n) :
     (e.subst σ).mapHead r = (e.mapHead r).subst (fun v => (σ v).mapHead r) := by
   induction e generalizing n with
   | var => rfl
-  | lam dom body ihd ihb | forallE dom cod ihd ihb =>
-    simp only [subst, mapHead, ihd, ihb]
+  | lam dom body ihd ihb =>
+    simp only [subst_lam, mapHead, ihd, ihb]
+    congr 1
+    apply congrArg (Expr.subst · _)
+    funext v
+    cases v using Fin.lastCases <;> simp
+  | forallE dom cod ihd ihb =>
+    simp only [subst_forallE, mapHead, ihd, ihb]
     congr 1
     apply congrArg (Expr.subst · _)
     funext v
     cases v using Fin.lastCases <;> simp
   | letE t v b iht ihv ihb =>
-    simp only [subst, mapHead, iht, ihv, ihb]
+    simp only [subst_letE, mapHead, iht, ihv, ihb]
     congr 1
     apply congrArg (Expr.subst · _)
     funext w
