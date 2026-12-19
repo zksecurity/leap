@@ -174,10 +174,15 @@ impl FileStampStore {
     }
 }
 
-/// The epoch of the cache's keys. A change that makes a module's artifact or messages differ from what a binary of the
-/// same artifact format made of the same inputs over the same toolchain set bumps it, so that no cache entry of the earlier
-/// outputs is taken; the nightly's cache guard rebuilds published modules from source and fails when one differs under
-/// the same key.
+/// The epoch of the cache's keys. A change bumps it when it makes a cache entry differ from what a binary of the same
+/// artifact format made of the same inputs over the same toolchain set, so that no entry of the earlier outputs is taken:
+/// - a module's artifact or its messages (any elaboration, compilation or message change), which the nightly's cache
+///   guard detects: it rebuilds published modules from source and fails when one differs under the same key;
+/// - the index entry's other fields and their meaning (`reads`, `self_digests` and the interface digests of
+///   `build::interface`, `verify`'s prefix digest), and the module key's inputs (`plan::native_fingerprints`);
+/// - a partial artifact's record (`build::partial::Record`).
+/// Stand-ins of stock's builds are keyed by the binary itself ([`stand_in_key`]); the release server's archives' layout
+/// by their identity (`dependency_cache::archive_identity`).
 pub(crate) const CACHE_EPOCH: u32 = 1;
 
 /// What every key of the user's cache and of the release server's cache (`dependency_cache::key`) hashes besides a
@@ -385,10 +390,10 @@ impl UserCache {
         *h.finalize().as_bytes()
     }
 
-    /// [`UserCache::module_key`] as the binary of build identity `build` computes it.
-    fn module_key_of(build: &str, base: &Hash, module: &str, source: &[u8], settings: &str) -> Hash {
+    /// [`UserCache::module_key`] as a binary of cache identity `identity` computes it.
+    fn module_key_of(identity: &str, base: &Hash, module: &str, source: &[u8], settings: &str) -> Hash {
         let mut h = blake3::Hasher::new_derive_key("leap module cache v3: module");
-        h.update(build.as_bytes());
+        h.update(identity.as_bytes());
         h.update(base);
         for part in [module.as_bytes(), source, settings.as_bytes()] {
             h.update(&(part.len() as u64).to_le_bytes());
@@ -1317,9 +1322,12 @@ fn key_for_path(key: &Hash, source: &Path, real_source: &Path) -> Hash {
     *h.finalize().as_bytes()
 }
 
+/// The key of a stand-in of stock's build of the module of key `key` in workspace `workspace`: one of this binary's
+/// conversion (`LEAP_BUILD_ID`), which only this machine's builds make and read.
 fn stand_in_key(key: &Hash, workspace: &Path, source: &Path, real_source: &Path) -> Hash {
     let mut h = blake3::Hasher::new_derive_key("leap module cache v4: stand-in");
     h.update(key);
+    h.update(env!("LEAP_BUILD_ID").as_bytes());
     for part in [
         workspace.as_os_str().as_encoded_bytes(),
         source.as_os_str().as_encoded_bytes(),
@@ -1461,9 +1469,9 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// A module another binary built is not this binary's: its entry is under the other build's key.
+    /// A module a binary of another cache identity built is not this binary's: its entry is under the other identity's key.
     #[test]
-    fn another_binarys_entry_misses() {
+    fn another_identitys_entry_misses() {
         let root = std::env::temp_dir().join(format!("leap-user-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = UserCache::open_in(root.clone(), None);

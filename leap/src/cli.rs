@@ -5768,15 +5768,26 @@ impl Workspace {
     /// its artifacts of its package's modules alone and its index entries under the keys of those modules
     /// ([`Workspace::package_index_keys`]), saying what came: `Unpacked` when an archive came, `Had` when none did but the
     /// user's cache had one, `Missing` when none was there. An archive with an artifact of another module, or an entry
-    /// under another key, is refused, with a warning.
+    /// under another key, is refused, with a warning. The archive of what this binary's build derived from the top
+    /// package's set (`derived`), which holds neither, enters beside them and counts for none.
     fn admit_archives(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>,
-        downloads: Vec<(String, crate::build::dependency_cache::Fetched)>, cfg: BuildCfg) -> crate::build::dependency_cache::Got
+        downloads: Vec<(String, crate::build::dependency_cache::Fetched, bool)>, cfg: BuildCfg) -> crate::build::dependency_cache::Got
     {
         use crate::build::dependency_cache::{Fetched, Got};
         let cache = crate::elab::lean_meta::cache_dir();
         let mut got = Got::Missing;
-        for (package, fetched) in downloads {
+        for (package, fetched, derived) in downloads {
             match fetched {
+                Fetched::Staged(mut staged) if derived => {
+                    let admitted = staged.admit_artifacts(&cache, |_| false).and_then(|()| staged.admit(&cache, &Default::default()));
+                    match admitted {
+                        Ok(Got::Unpacked { bytes, .. }) =>
+                            log_line(cfg, &format!("downloaded what a build derived from {package}'s dependency set ({} MB) from the leap cache", bytes / 1_000_000)),
+                        Ok(_) => {}
+                        Err(e) => log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
+                    }
+                }
+                Fetched::Had | Fetched::Missing if derived => {}
                 Fetched::Staged(mut staged) => {
                     // The package's default targets' plan, with its native libraries built, when the workspace's plan
                     // lacks modules the archive holds.
@@ -6164,9 +6175,11 @@ impl Workspace {
 
     /// The archive of the dependency package `package` for the release server's cache, in `out`: the exit status. It
     /// holds the modules of the package's default targets (`@PACKAGE`) as a build of them in this workspace left them in
-    /// the user's cache, but for those that depend on their path, which every user builds, under the package's key; and what the build derived from the workspace's
-    /// dependency set (its snapshot and kernel image, and the startup caches), which a first build from the archive would
-    /// otherwise make again ([`crate::build::dependency_cache::pack`]).
+    /// the user's cache, but for those that depend on their path, which every user builds, under the package's key
+    /// ([`crate::build::dependency_cache::pack`]). For the package whose closure the workspace's dependency set is, beside it
+    /// the archive of what this binary's build derived from that set (its snapshot and kernel image, and the startup
+    /// caches), which a first build by this binary would otherwise make again
+    /// ([`crate::build::dependency_cache::pack_derived`]).
     fn pack_dependencies(&self, out: &Path, package: &str, cfg: BuildCfg) -> i32 {
         let plan = self.plan(&[], cfg);
         let Some((_, key, top)) = self.archive_keys(&plan).into_iter().find(|(p, _, _)| p == package) else {
@@ -6193,23 +6206,26 @@ impl Workspace {
             let artifact = crate::artifact::path(cache.store(), &entry.artifact);
             files.push(artifact.strip_prefix(&root).expect("the store in the user's cache").to_path_buf());
         }
-        // What the build derived from the workspace's dependency set, in the archive of the package whose closure it is.
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        // What the build derived from the workspace's dependency set, beside the archive of the package whose closure it is.
         let mut with = "";
-        if top {
+        let derived = top.then(|| {
             let (rows, verified) = self.available_natives(&plan);
             let set = self.dependency_set(&plan, &plan.native_fingerprints(&rows, &verified), cfg.no_olean, true)
                 .unwrap_or_else(|| fail("the user's cache lacks the workspace's dependency set: build the workspace (`leap build`) first"));
             let derived = crate::build::dependency_cache::derived_files(&root, &load_set(&set.dir).key()).unwrap_or_else(|e| fail(&e));
             if derived.snapshots { with = ", with the set's snapshot and kernel image"; }
-            files.extend(derived.files);
-        }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+            crate::build::dependency_cache::pack_derived(&key, &root, &derived.files, out, threads).unwrap_or_else(|e| fail(&e))
+        });
         let archive = crate::build::dependency_cache::pack(&key, &root, &files, out, threads).unwrap_or_else(|e| fail(&e));
-        let bytes = std::fs::metadata(&archive).map_or(0, |m| m.len());
+        let mb = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len()) / 1_000_000;
         if omitted == 0 {
-            println!("packed {package} ({} modules{with}, {} MB): {}", mine.len(), bytes / 1_000_000, archive.display());
+            println!("packed {package} ({} modules{with}, {} MB): {}", mine.len(), mb(&archive), archive.display());
         } else {
-            println!("packed {package} ({} modules, {omitted} path-dependent omitted{with}, {} MB): {}", mine.len(), bytes / 1_000_000, archive.display());
+            println!("packed {package} ({} modules, {omitted} path-dependent omitted{with}, {} MB): {}", mine.len(), mb(&archive), archive.display());
+        }
+        if let Some(derived) = derived {
+            println!("packed what this binary's build derived from {package}'s dependency set ({} MB): {}", mb(&derived), derived.display());
         }
         0
     }
@@ -6241,22 +6257,32 @@ impl Workspace {
 /// The archives of the workspace's dependency packages (`keys`, [`Workspace::archive_keys`]) downloaded and checked, not
 /// yet in the user's cache ([`Workspace::admit_archives`]): a package whose download fails, with a warning, as missing.
 fn download_archives(keys: Vec<(String, crate::artifact::Hash, bool)>, cfg: BuildCfg)
-    -> Vec<(String, crate::build::dependency_cache::Fetched)>
+    -> Vec<(String, crate::build::dependency_cache::Fetched, bool)>
 {
     use crate::build::dependency_cache::Fetched;
     // A run that caches apart from the read-only home cache takes cached modules from the home cache alone: an archive
     // unpacked into its own cache would never be read.
     if let Some(home) = crate::elab::lean_meta::cache_base_dir() {
         return keys.into_iter().map(|(package, key, _)| {
-            (package, if crate::build::dependency_cache::had(&key, &home) { Fetched::Had } else { Fetched::Missing })
+            (package, if crate::build::dependency_cache::had(&key, &home) { Fetched::Had } else { Fetched::Missing }, false)
         }).collect();
     }
-    keys.into_iter().map(|(package, key, top)| {
+    let download = |package: &str, key: &crate::artifact::Hash, derived: bool| {
         let downloading = || log_line(cfg, &format!("Downloading {package} from the leap cache..."));
-        let fetched = crate::build::dependency_cache::download(&key, &crate::elab::lean_meta::cache_dir(), top, downloading)
-            .unwrap_or_else(|e| { log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")); Fetched::Missing });
-        (package, fetched)
-    }).collect()
+        crate::build::dependency_cache::download(key, &crate::elab::lean_meta::cache_dir(), derived, downloading)
+            .unwrap_or_else(|e| { log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")); Fetched::Missing })
+    };
+    // Each package's archive, and the top package's the archive of what this binary's build derived from its set too.
+    let mut downloads = Vec::with_capacity(keys.len() + 1);
+    for (package, key, top) in keys {
+        let fetched = download(&package, &key, false);
+        downloads.push((package.clone(), fetched, false));
+        if top {
+            let derived = download(&package, &key, true);
+            downloads.push((package, derived, true));
+        }
+    }
+    downloads
 }
 
 fn exe_output_path(ws_dir: &Path, exe_file: &Path) -> PathBuf {
@@ -8064,12 +8090,12 @@ pub fn lake_options_command(args: &[String]) -> i32 {
 }
 
 /// `leap-elab cache-identity`: what this binary's keys in the release server's cache hash besides a package's own
-/// (`build::dependency_cache::key`), as JSON: its cache identity (`build::user_cache::cache_identity`) and its toolchain
-/// set's key. release/build.sh records them in a release's metadata.json, from which release/cache-key.py computes an
+/// (`build::dependency_cache::key`), as JSON: its archive identity (`build::dependency_cache::archive_identity`) and its
+/// toolchain set's key. release/build.sh records them in a release's metadata.json, from which release/cache-key.py computes an
 /// archive's key without running the binary.
 pub fn cache_identity_command() -> i32 {
     let base = load_set(&toolchain_set()).key();
-    println!("{}", serde_json::json!({"cacheIdentity": crate::build::user_cache::cache_identity(), "baseKey": crate::artifact::hex(&base)}));
+    println!("{}", serde_json::json!({"archiveIdentity": crate::build::dependency_cache::archive_identity(), "baseKey": crate::artifact::hex(&base)}));
     0
 }
 
