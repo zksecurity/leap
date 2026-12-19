@@ -639,6 +639,7 @@ impl<C: Core> Elab<C> {
         // `auxLemmasExt`: `asyncMode := .local`) stay in its environment branch.
         let (matchers, aux_lemmas) = (self.module_matchers.len(), self.module_aux_lemmas.len());
         let start = self.realization_start();
+        let checked = if fresh { self.begin_checked_realization() } else { None };
         let imported_owner = self.m.module_of(owner).is_some();
         let prev_imp = self.in_imported_realization;
         if imported_owner { self.in_imported_realization = true; }
@@ -681,6 +682,9 @@ impl<C: Core> Elab<C> {
             let made = self.realized_by[&key].consts.clone();
             for &n in made.iter() { self.note_realization_owner(n, owner); }
             self.bind_native_realization(&made);
+            if let Some(start) = checked && let Err(ex) = self.finish_checked_realization(start, &made) {
+                r = Err(ex);
+            }
             Some(made)
         } else {
             None

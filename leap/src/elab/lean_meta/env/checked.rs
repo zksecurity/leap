@@ -171,7 +171,7 @@ fn tracking<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<bool> {
 
 /// A branch with a checked predecessor can need the original function
 /// again. On a completed prefix only the two resulting states matter.
-fn keep_actions<C: Core>(rt: &Rt<H<C>>) -> bool {
+pub(super) fn keep_actions<C: Core>(rt: &Rt<H<C>>) -> bool {
     rt.host.exts.sync.branch.is_some() || !rt.host.elab_ref().m.env().proof_branches.is_empty()
 }
 
@@ -416,6 +416,83 @@ fn install<C: Core>(rt: &mut Rt<H<C>>, i: usize, value: State) -> R<()> {
     rt.host.exts.carried.insert(i);
     rt.host.exts.envs.clear();
     Ok(())
+}
+
+/// A realization is published by replaying the change from its original
+/// environment to its result. The writes that produced the result are
+/// private to the realization. In particular two proofs can demand the
+/// same definition: each extension decides how to merge repeated entries.
+pub(in crate::elab) struct Realization(View);
+
+fn replay_changes<C: Core>(
+    rt: &mut Rt<H<C>>, names: &[Name], old: Option<&Changes>, mut edits: Changes,
+    before: &ExtensionStates, after: &ExtensionStates,
+) -> R<Changes> {
+    if old.is_some_and(|o| o.ptr_eq(&edits)) { return Ok(edits); }
+    let mut constants = None;
+    for (&i, entry) in edits.iter_mut() {
+        let start = old.and_then(|m| m.get(&i));
+        if start.is_some_and(|c| Rc::ptr_eq(c, entry)) { continue; }
+        let count = start.map_or(0, |c| c.actions.len());
+        if entry.actions.len() <= count { continue; }
+        let replay = entry.ext.ref_handle().field(3);
+        if replay.is_scalar() { continue; }
+        let Some(new) = after.get(&i) else { continue };
+        let original = before.get(&i).unwrap_or(&entry.before);
+        let names = constants.get_or_insert_with(|| {
+            Obj::<lean_rt::view::List<lean::Name>>::list_of(
+                names.iter().map(|&n| super::super::syntax::lean_name_owned(&mut rt.host, n)),
+            ).erase()
+        });
+        let f = rt.apply_objs(replay.field(0).to_owned(), [
+            original.clone().into_obj(), new.clone().into_obj(), names.clone(),
+        ])?;
+        let change = Rc::make_mut(entry);
+        change.applied.take();
+        change.actions.truncate(count);
+        change.actions.push_back(Action::Modify(State::from(f)));
+    }
+    Ok(edits)
+}
+
+/// Writes inside the enclosing Lean frame have not been carried into
+/// the native journal yet. Follow the checked array selected on return.
+pub(super) fn replay_versions<C: Core>(
+    rt: &mut Rt<H<C>>, old: usize, new: usize, names: &[Name],
+) -> R<()> {
+    if old == new { return Ok(()); }
+    let versions = &rt.host.exts.sync_versions.0;
+    let Some(edits) = versions.get(&new).cloned() else { return Ok(()) };
+    let start = versions.get(&old).cloned();
+    let before = realize::version_states(rt, old);
+    let after = realize::version_states(rt, new);
+    let edits = replay_changes(rt, names, start.as_ref(), edits, &before, &after)?;
+    rt.host.exts.sync_versions.0.insert(new, edits);
+    Ok(())
+}
+
+impl Realization {
+    pub(in crate::elab) fn begin<C: Core>(rt: &Rt<H<C>>) -> Option<Self> {
+        keep_actions(rt).then(|| Self(rt.host.exts.sync.clone()))
+    }
+
+    pub(in crate::elab) fn finish<C: Core>(self, rt: &mut Rt<H<C>>, names: &[Name]) -> R<()> {
+        let start = self.0;
+        let end = rt.host.exts.sync.clone();
+        if let (Some(a), Some(b)) = (&start.forwarded, &end.forwarded) && a != b {
+            replay_versions(rt, exts_version(a.ref_handle())?, exts_version(b.ref_handle())?, names)?;
+        }
+        if let Some(edits) = end.branch {
+            let edits = replay_changes(rt, names, start.branch.as_ref(), edits, &start.checked, &end.checked)?;
+            rt.host.exts.sync.branch = Some(edits);
+        }
+        for (j, (proof, edits)) in end.following.into_iter().enumerate() {
+            let old = start.following.iter().find(|(p, _)| p.same_producer(&proof)).map(|(_, m)| m);
+            let edits = replay_changes(rt, names, old, edits, &start.checked, &end.checked)?;
+            rt.host.exts.sync.following[j].1 = edits;
+        }
+        Ok(())
+    }
 }
 
 /// A compiler task publishes its checked environment while the local

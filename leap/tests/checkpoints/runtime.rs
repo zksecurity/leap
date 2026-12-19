@@ -1134,17 +1134,24 @@ fn proof_pool_compiles_realizations_before_later_definitions() {
   | .negSucc n => .negSucc n
 
 theorem poolSign_zero : poolSign 0 = 0 := by simp [poolSign]
+theorem poolSign_eq : 0 = poolSign 0 := by simp [poolSign]
 
 def poolOrZero (x : Int) (b : Bool) : Int := if b then x else 0
 "#);
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
     let status = rows(&project.0.join("out"));
-    assert_eq!(status[0]["workerProofs"], 61);
+    assert_eq!(status[0]["workerProofs"], 62);
     let decls = ir_decls(&project, "CompPoly", |d| {
         let name = d.field(0).downcast::<lean_rt::views::Name>().unwrap().to_string();
         (name, object_text(d.field(0)), object_text(d))
     });
+    // A realization requested on both proof branches must replay
+    // through the compiler extension's filter on the destination.
+    let mut names = std::collections::HashSet::new();
+    for (name, _, _) in &decls {
+        assert!(names.insert(name), "repeated compiler declaration {name}");
+    }
     let (_, helper, _) = decls.iter().find(|(n, _, _)| n == "_private.CompPoly.0.poolSign.match_1.splitter._redArg._closed_0").unwrap();
     let (_, _, body) = decls.iter().find(|(n, _, _)| n == "poolOrZero").unwrap();
     assert!(body.contains(helper), "{body}");

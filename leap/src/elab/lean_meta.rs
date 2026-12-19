@@ -6805,6 +6805,16 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    pub(super) fn begin_checked_realization(&mut self) -> Option<env::CheckedRealization> {
+        if !Meta::<C>::loaded() { return None; }
+        env::CheckedRealization::begin(&Meta::enter(self)?.rt)
+    }
+
+    pub(super) fn finish_checked_realization(&mut self, start: env::CheckedRealization, made: &[Name]) -> R<()> {
+        let mut meta = Meta::enter(self).expect("a running realization");
+        start.finish(&mut meta.rt, made).map_err(|Trap(t)| crate::meta::Ex::error(t))
+    }
+
     /// A native request found `n` made: the memoized realization that made it is replayed into the Lean environment
     /// the native elaborator works in, as Lean's `realizeConst` replays it into its caller's.
     pub(in crate::elab) fn replay_realization_of(&mut self, n: crate::name::Name) {

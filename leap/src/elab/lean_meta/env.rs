@@ -101,7 +101,7 @@ mod async_consts;
 mod documents;
 mod checked;
 pub(crate) use checked::{BranchWrites, ProofUpdates};
-pub(in crate::elab) use checked::join_proof_updates;
+pub(in crate::elab) use checked::{Realization as CheckedRealization, join_proof_updates};
 pub(super) use checked::changed_checked;
 pub(crate) use documents::Documentation;
 use documents::proof_doc_state;
@@ -14511,7 +14511,6 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)).erase())
     })();
     super::layers::leave_into(rt, layer, core_state)?;
-    drop(env0);
     // The realization's constants and records, the metadata just taken among them, are its memo.
     if realized {
         rt.elab().memoize_realization(n, start);
@@ -14520,6 +14519,12 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         for &m in made.iter() {
             e.note_realization_owner(m, for_const);
             e.note_realized(m);
+        }
+        if checked::keep_actions(rt) {
+            let env1 = core_state.get_owned();
+            let old = checked_exts_version(rt, env0.ref_handle())?;
+            let new = checked_exts_version(rt, env1.borrow().env())?;
+            checked::replay_versions(rt, old, new, &made)?;
         }
     }
     result
