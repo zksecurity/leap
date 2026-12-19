@@ -259,4 +259,74 @@ run_cmd liftTermElabM do
   unless i1 == i2 do
     throwError "expected sibling imported realizations to advance decl ngen identically, got {i1} vs {i2}"
 
+  -- Switching back to an earlier live Lean environment via `setEnv` must use that environment's
+  -- `localRealizationCtxMap` aux-lemma snapshot, not a later branch's enable for the same owner.
+  let (ty52, pf52) := mkEqNat 52
+  let seeded52 ← mkAuxLemma [] ty52 pf52 (cache := true)
+  addDecl <| .defnDecl {
+    name := `localSwitchOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 52
+    hints := .abbrev
+    safety := .safe
+  }
+  let preEnv ← getEnv
+  enableRealizationsForConst `localSwitchOwner
+  let firstEnv ← getEnv
+  setEnv preEnv
+  modifyEnv fun env => auxLemmasExt.setState env {}
+  enableRealizationsForConst `localSwitchOwner
+  let secondEnv ← getEnv
+  setEnv firstEnv
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_switch_first do
+    let envIn ← getEnv
+    let key52 : AuxLemmaKey := { type := ty52, isPrivate := !envIn.isExporting, defeq := false }
+    unless ((auxLemmasExt.getState envIn).lemmas.find? key52).isSome do
+      throwError "expected seeded {seeded52} to survive switching back to firstEnv"
+    addDecl <| .thmDecl {
+      name := `localSwitchOwner.aux_switch_first
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  setEnv secondEnv
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_switch_second do
+    let envIn ← getEnv
+    let key52 : AuxLemmaKey := { type := ty52, isPrivate := !envIn.isExporting, defeq := false }
+    if ((auxLemmasExt.getState envIn).lemmas.find? key52).isSome then
+      throwError "expected cleared auxLemmasExt in secondEnv not to contain {seeded52}"
+    addDecl <| .thmDecl {
+      name := `localSwitchOwner.aux_switch_second
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+
   logInfo "aux_lemma_cache_persistence ok"
+
+-- 5. Speculative native `enable_realizations` (matcher registration) rolled back by tactic backtracking,
+--    then retried after seeding `auxLemmasExt`, must still capture the seeded cache.
+theorem speculativeMatcherRollback : True := by
+  first
+  | have _ : Nat := match (0 : Nat) with | 0 => 0 | n + 1 => n
+    fail
+  | run_tac do
+      let (ty53, pf53) := mkEqNat 53
+      let _ ← mkAuxLemma [] ty53 pf53 (cache := true)
+    have _ : Nat := match (0 : Nat) with | 0 => 0 | n + 1 => n
+    run_tac do
+      let (ty53, _) := mkEqNat 53
+      let owner := `speculativeMatcherRollback.match_1
+      realizeConst owner `speculativeMatcherRollback.match_1.aux_retry_probe do
+        let envIn ← getEnv
+        let key53 : AuxLemmaKey := { type := ty53, isPrivate := !envIn.isExporting, defeq := false }
+        unless ((auxLemmasExt.getState envIn).lemmas.find? key53).isSome do
+          throwError "expected seeded aux lemma to be captured on retried native matcher enable"
+        addDecl <| .thmDecl {
+          name := `speculativeMatcherRollback.match_1.aux_retry_probe
+          levelParams := []
+          type := mkConst ``True
+          value := mkConst ``True.intro
+        }
+    trivial

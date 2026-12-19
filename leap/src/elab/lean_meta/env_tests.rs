@@ -824,3 +824,21 @@ fn constants_extra_overlay_is_persistent_and_retires_on_drop() {
     drop(base);
     drop(exts);
 }
+
+#[test]
+fn retain_declared_realizations_preserves_aux_lemma_snapshot_sharing() {
+    let mut exts = Exts::default();
+    let kept = Name(10);
+    let spec = Name(11);
+    exts.realization_aux_lemmas.insert(kept, Some(State::from(Obj::scalar(1))));
+    let saved = checkpoint(&mut exts);
+    let before = exts.realization_aux_lemmas.clone();
+    exts.realization_aux_lemmas.insert(spec, Some(State::from(Obj::scalar(2))));
+    assert!(!exts.realization_aux_lemmas.ptr_eq(&before));
+    restore_checkpoint(&mut exts, Some(&saved));
+    assert!(exts.realization_aux_lemmas.ptr_eq(&before));
+    assert!(exts.realization_aux_lemmas.contains_key(&kept));
+    assert!(!exts.realization_aux_lemmas.contains_key(&spec));
+    exts.retain_declared_realizations(|n| n == kept.0);
+    assert!(exts.realization_aux_lemmas.ptr_eq(&before));
+}

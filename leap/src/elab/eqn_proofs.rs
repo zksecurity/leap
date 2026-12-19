@@ -56,15 +56,12 @@ impl<C: Core> Elab<C> {
     /// Record that `c` has a realization context from now on, after those given before.
     pub(in crate::elab) fn enable_realization_context(&mut self, c: Name) {
         let next = self.realizations_enabled.len();
-        let fresh = !self.realizations_enabled.contains_key(&c);
         self.realizations_enabled.entry(c).or_insert(next);
         if self.m.env().index_of(c).is_some() {
             let env_len = self.m.env().len();
             self.realization_env_len.entry(c).or_insert(env_len);
         }
-        if fresh {
-            self.save_realization_aux_lemma_cache(c);
-        }
+        self.save_realization_aux_lemma_cache(c);
     }
 
     /// Whether `n` was declared after the active `realizeConst` owner's realization context was enabled, so it is

@@ -1309,6 +1309,28 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
     })
 }
 
+/// If `env`'s `localRealizationCtxMap` (field 6) holds a realization context for `name`, return its frozen
+/// `auxLemmasExt` state (`Some(Some(state))` when present, `Some(None)` when empty). Returns `None` when `env`
+/// has no Lean realization context for `name` (e.g. a natively-enabled owner).
+pub(super) fn local_realization_aux_lemma_state<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env: Ref<'_>,
+    name: Ref<'_>,
+) -> R<Option<Option<State>>> {
+    let checked = super::Env::of(env)?;
+    if !checked.full() {
+        return Ok(None);
+    }
+    let out = context_lookup(rt, checked.get().field(6), name)?;
+    if out.borrow().is_scalar() {
+        return Ok(None);
+    }
+    let saved = out.borrow().field(0).field(0).to_owned();
+    drop(out);
+    let state = super::aux_lemma_state_in_env(rt, super::Env::of(saved.borrow())?)?;
+    Ok(Some(state))
+}
+
 fn context_lookup<C: Core>(rt: &mut Rt<H<C>>, map: Ref<'_>, name: Ref<'_>) -> R<Obj> {
     let f = rt.host.fns.realization_helpers[0];
     helper_obj(rt, f, [map.to_owned(), name.to_owned()])
@@ -1375,11 +1397,15 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     use crate::info::Red;
     let status = [Red::Reducible, Red::Semireducible, Red::Irreducible, Red::ImplicitReducible, Red::InstanceReducible][status as usize];
     let env_checked = super::Env::of(env)?;
-    if env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active {
+    let in_active = env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active;
+    if in_active {
         rt.elab().enable_lean_realizations(n, status);
-        super::save_realization_aux_lemma_from_env(rt, n, env_checked, true)?;
     }
     let saved = freeze(rt, env_checked, false)?;
+    if in_active {
+        let aux = super::aux_lemma_state_in_env(rt, super::Env::of(saved.borrow())?)?;
+        rt.host.exts.realization_aux_lemmas.insert(n, aux);
+    }
     let saved_id = super::Env::of(saved.borrow())?.scope();
     if saved_id != 0 {
         let saved_ctx = rt.host.exts.realizations.context(saved_id);

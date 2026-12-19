@@ -1664,7 +1664,6 @@ impl Exts {
 
     pub(super) fn retain_declared_realizations(&mut self, mut keep: impl FnMut(u32) -> bool) {
         self.realizations.retain_declared(&mut keep);
-        self.realization_aux_lemmas.retain(|n, _| keep(n.0));
         loop {
             self.collect_versions();
             let collected = self.realizations.collect();
@@ -7198,7 +7197,7 @@ fn replace_lean_ext_array(arr: Ref<'_, lean_rt::view::Array<Any>>, index: usize,
     ).erase()
 }
 
-fn aux_lemma_state_in_env<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<Option<State>> {
+pub(super) fn aux_lemma_state_in_env<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<Option<State>> {
     let ext = lean_rt::calls::aux_lemmas_ext(rt)?;
     if lean_states(env.exts()) {
         let idx = ext_idx(ext.borrow().erase());
@@ -7208,8 +7207,8 @@ fn aux_lemma_state_in_env<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<Option<
     built_state(rt, ext.borrow().erase(), env)
 }
 
-pub(super) fn save_realization_aux_lemma_from_env<C: Core>(rt: &mut Rt<H<C>>, c: Name, env: Env<'_>, overwrite: bool) -> R<()> {
-    if !overwrite && rt.host.exts.realization_aux_lemmas.contains_key(&c) {
+fn save_realization_aux_lemma_from_env<C: Core>(rt: &mut Rt<H<C>>, c: Name, env: Env<'_>) -> R<()> {
+    if rt.host.exts.realization_aux_lemmas.contains_key(&c) {
         return Ok(());
     }
     let state = match aux_lemma_state_in_env(rt, env)? {
@@ -7296,7 +7295,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 let module = rt.elab().module;
                 environment(rt, module)?
             };
-            save_realization_aux_lemma_from_env(rt, c, Env::of(env.ref_handle())?, false)
+            save_realization_aux_lemma_from_env(rt, c, Env::of(env.ref_handle())?)
         })();
         drop(meta);
         result.unwrap_or_else(|e| panic!("meta layer: saving realization auxLemmasExt: {e:?}"))
@@ -7334,9 +7333,22 @@ impl<C: Core> crate::elab::Elab<C> {
             let start = if imported {
                 empty_aux_lemmas_state(rt)?
             } else {
-                match rt.host.exts.realization_aux_lemmas.get(&owner).cloned().flatten() {
-                    Some(s) => s,
-                    None => empty_aux_lemmas_state(rt)?,
+                let lean_ctx_state = if rt.host.exts.forwarded_exts.is_none()
+                    && let Some(cell) = rt.host.core_state()
+                {
+                    let env = cell.borrow().with_value(rt, |st| State::of(st.env()));
+                    let lean_owner = super::syntax::lean_name_owned(&mut rt.host, owner);
+                    realize::local_realization_aux_lemma_state(rt, env.ref_handle(), lean_owner.borrow())?
+                } else {
+                    None
+                };
+                match lean_ctx_state {
+                    Some(Some(s)) => s,
+                    Some(None) => empty_aux_lemmas_state(rt)?,
+                    None => match rt.host.exts.realization_aux_lemmas.get(&owner).cloned().flatten() {
+                        Some(s) => s,
+                        None => empty_aux_lemmas_state(rt)?,
+                    },
                 }
             };
             set_active_aux_lemma_state(rt, mark.index, start)
@@ -13612,6 +13624,11 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let outer_aux_mark = core_aux_lemma_mark(rt, core_state)?;
     let start_aux_state = if imported_owner {
         empty_aux_lemmas_state(rt)?
+    } else if let Some(ctx_state) = realize::local_realization_aux_lemma_state(rt, env0.ref_handle(), call.for_const)? {
+        match ctx_state {
+            Some(s) => s,
+            None => empty_aux_lemmas_state(rt)?,
+        }
     } else {
         match rt.host.exts.realization_aux_lemmas.get(&for_const).cloned().flatten() {
             Some(s) => s,
