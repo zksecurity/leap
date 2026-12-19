@@ -1942,6 +1942,33 @@ run_meta do
 }
 
 #[test]
+fn proof_pool_keeps_compiler_hints_with_their_cliques() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Compiler.InlineAttrs");
+    source.push_str(r#"
+open Lean
+mutual
+def scalar (x : Nat) : Nat := x + 1
+def segment (xs : List Nat) : Nat :=
+  match xs with
+  | [] => 0
+  | x :: rest => scalar x + segment rest
+termination_by sizeOf xs
+end
+
+run_meta do
+  let env ← getEnv
+  let mut found := false
+  for (n, _) in env.constants.map₂.toList do
+    if let .str _ "splitter" := n then
+      unless (Compiler.getInlineAttribute? env n).isSome do throwError "missing inline attribute on {n}"
+      found := true
+  unless found do throwError "expected a generated splitter"
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
+#[test]
 fn proof_pool_freezes_cliques_at_their_own_enable_points() {
     let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
     source.push_str(r#"

@@ -1261,6 +1261,23 @@ impl<C: Core> Elab<C> {
         };
         let main_id = decl_id(self, &commands[0]);
         let cliques = el.groups.len();
+        // Staging a mutual block queues code and compiler hints for all
+        // cliques. Release just the current clique's inputs before applying
+        // its attributes. A later splitter is not yet a visible declaration,
+        // so the compiler would discard its inline mark.
+        fn stage<T>(queue: &mut Vec<T>) -> impl FnMut(&mut Vec<T>, usize, bool) + use<T> {
+            let mut entries = std::mem::take(queue).into_iter().enumerate().peekable();
+            move |queue, end, last| {
+                while let Some((_, entry)) = entries.next_if(|(i, _)| last || *i < end) {
+                    queue.push(entry);
+                }
+            }
+        }
+        let mut staged = (cliques > 1).then(|| (
+            stage(&mut self.compile_queue),
+            stage(&mut self.inline_marks),
+            stage(&mut self.implemented_by),
+        ));
         if cliques > 1 {
             // The recursion compilers staged the whole block so a later
             // clique could use an earlier one. Publish in Lean's order:
@@ -1297,12 +1314,17 @@ impl<C: Core> Elab<C> {
         let source = |name: Name| names.iter().position(|&n| n == name).map(|i| (&commands[i], examples[i]));
         let previous = std::mem::replace(&mut self.decl_attrs, true);
         let result = (|| {
-            let mut compiled = 0;
             for (i, group) in el.groups.into_iter().enumerate() {
                 if i != 0 {
                     self.decl_attrs = previous;
                     publish_through(self, if i + 1 == cliques { count } else { group.declarations_end })?;
                     self.decl_attrs = true;
+                }
+                if let Some((compile, inline, implemented_by)) = &mut staged {
+                    let last = i + 1 == cliques;
+                    compile(&mut self.compile_queue, group.compile_end, last);
+                    inline(&mut self.inline_marks, group.inline_end, last);
+                    implemented_by(&mut self.implemented_by, group.implemented_by_end, last);
                 }
                 self.apply_predef_group_attrs(&group, |me, name, attrs| {
                     if let Some((cmd, example)) = source(name) {
@@ -1323,10 +1345,9 @@ impl<C: Core> Elab<C> {
                 let verso_doc = group.docs.iter().any(|(_, doc, _)| doc.arg(1).kind() == verso);
                 if i + 1 < cliques || verso_doc {
                     let saved_aux = (self.aux_name_base, self.aux_name_idx, self.aux_name_parents.clone(), self.command_aux_name_idx);
-                    let r = self.compile_queued(group.compile_end - compiled);
+                    let r = self.lean_meta_compile();
                     (self.aux_name_base, self.aux_name_idx, self.aux_name_parents, self.command_aux_name_idx) = saved_aux;
                     r?;
-                    compiled = group.compile_end;
                 }
                 if !group.recursive { self.finish_predef_realizations(&group.realizations)?; }
                 for (name, doc, binders) in group.docs {

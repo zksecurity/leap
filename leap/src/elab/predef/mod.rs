@@ -402,6 +402,8 @@ impl<C: Core> Elab<C> {
             group.declarations_end = self.aux_decls.len() + usize::from(out.is_some());
             group.overlay_end = self.m.aux_len();
             group.compile_end = self.compile_queue.len();
+            group.inline_end = self.inline_marks.len();
+            group.implemented_by_end = self.implemented_by.len();
             groups.push(group);
         }
         match out {

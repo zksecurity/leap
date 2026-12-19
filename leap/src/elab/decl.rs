@@ -334,9 +334,10 @@ pub struct PreDefGroup {
     /// this clique, before any declarations of the following clique.
     pub(super) declarations_end: usize,
     pub(super) overlay_end: usize,
-    /// The length of the compile queue once the clique is added: the definitions compiled before the next clique's
-    /// attributes apply (`addAndCompileNonRec` compiles each clique as it adds it).
-    pub compile_end: usize,
+    /// Compiler inputs through this clique, in each queue's insertion order.
+    pub(super) compile_end: usize,
+    pub(super) inline_end: usize,
+    pub(super) implemented_by_end: usize,
 }
 
 impl PreDefGroup {

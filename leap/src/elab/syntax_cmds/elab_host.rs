@@ -575,7 +575,7 @@ impl<C: Core> Elab<C> {
         // category's definition, which `addPreDefDocs` documents once it is compiled.
         let registered = !categories.is_empty();
         if registered {
-            self.compile_queued(self.compile_queue.len())?;
+            self.lean_meta_compile()?;
             self.lean_meta_parser_entries(&entries)?;
         }
         // The doc comments, as the elaboration of the definitions the command expands to adds them.
