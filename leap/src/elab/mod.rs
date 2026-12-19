@@ -754,12 +754,12 @@ pub struct Elab<C: Core> {
     pub(crate) pending_proof_names: rustc_hash::FxHashSet<Name>,
     /// The structural and well-founded recursive definitions the file made (Lean's `Structural.eqnInfoExt` and
     /// `WF.eqnInfoExt`), under each function of their clique.
-    pub(in crate::elab) rec_eqn_infos: rustc_hash::FxHashMap<Name, std::sync::Arc<predef::fun_ind::RecEqnInfo>>,
+    pub(in crate::elab) rec_eqn_infos: im::HashMap<Name, std::sync::Arc<predef::fun_ind::RecEqnInfo>>,
     /// The fresh names Lean's `mkAppM` would have drawn in the engine's application builder (`app_builder.rs`).
     pub(in crate::elab) app_builder_fresh: u64,
     /// The fixpoint information of the functions defined by `partial_fixpoint` and its lattice variants
     /// (`PartialFixpoint.eqnInfoExt`).
-    pub(in crate::elab) pf_eqn_infos: rustc_hash::FxHashMap<Name, std::rc::Rc<predef::partial_fixpoint::EqnInfo>>,
+    pub(in crate::elab) pf_eqn_infos: im::HashMap<Name, std::rc::Rc<predef::partial_fixpoint::EqnInfo>>,
     /// The argument correspondences of native functional principles.
     pub(in crate::elab) fun_ind_infos: rustc_hash::FxHashMap<Name, predef::fun_ind::FunIndInfo>,
     /// The declaration being elaborated, which auxiliary declarations are named after (Lean's `declName?`).

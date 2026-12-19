@@ -202,6 +202,7 @@ impl<C: Core> Elab<C> {
         let branch_realized = self.branch_realized.clone();
         let simp_const_thms = self.simp_const_thms.clone();
         let rec_eqn_infos = self.rec_eqn_infos.clone();
+        let pf_eqn_infos = self.pf_eqn_infos.clone();
         // The realization contexts enabled here belong to this environment.
         // Keep their persistent roots with the equation view that uses them.
         let enabled = self.realizations_enabled.clone();
@@ -254,6 +255,7 @@ impl<C: Core> Elab<C> {
         self.branch_realized = branch_realized;
         self.simp_const_thms = simp_const_thms;
         self.rec_eqn_infos = rec_eqn_infos;
+        self.pf_eqn_infos = pf_eqn_infos;
         self.realizations_enabled = enabled;
         self.realization_env_len = lengths;
         self.realization_snap = snapshots;

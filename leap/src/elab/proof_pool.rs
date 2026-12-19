@@ -1,7 +1,7 @@
 //! Production parallel proof worker pool for intra-module async theorem proofs and stateless frontend linters.
 #![forbid(unsafe_code)]
 use super::Elab;
-use super::branch_result::{BranchAuxDecl, BranchTransientHeader, ModulePrefix};
+use super::branch_result::{BranchAuxDecl, BranchTransientHeader, ModulePrefix, ProofEquations};
 use super::branch_scope::BranchNativeScope;
 use super::decl::{AsyncProofCommit, DeclBodyInputs, DeclKind, Elaborated, PreDefGroup};
 use super::info_tree::{Context, Info, Tree};
@@ -79,6 +79,7 @@ use std::sync::{Arc, Mutex};
 /// the body. The command commit and its linter share their portable terms.
 struct ProofDeclarations {
     aux_decls: Vec<BranchAuxDecl>,
+    equations: Option<Box<ProofEquations>>,
     realized_consts: Option<(Vec<u8>, Vec<Exported>)>,
 }
 
@@ -106,6 +107,7 @@ impl ProofDeclarations {
                 e.install_queued_aux(&d);
             }
         }
+        if let Some(eq) = &self.equations { eq.install(e); }
     }
 }
 
@@ -312,7 +314,7 @@ pub(crate) struct DeferredCommandError {
 /// Per-module production parallel proof and stateless frontend linter worker session.
 pub(crate) struct ProofPoolSession {
     base: ProofModuleBase,
-    rec_eqn_infos: FxHashMap<Name, Arc<super::predef::fun_ind::RecEqnInfo>>,
+    rec_eqn_infos: im::HashMap<Name, Arc<super::predef::fun_ind::RecEqnInfo>>,
     project_options: Vec<(String, String)>,
     module_name: String,
     is_module: bool,
@@ -916,16 +918,17 @@ fn run_pool_job(
             (packet, cs, by_name)
         };
 
-        let realization_effects = {
+        let (realization_effects, equations) = {
             let new_inlines = e.inline_marks.split_off(inline_before);
             let new_impls = e.implemented_by.split_off(impl_before);
             let new_compiles = e.compile_queue.split_off(compile_before);
             let mut new_recs: Vec<crate::record::Record> = e.module_records[body_records_start..].to_vec();
-            // The signature cannot determine whether the body recurses.
+            // The body emits declaration ranges before begin_predef_group
+            // publishes the recursive tags. Pending registrations follow.
+            new_recs.extend(e.effects.entries.visible_since(entries_before).cloned());
             if let Ok(proof) = &out {
                 new_recs.extend(proof.groups.iter().flat_map(PreDefGroup::recursion_records));
             }
-            new_recs.extend(e.effects.entries.visible_since(entries_before).cloned());
             new_recs.extend(e.new_entries.visible_since(new_entries_before).cloned());
             for reg in &e.aux_restore[aux_restore_before..] {
                 if reg.suspended.is_none()
@@ -937,7 +940,7 @@ fn run_pool_job(
             }
             let realized = &e.async_log[async_start..];
             if realized.is_empty() && new_inlines.is_empty() && new_impls.is_empty() && new_compiles.is_empty() && new_recs.is_empty() {
-                None
+                (None, None)
             } else {
                 let mut names_vec: Vec<Name> = Vec::new();
                 let mut name_idx = |n: Name| -> u32 {
@@ -990,14 +993,15 @@ fn run_pool_job(
                 } else {
                     crate::record_bin::encode(&e.m.st.names, &new_recs)
                 };
-                Some(RealizationEffects {
+                let equations = ProofEquations::capture(e, &new_recs);
+                (Some(RealizationEffects {
                     realizations,
                     names,
                     inline_marks,
                     implemented_by,
                     compile_groups,
                     records_bytes,
-                })
+                }), equations)
             }
         };
 
@@ -1058,7 +1062,7 @@ fn run_pool_job(
             let _ = proof_tx.send(Err(error.clone()));
             return Ok(());
         }
-        let declarations = Arc::new(ProofDeclarations { aux_decls, realized_consts });
+        let declarations = Arc::new(ProofDeclarations { aux_decls, realized_consts, equations });
         let _ = proof_tx.send(Ok(ProofCommitPacket {
             aux_before,
             references,
@@ -1589,6 +1593,7 @@ fn commit_one_proof(
             let (before_consts, before_names) = install(before)?;
             let (after_consts, after_names) = install(after_staged)?;
             e.proof_branches.extend(decl_name, members);
+            if let Some(eq) = &packet.declarations.equations { eq.install(e); }
 
             // Replay realization side effects (inline attributes, records, and splitter compile queue)
             // for constants newly installed by this proof commit.

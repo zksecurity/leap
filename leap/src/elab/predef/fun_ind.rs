@@ -41,15 +41,17 @@ impl<C: Core> Elab<C> {
     }
 
     pub fn recursion_json_indices(&self, indices: impl IntoIterator<Item = usize>) -> serde_json::Value {
+        let env = self.m.env();
+        self.recursion_json_names(indices.into_iter().filter(|&i| i < env.len()).map(|i| env.name_at(i)))
+    }
+
+    pub(in crate::elab) fn recursion_json_names(&self, declarations: impl Iterator<Item = Name>) -> serde_json::Value {
         use serde_json::json;
         let names = &self.m.st_ref().names;
-        let env = self.m.env();
-        let env_len = env.len();
         let name = |n| crate::record::name_json(names, n);
         let mut seen = rustc_hash::FxHashSet::default();
-        let cliques = indices.into_iter()
-            .filter(|&i| i < env_len)
-            .filter_map(|i| self.rec_eqn_infos.get(&env.name_at(i)))
+        let cliques = declarations
+            .filter_map(|n| self.rec_eqn_infos.get(&n))
             .filter(|info| seen.insert(std::sync::Arc::as_ptr(info)));
         let perms_json = |p: &FixedParamPerms| json!({"numFixed": p.num_fixed, "perms": p.perms, "revDeps": p.rev_deps});
         cliques.into_iter().map(|info| match &**info {

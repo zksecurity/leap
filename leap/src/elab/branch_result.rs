@@ -519,6 +519,165 @@ struct BranchPartialFixpoint {
     fix_eq: Option<u32>,
 }
 
+/// Recursion records refer to cleaned pre-definitions held outside the
+/// constant table. Both directions of a proof transfer use the same roots.
+struct EquationEntries {
+    wf_eqns: Vec<BranchWfEqn>,
+    structural_eqns: Vec<BranchStructuralEqn>,
+    partial_eqns: Vec<BranchPartialFixpoint>,
+}
+
+impl EquationEntries {
+    fn capture(
+        e: &Elab<crate::meta::Meta>, eqn_roots: &mut TermRoots,
+        wf: &[Name], structural: &[Name], partial: impl Iterator<Item = Name>,
+    ) -> Self {
+        let mut add_name = |n: Name| { let i = eqn_roots.names.len() as u32; eqn_roots.names.push(n); i };
+        let mut add_expr = |x: crate::expr::Expr| { let i = eqn_roots.exprs.len() as u32; eqn_roots.exprs.push(x); i };
+        let mut wf_eqns = Vec::with_capacity(wf.len());
+        for &k in wf {
+            let Some(info) = e.m.env.wf.get(&k) else { continue };
+            wf_eqns.push(BranchWfEqn {
+                key: add_name(k),
+                lparams: info.lparams.iter().copied().map(&mut add_name).collect(),
+                ty: add_expr(info.ty),
+                value: add_expr(info.value),
+                decl_names: info.decl_names.iter().copied().map(&mut add_name).collect(),
+                non_rec: add_name(info.non_rec),
+                num_fixed: info.num_fixed,
+                perms: info.perms.clone(),
+                rev_deps: info.rev_deps.clone(),
+                module: info.module,
+            });
+        }
+        let mut structural_eqns = Vec::with_capacity(structural.len());
+        for &k in structural {
+            let Some(info) = e.m.env.structural.get(&k) else { continue };
+            structural_eqns.push(BranchStructuralEqn {
+                key: add_name(k),
+                lparams: info.lparams.iter().copied().map(&mut add_name).collect(),
+                ty: add_expr(info.ty),
+                value: add_expr(info.value),
+                decl_names: info.decl_names.iter().copied().map(&mut add_name).collect(),
+                rec_arg_pos: info.rec_arg_pos,
+                num_fixed: info.num_fixed,
+                perms: info.perms.clone(),
+                rev_deps: info.rev_deps.clone(),
+                module: info.module,
+            });
+        }
+        let mut partial_eqns = Vec::new();
+        for n in partial {
+            if let Some(info) = e.pf_eqn_infos.get(&n)
+                && info.decl_names.first() == Some(&n)
+            {
+                partial_eqns.push(BranchPartialFixpoint {
+                    decl_names: info.decl_names.iter().copied().map(&mut add_name).collect(),
+                    non_rec: add_name(info.non_rec),
+                    perms: info.perms.clone(),
+                    types: info.types.clone(),
+                    fun_types: info.fun_types.iter().copied().map(&mut add_expr).collect(),
+                    values: info.values.iter().copied().map(&mut add_expr).collect(),
+                    lparams: info.lparams.iter().copied().map(&mut add_name).collect(),
+                    fix_eq: info.fix_eq.map(&mut add_name),
+                });
+            }
+        }
+        Self { wf_eqns, structural_eqns, partial_eqns }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.wf_eqns.is_empty() && self.structural_eqns.is_empty() && self.partial_eqns.is_empty()
+    }
+
+    fn install(&self, e: &mut Elab<crate::meta::Meta>, eq: &TermRoots) {
+        let nm = |i: u32| eq.names[i as usize];
+        let ex = |i: u32| eq.exprs[i as usize];
+        if !self.wf_eqns.is_empty() {
+            let wf = &mut *e.m.env.wf;
+            for w in &self.wf_eqns {
+                wf.insert(nm(w.key), crate::env::WfEqnInfo {
+                    lparams: w.lparams.iter().copied().map(nm).collect(),
+                    ty: ex(w.ty),
+                    value: ex(w.value),
+                    decl_names: w.decl_names.iter().copied().map(nm).collect(),
+                    non_rec: nm(w.non_rec),
+                    num_fixed: w.num_fixed,
+                    perms: w.perms.clone(),
+                    rev_deps: w.rev_deps.clone(),
+                    module: w.module,
+                });
+            }
+        }
+        if !self.structural_eqns.is_empty() {
+            let st_map = &mut *e.m.env.structural;
+            for s_eq in &self.structural_eqns {
+                st_map.insert(nm(s_eq.key), crate::env::StructuralEqnInfo {
+                    lparams: s_eq.lparams.iter().copied().map(nm).collect(),
+                    ty: ex(s_eq.ty),
+                    value: ex(s_eq.value),
+                    decl_names: s_eq.decl_names.iter().copied().map(nm).collect(),
+                    rec_arg_pos: s_eq.rec_arg_pos,
+                    num_fixed: s_eq.num_fixed,
+                    perms: s_eq.perms.clone(),
+                    rev_deps: s_eq.rev_deps.clone(),
+                    module: s_eq.module,
+                });
+            }
+        }
+        for pf in &self.partial_eqns {
+            let info = std::rc::Rc::new(super::predef::partial_fixpoint::EqnInfo {
+                decl_names: pf.decl_names.iter().copied().map(nm).collect(),
+                non_rec: nm(pf.non_rec),
+                perms: pf.perms.clone(),
+                types: pf.types.clone(),
+                fun_types: pf.fun_types.iter().copied().map(ex).collect(),
+                values: pf.values.iter().copied().map(ex).collect(),
+                lparams: pf.lparams.iter().copied().map(nm).collect(),
+                fix_eq: pf.fix_eq.map(nm),
+            });
+            for &name in &info.decl_names {
+                e.pf_eqn_infos.insert(name, info.clone());
+            }
+        }
+    }
+}
+
+/// A proof returns only the equation entries named by its own extension
+/// records. Its lifted definitions can still be in the auxiliary overlay.
+pub(super) struct ProofEquations {
+    entries: EquationEntries,
+    terms: BranchTerms,
+    recursion: serde_json::Value,
+}
+
+impl ProofEquations {
+    pub(super) fn capture(e: &Elab<crate::meta::Meta>, records: &[Record]) -> Option<Box<Self>> {
+        use crate::record::Tag;
+        let (mut wf, mut structural, mut partial) = (Vec::new(), Vec::new(), Vec::new());
+        for record in records {
+            match *record {
+                Record::Tag(Tag::WfRec, n) => wf.push(n),
+                Record::StructuralRec { name, .. } => structural.push(name),
+                Record::Tag(Tag::PartialFixpoint, n) => partial.push(n),
+                _ => {}
+            }
+        }
+        if wf.is_empty() && structural.is_empty() && partial.is_empty() { return None; }
+        let mut eqn_roots = TermRoots { names: Vec::new(), levels: Vec::new(), exprs: Vec::new() };
+        let entries = EquationEntries::capture(e, &mut eqn_roots, &wf, &structural, partial.into_iter());
+        let terms = BranchTerms::capture(&e.m.st, &eqn_roots);
+        let recursion = e.recursion_json_names(wf.into_iter().chain(structural));
+        Some(Box::new(Self { entries, terms, recursion }))
+    }
+
+    pub(super) fn install(&self, e: &mut Elab<crate::meta::Meta>) {
+        let eq = permanent_roots(&self.terms, &mut e.m.st);
+        self.entries.install(e, &eq);
+        e.restore_recursion(&self.recursion);
+    }
+}
+
 /// Replay an environment extension whose roots outlive the next declaration reset.
 fn permanent_roots(terms: &BranchTerms, st: &mut Store) -> TermRoots {
     let mut roots = terms.replay_ref(st);
@@ -547,9 +706,7 @@ pub(super) struct BranchModuleStep {
     eqn_owners: usize,
     recursion: Option<serde_json::Value>,
     eqn_terms: BranchTerms,
-    wf_eqns: Vec<BranchWfEqn>,
-    structural_eqns: Vec<BranchStructuralEqn>,
-    partial_eqns: Vec<BranchPartialFixpoint>,
+    equations: EquationEntries,
     simp: Vec<BranchSimp>,
     equation_views: Vec<crate::info::EquationRedDelta>,
     equation_names: Vec<(u32, usize)>,
@@ -673,70 +830,27 @@ impl BranchModuleStep {
             None
         };
 
-        let mut eqn_roots = TermRoots { names: Vec::new(), levels: Vec::new(), exprs: Vec::new() };
-        let mut add_name = |n: Name| { let i = eqn_roots.names.len() as u32; eqn_roots.names.push(n); i };
-        let mut add_expr = |x: crate::expr::Expr| { let i = eqn_roots.exprs.len() as u32; eqn_roots.exprs.push(x); i };
-        let mut wf_eqns = Vec::new();
         let mut new_wf = Vec::new();
         let wf_same = wm.wf_id.as_ref().is_some_and(|(id, len)| *len == m.env().wf.len() && id.is(&m.env().wf));
         if !wf_same {
             for (&k, info) in m.env().wf.iter() {
                 if info.module == current && !wm.seen_wf.contains(&k) {
                     new_wf.push(k);
-                    wf_eqns.push(BranchWfEqn {
-                        key: add_name(k),
-                        lparams: info.lparams.iter().copied().map(&mut add_name).collect(),
-                        ty: add_expr(info.ty),
-                        value: add_expr(info.value),
-                        decl_names: info.decl_names.iter().copied().map(&mut add_name).collect(),
-                        non_rec: add_name(info.non_rec),
-                        num_fixed: info.num_fixed,
-                        perms: info.perms.clone(),
-                        rev_deps: info.rev_deps.clone(),
-                        module: info.module,
-                    });
                 }
             }
         }
-        let mut structural_eqns = Vec::new();
         let mut new_structural = Vec::new();
         let structural_same = wm.structural_id.as_ref().is_some_and(|(id, len)| *len == m.env().structural.len() && id.is(&m.env().structural));
         if !structural_same {
             for (&k, info) in m.env().structural.iter() {
                 if info.module == current && !wm.seen_structural.contains(&k) {
                     new_structural.push(k);
-                    structural_eqns.push(BranchStructuralEqn {
-                        key: add_name(k),
-                        lparams: info.lparams.iter().copied().map(&mut add_name).collect(),
-                        ty: add_expr(info.ty),
-                        value: add_expr(info.value),
-                        decl_names: info.decl_names.iter().copied().map(&mut add_name).collect(),
-                        rec_arg_pos: info.rec_arg_pos,
-                        num_fixed: info.num_fixed,
-                        perms: info.perms.clone(),
-                        rev_deps: info.rev_deps.clone(),
-                        module: info.module,
-                    });
                 }
             }
         }
-        let mut partial_eqns = Vec::new();
-        for c in &consts {
-            if let Some(info) = e.pf_eqn_infos.get(&c.name)
-                && info.decl_names.first() == Some(&c.name)
-            {
-                partial_eqns.push(BranchPartialFixpoint {
-                    decl_names: info.decl_names.iter().copied().map(&mut add_name).collect(),
-                    non_rec: add_name(info.non_rec),
-                    perms: info.perms.clone(),
-                    types: info.types.clone(),
-                    fun_types: info.fun_types.iter().copied().map(&mut add_expr).collect(),
-                    values: info.values.iter().copied().map(&mut add_expr).collect(),
-                    lparams: info.lparams.iter().copied().map(&mut add_name).collect(),
-                    fix_eq: info.fix_eq.map(&mut add_name),
-                });
-            }
-        }
+        let mut eqn_roots = TermRoots { names: Vec::new(), levels: Vec::new(), exprs: Vec::new() };
+        let equations = EquationEntries::capture(e, &mut eqn_roots, &new_wf, &new_structural, consts.iter().map(|c| c.name));
+        let mut add_name = |n: Name| { let i = eqn_roots.names.len() as u32; eqn_roots.names.push(n); i };
         // Global and local operations must be replayed together. An erasure
         // changes precisely the set as it stood at that point in the scope.
         let mut simp = Vec::new();
@@ -804,9 +918,7 @@ impl BranchModuleStep {
             eqn_owners: new_eqn_owner_pairs.len(),
             recursion: rec_now,
             eqn_terms,
-            wf_eqns,
-            structural_eqns,
-            partial_eqns,
+            equations,
             simp,
             equation_views,
             equation_names,
@@ -827,11 +939,10 @@ impl BranchModuleStep {
         if let Some(constants) = &self.constants {
             constants.install(&mut e.m, &self.exports);
         }
-        if !self.wf_eqns.is_empty() || !self.structural_eqns.is_empty() || !self.partial_eqns.is_empty() || !self.simp.is_empty()
+        if !self.equations.is_empty() || !self.simp.is_empty()
             || !self.equation_names.is_empty() || !self.equation_views.is_empty() {
             let eq = permanent_roots(&self.eqn_terms, &mut e.m.st);
             let nm = |i: u32| eq.names[i as usize];
-            let ex = |i: u32| eq.exprs[i as usize];
             for delta in &self.equation_views {
                 let views = &mut e.equation_views.views;
                 let next = views.last().expect("module import view").next_equation_view(delta, nm);
@@ -840,53 +951,7 @@ impl BranchModuleStep {
             for &(n, index) in &self.equation_names {
                 e.equation_views.bind(nm(n), index);
             }
-            if !self.wf_eqns.is_empty() {
-                let wf = &mut *e.m.env.wf;
-                for w in &self.wf_eqns {
-                    wf.insert(nm(w.key), crate::env::WfEqnInfo {
-                        lparams: w.lparams.iter().copied().map(nm).collect(),
-                        ty: ex(w.ty),
-                        value: ex(w.value),
-                        decl_names: w.decl_names.iter().copied().map(nm).collect(),
-                        non_rec: nm(w.non_rec),
-                        num_fixed: w.num_fixed,
-                        perms: w.perms.clone(),
-                        rev_deps: w.rev_deps.clone(),
-                        module: w.module,
-                    });
-                }
-            }
-            if !self.structural_eqns.is_empty() {
-                let st_map = &mut *e.m.env.structural;
-                for s_eq in &self.structural_eqns {
-                    st_map.insert(nm(s_eq.key), crate::env::StructuralEqnInfo {
-                        lparams: s_eq.lparams.iter().copied().map(nm).collect(),
-                        ty: ex(s_eq.ty),
-                        value: ex(s_eq.value),
-                        decl_names: s_eq.decl_names.iter().copied().map(nm).collect(),
-                        rec_arg_pos: s_eq.rec_arg_pos,
-                        num_fixed: s_eq.num_fixed,
-                        perms: s_eq.perms.clone(),
-                        rev_deps: s_eq.rev_deps.clone(),
-                        module: s_eq.module,
-                    });
-                }
-            }
-            for pf in &self.partial_eqns {
-                let info = std::rc::Rc::new(super::predef::partial_fixpoint::EqnInfo {
-                    decl_names: pf.decl_names.iter().copied().map(nm).collect(),
-                    non_rec: nm(pf.non_rec),
-                    perms: pf.perms.clone(),
-                    types: pf.types.clone(),
-                    fun_types: pf.fun_types.iter().copied().map(ex).collect(),
-                    values: pf.values.iter().copied().map(ex).collect(),
-                    lparams: pf.lparams.iter().copied().map(nm).collect(),
-                    fix_eq: pf.fix_eq.map(nm),
-                });
-                for &name in &info.decl_names {
-                    e.pf_eqn_infos.insert(name, info.clone());
-                }
-            }
+            self.equations.install(e, &eq);
             for op in &self.simp {
                 match op {
                     BranchSimp::Add(value, depth) => {
