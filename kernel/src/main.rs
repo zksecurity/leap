@@ -220,7 +220,16 @@ fn main() {
         }
     };
     let status = match (child, selection) {
-        (Some(rules), Selection::Absent) => CHILD_STATUS + check(threads, rules, first, stdin),
+        (Some(rules), Selection::Absent) => {
+            let status = check(threads, rules, first, stdin);
+            // A check that stops early leaves the rest of the export unread; the parent sends all of it, so read it to
+            // the end rather than close the pipe under the parent's write.
+            if let Err(error) = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()) {
+                eprintln!("cannot read the export: {error}");
+                std::process::exit(FAILURE);
+            }
+            CHILD_STATUS + status
+        }
         (Some(_), _) => {
             eprintln!("the consensus check takes only an export without meta.lean.version");
             FAILURE

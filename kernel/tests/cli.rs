@@ -181,3 +181,16 @@ fn the_consensus_child_answers_outside_the_verdict_codes() {
         assert!(report(&result).starts_with("usage: "), "{args:?}: {}", report(&result));
     }
 }
+
+#[test]
+fn an_early_rejection_of_a_long_unversioned_export_is_its_verdict() {
+    // Past the reader's 4 MiB blocks and the two it queues, so the check stops long before the input ends.
+    let head = format!("{}not a record\n", metadata("{\"format\":{\"version\":\"3.1.0\"}}"));
+    let tail = "{\"in\":1,\"str\":{}}\n".repeat(32 * 1024 * 1024 / 19 + 1);
+    let control = run(checker(), &head);
+    assert_eq!(control.status.code(), Some(1), "{}", report(&control));
+    assert!(report(&control).contains("line 2: "), "{}", report(&control));
+    let long = run(checker(), &(head + &tail));
+    assert_eq!(long.status.code(), Some(1), "{}", report(&long));
+    assert_eq!(report(&long), report(&control));
+}
