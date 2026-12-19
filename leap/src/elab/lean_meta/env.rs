@@ -10151,7 +10151,7 @@ struct AxiomCtx<'a> {
     module: Name,
     ax_table: &'a ImageEntryTable,
     ax_ext_id: Option<u16>,
-    mod_arrs: FxHashMap<Name, Option<Ref<'static>>>,
+    mod_arrs: FxHashMap<usize, Option<Ref<'static>>>,
     memo: FxHashMap<Name, AxSet>,
     in_progress: FxHashSet<Name>,
     /// Compact `u64` axiom bitmask cache for pure compound `Expr` nodes (when <= 64 distinct axioms).
@@ -10351,27 +10351,32 @@ fn stage_two_order(hashes: &[u64]) -> Vec<usize> {
     out
 }
 
-/// The axioms constant `c` depends on (`CollectAxioms.collect`): an imported declaration's from its module's
-/// `exportedAxiomsExt` entries when they have it, else those of the constants its type and value (an inductive
-/// type's: its constructors) use, and `c` itself when it is an axiom. A constant reached again while its own walk
-/// runs contributes none, as in Lean.
+/// Lean's `ExportedAxiomsState.find?` uses the first import holding the declaration, as
+/// `getModuleIdxFor?` does. A theorem realized independently in several modules can have a
+/// first installation outside the current imports. Its public constant alone looks like an axiom.
 fn imported_module_axioms_array<C: Core>(
     rt: &mut Rt<H<C>>,
     ctx: &mut AxiomCtx<'_>,
-    owner: Name,
+    c: Name,
 ) -> R<Option<Ref<'static>>> {
-    if let Some(&cached) = ctx.mod_arrs.get(&owner) {
+    let imports = match rt.host.exts.headers.get(&ctx.module.0) {
+        Some(imports) => imports,
+        None => {
+            if rt.host.elab_ref().m.module_of(c).is_none() {
+                return Ok(None);
+            }
+            imported(rt, ctx.module)?;
+            &rt.host.exts.headers[&ctx.module.0]
+        }
+    };
+    let Some(Some(pos)) = rt.host.elab_ref().m.module_holder_pos(c, ctx.module, &imports.by_native_module) else {
+        return Ok(None);
+    };
+    if let Some(&cached) = ctx.mod_arrs.get(&pos) {
         return Ok(cached);
     }
-    let src_opt = imported(rt, ctx.module)?
-        .by_native_module
-        .get(&owner)
-        .copied()
-        .and_then(|k| {
-            let (src, level) = imported(rt, ctx.module).ok()?.srcs[k];
-            level.map(|lvl| (src, lvl == OLeanLevel::Private))
-        });
-    let found = match src_opt {
+    let (src, level) = imports.srcs[pos];
+    let found = match level.map(|lvl| (src, lvl == OLeanLevel::Private)) {
         Some((Src::Image(i), private)) => ctx.ax_table.get(i as usize, private).map(Persistent::get),
         Some((Src::Build(_, id), private)) => {
             let es = module_entries_fast(rt, id, private, EXPORTED_AXIOMS, false, &mut ctx.ax_ext_id);
@@ -10379,10 +10384,14 @@ fn imported_module_axioms_array<C: Core>(
         }
         None => None,
     };
-    ctx.mod_arrs.insert(owner, found);
+    ctx.mod_arrs.insert(pos, found);
     Ok(found)
 }
 
+/// The axioms constant `c` depends on (`CollectAxioms.collect`): an imported declaration's from its module's
+/// `exportedAxiomsExt` entries when they have it, else those of the constants its type and value (an inductive
+/// type's: its constructors) use, and `c` itself when it is an axiom. A constant reached again while its own walk
+/// runs contributes none, as in Lean.
 fn axioms_of<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut AxiomCtx<'_>, c: Name) -> R<(AxSet, bool)> {
     if ctx.in_progress.contains(&c) {
         return Ok((AxSet::empty(), false));
@@ -10390,9 +10399,7 @@ fn axioms_of<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut AxiomCtx<'_>, c: Name) -> R<(
     if let Some(axs) = ctx.memo.get(&c) {
         return Ok((axs.clone(), true));
     }
-    if let Some(owner) = rt.elab().m.module_of(c)
-        && let Some(arr_ref) = imported_module_axioms_array(rt, ctx, owner)?
-    {
+    if let Some(arr_ref) = imported_module_axioms_array(rt, ctx, c)? {
         let target = super::syntax::lean_name_owned(&mut rt.host, c);
         let target_ref = target.borrow().erase();
         let mut lo = 0usize;
@@ -10455,22 +10462,29 @@ fn axioms_of<C: Core>(rt: &mut Rt<H<C>>, ctx: &mut AxiomCtx<'_>, c: Name) -> R<(
     Ok((acc, pure))
 }
 
-/// Scan a mapped module's `Lean.IR.declMapExt` array for the IR declaration named `n`, caching the result on hit.
+/// The IR declaration named `n` in a mapped module's `Lean.IR.declMapExt` array, caching the result on hit. The array
+/// is sorted by `Name.quickLt`, as Lean's `findEnvDecl` searches it: the first declaration of the name, by binary search.
 fn find_ir_decl_in_module<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, n: Ref<'_>) -> Option<Ref<'static>> {
     let ext_id = rt.host.exts.ext_names.get("Lean.IR.declMapExt")?;
     let decls = rt.host.exts.module_ir_entries.get(&id).and_then(|part| lookup_entry_part(part, ext_id))?;
-    let target = NameRef::from_any(n);
-    for k in 0..decls.array_size() {
-        let d = decls.array_get(k);
-        let decl_name = NameRef::from_any(d.field(0));
-        if decl_name == target {
-            if !rt.host.exts.build_ir_cache.contains_key(&decl_name) {
-                rt.host.exts.build_ir_cache.insert(NameKey::of(decl_name.0), d);
-            }
-            return Some(d);
+    let (mut lo, mut hi) = (0, decls.array_size());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if lean_rt::name::name_quick_cmp(decls.array_get(mid).field(0), n) == std::cmp::Ordering::Less {
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
     }
-    None
+    let d = (lo < decls.array_size()).then(|| decls.array_get(lo))?;
+    let decl_name = NameRef::from_any(d.field(0));
+    if decl_name != NameRef::from_any(n) {
+        return None;
+    }
+    if !rt.host.exts.build_ir_cache.contains_key(&decl_name) {
+        rt.host.exts.build_ir_cache.insert(NameKey::of(decl_name.0), d);
+    }
+    Some(d)
 }
 
 /// The IR declaration named `n` (borrowed) that a finished build module exports.
