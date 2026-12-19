@@ -1969,6 +1969,34 @@ run_meta do
 }
 
 #[test]
+fn proof_pool_compiles_lifted_cliques_once() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
+    source.push_str(r#"
+set_option trace.compiler.ir.result true
+theorem outerChain (x : Nat) : True := by
+  let _ := chain x
+  trivial
+where
+  twice : Nat → Nat
+    | 0 => 0
+    | n + 1 => twice n + 2
+  grow (n : Nat) : Nat := twice n + 4
+  chain (n : Nat) : Nat := twice n + grow n
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    let out = project.0.join("out");
+    let inline = project.0.join("inline");
+    let stderr = run_build(&project, &inline, "CompPoly", &[("LEAP_PROFILE_BUILD", "1".into())]);
+    assert_eq!(statuses(&inline, &stderr), ["CompPoly"], "{stderr}");
+    assert_eq!(rows(&out)[0]["workerProofs"], 61);
+    let messages = |d: &std::path::Path| std::fs::read_to_string(d.join("CompPoly.messages")).unwrap();
+    let log = messages(&out);
+    assert_eq!(log.matches("[Compiler.IR] [result]").count(), 3, "{log}");
+    assert_eq!(log, messages(&inline));
+    assert_eq!(artifacts(&out), artifacts(&inline));
+}
+
+#[test]
 fn proof_pool_freezes_cliques_at_their_own_enable_points() {
     let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic");
     source.push_str(r#"

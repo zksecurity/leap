@@ -6503,6 +6503,60 @@ fn report_profile_of<C: Core>(m: &mut Meta<C>) {
     }
 }
 
+/// Code used by a lifted definition's handlers on a proof worker. Each
+/// clique consumes only its own compiler inputs. Keep the completed inputs
+/// apart until the proof returns them to the command for installation.
+#[derive(Default)]
+pub(super) struct CompiledProof {
+    groups: Vec<super::CompileGroup>,
+    inlines: Vec<(Name, u8, bool)>,
+    impls: Vec<(Name, Name)>,
+}
+
+impl CompiledProof {
+    pub(super) fn compile<C: Core>(&mut self, e: &mut Elab<C>) -> R<()> {
+        if !in_proof_worker() { return e.lean_meta_compile() }
+        let opts = {
+            let Some(mut meta) = Meta::enter(e) else { return err("compileDecls without the meta layer") };
+            let rt = &mut meta.rt;
+            options::caller(rt).and_then(|opts| env::publish_value(rt, opts.borrow()))
+                .map_err(|Trap(t)| crate::meta::Ex::error(t))?
+        };
+        let mut pending = Vec::new();
+        for mut g in std::mem::take(&mut e.compile_queue) {
+            // A tactic that called compileDecls directly already ran the
+            // compiler and saved its own Core reader for the command.
+            if g.compiler_options.is_none() {
+                pending.push(g.clone());
+                g.compiler_options = Some(opts.clone());
+                g.errors = super::CompileErrors::Ignore;
+            }
+            self.groups.push(g);
+        }
+        let inlines = std::mem::take(&mut e.inline_marks);
+        let impls = std::mem::take(&mut e.implemented_by);
+        self.inlines.extend_from_slice(&inlines);
+        self.impls.extend_from_slice(&impls);
+        let result = e.compile_groups(pending, inlines, impls);
+        // The native groups above include the realized-for declaration
+        // and syntax. Their calls to compileDecls report the same groups.
+        e.compile_queue.clear();
+        result
+    }
+
+    pub(super) fn publish(self, e: &mut Elab<impl Core>) {
+        fn prepend<T>(mut earlier: Vec<T>, queued: &mut Vec<T>) {
+            if !earlier.is_empty() {
+                earlier.append(queued);
+                *queued = earlier;
+            }
+        }
+        prepend(self.groups, &mut e.compile_queue);
+        prepend(self.inlines, &mut e.inline_marks);
+        prepend(self.impls, &mut e.implemented_by);
+    }
+}
+
 /// `Leap.compileDeclarations`' arguments: the `@[inline]`-family marks (declaration, kind, whether an attribute set it), the
 /// `implemented_by` pairs, and the groups to compile (their declarations, error mode, reference, and the declaration
 /// a realization compiles them for).
@@ -6764,30 +6818,43 @@ impl<C: Core> Elab<C> {
                 && groups[i].compiler_options.is_none() && groups[j].compiler_options.is_none() {
                 j += 1;
             }
-            if realized {
-                let hb = self.m.enter_realization_heartbeats();
-                let r = self.compile_batch(&groups[i..j], &[], &[], false);
-                self.m.leave_realization_heartbeats(hb);
-                r?;
+            let hb = realized.then(|| self.m.enter_realization_heartbeats());
+            let (inlines, impls) = if realized { Default::default() } else { hints.take().unwrap_or_default() };
+            let r = if let Some(opts) = &groups[i].compiler_options {
+                self.replay_compilation(&groups[i..j], &inlines, &impls, opts.clone())
             } else {
-                let (inlines, impls) = hints.take().unwrap_or_default();
-                if let Some(opts) = &groups[i].compiler_options {
-                    let Some(mut meta) = Meta::enter(self) else { return err("compileDecls without the meta layer") };
-                    let r = options::with_native(&mut meta.rt, opts.clone(), |rt| {
-                        rt.elab().compile_batch(&groups[i..j], &inlines, &impls, false)
-                    });
-                    drop(meta);
-                    r.map_err(|Trap(t)| crate::meta::Ex::error(t))??;
-                } else {
-                    self.compile_batch(&groups[i..j], &inlines, &impls, false)?;
-                }
-            }
+                self.compile_batch(&groups[i..j], &inlines, &impls, false)
+            };
+            if let Some(hb) = hb { self.m.leave_realization_heartbeats(hb); }
+            r?;
             i = j;
         }
         if let Some((inlines, impls)) = hints {
             self.compile_batch(&[], &inlines, &impls, false)?;
         }
         Ok(())
+    }
+
+    /// Rebuild the worker's executable declarations in the command runtime.
+    /// The proof task owns its compiler messages, traces and snapshot tasks.
+    fn replay_compilation(
+        &mut self, groups: &[super::CompileGroup], inlines: &[(Name, u8, bool)], impls: &[(Name, Name)],
+        opts: Obj<lean_rt::views::Options>,
+    ) -> R<()> {
+        let Some(mut meta) = Meta::enter(self) else { return err("compileDecls without the meta layer") };
+        options::with_native(&mut meta.rt, opts, |rt| {
+            let me = rt.elab();
+            let messages = std::mem::take(&mut me.messages);
+            let traces = std::mem::take(&mut me.traces);
+            let tasks = std::mem::take(&mut me.task_logs);
+            let output = std::mem::take(&mut me.module_messages);
+            let result = me.compile_batch(groups, inlines, impls, false);
+            me.module_messages = output;
+            me.task_logs = tasks;
+            me.traces = traces;
+            me.messages = messages;
+            result
+        }).map_err(|Trap(t)| crate::meta::Ex::error(t))?
     }
 
     /// Compile a published declaration group before elaborating its dependents.

@@ -178,9 +178,6 @@ pub struct LocalAttrs {
     ext_erasures: LocalEntries<(Name, bool)>,
 }
 
-/// Definitions `compileDecls` compiles once the command has added them, with what it reports of their errors, at the
-/// reference Lean compiles them at (a definition's `preDef.ref`), which its messages take their position from. A
-/// realization's (`realizeConst`'s) compiles in the environment of the constant it was realized for.
 /// Auxiliary declarations, their registrations and compilation queue entries drained by `commit_command_aux`.
 #[derive(Clone)]
 pub(super) struct CommandAuxCommit {
@@ -194,13 +191,16 @@ pub(super) struct CommandAuxCommit {
     pub(super) implemented_by: Vec<(usize, (Name, Name))>,
 }
 
+/// Definitions `compileDecls` compiles once the command has added them, with what it reports of their errors, at the
+/// reference Lean compiles them at (a definition's `preDef.ref`), which its messages take their position from. A
+/// realization's (`realizeConst`'s) compiles in the environment of the constant it was realized for.
 #[derive(Clone)]
 pub(super) struct CompileGroup {
     pub(super) names: Vec<Name>,
     pub(super) errors: CompileErrors,
     pub(super) reference: Syntax,
     pub(super) realized_for: Option<Name>,
-    /// The Core reader at a tactic's explicit compileDecls call.
+    /// The Core reader of a compilation completed on a proof worker.
     pub(super) compiler_options: Option<lean_rt::obj::Obj<lean_rt::views::Options>>,
 }
 

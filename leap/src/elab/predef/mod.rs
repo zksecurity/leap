@@ -111,6 +111,14 @@ pub struct PreDef {
     pub termination: TerminationHints,
 }
 
+/// State private to `finishElab` on the theorem branch. The command
+/// installs the compiled code, but only the proof can use these contexts.
+#[derive(Default)]
+struct ProofBranch {
+    contexts: Vec<Name>,
+    compiled: super::lean_meta::CompiledProof,
+}
+
 impl<C: Core> Elab<C> {
     /// Lean's `ensureNoUnassignedMVarsAtPreDef`: when the errors of `p`'s unassigned metavariables are logged, its value
     /// becomes `sorry`, and the command aborts if its type still has some. Metavariables without error info reach
@@ -195,15 +203,16 @@ impl<C: Core> Elab<C> {
     /// (when := …)` covers both), so in a `module` file the recursion of an exposed definition sees only exposed
     /// bodies.
     pub fn add_pre_definitions(&mut self, preds: Vec<PreDef>) -> R<Elaborated> {
-        let mut branch = Vec::new();
+        let mut branch = ProofBranch::default();
         let views = self.equation_views.mark();
         let opts = self.m.opts();
         let changed = !opts.nonrecursive_eqns || !opts.deep_recursive_split || opts.defeq_use_backward;
         let options = if self.async_proof && changed { self.proof_equation_options_mark() } else { None };
         let result = self.with_public_def_view(|me| me.add_pre_definitions_core(preds, &mut branch));
         // `commitConst` publishes the nested declarations, but not the proof's localRealizationCtxMap.
-        if !branch.is_empty() {
-            for n in branch {
+        branch.compiled.publish(self);
+        if !branch.contexts.is_empty() {
+            for n in branch.contexts {
                 self.forget_realization_context(n);
             }
             self.equation_views.restore(views);
@@ -217,7 +226,7 @@ impl<C: Core> Elab<C> {
     /// to the command. Lifted definitions keep their own attributes and
     /// docstrings, with the branch's realization contexts in scope.
     fn finish_proof_clique(
-        &mut self, group: &mut PreDefGroup, target: Name, later: bool, branch: &mut Vec<Name>,
+        &mut self, group: &mut PreDefGroup, target: Name, later: bool, branch: &mut ProofBranch,
     ) -> R<()> {
         let actions = std::mem::take(&mut group.realizations);
         let attrs = group.members.iter().any(|(n, a)| *n != target && !a.is_empty());
@@ -246,20 +255,7 @@ impl<C: Core> Elab<C> {
                 group.packed = None;
             }
             if (attrs || verso || later) && !self.compile_queue.is_empty() {
-                // The worker needs executable code for these handlers.
-                // The command runtime compiles the published declarations
-                // in source order without repeating diagnostics.
-                let replay = super::lean_meta::in_proof_worker().then(|| {
-                    let mut groups = self.compile_queue.clone();
-                    for g in &mut groups { g.errors = super::CompileErrors::Ignore; }
-                    (groups, self.inline_marks.clone(), self.implemented_by.clone())
-                });
-                self.lean_meta_compile()?;
-                if let Some((groups, inlines, impls)) = replay {
-                    self.compile_queue = groups;
-                    self.inline_marks = inlines;
-                    self.implemented_by = impls;
-                }
+                branch.compiled.compile(self)?;
             }
             if recursive {
                 for (n, doc, binders) in group.docs.drain(..) {
@@ -268,7 +264,7 @@ impl<C: Core> Elab<C> {
             }
             for action in &actions {
                 if let Enable(n) = *action && !self.realizations_enabled.positions.contains_key(&n) {
-                    branch.push(n);
+                    branch.contexts.push(n);
                 }
             }
             self.finish_predef_realizations(&actions)?;
@@ -289,7 +285,7 @@ impl<C: Core> Elab<C> {
         result
     }
 
-    fn add_pre_definitions_core(&mut self, preds: Vec<PreDef>, branch: &mut Vec<Name>) -> R<Elaborated> {
+    fn add_pre_definitions_core(&mut self, preds: Vec<PreDef>, branch: &mut ProofBranch) -> R<Elaborated> {
         // `elabMutualDef`'s `checkAllDeclNamesDistinct` on `MutualClosure.main`'s pre-definitions, `let rec`s and `where`
         // declarations included.
         self.check_all_decl_names_distinct(&preds)?;
