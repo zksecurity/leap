@@ -3627,6 +3627,7 @@ pub fn layer_for_lane<C: Core>(e: &mut Elab<C>) {
     e.m.st().names.layer_for_lane();
     e.m.st().ex.layer_for_lane();
     if let Some(mut meta) = Meta::<C>::enter(e) {
+        meta.rt.tasks.register_in_process();
         meta.rt.host.names.layer_for_lane();
         meta.rt.host.native_names.layer_for_lane();
         meta.rt.host.exts.layer_for_lane();

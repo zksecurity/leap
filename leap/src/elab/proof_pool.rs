@@ -682,6 +682,19 @@ pub(super) fn try_dispatch_eligible_body(
         return Ok(None);
     }
 
+    // A header can publish a task through an initializer. The worker
+    // needs its result and can also be the one to resolve its input.
+    // Service the command scheduler until either side has finished.
+    let published = lean_meta::with_proof_runtime(e, |rt| {
+        if !rt.tasks.has_published_work() { return Ok(()); }
+        let done = value.observe_commit();
+        lean_rt::tasks::run_published(rt, || done().is_none())
+    }).expect("dispatched proof has a command runtime");
+    if let Err(lean_rt::interp::Trap(reason)) = published {
+        e.proof_pool = Some(session);
+        return Err(Ex::error(reason));
+    }
+
     let private_proof = exported == Exported::Absent;
     let group = PreDefGroup {
         members: vec![(decl_name, inputs.modifiers.attrs.clone())],

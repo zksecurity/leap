@@ -800,6 +800,58 @@ theorem poolAfterAttr {M : Type} [AddMonoid M] (a : M) : a + 0 = a := by exact p
     check_pool_output(&project, "CompPoly");
 }
 
+/// A worker can consume a mapped result whose source belongs to the
+/// header, or itself provide the input to the header's continuation.
+#[test]
+fn proof_pool_runs_tasks_published_by_a_theorem_header() {
+    let store = r#"module
+public meta import Lean.Elab.Tactic.BuiltinTactic
+public meta section
+initialize storedTask : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 0)
+initialize mappedTask : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 0)
+initialize promisedTask : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 0)
+initialize waitingTask : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 0)
+initialize signalRef : IO.Ref (Option (IO.Promise Nat)) ← IO.mkRef none
+"#;
+    let mut source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
+    source.push_str(r#"
+open Lean
+theorem readTask : (by
+    run_tac storedTask.set (Task.spawn fun _ => 971)
+    exact True) := by
+  run_tac do
+    let x := (← storedTask.get).get
+    if x != 971 then throwError "expected the header's task result, got {x}"
+  trivial
+
+theorem readMapped : (by
+    run_tac do
+      let some result := (← getEnv).findAsync? ``readTask | throwError "expected previous proof"
+      mappedTask.set (result.constInfo.map fun t => if t.name == ``readTask then 23 else 2)
+    exact True) := by
+  run_tac do
+    unless (← mappedTask.get).get == 23 do throwError "wrong mapped constant"
+  trivial
+
+theorem resolveInput : (by
+    run_tac do
+      let signal ← IO.Promise.new
+      signalRef.set (some signal)
+      promisedTask.set (signal.result?.map fun r => r.getD 2)
+      let task ← BaseIO.asTask do return (← IO.wait signal.result?).getD 1
+      waitingTask.set task
+    exact True) := by
+  run_tac do
+    let some signal ← signalRef.get | throwError "expected the header's promise"
+    signal.resolve 37
+    unless (← promisedTask.get).get == 37 do throwError "wrong mapped promise"
+    unless (← waitingTask.get).get == 37 do throwError "wrong waiting task"
+  trivial
+"#);
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", store), ("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
 #[test]
 fn proof_pool_runs_a_linter_registered_by_an_import_initializer() {
     let linter = r#"module

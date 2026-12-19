@@ -110,7 +110,7 @@ pub fn background_task<H: Host, T: Send + 'static>(
     rt: &mut Rt<H>, value: impl FnOnce(&mut Rt<H>, T) -> R<Obj> + 'static,
 ) -> R<(WorkSender<T>, Obj)> {
     let (send, receive) = background_work::<T>()?;
-    let task = pending_task(rt, Obj::scalar(0));
+    let task = pending_task(rt);
     let host = H::task_context(rt);
     let holding = task.borrow().to_owned();
     rt.background_tasks.push(Completion {

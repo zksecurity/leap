@@ -1101,6 +1101,15 @@ const SHARED_PROMISE_RESOLVER: usize = 4;
 const TASK_OWNER_SHIFT: u32 = 3;
 pub(crate) const MAX_RUNTIME_ID: usize = usize::MAX >> TASK_OWNER_SHIFT;
 
+/// The task's second word is a scalar. Its action stays on the owning
+/// scheduler even when another thread is waiting on this cell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskStatus {
+    Active = 0,
+    Failed = 1,
+    Queued = 2,
+}
+
 /// Result of attempting to publish a local task result before another runtime observes the task.
 pub enum TaskLocalPublish {
     Published,
@@ -1351,13 +1360,12 @@ impl Obj {
         assert!(owner > 0 && owner <= MAX_RUNTIME_ID, "a completed task has a runtime owner");
         let converted = value.borrow().is_scalar() || value.borrow().is_persistent();
         let ctx = (owner << TASK_OWNER_SHIFT) | if converted { CONVERTED_TASK_RESULT } else { 0 };
-        alloc_cell(TASK, Some(value), Some(Obj::scalar(0)), ctx, false)
+        alloc_cell(TASK, Some(value), Some(Obj::scalar(TaskStatus::Active as usize)), ctx, false)
     }
-    /// A pending task holding `action`, owned by `owner`. Stays single-threaded until `mark_mt` or
-    /// `mark_persistent` publishes it across runtimes (which also marks `action` and observes completion).
-    pub fn pending_task(action: Obj, owner: usize) -> Obj {
+    /// A pending task owned by `owner`. Sharing the cell observes its completion.
+    pub(crate) fn pending_task(owner: usize, status: TaskStatus) -> Obj {
         assert!(owner > 0 && owner <= MAX_RUNTIME_ID, "a pending task has a runtime owner");
-        alloc_cell(TASK, None, Some(action), owner << TASK_OWNER_SHIFT, false)
+        alloc_cell(TASK, None, Some(Obj::scalar(status as usize)), owner << TASK_OWNER_SHIFT, false)
     }
     /// A new cell (`REF`, `THUNK`, `PROMISE`) in native `context`.
     pub fn new_cell_in(tag: u8, value: Obj, fun: Obj, context: usize) -> Obj {
@@ -2924,11 +2932,7 @@ fn mark_mt_inner(o: O) {
                 r.set_cell_context(ESCAPED_CONTEXT);
                 push_borrowable_children(r, &mut todo);
             }
-            TASK => {
-                mark_task_result(r, &mut todo, &mut seen_tasks);
-                let f = r.cell_fun_atomic().load(Ordering::Acquire);
-                if !is_scalar(f) && !f.is_null() { todo.push(f); }
-            }
+            TASK => mark_task_result(r, &mut todo, &mut seen_tasks),
             EXTERNAL => {
                 r.clear_external_fields(true);
             }
@@ -3066,7 +3070,6 @@ pub fn mark_persistent(o: O) {
         let mut next: O = std::ptr::null_mut();
         if tag == TASK {
             mark_task_result(r, &mut todo, &mut seen_tasks);
-            todo.push(r.cell_fun_atomic().load(Ordering::Acquire));
         } else if tag <= MAX_CTOR_TAG || tag == ARRAY || tag == CLOSURE {
             if let GraphNode::Compound(fields) = r.graph_node() {
                 for &c in fields {
@@ -3832,7 +3835,7 @@ mod tests {
 
     #[test]
     fn marking_a_promise_keeps_its_pending_task_shared() {
-        let task = Obj::pending_task(Obj::scalar(0), 1);
+        let task = Obj::pending_task(1, TaskStatus::Active);
         let promise = Obj::new_cell_in(PROMISE, task, Obj::scalar(0), 0);
         let result_task = promise.borrow().promise_task_ref().to_owned();
         result_task.mark_mt();
@@ -3847,21 +3850,18 @@ mod tests {
 
     #[test]
     fn pending_task_stays_single_threaded_until_published() {
-        let action = Obj::ctor(0, [Obj::string("payload")], 0);
-        let task = Obj::pending_task(action.clone(), 1);
-        assert_eq!((task.borrow().ref_count(), action.borrow().ref_count()), (1, 2));
+        let task = Obj::pending_task(1, TaskStatus::Queued);
+        assert_eq!(task.borrow().ref_count(), 1);
         assert!(!task.borrow().task_has_foreign_observer());
         task.mark_mt();
-        assert_eq!((task.borrow().ref_count(), action.borrow().ref_count()), (-1, -2));
+        assert_eq!(task.borrow().ref_count(), -1);
         assert!(task.borrow().task_has_foreign_observer());
-        drop(task);
-        drop(action);
+        assert!(task.borrow().task_status() == TaskStatus::Queued);
 
-        let action2 = Obj::ctor(0, [Obj::string("persistent")], 0);
-        let task2 = Obj::pending_task(action2.clone(), 1);
-        task2.mark_persistent();
-        assert_eq!((task2.borrow().ref_count(), action2.borrow().ref_count()), (0, 0));
-        assert!(task2.borrow().task_has_foreign_observer());
+        let task = Obj::pending_task(1, TaskStatus::Active);
+        task.mark_persistent();
+        assert_eq!(task.borrow().ref_count(), 0);
+        assert!(task.borrow().task_has_foreign_observer());
     }
 
     #[test]
@@ -5295,24 +5295,18 @@ impl<'a> Ref<'a> {
         let r = self.task_result_raw();
         (!r.is_null()).then(|| Ref(r, std::marker::PhantomData).to_owned())
     }
-    /// Whether this task's action slot holds a scalar (including `Unit` or a failure marker).
-    #[inline(always)]
-    pub fn task_action_scalar(self) -> Option<usize> {
+    pub(crate) fn task_status(self) -> TaskStatus {
         assert!(matches!(self.object_kind(), ObjKind::Task), "a task");
-        let a = self.cell_fun_atomic().load(Ordering::Acquire);
-        is_scalar(a).then(|| unbx(a))
+        match unbx(self.cell_fun_atomic().load(Ordering::Acquire)) {
+            0 => TaskStatus::Active,
+            1 => TaskStatus::Failed,
+            2 => TaskStatus::Queued,
+            _ => unreachable!("a task status"),
+        }
     }
-    /// An owned handle to this task's current action object.
-    pub fn task_action_owned(self) -> Obj {
+    pub(crate) fn set_task_status(self, status: TaskStatus) {
         assert!(matches!(self.object_kind(), ObjKind::Task), "a task");
-        let a = self.cell_fun_atomic().load(Ordering::Acquire);
-        Ref(a, std::marker::PhantomData).to_owned()
-    }
-    /// Atomically replace this task's action with `action`, returning the previous one.
-    pub fn task_replace_action(self, action: Obj) -> Obj {
-        assert!(matches!(self.object_kind(), ObjKind::Task), "a task");
-        let prev = self.cell_fun_atomic().swap(action.into_raw(), Ordering::AcqRel);
-        Obj(prev, std::marker::PhantomData)
+        self.cell_fun_atomic().store(bx(status as usize), Ordering::Release);
     }
     /// Publish a scheduled task's result; return whether a foreign scheduler must be woken.
     pub fn task_publish(self, value: Obj) -> bool {

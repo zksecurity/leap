@@ -8,11 +8,11 @@
 //! again. Dedicated tasks start immediately. Regular tasks start at the next scheduling point, highest priority
 //! first and in arrival order within each priority.
 //!
-//! A `TASK` cell holds a value (null until resolved) and an action (its source, function and priority). A failed task
-//! publishes its error string as the value with a scalar failure marker in the action field.
+//! A `TASK` cell holds its result (null until resolved) and a scalar status. A failed task publishes
+//! its error string as the result. The owning scheduler keeps the action, its source and host context.
 //! An unobserved result stays local to its scheduler. Before a completed task crosses runtimes, its host value is
 //! converted to a lasting one; a task already observed by another runtime converts its result before completion.
-//! While its action runs, or while its promise is unresolved, the action field holds `Unit`. A pending task waiting on another is one of its dependents ([`Tasks::dependents`]); resolving a task
+//! A pending task waiting on another is one of its dependents ([`Tasks::dependents`]); resolving a task
 //! runs its `sync` dependents at once and queues the others, as stock's `resolve` does.
 pub(crate) mod fiber;
 mod sync;
@@ -44,7 +44,6 @@ struct SharedState {
 }
 
 static SHARED_STATE: LazyLock<Mutex<SharedState>> = LazyLock::new(Default::default);
-const FAILED_ACTION: usize = 1;
 
 pub(crate) fn transit_enter(pid: u32) {
     *SHARED_STATE.lock().unwrap().in_transit.entry(pid).or_insert(0) += 1;
@@ -137,14 +136,30 @@ struct Deferred {
     poll: Box<dyn Fn() -> Option<R<Obj>>>,
 }
 
+/// A queued callback can refer to runtime-local objects, including a
+/// completed source whose value has never crossed a thread boundary.
+/// Only the result cell is reachable from a Lean `Task` handle.
+struct Action {
+    kind: u8,
+    source: Obj,
+    function: Obj,
+    priority: usize,
+}
+
+struct Scheduled {
+    task: Obj,
+    action: Action,
+    host: HostState,
+}
+
 /// The task manager's state.
 #[derive(Default)]
 pub struct Tasks {
     id: usize,
     /// The tasks (owned) waiting on each pending task, by its address (with the source task kept alive).
-    dependents: rustc_hash::FxHashMap<usize, (Obj, Vec<Obj>)>,
+    dependents: rustc_hash::FxHashMap<usize, (Obj, Vec<Scheduled>)>,
     /// Tasks that can start, owned by the scheduler.
-    ready: [VecDeque<Obj>; DEDICATED],
+    ready: [VecDeque<Scheduled>; DEDICATED],
     deferred: rustc_hash::FxHashMap<usize, Deferred>,
     /// Promise results published by the event loop. Their dependents can run once the callbacks return.
     event_completions: VecDeque<Obj>,
@@ -153,9 +168,6 @@ pub struct Tasks {
     seen_completion: u64,
     /// The tasks `IO.cancel` cancelled (owned), by address.
     canceled: rustc_hash::FxHashMap<usize, Obj>,
-    /// The host's state of each scheduled task that has not started ([`Host::task_context`]), by address: the task
-    /// is owned by a queue, a source's dependents or a fiber while its entry lasts.
-    contexts: rustc_hash::FxHashMap<usize, HostState>,
     sched: Scheduler,
     pub(crate) sync: sync::Waits,
 }
@@ -165,18 +177,31 @@ impl Tasks {
         let mut tasks = Self::default();
         tasks.id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         assert!(tasks.id <= MAX_RUNTIME_ID, "runtime identity exhausted");
-        SHARED_STATE.lock().unwrap().runtimes.insert(tasks.id, std::process::id());
+        tasks.register_in_process();
         tasks
     }
+
+    /// The one scheduler a forked lane retains can service tasks in that
+    /// process. Other runtimes copied from the parent stay unreachable.
+    pub fn register_in_process(&self) {
+        SHARED_STATE.lock().unwrap().runtimes.insert(self.id, std::process::id());
+    }
+
+    /// Actions placed in a shared cell still belong to this scheduler.
+    /// A private handle to an earlier proof does not require a join.
+    pub fn has_published_work(&self) -> bool {
+        fn observed(w: &Scheduled) -> bool { w.task.borrow().task_has_foreign_observer() }
+        self.ready.iter().flatten().any(observed)
+            || self.sched.fibers.iter().flatten().filter_map(|f| f.task.as_ref()).any(|t| t.borrow().task_has_foreign_observer())
+            || self.deferred.values().any(|d| d.task.borrow().task_has_foreign_observer())
+            || self.dependents.values().any(|(_, deps)| deps.iter().any(observed))
+    }
+
     pub fn owner_id(&self) -> usize { self.id }
     pub(crate) fn current_fiber(&self) -> usize { self.sched.current }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.
     pub fn end_declaration(&mut self) {
-        for queue in &mut self.ready {
-            for task in queue.drain(..) {
-                self.contexts.remove(&(task.borrow().addr()));
-            }
-        }
+        for queue in &mut self.ready { queue.clear(); }
         self.deferred.clear();
         self.event_completions.clear();
         let s = &mut self.sched;
@@ -409,6 +434,31 @@ fn wait_for_event<H: Host>(rt: &mut Rt<H>, finishing: bool) -> R<bool> {
     Ok(true)
 }
 
+/// Run a fiber or ready action, leaving the caller runnable while it executes.
+fn dispatch<H: Host>(rt: &mut Rt<H>, cur: usize) -> R<bool> {
+    let s = &mut rt.tasks.sched;
+    s.queue(cur, false);
+    if let Some(next) = s.next() {
+        switch_to(rt, next);
+        Ok(true)
+    } else {
+        run_ready(rt)
+    }
+}
+
+/// Service published actions while a concurrent consumer can be waiting
+/// for them. The consumer may itself resolve the promise enabling an
+/// action, so it must have started before this scheduler waits.
+pub fn run_published<H: Host>(rt: &mut Rt<H>, pending: impl Fn() -> bool) -> R<()> {
+    let cur = current(rt);
+    while rt.tasks.has_published_work() {
+        if !dispatch(rt, cur)? && (!pending() || !wait_for_event(rt, false)?) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// The tasks still running or queued when a program's `main` returns, run to their end, as stock's task manager
 /// finalization (`lean_finalize_task_manager`, after `main`) waits for them: the other fibers, the queued tasks and the
 /// event loop, until none is left or nothing can make progress.
@@ -421,11 +471,7 @@ pub fn finish<H: Host>(rt: &mut Rt<H>) -> R<()> {
             rt.tasks.deferred.retain(|_, d| !d.task.borrow().is_sole_reference());
             if rt.tasks.deferred.is_empty() { return Ok(()); }
         }
-        // The running fiber runs again once the others wait or finish.
-        s.queue(cur, false);
-        if let Some(next) = s.next() {
-            switch_to(rt, next);
-        } else if !run_ready(rt)? {
+        if !dispatch(rt, cur)? {
             // Let the event loop serve blocked fibers first. Even when nothing can wake
             // them, finalization still owes the retained tasks their external results.
             if others && wait_for_event(rt, false)? { continue; }
@@ -485,7 +531,7 @@ fn process_shared_completions<H: Host>(rt: &mut Rt<H>, force: bool) -> R<bool> {
             Err(error) => {
                 wake_waiters(rt, task.borrow());
                 for dependent in rt.tasks.dependents.remove(&task.borrow().addr()).map_or_else(Vec::new, |(_, deps)| deps) {
-                    fail_task(rt, dependent.borrow(), Trap(error.0.clone()));
+                    fail_task(rt, dependent.task.borrow(), Trap(error.0.clone()));
                 }
                 changed = true;
             }
@@ -519,7 +565,7 @@ fn task_may_complete_remotely(task: Ref<'_>, my_id: usize, here: u32, state: &Sh
             || state.in_transit.get(&here).copied().unwrap_or(0) > 0
     };
     if owner == my_id {
-        task.task_action_scalar().is_some() && task.task_has_shared_resolver() && has_other_thread()
+        task.task_has_shared_resolver() && has_other_thread()
     } else if owner == ESCAPED_CONTEXT {
         has_other_thread()
     } else {
@@ -581,20 +627,16 @@ fn priority(value: Obj) -> usize {
     (value.borrow().unbox() as u32).min(DEDICATED as u32) as usize
 }
 
-fn action(kind: u8, source: Obj, function: Obj, priority: usize) -> Obj {
-    Obj::ctor(kind, [source, function, Obj::scalar(priority)], 0)
-}
-
-/// A pending task stays single-threaded until published across runtimes by `mark_mt` or `mark_persistent`.
-pub(super) fn pending_task<H: Host>(rt: &mut Rt<H>, action: Obj) -> Obj {
-    Obj::pending_task(action, rt.tasks.id)
+/// A promise or external producer starts without a queued callback.
+pub(super) fn pending_task<H: Host>(rt: &Rt<H>) -> Obj {
+    Obj::pending_task(rt.tasks.id, TaskStatus::Active)
 }
 
 /// A task whose independently running producer calls [`notify_shared_completion`] after publication,
 /// including on failure. Only the owner runs `poll`, which must never block. A reader can also observe the
 /// published data directly, before its notification arrives.
 pub fn deferred_task<H: Host>(rt: &mut Rt<H>, poll: impl Fn() -> Option<R<Obj>> + 'static) -> Obj {
-    let task = pending_task(rt, Obj::scalar(0));
+    let task = pending_task(rt);
     rt.tasks.deferred.insert(task.borrow().addr(), Deferred { task: task.clone(), poll: Box::new(poll) });
     task
 }
@@ -624,7 +666,7 @@ pub fn pure_task<H: Host>(rt: &mut Rt<H>, result: Obj) -> Obj {
 
 fn value<H: Host>(_rt: &Rt<H>, task: Ref<'_>) -> R<Option<Obj>> {
     if let Some(val) = task.task_result_owned() {
-        if task.task_action_scalar() == Some(FAILED_ACTION) {
+        if task.task_status() == TaskStatus::Failed {
             return Err(Trap(val.borrow().str().to_owned()));
         }
         return Ok(Some(val));
@@ -633,50 +675,42 @@ fn value<H: Host>(_rt: &Rt<H>, task: Ref<'_>) -> R<Option<Obj>> {
 }
 
 /// Execute a ready action. For a bind whose resulting task is pending, the next action forwards its value.
-fn advance<H: Host>(rt: &mut Rt<H>, task: Ref<'_>) -> R<()> {
-    let state = task.task_replace_action(Obj::scalar(0));
-    let a = state.borrow();
-    let kind = a.tag();
+fn advance<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, action: Action) -> R<()> {
+    task.set_task_status(TaskStatus::Active);
+    let Action { kind, source, function, priority } = action;
     let argument = if kind & START != 0 {
         Obj::scalar(0)
     } else {
-        a.field(0).task_result_owned().expect("completed source task")
+        source.borrow().task_result_owned().expect("completed source task")
     };
     let result = if kind & FORWARD != 0 {
         argument
     } else {
-        let f = a.field(1).to_owned();
         with_task(rt, kind & SYNC == 0, |rt| {
-            if kind & (START | IO) == IO { rt.apply_obj(f, [argument, Obj::scalar(0)]) } else { rt.apply_obj(f, [argument]) }
+            if kind & (START | IO) == IO { rt.apply_obj(function, [argument, Obj::scalar(0)]) } else { rt.apply_obj(function, [argument]) }
         })?
     };
     flush_dropped_promises(rt)?;
     if kind & BIND == 0 {
         return complete(rt, task, result);
     }
-    let inner = result;
-    if let Some(res) = value(rt, inner.borrow())? {
+    if let Some(res) = value(rt, result.borrow())? {
         return complete(rt, task, res);
     }
-    let forward = action(FORWARD | (kind & (SYNC | IO)), inner.clone(), Obj::scalar(0), a.field(2).unbox());
-    let rc = task.ref_count();
-    if rc < 0 {
-        forward.mark_mt();
-    } else if rc == 0 {
-        forward.borrow().lasting();
-    }
-    drop(task.task_replace_action(forward));
-    wait_on(rt, inner.borrow(), task);
+    task.set_task_status(TaskStatus::Queued);
+    let action = Action { kind: FORWARD | (kind & (SYNC | IO)), source: result, function: Obj::scalar(0), priority };
+    wait_on(rt, Scheduled { task: task.to_owned(), action, host: HostState::default() });
     process_shared_completions(rt, false)?;
     Ok(())
 }
 
 /// Keep the pending task until its source completes. The action holds the source alive.
-fn wait_on<H: Host>(rt: &mut Rt<H>, source: Ref<'_>, task: Ref<'_>) {
+fn wait_on<H: Host>(rt: &mut Rt<H>, work: Scheduled) {
+    let source = work.action.source.borrow();
     if source.task_result().is_none() && source.task_owner() != rt.tasks.id {
         source.task_observe();
     }
-    rt.tasks.dependents.entry(source.addr()).or_insert_with(|| (source.to_owned(), Vec::new())).1.push(task.to_owned());
+    rt.tasks.dependents.entry(source.addr()).or_insert_with(|| (source.to_owned(), Vec::new())).1.push(work);
     rt.tasks.seen_completion = u64::MAX;
 }
 
@@ -684,16 +718,15 @@ fn fail_task<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, error: Trap) {
     let mut failed = vec![task.to_owned()];
     while let Some(task) = failed.pop() {
         let t = task.borrow();
-        rt.tasks.contexts.remove(&t.addr());
         let message = Obj::string(&error.0);
         message.mark_mt();
-        drop(t.task_replace_action(Obj::scalar(FAILED_ACTION)));
+        t.set_task_status(TaskStatus::Failed);
         t.task_mark_result_converted();
         t.task_mark_result_stable();
         let observed = t.task_publish(message);
         wake_waiters(rt, t);
         if let Some((_, deps)) = rt.tasks.dependents.remove(&t.addr()) {
-            failed.extend(deps);
+            failed.extend(deps.into_iter().map(|d| d.task));
         }
         if observed { notify_shared_completion(); }
     }
@@ -701,24 +734,22 @@ fn fail_task<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, error: Trap) {
 
 /// Schedule a dependent after its source gets its value. Synchronous continuations, and a bind's step forwarding
 /// the value of the task its function returned (which runs no Lean code), run in the resolver.
-fn schedule<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<()> {
-    let action = task.borrow().task_action_owned();
-    let kind = action.borrow().tag();
-    if kind & IO == 0 && task.borrow().is_sole_reference() {
-        rt.tasks.contexts.remove(&task.borrow().addr());
+fn schedule<H: Host>(rt: &mut Rt<H>, work: Scheduled) -> R<()> {
+    let kind = work.action.kind;
+    if kind & IO == 0 && work.task.borrow().is_sole_reference() {
         return Ok(());
     }
     if kind & (SYNC | FORWARD) == 0 {
-        let priority = action.borrow().field(2).unbox();
+        let priority = work.action.priority;
         if priority == DEDICATED {
-            start_task(rt, task);
+            start_task(rt, work);
         } else {
-            rt.tasks.ready[priority].push_back(task);
+            rt.tasks.ready[priority].push_back(work);
         }
         return Ok(());
     }
-    if let Err(error) = advance(rt, task.borrow()) {
-        fail_task(rt, task.borrow(), Trap(error.0.clone()));
+    if let Err(error) = advance(rt, work.task.borrow(), work.action) {
+        fail_task(rt, work.task.borrow(), Trap(error.0.clone()));
         return Err(error);
     }
     Ok(())
@@ -732,7 +763,7 @@ fn run_dependents<H: Host>(rt: &mut Rt<H>, task: Ref<'_>) -> R<()> {
     // Stock links dependents at the head of each task's list.
     for t in ready.into_iter().rev() {
         if cancelled {
-            cancel(rt, t.borrow());
+            cancel(rt, t.task.borrow());
         }
         if let Err(e) = schedule(rt, t) {
             error.get_or_insert(e);
@@ -762,13 +793,11 @@ fn run_dropped_promises<H: Host>(rt: &mut Rt<H>) -> R<()> {
 }
 
 /// A pure task whose only reference is the queue entry can be dropped.
-fn start_task<H: Host>(rt: &mut Rt<H>, task: Obj) -> bool {
-    let host = rt.tasks.contexts.remove(&task.borrow().addr()).expect("a scheduled task's host state");
-    if task.borrow().is_sole_reference() && task.borrow().task_action_owned().borrow().tag() & IO == 0 {
-        return false;
-    }
+fn start_task<H: Host>(rt: &mut Rt<H>, work: Scheduled) -> bool {
+    let Scheduled { task, action, host } = work;
+    if task.borrow().is_sole_reference() && action.kind & IO == 0 { return false; }
     let running = task.clone();
-    spawn(rt, task, host, move |rt| advance(rt, running.borrow()));
+    spawn(rt, task, host, move |rt| advance(rt, running.borrow(), action));
     true
 }
 
@@ -844,20 +873,17 @@ fn unwatch<H: Host>(rt: &mut Rt<H>, task: Ref<'_>, fiber: usize) {
 /// Queue an action, or attach it to its source until that task completes.
 fn submit<H: Host>(rt: &mut Rt<H>, kind: u8, source: Obj, f: Obj, priority: usize) -> R<Obj> {
     let ready = kind & START != 0 || value(rt, source.borrow())?.is_some();
-    let wait_source = (!ready).then(|| source.clone());
-    let action = action(kind, source, f, priority);
-    let task = pending_task(rt, action);
+    let task = Obj::pending_task(rt.tasks.id, TaskStatus::Queued);
     // A scheduled task starts from what its creator has now, whenever it runs; a synchronous continuation runs in
     // the task that resolves its source.
-    if kind & SYNC == 0 {
-        let host = H::task_context(rt);
-        rt.tasks.contexts.insert(task.borrow().addr(), host);
-    }
-    if let Some(src) = wait_source {
-        wait_on(rt, src.borrow(), task.borrow());
-        process_shared_completions(rt, false)?;
+    let host = if kind & SYNC == 0 { H::task_context(rt) } else { HostState::default() };
+    let action = Action { kind, source, function: f, priority };
+    let work = Scheduled { task: task.clone(), action, host };
+    if ready {
+        schedule(rt, work)?;
     } else {
-        schedule(rt, task.clone())?;
+        wait_on(rt, work);
+        process_shared_completions(rt, false)?;
     }
     Ok(task)
 }
@@ -984,7 +1010,7 @@ fn task_state<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<u8> {
     if value(rt, t)?.is_some() {
         return Ok(2);
     }
-    Ok(if t.task_action_scalar().is_none() { 0 } else { 1 })
+    Ok(if t.task_status() == TaskStatus::Queued { 0 } else { 1 })
 }
 
 crate::prim! {
@@ -1023,7 +1049,7 @@ pub enum Promise {}
 /// A new promise. A promise owns its pending result task. Dropping the promise resolves an unfulfilled result to
 /// `none`.
 pub fn new_promise<H: Host>(rt: &mut Rt<H>) -> Obj<Promise> {
-    let task = pending_task(rt, Obj::scalar(0));
+    let task = pending_task(rt);
     Obj::promise_in(task, *H::cell_context(rt))
 }
 
@@ -1177,7 +1203,7 @@ mod tests {
         let pointer = std::ptr::from_mut(&mut rt).cast();
         native.rt.set(pointer);
         native.cell_context.set(&PARENT);
-        let task = pending_task(&mut rt, Obj::scalar(0));
+        let task = pending_task(&rt);
         let child = task.clone();
         spawn(&mut rt, task.clone(), HostState::default(), move |rt| {
             let native = rt.native.as_ref().unwrap().ctx.clone();
@@ -1239,9 +1265,9 @@ mod tests {
     #[test]
     fn finishing_resolves_retained_results_even_with_a_stalled_fiber() {
         let mut rt = Rt::new(NoHost);
-        let gate = pending_task(&mut rt, Obj::scalar(0));
+        let gate = pending_task(&rt);
         let input = gate.clone();
-        let response = pending_task(&mut rt, Obj::scalar(0));
+        let response = pending_task(&rt);
         let target = response.clone();
         spawn(&mut rt, response.clone(), HostState::default(), move |rt| {
             let v = task_value(rt, input)?;
@@ -1261,11 +1287,38 @@ mod tests {
     }
 
     #[test]
+    fn publishing_a_continuation_keeps_its_source_and_callback_on_the_scheduler() {
+        let mut rt = Rt::new(NoHost);
+        let source = Obj::completed_task(Obj::string("private"), rt.tasks.id);
+        let function = Obj::closure(0, 1);
+        let mapped = submit(&mut rt, 0, source.clone(), function.clone(), 0).unwrap();
+        mapped.mark_mt();
+        assert!(rt.tasks.has_published_work());
+        assert_eq!(source.borrow().ref_count(), 2);
+        assert_eq!(function.borrow().ref_count(), 2);
+        rt.tasks.end_declaration();
+        assert_eq!(source.borrow().ref_count(), 1);
+        assert_eq!(function.borrow().ref_count(), 1);
+    }
+
+    #[test]
+    fn handoff_runs_published_producers_without_joining_private_results() {
+        let mut rt = Rt::new(NoHost);
+        let private = deferred_task(&mut rt, || None);
+        let public = deferred_task(&mut rt, || Some(Ok(Obj::scalar(91))));
+        public.mark_mt();
+        run_published(&mut rt, || true).unwrap();
+        assert_eq!(public.borrow().task_result().unwrap().unbox(), 91);
+        assert!(private.borrow().task_result().is_none());
+        assert!(!rt.tasks.has_published_work());
+    }
+
+    #[test]
     fn retaining_a_deferred_result_does_not_keep_an_unrelated_wait_alive() {
         let mut rt = Rt::new(NoHost);
         let t = deferred_task(&mut rt, || None);
         assert!(!shared_pending(&rt));
-        let local = pending_task(&mut rt, Obj::scalar(0));
+        let local = pending_task(&rt);
         assert!(task_value(&mut rt, local).is_err());
         assert!(t.borrow().task_result().is_none());
         t.borrow().task_observe();
@@ -1294,7 +1347,7 @@ mod tests {
         let published = std::sync::Arc::new(std::sync::OnceLock::new());
         let observed = published.clone();
         let task = deferred_task(&mut rt, move || observed.get().map(|&v| Ok(Obj::scalar(v))));
-        let response = pending_task(&mut rt, Obj::scalar(0));
+        let response = pending_task(&rt);
         let target = response.clone();
         spawn(&mut rt, response.clone(), HostState::default(), move |rt| {
             let v = task_value(rt, task)?;
@@ -1311,8 +1364,8 @@ mod tests {
     fn a_ready_queue_drain_can_wake_a_suspended_fiber() {
         let mut rt = Rt::new(NoHost);
         let mut other = Rt::new(NoHost);
-        let source = pending_task(&mut other, Obj::scalar(0));
-        let task = pending_task(&mut rt, Obj::scalar(0));
+        let source = pending_task(&other);
+        let task = pending_task(&rt);
         let child = task.clone();
         let input = source.clone();
         spawn(&mut rt, task.clone(), HostState::default(), move |rt| {
@@ -1348,7 +1401,7 @@ mod tests {
     #[test]
     fn waiting_on_an_observed_task_of_this_runtime_with_an_action_fails() {
         let mut rt = Rt::new(NoHost);
-        let task = pending_task(&mut rt, Obj::string("action"));
+        let task = Obj::pending_task(rt.tasks.id, TaskStatus::Queued);
         task.borrow().task_observe();
         assert!(task_value(&mut rt, task).is_err());
     }
@@ -1377,9 +1430,9 @@ mod tests {
 
     #[test]
     fn published_task_wakes_a_waiter_before_the_owner_notifies() {
-        let mut owner = Rt::new(NoHost);
+        let owner = Rt::new(NoHost);
         let mut waiter = Rt::new(NoHost);
-        let task = pending_task(&mut owner, Obj::scalar(0));
+        let task = pending_task(&owner);
         task.mark_mt();
         let me = current(&mut waiter);
         waiter.tasks.waiters.insert(task.borrow().addr(), (task.clone(), vec![me]));
