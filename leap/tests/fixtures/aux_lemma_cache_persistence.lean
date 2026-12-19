@@ -318,7 +318,7 @@ run_cmd liftTermElabM do
   }
   withoutModifyingEnv do
     enableRealizationsForConst `localDiscardedOwner
-  if areRealizationsEnabledForConst (← getEnv) `localDiscardedOwner then
+  if (← getEnv).areRealizationsEnabledForConst `localDiscardedOwner then
     throwError "expected localDiscardedOwner realizations to be disabled in same command"
   let ranSameRef ← IO.mkRef false
   let rejectedSame ←
@@ -358,7 +358,7 @@ run_cmd liftTermElabM do
       value := mkConst ``True.intro
     }
 
-  if areRealizationsEnabledForConst (← getEnv) `localDiscardedOwner then
+  if (← getEnv).areRealizationsEnabledForConst `localDiscardedOwner then
     throwError "expected localDiscardedOwner realizations to remain disabled in next command"
   let ranNextRef ← IO.mkRef false
   let rejectedNext ←
@@ -371,7 +371,7 @@ run_cmd liftTermElabM do
   unless rejectedNext && !(← ranNextRef.get) do
     throwError "expected realizeConst on discarded owner to fail before callback in next command"
 
-  if areRealizationsEnabledForConst (← getEnv) `localDiscardWrapOwner then
+  if (← getEnv).areRealizationsEnabledForConst `localDiscardWrapOwner then
     throwError "expected wrap_cmd_discard owner realizations to remain disabled in next command"
   let ranWrapRef ← IO.mkRef false
   let rejectedWrap ←
