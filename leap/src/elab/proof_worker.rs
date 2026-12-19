@@ -89,7 +89,33 @@ struct PoolQueue {
     /// occupy just one worker until both finish.
     outstanding: usize,
     closed: bool,
-    startup_error: Option<String>,
+    failure: Option<String>,
+}
+
+/// A queued sender lives in the pool, even when its only worker exits.
+/// Disconnect the queue on failure so the command thread can finish
+/// collecting the replies and join the workers.
+struct WorkerGuard<'a>(&'a (Mutex<PoolQueue>, Condvar));
+
+impl WorkerGuard<'_> {
+    fn fail(&self, error: String) {
+        let (lock, cv) = self.0;
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        q.failure.get_or_insert(error);
+        q.closed = true;
+        let jobs = std::mem::take(&mut q.jobs);
+        cv.notify_all();
+        drop(q);
+        drop(jobs);
+    }
+}
+
+impl Drop for WorkerGuard<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.fail("proof worker panicked".into());
+        }
+    }
 }
 
 /// Multi-worker pool for intra-module proof bodies and stateless frontend linters.
@@ -104,7 +130,7 @@ pub(super) struct ProofPool {
 impl ProofPool {
     pub(super) fn new(max_workers: usize) -> Self {
         Self {
-            queue: Arc::new((Mutex::new(PoolQueue { jobs: VecDeque::new(), outstanding: 0, closed: false, startup_error: None }), Condvar::new())),
+            queue: Arc::new((Mutex::new(PoolQueue { jobs: VecDeque::new(), outstanding: 0, closed: false, failure: None }), Condvar::new())),
             max_workers: max_workers.max(1),
             threads: Vec::new(),
             worker_steps: Vec::new(),
@@ -132,18 +158,12 @@ impl ProofPool {
             .name(format!("Lean proof-{idx}"))
             .stack_size(crate::stack::STACK_BYTES)
             .spawn(move || {
+                let guard = WorkerGuard(&queue);
                 lean_rt::obj::return_cells_to(returns);
                 let (mut elab, lifetime) = match bootstrap() {
                     Ok(started) => started,
                     Err(error) => {
-                        // Drop outstanding senders so a caller waiting for the first
-                        // job is released even if no worker could enter the module.
-                        let (lock, cv) = &*queue;
-                        let mut q = lock.lock().expect("proof pool lock");
-                        q.startup_error = Some(error.clone());
-                        q.closed = true;
-                        q.jobs.clear();
-                        cv.notify_all();
+                        guard.fail(error.clone());
                         return Err(error);
                     }
                 };
@@ -205,7 +225,7 @@ impl ProofPool {
     ) -> Result<(), String> {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().expect("proof pool lock");
-        if let Some(error) = &q.startup_error {
+        if let Some(error) = &q.failure {
             return Err(error.clone());
         }
         group.0.lock().expect("proof group lock").pending += 1;
@@ -226,7 +246,7 @@ impl ProofPool {
         });
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().expect("proof pool lock");
-        if let Some(error) = &q.startup_error {
+        if let Some(error) = &q.failure {
             return Err(error.clone());
         }
         let mut group = group.0.lock().expect("proof group lock");
@@ -350,6 +370,24 @@ mod tests {
         release.send(()).unwrap();
         assert!(reply.recv().is_err());
         assert_eq!(pool.submit_lint(ProofGroup::default(), |_, _| ()).unwrap_err(), "bootstrap failed");
+    }
+
+    #[test]
+    fn panicking_worker_disconnects_queued_jobs() {
+        let mut pool = ProofPool::new(1);
+        let (release, gate) = channel();
+        pool.spawn_worker(|| {
+            Ok((Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Info::default())), ()))
+        }).unwrap();
+        pool.submit_proof(ProofGroup::default(), move |_, _| {
+            gate.recv().unwrap();
+            panic!("test worker failure");
+        }).unwrap();
+        let reply = pool.submit_lint(ProofGroup::default(), |_, _| ()).unwrap();
+        release.send(()).unwrap();
+        assert_eq!(reply.recv_timeout(std::time::Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(pool.submit_lint(ProofGroup::default(), |_, _| ()).unwrap_err(), "proof worker panicked");
     }
 
     #[test]
