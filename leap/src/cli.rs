@@ -6378,9 +6378,11 @@ impl Workspace {
             let artifact = crate::artifact::path(cache.store(), &entry.artifact);
             files.push(artifact.strip_prefix(&root).expect("the store in the user's cache").to_path_buf());
         }
-        // What the build derived from the workspace's dependency set, in the archive of the package whose closure it is.
+        // What the build derived from the workspace's dependency set, in the archive of the package whose closure it is. A
+        // workspace that imports no dependency module (one that only requires the package, to build `@PACKAGE`) has no
+        // set to derive from: its archive holds the package's modules alone.
         let mut with = "";
-        if top {
+        if top && !plan.dependencies().is_empty() {
             let (rows, verified) = self.available_natives(&plan);
             let set = self.dependency_set(&plan, &plan.native_fingerprints(&rows, &verified), cfg.no_olean, true)
                 .unwrap_or_else(|| fail("the user's cache lacks the workspace's dependency set: build the workspace (`leap build`) first"));
@@ -11510,6 +11512,7 @@ package dep
                 stock_files: Vec::new(),
                 path_dependent,
                 has_external_abs: false,
+                stand_in: None,
                 self_digests: None,
             },
         );
@@ -12458,6 +12461,7 @@ package dep
             stock_files: Vec::new(),
             path_dependent: false,
             has_external_abs: false,
+            stand_in: None,
             self_digests: sd,
         };
 
@@ -12637,6 +12641,7 @@ package dep
             stock_files: Vec::new(),
             path_dependent: false,
             has_external_abs: false,
+            stand_in: None,
             self_digests: None,
         };
         let mk_mod = |name: &str, imps: &[&str]| crate::build::plan::Module {
