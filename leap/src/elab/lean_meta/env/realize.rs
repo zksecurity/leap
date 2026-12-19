@@ -1610,6 +1610,10 @@ impl ProofRealization {
         let frozen = freeze(rt, env, false).map_err(|Trap(message)| message)?;
         let id = super::Env::of(frozen.borrow()).map_err(|Trap(message)| message)?.scope();
         let name = self.name.intern(&mut rt.elab().m.st().names);
+        // A worker assigns its own indices. This is the permanent prefix
+        // selected by the owner at `enableRealizationsForConst`.
+        let e = rt.elab();
+        e.realization_env_len.insert(name, e.m.env().len());
         let scopes = &mut rt.host.exts.realizations;
         scopes.proof_enabled.install(name, self.order);
         let ctx = scopes.context(id);
