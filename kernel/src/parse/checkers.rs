@@ -163,8 +163,19 @@ fn serve(queue: Receiver<Task>, checkers: Checkers, thread: Thread) {
 fn spawn(checkers: Checkers, body: impl FnOnce(Checkers) + Send + 'static) -> std::io::Result<()> {
     #[cfg(test)]
     tests::check_spawn()?;
+    #[cfg(feature = "fault-injection")]
+    if crate::ingest::injected("checker-spawn") {
+        crate::ingest::note_host_failure();
+        return Err(std::io::Error::other("injected checker spawn failure"));
+    }
     let name = checkers.pool().name.clone().unwrap_or_else(|| "check".into());
-    std::thread::Builder::new().name(name).stack_size(super::STACK_BYTES).spawn(move || body(checkers)).map(drop)
+    match std::thread::Builder::new().name(name).stack_size(super::STACK_BYTES).spawn(move || body(checkers)) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            crate::ingest::note_host_failure();
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]

@@ -79,6 +79,29 @@ fn preset_name(rules: limits::Rules) -> &'static str {
     PRESETS.iter().find(|(_, r)| *r == rules).map(|(name, _)| *name).unwrap()
 }
 
+/// The export as the library reads it, recording a failure to read it as a host failure (`ingest::HOST_FAILURE`).
+struct HostRead<R>(R);
+
+impl<R: Read> Read for HostRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            #[cfg(feature = "fault-injection")]
+            let result = if ingest::injected("read") { Err(std::io::Error::other("injected read failure")) } else { self.0.read(buf) };
+            #[cfg(not(feature = "fault-injection"))]
+            let result = self.0.read(buf);
+            match result {
+                // An interrupted read is retried, as the library's reader would otherwise take it for a failure.
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    ingest::note_host_failure();
+                    return Err(e);
+                }
+                Ok(n) => return Ok(n),
+            }
+        }
+    }
+}
+
 /// Check the export `first` then `rest` under `rules` on a checker thread, reporting as the library does: its
 /// verdict status.
 fn check(threads: std::num::NonZeroUsize, rules: limits::Rules, first: Vec<u8>, rest: impl Read + Send + 'static) -> i32 {
@@ -96,7 +119,7 @@ fn check(threads: std::num::NonZeroUsize, rules: limits::Rules, first: Vec<u8>, 
                 .ok()
                 .filter(|m| m.is_file())
                 .map(|m| m.len());
-            let (r, count) = input.read_and_check(std::io::Cursor::new(first).chain(rest), size);
+            let (r, count) = input.read_and_check(HostRead(std::io::Cursor::new(first).chain(rest)), size);
             let status = verified_driver::status(r.as_ref().err());
             match r {
                 Ok(()) => eprintln!("checked {count} declaration groups ({threads} threads configured)"),
@@ -108,7 +131,13 @@ fn check(threads: std::num::NonZeroUsize, rules: limits::Rules, first: Vec<u8>, 
             eprintln!("cannot create checker thread: {error}");
             std::process::exit(FAILURE)
         });
-    worker.join().unwrap_or(FAILURE)
+    let status = worker.join().unwrap_or(FAILURE);
+    // After the check's threads are joined: a host failure is not a verdict, whatever the check made of it.
+    if ingest::HOST_FAILURE.load(std::sync::atomic::Ordering::SeqCst) {
+        eprintln!("the host failed while checking the export, so it has no verdict");
+        std::process::exit(FAILURE);
+    }
+    status
 }
 
 /// One rule set's verdict on the buffered export: its class (0, 1 or 2) and its report.

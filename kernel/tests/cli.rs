@@ -194,3 +194,22 @@ fn an_early_rejection_of_a_long_unversioned_export_is_its_verdict() {
     assert_eq!(long.status.code(), Some(1), "{}", report(&long));
     assert_eq!(report(&long), report(&control));
 }
+
+/// Host failures that a test build injects (`fault-injection`): a failed read of the export, a reader thread that cannot
+/// start and a checking thread that cannot start are no verdict, checked directly and through the consensus checks alike.
+#[cfg(feature = "fault-injection")]
+#[test]
+fn a_host_failure_is_not_a_verdict() {
+    for fault in ["read", "reader-spawn", "checker-spawn"] {
+        let mut cmd = checker();
+        cmd.env("LEAP_KERNEL_FAULT", fault);
+        let direct = run(cmd, versioned());
+        assert_eq!(direct.status.code(), Some(3), "{fault}: {}", report(&direct));
+        assert!(report(&direct).contains("the host failed while checking the export"), "{fault}: {}", report(&direct));
+        let mut cmd = checker();
+        cmd.env("LEAP_KERNEL_FAULT", fault);
+        let consensus = run(cmd, unversioned());
+        assert_eq!(consensus.status.code(), Some(3), "{fault}: {}", report(&consensus));
+        assert!(report(&consensus).contains("the check under Lean 4.36.0's rules failed"), "{fault}: {}", report(&consensus));
+    }
+}

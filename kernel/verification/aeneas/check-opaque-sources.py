@@ -30,6 +30,8 @@ PINNED = [
      'pub ( crate ) fn read (& self ) -> &[ u8 ] { (* self . 0 ). as_ref () }'),
     ('fun', 'leap_kernel::flat::mapped::aligned', False,
      'pub ( crate ) fn aligned ( bytes : &[ u8 ]) -> bool { bytes . as_ptr () as usize % 8 == 0 }'),
+    ('fun', 'leap_kernel::ingest::note_host_failure', False,
+     'pub ( crate ) fn note_host_failure () { HOST_FAILURE . store ( true , std :: sync :: atomic :: Ordering :: SeqCst ) }'),
     ('fun', 'leap_kernel::limits::NEVER', False,
      'static NEVER : AtomicBool = AtomicBool :: new ( false );'),
     ('fun', 'leap_kernel::limits::DECLARING', True,

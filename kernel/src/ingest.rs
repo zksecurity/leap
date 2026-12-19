@@ -387,6 +387,20 @@ fn digits_value(w: u64, run: usize) -> u64 {
 
 const BLOCK_BYTES: usize = 4 << 20;
 
+/// Set, and never cleared, when the host fails while reading an export: the reader thread cannot start, or the input
+/// cannot be read. The library's verdicts never read it; the command-line checker reads it after a check, to report the
+/// failure instead of the verdict.
+pub(crate) static HOST_FAILURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record a host failure (`HOST_FAILURE`). Returns unit and touches nothing the checker models.
+pub(crate) fn note_host_failure() { HOST_FAILURE.store(true, std::sync::atomic::Ordering::SeqCst) }
+
+/// Whether the test build injects host failure `fault` (cli.rs).
+#[cfg(feature = "fault-injection")]
+pub(crate) fn injected(fault: &str) -> bool {
+    std::env::var("LEAP_KERNEL_FAULT").is_ok_and(|f| f == fault)
+}
+
 /// Read `input` on a separate thread and pass each line-aligned block
 /// (stripped of its trailing newline, if any) to `consume` in order. Stops
 /// at the first error, from reading or from `consume`.
@@ -397,10 +411,15 @@ pub(crate) fn blocks(
     let (block_tx, block_rx) = mpsc::sync_channel::<Vec<u8>>(2);
     let (spent_tx, spent_rx) = mpsc::channel::<Vec<u8>>();
     std::thread::scope(|scope| {
-        let reader = std::thread::Builder::new()
-            .name("read".into())
+        let builder = std::thread::Builder::new().name("read".into());
+        #[cfg(feature = "fault-injection")]
+        let builder = if injected("reader-spawn") { builder.stack_size(1 << 62) } else { builder };
+        let reader = builder
             .spawn_scoped(scope, move || read_blocks(input, block_tx, spent_rx))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                note_host_failure();
+                e.to_string()
+            })?;
         let result = (|| {
             for block in &block_rx {
                 let bytes = block.strip_suffix(b"\n").unwrap_or(&block);
