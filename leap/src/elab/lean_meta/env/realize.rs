@@ -657,7 +657,26 @@ fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: boo
         }
     }
     let epoch = env.epoch();
-    let realizations_enabled = if imported { crate::elab::PersistentMap::default() } else { rt.elab().realizations_enabled.clone() };
+    let mut realizations_enabled = if imported { crate::elab::PersistentMap::default() } else { rt.elab().realizations_enabled.clone() };
+    if !imported && env.full() {
+        let base = rt.host.exts.touched_realizations_base.min(rt.host.exts.touched_realizations.len());
+        if rt.host.exts.touched_realizations.len() > base {
+            let mut seen = FxHashSet::default();
+            let candidates: Vec<Name> = rt.host.exts.touched_realizations[base..]
+                .iter()
+                .filter(|e| seen.insert(e.name) && e.prev_enabled.is_none() && e.prev_declared.is_none())
+                .map(|e| e.name)
+                .collect();
+            for k in candidates {
+                if realizations_enabled.contains_key(&k) {
+                    let lean_k = super::super::syntax::lean_name_owned(&mut rt.host, k);
+                    if local_realization_context(rt, env.get(), lean_k.borrow().erase())?.is_none() {
+                        realizations_enabled.remove(&k);
+                    }
+                }
+            }
+        }
+    }
     let realization_barriers = if imported { Vec::new() } else { rt.elab().realization_barriers.clone() };
     let body = std::cell::RefCell::new(Some(ContextBody { native, records, realizations_enabled, realization_barriers, view, epoch }));
     Ok(register_context(rt, |_slot| Context { module, module_file, body,
@@ -1309,6 +1328,11 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
     })
 }
 
+/// The realization ordinal recorded for `n` in frozen context `id`, if `n` was enabled in that context.
+pub(super) fn context_realization_ordinal<C: Core>(rt: &Rt<H<C>>, id: usize, n: Name) -> Option<usize> {
+    rt.host.exts.realizations.context(id).body().realizations_enabled.get(&n).copied()
+}
+
 /// Insert `(name, ctx)` into `env`'s `localRealizationCtxMap` (field 6), matching `enableRealizationsForConst`.
 pub(super) fn insert_local_realization_context<C: Core>(
     rt: &mut Rt<H<C>>,
@@ -1386,10 +1410,13 @@ pub(super) fn initialize<C: Core>(rt: &mut Rt<H<C>>, module: Name, env: Ref<'_>)
 /// (not already enabled beforehand), so whether a given `Environment` enables it is decided solely by `env.field(6)`.
 pub(super) fn enabled_only_in_current_lean_frame<C: Core>(rt: &Rt<H<C>>, n: Name) -> bool {
     let base = rt.host.exts.touched_realizations_base.min(rt.host.exts.touched_realizations.len());
-    rt.host.exts.touched_realizations[base..]
-        .iter()
-        .find(|e| e.name == n)
-        .is_some_and(|first| first.prev_enabled.is_none() && first.prev_declared.is_none())
+    if rt.host.exts.touched_realizations.len() <= base {
+        return false;
+    }
+    rt.host.exts.touched_by_name
+        .get(&n)
+        .and_then(|entries| entries.iter().find(|&&(idx, _)| idx >= base))
+        .is_some_and(|&(_, only)| only)
 }
 
 lean_rt::prim! {
@@ -1448,9 +1475,11 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     };
     let env_checked = super::Env::of(env)?;
     let in_active = env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active;
-    if in_active {
-        rt.elab().enable_lean_realizations(n, status);
-    }
+    let ordinal = if in_active {
+        rt.elab().enable_lean_realizations(n, status)
+    } else {
+        rt.elab().alloc_realization_ordinal()
+    };
     let saved = freeze(rt, env_checked, false)?;
     if in_active {
         let aux = super::aux_lemma_state_in_env(rt, super::Env::of(saved.borrow())?)?;
@@ -1461,15 +1490,14 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
         let saved_ctx = rt.host.exts.realizations.context(saved_id);
         let mut body = saved_ctx.body.borrow_mut();
         if let Some(b) = body.as_mut() {
-            let next = b.realizations_enabled.len();
-            b.realizations_enabled.entry(n).or_insert(next);
+            b.realizations_enabled.insert(n, ordinal);
         }
     }
     let mut context = out.borrow().field(0).copy_ctor();
     context.set(0, saved);
     drop(out);
     rt.host.exts.realizations.declared.insert(n.0, State::from(context.clone()));
-    rt.host.exts.touched_realizations.push(prev);
+    super::push_touched_realization(&mut rt.host.exts, prev);
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [after.to_owned(), name.to_owned(), context])?;
     let mut copy = result.borrow().copy_ctor();
@@ -1522,6 +1550,7 @@ fn with_declared_context<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>
     let map = env.field(6);
     if !context_lookup(rt, map, name)?.borrow().is_scalar() { return Ok(None); }
     let n = super::super::syntax::native_name_ref(&mut rt.host, name);
+    if enabled_only_in_current_lean_frame(rt, n) { return Ok(None); }
     let Some(context) = rt.host.exts.realizations.declared.get(&n.0).cloned() else { return Ok(None) };
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [map.to_owned(), name.to_owned(), context.into_obj()])?;

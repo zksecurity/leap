@@ -825,6 +825,7 @@ pub struct Elab<C: Core> {
     /// and Lean code give them one, each with its place in the order they got one: only these, and imported constants,
     /// have constants realized for them.
     pub(in crate::elab) realizations_enabled: PersistentMap<Name, usize>,
+    pub(in crate::elab) next_realization_ordinal: usize,
     pub(in crate::elab) realization_env_len: PersistentMap<Name, usize>,
     pub(in crate::elab) realizing_env_len: Vec<usize>,
     /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they
@@ -1194,6 +1195,7 @@ impl<C: Core> Elab<C> {
             proof_branches: Default::default(),
             realized_consts: Default::default(),
             realizations_enabled: Default::default(),
+            next_realization_ordinal: 0,
             realization_env_len: Default::default(),
             realizing_env_len: Default::default(),
             held_realizations: Default::default(),

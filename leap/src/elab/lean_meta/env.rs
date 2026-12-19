@@ -1063,6 +1063,8 @@ pub struct Exts {
     /// by Lean `enableRealizationsForConst` during an active command or frame, with their prior values so frame exit
     /// can reconcile them with the environment the Lean code actually retained.
     pub(super) touched_realizations: Vec<TouchedRealization>,
+    /// Index of `touched_realizations` by owner name: `(index, prev_enabled.is_none() && prev_declared.is_none())`.
+    pub(super) touched_by_name: FxHashMap<Name, smallvec::SmallVec<[(usize, bool); 2]>>,
     /// Start index in `touched_realizations` of the innermost active Lean command or frame.
     pub(super) touched_realizations_base: usize,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
@@ -7252,6 +7254,14 @@ pub(super) struct TouchedRealization {
     pub(super) prev_snap: Option<(usize, usize)>,
 }
 
+pub(super) fn push_touched_realization(exts: &mut Exts, entry: TouchedRealization) {
+    let idx = exts.touched_realizations.len();
+    let only = entry.prev_enabled.is_none() && entry.prev_declared.is_none();
+    let name = entry.name;
+    exts.touched_realizations.push(entry);
+    exts.touched_by_name.entry(name).or_default().push((idx, only));
+}
+
 pub(super) fn touched_realizations_mark<C: Core>(rt: &Rt<H<C>>) -> usize {
     rt.host.exts.touched_realizations.len()
 }
@@ -7279,6 +7289,12 @@ pub(super) fn reconcile_realizations<C: Core>(
     let mut seen = FxHashSet::default();
     let mut unique = Vec::with_capacity(drained.len());
     for entry in drained {
+        if let Some(slots) = rt.host.exts.touched_by_name.get_mut(&entry.name) {
+            slots.retain(|&(idx, _)| idx < mark);
+            if slots.is_empty() {
+                rt.host.exts.touched_by_name.remove(&entry.name);
+            }
+        }
         if seen.insert(entry.name) {
             unique.push(entry);
         }
@@ -7298,9 +7314,16 @@ pub(super) fn reconcile_realizations<C: Core>(
         match kept_ctx {
             Some(ctx) => {
                 let saved = ctx.borrow().field(0).to_owned();
-                let aux = aux_lemma_state_in_env(rt, Env::of(saved.borrow())?)?;
+                let saved_env = Env::of(saved.borrow())?;
+                let saved_id = saved_env.scope();
+                let aux = aux_lemma_state_in_env(rt, saved_env)?;
                 rt.host.exts.realizations.declared.insert(n.0, State::from(ctx.clone()));
                 rt.host.exts.realization_aux_lemmas.insert(n, aux);
+                if saved_id != 0
+                    && let Some(ord) = realize::context_realization_ordinal(rt, saved_id, n)
+                {
+                    rt.elab().realizations_enabled.insert(n, ord);
+                }
                 retained.push((n, ctx));
             }
             None => {
@@ -7331,7 +7354,9 @@ pub(super) fn reconcile_realizations<C: Core>(
     if keep_for_outer {
         // Deduped within `mark..`; extend the parent without scanning `0..mark` (parent dedups on exit,
         // keeping its own earlier `prev` when both touched the same owner).
-        rt.host.exts.touched_realizations.extend(unique);
+        for entry in unique {
+            push_touched_realization(&mut rt.host.exts, entry);
+        }
     }
     Ok(retained)
 }
@@ -9141,6 +9166,7 @@ pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_parser
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.realization_aux_lemmas.clear();
     rt.host.exts.touched_realizations.clear();
+    rt.host.exts.touched_by_name.clear();
     rt.host.exts.touched_realizations_base = 0;
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
@@ -9205,6 +9231,7 @@ fn enter_module_resolved<C: Core>(
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.realization_aux_lemmas.clear();
     rt.host.exts.touched_realizations.clear();
+    rt.host.exts.touched_by_name.clear();
     rt.host.exts.touched_realizations_base = 0;
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
@@ -13679,9 +13706,46 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     if !rt.elab().realizes(n) && !core_state.with_value(rt, |st| hidden(rt, Env::lean(st.env()), n)) {
         return Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)).erase());
     }
+    // Validate the owner's realization context after `containsOnBranch` and before consulting the memo
+    // (`Environment.lean:3070`).
+    let for_const = super::syntax::native_name_ref(&mut rt.host, call.for_const);
+    let env0 = core_state.with_value(rt, |st| State::of(st.env()));
+    let imported_owner = rt.elab().is_imported_const(for_const);
+    let local_ctx = if imported_owner {
+        None
+    } else {
+        realize::local_realization_context(rt, env0.ref_handle(), call.for_const)?
+    };
+    let owner_ok = if imported_owner {
+        true
+    } else if local_ctx.is_none() && realize::enabled_only_in_current_lean_frame(rt, for_const) {
+        false
+    } else if let Some(&Some(running_ctx_id)) = rt.host.realizing_ctxs.last() {
+        !rt.elab().realization_barriers.iter().any(|b| b.contains(&for_const))
+            && realize::context_realization_ordinal(rt, running_ctx_id, for_const).is_some()
+    } else {
+        rt.elab().can_realize_for(for_const)
+    };
+    if !owner_ok {
+        let owner = rt.elab().m.st_ref().names.display(for_const).to_string();
+        let cname = rt.elab().m.st_ref().names.display(n).to_string();
+        let error = crate::meta::Ex::error(format!(
+            "trying to realize `{cname}` but `enableRealizationsForConst` must be called for `{owner}` first"
+        ));
+        return super::boundary::ex_error(rt, error);
+    }
+    let local_ctx_addr = if imported_owner {
+        None
+    } else {
+        local_ctx.as_ref().map(|c| c.borrow().addr())
+            .or_else(|| rt.host.exts.realizations.declared.get(&for_const.0).map(|s| s.ref_handle().addr()))
+    };
+    let same_memo_ctx = local_ctx_addr.is_none_or(|addr| {
+        rt.host.realization_memo_ctx.get(&n).is_none_or(|&prev| prev == addr)
+    });
     // The memoized realization, replayed into the caller's environment: its constants and records are the ones the
-    // first request made, whichever branch asks.
-    if let Some(made) = rt.elab().memoized_realization(n) {
+    // first request made in the same realization context, whichever branch asks.
+    if same_memo_ctx && let Some(made) = rt.elab().memoized_realization(n) {
         replayed_constants(rt, &made, core_state)?;
         // What the realization logged, reported to this request as to the first.
         if let Some(task) = rt.host.realization_snapshots.get(&n).cloned() {
@@ -13700,22 +13764,6 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     }
     if !rt.elab().realizes(n) {
         return Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)).erase());
-    }
-    let for_const = super::syntax::native_name_ref(&mut rt.host, call.for_const);
-    let env0 = core_state.with_value(rt, |st| State::of(st.env()));
-    if let Err(error) = rt.elab().check_realization_owner(for_const, Some(n)) {
-        return super::boundary::ex_error(rt, error);
-    }
-    if !rt.elab().is_imported_const(for_const)
-        && realize::enabled_only_in_current_lean_frame(rt, for_const)
-        && realize::local_realization_context(rt, env0.ref_handle(), call.for_const)?.is_none()
-    {
-        let owner = rt.elab().m.st_ref().names.display(for_const).to_string();
-        let cname = rt.elab().m.st_ref().names.display(n).to_string();
-        let error = crate::meta::Ex::error(format!(
-            "trying to realize `{cname}` but `enableRealizationsForConst` must be called for `{owner}` first"
-        ));
-        return super::boundary::ex_error(rt, error);
     }
     let meta_ctx = lean_rt::calls::fresh_meta_context(rt, Obj::scalar(0))?;
     let older = !rt.elab().m.is_hidden(for_const);
@@ -13756,7 +13804,6 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let start = rt.elab().realization_start();
     let layer = super::layers::enter(rt);
     let start_env_len = rt.elab().m.env().len();
-    let imported_owner = rt.elab().m.module_of(for_const).is_some();
     let aux_lemmas_len = rt.elab().module_aux_lemmas.len();
     let prev_imp = rt.elab().in_imported_realization;
     let prev_local = if imported_owner {
@@ -13776,8 +13823,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let outer_aux_mark = core_aux_lemma_mark(rt, core_state)?;
     let start_aux_state = if imported_owner {
         empty_aux_lemmas_state(rt)?
-    } else if let Some(ctx_state) = realize::local_realization_aux_lemma_state(rt, env0.ref_handle(), call.for_const)? {
-        match ctx_state {
+    } else if let Some(ctx) = &local_ctx {
+        let saved = ctx.borrow().field(0).to_owned();
+        match aux_lemma_state_in_env(rt, Env::of(saved.borrow())?)? {
             Some(s) => s,
             None => empty_aux_lemmas_state(rt)?,
         }
@@ -13787,12 +13835,21 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             None => empty_aux_lemmas_state(rt)?,
         }
     };
+    let running_ctx_id = if imported_owner {
+        None
+    } else {
+        let ctx_ref = local_ctx.as_ref().map(|c| c.borrow())
+            .or_else(|| rt.host.exts.realizations.declared.get(&for_const.0).map(State::ref_handle));
+        ctx_ref.and_then(|c| Env::of(c.field(0)).ok().map(|e| e.scope())).filter(|&id| id != 0)
+    };
     set_core_aux_lemma_state(rt, core_state, outer_aux_mark.index, Some(start_aux_state))?;
+    rt.host.realizing_ctxs.push(running_ctx_id);
     rt.elab().realizing.push(for_const);
     rt.elab().realizing_env_len.push(start_env_len);
     let r: R<Obj> = rt.apply_obj(realize, args);
     rt.elab().realizing_env_len.pop();
     rt.elab().realizing.pop();
+    rt.host.realizing_ctxs.pop();
     let ended = lean_rt::calls::end_realization_state(rt, outer.clone(), core_state.get_owned(), call.core_context.to_owned(), Erased);
     let r = (|| {
         match ended {
@@ -13825,6 +13882,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     rt.elab().info.enabled = info_enabled;
     rt.host.realizing.pop();
     let realized = r.as_ref().is_ok_and(|o| o.borrow().obj_tag() == 0);
+    if realized && let Some(addr) = local_ctx_addr {
+        rt.host.realization_memo_ctx.insert(n, addr);
+    }
     let advanced = super::boundary::set_core_decl_ngen(rt, core_state, caller_gen).and_then(|()| advance_decl_ngen(rt, core_state));
     rt.elab().note_realized(n);
     let result = (|| {

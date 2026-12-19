@@ -307,7 +307,8 @@ run_cmd liftTermElabM do
   setEnv firstEnv
 
   -- Discarded `enableRealizationsForConst` inside `withoutModifyingEnv` (without re-enabling) must
-  -- reject `realizeConst` before running its callback, both in this command and in the next command.
+  -- reject `realizeConst` (even for a key realized inside the discarded block!) and return false
+  -- for `realizationEnvContains`, both in this command and in the next command.
   addDecl <| .defnDecl {
     name := `localDiscardedOwner
     levelParams := []
@@ -318,8 +319,27 @@ run_cmd liftTermElabM do
   }
   withoutModifyingEnv do
     enableRealizationsForConst `localDiscardedOwner
+    realizeConst `localDiscardedOwner `localDiscardedOwner.aux_discarded_replay do
+      addDecl <| .thmDecl {
+        name := `localDiscardedOwner.aux_discarded_replay
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      }
   if (← getEnv).areRealizationsEnabledForConst `localDiscardedOwner then
     throwError "expected localDiscardedOwner realizations to be disabled in same command"
+  if (← getEnv).realizationEnvContains `localDiscardedOwner ``Nat then
+    throwError "expected realizationEnvContains to return false for discarded owner"
+  let ranReplayRef ← IO.mkRef false
+  let rejectedReplay ←
+    try
+      realizeConst `localDiscardedOwner `localDiscardedOwner.aux_discarded_replay do
+        ranReplayRef.set true
+      pure false
+    catch _ =>
+      pure true
+  unless rejectedReplay && !(← ranReplayRef.get) && !(← getEnv).contains `localDiscardedOwner.aux_discarded_replay do
+    throwError "expected retry of discarded-branch realization to fail and stay absent"
   let ranSameRef ← IO.mkRef false
   let rejectedSame ←
     try
@@ -330,6 +350,64 @@ run_cmd liftTermElabM do
       pure true
   unless rejectedSame && !(← ranSameRef.get) do
     throwError "expected realizeConst on discarded owner to fail before callback in same command"
+
+  -- Owner ordering after a discarded enable: discard `orderA`, enable `orderB`, then enable `orderA`
+  -- for real -> `orderA` can realize `orderB`, while `orderB` cannot realize `orderA`.
+  addDecl <| .defnDecl {
+    name := `orderA
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 56
+    hints := .abbrev
+    safety := .safe
+  }
+  addDecl <| .defnDecl {
+    name := `orderB
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 57
+    hints := .abbrev
+    safety := .safe
+  }
+  withoutModifyingEnv do
+    enableRealizationsForConst `orderA
+  enableRealizationsForConst `orderB
+  enableRealizationsForConst `orderA
+  realizeConst `orderA `orderA.aux_uses_b do
+    realizeConst `orderB `orderB.aux_from_a do
+      addDecl <| .thmDecl {
+        name := `orderB.aux_from_a
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      }
+    addDecl <| .thmDecl {
+      name := `orderA.aux_uses_b
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  let orderBRejectedA ←
+    try
+      realizeConst `orderB `orderB.aux_tries_a do
+        realizeConst `orderA `orderA.aux_from_b do
+          addDecl <| .thmDecl {
+            name := `orderA.aux_from_b
+            levelParams := []
+            type := mkConst ``True
+            value := mkConst ``True.intro
+          }
+        addDecl <| .thmDecl {
+          name := `orderB.aux_tries_a
+          levelParams := []
+          type := mkConst ``True
+          value := mkConst ``True.intro
+        }
+      pure false
+    catch _ =>
+      pure true
+  unless orderBRejectedA do
+    throwError "expected orderB realization not to see later-enabled orderA"
 
 elab "wrap_cmd_discard " cmd:command : command => withoutModifyingEnv (elabCommand cmd)
 

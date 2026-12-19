@@ -289,6 +289,8 @@ pub struct MetaHost<C: Core> {
     /// The snapshot task of what each realization of the module logged, by the constant it realized, which a request
     /// replaying the memoized realization logs again (`realizeConst`'s `res.snap?`).
     realization_snapshots: FxHashMap<crate::name::Name, Obj>,
+    realizing_ctxs: Vec<Option<usize>>,
+    realization_memo_ctx: FxHashMap<crate::name::Name, usize>,
     eval_envs: Vec<env::State>,
     /// The environments of `eval_envs` the running task began with, held for it.
     eval_envs_held: Vec<Obj>,
@@ -2217,6 +2219,8 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         tasks: Vec::new(),
         const_inits: Vec::new(),
         realization_snapshots: FxHashMap::default(),
+        realizing_ctxs: Vec::new(),
+        realization_memo_ctx: FxHashMap::default(),
         eval_envs: Vec::new(),
         eval_envs_held: Vec::new(),
         term_states: Default::default(),
@@ -4286,6 +4290,8 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_snapshots.clear();
+    rt.host.realizing_ctxs.clear();
+    rt.host.realization_memo_ctx.clear();
     rt.host.section_vars = None;
     rt.host.open_decls_cache = None;
     rt.host.outer_scopes.clear();
@@ -4340,6 +4346,8 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_snapshots.clear();
+    rt.host.realizing_ctxs.clear();
+    rt.host.realization_memo_ctx.clear();
     rt.host.info_lasting_exprs.clear();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();
@@ -4393,6 +4401,8 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.info_history = Default::default();
     rt.host.deprecated_args.clear();
     rt.host.realization_snapshots.clear();
+    rt.host.realizing_ctxs.clear();
+    rt.host.realization_memo_ctx.clear();
     rt.host.info_lasting_exprs.clear();
     rt.host.info_elaborators_key = None;
     rt.host.info_elaborators.clear();

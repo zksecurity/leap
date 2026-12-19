@@ -29,6 +29,13 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// Allocate a strictly increasing monotonic ordinal for a newly enabled realization context.
+    pub(in crate::elab) fn alloc_realization_ordinal(&mut self) -> usize {
+        let next = self.next_realization_ordinal;
+        self.next_realization_ordinal += 1;
+        next
+    }
+
     /// Give the module's constant `c` a realization context, where Lean's elaborators call `enableRealizationsForConst`:
     /// its realizations see the reducibility it has now.
     pub(in crate::elab) fn enable_realizations(&mut self, c: Name) {
@@ -39,24 +46,35 @@ impl<C: Core> Elab<C> {
     }
 
     /// [`Self::enable_realizations`] for Lean code's `enableRealizationsForConst`, whose environment has `c` at
-    /// `status`: a status the code set is the engine's only once the code returns.
-    pub(in crate::elab) fn enable_lean_realizations(&mut self, c: Name, status: crate::info::Red) {
+    /// `status`: a status the code set is the engine's only once the code returns. Always allocates a fresh monotonic
+    /// ordinal so a fresh enable after a discarded `withoutModifyingEnv` enable orders after intervening enables.
+    pub(in crate::elab) fn enable_lean_realizations(&mut self, c: Name, status: crate::info::Red) -> usize {
         let red = &self.m.info().red;
         if red.get(&c).copied().unwrap_or(crate::info::Red::Semireducible) == status {
-            return self.enable_realizations(c);
+            self.equation_views.enable(c, red);
+        } else {
+            let mut red = red.clone();
+            red.insert(c, status);
+            self.equation_views.enable(c, &red);
         }
-        let mut red = red.clone();
-        red.insert(c, status);
-        self.equation_views.enable(c, &red);
-        self.enable_realization_context(c);
+        let next = self.alloc_realization_ordinal();
+        self.realizations_enabled.insert(c, next);
+        if self.m.env().index_of(c).is_some() {
+            let env_len = self.m.env().len();
+            self.realization_env_len.insert(c, env_len);
+        }
+        self.save_realization_aux_lemma_cache(c);
         let snap = (self.module_matchers.len(), self.module_aux_lemmas.len());
-        self.realization_snap.entry(c).or_insert(snap);
+        self.realization_snap.insert(c, snap);
+        next
     }
 
     /// Record that `c` has a realization context from now on, after those given before.
     pub(in crate::elab) fn enable_realization_context(&mut self, c: Name) {
-        let next = self.realizations_enabled.len();
-        self.realizations_enabled.entry(c).or_insert(next);
+        if !self.realizations_enabled.contains_key(&c) {
+            let next = self.alloc_realization_ordinal();
+            self.realizations_enabled.insert(c, next);
+        }
         if self.m.env().index_of(c).is_some() {
             let env_len = self.m.env().len();
             self.realization_env_len.entry(c).or_insert(env_len);

@@ -904,6 +904,7 @@ impl<C: Core> Elab<C> {
         self.realized_by.clear();
         self.realized_consts.clear();
         self.realizations_enabled.clear();
+        self.next_realization_ordinal = 0;
         self.realization_env_len.clear();
         self.held_realizations.clear();
         self.file_namespaces.clear();
