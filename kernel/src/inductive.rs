@@ -769,7 +769,7 @@ fn check_block(
     recursors: BlockRecords,
 ) -> Result<()> {
     let config = crate::limits::Limits::declaring().config;
-    let mut checks = input.take_package_store();
+    let mut checks = input.take_package_store(config.rules);
     let result = check_block_with_store(input, config, &mut checks, inds, ctors, header, recursors);
     input.return_package_verdicts(checks);
     result
@@ -818,7 +818,7 @@ fn check_block_with_store(
         }
     }
     install_inductive_metadata(input, &inds, recursive, reflexive, nested, result, &index_levels);
-    validate_all(input, used)
+    validate_all(input, config.rules, used)
         .map_err(|error| package_error(input, &inds, &ctors, &generated, error))
 }
 /// The block's submitted types and recursor rules are closed.
@@ -1039,7 +1039,7 @@ fn check_recursor_names(
     Ok(())
 }
 /// Validate the block's declarations against the builtins they define.
-fn validate_all(input: &mut Input, used: FxHashSet<Name>) -> Result<()> {
+fn validate_all(input: &mut Input, rules: crate::limits::Rules, used: FxHashSet<Name>) -> Result<()> {
     for name in used {
         let declaration = input.env.decls().get(&name)
             .ok_or_else(|| format!("unknown constant {}", input.env.names()[name as usize]))?
@@ -1053,7 +1053,7 @@ fn validate_all(input: &mut Input, used: FxHashSet<Name>) -> Result<()> {
             }
         }
         let context = input.context();
-        crate::builtins::validate(crate::limits::Limits::declaring().config.rules, &mut input.t, &input.env, &context, &declaration)?;
+        crate::builtins::validate(rules, &mut input.t, &input.env, &context, &declaration)?;
     }
     Ok(())
 }

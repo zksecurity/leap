@@ -1785,7 +1785,8 @@ impl Input {
         }
         // The reference checks a declaration before adding it, so its check resolves spellings without it.
         let context = self.context();
-        validate_signature(crate::limits::Limits::declaring().config.rules, &mut self.t, &self.env, &context, &d)?;
+        let limits = crate::limits::Limits::declaring();
+        validate_signature(limits.config.rules, &mut self.t, &self.env, &context, &d)?;
         if uninterpreted {
             self.insert_decl(d)?;
             self.count += 1;
@@ -1793,7 +1794,7 @@ impl Input {
         }
         let d = std::sync::Arc::new(d);
         self.insert_decl_arc(std::sync::Arc::clone(&d))?;
-        self.jobs.push(Job { decl: d, value, theorem, limits: crate::limits::Limits::declaring(), context });
+        self.jobs.push(Job { decl: d, value, theorem, limits, context });
         self.count += 1;
         Ok(())
     }
@@ -1807,6 +1808,7 @@ impl Input {
         }
         let scope: Vec<(Name, usize)> =
             decls.iter().map(|(d, _)| (d.name, d.params.len())).collect();
+        let rules = crate::limits::Limits::declaring().config.rules;
         for (d, value) in &decls {
             self.reject_copy_name(d.name)?;
             if self.env.taken(d.name) {
@@ -1819,7 +1821,7 @@ impl Input {
             self.check_uninterpreted_expr(d.ty, &d.params, &[], !d.unsafe_).map_err(|error| self.declaration_scope_error(error, d.name, d.ty))?;
             self.check_uninterpreted_expr(*value, &d.params, &scope, !d.unsafe_).map_err(|error| self.declaration_scope_error(error, d.name, *value))?;
             let context = self.context();
-            crate::builtins::validate(crate::limits::Limits::declaring().config.rules, &mut self.t, &self.env, &context, d)?;
+            crate::builtins::validate(rules, &mut self.t, &self.env, &context, d)?;
         }
         for (d, _) in decls {
             self.insert_decl(d)?;
@@ -2667,7 +2669,7 @@ impl Input {
     }
     /// Build a fresh package-local store at the start of an inductive package, seeded with `package_verdicts` and
     /// `base_verdicts`, and record the native verdict of each visible operation that has none (`native::record`).
-    pub(crate) fn take_package_store(&mut self) -> Store {
+    pub(crate) fn take_package_store(&mut self, rules: crate::limits::Rules) -> Store {
         let context = self.context();
         let (known, verdicts) = std::mem::replace(
             &mut self.package_verdicts,
@@ -2676,7 +2678,7 @@ impl Input {
         let mut store = Store::with_verdicts(known, verdicts);
         store = self.stage_store(&mut store, &context);
         let operations = self.visible_operations();
-        crate::native::record(crate::limits::Limits::declaring().config.rules, &mut self.t, &self.env, &context, store.verdicts(), &operations);
+        crate::native::record(rules, &mut self.t, &self.env, &context, store.verdicts(), &operations);
         store
     }
     /// Keep the native verdicts recorded by a package-local store, dropping all values and caches.

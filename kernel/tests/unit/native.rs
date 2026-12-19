@@ -171,7 +171,7 @@ mod tests {
     fn a_package_checks_schemas_only_at_its_front() {
         use crate::term::Node;
         let mut input = init();
-        let store = input.take_package_store();
+        let store = input.take_package_store(crate::limits::Rules::LEAN_4_37);
         input.return_package_verdicts(store);
         let front = input.package_verdicts.0;
         assert_eq!(input.package_verdicts.1.len(), OPERATIONS.len());
@@ -205,7 +205,7 @@ mod tests {
         let field = input.t.node(Node::Pi(b0, box_b1));
         let mk = input.t.node(Node::Pi(type_, field));
         block(&mut input, "Box", 1, family, &[("mk", mk, 1)]).unwrap();
-        let store = input.take_package_store();
+        let store = input.take_package_store(crate::limits::Rules::LEAN_4_37);
         input.return_package_verdicts(store);
         let (front_known, front) = (input.package_verdicts.0, input.package_verdicts.1.clone());
         assert_eq!(front.len(), OPERATIONS.len());
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn a_spelling_named_before_its_declaration_gets_no_early_verdict() {
         let mut input = init();
-        let store = input.take_package_store();
+        let store = input.take_package_store(crate::limits::Rules::LEAN_4_37);
         input.return_package_verdicts(store);
         for op in OPERATIONS {
             let n = input.env.name_map()[format!("Nat.{op}").as_str()];
