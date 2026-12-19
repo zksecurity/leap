@@ -3062,33 +3062,16 @@ pub(super) fn completed_checked_base<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>) 
     if cv == v || cv == 0 { return Ok(env0.to_owned()); }
     for version in [v, cv] { sync_version(rt, version)?; }
     let mut states = realize::version_states(rt, v);
-    let mut overwritten = rustc_hash::FxHashSet::default();
     let mut changed = false;
     for (i, s) in realize::version_states(rt, cv) {
         if states.get(&i) != Some(&s) {
             states.insert(i, s);
-            overwritten.insert(i);
             changed = true;
         }
     }
     if !changed { return Ok(env0.to_owned()); }
     let scope = realize::extension_scope(rt, v);
-    let exts = if v == 0 {
-        let now = super::record_revision();
-        let mut pinned = FxHashMap::default();
-        for (&i, &(_, taken)) in rt.host.exts.applied.iter() {
-            if !overwritten.contains(&i) && states.contains_key(&i) && taken < now {
-                pinned.insert(i, taken);
-            }
-        }
-        if pinned.is_empty() {
-            rt.host.exts.push_version(states, scope)
-        } else {
-            rt.host.exts.push_marked_version(states, scope, Marks::pinned(now, pinned))
-        }
-    } else {
-        rt.host.exts.push_version(states, scope)
-    };
+    let exts = rt.host.exts.push_version(states, scope);
     let base = env0.field(0);
     let kernel = replace_field(base.field(0), 3, exts);
     Ok(replace_field(env0, 0, replace_field(base, 0, kernel)))

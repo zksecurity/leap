@@ -3482,13 +3482,49 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// Whether `n` is present in the module's final environment for `MapDeclarationExtension` /
-    /// `TagDeclarationExtension` export filtering (`env.contains (skipRealize := false) n`, `EnvExtension.lean:148`).
-    pub(crate) fn exported_decl_contains(&mut self, own: &rustc_hash::FxHashSet<Name>, n: Name) -> bool {
-        own.contains(&n)
-            && !(self.async_realized.contains(&n)
-                && !self.branch_realized.contains(&n)
-                && self.reserved_name(n).is_none())
+    /// Whether `n` is present in the module's final environment for `MapDeclarationExtension` export filtering
+    /// (`env.contains (skipRealize := false) n`, `EnvExtension.lean:148`, `Environment.lean:497–505, 902–912`):
+    /// an own main-branch declaration, an async-proof realization reachable via its enclosing theorem's nested
+    /// `asyncConsts` prefix (`findRec?`), or a name recognized by Lean's `isReservedName` predicates.
+    pub(crate) fn exported_map_decl_contains(&mut self, own: &rustc_hash::FxHashSet<Name>, n: Name) -> bool {
+        if !own.contains(&n) {
+            return false;
+        }
+        if !self.async_realized.contains(&n) || self.branch_realized.contains(&n) {
+            return true;
+        }
+        let target_user = self.private_to_user(n);
+        let mut best_depth = 0usize;
+        let mut best_match = false;
+        let own_main: Vec<Name> = own.iter().copied()
+            .filter(|t| !self.async_realized.contains(t) || self.branch_realized.contains(t))
+            .collect();
+        for top in own_main {
+            let top_user = self.private_to_user(top);
+            if top_user == target_user {
+                continue;
+            }
+            let mut cur = self.m.st_ref().names.prefix(target_user);
+            let mut is_prefix = false;
+            while !cur.is_anon() {
+                if cur == top_user {
+                    is_prefix = true;
+                    break;
+                }
+                cur = self.m.st_ref().names.prefix(cur);
+            }
+            if is_prefix {
+                let depth = self.m.st_ref().names.parts(top_user).len();
+                if depth > best_depth {
+                    best_depth = depth;
+                    best_match = self.proof_branches.get(&top).is_some_and(|made| made.contains(&n));
+                }
+            }
+        }
+        if best_match {
+            return true;
+        }
+        self.declaration_name_reserved(n).unwrap_or(false)
     }
 
     /// Realized constant `n` is on the caller's branch, and its held entries are the module's again until a command

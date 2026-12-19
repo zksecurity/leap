@@ -1265,6 +1265,33 @@ run_cmd liftTermElabM do
   if (congrKindsExt.find? (asyncMode := .sync) (← getEnv) `nativeEarly.aux_congr_ext).isSome then
     throwError "expected kA absent in .sync in the next command after setState"
 
+-- 22b. Replacing one map entry with another (`remove A, add B`) in a single command via
+--      `setState (asyncMode := .sync)` with no prior checked overlay must drop A and keep only B
+--      in the next command and in module export.
+def replaceMapA : Nat := 1
+def replaceMapB : Nat := 2
+
+run_cmd liftTermElabM do
+  let env0 ← getEnv
+  let stA := (congrKindsExt.toEnvExtension.getState (asyncMode := .sync) env0)
+  let stA := { stA with state := stA.state.insert ``replaceMapA #[.fixed] }
+  modifyEnv fun env => congrKindsExt.toEnvExtension.setState (asyncMode := .sync) env stA
+
+run_cmd liftTermElabM do
+  let env0 ← getEnv
+  unless (congrKindsExt.find? (asyncMode := .sync) env0 ``replaceMapA).isSome do
+    throwError "expected replaceMapA present in .sync before replacement"
+  let st0 := congrKindsExt.toEnvExtension.getState (asyncMode := .sync) env0
+  let stB := { st0 with state := (st0.state.erase ``replaceMapA).insert ``replaceMapB #[.fixed] }
+  modifyEnv fun env => congrKindsExt.toEnvExtension.setState (asyncMode := .sync) env stB
+
+run_cmd liftTermElabM do
+  let env ← getEnv
+  if (congrKindsExt.find? (asyncMode := .sync) env ``replaceMapA).isSome then
+    throwError "expected replaceMapA absent in .sync after single-command replacement"
+  unless (congrKindsExt.find? (asyncMode := .sync) env ``replaceMapB).isSome do
+    throwError "expected replaceMapB present in .sync after single-command replacement"
+
 -- 23. Callback that discards `X`, keeps `Y`, then reintroduces `X` with a distinct type must keep
 --     the final `X` and `Y` in order without reintroducing the discarded `X`.
 run_cmd liftTermElabM do
@@ -1316,14 +1343,25 @@ theorem checkedOnlyTacReplay : True := by
   run_tac do
     let pre ← getEnv
     let kTac := `nativeEarly.aux_congr_tac
+    let kTacNested := `checkedOnlyTacReplay.aux_congr_tac
+    let (eqTy, eqPf) := mkEqNat 210
     realizeConst ``nativeEarly kTac do
       addDecl <| .thmDecl {
         name := kTac
         levelParams := []
+        type := eqTy
+        value := eqPf
+      }
+      modifyEnv fun env => congrKindsExt.insert env kTac #[.fixed]
+      backwardDefeqAttr.setTag kTac
+    realizeConst ``nativeEarly kTacNested do
+      addDecl <| .thmDecl {
+        name := kTacNested
+        levelParams := []
         type := mkConst ``True
         value := mkConst ``True.intro
       }
-      modifyEnv fun env => congrKindsExt.insert env kTac #[.fixed]
+      modifyEnv fun env => congrKindsExt.insert env kTacNested #[.fixed]
     if (congrKindsExt.find? (asyncMode := .local) (← getEnv) kTac).isSome then
       throwError "expected kTac absent in .local immediately after run_tac realizeConst"
     unless (congrKindsExt.find? (asyncMode := .sync) (← getEnv) kTac).isSome do
@@ -1331,6 +1369,8 @@ theorem checkedOnlyTacReplay : True := by
     setEnv pre
     realizeConst ``nativeEarly kTac do
       throwError "expected kTac memo hit inside run_tac"
+    realizeConst ``nativeEarly kTacNested do
+      throwError "expected kTacNested memo hit inside run_tac"
     if (congrKindsExt.find? (asyncMode := .local) (← getEnv) kTac).isSome then
       throwError "expected kTac absent in .local after run_tac memo replay"
     unless (congrKindsExt.find? (asyncMode := .sync) (← getEnv) kTac).isSome do

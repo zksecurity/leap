@@ -3788,10 +3788,10 @@ fn module_records(elab: &mut crate::elab::Elab<crate::meta::Meta>, records: Vec<
             Record::Reducibility { name, status, scope: None }
                 if own.contains(name) && (last_reducibility[name] != i || status == "semireducible") => continue,
             Record::DeclRanges { name, .. } if last_decl_range[name] != i => continue,
-            Record::CongrKinds { name, .. }
-            | Record::FunIndInfo { name, .. }
-            | Record::Tag(Tag::Defeq | Tag::BackwardDefeq, name)
-                if !elab.exported_decl_contains(own, *name) => continue,
+            Record::CongrKinds { name, .. } | Record::FunIndInfo { name, .. }
+                if !elab.exported_map_decl_contains(own, *name) => continue,
+            Record::Tag(Tag::Defeq | Tag::BackwardDefeq, name)
+                if !own.contains(name) => continue,
             Record::Structure { fields, .. } => {
                 // TermElab.emitConstant queries the completed module, including private constants.
                 let auxiliary = |projection, suffix| {

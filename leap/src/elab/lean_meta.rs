@@ -1108,7 +1108,20 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     let mut carried: Vec<usize> = rest.iter().map(|c| c.2).chain(plain).collect();
     if file_build() {
         for c in &taken {
-            if env::decoded(rt, &c.0).map_err(tr)? { replayed.push((c.0.clone(), c.2)); } else { carried.push(c.2); }
+            // Map/tag extensions whose state Lean commands can replace (`setState`) must keep Lean's
+            // authoritative state in `base` even when `newRecords` also emits additions in the same command.
+            let keep_authoritative = matches!(
+                c.0.as_str(),
+                "Lean.Meta.congrKindsExt"
+                    | "Lean.Meta.funIndInfoExt"
+                    | "Lean.defeqAttr"
+                    | "Lean.backwardDefeqAttr"
+            );
+            if !keep_authoritative && env::decoded(rt, &c.0).map_err(tr)? {
+                replayed.push((c.0.clone(), c.2));
+            } else {
+                carried.push(c.2);
+            }
         }
     }
     taken.extend(rest.iter().filter(|c| KEPT_RECORDED_EXTENSIONS.contains(&c.0.as_str())).cloned());
