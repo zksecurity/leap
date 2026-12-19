@@ -299,6 +299,12 @@ impl<C: Core> Elab<C> {
             (Exported::Axiom, "_simp") => Exported::AsIs,
             (exported, _) => exported,
         };
+        let closed = {
+            let st = self.m.st_ref();
+            !st.ex.has_fvar(ty) && !st.ex.has_any_mvar(ty)
+        };
+        let cached_ty = closed.then(|| self.m.st().persist(ty).expect("the persistent segment is full"));
+        let share_lparams = lparams.clone();
         self.add_aux_decl(AuxDecl { name: n, lparams, ty, value, kind: aux_kind, exported, unsafe_, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone }, None, None)?;
         self.fork_on_add(aux_kind, false);
         if defeq {
@@ -307,7 +313,10 @@ impl<C: Core> Elab<C> {
         if infer_rfl {
             self.infer_defeq_attr(n, ty, value)?;
         }
-        self.module_aux_lemmas.push(super::super::AuxLemma { name: n, ty, private, defeq });
+        if let Some(cached_ty) = cached_ty {
+            self.module_aux_lemmas.push(super::super::AuxLemma { name: n, ty: cached_ty, private, defeq });
+            self.share_aux_lemma(n, &share_lparams, cached_ty, private, defeq);
+        }
         Ok(n)
     }
 
@@ -317,13 +326,16 @@ impl<C: Core> Elab<C> {
         let keys: &[bool] = if private { &[true, false] } else { &[false] };
         let (skip_lo, skip_hi) = self.realization_aux_lemma_skip;
         for &want in keys {
-            let native = self.module_aux_lemmas.iter().enumerate().rev().find_map(|(idx, l)| {
+            let interp = self.interpreted_aux_lemma(ty, want, defeq).filter(|&n| {
+                self.m.contains(n)
+                    && (skip_lo >= skip_hi || !self.module_aux_lemmas[skip_lo..skip_hi].iter().any(|l| l.name == n))
+            });
+            let n = interp.or_else(|| self.module_aux_lemmas.iter().enumerate().rev().find_map(|(idx, l)| {
                 if idx >= skip_lo && idx < skip_hi { return None; }
                 if l.private != want || l.defeq != defeq { return None; }
                 if !self.m.contains(l.name) { return None; }
                 self.alpha_eq(l.ty, ty).then_some(l.name)
-            });
-            let n = native.or_else(|| self.interpreted_aux_lemma(ty, want, defeq));
+            }));
             if let Some(n) = n && self.m.find(n).is_some_and(|c| c.lparams == lparams) {
                 return Some(n);
             }
@@ -528,5 +540,38 @@ mod tests {
         let aux_name = e.m.st_ref().const_name(call).expect("aux theorem const");
         let aux = e.m.find(aux_name).expect("aux theorem added");
         assert_eq!(aux.ty, unfolded);
+    }
+
+    /// Auxiliary lemmas cached in `module_aux_lemmas` persist their key types across `Meta::reset` scratch rewinds.
+    #[test]
+    fn aux_lemma_cache_survives_scratch_reset() {
+        let mut e = Elab::new(Meta::new(Store::empty(), Env::new(vec![]), Default::default()));
+        let prop = e.m.st.prop();
+        let p = axiom(&mut e, "P", prop);
+        let q = axiom(&mut e, "Q", prop);
+        let r = axiom(&mut e, "R", prop);
+        let imp = |e: &mut Elab<Meta>, a, b| e.m.st.pi(Name::ANON, BI::Default, a, b);
+        let p_to_p = imp(&mut e, p, p);
+        let p_proof = {
+            let b0 = e.m.st.bvar(0);
+            e.m.st.lam(Name::ANON, BI::Default, p, b0)
+        };
+        let n1 = e.mk_aux_lemma_kind(vec![], p_to_p, p_proof, "_proof", true, false, false).unwrap();
+        assert!(e.m.st_ref().ex.is_lasting(e.module_aux_lemmas[0].ty));
+        let added = e.m.find(n1).expect("aux lemma staged").clone();
+        e.m.add_const(added, crate::modules::Exported::AsIs);
+
+        // Rewind the scratch segment and overwrite the exact freed slots with unrelated expressions.
+        e.m.reset();
+        let _noise1 = imp(&mut e, q, r);
+        let _noise2 = imp(&mut e, r, q);
+        let p_to_p_fresh = imp(&mut e, p, p);
+        let p_proof_fresh = {
+            let b0 = e.m.st.bvar(0);
+            e.m.st.lam(Name::ANON, BI::Default, p, b0)
+        };
+        let n2 = e.mk_aux_lemma_kind(vec![], p_to_p_fresh, p_proof_fresh, "_proof", true, false, false).unwrap();
+        assert_eq!(n1, n2);
+        assert_eq!(e.module_aux_lemmas.len(), 1);
     }
 }

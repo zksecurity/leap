@@ -506,3 +506,12 @@ fn exported_axioms_use_the_visible_realization() {
         assert!(messages.contains("axiomProbe") && !messages.contains("congr_simp"), "{messages}");
     }
 }
+
+/// Auxiliary lemmas cached in `module_aux_lemmas` survive command scratch rewinds, share entries bidirectionally
+/// with Lean's `auxLemmasExt` inside callbacks, and roll back cleanly under `withoutModifyingEnv`.
+#[test]
+fn aux_lemma_cache_persists_and_syncs_with_lean() {
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/aux_lemma_cache_persistence.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert!(messages.contains("aux_lemma_cache_persistence ok"), "{messages}");
+}

@@ -191,7 +191,11 @@ impl BranchNativeLists {
         let mut keys = roots.exprs.into_iter();
         for kind in self.matcher_kinds {
             let kind = match kind {
-                BranchMatcherKind::Matcher(compile) => ModuleMatcherKind::Matcher(keys.next().expect("matcher key"), compile),
+                BranchMatcherKind::Matcher(compile) => {
+                    let key = keys.next().expect("matcher key");
+                    let key = e.m.st.persist(key).expect("the persistent segment is full");
+                    ModuleMatcherKind::Matcher(key, compile)
+                }
                 BranchMatcherKind::SparseCasesOn(private) => ModuleMatcherKind::SparseCasesOn { private },
                 BranchMatcherKind::Replay => ModuleMatcherKind::Replay,
             };
@@ -201,9 +205,11 @@ impl BranchNativeLists {
             });
         }
         for (private, defeq) in self.aux_flags {
+            let ty = keys.next().expect("auxiliary lemma type");
+            let ty = e.m.st.persist(ty).expect("the persistent segment is full");
             e.module_aux_lemmas.push(super::AuxLemma {
                 name: names.next().expect("auxiliary lemma name"),
-                ty: keys.next().expect("auxiliary lemma type"),
+                ty,
                 private, defeq,
             });
         }
@@ -658,9 +664,17 @@ mod tests {
             assert!(e.m.find(aux).is_some());
             assert_eq!(e.module_matchers.len(), 1);
             assert_eq!(e.module_matchers[0].name, aux);
-            assert_eq!(e.module_matchers[0].kind, super::super::matcher::ModuleMatcherKind::Matcher(expected, false));
+            match e.module_matchers[0].kind {
+                super::super::matcher::ModuleMatcherKind::Matcher(key, compile) => {
+                    assert!(!compile);
+                    assert!(e.m.st.ex.is_lasting(key));
+                    assert!(e.m.st.expr_eqv(key, expected));
+                }
+                other => panic!("expected persisted matcher key, got {other:?}"),
+            }
             assert_eq!(e.module_aux_lemmas.len(), 1);
             assert_eq!(e.module_aux_lemmas[0].name, aux);
+            assert!(e.m.st.ex.is_lasting(e.module_aux_lemmas[0].ty));
             assert!(e.module_aux_lemmas[0].private);
             assert!(!e.module_aux_lemmas[0].defeq);
             assert_eq!(e.eqn_thm_owner.get(&aux), Some(&n));

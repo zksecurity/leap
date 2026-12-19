@@ -367,16 +367,17 @@ impl<C: Core> Elab<C> {
         let name = self.with_aux_name_base(Name::ANON, |me| me.with_aux_name_base(decl, |me| me.mk_aux_decl_name("_simp")));
         let value = self.m.instantiate_mvars(value);
         let value = crate::env::strip_unexported_mdata(self.m.st(), value);
+        let cached_ty = self.m.st().persist(ty).expect("the persistent segment is full");
+        let share_lparams = lparams.clone();
         self.install_const(Const { name, lparams, ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false }, crate::modules::Exported::AsIs)?;
         let added = self.m.env_get(name).cloned().expect("a constant add_const added");
         self.effects.consts.push(added);
-        self.module_aux_lemmas.push(super::AuxLemma { name, ty, private, defeq });
-        let lparams = self.m.find(name).expect("the auxiliary lemma just added").lparams.clone();
-        self.share_aux_lemma(name, &lparams, ty, private, defeq);
         if defeq {
             self.tag_defeq(name);
         }
         self.infer_defeq_attr(name, ty, value)?;
+        self.module_aux_lemmas.push(super::AuxLemma { name, ty: cached_ty, private, defeq });
+        self.share_aux_lemma(name, &share_lparams, cached_ty, private, defeq);
         Ok(name)
     }
 

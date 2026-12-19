@@ -49,6 +49,8 @@ impl<C: Core> Elab<C> {
         red.insert(c, status);
         self.equation_views.enable(c, &red);
         self.enable_realization_context(c);
+        let snap = (self.module_matchers.len(), self.module_aux_lemmas.len());
+        self.realization_snap.entry(c).or_insert(snap);
     }
 
     /// Record that `c` has a realization context from now on, after those given before.

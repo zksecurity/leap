@@ -596,10 +596,14 @@ impl<C: Core> Elab<C> {
         // The realization's additions to the module-local caches (`matcherExt`, `sparseCasesOnCacheExt`,
         // `auxLemmasExt`: `asyncMode := .local`) stay in its environment branch.
         let (matchers, aux_lemmas) = (self.module_matchers.len(), self.module_aux_lemmas.len());
+        let lean_aux_lemmas = self.aux_lemma_cache_mark();
         let start = self.realization_start();
         let imported_owner = self.m.module_of(owner).is_some();
         let prev_imp = self.in_imported_realization;
-        if imported_owner { self.in_imported_realization = true; }
+        if imported_owner {
+            self.in_imported_realization = true;
+            self.clear_aux_lemma_cache();
+        }
         let prev_local = if imported_owner { std::mem::take(&mut self.realization_local_consts) } else { Default::default() };
         let saved_branch = std::mem::take(&mut self.branch_realized);
         let (mcap, acap) = if imported_owner {
@@ -648,6 +652,9 @@ impl<C: Core> Elab<C> {
             self.replayed.extend(made.iter().copied());
         }
         self.truncate_module_lists(self.aux_decls.len(), aux_lemmas, matchers);
+        if let Some(mark) = lean_aux_lemmas {
+            self.restore_aux_lemma_cache(mark);
+        }
         self.suppress_tactic_hygiene = suppressed;
         self.m.leave_view(view);
         self.set_exporting(exporting);
