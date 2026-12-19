@@ -3657,6 +3657,37 @@ fn pending_owner<C: Core>(e: &crate::elab::Elab<C>, n: Name) -> Option<Name> {
     (!e.m.contains_kernel(n)).then_some(owner)
 }
 
+/// `AsyncConsts.findRec?` descends into a theorem only when the
+/// theorem is the longest prefix in the caller's map. A matcher made
+/// by the statement is in that map. One made in the proof is a sibling
+/// of its splitter, so it does not shadow the theorem on this search.
+fn through_proof<C: Core>(e: &mut crate::elab::Elab<C>, owner: Name, n: Name, exporting: bool) -> bool {
+    if e.m.env().index_of(owner).is_none() || exporting && !e.m.contains_public(owner) { return false; }
+    let top = e.private_to_user(owner);
+    let user = e.private_to_user(n);
+    let mut prefix = e.m.st_ref().names.prefix(user);
+    if !e.m.st_ref().names.is_prefix_of(top, prefix) { return false; }
+    if prefix == top { return true; }
+    let mut private = e.mk_private_name(prefix);
+    while prefix != top {
+        for p in [prefix, private] {
+            if e.proof_branches.owner(p).is_none() && e.m.contains_kernel(p)
+                && (!exporting || e.m.contains_public(p))
+            {
+                return false;
+            }
+        }
+        let names = &e.m.st_ref().names;
+        prefix = names.prefix(prefix);
+        private = names.prefix(private);
+    }
+    true
+}
+
+fn shadowed_proof<C: Core>(e: &mut crate::elab::Elab<C>, n: Name, exporting: bool) -> bool {
+    pending_owner(e, n).is_some_and(|owner| !through_proof(e, owner, n, exporting))
+}
+
 /// `env` at constants epoch `epoch`: a copy whose kernel environment carries it.
 fn with_epoch<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, epoch: usize) -> Obj {
     let extra = if env.engine() { constants_ref(env.constants()).extra.clone() } else { None };
@@ -4799,7 +4830,7 @@ fn environment_entry_miss<C: Core>(
             let found = realize::with_environment(rt, env, |rt| {
                 Ok(if kernel_only_binding(rt, consts, n) { None }
                     else if let Some(value) = retired_constant(rt, consts, n, public) { value.map(|c| (c, None)) }
-                    else if hidden(rt, env, n) { None }
+                    else if hidden(rt, env, n) || shadowed_proof(rt.elab(), n, public) { None }
                     else if public { public_constant(&mut rt.host, n).map(|c| (c, None)) }
                     else { constant_info_at::<C, false>(&mut rt.host, n) })
             })?;
@@ -6181,11 +6212,12 @@ fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n:
     contains_any_named(rt, env, name, n)
 }
 #[inline]
-fn missing_realization<C: Core>(e: &crate::elab::Elab<C>, exporting: bool, n: Name, skip: bool) -> bool {
+fn missing_realization<C: Core>(e: &mut crate::elab::Elab<C>, exporting: bool, n: Name, skip: bool) -> bool {
     // Only reserved names have a second chance through `allRealizations`.
-    (skip || e.branch_only_realized.contains(&n))
-        && ((exporting && e.private_realizations.contains(&n))
-            || (e.async_realized.contains(&n) && !e.branch_realized.contains(&n)))
+    if !skip && !e.branch_only_realized.contains(&n) { return false; }
+    if exporting && e.private_realizations.contains(&n) { return true; }
+    if !e.async_realized.contains(&n) || e.branch_realized.contains(&n) { return false; }
+    !e.proof_branches.owner(n).is_some_and(|owner| through_proof(e, owner, n, exporting))
 }
 
 /// A non-reserved declaration exported under `privateInPublic` on the
@@ -6211,6 +6243,7 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
     if let Some(form) = retained_form(rt, consts, n, env.exporting()) {
         return Ok(form.is_some() as u64);
     }
+    if shadowed_proof(rt.elab(), n, env.exporting()) { return Ok(0); }
     if env.exporting() {
         let e = rt.host.elab_ref();
         return Ok((!hidden(rt, env, n) && (public_on_proof(e, n) || e.m.contains_public(n))) as u64);

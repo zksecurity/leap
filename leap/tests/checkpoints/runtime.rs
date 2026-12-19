@@ -1903,6 +1903,18 @@ theorem readEquation : (by
   trivial
 run_meta checkLookup
 
+meta def checkSplit (splitter : Name) (direct reserved : Bool) : MetaM Unit := do
+  let env ← getEnv
+  let n := mkPrivateName env splitter
+  for e in [env, env.setExporting true] do
+    guard (!e.containsOnBranch n)
+    for skip in [true, false, true] do
+      let visible := (direct && !e.isExporting) || (reserved && !skip)
+      guard (e.contains n skip == visible)
+      guard ((e.find? n skip).isSome == visible)
+      guard ((e.findConstVal? n skip).isSome == visible)
+      guard ((e.findAsync? n skip).isSome == visible)
+
 set_option backward.privateInPublic true in
 private theorem privateHeader (n : Nat) : (match n with | 0 => True | _ => True) := by
   split
@@ -1913,7 +1925,29 @@ private theorem privateHeader (n : Nat) : (match n with | 0 => True | _ => True)
     trivial
   · trivial
 
+theorem afterPrivate : True := by
+  run_tac checkSplit `privateHeader.match_1.splitter false false
+  trivial
+
+theorem publicHeader (n : Nat) : (match n with | 0 => True | _ => True) := by
+  split <;> trivial
+
+theorem afterPublic : True := by
+  run_tac checkSplit `publicHeader.match_1.splitter false true
+  trivial
+
+theorem proofMatch (n : Nat) : True := by
+  have _h : (match n with | 0 => True | 1 => True | _ => True) := by split <;> trivial
+  trivial
+
+theorem afterProof : True := by
+  run_tac checkSplit `proofMatch.match_1_1.splitter true false
+  trivial
+
 run_meta do
+  checkSplit `privateHeader.match_1.splitter false false
+  checkSplit `publicHeader.match_1.splitter false true
+  checkSplit `proofMatch.match_1_1.splitter true false
   let e ← getEnv
   let n := mkPrivateName e `privateHeader.match_1.splitter
   guard (Compiler.LCNF.isDeclPublic e n)

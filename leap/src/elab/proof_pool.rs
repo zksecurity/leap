@@ -1578,7 +1578,7 @@ fn commit_one_proof(
                     export,
                     limit: default_limit,
                     replacement: None,
-                    in_branch_decls: false,
+                    in_branch_decls: true,
                     realization: true,
                 });
             }
