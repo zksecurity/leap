@@ -7374,16 +7374,16 @@ fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean:
 // `EST.Out`): `dest` at a new constants epoch that sees what `newEnv` sees and `oldEnv` does not, as Aesop's proof
 // extraction carries the constants a rule application added (a realization among them) to the final environment.
 lean_rt::prim! {
-    fn replay_consts[C: Core](rt: H<C>, dest: Obj, old_env: Obj, new_env: Obj, _skip_existing: u8, _w: Erased) -> Obj {
+    fn replay_consts[C: Core](rt: H<C>, dest: Obj, old_env: Obj, new_env: Obj, skip_existing: u8, _w: Erased) -> Obj {
         let checked_env = Env::of(dest.borrow())?;
         let (old, new) = (Env::of(old_env.borrow())?, Env::of(new_env.borrow())?);
         if !checked_env.engine() || !old.engine() || !new.engine() {
-            return rt.fallback_fn((dest, old_env, new_env, _skip_existing, _w));
+            return rt.fallback_fn((dest, old_env, new_env, skip_existing, _w));
         }
         let exts = &rt.host.exts;
         let (dest_epoch, old_epoch, new_epoch) = (checked_env.epoch(), old.epoch(), new.epoch());
         let visible = exts.sees_epoch(dest_epoch, new_epoch);
-        let names = if exts.sees_epoch(old_epoch, new_epoch) {
+        let mut names = if exts.sees_epoch(old_epoch, new_epoch) {
             Vec::new()
         } else {
             let bindings = &constants_ref(new.constants()).bindings;
@@ -7399,12 +7399,28 @@ lean_rt::prim! {
         let after = checked_exts_version(rt, new.get())?;
         let replay = Replay::capture(rt, before, after, &names)?;
         let checked = replay.replay(rt, dest.borrow())?;
-        if visible || names.is_empty() {
-            return Ok(with_checked_states(dest, &checked, rt.tasks.owner_id()));
+        // An existing name adds no async binding. Without skipExisting,
+        // rechecking a safe declaration of that name fails: replayKernel
+        // then returns the destination's original checked environment.
+        let mut rejected = false;
+        names.retain(|&n| {
+            if !visible && hidden_constant(rt, checked_env.constants(), n) { return true; }
+            if skip_existing & 1 == 0 && rt.host.elab_ref().m.find_kernel(n).is_some_and(|c| !c.unsafe_) {
+                rejected = true;
+            }
+            false
+        });
+        if names.is_empty() {
+            return Ok(if rejected { dest } else { with_checked_states(dest, &checked, rt.tasks.owner_id()) });
         }
         let module = rt.elab().module;
         let installations = installed(rt, names.iter().copied());
         let epoch = rt.host.exts.enter_constants_epoch(module, dest_epoch, &installations);
+        if rejected {
+            let mut merged = with_epoch(rt, checked_env, epoch);
+            merged.set(2, dest.borrow().field(2).to_owned());
+            return Ok(merged);
+        }
         // `replayKernel` runs each extension's `replay?` on the copied constants: the records of the realizations
         // among them are the result's (a map declaration extension's entries for those names, `congrKindsExt`'s
         // among them), at its epoch, which sees none of the layers holding them (`dest` does not see `new_env`).
