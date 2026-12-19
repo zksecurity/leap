@@ -1785,7 +1785,7 @@ impl Input {
         }
         // The reference checks a declaration before adding it, so its check resolves spellings without it.
         let context = self.context();
-        validate_signature(&mut self.t, &self.env, &context, &d)?;
+        validate_signature(crate::limits::Limits::declaring().config.rules, &mut self.t, &self.env, &context, &d)?;
         if uninterpreted {
             self.insert_decl(d)?;
             self.count += 1;
@@ -1819,7 +1819,7 @@ impl Input {
             self.check_uninterpreted_expr(d.ty, &d.params, &[], !d.unsafe_).map_err(|error| self.declaration_scope_error(error, d.name, d.ty))?;
             self.check_uninterpreted_expr(*value, &d.params, &scope, !d.unsafe_).map_err(|error| self.declaration_scope_error(error, d.name, *value))?;
             let context = self.context();
-            crate::builtins::validate(&mut self.t, &self.env, &context, d)?;
+            crate::builtins::validate(crate::limits::Limits::declaring().config.rules, &mut self.t, &self.env, &context, d)?;
         }
         for (d, _) in decls {
             self.insert_decl(d)?;
@@ -2676,7 +2676,7 @@ impl Input {
         let mut store = Store::with_verdicts(known, verdicts);
         store = self.stage_store(&mut store, &context);
         let operations = self.visible_operations();
-        crate::native::record(&mut self.t, &self.env, &context, store.verdicts(), &operations);
+        crate::native::record(crate::limits::Limits::declaring().config.rules, &mut self.t, &self.env, &context, store.verdicts(), &operations);
         store
     }
     /// Keep the native verdicts recorded by a package-local store, dropping all values and caches.
@@ -3693,9 +3693,9 @@ fn check_job(
 }
 
 /// Validate a reserved declaration's signature without keeping the expected signature's temporary nodes or levels.
-fn validate_signature(t: &mut Terms, env: &Environment, context: &crate::synthetic::Context, decl: &Decl) -> Result<()> {
+fn validate_signature(rules: crate::limits::Rules, t: &mut Terms, env: &Environment, context: &crate::synthetic::Context, decl: &Decl) -> Result<()> {
     let base = t.checkpoint();
-    let result = crate::builtins::validate(t, env, context, decl);
+    let result = crate::builtins::validate(rules, t, env, context, decl);
     if t.checkpoint() != base {
         t.rewind(base);
     }

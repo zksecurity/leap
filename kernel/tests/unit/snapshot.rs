@@ -868,10 +868,8 @@ mod tests {
             return;
         };
         let raw = std::env::var("LEAN_NAT_MAX_SIZE").unwrap();
-        if matches!(raw.as_str(), "8" | "16") {
-            crate::limits::configure(crate::limits::Rules {}).unwrap();
-            crate::limits::configure(crate::limits::Rules {}).unwrap();
-        }
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let expected = match raw.as_str() {
             "16 " => crate::limits::DEFAULT_NAT_MAX_SIZE,
             "-1" => u64::MAX,
@@ -888,16 +886,16 @@ mod tests {
             assert_eq!(input.infer_under(vec![], a, 0).is_ok(), expected >= 16);
             let cfg = Limits::declaring().config;
             assert_eq!(cfg.nat_max_size, expected);
-            assert!(cfg.rules == Rules {});
-            configure(Rules {}).unwrap();
+            assert!(cfg.rules == Rules::LEAN_4_37);
+            configure(Rules::LEAN_4_37).unwrap();
             with_limits(1, 2, &FLAG, || {
                 let inner = Limits::declaring().config;
                 assert_eq!(inner.nat_max_size, expected);
-                assert!(inner.rules == Rules {});
+                assert!(inner.rules == Rules::LEAN_4_37);
                 with_limits(3, 4, &FLAG, || {
                     let nested = Limits::declaring().config;
                     assert_eq!(nested.nat_max_size, expected);
-                    assert!(nested.rules == Rules {});
+                    assert!(nested.rules == Rules::LEAN_4_37);
                 });
                 assert_eq!(Limits::declaring().config.nat_max_size, expected);
             });
@@ -906,7 +904,7 @@ mod tests {
         }).join().unwrap();
         let limit = crate::limits::Limits::declaring().config.nat_max_size;
         assert_eq!(limit, expected);
-        crate::limits::configure(crate::limits::Rules {}).unwrap();
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mul = input.env.name_map()["Nat.mul"];
         let pow = input.env.name_map()["Nat.pow"];
         let succ = input.env.name_map()["Nat.succ"];

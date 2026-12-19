@@ -48,7 +48,7 @@ pub(crate) fn check_declaration(
         (t, store) = en.into_parts();
         match wanted {
             Some(op) => {
-                crate::native::authorized(&mut t, env, context, store.verdicts(), op);
+                crate::native::authorized(limits.config.rules, &mut t, env, context, store.verdicts(), op);
             }
             None => break r,
         }

@@ -30,7 +30,7 @@ mod tests {
             let literal = i.t.node(Node::Str(Arc::new("λ".to_owned())));
             let t = std::mem::replace(&mut i.t, Terms::new());
             let mut ck = crate::check::Checker::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 t, &i.env, &crate::synthetic::Context::LIVE, Default::default(), vec![],
             );
             let value = ck.en.eval_term(literal).unwrap();
@@ -315,7 +315,7 @@ mod tests {
             let literal = i.t.node(Node::Str(Arc::new("a".repeat(length))));
             let string = i.t.constant(i.env.name("String"), &[]);
             let mut checker = crate::check::Checker::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 std::mem::take(&mut i.t),
                 &i.env,
                 &crate::synthetic::Context::LIVE,
@@ -403,7 +403,7 @@ mod tests {
             let literal = i.t.node(Node::Str(Arc::new(String::new())));
             let projection = i.t.node(Node::Proj(box_name, 0, literal));
             let mut checker = crate::check::Checker::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 std::mem::take(&mut i.t),
                 &i.env,
                 &crate::synthetic::Context::LIVE,

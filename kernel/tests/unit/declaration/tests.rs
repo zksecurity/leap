@@ -54,6 +54,7 @@ fn differential(json: &str, declaration: impl FnOnce(&Input) -> Declaration) {
 
 #[test]
 fn plain_declarations_match_ndjson_verdicts_and_errors() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for unsafe_ in [false, true] {
         for ty in [0, 2, 9] {
             let json = format!(
@@ -164,6 +165,7 @@ fn uninterpreted(input: &Input, variant: usize, ty: u32, value: u32) -> (Declara
 
 #[test]
 fn unsafe_and_partial_plain_entries_skip_typing_but_reject_safe_uses() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for variant in 0..4 {
         for ndjson in [false, true] {
             let mut i = input();
@@ -188,7 +190,7 @@ fn unsafe_and_partial_plain_entries_skip_typing_but_reject_safe_uses() {
             i.declare(declaration).unwrap();
             assert_eq!(i.count, 1, "identical uninterpreted entries are no-ops");
             let constant = expr(&i, 8);
-            let mut ck = Checker::new(crate::limits::Config::DEFAULT, std::mem::take(&mut i.t), &i.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
+            let mut ck = Checker::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), std::mem::take(&mut i.t), &i.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
             assert_eq!(
                 ck.whnf(constant).unwrap(),
                 constant,
@@ -286,6 +288,7 @@ fn uninterpreted_entries_validate_syntax_universes_and_dependency_scope_on_both_
 
 #[test]
 fn recursive_unsafe_and_partial_bodies_are_installed_without_unfolding() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for variant in [2, 3] {
         let mut i = input();
         i.read(PREFIX.as_bytes(), None).unwrap();
@@ -294,7 +297,7 @@ fn recursive_unsafe_and_partial_bodies_are_installed_without_unfolding() {
         i.declare(declaration).unwrap();
         i.flush().unwrap();
         let recursive = expr(&i, 8);
-        let mut ck = Checker::new(crate::limits::Config::DEFAULT, std::mem::take(&mut i.t), &i.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
+        let mut ck = Checker::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), std::mem::take(&mut i.t), &i.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
         assert_eq!(ck.whnf(recursive).unwrap(), recursive);
         assert!(ck.infer(recursive, true).is_err());
     }
@@ -302,6 +305,7 @@ fn recursive_unsafe_and_partial_bodies_are_installed_without_unfolding() {
 
 #[test]
 fn uninterpreted_signatures_require_scoped_universe_arguments_and_unique_parameters() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for variant in 0..4 {
         for (levels, duplicate, error) in [
             ("[]", false, "incorrect number of universe levels parameters"),
@@ -353,6 +357,7 @@ fn uninterpreted_signatures_require_scoped_universe_arguments_and_unique_paramet
 
 #[test]
 fn closed_untyped_unsafe_axioms_are_accepted_but_safe_uses_in_erased_terms_are_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for variant in 0..4 {
         for erased in [false, true] {
             let mut i = input();
@@ -474,6 +479,7 @@ fn typed_record(input: &mut Input, v: crate::json::Value<'_>) -> Result<()> {
 }
 #[test]
 fn stock_eq_and_all_quotient_primitives_check_through_typed_ingress() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let source = crate::fixtures::text!("tests/api/quotient");
     let mut reference = input();
     reference.read(source.as_bytes(), None).unwrap();
@@ -547,6 +553,7 @@ fn reject_quotient_type(input: &mut Input, signature: Signature, message: &str) 
 
 #[test]
 fn quotient_type_rejects_an_unused_numeral_without_nat_constructors() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let (mut input, mut signature) = quotient_type_fixture();
     let nat = input.env.name("Nat");
     let zero = input.env.str_name(nat, "zero");
@@ -561,6 +568,7 @@ fn quotient_type_rejects_an_unused_numeral_without_nat_constructors() {
 
 #[test]
 fn quotient_type_rejects_an_unused_free_local() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let (mut input, mut signature) = quotient_type_fixture();
     let universe = input.t.level(Univ::Param(signature.params[0]));
     let sort = input.t.node(Node::Sort(universe));
@@ -617,6 +625,7 @@ fn nat_block(input: &mut Input) -> (InductiveBlock, Name, Name, Name, Expr) {
 }
 #[test]
 fn generated_recursors_and_their_terms_survive_and_reduce() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = input();
     let (block, n, z, s, nt) = nat_block(&mut input);
     input.declare(Declaration::Inductive(block)).unwrap();
@@ -640,7 +649,7 @@ fn generated_recursors_and_their_terms_survive_and_reduce() {
     let major = input.t.app(s, z);
     let rec = input.t.apps(rec, &[motive, z, step, major]);
     let mut ck = Checker::new(
-        crate::limits::Config::DEFAULT,
+        crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
         std::mem::take(&mut input.t),
         &input.env,
         &crate::synthetic::Context::LIVE,
@@ -704,12 +713,14 @@ fn annotated_parameter_recursor_binder(canonical: bool) -> (bool, bool) {
 
 #[test]
 fn generated_recursors_drop_canonical_type_annotations_as_lean_does() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     assert_eq!(annotated_parameter_recursor_binder(true), (true, false));
     assert_eq!(annotated_parameter_recursor_binder(false), (false, true));
 }
 
 #[test]
 fn mutual_inductives_generate_each_recursor() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = input();
     let a = input.env.name("Even");
     let b = input.env.name("Odd");
@@ -745,6 +756,7 @@ fn mutual_inductives_generate_each_recursor() {
 
 #[test]
 fn typed_inductives_reject_negative_occurrences_and_bad_metadata() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for case in 0..3 {
         let mut input = input();
         let (mut block, _, _, _, nt) = nat_block(&mut input);
@@ -786,6 +798,7 @@ fn invalid_top_level_handles_are_errors() {
 
 #[test]
 fn nested_inductives_retain_auxiliary_recursors() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = input();
     let list = input.env.name("Seq");
     let nil = input.env.str_name(list, "nil");
@@ -857,6 +870,7 @@ fn unchanged(input: &Input) -> (usize, usize, usize, usize) {
 
 #[test]
 fn identical_plain_declarations_are_noops_and_conflicts_fail() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for kind in 0..4 {
         let mut i = input();
         i.read(PREFIX.as_bytes(), None).unwrap();
@@ -905,6 +919,7 @@ fn identical_plain_declarations_are_noops_and_conflicts_fail() {
 
 #[test]
 fn identical_block_is_noop_and_every_source_field_is_compared() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for change in 0..10 {
         let mut i = input();
         let (block, _, _, _, _) = nat_block(&mut i);
@@ -944,6 +959,7 @@ fn identical_block_is_noop_and_every_source_field_is_compared() {
 
 #[test]
 fn partially_present_block_is_rejected_without_installing_the_rest() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut i = input();
     let (block, n, z, _, _) = nat_block(&mut i);
     i.declare(Declaration::Axiom {
@@ -965,6 +981,7 @@ fn partially_present_block_is_rejected_without_installing_the_rest() {
 
 #[test]
 fn ndjson_still_rejects_identical_duplicates() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut i = input();
     i.read(PREFIX.as_bytes(), None).unwrap();
     let declaration = r#"{"axiom":{"name":1,"levelParams":[],"type":1,"isUnsafe":false}}"#;
@@ -981,6 +998,7 @@ fn ndjson_still_rejects_identical_duplicates() {
 
 #[test]
 fn snapshot_duplicate_comparison_walks_unshared_terms_and_retains_erased_source() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use crate::parse::artifact::{Module, Provenance};
     use std::{
         fs,
@@ -1109,6 +1127,7 @@ fn snapshot_duplicate_comparison_walks_unshared_terms_and_retains_erased_source(
 
 #[test]
 fn duplicate_identity_includes_hints_safety_parameter_order_and_kind() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for case in 0..6 {
         let mut i = input();
         let n = i.env.name("D");
@@ -1157,6 +1176,7 @@ fn duplicate_identity_includes_hints_safety_parameter_order_and_kind() {
 
 #[test]
 fn separately_existing_types_cannot_be_redeclared_as_a_mutual_group() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut i = input();
     let (a, _, _, _, _) = nat_block(&mut i);
     let mut b = a.clone();
@@ -1185,6 +1205,7 @@ fn separately_existing_types_cannot_be_redeclared_as_a_mutual_group() {
 
 #[test]
 fn typed_metadata_is_computed_and_export_metadata_is_validated() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let source = crate::fixtures::text!("tests/api/quotient");
     for (from, to, error) in [
         (r#""numNested":0"#, r#""numNested":1"#, "nested inductive count mismatch"),
@@ -1230,6 +1251,7 @@ fn mutual(i: &mut Input, names: &[&str], refs: &[&str], safety: Safety) -> Decla
 
 #[test]
 fn unsafe_and_partial_mutual_blocks_install_with_siblings_in_scope() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for safety in [Safety::Unsafe, Safety::Partial] {
         let mut i = input();
         // `A` refers to the later member `B`: a single definition could not.
@@ -1254,6 +1276,7 @@ fn unsafe_and_partial_mutual_blocks_install_with_siblings_in_scope() {
 
 #[test]
 fn mutual_blocks_reject_safe_partial_presence_duplicates_and_outside_names() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut i = input();
     let error = { let d = mutual(&mut i, &["A", "B"], &["B", "A"], Safety::Safe); i.declare(d) }
         .unwrap_err()
@@ -1331,6 +1354,7 @@ fn mutual_block_types_do_not_see_siblings_and_values_use_their_arity() {
 
 #[test]
 fn quotient_lift_requires_quotient_constructor() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let fixture = crate::fixtures::text!("tests/api/quotient");
     for ndjson in [false, true] {
         let mut input = input();
@@ -1385,6 +1409,7 @@ fn quotient_lift_requires_quotient_constructor() {
 
 #[test]
 fn quotient_eliminators_require_both_prerequisites_to_be_installed_and_safe() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for kind in ["lift", "ind"] {
         for prerequisite in ["Quot", "Quot.mk"] {
             for fault in ["missing", "unsafe", "partial"] {
@@ -1434,6 +1459,7 @@ fn quotient_eliminators_require_both_prerequisites_to_be_installed_and_safe() {
 }
 #[test]
 fn quotient_primitives_require_the_primitive_quot_type() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     // An ordinary constant named `Quot` with the canonical type must not let
     // `Quot.mk` and the eliminators in: with `Quot` an inductive that has
     // other inhabitants, `Quot.ind` over an empty `α` would prove anything.
@@ -1448,6 +1474,7 @@ fn quotient_primitives_require_the_primitive_quot_type() {
 
 #[test]
 fn partial_declarations_reject_unsafe_constants() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let base = r#"{"in":3,"str":{"pre":0,"str":"U"}}
 {"in":4,"str":{"pre":0,"str":"P"}}
 {"ie":10,"const":{"name":3,"us":[]}}
@@ -1474,6 +1501,7 @@ fn partial_declarations_reject_unsafe_constants() {
 
 #[test]
 fn value_fingerprints_follow_declaration_identities() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     // `λ (x : Sort u), C x`, `C` declared in native module `M`, in two inputs that interned names and levels in
     // different orders.
     let build = |first: bool| {
@@ -1512,6 +1540,7 @@ fn value_fingerprints_follow_declaration_identities() {
 /// declared again after the rollback, or not at all, is fingerprinted anew.
 #[test]
 fn value_fingerprints_are_forgotten_on_rollback() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut i = input();
     i.name_native_module(0, "M").unwrap();
     let _module = i.checkpoint().unwrap();
@@ -1529,6 +1558,7 @@ fn value_fingerprints_are_forgotten_on_rollback() {
 
 #[test]
 fn typed_theorems_redeclare_by_value_fingerprint() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut i = input();
     let prop = i.t.node(Node::Sort(0));
     let (b0, b1) = (i.t.node(Node::Bound(0)), i.t.node(Node::Bound(1)));
@@ -1679,6 +1709,7 @@ fn tree_over_stuck_parameter(nested: bool, applied: bool) -> (i32, String) {
 
 #[test]
 fn constructor_parameter_domains_are_typed_at_the_former_parameters() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for nested in [false, true] {
         // The first two parameter comparisons pass, the second one between
         // different terms, and so does a third whose domain `K U` is a type

@@ -1053,7 +1053,7 @@ fn validate_all(input: &mut Input, used: FxHashSet<Name>) -> Result<()> {
             }
         }
         let context = input.context();
-        crate::builtins::validate(&mut input.t, &input.env, &context, &declaration)?;
+        crate::builtins::validate(crate::limits::Limits::declaring().config.rules, &mut input.t, &input.env, &context, &declaration)?;
     }
     Ok(())
 }

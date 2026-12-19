@@ -2,6 +2,9 @@
 //! at a stuck major: the specification η-rescues a propositional major only
 //! for `And` (and by K at a fieldless one), and the reference kernel only at a
 //! structure whose sort is never zero.
+mod rules;
+
+use leap_kernel::limits::Rules;
 use leap_kernel::{
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::{Hints, Kind},
@@ -24,12 +27,14 @@ fn plain(name: Name, ty: Expr) -> Signature {
 
 #[test]
 fn proof_structure_recursor_stays_stuck_at_a_variable_major() {
+    rules::configure(Rules::LEAN_4_37);
     assert!(!accepts(false), "the recursor of a proof structure reduces at a variable major");
 }
 
 /// The same definition at an opaque function of the major, which never reduces.
 #[test]
 fn opaque_function_of_the_major_stays_stuck() {
+    rules::configure(Rules::LEAN_4_37);
     assert!(!accepts(true));
 }
 

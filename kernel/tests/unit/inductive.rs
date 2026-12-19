@@ -34,6 +34,7 @@ mod tests {
     /// record after it takes the next free handle.
     #[test]
     fn an_exported_inductives_result_level_outlives_its_record() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let source = [META,
             r#"{"in":1,"str":{"pre":0,"str":"Wrap"}}"#, r#"{"in":2,"str":{"pre":0,"str":"a"}}"#, r#"{"in":3,"str":{"pre":0,"str":"b"}}"#,
             r#"{"in":4,"str":{"pre":0,"str":"I"}}"#, r#"{"in":5,"str":{"pre":0,"str":"u"}}"#, r#"{"in":6,"str":{"pre":0,"str":"v"}}"#,
@@ -66,6 +67,7 @@ mod tests {
     /// Sort v → Prop` has the index level `max (u + 1) (v + 1)`, which no record interned.
     #[test]
     fn an_exported_inductives_index_level_outlives_its_record() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let source = [META,
             r#"{"in":1,"str":{"pre":0,"str":"J"}}"#, r#"{"in":2,"str":{"pre":0,"str":"u"}}"#, r#"{"in":3,"str":{"pre":0,"str":"v"}}"#,
             r#"{"in":4,"str":{"pre":0,"str":"x"}}"#, r#"{"in":5,"str":{"pre":0,"str":"y"}}"#, r#"{"in":6,"str":{"pre":1,"str":"rec"}}"#,
@@ -126,6 +128,7 @@ mod tests {
 
     #[test]
     fn typed_recursor_reaches_index_domain_through_an_alias() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let domain = input.env.name("Domain");
         let alias = input.env.name("Arity");
@@ -196,6 +199,7 @@ mod tests {
 
     #[test]
     fn negative_constructor_fields_get_induction_hypotheses_in_unsafe_blocks() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let block = negative_block(&mut input, false);
         let error = input.declare(Declaration::Inductive(block)).unwrap_err();
@@ -216,6 +220,7 @@ mod tests {
 
     #[test]
     fn a_safe_definition_cannot_use_an_unsafe_constructor() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let block = negative_block(&mut input, true);
         input.declare(Declaration::Inductive(block)).unwrap();
@@ -241,6 +246,7 @@ mod tests {
 
     #[test]
     fn unsafe_blocks_still_check_constructor_types_and_results() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         for (bad_result, message) in [
             (false, "universe level of type_of"),
             (true, "invalid return type"),
@@ -265,6 +271,7 @@ mod tests {
 
     #[test]
     fn typed_constructor_safety_must_match_its_block() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let mut block = negative_block(&mut input, true);
         block.types[0].constructors[0].unsafe_ = false;
@@ -274,6 +281,7 @@ mod tests {
 
     #[test]
     fn exported_member_and_recursor_safety_must_match_their_block() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let ml_list = crate::fixtures::text!("tests/unsafe-inductive/ml-list");
         let mutual = crate::fixtures::text!("tests/unsafe-inductive/mutual-tree");
         let flag = r#""isUnsafe":true"#;
@@ -290,6 +298,7 @@ mod tests {
 
     #[test]
     fn nested_auxiliary_recursors_inherit_the_blocks_safety() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let source = crate::fixtures::text!("tests/unsafe-inductive/mutual-tree").as_bytes();
         input.read(source, None).unwrap();
@@ -302,16 +311,17 @@ mod tests {
 
     #[test]
     fn unsafe_compound_inferences_are_scoped_to_unsafe_checkers() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let block = negative_block(&mut input, true);
         let ty = block.types[0].constructors[0].signature.ty;
         input.declare(Declaration::Inductive(block)).unwrap();
         let terms = std::mem::take(&mut input.t);
-        let mut ck = Checker::with_safety(crate::limits::Config::DEFAULT, terms, &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![], true);
+        let mut ck = Checker::with_safety(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), terms, &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![], true);
         ck.infer_sort(ty, true).unwrap();
 
         let (terms, store) = ck.into_parts();
-        let mut ck = Checker::new(crate::limits::Config::DEFAULT, terms, &input.env, &crate::synthetic::Context::LIVE, store, vec![]);
+        let mut ck = Checker::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), terms, &input.env, &crate::synthetic::Context::LIVE, store, vec![]);
         let error = ck.infer_sort(ty, true).unwrap_err();
         assert!(error.to_string().contains("it uses unsafe declaration 'Negative'"), "{error}");
     }
@@ -320,6 +330,7 @@ mod tests {
     /// recursors are generated.
     #[test]
     fn auxiliary_recursor_names_are_fresh_among_the_blocks_declarations() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let renamed = crate::fixtures::text!("tests/nested/nested-phantom-identity")
             .replace(r#"{"in":11,"str":{"pre":10,"str":"z"}}"#, r#"{"in":11,"str":{"pre":10,"str":"rec_1"}}"#);
         rejected(&renamed, "nested recursor name collision");
@@ -338,6 +349,7 @@ mod tests {
 
     #[test]
     fn block_members_cannot_use_the_reserved_nested_root() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         rejected(
             crate::fixtures::text!("tests/nested/nested-reserved-member-name"),
             "it uses the reserved prefix '_nested'",
@@ -346,6 +358,7 @@ mod tests {
 
     #[test]
     fn nested_parameters_are_checked_without_the_block_recursors() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         rejected(
             crate::fixtures::text!("tests/nested/nested-phantom-illtyped-parameter"),
             "function type expected",
@@ -366,6 +379,7 @@ mod tests {
 
     #[test]
     fn nested_parameters_are_checked_without_the_block_constructors() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         rejected(
             crate::fixtures::text!("tests/nested/nested-phantom-mentions-constructor"),
             "unknown constant T.s",
@@ -390,6 +404,7 @@ mod tests {
 
     #[test]
     fn supplied_recursor_failure_retains_provisional_installation_order() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let error = input.read(NAT_LIKE.as_bytes(), None).unwrap_err();
         let constants = error.provisional_constants();
@@ -405,6 +420,7 @@ mod tests {
 
     #[test]
     fn rules_are_checked_without_reducing_by_their_own_recursor() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let error = input.read(NAT_LIKE.as_bytes(), None).unwrap_err();
         assert!(error.to_string().contains("universe arity"), "{error}");
@@ -459,10 +475,10 @@ mod tests {
         // the block's rules, and not under the rule-free recursor.
         replace(&mut input, recs[0].clone());
         let mut checks = Store::default();
-        check_computation_rules(&mut input, crate::limits::Config::DEFAULT, &mut checks, &recs).unwrap();
+        check_computation_rules(&mut input, crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), &mut checks, &recs).unwrap();
         replace(&mut input, without_rules(&recs).remove(0));
         checks = Store::default();
-        let error = check_computation_rules(&mut input, crate::limits::Config::DEFAULT, &mut checks, &recs).unwrap_err().to_string();
+        let error = check_computation_rules(&mut input, crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), &mut checks, &recs).unwrap_err().to_string();
         assert!(error.contains("mismatch"), "{error}");
     }
 
@@ -494,6 +510,7 @@ mod tests {
 
     #[test]
     fn an_omitted_recursor_is_not_declared() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         rejected(OMITTED_RECURSOR, "unknown constant N.rec");
     }
 
@@ -505,6 +522,7 @@ mod tests {
 
     #[test]
     fn an_omitted_recursor_name_stays_reserved_while_its_block_is_installed() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let block = &OMITTED_RECURSOR[..OMITTED_RECURSOR.find(r#"{"in":4,"#).unwrap()];
         let mut input = Input::new(NonZeroUsize::MIN);
         let n = input.env.name("N");
@@ -519,6 +537,7 @@ mod tests {
 
     #[test]
     fn an_omitted_auxiliary_recursor_name_stays_reserved() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         input.read(crate::fixtures::text!("tests/nested/nested-phantom-identity").as_bytes(), None).unwrap();
         let t = input.env.name("T");
@@ -542,6 +561,7 @@ mod tests {
     /// redex: definitionally the generated rule, by the generated rule, but evaluation by it does not end.
     #[test]
     fn a_supplied_rule_returning_its_own_redex_is_rejected() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         check(crate::fixtures::text!("tests/recursor/generated")).unwrap();
         rejected(crate::fixtures::text!("tests/recursor/redex"), "recursor reduction rule mismatch for 'N.zero'");
     }
@@ -550,17 +570,20 @@ mod tests {
     /// the generated type.
     #[test]
     fn a_supplied_recursor_type_other_than_the_generated_one_is_rejected() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         check(crate::fixtures::text!("tests/recursor/generated")).unwrap();
         rejected(crate::fixtures::text!("tests/recursor/expanded"), "recursor type mismatch for N.rec");
     }
 
     #[test]
     fn a_supplied_rule_other_than_the_generated_one_is_rejected() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         rejected(supplied_excluded_rhs(), "recursor reduction rule mismatch for 'T.mk'");
     }
 
     #[test]
     fn supplied_recursors_mention_only_their_own_universe_parameters() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         rejected(
             universe_capture(),
             "recursor mentions an undeclared universe parameter",
@@ -588,6 +611,7 @@ mod tests {
 
     #[test]
     fn nonrecursive_fields_expose_their_head_by_source_steps_alone() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let inds = [positivity_inductive(&mut input)];
         let one = input.t.succ(0);
@@ -597,7 +621,7 @@ mod tests {
         let lam = input.t.node(Node::Lam(type_, prop));
         let erased = input.t.app(lam, n);
         let mut ck = Checker::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
             std::mem::take(&mut input.t),
             &input.env,
             &crate::synthetic::Context::LIVE,
@@ -678,6 +702,7 @@ mod tests {
 
     #[test]
     fn fields_are_classified_after_source_beta_zeta_and_delta() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut w = Exposure::new();
         // `Ignore _ := A` and `Id X := X`: `Ignore (T p)` is ordinary and `Id T` recursive, by δβ.
         let family = w.family();
@@ -721,6 +746,7 @@ mod tests {
 
     #[test]
     fn an_occurrence_a_head_contraction_leaves_in_a_domain_is_rejected() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         // `Wrap X := (let _ : Type := X; A) → X`: the `let` in the exposed domain is not contracted.
         let mut w = Exposure::new();
         let family = w.family();
@@ -741,6 +767,7 @@ mod tests {
 
     #[test]
     fn a_field_whose_head_a_recursor_would_expose_is_declined() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         // `B` with `B.t`, `B.f`, and `R X := B.rec (motive := fun _ => Type) X A B.t`, which stock reduces to `X`.
         let mut w = Exposure::new();
         let b = w.input.env.name("B");
@@ -778,10 +805,11 @@ mod tests {
 
     #[test]
     fn a_field_type_may_not_mention_an_earlier_recursive_field() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let inds = [positivity_inductive(&mut input)];
         let mut ck = Checker::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
             std::mem::take(&mut input.t),
             &input.env,
             &crate::synthetic::Context::LIVE,
@@ -847,7 +875,7 @@ mod tests {
                 let field = input.t.node(Node::Pi(literal, prop));
                 let indexed = input.t.app(family, literal);
                 let mut ck = Checker::new(
-                    crate::limits::Config::DEFAULT,
+                    crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                     std::mem::take(&mut input.t),
                     &input.env,
                     &crate::synthetic::Context::LIVE,
@@ -872,6 +900,7 @@ mod tests {
 
     #[test]
     fn nested_container_index_level_must_match_its_auxiliary() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
 
         // C.{u} (α : Sort u) : Sort u → Sort u has index level u + 1.
@@ -942,6 +971,7 @@ mod tests {
 
     #[test]
     fn nested_original_constructors_get_a_positivity_free_constructor_check() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
 
         // L (α : Type) : Type with nil : L α and cons : α → L α → L α.
@@ -1010,7 +1040,7 @@ mod tests {
             params: 0,
             fields: 1,
         };
-        let mut ck = Checker::new(crate::limits::Config::DEFAULT, std::mem::take(&mut input.t), &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
+        let mut ck = Checker::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), std::mem::take(&mut input.t), &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![]);
         let inds = [ind];
         let check = |ck: &mut Checker<'_>, ty, fields| {
             check_ctors(ck, &[original(ty)], &inds, &[], &[], one, &[tree], fields).map(|_| ())
@@ -1091,6 +1121,7 @@ mod tests {
 
     #[test]
     fn nested_keys_compare_levels_by_structure() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         // Two handles that both read `succ zero`: one key, one auxiliary group.
         let count = nested_level_keys(&[], |t, _| {
             let a = t.succ(0);
@@ -1153,6 +1184,7 @@ mod tests {
 
     #[test]
     fn constructor_name_colliding_with_existing_declaration_is_refused() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let t = input.env.name("T");
         let mk = input.env.str_name(t, "mk");
@@ -1227,7 +1259,7 @@ mod tests {
             fields: 0,
         }];
         let mut checks = Store::default();
-        let error2 = generate_inner(&mut input2, crate::limits::Config::DEFAULT, &mut checks, &inds, &ctors, &[u_rec])
+        let error2 = generate_inner(&mut input2, crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), &mut checks, &inds, &ctors, &[u_rec])
             .unwrap_err()
             .to_string();
         assert!(error2.contains("duplicate declaration U.mk"), "{error2}");
@@ -1235,6 +1267,7 @@ mod tests {
 
     #[test]
     fn fixed_spelling_constructor_on_prop_singleton_refreshes_context_before_recursor_stage() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         for (make_ctor, expected_text) in [
             (
                 (|env: &mut Environment| {
@@ -1436,7 +1469,7 @@ mod group_order_tests {
                 fields: c.fields as usize,
             };
             let mut checks = Store::default();
-            let mut nested = Nested::new(input, crate::limits::Config::DEFAULT, &mut checks, &[ind], &[ctor]).unwrap();
+            let mut nested = Nested::new(input, crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), &mut checks, &[ind], &[ctor]).unwrap();
             nested.replace_ctors(input).unwrap();
             let heads = nested
                 .groups
@@ -1453,6 +1486,7 @@ mod group_order_tests {
 
     #[test]
     fn own_prefix_compares_siblings_and_prefix_arguments() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut w = World::new();
         let left = w.input.env.name("Left");
         let right = w.input.env.name("Right");
@@ -1471,6 +1505,7 @@ mod group_order_tests {
 
     #[test]
     fn higher_kinded_chain_is_ordered_by_dependency() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut w = World::new();
         let field = app(c("C"), &[app(c("D"), &[c("T")])]);
         let (order, heads) = w.order(field.clone());
@@ -1482,6 +1517,7 @@ mod group_order_tests {
 
     #[test]
     fn order_differs_from_creation_order() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut w = World::new();
         let list = app(c("List"), &[c("T")]);
         let prod = app(c("Prod"), &[c("T"), list.clone()]);
@@ -1496,6 +1532,7 @@ mod group_order_tests {
 
     #[test]
     fn untyped_cycle_through_containers_is_rejected() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut w = World::new();
         let field = app(c("S"), &[c("D2"), c("D2"), app(c("S"), &[c("T")])]);
         let (order, heads) = w.order(field.clone());
@@ -1509,6 +1546,7 @@ mod group_order_tests {
 
     #[test]
     fn list_and_rose_nestings_are_unchanged() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut w = World::new();
         let field = app(c("List"), &[c("T")]);
         let (order, _) = w.order(field.clone());
@@ -1608,6 +1646,7 @@ mod group_order_tests {
     /// of a nested occurrence is copied with stock's level instantiation, so the auxiliaries are stock's.
     #[test]
     fn nested_copies_instantiate_levels_as_stock_does() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let d_max_uv = |input: &mut Input| {
             pc(input, "PC", &["w"]);
             copy_container(input, "D", &["u", "v"], |i, ls| {
@@ -1830,6 +1869,7 @@ mod group_order_tests {
     // are not exercised here because neither occurs for a well-typed block.
     #[test]
     fn zero_rank_accepts_nested_container_prop_blocks() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         // Shape 1 (`nest_rose_prop`): `P : Prop | mk : RP P → P`, order `[0, 1]`.
         let mut input = Input::new(NonZeroUsize::MIN);
         let prop = input.t.node(Node::Sort(0));
@@ -1894,6 +1934,7 @@ mod group_order_tests {
 
     #[test]
     fn zero_rank_refuses_rankless_nested_container_block() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let prop = input.t.node(Node::Sort(0));
         let lp = declare_prop_list(&mut input, "LP");
@@ -1942,6 +1983,7 @@ mod group_order_tests {
 
     #[test]
     fn may_have_nested_distinguishes_ordinary_nested_and_malformed_blocks() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let prop = input.t.node(Node::Sort(0));
         let l1 = input.t.succ(0);
@@ -2089,6 +2131,7 @@ mod group_order_tests {
 
     #[test]
     fn dependencies_check_resolves_direct_transitive_and_rejects_outside() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = Input::new(NonZeroUsize::MIN);
         let prop = input.t.node(Node::Sort(0));
         let l1 = input.t.succ(0);

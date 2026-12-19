@@ -2,6 +2,7 @@ include!("../src/main.rs");
 
 #[test]
 fn zero_field_pprod_rejects_native_packages() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     use std::{num::NonZeroUsize, sync::Arc};
     use term::Node;
 

@@ -57,7 +57,7 @@ pub(crate) fn declare(input: &mut Input, d: Decl, kind: &str) -> Result<()> {
     if kind != "type" && member_rule() {
         input.check_quotient_member(quot, kind, display)?;
     }
-    crate::builtins::validate(&mut input.t, &input.env, &crate::synthetic::Context::LIVE, &d)?;
+    crate::builtins::validate(config.rules, &mut input.t, &input.env, &crate::synthetic::Context::LIVE, &d)?;
     input.insert_decl(d)
 }
 /// The first constructor of `n`, when `n` is an installed inductive type with one.

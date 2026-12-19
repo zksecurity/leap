@@ -93,7 +93,7 @@ impl Input {
             (self.t, store) = ck.into_parts();
             match wanted {
                 Some(op) => {
-                    crate::native::authorized(&mut self.t, &self.env, &crate::synthetic::Context::LIVE, store.verdicts(), op);
+                    crate::native::authorized(config.rules, &mut self.t, &self.env, &crate::synthetic::Context::LIVE, store.verdicts(), op);
                 }
                 None => return r,
             }

@@ -87,6 +87,7 @@ fn typed_syntax_rejects_unknown_name_handles_before_interning() {
 
 #[test]
 fn typed_declarations_extend_a_bootstrap_image_with_public_api_only() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut name = 0;
     let mut ty = 0;
     let mut loaded = roundtrip_bootstrap("extend", |input| {
@@ -143,6 +144,7 @@ fn typed_declarations_extend_a_bootstrap_image_with_public_api_only() {
 
 #[test]
 fn unsafe_inductive_signatures_survive_snapshots_and_reject_safe_uses() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut loaded = roundtrip_bootstrap("unsafe-ind", |input| {
         let one = input.level(Univ::Succ(0));
         let sort1 = input.node(Node::Sort(one));
@@ -212,6 +214,7 @@ fn unsafe_inductive_signatures_survive_snapshots_and_reject_safe_uses() {
 
 #[test]
 fn unsafe_and_partial_entries_keep_their_flags_and_identity_in_snapshots() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut prop = 0;
     let mut declarations = Vec::new();
     let mut loaded = roundtrip_bootstrap("uninterpreted", |input| {
@@ -286,6 +289,7 @@ fn unsafe_and_partial_entries_keep_their_flags_and_identity_in_snapshots() {
 
 #[test]
 fn generated_recursors_are_readable_through_public_handles() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let unit = input.str_name(0, "Unit'");
     let mk = input.str_name(unit, "mk");
@@ -350,6 +354,7 @@ fn generated_recursors_are_readable_through_public_handles() {
 
 #[test]
 fn computed_reflexive_metadata_survives_a_snapshot_and_redeclaration() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut n = 0;
     let mut block = None;
     let mut loaded = roundtrip_bootstrap("computed-metadata", |input| {
@@ -385,6 +390,7 @@ fn computed_reflexive_metadata_survives_a_snapshot_and_redeclaration() {
 
 #[test]
 fn an_occupied_elimination_universe_is_named_like_lean() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let unit = input.str_name(0, "PUnit'");
     let mk = input.str_name(unit, "mk");

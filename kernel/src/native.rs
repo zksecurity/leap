@@ -132,6 +132,7 @@ impl Op {
 /// build on. The schemas are checked on terms appended to `t` and removed again. Only the owners of checks call it,
 /// for the operation a check stopped at (`Engine::wanted`); no engine does.
 pub(crate) fn authorized(
+    rules: crate::limits::Rules,
     t: &mut Terms,
     env: &Environment,
     context: &Context,
@@ -141,22 +142,22 @@ pub(crate) fn authorized(
     if let Some(&verdict) = verdicts.get(&n) {
         return verdict;
     }
-    let verdict = verify(t, env, context, verdicts, n);
+    let verdict = verify(rules, t, env, context, verdicts, n);
     verdicts.insert(n, verdict);
     verdict
 }
 
 /// Record in `verdicts` the verdict of each of `operations` that has none yet, checked in `context`: for the checks
 /// of inductive types, whose engines use only recorded verdicts (`nbe::Native::Recorded`), and for a frozen base.
-pub(crate) fn record(t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut FxHashMap<Name, bool>, operations: &[Name]) {
+pub(crate) fn record(rules: crate::limits::Rules, t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut FxHashMap<Name, bool>, operations: &[Name]) {
     let mut i = 0;
     while i < operations.len() {
-        authorized(t, env, context, verdicts, operations[i]);
+        authorized(rules, t, env, context, verdicts, operations[i]);
         i += 1;
     }
 }
 
-fn verify(t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut FxHashMap<Name, bool>, n: Name) -> bool {
+fn verify(rules: crate::limits::Rules, t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut FxHashMap<Name, bool>, n: Name) -> bool {
     #[cfg(test)]
     record_verification();
     let Some(op) = Op::of(&spelling(env, n)) else {
@@ -177,7 +178,7 @@ fn verify(t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut Fx
         let dependency = dependencies[i];
         match closure.get(dependency.spelling()) {
             Some(d) => {
-                if !authorized(t, env, context, verdicts, d) {
+                if !authorized(rules, t, env, context, verdicts, d) {
                     return false;
                 }
             }
@@ -190,7 +191,7 @@ fn verify(t: &mut Terms, env: &Environment, context: &Context, verdicts: &mut Fx
         return false;
     };
     let checkpoint = t.checkpoint();
-    let engine = Engine::without_native(std::mem::take(t), env, context, HEARTBEATS, DEPTH);
+    let engine = Engine::without_native(rules, std::mem::take(t), env, context, HEARTBEATS, DEPTH);
     let mut verifier = Verifier { en: engine, next: 0, one: 0, nat, zero, succ, boolean: None };
     verifier.one = verifier.en.t.succ(0);
     verifier.boolean = boolean(env, &known);

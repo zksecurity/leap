@@ -1,5 +1,8 @@
 //! A type former's terminal is read as Lean's `ensure_sort` does: its certified
 //! weak head normal form must be a literal sort.
+mod rules;
+
+use leap_kernel::limits::Rules;
 use leap_kernel::{
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::Hints,
@@ -46,6 +49,7 @@ fn sort(input: &mut Input, level: u32) -> Expr {
 /// `T : Type 1 := Type` and `A : T`: the terminal unfolds to `Type`.
 #[test]
 fn former_ending_in_an_alias_of_type_is_accepted() {
+    rules::configure(Rules::LEAN_4_37);
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = sort(&mut input, 1);
     let ty1 = sort(&mut input, 2);
@@ -70,6 +74,7 @@ fn former_ending_in_an_alias_of_type_is_accepted() {
 /// `X : Type` and `A : X`: the terminal is a type but not a sort.
 #[test]
 fn former_ending_in_a_non_sort_is_rejected() {
+    rules::configure(Rules::LEAN_4_37);
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = sort(&mut input, 1);
     let x = input.str_name(0, "X");

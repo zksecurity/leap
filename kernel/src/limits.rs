@@ -10,9 +10,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const DEFAULT_NAT_MAX_SIZE: u64 = 128 * 1024 * 1024;
 
-/// Per-process kernel rules supplied by the host before checking begins.
+/// The kernel rules that differ between the Lean versions Leap supports, supplied by the host before checking
+/// begins. A host names one of the presets, [`Rules::LEAN_4_36`] or [`Rules::LEAN_4_37`].
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Rules {}
+pub struct Rules {
+    /// Lean 4.37: structure eta for an under-applied constructor.
+    pub(crate) partial_struct_eta: bool,
+    /// Which `Nat.bitwise` recursion lemma native bitwise verification names.
+    pub(crate) bitwise_proof: BitwiseProof,
+}
+
+/// The shape of the recursion lemma in `Nat.bitwise`'s elaborated definition.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BitwiseProof {
+    /// Lean 4.36: `Nat.bitwise._unary._proof_1 n m h`.
+    UnaryProof,
+    /// Lean 4.37: `Nat.bitwise_rec_lemma n h`.
+    RecLemma,
+}
+
+impl Rules {
+    /// Stock Lean 4.36.0's kernel: saturated structure eta only, and `Nat.bitwise._unary._proof_1`.
+    pub const LEAN_4_36: Rules = Rules { partial_struct_eta: false, bitwise_proof: BitwiseProof::UnaryProof };
+    /// Stock Lean 4.37.0's kernel: structure eta for an under-applied constructor, and `Nat.bitwise_rec_lemma`.
+    pub const LEAN_4_37: Rules = Rules { partial_struct_eta: true, bitwise_proof: BitwiseProof::RecLemma };
+}
 
 /// Per-process kernel configuration, carried through [`Limits`] into each checking entry point.
 #[derive(Clone, Copy)]
@@ -22,7 +44,11 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    pub(crate) const DEFAULT: Self = Config { nat_max_size: DEFAULT_NAT_MAX_SIZE, rules: Rules {} };
+    /// `rules` with Nat literals limited to the default size: the configuration of the checks that validate
+    /// builtins and verify native arithmetic, whatever `LEAN_NAT_MAX_SIZE` says.
+    pub(crate) const fn fixed_nat(rules: Rules) -> Self {
+        Config { nat_max_size: DEFAULT_NAT_MAX_SIZE, rules }
+    }
 }
 
 /// Lean uses strtoull in base 10, checks the end pointer and ignores errno.
@@ -87,10 +113,8 @@ static NEVER: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// The limits of the declarations this thread declares.
     static DECLARING: Cell<Limits> = {
-        // While `Rules` is empty, `configure` initializes from the environment on first access.
-        let _ = configure(Rules {});
         let config = *CONFIG.get().expect("kernel rules are not configured");
-        Cell::new(Limits { config, ..Limits::none() })
+        Cell::new(Limits::none(config))
     };
 }
 
@@ -141,9 +165,9 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    /// No limit and no cancellation.
-    pub(crate) const fn none() -> Self {
-        Limits { heartbeats: u64::MAX, max_rec_depth: 0, config: Config::DEFAULT, cancel: CancelToken::never() }
+    /// No limit and no cancellation, under `config`.
+    pub(crate) const fn none(config: Config) -> Self {
+        Limits { heartbeats: u64::MAX, max_rec_depth: 0, config, cancel: CancelToken::never() }
     }
 
     /// Those of the declarations this thread declares now.

@@ -9,7 +9,7 @@ thread_local! {
 
 /// [`authorized`] with no verdict recorded before.
 pub(crate) fn verdict(t: &mut Terms, env: &Environment, context: &Context, n: Name) -> bool {
-    authorized(t, env, context, &mut FxHashMap::default(), n)
+    authorized(crate::limits::Rules::LEAN_4_37, t, env, context, &mut FxHashMap::default(), n)
 }
 
 mod tests {
@@ -83,13 +83,13 @@ mod tests {
         let mut input = init();
         let mut verdicts = FxHashMap::default();
         let land = input.env.name_map()["Nat.land"];
-        assert!(authorized(&mut input.t, &input.env, &Context::LIVE, &mut verdicts, land));
+        assert!(authorized(crate::limits::Rules::LEAN_4_37, &mut input.t, &input.env, &Context::LIVE, &mut verdicts, land));
         let mut recorded: Vec<String> =
             verdicts.iter().map(|(&n, &v)| { assert!(v); input.env.names()[n as usize].to_string() }).collect();
         recorded.sort();
         assert_eq!(recorded, ["Nat.add", "Nat.beq", "Nat.ble", "Nat.div", "Nat.land", "Nat.mod", "Nat.sub"]);
         verdicts.insert(land, false);
-        assert!(!authorized(&mut input.t, &input.env, &Context::LIVE, &mut verdicts, land));
+        assert!(!authorized(crate::limits::Rules::LEAN_4_37, &mut input.t, &input.env, &Context::LIVE, &mut verdicts, land));
     }
 
     /// `Nat.add x y := x` fails its schemas, and so does every operation whose schemas build on it or whose

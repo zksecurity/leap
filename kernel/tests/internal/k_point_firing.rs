@@ -51,6 +51,7 @@ fn apps(input: &mut Input, head: Expr, args: &[Expr]) -> Expr {
 
 #[test]
 fn point_k_firing_as_the_major_of_a_non_k_recursor() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let one = input.env.str_name(0, "KPointOne");
     let one_mk = input.env.str_name(one, "mk");
@@ -135,7 +136,7 @@ fn point_k_firing_as_the_major_of_a_non_k_recursor() {
     input.flush().unwrap();
 
     let mut checker = Checker::new(
-        crate::limits::Config::DEFAULT,
+        crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
         std::mem::take(&mut input.t),
         &input.env,
         &crate::synthetic::Context::LIVE,

@@ -1,6 +1,9 @@
 //! A constructor type that does not start with the block's parameter binders
 //! is rejected with Lean's parameter count error, as Lean's nested elimination
 //! consumes each constructor's parameters before it looks for nested occurrences.
+mod rules;
+
+use leap_kernel::limits::Rules;
 use leap_kernel::{
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature},
     parse::Input,
@@ -12,6 +15,7 @@ use std::num::NonZeroUsize;
 /// with one parameter: the constructor type starts with a `let`.
 #[test]
 fn let_before_a_parameter_binder_is_a_parameter_count_error() {
+    rules::configure(Rules::LEAN_4_37);
     let mut input = Input::new(NonZeroUsize::MIN);
     let zero = input.level(Univ::Zero);
     let one = input.level(Univ::Succ(zero));

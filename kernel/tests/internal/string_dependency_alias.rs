@@ -133,6 +133,7 @@ fn string_alias_input(erased_axiom: bool, extra_constructor_universe: bool) -> I
 
 #[test]
 fn typed_literal_over_the_regression_prefix_is_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for (erased_axiom, extra_constructor_universe) in [(false, false), (true, false), (false, true)] {
         let mut input = string_alias_input(erased_axiom, extra_constructor_universe);
         let unit_type = input.t.constant(input.env.name("U"), &[]);
@@ -151,6 +152,7 @@ fn typed_literal_over_the_regression_prefix_is_rejected() {
 
 #[test]
 fn literal_in_an_inductive_field_over_the_regression_prefix_is_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = string_alias_input(false, false);
     let one = input.t.succ(0);
     let type_ = input.t.node(Node::Sort(one));
@@ -193,6 +195,7 @@ fn fixture_prefix(source: &str) -> &str {
 
 #[test]
 fn ndjson_literal_over_a_noncanonical_package_is_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for threads in [1, 2, 4] {
         let error = Input::new(NonZeroUsize::new(threads).unwrap())
             .read(noncanonical_fixture().as_bytes(), None)
@@ -222,12 +225,14 @@ fn typed_literal(package: &str, text: &str) -> crate::check::Result<()> {
 
 #[test]
 fn typed_literal_over_the_noncanonical_fixture_is_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let error = typed_literal(fixture_prefix(noncanonical_fixture()), "").expect_err("noncanonical package");
     assert!(error.to_string().contains(CANONICAL), "{error}");
 }
 
 #[test]
 fn canonical_package_accepts_string_literals_on_both_paths() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for threads in [1, 2, 4] {
         Input::new(NonZeroUsize::new(threads).unwrap()).read(canonical_fixture().as_bytes(), None).unwrap();
     }
@@ -248,6 +253,7 @@ fn unsafe_char_of_nat_fixture() -> String {
 
 #[test]
 fn literal_over_an_unsafe_char_of_nat_is_rejected_on_both_paths() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let fixture = unsafe_char_of_nat_fixture();
     for threads in [1, 2, 4] {
         let error = Input::new(NonZeroUsize::new(threads).unwrap())
@@ -265,6 +271,7 @@ fn literal_over_an_unsafe_char_of_nat_is_rejected_on_both_paths() {
 
 #[test]
 fn rollback_restores_the_package_verdict() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let checkpoint = input.checkpoint().unwrap();
     input.read(canonical_fixture().as_bytes(), None).unwrap();

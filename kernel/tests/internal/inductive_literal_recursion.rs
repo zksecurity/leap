@@ -139,6 +139,7 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
 
 #[test]
 fn empty_string_expansion_cannot_hide_negative_recursion() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     // Expands to Char. With a negative Char constructor, diagonalization
     // through Char.rec would produce a closed inhabitant of Empty. The block
     // declares Char, so the literal's support is not yet declared.
@@ -148,6 +149,7 @@ fn empty_string_expansion_cannot_hide_negative_recursion() {
 
 #[test]
 fn unrelated_string_alias_rejects_a_constructor_field_literal() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     // The literal's support names include `List`, which this prefix lacks.
     let error = literal_block(false).unwrap_err();
     assert!(error.to_string().contains("unknown constant List"), "{error}");
@@ -155,6 +157,7 @@ fn unrelated_string_alias_rejects_a_constructor_field_literal() {
 
 #[test]
 fn ndjson_rejects_the_same_hidden_negative_block() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let error = input
         .read(

@@ -1108,13 +1108,12 @@ impl Minor {
     }
 }
 
-/// Process-wide kernel rules for this build's compile-time `LEAN_VERSION`.
-/// An unsupported version fails compilation here; when the kernel rules switch train adds per-version fields,
-/// each arm selects its version's rule set.
+/// Process-wide kernel rules for this build's compile-time `LEAN_VERSION`: stock Lean 4.36.0's or 4.37.0's.
+/// Any other version fails compilation here.
 pub const fn kernel_rules() -> leap_kernel::limits::Rules {
     match env!("LEAN_VERSION").as_bytes() {
-        [b'4', b'.', b'3', b'6', b'.', ..] => leap_kernel::limits::Rules {},
-        [b'4', b'.', b'3', b'7', b'.', ..] => leap_kernel::limits::Rules {},
+        b"4.36.0" => leap_kernel::limits::Rules::LEAN_4_36,
+        b"4.37.0" => leap_kernel::limits::Rules::LEAN_4_37,
         _ => panic!("unsupported LEAN_VERSION for kernel rules"),
     }
 }

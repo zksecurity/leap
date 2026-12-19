@@ -59,7 +59,7 @@ pub(super) fn freeze_within(mut input: Input, budget: usize) -> Result<Arc<Froze
     let known = context.known();
     let mut verdicts = input.pooled_verdicts(known);
     let operations = input.visible_operations();
-    crate::native::record(&mut input.t, &input.env, &context, &mut verdicts, &operations);
+    crate::native::record(crate::limits::Limits::declaring().config.rules, &mut input.t, &input.env, &context, &mut verdicts, &operations);
     let Some(storage) = input.t.scope.seal_shared() else { return Err((held(), input)) };
     let Some(levels) = input.t.u.levels.seal_shared() else { return Err((held(), input)) };
     let Some(level_map) = input.t.u.map.frozen_map() else { return Err((held(), input)) };

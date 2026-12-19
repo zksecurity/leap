@@ -1,6 +1,9 @@
 //! A projection out of a single-constructor inductive with an index has no
 //! projection table in the specification, which installs one only at
 //! single-constructor members without indices, so the kernel rejects it.
+mod rules;
+
+use leap_kernel::limits::Rules;
 use leap_kernel::{
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::Hints,
@@ -11,6 +14,7 @@ use std::num::NonZeroUsize;
 
 #[test]
 fn projection_out_of_an_indexed_family_is_rejected() {
+    rules::configure(Rules::LEAN_4_37);
     let mut input = Input::new(NonZeroUsize::MIN);
     let zero = input.level(Univ::Zero);
     let one = input.level(Univ::Succ(zero));

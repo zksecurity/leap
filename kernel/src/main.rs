@@ -16,6 +16,10 @@ fn main() {
         eprintln!("usage: leap-kernel");
         std::process::exit(failure);
     }
+    if let Err(error) = limits::configure(limits::Rules::LEAN_4_37) {
+        eprintln!("{error}");
+        std::process::exit(failure);
+    }
     let threads = match std::env::var("KERNEL_THREADS") {
         Ok(v) => v.parse::<std::num::NonZeroUsize>().unwrap_or_else(|_| {
             eprintln!("KERNEL_THREADS must be a positive integer");

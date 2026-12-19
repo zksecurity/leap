@@ -64,6 +64,7 @@ mod tests {
 
     #[test]
     fn canonical_prelude_declarations_are_accepted_by_every_reader() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         for threads in [1, 2] {
             let mut checked = input(threads);
             checked.read(prelude().as_bytes(), None).unwrap();
@@ -75,6 +76,7 @@ mod tests {
 
     #[test]
     fn canonical_typed_nat_is_accepted_and_supports_numerals() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let mut input = input(1);
         let block = nat_block(&mut input, false);
         input.declare(Declaration::Inductive(block)).unwrap();
@@ -95,6 +97,7 @@ mod tests {
 
     #[test]
     fn reserved_axioms_of_the_wrong_kind_are_rejected_on_every_path() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         rejected_by_both_readers(nat_axiom(), "reserved declaration kind mismatch: Nat");
         rejected_by_both_readers(
             crate::fixtures::text!("verification/counterexamples/axiom-false"),
@@ -114,6 +117,7 @@ mod tests {
 
     #[test]
     fn unsafe_reserved_declarations_are_rejected_on_every_path() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         let unsafe_axiom = nat_axiom().replace(r#""isUnsafe":false"#, r#""isUnsafe":true"#);
         rejected_by_both_readers(&unsafe_axiom, "reserved declaration is not safe: Nat");
         rejected_by_both_readers(unsafe_nat(), "reserved declaration is not safe: Nat");
@@ -157,6 +161,7 @@ mod tests {
 
     #[test]
     fn typed_nonblock_paths_reject_reserved_block_names() {
+        crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
         #[derive(Clone, Copy, Debug)]
         enum NonBlock {
             Axiom(bool),

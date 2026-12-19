@@ -1942,13 +1942,14 @@ impl<'a> Engine<'a> {
     /// and with binary Nat operations never computing natively, within `heartbeats` and nesting depth `depth`: the
     /// engine that checks the schemas authorizing native arithmetic (`native`).
     pub(crate) fn without_native(
+        rules: crate::limits::Rules,
         t: Terms,
         env: &'a Environment,
         context: &'a crate::synthetic::Context,
         heartbeats: u64,
         depth: u32,
     ) -> Self {
-        let mut en = Self::new(crate::limits::Config::DEFAULT, t, None, env, context, Store::default(), Vec::new(), false, false);
+        let mut en = Self::new(crate::limits::Config::fixed_nat(rules), t, None, env, context, Store::default(), Vec::new(), false, false);
         en.native = Native::Off;
         en.budget = crate::limits::Budget::fixed(heartbeats);
         en.depth_limit = depth;

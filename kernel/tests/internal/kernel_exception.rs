@@ -67,16 +67,19 @@ fn type0(input: &mut Input) -> Expr {
 /// still expects List (ListN 0), exactly the ListN diagnostic from Lean.
 #[test]
 fn listn_nested_application_exports_full_function_type_and_local_context() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     listn_nested_error(false, false);
 }
 
 #[test]
 fn listn_parameterized_nested_error_retains_original_field_binder() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     listn_nested_error(true, false);
 }
 
 #[test]
 fn listn_nested_error_retains_existing_constructor_field_origin() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     listn_nested_error(true, true);
     listn_nested_error(false, true);
 }
@@ -245,6 +248,7 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
 
 #[test]
 fn worker_readback_handles_survive_parser_suffix_collisions_and_rollback() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::new(2).unwrap());
     let ty = type0(&mut input);
     let a = input.env.name("A");
@@ -299,6 +303,7 @@ fn worker_readback_handles_survive_parser_suffix_collisions_and_rollback() {
 
 #[test]
 fn bound_context_and_whole_function_type_are_exported_without_rendering() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let a = input.env.name("A");
@@ -339,6 +344,7 @@ fn bound_context_and_whole_function_type_are_exported_without_rendering() {
 
 #[test]
 fn declaration_and_expression_failures_keep_their_lean_payloads() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for case in 0..7 {
         let mut input = Input::new(NonZeroUsize::MIN);
         let ty = type0(&mut input);
@@ -446,6 +452,7 @@ fn declaration_and_expression_failures_keep_their_lean_payloads() {
 
 #[test]
 fn names_and_exit_classes_are_structured_without_changing_cli_text() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let missing = input.env.name("missing");
     let error = input.env.get(missing).unwrap_err();
@@ -476,6 +483,7 @@ fn names_and_exit_classes_are_structured_without_changing_cli_text() {
 
 #[test]
 fn ndjson_exports_the_same_structured_expression_failures() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let source = br#"{"meta":{"format":{"version":"3.1.0"}}}
 {"in":1,"str":{"pre":0,"str":"Bad"}}
 {"ie":0,"sort":0}
@@ -497,6 +505,7 @@ fn ndjson_exports_the_same_structured_expression_failures() {
 
 #[test]
 fn mismatch_identifies_the_failing_application_prefix() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let a = input.env.name("A");
@@ -533,6 +542,7 @@ fn mismatch_identifies_the_failing_application_prefix() {
 
 #[test]
 fn pi_body_failure_retains_its_source_binder() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let a = input.env.name("A");
@@ -563,6 +573,7 @@ fn assert_other(error: Error, expected: &str) {
 
 #[test]
 fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_paths() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let expected = "arg #1 of 'Aeneas.Data.ListN.Test.E3.V' contains a non valid occurrence of the datatypes being declared";
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
@@ -600,6 +611,7 @@ fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_path
 
 #[test]
 fn negative_occurrence_numbers_parameters_in_the_constructor_telescope() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let former = input.t.node(Node::Pi(ty, ty));
@@ -620,6 +632,7 @@ fn negative_occurrence_numbers_parameters_in_the_constructor_telescope() {
 
 #[test]
 fn constructor_universe_and_return_type_errors_use_leans_names() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let name = input.env.name("TooLarge");
@@ -642,6 +655,7 @@ fn constructor_universe_and_return_type_errors_use_leans_names() {
 
 #[test]
 fn declaration_validation_other_payloads_have_leans_exact_text() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let u = input.env.name("u");
     let level = input.t.level(crate::term::Univ::Param(u));
@@ -695,6 +709,7 @@ fn declaration_validation_other_payloads_have_leans_exact_text() {
 /// A partial definition must not use an unsafe declaration, also as the structure a projection is of.
 #[test]
 fn partial_definitions_reject_projections_of_unsafe_structures() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let prop = input.t.node(Node::Sort(0));
@@ -715,6 +730,7 @@ fn partial_definitions_reject_projections_of_unsafe_structures() {
 
 #[test]
 fn safe_declarations_reject_undefined_universes_at_declare() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let u = input.env.name("u");
     let level = input.t.level(crate::term::Univ::Param(u));

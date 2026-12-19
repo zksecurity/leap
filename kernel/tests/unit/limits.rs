@@ -1,7 +1,7 @@
 impl Limits {
     /// None left, for tests of a check that reaches its limit.
     pub(crate) const fn spent() -> Self {
-        Limits { heartbeats: 0, ..Limits::none() }
+        Limits { heartbeats: 0, ..Limits::none(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37)) }
     }
 }
 
@@ -54,7 +54,7 @@ mod tests {
         assert!(budget.beat().is_err());
         let ignored = budget.finish(Ok(()));
         assert!(matches!(ignored.unwrap_err().exception(), KernelException::DeterministicTimeout));
-        let mut budget = Budget::from(Limits::none());
+        let mut budget = Budget::from(Limits::none(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37)));
         let r = budget.beat();
         assert!(budget.finish(r).is_ok());
     }
@@ -119,8 +119,8 @@ mod tests {
 #[test]
 fn configure_is_idempotent_and_preserved_across_threads_and_with_limits() {
     static FLAG: AtomicBool = AtomicBool::new(false);
-    configure(Rules {}).unwrap();
-    configure(Rules {}).unwrap();
+    configure(Rules::LEAN_4_37).unwrap();
+    configure(Rules::LEAN_4_37).unwrap();
     let main_cfg = Limits::declaring().config;
     std::thread::spawn(move || {
         let thread_cfg = Limits::declaring().config;
@@ -132,6 +132,31 @@ fn configure_is_idempotent_and_preserved_across_threads_and_with_limits() {
             assert!(scoped.rules == main_cfg.rules);
         });
     }).join().unwrap();
+}
+
+#[test]
+fn configure_with_different_rules_is_an_error() {
+    configure(Rules::LEAN_4_37).unwrap();
+    assert!(configure(Rules::LEAN_4_36).is_err());
+    assert!(Limits::declaring().config.rules == Rules::LEAN_4_37);
+}
+
+#[test]
+fn unconfigured_first_limits_access_aborts() {
+    const CHILD: &str = "LEAP_KERNEL_UNCONFIGURED_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let _ = Limits::declaring();
+        unreachable!("an unconfigured limits access returned");
+    }
+    let name = std::thread::current().name().unwrap().to_owned();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let report = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(!output.status.success(), "{report}");
+    assert!(report.contains("kernel rules are not configured"), "{report}");
 }
 
 #[test]

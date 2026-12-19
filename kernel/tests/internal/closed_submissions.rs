@@ -99,6 +99,7 @@ fn later_former_block(input: &mut Input, open: bool) -> (InductiveBlock, Expr) {
 
 #[test]
 fn constructor_mentioning_a_former_parameter_local_is_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let (block, ctor) = parameter_field_block(&mut input, true);
     let result = input.declare(Declaration::Inductive(block));
@@ -108,6 +109,7 @@ fn constructor_mentioning_a_former_parameter_local_is_rejected() {
 
 #[test]
 fn later_former_mentioning_an_earlier_former_local_is_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let (block, b_ty) = later_former_block(&mut input, true);
     let result = input.declare(Declaration::Inductive(block));
@@ -117,6 +119,7 @@ fn later_former_mentioning_an_earlier_former_local_is_rejected() {
 
 #[test]
 fn canonical_blocks_are_accepted() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     for block in [parameter_field_block, later_former_block] {
         let mut input = Input::new(NonZeroUsize::MIN);
         let (block, _) = block(&mut input, false);
@@ -130,6 +133,7 @@ fn canonical_blocks_are_accepted() {
 
 #[test]
 fn inductive_former_with_a_free_local_is_rejected() {
+    crate::limits::configure(crate::limits::Rules::LEAN_4_37).unwrap();
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let free = input.t.node(Node::Free(0));

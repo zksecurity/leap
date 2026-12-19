@@ -1,3 +1,6 @@
+mod rules;
+
+use leap_kernel::limits::Rules;
 use leap_kernel::{
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::Hints,
@@ -86,6 +89,7 @@ fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<(),
 /// the recursor stays stuck. Stock Lean expands it and accepts the definition.
 #[test]
 fn recursor_at_a_variable_major_needs_a_never_zero_instance() {
+    rules::configure(Rules::LEAN_4_37);
     let error = recursor_at_variable(|_, parameter, _| parameter).unwrap_err();
     assert!(
         matches!(error.exception(), leap_kernel::error::KernelException::DeclTypeMismatch { .. }),
@@ -96,11 +100,13 @@ fn recursor_at_a_variable_major_needs_a_never_zero_instance() {
 /// `Poly.{1}` is data, so its variable is η-expanded and the recursor reduces.
 #[test]
 fn recursor_at_a_variable_major_of_a_data_instance_reduces() {
+    rules::configure(Rules::LEAN_4_37);
     recursor_at_variable(|_, _, one| one).unwrap();
 }
 
 /// `Poly.{u+1}` is data at every instance, so its variable is η-expanded and the recursor reduces.
 #[test]
 fn recursor_at_a_variable_major_of_a_successor_instance_reduces() {
+    rules::configure(Rules::LEAN_4_37);
     recursor_at_variable(|input, parameter, _| input.level(Univ::Succ(parameter))).unwrap();
 }

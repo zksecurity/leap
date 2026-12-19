@@ -1,4 +1,7 @@
 //! Proper-prefix fixtures for nested inductive groups, submitted through the declaration API.
+mod rules;
+
+use leap_kernel::limits::Rules;
 use leap_kernel::{
     declaration::{Constructor, Declaration, Inductive, InductiveBlock, Safety, Signature},
     env::{Hints, Kind},
@@ -187,6 +190,7 @@ const PREFIX: &str = "applies a mutual member to its own parameter prefix";
 
 #[test]
 fn r1_applied_prefix() {
+    rules::configure(Rules::LEAN_4_37);
     let mut w = World::new();
     w.r1_container();
     w.rejects_block(r1_key(), PREFIX);
@@ -194,6 +198,7 @@ fn r1_applied_prefix() {
 
 #[test]
 fn r2_empty_prefix() {
+    rules::configure(Rules::LEAN_4_37);
     let mut w = World::new();
     w.ind(
         "C",
@@ -212,6 +217,7 @@ fn r2_empty_prefix() {
 
 #[test]
 fn r3_phantom_container() {
+    rules::configure(Rules::LEAN_4_37);
     let mut w = World::new();
     w.r1_container();
     w.ind("P", &[("X", TYPE)], TYPE, &[]).unwrap();
@@ -220,6 +226,7 @@ fn r3_phantom_container() {
 
 #[test]
 fn r4_ill_typed_self_application_in_container() {
+    rules::configure(Rules::LEAN_4_37);
     let mut w = World::new();
     let error = w
         .ind(
@@ -234,6 +241,7 @@ fn r4_ill_typed_self_application_in_container() {
 
 #[test]
 fn r5_unsaturated_recursive_occurrence_in_container() {
+    rules::configure(Rules::LEAN_4_37);
     let mut w = World::new();
     let error = w
         .ind(
@@ -251,6 +259,7 @@ fn r5_unsaturated_recursive_occurrence_in_container() {
 
 #[test]
 fn r6_prefix_under_false_premise() {
+    rules::configure(Rules::LEAN_4_37);
     let mut w = World::new();
     w.r1_container();
     w.ind("False0", &[], PROP, &[c("False0")]).unwrap();
@@ -259,6 +268,7 @@ fn r6_prefix_under_false_premise() {
 
 #[test]
 fn s0_container_erasing_a_nested_occurrence() {
+    rules::configure(Rules::LEAN_4_37);
     let mut w = World::new();
     w.ind("True0", &[], PROP, &[]).unwrap();
     w.def("Skip", arrow(PROP, PROP), lam("p", PROP, c("True0")));

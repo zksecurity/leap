@@ -406,7 +406,7 @@ mod tests {
         i.commit_checkpoint(&block).unwrap();
         let query = i.checkpoint().unwrap();
         let mut checker = crate::check::Checker::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
             std::mem::take(&mut i.t), &i.env, &crate::synthetic::Context::LIVE, Store::default(), vec![],
         );
         checker.infer(nt, true).unwrap();

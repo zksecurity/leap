@@ -290,10 +290,10 @@ mod tests {
         let prop = input.t.node(Node::Sort(0));
         let mut decl = input.env.get(input.env.name_map()["propext"]).unwrap().clone();
         let base = input.t.checkpoint();
-        validate_signature(&mut input.t, &input.env, &context, &decl).unwrap();
+        validate_signature(crate::limits::Rules::LEAN_4_37, &mut input.t, &input.env, &context, &decl).unwrap();
         assert_eq!(input.t.checkpoint(), base);
         decl.ty = prop;
-        let err = validate_signature(&mut input.t, &input.env, &context, &decl).unwrap_err();
+        let err = validate_signature(crate::limits::Rules::LEAN_4_37, &mut input.t, &input.env, &context, &decl).unwrap_err();
         assert!(err.to_string().contains("reserved declaration signature mismatch: propext"), "{err}");
         assert_eq!(input.t.checkpoint(), base);
     }
@@ -450,7 +450,7 @@ mod tests {
         assert_eq!(store.recorded_verdicts().get(&add), Some(&true));
         // An engine.
         let env = Environment::new();
-        let engine = crate::nbe::Engine::new(crate::limits::Config::DEFAULT, Terms::new(), None, &env, &with_string, recorded(&without_string), vec![], false, false);
+        let engine = crate::nbe::Engine::new(crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37), Terms::new(), None, &env, &with_string, recorded(&without_string), vec![], false, false);
         let (_, store) = engine.into_parts();
         assert!(store.recorded_verdicts().is_empty());
         // The pooled stores and the base.
@@ -1410,7 +1410,7 @@ mod tests {
         let frozen = fork.frozen();
         let store = input.stores.pop().unwrap();
         let mut worker = crate::nbe::Engine::new(
-            crate::limits::Config::DEFAULT,
+            crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
             fork, Some(&frozen),
             &input.env, &crate::synthetic::Context::LIVE, store, vec![], false, false,
         );
@@ -2177,7 +2177,7 @@ mod tests {
             }
             assert_eq!(input.whnf_under(vec![], prop, 0).unwrap(), prop);
             let mut checker = crate::check::Checker::new(
-                crate::limits::Config::DEFAULT,
+                crate::limits::Config::fixed_nat(crate::limits::Rules::LEAN_4_37),
                 std::mem::take(&mut input.t), &input.env, &crate::synthetic::Context::LIVE, Store::default(), vec![],
             );
             let error = checker.defeq(literal, expansion).unwrap_err();
