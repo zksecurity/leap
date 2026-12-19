@@ -12092,28 +12092,52 @@ fn extension_decl<C: Core>(rt: &mut Rt<H<C>>, mode: Ref<'_>, decl: Ref<'_>) -> R
     Ok(Some((n, mode.scalar_field::<u8>(0, 0) != 0)))
 }
 
-/// Select the producers in the queried environment, before joining any
-/// of them. A frozen realization can be computing a result they need.
-fn extension_producers<C: Core>(
-    rt: &Rt<H<C>>, env: Env<'_>, selected: Option<(Name, bool)>,
-) -> Vec<crate::env::proof::ProofValue> {
+/// A synchronous read joins every branch in the queried environment.
+/// A frozen realization can be computing a result an invisible proof needs.
+fn extension_producers<C: Core>(rt: &Rt<H<C>>, env: Env<'_>) -> Vec<crate::env::proof::ProofValue> {
     let m = &rt.host.elab_ref().m;
-    let pending = &m.env().proof_branches;
-    let mut proofs = Vec::new();
-    for owner in pending.names() {
-        if hidden_binding(rt, env, owner) { continue; }
-        if let Some((n, async_env)) = selected {
-            if n == owner {
-                if !async_env { continue; }
-            } else if pending.owner_name(m.env(), m.st_ref(), n) != Some(owner) || m.find(n).is_none() {
-                continue;
-            }
+    let index = m.env();
+    index.proof_branches.names().filter(|&owner| !hidden_binding(rt, env, owner) && !m.is_hidden(owner))
+        .filter_map(|owner| index.index_of(owner).and_then(|i| index.proof_at(i)).cloned()).collect()
+}
+
+/// getStateUnsafe first looks on the current branch, then in nested
+/// async declarations, and finally in allRealizations. A declaration
+/// read selects at most one proof, including for a realized name
+/// outside the prefix of the theorem that realized it.
+fn extension_producer<C: Core>(
+    rt: &Rt<H<C>>, env: Env<'_>, (n, async_env): (Name, bool),
+) -> R<Option<(Name, crate::env::proof::ProofValue)>> {
+    let m = &rt.host.elab_ref().m;
+    let index = m.env();
+    let pending = &index.proof_branches;
+    let visible = |owner| !hidden_binding(rt, env, owner) && !m.is_hidden(owner);
+    let owner = if index.index_of(n).is_some() {
+        if !async_env || !visible(n) || !pending.names().any(|p| p == n) { return Ok(None); }
+        n
+    } else if let Some(owner) = pending.owner_name(index, m.st_ref(), n)
+        && visible(owner) && m.find(n).is_some()
+    {
+        owner
+    } else {
+        if m.contains_kernel(n) || !pending.may_realize(m.st_ref().names.lean_hash(n)) {
+            return Ok(None);
         }
-        if let Some(proof) = m.env().index_of(owner).and_then(|i| m.env().proof_at(i)) {
-            proofs.push(proof.clone());
-        }
-    }
-    proofs
+        let Some((owner, _)) = pending.realization(index, m.st_ref(), n, visible).map_err(Trap)? else {
+            return Ok(None);
+        };
+        owner
+    };
+    Ok(index.index_of(owner).and_then(|i| index.proof_at(i)).map(|proof| (owner, proof.clone())))
+}
+
+fn extension_inputs<C: Core>(
+    rt: &Rt<H<C>>, env: Env<'_>, selected: Option<(Name, bool)>,
+) -> R<Vec<crate::env::proof::ProofValue>> {
+    Ok(match selected {
+        Some(decl) => extension_producer(rt, env, decl)?.into_iter().map(|(_, proof)| proof).collect(),
+        None => extension_producers(rt, env),
+    })
 }
 
 /// The native log includes the helpers of completed proofs so that
@@ -12146,9 +12170,14 @@ fn declaration_state<C: Core>(
         Some((owner, index.index_of(owner)?))
     });
     let visible = |n: Name| {
-        if let Some(owner) = e.proof_branches.owner(n)
-            && !e.branch_realized.contains(&n)
-        {
+        // realizeConst merges constants into the caller's async map and
+        // replays the checked kernel. Its declaration extensions still
+        // belong to the realization, even after the caller adopts it.
+        if (e.realized_consts.contains(&n) || e.async_realized.contains(&n)) && e.realizing.is_empty() {
+            return selected.is_some_and(|(key, _)| key == n ||
+                e.realized_by.get(&key).is_some_and(|r| r.consts.contains(&n)));
+        }
+        if let Some(owner) = e.proof_branches.owner(n) {
             return branch.is_some_and(|(b, _)| b == owner);
         }
         !hidden_binding(rt, env, n) && branch.is_none_or(|(_, fork)| index.index_of(n).is_none_or(|i| i < fork))
@@ -12197,7 +12226,8 @@ fn proof_extension_state<C: Core>(
     let e = rt.host.elab_ref();
     let pending = !local && !e.m.env().proof_branches.is_empty();
     let project = !checked && !ext.field(2).is_scalar() &&
-        (!e.proof_branches.owners.is_empty() || !mode.is_scalar() && !e.proof_branches.members.is_empty());
+        (!e.proof_branches.owners.is_empty() || !e.realized_consts.is_empty() || !e.async_realized.is_empty()
+            || !mode.is_scalar() && !e.proof_branches.members.is_empty());
     let named = !mode.is_scalar() && !ext.field(2).is_scalar()
         && (!e.branch_realized.is_empty() || !e.realized_consts.is_empty()
             || !e.proof_branches.writes.is_empty() || pending);
@@ -12211,7 +12241,7 @@ fn proof_extension_state<C: Core>(
         return Ok(None);
     };
     let (proofs, mut state) = realize::with_environment(rt, env, |rt| {
-        let proofs = if pending { extension_producers(rt, env, selected) } else { Vec::new() };
+        let proofs = if pending { extension_inputs(rt, env, selected)? } else { Vec::new() };
         let state = if project { declaration_state(rt, env, ext, &descriptor, &name, selected)? } else { None };
         Ok((proofs, state))
     })?;

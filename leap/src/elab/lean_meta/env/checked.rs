@@ -693,7 +693,7 @@ pub(super) fn carry<C: Core>(
     let after = if !IN_PROOF_WORKER.get() && !change.actions.is_empty()
         && !rt.host.elab_ref().m.env().proof_branches.is_empty()
     {
-        extension_producers(rt, env, None).pop()
+        extension_producers(rt, env).pop()
     } else { None };
     let value = realize::version_state(rt, checked, i).unwrap_or_else(|| change.before.clone());
     if rt.host.exts.sync.branch.is_some() || after.is_some() {
@@ -755,7 +755,7 @@ pub(super) fn pending<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>) ->
         let saved = rt.host.exts.sync_versions.saved.get(&v).cloned();
         let proofs = match &saved {
             Some(s) => s.proofs.clone(),
-            None => extension_producers(rt, env, None),
+            None => extension_producers(rt, env),
         };
         if proofs.is_empty() { return Ok(None); }
         let mut prior = Vec::new();
@@ -825,22 +825,9 @@ pub(super) fn declaration<C: Core>(
     }).filter(|&owner| !hidden_binding(rt, env, owner));
     let writes = if let Some(writes) = owner.and_then(|owner| branches.writes.get(&owner)) {
         Some(writes.clone())
-    } else if !pending.is_empty() {
-        let mut producers = extension_producers(rt, env, Some(selected));
-        if producers.is_empty() && m.env().index_of(n).is_none() && m.find(n).is_none()
-            && let Some((parent, _)) = pending.realization(m.env(), m.st_ref(), n, |owner| !hidden_binding(rt, env, owner)).map_err(Trap)?
-            && let Some(proof) = m.env().index_of(parent).and_then(|j| m.env().proof_at(j))
-        {
-            owner = Some(parent);
-            producers.push(proof.clone());
-        }
-        let mut writes = None;
-        for proof in producers {
-            if let Some(updates) = proof.updates().map_err(Trap)? {
-                writes = updates.branch.clone();
-            }
-        }
-        writes
+    } else if !pending.is_empty() && let Some((parent, proof)) = extension_producer(rt, env, selected)? {
+        owner = Some(parent);
+        proof.updates().map_err(Trap)?.and_then(|updates| updates.branch.clone())
     } else { None };
     let packet = writes.as_ref().and_then(|w| w.0.iter().find(|p| p.index == i));
     let before = if let Some(branch) = owner.and_then(|owner| branches.members.get(&owner)) {

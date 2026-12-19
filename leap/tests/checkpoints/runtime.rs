@@ -3160,3 +3160,48 @@ end ShowGoal
     let project = check_project(&[("Aeneas", &source)]);
     check_pool_output(&project, "Aeneas");
 }
+
+/// A second proof reads a realized induction rule through the declaration
+/// extension both before and after the rule enters its own async map.
+#[test]
+fn proof_pool_reads_realized_declaration_entries() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Tactic.Induction\npublic meta import Lean.Meta.Tactic.FunIndInfo");
+    source.push_str(r#"
+open Lean Meta
+def descend : Nat → Nat
+  | 0 => 0
+  | .succ n => descend n
+
+meta def checkRule (direct : Bool) : MetaM Unit := do
+  let e ← getEnv
+  let n := getFunInductName ``descend true
+  guard (e.containsOnBranch n == direct)
+  guard ((funIndInfoExt.find? e n (asyncMode := .local)).isNone)
+  for mode in [EnvExtension.AsyncMode.async .mainEnv, .async .asyncEnv, .sync] do
+    unless (funIndInfoExt.find? e n (asyncMode := mode)).isSome do
+      throwError "missing declaration metadata for {n}"
+
+private theorem inductionA (n : Nat) : descend n = 0 := by
+  fun_induction descend n <;> simp_all
+private theorem inductionB (n : Nat) : descend n = 0 := by
+  run_tac checkRule false
+  fun_induction descend n <;> simp_all
+
+run_meta checkRule false
+private theorem inductionC (n : Nat) : descend n = 0 := by
+  run_tac do
+    checkRule false
+    let some _ ← getFunInduct? true false ``descend | failure
+    checkRule true
+  fun_induction descend n <;> simp_all
+run_meta do
+  let some _ ← getFunInduct? true false ``descend | failure
+  checkRule true
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+    let inline = project.0.join("inline");
+    let stderr = run_build(&project, &inline, "CompPoly", &[("LEAP_PROFILE_BUILD", "1".into())]);
+    assert_eq!(statuses(&inline, &stderr), ["CompPoly"], "{stderr}");
+    assert_eq!(artifacts(&inline), artifacts(&project.0.join("out")));
+}

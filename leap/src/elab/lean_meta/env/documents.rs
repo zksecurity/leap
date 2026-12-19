@@ -187,7 +187,7 @@ pub(super) fn proof_doc_state<C: Core>(
     let entries = realize::with_environment(rt, env, |rt| {
         let e = rt.host.elab_ref();
         let mut docs = Vec::new();
-        for proof in extension_producers(rt, env, selected) {
+        for proof in extension_inputs(rt, env, selected)? {
             if let Some(d) = proof.documentation().map_err(Trap)? { docs.push(d.clone()); }
         }
         let branch = selected.and_then(|(n, _)| e.proof_branches.owner(n));
