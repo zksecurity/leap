@@ -1234,13 +1234,15 @@ fn find_spec_cache_lookup<C: Core>(
     let key_typed: Ref<'_, lean::Expr> = key_ref.downcast().map_err(Trap)?;
     let ext = cached_ext(rt, |e| &mut e.spec_cache_ext, SPEC_CACHE_EXT)?;
     let ext_base = ext.field(0);
-    let ext_i = ext_idx(ext_base);
-    let v = exts_version(checked_env.exts())?;
-    let has_local = v != 0
-        || rt.host.exts.carried.contains(&ext_i)
-        || rt.host.exts.base.contains_key(&ext_i);
-    if has_local {
-        let s = env_state(rt, ext_base, v, checked_env)?;
+    // Specialize.specCacheExt is synchronous. A preceding compiler
+    // task publishes its specializations on the checked path only.
+    let v = checked_exts_version(rt, env_ref)?;
+    let pending = checked::pending(rt, checked_env, ext_base)?;
+    if pending.is_some() || may_have_local_ext_state(rt, ext_base, v)? {
+        let s = match pending {
+            Some(s) => s,
+            None => env_state(rt, ext_base, v, checked_env)?,
+        };
         let mut local_matches: smallvec::SmallVec<[(State, State); 4]> = smallvec::SmallVec::new();
         let mut list = s.ref_handle().field(1).field(0);
         while !list.is_scalar() {

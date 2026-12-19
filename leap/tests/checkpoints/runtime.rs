@@ -1446,6 +1446,37 @@ run_meta do
     check_pool_output(&project, module);
 }
 
+/// Specializations are shared through the checked compiler state even
+/// when neither the caller nor a later proof has a local cache entry.
+#[test]
+fn proof_pool_specializations_follow_the_checked_environment() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Compiler.LCNF.Specialize");
+    source.push_str(r#"
+open Lean Compiler.LCNF.Specialize
+run_meta do
+  let branch ← (← getEnv).promiseChecked
+  setEnv branch.asyncEnv
+  cacheSpec (mkConst `myKey) `mySpec
+  branch.commitChecked (← getEnv)
+  setEnv branch.mainEnv
+run_meta do
+  unless (← findSpecCache? (mkConst `myKey)) == some `mySpec do
+    throwError "missing checked specialization"
+theorem writeSpec : True := by
+  run_tac cacheSpec (mkConst `proofKey) `proofSpec
+  trivial
+theorem readSpec : True := by
+  run_tac do
+    unless (← findSpecCache? (mkConst `myKey)) == some `mySpec do
+      throwError "proof lost a compiler specialization"
+    unless (← findSpecCache? (mkConst `proofKey)) == some `proofSpec do
+      throwError "proof lost a sibling specialization"
+  trivial
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
 /// `Nat.shiftLeft` with base `0` and `Nat.pow` with base `0`/`1` or exponent `0` take fast paths
 /// without overflowing `usize` on huge `BigInt` shift/exponent operands.
 #[test]
