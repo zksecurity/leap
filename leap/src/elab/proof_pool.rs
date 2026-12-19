@@ -170,7 +170,6 @@ struct PendingProof {
     decl_name: Name,
     body: crate::env::proof::ProofValue,
     reference: Syntax,
-    private_proof: bool,
     check_limit: crate::kernel::worker::CheckLimit,
     record_revision: usize,
     record_position: usize,
@@ -717,7 +716,6 @@ pub(super) fn try_dispatch_eligible_body(
     }
     let mut session = e.proof_pool.take().expect("active proof pool");
 
-    let private_proof = exported == Exported::Absent;
     let group = PreDefGroup {
         members: vec![(decl_name, inputs.modifiers.attrs.clone())],
         ..Default::default()
@@ -748,7 +746,6 @@ pub(super) fn try_dispatch_eligible_body(
         decl_name,
         body: value,
         reference: commit.decl_id.clone(),
-        private_proof,
         check_limit,
         cmd_id,
         record_revision,
@@ -1112,12 +1109,13 @@ fn run_pool_job(
                 lint_references.push((crate::kernel::worker::wire_name(&e.m.st.names, n), span.unwrap_or(fallback)));
             }
         }
-        let aux_decls: Vec<BranchAuxDecl> = e.aux_decls[header_len..].iter().map(|a| {
+        let aux_decls: Vec<_> = (header_len..e.aux_decls.len()).map(|i| {
+            let aux = &e.aux_decls[i];
+            let name = aux.name;
+            let export = e.proof_aux_export(decl_name, exported, name, aux.exported);
             BranchAuxDecl::capture(
-                a,
-                &e.m.st,
-                e.branch_decls.contains(&a.name),
-                e.branch_realized.contains(&a.name),
+                &e.aux_decls[i], &e.m.st, export,
+                e.branch_decls.contains(&name), e.branch_realized.contains(&name),
             )
         }).collect();
         let (rendered_errors, proof_log) = e.command_log_for_linter();
@@ -1145,7 +1143,7 @@ fn run_pool_job(
         };
         let publish = match aux_before {
             Ok(before) => publish_checked_branch(writer, &mut e.m.st, &e.m.env, &proof, check_limit,
-                &realized, &realized_exports, &e.aux_decls[header_len..], &aux_decls, exported, before,
+                &realized, &realized_exports, &e.aux_decls[header_len..], &aux_decls, before,
                 realization_effects.as_ref().map_or(&[], |fx| fx.records_bytes.as_slice()),
                 crate::env::proof::ProofExtensions {
                     docs: e.proof_docs.get(docs_before).cloned(), equations: equations.clone(), updates,
@@ -1676,11 +1674,6 @@ fn commit_one_proof(
                 let ty = crate::env::strip_unexported_mdata(&mut e.m.st, aux.ty);
                 let value = crate::env::strip_unexported_mdata(&mut e.m.st, aux.value);
                 let kind = aux.const_kind(value);
-                let export = if pending.private_proof && in_branch_decls && !in_branch_realized {
-                    Exported::Absent
-                } else {
-                    aux.exported
-                };
                 let c = Const {
                     name: aux.name,
                     lparams: aux.lparams,
@@ -1690,7 +1683,7 @@ fn commit_one_proof(
                 };
                 let staged = StagedConst {
                     c,
-                    export,
+                    export: aux.exported,
                     limit: aux.check_limit.unwrap_or(default_limit),
                     replacement: aux.kernel_replacement,
                     in_branch_decls,
@@ -1913,7 +1906,7 @@ fn commit_one_proof(
 fn publish_checked_branch(
     writer: crate::env::proof::ProofPublisher, st: &mut Store, env: &crate::env::Env, proof: &Const,
     limit: CheckLimit, realized: &[Const], exports: &FxHashMap<Name, Exported>,
-    aux: &[super::decl::AuxDecl], flags: &[BranchAuxDecl], exported: Exported, before: usize, records: &[u8],
+    aux: &[super::decl::AuxDecl], flags: &[BranchAuxDecl], before: usize, records: &[u8],
     extensions: crate::env::proof::ProofExtensions,
 ) -> Result<(), String> {
     use crate::env::proof::Child;
@@ -1928,10 +1921,7 @@ fn publish_checked_branch(
     let helper = |i: usize| {
         let d = &aux[i];
         let f = &flags[i];
-        let export = if exported == Exported::Absent && f.in_branch_decls && !f.in_branch_realized {
-            Exported::Absent
-        } else { d.exported };
-        Child { constant: &helpers[i], export, limit: d.check_limit.unwrap_or(limit),
+        Child { constant: &helpers[i], export: f.exported, limit: d.check_limit.unwrap_or(limit),
             replacement: d.kernel_replacement.as_deref(), realized: f.in_branch_realized }
     };
     let mut by_name = FxHashMap::default();

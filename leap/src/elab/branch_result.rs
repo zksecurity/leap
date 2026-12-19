@@ -1113,7 +1113,7 @@ impl BranchTransientHeader {
         let (constants, overlay_flags): (Vec<_>, Vec<_>) = m.aux.entries()
             .map(|(c, export, check)| (c.clone(), (export, check))).unzip();
         let overlay = BranchConsts::capture(&m.st, &constants);
-        let queued = e.aux_decls.iter().map(|d| BranchAuxDecl::capture(d, &m.st, false, false)).collect();
+        let queued = e.aux_decls.iter().map(|d| BranchAuxDecl::capture(d, &m.st, d.exported, false, false)).collect();
         let records = header_records(e).map(|(_, record)| record).collect::<Vec<_>>();
         let pending_records = crate::record_bin::encode(&m.st.names, &records);
         Self {
@@ -1172,7 +1172,7 @@ pub(super) struct BranchAuxDecl {
     lparam_count: usize,
     all: BranchBlock,
     kind: super::decl::AuxKind,
-    exported: Exported,
+    pub(super) exported: Exported,
     unsafe_: bool,
     partial: bool,
     check_limit: Option<crate::kernel::worker::CheckLimit>,
@@ -1185,6 +1185,7 @@ impl BranchAuxDecl {
     pub(super) fn capture(
         aux: &super::decl::AuxDecl,
         st: &Store,
+        exported: Exported,
         in_branch_decls: bool,
         in_branch_realized: bool,
     ) -> Self {
@@ -1216,7 +1217,7 @@ impl BranchAuxDecl {
             lparam_count,
             all,
             kind: aux.kind,
-            exported: aux.exported,
+            exported,
             unsafe_: aux.unsafe_,
             partial: aux.partial,
             check_limit: aux.check_limit,

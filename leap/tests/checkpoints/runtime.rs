@@ -1186,6 +1186,35 @@ public meta import Lean.Elab.Tactic.Basic
 public import Lean.Environment
 public meta section
 open Lean
+initialize replayLog : EnvExtension (Array Nat) ←
+  registerEnvExtension (pure #[]) (asyncMode := .sync)
+    (replay? := some fun before after names dest =>
+      if names.contains `replayOwner.test || names.contains `replayOwner.direct then
+        dest ++ #[before.size, after.size]
+      else dest)
+
+def checkReplay (want : Array Nat) : CoreM Unit := do
+  let env ← getEnv
+  let checked := replayLog.getState env
+  let own := replayLog.getState (asyncMode := .local) env
+  unless checked == want && own == #[7] do
+    throwError "expected {want} and #[7], saw {checked} and {own}"
+
+elab "realize_helper" : tactic => do
+  Meta.realizeConst `replayOwner `replayOwner.test do
+    if (← getEnv).contains `replayLater then throwError "later definition visible during realization"
+    modifyEnv fun e => replayLog.modifyState e (·.push 1)
+    addDecl <| .thmDecl { name := `replayOwner.test, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }
+  checkReplay #[7, 0, 1]
+
+elab "replay_helper" : tactic => do
+  let before ← getEnv
+  let after ← withoutModifyingEnv do
+    addDecl <| .thmDecl { name := `replayOwner.direct, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro }
+    getEnv
+  setEnv (← before.replayConsts before after (skipExisting := true))
+  checkReplay #[7, 0, 1, 3, 3]
+
 initialize proofEntries : EnvExtension (Array Nat) ←
   registerEnvExtension (pure #[]) (asyncMode := .sync)
 def checkEntries (expected here : Array Nat) : CoreM Unit := do
@@ -1194,6 +1223,12 @@ def checkEntries (expected here : Array Nat) : CoreM Unit := do
   let own := proofEntries.getState (asyncMode := .local) env
   unless checked == expected && own == here do
     throwError "expected {expected} and {here}, saw {checked} and {own}"
+
+initialize savedModule : IO.Ref (Option ModuleData) ← IO.mkRef none
+
+def importedData (env : Environment) : CoreM ModuleData := do
+  let some i := env.getModuleIdx? `CompPoly.Bivariate.Bytes | throwError "missing imported module"
+  return env.header.moduleData[i.toNat]!
 
 initialize savedView : IO.Ref (Option Environment) ← IO.mkRef none
 initialize savedTask : IO.Ref (Option (Task Environment)) ← IO.mkRef none
@@ -1215,6 +1250,9 @@ def checkView (env : Environment) : CoreM Unit := do
 def checkSaved : CoreM Unit := do
   let some env ← savedView.get | throwError "missing environment"
   let some task ← savedTask.get | throwError "missing task"
+  let some data ← savedModule.get | throwError "missing module data"
+  unless data.constNames.contains `proofEntries && (← importedData env).constNames == data.constNames do
+    throwError "saved environment has the wrong module data"
   checkView env
   checkView task.get
   let some f ← savedClosure.get | throwError "missing closure"
@@ -1225,6 +1263,7 @@ elab "push_one" : tactic => do
 elab "save_view" : tactic => do
   modifyEnv fun e => proofEntries.modifyState e (·.push 2)
   let env ← getEnv
+  savedModule.set (some (← importedData env))
   savedView.set (some env)
   savedTask.set (some (Task.pure env))
   let ref ← IO.mkRef (none : Option (Bool → CoreM Environment))
@@ -1244,6 +1283,19 @@ elab "await_view" : tactic => do
     let mut source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
     source.push_str(r#"
 open Lean
+def replayOwner : Nat := 7
+run_meta modifyEnv fun e => replayLog.modifyState e (·.push 7)
+def replayLater := true
+theorem realizeWithExtension : True := by realize_helper; trivial
+run_meta checkReplay #[7, 0, 1]
+theorem replayWithoutEdits : True := by replay_helper; trivial
+run_meta do
+  checkReplay #[7, 0, 1, 3, 3]
+  let env ← getEnv
+  unless (env.constants.find? `replayOwner.direct).isSome do throwError "missing checked helper"
+  if (env.find? `replayOwner.direct).isSome || env.contains `replayOwner.direct then
+    throwError "helper outside the proof prefix is visible"
+
 run_meta modifyEnv fun e => proofEntries.modifyState e (·.push 1)
 theorem firstWrite : True := by
   run_tac do

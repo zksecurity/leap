@@ -40,6 +40,9 @@ pub(in crate::elab::lean_meta) enum Part {
     Constants { names: Vec<SyntaxName>, extra: Vec<SyntaxName> },
     Extensions { keys: Vec<usize>, journal: Box<checked::Snapshot> },
     Modules,
+    Header(SyntaxName),
+    ImageData { image: usize, private: bool },
+    BuildData { module: SyntaxName, private: bool },
     Ir(SyntaxName),
     Server { module: SyntaxName, private: bool },
     Scoped { key: Arc<()>, view: Box<Part> },
@@ -52,8 +55,18 @@ impl ExternalKind for Part {
 
 #[inline(always)]
 pub(in crate::elab::lean_meta) fn local(o: Ref<'_>) -> bool {
-    matches!(o.external_word(), Some((K_CONSTS | K_EXTS | K_MODULES | K_ASYNC_CONSTS | K_SERVER_EXTS, _))
+    matches!(o.external_word(), Some((K_CONSTS | K_EXTS | K_MODULES | K_ASYNC_CONSTS | K_SERVER_EXTS | K_MODULE_DATA, _))
         | Some((K_IR_EXTS, 1..)))
+}
+
+/// The canonical header is determined by the imports of its module.
+/// Reuse the receiving runtime's lazy views instead of transporting all
+/// entries of its moduleData array. Edited headers travel as ordinary values.
+pub(in crate::elab::lean_meta) fn cached_header<C: Core>(rt: &Rt<H<C>>, o: Ref<'_>) -> Option<Part> {
+    let e = rt.host.elab_ref();
+    let module = e.module;
+    let h = rt.host.exts.headers.get(&module.0)?;
+    h.header.ref_handle().same(o).then(|| Part::Header(SyntaxName::capture(&e.m.st_ref().names, module)))
 }
 
 /// The descriptor has no Lean pointers. Its arguments are ordinary
@@ -127,6 +140,16 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
                 j
             });
             Part::Extensions { keys, journal: Box::new(journal) }
+        }
+        K_MODULE_DATA => {
+            let ModuleDataView { source, private, .. } = rt.host.exts.module_data_views[data];
+            match source {
+                // All workers share the same immutable Images directory.
+                ModuleDataSource::Image(image) => Part::ImageData { image, private },
+                ModuleDataSource::Build(module) => Part::BuildData {
+                    module: SyntaxName::capture(&rt.host.elab_ref().m.st_ref().names, module), private,
+                },
+            }
         }
         K_MODULES => {
             scoped = realize::modules_scope(o) != 0;
@@ -215,6 +238,19 @@ fn unpack<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> Obj {
                 exts.frozen_versions.insert(v);
                 journal.install(exts, v, |j| State::from(child(j)));
                 version
+            }
+            Part::Header(module) => {
+                let module = module.intern(&mut rt.elab().m.st().names);
+                header(rt, module).expect("a shared header's imports are installed").into_obj()
+            }
+            Part::ImageData { image, private } => {
+                let parts = rt.host.im.olean(*image).expect("a loaded module image");
+                let root = parts[if *private { 2 } else { 0 }].root();
+                artifact_module_data(rt, *image, *private, root).to_owned()
+            }
+            Part::BuildData { module, private } => {
+                let module = module.intern(&mut rt.elab().m.st().names);
+                build_module_data(rt, module, *private).expect("a shared module's imports are installed").into_obj()
             }
             Part::Modules => Obj::<External<realize::Root>>::new(realize::Root::current(rt.host.exts.retired_objects.clone())).erase(),
             Part::Ir(module) => {

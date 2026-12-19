@@ -1256,7 +1256,6 @@ impl<C: Core> Elab<C> {
         } else {
             el.exported
         };
-        let private_proof = async_theorem && export == crate::modules::Exported::Absent;
         let main = (crate::env::Const { name, lparams: el.lparams.clone(), ty, kind, unsafe_: mods.arg(5).nargs() > 0 }, export, None, None);
         let mut consts = Vec::new();
         let aux = self.aux_decls.take();
@@ -1266,13 +1265,7 @@ impl<C: Core> Elab<C> {
             }
             let (ty, value) = (crate::env::strip_unexported_mdata(self.m.st(), a.ty), crate::env::strip_unexported_mdata(self.m.st(), a.value));
             let kind = a.const_kind(value);
-            // In the exported view, a proof's nested declarations are found through their theorem. A realization
-            // can escape the proof through `allRealizations` and already has its own export form.
-            let export = if private_proof && self.branch_decls.contains(&a.name) && !self.branch_realized.contains(&a.name) {
-                crate::modules::Exported::Absent
-            } else {
-                a.exported
-            };
+            let export = if async_theorem { self.proof_aux_export(name, export, a.name, a.exported) } else { a.exported };
             consts.push((crate::env::Const { name: a.name, lparams: a.lparams.clone(), ty, kind, unsafe_: a.unsafe_ }, export, a.kernel_replacement.as_deref().cloned(), a.check_limit));
         }
         if el.aux_before >= aux.len() {

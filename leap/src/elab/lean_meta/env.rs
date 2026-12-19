@@ -3627,35 +3627,20 @@ fn pending_owner<C: Core>(e: &crate::elab::Elab<C>, n: Name) -> Option<Name> {
     (!e.m.contains_kernel(n)).then_some(owner)
 }
 
-/// `AsyncConsts.findRec?` descends into a theorem only when the
-/// theorem is the longest prefix in the caller's map. A matcher made
-/// by the statement is in that map. One made in the proof is a sibling
-/// of its splitter, so it does not shadow the theorem on this search.
 fn through_proof<C: Core>(e: &mut crate::elab::Elab<C>, owner: Name, n: Name, exporting: bool) -> bool {
-    if e.m.env().index_of(owner).is_none() || exporting && !e.m.contains_public(owner) { return false; }
-    let top = e.private_to_user(owner);
-    let user = e.private_to_user(n);
-    let mut prefix = e.m.st_ref().names.prefix(user);
-    if !e.m.st_ref().names.is_prefix_of(top, prefix) { return false; }
-    if prefix == top { return true; }
-    let mut private = e.mk_private_name(prefix);
-    while prefix != top {
-        for p in [prefix, private] {
-            if e.proof_branches.owner(p).is_none() && e.m.contains_kernel(p)
-                && (!exporting || e.m.contains_public(p))
-            {
-                return false;
-            }
-        }
-        let names = &e.m.st_ref().names;
-        prefix = names.prefix(prefix);
-        private = names.prefix(private);
-    }
-    true
+    e.m.env().index_of(owner).is_some() && (!exporting || e.m.contains_public(owner))
+        && e.nested_proof_name(owner, n, exporting)
 }
 
+/// Installing a checked branch in the kernel does not add direct
+/// bindings to the caller's AsyncConsts. Realizations have their own
+/// lookup through `allRealizations` (`missing_realization`).
 fn shadowed_proof<C: Core>(e: &mut crate::elab::Elab<C>, n: Name, exporting: bool) -> bool {
-    pending_owner(e, n).is_some_and(|owner| !through_proof(e, owner, n, exporting))
+    let owner = pending_owner(e, n).or_else(|| {
+        let owner = e.proof_branches.owner(n)?;
+        (!e.async_realized.contains(&n) && !e.branch_realized.contains(&n)).then_some(owner)
+    });
+    owner.is_some_and(|owner| !through_proof(e, owner, n, exporting))
 }
 
 /// `env` at constants epoch `epoch`: a copy whose kernel environment carries it.

@@ -455,6 +455,48 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// `AsyncConsts.findRec?` follows the longest normalized prefix in
+    /// the outer map. Declarations added on the proof branch are siblings
+    /// in its nested map, so none of them shadows the theorem's prefix.
+    pub(super) fn nested_proof_name(&mut self, owner: Name, n: Name, exporting: bool) -> bool {
+        let top = self.private_to_user(owner);
+        let user = self.private_to_user(n);
+        let mut prefix = self.m.st_ref().names.prefix(user);
+        if !self.m.st_ref().names.is_prefix_of(top, prefix) { return false; }
+        if prefix == top { return true; }
+        let mut private = self.mk_private_name(prefix);
+        while prefix != top {
+            for p in [prefix, private] {
+                if !self.branch_decls.contains(&p) && self.proof_branches.owner(p).is_none() && self.m.contains_kernel(p)
+                    && (!exporting || self.m.contains_public(p))
+                {
+                    return false;
+                }
+            }
+            let names = &self.m.st_ref().names;
+            prefix = names.prefix(prefix);
+            private = names.prefix(private);
+        }
+        true
+    }
+
+    /// `mkModuleData` exports a nested declaration only if the public
+    /// environment can find it through the theorem. A realization can
+    /// also escape via `allRealizations` and carries its own export form.
+    pub(super) fn proof_aux_export(
+        &mut self, owner: Name, exported: crate::modules::Exported, name: Name, form: crate::modules::Exported,
+    ) -> crate::modules::Exported {
+        use crate::modules::Exported;
+        if self.module_file && form != Exported::Absent && self.branch_decls.contains(&name)
+            && !self.branch_realized.contains(&name)
+            && (exported == Exported::Absent || !self.nested_proof_name(owner, name, true))
+        {
+            Exported::Absent
+        } else {
+            form
+        }
+    }
+
     /// `addDeclCore`'s public view override for a private single declaration in a module.
     pub(super) fn private_decl_export(&self, name: Name) -> Option<crate::modules::Exported> {
         use crate::modules::Exported;

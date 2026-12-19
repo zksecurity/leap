@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 use super::*;
 use super::super::env::{State, transfer};
+use super::super::simp::trie::lazy;
 use lean_rt::obj::{ObjId, Root};
 
 /// LIFO cycle-detection path for `Published::immutable`: a small linear slice for typical tree depths
@@ -109,6 +110,11 @@ fn extensions(o: Ref<'_>) -> bool {
     o.external_word().is_some_and(|(k, _)| k == super::super::env::K_EXTS)
 }
 
+#[inline]
+fn local_trie(o: Ref<'_>) -> bool {
+    matches!(o.external_word(), Some((lazy::K_LAZY_TRIE | lazy::K_LAZY_INST_TRIE, _)))
+}
+
 impl Published {
     #[inline(always)]
     fn convert_handle(&self, o: Ref<'_>) -> bool {
@@ -118,7 +124,7 @@ impl Published {
 
     #[inline(always)]
     fn visit_external(&self, o: Ref<'_>) -> bool {
-        extensions(o) || self.convert_handle(o) || self.shared && transfer::local(o)
+        extensions(o) || self.convert_handle(o) || self.shared && (transfer::local(o) || local_trie(o))
     }
 
     fn layer_for_lane(&mut self) {
@@ -629,6 +635,7 @@ enum Shape {
     Extensions,
     Environment,
     Transfer(Box<transfer::Part>),
+    Trie,
 }
 
 enum Children<'s> {
@@ -947,6 +954,12 @@ impl Objects {
                     let node_kind = o.graph_node();
                     let (shape, children) = match node_kind {
                         lean_rt::obj::GraphNode::Compound(fields) if !fields.is_empty() => {
+                            if self.published.shared && fields.len() == 8 && o.tag() == 0
+                                && let Some(part) = transfer::cached_header(rt, o)
+                            {
+                                values.insert(key, Out::DoneStable(part.pack(Obj::array(std::iter::empty()))));
+                                continue;
+                            }
                             // A checked kernel is also read directly by the host. A
                             // published snapshot gets its own completed task, leaving
                             // the sender's live kernel and its native fields untouched.
@@ -1045,6 +1058,16 @@ impl Objects {
                             contents.extend(parts.into_iter().flatten().filter(|v| !v.is_scalar()).map(|v| (v, Ref::scalar(0))));
                             values.insert(key, Out::UnchangedUnstable);
                             continue;
+                        }
+                        lean_rt::obj::GraphNode::External if self.published.shared && local_trie(o) => {
+                            // Only the sealed prefix is thread-safe. A locally
+                            // memoized tree follows the ordinary publication walk.
+                            if let Some(tree) = lazy::shared_prefix(rt, o) {
+                                values.insert(key, Out::DoneStable(tree));
+                                continue;
+                            }
+                            let tree = lazy::value(rt, o)?.expect("a lazy trie");
+                            (Shape::Trie, Children::Owned(smallvec::smallvec![holder.keep(tree)]))
                         }
                         lean_rt::obj::GraphNode::External if self.published.shared && transfer::local(o) => {
                             let (part, roots) = transfer::capture(rt, o)?;
@@ -1172,6 +1195,7 @@ impl Objects {
                             transfer::Part::Compound.pack(value)
                         } else { value }
                     }
+                    Shape::Trie => out_obj(child_slice[0], &values),
                     Shape::Transfer(part) => {
                         let roots = Obj::array(child_slice.iter().map(|&c| out_obj(c, &values)));
                         part.pack(roots)
