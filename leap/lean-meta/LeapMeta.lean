@@ -2625,7 +2625,7 @@ where
 /-- The entries of the current module that extension `ext` exports (its `exportEntriesFn` on `env`'s state). -/
 unsafe def moduleEntriesUnsafe (env : Environment) (ext : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState) :
     Array EnvExtensionEntry :=
-  (ext.exportEntriesFn env (ext.getState env)).private
+  (ext.exportEntriesFn env (ext.getState (asyncMode := .local) env)).private
 
 @[implemented_by moduleEntriesUnsafe]
 opaque moduleEntries (env : Environment) (ext : PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState) :
@@ -3353,7 +3353,7 @@ def recordExtensions : IO (Array Name) := do
 unsafe def tagStateUnsafe (ext : Name) (env : Environment) : IO NameSet := do
   let some e := (← persistentEnvExtensionsRef.get).find? (·.name == ext) | throw <| IO.userError s!"no extension {ext}"
   let e : SimplePersistentEnvExtension Name NameSet := unsafeCast e
-  return e.getState env
+  return e.getState (asyncMode := .local) env
 
 @[implemented_by tagStateUnsafe]
 opaque tagState (ext : Name) (env : Environment) : IO NameSet
@@ -3428,7 +3428,8 @@ unsafe def addedRecords {α} (recent held : Array RecordEntry) (ext : Name) (e�
 
 /-- The records of what `env` adds beyond `env₀` to the extensions named `changed`, each with the entries it holds of
 the extensions whose module states take the module's records (`decodedExtensions`); `recent` are the entries of the
-records logged since the command began and `held` those of them `env` holds (`addedRecords`). -/
+records logged since the command began and `held` those of them `env` holds (`addedRecords`). Read the current
+branch on both sides. A sibling proof publishes its records through its own environment. -/
 unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent held : Array RecordEntry) :
     IO (Array (String × Array RecordEntry)) := do
   if changed.isEmpty then return #[]
@@ -3457,8 +3458,8 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
       return (record [("simproc", nameToJson e.declName), ("set", nameToJson attr), ("post", toJson e.post),
         ("keys", toJson (e.keys.map keyToString)), ("scope", scope)], #[⟨ext.ext.name, unsafeCast added⟩]))
   if changed.contains classExtension.name then
-    out := out ++ (← addedRecords recent held classExtension.name (.ofList (classExtension.getEntries env₀))
-      (.ofList (classExtension.getEntries env)) unsafeCast fun es => return es.toArray.map fun entry =>
+    out := out ++ (← addedRecords recent held classExtension.name (.ofList (classExtension.getEntries (asyncMode := .local) env₀))
+      (.ofList (classExtension.getEntries (asyncMode := .local) env)) unsafeCast fun es => return es.toArray.map fun entry =>
         (record [("class", nameToJson entry.name), ("outParams", toJson entry.outParams),
           ("outLevelParams", toJson entry.outLevelParams)], #[recordEntry classExtension.name entry]))
   if changed.contains Rfl.reflExt.ext.name then
@@ -3483,19 +3484,19 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
       (record [("defaultInstance", nameToJson e.instanceName), ("class", nameToJson e.className),
         ("priority", e.priority)], #[⟨defaultInstanceExtension.name, entry⟩]))
   if changed.contains Structural.eqnInfoExt.name then
-    let old := Structural.eqnInfoExt.getState env₀
-    for (n, info) in (Structural.eqnInfoExt.getState env).toList do
+    let old := Structural.eqnInfoExt.getState (asyncMode := .local) env₀
+    for (n, info) in (Structural.eqnInfoExt.getState (asyncMode := .local) env).toList do
       unless old.contains n do
         out := out.push (record [("structuralRec", nameToJson n), ("recArgPos", info.recArgPos)],
           #[recordEntry Structural.eqnInfoExt.name (n, info)])
   if changed.contains WF.eqnInfoExt.name then
-    let old := WF.eqnInfoExt.getState env₀
-    for (n, info) in (WF.eqnInfoExt.getState env).toList do
+    let old := WF.eqnInfoExt.getState (asyncMode := .local) env₀
+    for (n, info) in (WF.eqnInfoExt.getState (asyncMode := .local) env).toList do
       unless old.contains n do
         out := out.push (record [("wfRec", nameToJson n)], #[recordEntry WF.eqnInfoExt.name (n, info)])
   if changed.contains PartialFixpoint.eqnInfoExt.name then
-    let old := PartialFixpoint.eqnInfoExt.getState env₀
-    for (n, info) in (PartialFixpoint.eqnInfoExt.getState env).toList do
+    let old := PartialFixpoint.eqnInfoExt.getState (asyncMode := .local) env₀
+    for (n, info) in (PartialFixpoint.eqnInfoExt.getState (asyncMode := .local) env).toList do
       unless old.contains n do
         out := out.push (record [("partialFixpoint", nameToJson n)], #[recordEntry PartialFixpoint.eqnInfoExt.name (n, info)])
   if changed.contains declRangeExt.name then
@@ -3568,8 +3569,8 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
             #[recordEntry reducibilityExtraExt.ext.name entry])
       return rs)
   if changed.contains reducibilityCoreExt.name then
-    let old := reducibilityCoreExt.getState env₀
-    for (n, status) in (reducibilityCoreExt.getState env).toList do
+    let old := reducibilityCoreExt.getState (asyncMode := .local) env₀
+    for (n, status) in (reducibilityCoreExt.getState (asyncMode := .local) env).toList do
       if old.find? n != some status && !(status matches .semireducible && getReducibilityStatusCore env₀ n matches .semireducible) then
         out := out.push (record [("reducibility", nameToJson n), ("status", reducibilityToString status), ("scope", Json.null)],
           #[recordEntry reducibilityCoreExt.name (n, status)])
@@ -3587,28 +3588,28 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
       unless env₀.isNamespace n do
         out := out.push (record [("namespace", nameToJson n)], #[recordEntry namespacesExtName n])
   if changed.contains protectedExt.name then
-    let old := protectedExt.getState env₀
-    for n in (protectedExt.getState env).toList do
+    let old := protectedExt.getState (asyncMode := .local) env₀
+    for n in (protectedExt.getState (asyncMode := .local) env).toList do
       unless old.contains n do
         out := out.push (record [("protected", nameToJson n)], #[recordEntry protectedExt.name n])
   if changed.contains congrKindsExt.name then
-    let old := congrKindsExt.getState env₀
-    for (n, kinds) in (congrKindsExt.getState env).toList do
+    let old := congrKindsExt.getState (asyncMode := .local) env₀
+    for (n, kinds) in (congrKindsExt.getState (asyncMode := .local) env).toList do
       unless old.find? n == some kinds do
         out := out.push (congrKindsRecord n kinds, #[recordEntry congrKindsExt.name (n, kinds)])
   if changed.contains funIndInfoExt.name then
-    let old := funIndInfoExt.getState env₀
-    for (n, info) in (funIndInfoExt.getState env).toList do
+    let old := funIndInfoExt.getState (asyncMode := .local) env₀
+    for (n, info) in (funIndInfoExt.getState (asyncMode := .local) env).toList do
       unless (old.find? n).map funIndInfoRecord == some (funIndInfoRecord info) do
         out := out.push (funIndInfoRecord info, #[recordEntry funIndInfoExt.name (n, info)])
   if changed.contains defeqAttr.ext.name then
-    let old := defeqAttr.ext.getState env₀
-    for n in (defeqAttr.ext.getState env).toList do
+    let old := defeqAttr.ext.getState (asyncMode := .local) env₀
+    for n in (defeqAttr.ext.getState (asyncMode := .local) env).toList do
       unless old.contains n do
         out := out.push (record [("defeq", nameToJson n)], #[recordEntry defeqAttr.ext.name n])
   if changed.contains backwardDefeqAttr.ext.name then
-    let old := backwardDefeqAttr.ext.getState env₀
-    for n in (backwardDefeqAttr.ext.getState env).toList do
+    let old := backwardDefeqAttr.ext.getState (asyncMode := .local) env₀
+    for n in (backwardDefeqAttr.ext.getState (asyncMode := .local) env).toList do
       unless old.contains n do
         out := out.push (record [("backwardDefeq", nameToJson n)], #[recordEntry backwardDefeqAttr.ext.name n])
   if changed.contains coeExt.ext.name then
@@ -3619,8 +3620,8 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
           ("numArgs", info.numArgs), ("coercee", info.coercee), ("scope", Json.null)],
           #[recordEntry coeExt.ext.name (ScopedEnvExtension.Entry.global (n, info))])
   if changed.contains matchPatternAttr.ext.name then
-    let old := matchPatternAttr.ext.getState env₀
-    for n in (matchPatternAttr.ext.getState env).toList do
+    let old := matchPatternAttr.ext.getState (asyncMode := .local) env₀
+    for n in (matchPatternAttr.ext.getState (asyncMode := .local) env).toList do
       unless old.contains n do
         out := out.push (record [("matchPattern", nameToJson n)], #[recordEntry matchPatternAttr.ext.name n])
   if changed.contains Meta.Match.Extension.extension.name then
@@ -3632,8 +3633,8 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
       | throw <| IO.userError s!"no extension {sparseCasesOnInfoExtName}"
     let ext : PersistentEnvExtension (Name × SparseCasesOnInfo) (Name × SparseCasesOnInfo)
         (NameMap SparseCasesOnInfo) := unsafeCast ext
-    let old := ext.getState env₀
-    for (n, info) in (ext.getState env).toList do
+    let old := ext.getState (asyncMode := .local) env₀
+    for (n, info) in (ext.getState (asyncMode := .local) env).toList do
       unless old.contains n do
         let entries := #[recordEntry sparseCasesOnExtName n, recordEntry sparseCasesOnInfoExtName (n, info)]
         out := out.push (record [("sparseCasesOn", nameToJson n), ("indName", nameToJson info.indName),
@@ -3641,8 +3642,8 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
   for (ext, key) in [(Elab.Term.elabAsElim.ext, "elabAsElim"),
       (Elab.Term.elabWithoutExpectedTypeAttr.ext, "elabWithoutExpectedType"), (Meta.coeDeclAttr.ext, "coeDecl")] do
     if changed.contains ext.name then
-      let old := ext.getState env₀
-      for n in (ext.getState env).toList do
+      let old := ext.getState (asyncMode := .local) env₀
+      for n in (ext.getState (asyncMode := .local) env).toList do
         unless old.contains n do
           out := out.push (record [(key, nameToJson n)], #[recordEntry ext.name n])
   for (ext, key) in [(metaExtName, "meta"), (noncomputableExt.name, "noncomputable"), (Meta.recExt.name, "recursive"),
