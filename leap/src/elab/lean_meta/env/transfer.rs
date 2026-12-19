@@ -9,6 +9,29 @@
 use super::*;
 use crate::expr::syntax_value::SyntaxName;
 use lean_rt::containers::{External, ExternalKind};
+use std::sync::{Arc, Weak};
+
+/// Only the creator can re-enter a nested import or realization context.
+/// Keep its original native field there for as long as a shared view
+/// exists. The shared object owns a token, never a pointer into a runtime.
+#[derive(Default)]
+pub(super) struct Sources(FxHashMap<usize, (Weak<()>, State)>);
+
+impl Sources {
+    fn retain(&mut self, o: Ref<'_>, part: Part) -> Part {
+        let key = Arc::new(());
+        self.0.insert(Arc::as_ptr(&key) as usize, (Arc::downgrade(&key), State::of(o)));
+        Part::Scoped { key, view: Box::new(part) }
+    }
+
+    fn get(&self, key: &Arc<()>) -> Option<Obj> {
+        self.0.get(&(Arc::as_ptr(key) as usize)).map(|(_, v)| v.clone().into_obj())
+    }
+
+    pub(super) fn collect(&mut self) {
+        if !self.0.is_empty() { self.0.retain(|_, (key, _)| key.strong_count() != 0); }
+    }
+}
 
 pub(in crate::elab::lean_meta) enum Part {
     Compound,
@@ -17,6 +40,9 @@ pub(in crate::elab::lean_meta) enum Part {
     Constants { names: Vec<SyntaxName>, extra: Vec<SyntaxName> },
     Extensions { keys: Vec<usize>, journal: Box<checked::Snapshot> },
     Modules,
+    Ir(SyntaxName),
+    Server { module: SyntaxName, private: bool },
+    Scoped { key: Arc<()>, view: Box<Part> },
     Async { public: bool },
 }
 
@@ -26,7 +52,8 @@ impl ExternalKind for Part {
 
 #[inline(always)]
 pub(in crate::elab::lean_meta) fn local(o: Ref<'_>) -> bool {
-    matches!(o.external_word(), Some((K_CONSTS | K_EXTS | K_MODULES | K_ASYNC_CONSTS, _)))
+    matches!(o.external_word(), Some((K_CONSTS | K_EXTS | K_MODULES | K_ASYNC_CONSTS | K_SERVER_EXTS, _))
+        | Some((K_IR_EXTS, 1..)))
 }
 
 /// The descriptor has no Lean pointers. Its arguments are ordinary
@@ -60,9 +87,12 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
     rt: &mut Rt<H<C>>, o: Ref<'_>,
 ) -> R<(Part, Vec<Obj>)> {
     let mut children = Vec::new();
-    let part = match o.external_word().expect("a native environment field").0 {
+    let mut scoped = false;
+    let (kind, data) = o.external_word().expect("a native environment field");
+    let part = match kind {
         K_CONSTS => {
             let map = constants_ref(o);
+            scoped = map._scope.is_some();
             let module = rt.elab().module;
             let names = rt.elab().m.module_constants(module, true);
             let table = &rt.host.elab_ref().m.st_ref().names;
@@ -79,6 +109,7 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
         }
         K_EXTS => {
             let v = exts_version(o)?;
+            scoped = realize::extension_scope(rt, v) != 0;
             sync_version(rt, v)?;
             let mut states = realize::version_states(rt, v);
             let exts = &rt.host.exts;
@@ -97,7 +128,19 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
             });
             Part::Extensions { keys, journal: Box::new(journal) }
         }
-        K_MODULES => Part::Modules,
+        K_MODULES => {
+            scoped = realize::modules_scope(o) != 0;
+            Part::Modules
+        }
+        K_IR_EXTS => {
+            scoped = data & (1 << 63) == 0;
+            let name = if scoped { realize::context_module(rt, data) } else { Name(data as u32) };
+            Part::Ir(SyntaxName::capture(&rt.host.elab_ref().m.st_ref().names, name))
+        }
+        K_SERVER_EXTS => Part::Server {
+            module: SyntaxName::capture(&rt.host.elab_ref().m.st_ref().names, Name((data >> 1) as u32)),
+            private: data & 1 != 0,
+        },
         K_ASYNC_CONSTS => {
             let (public, constants, base) = async_consts::parts(o);
             children.push(constants);
@@ -106,6 +149,7 @@ pub(in crate::elab::lean_meta) fn capture<C: Core>(
         }
         _ => unreachable!("a shared environment field"),
     };
+    let part = if scoped { rt.host.exts.shared_sources.retain(o, part) } else { part };
     Ok((part, children))
 }
 
@@ -123,6 +167,14 @@ fn unpack<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> Obj {
     let mut local = FxHashMap::<usize, Obj>::default();
     while let Some((o, finish)) = stack.pop() {
         if local.contains_key(&o.addr()) { continue; }
+        let part = o.field(0).external::<Part>().expect("a shared view").get();
+        let part = if let Part::Scoped { key, view } = part {
+            if let Some(value) = rt.host.exts.shared_sources.get(key) {
+                local.insert(o.addr(), value);
+                continue;
+            }
+            view.as_ref()
+        } else { part };
         let payload = o.field(1);
         let children = payload.children_slice();
         if !finish {
@@ -130,7 +182,6 @@ fn unpack<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> Obj {
             stack.extend(children.iter().copied().filter(|&c| packed(c)).map(|c| (c, false)));
             continue;
         }
-        let part = o.field(0).external::<Part>().expect("a shared view").get();
         let child = |i: usize| {
             let c = children[i];
             local.get(&c.addr()).cloned().unwrap_or_else(|| c.to_owned())
@@ -166,6 +217,15 @@ fn unpack<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> Obj {
                 version
             }
             Part::Modules => Obj::<External<realize::Root>>::new(realize::Root::current(rt.host.exts.retired_objects.clone())).erase(),
+            Part::Ir(module) => {
+                let module = module.intern(&mut rt.elab().m.st().names);
+                Obj::external_word(K_IR_EXTS, (1 << 63) | module.0 as usize)
+            }
+            Part::Server { module, private } => {
+                let module = module.intern(&mut rt.elab().m.st().names);
+                Obj::external_word(K_SERVER_EXTS, ((module.0 as usize) << 1) | usize::from(*private))
+            }
+            Part::Scoped { .. } => unreachable!("a single origin per view"),
             Part::Async { public } => {
                 let base = (children.len() == 2).then(|| child(1));
                 async_consts::collection(&mut rt.host.exts, child(0), *public, base)

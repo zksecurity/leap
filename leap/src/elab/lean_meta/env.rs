@@ -103,7 +103,7 @@ mod documents;
 mod checked;
 pub(crate) use checked::{BranchWrites, ProofUpdates};
 pub(in crate::elab) use checked::{Realization as CheckedRealization, join_proof_updates};
-pub(super) use checked::changed_checked;
+pub(super) use checked::{Replay, changed_checked};
 pub(crate) use documents::Documentation;
 use documents::proof_doc_state;
 pub(super) mod compiler;
@@ -1134,6 +1134,7 @@ pub struct Exts {
     /// Frozen command and shared environment snapshots. An absent non-record-taking extension
     /// reads the import state so that later commands cannot change it through the live base.
     frozen_versions: FxHashSet<usize>,
+    shared_sources: transfer::Sources,
     version_scopes: Vec<usize>,
     /// The record-log revisions each version's states hold the module's records through (`sync_version`).
     version_records: Vec<Marks>,
@@ -1446,6 +1447,7 @@ pub struct Exts {
     record_entries: FxHashMap<u64, State>,
     /// Sorted attribute registries, retained until their source reference changes.
     registries: FxHashMap<u32, RegistryArray>,
+    replay_extensions: Option<(State, std::rc::Rc<[State]>)>,
     /// The cached states of those extensions (by index), with their `PersistentEnvExtension` and the revision of the
     /// current module's latest record they hold (they hold every record of its log logged by then): a record Lean code
     /// drops before it leaves the position of those after it to them.
@@ -1691,6 +1693,7 @@ impl Exts {
 
     /// Release state maps after the last environment referencing them dies, including nested environments.
     fn collect_versions(&mut self) {
+        self.shared_sources.collect();
         loop {
             let dead = std::mem::take(&mut *self.dead_versions.borrow_mut());
             if dead.is_empty() { break; }
@@ -11716,7 +11719,7 @@ fn state_from_array<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Ref<'_>) -> 
     match exts.external_word() {
         // The IR states of the environment's context, by its module (`frozen_kernel`).
         Some((K_IR_EXTS, id)) => {
-            let module = realize::context_module(rt, id);
+            let module = if id & (1 << 63) != 0 { Name(id as u32) } else { realize::context_module(rt, id) };
             ir_state(rt, module, ext)
         }
         Some((K_SERVER_EXTS, data)) => server_state(rt, ext, data),
@@ -14397,6 +14400,10 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     // first request made, whichever branch asks.
     if let Some(made) = rt.elab().memoized_realization(n) {
         replayed_constants(rt, &made, core_state)?;
+        if let Some(writes) = rt.host.realization_replays.get(&n).cloned() {
+            let caller = core_state.get_owned();
+            writes.apply(rt, caller.borrow().env(), core_state)?;
+        }
         // What the realization logged, reported to this request as to the first.
         if let Some(task) = rt.host.realization_snapshots.get(&n).cloned() {
             let replayed = lean_rt::calls::replay_realization_snapshot(rt, core_state.get_owned(), task)?;
@@ -14422,7 +14429,11 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let meta_ctx = lean_rt::calls::fresh_meta_context(rt, Obj::scalar(0))?;
     let older = !rt.elab().m.is_hidden(for_const);
     let again = rt.elab().m.find(n).is_some();
-    let env0 = core_state.with_value(rt, |st| State::of(st.env()));
+    let caller = core_state.with_value(rt, |st| State::of(st.env()));
+    let initial = realize::realization_extensions(rt, caller.ref_handle(), call.for_const, for_const)?;
+    let env0 = State::from(with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), caller.ref_handle(), |k| {
+        replace_field(k, 3, initial.clone().into_obj())
+    }));
     let caller_gen = core_state.with_value(rt, |st| st.aux_decl_n_gen().to_owned());
     let prefix = {
         let e = rt.elab();
@@ -14440,7 +14451,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let realizing_async_ctx = Obj::ctor(1, [Obj::ctor(0, [Obj::scalar(0), realizing_stack], 0)], 0);
     let begun = lean_rt::calls::realization_state(rt, outer.clone())?;
     core_state.update_in_place(rt, |_, _| Ok((begun, ())))?;
-    update_state_environment(rt, core_state, |_, env| replace_field(env, 4, realizing_async_ctx))?;
+    update_state_environment(rt, core_state, |_, _| replace_field(env0.ref_handle(), 4, realizing_async_ctx))?;
     let prefix = super::syntax::lean_name_owned(&mut rt.host, prefix);
     let nil = Obj::<lean_rt::view::List<lean_rt::view::Nat>>::list_of(std::iter::empty());
     super::boundary::set_core_decl_ngen(rt, core_state, Obj::<lean_rt::views::DeclNameGenerator>::new(prefix, Obj::<lean_rt::view::Nat>::small(1), nil))?;
@@ -14532,12 +14543,14 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             e.note_realization_owner(m, for_const);
             e.note_realized(m);
         }
-        if checked::keep_actions(rt) {
-            let env1 = core_state.get_owned();
-            let old = checked_exts_version(rt, env0.ref_handle())?;
-            let new = checked_exts_version(rt, env1.borrow().env())?;
-            checked::replay_versions(rt, old, new, &made)?;
-        }
+        let env1 = core_state.get_owned();
+        let old = exts_version(initial.ref_handle())?;
+        let new = checked_exts_version(rt, env1.borrow().env())?;
+        let replay = Replay::capture(rt, old, new, &made)?;
+        replay.apply(rt, caller.ref_handle(), core_state)?;
+        rt.host.realization_replays.insert(n, replay);
+    } else {
+        Replay::default().apply(rt, caller.ref_handle(), core_state)?;
     }
     result
 }
@@ -14894,6 +14907,7 @@ mod import_tests {
         cache.keep(map.clone());
         let payload = Constants {
             bindings: Default::default(),
+            saved: None,
             epoch_scope: 7,
             extra: None,
             materialized: std::cell::Cell::new((0, map_addr)),
