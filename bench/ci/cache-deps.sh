@@ -2,8 +2,8 @@
 # bench/ci/cache-deps.sh OUT P...: projects P (comppoly, compstark, aeneas) built through leap's public cache format,
 # with this checkout's leap-elab (leap/target/release) over its artifact toolchain set (deps/leap/NAME, NAME what
 # `leapmeta-key.py dir HEAD` names). For each P, in a workspace copied from its shared checkout without builds:
-# - the producer, in a home of its own: Mathlib's stock build (`lake exe cache get`), `leap build` of the workspace's
-#   default targets, one of P's guard modules (bench/file-build/guards.txt) built again after a change to it (the
+# - the producer, in a home of its own: `leap build --no-olean` of the workspace's default targets (every module built by
+#   leap, as the CI's dependency sets are), one of P's guard modules (bench/file-build/guards.txt) built again after a change to it (the
 #   dependency set's snapshot and kernel image), then `leap cache pack OUT/served`;
 # - the consumer, in a fresh home and workspace: `leap cache get` from OUT/served (LEAP_CACHE_URL=file://...), then
 #   `leap build` of the guard modules.
@@ -51,13 +51,12 @@ project() {
   home "$HOME"
   workspace "$p" "$work/$p-producer-ws"
   cd "$work/$p-producer-ws" || return 1
-  if [ -d .lake/packages/mathlib ]; then step "$p" stock-cache "$ELAN_HOME/bin/lake" exe cache get || return 1; fi
   # The workspace's default targets: `leap cache pack` packs the dependency modules a build of them reads.
-  step "$p" producer-build leap build || return 1
+  step "$p" producer-build leap build --no-olean || return 1
   file=${targets[0]//.//}.lean
   cp "$file" "$work/$p-saved.lean"
   printf '\n-- cache-deps: a change, built over the dependency set\n' >> "$file"
-  step "$p" producer-again leap build "${targets[0]}" || return 1
+  step "$p" producer-again leap build --no-olean "${targets[0]}" || return 1
   cp "$work/$p-saved.lean" "$file"
   step "$p" pack leap cache pack "$out/served" || return 1
   export HOME=$work/$p-consumer
