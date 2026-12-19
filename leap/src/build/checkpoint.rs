@@ -1191,6 +1191,7 @@ pub(super) struct Zygote<'a> {
     persisted_learned: lean_rt::learned::LearnedSet,
     /// Reported names since the last `release_ir_pages` sweep in `absorb_learned`.
     learned_since_ir_release: usize,
+    pub(super) hot_imports: crate::elab::lean_meta::precompiled::HotImports,
     /// The modules whose processes' parser reports it read.
     parser_reports: rustc_hash::FxHashSet<String>,
     /// The module each lane's process builds, the modules whose processes ended since [`Zygote::absorb`] took what
@@ -1659,7 +1660,7 @@ impl<'a> Zygote<'a> {
         let last_frozen_replayed = cx.e.m.kernel_replayed.len();
         Zygote { cx, layout, stripe, lane, held, settled: vec![false; n], repack_settled: vec![None; n], trace, kernels: 0, root: lanes.root.clone(), restages: 0,
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
-            learned: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
+            learned: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, hot_imports: Default::default(), cache,
             uncached: vec![false; n], unrecorded, module_keys, canon_ws, source_paths, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
             olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
             ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), progress, reported: vec![false; n], needs_verify,
@@ -4083,36 +4084,39 @@ impl<'a> Zygote<'a> {
     fn absorb_learned(&mut self, files: &[PathBuf]) {
         let mut modules = Vec::new();
         let (mut learned, mut slots, mut tables) = (Vec::new(), Vec::new(), Vec::new());
+        let mut samples = Vec::new();
         for path in files {
             let Some(m) = path.file_stem().and_then(|s| s.to_str()).filter(|_| path.extension().is_some_and(|x| x == "bin")) else { continue };
             if self.learned.contains(m) { continue; }
             let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let (rows, resolved, init_tables): crate::elab::lean_meta::Learned = bincode::deserialize(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let (rows, resolved, init_tables, hits): crate::elab::lean_meta::Learned = bincode::deserialize(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             learned.extend(rows);
             slots.extend(resolved);
             tables.extend(init_tables);
+            samples.extend(hits);
             self.learned.insert(m.to_string());
             modules.push(m.to_string());
         }
-        if modules.is_empty() { return; }
+        if modules.is_empty() && !self.hot_imports.has_finished() { return; }
         let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
         // Even a duplicate probes the mapped function directory and its signature's name.
         self.learned_since_ir_release += learned.len();
         crate::elab::lean_meta::retain_new_learned(&mut self.persisted_learned, &mut learned);
         let (added, prepared, resolved, tables_added) =
             crate::elab::lean_meta::absorb_learned(&mut self.cx.e, &learned, &slots, &tables);
+        let images = self.hot_imports.observe(&mut self.cx.e, samples);
         if self.learned_since_ir_release >= 64 {
             self.learned_since_ir_release = 0;
             crate::elab::lean_meta::release_ir_pages(&mut self.cx.e);
         }
-        if added > 0 || prepared > 0 || resolved > 0 || tables_added > 0 {
+        if added > 0 || prepared > 0 || resolved > 0 || tables_added > 0 || images > 0 {
             if let Some(trace) = &mut self.trace {
                 let unit = serde_json::json!({"unit": format!("learned-{}", self.learned.len()), "module": null, "stage": "restore",
                     "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
                     "after": modules.iter().map(|m| format!("{m}/write")).collect::<Vec<_>>(), "resource": "zygote"});
                 std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).expect("write the zygote's trace");
             }
-            eprintln!("[learned] {} modules' processes: {added} declarations, {prepared} functions prepared, {resolved} slots resolved, {tables_added} tables initialized", modules.len());
+            eprintln!("[learned] {} modules' processes: {added} declarations, {prepared} functions prepared, {resolved} slots resolved, {tables_added} tables initialized, {images} hot images processed", modules.len());
         }
     }
 
@@ -4658,7 +4662,7 @@ impl<'a> Zygote<'a> {
     /// of the modules whose processes ended since ([`Zygote::lane_ended`]). The lanes' shared state is then ready for
     /// the next fork.
     pub(super) fn absorb(&mut self) {
-        if !self.absorbed_directory || !self.ended.is_empty() {
+        if !self.absorbed_directory || !self.ended.is_empty() || self.hot_imports.has_finished() {
             let dir = self.stripe.learned_dir();
             let files: Vec<PathBuf> = if self.absorbed_directory {
                 std::mem::take(&mut self.ended).into_iter()
@@ -4669,7 +4673,7 @@ impl<'a> Zygote<'a> {
                 self.ended.clear();
                 fs::read_dir(&dir).map_or_else(|_| Vec::new(), |files| files.map(|f| f.expect("a learned file").path()).collect())
             };
-            if !files.is_empty() && self.remaining_unpublished() > 1 {
+            if (!files.is_empty() || self.hot_imports.has_finished()) && self.remaining_unpublished() > 1 {
                 self.absorb_learned(&files);
                 self.absorb_parser_reports(&files);
             }
@@ -4682,6 +4686,7 @@ impl<'a> Zygote<'a> {
 
     /// Lane `lane`'s process ended: what it learned about its last built module, [`Zygote::absorb`] takes.
     pub(super) fn lane_ended(&mut self, lane: usize) {
+        self.hot_imports.finish(lane);
         if let Some(&k) = self.lane_modules[lane].iter().rev().find(|&&k| self.lane.is_published(k))
             .or_else(|| self.lane_modules[lane].last())
         {
@@ -4727,6 +4732,8 @@ impl<'a> Zygote<'a> {
 
     /// Release all unpublished claims held by lane `lane` and clear `lane`'s assignment.
     pub(super) fn unclaim_all(&mut self, lane: usize) -> Vec<usize> {
+        // An OOM retry rolls back its attempt without publishing a learned report.
+        self.hot_imports.finish(lane);
         let ms = std::mem::take(&mut self.lane_modules[lane]);
         let mut released = Vec::new();
         for k in ms {

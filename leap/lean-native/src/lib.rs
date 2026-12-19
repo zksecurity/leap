@@ -38,7 +38,7 @@ pub fn build_env(images: &Images, image_hash: &dyn Fn(&str, &Path) -> Result<[u8
     std::fs::create_dir_all(&objects_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let id = compiler_id();
-    let bin = tools();
+    let bin = tools()?;
     let modules: Vec<(String, Ref<'_, lean_rt::views::Name>, std::path::PathBuf, (usize, usize), Vec<Ref<'_, IrDecl>>)> = images.modules().iter().enumerate().filter_map(|(i, m)| {
         let decls: Vec<Ref<'_, IrDecl>> = Images::ir_decls(m)?.iter().collect();
         let name = images.module_name(i);
@@ -97,55 +97,56 @@ pub fn build_env(images: &Images, image_hash: &dyn Fn(&str, &Path) -> Result<[u8
     Ok(())
 }
 
-/// The code of a module the host built (a package's module that Lake precompiles), compiled from its IR declarations:
-/// its LLVM IR, the key its library is kept by (this compiler and that IR), and its descriptor's symbol.
+/// A self-contained LLVM module for a library. Its key covers the compiler and all its IR.
 pub struct ModuleCode {
     pub ll: String,
     pub key: String,
-    symbol: String,
-    prims: Vec<(String, String)>,
+}
+
+impl ModuleCode {
+    fn new(ll: String) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(&compiler_id());
+        h.update(ll.as_bytes());
+        Self { key: hex(&h.finalize().as_bytes()[..16]), ll }
+    }
 }
 
 /// Module `name`'s code from its IR declarations `decls`, the functions the runtime does not run from their IR
 /// (`indirect`) called through its table.
 pub fn module_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], indirect: rustc_hash::FxHashSet<String>) -> ModuleCode {
+    module_source_code(name, decls, indirect, &[0; 32], emit::Source::Declarations)
+}
+
+/// Compile a subset of an immutable image. The descriptor identifies each body by offset.
+pub fn hot_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], image: &lean_rt::native::Image) -> ModuleCode {
+    // A later importer may resolve a same-named callee to another declaration.
+    // Keep calls through the runtime table, including between selected bodies.
+    let indirect = decls.iter().filter_map(|d| match d.view() {
+        lean_rt::views::IrDeclView::Fdecl(f) => Some(lean_rt::name::to_string(f.f())),
+        lean_rt::views::IrDeclView::Extern(_) => None,
+    }).collect();
+    module_source_code(name, decls, indirect, &image.hash, emit::Source::Image(image.begin, image.size))
+}
+
+fn module_source_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], indirect: rustc_hash::FxHashSet<String>,
+    hash: &[u8; 32], source: emit::Source) -> ModuleCode {
     let symbol = format!("leap_desc_{}", hex(&blake3::hash(lean_rt::name::to_string(name).as_bytes()).as_bytes()[..16]));
     let layout = emit::Layout { profile: false, indirect, exported: Default::default() };
-    let emitted = emit::emit_module(name, &[0; 32], emit::Source::Declarations, decls, &symbol, &layout);
-    let mut h = blake3::Hasher::new();
-    h.update(&compiler_id());
-    h.update(emitted.ll.as_bytes());
-    ModuleCode { key: hex(&h.finalize().as_bytes()[..16]), ll: emitted.ll, symbol, prims: emitted.prims }
-}
-
-/// Compile `code` to the library `lib`, its object kept in `dir/objects` by its key.
-pub fn build_module(code: &ModuleCode, dir: &Path, lib: &Path) -> Result<(), String> {
-    let bin = tools();
-    let obj = object(&bin, &code.ll, &code.key, dir)?;
-    link(&bin, &dir.join("work"), std::slice::from_ref(&code.symbol), &code.prims, &[obj], lib, false)
-}
-
-/// The C definitions of a module's `@[export]` declarations (`emit::emit_exports`): its LLVM IR and the key its library
-/// is kept by (this compiler and that IR).
-pub struct ExportCode {
-    pub ll: String,
-    pub key: String,
+    let mut emitted = emit::emit_module(name, hash, source, decls, &symbol, &layout);
+    emit::append_index(&mut emitted.ll, &[symbol], &emitted.prims);
+    ModuleCode::new(emitted.ll)
 }
 
 /// The C definitions of the `@[export]` declarations `exports` (each a declaration and its symbol), of IR declarations
 /// among `decls`.
-pub fn export_code(decls: &[Ref<'_, IrDecl>], exports: &[(Ref<'_, lean_rt::views::Name>, String)]) -> Result<ExportCode, String> {
-    let ll = emit::emit_exports(decls, exports)?;
-    let mut h = blake3::Hasher::new();
-    h.update(&compiler_id());
-    h.update(ll.as_bytes());
-    Ok(ExportCode { key: hex(&h.finalize().as_bytes()[..16]), ll })
+pub fn export_code(decls: &[Ref<'_, IrDecl>], exports: &[(Ref<'_, lean_rt::views::Name>, String)]) -> Result<ModuleCode, String> {
+    emit::emit_exports(decls, exports).map(ModuleCode::new)
 }
 
-/// Compile `code` to the library `lib` (`lean_rt::capi::load_exports` loads it), its object kept in `dir/objects` by
-/// its key.
-pub fn build_exports(code: &ExportCode, dir: &Path, lib: &Path) -> Result<(), String> {
-    let bin = tools();
+/// Compile a standalone library, keeping the object in `dir/objects` by its key.
+pub fn build_module(code: &ModuleCode, dir: &Path, lib: &Path) -> Result<(), String> {
+    let bin = tools()?;
     let obj = object(&bin, &code.ll, &code.key, dir)?;
     let tmp = lib.with_extension(format!("so.tmp{}", std::process::id()));
     run(Command::new(bin.join("rust-lld")).args(["-flavor", "gnu", "-shared", "--strip-all", "-o"]).arg(&tmp).arg(&obj))?;
@@ -237,20 +238,21 @@ const LLC: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64
 /// Where the toolchain's LLVM tools are, found once per process.
 /// A packaged release bundles `opt`, `llc` and `rust-lld` under `<release>/sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin`
 /// beside `bin/leap-elab`; development builds outside a release fall back to `rustc --print sysroot`.
-pub fn tools() -> PathBuf {
-    static TOOLS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub fn tools() -> Result<PathBuf, String> {
+    static TOOLS: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     TOOLS.get_or_init(|| {
         if let Ok(exe) = std::env::current_exe()
             && let Some(root) = exe.parent().and_then(|p| p.parent())
         {
             let bundled = root.join("sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin");
             if bundled.join("opt").is_file() {
-                return bundled;
+                return Ok(bundled);
             }
         }
-        let out = Command::new("rustc").args(["--print", "sysroot"]).output().expect("rustc");
-        let sysroot = String::from_utf8(out.stdout).unwrap();
-        PathBuf::from(sysroot.trim()).join("lib/rustlib/x86_64-unknown-linux-gnu/bin")
+        let out = Command::new("rustc").args(["--print", "sysroot"]).output().map_err(|e| format!("rustc: {e}"))?;
+        if !out.status.success() { return Err(format!("rustc --print sysroot: {}", String::from_utf8_lossy(&out.stderr))); }
+        let sysroot = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+        Ok(PathBuf::from(sysroot.trim()).join("lib/rustlib/x86_64-unknown-linux-gnu/bin"))
     }).clone()
 }
 
@@ -343,6 +345,50 @@ mod tests {
     }
 
     #[test]
+    fn hot_image_respects_declaration_replacement() {
+        let dir = std::env::temp_dir().join(format!("leap-hot-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ir");
+        let decls = Obj::array([
+            mk_decl_call("Hot.caller", "Hot.value").erase(),
+            mk_decl_str_lit("Hot.value", "original").erase(),
+        ].into_iter());
+        let bytes = lean_rt::region::compact(decls.borrow(), 0x5600_0000_0000, &mut |_| unreachable!()).unwrap().bytes;
+        std::fs::write(&path, &bytes).unwrap();
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let r = lean_rt::region::map_section(&path, &std::fs::File::open(&path).unwrap(), 0, bytes.len(), &hash).unwrap();
+        let image = Image { begin: r.begin, size: r.size, hash };
+        let caller = r.root().array_get(0).downcast::<IrDecl>().unwrap();
+        let value = r.root().array_get(1).downcast::<IrDecl>().unwrap();
+        let code = hot_code(Obj::<Name>::of_str("Hot").borrow(), &[caller, value], &image);
+        let lib = dir.join("hot.so");
+        build_module(&code, &dir, &lib).unwrap();
+
+        let mut rt = Rt::new(TestHost);
+        rt.add_ir_decl(caller);
+        rt.add_ir_decl(value);
+        rt.finish_imports();
+        let f = rt.fun_id_of(Obj::<Name>::of_str("Hot.caller").borrow());
+        let call = |rt: &mut Rt<TestHost>| {
+            let start = lean_rt::obj::heartbeats();
+            let result = rt.call_values(f, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+            (result.borrow().str().to_owned(), lean_rt::obj::heartbeats() - start)
+        };
+        let cold = call(&mut rt);
+        assert_eq!(cold.0, "original");
+        let loaded = rt.load_native(&lib, &mut |_| Some(ModuleSource::Image(Image { begin: r.begin, size: r.size, hash }))).unwrap();
+        assert_eq!(loaded.functions, 2);
+        rt.activate_image_code(&[caller, value]);
+        assert_eq!(call(&mut rt), cold);
+        assert_eq!(rt.initialized_native_tables(), 1);
+        let replacement = mk_decl_str_lit("Hot.value", "replacement");
+        rt.replace_ir_decl(replacement.borrow());
+        rt.activate_image_code(&[value]);
+        assert_eq!(call(&mut rt).0, "replacement");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn zero_reloc_lazy_tables_and_multi_rt_slot_absorption() {
         let dir = std::env::temp_dir().join(format!("leap-lazy-native-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -363,7 +409,7 @@ mod tests {
             indirect: Default::default(),
             exported: Default::default(),
         };
-        let bin = tools();
+        let bin = tools().unwrap();
         let mods = [
             ("ModA", "leap_desc_test_a", img_a, decl_a.borrow()),
             ("ModB", "leap_desc_test_b", img_b, decl_b.borrow()),
@@ -529,7 +575,7 @@ mod tests {
             indirect: Default::default(),
             exported,
         };
-        let bin = tools();
+        let bin = tools().unwrap();
         let mods = [
             ("ModA", "leap_desc_prim_a", img_a, decl_a.borrow()),
             ("ModB", "leap_desc_prim_b", img_b, decl_b.borrow()),
@@ -616,7 +662,7 @@ mod tests {
             indirect: Default::default(),
             exported: Default::default(),
         };
-        let bin = tools();
+        let bin = tools().unwrap();
         let build_so = |name: &str, mods: &[(&str, &str, (usize, usize, [u8; 32]), Ref<'_, IrDecl>)]| {
             let mut objects = Vec::new();
             let mut symbols = Vec::new();
@@ -785,7 +831,7 @@ mod tests {
         let img_c = (decl_const_caller.borrow().addr(), 64usize, [41u8; 32]);
         let img_p = (decl_pap_caller.borrow().addr(), 64usize, [42u8; 32]);
         let layout = emit::Layout { profile: false, indirect: Default::default(), exported: Default::default() };
-        let bin = tools();
+        let bin = tools().unwrap();
         let mut objects = Vec::new();
         let mut symbols = Vec::new();
         let mut all_prims = std::collections::BTreeSet::new();

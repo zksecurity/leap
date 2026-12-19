@@ -1086,7 +1086,7 @@ fn build_with(
             &lane_out
         } else {
         let track_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
-        let index = match recovery::fork_lanes(lanes, out, shared, track_mem, &mut zygote) {
+        let (index, hot_job) = match recovery::fork_lanes(lanes, out, shared, track_mem, &mut zygote) {
             recovery::Fork::Parent(code) => {
                 // The lanes handed the zygote what they prepared and resolved: it keeps them for later runs.
                 // Prefix sets share one learned table keyed by their underlying external dependency set so
@@ -1117,7 +1117,7 @@ fn build_with(
                 std::mem::forget(cx);
                 return Some(code);
             }
-            recovery::Fork::Lane(index) => index,
+            recovery::Fork::Lane(index, job) => (index, job),
         };
         // The parent owns any background workspace-prefix image restage; never await or unlink its staging dir in a lane.
         std::mem::forget(deferred_dep_write.take());
@@ -1176,6 +1176,12 @@ fn build_with(
                 Err(reason) => panic!("{}: {reason}", crate::kernel::worker::LOST_IDLE),
             }
             kernel_setup = crate::instr::count_with_workers() - kernel_start;
+        }
+        if let Some(job) = hot_job {
+            if let Err(e) = job.build() && std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
+                eprintln!("[native] skipping hot library: {e}");
+            }
+            std::mem::forget(job);
         }
         stripe = Stripe::from_env();
         let modules: Vec<usize> = match std::env::var("LEAP_BUILD_MODULES") {

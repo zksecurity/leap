@@ -3370,6 +3370,12 @@ pub fn emit_index(symbols: &[String], prims: &[(String, String)]) -> String {
     for s in symbols {
         let _ = writeln!(out, "@{s} = external hidden constant i8");
     }
+    append_index(&mut out, symbols, prims);
+    out
+}
+
+/// Emit the index in the same LLVM module as a single descriptor or in a separate object for a set.
+pub(crate) fn append_index(out: &mut String, symbols: &[String], prims: &[(String, String)]) {
     let cstr = |out: &mut String, id: &str, bytes: &[u8]| {
         let _ = writeln!(out, "@{id} = private unnamed_addr constant [{} x i8] c\"{}\", section \"lean_load\", align 1", bytes.len(), bytes_lit(bytes));
     };
@@ -3389,8 +3395,8 @@ pub fn emit_index(symbols: &[String], prims: &[(String, String)]) -> String {
     let pty = "{ i64, i64 }";
     let prims_rel = if np > 0 {
         for (i, (p, rule)) in prims.iter().enumerate() {
-            cstr(&mut out, &format!("prim.{i}"), &encode_name(Obj::<lean_rt::views::Name>::of_str(p).borrow()));
-            cstr(&mut out, &format!("prim.rule.{i}"), format!("{rule}\0").as_bytes());
+            cstr(out, &format!("prim.{i}"), &encode_name(Obj::<lean_rt::views::Name>::of_str(p).borrow()));
+            cstr(out, &format!("prim.rule.{i}"), format!("{rule}\0").as_bytes());
         }
         let prim_entries: Vec<String> = (0..np).map(|i| {
             let at = |f: u32| format!("getelementptr ([{np} x {pty}], ptr @prims, i64 0, i64 {i}, i32 {f})");
@@ -3407,7 +3413,6 @@ pub fn emit_index(symbols: &[String], prims: &[(String, String)]) -> String {
         lean_rt::native::INDEX_SYMBOL,
         lean_rt::native::VERSION
     );
-    out
 }
 
 /// The C definitions of `@[export]` declarations, each `(declaration, symbol)` of `exports` with its IR signature among
