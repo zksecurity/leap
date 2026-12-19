@@ -1,0 +1,177 @@
+//! Environments in values published through Lean references and tasks.
+//!
+//! The module and its imported objects are already available to each
+//! runtime. Extension slots, epochs and the caches of projected maps are
+//! local. Carry the selected names, extension changes and pending proof
+//! slots instead. Only the paths from the shared value to a local view
+//! need reconstruction. Mutable nodes are boundaries of their own.
+#![forbid(unsafe_code)]
+use super::*;
+use crate::expr::syntax_value::SyntaxName;
+use lean_rt::containers::{External, ExternalKind};
+
+pub(in crate::elab::lean_meta) enum Part {
+    Compound,
+    /// Field 2 holds the result, without the sender's completed task.
+    Environment,
+    Constants { names: Vec<SyntaxName>, extra: Vec<SyntaxName> },
+    Extensions { keys: Vec<usize>, journal: Box<checked::Snapshot> },
+    Modules,
+    Async { public: bool },
+}
+
+impl ExternalKind for Part {
+    const KIND: usize = 24;
+}
+
+#[inline(always)]
+pub(in crate::elab::lean_meta) fn local(o: Ref<'_>) -> bool {
+    matches!(o.external_word(), Some((K_CONSTS | K_EXTS | K_MODULES | K_ASYNC_CONSTS, _)))
+}
+
+/// The descriptor has no Lean pointers. Its arguments are ordinary
+/// children, so the existing publication walk owns and shares them,
+/// including cells and promises also reachable outside the environment.
+impl Part {
+    pub(in crate::elab::lean_meta) fn pack(self, value: Obj) -> Obj {
+        let part = Obj::<External<Part>>::new_sync(self).erase();
+        Obj::ctor(MAX_CTOR_TAG, [part, value], 0)
+    }
+}
+
+#[inline(always)]
+pub(in crate::elab::lean_meta) fn packed(o: Ref<'_>) -> bool {
+    !o.is_scalar() && o.tag() == MAX_CTOR_TAG && o.num_objs() == 2
+        && o.field(0).external::<Part>().is_some()
+}
+
+/// Lookups on a saved map select helper declarations through the
+/// theorem that owned them, even if it published them after the save.
+#[inline]
+pub(super) fn excluded<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> bool {
+    let Some(names) = &constants_ref(consts).saved else { return false };
+    let e = rt.host.elab_ref();
+    !names.contains(&n) && !e.m.finds_imported(n)
+        && e.proof_branches.owner(n).or_else(|| pending_owner(e, n))
+            .is_none_or(|owner| !names.contains(&owner))
+}
+
+pub(in crate::elab::lean_meta) fn capture<C: Core>(
+    rt: &mut Rt<H<C>>, o: Ref<'_>,
+) -> R<(Part, Vec<Obj>)> {
+    let mut children = Vec::new();
+    let part = match o.external_word().expect("a native environment field").0 {
+        K_CONSTS => {
+            let map = constants_ref(o);
+            let module = rt.elab().module;
+            let names = rt.elab().m.module_constants(module, true);
+            let table = &rt.host.elab_ref().m.st_ref().names;
+            let names = names.into_iter().filter(|&n| !hidden_constant(rt, o, n))
+                .map(|n| SyntaxName::capture(table, n)).collect();
+            let mut extra = Vec::new();
+            if let Some(additions) = &map.extra {
+                for (&n, binding) in additions {
+                    extra.push(SyntaxName::capture(table, Name(n)));
+                    children.push(binding.0.clone().expect("live map insertion"));
+                }
+            }
+            Part::Constants { names, extra }
+        }
+        K_EXTS => {
+            let v = exts_version(o)?;
+            sync_version(rt, v)?;
+            let mut states = realize::version_states(rt, v);
+            let exts = &rt.host.exts;
+            for &i in exts.carried.iter() {
+                if let Some(s) = exts.base.get(&i) { states.entry(i).or_insert_with(|| s.clone()); }
+            }
+            let mut keys = Vec::with_capacity(states.len());
+            for (i, state) in states {
+                keys.push(i);
+                children.push(state.into_obj());
+            }
+            let journal = checked::Snapshot::capture(rt, v, &mut |s| {
+                let j = children.len();
+                children.push(s.into_obj());
+                j
+            });
+            Part::Extensions { keys, journal: Box::new(journal) }
+        }
+        K_MODULES => Part::Modules,
+        K_ASYNC_CONSTS => {
+            let (public, constants, base) = async_consts::parts(o);
+            children.push(constants);
+            children.extend(base);
+            Part::Async { public }
+        }
+        _ => unreachable!("a shared environment field"),
+    };
+    Ok((part, children))
+}
+
+#[inline]
+pub(in crate::elab::lean_meta) fn receive<C: Core>(rt: &mut Rt<H<C>>, value: Obj) -> Obj {
+    if !packed(value.borrow()) { return value; }
+    unpack(rt, value.borrow())
+}
+
+/// Rebuild a shared path just once, independently of its depth or
+/// the number of aliases of an extension array.
+#[cold]
+fn unpack<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> Obj {
+    let mut stack = vec![(value, false)];
+    let mut local = FxHashMap::<usize, Obj>::default();
+    while let Some((o, finish)) = stack.pop() {
+        if local.contains_key(&o.addr()) { continue; }
+        let payload = o.field(1);
+        let children = payload.children_slice();
+        if !finish {
+            stack.push((o, true));
+            stack.extend(children.iter().copied().filter(|&c| packed(c)).map(|c| (c, false)));
+            continue;
+        }
+        let part = o.field(0).external::<Part>().expect("a shared view").get();
+        let child = |i: usize| {
+            let c = children[i];
+            local.get(&c.addr()).cloned().unwrap_or_else(|| c.to_owned())
+        };
+        let output = match part {
+            Part::Compound | Part::Environment => {
+                let mut shell = Shell::of(payload);
+                for i in 0..children.len() {
+                    let v = child(i);
+                    shell.set(i, if i == 2 && matches!(part, Part::Environment) {
+                        Obj::completed_task(v, rt.tasks.owner_id())
+                    } else { v });
+                }
+                shell.finish()
+            }
+            Part::Constants { names, extra } => {
+                let table = &mut rt.elab().m.st().names;
+                let saved = names.iter().map(|n| n.intern(table)).collect::<FxHashSet<_>>();
+                let extra: Vec<_> = extra.iter().map(|n| n.intern(table)).collect();
+                let exts = &rt.host.exts;
+                let added = (!extra.is_empty()).then(|| extra.iter().enumerate().map(|(i, n)| {
+                    (n.0, std::rc::Rc::new(ExtraConst(Some(child(i)), exts.retired_objects.clone())))
+                }).collect());
+                constants_object_with_extra(exts, exts.current_epoch, &exts.added_at, added, Some(std::rc::Rc::new(saved)))
+            }
+            Part::Extensions { keys, journal } => {
+                let states = keys.iter().enumerate().map(|(j, &i)| (i, State::from(child(j)))).collect();
+                let exts = &mut rt.host.exts;
+                let version = exts.push_marked_version(states, 0, Marks::through(usize::MAX));
+                let v = version.borrow().external::<Version>().expect("an extension array").get().index;
+                exts.frozen_lsp_versions.insert(v);
+                journal.install(exts, v, |j| State::from(child(j)));
+                version
+            }
+            Part::Modules => Obj::<External<realize::Root>>::new(realize::Root::current(rt.host.exts.retired_objects.clone())).erase(),
+            Part::Async { public } => {
+                let base = (children.len() == 2).then(|| child(1));
+                async_consts::collection(&mut rt.host.exts, child(0), *public, base)
+            }
+        };
+        local.insert(o.addr(), output);
+    }
+    local.remove(&value.addr()).expect("root of a shared view")
+}

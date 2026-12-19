@@ -101,19 +101,37 @@ impl Projections {
 /// environment drops those writes with its version, including branches
 /// created by `withoutModifyingEnv` and equation statement generation.
 #[derive(Default)]
-pub(super) struct Versions(FxHashMap<usize, Changes>);
+pub(super) struct Versions {
+    writes: FxHashMap<usize, Changes>,
+    saved: FxHashMap<usize, Rc<Saved>>,
+}
+
+/// A checked array can be saved before any of the producers it names
+/// finish. Its readers must select the same prefix even when the caller
+/// has already committed it, or is working on a different proof.
+struct Saved {
+    proofs: Vec<ProofValue>,
+    following: Vec<(ProofValue, Changes)>,
+    native: Changes,
+}
 
 impl Versions {
-    pub(super) fn remove(&mut self, version: usize) { self.0.remove(&version); }
+    pub(super) fn remove(&mut self, version: usize) {
+        self.writes.remove(&version);
+        self.saved.remove(&version);
+    }
 
     pub(super) fn inherit(&mut self, from: usize, to: usize) {
-        if let Some(changes) = self.0.get(&from).cloned() {
-            self.0.insert(to, changes);
+        if let Some(changes) = self.writes.get(&from).cloned() {
+            self.writes.insert(to, changes);
+        }
+        if let Some(saved) = self.saved.get(&from).cloned() {
+            self.saved.insert(to, saved);
         }
     }
 
     pub(super) fn tracks(&self, version: usize, index: usize) -> bool {
-        self.0.get(&version).is_some_and(|edits| edits.contains_key(&index))
+        self.writes.get(&version).is_some_and(|edits| edits.contains_key(&index))
     }
 }
 
@@ -126,7 +144,7 @@ pub(super) fn forward<C: Core>(
     sync_version(rt, from)?;
     sync_version(rt, version)?;
     let mut states = realize::version_states(rt, from);
-    let versions = &rt.host.exts.sync_versions.0;
+    let versions = &rt.host.exts.sync_versions.writes;
     let mut edits = versions.get(&from).cloned().unwrap_or_default();
     for &i in indices {
         if let Some(value) = realize::version_state(rt, version, i) {
@@ -138,8 +156,10 @@ pub(super) fn forward<C: Core>(
     }
     let scope = realize::extension_scope(rt, from);
     let out = rt.host.exts.push_version(states, scope);
+    let index = exts_version(out.borrow())?;
+    rt.host.exts.sync_versions.inherit(from, index);
     if !edits.is_empty() {
-        rt.host.exts.sync_versions.0.insert(exts_version(out.borrow())?, edits);
+        rt.host.exts.sync_versions.writes.insert(index, edits);
     }
     Ok(State::from(out))
 }
@@ -191,7 +211,7 @@ impl Edit {
     pub(super) fn record(self, exts: &mut Exts, updated: &Obj) -> R<()> {
         let v = exts_version(updated.borrow())?;
         let i = ext_idx(self.ext.ref_handle());
-        let edits = exts.sync_versions.0.entry(v).or_default();
+        let edits = exts.sync_versions.writes.entry(v).or_default();
         let change = edits.entry(i).or_insert_with(|| Rc::new(Change::new(self.ext, self.before)));
         if let Some(action) = self.action { Rc::make_mut(change).actions.push_back(action); }
         Ok(())
@@ -240,26 +260,11 @@ impl View {
     }
 
     pub(super) fn capture(&self, add: &mut impl FnMut(State) -> usize) -> PendingWrites {
-        PendingWrites(self.following.iter().map(|(proof, edits)| {
-            let writes = edits.iter().map(|(&index, change)| CapturedChange {
-                index,
-                ext: add(change.ext.clone()),
-                before: add(change.before.clone()),
-                actions: change.actions.iter().map(|action| action.map(|v| add(v.clone()))).collect(),
-            }).collect();
-            (proof.clone(), writes)
-        }).collect())
+        PendingWrites::capture(&self.following, add)
     }
 
     pub(super) fn install(&mut self, pending: &PendingWrites, state: impl Fn(usize) -> State) {
-        self.following = pending.0.iter().map(|(proof, writes)| {
-            let edits = writes.iter().map(|write| {
-                let mut change = Change::new(state(write.ext), state(write.before));
-                change.actions = write.actions.iter().map(|a| a.map(|&j| state(j))).collect();
-                (write.index, Rc::new(change))
-            }).collect();
-            (proof.clone(), edits)
-        }).collect();
+        self.following = pending.install(&state);
     }
 }
 
@@ -272,6 +277,78 @@ struct CapturedChange {
     ext: usize,
     before: usize,
     actions: Vec<Action<usize>>,
+}
+
+fn capture_changes(edits: &Changes, add: &mut impl FnMut(State) -> usize) -> Vec<CapturedChange> {
+    edits.iter().map(|(&index, change)| CapturedChange {
+        index,
+        ext: add(change.ext.clone()),
+        before: add(change.before.clone()),
+        actions: change.actions.iter().map(|action| action.map(|v| add(v.clone()))).collect(),
+    }).collect()
+}
+
+fn restore_changes(writes: &[CapturedChange], state: &impl Fn(usize) -> State) -> Changes {
+    writes.iter().map(|write| {
+        let mut change = Change::new(state(write.ext), state(write.before));
+        change.actions = write.actions.iter().map(|a| a.map(|&j| state(j))).collect();
+        (write.index, Rc::new(change))
+    }).collect()
+}
+
+impl PendingWrites {
+    fn capture(groups: &[(ProofValue, Changes)], add: &mut impl FnMut(State) -> usize) -> Self {
+        Self(groups.iter().map(|(proof, edits)| (proof.clone(), capture_changes(edits, add))).collect())
+    }
+
+    fn install(&self, state: &impl Fn(usize) -> State) -> Vec<(ProofValue, Changes)> {
+        self.0.iter().map(|(proof, writes)| (proof.clone(), restore_changes(writes, state))).collect()
+    }
+}
+
+/// A cell can outlive the sender's active command and its entire runtime.
+/// Keep the producer slots themselves and index the other roots in the
+/// same graph as the extension array.
+pub(in crate::elab::lean_meta) struct Snapshot {
+    proofs: Vec<ProofValue>,
+    following: PendingWrites,
+    native: Vec<CapturedChange>,
+    current: Vec<CapturedChange>,
+}
+
+impl Snapshot {
+    pub(super) fn capture<C: Core>(rt: &Rt<H<C>>, v: usize, add: &mut impl FnMut(State) -> usize) -> Self {
+        let exts = &rt.host.exts;
+        let sync = &exts.sync;
+        let (proofs, following, native) = match exts.sync_versions.saved.get(&v) {
+            Some(s) => (s.proofs.clone(), s.following.as_slice(), Some(&s.native)),
+            None => {
+                let m = &rt.host.elab_ref().m;
+                let env = m.env();
+                let proofs = env.proof_branches.names().filter(|&n| !m.is_hidden(n))
+                    .filter_map(|n| env.index_of(n).and_then(|i| env.proof_at(i)).cloned()).collect();
+                (proofs, sync.following.as_slice(), sync.branch.as_ref().filter(|_| IN_PROOF_WORKER.get()))
+            }
+        };
+        let current = exts.sync_versions.writes.get(&v);
+        Self {
+            proofs,
+            following: PendingWrites::capture(following, add),
+            native: native.map_or_else(Vec::new, |edits| capture_changes(edits, add)),
+            current: current.map_or_else(Vec::new, |edits| capture_changes(edits, add)),
+        }
+    }
+
+    pub(super) fn install(&self, exts: &mut Exts, v: usize, state: impl Fn(usize) -> State) {
+        let saved = Saved {
+            proofs: self.proofs.clone(), following: self.following.install(&state),
+            native: restore_changes(&self.native, &state),
+        };
+        exts.sync_versions.saved.insert(v, Rc::new(saved));
+        if !self.current.is_empty() {
+            exts.sync_versions.writes.insert(v, restore_changes(&self.current, &state));
+        }
+    }
 }
 
 /// Rebuilding an environment for a new constants epoch keeps the same
@@ -425,10 +502,10 @@ pub(in crate::elab::lean_meta) fn changed_checked<C: Core>(
     rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Env<'_>,
 ) -> R<Vec<usize>> {
     let v = checked_exts_version(rt, env.get())?;
-    if !rt.host.exts.sync_versions.0.contains_key(&v) { return Ok(Vec::new()); }
+    if !rt.host.exts.sync_versions.writes.contains_key(&v) { return Ok(Vec::new()); }
     let old = checked_exts_version(rt, env0)?;
     if v == old { return Ok(Vec::new()); }
-    let log = &rt.host.exts.sync_versions.0;
+    let log = &rt.host.exts.sync_versions.writes;
     Ok(log[&v].iter().filter_map(|(&i, change)| {
         let unchanged = log.get(&old).and_then(|writes| writes.get(&i))
             .is_some_and(|earlier| Rc::ptr_eq(change, earlier));
@@ -439,7 +516,7 @@ pub(in crate::elab::lean_meta) fn changed_checked<C: Core>(
 pub(super) fn carry<C: Core>(
     rt: &mut Rt<H<C>>, env: Env<'_>, version: usize, checked: usize, i: usize,
 ) -> R<bool> {
-    let log = &rt.host.exts.sync_versions.0;
+    let log = &rt.host.exts.sync_versions.writes;
     let local = log.get(&version).and_then(|edits| edits.get(&i));
     let checked_change = log.get(&checked).and_then(|edits| edits.get(&i));
     let Some(write) = checked_change.or(local) else { return Ok(false); };
@@ -520,10 +597,17 @@ pub(in crate::elab) fn join_proof_updates<C: Core>(
 }
 
 pub(super) fn pending<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>) -> R<Option<State>> {
-    if rt.host.elab_ref().m.env().proof_branches.is_empty() { return Ok(None); }
+    if rt.host.exts.sync_versions.saved.is_empty() && rt.host.elab_ref().m.env().proof_branches.is_empty() {
+        return Ok(None);
+    }
     let i = ext_idx(ext);
     realize::with_environment(rt, env, |rt| {
-        let proofs = extension_producers(rt, env, None);
+        let v = checked_exts_version(rt, env.get())?;
+        let saved = rt.host.exts.sync_versions.saved.get(&v).cloned();
+        let proofs = match &saved {
+            Some(s) => s.proofs.clone(),
+            None => extension_producers(rt, env, None),
+        };
         if proofs.is_empty() { return Ok(None); }
         let mut prior = Vec::new();
         for (j, proof) in proofs.iter().enumerate() {
@@ -534,19 +618,21 @@ pub(super) fn pending<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>) ->
             }
         }
         if prior.is_empty() { return Ok(None); }
-        let v = checked_exts_version(rt, env.get())?;
         let sync = &rt.host.exts.sync;
-        let following: Vec<_> = sync.following.iter().filter_map(|(p, edits)| {
+        let groups = saved.as_ref().map_or(&sync.following, |s| &s.following);
+        let following: Vec<_> = groups.iter().filter_map(|(p, edits)| {
             let change = edits.get(&i)?;
             let j = proofs.iter().position(|q| p.same_producer(q))?;
             Some((j, change.clone()))
         }).collect();
         // An inline proof on the command thread already recorded its
         // native writes in the group following the previous fork.
-        let native = if IN_PROOF_WORKER.get() {
-            sync.branch.as_ref().and_then(|edits| edits.get(&i)).cloned()
-        } else { None };
-        let current = rt.host.exts.sync_versions.0.get(&v).and_then(|edits| edits.get(&i)).cloned();
+        let native = match &saved {
+            Some(s) => s.native.get(&i).cloned(),
+            None if IN_PROOF_WORKER.get() => sync.branch.as_ref().and_then(|edits| edits.get(&i)).cloned(),
+            None => None,
+        };
+        let current = rt.host.exts.sync_versions.writes.get(&v).and_then(|edits| edits.get(&i)).cloned();
         let input = match following.first().map(|(_, c)| c).or(native.as_ref()).or(current.as_ref()) {
             Some(change) => change.before.clone(),
             None => env_state(rt, ext, v, env)?,
@@ -615,7 +701,7 @@ pub(super) fn declaration<C: Core>(
         let exts = &rt.host.exts;
         exts.sync.history.range((i, branch.position + 1)..=(i, u32::MAX)).next()
             .map(|(_, input)| input.clone())
-            .or_else(|| exts.sync_versions.0.get(&local)?.get(&i).map(|edit| edit.before.clone()))
+            .or_else(|| exts.sync_versions.writes.get(&local)?.get(&i).map(|edit| edit.before.clone()))
     } else { None };
     if let Some(packet) = packet {
         let mut value = match before {

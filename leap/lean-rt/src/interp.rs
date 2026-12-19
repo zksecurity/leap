@@ -1029,6 +1029,9 @@ pub trait Host: Sized {
     fn retain_shared_value(rt: &mut Rt<Self>, value: Ref<'_>, previous: usize) -> R<Obj> {
         Self::retain_cell_value(rt, value, previous)
     }
+    /// Rebuild any host-local views in a value published by another
+    /// runtime. The public cell and task keep their original identity.
+    fn acquire_shared_value(_: &mut Rt<Self>, value: Obj) -> Obj { value }
     /// Whether an already-persistent global constant is pure-immutable (no Promise, unstable Task, or host version handle).
     fn check_global_constant(_: &mut Rt<Self>, _value: Ref<'_>) -> bool { true }
     fn ext_tag(rt: &mut Rt<Self>, o: Ref<'_>) -> R<usize>;
@@ -3843,7 +3846,7 @@ impl<H: Host> Rt<H> {
                     #[cfg(not(feature = "rc-check"))]
                     if inline {
                         let r = ref_at!(reference);
-                        let value = if take { crate::prims::sys::take_ref(self, r) } else { r.read_ref_cell(false) };
+                        let value = if take { crate::prims::sys::take_ref(self, r) } else { crate::prims::sys::read_ref(self, r) };
                         wr!(x, value.into_raw() as u64);
                         continue;
                     }

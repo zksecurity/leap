@@ -97,6 +97,7 @@ pub(super) fn swap_checkpoint_extensions(exts: &mut Exts, saved: &mut Checkpoint
 pub(super) fn checkpoint_extensions_current(exts: &Exts, saved: &Checkpoint) -> bool {
     saved.0.extensions_current(exts)
 }
+pub(super) mod transfer;
 mod async_consts;
 mod documents;
 mod checked;
@@ -1021,6 +1022,8 @@ type ExtraConsts = im::HashMap<u32, std::rc::Rc<ExtraConst>, rustc_hash::FxBuild
 
 struct Constants {
     bindings: Bindings,
+    /// Module names selected before this map left its original runtime.
+    saved: Option<std::rc::Rc<FxHashSet<Name>>>,
     epoch_scope: usize,
     /// Unchecked `ConstantInfo`s inserted directly into this `SMap` (`SMap.insert` / `Kernel.Environment.add`,
     /// e.g. `lakeAdd` loading a cached `lakefile.olean`), kept lazily without materializing `map₁`.
@@ -1070,13 +1073,16 @@ impl Drop for Constants {
 }
 
 fn constants_object(exts: &Exts, epoch_scope: usize, bindings: &Bindings) -> Obj {
-    constants_object_with_extra(exts, epoch_scope, bindings, None)
+    constants_object_with_extra(exts, epoch_scope, bindings, None, None)
 }
 
-fn constants_object_with_extra(exts: &Exts, epoch_scope: usize, bindings: &Bindings, extra: Option<ExtraConsts>) -> Obj {
+fn constants_object_with_extra(
+    exts: &Exts, epoch_scope: usize, bindings: &Bindings, extra: Option<ExtraConsts>, saved: Option<std::rc::Rc<FxHashSet<Name>>>,
+) -> Obj {
     let scope = epoch_scope >> 32;
     let constants = Constants {
         bindings: bindings.clone(),
+        saved,
         epoch_scope,
         extra,
         materialized: std::cell::Cell::new((0, 0)),
@@ -1096,7 +1102,7 @@ fn constants_insert<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, key: Ref<'_>, v
     let prev = constants_ref(consts);
     let mut extra = prev.extra.clone().unwrap_or_default();
     extra.insert(n.0, std::rc::Rc::new(ExtraConst(Some(value.to_owned()), prev.retired.clone())));
-    constants_object_with_extra(&rt.host.exts, prev.epoch_scope, &prev.bindings, Some(extra))
+    constants_object_with_extra(&rt.host.exts, prev.epoch_scope, &prev.bindings, Some(extra), prev.saved.clone())
 }
 
 #[inline(always)]
@@ -2561,7 +2567,7 @@ fn diagnostic_auxiliary_environment<C: Core>(
         assert!(binding.retired.set(RetiredConstant { forms: [Some(private), public], staged: None }).is_ok());
         bindings.insert(c.name.0, binding);
     }
-    let consts = constants_object_with_extra(&rt.host.exts, constants.epoch_scope, &bindings, constants.extra.clone());
+    let consts = constants_object_with_extra(&rt.host.exts, constants.epoch_scope, &bindings, constants.extra.clone(), constants.saved.clone());
     let mut env = State::from(with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), consts));
     for aux in auxiliary {
         if let Some(info) = &aux.matcher {
@@ -3598,8 +3604,13 @@ pub(super) fn hidden<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
 }
 
 #[inline]
+fn hidden_constant<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> bool {
+    rt.host.exts.hidden_at(consts, n) || transfer::excluded(rt, consts, n)
+}
+
+#[inline]
 fn hidden_binding<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
-    rt.host.exts.hidden_at(env.constants(), n)
+    hidden_constant(rt, env.constants(), n)
         || (env.scope() == 0 && rt.host.has_elab() && rt.host.elab_ref().hidden_by_realization(n))
 }
 
@@ -3647,7 +3658,8 @@ fn shadowed_proof<C: Core>(e: &mut crate::elab::Elab<C>, n: Name, exporting: boo
 /// `env` at constants epoch `epoch`: a copy whose kernel environment carries it.
 fn with_epoch<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, epoch: usize) -> Obj {
     let extra = if env.engine() { constants_ref(env.constants()).extra.clone() } else { None };
-    let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(env, epoch), &rt.host.exts.added_at, extra);
+    let saved = env.engine().then(|| constants_ref(env.constants()).saved.clone()).flatten();
+    let consts = constants_object_with_extra(&rt.host.exts, realize::with_epoch_data(env, epoch), &rt.host.exts.added_at, extra, saved);
     with_env_constants(&mut rt.host.exts, rt.tasks.owner_id(), env.get(), consts)
 }
 
@@ -4669,7 +4681,7 @@ fn current_type_binding<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>)
     let consts = env.constants();
     let public = env.exporting();
     retired_constant(rt, consts, n, public).is_none()
-        && !rt.host.exts.hidden_at(consts, n)
+        && !hidden_constant(rt, consts, n)
         && (!public || rt.elab().m.contains_public(n))
 }
 
@@ -4890,7 +4902,7 @@ fn find_form<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, form: Form
             }
             let id = env.scope();
             let consts = env.constants();
-            if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+            if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
                 let public = env.exporting();
                 let generation = memo_generation(&mut rt.host);
                 let bindings = &constants_ref(consts).bindings;
@@ -4997,7 +5009,7 @@ fn module_constant_map_in<'a, C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'a>) -> R<
     if made_at == revision && let Some(existing) = constants.cache.get(addr) { return Ok(existing); }
     let epoch = constants.epoch_scope;
     // Captured readers can carry distinct bindings at the same epoch.
-    let cacheable = constants.bindings.ptr_eq(&rt.host.exts.added_at);
+    let cacheable = constants.saved.is_none() && constants.bindings.ptr_eq(&rt.host.exts.added_at);
     let module = rt.elab().module;
     if cacheable && let Some((m, e, r, o)) = &rt.host.exts.module_constant_map
         && *m == module.0 && *e == epoch && *r == revision
@@ -5354,7 +5366,7 @@ pub(super) fn is_ctor_in_env<C: Core>(
     if checked_env.engine() && checked_env.full() && !name_any.is_scalar() {
         let id = checked_env.scope();
         let consts = checked_env.constants();
-        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
             let public = checked_env.exporting();
             let generation = memo_generation(&mut rt.host);
             let bindings = &constants_ref(consts).bindings;
@@ -5391,7 +5403,7 @@ pub(super) fn ctor_num_params_in_env<C: Core>(
     if checked_env.engine() && checked_env.full() && !name_any.is_scalar() {
         let id = checked_env.scope();
         let consts = checked_env.constants();
-        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
             let public = checked_env.exporting();
             let generation = memo_generation(&mut rt.host);
             let bindings = &constants_ref(consts).bindings;
@@ -5439,7 +5451,7 @@ pub(super) fn const_exists_in_env<C: Core>(
     if checked_env.engine() && checked_env.full() && !name_any.is_scalar() {
         let id = checked_env.scope();
         let consts = checked_env.constants();
-        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
             let public = checked_env.exporting();
             let generation = memo_generation(&mut rt.host);
             let bindings = &constants_ref(consts).bindings;
@@ -5475,7 +5487,7 @@ pub(super) fn ctor_info_in_env<C: Core>(
     if checked_env.engine() && checked_env.full() && !name_any.is_scalar() {
         let id = checked_env.scope();
         let consts = checked_env.constants();
-        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
             let public = checked_env.exporting();
             let generation = memo_generation(&mut rt.host);
             let bindings = &constants_ref(consts).bindings;
@@ -5537,7 +5549,7 @@ pub(super) fn induct_has_no_ctors_in_env<C: Core>(
     if checked_env.engine() && checked_env.full() && !name_any.is_scalar() {
         let id = checked_env.scope();
         let consts = checked_env.constants();
-        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
             let public = checked_env.exporting();
             let generation = memo_generation(&mut rt.host);
             let bindings = &constants_ref(consts).bindings;
@@ -5678,7 +5690,7 @@ pub(super) fn ctor_val_obj_in_env<C: Core>(
     if checked_env.engine() && checked_env.full() && !name_any.is_scalar() {
         let id = checked_env.scope();
         let consts = checked_env.constants();
-        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
             let public = checked_env.exporting();
             let generation = memo_generation(&mut rt.host);
             let bindings = &constants_ref(consts).bindings;
@@ -5731,7 +5743,7 @@ pub(super) fn induct_num_params_in_env<C: Core>(
     if checked_env.engine() && checked_env.full() && !name_any.is_scalar() {
         let id = checked_env.scope();
         let consts = checked_env.constants();
-        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
             let public = checked_env.exporting();
             let generation = memo_generation(&mut rt.host);
             let bindings = &constants_ref(consts).bindings;
@@ -5790,7 +5802,7 @@ pub(super) fn induct_num_ctors_in_env<C: Core>(
     if checked_env.engine() && checked_env.full() && !name_any.is_scalar() {
         let id = checked_env.scope();
         let consts = checked_env.constants();
-        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() {
+        if (id == 0 || rt.host.exts.realizations.active() == id) && constants_ref(consts).extra.is_none() && constants_ref(consts).saved.is_none() {
             let public = checked_env.exporting();
             let generation = memo_generation(&mut rt.host);
             let bindings = &constants_ref(consts).bindings;
@@ -6063,7 +6075,7 @@ fn constants_find_active<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, key: Ref<'
 
 fn constant_at<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name) -> Option<State> {
     if let Some(ci) = retired_constant(rt, consts, n, false) { return ci; }
-    if rt.host.exts.hidden_at(consts, n) {
+    if hidden_constant(rt, consts, n) {
         return None;
     }
     constant_info_in::<C, true>(&mut rt.host, n)
@@ -6252,7 +6264,7 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
     if let Some(form) = retained_form(rt, consts, n, env.exporting()) {
         return Ok(form.is_some() as u64);
     }
-    if shadowed_proof(rt.elab(), n, env.exporting()) { return Ok(0); }
+    if transfer::excluded(rt, consts, n) || shadowed_proof(rt.elab(), n, env.exporting()) { return Ok(0); }
     if env.exporting() {
         let e = rt.host.elab_ref();
         return Ok((!hidden(rt, env, n) && (public_on_proof(e, n) || e.m.contains_public(n))) as u64);
@@ -12026,7 +12038,7 @@ fn reverse_field_lookup_names<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, field: &
             if let Some(ci) = retired_constant(rt, consts, n, false) {
                 return ci.is_some();
             }
-            if rt.host.exts.hidden_at(consts, n) {
+            if hidden_constant(rt, consts, n) {
                 return false;
             }
             let viewing = rt.elab().m.suspend_branch_view();
