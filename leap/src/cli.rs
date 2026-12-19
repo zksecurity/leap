@@ -6298,11 +6298,12 @@ fn download_archives(keys: Vec<(String, crate::artifact::Hash, bool)>, cfg: Buil
             if let Some(home) = home {
                 return vec![(package, if crate::build::dependency_cache::had(&key, &home) { Fetched::Had } else { Fetched::Missing }, false)];
             }
+            let name = package.as_str();
             std::thread::scope(|s| {
                 let mut beside = None;
                 let downloading = || {
-                    log_line(cfg, &format!("Downloading {package} from the leap cache..."));
-                    if top { beside = Some(s.spawn(|| download_derived(&package, &key, false, cfg))); }
+                    log_line(cfg, &format!("Downloading {name} from the leap cache..."));
+                    if top { beside = Some(s.spawn(move || download_derived(name, &key, false, cfg))); }
                 };
                 // The top package's archive, the largest, shows its progress.
                 let fetched = crate::build::dependency_cache::download(&key, &crate::elab::lean_meta::cache_dir(), false, top, downloading)
