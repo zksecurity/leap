@@ -7338,7 +7338,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 {
                     let env = cell.borrow().with_value(rt, |st| State::of(st.env()));
                     let lean_owner = super::syntax::lean_name_owned(&mut rt.host, owner);
-                    realize::local_realization_aux_lemma_state(rt, env.ref_handle(), lean_owner.borrow())?
+                    realize::local_realization_aux_lemma_state(rt, env.ref_handle(), lean_owner.borrow().erase())?
                 } else {
                     None
                 };
