@@ -218,10 +218,16 @@ impl Edit {
     }
 }
 
-/// The first local write after a fork preserves the input shared by
-/// the preceding proofs. The upper bound is exclusive. A run of proofs
-/// without an intervening write needs no additional extension roots.
-pub(super) type History = im::OrdMap<(usize, u32), State>;
+/// The first write after a fork preserves the input shared by the
+/// preceding readers. Proofs select a local root, native realization
+/// contexts select the checked root at enableRealizationsForConst.
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum Reader {
+    Proof(u32),
+    Realization(u32),
+}
+
+pub(super) type History = im::OrdMap<(usize, Reader), State>;
 
 /// Native views are persistent. The proof's journal follows the same
 /// checkpoints and realization contexts as its other extension states.
@@ -483,7 +489,38 @@ fn append(edits: &mut Changes, i: usize, change: &Rc<Change>) {
     }
 }
 
-fn install<C: Core>(rt: &mut Rt<H<C>>, i: usize, value: State) -> R<()> {
+/// Native declarations, including matchers staged as auxiliaries, can
+/// enable realizations before they are installed in the kernel. Keep
+/// their replay inputs by position, without freezing another environment.
+pub(super) fn native_inputs<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, owner: Name) -> R<State> {
+    let checked = checked_exts(rt, env)?;
+    let Some(site) = rt.host.elab_ref().realizations_enabled.positions.get(&owner).copied() else {
+        return Ok(State::from(checked));
+    };
+    let version = exts_version(checked.borrow())?;
+    let mut states = realize::version_states(rt, version);
+    for descriptor in replay_extensions(rt)?.iter() {
+        let i = ext_idx(descriptor.ref_handle());
+        let range = (i, Reader::Realization(site.position + 1))..=(i, Reader::Realization(u32::MAX));
+        if let Some((_, input)) = rt.host.exts.sync.history.range(range).next() {
+            states.insert(i, input.clone());
+        }
+    }
+    let scope = realize::extension_scope(rt, version);
+    Ok(State::from(rt.host.exts.push_version(states, scope)))
+}
+
+fn install<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, input: &State, value: State) -> R<()> {
+    let i = ext_idx(ext);
+    let end = rt.host.elab_ref().realizations_enabled.next;
+    let key = (i, Reader::Realization(end));
+    if end != 0 && !ext.field(3).is_scalar() && *input != value && !rt.host.exts.sync.history.contains_key(&key) {
+        let input = match rt.host.exts.sync.checked.get(&i) {
+            Some(s) if *s == *input => s.clone(),
+            _ => State::from(publish_value(rt, input.ref_handle())?),
+        };
+        rt.host.exts.sync.history.insert(key, input);
+    }
     let before = rt.host.exts.sync.checked.get(&i).or_else(|| rt.host.exts.base.get(&i)).cloned();
     let previous = before.as_ref().map_or(Ref::scalar(0), |s| s.ref_handle());
     let published = realize::updated_state(rt, value.ref_handle(), previous)?.0;
@@ -550,7 +587,11 @@ impl Replay {
     /// Keep the caller's branch-local array. Only the checked kernel
     /// sees the effects of `Environment.replayConsts.replayKernel`.
     pub(super) fn replay<C: Core>(&self, rt: &mut Rt<H<C>>, caller: Ref<'_>) -> R<State> {
-        let mut states = checked_exts(rt, caller)?;
+        let states = checked_exts(rt, caller)?;
+        self.replay_onto(rt, states)
+    }
+
+    pub(super) fn replay_onto<C: Core>(&self, rt: &mut Rt<H<C>>, mut states: Obj) -> R<State> {
         for (ext, f) in self.0.iter() {
             states = modify_state(rt, ext.ref_handle(), states, f.clone().into_obj())?;
         }
@@ -567,88 +608,57 @@ impl Replay {
     }
 }
 
-/// A realization is published by replaying the change from its original
-/// environment to its result. The writes that produced the result are
-/// private to the realization. In particular two proofs can demand the
-/// same definition: each extension decides how to merge repeated entries.
-pub(in crate::elab) struct Realization(View);
-
-fn replay_changes<C: Core>(
-    rt: &mut Rt<H<C>>, names: &[Name], old: Option<&Changes>, mut edits: Changes,
-    before: &ExtensionStates, after: &ExtensionStates,
-) -> R<Changes> {
-    if old.is_some_and(|o| o.ptr_eq(&edits)) { return Ok(edits); }
-    let mut constants = None;
-    for (&i, entry) in edits.iter_mut() {
-        let start = old.and_then(|m| m.get(&i));
-        if start.is_some_and(|c| Rc::ptr_eq(c, entry)) { continue; }
-        let count = start.map_or(0, |c| c.actions.len());
-        if entry.actions.len() <= count { continue; }
-        let replay = entry.ext.ref_handle().field(3);
-        if replay.is_scalar() { continue; }
-        let Some(new) = after.get(&i) else { continue };
-        let original = before.get(&i).unwrap_or(&entry.before);
-        let names = constants.get_or_insert_with(|| {
-            Obj::<lean_rt::view::List<lean::Name>>::list_of(
-                names.iter().map(|&n| super::super::syntax::lean_name_owned(&mut rt.host, n)),
-            ).erase()
-        });
-        let f = rt.apply_objs(replay.field(0).to_owned(), [
-            original.clone().into_obj(), new.clone().into_obj(), names.clone(),
-        ])?;
-        let change = Rc::make_mut(entry);
-        change.applied.take();
-        change.actions.truncate(count);
-        change.actions.push_back(Action::Modify(State::from(f)));
+/// Native realizations follow `Environment.realizeConst`. Their private
+/// branch starts at the owner's saved checked environment. The caller
+/// keeps its local array and replays the result on its own checked path,
+/// even on the first request and for extensions the branch never wrote.
+pub(in crate::elab::lean_meta) fn realize_natively<C: Core, T>(
+    rt: &mut Rt<H<C>>, owner: Name, key: Name, f: impl FnOnce(&mut Rt<H<C>>) -> crate::meta::R<T>,
+) -> R<crate::meta::R<T>> {
+    let core = rt.host.core_state();
+    let forwarded = forwards_for(rt, core.as_ref().map(Obj::borrow));
+    let caller = if !forwarded && let Some(state) = &core {
+        state.borrow().with_value(rt, |st| State::of(st.env()))
+    } else {
+        let module = rt.elab().module;
+        environment(rt, module)?
+    };
+    let name = super::super::syntax::lean_name_owned(&mut rt.host, owner);
+    let initial = realize::realization_extensions(rt, caller.ref_handle(), name.borrow().erase(), owner)?;
+    let old = exts_version(initial.ref_handle())?;
+    // The branch reads native record-backed entries from the active
+    // realization, including declarations it adds while compiling.
+    // The remaining replayable roots start at the declaration.
+    let mut states = ExtensionStates::default();
+    for descriptor in replay_extensions(rt)?.iter() {
+        let ext = descriptor.ref_handle();
+        states.insert(ext_idx(ext), state(rt, ext, old)?);
     }
-    Ok(edits)
-}
-
-/// Writes inside the enclosing Lean frame have not been carried into
-/// the native journal yet. Follow the checked array selected on return.
-fn replay_versions<C: Core>(
-    rt: &mut Rt<H<C>>, old: usize, new: usize, names: &[Name],
-) -> R<()> {
-    if old == new { return Ok(()); }
-    let versions = &rt.host.exts.sync_versions.writes;
-    let Some(edits) = versions.get(&new).cloned() else { return Ok(()) };
-    let start = versions.get(&old).cloned();
-    let before = realize::version_states(rt, old);
-    let after = realize::version_states(rt, new);
-    let edits = replay_changes(rt, names, start.as_ref(), edits, &before, &after)?;
-    rt.host.exts.sync_versions.writes.insert(new, edits);
-    Ok(())
-}
-
-impl Realization {
-    pub(in crate::elab) fn begin<C: Core>(rt: &Rt<H<C>>) -> Option<Self> {
-        (keep_actions(rt) || rt.host.exts.sync.forwarded.is_some()).then(|| Self(rt.host.exts.sync.clone()))
+    let scope = rt.host.exts.realizations.active();
+    let staged = State::from(rt.host.exts.push_version(states, scope));
+    let start = ForwardedExtensions { local: staged.clone(), checked: staged };
+    let (result, branch) = with_forwarded_extensions(rt, start, |rt| Ok(f(rt)))?;
+    if result.is_err() { return Ok(result); }
+    let Some(memo) = rt.host.elab_ref().realized_by.get(&key) else { return Ok(result) };
+    let made = memo.consts.clone();
+    let new = exts_version(branch.checked.ref_handle())?;
+    let replay = Replay::capture(rt, old, new, &made)?;
+    let checked = replay.replay(rt, caller.ref_handle())?;
+    rt.host.realization_replays.insert(key, replay);
+    if forwarded {
+        rt.host.exts.sync.forwarded.as_mut().expect("forwarded checked states").states = checked;
+        rt.host.exts.envs.clear();
+    } else if let Some(state) = core {
+        update_state_environment(rt, state.borrow(), |rt, env| {
+            with_checked_states(env.to_owned(), &checked, rt.tasks.owner_id())
+        })?;
+    } else {
+        let env = with_checked_states(caller.clone().into_obj(), &checked, rt.tasks.owner_id());
+        let env = Env::of(env.borrow())?;
+        let writes = changed_checked(rt, caller.ref_handle(), env)?;
+        super::carry(rt, env, &writes)?;
     }
-
-    pub(in crate::elab) fn finish<C: Core>(self, rt: &mut Rt<H<C>>, key: Name, names: &[Name]) -> R<()> {
-        let start = self.0;
-        let end = rt.host.exts.sync.clone();
-        if let (Some(a), Some(b)) = (&start.forwarded, &end.forwarded) && a != b {
-            let old = exts_version(a.states.ref_handle())?;
-            let new = exts_version(b.states.ref_handle())?;
-            // A tactic can return to an older environment and request the
-            // same realization again. The checked task must replay its
-            // effects, even when no proof worker observed its first run.
-            let replay = Replay::capture(rt, old, new, names)?;
-            rt.host.realization_replays.insert(key, replay);
-            replay_versions(rt, old, new, names)?;
-        }
-        if let Some(edits) = end.branch {
-            let edits = replay_changes(rt, names, start.branch.as_ref(), edits, &start.checked, &end.checked)?;
-            rt.host.exts.sync.branch = Some(edits);
-        }
-        for (j, (proof, edits)) in end.following.into_iter().enumerate() {
-            let old = start.following.iter().find(|(p, _)| p.same_producer(&proof)).map(|(_, m)| m);
-            let edits = replay_changes(rt, names, old, edits, &start.checked, &end.checked)?;
-            rt.host.exts.sync.following[j].1 = edits;
-        }
-        Ok(())
-    }
+    Ok(result)
 }
 
 /// A compiler task publishes its checked environment while the local
@@ -679,7 +689,7 @@ pub(super) fn carry<C: Core>(
     let checked_only = local.is_none();
     let end = rt.host.elab_ref().proof_branches.next;
     let save = local.filter(|edit| end != 0 && !edit.ext.ref_handle().field(2).is_scalar()
-        && !rt.host.exts.sync.history.contains_key(&(i, end)))
+        && !rt.host.exts.sync.history.contains_key(&(i, Reader::Proof(end))))
         .map(|edit| edit.before.clone());
     // A write with an explicit '.local' override never ran on the
     // checked task. Retain its old checked state across the local write.
@@ -692,7 +702,7 @@ pub(super) fn carry<C: Core>(
             Some(s) if *s == input => s.clone(),
             _ => State::from(publish_value(rt, input.ref_handle())?),
         };
-        rt.host.exts.sync.history.insert((i, end), saved);
+        rt.host.exts.sync.history.insert((i, Reader::Proof(end)), saved);
     }
     // modifyCheckedAsync schedules a write after the preceding branch.
     // Keep using the provisional checked root for further writes. A
@@ -719,7 +729,7 @@ pub(super) fn carry<C: Core>(
         if let Some(branch) = &mut rt.host.exts.sync.branch { append(branch, i, &change); }
         if let Some(proof) = after { append(rt.host.exts.sync.after(proof), i, &change); }
     }
-    install(rt, i, value)?;
+    install(rt, change.ext.ref_handle(), &change.before, value)?;
     Ok(checked_only || !rt.host.elab_ref().realizing.is_empty())
 }
 
@@ -738,6 +748,7 @@ pub(in crate::elab) fn join_proof_updates<C: Core>(
             Some(previous) => previous.clone(),
             None => state(rt, ext.ref_handle(), 0)?,
         };
+        let input = value.clone();
         for action in actions { value = action.apply(rt, value)?; }
         for j in 0..rt.host.exts.sync.following.len() {
             let Some(mut write) = rt.host.exts.sync.following[j].1.get(&i).cloned() else { continue };
@@ -746,7 +757,7 @@ pub(in crate::elab) fn join_proof_updates<C: Core>(
             value = write.apply(rt, input)?;
             rt.host.exts.sync.following[j].1.insert(i, write);
         }
-        install(rt, i, value)?;
+        install(rt, ext.ref_handle(), &input, value)?;
     }
     rt.host.exts.sync.following.retain(|(p, _)| !p.same_producer(proof));
     Ok(())
@@ -842,7 +853,7 @@ pub(super) fn declaration<C: Core>(
         // making this query. It enters the history only at carry.
         let local = exts_version(env.exts())?;
         let exts = &rt.host.exts;
-        exts.sync.history.range((i, branch.position + 1)..=(i, u32::MAX)).next()
+        exts.sync.history.range((i, Reader::Proof(branch.position + 1))..=(i, Reader::Proof(u32::MAX))).next()
             .map(|(_, input)| input.clone())
             .or_else(|| exts.sync_versions.writes.get(&local)?.get(&i).map(|edit| edit.before.clone()))
     } else { None };

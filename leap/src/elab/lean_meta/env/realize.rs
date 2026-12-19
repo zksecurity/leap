@@ -1661,8 +1661,10 @@ pub(super) fn realization_extensions<C: Core>(
             declared_context(rt, super::Env::of(env)?, n).cloned()
         }
     };
-    let root = context.as_ref().map_or(env, |ctx| ctx.ref_handle().field(0));
-    checked_exts(rt, root).map(State::from)
+    match context {
+        Some(ctx) => checked_exts(rt, ctx.ref_handle().field(0)).map(State::from),
+        None => super::checked::native_inputs(rt, env, n),
+    }
 }
 
 /// `env` with the realization context `enableRealizationsForConst` made for the module's constant `name` when `env`'s

@@ -923,8 +923,6 @@ impl<C: Core> Elab<C> {
         self.module_macros = Default::default();
         self.command_aux_name_idx = 1;
         self.module_aux_lemmas.clear();
-        self.in_imported_realization = false;
-        self.realization_local_consts.clear();
         self.realization_matcher_skip = (0, 0);
         self.realization_aux_lemma_skip = (0, 0);
         self.realization_snap.clear();

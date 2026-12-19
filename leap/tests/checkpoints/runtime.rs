@@ -1183,9 +1183,41 @@ fn proof_pool_preserves_checked_extension_updates() {
 public meta import Lean.Elab.Tactic.BuiltinTactic
 public meta import Lean.Elab.Command
 public meta import Lean.Elab.Tactic.Basic
+public meta import Lean.Meta.Match.MatchEqsExt
+public meta import Lean.Meta.Eqns
+public meta import Lean.Elab.Tactic.Split
 public import Lean.Environment
+
+@[expose] public def importedReplay (v : Option Nat) (b : Bool) : Nat :=
+  match v, b with
+  | some 0, true => 1
+  | some _, _ => 2
+  | none, true => 3
+  | _, _ => 4
+
 public meta section
 open Lean
+initialize replayNames : EnvExtension (Array (Name × Nat × Nat)) ←
+  registerEnvExtension (pure #[]) (asyncMode := .sync)
+    (replay? := some fun before after names dest =>
+      dest ++ (names.map fun n => (n, before.size, after.size)).toArray)
+
+def checkSplitterReplay (name : Name) (count : Nat) : CoreM Unit := do
+  let env ← getEnv
+  let n := mkPrivateName env name
+  let hits := (replayNames.getState env).filter (·.1 == n)
+  let own := (replayNames.getState (asyncMode := .local) env).filter (·.1 == n)
+  unless hits.size == count && own.isEmpty do
+    throwError "expected {count} checked replays of {n}, saw {hits.size} checked and {own.size} local"
+
+def checkEquationReplay : CoreM Unit := do
+  let env ← getEnv
+  let eqs := #[`replayDirect.match_1.eq_1, `replayDirect.match_1.eq_2,
+    `replayDirect.match_1.eq_3, `replayDirect.match_1.eq_4, `replayDirect.match_1.splitter]
+  let want := eqs.map fun n => (mkPrivateName env n, 0, 1)
+  let seen := (replayNames.getState env).filter fun t => want.any (·.1 == t.1)
+  unless seen == want do throwError "expected {want}, saw {seen}"
+
 initialize replayLog : EnvExtension (Array Nat) ←
   registerEnvExtension (pure #[]) (asyncMode := .sync)
     (replay? := some fun before after names dest =>
@@ -1345,6 +1377,60 @@ elab "await_view" : tactic => do
     let mut source = proof_pool_module("public meta import CompPoly.Bivariate.Bytes");
     source.push_str(r#"
 open Lean
+@[expose] def replayDirect (v : Option Nat) (b : Bool) : Nat :=
+  match v, b with
+  | some 0, true => 1
+  | some _, _ => 2
+  | none, true => 3
+  | _, _ => 4
+
+@[expose] def replayInc (n : Nat) := n + 1
+
+run_meta modifyEnv fun e => replayNames.modifyState e (·.push (.anonymous, 9, 9))
+
+@[expose] def replayNative (v : Nat) : Nat :=
+  match v with | 0 => 1 | _ + 1 => 2
+
+theorem requestSplitter : True := by
+  run_tac do
+    let original ← getEnv
+    let _ ← Meta.Match.getEquationsFor `replayDirect.match_1
+    checkSplitterReplay `replayDirect.match_1.splitter 1
+    checkEquationReplay
+    setEnv original
+    checkSplitterReplay `replayDirect.match_1.splitter 0
+    let _ ← Meta.Match.getEquationsFor `replayDirect.match_1
+    checkSplitterReplay `replayDirect.match_1.splitter 1
+    checkEquationReplay
+  trivial
+
+theorem replayNested : True := by
+  run_tac do
+    let _ ← Meta.Match.getEquationsFor `importedReplay.match_1
+    let names ← Meta.Match.genMatchCongrEqns `importedReplay.match_1
+    let env ← getEnv
+    let hits := (replayNames.getState env).filter fun t => names.contains t.1
+    let want := names.map fun n => (n, 0, 1)
+    unless hits == want do throwError "expected {want}, saw {hits}"
+  trivial
+
+theorem replayNumbered : True := by
+  run_tac do
+    let some _ ← Meta.getEqnsFor? `replayInc | failure
+    let some _ ← Meta.getUnfoldEqnFor? `replayInc (nonRec := true) | failure
+    let hits := (replayNames.getState (← getEnv)).filter fun t => t.1.getPrefix == `replayInc
+    unless hits == #[(`replayInc.eq_1, 0, 0), (`replayInc.eq_def, 0, 0)] do
+      throwError "unexpected equation replays {hits}"
+  trivial
+
+theorem nativeSplitter (v : Nat) : replayNative v ≤ 2 := by
+  unfold replayNative
+  split <;> decide
+
+run_meta do
+  checkSplitterReplay `replayDirect.match_1.splitter 1
+  checkSplitterReplay `replayNative.match_1.splitter 1
+
 def replayOwner : Nat := 7
 run_meta modifyEnv fun e => replayLog.modifyState e (·.push 7)
 def replayLater := true

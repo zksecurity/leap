@@ -576,6 +576,11 @@ impl<C: Core> Elab<C> {
     pub(super) fn install_queued_aux(&mut self, d: &AuxDecl) {
         self.note_decl_kernel(d.name);
         self.note_added(d.name);
+        // addDecl makes an auxiliary visible on the realization branch
+        // when it is staged, even if publication waits for its dependencies.
+        if !self.realizing.is_empty() && !self.branch_realized.contains(&d.name) {
+            self.note_realized(d.name);
+        }
         if self.async_proof {
             self.branch_decls.insert(d.name);
         }
@@ -666,9 +671,15 @@ impl<C: Core> Elab<C> {
     /// runs on a branch (`wrapAsyncAsSnapshot`), which forks the caller's generator (`mkChild`), its index moving past
     /// one. What it logs is reported in a snapshot task of the command's (`realizeAndReport`).
     pub(in crate::elab) fn realize_const<T>(&mut self, owner: Name, key: Name, realize: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        let fresh = self.realizes(key);
+        let mut fresh = self.realizes(key);
+        if fresh && let Some(made) = self.memoized_realization(key) {
+            self.replay_realization_of(key);
+            self.merge_realized(key, &made);
+            self.aux_name_idx += 1;
+            fresh = false;
+        }
         let run = |e: &mut Self| e.realize_const_in(owner, key, fresh, realize);
-        if fresh { self.with_realization_extensions(run) } else { run(self) }
+        if fresh { self.with_realization_extensions(owner, key, run) } else { run(self) }
     }
 
     fn realize_const_in<T>(&mut self, owner: Name, key: Name, fresh: bool, realize: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -686,11 +697,7 @@ impl<C: Core> Elab<C> {
         // `auxLemmasExt`: `asyncMode := .local`) stay in its environment branch.
         let (matchers, aux_lemmas) = (self.module_matchers.len(), self.module_aux_lemmas.len());
         let start = self.realization_start();
-        let checked = if fresh { self.begin_checked_realization() } else { None };
         let imported_owner = self.m.module_of(owner).is_some();
-        let prev_imp = self.in_imported_realization;
-        if imported_owner { self.in_imported_realization = true; }
-        let prev_local = if imported_owner { std::mem::take(&mut self.realization_local_consts) } else { Default::default() };
         let saved_branch = std::mem::take(&mut self.branch_realized);
         let (mcap, acap) = if imported_owner {
             (0, 0)
@@ -712,10 +719,6 @@ impl<C: Core> Elab<C> {
         self.m.leave_realization_heartbeats(hb);
         self.m.set_transparency(saved_transparency);
         self.info.enabled = info_enabled;
-        self.in_imported_realization = prev_imp;
-        if imported_owner {
-            self.realization_local_consts = prev_local;
-        }
         if fresh && r.is_ok()
             && let Err(x) = self.commit_realization_aux(&start)
         {
@@ -729,9 +732,6 @@ impl<C: Core> Elab<C> {
             let made = self.realized_by[&key].consts.clone();
             for &n in made.iter() { self.note_realization_owner(n, owner, Some(key)); }
             self.bind_native_realization(&made);
-            if let Some(start) = checked && let Err(ex) = self.finish_checked_realization(start, key, &made) {
-                r = Err(ex);
-            }
             Some(made)
         } else {
             None

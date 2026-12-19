@@ -223,8 +223,19 @@ impl<C: Core> Elab<C> {
     /// Lean's `Environment.contains n` (`skipRealize := true`): `n` is a constant of this branch, not one an earlier
     /// declaration's asynchronous proof realized only there (the command's frontend linters see those).
     pub(in crate::elab) fn contains_on_branch(&self, n: Name) -> bool {
-        if self.in_imported_realization && self.m.module_of(n).is_none() && !self.realization_local_consts.contains(&n) {
-            return false;
+        // Each realization starts at its owner's environment. A nested
+        // request can reuse an existing memo, but must replay it if the
+        // constant was first made after that environment was captured.
+        if let Some(&owner) = self.realizing.last()
+            && !self.branch_realized.contains(&n) && !self.is_imported_const(n)
+        {
+            if self.is_imported_const(owner) { return false; }
+            if self.realized_consts.contains(&n)
+                && let Some(&end) = self.realization_env_len.get(&owner)
+                && self.m.env().index_of(n).is_none_or(|i| i >= end)
+            {
+                return false;
+            }
         }
         self.m.find(n).is_some() && !self.dropped_realized.contains(&n)
             && !(self.async_realized.contains(&n) && !self.branch_realized.contains(&n) && !self.linter_realized.contains(&n))
@@ -249,9 +260,6 @@ impl<C: Core> Elab<C> {
 
     /// `n` realized on the current branch.
     pub(in crate::elab) fn note_realized(&mut self, n: Name) {
-        if self.in_imported_realization {
-            self.realization_local_consts.insert(n);
-        }
         self.dropped_realized.remove(&n);
         let old = (self.branch_realized.contains(&n), self.async_realized.contains(&n));
         let mut export = None;

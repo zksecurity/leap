@@ -876,10 +876,6 @@ pub struct Elab<C: Core> {
     equation_views: predef::EquationViews,
     /// The realizations on the current declaration's branch.
     pub(in crate::elab) branch_realized: rustc_hash::FxHashSet<Name>,
-    /// Inside `realize_const` for an imported constant (`importRealizationCtx?.env`): module-local caches start empty
-    /// at the floor and non-imported constants realized earlier in this module are not yet on this realization branch.
-    pub(in crate::elab) in_imported_realization: bool,
-    pub(in crate::elab) realization_local_consts: rustc_hash::FxHashSet<Name>,
     pub(in crate::elab) realization_matcher_skip: (usize, usize),
     pub(in crate::elab) realization_aux_lemma_skip: (usize, usize),
     pub(in crate::elab) realization_snap: im::HashMap<Name, (usize, usize), rustc_hash::FxBuildHasher>,
@@ -1273,8 +1269,6 @@ impl<C: Core> Elab<C> {
             private_realizations: Default::default(),
             unsafe_cliques: Default::default(),
             branch_realized: Default::default(),
-            in_imported_realization: false,
-            realization_local_consts: Default::default(),
             realization_matcher_skip: (0, 0),
             realization_aux_lemma_skip: (0, 0),
             realization_snap: Default::default(),
@@ -3339,6 +3333,7 @@ pub(in crate::elab) struct RealizationStart {
     pending: usize,
     aux_registrations: usize,
     replayed: usize,
+    realized: usize,
 }
 
 /// A realization's entries in the module's lists of constants, auxiliary declarations, auxiliary lemmas and matchers.
@@ -3362,17 +3357,22 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn realization_start(&self) -> RealizationStart {
         RealizationStart { consts: self.effects.consts.len(), aux_decls: self.aux_decls.len(), records: self.effects.entries.len(),
             pending: self.new_entries.len(), aux_registrations: self.aux_restore.len(),
-            replayed: self.replayed.len() }
+            replayed: self.replayed.len(), realized: self.realized_undo.len() }
     }
 
     /// The realization keyed on `key` made what the module's lists gained since `start`, with the constants of the
     /// memoized realizations its nested requests found: memoized for every later request, whichever branch makes it.
     pub(in crate::elab) fn memoize_realization(&mut self, key: Name, start: RealizationStart) {
-        let mut seen = rustc_hash::FxHashSet::default();
-        let consts: std::rc::Rc<[Name]> = self.replayed.get(start.replayed..).unwrap_or_default().iter().copied()
+        // A replay function sees the private constants in insertion order.
+        // A queued auxiliary can precede a directly installed declaration,
+        // and a nested realization can contribute at either point. The
+        // branch journal orders the additions retained by the final view.
+        let additions = self.replayed.get(start.replayed..).unwrap_or_default().iter().copied()
             .chain(self.effects.consts.get(start.consts..).unwrap_or_default().iter().map(|c| c.name))
-            .chain(self.aux_decls.get(start.aux_decls..).unwrap_or_default().iter().map(|d| d.name))
-            .filter(|&n| seen.insert(n)).collect();
+            .chain(self.aux_decls.get(start.aux_decls..).unwrap_or_default().iter().map(|d| d.name));
+        let mut remaining: rustc_hash::FxHashSet<_> = additions.clone().collect();
+        let consts: std::rc::Rc<[Name]> = self.realized_undo.get(start.realized..).unwrap_or_default().iter()
+            .map(|entry| entry.name).chain(additions).filter(|n| remaining.remove(n)).collect();
         let records = self.effects.entries.visible_since(start.records).cloned()
             .chain(self.aux_restore.iter().skip(start.aux_registrations).filter(|r| r.suspended.is_none()).filter_map(|r| self.aux_record(&r.restore)))
             .map(RealizationRecord::Installed)

@@ -6938,29 +6938,15 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// Native code can be called from a Lean tactic with an active Core
-    /// state but no enclosing native command. The realization must return
-    /// its checked extensions to the same caller that receives its constants.
-    pub(super) fn with_realization_extensions<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+    /// Native realizations run on a private extension branch, including
+    /// when a tactic requests one outside a Lean Core frame.
+    pub(super) fn with_realization_extensions<T>(
+        &mut self, owner: Name, key: Name, f: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
         if !file_build() || !Meta::<C>::loaded() { return f(self); }
         let mut meta = Meta::enter(self).expect("a loaded meta layer");
-        let rt = &mut meta.rt;
-        if let Some(state) = rt.host.core_state() && !env::forwards_for(rt, Some(state.borrow())) {
-            env::with_caller_extensions(rt, state.borrow(), |rt| Ok(f(rt.elab())))
-                .map_err(|Trap(t)| crate::meta::Ex::error(t))?
-        } else {
-            f(rt.elab())
-        }
-    }
-
-    pub(super) fn begin_checked_realization(&mut self) -> Option<env::CheckedRealization> {
-        if !Meta::<C>::loaded() { return None; }
-        env::CheckedRealization::begin(&Meta::enter(self)?.rt)
-    }
-
-    pub(super) fn finish_checked_realization(&mut self, start: env::CheckedRealization, key: Name, made: &[Name]) -> R<()> {
-        let mut meta = Meta::enter(self).expect("a running realization");
-        start.finish(&mut meta.rt, key, made).map_err(|Trap(t)| crate::meta::Ex::error(t))
+        env::realize_natively(&mut meta.rt, owner, key, |rt| f(rt.elab()))
+            .map_err(|Trap(t)| crate::meta::Ex::error(t))?
     }
 
     /// A native request found `n` made: the memoized realization that made it is replayed into the Lean environment
@@ -6968,7 +6954,7 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn replay_realization_of(&mut self, n: crate::name::Name) {
         let Some(made) = self.realization_of(n) else { return };
         let Some(mut meta) = Meta::enter(self) else { return };
-        env::replayed_natively(&mut meta.rt, &made).expect("the running Core state takes the replayed constants");
+        env::replayed_natively(&mut meta.rt, n, &made).expect("the running Core state takes the replayed constants");
     }
 
     /// Lean's `compileDecls` on the definitions the command compiles (`compile_queue`), now in the environment: in a

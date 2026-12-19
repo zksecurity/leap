@@ -174,6 +174,15 @@ impl<C: Core> Elab<C> {
         let name = self.eq_like_name(c, "eq_def");
         let realizes = self.realizes(name);
         let replay = realizes && self.m.find(name).is_some();
+        let run = |me: &mut Self| me.unfold_eqn_on_branch(c, name, non_rec, realizes, replay);
+        if realizes && !replay && (non_rec || self.is_recursive_definition(c)) {
+            self.with_realization_extensions(c, name, run)
+        } else {
+            run(self)
+        }
+    }
+
+    fn unfold_eqn_on_branch(&mut self, c: Name, name: Name, non_rec: bool, realizes: bool, replay: bool) -> R<Option<Name>> {
         let start = self.realization_start();
         let info_enabled = std::mem::replace(&mut self.info.enabled, false);
         let hb = self.m.enter_realization_heartbeats();
@@ -736,12 +745,27 @@ impl<C: Core> Elab<C> {
         result
     }
 
-    fn finish_generated_eqn(&mut self, n: Name, start: Option<crate::elab::RealizationStart>) {
-        if let Some(start) = start {
-            self.realized_on_branch(n, start);
-        } else {
-            self.note_replay(n);
-        }
+    /// Each numbered theorem runs its own realizeConst action. Nested
+    /// realizations enter this action before it replays into the caller.
+    fn generate_eqn(&mut self, c: Name, n: Name, f: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+        self.check_realization_owner(c, None)?;
+        let start = self.realizes(n).then(|| self.realization_start());
+        let run = |me: &mut Self| {
+            let saved = std::mem::take(&mut me.branch_realized);
+            let result = f(me).and_then(|()| match &start {
+                Some(s) => me.commit_realization_aux(s),
+                None => Ok(()),
+            });
+            me.branch_realized = saved;
+            result?;
+            if let Some(start) = start {
+                me.realized_on_branch(n, start);
+            } else {
+                me.note_replay(n);
+            }
+            Ok(())
+        };
+        if start.is_some() { self.with_realization_extensions(c, n, run) } else { run(self) }
     }
 
     fn generate_eqns_core(&mut self, c: Name, eq1: Name) -> R<Option<Vec<Name>>> {
@@ -749,18 +773,7 @@ impl<C: Core> Elab<C> {
         let lparams = info.lparams.clone();
         if !self.m.opts().nonrecursive_eqns && !self.is_recursive_definition(c) {
             // `mkSimpleEqThm`'s `realizeConst`.
-            let start = self.realizes(eq1).then(|| self.realization_start());
-            self.check_realization_owner(c, None)?;
-            let saved_branch = std::mem::take(&mut self.branch_realized);
-            let mut r = self.with_equation_options(c, |me| me.simple_equation(c, eq1));
-            if r.is_ok() && let Some(s) = &start
-                && let Err(x) = self.commit_realization_aux(s)
-            {
-                r = Err(x);
-            }
-            self.branch_realized = saved_branch;
-            r?;
-            self.finish_generated_eqn(eq1, start);
+            self.generate_eqn(c, eq1, |me| me.with_equation_options(c, |me| me.simple_equation(c, eq1)))?;
             return Ok(Some(vec![eq1]));
         }
         // `mkEqns`: the statements in the caller's environment, under the options `getEqnsFor?` runs with, the
@@ -770,12 +783,9 @@ impl<C: Core> Elab<C> {
         let types = self.realize_eqn_types(c)?;
         let mut names = Vec::new();
         for (i, ty) in types.into_iter().enumerate() {
-            self.check_realization_owner(c, None)?;
             let n = self.eq_like_name(c, &format!("eq_{}", i + 1));
-            let start = self.realizes(n).then(|| self.realization_start());
             let exporting = self.realization_exporting(c, n);
-            let saved_branch = std::mem::take(&mut self.branch_realized);
-            let mut r = self.with_equation_options(c, |me| me.with_exporting(exporting, |me| me.without_tactic_hygiene(|me| {
+            self.generate_eqn(c, n, |me| me.with_equation_options(c, |me| me.with_exporting(exporting, |me| me.without_tactic_hygiene(|me| {
                 let (value, direct_rfl) = me.eqn_realization_value(|me| {
                     me.with_aux_name_base(n, |me| {
                         me.in_equation_view(c, |me| {
@@ -789,15 +799,7 @@ impl<C: Core> Elab<C> {
                 let (ty, value) = me.finish_eqn_proof(ty, value)?;
                 let validated_rfl = direct_rfl && (exporting || me.m.st_ref().names.is_private(n));
                 me.publish_equation_ext(c, n, lparams.clone(), ty, value, validated_rfl)
-            })));
-            if r.is_ok() && let Some(s) = &start
-                && let Err(x) = self.commit_realization_aux(s)
-            {
-                r = Err(x);
-            }
-            self.branch_realized = saved_branch;
-            r?;
-            self.finish_generated_eqn(n, start);
+            }))))?;
             names.push(n);
         }
         Ok(Some(names))

@@ -130,8 +130,8 @@ mod async_consts;
 mod documents;
 mod checked;
 pub(crate) use checked::{BranchWrites, ProofUpdates};
-pub(in crate::elab) use checked::{Realization as CheckedRealization, join_proof_updates};
-pub(super) use checked::{Replay, changed_checked};
+pub(in crate::elab) use checked::join_proof_updates;
+pub(super) use checked::{Replay, changed_checked, realize_natively};
 pub(crate) use documents::Documentation;
 use documents::proof_doc_state;
 pub(super) mod compiler;
@@ -2070,7 +2070,7 @@ pub(in crate::elab) struct BranchExtensionStateTracker {
 
 /// Incremental extension-state delta between two monotonic module checkpoints.
 pub(in crate::elab) struct BranchExtensionStatesDelta {
-    history: Vec<((usize, u32), Option<usize>)>,
+    history: Vec<((usize, checked::Reader), Option<usize>)>,
     local_decls: Option<lean_rt::interp::LocalDecls>,
     graph: Option<super::proof_graph::BranchLeanGraph>,
     base_updates: Vec<(usize, usize)>,
@@ -3868,10 +3868,31 @@ fn bind_replayed_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: Co
 /// The constants `names` of a memoized realization a native request found, in the Lean environment the native
 /// elaborator works in: the Core state of the Lean code it runs for, else its current constants epoch, which a child
 /// epoch binding the ones it does not see extends, as `realizeConst`'s replay binds them in its caller's.
-pub(super) fn replayed_natively<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) -> R<()> {
-    if let Some(state) = rt.host.core_state() {
-        replayed_constants(rt, names, state.borrow())?;
-        return Ok(());
+pub(super) fn replayed_natively<C: Core>(rt: &mut Rt<H<C>>, key: Name, names: &[Name]) -> R<()> {
+    let core = rt.host.core_state();
+    let forwarded = forwards_for(rt, core.as_ref().map(Obj::borrow));
+    // The branch can be a private realization under a Core state
+    // which already sees the memo. It has a checked array of its own.
+    if (forwarded || core.is_none()) && !rt.host.elab_ref().contains_on_branch(key)
+        && let Some(replay) = rt.host.realization_replays.get(&key).cloned()
+    {
+        if forwarded {
+            let input = rt.host.exts.sync.forwarded.as_ref().expect("checked caller").states.clone();
+            let checked = replay.replay_onto(rt, input.into_obj())?;
+            rt.host.exts.sync.forwarded.as_mut().expect("checked caller").states = checked;
+            rt.host.exts.envs.clear();
+        } else {
+            let module = rt.elab().module;
+            let caller = environment(rt, module)?;
+            let checked = replay.replay(rt, caller.ref_handle())?;
+            let env = with_checked_states(caller.clone().into_obj(), &checked, rt.tasks.owner_id());
+            let env = Env::of(env.borrow())?;
+            let writes = checked::changed_checked(rt, caller.ref_handle(), env)?;
+            carry(rt, env, &writes)?;
+        }
+        if let Some(state) = core { return bind_replayed_constants(rt, names, state.borrow()); }
+    } else if let Some(state) = core {
+        return replayed_constants(rt, names, state.borrow());
     }
     let epoch = rt.host.exts.current_epoch;
     let exts = &rt.host.exts;
@@ -14862,9 +14883,11 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let start = rt.elab().realization_start();
     let layer = super::layers::enter(rt);
     let start_env_len = rt.elab().m.env().len();
+    let saved_branch = std::mem::take(&mut rt.elab().branch_realized);
     rt.elab().realizing.push(for_const);
     rt.elab().realizing_env_len.push(start_env_len);
     let r: R<Obj> = rt.apply_obj(realize, args);
+    rt.elab().branch_realized = saved_branch;
     rt.elab().realizing_env_len.pop();
     rt.elab().realizing.pop();
     let ended = lean_rt::calls::end_realization_state(rt, outer.clone(), core_state.get_owned(), call.core_context.to_owned(), Erased);
