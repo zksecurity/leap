@@ -1191,7 +1191,7 @@ pub(super) struct Zygote<'a> {
     persisted_learned: lean_rt::learned::LearnedSet,
     /// Reported names since the last `release_ir_pages` sweep in `absorb_learned`.
     learned_since_ir_release: usize,
-    hot_imports: crate::elab::lean_meta::precompiled::HotImports,
+    pub(super) hot_imports: crate::elab::lean_meta::precompiled::HotImports,
     /// The modules whose processes' parser reports it read.
     parser_reports: rustc_hash::FxHashSet<String>,
     /// The module each lane's process builds, the modules whose processes ended since [`Zygote::absorb`] took what
@@ -1677,7 +1677,7 @@ impl<'a> Zygote<'a> {
 
     /// Close this zygote's file descriptors in a forked lane and leak its inherited heap collections so dropping
     /// them does not touch or CoW-dirty inherited zygote pages.
-    pub(super) fn forget_in_lane(mut self, lane: usize) -> Option<crate::elab::lean_meta::precompiled::HotJob> {
+    pub(super) fn forget_in_lane(mut self) {
         // Close this zygote's file descriptors in the forked lane without running `Drop` (which would kill helpers)
         // and leak its inherited heap collections so dropping them does not CoW-dirty inherited zygote pages.
         for (_, r) in self.in_flight_repacks.drain() {
@@ -1703,7 +1703,7 @@ impl<'a> Zygote<'a> {
         let mut this = std::mem::ManuallyDrop::new(self);
         // Replace `progress` with `/dev/null`? Even simpler: leave `progress` closed via fd? No, ManuallyDrop leaks the
         // struct cleanly; `progress` is append-only and never written by lanes.
-        this.hot_imports.take(lane)
+        let _ = &mut this;
     }
 
     /// How many selected modules remain unpublished (still needing elaboration or conversion).
@@ -4097,7 +4097,7 @@ impl<'a> Zygote<'a> {
             self.learned.insert(m.to_string());
             modules.push(m.to_string());
         }
-        if modules.is_empty() { return; }
+        if modules.is_empty() && !self.hot_imports.has_finished() { return; }
         let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
         // Even a duplicate probes the mapped function directory and its signature's name.
         self.learned_since_ir_release += learned.len();
@@ -4662,7 +4662,7 @@ impl<'a> Zygote<'a> {
     /// of the modules whose processes ended since ([`Zygote::lane_ended`]). The lanes' shared state is then ready for
     /// the next fork.
     pub(super) fn absorb(&mut self) {
-        if !self.absorbed_directory || !self.ended.is_empty() {
+        if !self.absorbed_directory || !self.ended.is_empty() || self.hot_imports.has_finished() {
             let dir = self.stripe.learned_dir();
             let files: Vec<PathBuf> = if self.absorbed_directory {
                 std::mem::take(&mut self.ended).into_iter()
@@ -4673,7 +4673,7 @@ impl<'a> Zygote<'a> {
                 self.ended.clear();
                 fs::read_dir(&dir).map_or_else(|_| Vec::new(), |files| files.map(|f| f.expect("a learned file").path()).collect())
             };
-            if !files.is_empty() && self.remaining_unpublished() > 1 {
+            if (!files.is_empty() || self.hot_imports.has_finished()) && self.remaining_unpublished() > 1 {
                 self.absorb_learned(&files);
                 self.absorb_parser_reports(&files);
             }
@@ -4732,6 +4732,8 @@ impl<'a> Zygote<'a> {
 
     /// Release all unpublished claims held by lane `lane` and clear `lane`'s assignment.
     pub(super) fn unclaim_all(&mut self, lane: usize) -> Vec<usize> {
+        // An OOM retry rolls back its attempt without publishing a learned report.
+        self.hot_imports.finish(lane);
         let ms = std::mem::take(&mut self.lane_modules[lane]);
         let mut released = Vec::new();
         for k in ms {
@@ -4948,7 +4950,6 @@ impl<'a> Zygote<'a> {
             self.wait_pending_kernel_restage();
         }
         self.cx.e.m.kernel_lane_extra.clear();
-        self.hot_imports.assign(lane);
         self.kernels += 1;
         let name = format!("leap-kernel-{}-{lane}-{}", std::process::id(), self.kernels);
         let Some(forked) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&name, threads)) else { return Ok(None) };

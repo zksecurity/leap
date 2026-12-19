@@ -73,7 +73,7 @@ fn fork_child_lazy_table_init_and_parent_slot_absorption() {
         indirect: Default::default(),
         exported: Default::default(),
     };
-    let bin = tools();
+    let bin = tools().unwrap();
     let build_so = |name: &str, mods: &[(&str, &str, (usize, usize, [u8; 32]), Ref<'_, IrDecl>)]| {
         let mut objects = Vec::new();
         let mut symbols = Vec::new();

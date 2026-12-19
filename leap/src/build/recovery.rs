@@ -520,8 +520,8 @@ pub(super) fn end_lane(code: i32) -> ! {
 pub(super) enum Fork {
     /// The lanes' parent, once every lane ended: the build's exit code.
     Parent(i32),
-    /// A lane process, with its index.
-    Lane(usize),
+    /// A lane process with its index and any compilation assigned at this fork.
+    Lane(usize, Option<crate::elab::lean_meta::precompiled::HotJob>),
 }
 
 /// Lower the calling thread's scheduling priority below the zygote's and its kernel zygote's, once forked as a lane or a
@@ -1132,7 +1132,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     running.clear();
                     leaving.clear();
                     lane_pool.disarm_after_fork();
-                    return Fork::Lane(i);
+                    return Fork::Lane(i, None);
                 }
                 zygote.clear_kernel_lane_extra();
                 break;
@@ -1270,6 +1270,12 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 let cur_len = crate::elab::lean_meta::externs_reached_len();
                 let externs_stale = lane_externs_len[i] != cur_len;
                 lane_externs_len[i] = cur_len;
+                // Do not add a compiler to a recovery attempt or a lane retrying after memory pressure.
+                let hot_job = if batch_modules.iter().any(|k| oom_retries.contains_key(k)) {
+                    None
+                } else {
+                    zygote.hot_imports.assign(i)
+                };
                 if let Some(i) = fork(i, batch_modules, is_olean, batch_bytes, kernel, acquired_slot, &failures, &mut lane_dirty[i], &mut lane_had_skips[i], externs_stale, false, &mut oom_tracker, &mut running, &mut watch[i]) {
                     for p in running.values_mut().chain(leaving.values_mut()) {
                         if let Some(s) = p.slot.as_mut() { s.disarm(); }
@@ -1277,7 +1283,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                     running.clear();
                     leaving.clear();
                     lane_pool.disarm_after_fork();
-                    return Fork::Lane(i);
+                    return Fork::Lane(i, hot_job);
                 }
                 zygote.clear_kernel_lane_extra();
             }
@@ -1497,7 +1503,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                         running.clear();
                         leaving.clear();
                         lane_pool.disarm_after_fork();
-                        return Fork::Lane(i);
+                        return Fork::Lane(i, None);
                     }
                     zygote.clear_kernel_lane_extra();
                 }

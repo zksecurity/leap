@@ -38,7 +38,7 @@ pub fn build_env(images: &Images, image_hash: &dyn Fn(&str, &Path) -> Result<[u8
     std::fs::create_dir_all(&objects_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let id = compiler_id();
-    let bin = tools();
+    let bin = tools()?;
     let modules: Vec<(String, Ref<'_, lean_rt::views::Name>, std::path::PathBuf, (usize, usize), Vec<Ref<'_, IrDecl>>)> = images.modules().iter().enumerate().filter_map(|(i, m)| {
         let decls: Vec<Ref<'_, IrDecl>> = Images::ir_decls(m)?.iter().collect();
         let name = images.module_name(i);
@@ -146,7 +146,7 @@ pub fn export_code(decls: &[Ref<'_, IrDecl>], exports: &[(Ref<'_, lean_rt::views
 
 /// Compile a standalone library, keeping the object in `dir/objects` by its key.
 pub fn build_module(code: &ModuleCode, dir: &Path, lib: &Path) -> Result<(), String> {
-    let bin = tools();
+    let bin = tools()?;
     let obj = object(&bin, &code.ll, &code.key, dir)?;
     let tmp = lib.with_extension(format!("so.tmp{}", std::process::id()));
     run(Command::new(bin.join("rust-lld")).args(["-flavor", "gnu", "-shared", "--strip-all", "-o"]).arg(&tmp).arg(&obj))?;
@@ -238,20 +238,21 @@ const LLC: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64
 /// Where the toolchain's LLVM tools are, found once per process.
 /// A packaged release bundles `opt`, `llc` and `rust-lld` under `<release>/sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin`
 /// beside `bin/leap-elab`; development builds outside a release fall back to `rustc --print sysroot`.
-pub fn tools() -> PathBuf {
-    static TOOLS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub fn tools() -> Result<PathBuf, String> {
+    static TOOLS: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     TOOLS.get_or_init(|| {
         if let Ok(exe) = std::env::current_exe()
             && let Some(root) = exe.parent().and_then(|p| p.parent())
         {
             let bundled = root.join("sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin");
             if bundled.join("opt").is_file() {
-                return bundled;
+                return Ok(bundled);
             }
         }
-        let out = Command::new("rustc").args(["--print", "sysroot"]).output().expect("rustc");
-        let sysroot = String::from_utf8(out.stdout).unwrap();
-        PathBuf::from(sysroot.trim()).join("lib/rustlib/x86_64-unknown-linux-gnu/bin")
+        let out = Command::new("rustc").args(["--print", "sysroot"]).output().map_err(|e| format!("rustc: {e}"))?;
+        if !out.status.success() { return Err(format!("rustc --print sysroot: {}", String::from_utf8_lossy(&out.stderr))); }
+        let sysroot = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+        Ok(PathBuf::from(sysroot.trim()).join("lib/rustlib/x86_64-unknown-linux-gnu/bin"))
     }).clone()
 }
 
@@ -408,7 +409,7 @@ mod tests {
             indirect: Default::default(),
             exported: Default::default(),
         };
-        let bin = tools();
+        let bin = tools().unwrap();
         let mods = [
             ("ModA", "leap_desc_test_a", img_a, decl_a.borrow()),
             ("ModB", "leap_desc_test_b", img_b, decl_b.borrow()),
@@ -574,7 +575,7 @@ mod tests {
             indirect: Default::default(),
             exported,
         };
-        let bin = tools();
+        let bin = tools().unwrap();
         let mods = [
             ("ModA", "leap_desc_prim_a", img_a, decl_a.borrow()),
             ("ModB", "leap_desc_prim_b", img_b, decl_b.borrow()),
@@ -661,7 +662,7 @@ mod tests {
             indirect: Default::default(),
             exported: Default::default(),
         };
-        let bin = tools();
+        let bin = tools().unwrap();
         let build_so = |name: &str, mods: &[(&str, &str, (usize, usize, [u8; 32]), Ref<'_, IrDecl>)]| {
             let mut objects = Vec::new();
             let mut symbols = Vec::new();
@@ -830,7 +831,7 @@ mod tests {
         let img_c = (decl_const_caller.borrow().addr(), 64usize, [41u8; 32]);
         let img_p = (decl_pap_caller.borrow().addr(), 64usize, [42u8; 32]);
         let layout = emit::Layout { profile: false, indirect: Default::default(), exported: Default::default() };
-        let bin = tools();
+        let bin = tools().unwrap();
         let mut objects = Vec::new();
         let mut symbols = Vec::new();
         let mut all_prims = std::collections::BTreeSet::new();
