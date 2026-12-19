@@ -2015,8 +2015,8 @@ const INDEX_BITS: u32 = 26;
 /// process forked from this one (a lane, from the zygote) then keeps sharing those pages while this one grows the
 /// index, instead of keeping the old copy of every page an insert writes.
 struct PersistedIndex {
-    /// A one-bit filter over the closed runs' hashes, allocated only when a run closes (`closed` is non-empty):
-    /// a single-module lane rarely closes a run, so it avoids allocating and faulting an 8 MiB filter array.
+    /// A one-bit filter over all closed runs. A single run has its own filter, so allocate
+    /// the aggregate only when multiple runs survive merging for the first time.
     bits: Box<[u64]>,
     closed: Vec<Run>,
     open: Run,
@@ -2049,7 +2049,7 @@ impl PersistedIndex {
     #[inline]
     fn may_hold(&self, h: u32) -> bool {
         let b = (h >> (32 - INDEX_BITS)) as usize;
-        self.bits.get(b >> 6).is_some_and(|w| w & (1 << (b & 63)) != 0)
+        self.bits.get(b >> 6).is_none_or(|w| w & (1 << (b & 63)) != 0)
     }
     /// The position of a term of the closed runs equal to `n`, else the open run's, else the slot where the open run
     /// takes it.
@@ -2079,21 +2079,21 @@ impl PersistedIndex {
         debug_assert_eq!(self.open_hashes.len(), (idx as usize) - from);
         self.open_hashes.push(h);
         self.open.table.insert(slot, h, idx - from as u32, self.open_hashes.iter().enumerate().map(|(i, &hh)| (i as u32, hh)));
-        self.open.note(h);
         let filter_bits = 32 - self.open.shift;
         if self.open.table.len * 16 > 1 << filter_bits && filter_bits < OPEN_BITS {
-            let mut grown = Run::new(from, (filter_bits + 2).min(OPEN_BITS));
-            for &hh in &self.open_hashes { grown.note(hh); }
-            self.open.bits = grown.bits;
-            self.open.shift = grown.shift;
+            // The hashes include this insertion. Grow only the filter, keeping the table.
+            self.open.shift = 32 - (filter_bits + 2).min(OPEN_BITS);
+            self.open.bits = Box::default();
+            for &hash in &self.open_hashes { self.open.note(hash); }
+        } else {
+            self.open.note(h);
         }
-        if self.open.table.len < OPEN_RUN { return; }
-        if self.bits.is_empty() { self.bits = vec![0; (1 << INDEX_BITS) / 64].into_boxed_slice(); }
-        for &hh in &self.open_hashes {
-            let b = (hh >> (32 - INDEX_BITS)) as usize;
-            self.bits[b >> 6] |= 1 << (b & 63);
-        }
-        self.open_hashes.clear();
+        if self.open.table.len == OPEN_RUN { self.close_run(persisted); }
+    }
+
+    #[cold]
+    fn close_run(&mut self, persisted: &[StoredNode]) {
+        let from = self.open.from;
         let next = Run::new(persisted.len(), OPEN_MIN_BITS);
         self.closed.push(std::mem::replace(&mut self.open, next));
         // As a binary counter: two runs of one size become one of twice it, so a run holds a power of two of
@@ -2103,6 +2103,19 @@ impl PersistedIndex {
             self.closed.truncate(self.closed.len() - 2);
             self.closed.push(merged);
         }
+        let note = |bits: &mut [u64], hash: u32| {
+            let b = (hash >> (32 - INDEX_BITS)) as usize;
+            bits[b >> 6] |= 1 << (b & 63);
+        };
+        if self.bits.is_empty() && self.closed.len() > 1 {
+            self.bits = vec![0; (1 << INDEX_BITS) / 64].into_boxed_slice();
+            // The lane's index starts after the zygote's terms. Seed only its earlier runs.
+            for node in &persisted[self.closed[0].from..from] { note(&mut self.bits, node.hash()); }
+        }
+        if !self.bits.is_empty() {
+            for &hash in &self.open_hashes { note(&mut self.bits, hash); }
+        }
+        self.open_hashes.clear();
     }
 }
 
@@ -2309,6 +2322,24 @@ mod tests {
     }
 
     #[test]
+    fn growing_the_open_filter_keeps_every_hash_including_the_triggering_insert() {
+        let mut st = crate::env::Store::empty();
+        let mut shift = st.ex.pindex.get_mut().open.shift;
+        for i in 0..OPEN_RUN as u32 - 1 {
+            st.ex.intern_persisted(&st.lv, Node::of(E::BVar(i))).unwrap();
+            let open = &st.ex.pindex.get_mut().open;
+            if open.shift != shift {
+                shift = open.shift;
+                for j in 0..=i {
+                    let node = Node::of(E::BVar(j));
+                    assert_eq!(open.find(hash_node(&node), &node, st.ex.nodes.persisted()), Some(j));
+                }
+            }
+        }
+        assert_eq!(shift, 32 - OPEN_BITS);
+    }
+
+    #[test]
     fn the_persisted_index_finds_every_term_across_closed_and_merged_runs() {
         let mut st = crate::env::Store::empty();
         let n = 5 * OPEN_RUN as u32 + 17;
@@ -2316,6 +2347,7 @@ mod tests {
         // Five closed runs became one of four and one of one; the sixth is open.
         let sizes: Vec<usize> = st.ex.pindex.get_mut().closed.iter().map(|run| run.table.len).collect();
         assert_eq!(sizes, [4 * OPEN_RUN, OPEN_RUN]);
+        assert!(!st.ex.pindex.get_mut().bits.is_empty());
         assert_eq!(st.ex.pindex.get_mut().open.table.len, 17);
         for (i, &e) in first.iter().enumerate() {
             assert_eq!(st.ex.intern_persisted(&st.lv, Node::of(E::BVar(i as u32))), Some(e));
@@ -2324,10 +2356,21 @@ mod tests {
         st.ex.layer_for_lane();
         let own: Vec<_> = (n..n + 2 * OPEN_RUN as u32).map(|i| st.ex.intern_persisted(&st.lv, Node::of(E::BVar(i))).unwrap()).collect();
         assert_eq!(st.ex.zygote_index.as_ref().unwrap().closed.len(), 2);
+        assert!(st.ex.pindex.get_mut().bits.is_empty());
         for (i, &e) in first.iter().chain(&own).enumerate() {
             assert_eq!(st.ex.intern_persisted(&st.lv, Node::of(E::BVar(i as u32))), Some(e));
         }
         assert_eq!(st.ex.nodes.plen(), (n + 2 * OPEN_RUN as u32) as usize);
+
+        // A third lane run needs the aggregate to cover the two merged runs as well.
+        for i in n + 2 * OPEN_RUN as u32..n + 3 * OPEN_RUN as u32 {
+            st.ex.intern_persisted(&st.lv, Node::of(E::BVar(i))).unwrap();
+        }
+        assert!(!st.ex.pindex.get_mut().bits.is_empty());
+        for (i, &e) in own.iter().enumerate() {
+            assert_eq!(st.ex.intern_persisted(&st.lv, Node::of(E::BVar(n + i as u32))), Some(e));
+        }
+        assert_eq!(st.ex.nodes.plen(), (n + 3 * OPEN_RUN as u32) as usize);
     }
 
     #[test]
