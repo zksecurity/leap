@@ -1204,13 +1204,19 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     Ok(out.as_ref().map_or_else(Vec::new, lean_records))
 }
 
-/// Dependency recording uses the same environment that Lean code would read at this point.
-fn extra_mod_uses_environment<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<env::State> {
-    let caller = match &rt.host.message_scope {
+/// A native callback's forwarded pair includes changes returned by nested
+/// frames. Its caller's Core reference receives that pair when the callback
+/// returns. Outside such a callback the running Lean frame owns its writes.
+fn dependency_caller<C: Core>(rt: &Rt<MetaHost<C>>) -> Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>> {
+    if env::forwarding_extensions(rt) { return None; }
+    match &rt.host.message_scope {
         Some(messages::Caller::Core(state)) => Some(state.clone()),
         _ => rt.host.core_state(),
-    };
-    if let Some(state) = caller {
+    }
+}
+
+fn extra_mod_uses_environment<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<env::State> {
+    if let Some(state) = dependency_caller(rt) {
         return Ok(state.borrow().with_value(rt, |st| env::State::of(st.env())));
     }
     let module = rt.elab().module;
@@ -9225,18 +9231,11 @@ impl<C: Core> Elab<C> {
             let result = extra_mod_uses_environment(rt).and_then(|env| {
                 let name = syntax::lean_name_owned(&mut rt.host, module);
                 let out = lean_rt::calls::add_extra_mod_use(rt, env.into_obj(), name, exported, meta)?;
-                let caller = match &rt.host.message_scope {
-                    Some(messages::Caller::Core(state)) => Some(state.clone()),
-                    _ => rt.host.core_state(),
-                };
-                if let Some(state) = caller {
-                    // Lean can restore this frame's state or discard a task's
-                    // result. Only the environment it returns contributes
-                    // writes to the checked extension journal.
-                    env::update_state_environment(rt, state.borrow(), |_, _| out.borrow().fst().to_owned())?;
-                    if !env::forwarding_extensions(rt) { return Ok(()); }
+                if let Some(state) = dependency_caller(rt) {
+                    env::update_state_environment(rt, state.borrow(), |_, _| out.borrow().fst().to_owned())
+                } else {
+                    records::carry_local(rt, out)
                 }
-                records::carry_local(rt, out)
             });
             drop(layer);
             result.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;

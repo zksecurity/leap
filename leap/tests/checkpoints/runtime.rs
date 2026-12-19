@@ -1806,7 +1806,7 @@ theorem useAfter (n : Nat) (h : n < 1) : n = 0 := by omega
 /// its branch. The importer sees all three writes in declaration order.
 #[test]
 fn proof_pool_checked_module_uses_follow_declaration_order() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\nimport all Lean.ExtraModUses");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Elab.Term\nimport all Lean.ExtraModUses");
     source.push_str(r#"
 theorem firstRead : True := by
   run_tac Lean.recordExtraModUse `First false
@@ -1847,6 +1847,15 @@ run_meta do
   let kept := uses.filterMap fun u =>
     if !u.isExported && [`Dropped, `Last, `Init.Data.List.Basic].contains u.module then some u.module else none
   unless kept == [`Init.Data.List.Basic, `Last] do throwError m!"unexpected proof dependencies {kept}"
+
+open Lean Elab
+elab "nestedRead" : term => do
+  recordExtraModUse `NestedCallback false
+  return mkConst ``Name.anonymous
+
+elab "elaborate_nested " t:term : command => Command.liftTermElabM do
+  let _ ← Term.elabTerm t none
+  Term.synthesizeSyntheticMVarsNoPostponing
 "#);
     let module = "CompPoly.Data.Bytes.Bias";
     let project = check_project(&[
@@ -1854,7 +1863,7 @@ run_meta do
         ("CompPoly", r#"module
 import all CompPoly.Data.Bytes.Bias
 public meta import Lean.Elab.Command
-public meta import Lean.ExtraModUses
+import all Lean.ExtraModUses
 
 open Lean in
 run_meta do
@@ -1863,6 +1872,18 @@ run_meta do
   let uses := getExtraModUses env i
   let modules := uses.filterMap fun u => if [`First, `Middle, `Last].contains u.module then some u.module else none
   unless modules == #[`First, `Middle, `Last] do throwError m!"unexpected dependency order {modules}"
+
+open Lean
+elaborate_nested (do
+  let _ := nestedRead
+  let _ := ``List.length_nil
+  pure () : CoreM Unit)
+run_meta do
+  let env ← getEnv
+  for mode in [EnvExtension.AsyncMode.local, .sync] do
+    let uses := extraModUses.getEntries (asyncMode := mode) env
+    let nested := uses.filter (·.module == `NestedCallback)
+    unless nested.length == 1 do throwError "expected one dependency from nested elaboration"
 "#),
     ]);
     check_pool_output(&project, module);
