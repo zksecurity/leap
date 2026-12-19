@@ -1270,10 +1270,15 @@ mod tests {
             }
             _ => panic!("expected USize.div (1<<32) 2 to fall through to shiftRight"),
         }
-        assert!(matches!(
-            run_fold(&mut overlay, 1, mk_name_2("USize", "toNat"), vec![fvar_arg(&u10)]),
-            ConstFoldOut::None
-        ));
+        // USize.toNat 10 agrees on 32-bit and 64-bit -> folds to Nat 10.
+        match run_fold(&mut overlay, 1, mk_name_2("USize", "toNat"), vec![fvar_arg(&u10)]) {
+            ConstFoldOut::Folded { value, .. } => {
+                let LcnfLetValueView::Lit(l) = value.borrow().view() else { panic!("expected lit") };
+                let LcnfLitValueView::Nat(n) = l.value().view() else { panic!("expected nat") };
+                assert_eq!(n.val().to_machine::<u64>(), Some(10));
+            }
+            _ => panic!("expected USize.toNat 10 to fold"),
+        }
         let n_hi = bind_let(&mut overlay, mk_nat_lv(Obj::<Nat>::of_u64(1u64 << 32)));
         assert!(matches!(
             run_fold(&mut overlay, 1, mk_name_2("USize", "ofNatClamp"), vec![fvar_arg(&n_hi)]),
