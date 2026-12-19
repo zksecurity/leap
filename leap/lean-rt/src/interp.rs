@@ -1038,6 +1038,8 @@ pub trait Host: Sized {
     fn ext_sproj(rt: &mut Rt<Self>, o: Ref<'_>, n: usize, off: usize) -> R<u64>;
     /// The plain Lean value (owned) external object `o` stands for, as a compacted region stores it.
     fn ext_value(_: &mut Rt<Self>, _o: Ref<'_>) -> R<Obj> { trap("an external object has no plain value") }
+    /// Advance host work that can release a shared task before the scheduler sleeps.
+    fn service_shared_wait(_: &mut Rt<Self>) -> R<()> { Ok(()) }
     /// The host's state of a task the running one creates now, which runs later on a fiber of its own and starts
     /// from this state ([`Host::switch_task`]'s `into` when it first runs), as its Lean closure starts from what its
     /// creator gave it.

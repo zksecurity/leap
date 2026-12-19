@@ -423,6 +423,7 @@ fn wait_for_event<H: Host>(rt: &mut Rt<H>, finishing: bool) -> R<bool> {
     let pending = (finishing && !rt.tasks.deferred.is_empty()) || shared_pending(rt);
     if process_shared_completions(rt, true)? { return Ok(true); }
     if !pending { return crate::prims::uv::run_once(rt); }
+    H::service_shared_wait(rt)?;
     let before = COMPLETION_GENERATION.load(Ordering::Acquire);
     crate::prims::uv::poll_nowait(rt)?;
     if !rt.tasks.sched.runnable.is_empty() || process_shared_completions(rt, true)? { return Ok(true); }

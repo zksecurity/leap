@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 use super::*;
 use super::super::proof_graph::BranchLeanGraph;
+use super::super::lend::Lend as _;
 use crate::env::proof::ProofValue;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -372,6 +373,7 @@ fn preceding<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<()> {
     if IN_PROOF_WORKER.get() || rt.host.elab_ref().m.env().proof_branches.is_empty() { return Ok(()); }
     for proof in extension_producers(rt, env, None) {
         if rt.host.exts.sync.includes(&proof) { continue; }
+        if proof.is_pending() { rt.elab().service_proof_linters().map_err(Trap)?; }
         if let Some(updates) = proof.updates().map_err(Trap)? {
             apply_updates(rt, updates)?;
             rt.host.exts.sync.joined.push(proof);

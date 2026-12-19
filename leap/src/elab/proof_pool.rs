@@ -115,6 +115,7 @@ impl ProofDeclarations {
 /// Preserve them together until the command chooses its linter.
 pub(super) struct LocalLintContext {
     epoch: usize,
+    references: Vec<LintReference>,
     trees: Vec<super::info_tree::LeanTree>,
     messages: Option<lean_meta::LeanMessageLog>,
 }
@@ -705,14 +706,15 @@ pub(super) fn try_dispatch_eligible_body(
     // A header can publish a task through an initializer. The worker
     // needs its result and can also be the one to resolve its input.
     // Service the command scheduler until either side has finished.
+    e.proof_pool = Some(session);
     let published = lean_meta::with_proof_runtime(e, |rt| {
         if !rt.tasks.has_published_work() { return Ok(()); }
         lean_rt::tasks::run_published(rt, value.observe_commit()).map(drop)
     }).expect("dispatched proof has a command runtime");
     if let Err(lean_rt::interp::Trap(reason)) = published {
-        e.proof_pool = Some(session);
         return Err(Ex::error(reason));
     }
+    let mut session = e.proof_pool.take().expect("active proof pool");
 
     let private_proof = exported == Exported::Absent;
     let group = PreDefGroup {
@@ -954,6 +956,7 @@ fn run_pool_job(
         let aux_restore_before = e.aux_restore.len();
 
         let decl_name = commit.decl_name;
+        let fallback = commit.decl_id.synth_info();
         let out = inherited.with(|| {
             // The file driver owns the command on the submitting thread.
             // Here its proof still runs in a snapshot task, including its
@@ -1097,13 +1100,17 @@ fn run_pool_job(
         let [header_len, _, _] = header.positions();
         // Lean.logAt reads getPos? and getTailPos? of addDecl's reference.
         // Several auxiliaries can share an entire tactic or declaration.
-        let references = realized.iter().map(|c| c.name)
-            .chain(e.aux_decls[header_len..].iter().map(|a| a.name))
-            .filter_map(|n| {
-                let reference = e.decl_refs.get(&n)?;
-                Some((crate::expr::syntax_value::SyntaxName::capture(&e.m.st.names, n),
-                    reference.synth_info()))
-            }).collect();
+        let mut references = Vec::new();
+        let mut lint_references = Vec::new();
+        for n in realized.iter().map(|c| c.name).chain(e.aux_decls[header_len..].iter().map(|a| a.name)) {
+            let span = e.decl_refs.get(&n).map(Syntax::synth_info);
+            if let Some(span) = span {
+                references.push((crate::expr::syntax_value::SyntaxName::capture(&e.m.st.names, n), span));
+            }
+            if !e.suppressed_decls.contains(&n) {
+                lint_references.push((crate::kernel::worker::wire_name(&e.m.st.names, n), span.unwrap_or(fallback)));
+            }
+        }
         let aux_decls: Vec<BranchAuxDecl> = e.aux_decls[header_len..].iter().map(|a| {
             BranchAuxDecl::capture(
                 a,
@@ -1182,7 +1189,7 @@ fn run_pool_job(
             } else {
                 Vec::new()
             };
-            let local = LocalLintContext { epoch: worker_epoch, trees, messages: proof_log };
+            let local = LocalLintContext { epoch: worker_epoch, trees, messages: proof_log, references: lint_references };
             // Publish the body and its commit packet before waiting. The
             // command can demand either during attribute evaluation. Only
             // a synchronous linter needs a copy of the proof's trees.
@@ -1231,6 +1238,7 @@ fn run_lint_job(
             log.replay(e).map_err(Ex::error)?;
         }
         let mut proofs = ProofInfoAssignments::default();
+        let mut references = Vec::new();
         for info in packet.proof_infos {
             let pf = info.try_recv().map_err(|err| Ex::error(format!("missing proof worker info: {err}")))?.map_err(Ex::error)?;
             pf.declarations.install_for_lint(e);
@@ -1238,6 +1246,7 @@ fn run_lint_job(
                 ProofContext::OnProducer => {
                     let local = local_context.take().filter(|l| l.epoch == pf.epoch)
                         .ok_or_else(|| Ex::error("missing local proof context"))?;
+                    references.extend(local.references);
                     if let Some(log) = local.messages {
                         log.inherit_for_lint(e).map_err(Ex::error)?;
                     }
@@ -1254,7 +1263,8 @@ fn run_lint_job(
             None => Vec::new(),
         };
         drop(proofs);
-        let checks = packet.checks.recv().map_err(|_| Ex::error("command ended before kernel submission"))?;
+        let mut checks = packet.checks.recv().map_err(|_| Ex::error("command ended before kernel submission"))?;
+        checks.references.extend(references);
         checks.inherit(e)?;
         let mut errors = Vec::new();
         e.start_output(e.command_pos);
@@ -1402,6 +1412,25 @@ pub(crate) fn drain_pending_proofs(
 }
 
 impl<C: crate::core::Core> Elab<C> {
+    /// A linter can resolve a promise read by the next command. Let
+    /// completed proofs supply their kernel replies while this command
+    /// waits, without committing code or declarations inside a checkpoint.
+    pub(super) fn service_proof_linters(&mut self) -> Result<(), String> {
+        if self.proof_pool.is_none() { return Ok(()); }
+        let e = (self as &mut dyn std::any::Any).downcast_mut::<Elab<NativeMeta>>().expect("native proof pool");
+        let session = e.proof_pool.as_mut().expect("active proof pool");
+        for pending in &mut session.pending_proofs {
+            if pending.body.is_pending() { break; }
+            if pending.lint.is_none() { continue; }
+            let Some(pos) = e.m.kernel_pending.iter().position(|&n| n == pending.decl_name) else { break };
+            if !e.m.check_pending_prefix(pos + 1)? { break; }
+            let log = e.m.kernel.as_mut().expect("checked prefix").observe_checks()?;
+            let LintSubmission { references, reply } = pending.lint.take().expect("pending linter");
+            let _ = reply.send(LintChecks { log, references });
+        }
+        Ok(())
+    }
+
     fn proof_handlers_on_worker<'a>(&mut self, mut attrs: impl Iterator<Item = &'a Syntax>, doc: Option<&Syntax>) -> bool {
         attrs.all(|a| self.native_theorem_attr(a))
             && !doc.is_some_and(|d| d.arg(1).kind() == self.m.n("Lean.Parser.Command.versoCommentBody"))
@@ -1552,7 +1581,7 @@ pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
 
 fn commit_one_proof(
     e: &mut Elab<NativeMeta>,
-    mut pending: PendingProof,
+    pending: PendingProof,
     packet: ProofCommitPacket,
     mut driver_consts: Option<&mut Vec<Const>>,
     session: &mut ProofPoolSession,
@@ -1677,9 +1706,6 @@ fn commit_one_proof(
                     };
                     let reference = references.remove(&name).map(|span| Syntax::ident(name).quoted_at(span))
                         .unwrap_or_else(|| pending.reference.clone());
-                    if let Some(lint) = &mut pending.lint && !e.suppressed_decls.contains(&name) {
-                        lint.references.push((crate::kernel::worker::wire_name(&e.m.st.names, name), reference.synth_info()));
-                    }
                     e.decl_refs.insert(name, reference);
                     session.messages.owners.insert(name, cmd_id);
                     if let Some(axiom) = st.replacement {

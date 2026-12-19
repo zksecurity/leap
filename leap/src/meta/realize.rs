@@ -211,20 +211,26 @@ impl Meta {
             .map_or(0, |i| i + 1)
     }
 
+    /// Check a prefix in the selected view without consuming the command
+    /// queue. A hidden header remains unchecked for its owning view.
+    pub(crate) fn check_pending_prefix(&mut self, end: usize) -> Result<bool, String> {
+        if end == 0 { return Ok(true); }
+        let Some(kernel) = self.kernel.as_mut() else { return Ok(false) };
+        let mut headers = self.kernel_pending[..end].iter().filter_map(|&n| {
+            let i = self.env.index_of(n)?;
+            Some((i, kernel.pending_limit(i)))
+        }).collect::<Vec<_>>();
+        let branch = self.branch_viewing.then_some(&self.branch_view);
+        kernel.check_proof_prefix(&self.st, &mut self.env, branch, &mut headers)?;
+        Ok(headers.is_empty())
+    }
+
     /// Check the visible prefix without publishing anything into a
     /// speculative elaboration environment. Worker runtimes open their
     /// own read-only import view on the first explicit kernel query.
     pub(crate) fn prepare_proof_query(&mut self) -> super::R<()> {
         if !self.root_kernels.is_proof_worker() {
-            let end = self.open_proof_prefix();
-            if end == 0 { return Ok(()) }
-            let Some(kernel) = self.kernel.as_mut() else { return Ok(()) };
-            let mut headers = self.kernel_pending[..end].iter().filter_map(|&n| {
-                let i = self.env.index_of(n)?;
-                Some((i, kernel.pending_limit(i)))
-            }).collect::<Vec<_>>();
-            let branch = self.branch_viewing.then_some(&self.branch_view);
-            return kernel.check_proof_prefix(&self.st, &mut self.env, branch, &mut headers).map_err(super::Ex::error);
+            return self.check_pending_prefix(self.open_proof_prefix()).map(drop).map_err(super::Ex::error);
         }
         if self.modules.as_ref().and_then(|ms| ms.current).is_some_and(|m| self.root_kernels.roots.contains_key(&m)) {
             return Ok(());

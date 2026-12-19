@@ -891,6 +891,14 @@ theorem withTasks : (by
     let t ← BaseIO.asTask do return (← IO.wait p.result?).getD 0
     bodyResult.set t
   trivial
+
+theorem following : (by
+    run_tac do
+      unless (← headerResult.get).get == 11 do throwError "expected the result from the preceding linter"
+    exact True) := by
+  run_tac do
+    unless (← bodyResult.get).get == 37 do throwError "expected the preceding proof task"
+  trivial
 "#);
     let project = check_project(&[("CompPoly.Bivariate.Bytes", store), ("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

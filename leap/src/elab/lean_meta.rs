@@ -610,6 +610,12 @@ impl<C: Core> Host for MetaHost<C> {
         if let Some(built) = simp::trie::lazy::value(rt, o)? { return Ok(built); }
         handles::native_term(rt, o)
     }
+    fn service_shared_wait(rt: &mut Rt<Self>) -> lean_rt::interp::R<()> {
+        if rt.host.has_elab() && !rt.host.elab_ref().pending_proof_names.is_empty() {
+            rt.elab().service_proof_linters().map_err(Trap)?;
+        }
+        Ok(())
+    }
     /// A task starts from its creator's context (`TaskContext::created`); outside elaboration (the runtime's
     /// initializers) it has none.
     fn task_context(rt: &mut Rt<Self>) -> lean_rt::tasks::HostState {
