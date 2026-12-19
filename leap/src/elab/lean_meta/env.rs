@@ -13980,6 +13980,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             return Ok(r);
         }
         drop(r);
+        let end_epoch = state_epoch(rt, core_state);
+        let view = hidden_constants(rt, end_epoch);
+        rt.elab().m.engine().refresh_branch_view(view);
         let added_on_branch = rt.elab().m.find(n).is_some()
             && !core_state.with_value(rt, |st| hidden(rt, Env::lean(st.env()), n));
         if !added_on_branch {
