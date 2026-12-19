@@ -3305,6 +3305,17 @@ impl<C: Core> Elab<C> {
     /// memoized realizations its nested requests found: memoized for every later request, whichever branch makes it.
     pub(in crate::elab) fn memoize_realization(&mut self, key: Name, owner: Option<Name>, start: RealizationStart) {
         let (consts, records) = self.collect_realization(start);
+        self.memoize_realization_consts(key, owner, consts, records);
+    }
+
+    /// Memoize a realization with an explicit retained branch delta `consts` and `records`.
+    pub(in crate::elab) fn memoize_realization_consts(
+        &mut self,
+        key: Name,
+        owner: Option<Name>,
+        consts: std::rc::Rc<[Name]>,
+        records: std::rc::Rc<[RealizationRecord]>,
+    ) {
         self.realized_consts.extend(consts.iter().copied());
         self.realized_by.insert(key, Realization { owner, consts, records });
     }
@@ -3536,11 +3547,10 @@ impl<C: Core> Elab<C> {
 
 /// Lightweight O(1) persistent native enable-time snapshot for a natively-enabled realization owner
 /// (`enable_realization_context`), matching Lean's `enableRealizationsForConst` (`Environment.lean:1013–1029`).
-/// Contains only structurally persistent `im` roots and scalars — zero `Shared<T>` COW pinning or `Vec` clones.
+/// Contains only structurally persistent `im`/scalar roots — zero `Shared<T>` COW pinning.
 pub(in crate::elab) struct NativeEnableSnapshot {
     pub(in crate::elab) records: lean_meta::Records,
-    pub(in crate::elab) env_rev: usize,
-    pub(in crate::elab) env_len: usize,
+    pub(in crate::elab) meta: crate::meta::realize::EnableSnapshot,
     pub(in crate::elab) realizations_enabled: PersistentMap<Name, usize>,
     pub(in crate::elab) next_realization_ordinal: usize,
     pub(in crate::elab) realization_env_len: PersistentMap<Name, usize>,

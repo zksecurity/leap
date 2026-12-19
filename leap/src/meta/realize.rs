@@ -112,17 +112,25 @@ pub struct Environment {
     erased: Vec<Name>,
 }
 
+/// Lightweight O(1) persistent enable-time snapshot of native constant, instance, reducibility, and
+/// auxiliary-declaration state, avoiding any `Shared<T>` COW pinning when captured on `enable_realization_context`.
+pub struct EnableSnapshot {
+    pub revision: usize,
+    pub constants: usize,
+    instances: crate::info::InstVec,
+    red: crate::info::Reducibility,
+    trie: super::discr::InstTrie,
+    local: super::localinst::LocalInsts,
+    aux: super::aux::Snapshot,
+    local_instances: Vec<(Name, crate::record::InstancePriority)>,
+    erased: Vec<Name>,
+    active: Vec<Name>,
+}
+
 impl Environment {
     /// The number of constants installed in the native environment when this realization snapshot was taken.
     pub fn constants_len(&self) -> usize {
         self.constants
-    }
-
-    /// Rewind this realization snapshot to an earlier native constant revision and length (for lazily materialized
-    /// natively-enabled realization contexts).
-    pub fn at_revision(&mut self, revision: usize, constants: usize) {
-        self.revision = revision;
-        self.constants = constants;
     }
 }
 
@@ -346,6 +354,37 @@ impl Meta {
     pub fn resume_branch_entries(&mut self, entries: &BranchEntries) {
         for decl in &entries.aux { self.aux.push_entry(decl.clone()); }
         for (overlay, delta) in self.overlay_entries.iter_mut().zip(&entries.overlays) { overlay.extend(delta.iter().cloned()); }
+    }
+
+    pub fn enable_snapshot(&mut self) -> EnableSnapshot {
+        EnableSnapshot {
+            revision: self.env.revision(),
+            constants: self.env.len(),
+            instances: self.info.instances.clone(),
+            red: self.info.red.clone(),
+            trie: self.inst_trie.clone(),
+            local: self.local.environment(),
+            aux: self.aux.snapshot(&mut self.st),
+            local_instances: self.local_insts.clone(),
+            erased: self.erased_insts.clone(),
+            active: self.active_ns.clone(),
+        }
+    }
+
+    pub fn realization_environment_from_snapshot(&mut self, snap: &EnableSnapshot) -> Environment {
+        let mut env = self.realization_environment(false);
+        env.revision = snap.revision;
+        env.constants = snap.constants;
+        env.info.instances = snap.instances.clone();
+        env.info.red = snap.red.clone();
+        env.trie = snap.trie.clone();
+        env.local = snap.local.clone();
+        env.xcands = self.xcands.environment(snap.instances.len());
+        env.aux = snap.aux.clone();
+        env.local_instances = snap.local_instances.clone();
+        env.erased = snap.erased.clone();
+        env.active = snap.active.clone();
+        env
     }
 
     pub fn realization_environment(&mut self, imported: bool) -> Environment {

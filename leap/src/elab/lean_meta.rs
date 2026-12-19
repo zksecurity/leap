@@ -990,6 +990,7 @@ pub fn note_record(names: &crate::name::Names, r: &crate::record::Record) {
 struct LeanRecord {
     record: String,
     entries: Obj<lean_rt::view::Array<Any>>,
+    checked_only: bool,
 }
 
 /// Log a record the native elaborator made for module `module` of a file build (or stock's, for a module that
@@ -1087,7 +1088,9 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     let tr = |Trap(t)| format!("meta layer: {t}");
     let changed = env::changed_extensions(rt, env0_root.ref_handle(), checked).map_err(tr)?;
     let plain = env::changed_plain_extensions(rt, env0_root.ref_handle(), checked).map_err(tr)?;
-    if changed.is_empty() && plain.is_empty() {
+    let checked_changed = env::changed_checked_extensions(rt, env0_root.ref_handle(), checked).map_err(tr)?;
+    let checked_plain = env::changed_checked_plain_extensions(rt, env0_root.ref_handle(), checked).map_err(tr)?;
+    if changed.is_empty() && plain.is_empty() && checked_changed.is_empty() && checked_plain.is_empty() {
         return Ok(Vec::new());
     }
     let mut taken = Vec::new();
@@ -1199,7 +1202,29 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     overlay::take_up_local_simp(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?;
     carried.extend(replayed.into_iter().map(|(_, idx)| idx));
     env::carry(rt, checked, &carried).map_err(tr)?;
-    Ok(out.as_ref().map_or_else(Vec::new, lean_records))
+    let mut recs = out.as_ref().map_or_else(Vec::new, |a| lean_records(a, false));
+    if !checked_changed.is_empty() || !checked_plain.is_empty() {
+        let mut checked_taken = Vec::new();
+        for c in &checked_changed {
+            if record_extension(rt, &c.0).map_err(tr)? || KEPT_RECORDED_EXTENSIONS.contains(&c.0.as_str()) {
+                checked_taken.push(c.clone());
+            }
+        }
+        if !checked_taken.is_empty() {
+            let env0_completed = env::State::from(env::completed_checked_base(rt, env0_root.ref_handle()).map_err(tr)?);
+            let env1_completed = env::completed_environment(rt, env0_root.ref_handle(), checked).map_err(tr)?;
+            let checked_out = new_records(rt, &env0_completed, env1_completed.borrow(), &checked_taken).map_err(tr)?;
+            let base_seen: rustc_hash::FxHashSet<&str> = recs.iter().map(|r| r.record.as_str()).collect();
+            let extra: Vec<LeanRecord> = lean_records(&checked_out, true)
+                .into_iter()
+                .filter(|r| !base_seen.contains(r.record.as_str()))
+                .collect();
+            recs.extend(extra);
+        }
+        let checked_idxs: Vec<usize> = checked_changed.iter().map(|c| c.2).chain(checked_plain).collect();
+        env::carry_checked(rt, checked, &checked_idxs).map_err(tr)?;
+    }
+    Ok(recs)
 }
 
 fn extra_mod_uses_name<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<String> {
@@ -1249,9 +1274,9 @@ pub(super) fn new_records<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::St
 type NewRecords = lean_rt::view::Array<lean_rt::view::Prod<lean_rt::view::Str, lean_rt::view::Array<Any>>>;
 
 /// The records of `newRecords`' array `arr`.
-fn lean_records(arr: &Obj<NewRecords>) -> Vec<LeanRecord> {
+fn lean_records(arr: &Obj<NewRecords>, checked_only: bool) -> Vec<LeanRecord> {
     arr.borrow().iter().map(|pair| {
-        LeanRecord { record: pair.fst().as_str().to_owned(), entries: pair.snd().to_owned() }
+        LeanRecord { record: pair.fst().as_str().to_owned(), entries: pair.snd().to_owned(), checked_only }
     }).collect()
 }
 
@@ -1277,7 +1302,7 @@ pub(super) fn take_up_before_native<C: Core, S: env::EnvState>(rt: &mut Rt<MetaH
     let out = new_records(rt, &env0, env, &taken)?;
     if out.borrow().is_empty() { return Ok(()); }
     let layer = layers::enter(rt);
-    let taken_up = rt.elab().take_records(lean_records(&out));
+    let taken_up = rt.elab().take_records(lean_records(&out, false));
     env::hold_logged(rt, &versions);
     let left = layers::leave_into(rt, layer, state);
     taken_up.map_err(|x| Trap(format!("meta layer: Lean code's records before native work: {x:?}")))?;
@@ -3062,9 +3087,8 @@ impl<C: Core> Meta<C> {
         let bodies: Vec<_> = lazy.borrow().iter().map(|p| crate::elab::info_tree::LazyBody(p.fst().to_owned(), crate::elab::info_tree::LeanTree(p.snd().to_owned()))).collect();
         rt.elab().info.lazy.extend(bodies);
         drop(rt, env1)?;
-        let completed = env::State::from(env::completed_environment(rt, env0_root.ref_handle(), env::Env::of(env1).map_err(|lean_rt::interp::Trap(t)| t)?).map_err(tr)?);
         crate::elab::hygiene::advance_next_scope(next as u64);
-        take_up_environment(rt, &env0_root, completed.ref_handle(), Some((parser_before, applied_before))).map(Some)
+        take_up_environment(rt, &env0_root, env1, Some((parser_before, applied_before))).map(Some)
     }
 
     /// Run the term elaborator `f` on `stx` (consumed) with the expected type `expected`, in the engine's local
@@ -7671,7 +7695,9 @@ impl<C: Core> Elab<C> {
             match rec {
                 crate::record::Record::Tag(crate::record::Tag::Namespace, n) => self.register_namespace(n)?,
                 rec => {
-                    if let Some(logged) = self.take_lean_record(rec, &r.entries) {
+                    if r.checked_only {
+                        self.take_checked_only_lean_record(rec);
+                    } else if let Some(logged) = self.take_lean_record(rec, &r.entries) {
                         // Retaining the entries' terms reads this elaborator's store.
                         let mut meta = Meta::enter(self).expect("records come from the meta layer");
                         let cached = env::retain_record_entries(&mut meta.rt, &logged, r.entries);
@@ -7727,6 +7753,16 @@ impl<C: Core> Elab<C> {
             self.effects.entries.push(r);
         }
         logged
+    }
+
+    /// Take up a record produced only in `env.checked` (e.g. a realization's `EnvExtension.replay?` update):
+    /// active natively and exported with the module, without logging to `RECORDS` (so `catch_up` does not
+    /// replay it into `asyncMode := .local` extension states in subsequent commands).
+    pub(in crate::elab::lean_meta) fn take_checked_only_lean_record(&mut self, r: crate::record::Record) {
+        self.m.add_held_entry(&r);
+        if !self.in_example {
+            self.effects.entries.push(r);
+        }
     }
 
     /// Print a term for insertion into source, with metavariables delaborated as holes.

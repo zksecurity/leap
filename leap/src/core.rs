@@ -54,6 +54,8 @@ pub trait Core: 'static {
 
     /// Declaration-time native environment and a fresh, discarded realization context.
     fn realization_environment(&mut self, imported: bool) -> crate::meta::realize::Environment;
+    fn enable_snapshot(&mut self) -> crate::meta::realize::EnableSnapshot;
+    fn realization_environment_from_snapshot(&mut self, snap: &crate::meta::realize::EnableSnapshot) -> crate::meta::realize::Environment;
     fn fork_realization(&mut self, env: &crate::meta::realize::Environment) -> Self;
     fn restore_realization(&mut self, inner: Self);
     /// A module `root` of no constants whose imports are `imports` (each a module, public, all and meta), for a running
@@ -821,6 +823,8 @@ impl Core for Meta {
     type Point = std::rc::Rc<crate::meta::Point>;
 
     fn realization_environment(&mut self, imported: bool) -> crate::meta::realize::Environment { Meta::realization_environment(self, imported) }
+    fn enable_snapshot(&mut self) -> crate::meta::realize::EnableSnapshot { Meta::enable_snapshot(self) }
+    fn realization_environment_from_snapshot(&mut self, snap: &crate::meta::realize::EnableSnapshot) -> crate::meta::realize::Environment { Meta::realization_environment_from_snapshot(self, snap) }
     fn fork_realization(&mut self, env: &crate::meta::realize::Environment) -> Self { Meta::fork_realization(self, env) }
     fn restore_realization(&mut self, inner: Self) { Meta::restore_realization(self, inner) }
     fn import_root(&mut self, root: Name, imports: &[(Name, bool, bool, bool)], is_module: bool, server: bool) -> Result<ImportRoot, ImportRootError> {

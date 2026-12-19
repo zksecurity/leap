@@ -1011,6 +1011,7 @@ run_cmd liftTermElabM do
 
 -- 16. A `Meta.realizeConst` callback starts from its owner's saved constants, not later realizations
 --     already on the caller's branch; a nested request replays them onto the callback's branch.
+--     An explicit captured outer `Environment` (`caller`) must still observe its own branch.
 run_cmd liftTermElabM do
   realizeConst ``nativeEarly `nativeEarly.aux_k1 do
     addDecl <| .thmDecl {
@@ -1019,9 +1020,12 @@ run_cmd liftTermElabM do
       type := mkConst ``True
       value := mkConst ``True.intro
     }
-  unless (← getEnv).containsOnBranch `nativeEarly.aux_k1 do
+  let caller ← getEnv
+  unless caller.containsOnBranch `nativeEarly.aux_k1 do
     throwError "expected aux_k1 on caller branch"
   realizeConst ``nativeEarly `nativeEarly.aux_k2 do
+    unless caller.containsOnBranch `nativeEarly.aux_k1 do
+      throwError "expected captured caller env to still contain aux_k1 inside aux_k2"
     if (← getEnv).containsOnBranch `nativeEarly.aux_k1 then
       throwError "expected aux_k1 not to be on branch at entry of aux_k2"
     realizeConst ``nativeEarly `nativeEarly.aux_k1 do
@@ -1035,29 +1039,153 @@ run_cmd liftTermElabM do
       value := mkConst ``True.intro
     }
 
--- 17. Replayed `MapDeclarationExtension` entries (`congrKindsExt`) are visible via default `asyncMode`
---     but remain absent in `(asyncMode := .local)`, both immediately and after memo replay.
+-- 17. Replayed `MapDeclarationExtension` entries (`congrKindsExt`) are visible via default `asyncMode`,
+--     scoped per declaration in `(asyncMode := .async .mainEnv) (asyncDecl := ...)`, and remain absent
+--     in `(asyncMode := .local)` immediately, on memo hit, and in a subsequent command.
 run_cmd liftTermElabM do
   let pre ← getEnv
-  let kName := `nativeEarly.aux_congr_ext
-  realizeConst ``nativeEarly kName do
+  let kA := `nativeEarly.aux_congr_ext
+  let kB := `nativeEarly.aux_congr_ext_b
+  realizeConst ``nativeEarly kA do
     addDecl <| .thmDecl {
-      name := kName
+      name := kA
       levelParams := []
       type := mkConst ``True
       value := mkConst ``True.intro
     }
-    modifyEnv fun env => congrKindsExt.insert env kName #[.fixed]
+    modifyEnv fun env => congrKindsExt.insert env kA #[.fixed]
+  realizeConst ``nativeEarly kB do
+    addDecl <| .thmDecl {
+      name := kB
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+    modifyEnv fun env => congrKindsExt.insert env kB #[.fixed]
   let envAfter ← getEnv
-  unless (congrKindsExt.find? envAfter kName).isSome do
-    throwError "expected congrKindsExt.find? (default asyncMode) to see replayed entry"
-  if (congrKindsExt.find? (asyncMode := .local) envAfter kName).isSome then
+  unless (congrKindsExt.find? envAfter kA).isSome && (congrKindsExt.find? envAfter kB).isSome do
+    throwError "expected congrKindsExt.find? (default asyncMode) to see both replayed entries"
+  let stA := congrKindsExt.toPersistentEnvExtension.getState envAfter (asyncMode := .async .mainEnv) (asyncDecl := kA)
+  let stB := congrKindsExt.toPersistentEnvExtension.getState envAfter (asyncMode := .async .mainEnv) (asyncDecl := kB)
+  unless stA.contains kA && !stA.contains kB do
+    throwError "expected asyncDecl := kA state to contain only kA, not kB"
+  unless stB.contains kB && !stB.contains kA do
+    throwError "expected asyncDecl := kB state to contain only kB, not kA"
+  if (congrKindsExt.find? (asyncMode := .local) envAfter kA).isSome then
     throwError "expected congrKindsExt.find? (asyncMode := .local) to remain absent immediately"
   setEnv pre
-  realizeConst ``nativeEarly kName do
+  realizeConst ``nativeEarly kA do
     throwError "expected replay of aux_congr_ext from memo"
+  realizeConst ``nativeEarly kB do
+    throwError "expected replay of aux_congr_ext_b from memo"
   let envReplay ← getEnv
-  unless (congrKindsExt.find? envReplay kName).isSome do
-    throwError "expected congrKindsExt.find? (default asyncMode) to see replayed entry on memo hit"
-  if (congrKindsExt.find? (asyncMode := .local) envReplay kName).isSome then
+  unless (congrKindsExt.find? envReplay kA).isSome && (congrKindsExt.find? envReplay kB).isSome do
+    throwError "expected congrKindsExt.find? (default asyncMode) to see both entries on memo hit"
+  let stAReplay := congrKindsExt.toPersistentEnvExtension.getState envReplay (asyncMode := .async .mainEnv) (asyncDecl := kA)
+  unless stAReplay.contains kA && !stAReplay.contains kB do
+    throwError "expected asyncDecl := kA state on memo hit to contain only kA"
+  if (congrKindsExt.find? (asyncMode := .local) envReplay kA).isSome then
     throwError "expected congrKindsExt.find? (asyncMode := .local) to remain absent on memo hit"
+
+run_cmd liftTermElabM do
+  let env ← getEnv
+  unless (congrKindsExt.find? env `nativeEarly.aux_congr_ext).isSome do
+    throwError "expected congrKindsExt.find? (sync) to persist into next command"
+  if (congrKindsExt.find? (asyncMode := .local) env `nativeEarly.aux_congr_ext).isSome then
+    throwError "expected congrKindsExt.find? (asyncMode := .local) to stay absent in next command"
+
+-- 18. A successful `Meta.realizeConst` callback that discards a temporary declaration inside
+--     `withoutModifyingEnv` must not publish that discarded declaration immediately, on memo replay,
+--     or in export.
+run_cmd liftTermElabM do
+  let pre ← getEnv
+  let tmpName := `nativeEarly.aux_discarded_tmp
+  let keepName := `nativeEarly.aux_kept_after_discard
+  realizeConst ``nativeEarly keepName do
+    withoutModifyingEnv do
+      addDecl <| .thmDecl {
+        name := tmpName
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      }
+      unless (← getEnv).contains tmpName do
+        throwError "expected tmpName inside withoutModifyingEnv"
+    if (← getEnv).contains tmpName then
+      throwError "expected tmpName absent after withoutModifyingEnv inside callback"
+    addDecl <| .thmDecl {
+      name := keepName
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  if (← getEnv).contains tmpName then
+    throwError "expected discarded tmpName absent immediately after realizeConst"
+  unless (← getEnv).contains keepName do
+    throwError "expected keepName present after realizeConst"
+  setEnv pre
+  realizeConst ``nativeEarly keepName do
+    throwError "expected keepName to replay from memo"
+  if (← getEnv).contains tmpName then
+    throwError "expected discarded tmpName absent after memo replay"
+  unless (← getEnv).contains keepName do
+    throwError "expected keepName present after memo replay"
+
+run_cmd liftTermElabM do
+  if (← getEnv).contains `nativeEarly.aux_discarded_tmp then
+    throwError "expected discarded tmpName absent in next command"
+  unless (← getEnv).contains `nativeEarly.aux_kept_after_discard do
+    throwError "expected keepName present in next command"
+
+-- 19. Memo replay invokes `EnvExtension.replay?` even when `oldState == newState` and the first
+--     caller's state happened to be unchanged: a second caller with a different state still gets replayed.
+run_cmd liftTermElabM do
+  let owner := `replayUnchangedOwner
+  let key := `replayUnchangedOwner.aux_k
+  addDecl <| .defnDecl {
+    name := owner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 65
+    hints := .abbrev
+    safety := .safe
+  }
+  modifyEnv fun env => congrKindsExt.insert env key #[.fixed]
+  enableRealizationsForConst owner
+  let pre ← getEnv
+  -- First caller already has `key` in `congrKindsExt`; callback does NOT modify `congrKindsExt` (`old == new`).
+  realizeConst owner key do
+    addDecl <| .thmDecl {
+      name := key
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  -- Second caller restores `pre` and clears `congrKindsExt` in `checked` (`asyncMode := .sync`), then hits the memo for `key`.
+  withoutModifyingEnv do
+    setEnv pre
+    modifyEnv fun env => congrKindsExt.toEnvExtension.modifyState (asyncMode := .sync) env fun st => { st with state := {} }
+    if (congrKindsExt.find? (← getEnv) key).isSome then
+      throwError "expected cleared congrKindsExt before memo replay"
+    realizeConst owner key do
+      throwError "expected replay of replayUnchangedOwner.aux_k from memo"
+    unless (congrKindsExt.find? (← getEnv) key).isSome do
+      throwError "expected EnvExtension.replay? to run on memo hit even when old == new"
+
+-- 20. Post-enable `@[instance]` on a pre-existing declaration must not be visible inside an
+--     earlier natively-enabled owner's `realizeValue`.
+class LateRealizeClass (α : Type) where
+  val : Nat
+
+@[instance_reducible] def lateRealizeInstDef : LateRealizeClass Unit := ⟨42⟩
+
+def nativeInstOwner : Nat := 66
+
+attribute [instance] lateRealizeInstDef
+
+run_cmd liftTermElabM do
+  let res ← Meta.realizeValue ``nativeInstOwner ({ id := 98766 } : NativeRealizeKey) do
+    let r ← Meta.trySynthInstance (mkApp (mkConst ``LateRealizeClass) (mkConst ``Unit))
+    pure ({ sawLater := r.toOption.isSome } : NativeRealizeVal)
+  if res.sawLater then
+    throwError "expected post-enable @[instance] not to be synthesized inside nativeInstOwner.realizeValue"

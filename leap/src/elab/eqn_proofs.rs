@@ -91,12 +91,11 @@ impl<C: Core> Elab<C> {
             }
         }
         let need_snap = fresh
-            || c_idx.is_some_and(|idx| self.realization_native_snaps.get(&c).is_none_or(|s| s.env_len <= idx));
+            || c_idx.is_some_and(|idx| self.realization_native_snaps.get(&c).is_none_or(|s| s.meta.constants <= idx));
         if need_snap {
             let native_snap = std::rc::Rc::new(super::NativeEnableSnapshot {
                 records: super::lean_meta::capture_records(),
-                env_rev: self.m.env().revision(),
-                env_len: self.m.env().len(),
+                meta: self.m.enable_snapshot(),
                 realizations_enabled: self.realizations_enabled.clone(),
                 next_realization_ordinal: self.next_realization_ordinal,
                 realization_env_len: self.realization_env_len.clone(),
@@ -112,12 +111,18 @@ impl<C: Core> Elab<C> {
     /// Whether `n` was declared after the active `realizeConst` owner's realization context was enabled, so it is
     /// hidden from the realization environment.
     pub(in crate::elab) fn hidden_by_realization(&self, n: Name) -> bool {
-        let Some(&for_const) = self.realizing.last() else { return false };
-        let Some(&(start_len, snap_override)) = self.realizing_env_len.last() else { return false };
+        let Some(depth) = self.realizing.len().checked_sub(1) else { return false };
+        self.hidden_by_realization_at(depth, n)
+    }
+
+    /// Whether `n` is hidden from the realization callback at stack index `depth`.
+    pub(in crate::elab) fn hidden_by_realization_at(&self, depth: usize, n: Name) -> bool {
+        let Some(&for_const) = self.realizing.get(depth) else { return false };
+        let Some(&(start_len, snap_override)) = self.realizing_env_len.get(depth) else { return false };
         if self.is_imported_const(n) {
             return false;
         }
-        if self.realizing_replayed.last().is_some_and(|s| s.contains(&n)) {
+        if self.realizing_replayed.get(depth).is_some_and(|s| s.contains(&n)) {
             return false;
         }
         let Some(idx) = self.m.env().index_of(n) else { return false };
