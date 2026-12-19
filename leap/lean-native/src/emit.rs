@@ -3117,8 +3117,8 @@ done:
         let _ = writeln!(out, "declare hidden tailcc i64 {sym}(ptr{})", ", i64".repeat(*arity));
     }
     // The module's table: allocated lazily on first use in each runtime thread (`@modidx == 0` hits null slot 0).
-    // Kept out-of-line with `preserve_mostcc` so callers emit a single 5-byte call in `entry:` with no extra blocks.
-    let _ = writeln!(out, "define internal preserve_mostcc ptr @lean_table(ptr %ctx) noinline nounwind {{\n  %tabs.p = getelementptr i8, ptr %ctx, i64 {TABLES}\n  %tabs = load ptr, ptr %tabs.p, !invariant.load !3\n  %mi = load atomic i64, ptr @modidx monotonic, align 8\n  %tab.p = getelementptr ptr, ptr %tabs, i64 %mi\n  %tab = load ptr, ptr %tab.p\n  %ready = icmp ne ptr %tab, null\n  br i1 %ready, label %ok, label %init, !prof !2\ninit:\n  %tab2 = call preserve_mostcc ptr @cold.init_table(ptr %ctx, ptr @{symbol})\n  ret ptr %tab2\nok:\n  ret ptr %tab\n}}\n");
+    // Inline the lookup once per function. Only a missing table crosses the cold initialization thunk.
+    let _ = writeln!(out, "define internal preserve_mostcc ptr @lean_table(ptr %ctx) alwaysinline nounwind {{\n  %tabs.p = getelementptr i8, ptr %ctx, i64 {TABLES}\n  %tabs = load ptr, ptr %tabs.p, !invariant.load !3\n  %mi = load atomic i64, ptr @modidx monotonic, align 8\n  %tab.p = getelementptr ptr, ptr %tabs, i64 %mi\n  %tab = load ptr, ptr %tab.p\n  %ready = icmp ne ptr %tab, null\n  br i1 %ready, label %ok, label %init, !prof !2\ninit:\n  %tab2 = call preserve_mostcc ptr @cold.init_table(ptr %ctx, ptr @{symbol})\n  ret ptr %tab2\nok:\n  ret ptr %tab\n}}\n");
     // The runtime's functions native code calls only off its fast paths, through deduplicated thunks that keep every
     // register but the result: the fast path around such a call keeps its values in registers it need not save.
     for (name, off, ret, params) in COLD {

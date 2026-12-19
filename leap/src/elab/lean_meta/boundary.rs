@@ -2320,6 +2320,7 @@ pub(super) fn find_fast_kexpr<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, root: Expr
     let target_name = match pred {
         FindPred::IsPreMatchCond => Some(rt.elab().m.st().names.of("Lean.Grind.PreMatchCond")),
         FindPred::IsSimpMatchDiscrsOnly => Some(rt.elab().m.st().names.of("Lean.Grind.simpMatchDiscrsOnly")),
+        FindPred::IsClassifiedSorry => Some(rt.elab().m.st().names.of("sorryAx")),
         FindPred::IsBinderNameHint => Some(rt.elab().m.st().names.of("binderNameHint")),
         _ => None,
     };
@@ -2350,8 +2351,14 @@ pub(super) fn find_fast_kexpr<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, root: Expr
                 let tn = target_name.unwrap();
                 matches!(node, E::Const(c, _) if c == tn)
             }
-            FindPred::IsEtaReducible => {
-                if matches!(node, E::Lam(..)) {
+            FindPred::IsClassifiedSorry | FindPred::IsEtaReducible => {
+                let candidate = if pred == FindPred::IsClassifiedSorry {
+                    let (head, n) = st.ex.app_head(x);
+                    n >= 2 && matches!(st.get(head), E::Const(c, _) if c == target_name.unwrap())
+                } else {
+                    matches!(node, E::Lam(..))
+                };
+                if candidate {
                     let h = lean_expr(&mut rt.host, x);
                     let step: Obj = rt.apply_obj(p.to_owned(), [h.clone().erase()])?;
                     if step.borrow().unbox() != 0 {

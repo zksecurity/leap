@@ -81,6 +81,7 @@ pub(super) enum FindPred {
     IsSimpMatchDiscrsOnly,
     IsBinderNameHint,
     IsEtaReducible,
+    IsClassifiedSorry,
 }
 
 /// The Lean functions the term primitives call, resolved and checked against their declarations at load.
@@ -95,41 +96,42 @@ pub(super) struct Fns {
 impl Fns {
     pub(super) fn resolve<C: Core>(rt: &mut Rt<H<C>>) -> Fns {
         let mut find_preds = FxHashMap::default();
-        let mut reg = |names: &[&str], pred: FindPred, check_unary: bool| {
+        let mut reg = |names: &[&str], pred: FindPred| {
             for &name in names {
                 if let Some(id) = rt.find_str(name) {
-                    let _ = check_unary;
-                if true {
-                        find_preds.insert(id, pred);
-                    }
+                    find_preds.insert(id, pred);
                 }
             }
         };
         reg(&[
             "Lean.Expr.isMData", "Lean.Expr.isMData._boxed",
-        ], FindPred::IsMData, false);
+        ], FindPred::IsMData);
         reg(&[
             "Lean.Meta.Grind.eraseIrrelevantMData._lam_0", "Lean.Meta.Grind.eraseIrrelevantMData._lam_0._boxed",
             "Lean.Meta.Grind.eraseIrrelevantMData._lam_1", "Lean.Meta.Grind.eraseIrrelevantMData._lam_1._boxed",
-        ], FindPred::IsMData, true);
+        ], FindPred::IsMData);
         reg(&[
             "Lean.Expr.isProj", "Lean.Expr.isProj._boxed",
-        ], FindPred::IsProj, false);
+        ], FindPred::IsProj);
         reg(&[
             "Lean.Meta.Sym.foldProjs._lam_0", "Lean.Meta.Sym.foldProjs._lam_0._boxed",
             "Lean.Meta.Sym.foldProjs._lam_1", "Lean.Meta.Sym.foldProjs._lam_1._boxed",
-        ], FindPred::IsProj, true);
-        reg(&["Lean.Expr.isLet", "Lean.Expr.isLet._boxed"], FindPred::IsLet, false);
+        ], FindPred::IsProj);
+        reg(&["Lean.Expr.isLet", "Lean.Expr.isLet._boxed"], FindPred::IsLet);
         reg(&[
             "_private.Lean.Meta.LetToHave.0.Lean.Meta.LetToHave.hasDepLet._lam_0",
             "_private.Lean.Meta.LetToHave.0.Lean.Meta.LetToHave.hasDepLet._lam_0._boxed",
-        ], FindPred::IsDepLet, true);
-        reg(&["Lean.Meta.Grind.isPreMatchCond", "Lean.Meta.Grind.isPreMatchCond._boxed"], FindPred::IsPreMatchCond, false);
-        reg(&["Lean.Meta.Grind.isSimpMatchDiscrsOnly", "Lean.Meta.Grind.isSimpMatchDiscrsOnly._boxed"], FindPred::IsSimpMatchDiscrsOnly, false);
+        ], FindPred::IsDepLet);
+        reg(&["Lean.Meta.Grind.isPreMatchCond", "Lean.Meta.Grind.isPreMatchCond._boxed"], FindPred::IsPreMatchCond);
+        reg(&["Lean.Meta.Grind.isSimpMatchDiscrsOnly", "Lean.Meta.Grind.isSimpMatchDiscrsOnly._boxed"], FindPred::IsSimpMatchDiscrsOnly);
         reg(&[
             "Lean.Expr.hasBinderNameHint._lam_0", "Lean.Expr.hasBinderNameHint._lam_0._boxed",
-        ], FindPred::IsBinderNameHint, true);
-        reg(&["Lean.Meta.Sym.isEtaReducible", "Lean.Meta.Sym.isEtaReducible._boxed"], FindPred::IsEtaReducible, false);
+        ], FindPred::IsBinderNameHint);
+        reg(&["Lean.Meta.Sym.isEtaReducible", "Lean.Meta.Sym.isEtaReducible._boxed"], FindPred::IsEtaReducible);
+        reg(&[
+            "Lean.Expr.isSyntheticSorry", "Lean.Expr.isSyntheticSorry._boxed",
+            "Lean.Expr.isNonSyntheticSorry", "Lean.Expr.isNonSyntheticSorry._boxed",
+        ], FindPred::IsClassifiedSorry);
         Fns {
             transform_visit: transform::Visit::resolve(rt),
             sharing: sharing::Functions::resolve(rt),
@@ -464,6 +466,8 @@ pub fn abstract_<C: Core>(rt: &mut Rt<H<C>>, e: E, xs: &[E]) -> R<Obj<lean::Expr
     Ok(res?.unwrap_or_else(|| e.to_owned()))
 }
 
+/// Prune closed children before entering the recursive traversal and allocating its spine buffer.
+#[inline(always)]
 fn abstract_go<C: Core>(
     rt: &mut Rt<H<C>>,
     ctx: &mut AbstractCtx<'_, '_>,
@@ -472,11 +476,21 @@ fn abstract_go<C: Core>(
     root: bool,
 ) -> R<Option<Obj<lean::Expr>>> {
     let er = e.erase();
+    if !er.is_external() && er.scalar_field::<u64>(er.num_objs(), 0) & ctx.need_mask == 0 {
+        return Ok(None);
+    }
+    abstract_visit(rt, ctx, e, off, root)
+}
+
+fn abstract_visit<C: Core>(
+    rt: &mut Rt<H<C>>,
+    ctx: &mut AbstractCtx<'_, '_>,
+    e: E,
+    off: u32,
+    root: bool,
+) -> R<Option<Obj<lean::Expr>>> {
+    let er = e.erase();
     if !er.is_external() {
-        let data = er.scalar_field::<u64>(er.num_objs(), 0);
-        if data & ctx.need_mask == 0 {
-            return Ok(None);
-        }
         let tag = er.tag();
         if tag == 5 {
             let shared = !root && e.is_shared();
@@ -505,7 +519,7 @@ fn abstract_go<C: Core>(
                 }
             }
             let mut acc = if head_pruned { None } else { abstract_go(rt, ctx, cur, off, false)? };
-            for (f, a) in spine.into_iter().rev() {
+            for &(f, a) in spine.iter().rev() {
                 let b = abstract_go(rt, ctx, a, off, false)?;
                 acc = match (acc, b) {
                     (None, None) => None,
@@ -1411,10 +1425,40 @@ fn is_lean_grind_const(name: Ref<lean::Name>, leaf_bytes: &[u8]) -> bool {
     lean.str().bytes() == b"Lean" && matches!(lean.pre().view(), NameView::Anonymous)
 }
 
-fn is_binder_name_hint_const(name: Ref<lean::Name>) -> bool {
+fn is_root_name(name: Ref<lean::Name>, expected: &[u8]) -> bool {
     use lean_rt::views::NameView;
     let NameView::Str(leaf) = name.view() else { return false };
-    leaf.str().bytes() == b"binderNameHint" && matches!(leaf.pre().view(), NameView::Anonymous)
+    leaf.str().bytes() == expected && matches!(leaf.pre().view(), NameView::Anonymous)
+}
+
+/// Both sorry classifiers require a `sorryAx` application with at least two arguments. Further
+/// applications preserve the classification, so only the outermost application can be the first
+/// match. Test that exact object with Lean's predicate and visit the arguments in their usual order.
+fn find_sorry_spine<'a, C: Core>(
+    rt: &mut Rt<H<C>>, x: E<'a>, p: Ref, todo: &mut smallvec::SmallVec<[E<'a>; 32]>, seen: &mut FxHashSet<usize>,
+) -> R<bool> {
+    let base = todo.len();
+    let mut head = x;
+    let candidate = loop {
+        match head.view(rt)? {
+            ExprView::App(a) => {
+                let f = a.fn_(rt)?;
+                if todo.len() != base && head.is_shared() && !seen.insert(head.addr()) {
+                    // A previously visited prefix of arity two or more already failed. Only
+                    // `sorryAx α` can acquire a classification from one of the new arguments.
+                    break matches!(f.view(rt)?, ExprView::Const(c) if is_root_name(c.decl_name(rt)?, b"sorryAx"));
+                }
+                todo.push(a.arg(rt)?);
+                head = f;
+            }
+            ExprView::Const(c) => break todo.len() >= base + 2 && is_root_name(c.decl_name(rt)?, b"sorryAx"),
+            _ => {
+                todo.push(head);
+                break false;
+            }
+        }
+    };
+    Ok(candidate && rt.apply_obj::<Obj>(p.to_owned(), [x.to_owned().erase()])?.borrow().unbox() != 0)
 }
 
 /// Fast native `Expr.findImpl?` for recognized zero-capture Lean core predicates on Lean `Expr` objects.
@@ -1433,13 +1477,19 @@ pub(super) fn find_fast_lean<C: Core>(rt: &mut Rt<H<C>>, e: E, p: Ref, pred: Fin
             match x.view(rt)? {
                 ExprView::Bvar(_) | ExprView::Fvar(_) | ExprView::Mvar(_) | ExprView::Sort(_) | ExprView::Lit(_) => continue,
                 ExprView::Const(c) => {
-                    if pred == FindPred::IsBinderNameHint && is_binder_name_hint_const(c.decl_name(rt)?) {
+                    if pred == FindPred::IsBinderNameHint && is_root_name(c.decl_name(rt)?, b"binderNameHint") {
                         return Ok(Obj::some(x.to_owned()));
                     }
                     continue;
                 }
                 ExprView::App(a) => {
                     if rx.is_shared() && !seen.insert(rx.addr()) {
+                        continue;
+                    }
+                    if pred == FindPred::IsClassifiedSorry {
+                        if find_sorry_spine(rt, x, p, &mut todo, &mut seen)? {
+                            return Ok(Obj::some(x.to_owned()));
+                        }
                         continue;
                     }
                     let f = a.fn_(rt)?;
@@ -1560,6 +1610,13 @@ pub(super) fn find_fast_lean<C: Core>(rt: &mut Rt<H<C>>, e: E, p: Ref, pred: Fin
             continue;
         }
         let matched = match pred {
+            FindPred::IsClassifiedSorry if matches!(v, ExprView::App(_)) => {
+                if find_sorry_spine(rt, x, p, &mut todo, &mut seen)? {
+                    return Ok(Obj::some(x.to_owned()));
+                }
+                continue;
+            }
+            FindPred::IsClassifiedSorry => false,
             FindPred::IsMData => matches!(v, ExprView::Mdata(_)),
             FindPred::IsProj => matches!(v, ExprView::Proj(_)),
             FindPred::IsLet => matches!(v, ExprView::LetE(_)),
@@ -1580,7 +1637,7 @@ pub(super) fn find_fast_lean<C: Core>(rt: &mut Rt<H<C>>, e: E, p: Ref, pred: Fin
                 } else { false }
             }
             FindPred::IsBinderNameHint => {
-                matches!(v, ExprView::Const(c) if is_binder_name_hint_const(c.decl_name(rt)?))
+                matches!(v, ExprView::Const(c) if is_root_name(c.decl_name(rt)?, b"binderNameHint"))
             }
             FindPred::IsEtaReducible => {
                 if matches!(v, ExprView::Lam(_)) {

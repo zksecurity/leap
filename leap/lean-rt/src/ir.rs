@@ -442,6 +442,20 @@ impl Head {
         }
     }
 
+    /// A positional argument's type, without decoding the rest of a mapped signature.
+    #[inline]
+    pub(crate) fn param_type(&self, i: usize) -> Option<Ty> {
+        match &self.repr {
+            HeadRepr::Packed { table, offset, .. } => {
+                let s = packed_slice(*table, *offset);
+                let len = u16::from_le_bytes([s[2], s[3]]) as usize;
+                // DeclHead::pack writes a four-byte header and six bytes per parameter.
+                (i < len).then(|| ty_of_code(s[4 + 6 * i + 4]))
+            }
+            HeadRepr::Boxed(_) => self.params.get(i).map(|p| p.ty),
+        }
+    }
+
     #[inline]
     pub fn params_is_empty(&self) -> bool {
         self.params_len() == 0
@@ -898,6 +912,11 @@ mod tests {
             assert_eq!(head.source_addr(), dummy.addr());
             assert_eq!(head.is_extern(), ext.is_some());
             assert_eq!(head.params_len(), params.len());
+            for (i, p) in params.iter().enumerate() {
+                assert_eq!(head.param_type(i), Some(p.ty));
+            }
+            assert_eq!(head.param_type(params.len()), None);
+            assert_eq!(head.param_type(usize::MAX), None);
             assert_eq!(head.params_is_empty(), params.is_empty());
             assert_eq!(head.return_type(), ret);
             assert_eq!(head.ret_is_obj(), ret.is_obj());

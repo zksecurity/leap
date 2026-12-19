@@ -625,12 +625,12 @@ pub(super) unsafe extern "C" fn n_apply<H: Host>(ctx: *mut NativeCtx, c: Obj, ar
             && arity <= 16
             && let Some(nf) = rt.native_entry(fun)
         {
-            let mut buf = [0u64; 16];
             if fixed == 0 {
-                if c.is_exclusive() { c.del(); } else { drop(c); }
-            } else {
-                c.take_closure_captures(&mut buf[..fixed]);
+                drop(c);
+                return (nf.adapter)(ctx, nf.direct, a.as_ptr());
             }
+            let mut buf = [0u64; 16];
+            c.take_closure_captures(&mut buf[..fixed]);
             buf[fixed..arity].copy_from_slice(a);
             return (nf.adapter)(ctx, nf.direct, buf.as_ptr());
         }

@@ -435,6 +435,18 @@ fn instantiate_mvars_sharing() {
     check_project(&[("CompPoly", include_str!("../fixtures/instantiate_mvars_sharing.lean"))]);
 }
 
+/// The fast import parser and the state parser agree on names, flags and diagnostic positions.
+#[test]
+fn parse_imports() {
+    check_project(&[("CompPoly", include_str!("../fixtures/parse_imports.lean"))]);
+}
+
+/// Sorry classifiers select the first matching expression, including overapplications.
+#[test]
+fn find_sorry() {
+    check_project(&[("CompPoly", include_str!("../fixtures/find_sorry.lean"))]);
+}
+
 /// `inferType` of a free variable outside the local context throws: a variable that escaped its `withLetDecl` has no type.
 #[test]
 fn infer_fvar_scope() {

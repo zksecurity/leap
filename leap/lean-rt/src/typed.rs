@@ -630,7 +630,7 @@ impl<H: Host> crate::interp::Rt<H> {
         let Some(head) = self.fns[f as usize].head.as_ref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
-        let Some(pad) = head.params.len().checked_sub(values.len()) else {
+        let Some(pad) = head.params_len().checked_sub(values.len()) else {
             return crate::interp::trap(format!("{} takes {} parameters, not {}", self.name_of(f), head.params.len(), values.len()));
         };
         let values = std::iter::repeat_with(|| Value::Obj(Obj::scalar(0))).take(pad).chain(values.into_iter().map(Value::Obj)).collect();
@@ -682,7 +682,7 @@ impl<H: Host> crate::interp::Rt<H> {
     }
 
     fn values_call_scalar(&mut self, f: u32, values: Vec<Value>, ir: bool) -> crate::interp::R<u64> {
-        let Some(head) = self.fns[f as usize].head.as_ref() else {
+        let Some(head) = self.fns[f as usize].head.as_deref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
         if head.params.len() != values.len() {
@@ -692,13 +692,12 @@ impl<H: Host> crate::interp::Rt<H> {
         if head.ret.is_obj() || !kinds_match {
             return crate::interp::trap(format!("{} takes or gives a value of another kind than call_values_scalar passes", self.name_of(f)));
         }
-        let borrowed: smallvec::SmallVec<[bool; 8]> = head.params.iter().map(|p| p.borrow).collect();
         let mut words: smallvec::SmallVec<[u64; 8]> = smallvec::SmallVec::with_capacity(values.len());
         let mut lent: smallvec::SmallVec<[Obj; 8]> = smallvec::SmallVec::new();
-        for (v, borrow) in values.into_iter().zip(borrowed) {
+        for (v, param) in values.into_iter().zip(&head.params) {
             match v {
                 Value::Scalar(w) => words.push(w),
-                Value::Obj(v) if borrow => {
+                Value::Obj(v) if param.borrow => {
                     words.push(v.borrow().word());
                     lent.push(v);
                 }
@@ -716,7 +715,7 @@ impl<H: Host> crate::interp::Rt<H> {
 
     fn values_call_iter(&mut self, f: u32, values: impl ExactSizeIterator<Item = Value>, ir: bool) -> crate::interp::R<Obj> {
         let values: smallvec::SmallVec<[Value; 8]> = values.collect();
-        let Some(head) = self.fns[f as usize].head.as_ref() else {
+        let Some(head) = self.fns[f as usize].head.as_deref() else {
             return crate::interp::trap(format!("{} has no declaration", self.name_of(f)));
         };
         if head.params.len() != values.len() {
@@ -727,13 +726,12 @@ impl<H: Host> crate::interp::Rt<H> {
             return crate::interp::trap(format!("{} takes or gives a value of another kind than call_values passes", self.name_of(f)));
         }
         let nullary = head.params.is_empty();
-        let borrowed: smallvec::SmallVec<[bool; 8]> = head.params.iter().map(|p| p.borrow).collect();
         let mut words: smallvec::SmallVec<[u64; 8]> = smallvec::SmallVec::with_capacity(values.len());
         let mut lent: smallvec::SmallVec<[Obj; 8]> = smallvec::SmallVec::new();
-        for (v, borrow) in values.into_iter().zip(borrowed) {
+        for (v, param) in values.into_iter().zip(&head.params) {
             match v {
                 Value::Scalar(w) => words.push(w),
-                Value::Obj(v) if borrow => {
+                Value::Obj(v) if param.borrow => {
                     words.push(v.borrow().word());
                     lent.push(v);
                 }
