@@ -10,6 +10,7 @@ include leap_kernel::snapshot::thaw
 opaque leap_kernel::main
 opaque leap_kernel::ingest::blocks
 opaque leap_kernel::ingest::note_host_failure
+opaque leap_kernel::ingest::HOST_FAILURE
 opaque leap_kernel::parse::catch_worker
 opaque leap_kernel::limits::CONFIG
 opaque leap_kernel::limits::configure

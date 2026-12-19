@@ -1602,3 +1602,10 @@ def flat.mapped.Mapped.read (m : flat.mapped.Mapped) : Result (Slice Std.U8) := 
 /-- `mapped::aligned`: the host's answer (the `mappedAligned` site); equal bytes at two addresses can differ in
 alignment, and an unaligned image is only refused. -/
 axiom flat.mapped.aligned : Slice Std.U8 → Result Bool
+
+/-- [leap_kernel::ingest::note_host_failure]: records a host failure for the command-line checker; the checker's
+    host replies with its unit result (`noteHostFailure`). -/
+axiom ingest.note_host_failure : Result Unit
+
+/-- [leap_kernel::ingest::HOST_FAILURE]: the marker `note_host_failure` sets; no statement root reaches it. -/
+axiom ingest.HOST_FAILURE : Result (core.sync.atomic.Atomic Bool (core.sync.atomic.private.Align1 Std.U8))
