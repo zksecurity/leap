@@ -1559,21 +1559,24 @@ pub(crate) fn close_module(e: &mut Elab<NativeMeta>) -> usize {
     e.m.env.proof_branches.clear();
     e.m.info.proof_simp = None;
     session.local_lint = None;
+    session.producers = ProofGroup::default();
     // The producer can be in its linter waiting on the kernel reply.
     for proof in &mut session.pending_proofs { proof.lint = None; }
     if let Some(pool) = session.pool.take() {
-        drop(pool);
+        // An earlier job can still be using a command-owned task. Keep
+        // servicing its scheduler until that job has replied.
         for pending in session.pending_proofs.drain(..) {
-            if let Ok(Ok(packet)) = pending.receiver.try_recv() {
+            if let Ok(packet) = wait_for_worker(e, &pending.receiver, "proof") {
                 session.messages.buckets[pending.cmd_id].proof_messages.extend(packet.messages);
                 session.worker_proofs += 1;
             }
         }
         for lint in session.pending_lints.drain(..) {
-            if let Ok(Ok(packet)) = lint.receiver.try_recv() {
+            if let Ok(packet) = wait_for_worker(e, &lint.receiver, "linter") {
                 session.messages.buckets[lint.cmd_id].lint_messages.extend(packet.messages);
             }
         }
+        drop(pool);
     }
     session.finish_messages(e);
     session.worker_proofs
@@ -1593,26 +1596,25 @@ fn commit_one_proof(
     bucket.proof_messages.extend(packet.messages);
     bucket.errors.extend(packet.rendered_errors);
 
-    let Some(header) = e.m.env_get(decl_name) else {
+    let Some(header) = e.m.env_get(decl_name).cloned() else {
         return Err("pending theorem has no local declaration".into());
     };
     if !matches!(&header.kind, crate::env::Kind::Thm { value, .. }
         if value.local_proof().is_some_and(|p| p.same_producer(&pending.body))) {
         return Err("a different declaration replaced a pending theorem".into());
     }
+    let updates = if packet.aux_before.is_ok() { pending.body.updates()? } else { None };
+    if let Some(writes) = updates.and_then(|u| u.branch.as_ref()) {
+        e.proof_branches.writes.insert(decl_name, writes.clone());
+    }
+    lean_meta::with_proof_runtime(e, |rt| lean_meta::join_proof_updates(rt, &pending.body, updates))
+        .ok_or("proof commit has no Lean runtime")?.map_err(|lean_rt::interp::Trap(t)| t)?;
     match packet.aux_before {
         Ok(worker_aux_before) => {
             // Keep the file-backed body through kernel submission and
             // artifact construction.
-            let updated_thm = header.clone();
+            let updated_thm = header;
             if let Some(docs) = pending.body.documentation()? { e.proof_docs.push(Arc::clone(docs)); }
-            if let Some(updates) = pending.body.updates()? {
-                if let Some(writes) = &updates.branch {
-                    e.proof_branches.writes.insert(decl_name, writes.clone());
-                }
-                lean_meta::with_proof_runtime(e, |rt| lean_meta::join_proof_updates(rt, &pending.body, updates))
-                    .ok_or("proof commit has no Lean runtime")?.map_err(|lean_rt::interp::Trap(t)| t)?;
-            }
             let default_limit = pending.check_limit;
             let records_before = e.module_records.len();
             let order = &mut session.record_moves[pending.record_index];

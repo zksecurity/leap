@@ -6,7 +6,6 @@
 #![forbid(unsafe_code)]
 use super::*;
 use super::super::proof_graph::BranchLeanGraph;
-use super::super::lend::Lend as _;
 use crate::env::proof::ProofValue;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,9 +14,15 @@ use std::sync::{Arc, Mutex};
 type Changes = im::HashMap<usize, Rc<Change>, rustc_hash::FxBuildHasher>;
 
 #[derive(Clone)]
-enum Action {
-    Modify(State),
-    Set(State),
+enum Action<V = State> {
+    Modify(V),
+    Set(V),
+}
+
+impl<V> Action<V> {
+    fn map<T>(&self, f: impl FnOnce(&V) -> T) -> Action<T> {
+        match self { Self::Modify(v) => Action::Modify(f(v)), Self::Set(v) => Action::Set(f(v)) }
+    }
 }
 
 impl Action {
@@ -72,12 +77,17 @@ impl Change {
 /// slot nor a new proof of a shadowing name can match an old observation.
 struct Projection {
     proofs: Vec<ProofValue>,
+    following: Vec<(usize, Rc<Change>)>,
     input: State,
     result: State,
 }
 
-fn same_proofs(a: &[ProofValue], b: &[ProofValue]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same_producer(b))
+impl Projection {
+    fn matches(&self, proofs: &[ProofValue], following: &[(usize, Rc<Change>)], input: &State) -> bool {
+        self.input == *input && self.proofs.len() == proofs.len() && self.following.len() == following.len()
+            && self.proofs.iter().zip(proofs).all(|(a, b)| a.same_producer(b))
+            && self.following.iter().zip(following).all(|((j, a), (k, b))| j == k && Rc::ptr_eq(a, b))
+    }
 }
 
 #[derive(Default)]
@@ -201,14 +211,19 @@ pub(super) struct View {
     pub(super) history: History,
     pub(super) forwarded: Option<State>,
     branch: Option<Changes>,
-    pub(super) joined: Vec<ProofValue>,
+    // Writes made by the command thread between a proof and the next
+    // fork. Each group lives only until its proof is committed.
+    following: Vec<(ProofValue, Changes)>,
     merged: Option<(Option<State>, State)>,
 }
 
 impl View {
     pub(super) fn same(&self, other: &Self) -> bool {
         self.checked.ptr_eq(&other.checked) && self.history.ptr_eq(&other.history)
-            && self.forwarded == other.forwarded && same_proofs(&self.joined, &other.joined) && match (&self.branch, &other.branch) {
+            && self.forwarded == other.forwarded && self.following.len() == other.following.len()
+            && self.following.iter().zip(&other.following)
+                .all(|((p, a), (q, b))| p.same_producer(q) && a.ptr_eq(b))
+            && match (&self.branch, &other.branch) {
             (None, None) => true,
             (Some(a), Some(b)) => a.ptr_eq(b),
             _ => false,
@@ -217,9 +232,46 @@ impl View {
 
     pub(super) fn is_empty(&self) -> bool { self.checked.is_empty() }
 
-    fn includes(&self, proof: &ProofValue) -> bool {
-        self.joined.iter().any(|p| p.same_producer(proof))
+    fn after(&mut self, proof: ProofValue) -> &mut Changes {
+        if self.following.last().is_none_or(|(p, _)| !p.same_producer(&proof)) {
+            self.following.push((proof, Changes::default()));
+        }
+        &mut self.following.last_mut().expect("proof fork").1
     }
+
+    pub(super) fn capture(&self, add: &mut impl FnMut(State) -> usize) -> PendingWrites {
+        PendingWrites(self.following.iter().map(|(proof, edits)| {
+            let writes = edits.iter().map(|(&index, change)| CapturedChange {
+                index,
+                ext: add(change.ext.clone()),
+                before: add(change.before.clone()),
+                actions: change.actions.iter().map(|action| action.map(|v| add(v.clone()))).collect(),
+            }).collect();
+            (proof.clone(), writes)
+        }).collect())
+    }
+
+    pub(super) fn install(&mut self, pending: &PendingWrites, state: impl Fn(usize) -> State) {
+        self.following = pending.0.iter().map(|(proof, writes)| {
+            let edits = writes.iter().map(|write| {
+                let mut change = Change::new(state(write.ext), state(write.before));
+                change.actions = write.actions.iter().map(|a| a.map(|&j| state(j))).collect();
+                (write.index, Rc::new(change))
+            }).collect();
+            (proof.clone(), edits)
+        }).collect();
+    }
+}
+
+/// Indices in the same graph as the extension roots, so a sequence
+/// of forks shares the untouched parts of its captured state.
+pub(super) struct PendingWrites(Vec<(ProofValue, Vec<CapturedChange>)>);
+
+struct CapturedChange {
+    index: usize,
+    ext: usize,
+    before: usize,
+    actions: Vec<Action<usize>>,
 }
 
 /// Rebuilding an environment for a new constants epoch keeps the same
@@ -366,22 +418,6 @@ fn install<C: Core>(rt: &mut Rt<H<C>>, i: usize, value: State) -> R<()> {
     Ok(())
 }
 
-/// A header can change the checked environment while earlier proofs
-/// are pending. Incorporate their writes in this view before the header's
-/// own edits. A rollback restores the old view, including its cursor.
-fn preceding<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<()> {
-    if IN_PROOF_WORKER.get() || rt.host.elab_ref().m.env().proof_branches.is_empty() { return Ok(()); }
-    for proof in extension_producers(rt, env, None) {
-        if rt.host.exts.sync.includes(&proof) { continue; }
-        if proof.is_pending() { rt.elab().service_proof_linters().map_err(Trap)?; }
-        if let Some(updates) = proof.updates().map_err(Trap)? {
-            apply_updates(rt, updates)?;
-            rt.host.exts.sync.joined.push(proof);
-        }
-    }
-    Ok(())
-}
-
 /// A compiler task publishes its checked environment while the local
 /// extension array stays exactly as it was. Inspect the two version paths
 /// independently, including a write that is only on the checked path.
@@ -425,48 +461,61 @@ pub(super) fn carry<C: Core>(
         };
         rt.host.exts.sync.history.insert((i, end), saved);
     }
-    preceding(rt, env)?;
-    let mut value = realize::version_state(rt, checked, i).unwrap_or_else(|| change.before.clone());
-    if !rt.host.exts.sync.joined.is_empty()
-        && let Some(base) = rt.host.exts.sync.checked.get(&i).cloned()
-        && base != change.before
+    // modifyCheckedAsync schedules a write after the preceding branch.
+    // Keep using the provisional checked root for further writes. A
+    // checked read replays the journal against the proof's actual result.
+    let after = if !IN_PROOF_WORKER.get() && !change.actions.is_empty()
+        && !rt.host.elab_ref().m.env().proof_branches.is_empty()
     {
-        value = change.apply(rt, base)?;
-    }
-    install(rt, i, value)?;
-    if rt.host.exts.sync.branch.is_some() {
+        extension_producers(rt, env, None).pop()
+    } else { None };
+    let value = realize::version_state(rt, checked, i).unwrap_or_else(|| change.before.clone());
+    if rt.host.exts.sync.branch.is_some() || after.is_some() {
         let write = Rc::make_mut(&mut change);
         write.applied.take();
+        if after.is_some() {
+            write.before = match rt.host.exts.sync.checked.get(&i) {
+                Some(s) if *s == write.before => s.clone(),
+                _ => State::from(publish_value(rt, write.before.ref_handle())?),
+            };
+        }
         for action in write.actions.iter_mut() {
             let value = State::from(publish_value(rt, action.value())?);
-            *action = match action { Action::Set(_) => Action::Set(value), Action::Modify(_) => Action::Modify(value) };
+            *action = action.map(|_| value);
         }
-        append(rt.host.exts.sync.branch.as_mut().expect("proof journal"), i, &change);
+        if let Some(branch) = &mut rt.host.exts.sync.branch { append(branch, i, &change); }
+        if let Some(proof) = after { append(rt.host.exts.sync.after(proof), i, &change); }
     }
+    install(rt, i, value)?;
     Ok(checked_only || !rt.host.elab_ref().realizing.is_empty())
 }
 
+/// Commit in fork order. A later write on the main branch can precede
+/// another pending proof. Update both its input and the provisional root
+/// without changing any saved view of that fork.
 pub(in crate::elab) fn join_proof_updates<C: Core>(
-    rt: &mut Rt<H<C>>, proof: &ProofValue, updates: &ProofUpdates,
+    rt: &mut Rt<H<C>>, proof: &ProofValue, updates: Option<&ProofUpdates>,
 ) -> R<()> {
-    if let Some(j) = rt.host.exts.sync.joined.iter().position(|p| p.same_producer(proof)) {
-        rt.host.exts.sync.joined.remove(j);
-        return Ok(());
-    }
-    apply_updates(rt, updates)
-}
-
-fn apply_updates<C: Core>(rt: &mut Rt<H<C>>, updates: &ProofUpdates) -> R<()> {
-    for packet in updates.packets() {
+    for packet in updates.into_iter().flat_map(ProofUpdates::packets) {
+        let i = packet.index;
         let (ext, actions) = packet.load(rt);
-        let mut value = if let Some(previous) = rt.host.exts.sync.checked.get(&packet.index) {
-            previous.clone()
-        } else {
-            state(rt, ext.ref_handle(), 0)?
+        let sync = &rt.host.exts.sync;
+        let before = sync.following.iter().find_map(|(_, edits)| edits.get(&i).map(|c| &c.before));
+        let mut value = match before.or_else(|| sync.checked.get(&i)) {
+            Some(previous) => previous.clone(),
+            None => state(rt, ext.ref_handle(), 0)?,
         };
         for action in actions { value = action.apply(rt, value)?; }
-        install(rt, packet.index, value)?;
+        for j in 0..rt.host.exts.sync.following.len() {
+            let Some(mut write) = rt.host.exts.sync.following[j].1.get(&i).cloned() else { continue };
+            let input = State::from(realize::updated_state(rt, value.ref_handle(), write.before.ref_handle())?.0);
+            Rc::make_mut(&mut write).before = input.clone();
+            value = write.apply(rt, input)?;
+            rt.host.exts.sync.following[j].1.insert(i, write);
+        }
+        install(rt, i, value)?;
     }
+    rt.host.exts.sync.following.retain(|(p, _)| !p.same_producer(proof));
     Ok(())
 }
 
@@ -474,33 +523,48 @@ pub(super) fn pending<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>) ->
     if rt.host.elab_ref().m.env().proof_branches.is_empty() { return Ok(None); }
     let i = ext_idx(ext);
     realize::with_environment(rt, env, |rt| {
-        let mut proofs = extension_producers(rt, env, None);
-        proofs.retain(|p| !rt.host.exts.sync.includes(p));
+        let proofs = extension_producers(rt, env, None);
         if proofs.is_empty() { return Ok(None); }
         let mut prior = Vec::new();
-        for proof in &proofs {
+        for (j, proof) in proofs.iter().enumerate() {
+            if proof.is_pending() { rt.elab().service_proof_linters().map_err(Trap)?; }
             if let Some(updates) = proof.updates().map_err(Trap)?
                 && let Some(packet) = updates.packets().find(|p| p.index == i) {
-                prior.push(packet);
+                prior.push((j, packet));
             }
         }
         if prior.is_empty() { return Ok(None); }
         let v = checked_exts_version(rt, env.get())?;
-        let native = rt.host.exts.sync.branch.as_ref().and_then(|edits| edits.get(&i)).cloned();
+        let sync = &rt.host.exts.sync;
+        let following: Vec<_> = sync.following.iter().filter_map(|(p, edits)| {
+            let change = edits.get(&i)?;
+            let j = proofs.iter().position(|q| p.same_producer(q))?;
+            Some((j, change.clone()))
+        }).collect();
+        // An inline proof on the command thread already recorded its
+        // native writes in the group following the previous fork.
+        let native = if IN_PROOF_WORKER.get() {
+            sync.branch.as_ref().and_then(|edits| edits.get(&i)).cloned()
+        } else { None };
         let current = rt.host.exts.sync_versions.0.get(&v).and_then(|edits| edits.get(&i)).cloned();
-        let input = match native.as_ref().or(current.as_ref()) {
+        let input = match following.first().map(|(_, c)| c).or(native.as_ref()).or(current.as_ref()) {
             Some(change) => change.before.clone(),
             None => env_state(rt, ext, v, env)?,
         };
         let mut value = match rt.host.exts.projections.0.get(&i) {
-            Some(p) if p.input == input && same_proofs(&p.proofs, &proofs) => p.result.clone(),
+            Some(p) if p.matches(&proofs, &following, &input) => p.result.clone(),
             _ => {
                 let mut value = input.clone();
-                for packet in prior {
+                let mut writes = following.iter().peekable();
+                for (j, packet) in prior {
+                    while let Some((_, change)) = writes.next_if(|(k, _)| *k < j) {
+                        value = change.apply(rt, value)?;
+                    }
                     let (_, actions) = packet.load(rt);
                     for action in actions { value = action.apply(rt, value)?; }
                 }
-                rt.host.exts.projections.0.insert(i, Projection { proofs, input, result: value.clone() });
+                for (_, change) in writes { value = change.apply(rt, value)?; }
+                rt.host.exts.projections.0.insert(i, Projection { proofs, following, input, result: value.clone() });
                 value
             }
         };

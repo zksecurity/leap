@@ -1214,6 +1214,28 @@ theorem readHeader : True := by
   run_tac checkEntries #[5, 6, 7] #[1, 4, 7]
   trivial
 run_meta checkEntries #[5, 6, 7] #[1, 4, 7]
+
+theorem beforeEdits : True := by
+  run_tac modifyEnv fun e => proofEntries.modifyState e (·.push 9)
+  trivial
+theorem betweenEdits : (by
+    run_tac modifyEnv fun e => proofEntries.modifyState e (·.push 10)
+    exact True) := by
+  run_tac modifyEnv fun e => proofEntries.modifyState e (·.push 11)
+  trivial
+theorem afterEdits : (by
+    run_tac do
+      modifyEnv fun e => proofEntries.modifyState e (·.push 12)
+      checkEntries #[5, 6, 7, 9, 10, 11, 12] #[1, 4, 7, 10, 12]
+    exact True) := by
+  run_tac checkEntries #[5, 6, 7, 9, 10, 11, 12] #[1, 4, 7, 10, 12]
+  trivial
+theorem replaced : (by
+    run_tac modifyEnv fun e => proofEntries.setState e #[13]
+    exact True) := by
+  run_tac modifyEnv fun e => proofEntries.modifyState e (·.push 14)
+  trivial
+run_meta checkEntries #[13, 14] #[13]
 "#);
     let project = check_project(&[("CompPoly.Bivariate.Bytes", extension), ("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

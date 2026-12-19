@@ -2040,7 +2040,7 @@ pub(in crate::elab) struct BranchExtensionStatesDelta {
     checked_is_current: bool,
     checked_updates: Vec<(usize, usize)>,
     checked_removed: Vec<usize>,
-    joined: Vec<crate::env::proof::ProofValue>,
+    pending_writes: checked::PendingWrites,
     scope_len: usize,
 }
 
@@ -2187,6 +2187,7 @@ impl BranchExtensionStatesDelta {
             roots.push(s);
             index
         });
+        let pending_writes = rt.host.exts.sync.capture(&mut add);
         let history = tracker.history.diff(&rt.host.exts.sync.history).map(|change| {
             use im::ordmap::DiffItem::*;
             match change {
@@ -2267,7 +2268,7 @@ impl BranchExtensionStatesDelta {
             checked_is_current,
             checked_updates,
             checked_removed,
-            joined: rt.host.exts.sync.joined.clone(),
+            pending_writes,
             scope_len: rt.host.exts.scope_log.len(),
         })
     }
@@ -2335,7 +2336,7 @@ impl BranchExtensionStatesDelta {
                 Some(State::from(rt.host.exts.push_version(states, 0)))
             };
         }
-        rt.host.exts.sync.joined.clone_from(&self.joined);
+        rt.host.exts.sync.install(&self.pending_writes, state);
         if self.checked_changed {
             rt.host.exts.worker_checked_exts = if self.checked_is_current {
                 None
