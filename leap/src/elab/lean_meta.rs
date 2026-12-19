@@ -1311,6 +1311,9 @@ pub(super) fn io_value<C: Core, T>(rt: &mut Rt<MetaHost<C>>, out: Obj<lean_rt::v
 
 /// Whether the engine takes up extension `name`'s entries as records (`LeapMeta.recordExtensions`).
 fn record_extension<C: Core>(rt: &mut Rt<MetaHost<C>>, name: &str) -> lean_rt::interp::R<bool> {
+    // File builds export dependencies from the checked state. Restoring
+    // a saved environment is allowed to replace the entire local list.
+    if file_build() && name == "_private.Lean.ExtraModUses.0.Lean.extraModUses" { return Ok(false); }
     if rt.host.record_exts.is_none() {
         let out = lean_rt::calls::record_extensions(rt, lean_rt::typed::Erased)?;
         let arr = io_value(rt, out, "the recorded extensions")?;
@@ -9159,9 +9162,13 @@ impl<C: Core> Elab<C> {
                     _ => rt.host.core_state(),
                 };
                 if let Some(state) = caller {
-                    env::update_state_environment(rt, state.borrow(), |_, _| out.borrow().fst().to_owned())?;
+                    // Lean can restore this frame's state or discard a task's
+                    // result. Only the environment it returns contributes
+                    // writes to the checked extension journal.
+                    env::update_state_environment(rt, state.borrow(), |_, _| out.borrow().fst().to_owned())
+                } else {
+                    records::carry_local(rt, out)
                 }
-                records::carry_local(rt, out)
             });
             drop(layer);
             result.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
