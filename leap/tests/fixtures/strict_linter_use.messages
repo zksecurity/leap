@@ -5,7 +5,7 @@
 14:0-14:41: info: ERR_ONLY_LINTER_SAW_ERROR
 20:0-20:7: info: COUNTS ok=4 err=2 idx=21
 27:30-29:7: error: unexpected token 'run_cmd'; expected term
-29:0-29:7: info: PARTIAL_COUNTS ok=5 err=2 idx=26
+29:0-29:7: info: PARTIAL_COUNTS ok=6 err=2 idx=27
 40:0-40:24: info: HIST=[false, true, false, false, true, false, false, false, false, false, false, false]
 45:0-45:77: error: AddConstAsyncResult.commitConst: constant has level params [u] but expected []
 45:0-45:77: info: ERR_ONLY_LINTER_SAW_ERROR
@@ -106,4 +106,4 @@ Note: This linter can be disabled with `set_option linter.defProp false`
 228:0-228:19: error: (kernel) unknown constant 'badType'
 230:4-230:15: error: (kernel) unknown constant 'badType'
 230:0-230:42: info: ERR_ONLY_LINTER_SAW_ERROR
-233:0-233:7: info: FINAL_COUNTS ok=36 err=21
+233:0-233:7: info: FINAL_COUNTS ok=37 err=21

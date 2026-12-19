@@ -4777,8 +4777,7 @@ def runFrontendLinters (s : FrameSpec) (stx : Syntax) (trees : Array InfoTree) (
     -- The guard elaborator runs its own top-level command and collects its linter messages.
     let linted ← if (stx.find? (·.isOfKind ``Lean.guardMsgsCmd)).isSome then pure linted else do
       try
-        unless (← read).suppressElabErrors do
-          Command.runLintersAsync stx (← frontendLintCommands.get)
+        Command.runLintersAsync stx (← frontendLintCommands.get)
         Command.runStatefulLintersAsync stx
         getInfoState
       finally

@@ -22,8 +22,8 @@ run_cmd do
   let idx := (← getDeclNGen).idx
   logInfo m!"COUNTS ok={ok} err={err} idx={idx}"
 
--- Partial syntax (`suppressElabErrors`) skips ordinary linters (`runLintersAsync`) while still
--- running stateful linters (`runStatefulLintersAsync`), matching `Command.lean:936`.
+-- Partial syntax (`suppressElabErrors`) runs both `runLintersAsync` and `runStatefulLintersAsync`
+-- in Lean 4.35 (`Command.lean:911-914`), while suppressing messages (`Command.lean:331-334`).
 def incompletePartial : Nat :=
 
 run_cmd do

@@ -1240,8 +1240,7 @@ mod tests {
             run_fold(&mut overlay, 1, mk_name_2("USize", "shiftLeft"), vec![fvar_arg(&u1), fvar_arg(&u32_shift)]),
             ConstFoldOut::None
         ));
-        // Lean 4.35 `ConstantFold.lean` does not register `USize.decEq`, `USize.toNat`,
-        // `USize.decLt`, or `USize.ofNatClamp` as builtin folders -> all return `None`.
+        // USize.decEq / decLt / toNat disagree for values >= 2^32 (32-bit vs 64-bit) -> must NOT fold.
         assert!(matches!(
             run_fold(&mut overlay, 1, mk_name_2("USize", "decEq"), vec![fvar_arg(&u_hi), fvar_arg(&u0)]),
             ConstFoldOut::None
@@ -1279,6 +1278,7 @@ mod tests {
             }
             _ => panic!("expected USize.toNat 10 to fold"),
         }
+        // Lean 4.35 does not register USize.ofNatClamp as a builtin folder -> None.
         let n_hi = bind_let(&mut overlay, mk_nat_lv(Obj::<Nat>::of_u64(1u64 << 32)));
         assert!(matches!(
             run_fold(&mut overlay, 1, mk_name_2("USize", "ofNatClamp"), vec![fvar_arg(&n_hi)]),

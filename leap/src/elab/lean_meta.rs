@@ -6869,13 +6869,13 @@ impl<C: Core> Elab<C> {
             let frozen = frozen.map_err(|Trap(t)| crate::meta::Ex::error(format!("freeze lint context: {t}")))?;
             (frozen, has_stateful)
         };
-        // Stock `runLintersAsync` (skipped on partial syntax under `suppressElabErrors`) and
-        // `runStatefulLintersAsync` each advance the parent command's `auxDeclNGen` via `wrapAsync`
-        // when spawning their linter task (both skipped for `#guard_msgs`).
+        // Stock Lean 4.35 `runLintersAsync` and `runStatefulLintersAsync` each advance the parent
+        // command's `auxDeclNGen` via `wrapAsync` when spawning their linter task (both skipped
+        // only for `#guard_msgs`; partial syntax under `suppressElabErrors` still runs both).
         let command_aux_name_idx = self.with_command_aux_names(|me| {
             let idx = me.aux_name_idx;
             if !is_guard {
-                me.aux_name_idx += usize::from(!me.suppress_elab_errors) + usize::from(has_stateful);
+                me.aux_name_idx += 1 + usize::from(has_stateful);
             }
             idx
         });
