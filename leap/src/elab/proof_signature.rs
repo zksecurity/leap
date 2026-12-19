@@ -1,8 +1,7 @@
 //! Proof-body signature transport and source-ordered worker environment updates.
 #![forbid(unsafe_code)]
 use super::branch_result::{
-    BranchModuleStep, BranchModuleWatermark, BranchRealizationMemo, ModulePrefix,
-    BranchTransientHeader,
+    BranchModuleStep, BranchModuleWatermark, BranchTheorems, BranchTransientHeader, ModulePrefix,
 };
 use super::branch_scope::{BranchExtensionScope, BranchNativeScope};
 use super::decl::{AsyncProofCommit, BranchBodyInputs, DeclBodyInputs};
@@ -63,22 +62,29 @@ impl BranchCommitInputs {
 /// Strictly monotonic permanent module delta shared across all workers in a module.
 pub(super) struct ProofStepDelta {
     module: BranchModuleStep,
-    parser: Option<BranchParserView>,
     ext_scope: BranchExtensionScope,
     ext_states: BranchExtensionStatesDelta,
-    context: Option<lean_meta::ProofRealization>,
+    view: StepView,
+}
+
+enum StepView {
+    Enable(lean_meta::ProofRealization),
+    Command { parser: Option<BranchParserView>, branches: BranchTheorems },
 }
 
 impl ProofStepDelta {
     fn apply_permanent(&self, e: &mut Elab<NativeMeta>, cursor: &mut WorkerCursor) -> Result<(), String> {
         self.module.install_permanent(e)?;
-        if let Some(parser) = &self.parser {
-            e.parser_view = Some(parser.replay(&mut e.m.st.names));
+        if let StepView::Command { parser, branches } = &self.view {
+            if let Some(parser) = parser {
+                e.parser_view = Some(parser.replay(&mut e.m.st.names));
+            }
+            branches.install(&mut e.m.st, &mut e.proof_branches);
         }
         lean_meta::with_proof_runtime(e, |rt| {
             lean_meta::install_proof_scope_ref(rt, &self.ext_scope);
             self.ext_states.install_incremental(rt, &mut cursor.remapped_nodes)?;
-            if let Some(context) = &self.context {
+            if let StepView::Enable(context) = &self.view {
                 context.install(rt)?;
             }
             Ok::<_, String>(())
@@ -91,8 +97,6 @@ impl ProofStepDelta {
 pub(super) type ProofStepLog = Arc<Mutex<Vec<Option<Arc<Mutex<ProofStepDelta>>>>>>;
 
 /// Command-thread capture state for O(delta) monotonic step emission.
-type RealizationMemoFp = ([usize; 15], u64);
-
 #[derive(Default)]
 pub(super) struct ProofStepCapture {
     /// None when the declaration-time environment contains runtime-local
@@ -103,7 +107,7 @@ pub(super) struct ProofStepCapture {
     pub(super) module_wm: BranchModuleWatermark,
     ext_tracker: BranchExtensionStateTracker,
     scope_len: usize,
-    cached_realization_memo: Option<(RealizationMemoFp, Arc<BranchRealizationMemo>)>,
+    branches: super::TheoremBranches,
 }
 
 impl ProofStepCapture {
@@ -147,7 +151,7 @@ impl ProofStepCapture {
                     Ok((module, ext_scope, ext_states))
                 })?;
                 if let Some((module, ext_scope, ext_states)) = step {
-                    let step = ProofStepDelta { module, parser: None, ext_scope, ext_states, context: Some(context) };
+                    let step = ProofStepDelta { module, ext_scope, ext_states, view: StepView::Enable(context) };
                     step_log.lock().expect("proof step log lock").push(Some(Arc::new(Mutex::new(step))));
                 }
             }
@@ -182,12 +186,11 @@ impl ProofStepCapture {
         }).ok_or("proof capture has no Lean runtime")??;
         self.module_wm.apply(wm_update);
         self.scope_len = new_scope_len;
+        let parser = e.parser_view.as_ref().and_then(|view| self.parser.advance(view, &e.m.st.names, self.shared_names));
+        let branches = BranchTheorems::capture(&e.m.st, &self.branches, &e.proof_branches);
+        self.branches = e.proof_branches.clone();
         let step = Arc::new(Mutex::new(ProofStepDelta {
-            module: module_step,
-            parser: e.parser_view.as_ref().and_then(|view| self.parser.advance(view, &e.m.st.names, self.shared_names)),
-            ext_scope,
-            ext_states,
-            context: None,
+            module: module_step, ext_scope, ext_states, view: StepView::Command { parser, branches },
         }));
         let target_step = {
             let mut log = step_log.lock().expect("proof step log lock");
@@ -204,7 +207,6 @@ pub(super) struct BranchProofSignature {
     pub(super) step_log: ProofStepLog,
     transient: BranchTransientHeader,
     native_scope: BranchNativeScope,
-    realization_memo: Arc<BranchRealizationMemo>,
     options: BranchScopeOptions,
     body: BranchBodyInputs,
     commit: BranchCommitInputs,
@@ -242,14 +244,11 @@ impl BranchProofSignature {
         cap: &mut ProofStepCapture,
         step_log: &ProofStepLog,
     ) -> Result<Self, String> {
-        let rm_fp = BranchRealizationMemo::fingerprint(e);
-        let realization_memo = if let Some((prev_fp, prev_memo)) = &cap.cached_realization_memo && *prev_fp == rm_fp {
-            Arc::clone(prev_memo)
-        } else {
-            let memo = Arc::new(BranchRealizationMemo::capture(e)?);
-            cap.cached_realization_memo = Some((rm_fp, Arc::clone(&memo)));
-            memo
-        };
+        // A body can roll back its caller's realizations. Only start one
+        // at a stable boundary, even when the visible memo did not change.
+        if !e.held_realizations.is_empty() || !e.realized_undo.is_empty() || !e.realizing.is_empty() {
+            return Err("proof signature has an active realization transaction".into());
+        }
         let (target_step, transient, native_scope, options) = Self::capture_env(e, cap, step_log)?;
 
         let extra_ctxs = [commit.fun_lctx];
@@ -287,7 +286,6 @@ impl BranchProofSignature {
             step_log: Arc::clone(step_log),
             transient,
             native_scope,
-            realization_memo,
             options,
             body: body_pkt,
             commit: commit_pkt,
@@ -329,7 +327,6 @@ impl BranchProofSignature {
 
     pub(super) fn install_transient(self, e: &mut Elab<NativeMeta>) -> Result<(DeclBodyInputs, AsyncProofCommit, SavedOptions), String> {
         self.transient.install_transient(e)?;
-        self.realization_memo.install(e)?;
         let (options, inherited) = self.options.install();
         e.scope = self.native_scope.replay(&mut e.m, options);
         e.scope.sync(&mut e.m);

@@ -342,8 +342,8 @@ impl RealizationOrder {
 /// Both maps share their roots with saved elaboration states.
 #[derive(Clone, Default)]
 struct TheoremBranches {
-    members: im::HashMap<Name, std::rc::Rc<[Name]>, rustc_hash::FxBuildHasher>,
-    owners: im::HashMap<Name, Name, rustc_hash::FxBuildHasher>,
+    members: im::OrdMap<Name, std::rc::Rc<[Name]>>,
+    owners: im::OrdMap<Name, Name>,
 }
 
 impl TheoremBranches {

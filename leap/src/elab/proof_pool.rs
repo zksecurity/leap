@@ -829,6 +829,7 @@ fn run_pool_job(
     }
     let perm_records_len = e.module_records.len();
     let saved_eqn_owner = e.eqn_thm_owner.clone();
+    let saved_branches = e.proof_branches.clone();
     let _ = e.with_discarded_environment(|e| {
         let (body, commit, inherited) = match sig.install_transient(e) {
             Ok(v) => v,
@@ -1105,7 +1106,7 @@ fn run_pool_job(
     });
     e.module_records.truncate(perm_records_len);
     e.eqn_thm_owner = saved_eqn_owner;
-    clear_branch_state(e);
+    clear_branch_state(e, saved_branches);
 }
 
 fn run_lint_job(
@@ -1120,6 +1121,7 @@ fn run_lint_job(
     BranchProofSignature::advance_worker(&packet.step_log, packet.target_step, e, cursor)?;
     let perm_records_len = e.module_records.len();
     let saved_eqn_owner = e.eqn_thm_owner.clone();
+    let saved_branches = e.proof_branches.clone();
     let res = e.with_discarded_environment(|e| {
         packet.transient.install_transient(e).map_err(Ex::error)?;
         let (options, inherited) = packet.options.install();
@@ -1178,11 +1180,11 @@ fn run_lint_job(
     });
     e.module_records.truncate(perm_records_len);
     e.eqn_thm_owner = saved_eqn_owner;
-    clear_branch_state(e);
+    clear_branch_state(e, saved_branches);
     res.map_err(|ex| e.failure_text(ex))
 }
 
-fn clear_branch_state(e: &mut Elab<NativeMeta>) {
+fn clear_branch_state(e: &mut Elab<NativeMeta>, branches: super::TheoremBranches) {
     // Each job owns a speculative command on the worker's kernel.
     // It may have checked an auxiliary that the command thread installs.
     e.m.retract_all_pending_decide();
@@ -1211,7 +1213,7 @@ fn clear_branch_state(e: &mut Elab<NativeMeta>) {
     e.private_realizations.clear();
     e.unsafe_cliques.clear();
     e.superseded.clear();
-    e.proof_branches.clear();
+    e.proof_branches = branches;
     e.proof_branch_starts.clear();
     e.decl_refs.clear();
     e.suppressed_decls.clear();

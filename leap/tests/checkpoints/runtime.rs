@@ -1496,6 +1496,48 @@ theorem lazyDiagnostic (k : True) : True := by
 /// A command's attribute and its proof can each keep a runtime-local value.
 /// The linter reads the diagnostics from both, in declaration order.
 #[test]
+fn proof_pool_linters_see_helpers_on_their_theorems_branch() {
+    let linter = r#"module
+public import Lean.Elab.Command
+public meta import Lean.Elab.Command
+public meta section
+open Lean Elab
+
+initialize Command.addLinter {
+  name := `checkBranches
+  run := fun stx => do
+    if stx.isOfKind ``Lean.Parser.Command.declaration && stx[1][1][0].getId ∈ [`beforeCommit, `afterCommit] then
+      let env ← getEnv
+      let some (.thmInfo t) := env.find? `earlier | throwError "expected earlier"
+      let mut found := false
+      for n in t.value.getUsedConstants do
+        if !env.containsOnBranch n then
+          unless env.contains n && (env.find? n).isSome do throwError "missing helper {n}"
+          found := true
+      unless found do throwError "expected a helper on the proof branch"
+      logInfo m!"checked {stx[1][1][0].getId}"
+}
+"#;
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import CompPoly.Bivariate.Bytes");
+    source.push_str(r#"
+theorem earlier (n : Nat) : True := by
+  match n with
+  | 0 => trivial
+  | _ => trivial
+theorem beforeCommit : True := by trivial
+run_meta pure ()
+theorem afterCommit : True := by trivial
+"#);
+    let project = check_project(&[("CompPoly.Bivariate.Bytes", linter), ("CompPoly", &source)]);
+    let output = project.0.join("out");
+    let row = rows(&output).into_iter().find(|row| row["module"] == "CompPoly").unwrap();
+    assert!(row["workerProofs"].as_u64().unwrap_or_default() >= 60, "{row}");
+    let log = std::fs::read_to_string(output.join("CompPoly.messages")).unwrap();
+    let lines: Vec<_> = log.lines().filter_map(|line| line.split_once(": ").map(|(_, text)| text)).collect();
+    assert_eq!(lines, ["info: checked beforeCommit", "info: checked afterCommit"]);
+}
+
+#[test]
 fn proof_pool_lints_an_attribute_and_a_proof_with_local_values() {
     let attributes = r#"module
 public import Lean.Elab.Command
