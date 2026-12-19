@@ -826,11 +826,10 @@ impl BranchModuleStep {
             }
         }
         let constants = wm.proofs.capture_declarations(&m.st, m.env(), &consts)?;
-        // An inline proof can precede pool activation. Its private uses
-        // belong to the checked module, not a sibling proof's local view.
+        // The checked and local dependencies travel with the extension
+        // roots, including updates from inline proofs and compiler tasks.
         let mut visible = e.module_records[wm.module_records..end.records].iter()
-            .filter(|r| !matches!(r, Record::ExtraModUse { module, exported, meta }
-                if e.proof_mod_uses.contains_key(&(*module, *exported, *meta))))
+            .filter(|r| !matches!(r, Record::ExtraModUse { .. }))
             .peekable();
         let records = if visible.peek().is_some() {
             crate::record_bin::encode(&m.st.names, visible)

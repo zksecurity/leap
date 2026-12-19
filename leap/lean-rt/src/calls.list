@@ -78,7 +78,7 @@ Leap.realizationNativeOptions as realization_native_options
 Lean.getOptionDecls as get_option_decls
 Lean.Name.toString as name_to_string
 Leap.simpUseDecls as simp_use_decls
-Leap.extraModUsesName as extra_mod_uses_name
+Leap.addExtraModUse as add_extra_mod_use
 Leap.hasExtraModUse as has_extra_mod_use
 Leap.extraModUsesIn as extra_mod_uses_in
 Leap.extraModUsesInSync as extra_mod_uses_in_sync
