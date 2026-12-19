@@ -495,6 +495,74 @@ fn install<C: Core>(rt: &mut Rt<H<C>>, i: usize, value: State) -> R<()> {
     Ok(())
 }
 
+/// The installed replay functions follow the environment extension
+/// registry. The registry is append-only during module initialization,
+/// and its retained array is also a key across initializer rollbacks.
+fn replay_extensions<C: Core>(rt: &mut Rt<H<C>>) -> R<Rc<[State]>> {
+    let f = rt.find_str("_private.Lean.Environment.0.Lean.EnvExtension.envExtensionsRef")
+        .ok_or_else(|| Trap("missing environment extension registry".into()))?;
+    let reference = rt.call_objs(f, Vec::new())?;
+    let all = reference.borrow().as_any_ref().ok_or_else(|| Trap("environment extension registry".into()))?.get_owned();
+    if let Some((key, replay)) = &rt.host.exts.replay_extensions
+        && key.ref_handle().same(all.borrow())
+    {
+        return Ok(replay.clone());
+    }
+    let mut replay = Vec::new();
+    for j in 0..all.borrow().array_size() {
+        let ext = all.borrow().array_get(j);
+        if ext.field(3).is_scalar() { continue; }
+        let i = ext_idx(ext);
+        // The native record log projects these entries by declaration.
+        if documents::handles(&rt.host.exts, i) || record_taker(rt, i)?.is_some() { continue; }
+        replay.push(State::of(ext));
+    }
+    let replay: Rc<[State]> = replay.into();
+    rt.host.exts.replay_extensions = Some((State::from(all), replay.clone()));
+    Ok(replay)
+}
+
+/// The checked part of a realization's memo. A function may use the
+/// declaration names even when the action never wrote the extension.
+#[derive(Clone, Default)]
+pub(in crate::elab::lean_meta) struct Replay(Rc<[(State, State)]>);
+
+impl Replay {
+    pub(super) fn capture<C: Core>(rt: &mut Rt<H<C>>, old: usize, new: usize, names: &[Name]) -> R<Self> {
+        let descriptors = replay_extensions(rt)?;
+        let names = Obj::<lean_rt::view::List<lean::Name>>::list_of(
+            names.iter().map(|&n| super::super::syntax::lean_name_owned(&mut rt.host, n)),
+        ).erase();
+        let mut writes = Vec::new();
+        for descriptor in descriptors.iter() {
+            let ext = descriptor.ref_handle();
+            let original = state(rt, ext, old)?;
+            let final_state = if old == new { original.clone() } else { state(rt, ext, new)? };
+            let f = rt.apply_objs(ext.field(3).field(0).to_owned(), [
+                original.into_obj(), final_state.into_obj(), names.clone(),
+            ])?;
+            let function = State::from(publish_value(rt, f.borrow())?);
+            writes.push((descriptor.clone(), function));
+        }
+        Ok(Self(writes.into()))
+    }
+
+    /// Keep the caller's branch-local array. Only the checked kernel
+    /// sees the effects of `Environment.replayConsts.replayKernel`.
+    pub(super) fn apply<C: Core>(&self, rt: &mut Rt<H<C>>, caller: Ref<'_>, core: CoreRef<'_>) -> R<()> {
+        let mut states = checked_exts(rt, caller)?;
+        for (ext, f) in self.0.iter() {
+            states = modify_state(rt, ext.ref_handle(), states, f.clone().into_obj())?;
+        }
+        let checked = State::from(states);
+        let local = Env::of(caller)?.exts().to_owned();
+        update_state_environment(rt, core, |rt, env| {
+            let env = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), env, |k| replace_field(k, 3, local));
+            with_checked_states(env, &checked, rt.tasks.owner_id())
+        })
+    }
+}
+
 /// A realization is published by replaying the change from its original
 /// environment to its result. The writes that produced the result are
 /// private to the realization. In particular two proofs can demand the
@@ -534,7 +602,7 @@ fn replay_changes<C: Core>(
 
 /// Writes inside the enclosing Lean frame have not been carried into
 /// the native journal yet. Follow the checked array selected on return.
-pub(super) fn replay_versions<C: Core>(
+fn replay_versions<C: Core>(
     rt: &mut Rt<H<C>>, old: usize, new: usize, names: &[Name],
 ) -> R<()> {
     if old == new { return Ok(()); }

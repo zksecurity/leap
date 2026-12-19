@@ -1641,6 +1641,26 @@ fn declared_context<'a, C: Core>(rt: &'a Rt<H<C>>, env: super::Env<'_>, n: Name)
     (!super::hidden(rt, env, n)).then_some(context)
 }
 
+/// The checked root from which `Environment.realizeConst` runs its
+/// action. The explicit context map belongs to the selected environment.
+pub(super) fn realization_extensions<C: Core>(
+    rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, n: Name,
+) -> R<State> {
+    let context = if lean_module_idx(rt, name)?.is_some() {
+        let imported = env.field(5);
+        (!imported.is_scalar()).then(|| State::of(imported.field(0)))
+    } else {
+        let found = context_lookup(rt, env.field(6), name)?;
+        if !found.borrow().is_scalar() {
+            Some(State::of(found.borrow().field(0)))
+        } else {
+            declared_context(rt, super::Env::of(env)?, n).cloned()
+        }
+    };
+    let root = context.as_ref().map_or(env, |ctx| ctx.ref_handle().field(0));
+    checked_exts(rt, root).map(State::from)
+}
+
 /// `env` with the realization context `enableRealizationsForConst` made for the module's constant `name` when `env`'s
 /// context map lacks it, else none: the declaration's frozen environment and options, and its memo, which every later
 /// `realizeValue` for `name` shares.
