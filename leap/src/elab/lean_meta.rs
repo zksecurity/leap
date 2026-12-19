@@ -5632,7 +5632,7 @@ pub(crate) fn run_main<C: Core>(e: &mut Elab<C>, args: &[String], app_path: &str
     let after_rename = std::env::var_os("LEAP_OBSERVED_AFTER_RENAME").map(std::path::PathBuf::from);
     let after_sep = std::env::var_os("LEAP_OBSERVED_AFTER_SEP").map(std::path::PathBuf::from);
     let after_out = std::env::var_os("LEAP_OBSERVED_AFTER_OUT").map(std::path::PathBuf::from);
-    meta.rt.io.start_observing_with_after(until, after_rename, after_sep);
+    meta.rt.io.start_observing_with_values(until, after_rename, after_sep);
     let result = env::run_module_main(&mut meta.rt, args, app_path).map_err(|lean_rt::interp::Trap(msg)| msg);
     meta.rt.io.clear_path_redirect();
     let record = meta.rt.io.take_observed().expect("the program's observations");

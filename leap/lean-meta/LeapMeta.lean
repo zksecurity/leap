@@ -3969,6 +3969,7 @@ inductive StructureTracePart where
   | exception (ex : Exception)
   | stxs (ss : Array Syntax)
   | goal (e : Expr)
+  | exprs (es : Array Expr)
 
 private def StructureTracePart.message : StructureTracePart → TermElabM MessageData
   | .text s => return m!"{s}"
@@ -3999,6 +4000,7 @@ private def StructureTracePart.message : StructureTracePart → TermElabM Messag
     return inlineExpr e ++ (if deps.isEmpty then m!"" else m!"(depends on fields {deps.toArray})")
   | .exception ex => return ex.toMessageData
   | .goal e => return .ofGoal e.mvarId!
+  | .exprs es => return m!"{es}"
 
 /-- Result, time counters and children of a native execution of a traced action. -/
 structure NativeTraceNode where

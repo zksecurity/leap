@@ -1551,13 +1551,18 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// `OfNat.ofNat Nat n (instOfNatNat n)`.
-    pub(super) fn mk_nat_lit_expr(&mut self, n: u64) -> Expr {
-        let lit = self.m.st().nat_lit(n);
-        let nat = self.m.n("Nat");
+    /// `OfNat.ofNat Nat lit (instOfNatNat lit)` for a raw `Nat` literal (`E::Nat` or `E::BigNat`).
+    pub(super) fn mk_nat_of_raw_lit(&mut self, lit: Expr) -> Expr {
+        let nat = self.m.k().nat;
         let nat = self.m.st().cnst(nat, &[]);
         let inst = self.mk_const_app("instOfNatNat", &[], &[lit]);
         self.mk_const_app("OfNat.ofNat", &[crate::level::LevelStore::ZERO], &[nat, lit, inst])
+    }
+
+    /// `OfNat.ofNat Nat n (instOfNatNat n)`.
+    pub(super) fn mk_nat_lit_expr(&mut self, n: u64) -> Expr {
+        let lit = self.m.st().nat_lit(n);
+        self.mk_nat_of_raw_lit(lit)
     }
 
     /// Whether `c` names a simproc (Lean's `Simp.isSimproc`/`isBuiltinSimproc`).

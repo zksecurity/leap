@@ -694,7 +694,6 @@ fn read_select_preserves_uncommitted_aux_registrations() {
 /// Re-selecting a layer that modifies reducibility after a read of an earlier environment hid it rebuilds the
 /// instance cache from the outer answers instead of discarding them.
 #[test]
-#[ignore = "Lean 4.36-only: tests cross-command persistent Meta.synthInstance.cache (stock Lean 4.35 emits `new: Foo β`, not `cached: Foo β`)"]
 fn read_select_rebuilds_synth_cache_from_outer() {
     check_project(&[("Aeneas", include_str!("../fixtures/read_select_synth_cache.lean"))]);
 }
@@ -785,7 +784,7 @@ fn commands_and_proof_tasks_capture_their_own_output() {
 fn custom_eqns_extension_and_reused_eqns_attribute_name_are_generic() {
     check_project(&[
         ("CompPoly.Bivariate.Bytes", include_str!("../fixtures/custom_eqns_ext_def.lean")),
-        ("CompPoly.Data.Bytes.Bias", include_str!("../fixtures/custom_eqns_ext_producer.lean")),
+        ("CompPoly.Bivariate.Kronecker", include_str!("../fixtures/custom_eqns_ext_producer.lean")),
         ("CompPoly", include_str!("../fixtures/custom_eqns_ext_consumer.lean")),
     ]);
 }
@@ -819,4 +818,10 @@ fn in_place_linters_see_async_proofs_as_holes() {
     let project = check_project(&[("CompPoly", include_str!("../fixtures/async_option_linters.lean"))]);
     let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
     assert_eq!(messages, include_str!("../fixtures/async_option_linters.messages"));
+}
+
+/// `set_option trace.Elab.do true` (and `trace.Elab.do.step`, `trace.Elab.do.match`) emits the same traces as stock.
+#[test]
+fn do_elaborator_traces_match_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/do_trace.lean"))]);
 }
