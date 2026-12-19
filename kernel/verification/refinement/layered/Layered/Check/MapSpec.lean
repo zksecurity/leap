@@ -1,3 +1,4 @@
+import Layered.Check.MapSeal
 import Layered.Check.EnvBacking
 import Layered.Check.EnvOK
 import LeapRefinement.Models.Host
@@ -6,7 +7,7 @@ import LeapRefinement.Models.Host
 # Map Insertion
 
 `storage::Map::insert` (`storage.rs:482-496`) writes the key to the local hash map and drops it from
-the removed set, leaving the flat base as it is. For keys with lawful equality, a lookup after an
+the removed set, preserving the layers and image. For keys with lawful equality, a lookup after an
 insertion returns the inserted value at the key and the earlier lookup everywhere else.
 -/
 
@@ -77,6 +78,13 @@ theorem hashset_contains (E : core.cmp.Eq K) (H : core.hash.Hash K) {B : core.bo
       Result.ok ((st.map.contents.entries.find? (fun p => decide (f p.1 = q))).isSome) := by
   simp only [std.collections.hash.set.HashSet.contains, search_find hB hE, bind_ok]
 
+theorem hashmap_contains (E : core.cmp.Eq K) (H : core.hash.Hash K) {B : core.borrow.Borrow K Q}
+    {f : K → Q} (hB : ∀ x, B.borrow x = Result.ok (f x)) (H1 : core.hash.Hash Q) {E1 : core.cmp.Eq Q}
+    (hE : LawfulEq E1) (st : std.collections.hash.map.HashMap K V S A) (q : Q) :
+    std.collections.hash.map.HashMap.contains_key E H build B H1 E1 st q =
+      Result.ok ((st.contents.entries.find? (fun p => decide (f p.1 = q))).isSome) := by
+  simp only [std.collections.hash.map.HashMap.contains_key, search_find hB hE, bind_ok]
+
 theorem hashmap_insert [DecidableEq K] (E : core.cmp.Eq K) (H : core.hash.Hash K) (hE : LawfulEq E)
     {m m' : std.collections.hash.map.HashMap K V S A} {k : K} {v : V}
     {old : Option V} (h : std.collections.hash.map.HashMap.insert E H build m k v = Result.ok (old, m')) :
@@ -103,20 +111,18 @@ theorem hashmap_insert [DecidableEq K] (E : core.cmp.Eq K) (H : core.hash.Hash K
     simp only at e
     rw [e, hkey p rfl]
 
-theorem hashset_remove [DecidableEq K] (E : core.cmp.Eq K) (H : core.hash.Hash K) (hE : LawfulEq E) (f : K → Q)
-    {st st' : std.collections.hash.set.HashSet K S A} {k : K} {b : Bool}
-    (h : std.collections.hash.set.HashSet.remove E H build (core.borrow.Borrow.Blanket K) H E st k = Result.ok (b, st'))
+theorem hashmap_remove_other [DecidableEq K] (E : core.cmp.Eq K) (H : core.hash.Hash K) (hE : LawfulEq E) (f : K → Q)
+    {st st' : std.collections.hash.map.HashMap K V S A} {k : K} {b : Option V}
+    (h : std.collections.hash.map.HashMap.remove E H build (core.borrow.Borrow.Blanket K) H E st k = Result.ok (b, st'))
     (q : Q) (hq : q ≠ f k) :
-    st'.map.contents.entries.find? (fun p => decide (f p.1 = q)) =
-      st.map.contents.entries.find? (fun p => decide (f p.1 = q)) := by
-  unfold std.collections.hash.set.HashSet.remove std.collections.hash.map.HashMap.remove at h
+    st'.contents.entries.find? (fun p => decide (f p.1 = q)) =
+      st.contents.entries.find? (fun p => decide (f p.1 = q)) := by
+  unfold std.collections.hash.map.HashMap.remove at h
   rw [search_find (B := core.borrow.Borrow.Blanket K) (f := id) (fun _ => rfl) hE] at h
   simp only [bind_ok] at h
   split at h
-  · simp only [bind_ok] at h
-    cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
+  · cases (Prod.mk.inj (Result.ok_injective h)).2; rfl
   · rename_i k' v' hfound
-    simp only [bind_ok] at h
     cases (Prod.mk.inj (Result.ok_injective h)).2
     have hk' : k' = k := by simpa using List.find?_some hfound
     subst hk'
@@ -124,80 +130,15 @@ theorem hashset_remove [DecidableEq K] (E : core.cmp.Eq K) (H : core.hash.Hash K
 
 end
 
-/-- The probe loop of a flat map lookup reads only the flat table, not the map it is threaded with. -/
-theorem get_base_loop_irrel {K V Q : Type} (H : core.hash.Hash K) (E : core.cmp.Eq Q)
-    (B : core.borrow.Borrow K Q) (P : storage.PageRecord (K × V)) (key : Q)
-    (val : alloc.sync.Arc (storage.FlatMap K V)) (slots : Slice U64) (hash : U32)
-    (bb : storage.Base (K × V)) (sl : storage.packed.HashSlots) :
-    ∀ (n : Nat) (s remaining : Usize), remaining.val = n → ∀ m1 m2 : storage.Map K V,
-      storage.Map.get_base_loop H E B P m1 key val slots hash s remaining bb sl =
-      storage.Map.get_base_loop H E B P m2 key val slots hash s remaining bb sl := by
-  intro n
-  induction n using Nat.strong_induction_on with
-  | ind n ih =>
-    intro s remaining hn m1 m2
-    rw [storage.Map.get_base_loop.eq_1, storage.Map.get_base_loop.eq_1]
-    by_cases positive : remaining > 0#usize
-    · have hpos : (1#usize).val ≤ remaining.val := by
-        change 0 < remaining.val at positive
-        change 1 ≤ remaining.val
-        omega
-      have step (slot : Usize) :
-          storage.Map.get_base_loop H E B P m1 key val slots hash slot
-              (remaining.wrapping_sub 1#usize) bb sl =
-          storage.Map.get_base_loop H E B P m2 key val slots hash slot
-              (remaining.wrapping_sub 1#usize) bb sl := by
-        apply ih _ _ _ _ rfl
-        have sub := Leap.Refinement.Models.uscalar_wrapping_sub_val remaining 1#usize hpos
-        change (UScalar.wrapping_sub remaining 1#usize).val < n
-        rw [sub]
-        change remaining.val - 1 < n
-        change 1 ≤ remaining.val at hpos
-        omega
-      simp only [positive, ↓reduceIte]
-      congr 1
-      funext entry
-      by_cases empty : entry = 0#u64
-      · simp only [empty, ↓reduceIte, bind_ok]
-      · simp only [empty, ↓reduceIte, lift, bind_ok]
-        by_cases hit : UScalar.cast .U32 (UScalar.wrapping_shr_IScalar entry 32#i32) = hash
-        · simp only [hit, ↓reduceIte]
-          generalize (do
-            let id ← core.option.Option.expect (U32.checked_sub (UScalar.cast .U32 entry) 1#u32)
-              (toStr "invalid flat slot")
-            let (k, v) ← storage.Base.Insts.CoreOpsIndexIndexUsizeT.index P val.deref.entries
-              (UScalar.cast .Usize id)
-            let t ← B.borrow k
-            let eq ← core.cmp.impls.PartialEqShared.eq E.partialEqInst t key
-            if eq then .ok (.inr (some v)) else .ok (.inl ()) :
-              Result (Unit ⊕ Option V)) = found
-          simp only [Aeneas.Std.bind_assoc]
-          congr 1
-          funext out
-          cases out with
-          | inl _ =>
-            simp only [bind_ok]
-            exact step _
-          | inr _ => rfl
-        · simp only [hit, ↓reduceIte, bind_ok]
-          exact step _
-    · simp only [positive, ↓reduceIte]
-
-/-- A flat map lookup reads only the map's flat table. -/
-theorem get_base_flat {K V Q : Type} (H : core.hash.Hash K) (E : core.cmp.Eq K) (S : storage.StableHash K)
+/-- A base read depends only on the immutable layers and mapped image. -/
+theorem get_base_congr {K V Q : Type} (H : core.hash.Hash K) (E : core.cmp.Eq K) (S : storage.StableHash K)
     (H1 : core.hash.Hash Q) (E1 : core.cmp.Eq Q) (S1 : storage.StableHash Q) (B : core.borrow.Borrow K Q)
-    (P : storage.PageRecord (K × V)) {m m' : storage.Map K V} (hf : m'.flat = m.flat) (q : Q) :
+    (P : storage.PageRecord (K × V)) {m m' : storage.Map K V} (hf : m'.backing = m.backing) (q : Q) :
     storage.Map.get_base H E S H1 E1 S1 B P m' q = storage.Map.get_base H E S H1 E1 S1 B P m q := by
+  obtain ⟨image, layers⟩ := Prod.mk.inj hf
   unfold storage.Map.get_base
-  rw [hf]
-  cases m.flat with
-  | none => simp only [core.option.Option.as_ref, bind_ok]
-  | some flat =>
-    cases hk : flat.lookup with
-    | MappedDense _ => simp only [lift, alloc.sync.Arc.deref, bind_ok, core.option.Option.as_ref, hk]
-    | MappedHash _ =>
-      simp only [lift, alloc.sync.Arc.deref, bind_ok, core.option.Option.as_ref, hk]
-      simp only [get_base_loop_irrel H E1 B P q _ _ _ _ _ _ _ _ rfl m' m]
+  rw [layers, get_flat_congr H E S H1 E1 S1 B P image]
+
 
 section
 variable (H : core.hash.Hash K) (E : core.cmp.Eq K) (S : storage.StableHash K) (H1 : core.hash.Hash Q)
@@ -208,13 +149,16 @@ theorem map_get_congr (hB : ∀ x, B.borrow x = Result.ok (f x)) (hE1 : LawfulEq
     {m m' : storage.Map K V} (q : Q)
     (hl : m'.«local».contents.entries.find? (fun p => decide (f p.1 = q)) =
       m.«local».contents.entries.find? (fun p => decide (f p.1 = q)))
-    (hr : m'.removed.map.contents.entries.find? (fun p => decide (f p.1 = q)) =
-      m.removed.map.contents.entries.find? (fun p => decide (f p.1 = q)))
-    (hf : m'.flat = m.flat) :
+    (hr : m'.removed.contents.entries.find? (fun p => decide (f p.1 = q)) =
+      m.removed.contents.entries.find? (fun p => decide (f p.1 = q)))
+    (hf : m'.backing = m.backing) :
     storage.Map.get H E S H1 E1 S1 B P m' q = storage.Map.get H E S H1 E1 S1 B P m q := by
+  obtain ⟨image, layers⟩ := Prod.mk.inj hf
   unfold storage.Map.get
-  rw [hashmap_get _ E H hB H1 hE1, hashmap_get _ E H hB H1 hE1, hl, bind_ok, bind_ok, hf,
-    hashset_contains _ E H hB H1 hE1, hashset_contains _ E H hB H1 hE1, hr, get_base_flat H E S H1 E1 S1 _ P hf q]
+  rw [hashmap_get _ E H hB H1 hE1, hashmap_get _ E H hB H1 hE1, hl, bind_ok, bind_ok,
+    Leap.Refinement.Models.map_is_local_only_spec, Leap.Refinement.Models.map_is_local_only_spec, image, layers,
+    hashmap_contains _ E H hB H1 hE1, hashmap_contains _ E H hB H1 hE1, hr, get_base_congr H E S H1 E1 S1 _ P hf q]
+
 private theorem map_get_local (hB : ∀ x, B.borrow x = Result.ok (f x)) (hE1 : LawfulEq E1)
     {m : storage.Map K V} {k : K} {v : V}
     (hl : m.«local».contents.entries.find? (fun p => decide (f p.1 = f k)) = some (k, v)) :
@@ -231,9 +175,9 @@ theorem map_get_insert [DecidableEq K] (C : core.clone.Clone K) (hE : LawfulEq E
     storage.Map.get H E S H1 E1 S1 B P m' q =
       if q = f k then Result.ok (some v) else storage.Map.get H E S H1 E1 S1 B P m q := by
   have finish : ∀ m'' : storage.Map K V, m''.«local».contents = m.«local».contents.put k v →
-      (∀ q, q ≠ f k → m''.removed.map.contents.entries.find? (fun p => decide (f p.1 = q)) =
-        m.removed.map.contents.entries.find? (fun p => decide (f p.1 = q))) →
-      m''.flat = m.flat →
+      (∀ q, q ≠ f k → m''.removed.contents.entries.find? (fun p => decide (f p.1 = q)) =
+        m.removed.contents.entries.find? (fun p => decide (f p.1 = q))) →
+      m''.backing = m.backing →
       storage.Map.get H E S H1 E1 S1 B P m'' q =
         if q = f k then Result.ok (some v) else storage.Map.get H E S H1 E1 S1 B P m q := by
     intro m'' hl hr hf
@@ -244,19 +188,22 @@ theorem map_get_insert [DecidableEq K] (C : core.clone.Clone K) (hE : LawfulEq E
     · simp only [hq, ↓reduceIte]
       exact map_get_congr H E S H1 E1 S1 P hB hE1 q (by rw [hl, find_put]; simp [hq]) (hr q hq) hf
   unfold storage.Map.insert at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨sm, hsm, h⟩ := bind_eq_ok h
-  have branchB : sm = Sum.inl () → storage.Map.get H E S H1 E1 S1 B P m' q =
+  have branchB : sm = Sum.inl m → storage.Map.get H E S H1 E1 S1 B P m' q =
       if q = f k then Result.ok (some v) else storage.Map.get H E S H1 E1 S1 B P m q := by
     intro hs
     subst hs
     simp only at h
-    obtain ⟨i, hi, h⟩ := bind_eq_ok h
+    obtain ⟨_, -, h⟩ := bind_eq_ok h
+    obtain ⟨next, hn, h⟩ := bind_eq_ok h
+    obtain ⟨_, rfl⟩ := Leap.Refinement.Terms.map_insert_len hn
     obtain ⟨o, ho, h⟩ := bind_eq_ok h
     obtain ⟨uk, huk, h⟩ := bind_eq_ok h
     obtain ⟨⟨removed, hs⟩, hrem, h⟩ := bind_eq_ok h
     obtain ⟨⟨old, hm⟩, hins, h⟩ := bind_eq_ok h
     have hl := hashmap_insert _ E H hE hins
-    have hr := fun q hq => hashset_remove _ E H hE f hrem q hq
+    have hr := fun q hq => hashmap_remove_other _ E H hE f hrem q hq
     cases uk with
     | none =>
       cases Result.ok_injective h
@@ -267,22 +214,15 @@ theorem map_get_insert [DecidableEq K] (C : core.clone.Clone K) (hE : LawfulEq E
       obtain ⟨vv, _, h⟩ := bind_eq_ok h
       cases Result.ok_injective h
       exact finish _ hl hr rfl
-  cases hflat : m.flat with
-  | some fl =>
-    simp only [hflat, core.option.Option.is_none, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at hsm
-    exact branchB (Result.ok_injective hsm).symm
-  | none =>
-    cases hundo : m.undo with
-    | some u =>
-      simp only [hflat, hundo, core.option.Option.is_none, Option.isNone_some, Option.isNone_none,
-        Bool.false_eq_true, ↓reduceIte] at hsm
-      exact branchB (Result.ok_injective hsm).symm
-    | none =>
-      simp only [hflat, hundo, core.option.Option.is_none, Option.isNone_none, ↓reduceIte] at hsm
-      obtain ⟨⟨old, hm⟩, hins, hsm⟩ := bind_eq_ok hsm
+  split at hsm
+  · split at hsm
+    · obtain ⟨⟨old, hm⟩, hins, hsm⟩ := bind_eq_ok hsm
       cases Result.ok_injective hsm
       cases Result.ok_injective h
-      exact finish _ (hashmap_insert _ E H hE hins) (fun _ _ => rfl) hflat.symm
+      exact finish _ (hashmap_insert _ E H hE hins) (fun _ _ => rfl) rfl
+    · exact branchB (Result.ok_injective hsm).symm
+  · exact branchB (Result.ok_injective hsm).symm
+
 /-- `Map::entry` at a key it lacks, followed by `VacantEntry::with_key` and `VacantEntry::insert`
 (`storage.rs:300-360`): the committed map answers the inserted value at the key and the earlier lookup
 everywhere else, and the key the entry reports is the key looked up. -/
@@ -321,7 +261,7 @@ theorem map_get_entry_vacant [DecidableEq K] (C : core.clone.Clone K) (CV : core
       cases Result.ok_injective hins
       exact ⟨rfl, fun q => map_get_insert H E S H1 E1 S1 P C hE hB hE1 hmi q⟩
   unfold storage.Map.entry at he
-  dsimp only at he
+  rw [Leap.Refinement.Models.map_is_local_only_spec, bind_ok] at he
   split at he
   · split at he
     · unfold storage.Map.local_entry at he
@@ -389,7 +329,7 @@ theorem map_get_entry_occupied [DecidableEq K] (C : core.clone.Clone K) (CV : co
       subst hb
       rfl
   unfold storage.Map.entry at he
-  dsimp only at he
+  rw [Leap.Refinement.Models.map_is_local_only_spec, bind_ok] at he
   split at he
   · split at he
     · unfold storage.Map.local_entry at he
@@ -455,7 +395,7 @@ theorem map_get_entry_vacant_none [DecidableEq K] (C : core.clone.Clone K) (CV :
       obtain ⟨_, _, hov⟩ := bind_eq_ok hov
       cases (Prod.mk.inj (Result.ok_injective hov)).1
   unfold storage.Map.entry at he
-  dsimp only at he
+  rw [Leap.Refinement.Models.map_is_local_only_spec, bind_ok] at he
   split at he
   · rename_i hfl
     split at he
@@ -476,8 +416,7 @@ theorem map_get_entry_vacant_none [DecidableEq K] (C : core.clone.Clone K) (CV :
           unfold storage.Map.get
           rw [hashmap_get _ E H (f := id) (fun _ => rfl) H hE, Result.ok_injective hf, bind_ok]
           simp only [Option.map_none]
-          simp only [core.option.Option.is_none] at hfl
-          simp [core.option.Option.is_none, hfl]
+          rw [Leap.Refinement.Models.map_is_local_only_spec, bind_ok, if_pos hfl]
     · exact hover he
   · exact hover he
 private theorem updateValue_found_eq {K V : Type} {m : KernelModel.FiniteMap K V} {p : K × V}
@@ -518,18 +457,31 @@ theorem map_get_insert_if_absent [DecidableEq K] (C : core.clone.Clone K) (hE : 
         if q = f k then Result.ok (some v) else storage.Map.get H E S H1 E1 S1 B P m q) ∧
     (b = false → m' = m ∧
       ∃ w, storage.Map.get H E S H E S (core.borrow.Borrow.Blanket K) P m k = Result.ok (some w)) := by
-  have localRead (map : storage.Map K V) (flat : map.flat = none) (q : K) :
+  have localRead (map : storage.Map K V) (flat : (map.flat.isNone && map.layers.val.isEmpty) = true) (q : K) :
       storage.Map.get H E S H E S (core.borrow.Borrow.Blanket K) P map q =
         .ok ((map.local.contents.entries.find? (fun p => decide (p.1 = q))).map Prod.snd) := by
     unfold storage.Map.get
     rw [hashmap_get _ E H (B := core.borrow.Borrow.Blanket K) (f := id) (fun _ => rfl) H hE,
       bind_ok]
     simp only [id_eq]
-    split <;> simp_all only [core.option.Option.is_none, Option.isNone, ↓reduceIte]
+    split <;> simp only [Leap.Refinement.Models.map_is_local_only_spec, bind_ok, flat, ↓reduceIte]
   unfold storage.Map.insert_if_absent at h
+  rw [Leap.Refinement.Models.map_is_local_only_spec, bind_ok] at h
   obtain ⟨step, selected, h⟩ := bind_eq_ok h
   cases step with
-  | inl _ =>
+  | inl mm =>
+    have heq : mm = m := by
+      split at selected
+      · split at selected
+        · obtain ⟨⟨entry, _⟩, -, selected⟩ := bind_eq_ok selected
+          cases entry with
+          | Occupied _ => cases Result.ok_injective selected
+          | Vacant _ =>
+            obtain ⟨⟨_, _⟩, -, selected⟩ := bind_eq_ok selected
+            cases Result.ok_injective selected
+        · exact (Sum.inl.inj (Result.ok_injective selected)).symm
+      · exact (Sum.inl.inj (Result.ok_injective selected)).symm
+    subst mm
     obtain ⟨present, read, h⟩ := bind_eq_ok h
     unfold storage.Map.contains_key at read
     obtain ⟨prior, priorRead, read⟩ := bind_eq_ok read
@@ -548,9 +500,10 @@ theorem map_get_insert_if_absent [DecidableEq K] (C : core.clone.Clone K) (hE : 
       exact ⟨by simp, fun _ => ⟨rfl, old, priorRead⟩⟩
   | inr out =>
     obtain ⟨rfl⟩ := Result.ok_injective h
-    cases flat : m.flat
-    · cases undo : m.undo
-      · simp only [flat, undo, core.option.Option.is_none] at selected
+    split at selected
+    · rename_i flat
+      cases undo : m.undo
+      · simp only [undo, core.option.Option.is_none] at selected
         obtain ⟨⟨entry, back⟩, got, selected⟩ := bind_eq_ok selected
         unfold std.collections.hash.map.HashMap.entry at got
         rw [search_find (B := ⟨fun k => .ok k⟩) (f := id) (fun _ => rfl) hE, bind_ok] at got
@@ -598,7 +551,7 @@ theorem map_get_insert_if_absent [DecidableEq K] (C : core.clone.Clone K) (hE : 
             hashExt _ _ (mapExt _ _ same)
           refine ⟨by simp, fun _ => ⟨?_, old, ?_⟩⟩
           · dsimp only
-            rw [eq, ← flat, ← undo]
+            rw [eq, ← undo]
           · rw [localRead m flat, hf]
             rfl
         · rename_i hf
@@ -618,12 +571,11 @@ theorem map_get_insert_if_absent [DecidableEq K] (C : core.clone.Clone K) (hE : 
               apply map_get_local H E S H1 E1 S1 P hB hE1
               exact read
             · simp only [hit, ↓reduceIte] at read ⊢
-              exact map_get_congr H E S H1 E1 S1 P hB hE1 q read rfl flat.symm
+              exact map_get_congr H E S H1 E1 S1 P hB hE1 q read rfl rfl
           · simp at got
-      · simp only [flat, undo, core.option.Option.is_none] at selected
+      · simp only [undo, core.option.Option.is_none] at selected
         cases Result.ok_injective selected
-    · simp only [flat, core.option.Option.is_none] at selected
-      cases Result.ok_injective selected
+    · cases Result.ok_injective selected
 
 /-- `Map::entry` reports an occupied entry with the value the map holds at the key. -/
 theorem map_get_entry_occupied_val [DecidableEq K] (C : core.clone.Clone K) (CV : core.clone.Clone V)
@@ -646,7 +598,7 @@ theorem map_get_entry_occupied_val [DecidableEq K] (C : core.clone.Clone K) (CV 
       cases hv
       exact ho
   unfold storage.Map.entry at he
-  dsimp only at he
+  rw [Leap.Refinement.Models.map_is_local_only_spec, bind_ok] at he
   split at he
   · split at he
     · unfold storage.Map.local_entry at he

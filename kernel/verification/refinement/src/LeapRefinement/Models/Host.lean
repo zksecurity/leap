@@ -887,6 +887,94 @@ theorem cache_retain_below_order_indep (self : verified_cache.Cache) (length : U
     cases self.data.contents.entries.find? (fun p => decide (p.1 = k)) <;>
       simp [emptyMap, FiniteMap.empty]
 
+/-! ### Sealed map lookup -/
+
+abbrev MapLayer (K V : Type) :=
+  alloc.sync.Arc (std.collections.hash.map.HashMap K (Option V) rustc_hash.FxBuildHasher alloc.alloc.Global)
+
+/-- The layer loop scans a prefix backwards. A hit decides the result even when it records a removal. -/
+theorem lookup_layer_loop_spec {K V Q : Type} (H : core.hash.Hash K) (E : core.cmp.Eq K)
+    (B : core.borrow.Borrow K Q) (Hq : core.hash.Hash Q) (Eq : core.cmp.Eq Q)
+    (layers : Slice (MapLayer K V)) (q : Q) (read : MapLayer K V → Option (Option V))
+    (hread : ∀ l, std.collections.hash.map.HashMap.get E H
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher B Hq Eq (alloc.sync.Arc.deref l) q =
+        ok (read l)) (i : Usize) (hi : i.val ≤ layers.val.length) :
+    storage.lookup_layer_loop H E B Hq Eq layers q i =
+      ok ((layers.val.take i.val).foldl (fun acc l => (read l).or acc) none) := by
+  generalize he : i.val = n at *
+  induction n generalizing i with
+  | zero =>
+    have hz : ¬ i > 0#usize := by change ¬ 0 < i.val; omega
+    rw [storage.lookup_layer_loop.eq_1, if_neg hz, List.take_zero, List.foldl_nil]
+  | succ n ih =>
+    have hp : i > 0#usize := by change 0 < i.val; omega
+    have hl : n < layers.val.length := hi
+    have pred : (Usize.wrapping_sub i 1#usize).val = n := by
+      rw [usize_wrapping_pred_val i hp, he, Nat.succ_sub_one]
+    rw [storage.lookup_layer_loop.eq_1, if_pos hp]
+    simp only [lift, bind_ok, slice_get_usize_spec, pred, List.getElem?_eq_getElem hl,
+      hread, List.take_succ_eq_append_getElem hl, List.foldl_append, List.foldl_cons, List.foldl_nil]
+    cases read layers.val[n] with
+    | none => exact ih (Usize.wrapping_sub i 1#usize) (Nat.le_of_lt hl) pred
+    | some _ => rfl
+
+theorem lookup_layer_spec {K V : Type} (H : core.hash.Hash K) (E : core.cmp.Eq K)
+    (hE : EqSpec E) (layers : Slice (MapLayer K V)) (q : K) :
+    storage.lookup_layer H E (core.borrow.Borrow.Blanket K) H E layers q =
+      ok (layers.val.foldl (fun acc l => (l.deref.contents.lookup q).or acc) none) := by
+  unfold storage.lookup_layer
+  have h := lookup_layer_loop_spec H E (core.borrow.Borrow.Blanket K) H E layers q
+    (fun l => l.deref.contents.lookup q) (fun l => hashMap_get_spec E H _ hE _ _)
+    (Slice.len layers) (by rw [Slice.len_val])
+  rw [Slice.len_val, List.take_length] at h
+  exact h
+
+theorem map_is_local_only_spec {K V : Type} (H : core.hash.Hash K) (E : core.cmp.Eq K)
+    (S : storage.StableHash K) (m : storage.Map K V) :
+    storage.Map.is_local_only H E S m = ok (m.flat.isNone && m.layers.val.isEmpty) := by
+  cases h : m.flat <;> simp [storage.Map.is_local_only, h, core.option.Option.is_none, alloc.vec.Vec.is_empty]
+
+/-- Every read on an imageless map terminates, including reads through sealed layers. -/
+private theorem imageless_contains_key {K V : Type} (H : core.hash.Hash K) (E : core.cmp.Eq K)
+    (S : storage.StableHash K) (P : storage.PageRecord (K × V)) (hE : EqSpec E)
+    (m : storage.Map K V) (hf : m.flat = none) (q : K) :
+    ∃ b, storage.Map.contains_key H E S H E S (core.borrow.Borrow.Blanket K) P m q = ok b := by
+  simp only [storage.Map.contains_key, storage.Map.get, hashMap_get_spec E H _ hE,
+    map_is_local_only_spec, hashMap_contains_key_spec E H _ hE, storage.Map.get_base,
+    lookup_layer_spec H E hE, storage.Map.get_flat, hf, core.option.Option.as_ref, bind_ok]
+  cases m.local.contents.lookup q <;> simp only [bind_ok]
+  · split
+    · exact ⟨_, rfl⟩
+    · split
+      · exact ⟨_, rfl⟩
+      · split <;> exact ⟨_, rfl⟩
+  · exact ⟨_, rfl⟩
+
+/-- On an imageless map without a journal, an insertion writes the same local table in both
+the local-only and the layered cases. The latter also updates the visible count and removal marks. -/
+private theorem imageless_insert {K V : Type} (H : core.hash.Hash K) (E : core.cmp.Eq K)
+    (S : storage.StableHash K) (C : core.clone.Clone K) (P : storage.PageRecord (K × V))
+    (hE : EqSpec E) (m : storage.Map K V) (hf : m.flat = none) (hu : m.undo = none)
+    (q : K) (v : V) {prev loc}
+    (hi : std.collections.hash.map.HashMap.insert E H
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher m.local q v = ok (prev, loc)) :
+    ∃ m', storage.Map.insert H E S C P m q v = ok m' ∧
+      m'.flat = none ∧ m'.undo = none ∧ m'.local = loc := by
+  obtain ⟨b, hb⟩ := imageless_contains_key H E S P hE m hf q
+  obtain ⟨r, hr, -⟩ := hashMap_remove_spec E H
+    rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher hE m.removed q
+  unfold storage.Map.insert
+  rw [map_is_local_only_spec, bind_ok]
+  cases hl : (m.flat.isNone && m.layers.val.isEmpty) with
+  | true =>
+    simp only [hu, core.option.Option.is_none, Option.isNone_none, ↓reduceIte, hi, bind_ok]
+    exact ⟨_, rfl, hf, rfl, rfl⟩
+  | false =>
+    cases b <;>
+      simp only [Bool.false_eq_true, ↓reduceIte, bind_ok, map_is_local_only_spec, hl, hb, lift,
+        core.option.Option.as_ref, hu, core.option.Option.map, hr, hi] <;>
+      exact ⟨_, rfl, hf, rfl, rfl⟩
+
 /-! ### Order-insensitivity of `verified_interner.Interner.freeze_loop` -/
 
 /-- `verified_interner.Interner.freeze_loop` on an in-memory map (`flat = none`, `undo = none`)
@@ -938,15 +1026,14 @@ theorem interner_freeze_loop_order_indep
       hashMap_insert_exists hE hH
         rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher hEq
         base.local key val hsize
-    let base1 : storage.Map K V := { base with «local» := loc1 }
-    have hins_map :
-        storage.Map.insert hH hE hSH hCopy.cloneInst hPR base key val = ok base1 := by
-      unfold storage.Map.insert
-      simp [hflat, hundo, core.option.Option.is_none, hmi, base1]
+    obtain ⟨base1, hins_map, hf1, hu1, hl1⟩ :=
+      imageless_insert hH hE hSH hCopy.cloneInst hPR hEq base hflat hundo key val hmi
     have hbound1 : base1.local.contents.entries.length + tl.length ≤ Usize.max := by
-      simp [base1] at *; omega
+      rw [hl1]
+      simp only [List.length_cons] at hbound
+      omega
     obtain ⟨base', hloop, hflat', hundo', hlu'⟩ :=
-      ih base1 hflat hundo htl_nodup rem' hrem'_len hbound1
+      ih base1 hf1 hu1 htl_nodup rem' hrem'_len hbound1
     refine ⟨base', ?_, hflat', hundo', ?_⟩
     · rw [verified_interner.Interner.freeze_loop]
       simp only [hrem_pos, ↓reduceIte,
@@ -975,11 +1062,11 @@ theorem interner_freeze_loop_order_indep
           simp only [decide_eq_true_eq]
           intro heq
           exact hkey_notin (heq ▸ List.mem_map_of_mem hq)
-        simp [htl_none, base1, hsame]
+        simp [htl_none, hl1, hsame]
       · simp only [decide_eq_false hk]
         cases tl.find? (fun p => decide (p.1 = k)) with
         | some q => rfl
-        | none => simpa [base1] using hother k (Ne.symm hk)
+        | none => simpa [hl1] using hother k (Ne.symm hk)
 
 /-- The value of a wrapping sum whose natural result fits in `u32`. -/
 theorem u32_wrapping_add_val (a b : U32) (fit : a.val + b.val < 2 ^ 32) :

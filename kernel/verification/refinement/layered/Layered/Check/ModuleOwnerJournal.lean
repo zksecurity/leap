@@ -89,10 +89,10 @@ def OwnerJournaled (owners : storage.packed.OwnerMap) (snapshots : List OwnerSna
 theorem owner_journal_begin {before after : storage.packed.OwnerMap} {snapshots : List OwnerSnapshot}
     (journaled : OwnerJournaled before snapshots) (call : before.begin = Result.ok after) :
     OwnerJournaled after (snapshots ++ [ownerSnapshot before]) ∧
-      ownerSnapshot after = ownerSnapshot before ∧ after.base = before.base := by
+      ownerSnapshot after = ownerSnapshot before ∧ after.backing = before.backing := by
   obtain ⟨frame, undo, marks, undoAt, marksAt, absent, present⟩ := Layered.Session.owner_begin_frame call
   have saved : ownerSnapshot after = ownerSnapshot before := by rw [frame]; rfl
-  have base : after.base = before.base := by rw [frame]
+  have base : after.backing = before.backing := by rw [frame]
   have table : fmLook after.local.contents = fmLook before.local.contents := congrArg Prod.fst saved
   refine ⟨?_, saved, base⟩
   have length : (alloc.vec.Vec.len undo.entries).val = undo.entries.val.length := by simp [alloc.vec.Vec.len]
@@ -121,10 +121,10 @@ theorem owner_journal_begin {before after : storage.packed.OwnerMap} {snapshots 
 theorem owner_journal_commit {before after : storage.packed.OwnerMap}
     {snapshots : List OwnerSnapshot} {saved : OwnerSnapshot}
     (journaled : OwnerJournaled before (snapshots ++ [saved])) (call : before.commit = Result.ok after) :
-    OwnerJournaled after snapshots ∧ ownerSnapshot after = ownerSnapshot before ∧ after.base = before.base := by
+    OwnerJournaled after snapshots ∧ ownerSnapshot after = ownerSnapshot before ∧ after.backing = before.backing := by
   obtain ⟨frame, undo, undoAt, closed⟩ := Layered.Session.owner_commit_frame call
   have saved : ownerSnapshot after = ownerSnapshot before := by rw [frame]; rfl
-  have base : after.base = before.base := by rw [frame]
+  have base : after.backing = before.backing := by rw [frame]
   have table : fmLook after.local.contents = fmLook before.local.contents := congrArg Prod.fst saved
   obtain ⟨ordered, hs⟩ : _ ∧ _ := by simpa only [OwnerJournaled, undoAt] using journaled
   obtain ⟨prior, last, marks, owners, _⟩ := forall₂_snoc hs
@@ -143,7 +143,7 @@ theorem owner_journal_commit {before after : storage.packed.OwnerMap}
 
 private theorem owner_insert_frame {before after : storage.packed.OwnerMap} {key : U32} {slot : OwnerSlot}
     (call : before.insert key slot = Result.ok after) :
-    after.base = before.base ∧
+    after.backing = before.backing ∧
     match before.undo with
     | none => after.undo = none
     | some undo =>
@@ -151,41 +151,19 @@ private theorem owner_insert_frame {before after : storage.packed.OwnerMap} {key
       ∃ entries : alloc.vec.Vec (U32 × Option OwnerSlot),
         after.undo = some { undo with entries } ∧
         entries.val = undo.entries.val ++ [(key, fmLook before.local.contents key)] := by
-  unfold storage.packed.OwnerMap.insert at call
-  obtain ⟨route, routed, call⟩ := bind_eq_ok call
-  cases route with
-  | inr out =>
-    cases Result.ok_injective call
-    split at routed
-    · dsimp only at routed
-      split at routed
-      · rename_i unmarked
-        obtain ⟨⟨_, localMap⟩, _, routed⟩ := bind_eq_ok routed
-        cases Result.ok_injective routed
-        have absent : before.undo = none := by simpa [core.option.Option.is_none] using unmarked
-        simp [absent]
-      · cases Result.ok_injective routed
-    · cases Result.ok_injective routed
-  | inl proceed =>
-    cases proceed
-    obtain ⟨_, _, call⟩ := bind_eq_ok call
-    obtain ⟨_, _, call⟩ := bind_eq_ok call
-    obtain ⟨⟨old, _⟩, inserted, call⟩ := bind_eq_ok call
-    split at call
-    · rename_i absent
-      cases Result.ok_injective call
-      simp [absent]
-    · rename_i undo present
-      obtain ⟨entries, pushed, call⟩ := bind_eq_ok call
-      cases Result.ok_injective call
-      obtain ⟨update, original⟩ := hm_insert _ _ _ lawfulEq_u32 inserted
-      simp only [present]
-      exact ⟨trivial, update, entries, rfl, by rw [vec_push_val pushed, original]⟩
+  obtain ⟨old, inserted, frame, journal⟩ := owner_insert_parts call
+  refine ⟨frame, ?_⟩
+  cases hu : before.undo with
+  | none => simpa only [hu] using journal
+  | some undo =>
+    rw [hu] at journal
+    obtain ⟨update, original⟩ := hm_insert _ _ _ lawfulEq_u32 inserted
+    exact ⟨update, by rw [original] at journal; exact journal⟩
 
 /-- Writing an owner appends the previous local binding to the active undo log. -/
 theorem owner_journal_insert {before after : storage.packed.OwnerMap} {key : U32} {slot : OwnerSlot}
     {snapshots : List OwnerSnapshot} (journaled : OwnerJournaled before snapshots)
-    (call : before.insert key slot = Result.ok after) : OwnerJournaled after snapshots ∧ after.base = before.base := by
+    (call : before.insert key slot = Result.ok after) : OwnerJournaled after snapshots ∧ after.backing = before.backing := by
   obtain ⟨base, updated⟩ := owner_insert_frame call
   cases prior : before.undo with
   | none =>
@@ -210,7 +188,7 @@ private theorem register_owner_journal {before after : parse.views.ModuleViews} 
     {environment : env.Environment} {flag : Bool} {snapshots : List OwnerSnapshot}
     (call : before.register key display environment = Result.ok (flag, after))
     (prior : OwnerJournaled before.owners snapshots) :
-    OwnerJournaled after.owners snapshots ∧ after.owners.base = before.owners.base := by
+    OwnerJournaled after.owners snapshots ∧ after.owners.backing = before.owners.backing := by
   unfold parse.views.ModuleViews.register at call
   unwind call
   all_goals cases Result.ok_injective call
@@ -222,7 +200,7 @@ private theorem register_owner_journal {before after : parse.views.ModuleViews} 
 theorem OwnerRegistrations.journal {before after : parse.views.ModuleViews} {keys : List U32}
     {snapshots : List OwnerSnapshot} (run : OwnerRegistrations keys before after)
     (prior : OwnerJournaled before.owners snapshots) :
-    OwnerJournaled after.owners snapshots ∧ after.owners.base = before.owners.base := by
+    OwnerJournaled after.owners snapshots ∧ after.owners.backing = before.owners.backing := by
   induction run with
   | nil => exact ⟨prior, rfl⟩
   | cons write _ ih =>
@@ -235,7 +213,7 @@ theorem owner_journal_rollback {before after : storage.packed.OwnerMap}
     {snapshots : List OwnerSnapshot} {saved : OwnerSnapshot}
     (journaled : OwnerJournaled before (snapshots ++ [saved]))
     (call : before.rollback = Result.ok after) :
-    OwnerJournaled after snapshots ∧ ownerSnapshot after = saved ∧ after.base = before.base := by
+    OwnerJournaled after snapshots ∧ ownerSnapshot after = saved ∧ after.backing = before.backing := by
   unfold storage.packed.OwnerMap.rollback at call
   cases undoAt : before.undo with
   | none => simp [OwnerJournaled, undoAt] at journaled
@@ -284,7 +262,7 @@ theorem owner_journal_rollback {before after : storage.packed.OwnerMap}
       exact ⟨by simpa only [OwnerJournaled, remainingMarks] using And.intro earlierOrder.1 remaining, restored, rfl⟩
 
 theorem owner_snapshot_lookup {saved returned : storage.packed.OwnerMap}
-    (snapshot : ownerSnapshot returned = ownerSnapshot saved) (base : returned.base = saved.base) (key : U32) :
+    (snapshot : ownerSnapshot returned = ownerSnapshot saved) (base : returned.backing = saved.backing) (key : U32) :
     storage.packed.OwnerMap.lookup_entry returned key = storage.packed.OwnerMap.lookup_entry saved key := by
   have table : fmLook returned.local.contents = fmLook saved.local.contents := congrArg Prod.fst snapshot
   have read (owners : storage.packed.OwnerMap) :
@@ -295,6 +273,7 @@ theorem owner_snapshot_lookup {saved returned : storage.packed.OwnerMap}
     exact hashmap_get _ _ _ (B := core.borrow.Borrow.Blanket U32) (f := id) (fun _ => rfl)
       _ lawfulEq_u32 owners.local key
   unfold storage.packed.OwnerMap.lookup_entry
-  rw [read returned, read saved, table, base]
+  obtain ⟨mapped, layers⟩ := Prod.mk.inj base
+  rw [read returned, read saved, table, mapped, layers]
 
 end Layered.Check.ModuleCodec

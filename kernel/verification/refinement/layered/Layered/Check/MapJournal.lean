@@ -7,8 +7,7 @@ import Layered.Check.MapSpec
 A `storage::Map` inside a transaction records, for every write to its local overlay, the key, the
 overlay's previous value and whether the key was a tombstone. Rolling back replays these records
 newest first. Each record restores exactly its key, so replaying the records written since a
-checkpoint brings back the overlay and the tombstones of that checkpoint; the flat base is never
-written, so every lookup is the checkpoint's again. `Journaled` states this for every open
+checkpoint brings back the overlay and the tombstones of that checkpoint. The sealed layers and image stay fixed, so every lookup is the checkpoint's again. `Journaled` states this for every open
 checkpoint of a map at once, and `begin`, `insert`, `commit` and `rollback` keep it.
 -/
 
@@ -29,8 +28,12 @@ abbrev OverlayState (K V : Type) := (K → Option V) × (K → Bool)
 def setMem {S A : Type} (st : std.collections.hash.set.HashSet K S A) (k : K) : Bool :=
   (fmLook st.map.contents k).isSome
 
+/-- A private removal is a hit in the table of unit values. -/
+def removedMem {S A : Type} (m : std.collections.hash.map.HashMap K Unit S A) (k : K) : Bool :=
+  (fmLook m.contents k).isSome
+
 /-- The overlay state of a map. -/
-def overlay (m : storage.Map K V) : OverlayState K V := (fmLook m.«local».contents, setMem m.removed)
+def overlay (m : storage.Map K V) : OverlayState K V := (fmLook m.«local».contents, removedMem m.removed)
 
 /-- Undoing one record restores its key's overlay value and tombstone. -/
 def undoOne (σ : OverlayState K V) (e : K × Option V × Bool) : OverlayState K V :=
@@ -90,6 +93,28 @@ theorem hm_remove (hE : LawfulEq E) {m m' : std.collections.hash.map.HashMap K V
     subst hk'
     exact ⟨fmLook_erase _ _, by simp only [fmLook, hf', Option.map_some]⟩
 
+theorem mark_removed (hE : LawfulEq E) {m m' : std.collections.hash.map.HashMap K Unit S A}
+    {k : K} {old : Option Unit}
+    (h : std.collections.hash.map.HashMap.insert E H build m k () = Result.ok (old, m')) :
+    removedMem m' = Function.update (removedMem m) k true := by
+  funext q
+  simp only [removedMem, (hm_insert build E H hE h).1]
+  by_cases hq : q = k
+  · subst hq; simp
+  · simp [Function.update_of_ne hq, removedMem]
+
+theorem clear_removed (hE : LawfulEq E) {m m' : std.collections.hash.map.HashMap K Unit S A}
+    {k : K} {old : Option Unit}
+    (h : std.collections.hash.map.HashMap.remove E H build (core.borrow.Borrow.Blanket K) H E m k =
+      Result.ok (old, m')) :
+    removedMem m' = Function.update (removedMem m) k false ∧ old = fmLook m.contents k := by
+  obtain ⟨h1, h2⟩ := hm_remove build E H hE h
+  refine ⟨funext fun q => ?_, h2⟩
+  simp only [removedMem, h1]
+  by_cases hq : q = k
+  · subst hq; simp
+  · simp [Function.update_of_ne hq, removedMem]
+
 theorem hs_insert (hE : LawfulEq E) {st st' : std.collections.hash.set.HashSet K S A} {k : K} {b : Bool}
     (h : std.collections.hash.set.HashSet.insert E H build st k = Result.ok (b, st')) :
     setMem st' = Function.update (setMem st) k true := by
@@ -137,10 +162,10 @@ theorem vec_pop_last {α : Type} {v v' : alloc.vec.Vec α} {o : Option α}
 /-- `Map::rollback`'s loop undoes the records past `start`, newest first. -/
 theorem rollback_loop_spec (hK : LawfulKey E C) (start : Usize) :
     ∀ (hm : std.collections.hash.map.HashMap K V rustc_hash.FxBuildHasher alloc.alloc.Global)
-      (hs : std.collections.hash.set.HashSet K rustc_hash.FxBuildHasher alloc.alloc.Global)
+      (hs : std.collections.hash.map.HashMap K Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
       (mu : storage.MapUndo K V) out,
       storage.Map.rollback_loop H E C hm hs mu start = Result.ok out → start.val ≤ mu.entries.val.length →
-      (fmLook out.1.contents, setMem out.2.1) = replay (mu.entries.val.drop start.val) (fmLook hm.contents, setMem hs) ∧
+      (fmLook out.1.contents, removedMem out.2.1) = replay (mu.entries.val.drop start.val) (fmLook hm.contents, removedMem hs) ∧
         out.2.2.entries.val = mu.entries.val.take start.val ∧ out.2.2.len = mu.len ∧
         out.2.2.checkpoints = mu.checkpoints := by
   partial_induct storage.Map.rollback_loop
@@ -161,7 +186,7 @@ theorem rollback_loop_spec (hK : LawfulKey E C) (start : Usize) :
     obtain ⟨x, hx, h⟩ := bind_eq_ok h
     cases Result.ok_injective hx
     obtain ⟨hs1, hhs1, h⟩ := bind_eq_ok h
-    have hset : setMem hs1 = Function.update (setMem hs) key removed := by
+    have hset : removedMem hs1 = Function.update (removedMem hs) key removed := by
       cases removed with
       | true =>
         obtain ⟨t, ht, hhs1⟩ := bind_eq_ok hhs1
@@ -169,11 +194,11 @@ theorem rollback_loop_spec (hK : LawfulKey E C) (start : Usize) :
         cases Result.ok_injective ht
         obtain ⟨⟨b, hs2⟩, hins, hhs1⟩ := bind_eq_ok hhs1
         cases Result.ok_injective hhs1
-        exact hs_insert _ E H hK.1 hins
+        exact mark_removed _ E H hK.1 hins
       | false =>
         obtain ⟨⟨b, hs2⟩, hrem, hhs1⟩ := bind_eq_ok hhs1
         cases Result.ok_injective hhs1
-        exact (hs_remove _ E H hK.1 hrem).1
+        exact (clear_removed _ E H hK.1 hrem).1
     obtain ⟨hm1, hhm1, h⟩ := bind_eq_ok h
     have hmap : fmLook hm1.contents = Function.update (fmLook hm.contents) key old := by
       cases old with
@@ -206,7 +231,7 @@ theorem rollback_loop_spec (hK : LawfulKey E C) (start : Usize) :
 
 /-- `Map::begin` (`storage.rs:518-524`) opens a checkpoint at the current length and log. -/
 theorem map_begin_spec {m m' : storage.Map K V} (h : storage.Map.begin H E SH m = Result.ok m') :
-    overlay m' = overlay m ∧ m'.flat = m.flat ∧ m'.len = m.len ∧
+    overlay m' = overlay m ∧ m'.backing = m.backing ∧ m'.len = m.len ∧
       (m.undo = none → m'.undo = some ⟨m.len, alloc.vec.Vec.new _, alloc.vec.Vec.new _⟩) ∧
       ∀ u, m.undo = some u → ∃ cps, m'.undo = some { u with checkpoints := cps } ∧
         cps.val = u.checkpoints.val ++ [(m.len, alloc.vec.Vec.len u.entries)] := by
@@ -232,11 +257,12 @@ tombstone and records the key's earlier overlay value and tombstone. -/
 theorem map_insert_spec (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {v : V} {u : storage.MapUndo K V}
     (hu : m.undo = some u) (h : storage.Map.insert H E SH C P m k v = Result.ok m') :
     overlay m' = (Function.update (overlay m).1 k (some v), Function.update (overlay m).2 k false) ∧
-      m'.flat = m.flat ∧ ∃ es, m'.undo = some { u with entries := es } ∧
+      m'.backing = m.backing ∧ ∃ es, m'.undo = some { u with entries := es } ∧
         es.val = u.entries.val ++ [(k, (overlay m).1 k, (overlay m).2 k)] := by
   unfold storage.Map.insert at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
-  have hs' : s = .inl () := by
+  have hs' : s = .inl m := by
     split at hs
     · rw [hu] at hs
       simp only [core.option.Option.is_none, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at hs
@@ -244,10 +270,11 @@ theorem map_insert_spec (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {v
     · exact (Result.ok_injective hs).symm
   subst hs'
   simp only at h
-  obtain ⟨i, -, h⟩ := bind_eq_ok h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  obtain ⟨next, hn, h⟩ := bind_eq_ok h
+  obtain ⟨_, rfl⟩ := Leap.Refinement.Terms.map_insert_len hn
   obtain ⟨o, ho, h⟩ := bind_eq_ok h
-  rw [hu] at ho
-  simp only [core.option.Option.as_ref] at ho
+  simp only [hu, core.option.Option.as_ref] at ho
   cases Result.ok_injective ho
   obtain ⟨uk, huk, h⟩ := bind_eq_ok h
   simp only [core.option.Option.map,
@@ -255,11 +282,10 @@ theorem map_insert_spec (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {v
   cases Result.ok_injective huk
   obtain ⟨⟨removed, hs1⟩, hrem, h⟩ := bind_eq_ok h
   obtain ⟨⟨old, hm1⟩, hins, h⟩ := bind_eq_ok h
-  obtain ⟨hr1, hr2⟩ := hs_remove _ E H hK.1 hrem
+  obtain ⟨hr1, hr2⟩ := clear_removed _ E H hK.1 hrem
   obtain ⟨hl1, hl2⟩ := hm_insert _ E H hK.1 hins
   obtain ⟨⟨o1, back⟩, ho1, h⟩ := bind_eq_ok h
-  rw [hu] at ho1
-  simp only [core.option.Option.as_mut] at ho1
+  simp only [hu, core.option.Option.as_mut] at ho1
   cases Result.ok_injective ho1
   obtain ⟨⟨mu, ub⟩, hmu, h⟩ := bind_eq_ok h
   simp only [core.option.Option.unwrapMut0T0] at hmu
@@ -274,7 +300,7 @@ theorem map_insert_spec (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {v
 enclosing one. -/
 theorem map_commit_spec {m m' : storage.Map K V} {u : storage.MapUndo K V} (hu : m.undo = some u)
     (h : storage.Map.commit H E SH m = Result.ok m') :
-    overlay m' = overlay m ∧ m'.flat = m.flat ∧ m'.len = m.len ∧
+    overlay m' = overlay m ∧ m'.backing = m.backing ∧ m'.len = m.len ∧
       (u.checkpoints.val = [] → m'.undo = none) ∧
       (u.checkpoints.val ≠ [] → ∃ cps : alloc.vec.Vec (Usize × Usize), cps.val = u.checkpoints.val.dropLast ∧
         m'.undo = some { u with checkpoints := cps }) := by
@@ -309,7 +335,7 @@ theorem map_rollback_spec (hK : LawfulKey E C) {m m' : storage.Map K V} {u : sto
     (hu : m.undo = some u) (h : storage.Map.rollback H E SH C m = Result.ok m')
     (hstart : ∀ lv, u.checkpoints.val.getLast? = some lv → lv.2.val ≤ u.entries.val.length) :
     let lv := u.checkpoints.val.getLast?.getD (u.len, 0#usize)
-    overlay m' = replay (u.entries.val.drop lv.2.val) (overlay m) ∧ m'.flat = m.flat ∧ m'.len = lv.1 ∧
+    overlay m' = replay (u.entries.val.drop lv.2.val) (overlay m) ∧ m'.backing = m.backing ∧ m'.len = lv.1 ∧
       (u.checkpoints.val = [] → m'.undo = none) ∧
       (u.checkpoints.val ≠ [] → ∃ es cps, m'.undo = some { u with entries := es, checkpoints := cps } ∧
         es.val = u.entries.val.take lv.2.val ∧ cps.val = u.checkpoints.val.dropLast) := by
@@ -366,8 +392,9 @@ theorem map_rollback_spec (hK : LawfulKey E C) {m m' : storage.Map K V} {u : sto
 omit [DecidableEq K] in
 /-- `Map::insert` outside a transaction leaves it outside one, and never writes the flat base. -/
 theorem map_insert_undo_none {m m' : storage.Map K V} {k : K} {v : V} (hu : m.undo = none)
-    (h : storage.Map.insert H E SH C P m k v = Result.ok m') : m'.undo = none ∧ m'.flat = m.flat := by
+    (h : storage.Map.insert H E SH C P m k v = Result.ok m') : m'.undo = none ∧ m'.backing = m.backing := by
   unfold storage.Map.insert at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   cases s with
   | inr m1 =>
@@ -379,12 +406,21 @@ theorem map_insert_undo_none {m m' : storage.Map K V} {k : K} {v : V} (hu : m.un
       cases Result.ok_injective hs
       exact ⟨rfl, rfl⟩
     · cases Result.ok_injective hs
-  | inl _ =>
+  | inl mm =>
+    have heq : mm = m := by
+      split at hs
+      · split at hs
+        · obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
+          cases Result.ok_injective hs
+        · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+      · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+    subst mm
     simp only at h
-    obtain ⟨i, -, h⟩ := bind_eq_ok h
+    obtain ⟨_, -, h⟩ := bind_eq_ok h
+    obtain ⟨next, hn, h⟩ := bind_eq_ok h
+    obtain ⟨_, rfl⟩ := Leap.Refinement.Terms.map_insert_len hn
     obtain ⟨o, ho, h⟩ := bind_eq_ok h
-    rw [hu] at ho
-    simp only [core.option.Option.as_ref] at ho
+    simp only [hu, core.option.Option.as_ref] at ho
     cases Result.ok_injective ho
     obtain ⟨uk, huk, h⟩ := bind_eq_ok h
     simp only [core.option.Option.map] at huk
@@ -496,7 +532,7 @@ variable (H : core.hash.Hash K) (E : core.cmp.Eq K) (SH : storage.StableHash K) 
 /-- `Map::begin` opens a checkpoint that restores the map's current state. -/
 theorem journaled_begin {m m' : storage.Map K V} {snaps : List (MapSnap K V)} (hj : Journaled m snaps)
     (h : storage.Map.begin H E SH m = Result.ok m') :
-    Journaled m' (snaps ++ [mapSnap m]) ∧ mapSnap m' = mapSnap m ∧ m'.flat = m.flat := by
+    Journaled m' (snaps ++ [mapSnap m]) ∧ mapSnap m' = mapSnap m ∧ m'.backing = m.backing := by
   obtain ⟨ho, hf, hl, hnone, hsome⟩ := map_begin_spec H E SH h
   refine ⟨?_, by rw [mapSnap, mapSnap, ho, hl], hf⟩
   cases hu : m.undo with
@@ -527,7 +563,7 @@ theorem journaled_begin {m m' : storage.Map K V} {snaps : List (MapSnap K V)} (h
 /-- `Map::insert` keeps the states the open checkpoints restore. -/
 theorem journaled_insert (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {v : V}
     {snaps : List (MapSnap K V)} (hj : Journaled m snaps) (h : storage.Map.insert H E SH C P m k v = Result.ok m') :
-    Journaled m' snaps ∧ m'.flat = m.flat := by
+    Journaled m' snaps ∧ m'.backing = m.backing := by
   cases hu : m.undo with
   | none =>
     obtain ⟨hu', hf⟩ := map_insert_undo_none H E SH C hu h
@@ -545,7 +581,7 @@ theorem journaled_insert (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {
 /-- `Map::commit` closes the innermost checkpoint and keeps the map's state. -/
 theorem journaled_commit {m m' : storage.Map K V} {snaps : List (MapSnap K V)} {s : MapSnap K V}
     (hj : Journaled m (snaps ++ [s])) (h : storage.Map.commit H E SH m = Result.ok m') :
-    Journaled m' snaps ∧ mapSnap m' = mapSnap m ∧ m'.flat = m.flat := by
+    Journaled m' snaps ∧ mapSnap m' = mapSnap m ∧ m'.backing = m.backing := by
   cases hu : m.undo with
   | none => simp [journaled_none hu] at hj
   | some u =>
@@ -567,7 +603,7 @@ theorem journaled_commit {m m' : storage.Map K V} {snaps : List (MapSnap K V)} {
 /-- `Map::rollback` restores the state of the innermost checkpoint and closes it. -/
 theorem journaled_rollback (hK : LawfulKey E C) {m m' : storage.Map K V} {snaps : List (MapSnap K V)}
     {s : MapSnap K V} (hj : Journaled m (snaps ++ [s])) (h : storage.Map.rollback H E SH C m = Result.ok m') :
-    Journaled m' snaps ∧ mapSnap m' = s ∧ m'.flat = m.flat := by
+    Journaled m' snaps ∧ mapSnap m' = s ∧ m'.backing = m.backing := by
   cases hu : m.undo with
   | none => simp [journaled_none hu] at hj
   | some u =>
@@ -599,20 +635,20 @@ theorem journaled_rollback (hK : LawfulKey E C) {m m' : storage.Map K V} {snaps 
         change (replay (es.val.drop b.2.val) (overlay m'), b.1) = s'
         rw [← hr.2, hes, h1, ← replay_append, drop_take_append _ this hra.1]
 
-/-- Lookups in two maps with the same flat base and overlay state agree. -/
+/-- Lookups in two maps with the same layers, image and overlay state agree. -/
 theorem map_get_snap (H1 : core.hash.Hash K) (E1 : core.cmp.Eq K) (S1 : storage.StableHash K)
     {B : core.borrow.Borrow K K} (hB : ∀ x, B.borrow x = Result.ok x) (hE1 : LawfulEq E1) {m m' : storage.Map K V}
-    (ho : overlay m' = overlay m) (hf : m'.flat = m.flat) (q : K) :
+    (ho : overlay m' = overlay m) (hf : m'.backing = m.backing) (q : K) :
     storage.Map.get H E SH H1 E1 S1 B P m' q = storage.Map.get H E SH H1 E1 S1 B P m q := by
   have hl : fmLook m'.«local».contents = fmLook m.«local».contents := congrArg Prod.fst ho
-  have hs : setMem m'.removed = setMem m.removed := congrArg Prod.snd ho
+  have hs : removedMem m'.removed = removedMem m.removed := congrArg Prod.snd ho
   refine map_get_congr H E SH H1 E1 S1 P (f := fun x => x) hB hE1 q ?_ ?_ hf
   · rw [find_eq_fmLook, find_eq_fmLook, hl]
   · rw [find_eq_fmLook, find_eq_fmLook]
     have := congrFun hs q
-    simp only [setMem] at this
-    rcases h1 : fmLook m'.removed.map.contents q with _ | ⟨⟨⟩⟩ <;>
-      rcases h2 : fmLook m.removed.map.contents q with _ | ⟨⟨⟩⟩ <;> simp_all
+    simp only [removedMem] at this
+    rcases h1 : fmLook m'.removed.contents q with _ | ⟨⟨⟩⟩ <;>
+      rcases h2 : fmLook m.removed.contents q with _ | ⟨⟨⟩⟩ <;> simp_all
 
 end
 
@@ -625,14 +661,14 @@ write nothing, and filling a vacant entry inside a transaction is a `Map::insert
 theorem map_entry_journaled (CV : core.clone.Clone V) (hK : LawfulKey E C) {m : storage.Map K V} {k : K}
     {e : storage.Entry K V} {back : storage.Entry K V → storage.Map K V} {snaps : List (MapSnap K V)}
     (hj : Journaled m snaps) (he : storage.Map.entry H E SH C CV P m k = Result.ok (e, back)) :
-    (∀ t e', e = .Occupied t → Journaled (back e') snaps ∧ (back e').flat = m.flat) ∧
+    (∀ t e', e = .Occupied t → Journaled (back e') snaps ∧ (back e').backing = m.backing) ∧
     (∀ ve kk ve1 wkb, e = .Vacant ve →
       storage.VacantEntry.with_key H E SH C ve = Result.ok ((kk, ve1), wkb) →
-      (Journaled (back (.Vacant (wkb ve1))) snaps ∧ (back (.Vacant (wkb ve1))).flat = m.flat) ∧
+      (Journaled (back (.Vacant (wkb ve1))) snaps ∧ (back (.Vacant (wkb ve1))).backing = m.backing) ∧
       ∀ v ve2, storage.VacantEntry.insert H E SH C P ve1 v = Result.ok ve2 →
-        Journaled (back (.Vacant (wkb ve2))) snaps ∧ (back (.Vacant (wkb ve2))).flat = m.flat) := by
+        Journaled (back (.Vacant (wkb ve2))) snaps ∧ (back (.Vacant (wkb ve2))).backing = m.backing) := by
   have hlocal : storage.Map.local_entry H E SH C CV P m k = ok (e, back) → m.undo = none →
-      ∀ e', Journaled (back e') snaps ∧ (back e').flat = m.flat := by
+      ∀ e', Journaled (back e') snaps ∧ (back e').backing = m.backing := by
     intro hl hu e'
     have hs : snaps = [] := (journaled_none hu).mp hj
     subst hs
@@ -649,12 +685,12 @@ theorem map_entry_journaled (CV : core.clone.Clone V) (hK : LawfulKey E C) {m : 
       refine ⟨(journaled_none ?_).mpr rfl, rfl⟩
       exact hu
   have hoverlay : storage.Map.overlay_entry H E SH C CV P m k = ok (e, back) →
-      (∀ t e', e = .Occupied t → Journaled (back e') snaps ∧ (back e').flat = m.flat) ∧
+      (∀ t e', e = .Occupied t → Journaled (back e') snaps ∧ (back e').backing = m.backing) ∧
       (∀ ve kk ve1 wkb, e = .Vacant ve →
         storage.VacantEntry.with_key H E SH C ve = ok ((kk, ve1), wkb) →
-        (Journaled (back (.Vacant (wkb ve1))) snaps ∧ (back (.Vacant (wkb ve1))).flat = m.flat) ∧
+        (Journaled (back (.Vacant (wkb ve1))) snaps ∧ (back (.Vacant (wkb ve1))).backing = m.backing) ∧
         ∀ v ve2, storage.VacantEntry.insert H E SH C P ve1 v = ok ve2 →
-          Journaled (back (.Vacant (wkb ve2))) snaps ∧ (back (.Vacant (wkb ve2))).flat = m.flat) := by
+          Journaled (back (.Vacant (wkb ve2))) snaps ∧ (back (.Vacant (wkb ve2))).backing = m.backing) := by
     intro ho
     unfold storage.Map.overlay_entry at ho
     obtain ⟨o, -, ho⟩ := bind_eq_ok ho
@@ -679,23 +715,14 @@ theorem map_entry_journaled (CV : core.clone.Clone V) (hK : LawfulKey E C) {m : 
       cases Result.ok_injective hins
       exact journaled_insert H E SH C hK hj hm1
   unfold storage.Map.entry at he
-  by_cases hfn : m.flat = none
-  · by_cases hun : m.undo = none
-    · simp only [hfn, hun, core.option.Option.is_none, Option.isNone_none, ↓reduceIte] at he
-      have := hlocal he hun
+  obtain ⟨_, -, he⟩ := bind_eq_ok he
+  split at he
+  · split at he
+    · rename_i hu
+      have := hlocal he (by simpa [core.option.Option.is_none] using hu)
       exact ⟨fun _ e' _ => this e', fun _ _ _ _ _ _ => ⟨this _, fun _ _ _ => this _⟩⟩
-    · have hu' : m.undo.isNone = false := by
-        cases hu : m.undo with
-        | none => exact absurd hu hun
-        | some _ => rfl
-      simp only [core.option.Option.is_none, hfn, hu', Option.isNone_none, Bool.false_eq_true, ↓reduceIte] at he
-      exact hoverlay he
-  · have hf' : m.flat.isNone = false := by
-      cases hf : m.flat with
-      | none => exact absurd hf hfn
-      | some _ => rfl
-    simp only [core.option.Option.is_none, hf', Bool.false_eq_true, ↓reduceIte] at he
-    exact hoverlay he
+    · exact hoverlay he
+  · exact hoverlay he
 
 end
 
@@ -713,31 +740,31 @@ variable (H : core.hash.Hash K) (E : core.cmp.Eq K) (SH : storage.StableHash K) 
 transaction it records the key's earlier overlay value and tombstone. -/
 theorem journaled_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {b : Bool}
     {snaps : List (MapSnap K V)} (hj : Journaled m snaps) (h : storage.Map.remove H E SH C P m k = Result.ok (b, m')) :
-    Journaled m' snaps ∧ m'.flat = m.flat := by
+    Journaled m' snaps ∧ m'.backing = m.backing := by
   unfold storage.Map.remove at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   cases s with
   | inr p =>
-    by_cases hf : m.flat = none
-    · by_cases hu : m.undo = none
-      · simp only [core.option.Option.is_none, hf, hu, Option.isNone_none, ↓reduceIte] at hs
+    split at hs
+    · split at hs
+      · rename_i hu
+        have hn : m.undo = none := by simpa [core.option.Option.is_none] using hu
         obtain ⟨⟨o, hm⟩, -, hs1⟩ := bind_eq_ok hs
         cases Result.ok_injective hs1
         cases Result.ok_injective h
-        exact ⟨(journaled_none (by rfl)).mpr ((journaled_none hu).mp hj), hf.symm⟩
-      · have hu' : m.undo.isNone = false := by
-          cases hx : m.undo with
-          | none => exact absurd hx hu
-          | some _ => rfl
-        simp only [core.option.Option.is_none, hf, hu', Option.isNone_none, Bool.false_eq_true, ↓reduceIte] at hs
-        cases Result.ok_injective hs
-    · have hf' : m.flat.isNone = false := by
-        cases hx : m.flat with
-        | none => exact absurd hx hf
-        | some _ => rfl
-      simp only [core.option.Option.is_none, hf', Bool.false_eq_true, ↓reduceIte] at hs
-      cases Result.ok_injective hs
-  | inl _ =>
+        exact ⟨(journaled_none hn).mpr ((journaled_none hn).mp hj), rfl⟩
+      · cases Result.ok_injective hs
+    · cases Result.ok_injective hs
+  | inl mm =>
+    have heq : mm = m := by
+      split at hs
+      · split at hs
+        · obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
+          cases Result.ok_injective hs
+        · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+      · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+    subst mm
     simp only at h
     obtain ⟨b1, -, h1⟩ := bind_eq_ok h
     cases b1 with
@@ -750,22 +777,23 @@ theorem journaled_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {
       obtain ⟨rem, hrem, h2⟩ := bind_eq_ok h1
       obtain ⟨o, -, h3⟩ := bind_eq_ok h2
       obtain ⟨hs1, hhs1, h4⟩ := bind_eq_ok h3
-      have hset : ∃ bb, setMem hs1 = Function.update (setMem m.removed) k bb := by
+      have hset : ∃ bb, removedMem hs1 = Function.update (removedMem m.removed) k bb := by
         split at hhs1
         · obtain ⟨t, ht, hh⟩ := bind_eq_ok hhs1
           rw [hK.2] at ht
           cases Result.ok_injective ht
           obtain ⟨⟨_, hs2⟩, hins, hh2⟩ := bind_eq_ok hh
           cases Result.ok_injective hh2
-          exact ⟨true, hs_insert _ E H hK.1 hins⟩
+          exact ⟨true, mark_removed _ E H hK.1 hins⟩
         · cases Result.ok_injective hhs1
-          exact ⟨setMem m.removed k, (Function.update_eq_self _ _).symm⟩
-      have hremv : rem = setMem m.removed k := by
-        rw [hashset_contains _ E H (B := core.borrow.Borrow.Blanket K) (f := id) (fun _ => rfl) H hK.1] at hrem
+          exact ⟨removedMem m.removed k, (Function.update_eq_self _ _).symm⟩
+      have hremv : rem = removedMem m.removed k := by
+        rw [hashmap_contains _ E H (B := core.borrow.Borrow.Blanket K) (f := id) (fun _ => rfl) H hK.1] at hrem
         cases Result.ok_injective hrem
-        simp [setMem, fmLook]
+        simp [removedMem, fmLook]
       obtain ⟨⟨old, hm1⟩, hrm, h5⟩ := bind_eq_ok h4
       obtain ⟨hl1, hl2⟩ := hm_remove _ E H hK.1 hrm
+      obtain ⟨_, -, h5⟩ := bind_eq_ok h5
       obtain ⟨i, -, h6⟩ := bind_eq_ok h5
       obtain ⟨bb, hbb⟩ := hset
       cases hu : m.undo with
@@ -781,7 +809,7 @@ theorem journaled_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {
         obtain ⟨v, hv, h8⟩ := bind_eq_ok h7
         cases Result.ok_injective h8
         obtain ⟨hp, hF⟩ := (journaled_some hu).mp hj
-        have ho : (fmLook hm1.contents, setMem hs1) =
+        have ho : (fmLook hm1.contents, removedMem hs1) =
             (Function.update (overlay m).1 k none, Function.update (overlay m).2 k bb) := by
           rw [hl1, hbb]
           rfl
@@ -789,7 +817,7 @@ theorem journaled_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {
         · change lv.2.val ≤ v.val.length
           rw [Leap.Refinement.Models.vec_push_val hv, List.length_append]
           exact Nat.le_add_right_of_le hr.1
-        · change (replay (v.val.drop lv.2.val) (fmLook hm1.contents, setMem hs1), lv.1) = s
+        · change (replay (v.val.drop lv.2.val) (fmLook hm1.contents, removedMem hs1), lv.1) = s
           rw [ho, ← hr.2, Leap.Refinement.Models.vec_push_val hv, List.drop_append_of_le_length hr.1, replay_append,
             replay_undo_restore (overlay m) k none bb hl2 hremv]
 
@@ -799,12 +827,12 @@ end
 section
 variable (H : core.hash.Hash K) (E : core.cmp.Eq K) (SH : storage.StableHash K) (C : core.clone.Clone K)
 
-/-- `Map::get` reads the local overlay, then the tombstones of a flat map, then its flat base. -/
+/-- `Map::get` reads the local overlay, then the removal marks, sealed layers and image. -/
 theorem map_get_overlay (hE : LawfulEq E) (m : storage.Map K V) (q : K) :
     storage.Map.get H E SH H E SH (core.borrow.Borrow.Blanket K) P m q =
       match fmLook m.«local».contents q with
       | some v => Result.ok (some v)
-      | none => if m.flat.isNone then Result.ok none else if setMem m.removed q then Result.ok none
+      | none => if (m.flat.isNone && m.layers.val.isEmpty) then Result.ok none else if removedMem m.removed q then Result.ok none
         else storage.Map.get_base H E SH H E SH (core.borrow.Borrow.Blanket K) P m q := by
   unfold storage.Map.get
   rw [hashmap_get _ E H (f := id) (fun _ => rfl) H hE, bind_ok]
@@ -812,14 +840,14 @@ theorem map_get_overlay (hE : LawfulEq E) (m : storage.Map K V) (q : K) :
   cases fmLook m.«local».contents q with
   | some v => rfl
   | none =>
-    simp only [Option.map_none, core.option.Option.is_none]
-    by_cases hfl : m.flat.isNone = true
+    simp only [Option.map_none, Leap.Refinement.Models.map_is_local_only_spec, bind_ok]
+    by_cases hfl : (m.flat.isNone && m.layers.val.isEmpty) = true
     · simp only [hfl, ↓reduceIte]
     · simp only [Bool.not_eq_true] at hfl
       simp only [hfl, Bool.false_eq_true, ↓reduceIte]
-      rw [hashset_contains _ E H (f := id) (fun _ => rfl) H hE, bind_ok]
-      simp only [id_eq, find_eq_fmLook, setMem, Option.isSome_map]
-      by_cases hc : (fmLook m.removed.map.contents q).isSome = true <;> simp only [hc, ↓reduceIte]
+      rw [hashmap_contains _ E H (f := id) (fun _ => rfl) H hE, bind_ok]
+      simp only [id_eq, find_eq_fmLook, removedMem, Option.isSome_map]
+      by_cases hc : (fmLook m.removed.contents q).isSome = true <;> simp only [hc, ↓reduceIte]
 
 /-- A lookup after `Map::remove` (`storage.rs:497-517`) finds nothing at the removed key and the earlier
 lookup elsewhere. -/
@@ -828,18 +856,19 @@ theorem map_get_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {b 
     storage.Map.get H E SH H E SH (core.borrow.Borrow.Blanket K) P m' q =
       if q = k then Result.ok none else storage.Map.get H E SH H E SH (core.borrow.Borrow.Blanket K) P m q := by
   have finish : ∀ (rm : K → Bool), fmLook m'.«local».contents = Function.update (fmLook m.«local».contents) k none →
-      setMem m'.removed = rm → (∀ q, q ≠ k → rm q = setMem m.removed q) → m'.flat = m.flat →
-      (m.flat.isNone = false → rm k = false →
+      removedMem m'.removed = rm → (∀ q, q ≠ k → rm q = removedMem m.removed q) → m'.backing = m.backing →
+      ((m.flat.isNone && m.layers.val.isEmpty) = false → rm k = false →
         storage.Map.get_base H E SH H E SH (core.borrow.Borrow.Blanket K) P m k = ok none) →
       storage.Map.get H E SH H E SH (core.borrow.Borrow.Blanket K) P m' q =
         if q = k then ok none else storage.Map.get H E SH H E SH (core.borrow.Borrow.Blanket K) P m q := by
     intro rm hl hr hro hf hbase
-    rw [map_get_overlay H E SH hK.1, map_get_overlay H E SH hK.1, hl, hr, hf,
-      get_base_flat H E SH H E SH _ P hf]
+    obtain ⟨image, layers⟩ := Prod.mk.inj hf
+    rw [map_get_overlay H E SH hK.1, map_get_overlay H E SH hK.1, hl, hr, image, layers,
+      get_base_congr H E SH H E SH _ P hf]
     by_cases hq : q = k
     · subst hq
       simp only [Function.update_self, ↓reduceIte]
-      cases hfl : m.flat.isNone
+      cases hfl : (m.flat.isNone && m.layers.val.isEmpty)
       · cases hrk : rm q
         · simp only [Bool.false_eq_true, ↓reduceIte]
           exact hbase hfl hrk
@@ -847,27 +876,29 @@ theorem map_get_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {b 
       · rfl
     · simp only [Function.update_of_ne hq, hq, ↓reduceIte, hro q hq]
   unfold storage.Map.remove at h
+  rw [Leap.Refinement.Models.map_is_local_only_spec, bind_ok] at h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   cases s with
   | inr p =>
-    cases hf : m.flat with
-    | some _ =>
-      simp only [core.option.Option.is_none, hf, Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at hs
-      cases Result.ok_injective hs
-    | none =>
-    cases hu : m.undo with
-    | some _ =>
-      simp only [core.option.Option.is_none, hf, hu, Option.isNone_some, Option.isNone_none, Bool.false_eq_true,
-        ↓reduceIte] at hs
-      cases Result.ok_injective hs
-    | none =>
-    simp only [core.option.Option.is_none, hf, hu, Option.isNone_none, ↓reduceIte] at hs
-    obtain ⟨⟨o, hm⟩, hrm, hs1⟩ := bind_eq_ok hs
-    cases Result.ok_injective hs1
-    cases Result.ok_injective h
-    exact finish (setMem m.removed) (hm_remove _ E H hK.1 hrm).1 rfl (fun _ _ => rfl) hf.symm
-      (fun hfl => by rw [hf] at hfl; cases hfl)
-  | inl _ =>
+    split at hs
+    · rename_i localOnly
+      split at hs
+      · obtain ⟨⟨o, hm⟩, hrm, hs1⟩ := bind_eq_ok hs
+        cases Result.ok_injective hs1
+        cases Result.ok_injective h
+        exact finish (removedMem m.removed) (hm_remove _ E H hK.1 hrm).1 rfl (fun _ _ => rfl) rfl
+          (fun hfl => by rw [localOnly] at hfl; cases hfl)
+      · cases Result.ok_injective hs
+    · cases Result.ok_injective hs
+  | inl mm =>
+    have heq : mm = m := by
+      split at hs
+      · split at hs
+        · obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
+          cases Result.ok_injective hs
+        · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+      · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+    subst mm
     simp only at h
     obtain ⟨b1, hb1, h1⟩ := bind_eq_ok h
     unfold storage.Map.contains_key at hb1
@@ -889,7 +920,7 @@ theorem map_get_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {b 
       obtain ⟨rem, hrem, h2⟩ := bind_eq_ok h1
       obtain ⟨o, ho, h3⟩ := bind_eq_ok h2
       obtain ⟨hs1, hhs1, h4⟩ := bind_eq_ok h3
-      have hset : setMem hs1 = if o.isSome then Function.update (setMem m.removed) k true else setMem m.removed := by
+      have hset : removedMem hs1 = if o.isSome then Function.update (removedMem m.removed) k true else removedMem m.removed := by
         split at hhs1
         · rename_i ho1
           obtain ⟨t, ht, hh⟩ := bind_eq_ok hhs1
@@ -899,15 +930,16 @@ theorem map_get_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {b 
           cases Result.ok_injective hh2
           have : o.isSome = true := by simpa [core.option.Option.is_some] using ho1
           rw [this]
-          exact hs_insert _ E H hK.1 hins
+          exact mark_removed _ E H hK.1 hins
         · rename_i ho1
           cases Result.ok_injective hhs1
           have : o.isSome = false := by simpa [core.option.Option.is_some] using ho1
           rw [this]
           rfl
       obtain ⟨⟨old, hm1⟩, hrm, h5⟩ := bind_eq_ok h4
+      obtain ⟨_, -, h5⟩ := bind_eq_ok h5
       obtain ⟨i, -, h6⟩ := bind_eq_ok h5
-      have hm' : m'.«local» = hm1 ∧ m'.removed = hs1 ∧ m'.flat = m.flat := by
+      have hm' : m'.«local» = hm1 ∧ m'.removed = hs1 ∧ m'.backing = m.backing := by
         cases hu : m.undo with
         | none =>
           rw [hu] at h6
@@ -920,7 +952,7 @@ theorem map_get_remove (hK : LawfulKey E C) {m m' : storage.Map K V} {k : K} {b 
           obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h8)
           exact ⟨rfl, rfl, rfl⟩
       obtain ⟨hl', hr', hf'⟩ := hm'
-      refine finish (setMem hs1) (by rw [hl']; exact (hm_remove _ E H hK.1 hrm).1) (by rw [hr']) (fun q hq => ?_) hf'
+      refine finish (removedMem hs1) (by rw [hl']; exact (hm_remove _ E H hK.1 hrm).1) (by rw [hr']) (fun q hq => ?_) hf'
         (fun _ hrk => ?_)
       · rw [hset]
         split

@@ -46,7 +46,7 @@ theorem map_entry_with_key (C : core.clone.Clone K) (CV : core.clone.Clone V)
       cases Result.ok_injective ht
       exact (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hwk)).1).1.symm
   unfold storage.Map.entry at he
-  dsimp only at he
+  obtain ⟨_, -, he⟩ := bind_eq_ok he
   split at he
   · split at he
     · unfold storage.Map.local_entry at he
@@ -115,7 +115,7 @@ theorem map_entry_vacant_flat {K V : Type} {P : storage.PageRecord (K × V)} {H 
       cases Result.ok_injective hins
       exact map_insert_flat hmi
   unfold storage.Map.entry at he
-  dsimp only at he
+  obtain ⟨_, -, he⟩ := bind_eq_ok he
   split at he
   · split at he
     · unfold storage.Map.local_entry at he
@@ -150,7 +150,7 @@ theorem map_entry_occupied_flat {K V : Type} {P : storage.PageRecord (K × V)} {
       subst hb
       rfl
   unfold storage.Map.entry at he
-  dsimp only at he
+  obtain ⟨_, -, he⟩ := bind_eq_ok he
   split at he
   · split at he
     · unfold storage.Map.local_entry at he
@@ -179,9 +179,22 @@ theorem map_insert_if_absent_flat {K V : Type} {hH : core.hash.Hash K} {hE : cor
     {m m' : storage.Map K V} {k : K} {v : V} {b : Bool}
     (h : storage.Map.insert_if_absent hH hE hS hC P m k v = Result.ok (b, m')) : m'.flat = m.flat := by
   unfold storage.Map.insert_if_absent at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨s, hs, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   cases s with
-  | inl _ =>
+  | inl mm =>
+    have heq : mm = m := by
+      split at hs
+      · split at hs
+        · obtain ⟨⟨entry, _⟩, -, hs⟩ := bind_eq_ok hs
+          cases entry with
+          | Occupied _ => cases Result.ok_injective hs
+          | Vacant _ =>
+            obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
+            cases Result.ok_injective hs
+        · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+      · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+    subst mm
     simp only at h
     obtain ⟨b1, -, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     split at h

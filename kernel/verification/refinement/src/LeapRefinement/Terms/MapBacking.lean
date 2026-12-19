@@ -4,9 +4,9 @@ public import Kernel
 public import LeapRefinement.Fixpoint
 
 /-!
-# Source-level `.flat` preservation for `storage.Map` and `verified_interner.Interner`
+# Source-level backing preservation for `storage.Map` and `verified_interner.Interner`
 
-Single source-only home for the exclusive-borrow projection facts and the `.flat`-preservation
+Single source-only home for the exclusive-borrow projection facts and the backing-preservation
 lemmas of `storage.Map.{insert, remove}` and `verified_interner.Interner.{insert, remove}`.
 -/
 
@@ -42,12 +42,32 @@ theorem arc_exclusive_mut_eq {T : Type} {a : alloc.sync.Arc T} {t : T}
     (h : verified_exclusive.arc_exclusive_mut a = ok (t, back)) : t = a ∧ ∀ y, back y = y :=
   ⟨arc_exclusive_mut_fst h, arc_exclusive_mut_snd h⟩
 
-/-- `storage.Map.insert` never writes `.flat`: every return updates only `local`, `removed`, `len`, or `undo`. -/
-theorem map_insert_flat {K V : Type} {hash : core.hash.Hash K} {eq : core.cmp.Eq K}
+/-- The non-private part of a map stays fixed throughout a transaction. -/
+def _root_.Kernel.storage.Map.backing {K V : Type} (m : storage.Map K V) := (m.flat, m.layers)
+
+/-- Before changing the private tables, insertion can adjust only the visible count. -/
+theorem map_insert_len {K V : Type} {m next : storage.Map K V} {b : Bool} {test : Result Bool}
+    (h : (if b then ok m else do
+      let hit ← test
+      if hit then ok m else do
+        let n ← lift (Usize.wrapping_add m.len 1#usize)
+        ok { m with len := n }) = ok next) :
+    ∃ n, next = { m with len := n } := by
+  split at h
+  · exact ⟨m.len, (Result.ok_injective h).symm⟩
+  · obtain ⟨hit, -, h⟩ := bind_eq_ok h
+    split at h
+    · exact ⟨m.len, (Result.ok_injective h).symm⟩
+    · obtain ⟨n, -, h⟩ := bind_eq_ok h
+      exact ⟨n, (Result.ok_injective h).symm⟩
+
+/-- `storage.Map.insert` preserves the sealed layers and image: every return updates only `local`, `removed`, `len`, or `undo`. -/
+theorem map_insert_backing {K V : Type} {hash : core.hash.Hash K} {eq : core.cmp.Eq K}
     {sh : storage.StableHash K} {cl : core.clone.Clone K} {rec : storage.PageRecord (K × V)}
     {m m' : storage.Map K V} {k : K} {v : V}
-    (h : storage.Map.insert hash eq sh cl rec m k v = ok m') : m'.flat = m.flat := by
+    (h : storage.Map.insert hash eq sh cl rec m k v = ok m') : m'.backing = m.backing := by
   unfold storage.Map.insert at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   cases s with
   | inr mm =>
@@ -59,8 +79,18 @@ theorem map_insert_flat {K V : Type} {hash : core.hash.Hash K} {eq : core.cmp.Eq
         cases Result.ok_injective hs; rfl
       · simp at hs
     · simp at hs
-  | inl u =>
-    obtain ⟨_, -, h⟩ := bind_eq_ok h
+  | inl mm =>
+    have heq : mm = m := by
+      split at hs
+      · split at hs
+        · obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
+          cases Result.ok_injective hs
+        · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+      · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+    subst mm
+    obtain ⟨b, -, h⟩ := bind_eq_ok h
+    obtain ⟨next, hn, h⟩ := bind_eq_ok h
+    obtain ⟨n, rfl⟩ := map_insert_len hn
     obtain ⟨_, -, h⟩ := bind_eq_ok h
     obtain ⟨uk, -, h⟩ := bind_eq_ok h
     obtain ⟨⟨_, _⟩, -, h⟩ := bind_eq_ok h
@@ -73,13 +103,14 @@ theorem map_insert_flat {K V : Type} {hash : core.hash.Hash K} {eq : core.cmp.Eq
       obtain ⟨_, -, h⟩ := bind_eq_ok h
       cases Result.ok_injective h; rfl
 
-/-- `storage.Map.remove` never alters `.flat`, whether the key is present or absent and whether an undo log is active. -/
-theorem map_remove_flat {K V : Type}
+/-- `storage.Map.remove` preserves the sealed layers and image, whether the key is present or absent and whether an undo log is active. -/
+theorem map_remove_backing {K V : Type}
     {H : core.hash.Hash K} {E : core.cmp.Eq K} {S : storage.StableHash K} {C : core.clone.Clone K}
     {P : storage.PageRecord (K × V)} {m m' : storage.Map K V} {key : K} {found : Bool}
     (h : storage.Map.remove H E S C P m key = ok (found, m')) :
-    m'.flat = m.flat := by
+    m'.backing = m.backing := by
   unfold storage.Map.remove at h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
   cases s with
   | inr v =>
@@ -95,7 +126,15 @@ theorem map_remove_flat {K V : Type}
         rfl
       · cases Result.ok_injective hs
     · cases Result.ok_injective hs
-  | inl _ =>
+  | inl mm =>
+    have heq : mm = m := by
+      split at hs
+      · split at hs
+        · obtain ⟨⟨_, _⟩, -, hs⟩ := bind_eq_ok hs
+          cases Result.ok_injective hs
+        · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+      · exact (Sum.inl.inj (Result.ok_injective hs)).symm
+    subst mm
     dsimp only at h
     obtain ⟨_, _, h⟩ := bind_eq_ok h
     split at h
@@ -104,6 +143,7 @@ theorem map_remove_flat {K V : Type}
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨⟨_, _⟩, _, h⟩ := bind_eq_ok h
       simp only [Aeneas.Std.uncurry_apply_pair] at h
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       cases hu : m.undo with
       | none =>
@@ -118,6 +158,18 @@ theorem map_remove_flat {K V : Type}
         rfl
     · cases Result.ok_injective h
       rfl
+
+theorem map_insert_flat {K V : Type} {hash : core.hash.Hash K} {eq : core.cmp.Eq K}
+    {sh : storage.StableHash K} {cl : core.clone.Clone K} {rec : storage.PageRecord (K × V)}
+    {m m' : storage.Map K V} {k : K} {v : V}
+    (h : storage.Map.insert hash eq sh cl rec m k v = ok m') : m'.flat = m.flat :=
+  congrArg Prod.fst (map_insert_backing h)
+
+theorem map_remove_flat {K V : Type}
+    {H : core.hash.Hash K} {E : core.cmp.Eq K} {S : storage.StableHash K} {C : core.clone.Clone K}
+    {P : storage.PageRecord (K × V)} {m m' : storage.Map K V} {key : K} {found : Bool}
+    (h : storage.Map.remove H E S C P m key = ok (found, m')) : m'.flat = m.flat :=
+  congrArg Prod.fst (map_remove_backing h)
 
 /-- `verified_interner.Interner.insert` preserves the flat backing map of `self.base`. -/
 theorem interner_insert_flat {K V : Type}
