@@ -135,7 +135,9 @@ run_cmd liftTermElabM do
   unless ((auxLemmasExt.getState envOut).lemmas.find? keyOuterOut).isSome do
     throwError "expected outer entry {outerName} to survive realizeConst"
 
-  -- 2. Local owner: later Lean-only `mkAuxLemma` absent inside, inner entry absent outside.
+  -- 2. Local owner: re-enabling a natively-enabled owner must keep its original context,
+  --    so later Lean-only `mkAuxLemma` is absent inside and inner entry is absent outside.
+  enableRealizationsForConst ``localRealizeOwner
   realizeConst ``localRealizeOwner `localRealizeOwner.aux_realize_probe do
     let envIn ← getEnv
     let keyOuter : AuxLemmaKey := { type := tyOuter, isPrivate := !envIn.isExporting, defeq := false }
@@ -354,8 +356,51 @@ run_cmd liftTermElabM do
   unless ci2Replay.type == tySecond && (← sameKeyRuns.get) == 2 do
     throwError "expected replayed secondEnv aux_same_key type {tySecond} and 2 runs"
 
-  -- Retain `firstEnv` across the command boundary so the next command must see `seeded52`.
+  -- Retain `firstEnv` across the command boundary so the next command must see `seeded52`
+  -- and can replay only `firstEnv`'s `localSwitchOwner.aux_same_key` (`101 = 101`).
   setEnv firstEnv
+
+  -- Also test retaining `firstEnv`'s replayed installation directly at command exit (after `secondEnv`
+  -- installed a newer sibling `104 = 104`): the next command and export must see `103 = 103`.
+  addDecl <| .defnDecl {
+    name := `localSwitchKeepOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 58
+    hints := .abbrev
+    safety := .safe
+  }
+  let keepPre ← getEnv
+  enableRealizationsForConst `localSwitchKeepOwner
+  let keepFirst ← getEnv
+  setEnv keepPre
+  modifyEnv fun env => auxLemmasExt.setState env {}
+  enableRealizationsForConst `localSwitchKeepOwner
+  let keepSecond ← getEnv
+  let (tyKeep1, pfKeep1) := mkEqNat 103
+  let (tyKeep2, pfKeep2) := mkEqNat 104
+  setEnv keepFirst
+  realizeConst `localSwitchKeepOwner `localSwitchKeepOwner.aux_same_key do
+    addDecl <| .thmDecl {
+      name := `localSwitchKeepOwner.aux_same_key
+      levelParams := []
+      type := tyKeep1
+      value := pfKeep1
+    }
+  setEnv keepSecond
+  realizeConst `localSwitchKeepOwner `localSwitchKeepOwner.aux_same_key do
+    addDecl <| .thmDecl {
+      name := `localSwitchKeepOwner.aux_same_key
+      levelParams := []
+      type := tyKeep2
+      value := pfKeep2
+    }
+  setEnv keepFirst
+  realizeConst `localSwitchKeepOwner `localSwitchKeepOwner.aux_same_key do
+    throwError "expected replay of keepFirst memo"
+  let afterKeepReplay ← getEnv
+  setEnv keepSecond
+  setEnv afterKeepReplay
 
   -- Discarded `enableRealizationsForConst` inside `withoutModifyingEnv` (without re-enabling) must
   -- reject `realizeConst` (even for a key realized inside the discarded block!) and return false
@@ -377,6 +422,11 @@ run_cmd liftTermElabM do
         type := mkConst ``True
         value := mkConst ``True.intro
       }
+  -- Replay only `firstEnv`'s `localSwitchOwner.aux_same_key` in this new command; the next command
+  -- must see `101 = 101` natively and export `101 = 101`.
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_same_key do
+    throwError "expected cross-command replay of firstEnv aux_same_key memo"
+
   if (← getEnv).areRealizationsEnabledForConst `localDiscardedOwner then
     throwError "expected localDiscardedOwner realizations to be disabled in same command"
   if (← getEnv).realizationEnvContains `localDiscardedOwner ``Nat then
@@ -498,6 +548,11 @@ run_cmd liftTermElabM do
       value := mkConst ``True.intro
     }
 
+  -- Replay only `firstEnv`'s `localSwitchOwner.aux_same_key` in this new command; the next command
+  -- must see `101 = 101` natively and export `101 = 101`.
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_same_key do
+    throwError "expected cross-command replay of firstEnv aux_same_key memo"
+
   if (← getEnv).areRealizationsEnabledForConst `localDiscardedOwner then
     throwError "expected localDiscardedOwner realizations to remain disabled in next command"
   let ranNextRef ← IO.mkRef false
@@ -554,3 +609,199 @@ def speculativeMatcherRollback (x y : Nat) : Nat := by
           value := mkConst ``True.intro
         }
     exact m
+
+-- 6. Native lookup and export of earlier sibling installations retained directly or replayed in a later command.
+example : 101 = 101 := localSwitchOwner.aux_same_key
+example : 103 = 103 := localSwitchKeepOwner.aux_same_key
+
+-- 7. Native owners in `Meta.realizeValue` must see enable-time constants and `auxLemmasExt`,
+--    and `Meta.realizeConst` must install the owner's options and `optionFlags`.
+def nativeEarly : Nat := 1
+def nativeLater : Nat := 2
+
+structure NativeRealizeKey where
+  id : Nat
+  deriving BEq, Hashable, TypeName
+
+structure NativeRealizeVal where
+  sawLater : Bool
+  deriving TypeName
+
+run_cmd liftTermElabM do
+  let (ty60, pf60) := mkEqNat 60
+  let _ ← mkAuxLemma [] ty60 pf60 (cache := true)
+  let res ← Meta.realizeValue ``nativeEarly ({ id := 98765 } : NativeRealizeKey) do
+    let envIn ← getEnv
+    let key60 : AuxLemmaKey := { type := ty60, isPrivate := !envIn.isExporting, defeq := false }
+    if ((auxLemmasExt.getState envIn).lemmas.find? key60).isSome then
+      throwError "expected later auxLemmasExt entry to be absent inside native realizeValue"
+    pure ({ sawLater := envIn.contains ``nativeLater } : NativeRealizeVal)
+  if res.sawLater then
+    throwError "expected nativeLater to be absent inside nativeEarly realizeValue"
+
+  addDecl <| .defnDecl {
+    name := `localOptOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 61
+    hints := .abbrev
+    safety := .safe
+  }
+  withOptions (fun o => o.setBool `smartUnfolding false) do
+    enableRealizationsForConst `localOptOwner
+  withOptions (fun o => o.setBool `smartUnfolding true) do
+    realizeConst `localOptOwner `localOptOwner.aux_opt_probe do
+      let opts ← getOptions
+      if opts.getBool `smartUnfolding true then
+        throwError "expected realizeConst to install owner's smartUnfolding=false option"
+      if (← readThe Core.Context).optionFlags.smartUnfolding then
+        throwError "expected realizeConst to install owner's optionFlags"
+      addDecl <| .thmDecl {
+        name := `localOptOwner.aux_opt_probe
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      }
+
+-- 8. Distinct natively-enabled owners must keep separate memos for the same realized theorem name.
+def nativeOwnerA : Nat := 11
+def nativeOwnerB : Nat := 22
+
+run_cmd liftTermElabM do
+  let runsA ← IO.mkRef (0 : Nat)
+  let runsB ← IO.mkRef (0 : Nat)
+  let (tyA, pfA) := mkEqNat 111
+  let (tyB, pfB) := mkEqNat 222
+  let baseEnv ← getEnv
+  realizeConst ``nativeOwnerA `sharedNativeKey do
+    runsA.modify (· + 1)
+    addDecl <| .thmDecl {
+      name := `sharedNativeKey
+      levelParams := []
+      type := tyA
+      value := pfA
+    }
+  let some ciA := (← getEnv).find? `sharedNativeKey | throwError "missing sharedNativeKey for A"
+  unless ciA.type == tyA && (← runsA.get) == 1 do
+    throwError "expected nativeOwnerA sharedNativeKey with tyA"
+  setEnv baseEnv
+  realizeConst ``nativeOwnerB `sharedNativeKey do
+    runsB.modify (· + 1)
+    addDecl <| .thmDecl {
+      name := `sharedNativeKey
+      levelParams := []
+      type := tyB
+      value := pfB
+    }
+  let some ciB := (← getEnv).find? `sharedNativeKey | throwError "missing sharedNativeKey for B"
+  unless ciB.type == tyB && (← runsB.get) == 1 do
+    throwError "expected nativeOwnerB sharedNativeKey with tyB"
+  setEnv baseEnv
+  realizeConst ``nativeOwnerA `sharedNativeKey do
+    throwError "expected replay of nativeOwnerA memo"
+  let some ciAReplay := (← getEnv).find? `sharedNativeKey | throwError "missing replayed A"
+  unless ciAReplay.type == tyA && (← runsA.get) == 1 && (← runsB.get) == 1 do
+    throwError "expected nativeOwnerA replay to keep tyA without rerunning"
+  setEnv baseEnv
+  realizeConst ``nativeOwnerB `sharedNativeKey do
+    throwError "expected replay of nativeOwnerB memo"
+  let some ciBReplay := (← getEnv).find? `sharedNativeKey | throwError "missing replayed B"
+  unless ciBReplay.type == tyB && (← runsA.get) == 1 && (← runsB.get) == 1 do
+    throwError "expected nativeOwnerB replay to keep tyB without rerunning"
+  setEnv baseEnv
+
+-- 9. Nested `Core.State` frames routed through native `Term.elabTerm` must see the caller's live
+--    `localRealizationCtxMap` and must not leak discarded nested enables globally.
+elab "probe_nested_realize" : term => do
+  unless (← getEnv).areRealizationsEnabledForConst `nestedOwner1 do
+    throwError "expected nestedOwner1 to be enabled inside nested Term.elabTerm"
+  withoutModifyingEnv do
+    addDecl <| .defnDecl {
+      name := `nestedOwner2
+      levelParams := []
+      type := mkConst ``Nat
+      value := mkNatLit 62
+      hints := .abbrev
+      safety := .safe
+    }
+    enableRealizationsForConst `nestedOwner2
+    unless (← getEnv).areRealizationsEnabledForConst `nestedOwner2 do
+      throwError "expected nestedOwner2 to be enabled inside inner withoutModifyingEnv"
+  unless (← getEnv).areRealizationsEnabledForConst `nestedOwner1 do
+    throwError "expected nestedOwner1 to remain enabled after inner withoutModifyingEnv"
+  if (← getEnv).areRealizationsEnabledForConst `nestedOwner2 then
+    throwError "expected nestedOwner2 to be rolled back after inner withoutModifyingEnv"
+  return mkNatLit 0
+
+elab "probe_nested_realize_add" : term => do
+  unless (← getEnv).areRealizationsEnabledForConst `nestedOwner1 do
+    throwError "expected nestedOwner1 to be enabled inside nested add frame"
+  addDecl <| .defnDecl {
+    name := `nestedOwner3
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 63
+    hints := .abbrev
+    safety := .safe
+  }
+  enableRealizationsForConst `nestedOwner3
+  return mkNatLit 0
+
+run_cmd liftTermElabM do
+  addDecl <| .defnDecl {
+    name := `nestedOwner1
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 61
+    hints := .abbrev
+    safety := .safe
+  }
+  enableRealizationsForConst `nestedOwner1
+  let _ ← Term.elabTerm (← `(probe_nested_realize)) none
+  unless (← getEnv).areRealizationsEnabledForConst `nestedOwner1 do
+    throwError "expected nestedOwner1 to remain enabled after Term.elabTerm"
+  if (← getEnv).areRealizationsEnabledForConst `nestedOwner2 then
+    throwError "expected nestedOwner2 not to leak out of Term.elabTerm"
+  withoutModifyingEnv do
+    let _ ← Term.elabTerm (← `(probe_nested_realize_add)) none
+    unless (← getEnv).areRealizationsEnabledForConst `nestedOwner3 do
+      throwError "expected nestedOwner3 inside outer withoutModifyingEnv"
+  unless (← getEnv).areRealizationsEnabledForConst `nestedOwner1 do
+    throwError "expected nestedOwner1 to survive outer withoutModifyingEnv"
+  if (← getEnv).areRealizationsEnabledForConst `nestedOwner3 then
+    throwError "expected nestedOwner3 to be discarded by outer withoutModifyingEnv"
+
+run_cmd liftTermElabM do
+  unless (← getEnv).areRealizationsEnabledForConst `nestedOwner1 do
+    throwError "expected nestedOwner1 to persist into next command"
+  if (← getEnv).areRealizationsEnabledForConst `nestedOwner2 then
+    throwError "expected nestedOwner2 not to leak into next command"
+  if (← getEnv).areRealizationsEnabledForConst `nestedOwner3 then
+    throwError "expected nestedOwner3 not to leak into next command"
+
+-- 10. Tactic backtracking rolling back a realization must not leave a stale host memo missing its
+--     native installation.
+def backtrackOwner : Nat := 77
+
+theorem backtrackRealizeUse : 77 = 77 := by
+  first
+  | run_tac Lean.Elab.Tactic.withMainContext do
+      let (ty77, pf77) := mkEqNat 77
+      realizeConst ``backtrackOwner `backtrackOwner.aux_bt do
+        addDecl <| .thmDecl {
+          name := `backtrackOwner.aux_bt
+          levelParams := []
+          type := ty77
+          value := pf77
+        }
+    fail
+  | run_tac Lean.Elab.Tactic.withMainContext do
+      let (ty77, pf77) := mkEqNat 77
+      realizeConst ``backtrackOwner `backtrackOwner.aux_bt do
+        addDecl <| .thmDecl {
+          name := `backtrackOwner.aux_bt
+          levelParams := []
+          type := ty77
+          value := pf77
+        }
+    exact backtrackOwner.aux_bt

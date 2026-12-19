@@ -1075,7 +1075,7 @@ pub fn drop_records(module: &str) {
 /// entries `env0_root` had), and the states of the others, carried as the module's (`env::carry`).
 fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State, env1: Ref<'_>, harvest_parser: Option<(usize, usize)>) -> Result<Vec<LeanRecord>, String> {
     let checked = env::Env::of(env1).map_err(|lean_rt::interp::Trap(t)| t)?;
-    if checked.full() && !env0_root.ref_handle().field(6).same(checked.get().field(6)) {
+    if rt.host.core_state().is_none() && checked.full() && !env0_root.ref_handle().field(6).same(checked.get().field(6)) {
         rt.host.exts.set_local_realization_ctx_map(Some(env::State::of(checked.get().field(6))));
     }
     let env1_held = env::State::of(env1);
@@ -3687,7 +3687,8 @@ pub(super) fn supersede_hidden<C: Core>(rt: &mut Rt<MetaHost<C>>, names: &[Name]
 /// `forget_unseen`'s constants, with their auxiliary declarations.
 pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0: usize, env: Ref<'_>) -> Result<bool, String> {
     let mut dropped = env::dropped_constants(rt, epoch0, env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?).map_err(|Trap(t)| t)?;
-    let rolled_back = !dropped.gone.is_empty() || !dropped.held.is_empty() || !dropped.superseded.is_empty();
+    let rolled_back = !dropped.gone.is_empty() || !dropped.held.is_empty() || !dropped.superseded.is_empty()
+        || !dropped.repointed_realizations.is_empty();
     // A realization lives in the context of the constant it was realized for (`realizeConst`'s `forConst`): those of
     // the constants that leave go with them, held or not, as Lean's environment drops them together.
     let left = rt.elab().realizations_leaving_with(&dropped.gone);
@@ -3715,6 +3716,22 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
         let consts = &mut rt.elab().effects.consts;
         if let Some(last) = consts.iter().rposition(|c| c.name == n) {
             consts.remove(last);
+        }
+    }
+    // A realized name whose retained environment selected an earlier sibling installation: finalize that installation
+    // for native lookup, kernel checking, and export without unlisting sibling memos.
+    for (n, kept) in dropped.repointed_realizations {
+        if let Some(i) = kept {
+            rt.elab().m.select_const_installation(n, i)?;
+            let el = rt.elab();
+            el.effects.consts.retain(|c| c.name != n);
+            if el.in_file && el.exported_realizations.get(&n) != Some(&i) {
+                let c = {
+                    let m = el.m.engine();
+                    m.env.at(&m.st, i as usize).clone()
+                };
+                el.effects.consts.push(c);
+            }
         }
     }
     forget_dropped(rt, dropped.gone)?;
@@ -6489,6 +6506,8 @@ pub(crate) struct PendingCommandLint {
     realized_consts: super::PersistentSet<Name>,
     realized_by: super::PersistentMap<Name, super::Realization>,
     realization_env_len: super::PersistentMap<Name, usize>,
+    realization_env_rev: super::PersistentMap<Name, usize>,
+    realization_opts: super::PersistentMap<Name, (options::SavedOptions, options::ScopeOptions)>,
     realization_owners_generation: u64,
     proof_branches: super::PersistentMap<Name, std::rc::Rc<[Name]>>,
     eqn_thm_owner: im::HashMap<Name, Name>,
@@ -6963,6 +6982,8 @@ impl<C: Core> Elab<C> {
             realized_consts: self.realized_consts.clone(),
             realized_by: self.realized_by.clone(),
             realization_env_len: self.realization_env_len.clone(),
+            realization_env_rev: self.realization_env_rev.clone(),
+            realization_opts: self.realization_opts.clone(),
             realization_owners_generation: self.realization_owners_generation,
             proof_branches: self.proof_branches.clone(),
             eqn_thm_owner: self.eqn_thm_owner.clone(),
@@ -6992,7 +7013,7 @@ impl<C: Core> Elab<C> {
             scope, scopes, scope_generation, file_namespaces, suppress_elab_errors, messages, task_logs,
             decl_kernel, output, refused_exponents,
             linter_realized, async_realized, branch_realized, dropped_realized, branch_only_realized,
-            private_realizations, realized_consts, realized_by, realization_env_len,
+            private_realizations, realized_consts, realized_by, realization_env_len, realization_env_rev, realization_opts,
             realization_owners_generation, proof_branches, eqn_thm_owner, declaration_options,
             marked_meta, extern_decls,
             top_level_commands, command_aux_name_idx, all: _, decl_refs, suppressed_decls, parser_view,
@@ -7034,6 +7055,8 @@ impl<C: Core> Elab<C> {
                     elab.realized_consts = realized_consts;
                     elab.realized_by = realized_by;
                     elab.realization_env_len = realization_env_len;
+                    elab.realization_env_rev = realization_env_rev;
+                    elab.realization_opts = realization_opts;
                     elab.realization_owners_generation = realization_owners_generation;
                     elab.proof_branches = proof_branches;
                     elab.eqn_thm_owner = eqn_thm_owner;

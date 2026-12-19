@@ -70,15 +70,31 @@ impl<C: Core> Elab<C> {
 
     /// Record that `c` has a realization context from now on, after those given before.
     pub(in crate::elab) fn enable_realization_context(&mut self, c: Name) {
-        if !self.realizations_enabled.contains_key(&c) {
+        let fresh = !self.realizations_enabled.contains_key(&c);
+        if fresh {
             let next = self.alloc_realization_ordinal();
             self.realizations_enabled.insert(c, next);
         }
         if self.m.env().index_of(c).is_some() {
             let env_len = self.m.env().len();
-            self.realization_env_len.entry(c).or_insert(env_len);
+            let env_rev = self.m.env().revision();
+            if fresh {
+                self.realization_env_len.insert(c, env_len);
+                self.realization_env_rev.insert(c, env_rev);
+            } else {
+                self.realization_env_len.entry(c).or_insert(env_len);
+                self.realization_env_rev.entry(c).or_insert(env_rev);
+            }
         }
-        self.save_realization_aux_lemma_cache(c);
+        if fresh || !self.realization_opts.contains_key(&c) {
+            self.realization_opts.insert(c, (
+                super::lean_meta::SavedOptions::capture(),
+                self.scope.options.clone(),
+            ));
+        }
+        if fresh {
+            self.save_realization_aux_lemma_cache(c);
+        }
     }
 
     /// Whether `n` was declared after the active `realizeConst` owner's realization context was enabled, so it is

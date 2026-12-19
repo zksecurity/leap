@@ -638,7 +638,7 @@ impl<C: Core> Elab<C> {
         self.realization_matcher_skip = prev_mskip;
         self.realization_aux_lemma_skip = prev_askip;
         let fresh_made = if fresh && r.is_ok() {
-            self.memoize_realization(key, start);
+            self.memoize_realization(key, Some(owner), start);
             let made = self.realized_by[&key].consts.clone();
             for &n in made.iter() { self.note_realization_owner(n, owner); }
             self.bind_native_realization(&made);

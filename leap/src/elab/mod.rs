@@ -827,12 +827,16 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) realizations_enabled: PersistentMap<Name, usize>,
     pub(in crate::elab) next_realization_ordinal: usize,
     pub(in crate::elab) realization_env_len: PersistentMap<Name, usize>,
+    pub(in crate::elab) realization_env_rev: PersistentMap<Name, usize>,
+    pub(in crate::elab) realization_opts: PersistentMap<Name, (lean_meta::SavedOptions, lean_meta::ScopeOptions)>,
     /// Active `Meta.realizeConst` visibility bounds: `(start_env_len, snap_len)` where `start_env_len` is the
     /// native env length at callback entry and `snap_len` is the owner's snapshot length at enable time.
     pub(in crate::elab) realizing_env_len: Vec<(usize, Option<usize>)>,
     /// Constants realized under a Lean `localRealizationCtxMap` context: kept held on rollback so their context's
     /// memo can replay them, but never unhidden across distinct contexts in `hidden_constants`.
     pub(in crate::elab) context_scoped_realizations: PersistentSet<Name>,
+    /// Realized constants already emitted in an earlier command's `take_effects`, keyed by name -> native index.
+    pub(in crate::elab) exported_realizations: rustc_hash::FxHashMap<Name, u32>,
     /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they
     /// stay memoized and return to the module when a request replays them into its environment.
     pub(in crate::elab) held_realizations: rustc_hash::FxHashMap<Name, HeldRealization>,
@@ -1202,8 +1206,11 @@ impl<C: Core> Elab<C> {
             realizations_enabled: Default::default(),
             next_realization_ordinal: 0,
             realization_env_len: Default::default(),
+            realization_env_rev: Default::default(),
+            realization_opts: Default::default(),
             realizing_env_len: Default::default(),
             context_scoped_realizations: Default::default(),
+            exported_realizations: Default::default(),
             held_realizations: Default::default(),
             realized_for: Default::default(),
             realization_owners_generation: 0,
@@ -3228,6 +3235,7 @@ pub(in crate::elab) struct RealizationUndo {
 /// unit that a request replays into the caller's environment.
 #[derive(Clone)]
 pub(in crate::elab) struct Realization {
+    pub(in crate::elab) owner: Option<Name>,
     pub(in crate::elab) consts: std::rc::Rc<[Name]>,
     records: std::rc::Rc<[RealizationRecord]>,
 }
@@ -3291,10 +3299,10 @@ impl<C: Core> Elab<C> {
 
     /// The realization keyed on `key` made what the module's lists gained since `start`, with the constants of the
     /// memoized realizations its nested requests found: memoized for every later request, whichever branch makes it.
-    pub(in crate::elab) fn memoize_realization(&mut self, key: Name, start: RealizationStart) {
+    pub(in crate::elab) fn memoize_realization(&mut self, key: Name, owner: Option<Name>, start: RealizationStart) {
         let (consts, records) = self.collect_realization(start);
         self.realized_consts.extend(consts.iter().copied());
-        self.realized_by.insert(key, Realization { consts, records });
+        self.realized_by.insert(key, Realization { owner, consts, records });
     }
 
     /// The realizations among the module's constants that the environment Lean code goes on with left (`held`): their
@@ -3471,6 +3479,47 @@ impl<C: Core> Elab<C> {
         if !self.aux_decls.iter().any(|d| d.name == n) { self.aux_decls.extend(held.aux_decls); }
         if !self.module_aux_lemmas.iter().any(|l| l.name == n) { self.module_aux_lemmas.extend(held.aux_lemmas); }
         if !self.module_matchers.iter().any(|m| m.name == n) { self.module_matchers.extend(held.matchers); }
+    }
+
+    /// Restore a realized constant `n` for a specific native installation `inst`, replacing any sibling entries in
+    /// `effects.consts` with only `inst` (unless already exported at `inst`) while restoring held aux/matcher entries.
+    pub(in crate::elab) fn restore_realization_installation(&mut self, n: Name, inst: Option<u32>) {
+        if self.async_realized.contains(&n) && !self.branch_realized.contains(&n) {
+            self.note_realized(n);
+        }
+        let Some(i) = inst else {
+            self.restore_realization(n);
+            return;
+        };
+        if let Some(held) = self.held_realizations.get(&n).cloned() {
+            if self.async_proof
+                && !self.async_realized.contains(&n)
+                && let Some(owner) = self.realization_owner(n, Some(i as usize))
+                && self.reserved_name(n).is_some()
+            {
+                let c = {
+                    let m = self.m.engine();
+                    m.env.at(&m.st, i as usize).clone()
+                };
+                let export = self.realized_export(owner.name, &c, false);
+                if self.m.adopt_const(&c, export) {
+                    self.note_realized(n);
+                }
+            }
+            if !self.aux_decls.iter().any(|d| d.name == n) { self.aux_decls.extend(held.aux_decls); }
+            if !self.module_aux_lemmas.iter().any(|l| l.name == n) { self.module_aux_lemmas.extend(held.aux_lemmas); }
+            if !self.module_matchers.iter().any(|m| m.name == n) { self.module_matchers.extend(held.matchers); }
+        }
+        if self.in_file {
+            self.effects.consts.retain(|c| c.name != n);
+            if self.exported_realizations.get(&n) != Some(&i) {
+                let c = {
+                    let m = self.m.engine();
+                    m.env.at(&m.st, i as usize).clone()
+                };
+                self.effects.consts.push(c);
+            }
+        }
     }
 }
 

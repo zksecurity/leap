@@ -162,7 +162,7 @@ impl<C: Core> Elab<C> {
                 self.aux_name_idx += 1;
             } else {
                 self.commit_realization_aux(&start)?;
-                self.realized_on_branch(name, start);
+                self.realized_on_branch(c, name, start);
             }
         } else if !realizes {
             self.note_replay(name);
@@ -241,8 +241,8 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `realizeConst` of `n`, begun at `start`, done: memoized, on the branch, and the caller's generator moves
     /// past a child (`wrapAsyncAsSnapshot`).
-    pub(in crate::elab) fn realized_on_branch(&mut self, n: Name, start: crate::elab::RealizationStart) {
-        self.memoize_realization(n, start);
+    pub(in crate::elab) fn realized_on_branch(&mut self, owner: Name, n: Name, start: crate::elab::RealizationStart) {
+        self.memoize_realization(n, Some(owner), start);
         let made = self.realized_by[&n].consts.clone();
         self.bind_native_realization(&made);
         self.merge_realized(n, &made);
@@ -698,9 +698,9 @@ impl<C: Core> Elab<C> {
         result
     }
 
-    fn finish_generated_eqn(&mut self, n: Name, start: Option<crate::elab::RealizationStart>) {
+    fn finish_generated_eqn(&mut self, owner: Name, n: Name, start: Option<crate::elab::RealizationStart>) {
         if let Some(start) = start {
-            self.realized_on_branch(n, start);
+            self.realized_on_branch(owner, n, start);
         } else {
             self.note_replay(n);
         }
@@ -722,7 +722,7 @@ impl<C: Core> Elab<C> {
             }
             self.branch_realized = saved_branch;
             r?;
-            self.finish_generated_eqn(eq1, start);
+            self.finish_generated_eqn(c, eq1, start);
             return Ok(Some(vec![eq1]));
         }
         // `mkEqns`: the statements in the caller's environment, under the options `getEqnsFor?` runs with, the
@@ -759,7 +759,7 @@ impl<C: Core> Elab<C> {
             }
             self.branch_realized = saved_branch;
             r?;
-            self.finish_generated_eqn(n, start);
+            self.finish_generated_eqn(c, n, start);
             names.push(n);
         }
         Ok(Some(names))

@@ -196,6 +196,10 @@ pub trait Core: 'static {
     /// that one is not indexed): the later one leaves the index and the kernel, which checks the earlier one again.
     /// Returns whether the later installation contributed a module entry.
     fn repoint_const(&mut self, n: Name, kept: Option<u32>) -> Result<bool, String>;
+    /// Point the current module's live constant `n` to an existing sibling installation `kept` without unlisting
+    /// other sibling installations (kept for per-context realization memos). Retracts any conflicting kernel layer
+    /// and queues `n` for kernel checking.
+    fn select_const_installation(&mut self, n: Name, kept: u32) -> Result<(), String>;
     /// Take up `c`, realized by the current module, as an identical constant another module added (`Meta::adopt_const`).
     fn adopt_const(&mut self, c: &Const, export: crate::modules::Exported) -> bool;
     /// Update the current module's export view for an already-loaded constant `n` without re-checking its type.
@@ -1092,6 +1096,25 @@ impl Core for Meta {
             kernel.park(retracted);
         }
         Ok(!preliminary)
+    }
+    fn select_const_installation(&mut self, n: Name, kept: u32) -> Result<(), String> {
+        if self.env.index_of(n) == Some(kept as usize) {
+            return Ok(());
+        }
+        let retracted = self.kernel.as_mut().map(|k| k.retract(&self.env, &[n])).unwrap_or_default();
+        self.env.point(kept as usize);
+        self.environment_generation += 1;
+        self.caches.clear();
+        self.syntactic.clear();
+        self.closed_let_to_have.clear();
+        self.clear_config_stash();
+        if let Some(kernel) = self.kernel.as_mut() {
+            kernel.park(retracted);
+        }
+        if !self.kernel_pending.contains(&n) {
+            self.kernel_pending.push(n);
+        }
+        Ok(())
     }
     fn forget_consts(&mut self, names: &[Name]) -> Result<(), String> {
         // Constants of a realization branch or of another module's environment: not this one's.

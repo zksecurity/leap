@@ -907,6 +907,9 @@ impl<C: Core> Elab<C> {
         self.realizations_enabled.clear();
         self.next_realization_ordinal = 0;
         self.realization_env_len.clear();
+        self.realization_env_rev.clear();
+        self.realization_opts.clear();
+        self.exported_realizations.clear();
         self.held_realizations.clear();
         self.file_namespaces.clear();
         self.new_namespaces.clear();
@@ -3278,6 +3281,13 @@ impl<C: Core> Elab<C> {
         // The held realizations a request replayed into the module's environment are exported now.
         if !self.held_realizations.is_empty() {
             self.held_realizations.retain(|n, _| !effects.consts.iter().any(|c| c.name == *n));
+        }
+        for c in &effects.consts {
+            if self.realized_consts.contains(&c.name)
+                && let Some(i) = self.m.env().index_of(c.name)
+            {
+                self.exported_realizations.insert(c.name, i as u32);
+            }
         }
         // `mkMapDeclarationExtension`'s export: the entries of the declarations the module's environment contains.
         if !self.branch_only_realized.is_empty() {

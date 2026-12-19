@@ -1062,6 +1062,12 @@ impl<H: Host> ByText<H> {
         self.0.values().flatten().map(|e| &*e.0)
     }
 
+    /// The primitive named `s`.
+    fn get_str(&self, s: &str) -> Option<(Prim<H>, Own)> {
+        let v = self.0.get(&hash_bytes(s.bytes()))?;
+        v.iter().find(|e| &*e.0 == s).map(|e| (e.1, e.2))
+    }
+
     /// The primitive named `n`, whose `text_hash` is `h`.
     fn get(&self, h: u64, n: Ref<'_, crate::views::Name>) -> Option<(Prim<H>, Own)> {
         let v = self.0.get(&h)?;
@@ -1766,6 +1772,37 @@ impl<H: Host> Rt<H> {
                 let (parent, hash) = prefixes.get(i + 1).copied()
                     .unwrap_or((crate::name::anonymous(), 0xcbf29ce484222325));
                 if let Some(o) = self.specialized.get(hash, parent) { return Some(o); }
+            }
+        }
+        // `Leap.scopeIRDecls` prefixes evaluation-scoped local IR declarations (and their specializations) with
+        // `_leap_eval.<k>.`; strip that scope prefix so specialized host overrides still intercept them.
+        if prefixes.len() > 2
+            && str_part(prefixes[prefixes.len() - 1].0).is_some_and(|(c, _)| c == b"_leap_eval")
+            && matches!(prefixes[prefixes.len() - 2].0.view(), NameView::Num(_))
+        {
+            let unscoped = &prefixes[..prefixes.len() - 2];
+            let format_slice = |slice: &[(Ref<'_, crate::views::Name>, u64)]| {
+                let mut text = String::new();
+                let mut digits = [0u8; 20];
+                for (k, &(part, _)) in slice.iter().rev().enumerate() {
+                    if k != 0 { text.push('.'); }
+                    let bytes = component(part.view(), &mut digits);
+                    text.push_str(std::str::from_utf8(bytes).unwrap_or(""));
+                }
+                text
+            };
+            if let Some(o) = self.specialized.get_str(&format_slice(unscoped)) {
+                return Some(o);
+            }
+            for (i, &(n, _)) in unscoped.iter().enumerate() {
+                if let Some((component, _)) = str_part(n)
+                    && (component == b"_at_" || component.starts_with(b"spec_"))
+                    && i + 1 < unscoped.len()
+                {
+                    if let Some(o) = self.specialized.get_str(&format_slice(&unscoped[i + 1..])) {
+                        return Some(o);
+                    }
+                }
             }
         }
         None
@@ -4857,6 +4894,15 @@ mod tests {
             let h = text_hashes(n.borrow(), &mut prefixes);
             assert!(rt.override_of(n.borrow(), h, &prefixes).is_some(), "{name}");
         }
+        // `_leap_eval.<k>.` evaluation-scoped specializations still match their specialized override.
+        let mut scoped = crate::name::mk_num(Obj::<crate::views::Name>::of_str("_leap_eval"), 7);
+        for part in ["Map", "contains", "_at_", "Env", "realizeValue", "spec_0"] {
+            scoped = crate::name::mk_str(scoped, part);
+        }
+        assert!(rt.may_be_registered(scoped.borrow()));
+        let mut prefixes = smallvec::SmallVec::new();
+        let h = text_hashes(scoped.borrow(), &mut prefixes);
+        assert!(rt.override_of(scoped.borrow(), h, &prefixes).is_some());
         let n = Obj::<crate::views::Name>::of_str("Map.contains._at_.Meta.dependsOn.spec_0");
         let mut prefixes = smallvec::SmallVec::new();
         let h = text_hashes(n.borrow(), &mut prefixes);

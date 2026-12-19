@@ -53,6 +53,7 @@ pub(super) fn smart_unfolding_cached<C: Core>(_rt: &mut Rt<MetaHost<C>>, core: R
 }
 
 /// The Lean option reader inherited by a native term and the extent of its source option scope.
+#[derive(Clone)]
 pub(in crate::elab) struct SavedOptions(Option<(Obj<lean::Options>, usize, u64)>);
 
 impl std::fmt::Debug for SavedOptions {
@@ -188,6 +189,53 @@ pub(super) fn bool_in(opts: Ref<'_, lean::Options>, name: Ref<'_, lean::Name>, d
         Some(lean::DataValueView::OfBool(b)) => b.v(),
         _ => default,
     }
+}
+
+/// `Lean.OptionFlags.ofOptions opts` (`Lean/CoreM.lean:206`).
+pub(super) fn option_flags(opts: Ref<'_, lean::Options>) -> u16 {
+    thread_local! {
+        static KEYS: [(Obj<lean::Name>, bool, u16); 10] = [
+            (lean_name_of(&["backward", "isDefEq", "respectTransparency"]), true, 0x001),
+            (lean_name_of(&["backward", "isDefEq", "respectTransparency", "types"]), true, 0x002),
+            (lean_name_of(&["backward", "isDefEq", "respectTransparency", "instanceSearchTypes"]), true, 0x004),
+            (lean_name_of(&["backward", "isDefEq", "implicitBump"]), true, 0x008),
+            (lean_name_of(&["backward", "whnf", "reducibleClassField"]), true, 0x010),
+            (lean_name_of(&["backward", "isDefEq", "lazyProjDelta"]), true, 0x020),
+            (lean_name_of(&["backward", "isDefEq", "lazyWhnfCore"]), true, 0x040),
+            (lean_name_of(&["smartUnfolding"]), true, 0x080),
+            (lean_name_of(&["backward", "isDefEq", "throwOnStuckAfterApp"]), false, 0x100),
+            (lean_name_of(&["diagnostics"]), false, 0x200),
+        ];
+    }
+    KEYS.with(|keys| {
+        let mut bits = 0u16;
+        for (name, default, mask) in keys {
+            if bool_in(opts, name.borrow(), *default) {
+                bits |= *mask;
+            }
+        }
+        bits
+    })
+}
+
+/// `Lean.Core.getMaxHeartbeats opts` (`Lean/CoreM.lean:266`).
+pub(super) fn max_heartbeats(opts: Ref<'_, lean::Options>) -> u64 {
+    thread_local! {
+        static KEY: Obj<lean::Name> = lean_name_of(&["maxHeartbeats"]);
+    }
+    let val = KEY.with(|key| match find(opts.map(), key.borrow()).map(|v| v.view()) {
+        Some(lean::DataValueView::OfNat(n)) => n.v().to_machine::<u64>().unwrap_or(u64::MAX),
+        _ => 200_000,
+    });
+    val.saturating_mul(1000)
+}
+
+fn lean_name_of(parts: &[&str]) -> Obj<lean::Name> {
+    let mut n = Obj::<lean::Name>::of_str(parts[0]);
+    for &p in &parts[1..] {
+        n = Obj::<lean::Name>::str(n, Obj::<Str>::string_of(p));
+    }
+    n
 }
 
 /// `Option.get opts opt` of a `Nat` option: its value in `opts`, else its default.

@@ -15,7 +15,7 @@ use std::rc::Rc;
 /// entries require a separate packet, so a signature containing either cannot use this packet.
 pub(super) struct BranchRealizationMemo {
     names: BranchTerms,
-    entries: Vec<(u32, Vec<u32>, Vec<(bool, serde_json::Value)>)>,
+    entries: Vec<(u32, Option<u32>, Vec<u32>, Vec<(bool, serde_json::Value)>)>,
     realized: Vec<u32>,
     async_realized: Vec<u32>,
     branch_realized: Vec<u32>,
@@ -49,7 +49,7 @@ impl BranchRealizationMemo {
                 };
                 (installed, record.to_json(&e.m.st.names))
             }).collect();
-            (name(key), realization.consts.iter().copied().map(&mut name).collect(), records)
+            (name(key), realization.owner.map(&mut name), realization.consts.iter().copied().map(&mut name).collect(), records)
         }).collect();
         let realized = e.realized_consts.iter().copied().map(&mut name).collect();
         let async_realized = e.async_realized.iter().copied().map(&mut name).collect();
@@ -74,7 +74,7 @@ impl BranchRealizationMemo {
         assert!(e.realized_by.is_empty() && e.realized_consts.is_empty(), "proof worker needs a fresh realization memo");
         let names = self.names.replay(&mut e.m.st).names;
         let at = |i: u32| names[i as usize];
-        for (key, consts, records) in self.entries {
+        for (key, owner, consts, records) in self.entries {
             let records = records.into_iter().map(|(installed, value)| {
                 Record::from_value(&mut e.m.st.names, &value).map(|record| {
                     if installed { super::RealizationRecord::Installed(record) }
@@ -82,6 +82,7 @@ impl BranchRealizationMemo {
                 })
             }).collect::<Result<Vec<_>, _>>()?;
             e.realized_by.insert(at(key), super::Realization {
+                owner: owner.map(at),
                 consts: consts.into_iter().map(at).collect(), records: records.into(),
             });
         }
@@ -494,6 +495,7 @@ mod tests {
         let key = main.m.st.names.of("Proof.memo");
         let made = main.m.st.names.of("Proof.memo.eq_1");
         main.realized_by.insert(key, super::super::Realization {
+            owner: Some(key),
             consts: vec![made].into(),
             records: vec![super::super::RealizationRecord::Installed(Record::Tag(Tag::Protected, made)),
                 super::super::RealizationRecord::Pending(Record::Tag(Tag::Defeq, made))].into(),
