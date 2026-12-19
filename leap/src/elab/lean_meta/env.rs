@@ -1134,6 +1134,7 @@ pub struct Exts {
     /// Frozen command and shared environment snapshots. An absent non-record-taking extension
     /// reads the import state so that later commands cannot change it through the live base.
     frozen_versions: FxHashSet<usize>,
+    shared_sources: transfer::Sources,
     version_scopes: Vec<usize>,
     /// The record-log revisions each version's states hold the module's records through (`sync_version`).
     version_records: Vec<Marks>,
@@ -1692,6 +1693,7 @@ impl Exts {
 
     /// Release state maps after the last environment referencing them dies, including nested environments.
     fn collect_versions(&mut self) {
+        self.shared_sources.collect();
         loop {
             let dead = std::mem::take(&mut *self.dead_versions.borrow_mut());
             if dead.is_empty() { break; }
@@ -11717,7 +11719,7 @@ fn state_from_array<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Ref<'_>) -> 
     match exts.external_word() {
         // The IR states of the environment's context, by its module (`frozen_kernel`).
         Some((K_IR_EXTS, id)) => {
-            let module = realize::context_module(rt, id);
+            let module = if id & (1 << 63) != 0 { Name(id as u32) } else { realize::context_module(rt, id) };
             ir_state(rt, module, ext)
         }
         Some((K_SERVER_EXTS, data)) => server_state(rt, ext, data),
@@ -14905,6 +14907,7 @@ mod import_tests {
         cache.keep(map.clone());
         let payload = Constants {
             bindings: Default::default(),
+            saved: None,
             epoch_scope: 7,
             extra: None,
             materialized: std::cell::Cell::new((0, map_addr)),
