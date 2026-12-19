@@ -1058,7 +1058,7 @@ pub struct Exts {
     realizations: realize::Scopes,
     /// Per-constant `auxLemmasExt` snapshot captured at `enableRealizationsForConst`, so realizations of local
     /// declarations do not observe auxiliary lemmas added after the owner enabled realizations.
-    pub(super) realization_aux_lemmas: FxHashMap<Name, Option<State>>,
+    pub(super) realization_aux_lemmas: im::HashMap<Name, Option<State>>,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
     import_roots: usize,
     /// The evaluations that installed declarations of an environment of their own (`load_reachable`), which number the
@@ -1662,8 +1662,9 @@ impl Exts {
         self.forget_terms();
     }
 
-    pub(super) fn retain_declared_realizations(&mut self, keep: impl FnMut(u32) -> bool) {
-        self.realizations.retain_declared(keep);
+    pub(super) fn retain_declared_realizations(&mut self, mut keep: impl FnMut(u32) -> bool) {
+        self.realizations.retain_declared(&mut keep);
+        self.realization_aux_lemmas.retain(|n, _| keep(n.0));
         loop {
             self.collect_versions();
             let collected = self.realizations.collect();
@@ -7207,11 +7208,14 @@ fn aux_lemma_state_in_env<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<Option<
     built_state(rt, ext.borrow().erase(), env)
 }
 
-pub(super) fn save_realization_aux_lemma_from_env<C: Core>(rt: &mut Rt<H<C>>, c: Name, env: Env<'_>) -> R<()> {
-    if rt.host.exts.realization_aux_lemmas.contains_key(&c) {
+pub(super) fn save_realization_aux_lemma_from_env<C: Core>(rt: &mut Rt<H<C>>, c: Name, env: Env<'_>, overwrite: bool) -> R<()> {
+    if !overwrite && rt.host.exts.realization_aux_lemmas.contains_key(&c) {
         return Ok(());
     }
-    let state = aux_lemma_state_in_env(rt, env)?;
+    let state = match aux_lemma_state_in_env(rt, env)? {
+        Some(s) => Some(State::from(realize::updated_state(rt, s.ref_handle(), Ref::scalar(0))?.0)),
+        None => None,
+    };
     rt.host.exts.realization_aux_lemmas.insert(c, state);
     Ok(())
 }
@@ -7292,7 +7296,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 let module = rt.elab().module;
                 environment(rt, module)?
             };
-            save_realization_aux_lemma_from_env(rt, c, Env::of(env.ref_handle())?)
+            save_realization_aux_lemma_from_env(rt, c, Env::of(env.ref_handle())?, false)
         })();
         drop(meta);
         result.unwrap_or_else(|e| panic!("meta layer: saving realization auxLemmasExt: {e:?}"))
@@ -13591,6 +13595,11 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let imported_owner = rt.elab().m.module_of(for_const).is_some();
     let aux_lemmas_len = rt.elab().module_aux_lemmas.len();
     let prev_imp = rt.elab().in_imported_realization;
+    let prev_local = if imported_owner {
+        std::mem::take(&mut rt.elab().realization_local_consts)
+    } else {
+        Default::default()
+    };
     let acap = if imported_owner {
         0
     } else {
@@ -13635,6 +13644,9 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     {
         let e = rt.elab();
         e.in_imported_realization = prev_imp;
+        if imported_owner {
+            e.realization_local_consts = prev_local;
+        }
         e.realization_aux_lemma_skip = prev_askip;
         e.module_aux_lemmas.truncate(aux_lemmas_len);
         e.unshared_aux_lemmas = e.unshared_aux_lemmas.min(e.module_aux_lemmas.len());

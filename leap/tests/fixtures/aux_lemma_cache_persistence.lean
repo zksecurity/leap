@@ -165,4 +165,98 @@ run_cmd liftTermElabM do
   if ((auxLemmasExt.getState envOut3).lemmas.find? keyErr).isSome then
     throwError "expected failed realizeConst entry not to leak into outer auxLemmasExt"
 
+-- 4. Command-spanning realization snapshot must retain lasting `Expr` handles (no K_DEAD trap),
+--    and `withoutModifyingEnv (enableRealizationsForConst ...)` must not pin an abandoned snapshot.
+run_cmd liftTermElabM do
+  let pf := mkApp2 (mkConst ``Eq.refl [Level.one]) (mkConst ``Nat) (mkNatLit 50)
+  let ty ← inferType pf
+  let _ ← mkAuxLemma [] ty pf (cache := true)
+  addDecl <| .defnDecl {
+    name := `localSpanOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 50
+    hints := .abbrev
+    safety := .safe
+  }
+  enableRealizationsForConst `localSpanOwner
+
+run_cmd liftTermElabM do
+  let (ty50, pf50) := mkEqNat 50
+  realizeConst `localSpanOwner `localSpanOwner.aux_span_probe do
+    let envIn ← getEnv
+    let key50 : AuxLemmaKey := { type := ty50, isPrivate := !envIn.isExporting, defeq := false }
+    unless ((auxLemmasExt.getState envIn).lemmas.find? key50).isSome do
+      throwError "expected pre-enable aux lemma to survive across commands in local realization snapshot"
+    let reused ← mkAuxLemma [] ty50 pf50 (cache := true)
+    unless envIn.contains reused do
+      throwError "expected reused lemma {reused} to exist"
+    addDecl <| .thmDecl {
+      name := `localSpanOwner.aux_span_probe
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+
+  -- `withoutModifyingEnv` around `enableRealizationsForConst` must not poison a subsequent fresh enable.
+  addDecl <| .defnDecl {
+    name := `localRollbackOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 51
+    hints := .abbrev
+    safety := .safe
+  }
+  withoutModifyingEnv do
+    enableRealizationsForConst `localRollbackOwner
+  let (ty51, pf51) := mkEqNat 51
+  let seeded ← mkAuxLemma [] ty51 pf51 (cache := true)
+  enableRealizationsForConst `localRollbackOwner
+  realizeConst `localRollbackOwner `localRollbackOwner.aux_rollback_probe do
+    let envIn ← getEnv
+    let key51 : AuxLemmaKey := { type := ty51, isPrivate := !envIn.isExporting, defeq := false }
+    unless ((auxLemmasExt.getState envIn).lemmas.find? key51).isSome do
+      throwError "expected seeded {seeded} to be visible after abandoned withoutModifyingEnv enable"
+    addDecl <| .thmDecl {
+      name := `localRollbackOwner.aux_rollback_probe
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+
+  -- Sibling imported realizations both requesting a third shared `Nat` realization must each advance
+  -- their declaration generator (scoped `realization_local_consts`).
+  let realizeShared : MetaM Unit :=
+    realizeConst ``Nat `Nat.aux_shared_nested do
+      addDecl <| .thmDecl {
+        name := `Nat.aux_shared_nested
+        levelParams := []
+        type := mkConst ``True
+        value := mkConst ``True.intro
+      }
+  let idx1Ref ← IO.mkRef 0
+  let idx2Ref ← IO.mkRef 0
+  realizeConst ``Nat `Nat.aux_sibling_1 do
+    realizeShared
+    idx1Ref.set (← getThe Core.State).auxDeclNGen.idx
+    addDecl <| .thmDecl {
+      name := `Nat.aux_sibling_1
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  realizeConst ``Nat `Nat.aux_sibling_2 do
+    realizeShared
+    idx2Ref.set (← getThe Core.State).auxDeclNGen.idx
+    addDecl <| .thmDecl {
+      name := `Nat.aux_sibling_2
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  let i1 ← idx1Ref.get
+  let i2 ← idx2Ref.get
+  unless i1 == i2 do
+    throwError "expected sibling imported realizations to advance decl ngen identically, got {i1} vs {i2}"
+
   logInfo "aux_lemma_cache_persistence ok"

@@ -166,6 +166,7 @@ pub(super) struct View {
     checked_env: Option<CheckedEnvironment>,
     record_layers: Shared<super::RecordLayers>,
     layered_bases: Shared<FxHashMap<usize, (State, usize, usize)>>,
+    realization_aux_lemmas: im::HashMap<Name, Option<State>>,
 }
 
 impl Clone for View {
@@ -180,6 +181,7 @@ impl Clone for View {
             project: self.project.clone(), carried: self.carried.clone(), entries_layer: self.entries_layer,
             applied: self.applied.clone(), found: self.found.clone(), checked_env: self.checked_env.clone(),
             record_layers: self.record_layers.clone(), layered_bases: self.layered_bases.clone(),
+            realization_aux_lemmas: self.realization_aux_lemmas.clone(),
         };
         out
     }
@@ -197,7 +199,7 @@ impl View {
         fields!(base, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, added_at, consts, dependency_layer, layers_ready,
             main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial,
             replay_local, record_module, visible, module_error, project, carried,
-            entries_layer, applied, found, checked_env, record_layers, layered_bases);
+            entries_layer, applied, found, checked_env, record_layers, layered_bases, realization_aux_lemmas);
         super::super::set_log_epoch(exts.current_epoch);
     }
     /// The current view, its derived lookups left out: they start empty in an isolated realization or a
@@ -213,6 +215,7 @@ impl View {
             project: exts.project.clone(), carried: exts.carried.clone(), entries_layer: exts.entries_layer,
             applied: exts.applied.clone(), found: Default::default(), checked_env: None,
             record_layers: exts.record_layers.clone(), layered_bases: exts.layered_bases.clone(),
+            realization_aux_lemmas: exts.realization_aux_lemmas.clone(),
         }
     }
     /// Make this view's extension states the current ones and keep the current ones here: the extension states and
@@ -224,7 +227,7 @@ impl View {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
         fields!(base, envs, forwarded_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer,
             scoped_entries_layer, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project,
-            carried, entries_layer, applied, record_layers, layered_bases);
+            carried, entries_layer, applied, record_layers, layered_bases, realization_aux_lemmas);
     }
     /// Whether the current extension states (`swap_extensions`) are this view's, captured and not changed since.
     pub(super) fn extensions_current(&self, exts: &Exts) -> bool {
@@ -242,6 +245,7 @@ impl View {
             && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried)
             && self.entries_layer == exts.entries_layer && Shared::ptr_eq(&self.applied, &exts.applied)
             && Shared::ptr_eq(&self.record_layers, &exts.record_layers) && Shared::ptr_eq(&self.layered_bases, &exts.layered_bases)
+            && self.realization_aux_lemmas.ptr_eq(&exts.realization_aux_lemmas)
     }
     /// Whether the current view is this one, captured and not changed since.
     pub(super) fn is_current(&self, exts: &Exts) -> bool {
@@ -259,6 +263,7 @@ impl View {
             && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried)
             && self.entries_layer == exts.entries_layer && Shared::ptr_eq(&self.applied, &exts.applied)
             && Shared::ptr_eq(&self.record_layers, &exts.record_layers) && Shared::ptr_eq(&self.layered_bases, &exts.layered_bases)
+            && self.realization_aux_lemmas.ptr_eq(&exts.realization_aux_lemmas)
     }
 }
 
@@ -1371,8 +1376,8 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     let status = [Red::Reducible, Red::Semireducible, Red::Irreducible, Red::ImplicitReducible, Red::InstanceReducible][status as usize];
     let env_checked = super::Env::of(env)?;
     if env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active {
-        super::save_realization_aux_lemma_from_env(rt, n, env_checked)?;
         rt.elab().enable_lean_realizations(n, status);
+        super::save_realization_aux_lemma_from_env(rt, n, env_checked, true)?;
     }
     let saved = freeze(rt, env_checked, false)?;
     let saved_id = super::Env::of(saved.borrow())?.scope();
