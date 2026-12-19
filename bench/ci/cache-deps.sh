@@ -25,6 +25,8 @@ export ELAN_HOME=${ELAN_HOME:-$HOME/.elan} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rus
 unset LEAP_BUILD_CACHE LEAN_PATH LEAP_LEAN_PATH LEAP_TOOLCHAIN
 work=$(mktemp -d)
 trap 'chmod -R u+w "$work" 2> /dev/null; rm -rf "$work"' EXIT
+# OUT is made afresh: a VM keeps an earlier run's (remote-run copies outputs back and leaves them there).
+rm -rf "$out"
 mkdir -p "$out/served"
 leap() { (exec -a leap "$bin" "$@"); }
 # home DIR: a fresh home on the toolchain set.
