@@ -224,7 +224,7 @@ impl<C: Core> Elab<C> {
         if self.in_imported_realization {
             self.realization_local_consts.insert(n);
         }
-        let was_dropped = self.dropped_realized.remove(&n);
+        let was_dropped = self.dropped_realized.remove(&n).is_some();
         let old = (self.branch_realized.contains(&n), self.async_realized.contains(&n));
         let mut export = None;
         let mut proof_only = false;
