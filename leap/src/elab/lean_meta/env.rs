@@ -15117,7 +15117,7 @@ pub(in crate::elab::lean_meta) fn has_custom_compiler_passes<C: Core>(rt: &mut R
     if super::file_build() && has_project_entries(rt, NAME) {
         return Ok(true);
     }
-    if !image_entry_table(rt, NAME)?.1.is_empty() {
+    if !image_entry_table(rt, NAME)?.present.is_empty() {
         return Ok(true);
     }
     Ok(false)

@@ -1123,7 +1123,6 @@ impl<C: Core> Elab<C> {
             async_branch: false,
             async_proof: false,
             proof_mod_uses: Default::default(),
-            command_heartbeats: None,
             arith_atom_zeta: None,
             in_example: false,
             command_records: 0,

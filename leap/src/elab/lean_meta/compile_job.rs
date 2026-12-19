@@ -1615,7 +1615,7 @@ fn take_with_mode(e: &mut Elab<NativeMeta>, into_command_messages: bool) -> R<()
         }
         if into_command_messages && t_cmd == command && message_slot.is_none() {
             for line in console {
-                e.print_console(&format!("{line}\n"));
+                e.print_console(1, &format!("{line}\n"));
             }
             for wm in messages {
                 append_wire_message(e, wm)?;
