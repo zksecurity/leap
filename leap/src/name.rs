@@ -48,10 +48,11 @@ impl BNode {
 }
 
 /// Backing for a snapshot's hash table: either leaked static mapping (`map_base`/`map_prefix`)
-/// or an owned `Mmap` that unmaps cleanly on drop (`open_base`).
+/// or a file mapping shared until the last worker drops the snapshot.
+#[derive(Clone)]
 enum TableSlice {
     Static(&'static [u32]),
-    Mapped(memmap2::Mmap),
+    Mapped(Arc<memmap2::Mmap>),
 }
 
 impl Default for TableSlice {
@@ -72,7 +73,7 @@ impl TableSlice {
 
 /// The hash tables of a snapshot's names and symbols, mapped from its files: open addressing over one more than
 /// each id (0 for an empty slot); the anonymous name is not in its table.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Base {
     name_table: TableSlice,
     sym_table: TableSlice,
@@ -362,7 +363,7 @@ impl Names {
             }
         }
         ProofNamesBase {
-            base: self.base,
+            base: self.base.clone(),
             nodes: self.nodes.publish_prefix(self.nodes.len()),
             depth: self.depth.publish_prefix(self.depth.len()),
             syms: self.syms.publish_prefix(),
@@ -843,7 +844,7 @@ impl Names {
                 return None;
             }
             let _ = m.advise(memmap2::Advice::Random);
-            Some(TableSlice::Mapped(m))
+            Some(TableSlice::Mapped(Arc::new(m)))
         };
         let nodes = MapVec::<BNode>::try_of_file(&dir.join("name_nodes.bin"))?;
         let depth = MapVec::<u32>::try_of_file(&dir.join("name_depth.bin"))?;
@@ -955,7 +956,13 @@ impl Names {
             names: nodes_s.len(),
             symbols: n_syms,
         };
-        Some(Names { base, nodes, depth, syms, ..Default::default() })
+        Some(Names {
+            base,
+            nodes: SplitMapVec::Owned(nodes),
+            depth: SplitMapVec::Owned(depth),
+            syms: SplitStrTable::Owned(syms),
+            ..Default::default()
+        })
     }
 
     /// Content fingerprint of the first `count` interned names (`0..count`), independent of any
@@ -964,12 +971,11 @@ impl Names {
         if count > self.len() {
             return None;
         }
-        let nodes = self.nodes.as_slice();
         let mut h = blake3::Hasher::new();
         h.update(b"LEAP-NAMES-PREFIX-V1");
         h.update(&(count as u64).to_le_bytes());
         for i in 0..count {
-            let node = nodes[i];
+            let node = self.nodes[i];
             h.update(&node.pre.to_le_bytes());
             if node.num == 0 {
                 h.update(&[0u8]);
@@ -1265,6 +1271,33 @@ mod publication_tests {
     }
 
     #[test]
+    fn opened_base_outlives_the_lane_on_a_proof_worker() {
+        let dir = std::env::temp_dir().join(format!("leap-proof-worker-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut names = Names::new();
+        let parent = names.of("Base.parent");
+        let child = names.num(parent, 5);
+        let fingerprint = names.prefix_fingerprint(names.len()).unwrap();
+        names.save(&dir).unwrap();
+        let mut lane = Names::try_open_base(&dir).unwrap();
+        let later = lane.str(child, "later");
+        let base = lane.snapshot_for_proof_worker();
+        drop(lane);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        std::thread::spawn(move || {
+            let mut worker = base.install();
+            drop(base);
+            assert_eq!(worker.prefix_fingerprint(worker.base_len()), Some(fingerprint));
+            assert_eq!(worker.of("Base.parent"), parent);
+            assert_eq!(worker.num(parent, 5), child);
+            assert_eq!(worker.str(child, "later"), later);
+            let fresh = worker.str(later, "fresh");
+            assert_eq!(worker.display(fresh), "Base.parent.5.later.fresh");
+        }).join().unwrap();
+    }
+
+    #[test]
     fn proof_name_snapshots_reuse_unshared_tables_and_isolate_live_readers() {
         let mut names = Names::new();
         let first = names.of("First");
@@ -1345,7 +1378,7 @@ pub(crate) struct ProofNamesBase {
 impl ProofNamesBase {
     pub(crate) fn install(&self) -> Names {
         Names {
-            base: self.base,
+            base: self.base.clone(),
             nodes: SplitMapVec::Split { prefix: self.nodes.clone(), suffix: MapVec::default() },
             depth: SplitMapVec::Split { prefix: self.depth.clone(), suffix: MapVec::default() },
             map: std::cell::RefCell::new(HashTable::new()),
