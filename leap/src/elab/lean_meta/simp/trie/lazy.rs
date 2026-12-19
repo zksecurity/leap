@@ -27,13 +27,22 @@ pub(in crate::elab::lean_meta) const K_LAZY_TRIE: usize = 19;
 /// External objects standing for a lazy subtree of an instance trie's root.
 pub(in crate::elab::lean_meta) const K_LAZY_INST_TRIE: usize = 21;
 
+const K_IMPORTED_TRIE: usize = 22;
+const K_IMPORTED_INST_TRIE: usize = 23;
+
+pub(in crate::elab::lean_meta) fn is_trie_kind(kind: usize) -> bool {
+    matches!(kind, K_LAZY_TRIE | K_LAZY_INST_TRIE | K_IMPORTED_TRIE | K_IMPORTED_INST_TRIE)
+}
+
 pub(super) trait LazyValue: Value<Lean: lean_rt::verified::Shape> + Sized {
     const KIND: usize;
+    const IMPORTED_KIND: usize;
     fn push_open(tries: &mut LazyTries, o: Ref<'static, External<LazyTrie<Self>>>);
 }
 
 impl LazyValue for SimpTheorem {
     const KIND: usize = K_LAZY_TRIE;
+    const IMPORTED_KIND: usize = K_IMPORTED_TRIE;
     fn push_open(tries: &mut LazyTries, o: Ref<'static, External<LazyTrie<Self>>>) {
         tries.open_simp.push(o);
     }
@@ -41,6 +50,7 @@ impl LazyValue for SimpTheorem {
 
 impl LazyValue for InstanceEntry {
     const KIND: usize = K_LAZY_INST_TRIE;
+    const IMPORTED_KIND: usize = K_IMPORTED_INST_TRIE;
     fn push_open(tries: &mut LazyTries, o: Ref<'static, External<LazyTrie<Self>>>) {
         tries.open_inst.push(o);
     }
@@ -78,8 +88,8 @@ impl<V: LazyValue> StandIn for LazyTrie<V> {
 }
 
 /// A sealed prefix of a trie whose inputs are independent of the runtime.
-/// The low byte selects the projection protocol. Only this representation
-/// carries the shared bit in the kind and a thread-safe external payload.
+/// The owned external kinds are distinct because the runtime registers
+/// one finalizer per kind for both local and shared values.
 struct ImportedTrie<V: LazyValue> {
     base: Option<Persistent>,
     entries: Box<[(Persistent, Persistent)]>,
@@ -88,7 +98,7 @@ struct ImportedTrie<V: LazyValue> {
 }
 
 impl<V: LazyValue> ExternalKind for ImportedTrie<V> {
-    const KIND: usize = V::KIND | (1 << 8);
+    const KIND: usize = V::IMPORTED_KIND;
 }
 
 impl<V: LazyValue> StandIn for ImportedTrie<V> {
@@ -116,7 +126,7 @@ impl<V: LazyValue> ImportedTrie<V> {
             pending: RefCell::new(Rc::new(RefCell::new(pending))),
             len: Cell::new(self.entries.len()),
             open: Cell::new(false),
-            built: Cell::new(self.built.get().copied().map(Self::tree)),
+            built: Cell::new(None),
             eager: Cell::new(None),
         }
     }
@@ -242,11 +252,13 @@ pub(super) fn try_append_open<V: LazyValue>(
     true
 }
 
-/// Whether inserting under a root value defers: always in an import fold, else into a lazy subtree not built yet.
+/// Defer in an import fold, for an unbuilt local trie, or for a shared
+/// prefix. Another runtime forcing the prefix cannot change how the
+/// inserting runtime records its suffix.
 pub(super) fn defers<V: LazyValue>(lazy: &LazyTries, child: Option<Ref<DiscrTrie<V::Lean>>>) -> bool {
     lazy.folding || child.is_some_and(|c| {
         c.external::<LazyTrie<V>>().is_some_and(|l| l.get().built.get().is_none())
-            || c.external::<ImportedTrie<V>>().is_some_and(|l| l.get().built.get().is_none())
+            || c.external::<ImportedTrie<V>>().is_some()
     })
 }
 
@@ -916,6 +928,9 @@ mod tests {
             let shared = packet.as_slice()[0].borrow().field(1);
             let root = resolved_instance(&mut layer.rt, shared.downcast().unwrap()).unwrap();
             assert_eq!(root.addr(), remote);
+            assert!(defers::<InstanceEntry>(&layer.rt.host.exts.lazy_tries, Some(shared.downcast().unwrap())));
+            assert_eq!(lean_meta::handles::case_tag(&mut layer.rt, shared).unwrap(), root.erase().tag() as usize);
+            assert!(lean_meta::handles::proj(&mut layer.rt, shared, 0).unwrap().same(root.erase().field(0)));
             let expected = resolved_instance(&mut layer.rt, source.borrow()).unwrap();
             assert_eq!(differ(root, expected), None);
         }).unwrap().join().unwrap();
