@@ -258,7 +258,7 @@ fn with_conv<C: Core, T>(rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Conv, &mut Rt<H<
     r
 }
 
-fn empty_mctx_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<MetavarContext>> {
+pub(super) fn empty_mctx_obj<C: Core>(rt: &mut Rt<H<C>>) -> R<Obj<MetavarContext>> {
     if let Some(m) = &rt.host.info_empty_mctx {
         return Ok(m.clone());
     }
@@ -2300,7 +2300,7 @@ fn freeze_expr_in<C: Core>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>) -> R<Obj<l
 #[derive(Default)]
 struct TreeContext<'a> {
     source: Option<Ref<'a, MetavarContext>>,
-    assignments: super::terms::Instantiated,
+    assignments: Option<super::terms::LiveInstCache>,
 }
 
 fn freeze_expr_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, e: Ref<'_, lean::Expr>) -> R<Obj<lean::Expr>> {
@@ -2310,7 +2310,7 @@ fn freeze_expr_in_mctx<C: Core>(rt: &mut Rt<H<C>>, mctx: &mut TreeContext<'_>, e
         let inst = if rt.host.frozen_mctxs.is_frozen(m) {
             super::terms::instantiate_frozen_mvars(rt, m, e)?
         } else {
-            super::terms::instantiate_assignments_in::<C, false>(rt, m, e, &mut mctx.assignments)?
+            super::terms::instantiate_live_mvars_in(rt, m, e, &mut mctx.assignments)?
         };
         return freeze_expr_in(rt, inst.borrow());
     }
