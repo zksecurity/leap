@@ -388,7 +388,7 @@ mod tests {
             let error = calls::io_user_error(rt, Obj::string_of("frame runner failed")).unwrap();
             let error: Obj<EstOut<Any, Any, FrameOut<Any>>> = Obj::<EstOut<Any, Any, FrameOut<Any>>>::error(error);
             let initial = super::super::env::State::from(Obj::scalar(0));
-            let Err(lean_rt::interp::Trap(message)) = finish(rt, &initial, error, 0, (0, 0)) else { panic!("an IO error must trap") };
+            let Err(lean_rt::interp::Trap(message)) = finish(rt, &initial, error, 0) else { panic!("an IO error must trap") };
             assert!(message.contains("frame runner failed"), "{message}");
         }).unwrap().join().unwrap();
     }
