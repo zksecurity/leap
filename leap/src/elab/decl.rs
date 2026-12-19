@@ -315,6 +315,17 @@ pub(super) struct AsyncProofCommit {
     pub(super) info_enabled: bool,
 }
 
+/// Where a clique applies its `afterTypeChecking` attributes and recursion tags.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum TypeCheckingAttrs {
+    #[default]
+    Pending,
+    /// `addPreDefsFromUnary` enables `allowUnsafeReducibility`.
+    PendingUnary,
+    /// Well-founded recursion compiles before proving its unfolding equations.
+    Applied,
+}
+
 #[derive(Default)]
 pub struct PreDefGroup {
     pub members: Vec<(Name, Vec<Syntax>)>,
@@ -325,8 +336,7 @@ pub struct PreDefGroup {
     pub recursive: bool,
     /// The separate packed fixed point, when the source definitions wrap one.
     pub packed: Option<Name>,
-    /// `addPreDefsFromUnary` applies after-type-checking attributes with `allowUnsafeReducibility`.
-    pub from_unary: bool,
+    pub(super) type_checking: TypeCheckingAttrs,
     /// The emitted declarations and the provisional overlay through
     /// this clique, before any declarations of the following clique.
     pub(super) declarations_end: usize,
@@ -342,7 +352,7 @@ impl PreDefGroup {
     /// source declaration in the clique.
     pub(super) fn recursion_records(&self) -> impl Iterator<Item = crate::record::Record> + '_ {
         self.packed.into_iter().chain(self.members.iter().map(|(n, _)| *n))
-            .filter(|_| self.recursive)
+            .filter(|_| self.recursive && self.type_checking != TypeCheckingAttrs::Applied)
             .map(|name| crate::record::Record::Tag(crate::record::Tag::Recursive, name))
     }
 }

@@ -472,7 +472,7 @@ impl<C: Core> Elab<C> {
             preds_non_rec.push(PreDef { value: r?, ..p.clone() });
         }
         // `Mutual.addPreDefsFromUnary`.
-        group.from_unary = true;
+        group.type_checking = super::super::decl::TypeCheckingAttrs::PendingUnary;
         let mut out = None;
         if non_rec_name == clique[0].name {
             out = self.add_non_rec(non_rec, target, Block::Alone, true, false, false)?;

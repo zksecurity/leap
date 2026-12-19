@@ -634,18 +634,20 @@ impl<C: Core> Elab<C> {
         }
         let (unary_name, unary_value) = (nr.unary.name, nr.unary.value);
         let values: Vec<Expr> = nr.preds.iter().map(|p| p.value).collect();
-        if let Some(e) = self.add_decl_non_rec(nr.unary, target, Block::Alone, false)? {
+        nr.unary.modifiers.attrs.retain(|a| self.attr_inst_name(a) != "implemented_by");
+        if let Some(e) = self.add_wf_non_rec(nr.unary, target, Block::Alone)? {
             out = Some(e);
         }
         if !single {
             group.packed = Some(unary_name);
             let all = Block::of(names[0], names.clone());
             for p in nr.preds {
-                if let Some(e) = self.add_decl_non_rec(p, target, all.clone(), false)? {
+                if let Some(e) = self.add_wf_non_rec(p, target, all.clone())? {
                     out = Some(e);
                 }
             }
         }
+        group.type_checking = super::decl::TypeCheckingAttrs::Applied;
         self.add_and_compile_partial_rec(clique)?;
         self.compile_staged_clique()?;
         // `cleanPreDef`, then the unfolding equations Lean proves eagerly: the unary function's, then each other
@@ -713,8 +715,24 @@ impl<C: Core> Elab<C> {
                 self.note_aux_registration(super::decl::AuxRestore::Red(p.name, prev));
             }
         }
-        group.from_unary = true;
         Ok(out)
+    }
+
+    /// `Mutual.addPreDefsFromUnary` adds each definition and runs its
+    /// type-checking attributes before `addAndCompilePartialRec`. The
+    /// compiler consults the original definition for specialization and
+    /// inlining, even though it compiles the partial implementation.
+    fn add_wf_non_rec(&mut self, mut p: PreDef, target: Name, all: Block) -> R<Option<Elaborated>> {
+        let name = p.name;
+        let attrs = std::mem::take(&mut p.modifiers.attrs);
+        let result = self.add_decl_non_rec(p, target, all, false)?;
+        let record = crate::record::Record::Tag(crate::record::Tag::Recursive, name);
+        self.m.add_entry(&record);
+        self.effects.entries.push(record);
+        if !attrs.is_empty() {
+            self.with_unary_reducibility(true, |me| me.apply_decl_attrs_at(name, &attrs, false))?;
+        }
+        Ok(result)
     }
 
     /// Lean's `addNonRec`, or with `compile` `addAndCompileNonRec` (code generated unless a theorem or

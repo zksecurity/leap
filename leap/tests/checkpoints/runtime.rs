@@ -2850,9 +2850,24 @@ run_meta do
 
 #[test]
 fn proof_pool_keeps_compiler_hints_with_their_cliques() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Compiler.IR.CompilerM\npublic meta import Lean.Compiler.InlineAttrs");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Compiler.IR.CompilerM\npublic meta import Lean.Compiler.InlineAttrs\nimport all Lean.ExtraModUses");
     source.push_str(r#"
 open Lean
+@[specialize] def halveLoop (f : Nat → Nat) (k x : Nat) : Nat :=
+  if k = 0 then x else halveLoop f (k-1) (f (x / 2))
+termination_by k
+
+def useLoop (k x : Nat) : Nat := halveLoop Nat.succ k x
+
+run_meta do
+  let env ← getEnv
+  let ir := IR.declMapExt.getState env
+  unless ir.contains `halveLoop._at_.useLoop.spec_0 do
+    throwError "expected the recursive loop to specialize"
+  let uses := extraModUses.getEntries (asyncMode := .sync) env
+  unless uses.any (fun u => u.module == `Init.Data.Nat.Bitwise.Basic && u.isExported && !u.isMeta) do
+    throwError "expected the compiler's public import for the division by two"
+
 mutual
 def scalar (x : Nat) : Nat := x + 1
 def segment (xs : List Nat) : Nat :=

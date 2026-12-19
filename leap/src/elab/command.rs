@@ -2054,10 +2054,13 @@ impl<C: Core> Elab<C> {
     /// Publish a predefinition clique's recursive tags and apply its after-type-checking attributes.
     pub(super) fn apply_predef_group_attrs(&mut self, group: &super::decl::PreDefGroup,
         mut apply: impl FnMut(&mut Self, Name, &[Syntax]) -> R<()>) -> R<()> {
-        self.with_unary_reducibility(group.from_unary, |me| {
-            me.begin_predef_group(group)?;
+        use super::decl::TypeCheckingAttrs;
+        self.with_unary_reducibility(group.type_checking == TypeCheckingAttrs::PendingUnary, |me| {
+            let pending = group.type_checking != TypeCheckingAttrs::Applied;
+            if pending { me.begin_predef_group(group)?; }
             for (name, attrs) in &group.members {
-                apply(me, *name, attrs)?;
+                // Publication still has to run the command's declaration modifiers.
+                apply(me, *name, if pending { attrs } else { &[] })?;
             }
             Ok(())
         })
