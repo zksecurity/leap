@@ -13706,10 +13706,8 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     if let Err(error) = rt.elab().check_realization_owner(for_const, Some(n)) {
         return super::boundary::ex_error(rt, error);
     }
-    let base = rt.host.exts.touched_realizations_base.min(rt.host.exts.touched_realizations.len());
     if !rt.elab().is_imported_const(for_const)
-        && let Some(first) = rt.host.exts.touched_realizations[base..].iter().find(|e| e.name == for_const)
-        && first.prev_enabled.is_none()
+        && realize::enabled_only_in_current_lean_frame(rt, for_const)
         && realize::local_realization_context(rt, env0.ref_handle(), call.for_const)?.is_none()
     {
         let owner = rt.elab().m.st_ref().names.display(for_const).to_string();

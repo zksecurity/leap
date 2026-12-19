@@ -1382,12 +1382,24 @@ pub(super) fn initialize<C: Core>(rt: &mut Rt<H<C>>, module: Name, env: Ref<'_>)
     Ok(replace_field(env.borrow(), 5, some_obj(context.into_obj())))
 }
 
+/// Whether `n` was enabled only by Lean `enableRealizationsForConst` during the innermost active command/frame
+/// (not already enabled beforehand), so whether a given `Environment` enables it is decided solely by `env.field(6)`.
+pub(super) fn enabled_only_in_current_lean_frame<C: Core>(rt: &Rt<H<C>>, n: Name) -> bool {
+    let base = rt.host.exts.touched_realizations_base.min(rt.host.exts.touched_realizations.len());
+    rt.host.exts.touched_realizations[base..]
+        .iter()
+        .find(|e| e.name == n)
+        .is_some_and(|first| first.prev_enabled.is_none() && first.prev_declared.is_none())
+}
+
 lean_rt::prim! {
     /// `areRealizationsEnabledForConst (env : @&) (c : @&)`.
     pub(super) fn enabled[C: Core](rt: H<C>, env: Ref, name: Ref) -> u8 {
         if with_environment(rt, super::Env::of(env)?, |rt| lean_module_idx(rt, name))?.is_some() { return Ok(1); }
-        let enabled = !context_lookup(rt, env.field(6), name)?.borrow().is_scalar();
-        Ok((enabled || declared_realizes(rt, name)) as u8)
+        if !context_lookup(rt, env.field(6), name)?.borrow().is_scalar() { return Ok(1); }
+        let n = super::super::syntax::native_name_ref(&mut rt.host, name);
+        if enabled_only_in_current_lean_frame(rt, n) { return Ok(0); }
+        Ok(declared_realizes(rt, name) as u8)
     }
 }
 
