@@ -260,7 +260,7 @@ pub(super) fn give_macro_scope<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, lean_r
 /// (`exception`).
 pub(super) fn finish<C: Core, T>(
     rt: &mut Rt<H<C>>, env0: &super::env::State,
-    r: Obj<EstOut<Any, Any, FrameOut<T>>>, epoch0: usize, touched0: usize,
+    r: Obj<EstOut<Any, Any, FrameOut<T>>>, epoch0: usize, touched0: (usize, usize),
 ) -> R<Ran<T>> {
     let out = match r.borrow().view() {
         EstOutView::Ok(v) => v.field0().to_owned(),
@@ -294,10 +294,13 @@ pub(super) fn finish<C: Core, T>(
 }
 
 /// Publish the constants and extension entries a Lean frame's final environment retains.
-pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::State, env: Ref<'_>, epoch0: usize, touched0: usize) -> R<()> {
+pub(super) fn finish_environment<C: Core>(rt: &mut Rt<H<C>>, env0: &super::env::State, env: Ref<'_>, epoch0: usize, touched0: (usize, usize)) -> R<()> {
     super::env::frame_ended(rt, super::env::Env::of(env)?)?;
     let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
-    super::env::reconcile_realizations(rt, touched0, env, keep_for_outer)?;
+    let retained = super::env::reconcile_realizations(rt, touched0, env, keep_for_outer)?;
+    if !retained.is_empty() && let Some(state) = rt.host.core_state() {
+        super::env::adopt_realization_contexts(rt, state.borrow(), &retained)?;
+    }
     // Drop constants removed by `withoutModifyingEnv` before a later kernel request can publish them.
     if rt.host.exts.newest_epoch() != epoch0 {
         let _ = super::forget_unseen(rt, epoch0, env).map_err(lean_rt::interp::Trap)?;
@@ -381,7 +384,7 @@ mod tests {
             let error = calls::io_user_error(rt, Obj::string_of("frame runner failed")).unwrap();
             let error: Obj<EstOut<Any, Any, FrameOut<Any>>> = Obj::<EstOut<Any, Any, FrameOut<Any>>>::error(error);
             let initial = super::super::env::State::from(Obj::scalar(0));
-            let Err(lean_rt::interp::Trap(message)) = finish(rt, &initial, error, 0, 0) else { panic!("an IO error must trap") };
+            let Err(lean_rt::interp::Trap(message)) = finish(rt, &initial, error, 0, (0, 0)) else { panic!("an IO error must trap") };
             assert!(message.contains("frame runner failed"), "{message}");
         }).unwrap().join().unwrap();
     }

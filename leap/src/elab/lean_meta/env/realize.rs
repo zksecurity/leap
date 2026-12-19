@@ -1309,6 +1309,24 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
     })
 }
 
+/// Insert `(name, ctx)` into `env`'s `localRealizationCtxMap` (field 6), matching `enableRealizationsForConst`.
+pub(super) fn insert_local_realization_context<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env: Ref<'_>,
+    name: Ref<'_>,
+    ctx: Obj,
+) -> R<Obj> {
+    let checked = super::Env::of(env)?;
+    if !checked.full() {
+        return Ok(env.to_owned());
+    }
+    let f = rt.host.fns.realization_helpers[3];
+    let map = helper_obj(rt, f, [checked.get().field(6).to_owned(), name.to_owned(), ctx])?;
+    let mut copy = checked.get().copy_ctor();
+    copy.set(6, map);
+    Ok(copy)
+}
+
 /// If `env`'s `localRealizationCtxMap` (field 6) holds a realization context for `name`, return it.
 pub(super) fn local_realization_context<C: Core>(
     rt: &mut Rt<H<C>>,
@@ -1408,8 +1426,14 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     let status = super::super::boundary::reducibility_status_cached(rt, env, name.downcast::<lean::Name>().map_err(Trap)?)?;
     use crate::info::Red;
     let status = [Red::Reducible, Red::Semireducible, Red::Irreducible, Red::ImplicitReducible, Red::InstanceReducible][status as usize];
-    let prev_declared = rt.host.exts.realizations.declared.get(&n.0).cloned();
-    let prev_aux = rt.host.exts.realization_aux_lemmas.get(&n).cloned();
+    let prev = super::TouchedRealization {
+        name: n,
+        prev_declared: rt.host.exts.realizations.declared.get(&n.0).cloned(),
+        prev_aux: rt.host.exts.realization_aux_lemmas.get(&n).cloned(),
+        prev_enabled: rt.elab().realizations_enabled.get(&n).copied(),
+        prev_env_len: rt.elab().realization_env_len.get(&n).copied(),
+        prev_snap: rt.elab().realization_snap.get(&n).copied(),
+    };
     let env_checked = super::Env::of(env)?;
     let in_active = env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active;
     if in_active {
@@ -1433,7 +1457,7 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     context.set(0, saved);
     drop(out);
     rt.host.exts.realizations.declared.insert(n.0, State::from(context.clone()));
-    rt.host.exts.touched_realizations.push((n, prev_declared, prev_aux));
+    rt.host.exts.touched_realizations.push(prev);
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [after.to_owned(), name.to_owned(), context])?;
     let mut copy = result.borrow().copy_ctor();

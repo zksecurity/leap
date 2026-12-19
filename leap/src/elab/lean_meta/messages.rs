@@ -589,9 +589,9 @@ pub(super) fn run_frame<C: Core, T>(
     let result = (|| {
         let ref_stx = syntax::to_lean_owned(&mut rt.host, reference);
         let epoch0 = rt.host.exts.newest_epoch();
-        let touched0 = super::env::touched_realizations_mark(rt);
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx, roots, ref_stx, command: false })?;
         let env0 = env::State::of(spec.borrow().env());
+        let touched0 = super::env::enter_touched_realizations(rt);
         let out = match run(rt, spec.clone()) {
             Ok(out) => out,
             Err(t) => {

@@ -1491,7 +1491,6 @@ fn native_callback<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, ctx: &mut SimpCtx, ro
         };
         let c = rt.elab().m.lctx();
         let epoch0 = rt.host.exts.newest_epoch();
-        let touched0 = env::touched_realizations_mark(rt);
         let spec = super::frame::callback_spec(rt, super::frame::FrameIn { lctx: c, roots: &roots, ref_stx: Obj::<lean_rt::views::Syntax>::missing(), command: false })?;
         let env0 = env::State::of(spec.borrow().env());
         let config = lean_config(&ctx.cfg);
@@ -1541,13 +1540,16 @@ fn native_callback<C: Core, T>(rt: &mut Rt<H<C>>, f: &Obj, ctx: &mut SimpCtx, ro
         let senv = Rc::new(env);
         state::run_entered(rt, senv.id());
         let outer_core = rt.host.replace_core_state(Some(senv.cs_ref.clone()));
+        let touched0 = env::enter_touched_realizations(rt);
         let result = callback_in(rt, f, &senv, ctx, root);
         rt.host.replace_core_state(outer_core);
         state::run_dropped(rt, senv.id());
         if result.is_ok() {
             let env = boundary::state_env(senv.cs_ref.borrow());
-            if !env.borrow().same(env0.ref_handle()) || rt.host.exts.newest_epoch() != epoch0 || env::touched_realizations_mark(rt) > touched0 {
+            if !env.borrow().same(env0.ref_handle()) || rt.host.exts.newest_epoch() != epoch0 || env::touched_realizations_mark(rt) > touched0.0 {
                 super::frame::finish_environment(rt, &env0, env.borrow(), epoch0, touched0)?;
+            } else {
+                rt.host.exts.touched_realizations_base = touched0.1;
             }
         } else {
             let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();

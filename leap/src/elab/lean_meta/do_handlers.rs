@@ -61,9 +61,9 @@ impl<C: Core> Elab<C> {
         let result = (|| {
             let stx = syntax::to_lean_owned(&mut rt.host, reference);
             let epoch0 = rt.host.exts.newest_epoch();
-            let touched0 = env::touched_realizations_mark(rt);
             let spec = frame::spec(rt, frame::FrameIn { lctx: ctx, roots, ref_stx: stx, command: false }).map_err(trap)?;
             let mark = rt.host.term_states.roots();
+            let touched0 = env::enter_touched_realizations(rt);
             let out = run(rt, spec.clone());
             boundary::end_term_state_roots(rt, mark);
             let env0 = env::State::of(spec.borrow().env().erase());

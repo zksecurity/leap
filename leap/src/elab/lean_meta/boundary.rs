@@ -2938,6 +2938,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
     let opts = command_options(rt, csref)?;
     let consts0 = rt.elab().effects.consts.len();
     let before = super::env::forwarded_start(rt);
+    let touched0 = super::env::touched_realizations_mark(rt);
     let parser0 = rt.elab().effects.parser.len();
     // A refusal of the kernel's before this command is not its.
     drop(rt.elab().m.take_kernel_report());
@@ -3003,7 +3004,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
     // that goes back to an earlier environment drops it, as it drops what Lean code adds (`withoutModifyingEnv`, a
     // docstring's examples). Lean code's parser extension takes up the syntax it declared.
     let added: Vec<crate::name::Name> = rt.elab().effects.consts[consts0..].iter().map(|c| c.name).collect();
-    let epoch = super::env::forwarded_effects(rt, before, &added, states, csref)?;
+    let epoch = super::env::forwarded_effects(rt, before, &added, states, touched0, csref)?;
     if let Some(layer) = layer {
         super::env::bind_record_layer_at(rt, layer, epoch);
     }

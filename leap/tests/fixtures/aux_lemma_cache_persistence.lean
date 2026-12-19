@@ -165,9 +165,10 @@ run_cmd liftTermElabM do
   if ((auxLemmasExt.getState envOut3).lemmas.find? keyErr).isSome then
     throwError "expected failed realizeConst entry not to leak into outer auxLemmasExt"
 
--- 4. Command-spanning realization snapshot must retain lasting `Expr` handles (no K_DEAD trap),
---    and `withoutModifyingEnv (enableRealizationsForConst ...)` must not pin an abandoned snapshot.
-run_cmd liftTermElabM do
+-- 4. Command-spanning realization snapshot (including through a forwarded `wrap_cmd` wrapper) must
+--    retain lasting `Expr` handles (no K_DEAD trap), and `withoutModifyingEnv (enableRealizationsForConst ...)`
+--    must neither pin an abandoned snapshot nor leave `realizeConst` enabled.
+wrap_cmd run_cmd liftTermElabM do
   let pf := mkApp2 (mkConst ``Eq.refl [Level.one]) (mkConst ``Nat) (mkNatLit 50)
   let ty ← inferType pf
   let _ ← mkAuxLemma [] ty pf (cache := true)
@@ -305,6 +306,44 @@ run_cmd liftTermElabM do
   -- Retain `firstEnv` across the command boundary so the next command must see `seeded52`.
   setEnv firstEnv
 
+  -- Discarded `enableRealizationsForConst` inside `withoutModifyingEnv` (without re-enabling) must
+  -- reject `realizeConst` before running its callback, both in this command and in the next command.
+  addDecl <| .defnDecl {
+    name := `localDiscardedOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 54
+    hints := .abbrev
+    safety := .safe
+  }
+  withoutModifyingEnv do
+    enableRealizationsForConst `localDiscardedOwner
+  if areRealizationsEnabledForConst (← getEnv) `localDiscardedOwner then
+    throwError "expected localDiscardedOwner realizations to be disabled in same command"
+  let ranSameRef ← IO.mkRef false
+  let rejectedSame ←
+    try
+      realizeConst `localDiscardedOwner `localDiscardedOwner.aux_discarded_same do
+        ranSameRef.set true
+      pure false
+    catch _ =>
+      pure true
+  unless rejectedSame && !(← ranSameRef.get) do
+    throwError "expected realizeConst on discarded owner to fail before callback in same command"
+
+elab "wrap_cmd_discard " cmd:command : command => withoutModifyingEnv (elabCommand cmd)
+
+wrap_cmd_discard run_cmd liftTermElabM do
+  addDecl <| .defnDecl {
+    name := `localDiscardWrapOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 55
+    hints := .abbrev
+    safety := .safe
+  }
+  enableRealizationsForConst `localDiscardWrapOwner
+
 run_cmd liftTermElabM do
   let (ty52, _) := mkEqNat 52
   realizeConst `localSwitchOwner `localSwitchOwner.aux_switch_next_cmd do
@@ -318,6 +357,32 @@ run_cmd liftTermElabM do
       type := mkConst ``True
       value := mkConst ``True.intro
     }
+
+  if areRealizationsEnabledForConst (← getEnv) `localDiscardedOwner then
+    throwError "expected localDiscardedOwner realizations to remain disabled in next command"
+  let ranNextRef ← IO.mkRef false
+  let rejectedNext ←
+    try
+      realizeConst `localDiscardedOwner `localDiscardedOwner.aux_discarded_next do
+        ranNextRef.set true
+      pure false
+    catch _ =>
+      pure true
+  unless rejectedNext && !(← ranNextRef.get) do
+    throwError "expected realizeConst on discarded owner to fail before callback in next command"
+
+  if areRealizationsEnabledForConst (← getEnv) `localDiscardWrapOwner then
+    throwError "expected wrap_cmd_discard owner realizations to remain disabled in next command"
+  let ranWrapRef ← IO.mkRef false
+  let rejectedWrap ←
+    try
+      realizeConst `localDiscardWrapOwner `localDiscardWrapOwner.aux_discarded_wrap do
+        ranWrapRef.set true
+      pure false
+    catch _ =>
+      pure true
+  unless rejectedWrap && !(← ranWrapRef.get) do
+    throwError "expected realizeConst on wrap_cmd_discard owner to fail before callback"
 
   logInfo "aux_lemma_cache_persistence ok"
 

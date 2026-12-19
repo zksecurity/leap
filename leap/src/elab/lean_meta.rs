@@ -2888,7 +2888,6 @@ impl<C: Core> Meta<C> {
         let module_n = rt.elab().module;
         let env0_root = env::environment(rt, module_n).map_err(tr)?;
         let epoch0 = rt.host.exts.newest_epoch();
-        let touched0 = env::touched_realizations_mark(rt);
         let xcache_stored0 = rt.elab().m.engine().xcache_stored();
         let forwarded0 = env::forwarded_mark(rt);
         let mark0 = rt.elab().realized_undo.len();
@@ -2928,6 +2927,7 @@ impl<C: Core> Meta<C> {
         } else {
             (None, None, None, None)
         };
+        let touched0 = env::enter_touched_realizations(rt);
         rt.host.lean_commands += 1;
         let r = run(rt, spec);
         let snap1_raw = match &before {
@@ -3061,7 +3061,6 @@ impl<C: Core> Meta<C> {
             }
         }
         let epoch0 = rt.host.exts.newest_epoch();
-        let touched0 = env::touched_realizations_mark(rt);
         let spec = frame::spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: stx.clone(), command: false }).map_err(tr)?;
         let expected = match expected {
             None => Obj::none(),
@@ -3070,6 +3069,7 @@ impl<C: Core> Meta<C> {
         let elab_fn = closure(rt, f).map_err(tr)?;
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
+        let touched0 = env::enter_touched_realizations(rt);
         let r = lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased);
         boundary::end_term_state_roots(rt, roots);
         let r = match r {
@@ -3109,7 +3109,6 @@ impl<C: Core> Meta<C> {
         let elab = rt.elab();
         let c = elab.tactic_lctx.unwrap_or_else(|| elab.m.lctx());
         let epoch0 = rt.host.exts.newest_epoch();
-        let touched0 = env::touched_realizations_mark(rt);
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: reference, command: false }).map_err(tr)?;
         let gl = lean_goals(&mut rt.host, goals);
         let tac = closure(rt, f).map_err(tr)?;
@@ -3120,6 +3119,7 @@ impl<C: Core> Meta<C> {
         let env0 = env::State::of(spec.borrow().env());
         let roots = rt.host.term_states.roots();
         let recover = rt.elab().tactic_recover;
+        let touched0 = env::enter_touched_realizations(rt);
         let r = lean_rt::calls::run_tactic(rt, spec, tac, elaborator, stx, gl, recover, lean_rt::typed::Erased);
         boundary::end_term_state_roots(rt, roots);
         let r = match r {
