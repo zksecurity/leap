@@ -2305,7 +2305,8 @@ private theorem build_diagnostic_false_poll_sim
     erw [he0, bind_ok]
     exact ⟨rfl, hwf, hfr, hrec⟩
 
-private abbrev ExcLoop00In :=
+/-- Inputs carried by the diagnostic binder loop. -/
+abbrev DiagnosticBinderLoopInput :=
   alloc.vec.into_iter.IntoIter (nbe.diagnostic.DiagnosticState × nbe.V × Option U32) ×
   nbe.Engine × nbe.diagnostic.DiagnosticState × nbe.diagnostic.DiagnosticState ×
   core.result.Result (error_ast.Error error.Diagnostic) nbe.Fail ×
@@ -2339,7 +2340,7 @@ private theorem exception_loop0_loop0_false_poll_sim
       EvalTransferWF res.1 ∧ EngineStepFrame en res.1 ∧
       (HasRecMode false en → HasRecMode false res.1) := by
   rw [Twin.Body.Kernel.nbe.diagnostic.exception_loop0_loop0.eq_body] at run
-  let spec (_ : Unit) (p : ExcLoop00In) (start : Cursor pureSignature)
+  let spec (_ : Unit) (p : DiagnosticBinderLoopInput) (start : Cursor pureSignature)
       (res : nbe.Engine × core.result.Result (error_ast.Error error.Diagnostic) nbe.Fail)
       (finish : Cursor pureSignature) :=
     (∃ used, start = used ++ finish) ∧

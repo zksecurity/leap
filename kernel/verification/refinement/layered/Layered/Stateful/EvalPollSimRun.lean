@@ -1073,16 +1073,6 @@ private theorem source_binder_run_post
   exact .of_teuc laws wf step
     (mode.of_eq fields.2.1 fields.2.2.1 fields.2.2.2.1 fields.2.2.2.2)
 
-private abbrev ExcLoop00In :=
-  alloc.vec.into_iter.IntoIter (nbe.diagnostic.DiagnosticState × nbe.V × Option U32) ×
-  nbe.Engine × nbe.diagnostic.DiagnosticState × nbe.diagnostic.DiagnosticState ×
-  core.result.Result (error_ast.Error error.Diagnostic) nbe.Fail ×
-  env.Environment × synthetic.Context ×
-  Slice scope_backend.PackedNode × Slice (Array U32 2#usize) × Slice env.DeclMeta ×
-  env.Environment × synthetic.Context ×
-  Slice scope_backend.PackedNode × Slice (Array U32 2#usize) × Slice env.DeclMeta ×
-  env.Environment × synthetic.Context
-
 private theorem exception_binders_run_post
     {keeps : term.Terms → term.Terms → Prop} (laws : CheckerTermFrame keeps)
     {own : Option InputId} {q rest : Cursor pureSignature}
@@ -1103,7 +1093,7 @@ private theorem exception_binders_run_post
       it en ds saved result e c s s1 s2 e1 c1 s3 s4 s5 e2 c2).entry q = Result.ok (res, rest)) :
     CheckerRunPost track keeps en res.1 := by
   rw [Twin.Body.Kernel.nbe.diagnostic.exception_loop0_loop0.eq_body] at run
-  let spec (_ : Unit) (p : ExcLoop00In) (start : Cursor pureSignature)
+  let spec (_ : Unit) (p : DiagnosticBinderLoopInput) (start : Cursor pureSignature)
       (out : nbe.Engine × core.result.Result (error_ast.Error error.Diagnostic) nbe.Fail)
       (finish : Cursor pureSignature) :=
     (∃ used, start = used ++ finish) ∧
