@@ -1119,7 +1119,6 @@ run_cmd do
     getEnv
   elabCommand (← `(command| def $(mkIdent `selected):ident : Bool := true))
   setEnv first
-run_cmd do
   withoutModifyingEnv <| elabCommand (← `(command| def $(mkIdent `sibling):ident : Nat := 9))
   elabCommand (← `(command| def $(mkIdent `retained):ident : Nat := 8))
 
@@ -1129,6 +1128,10 @@ meta def inspectBranch (key : String) : MetaM Unit := do
     let view ← Meta.realizeValue n key do
       let env ← getEnv
       let some d := env.find? `selected | throwError "lost selected"
+      let some k := env.toKernelEnv.find? `selected | throwError "lost kernel entry"
+      let some a := env.findAsync? `selected | throwError "lost async entry"
+      unless k.type == d.type && a.sig.get.type == d.type && a.constInfo.get.type == d.type do
+        throwError "inconsistent views of selected"
       return s!"{d.type.isConstOf ``Nat} {env.contains `sibling} {env.contains `retained}"
     let expected := if n == `selected then "true false false" else "true false true"
     unless view == expected do throwError "wrong environment for {n}: {view}"

@@ -728,6 +728,8 @@ impl Binding {
 #[derive(Clone, Default)]
 struct BoundConstants {
     map: Bindings,
+    /// Names with an earlier binding selectable by another constants epoch.
+    alternatives: usize,
     /// Each binding made, with the newest constants epoch at the time: nondecreasing, as bindings at an epoch are made
     /// once it exists.
     log: im::Vector<(usize, u32)>,
@@ -750,13 +752,18 @@ impl std::ops::Deref for BoundConstants {
 impl BoundConstants {
     fn insert(&mut self, n: u32, binding: Binding, newest: usize) {
         self.log.push_back((newest, n));
-        self.map.insert(n, binding);
+        self.alternatives += usize::from(binding.previous.is_some());
+        if let Some(old) = self.map.insert(n, binding) {
+            self.alternatives -= usize::from(old.previous.is_some());
+        }
     }
 
     fn remove(&mut self, n: u32) -> Option<Binding> {
         self.hidden.clear();
         self.last_hidden = None;
-        self.map.remove(&n)
+        let old = self.map.remove(&n)?;
+        self.alternatives -= usize::from(old.previous.is_some());
+        Some(old)
     }
 
     /// Drop the bindings of the modules `keep` refuses.
@@ -4489,52 +4496,34 @@ impl From<State> for Constant {
     fn from(s: State) -> Self { Self(s) }
 }
 
-/// The version removed from the native index while this constants map was still alive.
-/// Whether `consts` holds a retired or extra constant for `n` (without cloning its `State`).
+/// A constant retained by this environment, including an explicit absence
+/// in the public view. A shared bindings root can still select a sibling's
+/// earlier installation when the environment was restored before a freeze.
 #[inline]
-fn has_retired_constant<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<bool> {
+fn retained_form<'a, C: Core>(rt: &'a Rt<H<C>>, consts: Ref<'a>, n: Name, public: bool) -> Option<Option<Ref<'a>>> {
     let map = constants_ref(consts);
-    if map.extra.is_none() && map.bindings.ptr_eq(&rt.host.exts.added_at) && rt.host.exts.discarded.is_empty() {
-        return None;
-    }
     if let Some(ci) = map.extra.as_ref().and_then(|e| e.get(&n.0)) {
-        return Some(ci.0.is_some());
+        return Some(ci.0.as_ref().map(|o| o.borrow()));
     }
+    let exts = &rt.host.exts;
+    let same = map.bindings.ptr_eq(&exts.added_at);
     let seen = realize::epoch(map.epoch_scope);
-    if !map.bindings.ptr_eq(&rt.host.exts.added_at)
-        && let Some(binding) = map.bindings.get(&n.0).and_then(|b| b.seen_by(&rt.host.exts.epochs, seen))
+    if (!same || exts.added_at.alternatives != 0)
+        && let Some(head) = map.bindings.get(&n.0)
+        && (!same || !exts.sees_epoch(seen, head.epoch))
+        && let Some(binding) = head.seen_by(&exts.epochs, seen)
         && let Some(RetiredConstant { forms, .. }) = binding.retired.get()
     {
         let m = &rt.host.elab_ref().m;
-        if m.is_hidden(n) && m.find_kernel(n).is_none() { return Some(false); }
-        return Some(forms[public as usize].is_some());
+        if m.is_hidden(n) && m.find_kernel(n).is_none() { return Some(None); }
+        return Some(forms[public as usize].as_ref().map(State::ref_handle));
     }
-    let exts = &rt.host.exts;
     let (_, forms) = exts.discarded.get(&n.0)?.iter().rev().find(|&&(e, _)| exts.sees_epoch(seen, e))?;
-    Some(forms[public as usize].is_some())
+    Some(forms[public as usize].as_ref().map(State::ref_handle))
 }
 
-fn retired_constant<C: Core>(rt: &mut Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<Option<State>> {
-    let map = constants_ref(consts);
-    if map.extra.is_none() && map.bindings.ptr_eq(&rt.host.exts.added_at) && rt.host.exts.discarded.is_empty() {
-        return None;
-    }
-    if let Some(ci) = map.extra.as_ref().and_then(|e| e.get(&n.0)) {
-        return Some(ci.0.as_ref().map(|o| State::of(o.borrow())));
-    }
-    let seen = realize::epoch(map.epoch_scope);
-    if !map.bindings.ptr_eq(&rt.host.exts.added_at)
-        && let Some(binding) = map.bindings.get(&n.0).and_then(|b| b.seen_by(&rt.host.exts.epochs, seen))
-        && let Some(RetiredConstant { forms, .. }) = binding.retired.get()
-    {
-        let m = &rt.elab().m;
-        if m.is_hidden(n) && m.find_kernel(n).is_none() { return Some(None); }
-        return Some(forms[public as usize].clone());
-    }
-    // A constant of a discarded branch the environment saw.
-    let exts = &rt.host.exts;
-    let (_, forms) = exts.discarded.get(&n.0)?.iter().rev().find(|&&(e, _)| exts.sees_epoch(seen, e))?;
-    Some(forms[public as usize].clone())
+fn retired_constant<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name, public: bool) -> Option<Option<State>> {
+    retained_form(rt, consts, n, public).map(|ci| ci.map(State::of))
 }
 
 /// A saved environment can see an earlier installation of this name. Check that installation's visibility.
@@ -6142,8 +6131,8 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
     if kernel_only_binding(rt, consts, n) {
         return Ok(0);
     }
-    if let Some(present) = has_retired_constant(rt, consts, n, env.exporting()) {
-        return Ok(present as u64);
+    if let Some(form) = retained_form(rt, consts, n, env.exporting()) {
+        return Ok(form.is_some() as u64);
     }
     if env.exporting() {
         return Ok((!hidden(rt, env, n) && rt.elab().m.contains_public(n)) as u64);

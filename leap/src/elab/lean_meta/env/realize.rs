@@ -23,13 +23,13 @@ pub(super) struct Declared {
     pub(super) live: im::HashMap<u32, State, rustc_hash::FxBuildHasher>,
     // Two sibling environments can bind the same name. An installation
     // displaced by the other remains selectable by the saved environment.
-    earlier: im::HashMap<u32, Earlier, rustc_hash::FxBuildHasher>,
+    earlier: im::HashMap<(u32, u32), Earlier, rustc_hash::FxBuildHasher>,
 }
 
 #[derive(Clone)]
 struct Earlier {
     context: State,
-    order: usize,
+    order: Option<usize>,
     limit: Option<usize>,
     caches: Option<(usize, usize)>,
     equation: Option<(usize, usize)>,
@@ -38,26 +38,26 @@ struct Earlier {
 pub(super) fn supersede_context<C: Core>(rt: &mut Rt<H<C>>, n: Name, installation: u32) {
     let Some(context) = rt.host.exts.realizations.declared.live.remove(&n.0) else { return };
     let e = rt.elab();
-    let Some(order) = e.realizations_enabled.positions.remove(&n) else { return };
     let earlier = Earlier {
-        context, order,
+        context,
+        order: e.realizations_enabled.positions.remove(&n),
         limit: e.realization_env_len.remove(&n),
         caches: e.realization_snap.remove(&n),
         equation: e.equation_views.take(n),
     };
-    rt.host.exts.realizations.declared.earlier.insert(installation, earlier);
+    rt.host.exts.realizations.declared.earlier.insert((n.0, installation), earlier);
 }
 
 /// Select the context of the installation restored by the constants epoch.
 pub(in crate::elab::lean_meta) fn restore_declaration_context<C: Core>(rt: &mut Rt<H<C>>, n: Name, kept: Option<u32>) {
     let declared = &mut rt.host.exts.realizations.declared;
     declared.live.remove(&n.0);
-    let earlier = kept.and_then(|i| declared.earlier.remove(&i));
+    let earlier = kept.and_then(|i| declared.earlier.remove(&(n.0, i)));
     let e = rt.elab();
     e.forget_realization_context(n);
     e.equation_views.take(n);
     if let Some(old) = earlier {
-        e.realizations_enabled.install(n, old.order);
+        if let Some(order) = old.order { e.realizations_enabled.install(n, order); }
         if let Some(len) = old.limit { e.realization_env_len.insert(n, len); }
         if let Some(caches) = old.caches { e.realization_snap.insert(n, caches); }
         if let Some(slot) = old.equation { e.equation_views.reinstate(n, slot); }
@@ -1507,7 +1507,7 @@ fn declared_context<'a, C: Core>(rt: &'a Rt<H<C>>, env: super::Env<'_>, n: Name)
         let map = super::constants_ref(env.constants());
         let binding = map.bindings.get(&n.0).or_else(|| rt.host.exts.added_at.get(&n.0));
         if let Some(i) = binding.and_then(|b| b.seen_by(&rt.host.exts.epochs, env.epoch())?.installation)
-            && let Some(old) = scopes.declared.earlier.get(&i)
+            && let Some(old) = scopes.declared.earlier.get(&(n.0, i))
         {
             return Some(&old.context);
         }
