@@ -1877,7 +1877,7 @@ run_meta do
 
 #[test]
 fn proof_pool_looks_up_reserved_names_across_branches() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Meta.Eqns\npublic meta import Lean.Compiler.LCNF.PublicDeclsExt");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Meta.Match.MatchEqsExt\npublic meta import Lean.Meta.Eqns\npublic meta import Lean.Compiler.LCNF.PublicDeclsExt");
     source.push_str(r#"
 open Lean
 @[expose] def subject (x : Nat) := x + 1
@@ -1919,6 +1919,18 @@ run_meta do
   guard (Compiler.LCNF.isDeclPublic e n)
   for view in [e, e.setExporting true] do
     guard (!(view.contains n false) && (view.findAsync? n).isNone)
+
+@[expose] def selectBranch (n : Nat) : Nat := match n with
+  | 0 => 2
+  | k+1 => k
+
+theorem resumeCaller : True := by
+  run_tac do
+    let x ← Meta.mkFreshExprMVar (mkConst `Nat)
+    let _ ← Meta.Match.getEquationsFor `selectBranch.match_1
+    guard (← Meta.isDefEq x (mkNatLit 2))
+    guard ((← instantiateMVars x) == mkNatLit 2)
+  trivial
 "#);
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

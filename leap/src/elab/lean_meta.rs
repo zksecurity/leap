@@ -6955,9 +6955,17 @@ impl<C: Core> Elab<C> {
         };
         let fixed = vec![inlines.erase(), impls.erase(), arr.erase()];
         let cmd = partial(&meta.rt, f, fixed);
+        // A tactic can request matcher equations while its MetaM frame
+        // is live. The splitter compiler owns a separate command frame.
+        // Its final restore must return to the realization's entry point
+        // and leave all of the tactic's saved contexts available.
+        let caller = meta.rt.host.sync.suspend_command();
+        let command = meta.rt.host.command;
         let r = meta.run_lean_command(Obj::<lean_rt::views::Syntax>::missing(), |rt, spec| {
             lean_rt::calls::run_command(rt, spec, cmd.clone(), Obj::<lean_rt::views::Syntax>::missing(), lean_rt::typed::Erased)
         });
+        meta.rt.host.command = command;
+        meta.rt.host.sync.resume_command(caller);
         drop(meta);
         match r {
             Ok(Some(recs)) => self.take_records(recs),
