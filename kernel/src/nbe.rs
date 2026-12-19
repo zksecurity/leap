@@ -6591,9 +6591,9 @@ impl<'a> Engine<'a> {
 
     /// Eta for structures: a constructor application `y`, applied to at most
     /// its parameters and fields, against any `x` of the same type. When `y`
-    /// is under-applied, `x` and `y` are both applied to fresh variables for
-    /// `y`'s remaining binders before the fields are compared
-    /// (`try_eta_struct_core`).
+    /// is under-applied, which the rules allow from Lean 4.37, `x` and `y` are
+    /// both applied to fresh variables for `y`'s remaining binders before the
+    /// fields are compared (`try_eta_struct_core`).
     fn conv_structure_eta(&mut self, x: V, y: V) -> Result<bool> {
         let Val::Neutral(Head::Const(c, _, Class::Constructor), sp) = self.view().val(y) else {
             return Ok(false);
@@ -6612,6 +6612,10 @@ impl<'a> Engine<'a> {
         let arity = add_arity(params, fields);
         let applied = self.view().spine_len(sp) as usize;
         if !self.view().nonrec_structure(induct) || applied > arity {
+            return Ok(false);
+        }
+        // Lean 4.36's `try_eta_struct_core` takes a saturated constructor only.
+        if applied < arity && !self.config.rules.partial_struct_eta {
             return Ok(false);
         }
         let tx = self.value_type(x)?;
