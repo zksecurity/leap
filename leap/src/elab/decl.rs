@@ -2566,13 +2566,6 @@ impl<C: Core> Elab<C> {
         self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: None, compiler_options: None });
     }
 
-    /// `queue_compile` of the constants a realization for `for_const` made (`realizeConst` compiles them in the
-    /// environment `enableRealizationsForConst` saved for it).
-    pub(in crate::elab) fn queue_realization_compile(&mut self, names: Vec<Name>, errors: super::CompileErrors, for_const: Name) {
-        let reference = self.reference.clone();
-        self.compile_queue.push(super::CompileGroup { names, errors, reference, realized_for: Some(for_const), compiler_options: None });
-    }
-
     /// The forks of the declaration name generator when a declaration of `kind` is added under `Elab.async`:
     /// `addDecl` checks it in a task, and `compileDecl` (when `compiled`) compiles a definition in one, each forking
     /// the generator (`wrapAsync`'s `mkChild`).

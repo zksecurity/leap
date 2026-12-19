@@ -2240,8 +2240,8 @@ impl<C: Core> Elab<C> {
         let d = super::decl::AuxDecl { name, lparams: c.level_params.clone(), ty: c.ty, value: c.value, kind: super::decl::AuxKind::Def(crate::env::Hints::Abbrev), exported: self.aux_export(name, super::decl::AuxKind::Def(crate::env::Hints::Abbrev)), unsafe_, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone };
         let red = (!private).then_some(crate::info::Red::InstanceReducible);
         self.pending_matcher = Some((d, red));
-        // `mkMatcherAuxDefinition`'s (and the splitter's) `setInlineAttribute`.
-        if compile {
+        // A splitter installs its inline attribute in the realization.
+        if compile && !splitter {
             self.set_inline(name, 0);
         }
         Ok((mk(self, name), true))
@@ -2261,7 +2261,7 @@ impl<C: Core> Elab<C> {
         // `addMatcher`'s `enableRealizationsForConst`, a splitter's too.
         self.enable_realizations(d.name);
         if self.m.opts().bootstrap_gen_matcher_code {
-            self.queue_realization_compile(vec![d.name], super::CompileErrors::Report, for_const);
+            self.compile_splitter(d.name, super::CompileErrors::Report, for_const)?;
         }
         Ok(())
     }

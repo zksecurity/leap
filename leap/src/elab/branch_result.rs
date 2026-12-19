@@ -71,8 +71,8 @@ struct BranchRealizationMemo {
     names: BranchTerms,
     entries: Vec<(u32, Vec<u32>, Vec<(bool, serde_json::Value)>)>,
     realized: Vec<u32>,
-    enabled: Vec<(u32, usize)>,
-    next_order: usize,
+    enabled: Vec<(u32, super::RealizationSite)>,
+    next_order: u32,
     async_realized: Vec<u32>,
     branch_realized: Vec<u32>,
     dropped: Vec<u32>,
@@ -1258,7 +1258,8 @@ mod tests {
         });
         main.realized_consts.insert(made);
         main.async_realized.insert(made);
-        main.realizations_enabled.install(key, 3);
+        let site = crate::elab::RealizationSite { position: 3, private_in_public: true };
+        main.realizations_enabled.install(key, site);
         main.realizations_enabled.next = 8;
         let packet = BranchRealizationMemo::capture(&main);
         let worker = ProofWorker::start(|| Ok((Elab::new(crate::meta::Meta::new(
@@ -1268,7 +1269,7 @@ mod tests {
             packet.install(e).unwrap();
             let key = e.m.st.names.of("Proof.memo");
             let made = e.m.st.names.of("Proof.memo.eq_1");
-            assert_eq!(e.realizations_enabled.positions.get(&key), Some(&3));
+            assert_eq!(e.realizations_enabled.positions.get(&key), Some(&site));
             assert_eq!(e.realizations_enabled.next, 8);
             let memo = &e.realized_by[&key];
             assert_eq!(&*memo.consts, &[made]);

@@ -6807,6 +6807,22 @@ impl<C: Core> Elab<C> {
         self.compile_groups(groups, inlines, impls)
     }
 
+    /// `getEquationsFor` and `mkMatcherAuxDefinition` install the inline
+    /// mark and compile the splitter inside `realizeConst`. Both the IR
+    /// and its visibility are observable by the tactic requesting it.
+    pub(super) fn compile_splitter(&mut self, name: Name, errors: super::CompileErrors, owner: Name) -> R<()> {
+        let group = super::CompileGroup { names: vec![name], errors, reference: self.reference.clone(),
+            realized_for: Some(owner), compiler_options: None };
+        let start = self.compile_queue.len();
+        self.compile_batch(&[group], &[(name, 0, false)], &[], false)?;
+        // `compile_decls` records a worker's completed compilation for
+        // silent replay. Keep the realization context with that input.
+        for saved in &mut self.compile_queue[start..] {
+            if saved.names == [name] { saved.realized_for = Some(owner); }
+        }
+        Ok(())
+    }
+
     pub(super) fn compile_groups(
         &mut self,
         mut groups: Vec<super::CompileGroup>,
@@ -6845,12 +6861,22 @@ impl<C: Core> Elab<C> {
                 j += 1;
             }
             let hb = realized.then(|| self.m.enter_realization_heartbeats());
-            let (inlines, impls) = if realized { Default::default() } else { hints.take().unwrap_or_default() };
+            // The realization's own branch has a direct binding for
+            // the splitter, even after the module has joined the proof.
+            let mut inserted = Vec::new();
+            let (inlines, impls) = if realized {
+                let inlines = groups[i..j].iter().flat_map(|group| &group.names).map(|&name| {
+                    if self.branch_realized.insert(name) { inserted.push(name); }
+                    (name, 0, false)
+                }).collect();
+                (inlines, Vec::new())
+            } else { hints.take().unwrap_or_default() };
             let r = if let Some(opts) = &groups[i].compiler_options {
                 self.replay_compilation(&groups[i..j], &inlines, &impls, opts.clone())
             } else {
                 self.compile_batch(&groups[i..j], &inlines, &impls, false)
             };
+            for n in inserted { self.branch_realized.remove(&n); }
             if let Some(hb) = hb { self.m.leave_realization_heartbeats(hb); }
             r?;
             i = j;

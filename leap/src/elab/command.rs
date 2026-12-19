@@ -908,6 +908,7 @@ impl<C: Core> Elab<C> {
         self.async_realized.clear();
         self.dropped_realized.clear();
         self.branch_only_realized.clear();
+        self.private_realizations.clear();
         self.realized_by.clear();
         self.realized_consts.clear();
         self.realizations_enabled = Default::default();

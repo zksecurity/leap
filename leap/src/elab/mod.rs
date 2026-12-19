@@ -314,27 +314,35 @@ pub type Synth = im::HashMap<u32, SynthKind, std::hash::BuildHasherDefault<rustc
 /// The reference each synthetic metavariable was registered at (`SyntheticMVarDecl.stx`).
 pub type SynthRefs = im::HashMap<u32, Syntax, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>;
 
+/// A realization runs with the owner's options. A private auxiliary can
+/// belong to a public owner even when private exports are disabled.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RealizationSite {
+    position: u32,
+    private_in_public: bool,
+}
+
 /// Declaration-time contexts retain exactly the realization order visible
 /// at their declaration. Snapshots share the unchanged part of that map.
 #[derive(Clone, Default)]
 struct RealizationOrder {
-    positions: im::HashMap<Name, usize, rustc_hash::FxBuildHasher>,
-    next: usize,
+    positions: im::HashMap<Name, RealizationSite, rustc_hash::FxBuildHasher>,
+    next: u32,
 }
 
 impl RealizationOrder {
     // A callback can return only some of the declarations it made. The
     // positions of the others are still in their saved environments.
-    fn enable(&mut self, n: Name) {
+    fn enable(&mut self, n: Name, private_in_public: bool) {
         if let im::hashmap::Entry::Vacant(entry) = self.positions.entry(n) {
-            entry.insert(self.next);
-            self.next += 1;
+            entry.insert(RealizationSite { position: self.next, private_in_public });
+            self.next = self.next.checked_add(1).expect("too many realization contexts");
         }
     }
 
-    fn install(&mut self, n: Name, position: usize) {
-        self.positions.insert(n, position);
-        self.next = self.next.max(position + 1);
+    fn install(&mut self, n: Name, site: RealizationSite) {
+        self.positions.insert(n, site);
+        self.next = self.next.max(site.position + 1);
     }
 }
 

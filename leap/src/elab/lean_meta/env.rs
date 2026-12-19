@@ -4838,9 +4838,12 @@ fn find_form<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, form: Form
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     in_environments_view(rt, |rt| {
         if env.engine() && env.full() && !name.is_scalar() {
-            if skip_realize && !rt.host.elab_ref().async_realized.is_empty() {
+            let e = rt.host.elab_ref();
+            if !e.branch_only_realized.is_empty()
+                || skip_realize && (!e.async_realized.is_empty() || env.exporting() && !e.private_realizations.is_empty())
+            {
                 let n = super::syntax::native_name_ref(&mut rt.host, name);
-                if realize::with_environment(rt, env, |rt| Ok(off_branch(rt.elab(), n)))? {
+                if realize::with_environment(rt, env, |rt| Ok(missing_realization(rt.elab(), env.exporting(), n, skip_realize)))? {
                     read_grind_constant(rt, name, None);
                     return Ok(Obj::scalar(0));
                 }
@@ -5134,6 +5137,7 @@ fn public_constant<C: Core>(h: &mut H<C>, n: Name) -> Option<State> {
 
 /// `public_constant` as the constant index has it (`constant_info`).
 fn indexed_public_constant<C: Core>(h: &mut H<C>, n: Name) -> Option<State> {
+    if public_on_proof(h.elab_ref(), n) { return constant_info(h, n); }
     let m = &h.elab_ref().m;
     if !m.contains_public(n) {
         return None;
@@ -6123,6 +6127,7 @@ fn environment_contains_miss<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref
         let _meter = super::meters::enter(super::meters::Kind::Environment);
         let n = super::syntax::native_name_ref(&mut rt.host, name);
         if !skip_realize {
+            if missing_realization(rt.elab(), env.exporting(), n, false) { return Ok(0); }
             if contains_any_named(rt, env, name, n)? == 1 { return Ok(1); }
             let branches = &rt.host.elab_ref().m.env().proof_branches;
             if !branches.is_empty() && branches.may_realize(name_raw_hash(name))
@@ -6172,12 +6177,22 @@ fn contains_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64
 
 #[inline]
 fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n: Name) -> R<u64> {
-    if off_branch(rt.elab(), n) { return Ok(0); }
+    if missing_realization(rt.elab(), env.exporting(), n, true) { return Ok(0); }
     contains_any_named(rt, env, name, n)
 }
 #[inline]
-fn off_branch<C: Core>(e: &crate::elab::Elab<C>, n: Name) -> bool {
-    !e.async_realized.is_empty() && e.async_realized.contains(&n) && !e.branch_realized.contains(&n)
+fn missing_realization<C: Core>(e: &crate::elab::Elab<C>, exporting: bool, n: Name, skip: bool) -> bool {
+    // Only reserved names have a second chance through `allRealizations`.
+    (skip || e.branch_only_realized.contains(&n))
+        && ((exporting && e.private_realizations.contains(&n))
+            || (e.async_realized.contains(&n) && !e.branch_realized.contains(&n)))
+}
+
+/// A non-reserved declaration exported under `privateInPublic` on the
+/// proof branch has no binding in the module's public environment.
+fn public_on_proof<C: Core>(e: &crate::elab::Elab<C>, n: Name) -> bool {
+    e.branch_only_realized.contains(&n) && e.branch_realized.contains(&n)
+        && e.m.st_ref().names.is_private(n) && !e.private_realizations.contains(&n)
 }
 fn contains_any<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64> {
     let n = super::syntax::native_name_ref(&mut rt.host, name);
@@ -6197,7 +6212,8 @@ fn contains_any_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n
         return Ok(form.is_some() as u64);
     }
     if env.exporting() {
-        return Ok((!hidden(rt, env, n) && rt.elab().m.contains_public(n)) as u64);
+        let e = rt.host.elab_ref();
+        return Ok((!hidden(rt, env, n) && (public_on_proof(e, n) || e.m.contains_public(n))) as u64);
     }
     if !name.is_scalar() && rt.host.exts.found.contains(name) { return Ok(1); }
     if rt.host.exts.added_at.contains_key(&n.0) {
@@ -14053,8 +14069,7 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
         }
         let force = call.force_expose;
         let exporting = state.with_value(rt, |st| st.env().scalar_field::<u8>(13, 0) != 0);
-        let key = Obj::<lean::Name>::of_str("backward.privateInPublic");
-        let private_in_public = super::options::bool_in(opts, key.borrow(), false);
+        let private_in_public = super::options::private_in_public(opts);
         let export = super::LeanExport { exporting, force, private_in_public };
         let names: Vec<Name> = aux.iter().map(|x| x.name).collect();
         // addDecl rejects an existing name before it starts a singleton's check.

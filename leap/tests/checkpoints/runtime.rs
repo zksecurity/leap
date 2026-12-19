@@ -1877,7 +1877,7 @@ run_meta do
 
 #[test]
 fn proof_pool_looks_up_reserved_names_across_branches() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Meta.Eqns");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Meta.Eqns\npublic meta import Lean.Compiler.LCNF.PublicDeclsExt");
     source.push_str(r#"
 open Lean
 @[expose] def subject (x : Nat) := x + 1
@@ -1902,6 +1902,23 @@ theorem readEquation : (by
   run_tac checkLookup
   trivial
 run_meta checkLookup
+
+set_option backward.privateInPublic true in
+private theorem privateHeader (n : Nat) : (match n with | 0 => True | _ => True) := by
+  split
+  · run_tac do
+      let e := (← getEnv).setExporting true
+      let n := mkPrivateName e `privateHeader.match_1.splitter
+      guard (e.containsOnBranch n && e.contains n && Compiler.LCNF.isDeclPublic e n)
+    trivial
+  · trivial
+
+run_meta do
+  let e ← getEnv
+  let n := mkPrivateName e `privateHeader.match_1.splitter
+  guard (Compiler.LCNF.isDeclPublic e n)
+  for view in [e, e.setExporting true] do
+    guard (!(view.contains n false) && (view.findAsync? n).isNone)
 "#);
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
@@ -2283,10 +2300,18 @@ theorem bodyMatch (n : Nat) : True := by
   | 0 => trivial
   | _ => trivial
 
+open Lean in
 theorem bothMatch (n m : Nat) : (match n with | 0 => True | _ => True) := by
   let _ := helper m
   match m with
-  | 0 => split <;> trivial
+  | 0 =>
+    split
+    · run_tac do
+        let e := (← getEnv).setExporting true
+        let n := Lean.mkPrivateName e `bothMatch.match_1.splitter
+        guard (!(e.contains n) && (e.findAsync? n).isSome)
+      trivial
+    · trivial
   | _ => split <;> trivial
 where
   helper (n : Nat) := match n with | 0 => 2 | _ => 1
@@ -2302,7 +2327,8 @@ theorem headerMatch (n : Nat) : (match n with | 0 => True | _ => True) := by
     let entries = |out: &std::path::Path| {
         let hash = leap_elab::artifact::of_hex(&artifacts(out)["CompPoly"]).unwrap();
         let artifact = leap_elab::artifact::Artifact::open(&out.join("artifacts"), &hash).unwrap();
-        artifact.place(leap_elab::artifact::Section::Entries).unwrap().2
+        use leap_elab::artifact::Section;
+        [Section::Records, Section::Entries].map(|section| artifact.place(section).unwrap().2)
     };
     assert_eq!(entries(&inline), entries(&project.0.join("out")));
 }

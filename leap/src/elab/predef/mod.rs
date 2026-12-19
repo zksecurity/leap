@@ -391,7 +391,7 @@ impl<C: Core> Elab<C> {
             } else {
                 for action in &group.realizations {
                     if let Enable(name) = *action {
-                        self.enable_realization_context(name);
+                        self.enable_realization_context(name, self.m.opts().private_in_public);
                     }
                 }
             }

@@ -1,7 +1,7 @@
 //! Declaration-time environments for Lean's generic realization cache.
 #![forbid(unsafe_code)]
 use super::*;
-use crate::elab::RealizationOrder;
+use crate::elab::{RealizationOrder, RealizationSite};
 use std::rc::{Rc, Weak};
 use lean_rt::typed::Arg as _;
 
@@ -29,7 +29,7 @@ pub(super) struct Declared {
 #[derive(Clone)]
 struct Earlier {
     context: State,
-    order: Option<usize>,
+    order: Option<RealizationSite>,
     limit: Option<usize>,
     caches: Option<(usize, usize)>,
     equation: Option<(usize, usize)>,
@@ -1381,8 +1381,10 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     use crate::info::Red;
     let status = [Red::Reducible, Red::Semireducible, Red::Irreducible, Red::ImplicitReducible, Red::InstanceReducible][status as usize];
     let env_checked = super::Env::of(env)?;
+    let options = out.borrow().field(0).field(1).downcast::<lean::Options>().map_err(Trap)?;
+    let private_in_public = super::super::options::private_in_public(options);
     if env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active {
-        rt.elab().enable_lean_realizations(n, status);
+        rt.elab().enable_lean_realizations(n, status, private_in_public);
     }
     let saved = freeze(rt, env_checked, false)?;
     let saved_id = super::Env::of(saved.borrow())?.scope();
@@ -1390,7 +1392,7 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
         let saved_ctx = rt.host.exts.realizations.context(saved_id);
         let mut body = saved_ctx.body.borrow_mut();
         if let Some(b) = body.as_mut() {
-            b.realizations_enabled.enable(n);
+            b.realizations_enabled.enable(n, private_in_public);
         }
     }
     let mut context = out.borrow().field(0).copy_ctor();
@@ -1448,7 +1450,7 @@ pub(in crate::elab) struct ProofRealization {
     name: crate::expr::syntax_value::SyntaxName,
     options: lean_rt::obj::PublishedObj,
     memo: lean_rt::obj::PublishedObj<lean_rt::view::StRef<Any>>,
-    order: usize,
+    order: RealizationSite,
 }
 
 impl ProofRealization {
