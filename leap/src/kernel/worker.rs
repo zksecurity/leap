@@ -1242,6 +1242,16 @@ impl BuildKernel {
         Ok(CheckLog { ready: w.refused.clone(), pending })
     }
 
+    /// Settle the pending batch if its response arrives within `timeout_ms` (or nothing is pending).
+    /// Returns `Ok(true)` once no pending batch remains, `Ok(false)` while the worker is still checking.
+    pub fn try_finish(&mut self, timeout_ms: i32) -> Result<bool, String> {
+        match self {
+            Self::Background(w) => w.try_finish(timeout_ms),
+            #[cfg(test)]
+            Self::Local(_) => Ok(true),
+        }
+    }
+
     /// The declarations the kernel refused in the batches checked so far, with their replacements, once.
     pub fn take_refusals(&mut self) -> Vec<Refusal> {
         match self {
@@ -2765,6 +2775,24 @@ impl Worker {
             if self.lost.is_some() { panic!("{error}"); }
             error
         })
+    }
+
+    fn try_finish(&mut self, timeout_ms: i32) -> Result<bool, String> {
+        if self.pending.is_some() || self.pending_bootstrap.is_some() {
+            let readable = |out: &WorkerOutput| !out.buffer().is_empty()
+                || leap_sys::process::poll_read(self.fd, timeout_ms).unwrap_or(false);
+            let ready = if let Some(check) = self.pending.as_ref().and_then(|b| b.observed.as_ref()) {
+                // A proof linter can have consumed the reply already. If it is
+                // reading it now, leave the batch pending until it publishes.
+                check.answer.get().is_some() || check.output.try_lock()
+                    .is_ok_and(|out| out.as_ref().is_some_and(readable))
+            } else {
+                readable(self.output.as_ref().expect("kernel reply stream"))
+            };
+            if !ready { return Ok(false); }
+        }
+        self.finish()?;
+        Ok(true)
     }
 
     /// Settle queued work for callers that handle a lost endpoint themselves.
@@ -7351,10 +7379,10 @@ mod tests {
             let lint = move || std::thread::spawn(|| log.read().unwrap()).join().unwrap();
             let seen = if linter_first {
                 let seen = lint();
-                kernel.finish().unwrap();
+                assert!(kernel.try_finish(0).unwrap());
                 seen
             } else {
-                kernel.finish().unwrap();
+                if !kernel.try_finish(0).unwrap() { kernel.finish().unwrap(); }
                 lint()
             };
             let refused = kernel.take_refusals();
