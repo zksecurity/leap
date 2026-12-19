@@ -326,6 +326,10 @@ impl ProofValue {
         self.0.result.wait().as_ref().map_err(Clone::clone)
     }
 
+    pub(crate) fn wait_for_publication(&self) -> Result<(), String> {
+        self.publication().map(drop)
+    }
+
     pub(crate) fn is_pending(&self) -> bool {
         self.0.result.get().is_none()
     }

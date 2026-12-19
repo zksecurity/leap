@@ -866,9 +866,21 @@ initialize headerInput : IO.Ref (Option (IO.Promise Nat)) ← IO.mkRef none
 initialize headerResult : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 0)
 initialize bodyInput : IO.Ref (Option (IO.Promise Nat)) ← IO.mkRef none
 initialize bodyResult : IO.Ref (Task Nat) ← IO.mkRef (Task.pure 0)
+initialize earlierInput : IO.Ref (Option (IO.Promise Nat)) ← IO.mkRef none
+elab "use_earlier_lint" : tactic => do
+  let some p ← earlierInput.get | throwError "expected the earlier command's promise"
+  unless p.result?.get == some 19 do throwError "expected the earlier linter's result"
+elab "inspect_consumer" : tactic => do
+  let env := (← getEnv).setExporting false
+  let some (.thmInfo _) := env.find? `consumer | throwError "missing consumer"
 def taskLinter : Linter where
   run := fun stx => do
-    unless stx.isOfKind ``Lean.Parser.Command.declaration && stx[1][1][0].getId == `withTasks do return
+    unless stx.isOfKind ``Lean.Parser.Command.declaration do return
+    if stx[1][1][0].getId == `producer then
+      let some p ← earlierInput.get | throwError "expected producer input"
+      p.resolve 19
+      return
+    unless stx[1][1][0].getId == `withTasks do return
     let some header ← headerInput.get | throwError "expected header promise"
     let some body ← bodyInput.get | throwError "expected proof promise"
     header.resolve 11
@@ -899,6 +911,16 @@ theorem following : (by
   run_tac do
     unless (← bodyResult.get).get == 37 do throwError "expected the preceding proof task"
   trivial
+
+theorem producer : (by
+    run_tac do earlierInput.set (some (← IO.Promise.new))
+    exact True) := by trivial
+theorem consumer : True := by
+  use_earlier_lint
+  trivial
+theorem inspect : (by
+    inspect_consumer
+    exact True) := by trivial
 "#);
     let project = check_project(&[("CompPoly.Bivariate.Bytes", store), ("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

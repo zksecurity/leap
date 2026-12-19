@@ -2160,6 +2160,7 @@ impl<C: Core> Elab<C> {
     /// private theorem can keep its signature even when its proof task
     /// dropped the constant promise. An exported axiom has only a signature.
     pub(super) fn attribute_types(&mut self, n: Name) -> R<(Expr, Expr)> {
+        self.prepare_attribute_read(n)?;
         let exported = self.module_file && self.exporting();
         let types = |m: &mut C| {
             let resolved = m.resolve(n)?;

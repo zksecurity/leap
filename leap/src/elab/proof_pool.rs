@@ -542,10 +542,11 @@ impl ProofPoolSession {
         !self.command_infos.is_empty()
     }
 
-    /// A producer may be waiting in its linter for the ordered kernel
-    /// submission. Leave one worker free to run a body demanded by the
-    /// following header or an attribute, even at the smallest pool size.
-    pub(crate) fn proof_window(&self) -> usize { self.max_workers - 1 }
+    /// One proof can still be waiting for its linter's kernel reply.
+    /// Once the next body has started, that linter must be free to
+    /// resolve its inputs before another command can demand the body.
+    /// A pool with one worker also has to free the next worker slot.
+    pub(crate) fn proof_window(&self) -> usize { usize::from(self.max_workers > 1) }
 
     fn ensure_worker_capacity(&mut self, e: &mut Elab<NativeMeta>) -> Result<&mut ProofPool, String> {
         let pool = self.pool.get_or_insert_with(|| ProofPool::new(self.max_workers));
@@ -1412,6 +1413,25 @@ pub(crate) fn drain_pending_proofs(
 }
 
 impl<C: crate::core::Core> Elab<C> {
+    /// getConstInfo in a declaration attribute can demand the body
+    /// before the driver reaches its next commit boundary. In that case
+    /// the preceding linter needs its reply inside this command.
+    pub(super) fn prepare_attribute_read(&mut self, n: Name) -> R<()> {
+        let Some(pool) = &self.proof_pool else { return Ok(()) };
+        let mut pending = pool.pending_proofs.iter().rev();
+        let (Some(current), Some(earlier)) = (pending.next(), pending.next()) else { return Ok(()) };
+        if current.decl_name != n || earlier.lint.is_none() || !current.body.is_pending() { return Ok(()) }
+        let body = earlier.body.clone();
+        if body.is_pending() {
+            lean_meta::with_proof_runtime(self, |rt| {
+                if !rt.tasks.has_published_work() { return Ok(()); }
+                lean_rt::tasks::run_published(rt, body.observe_commit()).map(drop)
+            }).expect("dispatched proof has a command runtime").map_err(|lean_rt::interp::Trap(reason)| Ex::error(reason))?;
+            body.wait_for_publication().map_err(Ex::error)?;
+        }
+        self.service_proof_linters().map_err(Ex::error)
+    }
+
     /// A linter can resolve a promise read by the next command. Let
     /// completed proofs supply their kernel replies while this command
     /// waits, without committing code or declarations inside a checkpoint.
