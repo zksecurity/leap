@@ -505,6 +505,17 @@ fn derived_dir(rel: &Path) -> Option<PathBuf> {
     (top.as_os_str() == "snapshots" || top.as_os_str() == "startup").then(|| Path::new(top.as_os_str()).join(name))
 }
 
+/// The names of a dependency set `set`'s snapshot and kernel image in the user's cache, a build's of this binary.
+fn derived_names(set: &Hash) -> [String; 2] {
+    [super::cache::dependency_set(set), super::cache::KernelImageKeys::dependencies().key(set)]
+}
+
+/// Whether the user's cache `cache` has the snapshot and kernel image of the dependency set `set` that a build by this
+/// binary derives from it.
+pub(crate) fn derived_present(cache: &Path, set: &Hash) -> bool {
+    derived_names(set).iter().all(|name| super::cache::snapshot_complete(&cache.join("snapshots").join(name), name))
+}
+
 /// What a build derived from a dependency set ([`derived_files`]).
 pub(crate) struct Derived {
     /// Relative to the user's cache.
@@ -535,8 +546,8 @@ pub(crate) fn derived_files(cache: &Path, set: &Hash) -> Result<Derived, String>
         Ok(())
     }
     let mut files = Vec::new();
-    let names = [super::cache::dependency_set(set), super::cache::KernelImageKeys::dependencies().key(set)];
-    let snapshots = names.iter().all(|name| super::cache::snapshot_complete(&cache.join("snapshots").join(name), name));
+    let names = derived_names(set);
+    let snapshots = derived_present(cache, set);
     if snapshots {
         for name in &names { walk(cache, &Path::new("snapshots").join(name), &mut files)?; }
     }
