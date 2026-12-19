@@ -161,7 +161,7 @@ fn unpack<C: Core>(rt: &mut Rt<H<C>>, value: Ref<'_>) -> Obj {
                 let exts = &mut rt.host.exts;
                 let version = exts.push_marked_version(states, 0, Marks::through(usize::MAX));
                 let v = version.borrow().external::<Version>().expect("an extension array").get().index;
-                exts.frozen_lsp_versions.insert(v);
+                exts.frozen_versions.insert(v);
                 journal.install(exts, v, |j| State::from(child(j)));
                 version
             }

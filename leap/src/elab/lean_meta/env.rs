@@ -1131,9 +1131,9 @@ pub struct Exts {
     /// `find_ir_decl` (not from an imported module image). When an LSP edit rolls back and recompiles an in-file
     /// declaration, its new IR pointer differs, so `load_reachable` scopes the updated IR instead of running stale IR.
     pub(super) resolved_ir: rustc_hash::FxHashMap<u32, usize>,
-    /// Extension versions created by `lsp_snapshot_environment`: frozen per-command snapshots whose absent
-    /// non-record-taking extensions read `import_state` instead of leaking later commands' live `base` states.
-    frozen_lsp_versions: FxHashSet<usize>,
+    /// Frozen command and shared environment snapshots. An absent non-record-taking extension
+    /// reads the import state so that later commands cannot change it through the live base.
+    frozen_versions: FxHashSet<usize>,
     version_scopes: Vec<usize>,
     /// The record-log revisions each version's states hold the module's records through (`sync_version`).
     version_records: Vec<Marks>,
@@ -1698,7 +1698,7 @@ impl Exts {
                 self.versions[version - 1] = self.empty_version.clone();
                 self.checked_views.remove(&version);
                 self.sync_versions.remove(version);
-                self.frozen_lsp_versions.remove(&version);
+                self.frozen_versions.remove(&version);
                 self.version_undo.retain(|u| u.version != version);
                 self.free_versions.push(version);
             }
@@ -1795,7 +1795,7 @@ pub fn lsp_snapshot_environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<S
     let v = exts_version(extensions.borrow())?;
     sync_version(rt, v)?;
     rt.host.exts.version_records[v - 1] = Marks::through(usize::MAX);
-    rt.host.exts.frozen_lsp_versions.insert(v);
+    rt.host.exts.frozen_versions.insert(v);
     let frozen = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), base.ref_handle(), |kernel| {
         replace_field(kernel, 3, extensions)
     });
@@ -4820,7 +4820,7 @@ fn environment_entry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, sk
     }
     let public = env.exporting();
     let current = id == 0 || rt.host.exts.realizations.active() == id;
-    let memo = (current && !name.is_scalar()).then(|| {
+    let memo = (current && !name.is_scalar() && constants_ref(consts).saved.is_none()).then(|| {
         let generation = memo_generation(&mut rt.host);
         let bindings = &constants_ref(consts).bindings;
         (generation, rt.host.exts.find_memo.get(name, bindings, public, generation))
@@ -7452,7 +7452,7 @@ pub(super) fn differing_extension_states<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'
     sync_version(rt, v)?;
     let special = |rt: &Rt<H<C>>, version: usize| version & (1 << 63) != 0
         || rt.host.exts.checked_views.contains_key(&version)
-        || rt.host.exts.frozen_lsp_versions.contains(&version)
+        || rt.host.exts.frozen_versions.contains(&version)
         || realize::extension_scope(rt, version) != 0;
     if !same_epoch || special(rt, v0) || special(rt, v) { return Ok(indices.to_vec()); }
     // A version holds the states set in it; one it does not hold, it reads from the module's live states (version 0).
@@ -7565,7 +7565,7 @@ pub(super) fn elaborator_exts_key<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>) 
     let v = exts_version(exts)?;
     if v & (1 << 63) != 0
         || rt.host.exts.checked_views.contains_key(&v)
-        || rt.host.exts.frozen_lsp_versions.contains(&v)
+        || rt.host.exts.frozen_versions.contains(&v)
         || realize::extension_scope(rt, v) != 0
     {
         return Ok(None);
@@ -7669,7 +7669,7 @@ pub(super) fn overlay_diff<C: Core>(
     sync_version(rt, v)?;
     let special = |rt: &Rt<H<C>>, version: usize| version & (1 << 63) != 0
         || rt.host.exts.checked_views.contains_key(&version)
-        || rt.host.exts.frozen_lsp_versions.contains(&version)
+        || rt.host.exts.frozen_versions.contains(&version)
         || realize::extension_scope(rt, version) != 0;
     if !same_epoch || special(rt, v0) || special(rt, v) {
         return Ok(OverlayDiff {
@@ -7983,7 +7983,7 @@ pub(super) fn persistent_ext_idx(ext: Ref<'_>) -> usize {
 pub(super) fn built_state_snapshot<C: Core>(rt: &Rt<H<C>>, i: usize, env: Ref<'_>) -> R<Option<usize>> {
     let v = exts_version(Env::of(env)?.exts())?;
     let exts = &rt.host.exts;
-    if !exts.frozen_lsp_versions.is_empty() && exts.frozen_lsp_versions.contains(&v) {
+    if !exts.frozen_versions.is_empty() && exts.frozen_versions.contains(&v) {
         if let Some(s) = exts.versions[v - 1].get(&i) {
             return Ok(Some(s.addr()));
         }
@@ -8019,7 +8019,7 @@ pub(super) fn same_ext_states<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, stamp: &
 /// The state of extension `ext` (an `EnvExtension`, borrowed) in environment `env`, when it has been built.
 pub(super) fn built_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>) -> R<Option<State>> {
     let version = exts_version(env.exts())?;
-    if !rt.host.exts.frozen_lsp_versions.is_empty() && rt.host.exts.frozen_lsp_versions.contains(&version) {
+    if !rt.host.exts.frozen_versions.is_empty() && rt.host.exts.frozen_versions.contains(&version) {
         let i = ext_idx(ext);
         if let Some(s) = rt.host.exts.versions[version - 1].get(&i) {
             return Ok(Some(s.clone()));
@@ -8474,7 +8474,7 @@ fn state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<(Stat
         }
         return import_state(rt, ext).map(|s| (s, true));
     }
-    if !rt.host.exts.frozen_lsp_versions.is_empty() && rt.host.exts.frozen_lsp_versions.contains(&version) {
+    if !rt.host.exts.frozen_versions.is_empty() && rt.host.exts.frozen_versions.contains(&version) {
         let i = ext_idx(ext);
         if let Some(s) = rt.host.exts.versions[version - 1].get(&i) {
             return Ok((s.clone(), true));
@@ -11667,7 +11667,7 @@ fn single_module_server_entries<C: Core>(
 fn may_have_modified_ext_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<bool> {
     let i = ext_idx(ext);
     if !rt.host.exts.checked_views.is_empty()
-        || !rt.host.exts.frozen_lsp_versions.is_empty()
+        || !rt.host.exts.frozen_versions.is_empty()
         || pending_records(rt, i)
     {
         return Ok(true);
@@ -11691,7 +11691,7 @@ fn may_have_modified_ext_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version
 fn may_have_local_ext_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, version: usize) -> R<bool> {
     let i = ext_idx(ext);
     if !rt.host.exts.checked_views.is_empty()
-        || !rt.host.exts.frozen_lsp_versions.is_empty()
+        || !rt.host.exts.frozen_versions.is_empty()
         || pending_records(rt, i)
         || rt.host.exts.base.contains_key(&i)
     {
@@ -12193,7 +12193,7 @@ fn with_env_state_fast<C: Core, T>(
             }
         }
         if v & (1 << 63) != 0
-            || (v != 0 && !exts.frozen_lsp_versions.is_empty() && exts.frozen_lsp_versions.contains(&v))
+            || (v != 0 && !exts.frozen_versions.is_empty() && exts.frozen_versions.contains(&v))
         {
             return None;
         }
@@ -13172,7 +13172,7 @@ fn ordinary_ext_state<C: Core>(rt: &mut Rt<H<C>>, env_obj: Ref<'_>, idx: usize, 
     if v != 0 {
         if v & (1 << 63) != 0
             || rt.host.exts.checked_views.contains_key(&v)
-            || rt.host.exts.frozen_lsp_versions.contains(&v)
+            || rt.host.exts.frozen_versions.contains(&v)
             || realize::extension_scope(rt, v) != 0
         {
             return Ok(None);
