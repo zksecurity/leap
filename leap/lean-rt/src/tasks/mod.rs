@@ -675,6 +675,32 @@ fn poll_deferred<H: Host>(rt: &mut Rt<H>, key: usize) -> R<bool> {
     Ok(true)
 }
 
+/// A completed task whose result needs a different representation on
+/// another runtime. Reserve its identity before walking the result: the
+/// result can refer back to the task, directly or through its promise.
+pub struct ResultCopy(Obj);
+
+impl ResultCopy {
+    pub fn reserve(source: Ref<'_>, owner: usize) -> Self {
+        assert!(source.task_state().completed, "a pending task keeps its resolver");
+        Self(Obj::pending_task(owner, source.task_status()))
+    }
+
+    pub fn task(&self) -> Obj { self.0.clone() }
+
+    pub fn finish(self, value: Obj) {
+        let task = self.0.borrow();
+        task.task_mark_result_converted();
+        assert!(!task.task_publish(value), "the copied result is private until published");
+    }
+}
+
+/// A resolved promise whose completed task is being copied. Readers of
+/// the promise and direct readers of the task must get the same value.
+pub fn copy_resolved_promise(task: Obj) -> Obj {
+    Obj::promise_in(task, crate::obj::ESCAPED_CONTEXT).erase()
+}
+
 /// Create a completed task in this runtime for an already computed result.
 pub fn pure_task<H: Host>(rt: &mut Rt<H>, result: Obj) -> Obj {
     let lasting = lasting_without_conversion(rt, result.borrow());

@@ -116,7 +116,6 @@ impl Published {
             if self.shared || matches!(slot, HandleSlot::Local(_)))
     }
 
-
     #[inline(always)]
     fn visit_external(&self, o: Ref<'_>) -> bool {
         extensions(o) || self.convert_handle(o) || self.shared && transfer::local(o)
@@ -225,7 +224,7 @@ impl Published {
             lean_rt::obj::GraphNode::Promise => return Some(false),
             lean_rt::obj::GraphNode::Task => {
                 let state = o.task_state();
-                return Some(state.completed && state.converted && state.stable);
+                return Some(state.completed && state.converted && state.stable && (!self.shared || o.ref_count() <= 0));
             }
             lean_rt::obj::GraphNode::External => {
                 return Some(!self.visit_external(o));
@@ -314,7 +313,7 @@ impl Published {
                 }
                 lean_rt::obj::GraphNode::Task => {
                     let state = o.task_state();
-                    if !(state.completed && state.converted && state.stable) {
+                    if !(state.completed && state.converted && state.stable && (!self.shared || o.ref_count() <= 0)) {
                         if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                     }
                     continue;
@@ -392,7 +391,7 @@ impl Published {
             lean_rt::obj::GraphNode::Promise => return Some(false),
             lean_rt::obj::GraphNode::Task => {
                 let state = o.task_state();
-                return Some(state.completed && state.converted && state.stable);
+                return Some(state.completed && state.converted && state.stable && (!self.shared || o.ref_count() <= 0));
             }
             lean_rt::obj::GraphNode::External => {
                 return Some(!self.visit_external(o));
@@ -498,7 +497,7 @@ impl Published {
                 }
                 lean_rt::obj::GraphNode::Task => {
                     let state = o.task_state();
-                    if !(state.completed && state.converted && state.stable) {
+                    if !(state.completed && state.converted && state.stable && (!self.shared || o.ref_count() <= 0)) {
                         if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
                     }
                     continue;
@@ -906,6 +905,7 @@ impl Objects {
         // their contents as separate roots, once the paths leading to them
         // have been rebuilt, then install the final values on success.
         let mut cells = Vec::new();
+        let mut tasks = Vec::new();
         let mut contents = Vec::new();
         let mut stack: smallvec::SmallVec<[(Ref<'_>, Ref<'_>); 64]> = smallvec::SmallVec::new();
         stack.push((root, previous));
@@ -1006,6 +1006,20 @@ impl Objects {
                             let state = o.task_state();
                             if !state.completed {
                                 values.insert(key, Out::UnchangedUnstable);
+                                continue;
+                            }
+                            // A locally certified task can contain native views.
+                            // The old result can still be borrowed by the host;
+                            // rebuild its shared representation independently.
+                            if self.published.shared && rc > 0
+                                && let Some(result) = o.task_result()
+                                && !matches!(result.graph_node(), lean_rt::obj::GraphNode::Leaf)
+                            {
+                                let result = holder.keep(result.to_owned());
+                                let copy = lean_rt::tasks::ResultCopy::reserve(o, rt.tasks.owner_id());
+                                values.insert(key, Out::DoneUnstable(copy.task()));
+                                tasks.push((copy, result));
+                                contents.push((result, Ref::scalar(0)));
                                 continue;
                             }
                             let convert = !state.converted;
@@ -1208,7 +1222,10 @@ impl Objects {
                         }
                         continue;
                     }
-                    Shape::Promise => continue,
+                    Shape::Promise => {
+                        if unchanged { continue; }
+                        lean_rt::tasks::copy_resolved_promise(out_obj(child_slice[0], &values))
+                    }
                     Shape::Extensions => {
                         super::super::env::own_extension_version(rt, self, o)?;
                         values.insert(key, Out::UnchangedUnstable);
@@ -1235,6 +1252,9 @@ impl Objects {
                     self.stable.insert(key, (o.to_owned(), output.clone()));
                 }
                 values.insert(key, if stable { Out::DoneStable(output) } else { Out::DoneUnstable(output) });
+            }
+            for (copy, result) in tasks {
+                copy.finish(out_obj(result, &values));
             }
             for (cell, parts) in cells {
                 let [value, fun] = parts.map(|p| p.map(|child| out_obj(child, &values)));

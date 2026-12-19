@@ -1197,6 +1197,12 @@ def checkEntries (expected here : Array Nat) : CoreM Unit := do
 
 initialize savedView : IO.Ref (Option Environment) ← IO.mkRef none
 initialize savedTask : IO.Ref (Option (Task Environment)) ← IO.mkRef none
+initialize localTask : EnvExtension (Option (Task Environment)) ←
+  registerEnvExtension (pure none) (asyncMode := .local)
+initialize localPromise : EnvExtension (Option (IO.Promise Environment)) ←
+  registerEnvExtension (pure none) (asyncMode := .local)
+initialize savedPromise : IO.Ref (Option (IO.Promise Environment)) ← IO.mkRef none
+initialize savedClosure : IO.Ref (Option (Bool → CoreM Environment)) ← IO.mkRef none
 
 def checkView (env : Environment) : CoreM Unit := do
   let checked := proofEntries.getState env
@@ -1211,6 +1217,8 @@ def checkSaved : CoreM Unit := do
   let some task ← savedTask.get | throwError "missing task"
   checkView env
   checkView task.get
+  let some f ← savedClosure.get | throwError "missing closure"
+  checkView (← f true)
 
 elab "push_one" : tactic => do
   modifyEnv fun e => proofEntries.modifyState e (·.push 1)
@@ -1219,6 +1227,14 @@ elab "save_view" : tactic => do
   let env ← getEnv
   savedView.set (some env)
   savedTask.set (some (Task.pure env))
+  let ref ← IO.mkRef (none : Option (Bool → CoreM Environment))
+  let act : Bool → CoreM Environment := fun again => do
+    if again then
+      let some f ← ref.get | throwError "missing reference"
+      f false
+    else return env
+  ref.set (some act)
+  savedClosure.set (some act)
   modifyEnv fun e => proofEntries.modifyState e (·.push 3)
 elab "check_view" : tactic => do checkSaved
 elab "await_view" : tactic => do
@@ -1306,11 +1322,34 @@ run_meta checkSaved
 run_meta do
   savedView.set none
   savedTask.set none
+  savedClosure.set none
   modifyEnv fun e => proofEntries.setState e #[]
 theorem beforeWorker : True := by push_one; trivial
 theorem saveWorker : True := by save_view; trivial
 theorem observeWorker : True := by await_view; trivial
 run_meta checkSaved
+run_meta do
+  let p ← IO.Promise.new
+  let env ← getEnv
+  p.resolve env
+  modifyEnv fun e => localTask.setState e (some (Task.pure env))
+  modifyEnv fun e => localPromise.setState e (some p)
+run_meta do
+  let some p := localPromise.getState (← getEnv) | throwError "missing local promise"
+  let some t := localTask.getState (← getEnv) | throwError "missing local task"
+  savedPromise.set (some p)
+  savedTask.set (some t)
+  modifyEnv fun e => localTask.setState e none
+  modifyEnv fun e => localPromise.setState e none
+theorem promotedView : True := by
+  run_tac do
+    let some p ← savedPromise.get | throwError "missing shared promise"
+    let some t ← savedTask.get | throwError "missing shared task"
+    let some captured := p.result?.get | throwError "unresolved promise"
+    for env in [captured, t.get] do
+      unless env.contains `observeWorker && !env.contains `promotedView do
+        throwError "bad environment in completed task"
+  trivial
 "#);
     let project = check_project(&[("CompPoly.Bivariate.Bytes", extension), ("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");
