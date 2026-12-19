@@ -351,10 +351,10 @@ impl Meta {
                 }
             }
         }
-        // An answer stands for a search under the same trace classes (the key has them), as stock's persistent tier
-        // serves its entries while tracing. A scope on fresh caches (zeta tracking, a `zetaDeltaSet`) answers for itself
-        // alone.
-        let xk = if self.opts.trace_profiler || self.cache_settings().is_none() {
+        // Lean 4.35 has no persistent cross-command `synthInstance` cache: skip `xcache` when Meta tracing
+        // (`trace.Meta.synthInstance*`, etc.) is enabled so observable traces match stock Lean 4.35.
+        // A scope on fresh caches (zeta tracking, a `zetaDeltaSet`) answers for itself alone.
+        let xk = if self.opts.trace_profiler || self.opts.trace_meta.any_enabled() || self.cache_settings().is_none() {
             None
         } else {
             self.xkey(key_ty, own_insts.as_deref().unwrap_or(&key.1), !self.st.ex.has_any_mvar(ty))
