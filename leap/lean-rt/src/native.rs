@@ -644,17 +644,22 @@ impl<H: Host> Rt<H> {
         warmed
     }
 
-    /// Switch an already prepared interpreter entry to the native body for this
-    /// exact declaration. Unresolved declarations use the ordinary image lookup.
-    pub fn activate_image_code(&mut self, decl: Ref<'_, crate::views::IrDecl>) {
-        let crate::views::IrDeclView::Fdecl(body) = decl.view() else { return };
-        let Some(f) = self.find_name(body.f()) else { return };
-        if self.fns.quick_decl_addr(f as usize) == Some(decl.addr())
-            && self.runs_from_ir(body.f())
-            && let Some((n, true)) = self.resolve_image_native(f)
-        {
-            self.set_native(f, n, true);
+    /// Switch prepared interpreter entries to native code for these exact declarations.
+    /// Relink the existing call tables together. Later declarations use ordinary image lookup.
+    pub fn activate_image_code(&mut self, decls: &[Ref<'_, crate::views::IrDecl>]) {
+        let mut activated = false;
+        for &decl in decls {
+            let crate::views::IrDeclView::Fdecl(body) = decl.view() else { continue };
+            let Some(f) = self.find_name(body.f()) else { continue };
+            if self.fns.quick_decl_addr(f as usize) == Some(decl.addr())
+                && self.runs_from_ir(body.f())
+                && let Some((n, true)) = self.resolve_image_native(f)
+            {
+                self.set_native(f, n, true);
+                activated = true;
+            }
         }
+        if activated { self.link_native(); }
     }
 
     /// Resolve native code for a pure-IR function `f` from loaded image modules.

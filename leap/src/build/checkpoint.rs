@@ -1647,7 +1647,7 @@ impl<'a> Zygote<'a> {
 
     /// Close this zygote's file descriptors in a forked lane and leak its inherited heap collections so dropping
     /// them does not touch or CoW-dirty inherited zygote pages.
-    pub(super) fn forget_in_lane(mut self) {
+    pub(super) fn forget_in_lane(mut self, lane: usize) -> Option<crate::elab::lean_meta::precompiled::HotJob> {
         // Close this zygote's file descriptors in the forked lane without running `Drop` (which would kill helpers)
         // and leak its inherited heap collections so dropping them does not CoW-dirty inherited zygote pages.
         for (_, r) in self.in_flight_repacks.drain() {
@@ -1673,7 +1673,7 @@ impl<'a> Zygote<'a> {
         let mut this = std::mem::ManuallyDrop::new(self);
         // Replace `progress` with `/dev/null`? Even simpler: leave `progress` closed via fd? No, ManuallyDrop leaks the
         // struct cleanly; `progress` is append-only and never written by lanes.
-        let _ = &mut this;
+        this.hot_imports.take(lane)
     }
 
     /// How many selected modules remain unpublished (still needing elaboration or conversion).
@@ -3847,7 +3847,7 @@ impl<'a> Zygote<'a> {
             fresh_learned.push((name, addr, eff_computed));
         }
         let (added, prepared, resolved, tables_added) = crate::elab::lean_meta::absorb_learned(&mut self.cx.e, &fresh_learned, &slots, &tables);
-        self.hot_imports.observe(&mut self.cx.e, samples);
+        let images = self.hot_imports.observe(&mut self.cx.e, samples);
         // Every newly learned signature can fault in its image, including a function
         // called through native code for which no interpreter code is prepared.
         self.learned_since_ir_release += fresh_learned.len();
@@ -3855,14 +3855,14 @@ impl<'a> Zygote<'a> {
             self.learned_since_ir_release = 0;
             crate::elab::lean_meta::release_ir_pages(&mut self.cx.e);
         }
-        if added > 0 || prepared > 0 || resolved > 0 || tables_added > 0 {
+        if added > 0 || prepared > 0 || resolved > 0 || tables_added > 0 || images > 0 {
             if let Some(trace) = &mut self.trace {
                 let unit = serde_json::json!({"unit": format!("learned-{}", self.learned.len()), "module": null, "stage": "restore",
                     "instructions": crate::instr::count_with_workers() - start.0, "cycles": crate::instr::cycles_with_workers() - start.1,
                     "after": modules.iter().map(|m| format!("{m}/write")).collect::<Vec<_>>(), "resource": "zygote"});
                 std::io::Write::write_all(trace, format!("{unit}\n").as_bytes()).expect("write the zygote's trace");
             }
-            eprintln!("[learned] {} modules' processes: {added} declarations, {prepared} functions prepared, {resolved} slots resolved, {tables_added} tables initialized", modules.len());
+            eprintln!("[learned] {} modules' processes: {added} declarations, {prepared} functions prepared, {resolved} slots resolved, {tables_added} tables initialized, {images} hot images processed", modules.len());
         }
     }
 
@@ -4434,6 +4434,7 @@ impl<'a> Zygote<'a> {
 
     /// Lane `lane`'s process ended: what it learned about its last built module, [`Zygote::absorb`] takes.
     pub(super) fn lane_ended(&mut self, lane: usize) {
+        self.hot_imports.finish(lane);
         if let Some(&k) = self.lane_modules[lane].iter().rev().find(|&&k| self.lane.is_published(k))
             .or_else(|| self.lane_modules[lane].last())
         {
@@ -4695,6 +4696,7 @@ impl<'a> Zygote<'a> {
             self.wait_pending_kernel_restage();
         }
         self.cx.e.m.kernel_lane_extra.clear();
+        self.hot_imports.assign(lane);
         self.kernels += 1;
         let name = format!("leap-kernel-{}-{lane}-{}", std::process::id(), self.kernels);
         let Some(forked) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&name, threads)) else { return Ok(None) };

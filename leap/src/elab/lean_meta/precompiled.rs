@@ -1,5 +1,5 @@
 //! Native code for build modules. Lake's precompiled modules are compiled at their first import, including
-//! precompiled dependencies with a stock library beside their olean. The build's zygote also compiles frequently
+//! precompiled dependencies with a stock library beside their olean. A build worker also compiles frequently
 //! interpreted functions for later importers. Their code binds to immutable declarations by image and offset.
 #![forbid(unsafe_code)]
 use super::{MetaHost, NativeMode, cache_dir, native_mode};
@@ -142,7 +142,7 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
         let lib = dir.join("precompiled").join(format!("{}.exports.so", code.key));
         if base.is_some() && !lean_native::used(&lib) { return; }
         if base.is_none() { build_once(&lib, || {
-            crate::instr::charged_tools(|| lean_native::build_exports(&code, &dir, &lib))
+            crate::instr::charged_tools(|| lean_native::build_module(&code, &dir, &lib))
                 .0.unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
         }); }
         lean_rt::capi::load_exports(&lib).unwrap_or_else(|e| panic!("{module}'s @[export] declarations: {e}"));
@@ -161,6 +161,40 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
 pub struct HotImports {
     hits: rustc_hash::FxHashMap<u128, u32>,
     compiled: FxHashSet<super::env::ModuleId>,
+    waiting: std::collections::VecDeque<HotJob>,
+    assigned: Option<(usize, HotJob)>,
+    finished: Vec<HotJob>,
+}
+
+/// One lane compiles this library while the zygote continues forking the other lanes.
+pub struct HotJob {
+    module: std::rc::Rc<str>,
+    region: lean_rt::region::Region,
+    selected: Vec<Ref<'static, IrDecl>>,
+    code: lean_native::ModuleCode,
+    lib: std::path::PathBuf,
+}
+
+impl HotJob {
+    pub fn build(&self) {
+        let dir = cache_dir().join("native");
+        build_once(&self.lib, || {
+            crate::instr::charged_tools(|| lean_native::build_module(&self.code, &dir, &self.lib))
+                .0.unwrap_or_else(|e| panic!("native code for {}: {e}", self.module));
+        });
+    }
+
+    fn install<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) {
+        let r = self.region;
+        let loaded = rt.load_native(&self.lib, &mut |n| (n.to_string() == self.module.as_ref()).then(|| {
+            ModuleSource::Image(lean_rt::native::Image { hash: r.fingerprint, begin: r.begin, size: r.size })
+        })).unwrap_or_else(|e| panic!("native code for {}: {e}", self.module));
+        rt.activate_image_code(&self.selected);
+        r.release_pages();
+        if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
+            eprintln!("[native] {} (hot imports): {} functions installed", self.module, loaded.functions);
+        }
+    }
 }
 
 impl HotImports {
@@ -175,23 +209,31 @@ impl HotImports {
         *hits >= Self::HOT
     }
 
-    /// Compile an image once a body stays hot across independent imports.
-    pub fn observe<C: Core>(&mut self, e: &mut super::Elab<C>, samples: Vec<(u128, u32)>) {
-        if samples.is_empty() || !super::is_multi_module_build() || native_mode() != NativeMode::On { return; }
+    /// Install completed libraries and prepare code for the next lanes. Return the number of images processed.
+    pub fn observe<C: Core>(&mut self, e: &mut super::Elab<C>, samples: Vec<(u128, u32)>) -> usize {
+        if !super::is_multi_module_build() || native_mode() != NativeMode::On || super::cache_base_dir().is_some() { return 0; }
         let ready: Vec<_> = samples.into_iter().filter_map(|(k, n)| self.sample(k, n).then_some(k)).collect();
-        if ready.is_empty() || super::cache_base_dir().is_some() { return; }
-        let Some(mut m) = super::Meta::enter(e) else { return };
+        if ready.is_empty() && self.finished.is_empty() { return 0; }
+        let Some(mut m) = super::Meta::enter(e) else { return 0 };
         let rt = &mut m.rt;
-        if rt.host.native_lib.is_none() { return; }
+        if rt.host.native_lib.is_none() { return 0; }
+        let mut processed = 0;
+        for job in self.finished.drain(..) {
+            // A lane can exit early, e.g. for a retry with fewer workers.
+            if lean_native::used(&job.lib) {
+                job.install(rt);
+                processed += 1;
+            }
+        }
         for key in ready {
             let Some(id) = super::env::sampled_owner(rt, key) else { continue };
-            if !self.compiled.insert(id) { continue; }
-            let Some((module, image, entries)) = super::env::sampled_image(rt, id, key) else { continue };
+            if self.compiled.contains(&id) { continue; }
+            let Some((module, region, entries)) = super::env::sampled_image(rt, id, key) else { continue };
             let mut selected = Vec::new();
             for entry in entries.iter() {
                 let decl = entry.downcast::<IrDecl>().expect("an IR declaration");
                 let IrDeclView::Fdecl(f) = decl.view() else { continue };
-                if decl.addr().wrapping_sub(image.begin) >= image.size || f.xs().is_empty() { continue; }
+                if decl.addr().wrapping_sub(region.begin) >= region.size || f.xs().is_empty() { continue; }
                 let k = super::env::ir_name_key_ref(f.f().erase());
                 if self.hits.get(&k).is_some_and(|&n| n >= Self::HOT / 4)
                     && super::env::sampled_owner(rt, k) == Some(id)
@@ -200,24 +242,40 @@ impl HotImports {
                     selected.push(decl);
                 }
             }
-            if selected.is_empty() { continue; }
+            processed += 1;
+            if selected.is_empty() {
+                region.release_pages();
+                continue;
+            }
+            self.compiled.insert(id);
+            let image = lean_rt::native::Image { hash: region.fingerprint, begin: region.begin, size: region.size };
             let name = module.split('.').fold(lean_rt::name::anonymous(), lean_rt::name::cached_name_str);
-            let dir = cache_dir().join("native");
-            let (lib, _) = crate::instr::charged_tools(|| {
-                let code = lean_native::hot_code(name, &selected, &image);
-                let lib = dir.join("precompiled").join(format!("{}.so", code.key));
-                build_once(&lib, || lean_native::build_module(&code, &dir, &lib)
-                    .unwrap_or_else(|e| panic!("native code for {module}: {e}")));
-                lib
-            });
-            let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module.as_ref()).then(|| {
-                ModuleSource::Image(lean_rt::native::Image { hash: image.hash, begin: image.begin, size: image.size })
-            })).unwrap_or_else(|e| panic!("native code for {module}: {e}"));
-            for &decl in &selected { rt.activate_image_code(decl); }
-            if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
-                eprintln!("[native] {module} (hot imports): {} functions installed", loaded.functions);
+            let code = lean_native::hot_code(name, &selected, &image);
+            let lib = cache_dir().join("native/precompiled").join(format!("{}.so", code.key));
+            let job = HotJob { module, region, selected, code, lib };
+            if lean_native::used(&job.lib) {
+                job.install(rt);
+            } else {
+                region.release_pages();
+                self.waiting.push_back(job);
             }
         }
+        processed
+    }
+
+    /// Hand off one library at a time so parallel imports never run multiple compilers.
+    pub fn assign(&mut self, lane: usize) {
+        if self.assigned.is_none() {
+            self.assigned = self.waiting.pop_front().map(|job| (lane, job));
+        }
+    }
+
+    pub fn take(&mut self, lane: usize) -> Option<HotJob> {
+        self.assigned.take_if(|(i, _)| *i == lane).map(|(_, job)| job)
+    }
+
+    pub fn finish(&mut self, lane: usize) {
+        if let Some(job) = self.take(lane) { self.finished.push(job); }
     }
 }
 

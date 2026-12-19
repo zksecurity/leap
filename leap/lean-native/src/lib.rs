@@ -97,13 +97,19 @@ pub fn build_env(images: &Images, image_hash: &dyn Fn(&str, &Path) -> Result<[u8
     Ok(())
 }
 
-/// The code of a module the host built (a package's module that Lake precompiles), compiled from its IR declarations:
-/// its LLVM IR, the key its library is kept by (this compiler and that IR), and its descriptor's symbol.
+/// A self-contained LLVM module for a library. Its key covers the compiler and all its IR.
 pub struct ModuleCode {
     pub ll: String,
     pub key: String,
-    symbol: String,
-    prims: Vec<(String, String)>,
+}
+
+impl ModuleCode {
+    fn new(ll: String) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(&compiler_id());
+        h.update(ll.as_bytes());
+        Self { key: hex(&h.finalize().as_bytes()[..16]), ll }
+    }
 }
 
 /// Module `name`'s code from its IR declarations `decls`, the functions the runtime does not run from their IR
@@ -127,40 +133,19 @@ fn module_source_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDe
     hash: &[u8; 32], source: emit::Source) -> ModuleCode {
     let symbol = format!("leap_desc_{}", hex(&blake3::hash(lean_rt::name::to_string(name).as_bytes()).as_bytes()[..16]));
     let layout = emit::Layout { profile: false, indirect, exported: Default::default() };
-    let emitted = emit::emit_module(name, hash, source, decls, &symbol, &layout);
-    let mut h = blake3::Hasher::new();
-    h.update(&compiler_id());
-    h.update(emitted.ll.as_bytes());
-    ModuleCode { key: hex(&h.finalize().as_bytes()[..16]), ll: emitted.ll, symbol, prims: emitted.prims }
-}
-
-/// Compile `code` to the library `lib`, its object kept in `dir/objects` by its key.
-pub fn build_module(code: &ModuleCode, dir: &Path, lib: &Path) -> Result<(), String> {
-    let bin = tools();
-    let obj = object(&bin, &code.ll, &code.key, dir)?;
-    link(&bin, &dir.join("work"), std::slice::from_ref(&code.symbol), &code.prims, &[obj], lib, false)
-}
-
-/// The C definitions of a module's `@[export]` declarations (`emit::emit_exports`): its LLVM IR and the key its library
-/// is kept by (this compiler and that IR).
-pub struct ExportCode {
-    pub ll: String,
-    pub key: String,
+    let mut emitted = emit::emit_module(name, hash, source, decls, &symbol, &layout);
+    emit::append_index(&mut emitted.ll, &[symbol], &emitted.prims);
+    ModuleCode::new(emitted.ll)
 }
 
 /// The C definitions of the `@[export]` declarations `exports` (each a declaration and its symbol), of IR declarations
 /// among `decls`.
-pub fn export_code(decls: &[Ref<'_, IrDecl>], exports: &[(Ref<'_, lean_rt::views::Name>, String)]) -> Result<ExportCode, String> {
-    let ll = emit::emit_exports(decls, exports)?;
-    let mut h = blake3::Hasher::new();
-    h.update(&compiler_id());
-    h.update(ll.as_bytes());
-    Ok(ExportCode { key: hex(&h.finalize().as_bytes()[..16]), ll })
+pub fn export_code(decls: &[Ref<'_, IrDecl>], exports: &[(Ref<'_, lean_rt::views::Name>, String)]) -> Result<ModuleCode, String> {
+    emit::emit_exports(decls, exports).map(ModuleCode::new)
 }
 
-/// Compile `code` to the library `lib` (`lean_rt::capi::load_exports` loads it), its object kept in `dir/objects` by
-/// its key.
-pub fn build_exports(code: &ExportCode, dir: &Path, lib: &Path) -> Result<(), String> {
+/// Compile a standalone library, keeping the object in `dir/objects` by its key.
+pub fn build_module(code: &ModuleCode, dir: &Path, lib: &Path) -> Result<(), String> {
     let bin = tools();
     let obj = object(&bin, &code.ll, &code.key, dir)?;
     let tmp = lib.with_extension(format!("so.tmp{}", std::process::id()));
@@ -392,13 +377,12 @@ mod tests {
         assert_eq!(cold.0, "original");
         let loaded = rt.load_native(&lib, &mut |_| Some(ModuleSource::Image(Image { begin: r.begin, size: r.size, hash }))).unwrap();
         assert_eq!(loaded.functions, 2);
-        rt.activate_image_code(caller);
-        rt.activate_image_code(value);
+        rt.activate_image_code(&[caller, value]);
         assert_eq!(call(&mut rt), cold);
         assert_eq!(rt.initialized_native_tables(), 1);
         let replacement = mk_decl_str_lit("Hot.value", "replacement");
         rt.replace_ir_decl(replacement.borrow());
-        rt.activate_image_code(value);
+        rt.activate_image_code(&[value]);
         assert_eq!(call(&mut rt).0, "replacement");
         std::fs::remove_dir_all(dir).unwrap();
     }

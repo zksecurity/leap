@@ -1076,7 +1076,7 @@ fn build_with(
         // Before anything maps an image of the lane's own.
         crate::elab::lean_meta::note_inherited_images();
         save_lane_learning = zygote.remaining_unpublished() > 1;
-        zygote.forget_in_lane();
+        let hot_job = zygote.forget_in_lane(index);
         // The lane: its own counters, persisted terms, recovery state, sampler and kernel worker, and its plan.
         crate::instr::after_fork();
         crate::elab::lean_meta::restart_profile_in_lane::<crate::meta::Meta>();
@@ -1128,6 +1128,10 @@ fn build_with(
                 Err(reason) => panic!("{}: {reason}", crate::kernel::worker::LOST_IDLE),
             }
             kernel_setup = crate::instr::count_with_workers() - kernel_start;
+        }
+        if let Some(job) = hot_job {
+            job.build();
+            std::mem::forget(job);
         }
         stripe = Stripe::from_env();
         let modules: Vec<usize> = match std::env::var("LEAP_BUILD_MODULES") {

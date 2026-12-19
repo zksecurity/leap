@@ -9783,7 +9783,7 @@ pub(super) fn sampled_owner<C: Core>(rt: &Rt<H<C>>, key: u128) -> Option<ModuleI
 
 /// The immutable IR image that later lanes inherit from the zygote.
 pub(super) fn sampled_image<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, key: u128)
-    -> Option<(std::rc::Rc<str>, lean_rt::native::Image, Ref<'static, lean_rt::view::Array<Any>>)>
+    -> Option<(std::rc::Rc<str>, lean_rt::region::Region, Ref<'static, lean_rt::view::Array<Any>>)>
 {
     let module = rt.host.exts.module_name(id);
     if super::precompiled::is_precompiled(&module) { return None; }
@@ -9798,8 +9798,7 @@ pub(super) fn sampled_image<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, key: u128)
             if rt.fns[f as usize].head.as_ref().is_some_and(|h| h.source_addr() == decl.addr())
                 && let Some(r) = rt.host.exts.mapped_build_regions.iter().find(|r| decl.addr().wrapping_sub(r.begin) < r.size)
             {
-                let image = lean_rt::native::Image { hash: r.fingerprint, begin: r.begin, size: r.size };
-                return Some((module, image, decls));
+                return Some((module, *r, decls));
             }
         }
     }
@@ -9814,15 +9813,22 @@ pub(super) fn sampled_image<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, key: u128)
         // Mapping for the compiler must not publish the declarations to the
         // zygote's learning pass. That would change which constants it computes.
         if pending.immutable == Some(false) { return None; }
-        let file = std::fs::File::open(&pending.path).ok()?;
-        let region = zygote_pack_append(&file, pending.offset, pending.len, &hash)?;
+        let region = if let Some(&region) = exts.compiled_ir.get(&hash) {
+            region
+        } else {
+            let file = std::fs::File::open(&pending.path).ok()?;
+            let region = zygote_pack_append(&file, pending.offset, pending.len, &hash)?;
+            exts.compiled_ir.insert(hash, region);
+            region
+        };
         let part = compact_entries(&mut exts.ext_names, region.root());
-        let decls = lookup_entry_part(&part, ext)?.as_array()?;
-        exts.compiled_ir.insert(hash, region);
+        let Some(decls) = lookup_entry_part(&part, ext).and_then(|d| d.as_array()) else {
+            region.release_pages();
+            return None;
+        };
         (region, decls)
     };
-    let image = lean_rt::native::Image { hash, begin: region.begin, size: region.size };
-    Some((module, image, decls))
+    Some((module, region, decls))
 }
 
 /// The IR declaration named `n` (borrowed) that a finished build module exports.
