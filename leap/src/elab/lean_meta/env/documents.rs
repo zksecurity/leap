@@ -57,7 +57,7 @@ impl Value {
         match self {
             Self::Markdown(text) => Obj::string(text),
             Self::Verso(graph) => graph.lock().expect("proof documentation")
-                .replay(rt, &mut FxHashMap::default()).pop().expect("one Verso document"),
+                .replay(rt, &mut Vec::new()).pop().expect("one Verso document"),
             Self::Inherited(target) => {
                 let target = target.intern(&mut rt.elab().m.st().names);
                 super::super::syntax::lean_name_owned(&mut rt.host, target).erase()

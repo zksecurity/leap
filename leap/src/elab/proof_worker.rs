@@ -12,7 +12,8 @@ pub(super) struct WorkerCursor {
     pub step: usize,
     /// Only the producing proof's immediate continuation may read this state.
     pub lint_context: Option<super::proof_pool::LocalLintContext>,
-    pub remapped_nodes: rustc_hash::FxHashMap<u32, lean_rt::obj::Obj>,
+    /// One entry per remapped node, in the order the command thread assigned its ID.
+    pub remapped_nodes: Vec<lean_rt::obj::Obj>,
 }
 
 type Action = Box<dyn FnOnce(&mut Elab<Meta>, &mut WorkerCursor) + Send>;

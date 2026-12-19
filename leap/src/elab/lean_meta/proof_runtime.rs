@@ -251,7 +251,7 @@ mod tests {
                         let there = e.m.env.add_mapped_module(crate::env::MappedModule::deferred(path, 0, len, hash));
                         assert_ne!(there, m);
                         let mut layer = super::super::Meta::<NativeMeta>::enter(e).unwrap();
-                        let copied = graph.replay(&mut layer.rt, &mut rustc_hash::FxHashMap::default());
+                        let copied = graph.replay(&mut layer.rt, &mut Vec::new());
                         let parent = copied[0].borrow();
                         // The untouched root: first Lean's observation, then native use.
                         let untouched = parent.field(1);
@@ -398,7 +398,18 @@ mod tests {
                     let lasting_packet = super::super::proof_graph::BranchLeanGraph::capture(
                         &mut layer.rt, &[lasting.borrow()],
                     ).unwrap();
-                    (packet, repeated, address, pure.borrow().addr(), lasting_packet, lasting_address)
+                    // An extension can keep both an earlier native term and a delayed
+                    // computation referring to that term. Both retain their remapped identity.
+                    use super::super::proof_graph::{BranchLeanGraph, GraphCaptureCache};
+                    let mut cache = GraphCaptureCache::default();
+                    let thunk = lean_rt::prims::sys::pure_thunk(root.clone());
+                    let first = BranchLeanGraph::capture_with_cache(&mut layer.rt, &[thunk.borrow(), root.borrow()], &mut cache).unwrap();
+                    let next = lean_rt::obj::Obj::ctor(0, [root.clone(), thunk.clone(), pure.clone()], 0);
+                    let second = BranchLeanGraph::capture_with_cache(&mut layer.rt, &[next.borrow()], &mut cache).unwrap();
+                    let third = BranchLeanGraph::capture_with_cache(
+                        &mut layer.rt, &[next.borrow(), thunk.borrow(), root.borrow().field(0)], &mut cache,
+                    ).unwrap();
+                    (packet, repeated, address, pure.borrow().addr(), lasting_packet, lasting_address, [first, second, third])
                 };
                 let runtime = ProofRuntime::capture(&mut main).unwrap();
                 let worker =
@@ -410,16 +421,27 @@ mod tests {
                         let roots = packet.replay(&mut e.m);
                         assert_eq!(e.m.st.names.display(roots.names[0]), "proof.worker.local");
                         assert_eq!(e.m.massign[goal_id as usize], Some(e.m.st.fvar(fvar_id)));
-                        let (graph, repeated_graph, source_handle, pure, lasting_graph, lasting_handle) = graph;
+                        let (graph, repeated_graph, source_handle, pure, lasting_graph, lasting_handle, steps) = graph;
                         let mut layer = super::super::Meta::<NativeMeta>::enter(e).unwrap();
-                        let copied = graph.replay(&mut layer.rt, &mut rustc_hash::FxHashMap::default());
+                        let copied = graph.replay(&mut layer.rt, &mut Vec::new());
                         let child = copied[0].borrow().field(0);
                         assert_ne!(child.addr(), source_handle);
-                        let repeated = repeated_graph.replay(&mut layer.rt, &mut rustc_hash::FxHashMap::default());
+                        let repeated = repeated_graph.replay(&mut layer.rt, &mut Vec::new());
                         assert_eq!(repeated[0].borrow().field(1).addr(), pure);
                         assert_ne!(repeated[0].borrow().field(0).addr(), source_handle);
                         let (_, copied_id) = super::super::handles::handle_id(child).unwrap();
-                        let lasting = lasting_graph.replay(&mut layer.rt, &mut rustc_hash::FxHashMap::default());
+                        let mut nodes = Vec::new();
+                        let [first, second, third] = steps.map(|s| s.replay(&mut layer.rt, &mut nodes));
+                        let next = second[0].borrow();
+                        assert!(first[0].borrow().thunk_value_ref().unwrap().same(first[1].borrow()));
+                        assert!(next.field(0).same(first[1].borrow()));
+                        assert!(next.field(1).same(first[0].borrow()));
+                        assert_eq!(next.field(2).addr(), pure);
+                        assert!(third[0].borrow().same(next));
+                        assert!(third[1].borrow().same(next.field(1)));
+                        assert!(third[2].borrow().same(next.field(0).field(0)));
+                        assert_ne!(third[2].borrow().addr(), source_handle);
+                        let lasting = lasting_graph.replay(&mut layer.rt, &mut Vec::new());
                         let lasting_child = lasting[0].borrow().field(0);
                         assert_ne!(lasting_child.addr(), lasting_handle);
                         let (_, lasting_id) = super::super::handles::handle_id(lasting_child).unwrap();

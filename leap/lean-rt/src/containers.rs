@@ -659,6 +659,10 @@ impl SendVerifier {
         i > 0 && addr < self.ranges[i - 1].1
     }
 
+    /// Whether a batch this verifier holds already included this object outside the mapped images.
+    #[inline]
+    pub fn verified(&self, o: Ref<'_>) -> bool { self.verified.contains(&o.addr()) }
+
     pub fn try_wrap(&mut self, roots: Vec<Obj>) -> Result<SendObjs, &'static str> {
         let mut seen = rustc_hash::FxHashSet::default();
         let mut pending: Vec<Ref<'_>> = roots.iter().map(Obj::borrow).collect();

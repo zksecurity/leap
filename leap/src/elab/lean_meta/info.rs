@@ -1779,7 +1779,7 @@ impl BranchInfoTrees {
                 rt.sync_local_registry();
                 roots.as_slice().to_vec()
             }
-            Self::Remap(graph) => graph.replay(rt, &mut rustc_hash::FxHashMap::default()),
+            Self::Remap(graph) => graph.replay(rt, &mut Vec::new()),
         };
         let mut out = Vec::with_capacity(replayed.len());
         for obj in replayed {

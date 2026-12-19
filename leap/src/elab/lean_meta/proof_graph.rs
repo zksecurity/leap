@@ -13,9 +13,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// Every cached source address is kept alive by `kept_source_roots` so addresses are never reused.
 #[derive(Default)]
 pub(super) struct GraphCaptureCache {
-    pure_nodes: FxHashSet<usize>,
+    /// The verifier pins each packet. A previously verified node that is not in
+    /// `impure_nodes` needs no translation in any of the receiving runtimes.
+    verifier: Option<SendVerifier>,
     impure_nodes: FxHashMap<usize, u32>,
-    next_impure_id: u32,
     kept_source_roots: Vec<Obj>,
 }
 
@@ -23,6 +24,7 @@ pub(super) struct GraphCaptureCache {
 /// runtime owns its own memoization cell and remapped captures.
 #[derive(Clone, Copy)]
 enum LazyNode {
+    BuiltTrie,
     Trie(usize),
     Thunk,
 }
@@ -35,7 +37,8 @@ pub(in crate::elab) struct BranchLeanGraph {
     handles: Vec<(usize, bool)>,
     lazy_nodes: FxHashMap<usize, LazyNode>,
     reused_impure: FxHashMap<usize, u32>,
-    save_impure: FxHashMap<usize, u32>,
+    /// Addresses in the packet, in ID order. Workers consume the same sequence of packets.
+    save_impure: Vec<usize>,
     terms: BranchTerms,
     imported_functions: usize,
 }
@@ -45,23 +48,21 @@ impl BranchLeanGraph {
     pub(super) fn reuses(&self, o: Ref<'_>) -> bool { self.shared_roots.contains(&o.addr()) }
 
     pub(super) fn capture<C: Core>(rt: &mut Rt<MetaHost<C>>, roots: &[Ref<'_>]) -> Result<Self, String> {
-        super::env::with_proof_objects(rt, |rt, objects| Self::capture_indexed(rt, objects, roots, None, None))
+        super::env::with_proof_objects(rt, |rt, objects| Self::capture_indexed(rt, objects, roots, None))
     }
 
     pub(super) fn capture_with_cache<C: Core>(
         rt: &mut Rt<MetaHost<C>>,
         roots: &[Ref<'_>],
-        verifier: &mut SendVerifier,
         cache: &mut GraphCaptureCache,
     ) -> Result<Self, String> {
-        super::env::with_proof_objects(rt, |rt, objects| Self::capture_indexed(rt, objects, roots, Some(verifier), Some(cache)))
+        super::env::with_proof_objects(rt, |rt, objects| Self::capture_indexed(rt, objects, roots, Some(cache)))
     }
 
     fn capture_indexed<'a, C: Core>(
         rt: &mut Rt<MetaHost<C>>,
         objects: &mut handles::Objects,
         roots: &[Ref<'a>],
-        verifier: Option<&mut SendVerifier>,
         mut cache: Option<&mut GraphCaptureCache>,
     ) -> Result<Self, String> {
         let mut seen = FxHashSet::default();
@@ -76,7 +77,6 @@ impl BranchLeanGraph {
         let mut reused_impure: FxHashMap<usize, u32> = FxHashMap::default();
         let mut refusals = FxHashSet::default();
         let mut terms = TermRoots { names: Vec::new(), levels: Vec::new(), exprs: Vec::new() };
-        let mut newly_pure: Vec<usize> = Vec::new();
         let mut newly_impure_addrs: Vec<usize> = Vec::new();
         let mut lazy_orig_to_marker: Vec<(usize, usize)> = Vec::new();
 
@@ -96,9 +96,6 @@ impl BranchLeanGraph {
                     }
                 } else {
                     objects.handoff_remember_pure(o);
-                    if cache.is_some() {
-                        newly_pure.push(o.addr());
-                    }
                 }
                 continue;
             }
@@ -109,10 +106,6 @@ impl BranchLeanGraph {
                 image_roots.insert(o.addr());
                 continue;
             }
-            if cache.as_deref().is_some_and(|c| c.pure_nodes.contains(&o.addr())) || objects.handoff_is_pure(o) {
-                shared_roots.insert(o.addr());
-                continue;
-            }
             if let Some(prev_id) = cache.as_deref().and_then(|c| c.impure_nodes.get(&o.addr()).copied()) {
                 impure.insert(o.addr());
                 if !send_replacements.contains_key(&o.addr()) {
@@ -121,6 +114,13 @@ impl BranchLeanGraph {
                     reused_impure.insert(stub.borrow().addr(), prev_id);
                     send_replacements.insert(o.addr(), stub);
                 }
+                continue;
+            }
+            // The wire graph can contain sendable native handles. Consult their
+            // translation IDs before treating a verified subtree as shared.
+            if cache.as_deref().and_then(|c| c.verifier.as_ref()).is_some_and(|v| v.verified(o))
+                || objects.handoff_is_pure(o) {
+                shared_roots.insert(o.addr());
                 continue;
             }
             if !seen.insert(o.addr()) { continue; }
@@ -145,8 +145,13 @@ impl BranchLeanGraph {
                     } else if let Some(repr) = super::simp::trie::lazy::inspect_for_graph(o) {
                         match repr {
                             super::simp::trie::lazy::LazyGraphRepr::Built(tree) => {
-                                lazy_orig_to_marker.push((o.addr(), tree.addr()));
-                                send_replacements.insert(o.addr(), tree.to_owned());
+                                // The trie and its forced result may both appear in this graph. Give
+                                // the trie its own marker even when the result is already shared.
+                                let marker = Obj::ctor(0, [tree.to_owned()], 0);
+                                let addr = marker.borrow().addr();
+                                lazy_nodes.insert(addr, LazyNode::BuiltTrie);
+                                lazy_orig_to_marker.push((o.addr(), addr));
+                                send_replacements.insert(o.addr(), marker);
                                 pending.push((tree, false));
                             }
                             super::simp::trie::lazy::LazyGraphRepr::Deferred { kind: lkind, base, entries } => {
@@ -217,22 +222,20 @@ impl BranchLeanGraph {
         let lazy_nodes = lazy_nodes.into_iter().map(|(addr, kind)| {
             (send_memo.get(&addr).map_or(addr, |o| o.borrow().addr()), kind)
         }).collect();
-        let roots_send = match verifier {
-            Some(v) => v.try_wrap(owned),
+        let roots_send = match cache.as_deref_mut() {
+            Some(c) => c.verifier.get_or_insert_with(|| SendVerifier::new(&rt.host.im)).try_wrap(owned),
             None => SendVerifier::new(&rt.host.im).try_wrap(owned),
         }.map_err(str::to_string)?;
 
         // Commit monotonic cache only after SendVerifier succeeded.
-        let mut save_impure = FxHashMap::default();
+        let mut save_impure = Vec::with_capacity(newly_impure_addrs.len());
         if let Some(c) = cache.as_deref_mut() {
-            c.pure_nodes.extend(newly_pure);
             c.kept_source_roots.extend(roots.iter().map(|&r| r.to_owned()));
             c.kept_source_roots.extend(thunk_closures.drain_objects());
             let lazy_map: FxHashMap<usize, usize> = lazy_orig_to_marker.into_iter().collect();
             for orig_addr in newly_impure_addrs {
                 if c.impure_nodes.contains_key(&orig_addr) { continue; }
-                let id = c.next_impure_id;
-                c.next_impure_id += 1;
+                let id = u32::try_from(c.impure_nodes.len()).expect("proof graph node index");
                 c.impure_nodes.insert(orig_addr, id);
                 // Find the corresponding address in `owned` that the worker will visit.
                 let mut owned_addr = orig_addr;
@@ -244,7 +247,7 @@ impl BranchLeanGraph {
                 } else if let Some(mapped) = send_memo.get(&orig_addr) {
                     owned_addr = mapped.borrow().addr();
                 }
-                save_impure.insert(owned_addr, id);
+                save_impure.push(owned_addr);
             }
         }
         Ok(Self {
@@ -264,7 +267,7 @@ impl BranchLeanGraph {
     pub(super) fn replay<C: Core>(
         &self,
         rt: &mut Rt<MetaHost<C>>,
-        cached_nodes: &mut FxHashMap<u32, Obj>,
+        cached_nodes: &mut Vec<Obj>,
     ) -> Vec<Obj> {
         assert_eq!(rt.imported_function_count(), self.imported_functions, "proof runtimes share the same imported functions");
         // The graph can arrive from either side of the pool. Closure IDs
@@ -284,7 +287,7 @@ impl BranchLeanGraph {
         }
         assert!(exprs.next().is_none() && levels.next().is_none());
         let mut memo = FxHashMap::default();
-        self.roots.as_slice().iter().map(|root| {
+        let roots = self.roots.as_slice().iter().map(|root| {
             remap_worker(
                 rt,
                 root.borrow(),
@@ -293,11 +296,12 @@ impl BranchLeanGraph {
                 &replacements,
                 &self.lazy_nodes,
                 &self.reused_impure,
-                &self.save_impure,
                 &mut memo,
                 cached_nodes,
             )
-        }).collect()
+        }).collect();
+        cached_nodes.extend(self.save_impure.iter().map(|addr| memo[addr].clone()));
+        roots
     }
 }
 
@@ -310,9 +314,8 @@ fn remap_worker<C: Core>(
     replacements: &FxHashMap<usize, Obj>,
     lazy_nodes: &FxHashMap<usize, LazyNode>,
     reused_impure: &FxHashMap<usize, u32>,
-    save_impure: &FxHashMap<usize, u32>,
     memo: &mut FxHashMap<usize, Obj>,
-    cached_nodes: &mut FxHashMap<u32, Obj>,
+    cached_nodes: &[Obj],
 ) -> Obj {
     let certified = |o: Ref<'_>| image_roots.contains(&o.addr()) || shared_roots.contains(&o.addr());
     if root.is_scalar() || certified(root) { return root.to_owned(); }
@@ -321,14 +324,11 @@ fn remap_worker<C: Core>(
         if o.is_scalar() || certified(o) || memo.contains_key(&o.addr()) { continue; }
         let addr = o.addr();
         if let Some(&prev_id) = reused_impure.get(&addr) {
-            let cached = cached_nodes.get(&prev_id).expect("monotonic worker cached node").clone();
+            let cached = cached_nodes[prev_id as usize].clone();
             memo.insert(addr, cached);
             continue;
         }
         if let Some(new) = replacements.get(&addr) {
-            if let Some(&save_id) = save_impure.get(&addr) {
-                cached_nodes.insert(save_id, new.clone());
-            }
             memo.insert(addr, new.clone());
             continue;
         }
@@ -343,6 +343,7 @@ fn remap_worker<C: Core>(
                 else { memo.get(&old.addr()).expect("mapped lazy child").clone() }
             };
             match kind {
+                LazyNode::BuiltTrie => mapped(o.field(0)),
                 LazyNode::Thunk if o.tag() == 0 => Obj::new_thunk_in(mapped(o.field(0)), lean_rt::obj::ESCAPED_CONTEXT),
                 LazyNode::Thunk => lean_rt::prims::sys::pure_thunk(mapped(o.field(0))),
                 LazyNode::Trie(lkind) => {
@@ -366,9 +367,6 @@ fn remap_worker<C: Core>(
                 o.to_owned()
             }
         };
-        if let Some(&save_id) = save_impure.get(&addr) {
-            cached_nodes.insert(save_id, result.clone());
-        }
         memo.insert(addr, result);
     }
     memo.get(&root.addr()).expect("mapped root").clone()

@@ -1930,8 +1930,7 @@ impl BranchExtensionStates {
             return Err("proof scope operations differ at extension install".into());
         }
         rt.install_local_decls(&self.local_decls);
-        let mut empty_cache = FxHashMap::default();
-        let values = self.graph.replay(rt, &mut empty_cache);
+        let values = self.graph.replay(rt, &mut Vec::new());
         let state = |index: usize| State::of(values[index].borrow());
         let revision = super::record_revision();
         for (i, index) in self.base {
@@ -1985,7 +1984,6 @@ pub(in crate::elab) struct BranchExtensionStateTracker {
     local_decls_fp: Option<u64>,
     seen_record_id: u64,
     lean_record_exts: rustc_hash::FxHashSet<usize>,
-    send_verifier: Option<lean_rt::containers::SendVerifier>,
     graph_cache: super::proof_graph::GraphCaptureCache,
     initialized: bool,
 }
@@ -2203,8 +2201,7 @@ impl BranchExtensionStatesDelta {
             None
         } else {
             let root_refs: Vec<_> = roots.iter().map(|s| s.ref_handle()).collect();
-            let verifier = tracker.send_verifier.get_or_insert_with(|| lean_rt::containers::SendVerifier::new(&rt.host.im));
-            Some(super::proof_graph::BranchLeanGraph::capture_with_cache(rt, &root_refs, verifier, &mut tracker.graph_cache)?)
+            Some(super::proof_graph::BranchLeanGraph::capture_with_cache(rt, &root_refs, &mut tracker.graph_cache)?)
         };
 
         // Commit tracker updates only after capture succeeds.
@@ -2239,7 +2236,7 @@ impl BranchExtensionStatesDelta {
     pub(in crate::elab) fn install_incremental<C: Core>(
         &self,
         rt: &mut Rt<H<C>>,
-        cached_nodes: &mut FxHashMap<u32, Obj>,
+        cached_nodes: &mut Vec<Obj>,
     ) -> Result<(), String> {
         if rt.host.exts.scope_log.len() != self.scope_len {
             return Err(format!(
