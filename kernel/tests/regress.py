@@ -18,6 +18,10 @@
 - `slices/`: standalone modular arithmetic, borrow and enumeration proofs exported from stock Lean.
 - `lean-deviations/`: conversions where Leap differs from stock Lean (opaque theorem unfolding, and numeral-limit conversion order).
 
+Each input is checked with the kernel rules its `meta.lean.version` selects, and an input without one with
+both rule sets, as `leap-kernel` does (`kernel/README.md`); an unsupported version is declined. Inputs
+whose metadata record is malformed are rejected before any version is read.
+
 A rejected input that declares unsafe or partial constants may be declined instead: this
 checker does not vouch for unsafe code, and declining does not accept it.
 

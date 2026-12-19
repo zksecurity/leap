@@ -207,7 +207,7 @@ pub(crate) fn has_duplicates(names: &[Name]) -> bool {
 }
 
 /// Check the initial record: format metadata and nothing else.
-fn metadata(record: Record) -> Result<()> {
+pub(crate) fn metadata(record: Record) -> Result<()> {
     let Record::Other(v) = record else {
         return Err("initial record must contain only metadata".into());
     };

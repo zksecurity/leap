@@ -39,6 +39,8 @@ python3 tests/threads.py                            # same output with one check
 
 The command-line checker reads a [lean4export](https://github.com/leanprover/lean4export) NDJSON stream on standard input and exits 0 to accept, 1 to reject, 2 to decline, or 3 on startup errors or panics.
 
+Leap's kernel has two rule sets, those of stock Lean 4.36.0 and 4.37.0, which differ in structure eta for an under-applied constructor and in the `Nat.bitwise` recursion lemma native bitwise operations are checked against. The checker selects one by the export's `meta.lean.version`, after checking the metadata record as every input's first line: exports of Lean 4.29.1, 4.33.0, 4.34.1, 4.35.0 and 4.36.0 are checked with the 4.36.0 rule set, exports of Lean 4.37.0 with the 4.37.0 one, and it reports which. Any other version, including a pre-release, a non-string version or a `meta.lean` that is not an object, is declined. An export without `meta.lean.version` is checked with both rule sets, each in its own process on the same input: when the verdicts agree, that verdict is reported with each rule set's reason, and when they differ the export is declined. A failure of either check is a checker error (exit 3).
+
 Unsafe and partial definition records whose `all` list names several constants form one mutual block (like `Declaration::MutualDefinitions`), with their records following each other consecutively in `all` order. Safe definition records sharing an `all` list are separate declarations, as in Lean.
 
 The tests require Python 3.10+ and the stock Lean toolchain installed by `elan toolchain install "$(cat verification/refinement/lean-toolchain)"`. The bundled `leanexport` writes declaration closures for `tests/`, and Python builds malformed records and mutations. Both `cargo test` and the regression oracle cache generated inputs under `target/fixtures/`, keyed by the generator and source contents. The PGO build uses the same toolchain to export `Init.Prelude`, while an ordinary `cargo build` needs only Rust.
@@ -69,6 +71,8 @@ use leap_kernel::{
 };
 use std::num::NonZeroUsize;
 
+// Once per process, before any check: the kernel rules of the Lean release the declarations come from.
+leap_kernel::limits::configure(leap_kernel::limits::Rules::LEAN_4_37)?;
 let mut input = Input::new(NonZeroUsize::MIN);
 let name = input.str_name(0, "PropAlias");
 let one = input.level(Univ::Succ(0));

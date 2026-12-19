@@ -5,6 +5,10 @@ from pathlib import Path
 
 from exporter import export
 
+from small import synthetic_meta
+
+GENERATOR = "kernel/tests/fixtures/verification.py"
+
 INIT_ROOTS = [
     "False",
     "True",
@@ -241,7 +245,7 @@ def _sorry_use_witness(init_rows, out: Path):
 
 
 def _marker_identity_witness(out: Path):
-    b = Builder([{"meta": {"format": {"version": "3.1.0"}}}], {0: ""})
+    b = Builder([synthetic_meta(GENERATOR)], {0: ""})
     one = b.level("succ", 0)
     type_ = b.expr("sort", one)
     prop = b.expr("sort", 0)
@@ -407,7 +411,7 @@ def _universe_membership_witness(init_rows, out: Path):
 
 def _axiom_false_witness(out: Path):
     rows = [
-        {"meta": {"format": {"version": "3.1.0"}}},
+        synthetic_meta(GENERATOR),
         {"in": 1, "str": {"pre": 0, "str": "False"}},
         {"in": 2, "str": {"pre": 0, "str": "bad"}},
         {"ie": 0, "sort": 0},
@@ -420,7 +424,7 @@ def _axiom_false_witness(out: Path):
 
 def _flagged_literal_dependency(out: Path):
     rows = [
-        {"meta": {"format": {"version": "3.1.0"}}},
+        synthetic_meta(GENERATOR),
         {"in": 1, "str": {"pre": 0, "str": "Nat"}},
         {"in": 2, "str": {"pre": 1, "str": "zero"}},
         {"in": 3, "str": {"pre": 0, "str": "literalValue"}},
@@ -439,7 +443,7 @@ def _flagged_literal_dependency(out: Path):
 
 def _signature_rewind_shadow_source(out: Path):
     rows = [
-        {"meta": {"format": {"version": "3.1.0"}}},
+        synthetic_meta(GENERATOR),
         {"in": 1, "str": {"pre": 0, "str": "A"}},
         {"in": 2, "str": {"pre": 0, "str": "P"}},
         {"il": 1, "succ": 0},
@@ -456,7 +460,7 @@ def _signature_rewind_shadow_source(out: Path):
 def _string_literal_missing_nat_support(out: Path):
     # Compact indices match parse.rs::string_literals_require_the_support_of_their_character_codes.
     rows = [
-        {"meta": {"format": {"version": "3.1.0"}}},
+        synthetic_meta(GENERATOR),
         {"il": 1, "succ": 0},
         {"ie": 0, "sort": 1},
         {"in": 1, "str": {"pre": 0, "str": "Nat"}},
