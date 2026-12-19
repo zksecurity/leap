@@ -832,14 +832,20 @@ fn retain_declared_realizations_preserves_aux_lemma_snapshot_sharing() {
     let spec = Name(11);
     exts.local_realization_ctx_map = Some(State::from(Obj::scalar(7)));
     exts.native_realization_snapshots.insert(kept, std::rc::Rc::new(realize::NativeLeanSnapshot {
-        view: realize::View::capture(&exts),
+        base: exts.base.clone(),
+        local_realization_ctx_map: exts.local_realization_ctx_map.clone(),
+        added_at_map: exts.added_at.map.clone(),
+        added_at_log: exts.added_at.log.clone(),
         epoch: 1,
     }));
     let saved = checkpoint(&mut exts);
     let before_snaps = exts.native_realization_snapshots.clone();
     exts.local_realization_ctx_map = Some(State::from(Obj::scalar(9)));
     exts.native_realization_snapshots.insert(spec, std::rc::Rc::new(realize::NativeLeanSnapshot {
-        view: realize::View::capture(&exts),
+        base: exts.base.clone(),
+        local_realization_ctx_map: exts.local_realization_ctx_map.clone(),
+        added_at_map: exts.added_at.map.clone(),
+        added_at_log: exts.added_at.log.clone(),
         epoch: 2,
     }));
     assert!(!exts.native_realization_snapshots.ptr_eq(&before_snaps));

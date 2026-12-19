@@ -832,6 +832,9 @@ pub struct Elab<C: Core> {
     /// Active `Meta.realizeConst` visibility bounds: `(start_env_len, snap_len)` where `start_env_len` is the
     /// native env length at callback entry and `snap_len` is the owner's snapshot length at enable time.
     pub(in crate::elab) realizing_env_len: Vec<(usize, Option<usize>)>,
+    /// Realized constants explicitly replayed inside each active `Meta.realizeConst` callback (exempted from
+    /// `hidden_by_realization` for that callback's branch).
+    pub(in crate::elab) realizing_replayed: Vec<rustc_hash::FxHashSet<Name>>,
     /// Constants realized under a Lean `localRealizationCtxMap` context: kept held on rollback so their context's
     /// memo can replay them, but never unhidden across distinct contexts in `hidden_constants`.
     pub(in crate::elab) context_scoped_realizations: PersistentSet<Name>,
@@ -1209,6 +1212,7 @@ impl<C: Core> Elab<C> {
             realization_opts: Default::default(),
             realization_native_snaps: Default::default(),
             realizing_env_len: Default::default(),
+            realizing_replayed: Default::default(),
             context_scoped_realizations: Default::default(),
             exported_realizations: Default::default(),
             held_realizations: Default::default(),
@@ -3343,6 +3347,9 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn note_replay(&mut self, key: Name) {
         if let Some(r) = self.realized_by.get(&key) {
             self.replayed.extend(r.consts.iter().copied());
+            if let Some(active) = self.realizing_replayed.last_mut() {
+                active.extend(r.consts.iter().copied());
+            }
         }
     }
 
@@ -3527,18 +3534,18 @@ impl<C: Core> Elab<C> {
     }
 }
 
-/// Complete native enable-time snapshot for a natively-enabled realization owner (`enable_realization_context`),
-/// matching Lean's `enableRealizationsForConst` (`Environment.lean:1013–1029`). All fields are O(1) persistent roots.
+/// Lightweight O(1) persistent native enable-time snapshot for a natively-enabled realization owner
+/// (`enable_realization_context`), matching Lean's `enableRealizationsForConst` (`Environment.lean:1013–1029`).
+/// Contains only structurally persistent `im` roots and scalars — zero `Shared<T>` COW pinning or `Vec` clones.
 pub(in crate::elab) struct NativeEnableSnapshot {
-    pub(in crate::elab) native: std::rc::Rc<crate::meta::realize::Environment>,
     pub(in crate::elab) records: lean_meta::Records,
+    pub(in crate::elab) env_rev: usize,
+    pub(in crate::elab) env_len: usize,
     pub(in crate::elab) realizations_enabled: PersistentMap<Name, usize>,
     pub(in crate::elab) next_realization_ordinal: usize,
     pub(in crate::elab) realization_env_len: PersistentMap<Name, usize>,
     pub(in crate::elab) realization_opts: PersistentMap<Name, (lean_meta::SavedOptions, lean_meta::ScopeOptions)>,
     pub(in crate::elab) realization_snap: PersistentMap<Name, (usize, usize)>,
-    pub(in crate::elab) realization_barriers: Vec<std::rc::Rc<Vec<Name>>>,
-    pub(in crate::elab) realization_native_snaps: PersistentMap<Name, std::rc::Rc<NativeEnableSnapshot>>,
     pub(in crate::elab) aux_lemmas_len: usize,
 }
 

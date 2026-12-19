@@ -3,6 +3,7 @@ import Lean.Elab.ElabRules
 import Lean.Elab.Tactic.ElabTerm
 import Lean.Meta.Tactic.AuxLemma
 import Lean.Meta.AbstractNestedProofs
+import Lean.Meta.CongrTheorems
 
 /-! Auxiliary lemma caching (`auxLemmasExt`) persists across command boundaries (scratch rewinds),
 shares entries bidirectionally between native `mkAuxTheorem` and Lean's `Meta.mkAuxLemma` within
@@ -950,3 +951,113 @@ run_cmd liftTermElabM do
     throwError "expected failing realizeConst callback to run once and memoize its error, got {runs}"
   if (← getEnv).contains `Nat.aux_realize_fail_partial then
     throwError "expected partial declaration from throwing realizeConst callback not to leak to caller"
+
+-- 14. Throwing `Meta.realizeConst` after `setEnv base` must not retract unrelated declarations
+--     created on an earlier sibling branch (`afterSibling`).
+run_cmd liftTermElabM do
+  let base ← getEnv
+  addDecl <| .defnDecl {
+    name := `siblingAfterFail
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 61
+    hints := .abbrev
+    safety := .safe
+  }
+  let afterSibling ← getEnv
+  setEnv base
+  let threw ←
+    try
+      realizeConst ``Nat `Nat.aux_fail_after_set_env do
+        throwError "intentional failure after setEnv base"
+      pure false
+    catch _ =>
+      pure true
+  unless threw do
+    throwError "expected realizeConst to throw"
+  setEnv afterSibling
+  unless (← getEnv).contains `siblingAfterFail do
+    throwError "expected siblingAfterFail to survive throwing realizeConst on older branch"
+
+example : siblingAfterFail = 61 := rfl
+
+-- 15. Same native owner shares one memo identity across recursive and outer `Meta.realizeConst` calls.
+run_cmd liftTermElabM do
+  let runs ← IO.mkRef (0 : Nat)
+  let runFail : MetaM Bool :=
+    try
+      realizeConst ``nativeEarly `nativeEarly.aux_same_identity_fail do
+        runs.modify (· + 1)
+        throwError "intentional nativeEarly failure"
+      pure false
+    catch _ =>
+      pure true
+  realizeConst ``nativeEarly `nativeEarly.aux_outer_catch do
+    let innerThrew ← runFail
+    unless innerThrew do
+      throwError "expected inner nativeEarly failure to throw"
+    addDecl <| .thmDecl {
+      name := `nativeEarly.aux_outer_catch
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  let outerThrew ← runFail
+  unless outerThrew do
+    throwError "expected outer nativeEarly failure to throw"
+  let n ← runs.get
+  unless n == 1 do
+    throwError "expected nativeEarly recursive+outer failure memo to run once, got {n}"
+
+-- 16. A `Meta.realizeConst` callback starts from its owner's saved constants, not later realizations
+--     already on the caller's branch; a nested request replays them onto the callback's branch.
+run_cmd liftTermElabM do
+  realizeConst ``nativeEarly `nativeEarly.aux_k1 do
+    addDecl <| .thmDecl {
+      name := `nativeEarly.aux_k1
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  unless (← getEnv).containsOnBranch `nativeEarly.aux_k1 do
+    throwError "expected aux_k1 on caller branch"
+  realizeConst ``nativeEarly `nativeEarly.aux_k2 do
+    if (← getEnv).containsOnBranch `nativeEarly.aux_k1 then
+      throwError "expected aux_k1 not to be on branch at entry of aux_k2"
+    realizeConst ``nativeEarly `nativeEarly.aux_k1 do
+      throwError "expected nested aux_k1 inside aux_k2 to replay from memo"
+    unless (← getEnv).containsOnBranch `nativeEarly.aux_k1 do
+      throwError "expected aux_k1 to be on branch after nested replay inside aux_k2"
+    addDecl <| .thmDecl {
+      name := `nativeEarly.aux_k2
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+
+-- 17. Replayed `MapDeclarationExtension` entries (`congrKindsExt`) are visible via default `asyncMode`
+--     but remain absent in `(asyncMode := .local)`, both immediately and after memo replay.
+run_cmd liftTermElabM do
+  let pre ← getEnv
+  let kName := `nativeEarly.aux_congr_ext
+  realizeConst ``nativeEarly kName do
+    addDecl <| .thmDecl {
+      name := kName
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+    modifyEnv fun env => congrKindsExt.insert env kName #[.fixed]
+  let envAfter ← getEnv
+  unless (congrKindsExt.find? envAfter kName).isSome do
+    throwError "expected congrKindsExt.find? (default asyncMode) to see replayed entry"
+  if (congrKindsExt.find? (asyncMode := .local) envAfter kName).isSome then
+    throwError "expected congrKindsExt.find? (asyncMode := .local) to remain absent immediately"
+  setEnv pre
+  realizeConst ``nativeEarly kName do
+    throwError "expected replay of aux_congr_ext from memo"
+  let envReplay ← getEnv
+  unless (congrKindsExt.find? envReplay kName).isSome do
+    throwError "expected congrKindsExt.find? (default asyncMode) to see replayed entry on memo hit"
+  if (congrKindsExt.find? (asyncMode := .local) envReplay kName).isSome then
+    throwError "expected congrKindsExt.find? (asyncMode := .local) to remain absent on memo hit"

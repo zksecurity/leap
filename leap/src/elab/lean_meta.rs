@@ -3700,16 +3700,16 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
     if !left.is_empty() {
         env::retract_bindings(rt, &left).map_err(|Trap(t)| t)?;
         rt.elab().forget_realizations(&left);
-        rt.host.realization_memos.retain(|&(scope, k), memo| {
+        rt.host.realization_memos.retain(|&(_, k), memo| {
             !left.contains(&k)
                 && !memo.consts().iter().any(|(c, _)| left.contains(c))
-                && !matches!(scope, env::MemoScope::Native(owner) if dropped.gone.contains(&owner))
+                && memo.owner.is_none_or(|o| !dropped.gone.contains(&o))
         });
         dropped.held.retain(|n| !left.contains(n));
         dropped.gone.extend(left);
     } else if !dropped.gone.is_empty() {
-        rt.host.realization_memos.retain(|&(scope, _), _| {
-            !matches!(scope, env::MemoScope::Native(owner) if dropped.gone.contains(&owner))
+        rt.host.realization_memos.retain(|_, memo| {
+            memo.owner.is_none_or(|o| !dropped.gone.contains(&o))
         });
     }
     // The realizations the environment left are not the module's unless a request replays them into it.
@@ -3723,39 +3723,65 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
             consts.remove(last);
         }
     }
-    // A realized name whose retained environment selected an earlier sibling installation: finalize that installation
-    // for native lookup, kernel checking, and export without unlisting sibling memos.
+    // Reconcile repointed and touched realized names in a single ordered pass over `effects.consts`,
+    // preserving declaration order relative to non-realized dependents and avoiding O(K * N) scans.
+    let mut selected: rustc_hash::FxHashMap<Name, u32> = rustc_hash::FxHashMap::default();
+    let mut must_emit: Vec<(Name, u32)> = Vec::new();
     for (n, kept) in dropped.repointed_realizations {
         if let Some(i) = kept {
             rt.elab().m.select_const_installation(n, i)?;
-            let el = rt.elab();
-            el.effects.consts.retain(|c| c.name != n);
-            if el.in_file && el.exported_realizations.get(&n) != Some(&i) {
-                let c = {
-                    let m = el.m.engine();
-                    m.env.at(&m.st, i as usize).clone()
-                };
-                el.effects.consts.push(c);
-            }
+            selected.insert(n, i);
+            must_emit.push((n, i));
         }
     }
-    // A realized name touched in this frame whose retained environment kept the head installation: deduplicate
-    // append-only `effects.consts` entries so an intermediate sibling replay never overrides the head export.
-    let has_branch_replays = dropped.has_branch_replays;
     for (n, kept) in dropped.reconciled_realizations {
         if let Some(i) = kept {
-            let el = rt.elab();
-            let count = el.effects.consts.iter().filter(|c| c.name == n).count();
-            if count > 1 || (count == 1 && (el.exported_realizations.get(&n) == Some(&i) || has_branch_replays)) {
-                el.effects.consts.retain(|c| c.name != n);
-                if el.in_file && el.exported_realizations.get(&n) != Some(&i) {
-                    let c = {
+            selected.entry(n).or_insert(i);
+        }
+    }
+    if !selected.is_empty() {
+        let el = rt.elab();
+        let in_file = el.in_file;
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut need_pass = !must_emit.is_empty();
+        if !need_pass {
+            let mut counts: rustc_hash::FxHashMap<Name, usize> = rustc_hash::FxHashMap::default();
+            for c in &el.effects.consts {
+                if let Some(&i) = selected.get(&c.name) {
+                    let count = counts.entry(c.name).or_insert(0);
+                    *count += 1;
+                    if *count > 1 || el.exported_realizations.get(&c.name) == Some(&i) || dropped.branch_replayed.contains(&c.name) {
+                        need_pass = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if need_pass {
+            let mut out = Vec::with_capacity(el.effects.consts.len());
+            for c in std::mem::take(&mut el.effects.consts) {
+                if let Some(&i) = selected.get(&c.name) {
+                    if in_file && el.exported_realizations.get(&c.name) != Some(&i) && seen.insert(c.name) {
+                        let repl = {
+                            let m = el.m.engine();
+                            m.env.at(&m.st, i as usize).clone()
+                        };
+                        out.push(repl);
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            for (n, i) in must_emit {
+                if in_file && el.exported_realizations.get(&n) != Some(&i) && seen.insert(n) {
+                    let repl = {
                         let m = el.m.engine();
                         m.env.at(&m.st, i as usize).clone()
                     };
-                    el.effects.consts.push(c);
+                    out.push(repl);
                 }
             }
+            el.effects.consts = out;
         }
     }
     forget_dropped(rt, dropped.gone)?;

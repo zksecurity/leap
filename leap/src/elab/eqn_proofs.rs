@@ -75,7 +75,14 @@ impl<C: Core> Elab<C> {
             let snap = (self.module_matchers.len(), self.module_aux_lemmas.len());
             self.realization_snap.insert(c, snap);
         }
-        if self.m.env().index_of(c).is_some() {
+        if fresh || !self.realization_opts.contains_key(&c) {
+            self.realization_opts.insert(c, (
+                super::lean_meta::SavedOptions::capture(),
+                self.scope.options.clone(),
+            ));
+        }
+        let c_idx = self.m.env().index_of(c);
+        if c_idx.is_some() {
             let env_len = self.m.env().len();
             if fresh {
                 self.realization_env_len.insert(c, env_len);
@@ -83,23 +90,18 @@ impl<C: Core> Elab<C> {
                 self.realization_env_len.entry(c).or_insert(env_len);
             }
         }
-        if fresh || !self.realization_opts.contains_key(&c) {
-            self.realization_opts.insert(c, (
-                super::lean_meta::SavedOptions::capture(),
-                self.scope.options.clone(),
-            ));
-        }
-        if fresh {
+        let need_snap = fresh
+            || c_idx.is_some_and(|idx| self.realization_native_snaps.get(&c).is_none_or(|s| s.env_len <= idx));
+        if need_snap {
             let native_snap = std::rc::Rc::new(super::NativeEnableSnapshot {
-                native: std::rc::Rc::new(self.m.realization_environment(false)),
                 records: super::lean_meta::capture_records(),
+                env_rev: self.m.env().revision(),
+                env_len: self.m.env().len(),
                 realizations_enabled: self.realizations_enabled.clone(),
                 next_realization_ordinal: self.next_realization_ordinal,
                 realization_env_len: self.realization_env_len.clone(),
                 realization_opts: self.realization_opts.clone(),
                 realization_snap: self.realization_snap.clone(),
-                realization_barriers: self.realization_barriers.clone(),
-                realization_native_snaps: self.realization_native_snaps.clone(),
                 aux_lemmas_len: self.module_aux_lemmas.len(),
             });
             self.realization_native_snaps.insert(c, native_snap);
@@ -112,11 +114,10 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn hidden_by_realization(&self, n: Name) -> bool {
         let Some(&for_const) = self.realizing.last() else { return false };
         let Some(&(start_len, snap_override)) = self.realizing_env_len.last() else { return false };
-        if self.is_imported_const(n)
-            || self.realized_consts.contains(&n)
-            || self.branch_realized.contains(&n)
-            || self.async_realized.contains(&n)
-        {
+        if self.is_imported_const(n) {
+            return false;
+        }
+        if self.realizing_replayed.last().is_some_and(|s| s.contains(&n)) {
             return false;
         }
         let Some(idx) = self.m.env().index_of(n) else { return false };
@@ -124,7 +125,11 @@ impl<C: Core> Elab<C> {
             return false;
         }
         let snap_len = if let Some(len) = snap_override {
-            len
+            if self.is_imported_const(for_const) {
+                len
+            } else {
+                len.max(self.m.env().index_of(for_const).map_or(0, |i| i + 1))
+            }
         } else if self.is_imported_const(for_const) {
             self.m.env().imported_len()
         } else if let Some(&len) = self.realization_env_len.get(&for_const) {

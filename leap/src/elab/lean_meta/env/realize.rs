@@ -26,9 +26,9 @@ pub(super) struct Scopes {
     imported: FxHashMap<u32, State>,
     /// The import roots programs' `importModules` made, by their imports ([`ImportKey`]): kept for the process.
     import_roots: FxHashMap<ImportKey, Rc<Context>>,
-    /// Lazily materialized frozen `RealizationContext`s for natively-enabled owners when Lean code invokes
-    /// `Environment.realizeValue` on them directly. Lean-enabled owners live solely in `Environment.field(6)`.
-    pub(super) native_contexts: FxHashMap<u32, State>,
+    /// Lazily materialized frozen `RealizationContext`s for natively-enabled owners, keyed by `(name, ordinal)` so
+    /// outer/recursive calls share one context identity while rolled-back re-enables get a fresh identity.
+    pub(super) native_contexts: FxHashMap<(u32, usize), State>,
     /// Cached empty `Std.HashMap Name RealizationContext` (`Environment.localRealizationCtxMap`).
     empty_local_ctx_map: Option<State>,
     /// Monotonic context identity assigned to every frozen `Context` (never reused when a slot ID is recycled).
@@ -56,7 +56,7 @@ struct NativeOptions {
 }
 
 struct ContextBody {
-    native: Rc<crate::meta::realize::Environment>,
+    native: crate::meta::realize::Environment,
     records: super::super::Records,
     realizations_enabled: crate::elab::PersistentMap<Name, usize>,
     next_realization_ordinal: usize,
@@ -70,20 +70,24 @@ struct ContextBody {
     epoch: usize,
 }
 
-/// Complete Lean-side enable-time snapshot captured when a natively-enabled owner enables realizations while the meta
-/// layer is loaded. `view` is captured before inserting the owner, so the graph is strictly acyclic.
+/// Lightweight O(1) persistent Lean-side enable-time snapshot captured when a natively-enabled owner enables
+/// realizations while the meta layer is loaded. Stores only structurally persistent `im` roots and scalars — zero
+/// `Shared<T>` COW pinning or `View` cloning.
 #[derive(Clone)]
 pub(super) struct NativeLeanSnapshot {
-    pub(super) view: View,
+    pub(super) base: ExtensionStates,
+    pub(super) local_realization_ctx_map: Option<State>,
+    pub(super) added_at_map: Bindings,
+    pub(super) added_at_log: im::Vector<(usize, u32)>,
     pub(super) epoch: usize,
 }
 
 impl NativeLeanSnapshot {
     pub(super) fn ext_state(&self, idx: usize) -> Option<State> {
-        self.view.base.get(&idx).cloned()
+        self.base.get(&idx).cloned()
     }
     pub(super) fn local_map(&self) -> Option<State> {
-        self.view.local_realization_ctx_map.clone()
+        self.local_realization_ctx_map.clone()
     }
 }
 
@@ -414,7 +418,7 @@ impl Scopes {
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn finish_initializers(&mut self, module: Name) { self.imported.remove(&module.0); }
     pub(super) fn retain_declared(&mut self, mut keep: impl FnMut(u32) -> bool) {
-        self.native_contexts.retain(|&n, _| keep(n));
+        self.native_contexts.retain(|&(n, _), _| keep(n));
     }
     pub(super) fn end_module(&mut self) {
         self.objects.end_module();
@@ -644,24 +648,56 @@ fn capture_env_view<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>) -> R<View> 
     Ok(view)
 }
 
-/// Capture the Lean-side enable-time snapshot for a natively-enabled owner (`enable_realization_context`).
+/// Capture the lightweight O(1) Lean-side enable-time snapshot for a natively-enabled owner (`enable_realization_context`).
 pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Option<super::Env<'_>>) -> R<Rc<NativeLeanSnapshot>> {
     match env {
-        None => {
-            ensure_import_layers(rt);
-            let mut view = View::capture(&rt.host.exts);
-            view.forwarded_prefix = None;
-            view.forwarded_exts = None;
-            view.record_layers = Default::default();
-            view.layered_bases = Default::default();
-            view.added_at.hidden.clear();
-            view.added_at.last_hidden = None;
-            let epoch = rt.host.exts.current_epoch;
-            Ok(Rc::new(NativeLeanSnapshot { view, epoch }))
-        }
+        None => Ok(Rc::new(NativeLeanSnapshot {
+            base: rt.host.exts.base.clone(),
+            local_realization_ctx_map: rt.host.exts.local_realization_ctx_map.clone(),
+            added_at_map: rt.host.exts.added_at.map.clone(),
+            added_at_log: rt.host.exts.added_at.log.clone(),
+            epoch: rt.host.exts.current_epoch,
+        })),
         Some(env_checked) => with_scope(rt, env_checked.scope(), |rt| {
-            let view = capture_env_view(rt, env_checked)?;
-            Ok(Rc::new(NativeLeanSnapshot { view, epoch: env_checked.epoch() }))
+            let mut base = rt.host.exts.base.clone();
+            let version = exts_version(env_checked.exts())?;
+            sync_version(rt, version)?;
+            if version > 0 && version & FROZEN == 0 {
+                for (i, state) in rt.host.exts.versions[version - 1].clone() {
+                    capture_version_state(rt, &mut base, i, state)?;
+                }
+            }
+            let checked = if !env_checked.full() { env_checked.exts().to_owned() } else { checked_exts(rt, env_checked.get())? };
+            let checked_version = exts_version(checked.borrow())?;
+            sync_version(rt, checked_version)?;
+            if checked_version & FROZEN != 0 {
+                let checked = version_states(rt, checked_version);
+                if !checked.ptr_eq(&base) {
+                    for &i in &rt.host.exts.checked_extensions {
+                        if let Some(state) = checked.get(&i) {
+                            base.insert(i, state.clone());
+                        }
+                    }
+                }
+            } else if checked_version != version && checked_version != 0 {
+                for (i, state) in version_states(rt, checked_version) {
+                    if rt.host.exts.checked_extensions.contains(&i) {
+                        capture_version_state(rt, &mut base, i, state)?;
+                    }
+                }
+            }
+            let local_realization_ctx_map = if env_checked.full() {
+                Some(State::of(env_checked.get().field(6)))
+            } else {
+                rt.host.exts.local_realization_ctx_map.clone()
+            };
+            Ok(Rc::new(NativeLeanSnapshot {
+                base,
+                local_realization_ctx_map,
+                added_at_map: rt.host.exts.added_at.map.clone(),
+                added_at_log: rt.host.exts.added_at.log.clone(),
+                epoch: env_checked.epoch(),
+            }))
         }),
     }
 }
@@ -671,7 +707,7 @@ pub(super) fn capture_native_lean_snapshot<C: Core>(rt: &mut Rt<H<C>>, env: Opti
 fn freeze_context<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, imported: bool, template: State) -> R<Rc<Context>> {
     let mut view = capture_env_view(rt, env)?;
     let module = rt.elab().module;
-    let native = Rc::new(rt.elab().m.realization_environment(imported));
+    let native = rt.elab().m.realization_environment(imported);
     let module_file = rt.elab().module_file;
     let mut records = super::super::RECORDS.with(|r| r.borrow().clone());
     if imported {
@@ -828,7 +864,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     root_view.local_realization_ctx_map = None;
     root_view.native_realization_snapshots.clear();
     let body = std::cell::RefCell::new(Some(ContextBody {
-        native: Rc::new(native), records, realizations_enabled: Default::default(), next_realization_ordinal: 0,
+        native, records, realizations_enabled: Default::default(), next_realization_ordinal: 0,
         realization_env_len: Default::default(),
         realization_opts: Default::default(), realization_snap: Default::default(),
         realization_barriers: Vec::new(), realization_native_snaps: Default::default(),
@@ -960,7 +996,7 @@ fn suspend_live_scope<C: Core>(rt: &mut Rt<H<C>>) -> Option<Rc<Context>> {
     let ctx = rt.host.exts.realizations.context(prev);
     if ctx.body.borrow().is_some() { return None; }
     ensure_import_layers(rt);
-    let native = Rc::new(rt.elab().m.realization_environment(false));
+    let native = rt.elab().m.realization_environment(false);
     let mut view = View::capture(&rt.host.exts);
     view.forwarded_prefix = None;
     view.forwarded_exts = None;
@@ -1355,7 +1391,7 @@ pub(super) fn run_in_command_scope<C: Core>(
         });
         super::super::messages::freeze(rt);
         ensure_import_layers(rt);
-        let final_native = Rc::new(rt.elab().m.realization_environment(false));
+        let final_native = rt.elab().m.realization_environment(false);
         let mut final_view = View::capture(&rt.host.exts);
         final_view.forwarded_prefix = None;
         final_view.forwarded_exts = None;
@@ -1776,37 +1812,52 @@ pub(super) fn modules_scope(map: Ref<'_>) -> usize {
     map.external::<Root>().expect("a module handle").get().id
 }
 
-/// Materialize and cache a frozen `RealizationContext` for a natively-enabled owner `n` directly from its
-/// enable-time `NativeEnableSnapshot` and `NativeLeanSnapshot` in O(1), matching `Environment.lean:3040–3049`.
+/// Lazily materialize and cache a frozen `RealizationContext` for a natively-enabled owner `n` from its enable-time
+/// `NativeEnableSnapshot` and `NativeLeanSnapshot`, matching `Environment.lean:3040–3049`. Keyed by `(n, ordinal)`
+/// so outer and recursive calls share one context identity while rolled-back re-enables get a fresh identity.
 pub(super) fn materialize_native_context<C: Core>(rt: &mut Rt<H<C>>, env_checked: super::Env<'_>, n: Name) -> R<State> {
     let is_live = env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active;
-    if is_live && let Some(ctx) = rt.host.exts.realizations.native_contexts.get(&n.0).cloned() {
+    let ordinal = if is_live {
+        rt.host.elab_ref().realizations_enabled.get(&n).copied().unwrap_or(0)
+    } else {
+        0
+    };
+    if is_live && let Some(ctx) = rt.host.exts.realizations.native_contexts.get(&(n.0, ordinal)).cloned() {
         return Ok(ctx);
     }
     let (saved, opts) = with_scope(rt, env_checked.scope(), |rt| {
         let native_snap = rt.host.elab_ref().realization_native_snaps.get(&n).cloned();
         let lean_snap = rt.host.exts.native_realization_snapshots.get(&n).cloned();
-        let (view, epoch) = match lean_snap {
-            Some(ls) => (ls.view.clone(), ls.epoch),
+        ensure_import_layers(rt);
+        let mut view = View::capture(&rt.host.exts);
+        view.forwarded_prefix = None;
+        view.forwarded_exts = None;
+        view.record_layers = Default::default();
+        view.layered_bases = Default::default();
+        view.initial = Default::default();
+        view.replay_local = Default::default();
+        view.applied = Default::default();
+        view.carried = Default::default();
+        view.scope_log = Default::default();
+        view.scope_seen = Default::default();
+        let epoch = match lean_snap {
+            Some(ls) => {
+                view.base = ls.base.clone();
+                view.local_realization_ctx_map = ls.local_realization_ctx_map.clone();
+                view.added_at = BoundConstants {
+                    map: ls.added_at_map.clone(),
+                    log: ls.added_at_log.clone(),
+                    ..BoundConstants::default()
+                };
+                ls.epoch
+            }
             None => {
                 // Enabled before the meta layer loaded: no module-local Lean extension mutations existed yet.
-                ensure_import_layers(rt);
-                let mut view = View::capture(&rt.host.exts);
-                view.forwarded_prefix = None;
-                view.forwarded_exts = None;
-                view.record_layers = Default::default();
-                view.layered_bases = Default::default();
                 view.base.clear();
-                view.initial = Default::default();
-                view.replay_local = Default::default();
-                view.applied = Default::default();
-                view.carried = Default::default();
                 view.local_realization_ctx_map = None;
                 view.native_realization_snapshots.clear();
                 view.added_at = Default::default();
-                view.scope_log = Default::default();
-                view.scope_seen = Default::default();
-                (view, 0usize)
+                0usize
             }
         };
         let local_map = match view.local_realization_ctx_map.clone() {
@@ -1817,19 +1868,22 @@ pub(super) fn materialize_native_context<C: Core>(rt: &mut Rt<H<C>>, env_checked
         let template = environment_template(env_for_freeze.borrow());
         let module = rt.elab().module;
         let module_file = rt.elab().module_file;
+        let mut native = rt.elab().m.realization_environment(false);
         let (body, saved_opts) = match native_snap {
             Some(snap) => {
+                native.at_revision(snap.env_rev, snap.env_len);
                 let saved_opts = snap.realization_opts.get(&n).cloned();
+                let el = rt.host.elab_ref();
                 let body = ContextBody {
-                    native: snap.native.clone(),
+                    native,
                     records: snap.records.clone(),
                     realizations_enabled: snap.realizations_enabled.clone(),
                     next_realization_ordinal: snap.next_realization_ordinal,
                     realization_env_len: snap.realization_env_len.clone(),
                     realization_opts: snap.realization_opts.clone(),
                     realization_snap: snap.realization_snap.clone(),
-                    realization_barriers: snap.realization_barriers.clone(),
-                    realization_native_snaps: snap.realization_native_snaps.clone(),
+                    realization_barriers: el.realization_barriers.clone(),
+                    realization_native_snaps: el.realization_native_snaps.clone(),
                     aux_lemmas_len: snap.aux_lemmas_len,
                     view,
                     epoch,
@@ -1837,7 +1891,6 @@ pub(super) fn materialize_native_context<C: Core>(rt: &mut Rt<H<C>>, env_checked
                 (body, saved_opts)
             }
             None => {
-                let native = Rc::new(rt.elab().m.realization_environment(false));
                 let records = super::super::RECORDS.with(|r| r.borrow().clone());
                 let el = rt.host.elab_ref();
                 let saved_opts = el.realization_opts.get(&n).cloned();
@@ -1882,7 +1935,7 @@ pub(super) fn materialize_native_context<C: Core>(rt: &mut Rt<H<C>>, env_checked
     let ref_ = Obj::<lean_rt::view::StRef<Any>>::unattached(empty).erase();
     let ctx = State::from(Obj::ctor(0, [saved, opts, ref_], 0));
     if is_live {
-        rt.host.exts.realizations.native_contexts.insert(n.0, ctx.clone());
+        rt.host.exts.realizations.native_contexts.insert((n.0, ordinal), ctx.clone());
     }
     Ok(ctx)
 }

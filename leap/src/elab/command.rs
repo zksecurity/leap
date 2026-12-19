@@ -909,6 +909,7 @@ impl<C: Core> Elab<C> {
         self.realization_env_len.clear();
         self.realization_opts.clear();
         self.realization_native_snaps.clear();
+        self.realizing_replayed.clear();
         self.exported_realizations.clear();
         self.held_realizations.clear();
         self.file_namespaces.clear();
