@@ -1106,16 +1106,6 @@ fn constants_data(o: Ref<'_>) -> usize {
     o.external::<Constants>().map_or(0, |c| c.get().epoch_scope)
 }
 
-/// The immutable prefix ends at the last joined proof's fork. The checked
-/// version also takes later command entries on demand via `sync_version`.
-struct ProofUses {
-    index: usize,
-    descriptor: State,
-    through: usize,
-    prefix: State,
-    checked: State,
-}
-
 /// Extension states: those of the environment (built once, shared), and the versions Lean code made by
 /// modifying them in this declaration (persistent maps from extension index to state).
 #[derive(Default)]
@@ -1223,10 +1213,8 @@ pub struct Exts {
     /// The explicit extension states of the current forwarded command's Lean environment.
     forwarded_exts: Option<State>,
     /// Persistent checked-kernel extension states retained across incremental worker step advances.
-    worker_checked_exts: Option<WorkerCheckedExts>,
+    worker_checked_exts: Option<State>,
     doc_extensions: Option<documents::Indices>,
-    /// A module's joined proof dependencies, absent from its local branch.
-    proof_uses: Option<ProofUses>,
     /// The epoch at which Lean code, or a command it elaborated natively, added each constant.
     added_at: BoundConstants,
     /// The highest constants epoch the environments of the Lean frames that finished during the running native call
@@ -1845,8 +1833,7 @@ pub fn environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<State> {
     // command also owns explicit states (including the IR for declarations
     // its earlier siblings compiled). Preserve those when rebuilding a
     // constants epoch, even before the enclosing command publishes them.
-    let checked = rt.host.exts.worker_checked_exts.as_ref().map(|worker| worker.state.clone()).or_else(||
-        rt.host.exts.proof_uses.as_ref().map(|uses| uses.checked.clone()));
+    let checked = rt.host.exts.worker_checked_exts.clone();
     let env = if let Some(states) = &rt.host.exts.sync.forwarded {
         State::from(with_checked_states(env.into_obj(), states, rt.tasks.owner_id()))
     } else if (checked.is_some() || !rt.host.exts.sync.is_empty())
@@ -2038,13 +2025,6 @@ pub(in crate::elab) struct BranchExtensionStateTracker {
     initialized: bool,
 }
 
-/// A worker's checked state and the extension whose checked entries
-/// include dependencies joined from other branches.
-struct WorkerCheckedExts {
-    state: State,
-    joined_uses: Option<usize>,
-}
-
 /// Incremental extension-state delta between two monotonic module checkpoints.
 pub(in crate::elab) struct BranchExtensionStatesDelta {
     history: Vec<((usize, u32), Option<usize>)>,
@@ -2060,7 +2040,6 @@ pub(in crate::elab) struct BranchExtensionStatesDelta {
     checked_is_current: bool,
     checked_updates: Vec<(usize, usize)>,
     checked_removed: Vec<usize>,
-    joined_uses: Option<usize>,
     joined: Vec<crate::env::proof::ProofValue>,
     scope_len: usize,
 }
@@ -2288,7 +2267,6 @@ impl BranchExtensionStatesDelta {
             checked_is_current,
             checked_updates,
             checked_removed,
-            joined_uses: rt.host.exts.proof_uses.as_ref().map(|uses| uses.index),
             joined: rt.host.exts.sync.joined.clone(),
             scope_len: rt.host.exts.scope_log.len(),
         })
@@ -2364,7 +2342,7 @@ impl BranchExtensionStatesDelta {
             } else {
                 let mut states = match &rt.host.exts.worker_checked_exts {
                     Some(prev) => {
-                        let prev_v = exts_version(prev.state.ref_handle()).map_err(|Trap(m)| m)?;
+                        let prev_v = exts_version(prev.ref_handle()).map_err(|Trap(m)| m)?;
                         realize::version_states(rt, prev_v)
                     }
                     None => ExtensionStates::default(),
@@ -2375,10 +2353,7 @@ impl BranchExtensionStatesDelta {
                 for &(i, index) in &self.checked_updates {
                     states.insert(i, state(index));
                 }
-                Some(WorkerCheckedExts {
-                    state: State::from(rt.host.exts.push_version(states, 0)),
-                    joined_uses: self.joined_uses,
-                })
+                Some(State::from(rt.host.exts.push_version(states, 0)))
             };
         }
         rt.host.exts.envs.clear();
@@ -3368,48 +3343,6 @@ impl<'a> Env<'a> {
     }
 }
 
-/// Join in declaration order. The command thread can be many commands
-/// ahead, so only entries through the fork belong before this proof. A
-/// local read continues to see the module's ordinary record log.
-pub(in crate::elab) fn join_proof_uses<C: Core>(
-    rt: &mut Rt<H<C>>, through: usize, uses: &[crate::record::Record],
-) -> R<()> {
-    let module = rt.elab().module;
-    let env = environment(rt, module)?;
-    let (index, descriptor, since, prefix) = match &rt.host.exts.proof_uses {
-        Some(prev) => (prev.index, prev.descriptor.clone(), prev.through, prev.prefix.clone()),
-        None => {
-            let name = super::extra_mod_uses_name(rt)?;
-            let index = extension_names(rt)?.into_iter().find(|(_, n)| *n == name)
-                .ok_or_else(|| Trap("missing extraModUses extension".into()))?.0;
-            let descriptor = persistent_ext(rt, index)?.ok_or_else(|| Trap("missing extraModUses descriptor".into()))?;
-            let initial = import_state(rt, descriptor.ref_handle().field(0))?;
-            (index, descriptor, 0, initial)
-        }
-    };
-    let module_name = rt.elab().m.st_ref().names.display(module).to_string();
-    let records = super::records_after(&module_name, since);
-    let earlier = records.iter().take_while(|r| r.id as usize <= through)
-        .filter(|r| matches!(r.record, crate::record::Record::ExtraModUse { .. }));
-    let mut payload = add_record_entries(rt, &descriptor, prefix.ref_handle().field(1).to_owned(),
-        env.ref_handle(), earlier, None)?;
-    let p = descriptor.ref_handle();
-    for rec in uses {
-        let (entries, _) = super::records::native(rt, env.ref_handle(), rec)?;
-        for entry in entries_of(entries.borrow().erase(), p.field(1)) {
-            payload = rt.apply_obj(p.field(3).to_owned(), [payload, entry.to_owned()])?;
-        }
-    }
-    let prefix = State::from(replace_field(prefix.ref_handle(), 1, payload));
-    let mut states = ExtensionStates::default();
-    states.insert(index, prefix.clone());
-    let checked = State::from(rt.host.exts.push_marked_version(states, 0, Marks::through(through)));
-    rt.host.exts.checked_extensions.insert(index);
-    rt.host.exts.proof_uses = Some(ProofUses { index, descriptor, through, prefix, checked });
-    rt.host.exts.envs.remove(&module.0);
-    Ok(())
-}
-
 /// The extension states of the checked kernel environment of `env` (borrowed), waiting for it.
 fn checked_exts<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Obj> {
     if env.num_objs() == 8 { return Ok(env.field(3).to_owned()); }
@@ -3443,13 +3376,11 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
     for version in [v, cv, cv0] { sync_version(rt, version)?; }
     let mut states = realize::version_states(rt, v);
     let mut changed = false;
-    let joined_uses = rt.host.exts.proof_uses.as_ref().map(|uses| uses.index)
-        .or_else(|| rt.host.exts.worker_checked_exts.as_ref().and_then(|worker| worker.joined_uses));
     for (i, s) in realize::version_states(rt, cv) {
         // modifyCheckedAsync has already applied the command to its
         // local state. Substituting the checked state here would also
         // copy dependencies from sibling proofs into the main branch.
-        if joined_uses == Some(i) || rt.host.exts.sync_versions.tracks(cv, i) { continue; }
+        if rt.host.exts.sync_versions.tracks(cv, i) { continue; }
         if rt.host.exts.checked_extensions.contains(&i) && states.get(&i) != Some(&s)
             && realize::version_state(rt, cv0, i).as_ref() != Some(&s) {
             states.insert(i, s);
@@ -6639,7 +6570,6 @@ pub fn warm_unmodified_export_empty<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
     let env = env_root.ref_handle();
     let r = lean_rt::calls::pexts_ref(rt)?;
     let pexts = r.borrow().get_owned().erase();
-    let extra_uses = super::extra_mod_uses_name(rt)?;
     let empty = Obj::<lean_rt::view::Array<Any>>::array_of(std::iter::empty());
     let pexts = pexts.borrow();
     let n = pexts.array_size();
@@ -6655,7 +6585,7 @@ pub fn warm_unmodified_export_empty<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
             continue;
         }
         let name = name_text(p_ref.field(1));
-        if name == EXPORTED_AXIOMS || (extra_uses != name && decoded(rt, &name)?) || scoped_descr(rt, i)?.is_some() {
+        if name == EXPORTED_AXIOMS || decoded(rt, &name)? || scoped_descr(rt, i)?.is_some() {
             continue;
         }
         let Ok(p_ext) = p_ref.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>() else { continue };
@@ -9746,7 +9676,6 @@ pub(super) fn forget_import_option_states<C: Core>(rt: &mut Rt<H<C>>) {
 }
 
 fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
-    rt.host.exts.proof_uses = None;
     rt.host.exts.sync = checked::View::default();
     rt.host.exts.import_built = None;
     rt.host.exts.proof_imports = None;
@@ -9948,7 +9877,6 @@ pub fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts: &[Name
     let env = env_root.ref_handle();
     let r = lean_rt::calls::pexts_ref(rt)?;
     let pexts = r.borrow().get_owned().erase();
-    let extra_uses = super::extra_mod_uses_name(rt)?;
     let mut levels: [Vec<(String, Obj)>; 3] = Default::default();
     let mut cold_levels: [Vec<(String, Obj)>; 3] = Default::default();
     let mut legacy_ir: Vec<(String, Obj)> = Vec::new();
@@ -9991,7 +9919,7 @@ pub fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts: &[Name
         let parts: [Obj; 3] = if name_str == EXPORTED_AXIOMS {
             let es = exported_axioms(rt, module, consts, is_module)?;
             [es.clone(), es.clone(), es]
-        } else if extra_uses != name_str && decoded(rt, name_str)? {
+        } else if decoded(rt, name_str)? {
             let Some(entries) = by_extension.remove(name_str) else {
                 continue;
             };
@@ -10004,7 +9932,6 @@ pub fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts: &[Name
         } else {
             let unmodified = !carried
                 && !documents::has_entries(&rt.host.elab_ref().proof_docs, name_str)
-                && !rt.host.exts.proof_uses.as_ref().is_some_and(|uses| uses.index == i)
                 && !by_extension.contains_key(name_str)
                 && exts_ver.is_some_and(|v| !may_have_modified_ext_state(rt, ext, v).unwrap_or(true));
             if unmodified && rt.host.exts.unmodified_export_empty.contains(&i) {

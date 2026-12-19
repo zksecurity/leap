@@ -3017,7 +3017,7 @@ def decodedExtensions : IO (Array Name) := do
       unificationHintExtension.ext.name, Elab.Term.elabWithoutExpectedTypeAttr.ext.name,
       Rfl.reflExt.ext.name, Monotonicity.monotoneExt.ext.name, congrExtension.ext.name, defaultInstanceExtension.name,
       aliasExtension.name, Meta.recExt.name, Structural.eqnInfoExt.name, WF.eqnInfoExt.name,
-      PartialFixpoint.eqnInfoExt.name, declRangeExt.name, extraModUses.name, indirectModUseExt.name, Meta.coeDeclAttr.ext.name]
+      PartialFixpoint.eqnInfoExt.name, declRangeExt.name, indirectModUseExt.name, Meta.coeDeclAttr.ext.name]
 
 /-! Records into entries: the extension entries a record of the build's own modules holds, for the meta layer's states
 of those extensions (`env::catch_up`) and for what the module exports. Lean code's entries come with their records
@@ -3170,8 +3170,10 @@ unsafe def aliasEntries (a t : Name) : IO (Array RecordEntry) :=
 unsafe def extraModUseEntries (module : Name) (isExported isMeta : Bool) : IO (Array RecordEntry) :=
   return #[recordEntry extraModUses.name ({ module, isExported, isMeta } : ExtraModUse)]
 
-/-- The extension whose live state supplies the module's extra dependencies. -/
-def extraModUsesName : Name := extraModUses.name
+/-- Use the same local and checked extension update for a native dependency
+as for one produced by Lean code. -/
+def addExtraModUse (env : Environment) (module : Name) (isExported isMeta : Bool) : Environment × Nat :=
+  (extraModUses.addEntry env { module, isExported, isMeta }, extraModUses.toEnvExtension.idx)
 
 def hasExtraModUse (env : Environment) (module : Name) (isExported isMeta : Bool) : Bool :=
   (extraModUses.getState (asyncMode := .local) env).contains { module, isExported, isMeta }

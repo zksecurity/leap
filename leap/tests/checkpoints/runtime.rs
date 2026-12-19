@@ -1446,6 +1446,72 @@ run_meta do
     check_pool_output(&project, module);
 }
 
+/// A promiseChecked branch contributes to the checked list without
+/// populating the local membership set, on both sides of a proof join.
+#[test]
+fn proof_pool_checked_dependencies_keep_their_branch() {
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\nimport all Lean.ExtraModUses");
+    source.push_str(r#"
+open Lean
+theorem beforeCompile : True := by
+  run_tac recordExtraModUse `First false
+  trivial
+
+inductive Choice where
+  | yes | no | unknown | missing
+
+run_meta do
+  let env ← getEnv
+  let hasPrelude := fun (e : ExtraModUse) => e.isExported && e.module == `Init.Prelude
+  if (extraModUses.getEntries (asyncMode := .local) env).any hasPrelude then
+    throwError "compiler dependency on main branch"
+  unless (extraModUses.getEntries (asyncMode := .sync) env).any hasPrelude do
+    throwError "missing compiler dependency"
+  recordExtraModUse `LeftMain false
+  let branch ← (← getEnv).promiseChecked
+  setEnv branch.asyncEnv
+  recordExtraModUse `Compiler false
+  branch.commitChecked (← getEnv)
+  setEnv branch.mainEnv
+  recordExtraModUse `RightMain false
+
+theorem afterCompile : True := by
+  run_tac do
+    let env ← getEnv
+    if (extraModUses.getEntries (asyncMode := .local) env).any (·.module == `Compiler) then
+      throwError "proof inherited a checked-only dependency"
+    unless (extraModUses.getEntries (asyncMode := .sync) env).any (·.module == `Compiler) do
+      throwError "proof lost a checked dependency"
+    let branch ← env.promiseChecked
+    setEnv branch.asyncEnv
+    recordExtraModUse `Nested false
+    branch.commitChecked (← getEnv)
+    setEnv branch.mainEnv
+  trivial
+
+theorem sibling : True := by
+  run_tac do
+    let env ← getEnv
+    let entries := extraModUses.getEntries (asyncMode := .sync) env
+    unless entries.any (·.module == `Nested) do
+      throwError "sibling did not observe the checked proof"
+  trivial
+
+run_meta do
+  let env ← getEnv
+  let tracked := [`First, `LeftMain, `Compiler, `RightMain, `Nested]
+  let selected := fun (entries : List ExtraModUse) => (entries.map (·.module)).filter tracked.contains
+  let here := selected (extraModUses.getEntries (asyncMode := .local) env)
+  unless here.reverse == [`LeftMain, `RightMain] do
+    throwError "unexpected local dependencies {here}"
+  let checked := selected (extraModUses.getEntries (asyncMode := .sync) env)
+  unless checked.reverse == tracked do
+    throwError "unexpected checked dependencies {checked}"
+"#);
+    let project = check_project(&[("CompPoly", &source)]);
+    check_pool_output(&project, "CompPoly");
+}
+
 /// `Nat.shiftLeft` with base `0` and `Nat.pow` with base `0`/`1` or exponent `0` take fast paths
 /// without overflowing `usize` on huge `BigInt` shift/exponent operands.
 #[test]

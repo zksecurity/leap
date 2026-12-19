@@ -569,7 +569,7 @@ pub(super) fn native_in<C: Core>(
 }
 
 /// Carry the environment and extension index `out` a local-scope application gives into the module's state.
-fn carry_local<C: Core>(rt: &mut Rt<H<C>>, out: Obj<lean_rt::view::Prod<Any, Nat>>) -> R<()> {
+pub(super) fn carry_local<C: Core>(rt: &mut Rt<H<C>>, out: Obj<lean_rt::view::Prod<Any, Nat>>) -> R<()> {
     let out = out.borrow();
     let index = out.snd().small().ok_or_else(|| Trap("a local entry's extension index".into()))?;
     super::env::carry(rt, super::env::Env::of(out.fst())?, &[index])

@@ -489,10 +489,10 @@ pub fn simp_use_decls<H: Host>(rt: &mut Rt<H>, origins: Ref<'_, Array<SimpOrigin
     rt.call_stub(79, (origins, ))
 }
 
-/// `Leap.extraModUsesName : Lean.Name`
+/// `Leap.addExtraModUse : Lean.Environment → Lean.Name → Bool → Bool → Prod Lean.Environment Nat`
 #[inline(always)]
-pub fn extra_mod_uses_name<H: Host>(rt: &mut Rt<H>) -> R<Obj<Name>> {
-    rt.call_stub(80, ())
+pub fn add_extra_mod_use<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, module: Obj<Name>, is_exported: bool, is_meta: bool) -> R<Obj<Prod<Any, Nat>>> {
+    rt.call_stub(80, (env, module, is_exported, is_meta, ))
 }
 
 /// `Leap.hasExtraModUse : Lean.Environment → Lean.Name → Bool → Bool → Bool`
@@ -3445,7 +3445,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.getOptionDecls", Sig { params: &[<Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, TreeImpl<Name, Any>>> as Param>::PASS }),
     ("Lean.Name.toString", Sig { params: &[<Obj<Name> as Param>::PASS, <bool as Param>::PASS], result: <Obj<Str> as Param>::PASS }),
     ("Leap.simpUseDecls", Sig { params: &[<Ref<'static, Array<SimpOrigin>> as Param>::PASS], result: <Obj<Array<Name>> as Param>::PASS }),
-    ("Leap.extraModUsesName", Sig { params: &[], result: <Obj<Name> as Param>::PASS }),
+    ("Leap.addExtraModUse", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS, <bool as Param>::PASS, <bool as Param>::PASS], result: <Obj<Prod<Any, Nat>> as Param>::PASS }),
     ("Leap.hasExtraModUse", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS, <bool as Param>::PASS, <bool as Param>::PASS], result: <bool as Param>::PASS }),
     ("Leap.extraModUsesIn", Sig { params: &[<Obj<Any> as Param>::PASS], result: <Obj<Array<Prod<Name, Prod<Any, Any>>>> as Param>::PASS }),
     ("Leap.extraModUsesInSync", Sig { params: &[<Obj<Any> as Param>::PASS], result: <Obj<Array<Prod<Name, Prod<Any, Any>>>> as Param>::PASS }),

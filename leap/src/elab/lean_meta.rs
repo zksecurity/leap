@@ -53,7 +53,7 @@ pub(super) mod traces;
 pub(crate) use traces::finish_profile;
 pub(super) use options::SavedOptions;
 pub(in crate::elab) use options::BranchScopeOptions;
-pub(in crate::elab) use env::{BranchExtensionStateTracker, BranchExtensionStatesDelta, ProofRealization, join_proof_updates, join_proof_uses, capture_proof_scope_from, install_proof_scope_ref};
+pub(in crate::elab) use env::{BranchExtensionStateTracker, BranchExtensionStatesDelta, ProofRealization, join_proof_updates, capture_proof_scope_from, install_proof_scope_ref};
 
 pub(crate) use messages::StructuredMessage;
 mod registry;
@@ -1185,10 +1185,6 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     }
     env::carry(rt, checked, &carried).map_err(tr)?;
     Ok(out.as_ref().map_or_else(Vec::new, lean_records))
-}
-
-fn extra_mod_uses_name<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<String> {
-    Ok(lean_rt::name::to_string(lean_rt::calls::extra_mod_uses_name(rt)?.borrow()))
 }
 
 /// Dependency recording uses the same environment that Lean code would read at this point.
@@ -9086,36 +9082,53 @@ impl<C: Core> Elab<C> {
             }
             self.capture_trace("extraModUses", &parts)?;
         }
-        self.add_extra_mod_use(module, exported, meta);
+        self.add_extra_mod_use(module, exported, meta)?;
         Ok(())
     }
 
     /// `copyExtraModUses`' entry: added when new to the module's `extraModUses`.
     pub(in crate::elab) fn copy_extra_mod_use(&mut self, module: crate::name::Name, exported: bool, meta: bool) -> R<()> {
         if !self.has_extra_mod_use(module, exported, meta)? {
-            self.add_extra_mod_use(module, exported, meta);
+            self.add_extra_mod_use(module, exported, meta)?;
         }
         Ok(())
     }
 
     /// The entry added to the module's `extraModUses` (Lean's `modifyEnv`).
-    fn add_extra_mod_use(&mut self, module: crate::name::Name, exported: bool, meta: bool) {
-        if !self.realizing.is_empty() { return; }
-        // An asynchronous proof's entry stays in its branch's local state; the main branch's is everyone's.
-        if self.async_proof {
-            let branches = self.proof_mod_uses.entry((module, exported, meta)).or_default();
-            if !branches.contains(&self.decl_name) { branches.push(self.decl_name); }
-        } else {
-            self.proof_mod_uses.remove(&(module, exported, meta));
-        }
-        let rec = crate::record::Record::ExtraModUse { module, exported, meta };
+    fn add_extra_mod_use(&mut self, module: crate::name::Name, exported: bool, meta: bool) -> R<()> {
+        if !self.realizing.is_empty() { return Ok(()); }
         if file_build() {
-            self.m.log_entry(&rec);
+            // The checked path includes compiler tasks and earlier proofs.
+            // Keep each update in the same journal as Lean's own addEntry.
+            let mut layer = Meta::enter(self).expect("a file's extra module uses have a Lean extension state");
+            let rt = &mut layer.rt;
+            let result = extra_mod_uses_environment(rt).and_then(|env| {
+                let name = syntax::lean_name_owned(&mut rt.host, module);
+                let out = lean_rt::calls::add_extra_mod_use(rt, env.into_obj(), name, exported, meta)?;
+                let caller = match &rt.host.message_scope {
+                    Some(messages::Caller::Core(state)) => Some(state.clone()),
+                    _ => rt.host.core_state(),
+                };
+                if let Some(state) = caller {
+                    env::update_state_environment(rt, state.borrow(), |_, _| out.borrow().fst().to_owned())?;
+                }
+                records::carry_local(rt, out)
+            });
+            drop(layer);
+            result.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
             self.m.meta_env_modified();
         } else {
+            if self.async_proof {
+                let branches = self.proof_mod_uses.entry((module, exported, meta)).or_default();
+                if !branches.contains(&self.decl_name) { branches.push(self.decl_name); }
+            } else {
+                self.proof_mod_uses.remove(&(module, exported, meta));
+            }
+            let rec = crate::record::Record::ExtraModUse { module, exported, meta };
             self.m.add_entry(&rec);
+            self.effects.entries.push(rec);
         }
-        self.effects.entries.push(rec);
+        Ok(())
     }
 
     /// Whether the module's `extraModUses` has the entry in the local state of the current branch

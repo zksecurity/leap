@@ -1717,21 +1717,14 @@ fn commit_one_proof(
                 }
                 if !fx.records_bytes.is_empty() {
                     let recs = crate::record_bin::decode(&mut e.m.st.names, &fx.records_bytes)?;
-                    let mut uses = Vec::new();
                     for (i, rec) in recs.into_iter().enumerate() {
-                        if matches!(rec, crate::record::Record::ExtraModUse { .. }) {
-                            uses.push(rec);
-                        } else if !e.module_records.contains(&rec) {
+                        if matches!(rec, crate::record::Record::ExtraModUse { .. }) { continue; }
+                        if !e.module_records.contains(&rec) {
                             e.m.add_entry(&rec);
                             e.module_records.push(rec);
                             let stage = usize::from(i >= fx.pending_start) + usize::from(i >= fx.auxiliary_start);
                             order.body[stage] += 1;
                         }
-                    }
-                    if !uses.is_empty() {
-                        lean_meta::with_proof_runtime(e, |rt| {
-                            lean_meta::join_proof_uses(rt, pending.record_revision, &uses)
-                        }).ok_or("proof commit has no Lean runtime")?.map_err(|lean_rt::interp::Trap(t)| t)?;
                     }
                 }
             }
