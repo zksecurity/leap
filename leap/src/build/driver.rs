@@ -3685,6 +3685,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         Err(error) => return Status::Failed { stage: "write", command: None, line: None, kind: None, reason: message(e, error) },
     }
     let entries = module_records(e, entries, &own);
+    if let Some(k) = &mut cx.e.m.kernel {
+        k.flush_absent(&cx.e.m.env);
+    }
     let refs: Vec<&crate::env::Const> = consts.iter().collect();
     if !refs.is_empty() {
         // The kernel checks while the caller writes the module's persistent-extension entries.

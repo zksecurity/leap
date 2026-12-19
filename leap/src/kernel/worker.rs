@@ -1156,6 +1156,23 @@ impl BuildKernel {
         }
     }
 
+    /// Retract any declarations still marked absent from the final module view before final submission and commit,
+    /// parking live declarations from retracted layers so the final `submit` re-checks only kept constants.
+    pub fn flush_absent(&mut self, env: &Env) {
+        match self {
+            Self::Background(w) => {
+                if w.absent.is_empty() {
+                    return;
+                }
+                let names: Vec<Name> = w.absent.drain().collect();
+                let retracted = w.retract(env, &names);
+                w.kept.parked.extend(retracted);
+            }
+            #[cfg(test)]
+            Self::Local(_) => {}
+        }
+    }
+
     pub fn limit_pending(&mut self, index: usize, heartbeats: u64, max_rec_depth: u32) {
         match self {
             Self::Background(w) => { w.limits.insert(index, CheckLimit { heartbeats, max_rec_depth }); }
