@@ -1829,8 +1829,24 @@ fn dependency_order<'a>(
             if done {
                 order.push(n);
             } else if let Some(c) = get(n) && seen.insert(n) {
-                stack.push((n, true));
-                collect_const_deps(st, env, c, &mut deps);
+                // Partial definitions enter the kernel as one declaration.
+                // Visit the whole block's dependencies before emitting its
+                // members in Lean's order, even on a use of a later member.
+                let block = match &c.kind {
+                    crate::env::Kind::Def { partial: true, .. } if !c.unsafe_ && c.all().contains(&n) => c.all(),
+                    _ => std::slice::from_ref(&n),
+                };
+                let start = stack.len();
+                for &member in block {
+                    let d = if member == n { c } else {
+                        let Some(d) = get(member) else { continue };
+                        if !seen.insert(member) { continue; }
+                        d
+                    };
+                    stack.push((member, true));
+                    collect_const_deps(st, env, d, &mut deps);
+                }
+                stack[start..].reverse();
                 stack.extend(deps.drain(..).rev().map(|d| (d, false)));
             }
         }
@@ -1921,6 +1937,26 @@ mod tests {
     use crate::env::{Env, Store};
     use crate::info::Info;
     use std::path::Path;
+
+    #[test]
+    fn partial_helpers_follow_their_dependencies_as_one_block() {
+        use crate::env::{Block, Hints, Kind};
+        let mut st = Store::empty();
+        let env = Env::new(Vec::new());
+        let [first, second, helper, user] = ["first", "second", "helper", "user"].map(|s| st.names.of(s));
+        let [a, b, h] = [first, second, helper].map(|n| st.cnst(n, &[]));
+        let ty = st.prop();
+        let def = |name, value, partial| Const {
+            name, lparams: vec![], ty, unsafe_: false,
+            kind: Kind::Def { value, hints: Hints::Opaque, partial,
+                all: if partial { Block::Mutual(vec![first, second]) } else { Block::Alone } },
+        };
+        let cs = [def(first, b, true), def(second, st.app(a, h), true), def(helper, ty, false), def(user, b, false)];
+        for input in [[first, second, helper, user], [user, second, first, helper]] {
+            let names = dependency_order(&st, &env, input.into(), |n| cs.iter().find(|c| c.name == n));
+            assert_eq!(names, [helper, first, second, user]);
+        }
+    }
 
     #[test]
     fn kernel_replies_follow_their_own_tasks_across_the_end_of_input() {
