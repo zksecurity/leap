@@ -3409,6 +3409,13 @@ pub fn build_image_caches<C: Core>(e: &mut Elab<C>) {
     env::build_image_caches(&mut meta.rt).unwrap_or_else(|e| panic!("the images' import caches: {}", e.0));
 }
 
+/// Pre-initialize call/literal tables for loaded native modules with persisted resolved slots on disk
+/// so multi-lane builds share them read-only via CoW across forked lanes.
+pub fn warm_native_tables<C: Core>(e: &mut Elab<C>) -> usize {
+    let Some(mut meta) = Meta::enter(e) else { return 0 };
+    meta.rt.warm_native_tables()
+}
+
 /// Release clean `Section::Ir` pages of imported images from this process's page tables (`MADV_DONTNEED`)
 /// after preparing functions (e.g. startup or `absorb_learned`).
 pub fn release_ir_pages<C: Core>(e: &mut Elab<C>) {
@@ -3478,35 +3485,45 @@ pub fn save_learned(dir: &std::path::Path, module: &str) {
     let Some(meta) = Meta::<crate::meta::Meta>::enter_alone() else { return };
     let raw_learned = meta.rt.learned();
     let slots = meta.rt.learned_slots();
-    if raw_learned.is_empty() && slots.is_empty() { return; }
+    let tables = meta.rt.learned_tables();
+    if raw_learned.is_empty() && slots.is_empty() && tables.is_empty() { return; }
     // Only a declaration in an image or build region present at the fork is the zygote's object at the same address.
     let (images, regions) = INHERITED.get();
     let region_bounds: Vec<(usize, usize)> = meta.rt.host.exts.mapped_build_regions()[..regions].iter().map(|r| (r.begin, r.size)).collect();
     let ranges = inherited_ranges(&meta.rt.host.im.modules()[..images], &region_bounds);
     let learned: Vec<_> = raw_learned.into_iter().map(|(n, a, c)| (n, inherited_address(&ranges, a), c)).collect();
-    let bytes = bincode::serialize(&(learned, slots)).expect("encode what a process learned");
+    let bytes = bincode::serialize(&(learned, slots, tables)).expect("encode what a process learned");
     std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let path = dir.join(format!("{module}.bin"));
     let tmp = dir.join(format!("{module}.tmp"));
     std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &path)).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 }
 
-/// What a forked process learned ([`save_learned`]): its functions, and the slots of native code it resolved.
-pub type Learned = (Vec<lean_rt::learned::Learned>, Vec<(usize, u32, u32)>);
+/// What a forked process learned ([`save_learned`]): its functions, the native slots it resolved,
+/// and the inherited native module descriptors whose tables it initialized.
+pub type Learned = (Vec<lean_rt::learned::Learned>, Vec<(usize, u32, u32)>, Vec<usize>);
 
-/// Take what the processes forked from this one learned (their [`save_learned`] rows): the declarations, prepared code
-/// and resolved slots the processes forked next inherit. Returns the declarations added, the functions prepared and the
-/// slots resolved. An address a process kept is in an image or build region present at its fork
-/// ([`note_inherited_images`]), which is mapped here at the same address: the zygote never unmaps either, as images and
-/// build regions are only released with `MADV_DONTNEED`. A row whose address is in none of this process's images and
-/// build regions is another process tree's (a learned file left from an earlier build): it is taken by its name alone.
-pub fn absorb_learned<C: Core>(e: &mut Elab<C>, learned: &[lean_rt::learned::Learned], slots: &[(usize, u32, u32)]) -> (usize, usize, usize) {
-    let Some(mut meta) = Meta::enter(e) else { return (0, 0, 0) };
+/// Take what the processes forked from this one learned (their [`save_learned`] rows): the declarations, prepared code,
+/// resolved slots, and initialized native module tables the processes forked next inherit. Returns the declarations
+/// added, the functions prepared, the slots resolved, and the tables initialized. An address a process kept is in an
+/// image or build region present at its fork ([`note_inherited_images`]), which is mapped here at the same address: the
+/// zygote never unmaps either, as images and build regions are only released with `MADV_DONTNEED`. A row whose address
+/// is in none of this process's images and build regions is another process tree's (a learned file left from an earlier
+/// build): it is taken by its name alone.
+pub fn absorb_learned<C: Core>(
+    e: &mut Elab<C>,
+    learned: &[lean_rt::learned::Learned],
+    slots: &[(usize, u32, u32)],
+    tables: &[usize],
+) -> (usize, usize, usize, usize) {
+    let Some(mut meta) = Meta::enter(e) else { return (0, 0, 0, 0) };
     let regions: Vec<(usize, usize)> = meta.rt.host.exts.mapped_build_regions().iter().map(|r| (r.begin, r.size)).collect();
     let ranges = inherited_ranges(meta.rt.host.im.modules(), &regions);
     let learned: Vec<_> = learned.iter().map(|(n, a, c)| (n.clone(), inherited_address(&ranges, *a), *c)).collect();
     let (added, prepared) = meta.rt.absorb(&learned);
-    (added, prepared, meta.rt.absorb_slots(slots))
+    let resolved = meta.rt.absorb_slots(slots);
+    let tables_added = meta.rt.absorb_tables(tables);
+    (added, prepared, resolved, tables_added)
 }
 
 /// Count the images and mapped build regions a lane's process inherited from its zygote, for [`save_learned`]: its first
