@@ -70,6 +70,13 @@ impl Role {
         matches!(self, Self::Symbol | Self::DefName | Self::DirectCall)
     }
 
+    fn field_of(self, o: Ref<'_>, tag: u8, index: usize, arity: usize) -> Self {
+        if matches!(self, Self::Expr) && tag == 7 && index == 0 && arity >= 2 && o.field(1).array_size() > 0 {
+            return Self::DirectCall;
+        }
+        self.field(tag, index, arity)
+    }
+
     fn field(self, tag: u8, index: usize, arity: usize) -> Self {
         match (self, tag, index) {
             (Self::Decl, _, 0) => Self::DefName,
@@ -136,7 +143,7 @@ fn objects<'a>(
             let (x, y) = (a.scalars(), b.scalars());
             let bytes = x.len().min(y.len());
             x[..bytes] == y[..bytes] && (name_literal && matches!(role, Role::Literal)
-                || (0..n).all(|i| objects(a.field(i), b.field(i), role.field(t, i, n), name_literal, equal_data, symbol)))
+                || (0..n).all(|i| objects(a.field(i), b.field(i), role.field_of(a, t, i, n), name_literal, equal_data, symbol)))
         }
         (s, t) if s != t => return false,
         (ObjKind::Array, _) => {
@@ -363,7 +370,7 @@ fn shape(d: Ref<'_>, name_literal: bool) -> u64 {
                 let n = o.num_objs();
                 n.hash(hash);
                 if !name_literal || !matches!(role, Role::Literal) {
-                    for i in 0..n { visit(o.field(i), role.field(t, i, n), name_literal, hash); }
+                    for i in 0..n { visit(o.field(i), role.field_of(o, t, i, n), name_literal, hash); }
                 }
             }
             ObjKind::Array => {
@@ -1030,6 +1037,25 @@ mod tests {
         let mut stock = stock;
         stock[3] = copy_body(b, 9);
         assert!(compare_copies(&ours, &stock).is_none());
+    }
+
+    fn capturing_pap_copy(caller: &str, callee: &str) -> Obj {
+        let arg = Obj::ctor(0, [Obj::scalar(1)], 0);
+        unary_copy(caller, Obj::ctor(7, [name(callee), Obj::array([arg].into_iter())], 0))
+    }
+
+    #[test]
+    fn ir_folds_duplicate_capturing_pap_closures() {
+        let a = "f._lam_1";
+        let b = "f._lam_2";
+        let x = "f._lam_1._boxed";
+        let y = "f._lam_2._boxed";
+        let ours = [capturing_pap_copy("left", x), capturing_pap_copy("right", x), copy_body(a, 8), call_copy(x, a)];
+        let stock = [
+            capturing_pap_copy("left", x), capturing_pap_copy("right", y),
+            copy_body(a, 8), copy_body(b, 8), call_copy(x, a), call_copy(y, b),
+        ];
+        assert_eq!(compare_copies(&ours, &stock), Some(vec![(x.into(), y.into()), (a.into(), b.into())]));
     }
 
     #[test]
