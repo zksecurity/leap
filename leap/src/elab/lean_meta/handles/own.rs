@@ -98,6 +98,9 @@ struct Published {
     live_after_sweep: usize,
     path: SmallPath,
     open: Vec<bool>,
+    /// Shared nodes already found to reach mutable/uncertifiable content in the current walk,
+    /// avoiding exponential re-traversal of shared DAGs (such as chained `localRealizationCtxMap`s).
+    seen_false: FxHashSet<usize>,
 }
 
 /// Whether `o` is a handle of the declaration's terms.
@@ -124,6 +127,11 @@ impl Published {
         if self.open.capacity() > 256 {
             self.open.clear();
             self.open.shrink_to(256);
+        }
+        if self.seen_false.capacity() > 256 {
+            self.seen_false = FxHashSet::default();
+        } else {
+            self.seen_false.clear();
         }
     }
 
@@ -190,6 +198,7 @@ impl Published {
     fn immutable_fresh(&mut self, root: Ref<'_>, images: &mut super::ImageRanges, persistent: &mut super::persistent::Persistent) -> bool {
         if root.is_scalar() || images.contains(root.addr()) { return true; }
         self.path.clear();
+        self.seen_false.clear();
         self.immutable_fresh_rec(root, true, 0, images, persistent).unwrap_or(false)
     }
 
@@ -227,6 +236,7 @@ impl Published {
         if rc != 1 {
             if rc == 0 && (images.contains(addr) || persistent.contains(addr)) { return Some(true); }
             if self.contains_id(o.id()) { return Some(true); }
+            if !self.seen_false.is_empty() && self.seen_false.contains(&addr) { return Some(false); }
         }
         if depth >= 1024 {
             // Preserve any active ancestor path while completing this deep subtree iteratively.
@@ -256,6 +266,8 @@ impl Published {
                 } else {
                     self.nodes.insert(Root::of(o));
                 }
+            } else if rc != 1 {
+                self.seen_false.insert(addr);
             }
         }
         Some(all_ok)
@@ -280,10 +292,15 @@ impl Published {
                     } else {
                         self.nodes.insert(Root::of(closing));
                     }
-                } else if let Some(top) = self.open.last_mut() {
-                    *top = false;
                 } else {
-                    root_ok = false;
+                    if closing.ref_count() != 1 {
+                        self.seen_false.insert(closing.addr());
+                    }
+                    if let Some(top) = self.open.last_mut() {
+                        *top = false;
+                    } else {
+                        root_ok = false;
+                    }
                 }
                 continue;
             }
@@ -322,6 +339,10 @@ impl Published {
             if rc != 1 {
                 if rc == 0 && (images.contains(addr) || persistent.contains(addr)) { continue; }
                 if self.contains_id(o.id()) { continue; }
+                if !self.seen_false.is_empty() && self.seen_false.contains(&addr) {
+                    if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
+                    continue;
+                }
             }
             let track = o.same(root) || rc != 1;
             let mark = pending.len();
@@ -355,6 +376,7 @@ impl Published {
     fn immutable_delta(&mut self, root: Ref<'_>, previous: Ref<'_>, images: &mut super::ImageRanges, persistent: &mut super::persistent::Persistent) -> bool {
         if root.same(previous) || root.is_scalar() || images.contains(root.addr()) { return true; }
         self.path.clear();
+        self.seen_false.clear();
         self.immutable_delta_rec(root, previous, true, 0, images, persistent).unwrap_or(false)
     }
 
@@ -502,6 +524,10 @@ impl Published {
             };
             if fields.is_empty() { continue; }
             if prior.is_scalar() {
+                if rc != 1 && !self.seen_false.is_empty() && self.seen_false.contains(&addr) {
+                    if let Some(top) = self.open.last_mut() { *top = false; } else { root_ok = false; }
+                    continue;
+                }
                 let track = o.same(root) || rc != 1;
                 let mark = pending.len();
                 if track {
