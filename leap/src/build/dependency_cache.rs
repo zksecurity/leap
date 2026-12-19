@@ -3,11 +3,12 @@
 //! as a build of them over the toolchain's base set makes them, published at `URL/FORMAT/KEY.tar.zst` with its SHA-256 in
 //! `KEY.tar.zst.sha256`. FORMAT is the artifact format (`artifact::toolchain`); KEY ([`key`]) names a dependency
 //! package at its revision with the packages its own manifest pins, as the workspace's manifests give them before
-//! anything is built, and the binary's build identity and base set: an archive of Mathlib's serves every workspace on
-//! that Mathlib, whatever it imports of it. What it holds is checked module by module: the user's cache takes a module's
-//! entry only under the module's own key (`build::user_cache`), so a module of other content builds from source. A
-//! module's index entry is under a key of the binary that built it, so an archive serves the binary of that identity:
-//! the one a release's install has. `LEAP_CACHE_URL` names the server's directory of the binary's Lean version, by default
+//! anything is built, and the binary's cache identity (`user_cache::cache_identity`: the artifact format and the cache's
+//! epoch) and base set: an archive of Mathlib's serves every workspace on that Mathlib, whatever it imports of it. What it
+//! holds is checked module by module: the user's cache takes a module's entry only under the module's own key
+//! (`build::user_cache`), so a module of other content builds from source. A module's index entry is under a key of the
+//! cache identity of the binary that built it, so an archive serves every binary of that identity and base set, a
+//! release's install and a build of any commit of the same format alike. `LEAP_CACHE_URL` names the server's directory of the binary's Lean version, by default
 //! [`DEFAULT_URL`]'s. The archive holds each artifact's prefix up to its first theorem-proof node with its record
 //! (`partial/HASH.json`, [`super::partial`]); the rest of each artifact is in `KEY.deferred` beside it, in independent
 //! zstd frames of [`FRAME`] artifacts each, which a reader that needs a deferred part fetches by range.
@@ -36,16 +37,16 @@ pub(crate) fn url() -> String {
 const MISSING_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// The key of package `package` at revision `rev`, whose own manifest pins the packages `pinned` (name and revision),
-/// built over the base set `base` (its key) by this binary.
+/// built over the base set `base` (its key) by a binary of this cache identity (`user_cache::cache_identity`).
 pub(crate) fn key(base: &Hash, package: &str, rev: &str, pinned: &[(String, String)]) -> Hash {
-    key_of(env!("LEAP_BUILD_ID"), base, package, rev, pinned)
+    key_of(super::user_cache::cache_identity(), base, package, rev, pinned)
 }
 
-/// [`key`] for the binary of build identity `build_id`, which release/cache-key.py computes too: the release server
-/// checks an archive's key with it, from the release's metadata (`leap-elab cache-identity`).
-fn key_of(build_id: &str, base: &Hash, package: &str, rev: &str, pinned: &[(String, String)]) -> Hash {
+/// [`key`] for binaries of cache identity `identity`, which release/cache-key.py computes too: the release server checks
+/// an archive's key with it, from the release's metadata (`leap-elab cache-identity`).
+fn key_of(identity: &str, base: &Hash, package: &str, rev: &str, pinned: &[(String, String)]) -> Hash {
     let mut h = blake3::Hasher::new_derive_key("leap dependency cache v1");
-    h.update(build_id.as_bytes());
+    h.update(identity.as_bytes());
     h.update(base);
     let mut pinned = pinned.to_vec();
     pinned.sort();

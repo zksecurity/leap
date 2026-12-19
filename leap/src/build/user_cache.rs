@@ -3,9 +3,9 @@
 //! one file per key, which names the artifact built for the key, the module's messages, which a build that takes
 //! the artifact reports again, and the files its elaboration read (`include_str` and the like) with their BLAKE3, which
 //! a lookup checks: the artifact is the key's only while they are unchanged. A module's key is BLAKE3 over its module key
-//! and its direct imports' artifact hashes in header order; the module key is BLAKE3 over the build identity of the binary
-//! that elaborates it (`LEAP_BUILD_ID`: its sources, LeapMeta's and the toolchain's, the artifact format among them), the
-//! identity of the toolchain's set it is built over (its artifact's header names it, the same whether the build took the
+//! and its direct imports' artifact hashes in header order; the module key is BLAKE3 over the cache identity of the binary
+//! that elaborates it ([`cache_identity`]: the artifact format and the cache's epoch, the same for every binary whose
+//! builds give the same outputs), the identity of the toolchain's set it is built over (its artifact's header names it, the same whether the build took the
 //! rest of its imports from a dependency set or built them), the module's name, its source and its Lake settings (all its
 //! effective options). `~/.cache/leap/modules/` has an empty file for each module key the cache has an entry under: a
 //! module without one is built whatever its imports' artifacts are.
@@ -174,6 +174,22 @@ impl FileStampStore {
     }
 }
 
+/// The epoch of the cache's keys. A change that makes a module's artifact or messages differ from what a binary of the
+/// same artifact format made of the same inputs over the same toolchain set bumps it, so that no cache entry of the earlier
+/// outputs is taken; the nightly's cache guard rebuilds published modules from source and fails when one differs under
+/// the same key.
+pub(crate) const CACHE_EPOCH: u32 = 1;
+
+/// What every key of the user's cache and of the release server's cache (`dependency_cache::key`) hashes besides a
+/// module's or package's own inputs and the toolchain set's key: the artifact format (`artifact::FORMAT_DIGEST`) and the
+/// cache's epoch ([`CACHE_EPOCH`]). Binaries of the same identity take each other's entries, a published cache serving
+/// every binary of its format and epoch.
+pub(crate) fn cache_identity() -> &'static str {
+    static IDENTITY: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{}:{CACHE_EPOCH}", crate::artifact::FORMAT_DIGEST));
+    &IDENTITY
+}
+
 pub(crate) struct UserCache {
     /// Where entries are looked up: the cache's own directories, or a run's read-only home cache
     /// (`lean_meta::cache_base_dir`).
@@ -332,9 +348,9 @@ impl UserCache {
     }
 
     /// The module key of module `module`, built over the toolchain's set `base` (its identity), with source `source` and
-    /// Lake settings `settings`.
+    /// Lake settings `settings`, by a binary of this cache identity ([`cache_identity`]).
     pub(crate) fn module_key(base: &Hash, module: &str, source: &[u8], settings: &str) -> Hash {
-        Self::module_key_of(env!("LEAP_BUILD_ID"), base, module, source, settings)
+        Self::module_key_of(cache_identity(), base, module, source, settings)
     }
 
     /// Like [`UserCache::module_key`], folding in `native_key` when the module belongs to or transitively imports a
@@ -1419,16 +1435,16 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, b"an artifact").unwrap();
         let (base, imports) = ([1; 32], [[2; 32]]);
-        let other_module = UserCache::module_key_of("another build", &base, "M", b"def x := 1", "[]");
+        let other_module = UserCache::module_key_of("another identity", &base, "M", b"def x := 1", "[]");
         let other = UserCache::key(&other_module, &imports);
         assert!(cache.record(&other_module, &other, &artifact, "", &[], &root.join("M.lean"), &root, &build, false));
         assert!(cache.lookup(&other, &root.join("M.lean")).is_some());
         assert!(cache.has_module(&other_module));
         let own_module = UserCache::module_key(&base, "M", b"def x := 1", "[]");
-        assert_eq!(own_module, UserCache::module_key_of(env!("LEAP_BUILD_ID"), &base, "M", b"def x := 1", "[]"));
-        assert!(!cache.has_module(&own_module), "another binary's entry marks this one's module");
+        assert_eq!(own_module, UserCache::module_key_of(super::cache_identity(), &base, "M", b"def x := 1", "[]"));
+        assert!(!cache.has_module(&own_module), "another identity's entry marks this one's module");
         let own = UserCache::key(&own_module, &imports);
-        assert!(cache.lookup(&own, &root.join("M.lean")).is_none(), "another binary's entry serves this one");
+        assert!(cache.lookup(&own, &root.join("M.lean")).is_none(), "another identity's entry serves this one");
         assert_eq!(UserCache::module_key_with_natives(&base, "M", b"def x := 1", "[]", None), own_module);
         let nat_a = UserCache::module_key_with_natives(&base, "M", b"def x := 1", "[]", Some("aaa"));
         let nat_b = UserCache::module_key_with_natives(&base, "M", b"def x := 1", "[]", Some("bbb"));

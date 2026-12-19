@@ -19,8 +19,8 @@
 #   src/lean/         Lean's sources of the toolchain's version, as a stock toolchain has them
 #   elan/             an empty elan installation of the toolchain, whose prefix leap gives Lake and reads nothing of
 #   metadata.json     the commit, the toolchain, the artifact format (SET/format), LeapMeta's key, and the binary's
-#                     build identity and toolchain set's key (buildId, baseKey: `leap-elab cache-identity`, which the
-#                     binary cache's keys hash); publishing adds the tag, which `leap --version` reports
+#                     cache identity and toolchain set's key (cacheIdentity, baseKey: `leap-elab cache-identity`, which
+#                     the binary cache's keys hash); publishing adds the tag, which `leap --version` reports
 #
 # Beside the tarball, OUT gets the record of the binaries' build: cargo-build.log, cargo's verbose output (its command and
 # every crate's rustc invocation, the environment cargo sets for each), and build.json: the cargo command, the Rust

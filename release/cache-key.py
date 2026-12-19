@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """release/cache-key.py METADATA NAME REV MANIFEST: the key of package NAME at commit REV in the release server's binary
-cache of the release whose metadata.json is METADATA (its buildId and baseKey, `leap-elab cache-identity`), MANIFEST
+cache of the release whose metadata.json is METADATA (its cacheIdentity and baseKey, `leap-elab cache-identity`), MANIFEST
 being the package's own lake-manifest.json at REV (an empty file when it has none): the hex digits that `leap cache key`
 prints for it and the archive's name holds (leap/src/build/dependency_cache.rs's `key`). The host checks an archive's
 key with it without running the release's binary. BLAKE3's derive_key mode, written out here: the host's Python has no
@@ -75,8 +75,8 @@ def derive_key(context, material):
     return blake3(material, context_key, DERIVE_KEY_MATERIAL)
 
 
-def key(build_id, base, package, rev, pinned):
-    material = build_id.encode() + base
+def key(identity, base, package, rev, pinned):
+    material = identity.encode() + base
     for name, r in [(package, rev)] + sorted(pinned):
         for part in (name.encode(), r.encode()):
             material += struct.pack('<Q', len(part)) + part
@@ -98,4 +98,4 @@ if __name__ == '__main__':
     metadata, package, rev, manifest = sys.argv[1:]
     meta = json.load(open(metadata))
     text = open(manifest).read()
-    print(key(meta['buildId'], bytes.fromhex(meta['baseKey']), package, rev, pinned(text) if text.strip() else []))
+    print(key(meta['cacheIdentity'], bytes.fromhex(meta['baseKey']), package, rev, pinned(text) if text.strip() else []))
