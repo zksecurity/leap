@@ -20,6 +20,7 @@ thread_local! {
     static SNAPSHOTS: Cell<u64> = const { Cell::new(0) };
     static SMART_UNFOLDING: Obj<lean::Name> = Obj::<lean::Name>::of_str("smartUnfolding");
     static IGNORE_BORROW_ANNOTATION: Obj<lean::Name> = Obj::<lean::Name>::str(Obj::<lean::Name>::of_str("compiler"), Obj::string_of("ignoreBorrowAnnotation"));
+    static DEBUG_SKIP_KERNEL_TC: Obj<lean::Name> = Obj::<lean::Name>::str(Obj::<lean::Name>::of_str("debug"), Obj::string_of("skipKernelTC"));
 }
 
 /// The options Lean code's snapshot installs while native work runs, with where its source scope starts.
@@ -32,6 +33,17 @@ pub(super) const OPT_FLAG_SMART_UNFOLDING: u16 = 0x080;
 pub(super) const OPT_FLAG_DIAG: u16 = 0x200;
 /// `OptionFlags.ofOptions {}`: bits 0..=7 default `true`; `throwOnStuckAfterApp` (0x100) and `diag` (0x200) default `false`.
 pub(super) const OPT_FLAGS_DEFAULT: u16 = 0x0ff;
+
+/// Set `debug.skipKernelTC := true` on `opts` for a `Meta.realizeConst` callback (`Environment.lean:3077`).
+pub(super) fn set_skip_kernel_tc<C: Core>(rt: &mut Rt<MetaHost<C>>, opts: Obj<lean::Options>) -> R<Obj<lean::Options>> {
+    let key = DEBUG_SKIP_KERNEL_TC.with(|k| k.clone());
+    if bool_in(opts.borrow(), key.borrow(), false) {
+        return Ok(opts);
+    }
+    let set_bool = super::fun(rt, "Lean.Options.setBool");
+    let set_bool: lean_rt::typed::Fun<(Obj<lean::Options>, Obj<lean::Name>, u8), Obj<lean::Options>> = rt.typed_fn(set_bool);
+    rt.call_fn(set_bool, (opts, key, 1))
+}
 
 /// `Core.Context.optionFlags.diag`.
 #[inline(always)]

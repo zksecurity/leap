@@ -784,7 +784,7 @@ pub(crate) struct Logged {
 }
 /// A module's records in the order they were logged (by increasing id), with the id of the latest, or 0.
 #[derive(Clone)]
-struct RecordLog {
+pub(in crate::elab) struct RecordLog {
     key: RecordKey,
     last: usize,
     last_by_bucket: [usize; records::RECORD_BUCKET_COUNT],
@@ -812,7 +812,12 @@ impl RecordLog {
         }
     }
 }
-type Records = im::HashMap<String, RecordLog, rustc_hash::FxBuildHasher>;
+pub(in crate::elab) type Records = im::HashMap<String, RecordLog, rustc_hash::FxBuildHasher>;
+
+/// Capture the current module's persistent record log in O(1), even before the meta layer loads.
+pub(in crate::elab) fn capture_records() -> Records {
+    RECORDS.with(|r| r.borrow().clone())
+}
 
 /// Persistent extension states and record logs at a native backtracking point. Runtime handles and fresh-name
 /// counters remain live when its environment is restored.
@@ -3697,7 +3702,7 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
         rt.elab().forget_realizations(&left);
         rt.host.realization_memos.retain(|&(scope, k), memo| {
             !left.contains(&k)
-                && !memo.consts.iter().any(|(c, _)| left.contains(c))
+                && !memo.consts().iter().any(|(c, _)| left.contains(c))
                 && !matches!(scope, env::MemoScope::Native(owner) if dropped.gone.contains(&owner))
         });
         dropped.held.retain(|n| !left.contains(n));
@@ -3731,6 +3736,25 @@ pub(super) fn forget_unseen_constants<C: Core>(rt: &mut Rt<MetaHost<C>>, epoch0:
                     m.env.at(&m.st, i as usize).clone()
                 };
                 el.effects.consts.push(c);
+            }
+        }
+    }
+    // A realized name touched in this frame whose retained environment kept the head installation: deduplicate
+    // append-only `effects.consts` entries so an intermediate sibling replay never overrides the head export.
+    let has_branch_replays = dropped.has_branch_replays;
+    for (n, kept) in dropped.reconciled_realizations {
+        if let Some(i) = kept {
+            let el = rt.elab();
+            let count = el.effects.consts.iter().filter(|c| c.name == n).count();
+            if count > 1 || (count == 1 && (el.exported_realizations.get(&n) == Some(&i) || has_branch_replays)) {
+                el.effects.consts.retain(|c| c.name != n);
+                if el.in_file && el.exported_realizations.get(&n) != Some(&i) {
+                    let c = {
+                        let m = el.m.engine();
+                        m.env.at(&m.st, i as usize).clone()
+                    };
+                    el.effects.consts.push(c);
+                }
             }
         }
     }
@@ -6506,8 +6530,8 @@ pub(crate) struct PendingCommandLint {
     realized_consts: super::PersistentSet<Name>,
     realized_by: super::PersistentMap<Name, super::Realization>,
     realization_env_len: super::PersistentMap<Name, usize>,
-    realization_env_rev: super::PersistentMap<Name, usize>,
     realization_opts: super::PersistentMap<Name, (options::SavedOptions, options::ScopeOptions)>,
+    realization_native_snaps: super::PersistentMap<Name, std::rc::Rc<super::NativeEnableSnapshot>>,
     realization_owners_generation: u64,
     proof_branches: super::PersistentMap<Name, std::rc::Rc<[Name]>>,
     eqn_thm_owner: im::HashMap<Name, Name>,
@@ -6982,8 +7006,8 @@ impl<C: Core> Elab<C> {
             realized_consts: self.realized_consts.clone(),
             realized_by: self.realized_by.clone(),
             realization_env_len: self.realization_env_len.clone(),
-            realization_env_rev: self.realization_env_rev.clone(),
             realization_opts: self.realization_opts.clone(),
+            realization_native_snaps: self.realization_native_snaps.clone(),
             realization_owners_generation: self.realization_owners_generation,
             proof_branches: self.proof_branches.clone(),
             eqn_thm_owner: self.eqn_thm_owner.clone(),
@@ -7013,7 +7037,7 @@ impl<C: Core> Elab<C> {
             scope, scopes, scope_generation, file_namespaces, suppress_elab_errors, messages, task_logs,
             decl_kernel, output, refused_exponents,
             linter_realized, async_realized, branch_realized, dropped_realized, branch_only_realized,
-            private_realizations, realized_consts, realized_by, realization_env_len, realization_env_rev, realization_opts,
+            private_realizations, realized_consts, realized_by, realization_env_len, realization_opts, realization_native_snaps,
             realization_owners_generation, proof_branches, eqn_thm_owner, declaration_options,
             marked_meta, extern_decls,
             top_level_commands, command_aux_name_idx, all: _, decl_refs, suppressed_decls, parser_view,
@@ -7055,8 +7079,8 @@ impl<C: Core> Elab<C> {
                     elab.realized_consts = realized_consts;
                     elab.realized_by = realized_by;
                     elab.realization_env_len = realization_env_len;
-                    elab.realization_env_rev = realization_env_rev;
                     elab.realization_opts = realization_opts;
+                    elab.realization_native_snaps = realization_native_snaps;
                     elab.realization_owners_generation = realization_owners_generation;
                     elab.proof_branches = proof_branches;
                     elab.eqn_thm_owner = eqn_thm_owner;

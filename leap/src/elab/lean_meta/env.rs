@@ -1063,12 +1063,33 @@ pub(super) enum MemoScope {
     Native(Name),
 }
 
+/// Outcome of a memoized `Meta.realizeConst` execution in a specific `MemoScope` (`Meta/Basic.lean:2948–2996`).
+#[derive(Clone)]
+pub(super) enum MemoOutcome {
+    Ok {
+        consts: Vec<(Name, Option<u32>)>,
+        records: std::rc::Rc<[crate::elab::RealizationRecord]>,
+        /// `(ext_idx, old_state, new_state)` deltas for extensions with `EnvExtension.replay?`.
+        ext_deltas: Vec<(usize, State, State)>,
+    },
+    /// Lasting `Lean.Exception` thrown by a failing `realizeConst` callback, rethrown without rerunning.
+    Err(State),
+}
+
 /// Memoized result of a `Meta.realizeConst` execution in a specific `MemoScope`.
 #[derive(Clone)]
 pub(super) struct ContextRealizationMemo {
-    pub(super) consts: Vec<(Name, Option<u32>)>,
-    pub(super) records: std::rc::Rc<[crate::elab::RealizationRecord]>,
+    pub(super) outcome: MemoOutcome,
     pub(super) snapshot: Option<Obj>,
+}
+
+impl ContextRealizationMemo {
+    pub(super) fn consts(&self) -> &[(Name, Option<u32>)] {
+        match &self.outcome {
+            MemoOutcome::Ok { consts, .. } => consts,
+            MemoOutcome::Err(_) => &[],
+        }
+    }
 }
 
 /// modifying them in this declaration (persistent maps from extension index to state).
@@ -1083,14 +1104,8 @@ pub struct Exts {
     /// Persistent `Environment.localRealizationCtxMap` (field 6) of the current module, carried across commands,
     /// frames, and forwarded commands as the single source of truth for Lean `enableRealizationsForConst` contexts.
     pub(super) local_realization_ctx_map: Option<State>,
-    /// Per-constant `auxLemmasExt` snapshot captured when a natively-enabled owner enables realizations
-    /// (empty when `auxLemmasExt` is empty; Lean-enabled owners carry theirs in `local_realization_ctx_map`).
-    pub(super) native_realization_aux_lemmas: im::HashMap<Name, State>,
-    /// Per-constant `localRealizationCtxMap` snapshot captured when a natively-enabled owner enables realizations
-    /// (empty when `local_realization_ctx_map` is `None`).
-    pub(super) native_realization_local_maps: im::HashMap<Name, State>,
-    /// Per-constant constants epoch captured when a natively-enabled owner enables realizations.
-    pub(super) native_realization_epochs: im::HashMap<Name, usize>,
+    /// Complete Lean-side enable-time snapshots captured when natively-enabled owners enable realizations.
+    pub(super) native_realization_snapshots: im::HashMap<Name, std::rc::Rc<realize::NativeLeanSnapshot>>,
     /// Cached extension index of `Lean.Meta.auxLemmasExt`.
     aux_lemmas_ext_idx: Option<usize>,
     /// True once a context-scoped realization replayed an earlier installation below the head `Binding`.
@@ -3103,7 +3118,7 @@ impl Exts {
     /// Discard the bindings of module `module` after epoch `epoch0` that environments at `seen`, with constants
     /// `restored`, do not see, except those `keep` keeps: the installations that leave with them, by name, and the
     /// names kept. An earlier module's bindings stay: its constants are the module's imports, not its Lean code's.
-    fn retract_unseen(&mut self, epoch0: usize, seen: usize, restored: &Constants, module: Name, keep: &dyn Fn(u32) -> bool) -> (Vec<(u32, Retracted)>, Vec<u32>, Vec<(u32, Binding, Option<u32>)>) {
+    fn retract_unseen(&mut self, epoch0: usize, seen: usize, restored: &Constants, module: Name, keep: &dyn Fn(u32) -> bool) -> (Vec<(u32, Retracted)>, Vec<u32>, Vec<(u32, Binding, Option<u32>)>, Vec<(u32, Option<u32>)>) {
         let (changed, all_seen) = self.added_at.unseen(&self.epochs, epoch0, seen);
         if !changed.is_empty() {
             self.envs.clear();
@@ -3111,17 +3126,33 @@ impl Exts {
         let (kept_all, retract): (Vec<u32>, Vec<u32>) = changed.iter()
             .filter(|&&n| self.added_at.get(&n).is_none_or(|b| b.module == module))
             .partition(|&&n| keep(n));
+        // Reconcile every realized name touched in `epoch0..newest` (whether added or branch-replayed under an
+        // existing head) against the retained environment's exact `seen_by` selection: none -> hold, sibling ->
+        // repoint, head -> reconcile append-only `effects.consts`.
+        let after = self.added_at.log.binary_search_by(|&(e, _)| {
+            if e <= epoch0 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }
+        }).unwrap_or_else(|i| i);
+        let mut checked = rustc_hash::FxHashSet::default();
+        let mut realized_candidates: Vec<u32> = Vec::new();
+        for n in kept_all {
+            if checked.insert(n) { realized_candidates.push(n); }
+        }
+        for &(_, n) in self.added_at.log.skip(after).iter() {
+            if keep(n) && checked.insert(n) {
+                realized_candidates.push(n);
+            }
+        }
         let mut held = Vec::new();
         let mut repointed = Vec::new();
-        let mut checked_repoint = rustc_hash::FxHashSet::default();
-        for n in kept_all {
-            checked_repoint.insert(n);
+        let mut reconciled = Vec::new();
+        for n in realized_candidates {
             let Some(head) = self.added_at.get(&n) else { continue };
+            if head.module != module { continue; }
             match head.seen_by(&self.epochs, seen) {
                 None => held.push(n),
                 Some(sel) if sel.installation != head.installation => {
                     let sel = sel.clone();
-                    let old_head = self.added_at.remove(n).expect("changed realized binding");
+                    let old_head = self.added_at.remove(n).expect("realized binding");
                     let new_head = Binding {
                         module: sel.module,
                         epoch: sel.epoch,
@@ -3134,47 +3165,16 @@ impl Exts {
                     self.envs.clear();
                     repointed.push((n, old_head, sel.installation));
                 }
-                Some(_) => {}
-            }
-        }
-        // Cross-command branch replay (`replayed_installed_constants`) chains a new epoch under an older head;
-        // check any log entries after `epoch0` whose live head is not seen by `seen` so the selected sibling
-        // installation is finalized at command exit.
-        if self.has_branch_replays {
-            let after = self.added_at.log.binary_search_by(|&(e, _)| {
-                if e <= epoch0 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }
-            }).unwrap_or_else(|i| i);
-            let replay_candidates: Vec<u32> = self.added_at.log.skip(after).iter()
-                .map(|&(_, n)| n)
-                .filter(|&n| checked_repoint.insert(n) && keep(n))
-                .collect();
-            for n in replay_candidates {
-                let Some(head) = self.added_at.get(&n) else { continue };
-                if head.module != module || self.sees_epoch(seen, head.epoch) { continue; }
-                let Some(sel) = head.seen_by(&self.epochs, seen) else { continue };
-                if sel.installation == head.installation { continue; }
-                let sel = sel.clone();
-                let old_head = self.added_at.remove(n).expect("replayed realized binding");
-                let new_head = Binding {
-                    module: sel.module,
-                    epoch: sel.epoch,
-                    previous: Some(std::rc::Rc::new(old_head.clone())),
-                    owns_installation: sel.owns_installation,
-                    retired: std::rc::Rc::new(std::cell::OnceCell::new()),
-                    installation: sel.installation,
-                };
-                self.added_at.insert(n, new_head, self.newest_epoch());
-                self.envs.clear();
-                repointed.push((n, old_head, sel.installation));
+                Some(sel) => reconciled.push((n, sel.installation)),
             }
         }
         let retracted = retract.into_iter()
             .filter_map(|n| self.retract_binding(n, epoch0, restored).map(|b| (n, b))).collect();
         // A retracted binding gives way to the earlier one the environment has, or to one from `epoch0` or before.
-        if all_seen && repointed.is_empty() && changed.iter().all(|n| self.added_at.get(n).is_none_or(|b| self.sees_epoch(seen, b.epoch))) {
+        if all_seen && held.is_empty() && repointed.is_empty() && changed.iter().all(|n| self.added_at.get(n).is_none_or(|b| self.sees_epoch(seen, b.epoch))) {
             self.added_at.seen_by = (seen, self.added_at.log.len());
         }
-        (retracted, held, repointed)
+        (retracted, held, repointed, reconciled)
     }
 
     /// Discard the binding introduced in this frame. Return the installation only when no
@@ -3726,7 +3726,8 @@ pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: Env<'_>
     let restored = constants_ref(env.constants());
     let realized = std::mem::take(&mut rt.elab().realized_consts);
     let module = rt.elab().module;
-    let (retracted, held, repointed) = rt.host.exts.retract_unseen(epoch0, seen, restored, module, &|n| realized.contains(&Name(n)));
+    let has_branch_replays = rt.host.exts.has_branch_replays;
+    let (retracted, held, repointed, reconciled) = rt.host.exts.retract_unseen(epoch0, seen, restored, module, &|n| realized.contains(&Name(n)));
     rt.elab().realized_consts = realized;
     let mut dropped = Vec::new();
     let mut superseded = Vec::new();
@@ -3735,6 +3736,7 @@ pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: Env<'_>
         retire_binding(rt, Name(n), &old_head, None)?;
         repointed_realizations.push((Name(n), kept));
     }
+    let reconciled_realizations: Vec<(Name, Option<u32>)> = reconciled.into_iter().map(|(n, kept)| (Name(n), kept)).collect();
     for (n, retracted) in retracted {
         match retracted {
             Retracted::Gone(binding) => {
@@ -3766,6 +3768,8 @@ pub fn dropped_constants<C: Core>(rt: &mut Rt<H<C>>, epoch0: usize, env: Env<'_>
         held: held.into_iter().map(Name).collect(),
         superseded,
         repointed_realizations,
+        reconciled_realizations,
+        has_branch_replays,
     })
 }
 
@@ -3777,6 +3781,8 @@ pub struct Dropped {
     pub held: Vec<Name>,
     pub superseded: Vec<(Name, Option<u32>)>,
     pub repointed_realizations: Vec<(Name, Option<u32>)>,
+    pub reconciled_realizations: Vec<(Name, Option<u32>)>,
+    pub has_branch_replays: bool,
 }
 
 /// A nested native command shares its declaration environment with every Lean frame it enters.
@@ -7450,7 +7456,7 @@ pub(super) fn has_active_local_realization_context<C: Core>(rt: &mut Rt<H<C>>, o
         None => rt.host.exts.local_realization_ctx_map.clone(),
         Some(RealizingScope::Imported) => None,
         Some(RealizingScope::Context(saved_id)) => realize::context_local_realization_ctx_map(rt, *saved_id),
-        Some(RealizingScope::Native(running)) => rt.host.exts.native_realization_local_maps.get(running).cloned(),
+        Some(RealizingScope::Native(running)) => rt.host.exts.native_realization_snapshots.get(running).and_then(|s| s.local_map()),
     };
     let Some(map) = map else { return Ok(false); };
     let lean_owner = super::syntax::lean_name_owned(&mut rt.host, owner);
@@ -7470,25 +7476,6 @@ pub(super) fn aux_lemma_state_in_env<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -
         return Ok(arr.get(idx).map(State::of));
     }
     built_state(rt, ext.borrow().erase(), env)
-}
-
-fn save_native_realization_from_env<C: Core>(rt: &mut Rt<H<C>>, c: Name, env: Env<'_>) -> R<()> {
-    rt.host.exts.realizations.native_contexts.remove(&c.0);
-    rt.host.exts.native_realization_epochs.insert(c, env.epoch());
-    match aux_lemma_state_in_env(rt, env)? {
-        Some(s) => {
-            let lasting = State::from(realize::updated_state(rt, s.ref_handle(), Ref::scalar(0))?.0);
-            rt.host.exts.native_realization_aux_lemmas.insert(c, lasting);
-        }
-        None => { rt.host.exts.native_realization_aux_lemmas.remove(&c); }
-    }
-    if env.full() {
-        let map = State::of(env.get().field(6));
-        rt.host.exts.native_realization_local_maps.insert(c, map);
-    } else {
-        rt.host.exts.native_realization_local_maps.remove(&c);
-    }
-    Ok(())
 }
 
 fn empty_aux_lemmas_state<C: Core>(rt: &mut Rt<H<C>>) -> R<State> {
@@ -7552,38 +7539,26 @@ fn set_active_aux_lemma_state<C: Core>(rt: &mut Rt<H<C>>, index: usize, state: S
 }
 
 impl<C: Core> crate::elab::Elab<C> {
-    /// Save the active `auxLemmasExt` and `localRealizationCtxMap` snapshots for natively-enabled owner `c`.
+    /// Save the complete Lean-side enable-time snapshot for natively-enabled owner `c`.
     pub(in crate::elab) fn save_realization_aux_lemma_cache(&mut self, c: Name) {
         if !super::Meta::<C>::loaded() { return; }
         let Some(mut meta) = super::Meta::enter(self) else { return };
         let rt = &mut meta.rt;
         let result = (|| -> R<()> {
-            if rt.host.exts.forwarded_exts.is_none() && rt.host.core_state().is_none() {
-                // Fast path for native declarations: `exts.base` and `local_realization_ctx_map` are already lasting.
-                rt.host.exts.realizations.native_contexts.remove(&c.0);
-                let epoch = rt.host.exts.current_epoch;
-                rt.host.exts.native_realization_epochs.insert(c, epoch);
-                if let Some(idx) = rt.host.exts.aux_lemmas_ext_idx
-                    && let Some(s) = rt.host.exts.base.get(&idx).cloned()
-                {
-                    rt.host.exts.native_realization_aux_lemmas.insert(c, s);
-                } else {
-                    rt.host.exts.native_realization_aux_lemmas.remove(&c);
-                }
-                if let Some(map) = rt.host.exts.local_realization_ctx_map.clone() {
-                    rt.host.exts.native_realization_local_maps.insert(c, map);
-                } else {
-                    rt.host.exts.native_realization_local_maps.remove(&c);
-                }
-                return Ok(());
-            }
-            let env = if rt.host.exts.forwarded_exts.is_none() && let Some(cell) = rt.host.core_state() {
-                cell.borrow().with_value(rt, |st| State::of(st.env()))
+            rt.host.exts.realizations.native_contexts.remove(&c.0);
+            let snap = if rt.host.exts.forwarded_exts.is_none() && rt.host.core_state().is_none() {
+                realize::capture_native_lean_snapshot(rt, None)?
             } else {
-                let module = rt.elab().module;
-                environment(rt, module)?
+                let env = if rt.host.exts.forwarded_exts.is_none() && let Some(cell) = rt.host.core_state() {
+                    cell.borrow().with_value(rt, |st| State::of(st.env()))
+                } else {
+                    let module = rt.elab().module;
+                    environment(rt, module)?
+                };
+                realize::capture_native_lean_snapshot(rt, Some(Env::of(env.ref_handle())?))?
             };
-            save_native_realization_from_env(rt, c, Env::of(env.ref_handle())?)
+            rt.host.exts.native_realization_snapshots.insert(c, snap);
+            Ok(())
         })();
         drop(meta);
         result.unwrap_or_else(|e| panic!("meta layer: saving realization auxLemmasExt: {e:?}"))
@@ -7634,7 +7609,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 match lean_ctx_state {
                     Some(Some(s)) => s,
                     Some(None) => empty_aux_lemmas_state(rt)?,
-                    None => match rt.host.exts.native_realization_aux_lemmas.get(&owner).cloned() {
+                    None => match rt.host.exts.native_realization_snapshots.get(&owner).and_then(|s| s.ext_state(mark.index)) {
                         Some(s) => s,
                         None => empty_aux_lemmas_state(rt)?,
                     },
@@ -9292,9 +9267,7 @@ pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_parser
     rt.host.exts.added_at.retain_modules(|_| false);
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.local_realization_ctx_map = None;
-    rt.host.exts.native_realization_aux_lemmas.clear();
-    rt.host.exts.native_realization_local_maps.clear();
-    rt.host.exts.native_realization_epochs.clear();
+    rt.host.exts.native_realization_snapshots.clear();
     rt.host.exts.has_branch_replays = false;
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
@@ -9358,9 +9331,7 @@ fn enter_module_resolved<C: Core>(
     rt.host.exts.added_at.retain_modules(loads);
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.local_realization_ctx_map = None;
-    rt.host.exts.native_realization_aux_lemmas.clear();
-    rt.host.exts.native_realization_local_maps.clear();
-    rt.host.exts.native_realization_epochs.clear();
+    rt.host.exts.native_realization_snapshots.clear();
     rt.host.exts.has_branch_replays = false;
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
@@ -13871,38 +13842,54 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         return super::boundary::ex_error(rt, error);
     };
     // Per-context memo lookup (`Environment.lean:3016–3025`): each `enableRealizationsForConst` context keeps its own
-    // memo, replaying its exact installed constants and snapshot into the caller's branch. Drop stale entries whose
-    // native installations were rolled back by a tactic checkpoint (`dropped_realized`).
+    // memo, replaying its exact installed constants, replayed extensions, and snapshot into the caller's branch (or
+    // rethrowing a memoized callback error without rerunning, `Meta/Basic.lean:2948–2996`). Drop stale success entries
+    // whose native installations were rolled back by a tactic checkpoint (`dropped_realized`).
     if let Some(memo) = rt.host.realization_memos.get(&(memo_scope, n)).cloned() {
-        let live = {
-            let el = rt.host.elab_ref();
-            !el.dropped_realized.contains(&n)
-                && memo.consts.iter().all(|&(c, inst)| {
-                    !el.dropped_realized.contains(&c)
-                        && match inst {
-                            Some(i) => (i as usize) < el.m.env().len()
-                                && el.m.env().name_at(i as usize) == c
-                                && el.m.env().index_of(c).is_some(),
-                            None => el.m.env().index_of(c).is_some(),
-                        }
-                })
-        };
-        if live {
-            replayed_installed_constants(rt, &memo.consts, &memo.records, core_state)?;
-            if let Some(task) = memo.snapshot {
-                let replayed = lean_rt::calls::replay_realization_snapshot(rt, core_state.get_owned(), task)?;
-                core_state.update_in_place(rt, |_, _| Ok((replayed, ())))?;
+        match memo.outcome {
+            MemoOutcome::Err(err) => {
+                if let Some(task) = memo.snapshot {
+                    let replayed = lean_rt::calls::replay_realization_snapshot(rt, core_state.get_owned(), task)?;
+                    core_state.update_in_place(rt, |_, _| Ok((replayed, ())))?;
+                }
+                advance_decl_ngen(rt, core_state)?;
+                return Ok(Obj::<lean_rt::view::IoResult<Any>>::error(err.into_obj()).erase());
             }
-            rt.elab().replayed.extend(memo.consts.iter().map(|&(c, _)| c));
-            {
-                let e = rt.elab();
-                e.note_realized(n);
-                for &(c, _) in &memo.consts { e.note_realized(c); }
+            MemoOutcome::Ok { consts, records, ext_deltas } => {
+                let live = {
+                    let el = rt.host.elab_ref();
+                    !el.dropped_realized.contains(&n)
+                        && consts.iter().all(|&(c, inst)| {
+                            !el.dropped_realized.contains(&c)
+                                && match inst {
+                                    Some(i) => (i as usize) < el.m.env().len()
+                                        && el.m.env().name_at(i as usize) == c
+                                        && el.m.env().index_of(c).is_some(),
+                                    None => el.m.env().index_of(c).is_some(),
+                                }
+                        })
+                };
+                if live {
+                    replayed_installed_constants(rt, &consts, &records, core_state)?;
+                    if !ext_deltas.is_empty() {
+                        apply_realization_ext_deltas(rt, &ext_deltas, &consts, core_state)?;
+                    }
+                    if let Some(task) = memo.snapshot {
+                        let replayed = lean_rt::calls::replay_realization_snapshot(rt, core_state.get_owned(), task)?;
+                        core_state.update_in_place(rt, |_, _| Ok((replayed, ())))?;
+                    }
+                    rt.elab().replayed.extend(consts.iter().map(|&(c, _)| c));
+                    {
+                        let e = rt.elab();
+                        e.note_realized(n);
+                        for &(c, _) in &consts { e.note_realized(c); }
+                    }
+                    advance_decl_ngen(rt, core_state)?;
+                    return Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)).erase());
+                }
+                rt.host.realization_memos.remove(&(memo_scope, n));
             }
-            advance_decl_ngen(rt, core_state)?;
-            return Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)).erase());
         }
-        rt.host.realization_memos.remove(&(memo_scope, n));
     }
     // Native-triggered realizations (for imported or natively-enabled owners) live in `Elab::realized_by`,
     // scoped by owner so distinct native/imported owners never cross-replay each other's memos.
@@ -13953,11 +13940,15 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         let e = rt.elab();
         if e.m.st_ref().names.is_private(n) { e.mk_private_name(n) } else { n }
     };
-    // The realization runs in its owner's `localRealizationCtxMap` (`saved.field(6).insert forConst ctx`,
-    // `Environment.lean:3040–3048`), with its own message log reported as a snapshot task (`realizeAndReport`).
+    // The realization runs in its owner's saved environment and `localRealizationCtxMap` (`Environment.lean:3040–3048`),
+    // with `debug.skipKernelTC := true` in its callback options (`Environment.lean:3077`) and its own message log
+    // reported as a snapshot task (`realizeAndReport`).
     let outer = core_state.get_owned();
-    let outer_async_ctx = outer.borrow().env().field(4).to_owned();
-    let outer_field6 = outer.borrow().env().field(6).to_owned();
+    let outer_env = outer.borrow().env().to_owned();
+    let outer_exts = Env::of(outer_env.borrow())?.exts().to_owned();
+    let outer_field1 = outer_env.borrow().field(1).to_owned();
+    let outer_async_ctx = outer_env.borrow().field(4).to_owned();
+    let outer_field6 = outer_env.borrow().field(6).to_owned();
     let prev_stack = if outer_async_ctx.borrow().is_scalar() {
         Obj::scalar(0)
     } else {
@@ -13965,15 +13956,23 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     };
     let realizing_stack = Obj::ctor(1, [call.const_name.to_owned(), prev_stack], 0);
     let realizing_async_ctx = Obj::ctor(1, [Obj::ctor(0, [Obj::scalar(0), realizing_stack], 0)], 0);
-    let (realize_field6, start_aux_state, realizing_scope, snap_env_len, snap_aux_len, owner_opts) = match memo_scope {
-        MemoScope::Imported => (
-            realize::empty_local_ctx_map(rt)?,
-            empty_aux_lemmas_state(rt)?,
-            RealizingScope::Imported,
-            Some(rt.elab().m.env().imported_len()),
-            0usize,
-            super::options::imported(rt)?,
-        ),
+    // Keep `owner_saved_env` alive for the entire callback and replay so its frozen context stays pinned.
+    let (owner_saved_env, realize_field6, realizing_scope, snap_env_len, snap_aux_len, owner_opts) = match memo_scope {
+        MemoScope::Imported => {
+            let saved = if env0_checked.full() && !env0.ref_handle().field(5).is_scalar() {
+                env0.ref_handle().field(5).field(0).field(0).to_owned()
+            } else {
+                realize::freeze(rt, env0_checked, true)?
+            };
+            (
+                saved,
+                realize::empty_local_ctx_map(rt)?,
+                RealizingScope::Imported,
+                Some(rt.elab().m.env().imported_len()),
+                0usize,
+                super::options::imported(rt)?,
+            )
+        }
         MemoScope::Context(_) => {
             let ctx = local_ctx.as_ref().expect("local_ctx for MemoScope::Context");
             let saved = ctx.borrow().field(0).to_owned();
@@ -13983,44 +13982,42 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             let field6 = realize::insert_local_realization_context_map(
                 rt, saved.borrow().field(6), call.for_const, ctx.clone(),
             )?;
-            let aux = match aux_lemma_state_in_env(rt, saved_env)? {
-                Some(s) => s,
-                None => empty_aux_lemmas_state(rt)?,
-            };
             let env_len = (saved_id != 0).then(|| realize::context_constants_len(rt, saved_id));
             let aux_len = if saved_id != 0 {
                 realize::context_aux_lemmas_len(rt, saved_id)
             } else {
                 rt.elab().module_aux_lemmas.len()
             };
-            (field6, aux, RealizingScope::Context(saved_id), env_len, aux_len, opts)
+            (saved, field6, RealizingScope::Context(saved_id), env_len, aux_len, opts)
         }
         MemoScope::Native(owner) => {
-            let field6 = match rt.host.exts.native_realization_local_maps.get(&owner).cloned() {
-                Some(s) => s.into_obj(),
-                None => realize::empty_local_ctx_map(rt)?,
+            let ctx = realize::materialize_native_context(rt, env0_checked, owner)?;
+            let saved = ctx.ref_handle().field(0).to_owned();
+            let opts = ctx.ref_handle().field(1).to_owned().downcast::<lean::Options>().map_err(Trap)?;
+            let saved_env = Env::of(saved.borrow())?;
+            let saved_id = saved_env.scope();
+            let field6 = realize::insert_local_realization_context_map(
+                rt, saved.borrow().field(6), call.for_const, ctx.into_obj(),
+            )?;
+            let env_len = (saved_id != 0).then(|| realize::context_constants_len(rt, saved_id));
+            let aux_len = if saved_id != 0 {
+                realize::context_aux_lemmas_len(rt, saved_id)
+            } else {
+                rt.elab().module_aux_lemmas.len()
             };
-            let aux = match rt.host.exts.native_realization_aux_lemmas.get(&owner).cloned() {
-                Some(s) => s,
-                None => empty_aux_lemmas_state(rt)?,
-            };
-            let (aux_len, saved_opts) = {
-                let el = rt.host.elab_ref();
-                let aux_len = el.realization_snap.get(&owner)
-                    .map_or(el.module_aux_lemmas.len(), |&(_, a)| a);
-                (aux_len, el.realization_opts.get(&owner).cloned())
-            };
-            let opts = match saved_opts {
-                Some((saved, scope)) => saved.with(|| super::options::caller_scope(rt, &scope))?,
-                None => super::options::caller(rt)?,
-            };
-            (field6, aux, RealizingScope::Native(owner), None, aux_len, opts)
+            (saved, field6, RealizingScope::Native(owner), env_len, aux_len, opts)
         }
     };
+    let owner_saved_exts = Env::of(owner_saved_env.borrow())?.exts().to_owned();
+    let owner_opts = super::options::set_skip_kernel_tc(rt, owner_opts)?;
     let begun = lean_rt::calls::realization_state(rt, outer.clone())?;
     core_state.update_in_place(rt, |_, _| Ok((begun, ())))?;
-    update_state_environment(rt, core_state, |_, env| {
-        let mut copy = env.copy_ctor();
+    let task_owner_id = rt.tasks.owner_id();
+    update_state_environment(rt, core_state, |rt, env| {
+        let mut copy = with_env_kernel(&mut rt.host.exts, task_owner_id, env, |kernel| {
+            replace_field(kernel, 3, owner_saved_exts.clone())
+        });
+        copy.set(1, owner_saved_exts.clone());
         copy.set(4, realizing_async_ctx);
         copy.set(6, realize_field6);
         copy
@@ -14045,6 +14042,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     });
     let realize_ctx = realize_ctx.into_obj();
     let args = [meta_ctx.erase(), call.meta_state.to_owned().erase(), realize_ctx.erase(), core_state.to_owned().erase(), Obj::scalar(0)];
+    let realize_start_epoch = state_epoch(rt, core_state);
     let start = rt.elab().realization_start();
     let layer = super::layers::enter(rt);
     let start_env_len = rt.elab().m.env().len();
@@ -14060,8 +14058,6 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     if imported_owner {
         rt.elab().in_imported_realization = true;
     }
-    let outer_aux_mark = core_aux_lemma_mark(rt, core_state)?;
-    set_core_aux_lemma_state(rt, core_state, outer_aux_mark.index, Some(start_aux_state))?;
     rt.host.realizing_scopes.push(realizing_scope);
     rt.elab().realizing.push(for_const);
     rt.elab().realizing_env_len.push((start_env_len, snap_env_len));
@@ -14069,14 +14065,19 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     rt.elab().realizing_env_len.pop();
     rt.elab().realizing.pop();
     rt.host.realizing_scopes.pop();
+    let inner_env = core_state.get_owned().borrow().env().to_owned();
+    let inner_exts = Env::of(inner_env.borrow()).map(|e| e.exts().to_owned());
     let ended = lean_rt::calls::end_realization_state(rt, outer.clone(), core_state.get_owned(), call.core_context.to_owned(), Erased);
     let mut captured_snapshot: Option<Obj> = None;
     let r = (|| {
         match ended {
             Ok(s) => {
                 core_state.update_in_place(rt, |_, _| Ok((s.clone(), ())))?;
-                update_state_environment(rt, core_state, |_, env| {
-                    let mut copy = env.copy_ctor();
+                update_state_environment(rt, core_state, |rt, env| {
+                    let mut copy = with_env_kernel(&mut rt.host.exts, task_owner_id, env, |kernel| {
+                        replace_field(kernel, 3, outer_exts.clone())
+                    });
+                    copy.set(1, outer_field1.clone());
                     copy.set(4, outer_async_ctx);
                     copy.set(6, outer_field6);
                     copy
@@ -14091,7 +14092,6 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             Err(e) => Err(e),
         }
     })();
-    let restored_aux = restore_core_aux_lemma_mark(rt, core_state, outer_aux_mark);
     {
         let e = rt.elab();
         e.in_imported_realization = prev_imp;
@@ -14102,18 +14102,16 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
         e.module_aux_lemmas.truncate(aux_lemmas_len);
         e.unshared_aux_lemmas = e.unshared_aux_lemmas.min(e.module_aux_lemmas.len());
     }
-    let r = restored_aux.and(r);
     rt.elab().m.leave_realization_heartbeats(hb);
     rt.elab().info.enabled = info_enabled;
     rt.host.realizing.pop();
-    let realized = r.as_ref().is_ok_and(|o| o.borrow().obj_tag() == 0);
     let advanced = super::boundary::set_core_decl_ngen(rt, core_state, caller_gen).and_then(|()| advance_decl_ngen(rt, core_state));
-    rt.elab().note_realized(n);
-    let result = (|| {
+    let mut ext_deltas: Vec<(usize, State, State)> = Vec::new();
+    let outcome = (|| -> R<Result<(), Obj>> {
         advanced?;
         let r = r?;
         if r.borrow().obj_tag() != 0 {
-            return Ok(r);
+            return Ok(Err(r));
         }
         drop(r);
         let end_epoch = state_epoch(rt, core_state);
@@ -14123,7 +14121,25 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             && !core_state.with_value(rt, |st| hidden(rt, Env::lean(st.env()), n));
         if !added_on_branch {
             let s = format!("Lean.Meta.realizeConst: {} was not added to the environment", rt.elab().m.st_ref().names.display(n));
-            return super::boundary::meta_error(rt, &s);
+            return Ok(Err(super::boundary::meta_error(rt, &s)?));
+        }
+        rt.elab().note_realized(n);
+        // Replay extensions with `EnvExtension.replay?` from the owner's saved environment onto the caller's
+        // (`Environment.lean:2941–2949`).
+        let inner_exts = inner_exts?;
+        let (consts_pre, _) = rt.elab().collect_realization(start);
+        let (replayed_exts, deltas) = replay_realization_extensions(
+            rt, owner_saved_exts.borrow(), inner_exts.borrow(), outer_exts.clone(), &consts_pre,
+        )?;
+        if !deltas.is_empty() {
+            update_state_environment(rt, core_state, |rt, env| {
+                let mut copy = with_env_kernel(&mut rt.host.exts, task_owner_id, env, |kernel| {
+                    replace_field(kernel, 3, replayed_exts.clone())
+                });
+                copy.set(1, replayed_exts.clone());
+                copy
+            })?;
+            ext_deltas = deltas;
         }
         // Command runners capture their extension changes together when the command returns.
         if super::file_build() && !rt.host.command && !again {
@@ -14148,54 +14164,205 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
                 }
             }
         }
-        Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)).erase())
+        Ok(Ok(()))
     })();
     super::layers::leave_into(rt, layer, core_state)?;
+    drop(owner_saved_env);
     drop(env0);
-    // The realization's constants and records, the metadata just taken among them, are its per-context memo.
-    if realized && result.as_ref().is_ok_and(|o| o.borrow().obj_tag() == 0) {
-        let end_epoch = state_epoch(rt, core_state);
-        let (consts, records) = rt.elab().collect_realization(start);
-        let consts_with_insts: Vec<(Name, Option<u32>)> = consts.iter().map(|&c| {
-            let inst = rt.host.exts.added_at.get(&c.0)
-                .and_then(|b| b.seen_by(&rt.host.exts.epochs, end_epoch))
-                .map(|b| b.installation)
-                .unwrap_or_else(|| rt.elab().m.env().index_of(c).map(|i| i as u32));
-            (c, inst)
-        }).collect();
-        rt.host.realization_memos.insert(
-            (memo_scope, n),
-            ContextRealizationMemo {
-                consts: consts_with_insts,
-                records: records.clone(),
-                snapshot: captured_snapshot.clone(),
-            },
-        );
-        let same_owner_native = !matches!(memo_scope, MemoScope::Context(_))
-            && !again
-            && rt.elab().realized_by.get(&n).is_none_or(|r| r.owner == Some(for_const));
-        if !same_owner_native {
-            let e = rt.elab();
-            e.realized_consts.extend(consts.iter().copied());
-            e.context_scoped_realizations.extend(consts.iter().copied());
-            for &m in consts.iter() {
-                e.note_realization_owner(m, for_const);
-                e.note_realized(m);
+    match outcome? {
+        Err(err_res) => {
+            // Roll back any partial declarations or records added before the callback threw (`Meta/Basic.lean:2952`
+            // throws before `setEnv env`) and memoize the lasting exception for this context.
+            update_state_environment(rt, core_state, |_, _| outer_env.clone())?;
+            super::forget_unseen(rt, realize_start_epoch, outer_env.borrow()).map_err(Trap)?;
+            let view = hidden_constants(rt, realize_start_epoch);
+            rt.elab().m.engine().refresh_branch_view(view);
+            let lasting_err = realize::updated_state(rt, err_res.borrow().field(0), Ref::scalar(0))?.0;
+            rt.host.realization_memos.insert(
+                (memo_scope, n),
+                ContextRealizationMemo {
+                    outcome: MemoOutcome::Err(State::from(lasting_err)),
+                    snapshot: captured_snapshot,
+                },
+            );
+            Ok(err_res)
+        }
+        Ok(()) => {
+            // The realization's constants, records, and replayed extension deltas are its per-context memo.
+            let end_epoch = state_epoch(rt, core_state);
+            let (consts, records) = rt.elab().collect_realization(start);
+            let consts_with_insts: Vec<(Name, Option<u32>)> = consts.iter().map(|&c| {
+                let inst = rt.host.exts.added_at.get(&c.0)
+                    .and_then(|b| b.seen_by(&rt.host.exts.epochs, end_epoch))
+                    .map(|b| b.installation)
+                    .unwrap_or_else(|| rt.elab().m.env().index_of(c).map(|i| i as u32));
+                (c, inst)
+            }).collect();
+            rt.host.realization_memos.insert(
+                (memo_scope, n),
+                ContextRealizationMemo {
+                    outcome: MemoOutcome::Ok {
+                        consts: consts_with_insts,
+                        records: records.clone(),
+                        ext_deltas,
+                    },
+                    snapshot: captured_snapshot.clone(),
+                },
+            );
+            let same_owner_native = !matches!(memo_scope, MemoScope::Context(_))
+                && !again
+                && rt.elab().realized_by.get(&n).is_none_or(|r| r.owner == Some(for_const));
+            if !same_owner_native {
+                let e = rt.elab();
+                e.realized_consts.extend(consts.iter().copied());
+                e.context_scoped_realizations.extend(consts.iter().copied());
+                for &m in consts.iter() {
+                    e.note_realization_owner(m, for_const);
+                    e.note_realized(m);
+                }
+            } else {
+                if let Some(t) = captured_snapshot {
+                    rt.host.realization_snapshots.insert(n, t);
+                }
+                rt.elab().memoize_realization(n, Some(for_const), start);
+                let e = rt.elab();
+                let made = e.realized_by[&n].consts.clone();
+                for &m in made.iter() {
+                    e.note_realization_owner(m, for_const);
+                    e.note_realized(m);
+                }
             }
-        } else {
-            if let Some(t) = captured_snapshot {
-                rt.host.realization_snapshots.insert(n, t);
-            }
-            rt.elab().memoize_realization(n, Some(for_const), start);
-            let e = rt.elab();
-            let made = e.realized_by[&n].consts.clone();
-            for &m in made.iter() {
-                e.note_realization_owner(m, for_const);
-                e.note_realized(m);
-            }
+            Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)).erase())
         }
     }
-    result
+}
+
+/// Registered `EnvExtension` array (`Lean.EnvExtension.envExtensionsRef`), when the `Lean` image is loaded.
+fn env_extensions_array<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Obj<lean_rt::view::Array<lean::EnvExtension<Any>>>>> {
+    let Some(id) = rt.find_str("_private.Lean.Environment.0.Lean.EnvExtension.envExtensionsRef") else {
+        return Ok(None);
+    };
+    let f: lean_rt::typed::Fun<(), Obj<lean_rt::view::StRef<lean_rt::view::Array<lean::EnvExtension<Any>>>>> = rt.typed_fn(id);
+    let cell = rt.call_fn(f, ())?;
+    Ok(Some(cell.borrow().get_owned()))
+}
+
+fn ext_state_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Ref<'_>) -> R<State> {
+    if lean_states(exts) {
+        let idx = ext_idx(ext);
+        let arr = exts.downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
+        if let Some(s) = arr.get(idx) {
+            return Ok(State::of(s));
+        }
+        return import_state(rt, ext);
+    }
+    state_from_array(rt, ext, exts)
+}
+
+fn set_ext_state_in<C: Core>(rt: &mut Rt<H<C>>, exts: Obj, ext: Ref<'_>, s: Obj) -> R<Obj> {
+    if lean_states(exts.borrow()) {
+        let idx = ext_idx(ext);
+        let arr = exts.borrow().downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
+        if idx < arr.len() {
+            return Ok(replace_lean_ext_array(arr, idx, s));
+        }
+        return Ok(exts);
+    }
+    set_owned_version(rt, exts, ext, s)
+}
+
+/// Replay `EnvExtension.replay?` for extensions modified between `start_exts` and `inner_exts` onto `outer_exts`
+/// (`Environment.lean:2941–2949`), returning the updated `outer_exts` and lasting `(ext_idx, old_s, new_s)` deltas.
+fn replay_realization_extensions<C: Core>(
+    rt: &mut Rt<H<C>>,
+    start_exts: Ref<'_>,
+    inner_exts: Ref<'_>,
+    mut outer_exts: Obj,
+    new_consts: &[Name],
+) -> R<(Obj, Vec<(usize, State, State)>)> {
+    if start_exts.same(inner_exts) {
+        return Ok((outer_exts, Vec::new()));
+    }
+    let indices: Vec<usize> = if !lean_states(inner_exts) {
+        let v_inner = exts_version(inner_exts)?;
+        let v_start = exts_version(start_exts)?;
+        if v_inner == v_start || v_inner == 0 || v_inner & (1 << 63) != 0 {
+            return Ok((outer_exts, Vec::new()));
+        }
+        rt.host.exts.versions[v_inner - 1].keys().copied().collect()
+    } else {
+        (0..inner_exts.array_size()).collect()
+    };
+    if indices.is_empty() {
+        return Ok((outer_exts, Vec::new()));
+    }
+    let Some(exts_arr) = env_extensions_array(rt)? else {
+        return Ok((outer_exts, Vec::new()));
+    };
+    let mut consts_list: Option<Obj> = None;
+    let mut deltas = Vec::new();
+    for idx in indices {
+        let Some(ext) = exts_arr.borrow().get(idx).map(|r| r.to_owned()) else { continue; };
+        let Some(replay_fn) = ext.borrow().replay().get().map(|r| r.to_owned()) else { continue; };
+        let old_s = ext_state_in(rt, ext.borrow().erase(), start_exts)?;
+        let new_s = ext_state_in(rt, ext.borrow().erase(), inner_exts)?;
+        if old_s.ref_handle().same(new_s.ref_handle()) {
+            continue;
+        }
+        let list = match &consts_list {
+            Some(l) => l.clone(),
+            None => {
+                let l = new_consts.iter().rev().fold(Obj::scalar(0), |tail, &c| {
+                    let name = super::syntax::lean_name_owned(&mut rt.host, c).erase();
+                    Obj::ctor(1, [name, tail], 0)
+                });
+                consts_list = Some(l.clone());
+                l
+            }
+        };
+        let outer_s = ext_state_in(rt, ext.borrow().erase(), outer_exts.borrow())?;
+        let replayed_s: Obj = rt.apply_obj(replay_fn, [old_s.clone().into_obj(), new_s.clone().into_obj(), list, outer_s.into_obj()])?;
+        outer_exts = set_ext_state_in(rt, outer_exts, ext.borrow().erase(), replayed_s)?;
+        let lasting_old = State::from(realize::updated_state(rt, old_s.ref_handle(), Ref::scalar(0))?.0);
+        let lasting_new = State::from(realize::updated_state(rt, new_s.ref_handle(), lasting_old.ref_handle())?.0);
+        deltas.push((idx, lasting_old, lasting_new));
+    }
+    Ok((outer_exts, deltas))
+}
+
+/// Apply memoized `EnvExtension.replay?` deltas onto the caller's `core_state.env` on a `Meta.realizeConst` memo hit.
+fn apply_realization_ext_deltas<C: Core>(
+    rt: &mut Rt<H<C>>,
+    deltas: &[(usize, State, State)],
+    consts: &[(Name, Option<u32>)],
+    core_state: CoreRef<'_>,
+) -> R<()> {
+    let Some(exts_arr) = env_extensions_array(rt)? else { return Ok(()); };
+    let list = consts.iter().rev().fold(Obj::scalar(0), |tail, &(c, _)| {
+        let name = super::syntax::lean_name_owned(&mut rt.host, c).erase();
+        Obj::ctor(1, [name, tail], 0)
+    });
+    let mut caller_exts = core_state.with_value(rt, |st| Env::lean(st.env()).exts().to_owned());
+    let mut changed = false;
+    for (idx, old_s, new_s) in deltas {
+        let Some(ext) = exts_arr.borrow().get(*idx).map(|r| r.to_owned()) else { continue; };
+        let Some(replay_fn) = ext.borrow().replay().get().map(|r| r.to_owned()) else { continue; };
+        let caller_s = ext_state_in(rt, ext.borrow().erase(), caller_exts.borrow())?;
+        let replayed_s: Obj = rt.apply_obj(replay_fn, [old_s.clone().into_obj(), new_s.clone().into_obj(), list.clone(), caller_s.into_obj()])?;
+        caller_exts = set_ext_state_in(rt, caller_exts, ext.borrow().erase(), replayed_s)?;
+        changed = true;
+    }
+    if changed {
+        let task_owner_id = rt.tasks.owner_id();
+        update_state_environment(rt, core_state, |rt, env| {
+            let mut copy = with_env_kernel(&mut rt.host.exts, task_owner_id, env, |kernel| {
+                replace_field(kernel, 3, caller_exts.clone())
+            });
+            copy.set(1, caller_exts.clone());
+            copy
+        })?;
+    }
+    Ok(())
 }
 
 /// The generator of the Core state `state` (borrowed) moved past a child (`wrapAsync`'s `mkChild`).

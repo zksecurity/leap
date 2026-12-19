@@ -831,23 +831,23 @@ fn retain_declared_realizations_preserves_aux_lemma_snapshot_sharing() {
     let kept = Name(10);
     let spec = Name(11);
     exts.local_realization_ctx_map = Some(State::from(Obj::scalar(7)));
-    exts.native_realization_aux_lemmas.insert(kept, State::from(Obj::scalar(1)));
-    exts.native_realization_local_maps.insert(kept, State::from(Obj::scalar(7)));
+    exts.native_realization_snapshots.insert(kept, std::rc::Rc::new(realize::NativeLeanSnapshot {
+        view: realize::View::capture(&exts),
+        epoch: 1,
+    }));
     let saved = checkpoint(&mut exts);
-    let before_aux = exts.native_realization_aux_lemmas.clone();
-    let before_local = exts.native_realization_local_maps.clone();
+    let before_snaps = exts.native_realization_snapshots.clone();
     exts.local_realization_ctx_map = Some(State::from(Obj::scalar(9)));
-    exts.native_realization_aux_lemmas.insert(spec, State::from(Obj::scalar(2)));
-    exts.native_realization_local_maps.insert(spec, State::from(Obj::scalar(9)));
-    assert!(!exts.native_realization_aux_lemmas.ptr_eq(&before_aux));
-    assert!(!exts.native_realization_local_maps.ptr_eq(&before_local));
+    exts.native_realization_snapshots.insert(spec, std::rc::Rc::new(realize::NativeLeanSnapshot {
+        view: realize::View::capture(&exts),
+        epoch: 2,
+    }));
+    assert!(!exts.native_realization_snapshots.ptr_eq(&before_snaps));
     restore_checkpoint(&mut exts, Some(&saved));
     assert!(exts.local_realization_ctx_map.as_ref().is_some_and(|s| s.ref_handle().same(Ref::scalar(7))));
-    assert!(exts.native_realization_aux_lemmas.ptr_eq(&before_aux));
-    assert!(exts.native_realization_local_maps.ptr_eq(&before_local));
-    assert!(exts.native_realization_aux_lemmas.contains_key(&kept));
-    assert!(!exts.native_realization_aux_lemmas.contains_key(&spec));
+    assert!(exts.native_realization_snapshots.ptr_eq(&before_snaps));
+    assert!(exts.native_realization_snapshots.contains_key(&kept));
+    assert!(!exts.native_realization_snapshots.contains_key(&spec));
     exts.retain_declared_realizations(|n| n == kept.0);
-    assert!(exts.native_realization_aux_lemmas.ptr_eq(&before_aux));
-    assert!(exts.native_realization_local_maps.ptr_eq(&before_local));
+    assert!(exts.native_realization_snapshots.ptr_eq(&before_snaps));
 }

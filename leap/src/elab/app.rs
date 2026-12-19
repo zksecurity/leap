@@ -80,13 +80,7 @@ pub(crate) struct CommandElabSnapshot {
     realized_by: super::PersistentMap<Name, super::Realization>,
     realized_consts: super::PersistentSet<Name>,
     context_scoped_realizations: super::PersistentSet<Name>,
-    realizations_enabled: super::PersistentMap<Name, usize>,
-    next_realization_ordinal: usize,
-    realization_env_len: super::PersistentMap<Name, usize>,
-    realization_env_rev: super::PersistentMap<Name, usize>,
-    realization_opts: super::PersistentMap<Name, (super::lean_meta::SavedOptions, super::lean_meta::ScopeOptions)>,
-    realization_snap: super::PersistentMap<Name, (usize, usize)>,
-    exported_realizations: rustc_hash::FxHashMap<Name, u32>,
+    exported_realizations: super::PersistentMap<Name, u32>,
     held_realizations: rustc_hash::FxHashMap<Name, super::HeldRealization>,
     realized_for: rustc_hash::FxHashMap<Name, Vec<(Option<usize>, super::RealizationOwner)>>,
     realization_owners_generation: u64,
@@ -138,6 +132,12 @@ pub(super) struct EnvSaved {
     effects: (usize, usize, usize, usize),
     realized: usize,
     eqn_thm_owner: im::HashMap<crate::name::Name, crate::name::Name>,
+    realizations_enabled: super::PersistentMap<Name, usize>,
+    next_realization_ordinal: usize,
+    realization_env_len: super::PersistentMap<Name, usize>,
+    realization_opts: super::PersistentMap<Name, (super::lean_meta::SavedOptions, super::lean_meta::ScopeOptions)>,
+    realization_snap: super::PersistentMap<Name, (usize, usize)>,
+    realization_native_snaps: super::PersistentMap<Name, std::rc::Rc<super::NativeEnableSnapshot>>,
 }
 
 /// An overloaded alternative's state (Lean's `observing`): its metavariable assignments, pending problems, level
@@ -318,6 +318,12 @@ impl<C: Core> Elab<C> {
             effects: (self.effects.consts.len(), self.effects.entries.len(), self.effects.parser.len(), self.effects.commands.len()),
             realized: self.realized_undo.len(),
             eqn_thm_owner: self.eqn_thm_owner.clone(),
+            realizations_enabled: self.realizations_enabled.clone(),
+            next_realization_ordinal: self.next_realization_ordinal,
+            realization_env_len: self.realization_env_len.clone(),
+            realization_opts: self.realization_opts.clone(),
+            realization_snap: self.realization_snap.clone(),
+            realization_native_snaps: self.realization_native_snaps.clone(),
         }
     }
     /// What was added to the environment since `base`, to replay with [`Self::replay_env`].
@@ -399,6 +405,12 @@ impl<C: Core> Elab<C> {
         }
         self.branch_decls.extend(f.branch_decls.iter().copied());
         self.eqn_thm_owner = f.after.eqn_thm_owner.clone();
+        self.realizations_enabled = f.after.realizations_enabled.clone();
+        self.next_realization_ordinal = f.after.next_realization_ordinal;
+        self.realization_env_len = f.after.realization_env_len.clone();
+        self.realization_opts = f.after.realization_opts.clone();
+        self.realization_snap = f.after.realization_snap.clone();
+        self.realization_native_snaps = f.after.realization_native_snaps.clone();
         self.restore_hint_scopes(&f.after);
         self.new_entries.restore_visibility(&f.after.layers.0);
         self.effects.entries.restore_visibility(&f.after.layers.1);
@@ -463,6 +475,12 @@ impl<C: Core> Elab<C> {
             if entry.suspended.is_none() { self.undo_aux(entry.restore); }
         }
         self.eqn_thm_owner = s.eqn_thm_owner.clone();
+        self.realizations_enabled = s.realizations_enabled.clone();
+        self.next_realization_ordinal = s.next_realization_ordinal;
+        self.realization_env_len = s.realization_env_len.clone();
+        self.realization_opts = s.realization_opts.clone();
+        self.realization_snap = s.realization_snap.clone();
+        self.realization_native_snaps = s.realization_native_snaps.clone();
         self.new_entries.truncate(s.entries);
         self.new_entries.restore_visibility(&s.layers.0);
         self.effects.entries.restore_visibility(&s.layers.1);
@@ -528,12 +546,6 @@ impl<C: Core> Elab<C> {
             realized_by: self.realized_by.clone(),
             realized_consts: self.realized_consts.clone(),
             context_scoped_realizations: self.context_scoped_realizations.clone(),
-            realizations_enabled: self.realizations_enabled.clone(),
-            next_realization_ordinal: self.next_realization_ordinal,
-            realization_env_len: self.realization_env_len.clone(),
-            realization_env_rev: self.realization_env_rev.clone(),
-            realization_opts: self.realization_opts.clone(),
-            realization_snap: self.realization_snap.clone(),
             exported_realizations: self.exported_realizations.clone(),
             held_realizations: self.held_realizations.clone(),
             realized_for: self.realized_for.clone(),
@@ -578,12 +590,6 @@ impl<C: Core> Elab<C> {
         self.realized_by = s.realized_by.clone();
         self.realized_consts = s.realized_consts.clone();
         self.context_scoped_realizations = s.context_scoped_realizations.clone();
-        self.realizations_enabled = s.realizations_enabled.clone();
-        self.next_realization_ordinal = s.next_realization_ordinal;
-        self.realization_env_len = s.realization_env_len.clone();
-        self.realization_env_rev = s.realization_env_rev.clone();
-        self.realization_opts = s.realization_opts.clone();
-        self.realization_snap = s.realization_snap.clone();
         self.exported_realizations = s.exported_realizations.clone();
         self.held_realizations = s.held_realizations.clone();
         self.realized_for = s.realized_for.clone();

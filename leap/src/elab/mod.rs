@@ -827,8 +827,8 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) realizations_enabled: PersistentMap<Name, usize>,
     pub(in crate::elab) next_realization_ordinal: usize,
     pub(in crate::elab) realization_env_len: PersistentMap<Name, usize>,
-    pub(in crate::elab) realization_env_rev: PersistentMap<Name, usize>,
     pub(in crate::elab) realization_opts: PersistentMap<Name, (lean_meta::SavedOptions, lean_meta::ScopeOptions)>,
+    pub(in crate::elab) realization_native_snaps: PersistentMap<Name, std::rc::Rc<NativeEnableSnapshot>>,
     /// Active `Meta.realizeConst` visibility bounds: `(start_env_len, snap_len)` where `start_env_len` is the
     /// native env length at callback entry and `snap_len` is the owner's snapshot length at enable time.
     pub(in crate::elab) realizing_env_len: Vec<(usize, Option<usize>)>,
@@ -836,7 +836,7 @@ pub struct Elab<C: Core> {
     /// memo can replay them, but never unhidden across distinct contexts in `hidden_constants`.
     pub(in crate::elab) context_scoped_realizations: PersistentSet<Name>,
     /// Realized constants already emitted in an earlier command's `take_effects`, keyed by name -> native index.
-    pub(in crate::elab) exported_realizations: rustc_hash::FxHashMap<Name, u32>,
+    pub(in crate::elab) exported_realizations: PersistentMap<Name, u32>,
     /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they
     /// stay memoized and return to the module when a request replays them into its environment.
     pub(in crate::elab) held_realizations: rustc_hash::FxHashMap<Name, HeldRealization>,
@@ -1206,8 +1206,8 @@ impl<C: Core> Elab<C> {
             realizations_enabled: Default::default(),
             next_realization_ordinal: 0,
             realization_env_len: Default::default(),
-            realization_env_rev: Default::default(),
             realization_opts: Default::default(),
+            realization_native_snaps: Default::default(),
             realizing_env_len: Default::default(),
             context_scoped_realizations: Default::default(),
             exported_realizations: Default::default(),
@@ -3327,7 +3327,14 @@ impl<C: Core> Elab<C> {
         }
         self.unregister_name_prefixes(n);
         if !(held.consts.is_empty() && held.aux_decls.is_empty() && held.aux_lemmas.is_empty() && held.matchers.is_empty()) {
-            self.held_realizations.insert(n, held);
+            if let Some(prev) = self.held_realizations.get_mut(&n) {
+                if !held.consts.is_empty() { prev.consts = held.consts; }
+                if !held.aux_decls.is_empty() { prev.aux_decls = held.aux_decls; }
+                if !held.aux_lemmas.is_empty() { prev.aux_lemmas = held.aux_lemmas; }
+                if !held.matchers.is_empty() { prev.matchers = held.matchers; }
+            } else {
+                self.held_realizations.insert(n, held);
+            }
         }
     }
 
@@ -3510,17 +3517,29 @@ impl<C: Core> Elab<C> {
             if !self.module_aux_lemmas.iter().any(|l| l.name == n) { self.module_aux_lemmas.extend(held.aux_lemmas); }
             if !self.module_matchers.iter().any(|m| m.name == n) { self.module_matchers.extend(held.matchers); }
         }
-        if self.in_file {
-            self.effects.consts.retain(|c| c.name != n);
-            if self.exported_realizations.get(&n) != Some(&i) {
-                let c = {
-                    let m = self.m.engine();
-                    m.env.at(&m.st, i as usize).clone()
-                };
-                self.effects.consts.push(c);
-            }
+        if self.in_file && self.exported_realizations.get(&n) != Some(&i) {
+            let c = {
+                let m = self.m.engine();
+                m.env.at(&m.st, i as usize).clone()
+            };
+            self.effects.consts.push(c);
         }
     }
+}
+
+/// Complete native enable-time snapshot for a natively-enabled realization owner (`enable_realization_context`),
+/// matching Lean's `enableRealizationsForConst` (`Environment.lean:1013–1029`). All fields are O(1) persistent roots.
+pub(in crate::elab) struct NativeEnableSnapshot {
+    pub(in crate::elab) native: std::rc::Rc<crate::meta::realize::Environment>,
+    pub(in crate::elab) records: lean_meta::Records,
+    pub(in crate::elab) realizations_enabled: PersistentMap<Name, usize>,
+    pub(in crate::elab) next_realization_ordinal: usize,
+    pub(in crate::elab) realization_env_len: PersistentMap<Name, usize>,
+    pub(in crate::elab) realization_opts: PersistentMap<Name, (lean_meta::SavedOptions, lean_meta::ScopeOptions)>,
+    pub(in crate::elab) realization_snap: PersistentMap<Name, (usize, usize)>,
+    pub(in crate::elab) realization_barriers: Vec<std::rc::Rc<Vec<Name>>>,
+    pub(in crate::elab) realization_native_snaps: PersistentMap<Name, std::rc::Rc<NativeEnableSnapshot>>,
+    pub(in crate::elab) aux_lemmas_len: usize,
 }
 
 /// An entry of Lean's `auxLemmasExt`: the lemma and its key's flags besides the statement, whether it was made outside

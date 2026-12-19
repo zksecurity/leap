@@ -581,13 +581,23 @@ run_cmd liftTermElabM do
 
   logInfo "aux_lemma_cache_persistence ok"
 
--- 5. Speculative native `enable_realizations` (matcher registration) rolled back by tactic backtracking,
---    then retried after seeding `auxLemmasExt`, must still capture the seeded cache.
+-- 5. Speculative native `enable_realizations` (matcher registration) rolled back by tactic backtracking
+--    must clear `areRealizationsEnabledForConst`, and retrying after seeding `auxLemmasExt` must capture the cache.
 def speculativeMatcherRollback (x y : Nat) : Nat := by
   first
   | let m : Nat := match x, y with | 0, 0 => 0 | _, _ => 1
+    run_tac Lean.Elab.Tactic.withMainContext do
+      let some decl := (← getLCtx).findFromUserName? `m | throwError "missing m"
+      let some val := decl.value? | throwError "missing value of m"
+      unless val.getAppFn.constName! == `speculativeMatcherRollback.match_1 do
+        throwError "unexpected speculative matcher name {val.getAppFn.constName!}"
     fail
   | run_tac Lean.Elab.Tactic.withMainContext do
+      let mName := `speculativeMatcherRollback.match_1
+      if (← getEnv).contains mName then
+        throwError "expected rolled-back matcher {mName} to be absent from env"
+      if (← getEnv).areRealizationsEnabledForConst mName then
+        throwError "expected rolled-back matcher {mName} not to keep realizations enabled"
       let (ty53, pf53) := mkEqNat 53
       let _ ← mkAuxLemma [] ty53 pf53 (cache := true)
     let m : Nat := match x, y with | 0, 0 => 0 | _, _ => 1
@@ -630,14 +640,29 @@ structure NativeRealizeVal where
 run_cmd liftTermElabM do
   let (ty60, pf60) := mkEqNat 60
   let _ ← mkAuxLemma [] ty60 pf60 (cache := true)
+  modifyEnv fun e => Lean.setDefHeightOverride e ``nativeEarly 123456
   let res ← Meta.realizeValue ``nativeEarly ({ id := 98765 } : NativeRealizeKey) do
     let envIn ← getEnv
     let key60 : AuxLemmaKey := { type := ty60, isPrivate := !envIn.isExporting, defeq := false }
     if ((auxLemmasExt.getState envIn).lemmas.find? key60).isSome then
       throwError "expected later auxLemmasExt entry to be absent inside native realizeValue"
+    if Lean.getMaxHeight envIn (mkConst ``nativeEarly) == 123456 then
+      throwError "expected later defHeightOverrideExt entry to be absent inside native realizeValue"
     pure ({ sawLater := envIn.contains ``nativeLater } : NativeRealizeVal)
   if res.sawLater then
     throwError "expected nativeLater to be absent inside nativeEarly realizeValue"
+  realizeConst ``nativeEarly `nativeEarly.aux_height_and_opt do
+    let envIn ← getEnv
+    if Lean.getMaxHeight envIn (mkConst ``nativeEarly) == 123456 then
+      throwError "expected later defHeightOverrideExt entry to be absent inside native realizeConst"
+    unless (← getOptions).getBool `debug.skipKernelTC false do
+      throwError "expected realizeConst callback to observe debug.skipKernelTC = true"
+    addDecl <| .thmDecl {
+      name := `nativeEarly.aux_height_and_opt
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
 
   addDecl <| .defnDecl {
     name := `localOptOwner
@@ -805,3 +830,123 @@ theorem backtrackRealizeUse : 77 = 77 := by
           value := pf77
         }
     exact backtrackOwner.aux_bt
+
+-- 11. Retaining the head sibling installation after an intermediate sibling replay must export the
+--     head installation (`104 = 104`), not the intermediate replay (`103 = 103`).
+run_cmd liftTermElabM do
+  addDecl <| .defnDecl {
+    name := `localSwitchHeadOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 59
+    hints := .abbrev
+    safety := .safe
+  }
+  let pre ← getEnv
+  enableRealizationsForConst `localSwitchHeadOwner
+  let first ← getEnv
+  setEnv pre
+  modifyEnv fun env => auxLemmasExt.setState env {}
+  enableRealizationsForConst `localSwitchHeadOwner
+  let second ← getEnv
+  let (ty1, pf1) := mkEqNat 103
+  let (ty2, pf2) := mkEqNat 104
+  setEnv first
+  realizeConst `localSwitchHeadOwner `localSwitchHeadOwner.aux_same_key do
+    addDecl <| .thmDecl {
+      name := `localSwitchHeadOwner.aux_same_key
+      levelParams := []
+      type := ty1
+      value := pf1
+    }
+  setEnv second
+  realizeConst `localSwitchHeadOwner `localSwitchHeadOwner.aux_same_key do
+    addDecl <| .thmDecl {
+      name := `localSwitchHeadOwner.aux_same_key
+      levelParams := []
+      type := ty2
+      value := pf2
+    }
+  let afterHead104 ← getEnv
+  setEnv first
+  realizeConst `localSwitchHeadOwner `localSwitchHeadOwner.aux_same_key do
+    throwError "expected replay of first sibling memo"
+  setEnv afterHead104
+
+example : 104 = 104 := localSwitchHeadOwner.aux_same_key
+
+-- 12. Inverse cross-command discard: create two sibling installations retaining neither, then in the
+--     next command replay the first sibling ONLY inside `withoutModifyingEnv` — it must not export.
+run_cmd liftTermElabM do
+  addDecl <| .defnDecl {
+    name := `localDiscardReplayOwner
+    levelParams := []
+    type := mkConst ``Nat
+    value := mkNatLit 60
+    hints := .abbrev
+    safety := .safe
+  }
+  let pre ← getEnv
+  enableRealizationsForConst `localDiscardReplayOwner
+  let first ← getEnv
+  setEnv pre
+  modifyEnv fun env => auxLemmasExt.setState env {}
+  enableRealizationsForConst `localDiscardReplayOwner
+  let second ← getEnv
+  let (ty1, pf1) := mkEqNat 105
+  let (ty2, pf2) := mkEqNat 106
+  setEnv first
+  realizeConst `localDiscardReplayOwner `localDiscardReplayOwner.aux_same_key do
+    addDecl <| .thmDecl {
+      name := `localDiscardReplayOwner.aux_same_key
+      levelParams := []
+      type := ty1
+      value := pf1
+    }
+  setEnv second
+  realizeConst `localDiscardReplayOwner `localDiscardReplayOwner.aux_same_key do
+    addDecl <| .thmDecl {
+      name := `localDiscardReplayOwner.aux_same_key
+      levelParams := []
+      type := ty2
+      value := pf2
+    }
+  -- Retain `first` (before `aux_same_key`), so neither installation is exported from this command.
+  setEnv first
+
+run_cmd liftTermElabM do
+  withoutModifyingEnv do
+    realizeConst `localDiscardReplayOwner `localDiscardReplayOwner.aux_same_key do
+      throwError "expected replay of first sibling inside withoutModifyingEnv"
+    unless (← getEnv).contains `localDiscardReplayOwner.aux_same_key do
+      throwError "expected replayed sibling inside withoutModifyingEnv"
+  if (← getEnv).contains `localDiscardReplayOwner.aux_same_key then
+    throwError "expected discarded cross-command sibling replay to remain absent"
+
+-- 13. Failing `Meta.realizeConst` callbacks memoize their error (running only once across retries)
+--     and must not leak partial declarations added before throwing into the caller's environment.
+run_cmd liftTermElabM do
+  let failRuns ← IO.mkRef (0 : Nat)
+  let runOnce : MetaM Bool :=
+    try
+      realizeConst ``Nat `Nat.aux_realize_fail_memo do
+        failRuns.modify (· + 1)
+        addDecl <| .thmDecl {
+          name := `Nat.aux_realize_fail_partial
+          levelParams := []
+          type := mkConst ``True
+          value := mkConst ``True.intro
+        }
+        throwError "intentional realize failure for memoization probe"
+      pure false
+    catch _ =>
+      pure true
+  let threw1 ← runOnce
+  let threw2 ← runOnce
+  unless threw1 && threw2 do
+    throwError "expected both failing realizeConst calls to throw"
+  let runs ← failRuns.get
+  unless runs == 1 do
+    throwError "expected failing realizeConst callback to run once and memoize its error, got {runs}"
+  if (← getEnv).contains `Nat.aux_realize_fail_partial then
+    throwError "expected partial declaration from throwing realizeConst callback not to leak to caller"

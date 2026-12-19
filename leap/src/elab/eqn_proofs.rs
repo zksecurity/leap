@@ -51,8 +51,6 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn enable_realizations(&mut self, c: Name) {
         self.equation_views.enable(c, &self.m.info().red);
         self.enable_realization_context(c);
-        let snap = (self.module_matchers.len(), self.module_aux_lemmas.len());
-        self.realization_snap.entry(c).or_insert(snap);
     }
 
     /// Record the reducibility view for a Lean-enabled realization owner (`enableRealizationsForConst`)
@@ -74,16 +72,15 @@ impl<C: Core> Elab<C> {
         if fresh {
             let next = self.alloc_realization_ordinal();
             self.realizations_enabled.insert(c, next);
+            let snap = (self.module_matchers.len(), self.module_aux_lemmas.len());
+            self.realization_snap.insert(c, snap);
         }
         if self.m.env().index_of(c).is_some() {
             let env_len = self.m.env().len();
-            let env_rev = self.m.env().revision();
             if fresh {
                 self.realization_env_len.insert(c, env_len);
-                self.realization_env_rev.insert(c, env_rev);
             } else {
                 self.realization_env_len.entry(c).or_insert(env_len);
-                self.realization_env_rev.entry(c).or_insert(env_rev);
             }
         }
         if fresh || !self.realization_opts.contains_key(&c) {
@@ -93,6 +90,19 @@ impl<C: Core> Elab<C> {
             ));
         }
         if fresh {
+            let native_snap = std::rc::Rc::new(super::NativeEnableSnapshot {
+                native: std::rc::Rc::new(self.m.realization_environment(false)),
+                records: super::lean_meta::capture_records(),
+                realizations_enabled: self.realizations_enabled.clone(),
+                next_realization_ordinal: self.next_realization_ordinal,
+                realization_env_len: self.realization_env_len.clone(),
+                realization_opts: self.realization_opts.clone(),
+                realization_snap: self.realization_snap.clone(),
+                realization_barriers: self.realization_barriers.clone(),
+                realization_native_snaps: self.realization_native_snaps.clone(),
+                aux_lemmas_len: self.module_aux_lemmas.len(),
+            });
+            self.realization_native_snaps.insert(c, native_snap);
             self.save_realization_aux_lemma_cache(c);
         }
     }

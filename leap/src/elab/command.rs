@@ -907,8 +907,8 @@ impl<C: Core> Elab<C> {
         self.realizations_enabled.clear();
         self.next_realization_ordinal = 0;
         self.realization_env_len.clear();
-        self.realization_env_rev.clear();
         self.realization_opts.clear();
+        self.realization_native_snaps.clear();
         self.exported_realizations.clear();
         self.held_realizations.clear();
         self.file_namespaces.clear();
