@@ -948,6 +948,7 @@ struct PendingRepack {
 
 pub(super) struct DepKernelCache {
     pub(super) base_hashes: Vec<crate::artifact::Hash>,
+    pub(super) toolchain_len: usize,
     pub(super) cache_source: std::path::PathBuf,
     pub(super) dep_end: usize,
 }
@@ -1210,6 +1211,7 @@ impl<'a> Zygote<'a> {
                 module_digests[j] = Some(d);
             }
         }
+        let last_frozen_replayed = cx.e.m.kernel_replayed.len();
         Zygote { cx, layout, stripe, lane, held, settled: vec![false; n], trace, kernels: 0, root: lanes.root.clone(), restages: 0,
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
             learned: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
@@ -1223,7 +1225,7 @@ impl<'a> Zygote<'a> {
             module_digests, iface_hit: vec![false; n], iface_keys: vec![None; n],
             exact_set: std::env::var_os("LEAP_EXACT_SET").is_some_and(|v| v == "1"),
             baseline_overrides, baseline_consistent,
-            in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed: 0, repack_stats: (0, 0, 0, 0) }
+            in_flight_repacks: Default::default(), active_lanes: 0, last_frozen_replayed, repack_stats: (0, 0, 0, 0) }
     }
 
     /// Close this zygote's file descriptors in a forked lane and leak its inherited heap collections so dropping
@@ -1258,6 +1260,15 @@ impl<'a> Zygote<'a> {
         (self.layout.deps..self.layout.names.len())
             .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k))
             .count()
+    }
+
+    /// Whether the remaining unpublished selected modules form a non-empty dependency chain
+    /// (so at most one module can ever be ready at a time).
+    pub(super) fn is_remaining_chain(&self) -> bool {
+        let chain: Vec<usize> = (self.layout.deps..self.layout.names.len())
+            .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k))
+            .collect();
+        is_dependency_chain(&chain, &self.lane.imports)
     }
 
     /// Prepare to execute the sole remaining unpublished module directly in-process without forking a lane or kernel.
@@ -1649,10 +1660,9 @@ impl<'a> Zygote<'a> {
         self.restage_inst_sync();
     }
 
-    /// Build shared image entry tables before forking multiple lanes, then release clean dependency
-    /// `Section::Ir`, `Section::Entries`, and `Section::Constants` pages so only pages lanes actually touch stay mapped.
-    pub(super) fn build_image_caches(&mut self) {
-        crate::elab::lean_meta::build_image_caches(&mut self.cx.e);
+    /// Verify fork invariants, freeze import layers, and release clean startup/image pages
+    /// before forking lanes.
+    pub(super) fn finish_before_fork(&mut self) {
         crate::elab::lean_meta::assert_initializers_pending(&mut self.cx.e);
         // Resolving primitives reads their names from the IR images. Do it before the
         // snapshot and release so those pages need not be inherited by every lane.
@@ -1661,6 +1671,13 @@ impl<'a> Zygote<'a> {
         crate::elab::lean_meta::release_startup_pages(&mut self.cx.e);
         crate::elab::lean_meta::release_image_pages(&mut self.cx.e);
         self.cx.e.m.env.release_mapped_pages();
+    }
+
+    /// Build shared image entry tables before forking multiple lanes, then release clean dependency
+    /// `Section::Ir`, `Section::Entries`, and `Section::Constants` pages so only pages lanes actually touch stay mapped.
+    pub(super) fn build_image_caches(&mut self) {
+        crate::elab::lean_meta::build_image_caches(&mut self.cx.e);
+        self.finish_before_fork();
     }
 
     /// Append any newly published module status rows to `out/progress.jsonl` so `leap build` streams progress live.
@@ -2334,7 +2351,7 @@ impl<'a> Zygote<'a> {
         let remaining_source = (self.layout.deps..n)
             .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k) && self.layout.oleans[k].is_none())
             .count();
-        let warm_zygote = remaining_source > 1;
+        let warm_zygote = remaining_source > 1 && !self.is_remaining_chain();
         let installed_before = self.installed_count;
         let mut installed = false;
         let mut paused = false;
@@ -3282,16 +3299,17 @@ impl<'a> Zygote<'a> {
         let snapshot_replayed_len = self.cx.e.m.kernel_replayed.len();
         let manifest = {
             let installed = self.cx.e.m.kernel.as_ref().unwrap().installed_sections();
-            (installed.len() >= self.layout.deps && dep_end > self.layout.deps).then(|| {
-                build_dep_kernel_manifest(
-                    self.layout.deps,
-                    &installed[..self.layout.deps],
-                    (self.layout.deps..dep_end).filter_map(|k| {
-                        let k_hash = self.cx.artifacts.kernel_hash(k)?;
-                        Some((k as u32, self.layout.names[k].clone(), dep_hashes[k - self.layout.deps], k_hash))
-                    }),
-                )
-            }).filter(|m| m.modules.len() == dep_end - self.layout.deps)
+            let cfg = self.dep_kernel_cache.as_ref().unwrap();
+            build_dep_kernel_manifest_for_range(
+                installed,
+                cfg.toolchain_len,
+                self.layout.deps,
+                dep_end,
+                &self.layout.names,
+                &cfg.base_hashes,
+                &dep_hashes,
+                &self.cx.artifacts,
+            )
         };
         match self.cx.e.m.kernel.as_mut().unwrap().start_restage(&image) {
             Ok(snapshot_sections) => {
@@ -3531,7 +3549,13 @@ impl<'a> Zygote<'a> {
     /// When this build completed a contiguous canonical-order dependency set (`layout.deps..dep_end`),
     /// finish any in-flight boundary capture or synchronously publish its `kernel.image` + `sections.bin`
     /// under the resulting dependency set's cache key so subsequent builds map it directly.
-    pub(super) fn save_dependency_kernel_image(&mut self, set_hashes: &[crate::artifact::Hash], cache_source: &Path, dep_end: usize) {
+    pub(super) fn save_dependency_kernel_image(
+        &mut self,
+        set_hashes: &[crate::artifact::Hash],
+        toolchain_len: usize,
+        cache_source: &Path,
+        dep_end: usize,
+    ) {
         if self.finish_pending_dep_kernel_restage() || self.dep_kernel_boundary_done {
             return;
         }
@@ -3562,16 +3586,16 @@ impl<'a> Zygote<'a> {
         }
         let dep_manifest = {
             let installed = self.cx.e.m.kernel.as_ref().unwrap().installed_sections();
-            (installed.len() >= self.layout.deps && dep_end > self.layout.deps).then(|| {
-                build_dep_kernel_manifest(
-                    self.layout.deps,
-                    &installed[..self.layout.deps],
-                    (self.layout.deps..dep_end).filter_map(|k| {
-                        let k_hash = self.cx.artifacts.kernel_hash(k)?;
-                        Some((k as u32, self.layout.names[k].clone(), dep_hashes[k - self.layout.deps], k_hash))
-                    }),
-                )
-            }).filter(|m| m.modules.len() == dep_end - self.layout.deps)
+            build_dep_kernel_manifest_for_range(
+                installed,
+                toolchain_len,
+                self.layout.deps,
+                dep_end,
+                &self.layout.names,
+                set_hashes,
+                &dep_hashes,
+                &self.cx.artifacts,
+            )
         };
         let manifest_bytes = dep_manifest.as_ref().and_then(|m| bincode::serialize(m).ok());
         let mut lease = super::cache::Lease::acquire(cache_source, &key);
@@ -5094,6 +5118,68 @@ pub(super) fn build_dep_kernel_manifest(
     }
 }
 
+/// Build and validate a dependency-set kernel manifest covering all non-toolchain modules (`toolchain_len..dep_end`),
+/// including both pre-existing dependencies from a layered base set (`toolchain_len..layout_deps`) and newly built
+/// dependencies (`layout_deps..dep_end`).
+fn build_dep_kernel_manifest_for_range(
+    installed: &[(u32, crate::artifact::Hash)],
+    toolchain_len: usize,
+    layout_deps: usize,
+    dep_end: usize,
+    names: &[String],
+    base_hashes: &[crate::artifact::Hash],
+    dep_hashes: &[crate::artifact::Hash],
+    artifacts: &super::artifacts::Artifacts,
+) -> Option<WsKernelManifest> {
+    build_dep_kernel_manifest_with(
+        installed,
+        toolchain_len,
+        layout_deps,
+        dep_end,
+        names,
+        base_hashes,
+        dep_hashes,
+        |k| artifacts.kernel_hash(k),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dep_kernel_manifest_with(
+    installed: &[(u32, crate::artifact::Hash)],
+    toolchain_len: usize,
+    layout_deps: usize,
+    dep_end: usize,
+    names: &[String],
+    base_hashes: &[crate::artifact::Hash],
+    dep_hashes: &[crate::artifact::Hash],
+    kernel_hash: impl Fn(usize) -> Option<crate::artifact::Hash>,
+) -> Option<WsKernelManifest> {
+    if installed.len() != dep_end
+        || toolchain_len == 0
+        || toolchain_len > layout_deps
+        || dep_end <= layout_deps
+        || names.len() < dep_end
+        || base_hashes.len() < layout_deps
+        || dep_hashes.len() < dep_end - layout_deps
+    {
+        return None;
+    }
+    let manifest = build_dep_kernel_manifest(
+        toolchain_len,
+        &installed[..toolchain_len],
+        (toolchain_len..dep_end).filter_map(|k| {
+            let art_hash = if k < layout_deps { base_hashes[k] } else { dep_hashes[k - layout_deps] };
+            let k_hash = kernel_hash(k)?;
+            Some((k as u32, names[k].clone(), art_hash, k_hash))
+        }),
+    );
+    if manifest.modules.len() != dep_end - toolchain_len {
+        return None;
+    }
+    validate_ws_manifest_against_sections(&manifest, installed, &installed[..toolchain_len])
+        .then_some(manifest)
+}
+
 pub(super) fn find_ws_kernel(
     cache_source: &Path,
     dep_sections: &[(u32, crate::artifact::Hash)],
@@ -5422,6 +5508,69 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_dep_kernel_manifest_for_range_handles_layered_dep_sets() {
+        // Toolchain: 0..2, pre-existing partial dep set: 2..4, newly built deps: 4..6.
+        let names: Vec<String> = ["Init", "Lean", "Batteries.A", "Aesop.B", "Mathlib.C", "Mathlib.D"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let base_hashes = vec![[0x10; 32], [0x11; 32], [0x22; 32], [0x33; 32]];
+        let dep_hashes = vec![[0x44; 32], [0x55; 32]];
+        let k_hashes = vec![[0xa0; 32], [0xa1; 32], [0xa2; 32], [0xa3; 32], [0xa4; 32], [0xa5; 32]];
+        // Newly built deps can be installed in parallel lane order (5 before 4).
+        let installed = vec![
+            (0, k_hashes[0]),
+            (1, k_hashes[1]),
+            (2, k_hashes[2]),
+            (3, k_hashes[3]),
+            (5, k_hashes[5]),
+            (4, k_hashes[4]),
+        ];
+        let manifest = build_dep_kernel_manifest_with(
+            &installed,
+            2,
+            4,
+            6,
+            &names,
+            &base_hashes,
+            &dep_hashes,
+            |k| k_hashes.get(k).copied(),
+        )
+        .expect("layered dependency manifest should validate");
+        assert_eq!(manifest.dep_count, 2);
+        assert_eq!(manifest.modules.len(), 4);
+        assert_eq!(manifest.modules[0].name, "Batteries.A");
+        assert_eq!(manifest.modules[0].artifact, base_hashes[2]);
+        assert_eq!(manifest.modules[2].name, "Mathlib.C");
+        assert_eq!(manifest.modules[2].artifact, dep_hashes[0]);
+        assert_eq!(manifest.modules[3].name, "Mathlib.D");
+        assert_eq!(manifest.modules[3].artifact, dep_hashes[1]);
+
+        // Reject if a non-toolchain section appears inside the toolchain prefix.
+        let bad_prefix = vec![
+            (0, k_hashes[0]),
+            (2, k_hashes[2]),
+            (1, k_hashes[1]),
+            (3, k_hashes[3]),
+            (4, k_hashes[4]),
+            (5, k_hashes[5]),
+        ];
+        assert!(
+            build_dep_kernel_manifest_with(
+                &bad_prefix,
+                2,
+                4,
+                6,
+                &names,
+                &base_hashes,
+                &dep_hashes,
+                |k| k_hashes.get(k).copied(),
+            )
+            .is_none()
+        );
     }
 
 
@@ -6362,4 +6511,35 @@ mod stand_in_validation_tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn is_dependency_chain_recognizes_linear_chains_only() {
+        // Empty set is not a chain.
+        let imports: Vec<Vec<usize>> = vec![vec![], vec![0], vec![1]];
+        assert!(!is_dependency_chain(&[], &imports));
+        // Singleton module is always a chain.
+        assert!(is_dependency_chain(&[1], &imports));
+        // Two- and three-module strict chains (including with extra transitive edges).
+        assert!(is_dependency_chain(&[0, 1], &imports));
+        assert!(is_dependency_chain(&[0, 1, 2], &imports));
+        let with_shortcut = vec![vec![], vec![0], vec![0, 1]];
+        assert!(is_dependency_chain(&[0, 1, 2], &with_shortcut));
+        // Two independent modules (width 2): not a chain.
+        let indep = vec![vec![], vec![]];
+        assert!(!is_dependency_chain(&[0, 1], &indep));
+        // Diamond A -> {B, C} -> D: B and C can build concurrently.
+        let diamond = vec![vec![], vec![0], vec![0], vec![1, 2]];
+        assert!(!is_dependency_chain(&[0, 1, 2, 3], &diamond));
+        // Fork A -> {B, C} where A is already published, leaving {B, C}: not a chain.
+        assert!(!is_dependency_chain(&[1, 2], &diamond));
+        // If only {A, B, D} remain (C already published), A -> B -> D IS a chain.
+        assert!(is_dependency_chain(&[0, 1, 3], &diamond));
+    }
+}
+
+/// Whether `chain` (in topological order of `imports`) forms a non-empty strict dependency chain
+/// (`chain[i]` directly imports `chain[i - 1]` for every `i > 0`), so at most one module in `chain`
+/// can ever be ready at a time.
+fn is_dependency_chain(chain: &[usize], imports: &[Vec<usize>]) -> bool {
+    !chain.is_empty() && chain.windows(2).all(|w| imports[w[1]].contains(&w[0]))
 }
