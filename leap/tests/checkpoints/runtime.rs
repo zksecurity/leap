@@ -2746,7 +2746,7 @@ run_meta do
 
 #[test]
 fn proof_pool_keeps_compiler_hints_with_their_cliques() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Compiler.InlineAttrs");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Compiler.IR.CompilerM\npublic meta import Lean.Compiler.InlineAttrs");
     source.push_str(r#"
 open Lean
 mutual
@@ -2766,6 +2766,22 @@ run_meta do
       unless (Compiler.getInlineAttribute? env n).isSome do throwError "missing inline attribute on {n}"
       found := true
   unless found do throwError "expected a generated splitter"
+
+@[expose] def descendInt (n : Nat) (k : Int) : Int :=
+  match n with
+  | 0 => 0
+  | j+1 => match k with
+    | 0 => 0
+    | .ofNat m => descendInt j (Int.ofNat (m+1))
+    | .negSucc m => descendInt j (Int.ofNat m)
+termination_by n
+
+run_meta do
+  let env ← getEnv
+  let ir := IR.declMapExt.getState env
+  let splitter := mkPrivateName env `descendInt.match_1.splitter._redArg._closed_0
+  unless ir.contains `descendInt._closed_0 && ir.contains splitter do
+    throwError "expected independent closed terms for the recursive definition and its splitter"
 "#);
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

@@ -317,9 +317,10 @@ impl<C: Core> Elab<C> {
             }
         }
         let mut out = None;
-        let mut groups = Vec::new();
+        let mut groups: Vec<PreDefGroup> = Vec::new();
         let mut cliques = self.partition_pre_defs(&preds).into_iter().peekable();
         while let Some(clique) = cliques.next() {
+            let committed = self.command_aux_commits.len();
             let clique: Vec<PreDef> = clique.into_iter().map(|i| preds[i].clone()).collect();
             let members = clique.iter().map(|p| (p.name, p.modifiers.attrs.clone())).collect();
             let docs = clique.iter().filter_map(|p| p.modifiers.doc.clone().map(|d| (p.name, d, p.binders.clone()))).collect();
@@ -391,6 +392,16 @@ impl<C: Core> Elab<C> {
                     if let Enable(name) = *action {
                         self.enable_realization_context(name, self.m.opts().private_in_public);
                     }
+                }
+            }
+            // A compilation inside this clique can consume entries
+            // queued by earlier cliques. Their boundaries are positions
+            // in the remaining queues when the command publishes them.
+            for commit in &self.command_aux_commits[committed..] {
+                for earlier in &mut groups {
+                    earlier.compile_end -= commit.compile_queue.partition_point(|(i, _)| *i < earlier.compile_end);
+                    earlier.inline_end -= commit.inline_marks.partition_point(|(i, _)| *i < earlier.inline_end);
+                    earlier.implemented_by_end -= commit.implemented_by.partition_point(|(i, _)| *i < earlier.implemented_by_end);
                 }
             }
             group.declarations_end = self.aux_decls.len() + usize::from(out.is_some());
@@ -636,6 +647,7 @@ impl<C: Core> Elab<C> {
             }
         }
         self.add_and_compile_partial_rec(clique)?;
+        self.compile_staged_clique()?;
         // `cleanPreDef`, then the unfolding equations Lean proves eagerly: the unary function's, then each other
         // function's from it.
         let preprocessed = nr.preprocessed;

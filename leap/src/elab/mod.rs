@@ -180,7 +180,7 @@ pub struct LocalAttrs {
     ext_erasures: LocalEntries<(Name, bool)>,
 }
 
-/// Auxiliary declarations, their registrations and compilation queue entries drained by `commit_command_aux`.
+/// Declarations, registrations and compiler inputs consumed inside an elaboration checkpoint.
 #[derive(Clone)]
 pub(super) struct CommandAuxCommit {
     pub(super) mark: usize,

@@ -6928,6 +6928,30 @@ impl<C: Core> Elab<C> {
         self.compile_groups(groups, inlines, impls)
     }
 
+    /// `addAndCompilePartialRec` precedes the proof of the unfolding
+    /// equations. Their splitters must see the compiler's checked result.
+    /// Save the consumed prefix with the other command-local effects so
+    /// restoring the elaborator puts the work back with its declarations.
+    pub(super) fn compile_staged_clique(&mut self) -> R<()> {
+        if self.compile_queue.is_empty() || !file_build() { return Ok(()); }
+        self.command_aux_commits.push(super::CommandAuxCommit {
+            mark: self.aux_decls.len(),
+            aux_decls: Vec::new(),
+            aux_registrations: Vec::new(),
+            compile_queue: self.compile_queue.iter().cloned().enumerate().collect(),
+            inline_marks: self.inline_marks.iter().copied().enumerate().collect(),
+            implemented_by: self.implemented_by.iter().copied().enumerate().collect(),
+        });
+        self.compile_with_saved_names()
+    }
+
+    pub(super) fn compile_with_saved_names(&mut self) -> R<()> {
+        let saved = (self.aux_name_base, self.aux_name_idx, self.aux_name_parents.clone(), self.command_aux_name_idx);
+        let r = self.lean_meta_compile();
+        (self.aux_name_base, self.aux_name_idx, self.aux_name_parents, self.command_aux_name_idx) = saved;
+        r
+    }
+
     /// `getEquationsFor` and `mkMatcherAuxDefinition` install the inline
     /// mark and compile the splitter inside `realizeConst`. Both the IR
     /// and its visibility are observable by the tactic requesting it.
@@ -6945,11 +6969,10 @@ impl<C: Core> Elab<C> {
     ) -> R<()> {
         // Lean's `compileDecls` compiles nothing unless every name is in the environment (one an elaboration
         // attempt added and then rolled back is not).
-        // An asynchronous proof adds its lifted definitions on its own
-        // branch. They are in the declaration overlay when Lean compiles
-        // the clique, before commitConst installs them in the module.
+        // A recursive clique and a proof's lifted definitions can be
+        // compiled while they are still in the declaration overlay.
         let visible = |n| self.m.sees_name_in_view(n)
-            || (self.async_proof && self.aux_decls.iter().any(|d| d.name == n));
+            || self.m.aux_constants().rev().any(|c| c.name == n);
         groups.retain(|group| group.names.iter().copied().all(visible));
         inlines.retain(|&(n, _, _)| visible(n));
         impls.retain(|&(n, i)| visible(n) && visible(i));
