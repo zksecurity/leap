@@ -19,7 +19,7 @@ mod frame;
 mod image_index;
 mod externs;
 mod fun_ind;
-mod reserved;
+pub(super) mod reserved;
 mod lcnf;
 mod lcnf_const_fold;
 mod lcnf_impure;
@@ -233,6 +233,10 @@ pub struct MetaHost<C: Core> {
     fns: HostFns,
     exts: env::Exts,
     reducibility: boundary::Reducibility,
+    reducible_target_cache: Option<terms::queries::ReducibleTargetCache>,
+    unfold_reducible_caches: smallvec::SmallVec<[(usize, terms::transform::UnfoldCache); 2]>,
+    ematch_unassigned: Option<Obj<lean_rt::views::Expr>>,
+    alpha_share_dummy: Option<Obj<lean_rt::views::Expr>>,
     smart_unfolding_cache: Option<(Obj<lean_rt::views::Options>, bool)>,
     option_diff_cache: Option<(Obj<lean_rt::views::Options>, Obj<lean_rt::views::Options>, std::rc::Rc<[(String, String)]>)>,
     simp_reducible_cfg_cache: Option<(Obj<lean_rt::views::MetaConfigWithKey>, u8, Obj<lean_rt::views::MetaConfigWithKey>)>,
@@ -320,6 +324,8 @@ pub struct MetaHost<C: Core> {
     /// While a message is being formatted (`formatting_message`): `isReservedName`'s answers
     /// ([`reserved::ReservedInFormat`]).
     reserved_in_format: reserved::ReservedInFormat,
+    /// Cached verification of `Lean.reservedNamePredicatesExt` / `Lean.reservedNamePredicatesRef`.
+    reserved_preds: reserved::BuiltinPredsCache,
     /// Synchronous `addDecl` kernel refusals returned to Lean code during the current command:
     /// each entry keeps the thrown `Exception.error`'s `MessageData` object and its failure text.
     sync_kernel_refusals: Vec<(Obj, String)>,
@@ -359,6 +365,9 @@ pub struct MetaHost<C: Core> {
     imported_fns_len: usize,
     /// How many initializers waited for an import when the runtime started.
     pending_at_start: usize,
+    /// When canonical external roots loaded extra images beyond the target's actual import closure,
+    /// the per-image eligibility mask (`None` for `--run-main` and unexpanded builds).
+    active_image_scope: Option<std::sync::Arc<[bool]>>,
     /// Trace-free `FrameOptions` by scope options. The cache retains keys and values.
     frame_options: Vec<(Obj<lean_rt::views::Options>, Obj)>,
     /// `Leap.keptKeyedConfig` by configuration key, owned.
@@ -471,6 +480,7 @@ struct TaskCalls<C: Core> {
     forward_depth: usize,
     formatting_message: bool,
     reserved_in_format: reserved::ReservedInFormat,
+    unfold_reducible_caches: smallvec::SmallVec<[(usize, terms::transform::UnfoldCache); 2]>,
 }
 
 impl<C: Core> TaskContext<C> {
@@ -518,6 +528,7 @@ impl<C: Core> TaskContext<C> {
                 forward_depth: 0,
                 formatting_message: false,
                 reserved_in_format: Default::default(),
+                unfold_reducible_caches: smallvec::SmallVec::new(),
             },
         }
     }
@@ -569,11 +580,13 @@ impl<C: Core> TaskContext<C> {
         let c = &mut self.calls;
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(swap(&mut h.$f, &mut c.$f);)* } }
         fields!(tasks, const_inits, core_depth, simp_runs, parsing, info_conv, realizing, command, command_aux, adds_native, eval_envs,
-            eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, reserved_in_format);
+            eval_envs_held, term_states, unfold_failure, fresh_marks, message_scope, forward_depth, formatting_message, reserved_in_format,
+            unfold_reducible_caches);
         // Native code holds the cell; the task's Lean caller is its value.
         c.core_state = h.replace_core_state(c.core_state.take());
         // The engine's view of the module's constants is the running native call's.
         h.elab_held().m.swap_branch_view(&mut c.branch_view);
+        h.reducible_target_cache = None;
         h.live_inst_cache = None;
         let e = &mut self.elaboration;
         h.hs.exchange_task_bindings(&mut e.bindings);
@@ -948,6 +961,9 @@ pub(in crate::elab) fn restore_environment<C: Core>(saved: &EnvironmentCheckpoin
 thread_local! {
     /// The modules a file build's meta layer imports (its dependencies' roots), given before the meta layer loads.
     static IMPORTS: std::cell::RefCell<Option<Arc<[String]>>> = const { std::cell::RefCell::new(None) };
+    /// When `IMPORTS` was expanded to canonical external-layer roots, the target's actual direct dependency roots
+    /// and reachable module closure so startup can fall back on cross-module collisions and mask out-of-scope images.
+    static DIRECT_IMPORTS: std::cell::RefCell<Option<(Vec<String>, rustc_hash::FxHashSet<String>)>> = const { std::cell::RefCell::new(None) };
     /// The modules whose import closure's images run their initializers when a file build's runtime starts, with the
     /// meta layer's own (`LeapMeta`'s import closure): stock `lean`'s ([`STOCK_STARTUP_ROOTS`]), with `LeapServer` in
     /// the language server, or a running program's static imports. The other images' regular initializers wait for an
@@ -2200,6 +2216,11 @@ fn load_images(path: &str, names: Vec<String>) -> Images {
     let roots: Vec<_> = ordered.iter().map(|n| Obj::<lean_rt::views::Name>::of_str(n).persist()).collect();
     let images = image_index::imported(path.split(':').map(Into::into).collect(), &roots, &mut artifact_image);
     save_region_headers();
+    images
+}
+
+/// Drop dependency-image metadata once `load_rt` succeeds (and no IR-collision fallback reload will run).
+fn release_dependency_images() {
     if file_build() {
         DEPENDENCY_IMAGES.with(|deps| {
             for d in Arc::make_mut(&mut *deps.borrow_mut()).values_mut() {
@@ -2213,7 +2234,6 @@ fn load_images(path: &str, names: Vec<String>) -> Images {
         });
         crate::elab::return_freed_memory();
     }
-    images
 }
 
 /// Load the runtime's code and register its host functions before running Lean's initializers.
@@ -2268,6 +2288,10 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         fns: HostFns::default(),
         exts: env::Exts::bootstrapping(),
         reducibility: boundary::Reducibility::default(),
+        reducible_target_cache: None,
+        unfold_reducible_caches: smallvec::SmallVec::new(),
+        ematch_unassigned: None,
+        alpha_share_dummy: None,
         smart_unfolding_cache: None,
         option_diff_cache: None,
         simp_reducible_cfg_cache: None,
@@ -2307,6 +2331,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         message_scope: None,
         formatting_message: false,
         reserved_in_format: Default::default(),
+        reserved_preds: Default::default(),
         sync_kernel_refusals: Vec::new(),
         log_at_kernel_refusal: None,
         has_tag_depth: 0,
@@ -2325,6 +2350,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         imported_regular_inits_ready: false,
         imported_fns_len: 0,
         pending_at_start: 0,
+        active_image_scope: None,
         frame_options: Vec::new(),
         keyed_configs: FxHashMap::default(),
         empty_lctx: None,
@@ -2383,6 +2409,7 @@ pub(super) struct WorkerBootstrap {
     // All consumers of initialized images inherit the same import closure.
     // Later module and syntax registrations detach only the affected set.
     imports: Option<Arc<[String]>>,
+    active_image_scope: Option<Arc<[bool]>>,
     dependency_images: Arc<FxHashMap<String, DependencyImage>>,
     build_modules: Arc<rustc_hash::FxHashSet<String>>,
     term_elab_kinds: Arc<rustc_hash::FxHashSet<String>>,
@@ -2422,6 +2449,7 @@ impl WorkerBootstrap {
     pub(super) fn capture<C: Core>(rt: &Rt<MetaHost<C>>) -> Self {
         Self {
             imports: IMPORTS.with_borrow(Clone::clone),
+            active_image_scope: rt.host.active_image_scope.clone(),
             dependency_images: DEPENDENCY_IMAGES.with_borrow(Arc::clone),
             build_modules: BUILD_MODULES.with_borrow(Arc::clone),
             term_elab_kinds: TERM_ELAB_KINDS.with_borrow(Arc::clone),
@@ -2508,7 +2536,42 @@ impl<C: Core> Meta<C> {
             }
         };
         log_meta("load_rt");
+        let startup_runs = run_initializers.then(|| {
+            initialized_at_start(&im, STARTUP_ROOTS.with(|c| c.borrow().clone()).as_deref())
+        });
+        let mut active_scope = bootstrap.as_ref().and_then(|b| b.active_image_scope.clone());
+        if let Some(scope) = &active_scope {
+            rt.host.active_image_scope = Some(std::sync::Arc::clone(scope));
+        }
+        if let Some(runs_ref) = &startup_runs
+            && let Some((direct_names, reachable_names)) = DIRECT_IMPORTS.with(|d| d.borrow().clone())
+        {
+            let in_scope: Vec<bool> = (0..im.modules().len())
+                .map(|i| runs_ref[i] || reachable_names.contains(&lean_rt::name::to_string(im.module_name(i))))
+                .collect();
+            let dup_hit = rt.ir_dup_collisions.iter().any(|&(a, b)| {
+                in_scope.get(a as usize).copied().unwrap_or(false)
+                    || in_scope.get(b as usize).copied().unwrap_or(false)
+            });
+            let link_hit = rt.extern_links.iter().any(|&(provider, consumer)| {
+                !in_scope.get(provider as usize).copied().unwrap_or(false)
+                    && in_scope.get(consumer as usize).copied().unwrap_or(false)
+            });
+            if dup_hit || link_hit {
+                drop((rt, im));
+                DIRECT_IMPORTS.with(|d| *d.borrow_mut() = None);
+                let fallback_images = load_images(path, direct_names);
+                return Self::from_images_with_initialization(path, fallback_images, RuntimeInitialization::Run);
+            }
+            if in_scope.iter().any(|&ok| !ok) {
+                rt.restrict_imported_modules(&im, &in_scope);
+                let scope: std::sync::Arc<[bool]> = in_scope.into();
+                rt.host.active_image_scope = Some(std::sync::Arc::clone(&scope));
+                active_scope = Some(scope);
+            }
+        }
         if bootstrap.is_none() {
+            release_dependency_images();
             crate::build::startup_files::snapshot_before_release();
             image_index::release_ir_pages(&im);
         }
@@ -2580,6 +2643,7 @@ impl<C: Core> Meta<C> {
                 for i in 0..im.modules().len() {
                     let mod_name = im.module_name(i);
                     let module = lean_rt::name::to_string(mod_name);
+                    if !precompiled::in_startup_scope(&module) { continue; }
                     if !precompiled::is_precompiled(&module) && !precompiled::stock_precompiled(&im.modules()[i].path, &module) { continue; }
                     let ir_root = im.modules()[i].ir.root();
                     if let (Some(decls), Some(image)) = (lean_rt::images::Images::entries(ir_root, "Lean.IR.declMapExt"), images.get(&NameRef(mod_name))) {
@@ -2677,17 +2741,20 @@ impl<C: Core> Meta<C> {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| std::env::current_exe().expect("the toolchain executable").display().to_string())
         };
-        if run_initializers {
+        if let Some(runs) = startup_runs {
             // The images of the startup roots' closure run their initializers now ([`STARTUP_ROOTS`]). The regular
             // ones of the others wait for an import that reaches them, their declarations uninitialized until then;
             // their builtin ones never run, as an executable's unlinked modules' do not: such a declaration is its
             // body's value, as in stock's interpreter.
-            let runs = initialized_at_start(&rt.host.im, STARTUP_ROOTS.with(|c| c.borrow().clone()).as_deref());
             let origins = std::mem::take(&mut rt.init_origins);
             if !origins.is_empty() {
                 assert_eq!(origins.len(), rt.init_order.len(), "an origin for each imported initializer");
                 let order = std::mem::take(&mut rt.init_order);
                 for (f, (image, regular)) in order.into_iter().zip(origins) {
+                    if active_scope.as_ref().is_some_and(|s| !s.get(image).copied().unwrap_or(false)) {
+                        rt.inits.remove(&f);
+                        continue;
+                    }
                     if regular {
                         rt.host.imported_regular_inits.insert(f);
                     }
@@ -2795,6 +2862,9 @@ impl<C: Core> Meta<C> {
         let active: Vec<String> = e.scope.active.iter().map(|n| e.m.st_ref().names.display(*n)).collect();
         let visible = &self.rt.host.exts.visible;
         let build_entries = fs.len();
+        let mut imported: smallvec::SmallVec<[(u32, usize); 8]> = smallvec::SmallVec::new();
+        let mut first_mod: Option<usize> = None;
+        let mut multi_mod = false;
         for (f, ns, module, exported) in es.iter().rev() {
             if ns.as_ref().is_some_and(|ns| !active.contains(ns)) {
                 continue;
@@ -2808,8 +2878,19 @@ impl<C: Core> Meta<C> {
             } else if visible.as_ref().is_some_and(|v| !v.get(module).is_some_and(|&public| public || *exported)) {
                 continue;
             }
-            fs.push(*f);
+            if *module != usize::MAX {
+                match first_mod {
+                    None => first_mod = Some(*module),
+                    Some(m) if m != *module => multi_mod = true,
+                    _ => {}
+                }
+            }
+            imported.push((*f, *module));
         }
+        if multi_mod && let Some(ranks) = env::visible_image_ranks(&mut self.rt) {
+            order_applicable_entries(&mut imported, ranks);
+        }
+        fs.extend(imported.into_iter().map(|(f, _)| f));
         fs
     }
 
@@ -4488,6 +4569,8 @@ pub(crate) fn restore_frontend_linters<C: Core>(e: &mut Elab<C>, saved: &Fronten
     let Some(mut meta) = Meta::enter(e) else { return };
     let rt = &mut meta.rt;
     rt.host.frozen_mctxs.clear();
+    rt.host.reducible_target_cache = None;
+    rt.host.unfold_reducible_caches.clear();
     rt.host.live_inst_cache = None;
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
@@ -4547,6 +4630,8 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     rt.host.run_lmvar_counts.clear();
     rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
+    rt.host.reducible_target_cache = None;
+    rt.host.unfold_reducible_caches.clear();
     rt.host.live_inst_cache = None;
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
@@ -4611,6 +4696,8 @@ pub fn begin_stand_in_module<C: Core>(
     rt.host.run_lmvar_counts.clear();
     rt.host.info_epoch = 0;
     rt.host.frozen_mctxs.clear();
+    rt.host.reducible_target_cache = None;
+    rt.host.unfold_reducible_caches.clear();
     rt.host.live_inst_cache = None;
     rt.host.info_projection = None;
     rt.host.info_history = Default::default();
@@ -6084,9 +6171,16 @@ fn initialized_at_start(im: &lean_rt::images::Images, roots: Option<&[String]>) 
 
 pub fn set_build_imports(names: &[String], startup: Vec<String>, build_modules: &[String], dependencies: Vec<(String, DependencyImage)>) {
     IMPORTS.with(|i| *i.borrow_mut() = Some(names.into()));
+    DIRECT_IMPORTS.with(|d| *d.borrow_mut() = None);
     STARTUP_ROOTS.with(|r| *r.borrow_mut() = Some(startup));
     BUILD_MODULES.with(|b| *b.borrow_mut() = Arc::new(build_modules.iter().cloned().collect()));
     DEPENDENCY_IMAGES.with(|d| *d.borrow_mut() = Arc::new(dependencies.into_iter().collect()));
+}
+
+/// Record the target's actual direct dependency roots and reachable module closure when `set_build_imports`
+/// used a larger canonical root set, enabling collision fallback and out-of-scope IR/export masking.
+pub fn set_direct_imports(scope: Option<(Vec<String>, rustc_hash::FxHashSet<String>)>) {
+    DIRECT_IMPORTS.with(|d| *d.borrow_mut() = scope);
 }
 
 /// A `ModuleData` root over the entries `entries` of the region `reg`: the module's imports `imports`, no constants
@@ -6508,6 +6602,8 @@ pub fn forget_terms<C: Core>() {
         }
         m.rt.host.sync.end_declaration();
         m.rt.host.frozen_mctxs.forget_tactics();
+        m.rt.host.reducible_target_cache = None;
+        m.rt.host.unfold_reducible_caches.clear();
         m.rt.host.live_inst_cache = None;
         m.rt.host.info_projection = None;
         m.rt.host.info_history = Default::default();
@@ -10187,9 +10283,40 @@ pub(super) struct LeanExport {
     pub private_in_public: bool,
 }
 
+/// Order visible imported handler entries newest-first in the current module's effective import order
+/// (`ranks`), preserving within-module reverse declaration order and placing builtins (`usize::MAX`) last.
+fn order_applicable_entries(imported: &mut [(u32, usize)], ranks: &FxHashMap<usize, usize>) {
+    imported.sort_by_key(|&(_, m)| {
+        if m == usize::MAX {
+            std::cmp::Reverse(0usize)
+        } else {
+            std::cmp::Reverse(ranks.get(&m).map_or(1, |&pos| pos + 2))
+        }
+    });
+}
+
 #[cfg(test)]
 mod region_header_cache_tests {
     use super::*;
+
+    #[test]
+    fn order_applicable_entries_respects_effective_import_order() {
+        // Canonical leaf traversal loaded Common(0), B(1), A(2), Z(3), so `es.iter().rev()` visits
+        // A's handlers before B's and the builtin last. A target importing A then B has effective
+        // import order Common(pos 0), A(pos 1), B(pos 2), so B's handlers must precede A's while
+        // preserving within-module reverse declaration order and keeping builtins last.
+        let ranks: FxHashMap<usize, usize> = [(0, 0), (2, 1), (1, 2)].into_iter().collect();
+        let mut entries = vec![
+            (102, 2),          // A decl 2 (later in A)
+            (101, 2),          // A decl 1 (earlier in A)
+            (202, 1),          // B decl 2 (later in B)
+            (201, 1),          // B decl 1 (earlier in B)
+            (999, usize::MAX), // builtin
+        ];
+        order_applicable_entries(&mut entries, &ranks);
+        let ordered: Vec<u32> = entries.into_iter().map(|(f, _)| f).collect();
+        assert_eq!(ordered, vec![202, 201, 102, 101, 999]);
+    }
 
     #[test]
     fn region_header_cache_roundtrip_and_integrity() {

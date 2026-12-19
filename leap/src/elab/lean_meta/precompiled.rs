@@ -25,6 +25,9 @@ thread_local! {
     /// The shared library of each precompiled module's library's link inputs (`set_natives`), and those loaded.
     static NATIVES: RefCell<rustc_hash::FxHashMap<String, std::path::PathBuf>> = RefCell::new(Default::default());
     static NATIVES_LOADED: RefCell<FxHashSet<std::path::PathBuf>> = RefCell::new(FxHashSet::default());
+    /// When set, limits eager startup `precompiled::install` to modules in the target's actual import closure
+    /// so unrelated dependencies loaded only for shared `startup/` caches never run native constructors.
+    static STARTUP_SCOPE: RefCell<Option<FxHashSet<String>>> = RefCell::new(None);
 }
 
 /// The shared library of the link inputs of each module's library (`moreLinkObjs`, `moreLinkLibs`, `extern_lib`s), which
@@ -57,6 +60,16 @@ pub fn set_precompiled(modules: impl IntoIterator<Item = String>) {
 /// Whether Lake precompiles build module `module`.
 pub(crate) fn is_precompiled(module: &str) -> bool {
     PRECOMPILED.with(|p| p.borrow().contains(module))
+}
+
+/// Limit eager startup precompiled installation to `scope` (`None` permits all loaded modules).
+pub fn set_startup_scope(scope: Option<FxHashSet<String>>) {
+    STARTUP_SCOPE.with(|s| *s.borrow_mut() = scope);
+}
+
+/// Whether `module` is permitted for eager startup native installation.
+pub(super) fn in_startup_scope(module: &str) -> bool {
+    STARTUP_SCOPE.with(|s| s.borrow().as_ref().is_none_or(|allowed| allowed.contains(module)))
 }
 
 /// Give the runtime the native code of build module `module`, of IR declarations `decls` (an array, borrowed), when
@@ -196,5 +209,24 @@ impl ProofPrecompiled {
                 .unwrap_or_else(|e| panic!("worker native code for {module}: {e}"));
             LOADED_LIBS.with(|l| l.borrow_mut().push((module.clone(), lib.clone())));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_scope_excludes_unrelated_precompiled_dependencies() {
+        set_startup_scope(None);
+        assert!(in_startup_scope("DepA"));
+        assert!(in_startup_scope("DepB"));
+
+        let scope: FxHashSet<String> = ["DepB".to_string()].into_iter().collect();
+        set_startup_scope(Some(scope));
+        assert!(!in_startup_scope("DepA"));
+        assert!(in_startup_scope("DepB"));
+
+        set_startup_scope(None);
     }
 }
