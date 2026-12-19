@@ -37,9 +37,9 @@ python3 tests/regress.py                            # regression oracle
 python3 tests/threads.py                            # same output with one checking thread and several
 ```
 
-The command-line checker reads a [lean4export](https://github.com/leanprover/lean4export) NDJSON stream on standard input and exits 0 to accept, 1 to reject, 2 to decline, or 3 on startup errors or panics.
+The command-line checker takes no arguments, reads a [lean4export](https://github.com/leanprover/lean4export) NDJSON stream on standard input, and exits 0 to accept, 1 to reject, 2 to decline, or 3 on a host or setup failure (such as a crash or a failure to run a check).
 
-Leap's kernel has two rule sets, those of stock Lean 4.36.0 and 4.37.0, which differ in structure eta for an under-applied constructor and in the `Nat.bitwise` recursion lemma native bitwise operations are checked against. The checker selects one by the export's `meta.lean.version`, after checking the metadata record as every input's first line: exports of Lean 4.29.1, 4.33.0, 4.34.1, 4.35.0 and 4.36.0 are checked with the 4.36.0 rule set, exports of Lean 4.37.0 with the 4.37.0 one, and it reports which. Any other version, including a pre-release, a non-string version or a `meta.lean` that is not an object, is declined. An export without `meta.lean.version` is checked with both rule sets, each in its own process on the same input: when the verdicts agree, that verdict is reported with each rule set's reason, and when they differ the export is declined. A failure of either check is a checker error (exit 3).
+`leap-kernel` has two rule sets, named after Lean 4.36 and Lean 4.37, differing in two places: structure eta for an under-applied constructor is used only under 4.37's rules, and native `Nat.land`/`Nat.lor`/`Nat.xor` verification recognizes the `Nat.bitwise` recursion lemma as `Nat.bitwise._unary._proof_1` (three arguments) under 4.36's rules or `Nat.bitwise_rec_lemma` (two arguments) under 4.37's. `leap` and `kernel-worker` use the rules of the Lean version Leap is built for. The command-line checker rejects a malformed first record without a version check and otherwise chooses between those two rule sets by the export's `meta.lean.version`: exactly `4.29.1`, `4.33.0`, `4.34.1`, `4.35.0`, or `4.36.0` selects 4.36's rules, and exactly `4.37.0` selects 4.37's, with the output stating which rule set was applied. Any other version, including a pre-release, is declined (exit 2) with the version named, as is a non-string version or a `meta.lean` that is not an object. An export whose metadata has no `meta.lean.version` is checked under both rule sets, and a verdict counts only if both give it: if they reject for different reasons, both reasons are printed labelled with their rule sets (identical reasons are printed once), and if the two verdicts differ, the export is declined (exit 2), naming the missing field.
 
 Unsafe and partial definition records whose `all` list names several constants form one mutual block (like `Declaration::MutualDefinitions`), with their records following each other consecutively in `all` order. Safe definition records sharing an `all` list are separate declarations, as in Lean.
 
@@ -71,7 +71,7 @@ use leap_kernel::{
 };
 use std::num::NonZeroUsize;
 
-// Once per process, before any check: the kernel rules of the Lean release the declarations come from.
+// Once per process, before any kernel use: select Rules::LEAN_4_36 or Rules::LEAN_4_37.
 leap_kernel::limits::configure(leap_kernel::limits::Rules::LEAN_4_37)?;
 let mut input = Input::new(NonZeroUsize::MIN);
 let name = input.str_name(0, "PropAlias");
