@@ -1165,6 +1165,22 @@ run_meta do
   checkBranch `writer false false true
   checkBranch (mkPrivateName (← getEnv) `withHelper.helper) false true true
   checkBranch (mkPrivateName (← getEnv) `signOf.match_1.splitter) false true true
+
+run_meta do
+  modifyEnv (Compiler.inlineAttrs.ext.addEntry (asyncMode := .async .mainEnv)
+    (asyncDecl := `reader) · (`reader, .inline))
+  checkBranch `reader true true false
+
+theorem afterParentWrite : True := by
+  run_tac checkBranch `reader true true false
+  trivial
+
+run_meta do
+  checkBranch `reader true true false
+  let ext := Compiler.inlineAttrs.ext
+  let env ← getEnv
+  let seenAt (n : Name) := (ext.getState (asyncMode := .async .asyncEnv) (asyncDecl := n) env).contains `reader
+  guard (!seenAt `writer && seenAt `afterParentWrite)
 "#);
     let project = check_project(&[("CompPoly", &source)]);
     check_pool_output(&project, "CompPoly");

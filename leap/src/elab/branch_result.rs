@@ -13,7 +13,8 @@ use crate::record::Record;
 /// replaying those branches in key order would choose the wrong owner.
 pub(super) struct BranchTheorems {
     names: BranchTerms,
-    members: Vec<(u32, Option<Vec<u32>>)>,
+    next: u32,
+    members: Vec<(u32, Option<(u32, Vec<u32>)>)>,
     owners: Vec<(u32, Option<u32>)>,
     writes: Vec<(u32, Option<super::lean_meta::BranchWrites>)>,
 }
@@ -36,7 +37,7 @@ impl BranchTheorems {
             i
         };
         let members = changes(&before.members, &after.members).map(|(key, group)| {
-            (name(key), group.map(|made| made.iter().copied().map(&mut name).collect()))
+            (name(key), group.map(|made| (made.position, made.members.iter().copied().map(&mut name).collect())))
         }).collect();
         let owners = changes(&before.owners, &after.owners).map(|(n, owner)| {
             (name(n), owner.copied().map(&mut name))
@@ -44,16 +45,19 @@ impl BranchTheorems {
         let writes = changes(&before.writes, &after.writes).map(|(n, writes)| {
             (name(n), writes.cloned())
         }).collect();
-        Self { names: BranchTerms::capture(st, &roots), members, owners, writes }
+        Self { names: BranchTerms::capture(st, &roots), next: after.next, members, owners, writes }
     }
 
     pub(super) fn install(&self, st: &mut Store, branches: &mut super::TheoremBranches) {
         let names = self.names.replay_ref(st).names;
         let at = |i: u32| names[i as usize];
+        branches.next = self.next;
         for (key, group) in &self.members {
             let key = at(*key);
-            if let Some(made) = group {
-                branches.members.insert(key, made.iter().copied().map(at).collect());
+            if let Some((position, made)) = group {
+                branches.members.insert(key, super::TheoremBranch {
+                    position: *position, members: made.iter().copied().map(at).collect(),
+                });
             } else {
                 branches.members.remove(&key);
             }
@@ -1332,13 +1336,14 @@ mod tests {
             (&first, &empty, None),
         ] {
             BranchTheorems::capture(&st, from, to).install(&mut reader, &mut branches);
+            assert_eq!(branches.next, to.next);
             if let Some((owner, helper)) = expected {
                 let key = reader.names.of("a");
                 let helper = reader.names.of(helper);
                 let common = reader.names.of("origin.eq_1");
                 assert_eq!(branches.owner(common), Some(reader.names.of(owner)));
                 assert_eq!(branches.owner(helper), Some(key));
-                assert_eq!(&*branches.members[&key], &[key, helper, common]);
+                assert_eq!(&*branches.members[&key].members, &[key, helper, common]);
                 assert_eq!(branches.owners.len(), 2);
             } else {
                 assert!(branches.members.is_empty() && branches.owners.is_empty());
