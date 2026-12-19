@@ -531,6 +531,7 @@ impl<C: Core> Elab<C> {
     }
 
     pub(super) fn install_queued_aux(&mut self, d: &AuxDecl) {
+        self.note_decl_kernel(d.name);
         self.note_added(d.name);
         if self.async_proof {
             self.branch_decls.insert(d.name);
@@ -658,13 +659,18 @@ impl<C: Core> Elab<C> {
         let saved_transparency = self.m.transparency();
         self.m.set_transparency(crate::meta::Transparency::Default);
         let hb = self.m.enter_realization_heartbeats();
-        let r = self.as_realization_of(owner, |me| me.in_task_log(|me| me.with_realization_quot_context(|me| me.with_fresh_aux_name_base(base, realize))));
+        let mut r = self.as_realization_of(owner, |me| me.in_task_log(|me| me.with_realization_quot_context(|me| me.with_fresh_aux_name_base(base, realize))));
         self.m.leave_realization_heartbeats(hb);
         self.m.set_transparency(saved_transparency);
         self.info.enabled = info_enabled;
         self.in_imported_realization = prev_imp;
         if imported_owner {
             self.realization_local_consts = prev_local;
+        }
+        if fresh && r.is_ok()
+            && let Err(x) = self.commit_realization_aux(&start)
+        {
+            r = Err(x);
         }
         self.branch_realized = saved_branch;
         self.realization_matcher_skip = prev_mskip;
@@ -1190,7 +1196,10 @@ impl<C: Core> Elab<C> {
             let global = additions.iter().find(|a| !a.arg(0).has_atom("local"));
             for ident in &idents {
                 let decl = self.attribute_target(ident)?;
+                let before = self.aux_decls.len();
                 self.realize_reserved(decl)?;
+                self.commit_aux_since(before)?;
+                self.publish_pending_entries();
                 // `elabAttr`: the declaration is a dependency, exported unless it is private or every attribute local.
                 let exporting = !self.m.st_ref().names.is_private(decl) && global.is_some();
                 self.with_exporting(exporting, |me| me.record_extra_mod_use_from_decl(decl, false))?;
@@ -2106,7 +2115,7 @@ impl<C: Core> Elab<C> {
                     let abandoned = crate::env::Const {
                         name: decl_name, lparams: commit.lparams.clone(), ty, kind: crate::env::Kind::Axiom, unsafe_: false,
                     };
-                    let result = self.in_task_log(|me| me.elaborate_decl_body(inputs).and_then(|proof| {
+                    let result = self.in_decl_task_log(decl_name, |me| me.elaborate_decl_body(inputs).and_then(|proof| {
                         me.commit_async_decl_body(proof, commit)
                     }).or_else(|ex| {
                         me.install_abandoned_theorem(abandoned, export)?;
