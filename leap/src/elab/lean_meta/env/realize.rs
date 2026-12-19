@@ -151,6 +151,30 @@ impl Drop for ContextSlot {
     fn drop(&mut self) { self.expired.borrow_mut().push(self.id); }
 }
 
+/// The runtime's last external-object finalizers can retire environments
+/// which themselves own external objects. Keep both queues through runtime
+/// destruction and release the roots outside the finalizers.
+pub(in crate::elab::lean_meta) struct WorkerRoots {
+    contexts: Rc<std::cell::RefCell<Vec<Rc<Context>>>>,
+    objects: Rc<std::cell::RefCell<Vec<State>>>,
+}
+
+impl WorkerRoots {
+    pub(in crate::elab::lean_meta) fn new(exts: &Exts) -> Self {
+        Self { contexts: exts.realizations.retired.clone(), objects: exts.retired_objects.clone() }
+    }
+}
+
+impl Drop for WorkerRoots {
+    fn drop(&mut self) {
+        loop {
+            let contexts = std::mem::take(&mut *self.contexts.borrow_mut());
+            let objects = std::mem::take(&mut *self.objects.borrow_mut());
+            if contexts.is_empty() && objects.is_empty() { break; }
+        }
+    }
+}
+
 /// Native-backed environment fields retain their declaration-time context. Finalizers enqueue their roots;
 /// releasing the context's Lean values runs outside the runtime's external-object finalization walk.
 pub(super) struct Root {
@@ -1612,6 +1636,24 @@ fn native_options<C: Core>(rt: &mut Rt<H<C>>, opts: Ref<'_>) -> R<crate::meta::O
 mod tests {
     use crate::elab::lean_meta::lend::Lend as _;
     use super::*;
+
+    #[test]
+    fn worker_exit_releases_nested_finalizer_roots() {
+        let exts = Exts::default();
+        let cleanup = WorkerRoots::new(&exts);
+        let queue = Rc::downgrade(&exts.retired_objects);
+        let mut map = Obj::scalar(0);
+        for _ in 0..3 {
+            let root = Root::current(exts.retired_objects.clone());
+            assert!(root.const2modidx.set(State::from(map)).is_ok());
+            map = Obj::<lean_rt::containers::External<Root>>::new(root).erase();
+        }
+        drop(exts);
+        drop(map);
+        assert_eq!(cleanup.objects.borrow().len(), 1);
+        drop(cleanup);
+        assert!(queue.upgrade().is_none());
+    }
 
     #[test]
     fn realization_templates_release_replaced_native_fields() {

@@ -27,10 +27,13 @@ impl<C: Core> MutualLayer for Meta<C> {
 /// Owns a worker thread's preinitialized meta layer until its elaborator has been dropped.
 pub(in crate::elab) struct WorkerRuntimeLifetime {
     _installed: lent::Installed<Meta<crate::meta::Meta>>,
+    // Must run after the installed runtime and all of its Lean roots drop.
+    _roots: super::env::WorkerRoots,
 }
 
 pub(super) fn install_worker_runtime(layer: Box<Meta<crate::meta::Meta>>) -> WorkerRuntimeLifetime {
-    WorkerRuntimeLifetime { _installed: MutualSlot::install(&SLOT, layer) }
+    let roots = super::env::WorkerRoots::new(&layer.rt.host.exts);
+    WorkerRuntimeLifetime { _installed: MutualSlot::install(&SLOT, layer), _roots: roots }
 }
 
 /// The native elaborator the runtime's primitives call back, published by the entry that runs them (`Meta::enter`).
