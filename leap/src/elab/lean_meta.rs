@@ -1258,9 +1258,8 @@ pub(super) fn take_up_before_native<C: Core, S: env::EnvState>(rt: &mut Rt<MetaH
     left
 }
 
-/// What a Lean command run gives (`Leap.runCommand`): `none` when its elaborator rejects the syntax, else the
-/// environment it leaves, the next macro scope, its info trees and the scopes it changed.
-type CommandOut = lean_rt::view::Opt<lean_rt::view::Prod<Any, lean_rt::view::Prod<lean_rt::view::Nat, lean_rt::view::Prod<lean_rt::view::Array<lean_rt::views::InfoTree>, lean_rt::view::Opt<lean_rt::view::List<lean_rt::views::CommandScope>>>>>>;
+/// `Leap.runCommand` returns `none` when the command elaborator rejects its syntax.
+type CommandOut = lean_rt::view::Opt<lean_rt::views::CommandResult>;
 
 /// A parser entry a forwarded command declared (`Leap.parserEntriesCommand`'s): its scope kind (global, scoped,
 /// local), the scope's namespace and the `ParserExtension.OLeanEntry`.
@@ -3151,8 +3150,6 @@ impl<C: Core> Meta<C> {
         if let Err(Trap(t)) = snap1_raw {
             return failed(rt, scope_frame, format!("meta layer: snapshot tasks: {t}"));
         }
-        // `EST.Out.ok (Option (Environment × Nat × Array InfoTree × Option (List Scope)))`, `none` when the
-        // elaborator rejects the syntax.
         let out = match r.into_result() {
             Ok(out) => out,
             Err(e) => {
@@ -3166,14 +3163,13 @@ impl<C: Core> Meta<C> {
             drop(rt, env0_root.ref_handle())?;
             return Ok(None);
         };
-        let (env1, tail) = (t.fst(), t.snd());
-        let Some(next) = tail.fst().small() else {
+        let env1 = t.env();
+        let Some(next) = t.next_macro_scope().small() else {
             return failed(rt, scope_frame, tr(Trap("macro scope out of range".into())));
         };
-        let (trees, scopes) = (tail.snd().fst(), tail.snd().snd());
         // The scopes the command changed are the native elaborator's from now on (a command Lean code runs, or
         // `modifyScope`, opened, closed or changed them).
-        match scopes.get() {
+        match t.scopes().get() {
             None => scope_frame.restore(rt.elab()),
             Some(scopes) => {
                 let applied = scopes::set_native(rt, scopes).map_err(tr).and_then(|r| r.map_err(|e| format!("{e:?}")));
@@ -3187,14 +3183,12 @@ impl<C: Core> Meta<C> {
                 }
             }
         }
-        // The info trees the command recorded, the native elaborator's where it ran the code.
-        let trees = info::lean_trees(trees);
-        rt.elab().push_lean_info_trees(trees);
-        // The proof trees behind the holes of those trees, which the command's state kept lazily.
-        let lazy = lean_rt::calls::take_forwarded_lazy_info(rt, lean_rt::typed::Erased)
-            .and_then(|out| io_value(rt, out, "the forwarded command's proof trees")).map_err(tr)?;
-        let bodies: Vec<_> = lazy.borrow().iter().map(|p| crate::elab::info_tree::LazyBody(p.fst().to_owned(), crate::elab::info_tree::LeanTree(p.snd().to_owned()))).collect();
-        rt.elab().info.lazy.extend(bodies);
+        // A forwarded command's lazy assignment travels with its own trees. The caller
+        // decides when to fill the holes, without publishing any proof context to a global cell.
+        rt.elab().push_lean_info_trees(info::lean_trees(t.trees()));
+        rt.elab().info.lazy.extend(t.lazy_bodies().iter().map(|p| {
+            crate::elab::info_tree::LazyBody(p.fst().to_owned(), crate::elab::info_tree::LeanTree(p.snd().to_owned()))
+        }));
         drop(rt, env1)?;
         let completed = env::State::from(env::completed_environment(rt, env0_root.ref_handle(), env::Env::of(env1).map_err(|lean_rt::interp::Trap(t)| t)?).map_err(tr)?);
         crate::elab::hygiene::advance_next_scope(next as u64);
@@ -4102,29 +4096,6 @@ fn render_snapshot_msgs<C: Core>(
     Ok(out)
 }
 
-/// Extract `(env, next_macro_scope, info_tree_count, scopes_opt_is_none)` from a successful `IoResult<CommandOut>`
-/// without consuming it.
-fn extract_command_out<'a>(
-    r: &'a lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-) -> Option<(Ref<'a>, usize, usize, bool)> {
-    let Ok(io_out) = r else { return None };
-    let io_ref = io_out.borrow();
-    if io_ref.is_scalar() || io_ref.obj_tag() != 0 {
-        return None;
-    }
-    let opt = io_ref.erase().field(0);
-    if opt.is_scalar() {
-        return None;
-    }
-    let tup = opt.field(0);
-    let env = tup.field(0);
-    let tail = tup.field(1);
-    let next = tail.field(0).downcast::<lean_rt::view::Nat>().ok()?.small()?;
-    let trees = tail.field(1).field(0).array_size();
-    let scopes_opt = tail.field(1).field(1);
-    Some((env, next, trees, scopes_opt.is_scalar()))
-}
-
 /// Whether a command's IO is file reads alone: no listing, `lstat`, untracked `stat`, resolved path, current
 /// directory, environment variable, process or write.
 fn observed_reads_only(obs: &lean_rt::prims::io::Observed) -> bool {
@@ -4281,9 +4252,11 @@ fn diagnostic_command_digest<C: Core>(
     cmd_obs: &mut lean_rt::prims::io::Observed,
     mod_msgs_mark: super::log::ModuleMessagesMark,
 ) -> Option<([u8; 32], Vec<(usize, Obj, Obj)>)> {
-    let (env1, next, trees, scopes_none) = extract_command_out(r)?;
+    let lean_rt::views::EstOutView::Ok(out) = r.as_ref().ok()?.borrow().view() else { return None };
+    let command = out.field0().get()?;
+    let next = command.next_macro_scope().small()?;
     let Ok(snap) = snap_raw else { return None };
-    let env1 = env1.to_owned();
+    let env1 = command.env().to_owned();
     // Temporary constants discarded via `withoutModifyingEnv` (`evalExpr` in a config elaborator) are reclaimed
     // before the engine's constant table is compared with the one the command started with.
     match forget_unseen(rt, c.epoch0, env1.borrow()) {
@@ -4308,8 +4281,9 @@ fn diagnostic_command_digest<C: Core>(
         return None;
     }
     let msg_count_before = c.before.messages.len();
-    if trees != 0
-        || !scopes_none
+    if !command.trees().is_empty()
+        || !command.lazy_bodies().is_empty()
+        || command.scopes().get().is_some()
         || !c.scope_frame.is_unchanged()
         || c.undo.non_undoable
         || !observed_reads_only(cmd_obs)

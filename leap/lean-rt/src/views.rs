@@ -13957,6 +13957,116 @@ impl<T0> Obj<FrameOut<T0>> {
     pub fn into_mut(self) -> FrameOutMut<T0> { FrameOutMut(self.unshared_obj()) }
 }
 
+/// `Leap.CommandResult`
+pub enum CommandResult {}
+
+impl Shape for CommandResult {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 5, size } if size >= 48 => { todo.push::<Any>(o, 0); todo.push::<Nat>(o, 1); todo.push::<Array<InfoTree>>(o, 2); todo.push::<Array<Prod<MVarId, InfoTree>>>(o, 3); todo.push::<Opt<List<CommandScope>>>(o, 4); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Leap.CommandResult", c)),
+        }
+    }
+}
+
+impl<'a> Ref<'a, CommandResult> {
+    /// `env : Lean.Environment`
+    #[inline(always)]
+    pub fn env(self) -> Ref<'a, Any> { unsafe { self.obj_field(0, 5, 0) } }
+    /// `next_macro_scope : Nat`
+    #[inline(always)]
+    pub fn next_macro_scope(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 5, 1) } }
+    /// `trees : Array Lean.Elab.InfoTree`
+    #[inline(always)]
+    pub fn trees(self) -> Ref<'a, Array<InfoTree>> { unsafe { self.obj_field(0, 5, 2) } }
+    /// `lazy_bodies : Array (Prod Lean.MVarId Lean.Elab.InfoTree)`
+    #[inline(always)]
+    pub fn lazy_bodies(self) -> Ref<'a, Array<Prod<MVarId, InfoTree>>> { unsafe { self.obj_field(0, 5, 3) } }
+    /// `scopes : Option (List Lean.Elab.Command.Scope)`
+    #[inline(always)]
+    pub fn scopes(self) -> Ref<'a, Opt<List<CommandScope>>> { unsafe { self.obj_field(0, 5, 4) } }
+}
+
+impl Obj<CommandResult> {
+    /// `Leap.CommandResult.mk`
+    pub fn new(env: Obj<Any>, next_macro_scope: Obj<Nat>, trees: Obj<Array<InfoTree>>, lazy_bodies: Obj<Array<Prod<MVarId, InfoTree>>>, scopes: Obj<Opt<List<CommandScope>>>) -> Self {
+        let mut o = Obj::ctor::<5>(0, [env.erase(), next_macro_scope.erase(), trees.erase(), lazy_bodies.erase(), scopes.erase()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Leap.CommandResult.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct CommandResultMut(Obj<CommandResult>);
+
+impl CommandResultMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, CommandResult> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<CommandResult> { self.0 }
+    /// `env : Lean.Environment`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_env(&mut self, v: Obj<Any>) -> Obj<Any> { unsafe { self.0.replace_field(0, v.erase()).cast() } }
+    /// `env : Lean.Environment`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_env(&mut self, f: impl FnOnce(Obj<Any>) -> Obj<Any>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase()) } }
+    /// `env : Lean.Environment`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_env<E>(mut self, f: impl FnOnce(Obj<Any>) -> Result<Obj<Any>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_env(&mut self, v: Obj<Any>) { self.0.set_field(0, v.erase()) }
+    /// `next_macro_scope : Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_next_macro_scope(&mut self, v: Obj<Nat>) -> Obj<Nat> { unsafe { self.0.replace_field(1, v.erase()).cast() } }
+    /// `next_macro_scope : Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_next_macro_scope(&mut self, f: impl FnOnce(Obj<Nat>) -> Obj<Nat>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase()) } }
+    /// `next_macro_scope : Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_next_macro_scope<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_next_macro_scope(&mut self, v: Obj<Nat>) { self.0.set_field(1, v.erase()) }
+    /// `trees : Array Lean.Elab.InfoTree`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_trees(&mut self, v: Obj<Array<InfoTree>>) -> Obj<Array<InfoTree>> { unsafe { self.0.replace_field(2, v.erase()).cast() } }
+    /// `trees : Array Lean.Elab.InfoTree`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_trees(&mut self, f: impl FnOnce(Obj<Array<InfoTree>>) -> Obj<Array<InfoTree>>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase()) } }
+    /// `trees : Array Lean.Elab.InfoTree`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_trees<E>(mut self, f: impl FnOnce(Obj<Array<InfoTree>>) -> Result<Obj<Array<InfoTree>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_trees(&mut self, v: Obj<Array<InfoTree>>) { self.0.set_field(2, v.erase()) }
+    /// `lazy_bodies : Array (Prod Lean.MVarId Lean.Elab.InfoTree)`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_lazy_bodies(&mut self, v: Obj<Array<Prod<MVarId, InfoTree>>>) -> Obj<Array<Prod<MVarId, InfoTree>>> { unsafe { self.0.replace_field(3, v.erase()).cast() } }
+    /// `lazy_bodies : Array (Prod Lean.MVarId Lean.Elab.InfoTree)`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_lazy_bodies(&mut self, f: impl FnOnce(Obj<Array<Prod<MVarId, InfoTree>>>) -> Obj<Array<Prod<MVarId, InfoTree>>>) { unsafe { self.0.update_field(3, |old| f(old.cast()).erase()) } }
+    /// `lazy_bodies : Array (Prod Lean.MVarId Lean.Elab.InfoTree)`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_lazy_bodies<E>(mut self, f: impl FnOnce(Obj<Array<Prod<MVarId, InfoTree>>>) -> Result<Obj<Array<Prod<MVarId, InfoTree>>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(3, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_lazy_bodies(&mut self, v: Obj<Array<Prod<MVarId, InfoTree>>>) { self.0.set_field(3, v.erase()) }
+    /// `scopes : Option (List Lean.Elab.Command.Scope)`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_scopes(&mut self, v: Obj<Opt<List<CommandScope>>>) -> Obj<Opt<List<CommandScope>>> { unsafe { self.0.replace_field(4, v.erase()).cast() } }
+    /// `scopes : Option (List Lean.Elab.Command.Scope)`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_scopes(&mut self, f: impl FnOnce(Obj<Opt<List<CommandScope>>>) -> Obj<Opt<List<CommandScope>>>) { unsafe { self.0.update_field(4, |old| f(old.cast()).erase()) } }
+    /// `scopes : Option (List Lean.Elab.Command.Scope)`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_scopes<E>(mut self, f: impl FnOnce(Obj<Opt<List<CommandScope>>>) -> Result<Obj<Opt<List<CommandScope>>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(4, |old| f(old.cast()).map(Obj::erase))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_scopes(&mut self, v: Obj<Opt<List<CommandScope>>>) { self.0.set_field(4, v.erase()) }
+}
+
+impl Obj<CommandResult> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> CommandResultMut { CommandResultMut(self.unshared_obj()) }
+}
+
 /// `EST.Out`
 pub struct EstOut<T0, T1, T2>(PhantomData<fn() -> (T0, T1, T2, )>);
 
@@ -39868,6 +39978,7 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Leap.FrameSpec.mk", cidx: 0, size: 29, usize: 0, ssize: 20 },
     Layout { name: "Leap.ScopeParts.mk", cidx: 0, size: 10, usize: 0, ssize: 4 },
     Layout { name: "Leap.Out.mk", cidx: 0, size: 10, usize: 0, ssize: 0 },
+    Layout { name: "Leap.CommandResult.mk", cidx: 0, size: 5, usize: 0, ssize: 0 },
     Layout { name: "EST.Out.ok", cidx: 0, size: 1, usize: 0, ssize: 0 },
     Layout { name: "EST.Out.error", cidx: 1, size: 1, usize: 0, ssize: 0 },
     Layout { name: "Except.error", cidx: 0, size: 1, usize: 0, ssize: 0 },

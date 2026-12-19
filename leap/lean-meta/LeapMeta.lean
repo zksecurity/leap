@@ -2278,19 +2278,20 @@ unsafe def sameScopesUnsafe (a b : List Command.Scope) : Bool := ptrAddrUnsafe a
 /-- Whether `a` is the list `b` itself (the scopes a command left unchanged). -/
 @[implemented_by sameScopesUnsafe] opaque sameScopes (a b : List Command.Scope) : Bool
 
-/-- Run the command elaborator `cmd` on `stx` in the frame `s`: the environment it leaves, the next macro scope and the
-info trees it recorded (holes filled in), or `none` when it rejects the syntax (`unsupportedSyntax`, whose state `elabCommandUsing` discards). A command that
-throws leaves the state it threw in, its exception logged, as Lean's command loop runs it (`withLogging`); its
-message log is returned to the caller. -/
-private initialize forwardedLazyInfo : IO.Ref (Array (MVarId × InfoTree)) ← IO.mkRef #[]
+/-- The state a command returns to its caller. The trees of asynchronous proofs fill the holes in
+`trees` when that caller substitutes the command's lazy assignment. -/
+structure CommandResult where
+  env : Environment
+  nextMacroScope : Nat
+  trees : Array InfoTree
+  lazyBodies : Array (MVarId × InfoTree)
+  scopes : Option (List Command.Scope)
 
-/-- The proof trees of asynchronous theorems behind holes of the trees `runCommand` returned last (its state's
-`lazyAssignment`), which its caller keeps. -/
-def takeForwardedLazyInfo : IO (Array (MVarId × InfoTree)) :=
-  forwardedLazyInfo.modifyGet ((·, #[]))
-
+/-- Run `cmd` on `stx` in the frame `s`. A rejected syntax (`unsupportedSyntax`) returns `none` and
+`elabCommandUsing` discards its state. Other exceptions leave the command's state and are logged
+as in the command loop (`withLogging`). -/
 def runCommand (s : FrameSpec) (cmd : Command.CommandElab) (stx : Syntax) :
-    IO (Option (Environment × Nat × Array Elab.InfoTree × Option (List Command.Scope))) := do
+    IO (Option CommandResult) := do
   let (ctx, st) ← s.command
   let scopes0 := st.scopes
   let initial := st.messages
@@ -2320,8 +2321,9 @@ def runCommand (s : FrameSpec) (cmd : Command.CommandElab) (stx : Syntax) :
     frontendLinterStates.set st.prevLinterStates
     -- The scopes the command leaves, when it changed them (`modifyScope`, scope commands it ran).
     let scopes := if sameScopes st.scopes scopes0 then none else some st.scopes
-    forwardedLazyInfo.set <| st.infoState.lazyAssignment.toList.toArray.map fun (m, t) => (m, t.get)
-    return some (st.env, st.nextMacroScope, st.infoState.trees.toArray.map (·.substitute st.infoState.assignment), scopes)
+    let trees := st.infoState.trees.toArray.map (·.substitute st.infoState.assignment)
+    let lazyBodies := st.infoState.lazyAssignment.toList.toArray.map fun (m, t) => (m, t.get)
+    return some { env := st.env, nextMacroScope := st.nextMacroScope, trees, lazyBodies, scopes }
   | .error _ => unreachable!
 
 /-! Records of what a command adds to extensions, in the format of the term-elab exporter's `meta` records
@@ -2556,7 +2558,7 @@ command and `applyAttributesCore` runs the handler: under `withExporting` unless
 private, naming auxiliary declarations with the declaration name generator `auxPrefix`, `auxIdx`, `auxParents`
 (`decl`'s, under `withDeclName decl`). -/
 def runAttribute (s : FrameSpec) (attrName decl : Name) (stx : Syntax) (kind : AttributeKind) (auxPrefix : Name)
-    (auxIdx : Nat) (auxParents : List Nat) : IO (Option (Environment × Nat × Array Elab.InfoTree × Option (List Command.Scope))) :=
+    (auxIdx : Nat) (auxParents : List Nat) : IO (Option CommandResult) :=
   runCommand s (fun _ => do
       let attr ← ofExcept (getAttributeImpl (← getEnv) attrName)
       Command.liftCoreM <| withExporting (isExporting := kind != .local && !isPrivateName decl) do
@@ -2567,7 +2569,7 @@ def runAttribute (s : FrameSpec) (attrName decl : Name) (stx : Syntax) (kind : A
 /-- `elabAttr`'s erasure of attribute `attrName` from `decl` (`Attribute.erase`), at the identifier `stx`, as a
 command. -/
 def runEraseAttribute (s : FrameSpec) (attrName decl : Name) (stx : Syntax) :
-    IO (Option (Environment × Nat × Array Elab.InfoTree × Option (List Command.Scope))) :=
+    IO (Option CommandResult) :=
   runCommand s (fun _ => Command.liftTermElabM <| Attribute.erase decl attrName) stx
 
 /-- `finalizeImport`'s map of the imported constants at the private level (`SMap.map₁`): the constants of each of
@@ -4131,7 +4133,7 @@ def versoDocCommand : Command.CommandElab := fun stx =>
 captured before `addDecl` (`s.lctx`, `s.localInstances`, `s.mctx`, `s.sectionFVars`) when non-empty,
 matching `addPreDefDocs docCtx` without re-elaborating section variables after `addDecl`. -/
 def runVersoDoc (s : FrameSpec) (stx : Syntax) :
-    IO (Option (Environment × Nat × Array Elab.InfoTree × Option (List Command.Scope))) :=
+    IO (Option CommandResult) :=
   runCommand s (fun stx => do
     if s.lctx.isEmpty then
       Command.runTermElabM fun _ => addVersoDocString stx[0].getId stx[2] ⟨stx[1]⟩
@@ -4698,7 +4700,7 @@ run once its other snapshot tasks are done and put the info trees the linters ma
 command's tree; otherwise in place, the proof trees of the command's asynchronous theorems still the holes `lazy`
 fills (`elabAsync`'s `lazyAssignment`). -/
 def runFrontendLinters (s : FrameSpec) (stx : Syntax) (trees : Array InfoTree) (lazy : Array (MVarId × InfoTree)) :
-    IO (Option (Environment × Nat × Array InfoTree × Option (List Command.Scope))) := do
+    IO (Option CommandResult) := do
   let result ← runCommand s (fun stx => do
     if !Parser.isTerminalCommand stx then
       frontendLintCommands.modify (·.push stx)
@@ -4729,7 +4731,7 @@ def runFrontendLinters (s : FrameSpec) (stx : Syntax) (trees : Array InfoTree) (
           let data := .tagged `trace <| .trace { cls := `Elab.info } .nil #[msg]
           logMessage { fileName := ← getFileName, severity := .information
                        pos := (← getFileMap).toPosition (stx.getPos?.getD 0), data }) stx
-  return result.map fun (env, _, infos, scopes) => (env, s.nextMacroScope, infos, scopes)
+  return result.map fun r => { r with nextMacroScope := s.nextMacroScope }
 
 /-- The messages Lean's header processing logs once the imports of the module's header `header` are loaded
 (`processHeaderCore`), in the module's environment `env` with the options `opts`: an import of a deprecated module

@@ -96,6 +96,7 @@ Lean.Meta.Instances
 Leap.FrameSpec as FrameSpec
 Leap.ScopeParts as ScopeParts
 Leap.Out as FrameOut
+Leap.CommandResult as CommandResult
 EST.Out as EstOut
 Except
 Lean.ModuleData
