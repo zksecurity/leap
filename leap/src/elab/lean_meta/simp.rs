@@ -2544,7 +2544,7 @@ mod tests {
                         Obj::<Array<_>>::empty(),
                         Obj::<Array<_>>::empty(),
                     );
-                    let leaf_trie = Obj::<DiscrTrie<lean::MetaSimpSimprocEntry>>::node(
+                    let leaf_trie = Obj::<DiscrTrie<lean::MetaSimpSimprocEntry>>::new(
                         Obj::array_of(std::iter::once(entry)),
                         Obj::<Array<_>>::empty(),
                     );
