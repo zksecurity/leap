@@ -39958,12 +39958,6 @@ private theorem fieldWalkT_args_avoid {rows₀ : List Model.Row} {avoid freeOk :
     · exact hav
     · exact fieldWalkT_args_avoid hw' q' hq'
 
-private theorem list_range_eq_map_finRange : ∀ n, List.range n = (List.finRange n).map Fin.val
-  | 0 => rfl
-  | n + 1 => by
-    rw [List.range_succ, List.finRange_succ_last, List.map_append, List.map_map, List.map_singleton]
-    exact congrArg (· ++ [n]) (list_range_eq_map_finRange n)
-
 private theorem block_decode_freeIn_false {N : U32 → SessionHead} {L : U32 → ULevel} {x : Nat}
     {r : RawTerm} (hr : ∀ i, ¬ FreeIn i r) : (block_decode N L r).freeIn x = false := by
   induction r with
@@ -40655,7 +40649,7 @@ private theorem block_gen_ctor_at {out : parse.Input} {ps unary binary recUniver
           | .ordinary => false).map Fin.val := by
       have hRg : List.range fqs.length = (List.finRange gc.fields.length).map Fin.val := by
         rw [show gc.fields.length = fqs.length from hGcFieldsLen]
-        exact list_range_eq_map_finRange fqs.length
+        exact (List.map_coe_finRange_eq_range).symm
       rw [hRg, List.filter_map]
       congr 1; apply List.filter_congr; intro f _
       have hlt : f.val < (trees.fields j c).length := hGcFLen ▸ f.isLt
@@ -43362,8 +43356,8 @@ private theorem flatMap_finRange_prefix_sum : ∀ (lens : List Nat),
   | l :: ls => by
     simp only [List.length_cons, List.finRange_succ, List.flatMap_cons, List.flatMap_map,
       List.sum_cons, List.take_zero, List.sum_nil, Nat.zero_add, Fin.val_zero]
-    have hHead : (List.finRange l).map (fun c : Fin l => c.val) = List.range l := by
-      apply List.ext_getElem (by simp); intro i _ _; simp
+    have hHead : (List.finRange l).map (fun c : Fin l => c.val) = List.range l :=
+      List.map_coe_finRange_eq_range
     have hTail : (List.finRange ls.length).flatMap (fun j =>
           (List.finRange ((l :: ls)[j.succ.val])).map (fun c => ((l :: ls).take j.succ.val).sum + c.val)) =
         ((List.finRange ls.length).flatMap (fun j =>
@@ -51430,7 +51424,7 @@ private theorem block_saved_params {cur : parse.Input} {params : alloc.vec.Vec U
   · intro priv
     unfold BlockStageParams
     rw [List.forall₂_map_right_iff]
-    exact Layered.Check.forall₂_imp_mem opened.1 fun v q h mem => by
+    exact _root_.forall₂_imp_mem opened.1 fun v _ q h mem => by
       obtain ⟨t, eq, dv, ty, slot, dt⟩ := pair v q h mem
       exact ⟨dv, ty, slot, by simp only [block_binder, eq, OpenTerm.close_toOpen]; exact dt⟩
   · intro p hp priv

@@ -58,3 +58,13 @@ theorem List.Forall₂.mem_left {α : Type u} {β : Type v} {R : α → β → P
     ∀ {xs : List α} {ys : List β}, List.Forall₂ R xs ys → ∀ {a : α}, a ∈ xs → ∃ b ∈ ys, R a b := by
   intro xs ys h a ha
   exact List.Forall₂.mem_right h.flip a ha
+
+/-- Replace matching related entries when the consequence needs membership of both entries. -/
+theorem forall₂_imp_mem {α : Type u} {β : Type v} {R S : α → β → Prop} :
+    ∀ {l₁ : List α} {l₂ : List β}, List.Forall₂ R l₁ l₂ →
+      (∀ a ∈ l₁, ∀ b, R a b → b ∈ l₂ → S a b) → List.Forall₂ S l₁ l₂
+  | _, _, .nil, _ => .nil
+  | _, _, .cons hr hrest, h =>
+    .cons (h _ List.mem_cons_self _ hr List.mem_cons_self)
+      (forall₂_imp_mem hrest fun a ha b hrel hb =>
+        h a (List.mem_cons_of_mem _ ha) b hrel (List.mem_cons_of_mem _ hb))
