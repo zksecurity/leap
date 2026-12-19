@@ -3662,7 +3662,7 @@ struct Slot {
     session: std::sync::Mutex<(u64, Option<String>)>,
     /// The sessions the slot's thread is to serve; none for the base's.
     queue: Option<std::sync::mpsc::Sender<Session>>,
-    /// The slot's own checking threads, which carry its name: the inputs it serves check on them.
+    /// The checking threads bound to the inputs this slot serves.
     checkers: leap_kernel::parse::Checkers,
 }
 
@@ -3693,12 +3693,22 @@ thread_local! {
 
 fn new_slot(host: &mut Host, queue: Option<std::sync::mpsc::Sender<Session>>) -> &'static Slot {
     let index = host.slots.len() as u32;
+    // Sessions run at the same priority and can reuse one another's idle checkers. Keep the
+    // base separate, and give profiled sessions their own threads for inherited counters and
+    // per-endpoint CPU time.
+    let checkers = if queue.is_some() && !crate::instr::enabled() {
+        static SESSIONS: std::sync::LazyLock<leap_kernel::parse::Checkers> =
+            std::sync::LazyLock::new(|| leap_kernel::parse::checker_pool("kernel-check".into()));
+        SESSIONS.clone()
+    } else {
+        leap_kernel::parse::checker_pool(endpoint_name(index))
+    };
     let slot: &'static Slot = Box::leak(Box::new(Slot {
         index,
         cancel: std::sync::atomic::AtomicBool::new(false),
         session: std::sync::Mutex::new((0, None)),
         queue,
-        checkers: leap_kernel::parse::checker_pool(endpoint_name(index)),
+        checkers,
     }));
     host.slots.push(slot);
     slot
@@ -5028,7 +5038,7 @@ fn write_bootstrap_image_bounded(
 
 /// Read section bytes in parallel batches with `pread` so cold disk I/O overlaps with replay.
 fn replay_bootstrap_sections(kernel: &mut Kernel, partial_axioms: &[(u32, WireName)], tail: &[(NativeModule<u32>, SectionAt)]) -> Result<(), String> {
-    // An endpoint's image writer replays on the slot's own checking threads, as its requests check.
+    // An endpoint's image writer replays on the same checking threads as its requests.
     if let Some(slot) = SLOT.get() {
         kernel.input.bind_checkers(slot.checkers.clone());
     }
