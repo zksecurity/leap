@@ -2283,6 +2283,14 @@ theorem bodyMatch (n : Nat) : True := by
   | 0 => trivial
   | _ => trivial
 
+theorem bothMatch (n m : Nat) : (match n with | 0 => True | _ => True) := by
+  let _ := helper m
+  match m with
+  | 0 => split <;> trivial
+  | _ => split <;> trivial
+where
+  helper (n : Nat) := match n with | 0 => 2 | _ => 1
+
 theorem headerMatch (n : Nat) : (match n with | 0 => True | _ => True) := by
   split <;> trivial
 "#);

@@ -61,6 +61,8 @@ struct RealizationEffects {
     implemented_by: Vec<(u32, u32)>,
     compile_groups: Vec<BranchCompileGroup>,
     records_bytes: Vec<u8>,
+    pending_start: usize,
+    auxiliary_start: usize,
 }
 use crate::core::Core as _;
 use crate::env::{Const, Store};
@@ -173,9 +175,39 @@ struct PendingProof {
     check_limit: crate::kernel::worker::CheckLimit,
     record_revision: usize,
     record_position: usize,
+    record_index: usize,
     cmd_id: usize,
     receiver: Receiver<Result<ProofCommitPacket, String>>,
     lint: Option<LintSubmission>,
+}
+
+/// A declaration publishes direct effects (including lifted declaration
+/// ranges), then pending entries, then auxiliary registrations. Each list
+/// starts with the statement's entries and continues with the proof's.
+/// The command and its worker can finish in either order.
+#[derive(Default)]
+struct ProofRecordMove {
+    fork: usize,
+    end: usize,
+    header: [usize; 3],
+    body: [usize; 3],
+}
+
+impl ProofRecordMove {
+    fn apply<T>(self, records: &mut [T]) {
+        let count = self.body.iter().sum::<usize>();
+        if count == 0 { return; }
+        // Move the entire proof before the command, then interleave its
+        // statement. Later commands stay in their original relative order.
+        records[self.fork..self.end].rotate_right(count);
+        let mut start = self.fork;
+        let mut end = start + count;
+        for (prefix, body) in self.header.into_iter().zip(self.body) {
+            end += prefix;
+            records[start..end].rotate_right(prefix);
+            start += prefix + body;
+        }
+    }
 }
 
 struct LintJobPacket {
@@ -328,9 +360,11 @@ pub(crate) struct ProofPoolSession {
     captured_runtime: Option<ProofRuntime>,
     step_log_pruned: usize,
     pending_proofs: VecDeque<PendingProof>,
-    /// Worker snapshots consume an append-only record log. Once they
-    /// close, move each proof's records in front of its command's entries.
-    record_moves: Vec<(std::ops::Range<usize>, usize)>,
+    /// Worker snapshots consume an append-only record log. Only the
+    /// final export interleaves a declaration's statement and proof.
+    record_moves: Vec<ProofRecordMove>,
+    /// Statement entries still in the pending queue at the fork.
+    header_records: Option<(Name, usize)>,
     /// Owned by this command's linter, even when an attribute has already
     /// demanded its proof and joined the proof result.
     producers: ProofGroup,
@@ -400,6 +434,7 @@ impl ProofPoolSession {
             pool: None,
             pending_proofs: VecDeque::new(),
             record_moves: Vec::new(),
+            header_records: None,
             producers: ProofGroup::default(),
             local_lint: None,
             command_infos: Vec::new(),
@@ -443,6 +478,25 @@ impl ProofPoolSession {
             cmd_kind,
             ..Default::default()
         });
+    }
+
+    /// The pending queue at the fork is the first part of the entries
+    /// flushed by the declaration, before the statement's auxiliaries.
+    pub(super) fn publish_header(&mut self, name: Name, before: usize, after: usize) {
+        if let Some((decl, pending)) = self.header_records && decl == name {
+            let cuts = &mut self.record_moves.last_mut().expect("a dispatched proof").header;
+            cuts[1] = before + pending;
+            cuts[2] = after;
+        }
+    }
+
+    pub(super) fn finish_header(&mut self, retained: impl Fn(usize) -> usize) {
+        if self.header_records.take().is_some() {
+            // Resolve the three cuts against the command's exported layers.
+            let order = self.record_moves.last_mut().expect("a dispatched proof");
+            let [direct, pending, aux] = order.header.map(retained);
+            order.header = [direct, pending - direct, aux - pending];
+        }
     }
 
     pub(super) fn note_added(&mut self, name: Name) {
@@ -651,6 +705,9 @@ pub(super) fn try_dispatch_eligible_body(
         proof_docs: None,
     };
 
+    let record_index = session.record_moves.len();
+    session.record_moves.push(ProofRecordMove { header: [e.effects.entries.len(); 3], ..Default::default() });
+    session.header_records = Some((decl_name, e.new_entries.iter().count()));
     session.pending_proofs.push_back(PendingProof {
         decl_name,
         body: value,
@@ -660,6 +717,7 @@ pub(super) fn try_dispatch_eligible_body(
         cmd_id,
         record_revision,
         record_position: e.module_records.len(),
+        record_index,
         receiver: proof_rx,
         lint: None,
     });
@@ -929,7 +987,9 @@ fn run_pool_job(
             if let Ok(proof) = &out {
                 new_recs.extend(proof.groups.iter().flat_map(PreDefGroup::recursion_records));
             }
+            let pending_start = new_recs.len();
             new_recs.extend(e.new_entries.visible_since(new_entries_before).cloned());
+            let auxiliary_start = new_recs.len();
             for reg in &e.aux_restore[aux_restore_before..] {
                 if reg.suspended.is_none()
                     && let Some(rec) = e.aux_record(&reg.restore)
@@ -1001,6 +1061,8 @@ fn run_pool_job(
                     implemented_by,
                     compile_groups,
                     records_bytes,
+                    pending_start,
+                    auxiliary_start,
                 }), equations)
             }
         };
@@ -1407,8 +1469,8 @@ pub(crate) fn finish_commands(
         if let Some(pool) = session.pool.take() {
             pool.finish(e)?;
         }
-        for (span, count) in session.record_moves.drain(..) {
-            e.module_records[span].rotate_right(count);
+        for order in session.record_moves.drain(..) {
+            order.apply(&mut e.module_records);
         }
         Ok(session.finish_messages(e))
     })();
@@ -1490,6 +1552,7 @@ fn commit_one_proof(
             if let Some(docs) = pending.body.documentation()? { e.proof_docs.push(Arc::clone(docs)); }
             let default_limit = pending.check_limit;
             let records_before = e.module_records.len();
+            let order = &mut session.record_moves[pending.record_index];
             let log_before = lean_meta::record_revision();
 
             struct StagedConst {
@@ -1653,12 +1716,14 @@ fn commit_one_proof(
                 if !fx.records_bytes.is_empty() {
                     let recs = crate::record_bin::decode(&mut e.m.st.names, &fx.records_bytes)?;
                     let mut uses = Vec::new();
-                    for rec in recs {
+                    for (i, rec) in recs.into_iter().enumerate() {
                         if matches!(rec, crate::record::Record::ExtraModUse { .. }) {
                             uses.push(rec);
                         } else if !e.module_records.contains(&rec) {
                             e.m.add_entry(&rec);
                             e.module_records.push(rec);
+                            let stage = usize::from(i >= fx.pending_start) + usize::from(i >= fx.auxiliary_start);
+                            order.body[stage] += 1;
                         }
                     }
                     if !uses.is_empty() {
@@ -1674,6 +1739,7 @@ fn commit_one_proof(
             for c in before_consts.iter().chain(&after_consts) {
                 if matches!(c.kind, crate::env::Kind::Thm { .. }) && crate::meta::discr::contains_noindex(&e.m.st, c.ty) {
                     let records = e.no_index_records(c.name).map_err(|ex| e.failure_text(ex))?;
+                    order.body[2] += records.len();
                     e.module_records.extend(records);
                 }
             }
@@ -1685,9 +1751,9 @@ fn commit_one_proof(
                 // FIFO commits: an outstanding header's insertion point
                 // follows this proof, even if both forked at the same offset.
                 for later in &mut session.pending_proofs { later.record_position += added; }
-                if pending.record_position < records_before {
-                    session.record_moves.push((pending.record_position..end, added));
-                }
+                order.fork = pending.record_position;
+                order.end = end;
+                debug_assert_eq!(order.body.iter().sum::<usize>(), added);
             }
 
             // If a later main-thread command already realized a constant that this proof or its
@@ -1937,6 +2003,16 @@ mod tests {
     use crate::env::{Env, Store};
     use crate::info::Info;
     use std::path::Path;
+
+    #[test]
+    fn proof_records_interleave_at_each_publication_stage() {
+        // Before, during or after the publication of a subsequent command.
+        for (mut records, end) in [(*b"_abcABC!", 4), (*b"_ABCabc!", 7), (*b"_ABC!abc", 8)] {
+            let order = ProofRecordMove { fork: 1, end, header: [1, 1, 1], body: [1, 1, 1] };
+            order.apply(&mut records);
+            assert_eq!(&records, b"_AaBbCc!");
+        }
+    }
 
     #[test]
     fn partial_helpers_follow_their_dependencies_as_one_block() {

@@ -1451,7 +1451,11 @@ impl<C: Core> Elab<C> {
         if c.arg(1).kind() == self.k.definition && !example && self.m.opts().warn_class_def_reducibility {
             self.class_def_checks.push((name, command_ref.clone()));
         }
+        let before = self.effects.entries.len();
         self.publish_pending_entries();
+        if let Some(pool) = &mut self.proof_pool {
+            pool.publish_header(name, before, self.effects.entries.len());
+        }
         Ok(())
     }
 
@@ -3322,9 +3326,16 @@ impl<C: Core> Elab<C> {
             self.held_realizations.retain(|n, _| !effects.consts.iter().any(|c| c.name == *n));
         }
         // `mkMapDeclarationExtension`'s export: the entries of the declarations the module's environment contains.
-        if !self.branch_only_realized.is_empty() {
-            let branch = &self.branch_only_realized;
-            effects.entries.retain(|r| !matches!(r, crate::record::Record::FunIndInfo { name, .. } | crate::record::Record::CongrKinds { name, .. } if branch.contains(name)));
+        let branch = &self.branch_only_realized;
+        let export = |r: &crate::record::Record| !matches!(r, crate::record::Record::FunIndInfo { name, .. }
+            | crate::record::Record::CongrKinds { name, .. } if branch.contains(name));
+        if let Some(pool) = &mut self.proof_pool {
+            let entries = &effects.entries;
+            pool.finish_header(|end| entries.records.iter().take(end)
+                .filter(|r| entries.hidden.sees(r.layer) && export(&r.record)).count());
+        }
+        if !branch.is_empty() {
+            effects.entries.retain(export);
         }
         effects
     }
