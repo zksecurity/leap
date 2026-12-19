@@ -7290,7 +7290,7 @@ pub(super) fn reconcile_realizations<C: Core>(
     let mut unique = Vec::with_capacity(drained.len());
     for entry in drained {
         if let Some(slots) = rt.host.exts.touched_by_name.get_mut(&entry.name) {
-            slots.retain(|&(idx, _)| idx < mark);
+            slots.retain(|slot| slot.0 < mark);
             if slots.is_empty() {
                 rt.host.exts.touched_by_name.remove(&entry.name);
             }
