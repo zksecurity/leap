@@ -387,9 +387,9 @@ fn digits_value(w: u64, run: usize) -> u64 {
 
 const BLOCK_BYTES: usize = 4 << 20;
 
-/// Set, and never cleared, when the host fails while reading an export: the reader thread cannot start, or the input
-/// cannot be read. The library's verdicts never read it; the command-line checker reads it after a check, to report the
-/// failure instead of the verdict.
+/// Set, and never cleared, when the host fails during a check: the input cannot be read, the reader thread cannot
+/// start, or a checking thread cannot start. The library's verdicts never read it; the command-line checker reads it
+/// after a check, to report the failure instead of the verdict.
 pub(crate) static HOST_FAILURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Record a host failure (`HOST_FAILURE`). Returns unit and touches nothing the checker models.
