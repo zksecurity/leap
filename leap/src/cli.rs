@@ -5783,7 +5783,7 @@ impl Workspace {
     fn fetch_derived(&self, plan: &Plan, cfg: BuildCfg) {
         if crate::elab::lean_meta::cache_base_dir().is_some() { return; }
         let Some((package, key, _)) = self.archive_keys(plan).into_iter().find(|(_, _, top)| *top) else { return };
-        let fetched = download_derived(&package, &key, cfg);
+        let fetched = download_derived(&package, &key, true, cfg);
         self.admit_archives(plan, &Default::default(), vec![(package, fetched, true)], cfg);
     }
 
@@ -6291,35 +6291,43 @@ fn download_archives(keys: Vec<(String, crate::artifact::Hash, bool)>, cfg: Buil
     // unpacked into its own cache would never be read.
     let home = crate::elab::lean_meta::cache_base_dir();
     // Each package's archive, and the top package's the archive of what this binary's build derived from its set too,
-    // when the server has the package's.
+    // when the server has the package's: beside it, once the server is known to have it.
     let downloads: Vec<std::thread::JoinHandle<Vec<(String, Fetched, bool)>>> = keys.into_iter().map(|(package, key, top)| {
         let home = home.clone();
         std::thread::spawn(move || {
             if let Some(home) = home {
                 return vec![(package, if crate::build::dependency_cache::had(&key, &home) { Fetched::Had } else { Fetched::Missing }, false)];
             }
-            let downloading = || log_line(cfg, &format!("Downloading {package} from the leap cache..."));
-            // The top package's archive, the largest, shows its progress.
-            let fetched = crate::build::dependency_cache::download(&key, &crate::elab::lean_meta::cache_dir(), false, top, downloading)
-                .unwrap_or_else(|e| { log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")); Fetched::Missing });
-            let served = !matches!(fetched, Fetched::Missing);
-            let mut fetched = vec![(package.clone(), fetched, false)];
-            if top && served {
-                let derived = download_derived(&package, &key, cfg);
-                fetched.push((package, derived, true));
-            }
-            fetched
+            std::thread::scope(|s| {
+                let mut beside = None;
+                let downloading = || {
+                    log_line(cfg, &format!("Downloading {package} from the leap cache..."));
+                    if top { beside = Some(s.spawn(|| download_derived(&package, &key, false, cfg))); }
+                };
+                // The top package's archive, the largest, shows its progress.
+                let fetched = crate::build::dependency_cache::download(&key, &crate::elab::lean_meta::cache_dir(), false, top, downloading)
+                    .unwrap_or_else(|e| { log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")); Fetched::Missing });
+                // A package archive the user's cache had already downloads nothing beside it.
+                let derived = match beside {
+                    Some(derived) => Some(derived.join().expect("a download")),
+                    None => (top && matches!(fetched, Fetched::Had)).then(|| download_derived(&package, &key, true, cfg)),
+                };
+                let served = !matches!(fetched, Fetched::Missing);
+                let mut fetched = vec![(package.clone(), fetched, false)];
+                if let Some(derived) = derived.filter(|_| served) { fetched.push((package.clone(), derived, true)); }
+                fetched
+            })
         })
     }).collect();
     downloads.into_iter().flat_map(|d| d.join().expect("a download"))
 }
 
 /// The archive of what this binary's build derived from the dependency set of `package`, the top package of its key
-/// `key`, downloaded and checked ([`crate::build::dependency_cache::download`]), with its progress: missing, with a
+/// `key`, downloaded and checked ([`crate::build::dependency_cache::download`]), with its `progress`: missing, with a
 /// warning, when the download fails.
-fn download_derived(package: &str, key: &crate::artifact::Hash, cfg: BuildCfg) -> crate::build::dependency_cache::Fetched {
+fn download_derived(package: &str, key: &crate::artifact::Hash, progress: bool, cfg: BuildCfg) -> crate::build::dependency_cache::Fetched {
     let downloading = || log_line(cfg, &format!("Downloading what a build derived from {package}'s dependency set from the leap cache..."));
-    crate::build::dependency_cache::download(key, &crate::elab::lean_meta::cache_dir(), true, true, downloading).unwrap_or_else(|e| {
+    crate::build::dependency_cache::download(key, &crate::elab::lean_meta::cache_dir(), true, progress, downloading).unwrap_or_else(|e| {
         log_warn(cfg, &format!("warning: the leap cache: {package}: {e}"));
         crate::build::dependency_cache::Fetched::Missing
     })
