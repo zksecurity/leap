@@ -158,6 +158,7 @@ pub fn enter_command<C: Core>(e: &mut Elab<C>, stx: &Syntax) {
                 private: a["private"].as_bool().expect("private flag"), defeq: a["defeq"].as_bool().expect("defeq flag"),
             }
         }));
+        e.unshared_aux_lemmas = e.module_aux_lemmas.len();
     });
 }
 

@@ -1371,6 +1371,7 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     let status = [Red::Reducible, Red::Semireducible, Red::Irreducible, Red::ImplicitReducible, Red::InstanceReducible][status as usize];
     let env_checked = super::Env::of(env)?;
     if env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active {
+        super::save_realization_aux_lemma_from_env(rt, n, env_checked)?;
         rt.elab().enable_lean_realizations(n, status);
     }
     let saved = freeze(rt, env_checked, false)?;

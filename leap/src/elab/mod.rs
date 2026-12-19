@@ -733,6 +733,9 @@ pub struct Elab<C: Core> {
     /// The auxiliary lemmas the module made before the current declaration (Lean's module-local `auxLemmasExt`),
     /// from the corpus line, then the current declaration's.
     pub module_aux_lemmas: ModuleList<AuxLemma>,
+    /// Prefix of `module_aux_lemmas` populated from native-only snapshots (`BranchNativeLists::install`,
+    /// `tactic_dump`) without entering Lean's `auxLemmasExt`.
+    pub(crate) unshared_aux_lemmas: usize,
     /// The structural and well-founded recursive definitions the file made (Lean's `Structural.eqnInfoExt` and
     /// `WF.eqnInfoExt`), under each function of their clique.
     pub(in crate::elab) rec_eqn_infos: rustc_hash::FxHashMap<Name, std::rc::Rc<predef::fun_ind::RecEqnInfo>>,
@@ -923,6 +926,7 @@ impl<C: Core> Elab<C> {
     pub(crate) fn truncate_module_lists(&mut self, aux_decls: usize, aux_lemmas: usize, matchers: usize) {
         self.aux_decls.truncate(aux_decls);
         self.module_aux_lemmas.truncate(aux_lemmas);
+        self.unshared_aux_lemmas = self.unshared_aux_lemmas.min(self.module_aux_lemmas.len());
         self.module_matchers.truncate(matchers);
     }
 
@@ -1153,6 +1157,7 @@ impl<C: Core> Elab<C> {
             module_macros: LocalEntries::default(),
             macro_seq: 0,
             module_aux_lemmas: ModuleList::new(&module_marks, ListKind::Lemmas),
+            unshared_aux_lemmas: 0,
             module_marks,
             rec_eqn_infos: Default::default(),
             pf_eqn_infos: Default::default(),

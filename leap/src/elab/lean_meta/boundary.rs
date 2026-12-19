@@ -4115,13 +4115,23 @@ pub(super) fn for_core_state<C: Core, T>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef
     let view = super::enter_caller(rt, state);
     let records = engine.then(|| super::layers::enter(rt));
     let outer = rt.host.replace_core_state(Some(state.to_owned()));
-    let r = f(rt);
-    if let Some(records) = records {
-        super::layers::leave_into(rt, records, state)?;
-    }
+    let use_caller_exts = engine && state.with_value(rt, |st| {
+        super::env::Env::of(st.env()).is_ok_and(|e| !super::env::lean_states(e.exts()))
+    });
+    let r = if use_caller_exts {
+        super::env::with_caller_extensions(rt, state, |rt| Ok(f(rt)))
+    } else {
+        Ok(super::env::without_forwarded_extensions(rt, f))
+    };
+    let left = if let Some(records) = records {
+        super::layers::leave_into(rt, records, state)
+    } else {
+        Ok(())
+    };
     rt.host.replace_core_state(outer);
     super::leave_caller(rt, view);
-    Ok(r)
+    left?;
+    r
 }
 
 

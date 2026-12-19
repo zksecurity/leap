@@ -1,12 +1,16 @@
 import Lean.Elab.Command
+import Lean.Elab.ElabRules
+import Lean.Elab.Tactic.ElabTerm
 import Lean.Meta.Tactic.AuxLemma
 import Lean.Meta.AbstractNestedProofs
 
 /-! Auxiliary lemma caching (`auxLemmasExt`) persists across command boundaries (scratch rewinds),
 shares entries bidirectionally between native `mkAuxTheorem` and Lean's `Meta.mkAuxLemma` within
-the same callback, and rolls back cleanly under `withoutModifyingEnv`. -/
+callbacks (including nested tactics inside forwarded `elabCommand`), rolls back cleanly under
+`withoutModifyingEnv`, respects explicit `auxLemmasExt.setState` resets, and stays isolated across
+both imported and local `Meta.realizeConst` calls. -/
 
-open Lean Meta Elab Command
+open Lean Meta Elab Command Tactic
 
 structure Witness (n : Nat) where
   val : Nat
@@ -33,36 +37,28 @@ run_cmd do
   if env.contains `secondWitness._proof_1 then
     throwError "expected secondWitness to reuse firstWitness._proof_1"
 
--- Bidirectional sharing within a single Lean callback + clean `withoutModifyingEnv` rollback.
-run_cmd liftTermElabM do
+def mkEqNat (k : Nat) : Expr × Expr :=
   let nat := mkConst ``Nat
-  let zero := mkNatLit 0
-  let one := mkNatLit 1
-  let two := mkNatLit 2
-  let mkEqProp (a b : Expr) : Expr := mkApp3 (mkConst ``Eq [Level.one]) nat a b
-  let mkRefl (a : Expr) : Expr := mkApp2 (mkConst ``Eq.refl [Level.one]) nat a
+  let lit := mkNatLit k
+  (mkApp3 (mkConst ``Eq [Level.one]) nat lit lit, mkApp2 (mkConst ``Eq.refl [Level.one]) nat lit)
 
-  -- 1. Native `mkAuxTheorem` -> Lean `mkAuxLemma` in the same callback.
-  let ty1 := mkEqProp zero zero
-  let pf1 := mkRefl zero
+-- Bidirectional sharing within a single Lean callback, `withoutModifyingEnv` rollback, and explicit reset.
+def checkCallbackSharing (base : Nat) : MetaM Unit := do
+  let (ty1, pf1) := mkEqNat base
   let aux1 ← mkAuxTheorem ty1 pf1 (cache := true)
   let name1 := aux1.getAppFn.constName!
   let lean1 ← mkAuxLemma [] ty1 pf1 (cache := true)
   unless name1 == lean1 do
     throwError "expected mkAuxLemma to reuse native mkAuxTheorem {name1}, got {lean1}"
 
-  -- 2. Lean `mkAuxLemma` -> Native `mkAuxTheorem` in the same callback.
-  let ty2 := mkEqProp one one
-  let pf2 := mkRefl one
+  let (ty2, pf2) := mkEqNat (base + 1)
   let lean2 ← mkAuxLemma [] ty2 pf2 (cache := true)
   let aux2 ← mkAuxTheorem ty2 pf2 (cache := true)
   let name2 := aux2.getAppFn.constName!
   unless name2 == lean2 do
     throwError "expected native mkAuxTheorem to reuse Lean mkAuxLemma {lean2}, got {name2}"
 
-  -- 3. Native `mkAuxTheorem` inside `withoutModifyingEnv` must stay visible inside and roll back outside.
-  let ty3 := mkEqProp two two
-  let pf3 := mkRefl two
+  let (ty3, pf3) := mkEqNat (base + 2)
   let innerName ← withoutModifyingEnv do
     let aux3 ← mkAuxTheorem ty3 pf3 (cache := true)
     let name3 := aux3.getAppFn.constName!
@@ -77,6 +73,96 @@ run_cmd liftTermElabM do
   if ((auxLemmasExt.getState envAfter).lemmas.find? key3).isSome then
     throwError "expected auxLemmasExt not to retain rolled-back {innerName}"
   let afterName ← mkAuxLemma [] ty3 pf3 (cache := true)
-  unless envAfter.contains afterName || (← getEnv).contains afterName do
+  unless (← getEnv).contains afterName do
     throwError "expected fresh lemma {afterName} to be added after rollback"
+
+run_cmd liftTermElabM do
+  checkCallbackSharing 10
+  -- Explicit Lean cache reset must not resurrect earlier native `mkAuxTheorem` entries.
+  let (tyReset, pfReset) := mkEqNat 20
+  let first ← mkAuxTheorem tyReset pfReset (cache := true)
+  let firstName := first.getAppFn.constName!
+  modifyEnv fun env => auxLemmasExt.setState env {}
+  let second ← mkAuxTheorem tyReset pfReset (cache := true)
+  let secondName := second.getAppFn.constName!
+  if firstName == secondName then
+    throwError "expected explicit auxLemmasExt reset to allocate a fresh lemma, got {secondName}"
+
+-- Nested tactic inside a forwarded `elabCommand` wrapper must bind `mkAuxTheorem` to the tactic's `Core.State`.
+elab "wrap_cmd " cmd:command : command => elabCommand cmd
+
+elab "check_nested_aux" : tactic => do
+  checkCallbackSharing 30
+
+wrap_cmd theorem nestedTacticAuxCheck : True := by
+  check_nested_aux
+  trivial
+
+-- `Meta.realizeConst` isolation for both imported and local owners.
+def localRealizeOwner (n : Nat) : Nat := n + 1
+
+run_cmd liftTermElabM do
+  -- Seed a Lean-only `mkAuxLemma` AFTER `localRealizeOwner` enabled realizations.
+  let (tyOuter, pfOuter) := mkEqNat 40
+  let outerName ← mkAuxLemma [] tyOuter pfOuter (cache := true)
+  let (tyInnerImp, pfInnerImp) := mkEqNat 41
+  let (tyInnerLoc, pfInnerLoc) := mkEqNat 42
+  let (tyErr, pfErr) := mkEqNat 43
+
+  -- 1. Imported owner (`Nat`): outer entry absent inside, inner `mkAuxTheorem` absent from `auxLemmasExt` outside.
+  let innerImpNameRef ← IO.mkRef Name.anonymous
+  realizeConst ``Nat `Nat.aux_realize_probe do
+    let envIn ← getEnv
+    let keyOuter : AuxLemmaKey := { type := tyOuter, isPrivate := !envIn.isExporting, defeq := false }
+    if ((auxLemmasExt.getState envIn).lemmas.find? keyOuter).isSome then
+      throwError "expected outer entry {outerName} to be absent inside imported realizeConst"
+    let auxIn ← mkAuxTheorem tyInnerImp pfInnerImp (cache := true)
+    innerImpNameRef.set auxIn.getAppFn.constName!
+    addDecl <| .thmDecl {
+      name := `Nat.aux_realize_probe
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  let envOut ← getEnv
+  let innerImpName ← innerImpNameRef.get
+  unless envOut.contains innerImpName do
+    throwError "expected realized aux declaration {innerImpName} to exist in env"
+  let keyInnerImp : AuxLemmaKey := { type := tyInnerImp, isPrivate := !envOut.isExporting, defeq := false }
+  if ((auxLemmasExt.getState envOut).lemmas.find? keyInnerImp).isSome then
+    throwError "expected imported realizeConst entry {innerImpName} not to leak into outer auxLemmasExt"
+  let keyOuterOut : AuxLemmaKey := { type := tyOuter, isPrivate := !envOut.isExporting, defeq := false }
+  unless ((auxLemmasExt.getState envOut).lemmas.find? keyOuterOut).isSome do
+    throwError "expected outer entry {outerName} to survive realizeConst"
+
+  -- 2. Local owner: later Lean-only `mkAuxLemma` absent inside, inner entry absent outside.
+  realizeConst ``localRealizeOwner `localRealizeOwner.aux_realize_probe do
+    let envIn ← getEnv
+    let keyOuter : AuxLemmaKey := { type := tyOuter, isPrivate := !envIn.isExporting, defeq := false }
+    if ((auxLemmasExt.getState envIn).lemmas.find? keyOuter).isSome then
+      throwError "expected later Lean-only entry {outerName} to be absent inside local realizeConst"
+    let _ ← mkAuxTheorem tyInnerLoc pfInnerLoc (cache := true)
+    addDecl <| .thmDecl {
+      name := `localRealizeOwner.aux_realize_probe
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
+  let envOut2 ← getEnv
+  let keyInnerLoc : AuxLemmaKey := { type := tyInnerLoc, isPrivate := !envOut2.isExporting, defeq := false }
+  if ((auxLemmasExt.getState envOut2).lemmas.find? keyInnerLoc).isSome then
+    throwError "expected local realizeConst entry not to leak into outer auxLemmasExt"
+
+  -- 3. Failing `realizeConst`: inner entry must not leak on error either.
+  try
+    realizeConst ``Nat `Nat.aux_realize_fail do
+      let _ ← mkAuxTheorem tyErr pfErr (cache := true)
+      throwError "intentional realizeConst failure"
+  catch _ =>
+    pure ()
+  let envOut3 ← getEnv
+  let keyErr : AuxLemmaKey := { type := tyErr, isPrivate := !envOut3.isExporting, defeq := false }
+  if ((auxLemmasExt.getState envOut3).lemmas.find? keyErr).isSome then
+    throwError "expected failed realizeConst entry not to leak into outer auxLemmasExt"
+
   logInfo "aux_lemma_cache_persistence ok"

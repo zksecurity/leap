@@ -61,6 +61,7 @@ impl<C: Core> Elab<C> {
             let env_len = self.m.env().len();
             self.realization_env_len.entry(c).or_insert(env_len);
         }
+        self.save_realization_aux_lemma_cache(c);
     }
 
     /// Whether `n` was declared after the active `realizeConst` owner's realization context was enabled, so it is

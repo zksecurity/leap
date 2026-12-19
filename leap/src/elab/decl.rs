@@ -596,13 +596,12 @@ impl<C: Core> Elab<C> {
         // The realization's additions to the module-local caches (`matcherExt`, `sparseCasesOnCacheExt`,
         // `auxLemmasExt`: `asyncMode := .local`) stay in its environment branch.
         let (matchers, aux_lemmas) = (self.module_matchers.len(), self.module_aux_lemmas.len());
-        let lean_aux_lemmas = self.aux_lemma_cache_mark();
         let start = self.realization_start();
         let imported_owner = self.m.module_of(owner).is_some();
+        let lean_aux_lemmas = self.enter_realization_aux_lemma_cache(owner, imported_owner);
         let prev_imp = self.in_imported_realization;
         if imported_owner {
             self.in_imported_realization = true;
-            self.clear_aux_lemma_cache();
         }
         let prev_local = if imported_owner { std::mem::take(&mut self.realization_local_consts) } else { Default::default() };
         let saved_branch = std::mem::take(&mut self.branch_realized);

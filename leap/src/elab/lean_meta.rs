@@ -74,6 +74,7 @@ mod simp;
 pub use simp::{LeanDisch, LeanEnv, LeanFn, LeanMethod, LeanSimpOptions, LeanSimproc, LeanThms};
 pub(crate) use simp::CongrView;
 pub use env::ScopeOp;
+pub(in crate::elab) use env::InterpretedAuxLookup;
 mod state;
 mod tactic_dispatch;
 mod syntax;

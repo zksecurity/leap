@@ -1056,6 +1056,9 @@ pub struct Exts {
     persistent_registry: Option<PersistentRegistry>,
     pub base: ExtensionStates,
     realizations: realize::Scopes,
+    /// Per-constant `auxLemmasExt` snapshot captured at `enableRealizationsForConst`, so realizations of local
+    /// declarations do not observe auxiliary lemmas added after the owner enabled realizations.
+    pub(super) realization_aux_lemmas: FxHashMap<Name, Option<State>>,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
     import_roots: usize,
     /// The evaluations that installed declarations of an environment of their own (`load_reachable`), which number the
@@ -3619,6 +3622,18 @@ pub(super) fn with_forwarded_extensions<C: Core, T>(
     let states = std::mem::replace(&mut rt.host.exts.forwarded_exts, outer).expect("forwarded extension states");
     rt.host.exts.envs.clear();
     result.map(|value| (value, states))
+}
+
+/// Temporarily suspend any outer forwarded extension states while running against a non-engine or pure-Lean `Core.State`.
+pub(super) fn without_forwarded_extensions<C: Core, T>(
+    rt: &mut Rt<H<C>>, f: impl FnOnce(&mut Rt<H<C>>) -> T,
+) -> T {
+    let outer = rt.host.exts.forwarded_exts.take();
+    if outer.is_some() { rt.host.exts.envs.clear(); }
+    let value = f(rt);
+    rt.host.exts.forwarded_exts = outer;
+    if rt.host.exts.forwarded_exts.is_some() { rt.host.exts.envs.clear(); }
+    value
 }
 
 /// Run native elaboration in the caller's Core state reference `state`. Nested Lean code reads the caller's
@@ -7140,6 +7155,16 @@ fn aux_lemmas_ext_index<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
     Ok(ext_idx(ext.borrow().erase()))
 }
 
+/// Result of looking up an auxiliary lemma in Lean's `auxLemmasExt`.
+pub(in crate::elab) enum InterpretedAuxLookup {
+    /// No Lean `auxLemmasExt` state is active or built yet (native-only fallback may be searched).
+    Unavailable,
+    /// Lean's `auxLemmasExt` state is built and contains this lemma.
+    Found(Name),
+    /// Lean's `auxLemmasExt` state is built and does not contain a matching entry (authoritative for shared entries).
+    Miss,
+}
+
 enum AuxLemmaTarget {
     Base(Option<State>),
     Forwarded(Option<State>),
@@ -7172,7 +7197,107 @@ fn replace_lean_ext_array(arr: Ref<'_, lean_rt::view::Array<Any>>, index: usize,
     ).erase()
 }
 
+fn aux_lemma_state_in_env<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<Option<State>> {
+    let ext = lean_rt::calls::aux_lemmas_ext(rt)?;
+    if lean_states(env.exts()) {
+        let idx = ext_idx(ext.borrow().erase());
+        let arr = env.exts().downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
+        return Ok(arr.get(idx).map(State::of));
+    }
+    built_state(rt, ext.borrow().erase(), env)
+}
+
+pub(super) fn save_realization_aux_lemma_from_env<C: Core>(rt: &mut Rt<H<C>>, c: Name, env: Env<'_>) -> R<()> {
+    if rt.host.exts.realization_aux_lemmas.contains_key(&c) {
+        return Ok(());
+    }
+    let state = aux_lemma_state_in_env(rt, env)?;
+    rt.host.exts.realization_aux_lemmas.insert(c, state);
+    Ok(())
+}
+
+fn empty_aux_lemmas_state<C: Core>(rt: &mut Rt<H<C>>) -> R<State> {
+    Ok(State::from(lean_rt::calls::phm_empty(rt, Erased, Erased, Ref::scalar(0), Ref::scalar(0))?.erase()))
+}
+
+fn core_aux_lemma_mark<C: Core>(rt: &mut Rt<H<C>>, cell: CoreRef<'_>) -> R<AuxLemmaMark> {
+    let index = aux_lemmas_ext_index(rt)?;
+    let env = cell.with_value(rt, |st| State::of(st.env()));
+    let exts = Env::of(env.ref_handle())?.exts();
+    if lean_states(exts) {
+        let arr = exts.downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
+        let saved = arr.get(index).map(|r| r.to_owned());
+        return Ok(AuxLemmaMark { index, target: AuxLemmaTarget::CoreArray(saved) });
+    }
+    let from = exts_version(exts)?;
+    sync_version(rt, from)?;
+    Ok(AuxLemmaMark { index, target: AuxLemmaTarget::CoreVersion(realize::version_state(rt, from, index)) })
+}
+
+fn set_core_aux_lemma_state<C: Core>(rt: &mut Rt<H<C>>, cell: CoreRef<'_>, index: usize, state: Option<State>) -> R<()> {
+    let env = cell.with_value(rt, |st| State::of(st.env()));
+    let exts = Env::of(env.ref_handle())?.exts();
+    let owner = rt.tasks.owner_id();
+    if lean_states(exts) {
+        let Some(state) = state else { return Ok(()) };
+        let arr = exts.downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
+        if index < arr.len() {
+            let next = replace_lean_ext_array(arr, index, state.into_obj());
+            update_state_environment(rt, cell, |rt, env| {
+                with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, next))
+            })?;
+        }
+        return Ok(());
+    }
+    let next = replace_version_ext(rt, exts, index, state)?;
+    update_state_environment(rt, cell, |rt, env| {
+        with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, next))
+    })
+}
+
+fn restore_core_aux_lemma_mark<C: Core>(rt: &mut Rt<H<C>>, cell: CoreRef<'_>, mark: AuxLemmaMark) -> R<()> {
+    match mark.target {
+        AuxLemmaTarget::CoreVersion(state) => set_core_aux_lemma_state(rt, cell, mark.index, state),
+        AuxLemmaTarget::CoreArray(Some(saved)) => set_core_aux_lemma_state(rt, cell, mark.index, Some(State::from(saved))),
+        AuxLemmaTarget::CoreArray(None) | AuxLemmaTarget::Base(_) | AuxLemmaTarget::Forwarded(_) => Ok(()),
+    }
+}
+
+fn set_active_aux_lemma_state<C: Core>(rt: &mut Rt<H<C>>, index: usize, state: State) -> R<()> {
+    if let Some(exts) = rt.host.exts.forwarded_exts.clone() {
+        let next = replace_version_ext(rt, exts.ref_handle(), index, Some(state))?;
+        rt.host.exts.forwarded_exts = Some(State::from(next));
+        rt.host.exts.envs.clear();
+        return Ok(());
+    }
+    if let Some(cell) = rt.host.core_state() {
+        return set_core_aux_lemma_state(rt, cell.borrow(), index, Some(state));
+    }
+    install_state(rt, index, state, "realization").map(drop)
+}
+
 impl<C: Core> crate::elab::Elab<C> {
+    /// Save the active `auxLemmasExt` state for `c` when `enableRealizationsForConst` runs.
+    pub(in crate::elab) fn save_realization_aux_lemma_cache(&mut self, c: Name) {
+        if !super::Meta::<C>::loaded() { return; }
+        let Some(mut meta) = super::Meta::enter(self) else { return };
+        let rt = &mut meta.rt;
+        let result = (|| -> R<()> {
+            if rt.host.exts.realization_aux_lemmas.contains_key(&c) {
+                return Ok(());
+            }
+            let env = if rt.host.exts.forwarded_exts.is_none() && let Some(cell) = rt.host.core_state() {
+                cell.borrow().with_value(rt, |st| State::of(st.env()))
+            } else {
+                let module = rt.elab().module;
+                environment(rt, module)?
+            };
+            save_realization_aux_lemma_from_env(rt, c, Env::of(env.ref_handle())?)
+        })();
+        drop(meta);
+        result.unwrap_or_else(|e| panic!("meta layer: saving realization auxLemmasExt: {e:?}"))
+    }
+
     /// The active `auxLemmasExt` state as a forked proof body or realization starts, which its end restores
     /// ([`Self::restore_aux_lemma_cache`]).
     pub(in crate::elab) fn aux_lemma_cache_mark(&mut self) -> Option<AuxLemmaMark> {
@@ -7187,16 +7312,7 @@ impl<C: Core> crate::elab::Elab<C> {
                 return Ok(AuxLemmaMark { index, target: AuxLemmaTarget::Forwarded(realize::version_state(rt, from, index)) });
             }
             if let Some(cell) = rt.host.core_state() {
-                let env = cell.borrow().with_value(rt, |st| State::of(st.env()));
-                let exts = Env::of(env.ref_handle())?.exts();
-                if lean_states(exts) {
-                    let arr = exts.downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
-                    let saved = arr.get(index).map(|r| r.to_owned());
-                    return Ok(AuxLemmaMark { index, target: AuxLemmaTarget::CoreArray(saved) });
-                }
-                let from = exts_version(exts)?;
-                sync_version(rt, from)?;
-                return Ok(AuxLemmaMark { index, target: AuxLemmaTarget::CoreVersion(realize::version_state(rt, from, index)) });
+                return core_aux_lemma_mark(rt, cell.borrow());
             }
             Ok(AuxLemmaMark { index, target: AuxLemmaTarget::Base(rt.host.exts.base.get(&index).cloned()) })
         })();
@@ -7204,43 +7320,26 @@ impl<C: Core> crate::elab::Elab<C> {
         Some(result.unwrap_or_else(|e| panic!("meta layer: auxLemmasExt: {e:?}")))
     }
 
-    /// Clear the active `auxLemmasExt` cache for a realization of an imported declaration (`importRealizationCtx?`).
-    pub(in crate::elab) fn clear_aux_lemma_cache(&mut self) {
-        if !super::Meta::<C>::loaded() { return; }
-        let Some(mut meta) = super::Meta::enter(self) else { return };
+    /// Enter a realization's `auxLemmasExt` snapshot: empty for an imported owner (`importRealizationCtx?`), or the
+    /// state captured when the local owner enabled realizations. Returns the caller's mark to restore on exit.
+    pub(in crate::elab) fn enter_realization_aux_lemma_cache(&mut self, owner: Name, imported: bool) -> Option<AuxLemmaMark> {
+        let mark = self.aux_lemma_cache_mark()?;
+        let Some(mut meta) = super::Meta::enter(self) else { return Some(mark) };
         let rt = &mut meta.rt;
         let result = (|| -> R<()> {
-            let index = aux_lemmas_ext_index(rt)?;
-            let empty = lean_rt::calls::phm_empty(rt, Erased, Erased, Ref::scalar(0), Ref::scalar(0))?.erase();
-            if let Some(exts) = rt.host.exts.forwarded_exts.clone() {
-                let next = replace_version_ext(rt, exts.ref_handle(), index, Some(State::from(empty)))?;
-                rt.host.exts.forwarded_exts = Some(State::from(next));
-                rt.host.exts.envs.clear();
-                return Ok(());
-            }
-            if let Some(cell) = rt.host.core_state() {
-                let env = cell.borrow().with_value(rt, |st| State::of(st.env()));
-                let exts = Env::of(env.ref_handle())?.exts();
-                let owner = rt.tasks.owner_id();
-                if lean_states(exts) {
-                    let arr = exts.downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
-                    if index < arr.len() {
-                        let next = replace_lean_ext_array(arr, index, empty);
-                        update_state_environment(rt, cell.borrow(), |rt, env| {
-                            with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, next))
-                        })?;
-                    }
-                    return Ok(());
+            let start = if imported {
+                empty_aux_lemmas_state(rt)?
+            } else {
+                match rt.host.exts.realization_aux_lemmas.get(&owner).cloned().flatten() {
+                    Some(s) => s,
+                    None => empty_aux_lemmas_state(rt)?,
                 }
-                let next = replace_version_ext(rt, exts, index, Some(State::from(empty)))?;
-                return update_state_environment(rt, cell.borrow(), |rt, env| {
-                    with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, next))
-                });
-            }
-            install_state(rt, index, State::from(empty), "realization").map(drop)
+            };
+            set_active_aux_lemma_state(rt, mark.index, start)
         })();
         drop(meta);
-        result.unwrap_or_else(|e| panic!("meta layer: clearing auxLemmasExt: {e:?}"))
+        result.unwrap_or_else(|e| panic!("meta layer: entering realization auxLemmasExt: {e:?}"));
+        Some(mark)
     }
 
     /// Lean's `auxLemmasExt` as it was at `mark`: what Lean code added to it in a forked proof body or realization
@@ -7263,38 +7362,12 @@ impl<C: Core> crate::elab::Elab<C> {
                     }
                     Ok(())
                 }
-                AuxLemmaTarget::CoreVersion(state) => {
+                AuxLemmaTarget::CoreVersion(_) | AuxLemmaTarget::CoreArray(_) => {
                     if let Some(cell) = rt.host.core_state() {
-                        let env = cell.borrow().with_value(rt, |st| State::of(st.env()));
-                        let exts = Env::of(env.ref_handle())?.exts();
-                        if !lean_states(exts) {
-                            let next = replace_version_ext(rt, exts, mark.index, state)?;
-                            let owner = rt.tasks.owner_id();
-                            update_state_environment(rt, cell.borrow(), |rt, env| {
-                                with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, next))
-                            })?;
-                        }
+                        restore_core_aux_lemma_mark(rt, cell.borrow(), mark)?;
                     }
                     Ok(())
                 }
-                AuxLemmaTarget::CoreArray(Some(saved)) => {
-                    if let Some(cell) = rt.host.core_state() {
-                        let env = cell.borrow().with_value(rt, |st| State::of(st.env()));
-                        let exts = Env::of(env.ref_handle())?.exts();
-                        if lean_states(exts) {
-                            let arr = exts.downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
-                            if mark.index < arr.len() {
-                                let next = replace_lean_ext_array(arr, mark.index, saved);
-                                let owner = rt.tasks.owner_id();
-                                update_state_environment(rt, cell.borrow(), |rt, env| {
-                                    with_env_kernel(&mut rt.host.exts, owner, env, |kernel| replace_field(kernel, 3, next))
-                                })?;
-                            }
-                        }
-                    }
-                    Ok(())
-                }
-                AuxLemmaTarget::CoreArray(None) => Ok(()),
             }
         })();
         drop(meta);
@@ -7327,34 +7400,26 @@ impl<C: Core> crate::elab::Elab<C> {
         result.unwrap_or_else(|e| panic!("meta layer: auxLemmasExt entry: {e:?}"))
     }
 
-    /// Look up a lemma created by Lean code in its current environment's `auxLemmasExt`.
-    pub(in crate::elab) fn interpreted_aux_lemma(&mut self, ty: crate::expr::Expr, private: bool, defeq: bool) -> Option<Name> {
-        if !super::Meta::<C>::loaded() { return None; }
-        let mut meta = super::Meta::enter(self)?;
+    /// Look up a lemma in the active environment's `auxLemmasExt`.
+    pub(in crate::elab) fn interpreted_aux_lemma(&mut self, ty: crate::expr::Expr, private: bool, defeq: bool) -> InterpretedAuxLookup {
+        if !super::Meta::<C>::loaded() { return InterpretedAuxLookup::Unavailable; }
+        let Some(mut meta) = super::Meta::enter(self) else { return InterpretedAuxLookup::Unavailable };
         let rt = &mut meta.rt;
-        let result = (|| -> R<Option<Name>> {
-            let ext = lean_rt::calls::aux_lemmas_ext(rt)?;
+        let result = (|| -> R<InterpretedAuxLookup> {
             let env = if rt.host.exts.forwarded_exts.is_none() && let Some(cell) = rt.host.core_state() {
                 cell.borrow().with_value(rt, |st| State::of(st.env()))
             } else {
                 let module = rt.elab().module;
                 environment(rt, module)?
             };
-            let checked = Env::of(env.ref_handle())?;
-            let state = if lean_states(checked.exts()) {
-                let idx = ext_idx(ext.borrow().erase());
-                let arr = checked.exts().downcast::<lean_rt::view::Array<Any>>().map_err(Trap)?;
-                let Some(entry) = arr.get(idx) else { return Ok(None) };
-                State::of(entry)
-            } else {
-                let Some(state) = built_state(rt, ext.borrow().erase(), checked)? else { return Ok(None) };
-                state
+            let Some(state) = aux_lemma_state_in_env(rt, Env::of(env.ref_handle())?)? else {
+                return Ok(InterpretedAuxLookup::Unavailable);
             };
             let ty = super::handles::term(&mut rt.host, ty);
             let state = state.ref_handle().downcast().map_err(Trap)?;
             let name = lean_rt::calls::cached_aux_lemma(rt, state, ty, private, defeq)?;
             let n = super::syntax::native_name_ref(&mut rt.host, name.borrow());
-            Ok((n != Name::ANON).then_some(n))
+            Ok(if n != Name::ANON { InterpretedAuxLookup::Found(n) } else { InterpretedAuxLookup::Miss })
         })();
         drop(meta);
         result.unwrap_or_else(|e| panic!("meta layer: lookup in auxLemmasExt: {e:?}"))
@@ -8921,6 +8986,7 @@ pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_parser
     rt.host.overlays = Default::default();
     rt.host.exts.added_at.retain_modules(|_| false);
     rt.host.exts.preliminary_consts.clear();
+    rt.host.exts.realization_aux_lemmas.clear();
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
     rt.host.exts.module_error = None;
@@ -8982,6 +9048,7 @@ fn enter_module_resolved<C: Core>(
     rt.host.overlays = Default::default();
     rt.host.exts.added_at.retain_modules(loads);
     rt.host.exts.preliminary_consts.clear();
+    rt.host.exts.realization_aux_lemmas.clear();
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
     rt.host.exts.module_error = missing;
@@ -13521,6 +13588,28 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let start = rt.elab().realization_start();
     let layer = super::layers::enter(rt);
     let start_env_len = rt.elab().m.env().len();
+    let imported_owner = rt.elab().m.module_of(for_const).is_some();
+    let aux_lemmas_len = rt.elab().module_aux_lemmas.len();
+    let prev_imp = rt.elab().in_imported_realization;
+    let acap = if imported_owner {
+        0
+    } else {
+        rt.elab().realization_snap.get(&for_const).map_or(aux_lemmas_len, |&(_, a)| a.min(aux_lemmas_len))
+    };
+    let prev_askip = std::mem::replace(&mut rt.elab().realization_aux_lemma_skip, (acap, aux_lemmas_len));
+    if imported_owner {
+        rt.elab().in_imported_realization = true;
+    }
+    let outer_aux_mark = core_aux_lemma_mark(rt, core_state)?;
+    let start_aux_state = if imported_owner {
+        empty_aux_lemmas_state(rt)?
+    } else {
+        match rt.host.exts.realization_aux_lemmas.get(&for_const).cloned().flatten() {
+            Some(s) => s,
+            None => empty_aux_lemmas_state(rt)?,
+        }
+    };
+    set_core_aux_lemma_state(rt, core_state, outer_aux_mark.index, Some(start_aux_state))?;
     rt.elab().realizing.push(for_const);
     rt.elab().realizing_env_len.push(start_env_len);
     let r: R<Obj> = rt.apply_obj(realize, args);
@@ -13542,6 +13631,15 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
             Err(e) => Err(e),
         }
     })();
+    let restored_aux = restore_core_aux_lemma_mark(rt, core_state, outer_aux_mark);
+    {
+        let e = rt.elab();
+        e.in_imported_realization = prev_imp;
+        e.realization_aux_lemma_skip = prev_askip;
+        e.module_aux_lemmas.truncate(aux_lemmas_len);
+        e.unshared_aux_lemmas = e.unshared_aux_lemmas.min(e.module_aux_lemmas.len());
+    }
+    let r = restored_aux.and(r);
     rt.elab().m.leave_realization_heartbeats(hb);
     rt.elab().info.enabled = info_enabled;
     rt.host.realizing.pop();

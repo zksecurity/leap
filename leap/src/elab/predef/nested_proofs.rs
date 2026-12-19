@@ -323,19 +323,30 @@ impl<C: Core> Elab<C> {
     /// The `auxLemmasExt` lookup: the latest lemma of the key, with the given universe parameters; for a private
     /// context, then the latest public one.
     pub(crate) fn cached_aux_lemma(&mut self, lparams: &[Name], ty: Expr, private: bool, defeq: bool) -> Option<Name> {
+        use super::super::lean_meta::InterpretedAuxLookup;
         let keys: &[bool] = if private { &[true, false] } else { &[false] };
         let (skip_lo, skip_hi) = self.realization_aux_lemma_skip;
         for &want in keys {
-            let interp = self.interpreted_aux_lemma(ty, want, defeq).filter(|&n| {
-                self.m.contains(n)
-                    && (skip_lo >= skip_hi || !self.module_aux_lemmas[skip_lo..skip_hi].iter().any(|l| l.name == n))
-            });
-            let n = interp.or_else(|| self.module_aux_lemmas.iter().enumerate().rev().find_map(|(idx, l)| {
-                if idx >= skip_lo && idx < skip_hi { return None; }
-                if l.private != want || l.defeq != defeq { return None; }
-                if !self.m.contains(l.name) { return None; }
-                self.alpha_eq(l.ty, ty).then_some(l.name)
-            }));
+            let n = match self.interpreted_aux_lemma(ty, want, defeq) {
+                InterpretedAuxLookup::Found(n) => self.m.contains(n).then_some(n),
+                InterpretedAuxLookup::Miss => {
+                    let limit = self.unshared_aux_lemmas.min(self.module_aux_lemmas.len());
+                    self.module_aux_lemmas[..limit].iter().enumerate().rev().find_map(|(idx, l)| {
+                        if idx >= skip_lo && idx < skip_hi { return None; }
+                        if l.private != want || l.defeq != defeq { return None; }
+                        if !self.m.contains(l.name) { return None; }
+                        self.alpha_eq(l.ty, ty).then_some(l.name)
+                    })
+                }
+                InterpretedAuxLookup::Unavailable => {
+                    self.module_aux_lemmas.iter().enumerate().rev().find_map(|(idx, l)| {
+                        if idx >= skip_lo && idx < skip_hi { return None; }
+                        if l.private != want || l.defeq != defeq { return None; }
+                        if !self.m.contains(l.name) { return None; }
+                        self.alpha_eq(l.ty, ty).then_some(l.name)
+                    })
+                }
+            };
             if let Some(n) = n && self.m.find(n).is_some_and(|c| c.lparams == lparams) {
                 return Some(n);
             }

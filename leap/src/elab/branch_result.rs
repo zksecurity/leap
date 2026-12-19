@@ -213,6 +213,7 @@ impl BranchNativeLists {
                 private, defeq,
             });
         }
+        e.unshared_aux_lemmas = e.module_aux_lemmas.len();
         assert!(e.eqn_thm_owner.is_empty(), "proof worker needs fresh equation owners");
         for _ in 0..self.eqn_owners {
             let theorem = names.next().expect("equation theorem name");
