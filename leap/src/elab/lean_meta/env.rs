@@ -9623,6 +9623,7 @@ fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.proof_uses = None;
     rt.host.exts.import_built = None;
     rt.host.exts.proof_imports = None;
+    rt.host.exts.lazy_tries.forget_shared();
     rt.host.exts.decl_entries_mod = None;
     rt.host.exts.decl_entries_cache.clear();
     rt.host.exts.compiler_entries.clear_module_cache();

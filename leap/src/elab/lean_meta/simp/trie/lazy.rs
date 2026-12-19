@@ -149,6 +149,7 @@ impl<V: LazyValue> ImportedTrie<V> {
 /// exposing any of them to another runtime. Persistence alone says
 /// nothing about native handles, mutable cells or closures in the inputs.
 pub(in crate::elab::lean_meta) fn share_imports(
+    tries: &mut LazyTries,
     leaves: &[Ref<'_>],
     images: &lean_rt::images::Images,
     imported_functions: usize,
@@ -176,15 +177,35 @@ pub(in crate::elab::lean_meta) fn share_imports(
         Some(Obj::<External<_>>::new_sync(imported).erase())
     }
     let mut inputs = Vec::new();
-    let roots = leaves.iter().map(|&o| match o.external_word()?.0 {
-        K_LAZY_TRIE => collect::<SimpTheorem>(o, &mut inputs),
-        K_LAZY_INST_TRIE => collect::<InstanceEntry>(o, &mut inputs),
-        _ => None,
+    let roots = leaves.iter().map(|&o| {
+        if let Some(root) = tries.shared.get(&o.addr()) { return Some(root.clone()); }
+        match o.external_word()?.0 {
+            K_LAZY_TRIE => collect::<SimpTheorem>(o, &mut inputs),
+            K_LAZY_INST_TRIE => collect::<InstanceEntry>(o, &mut inputs),
+            _ => None,
+        }
     }).collect::<Option<Vec<_>>>()?;
-    lean_rt::containers::SendObjs::try_portable_with(inputs, images, |f| {
-        if (f as usize) < imported_functions { Ok(()) } else { Err("local function in an imported trie") }
-    }).ok()?;
+    if !inputs.is_empty() {
+        lean_rt::containers::SendObjs::try_portable_with(inputs, images, |f| {
+            if (f as usize) < imported_functions { Ok(()) } else { Err("local function in an imported trie") }
+        }).ok()?;
+        // Each local trie is persistent. Reuse its sealed payload when
+        // both an extension step and the base import refer to the prefix.
+        for (&o, root) in leaves.iter().zip(&roots) {
+            if is_shared(root.borrow()) { tries.shared.entry(o.addr()).or_insert_with(|| root.clone()); }
+        }
+    }
     Some(roots)
+}
+
+/// A sealed leaf can travel in a declaration step without translating its
+/// inputs. A built local tree still needs its own graph identity, even when
+/// it also occurs as an ordinary value in that same step.
+pub(in crate::elab::lean_meta) fn shared_prefix<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>) -> Option<Obj> {
+    let count = rt.imported_function_count();
+    let host = &mut rt.host;
+    let mut roots = share_imports(&mut host.exts.lazy_tries, &[o], &host.im, count)?;
+    roots.pop().filter(|o| is_shared(o.borrow()))
 }
 
 pub(in crate::elab::lean_meta) fn is_shared(o: Ref<'_>) -> bool {
@@ -194,6 +215,7 @@ pub(in crate::elab::lean_meta) fn is_shared(o: Ref<'_>) -> bool {
 /// The state of the import fold that makes lazy subtrees, and their counts.
 #[derive(Default)]
 pub(in crate::elab::lean_meta) struct LazyTries {
+    shared: rustc_hash::FxHashMap<usize, Obj>,
     open_simp: Vec<Lazy<'static, SimpTheorem>>,
     open_inst: Vec<Lazy<'static, InstanceEntry>>,
     /// Whether the call running is an import fold's `addEntry`, whose root alterations defer.
@@ -206,6 +228,8 @@ pub(in crate::elab::lean_meta) struct LazyTries {
 }
 
 impl LazyTries {
+    pub(in crate::elab::lean_meta) fn forget_shared(&mut self) { self.shared = Default::default(); }
+
     /// Lazy subtrees made and built.
     pub(in crate::elab::lean_meta) fn counts(&self) -> (usize, usize) { (self.made, self.forced) }
 
@@ -884,7 +908,7 @@ mod tests {
                 crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default(),
             ));
             let mut main = fresh();
-            let (source, packet) = {
+            let (source, packet, steps) = {
                 let mut layer = lean_meta::Meta::enter(&mut main).unwrap();
                 let rt = &mut layer.rt;
                 rt.host.exts.lazy_tries.check = Some(false);
@@ -896,6 +920,10 @@ mod tests {
                 assert!(lean_meta::proof_graph::portable_import(rt, state.borrow()).is_none());
                 rt.host.exts.lazy_tries.folding = false;
                 seal(rt).unwrap();
+                use lean_meta::proof_graph::{BranchLeanGraph, GraphCaptureCache};
+                let mut cache = GraphCaptureCache::default();
+                let step = BranchLeanGraph::capture_with_cache(rt, &[state.borrow()], &mut cache).unwrap();
+                let next = BranchLeanGraph::capture_with_cache(rt, &[state.borrow(), trie.borrow().erase()], &mut cache).unwrap();
                 let packet = lean_meta::proof_graph::portable_import(rt, state.borrow()).unwrap();
                 let root = packet.as_slice()[0].borrow();
                 assert!(root.field(0).same(root.field(1)));
@@ -904,7 +932,7 @@ mod tests {
                 let cell = rt.new_ref(Obj::scalar(0));
                 let local = Obj::ctor(0, [trie.clone().erase(), cell.erase()], 0);
                 assert!(lean_meta::proof_graph::portable_import(rt, local.borrow()).is_none());
-                (trie, packet)
+                (trie, packet, [step, next])
             };
             let runtime = lean_meta::ProofRuntime::capture(&mut main).unwrap();
             let worker = ProofWorker::start_native(runtime, fresh).unwrap();
@@ -913,7 +941,12 @@ mod tests {
                 let mut layer = lean_meta::Meta::enter(e).unwrap();
                 let rt = &mut layer.rt;
                 rt.host.exts.lazy_tries.check = Some(false);
-                let old = copy.as_slice()[0].borrow().field(0).downcast().unwrap();
+                let old = copy.as_slice()[0].borrow().field(0).downcast::<DiscrTrie<lean::MetaInstanceEntry>>().unwrap();
+                let mut memo = Vec::new();
+                let [step, next] = steps.map(|s| s.replay(rt, &mut memo));
+                assert!(step[0].borrow().same(next[0].borrow()));
+                assert!(step[0].borrow().field(0).same(old.erase()));
+                assert!(next[1].borrow().same(old.erase()));
                 let keys = Obj::array_of([Obj::<DiscrKey>::star()].into_iter());
                 let entry = instance(&keys, 1);
                 let new = defer::<_, InstanceEntry>(rt, Some(old.to_owned()), keys.borrow(), entry.borrow()).unwrap();

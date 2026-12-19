@@ -49,7 +49,8 @@ pub(super) fn portable_import<C: Core>(rt: &mut Rt<MetaHost<C>>, root: Ref<'_>) 
             _ => {}
         }
     }
-    let imports = lazy::share_imports(&leaves, &images, rt.imported_function_count())?;
+    let count = rt.imported_function_count();
+    let imports = lazy::share_imports(&mut rt.host.exts.lazy_tries, &leaves, &images, count)?;
     let mut replaced: FxHashMap<_, _> = leaves.iter().map(|l| l.addr()).zip(imports).collect();
     for parent in parents {
         let copy = map_children(parent, |o| replaced.get(&o.addr()).cloned().unwrap_or_else(|| o.to_owned()));
@@ -175,6 +176,16 @@ impl BranchLeanGraph {
                 continue;
             }
             if !seen.insert(o.addr()) { continue; }
+            if cache.is_some() && handle_kind.is_some_and(super::simp::trie::lazy::is_trie_kind)
+                && let Some(prefix) = super::simp::trie::lazy::shared_prefix(rt, o)
+            {
+                // A parent still needs a copy on the sender. The replacement
+                // itself needs neither a worker slot nor a reconstruction.
+                impure.insert(o.addr());
+                shared_roots.insert(prefix.borrow().addr());
+                send_replacements.insert(o.addr(), prefix);
+                continue;
+            }
             pending.push((o, true));
             match kind {
                 ObjKind::Ctor(_) | ObjKind::Array | ObjKind::Closure => {
