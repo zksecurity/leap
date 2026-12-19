@@ -3417,7 +3417,13 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     // `include_str` match stock Lake. Synthetic stock-export layouts canonicalize their symlink farms in `Layout::place`.
     // `lean` reads its file as bytes and decodes them lossily (`decodeLossyUTF8`); `mkInputContext` normalizes its line
     // endings (`String.crlfToLf`, which keeps every character's line and column).
-    let text = std::fs::read(file).map(|b| crlf_to_lf(decode_lossy_utf8(&b)));
+    let text = std::fs::read(file).map(|b| {
+        let s = crlf_to_lf(decode_lossy_utf8(&b));
+        match crate::parse::module::strip_hash_lang(&s) {
+            Ok(rest) if rest.len() != s.len() => rest.to_owned(),
+            _ => s,
+        }
+    });
     let name = enter_module(cx, m);
     stages.load += crate::instr::raw() - i0;
     if let Some(reason) = cx.e.m.import_conflict() {
@@ -4386,7 +4392,13 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         olean_fault("decode", m);
         // The module starts as its header starts it ([`module`]), Lake's settings and its imports' initializers included:
         // what those register (simp, simproc and grind sets, options) is what its records' Lean code finds.
-        let text = std::fs::read(file).map(|b| crlf_to_lf(decode_lossy_utf8(&b))).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?;
+        let text = std::fs::read(file).map(|b| {
+            let s = crlf_to_lf(decode_lossy_utf8(&b));
+            match crate::parse::module::strip_hash_lang(&s) {
+                Ok(rest) if rest.len() != s.len() => rest.to_owned(),
+                _ => s,
+            }
+        }).map_err(|e| OleanError::retryable(format!("{}: {e}", file.display())))?;
         let name = crate::meta::discr::parse_name(&mut cx.e.m.st.names, m);
         cx.e.new_file(name, stock.visibility["module"] == true);
         let has_noindex = stock.consts.iter().any(|c| {
@@ -5203,7 +5215,7 @@ fn crlf_to_lf(text: String) -> String {
 
 /// Lean's `decodeLossyUTF8` (`lean_mk_string_from_bytes`): the bytes as UTF-8, each byte that does not start a valid
 /// encoding (`validate_utf8_one`) with the continuation bytes after it replaced by U+FFFD.
-fn decode_lossy_utf8(b: &[u8]) -> String {
+pub(crate) fn decode_lossy_utf8(b: &[u8]) -> String {
     // The length of the valid encoding at `i`, if there is one.
     let one = |i: usize| -> Option<usize> {
         let c = b[i] as u32;

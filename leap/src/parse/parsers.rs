@@ -633,6 +633,7 @@ impl Parsers {
         let (ae, h) = ps.eval(src, |e| (e.parser_of(antiquot_expr), e.parser_of(header)));
         ps.antiquot_expr = ae.expect("antiquotExpr");
         ps.header = h.expect("Module.header");
+        ps.header_tokens = ps.builtin.tokens.clone();
         for tk in ps.g.info(ps.header).tokens.clone() {
             ps.header_tokens.insert(&tk);
         }
