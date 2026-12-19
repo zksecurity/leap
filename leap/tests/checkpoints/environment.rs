@@ -2092,3 +2092,33 @@ fn instance_priorities_preserve_natural_number_order_across_imports() {
         ("CompPoly", include_str!("../fixtures/instance_priority_consumer.lean")),
     ]);
 }
+
+/// Depth-1 bounded linter deferral runs every command's linters once in its own frozen environment after its
+/// kernel batch finishes, so linters that only log on errors, silent `IO.Ref`-mutating linters, environment-reading
+/// linters and stateful linters match stock Lean across async and `Elab.async false` commands.
+#[test]
+fn deferred_linters_observe_kernel_refusals_and_frozen_env() {
+    let project = fixture_failing(&[
+        ("Aeneas", include_str!("../fixtures/strict_linter_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/strict_linter_use.lean")),
+    ]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "AeneasMeta", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
+    assert_eq!(messages, include_str!("../fixtures/strict_linter_use.messages"));
+
+    // A snapshot task whose error was already marked reported makes `hasErrors` true for async linters
+    // while leaving the CLI build succeeding with no error reported (`Language/Basic.lean:417-423`).
+    let clean = fixture_failing(&[
+        ("Aeneas", include_str!("../fixtures/strict_linter_defs.lean")),
+        ("AeneasMeta", "import Aeneas\nchildReportedErr\n"),
+    ]);
+    let clean_out = clean.0.join("out");
+    let clean_stderr = run_build(&clean, &clean_out, "AeneasMeta", &[]);
+    let clean_row = rows(&clean_out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap_or_else(|| panic!("{clean_stderr}"));
+    assert_eq!(clean_row["status"], "built", "{clean_row}\n{clean_stderr}");
+    let clean_msgs = std::fs::read_to_string(clean_out.join("AeneasMeta.messages")).unwrap();
+    assert_eq!(clean_msgs, "2:0-2:16: info: ERR_ONLY_LINTER_SAW_ERROR\n");
+}

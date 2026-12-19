@@ -184,9 +184,14 @@ impl<C: Core> Elab<C> {
     /// realization: one a branch the environment left made is the module's again.
     /// The command's frontend linters begin: the realizations its asynchronous proofs made, logged since the last
     /// command's linters ran, are the ones they find (`linter_realized`). The set before, for `end_lint_realized`.
-    pub(crate) fn begin_lint_realized(&mut self) -> rustc_hash::FxHashSet<Name> {
+    pub(crate) fn take_lint_realized(&mut self) -> rustc_hash::FxHashSet<Name> {
         let made: rustc_hash::FxHashSet<Name> = self.async_log[self.async_linted..].iter().copied().collect();
         self.async_linted = self.async_log.len();
+        made
+    }
+
+    pub(crate) fn begin_lint_realized(&mut self) -> rustc_hash::FxHashSet<Name> {
+        let made = self.take_lint_realized();
         std::mem::replace(&mut self.linter_realized, made)
     }
 
@@ -244,8 +249,8 @@ impl<C: Core> Elab<C> {
         if self.async_proof {
             self.async_realized.insert(n);
             self.async_log.push(n);
-        } else if !self.in_example && self.async_realized.remove(&n) {
-            proof_only = self.branch_only_realized.remove(&n);
+        } else if !self.in_example && self.async_realized.remove(&n).is_some() {
+            proof_only = self.branch_only_realized.remove(&n).is_some();
             // Realized again on the main branch: its public view is this realization's (`asyncConstsMap.public`),
             // found before the asynchronous one's original info (`allRealizations`). Not in an `example`, whose
             // environment is discarded.
@@ -274,7 +279,7 @@ impl<C: Core> Elab<C> {
     pub(super) fn restore_async_views(&mut self, mark: usize) {
         for undo in self.realized_undo.iter().skip(mark).rev() {
             let n = undo.name;
-            if !undo.asynchronous || !self.async_realized.insert(n) { continue; }
+            if !undo.asynchronous || self.async_realized.insert(n).is_some() { continue; }
             if !undo.branch { self.branch_realized.remove(&n); }
             if undo.proof_only { self.branch_only_realized.insert(n); }
             if let Some(export) = undo.export && let Some(c) = self.m.env_get(n).cloned() {

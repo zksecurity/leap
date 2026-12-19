@@ -503,10 +503,13 @@ impl ProofPoolSession {
         self.messages.owners.insert(name, self.current_cmd_id);
     }
 
-    pub(crate) fn record_sync_command_messages(&mut self, messages: Vec<String>) {
-        if let Some(b) = self.messages.buckets.get_mut(self.current_cmd_id) {
-            b.main_messages.extend(messages);
-        }
+    pub(super) fn record_command_messages(&mut self, slot: usize, messages: Vec<String>) {
+        self.messages.buckets[slot].main_messages.extend(messages);
+    }
+
+    pub(crate) fn record_sync_command_messages(&mut self, messages: Vec<String>) -> usize {
+        self.record_command_messages(self.current_cmd_id, messages);
+        self.current_cmd_id
     }
 
     /// A synchronous linter can consume a previously dispatched proof.

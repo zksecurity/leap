@@ -549,3 +549,11 @@ Leap.localDeclarationMap as local_declaration_map
 Leap.localDeclarationSet as local_declaration_set
 Leap.localDeclarationTags as local_declaration_tags
 Leap.localMatcherEntries as local_matcher_entries
+Leap.makeNativeSnapshotTask as make_native_snapshot_task
+Leap.newKernelCheckMarker as new_kernel_check_marker
+Leap.pushCoreKernelCheckMarker as push_core_kernel_check_marker
+Leap.pushSnapshotTask as push_snapshot_task
+Leap.appendSnapshotTasks as append_snapshot_tasks
+Leap.appendMarkedSnapshotTask as append_marked_snapshot_task
+Leap.replaceSnapshotTasks as replace_snapshot_tasks
+Leap.unmatchedMarkerIds as unmatched_marker_ids
