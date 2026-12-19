@@ -29,7 +29,7 @@ pub(super) struct Scopes {
     /// The realization contexts `enableRealizationsForConst` made for the module's constants when they were declared, by
     /// constant, kept with their memo for the rest of the module: the environments the native elaborator gives Lean
     /// code later do not carry them.
-    declared: FxHashMap<u32, State>,
+    pub(super) declared: FxHashMap<u32, State>,
     pub(super) active: usize,
     invocation: usize,
     next_invocation: usize,
