@@ -1849,8 +1849,8 @@ pub fn environment<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<State> {
     // its earlier siblings compiled). Preserve those when rebuilding a
     // constants epoch, even before the enclosing command publishes them.
     let checked = rt.host.exts.worker_checked_exts.clone();
-    let env = if let Some(states) = &rt.host.exts.sync.forwarded {
-        State::from(with_checked_states(env.into_obj(), states, rt.tasks.owner_id()))
+    let env = if let Some(caller) = &rt.host.exts.sync.forwarded {
+        State::from(with_checked_states(env.into_obj(), &caller.states, rt.tasks.owner_id()))
     } else if (checked.is_some() || !rt.host.exts.sync.is_empty())
         && rt.host.exts.realizations.active() == 0
     {
@@ -4335,29 +4335,41 @@ pub(super) fn forwarded_effects<C: Core>(rt: &mut Rt<H<C>>, before: ForwardedSta
     Ok(epoch)
 }
 
+/// A nested Lean frame can call native code with its own Core state
+/// while an outer tactic is still collecting extension updates. Keep the
+/// caller with its checked array so each frame receives its own writes.
+#[derive(Clone, PartialEq)]
+struct CheckedCaller {
+    core: Option<State>,
+    states: State,
+}
+
 /// Use the caller's explicit extension states when a forwarded command runs Lean code.
 pub(super) fn with_forwarded_extensions<C: Core, T>(
     rt: &mut Rt<H<C>>, states: ForwardedExtensions, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
 ) -> R<(T, ForwardedExtensions)> {
+    let core = rt.host.core_state().map(|state| State::from(state.erase()));
     let exts = &mut rt.host.exts;
     let outer = exts.forwarded_exts.replace(states.local);
-    let checked = exts.sync.forwarded.replace(states.checked);
+    let checked = exts.sync.forwarded.replace(CheckedCaller { core, states: states.checked });
     exts.envs.clear();
     let result = f(rt);
     let exts = &mut rt.host.exts;
     let states = ForwardedExtensions {
         local: std::mem::replace(&mut exts.forwarded_exts, outer).expect("forwarded local states"),
-        checked: std::mem::replace(&mut exts.sync.forwarded, checked).expect("forwarded checked states"),
+        checked: std::mem::replace(&mut exts.sync.forwarded, checked).expect("forwarded checked states").states,
     };
     exts.envs.clear();
     result.map(|value| (value, states))
 }
 
-/// The native callback has its own pair of extension states. A local
-/// edit must also reach these states before the callback hands them
-/// back to the Lean caller.
-pub(super) fn forwarding_extensions<C: Core>(rt: &Rt<H<C>>) -> bool {
-    rt.host.exts.forwarded_exts.is_some() && rt.host.exts.sync.forwarded.is_some()
+/// Only the Core state that lent the pair receives it on return.
+/// A nested caller, for example a native simp run inside a Lean tactic,
+/// keeps its own environment until that frame returns.
+pub(super) fn forwards_for<C: Core>(rt: &Rt<H<C>>, core: Option<CoreRef<'_>>) -> bool {
+    rt.host.exts.sync.forwarded.as_ref().is_some_and(|caller| {
+        caller.core.as_ref().map(State::addr) == core.map(|state| state.addr())
+    })
 }
 
 /// Run native elaboration in the caller's Core state reference `state`. Nested Lean code reads the caller's
@@ -10047,7 +10059,7 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
     {
         // Only the enclosing Lean command knows whether this environment
         // survives. Keep its writes in the versions the caller will select.
-        let (from, checked_from) = (local.clone(), checked.clone());
+        let (from, checked_from) = (local.clone(), checked.states.clone());
         let cv = checked_exts_version(rt, env.get())?;
         let local = checked::forward(rt, &from, v, idxs)?;
         let checked = if checked_from == from && cv == v {
@@ -10056,7 +10068,7 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
             checked::forward(rt, &checked_from, cv, idxs)?
         };
         rt.host.exts.forwarded_exts = Some(local);
-        rt.host.exts.sync.forwarded = Some(checked);
+        rt.host.exts.sync.forwarded.as_mut().expect("forwarded checked states").states = checked;
         rt.host.exts.envs.clear();
         return Ok(());
     }

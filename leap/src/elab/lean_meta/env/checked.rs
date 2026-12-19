@@ -229,7 +229,7 @@ pub(super) type History = im::OrdMap<(usize, u32), State>;
 pub(super) struct View {
     checked: ExtensionStates,
     pub(super) history: History,
-    pub(super) forwarded: Option<State>,
+    pub(super) forwarded: Option<CheckedCaller>,
     branch: Option<Changes>,
     // Writes made by the command thread between a proof and the next
     // fork. Each group lives only until its proof is committed.
@@ -629,8 +629,8 @@ impl Realization {
         let start = self.0;
         let end = rt.host.exts.sync.clone();
         if let (Some(a), Some(b)) = (&start.forwarded, &end.forwarded) && a != b {
-            let old = exts_version(a.ref_handle())?;
-            let new = exts_version(b.ref_handle())?;
+            let old = exts_version(a.states.ref_handle())?;
+            let new = exts_version(b.states.ref_handle())?;
             // A tactic can return to an older environment and request the
             // same realization again. The checked task must replay its
             // effects, even when no proof worker observed its first run.

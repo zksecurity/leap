@@ -1544,6 +1544,24 @@ run_meta do
   unless (IR.declMapExt.getState env).contains n do throwError "missing compiled splitter {n}"
   checkBranch n false true true
 
+@[expose] def pickCase (x : Option Nat) (b : Bool) : Nat :=
+  match x, b with
+  | some 0, true => 1
+  | some _, _ => 2
+  | none, true => 3
+  | _, _ => 4
+
+theorem pickCaseBound (x : Option Nat) (b : Bool) : pickCase x b ≤ 4 := by
+  unfold pickCase
+  run_tac do Lean.Elab.Tactic.evalTactic (← `(tactic| grind))
+
+run_meta do
+  let env ← getEnv
+  let n := mkPrivateName env `pickCase.match_1.splitter
+  guard (env.toKernelEnv.constants.contains n)
+  guard ((IR.declMapExt.getState env).contains n)
+  checkBranch n false true true
+
 theorem withHelper (b : Nat) : True := by
   let _ := helper b
   trivial

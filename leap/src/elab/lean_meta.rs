@@ -1208,11 +1208,11 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
 /// frames. Its caller's Core reference receives that pair when the callback
 /// returns. Outside such a callback the running Lean frame owns its writes.
 fn dependency_caller<C: Core>(rt: &Rt<MetaHost<C>>) -> Option<Obj<lean_rt::view::StRef<lean_rt::views::CoreState>>> {
-    if env::forwarding_extensions(rt) { return None; }
-    match &rt.host.message_scope {
+    let caller = match &rt.host.message_scope {
         Some(messages::Caller::Core(state)) => Some(state.clone()),
         _ => rt.host.core_state(),
-    }
+    };
+    if env::forwards_for(rt, caller.as_ref().map(Obj::borrow)) { None } else { caller }
 }
 
 fn extra_mod_uses_environment<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<env::State> {
@@ -6893,7 +6893,7 @@ impl<C: Core> Elab<C> {
         if !file_build() || !Meta::<C>::loaded() { return f(self); }
         let mut meta = Meta::enter(self).expect("a loaded meta layer");
         let rt = &mut meta.rt;
-        if !env::forwarding_extensions(rt) && let Some(state) = rt.host.core_state() {
+        if let Some(state) = rt.host.core_state() && !env::forwards_for(rt, Some(state.borrow())) {
             env::with_caller_extensions(rt, state.borrow(), |rt| Ok(f(rt.elab())))
                 .map_err(|Trap(t)| crate::meta::Ex::error(t))?
         } else {
