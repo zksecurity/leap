@@ -18,7 +18,7 @@ mod frame;
 mod image_index;
 mod externs;
 mod fun_ind;
-mod reserved;
+pub(super) mod reserved;
 mod lcnf;
 mod lcnf_const_fold;
 mod lcnf_impure;
@@ -314,6 +314,8 @@ pub struct MetaHost<C: Core> {
     /// While a message is being formatted (`formatting_message`): `isReservedName`'s answers
     /// ([`reserved::ReservedInFormat`]).
     reserved_in_format: reserved::ReservedInFormat,
+    /// Cached verification of `Lean.reservedNamePredicatesExt` / `Lean.reservedNamePredicatesRef`.
+    reserved_preds: reserved::BuiltinPredsCache,
     /// Synchronous `addDecl` kernel refusals returned to Lean code during the current command:
     /// each entry keeps the thrown `Exception.error`'s `MessageData` object and its failure text.
     sync_kernel_refusals: Vec<(Obj, String)>,
@@ -2233,6 +2235,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         message_scope: None,
         formatting_message: false,
         reserved_in_format: Default::default(),
+        reserved_preds: Default::default(),
         sync_kernel_refusals: Vec::new(),
         log_at_kernel_refusal: None,
         has_tag_depth: 0,
