@@ -1309,14 +1309,12 @@ pub(super) fn add_to_saved<C: Core>(rt: &mut Rt<H<C>>, env: super::Env<'_>, add:
     })
 }
 
-/// If `env`'s `localRealizationCtxMap` (field 6) holds a realization context for `name`, return its frozen
-/// `auxLemmasExt` state (`Some(Some(state))` when present, `Some(None)` when empty). Returns `None` when `env`
-/// has no Lean realization context for `name` (e.g. a natively-enabled owner).
-pub(super) fn local_realization_aux_lemma_state<C: Core>(
+/// If `env`'s `localRealizationCtxMap` (field 6) holds a realization context for `name`, return it.
+pub(super) fn local_realization_context<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     name: Ref<'_>,
-) -> R<Option<Option<State>>> {
+) -> R<Option<Obj>> {
     let checked = super::Env::of(env)?;
     if !checked.full() {
         return Ok(None);
@@ -1325,8 +1323,22 @@ pub(super) fn local_realization_aux_lemma_state<C: Core>(
     if out.borrow().is_scalar() {
         return Ok(None);
     }
-    let saved = out.borrow().field(0).field(0).to_owned();
-    drop(out);
+    Ok(Some(out.borrow().field(0).to_owned()))
+}
+
+/// If `env`'s `localRealizationCtxMap` (field 6) holds a realization context for `name`, return its frozen
+/// `auxLemmasExt` state (`Some(Some(state))` when present, `Some(None)` when empty). Returns `None` when `env`
+/// has no Lean realization context for `name` (e.g. a natively-enabled owner).
+pub(super) fn local_realization_aux_lemma_state<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env: Ref<'_>,
+    name: Ref<'_>,
+) -> R<Option<Option<State>>> {
+    let Some(ctx) = local_realization_context(rt, env, name)? else {
+        return Ok(None);
+    };
+    let saved = ctx.borrow().field(0).to_owned();
+    drop(ctx);
     let state = super::aux_lemma_state_in_env(rt, super::Env::of(saved.borrow())?)?;
     Ok(Some(state))
 }
@@ -1396,6 +1408,8 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     let status = super::super::boundary::reducibility_status_cached(rt, env, name.downcast::<lean::Name>().map_err(Trap)?)?;
     use crate::info::Red;
     let status = [Red::Reducible, Red::Semireducible, Red::Irreducible, Red::ImplicitReducible, Red::InstanceReducible][status as usize];
+    let prev_declared = rt.host.exts.realizations.declared.get(&n.0).cloned();
+    let prev_aux = rt.host.exts.realization_aux_lemmas.get(&n).cloned();
     let env_checked = super::Env::of(env)?;
     let in_active = env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active;
     if in_active {
@@ -1419,6 +1433,7 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     context.set(0, saved);
     drop(out);
     rt.host.exts.realizations.declared.insert(n.0, State::from(context.clone()));
+    rt.host.exts.touched_realizations.push((n, prev_declared, prev_aux));
     let f = rt.host.fns.realization_helpers[3];
     let map = helper_obj(rt, f, [after.to_owned(), name.to_owned(), context])?;
     let mut copy = result.borrow().copy_ctor();

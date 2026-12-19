@@ -302,6 +302,22 @@ run_cmd liftTermElabM do
       type := mkConst ``True
       value := mkConst ``True.intro
     }
+  -- Retain `firstEnv` across the command boundary so the next command must see `seeded52`.
+  setEnv firstEnv
+
+run_cmd liftTermElabM do
+  let (ty52, _) := mkEqNat 52
+  realizeConst `localSwitchOwner `localSwitchOwner.aux_switch_next_cmd do
+    let envIn ← getEnv
+    let key52 : AuxLemmaKey := { type := ty52, isPrivate := !envIn.isExporting, defeq := false }
+    unless ((auxLemmasExt.getState envIn).lemmas.find? key52).isSome do
+      throwError "expected seeded aux lemma from retained firstEnv to survive into the next command"
+    addDecl <| .thmDecl {
+      name := `localSwitchOwner.aux_switch_next_cmd
+      levelParams := []
+      type := mkConst ``True
+      value := mkConst ``True.intro
+    }
 
   logInfo "aux_lemma_cache_persistence ok"
 

@@ -2888,6 +2888,7 @@ impl<C: Core> Meta<C> {
         let module_n = rt.elab().module;
         let env0_root = env::environment(rt, module_n).map_err(tr)?;
         let epoch0 = rt.host.exts.newest_epoch();
+        let touched0 = env::touched_realizations_mark(rt);
         let xcache_stored0 = rt.elab().m.engine().xcache_stored();
         let forwarded0 = env::forwarded_mark(rt);
         let mark0 = rt.elab().realized_undo.len();
@@ -2969,6 +2970,8 @@ impl<C: Core> Meta<C> {
                 rt.elab().restore_async_views(mark0);
             }
             env::end_forwarded(rt, forwarded0, env::Env::of(env).map_err(|lean_rt::interp::Trap(t)| t)?);
+            let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
+            env::reconcile_realizations(rt, touched0, env, keep_for_outer).map_err(tr)?;
             if forget_unseen(rt, epoch0, env)? {
                 rt.elab().m.engine().xcache_keep_stored_by(xcache_stored0);
             }
@@ -3058,6 +3061,7 @@ impl<C: Core> Meta<C> {
             }
         }
         let epoch0 = rt.host.exts.newest_epoch();
+        let touched0 = env::touched_realizations_mark(rt);
         let spec = frame::spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: stx.clone(), command: false }).map_err(tr)?;
         let expected = match expected {
             None => Obj::none(),
@@ -3068,8 +3072,15 @@ impl<C: Core> Meta<C> {
         let roots = rt.host.term_states.roots();
         let r = lean_rt::calls::run_term(rt, spec, elab_fn, stx, expected, lean_rt::typed::Erased);
         boundary::end_term_state_roots(rt, roots);
-        let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
-        let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
+        let r = match r {
+            Ok(r) => r,
+            Err(Trap(t)) => {
+                let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
+                let _ = env::reconcile_realizations(rt, touched0, env0.ref_handle(), keep_for_outer);
+                return Err(crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())));
+            }
+        };
+        let mut ran = frame::finish(rt, &env0, r, epoch0, touched0).map_err(tr)?;
         ran.check()?;
         let term = ran.value().erase();
         // The universe names after it, the oldest first.
@@ -3098,6 +3109,7 @@ impl<C: Core> Meta<C> {
         let elab = rt.elab();
         let c = elab.tactic_lctx.unwrap_or_else(|| elab.m.lctx());
         let epoch0 = rt.host.exts.newest_epoch();
+        let touched0 = env::touched_realizations_mark(rt);
         let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: reference, command: false }).map_err(tr)?;
         let gl = lean_goals(&mut rt.host, goals);
         let tac = closure(rt, f).map_err(tr)?;
@@ -3110,8 +3122,15 @@ impl<C: Core> Meta<C> {
         let recover = rt.elab().tactic_recover;
         let r = lean_rt::calls::run_tactic(rt, spec, tac, elaborator, stx, gl, recover, lean_rt::typed::Erased);
         boundary::end_term_state_roots(rt, roots);
-        let r = r.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())))?;
-        let mut ran = frame::finish(rt, &env0, r, epoch0).map_err(tr)?;
+        let r = match r {
+            Ok(r) => r,
+            Err(Trap(t)) => {
+                let keep_for_outer = rt.host.lean_commands > 0 || rt.host.core_state().is_some();
+                let _ = env::reconcile_realizations(rt, touched0, env0.ref_handle(), keep_for_outer);
+                return Err(crate::meta::Ex::error(format!("meta layer: {t} (in {})", rt.trap_frames())));
+            }
+        };
+        let mut ran = frame::finish(rt, &env0, r, epoch0, touched0).map_err(tr)?;
         let gs = match ran.check() {
             Ok(()) => ran.value(),
             Err(ex) if ex.is_unsupported_syntax() => return Ok(None),

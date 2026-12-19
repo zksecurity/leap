@@ -1059,6 +1059,10 @@ pub struct Exts {
     /// Per-constant `auxLemmasExt` snapshot captured at `enableRealizationsForConst`, so realizations of local
     /// declarations do not observe auxiliary lemmas added after the owner enabled realizations.
     pub(super) realization_aux_lemmas: im::HashMap<Name, Option<State>>,
+    /// Owners whose `realizations.declared` / `realization_aux_lemmas` entries were written by Lean
+    /// `enableRealizationsForConst` during an active command or frame, with their prior values so frame exit can
+    /// reconcile them with the environment the Lean code actually retained.
+    pub(super) touched_realizations: Vec<(Name, Option<State>, Option<Option<State>>)>,
     /// The import roots running programs' `importModules` made (`import_modules`), which number the next one's name.
     import_roots: usize,
     /// The evaluations that installed declarations of an environment of their own (`load_reachable`), which number the
@@ -7197,6 +7201,69 @@ fn replace_lean_ext_array(arr: Ref<'_, lean_rt::view::Array<Any>>, index: usize,
     ).erase()
 }
 
+pub(super) fn touched_realizations_mark<C: Core>(rt: &Rt<H<C>>) -> usize {
+    rt.host.exts.touched_realizations.len()
+}
+
+/// Reconcile `realizations.declared` and `realization_aux_lemmas` for every owner touched since `mark` against the
+/// environment `env` that a Lean command or frame actually kept (matching Lean's `localRealizationCtxMap`).
+pub(super) fn reconcile_realizations<C: Core>(
+    rt: &mut Rt<H<C>>,
+    mark: usize,
+    env: Ref<'_>,
+    keep_for_outer: bool,
+) -> R<()> {
+    if rt.host.exts.touched_realizations.len() <= mark {
+        return Ok(());
+    }
+    let drained: Vec<_> = rt.host.exts.touched_realizations.drain(mark..).collect();
+    let mut seen = FxHashSet::default();
+    let mut unique = Vec::with_capacity(drained.len());
+    for entry in drained {
+        if seen.insert(entry.0) {
+            unique.push(entry);
+        }
+    }
+    let checked = Env::of(env)?;
+    let full_env = checked.full().then(|| checked.get());
+    for &(n, ref prev_declared, ref prev_aux) in &unique {
+        let kept_ctx = match full_env {
+            Some(e) => {
+                let lean_name = super::syntax::lean_name_owned(&mut rt.host, n);
+                realize::local_realization_context(rt, e, lean_name.borrow().erase())?
+            }
+            None => None,
+        };
+        match kept_ctx {
+            Some(ctx) => {
+                let saved = ctx.borrow().field(0).to_owned();
+                let aux = aux_lemma_state_in_env(rt, Env::of(saved.borrow())?)?;
+                rt.host.exts.realizations.declared.insert(n.0, State::from(ctx));
+                rt.host.exts.realization_aux_lemmas.insert(n, aux);
+            }
+            None => {
+                match prev_declared {
+                    Some(s) => { rt.host.exts.realizations.declared.insert(n.0, s.clone()); }
+                    None => { rt.host.exts.realizations.declared.remove(&n.0); }
+                }
+                match prev_aux {
+                    Some(s) => { rt.host.exts.realization_aux_lemmas.insert(n, s.clone()); }
+                    None => { rt.host.exts.realization_aux_lemmas.remove(&n); }
+                }
+            }
+        }
+    }
+    if keep_for_outer {
+        let already: FxHashSet<Name> = rt.host.exts.touched_realizations.iter().map(|e| e.0).collect();
+        for entry in unique {
+            if !already.contains(&entry.0) {
+                rt.host.exts.touched_realizations.push(entry);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn aux_lemma_state_in_env<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<Option<State>> {
     let ext = lean_rt::calls::aux_lemmas_ext(rt)?;
     if lean_states(env.exts()) {
@@ -7333,9 +7400,7 @@ impl<C: Core> crate::elab::Elab<C> {
             let start = if imported {
                 empty_aux_lemmas_state(rt)?
             } else {
-                let lean_ctx_state = if rt.host.exts.forwarded_exts.is_none()
-                    && let Some(cell) = rt.host.core_state()
-                {
+                let lean_ctx_state = if let Some(cell) = rt.host.core_state() {
                     let env = cell.borrow().with_value(rt, |st| State::of(st.env()));
                     let lean_owner = super::syntax::lean_name_owned(&mut rt.host, owner);
                     realize::local_realization_aux_lemma_state(rt, env.ref_handle(), lean_owner.borrow().erase())?
@@ -9003,6 +9068,7 @@ pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_parser
     rt.host.exts.added_at.retain_modules(|_| false);
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.realization_aux_lemmas.clear();
+    rt.host.exts.touched_realizations.clear();
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
     rt.host.exts.module_error = None;
@@ -9065,6 +9131,7 @@ fn enter_module_resolved<C: Core>(
     rt.host.exts.added_at.retain_modules(loads);
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.realization_aux_lemmas.clear();
+    rt.host.exts.touched_realizations.clear();
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
     rt.host.exts.module_error = missing;
