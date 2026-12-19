@@ -1262,8 +1262,6 @@ impl Conv {
         let mut decls = Vec::new();
         let mut assigns = Vec::new();
         let mut delays = Vec::new();
-        let mut inst_pass1_cache = rt.elab().m.st().pool.take();
-        let mut inst_already_norm: FxHashMap<u32, (crate::expr::Expr, bool)> = FxHashMap::default();
         let mut i = 0;
         while i < self.mvars.len() {
             let x = self.mvars[i];
@@ -1286,8 +1284,8 @@ impl Conv {
             // Its assignment, instantiated (`mctxAfter.eAssignment`, where the unused variables linter finds the uses
             // in a tactic's proof); the metavariables it mentions are declared too.
             if let Some(v) = rt.elab().m.assignment(x) {
-                let v = rt.elab().m.instantiate_mvars_batched(v, &mut inst_pass1_cache, &mut inst_already_norm);
-                let v = self.recorded_term(rt, v)?;
+                let v = rt.elab().m.instantiate_mvars(v);
+                let v = self.term(rt, v)?;
                 assigns.push((x, v));
             }
             // Its delayed assignment, through which Lean instantiates a recorded term that abstracts a metavariable
@@ -1306,8 +1304,6 @@ impl Conv {
             }
         }
         // Each declaration after the metavariables its type and context mention, as declared (instantiated).
-        // Cache per-fvar and per-lctx instantiated mvar dependencies so shared local contexts across
-        // hundreds of metavariables are instantiated once rather than O(N_mvars * N_fvars) times.
         let declared: rustc_hash::FxHashSet<u32> = decls.iter().map(|(x, _)| *x).collect();
         let mut fvar_mvars: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
         let mut ctx_mvars: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
@@ -1318,7 +1314,7 @@ impl Conv {
                 (d.ty, d.lctx)
             };
             let mut ds = Vec::new();
-            let ty_inst = rt.elab().m.instantiate_mvars_batched(ty, &mut inst_pass1_cache, &mut inst_already_norm);
+            let ty_inst = rt.elab().m.instantiate_mvars(ty);
             ds.extend(rt.elab().m.collect_mvars(ty_inst).into_iter().filter(|y| *y != x && declared.contains(y)));
             let ctx_ds = if let Some(cached) = ctx_mvars.get(&lctx.0) {
                 cached
@@ -1334,10 +1330,10 @@ impl Conv {
                             (fd.ty, fd.val)
                         };
                         let mut one = Vec::new();
-                        let t_inst = rt.elab().m.instantiate_mvars_batched(fty, &mut inst_pass1_cache, &mut inst_already_norm);
+                        let t_inst = rt.elab().m.instantiate_mvars(fty);
                         one.extend(rt.elab().m.collect_mvars(t_inst).into_iter().filter(|m| declared.contains(m)));
                         if let Some(v) = fval {
-                            let v_inst = rt.elab().m.instantiate_mvars_batched(v, &mut inst_pass1_cache, &mut inst_already_norm);
+                            let v_inst = rt.elab().m.instantiate_mvars(v);
                             one.extend(rt.elab().m.collect_mvars(v_inst).into_iter().filter(|m| declared.contains(m)));
                         }
                         one.sort_unstable();
@@ -1353,7 +1349,6 @@ impl Conv {
             ds.extend(ctx_ds.iter().copied().filter(|&y| y != x));
             deps.insert(x, ds);
         }
-        rt.elab().m.st().pool.give(inst_pass1_cache);
         let mut order = Vec::with_capacity(decls.len());
         let mut done = rustc_hash::FxHashSet::default();
         let mut open = rustc_hash::FxHashSet::default();
@@ -2944,6 +2939,23 @@ mod tests {
                 let lean_frozen = lean_rt::calls::freeze_info_tree(rt, tree_orig.clone()).unwrap();
                 rt.host.info_conv = None;
                 assert!(obj_eq(rust_frozen.borrow().erase(), lean_frozen.borrow().erase()), "freeze_info_tree_in mismatch");
+
+                // 5. Frozen trees short-circuit pointer-identically and are swept once external readers drop them.
+                rt.host.frozen_mctxs.insert_frozen_tree(rust_frozen.borrow());
+                assert!(rt.host.frozen_mctxs.is_frozen_tree(rust_frozen.borrow()));
+                let uniq2 = Obj::<lean::Name>::of_str("_uniq");
+                let ngen2 = Obj::<lean::Name>::of_str("_leap_test_ngen2");
+                rt.host.info_conv = Some(Box::new(Conv::new([uniq2.clone(), uniq2.clone(), uniq2, ngen2], [4000, 5000, 6000], Obj::scalar(0), Some(empty_m.clone()), None, false, false)));
+                let refrozen = freeze_info_tree_in(rt, None, rust_frozen.borrow()).unwrap();
+                rt.host.info_conv = None;
+                assert!(refrozen.borrow().same(rust_frozen.borrow()), "already-frozen tree should short-circuit");
+                drop(refrozen);
+                let frozen_addr = rust_frozen.borrow().addr();
+                drop(rust_frozen);
+                drop(lean_frozen);
+                drop(tree_orig);
+                rt.host.frozen_mctxs.forget_tactics();
+                assert!(!rt.host.frozen_mctxs.frozen_trees.contains_key(&frozen_addr), "unreferenced frozen tree should be swept");
             });
         }).unwrap().join().unwrap();
     }
