@@ -1488,7 +1488,7 @@ theorem promotedView : True := by
 
 #[test]
 fn proof_pool_selects_declaration_extension_branches() {
-    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Command\npublic meta import Lean.Compiler.InlineAttrs\npublic meta import Lean.Compiler.IR.CompilerM\npublic meta import Lean.Compiler.ClosedTermCache");
+    let mut source = proof_pool_module("public meta import Lean.Elab.Tactic.BuiltinTactic\npublic meta import Lean.Elab.Tactic.Grind.Main\npublic meta import Lean.Elab.Command\npublic meta import Lean.Compiler.InlineAttrs\npublic meta import Lean.Compiler.IR.CompilerM\npublic meta import Lean.Meta.Match.MatchEqsExt\npublic meta import Lean.Compiler.ClosedTermCache");
     source.push_str(r#"
 open Lean
 meta def checkBranch (n : Name) (here parent body : Bool) : CoreM Unit := do
@@ -1515,6 +1515,34 @@ theorem observeSplitter : True := by
     guard (!(IR.declMapExt.getState (asyncMode := .local) env).contains n)
     guard (closedTermCacheExt.getState (asyncMode := .local) env).revExprs.isEmpty
   trivial
+
+@[expose] def selectNat (a : Array Nat) (fallback : Nat) : Nat :=
+  if let some v := a.back? then v else fallback
+
+theorem restoreSplitter : True := by
+  run_tac do
+    let original ← getEnv
+    let n := mkPrivateName original `selectNat.match_1.splitter
+    let compiled := fun (e : Environment) => (IR.declMapExt.getState e).contains n
+    let _ ← Meta.Match.getEquationsFor `selectNat.match_1
+    guard (compiled (← getEnv))
+    setEnv original
+    guard (!compiled (← getEnv))
+    let _ ← Meta.Match.getEquationsFor `selectNat.match_1
+    guard (compiled (← getEnv))
+    checkBranch n false true true
+  trivial
+
+@[expose, inline, grind] def pickBool (a : Array Bool) (d : Bool) : Bool :=
+  if let some v := a.back? then v else d
+
+@[grind =] theorem pickBoolPush (x : Bool) (a : Array Bool) : pickBool (a.push x) false = x := by grind
+
+run_meta do
+  let env ← getEnv
+  let n := mkPrivateName env `pickBool.match_1.splitter
+  unless (IR.declMapExt.getState env).contains n do throwError "missing compiled splitter {n}"
+  checkBranch n false true true
 
 theorem withHelper (b : Nat) : True := by
   let _ := helper b

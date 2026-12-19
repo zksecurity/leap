@@ -3790,8 +3790,34 @@ pub fn added_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: CoreRe
     bind_constants(rt, names.iter().copied().map(|name| (name, true)), state)
 }
 
-/// Replay the constants and records of a memoized realization into the Lean caller's environment.
+/// A native callback can replay several realizations. A nested result's
+/// checked task is already included in the replay of its enclosing action.
 pub fn replayed_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: CoreRef<'_>) -> R<()> {
+    if names.is_empty() { return Ok(()); }
+    let mut keys = Vec::new();
+    if !rt.host.realization_replays.is_empty() {
+        let e = rt.host.elab_ref();
+        for &n in names {
+            if !rt.host.realization_replays.contains_key(&n) || keys.contains(&n) { continue; }
+            if !e.held_realizations.contains_key(&n)
+                && !state.with_value(rt, |st| hidden(rt, Env::lean(st.env()), n)) { continue; }
+            let includes = |k: &Name, m: &Name| e.realized_by.get(k).is_some_and(|r| r.consts.contains(m));
+            if keys.iter().any(|k| includes(k, &n)) { continue; }
+            keys.retain(|k| !includes(&n, k));
+            keys.push(n);
+        }
+    }
+    bind_replayed_constants(rt, names, state)?;
+    for key in keys {
+        let replay = rt.host.realization_replays[&key].clone();
+        let caller = state.get_owned();
+        replay.apply(rt, caller.borrow().env(), state)?;
+    }
+    Ok(())
+}
+
+/// Replay the constants and records of a memoized realization into the Lean caller's environment.
+fn bind_replayed_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: CoreRef<'_>) -> R<()> {
     if names.is_empty() { return Ok(()); }
     let replays: Vec<_> = names.iter().copied().filter(|&n| {
         rt.elab().realized_by.get(&n).is_some_and(|r| !r.records.is_empty())
@@ -14720,7 +14746,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     // The memoized realization, replayed into the caller's environment: its constants and records are the ones the
     // first request made, whichever branch asks.
     if let Some(made) = rt.elab().memoized_realization(n) {
-        replayed_constants(rt, &made, core_state)?;
+        bind_replayed_constants(rt, &made, core_state)?;
         if let Some(writes) = rt.host.realization_replays.get(&n).cloned() {
             let caller = core_state.get_owned();
             writes.apply(rt, caller.borrow().env(), core_state)?;

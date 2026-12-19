@@ -667,6 +667,11 @@ impl<C: Core> Elab<C> {
     /// one. What it logs is reported in a snapshot task of the command's (`realizeAndReport`).
     pub(in crate::elab) fn realize_const<T>(&mut self, owner: Name, key: Name, realize: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let fresh = self.realizes(key);
+        let run = |e: &mut Self| e.realize_const_in(owner, key, fresh, realize);
+        if fresh { self.with_realization_extensions(run) } else { run(self) }
+    }
+
+    fn realize_const_in<T>(&mut self, owner: Name, key: Name, fresh: bool, realize: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         // A realization starts outside the enclosing equation generator's local override.
         let suppressed = std::mem::take(&mut self.suppress_tactic_hygiene);
         // Its environment is the one the declaration enabled realizations in (`enableRealizationsForConst`), public
@@ -724,7 +729,7 @@ impl<C: Core> Elab<C> {
             let made = self.realized_by[&key].consts.clone();
             for &n in made.iter() { self.note_realization_owner(n, owner, Some(key)); }
             self.bind_native_realization(&made);
-            if let Some(start) = checked && let Err(ex) = self.finish_checked_realization(start, &made) {
+            if let Some(start) = checked && let Err(ex) = self.finish_checked_realization(start, key, &made) {
                 r = Err(ex);
             }
             Some(made)

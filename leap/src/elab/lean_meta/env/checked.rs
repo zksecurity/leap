@@ -622,14 +622,21 @@ fn replay_versions<C: Core>(
 
 impl Realization {
     pub(in crate::elab) fn begin<C: Core>(rt: &Rt<H<C>>) -> Option<Self> {
-        keep_actions(rt).then(|| Self(rt.host.exts.sync.clone()))
+        (keep_actions(rt) || rt.host.exts.sync.forwarded.is_some()).then(|| Self(rt.host.exts.sync.clone()))
     }
 
-    pub(in crate::elab) fn finish<C: Core>(self, rt: &mut Rt<H<C>>, names: &[Name]) -> R<()> {
+    pub(in crate::elab) fn finish<C: Core>(self, rt: &mut Rt<H<C>>, key: Name, names: &[Name]) -> R<()> {
         let start = self.0;
         let end = rt.host.exts.sync.clone();
         if let (Some(a), Some(b)) = (&start.forwarded, &end.forwarded) && a != b {
-            replay_versions(rt, exts_version(a.ref_handle())?, exts_version(b.ref_handle())?, names)?;
+            let old = exts_version(a.ref_handle())?;
+            let new = exts_version(b.ref_handle())?;
+            // A tactic can return to an older environment and request the
+            // same realization again. The checked task must replay its
+            // effects, even when no proof worker observed its first run.
+            let replay = Replay::capture(rt, old, new, names)?;
+            rt.host.realization_replays.insert(key, replay);
+            replay_versions(rt, old, new, names)?;
         }
         if let Some(edits) = end.branch {
             let edits = replay_changes(rt, names, start.branch.as_ref(), edits, &start.checked, &end.checked)?;

@@ -6880,14 +6880,29 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// Native code can be called from a Lean tactic with an active Core
+    /// state but no enclosing native command. The realization must return
+    /// its checked extensions to the same caller that receives its constants.
+    pub(super) fn with_realization_extensions<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if !file_build() || !Meta::<C>::loaded() { return f(self); }
+        let mut meta = Meta::enter(self).expect("a loaded meta layer");
+        let rt = &mut meta.rt;
+        if !env::forwarding_extensions(rt) && let Some(state) = rt.host.core_state() {
+            env::with_caller_extensions(rt, state.borrow(), |rt| Ok(f(rt.elab())))
+                .map_err(|Trap(t)| crate::meta::Ex::error(t))?
+        } else {
+            f(rt.elab())
+        }
+    }
+
     pub(super) fn begin_checked_realization(&mut self) -> Option<env::CheckedRealization> {
         if !Meta::<C>::loaded() { return None; }
         env::CheckedRealization::begin(&Meta::enter(self)?.rt)
     }
 
-    pub(super) fn finish_checked_realization(&mut self, start: env::CheckedRealization, made: &[Name]) -> R<()> {
+    pub(super) fn finish_checked_realization(&mut self, start: env::CheckedRealization, key: Name, made: &[Name]) -> R<()> {
         let mut meta = Meta::enter(self).expect("a running realization");
-        start.finish(&mut meta.rt, made).map_err(|Trap(t)| crate::meta::Ex::error(t))
+        start.finish(&mut meta.rt, key, made).map_err(|Trap(t)| crate::meta::Ex::error(t))
     }
 
     /// A native request found `n` made: the memoized realization that made it is replayed into the Lean environment
