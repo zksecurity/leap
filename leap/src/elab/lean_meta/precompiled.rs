@@ -1,9 +1,6 @@
-//! Native code for the build's modules that Lake precompiles (`precompileModules` on their library or package), as
-//! stock compiles them to shared libraries and loads them into their importers. A module's library is compiled from its
-//! IR declarations (`lean_native::module_code`) and kept by the module artifact, its local call routing and the toolchain's
-//! library: the first process that imports the
-//! module builds it, its compile charged to that process's work as stock's build pays it, and every importer loads it. A dependency's module that Lake precompiled (stock's shared library for it beside its olean) gets its native code
-//! the same way in the processes that import it. No other module gets native code beyond the toolchain's library.
+//! Native code for build modules. Lake's precompiled modules are compiled at their first import, including
+//! precompiled dependencies with a stock library beside their olean. The build's zygote also compiles frequently
+//! interpreted functions for later importers. Their code binds to immutable declarations by image and offset.
 #![forbid(unsafe_code)]
 use super::{MetaHost, NativeMode, cache_dir, native_mode};
 use crate::core::Core;
@@ -156,4 +153,82 @@ pub(super) fn install<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, name: Ref
     if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
         eprintln!("[native] {module} (precompiled): {} functions installed at load", loaded.functions);
     }
+}
+
+/// Sampled branch counts across the lanes of one build. The compact key only
+/// selects work. A declaration's image and offset identify the code we execute.
+#[derive(Default)]
+pub struct HotImports {
+    hits: rustc_hash::FxHashMap<u128, u32>,
+    compiled: FxHashSet<super::env::ModuleId>,
+}
+
+impl HotImports {
+    // A long loop in a single importer does not predict reuse. Bound each
+    // importer's contribution so at least 64 need to execute the function.
+    const HOT: u32 = 8192;
+
+    fn sample(&mut self, key: u128, n: u32) -> bool {
+        let hits = self.hits.entry(key).or_default();
+        if *hits >= Self::HOT { return false; }
+        *hits += n.min(Self::HOT / 64);
+        *hits >= Self::HOT
+    }
+
+    /// Compile an image once a body stays hot across independent imports.
+    pub fn observe<C: Core>(&mut self, e: &mut super::Elab<C>, samples: Vec<(u128, u32)>) {
+        if samples.is_empty() || !super::is_multi_module_build() || native_mode() != NativeMode::On { return; }
+        let ready: Vec<_> = samples.into_iter().filter_map(|(k, n)| self.sample(k, n).then_some(k)).collect();
+        if ready.is_empty() || super::cache_base_dir().is_some() { return; }
+        let Some(mut m) = super::Meta::enter(e) else { return };
+        let rt = &mut m.rt;
+        if rt.host.native_lib.is_none() { return; }
+        for key in ready {
+            let Some(id) = super::env::sampled_owner(rt, key) else { continue };
+            if !self.compiled.insert(id) { continue; }
+            let Some((module, image, entries)) = super::env::sampled_image(rt, id, key) else { continue };
+            let mut selected = Vec::new();
+            for entry in entries.iter() {
+                let decl = entry.downcast::<IrDecl>().expect("an IR declaration");
+                let IrDeclView::Fdecl(f) = decl.view() else { continue };
+                if decl.addr().wrapping_sub(image.begin) >= image.size || f.xs().is_empty() { continue; }
+                let k = super::env::ir_name_key_ref(f.f().erase());
+                if self.hits.get(&k).is_some_and(|&n| n >= Self::HOT / 4)
+                    && super::env::sampled_owner(rt, k) == Some(id)
+                    && rt.runs_from_ir(f.f())
+                {
+                    selected.push(decl);
+                }
+            }
+            if selected.is_empty() { continue; }
+            let name = module.split('.').fold(lean_rt::name::anonymous(), lean_rt::name::cached_name_str);
+            let dir = cache_dir().join("native");
+            let (lib, _) = crate::instr::charged_tools(|| {
+                let code = lean_native::hot_code(name, &selected, &image);
+                let lib = dir.join("precompiled").join(format!("{}.so", code.key));
+                build_once(&lib, || lean_native::build_module(&code, &dir, &lib)
+                    .unwrap_or_else(|e| panic!("native code for {module}: {e}")));
+                lib
+            });
+            let loaded = rt.load_native(&lib, &mut |n| (n.to_string() == module.as_ref()).then(|| {
+                ModuleSource::Image(lean_rt::native::Image { hash: image.hash, begin: image.begin, size: image.size })
+            })).unwrap_or_else(|e| panic!("native code for {module}: {e}"));
+            for &decl in &selected { rt.activate_image_code(decl); }
+            if std::env::var_os("LEAP_NATIVE_REPORT").is_some() {
+                eprintln!("[native] {module} (hot imports): {} functions installed", loaded.functions);
+            }
+        }
+    }
+}
+
+#[test]
+fn hot_imports_require_repeated_use() {
+    let mut hot = HotImports::default();
+    for _ in 0..63 {
+        assert!(!hot.sample(1, u32::MAX));
+        assert!(!hot.sample(2, 2));
+    }
+    assert!(hot.sample(1, u32::MAX));
+    assert!(!hot.sample(1, u32::MAX));
+    assert!(!hot.sample(2, 2));
 }

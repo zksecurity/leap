@@ -644,6 +644,19 @@ impl<H: Host> Rt<H> {
         warmed
     }
 
+    /// Switch an already prepared interpreter entry to the native body for this
+    /// exact declaration. Unresolved declarations use the ordinary image lookup.
+    pub fn activate_image_code(&mut self, decl: Ref<'_, crate::views::IrDecl>) {
+        let crate::views::IrDeclView::Fdecl(body) = decl.view() else { return };
+        let Some(f) = self.find_name(body.f()) else { return };
+        if self.fns.quick_decl_addr(f as usize) == Some(decl.addr())
+            && self.runs_from_ir(body.f())
+            && let Some((n, true)) = self.resolve_image_native(f)
+        {
+            self.set_native(f, n, true);
+        }
+    }
+
     /// Resolve native code for a pure-IR function `f` from loaded image modules.
     pub(crate) fn resolve_image_native(&mut self, f: u32) -> Option<(NativeFn, bool)> {
         let decl_addr = self.fns.quick_decl_addr(f as usize)?;

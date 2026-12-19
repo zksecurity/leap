@@ -1337,6 +1337,8 @@ pub struct Rt<H: Host> {
     pub(crate) taken: rustc_hash::FxHashMap<usize, usize>,
     /// What this forked process learns for its parent ([`crate::learned`]).
     pub(crate) learning: Option<Box<crate::learned::Learning>>,
+    /// Interpreter branches until the next sample of the running function.
+    sample_branch: u8,
     /// The key of the function directory the imports were numbered by, when they come from or go to the directory
     /// cache: runs under the same key number every imported function alike.
     pub(crate) directory_key: Option<blake3::Hash>,
@@ -1391,7 +1393,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), learning: None, directory_key: None, file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new() }
+        Rt { registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), learning: None, sample_branch: 0, directory_key: None, file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new() }
     }
 
     /// Track observations of the current module's `fileName` string object at `addr`.
@@ -3327,10 +3329,19 @@ impl<H: Host> Rt<H> {
             }};
         }
         let mut pc = ops;
+        // Count branches rather than every instruction in the dispatch loop. Both case
+        // trees and tail-recursive loops visit these edges even when they make no calls.
+        macro_rules! sample {
+            () => {{
+                self.sample_branch = self.sample_branch.wrapping_add(1);
+                if self.sample_branch == 0 { self.sample_interpreted(); }
+            }};
+        }
         macro_rules! jump {
             ($to:expr) => {{
                 // SAFETY: `flatten` emits jump targets within `p.ops`.
                 let target = unsafe { ops.add($to as usize) };
+                sample!();
                 pc = target;
             }};
         }
@@ -3702,6 +3713,7 @@ impl<H: Host> Rt<H> {
                     jump!(next);
                 }
                 Op::TailSelf { a, n } => {
+                    sample!();
                     for pair in sl!(a, 2 * n).chunks_exact(2) {
                         wr!(pair[0], fval!(pair[1]));
                     }

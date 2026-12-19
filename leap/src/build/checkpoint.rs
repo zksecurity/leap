@@ -1175,6 +1175,7 @@ pub(super) struct Zygote<'a> {
     persisted_learned: rustc_hash::FxHashMap<Vec<u8>, u8>,
     /// New signatures since the last `release_ir_pages` sweep in `absorb_learned`.
     learned_since_ir_release: usize,
+    hot_imports: crate::elab::lean_meta::precompiled::HotImports,
     /// The modules whose processes' parser reports it read.
     parser_reports: rustc_hash::FxHashSet<String>,
     /// The module each lane's process builds, the modules whose processes ended since [`Zygote::absorb`] took what
@@ -1629,7 +1630,7 @@ impl<'a> Zygote<'a> {
         let last_frozen_replayed = cx.e.m.kernel_replayed.len();
         Zygote { cx, layout, stripe, lane, held, settled: vec![false; n], repack_settled: vec![None; n], trace, kernels: 0, root: lanes.root.clone(), restages: 0,
             simp_restages: 0, last_simp_file: None, inst_restages: 0, last_inst_file: None, installed_count: 0,
-            learned: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
+            learned: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, hot_imports: Default::default(), cache,
             uncached: vec![false; n], unrecorded, module_keys, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
             olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
             ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), progress, reported: vec![false; n], needs_verify,
@@ -3815,14 +3816,16 @@ impl<'a> Zygote<'a> {
     fn absorb_learned(&mut self, files: &[PathBuf]) {
         let mut modules = Vec::new();
         let (mut learned, mut slots, mut tables) = (Vec::new(), Vec::new(), Vec::new());
+        let mut samples = Vec::new();
         for path in files {
             let Some(m) = path.file_stem().and_then(|s| s.to_str()).filter(|_| path.extension().is_some_and(|x| x == "bin")) else { continue };
             if self.learned.contains(m) { continue; }
             let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let (rows, resolved, init_tables): crate::elab::lean_meta::Learned = bincode::deserialize(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let (rows, resolved, init_tables, hits): crate::elab::lean_meta::Learned = bincode::deserialize(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             learned.extend(rows);
             slots.extend(resolved);
             tables.extend(init_tables);
+            samples.extend(hits);
             self.learned.insert(m.to_string());
             modules.push(m.to_string());
         }
@@ -3844,6 +3847,7 @@ impl<'a> Zygote<'a> {
             fresh_learned.push((name, addr, eff_computed));
         }
         let (added, prepared, resolved, tables_added) = crate::elab::lean_meta::absorb_learned(&mut self.cx.e, &fresh_learned, &slots, &tables);
+        self.hot_imports.observe(&mut self.cx.e, samples);
         // Every newly learned signature can fault in its image, including a function
         // called through native code for which no interpreter code is prepared.
         self.learned_since_ir_release += fresh_learned.len();

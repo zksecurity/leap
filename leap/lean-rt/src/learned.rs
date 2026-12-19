@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) struct Learning {
     /// The functions it prepared code for.
     coded: Vec<u32>,
+    /// Samples of interpreted control flow, keyed by local function id.
+    samples: rustc_hash::FxHashMap<u32, u32>,
     /// The constants whose values it computed.
     computed: Vec<u32>,
     /// The declarations it added, with their functions and object addresses.
@@ -70,6 +72,21 @@ impl<H: Host> Rt<H> {
     /// Whether this process is learning: it hands what it learns to its zygote rather than saving it.
     pub fn is_learning(&self) -> bool {
         self.learning.is_some()
+    }
+
+    #[cold]
+    pub(crate) fn sample_interpreted(&mut self) {
+        if let Some(l) = &mut self.learning && let Some(&f) = self.frames.last() {
+            let count = l.samples.entry(f).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// Interpreted functions that took more than one sample in this process.
+    pub fn interpreted_samples(&self) -> impl Iterator<Item = (Ref<'_, crate::views::Name>, u32)> {
+        self.learning.iter().flat_map(|l| l.samples.iter()).filter_map(|(&f, &n)| {
+            (n > 1).then(|| (self.fns[f as usize].name(), n))
+        })
     }
 
     /// A declaration added: kept while learning.

@@ -3494,13 +3494,14 @@ pub fn save_learned(dir: &std::path::Path, module: &str) {
     let raw_learned = meta.rt.learned();
     let slots = meta.rt.learned_slots();
     let tables = meta.rt.learned_tables();
-    if raw_learned.is_empty() && slots.is_empty() && tables.is_empty() { return; }
+    let samples: Vec<_> = meta.rt.interpreted_samples().map(|(name, count)| (env::ir_name_key_ref(name.erase()), count)).collect();
+    if raw_learned.is_empty() && slots.is_empty() && tables.is_empty() && samples.is_empty() { return; }
     // Only a declaration in an image or build region present at the fork is the zygote's object at the same address.
     let (images, regions) = INHERITED.get();
     let region_bounds: Vec<(usize, usize)> = meta.rt.host.exts.mapped_build_regions()[..regions].iter().map(|r| (r.begin, r.size)).collect();
     let ranges = inherited_ranges(&meta.rt.host.im.modules()[..images], &region_bounds);
     let learned: Vec<_> = raw_learned.into_iter().map(|(n, a, c)| (n, inherited_address(&ranges, a), c)).collect();
-    let bytes = bincode::serialize(&(learned, slots, tables)).expect("encode what a process learned");
+    let bytes = bincode::serialize(&(learned, slots, tables, samples)).expect("encode what a process learned");
     std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     let path = dir.join(format!("{module}.bin"));
     let tmp = dir.join(format!("{module}.tmp"));
@@ -3508,8 +3509,8 @@ pub fn save_learned(dir: &std::path::Path, module: &str) {
 }
 
 /// What a forked process learned ([`save_learned`]): its functions, the native slots it resolved,
-/// and the inherited native module descriptors whose tables it initialized.
-pub type Learned = (Vec<lean_rt::learned::Learned>, Vec<(usize, u32, u32)>, Vec<usize>);
+/// the inherited native module descriptors whose tables it initialized and interpreted branch samples.
+pub type Learned = (Vec<lean_rt::learned::Learned>, Vec<(usize, u32, u32)>, Vec<usize>, Vec<(u128, u32)>);
 
 /// Take what the processes forked from this one learned (their [`save_learned`] rows): the declarations, prepared code,
 /// resolved slots, and initialized native module tables the processes forked next inherit. Returns the declarations

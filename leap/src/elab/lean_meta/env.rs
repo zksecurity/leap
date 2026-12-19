@@ -180,7 +180,7 @@ fn ir_name_key_str(name: &str) -> u128 {
     u128::from_le_bytes(hash.as_bytes()[..16].try_into().expect("blake3 16-byte prefix"))
 }
 
-fn ir_name_key_ref(orig_n: Ref<'_>) -> u128 {
+pub(super) fn ir_name_key_ref(orig_n: Ref<'_>) -> u128 {
     let mut n = orig_n;
     let mut parts: smallvec::SmallVec<[Ref<'_>; 16]> = smallvec::SmallVec::new();
     while !n.is_scalar() {
@@ -1358,6 +1358,8 @@ pub struct Exts {
     /// Un-displaced, immutable mapped regions of build modules (`Section::Entries`, `Section::ColdEntries`, `Section::Ir`)
     /// whose clean file-backed pages can be released with `MADV_DONTNEED` from the zygote's page tables.
     mapped_build_regions: Vec<lean_rt::region::Region>,
+    /// Immutable IR packed for native code. A lane still imports the module on demand.
+    compiled_ir: FxHashMap<[u8; 32], lean_rt::region::Region>,
     /// The content hash of each build module's entries (its artifact's section), which its precompiled library is kept
     /// by.
     module_entries_content: crate::shared::LaneMap<ModuleId, [u8; 32]>,
@@ -9772,6 +9774,57 @@ fn find_ir_decl_in_module<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, n: Ref<'_>) 
     Some(d)
 }
 
+/// A single owner of the sampled name. The name hash only guides compilation;
+/// code binds to the exact IR image and declaration offset.
+pub(super) fn sampled_owner<C: Core>(rt: &Rt<H<C>>, key: u128) -> Option<ModuleId> {
+    let owner = rt.host.exts.ir_owners.get(key)?;
+    match owner.as_slice() { [id] => Some(*id), _ => None }
+}
+
+/// The immutable IR image that later lanes inherit from the zygote.
+pub(super) fn sampled_image<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId, key: u128)
+    -> Option<(std::rc::Rc<str>, lean_rt::native::Image, Ref<'static, lean_rt::view::Array<Any>>)>
+{
+    let module = rt.host.exts.module_name(id);
+    if super::precompiled::is_precompiled(&module) { return None; }
+    let ext = rt.host.exts.ext_names.get("Lean.IR.declMapExt")?;
+    // A module can expose the same function in both the module data and
+    // the IR section. Prefer the body this runtime has already resolved.
+    if let Some(parts) = rt.host.exts.module_entries.get(&id) {
+        for part in parts {
+            let Some(decls) = lookup_entry_part(part, ext).and_then(|d| d.as_array()) else { continue };
+            let Some(decl) = decls.iter().find(|d| ir_name_key_ref(d.field(0)) == key) else { continue };
+            let Some(f) = rt.find_name(decl.field(0).downcast::<lean::Name>().ok()?) else { continue };
+            if rt.fns[f as usize].head.as_ref().is_some_and(|h| h.source_addr() == decl.addr())
+                && let Some(r) = rt.host.exts.mapped_build_regions.iter().find(|r| decl.addr().wrapping_sub(r.begin) < r.size)
+            {
+                let image = lean_rt::native::Image { hash: r.fingerprint, begin: r.begin, size: r.size };
+                return Some((module, image, decls));
+            }
+        }
+    }
+    let exts = &mut rt.host.exts;
+    let pending = exts.pending_module_ir.get(&id)?;
+    let hash = pending.hash;
+    let (region, decls) = if let Some(part) = exts.module_ir_entries.get(&id) {
+        let decls = lookup_entry_part(part, ext)?.as_array()?;
+        let region = exts.mapped_build_regions.iter().find(|r| decls.addr().wrapping_sub(r.begin) < r.size)?;
+        (*region, decls)
+    } else {
+        // Mapping for the compiler must not publish the declarations to the
+        // zygote's learning pass. That would change which constants it computes.
+        if pending.immutable == Some(false) { return None; }
+        let file = std::fs::File::open(&pending.path).ok()?;
+        let region = zygote_pack_append(&file, pending.offset, pending.len, &hash)?;
+        let part = compact_entries(&mut exts.ext_names, region.root());
+        let decls = lookup_entry_part(&part, ext)?.as_array()?;
+        exts.compiled_ir.insert(hash, region);
+        (region, decls)
+    };
+    let image = lean_rt::native::Image { hash, begin: region.begin, size: region.size };
+    Some((module, image, decls))
+}
+
 /// The IR declaration named `n` (borrowed) that a finished build module exports.
 pub fn build_ir_decl<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> Option<Ref<'static>> {
     if let Some(&d) = rt.host.exts.build_ir_cache.get(&lean_rt::name::AnyNameRef(n)) {
@@ -9852,18 +9905,22 @@ pub(super) fn ensure_module_ir_by_id<C: Core>(rt: &mut Rt<H<C>>, id: ModuleId) {
         return;
     }
     let Some(pending) = rt.host.exts.pending_module_ir.get(&id).cloned() else { return };
-    let file = std::fs::File::open(&pending.path)
-        .unwrap_or_else(|e| panic!("{}: {}: {e}", rt.host.exts.module_name(id), pending.path.display()));
-    let (region, immutable) = if !rt.host.exts.lane_mode
-        && pending.immutable != Some(false)
-        && let Some(reg) = zygote_pack_append(&file, pending.offset, pending.len, &pending.hash)
-    {
-        (reg, true)
+    let (region, immutable) = if let Some(&region) = rt.host.exts.compiled_ir.get(&pending.hash) {
+        (region, true)
     } else {
-        let region = lean_rt::region::map_section(&pending.path, &file, pending.offset, pending.len, &pending.hash)
-            .unwrap_or_else(|e| panic!("{}: mapping its IR: {e}", rt.host.exts.module_name(id)));
-        let immutable = pending.immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
-        (region, immutable)
+        let file = std::fs::File::open(&pending.path)
+            .unwrap_or_else(|e| panic!("{}: {}: {e}", rt.host.exts.module_name(id), pending.path.display()));
+        if !rt.host.exts.lane_mode
+            && pending.immutable != Some(false)
+            && let Some(reg) = zygote_pack_append(&file, pending.offset, pending.len, &pending.hash)
+        {
+            (reg, true)
+        } else {
+            let region = lean_rt::region::map_section(&pending.path, &file, pending.offset, pending.len, &pending.hash)
+                .unwrap_or_else(|e| panic!("{}: mapping its IR: {e}", rt.host.exts.module_name(id)));
+            let immutable = pending.immutable.unwrap_or_else(|| !lean_rt::region::holds_mutable_cells(&region));
+            (region, immutable)
+        }
     };
     if immutable {
         rt.host.hs.register_export(region);

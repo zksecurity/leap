@@ -109,9 +109,25 @@ pub struct ModuleCode {
 /// Module `name`'s code from its IR declarations `decls`, the functions the runtime does not run from their IR
 /// (`indirect`) called through its table.
 pub fn module_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], indirect: rustc_hash::FxHashSet<String>) -> ModuleCode {
+    module_source_code(name, decls, indirect, &[0; 32], emit::Source::Declarations)
+}
+
+/// Compile a subset of an immutable image. The descriptor identifies each body by offset.
+pub fn hot_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], image: &lean_rt::native::Image) -> ModuleCode {
+    // A later importer may resolve a same-named callee to another declaration.
+    // Keep calls through the runtime table, including between selected bodies.
+    let indirect = decls.iter().filter_map(|d| match d.view() {
+        lean_rt::views::IrDeclView::Fdecl(f) => Some(lean_rt::name::to_string(f.f())),
+        lean_rt::views::IrDeclView::Extern(_) => None,
+    }).collect();
+    module_source_code(name, decls, indirect, &image.hash, emit::Source::Image(image.begin, image.size))
+}
+
+fn module_source_code(name: Ref<'_, lean_rt::views::Name>, decls: &[Ref<'_, IrDecl>], indirect: rustc_hash::FxHashSet<String>,
+    hash: &[u8; 32], source: emit::Source) -> ModuleCode {
     let symbol = format!("leap_desc_{}", hex(&blake3::hash(lean_rt::name::to_string(name).as_bytes()).as_bytes()[..16]));
     let layout = emit::Layout { profile: false, indirect, exported: Default::default() };
-    let emitted = emit::emit_module(name, &[0; 32], emit::Source::Declarations, decls, &symbol, &layout);
+    let emitted = emit::emit_module(name, hash, source, decls, &symbol, &layout);
     let mut h = blake3::Hasher::new();
     h.update(&compiler_id());
     h.update(emitted.ll.as_bytes());
@@ -340,6 +356,51 @@ mod tests {
         let none: Obj<Opt<Name>> = Obj::scalar(0).downcast().unwrap();
         let info = Obj::<IrDeclInfo>::new(none, Obj::<Nat>::small(0), Obj::<Nat>::small(1));
         Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), xs, Obj::<IrType>::object(), body, info)
+    }
+
+    #[test]
+    fn hot_image_respects_declaration_replacement() {
+        let dir = std::env::temp_dir().join(format!("leap-hot-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ir");
+        let decls = Obj::array([
+            mk_decl_call("Hot.caller", "Hot.value").erase(),
+            mk_decl_str_lit("Hot.value", "original").erase(),
+        ].into_iter());
+        let bytes = lean_rt::region::compact(decls.borrow(), 0x5600_0000_0000, &mut |_| unreachable!()).unwrap().bytes;
+        std::fs::write(&path, &bytes).unwrap();
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let r = lean_rt::region::map_section(&path, &std::fs::File::open(&path).unwrap(), 0, bytes.len(), &hash).unwrap();
+        let image = Image { begin: r.begin, size: r.size, hash };
+        let caller = r.root().array_get(0).downcast::<IrDecl>().unwrap();
+        let value = r.root().array_get(1).downcast::<IrDecl>().unwrap();
+        let code = hot_code(Obj::<Name>::of_str("Hot").borrow(), &[caller, value], &image);
+        let lib = dir.join("hot.so");
+        build_module(&code, &dir, &lib).unwrap();
+
+        let mut rt = Rt::new(TestHost);
+        rt.add_ir_decl(caller);
+        rt.add_ir_decl(value);
+        rt.finish_imports();
+        let f = rt.fun_id_of(Obj::<Name>::of_str("Hot.caller").borrow());
+        let call = |rt: &mut Rt<TestHost>| {
+            let start = lean_rt::obj::heartbeats();
+            let result = rt.call_values(f, vec![lean_rt::typed::Value::Obj(Obj::scalar(0))]).unwrap();
+            (result.borrow().str().to_owned(), lean_rt::obj::heartbeats() - start)
+        };
+        let cold = call(&mut rt);
+        assert_eq!(cold.0, "original");
+        let loaded = rt.load_native(&lib, &mut |_| Some(ModuleSource::Image(Image { begin: r.begin, size: r.size, hash }))).unwrap();
+        assert_eq!(loaded.functions, 2);
+        rt.activate_image_code(caller);
+        rt.activate_image_code(value);
+        assert_eq!(call(&mut rt), cold);
+        assert_eq!(rt.initialized_native_tables(), 1);
+        let replacement = mk_decl_str_lit("Hot.value", "replacement");
+        rt.replace_ir_decl(replacement.borrow());
+        rt.activate_image_code(value);
+        assert_eq!(call(&mut rt).0, "replacement");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
